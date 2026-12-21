@@ -3,7 +3,7 @@
 - 日期：2026-12-21
 - 分支：`neon/T7-AND-01-part4-android-fonts`（基线 `origin/main` `09a0ab8cf`）
 - 依据：`docs/rfc/0025-mobile-platform-gestures-and-a11y.md` §10.1 第 5 项（Accepted，PR #324）
-- **状态**：`implemented (untested on Android hardware)`（宿主单测、多工具链编译与 NDK r30 交叉编译已通过；Android 真机运行时验证待后续统一执行）
+- **状态**：`implemented (tested on Android API 33 & API 36 standalone CLI; Zygote app-mode AFontMatcher pending)`（宿主单测、多工具链编译、NDK r30 交叉编译及两台真机 CLI `lnv_text_tests text.` 36/36 已通过）
 
 ## 1. 改动范围
 
@@ -47,5 +47,8 @@
 
 ## 3. 未测试项与后续
 
-- **未在 Android 真机/模拟器上运行**：`AFontMatcher`、`ASystemFontIterator`、实际 `/system/etc/fonts.xml` 解析、API 26–28 真机回退、API 31+ `libicu.so` `ubrk_*` 泰/老/高棉/缅语断行以及 `prefer_monochrome` 实机表现均待父代理在真机上执行烟雾测试；两台常用设备外亦未在 Mali / PowerVR 等其他平台上测试。
-- `android-arm64-release` / `debug` 上 `lnv_text_tests` 仅完成交叉编译验证，未在设备上执行。
+- **Android 真机 CLI 验证**（`adb push` 运行 `lnv_text_tests text.`，未改系统设置，已删除临时二进制）：
+  - 发现并修复真实崩溃：在非 Zygote/ART 的独立 `adb shell` 原生进程中，`ASystemFontIterator_open()` 正常（API 36 枚举 637 项、API 33 枚举 477 项），`libicu.so` `ubrk_open` 正常加载，但 `AFontMatcher_match()` 因 `libminikin.so` 未初始化 `SystemFonts`（`FontCollection::getFamilyForChar(this=NULL)`）触发 SIGSEGV；因 `libandroid.so` 自身 `DT_NEEDED` 了 `libandroid_runtime.so`，改为以 `dlopen("libart.so", RTLD_NOLOAD) != NULL` 守卫 `AFontMatcher`（独立进程回退 `ASystemFontIterator` + `/system/etc/fonts.xml`）。
+  - **Android 13 平板（API 33）**：`lnv_text_tests text.` **36 tests, 0 failed**（`rc=0`）。
+  - **Android 16 手机（API 36）**：`lnv_text_tests text.` **36 tests, 0 failed**（`rc=0`）。
+- **未测试项**：尚未在 Zygote 启动的真实 APK 内验证 `AFontMatcher_match` 运行时行为（将在后续演示 APK / 打包验证中实测）；未在 API 26–28 真机、Mali/PowerVR 或 `x86_64` 模拟器上运行。

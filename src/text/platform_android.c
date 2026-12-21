@@ -1629,13 +1629,25 @@ static void and_load_dynamic_libs_(LnvTextPlat_ *p)
                 and_dlsym_load_(p->libandroid_h, "ASystemFontIterator_next", &p->p_iter_next, sizeof(p->p_iter_next)) &&
                 and_dlsym_load_(p->libandroid_h, "ASystemFontIterator_close", &p->p_iter_close, sizeof(p->p_iter_close));
 
-            p->has_font_matcher =
-                and_dlsym_load_(p->libandroid_h, "AFontMatcher_create", &p->p_matcher_create, sizeof(p->p_matcher_create)) &&
-                and_dlsym_load_(p->libandroid_h, "AFontMatcher_destroy", &p->p_matcher_destroy, sizeof(p->p_matcher_destroy)) &&
-                and_dlsym_load_(p->libandroid_h, "AFontMatcher_setStyle", &p->p_matcher_set_style, sizeof(p->p_matcher_set_style)) &&
-                and_dlsym_load_(p->libandroid_h, "AFontMatcher_setLocales", &p->p_matcher_set_locales, sizeof(p->p_matcher_set_locales)) &&
-                and_dlsym_load_(p->libandroid_h, "AFontMatcher_setFamilyVariant", &p->p_matcher_set_variant, sizeof(p->p_matcher_set_variant)) &&
-                and_dlsym_load_(p->libandroid_h, "AFontMatcher_match", &p->p_matcher_match, sizeof(p->p_matcher_match));
+            /* In standalone native CLI processes (outside Zygote/ART, where libart.so is not
+             * loaded), AFontMatcher_match segfaults inside libminikin.so because SystemFonts
+             * is uninitialized (FontCollection::getFamilyForChar called with this == nullptr).
+             * Note: libandroid.so itself DT_NEEDEDs libandroid_runtime.so, so check libart.so.
+             * Standalone processes fall back cleanly to ASystemFontIterator + /system/etc/fonts.xml. */
+            {
+                void *art_h = dlopen("libart.so", RTLD_NOLOAD);
+                bool have_runtime = (art_h != NULL);
+                if (art_h != NULL) dlclose(art_h);
+                if (have_runtime) {
+                    p->has_font_matcher =
+                        and_dlsym_load_(p->libandroid_h, "AFontMatcher_create", &p->p_matcher_create, sizeof(p->p_matcher_create)) &&
+                        and_dlsym_load_(p->libandroid_h, "AFontMatcher_destroy", &p->p_matcher_destroy, sizeof(p->p_matcher_destroy)) &&
+                        and_dlsym_load_(p->libandroid_h, "AFontMatcher_setStyle", &p->p_matcher_set_style, sizeof(p->p_matcher_set_style)) &&
+                        and_dlsym_load_(p->libandroid_h, "AFontMatcher_setLocales", &p->p_matcher_set_locales, sizeof(p->p_matcher_set_locales)) &&
+                        and_dlsym_load_(p->libandroid_h, "AFontMatcher_setFamilyVariant", &p->p_matcher_set_variant, sizeof(p->p_matcher_set_variant)) &&
+                        and_dlsym_load_(p->libandroid_h, "AFontMatcher_match", &p->p_matcher_match, sizeof(p->p_matcher_match));
+                }
+            }
 
             if (p->has_font_matcher) {
                 p->matcher = p->p_matcher_create();
