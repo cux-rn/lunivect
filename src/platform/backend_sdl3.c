@@ -2325,9 +2325,11 @@ static LnvResult lnv_sdl_native_display(const LnvPlatform *p, LnvNativeSurface *
     }
 #endif
     LNV_UNUSED(out_surface);
-    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
-                              "lnv_platform_native_display: SDL3 video driver '%s' does not expose a window-independent display handle",
-                              SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "");
+    /* Normal capability probe on Windows/macOS/Android/X11/headless drivers (called by lnv_app_create). */
+    lnv_context_log(p->ctx, LNV_LOG_DEBUG, "platform", NULL, 0,
+                    "lnv_platform_native_display: SDL3 video driver '%s' does not expose a window-independent display handle",
+                    SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "");
+    return LNV_ERR_UNSUPPORTED;
 }
 
 static LnvResult lnv_sdl_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count)

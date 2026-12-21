@@ -1075,9 +1075,11 @@ LnvResult lnv_platform_native_display(const LnvPlatform *platform, LnvNativeSurf
     r = lnv_platform_enter_(platform, "lnv_platform_native_display");
     if (r != LNV_OK) return r;
     if (platform->be->native_display == NULL) {
-        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
-                                  "lnv_platform_native_display: not supported by the %s backend",
-                                  platform->be->name);
+        /* Normal capability probe on non-Wayland backends (called unconditionally by lnv_app_create). */
+        lnv_context_log(platform->ctx, LNV_LOG_DEBUG, "platform", NULL, 0,
+                        "lnv_platform_native_display: not supported by the %s backend",
+                        platform->be->name);
+        return LNV_ERR_UNSUPPORTED;
     }
     r = platform->be->native_display(platform, out_surface);
     if (r != LNV_OK) {

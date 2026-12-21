@@ -478,7 +478,7 @@ static LnvD12_ *lnv_d12_(void *self) { return (LnvD12_ *)self; }
 
 static LnvResult lnv_d12_fail_(const LnvD12_ *d, LnvResult r, const char *what, HRESULT hr)
 {
-    return lnv_context_fail(d->ctx, r, "D3D12 %s failed (HRESULT 0x%08lX)", what, (unsigned long)hr);
+    return lnv_gpu_init_fail_(d->ctx, r, "D3D12 %s failed (HRESULT 0x%08lX)", what, (unsigned long)hr);
 }
 
 static LnvResult lnv_d12_result_(const LnvD12_ *d, HRESULT hr, const char *what)
@@ -4586,8 +4586,8 @@ static LnvResult lnv_d12_pick_device_(LnvD12_ *d)
             }
         }
         if (req_hw) {
-            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
-                                    "D3D12: no hardware adapter with Shader Model 6.0 is available");
+            return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED,
+                                      "D3D12: no hardware adapter with Shader Model 6.0 is available");
         }
         LNV_LOG_WARNF(d->ctx, "gpu", "D3D12: no SM 6.0 hardware adapter available; falling back to WARP");
     }
@@ -4601,9 +4601,9 @@ static LnvResult lnv_d12_pick_device_(LnvD12_ *d)
         hr = lnv_d12_try_adapter_(d, warp, &d->device);
         if (FAILED(hr)) {
             LNV_D12_RELEASE(warp);
-            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
-                                    "D3D12: WARP device creation or Shader Model 6.0 check failed (HRESULT 0x%08lX)",
-                                    (unsigned long)hr);
+            return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED,
+                                      "D3D12: WARP device creation or Shader Model 6.0 check failed (HRESULT 0x%08lX)",
+                                      (unsigned long)hr);
         }
         d->adapter = warp;
     }
@@ -4835,7 +4835,7 @@ static LnvResult lnv_d12_open_device_(LnvD12_ *d, const LnvGpuD3D12Import *imp)
         d->sampler_ht = (uint16_t *)lnv_alloc(d->allocator, LNV_D12_SAMPLER_HT_SIZE * sizeof(uint16_t), LNV_ALIGNOF(uint16_t));
         d->sampler_free = (uint16_t *)lnv_alloc(d->allocator, LNV_D12_MAX_SAMPLERS * sizeof(uint16_t), LNV_ALIGNOF(uint16_t));
         if (d->sampler_slots == NULL || d->sampler_ht == NULL || d->sampler_free == NULL) {
-            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D12: out of memory");
+            return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D12: out of memory");
         }
         memset(d->sampler_slots, 0, LNV_D12_MAX_SAMPLERS * sizeof(LnvD12SamplerSlot_));
         memset(d->sampler_ht, 0xFF, LNV_D12_SAMPLER_HT_SIZE * sizeof(uint16_t));
@@ -4844,7 +4844,7 @@ static LnvResult lnv_d12_open_device_(LnvD12_ *d, const LnvGpuD3D12Import *imp)
 
     r = lnv_d12_query_caps_(d);
     if (r == LNV_OK && !d->imported && (d->create_flags & LNV_GPU_DEVICE_REQUIRE_HARDWARE) != 0u && d->caps.software) {
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "D3D12: only a software adapter is available");
+        return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "D3D12: only a software adapter is available");
     }
     return r;
 }
@@ -4972,7 +4972,7 @@ LnvResult lnv_gpu_d3d12_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc 
     LnvD12_ *d;
     LnvResult r;
     d = (LnvD12_ *)lnv_alloc(a, sizeof(LnvD12_), LNV_ALIGNOF(LnvD12_));
-    if (d == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "D3D12: out of memory");
+    if (d == NULL) return lnv_gpu_init_fail_(ctx, LNV_ERR_OUT_OF_MEMORY, "D3D12: out of memory");
     memset(d, 0, sizeof(*d));
     d->ctx = ctx;
     d->allocator = a;
@@ -4984,14 +4984,14 @@ LnvResult lnv_gpu_d3d12_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc 
     d->d3d12_dll = LoadLibraryExW(L"d3d12.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (d->d3d12_dll == NULL) {
         lnv_free(a, d, sizeof(LnvD12_), LNV_ALIGNOF(LnvD12_));
-        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "D3D12: d3d12.dll is not available on this system");
+        return lnv_gpu_init_fail_(ctx, LNV_ERR_UNSUPPORTED, "D3D12: d3d12.dll is not available on this system");
     }
     d->pfn_create_device = (LnvD12PfnCreateDevice_)(void *)GetProcAddress(d->d3d12_dll, "D3D12CreateDevice");
     d->pfn_serialize_rs = (LnvD12PfnSerializeRootSig_)(void *)GetProcAddress(d->d3d12_dll, "D3D12SerializeRootSignature");
     d->pfn_get_debug = (LnvD12PfnGetDebugInterface_)(void *)GetProcAddress(d->d3d12_dll, "D3D12GetDebugInterface");
     if (d->pfn_create_device == NULL || d->pfn_serialize_rs == NULL) {
         lnv_d12_destroy(d);
-        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "D3D12: required entry points missing from d3d12.dll");
+        return lnv_gpu_init_fail_(ctx, LNV_ERR_UNSUPPORTED, "D3D12: required entry points missing from d3d12.dll");
     }
 
     r = lnv_d12_open_device_(d, import);
