@@ -1265,6 +1265,27 @@ When `image/bmp` is absent but another image MIME (e.g. `image/png`) is offered,
 
 @stability experimental
 
+#### `LnvDragDesc`
+
+```c
+struct LnvDragDesc {
+    uint32_t size;                        /* = sizeof(LnvDragDesc) */
+    LnvDragAction allowed_actions;        /* default LNV_DRAG_ACTION_COPY; non-zero mask */
+    const char *text_utf8;                /* default NULL; optional UTF-8 text */
+    const char *const *file_paths_utf8;   /* default NULL; optional absolute UTF-8 file paths */
+    uint32_t file_count;                  /* default 0; <= LNV_DRAG_MAX_FILES */
+    const LnvClipboardItem *mime_items;   /* default NULL; optional custom MIME payloads */
+    uint32_t mime_count;                  /* default 0; <= LNV_DRAG_MAX_MIME_ITEMS */
+    const LnvPlatformIcon *preview_icon;  /* default NULL; optional drag preview (<= 256x256) */
+    int32_t preview_hotspot_x_dip;        /* default 0 */
+    int32_t preview_hotspot_y_dip;        /* default 0 */
+};
+```
+
+Outgoing OS drag-and-drop descriptor (RFC-0026 §4.3).
+All pointers and payloads are deep-copied before `lnv_platform_start_drag` returns.
+@stability experimental
+
 #### `lnv_drag_desc_default`
 
 ```c
@@ -1582,6 +1603,24 @@ typedef struct LnvAppMenuShortcut {
 ```
 
 Keyboard shortcut for a global application menu item (RFC-0026 §7.3). @stability experimental
+
+#### `LnvAppMenuItem`
+
+```c
+struct LnvAppMenuItem {
+    uint32_t item_id;           /* non-zero and globally unique (0 allowed for SEPARATOR/SUBMENU/OS roles) */
+    LnvAppMenuItemKind kind;
+    LnvAppMenuRole role;        /* default LNV_APP_MENU_ROLE_NONE (0u) */
+    const char *label_utf8;     /* NULL for SEPARATOR; valid non-empty UTF-8 <= 256 B otherwise */
+    LnvAppMenuShortcut shortcut;/* { LNV_KEY_UNKNOWN, 0u } = no shortcut */
+    bool enabled;
+    bool checked;               /* CHECKBOX only */
+    const struct LnvAppMenuItem *submenu_items;
+    uint32_t submenu_count;
+};
+```
+
+Single global application menu entry (array element without `size`; RFC-0026 §7.3). @stability experimental
 
 #### `lnv_platform_set_app_menu`
 
@@ -2014,14 +2053,64 @@ LNV_API LnvResult lnv_platform_android_attach_activity(void *game_activity);
 Bind `game_activity` (a `GameActivity *`) to the calling native thread so
 `lnv_platform_create(..., LNV_PLATFORM_BACKEND_ANDROID, ...)` attaches to its lifecycle bridge.
 
-Standalone apps using the default `Lunivect::AndroidEntry` (`LNV_ANDROID_DEFAULT_ENTRY=ON`)
-do not need to call this directly; custom hosts supplying their own `GameActivity_onCreate`
-call it on their native owner thread before `lnv_platform_create`.
-Passing NULL clears the current thread's binding.
+Equivalent to `lnv_platform_android_attach_activity_ex(game_activity, NULL)`: no AGDK callback
+table is supplied, so soft keyboard, window insets, and IME mirror sync are unavailable and
+those calls return `LNV_ERR_UNSUPPORTED` (unless the bridge already received a table via
+`lnv_platform_android_entry_start`). Custom hosts supplying their own `GameActivity_onCreate`
+should prefer `lnv_platform_android_attach_activity_ex` with
+`lnv_android_entry_default_agdk_ops()`. Passing NULL clears the current thread's binding.
 
 @thread native-lunivect-thread
 @ownership Borrows `game_activity` (caller guarantees lifetime exceeds `LnvPlatform`).
 @return LNV_OK, or LNV_ERR_UNSUPPORTED on non-Android platforms.
+@stability experimental
+
+#### `LnvAndroidAgdkOps`
+
+```c
+typedef struct LnvAndroidAgdkOps {
+    uint32_t size; /* = sizeof(LnvAndroidAgdkOps) */
+    int32_t (*get_density_dpi)(void *activity);
+    void (*get_window_insets)(void *activity, int32_t insets_type, int32_t out_ltrb[4]);
+    bool (*is_soft_keyboard_visible)(void *activity);
+    void (*show_soft_input)(void *activity, uint32_t flags);
+    void (*hide_soft_input)(void *activity, uint32_t flags);
+    void (*set_ime_editor_info)(void *activity, uint32_t input_type,
+                                uint32_t action_id, uint32_t ime_options);
+    void (*set_text_input_state)(void *activity, const char *mutf8, int32_t mutf8_len,
+                                 int32_t sel_start, int32_t sel_end,
+                                 int32_t comp_start, int32_t comp_end);
+} LnvAndroidAgdkOps;
+```
+
+AGDK callback table supplied by `Lunivect::AndroidEntry` (`lunivect_android_entry`) so
+`liblunivect.so` can invoke `GameActivity_*` helpers linked into the application's native
+library without pulling `GameActivity.cpp` into `liblunivect.so`.
+
+`size` must be at least `sizeof(LnvAndroidAgdkOps)` (v1) and every v1 callback must be non-NULL;
+future trailing fields are gated by `size`. Applications using the default
+`lunivect_android_entry` module do not populate this directly.
+@stability experimental
+
+#### `lnv_platform_android_attach_activity_ex`
+
+```c
+LNV_API LnvResult lnv_platform_android_attach_activity_ex(void *game_activity,
+                                                          const LnvAndroidAgdkOps *ops);
+```
+
+Bind `game_activity` (a `GameActivity *`) and an optional validated AGDK callback table `ops`
+to the calling native thread before `lnv_platform_create(..., LNV_PLATFORM_BACKEND_ANDROID, ...)`.
+
+Passing `ops == NULL` is equivalent to `lnv_platform_android_attach_activity(game_activity)`
+(soft keyboard, insets, and IME mirror calls return `LNV_ERR_UNSUPPORTED` if the bridge has no
+table). When `ops != NULL`, `ops->size` must be at least the v1 struct size and every required
+callback must be non-NULL or `LNV_ERR_INVALID_ARGUMENT` is returned. Passing
+`game_activity == NULL` clears the current thread's binding.
+
+@thread native-lunivect-thread
+@ownership Borrows `game_activity`; copies `ops` internally when non-NULL.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_UNSUPPORTED on non-Android platforms.
 @stability experimental
 
 #### `lnv_platform_android_app_data_dir`
@@ -2041,4 +2130,25 @@ count (including NUL) to `*out_len` (when non-NULL) and returns `LNV_ERR_LIMIT_E
 @ownership Borrows `platform`; writes into caller-owned `buf`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION,
         LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_UNSUPPORTED on non-Android platforms.
+@stability experimental
+
+#### `lnv_platform_android_entry_start`
+
+```c
+LNV_API LnvResult lnv_platform_android_entry_start(void *game_activity,
+                                                   const void *saved_state,
+                                                   size_t saved_state_size,
+                                                   const LnvAndroidAgdkOps *ops,
+                                                   void (*main_fn)(void *game_activity,
+                                                                   const void *saved_state,
+                                                                   size_t saved_state_size));
+```
+
+Default Android entry bridge invoked by `GameActivity_onCreate` in `lunivect_android_entry`.
+Validates and copies the required `ops` table, installs lifecycle/input callbacks on
+`game_activity`, copies `saved_state`, and spawns the native Lunivect thread running `main_fn`.
+@thread android-ui-thread (inside `GameActivity_onCreate`)
+@ownership Borrows `game_activity` and `ops` (table copied internally); copies `saved_state`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO,
+        or LNV_ERR_UNSUPPORTED on non-Android platforms.
 @stability experimental

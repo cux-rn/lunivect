@@ -327,8 +327,8 @@ typedef uint32_t LnvBackEdge;
 #define LNV_BACK_EDGE_RIGHT 2u
 
 typedef struct LnvBackEventData {
-    LnvBackPhase phase;
-    LnvBackEdge edge;
+    LnvBackPhase phase; /* @stability experimental */
+    LnvBackEdge edge;   /* @stability experimental */
     float progress;  /* [0.0, 1.0] for PREDICTIVE_PROGRESS, else 0.0 */
     float touch_x;   /* DIP in window coords, or 0 if hardware key */
     float touch_y;   /* DIP in window coords, or 0 if hardware key */

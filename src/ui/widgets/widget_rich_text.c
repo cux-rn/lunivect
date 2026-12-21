@@ -752,7 +752,16 @@ static LnvResult lnv_wrt_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     LnvRect cr;
     LnvTextLayout *layout;
     if (st == NULL || n == NULL || io_info == NULL) return LNV_ERR_STALE_HANDLE;
-    if (sub_id == 0u) return LNV_OK;
+    if (sub_id == 0u) {
+        uint32_t s0 = st->sel_anchor < st->sel_caret ? st->sel_anchor : st->sel_caret;
+        uint32_t s1 = st->sel_anchor > st->sel_caret ? st->sel_anchor : st->sel_caret;
+        if (s0 > st->plain_len) s0 = (uint32_t)st->plain_len;
+        if (s1 > st->plain_len) s1 = (uint32_t)st->plain_len;
+        io_info->text_sel_start = s0;
+        io_info->text_sel_end = s1;
+        io_info->has_text_selection = true;
+        return LNV_OK;
+    }
     sp = lnv_wrt_span_by_link_sub_(st, sub_id);
     if (sp == NULL) return LNV_ERR_NOT_FOUND;
 
@@ -1015,19 +1024,33 @@ LnvResult lnv_rich_text_get_plain_text(const LnvUi *ui, LnvNode node,
                                        char *out_buf, size_t buf_cap, size_t *out_len)
 {
     LnvUiRichTextState_ *st = NULL;
+    size_t copy_len;
+    bool truncated = false;
     LnvResult r;
+    if (out_len != NULL) *out_len = 0u;
+    if (out_buf == NULL && buf_cap > 0u) return LNV_ERR_INVALID_ARGUMENT;
     if (out_len == NULL) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_wrt_resolve_(ui, node, &st, NULL);
     if (r != LNV_OK) return r;
-    *out_len = st->plain_len;
-    if (out_buf == NULL || buf_cap < st->plain_len + 1u) {
+    if (out_buf == NULL || buf_cap == 0u) {
         return LNV_ERR_LIMIT_EXCEEDED;
     }
-    if (st->plain_len > 0u && st->plain_text != NULL) {
-        memcpy(out_buf, st->plain_text, st->plain_len);
+    copy_len = st->plain_len;
+    if (copy_len > buf_cap - 1u) {
+        copy_len = buf_cap - 1u;
+        if (st->plain_text != NULL) {
+            while (copy_len > 0u && (((unsigned char)st->plain_text[copy_len]) & 0xC0u) == 0x80u) {
+                copy_len--;
+            }
+        }
+        truncated = true;
     }
-    out_buf[st->plain_len] = '\0';
-    return LNV_OK;
+    if (copy_len > 0u && st->plain_text != NULL) {
+        memcpy(out_buf, st->plain_text, copy_len);
+    }
+    out_buf[copy_len] = '\0';
+    *out_len = copy_len;
+    return truncated ? LNV_ERR_LIMIT_EXCEEDED : LNV_OK;
 }
 
 /* ==== Registration =========================================================================== */

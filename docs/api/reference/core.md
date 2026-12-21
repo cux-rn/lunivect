@@ -1821,8 +1821,8 @@ Screen edge origin for predictive back gestures (RFC-0025 §2.2). @stability exp
 
 ```c
 typedef struct LnvBackEventData {
-    LnvBackPhase phase;
-    LnvBackEdge edge;
+    LnvBackPhase phase; /* @stability experimental */
+    LnvBackEdge edge;   /* @stability experimental */
     float progress;  /* [0.0, 1.0] for PREDICTIVE_PROGRESS, else 0.0 */
     float touch_x;   /* DIP in window coords, or 0 if hardware key */
     float touch_y;   /* DIP in window coords, or 0 if hardware key */

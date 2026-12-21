@@ -2014,7 +2014,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     }
     if (LNV_DESC_HAS(desc, LnvAppDesc, theme_options) && desc->theme_options != NULL) {
         size_t copy_n;
-        if (desc->theme_options->size < sizeof(uint32_t)) {
+        if (desc->theme_options->size < sizeof(app->theme_options)) {
             lnv_theme_release(app->user_theme);
             lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
             return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,

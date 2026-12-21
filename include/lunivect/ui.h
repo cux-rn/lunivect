@@ -123,7 +123,8 @@ typedef struct LnvUiHostServices {
                                         LnvViewportId viewport, uint64_t *out_host_win_id);
     void (*destroy_floating_window)(void *user, uint64_t host_win_id);
     LnvResult (*set_text_input_viewport)(void *user, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
-    /* Optional extended text-input callback (RFC-0025 §5.2; checked via LNV_DESC_HAS). */
+    /* Optional extended text-input callback (RFC-0025 §5.2; checked via LNV_DESC_HAS).
+     * @stability experimental */
     LnvResult (*set_text_input_ex)(void *user, LnvViewportId viewport, const LnvTextInputConfig *cfg);
 } LnvUiHostServices;
 

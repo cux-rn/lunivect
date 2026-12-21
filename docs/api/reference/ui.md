@@ -184,7 +184,8 @@ typedef struct LnvUiHostServices {
                                         LnvViewportId viewport, uint64_t *out_host_win_id);
     void (*destroy_floating_window)(void *user, uint64_t host_win_id);
     LnvResult (*set_text_input_viewport)(void *user, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
-    /* Optional extended text-input callback (RFC-0025 §5.2; checked via LNV_DESC_HAS). */
+    /* Optional extended text-input callback (RFC-0025 §5.2; checked via LNV_DESC_HAS).
+     * @stability experimental */
     LnvResult (*set_text_input_ex)(void *user, LnvViewportId viewport, const LnvTextInputConfig *cfg);
 } LnvUiHostServices;
 ```
@@ -868,6 +869,14 @@ typedef struct LnvModelVtbl {
     LnvResult (*subscribe)(LnvModel *model, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token);
     void (*unsubscribe)(LnvModel *model, uint64_t token);
 } LnvModelVtbl;
+```
+
+#### `LnvModel`
+
+```c
+struct LnvModel {
+    const LnvModelVtbl *vtbl;         /* embed as the first member of your model */
+};
 ```
 
 #### `LnvStoreDesc`
@@ -3001,6 +3010,14 @@ typedef struct LnvListModelVtbl {
 } LnvListModelVtbl;
 ```
 
+#### `LnvListModel`
+
+```c
+struct LnvListModel {
+    const LnvListModelVtbl *vtbl;     /* embed as the first member of your list model */
+};
+```
+
 #### `LnvListSelectionEventArgs`
 
 ```c
@@ -3507,9 +3524,11 @@ LNV_API LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t b
                                          char *out_buf, size_t buf_cap, size_t *out_written);
 ```
 
-Copy UTF-8 bytes starting at `byte_offset` into `out_buf` (NUL-terminated).
-When `out_buf == NULL` or `buf_cap < remaining + 1`, writes the remaining byte count
-(excluding NUL) to `*out_written` and returns `LNV_ERR_LIMIT_EXCEEDED`.
+Copy UTF-8 bytes starting at `byte_offset` into `out_buf` (always NUL-terminated when `buf_cap > 0`).
+Copies up to `min(remaining, buf_cap - 1)` bytes rounded down to a UTF-8 codepoint boundary, writes
+the actual copied byte count (excluding NUL) to `*out_written`, and returns `LNV_ERR_LIMIT_EXCEEDED`
+when truncated (including `buf_cap == 0`, which writes `0`). Use `lnv_text_area_byte_length()` to
+query total length and advance `byte_offset` to read large documents in chunks.
 @thread ui-thread
 @ownership Borrows `ui`; writes into caller-owned `out_buf` and `*out_written`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (including `byte_offset > doc_len`), LNV_ERR_STALE_HANDLE,
@@ -3858,8 +3877,9 @@ LNV_API LnvResult lnv_rich_text_get_plain_text(const LnvUi *ui, LnvNode node,
 ```
 
 Copy concatenated plain UTF-8 text into caller buffer (NUL-terminated when `buf_cap > 0`).
-When `out_buf` is NULL or `buf_cap < required + 1`, writes required byte count (excluding NUL)
-into `*out_len` and returns `LNV_ERR_LIMIT_EXCEEDED`.
+Copies up to `min(total, buf_cap - 1)` bytes rounded down to a UTF-8 codepoint boundary, writes
+the actual copied byte count (excluding NUL) into `*out_len`, and returns `LNV_ERR_LIMIT_EXCEEDED`
+when truncated (including `buf_cap == 0`, which writes `0`).
 @thread ui-thread
 @ownership Borrows `ui`; writes into caller-owned `out_buf` and `*out_len`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED,
@@ -3916,6 +3936,14 @@ typedef struct LnvTreeModelVtbl {
     LnvResult (*subscribe)(LnvTreeModel *model, LnvTreeModelChangedFn fn, void *user, uint64_t *out_token);
     void (*unsubscribe)(LnvTreeModel *model, uint64_t token);
 } LnvTreeModelVtbl;
+```
+
+#### `LnvTreeModel`
+
+```c
+struct LnvTreeModel {
+    const LnvTreeModelVtbl *vtbl;
+};
 ```
 
 #### `LnvTreeViewDelegate`
@@ -4363,6 +4391,14 @@ typedef struct LnvPropertySourceVtbl {
 } LnvPropertySourceVtbl;
 ```
 
+#### `LnvPropertySource`
+
+```c
+struct LnvPropertySource {
+    const LnvPropertySourceVtbl *vtbl;
+};
+```
+
 #### `lnv_property_grid_set_source`
 
 ```c
@@ -4643,8 +4679,10 @@ LNV_API LnvResult lnv_dock_space_active_panel(const LnvUi *ui, LnvNode dock,
                                               char *out_buf, size_t buf_cap, size_t *out_len);
 ```
 
-Copy the active panel's UTF-8 `panel_id` into `out_buf` (NUL-terminated). If `buf_cap` is too
-small, returns `LNV_ERR_LIMIT_EXCEEDED` and writes the required byte count (excluding NUL) to `*out_len`.
+Copy the active panel's UTF-8 `panel_id` into `out_buf` (NUL-terminated when `buf_cap > 0`).
+Copies up to `min(id_len, buf_cap - 1)` bytes rounded down to a UTF-8 codepoint boundary, writes
+the actual copied byte count (excluding NUL) to `*out_len`, and returns `LNV_ERR_LIMIT_EXCEEDED`
+when truncated (including `buf_cap == 0`, which writes `0`).
 @thread ui-thread
 @ownership Borrows `ui`; writes caller buffer `out_buf` and optional `*out_len`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED,

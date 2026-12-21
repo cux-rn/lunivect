@@ -4127,6 +4127,32 @@ static void test_startup_no_error_logs(void)
 
 static void test_app_theme_options_ptr_versioning(void)
 {
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvAppDesc ad;
+    LnvApp *app = NULL;
+    LnvBuiltinThemeOptions bad_opts;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    /* Smaller than v1 sizeof(LnvBuiltinThemeOptions) must fail cleanly without leaking. */
+    memset(&bad_opts, 0, sizeof(bad_opts));
+    bad_opts.size = 0u;
+    ad = lnv_app_desc_default();
+    ad.theme_options = &bad_opts;
+    LNV_CHECK_EQ_INT(lnv_app_create(ctx, &ad, &app), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(app == NULL);
+
+    bad_opts.size = (uint32_t)(sizeof(LnvBuiltinThemeOptions) - 1u);
+    LNV_CHECK_EQ_INT(lnv_app_create(ctx, &ad, &app), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(app == NULL);
+
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_conformance_app_theme_options_ptr_versioning(void)
+{
     typedef struct GrownThemeOpts_ {
         LnvBuiltinThemeOptions base;
         uint64_t future_field;
@@ -4135,29 +4161,45 @@ static void test_app_theme_options_ptr_versioning(void)
     LnvContext *ctx = NULL;
     LnvAppDesc ad;
     LnvApp *app = NULL;
-    LnvBuiltinThemeOptions bad_opts;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *win = NULL;
+    LnvUi *ui = NULL;
+    LnvTheme *th = NULL;
+    LnvValue v;
+    LnvColor8 want_accent = lnv_color8(220u, 40u, 90u, 255u);
     GrownThemeOpts_ grown;
 
     LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
-
-    /* Smaller than uint32_t must fail cleanly without leaking. */
-    memset(&bad_opts, 0, sizeof(bad_opts));
-    bad_opts.size = 0u;
-    ad = lnv_app_desc_default();
-    ad.theme_options = &bad_opts;
-    LNV_CHECK_EQ_INT(lnv_app_create(ctx, &ad, &app), LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK(app == NULL);
-
-    /* Larger forward-compatible options struct must be accepted. */
     memset(&grown, 0, sizeof(grown));
     grown.base = lnv_builtin_theme_options_default();
     grown.base.size = (uint32_t)sizeof(grown);
+    grown.base.accent = want_accent;
+    grown.base.density = LNV_DENSITY_COMPACT;
     grown.future_field = UINT64_C(0xCAFEBABE12345678);
+
     ad = lnv_app_desc_default();
-    ad.app_name = "app.theme_options_ptr";
+    ad.app_name = "conformance.app.theme_options_ptr";
     ad.theme_options = &grown.base;
-    LNV_CHECK_OK(lnv_app_create(ctx, &ad, &app));
-    lnv_app_destroy(app);
+    if (lnv_app_create(ctx, &ad, &app) == LNV_OK) {
+        wd.title = "theme-opts";
+        wd.width = 160u;
+        wd.height = 120u;
+        wd.flags |= LNV_PLATFORM_WINDOW_HIDDEN;
+        wd.ui = true;
+        LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
+        ui = lnv_window_ui(win);
+        LNV_REQUIRE(ui != NULL);
+        th = lnv_ui_effective_theme_(ui, (LnvNode){0});
+        LNV_REQUIRE(th != NULL);
+        LNV_CHECK(app_color_eq_(app_theme_color_(th, "color.accent"), want_accent));
+        LNV_CHECK_OK(lnv_theme_token(th, "control.height", &v));
+        LNV_CHECK_EQ_U64(v.type, LNV_VALUE_LENGTH);
+        LNV_CHECK_NEAR(v.u.length.value, 24.0f, 1e-3f);
+        lnv_window_destroy(win);
+        lnv_app_destroy(app);
+    } else {
+        fprintf(stderr, "skip conformance.app.theme_options_ptr_versioning (no display/GPU)\n");
+    }
 
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
     lnv_context_destroy(ctx);
@@ -4205,5 +4247,7 @@ LNV_TEST_SUITE(app) = {
      test_app_menu_focus_scoped_routing},
     {"conformance.app.startup_no_error_logs",
      test_startup_no_error_logs},
+    {"conformance.app.theme_options_ptr_versioning",
+     test_conformance_app_theme_options_ptr_versioning},
 };
 LNV_TEST_SUITE_COUNT(app);

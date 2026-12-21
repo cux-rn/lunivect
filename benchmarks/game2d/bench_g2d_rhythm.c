@@ -234,7 +234,7 @@ int main(int argc, char **argv)
         LnvAllocStats st_before, st_after;
         LnvG2dLoopResult lr;
         LnvRender2DTarget tgt;
-        LnvRender2DStats rstats;
+        LnvRender2DStats rstats = lnv_render2d_stats_init();
         LnvCanvas *cv = NULL;
         LnvGpuFrameTiming timing;
         int64_t t0, t_sim, t_end;

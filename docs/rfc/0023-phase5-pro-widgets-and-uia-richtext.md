@@ -102,6 +102,11 @@
   LNV_API LnvResult lnv_text_area_byte_length(const LnvUi *ui, LnvNode node, size_t *out_len);
   LNV_API LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t byte_offset,
                                            char *out_buf, size_t buf_cap, size_t *out_written);
+  /* 统一截断拷贝契约（2026-12-21 定案，同时适用于 lnv_text_area_get_text /
+   * lnv_rich_text_get_plain_text / lnv_dock_space_active_panel）：在 UTF-8 码点边界上拷贝
+   * min(可读字节, buf_cap - 1)，以 NUL 结尾，*out_written/*out_len 写实际拷贝字节数；
+   * 发生截断或 buf_cap == 0（写 0）时返回 LNV_ERR_LIMIT_EXCEEDED。大文档通过移动 byte_offset
+   * 分段读完，总长度用 lnv_text_area_byte_length 查询。 */
   LNV_API LnvResult lnv_text_area_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);
   LNV_API LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);
   LNV_API LnvResult lnv_text_area_replace_range(LnvUi *ui, LnvNode node, LnvTextRange range,
@@ -1062,8 +1067,9 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
 
   /**
    * Copy concatenated plain UTF-8 text into caller buffer (NUL-terminated when buf_cap > 0).
-   * When out_buf is NULL or buf_cap < required + 1, writes required byte count (excluding NUL)
-   * into *out_len and returns LNV_ERR_LIMIT_EXCEEDED.
+   * Copies up to min(total, buf_cap - 1) bytes rounded down to a UTF-8 codepoint boundary,
+   * writes actual copied byte count (excluding NUL) into *out_len, and returns
+   * LNV_ERR_LIMIT_EXCEEDED when truncated (including buf_cap == 0, which writes 0).
    * @thread ui-thread
    * @ownership borrows ui; writes into caller-owned out_buf and *out_len
    * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_LIMIT_EXCEEDED

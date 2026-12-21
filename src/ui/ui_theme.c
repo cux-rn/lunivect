@@ -608,7 +608,7 @@ LnvResult lnv_theme_create_builtin(LnvContext *ctx, LnvBuiltinTheme which, const
     *out_theme = NULL;
     if (options != NULL) {
         size_t copy_n;
-        if (options->size < sizeof(uint32_t)) {
+        if (options->size < sizeof(opts)) {
             return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_theme_create_builtin: invalid options");
         }
         copy_n = options->size < sizeof(opts) ? options->size : sizeof(opts);
