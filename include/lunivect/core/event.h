@@ -26,6 +26,11 @@ typedef uint32_t LnvEventType;
 #define LNV_EVENT_THEME_CHANGED 0x102u       /* light/dark preference changed */
 #define LNV_EVENT_SYSTEM_PREFS_CHANGED 0x103u /* system appearance/accessibility prefs changed (RFC-0026 §6.1) */
 #define LNV_EVENT_LOCALE_CHANGED 0x104u      /* preferred system locales changed (RFC-0026 §6.1) */
+#define LNV_EVENT_WILL_ENTER_BACKGROUND 0x105u /* app about to become invisible: drain GPU (RFC-0025 §2.2) */
+#define LNV_EVENT_DID_ENTER_BACKGROUND 0x106u  /* app is no longer visible (RFC-0025 §2.2) */
+#define LNV_EVENT_WILL_ENTER_FOREGROUND 0x107u /* app about to become visible (RFC-0025 §2.2) */
+#define LNV_EVENT_DID_ENTER_FOREGROUND 0x108u  /* app is active in foreground again (RFC-0025 §2.2) */
+#define LNV_EVENT_LOW_MEMORY 0x109u            /* OS memory pressure; u.low_memory (RFC-0025 §2.2) */
 /* windows (window_id set; LnvWindowEventData) */
 #define LNV_EVENT_WINDOW_SHOWN 0x200u
 #define LNV_EVENT_WINDOW_HIDDEN 0x201u
@@ -43,6 +48,8 @@ typedef uint32_t LnvEventType;
 #define LNV_EVENT_WINDOW_LEAVE_FULLSCREEN 0x20Du
 #define LNV_EVENT_WINDOW_POINTER_ENTER 0x20Eu
 #define LNV_EVENT_WINDOW_POINTER_LEAVE 0x20Fu
+#define LNV_EVENT_SURFACE_CREATED 0x210u       /* native render surface ready/recreated (RFC-0025 §2.2) */
+#define LNV_EVENT_SURFACE_DESTROYED 0x211u     /* native render surface detached; device kept (RFC-0025 §2.2) */
 /* keyboard and text (LnvKeyEventData, LnvTextEventData, LnvTextEditingEventData) */
 #define LNV_EVENT_KEY_DOWN 0x300u
 #define LNV_EVENT_KEY_UP 0x301u
@@ -210,6 +217,15 @@ typedef struct LnvFileDialogEventData {
     LnvResult result;             /* LNV_OK (also when cancelled), or why the dialog failed */
 } LnvFileDialogEventData;
 
+typedef uint32_t LnvMemoryPressureLevel;
+#define LNV_MEM_PRESSURE_MODERATE 0u
+#define LNV_MEM_PRESSURE_HIGH     1u
+#define LNV_MEM_PRESSURE_CRITICAL 2u
+
+typedef struct LnvLowMemoryEventData {
+    LnvMemoryPressureLevel level;
+} LnvLowMemoryEventData; /* 4 B, align 4 */
+
 typedef struct LnvTrayEventData {
     uint32_t tray_id;
     uint32_t item_id;
@@ -234,6 +250,7 @@ typedef struct LnvEvent {
         LnvDropEventData drop;
         LnvDragOutEventData drag_out;
         LnvFileDialogEventData dialog;
+        LnvLowMemoryEventData low_memory;
         LnvTrayEventData tray;
         LnvUserEventData user;
     } u;

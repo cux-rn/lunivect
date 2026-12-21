@@ -7,6 +7,7 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/platform.h"
+#include "lunivect/platform_android.h"
 #include "platform_internal.h"
 
 #include <math.h>
@@ -4066,6 +4067,26 @@ static void test_host_ki297_native_bcp47_converters(void)
     lnv_strbuf_destroy(&sb);
 }
 
+static void test_host_android_stubs_and_backend(void)
+{
+#if !defined(__ANDROID__)
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    char buf[64];
+    size_t len = 123u;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity(NULL), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_android_app_data_dir(NULL, buf, sizeof(buf), &len), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_U64(len, 0u);
+    pd.backend = LNV_PLATFORM_BACKEND_ANDROID;
+    LNV_CHECK_EQ_INT(lnv_platform_create(ctx, &pd, &p), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(p == NULL);
+    lnv_context_destroy(ctx);
+#endif
+}
+
 typedef struct MockSysPrefsState_ {
     LnvSystemPrefs value;
     LnvResult ret;
@@ -4734,6 +4755,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.batch3_prD_fixes", test_host_batch3_prD_fixes},
     {"platform.host.locale_direction_and_preferred_locales", test_host_locale_direction_and_preferred_locales},
     {"platform.host.ki297_native_bcp47_converters", test_host_ki297_native_bcp47_converters},
+    {"platform.host.android_stubs_and_backend", test_host_android_stubs_and_backend},
     {"platform.host.system_prefs_and_helpers", test_host_system_prefs_and_helpers},
     {"platform.host.tray_validation_atomic_and_lifecycle", test_host_tray_validation_atomic_and_lifecycle},
     {"platform.host.outgoing_dnd_validation_lifecycle_and_cancel",
