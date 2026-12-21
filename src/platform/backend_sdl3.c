@@ -2038,7 +2038,7 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
 #endif
     out->tray = lnv_sdl_tray_supported_();
 #if defined(__APPLE__)
-    out->app_menu = lnv_sdl_(p)->app_menu_state != NULL;
+    out->app_menu = ((const LnvSdl_ *)p->be_state)->app_menu_state != NULL;
 #else
     out->app_menu = false;
 #endif
