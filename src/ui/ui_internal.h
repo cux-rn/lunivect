@@ -528,6 +528,7 @@ struct LnvUi {
     LnvNode main_ime_node;
     LnvRect main_ime_caret_local;
     uint64_t ime_session_gen;    /* bumped on focus/viewport/IME-close transitions (KI-182) */
+    uint64_t focus_edit_version; /* bumped on focus/text-edit-target changes (RFC-0026 §7.1) */
     bool ui_destroying;
     LnvViewportId in_event_viewport;
     bool has_in_event_viewport;
@@ -729,6 +730,7 @@ LNV_EXTERN_C_BEGIN
 bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
+uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
 LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
 const LnvUiViewport_ *lnv_ui_viewport_find_const_(const LnvUi *ui, LnvViewportId viewport);

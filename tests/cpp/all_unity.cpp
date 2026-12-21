@@ -40,6 +40,7 @@
 #include "../../src/platform/system_prefs.c"
 #include "../../src/platform/tray.c"
 #include "../../src/platform/drag_out.c"
+#include "../../src/platform/app_menu.c"
 #include "../../src/platform/clipboard_bmp.c"
 #include "../../src/platform/backend_host.c"
 #if defined(_WIN32)

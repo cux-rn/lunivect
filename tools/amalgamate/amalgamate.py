@@ -102,6 +102,13 @@ EXTRA_BACKENDS = [
         "desc": "macOS native Cocoa system preferences backend (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_sdl3.c on macOS",
     },
     {
+        "module": "platform",
+        "out": "backends/lunivect_platform_app_menu_cocoa.m",
+        "source": "src/platform/app_menu_cocoa.m",
+        "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
+        "desc": "macOS native Cocoa global NSMenu backend (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_sdl3.c on macOS",
+    },
+    {
         "module": "text",
         "out": "backends/lunivect_text_win.cpp",
         "source": "src/text/platform_win.cpp",

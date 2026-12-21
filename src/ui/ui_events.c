@@ -1133,6 +1133,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         uint32_t i;
         bool vp_ime_active = false;
         ui->ime_session_gen++;
+        ui->focus_edit_version++;
         if (viewport == LNV_VIEWPORT_MAIN) {
             ui->main_window_focused = false;
         } else {
@@ -1695,6 +1696,7 @@ void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
     if (ui->focused_node.id == n->self_handle.id) {
         ui->focused_node.id = 0u;
         ui->ime_session_gen++;
+        ui->focus_edit_version++;
     }
     if (ui->main_ime_node.id == n->self_handle.id) {
         ui->main_ime_wanted = false;
@@ -2110,6 +2112,11 @@ LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId vi
     return lnv_ui_push_event_viewport_impl_(ui, viewport, event, true, "lnv_ui_push_native_event_viewport_for_app_");
 }
 
+uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui)
+{
+    return ui != NULL ? ui->focus_edit_version : 0ull;
+}
+
 LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event)
 {
     return lnv_ui_push_event_viewport(ui, LNV_VIEWPORT_MAIN, event);
@@ -2427,6 +2434,7 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
 
         ui->focused_node = node;
         ui->ime_session_gen++;
+        ui->focus_edit_version++;
         if (node.id != 0u) {
             lnv_ui_viewport_record_focus_(ui, node);
         }
