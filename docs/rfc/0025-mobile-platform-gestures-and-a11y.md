@@ -224,7 +224,7 @@ typedef struct LnvAudioRouteEventData {
    */
   void lnv_android_main(void *game_activity, const void *saved_state, size_t saved_state_size);
   ```
-  - **谁导出 `GameActivity_onCreate`**：默认由 `Lunivect::Platform` 内的 Android 入口胶水单元（`src/platform/backend_android_entry.c`，CMake 开关 `LNV_ANDROID_DEFAULT_ENTRY` 默认 `ON`）导出 `GameActivity_onCreate`：安装 AGDK 回调、启动 Lunivect 原生线程、自动完成线程局部 `GameActivity*` 绑定并调用用户实现的 `lnv_android_main`。需要自定义 `GameActivity_onCreate` 的嵌入式宿主可关闭 `LNV_ANDROID_DEFAULT_ENTRY=OFF`，在自有原生线程中显式调用 `lnv_platform_android_attach_activity(game_activity)`。
+  - **谁导出 `GameActivity_onCreate`**：默认由静态库 `Lunivect::AndroidEntry`（`lunivect_android_entry`，含 `src/platform/backend_android_entry.c` 与锁定版 `lnv_agdk`；CMake 开关 `LNV_ANDROID_DEFAULT_ENTRY` 默认 `ON`）导出 `GameActivity_onCreate`：安装 AGDK 回调、启动 Lunivect 原生线程、自动完成线程局部 `GameActivity*` 绑定并调用用户实现的 `lnv_android_main`。需要自定义 `GameActivity_onCreate` 的嵌入式宿主可关闭 `LNV_ANDROID_DEFAULT_ENTRY=OFF`（此时 `lunivect_android_entry` 仍会构建并提供 `lnv_android_entry_default_agdk_ops()` 与 AGDK，仅不导出 `GameActivity_onCreate`），在自有原生线程中显式调用 `lnv_platform_android_attach_activity_ex(game_activity, lnv_android_entry_default_agdk_ops())`（或传入自定义并经校验的 `LnvAndroidAgdkOps`）。旧签名 `lnv_platform_android_attach_activity(game_activity)` 等价于 `ops == NULL`：若桥接尚未通过 `lnv_platform_android_entry_start` 获得回调表，软键盘、window insets 与 IME 镜像同步均不可用，相关调用返回 `LNV_ERR_UNSUPPORTED`。
   - **同进程 Activity 重建**：当 `onDestroy` 触发时，Java 主线程投递 `LNV_EVENT_TERMINATING` 并等待旧 Lunivect 线程退出完毕；若系统在同一进程内再次创建 Activity，`GameActivity_onCreate` 启动新的 Lunivect 线程并再次调用 `lnv_android_main`。
 - **两条强制同步回调（Java 主线程必须等待 Lunivect 线程处理完毕再返回）**：
   1. **表面销毁（`onNativeWindowDestroyed`）**：`include/lunivect/gpu.h` 要求 `LnvGpuSwapchain` 存活期间底层原生表面（`ANativeWindow*`）必须持续有效。Java 主线程必须入队 `LNV_EVENT_SURFACE_DESTROYED`、唤醒 Lunivect 线程，并**阻塞等待 Lunivect 线程完成 `lnv_gpu_wait_idle` + `lnv_gpu_swapchain_destroy` 后发回完成信号，方可返回**（禁止超时跳过，避免在活交换链下销毁 `ANativeWindow` 引发驱动崩溃）。
@@ -970,7 +970,8 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
 1. **AGDK 源码入库**（遵循 `docs/architecture/14-dependencies.md`）：将 Google AGDK `games-activity` 与 `games-text-input`（Apache-2.0）锁定提交源码入库 `third_party/agdk/`，记录 SHA-256 至 `third_party/MANIFEST.json` 与 `THIRD_PARTY_NOTICES.txt`；以 **NDK r30 + `c++_static`** 编译，最低 **API 26**。
 2. **`include/lunivect/platform_android.h` 最小入口绑定**（不向公共 `platform.h` 泄漏 JNI 头文件）：
    - `lnv_android_main(void *game_activity, const void *saved_state, size_t saved_state_size)`（见 §3.1.1）；
-   - `lnv_platform_android_attach_activity(void *game_activity)`（嵌入式自定义 `GameActivity_onCreate` 绑定用）；
+   - `lnv_platform_android_attach_activity(void *game_activity)`（嵌入式自定义 `GameActivity_onCreate` 绑定用，等价于 `attach_activity_ex(..., NULL)`；无回调表时软键盘、insets 与 IME 镜像返回 `LNV_ERR_UNSUPPORTED`）；
+   - `lnv_platform_android_attach_activity_ex(void *game_activity, const LnvAndroidAgdkOps *ops)` 与由 `lunivect_android_entry` 静态库提供（不含 `LNV_API`、不在 `liblunivect.so` 内）的 `lnv_android_entry_default_agdk_ops(void)`（Claude 2026-12-21 确认，`@stability experimental`）；
    - `lnv_platform_android_app_data_dir(LnvPlatform *p, char *buf, size_t cap, size_t *out_len)`（返回应用私有 `internalDataPath`，用于设置/缓存，与 SAF 用户文档严格区分）。
 3. **示例与模板 `AndroidManifest.xml` 强制 `configChanges`**：
    - 示例应用与模板的 `<activity>` 必须声明：
@@ -993,7 +994,7 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
    - **Prefab AAR**：`tools/android/package_aar.py` 生成标准 Prefab v2 `.aar`（`AndroidManifest.xml` 包名 `org.lunivect.sdk`、Prefab 包名 `lunivect`，未来发布 Maven 时沿用同一套坐标；不含 `<activity>` 声明）：
      - `classes.jar`：离线用 `javac`（字节码目标 ≤ Java 11）编译锁定版本 AGDK（`abacb923`）的 `com.google.androidgamesdk.GameActivity`、`com.google.androidgamesdk.gametextinput.*` 以及 `org.lunivect.platform.LnvBackHelper`；消费方使用本 AAR 时**不得**再依赖 `androidx.games:games-activity`。
      - Prefab 模块一 `lunivect`：`jni/{arm64-v8a,x86_64}/liblunivect.so`（`static: false`、`stl: "none"`）+ 公开头文件。
-     - Prefab 模块二 `lunivect_android_entry`：`libs/android.{arm64-v8a,x86_64}/liblunivect_android_entry.a`（`static: true`，含 `backend_android_entry.c` 与锁定版 `lnv_agdk`），导出 `GameActivity_onCreate` 并经 `LnvAndroidAgdkOps` / `lnv_platform_android_entry_start`（`@stability experimental`，PR #366 新增待架构确认）桥接 `liblunivect.so`。
+     - Prefab 模块二 `lunivect_android_entry`：`libs/android.{arm64-v8a,x86_64}/liblunivect_android_entry.a`（`static: true`，`stl: "c++_static"`，含 `backend_android_entry.c` 与锁定版 `lnv_agdk`），在 `LNV_ANDROID_DEFAULT_ENTRY=ON` 时导出 `GameActivity_onCreate`，在 `ON`/`OFF` 下均提供 `lnv_android_entry_default_agdk_ops()`，并经 `LnvAndroidAgdkOps` / `lnv_platform_android_entry_start` / `lnv_platform_android_attach_activity_ex`（`@stability experimental`，Claude 2026-12-21 确认）桥接 `liblunivect.so`。消费方必须使用 **`ANDROID_STL=c++_static`**，1.0 不支持 `c++_shared` 消费方。
 
 ### 10.2 iOS：UIKit / Metal / ProMotion 120 Hz / `PrivacyInfo.xcprivacy` / `XCFramework`
 

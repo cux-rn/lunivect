@@ -1596,6 +1596,28 @@ foreach(t ${LNV_FUZZ_TARGETS})
     endif()
 endforeach()
 
+# ---- Android: custom GameActivity_onCreate compile/link check (RFC-0025 §3.1.1, §10.1) ------
+# Compiles backend_android_entry.c with LNV_ANDROID_DEFAULT_ENTRY=0 alongside a custom
+# GameActivity_onCreate calling attach_activity_ex(..., lnv_android_entry_default_agdk_ops()).
+if(ANDROID AND TARGET lnv_agdk AND TARGET Lunivect::Platform)
+    add_library(lnv_android_custom_entry_compile SHARED
+        platform/android_custom_entry_compile.c
+        ${PROJECT_SOURCE_DIR}/src/platform/backend_android_entry.c)
+    set_target_properties(lnv_android_custom_entry_compile PROPERTIES LINKER_LANGUAGE CXX)
+    target_compile_definitions(lnv_android_custom_entry_compile PRIVATE
+        LNV_PLATFORM_HAS_ANDROID=1
+        LNV_ANDROID_DEFAULT_ENTRY=0)
+    target_link_libraries(lnv_android_custom_entry_compile PRIVATE
+        Lunivect::Platform
+        lnv_agdk
+        android
+        log)
+    target_link_options(lnv_android_custom_entry_compile PRIVATE
+        "-Wl,-z,max-page-size=16384"
+        "-Wl,-u,GameActivity_onCreate")
+    lnv_apply_defaults(lnv_android_custom_entry_compile)
+endif()
+
 # ---- Android: the device's GPU instead of a software rasterizer ----------------------------
 # Android has no software Vulkan driver (lavapipe), so the Vulkan tests and Golden scenes run on
 # the device's hardware driver and are compared with the lavapipe references (T1-AND-01).

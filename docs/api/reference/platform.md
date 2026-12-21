@@ -1975,33 +1975,16 @@ LNV_API LnvResult lnv_platform_android_attach_activity(void *game_activity);
 Bind `game_activity` (a `GameActivity *`) to the calling native thread so
 `lnv_platform_create(..., LNV_PLATFORM_BACKEND_ANDROID, ...)` attaches to its lifecycle bridge.
 
-Standalone apps using the default `Lunivect::AndroidEntry` (`LNV_ANDROID_DEFAULT_ENTRY=ON`)
-do not need to call this directly; custom hosts supplying their own `GameActivity_onCreate`
-call it on their native owner thread before `lnv_platform_create`.
-Passing NULL clears the current thread's binding.
+Equivalent to `lnv_platform_android_attach_activity_ex(game_activity, NULL)`: no AGDK callback
+table is supplied, so soft keyboard, window insets, and IME mirror sync are unavailable and
+those calls return `LNV_ERR_UNSUPPORTED` (unless the bridge already received a table via
+`lnv_platform_android_entry_start`). Custom hosts supplying their own `GameActivity_onCreate`
+should prefer `lnv_platform_android_attach_activity_ex` with
+`lnv_android_entry_default_agdk_ops()`. Passing NULL clears the current thread's binding.
 
 @thread native-lunivect-thread
 @ownership Borrows `game_activity` (caller guarantees lifetime exceeds `LnvPlatform`).
 @return LNV_OK, or LNV_ERR_UNSUPPORTED on non-Android platforms.
-@stability experimental
-
-#### `lnv_platform_android_app_data_dir`
-
-```c
-LNV_API LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, size_t cap,
-                                                    size_t *out_len);
-```
-
-Copy the Android application's private internal data directory (`internalDataPath`, UTF-8)
-for settings and caches (distinct from user documents opened via SAF).
-
-If `buf` is NULL or `cap` is too small for the NUL-terminated path, writes the required byte
-count (including NUL) to `*out_len` (when non-NULL) and returns `LNV_ERR_LIMIT_EXCEEDED`.
-
-@thread platform-thread
-@ownership Borrows `platform`; writes into caller-owned `buf`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION,
-        LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_UNSUPPORTED on non-Android platforms.
 @stability experimental
 
 #### `LnvAndroidAgdkOps`
@@ -2026,7 +2009,49 @@ AGDK callback table supplied by `Lunivect::AndroidEntry` (`lunivect_android_entr
 `liblunivect.so` can invoke `GameActivity_*` helpers linked into the application's native
 library without pulling `GameActivity.cpp` into `liblunivect.so`.
 
-Applications using the default `lunivect_android_entry` module do not populate this directly.
+`size` must be at least `sizeof(LnvAndroidAgdkOps)` (v1) and every v1 callback must be non-NULL;
+future trailing fields are gated by `size`. Applications using the default
+`lunivect_android_entry` module do not populate this directly.
+@stability experimental
+
+#### `lnv_platform_android_attach_activity_ex`
+
+```c
+LNV_API LnvResult lnv_platform_android_attach_activity_ex(void *game_activity,
+                                                          const LnvAndroidAgdkOps *ops);
+```
+
+Bind `game_activity` (a `GameActivity *`) and an optional validated AGDK callback table `ops`
+to the calling native thread before `lnv_platform_create(..., LNV_PLATFORM_BACKEND_ANDROID, ...)`.
+
+Passing `ops == NULL` is equivalent to `lnv_platform_android_attach_activity(game_activity)`
+(soft keyboard, insets, and IME mirror calls return `LNV_ERR_UNSUPPORTED` if the bridge has no
+table). When `ops != NULL`, `ops->size` must be at least the v1 struct size and every required
+callback must be non-NULL or `LNV_ERR_INVALID_ARGUMENT` is returned. Passing
+`game_activity == NULL` clears the current thread's binding.
+
+@thread native-lunivect-thread
+@ownership Borrows `game_activity`; copies `ops` internally when non-NULL.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_UNSUPPORTED on non-Android platforms.
+@stability experimental
+
+#### `lnv_platform_android_app_data_dir`
+
+```c
+LNV_API LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, size_t cap,
+                                                    size_t *out_len);
+```
+
+Copy the Android application's private internal data directory (`internalDataPath`, UTF-8)
+for settings and caches (distinct from user documents opened via SAF).
+
+If `buf` is NULL or `cap` is too small for the NUL-terminated path, writes the required byte
+count (including NUL) to `*out_len` (when non-NULL) and returns `LNV_ERR_LIMIT_EXCEEDED`.
+
+@thread platform-thread
+@ownership Borrows `platform`; writes into caller-owned `buf`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION,
+        LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_UNSUPPORTED on non-Android platforms.
 @stability experimental
 
 #### `lnv_platform_android_entry_start`
@@ -2042,7 +2067,7 @@ LNV_API LnvResult lnv_platform_android_entry_start(void *game_activity,
 ```
 
 Default Android entry bridge invoked by `GameActivity_onCreate` in `lunivect_android_entry`.
-Copies the optional `ops` table (when non-NULL), installs lifecycle/input callbacks on
+Validates and copies the required `ops` table, installs lifecycle/input callbacks on
 `game_activity`, copies `saved_state`, and spawns the native Lunivect thread running `main_fn`.
 @thread android-ui-thread (inside `GameActivity_onCreate`)
 @ownership Borrows `game_activity` and `ops` (table copied internally); copies `saved_state`.

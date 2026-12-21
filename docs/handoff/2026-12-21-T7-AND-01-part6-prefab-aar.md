@@ -47,3 +47,22 @@
   - 备注：首轮手机端自动化脚本在 `input tap 300 400` 时未产生 `TOUCH` 事件，改为在确认窗口获得焦点后执行 `tap 800 500` 与 `swipe 400 400 900 500 200` 均成功触发 `TOUCH down/up`。
 - 未测试项：尚未在 `x86_64` Android 模拟器运行；尚未接入 `ci.yml` 与 `check_release.py`。
 - 附注（沿用原记录）：Part 5（AAudio）已在上述双真机完成 `lnv_audio_tests audio.` 32/32 通过验证。
+
+## 4. 审查跟进（2026-12-21，`issuecomment-7904281459` 接口定案与小改）
+
+- **回调表严格校验**：新增 `lnv_and_validate_agdk_ops_`（`src/platform/backend_android.c`），在 `lnv_platform_android_entry_start` 与 `lnv_platform_android_attach_activity_ex`（`ops != NULL` 时）校验 `ops->size >= sizeof(LnvAndroidAgdkOps)` 且 7 个必需回调均非 `NULL`，否则返回 `LNV_ERR_INVALID_ARGUMENT`（更大 `size` 按 v1 字段拷贝，兼容未来尾部追加）。移除原全局 `g_lnv_and_agdk_ops_buf_`，改由 `entry_start` 直接写入桥接结构并用线程局部覆盖状态支持 `attach_activity_ex`。
+- **自定义入口支持（`LNV_ANDROID_DEFAULT_ENTRY=OFF`）**：
+  - `include/lunivect/platform_android.h`：新增 `LNV_API LnvResult lnv_platform_android_attach_activity_ex(void *game_activity, const LnvAndroidAgdkOps *ops)` 与非 `LNV_API`（仅由静态库 `lunivect_android_entry` 提供、不在 `liblunivect.so` 中）的 `const LnvAndroidAgdkOps *lnv_android_entry_default_agdk_ops(void)`；`lnv_platform_android_attach_activity` 等价于 `ops == NULL`（无回调表时 `text_input` / `window_insets` 能力报告为 `false`，相关调用返回 `LNV_ERR_UNSUPPORTED`）。
+  - `src/platform/CMakeLists.txt` & `src/platform/backend_android_entry.c`：Android 下始终构建 `lunivect_android_entry` 并提供 `lnv_android_entry_default_agdk_ops()`，`LNV_ANDROID_DEFAULT_ENTRY=OFF` 仅隐藏 `GameActivity_onCreate`。
+  - `tests/platform/android_custom_entry_compile.c` & `tests/CMakeLists.txt`：新增 Android 编译链接用例 `lnv_android_custom_entry_compile`（以 `-DLNV_ANDROID_DEFAULT_ENTRY=0` 编译 `backend_android_entry.c`，自定义 `GameActivity_onCreate` 调用 `attach_activity_ex(activity, lnv_android_entry_default_agdk_ops())`）。
+  - `tests/platform/test_platform_host.c`：扩充 `platform.host.android_stubs_and_backend`，覆盖 `NULL` `ops`、过小 `size`、全部 7 个必需回调为 `NULL`、以及更大 `size` 向前兼容路径（`mock_agdk_*` 置于 `#if !defined(__ANDROID__)` 内避免 Android 未使用函数警告）。
+- **文档与生成物**：
+  - `docs/rfc/0025-mobile-platform-gestures-and-a11y.md` §3.1.1 / §10.1 更新为“Claude 2026-12-21 确认”并补齐 `attach_activity_ex`、`lnv_android_entry_default_agdk_ops` 与 `ANDROID_STL=c++_static` 要求；
+  - `DECISIONS.md` 登记 2026-12-21 定案记录；
+  - `tools/metagen/skill_rules.md` 写明消费方必须使用 `ANDROID_STL=c++_static`（1.0 不支持 `c++_shared`），并重新生成 `SKILL.md`、`llms-full.txt`、`schemas/api.schema.json`、`docs/api/reference/`。
+- **跟进验证结果**：
+  - `check_abi.py --check` 通过（`716` 基线函数、`1017` 基线常量、`249` experimental 类型）；`check_repo.py` 除本机缺 DXC 1.9.2609 的 9 个着色器生成器外无报错。
+  - `win-msvc-debug` 与 `win-clang-debug`：`lnv_platform_tests platform.host.` **31/31 通过**，`lnv_all_cpp_unity` 编译通过。
+  - Android NDK r30（`arm64-v8a`、`x86_64`）：`lunivect`、`lunivect_android_entry`、`lnv_agdk`、`lnv_android_custom_entry_compile` 全部编译链接通过；`arm64/liblunivect.so` 零 C++ 导出，导出 `lnv_platform_android_entry_start` 与 `lnv_platform_android_attach_activity_ex`，**不含** `lnv_android_entry_default_agdk_ops`；`liblnv_android_custom_entry_compile.so` 导出 `GameActivity_onCreate` 并链接 `lnv_platform_android_attach_activity_ex`。
+  - 独立 `-DLNV_ANDROID_DEFAULT_ENTRY=OFF` 构建（`arm64-v8a`）：`liblunivect_android_entry.a` 保留 `lnv_android_entry_default_agdk_ops` 且不含 `GameActivity_onCreate`。
+  - 重新确定性打包 AAR 两次字节一致（`53,806,703` 字节，SHA-256 `25b831b20e770d22a8fb4424e5fb67be1d8c82381c42aa7745f0e4de9165a395`），AAR 与离线构建的消费端 APK（`BUILD SUCCESSFUL in 13s`）均通过 `check_16k_alignment.py`（4 个 ELF 镜像）。

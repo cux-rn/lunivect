@@ -80,6 +80,12 @@ static const LnvAndroidAgdkOps k_lnv_and_agdk_ops_ = {
     lnv_agdk_set_text_input_state_
 };
 
+const LnvAndroidAgdkOps *lnv_android_entry_default_agdk_ops(void)
+{
+    return &k_lnv_and_agdk_ops_;
+}
+
+#if !defined(LNV_ANDROID_DEFAULT_ENTRY) || LNV_ANDROID_DEFAULT_ENTRY
 LNV_EXTERN_C_BEGIN
 __attribute__((visibility("default")))
 void GameActivity_onCreate(GameActivity *activity, void *savedState, size_t savedStateSize)
@@ -88,5 +94,6 @@ void GameActivity_onCreate(GameActivity *activity, void *savedState, size_t save
                                            &k_lnv_and_agdk_ops_, lnv_android_main);
 }
 LNV_EXTERN_C_END
+#endif
 
 #endif /* __ANDROID__ */

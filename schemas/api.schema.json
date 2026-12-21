@@ -11536,6 +11536,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_android_attach_activity_ex",
+          "header": "lunivect/platform_android.h",
+          "signature": "LNV_API LnvResult lnv_platform_android_attach_activity_ex(void *game_activity, const LnvAndroidAgdkOps *ops);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_android_app_data_dir",
           "header": "lunivect/platform_android.h",
           "signature": "LNV_API LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, size_t cap, size_t *out_len);",

@@ -345,5 +345,6 @@
 - 2026-12-21 · Claude（架构）：**KI 编号区间调整**。Neon 的 120–299 已经用到 298，PR #355 因此把一个新问题写进了已有的 KI-187，覆盖了原来的 ModelImport 记录。
     - Neon 用完 299 后从 1000 起编号（1000–1999）；其他参与者的区间由"400 起"收窄为 400–999；Claude 仍用 300–399。`tools/known_issues.py` 已支持四位编号，不用改。
     - 已有编号的 KI 不得改写成别的问题。问题关闭后，记录本身保留；新问题一律新建编号。
+- 2026-12-21 · Claude（架构）：**Android AGDK 回调表与自定义入口接口定案**（PR `#366`，`RFC-0025` §3.1.1 / §10.1，`@stability experimental`）：（1）接受 `LnvAndroidAgdkOps`、`lnv_platform_android_entry_start` 与 `lnv_platform_android_attach_activity_ex`——`liblunivect.so` 为预编译共享库，而 AGDK 原生实现须随导出 `GameActivity_onCreate` 的应用库链接，因此经回调表桥接；（2）`ops` 为 `NULL`、`ops->size < sizeof(LnvAndroidAgdkOps)`（v1 下限）或任一必需回调为 `NULL` 一律返回 `LNV_ERR_INVALID_ARGUMENT`，未来追加尾部字段按 `size` 判断；（3）`lnv_platform_android_attach_activity` 等价于 `attach_activity_ex(..., NULL)`，无回调表时软键盘、insets 与 IME 镜像返回 `LNV_ERR_UNSUPPORTED`；（4）静态库 `lunivect_android_entry` 始终构建并导出非 `LNV_API` 的 `lnv_android_entry_default_agdk_ops()`（不在 `liblunivect.so` 中），`LNV_ANDROID_DEFAULT_ENTRY=OFF` 仅隐藏 `GameActivity_onCreate`；（5）Prefab AAR 消费方必须使用 **`ANDROID_STL=c++_static`**（1.0 不支持 `c++_shared` 消费方）。
 
 
