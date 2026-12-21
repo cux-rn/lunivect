@@ -36,6 +36,7 @@ TARGETS = [
     "r2d_path",
     "font",
     "text_layout",
+    "android_fonts_xml",
     "text_field",
     "text_area",
     "dock_layout",
