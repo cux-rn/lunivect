@@ -326,6 +326,82 @@ def check_abi(baseline, current):
     return errors
 
 
+def check_struct_experimental_members(root, experimental_types):
+    """RFC-0021 §4.5 (2026-12-21 A6): stable aggregates referencing experimental types must tag each member."""
+    inc_dir = pathlib.Path(root) / "include" / "lunivect"
+    if not inc_dir.is_dir() or not experimental_types:
+        return []
+    tools_docs = pathlib.Path(__file__).resolve().parents[1] / "docs"
+    if str(tools_docs) not in sys.path:
+        sys.path.insert(0, str(tools_docs))
+    import api_reference  # noqa: E402
+
+    exp_pat = re.compile(r"\b(" + "|".join(re.escape(t) for t in sorted(set(experimental_types))) + r")\b")
+    comment_re = re.compile(r"/\*.*?\*/|//.*$")
+    errors = []
+    for p in sorted(inc_dir.rglob("*.h")):
+        rel = p.relative_to(inc_dir).as_posix()
+        for it, eff_stab in api_reference.resolve_stability(api_reference.parse(p)):
+            if it[0] != "item" or eff_stab != "stable":
+                continue
+            _, name, code, _comment = it
+            stripped_lead = code.lstrip()
+            if not stripped_lead.startswith(("typedef struct", "typedef union", "struct ", "union ")):
+                continue
+            if "{" not in code:
+                continue
+            prev_exp = False
+            in_body = False
+            in_block_cmt = False
+            block_cmt_exp = False
+            for raw_ln in code.splitlines():
+                if not in_body:
+                    if "{" in raw_ln:
+                        in_body = True
+                    continue
+                if in_block_cmt:
+                    if "@stability experimental" in raw_ln:
+                        block_cmt_exp = True
+                    end_idx = raw_ln.find("*/")
+                    if end_idx >= 0:
+                        in_block_cmt = False
+                        rest = comment_re.sub("", raw_ln[end_idx + 2:]).strip()
+                        if block_cmt_exp:
+                            prev_exp = True
+                        block_cmt_exp = False
+                        if not rest:
+                            continue
+                        clean = rest
+                    else:
+                        continue
+                else:
+                    if "@stability experimental" in raw_ln:
+                        prev_exp = True
+                    stripped_no_single = comment_re.sub("", raw_ln)
+                    open_idx = stripped_no_single.find("/*")
+                    if open_idx >= 0:
+                        in_block_cmt = True
+                        block_cmt_exp = ("@stability experimental" in stripped_no_single[open_idx:])
+                        before = stripped_no_single[:open_idx].strip()
+                        if not before:
+                            continue
+                        clean = before
+                    else:
+                        clean = stripped_no_single.strip()
+                        if not clean:
+                            continue
+                m = exp_pat.search(clean)
+                if m:
+                    if "@stability experimental" not in raw_ln and not prev_exp:
+                        errors.append(
+                            f"ABI break: stable aggregate '{name}' (lunivect/{rel}) member "
+                            f"'{clean}' references experimental type '{m.group(1)}' "
+                            f"without '@stability experimental' annotation"
+                        )
+                prev_exp = False
+    return errors
+
+
 def check_repo_abi(root, allow_missing_baseline=False):
     """Entry point called by check_repo.py. Fails closed when specs/abi-1.0.json is missing
     unless allow_missing_baseline=True (for synthetic minimal-directory unit tests)."""
@@ -344,6 +420,7 @@ def check_repo_abi(root, allow_missing_baseline=False):
                 empty_base = {"stable_functions": {}, "stable_constants": {}}
                 r4_errors, _ = check_abi_detailed(empty_base, current)
                 errors.extend(r4_errors)
+                errors.extend(check_struct_experimental_members(root, current.get("experimental_types", [])))
             except (OSError, ValueError, KeyError) as exc:
                 errors.append(f"ABI check failed to load schemas/api.schema.json: {exc}")
         return errors
@@ -356,6 +433,7 @@ def check_repo_abi(root, allow_missing_baseline=False):
     except (OSError, ValueError, KeyError) as exc:
         return [f"ABI check failed to load inputs: {exc}"]
     det_errors, warnings = check_abi_detailed(baseline, current)
+    det_errors.extend(check_struct_experimental_members(root, current.get("experimental_types", [])))
     for w in warnings:
         print(w, file=sys.stderr)
     return det_errors
@@ -404,6 +482,7 @@ def main(argv=None):
         return 1
     baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
     errs, warns = check_abi_detailed(baseline, current)
+    errs.extend(check_struct_experimental_members(root, current.get("experimental_types", [])))
     for w in warns:
         print(w, file=sys.stderr)
     if errs:

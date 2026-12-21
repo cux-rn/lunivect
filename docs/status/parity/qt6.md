@@ -42,7 +42,7 @@
 | `QVector` / `QHash` / `QQueue` | 通用动态数组、哈希表与无锁队列 | implemented | `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue` | 显式分配器与溢出检查 |
 | `QString` / `QStringBuilder` / `QByteArray` | UTF-8 字符串视图、可变缓冲与驻留表 | implemented | `LnvStr`, `LnvStrBuf`, `LnvStrIntern` | 统一 UTF-8，无 UTF-16 隐式转换 |
 | `QThread` / `QMutex` / `QWaitCondition` / `QThreadPool` | 线程、锁、条件变量、信号量与任务池 | implemented | `LnvThread`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvJobPool` | 另有 `LnvAtomicU32` / `LnvAtomicU64`；优先级抢占与异步 I/O 见 `T5-REF-02` |
-| `QFile` / `QDir` / `QResource` | 文件读写、内存映射与只读资源包 | implemented | `LnvFileSystem`, `LnvDirFileSystem`, `LnvPak`, `lnv_fs_view_open` | 目录枚举/元信息与文件监听见 `T5-PAR-01` |
+| `QFile` / `QDir` / `QResource` | 文件读写、内存映射与只读资源包 | implemented | `LnvFileSystem`, `lnv_dir_file_system_create`, `LnvPak`, `lnv_fs_view_open` | 目录枚举/元信息与文件监听见 `T5-PAR-01` |
 | `QDirIterator` / `QFileInfo` / `QFileSystemWatcher` | 目录枚举、元信息查询与文件变化监听 | planned | `T5-PAR-01` | 1.0 核心：目录枚举/元信息归 `Core` fs，文件监听归 `Platform`；需 RFC |
 | `QSettings` | 分层持久化应用配置 | planned | `T5-WB-05` | `RFC-0028` 已定案三层原子写入 `LnvSettings` |
 | `QRegularExpression` | 正则表达式匹配与替换 | planned | `T5-PAR-02` | 1.0 可选 `Ext::Regex`（默认关）：线性时间引擎防灾难性回溯，先写 ADR 比较自研与现成库；`CodeEditor` 正则查找仍按 `RFC-0023` Rev6 放 1.x |

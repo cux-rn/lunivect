@@ -563,6 +563,10 @@
       "header": "lunivect/core/context.h",
       "signature": "LNV_API LnvResult lnv_context_fail(const LnvContext *ctx, LnvResult result, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);"
     },
+    "lnv_context_failv": {
+      "header": "lunivect/core/context.h",
+      "signature": "LNV_API LnvResult lnv_context_failv(const LnvContext *ctx, LnvResult result, const char *fmt, va_list args) LNV_PRINTF_FORMAT(3, 0);"
+    },
     "lnv_context_file_system": {
       "header": "lunivect/core/context.h",
       "signature": "LNV_API const LnvFileSystem *lnv_context_file_system(const LnvContext *ctx);"
@@ -590,6 +594,10 @@
     "lnv_context_log_sink": {
       "header": "lunivect/core/context.h",
       "signature": "LNV_API const LnvLogSink *lnv_context_log_sink(const LnvContext *ctx);"
+    },
+    "lnv_context_logv": {
+      "header": "lunivect/core/context.h",
+      "signature": "LNV_API void lnv_context_logv(const LnvContext *ctx, LnvLogLevel level, const char *module, const char *file, int32_t line, const char *fmt, va_list args) LNV_PRINTF_FORMAT(6, 0);"
     },
     "lnv_context_next_id": {
       "header": "lunivect/core/context.h",
@@ -655,9 +663,13 @@
       "header": "lunivect/ui.h",
       "signature": "LNV_API LnvResult lnv_dialog_open(LnvUi *ui, LnvNode dialog, LnvNode anchor);"
     },
-    "lnv_dir_file_system_init": {
+    "lnv_dir_file_system_create": {
       "header": "lunivect/core/fs.h",
-      "signature": "LNV_API LnvResult lnv_dir_file_system_init(LnvDirFileSystem *fs, const char *root);"
+      "signature": "LNV_API LnvResult lnv_dir_file_system_create(const LnvAllocator *allocator, const char *root, LnvFileSystem **out_fs);"
+    },
+    "lnv_dir_file_system_destroy": {
+      "header": "lunivect/core/fs.h",
+      "signature": "LNV_API void lnv_dir_file_system_destroy(LnvFileSystem *fs);"
     },
     "lnv_ease_eval": {
       "header": "lunivect/animation.h",
@@ -2117,7 +2129,7 @@
     },
     "lnv_store_get": {
       "header": "lunivect/ui.h",
-      "signature": "LNV_API LnvResult lnv_store_get(LnvStore *store, const char *path, LnvValue *out_value);"
+      "signature": "LNV_API LnvResult lnv_store_get(const LnvStore *store, const char *path, LnvValue *out_value);"
     },
     "lnv_store_model": {
       "header": "lunivect/ui.h",

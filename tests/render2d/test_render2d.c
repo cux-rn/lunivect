@@ -711,7 +711,7 @@ static void run_batch_and_zero_alloc(LnvGpuBackend backend)
     LnvPaint grad;
     LnvStroke st;
     LnvBoxShadow sh;
-    LnvRender2DStats stats;
+    LnvRender2DStats stats = lnv_render2d_stats_init();
     LnvAllocStats before = {0}, after = {0};
     uint32_t frame, i;
 
@@ -845,7 +845,7 @@ static void run_images(LnvGpuBackend backend)
     R2dFx f;
     LnvRender2DTarget t;
     LnvCanvas *c = NULL;
-    LnvRender2DStats stats;
+    LnvRender2DStats stats = lnv_render2d_stats_init();
     unsigned char px[R2D_SZ * R2D_SZ * 4u];
     unsigned char red8[8u * 8u * 4u];
     unsigned char blue8[8u * 8u * 4u];
@@ -1461,7 +1461,7 @@ static void run_layers_and_nested_clips(LnvGpuBackend backend)
     R2dFx f;
     LnvCanvas *c = NULL;
     LnvRender2DTarget t;
-    LnvRender2DStats st;
+    LnvRender2DStats st = lnv_render2d_stats_init();
     unsigned char px[R2D_SZ * R2D_PITCH];
     unsigned char px_direct[R2D_SZ * R2D_PITCH];
     unsigned char px_off[R2D_SZ * R2D_PITCH];
@@ -1930,7 +1930,7 @@ static void run_paths_and_clip_path(LnvGpuBackend backend)
     R2dFx f;
     LnvCanvas *c = NULL;
     LnvRender2DTarget t;
-    LnvRender2DStats st_stats;
+    LnvRender2DStats st_stats = lnv_render2d_stats_init();
     unsigned char px[R2D_SZ * R2D_PITCH];
     LnvPaint red = lnv_paint_solid(lnv_color8(240, 30, 30, 255));
     LnvPaint green = lnv_paint_solid(lnv_color8(30, 220, 60, 255));
@@ -2960,7 +2960,7 @@ static void run_glyphs(LnvGpuBackend backend)
     LnvColor8 blue = lnv_color8(24, 90, 210, 255);
     LnvCanvas *c = NULL;
     LnvRender2DTarget t;
-    LnvRender2DStats stats;
+    LnvRender2DStats stats = lnv_render2d_stats_init();
 
     LNV_REQUIRE(ttf != NULL && ttf_sz > 0u);
 
@@ -3562,7 +3562,7 @@ static void run_color_glyphs(LnvGpuBackend backend)
     R2dFx f;
     LnvRender2DDesc rdesc;
     LnvRender2DTarget t;
-    LnvRender2DStats stats;
+    LnvRender2DStats stats = lnv_render2d_stats_init();
     LnvCanvas *c = NULL;
     LnvTextEngine *eng1 = NULL, *eng2 = NULL;
     LnvFontCollection *col_v1 = NULL, *col_v0 = NULL, *col_bombs = NULL;
@@ -4892,6 +4892,37 @@ static void run_qa_audit_regressions(LnvGpuBackend backend)
 #endif
 
         r2d_fx_destroy(&f);
+    }
+
+    /* A8: LnvRender2DStats output size versioning (smaller clamps, larger writes back sizeof). */
+    {
+        typedef struct GrownStats_ {
+            LnvRender2DStats base;
+            uint64_t canary;
+        } GrownStats_;
+        struct {
+            uint32_t size;
+            uint32_t batches;
+            uint32_t canary;
+        } small_st;
+        GrownStats_ grown;
+
+        small_st.size = 8u;
+        small_st.batches = 0x12345678u;
+        small_st.canary = 0xA5A5A5A5u;
+        lnv_render2d_stats(NULL, (LnvRender2DStats *)&small_st);
+        LNV_CHECK_EQ_U64(small_st.size, 8u);
+        LNV_CHECK_EQ_U64(small_st.batches, 0u);
+        LNV_CHECK_EQ_U64(small_st.canary, 0xA5A5A5A5u);
+
+        memset(&grown, 0, sizeof(grown));
+        grown.base.size = (uint32_t)sizeof(grown);
+        grown.base.batches = 99u;
+        grown.canary = UINT64_C(0xDEADBEEFCAFEBABE);
+        lnv_render2d_stats(NULL, &grown.base);
+        LNV_CHECK_EQ_U64(grown.base.size, (uint64_t)sizeof(LnvRender2DStats));
+        LNV_CHECK_EQ_U64(grown.base.batches, 0u);
+        LNV_CHECK_EQ_U64(grown.canary, UINT64_C(0xDEADBEEFCAFEBABE));
     }
 }
 

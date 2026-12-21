@@ -27,6 +27,7 @@ typedef uint32_t LnvDiagKind;
 /**
  * Register a counter, or return the existing one with the same name.
  * @param name "<module>.<what>", e.g. "gpu.draw_calls"; 1..LNV_DIAG_NAME_MAX-1 bytes of printable ASCII.
+ * @ownership Borrows `ctx` and `name`; writes `*out_counter`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS (same name, different kind),
  *         LNV_ERR_LIMIT_EXCEEDED (LNV_DIAG_MAX_COUNTERS reached).
  * @thread any-thread
@@ -34,11 +35,11 @@ typedef uint32_t LnvDiagKind;
 LNV_API LnvResult lnv_diag_counter_register(LnvContext *ctx, const char *name, LnvDiagKind kind,
                                             LnvDiagCounter *out_counter);
 
-/** Add to a counter. Invalid ids are ignored (asserted in debug builds). @thread any-thread [realtime-safe] */
+/** Add to a counter. Invalid ids are ignored (asserted in debug builds). @thread any-thread [realtime-safe] @ownership Borrows `ctx`. @return None. */
 LNV_API void lnv_diag_counter_add(LnvContext *ctx, LnvDiagCounter counter, uint64_t amount);
-/** Set a gauge. @thread any-thread [realtime-safe] */
+/** Set a gauge. @thread any-thread [realtime-safe] @ownership Borrows `ctx`. @return None. */
 LNV_API void lnv_diag_counter_set(LnvContext *ctx, LnvDiagCounter counter, uint64_t value);
-/** Current value; 0 for invalid ids. @thread any-thread [realtime-safe] */
+/** Current value; 0 for invalid ids. @thread any-thread [realtime-safe] @ownership Borrows `ctx`. @return Counter value or 0. */
 LNV_API uint64_t lnv_diag_counter_get(const LnvContext *ctx, LnvDiagCounter counter);
 
 typedef struct LnvDiagSample {
@@ -51,6 +52,7 @@ typedef struct LnvDiagSample {
 /**
  * Copy up to `capacity` counters (in registration order) into `out`.
  * Values are read one by one, not as an atomic snapshot of all counters.
+ * @ownership Borrows `ctx`; writes caller-owned `out`.
  * @return Number of registered counters (may exceed `capacity`).
  * @thread any-thread
  */

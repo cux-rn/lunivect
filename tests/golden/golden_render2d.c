@@ -374,7 +374,7 @@ static void r2d_g_run_dpi(LnvGpuBackend backend, const char *scene_name, float s
     LnvGpuBufferDesc bd;
     LnvRender2DImageDesc idesc;
     LnvRender2DTarget t;
-    LnvRender2DStats stats;
+    LnvRender2DStats stats = lnv_render2d_stats_init();
     R2dGLog log;
     LnvLogSink sink;
     LnvContext *ctx = NULL;
@@ -850,7 +850,7 @@ static void r2d_g_run_v2_dpi(LnvGpuBackend backend, const char *scene_name, floa
     LnvRender2DShader custom_sh = {0};
     LnvRender2DTarget t;
     LnvCanvas *c = NULL;
-    LnvRender2DStats stats;
+    LnvRender2DStats stats = lnv_render2d_stats_init();
     uint32_t pitch = ((phys_sz * 4u) + 255u) & ~255u;
     unsigned char *raw = NULL;
     unsigned char *packed = NULL;
@@ -1035,7 +1035,7 @@ static void r2d_g_run_text_dpi(LnvGpuBackend backend, const char *scene_name, fl
     LnvGpuBuffer rb = {0};
     LnvRender2DTarget t;
     LnvCanvas *c = NULL;
-    LnvRender2DStats stats;
+    LnvRender2DStats stats = lnv_render2d_stats_init();
     uint32_t pitch = ((phys_sz * 4u) + 255u) & ~255u;
     unsigned char *raw = NULL;
     unsigned char *packed = NULL;
@@ -1265,7 +1265,7 @@ static void r2d_g_run_color_text_dpi(LnvGpuBackend backend, const char *scene_na
     LnvGpuBuffer rb = {0};
     LnvRender2DTarget t;
     LnvCanvas *c = NULL;
-    LnvRender2DStats stats;
+    LnvRender2DStats stats = lnv_render2d_stats_init();
     uint32_t pitch = ((phys_sz * 4u) + 255u) & ~255u;
     unsigned char *raw = NULL;
     unsigned char *packed = NULL;

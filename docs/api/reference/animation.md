@@ -35,10 +35,10 @@ typedef struct LnvAnim {
 } LnvAnim;
 ```
 
-#### `lnv_anim_is_valid`
+#### `lnv_anim_is_null`
 
 ```c
-LNV_INLINE bool lnv_anim_is_valid(LnvAnim a);
+LNV_INLINE bool lnv_anim_is_null(LnvAnim a);
 ```
 
 ### Easing Curves
@@ -832,10 +832,10 @@ typedef struct LnvTimeline {
 } LnvTimeline;
 ```
 
-#### `lnv_timeline_is_valid`
+#### `lnv_timeline_is_null`
 
 ```c
-LNV_INLINE bool lnv_timeline_is_valid(LnvTimeline tl);
+LNV_INLINE bool lnv_timeline_is_null(LnvTimeline tl);
 ```
 
 ```c
