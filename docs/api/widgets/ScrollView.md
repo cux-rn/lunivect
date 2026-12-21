@@ -3,7 +3,7 @@
 Scrollable viewport container clipping a single content child with configurable horizontal and vertical scrollbars.
 
 - **ID**: `LNV_WIDGET_SCROLL_VIEW` (`17`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_LAYOUT`
 - **Category**: `layout` · **Content**: `single` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
@@ -16,6 +16,6 @@ Scrollable viewport container clipping a single content child with configurable 
 
 ## Events
 
-| Name | Macro | Routing | Description |
-|---|---|---|---|
-| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | Raised when scrollOffset changes. |
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | — | Raised when scrollOffset changes. |

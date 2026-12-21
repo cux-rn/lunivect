@@ -3,7 +3,7 @@
 Numeric spin box with double-precision internal state, locale-independent parsing, and step rounding.
 
 - **ID**: `LNV_WIDGET_SPIN_BOX` (`36`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_PRO`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties
@@ -18,10 +18,10 @@ Numeric spin box with double-precision internal state, locale-independent parsin
 
 ## Events
 
-| Name | Macro | Routing | Description |
-|---|---|---|---|
-| `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | Raised on user interaction when value changes. |
-| `onValueCommitted` | `LNV_UI_EVENT_VALUE_COMMITTED` | `bubble` | Raised when a user edit or step commits. |
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | — | Raised on user interaction when value changes. |
+| `onValueCommitted` | `LNV_UI_EVENT_VALUE_COMMITTED` | `bubble` | — | Raised when a user edit or step commits. |
 
 ## States
 

@@ -3,7 +3,7 @@
 Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition.
 
 - **ID**: `LNV_WIDGET_TEXT_FIELD` (`22`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_BASIC`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
@@ -18,10 +18,10 @@ Single-line text input widget with Unicode grapheme editing, selection, clipboar
 
 ## Events
 
-| Name | Macro | Routing | Description |
-|---|---|---|---|
-| `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | Raised when committed text changes. |
-| `onSubmit` | `LNV_UI_EVENT_SUBMIT` | `bubble` | Raised when the user presses Enter. |
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | — | Raised when committed text changes. |
+| `onSubmit` | `LNV_UI_EVENT_SUBMIT` | `bubble` | — | Raised when the user presses Enter. |
 
 ## States
 

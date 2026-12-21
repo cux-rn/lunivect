@@ -3,7 +3,7 @@
 Horizontal flex-like linear layout container with optional wrapping and baseline alignment.
 
 - **ID**: `LNV_WIDGET_ROW` (`16`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_LAYOUT`
 - **Category**: `layout` · **Content**: `multiple` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties

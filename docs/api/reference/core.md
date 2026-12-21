@@ -1036,7 +1036,7 @@ typedef struct LnvContext LnvContext;
 #define LNV_CONTEXT_TRACK_ALLOCATIONS 0x1u  /* wrap the allocator; report leaks on destroy */
 #define LNV_CONTEXT_CHECK_THREAD 0x2u       /* owner-thread checks in API entry points (default in debug) */
 #define LNV_CONTEXT_PANIC_ON_LEAK 0x4u      /* panic in lnv_context_destroy if anything leaked */
-#define LNV_CONTEXT_JOB_THREADS 0x8u        /* start a worker pool when `jobs` is NULL (App sets this) */
+#define LNV_CONTEXT_JOB_THREADS 0x8u        /* start a worker pool when `jobs` is NULL (set explicitly; App does not enable this) */
 ```
 
 Context flags
@@ -1978,6 +1978,8 @@ SPDX-License-Identifier: MIT
 
 Paths are UTF-8 with '/' separators. Resource paths (res://) are relative paths that are
 normalized and must never escape their root (docs/security/01-threat-model.md T3, T8).
+Note: LnvFileSystem 1.0 covers read/map/seek only (no directory enumeration or stat);
+use OS directory APIs when enumerating files.
 @stability stable
 
 ```c
@@ -3604,6 +3606,13 @@ typedef struct LnvPakOpenDesc {
     uint32_t flags;       /* 0 or LNV_PAK_SKIP_ENTRY_CRC */
     bool     copy_memory; /* lnv_pak_open_memory only: true = copy caller bytes */
 } LnvPakOpenDesc;
+```
+
+#### `lnv_pak_open_desc_default`
+
+```c
+LNV_INLINE LnvPakOpenDesc lnv_pak_open_desc_default(void)
+;
 ```
 
 ```c

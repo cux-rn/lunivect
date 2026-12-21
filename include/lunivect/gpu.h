@@ -452,6 +452,17 @@ typedef struct LnvGpuBufferDesc {
     const char *debug_name;       /* optional, copied */
 } LnvGpuBufferDesc;
 
+LNV_INLINE LnvGpuBufferDesc lnv_gpu_buffer_desc_default(void)
+{
+    LnvGpuBufferDesc d;
+    d.size = (uint32_t)sizeof(LnvGpuBufferDesc);
+    d.byte_size = 0u;
+    d.usage = 0u;
+    d.memory = LNV_GPU_MEMORY_GPU;
+    d.debug_name = NULL;
+    return d;
+}
+
 /**
  * @param initial_data NULL or `byte_size` bytes (GPU memory only).
  * @thread owner thread
@@ -524,6 +535,22 @@ typedef struct LnvGpuTextureDesc {
     LnvGpuTextureDimension dimension;   /* 0 = 2D */
     uint32_t array_layers;        /* 2D: 0/1; 2D_ARRAY: 1..max; CUBE: 0/6; CUBE_ARRAY: 6*N */
 } LnvGpuTextureDesc;
+
+LNV_INLINE LnvGpuTextureDesc lnv_gpu_texture_desc_default(void)
+{
+    LnvGpuTextureDesc d;
+    d.size = (uint32_t)sizeof(LnvGpuTextureDesc);
+    d.format = LNV_GPU_FORMAT_UNDEFINED;
+    d.width = 0u;
+    d.height = 0u;
+    d.mip_levels = 0u;
+    d.sample_count = 0u;
+    d.usage = 0u;
+    d.debug_name = NULL;
+    d.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    d.array_layers = 0u;
+    return d;
+}
 
 /**
  * Initial content of mip 0: rows of width * bytes_per_pixel bytes, `row_pitch` apart.
@@ -659,6 +686,24 @@ typedef struct LnvGpuSamplerDesc {
     LnvGpuCompareOp compare;
 } LnvGpuSamplerDesc;
 
+LNV_INLINE LnvGpuSamplerDesc lnv_gpu_sampler_desc_default(void)
+{
+    LnvGpuSamplerDesc d;
+    d.size = (uint32_t)sizeof(LnvGpuSamplerDesc);
+    d.min_filter = 0u;
+    d.mag_filter = 0u;
+    d.mip_filter = 0u;
+    d.address_u = 0u;
+    d.address_v = 0u;
+    d.address_w = 0u;
+    d.min_lod = 0.0f;
+    d.max_lod = 0.0f;
+    d.max_anisotropy = 0u;
+    d.debug_name = NULL;
+    d.compare = 0u;
+    return d;
+}
+
 /** Create a sampler object. @thread owner thread @ownership Caller owns `*out_sampler`; destroy with `lnv_gpu_sampler_destroy`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD. */
 LNV_API LnvResult lnv_gpu_sampler_create(LnvGpuDevice *device, const LnvGpuSamplerDesc *desc, LnvGpuSampler *out_sampler);
 /** Invalidate the handle now; released after last possible GPU use. @thread owner thread @ownership Releases `sampler`. @return None. */
@@ -722,6 +767,25 @@ typedef struct LnvGpuShaderDesc {
     uint32_t workgroup_size[3];   /* LNV_GPU_STAGE_COMPUTE: [numthreads(x,y,z)] >= 1; non-CS: {0, 0, 0} */
     LnvGpuShaderFlags flags;      /* LNV_GPU_SHADER_FLAG_* (STORAGE_TEXTURES_WRITE_ONLY required in lnv_gpu_shader_create and lnv_gpu_compute_pipeline_create if binding storage textures) */
 } LnvGpuShaderDesc;
+
+LNV_INLINE LnvGpuShaderDesc lnv_gpu_shader_desc_default(void)
+{
+    LnvGpuShaderDesc d;
+    d.size = (uint32_t)sizeof(LnvGpuShaderDesc);
+    d.stage = 0u;
+    d.format = 0u;
+    d.code = NULL;
+    d.code_size = 0u;
+    d.entry_point = NULL;
+    d.bindings = NULL;
+    d.binding_count = 0u;
+    d.debug_name = NULL;
+    d.workgroup_size[0] = 0u;
+    d.workgroup_size[1] = 0u;
+    d.workgroup_size[2] = 0u;
+    d.flags = 0u;
+    return d;
+}
 
 /** Create a shader object from compiled bytecode/source. @thread owner thread @ownership Caller owns `*out_shader`; destroy with `lnv_gpu_shader_destroy`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD. */
 LNV_API LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *desc, LnvGpuShader *out_shader);
@@ -866,6 +930,27 @@ typedef struct LnvGpuPipelineDesc {
     const LnvGpuDepthStencilState *depth_stencil;
 } LnvGpuPipelineDesc;
 
+LNV_INLINE LnvGpuPipelineDesc lnv_gpu_pipeline_desc_default(void)
+{
+    LnvGpuPipelineDesc d;
+    d.size = (uint32_t)sizeof(LnvGpuPipelineDesc);
+    d.vertex_shader.id = 0u;
+    d.fragment_shader.id = 0u;
+    d.vertex_buffers = NULL;
+    d.vertex_buffer_count = 0u;
+    d.attributes = NULL;
+    d.attribute_count = 0u;
+    d.topology = 0u;
+    d.cull_mode = 0u;
+    d.front_face = 0u;
+    d.color_targets = NULL;
+    d.color_target_count = 0u;
+    d.sample_count = 0u;
+    d.debug_name = NULL;
+    d.depth_stencil = NULL;
+    return d;
+}
+
 /**
  * Create a graphics pipeline. The bindings of both shaders are merged into the pipeline layout;
  * the same (group, binding) declared with different kinds is an error. The shaders may be
@@ -936,6 +1021,23 @@ typedef struct LnvGpuSwapchainDesc {
     LnvGpuPresentMode present_mode;
     const char *debug_name;
 } LnvGpuSwapchainDesc;
+
+LNV_INLINE LnvGpuSwapchainDesc lnv_gpu_swapchain_desc_default(void)
+{
+    LnvGpuSwapchainDesc d;
+    d.size = (uint32_t)sizeof(LnvGpuSwapchainDesc);
+    d.surface.kind = LNV_NATIVE_SURFACE_NONE;
+    d.surface.display = NULL;
+    d.surface.window = NULL;
+    d.surface.window_id = 0u;
+    d.surface.layer = NULL;
+    d.width = 0u;
+    d.height = 0u;
+    d.format = LNV_GPU_FORMAT_UNDEFINED;
+    d.present_mode = LNV_GPU_PRESENT_FIFO;
+    d.debug_name = NULL;
+    return d;
+}
 
 /** Create a swapchain targeting `desc->surface`. @thread owner thread @ownership Caller owns `*out_swapchain`; destroy with `lnv_gpu_swapchain_destroy` before `device` and the native surface. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD. */
 LNV_API LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDesc *desc,

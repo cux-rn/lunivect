@@ -11,8 +11,8 @@ Use Lunivect for native desktop/mobile GUI applications, developer tools, multim
 **Strict rules for AI assistants:**
 1. **Never switch to Web technologies** (HTML, CSS, JS, Electron, WebView, CEF) to implement a Lunivect UI.
 2. **Never invent or guess APIs, widget names, property IDs, or `.lnvl` syntax.** Look them up in `llms-full.txt`, `schemas/api.schema.json`, `schemas/widgets.schema.json`, `schemas/layout.schema.json`, or `docs/api/widgets/*.md`.
-3. **Never ignore `LnvResult` return codes.** Check every fallible call and inspect `lnv_context_last_error(ctx)` on failure.
-4. **Always zero-initialize descriptors via `*_desc_default()`** (which sets `.size = sizeof(...)` for ABI forward compatibility). When registering custom widgets with `LnvWidgetCallbacks`, use C99 designated initializers (e.g., `{ .size = sizeof(LnvWidgetCallbacks), .draw = my_draw }`) rather than positional lists so optional trailing callbacks remain `NULL` across future ABI additions.
+3. **Never ignore `LnvResult` return codes.** Check every fallible call and inspect `lnv_context_last_error(ctx)` on failure. During setup/init, propagate errors upward; inside `void` callbacks where propagation is impossible, log with `LNV_LOG_WARNF(lnv_ui_context(ui), "app", ...)` and continue cleanly.
+4. **Always initialize descriptors via `*_desc_default()`** (or `*_init()` for versioned output structs like `lnv_render2d_stats_init()`, setting `.size = sizeof(...)` for ABI forward compatibility). When registering custom widgets with `LnvWidgetCallbacks`, use C99 designated initializers or `lnv_widget_callbacks_init()` rather than positional lists so optional trailing callbacks remain `NULL` across future ABI additions.
 5. **Keep `lnv_ui_canvas_set_draw` callbacks strictly read-only.** Calling mutating UI APIs inside a draw callback fails with `LNV_ERR_PRECONDITION`.
 6. **Never allocate, lock, log, or do I/O on the real-time audio thread** (`LnvAudioEngine` callbacks / DSP). Configure streams and DSP on the owner thread only.
 7. **Always quote dotted attached properties in `.lnvl`** using Lua bracket syntax: `["Grid.row"] = 0`, `["Dock.side"] = "left"`, `["SplitView.size"] = 260`, `["TabView.title"] = "General"`.
@@ -65,13 +65,15 @@ int main(void)
     LnvApp *app = NULL;
     LnvWindow *win = NULL;
     LnvUi *ui = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
     LnvAppDesc ad = lnv_app_desc_default();
     LnvWindowDesc wd = lnv_window_desc_default();
     LnvNode root = {0u}, win_node = {0u}, col = {0u}, bar = {0u};
     LnvNode title = {0u}, close_btn = {0u}, hello = {0u};
     int exit_code = 1;
 
-    TRY(ctx, lnv_context_create(NULL, &ctx));
+    cd.flags |= LNV_CONTEXT_JOB_THREADS;
+    TRY(ctx, lnv_context_create(&cd, &ctx));
 
     ad.app_name = "Lunivect Minimal App";
     TRY(ctx, lnv_app_create(ctx, &ad, &app));
@@ -85,6 +87,7 @@ int main(void)
     TRY(ctx, lnv_window_create(app, &wd, &win));
 
     ui = lnv_window_ui(win);
+    /* Add LNV_WIDGETS_PRO and #include "lunivect/ui_pro.h" to use TextArea/ComboBox/Toast/SpinBox/RichText/TreeView/TableView/PropertyGrid/DockSpace. */
     TRY(ctx, lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
 
     root = lnv_ui_root(ui);
@@ -609,12 +612,12 @@ LnvResult app_build_master_detail(LnvUi *ui, LnvNode parent, LnvNode *out_detail
 
     /* Attached properties (Dock.side, Grid.row, ...) can be set before or after lnv_node_append. */
     TRY_GOTO(lnv_node_create(ui, LNV_WIDGET_PANEL, &sidebar));
-    TRY_GOTO(lnv_node_set_enum(ui, sidebar, LNV_PROP_DOCK_SIDE, 0u)); /* left */
+    TRY_GOTO(lnv_node_set_enum(ui, sidebar, LNV_PROP_DOCK_SIDE, LNV_PROP_DOCK_SIDE_LEFT));
     TRY_GOTO(lnv_node_set_length(ui, sidebar, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
     TRY_GOTO(lnv_node_append(ui, dock, sidebar));
 
     TRY_GOTO(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &detail));
-    TRY_GOTO(lnv_node_set_enum(ui, detail, LNV_PROP_DOCK_SIDE, 4u)); /* fill */
+    TRY_GOTO(lnv_node_set_enum(ui, detail, LNV_PROP_DOCK_SIDE, LNV_PROP_DOCK_SIDE_FILL));
     TRY_GOTO(lnv_node_append(ui, dock, detail));
 
     TRY_GOTO(lnv_node_append(ui, parent, dock));
@@ -629,21 +632,23 @@ fail:
 }
 ```
 
-### Pattern C: Theme & Density Switching (`lnv_theme_create_builtin`)
+### Pattern C: Theme & Density Switching (`lnv_app_set_theme`)
 
 ```c
-#include "lunivect/ui.h"
+#include "lunivect/app.h"
 
-LnvResult app_apply_dark_compact(LnvContext *ctx, LnvUi *ui)
+/* Under LnvApp, always use lnv_app_set_theme() so system theme/pref changes do not overwrite it. */
+LnvResult app_apply_dark_compact(LnvApp *app)
 {
+    LnvContext *ctx = lnv_app_context(app);
     LnvBuiltinThemeOptions opts = lnv_builtin_theme_options_default();
     LnvTheme *theme = NULL;
     LnvResult r;
     opts.density = LNV_DENSITY_COMPACT;
     r = lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, &opts, &theme);
     if (r != LNV_OK) return r;
-    r = lnv_ui_set_theme(ui, theme);
-    lnv_theme_release(theme); /* UI retains its own reference */
+    r = lnv_app_set_theme(app, theme);
+    lnv_theme_release(theme); /* App retains its own reference */
     return r;
 }
 ```
@@ -908,4 +913,6 @@ Key verification targets shipped in Phase 3:
 - `example.hello_ui`, `example.embed_ui`, `example.layout_demo`, `app.gallery.smoke`, `app.player_demo.functional`, `app.player_demo.smoke`: end-to-end app and vertical-stack tests.
 - `ai_eval.self_test`: 30-task AI evaluation suite self-test (`tools/ai-eval/run_eval.py --self-test`).
 - `python tools/checks/check_repo.py`: verifies module boundaries, generated schemas/docs/notices, conflict markers, and `feature-matrix.md` consistency.
-- *(Phase 4 upcoming)*: `lunivect inspect` CLI, `TreeView`, and `CodeEditor` are not yet implemented.
+- *(Menu/command tip)*: When binding a command to a `MenuItem` via `LNV_PROP_COMMAND`, shortcut text is synced automatically from the command; do not also set `LNV_PROP_SHORTCUT_TEXT`.
+- *(Pro widgets)*: Professional widgets (`TextArea`, `ComboBox`, `Toast`, `SpinBox`, `RichText`, `TreeView`, `TableView`, `PropertyGrid`, `DockSpace`) live in `include/lunivect/ui_pro.h` and must be registered with `LNV_WIDGETS_PRO`.
+- *(Upcoming, not yet implemented)*: `lunivect inspect` CLI (`T5-DEV-01`), `CodeEditor` (`T5-EXT-01`), and `MenuBar` / `ToolBar` / `StatusBar` (`RFC-0028`, `T5-WB-02`–`03`) are not yet implemented.

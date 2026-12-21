@@ -568,6 +568,14 @@ static void lnv_wtb_ensure_col_visible_(LnvUi *ui, LnvNode table_view, const Lnv
     }
 }
 
+static void lnv_wtb_emit_selection_change_(LnvUi *ui, LnvNode table_view, const LnvUiTableViewState_ *st)
+{
+    LnvListSelectionEventArgs args;
+    args.primary_index = st->primary_selected;
+    args.selected_count = (uint32_t)lnv_hashmap_u64_count(&st->selected_keys);
+    (void)lnv_uiev_dispatch_ext_(ui, table_view, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, &args);
+}
+
 static LnvResult lnv_wtb_select_range_(LnvUi *ui, LnvNode table_view, LnvUiTableViewState_ *st,
                                        uint32_t from_row, uint32_t to_row, uint32_t primary_row)
 {
@@ -596,7 +604,7 @@ static LnvResult lnv_wtb_select_range_(LnvUi *ui, LnvNode table_view, LnvUiTable
     st->selected_keys = next;
     st->primary_selected = primary_row;
     st->primary_key = lnv_wtb_row_key_(st->model, primary_row);
-    (void)lnv_uiev_dispatch_ext_(ui, table_view, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+    lnv_wtb_emit_selection_change_(ui, table_view, st);
     lnv_ui_mark_node_dirty_handle_(ui, table_view, LNV_UI_DIRTY_RENDER);
     return LNV_OK;
 }
@@ -636,7 +644,7 @@ static LnvResult lnv_wtb_toggle_row_(LnvUi *ui, LnvNode table_view, LnvUiTableVi
         st->primary_key = key;
         st->anchor_row = row_idx;
     }
-    (void)lnv_uiev_dispatch_ext_(ui, table_view, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+    lnv_wtb_emit_selection_change_(ui, table_view, st);
     lnv_ui_mark_node_dirty_handle_(ui, table_view, LNV_UI_DIRTY_RENDER);
     return LNV_OK;
 }
@@ -1519,7 +1527,10 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 }
                 moved = true;
             } else if (k == LNV_KEY_RETURN) {
-                (void)lnv_uiev_dispatch_ext_(self->ui, self->node, LNV_UI_EVENT_ITEM_ACTIVATE, LNV_ROUTING_BUBBLE, NULL);
+                LnvListItemEventArgs args;
+                args.index = cur;
+                args.key = lnv_wtb_row_key_(st->model, cur);
+                (void)lnv_uiev_dispatch_ext_(self->ui, self->node, LNV_UI_EVENT_ITEM_ACTIVATE, LNV_ROUTING_BUBBLE, &args);
                 return true;
             } else if (ctrl && (k == (LnvKey)'a' || k == (LnvKey)'A') && sel_mode == 2u &&
                        st->row_count <= LNV_LIST_MAX_ITEMS) {
@@ -1970,7 +1981,7 @@ LnvResult lnv_table_view_set_selected_row(LnvUi *ui, LnvNode table_view,
         st->primary_key = key;
         st->anchor_row = row_index;
     }
-    (void)lnv_uiev_dispatch_ext_(ui, table_view, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+    lnv_wtb_emit_selection_change_(ui, table_view, st);
     lnv_ui_mark_node_dirty_handle_(ui, table_view, LNV_UI_DIRTY_RENDER);
     return LNV_OK;
 }

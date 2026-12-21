@@ -359,6 +359,8 @@ LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvW
 ```
 
 Create a window with a swapchain; its first frame is requested.
+Note: `LnvApp` implements the `create_floating_window` UI host callback so `DockSpace` floating
+secondary viewports work automatically on desktop platforms.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or the
         error of the platform window or the swapchain (e.g. LNV_ERR_UNSUPPORTED for a present mode).
 @ownership Destroy with lnv_window_destroy before the app.
