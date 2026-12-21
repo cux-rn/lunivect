@@ -432,6 +432,24 @@ static void test_path_ops_offset_and_collapse(void)
     LNV_CHECK_OK(lnv_path_offset(&ca.iface, &sq, LNV_FILL_NONZERO, -60.0f, LNV_STROKE_JOIN_ROUND, 4.0f, 0.25f, &out));
     LNV_CHECK_EQ_U64((uint64_t)out.verb_count, 0u);
 
+    /* 180-degree hairpin slit with ROUND join must include outward semicircular caps (fuzz regression). */
+    {
+        static const LnvPathVerb slit_v[] = {
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE
+        };
+        static const LnvVec2 slit_p[] = {{-48.0f, -48.0f}, {-48.0f, -36.0f}, {-48.0f, -48.0f}};
+        LnvPathData slit_d = {slit_v, 4u, slit_p, 3u};
+        PoSeg_ out_segs[256];
+        uint32_t out_n;
+        LnvPathData od;
+        LNV_CHECK_OK(lnv_path_offset(&ca.iface, &slit_d, LNV_FILL_NONZERO, 8.0f,
+                                     LNV_STROKE_JOIN_ROUND, 4.0f, 0.25f, &out));
+        od = lnv_path_owned_data(&out);
+        out_n = po_ref_flatten_segs_(&od, out_segs, 256u);
+        LNV_CHECK(po_ref_inside_(out_segs, out_n, LNV_FILL_NONZERO, -48.0, -30.0));
+        LNV_CHECK(po_ref_inside_(out_segs, out_n, LNV_FILL_NONZERO, -48.0, -54.0));
+    }
+
     lnv_path_owned_free(&out);
     LNV_CHECK_EQ_U64(po_cnt_load_(&ca.live_bytes), 0u);
 }

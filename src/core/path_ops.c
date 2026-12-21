@@ -2465,6 +2465,13 @@ static LnvResult po_add_join_(PoEdgeVec_ *edges,
     double dt = d_in.x * d_out.x + d_in.y * d_out.y;
     PoD2_ n1, n2, q1, q2;
     if (fabs(cr) < 1e-9 && dt > 0.0) return LNV_OK;
+    if (fabs(cr) < 1e-9 && dt < 0.0) {
+        /* Exact 180-degree hairpin reversal: ROUND join draws the outward semicircle around `d_in`. */
+        if (join == LNV_STROKE_JOIN_ROUND) {
+            return po_add_round_cap_(edges, p, po_d2_(d_in.y, -d_in.x), r, tol, src);
+        }
+        return LNV_OK;
+    }
     if (cr > 0.0) {
         /* CW turn in y-down: outer side is -normal (left side of vector). */
         n1 = po_d2_(d_in.y, -d_in.x);
