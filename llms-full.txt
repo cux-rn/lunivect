@@ -12,14 +12,14 @@
   - [Module animation](#module-animation) (59 functions, 40 types)
   - [Module app](#module-app) (29 functions, 11 types)
   - [Module audio](#module-audio) (46 functions, 36 types)
-  - [Module core](#module-core) (233 functions, 101 types)
+  - [Module core](#module-core) (233 functions, 103 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
   - [Module gpu](#module-gpu) (102 functions, 93 types)
   - [Module image](#module-image) (5 functions, 6 types)
   - [Module layout](#module-layout) (15 functions, 11 types)
   - [Module media](#module-media) (66 functions, 57 types)
-  - [Module platform](#module-platform) (84 functions, 40 types)
+  - [Module platform](#module-platform) (87 functions, 43 types)
   - [Module render2d](#module-render2d) (42 functions, 24 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
@@ -815,7 +815,7 @@ LNV_API LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved
 
 Headers: `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`
 
-Types: `LnvAllocator`, `LnvAllocStats`, `LnvTrackingHeader_`, `LnvTrackingAllocator`, `LnvLeakFn`, `LnvMemoryOrder`, `LnvAtomicU32`, `LnvAtomicU64`, `LnvAtomicPtr`, `LnvResult`, `LnvStr`, `LnvPanicHandler`, `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue`, `LnvContext`, `LnvContextDesc`, `LnvDiagCounter`, `LnvDiagKind`, `LnvDiagSample`, `LnvEventType`, `LnvKeyMods`, `LnvKey`, `LnvKeyEventData`, `LnvTextEventData`, `LnvTextEditingEventData`, `LnvTextReplaceEventData`, `LnvTextInputKind`, `LnvTextInputAction`, `LnvTextInputConfig`, `LnvPointerType`, `LnvPointerButton`, `LnvPointerEventData`, `LnvWindowEventData`, `LnvDropEventData`, `LnvDragAction`, `LnvDragOutEventData`, `LnvFileDialogEventData`, `LnvMemoryPressureLevel`, `LnvLowMemoryEventData`, `LnvBackPhase`, `LnvBackEdge`, `LnvBackEventData`, `LnvTrayEventData`, `LnvUserEventData`, `LnvEvent`, `LnvSystemCursor`, `LnvWindowHit`, `LnvFile`, `LnvFileSystem`, `LnvDirFileSystem`, `LnvFileView`, `LnvJobPriority`, `LnvJobFn`, `LnvJobGroup`, `LnvJob`, `LnvJobExecutor`, `LnvJobPool`, `LnvJobPoolDesc`, `LnvJobRangeFn`, `LnvLogLevel`, `LnvLogRecord`, `LnvLogSink`, `LnvLogEvent`, `LnvLogRing`, `LnvVec2`, `LnvVec3`, `LnvVec4`, `LnvQuat`, `LnvRect`, `LnvInsets`, `LnvMat3`, `LnvMat4`, `LnvColor`, `LnvColor8`, `LnvArenaBlock_`, `LnvArena`, `LnvArenaMark`, `LnvPoolChunk_`, `LnvPool`, `LnvHandleTable`, `LnvNativeSurfaceKind`, `LnvNativeSurface`, `LnvPak`, `LnvPakBuilder`, `LnvPakOpenDesc`, `LnvPakEntryInfo`, `LnvPathVerb`, `LnvPathData`, `LnvStrBuf`, `LnvStrIntern`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvOnce`, `LnvThread`, `LnvThreadFn`, `LnvThreadPriority`, `LnvCpuInfo`, `LnvClockMap`
+Types: `LnvAllocator`, `LnvAllocStats`, `LnvTrackingHeader_`, `LnvTrackingAllocator`, `LnvLeakFn`, `LnvMemoryOrder`, `LnvAtomicU32`, `LnvAtomicU64`, `LnvAtomicPtr`, `LnvResult`, `LnvStr`, `LnvPanicHandler`, `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue`, `LnvContext`, `LnvContextDesc`, `LnvDiagCounter`, `LnvDiagKind`, `LnvDiagSample`, `LnvEventType`, `LnvKeyMods`, `LnvKey`, `LnvKeyEventData`, `LnvTextEventData`, `LnvTextEditingEventData`, `LnvTextReplaceEventData`, `LnvTextInputKind`, `LnvTextInputAction`, `LnvTextInputConfig`, `LnvPointerType`, `LnvPointerButton`, `LnvPointerEventData`, `LnvWindowEventData`, `LnvDropEventData`, `LnvDragAction`, `LnvDragOutEventData`, `LnvFileDialogEventData`, `LnvMemoryPressureLevel`, `LnvLowMemoryEventData`, `LnvBackPhase`, `LnvBackEdge`, `LnvBackEventData`, `LnvTrayEventData`, `LnvAppMenuRole`, `LnvAppMenuEventData`, `LnvUserEventData`, `LnvEvent`, `LnvSystemCursor`, `LnvWindowHit`, `LnvFile`, `LnvFileSystem`, `LnvDirFileSystem`, `LnvFileView`, `LnvJobPriority`, `LnvJobFn`, `LnvJobGroup`, `LnvJob`, `LnvJobExecutor`, `LnvJobPool`, `LnvJobPoolDesc`, `LnvJobRangeFn`, `LnvLogLevel`, `LnvLogRecord`, `LnvLogSink`, `LnvLogEvent`, `LnvLogRing`, `LnvVec2`, `LnvVec3`, `LnvVec4`, `LnvQuat`, `LnvRect`, `LnvInsets`, `LnvMat3`, `LnvMat4`, `LnvColor`, `LnvColor8`, `LnvArenaBlock_`, `LnvArena`, `LnvArenaMark`, `LnvPoolChunk_`, `LnvPool`, `LnvHandleTable`, `LnvNativeSurfaceKind`, `LnvNativeSurface`, `LnvPak`, `LnvPakBuilder`, `LnvPakOpenDesc`, `LnvPakEntryInfo`, `LnvPathVerb`, `LnvPathData`, `LnvStrBuf`, `LnvStrIntern`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvOnce`, `LnvThread`, `LnvThreadFn`, `LnvThreadPriority`, `LnvCpuInfo`, `LnvClockMap`
 
 ```c
 LNV_API const LnvAllocator *lnv_default_allocator(void);;
@@ -1385,7 +1385,7 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 
 Headers: `lunivect/platform.h`, `lunivect/platform_android.h`
 
-Types: `LnvPlatform`, `LnvPlatformWindow`, `LnvDragDesc`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvSystemTheme`, `LnvLocaleTextDirection`, `LnvSystemPrefsFlags`, `LnvSystemPrefs`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvWindowInsets`, `LnvScreenOrientation`, `LnvHapticKind`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvPlatformTray`, `LnvTrayItemKind`, `LnvTrayMenuItem`, `LnvTrayDesc`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`
+Types: `LnvPlatform`, `LnvPlatformWindow`, `LnvDragDesc`, `LnvAppMenuItem`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvSystemTheme`, `LnvLocaleTextDirection`, `LnvSystemPrefsFlags`, `LnvSystemPrefs`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvWindowInsets`, `LnvScreenOrientation`, `LnvHapticKind`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvPlatformTray`, `LnvTrayItemKind`, `LnvTrayMenuItem`, `LnvTrayDesc`, `LnvAppMenuItemKind`, `LnvAppMenuShortcut`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`
 
 ```c
 LNV_API LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform);;
@@ -1454,6 +1454,9 @@ LNV_API uint32_t lnv_platform_tray_id(const LnvPlatformTray *tray);;
 LNV_API LnvResult lnv_platform_tray_set_icon(LnvPlatformTray *tray, const LnvPlatformIcon *icon);;
 LNV_API LnvResult lnv_platform_tray_set_tooltip(LnvPlatformTray *tray, const char *tooltip_utf8);;
 LNV_API LnvResult lnv_platform_tray_set_menu(LnvPlatformTray *tray, const LnvTrayMenuItem *items, uint32_t count);;
+LNV_API LnvResult lnv_platform_set_app_menu(LnvPlatform *platform, const LnvAppMenuItem *top_menus, uint32_t count, uint64_t *out_menu_epoch);;
+LNV_API uint64_t lnv_platform_app_menu_epoch(const LnvPlatform *platform);;
+LNV_API LnvResult lnv_platform_app_menu_set_item_state(LnvPlatform *platform, uint32_t item_id, bool enabled, bool checked);;
 LNV_API uint32_t lnv_platform_display_count(LnvPlatform *platform);;
 LNV_API LnvResult lnv_platform_display_info(LnvPlatform *platform, uint32_t index, LnvDisplayInfo *out_info);;
 LNV_API LnvResult lnv_platform_display_info_ex(LnvPlatform *platform, uint32_t index, LnvDisplayInfoEx *out_info);;

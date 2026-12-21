@@ -1265,6 +1265,7 @@ drag and drop onto a window (LnvDropEventData)
 #define LNV_EVENT_DISPLAYS_CHANGED 0x601u    /* a display was added, removed or changed */
 #define LNV_EVENT_FILE_DIALOG 0x602u         /* LnvFileDialogEventData */
 #define LNV_EVENT_TRAY_ACTIVATED 0x603u      /* LnvTrayEventData (RFC-0026 §5) */
+#define LNV_EVENT_APP_MENU_ACTIVATED 0x604u  /* LnvAppMenuEventData; window_id is always 0 (RFC-0026 §7) */
 #define LNV_EVENT_GPU_DEVICE_LOST 0x700u     /* posted by App (RFC-0001) */
 #define LNV_EVENT_GPU_DEVICE_RESTORED 0x701u
 ```
@@ -1593,7 +1594,7 @@ typedef uint32_t LnvMemoryPressureLevel;
 ```c
 typedef struct LnvLowMemoryEventData {
     LnvMemoryPressureLevel level;
-} LnvLowMemoryEventData;
+} LnvLowMemoryEventData; /* 4 B, align 4 */
 ```
 
 #### `LnvBackPhase`
@@ -1634,7 +1635,7 @@ typedef struct LnvBackEventData {
     float progress;  /* [0.0, 1.0] for PREDICTIVE_PROGRESS, else 0.0 */
     float touch_x;   /* DIP in window coords, or 0 if hardware key */
     float touch_y;   /* DIP in window coords, or 0 if hardware key */
-} LnvBackEventData; /* 4 B, align 4 */
+} LnvBackEventData; /* 20 B, align 4 */
 ```
 
 #### `LnvTrayEventData`
@@ -1645,6 +1646,49 @@ typedef struct LnvTrayEventData {
     uint32_t item_id;
     bool checked;                 /* CHECKBOX state after toggle */
 } LnvTrayEventData;
+```
+
+#### `LnvAppMenuRole`
+
+```c
+typedef uint32_t LnvAppMenuRole;
+```
+
+Semantic role for native global application menu items (RFC-0026 §7.3). @stability experimental
+
+```c
+#define LNV_APP_MENU_ROLE_NONE              0u
+#define LNV_APP_MENU_ROLE_ABOUT             1u
+#define LNV_APP_MENU_ROLE_SETTINGS          2u  /* macOS Cmd+, */
+#define LNV_APP_MENU_ROLE_HIDE              3u  /* macOS Cmd+H (OS handled) */
+#define LNV_APP_MENU_ROLE_HIDE_OTHERS       4u  /* macOS Opt+Cmd+H (OS handled) */
+#define LNV_APP_MENU_ROLE_SHOW_ALL          5u  /* macOS Show All (OS handled) */
+#define LNV_APP_MENU_ROLE_QUIT              6u  /* macOS Cmd+Q (single-dispatch rule §7.1) */
+#define LNV_APP_MENU_ROLE_UNDO              7u  /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_REDO              8u  /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_CUT               9u  /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_COPY              10u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_PASTE             11u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_SELECT_ALL        12u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_MINIMIZE          13u /* OS handled on macOS: performMiniaturize: */
+#define LNV_APP_MENU_ROLE_ZOOM              14u /* OS handled on macOS: performZoom: */
+#define LNV_APP_MENU_ROLE_CLOSE_WINDOW      15u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_SERVICES          16u /* SUBMENU only (<=1): NSApp.servicesMenu */
+#define LNV_APP_MENU_ROLE_WINDOW_MENU       17u /* SUBMENU only (<=1): NSApp.windowsMenu */
+#define LNV_APP_MENU_ROLE_HELP_MENU         18u /* SUBMENU only (<=1): NSApp.helpMenu */
+#define LNV_APP_MENU_ROLE_TOGGLE_FULLSCREEN 19u /* ACTION only, OS handled on macOS: toggleFullScreen: */
+```
+
+#### `LnvAppMenuEventData`
+
+```c
+typedef struct LnvAppMenuEventData {
+    uint64_t menu_epoch;          /* epoch bound when the menu item was created */
+    uint32_t item_id;             /* unique menu item ID */
+    LnvAppMenuRole role;          /* semantic role */
+    uint32_t target_window_id;    /* focused window ID at trigger time (0 if none) */
+    bool checked;                 /* CHECKBOX state after toggle */
+} LnvAppMenuEventData;
 ```
 
 #### `LnvUserEventData`
@@ -1676,6 +1720,7 @@ typedef struct LnvEvent {
         LnvLowMemoryEventData low_memory;
         LnvBackEventData back;
         LnvTrayEventData tray;
+        LnvAppMenuEventData app_menu;
         LnvUserEventData user;
     } u;
 } LnvEvent;

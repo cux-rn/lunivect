@@ -1517,7 +1517,12 @@ static void test_multiwindow_metadata_and_mixed_dpi(void)
         LNV_CHECK(cx.window_always_on_top);
         LNV_CHECK(cx.window_parent_modal);
     }
-    LNV_CHECK(cx.clipboard_mime && !cx.app_menu && cx.system_prefs && cx.system_locale);
+    LNV_CHECK(cx.clipboard_mime && cx.system_prefs && cx.system_locale);
+#if defined(__APPLE__)
+    if (is_headless) LNV_CHECK(!cx.app_menu);
+#else
+    LNV_CHECK(!cx.app_menu);
+#endif
 #if defined(_WIN32)
     if (!is_headless) LNV_CHECK(cx.outgoing_dnd);
     else LNV_CHECK(!cx.outgoing_dnd);
@@ -3183,6 +3188,96 @@ static void test_outgoing_dnd_native_contract(void)
 #endif
 }
 
+static void test_app_menu_native_contract(void)
+{
+    SdlFx f;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    uint64_t ep = 0u;
+    SFX_INIT(&f);
+    LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+#if defined(__APPLE__)
+    if (cx.app_menu) {
+        LnvAppMenuItem app_items[6];
+        LnvAppMenuItem win_items[3];
+        LnvAppMenuItem top[3];
+        memset(app_items, 0, sizeof(app_items));
+        app_items[0].item_id = 1u;
+        app_items[0].kind = LNV_APP_MENU_ITEM_ACTION;
+        app_items[0].role = LNV_APP_MENU_ROLE_ABOUT;
+        app_items[0].label_utf8 = "About";
+        app_items[0].enabled = true;
+        app_items[1].kind = LNV_APP_MENU_ITEM_SUBMENU;
+        app_items[1].role = LNV_APP_MENU_ROLE_SERVICES;
+        app_items[1].label_utf8 = "Services";
+        app_items[1].enabled = true;
+        app_items[2].kind = LNV_APP_MENU_ITEM_ACTION;
+        app_items[2].role = LNV_APP_MENU_ROLE_HIDE;
+        app_items[2].label_utf8 = "Hide";
+        app_items[2].enabled = true;
+        app_items[3].kind = LNV_APP_MENU_ITEM_SEPARATOR;
+        app_items[4].item_id = 2u;
+        app_items[4].kind = LNV_APP_MENU_ITEM_CHECKBOX;
+        app_items[4].label_utf8 = "Auto Check";
+        app_items[4].enabled = true;
+        app_items[4].checked = true;
+        app_items[5].item_id = 3u;
+        app_items[5].kind = LNV_APP_MENU_ITEM_ACTION;
+        app_items[5].role = LNV_APP_MENU_ROLE_QUIT;
+        app_items[5].label_utf8 = "Quit";
+        app_items[5].shortcut.key = (LnvKey)'q';
+        app_items[5].shortcut.mods = LNV_MOD_SUPER;
+        app_items[5].enabled = true;
+
+        memset(win_items, 0, sizeof(win_items));
+        win_items[0].kind = LNV_APP_MENU_ITEM_ACTION;
+        win_items[0].role = LNV_APP_MENU_ROLE_MINIMIZE;
+        win_items[0].label_utf8 = "Minimize";
+        win_items[0].enabled = true;
+        win_items[1].kind = LNV_APP_MENU_ITEM_ACTION;
+        win_items[1].role = LNV_APP_MENU_ROLE_ZOOM;
+        win_items[1].label_utf8 = "Zoom";
+        win_items[1].enabled = true;
+        win_items[2].kind = LNV_APP_MENU_ITEM_ACTION;
+        win_items[2].role = LNV_APP_MENU_ROLE_TOGGLE_FULLSCREEN;
+        win_items[2].label_utf8 = "Full Screen";
+        win_items[2].enabled = true;
+
+        memset(top, 0, sizeof(top));
+        top[0].kind = LNV_APP_MENU_ITEM_SUBMENU;
+        top[0].label_utf8 = "Lunivect";
+        top[0].enabled = true;
+        top[0].submenu_items = app_items;
+        top[0].submenu_count = 6u;
+        top[1].kind = LNV_APP_MENU_ITEM_SUBMENU;
+        top[1].role = LNV_APP_MENU_ROLE_WINDOW_MENU;
+        top[1].label_utf8 = "Window";
+        top[1].enabled = true;
+        top[1].submenu_items = win_items;
+        top[1].submenu_count = 3u;
+        top[2].kind = LNV_APP_MENU_ITEM_SUBMENU;
+        top[2].role = LNV_APP_MENU_ROLE_HELP_MENU;
+        top[2].label_utf8 = "Help";
+        top[2].enabled = true;
+
+        LNV_CHECK_OK(lnv_platform_set_app_menu(f.p, top, 3u, &ep));
+        LNV_CHECK_EQ_U64(ep, 1u);
+        LNV_CHECK_OK(lnv_platform_app_menu_set_item_state(f.p, 2u, false, false));
+        LNV_CHECK_EQ_U64(lnv_platform_app_menu_epoch(f.p), 1u);
+        LNV_CHECK_OK(lnv_platform_set_app_menu(f.p, NULL, 0u, &ep));
+        LNV_CHECK_EQ_U64(ep, 2u);
+    } else {
+        LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(f.p, NULL, 0u, &ep), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_U64(lnv_platform_app_menu_epoch(f.p), 0u);
+    }
+#else
+    LNV_CHECK(!cx.app_menu);
+    LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(f.p, NULL, 0u, &ep), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_app_menu_set_item_state(f.p, 1u, false, false), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_U64(lnv_platform_app_menu_epoch(f.p), 0u);
+#endif
+    sfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -3210,6 +3305,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.system_prefs_smoke", test_system_prefs_smoke_sdl3},
     {"conformance.platform.tray_sdl3_lifecycle", test_tray_sdl3_lifecycle},
     {"conformance.platform.outgoing_dnd_native_contract", test_outgoing_dnd_native_contract},
+    {"conformance.platform.app_menu_native_contract", test_app_menu_native_contract},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif
