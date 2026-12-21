@@ -434,13 +434,21 @@ def check_repo_abi(root, allow_missing_baseline=False):
         return [f"ABI check failed to load inputs: {exc}"]
     det_errors, warnings = check_abi_detailed(baseline, current)
     det_errors.extend(check_struct_experimental_members(root, current.get("experimental_types", [])))
+    for k in find_experimental_only_widget_constants(root, baseline.get("stable_constants", {})):
+        det_errors.append(
+            f"ABI break: baseline stable constant '{k}' belongs exclusively to experimental widget metadata"
+        )
     for w in warnings:
         print(w, file=sys.stderr)
     return det_errors
 
 
 def find_experimental_only_widget_constants(root, const_names):
-    """Return sorted constant names that belong exclusively to experimental widgets in metadata/widgets."""
+    """Return sorted constant names belonging exclusively to experimental widgets in metadata/widgets.
+
+    Covers LNV_WIDGET_*, LNV_PROP_* (including attached properties and enum values),
+    LNV_UI_EVENT_* (stripping leading `on`), and LNV_ROLE_* (including virtual sub-item roles).
+    """
     wdir = pathlib.Path(root) / "metadata" / "widgets"
     if not wdir.is_dir():
         return []
@@ -455,6 +463,12 @@ def find_experimental_only_widget_constants(root, const_names):
         if wname:
             wmacro = "LNV_WIDGET_" + re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", wname).upper()
             owners.setdefault(wmacro, set()).add(stab)
+        sem = d.get("semantics") or {}
+        if sem.get("role"):
+            rmacro = "LNV_ROLE_" + sem["role"].upper()
+            owners.setdefault(rmacro, set()).add(stab)
+            for suffix in ("_ITEM", "_ROW", "_CELL", "_HEADER"):
+                owners.setdefault(rmacro + suffix, set()).add(stab)
         for prop in list(d.get("properties", [])) + list(d.get("attachedProperties", [])):
             pname = prop.get("name", "")
             if not pname:
@@ -464,6 +478,14 @@ def find_experimental_only_widget_constants(root, const_names):
             for v in prop.get("values", []):
                 vmacro = pmacro + "_" + re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", v).upper()
                 owners.setdefault(vmacro, set()).add(stab)
+        for ev in d.get("events", []):
+            ename = ev.get("name", "")
+            if not ename:
+                continue
+            if ename.startswith("on") and len(ename) > 2 and ename[2].isupper():
+                ename = ename[2:]
+            emacro = "LNV_UI_EVENT_" + re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", ename).upper()
+            owners.setdefault(emacro, set()).add(stab)
     return sorted(k for k in const_names if k in owners and "stable" not in owners[k])
 
 
@@ -511,6 +533,10 @@ def main(argv=None):
     baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
     errs, warns = check_abi_detailed(baseline, current)
     errs.extend(check_struct_experimental_members(root, current.get("experimental_types", [])))
+    for k in find_experimental_only_widget_constants(root, baseline.get("stable_constants", {})):
+        errs.append(
+            f"ABI break: baseline stable constant '{k}' belongs exclusively to experimental widget metadata"
+        )
     for w in warns:
         print(w, file=sys.stderr)
     if errs:

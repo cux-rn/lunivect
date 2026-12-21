@@ -5697,10 +5697,6 @@
       "header": "lunivect/ui_widgets.h",
       "value": "61u"
     },
-    "LNV_PROP_SAMPLING": {
-      "header": "lunivect/ui_widgets.h",
-      "value": "115u"
-    },
     "LNV_PROP_SCROLL_BAR_VISIBILITY": {
       "header": "lunivect/ui_widgets.h",
       "value": "96u"
@@ -5785,10 +5781,6 @@
       "header": "lunivect/ui_widgets.h",
       "value": "109u"
     },
-    "LNV_PROP_SHOW_SUBTITLES": {
-      "header": "lunivect/ui_widgets.h",
-      "value": "116u"
-    },
     "LNV_PROP_SOURCE": {
       "header": "lunivect/ui_widgets.h",
       "value": "67u"
@@ -5828,22 +5820,6 @@
     "LNV_PROP_SUBMENU": {
       "header": "lunivect/ui_widgets.h",
       "value": "110u"
-    },
-    "LNV_PROP_SUBTITLE_BACKGROUND": {
-      "header": "lunivect/ui_widgets.h",
-      "value": "119u"
-    },
-    "LNV_PROP_SUBTITLE_COLOR": {
-      "header": "lunivect/ui_widgets.h",
-      "value": "118u"
-    },
-    "LNV_PROP_SUBTITLE_FONT_SIZE": {
-      "header": "lunivect/ui_widgets.h",
-      "value": "117u"
-    },
-    "LNV_PROP_SUBTITLE_MARGIN_BOTTOM": {
-      "header": "lunivect/ui_widgets.h",
-      "value": "120u"
     },
     "LNV_PROP_TAB_BAR_ALIGNMENT": {
       "header": "lunivect/ui_widgets.h",
@@ -7160,10 +7136,6 @@
     "LNV_WIDGET_TOOLTIP": {
       "header": "lunivect/ui_widgets.h",
       "value": "23u"
-    },
-    "LNV_WIDGET_VIDEO_VIEW": {
-      "header": "lunivect/ui_widgets.h",
-      "value": "32u"
     },
     "LNV_WIDGET_WINDOW": {
       "header": "lunivect/ui_widgets.h",

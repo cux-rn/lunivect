@@ -30,7 +30,7 @@
      | `textOverflow` | `LnvTextOverflow`（`text.h`：`CLIP=0, ELLIPSIS=1`） | 原已对齐 |
      | `textWrap` | `LnvTextWrap`（`text.h`：`WORD=0, CHAR=1, NONE=2`） | **已重排** `Text.json`；`widget_basic.c` 转为 `LnvUiTextParams_` 内部序数 |
      | `windowChrome` | `LnvWindowHit`（`core/event.h`：`CLIENT=0..CLOSE=4`） | `none=0` 为 `CLIENT` 语义别名 |
-   - `specs/abi-1.0.json` 以 `#377`（`4ab5a2e13`，1017 项 `stable_constants`）为底，**仅增补 60 项归属稳定控件的枚举值常量**（总计 **1077** 项；不含实验性控件、移动端事件、GLES3 等）。`tools/checks/check_abi.py --update-additive` 已新增守卫，拒绝把仅归属 `experimental` 控件的 `LNV_WIDGET_*`/`LNV_PROP_*` 常量加入稳定基线。
+   - `specs/abi-1.0.json` 以 `#377`（`4ab5a2e13`，1017 项 `stable_constants`）为底，删除原本混入的 7 项实验性 `VideoView` 常量（`LNV_WIDGET_VIDEO_VIEW`、`LNV_PROP_SAMPLING`、`LNV_PROP_SHOW_SUBTITLES`、`LNV_PROP_SUBTITLE_*`），仅增补 60 项归属稳定控件的枚举值常量（总计 **1070** 项；不含实验性控件、移动端事件、GLES3 等）。`tools/checks/check_abi.py` 的 `find_experimental_only_widget_constants` 覆盖 `LNV_WIDGET_*`、`LNV_PROP_*`、`LNV_UI_EVENT_*` 与 `LNV_ROLE_*`（含子角色），并同时接入 `--check`、`check_repo_abi` 与 `--update-additive`（附 `test_violation_6_experimental_widget_constants_rejected` 自测）。
 3. **`tools/metagen/skill_rules.md` 与 `SKILL.md`**：
    - 删除过时的 "`TreeView` 未实现" 行，标明 `MenuBar`/`ToolBar`/`StatusBar` 属 `RFC-0028`（`T5-WB-02`–`03`，尚未实现）。
    - 写明 `LNV_WIDGETS_PRO`（9 个控件）与 `#include "lunivect/ui_pro.h"`、菜单 `LNV_PROP_COMMAND` 自动同步快捷键。
@@ -58,12 +58,14 @@
 
 - **Round 046 复审补齐**：
   - `apps/gallery/gallery_pages.c:459`、`tests/ui/widgets/test_video_view.c:230`、`tests/ui/widgets/test_widgets_pro.c:7749/7760/7772/7773`、`tests/golden/golden_ui.c:2218` 消除相关属性数字字面量，改用命名常量。
-  - `docs/migration/0.x-to-1.0.md` §6 记录 `LNV_PROP_TEXT_WRAP`（`0` 由 `none` 改为 `word`）、`LNV_PROP_TEXT_ALIGN`、`LNV_PROP_TEXT_OVERFLOW` 序数变更及 `sampling` 复用 `LNV_CANVAS_SAMPLING_*`。
-  - `tests/ui/widgets/test_widgets_basic.c` 新增 `ui.widgets.basic.enum_property_ordinals_match_c_constants`，经 `lnv_ui_property_info` 逐项核对 10 组复用枚举属性的值名与 C 常量。
+  - `docs/migration/0.x-to-1.0.md` §6（3 列格式）记录 `LNV_PROP_TEXT_WRAP`（旧 `0=none,1=word,2=character` → 新 `LnvTextWrap`）、`LNV_PROP_TEXT_ALIGN`（旧 `0=start,1=center,2=end,3=justify` → 新 `LnvTextAlign`）序数变更及 `textOverflow`/`sampling` 复用说明。
+  - `tests/ui/widgets/test_widgets_basic.c` 新增 `ui.widgets.basic.enum_property_ordinals_match_c_constants`（同时注册 `LNV_WIDGETS_EXTENDED`，`LNV_REQUIRE` 强制校验 `LNV_PROP_SAMPLING` 不得静默跳过），经 `lnv_ui_property_info` 逐项核对 10 组复用枚举属性的值名与 C 常量。
   - `src/ui/widgets/widget_tree_view.c`：`lnv_wtv_emit_selection_change_` 在 `st->tree_dirty` 时先原子重建行表再计算 `primary_index`（重建失败回退 `LNV_LIST_NO_INDEX`）。
   - `tools/checks/check_repo.py` 规则 18 放宽匹配非 `typedef` 写法（如 `struct LnvDragDesc { ... };`），全仓已有 13 个非 `typedef` 描述符均通过。
-- **修复前复现**：`win-msvc-debug` 运行 `ui.pro.table_and_tree_event_args` 失败 **16** 项断言（`sel_had_args` / `act_had_args` 等为 `NULL`/0，详见 PR 评论原始输出）。
-- **静态与生成物检查**：`python tools/checks/test_check_repo.py`（48/48）、`python tools/checks/test_check_abi.py`（10/10）、`python tools/checks/check_abi.py --check`（`719 baseline functions, 1077 baseline constants, 266 experimental types (0 back-references)`）、`python tools/metagen/test_metagen.py`（ALL METAGEN TESTS PASSED）；`check_repo.py` 仅本机缺 `LNV_DXC` 的 9 项着色器生成器待 CI 核验。
+- **修复前复现**：
+  - `win-msvc-debug` 运行 `ui.pro.table_and_tree_event_args` 失败 **16** 项断言（`sel_had_args` / `act_had_args` 等为 `NULL`/0，详见 PR 评论原始输出）。
+  - `win-msvc-debug`（`4ab5a2e13` `widget_tables.c`）运行 `ui.widgets.basic.enum_property_ordinals_match_c_constants` 失败 **8** 项断言（详见 PR 评论原始输出）。
+- **静态与生成物检查**：`python tools/checks/test_check_repo.py`（48/48）、`python tools/checks/test_check_abi.py`（11/11）、`python tools/checks/check_abi.py --check`（`719 baseline functions, 1070 baseline constants, 266 experimental types (0 back-references)`）、`python tools/metagen/test_metagen.py`（ALL METAGEN TESTS PASSED）；`check_repo.py` 仅本机缺 `LNV_DXC` 的 9 项着色器生成器待 CI 核验。
 - **`win-msvc-debug`**（MSVC 19.44 `/WX`）：`ui.widgets.basic.`（5/5）、`ui.pro.`（66/66，含 `table_and_tree_event_args`）、`lnv_layout_sema_tests`（12/12）、`lnv_layout_runtime_tests`（19/19）、`lunivect-gallery`、`lnv_header_cpp`、`lnv_abi_layout_c`、`lnv_abi_layout_cpp`、`lnv_all_cpp_unity`、`lnv_skill_examples`（7/7）通过。
 - **`win-clang-debug`**（clang-cl 21.1 `-Wpedantic -Wshadow -Wconversion -Wcast-qual -Wformat=2 -Wundef -Wnull-dereference -Werror`）：`ui.widgets.basic.`（5/5）、`ui.pro.table_and_tree_event_args`、`lnv_layout_sema_tests`（12/12）、`lnv_layout_runtime_tests`（19/19）、`lunivect-gallery`、`lnv_header_cpp`、`lnv_abi_layout_c`、`lnv_abi_layout_cpp`、`lnv_all_cpp_unity`、`lnv_skill_examples`（7/7）通过。
 - **WSL `linux-gcc-release`**（GCC 13.3 `-Werror`）：`ui.widgets.basic.`（5/5）、`ui.pro.`（66/66）、`lnv_layout_sema_tests`（12/12）、`lnv_layout_runtime_tests`（19/19）、`lunivect-gallery`、`lnv_header_cpp`、`lnv_abi_layout_c`、`lnv_abi_layout_cpp`、`lnv_all_cpp_unity`、`lnv_skill_examples` 通过。

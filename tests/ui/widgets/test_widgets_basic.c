@@ -661,7 +661,7 @@ static void test_enum_property_ordinals_match_c_constants(void)
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
     LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
     LNV_REQUIRE(lnv_ui_register_builtin_widgets(
-                    ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+                    ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
 
     /* TextWrap -> LnvTextWrap (note: 0 is word, 2 is none). */
     check_enum_prop_value_(ui, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_WORD, "word");
@@ -685,7 +685,7 @@ static void test_enum_property_ordinals_match_c_constants(void)
     check_enum_prop_value_(ui, LNV_PROP_FONT_STYLE, LNV_FONT_STYLE_ITALIC, "italic");
     check_enum_prop_value_(ui, LNV_PROP_FONT_STYLE, LNV_FONT_STYLE_OBLIQUE, "oblique");
 
-    /* Direction -> LnvTextDirection (inherit maps to AUTO=0). */
+    /* Direction -> LnvTextDirection (inherit=0 inherits parent node's direction). */
     check_enum_prop_value_(ui, LNV_PROP_DIRECTION, LNV_TEXT_DIRECTION_AUTO, "inherit");
     check_enum_prop_value_(ui, LNV_PROP_DIRECTION, LNV_TEXT_DIRECTION_LTR, "ltr");
     check_enum_prop_value_(ui, LNV_PROP_DIRECTION, LNV_TEXT_DIRECTION_RTL, "rtl");
@@ -717,14 +717,13 @@ static void test_enum_property_ordinals_match_c_constants(void)
     check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_POINTER, "pointer");
     check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_HIDDEN, "hidden");
 
-    /* VideoView sampling -> LnvCanvasSampling (in render2d.h). */
+    /* VideoView sampling -> LnvCanvasSampling (in render2d.h); must be registered via LNV_WIDGETS_EXTENDED. */
     {
         LnvPropertyInfo samp_info;
         memset(&samp_info, 0, sizeof(samp_info));
-        if (lnv_ui_property_info(ui, LNV_PROP_SAMPLING, &samp_info) == LNV_OK) {
-            check_enum_prop_value_(ui, LNV_PROP_SAMPLING, LNV_CANVAS_SAMPLING_LINEAR, "linear");
-            check_enum_prop_value_(ui, LNV_PROP_SAMPLING, LNV_CANVAS_SAMPLING_NEAREST, "nearest");
-        }
+        LNV_REQUIRE(lnv_ui_property_info(ui, LNV_PROP_SAMPLING, &samp_info) == LNV_OK);
+        check_enum_prop_value_(ui, LNV_PROP_SAMPLING, LNV_CANVAS_SAMPLING_LINEAR, "linear");
+        check_enum_prop_value_(ui, LNV_PROP_SAMPLING, LNV_CANVAS_SAMPLING_NEAREST, "nearest");
     }
 
     /* Toast severity -> LnvToastSeverity (in ui_pro.h). */
