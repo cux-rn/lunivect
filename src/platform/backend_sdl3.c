@@ -46,6 +46,10 @@
 /* One SDL platform per process: SDL keeps process-wide state. */
 static LnvAtomicU32 lnv_sdl_in_use_;
 
+#if defined(_WIN32)
+#  define LNV_WIN32_OVERLAY_CLASS_ L"LunivectOverlayWindow"
+#endif
+
 typedef struct LnvSdlWindow_ {
     SDL_Window *win;
     SDL_MetalView metal_view;          /* macOS */
@@ -59,6 +63,7 @@ typedef struct LnvSdlWindow_ {
     bool is_no_activate;               /* WS_EX_NOACTIVATE + SW_SHOWNOACTIVATE + MA_NOACTIVATE */
     bool orig_ex_layered;              /* whether WS_EX_LAYERED was set prior to click-through/opacity */
     bool has_layered_alpha;            /* true when non-transparent window uses SetLayeredWindowAttributes */
+    bool destroy_owned_after_parent;   /* defer child owned_hwnd destroy until after parent SDL_DestroyWindow */
 #endif
     bool custom_chrome;
     bool applying_size_limits;         /* re-entrancy guard while re-applying DIP min/max limits */
@@ -720,6 +725,7 @@ static void lnv_sdl_destroy(LnvPlatform *p)
     s->sys_prefs_state = NULL;
     /* Destroy only our private HWND_MESSAGE clipboard owner; NEVER clear the OS clipboard (KI-404). */
     lnv_win32_clipboard_destroy_(p);
+    (void)UnregisterClassW(LNV_WIN32_OVERLAY_CLASS_, GetModuleHandleW(NULL));
 #elif defined(__APPLE__)
     lnv_cocoa_drag_destroy_(p, s->drag_state);
     s->drag_state = NULL;
@@ -1100,7 +1106,6 @@ static SDL_HitTestResult SDLCALL lnv_sdl_hit_test_(SDL_Window *win, const SDL_Po
 
 #if defined(_WIN32)
 #  include "../core/win32_overlay_bridge.h"
-#  define LNV_WIN32_OVERLAY_CLASS_ L"LunivectOverlayWindow"
 
 static bool lnv_sdl_is_win32_driver_(void)
 {
@@ -1152,10 +1157,20 @@ static HWND lnv_sdl_win32_create_overlay_hwnd_(const LnvPlatformWindowDesc *desc
     rc.right = desc->width;
     rc.bottom = desc->height;
     (void)AdjustWindowRectExForDpi(&rc, style, FALSE, ex_style, 96u);
-    return CreateWindowExW(ex_style, LNV_WIN32_OVERLAY_CLASS_, L"", style,
-                           CW_USEDEFAULT, CW_USEDEFAULT,
-                           rc.right - rc.left, rc.bottom - rc.top,
-                           NULL, NULL, GetModuleHandleW(NULL), NULL);
+    {
+        int win_w = rc.right - rc.left;
+        int win_h = rc.bottom - rc.top;
+        int x = CW_USEDEFAULT;
+        int y = CW_USEDEFAULT;
+        RECT work;
+        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+            x = work.left + ((work.right - work.left) - win_w) / 2;
+            y = work.top + ((work.bottom - work.top) - win_h) / 2;
+        }
+        return CreateWindowExW(ex_style, LNV_WIN32_OVERLAY_CLASS_, L"", style,
+                               x, y, win_w, win_h,
+                               NULL, NULL, GetModuleHandleW(NULL), NULL);
+    }
 }
 #endif
 
@@ -1286,20 +1301,9 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
     w->backend = sw;
     if ((desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) != 0u &&
         (SDL_GetWindowFlags(sw->win) & SDL_WINDOW_ALWAYS_ON_TOP) == 0u) {
-#if defined(_WIN32)
-        if (sw->owned_hwnd != NULL &&
-            (GetWindowLongPtrW(sw->owned_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) {
-            /* Wrapped HWND already carries WS_EX_TOPMOST. */
-        } else {
-            lnv_sdl_window_destroy(p, w);
-            return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
-                                      "lnv_platform_window_create: SDL3 driver did not honor LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP");
-        }
-#else
         lnv_sdl_window_destroy(p, w);
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_window_create: SDL3 driver did not honor LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP");
-#endif
     }
     f = lnv_sdl_window_coords_per_dip_(sw);
 #if defined(_WIN32)
@@ -1497,9 +1501,9 @@ static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
                 lnv_sdl_teardown_native_hooks_(p, c_sw);
                 c_sw->win = NULL;
 #if defined(_WIN32)
+                /* Keep child owned_hwnd alive until SDL_DestroyWindow(parent) finishes CleanupWindowData. */
                 if (c_sw->owned_hwnd != NULL) {
-                    if (IsWindow(c_sw->owned_hwnd)) (void)DestroyWindow(c_sw->owned_hwnd);
-                    c_sw->owned_hwnd = NULL;
+                    c_sw->destroy_owned_after_parent = true;
                 }
 #endif
                 c->native_lost = true;
@@ -1512,6 +1516,20 @@ static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
         lnv_sdl_teardown_native_hooks_(p, sw);
         SDL_DestroyWindow(sw->win);
         sw->win = NULL;
+#if defined(_WIN32)
+        for (c = p->windows; c != NULL; c = c->next) {
+            LnvSdlWindow_ *c_sw;
+            if (c == w) continue;
+            c_sw = lnv_sdl_win_(c);
+            if (c_sw != NULL && c_sw->destroy_owned_after_parent) {
+                c_sw->destroy_owned_after_parent = false;
+                if (c_sw->owned_hwnd != NULL) {
+                    if (IsWindow(c_sw->owned_hwnd)) (void)DestroyWindow(c_sw->owned_hwnd);
+                    c_sw->owned_hwnd = NULL;
+                }
+            }
+        }
+#endif
     } else {
         lnv_sdl_teardown_native_hooks_(p, sw);
     }
