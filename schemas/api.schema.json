@@ -3588,6 +3588,26 @@
           "stability": "stable"
         },
         {
+          "name": "LnvTextReplaceEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTextInputKind",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTextInputAction",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTextInputConfig",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvPointerType",
           "header": "lunivect/core/event.h",
           "stability": "stable"
@@ -3624,6 +3644,16 @@
         },
         {
           "name": "LnvFileDialogEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvMemoryPressureLevel",
+          "header": "lunivect/core/event.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvLowMemoryEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
         },
@@ -4179,6 +4209,36 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_EVENT_WILL_ENTER_BACKGROUND",
+          "header": "lunivect/core/event.h",
+          "value": "0x105u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_DID_ENTER_BACKGROUND",
+          "header": "lunivect/core/event.h",
+          "value": "0x106u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_WILL_ENTER_FOREGROUND",
+          "header": "lunivect/core/event.h",
+          "value": "0x107u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_DID_ENTER_FOREGROUND",
+          "header": "lunivect/core/event.h",
+          "value": "0x108u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_LOW_MEMORY",
+          "header": "lunivect/core/event.h",
+          "value": "0x109u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_EVENT_WINDOW_SHOWN",
           "header": "lunivect/core/event.h",
           "value": "0x200u",
@@ -4275,6 +4335,24 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_EVENT_SURFACE_CREATED",
+          "header": "lunivect/core/event.h",
+          "value": "0x210u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_SURFACE_DESTROYED",
+          "header": "lunivect/core/event.h",
+          "value": "0x211u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_INSETS_CHANGED",
+          "header": "lunivect/core/event.h",
+          "value": "0x212u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_EVENT_KEY_DOWN",
           "header": "lunivect/core/event.h",
           "value": "0x300u",
@@ -4296,6 +4374,12 @@
           "name": "LNV_EVENT_TEXT_EDITING",
           "header": "lunivect/core/event.h",
           "value": "0x303u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_TEXT_REPLACE",
+          "header": "lunivect/core/event.h",
+          "value": "0x304u",
           "stability": "stable"
         },
         {
@@ -4713,6 +4797,96 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_TEXT_INPUT_MAX_MIRROR_BYTES",
+          "header": "lunivect/core/event.h",
+          "value": "4096u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_INPUT_DEFAULT",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_INPUT_EMAIL",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_INPUT_URL",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_INPUT_NUMBER",
+          "header": "lunivect/core/event.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_INPUT_DECIMAL",
+          "header": "lunivect/core/event.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_INPUT_PASSWORD",
+          "header": "lunivect/core/event.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_INPUT_SEARCH",
+          "header": "lunivect/core/event.h",
+          "value": "6u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_INPUT_MULTILINE",
+          "header": "lunivect/core/event.h",
+          "value": "7u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_ACTION_DEFAULT",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_ACTION_DONE",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_ACTION_NEXT",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_ACTION_SEARCH",
+          "header": "lunivect/core/event.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_ACTION_SEND",
+          "header": "lunivect/core/event.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_ACTION_GO",
+          "header": "lunivect/core/event.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_POINTER_MOUSE",
           "header": "lunivect/core/event.h",
           "value": "0u",
@@ -4788,6 +4962,24 @@
           "name": "LNV_DRAG_ACTION_LINK",
           "header": "lunivect/core/event.h",
           "value": "0x4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_MEM_PRESSURE_MODERATE",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_MEM_PRESSURE_HIGH",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_MEM_PRESSURE_CRITICAL",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
           "stability": "stable"
         },
         {
@@ -10618,7 +10810,8 @@
     },
     "platform": {
       "headers": [
-        "lunivect/platform.h"
+        "lunivect/platform.h",
+        "lunivect/platform_android.h"
       ],
       "functions": [
         {
@@ -10788,6 +10981,30 @@
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_window_set_text_input(LnvPlatformWindow *window, bool enabled, LnvRect caret);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_platform_window_set_text_input_ex",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_text_input_ex(LnvPlatformWindow *window, const LnvTextInputConfig *cfg);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_get_insets",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_get_insets(const LnvPlatformWindow *window, LnvWindowInsets *out_insets);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_set_preferred_orientation",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_preferred_orientation(LnvPlatformWindow *window, LnvScreenOrientation orientation);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_trigger_haptic",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window, LnvHapticKind kind);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_platform_window_set_cursor",
@@ -11082,6 +11299,18 @@
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_raw_input_inject(LnvPlatform *platform, const LnvRawInputEvent *events, uint32_t count);",
           "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_android_attach_activity",
+          "header": "lunivect/platform_android.h",
+          "signature": "LNV_API LnvResult lnv_platform_android_attach_activity(void *game_activity);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_android_app_data_dir",
+          "header": "lunivect/platform_android.h",
+          "signature": "LNV_API LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, size_t cap, size_t *out_len);",
+          "stability": "experimental"
         }
       ],
       "types": [
@@ -11169,6 +11398,21 @@
           "name": "LnvPlatformWindowDesc",
           "header": "lunivect/platform.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvWindowInsets",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvScreenOrientation",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvHapticKind",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvPlatformHitTestFn",
@@ -11321,6 +11565,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PLATFORM_BACKEND_ANDROID",
+          "header": "lunivect/platform.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_THEME_UNKNOWN",
           "header": "lunivect/platform.h",
           "value": "0u",
@@ -11462,6 +11712,78 @@
           "name": "LNV_PLATFORM_WINDOW_UTILITY",
           "header": "lunivect/platform.h",
           "value": "0x100u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ORIENTATION_UNSPECIFIED",
+          "header": "lunivect/platform.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ORIENTATION_PORTRAIT",
+          "header": "lunivect/platform.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ORIENTATION_LANDSCAPE",
+          "header": "lunivect/platform.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ORIENTATION_SENSOR_PORTRAIT",
+          "header": "lunivect/platform.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ORIENTATION_SENSOR_LANDSCAPE",
+          "header": "lunivect/platform.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HAPTIC_SELECTION",
+          "header": "lunivect/platform.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HAPTIC_LIGHT",
+          "header": "lunivect/platform.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HAPTIC_MEDIUM",
+          "header": "lunivect/platform.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HAPTIC_HEAVY",
+          "header": "lunivect/platform.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HAPTIC_SUCCESS",
+          "header": "lunivect/platform.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HAPTIC_WARNING",
+          "header": "lunivect/platform.h",
+          "value": "5u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HAPTIC_ERROR",
+          "header": "lunivect/platform.h",
+          "value": "6u",
           "stability": "experimental"
         },
         {

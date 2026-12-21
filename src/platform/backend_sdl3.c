@@ -2076,6 +2076,7 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     out->window_always_on_top = !is_wayland && !is_headless;
     out->window_parent_modal = !is_headless;
     out->clipboard_mime = true;
+    out->multi_window = true;
 #if defined(_WIN32)
     out->outgoing_dnd = !is_headless;
 #elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
@@ -2846,6 +2847,10 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     NULL,   /* cancel_drag */
     NULL,   /* cleanup_drag */
 #endif
+    NULL,   /* window_get_insets: desktop zero insets */
+    NULL,   /* window_set_text_input_ex: falls back to window_set_text_input */
+    NULL,   /* window_set_preferred_orientation */
+    NULL,   /* window_trigger_haptic */
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

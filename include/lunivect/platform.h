@@ -46,9 +46,10 @@ typedef struct LnvClipboardItem {
 } LnvClipboardItem;
 
 typedef uint32_t LnvPlatformBackend;
-#define LNV_PLATFORM_BACKEND_AUTO 0u   /* SDL3 where it is built, otherwise host */
+#define LNV_PLATFORM_BACKEND_AUTO 0u   /* SDL3 where it is built, Android on Android, otherwise host */
 #define LNV_PLATFORM_BACKEND_SDL3 1u
 #define LNV_PLATFORM_BACKEND_HOST 2u
+#define LNV_PLATFORM_BACKEND_ANDROID 3u /* AGDK GameActivity + GameTextInput (RFC-0025 §2.1) */
 
 /* LnvSystemCursor and LnvWindowHit are defined in lunivect/core/event.h (included via core.h). */
 
@@ -133,6 +134,8 @@ typedef struct LnvPlatformHostServices {
      * LNV_EVENT_DRAG_OUT_COMPLETE (window_id == 0). */
     LnvResult (*start_drag)(void *user, uint32_t window_id, const LnvDragDesc *desc, uint64_t drag_id);
     LnvResult (*cancel_drag)(void *user, uint64_t drag_id);
+    /* Optional extended soft-keyboard text input hook (RFC-0025 §5.2; default NULL falls back to set_text_input). */
+    LnvResult (*set_text_input_ex)(void *user, uint32_t window_id, const LnvTextInputConfig *cfg);
 } LnvPlatformHostServices;
 
 /** Frozen 1.0 minimum byte size of LnvPlatformHostServices (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
@@ -158,6 +161,7 @@ LNV_INLINE LnvPlatformHostServices lnv_platform_host_services_init(void)
     hs.get_preferred_locales = NULL;
     hs.start_drag = NULL;
     hs.cancel_drag = NULL;
+    hs.set_text_input_ex = NULL;
     return hs;
 }
 
@@ -227,6 +231,12 @@ typedef struct LnvPlatformCapsEx {
     bool app_menu;                    /* native global application menu bar supported */
     bool system_prefs;                /* high-contrast / accent color / reduced-motion query supported */
     bool system_locale;               /* system locale query supported */
+    /* Tail additions (RFC-0025 §2.1; @stability experimental). */
+    bool multi_window;                /* desktop SDL3: true; Android / iOS: false (single native window) */
+    bool window_insets;               /* Android / iOS: true (safe-area / cutout / gesture / IME insets) */
+    bool haptics;                     /* true when trigger_haptic is supported on this platform/device */
+    bool orientation;                 /* true when set_preferred_orientation is supported */
+    bool back_intercept;              /* Android: true (system back & predictive back); desktop / iOS: false */
 } LnvPlatformCapsEx;
 
 /**
@@ -247,6 +257,11 @@ LNV_INLINE LnvPlatformCapsEx lnv_platform_caps_ex_default(void)
     c.app_menu = false;
     c.system_prefs = false;
     c.system_locale = false;
+    c.multi_window = false;
+    c.window_insets = false;
+    c.haptics = false;
+    c.orientation = false;
+    c.back_intercept = false;
     return c;
 }
 
@@ -441,7 +456,113 @@ LNV_API LnvResult lnv_platform_window_set_fullscreen(LnvPlatformWindow *window, 
  * the composition string to update the candidate window position.
  */
 LNV_API LnvResult lnv_platform_window_set_text_input(LnvPlatformWindow *window, bool enabled, LnvRect caret);
-/** Cursor shown while the pointer is over this window. */
+/**
+ * Extended text-input activation with soft-keyboard hints and nearby-cursor text mirror (RFC-0025 §5.1).
+ * Existing `lnv_platform_window_set_text_input` remains ABI-stable.
+ * @thread platform-thread
+ * @ownership Borrows `window` and `cfg` (including `cfg->mirror_utf8`) for the duration of the call.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (mirror_len > 4096),
+ *         LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_set_text_input_ex(LnvPlatformWindow *window,
+                                                        const LnvTextInputConfig *cfg);
+
+/* ==== Mobile Insets, Orientation & Haptics (RFC-0025 §4.2, §8.5.1, @stability experimental) ==== */
+
+/** Safe-area, soft-keyboard, and system-gesture insets for a window in DIP (RFC-0025 §4.2). @stability experimental */
+typedef struct LnvWindowInsets {
+    uint32_t size;           /* = sizeof(LnvWindowInsets) */
+    float    safe_left;
+    float    safe_top;
+    float    safe_right;
+    float    safe_bottom;
+    float    ime_left;
+    float    ime_top;
+    float    ime_right;
+    float    ime_bottom;
+    float    gesture_left;
+    float    gesture_right;
+    float    gesture_bottom;
+    bool     ime_visible;
+    uint8_t  _pad[3];
+} LnvWindowInsets;
+
+/** Return default-initialized zeroed LnvWindowInsets. @stability experimental */
+LNV_INLINE LnvWindowInsets lnv_window_insets_default(void)
+{
+    LnvWindowInsets in;
+    in.size = (uint32_t)sizeof(LnvWindowInsets);
+    in.safe_left = 0.0f;
+    in.safe_top = 0.0f;
+    in.safe_right = 0.0f;
+    in.safe_bottom = 0.0f;
+    in.ime_left = 0.0f;
+    in.ime_top = 0.0f;
+    in.ime_right = 0.0f;
+    in.ime_bottom = 0.0f;
+    in.gesture_left = 0.0f;
+    in.gesture_right = 0.0f;
+    in.gesture_bottom = 0.0f;
+    in.ime_visible = false;
+    in._pad[0] = 0u;
+    in._pad[1] = 0u;
+    in._pad[2] = 0u;
+    return in;
+}
+
+/**
+ * Query current safe-area, soft-keyboard, and system-gesture insets for `window` (in DIP).
+ * On desktop backends without cutouts/IME/gesture overlays, all values are 0 and `ime_visible = false`.
+ * @thread platform-thread
+ * @ownership Borrows `window`; writes into caller-owned `out_insets` within `out_insets->size`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or size < sizeof(uint32_t)), or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_get_insets(const LnvPlatformWindow *window,
+                                                 LnvWindowInsets *out_insets);
+
+/** Preferred screen orientation hint for mobile windows (RFC-0025 §8.5.1). @stability experimental */
+typedef uint32_t LnvScreenOrientation;
+#define LNV_ORIENTATION_UNSPECIFIED      0u
+#define LNV_ORIENTATION_PORTRAIT         1u
+#define LNV_ORIENTATION_LANDSCAPE        2u
+#define LNV_ORIENTATION_SENSOR_PORTRAIT  3u
+#define LNV_ORIENTATION_SENSOR_LANDSCAPE 4u
+
+/** Tactile feedback impulse kind (RFC-0025 §8.5.1). @stability experimental */
+typedef uint32_t LnvHapticKind;
+#define LNV_HAPTIC_SELECTION 0u
+#define LNV_HAPTIC_LIGHT     1u
+#define LNV_HAPTIC_MEDIUM    2u
+#define LNV_HAPTIC_HEAVY     3u
+#define LNV_HAPTIC_SUCCESS   4u
+#define LNV_HAPTIC_WARNING   5u
+#define LNV_HAPTIC_ERROR     6u
+
+/**
+ * Request preferred screen orientation for `window` (Android / iOS).
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (desktop), or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_set_preferred_orientation(LnvPlatformWindow *window,
+                                                                LnvScreenOrientation orientation);
+
+/**
+ * Trigger a lightweight tactile feedback impulse on `window` (Android Vibrator / iOS UIFeedbackGenerator).
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (desktop / no haptic hardware), or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
+                                                     LnvHapticKind kind);
+/**
+ * Cursor shown while the pointer is over this window.
+ * @stability stable
+ */
 LNV_API LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor);
 /**
  * Custom title-bar hit-test callback for LNV_PLATFORM_WINDOW_CUSTOM_CHROME windows (RFC-0011 §15.2).

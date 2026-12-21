@@ -42,6 +42,7 @@
 #include "../../src/platform/drag_out.c"
 #include "../../src/platform/clipboard_bmp.c"
 #include "../../src/platform/backend_host.c"
+#include "../../src/platform/backend_android.c"
 #if defined(_WIN32)
 #  include "../../src/platform/clipboard_win32.c"
 #endif

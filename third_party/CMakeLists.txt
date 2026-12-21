@@ -95,6 +95,39 @@ if(LNV_ENABLE_PLATFORM AND LNV_PLATFORM_SDL3)
     lnv_apply_sanitizers(SDL3-static)
 endif()
 
+# ---- AGDK GameActivity + GameTextInput: Android platform backend (RFC-0025 §1.1 & §10.1) -------
+# Built unmodified from third_party/agdk/ (Apache-2.0) with NDK r30 + c++_static and hidden
+# visibility inside liblunivect.so. Does NOT compile android_native_app_glue.c: backend_android.c
+# installs GameActivityCallbacks directly for exact synchronous surface/background handshakes.
+if(ANDROID)
+    set(_lnv_and_default ON)
+else()
+    set(_lnv_and_default OFF)
+endif()
+option(LNV_PLATFORM_ANDROID "Android GameActivity platform backend" ${_lnv_and_default})
+if(LNV_ENABLE_PLATFORM AND LNV_PLATFORM_ANDROID)
+    if(NOT ANDROID)
+        message(FATAL_ERROR "LNV_PLATFORM_ANDROID is only supported when building for Android.")
+    endif()
+    add_library(lnv_agdk STATIC
+        agdk/src/common/system_utils.cpp
+        agdk/game-activity/prefab-src/modules/game-activity/src/game-activity/GameActivity.cpp
+        agdk/game-activity/prefab-src/modules/game-activity/src/game-activity/GameActivityEvents.cpp
+        agdk/game-text-input/prefab-src/modules/game-text-input/src/game-text-input/gametextinput.cpp)
+    target_include_directories(lnv_agdk SYSTEM PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/agdk/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/agdk/game-activity/prefab-src/modules/game-activity/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/agdk/game-text-input/prefab-src/modules/game-text-input/include>)
+    target_include_directories(lnv_agdk PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/agdk/src/common
+        ${CMAKE_CURRENT_SOURCE_DIR}/agdk/game-activity/prefab-src/modules/game-activity/src/game-activity)
+    target_link_libraries(lnv_agdk PUBLIC android log)
+    lnv_apply_third_party_defaults(lnv_agdk)
+    set_target_properties(lnv_agdk PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    install(TARGETS lnv_agdk EXPORT LunivectTargets
+        ARCHIVE DESTINATION ${_lnv_deps_libdir})
+endif()
+
 # ---- Text stack: FreeType, HarfBuzz, SheenBidi, libunibreak (T2-DEP-01, ADR-0005) ---------------
 # Static libraries for the Text module (docs/text/01-text-system.md). Until the module links them
 # (T2-TEXT-01) they are built and checked by tests/deps/test_text_deps.c only, and not installed.
