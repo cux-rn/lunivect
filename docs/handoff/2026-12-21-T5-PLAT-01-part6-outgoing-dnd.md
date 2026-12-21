@@ -19,7 +19,10 @@
   - 纯 C17 手写 `IDataObject`、`IEnumFORMATETC`、`IDropSource` 虚表（无 `__uuidof`，无 SDL 依赖）。
   - 严格遵守 RFC-0026 §4.2 #2 并发锁协议：COM 外壳分配在 Win32 进程堆（独立于 `LnvPlatform`/`LnvAllocator`）；读者在 `CRITICAL_SECTION` 内仅将数据拷贝进独立 `GlobalAlloc(GMEM_MOVEABLE)` 后解锁，解锁后绝不再访问 `payload`；平台线程在解绑 `shell->payload = NULL` 后释放 `LnvDragPayload_`。
   - COM 套间校验：未初始化时成对 `OleInitialize`/`OleUninitialize`；MTA 返回 `LNV_ERR_PRECONDITION`。
-  - 支持 `CF_UNICODETEXT`（LF→CRLF）、`CF_HDROP`（UTF-16LE multi-SZ）、`PNG`、`CF_DIB`（剥离 14B BMP 文件头）与任意自定义注册 MIME 格式；`IDropSource::QueryContinueDrag` 支持 `cancel_drag` 与 Esc 取消；预览图暂使用系统默认拖拽光标（`DRAGDROP_S_USEDEFAULTCURSORS`）。
+  - 支持 `CF_UNICODETEXT`（LF→CRLF）、`CF_HDROP`（UTF-16LE multi-SZ）、`PNG`、`CF_DIB`（剥离 14B BMP 文件头）与任意自定义注册 MIME 格式；同时提供 `text_utf8` 和 `text/plain` MIME 时跳过重复的 `text/plain` 自定义格式。
+  - 预览图：`IDragSourceHelper::InitializeFromBitmap`（`CLSID_DragDropHelper`，32 位预乘 BGRA 底向上 DIB，热点按源窗口缩放从 DIP 换算并夹紧）；`IDataObject::SetData` 接住 helper 写入的私有格式（上限 64 项，`fRelease=TRUE` 直接接管 `STGMEDIUM` 以保活 `pUnkForRelease`/位图上下文），并在 `GetData`/`QueryGetData`/`EnumFormatEtc` 中暴露、`Release` 时释放。
+  - 释放按键补发：`DoDragDrop` 前记录逻辑按键（兼容 `SM_SWAPBUTTON`），返回后若发起按键已松开则向源窗口补发对应的 `WM_L/R/MBUTTONUP`（坐标取当前光标客户端位置，保留其余按住键与 Ctrl/Shift）。
+  - `IDropSource::QueryContinueDrag` 支持 `cancel_drag` 与 Esc 取消；拖拽光标使用 `DRAGDROP_S_USEDEFAULTCURSORS`。
 - 构建与统一编译：
   - `src/platform/CMakeLists.txt`：Windows 链接 `ole32 shell32`。
   - `tools/amalgamate/amalgamate.py`：`drag_out_win32.c` 按 `defined(_WIN32)` 纳入合并源码包。
@@ -39,6 +42,7 @@
 
 ## 验证与未测范围
 
+- **PR #351 审查修订（Windows 本机 `win-msvc-debug` + `win-clang-debug` / LLVM 21.1.0）**：`lnv_platform_tests`、`lnv_amal_full` 与 `lnv_amal_full_cpp` 均构建通过；`conformance.platform.outgoing_dnd_native_contract`（含 `IDragSourceHelper::InitializeFromBitmap`、`SetData`/`EnumFormatEtc`、跳过重复 `text/plain` 与 `WM_LBUTTONUP` 补发）与 `platform.host.outgoing_dnd_validation_lifecycle_and_cancel` 全部通过。
 - **Windows 本机（`win-msvc-debug` + `win-clang-debug` / LLVM 21.1.0）**：0 警告 0 错误；`lnv_all_cpp_unity`、`lnv_amal_full` 与 `drag-out-demo` 均构建通过；`platform.host.outgoing_dnd_validation_lifecycle_and_cancel`、`platform.host.tray_validation_atomic_and_lifecycle`、`platform.host.caps_ex_and_window_metadata`、`conformance.platform.outgoing_dnd_native_contract`、`conformance.platform.multiwindow_metadata_and_mixed_dpi` 全部通过（`win-clang-debug` 复测 `outgoing_dnd_validation_lifecycle_and_cancel` 与 `outgoing_dnd_native_contract` 通过）。
 - **WSL `Lunivect-CI`（`linux-gcc-release` + `linux-clang-asan`）**：0 警告 0 错误；`lnv_all_cpp_unity` 与 `lnv_platform_tests` 构建通过；`linux-gcc-release` 通过 `outgoing_dnd_validation_lifecycle_and_cancel`、`caps_ex_and_window_metadata`、`outgoing_dnd_native_contract`、`multiwindow_metadata_and_mixed_dpi`；`linux-clang-asan` 通过 `outgoing_dnd_validation_lifecycle_and_cancel` 与 `outgoing_dnd_native_contract`。
 - **ABI 检查**：`python tools/checks/check_abi.py --check` 通过（`716/1017/235`）。
