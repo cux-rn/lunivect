@@ -5915,6 +5915,37 @@ static void test_host_b4_platform_fixes(void)
         lnv_platform_destroy(p);
         lnv_context_destroy(ctx);
     }
+
+    /* 41#6 (review #4): drag_finish_ records last_completed_drag_id so a duplicate host complete is dropped. */
+    {
+        HostFx f;
+        LnvEvent ev;
+        uint64_t did = 777ull;
+        LNV_REQUIRE(hfx_init(&f, false));
+        f.p->active_drag_id = did;
+        f.p->active_drag_complete_emitted = false;
+        lnv_platform_drag_finish_(f.p, did, LNV_DRAG_ACTION_COPY, LNV_OK, true);
+        LNV_CHECK_EQ_U64(f.p->last_completed_drag_id, did);
+        LNV_CHECK(lnv_platform_poll_event(f.p, &ev) && ev.type == LNV_EVENT_DRAG_OUT_COMPLETE);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_DRAG_OUT_COMPLETE;
+        ev.u.drag_out.drag_id = did;
+        LNV_CHECK_OK(lnv_platform_push_event(f.p, &ev));
+        LNV_CHECK(!lnv_platform_poll_event(f.p, &ev));
+        lnv_platform_destroy(f.p);
+        lnv_context_destroy(f.ctx);
+    }
+
+    /* 41#16 (review #5): shared image/bmp header validation rejects corrupt payloads on all platforms. */
+    {
+        uint8_t bad_bmp[16] = {'X', 'X', 0};
+        uint32_t bi = 0u;
+        size_t pref = 0u, off = 0u;
+        LNV_CHECK_EQ_INT(lnv_drag_bmp_inspect_(NULL, bad_bmp, sizeof(bad_bmp), "test", &bi, &pref, &off),
+                         LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_INT(lnv_drag_bmp_inspect_(NULL, NULL, 0u, "test", &bi, &pref, &off),
+                         LNV_ERR_INVALID_DATA);
+    }
 }
 
 LNV_TEST_SUITE(platform_host) = {

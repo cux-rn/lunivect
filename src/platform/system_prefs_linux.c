@@ -7,13 +7,16 @@
  * is missing, or the portal daemon is unavailable. Never calls dbus_shutdown() and disables
  * exit-on-disconnect so desktop/Xvfb teardown cannot terminate the host process.
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE 1
+#endif
 #include "platform_internal.h"
 
 #if defined(__linux__) && !defined(__ANDROID__)
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <poll.h>
-#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,7 +34,9 @@
 #define LNV_DBUS_TYPE_VARIANT_        ((int)'v')
 #define LNV_DBUS_MESSAGE_TYPE_ERROR_  3
 #define LNV_DBUS_MESSAGE_TYPE_SIGNAL_ 4
-#define LNV_DBUS_TIMEOUT_MS_          100
+/* Seconds-level timeout on the background thread so on-demand portal activation at login succeeds (41#21). */
+#define LNV_DBUS_TIMEOUT_MS_          2000
+#define LNV_DBUS_RETRY_MAX_           4
 
 typedef struct LnvDBusConnection_ LnvDBusConnection_;
 typedef struct LnvDBusMessage_ LnvDBusMessage_;
@@ -98,8 +103,7 @@ typedef struct LnvLinuxSysPrefs_ {
     LnvDBusConnection_ *conn;
     uint32_t wake_type;
     int stop_pipe[2];
-    bool has_thread;
-    pthread_t thread;
+    LnvThread *thread;
     LnvMutex mu;
     bool has_mu;
     LnvAtomicU32 stop;
@@ -270,17 +274,31 @@ static void lnv_linux_system_prefs_refresh_locked_owner_(LnvLinuxSysPrefs_ *st)
         st->api.msg_unref(reply);
     }
 
-    /* 4. Reduced motion via org.gnome.desktop.interface enable-animations (bool). */
+    /* 4. Reduced motion: prefer standard org.freedesktop.appearance/reduced-motion (0=no-pref, 1=reduce),
+     * then fall back to org.gnome.desktop.interface/enable-animations (bool). */
     memset(&val, 0, sizeof(val));
-    reply = lnv_linux_portal_read_(st, "org.freedesktop.appearance", "enable-animations", &val);
+    reply = lnv_linux_portal_read_(st, "org.freedesktop.appearance", "reduced-motion", &val);
     if (reply != NULL) {
-        if (st->api.msg_iter_get_arg_type(&val) == LNV_DBUS_TYPE_BOOLEAN_) {
-            uint32_t enabled = 1u;
-            st->api.msg_iter_get_basic(&val, &enabled);
-            snap.reduced_motion = (enabled == 0u);
+        if (st->api.msg_iter_get_arg_type(&val) == LNV_DBUS_TYPE_UINT32_) {
+            uint32_t pref = 0u;
+            st->api.msg_iter_get_basic(&val, &pref);
+            snap.reduced_motion = (pref == 1u);
             snap.known_mask |= LNV_SYS_PREF_REDUCED_MOTION_KNOWN;
         }
         st->api.msg_unref(reply);
+    }
+    if ((snap.known_mask & LNV_SYS_PREF_REDUCED_MOTION_KNOWN) == 0u) {
+        memset(&val, 0, sizeof(val));
+        reply = lnv_linux_portal_read_(st, "org.gnome.desktop.interface", "enable-animations", &val);
+        if (reply != NULL) {
+            if (st->api.msg_iter_get_arg_type(&val) == LNV_DBUS_TYPE_BOOLEAN_) {
+                uint32_t enabled = 1u;
+                st->api.msg_iter_get_basic(&val, &enabled);
+                snap.reduced_motion = (enabled == 0u);
+                snap.known_mask |= LNV_SYS_PREF_REDUCED_MOTION_KNOWN;
+            }
+            st->api.msg_unref(reply);
+        }
     }
 
     lnv_mutex_lock(&st->mu);
@@ -295,11 +313,36 @@ static void lnv_linux_system_prefs_refresh_locked_owner_(LnvLinuxSysPrefs_ *st)
     }
 }
 
-static void *lnv_linux_system_prefs_thread_(void *arg)
+static bool lnv_linux_system_prefs_drain_queue_(LnvLinuxSysPrefs_ *st)
+{
+    LnvDBusMessage_ *msg;
+    bool saw_change = false;
+    while ((msg = st->api.conn_pop_message(st->conn)) != NULL) {
+        if (st->api.msg_get_type(msg) == LNV_DBUS_MESSAGE_TYPE_SIGNAL_ &&
+            st->api.msg_is_signal(msg, "org.freedesktop.portal.Settings", "SettingChanged")) {
+            saw_change = true;
+        }
+        st->api.msg_unref(msg);
+    }
+    return saw_change;
+}
+
+static bool lnv_linux_system_prefs_has_known_(LnvLinuxSysPrefs_ *st)
+{
+    bool known;
+    lnv_mutex_lock(&st->mu);
+    known = (st->cached.known_mask != 0u || st->cached.theme != LNV_THEME_UNKNOWN);
+    lnv_mutex_unlock(&st->mu);
+    return known;
+}
+
+static void lnv_linux_system_prefs_thread_(void *arg)
 {
     LnvLinuxSysPrefs_ *st = (LnvLinuxSysPrefs_ *)arg;
     LnvDBusError_ err;
     int dbus_fd = -1;
+    int retries = 0;
+    int retry_ms = 250;
 
     /* Run blocking D-Bus connect + add_match off the platform thread so create returns immediately (41#21). */
     memset(&err, 0, sizeof(err));
@@ -312,14 +355,14 @@ static void *lnv_linux_system_prefs_thread_(void *arg)
             st->api.conn_unref(st->conn);
             st->conn = NULL;
         }
-        return NULL;
+        return;
     }
     st->api.conn_set_exit_on_disconnect(st->conn, 0u);
     if (lnv_atomic_load_u32(&st->stop, LNV_ORDER_ACQUIRE) != 0u) {
         st->api.conn_close(st->conn);
         st->api.conn_unref(st->conn);
         st->conn = NULL;
-        return NULL;
+        return;
     }
     memset(&err, 0, sizeof(err));
     st->api.error_init(&err);
@@ -335,9 +378,17 @@ static void *lnv_linux_system_prefs_thread_(void *arg)
     while (lnv_atomic_load_u32(&st->stop, LNV_ORDER_ACQUIRE) == 0u) {
         struct pollfd fds[2];
         int nfd = 0;
+        int wait_ms;
         int prc;
-        LnvDBusMessage_ *msg;
-        bool saw_change = false;
+        bool saw_change;
+
+        /* Drain messages buffered inside libdbus during send_with_reply_and_block before polling. */
+        saw_change = lnv_linux_system_prefs_drain_queue_(st);
+        if (saw_change && lnv_atomic_load_u32(&st->stop, LNV_ORDER_ACQUIRE) == 0u) {
+            lnv_linux_system_prefs_refresh_locked_owner_(st);
+            continue;
+        }
+
         fds[nfd].fd = st->stop_pipe[0];
         fds[nfd].events = POLLIN;
         fds[nfd].revents = 0;
@@ -348,19 +399,24 @@ static void *lnv_linux_system_prefs_thread_(void *arg)
             fds[nfd].revents = 0;
             nfd++;
         }
-        prc = poll(fds, (nfds_t)nfd, dbus_fd >= 0 ? -1 : 100);
+        if (retries < LNV_DBUS_RETRY_MAX_ && !lnv_linux_system_prefs_has_known_(st)) {
+            wait_ms = retry_ms;
+        } else {
+            wait_ms = (dbus_fd >= 0) ? -1 : 100;
+        }
+        prc = poll(fds, (nfds_t)nfd, wait_ms);
         if (lnv_atomic_load_u32(&st->stop, LNV_ORDER_ACQUIRE) != 0u) break;
         if (prc < 0) continue;
         if ((fds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) break;
         if (dbus_fd >= 0 && (fds[1].revents & (POLLHUP | POLLERR)) != 0) break;
-        (void)st->api.conn_read_write(st->conn, 0);
-        while ((msg = st->api.conn_pop_message(st->conn)) != NULL) {
-            if (st->api.msg_get_type(msg) == LNV_DBUS_MESSAGE_TYPE_SIGNAL_ &&
-                st->api.msg_is_signal(msg, "org.freedesktop.portal.Settings", "SettingChanged")) {
-                saw_change = true;
-            }
-            st->api.msg_unref(msg);
+        if (prc == 0 && retries < LNV_DBUS_RETRY_MAX_ && !lnv_linux_system_prefs_has_known_(st)) {
+            retries++;
+            if (retry_ms < 2000) retry_ms *= 2;
+            lnv_linux_system_prefs_refresh_locked_owner_(st);
+            continue;
         }
+        (void)st->api.conn_read_write(st->conn, 0);
+        saw_change = lnv_linux_system_prefs_drain_queue_(st);
         if (saw_change && lnv_atomic_load_u32(&st->stop, LNV_ORDER_ACQUIRE) == 0u) {
             lnv_linux_system_prefs_refresh_locked_owner_(st);
         }
@@ -368,7 +424,6 @@ static void *lnv_linux_system_prefs_thread_(void *arg)
     st->api.conn_close(st->conn);
     st->api.conn_unref(st->conn);
     st->conn = NULL;
-    return NULL;
 }
 
 void *lnv_linux_system_prefs_init_(LnvPlatform *p, uint32_t wake_type)
@@ -393,19 +448,18 @@ void *lnv_linux_system_prefs_init_(LnvPlatform *p, uint32_t wake_type)
         return NULL;
     }
     st->has_mu = true;
-    if (pipe(st->stop_pipe) != 0) {
+    if (pipe2(st->stop_pipe, O_CLOEXEC) != 0) {
         lnv_mutex_destroy(&st->mu);
         lnv_free(p->allocator, st, sizeof(LnvLinuxSysPrefs_), LNV_ALIGNOF(LnvLinuxSysPrefs_));
         return NULL;
     }
-    if (pthread_create(&st->thread, NULL, lnv_linux_system_prefs_thread_, st) != 0) {
+    if (lnv_thread_create(p->allocator, lnv_linux_system_prefs_thread_, st, "lnv-sysprefs", &st->thread) != LNV_OK) {
         close(st->stop_pipe[0]);
         close(st->stop_pipe[1]);
         lnv_mutex_destroy(&st->mu);
         lnv_free(p->allocator, st, sizeof(LnvLinuxSysPrefs_), LNV_ALIGNOF(LnvLinuxSysPrefs_));
         return NULL;
     }
-    st->has_thread = true;
     return st;
 }
 
@@ -419,9 +473,9 @@ void lnv_linux_system_prefs_destroy_(LnvPlatform *p, void *state)
         ssize_t wr = write(st->stop_pipe[1], &b, 1u);
         (void)wr;
     }
-    if (st->has_thread) {
-        (void)pthread_join(st->thread, NULL);
-        st->has_thread = false;
+    if (st->thread != NULL) {
+        lnv_thread_join(st->thread);
+        st->thread = NULL;
     }
     if (st->stop_pipe[0] >= 0) close(st->stop_pipe[0]);
     if (st->stop_pipe[1] >= 0) close(st->stop_pipe[1]);

@@ -2924,7 +2924,9 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
      * which would stop displays from sleeping while a desktop app is idle.
      * Opt-in keep-awake control requires a separate RFC (T5-OPUS-T).
      */
-    (void)SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
+    if (SDL_GetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER) == NULL) {
+        (void)SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
+    }
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         LnvResult r = lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_Init(VIDEO) (is there a display?)");
         SDL_Quit();

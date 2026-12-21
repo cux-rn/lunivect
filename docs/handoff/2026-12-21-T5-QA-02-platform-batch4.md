@@ -1,6 +1,6 @@
 # 2026-12-21 T5-QA-02 — 桌面平台（41）、并发（46 B1/B4/B5）与 `condattr_setclock` 修复
 
-分支：`neon/T5-QA-02-platform-batch4`（基于 `cd5a187fc`）。因待审 PR 已满 6/6，本批先在本地工作树完成验证并提交，待有空位后推送开 PR。
+分支：`neon/T5-QA-02-platform-batch4`（PR `#381`）。
 
 ## 修复范围
 
@@ -20,10 +20,11 @@
 | `41#18` | `KI-1051` | `src/platform/clipboard_cocoa.m` | 为 macOS 10.x（无 `UTType` API）补常用 UTI→MIME 映射表（未在 macOS 本机测试，待 macOS CI 验证） |
 | `41#19` | `KI-1052` | `src/platform/tray.c` | `lnv_platform_tray_set_tooltip` 超长返回 `LNV_ERR_LIMIT_EXCEEDED` |
 | `41#20` | `KI-1053` | `src/platform/platform.c` | `lnv_platform_preferred_locales` 向宿主回调传临时 `LnvStrBuf`（预填 `orig_len` 保持缩容检测），校验通过后再回写调用方缓冲 |
-| `41#21` | `KI-1054` | `src/platform/system_prefs_linux.c` | 将阻塞式 `dbus_bus_get_private`、`dbus_bus_add_match`、初始 portal 查询与 `poll` 移入后台监听线程，`query_` 读取互斥锁保护的快照 |
+| `41#21` | `KI-1054` | `src/platform/system_prefs_linux.c` | 将阻塞式 `dbus_bus_get_private`、`dbus_bus_add_match`、初始 portal 查询与 `poll` 移入 `LnvThread` 后台线程（`pipe2(O_CLOEXEC)`、2 s 超时与退避重试、优先 `org.freedesktop.appearance/reduced-motion` 再回退 `org.gnome.desktop.interface/enable-animations`、`poll` 前排空队列）；**注意**：`lnv_platform_destroy` 仍需 `lnv_thread_join` 等待卡死连接超时 |
 | `46 B4` | `KI-1055` | `src/gpu/common/gpu_internal.h`、`swapchain.c`、`recovery.c` | `LnvGpuSwapchain.format` 改为 `LnvAtomicU32`，保留 `lnv_gpu_swapchain_format` `@thread any-thread` 契约 |
 | `46 B5` | `KI-1056` | `src/media/audio_feeder.c` | `lnv_media_audio_feeder_destroy` 在锁内取出 `active`/`queued_next` 后解锁再调用 `lnv_mr_cancel_` |
 | `46` 待确认 | `KI-1057` | `src/core/thread.c` | `lnv_cond_init` 检查 `pthread_condattr_setclock` 返回值，失败返回 `LNV_ERR_UNSUPPORTED` |
+| `T5-OPUS-T` | `KI-1095` | `src/platform/backend_sdl3.c` | 仅当 `SDL_GetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER) == NULL` 时默认设为 `"1"`（默认允许屏保，不覆盖嵌入方预设值；视频/游戏按需防休眠见 `RFC-0032` §2.3） |
 
 ## 测试与验证状态
 
@@ -38,5 +39,5 @@
   - WSL `linux-gcc-release`：`thread.` 9/9、`media.player.` 11/11 通过（首跑冷启动后 `seek_and_scrub` 出现一次瞬时节流抖动，复跑通过）。
   - WSL `linux-clang-asan`（ASan+LSan+UBSan `-Werror`）：`thread.` 9/9（0 错误、0 泄漏）、`media.player.` 11/11（0 ASan/UBSan 错误，0 Lunivect 泄漏；仅已知 112 B `2x56 B` `<unknown module>` Mesa llvmpipe 泄漏）。
 - **macOS**：`system_prefs_cocoa.m`（`41#1` / `46 B1`）与 `clipboard_cocoa.m`（`41#18`）未在 macOS 本机测试，待 PR 的 macOS CI 验证。
-- **已知边界说明（`41#21`）**：若测试将 `DBUS_SESSION_BUS_ADDRESS` 指向只接受连接不响应且在销毁前不关闭的黑洞 socket，`lnv_platform_create` 本身立即返回，但 `lnv_platform_destroy` 的 `pthread_join` 会等待对端关闭或 libdbus 默认 25 s 超时。
+- **Linux portal 异步启动行为变化（`41#21` / `KI-1054`）**：`lnv_platform_create` 返回后首次 `lnv_platform_system_prefs` 可能暂时拿不到 portal 值（`known_mask == 0`），待后台 `LnvThread` 完成 2 s 超时读与退避重试后通过 `LNV_EVENT_SYSTEM_PREFS_CHANGED` 通知应用刷新。若测试将 `DBUS_SESSION_BUS_ADDRESS` 指向只接受连接不响应的黑洞 socket，`lnv_platform_create` 立即返回，但 `lnv_platform_destroy` 的 `lnv_thread_join` 仍会等待对端关闭或 libdbus 默认 25 s 超时（`KI-1054` 已如实标为 `partial`）。
 - **`41#1` / `41#9` 回归说明**：`system_prefs_win32.c` 与 `system_prefs_linux.c` 均需真机/真实桌面消息循环验证长时间空闲唤醒行为。
