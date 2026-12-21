@@ -9,13 +9,23 @@
 
 typedef struct MiObjMtl_ {
     char name[128];
+    size_t name_len;
     LnvColor base_color;
     float roughness;
+    float normal_scale;
+    float norm_scale;
     char map_kd[512];
     char map_bump[512];
+    char map_norm[512];
     bool has_map_kd;
     bool has_map_bump;
+    bool has_map_norm;
 } MiObjMtl_;
+
+typedef struct MiObjMtlSlot_ {
+    uint64_t hash;
+    uint32_t mtl_index_plus1; /* 0 = empty */
+} MiObjMtlSlot_;
 
 typedef struct MiObjSubGroup_ {
     uint32_t index_offset;
@@ -24,21 +34,25 @@ typedef struct MiObjSubGroup_ {
 } MiObjSubGroup_;
 
 typedef struct MiObjParsed_ {
-    LnvVec v;    /* LnvVec3 */
-    LnvVec vt;   /* LnvVec2 */
-    LnvVec vn;   /* LnvVec3 */
-    LnvVec pos;  /* LnvVec3 expanded vertices */
-    LnvVec nrm;  /* LnvVec3 */
-    LnvVec uv;   /* LnvVec2 */
-    LnvVec idx;  /* uint32_t */
-    LnvVec mtls; /* MiObjMtl_ */
+    const LnvAllocator *alloc;
+    LnvVec v;      /* LnvVec3 */
+    LnvVec vt;     /* LnvVec2 */
+    LnvVec vn;     /* LnvVec3 */
+    LnvVec pos;    /* LnvVec3 expanded vertices */
+    LnvVec nrm;    /* LnvVec3 */
+    LnvVec uv;     /* LnvVec2 */
+    LnvVec idx;    /* uint32_t */
+    LnvVec mtls;   /* MiObjMtl_ */
     LnvVec groups; /* MiObjSubGroup_ */
+    MiObjMtlSlot_ *mtl_ht;
+    size_t mtl_ht_cap;
     bool has_any_vn;
 } MiObjParsed_;
 
 static void mi_obj_parsed_init_(MiObjParsed_ *p, const LnvAllocator *alloc)
 {
     memset(p, 0, sizeof(*p));
+    p->alloc = alloc;
     lnv_vec_init(&p->v, alloc, sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
     lnv_vec_init(&p->vt, alloc, sizeof(LnvVec2), LNV_ALIGNOF(LnvVec2));
     lnv_vec_init(&p->vn, alloc, sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
@@ -52,6 +66,11 @@ static void mi_obj_parsed_init_(MiObjParsed_ *p, const LnvAllocator *alloc)
 
 static void mi_obj_parsed_destroy_(MiObjParsed_ *p)
 {
+    if (p->mtl_ht != NULL && p->alloc != NULL) {
+        lnv_free(p->alloc, p->mtl_ht, p->mtl_ht_cap * sizeof(MiObjMtlSlot_), LNV_ALIGNOF(MiObjMtlSlot_));
+        p->mtl_ht = NULL;
+        p->mtl_ht_cap = 0u;
+    }
     lnv_vec_destroy(&p->v);
     lnv_vec_destroy(&p->vt);
     lnv_vec_destroy(&p->vn);
@@ -61,6 +80,217 @@ static void mi_obj_parsed_destroy_(MiObjParsed_ *p)
     lnv_vec_destroy(&p->idx);
     lnv_vec_destroy(&p->mtls);
     lnv_vec_destroy(&p->groups);
+}
+
+static uint64_t mi_obj_fnv1a_(const char *s, size_t len)
+{
+    uint64_t h = 14695981039346656037ULL;
+    size_t i;
+    for (i = 0u; i < len; ++i) {
+        h ^= (uint64_t)(unsigned char)s[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static int32_t mi_obj_mtl_ht_find_(const MiObjParsed_ *p, const char *name, size_t len)
+{
+    uint64_t h;
+    size_t mask, slot;
+    if (p->mtl_ht == NULL || p->mtl_ht_cap == 0u) return -1;
+    h = mi_obj_fnv1a_(name, len);
+    mask = p->mtl_ht_cap - 1u;
+    slot = (size_t)(h & (uint64_t)mask);
+    for (;;) {
+        const MiObjMtlSlot_ *e = &p->mtl_ht[slot];
+        if (e->mtl_index_plus1 == 0u) return -1;
+        if (e->hash == h) {
+            const MiObjMtl_ *m = (const MiObjMtl_ *)lnv_vec_at(&p->mtls, (size_t)(e->mtl_index_plus1 - 1u));
+            if (m->name_len == len && (len == 0u || memcmp(m->name, name, len) == 0)) {
+                return (int32_t)(e->mtl_index_plus1 - 1u);
+            }
+        }
+        slot = (slot + 1u) & mask;
+    }
+}
+
+static void mi_obj_mtl_ht_put_no_dup_(MiObjMtlSlot_ *table, size_t cap, const LnvVec *mtls,
+                                      uint64_t hash, uint32_t mtl_index)
+{
+    const MiObjMtl_ *nm = (const MiObjMtl_ *)lnv_vec_at(mtls, (size_t)mtl_index);
+    size_t mask = cap - 1u;
+    size_t slot = (size_t)(hash & (uint64_t)mask);
+    for (;;) {
+        MiObjMtlSlot_ *e = &table[slot];
+        if (e->mtl_index_plus1 == 0u) {
+            e->hash = hash;
+            e->mtl_index_plus1 = mtl_index + 1u;
+            return;
+        }
+        if (e->hash == hash) {
+            const MiObjMtl_ *em = (const MiObjMtl_ *)lnv_vec_at(mtls, (size_t)(e->mtl_index_plus1 - 1u));
+            if (em->name_len == nm->name_len &&
+                (nm->name_len == 0u || memcmp(em->name, nm->name, nm->name_len) == 0)) {
+                return; /* Preserve first-match semantics for duplicate newmtl names. */
+            }
+        }
+        slot = (slot + 1u) & mask;
+    }
+}
+
+static LnvResult mi_obj_mtl_ht_insert_(MiObjParsed_ *p, uint32_t mtl_index, LnvMiBudget_ *budget)
+{
+    const MiObjMtl_ *m = (const MiObjMtl_ *)lnv_vec_at(&p->mtls, (size_t)mtl_index);
+    if (p->mtl_ht_cap == 0u || (p->mtls.count * 2u) > p->mtl_ht_cap) {
+        size_t new_cap = (p->mtl_ht_cap == 0u) ? 32u : p->mtl_ht_cap * 2u;
+        size_t bytes = 0u;
+        MiObjMtlSlot_ *nt;
+        uint32_t i;
+        if (new_cap < p->mtl_ht_cap || lnv_mul_overflow_size(new_cap, sizeof(MiObjMtlSlot_), &bytes)) {
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
+        nt = (MiObjMtlSlot_ *)lnv_alloc(p->alloc, bytes, LNV_ALIGNOF(MiObjMtlSlot_));
+        if (nt == NULL) return lnv_mi_budget_oom_err_(budget);
+        memset(nt, 0, bytes);
+        for (i = 0u; i < mtl_index; ++i) {
+            const MiObjMtl_ *prev = (const MiObjMtl_ *)lnv_vec_at(&p->mtls, (size_t)i);
+            mi_obj_mtl_ht_put_no_dup_(nt, new_cap, &p->mtls, mi_obj_fnv1a_(prev->name, prev->name_len), i);
+        }
+        if (p->mtl_ht != NULL) {
+            lnv_free(p->alloc, p->mtl_ht, p->mtl_ht_cap * sizeof(MiObjMtlSlot_), LNV_ALIGNOF(MiObjMtlSlot_));
+        }
+        p->mtl_ht = nt;
+        p->mtl_ht_cap = new_cap;
+    }
+    mi_obj_mtl_ht_put_no_dup_(p->mtl_ht, p->mtl_ht_cap, &p->mtls, mi_obj_fnv1a_(m->name, m->name_len), mtl_index);
+    return LNV_OK;
+}
+
+static bool mi_obj_is_name_path_kw_(const uint8_t *data, size_t start, size_t end)
+{
+    size_t p = start, ke, klen;
+    while (p < end && (data[p] == ' ' || data[p] == '\t')) p++;
+    ke = p;
+    while (ke < end && data[ke] != ' ' && data[ke] != '\t') ke++;
+    klen = ke - p;
+    if (klen == 1u && (data[p] == 'o' || data[p] == 'g')) return true;
+    if (klen == 4u && (memcmp(data + p, "bump", 4) == 0 || memcmp(data + p, "norm", 4) == 0)) return true;
+    if (klen == 6u && (memcmp(data + p, "newmtl", 6) == 0 ||
+                       memcmp(data + p, "usemtl", 6) == 0 ||
+                       memcmp(data + p, "mtllib", 6) == 0)) return true;
+    if (klen >= 4u && memcmp(data + p, "map_", 4) == 0) return true;
+    return false;
+}
+
+static LnvResult mi_obj_next_logical_line_(const uint8_t *data, size_t len, size_t *io_pos, size_t *io_lines,
+                                           char **io_scratch, size_t *io_scratch_cap, const LnvAllocator *alloc,
+                                           LnvMiBudget_ *budget,
+                                           const char **out_s, const char **out_end, bool *out_eof)
+{
+    size_t buf_len = 0u;
+    bool continued = false;
+    bool preserve_hash = false;
+
+    if (*io_pos >= len) {
+        *out_s = NULL;
+        *out_end = NULL;
+        *out_eof = true;
+        return LNV_OK;
+    }
+
+    for (;;) {
+        size_t start = *io_pos;
+        size_t nl = start;
+        size_t line_end, p, seg_len, need_sep, need;
+        bool has_comment = false, has_cont;
+
+        while (nl < len && data[nl] != '\n') nl++;
+        if (nl - start > LNV_MI_OBJ_MAX_LINE_BYTES_) return LNV_ERR_LIMIT_EXCEEDED;
+        if (++(*io_lines) > LNV_MI_OBJ_MAX_LINES_) return LNV_ERR_LIMIT_EXCEEDED;
+        *io_pos = (nl < len) ? (nl + 1u) : len;
+
+        line_end = nl;
+        if (line_end > start && data[line_end - 1u] == '\r') line_end--;
+
+        p = start;
+        while (p < line_end && (data[p] == ' ' || data[p] == '\t')) p++;
+        if (p < line_end && data[p] == '#') {
+            /* Leading '#' starts a full-line comment. */
+            line_end = start;
+            has_comment = true;
+        } else {
+            if (!continued) {
+                preserve_hash = mi_obj_is_name_path_kw_(data, p, line_end);
+            }
+            if (!preserve_hash) {
+                /* Outside name/path statements, only whitespace-preceded '#' starts a comment. */
+                size_t q;
+                for (q = p + 1u; q < line_end; ++q) {
+                    if (data[q] == '#' && (data[q - 1u] == ' ' || data[q - 1u] == '\t')) {
+                        line_end = q;
+                        has_comment = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        /* Trailing backslash continues only when not inside a '#' comment. */
+        has_cont = (!has_comment && line_end > start && data[line_end - 1u] == '\\');
+        if (has_cont) line_end--;
+        seg_len = line_end - start;
+
+        if (!continued && !has_cont) {
+            *out_s = (const char *)(data + start);
+            *out_end = (const char *)(data + line_end);
+            *out_eof = false;
+            return LNV_OK;
+        }
+
+        need_sep = (buf_len > 0u && seg_len > 0u &&
+                    (*io_scratch)[buf_len - 1u] != ' ' && (*io_scratch)[buf_len - 1u] != '\t' &&
+                    data[start] != ' ' && data[start] != '\t') ? 1u : 0u;
+        if (seg_len > LNV_MI_OBJ_MAX_LINE_BYTES_ ||
+            need_sep > LNV_MI_OBJ_MAX_LINE_BYTES_ - seg_len ||
+            buf_len > LNV_MI_OBJ_MAX_LINE_BYTES_ - seg_len - need_sep) {
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
+        need = buf_len + need_sep + seg_len;
+        if (need > *io_scratch_cap) {
+            size_t new_cap = (*io_scratch_cap == 0u) ? 256u : *io_scratch_cap;
+            char *nb;
+            while (new_cap < need) {
+                if (new_cap >= LNV_MI_OBJ_MAX_LINE_BYTES_) { new_cap = LNV_MI_OBJ_MAX_LINE_BYTES_; break; }
+                new_cap = (new_cap > LNV_MI_OBJ_MAX_LINE_BYTES_ / 2u) ? LNV_MI_OBJ_MAX_LINE_BYTES_ : new_cap * 2u;
+            }
+            if (*io_scratch == NULL) {
+                nb = (char *)lnv_alloc(alloc, new_cap, 1u);
+            } else {
+                nb = (char *)lnv_realloc(alloc, *io_scratch, *io_scratch_cap, new_cap, 1u);
+            }
+            if (nb == NULL) return lnv_mi_budget_oom_err_(budget);
+            *io_scratch = nb;
+            *io_scratch_cap = new_cap;
+        }
+        if (need_sep != 0u) (*io_scratch)[buf_len++] = ' ';
+        if (seg_len > 0u) {
+            memcpy((*io_scratch) + buf_len, data + start, seg_len);
+            buf_len += seg_len;
+        }
+        continued = has_cont;
+        if (!has_cont || *io_pos >= len) {
+            static const char k_empty_[] = "";
+            if (*io_scratch == NULL) {
+                *out_s = k_empty_;
+                *out_end = k_empty_;
+            } else {
+                *out_s = *io_scratch;
+                *out_end = *io_scratch + buf_len;
+            }
+            *out_eof = false;
+            return LNV_OK;
+        }
+    }
 }
 
 static const char *mi_skip_ws_(const char *s, const char *end)
@@ -89,10 +319,13 @@ static bool mi_parse_f32_tok_(const char *s, const char *e, float *out_v)
     double d = 0.0;
     size_t consumed = 0u;
     size_t len = (size_t)(e - s);
+    float f;
     if (len == 0u) return false;
     if (lnv_parse_f64(s, len, &d, &consumed) != LNV_OK || consumed != len) return false;
     if (!isfinite(d)) return false;
-    *out_v = (float)d;
+    f = (float)d;
+    if (!isfinite(f)) return false;
+    *out_v = f;
     return true;
 }
 
@@ -128,22 +361,25 @@ static int32_t mi_resolve_obj_index_(int64_t raw, size_t count)
     return -1;
 }
 
-static LnvResult mi_parse_mtl_bytes_(MiObjParsed_ *p, const uint8_t *data, size_t len)
+static LnvResult mi_parse_mtl_bytes_(MiObjParsed_ *p, const uint8_t *data, size_t len,
+                                     const LnvMiResolvedOpts_ *opts, LnvMiBudget_ *budget)
 {
     size_t pos = 0u, lines = 0u;
     int32_t cur_idx = -1;
-    while (pos < len) {
-        size_t nl = pos;
-        const char *s, *end, *t, *te;
-        while (nl < len && data[nl] != '\n') nl++;
-        if (nl - pos > LNV_MI_OBJ_MAX_LINE_BYTES_) return LNV_ERR_LIMIT_EXCEEDED;
-        if (++lines > LNV_MI_OBJ_MAX_LINES_) return LNV_ERR_LIMIT_EXCEEDED;
-        s = (const char *)(data + pos);
-        end = (const char *)(data + nl);
-        pos = (nl < len) ? nl + 1u : len;
+    char *scratch = NULL;
+    size_t scratch_cap = 0u;
+    LnvResult r = LNV_OK;
+
+    for (;;) {
+        const char *s = NULL, *end = NULL, *t, *te;
+        bool eof = false;
+        r = mi_obj_next_logical_line_(data, len, &pos, &lines, &scratch, &scratch_cap, p->alloc, budget,
+                                      &s, &end, &eof);
+        if (r != LNV_OK) goto out;
+        if (eof) break;
 
         t = mi_next_tok_(s, end, &te);
-        if (t == NULL || *t == '#') continue;
+        if (t == NULL) continue;
 
         if ((size_t)(te - t) == 6u && memcmp(t, "newmtl", 6) == 0) {
             const char *ns = mi_skip_ws_(te, end);
@@ -151,37 +387,32 @@ static LnvResult mi_parse_mtl_bytes_(MiObjParsed_ *p, const uint8_t *data, size_
             MiObjMtl_ m;
             size_t nlen;
             while (ne > ns && (ne[-1] == ' ' || ne[-1] == '\t' || ne[-1] == '\r')) ne--;
-            if (p->mtls.count >= LNV_MI_MAX_MATERIALS_) return LNV_ERR_LIMIT_EXCEEDED;
+            if (p->mtls.count >= (size_t)opts->max_materials) { r = LNV_ERR_LIMIT_EXCEEDED; goto out; }
             memset(&m, 0, sizeof(m));
             m.base_color.r = 0.8f; m.base_color.g = 0.8f; m.base_color.b = 0.8f; m.base_color.a = 1.0f;
             m.roughness = 0.65f;
+            m.normal_scale = 1.0f;
+            m.norm_scale = 1.0f;
             nlen = (size_t)(ne - ns);
             if (nlen >= sizeof(m.name)) nlen = sizeof(m.name) - 1u;
             if (nlen > 0u) memcpy(m.name, ns, nlen);
             m.name[nlen] = '\0';
-            if (lnv_vec_push(&p->mtls, &m) != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
+            m.name_len = nlen;
+            if (lnv_vec_push(&p->mtls, &m) != LNV_OK) { r = lnv_mi_budget_oom_err_(budget); goto out; }
             cur_idx = (int32_t)(p->mtls.count - 1u);
+            r = mi_obj_mtl_ht_insert_(p, (uint32_t)cur_idx, budget);
+            if (r != LNV_OK) goto out;
         } else if (cur_idx >= 0) {
             MiObjMtl_ *m = (MiObjMtl_ *)lnv_vec_at(&p->mtls, (size_t)cur_idx);
             size_t kwlen = (size_t)(te - t);
             if (kwlen == 2u && memcmp(t, "Kd", 2) == 0) {
-                float r = 0.8f, g = 0.8f, b = 0.8f;
-                const char *t1 = mi_next_tok_(te, end, &te);
-                const char *t2 = t1 ? mi_next_tok_(te, end, &te) : NULL;
-                const char *t3 = t2 ? mi_next_tok_(te, end, &te) : NULL;
-                (void)t3;
-                /* Re-parse cleanly from s after Kd. */
-                {
-                    const char *p1 = mi_next_tok_(t + 2, end, &te);
-                    const char *p1e = te;
-                    const char *p2 = p1 ? mi_next_tok_(te, end, &te) : NULL;
-                    const char *p2e = te;
-                    const char *p3 = p2 ? mi_next_tok_(te, end, &te) : NULL;
-                    const char *p3e = te;
-                    if (p1 && p2 && p3 && mi_parse_f32_tok_(p1, p1e, &r) &&
-                        mi_parse_f32_tok_(p2, p2e, &g) && mi_parse_f32_tok_(p3, p3e, &b)) {
-                        m->base_color.r = r; m->base_color.g = g; m->base_color.b = b;
-                    }
+                float cr = 0.8f, cg = 0.8f, cb = 0.8f;
+                const char *p1 = mi_next_tok_(te, end, &te), *p1e = te;
+                const char *p2 = p1 ? mi_next_tok_(te, end, &te) : NULL, *p2e = te;
+                const char *p3 = p2 ? mi_next_tok_(te, end, &te) : NULL, *p3e = te;
+                if (p1 && p2 && p3 && mi_parse_f32_tok_(p1, p1e, &cr) &&
+                    mi_parse_f32_tok_(p2, p2e, &cg) && mi_parse_f32_tok_(p3, p3e, &cb)) {
+                    m->base_color.r = cr; m->base_color.g = cg; m->base_color.b = cb;
                 }
             } else if ((kwlen == 1u && *t == 'd') || (kwlen == 2u && memcmp(t, "Tr", 2) == 0)) {
                 float val = 1.0f;
@@ -193,8 +424,8 @@ static LnvResult mi_parse_mtl_bytes_(MiObjParsed_ *p, const uint8_t *data, size_
                 float ns = 0.0f;
                 const char *p1 = mi_next_tok_(te, end, &te);
                 if (p1 && mi_parse_f32_tok_(p1, te, &ns) && ns >= 0.0f) {
-                    float r = 1.0f - sqrtf(ns > 1000.0f ? 1.0f : ns / 1000.0f);
-                    m->roughness = r < 0.04f ? 0.04f : (r > 1.0f ? 1.0f : r);
+                    float rough = 1.0f - sqrtf(ns > 1000.0f ? 1.0f : ns / 1000.0f);
+                    m->roughness = rough < 0.04f ? 0.04f : (rough > 1.0f ? 1.0f : rough);
                 }
             } else if (kwlen == 6u && memcmp(t, "map_Kd", 6) == 0) {
                 const char *ps = mi_skip_ws_(te, end);
@@ -207,52 +438,79 @@ static LnvResult mi_parse_mtl_bytes_(MiObjParsed_ *p, const uint8_t *data, size_
                     m->map_kd[plen] = '\0';
                     m->has_map_kd = true;
                 }
-            } else if ((kwlen == 8u && memcmp(t, "map_Bump", 8) == 0) ||
+            } else if ((kwlen == 4u && memcmp(t, "norm", 4) == 0) ||
+                       (kwlen == 8u && memcmp(t, "map_Bump", 8) == 0) ||
                        (kwlen == 4u && memcmp(t, "bump", 4) == 0)) {
-                /* Skip optional '-bm <val>' prefix if present; take last token as path. */
+                /* Parse optional '-bm <scale>' and take remaining/last token as texture path.
+                 * 'norm' takes priority over 'map_Bump'/'bump' regardless of order. */
+                bool is_norm = (kwlen == 4u && memcmp(t, "norm", 4) == 0);
+                float parsed_scale = 1.0f;
                 const char *last_s = NULL, *last_e = NULL;
                 const char *cur = te;
                 while ((cur = mi_next_tok_(cur, end, &te)) != NULL) {
+                    if ((size_t)(te - cur) == 3u && memcmp(cur, "-bm", 3) == 0) {
+                        const char *vs = mi_next_tok_(te, end, &te);
+                        float bm = 1.0f;
+                        if (vs != NULL) {
+                            if (!mi_parse_f32_tok_(vs, te, &bm)) { r = LNV_ERR_INVALID_DATA; goto out; }
+                            parsed_scale = bm;
+                        }
+                        cur = te;
+                        continue;
+                    }
                     last_s = cur; last_e = te;
                     cur = te;
                 }
-                if (last_s != NULL && (size_t)(last_e - last_s) < sizeof(m->map_bump)) {
+                if (last_s != NULL) {
                     size_t plen = (size_t)(last_e - last_s);
-                    memcpy(m->map_bump, last_s, plen);
-                    m->map_bump[plen] = '\0';
-                    m->has_map_bump = true;
+                    if (is_norm && plen < sizeof(m->map_norm)) {
+                        memcpy(m->map_norm, last_s, plen);
+                        m->map_norm[plen] = '\0';
+                        m->norm_scale = parsed_scale;
+                        m->has_map_norm = true;
+                    } else if (!is_norm && plen < sizeof(m->map_bump)) {
+                        memcpy(m->map_bump, last_s, plen);
+                        m->map_bump[plen] = '\0';
+                        m->normal_scale = parsed_scale;
+                        m->has_map_bump = true;
+                    }
                 }
             }
         }
     }
-    return LNV_OK;
+
+out:
+    if (scratch != NULL) lnv_free(p->alloc, scratch, scratch_cap, 1u);
+    return r;
 }
 
 static LnvResult mi_parse_obj_bytes_(MiObjParsed_ *p, const uint8_t *data, size_t len,
                                      const LnvMiResolvedOpts_ *opts,
                                      const LnvFileSystem *ext_fs, const char *base_dir,
-                                     const LnvAllocator *alloc)
+                                     LnvMiBudget_ *budget)
 {
     size_t pos = 0u, lines = 0u;
     uint32_t mtllib_cnt = 0u;
     int32_t active_mtl = -1;
     MiObjSubGroup_ cur_group;
+    char *scratch = NULL;
+    size_t scratch_cap = 0u;
+    LnvResult r = LNV_OK;
+
     memset(&cur_group, 0, sizeof(cur_group));
     cur_group.mtl_index = -1;
 
-    while (pos < len) {
-        size_t nl = pos;
-        const char *s, *end, *t, *te;
+    for (;;) {
+        const char *s = NULL, *end = NULL, *t, *te;
         size_t kwlen;
-        while (nl < len && data[nl] != '\n') nl++;
-        if (nl - pos > LNV_MI_OBJ_MAX_LINE_BYTES_) return LNV_ERR_LIMIT_EXCEEDED;
-        if (++lines > LNV_MI_OBJ_MAX_LINES_) return LNV_ERR_LIMIT_EXCEEDED;
-        s = (const char *)(data + pos);
-        end = (const char *)(data + nl);
-        pos = (nl < len) ? nl + 1u : len;
+        bool eof = false;
+        r = mi_obj_next_logical_line_(data, len, &pos, &lines, &scratch, &scratch_cap, p->alloc, budget,
+                                      &s, &end, &eof);
+        if (r != LNV_OK) goto out;
+        if (eof) break;
 
         t = mi_next_tok_(s, end, &te);
-        if (t == NULL || *t == '#') continue;
+        if (t == NULL) continue;
         kwlen = (size_t)(te - t);
 
         if (kwlen == 1u && *t == 'v') {
@@ -264,24 +522,35 @@ static LnvResult mi_parse_obj_bytes_(MiObjParsed_ *p, const uint8_t *data, size_
             LnvVec3 v;
             if (!p1 || !p2 || !p3 || !mi_parse_f32_tok_(p1, p1e, &x) ||
                 !mi_parse_f32_tok_(p2, p2e, &y) || !mi_parse_f32_tok_(p3, p3e, &z)) {
-                return LNV_ERR_INVALID_DATA;
+                r = LNV_ERR_INVALID_DATA;
+                goto out;
             }
-            if (p4 && mi_parse_f32_tok_(p4, p4e, &w) && fabsf(w) > 1e-6f && w != 1.0f) {
-                x /= w; y /= w; z /= w;
+            if (p4) {
+                if (!mi_parse_f32_tok_(p4, p4e, &w)) { r = LNV_ERR_INVALID_DATA; goto out; }
+                if (fabsf(w) > 1e-6f && w != 1.0f) {
+                    x /= w; y /= w; z /= w;
+                    if (!isfinite(x) || !isfinite(y) || !isfinite(z)) {
+                        r = LNV_ERR_INVALID_DATA;
+                        goto out;
+                    }
+                }
             }
-            if (p->v.count >= opts->max_vertices) return LNV_ERR_LIMIT_EXCEEDED;
+            if (p->v.count >= (size_t)opts->max_vertices) { r = LNV_ERR_LIMIT_EXCEEDED; goto out; }
             v = lnv_vec3(x, y, z);
-            if (lnv_vec_push(&p->v, &v) != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
+            if (lnv_vec_push(&p->v, &v) != LNV_OK) { r = lnv_mi_budget_oom_err_(budget); goto out; }
         } else if (kwlen == 2u && memcmp(t, "vt", 2) == 0) {
             float u = 0.0f, v = 0.0f;
             const char *p1 = mi_next_tok_(te, end, &te), *p1e = te;
             const char *p2 = p1 ? mi_next_tok_(te, end, &te) : NULL, *p2e = te;
             LnvVec2 uv;
             if (!p1 || !p2 || !mi_parse_f32_tok_(p1, p1e, &u) || !mi_parse_f32_tok_(p2, p2e, &v)) {
-                return LNV_ERR_INVALID_DATA;
+                r = LNV_ERR_INVALID_DATA;
+                goto out;
             }
-            uv = lnv_vec2(u, v);
-            if (lnv_vec_push(&p->vt, &uv) != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
+            if (p->vt.count >= (size_t)opts->max_vertices) { r = LNV_ERR_LIMIT_EXCEEDED; goto out; }
+            /* OBJ V originates at bottom-left; flip to top-left to match uploaded image rows and glTF. */
+            uv = lnv_vec2(u, 1.0f - v);
+            if (lnv_vec_push(&p->vt, &uv) != LNV_OK) { r = lnv_mi_budget_oom_err_(budget); goto out; }
         } else if (kwlen == 2u && memcmp(t, "vn", 2) == 0) {
             float nx = 0.0f, ny = 1.0f, nz = 0.0f;
             const char *p1 = mi_next_tok_(te, end, &te), *p1e = te;
@@ -290,10 +559,12 @@ static LnvResult mi_parse_obj_bytes_(MiObjParsed_ *p, const uint8_t *data, size_
             LnvVec3 n;
             if (!p1 || !p2 || !p3 || !mi_parse_f32_tok_(p1, p1e, &nx) ||
                 !mi_parse_f32_tok_(p2, p2e, &ny) || !mi_parse_f32_tok_(p3, p3e, &nz)) {
-                return LNV_ERR_INVALID_DATA;
+                r = LNV_ERR_INVALID_DATA;
+                goto out;
             }
+            if (p->vn.count >= (size_t)opts->max_vertices) { r = LNV_ERR_LIMIT_EXCEEDED; goto out; }
             n = lnv_vec3(nx, ny, nz);
-            if (lnv_vec_push(&p->vn, &n) != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
+            if (lnv_vec_push(&p->vn, &n) != LNV_OK) { r = lnv_mi_budget_oom_err_(budget); goto out; }
             p->has_any_vn = true;
         } else if (kwlen == 1u && *t == 'f') {
             uint32_t fverts[LNV_MI_OBJ_MAX_FACE_VERTS_];
@@ -307,24 +578,24 @@ static LnvResult mi_parse_obj_bytes_(MiObjParsed_ *p, const uint8_t *data, size_
                 LnvVec3 vp, vn_val = lnv_vec3(0.0f, 1.0f, 0.0f);
                 LnvVec2 vt_val = lnv_vec2(0.0f, 0.0f);
                 uint32_t out_vidx;
-                if (fcnt >= LNV_MI_OBJ_MAX_FACE_VERTS_) return LNV_ERR_LIMIT_EXCEEDED;
-                if (!mi_parse_i64_tok_(ft, sl1 ? sl1 : te, &rvi)) return LNV_ERR_INVALID_DATA;
+                if (fcnt >= LNV_MI_OBJ_MAX_FACE_VERTS_) { r = LNV_ERR_LIMIT_EXCEEDED; goto out; }
+                if (!mi_parse_i64_tok_(ft, sl1 ? sl1 : te, &rvi)) { r = LNV_ERR_INVALID_DATA; goto out; }
                 vi = mi_resolve_obj_index_(rvi, p->v.count);
-                if (vi < 0) return LNV_ERR_INVALID_DATA;
+                if (vi < 0) { r = LNV_ERR_INVALID_DATA; goto out; }
                 if (sl1 != NULL) {
                     const char *vt_end = sl2 ? sl2 : te;
                     if (vt_end > sl1 + 1) {
-                        if (!mi_parse_i64_tok_(sl1 + 1, vt_end, &rvti)) return LNV_ERR_INVALID_DATA;
+                        if (!mi_parse_i64_tok_(sl1 + 1, vt_end, &rvti)) { r = LNV_ERR_INVALID_DATA; goto out; }
                         vti = mi_resolve_obj_index_(rvti, p->vt.count);
-                        if (vti < 0) return LNV_ERR_INVALID_DATA;
+                        if (vti < 0) { r = LNV_ERR_INVALID_DATA; goto out; }
                     }
                     if (sl2 != NULL && te > sl2 + 1) {
-                        if (!mi_parse_i64_tok_(sl2 + 1, te, &rvni)) return LNV_ERR_INVALID_DATA;
+                        if (!mi_parse_i64_tok_(sl2 + 1, te, &rvni)) { r = LNV_ERR_INVALID_DATA; goto out; }
                         vni = mi_resolve_obj_index_(rvni, p->vn.count);
-                        if (vni < 0) return LNV_ERR_INVALID_DATA;
+                        if (vni < 0) { r = LNV_ERR_INVALID_DATA; goto out; }
                     }
                 }
-                if (p->pos.count >= opts->max_vertices) return LNV_ERR_LIMIT_EXCEEDED;
+                if (p->pos.count >= (size_t)opts->max_vertices) { r = LNV_ERR_LIMIT_EXCEEDED; goto out; }
                 vp = *(const LnvVec3 *)lnv_vec_at(&p->v, (size_t)vi);
                 if (vti >= 0) vt_val = *(const LnvVec2 *)lnv_vec_at(&p->vt, (size_t)vti);
                 if (vni >= 0) vn_val = *(const LnvVec3 *)lnv_vec_at(&p->vn, (size_t)vni);
@@ -332,18 +603,22 @@ static LnvResult mi_parse_obj_bytes_(MiObjParsed_ *p, const uint8_t *data, size_
                 if (lnv_vec_push(&p->pos, &vp) != LNV_OK ||
                     lnv_vec_push(&p->uv, &vt_val) != LNV_OK ||
                     lnv_vec_push(&p->nrm, &vn_val) != LNV_OK) {
-                    return LNV_ERR_OUT_OF_MEMORY;
+                    r = lnv_mi_budget_oom_err_(budget);
+                    goto out;
                 }
                 fverts[fcnt++] = out_vidx;
                 ft = te;
             }
-            if (fcnt < 3u) return LNV_ERR_INVALID_DATA;
+            if (fcnt < 3u) { r = LNV_ERR_INVALID_DATA; goto out; }
             for (k = 1u; k + 1u < fcnt; ++k) {
                 uint32_t tri[3] = {fverts[0], fverts[k], fverts[k + 1u]};
                 uint32_t ti;
-                if (p->idx.count + 3u > opts->max_indices) return LNV_ERR_LIMIT_EXCEEDED;
+                if (p->idx.count + 3u > (size_t)opts->max_indices) { r = LNV_ERR_LIMIT_EXCEEDED; goto out; }
                 for (ti = 0u; ti < 3u; ++ti) {
-                    if (lnv_vec_push(&p->idx, &tri[ti]) != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
+                    if (lnv_vec_push(&p->idx, &tri[ti]) != LNV_OK) {
+                        r = lnv_mi_budget_oom_err_(budget);
+                        goto out;
+                    }
                 }
                 cur_group.index_count += 3u;
             }
@@ -353,46 +628,51 @@ static LnvResult mi_parse_obj_bytes_(MiObjParsed_ *p, const uint8_t *data, size_
             char rel_path[512];
             char norm[1024];
             size_t mlen;
-            if (++mtllib_cnt > LNV_MI_OBJ_MAX_MTLLIBS_) return LNV_ERR_LIMIT_EXCEEDED;
+            if (++mtllib_cnt > LNV_MI_OBJ_MAX_MTLLIBS_) { r = LNV_ERR_LIMIT_EXCEEDED; goto out; }
             while (me > ms && (me[-1] == ' ' || me[-1] == '\t' || me[-1] == '\r')) me--;
             mlen = (size_t)(me - ms);
-            if (mlen == 0u || mlen >= sizeof(rel_path)) return LNV_ERR_INVALID_DATA;
+            if (mlen == 0u || mlen >= sizeof(rel_path)) { r = LNV_ERR_INVALID_DATA; goto out; }
             memcpy(rel_path, ms, mlen);
             rel_path[mlen] = '\0';
             if (lnv_mi_sanitize_uri_path_(base_dir, rel_path, norm, sizeof(norm)) != LNV_OK) {
-                return LNV_ERR_INVALID_DATA;
+                r = LNV_ERR_INVALID_DATA;
+                goto out;
             }
             if (opts->allow_external_files && ext_fs != NULL) {
                 void *mdata = NULL;
                 size_t msz = 0u;
-                LnvResult mr = lnv_mi_read_sandbox_file_(ext_fs, norm, opts->max_file_bytes, alloc, &mdata, &msz);
+                uint64_t ext_rem, max_read;
+                LnvResult mr;
+                if (budget->ext_read_bytes >= budget->ext_budget_bytes) { r = LNV_ERR_LIMIT_EXCEEDED; goto out; }
+                ext_rem = budget->ext_budget_bytes - budget->ext_read_bytes;
+                max_read = ext_rem < opts->max_file_bytes ? ext_rem : opts->max_file_bytes;
+                mr = lnv_mi_read_sandbox_file_(ext_fs, norm, max_read, p->alloc, &mdata, &msz);
                 if (mr == LNV_OK) {
+                    budget->ext_read_bytes += (uint64_t)msz;
                     if (mdata != NULL) {
-                        mr = mi_parse_mtl_bytes_(p, (const uint8_t *)mdata, msz);
-                        lnv_free(alloc, mdata, msz, 16u);
-                        if (mr != LNV_OK) return mr;
+                        mr = mi_parse_mtl_bytes_(p, (const uint8_t *)mdata, msz, opts, budget);
+                        lnv_free(p->alloc, mdata, msz, 16u);
+                        if (mr != LNV_OK) { r = mr; goto out; }
                     }
                 } else if (mr != LNV_ERR_NOT_FOUND) {
-                    return mr;
+                    r = (mr == LNV_ERR_OUT_OF_MEMORY) ? lnv_mi_budget_oom_err_(budget) : mr;
+                    goto out;
                 }
             }
         } else if (kwlen == 6u && memcmp(t, "usemtl", 6) == 0) {
             const char *ms = mi_skip_ws_(te, end);
             const char *me = end;
-            size_t mlen, mi;
-            int32_t next_mtl = -1;
+            size_t mlen;
+            int32_t next_mtl;
             while (me > ms && (me[-1] == ' ' || me[-1] == '\t' || me[-1] == '\r')) me--;
             mlen = (size_t)(me - ms);
-            for (mi = 0u; mi < p->mtls.count; ++mi) {
-                const MiObjMtl_ *m = (const MiObjMtl_ *)lnv_vec_at(&p->mtls, mi);
-                if (strlen(m->name) == mlen && memcmp(m->name, ms, mlen) == 0) {
-                    next_mtl = (int32_t)mi;
-                    break;
-                }
-            }
+            next_mtl = mi_obj_mtl_ht_find_(p, ms, mlen);
             if (cur_group.index_count > 0u && next_mtl != active_mtl) {
-                if (p->groups.count >= LNV_MI_MAX_PRIMITIVES_) return LNV_ERR_LIMIT_EXCEEDED;
-                if (lnv_vec_push(&p->groups, &cur_group) != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
+                if (p->groups.count >= LNV_MI_MAX_PRIMITIVES_) { r = LNV_ERR_LIMIT_EXCEEDED; goto out; }
+                if (lnv_vec_push(&p->groups, &cur_group) != LNV_OK) {
+                    r = lnv_mi_budget_oom_err_(budget);
+                    goto out;
+                }
                 cur_group.index_offset += cur_group.index_count;
                 cur_group.index_count = 0u;
             }
@@ -402,11 +682,47 @@ static LnvResult mi_parse_obj_bytes_(MiObjParsed_ *p, const uint8_t *data, size_
     }
 
     if (cur_group.index_count > 0u) {
-        if (p->groups.count >= LNV_MI_MAX_PRIMITIVES_) return LNV_ERR_LIMIT_EXCEEDED;
-        if (lnv_vec_push(&p->groups, &cur_group) != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
+        if (p->groups.count >= LNV_MI_MAX_PRIMITIVES_) { r = LNV_ERR_LIMIT_EXCEEDED; goto out; }
+        if (lnv_vec_push(&p->groups, &cur_group) != LNV_OK) { r = lnv_mi_budget_oom_err_(budget); goto out; }
     }
-    if (p->pos.count == 0u || p->idx.count == 0u) return LNV_ERR_INVALID_DATA;
-    return LNV_OK;
+    if (p->pos.count == 0u || p->idx.count == 0u) { r = LNV_ERR_INVALID_DATA; goto out; }
+
+out:
+    if (scratch != NULL) lnv_free(p->alloc, scratch, scratch_cap, 1u);
+    return r;
+}
+
+static LnvResult mi_obj_load_tex_(LnvMiTracker_ *tr, LnvMiBudget_ *budget,
+                                  const LnvFileSystem *ext_fs, const char *base_dir,
+                                  const char *rel_path, bool srgb, LnvGpuTexture *out_tex)
+{
+    char norm[1024];
+    void *ib = NULL;
+    size_t isz = 0u;
+    uint64_t ext_rem, max_read;
+    LnvResult mr;
+
+    mr = lnv_mi_sanitize_uri_path_(base_dir, rel_path, norm, sizeof(norm));
+    if (mr != LNV_OK) return mr;
+    if (budget->ext_read_bytes >= budget->ext_budget_bytes) return LNV_ERR_LIMIT_EXCEEDED;
+    ext_rem = budget->ext_budget_bytes - budget->ext_read_bytes;
+    max_read = ext_rem < tr->opts.max_file_bytes ? ext_rem : tr->opts.max_file_bytes;
+    mr = lnv_mi_read_sandbox_file_(ext_fs, norm, max_read, &budget->iface, &ib, &isz);
+    if (mr == LNV_ERR_NOT_FOUND) {
+        LNV_LOG_WARNF(lnv_s3d_get_context_(tr->scene), "model_import",
+                      "OBJ texture '%s' not found in sandbox; continuing without texture", norm);
+        return LNV_OK; /* Optional missing texture tolerance (matches mtllib / KI-285). */
+    }
+    if (mr != LNV_OK) return (mr == LNV_ERR_OUT_OF_MEMORY) ? lnv_mi_budget_oom_err_(budget) : mr;
+
+    budget->ext_read_bytes += (uint64_t)isz;
+    if (isz == 0u) {
+        if (ib != NULL) lnv_free(&budget->iface, ib, isz, 16u);
+        return LNV_ERR_INVALID_DATA;
+    }
+    mr = lnv_mi_upload_image_bytes_(tr, ib, isz, srgb, out_tex);
+    if (ib != NULL) lnv_free(&budget->iface, ib, isz, 16u);
+    return mr;
 }
 
 LnvResult lnv_model_import_obj_memory(LnvScene3D *scene, const void *data, size_t byte_len,
@@ -416,27 +732,35 @@ LnvResult lnv_model_import_obj_memory(LnvScene3D *scene, const void *data, size_
 {
     LnvMiResolvedOpts_ ropts;
     LnvMiTracker_ tr;
+    LnvMiBudget_ budget;
     MiObjParsed_ parsed;
     LnvResult r;
     LnvR3dMaterial *mats = NULL;
+    bool *mat_has_norm = NULL;
     LnvR3dMaterial def_mat = {0};
     LnvR3dSubmesh *subs = NULL;
     LnvR3dMaterial *sub_mats = NULL;
+    LnvVec4 *tangents = NULL;
+    size_t mats_bytes = 0u, mhn_bytes = 0u, subs_bytes = 0u, sm_bytes = 0u, tan_bytes = 0u;
     LnvR3dMesh mesh = {0};
     LnvS3dNode mesh_node = {0};
     uint32_t n_mtls, n_subs, i;
+    bool any_used_norm = false;
 
     if (out_asset != NULL) out_asset->id = 0u;
-    if (scene == NULL || data == NULL || byte_len == 0u || out_asset == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (scene == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (lnv_mi_check_thread_(scene) != LNV_OK) return LNV_ERR_WRONG_THREAD;
+    if (data == NULL || byte_len == 0u || out_asset == NULL) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_mi_resolve_opts_(opts, &ropts);
     if (r != LNV_OK) return r;
     if ((uint64_t)byte_len > ropts.max_file_bytes) return LNV_ERR_LIMIT_EXCEEDED;
 
     r = lnv_mi_tracker_init_(&tr, scene, &ropts);
     if (r != LNV_OK) return r;
-    mi_obj_parsed_init_(&parsed, tr.alloc);
+    lnv_mi_budget_init_(&budget, tr.alloc, ropts.max_memory_budget_bytes, LNV_MI_MAX_EXT_BYTES_);
+    mi_obj_parsed_init_(&parsed, &budget.iface);
 
-    r = mi_parse_obj_bytes_(&parsed, (const uint8_t *)data, byte_len, &ropts, external_fs, base_dir, tr.alloc);
+    r = mi_parse_obj_bytes_(&parsed, (const uint8_t *)data, byte_len, &ropts, external_fs, base_dir, &budget);
     if (r != LNV_OK) goto fail;
 
     if (!parsed.has_any_vn && ropts.generate_missing_normals) {
@@ -448,9 +772,16 @@ LnvResult lnv_model_import_obj_memory(LnvScene3D *scene, const void *data, size_
 
     n_mtls = (uint32_t)parsed.mtls.count;
     if (n_mtls > 0u) {
-        mats = (LnvR3dMaterial *)lnv_alloc(tr.alloc, (size_t)n_mtls * sizeof(LnvR3dMaterial), LNV_ALIGNOF(LnvR3dMaterial));
-        if (!mats) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
-        memset(mats, 0, (size_t)n_mtls * sizeof(LnvR3dMaterial));
+        if (lnv_mul_overflow_size((size_t)n_mtls, sizeof(LnvR3dMaterial), &mats_bytes) ||
+            lnv_mul_overflow_size((size_t)n_mtls, sizeof(bool), &mhn_bytes)) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            goto fail;
+        }
+        mats = (LnvR3dMaterial *)lnv_alloc(&budget.iface, mats_bytes, LNV_ALIGNOF(LnvR3dMaterial));
+        mat_has_norm = (bool *)lnv_alloc(&budget.iface, mhn_bytes, LNV_ALIGNOF(bool));
+        if (!mats || !mat_has_norm) { r = lnv_mi_budget_oom_err_(&budget); goto fail; }
+        memset(mats, 0, mats_bytes);
+        memset(mat_has_norm, 0, mhn_bytes);
         for (i = 0u; i < n_mtls; ++i) {
             const MiObjMtl_ *om = (const MiObjMtl_ *)lnv_vec_at(&parsed.mtls, i);
             LnvR3dMaterialDesc md = lnv_r3d_material_desc_init();
@@ -458,15 +789,18 @@ LnvResult lnv_model_import_obj_memory(LnvScene3D *scene, const void *data, size_
             md.base_color_factor = om->base_color;
             md.metallic_factor = 0.0f;
             md.roughness_factor = om->roughness;
+            const char *norm_path = om->has_map_norm ? om->map_norm : (om->has_map_bump ? om->map_bump : NULL);
+            md.normal_scale = om->has_map_norm ? om->norm_scale : om->normal_scale;
             if (om->has_map_kd && ropts.allow_external_files && external_fs != NULL) {
-                char norm[1024];
-                void *ib = NULL;
-                size_t isz = 0u;
-                if (lnv_mi_sanitize_uri_path_(base_dir, om->map_kd, norm, sizeof(norm)) == LNV_OK &&
-                    lnv_mi_read_sandbox_file_(external_fs, norm, ropts.max_file_bytes, tr.alloc, &ib, &isz) == LNV_OK) {
-                    (void)lnv_mi_upload_image_bytes_(&tr, ib, isz, true, &md.base_color_tex.texture);
-                    if (ib) lnv_free(tr.alloc, ib, isz, 16u);
-                }
+                r = mi_obj_load_tex_(&tr, &budget, external_fs, base_dir, om->map_kd, true,
+                                     &md.base_color_tex.texture);
+                if (r != LNV_OK) goto fail;
+            }
+            if (norm_path != NULL && ropts.allow_external_files && external_fs != NULL) {
+                r = mi_obj_load_tex_(&tr, &budget, external_fs, base_dir, norm_path, false,
+                                     &md.normal_tex.texture);
+                if (r != LNV_OK) goto fail;
+                if (md.normal_tex.texture.id != 0u) mat_has_norm[i] = true;
             }
             r = lnv_r3d_material_create(tr.r3d, &md, &mats[i]);
             if (r != LNV_OK) goto fail;
@@ -482,9 +816,14 @@ LnvResult lnv_model_import_obj_memory(LnvScene3D *scene, const void *data, size_
     }
 
     n_subs = (uint32_t)parsed.groups.count;
-    subs = (LnvR3dSubmesh *)lnv_alloc(tr.alloc, (size_t)n_subs * sizeof(LnvR3dSubmesh), LNV_ALIGNOF(LnvR3dSubmesh));
-    sub_mats = (LnvR3dMaterial *)lnv_alloc(tr.alloc, (size_t)n_subs * sizeof(LnvR3dMaterial), LNV_ALIGNOF(LnvR3dMaterial));
-    if (!subs || !sub_mats) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+    if (lnv_mul_overflow_size((size_t)n_subs, sizeof(LnvR3dSubmesh), &subs_bytes) ||
+        lnv_mul_overflow_size((size_t)n_subs, sizeof(LnvR3dMaterial), &sm_bytes)) {
+        r = LNV_ERR_LIMIT_EXCEEDED;
+        goto fail;
+    }
+    subs = (LnvR3dSubmesh *)lnv_alloc(&budget.iface, subs_bytes, LNV_ALIGNOF(LnvR3dSubmesh));
+    sub_mats = (LnvR3dMaterial *)lnv_alloc(&budget.iface, sm_bytes, LNV_ALIGNOF(LnvR3dMaterial));
+    if (!subs || !sub_mats) { r = lnv_mi_budget_oom_err_(&budget); goto fail; }
 
     for (i = 0u; i < n_subs; ++i) {
         const MiObjSubGroup_ *g = (const MiObjSubGroup_ *)lnv_vec_at(&parsed.groups, i);
@@ -494,7 +833,31 @@ LnvResult lnv_model_import_obj_memory(LnvScene3D *scene, const void *data, size_
         subs[i].topology = LNV_GPU_TOPOLOGY_TRIANGLE_LIST;
         subs[i].bounds.min = lnv_vec3(1.0f, 1.0f, 1.0f);
         subs[i].bounds.max = lnv_vec3(-1.0f, -1.0f, -1.0f);
-        sub_mats[i] = (g->mtl_index >= 0 && mats != NULL) ? mats[g->mtl_index] : (mats ? mats[0] : def_mat);
+        if (mats != NULL) {
+            uint32_t midx = (g->mtl_index >= 0) ? (uint32_t)g->mtl_index : 0u;
+            sub_mats[i] = mats[midx];
+            if (mat_has_norm[midx]) any_used_norm = true;
+        } else {
+            sub_mats[i] = def_mat;
+        }
+    }
+
+    if (any_used_norm && ropts.generate_missing_tangents) {
+        if (lnv_mul_overflow_size(parsed.pos.count, sizeof(LnvVec4), &tan_bytes)) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            goto fail;
+        }
+        tangents = (LnvVec4 *)lnv_alloc(&budget.iface, tan_bytes, LNV_ALIGNOF(LnvVec4));
+        if (tangents == NULL) { r = lnv_mi_budget_oom_err_(&budget); goto fail; }
+        r = lnv_mi_compute_tangents_(
+            (const LnvVec3 *)parsed.pos.data, (const LnvVec3 *)parsed.nrm.data, (const LnvVec2 *)parsed.uv.data,
+            (uint32_t)parsed.pos.count, 0u,
+            (const uint32_t *)parsed.idx.data, (uint32_t)parsed.idx.count,
+            tangents, &budget.iface);
+        if (r != LNV_OK) {
+            r = (r == LNV_ERR_OUT_OF_MEMORY) ? lnv_mi_budget_oom_err_(&budget) : r;
+            goto fail;
+        }
     }
 
     {
@@ -502,6 +865,7 @@ LnvResult lnv_model_import_obj_memory(LnvScene3D *scene, const void *data, size_
         md.vertex_count = (uint32_t)parsed.pos.count;
         md.positions = (const LnvVec3 *)parsed.pos.data;
         md.normals = (const LnvVec3 *)parsed.nrm.data;
+        md.tangents = tangents;
         md.uv0 = (const LnvVec2 *)parsed.uv.data;
         md.index_format = LNV_R3D_INDEX_UINT32;
         md.indices = parsed.idx.data;
@@ -526,16 +890,20 @@ LnvResult lnv_model_import_obj_memory(LnvScene3D *scene, const void *data, size_
     r = lnv_s3d_node_set_mesh(scene, mesh_node, mesh, sub_mats, n_subs);
     if (r != LNV_OK) goto fail;
 
-    lnv_free(tr.alloc, sub_mats, (size_t)n_subs * sizeof(LnvR3dMaterial), LNV_ALIGNOF(LnvR3dMaterial));
-    lnv_free(tr.alloc, subs, (size_t)n_subs * sizeof(LnvR3dSubmesh), LNV_ALIGNOF(LnvR3dSubmesh));
-    if (mats) lnv_free(tr.alloc, mats, (size_t)n_mtls * sizeof(LnvR3dMaterial), LNV_ALIGNOF(LnvR3dMaterial));
+    if (tangents) lnv_free(&budget.iface, tangents, tan_bytes, LNV_ALIGNOF(LnvVec4));
+    lnv_free(&budget.iface, sub_mats, sm_bytes, LNV_ALIGNOF(LnvR3dMaterial));
+    lnv_free(&budget.iface, subs, subs_bytes, LNV_ALIGNOF(LnvR3dSubmesh));
+    if (mat_has_norm) lnv_free(&budget.iface, mat_has_norm, mhn_bytes, LNV_ALIGNOF(bool));
+    if (mats) lnv_free(&budget.iface, mats, mats_bytes, LNV_ALIGNOF(LnvR3dMaterial));
     mi_obj_parsed_destroy_(&parsed);
     return lnv_mi_tracker_finalize_(&tr, out_asset, out_stats);
 
 fail:
-    if (sub_mats) lnv_free(tr.alloc, sub_mats, parsed.groups.count * sizeof(LnvR3dMaterial), LNV_ALIGNOF(LnvR3dMaterial));
-    if (subs) lnv_free(tr.alloc, subs, parsed.groups.count * sizeof(LnvR3dSubmesh), LNV_ALIGNOF(LnvR3dSubmesh));
-    if (mats) lnv_free(tr.alloc, mats, parsed.mtls.count * sizeof(LnvR3dMaterial), LNV_ALIGNOF(LnvR3dMaterial));
+    if (tangents) lnv_free(&budget.iface, tangents, tan_bytes, LNV_ALIGNOF(LnvVec4));
+    if (sub_mats) lnv_free(&budget.iface, sub_mats, sm_bytes, LNV_ALIGNOF(LnvR3dMaterial));
+    if (subs) lnv_free(&budget.iface, subs, subs_bytes, LNV_ALIGNOF(LnvR3dSubmesh));
+    if (mat_has_norm) lnv_free(&budget.iface, mat_has_norm, mhn_bytes, LNV_ALIGNOF(bool));
+    if (mats) lnv_free(&budget.iface, mats, mats_bytes, LNV_ALIGNOF(LnvR3dMaterial));
     mi_obj_parsed_destroy_(&parsed);
     lnv_mi_tracker_rollback_(&tr);
     return r;
@@ -551,25 +919,21 @@ LnvResult lnv_model_import_obj_fs(LnvScene3D *scene, const LnvFileSystem *fs, co
     const LnvAllocator *alloc;
     LnvResult r;
     char base_dir[1024];
-    const char *slash;
 
     if (out_asset != NULL) out_asset->id = 0u;
-    if (scene == NULL || fs == NULL || path == NULL || out_asset == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (scene == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (lnv_mi_check_thread_(scene) != LNV_OK) return LNV_ERR_WRONG_THREAD;
+    if (fs == NULL || path == NULL || out_asset == NULL) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_mi_resolve_opts_(opts, &ropts);
+    if (r != LNV_OK) return r;
+
+    r = lnv_mi_extract_base_dir_(path, base_dir, sizeof(base_dir));
     if (r != LNV_OK) return r;
 
     alloc = lnv_s3d_get_allocator_(scene);
     r = lnv_mi_read_sandbox_file_(fs, path, ropts.max_file_bytes, alloc, &data, &sz);
     if (r != LNV_OK) return r;
 
-    base_dir[0] = '\0';
-    slash = strrchr(path, '/');
-    if (slash == NULL) slash = strrchr(path, '\\');
-    if (slash != NULL && (size_t)(slash - path) < sizeof(base_dir)) {
-        size_t bl = (size_t)(slash - path);
-        memcpy(base_dir, path, bl);
-        base_dir[bl] = '\0';
-    }
     r = lnv_model_import_obj_memory(scene, data, sz, fs, base_dir, opts, out_asset, out_stats);
     if (data != NULL) lnv_free(alloc, data, sz, 16u);
     return r;
@@ -580,6 +944,7 @@ LnvResult lnv_mi_fuzz_validate_obj_fs_(const void *data, size_t byte_len,
                                        const LnvAllocator *alloc)
 {
     LnvMiResolvedOpts_ ropts;
+    LnvMiBudget_ budget;
     MiObjParsed_ parsed;
     LnvResult r;
     if (data == NULL || byte_len == 0u) return LNV_ERR_INVALID_ARGUMENT;
@@ -590,14 +955,17 @@ LnvResult lnv_mi_fuzz_validate_obj_fs_(const void *data, size_t byte_len,
     ropts.max_vertices = 65536u;
     ropts.max_indices = 196608u;
     if ((uint64_t)byte_len > ropts.max_file_bytes) return LNV_ERR_LIMIT_EXCEEDED;
-    mi_obj_parsed_init_(&parsed, alloc);
-    r = mi_parse_obj_bytes_(&parsed, (const uint8_t *)data, byte_len, &ropts, external_fs, base_dir, alloc);
+    lnv_mi_budget_init_(&budget, alloc, ropts.max_memory_budget_bytes, LNV_MI_MAX_EXT_BYTES_);
+    mi_obj_parsed_init_(&parsed, &budget.iface);
+    r = mi_parse_obj_bytes_(&parsed, (const uint8_t *)data, byte_len, &ropts, external_fs, base_dir, &budget);
     if (r == LNV_OK && !parsed.has_any_vn && parsed.pos.count > 0u && parsed.idx.count > 0u) {
         r = lnv_vec_resize(&parsed.nrm, parsed.pos.count);
         if (r == LNV_OK) {
             lnv_mi_compute_flat_normals_((const LnvVec3 *)parsed.pos.data, (uint32_t)parsed.pos.count,
                                          (const uint32_t *)parsed.idx.data, (uint32_t)parsed.idx.count,
                                          (LnvVec3 *)parsed.nrm.data);
+        } else {
+            r = lnv_mi_budget_oom_err_(&budget);
         }
     }
     mi_obj_parsed_destroy_(&parsed);

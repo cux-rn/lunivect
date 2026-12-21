@@ -62,7 +62,7 @@ elseif(UNIX AND NOT APPLE AND NOT ANDROID AND TARGET lnv_vulkan_headers)
 endif()
 
 # Render2D §11 row 1 CPU record+batch benchmark (10,000 mixed UI primitives + 2,000 A8 glyph quads, 1440p).
-if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL))
+if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL OR LNV_GPU_GLES3))
     add_executable(bench-render2d render2d/bench_render2d.c)
     target_include_directories(bench-render2d PRIVATE ${PROJECT_SOURCE_DIR}/tests/unit "${CMAKE_CURRENT_SOURCE_DIR}/common")
     target_link_libraries(bench-render2d PRIVATE Lunivect::Render2D)

@@ -11,6 +11,7 @@ Single-selection dropdown combo box with optional editable/filterable input and 
 | Name | Macro | Type | Default | Flags | Description |
 |---|---|---|---|---|---|
 | `selectedIndex` | `LNV_PROP_SELECTED_INDEX` | `Int32` | `-1` | bindable | Selected item index (-1 = none). |
+| `text` | `LNV_PROP_TEXT` | `String` | `""` | bindable | Editable text value (two-way bindable; active only when editable is true). |
 | `placeholder` | `LNV_PROP_PLACEHOLDER` | `String` | `""` | bindable | Placeholder text shown when no item is selected. |
 | `editable` | `LNV_PROP_EDITABLE` | `Bool` | `false` | bindable | Allow typing directly in the combo box field. |
 | `filterable` | `LNV_PROP_FILTERABLE` | `Bool` | `false` | bindable | Filter dropdown items by typed prefix. |

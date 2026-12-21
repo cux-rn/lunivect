@@ -80,6 +80,21 @@ LNV_DECLARE_SUITE(golden_render3d_metal)
 LNV_DECLARE_SUITE(golden_scene3d_metal)
 #  endif
 #endif
+#if defined(LNV_GOLDEN_GLES3)
+LNV_DECLARE_SUITE(golden_gles3)
+#  if defined(LNV_GOLDEN_RENDER2D)
+LNV_DECLARE_SUITE(golden_render2d_gles3)
+#  endif
+#  if defined(LNV_GOLDEN_UI)
+LNV_DECLARE_SUITE(golden_ui_gles3)
+#  endif
+#  if defined(LNV_GOLDEN_RENDER3D)
+LNV_DECLARE_SUITE(golden_render3d_gles3)
+#  endif
+#  if defined(LNV_GOLDEN_SCENE3D)
+LNV_DECLARE_SUITE(golden_scene3d_gles3)
+#  endif
+#endif
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(golden_common),
@@ -153,6 +168,21 @@ static const LnvTestSuiteRef g_suites[] = {
 #  endif
 #  if defined(LNV_GOLDEN_SCENE3D)
     LNV_SUITE_REF(golden_scene3d_metal),
+#  endif
+#endif
+#if defined(LNV_GOLDEN_GLES3)
+    LNV_SUITE_REF(golden_gles3),
+#  if defined(LNV_GOLDEN_RENDER2D)
+    LNV_SUITE_REF(golden_render2d_gles3),
+#  endif
+#  if defined(LNV_GOLDEN_UI)
+    LNV_SUITE_REF(golden_ui_gles3),
+#  endif
+#  if defined(LNV_GOLDEN_RENDER3D)
+    LNV_SUITE_REF(golden_render3d_gles3),
+#  endif
+#  if defined(LNV_GOLDEN_SCENE3D)
+    LNV_SUITE_REF(golden_scene3d_gles3),
 #  endif
 #endif
 };

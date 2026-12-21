@@ -893,7 +893,9 @@ static void lnv_wds_draw_rec_(const LnvWidgetSelf *self, const LnvUiNode_ *n, Ln
         uint32_t i;
 
         lnv_canvas_fill_rect(canvas, bar_abs, &bar_p);
-        lnv_canvas_fill_rect(canvas, lnv_rect(bar_abs.x, bar_abs.y + bar_abs.h - 1.0f, bar_abs.w, 1.0f), &bdr_p);
+        lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(bar_abs.x, bar_abs.y + bar_abs.h - 1.0f,
+                                                       bar_abs.w, 1.0f,
+                                                       lnv_ui_effective_content_scale_(ui, n->self_handle)), &bdr_p);
 
         lnv_canvas_push_clip_rect(canvas, bar_abs);
         for (i = 0u; i < tn->panel_count; ++i) {
@@ -923,7 +925,9 @@ static void lnv_wds_draw_rec_(const LnvWidgetSelf *self, const LnvUiNode_ *n, Ln
                 lnv_canvas_fill_rect(canvas, tr, &hp);
             }
 
-            lnv_canvas_fill_rect(canvas, lnv_rect(tr.x + tr.w - 1.0f, tr.y + 4.0f, 1.0f, fmaxf(0.0f, tr.h - 8.0f)), &bdr_p);
+            lnv_canvas_fill_rect(canvas, lnv_w_snap_vrule_(tr.x + tr.w - 1.0f, tr.y + 4.0f, 1.0f,
+                                                           fmaxf(0.0f, tr.h - 8.0f),
+                                                           lnv_ui_effective_content_scale_(ui, n->self_handle)), &bdr_p);
 
             memset(&tp, 0, sizeof(tp));
             tp.text = label;
@@ -1270,11 +1274,12 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input->u.pointer.button == LNV_BUTTON_LEFT) {
             int32_t sp_idx = lnv_wds_hit_splitter_rec_(st, st->root_node, 0u, pt);
             if (sp_idx >= 0) {
-                st->dragging_splitter_node = sp_idx;
-                st->focused_splitter_node = sp_idx;
-                st->drag_ratio_changed = false;
-                (void)lnv_node_capture_pointer(ui, self->node, event->input->u.pointer.pointer_id);
-                (void)lnv_node_focus(ui, self->node, LNV_FOCUS_POINTER);
+                if (lnv_node_capture_pointer(ui, self->node, event->input->u.pointer.pointer_id) == LNV_OK) {
+                    st->dragging_splitter_node = sp_idx;
+                    st->focused_splitter_node = sp_idx;
+                    st->drag_ratio_changed = false;
+                    (void)lnv_node_focus(ui, self->node, LNV_FOCUS_POINTER);
+                }
                 return true;
             }
             {
@@ -1328,6 +1333,7 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 if (fabsf(nr - sp->split_ratio) > 1e-4f) {
                     sp->split_ratio = nr;
                     st->drag_ratio_changed = true;
+                    st->state_gen++;
                     lnv_ui_mark_node_dirty_handle_(ui, self->node,
                                                    LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
                 }
@@ -3717,4 +3723,18 @@ LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui)
 {
     return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dock_space_, &lnv_cb_dock_space_,
                                              sizeof(LnvUiDockSpaceState_), LNV_ALIGNOF(LnvUiDockSpaceState_));
+}
+
+uint64_t lnv_wds_state_gen_for_test_(const LnvUi *ui, LnvNode dock)
+{
+    LnvUiDockSpaceState_ *st = NULL;
+    if (lnv_wds_resolve_(ui, dock, &st, NULL) != LNV_OK || st == NULL) return 0u;
+    return st->state_gen;
+}
+
+int32_t lnv_wds_dragging_splitter_for_test_(const LnvUi *ui, LnvNode dock)
+{
+    LnvUiDockSpaceState_ *st = NULL;
+    if (lnv_wds_resolve_(ui, dock, &st, NULL) != LNV_OK || st == NULL) return -1;
+    return st->dragging_splitter_node;
 }

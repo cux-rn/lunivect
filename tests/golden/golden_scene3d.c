@@ -14,6 +14,9 @@
 #include "lunivect/gpu.h"
 #include "lunivect/render3d.h"
 #include "lunivect/scene3d.h"
+#if defined(LNV_GOLDEN_MODEL_IMPORT)
+#  include "lunivect/ext/model_import.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -38,6 +41,8 @@ static uint32_t s3d_g_device_flags(LnvGpuBackend backend)
     } else if (backend == LNV_GPU_BACKEND_VULKAN) {
         if (!s3d_g_env_on("LNV_GOLDEN_HARDWARE")) flags |= LNV_GPU_DEVICE_SOFTWARE;
         if (!s3d_g_env_on("LNV_TEST_VK_VALIDATION")) flags &= ~LNV_GPU_DEVICE_DEBUG;
+    } else if (backend == LNV_GPU_BACKEND_GLES3) {
+        if (!s3d_g_env_on("LNV_GOLDEN_HARDWARE")) flags |= LNV_GPU_DEVICE_SOFTWARE;
     }
     return flags;
 }
@@ -49,6 +54,7 @@ static const char *s3d_g_backend_name(LnvGpuBackend backend)
     case LNV_GPU_BACKEND_D3D12:  return "d3d12";
     case LNV_GPU_BACKEND_VULKAN: return "vulkan";
     case LNV_GPU_BACKEND_METAL:  return "metal";
+    case LNV_GPU_BACKEND_GLES3:  return "gles3";
     default:                     return "unknown";
     }
 }
@@ -395,34 +401,347 @@ static void s3d_g_run(LnvGpuBackend backend)
     lnv_context_destroy(ctx);
 }
 
+#if defined(LNV_GOLDEN_MODEL_IMPORT)
+/* 64x64 4-quadrant RGBA PNG: TL=red (235,40,40), TR=green (40,210,60),
+ * BL=blue (40,90,235), BR=yellow (245,215,40). */
+static const uint8_t k_s3d_g_quad_png_[174] = {
+    0x89u, 0x50u, 0x4eu, 0x47u, 0x0du, 0x0au, 0x1au, 0x0au, 0x00u, 0x00u, 0x00u, 0x0du, 0x49u, 0x48u, 0x44u, 0x52u,
+    0x00u, 0x00u, 0x00u, 0x40u, 0x00u, 0x00u, 0x00u, 0x40u, 0x08u, 0x06u, 0x00u, 0x00u, 0x00u, 0xaau, 0x69u, 0x71u,
+    0xdeu, 0x00u, 0x00u, 0x00u, 0x75u, 0x49u, 0x44u, 0x41u, 0x54u, 0x78u, 0xdau, 0xedu, 0xd0u, 0x21u, 0x01u, 0x00u,
+    0x20u, 0x10u, 0x04u, 0x30u, 0xe2u, 0x5cu, 0x08u, 0x92u, 0x10u, 0x1bu, 0x43u, 0x08u, 0x34u, 0x1au, 0x62u, 0xbcu,
+    0x60u, 0x62u, 0x05u, 0xd6u, 0x76u, 0x72u, 0x2bu, 0x65u, 0xf6u, 0x52u, 0x4du, 0x80u, 0x00u, 0x01u, 0x02u, 0x04u,
+    0x08u, 0x10u, 0x20u, 0x40u, 0x80u, 0x00u, 0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x20u, 0x40u, 0x80u, 0x00u, 0x01u,
+    0x02u, 0x04u, 0x08u, 0x10u, 0x20u, 0x40u, 0x80u, 0x00u, 0x01u, 0x02u, 0x04u, 0x08u, 0xf8u, 0x20u, 0x20u, 0x63u,
+    0xdfu, 0x4au, 0x67u, 0xa5u, 0x94u, 0x00u, 0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x20u, 0x40u, 0x80u, 0x00u, 0x01u,
+    0x02u, 0x04u, 0x08u, 0x10u, 0x20u, 0x40u, 0x80u, 0x00u, 0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x20u, 0x40u, 0x80u,
+    0x00u, 0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0xf0u, 0x41u, 0xc0u, 0x03u, 0x27u, 0x3au, 0x3au, 0x4au, 0xc1u, 0x5cu,
+    0xaau, 0xf1u, 0x00u, 0x00u, 0x00u, 0x00u, 0x49u, 0x45u, 0x4eu, 0x44u, 0xaeu, 0x42u, 0x60u, 0x82u,
+};
+
+typedef struct S3dGMemEntry_ {
+    const char *name;
+    const void *data;
+    size_t size;
+} S3dGMemEntry_;
+
+typedef struct S3dGMemFile_ {
+    const S3dGMemEntry_ *entry;
+    size_t pos;
+} S3dGMemFile_;
+
+typedef struct S3dGMemFs_ {
+    const S3dGMemEntry_ *entries;
+    size_t count;
+} S3dGMemFs_;
+
+static LnvResult s3d_g_fs_open_(void *user, const char *path, LnvFile **out_file)
+{
+    const S3dGMemFs_ *mfs = (const S3dGMemFs_ *)user;
+    size_t i;
+    for (i = 0u; i < mfs->count; ++i) {
+        if (strcmp(mfs->entries[i].name, path) == 0) {
+            S3dGMemFile_ *f = (S3dGMemFile_ *)malloc(sizeof(*f));
+            if (f == NULL) return LNV_ERR_OUT_OF_MEMORY;
+            f->entry = &mfs->entries[i];
+            f->pos = 0u;
+            *out_file = (LnvFile *)f;
+            return LNV_OK;
+        }
+    }
+    return LNV_ERR_NOT_FOUND;
+}
+
+static void s3d_g_fs_close_(void *user, LnvFile *file)
+{
+    (void)user;
+    free(file);
+}
+
+static LnvResult s3d_g_fs_read_(void *user, LnvFile *file, void *buf, size_t max_bytes, size_t *out_read)
+{
+    S3dGMemFile_ *f = (S3dGMemFile_ *)file;
+    size_t rem = f->entry->size - f->pos;
+    size_t n = max_bytes < rem ? max_bytes : rem;
+    (void)user;
+    if (n > 0u) memcpy(buf, (const uint8_t *)f->entry->data + f->pos, n);
+    f->pos += n;
+    *out_read = n;
+    return LNV_OK;
+}
+
+static LnvResult s3d_g_fs_size_(void *user, LnvFile *file, uint64_t *out_size)
+{
+    S3dGMemFile_ *f = (S3dGMemFile_ *)file;
+    (void)user;
+    *out_size = (uint64_t)f->entry->size;
+    return LNV_OK;
+}
+
+static void s3d_g_run_obj_textured_quad(LnvGpuBackend backend)
+{
+    static const char k_obj[] =
+        "mtllib quad.mtl\n"
+        "usemtl Quad #1\n"
+        "v -1.0 -1.0 0.0\n"
+        "v  1.0 -1.0 0.0\n"
+        "v  1.0  1.0 0.0\n"
+        "v -1.0  1.0 0.0\n"
+        "vt 0.0 0.0\n"
+        "vt 1.0 0.0\n"
+        "vt 1.0 1.0\n"
+        "vt 0.0 1.0\n"
+        "vn 0.0 0.0 1.0\n"
+        "f 1/1/1 2/2/1 3/3/1 4/4/1\n";
+    static const char k_mtl[] =
+        "newmtl Quad #1\n"
+        "Kd 1.0 1.0 1.0\n"
+        "Ns 10.0\n"
+        "map_Kd quad#1.png\n";
+    S3dGMemEntry_ entries[2];
+    S3dGMemFs_ mfs;
+    LnvFileSystem fs = lnv_file_system_init();
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvRender3D *r3d = NULL;
+    LnvScene3D *scene = NULL;
+    LnvGpuTexture rt = {0};
+    LnvGpuTextureDesc td;
+    LnvR3dEnv env = {0};
+    LnvS3dAsset asset = {0};
+    LnvS3dNode cam_n = {0}, light_n = {0};
+    LnvModelImportOptions opts = lnv_model_import_options_init();
+    LnvModelImportStats stats = lnv_model_import_stats_init();
+    LnvR3dTarget tgt = lnv_r3d_target_init();
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer rb = {0};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    uint32_t pitch = ((S3D_G_W * 4u) + 255u) & ~255u;
+    uint8_t *tmp = NULL, *rgba = NULL;
+    uint32_t y;
+    char msg[256];
+    const char *bname = s3d_g_backend_name(backend);
+
+    entries[0].name = "quad.mtl";   entries[0].data = k_mtl;            entries[0].size = sizeof(k_mtl) - 1u;
+    entries[1].name = "quad#1.png"; entries[1].data = k_s3d_g_quad_png_; entries[1].size = sizeof(k_s3d_g_quad_png_);
+    mfs.entries = entries;
+    mfs.count = 2u;
+    fs.user = &mfs;
+    fs.open_read = s3d_g_fs_open_;
+    fs.close = s3d_g_fs_close_;
+    fs.read = s3d_g_fs_read_;
+    fs.file_size = s3d_g_fs_size_;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    dd.backend = backend;
+    dd.flags = s3d_g_device_flags(backend);
+    if (lnv_gpu_device_create(ctx, &dd, &dev) != LNV_OK) {
+        printf("  golden.%s.s3d_obj_textured_quad: skipping (%s)\n", bname, lnv_context_last_error(ctx));
+        lnv_context_destroy(ctx);
+        return;
+    }
+    LNV_REQUIRE(lnv_r3d_create(dev, NULL, &r3d) == LNV_OK);
+    LNV_REQUIRE(lnv_s3d_create(r3d, NULL, &scene) == LNV_OK);
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = S3D_G_W; td.height = S3D_G_H;
+    td.mip_levels = 1u; td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &rt) == LNV_OK);
+
+    {
+        LnvR3dProceduralSkyDesc sk = lnv_r3d_procedural_sky_desc_init();
+        sk.sun_direction = lnv_vec3(0.0f, 0.2f, 1.0f);
+        sk.sun_intensity = 2.0f;
+        LNV_REQUIRE(lnv_r3d_env_create_procedural_sky(r3d, &sk, &env) == LNV_OK);
+    }
+
+    opts.allow_external_files = true;
+    opts.decode_textures = true;
+    LNV_REQUIRE(lnv_model_import_obj_memory(
+                    scene, k_obj, sizeof(k_obj) - 1u, &fs, NULL, &opts, &asset, &stats) == LNV_OK);
+    LNV_CHECK(stats.textures_created == 1u);
+
+    LNV_REQUIRE(lnv_s3d_node_create(scene, (LnvS3dNode){0}, "cam", &cam_n) == LNV_OK);
+    {
+        LnvS3dTransform t = lnv_s3d_transform_init();
+        LnvR3dCamera cam = lnv_r3d_camera_init();
+        t.translation = lnv_vec3(0.0f, 0.0f, 3.0f);
+        LNV_CHECK_OK(lnv_s3d_node_set_trs(scene, cam_n, &t));
+        cam.projection = LNV_R3D_PROJ_ORTHOGRAPHIC;
+        cam.ortho_width = 3.2f;
+        cam.ortho_height = 2.4f;
+        cam.z_near = 0.1f;
+        cam.z_far = 20.0f;
+        LNV_CHECK_OK(lnv_s3d_node_set_camera(scene, cam_n, &cam));
+    }
+    LNV_REQUIRE(lnv_s3d_node_create(scene, (LnvS3dNode){0}, "sun", &light_n) == LNV_OK);
+    {
+        LnvR3dLight lt = lnv_r3d_light_init();
+        lt.kind = LNV_R3D_LIGHT_DIRECTIONAL;
+        lt.direction = lnv_vec3(0.0f, 0.0f, -1.0f);
+        lt.color = lnv_vec3(1.0f, 1.0f, 1.0f);
+        lt.intensity = 3.0f;
+        LNV_CHECK_OK(lnv_s3d_node_set_light(scene, light_n, &lt));
+    }
+    LNV_CHECK_OK(lnv_s3d_update(scene, 0.0));
+
+    tgt.color_texture = rt;
+    tgt.env = env;
+    tgt.clear_color = s3d_g_color(0.08f, 0.09f, 0.12f, 1.0f);
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    LNV_CHECK_OK(lnv_s3d_render(scene, &tgt, cam_n, NULL, NULL));
+    LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)pitch * (uint64_t)S3D_G_H;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    memset(&reg, 0, sizeof(reg));
+    reg.width = S3D_G_W; reg.height = S3D_G_H;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, pitch);
+    LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+    LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+
+    tmp = (uint8_t *)malloc((size_t)pitch * (size_t)S3D_G_H);
+    rgba = (uint8_t *)malloc((size_t)S3D_G_W * (size_t)S3D_G_H * 4u);
+    LNV_REQUIRE(tmp != NULL && rgba != NULL);
+    LNV_CHECK_OK(lnv_gpu_buffer_read(dev, rb, 0u, tmp, (uint64_t)pitch * (uint64_t)S3D_G_H));
+    for (y = 0u; y < S3D_G_H; ++y) {
+        memcpy(rgba + (size_t)y * (size_t)S3D_G_W * 4u, tmp + (size_t)y * (size_t)pitch, (size_t)S3D_G_W * 4u);
+    }
+
+    /* Verify corner quadrant dominance directly (catches V-axis upside-down flip):
+     * TL (75, 45)=red, TR (125, 45)=green, BL (75, 105)=blue, BR (125, 105)=yellow. */
+    {
+        const uint8_t *tl = rgba + (45u * S3D_G_W + 75u) * 4u;
+        const uint8_t *tr = rgba + (45u * S3D_G_W + 125u) * 4u;
+        const uint8_t *bl = rgba + (105u * S3D_G_W + 75u) * 4u;
+        const uint8_t *br = rgba + (105u * S3D_G_W + 125u) * 4u;
+        LNV_CHECK(tl[0] > tl[1] + 60u && tl[0] > tl[2] + 60u);
+        LNV_CHECK(tr[1] > tr[0] + 60u && tr[1] > tr[2] + 60u);
+        LNV_CHECK(bl[2] > bl[0] + 60u && bl[2] > bl[1] + 60u);
+        LNV_CHECK(br[0] > br[2] + 60u && br[1] > br[2] + 60u);
+    }
+
+    LNV_CHECK(golden_check(bname, "s3d_obj_textured_quad", rgba, S3D_G_W, S3D_G_H, msg, sizeof(msg)));
+
+    free(rgba);
+    free(tmp);
+    lnv_gpu_buffer_destroy(dev, rb);
+    lnv_s3d_asset_destroy(scene, asset);
+    lnv_r3d_env_destroy(r3d, env);
+    lnv_gpu_texture_destroy(dev, rt);
+    lnv_s3d_destroy(scene);
+    lnv_r3d_destroy(r3d);
+    lnv_gpu_device_destroy(dev);
+    lnv_context_destroy(ctx);
+}
+#endif /* LNV_GOLDEN_MODEL_IMPORT */
+
 #if defined(LNV_GOLDEN_D3D11)
 static void test_s3d_g_d3d11(void) { s3d_g_run(LNV_GPU_BACKEND_D3D11); }
+#if defined(LNV_GOLDEN_MODEL_IMPORT)
+static void test_s3d_g_obj_d3d11(void) { s3d_g_run_obj_textured_quad(LNV_GPU_BACKEND_D3D11); }
+#endif
 LNV_TEST_SUITE(golden_scene3d_d3d11) = {
     {"golden.d3d11.s3d_hierarchy_blend", test_s3d_g_d3d11},
+#if defined(LNV_GOLDEN_MODEL_IMPORT)
+    {"golden.d3d11.s3d_obj_textured_quad", test_s3d_g_obj_d3d11},
+#endif
 };
 LNV_TEST_SUITE_COUNT(golden_scene3d_d3d11);
 #endif
 
 #if defined(LNV_GOLDEN_D3D12)
 static void test_s3d_g_d3d12(void) { s3d_g_run(LNV_GPU_BACKEND_D3D12); }
+#if defined(LNV_GOLDEN_MODEL_IMPORT)
+static void test_s3d_g_obj_d3d12(void) { s3d_g_run_obj_textured_quad(LNV_GPU_BACKEND_D3D12); }
+#endif
 LNV_TEST_SUITE(golden_scene3d_d3d12) = {
     {"golden.d3d12.s3d_hierarchy_blend", test_s3d_g_d3d12},
+#if defined(LNV_GOLDEN_MODEL_IMPORT)
+    {"golden.d3d12.s3d_obj_textured_quad", test_s3d_g_obj_d3d12},
+#endif
 };
 LNV_TEST_SUITE_COUNT(golden_scene3d_d3d12);
 #endif
 
 #if defined(LNV_GOLDEN_VULKAN)
 static void test_s3d_g_vulkan(void) { s3d_g_run(LNV_GPU_BACKEND_VULKAN); }
+#if defined(LNV_GOLDEN_MODEL_IMPORT)
+static void test_s3d_g_obj_vulkan(void) { s3d_g_run_obj_textured_quad(LNV_GPU_BACKEND_VULKAN); }
+#endif
 LNV_TEST_SUITE(golden_scene3d_vulkan) = {
     {"golden.vulkan.s3d_hierarchy_blend", test_s3d_g_vulkan},
+#if defined(LNV_GOLDEN_MODEL_IMPORT)
+    {"golden.vulkan.s3d_obj_textured_quad", test_s3d_g_obj_vulkan},
+#endif
 };
 LNV_TEST_SUITE_COUNT(golden_scene3d_vulkan);
 #endif
 
 #if defined(LNV_GOLDEN_METAL)
 static void test_s3d_g_metal(void) { s3d_g_run(LNV_GPU_BACKEND_METAL); }
+#if defined(LNV_GOLDEN_MODEL_IMPORT)
+static void test_s3d_g_obj_metal(void) { s3d_g_run_obj_textured_quad(LNV_GPU_BACKEND_METAL); }
+#endif
 LNV_TEST_SUITE(golden_scene3d_metal) = {
     {"golden.metal.s3d_hierarchy_blend", test_s3d_g_metal},
+#if defined(LNV_GOLDEN_MODEL_IMPORT)
+    {"golden.metal.s3d_obj_textured_quad", test_s3d_g_obj_metal},
+#endif
 };
 LNV_TEST_SUITE_COUNT(golden_scene3d_metal);
+#endif
+
+#if defined(LNV_GOLDEN_GLES3)
+static bool s3d_g_gles3_skip_(const char *scene_name)
+{
+    static int state = -1;
+    if (s3d_g_env_on("LNV_TEST_GLES3_REQUIRED")) return false;
+    if (state < 0) {
+        LnvContext *ctx = NULL;
+        LnvGpuDevice *dev = NULL;
+        LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+        LnvResult res;
+        if (lnv_context_create(NULL, &ctx) != LNV_OK) return false;
+        gd.backend = LNV_GPU_BACKEND_GLES3;
+        gd.flags = s3d_g_device_flags(LNV_GPU_BACKEND_GLES3);
+        res = lnv_gpu_device_create(ctx, &gd, &dev);
+        if (res != LNV_OK && res == LNV_ERR_UNSUPPORTED) {
+            printf("  SKIP golden.gles3.%s (GL 3.3 unavailable; set LNV_TEST_GLES3_REQUIRED=1 to fail): %s\n",
+                   scene_name, lnv_context_last_error(ctx));
+            state = 1;
+        } else {
+            state = 0;
+        }
+        if (dev != NULL) lnv_gpu_device_destroy(dev);
+        lnv_context_destroy(ctx);
+    } else if (state == 1) {
+        printf("  SKIP golden.gles3.%s (GL 3.3 unavailable)\n", scene_name);
+    }
+    return state == 1;
+}
+static void test_s3d_g_gles3(void) { if (!s3d_g_gles3_skip_("s3d_hierarchy_blend")) s3d_g_run(LNV_GPU_BACKEND_GLES3); }
+#if defined(LNV_GOLDEN_MODEL_IMPORT)
+static void test_s3d_g_obj_gles3(void) { if (!s3d_g_gles3_skip_("s3d_obj_textured_quad")) s3d_g_run_obj_textured_quad(LNV_GPU_BACKEND_GLES3); }
+#endif
+LNV_TEST_SUITE(golden_scene3d_gles3) = {
+    {"golden.gles3.s3d_hierarchy_blend", test_s3d_g_gles3},
+#if defined(LNV_GOLDEN_MODEL_IMPORT)
+    {"golden.gles3.s3d_obj_textured_quad", test_s3d_g_obj_gles3},
+#endif
+};
+LNV_TEST_SUITE_COUNT(golden_scene3d_gles3);
 #endif

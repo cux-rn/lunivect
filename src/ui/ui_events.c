@@ -2364,6 +2364,38 @@ void lnv_widget_set_text_input(const LnvWidgetSelf *self, bool enabled, LnvRect 
     lnv_ui_viewport_set_ime_state_(self->ui, vp, enabled, vp_caret);
 }
 
+void lnv_uiev_resync_active_ime_rect_(LnvUi *ui)
+{
+    uint32_t i;
+    if (ui == NULL) return;
+    if (ui->main_window_focused && ui->main_ime_active && ui->main_ime_wanted &&
+        ui->main_ime_node.id != 0u && ui->focused_node.id == ui->main_ime_node.id) {
+        const LnvUiNode_ *n = lnv_ui_get_node_(ui, ui->main_ime_node);
+        if (n != NULL && n->layout.has_arranged) {
+            LnvRect wb = lnv_node_window_bounds(ui, ui->main_ime_node);
+            LnvRect vp_caret = ui->main_ime_caret_local;
+            vp_caret.x += wb.x;
+            vp_caret.y += wb.y;
+            lnv_ui_viewport_set_ime_state_(ui, LNV_VIEWPORT_MAIN, true, vp_caret);
+        }
+    }
+    for (i = 0u; i < LNV_UI_MAX_VIEWPORTS; ++i) {
+        LnvUiViewport_ *slot = &ui->viewports[i];
+        if (!slot->active) continue;
+        if (slot->window_focused && slot->ime_active && slot->ime_wanted &&
+            slot->ime_node.id != 0u && ui->focused_node.id == slot->ime_node.id) {
+            const LnvUiNode_ *n = lnv_ui_get_node_(ui, slot->ime_node);
+            if (n != NULL && n->layout.has_arranged) {
+                LnvRect wb = lnv_node_window_bounds(ui, slot->ime_node);
+                LnvRect vp_caret = slot->ime_caret_local;
+                vp_caret.x += wb.x;
+                vp_caret.y += wb.y;
+                lnv_ui_viewport_set_ime_state_(ui, slot->id, true, vp_caret);
+            }
+        }
+    }
+}
+
 void lnv_widget_request_timer(const LnvWidgetSelf *self, int64_t time_ns)
 {
     LnvUi *ui;
