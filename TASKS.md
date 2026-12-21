@@ -279,7 +279,7 @@
 | T6-RFC-03 | `RFC-0029`：视觉效果、材质与动效补齐（图层/背景滤镜、液态玻璃、辉光、混合模式、文字/描边/填充、2D 粒子/3D 层、窗口材质、减少透明与动效、`Lunivect::Ext::Lottie`） | T6-R3D-02, T7-GPU-01 | in progress (Neon, 2026-12-21；PR #378，范围与架构已定案待复核合并；各 `T6-FX-*` 首 PR 定稿精确 C API) |
 | T6-RFC-04 | 色彩管理 RFC（ICC、Display P3、HDR 输出、主题与画布色彩空间，目标 1.0；`RFC-0029` OQ-5 #25） | T6-RFC-03 | not started |
 | T6-RFC-05 | 渲染线程 RFC（目标 1.0；先在 Windows D3D11 与 Adreno 650 GLES3 做原型测量收益与风险，须覆盖“渲染线程动画 + 逐帧回调混用”刷新率减半场景；`RFC-0029` OQ-6 #47） | T6-RFC-03 | not started |
-| T6-FX-01 | Core 平滑圆角、Oklab/OKLCH 色彩 API 与渐变色空间（`RFC-0029` §2.1–2.2） | T6-RFC-03 | not started |
+| T6-FX-01 | Core 平滑圆角、Oklab/OKLCH 色彩 API 与渐变色空间（`RFC-0029` §2.1–2.2） | T6-RFC-03 | in progress (Neon, 2026-12-22；`shape_params.h`/`color_ops.h` 与独立 CAM16/L* 13 阶调色板已实现，待 CI 与审查) |
 | T6-FX-02 | Core 路径运算 `core/path_ops.h`（布尔、偏移、描边转路径、化简、弧长采样；`RFC-0029` §2.3） | T6-RFC-03 | not started |
 | T6-FX-03 | Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（`RFC-0029` §3.1–3.3） | T6-RFC-03, T6-FX-01 | not started |
 | T6-FX-04 | Render2D 辉光 Bloom、帧反馈、网格扭曲、自定义滤镜模式与内置效果/光效预设 + GLES3 接线（`RFC-0029` §3.4–3.6） | T6-FX-03, T7-GPU-01 | not started |
