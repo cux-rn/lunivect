@@ -35,6 +35,7 @@ bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
 void lnv_platform_window_bump_focus_edit_gen_(LnvPlatformWindow *window);
 uint64_t lnv_platform_window_focus_edit_gen_(const LnvPlatformWindow *window);
 bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t *out_gen);
+bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 LNV_EXTERN_C_END
 
@@ -1959,7 +1960,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
             }
         }
         if (r == LNV_OK && gd.compatible_surface == NULL &&
-            lnv_platform_native_display(app->platform, &compat_surf) == LNV_OK) {
+            lnv_platform_try_native_display_(app->platform, &compat_surf)) {
             gd.compatible_surface = &compat_surf;
         }
         if (r == LNV_OK) r = lnv_gpu_device_create(ctx, &gd, &app->device);

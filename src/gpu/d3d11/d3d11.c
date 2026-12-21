@@ -263,7 +263,7 @@ static LnvD3D11_ *lnv_d3d_(void *self) { return (LnvD3D11_ *)self; }
 
 static LnvResult lnv_d3d_fail_(const LnvD3D11_ *d, LnvResult r, const char *what, HRESULT hr)
 {
-    return lnv_context_fail(d->ctx, r, "D3D11 %s failed (HRESULT 0x%08lX)", what, (unsigned long)hr);
+    return lnv_gpu_init_fail_(d->ctx, r, "D3D11 %s failed (HRESULT 0x%08lX)", what, (unsigned long)hr);
 }
 
 /* Map an HRESULT from object creation to a LnvResult (device removal is reported as loss). */
@@ -618,15 +618,15 @@ static LnvResult lnv_d3d_finish_init_(LnvD3D11_ *d)
     HRESULT hr;
     LnvResult r;
     if (LNV_COM0(d->device, GetFeatureLevel) < D3D_FEATURE_LEVEL_11_0) {
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "D3D11: feature level 11_0 is required");
+        return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "D3D11: feature level 11_0 is required");
     }
     hr = LNV_COM(d->context, QueryInterface, LNV_REF(IID_ID3D11DeviceContext1), (void **)&d->context1);
-    if (FAILED(hr)) return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "D3D11: the D3D11.1 runtime is required");
+    if (FAILED(hr)) return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "D3D11: the D3D11.1 runtime is required");
     memset(&opt, 0, sizeof(opt));
     hr = LNV_COM(d->device, CheckFeatureSupport, D3D11_FEATURE_D3D11_OPTIONS, &opt, sizeof(opt));
     if (FAILED(hr) || !opt.ConstantBufferOffsetting || !opt.ConstantBufferPartialUpdate) {
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
-                                "D3D11: the device lacks constant-buffer offsetting or partial updates (D3D11.1 options)");
+        return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED,
+                                  "D3D11: the device lacks constant-buffer offsetting or partial updates (D3D11.1 options)");
     }
     r = lnv_d3d_query_adapter_(d);
     if (r != LNV_OK) return r;
@@ -2855,7 +2855,7 @@ LnvResult lnv_gpu_d3d11_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc 
     *out_iface = NULL;
     *out_self = NULL;
     d = lnv_d3d_new_(ctx);
-    if (d == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: out of memory");
+    if (d == NULL) return lnv_gpu_init_fail_(ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: out of memory");
     d->create_flags = import != NULL ? 0u : desc->flags;
     r = lnv_d3d_open_(d, d->create_flags, import);
     if (r != LNV_OK) {

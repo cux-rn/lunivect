@@ -30,6 +30,45 @@ LnvResult lnv_gpu_fail_(const LnvGpuDevice *dev, LnvResult r, const char *fmt, .
     return r;
 }
 
+/* Thread-local quiet probe state for AUTO backend fallback (zero ERROR logs on expected fallbacks). */
+static LNV_THREAD_LOCAL bool lnv_gpu_probe_quiet_;
+static LNV_THREAD_LOCAL char lnv_gpu_probe_err_[512];
+
+bool lnv_gpu_set_probe_quiet_(bool quiet)
+{
+    bool prev = lnv_gpu_probe_quiet_;
+    lnv_gpu_probe_quiet_ = quiet;
+    if (quiet) lnv_gpu_probe_err_[0] = '\0';
+    return prev;
+}
+
+const char *lnv_gpu_probe_last_error_(void)
+{
+    return lnv_gpu_probe_err_;
+}
+
+LnvResult lnv_gpu_init_fail_(LnvContext *ctx, LnvResult result, const char *fmt, ...)
+{
+    char msg[512];
+    va_list args;
+    int n = -1;
+    if (fmt != NULL) {
+        va_start(args, fmt);
+        n = vsnprintf(msg, sizeof(msg), fmt, args);
+        va_end(args);
+    }
+    if (n < 0) msg[0] = '\0';
+    if (lnv_gpu_probe_quiet_) {
+        size_t len = strlen(msg);
+        if (len >= sizeof(lnv_gpu_probe_err_)) len = sizeof(lnv_gpu_probe_err_) - 1u;
+        memcpy(lnv_gpu_probe_err_, msg, len);
+        lnv_gpu_probe_err_[len] = '\0';
+        lnv_context_log(ctx, LNV_LOG_DEBUG, "gpu", NULL, 0, "%s: %s", lnv_result_name(result), msg);
+        return result;
+    }
+    return lnv_context_fail(ctx, result, "%s", msg);
+}
+
 void lnv_gpu_backend_begin_(const LnvGpuDevice *dev)
 {
     lnv_context_clear_error(dev->ctx);
@@ -532,9 +571,9 @@ static LnvResult lnv_gpu_device_create_builtin_(LnvContext *ctx, const LnvGpuDev
     if (d->backend == LNV_GPU_BACKEND_GLES3) r = lnv_gpu_gles3_backend_create_(ctx, d, NULL, &iface, &self);
 #endif
     if (iface == NULL && r == LNV_ERR_NOT_IMPLEMENTED) {
-        return lnv_context_fail(ctx, LNV_ERR_NOT_IMPLEMENTED,
-                                "lnv_gpu_device_create: the %s backend is not implemented yet (docs/status/feature-matrix.md)",
-                                lnv_gpu_backend_name(d->backend));
+        return lnv_gpu_init_fail_(ctx, LNV_ERR_NOT_IMPLEMENTED,
+                                  "lnv_gpu_device_create: the %s backend is not implemented yet (docs/status/feature-matrix.md)",
+                                  lnv_gpu_backend_name(d->backend));
     }
     if (r != LNV_OK) return r;
     r = lnv_gpu_device_create_custom(ctx, d, iface, self, out_device);
@@ -640,17 +679,23 @@ LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, L
             if (lnv_gpu_android_auto_should_try_vulkan_(android_get_device_api_level(), &reason)) {
                 const LnvGpuBackendInterface *iface = NULL;
                 void *self = NULL;
+                bool prev_quiet;
+                const char *detail;
                 d.backend = LNV_GPU_BACKEND_VULKAN;
+                prev_quiet = lnv_gpu_set_probe_quiet_(true);
                 r = lnv_gpu_vulkan_backend_create_ex_(ctx, &d, NULL, true, &iface, &self);
+                (void)lnv_gpu_set_probe_quiet_(prev_quiet);
                 if (r == LNV_OK) {
                     r = lnv_gpu_device_create_custom(ctx, &d, iface, self, out_device);
                     if (r != LNV_OK) iface->destroy(self);
                     else (*out_device)->origin = LNV_GPU_ORIGIN_CREATED;
                     return r;
                 }
+                detail = lnv_gpu_probe_last_error_();
+                if (detail[0] == '\0') detail = lnv_context_last_error(ctx);
                 LNV_LOG_WARNF(ctx, "gpu",
                               "Android AUTO: Vulkan unavailable (%s: %s); falling back to GLES3",
-                              lnv_result_name(r), lnv_context_last_error(ctx));
+                              lnv_result_name(r), detail);
             } else {
                 LNV_LOG_WARNF(ctx, "gpu",
                               "Android AUTO: skipping Vulkan (%s); falling back to GLES3",
@@ -705,17 +750,23 @@ LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, L
                                         "(D3D11/D3D12: Windows, Vulkan: Windows, Linux, Android; GLES3: Windows, Linux, Android; Metal: macOS)");
             }
             for (i = 0u; i < count; ++i) {
+                bool try_quiet = (i + 1u < count);
+                bool prev_quiet = false;
                 d.backend = cands[i];
                 lnv_context_clear_error(ctx);
+                if (try_quiet) prev_quiet = lnv_gpu_set_probe_quiet_(true);
                 r = lnv_gpu_device_create_builtin_(ctx, &d, out_device);
+                if (try_quiet) (void)lnv_gpu_set_probe_quiet_(prev_quiet);
                 if (r == LNV_OK) {
                     if (i > 0u) lnv_context_clear_error(ctx);
                     return LNV_OK;
                 }
-                if (i + 1u < count) {
-                    const char *detail = lnv_context_last_error(ctx);
+                if (try_quiet) {
+                    const char *detail = lnv_gpu_probe_last_error_();
                     char copy[256];
-                    size_t n = strlen(detail);
+                    size_t n;
+                    if (detail[0] == '\0') detail = lnv_context_last_error(ctx);
+                    n = strlen(detail);
                     if (n > sizeof(copy) - 1u) n = sizeof(copy) - 1u;
                     memcpy(copy, detail, n);
                     copy[n] = '\0';
