@@ -1643,6 +1643,329 @@ static void test_qa_deadline_near_int64_max(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== T7-AND-01 Part 2b: Safe-area insets, IME avoidance & soft-keyboard mirror sync ========== */
+
+typedef struct MobileImeHostSpy_ {
+    uint32_t ex_calls;
+    uint32_t legacy_calls;
+    LnvTextInputConfig last_cfg;
+    char last_mirror[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
+} MobileImeHostSpy_;
+
+static LnvResult mobile_ime_spy_ex_(void *user, LnvViewportId viewport, const LnvTextInputConfig *cfg)
+{
+    MobileImeHostSpy_ *s = (MobileImeHostSpy_ *)user;
+    LNV_UNUSED(viewport);
+    if (cfg == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    s->ex_calls++;
+    s->last_cfg = *cfg;
+    if (cfg->mirror_len > 0u && cfg->mirror_utf8 != NULL) {
+        size_t n = cfg->mirror_len <= LNV_TEXT_INPUT_MAX_MIRROR_BYTES ? cfg->mirror_len : LNV_TEXT_INPUT_MAX_MIRROR_BYTES;
+        memcpy(s->last_mirror, cfg->mirror_utf8, n);
+        s->last_mirror[n] = '\0';
+    } else {
+        s->last_mirror[0] = '\0';
+    }
+    return LNV_OK;
+}
+
+static LnvResult mobile_ime_spy_legacy_(void *user, bool enabled, LnvRect caret)
+{
+    MobileImeHostSpy_ *s = (MobileImeHostSpy_ *)user;
+    LNV_UNUSED(enabled);
+    LNV_UNUSED(caret);
+    s->legacy_calls++;
+    return LNV_OK;
+}
+
+static void test_mobile_safe_insets_and_ime_pan(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUiHostServices hs;
+    MobileImeHostSpy_ spy;
+    LnvNode root, child, tf, pop, sv, sv_col, sv_spacer, sv_tf;
+    LnvUiSafeInsets in = lnv_ui_safe_insets_default(), out_in = lnv_ui_safe_insets_default();
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvRect rb, cb, pb;
+
+    memset(&spy, 0, sizeof(spy));
+    memset(&hs, 0, sizeof(hs));
+    hs.size = (uint32_t)sizeof(hs);
+    hs.user = &spy;
+    hs.set_text_input = mobile_ime_spy_legacy_;
+    hs.set_text_input_ex = mobile_ime_spy_ex_;
+    ud.host = &hs;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) ==
+                LNV_OK);
+
+    /* Reject negative / NaN insets and invalid mode. */
+    in.safe.top = -1.0f;
+    LNV_CHECK_EQ_INT(lnv_ui_set_safe_insets(ui, &in), LNV_ERR_INVALID_ARGUMENT);
+    in.safe.top = NAN;
+    LNV_CHECK_EQ_INT(lnv_ui_set_safe_insets(ui, &in), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_ui_set_safe_area_mode(ui, 99u), LNV_ERR_INVALID_ARGUMENT);
+
+    in = lnv_ui_safe_insets_default();
+    in.safe = lnv_thickness(10.0f, 30.0f, 12.0f, 20.0f);
+    in.gesture = lnv_thickness(16.0f, 9.0f, 16.0f, 24.0f);
+    in.ime = lnv_thickness(0.0f, 0.0f, 0.0f, 260.0f);
+    in.ime_visible = true;
+    LNV_CHECK_OK(lnv_ui_set_safe_insets(ui, &in));
+    LNV_CHECK_OK(lnv_ui_get_safe_insets(ui, &out_in));
+    LNV_CHECK(fabsf(out_in.safe.top - 30.0f) < 0.01f);
+    LNV_CHECK(fabsf(out_in.gesture.top - 0.0f) < 0.01f); /* top forced to 0 per RFC-0025 §4.3 */
+    LNV_CHECK(out_in.ime_visible);
+
+    /* 1. AUTO mode: root stays full viewport, child insets inside safe area. */
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &child) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, tf, LNV_PROP_V_ALIGN, 3u)); /* bottom */
+    LNV_CHECK_OK(lnv_node_append(ui, root, child));
+    LNV_CHECK_OK(lnv_node_append(ui, child, tf));
+    step_frame(ui, 400.0f, 600.0f, 10 * LNV_NS_PER_MS);
+
+    rb = lnv_node_window_bounds(ui, root);
+    cb = lnv_node_window_bounds(ui, child);
+    LNV_CHECK(fabsf(rb.x) < 0.01f && fabsf(rb.y) < 0.01f);
+    LNV_CHECK(fabsf(rb.w - 400.0f) < 0.01f && fabsf(rb.h - 600.0f) < 0.01f);
+    LNV_CHECK(fabsf(cb.x - 10.0f) < 0.5f && fabsf(cb.y - 30.0f) < 0.5f);
+    LNV_CHECK(fabsf(cb.w - 378.0f) < 0.5f && fabsf(cb.h - 550.0f) < 0.5f);
+
+    /* Popup always clamped inside safe area & above IME in AUTO mode. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &pop) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, pop, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pop, LNV_PROP_HEIGHT, lnv_length_dp(80.0f)));
+    pd.content = pop;
+    pd.anchor = tf;
+    pd.placement = LNV_POPUP_BELOW;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+    step_frame(ui, 400.0f, 600.0f, 20 * LNV_NS_PER_MS);
+    pb = lnv_node_window_bounds(ui, pop);
+    LNV_CHECK(pb.x >= 9.5f && pb.x + pb.w <= 388.5f);
+    LNV_CHECK(pb.y >= 29.5f && pb.y + pb.h <= 340.5f); /* 600 - 260 IME */
+
+    /* 2. MANUAL mode: child fills full viewport, popup STILL clamped above IME & inside safe area. */
+    LNV_CHECK_OK(lnv_ui_set_safe_area_mode(ui, LNV_SAFE_AREA_MANUAL));
+    step_frame(ui, 400.0f, 600.0f, 30 * LNV_NS_PER_MS);
+    cb = lnv_node_window_bounds(ui, child);
+    pb = lnv_node_window_bounds(ui, pop);
+    LNV_CHECK(fabsf(cb.x) < 0.5f && fabsf(cb.y) < 0.5f && fabsf(cb.w - 400.0f) < 0.5f && fabsf(cb.h - 600.0f) < 0.5f);
+    LNV_CHECK(pb.y >= 29.5f && pb.y + pb.h <= 340.5f);
+    lnv_ui_close_popup(ui, pop);
+
+    /* 3. No ScrollView ancestor -> root pans upward (ime_pan_y < 0) and hit-test tracks pan. */
+    LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM));
+    step_frame(ui, 400.0f, 600.0f, 40 * LNV_NS_PER_MS);
+    {
+        LnvRect tfb = lnv_node_window_bounds(ui, tf);
+        LnvNode hit_panned;
+        LnvNode hit_old;
+        /* Caret bottom was 600; visible_bottom = 600 - 260 - 12 = 328; pan = -272 => tf sits in [288, 328]. */
+        hit_panned = lnv_ui_hit_test(ui, lnv_vec2(tfb.x + 20.0f, 308.0f));
+        LNV_CHECK_EQ_U64(hit_panned.id, tf.id);
+        hit_old = lnv_ui_hit_test(ui, lnv_vec2(tfb.x + 20.0f, 580.0f));
+        LNV_CHECK(hit_old.id != tf.id);
+    }
+
+    /* Closing soft keyboard restores ime_pan_y to 0 (hit-test returns to [560, 600]). */
+    in.ime_visible = false;
+    in.ime.bottom = 0.0f;
+    LNV_CHECK_OK(lnv_ui_set_safe_insets(ui, &in));
+    step_frame(ui, 400.0f, 600.0f, 50 * LNV_NS_PER_MS);
+    {
+        LnvRect tfb = lnv_node_window_bounds(ui, tf);
+        LnvNode hit_restored = lnv_ui_hit_test(ui, lnv_vec2(tfb.x + 20.0f, 580.0f));
+        LNV_CHECK_EQ_U64(hit_restored.id, tf.id);
+    }
+
+    /* 4. ScrollView ancestor -> temporary bottom pad + scroll_y auto-scroll, then cleared on close. */
+    lnv_node_destroy(ui, child);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &sv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &sv_col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &sv_spacer) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &sv_tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, sv_spacer, LNV_PROP_HEIGHT, lnv_length_dp(520.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, sv_tf, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, sv_tf, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, root, sv));
+    LNV_CHECK_OK(lnv_node_append(ui, sv, sv_col));
+    LNV_CHECK_OK(lnv_node_append(ui, sv_col, sv_spacer));
+    LNV_CHECK_OK(lnv_node_append(ui, sv_col, sv_tf));
+    step_frame(ui, 400.0f, 600.0f, 60 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(ui, sv_tf, LNV_FOCUS_PROGRAM));
+    in.ime_visible = true;
+    in.ime.bottom = 260.0f;
+    LNV_CHECK_OK(lnv_ui_set_safe_insets(ui, &in));
+    step_frame(ui, 400.0f, 600.0f, 70 * LNV_NS_PER_MS);
+    {
+        LnvValue sv_off;
+        LNV_CHECK_OK(lnv_node_get(ui, sv, LNV_PROP_SCROLL_OFFSET, &sv_off));
+        LNV_CHECK(sv_off.type == LNV_VALUE_POINT && sv_off.u.vec2.y > 100.0f);
+    }
+    in.ime_visible = false;
+    in.ime.bottom = 0.0f;
+    LNV_CHECK_OK(lnv_ui_set_safe_insets(ui, &in));
+    step_frame(ui, 400.0f, 600.0f, 80 * LNV_NS_PER_MS);
+    {
+        LnvValue sv_off;
+        LNV_CHECK_OK(lnv_node_get(ui, sv, LNV_PROP_SCROLL_OFFSET, &sv_off));
+        LNV_CHECK(sv_off.type == LNV_VALUE_POINT && sv_off.u.vec2.y < 1.0f);
+    }
+
+    lnv_node_destroy(ui, pop);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_mobile_soft_keyboard_mirror(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUiHostServices hs;
+    MobileImeHostSpy_ spy;
+    LnvNode root, tf, pwd, ta;
+    uint32_t i, calls_before;
+    uint64_t rev;
+    LnvValue v;
+    LnvEvent ev;
+
+    memset(&spy, 0, sizeof(spy));
+    memset(&hs, 0, sizeof(hs));
+    hs.size = (uint32_t)sizeof(hs);
+    hs.user = &spy;
+    hs.set_text_input = mobile_ime_spy_legacy_;
+    hs.set_text_input_ex = mobile_ime_spy_ex_;
+    ud.host = &hs;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED |
+                                                        LNV_WIDGETS_PRO) == LNV_OK);
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &pwd) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_bool(ui, pwd, LNV_PROP_PASSWORD, true));
+    LNV_CHECK_OK(lnv_node_set_string(ui, pwd, LNV_PROP_TEXT, "s3cr\xC3\xA9t")); /* 6 codepoints */
+    LNV_CHECK_OK(lnv_node_set_int(ui, tf, LNV_PROP_MAX_LENGTH, 25));
+    LNV_CHECK_OK(lnv_node_append(ui, root, tf));
+    LNV_CHECK_OK(lnv_node_append(ui, root, pwd));
+    LNV_CHECK_OK(lnv_node_append(ui, root, ta));
+    step_frame(ui, 400.0f, 300.0f, 10 * LNV_NS_PER_MS);
+
+    /* 1. Burst of 20 consecutive same-revision TEXT_REPLACE edits on TextField: 0 drops, 0 echoes. */
+    LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM));
+    rev = spy.last_cfg.revision;
+    calls_before = spy.ex_calls;
+    for (i = 0u; i < 20u; ++i) {
+        char ch[2] = {(char)('a' + i), '\0'};
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_REPLACE;
+        ev.timestamp_ns = (int64_t)(20u + i) * LNV_NS_PER_MS;
+        ev.u.text_replace.revision = rev;
+        ev.u.text_replace.replace_start = i;
+        ev.u.text_replace.replace_end = i;
+        ev.u.text_replace.selection_start = i + 1u;
+        ev.u.text_replace.selection_end = i + 1u;
+        ev.u.text_replace.composing_start = -1;
+        ev.u.text_replace.composing_end = -1;
+        ev.u.text_replace.text = ch;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    }
+    step_frame(ui, 400.0f, 300.0f, 45 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(spy.ex_calls, calls_before); /* same-revision apply never echoes mirror! */
+    LNV_CHECK_OK(lnv_node_get(ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK_EQ_U64(v.u.str.len, 20u);
+    LNV_CHECK(memcmp(v.u.str.ptr, "abcdefghijklmnopqrst", 20u) == 0);
+
+    /* 2. Divergence (maxLength=25 truncates 8 chars -> 5 accepted): revision bumps & old edit dropped. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_REPLACE;
+    ev.u.text_replace.revision = rev;
+    ev.u.text_replace.replace_start = 20u;
+    ev.u.text_replace.replace_end = 20u;
+    ev.u.text_replace.selection_start = 28u;
+    ev.u.text_replace.selection_end = 28u;
+    ev.u.text_replace.text = "12345678";
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 400.0f, 300.0f, 55 * LNV_NS_PER_MS);
+    LNV_CHECK(spy.ex_calls > calls_before);
+    LNV_CHECK(spy.last_cfg.revision > rev);
+    LNV_CHECK_OK(lnv_node_get(ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK_EQ_U64(v.u.str.len, 25u);
+
+    /* Stale revision edit must be dropped silently. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_REPLACE;
+    ev.u.text_replace.revision = rev;
+    ev.u.text_replace.replace_start = 0u;
+    ev.u.text_replace.replace_end = 5u;
+    ev.u.text_replace.text = "XXXXX";
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 400.0f, 300.0f, 65 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_get(ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK(memcmp(v.u.str.ptr, "abcde", 5u) == 0);
+
+    /* 3. Password field: mirror is strictly 1:1 '*' per Unicode codepoint (zero plaintext leak). */
+    LNV_CHECK_OK(lnv_node_focus(ui, pwd, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_EQ_U64(spy.last_cfg.kind, LNV_TEXT_INPUT_PASSWORD);
+    LNV_CHECK(!spy.last_cfg.autocorrect);
+    LNV_CHECK_EQ_U64(spy.last_cfg.mirror_len, 6u);
+    LNV_CHECK(strcmp(spy.last_mirror, "******") == 0);
+    rev = spy.last_cfg.revision;
+    calls_before = spy.ex_calls;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_REPLACE;
+    ev.u.text_replace.revision = rev;
+    ev.u.text_replace.replace_start = 2u;
+    ev.u.text_replace.replace_end = 5u;
+    ev.u.text_replace.selection_start = 3u;
+    ev.u.text_replace.selection_end = 3u;
+    ev.u.text_replace.text = "Z";
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 400.0f, 300.0f, 75 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(spy.ex_calls, calls_before);
+    LNV_CHECK_OK(lnv_node_get(ui, pwd, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.u.str.len == 4u && memcmp(v.u.str.ptr, "s3Zt", 4u) == 0);
+
+    /* 4. TextArea: burst of 20 same-revision TEXT_REPLACE edits, zero echoes. */
+    LNV_CHECK_OK(lnv_node_focus(ui, ta, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_EQ_U64(spy.last_cfg.kind, LNV_TEXT_INPUT_MULTILINE);
+    rev = spy.last_cfg.revision;
+    calls_before = spy.ex_calls;
+    for (i = 0u; i < 20u; ++i) {
+        char ch[2] = {(char)(i == 10u ? '\n' : ('A' + i)), '\0'};
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_REPLACE;
+        ev.u.text_replace.revision = rev;
+        ev.u.text_replace.replace_start = i;
+        ev.u.text_replace.replace_end = i;
+        ev.u.text_replace.selection_start = i + 1u;
+        ev.u.text_replace.selection_end = i + 1u;
+        ev.u.text_replace.text = ch;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    }
+    step_frame(ui, 400.0f, 300.0f, 95 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(spy.ex_calls, calls_before);
+    LNV_CHECK_OK(lnv_node_get(ui, ta, LNV_PROP_TEXT, &v));
+    LNV_CHECK_EQ_U64(v.u.str.len, 20u);
+    LNV_CHECK(memcmp(v.u.str.ptr, "ABCDEFGHIJ\nLMNOPQRST", 20u) == 0);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_events) = {
     {"ui.events.routing_handled_and_reentrancy", test_routing_handled_and_reentrancy},
     {"ui.events.hit_test_zindex_transform_clip_hover_cursor", test_hit_test_zindex_transform_clip_hover_cursor},
@@ -1655,5 +1978,7 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.find_command_scopes_and_disabled", test_find_command_scopes_and_disabled},
     {"ui.events.nested_dispatch_stops_on_destroyed_node", test_nested_dispatch_stops_on_destroyed_node},
     {"ui.events.qa_deadline_near_int64_max", test_qa_deadline_near_int64_max},
+    {"ui.events.mobile_safe_insets_and_ime_pan", test_mobile_safe_insets_and_ime_pan},
+    {"ui.events.mobile_soft_keyboard_mirror", test_mobile_soft_keyboard_mirror},
 };
 LNV_TEST_SUITE_COUNT(ui_events);

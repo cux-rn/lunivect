@@ -491,3 +491,18 @@ UiaDisconnectProvider (never UiaDisconnectAllProviders), and destroy `bridge`. A
 @ownership Consumes `bridge`.
 @thread ui owner thread
 @stability stable
+
+#### `lnv_app_set_has_back_stack`
+
+```c
+LNV_API LnvResult lnv_app_set_has_back_stack(LnvApp *app, bool has_back_stack);
+```
+
+Declare whether the application currently holds an internal back-navigation stack (RFC-0025 §6).
+`LnvApp` computes platform intercept state automatically as:
+    intercept = (ui_has_open_popup_or_overlay) || (app_has_back_stack)
+and updates `lnv_platform_window_set_back_intercept` whenever either term changes.
+@thread app-thread
+@ownership Borrows `app`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental

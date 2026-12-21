@@ -1200,6 +1200,7 @@ typedef uint32_t LnvEventType;
 #define LNV_EVENT_WILL_ENTER_FOREGROUND 0x107u /* app about to become visible (RFC-0025 §2.2) */
 #define LNV_EVENT_DID_ENTER_FOREGROUND 0x108u  /* app is active in foreground again (RFC-0025 §2.2) */
 #define LNV_EVENT_LOW_MEMORY 0x109u            /* OS memory pressure; u.low_memory (RFC-0025 §2.2) */
+#define LNV_EVENT_BACK_REQUESTED 0x10Au        /* system back / predictive back; u.back (RFC-0025 §2.2) */
 ```
 
 application
@@ -1592,7 +1593,48 @@ typedef uint32_t LnvMemoryPressureLevel;
 ```c
 typedef struct LnvLowMemoryEventData {
     LnvMemoryPressureLevel level;
-} LnvLowMemoryEventData; /* 4 B, align 4 */
+} LnvLowMemoryEventData;
+```
+
+#### `LnvBackPhase`
+
+```c
+typedef uint32_t LnvBackPhase;
+```
+
+Back navigation phase for LNV_EVENT_BACK_REQUESTED (RFC-0025 §2.2). @stability experimental
+
+```c
+#define LNV_BACK_COMMIT 0u              /* final back action */
+#define LNV_BACK_PREDICTIVE_START 1u    /* Android 14+ predictive gesture began */
+#define LNV_BACK_PREDICTIVE_PROGRESS 2u /* progress in [0, 1] */
+#define LNV_BACK_PREDICTIVE_CANCEL 3u   /* user aborted back gesture */
+```
+
+#### `LnvBackEdge`
+
+```c
+typedef uint32_t LnvBackEdge;
+```
+
+Screen edge origin for predictive back gestures (RFC-0025 §2.2). @stability experimental
+
+```c
+#define LNV_BACK_EDGE_NONE 0u
+#define LNV_BACK_EDGE_LEFT 1u
+#define LNV_BACK_EDGE_RIGHT 2u
+```
+
+#### `LnvBackEventData`
+
+```c
+typedef struct LnvBackEventData {
+    LnvBackPhase phase;
+    LnvBackEdge edge;
+    float progress;  /* [0.0, 1.0] for PREDICTIVE_PROGRESS, else 0.0 */
+    float touch_x;   /* DIP in window coords, or 0 if hardware key */
+    float touch_y;   /* DIP in window coords, or 0 if hardware key */
+} LnvBackEventData; /* 4 B, align 4 */
 ```
 
 #### `LnvTrayEventData`
@@ -1632,6 +1674,7 @@ typedef struct LnvEvent {
         LnvDragOutEventData drag_out;
         LnvFileDialogEventData dialog;
         LnvLowMemoryEventData low_memory;
+        LnvBackEventData back;
         LnvTrayEventData tray;
         LnvUserEventData user;
     } u;

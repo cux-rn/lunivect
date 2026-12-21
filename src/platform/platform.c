@@ -1500,6 +1500,13 @@ LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window, LnvHapti
                             window_trigger_haptic, kind);
 }
 
+LnvResult lnv_platform_window_set_back_intercept(LnvPlatformWindow *window, bool intercept)
+{
+    LNV_VERIFY_ARG(window != NULL);
+    LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_back_intercept",
+                            window_set_back_intercept, intercept);
+}
+
 LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor)
 {
     LNV_VERIFY_ARG(window != NULL);

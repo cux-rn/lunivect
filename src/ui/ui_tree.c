@@ -481,8 +481,13 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         if (LNV_DESC_HAS(d.host, LnvUiHostServices, set_text_input_viewport)) {
             ui->host.set_text_input_viewport = d.host->set_text_input_viewport;
         }
+        if (LNV_DESC_HAS(d.host, LnvUiHostServices, set_text_input_ex)) {
+            ui->host.set_text_input_ex = d.host->set_text_input_ex;
+        }
         ui->has_host = true;
     }
+    ui->safe_insets = lnv_ui_safe_insets_default();
+    ui->safe_area_mode = LNV_SAFE_AREA_AUTO;
     ui->next_viewport_id = 1ull;
     ui->active_viewport = LNV_VIEWPORT_MAIN;
     ui->main_window_focused = true;
@@ -799,8 +804,11 @@ LnvResult lnv_ui_update(LnvUi *ui)
         if (need_layout) {
             r = lnv_uilay_run_(ui);
             if (r == LNV_OK) {
+                lnv_ui_apply_ime_avoidance_(ui);
                 lnv_uiev_resync_active_ime_rect_(ui);
             }
+        } else {
+            lnv_ui_apply_ime_avoidance_(ui);
         }
     }
     /* Clear layout/render/semantic dirty bits handled by steps 1..5 BEFORE Step 5b/7 callbacks so
@@ -1742,11 +1750,13 @@ float lnv_ui_effective_content_scale_(const LnvUi *ui, LnvNode node)
     return (ui->has_frame && ui->frame.content_scale > 0.0f) ? ui->frame.content_scale : 1.0f;
 }
 
-void lnv_ui_viewport_set_ime_state_(LnvUi *ui, LnvViewportId viewport, bool enabled, LnvRect caret_dip)
+void lnv_ui_viewport_set_ime_state_ex_(LnvUi *ui, LnvViewportId viewport, const LnvTextInputConfig *cfg)
 {
     LnvResult r = LNV_OK;
     bool called_host = false;
-    if (ui == NULL) return;
+    bool enabled;
+    if (ui == NULL || cfg == NULL) return;
+    enabled = cfg->enabled;
     if (!enabled) ui->ime_session_gen++;
     if (viewport == LNV_VIEWPORT_MAIN) {
         ui->main_ime_active = enabled;
@@ -1755,10 +1765,18 @@ void lnv_ui_viewport_set_ime_state_(LnvUi *ui, LnvViewportId viewport, bool enab
         if (slot != NULL) slot->ime_active = enabled;
     }
     if (!ui->has_host) return;
-    if (ui->host.set_text_input_viewport != NULL) {
+    if (ui->host.set_text_input_ex != NULL) {
         called_host = true;
         ui->callback_depth++;
-        r = ui->host.set_text_input_viewport(ui->host.user, viewport, enabled, caret_dip);
+        r = ui->host.set_text_input_ex(ui->host.user, viewport, cfg);
+        ui->callback_depth--;
+        if (ui->callback_depth == 0u && !ui->in_update) {
+            lnv_ui_flush_deferred_destroys_(ui);
+        }
+    } else if (ui->host.set_text_input_viewport != NULL) {
+        called_host = true;
+        ui->callback_depth++;
+        r = ui->host.set_text_input_viewport(ui->host.user, viewport, enabled, cfg->caret_dip);
         ui->callback_depth--;
         if (ui->callback_depth == 0u && !ui->in_update) {
             lnv_ui_flush_deferred_destroys_(ui);
@@ -1766,7 +1784,7 @@ void lnv_ui_viewport_set_ime_state_(LnvUi *ui, LnvViewportId viewport, bool enab
     } else if (viewport == LNV_VIEWPORT_MAIN && ui->host.set_text_input != NULL) {
         called_host = true;
         ui->callback_depth++;
-        r = ui->host.set_text_input(ui->host.user, enabled, caret_dip);
+        r = ui->host.set_text_input(ui->host.user, enabled, cfg->caret_dip);
         ui->callback_depth--;
         if (ui->callback_depth == 0u && !ui->in_update) {
             lnv_ui_flush_deferred_destroys_(ui);
@@ -1780,6 +1798,115 @@ void lnv_ui_viewport_set_ime_state_(LnvUi *ui, LnvViewportId viewport, bool enab
             if (slot != NULL) slot->ime_active = false;
         }
     }
+}
+
+void lnv_ui_viewport_set_ime_state_(LnvUi *ui, LnvViewportId viewport, bool enabled, LnvRect caret_dip)
+{
+    LnvTextInputConfig cfg = lnv_text_input_config_default();
+    cfg.enabled = enabled;
+    cfg.caret_dip = caret_dip;
+    lnv_ui_viewport_set_ime_state_ex_(ui, viewport, &cfg);
+}
+
+static bool lnv_ui_inset_thickness_valid_(LnvThickness t)
+{
+    return isfinite(t.left) && t.left >= 0.0f &&
+           isfinite(t.top) && t.top >= 0.0f &&
+           isfinite(t.right) && t.right >= 0.0f &&
+           isfinite(t.bottom) && t.bottom >= 0.0f;
+}
+
+LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets)
+{
+    LnvUiSafeInsets next;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL && insets != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_set_safe_insets");
+    if (r != LNV_OK) return r;
+    if (insets->size < sizeof(uint32_t)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_set_safe_insets: size %u too small",
+                            (unsigned)insets->size);
+    }
+    next = lnv_ui_safe_insets_default();
+    {
+        size_t copy_sz = (size_t)insets->size < sizeof(next) ? (size_t)insets->size : sizeof(next);
+        memcpy(&next, insets, copy_sz);
+        next.size = (uint32_t)sizeof(next);
+    }
+    if (!lnv_ui_inset_thickness_valid_(next.safe) ||
+        !lnv_ui_inset_thickness_valid_(next.ime) ||
+        !lnv_ui_inset_thickness_valid_(next.gesture)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
+                            "lnv_ui_set_safe_insets: insets must be finite and >= 0");
+    }
+    next.gesture.top = 0.0f;
+    if (memcmp(&ui->safe_insets, &next, sizeof(next)) != 0) {
+        ui->safe_insets = next;
+        if (ui->root.id != 0u) {
+            lnv_ui_mark_node_dirty_handle_(ui, ui->root,
+                                           LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+        }
+        lnv_ui_apply_ime_avoidance_(ui);
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_insets)
+{
+    uint32_t caller_sz;
+    size_t copy_sz;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL && out_insets != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_get_safe_insets");
+    if (r != LNV_OK) return r;
+    caller_sz = out_insets->size;
+    if (caller_sz < sizeof(uint32_t)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_get_safe_insets: size %u too small",
+                            (unsigned)caller_sz);
+    }
+    copy_sz = (size_t)caller_sz < sizeof(ui->safe_insets) ? (size_t)caller_sz : sizeof(ui->safe_insets);
+    memcpy(out_insets, &ui->safe_insets, copy_sz);
+    out_insets->size = caller_sz;
+    return LNV_OK;
+}
+
+LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_set_safe_area_mode");
+    if (r != LNV_OK) return r;
+    if (mode != LNV_SAFE_AREA_AUTO && mode != LNV_SAFE_AREA_MANUAL) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_set_safe_area_mode: invalid mode %u",
+                            (unsigned)mode);
+    }
+    if (ui->safe_area_mode != mode) {
+        ui->safe_area_mode = mode;
+        if (ui->root.id != 0u) {
+            lnv_ui_mark_node_dirty_handle_(ui, ui->root,
+                                           LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+        }
+    }
+    return LNV_OK;
+}
+
+bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui)
+{
+    size_t i;
+    if (ui == NULL) return false;
+    for (i = 0u; i < ui->popups.count; ++i) {
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        if (pe->viewport == LNV_VIEWPORT_MAIN && lnv_ui_get_node_(ui, pe->content) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool lnv_ui_close_top_popup_for_app_(LnvUi *ui)
+{
+    if (ui == NULL) return false;
+    return lnv_uipop_close_top_for_back_(ui, LNV_VIEWPORT_MAIN);
 }
 
 void lnv_ui_viewport_record_focus_(LnvUi *ui, LnvNode focused_node)

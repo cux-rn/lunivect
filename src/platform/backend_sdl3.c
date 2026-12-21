@@ -2725,6 +2725,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     NULL,   /* window_set_text_input_ex: falls back to window_set_text_input */
     NULL,   /* window_set_preferred_orientation */
     NULL,   /* window_trigger_haptic */
+    NULL    /* window_set_back_intercept */
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

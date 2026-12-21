@@ -156,6 +156,8 @@ typedef struct LnvPlatformBackendIface {
     LnvResult (*window_set_preferred_orientation)(LnvPlatform *p, LnvPlatformWindow *w,
                                                   LnvScreenOrientation orientation);
     LnvResult (*window_trigger_haptic)(LnvPlatform *p, LnvPlatformWindow *w, LnvHapticKind kind);
+    /* Optional addition (RFC-0025 §6): system back / predictive-back interception (Android). */
+    LnvResult (*window_set_back_intercept)(LnvPlatform *p, LnvPlatformWindow *w, bool intercept);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {

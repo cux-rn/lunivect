@@ -543,6 +543,7 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     lnv_host_set_text_input_ex,
     NULL,   /* window_set_preferred_orientation */
     NULL,   /* window_trigger_haptic */
+    NULL    /* window_set_back_intercept */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

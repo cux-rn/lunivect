@@ -629,6 +629,15 @@ struct LnvUi {
      * Avoids per-keystroke whole-document copies and keeps linker dead-stripping intact. */
     LnvResult (*text_area_read_prop_text)(const LnvUi *ui, const LnvUiNode_ *n, LnvValue *out_value);
     bool (*text_area_prop_text_stale)(const LnvUi *ui, const LnvUiNode_ *n);
+
+    /* Safe-area, system-gesture & soft-keyboard insets + IME avoidance (RFC-0025 §4.3, §5.4). */
+    LnvUiSafeInsets safe_insets;
+    LnvSafeAreaMode safe_area_mode;
+    float ime_pan_y;             /* <= 0 vertical pan for root when no ScrollView ancestor handles IME */
+    LnvNode ime_scroll_node;     /* ScrollView carrying temporary IME bottom padding */
+    float ime_scroll_pad_bottom; /* temporary bottom padding added to ime_scroll_node */
+    LnvTextInputConfig main_ime_cfg; /* latest extended IME config (caret_dip in local DIP) */
+    bool has_main_ime_cfg;
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
@@ -727,6 +736,8 @@ void lnv_ui_viewport_stage_commit_(LnvUi *ui, LnvUiViewportStaged_ *staged);
 void lnv_ui_viewport_finalize_detached_(LnvUi *ui, const LnvUiViewportDetached_ *detached, bool notify_host);
 LNV_EXTERN_C_BEGIN
 bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
+bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
+bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
 LNV_EXTERN_C_END
@@ -737,6 +748,7 @@ LnvNode lnv_ui_viewport_root_(const LnvUi *ui, LnvViewportId viewport);
 bool lnv_ui_viewport_exists_(const LnvUi *ui, LnvViewportId viewport);
 float lnv_ui_effective_content_scale_(const LnvUi *ui, LnvNode node);
 void lnv_ui_viewport_set_ime_state_(LnvUi *ui, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
+void lnv_ui_viewport_set_ime_state_ex_(LnvUi *ui, LnvViewportId viewport, const LnvTextInputConfig *cfg);
 void lnv_ui_viewport_record_focus_(LnvUi *ui, LnvNode focused_node);
 void lnv_uiev_resync_active_ime_rect_(LnvUi *ui);
 
@@ -828,6 +840,7 @@ LnvResult lnv_uilay_run_(LnvUi *ui);
 void lnv_uilay_invalidate_all_measure_ext_(LnvUi *ui);
 LnvMeasureResult lnv_uilay_measure_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvConstraints outer_c);
 void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin);
+void lnv_ui_apply_ime_avoidance_(LnvUi *ui);
 LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
 
 /* ui_events.c */
@@ -874,6 +887,7 @@ LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 pt,
 LnvNode lnv_uipop_top_modal_(const LnvUi *ui, LnvViewportId viewport);
 bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvViewportId viewport, LnvVec2 pt);
 bool lnv_uipop_on_escape_(LnvUi *ui, LnvViewportId viewport);
+bool lnv_uipop_close_top_for_back_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uipop_close_for_viewport_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport);
@@ -883,6 +897,10 @@ bool lnv_uipop_is_open_(const LnvUi *ui, LnvNode content);
 LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_point, LnvVec2 point,
                                  bool center_in_viewport);
 void lnv_uipop_close_with_reason_(LnvUi *ui, LnvNode content, LnvPopupCloseReason reason);
+
+/* widgets/widget_text_field.c & widget_text_area.c (RFC-0025 §5.2) */
+void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
+void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
 
 /* widgets/widget_media.c */
 void lnv_wm_canvas_invoke_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);

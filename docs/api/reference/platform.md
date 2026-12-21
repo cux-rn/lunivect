@@ -765,6 +765,7 @@ LNV_API LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvS
 ```
 
 Cursor shown while the pointer is over this window.
+@stability stable
 
 #### `LnvPlatformHitTestFn`
 
@@ -1830,6 +1831,21 @@ If an injected event has `timestamp_ns == 0`, it is filled with `lnv_time_now_ns
         LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
 @ownership Copies `events` into the ring.
 @thread platform thread
+@stability experimental
+
+#### `lnv_platform_window_set_back_intercept`
+
+```c
+LNV_API LnvResult lnv_platform_window_set_back_intercept(LnvPlatformWindow *window, bool intercept);
+```
+
+Enable or disable intercepting system back navigation on `window` (Android, RFC-0025 §6).
+When `intercept == true`, the OS suppresses its default back action and delivers
+`LNV_EVENT_BACK_REQUESTED`. When `false`, Android 14+ performs the native
+predictive-back-to-home animation directly.
+@thread platform-thread
+@ownership Borrows `window`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (desktop / iOS), or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 ## `lunivect/platform_android.h`
