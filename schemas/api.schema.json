@@ -1198,6 +1198,12 @@
           "header": "lunivect/app.h",
           "signature": "LNV_API void lnv_a11y_win32_destroy(LnvA11yWin32Bridge *bridge);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_app_set_has_back_stack",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_app_set_has_back_stack(LnvApp *app, bool has_back_stack);",
+          "stability": "experimental"
         }
       ],
       "types": [
@@ -3755,6 +3761,21 @@
           "stability": "stable"
         },
         {
+          "name": "LnvBackPhase",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvBackEdge",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvBackEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "stable"
+        },
+        {
           "name": "LnvTrayEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
@@ -4373,6 +4394,12 @@
           "name": "LNV_EVENT_LOW_MEMORY",
           "header": "lunivect/core/event.h",
           "value": "0x109u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_BACK_REQUESTED",
+          "header": "lunivect/core/event.h",
+          "value": "0x10Au",
           "stability": "stable"
         },
         {
@@ -5121,6 +5148,48 @@
         },
         {
           "name": "LNV_MEM_PRESSURE_CRITICAL",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_BACK_COMMIT",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_BACK_PREDICTIVE_START",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_BACK_PREDICTIVE_PROGRESS",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_BACK_PREDICTIVE_CANCEL",
+          "header": "lunivect/core/event.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_BACK_EDGE_NONE",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_BACK_EDGE_LEFT",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_BACK_EDGE_RIGHT",
           "header": "lunivect/core/event.h",
           "value": "2u",
           "stability": "stable"
@@ -11680,6 +11749,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_window_set_back_intercept",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_back_intercept(LnvPlatformWindow *window, bool intercept);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_android_attach_activity",
           "header": "lunivect/platform_android.h",
           "signature": "LNV_API LnvResult lnv_platform_android_attach_activity(void *game_activity);",
@@ -15250,6 +15325,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_widget_set_text_input_ex",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTextInputConfig *cfg);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_widget_request_timer",
           "header": "lunivect/ui.h",
           "signature": "LNV_API void lnv_widget_request_timer(const LnvWidgetSelf *self, int64_t time_ns);",
@@ -15619,6 +15700,24 @@
           "name": "lnv_video_view_set_subtitle",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node, const LnvVideoSubtitleCue *cues, uint32_t cue_count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_set_safe_insets",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_get_safe_insets",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_insets);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_set_safe_area_mode",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);",
           "stability": "experimental"
         },
         {
@@ -16664,6 +16763,16 @@
           "name": "LnvVideoSubtitleCue",
           "header": "lunivect/ui.h",
           "stability": "experimental"
+        },
+        {
+          "name": "LnvSafeAreaMode",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvUiSafeInsets",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
         },
         {
           "name": "LnvTextRange",
@@ -18302,6 +18411,18 @@
           "header": "lunivect/ui.h",
           "value": "(1u << 3)",
           "stability": "experimental"
+        },
+        {
+          "name": "LNV_SAFE_AREA_AUTO",
+          "header": "lunivect/ui.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SAFE_AREA_MANUAL",
+          "header": "lunivect/ui.h",
+          "value": "1u",
+          "stability": "stable"
         },
         {
           "name": "LNV_TEXT_AREA_MAX_BYTES",

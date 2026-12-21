@@ -247,6 +247,17 @@ void lnv_gpu_cmd_begin_render_pass(LnvGpuCommandBuffer *cmd, const LnvGpuRenderP
             lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: attachment %u has a non-finite clear color", fn, (unsigned)i);
             return;
         }
+        if (a->load == LNV_GPU_LOAD_CLEAR && rec->desc.format == LNV_GPU_FORMAT_R32_UINT) {
+            uint32_t k;
+            for (k = 0u; k < 4u; ++k) {
+                if (a->clear[k] < 0.0f || a->clear[k] >= 4294967296.0f) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: attachment %u R32_UINT clear[%u] is out of [0, 2^32) range", fn,
+                                      (unsigned)i, (unsigned)k);
+                    return;
+                }
+            }
+        }
         lnv_gpu_mip_dims_(&rec->desc, a->mip_level, &mw, &mh);
         sc = rec->desc.sample_count != 0 ? rec->desc.sample_count : 1u;
         if (!have_size) {

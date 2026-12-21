@@ -123,6 +123,8 @@ typedef struct LnvUiHostServices {
                                         LnvViewportId viewport, uint64_t *out_host_win_id);
     void (*destroy_floating_window)(void *user, uint64_t host_win_id);
     LnvResult (*set_text_input_viewport)(void *user, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
+    /* Optional extended text-input callback (RFC-0025 §5.2; checked via LNV_DESC_HAS). */
+    LnvResult (*set_text_input_ex)(void *user, LnvViewportId viewport, const LnvTextInputConfig *cfg);
 } LnvUiHostServices;
 
 /* ==== Value Types & Property Metadata (RFC-0011 §4) ========================================== */
@@ -1600,6 +1602,16 @@ LNV_API void lnv_ui_release_pointer(LnvUi *ui, uint64_t pointer_id);
 LNV_API void lnv_widget_set_text_input(const LnvWidgetSelf *self, bool enabled, LnvRect caret);
 
 /**
+ * Widget-side extended text-input activation (local DIP `cfg->caret_dip`, converted to viewport DIP
+ * by UI and forwarded to `LnvUiHostServices::set_text_input_ex` or legacy `set_text_input`;
+ * RFC-0025 §5.1).
+ * @thread owner-thread
+ * @ownership Borrows `self` and `cfg` for the duration of the call.
+ * @stability experimental
+ */
+LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTextInputConfig *cfg);
+
+/**
  * Schedule a one-shot LNV_UI_EVENT_TIMER delivery to `self->node` at `time_ns` on the UI clock
  * (RFC-0011 §6.2). The earliest pending timer deadline is surfaced through `lnv_ui_needs_frame`.
  * @return None.
@@ -2419,6 +2431,63 @@ LNV_API LnvResult lnv_video_view_set_frame(LnvUi *ui, LnvNode node,
  */
 LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node,
                                               const LnvVideoSubtitleCue *cues, uint32_t cue_count);
+
+/* ==== Safe-Area, System-Gesture & Soft-Keyboard Insets (RFC-0025 §4.3) ======================= */
+
+typedef uint32_t LnvSafeAreaMode;
+#define LNV_SAFE_AREA_AUTO   0u /* default: root background edge-to-edge, root children inset to safe area */
+#define LNV_SAFE_AREA_MANUAL 1u /* manual: root children fill viewport; app queries insets */
+
+typedef struct LnvUiSafeInsets {
+    uint32_t     size;        /* = sizeof(LnvUiSafeInsets) */
+    LnvThickness safe;        /* DIP >= 0 */
+    LnvThickness ime;         /* DIP >= 0 */
+    LnvThickness gesture;     /* left/right/bottom system gesture margins (top = 0), DIP >= 0 */
+    bool         ime_visible;
+    uint8_t      _pad[3];
+} LnvUiSafeInsets;
+
+LNV_INLINE LnvUiSafeInsets lnv_ui_safe_insets_default(void)
+{
+    LnvUiSafeInsets s;
+    s.size = (uint32_t)sizeof(LnvUiSafeInsets);
+    s.safe = lnv_thickness(0.0f, 0.0f, 0.0f, 0.0f);
+    s.ime = lnv_thickness(0.0f, 0.0f, 0.0f, 0.0f);
+    s.gesture = lnv_thickness(0.0f, 0.0f, 0.0f, 0.0f);
+    s.ime_visible = false;
+    s._pad[0] = 0u;
+    s._pad[1] = 0u;
+    s._pad[2] = 0u;
+    return s;
+}
+
+/**
+ * Push the latest safe-area, soft-keyboard, and system-gesture insets into `ui` (DIP; RFC-0025 §4.3).
+ * Called by `LnvApp` on `LNV_EVENT_INSETS_CHANGED` or by embedded hosts.
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `insets`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets);
+
+/**
+ * Query the current insets previously applied via `lnv_ui_set_safe_insets` (RFC-0025 §4.3).
+ * @thread owner-thread
+ * @ownership Borrows `ui`; writes `*out_insets` within `out_insets->size`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_insets);
+
+/**
+ * Select automatic (default) or manual safe-area layout mode on `ui` (RFC-0025 §4.3).
+ * @thread owner-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);
 
 LNV_EXTERN_C_END
 

@@ -951,6 +951,17 @@ bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t
     return true;
 }
 
+bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform)
+{
+    if (platform == NULL || platform->be == NULL || platform->be->window_set_text_input_ex == NULL) {
+        return false;
+    }
+    if (strcmp(platform->be->name, "host") == 0) {
+        return platform->host.set_text_input_ex != NULL;
+    }
+    return true;
+}
+
 LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event)
 {
     static const char fn[] = "lnv_platform_push_event";
@@ -1592,6 +1603,13 @@ LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window, LnvHapti
     }
     LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_trigger_haptic",
                             window_trigger_haptic, kind);
+}
+
+LnvResult lnv_platform_window_set_back_intercept(LnvPlatformWindow *window, bool intercept)
+{
+    LNV_VERIFY_ARG(window != NULL);
+    LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_back_intercept",
+                            window_set_back_intercept, intercept);
 }
 
 LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor)

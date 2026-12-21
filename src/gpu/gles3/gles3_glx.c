@@ -130,12 +130,24 @@ static int gles3_glx_xerr_handler_(LnvXDisplay dpy, void *ev)
     return 0;
 }
 
+typedef struct LnvGlxXerrInfo_ {
+    int seen;
+    unsigned char code;
+    unsigned char req;
+    unsigned char min;
+} LnvGlxXerrInfo_;
+
 static PfnXErrorHandler gles3_glx_xerr_begin_(PfnXSetErrorHandler set_fn, LnvXDisplay dpy)
 {
     PfnXErrorHandler prev_handler;
     void *raw_prev = NULL;
     pthread_mutex_lock(&g_glx_xerr_mu_);
     g_glx_xerr_seen_ = 0;
+    g_glx_xerr_code_ = 0u;
+    g_glx_xerr_req_ = 0u;
+    g_glx_xerr_min_ = 0u;
+    /* Clear any stale handler pointer from an earlier call before exposing our display (40#8). */
+    lnv_atomic_store_ptr(&g_glx_xerr_prev_, NULL, LNV_ORDER_RELEASE);
     lnv_atomic_store_ptr(&g_glx_xerr_dpy_, dpy, LNV_ORDER_RELEASE);
     prev_handler = set_fn(gles3_glx_xerr_handler_);
     memcpy(&raw_prev, &prev_handler, sizeof(raw_prev));
@@ -143,10 +155,18 @@ static PfnXErrorHandler gles3_glx_xerr_begin_(PfnXSetErrorHandler set_fn, LnvXDi
     return prev_handler;
 }
 
-static void gles3_glx_xerr_end_(PfnXSetErrorHandler set_fn, PfnXErrorHandler prev_handler)
+static void gles3_glx_xerr_end_(PfnXSetErrorHandler set_fn, PfnXErrorHandler prev_handler,
+                                LnvGlxXerrInfo_ *out_info)
 {
     lnv_atomic_store_ptr(&g_glx_xerr_dpy_, NULL, LNV_ORDER_RELEASE);
     (void)set_fn(prev_handler);
+    if (out_info != NULL) {
+        out_info->seen = g_glx_xerr_seen_;
+        out_info->code = g_glx_xerr_code_;
+        out_info->req = g_glx_xerr_req_;
+        out_info->min = g_glx_xerr_min_;
+    }
+    lnv_atomic_store_ptr(&g_glx_xerr_prev_, NULL, LNV_ORDER_RELEASE);
     pthread_mutex_unlock(&g_glx_xerr_mu_);
 }
 
@@ -196,9 +216,13 @@ bool lnv_gles3_glx_test_xerr_forwarding_(void)
     rc_own = gles3_glx_xerr_handler_(&sentinel_own, &ev);
     seen_after_own = g_glx_xerr_seen_;
 
-    gles3_glx_xerr_end_(gles3_glx_fwd_test_set_, prev);
-    return (rc_other == 42 && g_glx_fwd_test_calls_ == 1 && g_glx_fwd_test_dpy_ == &sentinel_other &&
-            seen_after_other == 0 && rc_own == 0 && seen_after_own == 1 && g_glx_xerr_code_ == 9u);
+    {
+        LnvGlxXerrInfo_ ei;
+        memset(&ei, 0, sizeof(ei));
+        gles3_glx_xerr_end_(gles3_glx_fwd_test_set_, prev, &ei);
+        return (rc_other == 42 && g_glx_fwd_test_calls_ == 1 && g_glx_fwd_test_dpy_ == &sentinel_other &&
+                seen_after_other == 0 && rc_own == 0 && seen_after_own == 1 && ei.seen == 1 && ei.code == 9u);
+    }
 }
 
 typedef struct LnvXVisualInfo_ {
@@ -314,6 +338,14 @@ static LnvResult gles3_glx_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
             if (c->XGetWindowAttributes(c->dpy, xwin, &wa) != 0 && wa.visual != NULL) {
                 unsigned long win_vid = c->XVisualIDFromVisual(wa.visual);
                 if (win_vid != 0ul && win_vid != c->fbc_vid) {
+                    static const int k_fb_match_srgb[] = {
+                        LNV_GLX_RENDER_TYPE, LNV_GLX_RGBA_BIT,
+                        LNV_GLX_DRAWABLE_TYPE, LNV_GLX_WINDOW_BIT,
+                        LNV_GLX_DOUBLEBUFFER, 1,
+                        LNV_GLX_RED_SIZE, 8, LNV_GLX_GREEN_SIZE, 8, LNV_GLX_BLUE_SIZE, 8,
+                        LNV_GLX_FRAMEBUFFER_SRGB_CAPABLE_ARB, 1,
+                        0
+                    };
                     static const int k_fb_match[] = {
                         LNV_GLX_RENDER_TYPE, LNV_GLX_RGBA_BIT,
                         LNV_GLX_DRAWABLE_TYPE, LNV_GLX_WINDOW_BIT,
@@ -321,8 +353,10 @@ static LnvResult gles3_glx_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
                         LNV_GLX_RED_SIZE, 8, LNV_GLX_GREEN_SIZE, 8, LNV_GLX_BLUE_SIZE, 8,
                         0
                     };
+                    const int *match_attrs = srgb ? k_fb_match_srgb : k_fb_match;
+                    bool found_match = false;
                     int nf = 0, fi;
-                    LnvGLXFBConfig *fl = c->glXChooseFBConfig(c->dpy, c->screen, k_fb_match, &nf);
+                    LnvGLXFBConfig *fl = c->glXChooseFBConfig(c->dpy, c->screen, match_attrs, &nf);
                     if (fl != NULL) {
                         for (fi = 0; fi < nf; ++fi) {
                             LnvXVisualInfo_ *vi = c->glXGetVisualFromFBConfig(c->dpy, fl[fi]);
@@ -331,11 +365,18 @@ static LnvResult gles3_glx_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
                                 c->XFree(vi);
                                 if (m) {
                                     win_fbc = fl[fi];
+                                    found_match = true;
                                     break;
                                 }
                             }
                         }
                         c->XFree(fl);
+                    }
+                    if (srgb && !found_match) {
+                        gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler, NULL);
+                        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                                "GLES3 GLX swapchain: X11 visual 0x%lx has no sRGB-capable FBConfig",
+                                                win_vid);
                     }
                 }
             }
@@ -375,14 +416,18 @@ static LnvResult gles3_glx_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
         c->XSync(c->dpy, 0);
         glx_win = 0ul;
     }
-    gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler);
+    {
+        LnvGlxXerrInfo_ ei;
+        memset(&ei, 0, sizeof(ei));
+        gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler, &ei);
 
-    if (!bind_ok || xerr != 0) {
-        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
-                                "GLES3 GLX swapchain: X11 window visual incompatible with GLX context (bind=%d xerr=%d code=%u req=%u.%u win=0x%lx glx_win=0x%lx)",
-                                bind_ok ? 1 : 0, xerr, (unsigned)g_glx_xerr_code_,
-                                (unsigned)g_glx_xerr_req_, (unsigned)g_glx_xerr_min_,
-                                (unsigned long)xwin, (unsigned long)glx_win);
+        if (!bind_ok || xerr != 0) {
+            return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                    "GLES3 GLX swapchain: X11 window visual incompatible with GLX context (bind=%d xerr=%d code=%u req=%u.%u win=0x%lx glx_win=0x%lx)",
+                                    bind_ok ? 1 : 0, xerr, (unsigned)ei.code,
+                                    (unsigned)ei.req, (unsigned)ei.min,
+                                    (unsigned long)xwin, (unsigned long)glx_win);
+        }
     }
 
     sc = (LnvGlGlxSc_ *)lnv_alloc(c->alloc, sizeof(*sc), LNV_ALIGNOF(LnvGlGlxSc_));
@@ -391,7 +436,7 @@ static LnvResult gles3_glx_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
             prev_handler = gles3_glx_xerr_begin_(c->XSetErrorHandler, c->dpy);
             c->glXDestroyWindow(c->dpy, glx_win);
             c->XSync(c->dpy, 0);
-            gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler);
+            gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler, NULL);
         }
         return LNV_ERR_OUT_OF_MEMORY;
     }
@@ -417,7 +462,7 @@ static void gles3_glx_sc_destroy_(LnvGlPlatformCtx_ *base, void *sc_ptr)
             prev_handler = gles3_glx_xerr_begin_(c->XSetErrorHandler, c->dpy);
             c->glXDestroyWindow(c->dpy, sc->glx_win);
             c->XSync(c->dpy, 0);
-            gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler);
+            gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler, NULL);
         }
     }
     lnv_free(c->alloc, sc, sizeof(*sc), LNV_ALIGNOF(LnvGlGlxSc_));
@@ -458,7 +503,7 @@ static bool gles3_glx_sc_query_size_(LnvGlPlatformCtx_ *base, void *sc_ptr, uint
             h = 0u;
         }
     }
-    gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler);
+    gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler, NULL);
     if (w > 0u && h > 0u) {
         *out_w = (uint32_t)w;
         *out_h = (uint32_t)h;
@@ -481,8 +526,12 @@ static LnvResult gles3_glx_sc_make_current_(LnvGlPlatformCtx_ *base, LnvContext 
     prev_handler = gles3_glx_xerr_begin_(c->XSetErrorHandler, c->dpy);
     ok = c->glXMakeContextCurrent(c->dpy, draw, draw, c->glx_ctx);
     c->XSync(c->dpy, 0);
-    xerr = g_glx_xerr_seen_;
-    gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler);
+    {
+        LnvGlxXerrInfo_ ei;
+        memset(&ei, 0, sizeof(ei));
+        gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler, &ei);
+        xerr = ei.seen;
+    }
     if (!ok || xerr != 0) {
         return lnv_context_fail(ctx, LNV_ERR_BUSY, "GLES3 GLX: glXMakeContextCurrent(window) failed");
     }
@@ -501,8 +550,12 @@ static LnvResult gles3_glx_sc_present_(LnvGlPlatformCtx_ *base, LnvContext *ctx,
     prev_handler = gles3_glx_xerr_begin_(c->XSetErrorHandler, c->dpy);
     c->glXSwapBuffers(c->dpy, draw);
     c->XSync(c->dpy, 0);
-    xerr = g_glx_xerr_seen_;
-    gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler);
+    {
+        LnvGlxXerrInfo_ ei;
+        memset(&ei, 0, sizeof(ei));
+        gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler, &ei);
+        xerr = ei.seen;
+    }
     if (xerr != 0) {
         return lnv_context_fail(ctx, LNV_ERR_BUSY, "GLES3 GLX: glXSwapBuffers X11 error");
     }
@@ -606,8 +659,10 @@ LnvResult lnv_gles3_ctx_create_glx_(LnvContext *ctx, uint32_t device_flags, LnvG
     LnvGLXFBConfig chosen_fbc = NULL;
     int nfbc = 0;
     int xerr = 0;
+    LnvGlxXerrInfo_ create_ei;
     bool made_current = false;
     (void)device_flags;
+    memset(&create_ei, 0, sizeof(create_ei));
 
     *out_ctx = NULL;
     c = (LnvGlGlxCtx_ *)lnv_alloc(alloc, sizeof(*c), LNV_ALIGNOF(LnvGlGlxCtx_));
@@ -815,8 +870,8 @@ LnvResult lnv_gles3_ctx_create_glx_(LnvContext *ctx, uint32_t device_flags, LnvG
             made_current = gles3_glx_make_current_(&c->base);
             c->XSync(c->dpy, 0);
         }
-        xerr = g_glx_xerr_seen_;
-        gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler);
+        gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler, &create_ei);
+        xerr = create_ei.seen;
     }
     c->fbc = chosen_fbc;
     if (p_get_vi != NULL) {
@@ -835,7 +890,7 @@ LnvResult lnv_gles3_ctx_create_glx_(LnvContext *ctx, uint32_t device_flags, LnvG
         gles3_glx_destroy_(&c->base);
         return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
                                 "GLES3 GLX: failed to create OpenGL 3.3 Core context (xerr=%d/%u:%u.%u pbuf=%d ctx=%d cur=%d srgb=%d rob=%d)",
-                                xerr, (unsigned)g_glx_xerr_code_, (unsigned)g_glx_xerr_req_, (unsigned)g_glx_xerr_min_,
+                                xerr, (unsigned)create_ei.code, (unsigned)create_ei.req, (unsigned)create_ei.min,
                                 had_pbuf, had_ctx, made_current ? 1 : 0, had_srgb, had_rob);
     }
 
