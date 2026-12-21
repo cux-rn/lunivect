@@ -129,15 +129,24 @@ typedef struct LnvR3dPpUbo_ {
     float pp_uv[4];
 } LnvR3dPpUbo_;
 
+#define LNV_R3D_PART_MAX_SPAWN_BATCHES 8u
+
+typedef struct LnvR3dPartSpawnBatch_ {
+    uint32_t count;
+    float    dt_after;
+} LnvR3dPartSpawnBatch_;
+
 typedef struct LnvR3dPartStepUbo_ {
     float pstep0[4];
     float pstep1[4];
-    float pstep2[4];
+    float pstep2[4];     /* x = size_end, y = spawn_batch_count */
     float pgravity[4];
     float pvel_min[4];
     float pvel_max[4];
     float pcol_start[4];
     float pcol_end[4];
+    float pbatch_end[8]; /* cumulative spawn end offsets for up to 8 batches */
+    float pbatch_dt[8];  /* dt_after integrated for each spawn batch */
 } LnvR3dPartStepUbo_;
 
 typedef struct LnvR3dPartDrawUbo_ {
@@ -173,6 +182,9 @@ typedef struct LnvR3dParticleSystem_ {
     float emit_accum;
     float pending_dt;
     uint32_t pending_spawn;
+    LnvR3dPartSpawnBatch_ spawn_batches[LNV_R3D_PART_MAX_SPAWN_BATCHES];
+    uint32_t spawn_batch_count;
+    bool cpu_spawn_seeded;          /* true once CPU rng_state advanced for this frame's spawns */
     bool gpu_needs_clear;
     char debug_name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvR3dParticleSystem_;

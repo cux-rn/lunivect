@@ -798,6 +798,9 @@ LnvResult lnv_ui_update(LnvUi *ui)
         }
         if (need_layout) {
             r = lnv_uilay_run_(ui);
+            if (r == LNV_OK) {
+                lnv_uiev_resync_active_ime_rect_(ui);
+            }
         }
     }
     /* Clear layout/render/semantic dirty bits handled by steps 1..5 BEFORE Step 5b/7 callbacks so

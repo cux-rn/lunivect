@@ -137,12 +137,14 @@ cbuffer R3dPartStepUBO : register(b1)
 {
     float4 pstep0;      // x = dt_sec, y = max_particles, z = spawn_start, w = spawn_count
     float4 pstep1;      // x = rng_seed, y = life_min, z = life_max, w = size_start
-    float4 pstep2;      // x = size_end, yzw = 0
-    float4 pgravity;    // xyz = gravity
-    float4 pvel_min;    // xyz = initial_velocity_min
-    float4 pvel_max;    // xyz = initial_velocity_max
-    float4 pcol_start;  // linear RGBA
-    float4 pcol_end;    // linear RGBA
+    float4 pstep2;        // x = size_end, y = spawn_batch_count, zw = 0
+    float4 pgravity;      // xyz = gravity
+    float4 pvel_min;      // xyz = initial_velocity_min
+    float4 pvel_max;      // xyz = initial_velocity_max
+    float4 pcol_start;    // linear RGBA
+    float4 pcol_end;      // linear RGBA
+    float4 pbatch_end[2]; // cumulative end offsets for up to 8 per-frame spawn batches
+    float4 pbatch_dt[2];  // dt_after integrated for each per-frame spawn batch
 };
 
 RWByteAddressBuffer part_rw : register(u0);
@@ -180,6 +182,7 @@ void cs_particle_step(uint3 tid_v : SV_DispatchThreadID)
     float4 col;
     float4 size_seed;
 
+    float dt_step = max(pstep0.x, 0.0);
     if (spawn_count > 0u && dist < spawn_count)
     {
         uint rng = r3d_hash_u32(tid ^ ((uint)(pstep1.x + 0.5) * 1664525u + 1013904223u));
@@ -191,10 +194,22 @@ void cs_particle_step(uint3 tid_v : SV_DispatchThreadID)
         float3 vel = float3(lerp(pvel_min.x, pvel_max.x, rx),
                             lerp(pvel_min.y, pvel_max.y, ry),
                             lerp(pvel_min.z, pvel_max.z, rz));
+        uint batch_count = (uint)(pstep2.y + 0.5);
         pos_age = float4(0.0, 0.0, 0.0, 0.0);
         vel_life = float4(vel, max(life, 1e-4));
         col = pcol_start;
         size_seed = float4(pstep1.w, (float)(rng & 0xffffu), 0.0, 0.0);
+
+        // Per-batch post-spawn dt matches CPU ordering for burst+step, step+burst, and emit_rate (KI-298).
+        dt_step = 0.0;
+        if      (batch_count > 0u && dist < (uint)(pbatch_end[0].x + 0.5)) dt_step = max(pbatch_dt[0].x, 0.0);
+        else if (batch_count > 1u && dist < (uint)(pbatch_end[0].y + 0.5)) dt_step = max(pbatch_dt[0].y, 0.0);
+        else if (batch_count > 2u && dist < (uint)(pbatch_end[0].z + 0.5)) dt_step = max(pbatch_dt[0].z, 0.0);
+        else if (batch_count > 3u && dist < (uint)(pbatch_end[0].w + 0.5)) dt_step = max(pbatch_dt[0].w, 0.0);
+        else if (batch_count > 4u && dist < (uint)(pbatch_end[1].x + 0.5)) dt_step = max(pbatch_dt[1].x, 0.0);
+        else if (batch_count > 5u && dist < (uint)(pbatch_end[1].y + 0.5)) dt_step = max(pbatch_dt[1].y, 0.0);
+        else if (batch_count > 6u && dist < (uint)(pbatch_end[1].z + 0.5)) dt_step = max(pbatch_dt[1].z, 0.0);
+        else if (batch_count > 7u && dist < (uint)(pbatch_end[1].w + 0.5)) dt_step = max(pbatch_dt[1].w, 0.0);
     }
     else
     {
@@ -202,23 +217,22 @@ void cs_particle_step(uint3 tid_v : SV_DispatchThreadID)
         vel_life = asfloat(part_rw.Load4(boff + 16u));
         col = asfloat(part_rw.Load4(boff + 32u));
         size_seed = asfloat(part_rw.Load4(boff + 48u));
+    }
 
-        if (pos_age.w >= 0.0 && vel_life.w > 0.0)
+    if (dt_step > 0.0 && pos_age.w >= 0.0 && vel_life.w > 0.0)
+    {
+        pos_age.w += dt_step;
+        if (pos_age.w >= vel_life.w)
         {
-            float dt = max(pstep0.x, 0.0);
-            pos_age.w += dt;
-            if (pos_age.w >= vel_life.w)
-            {
-                pos_age.w = -1.0;
-            }
-            else
-            {
-                vel_life.xyz += pgravity.xyz * dt;
-                pos_age.xyz += vel_life.xyz * dt;
-                float t = saturate(pos_age.w / vel_life.w);
-                col = lerp(pcol_start, pcol_end, t);
-                size_seed.x = lerp(pstep1.w, pstep2.x, t);
-            }
+            pos_age.w = -1.0;
+        }
+        else
+        {
+            vel_life.xyz += pgravity.xyz * dt_step;
+            pos_age.xyz += vel_life.xyz * dt_step;
+            float t = saturate(pos_age.w / vel_life.w);
+            col = lerp(pcol_start, pcol_end, t);
+            size_seed.x = lerp(pstep1.w, pstep2.x, t);
         }
     }
 

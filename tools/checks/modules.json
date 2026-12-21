@@ -3,7 +3,7 @@
   "modules": {
     "core":      { "target": "Lunivect::Core",      "deps": [] },
     "image":     { "target": "Lunivect::Image",     "deps": ["core"] },
-    "platform":  { "target": "Lunivect::Platform",  "deps": ["core"] },
+    "platform":  { "target": "Lunivect::Platform",  "extra_targets": ["Lunivect::AndroidEntry"], "deps": ["core"] },
     "gpu":       { "target": "Lunivect::GPU",       "deps": ["core"] },
     "text":      { "target": "Lunivect::Text",      "deps": ["core"], "optional": ["image"] },
     "animation": { "target": "Lunivect::Animation", "deps": ["core"] },

@@ -72,6 +72,7 @@ typedef struct LnvLayoutParamFrame_ {
 struct LnvLayoutInstNode_ {
     uint8_t              kind;
     bool                 when_active;
+    bool                 sync_queued;    /* in inst->sync_head..sync_tail deferred queue (KI-299) */
     LnvNode              ui_node;        /* valid for WIDGET */
     LnvWidgetClassId     widget_class;   /* valid for WIDGET */
     char                *stable_key;
@@ -99,6 +100,8 @@ struct LnvLayoutInstNode_ {
     LnvLayoutInstNode_    *last_child;
     LnvLayoutInstNode_    *prev_sibling;
     LnvLayoutInstNode_    *next_sibling;
+    LnvLayoutInstNode_    *sync_prev;
+    LnvLayoutInstNode_    *sync_next;
 };
 
 struct LnvLayoutInstance {
@@ -131,6 +134,9 @@ struct LnvLayoutInstance {
     LnvLayoutInstNode_   *root;
     uint32_t              live_node_count;
     uint32_t              busy_depth;       /* > 0 while inside callbacks / tree mutation; defers destroy */
+    bool                  struct_sync_active; /* true during structural sync / build / patch / set_model (KI-299) */
+    LnvLayoutInstNode_   *sync_head;
+    LnvLayoutInstNode_   *sync_tail;
     bool                  destroying;
     bool                  destroy_pending;
 };
@@ -582,6 +588,78 @@ static const LnvModelVtbl k_proxy_model_vtbl_ = {
     proxy_model_unsubscribe_
 };
 
+#define LNVL_STRUCT_SYNC_MAX_STEPS 4096u
+
+static void sync_queue_push_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *node)
+{
+    if (inst == NULL || node == NULL || node->sync_queued || inst->destroying || inst->destroy_pending) {
+        return;
+    }
+    node->sync_prev = inst->sync_tail;
+    node->sync_next = NULL;
+    if (inst->sync_tail != NULL) inst->sync_tail->sync_next = node;
+    else inst->sync_head = node;
+    inst->sync_tail = node;
+    node->sync_queued = true;
+}
+
+static LnvLayoutInstNode_ *sync_queue_pop_(LnvLayoutInstance *inst)
+{
+    LnvLayoutInstNode_ *node = inst->sync_head;
+    if (node == NULL) return NULL;
+    inst->sync_head = node->sync_next;
+    if (inst->sync_head != NULL) inst->sync_head->sync_prev = NULL;
+    else inst->sync_tail = NULL;
+    node->sync_prev = NULL;
+    node->sync_next = NULL;
+    node->sync_queued = false;
+    return node;
+}
+
+static void sync_queue_remove_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *node)
+{
+    if (inst == NULL || node == NULL || !node->sync_queued) return;
+    if (node->sync_prev != NULL) node->sync_prev->sync_next = node->sync_next;
+    else inst->sync_head = node->sync_next;
+    if (node->sync_next != NULL) node->sync_next->sync_prev = node->sync_prev;
+    else inst->sync_tail = node->sync_prev;
+    node->sync_prev = NULL;
+    node->sync_next = NULL;
+    node->sync_queued = false;
+}
+
+static void sync_queue_clear_(LnvLayoutInstance *inst)
+{
+    while (inst->sync_head != NULL) {
+        (void)sync_queue_pop_(inst);
+    }
+}
+
+static void sync_queue_drain_(LnvLayoutInstance *inst)
+{
+    uint32_t steps = 0u;
+    while (inst->sync_head != NULL && !inst->destroying && !inst->destroy_pending) {
+        LnvLayoutInstNode_ *node;
+        if (steps >= LNVL_STRUCT_SYNC_MAX_STEPS) {
+            const char *doc_name = (inst->doc != NULL && inst->doc->source_name != NULL &&
+                                    inst->doc->source_name[0] != '\0')
+                                       ? inst->doc->source_name
+                                       : "<memory>";
+            lnv_log_write(lnv_context_log_sink(inst->ctx), LNV_LOG_WARN, "layout", NULL, 0,
+                          "structural sync queue reached %u steps in '%s'; deferring remaining updates",
+                          (unsigned)LNVL_STRUCT_SYNC_MAX_STEPS, doc_name);
+            break;
+        }
+        node = sync_queue_pop_(inst);
+        steps++;
+        if (node->kind == LNV_LAYOUT_INST_KIND_WHEN) {
+            (void)when_sync_(inst, node);
+        } else if (node->kind == LNV_LAYOUT_INST_KIND_REPEAT) {
+            (void)repeat_sync_(inst, node);
+        }
+    }
+}
+
 static void dep_model_changed_cb_(void *user, const char *changed_path)
 {
     LnvLayoutBindSlot_ *slot = (LnvLayoutBindSlot_ *)user;
@@ -592,17 +670,29 @@ static void dep_model_changed_cb_(void *user, const char *changed_path)
         return;
     }
     inst = slot->inst;
-    inst->busy_depth++;
     if (slot->kind == LNV_LAYOUT_BIND_KIND_PROP || slot->kind == LNV_LAYOUT_BIND_KIND_TR) {
-        if (slot->ui_cb != NULL) {
-            slot->ui_cb(slot->ui_cb_user, slot->proxy_path);
+        bool own_sync = !inst->struct_sync_active;
+        if (slot->ui_cb == NULL) return;
+        if (own_sync) inst->struct_sync_active = true;
+        inst->busy_depth++;
+        slot->ui_cb(slot->ui_cb_user, slot->proxy_path);
+        if (own_sync) {
+            sync_queue_drain_(inst);
+            inst->struct_sync_active = false;
         }
-    } else if (slot->kind == LNV_LAYOUT_BIND_KIND_WHEN && slot->owner != NULL) {
-        (void)when_sync_(inst, slot->owner);
-    } else if (slot->kind == LNV_LAYOUT_BIND_KIND_REPEAT && slot->owner != NULL) {
-        (void)repeat_sync_(inst, slot->owner);
+        inst_leave_busy_(inst);
+        return;
     }
-    inst_leave_busy_(inst);
+    if ((slot->kind == LNV_LAYOUT_BIND_KIND_WHEN || slot->kind == LNV_LAYOUT_BIND_KIND_REPEAT) &&
+        slot->owner != NULL) {
+        sync_queue_push_(inst, slot->owner);
+        if (inst->struct_sync_active) return;
+        inst->struct_sync_active = true;
+        inst->busy_depth++;
+        sync_queue_drain_(inst);
+        inst->struct_sync_active = false;
+        inst_leave_busy_(inst);
+    }
 }
 
 /* Type-coercing converter for TWO_WAY bindings (e.g. INT32 <-> FLOAT). */
@@ -1253,6 +1343,9 @@ static void inst_node_destroy_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in, 
     uint32_t i;
     if (in == NULL) return;
 
+    /* Detach from deferred structural sync queue before freeing so queued nodes never dangle. */
+    sync_queue_remove_(inst, in);
+
     /* Destroy children first (cancelling all model/UI subscriptions cleanly). */
     c = in->first_child;
     while (c != NULL) {
@@ -1326,6 +1419,8 @@ static LnvResult when_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *wh)
 {
     const LnvlSemaNode *sn = &wh->source_doc->sema->nodes[wh->sema_node_idx];
     bool want_active = true;
+    LnvResult r = LNV_OK;
+
     if (sn->when_is_bind) {
         LnvLayoutVmEvalEnv_ env;
         LnvLayoutBVal_ bv;
@@ -1349,7 +1444,10 @@ static LnvResult when_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *wh)
         LnvLayoutInstNode_ *child = NULL;
         LnvNode parent_ui = inst_enclosing_ui_parent_(inst, wh);
         LnvNode before_ui = inst_find_before_ui_node_(wh);
-        LnvResult r;
+        if (wh->first_child != NULL) {
+            wh->when_active = true;
+            return LNV_OK;
+        }
         memset(&sc, 0, sizeof(sc));
         sc.repeat_prefix = wh->repeat_prefix;
         sc.repeat_index = wh->repeat_index;
@@ -1415,12 +1513,15 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
             inst_unlink_child_(c);
             inst_node_destroy_(inst, c, true);
         }
-        return LNV_OK;
+        goto out;
     }
 
     desired = (LnvLayoutInstNode_ **)lnv_alloc(inst->alloc, (size_t)count * sizeof(*desired),
                                                LNV_ALIGNOF(LnvLayoutInstNode_ *));
-    if (desired == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    if (desired == NULL) {
+        r = LNV_ERR_OUT_OF_MEMORY;
+        goto out;
+    }
     memset(desired, 0, (size_t)count * sizeof(*desired));
 
     for (i = 0u; i < count; ++i) {
@@ -1435,7 +1536,8 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
                 if (desired[k] != NULL) inst_node_destroy_(inst, desired[k], true);
             }
             lnv_free(inst->alloc, desired, (size_t)count * sizeof(*desired), LNV_ALIGNOF(LnvLayoutInstNode_ *));
-            return LNV_ERR_LIMIT_EXCEEDED;
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            goto out;
         }
         key_buf[0] = '\0';
         if (key_field != NULL && key_field[0] != '\0' && inst->model != NULL && inst->model->vtbl->get != NULL) {
@@ -1448,7 +1550,8 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
                     if (desired[k] != NULL) inst_node_destroy_(inst, desired[k], true);
                 }
                 lnv_free(inst->alloc, desired, (size_t)count * sizeof(*desired), LNV_ALIGNOF(LnvLayoutInstNode_ *));
-                return LNV_ERR_LIMIT_EXCEEDED;
+                r = LNV_ERR_LIMIT_EXCEEDED;
+                goto out;
             }
             memset(&kv, 0, sizeof(kv));
             if (inst->model->vtbl->get(inst->model, kpath, &kv) == LNV_OK) {
@@ -1491,7 +1594,7 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
                     if (desired[k] != NULL) inst_node_destroy_(inst, desired[k], true);
                 }
                 lnv_free(inst->alloc, desired, (size_t)count * sizeof(*desired), LNV_ALIGNOF(LnvLayoutInstNode_ *));
-                return r;
+                goto out;
             }
         }
     }
@@ -1514,6 +1617,8 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
 
     lnv_free(inst->alloc, desired, (size_t)count * sizeof(*desired), LNV_ALIGNOF(LnvLayoutInstNode_ *));
     return LNV_OK;
+out:
+    return r;
 }
 
 /* ==== Stable Key Derivation (RFC-0015 §6.3 Priority) ========================================= */
@@ -2313,8 +2418,13 @@ LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc,
     root_scope.repeat_index = -1;
     root_scope.caller_comp_node = UINT32_MAX;
     inst->busy_depth++;
+    inst->struct_sync_active = true;
     r = inst_build_node_(inst, doc, doc->sema->root_node_idx, parent, rt_null_node_(), &root_scope,
                          root_key, false, &inst->root, NULL);
+    if (r == LNV_OK && !inst->destroying && !inst->destroy_pending) {
+        sync_queue_drain_(inst);
+    }
+    inst->struct_sync_active = false;
     inst->busy_depth--;
     rt_strfree_(alloc, root_key);
     if (r != LNV_OK || inst->destroy_pending) {
@@ -2347,6 +2457,7 @@ void lnv_layout_instance_destroy(LnvLayoutInstance *inst)
         inst_node_destroy_(inst, inst->root, true);
         inst->root = NULL;
     }
+    sync_queue_clear_(inst);
     if (inst->bind_slots != NULL) {
         lnv_free(alloc, inst->bind_slots, (size_t)inst->bind_slot_cap * sizeof(LnvLayoutBindSlot_ *),
                  LNV_ALIGNOF(LnvLayoutBindSlot_ *));
@@ -2386,9 +2497,14 @@ LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvModel *model
     }
 
     inst->busy_depth++;
+    inst->struct_sync_active = true;
     inst_unsub_model_rec_(inst, inst->root);
     inst->model = model;
     r = inst_rebind_model_rec_(inst, inst->root);
+    if (r == LNV_OK && !inst->destroying && !inst->destroy_pending) {
+        sync_queue_drain_(inst);
+    }
+    inst->struct_sync_active = false;
     if (inst->destroy_pending && r == LNV_OK) r = LNV_ERR_PRECONDITION;
     inst_leave_busy_(inst);
     return r;
@@ -2426,8 +2542,13 @@ LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *new_doc,
     root_scope.caller_comp_node = UINT32_MAX;
 
     inst->busy_depth++;
+    inst->struct_sync_active = true;
     r = inst_patch_node_(inst, &inst->root, new_doc, new_doc->sema->root_node_idx,
                          inst->mount_parent, rt_null_node_(), &root_scope, root_key, &stats);
+    if (!inst->destroying && !inst->destroy_pending) {
+        sync_queue_drain_(inst);
+    }
+    inst->struct_sync_active = false;
     rt_strfree_(inst->alloc, root_key);
     if (out_stats != NULL) *out_stats = stats;
 

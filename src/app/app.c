@@ -35,6 +35,7 @@ bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
 void lnv_platform_window_bump_focus_edit_gen_(LnvPlatformWindow *window);
 uint64_t lnv_platform_window_focus_edit_gen_(const LnvPlatformWindow *window);
 bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t *out_gen);
+void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 LNV_EXTERN_C_END
 
 #if defined(_WIN32)
@@ -79,6 +80,7 @@ struct LnvWindow {
     bool animating;      /* the last frame callback asked for another */
     bool visible;
     bool minimized;
+    bool surface_lost;   /* Android/iOS: native surface detached while GPU device stays alive (RFC-0025 §3.2) */
     bool blocked;        /* the swapchain could not present (0 x 0): wait for a window event */
     bool dead;           /* destroyed inside a callback: freed at the end of the iteration */
     bool slot_ready;     /* swapchain_wait already succeeded in step 1 of this iteration */
@@ -107,6 +109,7 @@ struct LnvApp {
     bool in_frame;                /* a GPU frame is open */
     LnvAtomicU32 quit;
     bool lost;                    /* the device is lost; recovery pending */
+    bool backgrounded;            /* mobile onStop/didEnterBackground: pause GPU submission (RFC-0025 §3.2) */
     int64_t next_recovery_ns;
     LnvResult fatal;              /* returned by run/poll once set */
     int64_t refresh_ns;
@@ -174,7 +177,8 @@ static LnvWindow *lnv_app_find_floating_by_host_id_(const LnvApp *app, const Lnv
 static bool lnv_app_wants_frame_(const LnvWindow *w, int64_t now_ns)
 {
     const LnvWindow *ui_owner;
-    if (w->dead || !w->visible || w->minimized || w->blocked) return false;
+    if (w->dead || !w->visible || w->minimized || w->blocked || w->surface_lost) return false;
+    if (w->app != NULL && w->app->backgrounded) return false;
     ui_owner = w->is_floating_aux ? w->owner_window : w;
     if (ui_owner != NULL && !ui_owner->dead && ui_owner->ui_retry_ns > 0) {
         return now_ns >= ui_owner->ui_retry_ns;
@@ -195,10 +199,10 @@ static bool lnv_app_ui_owner_has_drawable_(const LnvApp *app, const LnvWindow *o
 {
     const LnvWindow *w;
     if (owner == NULL || owner->dead || owner->ui == NULL) return false;
-    if (owner->visible && !owner->minimized && !owner->blocked) return true;
+    if (owner->visible && !owner->minimized && !owner->blocked && !owner->surface_lost && !app->backgrounded) return true;
     for (w = app->windows; w != NULL; w = w->next) {
         if (!w->dead && w->is_floating_aux && w->owner_window == owner &&
-            w->visible && !w->minimized && !w->blocked) {
+            w->visible && !w->minimized && !w->blocked && !w->surface_lost && !app->backgrounded) {
             return true;
         }
     }
@@ -1178,7 +1182,28 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             w->focus_edit_version++;
             if (w->pw != NULL) lnv_platform_window_bump_focus_edit_gen_(w->pw);
             break;
+        case LNV_EVENT_SURFACE_CREATED:
+            w->surface_lost = false;
+            w->blocked = false;
+            w->dirty = true;
+            break;
+        case LNV_EVENT_SURFACE_DESTROYED:
+            lnv_app_retire_swapchain_(app, w);
+            w->surface_lost = true;
+            w->blocked = true;
+            w->dirty = false;
+            break;
         default: break;
+        }
+    }
+    if (ev->type == LNV_EVENT_WILL_ENTER_BACKGROUND) {
+        app->backgrounded = true;
+        if (app->device != NULL && !app->lost) (void)lnv_gpu_wait_idle(app->device);
+    } else if (ev->type == LNV_EVENT_DID_ENTER_FOREGROUND) {
+        LnvWindow *it;
+        app->backgrounded = false;
+        for (it = app->windows; it != NULL; it = it->next) {
+            if (!it->dead && it->visible && !it->surface_lost) it->dirty = true;
         }
     }
     if (ev->type == LNV_EVENT_DISPLAYS_CHANGED) lnv_app_update_refresh_(app);
@@ -1214,7 +1239,12 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         handled = app->cb.event(app->cb.user, app, ev);
         app->depth--;
     }
-    if (handled) return;
+    if (handled) {
+        if (ev->type == LNV_EVENT_SURFACE_DESTROYED || ev->type == LNV_EVENT_DID_ENTER_BACKGROUND) {
+            lnv_platform_android_ack_sync_(app->platform, ev->type);
+        }
+        return;
+    }
     if (ev->type == LNV_EVENT_APP_MENU_ACTIVATED) {
         lnv_app_route_app_menu_(app, ev);
         return;
@@ -1269,6 +1299,9 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             any = any || (!it->dead && !it->is_floating_aux && it->visible);
         }
         if (!any) lnv_app_set_quit_(app);
+    }
+    if (ev->type == LNV_EVENT_SURFACE_DESTROYED || ev->type == LNV_EVENT_DID_ENTER_BACKGROUND) {
+        lnv_platform_android_ack_sync_(app->platform, ev->type);
     }
 }
 
@@ -1448,7 +1481,7 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
     LnvViewportId draw_vp = LNV_VIEWPORT_MAIN;
     LnvResult r, r2;
     bool acquired = false, again = false, recorded = false;
-    if (w->dead || !w->visible || w->minimized) {
+    if (w->dead || !w->visible || w->minimized || w->surface_lost || app->backgrounded) {
         w->dirty = false;
         return LNV_OK;
     }
@@ -1476,7 +1509,10 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
 
     if (w->sc == NULL) {
         r = lnv_app_ensure_swapchain_(app, w, pw, ph);
-        if (r != LNV_OK) return r;
+        if (r != LNV_OK) {
+            if (r != LNV_ERR_DEVICE_LOST) w->blocked = true;
+            return r;
+        }
     } else {
         r = lnv_gpu_swapchain_resize(w->sc, (uint32_t)pw, (uint32_t)ph);   /* no-op when unchanged */
         if (r != LNV_OK) return r;
@@ -2150,14 +2186,21 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
         sd.size = (uint32_t)sizeof(sd);
         r = lnv_platform_window_native_surface(w->pw, &sd.surface);
         lnv_platform_window_pixel_size(w->pw, &pw, &ph);
-        sd.width = pw > 0 ? (uint32_t)pw : 1u;
-        sd.height = ph > 0 ? (uint32_t)ph : 1u;
-        sd.format = desc->format;
-        sd.present_mode = desc->present_mode;
-        sd.debug_name = desc->title;
-        if (r == LNV_OK) r = lnv_gpu_swapchain_create(app->device, &sd, &w->sc);
-        if (r == LNV_OK) {
-            lnv_context_log(app->ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "swapchain_created");
+        if (r == LNV_ERR_BUSY) {
+            /* Android/mobile: window created before onNativeWindowCreated; wait for SURFACE_CREATED. */
+            w->surface_lost = true;
+            w->blocked = true;
+            r = LNV_OK;
+        } else if (r == LNV_OK) {
+            sd.width = pw > 0 ? (uint32_t)pw : 1u;
+            sd.height = ph > 0 ? (uint32_t)ph : 1u;
+            sd.format = desc->format;
+            sd.present_mode = desc->present_mode;
+            sd.debug_name = desc->title;
+            r = lnv_gpu_swapchain_create(app->device, &sd, &w->sc);
+            if (r == LNV_OK) {
+                lnv_context_log(app->ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "swapchain_created");
+            }
         }
     }
     if (r == LNV_OK && want_ui) {
@@ -2262,13 +2305,11 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
     w->app = app;
     w->id = lnv_platform_window_id(w->pw);
     w->mode = desc->frame_mode;
-    w->format = w->sc != NULL
-                    ? lnv_gpu_swapchain_format(w->sc)
-                    : (desc->format != LNV_GPU_FORMAT_UNDEFINED ? desc->format : LNV_GPU_FORMAT_BGRA8_UNORM);
+    w->format = w->sc != NULL ? lnv_gpu_swapchain_format(w->sc) : desc->format;
     w->present_mode = desc->present_mode;
     w->user = desc->user;
     w->visible = (desc->flags & LNV_PLATFORM_WINDOW_HIDDEN) == 0;
-    w->dirty = true;
+    w->dirty = !w->surface_lost;
     w->next = app->windows;
     app->windows = w;
     lnv_context_object_created(app->ctx);

@@ -85,7 +85,7 @@ static LnvGpuBackend r3d_test_backends_(uint32_t *out_count)
     return LNV_GPU_BACKEND_AUTO;
 }
 
-static uint32_t r3d_list_backends_(LnvGpuBackend out[4])
+static uint32_t r3d_list_backends_(LnvGpuBackend out[5])
 {
     uint32_t n = 0u;
     (void)r3d_test_backends_;
@@ -100,6 +100,9 @@ static uint32_t r3d_list_backends_(LnvGpuBackend out[4])
 #endif
 #if defined(LNV_TEST_R3D_METAL)
     out[n++] = LNV_GPU_BACKEND_METAL;
+#endif
+#if defined(LNV_TEST_R3D_GLES3)
+    out[n++] = LNV_GPU_BACKEND_GLES3;
 #endif
     return n;
 }
@@ -118,19 +121,30 @@ static bool r3d_fx_init_(R3dFx_ *f, LnvGpuBackend backend, const LnvR3dDesc *r3d
 #if defined(__APPLE__) || defined(__ANDROID__)
     dd.flags = 0u; /* Metal and Android devices have no software rasterizer */
 #else
-    dd.flags = LNV_GPU_DEVICE_SOFTWARE | LNV_GPU_DEVICE_DEBUG;
+    {
+        const char *hw = getenv("LNV_GOLDEN_HARDWARE");
+        bool use_hw = (hw != NULL && hw[0] != '\0' && strcmp(hw, "0") != 0);
+        dd.flags = (use_hw && backend == LNV_GPU_BACKEND_GLES3) ? LNV_GPU_DEVICE_DEBUG
+                                                               : (LNV_GPU_DEVICE_SOFTWARE | LNV_GPU_DEVICE_DEBUG);
+    }
 #endif
-    if (lnv_gpu_device_create(f->ctx, &dd, &f->dev) != LNV_OK) {
-        /* Vulkan lavapipe may not be installed on every Windows developer machine; skip gracefully. */
-        if (backend == LNV_GPU_BACKEND_VULKAN) {
-            printf("  render3d: skipping Vulkan (%s)\n", lnv_context_last_error(f->ctx));
-        } else {
-            printf("  render3d: device create failed on %s: %s\n", lnv_gpu_backend_name(backend),
-                   lnv_context_last_error(f->ctx));
+    {
+        LnvResult cr = lnv_gpu_device_create(f->ctx, &dd, &f->dev);
+        if (cr != LNV_OK) {
+            const char *req_gles3 = getenv("LNV_TEST_GLES3_REQUIRED");
+            bool gles3_req = (req_gles3 != NULL && req_gles3[0] != '\0' && strcmp(req_gles3, "0") != 0);
+            if (backend == LNV_GPU_BACKEND_VULKAN) {
+                printf("  render3d: skipping Vulkan (%s)\n", lnv_context_last_error(f->ctx));
+            } else if (backend == LNV_GPU_BACKEND_GLES3 && cr == LNV_ERR_UNSUPPORTED && !gles3_req) {
+                printf("  render3d: skipping GLES3 (%s)\n", lnv_context_last_error(f->ctx));
+            } else {
+                printf("  render3d: device create failed on %s: %s\n", lnv_gpu_backend_name(backend),
+                       lnv_context_last_error(f->ctx));
+            }
+            lnv_context_destroy(f->ctx);
+            f->ctx = NULL;
+            return false;
         }
-        lnv_context_destroy(f->ctx);
-        f->ctx = NULL;
-        return false;
     }
     if (lnv_r3d_create(f->dev, r3d_desc, &f->r3d) != LNV_OK) {
         printf("  render3d: lnv_r3d_create failed on %s: %s\n", lnv_gpu_backend_name(backend),
@@ -142,6 +156,16 @@ static bool r3d_fx_init_(R3dFx_ *f, LnvGpuBackend backend, const LnvR3dDesc *r3d
         return false;
     }
     return true;
+}
+
+static bool r3d_fx_init_primary_(R3dFx_ *f, const LnvGpuBackend *backends, uint32_t nb, const LnvR3dDesc *r3d_desc)
+{
+    uint32_t i;
+    if (nb == 0u) return r3d_fx_init_(f, LNV_GPU_BACKEND_AUTO, r3d_desc);
+    for (i = 0u; i < nb; ++i) {
+        if (r3d_fx_init_(f, backends[i], r3d_desc)) return true;
+    }
+    return false;
 }
 
 static void r3d_fx_destroy_(R3dFx_ *f)
@@ -304,7 +328,7 @@ static void r3d_caps_thread_fn_(void *arg)
 
 static void test_r3d_caps_and_contracts(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     LnvGpuBackend primary = nb > 0u ? backends[0] : LNV_GPU_BACKEND_AUTO;
     R3dFx_ f;
@@ -320,13 +344,18 @@ static void test_r3d_caps_and_contracts(void)
     LnvR3dFrame *frame = NULL;
     LnvMat4 id = lnv_mat4_identity();
 
-    LNV_REQUIRE(r3d_fx_init_(&f, primary, NULL));
+    (void)primary;
+    LNV_REQUIRE(r3d_fx_init_primary_(&f, backends, nb, NULL));
 
     /* Class-2 prefix-written caps & stats + any-thread check on caps vs owner-thread on stats. */
     LNV_CHECK_OK(lnv_r3d_caps(f.r3d, &caps));
     LNV_CHECK_EQ_U64(caps.size, (uint64_t)sizeof(LnvR3dCaps));
     LNV_CHECK(caps.depth_format != LNV_GPU_FORMAT_UNDEFINED);
-    LNV_CHECK(caps.reverse_z_active);
+    {
+        LnvGpuCaps gc = lnv_gpu_caps_init();
+        LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &gc));
+        LNV_CHECK(caps.reverse_z_active == ((gc.features & LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE) != 0u));
+    }
     LNV_CHECK(caps.max_lights_per_frame == LNV_R3D_MAX_FORWARD_LIGHTS);
 
     {
@@ -426,7 +455,7 @@ static void test_r3d_caps_and_contracts(void)
 
 static void test_r3d_depth_modes_and_viewport(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     uint32_t bi, mode;
     uint32_t ran = 0u;
@@ -453,7 +482,13 @@ static void test_r3d_depth_modes_and_viewport(void)
             ran++;
 
             LNV_CHECK_OK(lnv_r3d_caps(f.r3d, &caps));
-            LNV_CHECK(caps.reverse_z_active == (mode == 0u));
+            {
+                LnvGpuCaps gc = lnv_gpu_caps_init();
+                bool has_zero_to_one;
+                LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &gc));
+                has_zero_to_one = (gc.features & LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE) != 0u;
+                LNV_CHECK(caps.reverse_z_active == (mode == 0u && has_zero_to_one));
+            }
 
             quad = r3d_make_quad_mesh_(f.r3d, 2.0f, 0u);
             md.kind = LNV_R3D_MATERIAL_UNLIT;
@@ -510,7 +545,7 @@ static void test_r3d_depth_modes_and_viewport(void)
 
 static void test_r3d_pbr_and_lights(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     uint32_t bi;
     uint32_t ran = 0u;
@@ -643,7 +678,7 @@ static void test_r3d_pbr_and_lights(void)
 
 static void test_r3d_alpha_and_sorting(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     LnvGpuBackend primary = nb > 0u ? backends[0] : LNV_GPU_BACKEND_AUTO;
     R3dFx_ f;
@@ -659,7 +694,8 @@ static void test_r3d_alpha_and_sorting(void)
     uint8_t px[32u * 32u * 4u];
     const uint8_t *c;
 
-    LNV_REQUIRE(r3d_fx_init_(&f, primary, NULL));
+    (void)primary;
+    LNV_REQUIRE(r3d_fx_init_primary_(&f, backends, nb, NULL));
     quad = r3d_make_quad_mesh_(f.r3d, 2.0f, 0u);
 
     /* Alpha mask with alpha 0.2 < cutoff 0.5 must discard and show clear blue background. */
@@ -719,7 +755,7 @@ static void test_r3d_alpha_and_sorting(void)
 
 static void test_r3d_instancing_and_culling(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     LnvGpuBackend primary = nb > 0u ? backends[0] : LNV_GPU_BACKEND_AUTO;
     R3dFx_ f;
@@ -736,7 +772,8 @@ static void test_r3d_instancing_and_culling(void)
     LnvMat4 off_frustum_side = lnv_mat4_translate(lnv_vec3(100.0f, 0.0f, 0.0f));
     uint8_t px[64u * 64u * 4u];
 
-    LNV_REQUIRE(r3d_fx_init_(&f, primary, NULL));
+    (void)primary;
+    LNV_REQUIRE(r3d_fx_init_primary_(&f, backends, nb, NULL));
     quad = r3d_make_quad_mesh_(f.r3d, 0.6f, 0u);
     md.kind = LNV_R3D_MATERIAL_UNLIT;
     LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat) == LNV_OK);
@@ -797,7 +834,7 @@ static void test_r3d_instancing_and_culling(void)
 
 static void test_r3d_msaa_and_tonemapping(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     LnvGpuBackend primary = nb > 0u ? backends[0] : LNV_GPU_BACKEND_AUTO;
     R3dFx_ f;
@@ -814,7 +851,8 @@ static void test_r3d_msaa_and_tonemapping(void)
     uint8_t tm_r[4];
     uint32_t tm;
 
-    LNV_REQUIRE(r3d_fx_init_(&f, primary, NULL));
+    (void)primary;
+    LNV_REQUIRE(r3d_fx_init_primary_(&f, backends, nb, NULL));
     LNV_CHECK_OK(lnv_r3d_caps(f.r3d, &caps));
 
     /* Diagonal triangle to test 4x MSAA edge antialiasing + HDR > 1.0 emissive tone mapping. */
@@ -877,7 +915,7 @@ static void test_r3d_msaa_and_tonemapping(void)
 
 static void test_r3d_device_loss_recovery(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     LnvGpuBackend primary = nb > 0u ? backends[0] : LNV_GPU_BACKEND_AUTO;
     R3dFx_ f;
@@ -892,7 +930,8 @@ static void test_r3d_device_loss_recovery(void)
     uint8_t before_px[32u * 32u * 4u];
     uint8_t after_px[32u * 32u * 4u];
 
-    LNV_REQUIRE(r3d_fx_init_(&f, primary, NULL));
+    (void)primary;
+    LNV_REQUIRE(r3d_fx_init_primary_(&f, backends, nb, NULL));
     mesh_retained = r3d_make_quad_mesh_(f.r3d, 2.0f, LNV_R3D_MESH_RETAIN_CPU_COPY);
     mesh_plain = r3d_make_quad_mesh_(f.r3d, 2.0f, 0u);
 
@@ -956,7 +995,7 @@ static void test_r3d_device_loss_recovery(void)
 
 static void test_r3d_steady_state_zero_alloc(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     LnvGpuBackend primary = nb > 0u ? backends[0] : LNV_GPU_BACKEND_AUTO;
     R3dFx_ f;
@@ -971,7 +1010,8 @@ static void test_r3d_steady_state_zero_alloc(void)
     uint64_t allocs_after_warmup;
     uint32_t fi;
 
-    LNV_REQUIRE(r3d_fx_init_(&f, primary, NULL));
+    (void)primary;
+    LNV_REQUIRE(r3d_fx_init_primary_(&f, backends, nb, NULL));
     quad = r3d_make_quad_mesh_(f.r3d, 1.0f, 0u);
     LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat) == LNV_OK);
     rt = r3d_make_rt_(f.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
@@ -1012,7 +1052,7 @@ static void test_r3d_steady_state_zero_alloc(void)
 
 static void test_r3d_ibl_procedural_sky_and_skybox(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     uint32_t bi;
     uint32_t ran = 0u;
@@ -1092,7 +1132,7 @@ static void test_r3d_ibl_procedural_sky_and_skybox(void)
 
 static void test_r3d_ibl_equirect_and_cubemap(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     LnvGpuBackend primary = nb > 0u ? backends[0] : LNV_GPU_BACKEND_AUTO;
     R3dFx_ f;
@@ -1106,7 +1146,8 @@ static void test_r3d_ibl_equirect_and_cubemap(void)
     uint8_t px[32u * 32u * 4u];
     uint32_t i;
 
-    LNV_REQUIRE(r3d_fx_init_(&f, primary, NULL));
+    (void)primary;
+    LNV_REQUIRE(r3d_fx_init_primary_(&f, backends, nb, NULL));
     ed.cubemap_size = 64u;
     ed.prefilter_size = 32u;
 
@@ -1202,7 +1243,7 @@ static void r3d_set_env_(const char *name, const char *val)
 
 static void test_r3d_csm_shadows_and_pcf(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     uint32_t bi;
     int mode;
@@ -1341,7 +1382,7 @@ static void test_r3d_csm_shadows_and_pcf(void)
 
 static void test_r3d_skinning_and_morph_targets(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     uint32_t bi;
     int morph_mode;
@@ -1602,7 +1643,7 @@ static void test_r3d_skinning_and_morph_targets(void)
 
 static void test_r3d_postprocess_bloom_and_aa(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     uint32_t b, ran = 0u;
 
@@ -1739,7 +1780,7 @@ static void test_r3d_postprocess_bloom_and_aa(void)
 
 static void test_r3d_particles_gpu_and_cpu(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     uint32_t mode, b, ran = 0u;
 
@@ -1929,7 +1970,7 @@ static void test_r3d_particles_gpu_and_cpu(void)
 
 static void test_r3d_custom_shaders(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     uint32_t b, ran = 0u;
 
@@ -2115,7 +2156,7 @@ static LnvR3dMesh r3d_make_cube_mesh_(LnvRender3D *r3d)
 
 static void test_r3d_batch3_fixes(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     LnvGpuBackend primary = nb > 0u ? backends[0] : LNV_GPU_BACKEND_AUTO;
     R3dFx_ f;
@@ -2134,7 +2175,8 @@ static void test_r3d_batch3_fixes(void)
     LnvR3dStats stats = lnv_r3d_stats_init();
     uint8_t px[64u * 64u * 4u];
 
-    LNV_REQUIRE(r3d_fx_init_(&f, primary, NULL));
+    (void)primary;
+    LNV_REQUIRE(r3d_fx_init_primary_(&f, backends, nb, NULL));
 
     /* 31#10: reject non-finite submesh bounds at mesh creation. */
     {
@@ -2339,7 +2381,7 @@ static void test_r3d_batch3_fixes(void)
 
 static void test_r3d_pr330_shadow_only_budget_and_no_light(void)
 {
-    LnvGpuBackend backends[4];
+    LnvGpuBackend backends[5];
     uint32_t nb = r3d_list_backends_(backends);
     LnvGpuBackend primary = nb > 0u ? backends[0] : LNV_GPU_BACKEND_AUTO;
     R3dFx_ f;
@@ -2358,7 +2400,8 @@ static void test_r3d_pr330_shadow_only_budget_and_no_light(void)
     uint8_t px[64u * 64u * 4u];
 
     rd.max_draw_items = 8u;
-    LNV_REQUIRE(r3d_fx_init_(&f, primary, &rd));
+    (void)primary;
+    LNV_REQUIRE(r3d_fx_init_primary_(&f, backends, nb, &rd));
     cube = r3d_make_cube_mesh_(f.r3d);
     rt = r3d_make_rt_(f.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
 
@@ -2419,6 +2462,402 @@ static void test_r3d_pr330_shadow_only_budget_and_no_light(void)
     r3d_fx_destroy_(&f);
 }
 
+/* KI-298 regression: same-frame burst()+step(dt) must integrate dt identically on GPU compute and CPU paths. */
+static void test_r3d_particles_same_frame_burst_step_parity(void)
+{
+    LnvGpuBackend backends[5];
+    uint32_t nb = r3d_list_backends_(backends);
+    uint32_t b, ran = 0u;
+
+    for (b = 0u; b < nb; ++b) {
+        R3dFx_ f;
+        LnvR3dCaps caps = lnv_r3d_caps_init();
+        LnvGpuTexture rt;
+        LnvR3dParticleDesc pd;
+        LnvR3dParticleSystem ps_gpu = {0}, ps_cpu = {0};
+        LnvR3dCamera cam = r3d_front_camera_(4.0f);
+        LnvR3dTarget tgt = lnv_r3d_target_init();
+        LnvMat4 ident = lnv_mat4_identity();
+        uint8_t px_gpu[64u * 64u * 4u];
+        uint8_t px_cpu[64u * 64u * 4u];
+        uint32_t left_gpu = 0u, right_gpu = 0u, left_cpu = 0u, right_cpu = 0u;
+        uint32_t max_diff = 0u, i;
+
+        if (!r3d_fx_init_(&f, backends[b], NULL)) continue;
+        LNV_CHECK_OK(lnv_r3d_caps(f.r3d, &caps));
+        if (!caps.gpu_particles_compute) {
+            r3d_fx_destroy_(&f);
+            continue;
+        }
+        ran++;
+
+        rt = r3d_make_rt_(f.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
+        tgt.color_texture = rt;
+        tgt.clear_color.r = 0.0f; tgt.clear_color.g = 0.0f; tgt.clear_color.b = 0.0f; tgt.clear_color.a = 1.0f;
+
+        pd = lnv_r3d_particle_desc_init();
+        pd.max_particles = 16u;
+        pd.blend = LNV_R3D_PARTICLE_BLEND_ADDITIVE;
+        pd.emit_rate = 0.0f;
+        pd.lifetime_min = 1.0f;
+        pd.lifetime_max = 1.0f;
+        pd.size_start = 0.7f;
+        pd.size_end = 0.35f;
+        pd.color_start.r = 1.0f; pd.color_start.g = 0.2f; pd.color_start.b = 0.1f; pd.color_start.a = 1.0f;
+        pd.color_end.r = 0.1f; pd.color_end.g = 1.0f; pd.color_end.b = 0.2f; pd.color_end.a = 1.0f;
+        pd.gravity = lnv_vec3(0.0f, -0.5f, 0.0f);
+        pd.initial_velocity_min = lnv_vec3(2.2f, 0.4f, 0.0f);
+        pd.initial_velocity_max = lnv_vec3(2.2f, 0.4f, 0.0f);
+
+        pd.prefer_gpu_compute = true;
+        LNV_REQUIRE(lnv_r3d_particles_create(f.r3d, &pd, &ps_gpu) == LNV_OK);
+        pd.prefer_gpu_compute = false;
+        LNV_REQUIRE(lnv_r3d_particles_create(f.r3d, &pd, &ps_cpu) == LNV_OK);
+
+        LNV_CHECK_OK(lnv_r3d_particles_burst(f.r3d, ps_gpu, 8u));
+        LNV_CHECK_OK(lnv_r3d_particles_step(f.r3d, ps_gpu, 0.45f));
+        {
+            LnvR3dFrame *frame = NULL;
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_r3d_begin(f.r3d, &tgt, &cam, &frame) == LNV_OK);
+            lnv_r3d_frame_draw_particles(frame, ps_gpu, &ident);
+            LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        }
+        r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px_gpu);
+
+        LNV_CHECK_OK(lnv_r3d_particles_burst(f.r3d, ps_cpu, 8u));
+        LNV_CHECK_OK(lnv_r3d_particles_step(f.r3d, ps_cpu, 0.45f));
+        {
+            LnvR3dFrame *frame = NULL;
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_r3d_begin(f.r3d, &tgt, &cam, &frame) == LNV_OK);
+            lnv_r3d_frame_draw_particles(frame, ps_cpu, &ident);
+            LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        }
+        r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px_cpu);
+
+        for (i = 0u; i < 64u * 64u; ++i) {
+            uint32_t x = i % 64u;
+            uint32_t cg = (uint32_t)px_gpu[i * 4u + 0u] + (uint32_t)px_gpu[i * 4u + 1u];
+            uint32_t cc = (uint32_t)px_cpu[i * 4u + 0u] + (uint32_t)px_cpu[i * 4u + 1u];
+            uint32_t c;
+            if (x < 32u) { left_gpu += cg; left_cpu += cc; }
+            else         { right_gpu += cg; right_cpu += cc; }
+            for (c = 0u; c < 4u; ++c) {
+                int d = (int)px_gpu[i * 4u + c] - (int)px_cpu[i * 4u + c];
+                uint32_t ad = (uint32_t)(d < 0 ? -d : d);
+                if (ad > max_diff) max_diff = ad;
+            }
+        }
+        LNV_CHECK(right_gpu > left_gpu + 4000u);
+        LNV_CHECK(right_cpu > left_cpu + 4000u);
+        LNV_CHECK(max_diff <= 2u);
+
+        lnv_r3d_particles_destroy(f.r3d, ps_cpu);
+        lnv_r3d_particles_destroy(f.r3d, ps_gpu);
+        lnv_gpu_texture_destroy(f.dev, rt);
+        r3d_fx_destroy_(&f);
+    }
+    LNV_CHECK(ran > 0u);
+}
+
+static uint32_t r3d_max_rgba_diff_(const uint8_t *a, const uint8_t *b, uint32_t pixels)
+{
+    uint32_t i, max_d = 0u;
+    for (i = 0u; i < pixels * 4u; ++i) {
+        int d = (int)a[i] - (int)b[i];
+        uint32_t ad = (uint32_t)(d < 0 ? -d : d);
+        if (ad > max_d) max_d = ad;
+    }
+    return max_d;
+}
+
+static void r3d_part_draw_read_(R3dFx_ *f, LnvGpuTexture rt, const LnvR3dTarget *tgt,
+                                const LnvR3dCamera *cam, LnvR3dParticleSystem ps, uint8_t *out_px)
+{
+    LnvMat4 ident = lnv_mat4_identity();
+    LnvR3dFrame *frame = NULL;
+    LNV_REQUIRE(lnv_gpu_begin_frame(f->dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_r3d_begin(f->r3d, tgt, cam, &frame) == LNV_OK);
+    lnv_r3d_frame_draw_particles(frame, ps, &ident);
+    LNV_CHECK_OK(lnv_r3d_end(f->r3d, frame, NULL));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+    r3d_readback_rgba8_(f->dev, rt, 64u, 64u, out_px);
+}
+
+/* KI-298 rev: step()+burst() must leave newly spawned particles at the origin on both paths. */
+static void test_r3d_particles_step_then_burst_origin_parity(void)
+{
+    LnvGpuBackend backends[5];
+    uint32_t nb = r3d_list_backends_(backends);
+    uint32_t b, ran = 0u;
+    for (b = 0u; b < nb; ++b) {
+        R3dFx_ f;
+        LnvR3dCaps caps = lnv_r3d_caps_init();
+        LnvGpuTexture rt;
+        LnvR3dParticleDesc pd;
+        LnvR3dParticleSystem ps_gpu = {0}, ps_cpu = {0};
+        LnvR3dCamera cam = r3d_front_camera_(4.0f);
+        LnvR3dTarget tgt = lnv_r3d_target_init();
+        uint8_t px_gpu[64u * 64u * 4u], px_cpu[64u * 64u * 4u];
+        uint32_t left_g = 0u, right_g = 0u, i;
+
+        if (!r3d_fx_init_(&f, backends[b], NULL)) continue;
+        LNV_CHECK_OK(lnv_r3d_caps(f.r3d, &caps));
+        if (!caps.gpu_particles_compute) { r3d_fx_destroy_(&f); continue; }
+        ran++;
+
+        rt = r3d_make_rt_(f.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
+        tgt.color_texture = rt;
+        tgt.clear_color.a = 1.0f;
+
+        pd = lnv_r3d_particle_desc_init();
+        pd.max_particles = 16u;
+        pd.blend = LNV_R3D_PARTICLE_BLEND_ADDITIVE;
+        pd.lifetime_min = 1.0f; pd.lifetime_max = 1.0f;
+        pd.size_start = 0.7f; pd.size_end = 0.35f;
+        pd.color_start.r = 1.0f; pd.color_start.g = 0.3f; pd.color_start.b = 0.1f; pd.color_start.a = 1.0f;
+        pd.color_end.r = 0.1f; pd.color_end.g = 1.0f; pd.color_end.b = 0.2f; pd.color_end.a = 1.0f;
+        pd.initial_velocity_min = lnv_vec3(2.2f, 0.0f, 0.0f);
+        pd.initial_velocity_max = lnv_vec3(2.2f, 0.0f, 0.0f);
+
+        pd.prefer_gpu_compute = true;
+        LNV_REQUIRE(lnv_r3d_particles_create(f.r3d, &pd, &ps_gpu) == LNV_OK);
+        pd.prefer_gpu_compute = false;
+        LNV_REQUIRE(lnv_r3d_particles_create(f.r3d, &pd, &ps_cpu) == LNV_OK);
+
+        LNV_CHECK_OK(lnv_r3d_particles_step(f.r3d, ps_gpu, 0.45f));
+        LNV_CHECK_OK(lnv_r3d_particles_burst(f.r3d, ps_gpu, 8u));
+        r3d_part_draw_read_(&f, rt, &tgt, &cam, ps_gpu, px_gpu);
+
+        LNV_CHECK_OK(lnv_r3d_particles_step(f.r3d, ps_cpu, 0.45f));
+        LNV_CHECK_OK(lnv_r3d_particles_burst(f.r3d, ps_cpu, 8u));
+        r3d_part_draw_read_(&f, rt, &tgt, &cam, ps_cpu, px_cpu);
+
+        for (i = 0u; i < 64u * 64u; ++i) {
+            uint32_t c = (uint32_t)px_gpu[i * 4u] + (uint32_t)px_gpu[i * 4u + 1u];
+            if ((i % 64u) < 32u) left_g += c; else right_g += c;
+        }
+        /* Particles remain centered at origin (symmetric left/right), matching CPU. */
+        LNV_CHECK(left_g > 2000u && right_g > 2000u);
+        LNV_CHECK(left_g > right_g / 2u && right_g > left_g / 2u);
+        LNV_CHECK(r3d_max_rgba_diff_(px_gpu, px_cpu, 64u * 64u) <= 2u);
+
+        lnv_r3d_particles_destroy(f.r3d, ps_cpu);
+        lnv_r3d_particles_destroy(f.r3d, ps_gpu);
+        lnv_gpu_texture_destroy(f.dev, rt);
+        r3d_fx_destroy_(&f);
+    }
+    LNV_CHECK(ran > 0u);
+}
+
+/* KI-298 rev: emit_rate > 0 across 3 consecutive step() frames must match CPU frame-by-frame. */
+static void test_r3d_particles_emit_rate_three_frames_parity(void)
+{
+    LnvGpuBackend backends[5];
+    uint32_t nb = r3d_list_backends_(backends);
+    uint32_t b, ran = 0u;
+    for (b = 0u; b < nb; ++b) {
+        R3dFx_ f;
+        LnvR3dCaps caps = lnv_r3d_caps_init();
+        LnvGpuTexture rt;
+        LnvR3dParticleDesc pd;
+        LnvR3dParticleSystem ps_gpu = {0}, ps_cpu = {0};
+        LnvR3dCamera cam = r3d_front_camera_(4.0f);
+        LnvR3dTarget tgt = lnv_r3d_target_init();
+        uint8_t px_gpu[64u * 64u * 4u], px_cpu[64u * 64u * 4u];
+        uint32_t fr;
+
+        if (!r3d_fx_init_(&f, backends[b], NULL)) continue;
+        LNV_CHECK_OK(lnv_r3d_caps(f.r3d, &caps));
+        if (!caps.gpu_particles_compute) { r3d_fx_destroy_(&f); continue; }
+        ran++;
+
+        rt = r3d_make_rt_(f.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
+        tgt.color_texture = rt;
+        tgt.clear_color.a = 1.0f;
+
+        pd = lnv_r3d_particle_desc_init();
+        pd.max_particles = 32u;
+        pd.blend = LNV_R3D_PARTICLE_BLEND_ADDITIVE;
+        pd.emit_rate = 10.0f;
+        pd.lifetime_min = 2.0f; pd.lifetime_max = 2.0f;
+        pd.size_start = 0.6f; pd.size_end = 0.25f;
+        pd.color_start.r = 1.0f; pd.color_start.g = 0.35f; pd.color_start.b = 0.1f; pd.color_start.a = 1.0f;
+        pd.color_end.r = 0.1f; pd.color_end.g = 0.9f; pd.color_end.b = 0.3f; pd.color_end.a = 1.0f;
+        pd.gravity = lnv_vec3(0.0f, -0.4f, 0.0f);
+        pd.initial_velocity_min = lnv_vec3(1.8f, 0.3f, 0.0f);
+        pd.initial_velocity_max = lnv_vec3(1.8f, 0.3f, 0.0f);
+
+        pd.prefer_gpu_compute = true;
+        LNV_REQUIRE(lnv_r3d_particles_create(f.r3d, &pd, &ps_gpu) == LNV_OK);
+        pd.prefer_gpu_compute = false;
+        LNV_REQUIRE(lnv_r3d_particles_create(f.r3d, &pd, &ps_cpu) == LNV_OK);
+
+        for (fr = 0u; fr < 3u; ++fr) {
+            LNV_CHECK_OK(lnv_r3d_particles_step(f.r3d, ps_gpu, 0.25f));
+            r3d_part_draw_read_(&f, rt, &tgt, &cam, ps_gpu, px_gpu);
+            LNV_CHECK_OK(lnv_r3d_particles_step(f.r3d, ps_cpu, 0.25f));
+            r3d_part_draw_read_(&f, rt, &tgt, &cam, ps_cpu, px_cpu);
+            LNV_CHECK(r3d_max_rgba_diff_(px_gpu, px_cpu, 64u * 64u) <= 2u);
+        }
+
+        lnv_r3d_particles_destroy(f.r3d, ps_cpu);
+        lnv_r3d_particles_destroy(f.r3d, ps_gpu);
+        lnv_gpu_texture_destroy(f.dev, rt);
+        r3d_fx_destroy_(&f);
+    }
+    LNV_CHECK(ran > 0u);
+}
+
+/* KI-298 rev: burst -> step -> burst -> step in one frame must match CPU per batch. */
+static void test_r3d_particles_interleaved_burst_step_parity(void)
+{
+    LnvGpuBackend backends[5];
+    uint32_t nb = r3d_list_backends_(backends);
+    uint32_t b, ran = 0u;
+    for (b = 0u; b < nb; ++b) {
+        R3dFx_ f;
+        LnvR3dCaps caps = lnv_r3d_caps_init();
+        LnvGpuTexture rt;
+        LnvR3dParticleDesc pd;
+        LnvR3dParticleSystem ps_gpu = {0}, ps_cpu = {0};
+        LnvR3dCamera cam = r3d_front_camera_(4.0f);
+        LnvR3dTarget tgt = lnv_r3d_target_init();
+        uint8_t px_gpu[64u * 64u * 4u], px_cpu[64u * 64u * 4u];
+
+        if (!r3d_fx_init_(&f, backends[b], NULL)) continue;
+        LNV_CHECK_OK(lnv_r3d_caps(f.r3d, &caps));
+        if (!caps.gpu_particles_compute) { r3d_fx_destroy_(&f); continue; }
+        ran++;
+
+        rt = r3d_make_rt_(f.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
+        tgt.color_texture = rt;
+        tgt.clear_color.a = 1.0f;
+
+        pd = lnv_r3d_particle_desc_init();
+        pd.max_particles = 32u;
+        pd.blend = LNV_R3D_PARTICLE_BLEND_ADDITIVE;
+        pd.lifetime_min = 2.0f; pd.lifetime_max = 2.0f;
+        pd.size_start = 0.55f; pd.size_end = 0.25f;
+        pd.color_start.r = 1.0f; pd.color_start.g = 0.3f; pd.color_start.b = 0.1f; pd.color_start.a = 1.0f;
+        pd.color_end.r = 0.2f; pd.color_end.g = 0.9f; pd.color_end.b = 1.0f; pd.color_end.a = 1.0f;
+        /* Zero gravity isolates exact per-batch dt_after matching (multiple non-zero gravity steps in
+         * one frame fold into a single Euler integration on GPU, differing by g*dt1*dt2). */
+        pd.gravity = lnv_vec3(0.0f, 0.0f, 0.0f);
+        pd.initial_velocity_min = lnv_vec3(2.0f, 0.4f, 0.0f);
+        pd.initial_velocity_max = lnv_vec3(2.0f, 0.4f, 0.0f);
+
+        pd.prefer_gpu_compute = true;
+        LNV_REQUIRE(lnv_r3d_particles_create(f.r3d, &pd, &ps_gpu) == LNV_OK);
+        pd.prefer_gpu_compute = false;
+        LNV_REQUIRE(lnv_r3d_particles_create(f.r3d, &pd, &ps_cpu) == LNV_OK);
+
+        LNV_CHECK_OK(lnv_r3d_particles_burst(f.r3d, ps_gpu, 4u));
+        LNV_CHECK_OK(lnv_r3d_particles_step(f.r3d, ps_gpu, 0.25f));
+        LNV_CHECK_OK(lnv_r3d_particles_burst(f.r3d, ps_gpu, 4u));
+        LNV_CHECK_OK(lnv_r3d_particles_step(f.r3d, ps_gpu, 0.20f));
+        r3d_part_draw_read_(&f, rt, &tgt, &cam, ps_gpu, px_gpu);
+
+        LNV_CHECK_OK(lnv_r3d_particles_burst(f.r3d, ps_cpu, 4u));
+        LNV_CHECK_OK(lnv_r3d_particles_step(f.r3d, ps_cpu, 0.25f));
+        LNV_CHECK_OK(lnv_r3d_particles_burst(f.r3d, ps_cpu, 4u));
+        LNV_CHECK_OK(lnv_r3d_particles_step(f.r3d, ps_cpu, 0.20f));
+        r3d_part_draw_read_(&f, rt, &tgt, &cam, ps_cpu, px_cpu);
+
+        {
+            uint32_t md = r3d_max_rgba_diff_(px_gpu, px_cpu, 64u * 64u);
+            if (md > 2u) {
+                fprintf(stderr, "interleaved backend=%u max_diff=%u\n", (unsigned)backends[b], (unsigned)md);
+            }
+            LNV_CHECK(md <= 2u);
+        }
+
+        lnv_r3d_particles_destroy(f.r3d, ps_cpu);
+        lnv_r3d_particles_destroy(f.r3d, ps_gpu);
+        lnv_gpu_texture_destroy(f.dev, rt);
+        r3d_fx_destroy_(&f);
+    }
+    LNV_CHECK(ran > 0u);
+}
+
+/* KI-298 rev: random velocity (min != max) with burst+step must match CPU via shared slot-hash RNG. */
+static void test_r3d_particles_random_velocity_parity(void)
+{
+    LnvGpuBackend backends[5];
+    uint32_t nb = r3d_list_backends_(backends);
+    uint32_t b, ran = 0u;
+    for (b = 0u; b < nb; ++b) {
+        R3dFx_ f_gpu, f_cpu;
+        LnvR3dCaps caps = lnv_r3d_caps_init();
+        LnvGpuTexture rt_g, rt_c;
+        LnvR3dParticleDesc pd;
+        LnvR3dParticleSystem ps_gpu = {0}, ps_cpu = {0};
+        LnvR3dCamera cam = r3d_front_camera_(4.2f);
+        LnvR3dTarget tgt_g = lnv_r3d_target_init(), tgt_c = lnv_r3d_target_init();
+        uint8_t px_gpu[64u * 64u * 4u], px_cpu[64u * 64u * 4u];
+
+        if (!r3d_fx_init_(&f_gpu, backends[b], NULL)) continue;
+        LNV_CHECK_OK(lnv_r3d_caps(f_gpu.r3d, &caps));
+        if (!caps.gpu_particles_compute) { r3d_fx_destroy_(&f_gpu); continue; }
+        LNV_REQUIRE(r3d_fx_init_(&f_cpu, backends[b], NULL));
+        ran++;
+
+        rt_g = r3d_make_rt_(f_gpu.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
+        rt_c = r3d_make_rt_(f_cpu.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
+        tgt_g.color_texture = rt_g; tgt_g.clear_color.a = 1.0f;
+        tgt_c.color_texture = rt_c; tgt_c.clear_color.a = 1.0f;
+
+        pd = lnv_r3d_particle_desc_init();
+        pd.max_particles = 48u;
+        pd.blend = LNV_R3D_PARTICLE_BLEND_ADDITIVE;
+        pd.lifetime_min = 0.9f; pd.lifetime_max = 2.1f;
+        pd.size_start = 0.55f; pd.size_end = 0.25f;
+        pd.color_start.r = 1.0f; pd.color_start.g = 0.45f; pd.color_start.b = 0.15f; pd.color_start.a = 1.0f;
+        pd.color_end.r = 0.15f; pd.color_end.g = 0.75f; pd.color_end.b = 1.0f; pd.color_end.a = 0.0f;
+        pd.gravity = lnv_vec3(0.0f, 0.4f, 0.0f);
+        pd.initial_velocity_min = lnv_vec3(-0.8f, 0.4f, -0.2f);
+        pd.initial_velocity_max = lnv_vec3(0.8f, 1.6f, 0.2f);
+
+        /* Separate Render3D instances ensure both systems receive the same first handle and RNG seed. */
+        pd.prefer_gpu_compute = true;
+        LNV_REQUIRE(lnv_r3d_particles_create(f_gpu.r3d, &pd, &ps_gpu) == LNV_OK);
+        pd.prefer_gpu_compute = false;
+        LNV_REQUIRE(lnv_r3d_particles_create(f_cpu.r3d, &pd, &ps_cpu) == LNV_OK);
+        LNV_CHECK_EQ_U64(ps_gpu.id, ps_cpu.id);
+
+        LNV_CHECK_OK(lnv_r3d_particles_burst(f_gpu.r3d, ps_gpu, 24u));
+        LNV_CHECK_OK(lnv_r3d_particles_step(f_gpu.r3d, ps_gpu, 0.35f));
+        r3d_part_draw_read_(&f_gpu, rt_g, &tgt_g, &cam, ps_gpu, px_gpu);
+
+        LNV_CHECK_OK(lnv_r3d_particles_burst(f_cpu.r3d, ps_cpu, 24u));
+        LNV_CHECK_OK(lnv_r3d_particles_step(f_cpu.r3d, ps_cpu, 0.35f));
+        r3d_part_draw_read_(&f_cpu, rt_c, &tgt_c, &cam, ps_cpu, px_cpu);
+
+        LNV_CHECK(r3d_max_rgba_diff_(px_gpu, px_cpu, 64u * 64u) <= 2u);
+
+        /* Also exercise >8 batches merge path without crashing or failing. */
+        {
+            uint32_t k;
+            for (k = 0u; k < 10u; ++k) {
+                LNV_CHECK_OK(lnv_r3d_particles_burst(f_gpu.r3d, ps_gpu, 1u));
+                LNV_CHECK_OK(lnv_r3d_particles_step(f_gpu.r3d, ps_gpu, 0.01f));
+            }
+            r3d_part_draw_read_(&f_gpu, rt_g, &tgt_g, &cam, ps_gpu, px_gpu);
+        }
+
+        lnv_r3d_particles_destroy(f_cpu.r3d, ps_cpu);
+        lnv_r3d_particles_destroy(f_gpu.r3d, ps_gpu);
+        lnv_gpu_texture_destroy(f_cpu.dev, rt_c);
+        lnv_gpu_texture_destroy(f_gpu.dev, rt_g);
+        r3d_fx_destroy_(&f_cpu);
+        r3d_fx_destroy_(&f_gpu);
+    }
+    LNV_CHECK(ran > 0u);
+}
+
 LNV_TEST_SUITE(render3d) = {
     {"render3d.math_and_camera", test_r3d_math_and_camera},
     {"render3d.caps_and_contracts", test_r3d_caps_and_contracts},
@@ -2435,6 +2874,11 @@ LNV_TEST_SUITE(render3d) = {
     {"render3d.skinning_and_morph_targets", test_r3d_skinning_and_morph_targets},
     {"render3d.postprocess_bloom_and_aa", test_r3d_postprocess_bloom_and_aa},
     {"render3d.particles_gpu_and_cpu", test_r3d_particles_gpu_and_cpu},
+    {"render3d.particles_same_frame_burst_step_parity", test_r3d_particles_same_frame_burst_step_parity},
+    {"render3d.particles_step_then_burst_origin_parity", test_r3d_particles_step_then_burst_origin_parity},
+    {"render3d.particles_emit_rate_three_frames_parity", test_r3d_particles_emit_rate_three_frames_parity},
+    {"render3d.particles_interleaved_burst_step_parity", test_r3d_particles_interleaved_burst_step_parity},
+    {"render3d.particles_random_velocity_parity", test_r3d_particles_random_velocity_parity},
     {"render3d.custom_shaders", test_r3d_custom_shaders},
     {"render3d.batch3_fixes", test_r3d_batch3_fixes},
     {"render3d.pr330_shadow_only_budget_and_no_light", test_r3d_pr330_shadow_only_budget_and_no_light},

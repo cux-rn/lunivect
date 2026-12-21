@@ -74,9 +74,10 @@ typedef uint32_t LnvPlatformBackend;
 ```
 
 ```c
-#define LNV_PLATFORM_BACKEND_AUTO 0u   /* SDL3 where it is built, otherwise host */
+#define LNV_PLATFORM_BACKEND_AUTO 0u   /* SDL3 where it is built, Android on Android, otherwise host */
 #define LNV_PLATFORM_BACKEND_SDL3 1u
 #define LNV_PLATFORM_BACKEND_HOST 2u
+#define LNV_PLATFORM_BACKEND_ANDROID 3u /* AGDK GameActivity + GameTextInput (RFC-0025 §2.1) */
 ```
 
 #### `LnvSystemTheme`
@@ -1807,4 +1808,51 @@ If an injected event has `timestamp_ns == 0`, it is filled with `lnv_time_now_ns
         LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
 @ownership Copies `events` into the ring.
 @thread platform thread
+@stability experimental
+
+## `lunivect/platform_android.h`
+
+Lunivect Platform - Android GameActivity entry and activity binding (RFC-0025 §3.1.1, §10.1).
+SPDX-License-Identifier: MIT
+
+Intentionally avoids including <jni.h> or <game-activity/GameActivity.h> so public C/C++
+consumers remain insulated from Android NDK / AGDK headers.
+@stability experimental
+
+#### `lnv_platform_android_attach_activity`
+
+```c
+LNV_API LnvResult lnv_platform_android_attach_activity(void *game_activity);
+```
+
+Bind `game_activity` (a `GameActivity *`) to the calling native thread so
+`lnv_platform_create(..., LNV_PLATFORM_BACKEND_ANDROID, ...)` attaches to its lifecycle bridge.
+
+Standalone apps using the default `Lunivect::AndroidEntry` (`LNV_ANDROID_DEFAULT_ENTRY=ON`)
+do not need to call this directly; custom hosts supplying their own `GameActivity_onCreate`
+call it on their native owner thread before `lnv_platform_create`.
+Passing NULL clears the current thread's binding.
+
+@thread native-lunivect-thread
+@ownership Borrows `game_activity` (caller guarantees lifetime exceeds `LnvPlatform`).
+@return LNV_OK, or LNV_ERR_UNSUPPORTED on non-Android platforms.
+@stability experimental
+
+#### `lnv_platform_android_app_data_dir`
+
+```c
+LNV_API LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, size_t cap,
+                                                    size_t *out_len);
+```
+
+Copy the Android application's private internal data directory (`internalDataPath`, UTF-8)
+for settings and caches (distinct from user documents opened via SAF).
+
+If `buf` is NULL or `cap` is too small for the NUL-terminated path, writes the required byte
+count (including NUL) to `*out_len` (when non-NULL) and returns `LNV_ERR_LIMIT_EXCEEDED`.
+
+@thread platform-thread
+@ownership Borrows `platform`; writes into caller-owned `buf`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION,
+        LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_UNSUPPORTED on non-Android platforms.
 @stability experimental

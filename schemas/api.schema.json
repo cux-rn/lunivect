@@ -3628,6 +3628,16 @@
           "stability": "stable"
         },
         {
+          "name": "LnvMemoryPressureLevel",
+          "header": "lunivect/core/event.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvLowMemoryEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "stable"
+        },
+        {
           "name": "LnvTrayEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
@@ -4189,6 +4199,36 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_EVENT_WILL_ENTER_BACKGROUND",
+          "header": "lunivect/core/event.h",
+          "value": "0x105u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_DID_ENTER_BACKGROUND",
+          "header": "lunivect/core/event.h",
+          "value": "0x106u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_WILL_ENTER_FOREGROUND",
+          "header": "lunivect/core/event.h",
+          "value": "0x107u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_DID_ENTER_FOREGROUND",
+          "header": "lunivect/core/event.h",
+          "value": "0x108u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_LOW_MEMORY",
+          "header": "lunivect/core/event.h",
+          "value": "0x109u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_EVENT_WINDOW_SHOWN",
           "header": "lunivect/core/event.h",
           "value": "0x200u",
@@ -4282,6 +4322,18 @@
           "name": "LNV_EVENT_WINDOW_POINTER_LEAVE",
           "header": "lunivect/core/event.h",
           "value": "0x20Fu",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_SURFACE_CREATED",
+          "header": "lunivect/core/event.h",
+          "value": "0x210u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_SURFACE_DESTROYED",
+          "header": "lunivect/core/event.h",
+          "value": "0x211u",
           "stability": "stable"
         },
         {
@@ -4804,6 +4856,24 @@
           "name": "LNV_DRAG_ACTION_LINK",
           "header": "lunivect/core/event.h",
           "value": "0x4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_MEM_PRESSURE_MODERATE",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_MEM_PRESSURE_HIGH",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_MEM_PRESSURE_CRITICAL",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
           "stability": "stable"
         },
         {
@@ -10754,7 +10824,8 @@
     },
     "platform": {
       "headers": [
-        "lunivect/platform.h"
+        "lunivect/platform.h",
+        "lunivect/platform_android.h"
       ],
       "functions": [
         {
@@ -11236,6 +11307,18 @@
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_raw_input_inject(LnvPlatform *platform, const LnvRawInputEvent *events, uint32_t count);",
           "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_android_attach_activity",
+          "header": "lunivect/platform_android.h",
+          "signature": "LNV_API LnvResult lnv_platform_android_attach_activity(void *game_activity);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_android_app_data_dir",
+          "header": "lunivect/platform_android.h",
+          "signature": "LNV_API LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, size_t cap, size_t *out_len);",
+          "stability": "experimental"
         }
       ],
       "types": [
@@ -11487,6 +11570,12 @@
           "name": "LNV_PLATFORM_BACKEND_HOST",
           "header": "lunivect/platform.h",
           "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PLATFORM_BACKEND_ANDROID",
+          "header": "lunivect/platform.h",
+          "value": "3u",
           "stability": "stable"
         },
         {

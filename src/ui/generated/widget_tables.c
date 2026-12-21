@@ -293,6 +293,7 @@ const LnvWidgetClassDesc lnv_meta_widget_column_ = {
 
 static const LnvPropertyDesc lnv_meta_combo_box_props_[] = {
     { "selectedIndex", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_INT32_(-1), NULL, 0u, -1.0f, INFINITY },
+    { "text", LNV_VALUE_STRING, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "placeholder", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "editable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "filterable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
@@ -308,7 +309,7 @@ const LnvWidgetClassDesc lnv_meta_widget_combo_box_ = {
     "ComboBox",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_combo_box_props_, 6u,
+    lnv_meta_combo_box_props_, 7u,
     lnv_meta_combo_box_events_, 2u,
     LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_COMBO_BOX,
