@@ -27,6 +27,15 @@ class TestCheckExtZeroLink(unittest.TestCase):
         errs = guard.check_map_text(SAMPLE_ON_MAP, expect_present=False)
         self.assertTrue(any("zero-link FAIL" in e for e in errs))
 
+    def test_off_map_with_future_ext_prefix_fails(self) -> None:
+        future_map = SAMPLE_OFF_MAP + "\n 0001:00020000  lnv_ext_register_code_editor  0x1 foo.obj\n"
+        self.assertTrue(any("zero-link FAIL" in e for e in guard.check_map_text(future_map, expect_present=False)))
+        buf_map = SAMPLE_OFF_MAP + "\n 0001:00020000  lnv_code_buf_create  0x1 code_editor_buf.c.obj\n"
+        self.assertTrue(any("zero-link FAIL" in e for e in guard.check_map_text(buf_map, expect_present=False)))
+        # src/ext/model_import/ is a separate module and MUST NOT trigger Ext OFF failure.
+        mi_map = SAMPLE_OFF_MAP + "\n 0001:00020000  lnv_model_import_fs  0x1 src/ext/model_import/mi_gltf.c.o\n"
+        self.assertEqual(guard.check_map_text(mi_map, expect_present=False), [])
+
     def test_off_map_missing_ui_fails(self) -> None:
         errs = guard.check_map_text("lnv_context_create\n", expect_present=False)
         self.assertTrue(any("base-intact FAIL" in e for e in errs))
@@ -42,8 +51,13 @@ class TestCheckExtZeroLink(unittest.TestCase):
         base_exports = ["lnv_context_create", "lnv_ui_create"]
         self.assertEqual(guard.check_exports_list(base_exports, expect_present=False), [])
         self.assertTrue(guard.check_exports_list(base_exports + ["lnv_ext_register_all"], expect_present=False))
+        self.assertTrue(guard.check_exports_list(base_exports + ["lnv_ext_register_code_editor"], expect_present=False))
+        self.assertTrue(guard.check_exports_list(base_exports + ["lnv_code_buf_create"], expect_present=False))
         self.assertEqual(guard.check_exports_list(base_exports + ["lnv_ext_register_all"], expect_present=True), [])
         self.assertTrue(guard.check_exports_list(base_exports, expect_present=True))
+        # Empty export table or missing baseline export must fail.
+        self.assertTrue(any("empty" in e for e in guard.check_exports_list([], expect_present=False)))
+        self.assertTrue(any("lnv_context_create" in e for e in guard.check_exports_list(["lnv_ui_create"], expect_present=False)))
 
     def test_cli_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as td:

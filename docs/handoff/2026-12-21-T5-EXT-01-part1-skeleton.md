@@ -1,8 +1,8 @@
 # 2026-12-21 · `T5-EXT-01` 第 1 部分：`Lunivect::Ext` 构建骨架与 `lnv_node_widget_state`
 
 - **分支**：`neon/T5-EXT-01-part1-skeleton`
-- **依据**：`RFC-0023 §12.1`（PR `#370`）
-- **状态**：`in progress`（本地已验证，等待 PR `#370` 合入 `main` 且出现空余待审名额后推送开 PR）
+- **依据**：`RFC-0023 §12.1`（PR `#370`）、`§12.6` 勘误（PR `#393`）
+- **状态**：`in progress`（PR `#393` 审查修订完成，等待 CI 与 Claude 复审及手动合并）
 
 ## 改动内容
 

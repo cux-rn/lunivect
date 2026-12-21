@@ -1458,21 +1458,36 @@ LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node)
 LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node, LnvWidgetClassId expected_class, void **out_state)
 {
     LnvUiNode_ *n;
+    LnvResult r;
     if (out_state != NULL) *out_state = NULL;
     if (ui == NULL || expected_class == 0u || out_state == NULL) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    if (lnv_context_check_thread(ui->ctx) != LNV_OK) {
-        return LNV_ERR_WRONG_THREAD;
+    r = lnv_ui_enter_(ui, "lnv_node_widget_state");
+    if (r != LNV_OK) return r;
+    /* Built-in widget state layouts are private to src/ui and not part of the public ABI
+     * (RFC-0023 §12.6 errata); only dynamically registered classes (>= LNV_UI_CUSTOM_ID_FIRST)
+     * are exposed. */
+    if (expected_class < LNV_UI_CUSTOM_ID_FIRST) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
+                            "lnv_node_widget_state: built-in widget class %u is not exposed",
+                            expected_class);
     }
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) {
         return LNV_ERR_STALE_HANDLE;
     }
+    if (n->widget_id < LNV_UI_CUSTOM_ID_FIRST) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
+                            "lnv_node_widget_state: node class %u is built-in (expected %u)",
+                            n->widget_id, expected_class);
+    }
     /* Subclasses replace state_size/state_align rather than extending the parent struct;
      * require an exact class ID match to prevent type confusion (RFC-0023 §12.1). */
     if (n->widget_id != expected_class) {
-        return LNV_ERR_INVALID_ARGUMENT;
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
+                            "lnv_node_widget_state: class mismatch (expected %u, actual %u)",
+                            expected_class, n->widget_id);
     }
     *out_state = n->widget_state;
     return LNV_OK;

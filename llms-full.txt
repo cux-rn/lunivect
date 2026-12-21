@@ -13,7 +13,7 @@
   - [Module app](#module-app) (29 functions, 11 types)
   - [Module audio](#module-audio) (46 functions, 36 types)
   - [Module core](#module-core) (261 functions, 115 types)
-  - [Module ext_ext](#module-ext_ext) (1 functions, 0 types)
+  - [Module ext](#module-ext) (1 functions, 0 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
   - [Module gpu](#module-gpu) (106 functions, 98 types)
@@ -1082,7 +1082,7 @@ LNV_API LnvResult lnv_undo_stack_state(const LnvUndoStack *stack, LnvUndoStateSn
 LNV_API LnvResult lnv_undo_stack_set_listener(LnvUndoStack *stack, LnvUndoListenerFn fn, void *user);;
 ```
 
-### Module ext_ext
+### Module ext
 
 Headers: `lunivect/ext/ext.h`
 

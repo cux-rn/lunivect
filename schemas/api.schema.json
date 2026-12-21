@@ -5966,7 +5966,7 @@
         }
       ]
     },
-    "ext_ext": {
+    "ext": {
       "headers": [
         "lunivect/ext/ext.h"
       ],

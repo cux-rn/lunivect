@@ -1615,7 +1615,9 @@ LNV_API LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node,
                                         LnvWidgetClassId expected_class, void **out_state);
 ```
 
-Retrieve the widget-class-private instance state pointer for `node` (RFC-0023 §12.1 / Rev6).
+Retrieve the widget-class-private instance state pointer for `node` (RFC-0023 §12.1 / Rev6, §12.6 errata).
+Restricted to dynamically registered classes (`>= LNV_UI_CUSTOM_ID_FIRST`); built-in widget state
+layouts are private to `src/ui` and always fail with LNV_ERR_INVALID_ARGUMENT.
 Performs an exact class match (`lnv_node_widget(ui, node) == expected_class`): subclasses in
 Lunivect replace `state_size` / `state_align` rather than extending the base class state struct,
 so subclass matching is intentionally rejected to prevent type confusion.
@@ -1627,7 +1629,7 @@ class implementation may interpret this memory.
 @thread owner-thread
 @ownership Borrows `ui`; writes a borrowed pointer into `*out_state`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (`ui == NULL`, `expected_class == 0`, `out_state == NULL`,
-        or class mismatch), LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+        built-in class ID, or class mismatch), LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `lnv_node_set_name`
