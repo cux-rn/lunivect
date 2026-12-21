@@ -3808,6 +3808,10 @@ static int tst_gtk_child_main_(int rfd, int wfd)
     unsigned long (*p_xroot)(void *) = NULL;
     int (*p_xattr)(void *, unsigned long, TstGtkXWinAttr_ *) = NULL;
     int (*p_xtrans)(void *, unsigned long, unsigned long, int, int, int *, int *, unsigned long *) = NULL;
+    unsigned long (*p_xintern)(void *, const char *, int) = NULL;
+    int (*p_xgetprop)(void *, unsigned long, unsigned long, long, long, int, unsigned long,
+                      unsigned long *, int *, unsigned long *, unsigned long *, unsigned char **) = NULL;
+    int (*p_xfree)(void *) = NULL;
     void *win;
     void *gdk_win;
     void *dpy;
@@ -3818,6 +3822,8 @@ static int tst_gtk_child_main_(int rfd, int wfd)
     TstGtkInit_ init;
     TstGtkXWinAttr_ wa;
     unsigned long child_dummy = 0ul;
+    unsigned long xdnd_aware_atom = 0ul;
+    bool ready = false;
     int64_t end_ns;
 
     /* Force GTK3 onto X11 even when WAYLAND_DISPLAY is present (WSLg / XWayland). */
@@ -3847,7 +3853,10 @@ static int tst_gtk_child_main_(int rfd, int wfd)
         !tst_x11_load_(lx11, "XCloseDisplay", &p_xclose) ||
         !tst_x11_load_(lx11, "XDefaultRootWindow", &p_xroot) ||
         !tst_x11_load_(lx11, "XGetWindowAttributes", &p_xattr) ||
-        !tst_x11_load_(lx11, "XTranslateCoordinates", &p_xtrans)) {
+        !tst_x11_load_(lx11, "XTranslateCoordinates", &p_xtrans) ||
+        !tst_x11_load_(lx11, "XInternAtom", &p_xintern) ||
+        !tst_x11_load_(lx11, "XGetWindowProperty", &p_xgetprop) ||
+        !tst_x11_load_(lx11, "XFree", &p_xfree)) {
         return 77;
     }
     if (!p_gtk_init_check(NULL, NULL)) {
@@ -3867,23 +3876,42 @@ static int tst_gtk_child_main_(int rfd, int wfd)
     (void)p_sig_conn(win, "drag-data-received", tst_gtk_on_data_received_, NULL, NULL, 0);
     p_show_all(win);
 
-    end_ns = lnv_time_now_ns() + 250LL * LNV_NS_PER_MS;
-    while (lnv_time_now_ns() < end_ns) {
-        while (p_main_iter(NULL, 0)) {}
-        lnv_sleep_ns(5 * LNV_NS_PER_MS);
-    }
-
-    gdk_win = p_get_win(win);
     dpy = p_xopen(NULL);
-    if (gdk_win == NULL || dpy == NULL) return 3;
+    if (dpy == NULL) return 3;
+    xdnd_aware_atom = p_xintern(dpy, "XdndAware", 0);
     memset(&init, 0, sizeof(init));
     memset(&wa, 0, sizeof(wa));
-    init.xid = p_gdk_xid(gdk_win);
-    if (init.xid == 0ul || p_xattr(dpy, init.xid, &wa) == 0) return 4;
-    (void)p_xtrans(dpy, init.xid, p_xroot(dpy), 0, 0, &init.x, &init.y, &child_dummy);
-    init.w = wa.width;
-    init.h = wa.height;
+
+    /* Deterministic readiness handshake (KI-1002): wait until the GTK3 window is actually mapped
+     * (IsViewable) AND XdndAware is published on the X11 window before signaling the parent. */
+    end_ns = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
+    while (lnv_time_now_ns() < end_ns) {
+        while (p_main_iter(NULL, 0)) {}
+        gdk_win = p_get_win(win);
+        if (gdk_win != NULL) {
+            unsigned long xid = p_gdk_xid(gdk_win);
+            if (xid != 0ul && p_xattr(dpy, xid, &wa) != 0 &&
+                wa.map_state == 2 && wa.width > 0 && wa.height > 0 && xdnd_aware_atom != 0ul) {
+                unsigned long actual_type = 0ul, nitems = 0ul, bytes_after = 0ul;
+                int actual_fmt = 0;
+                unsigned char *prop = NULL;
+                int prc = p_xgetprop(dpy, xid, xdnd_aware_atom, 0L, 1L, 0, 0ul /* AnyPropertyType */,
+                                     &actual_type, &actual_fmt, &nitems, &bytes_after, &prop);
+                if (prop != NULL) (void)p_xfree(prop);
+                if (prc == 0 && actual_type != 0ul && nitems >= 1ul) {
+                    init.xid = xid;
+                    (void)p_xtrans(dpy, init.xid, p_xroot(dpy), 0, 0, &init.x, &init.y, &child_dummy);
+                    init.w = wa.width;
+                    init.h = wa.height;
+                    ready = true;
+                    break;
+                }
+            }
+        }
+        lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    }
     (void)p_xclose(dpy);
+    if (!ready) return 6;
     if (!tst_pipe_write_all_(wfd, &init, sizeof(init))) return 5;
 
     for (;;) {
@@ -3976,7 +4004,7 @@ static void tst_gtk_wait_drag_complete_(LnvPlatform *p, int c2p_fd, int sx, int 
     /* Real XTest button press -> establishes SDL3's XI2 implicit grab. */
     (void)api->xt_button(tdpy, 1u, 1, 0ul);
     (void)api->xflush(tdpy);
-    deadline = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
+    deadline = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
     while (!got_down && lnv_time_now_ns() < deadline) {
         while (lnv_platform_poll_event(p, &ev)) {
             if (ev.type == LNV_EVENT_POINTER_DOWN && ev.u.pointer.button == LNV_BUTTON_LEFT) {
@@ -3990,7 +4018,7 @@ static void tst_gtk_wait_drag_complete_(LnvPlatform *p, int c2p_fd, int sx, int 
     /* Move past drag threshold before calling start_drag (real grab, NO no_grab_for_test!). */
     (void)api->xt_motion(tdpy, -1, sx + 20, sy, 0ul);
     (void)api->xflush(tdpy);
-    deadline = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
+    deadline = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
     while (!got_move && lnv_time_now_ns() < deadline) {
         while (lnv_platform_poll_event(p, &ev)) {
             if (ev.type == LNV_EVENT_POINTER_MOVE) got_move = true;
@@ -4037,7 +4065,7 @@ static void tst_gtk_wait_drag_complete_(LnvPlatform *p, int c2p_fd, int sx, int 
     (void)api->xt_button(tdpy, 1u, 0, 0ul);
     (void)api->xflush(tdpy);
 
-    deadline = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+    deadline = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
     while (lnv_time_now_ns() < deadline) {
         while (lnv_platform_poll_event(p, &ev)) {
             if (ev.type == LNV_EVENT_DRAG_OUT_COMPLETE && ev.u.drag_out.drag_id == drag_id) {
@@ -4127,16 +4155,22 @@ static void test_linux_x11_xi2_gtk3_xtest_(SdlFx *f)
     close(c2p[1]);
 
     memset(&ginit, 0, sizeof(ginit));
-    if (!tst_pipe_read_all_(c2p[0], &ginit, sizeof(ginit))) {
-        close(p2c[1]);
-        close(c2p[0]);
-        (void)waitpid(pid, &status, 0);
-        if (WIFEXITED(status) && WEXITSTATUS(status) == 77) {
-            printf("  SKIP x11 xi2 gtk3 xtest: libgtk-3.so.0 / X11 GTK unavailable\n");
+    {
+        struct pollfd rpfd;
+        rpfd.fd = c2p[0];
+        rpfd.events = POLLIN;
+        rpfd.revents = 0;
+        if (poll(&rpfd, 1, 7000) <= 0 || !tst_pipe_read_all_(c2p[0], &ginit, sizeof(ginit))) {
+            close(p2c[1]);
+            close(c2p[0]);
+            (void)waitpid(pid, &status, 0);
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 77) {
+                printf("  SKIP x11 xi2 gtk3 xtest: libgtk-3.so.0 / X11 GTK unavailable\n");
+                return;
+            }
+            LNV_CHECK(false && "GTK3 drop-target child failed during startup");
             return;
         }
-        LNV_CHECK(false && "GTK3 drop-target child failed during startup");
-        return;
     }
 
     tdpy = api.xopen(NULL);
@@ -4155,7 +4189,7 @@ static void test_linux_x11_xi2_gtk3_xtest_(SdlFx *f)
     (void)api.xmove(tdpy, src_xid, 80, 120);
     (void)api.xflush(tdpy);
 
-    deadline = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+    deadline = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
     memset(&wa, 0, sizeof(wa));
     while (lnv_time_now_ns() < deadline) {
         tst_gtk_pump_ms_(f->p, 20);
