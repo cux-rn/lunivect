@@ -4730,6 +4730,263 @@ static void test_host_outgoing_dnd_validation_lifecycle_and_cancel(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+typedef struct MockImeExState_ {
+    uint32_t ex_calls;
+    uint32_t legacy_calls;
+    bool last_enabled;
+    LnvTextInputKind last_kind;
+    uint64_t last_revision;
+    uint32_t last_mirror_len;
+} MockImeExState_;
+
+static LnvResult mock_host_set_text_input_legacy_(void *user, uint32_t window_id, bool enabled, LnvRect caret)
+{
+    MockImeExState_ *st = (MockImeExState_ *)user;
+    LNV_UNUSED(window_id);
+    LNV_UNUSED(caret);
+    st->legacy_calls++;
+    st->last_enabled = enabled;
+    return LNV_OK;
+}
+
+static LnvResult mock_host_set_text_input_ex_(void *user, uint32_t window_id, const LnvTextInputConfig *cfg)
+{
+    MockImeExState_ *st = (MockImeExState_ *)user;
+    LNV_UNUSED(window_id);
+    st->ex_calls++;
+    st->last_enabled = cfg->enabled;
+    st->last_kind = cfg->kind;
+    st->last_revision = cfg->revision;
+    st->last_mirror_len = cfg->mirror_len;
+    return LNV_OK;
+}
+
+static void test_host_android_ime_codec_and_diff(void)
+{
+    /* 1. MUTF-8 <-> UTF-8: ASCII, CJK, Japanese kana, emoji surrogate pair, embedded NUL 0xC0 0x80. */
+    static const unsigned char k_mutf8_emoji[] = {
+        'A', 0xE4, 0xBD, 0xA0, 0xE5, 0xA5, 0xBD,          /* "A你好" */
+        0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80,                /* U+1F600 in CESU-8 */
+        0xC0, 0x80,                                         /* MUTF-8 NUL -> U+FFFD */
+        0xE3, 0x81, 0x8B, 0xE3, 0x81, 0xAA                 /* "かな" */
+    };
+    static const unsigned char k_expected_utf8[] = {
+        'A', 0xE4, 0xBD, 0xA0, 0xE5, 0xA5, 0xBD,
+        0xF0, 0x9F, 0x98, 0x80,
+        0xEF, 0xBF, 0xBD,
+        0xE3, 0x81, 0x8B, 0xE3, 0x81, 0xAA
+    };
+    char u8[64], mu8[64];
+    size_t u8_len, mu8_len;
+    uint32_t rep_s = 0u, rep_e = 0u;
+    const char *ins = NULL;
+    size_t ins_len = 0u;
+
+    u8_len = lnv_and_mutf8_to_utf8_((const char *)k_mutf8_emoji, sizeof(k_mutf8_emoji), u8, sizeof(u8));
+    LNV_CHECK_EQ_U64(u8_len, sizeof(k_expected_utf8));
+    LNV_CHECK(memcmp(u8, k_expected_utf8, sizeof(k_expected_utf8)) == 0);
+    LNV_CHECK_EQ_U64(u8[u8_len], 0u);
+
+    /* Round-trip true UTF-8 emoji back to MUTF-8 CESU-8 surrogate pair. */
+    {
+        static const unsigned char k_src_emoji[] = { 'x', 0xF0, 0x9F, 0x98, 0x80, 'y' };
+        static const unsigned char k_exp_cesu[] = { 'x', 0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80, 'y' };
+        mu8_len = lnv_and_utf8_to_mutf8_((const char *)k_src_emoji, sizeof(k_src_emoji), mu8, sizeof(mu8));
+        LNV_CHECK_EQ_U64(mu8_len, sizeof(k_exp_cesu));
+        LNV_CHECK(memcmp(mu8, k_exp_cesu, sizeof(k_exp_cesu)) == 0);
+        LNV_CHECK_EQ_U64(lnv_and_mutf8_to_utf8_(mu8, mu8_len, u8, sizeof(u8)), sizeof(k_src_emoji));
+        LNV_CHECK(memcmp(u8, k_src_emoji, sizeof(k_src_emoji)) == 0);
+    }
+
+    /* Truncation stops cleanly on codepoint boundary. */
+    {
+        static const unsigned char k_two_cjk[] = { 0xE4, 0xBD, 0xA0, 0xE5, 0xA5, 0xBD }; /* "你好" */
+        LNV_CHECK_EQ_U64(lnv_and_mutf8_to_utf8_((const char *)k_two_cjk, sizeof(k_two_cjk), u8, 5u), 3u);
+        LNV_CHECK(memcmp(u8, k_two_cjk, 3u) == 0 && u8[3] == '\0');
+    }
+
+    /* 2. UTF-16 <-> UTF-8 offset conversion with CJK and emoji surrogate pair ("a😀你"). */
+    {
+        static const unsigned char k_mix[] = { 'a', 0xF0, 0x9F, 0x98, 0x80, 0xE4, 0xBD, 0xA0 };
+        LNV_CHECK_EQ_U64(lnv_and_utf16_to_utf8_offset_((const char *)k_mix, sizeof(k_mix), 0), 0u);
+        LNV_CHECK_EQ_U64(lnv_and_utf16_to_utf8_offset_((const char *)k_mix, sizeof(k_mix), 1), 1u);
+        /* Index 2 lands inside surrogate pair -> never splits emoji. */
+        LNV_CHECK_EQ_U64(lnv_and_utf16_to_utf8_offset_((const char *)k_mix, sizeof(k_mix), 2), 1u);
+        LNV_CHECK_EQ_U64(lnv_and_utf16_to_utf8_offset_((const char *)k_mix, sizeof(k_mix), 3), 5u);
+        LNV_CHECK_EQ_U64(lnv_and_utf16_to_utf8_offset_((const char *)k_mix, sizeof(k_mix), 4), 8u);
+        LNV_CHECK_EQ_U64(lnv_and_utf16_to_utf8_offset_((const char *)k_mix, sizeof(k_mix), 99), 8u);
+        LNV_CHECK_EQ_INT(lnv_and_utf8_to_utf16_offset_((const char *)k_mix, sizeof(k_mix), 0u), 0);
+        LNV_CHECK_EQ_INT(lnv_and_utf8_to_utf16_offset_((const char *)k_mix, sizeof(k_mix), 1u), 1);
+        LNV_CHECK_EQ_INT(lnv_and_utf8_to_utf16_offset_((const char *)k_mix, sizeof(k_mix), 5u), 3);
+        LNV_CHECK_EQ_INT(lnv_and_utf8_to_utf16_offset_((const char *)k_mix, sizeof(k_mix), 8u), 4);
+    }
+
+    /* 3. Mirror diffing (codepoint-aligned minimal replacement). */
+    lnv_and_diff_mirror_("hello", 5u, "hello", 5u, &rep_s, &rep_e, &ins, &ins_len);
+    LNV_CHECK_EQ_U64(rep_s, 5u);
+    LNV_CHECK_EQ_U64(rep_e, 5u);
+    LNV_CHECK_EQ_U64(ins_len, 0u);
+
+    lnv_and_diff_mirror_("nihao!", 6u, "\xE4\xBD\xA0\xE5\xA5\xBD!", 7u, &rep_s, &rep_e, &ins, &ins_len);
+    LNV_CHECK_EQ_U64(rep_s, 0u);
+    LNV_CHECK_EQ_U64(rep_e, 5u);
+    LNV_CHECK_EQ_U64(ins_len, 6u);
+    LNV_CHECK(memcmp(ins, "\xE4\xBD\xA0\xE5\xA5\xBD", 6u) == 0);
+
+    lnv_and_diff_mirror_("a\xE3\x81\x8B" "z", 5u, "a\xE6\xBC\xA2" "z", 5u, &rep_s, &rep_e, &ins, &ins_len);
+    LNV_CHECK_EQ_U64(rep_s, 1u);
+    LNV_CHECK_EQ_U64(rep_e, 4u);
+    LNV_CHECK_EQ_U64(ins_len, 3u);
+    LNV_CHECK(memcmp(ins, "\xE6\xBC\xA2", 3u) == 0);
+}
+
+static void test_host_mobile_insets_text_input_ex_and_orientation(void)
+{
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvNativeSurface host_surf;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w1 = NULL, *w2 = NULL;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvWindowInsets in = lnv_window_insets_default();
+    LnvTextInputConfig cfg = lnv_text_input_config_default();
+    MockImeExState_ ime;
+    LnvEvent ev;
+    uint32_t small_size = (uint32_t)sizeof(uint32_t);
+    char big[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
+
+    memset(&host_surf, 0, sizeof(host_surf));
+    host_surf.kind = LNV_NATIVE_SURFACE_WIN32;
+    host_surf.window = (void *)(uintptr_t)0x1234u;
+    wd.host_surface = host_surf;
+
+    LNV_STATIC_ASSERT(sizeof(LnvEvent) == 72u, "LnvEvent must remain 72 bytes");
+    LNV_CHECK(strcmp(lnv_event_type_name(LNV_EVENT_INSETS_CHANGED), "INSETS_CHANGED") == 0);
+    LNV_CHECK(strcmp(lnv_event_type_name(LNV_EVENT_TEXT_REPLACE), "TEXT_REPLACE") == 0);
+
+    memset(&ime, 0, sizeof(ime));
+    memset(big, 'a', sizeof(big));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+
+    /* Fallback path: no set_text_input_ex -> forwards to legacy set_text_input. */
+    hs = lnv_platform_host_services_init();
+    hs.user = &ime;
+    hs.set_text_input = mock_host_set_text_input_legacy_;
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(cx.multi_window);
+    LNV_CHECK(!cx.window_insets);
+    LNV_CHECK(!cx.haptics);
+    LNV_CHECK(!cx.orientation);
+    LNV_CHECK(!cx.back_intercept);
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w1) == LNV_OK);
+
+    in.safe_top = 99.0f;
+    LNV_CHECK_OK(lnv_platform_window_get_insets(w1, &in));
+    LNV_CHECK(in.safe_top == 0.0f && !in.ime_visible);
+    LNV_CHECK_EQ_INT(lnv_platform_window_get_insets(w1, (LnvWindowInsets *)&small_size), LNV_OK);
+    in.size = 2u;
+    LNV_CHECK_EQ_INT(lnv_platform_window_get_insets(w1, &in), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_preferred_orientation(w1, (LnvScreenOrientation)99u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_preferred_orientation(w1, LNV_ORIENTATION_LANDSCAPE), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_trigger_haptic(w1, (LnvHapticKind)99u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_trigger_haptic(w1, LNV_HAPTIC_LIGHT), LNV_ERR_UNSUPPORTED);
+
+    cfg.enabled = true;
+    cfg.caret_dip = lnv_rect(10.0f, 20.0f, 2.0f, 18.0f);
+    cfg.mirror_utf8 = big;
+    cfg.mirror_len = LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_text_input_ex(w1, &cfg), LNV_ERR_LIMIT_EXCEEDED);
+    cfg.mirror_utf8 = NULL;
+    cfg.mirror_len = 4u;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_text_input_ex(w1, &cfg), LNV_ERR_INVALID_ARGUMENT);
+    cfg.mirror_utf8 = "hi";
+    cfg.mirror_len = 2u;
+    cfg.selection_start = 2u;
+    cfg.selection_end = 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_text_input_ex(w1, &cfg), LNV_ERR_INVALID_ARGUMENT);
+    cfg.selection_start = 1u;
+    cfg.selection_end = 2u;
+    cfg.composing_start = 0;
+    cfg.composing_end = -1;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_text_input_ex(w1, &cfg), LNV_ERR_INVALID_ARGUMENT);
+    cfg.composing_end = -1;
+    cfg.composing_start = -1;
+    cfg.kind = LNV_TEXT_INPUT_MULTILINE;
+    cfg.revision = 7ull;
+    LNV_CHECK_OK(lnv_platform_window_set_text_input_ex(w1, &cfg));
+    LNV_CHECK_EQ_U64(ime.legacy_calls, 1u);
+    LNV_CHECK_EQ_U64(ime.ex_calls, 0u);
+    lnv_platform_window_destroy(w1);
+    lnv_platform_destroy(p);
+
+    /* Direct set_text_input_ex hook + LNV_EVENT_TEXT_REPLACE epoch gating. */
+    memset(&ime, 0, sizeof(ime));
+    hs = lnv_platform_host_services_init();
+    hs.user = &ime;
+    hs.set_text_input_ex = mock_host_set_text_input_ex_;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w1) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w2) == LNV_OK);
+    cfg = lnv_text_input_config_default();
+    cfg.enabled = true;
+    cfg.kind = LNV_TEXT_INPUT_DECIMAL;
+    cfg.mirror_utf8 = "12.5";
+    cfg.mirror_len = 4u;
+    cfg.selection_start = 4u;
+    cfg.selection_end = 4u;
+    cfg.revision = 3ull;
+    LNV_CHECK_OK(lnv_platform_window_set_text_input_ex(w1, &cfg));
+    LNV_CHECK_EQ_U64(ime.ex_calls, 1u);
+    LNV_CHECK_EQ_U64(ime.last_kind, LNV_TEXT_INPUT_DECIMAL);
+    LNV_CHECK_EQ_U64(ime.last_revision, 3ull);
+    LNV_CHECK_EQ_U64(ime.last_mirror_len, 4u);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_REPLACE;
+    ev.window_id = w1->id;
+    ev.u.text_replace.text = "6";
+    ev.u.text_replace.revision = 3ull;
+    ev.u.text_replace.replace_start = 4u;
+    ev.u.text_replace.replace_end = 4u;
+    ev.u.text_replace.selection_start = 5u;
+    ev.u.text_replace.selection_end = 5u;
+    ev.u.text_replace.composing_start = -1;
+    ev.u.text_replace.composing_end = -1;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    /* Switch focus to w2 -> stale TEXT_REPLACE queued for w1 must be dropped at Boundary A. */
+    LNV_CHECK_OK(lnv_platform_window_set_text_input_ex(w2, &cfg));
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+
+    /* Active window event delivers pooled UTF-8 text intact. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_REPLACE;
+    ev.window_id = w2->id;
+    ev.u.text_replace.text = "\xE4\xBD\xA0\xE5\xA5\xBD";
+    ev.u.text_replace.revision = 3ull;
+    ev.u.text_replace.replace_start = 0u;
+    ev.u.text_replace.replace_end = 0u;
+    ev.u.text_replace.selection_start = 6u;
+    ev.u.text_replace.selection_end = 6u;
+    ev.u.text_replace.composing_start = -1;
+    ev.u.text_replace.composing_end = -1;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_REQUIRE(lnv_platform_poll_event(p, &ev));
+    LNV_CHECK_EQ_U64(ev.type, LNV_EVENT_TEXT_REPLACE);
+    LNV_CHECK(strcmp(ev.u.text_replace.text, "\xE4\xBD\xA0\xE5\xA5\xBD") == 0);
+    LNV_CHECK_EQ_U64(ev.u.text_replace.revision, 3ull);
+
+    lnv_platform_window_destroy(w2);
+    lnv_platform_window_destroy(w1);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -4760,5 +5017,8 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.tray_validation_atomic_and_lifecycle", test_host_tray_validation_atomic_and_lifecycle},
     {"platform.host.outgoing_dnd_validation_lifecycle_and_cancel",
      test_host_outgoing_dnd_validation_lifecycle_and_cancel},
+    {"platform.host.android_ime_codec_and_diff", test_host_android_ime_codec_and_diff},
+    {"platform.host.mobile_insets_text_input_ex_and_orientation",
+     test_host_mobile_insets_text_input_ex_and_orientation},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

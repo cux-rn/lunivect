@@ -68,7 +68,9 @@ android {
 
     packagingOptions {
         jniLibs {
-            useLegacyPackaging = false
+            // AGP 8.2.1 zipaligns uncompressed .so entries to 4 KiB rather than 16 KiB;
+            // compress in APK so Android extracts the 16 KiB-aligned ELF PT_LOAD .so cleanly.
+            useLegacyPackaging = true
         }
     }
 

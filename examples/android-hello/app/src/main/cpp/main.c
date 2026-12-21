@@ -38,6 +38,10 @@ typedef struct HelloState {
     uint32_t bg_count;
     uint32_t fg_count;
     uint32_t low_mem_count;
+    uint32_t insets_count;
+    uint32_t text_replace_count;
+    bool ime_open;
+    uint32_t ori_mode;
     uint64_t frame_count;
 } HelloState;
 
@@ -111,14 +115,73 @@ static bool hello_on_event(void *user, LnvApp *app, const LnvEvent *ev)
         st->low_mem_count++;
         LOGI("LOW_MEMORY level=%u count=%u", (unsigned)ev->u.low_memory.level, st->low_mem_count);
         return false;
-    case LNV_EVENT_POINTER_DOWN:
+    case LNV_EVENT_INSETS_CHANGED: {
+        LnvPlatformWindow *pw = (st->main_win != NULL) ? lnv_window_platform(st->main_win) : NULL;
+        LnvWindowInsets in = lnv_window_insets_default();
+        st->insets_count++;
+        if (pw != NULL && lnv_platform_window_get_insets(pw, &in) == LNV_OK) {
+            LOGI("INSETS_CHANGED count=%u safe=(%.1f,%.1f,%.1f,%.1f) ime=(%.1f,%.1f,%.1f,%.1f vis=%d) gest=(%.1f,%.1f,%.1f)",
+                 st->insets_count, in.safe_left, in.safe_top, in.safe_right, in.safe_bottom,
+                 in.ime_left, in.ime_top, in.ime_right, in.ime_bottom, in.ime_visible ? 1 : 0,
+                 in.gesture_left, in.gesture_right, in.gesture_bottom);
+        }
+        return false;
+    }
+    case LNV_EVENT_TEXT_REPLACE:
+        st->text_replace_count++;
+        LOGI("TEXT_REPLACE count=%u rev=%llu range=[%u,%u) sel=[%u,%u) comp=[%d,%d) text='%s'",
+             st->text_replace_count, (unsigned long long)ev->u.text_replace.revision,
+             ev->u.text_replace.replace_start, ev->u.text_replace.replace_end,
+             ev->u.text_replace.selection_start, ev->u.text_replace.selection_end,
+             ev->u.text_replace.composing_start, ev->u.text_replace.composing_end,
+             ev->u.text_replace.text != NULL ? ev->u.text_replace.text : "");
+        return false;
+    case LNV_EVENT_TEXT_EDITING:
+        LOGI("TEXT_EDITING cursor=%d sel_len=%d text='%s'",
+             ev->u.editing.cursor, ev->u.editing.selection_length,
+             ev->u.editing.text != NULL ? ev->u.editing.text : "");
+        return false;
+    case LNV_EVENT_TEXT_INPUT:
+        LOGI("TEXT_INPUT text='%s'", ev->u.text.text != NULL ? ev->u.text.text : "");
+        return false;
+    case LNV_EVENT_POINTER_DOWN: {
+        LnvPlatformWindow *pw = (st->main_win != NULL) ? lnv_window_platform(st->main_win) : NULL;
         st->pointer_down = true;
         st->ptr_x = ev->u.pointer.x;
         st->ptr_y = ev->u.pointer.y;
         st->touch_count++;
         LOGI("TOUCH type=down ptr=%llu x=%.1f y=%.1f total=%u",
              (unsigned long long)ev->u.pointer.pointer_id, st->ptr_x, st->ptr_y, st->touch_count);
+        /* Top button strip (y in [240, 310] DIP): IME | HAPTIC | ORIENTATION. */
+        if (pw != NULL && st->ptr_y >= 240.0f && st->ptr_y <= 310.0f) {
+            if (st->ptr_x >= 24.0f && st->ptr_x < 144.0f) {
+                LnvTextInputConfig cfg = lnv_text_input_config_default();
+                st->ime_open = !st->ime_open;
+                cfg.enabled = st->ime_open;
+                cfg.kind = LNV_TEXT_INPUT_DEFAULT;
+                cfg.action = LNV_TEXT_ACTION_DONE;
+                cfg.caret_dip = lnv_rect(40.0f, 250.0f, 2.0f, 24.0f);
+                cfg.mirror_utf8 = "hi";
+                cfg.mirror_len = 2u;
+                cfg.selection_start = 2u;
+                cfg.selection_end = 2u;
+                cfg.revision = 1ull;
+                LOGI("IME_TOGGLE enabled=%d rc=%d", st->ime_open ? 1 : 0,
+                     (int)lnv_platform_window_set_text_input_ex(pw, &cfg));
+            } else if (st->ptr_x >= 156.0f && st->ptr_x < 276.0f) {
+                LOGI("HAPTIC rc=%d", (int)lnv_platform_window_trigger_haptic(pw, LNV_HAPTIC_MEDIUM));
+            } else if (st->ptr_x >= 288.0f && st->ptr_x < 408.0f) {
+                static const LnvScreenOrientation k_oris[] = {
+                    LNV_ORIENTATION_LANDSCAPE, LNV_ORIENTATION_PORTRAIT, LNV_ORIENTATION_UNSPECIFIED
+                };
+                LnvScreenOrientation o = k_oris[st->ori_mode % 3u];
+                st->ori_mode++;
+                LOGI("ORIENTATION ori=%u rc=%d", (unsigned)o,
+                     (int)lnv_platform_window_set_preferred_orientation(pw, o));
+            }
+        }
         return false;
+    }
     case LNV_EVENT_POINTER_MOVE:
         st->ptr_x = ev->u.pointer.x;
         st->ptr_y = ev->u.pointer.y;
@@ -207,6 +270,15 @@ static bool hello_on_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
                                      lnv_corner_radii(6.0f), &p_tk);
         lnv_canvas_fill_rounded_rect(cv, lnv_rect(24.0f, 200.0f, (float)((st->key_count % 20u) + 1u) * 16.0f, 20.0f),
                                      lnv_corner_radii(6.0f), &p_kk);
+        /* Part 2 control buttons: IME (green/blue), HAPTIC (amber), ORIENTATION (purple). */
+        {
+            LnvPaint b_ime = lnv_paint_solid(st->ime_open ? lnv_color8(46u, 199u, 122u, 255u) : lnv_color8(60u, 120u, 220u, 255u));
+            LnvPaint b_hap = lnv_paint_solid(lnv_color8(235u, 150u, 45u, 255u));
+            LnvPaint b_ori = lnv_paint_solid(lnv_color8(145u, 95u, 230u, 255u));
+            lnv_canvas_fill_rounded_rect(cv, lnv_rect(24.0f, 240.0f, 120.0f, 70.0f), lnv_corner_radii(10.0f), &b_ime);
+            lnv_canvas_fill_rounded_rect(cv, lnv_rect(156.0f, 240.0f, 120.0f, 70.0f), lnv_corner_radii(10.0f), &b_hap);
+            lnv_canvas_fill_rounded_rect(cv, lnv_rect(288.0f, 240.0f, 120.0f, 70.0f), lnv_corner_radii(10.0f), &b_ori);
+        }
         /* Pointer indicator tracking latest touch/mouse DIP coordinates. */
         if (st->touch_count > 0u) {
             lnv_canvas_fill_rounded_rect(cv, lnv_rect(st->ptr_x - 28.0f, st->ptr_y - 28.0f, 56.0f, 56.0f),
@@ -275,6 +347,13 @@ void lnv_android_main(void *game_activity, const void *saved_state, size_t saved
     st.backend_name = st.is_vulkan ? "vulkan" : (backend == LNV_GPU_BACKEND_GLES3 ? "gles3" : "other");
 
     dir_rc = lnv_platform_android_app_data_dir(lnv_app_platform(app), data_dir, sizeof(data_dir), &data_len);
+    {
+        LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+        (void)lnv_platform_caps_ex(lnv_app_platform(app), &cx);
+        LOGI("CAPS_EX multi_window=%d window_insets=%d haptics=%d orientation=%d back_intercept=%d",
+             cx.multi_window ? 1 : 0, cx.window_insets ? 1 : 0, cx.haptics ? 1 : 0,
+             cx.orientation ? 1 : 0, cx.back_intercept ? 1 : 0);
+    }
     LOGI("BOOT backend=%s adapter=%s api=%d data_dir_ok=%d data_len=%zu",
          st.backend_name, caps.device_name, android_get_device_api_level(),
          dir_rc == LNV_OK ? 1 : 0, data_len);
