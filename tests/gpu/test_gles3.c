@@ -2,6 +2,9 @@
  * Lunivect GPU - OpenGL ES 3.0 / Desktop OpenGL 3.3 Core backend tests (T7-GPU-01 Part 1 / 3a).
  * SPDX-License-Identifier: MIT
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
 #include "gles3_gl_defs.h"
 #include "lnv_test.h"
 #include "lunivect/core.h"
@@ -3091,6 +3094,80 @@ static void g3_wl_global_remove_(void *data, void *registry, uint32_t name)
     (void)data; (void)registry; (void)name;
 }
 
+/* KI-1000: on Linux X11 with WAYLAND_DISPLAY also set (WSLg / XWayland) and SOFTWARE requested,
+ * GLES3 must still acquire a windowed X11 display rather than EGL_MESA_platform_surfaceless. */
+static void test_gles3_swapchain_x11_software_with_wayland_env(void)
+{
+    const char *env_dpy = getenv("DISPLAY");
+    const char *prev_wl = getenv("WAYLAND_DISPLAY");
+    char saved_wl[256];
+    bool had_wl = false;
+    G3TestWin_ tw;
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuSwapchainDesc scd;
+    LnvNativeSurface compat;
+
+    if (env_dpy == NULL || env_dpy[0] == '\0') {
+        printf("  SKIP gpu.gles3.swapchain_x11_software_with_wayland_env: DISPLAY not set\n");
+        return;
+    }
+    if (prev_wl != NULL && prev_wl[0] != '\0') {
+        had_wl = true;
+        (void)snprintf(saved_wl, sizeof(saved_wl), "%s", prev_wl);
+    }
+    (void)setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+
+    LNV_REQUIRE(g3tw_create_(&tw, 64u, 64u));
+
+    /* Case 1: compatible_surface = NULL (X11 SDL app path). */
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    dd.backend = LNV_GPU_BACKEND_GLES3;
+    dd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    dd.compatible_surface = NULL;
+    LNV_REQUIRE(lnv_gpu_device_create(ctx, &dd, &dev) == LNV_OK && dev != NULL);
+    LNV_CHECK(lnv_gles3_has_window_surface_for_test_(dev));
+    memset(&scd, 0, sizeof(scd));
+    scd.size = (uint32_t)sizeof(scd);
+    scd.surface.kind = LNV_NATIVE_SURFACE_XLIB;
+    scd.surface.display = tw.dpy;
+    scd.surface.window_id = (uint64_t)tw.win;
+    scd.width = 64u;
+    scd.height = 64u;
+    scd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    LNV_REQUIRE(lnv_gpu_swapchain_create(dev, &scd, &sc) == LNV_OK && sc != NULL);
+    lnv_gpu_swapchain_destroy(sc);
+    sc = NULL;
+    lnv_gpu_device_destroy(dev);
+    dev = NULL;
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    ctx = NULL;
+
+    /* Case 2: explicit LNV_NATIVE_SURFACE_XLIB compatible_surface (EGL_PLATFORM_X11_KHR). */
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    memset(&compat, 0, sizeof(compat));
+    compat.kind = LNV_NATIVE_SURFACE_XLIB;
+    compat.display = tw.dpy;
+    dd = lnv_gpu_device_desc_default();
+    dd.backend = LNV_GPU_BACKEND_GLES3;
+    dd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    dd.compatible_surface = &compat;
+    LNV_REQUIRE(lnv_gpu_device_create(ctx, &dd, &dev) == LNV_OK && dev != NULL);
+    LNV_CHECK(lnv_gles3_has_window_surface_for_test_(dev));
+    LNV_REQUIRE(lnv_gpu_swapchain_create(dev, &scd, &sc) == LNV_OK && sc != NULL);
+    lnv_gpu_swapchain_destroy(sc);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+
+    g3tw_destroy_(&tw);
+    if (had_wl) (void)setenv("WAYLAND_DISPLAY", saved_wl, 1);
+    else (void)unsetenv("WAYLAND_DISPLAY");
+}
+
 static void test_gles3_swapchain_wayland_compatible_surface(void)
 {
     const char *wl_env = getenv("WAYLAND_DISPLAY");
@@ -3803,6 +3880,7 @@ LNV_TEST_SUITE(gpu_gles3) = {
     {"gpu.gles3.glx_xerr_forwarding", test_gles3_glx_xerr_forwarding},
     {"gpu.gles3.swapchain_wayland_mismatch", test_gles3_swapchain_wayland_mismatch},
     {"gpu.gles3.swapchain_wayland_compatible_surface", test_gles3_swapchain_wayland_compatible_surface},
+    {"gpu.gles3.swapchain_x11_software_with_wayland_env", test_gles3_swapchain_x11_software_with_wayland_env},
 #endif
 };
 LNV_TEST_SUITE_COUNT(gpu_gles3);

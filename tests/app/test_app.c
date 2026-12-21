@@ -3613,6 +3613,263 @@ static void test_drag_start_cancels_button_press(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+typedef struct AppMenuRouteProbe_ {
+    uint32_t close_requests;
+    uint32_t about_events;
+    uint32_t n1_keys;
+    uint32_t n2_keys;
+    LnvKey last_n1_key;
+    LnvKeyMods last_n1_mods;
+} AppMenuRouteProbe_;
+
+static LnvResult app_mock_set_app_menu_(LnvPlatform *p, const LnvAppMenuItem *top_menus, uint32_t count,
+                                        const LnvAppMenuMirror_ *new_mirror, uint64_t next_epoch)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(top_menus);
+    LNV_UNUSED(count);
+    LNV_UNUSED(new_mirror);
+    LNV_UNUSED(next_epoch);
+    return LNV_OK;
+}
+
+static LnvResult app_mock_set_app_menu_state_(LnvPlatform *p, uint32_t item_id, bool enabled, bool checked)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(item_id);
+    LNV_UNUSED(enabled);
+    LNV_UNUSED(checked);
+    return LNV_OK;
+}
+
+static bool app_menu_probe_event_(void *user, LnvApp *app, const LnvEvent *ev)
+{
+    AppMenuRouteProbe_ *pr = (AppMenuRouteProbe_ *)user;
+    LNV_UNUSED(app);
+    if (ev->type == LNV_EVENT_WINDOW_CLOSE_REQUESTED) {
+        pr->close_requests++;
+        return true; /* veto close so window stays alive for checks */
+    }
+    if (ev->type == LNV_EVENT_APP_MENU_ACTIVATED && ev->u.app_menu.role == LNV_APP_MENU_ROLE_ABOUT) {
+        pr->about_events++;
+        return true;
+    }
+    return false;
+}
+
+static void app_menu_n1_key_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    AppMenuRouteProbe_ *pr = (AppMenuRouteProbe_ *)user;
+    LNV_UNUSED(ui);
+    if (ev->type == LNV_UI_EVENT_KEY_DOWN && ev->input != NULL) {
+        pr->n1_keys++;
+        pr->last_n1_key = ev->input->u.key.key;
+        pr->last_n1_mods = ev->input->u.key.mods;
+        ev->handled = true;
+    }
+}
+
+static void app_menu_n2_key_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    AppMenuRouteProbe_ *pr = (AppMenuRouteProbe_ *)user;
+    LNV_UNUSED(ui);
+    if (ev->type == LNV_UI_EVENT_KEY_DOWN && ev->input != NULL) {
+        pr->n2_keys++;
+        ev->handled = true;
+    }
+}
+
+static void test_app_menu_focus_scoped_routing(void)
+{
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    LnvContextDesc cd = lnv_context_desc_default();
+    AppFx f;
+    LnvAppDesc ad;
+    LnvWindowDesc wd;
+    LnvWindow *w1 = NULL, *w2 = NULL;
+    LnvPlatform *plat;
+    const LnvPlatformBackendIface *orig_be;
+    LnvPlatformBackendIface mock_be;
+    LnvAppMenuItem items[4];
+    LnvAppMenuItem top;
+    AppMenuRouteProbe_ pr;
+    LnvUi *ui1;
+    LnvNode root1, n1 = {0u}, n2 = {0u};
+    LnvEvent ev;
+    uint64_t ep = 0u, gen_before = 0u, gen_after = 0u;
+    uint32_t w1id, w2id;
+    bool quit = false;
+    LnvKeyMods expected_primary =
+#if defined(__APPLE__)
+        LNV_MOD_SUPER;
+#else
+        LNV_MOD_CTRL;
+#endif
+
+    memset(&pr, 0, sizeof(pr));
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    cd.allocator = &tr.iface;
+    memset(&f, 0, sizeof(f));
+    LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
+    ad = lnv_app_desc_default();
+    ad.app_name = "app.menu.routing";
+    ad.callbacks.event = app_menu_probe_event_;
+    ad.callbacks.user = &pr;
+    LNV_REQUIRE(lnv_app_create(f.ctx, &ad, &f.app) == LNV_OK);
+    plat = lnv_app_platform(f.app);
+    orig_be = plat->be;
+    mock_be = *orig_be;
+    mock_be.set_app_menu = app_mock_set_app_menu_;
+    mock_be.set_app_menu_item_state = app_mock_set_app_menu_state_;
+    plat->be = &mock_be;
+
+    memset(items, 0, sizeof(items));
+    items[0].item_id = 1u;
+    items[0].kind = LNV_APP_MENU_ITEM_ACTION;
+    items[0].role = LNV_APP_MENU_ROLE_COPY;
+    items[0].label_utf8 = "Copy";
+    items[0].enabled = true;
+    items[1].item_id = 2u;
+    items[1].kind = LNV_APP_MENU_ITEM_ACTION;
+    items[1].role = LNV_APP_MENU_ROLE_CLOSE_WINDOW;
+    items[1].label_utf8 = "Close";
+    items[1].enabled = true;
+    items[2].item_id = 3u;
+    items[2].kind = LNV_APP_MENU_ITEM_ACTION;
+    items[2].role = LNV_APP_MENU_ROLE_ABOUT;
+    items[2].label_utf8 = "About";
+    items[2].enabled = true;
+    items[3].item_id = 4u;
+    items[3].kind = LNV_APP_MENU_ITEM_ACTION;
+    items[3].role = LNV_APP_MENU_ROLE_QUIT;
+    items[3].label_utf8 = "Quit";
+    items[3].enabled = true;
+    memset(&top, 0, sizeof(top));
+    top.kind = LNV_APP_MENU_ITEM_SUBMENU;
+    top.label_utf8 = "App";
+    top.enabled = true;
+    top.submenu_items = items;
+    top.submenu_count = 4u;
+    LNV_CHECK_OK(lnv_platform_set_app_menu(plat, &top, 1u, &ep));
+    LNV_CHECK_EQ_U64(ep, 1u);
+
+    wd = lnv_window_desc_default();
+    wd.title = "W1";
+    wd.width = 240;
+    wd.height = 180;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &w1) == LNV_OK);
+    wd.title = "W2";
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &w2) == LNV_OK);
+    w1id = lnv_window_id(w1);
+    w2id = lnv_window_id(w2);
+    ui1 = lnv_window_ui(w1);
+    root1 = lnv_ui_root(ui1);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui1, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui1, LNV_WIDGET_BUTTON, &n1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui1, LNV_WIDGET_BUTTON, &n2) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui1, root1, n1));
+    LNV_CHECK_OK(lnv_node_append(ui1, root1, n2));
+    LNV_CHECK_OK(lnv_node_on(ui1, n1, LNV_UI_EVENT_KEY_DOWN, 0u, app_menu_n1_key_, &pr, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui1, n2, LNV_UI_EVENT_KEY_DOWN, 0u, app_menu_n2_key_, &pr, NULL));
+
+    /* Settle initial OS focus events, then focus w1 and node n1; sync state through poll. */
+    poll_n(&f, 3);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_WINDOW_FOCUS_GAINED;
+    ev.window_id = w1id;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_OK(lnv_node_focus(ui1, n1, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_EQ_U64(lnv_platform_focused_window_id_(plat), w1id);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui1).id, n1.id);
+
+    /* 1. Valid COPY routes to focused n1 with primary mod + 'c'. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_APP_MENU_ACTIVATED;
+    ev.u.app_menu.menu_epoch = ep;
+    ev.u.app_menu.item_id = 1u;
+    ev.u.app_menu.role = LNV_APP_MENU_ROLE_COPY;
+    ev.u.app_menu.target_window_id = w1id;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_EQ_U64(pr.n1_keys, 1u);
+    LNV_CHECK_EQ_U64(pr.last_n1_key, (LnvKey)'c');
+    LNV_CHECK_EQ_U64(pr.last_n1_mods, expected_primary);
+
+    /* 2. Stale CLOSE_WINDOW across w1 -> w2 -> w1 switch must be dropped. */
+    gen_before = lnv_platform_window_focus_edit_gen_(lnv_platform_window_from_id(plat, w1id));
+    {
+        LnvEvent fe;
+        memset(&fe, 0, sizeof(fe));
+        fe.type = LNV_EVENT_WINDOW_FOCUS_LOST;
+        fe.window_id = w1id;
+        LNV_CHECK_OK(lnv_platform_push_event(plat, &fe));
+        fe.type = LNV_EVENT_WINDOW_FOCUS_GAINED;
+        fe.window_id = w2id;
+        LNV_CHECK_OK(lnv_platform_push_event(plat, &fe));
+        fe.type = LNV_EVENT_WINDOW_FOCUS_LOST;
+        fe.window_id = w2id;
+        LNV_CHECK_OK(lnv_platform_push_event(plat, &fe));
+        fe.type = LNV_EVENT_WINDOW_FOCUS_GAINED;
+        fe.window_id = w1id;
+        LNV_CHECK_OK(lnv_platform_push_event(plat, &fe));
+    }
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    gen_after = lnv_platform_window_focus_edit_gen_(lnv_platform_window_from_id(plat, w1id));
+    LNV_CHECK(gen_after > gen_before);
+    ev.u.app_menu.item_id = 2u;
+    ev.u.app_menu.role = LNV_APP_MENU_ROLE_CLOSE_WINDOW;
+    ev.u.app_menu.target_window_id = w1id;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    lnv_platform_window_bump_focus_edit_gen_(lnv_platform_window_from_id(plat, w1id));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_EQ_U64(pr.close_requests, 0u);
+
+    /* 3. Stale COPY across intra-window focus change n1 -> n2 before delivery must be dropped. */
+    ev.u.app_menu.item_id = 1u;
+    ev.u.app_menu.role = LNV_APP_MENU_ROLE_COPY;
+    ev.u.app_menu.target_window_id = w1id;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_node_focus(ui1, n2, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_EQ_U64(pr.n1_keys, 1u);
+    LNV_CHECK_EQ_U64(pr.n2_keys, 0u);
+
+    /* 4. Global ABOUT with target_window_id == 0 still delivers; destroyed target window COPY drops safely;
+     *    unhandled QUIT requests exit. */
+    lnv_window_destroy(w2);
+    w2 = NULL;
+    ev.u.app_menu.item_id = 1u;
+    ev.u.app_menu.role = LNV_APP_MENU_ROLE_COPY;
+    ev.u.app_menu.target_window_id = w2id;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev.u.app_menu.item_id = 3u;
+    ev.u.app_menu.role = LNV_APP_MENU_ROLE_ABOUT;
+    ev.u.app_menu.target_window_id = 0u;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev.u.app_menu.item_id = 4u;
+    ev.u.app_menu.role = LNV_APP_MENU_ROLE_QUIT;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_EQ_U64(pr.about_events, 1u);
+    LNV_CHECK_EQ_U64(pr.n1_keys, 1u);
+    LNV_CHECK_EQ_U64(pr.n2_keys, 0u);
+    LNV_CHECK(quit);
+
+    plat->be = orig_be;
+    lnv_window_destroy(w1);
+    lnv_app_destroy(f.app);
+    lnv_context_destroy(f.ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 typedef struct AppStartupLogCap_ {
     uint32_t error_count;
     bool expect_error;
@@ -3735,6 +3992,8 @@ LNV_TEST_SUITE(app) = {
      test_follow_system_rtl_and_locale_changed},
     {"conformance.app.system_prefs_auto_follow_and_opt_out",
      test_system_prefs_auto_follow_and_opt_out},
+    {"conformance.app.app_menu_focus_scoped_routing",
+     test_app_menu_focus_scoped_routing},
     {"conformance.app.startup_no_error_logs",
      test_startup_no_error_logs},
 };

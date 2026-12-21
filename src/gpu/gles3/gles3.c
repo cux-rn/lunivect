@@ -3194,9 +3194,11 @@ static LnvResult gles3_init_context_(Gles3Device_ *d)
     if (d->compat_kind == LNV_NATIVE_SURFACE_WAYLAND) {
         /* Never fall back to GLX/X11 when caller explicitly bound a Wayland display. */
     } else if (r == LNV_OK && !d->plat_ctx->has_window_surface) {
+        /* Upgrade surfaceless EGL to windowed GLX whenever DISPLAY is set and caller did not bind
+         * a Wayland display — including Wayland+XWayland sessions where WAYLAND_DISPLAY is also set
+         * (e.g. SDL_VIDEO_DRIVER=x11; KI-1000). */
         const char *x_dpy = getenv("DISPLAY");
-        const char *wl_dpy = getenv("WAYLAND_DISPLAY");
-        if (x_dpy != NULL && x_dpy[0] != '\0' && (wl_dpy == NULL || wl_dpy[0] == '\0')) {
+        if (x_dpy != NULL && x_dpy[0] != '\0') {
             LnvGlPlatformCtx_ *glx_ctx = NULL;
             LnvGlProcs_ glx_gl;
             LnvGlProbe_ glx_probe;

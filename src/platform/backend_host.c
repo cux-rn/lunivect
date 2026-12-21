@@ -24,6 +24,7 @@ static void lnv_host_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     /* Host backend owns native windows externally: OS window position/icon/topmost/modal are false. */
     out->clipboard_mime = p->host.set_clipboard_data != NULL && p->host.get_clipboard_data != NULL;
     out->outgoing_dnd = p->host.start_drag != NULL;
+    out->app_menu = p->host.set_app_menu != NULL;
     out->system_prefs = p->host.get_system_prefs != NULL;
     out->system_locale = p->host.get_preferred_locales != NULL;
     out->multi_window = true;
@@ -480,6 +481,34 @@ static LnvResult lnv_host_cancel_drag(LnvPlatform *p, uint64_t drag_id)
     return r;
 }
 
+static LnvResult lnv_host_set_app_menu(LnvPlatform *p, const LnvAppMenuItem *top_menus, uint32_t count,
+                                       const LnvAppMenuMirror_ *new_mirror, uint64_t next_epoch)
+{
+    LnvResult r;
+    LNV_UNUSED(new_mirror);
+    if (p->host.set_app_menu == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_set_app_menu: the host provides no set_app_menu");
+    }
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.set_app_menu(p->host.user, top_menus, count, next_epoch);
+    lnv_platform_host_cb_leave_(p);
+    return r;
+}
+
+static LnvResult lnv_host_set_app_menu_item_state(LnvPlatform *p, uint32_t item_id, bool enabled, bool checked)
+{
+    LnvResult r;
+    if (p->host.set_app_menu_item_state == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_app_menu_set_item_state: the host provides no set_app_menu_item_state");
+    }
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.set_app_menu_item_state(p->host.user, item_id, enabled, checked);
+    lnv_platform_host_cb_leave_(p);
+    return r;
+}
+
 static const LnvPlatformBackendIface lnv_host_iface_ = {
     "host",
     lnv_host_destroy,
@@ -543,6 +572,9 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     lnv_host_set_text_input_ex,
     NULL,   /* window_set_preferred_orientation */
     NULL,   /* window_trigger_haptic */
+    lnv_host_set_app_menu,
+    lnv_host_set_app_menu_item_state,
+    NULL,   /* app_menu_destroy */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

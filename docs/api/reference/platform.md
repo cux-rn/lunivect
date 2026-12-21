@@ -37,6 +37,12 @@ typedef struct LnvPlatformWindow LnvPlatformWindow;
 typedef struct LnvDragDesc LnvDragDesc;
 ```
 
+#### `LnvAppMenuItem`
+
+```c
+typedef struct LnvAppMenuItem LnvAppMenuItem;
+```
+
 ```c
 #define LNV_CLIPBOARD_MAX_MIME_TYPES   64u
 #define LNV_CLIPBOARD_MAX_MIME_LEN     128u
@@ -177,6 +183,11 @@ typedef struct LnvPlatformHostServices {
     LnvResult (*cancel_drag)(void *user, uint64_t drag_id);
     /* Optional extended soft-keyboard text input hook (RFC-0025 §5.2; default NULL falls back to set_text_input). */
     LnvResult (*set_text_input_ex)(void *user, uint32_t window_id, const LnvTextInputConfig *cfg);
+    /* Optional native global app-menu hooks (RFC-0026 §3.3 / §7.2; default NULL).
+     * Platform passes the authoritative candidate `menu_epoch` (= current + 1) to `set_app_menu`;
+     * host binds it to created items and echoes it when pushing LNV_EVENT_APP_MENU_ACTIVATED. */
+    LnvResult (*set_app_menu)(void *user, const LnvAppMenuItem *top_menus, uint32_t count, uint64_t menu_epoch);
+    LnvResult (*set_app_menu_item_state)(void *user, uint32_t item_id, bool enabled, bool checked);
 } LnvPlatformHostServices;
 ```
 
@@ -1483,6 +1494,104 @@ previous menu remains intact on any failure.
 @ownership Borrows `tray` and `items` (deep-copied before return).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED,
         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+### Native Global Application Menu Bar (RFC-0026 §7, @stability experimental)
+
+#### `LnvAppMenuItemKind`
+
+```c
+typedef uint32_t LnvAppMenuItemKind;
+```
+
+Application menu item kind. @stability experimental
+
+```c
+#define LNV_APP_MENU_ITEM_ACTION    0u
+#define LNV_APP_MENU_ITEM_CHECKBOX  1u
+#define LNV_APP_MENU_ITEM_SUBMENU   2u
+#define LNV_APP_MENU_ITEM_SEPARATOR 3u
+```
+
+```c
+#define LNV_APP_MENU_MAX_TOP_MENUS   32u
+```
+
+@stability experimental
+
+```c
+#define LNV_APP_MENU_MAX_DEPTH       8u
+```
+
+@stability experimental
+
+```c
+#define LNV_APP_MENU_MAX_ITEMS       512u
+```
+
+@stability experimental
+
+```c
+#define LNV_APP_MENU_MAX_LABEL_BYTES 256u
+```
+
+@stability experimental
+
+#### `LnvAppMenuShortcut`
+
+```c
+typedef struct LnvAppMenuShortcut {
+    LnvKey key;                 /* LNV_KEY_UNKNOWN (0u) = no shortcut */
+    LnvKeyMods mods;            /* non-function keys require SUPER/CTRL/ALT (IME safety) */
+} LnvAppMenuShortcut;
+```
+
+Keyboard shortcut for a global application menu item (RFC-0026 §7.3). @stability experimental
+
+#### `lnv_platform_set_app_menu`
+
+```c
+LNV_API LnvResult lnv_platform_set_app_menu(LnvPlatform *platform,
+                                            const LnvAppMenuItem *top_menus, uint32_t count,
+                                            uint64_t *out_menu_epoch);
+```
+
+Atomically replace (`top_menus != NULL`) or reset to default (`top_menus == NULL && count == 0`)
+the application-global native menu bar (macOS NSMenu / host callback; RFC-0026 §7.2-7.3).
+Validates entire tree (limits, UTF-8, unique item_id, unique shortcut, IME-safe modifiers) before
+mutating; previous menu and menu_epoch remain intact on any failure.
+@thread platform-thread
+@ownership Borrows `platform` and `top_menus` (deep-copied before return); writes optional `*out_menu_epoch`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
+        LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED (non-macOS / host without hook),
+        LNV_ERR_IO, or LNV_ERR_WRONG_THREAD. On error `*out_menu_epoch` is untouched.
+@stability experimental
+
+#### `lnv_platform_app_menu_epoch`
+
+```c
+LNV_API uint64_t lnv_platform_app_menu_epoch(const LnvPlatform *platform);
+```
+
+Return the current monotonic app-menu epoch (incremented on every successful `set_app_menu`).
+@thread platform-thread
+@ownership Borrows `platform`.
+@return Current epoch (>= 1 after first set_app_menu), or `0u` on NULL, wrong thread, or unsupported.
+@stability experimental
+
+#### `lnv_platform_app_menu_set_item_state`
+
+```c
+LNV_API LnvResult lnv_platform_app_menu_set_item_state(LnvPlatform *platform, uint32_t item_id,
+                                                       bool enabled, bool checked);
+```
+
+Incrementally update enabled/checked state of a single item without rebuilding the menu tree or
+advancing `menu_epoch`. Deferred cleanly if currently inside OS menu tracking (RFC-0026 §7.2).
+@thread platform-thread
+@ownership Borrows `platform`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or item_id == 0), LNV_ERR_NOT_FOUND,
+        LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 ### Displays and theme

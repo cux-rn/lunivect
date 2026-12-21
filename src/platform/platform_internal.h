@@ -68,6 +68,29 @@ struct LnvPlatformTray {
     void *backend;                     /* SDL_Tray* for SDL3 */
 };
 
+/* Forward-declared global application menu mirror types (src/platform/app_menu.c; RFC-0026 §7). */
+typedef struct LnvAppMenuMirrorNode_ {
+    uint32_t item_id;
+    LnvAppMenuItemKind kind;
+    LnvAppMenuRole role;
+    size_t label_offset;
+    LnvKey key;
+    LnvKeyMods mods;
+    bool enabled;
+    bool checked;
+    uint32_t first_child;
+    uint32_t child_count;
+} LnvAppMenuMirrorNode_;
+
+typedef struct LnvAppMenuMirror_ {
+    LnvAppMenuMirrorNode_ *nodes;
+    uint32_t node_count;
+    uint32_t root_count;
+    uint32_t *root_indices;
+    char *strings;
+    size_t strings_bytes;
+} LnvAppMenuMirror_;
+
 /*
  * Backend function table. The common layer (platform.c) validates arguments, owns the event
  * queue and the window list; backends translate. Optional members may be NULL: the public
@@ -157,6 +180,11 @@ typedef struct LnvPlatformBackendIface {
     LnvResult (*window_set_preferred_orientation)(LnvPlatform *p, LnvPlatformWindow *w,
                                                   LnvScreenOrientation orientation);
     LnvResult (*window_trigger_haptic)(LnvPlatform *p, LnvPlatformWindow *w, LnvHapticKind kind);
+    /* Optional additions (RFC-0026 §7.2): native global application menu bar. */
+    LnvResult (*set_app_menu)(LnvPlatform *p, const LnvAppMenuItem *top_menus, uint32_t count,
+                              const LnvAppMenuMirror_ *new_mirror, uint64_t next_epoch);
+    LnvResult (*set_app_menu_item_state)(LnvPlatform *p, uint32_t item_id, bool enabled, bool checked);
+    void (*app_menu_destroy)(LnvPlatform *p);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -190,6 +218,7 @@ struct LnvPlatformWindow {
     float last_pointer_x;
     float last_pointer_y;
     LnvWindowInsets insets;            /* cached safe-area/IME/gesture insets in DIP (RFC-0025 §4.2) */
+    uint64_t focus_edit_gen;           /* monotonic per-window focus/edit version (RFC-0026 §7.1) */
     LnvNativeSurface surface;
     LnvSystemCursor cursor;
     LnvPlatformHitTestFn hit_test_fn;
@@ -207,6 +236,8 @@ typedef struct LnvQueuedEvent_ {
     uint32_t str_count;                /* 1 for text/editing/drop with text, path_count for dialogs */
     uint64_t ime_epoch;                /* RFC-0026 §2.3: snapshot of target window's text_input_epoch */
     bool has_ime_epoch;                /* true for TEXT_INPUT / TEXT_EDITING queued events */
+    uint64_t app_menu_focus_gen;       /* RFC-0026 §7.1: snapshot of target_window_id's focus_edit_gen */
+    bool has_app_menu_focus_gen;       /* true for APP_MENU_ACTIVATED queued events */
 } LnvQueuedEvent_;
 
 typedef struct LnvRawInputState_ {
@@ -285,6 +316,12 @@ struct LnvPlatform {
     bool active_drag_complete_emitted;
     bool active_drag_cancel_emitted;
     LnvDragPayload_ *active_drag_payload;
+    /* global application menu bar state (RFC-0026 §7.1-7.2) */
+    uint32_t focused_window_id;        /* last known focused window ID (0 = none) */
+    uint64_t app_menu_epoch;
+    LnvAppMenuMirror_ *app_menu_mirror;
+    uint64_t last_app_menu_focus_gen;
+    bool has_last_app_menu_focus_gen;
     /* high-precision raw input channel (RFC-0018) */
     LnvRawInputState_ raw;
     /* tracked clipboard allocations returned by lnv_platform_clipboard_get_data (RFC-0026 §3.3) */
@@ -305,6 +342,9 @@ LnvPlatformWindow *lnv_platform_find_window_(const LnvPlatform *p, uint32_t id);
 void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id);
 void lnv_platform_drop_tray_events_(LnvPlatform *p, uint32_t tray_id);
 void lnv_platform_destroy_all_trays_(LnvPlatform *p);
+void lnv_platform_app_menu_free_(LnvPlatform *p);
+bool lnv_platform_app_menu_accept_event_(const LnvPlatform *p, const LnvEvent *ev);
+uint32_t lnv_platform_focused_window_id_(const LnvPlatform *p);
 void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl);
 void lnv_platform_drag_emit_cancel_(LnvPlatform *p, LnvPlatformWindow *src);
 void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
@@ -413,6 +453,10 @@ LNV_EXTERN_C_BEGIN
 bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
                                           float *out_top_dip, float *out_left_dip,
                                           float *out_bottom_dip, float *out_right_dip);
+/* Internal hooks for LnvApp (not LNV_API): focus/edit target generation for app-menu routing (RFC-0026 §7.1). */
+void lnv_platform_window_bump_focus_edit_gen_(LnvPlatformWindow *window);
+uint64_t lnv_platform_window_focus_edit_gen_(const LnvPlatformWindow *window);
+bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t *out_gen);
 /* Internal quiet probe for LnvApp startup (not LNV_API): returns true when a window-independent
  * native display handle exists; false silently without setting last_error or logging ERROR. */
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
@@ -512,6 +556,13 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
                                 LnvDragPayload_ *payload, bool *out_is_sync);
 LnvResult lnv_cocoa_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
 void lnv_cocoa_cleanup_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
+/* Native Cocoa global NSMenu bar (src/platform/app_menu_cocoa.m; RFC-0026 §7). */
+void *lnv_cocoa_app_menu_init_(LnvPlatform *p);
+void lnv_cocoa_app_menu_destroy_(LnvPlatform *p, void *state);
+LnvResult lnv_cocoa_app_menu_set_(LnvPlatform *p, void *state, const LnvAppMenuMirror_ *mirror, uint64_t next_epoch);
+LnvResult lnv_cocoa_app_menu_set_item_state_(void *state, uint32_t item_id, bool enabled, bool checked);
+bool lnv_cocoa_app_menu_filter_sdl_event_(void *state, const void *sdl_event);
+void lnv_cocoa_app_menu_end_pump_(void *state);
 #  endif
 #  if defined(__linux__) && !defined(__ANDROID__)
 /* Linux X11 XDND v5 outgoing drag-and-drop (src/platform/drag_out_x11.c; runtime dlopen libX11.so.6). */

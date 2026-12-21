@@ -1981,7 +1981,8 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     lnv_and_window_get_insets,
     lnv_and_set_text_input_ex,
     lnv_and_set_preferred_orientation,
-    lnv_and_trigger_haptic
+    lnv_and_trigger_haptic,
+    NULL, NULL, NULL             /* app menu */
 };
 
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

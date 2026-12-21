@@ -3663,6 +3663,16 @@
           "stability": "stable"
         },
         {
+          "name": "LnvAppMenuRole",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvAppMenuEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "stable"
+        },
+        {
           "name": "LnvUserEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
@@ -4473,6 +4483,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_EVENT_APP_MENU_ACTIVATED",
+          "header": "lunivect/core/event.h",
+          "value": "0x604u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_EVENT_GPU_DEVICE_LOST",
           "header": "lunivect/core/event.h",
           "value": "0x700u",
@@ -4980,6 +4996,126 @@
           "name": "LNV_MEM_PRESSURE_CRITICAL",
           "header": "lunivect/core/event.h",
           "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_NONE",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_ABOUT",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_SETTINGS",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_HIDE",
+          "header": "lunivect/core/event.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_HIDE_OTHERS",
+          "header": "lunivect/core/event.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_SHOW_ALL",
+          "header": "lunivect/core/event.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_QUIT",
+          "header": "lunivect/core/event.h",
+          "value": "6u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_UNDO",
+          "header": "lunivect/core/event.h",
+          "value": "7u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_REDO",
+          "header": "lunivect/core/event.h",
+          "value": "8u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_CUT",
+          "header": "lunivect/core/event.h",
+          "value": "9u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_COPY",
+          "header": "lunivect/core/event.h",
+          "value": "10u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_PASTE",
+          "header": "lunivect/core/event.h",
+          "value": "11u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_SELECT_ALL",
+          "header": "lunivect/core/event.h",
+          "value": "12u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_MINIMIZE",
+          "header": "lunivect/core/event.h",
+          "value": "13u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_ZOOM",
+          "header": "lunivect/core/event.h",
+          "value": "14u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_CLOSE_WINDOW",
+          "header": "lunivect/core/event.h",
+          "value": "15u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_SERVICES",
+          "header": "lunivect/core/event.h",
+          "value": "16u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_WINDOW_MENU",
+          "header": "lunivect/core/event.h",
+          "value": "17u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_HELP_MENU",
+          "header": "lunivect/core/event.h",
+          "value": "18u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_MENU_ROLE_TOGGLE_FULLSCREEN",
+          "header": "lunivect/core/event.h",
+          "value": "19u",
           "stability": "stable"
         },
         {
@@ -11211,6 +11347,24 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_set_app_menu",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_set_app_menu(LnvPlatform *platform, const LnvAppMenuItem *top_menus, uint32_t count, uint64_t *out_menu_epoch);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_app_menu_epoch",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API uint64_t lnv_platform_app_menu_epoch(const LnvPlatform *platform);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_app_menu_set_item_state",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_app_menu_set_item_state(LnvPlatform *platform, uint32_t item_id, bool enabled, bool checked);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_display_count",
           "header": "lunivect/platform.h",
           "signature": "LNV_API uint32_t lnv_platform_display_count(LnvPlatform *platform);",
@@ -11326,6 +11480,11 @@
         },
         {
           "name": "LnvDragDesc",
+          "header": "lunivect/platform.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvAppMenuItem",
           "header": "lunivect/platform.h",
           "stability": "stable"
         },
@@ -11466,6 +11625,16 @@
         },
         {
           "name": "LnvTrayDesc",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvAppMenuItemKind",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvAppMenuShortcut",
           "header": "lunivect/platform.h",
           "stability": "experimental"
         },
@@ -11902,6 +12071,54 @@
         },
         {
           "name": "LNV_TRAY_MAX_ICON_DIM",
+          "header": "lunivect/platform.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_APP_MENU_ITEM_ACTION",
+          "header": "lunivect/platform.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_APP_MENU_ITEM_CHECKBOX",
+          "header": "lunivect/platform.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_APP_MENU_ITEM_SUBMENU",
+          "header": "lunivect/platform.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_APP_MENU_ITEM_SEPARATOR",
+          "header": "lunivect/platform.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_APP_MENU_MAX_TOP_MENUS",
+          "header": "lunivect/platform.h",
+          "value": "32u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_APP_MENU_MAX_DEPTH",
+          "header": "lunivect/platform.h",
+          "value": "8u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_APP_MENU_MAX_ITEMS",
+          "header": "lunivect/platform.h",
+          "value": "512u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_APP_MENU_MAX_LABEL_BYTES",
           "header": "lunivect/platform.h",
           "value": "256u",
           "stability": "experimental"
