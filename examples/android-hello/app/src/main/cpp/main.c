@@ -11,16 +11,49 @@
 #include "lunivect/platform.h"
 #include "lunivect/platform_android.h"
 #include "lunivect/render2d.h"
+#include "lunivect/text.h"
+#include "lunivect/ui.h"
+#include "lunivect/ui_pro.h"
+#include "lunivect/ui_widgets.h"
 
 #include <android/api-level.h>
 #include <android/log.h>
+#include <jni.h>
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #define TAG "LunivectAndroidHello"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 
+static volatile int g_ui_mode = 0;
+static volatile int g_long_text = 0;
+static volatile int g_search_ime = 0;
+static uint32_t g_boot_count = 0u;
+
+JNIEXPORT void JNICALL
+Java_org_lunivect_hello_HelloActivity_nativeSetUiMode(JNIEnv *env, jclass cls, jboolean enabled)
+{
+    LNV_UNUSED(env);
+    LNV_UNUSED(cls);
+    g_ui_mode = enabled ? 1 : 0;
+}
+
+JNIEXPORT void JNICALL
+Java_org_lunivect_hello_HelloActivity_nativeSetTestFlags(JNIEnv *env, jclass cls,
+                                                         jboolean long_text, jboolean search_ime)
+{
+    LNV_UNUSED(env);
+    LNV_UNUSED(cls);
+    g_long_text = long_text ? 1 : 0;
+    g_search_ime = search_ime ? 1 : 0;
+}
+
 typedef struct HelloState {
+    bool ui_mode;
+    LnvApp *app;
+    LnvUi *ui;
     LnvRender2D *r2d;
     LnvWindow *main_win;
     LnvGpuDevice *device;
@@ -28,6 +61,7 @@ typedef struct HelloState {
     bool is_vulkan;
     bool focused;
     bool pointer_down;
+    bool has_back_stack;
     float ptr_x, ptr_y;
     uint32_t touch_count;
     uint32_t key_count;
@@ -40,10 +74,275 @@ typedef struct HelloState {
     uint32_t low_mem_count;
     uint32_t insets_count;
     uint32_t text_replace_count;
+    uint32_t text_input_count;
+    uint32_t text_editing_count;
+    uint32_t back_commit_count;
+    uint32_t back_consumed_count;
     bool ime_open;
     uint32_t ori_mode;
     uint64_t frame_count;
+    LnvNode status_lbl;
+    LnvNode back_btn;
+    LnvNode combo;
+    LnvNode sv;
+    LnvNode ta;
+    LnvNode tf;
+    LnvRect last_tf_wb;
+    LnvRect last_ta_wb;
 } HelloState;
+
+static void ui_log_geom_(HelloState *st, const char *why)
+{
+    LnvRect b_back, b_combo, b_sv, b_ta, b_tf;
+    LnvValue sv_off;
+    float hit_tf_y = -1.0f;
+    int32_t pw = 0, ph = 0;
+    float sc = 1.0f;
+    LnvPlatformWindow *pwh;
+    if (!st->ui_mode || st->ui == NULL || st->main_win == NULL) return;
+    pwh = lnv_window_platform(st->main_win);
+    if (pwh != NULL) {
+        lnv_platform_window_pixel_size(pwh, &pw, &ph);
+        sc = lnv_platform_window_content_scale(pwh);
+    }
+    b_back = lnv_node_window_bounds(st->ui, st->back_btn);
+    b_combo = lnv_node_window_bounds(st->ui, st->combo);
+    b_sv = lnv_node_window_bounds(st->ui, st->sv);
+    b_ta = lnv_node_window_bounds(st->ui, st->ta);
+    b_tf = lnv_node_window_bounds(st->ui, st->tf);
+    memset(&sv_off, 0, sizeof(sv_off));
+    (void)lnv_node_get(st->ui, st->sv, LNV_PROP_SCROLL_OFFSET, &sv_off);
+    if (b_tf.w > 0.0f && ph > 0 && sc > 0.0f) {
+        float h_dip = (float)ph / sc;
+        float probe_x = b_tf.x + b_tf.w * 0.5f;
+        float y;
+        for (y = h_dip - 4.0f; y >= 4.0f; y -= 8.0f) {
+            LnvNode hit = lnv_ui_hit_test(st->ui, lnv_vec2(probe_x, y));
+            if (hit.id == st->tf.id) {
+                hit_tf_y = y;
+                break;
+            }
+        }
+    }
+    LOGI("UI_GEOM(%s) win=%dx%d sc=%.2f back=(%.1f,%.1f,%.1f,%.1f) combo=(%.1f,%.1f,%.1f,%.1f) "
+         "sv=(%.1f,%.1f,%.1f,%.1f,off=%.1f) ta=(%.1f,%.1f,%.1f,%.1f) tf=(%.1f,%.1f,%.1f,%.1f) hit_tf_bot_y=%.1f",
+         why, (int)pw, (int)ph, sc,
+         b_back.x, b_back.y, b_back.w, b_back.h,
+         b_combo.x, b_combo.y, b_combo.w, b_combo.h,
+         b_sv.x, b_sv.y, b_sv.w, b_sv.h, sv_off.type == LNV_VALUE_POINT ? sv_off.u.vec2.y : 0.0f,
+         b_ta.x, b_ta.y, b_ta.w, b_ta.h,
+         b_tf.x, b_tf.y, b_tf.w, b_tf.h, hit_tf_y);
+}
+
+static void ui_update_status_(HelloState *st)
+{
+    char buf[160];
+    if (st->ui == NULL || st->status_lbl.id == 0u) return;
+    (void)snprintf(buf, sizeof(buf), "boot=%u bs=%d back_c=%u rep=%u inp=%u edt=%u fg=%u bg=%u",
+                   g_boot_count, st->has_back_stack ? 1 : 0,
+                   st->back_commit_count, st->text_replace_count,
+                   st->text_input_count, st->text_editing_count,
+                   st->fg_count, st->bg_count);
+    (void)lnv_node_set_string(st->ui, st->status_lbl, LNV_PROP_TEXT, buf);
+}
+
+static void ui_on_back_btn_click_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    HelloState *st = (HelloState *)user;
+    LnvResult rc;
+    LNV_UNUSED(ev);
+    st->has_back_stack = !st->has_back_stack;
+    rc = lnv_app_set_has_back_stack(st->app, st->has_back_stack);
+    (void)lnv_node_set_string(ui, st->back_btn, LNV_PROP_TEXT,
+                              st->has_back_stack ? "BackStack: ON" : "BackStack: OFF");
+    ui_update_status_(st);
+    LOGI("UI_BACKSTACK enabled=%d rc=%d", st->has_back_stack ? 1 : 0, (int)rc);
+    ui_log_geom_(st, "back_btn");
+}
+
+static void ui_on_combo_change_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    HelloState *st = (HelloState *)user;
+    LnvValue v;
+    LNV_UNUSED(ev);
+    memset(&v, 0, sizeof(v));
+    if (lnv_node_get(ui, st->combo, LNV_PROP_SELECTED_INDEX, &v) == LNV_OK && v.type == LNV_VALUE_INT32) {
+        LOGI("UI_COMBO idx=%d", (int)v.u.i);
+    }
+    ui_log_geom_(st, "combo");
+}
+
+static void ui_on_tf_change_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    HelloState *st = (HelloState *)user;
+    LnvValue v;
+    LNV_UNUSED(ev);
+    memset(&v, 0, sizeof(v));
+    if (lnv_node_get(ui, st->tf, LNV_PROP_TEXT, &v) == LNV_OK && v.type == LNV_VALUE_STRING) {
+        LOGI("UI_TF len=%zu text='%.*s'", v.u.str.len, (int)v.u.str.len,
+             v.u.str.ptr != NULL ? v.u.str.ptr : "");
+    }
+    ui_log_geom_(st, "tf");
+}
+
+static void ui_on_ta_change_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    HelloState *st = (HelloState *)user;
+    char buf[512];
+    size_t total = 0u, got = 0u;
+    LNV_UNUSED(ev);
+    if (lnv_text_area_byte_length(ui, st->ta, &total) == LNV_OK) {
+        size_t req = total < sizeof(buf) - 1u ? total : sizeof(buf) - 1u;
+        if (req > 0u) (void)lnv_text_area_get_text(ui, st->ta, 0u, buf, req, &got);
+        buf[got] = '\0';
+        LOGI("UI_TA len=%zu text='%s'", total, buf);
+    }
+    ui_log_geom_(st, "ta");
+}
+
+static void ui_load_android_fonts_(LnvApp *app, LnvUi *ui)
+{
+    LnvTextEngine *eng = lnv_app_text_engine(app);
+    LnvFontSource srcs[2];
+    uint32_t count = 0u;
+    LnvFontCollectionDesc fcd;
+    LnvFontCollection *col = NULL;
+    static const char *k_candidates[] = {
+        "/system/fonts/Roboto-Regular.ttf",
+        "/system/fonts/NotoSansCJK-Regular.ttc",
+    };
+    size_t i;
+    if (eng == NULL || ui == NULL) return;
+    for (i = 0u; i < 2u; ++i) {
+        if (access(k_candidates[i], R_OK) == 0) {
+            memset(&srcs[count], 0, sizeof(srcs[count]));
+            srcs[count].path = k_candidates[i];
+            count++;
+        }
+    }
+    if (count == 0u) {
+        LOGI("UI_FONTS none readable");
+        return;
+    }
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = srcs;
+    fcd.source_count = count;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    if (lnv_font_collection_create(eng, &fcd, &col) == LNV_OK) {
+        LnvResult r = lnv_ui_set_fonts(ui, col);
+        LOGI("UI_FONTS loaded=%u set_rc=%d", count, (int)r);
+        lnv_font_collection_release(col);
+    } else {
+        LOGI("UI_FONTS create failed");
+    }
+}
+
+static bool ui_build_demo_(HelloState *st)
+{
+    static const char *const k_combo_items[] = {"Alpha", "Beta", "Gamma", "Delta"};
+    LnvUi *ui = st->ui;
+    LnvNode root, dock, top_col, row, bot_col, sv_col, spacer, ta_lbl, tf_lbl;
+    LnvValue pad;
+    if (ui == NULL) return false;
+    if (lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC |
+                                            LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) != LNV_OK) {
+        LOGI("UI_DEMO register_builtin_widgets failed");
+        return false;
+    }
+    ui_load_android_fonts_(st->app, ui);
+    root = lnv_ui_root(ui);
+    if (lnv_node_create(ui, LNV_WIDGET_DOCK, &dock) != LNV_OK) return false;
+    pad.type = LNV_VALUE_THICKNESS;
+    pad.u.thickness = lnv_thickness(12.0f, 12.0f, 12.0f, 12.0f);
+    (void)lnv_node_set(ui, dock, LNV_PROP_PADDING, &pad);
+    (void)lnv_node_append(ui, root, dock);
+
+    /* Top bar: status text + BackStack toggle button + ComboBox. */
+    (void)lnv_node_create(ui, LNV_WIDGET_COLUMN, &top_col);
+    (void)lnv_node_set_enum(ui, top_col, LNV_PROP_DOCK_SIDE, 1u); /* top */
+    (void)lnv_node_set_float(ui, top_col, LNV_PROP_GAP, 8.0f);
+    (void)lnv_node_append(ui, dock, top_col);
+
+    (void)lnv_node_create(ui, LNV_WIDGET_TEXT, &st->status_lbl);
+    (void)lnv_node_append(ui, top_col, st->status_lbl);
+    ui_update_status_(st);
+
+    (void)lnv_node_create(ui, LNV_WIDGET_ROW, &row);
+    (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 8.0f);
+    (void)lnv_node_append(ui, top_col, row);
+
+    (void)lnv_node_create(ui, LNV_WIDGET_BUTTON, &st->back_btn);
+    (void)lnv_node_set_string(ui, st->back_btn, LNV_PROP_TEXT, "BackStack: OFF");
+    (void)lnv_node_set_length(ui, st->back_btn, LNV_PROP_HEIGHT, lnv_length_dp(42.0f));
+    (void)lnv_node_on(ui, st->back_btn, LNV_UI_EVENT_CLICK, 0u, ui_on_back_btn_click_, st, NULL);
+    (void)lnv_node_append(ui, row, st->back_btn);
+
+    (void)lnv_node_create(ui, LNV_WIDGET_COMBO_BOX, &st->combo);
+    (void)lnv_node_set_length(ui, st->combo, LNV_PROP_WIDTH, lnv_length_dp(150.0f));
+    (void)lnv_node_set_length(ui, st->combo, LNV_PROP_HEIGHT, lnv_length_dp(42.0f));
+    (void)lnv_combo_box_set_items(ui, st->combo, k_combo_items, 4u);
+    (void)lnv_node_set_int(ui, st->combo, LNV_PROP_SELECTED_INDEX, 0);
+    (void)lnv_node_on(ui, st->combo, LNV_UI_EVENT_VALUE_CHANGED, 0u, ui_on_combo_change_, st, NULL);
+    (void)lnv_node_append(ui, row, st->combo);
+
+    /* Bottom: TextField pinned to bottom edge to test soft-keyboard pan avoidance. */
+    (void)lnv_node_create(ui, LNV_WIDGET_COLUMN, &bot_col);
+    (void)lnv_node_set_enum(ui, bot_col, LNV_PROP_DOCK_SIDE, 3u); /* bottom */
+    (void)lnv_node_set_float(ui, bot_col, LNV_PROP_GAP, 4.0f);
+    (void)lnv_node_append(ui, dock, bot_col);
+
+    (void)lnv_node_create(ui, LNV_WIDGET_TEXT, &tf_lbl);
+    (void)lnv_node_set_string(ui, tf_lbl, LNV_PROP_TEXT, "Bottom TextField:");
+    (void)lnv_node_append(ui, bot_col, tf_lbl);
+
+    (void)lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &st->tf);
+    (void)lnv_node_set_length(ui, st->tf, LNV_PROP_HEIGHT, lnv_length_dp(44.0f));
+    (void)lnv_node_set_string(ui, st->tf, LNV_PROP_PLACEHOLDER, "Tap to type...");
+    (void)lnv_node_on(ui, st->tf, LNV_UI_EVENT_VALUE_CHANGED, 0u, ui_on_tf_change_, st, NULL);
+    (void)lnv_node_append(ui, bot_col, st->tf);
+
+    /* Center (fill): ScrollView containing spacer + multi-line TextArea. */
+    (void)lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &st->sv);
+    (void)lnv_node_set_enum(ui, st->sv, LNV_PROP_DOCK_SIDE, 4u); /* fill */
+    (void)lnv_node_append(ui, dock, st->sv);
+
+    (void)lnv_node_create(ui, LNV_WIDGET_COLUMN, &sv_col);
+    (void)lnv_node_set_float(ui, sv_col, LNV_PROP_GAP, 8.0f);
+    (void)lnv_node_append(ui, st->sv, sv_col);
+
+    (void)lnv_node_create(ui, LNV_WIDGET_PANEL, &spacer);
+    (void)lnv_node_set_length(ui, spacer, LNV_PROP_HEIGHT,
+                              lnv_length_dp(g_long_text ? 8.0f : 180.0f));
+    (void)lnv_node_append(ui, sv_col, spacer);
+
+    (void)lnv_node_create(ui, LNV_WIDGET_TEXT, &ta_lbl);
+    (void)lnv_node_set_string(ui, ta_lbl, LNV_PROP_TEXT, "TextArea (inside ScrollView):");
+    (void)lnv_node_append(ui, sv_col, ta_lbl);
+
+    (void)lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &st->ta);
+    (void)lnv_node_set_length(ui, st->ta, LNV_PROP_HEIGHT, lnv_length_dp(160.0f));
+    if (g_long_text) {
+        static char s_long[5201];
+        size_t pos = 0u;
+        while (pos + 20u <= 5200u) {
+            memcpy(s_long + pos, "0123456789abcdefghj\n", 20u);
+            pos += 20u;
+        }
+        s_long[pos] = '\0';
+        {
+            LnvTextRange sel = {2600u, 2600u};
+            (void)lnv_text_area_set_text(ui, st->ta, s_long, pos);
+            (void)lnv_text_area_set_selection(ui, st->ta, sel);
+        }
+        LOGI("UI_TA_INIT long_len=%zu", pos);
+    }
+    (void)lnv_node_on(ui, st->ta, LNV_UI_EVENT_VALUE_CHANGED, 0u, ui_on_ta_change_, st, NULL);
+    (void)lnv_node_append(ui, sv_col, st->ta);
+
+    LOGI("UI_DEMO ready boot=%u", g_boot_count);
+    return true;
+}
 
 static void hello_log_write(void *user, const LnvLogRecord *rec)
 {
@@ -125,7 +424,19 @@ static bool hello_on_event(void *user, LnvApp *app, const LnvEvent *ev)
                  in.ime_left, in.ime_top, in.ime_right, in.ime_bottom, in.ime_visible ? 1 : 0,
                  in.gesture_left, in.gesture_right, in.gesture_bottom);
         }
+        if (st->ui_mode) ui_log_geom_(st, "insets");
         return false;
+    }
+    case LNV_EVENT_BACK_REQUESTED: {
+        bool consume = (st->ui_mode && st->has_back_stack && ev->u.back.phase == LNV_BACK_COMMIT);
+        if (ev->u.back.phase == LNV_BACK_COMMIT) st->back_commit_count++;
+        if (consume) st->back_consumed_count++;
+        if (st->ui_mode) ui_update_status_(st);
+        LOGI("UI_BACK phase=%u edge=%u progress=%.2f has_bs=%d consume=%d commits=%u consumed=%u",
+             (unsigned)ev->u.back.phase, (unsigned)ev->u.back.edge, ev->u.back.progress,
+             st->has_back_stack ? 1 : 0, consume ? 1 : 0,
+             st->back_commit_count, st->back_consumed_count);
+        return consume;
     }
     case LNV_EVENT_TEXT_REPLACE:
         st->text_replace_count++;
@@ -137,12 +448,15 @@ static bool hello_on_event(void *user, LnvApp *app, const LnvEvent *ev)
              ev->u.text_replace.text != NULL ? ev->u.text_replace.text : "");
         return false;
     case LNV_EVENT_TEXT_EDITING:
-        LOGI("TEXT_EDITING cursor=%d sel_len=%d text='%s'",
-             ev->u.editing.cursor, ev->u.editing.selection_length,
+        st->text_editing_count++;
+        LOGI("TEXT_EDITING count=%u cursor=%d sel_len=%d text='%s'",
+             st->text_editing_count, ev->u.editing.cursor, ev->u.editing.selection_length,
              ev->u.editing.text != NULL ? ev->u.editing.text : "");
         return false;
     case LNV_EVENT_TEXT_INPUT:
-        LOGI("TEXT_INPUT text='%s'", ev->u.text.text != NULL ? ev->u.text.text : "");
+        st->text_input_count++;
+        LOGI("TEXT_INPUT count=%u text='%s'",
+             st->text_input_count, ev->u.text.text != NULL ? ev->u.text.text : "");
         return false;
     case LNV_EVENT_POINTER_DOWN: {
         LnvPlatformWindow *pw = (st->main_win != NULL) ? lnv_window_platform(st->main_win) : NULL;
@@ -152,14 +466,18 @@ static bool hello_on_event(void *user, LnvApp *app, const LnvEvent *ev)
         st->touch_count++;
         LOGI("TOUCH type=down ptr=%llu x=%.1f y=%.1f total=%u",
              (unsigned long long)ev->u.pointer.pointer_id, st->ptr_x, st->ptr_y, st->touch_count);
+        if (st->ui_mode) {
+            ui_log_geom_(st, "touch_down");
+            return false;
+        }
         /* Top button strip (y in [240, 310] DIP): IME | HAPTIC | ORIENTATION. */
         if (pw != NULL && st->ptr_y >= 240.0f && st->ptr_y <= 310.0f) {
             if (st->ptr_x >= 24.0f && st->ptr_x < 144.0f) {
                 LnvTextInputConfig cfg = lnv_text_input_config_default();
                 st->ime_open = !st->ime_open;
                 cfg.enabled = st->ime_open;
-                cfg.kind = LNV_TEXT_INPUT_DEFAULT;
-                cfg.action = LNV_TEXT_ACTION_DONE;
+                cfg.kind = g_search_ime ? LNV_TEXT_INPUT_SEARCH : LNV_TEXT_INPUT_DEFAULT;
+                cfg.action = g_search_ime ? LNV_TEXT_ACTION_SEARCH : LNV_TEXT_ACTION_DONE;
                 cfg.caret_dip = lnv_rect(40.0f, 250.0f, 2.0f, 24.0f);
                 cfg.mirror_utf8 = "hi";
                 cfg.mirror_len = 2u;
@@ -313,11 +631,13 @@ void lnv_android_main(void *game_activity, const void *saved_state, size_t saved
     LNV_UNUSED(saved_state_size);
 
     memset(&st, 0, sizeof(st));
+    g_boot_count++;
+    st.ui_mode = (g_ui_mode != 0);
     st.focused = true;
     st.backend_name = "unknown";
 
     log_sink.write = hello_log_write;
-    log_sink.min_level = LNV_LOG_INFO;
+    log_sink.min_level = st.ui_mode ? LNV_LOG_DEBUG : LNV_LOG_INFO;
     cd.log = &log_sink;
     if (lnv_context_create(&cd, &ctx) != LNV_OK) {
         LOGI("FATAL lnv_context_create failed");
@@ -327,16 +647,17 @@ void lnv_android_main(void *game_activity, const void *saved_state, size_t saved
     ad = lnv_app_desc_default();
     gd = lnv_gpu_device_desc_default();
     gd.backend = LNV_GPU_BACKEND_AUTO;
-    ad.app_name = "Lunivect Android Hello";
+    ad.app_name = st.ui_mode ? "Lunivect Android UI Demo" : "Lunivect Android Hello";
     ad.gpu = &gd;
     ad.callbacks.event = hello_on_event;
-    ad.callbacks.frame = hello_on_frame;
+    ad.callbacks.frame = st.ui_mode ? NULL : hello_on_frame;
     ad.callbacks.user = &st;
     if (lnv_app_create(ctx, &ad, &app) != LNV_OK) {
         LOGI("FATAL lnv_app_create failed: %s", lnv_context_last_error(ctx));
         lnv_context_destroy(ctx);
         return;
     }
+    st.app = app;
 
     st.device = lnv_app_device(app);
     backend = lnv_gpu_device_backend(st.device);
@@ -354,40 +675,54 @@ void lnv_android_main(void *game_activity, const void *saved_state, size_t saved
              cx.multi_window ? 1 : 0, cx.window_insets ? 1 : 0, cx.haptics ? 1 : 0,
              cx.orientation ? 1 : 0, cx.back_intercept ? 1 : 0);
     }
-    LOGI("BOOT backend=%s adapter=%s api=%d data_dir_ok=%d data_len=%zu",
+    LOGI("BOOT mode=%s boot=%u backend=%s adapter=%s api=%d data_dir_ok=%d data_len=%zu",
+         st.ui_mode ? "ui" : "smoke", g_boot_count,
          st.backend_name, caps.device_name, android_get_device_api_level(),
          dir_rc == LNV_OK ? 1 : 0, data_len);
 
-    if (lnv_render2d_create(st.device, NULL, &st.r2d) != LNV_OK) {
-        LOGI("FATAL lnv_render2d_create failed: %s", lnv_context_last_error(ctx));
-        lnv_app_destroy(app);
-        lnv_context_destroy(ctx);
-        return;
+    if (!st.ui_mode) {
+        if (lnv_render2d_create(st.device, NULL, &st.r2d) != LNV_OK) {
+            LOGI("FATAL lnv_render2d_create failed: %s", lnv_context_last_error(ctx));
+            lnv_app_destroy(app);
+            lnv_context_destroy(ctx);
+            return;
+        }
     }
 
     wd = lnv_window_desc_default();
-    wd.title = "Lunivect Android Hello";
+    wd.title = st.ui_mode ? "Lunivect Android UI Demo" : "Lunivect Android Hello";
     wd.width = 400;
     wd.height = 800;
     wd.flags = LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP; /* desktop hints ignored on mobile */
-    wd.frame_mode = LNV_FRAME_CONTINUOUS;
+    wd.frame_mode = st.ui_mode ? LNV_FRAME_ON_DEMAND : LNV_FRAME_CONTINUOUS;
+    wd.ui = st.ui_mode;
     if (lnv_window_create(app, &wd, &st.main_win) != LNV_OK) {
         LOGI("FATAL lnv_window_create failed: %s", lnv_context_last_error(ctx));
-        lnv_render2d_destroy(st.r2d);
+        if (st.r2d != NULL) lnv_render2d_destroy(st.r2d);
         lnv_app_destroy(app);
         lnv_context_destroy(ctx);
         return;
     }
 
-    /* RFC-0025 §4.1: verify second native window returns LNV_ERR_UNSUPPORTED. */
-    second_rc = lnv_window_create(app, &wd, &win2);
-    LOGI("SECOND_WINDOW_RC=%d (expected %d UNSUPPORTED)", (int)second_rc, (int)LNV_ERR_UNSUPPORTED);
+    if (st.ui_mode) {
+        st.ui = lnv_window_ui(st.main_win);
+        if (!ui_build_demo_(&st)) {
+            LOGI("FATAL ui_build_demo_ failed");
+            lnv_app_destroy(app);
+            lnv_context_destroy(ctx);
+            return;
+        }
+    } else {
+        /* RFC-0025 §4.1: verify second native window returns LNV_ERR_UNSUPPORTED. */
+        second_rc = lnv_window_create(app, &wd, &win2);
+        LOGI("SECOND_WINDOW_RC=%d (expected %d UNSUPPORTED)", (int)second_rc, (int)LNV_ERR_UNSUPPORTED);
+    }
 
     run_rc = lnv_app_run(app);
     LOGI("RUN_EXIT rc=%d frames=%llu last_err=%s",
          (int)run_rc, (unsigned long long)st.frame_count, lnv_context_last_error(ctx));
 
-    lnv_render2d_destroy(st.r2d);
+    if (st.r2d != NULL) lnv_render2d_destroy(st.r2d);
     lnv_app_destroy(app);
     lnv_context_destroy(ctx);
 }

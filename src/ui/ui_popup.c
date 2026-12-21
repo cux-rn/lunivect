@@ -89,6 +89,10 @@ void lnv_uipop_layout_all_(LnvUi *ui)
         LnvRect anchor_r;
         float vp_w = ui->frame.width;
         float vp_h = ui->frame.height;
+        float min_x = 0.0f;
+        float min_y = 0.0f;
+        float max_x = vp_w;
+        float max_y = vp_h;
         float vp_scale = (ui->has_frame && ui->frame.content_scale > 0.0f) ? ui->frame.content_scale : 1.0f;
         float pw, ph, x, y;
         LnvPopupPlacement pl = pe->placement;
@@ -101,6 +105,8 @@ void lnv_uipop_layout_all_(LnvUi *ui)
                 if (ui->viewports[vi].active && ui->viewports[vi].id == pe->viewport) {
                     vp_w = ui->viewports[vi].metrics.width;
                     vp_h = ui->viewports[vi].metrics.height;
+                    max_x = vp_w;
+                    max_y = vp_h;
                     vp_scale = ui->viewports[vi].metrics.content_scale > 0.0f ? ui->viewports[vi].metrics.content_scale
                                                                               : 1.0f;
                     ui->layout_active_viewport = pe->viewport;
@@ -111,6 +117,15 @@ void lnv_uipop_layout_all_(LnvUi *ui)
             }
             if (!found) continue;
         } else {
+            /* Overlays are always clamped inside safe area & above soft keyboard (RFC-0025 §4.3). */
+            float bot_inset = ui->safe_insets.safe.bottom;
+            if (ui->safe_insets.ime_visible && ui->safe_insets.ime.bottom > bot_inset) {
+                bot_inset = ui->safe_insets.ime.bottom;
+            }
+            min_x = ui->safe_insets.safe.left;
+            min_y = ui->safe_insets.safe.top;
+            max_x = fmaxf(min_x, vp_w - ui->safe_insets.safe.right);
+            max_y = fmaxf(min_y, vp_h - bot_inset);
             ui->layout_active_viewport = LNV_VIEWPORT_MAIN;
             ui->layout_active_root = ui->root;
         }
@@ -118,23 +133,24 @@ void lnv_uipop_layout_all_(LnvUi *ui)
 
         c.min_width = 0.0f;
         c.min_height = 0.0f;
-        c.max_width = vp_w;
-        c.max_height = vp_h;
+        c.max_width = fmaxf(0.0f, max_x - min_x);
+        c.max_height = fmaxf(0.0f, max_y - min_y);
         m = lnv_uilay_measure_node_ext_(ui, cn, c);
         if (ui->layout_error != LNV_OK) break;
 
-        pw = fminf(m.size.x, vp_w);
-        ph = fminf(m.size.y, vp_h);
+        pw = fminf(m.size.x, c.max_width);
+        ph = fminf(m.size.y, c.max_height);
 
         if (pl == LNV_POPUP_POINTER) {
             LnvVec2 pt = pe->has_open_pointer_pos ? pe->open_pointer_pos : lnv_vec2(0.0f, 0.0f);
             anchor_r = lnv_rect(pt.x, pt.y, 0.0f, 0.0f);
         } else if (pe->center_in_viewport) {
-            anchor_r = lnv_rect(0.0f, 0.0f, vp_w, vp_h);
+            anchor_r = lnv_rect(min_x, min_y, c.max_width, c.max_height);
         } else if (pe->anchor.id != 0u && lnv_ui_get_node_(ui, pe->anchor) != NULL) {
             anchor_r = lnv_node_window_bounds(ui, pe->anchor);
+            if (pe->viewport == LNV_VIEWPORT_MAIN) anchor_r.y += ui->ime_pan_y;
         } else {
-            anchor_r = lnv_rect(0.0f, 0.0f, vp_w, vp_h);
+            anchor_r = lnv_rect(min_x, min_y, c.max_width, c.max_height);
         }
 
         /* Mirror START/END in RTL. */
@@ -148,28 +164,28 @@ void lnv_uipop_layout_all_(LnvUi *ui)
             x = anchor_r.x + pe->offset.x;
             y = anchor_r.y + anchor_r.h + pe->offset.y;
             /* Flip to ABOVE if overflowing bottom and ABOVE has more room (RFC-0011 §10). */
-            if (y + ph > vp_h && anchor_r.y - pe->offset.y >= ph) {
+            if (y + ph > max_y && (anchor_r.y - min_y) - pe->offset.y >= ph) {
                 y = anchor_r.y - ph - pe->offset.y;
             }
             break;
         case LNV_POPUP_ABOVE:
             x = anchor_r.x + pe->offset.x;
             y = anchor_r.y - ph - pe->offset.y;
-            if (y < 0.0f && anchor_r.y + anchor_r.h + pe->offset.y + ph <= vp_h) {
+            if (y < min_y && anchor_r.y + anchor_r.h + pe->offset.y + ph <= max_y) {
                 y = anchor_r.y + anchor_r.h + pe->offset.y;
             }
             break;
         case LNV_POPUP_START:
             x = anchor_r.x - pw - pe->offset.x;
             y = anchor_r.y + pe->offset.y;
-            if (x < 0.0f && anchor_r.x + anchor_r.w + pe->offset.x + pw <= vp_w) {
+            if (x < min_x && anchor_r.x + anchor_r.w + pe->offset.x + pw <= max_x) {
                 x = anchor_r.x + anchor_r.w + pe->offset.x;
             }
             break;
         case LNV_POPUP_END:
             x = anchor_r.x + anchor_r.w + pe->offset.x;
             y = anchor_r.y + pe->offset.y;
-            if (x + pw > vp_w && anchor_r.x - pe->offset.x >= pw) {
+            if (x + pw > max_x && (anchor_r.x - min_x) - pe->offset.x >= pw) {
                 x = anchor_r.x - pw - pe->offset.x;
             }
             break;
@@ -181,14 +197,14 @@ void lnv_uipop_layout_all_(LnvUi *ui)
         default:
             x = anchor_r.x + pe->offset.x;
             y = anchor_r.y + pe->offset.y;
-            if (x + pw > vp_w && anchor_r.x - pe->offset.x >= pw) x = anchor_r.x - pw - pe->offset.x;
-            if (y + ph > vp_h && anchor_r.y - pe->offset.y >= ph) y = anchor_r.y - ph - pe->offset.y;
+            if (x + pw > max_x && (anchor_r.x - min_x) - pe->offset.x >= pw) x = anchor_r.x - pw - pe->offset.x;
+            if (y + ph > max_y && (anchor_r.y - min_y) - pe->offset.y >= ph) y = anchor_r.y - ph - pe->offset.y;
             break;
         }
 
-        /* Final viewport clamp if neither side fits cleanly (RFC-0011 §10). */
-        x = lnv_uipop_clamp_(x, 0.0f, vp_w - pw);
-        y = lnv_uipop_clamp_(y, 0.0f, vp_h - ph);
+        /* Final safe-area + IME clamp if neither side fits cleanly (RFC-0011 §10, RFC-0025 §4.3). */
+        x = lnv_uipop_clamp_(x, min_x, max_x - pw);
+        y = lnv_uipop_clamp_(y, min_y, max_y - ph);
 
         lnv_uilay_arrange_node_ext_(ui, cn, lnv_rect(x, y, pw, ph), lnv_vec2(0.0f, 0.0f));
     }
@@ -477,4 +493,18 @@ void lnv_ui_close_popup(LnvUi *ui, LnvNode content)
     if (idx != SIZE_MAX) {
         lnv_uipop_close_idx_(ui, idx, LNV_POPUP_CLOSE_PROGRAM);
     }
+}
+
+bool lnv_uipop_close_top_for_back_(LnvUi *ui, LnvViewportId viewport)
+{
+    size_t i;
+    if (ui == NULL || ui->popups.count == 0u) return false;
+    for (i = ui->popups.count; i > 0u; --i) {
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i - 1u);
+        if (pe->viewport == viewport && lnv_ui_get_node_(ui, pe->content) != NULL) {
+            lnv_uipop_close_idx_(ui, i - 1u, LNV_POPUP_CLOSE_ESCAPE);
+            return true;
+        }
+    }
+    return false;
 }
