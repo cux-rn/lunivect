@@ -2288,6 +2288,9 @@ LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel *model,
     uint64_t new_tok = 0ull;
     LnvResult r = lnv_wcb_resolve_(ui, node, &st, NULL);
     if (r != LNV_OK) return r;
+    if (model != NULL && (model->vtbl == NULL || model->vtbl->size < sizeof(LnvListModelVtbl))) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
 
     /* Subscribe to the new model first so failure keeps the old model and selection intact (39#12). */
     if (model != NULL && model->vtbl != NULL && model->vtbl->subscribe != NULL) {
