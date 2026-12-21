@@ -10,10 +10,11 @@ Cross-platform Native Graphics &amp; Multimedia Framework</p>
 
 ---
 
-> **Status: Phase 5 (`in progress`) &amp; Phase 6 core (`done (CI)`) toward 1.0.**
-> Phase 1–4S and Phase 6 core (`D3D12`, GPU 3D/compute extensions, `Render3D`, `Scene3D`, `Ext::ModelImport`) are
-> implemented and tested in CI across Windows x64 (D3D11/D3D12/Vulkan), Linux x64 (Vulkan, X11/Wayland),
-> macOS arm64 (Metal, Core Text), and Android arm64 cross-builds.
+> **Status: Phase 5 &amp; Phase 7 (`in progress`), Phase 6 core (`done (CI)`) toward 1.0.**
+> Phase 1–4S, Phase 6 core (`D3D12`, GPU 3D/compute extensions, `Render3D`, `Scene3D`, `Ext::ModelImport`) and
+> desktop platform integration (`T5-PLAT-01`) are implemented and tested in CI across Windows x64 (D3D11/D3D12/Vulkan),
+> Linux x64 (Vulkan, X11/Wayland), macOS arm64 (Metal, Core Text), and Android arm64 cross-builds.
+> The OpenGL ES 3.0 / GL 3.3 backend and the Android (`GameActivity`) platform layer are `in progress`.
 > See [docs/status/feature-matrix.md](docs/status/feature-matrix.md), [ROADMAP.md](ROADMAP.md), and [TASKS.md](TASKS.md).
 
 ## What Lunivect is
@@ -31,7 +32,7 @@ Counts and statuses below are derived from [metadata/widgets/](metadata/widgets/
 
 ### Implemented (`done (CI)`)
 
-- **Core, Image, Platform & App** — allocators, generational handles, job executor, clocks, sandboxed FS, PNG/JPEG decode (Wuffs), SDL3 & Host platform backends, multi-window metadata/mixed-DPI coordinates, cross-window IME coordination, frame loop & device-loss recovery.
+- **Core, Image, Platform & App** — allocators, generational handles, job executor, clocks, sandboxed FS, document undo stack (`LnvUndoStack`, experimental), PNG/JPEG decode (Wuffs), SDL3 & Host platform backends, multi-window metadata/mixed-DPI coordinates, cross-window IME coordination, multi-format MIME & BMP image clipboard, outgoing OS drag-and-drop (Win32 OLE, macOS, X11 XDND, Wayland), optional system tray, OS high-contrast/reduced-motion/accent preferences, preferred locales & RTL text direction, macOS native global `NSMenu` app menu, frame loop & device-loss recovery.
 - **GPU & 3D (`Phase 6` core)** — **D3D11**, **D3D12** (SM 6.0 DXIL, D3D12MA, `gpu_d3d12.h` embedding), **Vulkan**, and **Metal** backends with depth/stencil, MSAA resolve, cubemaps, `2D_ARRAY` render targets, compute & indirect draw; **Render3D** (PBR, IBL, CSM shadows, GPU skinning & morph targets, Bloom/FXAA post-processing, 3D particles, custom 3D shaders), **Scene3D** (hierarchy & clip blending), and **Ext::ModelImport** (glTF 2.0 via `cgltf` + OBJ/MTL with fuzzers).
 - **Render2D, Text & Animation** — batched 2D primitives, gradients, shadows, vector paths, custom 2D shaders; multi-script shaping/layout (HarfBuzz, FreeType, SheenBidi, libunibreak, DirectWrite / Core Text / fontconfig, COLRv1 color emoji); easings, springs, and Storyboard timelines.
 - **UI & Layout — 39 concrete built-in widgets (41 metadata classes incl. abstract `Node` and `Control`)**:
@@ -45,18 +46,19 @@ Counts and statuses below are derived from [metadata/widgets/](metadata/widgets/
 
 ### Not Yet Finished (`in progress` / `not started` before 1.0)
 
-- **Desktop workbench controls & infra (`RFC-0028`)**: `MenuBar`, `ToolBar`, `StatusBar`, `CommandPalette`, two-chord keybindings, document undo stack, layered settings store, and document tab dirty/pin/MRU switching (`not started`).
-- **Desktop platform completion (`T5-PLAT-01`) & `DockSpace` completion (`T5-UI-07`)**: macOS native global `NSMenu`, BMP clipboard, outgoing OS drag-and-drop, system tray, OS preferences/locale, `DockSpace` cross-window drag tear-off/dock-back & floating `HWND` UIA (`in progress` / `not started`).
-- **Inspector, Pro Extensions & Validation Apps**: `Lunivect::Inspect`, extension widgets (`CodeEditor`, `TerminalView`, `HexView`, `DisassemblyView`, `GraphView`, `NodeEditor`, etc.), `Viewport3D` / `apps/model-viewer`, and `apps/binary-viewer` (`not started`).
-- **Phase 7 (Compatibility & Mobile)**: OpenGL ES 3.0 / desktop OpenGL 3.3 backend (`ADR-0020` / `RFC-0027` accepted, implementation `not started`), Android (`GameActivity`) & iOS (`UIKit`) mobile platform layers, multi-touch gestures, non-Windows accessibility bridges (macOS/iOS/Android), and Windows ARM64 (`not started`).
+- **Desktop workbench controls & infra (`RFC-0028`)**: `MenuBar`, `ToolBar`, `StatusBar`, `CommandPalette`, two-chord keybindings, layered settings store, and document tab dirty/pin/MRU switching (`not started`); the document undo stack `LnvUndoStack` is merged (`T5-WB-05` `in progress`).
+- **`DockSpace` completion (`T5-UI-07`)**: pointer drag tear-off, cross-window dock guides/dock-back, and secondary floating-window UIA (`not started`; layout tree, JSON serialization, and floating-window restore are done).
+- **Pro widget completion (`T5-UI-05`)**: completion PRs for `TextArea`, `ComboBox`, `Toast`, `RichText`, and `SpinBox` are merged; the reopened known issues `KI-280`–`KI-282` are not yet closed (`in progress`).
+- **Inspector, Pro Extensions & Validation Apps**: `Lunivect::Inspect`, extension widgets (`CodeEditor`, `TerminalView`, `HexView`, `DisassemblyView`, `GraphView`, `NodeEditor`, etc.; the first batch's exact C API is accepted in `RFC-0023` Revision 6), `Viewport3D` / `apps/model-viewer`, and `apps/binary-viewer` (`not started`).
+- **Phase 7 (Compatibility & Mobile)**: OpenGL ES 3.0 / desktop OpenGL 3.3 backend (`in progress`: Render2D, Render3D/Scene3D/UI Golden, `AUTO` fallback, and the `gpu_gles3.h` embedding API are merged; `examples/embed-gles3` and Android external video texture import remain), Android (`GameActivity`) platform layer (`in progress`: lifecycle, IME mirror, insets, orientation, haptics, and system fonts are merged), iOS (`UIKit`), multi-touch gestures, non-Windows accessibility bridges (macOS/iOS/Android), and Windows ARM64 (`not started`).
 - **Phase R (1.0 Release)**: full 1.0 API/ABI freeze across new modules, full fuzz/security closure, and hardware/interactive acceptance (`not started`).
 
 ## 中文简介
 
-Lunivect 是跨平台原生图形、界面、3D 与多媒体开发框架：C17 实现（兼容 C++17）、版本化 C ABI、模块化可裁剪；既能开发独立桌面工具/IDE 应用，也能嵌入既有 D3D11 / D3D12 / Vulkan / Metal 程序。当前处于 **Phase 5 开发中、Phase 6 核心已接入 CI**：
+Lunivect 是跨平台原生图形、界面、3D 与多媒体开发框架：C17 实现（兼容 C++17）、版本化 C ABI、模块化可裁剪；既能开发独立桌面工具/IDE 应用，也能嵌入既有 D3D11 / D3D12 / Vulkan / Metal 程序。当前处于 **Phase 5 与 Phase 7 开发中、Phase 6 核心已接入 CI**：
 
-- **已有（`done (CI)`）**：Core、Image、Platform、App、GPU（D3D11 / **D3D12** / Vulkan / Metal，含深度/MSAA/Cube/计算/间接绘制）、Render2D、**Render3D / Scene3D / Ext::ModelImport（glTF 2.0 + OBJ）**、Text（多脚本 + COLRv1 彩色 Emoji）、Animation、Layout（`.lnvl`/`.lnvlb`/`layoutc`/`lnvl-ls`）、Audio、Media、Game2D，以及 UI **39 个实体内置控件**（`metadata/widgets/` 共 41 个类，含抽象基类 `Node`/`Control`；包含 100 万行虚拟化与后台排序 `TableView`、10 万节点 `TreeView`、`PropertyGrid`、`DockSpace`［布局树/序列化/浮动窗落地中］、`TextArea`、`ComboBox`、`SpinBox`、`RichText`、`Toast` 与 Windows UIA 富文本）。
-- **未完成（`in progress` / `not started`）**：工作台控件与基础设施（`RFC-0028`：`MenuBar`/`ToolBar`/`StatusBar`/`CommandPalette`/键位/撤销栈/设置存储）、macOS 原生全局菜单（`NSMenu`）与其余桌面集成、`Lunivect::Inspect`、扩展专业控件与验证应用、**OpenGL ES 3.0 / 桌面 GL 3.3 后端**、**Android/iOS 移动端适配**、非 Windows 无障碍桥与 Windows ARM64。详见 [docs/status/feature-matrix.md](docs/status/feature-matrix.md)。
+- **已有（`done (CI)`）**：Core、Image、Platform（含多格式 MIME 与 BMP 图片剪贴板、对外拖放、系统托盘、系统偏好与 Locale/RTL、macOS 原生全局 `NSMenu`）、App、GPU（D3D11 / **D3D12** / Vulkan / Metal，含深度/MSAA/Cube/计算/间接绘制）、Render2D、**Render3D / Scene3D / Ext::ModelImport（glTF 2.0 + OBJ）**、Text（多脚本 + COLRv1 彩色 Emoji）、Animation、Layout（`.lnvl`/`.lnvlb`/`layoutc`/`lnvl-ls`）、Audio、Media、Game2D，以及 UI **39 个实体内置控件**（`metadata/widgets/` 共 41 个类，含抽象基类 `Node`/`Control`；包含 100 万行虚拟化与后台排序 `TableView`、10 万节点 `TreeView`、`PropertyGrid`、`DockSpace`［布局树/序列化/浮动窗落地中］、`TextArea`、`ComboBox`、`SpinBox`、`RichText`、`Toast` 与 Windows UIA 富文本）。
+- **未完成（`in progress` / `not started`）**：工作台控件与基础设施（`RFC-0028`：`MenuBar`/`ToolBar`/`StatusBar`/`CommandPalette`/键位/设置存储；撤销栈 `LnvUndoStack` 已合入）、`DockSpace` 跨窗拖拽撕裂/拖回、`Lunivect::Inspect`、扩展专业控件与验证应用、**OpenGL ES 3.0 / 桌面 GL 3.3 后端**（`in progress`：Render2D/Render3D/嵌入 API 已合入）、**Android 移动端适配**（`in progress`）与 iOS 适配、非 Windows 无障碍桥与 Windows ARM64。详见 [docs/status/feature-matrix.md](docs/status/feature-matrix.md)。
 
 ## Where to start
 

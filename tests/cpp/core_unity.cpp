@@ -21,3 +21,4 @@
 #include "../../src/core/native.c"
 #include "../../src/core/event.c"
 #include "../../src/core/context.c"
+#include "../../src/core/undo.c"

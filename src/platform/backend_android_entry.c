@@ -52,6 +52,7 @@ static void lnv_agdk_set_ime_editor_info_(void *activity, uint32_t input_type,
                                   (enum GameTextInputType)input_type,
                                   (enum GameTextInputActionType)action_id,
                                   (enum GameTextInputImeOptions)ime_options);
+    GameActivity_restartInput((GameActivity *)activity);
 }
 
 static void lnv_agdk_set_text_input_state_(void *activity, const char *mutf8, int32_t mutf8_len,

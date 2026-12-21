@@ -46,11 +46,45 @@
     - `ScrollView` 内 `TextArea` 连续多行输入（含换行）：`sv` 滚动 `off=0.0 → 49.2`，光标始终位于键盘上方（`rect.y=333..335`），每次仅走 `caret_only`。
     - 无弹层、`has_back_stack == false` 按 `KEYCODE_BACK` 进入后台（`DID_ENTER_BACKGROUND count=1`），PID 不变；切回前台后 `boot=1`、`"你好"` 保留，且 `FOCUS_GAINED` 恢复 `android_ime set_state rev=4 len=6 sel=[6,6]`（不再被 `rev=0` 清空）。
   - **Android 16 手机（API 36，Adreno 750，Vulkan）**：
-    - `BackStack: OFF` 点击切换为 `ON` → `KEYCODE_BACK` 收到 `UI_BACK phase=1`（start）及 `phase=0 consume=1`（commit），留在前台，PID 不变（注：通过 `adb shell input keyevent KEYCODE_BACK` 触发时观察到两次相隔 2 ms 的 `phase=0` commit，待后续在物理手势下核查是否重复派发）。
+    - `BackStack: OFF` 点击切换为 `ON` → `KEYCODE_BACK` 收到 `UI_BACK phase=1`（start）及 `phase=0 consume=1`（commit），留在前台，PID 不变（重复 `phase=0` 已在下述审查跟进中修复）。
     - 打开 `ComboBox` → `set_intercept=1` → `KEYCODE_BACK` 仅关闭弹层（`set_intercept=0`）。
     - 底部 `TextField` 获焦后软键盘弹起（`ime_bottom=249.1`），`hit_tf_bot_y` 由 `375.4` 上移至 `151.4`（`caret_only`，未重调 `set_state`）；输入 `Hello`、退格、补 `o` 得到 `'Hello'`（零 `TEXT_INPUT`/`TEXT_EDITING`）；收起键盘后恢复 `375.4`。
     - `MAIN+LAUNCHER` 启动下无弹层、`has_back_stack == false` 按 `KEYCODE_BACK` 退至后台（`SURFACE_DESTROYED`，PID 不变，未触发 `TERMINATING`）；非 `MAIN+LAUNCHER` 的 `am start -n` 启动下 API 36 默认行为会销毁 Activity。
     - 横屏画面受 `KI-1001`（Vulkan `preTransform`）影响旋转 90° 错位，已单独登记，不影响上述逻辑与日志核验。
+
+## 审查跟进（2026-12-21：API 33+ 双 `LNV_BACK_COMMIT` 修复）
+
+- **根因**：`lnv_and_cb_key_` 此前未区分 API 33+ `OnBackInvokedCallback` 是否已成功注册，只要 `back_intercept == true`，`KEYCODE_BACK` 抬起时就推一次 `LNV_BACK_COMMIT`，而 `LnvBackHelper` 的回调又通过 `nativeOnBack` 推一次，导致 Android 16 上一次返回触发两次 `phase=0`。
+- **修复**：
+  - `src/platform/android/java/org/lunivect/platform/LnvBackHelper.java`：新增 `nativeOnBackCallbackState(long bridgeId, boolean registered)`；在 `registerOnBackInvokedCallback` 成功后上报 `true`，在注销、`isDestroyed()`、`disp == null` 或注册抛异常时上报 `false`。
+  - `src/platform/backend_android.c` & `src/platform/platform_internal.h`：新增 `LnvAndroidBridge_::back_cb_registered`、`lnv_and_back_native_on_cb_state_`（`RegisterNatives` 注册 2 个方法）与纯 C 判定辅助 `lnv_and_should_emit_key_back_commit_(back_intercept, back_cb_registered, is_down)`。API 33+ 回调已注册时仍消费 `KEYCODE_BACK`（返回 `true`）但不再推送消息；API 26–32 或注册失败时回退由按键抬起推送一次 `LNV_BACK_COMMIT`。
+  - `tests/platform/test_platform_host.c`：扩充纯 C 辅助测试，覆盖全部标志组合及“回调已注册 + `KEYCODE_BACK` 按下/抬起仅 1 条 COMMIT”与“回退路径仅 1 条 COMMIT”。
+- **验证结果**：
+  - `win-msvc-debug` 与 `win-clang-debug`：`lnv_platform_tests platform.host.` **33/33 通过**，`lnv_all_cpp_unity` 编译通过。
+  - `examples/android-hello` 离线 Debug APK（Gradle 输出外置 `D:\LnvBuild\neon\and-p2b\`）：`BUILD SUCCESSFUL in 34s`，`check_16k_alignment.py --require-abi arm64-v8a` 通过（1 个 ELF 镜像）。
+  - 双真机复测（`adb shell input keyevent KEYCODE_BACK`，`MAIN+LAUNCHER --ez ui_mode true`，测完均已卸载并删除临时 APK）：
+    - **Android 16 手机（API 36）**：`BackStack ON` 连续两次 `KEYCODE_BACK` 均严格收到 **1 次 `phase=0`**（`commits=1 consumed=1`）；打开 `ComboBox` 后按返回由 UI 内部消费关弹层（应用 `phase=0` 为 `0`，未退后台）；备注：`BackStack OFF`（`set_intercept=0` 注销回调）后本次在 `MAIN+LAUNCHER` 启动下亦观察到系统先触发 `SURFACE_DESTROYED` / `DID_ENTER_BACKGROUND` 再触发 `TERMINATING`（OS 默认退出根 Activity，未擅自改动 `app.c` 的 `want` 规则，已在 PR 评论如实说明）。
+    - **Android 13 平板（API 33）**：`BackStack ON` 连续两次 `KEYCODE_BACK` 均严格收到 **1 次 `phase=0`**；打开 `ComboBox` 后按返回仅关弹层（应用 `phase=0` 为 `0`，`bg=0`）；`BackStack OFF` 按返回进入后台（`pid` 保留，`bg=True`，`term=False`）。
+
+## 审查跟进（2026-12-21：`42#10` `TextArea` 大文档镜像截断丢字与 `42#17` 软键盘动作键）
+
+- **问题 1（`KI-1003` / `42#10`）**：
+  - `src/platform/platform_internal.h`、`src/platform/backend_android.c`：接收缓冲扩大为 `LNV_AND_IME_RECV_MAX_BYTES_ = 2 * LNV_TEXT_INPUT_MAX_MIRROR_BYTES`（`8192`），`LNV_AND_IME_MAX_MUTF8_BYTES_` 扩大为 `16384`（容纳 4 字节 UTF-8 在 CESU-8 下的 1.5x 膨胀）；新增不截断转换 `lnv_and_mutf8_to_utf8_checked_` 与 `lnv_and_ime_mirror_diff_checked_`，`LnvAndMsg_::ime_truncated` 标记回调超限，任一超限均丢弃该次编辑并调用 `lnv_and_reset_ime_to_mirror_`（`set_text_input_state`）复位 Java 端镜像，绝不把截断当成删除。
+  - `src/ui/widgets/widget_text_area.c`：镜像窗口目标上限降至 `3/4 * LNV_TEXT_INPUT_MAX_MIRROR_BYTES`（`3072` 字节）；非组合状态下镜像增长到 `>= 4096` 字节时重新滑窗。
+- **问题 2（`KI-1004` / `42#17`）**：
+  - `src/platform/backend_android.c`、`src/platform/platform_internal.h`：新增纯 C `lnv_and_compute_ime_editor_info_`，把 `LnvTextInputAction` / `LNV_TEXT_INPUT_SEARCH` 映射的 `IME_ACTION_*` 并入 `EditorInfo.imeOptions & IME_MASK_ACTION`（`0xFF`），并在光标-only 提前返回之前检查 `itype`/`action_id`/`opts` 变更，仅在发生变化时下发。
+  - `src/platform/backend_android_entry.c`：`lnv_agdk_set_ime_editor_info_` 在 `GameActivity_setImeEditorInfo` 后调用 `GameActivity_restartInput`（不修改 `LnvAndroidAgdkOps` ABI）。
+- **测试与演示**：
+  - `tests/platform/test_platform_host.c`：补充 4096B 镜像中间插入 1/2/3 字节字符、末尾 3 字节 `'中'` 完整保留、超限/截断拒绝，以及 `SEARCH`/`DONE`/`NEXT`/`SEND`/`GO`/`MULTILINE` 的 `imeOptions & 0xFF` 校验。
+  - `tests/ui/test_ui_events.c`：补充 5200B `TextArea` 镜像 `<= 3072B` 与中间插入后长度 `5200 -> 5203` 校验。
+  - `examples/android-hello`：新增 `--ez long_text true`（5200B `TextArea`，光标 2600；该模式下将顶部占位 `spacer` 缩为 `8` DIP 避免横屏裁出 `ScrollView`）与 `--ez search_ime true`（`LNV_TEXT_INPUT_SEARCH` + `LNV_TEXT_ACTION_SEARCH`）演示入口。
+- **验证结果**：
+  - `win-msvc-debug` & `win-clang-debug`：`platform.host.` **33/33 通过**，`ui.events.` **13/13 通过**，`lnv_all_cpp_unity` 编译通过。
+  - `examples/android-hello` 离线 Debug APK（NDK r30）：`BUILD SUCCESSFUL in 4s`，`check_16k_alignment.py --require-abi arm64-v8a`：`PASS: 16 KB alignment verified (1 ELF image(s))`。
+  - **Android 双真机复测**（root `pm install`，测完已卸载并删除临时 APK，未改系统设置/输入法）：
+    - **Android 16 手机（API 36，横屏 `2274x1080`）**：`5200B TextArea` 经 `adb shell input text` 逐字输入 `a`–`e`，`UI_TA len=` 严格递增 `5200 -> [5201, 5202, 5203, 5204, 5205]`；`search_ime` 模式下 `dumpsys input_method` 确认 `org.lunivect.hello` 的 `imeOptions=0x10000003`（`IME_ACTION_SEARCH = 3`）。
+    - **Android 13 平板（API 33，`2560x1600`）**：`5200B TextArea` 逐字输入 `a`–`e`，`UI_TA len=` 严格递增 `5200 -> [5201, 5202, 5203, 5204, 5205]`；`search_ime` 模式下 `dumpsys input_method` 确认 `org.lunivect.hello` 的 `imeOptions=0x10000003`（`IME_ACTION_SEARCH = 3`）。
+    - 备注：`42#17` 真机验证通过 `dumpsys input_method` 的 `EditorInfo.imeOptions` 位确认（未截图目视软键盘回车图标）。
 
 ## 未验证与后续
 

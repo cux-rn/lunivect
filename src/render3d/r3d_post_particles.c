@@ -719,7 +719,11 @@ LnvResult lnv_r3d_particles_dispatch_pending_(LnvRender3D *r3d, LnvGpuCommandBuf
         LnvGpuBindGroupEntry bg1;
         LnvGpuBindGroupDesc bgd;
         uint32_t groups;
-        if (ps == NULL || !ps->use_gpu_compute) continue;
+        if (ps == NULL) continue;
+        if (!ps->use_gpu_compute) {
+            ps->cpu_spawn_seeded = false;
+            continue;
+        }
         if (ps->pending_dt <= 0.0f && ps->pending_spawn == 0u) continue;
 
         if (!pass_open) {
@@ -916,7 +920,6 @@ LnvResult lnv_r3d_particles_record_draws_(LnvRender3D *r3d, LnvGpuCommandBuffer 
             LnvR3dPartBatchUbo_ batch;
             uint32_t batch_n = 0u;
             uint32_t p_idx;
-            ps->cpu_spawn_seeded = false;
             /* Zero-initialize so tail uploads never read uninitialized stack bytes (31#14). */
             memset(&batch, 0, sizeof(batch));
             for (p_idx = 0u; p_idx < ps->desc.max_particles; ++p_idx) {

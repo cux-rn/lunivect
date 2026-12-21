@@ -12,10 +12,10 @@
   - [Module animation](#module-animation) (59 functions, 40 types)
   - [Module app](#module-app) (29 functions, 11 types)
   - [Module audio](#module-audio) (46 functions, 36 types)
-  - [Module core](#module-core) (233 functions, 103 types)
+  - [Module core](#module-core) (246 functions, 110 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
-  - [Module gpu](#module-gpu) (102 functions, 93 types)
+  - [Module gpu](#module-gpu) (106 functions, 98 types)
   - [Module image](#module-image) (5 functions, 6 types)
   - [Module layout](#module-layout) (15 functions, 11 types)
   - [Module media](#module-media) (66 functions, 57 types)
@@ -813,9 +813,9 @@ LNV_API LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved
 
 ### Module core
 
-Headers: `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`
+Headers: `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/undo.h`
 
-Types: `LnvAllocator`, `LnvAllocStats`, `LnvTrackingHeader_`, `LnvTrackingAllocator`, `LnvLeakFn`, `LnvMemoryOrder`, `LnvAtomicU32`, `LnvAtomicU64`, `LnvAtomicPtr`, `LnvResult`, `LnvStr`, `LnvPanicHandler`, `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue`, `LnvContext`, `LnvContextDesc`, `LnvDiagCounter`, `LnvDiagKind`, `LnvDiagSample`, `LnvEventType`, `LnvKeyMods`, `LnvKey`, `LnvKeyEventData`, `LnvTextEventData`, `LnvTextEditingEventData`, `LnvTextReplaceEventData`, `LnvTextInputKind`, `LnvTextInputAction`, `LnvTextInputConfig`, `LnvPointerType`, `LnvPointerButton`, `LnvPointerEventData`, `LnvWindowEventData`, `LnvDropEventData`, `LnvDragAction`, `LnvDragOutEventData`, `LnvFileDialogEventData`, `LnvMemoryPressureLevel`, `LnvLowMemoryEventData`, `LnvBackPhase`, `LnvBackEdge`, `LnvBackEventData`, `LnvTrayEventData`, `LnvAppMenuRole`, `LnvAppMenuEventData`, `LnvUserEventData`, `LnvEvent`, `LnvSystemCursor`, `LnvWindowHit`, `LnvFile`, `LnvFileSystem`, `LnvDirFileSystem`, `LnvFileView`, `LnvJobPriority`, `LnvJobFn`, `LnvJobGroup`, `LnvJob`, `LnvJobExecutor`, `LnvJobPool`, `LnvJobPoolDesc`, `LnvJobRangeFn`, `LnvLogLevel`, `LnvLogRecord`, `LnvLogSink`, `LnvLogEvent`, `LnvLogRing`, `LnvVec2`, `LnvVec3`, `LnvVec4`, `LnvQuat`, `LnvRect`, `LnvInsets`, `LnvMat3`, `LnvMat4`, `LnvColor`, `LnvColor8`, `LnvArenaBlock_`, `LnvArena`, `LnvArenaMark`, `LnvPoolChunk_`, `LnvPool`, `LnvHandleTable`, `LnvNativeSurfaceKind`, `LnvNativeSurface`, `LnvPak`, `LnvPakBuilder`, `LnvPakOpenDesc`, `LnvPakEntryInfo`, `LnvPathVerb`, `LnvPathData`, `LnvStrBuf`, `LnvStrIntern`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvOnce`, `LnvThread`, `LnvThreadFn`, `LnvThreadPriority`, `LnvCpuInfo`, `LnvClockMap`
+Types: `LnvAllocator`, `LnvAllocStats`, `LnvTrackingHeader_`, `LnvTrackingAllocator`, `LnvLeakFn`, `LnvMemoryOrder`, `LnvAtomicU32`, `LnvAtomicU64`, `LnvAtomicPtr`, `LnvResult`, `LnvStr`, `LnvPanicHandler`, `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue`, `LnvContext`, `LnvContextDesc`, `LnvDiagCounter`, `LnvDiagKind`, `LnvDiagSample`, `LnvEventType`, `LnvKeyMods`, `LnvKey`, `LnvKeyEventData`, `LnvTextEventData`, `LnvTextEditingEventData`, `LnvTextReplaceEventData`, `LnvTextInputKind`, `LnvTextInputAction`, `LnvTextInputConfig`, `LnvPointerType`, `LnvPointerButton`, `LnvPointerEventData`, `LnvWindowEventData`, `LnvDropEventData`, `LnvDragAction`, `LnvDragOutEventData`, `LnvFileDialogEventData`, `LnvMemoryPressureLevel`, `LnvLowMemoryEventData`, `LnvBackPhase`, `LnvBackEdge`, `LnvBackEventData`, `LnvTrayEventData`, `LnvAppMenuRole`, `LnvAppMenuEventData`, `LnvUserEventData`, `LnvEvent`, `LnvSystemCursor`, `LnvWindowHit`, `LnvFile`, `LnvFileSystem`, `LnvDirFileSystem`, `LnvFileView`, `LnvJobPriority`, `LnvJobFn`, `LnvJobGroup`, `LnvJob`, `LnvJobExecutor`, `LnvJobPool`, `LnvJobPoolDesc`, `LnvJobRangeFn`, `LnvLogLevel`, `LnvLogRecord`, `LnvLogSink`, `LnvLogEvent`, `LnvLogRing`, `LnvVec2`, `LnvVec3`, `LnvVec4`, `LnvQuat`, `LnvRect`, `LnvInsets`, `LnvMat3`, `LnvMat4`, `LnvColor`, `LnvColor8`, `LnvArenaBlock_`, `LnvArena`, `LnvArenaMark`, `LnvPoolChunk_`, `LnvPool`, `LnvHandleTable`, `LnvNativeSurfaceKind`, `LnvNativeSurface`, `LnvPak`, `LnvPakBuilder`, `LnvPakOpenDesc`, `LnvPakEntryInfo`, `LnvPathVerb`, `LnvPathData`, `LnvStrBuf`, `LnvStrIntern`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvOnce`, `LnvThread`, `LnvThreadFn`, `LnvThreadPriority`, `LnvCpuInfo`, `LnvClockMap`, `LnvUndoStack`, `LnvUndoPushFlags`, `LnvUndoCommandVtbl`, `LnvUndoCommandDesc`, `LnvUndoStateSnapshot`, `LnvUndoListenerFn`, `LnvUndoStackDesc`
 
 ```c
 LNV_API const LnvAllocator *lnv_default_allocator(void);;
@@ -1051,6 +1051,19 @@ LNV_API void lnv_clock_map_reset(LnvClockMap *m, int64_t h_ns, double x);;
 LNV_API void lnv_clock_map_observe(LnvClockMap *m, int64_t h_ns, double x);;
 LNV_API double lnv_clock_map_from_h(const LnvClockMap *m, int64_t h_ns);;
 LNV_API int64_t lnv_clock_map_to_h(const LnvClockMap *m, double x);;
+LNV_API LnvResult lnv_undo_stack_create(LnvContext *ctx, const LnvUndoStackDesc *desc, LnvUndoStack **out_stack);;
+LNV_API void lnv_undo_stack_destroy(LnvUndoStack *stack);;
+LNV_API LnvResult lnv_undo_stack_push(LnvUndoStack *stack, const LnvUndoCommandDesc *desc);;
+LNV_API LnvResult lnv_undo_stack_undo(LnvUndoStack *stack);;
+LNV_API LnvResult lnv_undo_stack_redo(LnvUndoStack *stack);;
+LNV_API LnvResult lnv_undo_stack_begin_group(LnvUndoStack *stack, const char *label_utf8);;
+LNV_API LnvResult lnv_undo_stack_end_group(LnvUndoStack *stack);;
+LNV_API LnvResult lnv_undo_stack_abort_group(LnvUndoStack *stack);;
+LNV_API void lnv_undo_stack_seal_merge(LnvUndoStack *stack);;
+LNV_API LnvResult lnv_undo_stack_set_clean(LnvUndoStack *stack);;
+LNV_API LnvResult lnv_undo_stack_clear(LnvUndoStack *stack);;
+LNV_API LnvResult lnv_undo_stack_state(const LnvUndoStack *stack, LnvUndoStateSnapshot *out_state);;
+LNV_API LnvResult lnv_undo_stack_set_listener(LnvUndoStack *stack, LnvUndoListenerFn fn, void *user);;
 ```
 
 ### Module ext_model_import
@@ -1159,9 +1172,9 @@ LNV_API LnvResult lnv_g2d_sfx_play(LnvG2dSfxPool *pool, LnvG2dSfx sfx, float gai
 
 ### Module gpu
 
-Headers: `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_d3d12.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h`
+Headers: `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_d3d12.h`, `lunivect/gpu_gles3.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h`
 
-Types: `LnvGpuNative`, `LnvGpuObjectType`, `LnvGpuCmdType`, `LnvGpuPassAttachment`, `LnvGpuPassDepthAttachment`, `LnvGpuCopyTexture`, `LnvGpuResolvedBinding`, `LnvGpuCmd`, `LnvGpuBackendInterface`, `LnvGpuDevice`, `LnvGpuSwapchain`, `LnvGpuCommandBuffer`, `LnvGpuBuffer`, `LnvGpuTexture`, `LnvGpuSampler`, `LnvGpuShader`, `LnvGpuPipeline`, `LnvGpuComputePipeline`, `LnvGpuBackend`, `LnvGpuFormat`, `LnvGpuFormatInfo`, `LnvGpuFormatFeatures`, `LnvGpuShaderFormat`, `LnvGpuPresentMode`, `LnvGpuDeviceDesc`, `LnvGpuFeatureFlags`, `LnvGpuCaps`, `LnvGpuFrameInfo`, `LnvGpuTransient`, `LnvGpuBufferUsage`, `LnvGpuMemory`, `LnvGpuBufferDesc`, `LnvGpuTextureUsage`, `LnvGpuTextureDimension`, `LnvGpuTextureDesc`, `LnvGpuTextureData`, `LnvGpuTextureRegion`, `LnvYuvPixelLayout`, `LnvColorMatrix`, `LnvColorRange`, `LnvColorTransfer`, `LnvYuvColorSpace`, `LnvGpuYuvFrame`, `LnvGpuFilter`, `LnvGpuAddressMode`, `LnvGpuCompareOp`, `LnvGpuSamplerDesc`, `LnvGpuShaderStage`, `LnvGpuBindingKind`, `LnvGpuShaderFlags`, `LnvGpuBindingDecl`, `LnvGpuShaderDesc`, `LnvGpuVertexFormat`, `LnvGpuVertexStep`, `LnvGpuVertexBufferLayout`, `LnvGpuVertexAttribute`, `LnvGpuTopology`, `LnvGpuCullMode`, `LnvGpuFrontFace`, `LnvGpuBlendFactor`, `LnvGpuBlendOp`, `LnvGpuBlendState`, `LnvGpuColorTarget`, `LnvGpuStencilOp`, `LnvGpuStencilFaceState`, `LnvGpuDepthStencilState`, `LnvGpuPipelineDesc`, `LnvGpuComputePipelineDesc`, `LnvGpuSwapchainDesc`, `LnvGpuLoadOp`, `LnvGpuStoreOp`, `LnvGpuColorAttachment`, `LnvGpuDepthStencilAttachment`, `LnvGpuRenderPassDesc`, `LnvGpuIndexFormat`, `LnvGpuBindGroupEntry`, `LnvGpuBindGroupDesc`, `LnvGpuDrawIndirectArgs`, `LnvGpuDrawIndexedIndirectArgs`, `LnvGpuDispatchIndirectArgs`, `LnvGpuTimingScope`, `LnvGpuFrameTiming`, `LnvGpuD3D11Import`, `LnvGpuD3D11TextureImport`, `LnvGpuD3D11TexturePlaneImport`, `LnvGpuD3D12Import`, `LnvGpuD3D12TextureImport`, `LnvGpuD3D12TexturePlaneImport`, `LnvGpuMetalImport`, `LnvGpuMetalTextureImport`, `LnvGpuVulkanImport`, `LnvGpuVulkanImageImport`, `LnvGpuVulkanAhbPlaneImport`
+Types: `LnvGpuNative`, `LnvGpuObjectType`, `LnvGpuCmdType`, `LnvGpuPassAttachment`, `LnvGpuPassDepthAttachment`, `LnvGpuCopyTexture`, `LnvGpuResolvedBinding`, `LnvGpuCmd`, `LnvGpuBackendInterface`, `LnvGpuDevice`, `LnvGpuSwapchain`, `LnvGpuCommandBuffer`, `LnvGpuBuffer`, `LnvGpuTexture`, `LnvGpuSampler`, `LnvGpuShader`, `LnvGpuPipeline`, `LnvGpuComputePipeline`, `LnvGpuBackend`, `LnvGpuFormat`, `LnvGpuFormatInfo`, `LnvGpuFormatFeatures`, `LnvGpuShaderFormat`, `LnvGpuPresentMode`, `LnvGpuDeviceDesc`, `LnvGpuFeatureFlags`, `LnvGpuCaps`, `LnvGpuFrameInfo`, `LnvGpuTransient`, `LnvGpuBufferUsage`, `LnvGpuMemory`, `LnvGpuBufferDesc`, `LnvGpuTextureUsage`, `LnvGpuTextureDimension`, `LnvGpuTextureDesc`, `LnvGpuTextureData`, `LnvGpuTextureRegion`, `LnvYuvPixelLayout`, `LnvColorMatrix`, `LnvColorRange`, `LnvColorTransfer`, `LnvYuvColorSpace`, `LnvGpuYuvFrame`, `LnvGpuFilter`, `LnvGpuAddressMode`, `LnvGpuCompareOp`, `LnvGpuSamplerDesc`, `LnvGpuShaderStage`, `LnvGpuBindingKind`, `LnvGpuShaderFlags`, `LnvGpuBindingDecl`, `LnvGpuShaderDesc`, `LnvGpuVertexFormat`, `LnvGpuVertexStep`, `LnvGpuVertexBufferLayout`, `LnvGpuVertexAttribute`, `LnvGpuTopology`, `LnvGpuCullMode`, `LnvGpuFrontFace`, `LnvGpuBlendFactor`, `LnvGpuBlendOp`, `LnvGpuBlendState`, `LnvGpuColorTarget`, `LnvGpuStencilOp`, `LnvGpuStencilFaceState`, `LnvGpuDepthStencilState`, `LnvGpuPipelineDesc`, `LnvGpuComputePipelineDesc`, `LnvGpuSwapchainDesc`, `LnvGpuLoadOp`, `LnvGpuStoreOp`, `LnvGpuColorAttachment`, `LnvGpuDepthStencilAttachment`, `LnvGpuRenderPassDesc`, `LnvGpuIndexFormat`, `LnvGpuBindGroupEntry`, `LnvGpuBindGroupDesc`, `LnvGpuDrawIndirectArgs`, `LnvGpuDrawIndexedIndirectArgs`, `LnvGpuDispatchIndirectArgs`, `LnvGpuTimingScope`, `LnvGpuFrameTiming`, `LnvGpuD3D11Import`, `LnvGpuD3D11TextureImport`, `LnvGpuD3D11TexturePlaneImport`, `LnvGpuD3D12Import`, `LnvGpuD3D12TextureImport`, `LnvGpuD3D12TexturePlaneImport`, `LnvGpuGles3ImportFlags`, `LnvGpuGles3GetProcAddress`, `LnvGpuGles3Import`, `LnvGpuGles3TextureImport`, `LnvGpuGles3FboImport`, `LnvGpuMetalImport`, `LnvGpuMetalTextureImport`, `LnvGpuVulkanImport`, `LnvGpuVulkanImageImport`, `LnvGpuVulkanAhbPlaneImport`
 
 ```c
 LNV_API LnvResult lnv_gpu_device_create_custom(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const LnvGpuBackendInterface *backend, void *backend_self, LnvGpuDevice **out_device);;
@@ -1252,6 +1265,10 @@ LNV_API LnvResult lnv_gpu_texture_import_d3d12(LnvGpuDevice *device, const LnvGp
 LNV_API LnvResult lnv_gpu_texture_import_d3d12_plane(LnvGpuDevice *device, const LnvGpuD3D12TexturePlaneImport *import, LnvGpuTexture *out_texture);;
 LNV_API struct ID3D12Device *lnv_gpu_d3d12_device(const LnvGpuDevice *device);;
 LNV_API struct ID3D12CommandQueue *lnv_gpu_d3d12_command_queue(const LnvGpuDevice *device);;
+LNV_API LnvResult lnv_gpu_device_import_gles3(LnvContext *ctx, const LnvGpuGles3Import *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);;
+LNV_API LnvResult lnv_gpu_device_restore_gles3(LnvGpuDevice *device, const LnvGpuGles3Import *import);;
+LNV_API LnvResult lnv_gpu_texture_import_gles3(LnvGpuDevice *device, const LnvGpuGles3TextureImport *import, LnvGpuTexture *out_texture);;
+LNV_API LnvResult lnv_gpu_texture_import_gles3_fbo(LnvGpuDevice *device, const LnvGpuGles3FboImport *import, LnvGpuTexture *out_texture);;
 LNV_API LnvResult lnv_gpu_device_import_metal(LnvContext *ctx, const LnvGpuMetalImport *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);;
 LNV_API LnvResult lnv_gpu_metal_set_command_buffer(LnvGpuDevice *device, void *command_buffer);;
 LNV_API LnvResult lnv_gpu_device_restore_metal(LnvGpuDevice *device, const LnvGpuMetalImport *import);;

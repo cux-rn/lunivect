@@ -6,6 +6,7 @@
 #include "lnv_test.h"
 
 #include <lunivect/ui.h>
+#include <lunivect/ui_pro.h>
 
 #include <math.h>
 #include <stdlib.h>
@@ -2055,6 +2056,37 @@ static void test_mobile_soft_keyboard_mirror(void)
     LNV_CHECK_OK(lnv_node_get(ui, ta, LNV_PROP_TEXT, &v));
     LNV_CHECK_EQ_U64(v.u.str.len, 20u);
     LNV_CHECK(memcmp(v.u.str.ptr, "ABCDEFGHIJ\nLMNOPQRST", 20u) == 0);
+
+    /* 5. Regression for 42#10: >4096B TextArea mirror reserves headroom (<= 3072B) and
+     * mid-document insertions strictly grow length without losing trailing bytes. */
+    {
+        char doc5k[5201];
+        size_t ta_len = 0u;
+        uint32_t mid;
+        memset(doc5k, 'k', 5200u);
+        doc5k[5200u] = '\0';
+        LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_OK(lnv_text_area_set_text(ui, ta, doc5k, 5200u));
+        LNV_CHECK_OK(lnv_node_focus(ui, ta, LNV_FOCUS_PROGRAM));
+        LNV_CHECK(spy.last_cfg.mirror_len > 0u);
+        LNV_CHECK(spy.last_cfg.mirror_len <= (LNV_TEXT_INPUT_MAX_MIRROR_BYTES * 3u) / 4u);
+        rev = spy.last_cfg.revision;
+        mid = spy.last_cfg.mirror_len / 2u;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_REPLACE;
+        ev.u.text_replace.revision = rev;
+        ev.u.text_replace.replace_start = mid;
+        ev.u.text_replace.replace_end = mid;
+        ev.u.text_replace.selection_start = mid + 3u;
+        ev.u.text_replace.selection_end = mid + 3u;
+        ev.u.text_replace.composing_start = -1;
+        ev.u.text_replace.composing_end = -1;
+        ev.u.text_replace.text = "XYZ";
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        step_frame(ui, 400.0f, 300.0f, 110 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_text_area_byte_length(ui, ta, &ta_len));
+        LNV_CHECK_EQ_U64((uint64_t)ta_len, 5203u);
+    }
 
     lnv_ui_destroy(ui);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
