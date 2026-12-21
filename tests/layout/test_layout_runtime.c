@@ -3158,19 +3158,18 @@ static void test_b4_i_vm_scratch_limit(void)
     LnvLayoutInstance *inst = NULL;
     LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
     LnvResult eval_err = LNV_OK;
+    static const char src[] =
+        "--! lnvl 1\n{ Column; { Text; text = bind \""
+        "upper(upper(upper(upper(upper(upper(upper(upper(upper(upper("
+        "upper(upper(upper(upper(upper(upper(upper(upper(upper(upper("
+        "s"
+        "))))))))))))))))))))"
+        "\"; }; }\n";
     char big[60001];
-    char src[2048];
-    int pos = 0, i;
     LnvValue v;
 
     memset(big, 'a', 60000u);
     big[60000u] = '\0';
-    pos += snprintf(src + pos, sizeof(src) - (size_t)pos,
-                    "--! lnvl 1\n{ Column; { Text; text = bind \"");
-    for (i = 0; i < 20; ++i) pos += snprintf(src + pos, sizeof(src) - (size_t)pos, "upper(");
-    pos += snprintf(src + pos, sizeof(src) - (size_t)pos, "s");
-    for (i = 0; i < 20; ++i) pos += snprintf(src + pos, sizeof(src) - (size_t)pos, ")");
-    pos += snprintf(src + pos, sizeof(src) - (size_t)pos, "\"; }; }\n");
 
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
     LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
