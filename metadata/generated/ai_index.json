@@ -163,6 +163,7 @@
       "summary": "Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list.",
       "properties": [
         "selectedIndex",
+        "text",
         "placeholder",
         "editable",
         "filterable",
@@ -586,7 +587,8 @@
         "onSelectionChange",
         "onItemActivate",
         "onScroll",
-        "onSortRequest"
+        "onSortRequest",
+        "onColumnStateChange"
       ]
     },
     {
@@ -671,7 +673,8 @@
       ],
       "events": [
         "onClick",
-        "onClose"
+        "onClose",
+        "onToastAction"
       ]
     },
     {

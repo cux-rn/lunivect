@@ -1509,7 +1509,7 @@ static void test_multiwindow_metadata_and_mixed_dpi(void)
         LNV_CHECK(cx.window_always_on_top);
         LNV_CHECK(cx.window_parent_modal);
     }
-    LNV_CHECK(cx.clipboard_mime && !cx.outgoing_dnd && !cx.tray && !cx.app_menu && !cx.system_prefs && !cx.system_locale);
+    LNV_CHECK(cx.clipboard_mime && !cx.outgoing_dnd && !cx.tray && !cx.app_menu && !cx.system_prefs && cx.system_locale);
 
     /* 2. Old-ABI LnvPlatformWindowDesc size compatibility. */
     {
@@ -2685,6 +2685,58 @@ static void test_report_size_oom(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+static void test_preferred_locales_and_event_sdl3(void)
+{
+    SdlFx f;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    const char *prev_hint;
+    char saved_hint[256];
+    bool had_hint = false;
+    LnvStrBuf sb;
+    uint32_t cnt = 0u;
+    SDL_Event s;
+    LnvEvent e;
+
+    prev_hint = SDL_GetHint(SDL_HINT_PREFERRED_LOCALES);
+    if (prev_hint != NULL) {
+        size_t n = strlen(prev_hint);
+        if (n >= sizeof(saved_hint)) n = sizeof(saved_hint) - 1u;
+        memcpy(saved_hint, prev_hint, n);
+        saved_hint[n] = '\0';
+        had_hint = true;
+    }
+
+    SFX_INIT(&f);
+    LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+    LNV_CHECK(cx.system_locale);
+
+    lnv_strbuf_init(&sb, NULL);
+    LNV_CHECK(SDL_SetHint(SDL_HINT_PREFERRED_LOCALES, "ar_EG,en_US,ar_EG"));
+    LNV_CHECK_OK(lnv_platform_preferred_locales(f.p, &sb, &cnt));
+    LNV_CHECK_EQ_U64(cnt, 2u);
+    LNV_CHECK_EQ_U64(sb.len, 12u);
+    LNV_CHECK(memcmp(sb.data, "ar-EG\0en-US\0", 12u) == 0);
+    LNV_CHECK_EQ_U64(lnv_platform_default_text_direction(f.p), LNV_LOCALE_DIRECTION_RTL);
+
+    sb.len = 0u;
+    LNV_CHECK(SDL_SetHint(SDL_HINT_PREFERRED_LOCALES, "ar_Latn_EG,he_IL"));
+    LNV_CHECK_OK(lnv_platform_preferred_locales(f.p, &sb, &cnt));
+    LNV_CHECK_EQ_U64(cnt, 2u);
+    LNV_CHECK(strcmp(sb.data, "ar-Latn-EG") == 0);
+    LNV_CHECK_EQ_U64(lnv_platform_default_text_direction(f.p), LNV_LOCALE_DIRECTION_LTR);
+    lnv_strbuf_destroy(&sb);
+
+    drain(&f);
+    SDL_zero(s);
+    s.type = SDL_EVENT_LOCALE_CHANGED;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+    LNV_CHECK(wait_for(&f, LNV_EVENT_LOCALE_CHANGED, 2000, &e));
+
+    if (had_hint) (void)SDL_SetHint(SDL_HINT_PREFERRED_LOCALES, saved_hint);
+    else (void)SDL_ResetHint(SDL_HINT_PREFERRED_LOCALES);
+    sfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -2708,6 +2760,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.multiwindow_metadata_and_mixed_dpi", test_multiwindow_metadata_and_mixed_dpi},
     {"conformance.platform.deep_parent_chain_detach_failure", test_deep_parent_chain_detach_failure},
     {"conformance.platform.cross_window_ime_sdl3", test_cross_window_ime_sdl3},
+    {"conformance.platform.preferred_locales_and_event", test_preferred_locales_and_event_sdl3},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif

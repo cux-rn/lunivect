@@ -150,7 +150,7 @@ LNV_API LnvResult lnv_combo_box_set_items(LnvUi *ui, LnvNode node,
  */
 LNV_API LnvResult lnv_combo_box_set_open(LnvUi *ui, LnvNode node, bool open);
 
-/* ==== Toast (RFC-0023 §2.3) ================================================================== */
+/* ==== Toast (RFC-0023 §2.3 & §11) ============================================================ */
 
 typedef uint32_t LnvToastSeverity;
 #define LNV_TOAST_INFO    0u
@@ -160,6 +160,18 @@ typedef uint32_t LnvToastSeverity;
 
 /* Sentinel: choose LNV_LIVE_ASSERTIVE for error severity, LNV_LIVE_POLITE otherwise. */
 #define LNV_TOAST_LIVE_AUTO UINT32_MAX
+
+/**
+ * Event payload for `LNV_UI_EVENT_TOAST_ACTION` and Toast `LNV_UI_EVENT_CLOSE` (RFC-0023 §11).
+ * `reason` is populated on `LNV_UI_EVENT_CLOSE` (0=timeout, 1=user, 2=action, 3=api, 4=evicted);
+ * `reason` is 0 on `LNV_UI_EVENT_TOAST_ACTION`.
+ * @stability experimental
+ */
+typedef struct LnvToastEventArgs {
+    uint32_t size;
+    uint32_t reason;
+    uint64_t toast_id;
+} LnvToastEventArgs;
 
 typedef struct LnvToastDesc {
     uint32_t size;
@@ -188,17 +200,20 @@ LNV_INLINE LnvToastDesc lnv_toast_desc_default(void)
 
 /**
  * Push a toast notification into a Toast host node and optionally return its unique ID.
+ * When `maxVisible` is exceeded, evicts the oldest non-error toast (or oldest overall) and emits
+ * `LNV_UI_EVENT_CLOSE` with `LnvToastEventArgs::reason == 4` (evicted).
  * @thread ui-thread
  * @ownership Borrows `ui` and `desc` strings (copied into ui-owned storage); writes `*out_toast_id` if non-NULL.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,
- *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
                                       uint64_t *out_toast_id);
 
 /**
- * Dismiss a specific active or queued toast notification by ID.
+ * Dismiss a specific active or queued toast notification by ID, emitting `LNV_UI_EVENT_CLOSE`
+ * with `LnvToastEventArgs::reason == 3` (API dismiss).
  * @thread ui-thread
  * @ownership Borrows `ui`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_NOT_FOUND,
@@ -521,6 +536,23 @@ typedef struct LnvTableSortRequestArgs {
 typedef int (*LnvTableSortCmpFn)(uint32_t a_row, uint32_t b_row, void *user);
 typedef void (*LnvTableSortDoneFn)(void *user, LnvResult status, uint64_t expected_epoch);
 
+typedef struct LnvTableColumnState {
+    uint32_t size;       /* = sizeof(LnvTableColumnState) */
+    uint32_t column_id;
+    float width_dip;
+    bool hidden;
+} LnvTableColumnState;
+
+LNV_INLINE LnvTableColumnState lnv_table_column_state_default(void)
+{
+    LnvTableColumnState s;
+    s.size = (uint32_t)sizeof(LnvTableColumnState);
+    s.column_id = 0u;
+    s.width_dip = 120.0f;
+    s.hidden = false;
+    return s;
+}
+
 /**
  * Replace column definitions on `table_view` (validates unique `column_id` and width bounds atomically;
  * titles longer than `LNV_TABLE_MAX_TITLE_BYTES` are truncated on code-point boundaries).
@@ -532,6 +564,29 @@ typedef void (*LnvTableSortDoneFn)(void *user, LnvResult status, uint64_t expect
  */
 LNV_API LnvResult lnv_table_view_set_columns(LnvUi *ui, LnvNode table_view,
                                              const LnvTableColumnDesc *columns, uint32_t count);
+
+/**
+ * Query TableView column display order, widths, and visibility (RFC-0023 §11).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes up to `max` entries to `out` and total column count to optional `*out_total`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_table_view_get_column_states(const LnvUi *ui, LnvNode node,
+                                                   LnvTableColumnState *out, uint32_t max,
+                                                   uint32_t *out_total);
+
+/**
+ * Update TableView column display order, widths, and visibility atomically (RFC-0023 §11).
+ * Unknown column IDs are ignored; omitted existing columns stay in their prior relative order
+ * after the listed columns. On validation or allocation failure, existing state is unchanged.
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `states`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node,
+                                                   const LnvTableColumnState *states, uint32_t count);
 
 /**
  * Attach or detach the underlying `LnvListModel` row source (`NULL` clears).

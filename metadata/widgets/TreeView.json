@@ -9,7 +9,7 @@
   "focusable": true,
   "semantics": { "role": "tree" },
   "properties": [
-    { "name": "itemExtent", "type": "Float", "default": 28.0, "min": 8.0, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Fixed row height in DIP." },
+    { "name": "itemExtent", "type": "Float", "default": 28.0, "min": 0.0, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Fixed row height in DIP (aligned with ListView min; values below 8.0 are clamped to 8.0 at runtime)." },
     { "name": "indent", "type": "Float", "default": 18.0, "min": 4.0, "affects": ["arrange", "render"], "bindable": true, "doc": "Horizontal indentation per tree depth level in DIP." },
     { "name": "selectionMode", "type": "Enum", "default": "single", "values": ["none", "single", "multiple"], "affects": ["semantics"], "bindable": true, "doc": "Tree item selection policy." },
     { "name": "scrollOffset", "type": "Point", "default": [0.0, 0.0], "affects": ["arrange", "render"], "bindable": true, "animatable": true, "doc": "Current scroll offset in DIP." },

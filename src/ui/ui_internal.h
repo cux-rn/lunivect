@@ -583,6 +583,7 @@ struct LnvUi {
 
     /* Same-surface overlay popups (RFC-0011 §10) */
     LnvVec popups;               /* LnvUiPopupEntry_ (open order, bottom -> top) */
+    LnvNode popup_dismiss_anchor;/* anchor of light-dismiss popup closed during current POINTER_DOWN */
 
     /* Built-in hover Tooltip popup state (LNV_PROP_TOOL_TIP, T2-UI-02) */
     LnvNode tooltip_node;        /* lazily created reusable LNV_WIDGET_TOOLTIP */
@@ -737,6 +738,7 @@ bool lnv_ui_viewport_exists_(const LnvUi *ui, LnvViewportId viewport);
 float lnv_ui_effective_content_scale_(const LnvUi *ui, LnvNode node);
 void lnv_ui_viewport_set_ime_state_(LnvUi *ui, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
 void lnv_ui_viewport_record_focus_(LnvUi *ui, LnvNode focused_node);
+void lnv_uiev_resync_active_ime_rect_(LnvUi *ui);
 
 /* ui_value.c */
 LnvResult lnv_uival_pool_init_(LnvUiStrPool_ *pool, const LnvAllocator *alloc);
@@ -952,5 +954,6 @@ uint8_t lnv_wtv_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
 uint8_t lnv_wtb_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
 uint8_t lnv_wpg_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
 uint32_t lnv_wpg_auto_measure_runs_for_test_(const LnvUi *ui, LnvNode node);
+void lnv_wpg_format_value_for_test_(const LnvValue *v, char *buf, size_t cap);
 
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */

@@ -479,7 +479,10 @@ typedef struct LnvRender2DShaderDesc {
 /**
  * Create a custom fragment shader compiled with tools/shaderc's Render2D custom mode
  * (include/lunivect/shaders/render2d_custom.hlsli). Picks the entry in `desc->fragment` matching
- * the GPU device's shader format.
+ * the GPU device's shader format. Reflected `FrameParams` (group 0, binding 0) and `ClipTable`
+ * (group 0, binding 1) uniform buffer sizes must match the current template (32 B and 16,320 B,
+ * RFC-0022); shaders compiled against an older template are rejected with
+ * LNV_ERR_INVALID_ARGUMENT and must be recompiled.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (no entry for device format),
  *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
  * @ownership Caller owns the handle; destroy with lnv_render2d_shader_destroy before Render2D.

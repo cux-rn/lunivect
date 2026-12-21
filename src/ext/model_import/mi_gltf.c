@@ -13,19 +13,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct MiCgltfMemCtx_ {
-    const LnvAllocator *alloc;
-    uint64_t live_bytes;
-    uint64_t budget_bytes;
-} MiCgltfMemCtx_;
-
 typedef struct MiCgltfFileCtx_ {
-    const LnvAllocator *alloc;
+    LnvMiBudget_ *budget;
     const LnvFileSystem *fs;
     const char *base_dir;
     bool allow_external;
-    uint64_t ext_read_bytes;
-    uint64_t ext_budget_bytes;
+    uint64_t max_file_bytes;
 } MiCgltfFileCtx_;
 
 typedef struct MiCgltfHeader_ {
@@ -35,30 +28,32 @@ typedef struct MiCgltfHeader_ {
 
 static void *mi_cgltf_alloc_(void *user, cgltf_size size)
 {
-    MiCgltfMemCtx_ *m = (MiCgltfMemCtx_ *)user;
+    LnvMiBudget_ *b = (LnvMiBudget_ *)user;
     size_t total = 0u;
     MiCgltfHeader_ *hdr;
-    if (m == NULL || size == 0u) return NULL;
-    if (lnv_add_overflow_size((size_t)size, sizeof(MiCgltfHeader_), &total)) return NULL;
-    if ((uint64_t)total > m->budget_bytes || m->live_bytes > m->budget_bytes - (uint64_t)total) return NULL;
-    hdr = (MiCgltfHeader_ *)lnv_alloc(m->alloc, total, 16u);
+    if (b == NULL || size == 0u) return NULL;
+    if (lnv_add_overflow_size((size_t)size, sizeof(MiCgltfHeader_), &total)) {
+        b->exceeded = true;
+        return NULL;
+    }
+    /* Allocate at 16-byte alignment; MiCgltfHeader_ is 2*sizeof(size_t) (8B on 32-bit, 16B on 64-bit),
+     * so returned base64/external buffers are always at least 8-byte aligned (>= 4B for cgltf reads). */
+    hdr = (MiCgltfHeader_ *)lnv_alloc(&b->iface, total, 16u);
     if (hdr == NULL) return NULL;
     hdr->req_size = (size_t)size;
     hdr->pad = 0u;
-    m->live_bytes += (uint64_t)total;
     return (void *)(hdr + 1);
 }
 
 static void mi_cgltf_free_(void *user, void *ptr)
 {
-    MiCgltfMemCtx_ *m = (MiCgltfMemCtx_ *)user;
+    LnvMiBudget_ *b = (LnvMiBudget_ *)user;
     MiCgltfHeader_ *hdr;
     size_t total;
-    if (ptr == NULL || m == NULL) return;
+    if (ptr == NULL || b == NULL) return;
     hdr = ((MiCgltfHeader_ *)ptr) - 1;
     total = hdr->req_size + sizeof(MiCgltfHeader_);
-    if (m->live_bytes >= (uint64_t)total) m->live_bytes -= (uint64_t)total;
-    lnv_free(m->alloc, hdr, total, 16u);
+    lnv_free(&b->iface, hdr, total, 16u);
 }
 
 static cgltf_result mi_cgltf_file_read_(const struct cgltf_memory_options *memory_options,
@@ -71,37 +66,51 @@ static cgltf_result mi_cgltf_file_read_(const struct cgltf_memory_options *memor
     char norm[1024];
     void *buf = NULL;
     size_t sz = 0u;
+    uint64_t ext_rem, budget_rem, max_read;
     LnvResult r;
-    if (fc == NULL || !fc->allow_external || fc->fs == NULL || path == NULL || size == NULL || data == NULL) {
+    if (fc == NULL || fc->budget == NULL || !fc->allow_external || fc->fs == NULL ||
+        path == NULL || size == NULL || data == NULL) {
         return cgltf_result_file_not_found;
     }
     /* cgltf already percent-decoded buffer.uri before calling file_options->read. */
     if (lnv_mi_sanitize_rel_path_(fc->base_dir, path, norm, sizeof(norm)) != LNV_OK) {
         return cgltf_result_file_not_found;
     }
-    if (fc->ext_read_bytes >= fc->ext_budget_bytes) return cgltf_result_out_of_memory;
-    r = lnv_mi_read_sandbox_file_(fc->fs, norm, fc->ext_budget_bytes - fc->ext_read_bytes,
-                                  fc->alloc, &buf, &sz);
+    if (fc->budget->ext_read_bytes >= fc->budget->ext_budget_bytes ||
+        fc->budget->live_bytes >= fc->budget->budget_bytes) {
+        fc->budget->exceeded = true;
+        return cgltf_result_out_of_memory;
+    }
+    ext_rem = fc->budget->ext_budget_bytes - fc->budget->ext_read_bytes;
+    budget_rem = fc->budget->budget_bytes - fc->budget->live_bytes;
+    max_read = ext_rem < fc->max_file_bytes ? ext_rem : fc->max_file_bytes;
+    if (budget_rem < max_read) max_read = budget_rem;
+    /* Read scratch buffer via inner allocator so the temporary copy into wrapped does not double-charge. */
+    r = lnv_mi_read_sandbox_file_(fc->fs, norm, max_read, fc->budget->inner, &buf, &sz);
     if (r != LNV_OK) {
-        return (r == LNV_ERR_OUT_OF_MEMORY || r == LNV_ERR_LIMIT_EXCEEDED) ?
+        if (r == LNV_ERR_LIMIT_EXCEEDED) {
+            fc->budget->exceeded = true;
+            return cgltf_result_out_of_memory;
+        }
+        return (r == LNV_ERR_OUT_OF_MEMORY) ?
             cgltf_result_out_of_memory : cgltf_result_file_not_found;
     }
     /* cgltf passes declared buffer.byteLength in *size (0 if unknown) and discards the written-back
      * length; short external files must fail here to prevent heap OOB reads on accessor access. */
     if (*size != 0u && (cgltf_size)sz < *size) {
-        if (buf != NULL) lnv_free(fc->alloc, buf, sz, 16u);
+        if (buf != NULL) lnv_free(fc->budget->inner, buf, sz, 16u);
         return cgltf_result_data_too_short;
     }
     {
         size_t alloc_sz = (*size != 0u) ? (size_t)(*size) : (sz > 0u ? sz : 1u);
         void *wrapped = mi_cgltf_alloc_(memory_options->user_data, alloc_sz);
         if (wrapped == NULL) {
-            if (buf != NULL) lnv_free(fc->alloc, buf, sz, 16u);
+            if (buf != NULL) lnv_free(fc->budget->inner, buf, sz, 16u);
             return cgltf_result_out_of_memory;
         }
         if (alloc_sz > 0u && buf != NULL) memcpy(wrapped, buf, alloc_sz);
-        if (buf != NULL) lnv_free(fc->alloc, buf, sz, 16u);
-        fc->ext_read_bytes += (uint64_t)alloc_sz;
+        if (buf != NULL) lnv_free(fc->budget->inner, buf, sz, 16u);
+        fc->budget->ext_read_bytes += (uint64_t)alloc_sz;
         *size = alloc_sz;
         *data = wrapped;
     }
@@ -165,27 +174,6 @@ static size_t mi_gltf_type_components_(cgltf_type t)
     }
 }
 
-/* Budgeted allocation/free helpers charged to MiCgltfMemCtx_ (32#3 animation & sparse temp buffers). */
-static void *mi_budget_alloc_(MiCgltfMemCtx_ *mctx, size_t bytes, size_t align)
-{
-    void *p;
-    if (mctx == NULL || bytes == 0u) return NULL;
-    if ((uint64_t)bytes > mctx->budget_bytes || mctx->live_bytes > mctx->budget_bytes - (uint64_t)bytes) {
-        return NULL;
-    }
-    p = lnv_alloc(mctx->alloc, bytes, align);
-    if (p != NULL) mctx->live_bytes += (uint64_t)bytes;
-    return p;
-}
-
-static void mi_budget_free_(MiCgltfMemCtx_ *mctx, void *ptr, size_t bytes, size_t align)
-{
-    if (ptr == NULL || mctx == NULL) return;
-    if (mctx->live_bytes >= (uint64_t)bytes) mctx->live_bytes -= (uint64_t)bytes;
-    else mctx->live_bytes = 0u;
-    lnv_free(mctx->alloc, ptr, bytes, align);
-}
-
 /* Overflow-safe validation of ALL bufferViews, accessors, and sparse sub-views (32#1, 32#2).
  * Must run both before cgltf_load_buffers (preventing stride wrap before loading) and after
  * cgltf_load_buffers (verifying loaded sparse indices against accessor->count). */
@@ -207,6 +195,9 @@ static LnvResult mi_gltf_validate_views_and_accessors_(const cgltf_data *data)
             (uint64_t)end > (uint64_t)bv->buffer->size) {
             return LNV_ERR_INVALID_DATA;
         }
+        if (bv->buffer->data != NULL && ((uintptr_t)bv->buffer->data & 3u) != 0u) {
+            return LNV_ERR_INVALID_DATA;
+        }
     }
 
     for (i = 0u; i < data->accessors_count; ++i) {
@@ -223,8 +214,18 @@ static LnvResult mi_gltf_validate_views_and_accessors_(const cgltf_data *data)
             return LNV_ERR_INVALID_DATA;
         }
         if (acc->buffer_view != NULL) {
+            size_t total_off = 0u;
             if ((uint64_t)acc->stride < (uint64_t)elem_sz) return LNV_ERR_INVALID_DATA;
             if ((uint64_t)acc->offset > (uint64_t)acc->buffer_view->size) return LNV_ERR_INVALID_DATA;
+            if (lnv_add_overflow_size((size_t)acc->buffer_view->offset, (size_t)acc->offset, &total_off) ||
+                (total_off % comp_sz) != 0u ||
+                ((size_t)acc->stride % comp_sz) != 0u) {
+                return LNV_ERR_INVALID_DATA;
+            }
+            if (acc->buffer_view->buffer->data != NULL &&
+                (((uintptr_t)acc->buffer_view->buffer->data & (uintptr_t)(comp_sz - 1u)) != 0u)) {
+                return LNV_ERR_INVALID_DATA;
+            }
             if (acc->count > 0u) {
                 size_t span = 0u, end = 0u;
                 if (lnv_mul_overflow_size((size_t)acc->stride, (size_t)(acc->count - 1u), &span) ||
@@ -240,6 +241,7 @@ static LnvResult mi_gltf_validate_views_and_accessors_(const cgltf_data *data)
             if ((uint64_t)sp->count > (uint64_t)acc->count) return LNV_ERR_INVALID_DATA;
             if (sp->count > 0u) {
                 size_t idx_comp_sz = mi_gltf_comp_size_(sp->indices_component_type);
+                size_t idx_total_off = 0u, val_total_off = 0u;
                 size_t idx_span = 0u, idx_end = 0u;
                 size_t val_packed = 0u, val_end = 0u;
                 size_t val_stride_span = 0u, val_stride_end = 0u;
@@ -255,6 +257,21 @@ static LnvResult mi_gltf_validate_views_and_accessors_(const cgltf_data *data)
                 if ((uint64_t)sp->indices_byte_offset > (uint64_t)SIZE_MAX ||
                     (uint64_t)sp->values_byte_offset > (uint64_t)SIZE_MAX ||
                     (uint64_t)sp->count > (uint64_t)SIZE_MAX) {
+                    return LNV_ERR_INVALID_DATA;
+                }
+                if (lnv_add_overflow_size((size_t)sp->indices_buffer_view->offset,
+                                          (size_t)sp->indices_byte_offset, &idx_total_off) ||
+                    (idx_total_off % idx_comp_sz) != 0u ||
+                    lnv_add_overflow_size((size_t)sp->values_buffer_view->offset,
+                                          (size_t)sp->values_byte_offset, &val_total_off) ||
+                    (val_total_off % comp_sz) != 0u ||
+                    ((size_t)acc->stride % comp_sz) != 0u) {
+                    return LNV_ERR_INVALID_DATA;
+                }
+                if ((sp->indices_buffer_view->buffer->data != NULL &&
+                     (((uintptr_t)sp->indices_buffer_view->buffer->data & (uintptr_t)(idx_comp_sz - 1u)) != 0u)) ||
+                    (sp->values_buffer_view->buffer->data != NULL &&
+                     (((uintptr_t)sp->values_buffer_view->buffer->data & (uintptr_t)(comp_sz - 1u)) != 0u))) {
                     return LNV_ERR_INVALID_DATA;
                 }
                 if (lnv_mul_overflow_size(idx_comp_sz, (size_t)sp->count, &idx_span) ||
@@ -306,7 +323,7 @@ static LnvResult mi_gltf_validate_views_and_accessors_(const cgltf_data *data)
 /* Read `elem_count` elements (up to `comps` floats per element) from `acc`, handling sparse
  * accessors safely via cgltf_accessor_unpack_floats into a budgeted buffer so sparse writer_index
  * can never exceed `elem_count`. */
-static LnvResult mi_gltf_read_floats_(MiCgltfMemCtx_ *mctx, const cgltf_accessor *acc,
+static LnvResult mi_gltf_read_floats_(LnvMiBudget_ *budget, const cgltf_accessor *acc,
                                       cgltf_size start_elem, cgltf_size elem_count,
                                       float *out_buf, size_t out_comps)
 {
@@ -342,17 +359,17 @@ static LnvResult mi_gltf_read_floats_(MiCgltfMemCtx_ *mctx, const cgltf_accessor
             got = cgltf_accessor_unpack_floats(acc, out_buf, full_floats);
             return (got == (cgltf_size)full_floats) ? LNV_OK : LNV_ERR_INVALID_DATA;
         }
-        tmp = (float *)mi_budget_alloc_(mctx, full_bytes, 4u);
-        if (tmp == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        tmp = (float *)lnv_alloc(&budget->iface, full_bytes, 4u);
+        if (tmp == NULL) return lnv_mi_budget_oom_err_(budget);
         got = cgltf_accessor_unpack_floats(acc, tmp, full_floats);
         if (got != (cgltf_size)full_floats) {
-            mi_budget_free_(mctx, tmp, full_bytes, 4u);
+            lnv_free(&budget->iface, tmp, full_bytes, 4u);
             return LNV_ERR_INVALID_DATA;
         }
         for (k = 0u; k < elem_count; ++k) {
             memcpy(out_buf + k * out_comps, tmp + (start_elem + k) * acc_comps, out_comps * sizeof(float));
         }
-        mi_budget_free_(mctx, tmp, full_bytes, 4u);
+        lnv_free(&budget->iface, tmp, full_bytes, 4u);
         return LNV_OK;
     }
 }
@@ -631,7 +648,7 @@ static void mi_gltf_decoded_destroy_(MiGltfDecoded_ *d)
     memset(d, 0, sizeof(*d));
 }
 
-static LnvResult mi_gltf_decode_image_bytes_(const LnvAllocator *alloc, const LnvMiResolvedOpts_ *opts,
+static LnvResult mi_gltf_decode_image_bytes_(LnvMiBudget_ *budget, const LnvMiResolvedOpts_ *opts,
                                              const cgltf_image *img, const LnvFileSystem *ext_fs,
                                              const char *base_dir, MiGltfDecImage_ *out_img)
 {
@@ -641,8 +658,8 @@ static LnvResult mi_gltf_decode_image_bytes_(const LnvAllocator *alloc, const Ln
         size_t sz = (size_t)img->buffer_view->size;
         if (sz == 0u) return LNV_ERR_INVALID_DATA;
         if ((uint64_t)sz > opts->max_file_bytes) return LNV_ERR_LIMIT_EXCEEDED;
-        out_img->bytes = (uint8_t *)lnv_alloc(alloc, sz, 16u);
-        if (!out_img->bytes) return LNV_ERR_OUT_OF_MEMORY;
+        out_img->bytes = (uint8_t *)lnv_alloc(&budget->iface, sz, 16u);
+        if (!out_img->bytes) return lnv_mi_budget_oom_err_(budget);
         memcpy(out_img->bytes, (const uint8_t *)img->buffer_view->buffer->data + img->buffer_view->offset, sz);
         out_img->size = sz;
         return LNV_OK;
@@ -654,7 +671,6 @@ static LnvResult mi_gltf_decode_image_bytes_(const LnvAllocator *alloc, const Ln
             size_t b64_len, pad = 0u, out_sz;
             void *decoded = NULL;
             cgltf_options tmp_opts;
-            MiCgltfMemCtx_ mctx;
             cgltf_result cr;
             if (comma == NULL || strstr(img->uri, ";base64,") == NULL) return LNV_ERR_INVALID_DATA;
             b64 = comma + 1;
@@ -672,33 +688,40 @@ static LnvResult mi_gltf_decode_image_bytes_(const LnvAllocator *alloc, const Ln
             if (out_sz == 0u) return LNV_ERR_INVALID_DATA;
             if ((uint64_t)out_sz > opts->max_file_bytes) return LNV_ERR_LIMIT_EXCEEDED;
 
+            /* Share the caller's unified memory budget (32#7). */
             memset(&tmp_opts, 0, sizeof(tmp_opts));
-            mctx.alloc = alloc;
-            mctx.live_bytes = 0u;
-            mctx.budget_bytes = opts->max_memory_budget_bytes;
             tmp_opts.memory.alloc_func = mi_cgltf_alloc_;
             tmp_opts.memory.free_func = mi_cgltf_free_;
-            tmp_opts.memory.user_data = &mctx;
+            tmp_opts.memory.user_data = budget;
             cr = cgltf_load_buffer_base64(&tmp_opts, out_sz, b64, &decoded);
-            if (cr != cgltf_result_success) return mi_cgltf_res_to_lnv_(cr);
-            out_img->bytes = (uint8_t *)lnv_alloc(alloc, out_sz, 16u);
+            if (cr != cgltf_result_success) {
+                return (cr == cgltf_result_out_of_memory) ? lnv_mi_budget_oom_err_(budget) : mi_cgltf_res_to_lnv_(cr);
+            }
+            out_img->bytes = (uint8_t *)lnv_alloc(&budget->iface, out_sz, 16u);
             if (!out_img->bytes) {
-                mi_cgltf_free_(&mctx, decoded);
-                return LNV_ERR_OUT_OF_MEMORY;
+                mi_cgltf_free_(budget, decoded);
+                return lnv_mi_budget_oom_err_(budget);
             }
             memcpy(out_img->bytes, decoded, out_sz);
             out_img->size = out_sz;
-            mi_cgltf_free_(&mctx, decoded);
+            mi_cgltf_free_(budget, decoded);
             return LNV_OK;
         }
         if (opts->allow_external_files && ext_fs != NULL) {
             char norm[1024];
             void *file_bytes = NULL;
             size_t file_sz = 0u;
+            uint64_t ext_rem, max_read;
             LnvResult r = lnv_mi_sanitize_uri_path_(base_dir, img->uri, norm, sizeof(norm));
             if (r != LNV_OK) return r;
-            r = lnv_mi_read_sandbox_file_(ext_fs, norm, opts->max_file_bytes, alloc, &file_bytes, &file_sz);
-            if (r != LNV_OK) return r;
+            if (budget->ext_read_bytes >= budget->ext_budget_bytes) return LNV_ERR_LIMIT_EXCEEDED;
+            ext_rem = budget->ext_budget_bytes - budget->ext_read_bytes;
+            max_read = ext_rem < opts->max_file_bytes ? ext_rem : opts->max_file_bytes;
+            r = lnv_mi_read_sandbox_file_(ext_fs, norm, max_read, &budget->iface, &file_bytes, &file_sz);
+            if (r != LNV_OK) {
+                return (r == LNV_ERR_OUT_OF_MEMORY) ? lnv_mi_budget_oom_err_(budget) : r;
+            }
+            budget->ext_read_bytes += (uint64_t)file_sz;
             out_img->bytes = (uint8_t *)file_bytes;
             out_img->size = file_sz;
             return LNV_OK;
@@ -708,12 +731,28 @@ static LnvResult mi_gltf_decode_image_bytes_(const LnvAllocator *alloc, const Ln
     return LNV_OK;
 }
 
-static LnvResult mi_gltf_decode_mesh_(MiCgltfMemCtx_ *mctx, const LnvAllocator *alloc, const LnvMiResolvedOpts_ *opts,
-                                      const cgltf_data *cdata, const cgltf_mesh *cm, MiGltfDecMesh_ *out_m)
+static bool mi_gltf_prim_has_normal_map_(const cgltf_data *cdata, const cgltf_primitive *p,
+                                         const MiGltfDecMat_ *dec_mats, uint32_t dec_mat_count)
+{
+    int32_t mat_idx;
+    if (cdata == NULL || p == NULL || dec_mats == NULL || p->material == NULL || cdata->materials == NULL) {
+        return false;
+    }
+    mat_idx = (int32_t)mi_gltf_idx_(cdata->materials, p->material, sizeof(cgltf_material));
+    if (mat_idx < 0 || (uint32_t)mat_idx >= dec_mat_count) return false;
+    return dec_mats[mat_idx].normal_img >= 0;
+}
+
+static LnvResult mi_gltf_decode_mesh_(LnvMiBudget_ *budget, const LnvMiResolvedOpts_ *opts,
+                                      const cgltf_data *cdata,
+                                      const MiGltfDecMat_ *dec_mats, uint32_t dec_mat_count,
+                                      const cgltf_mesh *cm, MiGltfDecMesh_ *out_m)
 {
     cgltf_size pi;
     uint32_t v_cursor = 0u, i_cursor = 0u, mi;
-    bool has_nrm = false, has_tan = false, has_skin = false;
+    bool has_nrm = false, has_tan = false, has_skin = false, need_gen_tan = false;
+    size_t v3_bytes = 0u, v2_bytes = 0u, v4_bytes = 0u, i_bytes = 0u;
+    size_t sub_bytes = 0u, smi_bytes = 0u, jnt_bytes = 0u, wt_bytes = 0u;
     memset(out_m, 0, sizeof(*out_m));
     out_m->sub_cnt = (uint32_t)cm->primitives_count;
     if (out_m->sub_cnt == 0u) return LNV_ERR_INVALID_DATA;
@@ -722,6 +761,7 @@ static LnvResult mi_gltf_decode_mesh_(MiCgltfMemCtx_ *mctx, const LnvAllocator *
         const cgltf_primitive *p = &cm->primitives[pi];
         cgltf_size a;
         uint32_t vcnt = 0u, icnt;
+        bool prim_has_tan = false;
         if (p->targets_count > out_m->max_morphs) out_m->max_morphs = (uint32_t)p->targets_count;
         for (a = 0u; a < p->attributes_count; ++a) {
             if (p->attributes[a].type == cgltf_attribute_type_position && p->attributes[a].data != NULL) {
@@ -730,44 +770,62 @@ static LnvResult mi_gltf_decode_mesh_(MiCgltfMemCtx_ *mctx, const LnvAllocator *
                 has_nrm = true;
             } else if (p->attributes[a].type == cgltf_attribute_type_tangent) {
                 has_tan = true;
+                prim_has_tan = true;
             } else if (p->attributes[a].type == cgltf_attribute_type_joints) {
                 has_skin = true;
             }
         }
         if (vcnt == 0u) return LNV_ERR_INVALID_DATA;
+        if (opts->generate_missing_tangents && p->type == cgltf_primitive_type_triangles &&
+            !prim_has_tan && mi_gltf_prim_has_normal_map_(cdata, p, dec_mats, dec_mat_count)) {
+            need_gen_tan = true;
+        }
         icnt = p->indices != NULL ? (uint32_t)p->indices->count : vcnt;
         out_m->total_v += vcnt;
         out_m->total_i += icnt;
     }
 
-    out_m->pos = (LnvVec3 *)lnv_alloc(alloc, (size_t)out_m->total_v * sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
-    out_m->nrm = (LnvVec3 *)lnv_alloc(alloc, (size_t)out_m->total_v * sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
-    out_m->uv0 = (LnvVec2 *)lnv_alloc(alloc, (size_t)out_m->total_v * sizeof(LnvVec2), LNV_ALIGNOF(LnvVec2));
-    out_m->uv1 = (LnvVec2 *)lnv_alloc(alloc, (size_t)out_m->total_v * sizeof(LnvVec2), LNV_ALIGNOF(LnvVec2));
-    out_m->indices = (uint32_t *)lnv_alloc(alloc, (size_t)out_m->total_i * sizeof(uint32_t), 4u);
-    out_m->subs = (LnvR3dSubmesh *)lnv_alloc(alloc, (size_t)out_m->sub_cnt * sizeof(LnvR3dSubmesh), LNV_ALIGNOF(LnvR3dSubmesh));
-    out_m->sub_mat_idx = (int32_t *)lnv_alloc(alloc, (size_t)out_m->sub_cnt * sizeof(int32_t), 4u);
-    if (has_tan) out_m->tan = (LnvVec4 *)lnv_alloc(alloc, (size_t)out_m->total_v * sizeof(LnvVec4), LNV_ALIGNOF(LnvVec4));
+    if (lnv_mul_overflow_size((size_t)out_m->total_v, sizeof(LnvVec3), &v3_bytes) ||
+        lnv_mul_overflow_size((size_t)out_m->total_v, sizeof(LnvVec2), &v2_bytes) ||
+        lnv_mul_overflow_size((size_t)out_m->total_v, sizeof(LnvVec4), &v4_bytes) ||
+        lnv_mul_overflow_size((size_t)out_m->total_i, sizeof(uint32_t), &i_bytes) ||
+        lnv_mul_overflow_size((size_t)out_m->sub_cnt, sizeof(LnvR3dSubmesh), &sub_bytes) ||
+        lnv_mul_overflow_size((size_t)out_m->sub_cnt, sizeof(int32_t), &smi_bytes) ||
+        lnv_mul_overflow_size((size_t)out_m->total_v, 4u * sizeof(uint16_t), &jnt_bytes) ||
+        lnv_mul_overflow_size((size_t)out_m->total_v, 4u * sizeof(float), &wt_bytes)) {
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+
+    out_m->pos = (LnvVec3 *)lnv_alloc(&budget->iface, v3_bytes, LNV_ALIGNOF(LnvVec3));
+    out_m->nrm = (LnvVec3 *)lnv_alloc(&budget->iface, v3_bytes, LNV_ALIGNOF(LnvVec3));
+    out_m->uv0 = (LnvVec2 *)lnv_alloc(&budget->iface, v2_bytes, LNV_ALIGNOF(LnvVec2));
+    out_m->uv1 = (LnvVec2 *)lnv_alloc(&budget->iface, v2_bytes, LNV_ALIGNOF(LnvVec2));
+    out_m->indices = (uint32_t *)lnv_alloc(&budget->iface, i_bytes, 4u);
+    out_m->subs = (LnvR3dSubmesh *)lnv_alloc(&budget->iface, sub_bytes, LNV_ALIGNOF(LnvR3dSubmesh));
+    out_m->sub_mat_idx = (int32_t *)lnv_alloc(&budget->iface, smi_bytes, 4u);
+    if (has_tan || need_gen_tan) {
+        out_m->tan = (LnvVec4 *)lnv_alloc(&budget->iface, v4_bytes, LNV_ALIGNOF(LnvVec4));
+    }
     if (has_skin) {
-        out_m->joints = (uint16_t *)lnv_alloc(alloc, (size_t)out_m->total_v * 4u * sizeof(uint16_t), 4u);
-        out_m->weights = (float *)lnv_alloc(alloc, (size_t)out_m->total_v * 4u * sizeof(float), 4u);
+        out_m->joints = (uint16_t *)lnv_alloc(&budget->iface, jnt_bytes, 4u);
+        out_m->weights = (float *)lnv_alloc(&budget->iface, wt_bytes, 4u);
     }
     if (!out_m->pos || !out_m->nrm || !out_m->uv0 || !out_m->uv1 || !out_m->indices ||
-        !out_m->subs || !out_m->sub_mat_idx || (has_tan && !out_m->tan) ||
+        !out_m->subs || !out_m->sub_mat_idx || ((has_tan || need_gen_tan) && !out_m->tan) ||
         (has_skin && (!out_m->joints || !out_m->weights))) {
-        return LNV_ERR_OUT_OF_MEMORY;
+        return lnv_mi_budget_oom_err_(budget);
     }
-    memset(out_m->nrm, 0, (size_t)out_m->total_v * sizeof(LnvVec3));
-    memset(out_m->uv0, 0, (size_t)out_m->total_v * sizeof(LnvVec2));
-    memset(out_m->uv1, 0, (size_t)out_m->total_v * sizeof(LnvVec2));
-    if (out_m->tan) memset(out_m->tan, 0, (size_t)out_m->total_v * sizeof(LnvVec4));
-    if (out_m->joints) memset(out_m->joints, 0, (size_t)out_m->total_v * 4u * sizeof(uint16_t));
-    if (out_m->weights) memset(out_m->weights, 0, (size_t)out_m->total_v * 4u * sizeof(float));
+    memset(out_m->nrm, 0, v3_bytes);
+    memset(out_m->uv0, 0, v2_bytes);
+    memset(out_m->uv1, 0, v2_bytes);
+    if (out_m->tan) memset(out_m->tan, 0, v4_bytes);
+    if (out_m->joints) memset(out_m->joints, 0, jnt_bytes);
+    if (out_m->weights) memset(out_m->weights, 0, wt_bytes);
 
     for (mi = 0u; mi < out_m->max_morphs; ++mi) {
-        out_m->morph_pos[mi] = (LnvVec3 *)lnv_alloc(alloc, (size_t)out_m->total_v * sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
-        if (!out_m->morph_pos[mi]) return LNV_ERR_OUT_OF_MEMORY;
-        memset(out_m->morph_pos[mi], 0, (size_t)out_m->total_v * sizeof(LnvVec3));
+        out_m->morph_pos[mi] = (LnvVec3 *)lnv_alloc(&budget->iface, v3_bytes, LNV_ALIGNOF(LnvVec3));
+        if (!out_m->morph_pos[mi]) return lnv_mi_budget_oom_err_(budget);
+        memset(out_m->morph_pos[mi], 0, v3_bytes);
     }
 
     for (pi = 0u; pi < cm->primitives_count; ++pi) {
@@ -790,6 +848,14 @@ static LnvResult mi_gltf_decode_mesh_(MiCgltfMemCtx_ *mctx, const LnvAllocator *
             else if (at->type == cgltf_attribute_type_weights && at->index == 0) acc_wt = at->data;
         }
         if (acc_pos == NULL) return LNV_ERR_INVALID_DATA;
+        /* glTF 2.0 §3.7.2.1: JOINTS_0 allows only VEC4 of UNSIGNED_BYTE or UNSIGNED_SHORT (32#14). */
+        if (acc_jnt != NULL) {
+            if (acc_jnt->type != cgltf_type_vec4 ||
+                (acc_jnt->component_type != cgltf_component_type_r_8u &&
+                 acc_jnt->component_type != cgltf_component_type_r_16u)) {
+                return LNV_ERR_INVALID_DATA;
+            }
+        }
         vcnt = (uint32_t)acc_pos->count;
         /* Sparse float attributes are decoded via mi_gltf_read_floats_; sparse integer JOINTS_0/indices
          * return LNV_ERR_UNSUPPORTED rather than silently reading zeroes. */
@@ -801,24 +867,24 @@ static LnvResult mi_gltf_decode_mesh_(MiCgltfMemCtx_ *mctx, const LnvAllocator *
             size_t tmp_bytes = 0u;
             LnvResult rr;
             if (lnv_mul_overflow_size((size_t)vcnt, 4u * sizeof(float), &tmp_bytes)) return LNV_ERR_LIMIT_EXCEEDED;
-            tmp_v = (float *)mi_budget_alloc_(mctx, tmp_bytes, 4u);
-            if (tmp_v == NULL) return LNV_ERR_OUT_OF_MEMORY;
+            tmp_v = (float *)lnv_alloc(&budget->iface, tmp_bytes, 4u);
+            if (tmp_v == NULL) return lnv_mi_budget_oom_err_(budget);
 
-            rr = mi_gltf_read_floats_(mctx, acc_pos, 0u, vcnt, tmp_v, 3u);
-            if (rr != LNV_OK) { mi_budget_free_(mctx, tmp_v, tmp_bytes, 4u); return rr; }
+            rr = mi_gltf_read_floats_(budget, acc_pos, 0u, vcnt, tmp_v, 3u);
+            if (rr != LNV_OK) { lnv_free(&budget->iface, tmp_v, tmp_bytes, 4u); return rr; }
             for (k = 0u; k < vcnt; ++k) {
                 out_m->pos[v_cursor + k] = lnv_vec3(tmp_v[k * 3u + 0u], tmp_v[k * 3u + 1u], tmp_v[k * 3u + 2u]);
             }
             if (acc_nrm != NULL) {
-                rr = mi_gltf_read_floats_(mctx, acc_nrm, 0u, vcnt, tmp_v, 3u);
-                if (rr != LNV_OK) { mi_budget_free_(mctx, tmp_v, tmp_bytes, 4u); return rr; }
+                rr = mi_gltf_read_floats_(budget, acc_nrm, 0u, vcnt, tmp_v, 3u);
+                if (rr != LNV_OK) { lnv_free(&budget->iface, tmp_v, tmp_bytes, 4u); return rr; }
                 for (k = 0u; k < vcnt; ++k) {
                     out_m->nrm[v_cursor + k] = lnv_vec3(tmp_v[k * 3u + 0u], tmp_v[k * 3u + 1u], tmp_v[k * 3u + 2u]);
                 }
             }
             if (out_m->tan != NULL && acc_tan != NULL) {
-                rr = mi_gltf_read_floats_(mctx, acc_tan, 0u, vcnt, tmp_v, 4u);
-                if (rr != LNV_OK) { mi_budget_free_(mctx, tmp_v, tmp_bytes, 4u); return rr; }
+                rr = mi_gltf_read_floats_(budget, acc_tan, 0u, vcnt, tmp_v, 4u);
+                if (rr != LNV_OK) { lnv_free(&budget->iface, tmp_v, tmp_bytes, 4u); return rr; }
                 for (k = 0u; k < vcnt; ++k) {
                     out_m->tan[v_cursor + k].x = tmp_v[k * 4u + 0u];
                     out_m->tan[v_cursor + k].y = tmp_v[k * 4u + 1u];
@@ -827,22 +893,22 @@ static LnvResult mi_gltf_decode_mesh_(MiCgltfMemCtx_ *mctx, const LnvAllocator *
                 }
             }
             if (acc_uv0 != NULL) {
-                rr = mi_gltf_read_floats_(mctx, acc_uv0, 0u, vcnt, tmp_v, 2u);
-                if (rr != LNV_OK) { mi_budget_free_(mctx, tmp_v, tmp_bytes, 4u); return rr; }
+                rr = mi_gltf_read_floats_(budget, acc_uv0, 0u, vcnt, tmp_v, 2u);
+                if (rr != LNV_OK) { lnv_free(&budget->iface, tmp_v, tmp_bytes, 4u); return rr; }
                 for (k = 0u; k < vcnt; ++k) {
                     out_m->uv0[v_cursor + k] = lnv_vec2(tmp_v[k * 2u + 0u], tmp_v[k * 2u + 1u]);
                 }
             }
             if (acc_uv1 != NULL) {
-                rr = mi_gltf_read_floats_(mctx, acc_uv1, 0u, vcnt, tmp_v, 2u);
-                if (rr != LNV_OK) { mi_budget_free_(mctx, tmp_v, tmp_bytes, 4u); return rr; }
+                rr = mi_gltf_read_floats_(budget, acc_uv1, 0u, vcnt, tmp_v, 2u);
+                if (rr != LNV_OK) { lnv_free(&budget->iface, tmp_v, tmp_bytes, 4u); return rr; }
                 for (k = 0u; k < vcnt; ++k) {
                     out_m->uv1[v_cursor + k] = lnv_vec2(tmp_v[k * 2u + 0u], tmp_v[k * 2u + 1u]);
                 }
             }
             if (out_m->weights != NULL && acc_wt != NULL) {
-                rr = mi_gltf_read_floats_(mctx, acc_wt, 0u, vcnt, &out_m->weights[v_cursor * 4u], 4u);
-                if (rr != LNV_OK) { mi_budget_free_(mctx, tmp_v, tmp_bytes, 4u); return rr; }
+                rr = mi_gltf_read_floats_(budget, acc_wt, 0u, vcnt, &out_m->weights[v_cursor * 4u], 4u);
+                if (rr != LNV_OK) { lnv_free(&budget->iface, tmp_v, tmp_bytes, 4u); return rr; }
             }
             if (out_m->joints != NULL && acc_jnt != NULL) {
                 for (k = 0u; k < vcnt; ++k) {
@@ -850,7 +916,7 @@ static LnvResult mi_gltf_decode_mesh_(MiCgltfMemCtx_ *mctx, const LnvAllocator *
                     if (!cgltf_accessor_read_uint(acc_jnt, k, tmpu, 4u) ||
                         tmpu[0] > (cgltf_uint)UINT16_MAX || tmpu[1] > (cgltf_uint)UINT16_MAX ||
                         tmpu[2] > (cgltf_uint)UINT16_MAX || tmpu[3] > (cgltf_uint)UINT16_MAX) {
-                        mi_budget_free_(mctx, tmp_v, tmp_bytes, 4u);
+                        lnv_free(&budget->iface, tmp_v, tmp_bytes, 4u);
                         return LNV_ERR_INVALID_DATA;
                     }
                     out_m->joints[(v_cursor + k) * 4u + 0u] = (uint16_t)tmpu[0];
@@ -865,15 +931,15 @@ static LnvResult mi_gltf_decode_mesh_(MiCgltfMemCtx_ *mctx, const LnvAllocator *
                     if (mt->attributes[a].type == cgltf_attribute_type_position && mt->attributes[a].data != NULL) {
                         const cgltf_accessor *macc = mt->attributes[a].data;
                         cgltf_size mc = macc->count < vcnt ? macc->count : vcnt;
-                        rr = mi_gltf_read_floats_(mctx, macc, 0u, mc, tmp_v, 3u);
-                        if (rr != LNV_OK) { mi_budget_free_(mctx, tmp_v, tmp_bytes, 4u); return rr; }
+                        rr = mi_gltf_read_floats_(budget, macc, 0u, mc, tmp_v, 3u);
+                        if (rr != LNV_OK) { lnv_free(&budget->iface, tmp_v, tmp_bytes, 4u); return rr; }
                         for (k = 0u; k < mc; ++k) {
                             out_m->morph_pos[mi][v_cursor + k] = lnv_vec3(tmp_v[k * 3u + 0u], tmp_v[k * 3u + 1u], tmp_v[k * 3u + 2u]);
                         }
                     }
                 }
             }
-            mi_budget_free_(mctx, tmp_v, tmp_bytes, 4u);
+            lnv_free(&budget->iface, tmp_v, tmp_bytes, 4u);
         }
 
         if (p->indices != NULL) {
@@ -913,6 +979,37 @@ static LnvResult mi_gltf_decode_mesh_(MiCgltfMemCtx_ *mctx, const LnvAllocator *
     if (!has_nrm && opts->generate_missing_normals) {
         lnv_mi_compute_flat_normals_(out_m->pos, out_m->total_v, out_m->indices, out_m->total_i, out_m->nrm);
     }
+
+    if (need_gen_tan && out_m->tan != NULL) {
+        v_cursor = 0u;
+        i_cursor = 0u;
+        for (pi = 0u; pi < cm->primitives_count; ++pi) {
+            const cgltf_primitive *p = &cm->primitives[pi];
+            cgltf_size a;
+            uint32_t vcnt = 0u, icnt;
+            bool prim_has_tan = false;
+            for (a = 0u; a < p->attributes_count; ++a) {
+                if (p->attributes[a].type == cgltf_attribute_type_position && p->attributes[a].data != NULL) {
+                    vcnt = (uint32_t)p->attributes[a].data->count;
+                } else if (p->attributes[a].type == cgltf_attribute_type_tangent) {
+                    prim_has_tan = true;
+                }
+            }
+            icnt = p->indices != NULL ? (uint32_t)p->indices->count : vcnt;
+            if (p->type == cgltf_primitive_type_triangles && !prim_has_tan &&
+                mi_gltf_prim_has_normal_map_(cdata, p, dec_mats, dec_mat_count)) {
+                LnvResult tr = lnv_mi_compute_tangents_(
+                    out_m->pos + v_cursor, out_m->nrm + v_cursor, out_m->uv0 + v_cursor,
+                    vcnt, v_cursor, out_m->indices + i_cursor, icnt,
+                    out_m->tan + v_cursor, &budget->iface);
+                if (tr != LNV_OK) {
+                    return (tr == LNV_ERR_OUT_OF_MEMORY) ? lnv_mi_budget_oom_err_(budget) : tr;
+                }
+            }
+            v_cursor += vcnt;
+            i_cursor += icnt;
+        }
+    }
     return LNV_OK;
 }
 
@@ -921,10 +1018,13 @@ static LnvResult mi_gltf_decode_cpu_(const void *data, size_t byte_len,
                                      const LnvMiResolvedOpts_ *opts, const LnvAllocator *alloc,
                                      MiGltfDecoded_ *out_dec)
 {
-    MiCgltfMemCtx_ mctx;
+    LnvMiBudget_ budget;
     MiCgltfFileCtx_ fctx;
     cgltf_options copts;
     cgltf_data *cdata = NULL;
+    void *aligned_glb = NULL;
+    size_t aligned_glb_sz = 0u;
+    const void *parse_data = data;
     cgltf_result cr;
     LnvResult r;
     cgltf_size i;
@@ -948,27 +1048,36 @@ static LnvResult mi_gltf_decode_cpu_(const void *data, size_t byte_len,
         return LNV_ERR_LIMIT_EXCEEDED;
     }
 
-    memset(&mctx, 0, sizeof(mctx));
-    mctx.alloc = alloc;
-    mctx.budget_bytes = opts->max_memory_budget_bytes;
+    lnv_mi_budget_init_(&budget, alloc, opts->max_memory_budget_bytes, LNV_MI_MAX_EXT_BYTES_);
 
     memset(&fctx, 0, sizeof(fctx));
-    fctx.alloc = alloc;
+    fctx.budget = &budget;
     fctx.fs = external_fs;
     fctx.base_dir = base_dir;
     fctx.allow_external = opts->allow_external_files;
-    fctx.ext_budget_bytes = LNV_MI_MAX_EXT_BYTES_;
+    fctx.max_file_bytes = opts->max_file_bytes;
 
     memset(&copts, 0, sizeof(copts));
     copts.memory.alloc_func = mi_cgltf_alloc_;
     copts.memory.free_func = mi_cgltf_free_;
-    copts.memory.user_data = &mctx;
+    copts.memory.user_data = &budget;
     copts.file.read = mi_cgltf_file_read_;
     copts.file.release = mi_cgltf_file_release_;
     copts.file.user_data = &fctx;
 
-    cr = cgltf_parse(&copts, data, byte_len, &cdata);
-    if (cr != cgltf_result_success) return mi_cgltf_res_to_lnv_(cr);
+    if (byte_len >= 4u && memcmp(data, "glTF", 4) == 0 && ((uintptr_t)data & 3u) != 0u) {
+        aligned_glb = lnv_alloc(&budget.iface, byte_len, 16u);
+        if (aligned_glb == NULL) return lnv_mi_budget_oom_err_(&budget);
+        aligned_glb_sz = byte_len;
+        memcpy(aligned_glb, data, byte_len);
+        parse_data = aligned_glb;
+    }
+
+    cr = cgltf_parse(&copts, parse_data, byte_len, &cdata);
+    if (cr != cgltf_result_success) {
+        if (aligned_glb != NULL) lnv_free(&budget.iface, aligned_glb, aligned_glb_sz, 16u);
+        return (cr == cgltf_result_out_of_memory) ? lnv_mi_budget_oom_err_(&budget) : mi_cgltf_res_to_lnv_(cr);
+    }
 
     r = mi_gltf_check_limits_(cdata, opts);
     if (r != LNV_OK) goto fail;
@@ -980,7 +1089,10 @@ static LnvResult mi_gltf_decode_cpu_(const void *data, size_t byte_len,
     if (cr != cgltf_result_success) { r = LNV_ERR_INVALID_DATA; goto fail; }
 
     cr = cgltf_load_buffers(&copts, cdata, "");
-    if (cr != cgltf_result_success) { r = mi_cgltf_res_to_lnv_(cr); goto fail; }
+    if (cr != cgltf_result_success) {
+        r = (cr == cgltf_result_out_of_memory) ? lnv_mi_budget_oom_err_(&budget) : mi_cgltf_res_to_lnv_(cr);
+        goto fail;
+    }
 
     /* Re-validate after buffer contents are loaded so sparse index bounds are checked (32#1). */
     r = mi_gltf_validate_views_and_accessors_(cdata);
@@ -990,22 +1102,30 @@ static LnvResult mi_gltf_decode_cpu_(const void *data, size_t byte_len,
     if (cr != cgltf_result_success) { r = LNV_ERR_INVALID_DATA; goto fail; }
 
     if (cdata->images_count > 0u) {
-        out_dec->images = (MiGltfDecImage_ *)lnv_alloc(alloc, cdata->images_count * sizeof(MiGltfDecImage_),
-                                                       LNV_ALIGNOF(MiGltfDecImage_));
-        if (!out_dec->images) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
-        memset(out_dec->images, 0, cdata->images_count * sizeof(MiGltfDecImage_));
+        size_t bytes = 0u;
+        if (lnv_mul_overflow_size((size_t)cdata->images_count, sizeof(MiGltfDecImage_), &bytes)) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            goto fail;
+        }
+        out_dec->images = (MiGltfDecImage_ *)lnv_alloc(&budget.iface, bytes, LNV_ALIGNOF(MiGltfDecImage_));
+        if (!out_dec->images) { r = lnv_mi_budget_oom_err_(&budget); goto fail; }
+        memset(out_dec->images, 0, bytes);
         out_dec->image_count = (uint32_t)cdata->images_count;
         for (i = 0u; i < cdata->images_count; ++i) {
-            r = mi_gltf_decode_image_bytes_(alloc, opts, &cdata->images[i], external_fs, base_dir, &out_dec->images[i]);
+            r = mi_gltf_decode_image_bytes_(&budget, opts, &cdata->images[i], external_fs, base_dir, &out_dec->images[i]);
             if (r != LNV_OK) goto fail;
         }
     }
 
     if (cdata->materials_count > 0u) {
-        out_dec->materials = (MiGltfDecMat_ *)lnv_alloc(alloc, cdata->materials_count * sizeof(MiGltfDecMat_),
-                                                        LNV_ALIGNOF(MiGltfDecMat_));
-        if (!out_dec->materials) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
-        memset(out_dec->materials, 0, cdata->materials_count * sizeof(MiGltfDecMat_));
+        size_t bytes = 0u;
+        if (lnv_mul_overflow_size((size_t)cdata->materials_count, sizeof(MiGltfDecMat_), &bytes)) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            goto fail;
+        }
+        out_dec->materials = (MiGltfDecMat_ *)lnv_alloc(&budget.iface, bytes, LNV_ALIGNOF(MiGltfDecMat_));
+        if (!out_dec->materials) { r = lnv_mi_budget_oom_err_(&budget); goto fail; }
+        memset(out_dec->materials, 0, bytes);
         out_dec->material_count = (uint32_t)cdata->materials_count;
         for (i = 0u; i < cdata->materials_count; ++i) {
             const cgltf_material *cm = &cdata->materials[i];
@@ -1046,31 +1166,42 @@ static LnvResult mi_gltf_decode_cpu_(const void *data, size_t byte_len,
     }
 
     if (cdata->meshes_count > 0u) {
-        out_dec->meshes = (MiGltfDecMesh_ *)lnv_alloc(alloc, cdata->meshes_count * sizeof(MiGltfDecMesh_),
-                                                       LNV_ALIGNOF(MiGltfDecMesh_));
-        if (!out_dec->meshes) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
-        memset(out_dec->meshes, 0, cdata->meshes_count * sizeof(MiGltfDecMesh_));
+        size_t bytes = 0u;
+        if (lnv_mul_overflow_size((size_t)cdata->meshes_count, sizeof(MiGltfDecMesh_), &bytes)) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            goto fail;
+        }
+        out_dec->meshes = (MiGltfDecMesh_ *)lnv_alloc(&budget.iface, bytes, LNV_ALIGNOF(MiGltfDecMesh_));
+        if (!out_dec->meshes) { r = lnv_mi_budget_oom_err_(&budget); goto fail; }
+        memset(out_dec->meshes, 0, bytes);
         out_dec->mesh_count = (uint32_t)cdata->meshes_count;
         for (i = 0u; i < cdata->meshes_count; ++i) {
-            r = mi_gltf_decode_mesh_(&mctx, alloc, opts, cdata, &cdata->meshes[i], &out_dec->meshes[i]);
+            r = mi_gltf_decode_mesh_(&budget, opts, cdata, out_dec->materials, out_dec->material_count,
+                                     &cdata->meshes[i], &out_dec->meshes[i]);
             if (r != LNV_OK) goto fail;
         }
     }
 
     if (cdata->nodes_count > 0u) {
-        out_dec->nodes = (MiGltfDecNode_ *)lnv_alloc(alloc, cdata->nodes_count * sizeof(MiGltfDecNode_),
-                                                       LNV_ALIGNOF(MiGltfDecNode_));
-        if (!out_dec->nodes) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
-        memset(out_dec->nodes, 0, cdata->nodes_count * sizeof(MiGltfDecNode_));
+        size_t bytes = 0u;
+        if (lnv_mul_overflow_size((size_t)cdata->nodes_count, sizeof(MiGltfDecNode_), &bytes)) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            goto fail;
+        }
+        out_dec->nodes = (MiGltfDecNode_ *)lnv_alloc(&budget.iface, bytes, LNV_ALIGNOF(MiGltfDecNode_));
+        if (!out_dec->nodes) { r = lnv_mi_budget_oom_err_(&budget); goto fail; }
+        memset(out_dec->nodes, 0, bytes);
         out_dec->node_count = (uint32_t)cdata->nodes_count;
         for (i = 0u; i < cdata->nodes_count; ++i) {
             const cgltf_node *cn = &cdata->nodes[i];
             MiGltfDecNode_ *dn = &out_dec->nodes[i];
             if (cn->name != NULL) {
                 size_t nl = strlen(cn->name);
-                dn->owned_name = (char *)lnv_alloc(alloc, nl + 1u, 1u);
-                if (!dn->owned_name) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
-                memcpy(dn->owned_name, cn->name, nl + 1u);
+                size_t nb = 0u;
+                if (lnv_add_overflow_size(nl, 1u, &nb)) { r = LNV_ERR_LIMIT_EXCEEDED; goto fail; }
+                dn->owned_name = (char *)lnv_alloc(&budget.iface, nb, 1u);
+                if (!dn->owned_name) { r = lnv_mi_budget_oom_err_(&budget); goto fail; }
+                memcpy(dn->owned_name, cn->name, nb);
                 dn->name = dn->owned_name;
             }
             dn->parent_idx = cn->parent ? (int32_t)mi_gltf_idx_(cdata->nodes, cn->parent, sizeof(cgltf_node)) : -1;
@@ -1120,10 +1251,14 @@ static LnvResult mi_gltf_decode_cpu_(const void *data, size_t byte_len,
     }
 
     if (cdata->skins_count > 0u) {
-        out_dec->skins = (MiGltfDecSkin_ *)lnv_alloc(alloc, cdata->skins_count * sizeof(MiGltfDecSkin_),
-                                                       LNV_ALIGNOF(MiGltfDecSkin_));
-        if (!out_dec->skins) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
-        memset(out_dec->skins, 0, cdata->skins_count * sizeof(MiGltfDecSkin_));
+        size_t bytes = 0u;
+        if (lnv_mul_overflow_size((size_t)cdata->skins_count, sizeof(MiGltfDecSkin_), &bytes)) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            goto fail;
+        }
+        out_dec->skins = (MiGltfDecSkin_ *)lnv_alloc(&budget.iface, bytes, LNV_ALIGNOF(MiGltfDecSkin_));
+        if (!out_dec->skins) { r = lnv_mi_budget_oom_err_(&budget); goto fail; }
+        memset(out_dec->skins, 0, bytes);
         out_dec->skin_count = (uint32_t)cdata->skins_count;
         for (i = 0u; i < cdata->skins_count; ++i) {
             const cgltf_skin *cs = &cdata->skins[i];
@@ -1142,7 +1277,7 @@ static LnvResult mi_gltf_decode_cpu_(const void *data, size_t byte_len,
                 if (cs->joints[ji] == NULL) { r = LNV_ERR_INVALID_DATA; goto fail; }
                 ds->joint_node_idx[ji] = (int32_t)mi_gltf_idx_(cdata->nodes, cs->joints[ji], sizeof(cgltf_node));
                 if (cs->inverse_bind_matrices != NULL) {
-                    r = mi_gltf_read_floats_(&mctx, cs->inverse_bind_matrices, ji, 1u, ds->ibms[ji].m, 16u);
+                    r = mi_gltf_read_floats_(&budget, cs->inverse_bind_matrices, ji, 1u, ds->ibms[ji].m, 16u);
                     if (r != LNV_OK) goto fail;
                 } else {
                     ds->ibms[ji] = lnv_mat4_identity();
@@ -1170,26 +1305,36 @@ static LnvResult mi_gltf_decode_cpu_(const void *data, size_t byte_len,
 
     if (cdata->animations_count > 0u) {
         uint64_t total_kf = 0u, total_floats = 0u;
-        out_dec->clips = (MiGltfDecClip_ *)lnv_alloc(alloc, cdata->animations_count * sizeof(MiGltfDecClip_),
-                                                       LNV_ALIGNOF(MiGltfDecClip_));
-        if (!out_dec->clips) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
-        memset(out_dec->clips, 0, cdata->animations_count * sizeof(MiGltfDecClip_));
+        size_t clip_bytes = 0u;
+        if (lnv_mul_overflow_size((size_t)cdata->animations_count, sizeof(MiGltfDecClip_), &clip_bytes)) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            goto fail;
+        }
+        out_dec->clips = (MiGltfDecClip_ *)lnv_alloc(&budget.iface, clip_bytes, LNV_ALIGNOF(MiGltfDecClip_));
+        if (!out_dec->clips) { r = lnv_mi_budget_oom_err_(&budget); goto fail; }
+        memset(out_dec->clips, 0, clip_bytes);
         out_dec->clip_count = (uint32_t)cdata->animations_count;
         for (i = 0u; i < cdata->animations_count; ++i) {
             const cgltf_animation *ca = &cdata->animations[i];
             MiGltfDecClip_ *dc = &out_dec->clips[i];
             cgltf_size ci;
+            size_t ch_bytes = 0u;
             if (ca->name != NULL) {
                 size_t nl = strlen(ca->name);
-                dc->owned_name = (char *)lnv_alloc(alloc, nl + 1u, 1u);
-                if (!dc->owned_name) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
-                memcpy(dc->owned_name, ca->name, nl + 1u);
+                size_t nb = 0u;
+                if (lnv_add_overflow_size(nl, 1u, &nb)) { r = LNV_ERR_LIMIT_EXCEEDED; goto fail; }
+                dc->owned_name = (char *)lnv_alloc(&budget.iface, nb, 1u);
+                if (!dc->owned_name) { r = lnv_mi_budget_oom_err_(&budget); goto fail; }
+                memcpy(dc->owned_name, ca->name, nb);
             }
             if (ca->channels_count == 0u) continue;
-            dc->channels = (MiGltfDecChan_ *)lnv_alloc(alloc, ca->channels_count * sizeof(MiGltfDecChan_),
-                                                       LNV_ALIGNOF(MiGltfDecChan_));
-            if (!dc->channels) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
-            memset(dc->channels, 0, ca->channels_count * sizeof(MiGltfDecChan_));
+            if (lnv_mul_overflow_size((size_t)ca->channels_count, sizeof(MiGltfDecChan_), &ch_bytes)) {
+                r = LNV_ERR_LIMIT_EXCEEDED;
+                goto fail;
+            }
+            dc->channels = (MiGltfDecChan_ *)lnv_alloc(&budget.iface, ch_bytes, LNV_ALIGNOF(MiGltfDecChan_));
+            if (!dc->channels) { r = lnv_mi_budget_oom_err_(&budget); goto fail; }
+            memset(dc->channels, 0, ch_bytes);
             dc->channel_cap = (uint32_t)ca->channels_count;
             for (ci = 0u; ci < ca->channels_count; ++ci) {
                 const cgltf_animation_channel *cch = &ca->channels[ci];
@@ -1249,10 +1394,10 @@ static LnvResult mi_gltf_decode_cpu_(const void *data, size_t byte_len,
                     goto fail;
                 }
                 /* Charge animation payloads against the unified memory budget (32#3). */
-                if ((uint64_t)times_bytes > mctx.budget_bytes ||
-                    mctx.live_bytes > mctx.budget_bytes - (uint64_t)times_bytes ||
-                    (uint64_t)values_bytes > mctx.budget_bytes - (uint64_t)times_bytes ||
-                    mctx.live_bytes + (uint64_t)times_bytes > mctx.budget_bytes - (uint64_t)values_bytes) {
+                if ((uint64_t)times_bytes > budget.budget_bytes ||
+                    budget.live_bytes > budget.budget_bytes - (uint64_t)times_bytes ||
+                    (uint64_t)values_bytes > budget.budget_bytes - (uint64_t)times_bytes ||
+                    budget.live_bytes + (uint64_t)times_bytes > budget.budget_bytes - (uint64_t)values_bytes) {
                     r = LNV_ERR_LIMIT_EXCEEDED;
                     goto fail;
                 }
@@ -1261,31 +1406,31 @@ static LnvResult mi_gltf_decode_cpu_(const void *data, size_t byte_len,
                 comp = (uint32_t)comp64;
                 mult = (uint32_t)mult64;
                 dch = &dc->channels[dc->channel_count];
-                dch->times = (float *)mi_budget_alloc_(&mctx, times_bytes, 4u);
-                dch->values = (float *)mi_budget_alloc_(&mctx, values_bytes, 4u);
+                dch->times = (float *)lnv_alloc(&budget.iface, times_bytes, 4u);
+                dch->values = (float *)lnv_alloc(&budget.iface, values_bytes, 4u);
                 if (!dch->times || !dch->values) {
-                    if (dch->times) { mi_budget_free_(&mctx, dch->times, times_bytes, 4u); dch->times = NULL; }
-                    if (dch->values) { mi_budget_free_(&mctx, dch->values, values_bytes, 4u); dch->values = NULL; }
-                    r = LNV_ERR_OUT_OF_MEMORY;
+                    if (dch->times) { lnv_free(&budget.iface, dch->times, times_bytes, 4u); dch->times = NULL; }
+                    if (dch->values) { lnv_free(&budget.iface, dch->values, values_bytes, 4u); dch->values = NULL; }
+                    r = lnv_mi_budget_oom_err_(&budget);
                     goto fail;
                 }
                 dch->times_bytes = times_bytes;
                 dch->values_bytes = values_bytes;
 
-                r = mi_gltf_read_floats_(&mctx, smp->input, 0u, (cgltf_size)kcnt64, dch->times, 1u);
+                r = mi_gltf_read_floats_(&budget, smp->input, 0u, (cgltf_size)kcnt64, dch->times, 1u);
                 if (r != LNV_OK) {
-                    mi_budget_free_(&mctx, dch->times, times_bytes, 4u); dch->times = NULL;
-                    mi_budget_free_(&mctx, dch->values, values_bytes, 4u); dch->values = NULL;
+                    lnv_free(&budget.iface, dch->times, times_bytes, 4u); dch->times = NULL;
+                    lnv_free(&budget.iface, dch->values, values_bytes, 4u); dch->values = NULL;
                     goto fail;
                 }
                 if (cch->target_path == cgltf_animation_path_type_weights) {
-                    r = mi_gltf_read_floats_(&mctx, smp->output, 0u, (cgltf_size)val_elems64, dch->values, 1u);
+                    r = mi_gltf_read_floats_(&budget, smp->output, 0u, (cgltf_size)val_elems64, dch->values, 1u);
                 } else {
-                    r = mi_gltf_read_floats_(&mctx, smp->output, 0u, (cgltf_size)val_elems64, dch->values, (size_t)comp);
+                    r = mi_gltf_read_floats_(&budget, smp->output, 0u, (cgltf_size)val_elems64, dch->values, (size_t)comp);
                 }
                 if (r != LNV_OK) {
-                    mi_budget_free_(&mctx, dch->times, times_bytes, 4u); dch->times = NULL;
-                    mi_budget_free_(&mctx, dch->values, values_bytes, 4u); dch->values = NULL;
+                    lnv_free(&budget.iface, dch->times, times_bytes, 4u); dch->times = NULL;
+                    lnv_free(&budget.iface, dch->values, values_bytes, 4u); dch->values = NULL;
                     goto fail;
                 }
 
@@ -1309,10 +1454,12 @@ static LnvResult mi_gltf_decode_cpu_(const void *data, size_t byte_len,
     }
 
     cgltf_free(cdata);
+    if (aligned_glb != NULL) lnv_free(&budget.iface, aligned_glb, aligned_glb_sz, 16u);
     return LNV_OK;
 
 fail:
     if (cdata) cgltf_free(cdata);
+    if (aligned_glb != NULL) lnv_free(&budget.iface, aligned_glb, aligned_glb_sz, 16u);
     mi_gltf_decoded_destroy_(out_dec);
     return r;
 }
@@ -1549,7 +1696,9 @@ LnvResult lnv_model_import_gltf_memory(LnvScene3D *scene, const void *data, size
     LnvResult r;
 
     if (out_asset != NULL) out_asset->id = 0u;
-    if (scene == NULL || data == NULL || byte_len == 0u || out_asset == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (scene == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (lnv_mi_check_thread_(scene) != LNV_OK) return LNV_ERR_WRONG_THREAD;
+    if (data == NULL || byte_len == 0u || out_asset == NULL) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_mi_resolve_opts_(opts, &ropts);
     if (r != LNV_OK) return r;
     if ((uint64_t)byte_len > ropts.max_file_bytes) return LNV_ERR_LIMIT_EXCEEDED;
@@ -1578,25 +1727,21 @@ LnvResult lnv_model_import_gltf_fs(LnvScene3D *scene, const LnvFileSystem *fs, c
     const LnvAllocator *alloc;
     LnvResult r;
     char base_dir[1024];
-    const char *slash;
 
     if (out_asset != NULL) out_asset->id = 0u;
-    if (scene == NULL || fs == NULL || path == NULL || out_asset == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (scene == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (lnv_mi_check_thread_(scene) != LNV_OK) return LNV_ERR_WRONG_THREAD;
+    if (fs == NULL || path == NULL || out_asset == NULL) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_mi_resolve_opts_(opts, &ropts);
+    if (r != LNV_OK) return r;
+
+    r = lnv_mi_extract_base_dir_(path, base_dir, sizeof(base_dir));
     if (r != LNV_OK) return r;
 
     alloc = lnv_s3d_get_allocator_(scene);
     r = lnv_mi_read_sandbox_file_(fs, path, ropts.max_file_bytes, alloc, &data, &sz);
     if (r != LNV_OK) return r;
 
-    base_dir[0] = '\0';
-    slash = strrchr(path, '/');
-    if (slash == NULL) slash = strrchr(path, '\\');
-    if (slash != NULL && (size_t)(slash - path) < sizeof(base_dir)) {
-        size_t bl = (size_t)(slash - path);
-        memcpy(base_dir, path, bl);
-        base_dir[bl] = '\0';
-    }
     r = lnv_model_import_gltf_memory(scene, data, sz, fs, base_dir, opts, out_asset, out_stats);
     if (data != NULL) lnv_free(alloc, data, sz, 16u);
     return r;

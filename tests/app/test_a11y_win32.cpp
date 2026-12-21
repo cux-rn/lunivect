@@ -609,6 +609,30 @@ static void ensure_uia_outer_sta(void)
     }
 }
 
+/* Drain queued Win32 STA messages and pump LnvApp while waiting for `h`, so cross-apartment
+ * UIA calls marshaled onto this STA thread (e.g. inv->Invoke()) cannot deadlock during either
+ * the probe wait or thread teardown join. Returns true iff `h` became signaled. */
+static bool pump_wait_uia_handle_(HANDLE h, LnvApp *app, bool *quit, ULONGLONG timeout_ms)
+{
+    ULONGLONG start_ms = GetTickCount64();
+    for (;;) {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        (void)lnv_app_poll(app, quit);
+        if (WaitForSingleObject(h, 0u) == WAIT_OBJECT_0) return true;
+        ULONGLONG elapsed = GetTickCount64() - start_ms;
+        if (elapsed >= timeout_ms) return false;
+        ULONGLONG rem = timeout_ms - elapsed;
+        DWORD slice = (rem > 20u) ? 20u : static_cast<DWORD>(rem);
+        DWORD wr = MsgWaitForMultipleObjects(1u, &h, FALSE, slice, QS_ALLINPUT);
+        if (wr == WAIT_OBJECT_0) return true;
+        if (wr == WAIT_FAILED) return false;
+    }
+}
+
 static void test_a11y_uia_client_probe(void)
 {
     ensure_uia_outer_sta();
@@ -679,21 +703,18 @@ static void test_a11y_uia_client_probe(void)
     HANDLE th = CreateThread(nullptr, 0, uia_client_probe_thread, &probe, 0, nullptr);
     LNV_REQUIRE(th != nullptr);
 
-    /* Pump STA Win32 messages so UIA Core UseComThreading can marshal calls onto this thread! */
-    DWORD start_ms = GetTickCount();
-    while (WaitForSingleObject(probe.done_event, 10u) == WAIT_TIMEOUT) {
-        MSG msg;
-        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        (void)lnv_app_poll(app, &quit);
-        if (GetTickCount() - start_ms > 10000u) {
-            (void)snprintf(probe.diag, sizeof(probe.diag), "timed out waiting for IUIAutomation probe thread");
-            break;
-        }
+    /* Pump STA Win32 messages via MsgWaitForMultipleObjects so UIA Core marshaled calls
+     * (including inv->Invoke()) run promptly and never deadlock during join (KI-289). */
+    bool done = pump_wait_uia_handle_(probe.done_event, app, &quit, 15000u);
+    if (!done) {
+        (void)snprintf(probe.diag, sizeof(probe.diag), "timed out waiting for IUIAutomation probe thread");
     }
-    WaitForSingleObject(th, 5000u);
+    bool joined = pump_wait_uia_handle_(th, app, &quit, 5000u);
+    if (!joined) {
+        (void)snprintf(probe.diag, sizeof(probe.diag),
+                       "probe thread failed to exit within 5s teardown window");
+        LNV_CHECK(joined);
+    }
     CloseHandle(th);
     CloseHandle(probe.done_event);
 
@@ -2277,20 +2298,16 @@ static void test_a11y_gallery_client_automation(void)
     HANDLE th = CreateThread(nullptr, 0, gallery_uia_client_thread, &ga, 0, nullptr);
     LNV_REQUIRE(th != nullptr);
 
-    DWORD start_ms = GetTickCount();
-    while (WaitForSingleObject(ga.done_event, 10u) == WAIT_TIMEOUT) {
-        MSG msg;
-        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        (void)lnv_app_poll(app, &quit);
-        if (GetTickCount() - start_ms > 20000u) {
-            (void)snprintf(ga.diag, sizeof(ga.diag), "timed out waiting for Gallery IUIAutomation thread");
-            break;
-        }
+    bool done = pump_wait_uia_handle_(ga.done_event, app, &quit, 25000u);
+    if (!done) {
+        (void)snprintf(ga.diag, sizeof(ga.diag), "timed out waiting for Gallery IUIAutomation thread");
     }
-    WaitForSingleObject(th, 5000u);
+    bool joined = pump_wait_uia_handle_(th, app, &quit, 5000u);
+    if (!joined) {
+        (void)snprintf(ga.diag, sizeof(ga.diag),
+                       "Gallery UIA probe thread failed to exit within 5s teardown window");
+        LNV_CHECK(joined);
+    }
     CloseHandle(th);
     CloseHandle(ga.done_event);
 

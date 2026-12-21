@@ -3,6 +3,7 @@
 
 set(LNV_PLATFORM_SOURCES
     platform.c
+    locale.c
     clipboard_bmp.c
     raw_input.c
     backend_host.c)

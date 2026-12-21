@@ -76,6 +76,53 @@ bool lnv_te_is_primary_mod_(LnvKeyMods mods)
 #endif
 }
 
+bool lnv_te_is_mac_platform_(void)
+{
+#if defined(__APPLE__)
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool lnv_te_is_word_mod_for_(LnvKeyMods mods, bool is_mac)
+{
+    if (is_mac) return (mods & LNV_MOD_ALT) != 0u;
+    return (mods & (LNV_MOD_CTRL | LNV_MOD_PRIMARY)) != 0u;
+}
+
+bool lnv_te_is_line_mod_for_(LnvKeyMods mods, bool is_mac)
+{
+    if (is_mac) return (mods & (LNV_MOD_SUPER | LNV_MOD_PRIMARY)) != 0u;
+    return false;
+}
+
+bool lnv_te_is_doc_mod_for_(LnvKeyMods mods, bool is_mac)
+{
+    if (is_mac) return (mods & (LNV_MOD_SUPER | LNV_MOD_PRIMARY)) != 0u;
+    return (mods & (LNV_MOD_CTRL | LNV_MOD_PRIMARY)) != 0u;
+}
+
+bool lnv_te_is_word_mod_(LnvKeyMods mods)
+{
+    return lnv_te_is_word_mod_for_(mods, lnv_te_is_mac_platform_());
+}
+
+bool lnv_te_is_line_mod_(LnvKeyMods mods)
+{
+    return lnv_te_is_line_mod_for_(mods, lnv_te_is_mac_platform_());
+}
+
+bool lnv_te_is_doc_mod_(LnvKeyMods mods)
+{
+    return lnv_te_is_doc_mod_for_(mods, lnv_te_is_mac_platform_());
+}
+
+bool lnv_te_is_context_menu_key_(LnvKey key, LnvKeyMods mods)
+{
+    return key == LNV_TE_KEY_MENU || (key == LNV_TE_KEY_F10 && (mods & LNV_MOD_SHIFT) != 0u);
+}
+
 /* ==== Buffer & UTF-8 Helpers ================================================================= */
 
 bool lnv_te_reserve_buf_(const LnvAllocator *alloc, char **buf, size_t *cap, size_t need)

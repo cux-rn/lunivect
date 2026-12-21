@@ -606,14 +606,17 @@ static void lnv_wtab_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
     lnv_canvas_fill_rect(canvas, bar_abs, &p_bar);
 
     /* Separator between tab bar and body */
-    if (place == 0u) {
-        lnv_canvas_fill_rect(canvas, lnv_rect(bar_abs.x, bar_abs.y + bar_abs.h - 1.0f, bar_abs.w, 1.0f), &p_border);
-    } else if (place == 1u) {
-        lnv_canvas_fill_rect(canvas, lnv_rect(bar_abs.x, bar_abs.y, bar_abs.w, 1.0f), &p_border);
-    } else if (place == 2u) {
-        lnv_canvas_fill_rect(canvas, lnv_rect(bar_abs.x + bar_abs.w - 1.0f, bar_abs.y, 1.0f, bar_abs.h), &p_border);
-    } else {
-        lnv_canvas_fill_rect(canvas, lnv_rect(bar_abs.x, bar_abs.y, 1.0f, bar_abs.h), &p_border);
+    {
+        float tv_scale = lnv_ui_effective_content_scale_(self->ui, n->self_handle);
+        if (place == 0u) {
+            lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(bar_abs.x, bar_abs.y + bar_abs.h - 1.0f, bar_abs.w, 1.0f, tv_scale), &p_border);
+        } else if (place == 1u) {
+            lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(bar_abs.x, bar_abs.y, bar_abs.w, 1.0f, tv_scale), &p_border);
+        } else if (place == 2u) {
+            lnv_canvas_fill_rect(canvas, lnv_w_snap_vrule_(bar_abs.x + bar_abs.w - 1.0f, bar_abs.y, 1.0f, bar_abs.h, tv_scale), &p_border);
+        } else {
+            lnv_canvas_fill_rect(canvas, lnv_w_snap_vrule_(bar_abs.x, bar_abs.y, 1.0f, bar_abs.h, tv_scale), &p_border);
+        }
     }
 
     tabs_clip = bar_abs;
