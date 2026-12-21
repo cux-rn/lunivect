@@ -1616,6 +1616,300 @@ static void test_prE_set_value_old_string_password_live_and_popup(void)
     lnv_tracking_allocator_destroy(&ta);
 }
 
+/* ---- PR I regression tests (36#7, 36#10, 36#13, 36#14, 36#15, 36#16) ------------------------- */
+
+typedef struct PrIOomAlloc_ {
+    LnvTrackingAllocator ta;
+    LnvAllocator iface;
+    int64_t fail_after; /* <0 disabled, 0 fail next */
+} PrIOomAlloc_;
+
+static void *prI_alloc_(void *u, size_t sz, size_t al)
+{
+    PrIOomAlloc_ *a = (PrIOomAlloc_ *)u;
+    if (a->fail_after == 0) return NULL;
+    if (a->fail_after > 0) --a->fail_after;
+    return a->ta.iface.alloc(a->ta.iface.user, sz, al);
+}
+static void *prI_realloc_(void *u, void *p, size_t osz, size_t nsz, size_t al)
+{
+    PrIOomAlloc_ *a = (PrIOomAlloc_ *)u;
+    if (a->fail_after == 0) return NULL;
+    if (a->fail_after > 0) --a->fail_after;
+    return a->ta.iface.realloc(a->ta.iface.user, p, osz, nsz, al);
+}
+static void prI_free_(void *u, void *p, size_t sz, size_t al)
+{
+    PrIOomAlloc_ *a = (PrIOomAlloc_ *)u;
+    a->ta.iface.free(a->ta.iface.user, p, sz, al);
+}
+
+typedef struct PrILiveCap_ {
+    uint32_t count;
+    char msg[2048];
+    LnvSemanticId ids[8];
+    bool had_null[8];
+    char texts[8][128];
+} PrILiveCap_;
+
+static void prI_live_obs_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    PrILiveCap_ *c = (PrILiveCap_ *)user;
+    uint32_t i;
+    (void)ui;
+    for (i = 0u; i < count; ++i) {
+        if (events[i].kind == LNV_SEM_EVENT_LIVE_REGION && c->count < 8u) {
+            uint32_t k = c->count++;
+            c->ids[k] = events[i].id;
+            c->had_null[k] = (events[i].announcement == NULL);
+            if (events[i].announcement != NULL) {
+                (void)snprintf(c->msg, sizeof(c->msg), "%s", events[i].announcement);
+                (void)snprintf(c->texts[k], sizeof(c->texts[k]), "%s", events[i].announcement);
+            } else {
+                c->texts[k][0] = '\0';
+            }
+        }
+    }
+}
+
+static LnvResult prI_ro_slider_sem_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    LNV_UNUSED(self); LNV_UNUSED(sub_id);
+    io_info->base.states |= LNV_SEM_STATE_READ_ONLY;
+    return LNV_OK;
+}
+
+static LnvResult prI_pwd_with_val_sem_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    LNV_UNUSED(self); LNV_UNUSED(sub_id);
+    io_info->flags |= LNV_SEM_FLAG_IS_PASSWORD;
+    io_info->base.value_text = "a\xE4\xB8\xAD"; /* "a中" = 4 bytes */
+    return LNV_OK;
+}
+
+static void test_prI_readonly_text_area_live_utf8_password_oom(void)
+{
+    PrIOomAlloc_ oa;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, outer, inner, tf, sl, ta, pw, live_a, live_b;
+    LnvValue v;
+    SemEvLog log;
+    PrILiveCap_ lcap;
+    LnvRect rects[2];
+    uint32_t total = 0u, sb = 0u, eb = 0u, off = 0u;
+    size_t slen, i;
+    char zh_long[1200];
+
+    memset(&oa, 0, sizeof(oa));
+    oa.fail_after = -1;
+    LNV_REQUIRE(lnv_tracking_allocator_init(&oa.ta, NULL) == LNV_OK);
+    oa.iface = lnv_allocator_init();
+    oa.iface.user = &oa;
+    oa.iface.alloc = prI_alloc_;
+    oa.iface.realloc = prI_realloc_;
+    oa.iface.free = prI_free_;
+    cd.allocator = &oa.iface;
+    cd.flags &= ~LNV_CONTEXT_TRACK_ALLOCATIONS;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                    ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+    root = lnv_ui_root(ui);
+
+    /* Mandatory two nested containers with non-zero offsets. */
+    {
+        LnvValue pv;
+        memset(&pv, 0, sizeof(pv));
+        pv.type = LNV_VALUE_THICKNESS;
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &outer) == LNV_OK);
+        pv.u.thickness = lnv_thickness(40.0f, 30.0f, 0.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, outer, LNV_PROP_PADDING, &pv));
+        LNV_CHECK_OK(lnv_node_set_length(ui, outer, LNV_PROP_WIDTH, lnv_length_dp(360.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, outer, LNV_PROP_HEIGHT, lnv_length_dp(260.0f)));
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &inner) == LNV_OK);
+        pv.u.thickness = lnv_thickness(60.0f, 50.0f, 0.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, inner, LNV_PROP_PADDING, &pv));
+        LNV_CHECK_OK(lnv_node_set_length(ui, inner, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, inner, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
+        LNV_CHECK_OK(lnv_node_append(ui, root, outer));
+        LNV_CHECK_OK(lnv_node_append(ui, outer, inner));
+    }
+
+    /* 36#7: Read-only TextField rejects SET_VALUE; read-only Slider rejects SET_VALUE/INC/DEC. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "locked"));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, tf, LNV_PROP_READ_ONLY, true));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_HEIGHT, lnv_length_dp(28.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, inner, tf));
+
+    {
+        static LnvWidgetCallbacks ro_sl_cb;
+        LnvWidgetClassDesc sl_cd;
+        LnvWidgetClassId sl_cid = 0u;
+        memset(&ro_sl_cb, 0, sizeof(ro_sl_cb));
+        ro_sl_cb.size = (uint32_t)sizeof(LnvWidgetCallbacks);
+        ro_sl_cb.semantic_info = prI_ro_slider_sem_;
+        memset(&sl_cd, 0, sizeof(sl_cd));
+        sl_cd.size = (uint32_t)sizeof(sl_cd);
+        sl_cd.name = "PrIRoSlider";
+        sl_cd.base = "Slider";
+        sl_cd.semantic_role = LNV_ROLE_SLIDER;
+        sl_cd.callbacks = &ro_sl_cb;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &sl_cd, &sl_cid) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, sl_cid, &sl) == LNV_OK);
+    }
+    LNV_CHECK_OK(lnv_node_set_float(ui, sl, LNV_PROP_MIN, 0.0f));
+    LNV_CHECK_OK(lnv_node_set_float(ui, sl, LNV_PROP_MAX, 10.0f));
+    LNV_CHECK_OK(lnv_node_set_float(ui, sl, LNV_PROP_VALUE, 5.0f));
+    LNV_CHECK_OK(lnv_node_append(ui, inner, sl));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, ta, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, inner, ta));
+
+    {
+        static LnvWidgetCallbacks pw_cb;
+        LnvWidgetClassDesc pw_cd;
+        LnvWidgetClassId pw_cid = 0u;
+        memset(&pw_cb, 0, sizeof(pw_cb));
+        pw_cb.size = (uint32_t)sizeof(LnvWidgetCallbacks);
+        pw_cb.semantic_info = prI_pwd_with_val_sem_;
+        memset(&pw_cd, 0, sizeof(pw_cd));
+        pw_cd.size = (uint32_t)sizeof(pw_cd);
+        pw_cd.name = "PrIPwdWithVal";
+        pw_cd.base = "TextField";
+        pw_cd.semantic_role = LNV_ROLE_TEXT_FIELD;
+        pw_cd.callbacks = &pw_cb;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &pw_cd, &pw_cid) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, pw_cid, &pw) == LNV_OK);
+    }
+    LNV_CHECK_OK(lnv_node_set_bool(ui, pw, LNV_PROP_PASSWORD, true));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pw, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pw, LNV_PROP_HEIGHT, lnv_length_dp(28.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, inner, pw));
+
+    semex_step(ui, 400.0f, 300.0f, 16000000LL);
+
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_STRING;
+    v.u.str.ptr = "changed";
+    v.u.str.len = 7u;
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(ui, lnv_semantic_id_node(tf), LNV_SEM_ACTION_SET_VALUE, &v),
+                     LNV_ERR_PRECONDITION);
+    LNV_CHECK(strcmp(lnv_node_get_string(ui, tf, LNV_PROP_TEXT, NULL), "locked") == 0);
+
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_FLOAT;
+    v.u.f = 9.0f;
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(ui, lnv_semantic_id_node(sl), LNV_SEM_ACTION_SET_VALUE, &v),
+                     LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(ui, lnv_semantic_id_node(sl), LNV_SEM_ACTION_INCREMENT, NULL),
+                     LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(ui, lnv_semantic_id_node(sl), LNV_SEM_ACTION_DECREMENT, NULL),
+                     LNV_ERR_PRECONDITION);
+
+    /* 36#10: NaN / Inf hit-test returns LNV_ERR_INVALID_ARGUMENT (no UB). */
+    LNV_CHECK_OK(lnv_node_set_bool(ui, tf, LNV_PROP_READ_ONLY, false));
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_text_hit_test(ui, lnv_semantic_id_node(tf), lnv_vec2((float)NAN, 85.0f), &off),
+                     LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_text_hit_test(ui, lnv_semantic_id_node(tf), lnv_vec2(105.0f, (float)INFINITY), &off),
+                     LNV_ERR_INVALID_ARGUMENT);
+
+    /* 36#15: Password field hides rects when HIDDEN and accepts <= total_len byte offsets (no UTF-8 probe). */
+    LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(ui, lnv_semantic_id_node(pw), 0u, 2u, &sb, &eb));
+    LNV_CHECK_EQ_U64(sb, 0u);
+    LNV_CHECK_EQ_U64(eb, 4u);
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(ui, lnv_semantic_id_node(pw), 2u, 4u, rects, 2u, &total));
+    LNV_CHECK_EQ_U64(total, 1u);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, pw, LNV_PROP_VISIBILITY, 1u /* hidden */));
+    semex_step(ui, 400.0f, 300.0f, 32000000LL);
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(ui, lnv_semantic_id_node(pw), 0u, 4u, rects, 2u, &total));
+    LNV_CHECK_EQ_U64(total, 0u);
+
+    /* 36#13: TextArea LNV_PROP_TEXT emits VALUE_CHANGED, not NAME_CHANGED. */
+    memset(&log, 0, sizeof(log));
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(ui, semex_observer, &log));
+    LNV_CHECK_OK(lnv_node_set_string(ui, ta, LNV_PROP_TEXT, "hello"));
+    semex_step(ui, 400.0f, 300.0f, 48000000LL);
+    LNV_CHECK(log.value_cnt > 0u);
+    LNV_CHECK_EQ_U64(log.name_cnt, 0u);
+
+    /* 36#14: Live region truncation preserves valid UTF-8 codepoint boundary. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &live_a) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, live_a, LNV_PROP_ACCESSIBLE_LIVE_REGION, LNV_LIVE_POLITE));
+    LNV_CHECK_OK(lnv_node_append(ui, inner, live_a));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &live_b) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, live_b, LNV_PROP_ACCESSIBLE_LIVE_REGION, LNV_LIVE_POLITE));
+    LNV_CHECK_OK(lnv_node_append(ui, inner, live_b));
+    memset(&lcap, 0, sizeof(lcap));
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(ui, prI_live_obs_, &lcap));
+    for (i = 0u; i < 350u; ++i) {
+        memcpy(zh_long + i * 3u, "\xE4\xB8\xAD", 3u);
+    }
+    zh_long[350u * 3u] = '\0';
+    lnv_uisem_notify_live_(ui, lnv_semantic_id_node(live_a), LNV_LIVE_POLITE, zh_long, 350u * 3u);
+    semex_step(ui, 400.0f, 300.0f, 64000000LL);
+    LNV_CHECK_EQ_U64(lcap.count, 1u);
+    slen = strlen(lcap.msg);
+    LNV_CHECK(slen > 0u && slen <= LNV_UI_MAX_ANNOUNCE_BYTES);
+    LNV_CHECK_EQ_U64(slen % 3u, 0u); /* 341 * 3 = 1023 bytes, no split 3-byte char */
+
+    /* 36#16: Updating existing LIVE_REGION across compaction + OOM must NOT dangle into live_b's text. */
+    memset(&lcap, 0, sizeof(lcap));
+    lnv_uisem_notify_live_(ui, lnv_semantic_id_node(live_a), LNV_LIVE_POLITE, "AAAA", 4u);
+    lnv_uisem_notify_live_(ui, lnv_semantic_id_node(live_b), LNV_LIVE_POLITE, "BBBB", 4u);
+    LNV_REQUIRE(ui->sem_events.count == 2u);
+    {
+        /* Inject real OOM on realloc when live_a grows past sem_str_buf capacity:
+         * ev_a must clear its old str_offset/str_len before attempting compact/copy! */
+        LnvUiSemEv_ *ev_b = LNV_VEC_AT(&ui->sem_events, LnvUiSemEv_, 1u);
+        LnvUiSemEv_ *ev_a = LNV_VEC_AT(&ui->sem_events, LnvUiSemEv_, 0u);
+        char larger[512];
+        size_t need = 500u;
+        memset(larger, 'X', need);
+        larger[need] = '\0';
+        ev_b->str_offset = 10u;
+        ((char *)ui->sem_str_buf.data)[10] = 'B';
+        ((char *)ui->sem_str_buf.data)[11] = 'B';
+        ((char *)ui->sem_str_buf.data)[12] = 'B';
+        ((char *)ui->sem_str_buf.data)[13] = 'B';
+        ((char *)ui->sem_str_buf.data)[14] = '\0';
+        ev_b->str_len = 4u;
+        /* Set count right below capacity so appending 500 bytes is guaranteed to call realloc. */
+        if (ui->sem_str_buf.capacity > 15u && ui->sem_str_buf.capacity - 15u < need) {
+            ui->sem_str_buf.count = 15u;
+        } else if (ui->sem_str_buf.capacity > 100u) {
+            ui->sem_str_buf.count = ui->sem_str_buf.capacity - 64u;
+        } else {
+            ui->sem_str_buf.count = 15u;
+        }
+        LNV_CHECK(ev_a->str_offset == 0u);
+        oa.fail_after = 0;
+        lnv_uisem_notify_live_(ui, lnv_semantic_id_node(live_a), LNV_LIVE_POLITE, larger, need);
+        oa.fail_after = -1;
+        LNV_CHECK_EQ_U64(ev_a->str_offset, UINT32_MAX);
+        LNV_CHECK_EQ_U64(ev_a->str_len, 0u);
+    }
+    semex_step(ui, 400.0f, 300.0f, 80000000LL);
+    LNV_CHECK_EQ_U64(lcap.count, 2u);
+    LNV_CHECK(lcap.had_null[0]);
+    LNV_CHECK(strcmp(lcap.texts[1], "BBBB") == 0);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats end_st;
+        lnv_tracking_allocator_stats(&oa.ta, &end_st);
+        LNV_CHECK_EQ_U64(end_st.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&oa.ta);
+}
+
 LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.split_view_virtual_splitters", test_split_view_virtual_splitters},
     {"ui.semantics.ex.tab_view_virtual_tabs", test_tab_view_virtual_tabs},
@@ -1629,5 +1923,7 @@ LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.reentry_semantic_info_and_action_destroy", test_reentry_semantic_info_and_action_destroy},
     {"ui.semantics.ex.prE_set_value_old_string_password_live_and_popup",
      test_prE_set_value_old_string_password_live_and_popup},
+    {"ui.semantics.ex.prI_readonly_text_area_live_utf8_password_oom",
+     test_prI_readonly_text_area_live_utf8_password_oom},
 };
 LNV_TEST_SUITE_COUNT(ui_semantics_ex);

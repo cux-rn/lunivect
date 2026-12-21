@@ -932,6 +932,8 @@ LnvResult lnv_text_area_verify_for_test_(const LnvUi *ui, LnvNode node);
 
 /* widgets/widget_dock_space.c (internal test/fuzz invariant verifier + floating close hook, T5-UI-07) */
 LnvResult lnv_dock_space_verify_for_test_(const LnvUi *ui, LnvNode dock);
+uint64_t lnv_wds_state_gen_for_test_(const LnvUi *ui, LnvNode dock);
+int32_t lnv_wds_dragging_splitter_for_test_(const LnvUi *ui, LnvNode dock);
 void lnv_dock_space_on_viewport_close_requested_(LnvUi *ui, LnvViewportId viewport);
 
 /* ui_tree.c: built-in string override lookup (RFC-0023 §8.3) */

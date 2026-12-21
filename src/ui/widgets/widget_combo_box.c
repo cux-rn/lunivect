@@ -236,10 +236,11 @@ static bool lnv_wcb_str_eq_(const char *a, size_t alen, const char *b, size_t bl
 
 static uint32_t lnv_wcb_total_count_(const LnvUiComboBoxState_ *st)
 {
+    uint32_t c = st->item_count;
     if (st->model != NULL && st->model->vtbl != NULL && st->model->vtbl->count != NULL) {
-        return st->model->vtbl->count(st->model);
+        c = st->model->vtbl->count(st->model);
     }
-    return st->item_count;
+    return (c > (uint32_t)INT32_MAX) ? (uint32_t)INT32_MAX : c;
 }
 
 static uint32_t lnv_wcb_vis_count_(const LnvUiComboBoxState_ *st)
@@ -878,11 +879,11 @@ static void lnv_wcb_move_highlight_or_select_(LnvUi *ui, LnvNode cnode, LnvUiCom
     }
 
     next_vis = cur_vis;
-    if (k == LNV_KEY_DOWN) next_vis = (cur_vis + 1 < (int32_t)vis_count) ? cur_vis + 1 : (int32_t)(vis_count - 1u);
+    if (k == LNV_KEY_DOWN) next_vis = (cur_vis < (int32_t)(vis_count - 1u)) ? cur_vis + 1 : (int32_t)(vis_count - 1u);
     else if (k == LNV_KEY_UP) next_vis = (cur_vis > 0) ? cur_vis - 1 : 0;
     else if (k == LNV_KEY_HOME) next_vis = 0;
     else if (k == LNV_KEY_END) next_vis = (int32_t)(vis_count - 1u);
-    else if (k == LNV_KEY_PAGEDOWN) next_vis = (cur_vis + 5 < (int32_t)vis_count) ? cur_vis + 5 : (int32_t)(vis_count - 1u);
+    else if (k == LNV_KEY_PAGEDOWN) next_vis = (vis_count > 5u && cur_vis < (int32_t)(vis_count - 5u)) ? cur_vis + 5 : (int32_t)(vis_count - 1u);
     else if (k == LNV_KEY_PAGEUP) next_vis = (cur_vis >= 5) ? cur_vis - 5 : 0;
     else return;
 
@@ -1637,8 +1638,12 @@ static LnvResult lnv_wcb_ensure_popup_(LnvUi *ui, LnvNode node, LnvUiComboBoxSta
         return r;
     }
 
-    (void)lnv_node_on(ui, st->popup_node, LNV_UI_EVENT_POPUP_CLOSED, LNV_ROUTING_DIRECT,
-                      lnv_wcb_on_popup_closed_, &st->popup_ctx, NULL);
+    r = lnv_node_on(ui, st->popup_node, LNV_UI_EVENT_POPUP_CLOSED, LNV_ROUTING_DIRECT,
+                    lnv_wcb_on_popup_closed_, &st->popup_ctx, NULL);
+    if (r != LNV_OK) {
+        lnv_wcb_destroy_popup_nodes_(ui, st);
+        return r;
+    }
     (void)lnv_node_set_float(ui, st->popup_node, LNV_PROP_CORNER_RADIUS, 6.0f);
     memset(&pv, 0, sizeof(pv));
     pv.type = LNV_VALUE_THICKNESS;
@@ -2272,35 +2277,45 @@ LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel *model,
                                   void *user)
 {
     LnvUiComboBoxState_ *st = NULL;
+    LnvListModel *old_model = NULL;
+    uint64_t old_tok = 0ull;
+    uint64_t new_tok = 0ull;
     LnvResult r = lnv_wcb_resolve_(ui, node, &st, NULL);
     if (r != LNV_OK) return r;
-    ui->callback_depth++;
-    lnv_wcb_clear_model_(st);
-    ui->callback_depth--;
-    lnv_ui_flush_deferred_destroys_(ui);
-    r = lnv_wcb_resolve_(ui, node, &st, NULL);
-    if (r != LNV_OK) return r;
-    lnv_wcb_clear_items_(ui->alloc, st);
-    st->model = model;
-    st->format_item = format_item;
-    st->format_user = user;
+
+    /* Subscribe to the new model first so failure keeps the old model and selection intact (39#12). */
     if (model != NULL && model->vtbl != NULL && model->vtbl->subscribe != NULL) {
-        uint64_t tok = 0ull;
         LnvResult sr;
         st->model_ctx.ui = ui;
         st->model_ctx.combo_node = node;
         ui->callback_depth++;
-        sr = model->vtbl->subscribe(model, lnv_wcb_on_model_changed_, &st->model_ctx, &tok);
+        sr = model->vtbl->subscribe(model, lnv_wcb_on_model_changed_, &st->model_ctx, &new_tok);
         ui->callback_depth--;
         lnv_ui_flush_deferred_destroys_(ui);
         if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) {
-            if (sr == LNV_OK && model->vtbl->unsubscribe != NULL && tok != 0ull) {
-                model->vtbl->unsubscribe(model, tok);
+            if (sr == LNV_OK && model->vtbl->unsubscribe != NULL && new_tok != 0ull) {
+                model->vtbl->unsubscribe(model, new_tok);
             }
             return LNV_ERR_STALE_HANDLE;
         }
-        if (sr == LNV_OK) st->model_sub_token = tok;
+        if (sr != LNV_OK) return sr;
     }
+    old_model = st->model;
+    old_tok = st->model_sub_token;
+    st->model = model;
+    st->model_sub_token = new_tok;
+    st->format_item = format_item;
+    st->format_user = user;
+
+    if (old_model != NULL && old_tok != 0ull && old_model->vtbl != NULL && old_model->vtbl->unsubscribe != NULL) {
+        ui->callback_depth++;
+        old_model->vtbl->unsubscribe(old_model, old_tok);
+        ui->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(ui);
+        r = lnv_wcb_resolve_(ui, node, &st, NULL);
+        if (r != LNV_OK) return r;
+    }
+    lnv_wcb_clear_items_(ui->alloc, st);
     lnv_wcb_rebuild_filter_(ui, st);
     if (st->is_open) lnv_wcb_sync_popup_content_(ui, node, st);
     lnv_wcb_commit_selection_and_text_(ui, node, st, -1, false, !st->user_edited_text);
