@@ -47,6 +47,10 @@ static LnvResult lnv_host_window_create(LnvPlatform *p, LnvPlatformWindow *w, co
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_window_create: LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP is unsupported on the host backend");
     }
+    if ((desc->flags & (LNV_PLATFORM_WINDOW_TRANSPARENT | LNV_PLATFORM_WINDOW_NO_ACTIVATE)) != 0u) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_create: TRANSPARENT/NO_ACTIVATE are unsupported on the host backend");
+    }
     if (desc->parent != NULL || (desc->flags & LNV_PLATFORM_WINDOW_MODAL) != 0u) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_window_create: parent/modal window ownership is unsupported on the host backend");
@@ -578,6 +582,8 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     NULL,   /* app_menu_destroy */
     NULL,   /* window_raise */
     NULL,   /* set_keep_awake */
+    NULL,   /* window_set_click_through */
+    NULL,   /* window_set_opacity */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

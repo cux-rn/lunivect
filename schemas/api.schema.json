@@ -7904,6 +7904,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvGpuAlphaMode",
+          "header": "lunivect/gpu.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvGpuSwapchainDesc",
           "header": "lunivect/gpu.h",
           "stability": "stable"
@@ -8740,6 +8745,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 13)",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_GPU_BUFFER_VERTEX",
           "header": "lunivect/gpu.h",
           "value": "0x01u",
@@ -9452,6 +9463,18 @@
           "header": "lunivect/gpu.h",
           "value": "7u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_ALPHA_OPAQUE",
+          "header": "lunivect/gpu.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_GPU_ALPHA_PREMULTIPLIED",
+          "header": "lunivect/gpu.h",
+          "value": "1u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_GPU_LOAD_CLEAR",
@@ -11684,6 +11707,18 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_window_set_click_through",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_click_through(LnvPlatform *platform, LnvPlatformWindow *window, bool enabled);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_set_opacity",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform, LnvPlatformWindow *window, float opacity);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_window_display_id",
           "header": "lunivect/platform.h",
           "signature": "LNV_API uint32_t lnv_platform_window_display_id(const LnvPlatformWindow *window);",
@@ -12418,6 +12453,18 @@
           "name": "LNV_PLATFORM_WINDOW_UTILITY",
           "header": "lunivect/platform.h",
           "value": "0x100u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PLATFORM_WINDOW_TRANSPARENT",
+          "header": "lunivect/platform.h",
+          "value": "0x200u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PLATFORM_WINDOW_NO_ACTIVATE",
+          "header": "lunivect/platform.h",
+          "value": "0x400u",
           "stability": "experimental"
         },
         {

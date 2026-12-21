@@ -309,6 +309,11 @@ typedef struct LnvPlatformCapsEx {
     bool haptics;                     /* true when trigger_haptic is supported on this platform/device */
     bool orientation;                 /* true when set_preferred_orientation is supported */
     bool back_intercept;              /* Android: true (system back & predictive back); desktop / iOS: false */
+    /* Tail additions (RFC-0030 §3.2; @stability experimental). */
+    bool window_transparent;          /* LNV_PLATFORM_WINDOW_TRANSPARENT supported */
+    bool window_click_through;        /* lnv_platform_window_set_click_through supported */
+    bool window_opacity;              /* lnv_platform_window_set_opacity supported */
+    bool window_no_activate;          /* LNV_PLATFORM_WINDOW_NO_ACTIVATE supported */
 } LnvPlatformCapsEx;
 ```
 
@@ -455,6 +460,18 @@ Application-modal window; requires non-NULL `parent` at creation (RFC-0026 §2.1
 ```
 
 Utility / floating tool window hint (RFC-0026 §2.1). @stability experimental
+
+```c
+#define LNV_PLATFORM_WINDOW_TRANSPARENT 0x200u
+```
+
+Per-pixel premultiplied alpha backing; required at creation on Windows (WS_EX_NOREDIRECTIONBITMAP) (RFC-0030 §3.1). @stability experimental
+
+```c
+#define LNV_PLATFORM_WINDOW_NO_ACTIVATE 0x400u
+```
+
+Do not steal keyboard focus on show/click (RFC-0030 §3.1). @stability experimental
 
 #### `LnvPlatformWindowDesc`
 
@@ -1016,6 +1033,40 @@ Enabling modal when `window` has no parent returns LNV_ERR_PRECONDITION.
 @ownership Borrows `window`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_WRONG_THREAD,
         LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+@stability experimental
+
+#### `lnv_platform_window_set_click_through`
+
+```c
+LNV_API LnvResult lnv_platform_window_set_click_through(LnvPlatform *platform,
+                                                      LnvPlatformWindow *window,
+                                                      bool enabled);
+```
+
+Toggle whole-window cross-process pointer click-through at runtime (RFC-0030 §3.3).
+Toggling back to false restores hit-testing / input region without losing CUSTOM_CHROME callbacks.
+@thread owner thread
+@ownership Borrows `platform` and `window`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_IO,
+        LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_platform_window_set_opacity`
+
+```c
+LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
+                                                  LnvPlatformWindow *window,
+                                                  float opacity);
+```
+
+Set whole-window opacity multiplier in [0.0f, 1.0f] (RFC-0030 §3.3).
+Non-finite or out-of-[0, 1] values return LNV_ERR_INVALID_ARGUMENT without mutating window state.
+On Windows transparent windows (WS_EX_NOREDIRECTIONBITMAP), opacity is applied on the
+DirectComposition root visual without calling SetLayeredWindowAttributes.
+@thread owner thread
+@ownership Borrows `platform` and `window`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_IO,
+        LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `lnv_platform_window_display_id`

@@ -41,7 +41,16 @@ LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDe
     if (device->be->swapchain_create == NULL) {
         return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: the %s backend renders offscreen only", fn, device->be->name);
     }
-    d = *desc;
+    d = lnv_gpu_swapchain_desc_default();
+    d.surface = desc->surface;
+    d.width = desc->width;
+    d.height = desc->height;
+    d.format = desc->format;
+    d.present_mode = desc->present_mode;
+    d.debug_name = desc->debug_name;
+    if (LNV_DESC_HAS(desc, LnvGpuSwapchainDesc, alpha_mode)) {
+        d.alpha_mode = desc->alpha_mode;
+    }
     if (!lnv_native_surface_is_valid(&d.surface)) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: a %s surface without the handles that kind requires", fn,
                              lnv_native_surface_kind_name(d.surface.kind));
@@ -61,6 +70,15 @@ LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDe
     if (!(device->caps.present_modes & (1u << d.present_mode))) {
         return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: present mode %u is not supported by this device", fn,
                              (unsigned)d.present_mode);
+    }
+    if (d.alpha_mode > LNV_GPU_ALPHA_PREMULTIPLIED) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: unknown alpha_mode %u", fn,
+                             (unsigned)d.alpha_mode);
+    }
+    if (d.alpha_mode == LNV_GPU_ALPHA_PREMULTIPLIED &&
+        (device->caps.features & LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN) == 0u) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                             "%s: LNV_GPU_ALPHA_PREMULTIPLIED is not supported by this device", fn);
     }
     sc = (LnvGpuSwapchain *)lnv_alloc(device->allocator, sizeof(LnvGpuSwapchain), LNV_ALIGNOF(LnvGpuSwapchain));
     if (sc == NULL) return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);

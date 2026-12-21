@@ -1058,7 +1058,7 @@ static void test_host_caps_ex_and_window_metadata(void)
         LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &d, &bad), LNV_ERR_INVALID_ARGUMENT);
         d.min_width = 0;
         d.max_width = 0;
-        d.flags = 0x200u; /* unknown flag bit */
+        d.flags = 0x800u; /* unknown flag bit */
         LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &d, &bad), LNV_ERR_INVALID_ARGUMENT);
     }
 
@@ -6696,6 +6696,153 @@ static void test_host_linux_fake_dbus_sysprefs(void)
 }
 #endif
 
+typedef struct OvMockState_ {
+    LnvResult next_rc;
+    uint32_t ct_calls;
+    bool last_ct;
+    uint32_t op_calls;
+    float last_op;
+} OvMockState_;
+
+static OvMockState_ g_ov_mock_;
+
+static LnvResult ov_mock_set_ct_(LnvPlatform *p, LnvPlatformWindow *w, bool enabled)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(w);
+    g_ov_mock_.ct_calls++;
+    g_ov_mock_.last_ct = enabled;
+    return g_ov_mock_.next_rc;
+}
+
+static LnvResult ov_mock_set_op_(LnvPlatform *p, LnvPlatformWindow *w, float opacity)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(w);
+    g_ov_mock_.op_calls++;
+    g_ov_mock_.last_op = opacity;
+    return g_ov_mock_.next_rc;
+}
+
+static void test_host_overlay_window_and_caps_ex(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL, *p2 = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvPlatformWindow *w = NULL, *w2 = NULL;
+    LnvPlatformCapsEx cx;
+    LnvPlatformBackendIface mock_be;
+    const LnvPlatformBackendIface *orig_be;
+    unsigned char raw_cx[sizeof(LnvPlatformCapsEx)];
+    size_t old_sz = offsetof(LnvPlatformCapsEx, window_transparent);
+    volatile float zero_v = 0.0f;
+    float nan_v = zero_v / zero_v;
+    float pos_inf = 1.0f / zero_v;
+    float neg_inf = -1.0f / zero_v;
+
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+
+    /* LnvPlatformCapsEx size guard: truncated caller struct must not touch the 4 RFC-0030 tail fields. */
+    memset(raw_cx, 0xA5, sizeof(raw_cx));
+    ((LnvPlatformCapsEx *)(void *)raw_cx)->size = (uint32_t)old_sz;
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, (LnvPlatformCapsEx *)(void *)raw_cx));
+    LNV_CHECK_EQ_U64(((LnvPlatformCapsEx *)(void *)raw_cx)->size, old_sz);
+    LNV_CHECK_EQ_U64(raw_cx[old_sz], 0xA5u);
+    LNV_CHECK_EQ_U64(raw_cx[sizeof(LnvPlatformCapsEx) - 1u], 0xA5u);
+
+    cx = lnv_platform_caps_ex_default();
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(!cx.window_transparent);
+    LNV_CHECK(!cx.window_click_through);
+    LNV_CHECK(!cx.window_opacity);
+    LNV_CHECK(!cx.window_no_activate);
+
+    /* Host backend rejects TRANSPARENT and NO_ACTIVATE creation flags. */
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)(uintptr_t)0x3001u;
+    wd.flags = LNV_PLATFORM_WINDOW_TRANSPARENT;
+    LNV_CHECK_EQ_INT(lnv_platform_window_create(p, &wd, &w), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(w == NULL);
+    wd.flags = LNV_PLATFORM_WINDOW_NO_ACTIVATE;
+    LNV_CHECK_EQ_INT(lnv_platform_window_create(p, &wd, &w), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(w == NULL);
+
+    /* Create regular host window for validation checks. */
+    wd.flags = LNV_PLATFORM_WINDOW_RESIZABLE;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    LNV_CHECK(!w->click_through);
+    LNV_CHECK(w->opacity == 1.0f);
+
+    /* NULL / cross-platform checks. */
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_click_through(NULL, w, true), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_click_through(p, NULL, true), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(NULL, w, 0.5f), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(p, NULL, 0.5f), LNV_ERR_INVALID_ARGUMENT);
+
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p2) == LNV_OK);
+    wd.host_surface.window = (void *)(uintptr_t)0x3002u;
+    LNV_REQUIRE(lnv_platform_window_create(p2, &wd, &w2) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_click_through(p, w2, true), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(p, w2, 0.5f), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Invalid opacity values rejected before hitting backend; state unchanged. */
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(p, w, nan_v), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(p, w, pos_inf), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(p, w, neg_inf), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(p, w, -0.01f), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(p, w, 1.01f), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(w->opacity == 1.0f);
+
+    /* Valid values reach backend -> UNSUPPORTED on Host. */
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_click_through(p, w, true), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(p, w, 0.0f), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(p, w, 0.5f), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(p, w, 1.0f), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(!w->click_through);
+    LNV_CHECK(w->opacity == 1.0f);
+
+    /* Mock backend: verify exact mutation on LNV_OK and zero mutation on backend error or invalid opacity. */
+    memset(&g_ov_mock_, 0, sizeof(g_ov_mock_));
+    g_ov_mock_.next_rc = LNV_OK;
+    orig_be = p->be;
+    mock_be = *orig_be;
+    mock_be.window_set_click_through = ov_mock_set_ct_;
+    mock_be.window_set_opacity = ov_mock_set_op_;
+    p->be = &mock_be;
+
+    LNV_CHECK_OK(lnv_platform_window_set_click_through(p, w, true));
+    LNV_CHECK(w->click_through);
+    LNV_CHECK_EQ_U64(g_ov_mock_.ct_calls, 1u);
+    LNV_CHECK(g_ov_mock_.last_ct);
+    LNV_CHECK_OK(lnv_platform_window_set_opacity(p, w, 0.35f));
+    LNV_CHECK(w->opacity == 0.35f);
+    LNV_CHECK_EQ_U64(g_ov_mock_.op_calls, 1u);
+
+    /* Invalid opacity after setting 0.35f must NOT call backend or mutate state. */
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(p, w, nan_v), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(p, w, 2.0f), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(g_ov_mock_.op_calls, 1u);
+    LNV_CHECK(w->opacity == 0.35f);
+
+    g_ov_mock_.next_rc = LNV_ERR_IO;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_click_through(p, w, false), LNV_ERR_IO);
+    LNV_CHECK(w->click_through);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(p, w, 0.8f), LNV_ERR_IO);
+    LNV_CHECK(w->opacity == 0.35f);
+
+    p->be = orig_be;
+    lnv_platform_window_destroy(w2);
+    lnv_platform_destroy(p2);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -6737,6 +6884,7 @@ LNV_TEST_SUITE(platform_host) = {
      test_host_mobile_insets_text_input_ex_and_orientation},
     {"platform.host.single_instance_and_open_files", test_host_single_instance_and_open_files},
     {"platform.host.b4_platform_fixes", test_host_b4_platform_fixes},
+    {"platform.host.overlay_window_and_caps_ex", test_host_overlay_window_and_caps_ex},
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
     {"platform.host.linux_fake_dbus_sysprefs", test_host_linux_fake_dbus_sysprefs},
 #endif

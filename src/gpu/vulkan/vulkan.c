@@ -138,6 +138,7 @@ typedef struct LnvVkSwapchain_ {
     VkFormat vk_format;
     VkColorSpaceKHR color_space;
     LnvGpuFormat format;
+    LnvGpuAlphaMode alpha_mode;
     VkPresentModeKHR mode;
     uint32_t width, height;        /* requested size; 0 = not presentable */
     uint32_t extent_w, extent_h;   /* size of the current images */
@@ -2897,9 +2898,17 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.preTransform = pre_transform;
-    ci.compositeAlpha = (sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
-                      : (sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
-                                                                                          : VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+    if (s->alpha_mode == LNV_GPU_ALPHA_PREMULTIPLIED) {
+        if ((sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) == 0u) {
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                    "Vulkan: surface does not support VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR");
+        }
+        ci.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+    } else {
+        ci.compositeAlpha = (sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+                          : (sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+                                                                                              : VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+    }
     ci.presentMode = s->mode;
     ci.clipped = VK_TRUE;
     ci.oldSwapchain = old;
@@ -3077,6 +3086,7 @@ static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *
     memset(s, 0, sizeof(*s));
     s->current = UINT32_MAX;
     s->format = desc->format;
+    s->alpha_mode = LNV_DESC_HAS(desc, LnvGpuSwapchainDesc, alpha_mode) ? desc->alpha_mode : LNV_GPU_ALPHA_OPAQUE;
     s->width = desc->width;
     s->height = desc->height;
     r = lnv_vk_create_surface_(d, &desc->surface, &s->surface);

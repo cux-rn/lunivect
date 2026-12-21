@@ -1122,7 +1122,7 @@ LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWin
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: size %dx%d must be 1..65536 in each dimension", fn,
                                   (int)d.width, (int)d.height);
     }
-    if (d.flags & ~(uint32_t)0x1FFu) {
+    if (d.flags & ~(uint32_t)0x7FFu) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: unknown flags 0x%x", fn, (unsigned)d.flags);
     }
     if (!(d.host_scale >= 0.0f) || d.host_scale > 16.0f) {
@@ -1164,6 +1164,8 @@ LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWin
     w->parent = d.parent;
     w->always_on_top = (d.flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) != 0u;
     w->modal = (d.flags & LNV_PLATFORM_WINDOW_MODAL) != 0u;
+    w->click_through = false;
+    w->opacity = 1.0f;
     w->scale = 1.0f;
     w->insets = lnv_window_insets_default();
     w->focus_edit_gen = 1ull;
@@ -1946,6 +1948,58 @@ LnvResult lnv_platform_window_set_always_on_top(LnvPlatformWindow *window, bool 
     }
     r = window->platform->be->window_set_always_on_top(window->platform, window, on_top);
     if (r == LNV_OK) window->always_on_top = on_top;
+    return r;
+}
+
+LnvResult lnv_platform_window_set_click_through(LnvPlatform *platform,
+                                                LnvPlatformWindow *window,
+                                                bool enabled)
+{
+    static const char fn[] = "lnv_platform_window_set_click_through";
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL && window != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (window->platform != platform) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: window belongs to another platform", fn);
+    }
+    r = lnv_platform_check_window_live_(window, fn);
+    if (r != LNV_OK) return r;
+    if (platform->be == NULL || platform->be->window_set_click_through == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
+                                  "%s: not supported by the %s backend", fn, platform->be->name);
+    }
+    r = platform->be->window_set_click_through(platform, window, enabled);
+    if (r == LNV_OK) window->click_through = enabled;
+    return r;
+}
+
+LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
+                                          LnvPlatformWindow *window,
+                                          float opacity)
+{
+    static const char fn[] = "lnv_platform_window_set_opacity";
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL && window != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (window->platform != platform) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: window belongs to another platform", fn);
+    }
+    r = lnv_platform_check_window_live_(window, fn);
+    if (r != LNV_OK) return r;
+    if (!isfinite(opacity) || opacity < 0.0f || opacity > 1.0f) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: opacity %.6g must be finite and in [0, 1]", fn, (double)opacity);
+    }
+    if (platform->be == NULL || platform->be->window_set_opacity == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
+                                  "%s: not supported by the %s backend", fn, platform->be->name);
+    }
+    r = platform->be->window_set_opacity(platform, window, opacity);
+    if (r == LNV_OK) window->opacity = opacity;
     return r;
 }
 
