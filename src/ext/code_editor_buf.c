@@ -509,12 +509,13 @@ static bool cb_try_append_tail_fast_(LnvCodeBuf *buf, uint64_t pos, const char *
 
 static void cb_maybe_compact_(LnvCodeBuf *buf)
 {
-    uint64_t total = lnv_code_buf_byte_length(buf);
+    uint64_t total;
     char *new_orig;
     uint32_t chunks;
     size_t dummy = 0u;
 
-    if (buf->add_len <= CODE_BUF_COMPACT_MIN_ADD_) return;
+    if (buf == NULL || buf->add_len <= CODE_BUF_COMPACT_MIN_ADD_) return;
+    total = lnv_code_buf_byte_length(buf);
     if (total > LNV_CODE_BUF_MAX_BYTES) return;
     if (buf->add_len <= total * 2u) return;
 
