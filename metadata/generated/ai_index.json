@@ -586,7 +586,8 @@
         "onSelectionChange",
         "onItemActivate",
         "onScroll",
-        "onSortRequest"
+        "onSortRequest",
+        "onColumnStateChange"
       ]
     },
     {

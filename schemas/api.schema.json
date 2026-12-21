@@ -14951,6 +14951,18 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_table_view_get_column_states",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_table_view_get_column_states(const LnvUi *ui, LnvNode node, LnvTableColumnState *out, uint32_t max, uint32_t *out_total);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_table_view_set_column_states",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node, const LnvTableColumnState *states, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_table_view_set_model",
           "header": "lunivect/ui_pro.h",
           "signature": "LNV_API LnvResult lnv_table_view_set_model(LnvUi *ui, LnvNode table_view, LnvListModel *model);",
@@ -15883,6 +15895,11 @@
         },
         {
           "name": "LnvTableSortDoneFn",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTableColumnState",
           "header": "lunivect/ui_pro.h",
           "stability": "experimental"
         },
@@ -18861,6 +18878,12 @@
           "name": "LNV_UI_EVENT_TOAST_ACTION",
           "header": "lunivect/ui_widgets.h",
           "value": "270u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_COLUMN_STATE_CHANGE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "271u",
           "stability": "stable"
         }
       ]

@@ -530,6 +530,37 @@ class CheckRepoTest(unittest.TestCase):
         )
         self.assertFlags("KNOWN_ISSUES.md: 'KI-099' appears in snapshot table but has no entry file")
 
+    # ---- check 16: linux-clang-fuzz keeps fuzzer-no-link coverage instrumentation ---------------
+
+    def test_fuzz_preset_requires_coverage_instrumentation(self):
+        self.t.write(
+            "CMakePresets.json",
+            json.dumps({
+                "configurePresets": [
+                    {
+                        "name": "linux-clang-fuzz",
+                        "cacheVariables": {"LNV_FUZZ": "ON", "LNV_SANITIZE": "address;undefined"},
+                    }
+                ]
+            }),
+        )
+        self.assertFlags("CMakePresets.json: linux-clang-fuzz LNV_SANITIZE='address;undefined' missing fuzzer-no-link")
+        self.t.write(
+            "CMakePresets.json",
+            json.dumps({
+                "configurePresets": [
+                    {
+                        "name": "linux-clang-fuzz",
+                        "cacheVariables": {
+                            "LNV_FUZZ": "ON",
+                            "LNV_SANITIZE": "fuzzer-no-link;address;undefined",
+                        },
+                    }
+                ]
+            }),
+        )
+        self.assertEqual(self.t.errors(), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

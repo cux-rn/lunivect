@@ -390,7 +390,7 @@ LnvResult lnv_locale_from_posix_env_(const char *env_language, const char *env_l
     else if (env_lc_messages != NULL && env_lc_messages[0] != '\0') eff = env_lc_messages;
     else if (env_lang != NULL && env_lang[0] != '\0') eff = env_lang;
 
-    if (eff != NULL && lnv_loc_is_c_or_posix_(eff)) {
+    if (eff == NULL || lnv_loc_is_c_or_posix_(eff)) {
         if (out_explicit_posix_c != NULL) *out_explicit_posix_c = true;
         return LNV_OK;
     }

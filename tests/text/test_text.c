@@ -4232,6 +4232,105 @@ static void test_color_colrv1_unbounded_bbox(void)
     free(ttf);
 }
 
+/* Regression for KI-287 (PR #342 Fuzz smoke 4/4 lnv_fuzz_font timeout on corpus seed
+ * 70d9248eb52565a1b5c7ee413516c5a473a0b212): a COLRv1 glyph whose ClipBox / transformed outline
+ * blows up to > 8x em (e.g. 20x em -> 640 px at 32 px, or 62.5x em -> 2000 px at 32 px) must be
+ * rejected with LNV_ERR_LIMIT_EXCEEDED, while a 4x em glyph still rasterizes cleanly. */
+static uint8_t *qa_build_colrv1_em_amp_ttf(size_t *out_size)
+{
+    static const uint8_t pal0[1][4] = {{200u, 120u, 40u, 255u}};
+    static const double k_scale[2] = {20.0, 4.0};
+    TcfCmapPair_ pairs[2];
+    TcfBaseTables_ bt;
+    TcfBuf_ cpal = {0}, colr = {0};
+    TcfTable_ tbls[12];
+    size_t bgl_off, bgl_patch[2];
+    uint32_t g;
+    uint8_t *ttf;
+
+    pairs[0].cp = (uint32_t)'A';
+    pairs[0].gid = 1u;
+    pairs[1].cp = (uint32_t)'B';
+    pairs[1].gid = 2u;
+    tcf_build_base("QaEmAmp", 4u, pairs, 2u, true, &bt);
+    tcf_build_cpal(pal0, NULL, 1u, &cpal);
+
+    tcf_u16(&colr, 1u);
+    tcf_u16(&colr, 0u); tcf_u32(&colr, 0u); tcf_u32(&colr, 0u); tcf_u16(&colr, 0u);
+    tcf_u32(&colr, 0u); tcf_u32(&colr, 0u); tcf_u32(&colr, 0u);
+    tcf_u32(&colr, 0u); tcf_u32(&colr, 0u);
+
+    bgl_off = colr.len;
+    tcf_patch_u32(&colr, 14u, (uint32_t)bgl_off);
+    tcf_u32(&colr, 2u);
+    for (g = 0u; g < 2u; ++g) {
+        tcf_u16(&colr, (uint16_t)(1u + g));
+        bgl_patch[g] = colr.len;
+        tcf_u32(&colr, 0u);
+    }
+    for (g = 0u; g < 2u; ++g) {
+        tcf_patch_u32(&colr, bgl_patch[g], (uint32_t)(colr.len - bgl_off));
+        tcf_u8(&colr, 12u); tcf_u24(&colr, 31u); tcf_u24(&colr, 7u);
+        tcf_i32(&colr, tcf_fixed(k_scale[g])); tcf_i32(&colr, 0);
+        tcf_i32(&colr, 0); tcf_i32(&colr, tcf_fixed(k_scale[g]));
+        tcf_i32(&colr, 0); tcf_i32(&colr, 0);
+        tcf_u8(&colr, 10u); tcf_u24(&colr, 6u); tcf_u16(&colr, 3u);
+        tcf_u8(&colr, 2u);  tcf_u16(&colr, 0u); tcf_i16(&colr, tcf_f2dot14(1.0));
+    }
+
+    memcpy(tbls[0].tag, "COLR", 4u); tbls[0].data = colr.data; tbls[0].len = colr.len;
+    memcpy(tbls[1].tag, "CPAL", 4u); tbls[1].data = cpal.data; tbls[1].len = cpal.len;
+    memcpy(tbls[2].tag, "OS/2", 4u); tbls[2].data = bt.os2.data; tbls[2].len = bt.os2.len;
+    memcpy(tbls[3].tag, "cmap", 4u); tbls[3].data = bt.cmap.data; tbls[3].len = bt.cmap.len;
+    memcpy(tbls[4].tag, "glyf", 4u); tbls[4].data = bt.glyf.data; tbls[4].len = bt.glyf.len;
+    memcpy(tbls[5].tag, "head", 4u); tbls[5].data = bt.head.data; tbls[5].len = bt.head.len;
+    memcpy(tbls[6].tag, "hhea", 4u); tbls[6].data = bt.hhea.data; tbls[6].len = bt.hhea.len;
+    memcpy(tbls[7].tag, "hmtx", 4u); tbls[7].data = bt.hmtx.data; tbls[7].len = bt.hmtx.len;
+    memcpy(tbls[8].tag, "loca", 4u); tbls[8].data = bt.loca.data; tbls[8].len = bt.loca.len;
+    memcpy(tbls[9].tag, "maxp", 4u); tbls[9].data = bt.maxp.data; tbls[9].len = bt.maxp.len;
+    memcpy(tbls[10].tag, "name", 4u); tbls[10].data = bt.name.data; tbls[10].len = bt.name.len;
+    memcpy(tbls[11].tag, "post", 4u); tbls[11].data = bt.post.data; tbls[11].len = bt.post.len;
+    ttf = tcf_assemble_sfnt(tbls, 12u, out_size);
+    tcf_buf_free(&colr);
+    tcf_buf_free(&cpal);
+    tcf_base_free(&bt);
+    return ttf;
+}
+
+static void test_color_colrv1_em_canvas_cap(void)
+{
+    static const float k_sizes[3] = {16.0f, 32.0f, 64.0f};
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    const LnvFontFace *face;
+    LnvGlyphRasterDesc rd;
+    LnvGlyphBitmap bm;
+    size_t sz = 0u;
+    uint32_t i;
+    uint8_t *ttf = qa_build_colrv1_em_amp_ttf(&sz);
+
+    LNV_REQUIRE(ttf != NULL);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    face = load_single_face_from_ttf(eng, ttf, sz, &col);
+    LNV_REQUIRE(face != NULL);
+
+    for (i = 0u; i < 3u; ++i) {
+        rd = lnv_glyph_raster_desc_default();
+        rd.size_px = k_sizes[i];
+        rd.mode = LNV_GLYPH_RASTER_COLOR;
+        LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 1u, &rd, &bm), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, 2u, &rd, &bm) == LNV_OK);
+        LNV_CHECK(bm.width > 0u && bm.height > 0u);
+    }
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
 /* 09#9: outlines below 1 px keep their requested scale. FreeType clamps char sizes below 1 px to
  * 1 px, so the outline must be loaded at >= 1 px and scaled down (it came back at 1 px size). */
 static void test_glyph_outline_sub_pixel_size(void)
@@ -4736,6 +4835,7 @@ LNV_TEST_SUITE(text_core) = {
     {"text.layout_create_oom_sweep", test_layout_create_oom_sweep},
     {"text.layout_font_query_float_ranges", test_layout_font_query_float_ranges},
     {"text.color_colrv1_unbounded_bbox", test_color_colrv1_unbounded_bbox},
+    {"text.color_colrv1_em_canvas_cap", test_color_colrv1_em_canvas_cap},
     {"text.glyph_outline_sub_pixel_size", test_glyph_outline_sub_pixel_size},
     {"text.collection_create_wrong_thread", test_collection_create_wrong_thread},
     {"text.layout_linear_complexity", test_layout_linear_complexity},

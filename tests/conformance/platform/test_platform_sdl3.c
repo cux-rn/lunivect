@@ -2800,6 +2800,59 @@ static void test_system_prefs_smoke_sdl3(void)
     LNV_CHECK_EQ_U64(partial[4], 0xCCu);
 
     lnv_platform_destroy(p);
+#if defined(_WIN32)
+    /* PR #349 review: verify class unregisters on destroy and second instance receives WM_SETTINGCHANGE. */
+    {
+        LnvPlatformDesc pd2 = lnv_platform_desc_default();
+        LnvPlatform *p2 = NULL;
+        WNDCLASSEXW wc;
+        HMODULE hmod = NULL;
+        void *s1 = NULL, *s2 = NULL;
+        HWND hw = NULL;
+        pd2.backend = LNV_PLATFORM_BACKEND_HOST;
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd2, &p2) == LNV_OK);
+        (void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                 (LPCWSTR)(uintptr_t)&lnv_win32_system_prefs_init_, &hmod);
+        s1 = lnv_win32_system_prefs_init_(p2, false);
+        LNV_REQUIRE(s1 != NULL);
+        hw = FindWindowW(L"LunivectSysPrefsListener", NULL);
+        LNV_REQUIRE(hw != NULL);
+        LNV_CHECK(!lnv_win32_system_prefs_take_dirty_(s1));
+        (void)SendMessageW(hw, WM_SETTINGCHANGE, 0, 0);
+        LNV_CHECK(lnv_win32_system_prefs_take_dirty_(s1));
+        lnv_win32_system_prefs_destroy_(p2, s1);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+
+        s2 = lnv_win32_system_prefs_init_(p2, false);
+        LNV_REQUIRE(s2 != NULL);
+        hw = FindWindowW(L"LunivectSysPrefsListener", NULL);
+        LNV_REQUIRE(hw != NULL);
+        LNV_CHECK(!lnv_win32_system_prefs_take_dirty_(s2));
+        (void)SendMessageW(hw, WM_SETTINGCHANGE, 0, 0);
+        LNV_CHECK(lnv_win32_system_prefs_take_dirty_(s2));
+        lnv_win32_system_prefs_destroy_(p2, s2);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+
+        /* Overlapping instances keep the class registered until the last one is destroyed. */
+        s1 = lnv_win32_system_prefs_init_(p2, false);
+        s2 = lnv_win32_system_prefs_init_(p2, false);
+        LNV_REQUIRE(s1 != NULL && s2 != NULL);
+        lnv_win32_system_prefs_destroy_(p2, s1);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+        lnv_win32_system_prefs_destroy_(p2, s2);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+        lnv_platform_destroy(p2);
+    }
+#endif
     lnv_context_destroy(ctx);
     lnv_tracking_allocator_stats(&tr, &st);
     LNV_CHECK_EQ_U64(st.live_count, 0u);
