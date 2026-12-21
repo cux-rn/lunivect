@@ -83,6 +83,7 @@ int main(int argc, char **argv)
     uint32_t vca = 0u, pca = 0u, vcb = 0u, pcb = 0u;
     LnvPathData da, db;
     LnvPathOwned out = lnv_path_owned_default();
+    uint32_t out_vc = 0u;
     int64_t t0, t1;
     double ms;
     LnvResult r;
@@ -120,11 +121,12 @@ int main(int argc, char **argv)
     printf("bench_path_ops: circles=%u sides=%u overlap=%d split=%d r=%d out_verbs=%u out_pts=%u elapsed_ms=%.2f\n",
            circles, sides, overlap ? 1 : 0, split_ab ? 1 : 0, (int)r,
            out.verb_count, out.point_count, ms);
+    out_vc = out.verb_count;
 
     lnv_path_owned_free(&out);
     if (va != NULL) lnv_free(al, va, (size_t)vca * sizeof(LnvPathVerb), LNV_ALIGNOF(LnvPathVerb));
     if (pa != NULL) lnv_free(al, pa, (size_t)pca * sizeof(LnvVec2), LNV_ALIGNOF(LnvVec2));
     if (vb != NULL) lnv_free(al, vb, (size_t)vcb * sizeof(LnvPathVerb), LNV_ALIGNOF(LnvPathVerb));
     if (pb != NULL) lnv_free(al, pb, (size_t)pcb * sizeof(LnvVec2), LNV_ALIGNOF(LnvVec2));
-    return (r == LNV_OK && out.verb_count == 0u && circles > 0u) ? 2 : (r == LNV_OK ? 0 : 1);
+    return (r == LNV_OK && out_vc == 0u && circles > 0u) ? 2 : (r == LNV_OK ? 0 : 1);
 }
