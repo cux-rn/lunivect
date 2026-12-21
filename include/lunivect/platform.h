@@ -559,7 +559,10 @@ LNV_API LnvResult lnv_platform_window_set_preferred_orientation(LnvPlatformWindo
  */
 LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
                                                      LnvHapticKind kind);
-/** Cursor shown while the pointer is over this window. */
+/**
+ * Cursor shown while the pointer is over this window.
+ * @stability stable
+ */
 LNV_API LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor);
 /**
  * Custom title-bar hit-test callback for LNV_PLATFORM_WINDOW_CUSTOM_CHROME windows (RFC-0011 §15.2).

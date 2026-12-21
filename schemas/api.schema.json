@@ -11010,7 +11010,7 @@
           "name": "lnv_platform_window_set_cursor",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor);",
-          "stability": "experimental"
+          "stability": "stable"
         },
         {
           "name": "lnv_platform_window_set_hit_test",

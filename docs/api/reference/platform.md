@@ -765,6 +765,7 @@ LNV_API LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvS
 ```
 
 Cursor shown while the pointer is over this window.
+@stability stable
 
 #### `LnvPlatformHitTestFn`
 
