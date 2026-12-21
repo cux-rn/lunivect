@@ -4078,7 +4078,7 @@ static void test_linux_x11_xi2_gtk3_xtest_(SdlFx *f)
     char tmp_path[128];
     char want_uri[192];
     const char *files[1];
-    FILE *fp;
+    int tmp_fd;
     LnvDragDesc dd;
     bool got_comp = false, got_msg = false;
     LnvEvent comp;
@@ -4177,13 +4177,13 @@ static void test_linux_x11_xi2_gtk3_xtest_(SdlFx *f)
     LNV_CHECK(got_msg);
     LNV_CHECK(strcmp(msg.data, "hello-xi2-gtk3") == 0);
 
-    /* 2. File URI list drag with real XI2 grab. */
-    (void)snprintf(tmp_path, sizeof(tmp_path), "/tmp/lnv_xi2_dnd_%ld.txt", (long)getpid());
+    /* 2. File URI list drag with real XI2 grab (0600 temp file to satisfy CodeQL). */
+    (void)snprintf(tmp_path, sizeof(tmp_path), "/tmp/lnv_xi2_dnd_XXXXXX");
+    tmp_fd = mkstemp(tmp_path);
+    LNV_REQUIRE(tmp_fd >= 0);
+    LNV_REQUIRE(write(tmp_fd, "xi2", 3u) == 3);
+    (void)close(tmp_fd);
     (void)snprintf(want_uri, sizeof(want_uri), "file://%s\r\n", tmp_path);
-    fp = fopen(tmp_path, "wb");
-    LNV_REQUIRE(fp != NULL);
-    (void)fputs("xi2", fp);
-    (void)fclose(fp);
     files[0] = tmp_path;
     dd = lnv_drag_desc_default();
     dd.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
