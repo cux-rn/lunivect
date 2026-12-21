@@ -285,3 +285,31 @@
 | TR-DIST-01 | 四平台应用上架指南（带核验日期与官方出处，含 iOS `PrivacyInfo.xcprivacy`）、跨平台应用打包工具（含自测）与发布制品 GitHub Artifact Attestations | TR-ADR-01, TR-ABI-01, T7-AND-01, T7-IOS-01, T7-WIN-01 | not started |
 | TR-VAL-01 | 负责人全量实机与硬件验收清单（原 `T4S-VAL-01` 10 项 + Phase 5–7 新增 5 项，共 15 项） | T5-VAL-01, T6-VAL-01, T7-COMPAT-01 | `blocked (待 Phase 5–7 完成并由负责人执行实机验收)` |
 | TR-REL-01 | 1.0 RC 冻结、全门禁复核、Artifact Attestations 验真与 `v1.0.0` 正式发布（原 `T4S-REL-01`） | TR-ABI-01, TR-DOC-01, TR-SEC-02, TR-BRAND-01, TR-DIST-01, TR-VAL-01 | not started |
+
+## 生态对齐缺口（来源：`docs/status/parity/qt6.md`，范围未定项标注“待 Claude 定”）
+
+| ID | 任务 | 依赖 | 状态 |
+|---|---|---|---|
+| T5-PAR-01 | Core 文件系统扩展：目录枚举、`stat` 与文件监听（Qt `QDirIterator`/`QFileSystemWatcher`） | — | not started（待 Claude 定） |
+| T5-PAR-02 | 正则表达式匹配与替换（Qt `QRegularExpression`） | — | not started（待 Claude 定） |
+| T5-PAR-03 | 公开 JSON 解析/序列化公共 API（当前仅 Core 内部 `core_json_internal`） | — | not started（待 Claude 定） |
+| T5-PAR-04 | 通用 URL 解析与 MIME 工具 API（Qt `QUrl`/`QMimeType`） | — | not started（待 Claude 定） |
+| T5-PAR-05 | 可编辑富文本段落/格式文档模型（Qt `QTextDocument`） | T5-UI-05 | not started（待 Claude 定） |
+| T5-PAR-06 | 系统打印与 PDF 输出（Qt `QPrinter`/`QPdfWriter`） | — | not started（待 Claude 定） |
+| T5-PAR-07 | 日历与日期时间选择控件（Qt `QCalendarWidget`/`QDateTimeEdit`） | T5-UI-06 | not started（待 Claude 定） |
+| T5-PAR-08 | 可视化颜色与字体选择对话框（Qt `QColorDialog`/`QFontDialog`） | T5-UI-05 | not started（待 Claude 定） |
+| T5-PAR-09 | PDF 文档解析与页面渲染扩展（Qt PDF） | — | not started（待 Claude 定） |
+| T6-PAR-01 | 路径运算（布尔/偏移/描边转路径/弧长）与 Oklab/OKLCH 色彩空间（`RFC-0029` Draft 覆盖） | T6-R3D-02 | not started |
+| T6-PAR-02 | 完整 Porter-Duff/扩展混合模式、虚线/修剪/渐变描边与网格/菱形/图案填充（`RFC-0029` Draft 覆盖） | T6-PAR-01 | not started |
+| T6-PAR-03 | 图层滤镜链、内外阴影/发光缓存、颜色矩阵/色调/3D LUT、辉光、内置效果库与文字效果/装饰（`RFC-0029` Draft 覆盖） | T6-PAR-01 | not started |
+| T6-PAR-04 | 背景滤镜、液态玻璃、透明交换链、平台窗口材质与减少透明偏好（`RFC-0029` Draft 覆盖） | T6-PAR-03, T7-GPU-01 | not started |
+| T6-PAR-05 | 2D 粒子、3D 图层透视、吸顶、FLIP/退场保留/共享元素/路径运动与减少动画修订（`RFC-0029` Draft 覆盖） | T6-PAR-03, T6-PAR-04 | not started |
+| T6-PAR-06 | 动图增量解码（GIF/APNG/动画 WebP）与扩展静态图像格式（`RFC-0029` Draft 覆盖；静态扩展待定） | — | not started |
+| T6-PAR-07 | Studio 可视化效果节点编辑器（Qt Quick Effect Maker，`RFC-0029` Draft OQ-6） | T6-PAR-03 | not started（待 Claude 定） |
+| T6-PAR-08 | 2D/3D 图表与数据可视化扩展模块（Qt Data Visualization / Graphs） | T6-R3D-01 | not started（待 Claude 定） |
+| T6-PAR-09 | `Lunivect::Ext::Lottie` 纯 C17 子集播放与 `fuzz_lottie`（`RFC-0029` Draft 覆盖） | T6-PAR-02, T6-PAR-03 | not started |
+| T6-PAR-10 | 通用动画状态机（Qt State Machine / Scxml，`RFC-0029` Draft OQ-5 #70） | T6-PAR-05 | not started（待 Claude 定） |
+| T6-PAR-11 | `Lunivect::Ext::Svg` 静态 SVG 子集导入与 `fuzz_svg`（需独立 RFC，`RFC-0029` Draft §9.5） | T6-PAR-01 | not started |
+| T7-PAR-01 | 可选网络与 WebSockets 模块（Qt Network / WebSockets） | — | not started（待 Claude 定） |
+| T7-PAR-02 | 摄像头与音视频采集录制（Qt Multimedia Capture） | T7-AND-01, T7-IOS-01 | not started（待 Claude 定） |
+| T7-PAR-03 | 移动端陀螺仪/传感器输入接口（Qt Sensors） | T7-AND-01, T7-IOS-01 | not started（待 Claude 定） |
