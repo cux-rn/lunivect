@@ -29,7 +29,9 @@ extern "C" {
 typedef int32_t (*LnvWin32OverlayOpacityFn_)(void *gpu_ctx, float opacity);
 
 /* Guarded by `lock` for every cross-thread access between the platform thread (set_opacity,
- * window destroy) and the GPU device owner thread (dcomp attach, dcomp destroy). */
+ * window destroy) and the GPU device owner thread (dcomp attach, dcomp destroy).
+ * Note: `lock` does NOT protect the lifetime of this struct itself; callers must still guarantee
+ * that any transparent swapchain is destroyed before its native window surface. */
 typedef struct LnvWin32OverlayState_ {
     uint32_t magic;
     uint32_t version;

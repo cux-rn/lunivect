@@ -5101,15 +5101,25 @@ static void test_overlay_window_sdl3(void)
                         LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
                         LNV_CHECK_OK(lnv_gpu_end_frame(gdev));
                         lnv_gpu_swapchain_destroy(sc);
+                        printf("  executed (T5-OPUS-A): overlay D3D11 DComp swapchain + opacity 0.8 + present\n");
+                    } else if (env_on("LNV_TEST_REQUIRE_OVERLAY")) {
+                        lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but D3D11 lacks LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN");
+                    } else {
+                        printf("  skip (T5-OPUS-A): D3D11 lacks LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN\n");
                     }
                     lnv_gpu_device_destroy(gdev);
+                } else if (env_on("LNV_TEST_REQUIRE_OVERLAY")) {
+                    lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but D3D11 device creation failed");
                 }
             }
 #endif
             lnv_platform_window_destroy(w);
             LNV_CHECK(!IsWindow(ov_hwnd));
 
-            /* Normal (non-TRANSPARENT) click-through must remain visible (SLWA 255) and pass clicks through. */
+            /* SMOKE TEST (CONTRIBUTING §4.1): Normal (non-TRANSPARENT) click-through SLWA(255) path.
+             * On Win11 10.0.26300 the window remains visible even without SetLayeredWindowAttributes,
+             * so reverting SLWA does not fail the pixel assertions below; the SLWA call is retained
+             * per Win32 documentation. */
             {
                 WNDCLASSW bgwc;
                 HWND bg_hwnd = NULL;
@@ -5170,8 +5180,12 @@ static void test_overlay_window_sdl3(void)
                 pt.y = by + 70;
                 hit = WindowFromPoint(pt);
                 if (!ov_hwnd_is_own_process_(hit)) {
-                    printf("  skip (T5-OPUS-A): click-through pixel readback occluded by external window (%p)\n",
-                           (void *)hit);
+                    if (env_on("LNV_TEST_REQUIRE_OVERLAY")) {
+                        lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but click-through pixel readback was occluded");
+                    } else {
+                        printf("  skip (T5-OPUS-A): click-through pixel readback occluded by external window (%p)\n",
+                               (void *)hit);
+                    }
                 } else {
                     LNV_CHECK(hit == norm_hwnd);
                     screen_dc = GetDC(NULL);
@@ -5202,6 +5216,8 @@ static void test_overlay_window_sdl3(void)
                         }
                         /* Normal click-through window must stay visible (red), NOT disappear to blue. */
                         LNV_CHECK(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80);
+                        printf("  smoke (T5-OPUS-A): click-through pixel readback executed (during rgb=%u,%u,%u)\n",
+                               (unsigned)GetRValue(px), (unsigned)GetGValue(px), (unsigned)GetBValue(px));
                     }
 
                     LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, norm_w, false));
@@ -5231,8 +5247,10 @@ static void test_overlay_window_sdl3(void)
                 (void)UnregisterClassW(bgwc.lpszClassName, bgwc.hInstance);
             }
 
-            /* Parent destroy with a TRANSPARENT|NO_ACTIVATE child under failed detach (mask=2u):
-             * child owned_hwnd must survive SDL_DestroyWindow(parent) and then be destroyed cleanly. */
+            /* SMOKE TEST (CONTRIBUTING §4.1): Parent destroy with a TRANSPARENT|NO_ACTIVATE child
+             * under failed detach (mask=2u). The prior destroy order showed no observable symptom
+             * on Win11 10.0.26300, so reverting the ordering fix still passes this check; it guards
+             * clean teardown and absence of crashes/leaks. */
             {
                 LnvPlatformWindow *ov_parent = NULL;
                 LnvPlatformWindow *ov_child = NULL;

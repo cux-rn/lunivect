@@ -2108,7 +2108,12 @@ static void test_d3d12_transparent_swapchain(void)
     caps = lnv_gpu_caps_init();
     LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
     if ((caps.features & LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN) == 0u) {
-        printf("  skip (T5-OPUS-A): DirectComposition unavailable on this Windows environment\n");
+        const char *req = getenv("LNV_TEST_REQUIRE_OVERLAY");
+        if (req != NULL && strcmp(req, "1") == 0) {
+            lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but DirectComposition unavailable on D3D12");
+        } else {
+            printf("  skip (T5-OPUS-A): DirectComposition unavailable on this Windows environment\n");
+        }
         d12_fx_destroy_(&f);
         return;
     }
@@ -2215,6 +2220,7 @@ static void test_d3d12_transparent_swapchain(void)
     DestroyWindow(ov_hwnd);
     DestroyWindow(opaque_hwnd);
     d12_fx_destroy_(&f);
+    printf("  executed (T5-OPUS-A): gpu.d3d12.transparent_swapchain (DComp PREMULTIPLIED + opacity + 12x resize)\n");
 }
 
 LNV_TEST_SUITE(gpu_d3d12) = {

@@ -167,7 +167,7 @@ LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
 
 1. **Windows SDK `<dcomp.h>` 仅支持 C++ 编译**（含重载成员函数与引用参数，按 C17 编译报 `C2020`/`C2143`）。`T6-FX-09` 的 DirectComposition 辅助层须放在独立 `.cpp` 编译单元中（类似 `d3d12_alloc.cpp` / `a11y_win32.cpp`），对外暴露 C ABI 内部头。
 2. 跨进程目标窗若未开启 Per-Monitor DPI v2，GDI 文本居中坐标会受系统缩放影响（上图中子进程 `TARGET (CHILD PID)` 文字偏右下即此原因），不影响 DComp 合成与点击穿透结论。
-3. **剩余未测项**：Windows 10 22H2 实测、多屏异倍 DPI 跨屏移动（本机仅单屏 150%）、`DWMWA_SYSTEMBACKDROP_TYPE` 联动回归。
+3. **剩余未测项**：Windows 10 22H2 实测、多屏异倍 DPI 跨屏移动（本机仅单屏 150%）、真实用户模态拖动缩放闪烁（见 `KI-1106`）、`DWMWA_SYSTEMBACKDROP_TYPE` 联动回归。
 
 ### 实现阶段补充记录（Part 1：API + Host + Win32 / D3D11 / D3D12）
 
