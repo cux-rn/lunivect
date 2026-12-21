@@ -457,6 +457,11 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     NULL,   /* native_display */
     lnv_host_preferred_locales,
     lnv_host_system_prefs,
+    NULL,   /* tray_create */
+    NULL,   /* tray_destroy */
+    NULL,   /* tray_set_icon */
+    NULL,   /* tray_set_tooltip */
+    NULL,   /* tray_set_menu */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

@@ -1094,6 +1094,181 @@ Show a system file dialog without blocking. The result arrives as an LNV_EVENT_F
 event with `request_id`. All strings are copied.
 @return LNV_OK (the dialog was requested), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY.
 
+### System Tray (RFC-0026 §5, @stability experimental)
+
+#### `LnvPlatformTray`
+
+```c
+typedef struct LnvPlatformTray LnvPlatformTray;
+```
+
+Opaque system tray icon handle. @stability experimental
+
+#### `LnvTrayItemKind`
+
+```c
+typedef uint32_t LnvTrayItemKind;
+```
+
+System tray menu item kind. @stability experimental
+
+```c
+#define LNV_TRAY_ITEM_BUTTON    0u
+#define LNV_TRAY_ITEM_CHECKBOX  1u
+#define LNV_TRAY_ITEM_SUBMENU   2u
+#define LNV_TRAY_ITEM_SEPARATOR 3u
+```
+
+```c
+#define LNV_TRAY_MAX_DEPTH         8u
+```
+
+@stability experimental
+
+```c
+#define LNV_TRAY_MAX_ITEMS         256u
+```
+
+@stability experimental
+
+```c
+#define LNV_TRAY_MAX_LABEL_BYTES   256u
+```
+
+@stability experimental
+
+```c
+#define LNV_TRAY_MAX_TOOLTIP_BYTES 256u
+```
+
+@stability experimental
+
+```c
+#define LNV_TRAY_MAX_ICON_DIM      256u
+```
+
+@stability experimental
+
+#### `LnvTrayMenuItem`
+
+```c
+typedef struct LnvTrayMenuItem {
+    uint32_t item_id;           /* non-zero and globally unique across the tree (ignored for SEPARATOR) */
+    LnvTrayItemKind kind;
+    const char *label_utf8;     /* NULL for SEPARATOR; valid non-empty UTF-8 <= 256 B otherwise */
+    bool enabled;
+    bool checked;               /* CHECKBOX only */
+    const struct LnvTrayMenuItem *submenu_items;
+    uint32_t submenu_count;
+} LnvTrayMenuItem;
+```
+
+Single tray menu entry (array element struct without `size`; RFC-0021 §3 / RFC-0026 §5).
+@stability experimental
+
+#### `LnvTrayDesc`
+
+```c
+typedef struct LnvTrayDesc {
+    uint32_t size;              /* = sizeof(LnvTrayDesc) */
+    const LnvPlatformIcon *icon;/* default NULL; optional (1..256 RGBA8) */
+    const char *tooltip_utf8;   /* default NULL; optional UTF-8 <= 256 B */
+} LnvTrayDesc;
+```
+
+System tray creation descriptor (RFC-0026 §5).
+@stability experimental
+
+#### `lnv_tray_desc_default`
+
+```c
+LNV_INLINE LnvTrayDesc lnv_tray_desc_default(void)
+;
+```
+
+Return default-initialized LnvTrayDesc (`size = sizeof(LnvTrayDesc)`, icon/tooltip NULL).
+@stability experimental
+
+#### `lnv_platform_tray_create`
+
+```c
+LNV_API LnvResult lnv_platform_tray_create(LnvPlatform *platform, const LnvTrayDesc *desc,
+                                           LnvPlatformTray **out_tray);
+```
+
+Create a system tray icon (wraps SDL3 SDL_CreateTray; RFC-0026 §5).
+@thread platform-thread
+@ownership Caller owns `*out_tray` (NULL on error); destroy with lnv_platform_tray_destroy before `platform`.
+           `desc`, `icon`, and `tooltip_utf8` are deep-copied before return.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
+        LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_platform_tray_destroy`
+
+```c
+LNV_API void lnv_platform_tray_destroy(LnvPlatformTray *tray);
+```
+
+Destroy a tray icon and drop queued LNV_EVENT_TRAY_ACTIVATED events for its tray_id. Accepts NULL.
+@thread platform-thread
+@ownership Consumes `tray`.
+@stability experimental
+
+#### `lnv_platform_tray_id`
+
+```c
+LNV_API uint32_t lnv_platform_tray_id(const LnvPlatformTray *tray);
+```
+
+Return the non-zero unique ID of `tray` (matches LnvTrayEventData::tray_id).
+@thread platform-thread
+@ownership Borrows `tray`.
+@return Non-zero tray_id, or `0u` on NULL or wrong thread.
+@stability experimental
+
+#### `lnv_platform_tray_set_icon`
+
+```c
+LNV_API LnvResult lnv_platform_tray_set_icon(LnvPlatformTray *tray, const LnvPlatformIcon *icon);
+```
+
+Update or clear (`icon == NULL`) the tray icon. Preserves previous icon on error.
+@thread platform-thread
+@ownership Borrows `tray` and `icon` (deep-copied before return).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_platform_tray_set_tooltip`
+
+```c
+LNV_API LnvResult lnv_platform_tray_set_tooltip(LnvPlatformTray *tray, const char *tooltip_utf8);
+```
+
+Update or clear (`tooltip_utf8 == NULL`) the tray tooltip. Preserves previous tooltip on error.
+@thread platform-thread
+@ownership Borrows `tray` and `tooltip_utf8` (deep-copied before return).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_platform_tray_set_menu`
+
+```c
+LNV_API LnvResult lnv_platform_tray_set_menu(LnvPlatformTray *tray,
+                                             const LnvTrayMenuItem *items, uint32_t count);
+```
+
+Atomically replace (`items != NULL`) or clear (`items == NULL && count == 0`) the tray menu.
+Validates entire tree (depth <= 8, items <= 256, unique item_id, valid UTF-8 <= 256B) before mutating;
+previous menu remains intact on any failure.
+@thread platform-thread
+@ownership Borrows `tray` and `items` (deep-copied before return).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
 ### Displays and theme
 
 #### `LnvDisplayInfo`

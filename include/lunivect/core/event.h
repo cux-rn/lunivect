@@ -64,6 +64,7 @@ typedef uint32_t LnvEventType;
 #define LNV_EVENT_CLIPBOARD_CHANGED 0x600u
 #define LNV_EVENT_DISPLAYS_CHANGED 0x601u    /* a display was added, removed or changed */
 #define LNV_EVENT_FILE_DIALOG 0x602u         /* LnvFileDialogEventData */
+#define LNV_EVENT_TRAY_ACTIVATED 0x603u      /* LnvTrayEventData (RFC-0026 §5) */
 #define LNV_EVENT_GPU_DEVICE_LOST 0x700u     /* posted by App (RFC-0001) */
 #define LNV_EVENT_GPU_DEVICE_RESTORED 0x701u
 /* LNV_EVENT_USER and above: application-defined (LnvUserEventData) */
@@ -194,6 +195,12 @@ typedef struct LnvFileDialogEventData {
     LnvResult result;             /* LNV_OK (also when cancelled), or why the dialog failed */
 } LnvFileDialogEventData;
 
+typedef struct LnvTrayEventData {
+    uint32_t tray_id;
+    uint32_t item_id;
+    bool checked;                 /* CHECKBOX state after toggle */
+} LnvTrayEventData;
+
 typedef struct LnvUserEventData {
     int32_t code;
     void *data1, *data2;
@@ -211,6 +218,7 @@ typedef struct LnvEvent {
         LnvWindowEventData window;
         LnvDropEventData drop;
         LnvFileDialogEventData dialog;
+        LnvTrayEventData tray;
         LnvUserEventData user;
     } u;
 } LnvEvent;

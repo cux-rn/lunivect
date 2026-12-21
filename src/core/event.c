@@ -47,6 +47,7 @@ const char *lnv_event_type_name(LnvEventType type)
     case LNV_EVENT_CLIPBOARD_CHANGED: return "CLIPBOARD_CHANGED";
     case LNV_EVENT_DISPLAYS_CHANGED: return "DISPLAYS_CHANGED";
     case LNV_EVENT_FILE_DIALOG: return "FILE_DIALOG";
+    case LNV_EVENT_TRAY_ACTIVATED: return "TRAY_ACTIVATED";
     case LNV_EVENT_GPU_DEVICE_LOST: return "GPU_DEVICE_LOST";
     case LNV_EVENT_GPU_DEVICE_RESTORED: return "GPU_DEVICE_RESTORED";
     default: return "UNKNOWN";

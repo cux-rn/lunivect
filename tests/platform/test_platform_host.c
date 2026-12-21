@@ -4257,6 +4257,270 @@ static void test_host_system_prefs_and_helpers(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+typedef struct MockTrayState_ {
+    LnvResult next_rc;
+    uint32_t create_calls;
+    uint32_t destroy_calls;
+    uint32_t set_icon_calls;
+    uint32_t set_tooltip_calls;
+    uint32_t set_menu_calls;
+    uint32_t last_menu_count;
+    char last_tooltip[260];
+} MockTrayState_;
+
+static MockTrayState_ g_mock_tray_;
+
+static LnvResult mock_tray_create_(LnvPlatform *p, LnvPlatformTray *tray,
+                                   const LnvPlatformIcon *icon, const char *tooltip)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(icon);
+    g_mock_tray_.create_calls++;
+    if (g_mock_tray_.next_rc != LNV_OK) return g_mock_tray_.next_rc;
+    tray->backend = (void *)(uintptr_t)0x1234u;
+    if (tooltip != NULL) {
+        size_t n = strlen(tooltip);
+        if (n >= sizeof(g_mock_tray_.last_tooltip)) n = sizeof(g_mock_tray_.last_tooltip) - 1u;
+        memcpy(g_mock_tray_.last_tooltip, tooltip, n);
+        g_mock_tray_.last_tooltip[n] = '\0';
+    } else {
+        g_mock_tray_.last_tooltip[0] = '\0';
+    }
+    return LNV_OK;
+}
+
+static void mock_tray_destroy_(LnvPlatform *p, LnvPlatformTray *tray)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(tray);
+    g_mock_tray_.destroy_calls++;
+}
+
+static LnvResult mock_tray_set_icon_(LnvPlatform *p, LnvPlatformTray *tray, const LnvPlatformIcon *icon)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(tray);
+    LNV_UNUSED(icon);
+    g_mock_tray_.set_icon_calls++;
+    return g_mock_tray_.next_rc;
+}
+
+static LnvResult mock_tray_set_tooltip_(LnvPlatform *p, LnvPlatformTray *tray, const char *tooltip)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(tray);
+    g_mock_tray_.set_tooltip_calls++;
+    if (g_mock_tray_.next_rc != LNV_OK) return g_mock_tray_.next_rc;
+    if (tooltip != NULL) {
+        size_t n = strlen(tooltip);
+        if (n >= sizeof(g_mock_tray_.last_tooltip)) n = sizeof(g_mock_tray_.last_tooltip) - 1u;
+        memcpy(g_mock_tray_.last_tooltip, tooltip, n);
+        g_mock_tray_.last_tooltip[n] = '\0';
+    } else {
+        g_mock_tray_.last_tooltip[0] = '\0';
+    }
+    return LNV_OK;
+}
+
+static LnvResult mock_tray_set_menu_(LnvPlatform *p, LnvPlatformTray *tray,
+                                     const LnvTrayMenuMirror_ *new_menu,
+                                     const LnvTrayMenuMirror_ *old_menu)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(tray);
+    LNV_UNUSED(old_menu);
+    g_mock_tray_.set_menu_calls++;
+    if (g_mock_tray_.next_rc != LNV_OK) return g_mock_tray_.next_rc;
+    g_mock_tray_.last_menu_count = new_menu != NULL ? new_menu->node_count : 0u;
+    return LNV_OK;
+}
+
+static void test_host_tray_validation_atomic_and_lifecycle(void)
+{
+    HostFx f;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvTrayDesc td = lnv_tray_desc_default();
+    LnvPlatformTray *tray = NULL;
+    LnvPlatformTray *tray2 = NULL;
+    const LnvPlatformBackendIface *orig_be;
+    LnvPlatformBackendIface mock_be;
+    uint8_t px[4 * 2 * 2];
+    LnvPlatformIcon icon;
+    char big_tip[LNV_TRAY_MAX_TOOLTIP_BYTES + 8u];
+    LnvTrayMenuItem deep[LNV_TRAY_MAX_DEPTH + 1u];
+    LnvTrayMenuItem many[LNV_TRAY_MAX_ITEMS + 1u];
+    LnvTrayMenuItem dup_child[1];
+    LnvTrayMenuItem root[3];
+    LnvEvent ev;
+    uint32_t i, tid;
+    char tip_buf[32];
+
+    /* 1. Default host backend: caps_ex.tray == false, create returns UNSUPPORTED. */
+    LNV_REQUIRE(hfx_init(&f, true));
+    LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+    LNV_CHECK(!cx.tray);
+    LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(tray == NULL);
+    LNV_CHECK(strcmp(lnv_event_type_name(LNV_EVENT_TRAY_ACTIVATED), "TRAY_ACTIVATED") == 0);
+
+    /* 2. Install mock backend hooks to test full validation, atomicity, and lifecycle. */
+    memset(&g_mock_tray_, 0, sizeof(g_mock_tray_));
+    orig_be = f.p->be;
+    mock_be = *orig_be;
+    mock_be.tray_create = mock_tray_create_;
+    mock_be.tray_destroy = mock_tray_destroy_;
+    mock_be.tray_set_icon = mock_tray_set_icon_;
+    mock_be.tray_set_tooltip = mock_tray_set_tooltip_;
+    mock_be.tray_set_menu = mock_tray_set_menu_;
+    f.p->be = &mock_be;
+
+    /* Invalid icon & tooltip validation before backend call. */
+    memset(px, 0x7F, sizeof(px));
+    icon.width = 0u;
+    icon.height = 2u;
+    icon.rgba8 = px;
+    td.icon = &icon;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_INVALID_ARGUMENT);
+    icon.width = LNV_TRAY_MAX_ICON_DIM + 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(g_mock_tray_.create_calls, 0u);
+
+    memset(big_tip, 'x', sizeof(big_tip));
+    big_tip[sizeof(big_tip) - 1u] = '\0';
+    td.icon = NULL;
+    td.tooltip_utf8 = big_tip;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_INVALID_ARGUMENT);
+    td.tooltip_utf8 = "bad\nline";
+    LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Valid creation with deep copy of tooltip and icon. */
+    strcpy(tip_buf, "Tray Tip");
+    icon.width = 2u;
+    icon.height = 2u;
+    icon.rgba8 = px;
+    td.icon = &icon;
+    td.tooltip_utf8 = tip_buf;
+    LNV_CHECK_OK(lnv_platform_tray_create(f.p, &td, &tray));
+    LNV_REQUIRE(tray != NULL);
+    tid = lnv_platform_tray_id(tray);
+    LNV_CHECK(tid != 0u);
+    strcpy(tip_buf, "MUTATED");
+    px[0] = 0xFFu;
+    LNV_CHECK(strcmp(tray->tooltip, "Tray Tip") == 0);
+    LNV_CHECK_EQ_U64(tray->icon_rgba8[0], 0x7Fu);
+
+    /* Atomic icon & tooltip failure preserves previous mirror values. */
+    g_mock_tray_.next_rc = LNV_ERR_IO;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_tooltip(tray, "New Tip"), LNV_ERR_IO);
+    LNV_CHECK(strcmp(tray->tooltip, "Tray Tip") == 0);
+    px[0] = 0x11u;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_icon(tray, &icon), LNV_ERR_IO);
+    LNV_CHECK_EQ_U64(tray->icon_rgba8[0], 0x7Fu);
+    g_mock_tray_.next_rc = LNV_OK;
+    LNV_CHECK_OK(lnv_platform_tray_set_tooltip(tray, NULL));
+    LNV_CHECK(tray->tooltip == NULL);
+    LNV_CHECK_OK(lnv_platform_tray_set_icon(tray, NULL));
+    LNV_CHECK(tray->icon_rgba8 == NULL);
+
+    /* Menu validation: duplicate ID across submenu, separator label, non-submenu children. */
+    memset(dup_child, 0, sizeof(dup_child));
+    dup_child[0].item_id = 10u;
+    dup_child[0].kind = LNV_TRAY_ITEM_BUTTON;
+    dup_child[0].label_utf8 = "Dup";
+    dup_child[0].enabled = true;
+    memset(root, 0, sizeof(root));
+    root[0].item_id = 10u;
+    root[0].kind = LNV_TRAY_ITEM_BUTTON;
+    root[0].label_utf8 = "Open";
+    root[0].enabled = true;
+    root[1].kind = LNV_TRAY_ITEM_SEPARATOR;
+    root[2].item_id = 20u;
+    root[2].kind = LNV_TRAY_ITEM_SUBMENU;
+    root[2].label_utf8 = "More";
+    root[2].enabled = true;
+    root[2].submenu_items = dup_child;
+    root[2].submenu_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_menu(tray, root, 3u), LNV_ERR_INVALID_ARGUMENT);
+
+    dup_child[0].item_id = 30u;
+    root[1].label_utf8 = "illegal";
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_menu(tray, root, 3u), LNV_ERR_INVALID_ARGUMENT);
+    root[1].label_utf8 = NULL;
+    root[0].submenu_items = dup_child;
+    root[0].submenu_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_menu(tray, root, 3u), LNV_ERR_INVALID_ARGUMENT);
+    root[0].submenu_items = NULL;
+    root[0].submenu_count = 0u;
+
+    /* Valid nested menu commits cleanly (4 nodes total). */
+    LNV_CHECK_OK(lnv_platform_tray_set_menu(tray, root, 3u));
+    LNV_CHECK_EQ_U64(g_mock_tray_.last_menu_count, 4u);
+    LNV_REQUIRE(tray->menu != NULL);
+
+    /* Backend failure on set_menu keeps previous mirror intact. */
+    g_mock_tray_.next_rc = LNV_ERR_IO;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_menu(tray, NULL, 0u), LNV_ERR_IO);
+    LNV_REQUIRE(tray->menu != NULL);
+    LNV_CHECK_EQ_U64(tray->menu->node_count, 4u);
+    g_mock_tray_.next_rc = LNV_OK;
+
+    /* Depth limit: 8 levels allowed, 9 levels rejected. */
+    memset(deep, 0, sizeof(deep));
+    for (i = 0u; i <= LNV_TRAY_MAX_DEPTH; ++i) {
+        deep[i].item_id = 100u + i;
+        deep[i].label_utf8 = "L";
+        deep[i].enabled = true;
+        if (i + 1u < LNV_TRAY_MAX_DEPTH) {
+            deep[i].kind = LNV_TRAY_ITEM_SUBMENU;
+            deep[i].submenu_items = &deep[i + 1u];
+            deep[i].submenu_count = 1u;
+        } else {
+            deep[i].kind = LNV_TRAY_ITEM_BUTTON;
+        }
+    }
+    LNV_CHECK_OK(lnv_platform_tray_set_menu(tray, &deep[0], 1u));
+    deep[LNV_TRAY_MAX_DEPTH - 1u].kind = LNV_TRAY_ITEM_SUBMENU;
+    deep[LNV_TRAY_MAX_DEPTH - 1u].submenu_items = &deep[LNV_TRAY_MAX_DEPTH];
+    deep[LNV_TRAY_MAX_DEPTH - 1u].submenu_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_menu(tray, &deep[0], 1u), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* Item count limit: 256 allowed, 257 rejected. */
+    memset(many, 0, sizeof(many));
+    for (i = 0u; i <= LNV_TRAY_MAX_ITEMS; ++i) {
+        many[i].item_id = 1000u + i;
+        many[i].kind = LNV_TRAY_ITEM_BUTTON;
+        many[i].label_utf8 = "Item";
+        many[i].enabled = true;
+    }
+    LNV_CHECK_OK(lnv_platform_tray_set_menu(tray, many, LNV_TRAY_MAX_ITEMS));
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_menu(tray, many, LNV_TRAY_MAX_ITEMS + 1u), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* Destroying tray drops queued LNV_EVENT_TRAY_ACTIVATED events for that tray_id only. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TRAY_ACTIVATED;
+    ev.u.tray.tray_id = tid;
+    ev.u.tray.item_id = 10u;
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &ev));
+    ev.u.tray.tray_id = tid + 99u;
+    ev.u.tray.item_id = 20u;
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &ev));
+    lnv_platform_tray_destroy(tray);
+    LNV_CHECK_EQ_U64(g_mock_tray_.destroy_calls, 1u);
+    LNV_REQUIRE(lnv_platform_poll_event(f.p, &ev));
+    LNV_CHECK_EQ_U64(ev.u.tray.tray_id, tid + 99u);
+    LNV_CHECK(!lnv_platform_poll_event(f.p, &ev));
+
+    /* Surviving tray is destroyed and logged as leak in lnv_platform_destroy. */
+    td = lnv_tray_desc_default();
+    LNV_CHECK_OK(lnv_platform_tray_create(f.p, &td, &tray2));
+    f.log.all[0] = '\0';
+    lnv_platform_destroy(f.p);
+    LNV_CHECK(strstr(f.log.all, "leak: tray ") != NULL);
+    LNV_CHECK_EQ_U64(g_mock_tray_.destroy_calls, 2u);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(f.ctx), 0u);
+    lnv_context_destroy(f.ctx);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -4283,5 +4547,6 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.locale_direction_and_preferred_locales", test_host_locale_direction_and_preferred_locales},
     {"platform.host.ki297_native_bcp47_converters", test_host_ki297_native_bcp47_converters},
     {"platform.host.system_prefs_and_helpers", test_host_system_prefs_and_helpers},
+    {"platform.host.tray_validation_atomic_and_lifecycle", test_host_tray_validation_atomic_and_lifecycle},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

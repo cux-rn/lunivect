@@ -1509,7 +1509,13 @@ static void test_multiwindow_metadata_and_mixed_dpi(void)
         LNV_CHECK(cx.window_always_on_top);
         LNV_CHECK(cx.window_parent_modal);
     }
-    LNV_CHECK(cx.clipboard_mime && !cx.outgoing_dnd && !cx.tray && !cx.app_menu && cx.system_prefs && cx.system_locale);
+    LNV_CHECK(cx.clipboard_mime && !cx.outgoing_dnd && !cx.app_menu && cx.system_prefs && cx.system_locale);
+#if defined(_WIN32) || defined(__APPLE__)
+    if (!is_headless) LNV_CHECK(cx.tray);
+    else LNV_CHECK(!cx.tray);
+#else
+    if (is_headless) LNV_CHECK(!cx.tray);
+#endif
 
     /* 2. Old-ABI LnvPlatformWindowDesc size compatibility. */
     {
@@ -2853,6 +2859,116 @@ static void test_system_prefs_smoke_sdl3(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+static void test_tray_sdl3_lifecycle(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvTrayDesc td = lnv_tray_desc_default();
+    LnvPlatformTray *tray = NULL;
+    uint8_t px[4 * 4 * 4];
+    LnvPlatformIcon icon;
+    LnvTrayMenuItem sub[1];
+    LnvTrayMenuItem items[4];
+    SDL_Tray *sdl_tray;
+    SDL_TrayMenu *sdl_menu;
+    int entry_count = 0;
+    const SDL_TrayEntry **entries;
+    LnvEvent ev;
+    LnvAllocStats st;
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+    if (lnv_platform_create(ctx, &pd, &p) != LNV_OK) {
+        if (env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+            printf("  SKIP: %s\n", lnv_context_last_error(ctx));
+            lnv_context_destroy(ctx);
+            lnv_tracking_allocator_destroy(&tr);
+            return;
+        }
+        LNV_REQUIRE(false);
+    }
+
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    if (!cx.tray) {
+        LNV_CHECK_EQ_INT(lnv_platform_tray_create(p, &td, &tray), LNV_ERR_UNSUPPORTED);
+        lnv_platform_destroy(p);
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_destroy(&tr);
+        return;
+    }
+
+    memset(px, 0xCC, sizeof(px));
+    icon.width = 4u;
+    icon.height = 4u;
+    icon.rgba8 = px;
+    td.icon = &icon;
+    td.tooltip_utf8 = "Lunivect Tray Test";
+    LNV_CHECK_OK(lnv_platform_tray_create(p, &td, &tray));
+    LNV_REQUIRE(tray != NULL);
+    LNV_CHECK(lnv_platform_tray_id(tray) != 0u);
+
+    memset(sub, 0, sizeof(sub));
+    sub[0].item_id = 30u;
+    sub[0].kind = LNV_TRAY_ITEM_BUTTON;
+    sub[0].label_utf8 = "Sub Action";
+    sub[0].enabled = true;
+
+    memset(items, 0, sizeof(items));
+    items[0].item_id = 10u;
+    items[0].kind = LNV_TRAY_ITEM_BUTTON;
+    items[0].label_utf8 = "Open";
+    items[0].enabled = true;
+    items[1].item_id = 20u;
+    items[1].kind = LNV_TRAY_ITEM_CHECKBOX;
+    items[1].label_utf8 = "Auto";
+    items[1].enabled = true;
+    items[1].checked = false;
+    items[2].kind = LNV_TRAY_ITEM_SEPARATOR;
+    items[3].item_id = 40u;
+    items[3].kind = LNV_TRAY_ITEM_SUBMENU;
+    items[3].label_utf8 = "More";
+    items[3].enabled = true;
+    items[3].submenu_items = sub;
+    items[3].submenu_count = 1u;
+    LNV_CHECK_OK(lnv_platform_tray_set_menu(tray, items, 4u));
+
+    /* Verify simulated SDL3 checkbox click emits LNV_EVENT_TRAY_ACTIVATED with toggled state. */
+    sdl_tray = (SDL_Tray *)lnv_sdl_tray_handle_for_test_(tray);
+    LNV_REQUIRE(sdl_tray != NULL);
+    sdl_menu = SDL_GetTrayMenu(sdl_tray);
+    LNV_REQUIRE(sdl_menu != NULL);
+    entries = SDL_GetTrayEntries(sdl_menu, &entry_count);
+    LNV_REQUIRE(entries != NULL && entry_count == 4);
+    {
+        SDL_TrayEntry *ent = NULL;
+        memcpy(&ent, &entries[1], sizeof(ent));
+        SDL_ClickTrayEntry(ent);
+    }
+    LNV_REQUIRE(lnv_platform_poll_event(p, &ev));
+    LNV_CHECK_EQ_U64(ev.type, LNV_EVENT_TRAY_ACTIVATED);
+    LNV_CHECK_EQ_U64(ev.window_id, 0u);
+    LNV_CHECK_EQ_U64(ev.u.tray.tray_id, lnv_platform_tray_id(tray));
+    LNV_CHECK_EQ_U64(ev.u.tray.item_id, 20u);
+    LNV_CHECK(ev.u.tray.checked);
+
+    LNV_CHECK_OK(lnv_platform_tray_set_tooltip(tray, NULL));
+    LNV_CHECK_OK(lnv_platform_tray_set_icon(tray, NULL));
+    LNV_CHECK_OK(lnv_platform_tray_set_menu(tray, NULL, 0u));
+    lnv_platform_tray_destroy(tray);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -2878,6 +2994,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.cross_window_ime_sdl3", test_cross_window_ime_sdl3},
     {"conformance.platform.preferred_locales_and_event", test_preferred_locales_and_event_sdl3},
     {"conformance.platform.system_prefs_smoke", test_system_prefs_smoke_sdl3},
+    {"conformance.platform.tray_sdl3_lifecycle", test_tray_sdl3_lifecycle},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif

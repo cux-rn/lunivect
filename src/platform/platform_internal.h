@@ -10,6 +10,41 @@
 
 #define LNV_PLATFORM_TITLE_MAX 256u
 
+/* Forward-declared tray mirror types (src/platform/tray.c; RFC-0026 §5). */
+typedef struct LnvTrayMirrorNode_ {
+    LnvPlatform *platform;
+    uint32_t tray_id;
+    uint32_t item_id;
+    LnvTrayItemKind kind;
+    size_t label_offset;
+    bool enabled;
+    bool checked;
+    uint32_t first_child;
+    uint32_t child_count;
+} LnvTrayMirrorNode_;
+
+typedef struct LnvTrayMenuMirror_ {
+    LnvTrayMirrorNode_ *nodes;
+    uint32_t node_count;
+    uint32_t root_count;
+    uint32_t *root_indices;
+    char *strings;
+    size_t strings_bytes;
+} LnvTrayMenuMirror_;
+
+struct LnvPlatformTray {
+    LnvPlatform *platform;
+    LnvPlatformTray *next;
+    uint32_t id;
+    uint32_t icon_w, icon_h;
+    uint8_t *icon_rgba8;
+    size_t icon_bytes;
+    char *tooltip;
+    size_t tooltip_bytes;              /* allocation size incl. NUL */
+    LnvTrayMenuMirror_ *menu;
+    void *backend;                     /* SDL_Tray* for SDL3 */
+};
+
 /*
  * Backend function table. The common layer (platform.c) validates arguments, owns the event
  * queue and the window list; backends translate. Optional members may be NULL: the public
@@ -80,6 +115,13 @@ typedef struct LnvPlatformBackendIface {
     LnvResult (*preferred_locales)(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count);
     /* Optional addition (RFC-0026 §6.1): system accessibility & appearance preferences snapshot. */
     LnvResult (*system_prefs)(LnvPlatform *p, LnvSystemPrefs *out_prefs);
+    /* Optional additions (RFC-0026 §5): system tray icon & menu. */
+    LnvResult (*tray_create)(LnvPlatform *p, LnvPlatformTray *tray, const LnvPlatformIcon *icon, const char *tooltip);
+    void (*tray_destroy)(LnvPlatform *p, LnvPlatformTray *tray);
+    LnvResult (*tray_set_icon)(LnvPlatform *p, LnvPlatformTray *tray, const LnvPlatformIcon *icon);
+    LnvResult (*tray_set_tooltip)(LnvPlatform *p, LnvPlatformTray *tray, const char *tooltip);
+    LnvResult (*tray_set_menu)(LnvPlatform *p, LnvPlatformTray *tray, const LnvTrayMenuMirror_ *new_menu,
+                               const LnvTrayMenuMirror_ *old_menu);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -171,6 +213,8 @@ struct LnvPlatform {
     bool has_host;
     LnvPlatformWindow *windows;
     uint32_t next_window_id;
+    LnvPlatformTray *trays;
+    uint32_t next_tray_id;
     /* Cross-window IME coordinator (RFC-0026 §2.3): single active window & monotonic session epoch */
     uint32_t active_text_input_window_id;
     uint64_t next_text_input_epoch;
@@ -207,6 +251,9 @@ LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const ch
 bool lnv_platform_queue_empty_(const LnvPlatform *p);
 LnvPlatformWindow *lnv_platform_find_window_(const LnvPlatform *p, uint32_t id);
 void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id);
+void lnv_platform_drop_tray_events_(LnvPlatform *p, uint32_t tray_id);
+void lnv_platform_destroy_all_trays_(LnvPlatform *p);
+LnvResult lnv_platform_enter_pub_(const LnvPlatform *p, const char *fn);
 /* Cross-window IME helpers (RFC-0026 §2.3). */
 bool lnv_platform_ime_accept_backend_event_(LnvPlatform *p, LnvPlatformWindow *w, int64_t event_ts_ns,
                                             bool *out_should_stop_stale);
@@ -323,6 +370,7 @@ void lnv_sdl_set_scale_override_for_test_(LnvPlatformWindow *w, float coords_per
 /* bit 0 (1u): fail window_set_modal(false); bit 1 (2u): fail window_set_parent(NULL). */
 void lnv_sdl_set_detach_fail_for_test_(LnvPlatform *p, uint32_t mask);
 void *lnv_sdl_window_handle_for_test_(const LnvPlatformWindow *w);
+void *lnv_sdl_tray_handle_for_test_(const LnvPlatformTray *t);
 #endif
 
 #endif /* LUNIVECT_SRC_PLATFORM_INTERNAL_H */
