@@ -219,7 +219,7 @@ struct LnvGpuSwapchain {
     LnvGpuTexture image;          /* internal texture handle; native set while acquired */
     LnvGpuSwapchainDesc desc;     /* normalized; width/height = last non-zero size; debug_name -> name */
     uint32_t width, height;
-    LnvGpuFormat format;
+    LnvAtomicU32 format;
     bool acquired;
     bool needs_resize;            /* true after backend swapchain_resize failure until a resize succeeds */
     uint64_t acquired_frame;

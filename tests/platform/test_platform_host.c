@@ -4531,6 +4531,13 @@ static void test_host_tray_validation_atomic_and_lifecycle(void)
     g_mock_tray_.next_rc = LNV_OK;
     LNV_CHECK_OK(lnv_platform_tray_set_tooltip(tray, NULL));
     LNV_CHECK(tray->tooltip == NULL);
+    /* 41#19: oversized tooltip returns LNV_ERR_LIMIT_EXCEEDED. */
+    {
+        char long_tip[LNV_TRAY_MAX_TOOLTIP_BYTES + 2u];
+        memset(long_tip, 'a', LNV_TRAY_MAX_TOOLTIP_BYTES + 1u);
+        long_tip[LNV_TRAY_MAX_TOOLTIP_BYTES + 1u] = '\0';
+        LNV_CHECK_EQ_INT(lnv_platform_tray_set_tooltip(tray, long_tip), LNV_ERR_LIMIT_EXCEEDED);
+    }
     LNV_CHECK_OK(lnv_platform_tray_set_icon(tray, NULL));
     LNV_CHECK(tray->icon_rgba8 == NULL);
 
@@ -4807,6 +4814,9 @@ static void test_host_outgoing_dnd_validation_lifecycle_and_cancel(void)
     LNV_CHECK_EQ_U64(ev.window_id, 0u);
     LNV_CHECK_EQ_U64(ev.u.drag_out.drag_id, did);
     LNV_CHECK(ev.u.drag_out.accepted);
+    /* 41#6: duplicate completion pushed AFTER active_drag_id was cleared must also be dropped. */
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
 
     /* Destroy while async drag active frees payload without emitting completion. */
     LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
@@ -5771,6 +5781,321 @@ static void test_host_mobile_insets_text_input_ex_and_orientation(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct B4ThreadArgs_ {
+    LnvPlatformWindow *w;
+    LnvResult r_surface;
+    LnvResult r_size;
+} B4ThreadArgs_;
+
+static void b4_worker_fn_(void *user)
+{
+    B4ThreadArgs_ *a = (B4ThreadArgs_ *)user;
+    LnvNativeSurface ns;
+    memset(&ns, 0, sizeof(ns));
+    a->r_surface = lnv_platform_window_native_surface(a->w, &ns);
+    a->r_size = lnv_platform_window_set_size(a->w, 0, 0);
+}
+
+static LnvResult b4_destroy_reinit_locales_(void *user, LnvStrBuf *out, uint32_t *out_count)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(out_count);
+    lnv_strbuf_destroy(out);
+    lnv_strbuf_init(out, NULL);
+    return LNV_OK;
+}
+
+static void test_host_b4_platform_fixes(void)
+{
+    /* 41#4: queue compaction bounds memory under alternating push-1 / poll-1. */
+    {
+        LnvTrackingAllocator tr;
+        LnvAllocStats ast;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        LnvPlatform *p = NULL;
+        LnvEvent ev;
+        uint32_t i;
+        lnv_tracking_allocator_init(&tr, NULL);
+        cd.allocator = &tr.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        pd.backend = LNV_PLATFORM_BACKEND_HOST;
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+        LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+        for (i = 0u; i < 5000u; ++i) {
+            LnvEvent out;
+            LNV_REQUIRE(lnv_platform_poll_event(p, &out));
+            LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+        }
+        lnv_tracking_allocator_stats(&tr, &ast);
+        LNV_CHECK(ast.peak_bytes < 64u * 1024u);
+        LNV_CHECK(ast.live_bytes < 64u * 1024u);
+        lnv_platform_destroy(p);
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_stats(&tr, &ast);
+        LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+        lnv_tracking_allocator_destroy(&tr);
+    }
+
+    /* 41#12 & 41#15: thread checks on native_surface/set_size and get_insets returned size. */
+    {
+        HostFx f;
+        LnvPlatformWindow *w;
+        LnvThread *t = NULL;
+        B4ThreadArgs_ args;
+        unsigned char ibuf[sizeof(LnvWindowInsets) + 16u];
+        LnvWindowInsets *ins = (LnvWindowInsets *)(void *)ibuf;
+        LNV_REQUIRE(hfx_init(&f, true));
+        w = host_window(&f, 100, 100, 1.0f);
+        LNV_REQUIRE(w != NULL);
+        memset(&args, 0, sizeof(args));
+        args.w = w;
+        LNV_REQUIRE(lnv_thread_create(NULL, b4_worker_fn_, &args, "b4-thr", &t) == LNV_OK);
+        lnv_thread_join(t);
+        LNV_CHECK_EQ_INT(args.r_surface, LNV_ERR_WRONG_THREAD);
+        LNV_CHECK_EQ_INT(args.r_size, LNV_ERR_WRONG_THREAD);
+
+        memset(ibuf, 0, sizeof(ibuf));
+        ins->size = (uint32_t)sizeof(ibuf);
+        LNV_CHECK_OK(lnv_platform_window_get_insets(w, ins));
+        LNV_CHECK_EQ_U64(ins->size, sizeof(LnvWindowInsets));
+
+        lnv_platform_window_destroy(w);
+        lnv_platform_destroy(f.p);
+        lnv_context_destroy(f.ctx);
+    }
+
+    /* 41#17: BCP-47 extension casing, extlang script insertion order, case-insensitive dedup. */
+    {
+        LnvStrBuf sb;
+        size_t app = 0u, plen = 0u;
+        uint32_t cnt = 0u;
+        char pbuf[LNV_LOCALE_TAG_MAX_LEN];
+        lnv_strbuf_init(&sb, NULL);
+        LNV_CHECK_OK(lnv_locale_append_unique_bcp47_(&sb, 0u, &app, &cnt, "en-US-u-ca-gregory", false));
+        LNV_CHECK_EQ_U64(cnt, 1u);
+        LNV_CHECK(strcmp(sb.data, "en-US-u-ca-gregory") == 0);
+        lnv_strbuf_destroy(&sb);
+
+        app = 0u; cnt = 0u;
+        lnv_strbuf_init(&sb, NULL);
+        LNV_CHECK_OK(lnv_locale_append_unique_bcp47_(&sb, 0u, &app, &cnt, "en-US", true));
+        LNV_CHECK_OK(lnv_locale_append_unique_bcp47_(&sb, 0u, &app, &cnt, "en-us", true));
+        LNV_CHECK_EQ_U64(cnt, 1u);
+        lnv_strbuf_destroy(&sb);
+
+        LNV_CHECK(lnv_locale_posix_to_bcp47_("ar_arb_SY@latin", pbuf, &plen));
+        LNV_CHECK(strcmp(pbuf, "ar-arb-Latn-SY") == 0);
+    }
+
+    /* 41#20: host callback destroying/re-initing buffer cannot corrupt caller's LnvStrBuf. */
+    {
+        LnvContext *ctx = NULL;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        LnvPlatformHostServices hs;
+        LnvPlatform *p = NULL;
+        LnvStrBuf sb;
+        uint32_t cnt = 0u;
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        hs = lnv_platform_host_services_init();
+        hs.get_preferred_locales = b4_destroy_reinit_locales_;
+        pd.backend = LNV_PLATFORM_BACKEND_HOST;
+        pd.host = &hs;
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+        lnv_strbuf_init(&sb, NULL);
+        LNV_CHECK_OK(lnv_strbuf_append(&sb, lnv_str_make("seed\0", 5u)));
+        LNV_CHECK_EQ_INT(lnv_platform_preferred_locales(p, &sb, &cnt), LNV_ERR_IO);
+        LNV_CHECK(sb.len <= sb.capacity);
+        LNV_CHECK(sb.len == 5u);
+        lnv_strbuf_destroy(&sb);
+        lnv_platform_destroy(p);
+        lnv_context_destroy(ctx);
+    }
+
+    /* 41#6 (review #4): drag_finish_ records last_completed_drag_id so a duplicate host complete is dropped. */
+    {
+        HostFx f;
+        LnvEvent ev;
+        uint64_t did = 777ull;
+        LNV_REQUIRE(hfx_init(&f, false));
+        f.p->active_drag_id = did;
+        f.p->active_drag_complete_emitted = false;
+        lnv_platform_drag_finish_(f.p, did, LNV_DRAG_ACTION_COPY, LNV_OK, true);
+        LNV_CHECK_EQ_U64(f.p->last_completed_drag_id, did);
+        LNV_CHECK(lnv_platform_poll_event(f.p, &ev) && ev.type == LNV_EVENT_DRAG_OUT_COMPLETE);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_DRAG_OUT_COMPLETE;
+        ev.u.drag_out.drag_id = did;
+        LNV_CHECK_OK(lnv_platform_push_event(f.p, &ev));
+        LNV_CHECK(!lnv_platform_poll_event(f.p, &ev));
+        lnv_platform_destroy(f.p);
+        lnv_context_destroy(f.ctx);
+    }
+
+    /* 41#16 (review #5): shared image/bmp header validation rejects corrupt payloads on all platforms. */
+    {
+        uint8_t bad_bmp[16] = {'X', 'X', 0};
+        uint32_t bi = 0u;
+        size_t pref = 0u, off = 0u;
+        LNV_CHECK_EQ_INT(lnv_drag_bmp_inspect_(NULL, bad_bmp, sizeof(bad_bmp), "test", &bi, &pref, &off),
+                         LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_INT(lnv_drag_bmp_inspect_(NULL, NULL, 0u, "test", &bi, &pref, &off),
+                         LNV_ERR_INVALID_DATA);
+    }
+}
+
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
+typedef struct FakePortalCase_ {
+    int mode; /* 0=std reduced-motion, 1=gnome fallback reduce, 2=gnome fallback enabled, 3=hang */
+    bool emit_change_on_first;
+    bool emitted;
+} FakePortalCase_;
+
+static LnvLinuxPortalFakeKind_ fake_portal_on_read_(void *user, const char *ns, const char *key,
+                                                    uint32_t *out_u32, double out_rgb[3],
+                                                    bool *out_emit_change)
+{
+    FakePortalCase_ *fc = (FakePortalCase_ *)user;
+    LNV_UNUSED(out_rgb);
+    if (fc->emit_change_on_first && !fc->emitted) {
+        fc->emitted = true;
+        *out_emit_change = true;
+    }
+    if (fc->mode == 3) {
+        return LNV_PORTAL_FAKE_HANG_;
+    }
+    if (strcmp(ns, "org.freedesktop.appearance") == 0 && strcmp(key, "reduced-motion") == 0) {
+        if (fc->mode == 0) {
+            *out_u32 = 1u;
+            return LNV_PORTAL_FAKE_UINT32_;
+        }
+        return LNV_PORTAL_FAKE_ERROR_;
+    }
+    if (strcmp(ns, "org.gnome.desktop.interface") == 0 && strcmp(key, "enable-animations") == 0) {
+        *out_u32 = (fc->mode == 1) ? 0u : 1u;
+        return LNV_PORTAL_FAKE_BOOL_;
+    }
+    if (strcmp(ns, "org.freedesktop.appearance") == 0 && strcmp(key, "contrast") == 0) {
+        *out_u32 = 1u;
+        return LNV_PORTAL_FAKE_UINT32_;
+    }
+    return LNV_PORTAL_FAKE_ERROR_;
+}
+
+static void test_host_linux_fake_dbus_sysprefs(void)
+{
+    HostFx f;
+    LNV_REQUIRE(hfx_init(&f, false));
+
+    /* A. Standard org.freedesktop.appearance/reduced-motion = 1 wins; GNOME fallback is NOT queried;
+     *    SettingChanged signal buffered during a read is preserved for drain. */
+    {
+        FakePortalCase_ fc;
+        LnvLinuxPortalFakeState_ fs;
+        LnvSystemPrefs sp;
+        void *st;
+        memset(&fc, 0, sizeof(fc));
+        fc.mode = 0;
+        fc.emit_change_on_first = true;
+        memset(&fs, 0, sizeof(fs));
+        fs.on_read = fake_portal_on_read_;
+        fs.user = &fc;
+        st = lnv_linux_system_prefs_create_fake_for_test_(f.p, &fs, 500, false);
+        LNV_REQUIRE(st != NULL);
+        LNV_CHECK(lnv_linux_system_prefs_refresh_for_test_(st));
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&fs.read_count, LNV_ORDER_ACQUIRE), 4u);
+        sp = lnv_system_prefs_default();
+        LNV_CHECK_OK(lnv_linux_system_prefs_query_(st, &sp));
+        LNV_CHECK((sp.known_mask & LNV_SYS_PREF_REDUCED_MOTION_KNOWN) != 0u);
+        LNV_CHECK(sp.reduced_motion);
+        LNV_CHECK((sp.known_mask & LNV_SYS_PREF_HIGH_CONTRAST_KNOWN) != 0u);
+        LNV_CHECK(sp.high_contrast);
+        LNV_CHECK(lnv_linux_system_prefs_take_dirty_(st));
+        LNV_CHECK(lnv_linux_system_prefs_drain_for_test_(st));
+        lnv_linux_system_prefs_destroy_(f.p, st);
+    }
+
+    /* B. Missing standard reduced-motion falls back to org.gnome.desktop.interface/enable-animations. */
+    {
+        int m;
+        for (m = 1; m <= 2; ++m) {
+            FakePortalCase_ fc;
+            LnvLinuxPortalFakeState_ fs;
+            LnvSystemPrefs sp;
+            void *st;
+            memset(&fc, 0, sizeof(fc));
+            fc.mode = m;
+            memset(&fs, 0, sizeof(fs));
+            fs.on_read = fake_portal_on_read_;
+            fs.user = &fc;
+            st = lnv_linux_system_prefs_create_fake_for_test_(f.p, &fs, 500, false);
+            LNV_REQUIRE(st != NULL);
+            LNV_CHECK(lnv_linux_system_prefs_refresh_for_test_(st));
+            LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&fs.read_count, LNV_ORDER_ACQUIRE), 5u);
+            sp = lnv_system_prefs_default();
+            LNV_CHECK_OK(lnv_linux_system_prefs_query_(st, &sp));
+            LNV_CHECK((sp.known_mask & LNV_SYS_PREF_REDUCED_MOTION_KNOWN) != 0u);
+            LNV_CHECK(sp.reduced_motion == (m == 1));
+            lnv_linux_system_prefs_destroy_(f.p, st);
+        }
+    }
+
+    /* C. Portal hang times out on the FIRST read and aborts the round (does NOT do 4-5 serial timeouts). */
+    {
+        FakePortalCase_ fc;
+        LnvLinuxPortalFakeState_ fs;
+        void *st;
+        int64_t t0, elapsed_ns;
+        memset(&fc, 0, sizeof(fc));
+        fc.mode = 3;
+        memset(&fs, 0, sizeof(fs));
+        fs.on_read = fake_portal_on_read_;
+        fs.user = &fc;
+        st = lnv_linux_system_prefs_create_fake_for_test_(f.p, &fs, 120, false);
+        LNV_REQUIRE(st != NULL);
+        t0 = lnv_time_now_ns();
+        LNV_CHECK(!lnv_linux_system_prefs_refresh_for_test_(st));
+        elapsed_ns = lnv_time_now_ns() - t0;
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&fs.read_count, LNV_ORDER_ACQUIRE), 1u);
+        LNV_CHECK(elapsed_ns < 500000000ll);
+        lnv_linux_system_prefs_destroy_(f.p, st);
+    }
+
+    /* D. Background thread blocked in a 2 s hanging portal read wakes and joins within 500 ms on destroy. */
+    {
+        FakePortalCase_ fc;
+        LnvLinuxPortalFakeState_ fs;
+        void *st;
+        int64_t t0, destroy_ns;
+        uint32_t waited = 0u;
+        memset(&fc, 0, sizeof(fc));
+        fc.mode = 3;
+        memset(&fs, 0, sizeof(fs));
+        fs.on_read = fake_portal_on_read_;
+        fs.user = &fc;
+        st = lnv_linux_system_prefs_create_fake_for_test_(f.p, &fs, 2000, true);
+        LNV_REQUIRE(st != NULL);
+        while (lnv_atomic_load_u32(&fs.read_count, LNV_ORDER_ACQUIRE) == 0u && waited < 200u) {
+            lnv_sleep_ns(2 * LNV_NS_PER_MS);
+            waited++;
+        }
+        LNV_CHECK(lnv_atomic_load_u32(&fs.read_count, LNV_ORDER_ACQUIRE) >= 1u);
+        t0 = lnv_time_now_ns();
+        lnv_linux_system_prefs_destroy_(f.p, st);
+        destroy_ns = lnv_time_now_ns() - t0;
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&fs.read_count, LNV_ORDER_ACQUIRE), 1u);
+        LNV_CHECK(destroy_ns < 500000000ll);
+    }
+
+    lnv_platform_destroy(f.p);
+    lnv_context_destroy(f.ctx);
+}
+#endif
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -5810,5 +6135,9 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.android_ime_codec_and_diff", test_host_android_ime_codec_and_diff},
     {"platform.host.mobile_insets_text_input_ex_and_orientation",
      test_host_mobile_insets_text_input_ex_and_orientation},
+    {"platform.host.b4_platform_fixes", test_host_b4_platform_fixes},
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
+    {"platform.host.linux_fake_dbus_sysprefs", test_host_linux_fake_dbus_sysprefs},
+#endif
 };
 LNV_TEST_SUITE_COUNT(platform_host);

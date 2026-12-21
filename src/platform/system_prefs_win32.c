@@ -18,6 +18,7 @@
 #endif
 #include <windows.h>
 #include <dwmapi.h>
+#include <SDL3/SDL.h>
 
 #include <string.h>
 
@@ -29,6 +30,8 @@ typedef struct LnvWin32SysPrefs_ {
     HINSTANCE hinst;
     ATOM cls_atom;
     HWND hwnd;
+    uint32_t wake_type;
+    LnvAtomicU32 alive;
     LnvAtomicU32 dirty;
 } LnvWin32SysPrefs_;
 
@@ -42,6 +45,12 @@ static LRESULT CALLBACK lnv_win32_sysprefs_wndproc_(HWND hwnd, UINT msg, WPARAM 
     LnvWin32SysPrefs_ *st = (LnvWin32SysPrefs_ *)(uintptr_t)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if (st != NULL && (msg == WM_SETTINGCHANGE || msg == WM_DWMCOLORIZATIONCOLORCHANGED)) {
         lnv_atomic_store_u32(&st->dirty, 1u, LNV_ORDER_RELEASE);
+        if (lnv_atomic_load_u32(&st->alive, LNV_ORDER_ACQUIRE) != 0u && st->wake_type != 0u) {
+            SDL_Event e;
+            SDL_zero(e);
+            e.type = st->wake_type;
+            (void)SDL_PushEvent(&e);
+        }
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
@@ -58,7 +67,7 @@ static HINSTANCE lnv_win32_sysprefs_module_(void)
     return GetModuleHandleW(NULL);
 }
 
-void *lnv_win32_system_prefs_init_(LnvPlatform *p, bool headless)
+void *lnv_win32_system_prefs_init_(LnvPlatform *p, bool headless, uint32_t wake_type)
 {
     LnvWin32SysPrefs_ *st;
     WNDCLASSEXW wc;
@@ -66,6 +75,8 @@ void *lnv_win32_system_prefs_init_(LnvPlatform *p, bool headless)
     st = (LnvWin32SysPrefs_ *)lnv_alloc(p->allocator, sizeof(LnvWin32SysPrefs_), LNV_ALIGNOF(LnvWin32SysPrefs_));
     if (st == NULL) return NULL;
     memset(st, 0, sizeof(*st));
+    st->wake_type = wake_type;
+    lnv_atomic_store_u32(&st->alive, 1u, LNV_ORDER_RELEASE);
     st->hinst = lnv_win32_sysprefs_module_();
     AcquireSRWLockExclusive(&g_lnv_win32_sysprefs_cls_lock_);
     if (g_lnv_win32_sysprefs_cls_refs_ == 0u) {
@@ -108,6 +119,7 @@ void lnv_win32_system_prefs_destroy_(LnvPlatform *p, void *state)
 {
     LnvWin32SysPrefs_ *st = (LnvWin32SysPrefs_ *)state;
     if (st == NULL) return;
+    lnv_atomic_store_u32(&st->alive, 0u, LNV_ORDER_RELEASE);
     if (st->hwnd != NULL) {
         (void)SetWindowLongPtrW(st->hwnd, GWLP_USERDATA, 0);
         (void)DestroyWindow(st->hwnd);
