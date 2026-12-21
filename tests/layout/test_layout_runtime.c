@@ -2742,14 +2742,19 @@ static void test_b4_a_set_model_no_double_sub(void)
 
 typedef struct B4TrReentry_ {
     LnvStore *st;
+    bool      armed;
     bool      fired;
+    bool      emit_nul;
 } B4TrReentry_;
 
 static LnvResult b4_resolve_tr_(void *user, const char *key, const LnvValue *args, uint32_t arg_count, LnvStrBuf *out)
 {
     B4TrReentry_ *tr = (B4TrReentry_ *)user;
     LNV_UNUSED(args); LNV_UNUSED(arg_count);
-    if (strcmp(key, "trig") == 0 && !tr->fired) {
+    if (tr->emit_nul && strcmp(key, "nul_key") == 0) {
+        return lnv_strbuf_append(out, lnv_str_make("a\0b", 3u));
+    }
+    if (tr->armed && strcmp(key, "trig") == 0 && !tr->fired) {
         LnvValue v;
         tr->fired = true;
         v = mk_bool_(false);
@@ -2760,13 +2765,37 @@ static LnvResult b4_resolve_tr_(void *user, const char *key, const LnvValue *arg
     return lnv_strbuf_append_cstr(out, key);
 }
 
+typedef struct B4ErrReentry_ {
+    LnvStore *st;
+    bool      armed;
+    bool      fired;
+    LnvResult last_err;
+} B4ErrReentry_;
+
+static void b4_err_reentry_cb_(void *user, LnvNode node, LnvPropId prop, LnvResult err, const char *msg)
+{
+    B4ErrReentry_ *er = (B4ErrReentry_ *)user;
+    LNV_UNUSED(node); LNV_UNUSED(prop); LNV_UNUSED(msg);
+    er->last_err = err;
+    if (er->armed && !er->fired) {
+        LnvValue v;
+        er->fired = true;
+        v = mk_bool_(false);
+        (void)lnv_store_set(er->st, "show_e", &v);
+        v = mk_str_("err_updated");
+        (void)lnv_store_set(er->st, "other_e", &v);
+    }
+}
+
 static void test_b4_b_proxy_get_tr_reentry(void)
 {
     static const char k_src[] =
         "--! lnvl 1\n"
         "{ Column; id = \"root\";\n"
         "  { Text; id = \"other_t\"; text = bind \"other\"; };\n"
-        "  { Text; id = \"gated\"; when = bind \"show\"; text = tr(\"trig\"); };\n"
+        "  { Text; id = \"gated\"; when = bind \"show\"; text = tr(\"trig\", bind \"x\"); };\n"
+        "  { Text; id = \"other_e\"; text = bind \"other_e\"; };\n"
+        "  { Text; id = \"gated_e\"; when = bind \"show_e\"; text = bind \"10 / denom\"; };\n"
         "}\n";
     LnvContext *ctx = NULL;
     LnvUi *ui = NULL;
@@ -2776,7 +2805,8 @@ static void test_b4_b_proxy_get_tr_reentry(void)
     LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
     LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
     B4TrReentry_ tr;
-    LnvNode ot;
+    B4ErrReentry_ er;
+    LnvNode ot, oe;
     LnvValue v;
 
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
@@ -2785,22 +2815,49 @@ static void test_b4_b_proxy_get_tr_reentry(void)
     LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
     v = mk_bool_(true); LNV_CHECK_OK(lnv_store_set(st, "show", &v));
     v = mk_str_("init"); LNV_CHECK_OK(lnv_store_set(st, "other", &v));
-    tr.st = st; tr.fired = false;
+    v = mk_str_("p0"); LNV_CHECK_OK(lnv_store_set(st, "x", &v));
+    v = mk_bool_(true); LNV_CHECK_OK(lnv_store_set(st, "show_e", &v));
+    v = mk_str_("init_e"); LNV_CHECK_OK(lnv_store_set(st, "other_e", &v));
+    v = mk_i32_(2); LNV_CHECK_OK(lnv_store_set(st, "denom", &v));
+    memset(&tr, 0, sizeof(tr));
+    tr.st = st;
+    memset(&er, 0, sizeof(er));
+    er.st = st;
     hooks.resolve_tr = b4_resolve_tr_;
     hooks.user = &tr;
     idesc.model = lnv_store_model(st);
     idesc.hooks = &hooks;
+    idesc.on_eval_error = b4_err_reentry_cb_;
+    idesc.user = &er;
 
     doc = ki299_load_doc_(ctx, k_src, NULL, "b4_b");
     LNV_REQUIRE(doc != NULL);
     LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
     step_ui_(ui, 400.0f, 300.0f, 16000000);
+    LNV_CHECK(!lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "root/gated")));
+    LNV_CHECK(!lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "root/gated_e")));
+
+    /* Variant 1: TR binding goes through proxy_model_get_ during lnv_ui_update and destroys its own slot. */
+    tr.armed = true;
+    v = mk_str_("p1"); LNV_CHECK_OK(lnv_store_set(st, "x", &v));
+    step_ui_(ui, 400.0f, 300.0f, 32000000);
     LNV_CHECK(tr.fired);
     LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "root/gated")));
     ot = lnv_ui_find(ui, (LnvNode){0}, "root/other_t");
     LNV_REQUIRE(!lnv_node_is_null(ot));
     LNV_CHECK_OK(lnv_node_get(ui, ot, LNV_PROP_TEXT, &v));
     LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 7u && memcmp(v.u.str.ptr, "updated", 7u) == 0);
+
+    /* Variant 2: on_eval_error inside proxy_model_get_ destroys its own slot and updates sibling. */
+    er.armed = true;
+    v = mk_i32_(0); LNV_CHECK_OK(lnv_store_set(st, "denom", &v));
+    step_ui_(ui, 400.0f, 300.0f, 48000000);
+    LNV_CHECK(er.fired);
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "root/gated_e")));
+    oe = lnv_ui_find(ui, (LnvNode){0}, "root/other_e");
+    LNV_REQUIRE(!lnv_node_is_null(oe));
+    LNV_CHECK_OK(lnv_node_get(ui, oe, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 11u && memcmp(v.u.str.ptr, "err_updated", 11u) == 0);
 
     lnv_layout_instance_destroy(inst);
     lnv_layout_doc_release(doc);
@@ -2861,6 +2918,16 @@ static void test_b4_d_reorder_multi_ui_and_self_patch(void)
         "  { Repeat; items = bind \"items\"; key = \"id\"; { Text; text = bind \"item.name\"; }; };\n"
         "  { Text; id = \"footer\"; text = \"END\"; };\n"
         "}\n";
+    static const char k_nested[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"root\";\n"
+        "  { Repeat; items = bind \"groups\"; key = \"id\";\n"
+        "    { Repeat; items = bind \"item.subs\"; key = \"sid\"; { Text; text = bind \"item.label\"; }; };\n"
+        "  };\n"
+        "  { Text; id = \"footer\"; text = \"END\"; };\n"
+        "}\n";
+    static const char *const k_exp1[4] = { "A", "B", "C", "END" };
+    static const char *const k_exp2[7] = { "C0", "C1", "A0", "A1", "B0", "B1", "END" };
     LnvContext *ctx = NULL;
     LnvUi *ui = NULL;
     LnvStore *st = NULL;
@@ -2896,12 +2963,76 @@ static void test_b4_d_reorder_multi_ui_and_self_patch(void)
         LnvNode c = lnv_node_first_child(ui, root);
         int idx = 0;
         while (!lnv_node_is_null(c)) {
-            if (idx < 3) LNV_CHECK(c.id != footer.id);
-            else LNV_CHECK(c.id == footer.id);
+            LNV_REQUIRE(idx < 4);
+            LNV_CHECK_OK(lnv_node_get(ui, c, LNV_PROP_TEXT, &v));
+            LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == strlen(k_exp1[idx]) &&
+                      memcmp(v.u.str.ptr, k_exp1[idx], v.u.str.len) == 0);
+            if (idx == 3) LNV_CHECK(c.id == footer.id);
             c = lnv_node_next_sibling(ui, c);
             idx++;
         }
         LNV_CHECK_EQ_INT(idx, 4);
+    }
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(d2);
+    lnv_layout_doc_release(d1);
+
+    /* Multi-UI-node logical child reorder: nested Repeat emits 2 UI sibling Texts per outer key. */
+    v = mk_i32_(3); LNV_CHECK_OK(lnv_store_set(st, "groups.count", &v));
+    v = mk_str_("a"); LNV_CHECK_OK(lnv_store_set(st, "groups[0].id", &v));
+    v = mk_i32_(2); LNV_CHECK_OK(lnv_store_set(st, "groups[0].subs.count", &v));
+    v = mk_str_("a0"); LNV_CHECK_OK(lnv_store_set(st, "groups[0].subs[0].sid", &v));
+    v = mk_str_("A0"); LNV_CHECK_OK(lnv_store_set(st, "groups[0].subs[0].label", &v));
+    v = mk_str_("a1"); LNV_CHECK_OK(lnv_store_set(st, "groups[0].subs[1].sid", &v));
+    v = mk_str_("A1"); LNV_CHECK_OK(lnv_store_set(st, "groups[0].subs[1].label", &v));
+    v = mk_str_("b"); LNV_CHECK_OK(lnv_store_set(st, "groups[1].id", &v));
+    v = mk_i32_(2); LNV_CHECK_OK(lnv_store_set(st, "groups[1].subs.count", &v));
+    v = mk_str_("b0"); LNV_CHECK_OK(lnv_store_set(st, "groups[1].subs[0].sid", &v));
+    v = mk_str_("B0"); LNV_CHECK_OK(lnv_store_set(st, "groups[1].subs[0].label", &v));
+    v = mk_str_("b1"); LNV_CHECK_OK(lnv_store_set(st, "groups[1].subs[1].sid", &v));
+    v = mk_str_("B1"); LNV_CHECK_OK(lnv_store_set(st, "groups[1].subs[1].label", &v));
+    v = mk_str_("c"); LNV_CHECK_OK(lnv_store_set(st, "groups[2].id", &v));
+    v = mk_i32_(2); LNV_CHECK_OK(lnv_store_set(st, "groups[2].subs.count", &v));
+    v = mk_str_("c0"); LNV_CHECK_OK(lnv_store_set(st, "groups[2].subs[0].sid", &v));
+    v = mk_str_("C0"); LNV_CHECK_OK(lnv_store_set(st, "groups[2].subs[0].label", &v));
+    v = mk_str_("c1"); LNV_CHECK_OK(lnv_store_set(st, "groups[2].subs[1].sid", &v));
+    v = mk_str_("C1"); LNV_CHECK_OK(lnv_store_set(st, "groups[2].subs[1].label", &v));
+
+    d1 = ki299_load_doc_(ctx, k_nested, NULL, "b4_d_n1");
+    d2 = ki299_load_doc_(ctx, k_nested, NULL, "b4_d_n2");
+    LNV_REQUIRE(d1 != NULL && d2 != NULL);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, d1, &idesc, &inst) == LNV_OK);
+    /* Reorder outer keys [a, b, c] -> [c, a, b], then self-patch. */
+    v = mk_str_("c"); LNV_CHECK_OK(lnv_store_set(st, "groups[0].id", &v));
+    v = mk_str_("c0"); LNV_CHECK_OK(lnv_store_set(st, "groups[0].subs[0].sid", &v));
+    v = mk_str_("C0"); LNV_CHECK_OK(lnv_store_set(st, "groups[0].subs[0].label", &v));
+    v = mk_str_("c1"); LNV_CHECK_OK(lnv_store_set(st, "groups[0].subs[1].sid", &v));
+    v = mk_str_("C1"); LNV_CHECK_OK(lnv_store_set(st, "groups[0].subs[1].label", &v));
+    v = mk_str_("a"); LNV_CHECK_OK(lnv_store_set(st, "groups[1].id", &v));
+    v = mk_str_("a0"); LNV_CHECK_OK(lnv_store_set(st, "groups[1].subs[0].sid", &v));
+    v = mk_str_("A0"); LNV_CHECK_OK(lnv_store_set(st, "groups[1].subs[0].label", &v));
+    v = mk_str_("a1"); LNV_CHECK_OK(lnv_store_set(st, "groups[1].subs[1].sid", &v));
+    v = mk_str_("A1"); LNV_CHECK_OK(lnv_store_set(st, "groups[1].subs[1].label", &v));
+    v = mk_str_("b"); LNV_CHECK_OK(lnv_store_set(st, "groups[2].id", &v));
+    v = mk_str_("b0"); LNV_CHECK_OK(lnv_store_set(st, "groups[2].subs[0].sid", &v));
+    v = mk_str_("B0"); LNV_CHECK_OK(lnv_store_set(st, "groups[2].subs[0].label", &v));
+    v = mk_str_("b1"); LNV_CHECK_OK(lnv_store_set(st, "groups[2].subs[1].sid", &v));
+    v = mk_str_("B1"); LNV_CHECK_OK(lnv_store_set(st, "groups[2].subs[1].label", &v));
+    LNV_CHECK_OK(lnv_layout_apply_patch(inst, d2, NULL));
+    root = lnv_layout_instance_root(inst);
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root), 7u);
+    {
+        LnvNode c = lnv_node_first_child(ui, root);
+        int idx = 0;
+        while (!lnv_node_is_null(c)) {
+            LNV_REQUIRE(idx < 7);
+            LNV_CHECK_OK(lnv_node_get(ui, c, LNV_PROP_TEXT, &v));
+            LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == strlen(k_exp2[idx]) &&
+                      memcmp(v.u.str.ptr, k_exp2[idx], v.u.str.len) == 0);
+            c = lnv_node_next_sibling(ui, c);
+            idx++;
+        }
+        LNV_CHECK_EQ_INT(idx, 7);
     }
 
     lnv_layout_instance_destroy(inst);
@@ -2920,10 +3051,35 @@ static void test_b4_e_single_child_hot_reload(void)
     static const char k_new[] =
         "--! lnvl 1\n"
         "{ ScrollView; id = \"sv\"; { Column; id = \"col\"; { Text; text = \"New\"; } } }\n";
+    static const char k_col_old[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"c\";\n"
+        "  { Text; id = \"x\"; text = \"X\"; };\n"
+        "  { Text; id = \"w\"; when = bind \"show_w\"; text = \"W\"; };\n"
+        "  { Text; id = \"y\"; text = \"Y\"; };\n"
+        "}\n";
+    static const char k_col_bad_src[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"c\";\n"
+        "  { Text; id = \"y\"; text = \"Y\"; };\n"
+        "  { Column; id = \"z\"; { Text; text = \"Z\"; }; };\n"
+        "}\n";
+    const LnvAllocator *al = lnv_default_allocator();
     LnvContext *ctx = NULL;
     LnvUi *ui = NULL;
-    LnvLayoutDoc *d1 = NULL, *d2 = NULL;
+    LnvStore *st = NULL;
+    LnvLayoutDoc *d1 = NULL, *d2 = NULL, *dc1 = NULL, *dc_bad = NULL;
     LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvlCst *cst = NULL;
+    LnvlSemaDoc *sdoc = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    LnvLayoutDiagList *ldiags = NULL;
+    uint8_t *bin = NULL;
+    size_t bin_len = 0u;
+    uint32_t i, text_sym = UINT32_MAX;
+    LnvValue v;
+    LnvNode root, ch;
 
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
     LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
@@ -2935,10 +3091,62 @@ static void test_b4_e_single_child_hot_reload(void)
     LNV_CHECK_OK(lnv_layout_apply_patch(inst, d2, NULL));
     LNV_CHECK(!lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "sv/col")));
     LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "sv/old")));
-
     lnv_layout_instance_destroy(inst);
     lnv_layout_doc_release(d2);
     lnv_layout_doc_release(d1);
+
+    /* Non-single-child container Column{X, when(W), Y} -> Column{Y, Text{Text}}:
+     * z fails with LNV_ERR_INVALID_ARGUMENT and MUST NOT reorder UI vs instance children. */
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    v = mk_bool_(false); LNV_CHECK_OK(lnv_store_set(st, "show_w", &v));
+    idesc.model = lnv_store_model(st);
+    dc1 = ki299_load_doc_(ctx, k_col_old, NULL, "b4_e_c1");
+    LNV_REQUIRE(dc1 != NULL);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, dc1, &idesc, &inst) == LNV_OK);
+
+    LNV_REQUIRE(lnvl_parse(al, k_col_bad_src, strlen(k_col_bad_src), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+    LNV_REQUIRE(lnvl_sema_analyze(al, cst, NULL, &sdoc, &diags) == LNV_OK);
+    lnvl_sema_diag_list_destroy(diags);
+    lnvl_cst_destroy(cst);
+    for (i = 0u; i < sdoc->sym_count; ++i) {
+        if (strcmp(sdoc->strings[sdoc->syms[i].name_str], "Text") == 0) { text_sym = i; break; }
+    }
+    LNV_REQUIRE(text_sym != UINT32_MAX);
+    for (i = 0u; i < sdoc->node_count; ++i) {
+        if (sdoc->nodes[i].id_str != 0u && strcmp(sdoc->strings[sdoc->nodes[i].id_str], "z") == 0) {
+            sdoc->nodes[i].sym_widget = text_sym; /* Text cannot accept a child -> LNV_ERR_INVALID_ARGUMENT */
+            break;
+        }
+    }
+    LNV_REQUIRE(lnvl_binary_encode(sdoc, false, al, &bin, &bin_len) == LNV_OK);
+    lnvl_sema_doc_destroy(sdoc);
+    LNV_REQUIRE(lnv_layout_load_binary(ctx, bin, bin_len, NULL, &dc_bad, &ldiags) == LNV_OK);
+    lnv_layout_diag_list_destroy(ldiags);
+    lnv_free(al, bin, bin_len, 1u);
+
+    LNV_CHECK_EQ_INT(lnv_layout_apply_patch(inst, dc_bad, NULL), LNV_ERR_INVALID_ARGUMENT);
+    /* Activating when(W) proves instance order is still [X, when(W), Y], matching UI order [X, W, Y]. */
+    v = mk_bool_(true); LNV_CHECK_OK(lnv_store_set(st, "show_w", &v));
+    root = lnv_layout_instance_root(inst);
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root), 3u);
+    {
+        static const char *const k_exp[3] = { "X", "W", "Y" };
+        int idx = 0;
+        ch = lnv_node_first_child(ui, root);
+        while (!lnv_node_is_null(ch)) {
+            LNV_REQUIRE(idx < 3);
+            LNV_CHECK_OK(lnv_node_get(ui, ch, LNV_PROP_TEXT, &v));
+            LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 1u && v.u.str.ptr[0] == k_exp[idx][0]);
+            ch = lnv_node_next_sibling(ui, ch);
+            idx++;
+        }
+        LNV_CHECK_EQ_INT(idx, 3);
+    }
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(dc_bad);
+    lnv_layout_doc_release(dc1);
+    lnv_store_destroy(st);
     lnv_ui_destroy(ui);
     lnv_context_destroy(ctx);
 }
@@ -3031,18 +3239,43 @@ static void test_b4_f_slot_scope_when_repeat_params(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct Ki1065DiagRec_ {
+    uint32_t  count;
+    LnvPropId last_prop;
+    LnvResult last_err;
+} Ki1065DiagRec_;
+
+static void ki1065_diag_cb_(void *user, LnvNode node, LnvPropId prop, LnvResult err, const char *msg)
+{
+    Ki1065DiagRec_ *rec = (Ki1065DiagRec_ *)user;
+    LNV_UNUSED(node); LNV_UNUSED(msg);
+    rec->count++;
+    rec->last_prop = prop;
+    rec->last_err = err;
+}
+
 static void test_b4_g_patch_invalid_prop_atomic(void)
 {
     static const char k_old[] =
         "--! lnvl 1\n"
-        "{ Column; id = \"root\"; { Text; id = \"t\"; text = bind \"msg\"; opacity = 0.5; } }\n";
+        "{ Column; id = \"root\"; { Text; id = \"t\"; class = \"oldcls\"; text = bind \"msg\"; opacity = 0.5; width = 100; } }\n";
+    static const char k_new[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"root\"; { Text; id = \"t\"; text = bind \"msg\"; opacity = 0.9; width = 220; } }\n";
+    static const char k_btn_old[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"broot\"; { Button; id = \"b\"; class = \"oldcls\"; text = \"Go\"; opacity = 0.5; width = 100; } }\n";
+    static const char k_fail_ev[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"broot\"; { Button; id = \"b_new\"; class = \"newcls\"; style = style { background = \"#ff0000\"; }; text = \"Changed\"; opacity = 0.1; width = 300; onClick = \"go\"; } }\n";
     const LnvAllocator *al = lnv_default_allocator();
     LnvContext *ctx = NULL;
     LnvUi *ui = NULL;
     LnvStore *st = NULL;
-    LnvLayoutDoc *d_old = NULL, *d_bad = NULL;
+    LnvLayoutDoc *d_old = NULL, *d_bad = NULL, *d_badev = NULL;
     LnvLayoutInstance *inst = NULL;
     LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    Ki1065DiagRec_ diag = { 0u, 0u, LNV_OK };
     LnvlCst *cst = NULL;
     LnvlSemaDoc *sdoc = NULL;
     LnvlSemaDiagList *diags = NULL;
@@ -3059,13 +3292,15 @@ static void test_b4_g_patch_invalid_prop_atomic(void)
     LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
     v = mk_str_("before"); LNV_CHECK_OK(lnv_store_set(st, "msg", &v));
     idesc.model = lnv_store_model(st);
+    idesc.on_eval_error = ki1065_diag_cb_;
+    idesc.user = &diag;
 
     d_old = ki299_load_doc_(ctx, k_old, NULL, "b4_g_old");
     LNV_REQUIRE(d_old != NULL);
     LNV_REQUIRE(lnv_layout_instantiate(ui, d_old, &idesc, &inst) == LNV_OK);
 
-    /* Create a binary doc with an unknown property symbol on the Text node. */
-    LNV_REQUIRE(lnvl_parse(al, k_old, strlen(k_old), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+    /* (a) Unknown property emits 1 diagnostic and is skipped; rest applies cleanly (RFC-0015 §4.3). */
+    LNV_REQUIRE(lnvl_parse(al, k_new, strlen(k_new), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
     LNV_REQUIRE(lnvl_sema_analyze(al, cst, NULL, &sdoc, &diags) == LNV_OK);
     lnvl_sema_diag_list_destroy(diags);
     lnvl_cst_destroy(cst);
@@ -3083,16 +3318,60 @@ static void test_b4_g_patch_invalid_prop_atomic(void)
     lnv_layout_diag_list_destroy(ldiags);
     lnv_free(al, bin, bin_len, 1u);
 
-    LNV_CHECK(lnv_layout_apply_patch(inst, d_bad, NULL) != LNV_OK);
-    /* Binding on `t` must still be alive after failed patch. */
+    LNV_CHECK_EQ_INT(lnv_layout_apply_patch(inst, d_bad, NULL), LNV_OK);
+    LNV_CHECK_EQ_U64(diag.count, 1u);
+    LNV_CHECK_EQ_INT(diag.last_err, LNV_ERR_NOT_FOUND);
     v = mk_str_("after"); LNV_CHECK_OK(lnv_store_set(st, "msg", &v));
     step_ui_(ui, 400.0f, 300.0f, 16000000);
     t = lnv_ui_find(ui, (LnvNode){0}, "root/t");
     LNV_REQUIRE(!lnv_node_is_null(t));
     LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_TEXT, &v));
     LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 5u && memcmp(v.u.str.ptr, "after", 5u) == 0);
+    LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_WIDTH, &v));
+    LNV_CHECK(v.type == LNV_VALUE_LENGTH);
+    LNV_CHECK_NEAR(v.u.length.value, 220.0f, 0.5f);
+
+    /* (b) Failing patch changing id/class/style+event MUST keep OLD id, class, theme, and props intact. */
+    {
+        LnvLayoutDoc *d_bold = ki299_load_doc_(ctx, k_btn_old, NULL, "b4_g_btn_old");
+        LnvLayoutInstance *binst = NULL;
+        LnvNode b;
+        LNV_REQUIRE(d_bold != NULL);
+        LNV_REQUIRE(lnv_layout_instantiate(ui, d_bold, &idesc, &binst) == LNV_OK);
+        b = lnv_ui_find(ui, lnv_layout_instance_root(binst), "b");
+        LNV_REQUIRE(!lnv_node_is_null(b));
+        LNV_REQUIRE(lnvl_parse(al, k_fail_ev, strlen(k_fail_ev), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+        LNV_REQUIRE(lnvl_sema_analyze(al, cst, NULL, &sdoc, &diags) == LNV_OK);
+        lnvl_sema_diag_list_destroy(diags);
+        lnvl_cst_destroy(cst);
+        LNV_REQUIRE(lnvl_sema_doc_intern_str_(sdoc, "onNoSuchEvent", 13u, &bad_str));
+        for (i = 0u; i < sdoc->event_assign_count; ++i) {
+            uint32_t sym = sdoc->event_assigns[i].sym_event;
+            if (strcmp(sdoc->strings[sdoc->syms[sym].name_str], "onClick") == 0) {
+                sdoc->syms[sym].name_str = bad_str;
+                break;
+            }
+        }
+        LNV_REQUIRE(lnvl_binary_encode(sdoc, false, al, &bin, &bin_len) == LNV_OK);
+        lnvl_sema_doc_destroy(sdoc);
+        LNV_REQUIRE(lnv_layout_load_binary(ctx, bin, bin_len, NULL, &d_badev, &ldiags) == LNV_OK);
+        lnv_layout_diag_list_destroy(ldiags);
+        lnv_free(al, bin, bin_len, 1u);
+
+        LNV_CHECK(lnv_layout_apply_patch(binst, d_badev, NULL) != LNV_OK);
+        LNV_CHECK(strcmp(lnv_node_name(ui, b), "b") == 0);
+        LNV_CHECK(lnv_node_has_class(ui, b, "oldcls"));
+        LNV_CHECK(!lnv_node_has_class(ui, b, "newcls"));
+        LNV_CHECK_OK(lnv_node_get(ui, b, LNV_PROP_OPACITY, &v));
+        LNV_CHECK_NEAR(v.u.f, 0.5f, 0.01f);
+        LNV_CHECK_OK(lnv_node_get(ui, b, LNV_PROP_WIDTH, &v));
+        LNV_CHECK_NEAR(v.u.length.value, 100.0f, 0.5f);
+        lnv_layout_instance_destroy(binst);
+        lnv_layout_doc_release(d_bold);
+    }
 
     lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(d_badev);
     lnv_layout_doc_release(d_bad);
     lnv_layout_doc_release(d_old);
     lnv_store_destroy(st);
@@ -3100,12 +3379,329 @@ static void test_b4_g_patch_invalid_prop_atomic(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_ki1065_unknown_enum_and_type_mismatch_skipped(void)
+{
+    static const char k_old[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"root\"; { Text; id = \"t\"; text = \"v1\"; textAlign = \"center\"; maxLines = 2; width = 100; } }\n";
+    static const char k_new[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"root\"; { Text; id = \"t\"; text = \"v2\"; textAlign = \"center\"; maxLines = 5; width = 180; } }\n";
+    const LnvAllocator *al = lnv_default_allocator();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *d_old = NULL, *d_bad = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    Ki1065DiagRec_ diag = { 0u, 0u, LNV_OK };
+    LnvlCst *cst = NULL;
+    LnvlSemaDoc *sdoc = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    LnvLayoutDiagList *ldiags = NULL;
+    uint8_t *bin = NULL;
+    size_t bin_len = 0u;
+    uint32_t i, str_bad_type = 0u;
+    LnvNode t;
+    LnvValue v;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    ki299_register_widgets_(ui);
+    idesc.on_eval_error = ki1065_diag_cb_;
+    idesc.user = &diag;
+
+    d_old = ki299_load_doc_(ctx, k_old, NULL, "ki1065_old");
+    LNV_REQUIRE(d_old != NULL);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, d_old, &idesc, &inst) == LNV_OK);
+
+    LNV_REQUIRE(lnvl_parse(al, k_new, strlen(k_new), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+    LNV_REQUIRE(lnvl_sema_analyze(al, cst, NULL, &sdoc, &diags) == LNV_OK);
+    lnvl_sema_diag_list_destroy(diags);
+    lnvl_cst_destroy(cst);
+    for (i = 0u; i < sdoc->string_count; ++i) {
+        if (strcmp(sdoc->strings[i], "center") == 0) {
+            memcpy(sdoc->strings[i], "bogusx", 6u);
+            break;
+        }
+    }
+    LNV_REQUIRE(lnvl_sema_doc_intern_str_(sdoc, "oops", 4u, &str_bad_type));
+    for (i = 0u; i < sdoc->val_count; ++i) {
+        if (sdoc->vals[i].kind == LNVL_VALP_INT32 && sdoc->vals[i].u.i32 == 5) {
+            sdoc->vals[i].kind = LNVL_VALP_STRING;
+            sdoc->vals[i].u.str_idx = str_bad_type;
+            break;
+        }
+    }
+    LNV_REQUIRE(lnvl_binary_encode(sdoc, false, al, &bin, &bin_len) == LNV_OK);
+    lnvl_sema_doc_destroy(sdoc);
+    LNV_REQUIRE(lnv_layout_load_binary(ctx, bin, bin_len, NULL, &d_bad, &ldiags) == LNV_OK);
+    lnv_layout_diag_list_destroy(ldiags);
+    lnv_free(al, bin, bin_len, 1u);
+
+    LNV_CHECK_EQ_INT(lnv_layout_apply_patch(inst, d_bad, NULL), LNV_OK);
+    LNV_CHECK_EQ_U64(diag.count, 2u);
+
+    t = lnv_ui_find(ui, (LnvNode){0}, "root/t");
+    LNV_REQUIRE(!lnv_node_is_null(t));
+    LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 2u && memcmp(v.u.str.ptr, "v2", 2u) == 0);
+    LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_WIDTH, &v));
+    LNV_CHECK_NEAR(v.u.length.value, 180.0f, 0.5f);
+    LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_MAX_LINES, &v));
+    LNV_CHECK_EQ_INT(v.u.i, 2);
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(d_bad);
+    lnv_layout_doc_release(d_old);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
+typedef struct Ki1065SubWatch_ {
+    LnvModel       model;
+    LnvModelVtbl   vtbl;
+    LnvModel      *inner;
+    uint32_t       sub_calls;
+} Ki1065SubWatch_;
+
+static LnvResult ki1065_sw_get_(LnvModel *m, const char *path, LnvValue *out)
+{
+    Ki1065SubWatch_ *sw = (Ki1065SubWatch_ *)m;
+    return sw->inner->vtbl->get(sw->inner, path, out);
+}
+
+static LnvResult ki1065_sw_set_(LnvModel *m, const char *path, const LnvValue *val)
+{
+    Ki1065SubWatch_ *sw = (Ki1065SubWatch_ *)m;
+    return sw->inner->vtbl->set(sw->inner, path, val);
+}
+
+static LnvResult ki1065_sw_sub_(LnvModel *m, const char *path, LnvModelChangedFn cb, void *user, uint64_t *tok)
+{
+    Ki1065SubWatch_ *sw = (Ki1065SubWatch_ *)m;
+    LnvResult r = sw->inner->vtbl->subscribe(sw->inner, path, cb, user, tok);
+    if (r == LNV_OK) sw->sub_calls++;
+    return r;
+}
+
+static void ki1065_sw_unsub_(LnvModel *m, uint64_t tok)
+{
+    Ki1065SubWatch_ *sw = (Ki1065SubWatch_ *)m;
+    sw->inner->vtbl->unsubscribe(sw->inner, tok);
+}
+
+static void test_ki1065_patch_bind_prealloc_oom(void)
+{
+    static const char k_old[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"root\"; { Text; id = \"t\"; text = bind \"msg\"; opacity = 0.5; width = 100; } }\n";
+    static const char k_new[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"root\"; { Text; id = \"t\"; text = bind \"msg2\"; opacity = 0.9; width = 240; toolTip = bind \"tip\"; } }\n";
+    TestAllocCtx_ tac;
+    LnvAllocator al;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    Ki1065SubWatch_ sw;
+    LnvLayoutDoc *d_old = NULL, *d_new = NULL;
+    uint32_t prealloc_oom_hits = 0u;
+    uint32_t total_oom_hits = 0u;
+    int64_t f;
+
+    ta_init_(&tac, &al);
+    cd.allocator = &al;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    ki299_register_widgets_(ui);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+
+    memset(&sw, 0, sizeof(sw));
+    sw.inner = lnv_store_model(st);
+    sw.vtbl.size = (uint32_t)sizeof(sw.vtbl);
+    sw.vtbl.get = ki1065_sw_get_;
+    sw.vtbl.set = ki1065_sw_set_;
+    sw.vtbl.subscribe = ki1065_sw_sub_;
+    sw.vtbl.unsubscribe = ki1065_sw_unsub_;
+    sw.model.vtbl = &sw.vtbl;
+
+    d_old = ki299_load_doc_(ctx, k_old, NULL, "ki1065_oom_old");
+    d_new = ki299_load_doc_(ctx, k_new, NULL, "ki1065_oom_new");
+    LNV_REQUIRE(d_old != NULL && d_new != NULL);
+
+    for (f = 0; f <= 30; ++f) {
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        LnvLayoutDoc *ephemeral = NULL;
+        LnvNode t;
+        LnvValue v;
+        LnvResult pr;
+        char buf[32];
+
+        v = mk_str_("before"); LNV_CHECK_OK(lnv_store_set(st, "msg", &v));
+        v = mk_str_("newmsg"); LNV_CHECK_OK(lnv_store_set(st, "msg2", &v));
+        v = mk_str_("newtip"); LNV_CHECK_OK(lnv_store_set(st, "tip", &v));
+        idesc.model = &sw.model;
+        LNV_REQUIRE(lnv_layout_instantiate(ui, d_old, &idesc, &inst) == LNV_OK);
+        step_ui_(ui, 400.0f, 300.0f, (int64_t)(f * 64 + 16) * LNV_NS_PER_MS);
+
+        ephemeral = ki299_load_doc_(ctx, k_new, NULL, "ki1065_oom_ephem");
+        LNV_REQUIRE(ephemeral != NULL);
+
+        sw.sub_calls = 0u;
+        tac.failed_once = false;
+        tac.fail_after = f;
+        pr = lnv_layout_apply_patch(inst, ephemeral, NULL);
+        tac.fail_after = -1;
+        lnv_layout_doc_release(ephemeral);
+
+        if (tac.failed_once) {
+            total_oom_hits++;
+            LNV_CHECK_EQ_INT(pr, LNV_ERR_OUT_OF_MEMORY);
+            t = lnv_ui_find(ui, (LnvNode){0}, "root/t");
+            LNV_REQUIRE(!lnv_node_is_null(t));
+            LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_OPACITY, &v));
+            LNV_CHECK_NEAR(v.u.f, 0.5f, 0.01f);
+            LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_WIDTH, &v));
+            LNV_CHECK_NEAR(v.u.length.value, 100.0f, 0.5f);
+            if (sw.sub_calls < 2u) {
+                prealloc_oom_hits++;
+                snprintf(buf, sizeof(buf), "live_%d", (int)f);
+                v = mk_str_(buf); LNV_CHECK_OK(lnv_store_set(st, "msg", &v));
+                step_ui_(ui, 400.0f, 300.0f, (int64_t)(f * 64 + 32) * LNV_NS_PER_MS);
+                LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_TEXT, &v));
+                LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == strlen(buf) &&
+                          memcmp(v.u.str.ptr, buf, strlen(buf)) == 0);
+            }
+            LNV_CHECK_OK(lnv_layout_apply_patch(inst, d_new, NULL));
+            step_ui_(ui, 400.0f, 300.0f, (int64_t)(f * 64 + 48) * LNV_NS_PER_MS);
+            LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_OPACITY, &v));
+            LNV_CHECK_NEAR(v.u.f, 0.9f, 0.01f);
+            LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_WIDTH, &v));
+            LNV_CHECK_NEAR(v.u.length.value, 240.0f, 0.5f);
+            LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_TEXT, &v));
+            LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 6u &&
+                      memcmp(v.u.str.ptr, "newmsg", 6u) == 0);
+            LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_TOOL_TIP, &v));
+            LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 6u &&
+                      memcmp(v.u.str.ptr, "newtip", 6u) == 0);
+        } else {
+            LNV_CHECK_EQ_INT(pr, LNV_OK);
+        }
+        lnv_layout_instance_destroy(inst);
+    }
+    LNV_CHECK(prealloc_oom_hits >= 10u);
+    LNV_CHECK(total_oom_hits >= prealloc_oom_hits);
+
+    lnv_layout_doc_release(d_new);
+    lnv_layout_doc_release(d_old);
+    lnv_store_destroy(st);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
+typedef struct B4HSizeEntry_ {
+    void  *ptr;
+    size_t size;
+} B4HSizeEntry_;
+
+typedef struct B4HAlloc_ {
+    const LnvAllocator *inner;
+    B4HSizeEntry_       entries[4096];
+    uint32_t            count;
+    uint32_t            mismatches;
+    uint32_t            leaks;
+} B4HAlloc_;
+
+static void *b4h_alloc_(void *user, size_t size, size_t align)
+{
+    B4HAlloc_ *a = (B4HAlloc_ *)user;
+    void *p = a->inner->alloc(a->inner->user, size, align);
+    if (p != NULL && a->count < 4096u) {
+        a->entries[a->count].ptr = p;
+        a->entries[a->count].size = size;
+        a->count++;
+    }
+    return p;
+}
+
+static void *b4h_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    B4HAlloc_ *a = (B4HAlloc_ *)user;
+    uint32_t i;
+    void *np;
+    if (ptr != NULL) {
+        for (i = 0u; i < a->count; ++i) {
+            if (a->entries[i].ptr == ptr) {
+                if (a->entries[i].size != old_size) a->mismatches++;
+                break;
+            }
+        }
+    }
+    if (new_size == 0u) {
+        if (ptr != NULL) {
+            a->inner->free(a->inner->user, ptr, old_size, align);
+            for (i = 0u; i < a->count; ++i) {
+                if (a->entries[i].ptr == ptr) { a->entries[i] = a->entries[--a->count]; break; }
+            }
+        }
+        return NULL;
+    }
+    np = a->inner->realloc(a->inner->user, ptr, old_size, new_size, align);
+    if (np != NULL) {
+        if (ptr != NULL) {
+            for (i = 0u; i < a->count; ++i) {
+                if (a->entries[i].ptr == ptr) {
+                    a->entries[i].ptr = np;
+                    a->entries[i].size = new_size;
+                    return np;
+                }
+            }
+        }
+        if (a->count < 4096u) {
+            a->entries[a->count].ptr = np;
+            a->entries[a->count].size = new_size;
+            a->count++;
+        }
+    }
+    return np;
+}
+
+static void b4h_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    B4HAlloc_ *a = (B4HAlloc_ *)user;
+    uint32_t i;
+    if (ptr != NULL) {
+        for (i = 0u; i < a->count; ++i) {
+            if (a->entries[i].ptr == ptr) {
+                if (a->entries[i].size != size) a->mismatches++;
+                a->entries[i] = a->entries[--a->count];
+                break;
+            }
+        }
+    }
+    a->inner->free(a->inner->user, ptr, size, align);
+}
+
+static void b4_err_cb_(void *user, LnvNode node, LnvPropId prop, LnvResult err, const char *msg);
+
 static void test_b4_h_strt_embedded_nul(void)
 {
     static const char k_src[] =
         "--! lnvl 1\n"
         "{ Column; { Text; text = \"aXbbbb\"; } }\n";
+    static const char *const k_nul_texts[3] = {
+        "--! lnvl 1\n{ Column; { Text; text = \"a\\0bbbb\"; } }\n",
+        "--! lnvl 1\n{ Column; { Text; text = \"a\\x00bbbb\"; } }\n",
+        "--! lnvl 1\n{ Column; { Text; text = \"a\\u{0}bbbb\"; } }\n",
+    };
+    static const char k_tr_src[] =
+        "--! lnvl 1\n{ Column; id = \"root\"; { Text; id = \"t\"; text = tr(\"nul_key\", bind \"x\"); } }\n";
     const LnvAllocator *al = lnv_default_allocator();
+    B4HAlloc_ ba;
+    LnvAllocator bal;
+    LnvContextDesc cd = lnv_context_desc_default();
     LnvContext *ctx = NULL;
     LnvlCst *cst = NULL;
     LnvlSemaDoc *sdoc = NULL;
@@ -3117,7 +3713,15 @@ static void test_b4_h_strt_embedded_nul(void)
     uint32_t i;
     bool mutated = false;
 
-    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    memset(&ba, 0, sizeof(ba));
+    ba.inner = al;
+    bal = lnv_allocator_init();
+    bal.alloc = b4h_alloc_;
+    bal.realloc = b4h_realloc_;
+    bal.free = b4h_free_;
+    bal.user = &ba;
+    cd.allocator = &bal;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
     LNV_REQUIRE(lnvl_parse(al, k_src, strlen(k_src), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
     LNV_REQUIRE(lnvl_sema_analyze(al, cst, NULL, &sdoc, &diags) == LNV_OK);
     lnvl_sema_diag_list_destroy(diags);
@@ -3138,7 +3742,55 @@ static void test_b4_h_strt_embedded_nul(void)
     if (bdoc != NULL) lnv_layout_doc_release(bdoc);
     lnv_layout_diag_list_destroy(ldiags);
     lnv_free(al, bin, bin_len, 1u);
+
+    /* Text path escapes (\0, \x00, \u{0}) must also be rejected with zero alloc size mismatch. */
+    for (i = 0u; i < 3u; ++i) {
+        LnvLayoutDoc *tdoc = NULL;
+        LnvLayoutDiagList *tdiags = NULL;
+        LNV_CHECK_EQ_INT(lnv_layout_load_text(ctx, k_nul_texts[i], strlen(k_nul_texts[i]), NULL, &tdoc, &tdiags),
+                         LNV_ERR_INVALID_DATA);
+        LNV_CHECK(tdoc == NULL);
+        if (tdoc != NULL) lnv_layout_doc_release(tdoc);
+        lnv_layout_diag_list_destroy(tdiags);
+    }
+
+    /* Host resolve_tr returning embedded NUL must trigger eval error and keep previous text. */
+    {
+        LnvUi *ui = NULL;
+        LnvStore *st = NULL;
+        LnvLayoutDoc *doc = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        B4TrReentry_ tr;
+        LnvResult eval_err = LNV_OK;
+        LnvValue v;
+        memset(&tr, 0, sizeof(tr));
+        tr.emit_nul = true;
+        hooks.resolve_tr = b4_resolve_tr_;
+        hooks.user = &tr;
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        ki299_register_widgets_(ui);
+        LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+        v = mk_str_("x0"); LNV_CHECK_OK(lnv_store_set(st, "x", &v));
+        idesc.model = lnv_store_model(st);
+        idesc.hooks = &hooks;
+        idesc.on_eval_error = b4_err_cb_;
+        idesc.user = &eval_err;
+        doc = ki299_load_doc_(ctx, k_tr_src, NULL, "b4_h_tr");
+        LNV_REQUIRE(doc != NULL);
+        LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+        step_ui_(ui, 400.0f, 300.0f, 16000000);
+        LNV_CHECK_EQ_INT(eval_err, LNV_ERR_INVALID_DATA);
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(doc);
+        lnv_store_destroy(st);
+        lnv_ui_destroy(ui);
+    }
+
     lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(ba.mismatches, 0u);
+    LNV_CHECK_EQ_U64(ba.count, 0u);
 }
 
 static void b4_err_cb_(void *user, LnvNode node, LnvPropId prop, LnvResult err, const char *msg)
@@ -3437,5 +4089,7 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.b4_l_repeat_sync_fail_keeps_reused", test_b4_l_repeat_sync_fail_keeps_reused },
     { "layout.runtime.b4_m_bind_slot_reuse", test_b4_m_bind_slot_reuse },
     { "layout.runtime.b4_s_destroy_reentrant_unsubscribe", test_b4_s_destroy_reentrant_unsubscribe },
+    { "layout.runtime.ki1065_unknown_enum_and_type_mismatch_skipped", test_ki1065_unknown_enum_and_type_mismatch_skipped },
+    { "layout.runtime.ki1065_patch_bind_prealloc_oom", test_ki1065_patch_bind_prealloc_oom },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

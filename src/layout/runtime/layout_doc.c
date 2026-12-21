@@ -264,6 +264,24 @@ LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len,
         return r != LNV_OK ? r : LNV_ERR_PARSE;
     }
 
+    /* Reject embedded NUL in string literals/table (44-H) so runtime C-string helpers match alloc sizes. */
+    {
+        uint32_t si;
+        for (si = 0u; si < sema->string_count; ++si) {
+            if (sema->strings[si] != NULL &&
+                memchr(sema->strings[si], '\0', sema->string_lens[si]) != NULL) {
+                lnvl_cst_destroy(cst);
+                lnvl_sema_doc_destroy(sema);
+                if (out_diags != NULL) {
+                    if (*out_diags != NULL) lnv_layout_diag_list_destroy(*out_diags);
+                    *out_diags = make_single_diag_(ctx, "LNVL2001", src_name,
+                                                   "string literal contains embedded NUL byte");
+                }
+                return LNV_ERR_INVALID_DATA;
+            }
+        }
+    }
+
     if (desc != NULL && (desc->flags & LNV_LAYOUT_LOAD_KEEP_CST) != 0u) {
         doc = doc_wrap_(ctx, sema, cst, src_name);
     } else {
