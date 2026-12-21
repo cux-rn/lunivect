@@ -2898,11 +2898,12 @@ static LnvResult lnv_sdl_set_keep_awake(LnvPlatform *p, LnvKeepAwake kind)
     /* LNV_KEEP_AWAKE_SYSTEM: platform-native idle-sleep inhibition only. */
 #if defined(_WIN32)
     if (s->win32_power_req == NULL || s->win32_power_req == INVALID_HANDLE_VALUE) {
+        static WCHAR k_keep_awake_reason[] = L"Lunivect keep-awake";
         REASON_CONTEXT rc;
         memset(&rc, 0, sizeof(rc));
         rc.Version = POWER_REQUEST_CONTEXT_VERSION;
         rc.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
-        rc.Reason.SimpleReasonString = (LPWSTR)L"Lunivect keep-awake";
+        rc.Reason.SimpleReasonString = k_keep_awake_reason;
         s->win32_power_req = PowerCreateRequest(&rc);
         if (s->win32_power_req == NULL || s->win32_power_req == INVALID_HANDLE_VALUE) {
             s->win32_power_req = NULL;
