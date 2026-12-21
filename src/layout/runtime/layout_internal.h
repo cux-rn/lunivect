@@ -28,6 +28,8 @@ struct LnvLayoutDoc {
     LnvAtomicU32        refcount;
     LnvlSemaDoc        *sema;
     LnvlCst            *kept_cst; /* non-NULL only if LNV_LAYOUT_LOAD_KEEP_CST */
+    char               *source_name;
+    size_t              source_name_bytes;
 };
 
 /* ==== Bounded Binding VM (RFC-0015 §3.2–§3.3) ================================================ */
