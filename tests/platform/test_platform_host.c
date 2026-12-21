@@ -6736,7 +6736,8 @@ static void test_host_overlay_window_and_caps_ex(void)
     LnvPlatformBackendIface mock_be;
     const LnvPlatformBackendIface *orig_be;
     unsigned char raw_cx[sizeof(LnvPlatformCapsEx)];
-    size_t old_sz = offsetof(LnvPlatformCapsEx, window_transparent);
+    /* Prior sizeof(LnvPlatformCapsEx) before RFC-0030 appended 4 bools (offsetof=19 was old trailing padding). */
+    size_t old_sz = 20u;
     volatile float zero_v = 0.0f;
     float nan_v = zero_v / zero_v;
     float pos_inf = 1.0f / zero_v;
@@ -6747,11 +6748,12 @@ static void test_host_overlay_window_and_caps_ex(void)
     pd.backend = LNV_PLATFORM_BACKEND_HOST;
     LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
 
-    /* LnvPlatformCapsEx size guard: truncated caller struct must not touch the 4 RFC-0030 tail fields. */
+    /* LnvPlatformCapsEx size guard: caller sized 20 leaves bytes 20..sizeof-1 untouched (byte 19 is window_transparent=false). */
     memset(raw_cx, 0xA5, sizeof(raw_cx));
     ((LnvPlatformCapsEx *)(void *)raw_cx)->size = (uint32_t)old_sz;
     LNV_CHECK_OK(lnv_platform_caps_ex(p, (LnvPlatformCapsEx *)(void *)raw_cx));
     LNV_CHECK_EQ_U64(((LnvPlatformCapsEx *)(void *)raw_cx)->size, old_sz);
+    LNV_CHECK_EQ_U64(raw_cx[19], 0u);
     LNV_CHECK_EQ_U64(raw_cx[old_sz], 0xA5u);
     LNV_CHECK_EQ_U64(raw_cx[sizeof(LnvPlatformCapsEx) - 1u], 0xA5u);
 

@@ -464,6 +464,7 @@ if(TARGET Lunivect::Platform)
     endif()
     if(WIN32)
         target_compile_definitions(lnv_platform_tests PRIVATE _CRT_SECURE_NO_WARNINGS)   # getenv
+        target_link_libraries(lnv_platform_tests PRIVATE gdi32 dwmapi)
     else()
         target_link_libraries(lnv_platform_tests PRIVATE m)
     endif()
