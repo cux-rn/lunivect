@@ -33,6 +33,8 @@ public final class LnvBackHelper {
     private static native void nativeOnBack(long bridgeId, int phase, int edge,
                                             float progress, float touchX, float touchY);
 
+    private static native void nativeOnBackCallbackState(long bridgeId, boolean registered);
+
     private static int mapEdge(int edge) {
         if (edge == BackEvent.EDGE_LEFT) return EDGE_LEFT;
         if (edge == BackEvent.EDGE_RIGHT) return EDGE_RIGHT;
@@ -47,10 +49,14 @@ public final class LnvBackHelper {
                 if (Build.VERSION.SDK_INT < 33) return;
                 if (activity.isDestroyed()) {
                     sCallbacks.remove(activity);
+                    nativeOnBackCallbackState(bridgeId, false);
                     return;
                 }
                 OnBackInvokedDispatcher disp = activity.getOnBackInvokedDispatcher();
-                if (disp == null) return;
+                if (disp == null) {
+                    nativeOnBackCallbackState(bridgeId, false);
+                    return;
+                }
                 Object existing = sCallbacks.get(activity);
                 if (!intercept) {
                     if (existing != null) {
@@ -60,9 +66,13 @@ public final class LnvBackHelper {
                         }
                         sCallbacks.remove(activity);
                     }
+                    nativeOnBackCallbackState(bridgeId, false);
                     return;
                 }
-                if (existing != null) return;
+                if (existing != null) {
+                    nativeOnBackCallbackState(bridgeId, true);
+                    return;
+                }
                 OnBackInvokedCallback cb;
                 if (Build.VERSION.SDK_INT >= 34) {
                     cb = new OnBackAnimationCallback() {
@@ -102,8 +112,14 @@ public final class LnvBackHelper {
                         }
                     };
                 }
-                disp.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+                try {
+                    disp.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+                } catch (RuntimeException ignored) {
+                    nativeOnBackCallbackState(bridgeId, false);
+                    return;
+                }
                 sCallbacks.put(activity, cb);
+                nativeOnBackCallbackState(bridgeId, true);
             }
         });
     }

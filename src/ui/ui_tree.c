@@ -808,7 +808,11 @@ LnvResult lnv_ui_update(LnvUi *ui)
                 lnv_uiev_resync_active_ime_rect_(ui);
             }
         } else {
+            float prev_pan_y = ui->ime_pan_y;
             lnv_ui_apply_ime_avoidance_(ui);
+            if (ui->ime_pan_y != prev_pan_y) {
+                lnv_uiev_resync_active_ime_rect_(ui);
+            }
         }
     }
     /* Clear layout/render/semantic dirty bits handled by steps 1..5 BEFORE Step 5b/7 callbacks so

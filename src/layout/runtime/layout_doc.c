@@ -133,7 +133,7 @@ static LnvResult fs_res_read_all_(void *user, const char *rel_path, const LnvAll
 
 /* ==== Document Refcounting & Loading (RFC-0015 §6.2) ========================================= */
 
-static LnvLayoutDoc *doc_wrap_(LnvContext *ctx, LnvlSemaDoc *sema, LnvlCst *kept_cst)
+static LnvLayoutDoc *doc_wrap_(LnvContext *ctx, LnvlSemaDoc *sema, LnvlCst *kept_cst, const char *src_name)
 {
     const LnvAllocator *alloc = lnv_context_allocator(ctx);
     LnvLayoutDoc *doc = (LnvLayoutDoc *)lnv_alloc(alloc, sizeof(*doc), LNV_ALIGNOF(LnvLayoutDoc));
@@ -144,6 +144,17 @@ static LnvLayoutDoc *doc_wrap_(LnvContext *ctx, LnvlSemaDoc *sema, LnvlCst *kept
     lnv_atomic_store_u32(&doc->refcount, 1u, LNV_ORDER_RELAXED);
     doc->sema = sema;
     doc->kept_cst = kept_cst;
+    if (src_name != NULL && src_name[0] != '\0') {
+        size_t n = strlen(src_name);
+        doc->source_name = (char *)lnv_alloc(alloc, n + 1u, 1u);
+        if (doc->source_name == NULL) {
+            lnv_free(alloc, doc, sizeof(*doc), LNV_ALIGNOF(LnvLayoutDoc));
+            return NULL;
+        }
+        memcpy(doc->source_name, src_name, n);
+        doc->source_name[n] = '\0';
+        doc->source_name_bytes = n + 1u;
+    }
     lnv_context_object_created(ctx);
     return doc;
 }
@@ -162,6 +173,11 @@ void lnv_layout_doc_release(LnvLayoutDoc *doc)
     if (lnv_atomic_fetch_sub_u32(&doc->refcount, 1u, LNV_ORDER_ACQ_REL) > 1u) return;
     ctx = doc->ctx;
     alloc = doc->alloc;
+    if (doc->source_name != NULL) {
+        lnv_free(alloc, doc->source_name, doc->source_name_bytes, 1u);
+        doc->source_name = NULL;
+        doc->source_name_bytes = 0u;
+    }
     if (doc->kept_cst != NULL) lnvl_cst_destroy(doc->kept_cst);
     if (doc->sema != NULL) lnvl_sema_doc_destroy(doc->sema);
     lnv_free(alloc, doc, sizeof(*doc), LNV_ALIGNOF(LnvLayoutDoc));
@@ -249,11 +265,11 @@ LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len,
     }
 
     if (desc != NULL && (desc->flags & LNV_LAYOUT_LOAD_KEEP_CST) != 0u) {
-        doc = doc_wrap_(ctx, sema, cst);
+        doc = doc_wrap_(ctx, sema, cst, src_name);
     } else {
         lnvl_cst_destroy(cst);
         cst = NULL;
-        doc = doc_wrap_(ctx, sema, NULL);
+        doc = doc_wrap_(ctx, sema, NULL, src_name);
     }
     if (doc == NULL) {
         if (cst != NULL) lnvl_cst_destroy(cst);
@@ -307,7 +323,7 @@ LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len,
         return r != LNV_OK ? r : LNV_ERR_INVALID_DATA;
     }
 
-    doc = doc_wrap_(ctx, sema, NULL);
+    doc = doc_wrap_(ctx, sema, NULL, src_name);
     if (doc == NULL) {
         lnvl_sema_doc_destroy(sema);
         return LNV_ERR_OUT_OF_MEMORY;

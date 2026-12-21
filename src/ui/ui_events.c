@@ -1110,11 +1110,21 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             lnv_ui_node_viewport_(ui, ui->focused_node) == viewport) {
             const LnvUiNode_ *fn = lnv_ui_get_node_(ui, ui->focused_node);
             if (fn != NULL && lnv_uiev_node_is_focusable_(ui, fn)) {
-                LnvRect wb = lnv_node_window_bounds(ui, ui->focused_node);
-                LnvRect vp_caret = wanted_caret;
-                vp_caret.x += wb.x;
-                vp_caret.y += wb.y;
-                lnv_ui_viewport_set_ime_state_(ui, viewport, true, vp_caret);
+                if (viewport == LNV_VIEWPORT_MAIN && ui->main_ime_has_mirror &&
+                    ui->host.set_text_input_ex != NULL &&
+                    (fn->widget_id == LNV_WIDGET_TEXT_FIELD || fn->widget_id == LNV_WIDGET_TEXT_AREA)) {
+                    if (fn->widget_id == LNV_WIDGET_TEXT_FIELD) {
+                        lnv_wtf_resync_ime_(ui, ui->focused_node);
+                    } else {
+                        lnv_wta_resync_ime_(ui, ui->focused_node);
+                    }
+                } else {
+                    LnvRect wb = lnv_node_window_bounds(ui, ui->focused_node);
+                    LnvRect vp_caret = wanted_caret;
+                    vp_caret.x += wb.x;
+                    vp_caret.y += wb.y;
+                    lnv_ui_viewport_set_ime_state_(ui, viewport, true, vp_caret);
+                }
             }
         }
         break;
@@ -1133,6 +1143,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         uint32_t i;
         bool vp_ime_active = false;
         ui->ime_session_gen++;
+        ui->focus_edit_version++;
         if (viewport == LNV_VIEWPORT_MAIN) {
             ui->main_window_focused = false;
         } else {
@@ -1503,6 +1514,12 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             }
             break;
         }
+        /* Defense-in-depth (RFC-0025 §5.2): drop legacy TEXT_INPUT / TEXT_EDITING while the
+         * focused widget owns an active mirror session opened via set_text_input_ex. */
+        if (viewport == LNV_VIEWPORT_MAIN && ui->main_ime_active && ui->main_ime_has_mirror &&
+            target.id == ui->main_ime_node.id) {
+            break;
+        }
         {
             LnvUiEventType ui_ev_type = (ev->type == LNV_EVENT_TEXT_INPUT)
                                             ? LNV_UI_EVENT_TEXT_INPUT
@@ -1701,6 +1718,7 @@ void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
     if (ui->focused_node.id == n->self_handle.id) {
         ui->focused_node.id = 0u;
         ui->ime_session_gen++;
+        ui->focus_edit_version++;
     }
     if (ui->main_ime_node.id == n->self_handle.id) {
         ui->main_ime_wanted = false;
@@ -2119,6 +2137,11 @@ LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId vi
     return lnv_ui_push_event_viewport_impl_(ui, viewport, event, true, "lnv_ui_push_native_event_viewport_for_app_");
 }
 
+uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui)
+{
+    return ui != NULL ? ui->focus_edit_version : 0ull;
+}
+
 LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event)
 {
     return lnv_ui_push_event_viewport(ui, LNV_VIEWPORT_MAIN, event);
@@ -2357,16 +2380,31 @@ void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTextInputC
     if (vp == LNV_VIEWPORT_MAIN) {
         vp_focused = self->ui->main_window_focused;
         if (fwd.enabled) {
+            bool caret_only = (self->ui->has_main_ime_cfg &&
+                               self->ui->main_ime_node.id == self->node.id &&
+                               fwd.mirror_utf8 == NULL && fwd.mirror_len == 0u &&
+                               fwd.revision == self->ui->main_ime_cfg.revision);
             self->ui->main_ime_wanted = true;
             self->ui->main_ime_node = self->node;
             self->ui->main_ime_caret_local = fwd.caret_dip;
-            self->ui->main_ime_cfg = fwd;
-            self->ui->main_ime_cfg.mirror_utf8 = NULL; /* never retain borrowed pointer */
-            self->ui->has_main_ime_cfg = true;
+            if (caret_only) {
+                self->ui->main_ime_cfg.caret_dip = fwd.caret_dip;
+            } else {
+                self->ui->main_ime_cfg = fwd;
+                self->ui->main_ime_cfg.mirror_utf8 = NULL; /* never retain borrowed pointer */
+                self->ui->main_ime_cfg.mirror_len = 0u;
+                self->ui->main_ime_cfg.selection_start = 0u;
+                self->ui->main_ime_cfg.selection_end = 0u;
+                self->ui->main_ime_cfg.composing_start = -1;
+                self->ui->main_ime_cfg.composing_end = -1;
+                self->ui->main_ime_has_mirror = (fwd.mirror_utf8 != NULL);
+                self->ui->has_main_ime_cfg = true;
+            }
         } else if (!self->ui->main_ime_wanted || self->ui->main_ime_node.id == self->node.id) {
             self->ui->main_ime_wanted = false;
             self->ui->main_ime_node.id = 0u;
             self->ui->has_main_ime_cfg = false;
+            self->ui->main_ime_has_mirror = false;
         }
     } else {
         LnvUiViewport_ *slot = lnv_ui_viewport_find_(self->ui, vp);
@@ -2410,10 +2448,12 @@ void lnv_widget_set_text_input(const LnvWidgetSelf *self, bool enabled, LnvRect 
             self->ui->main_ime_node = self->node;
             self->ui->main_ime_caret_local = caret;
             self->ui->has_main_ime_cfg = false;
+            self->ui->main_ime_has_mirror = false;
         } else if (!self->ui->main_ime_wanted || self->ui->main_ime_node.id == self->node.id) {
             self->ui->main_ime_wanted = false;
             self->ui->main_ime_node.id = 0u;
             self->ui->has_main_ime_cfg = false;
+            self->ui->main_ime_has_mirror = false;
         }
     } else {
         LnvUiViewport_ *slot = lnv_ui_viewport_find_(self->ui, vp);
@@ -2447,15 +2487,26 @@ void lnv_uiev_resync_active_ime_rect_(LnvUi *ui)
     uint32_t i;
     if (ui == NULL) return;
     if (ui->main_window_focused && ui->main_ime_active && ui->main_ime_wanted &&
-        ui->main_ime_node.id != 0u && ui->focused_node.id == ui->main_ime_node.id &&
-        !(ui->has_main_ime_cfg && ui->host.set_text_input_ex != NULL)) {
+        ui->main_ime_node.id != 0u && ui->focused_node.id == ui->main_ime_node.id) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, ui->main_ime_node);
         if (n != NULL && n->layout.has_arranged) {
             LnvRect wb = lnv_node_window_bounds(ui, ui->main_ime_node);
             LnvRect vp_caret = ui->main_ime_caret_local;
             vp_caret.x += wb.x;
             vp_caret.y += wb.y + ui->ime_pan_y;
-            lnv_ui_viewport_set_ime_state_(ui, LNV_VIEWPORT_MAIN, true, vp_caret);
+            if (ui->has_main_ime_cfg && ui->host.set_text_input_ex != NULL) {
+                LnvTextInputConfig caret_cfg = ui->main_ime_cfg;
+                caret_cfg.caret_dip = vp_caret;
+                caret_cfg.mirror_utf8 = NULL;
+                caret_cfg.mirror_len = 0u;
+                caret_cfg.selection_start = 0u;
+                caret_cfg.selection_end = 0u;
+                caret_cfg.composing_start = -1;
+                caret_cfg.composing_end = -1;
+                lnv_ui_viewport_set_ime_state_ex_(ui, LNV_VIEWPORT_MAIN, &caret_cfg);
+            } else {
+                lnv_ui_viewport_set_ime_state_(ui, LNV_VIEWPORT_MAIN, true, vp_caret);
+            }
         }
     }
     for (i = 0u; i < LNV_UI_MAX_VIEWPORTS; ++i) {
@@ -2538,6 +2589,7 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
 
         ui->focused_node = node;
         ui->ime_session_gen++;
+        ui->focus_edit_version++;
         if (node.id != 0u) {
             lnv_ui_viewport_record_focus_(ui, node);
         }

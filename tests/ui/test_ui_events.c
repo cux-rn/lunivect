@@ -6,6 +6,7 @@
 #include "lnv_test.h"
 
 #include <lunivect/ui.h>
+#include <lunivect/ui_pro.h>
 
 #include <math.h>
 #include <stdlib.h>
@@ -1647,8 +1648,11 @@ static void test_qa_deadline_near_int64_max(void)
 
 typedef struct MobileImeHostSpy_ {
     uint32_t ex_calls;
+    uint32_t mirror_calls;
+    uint32_t caret_only_calls;
     uint32_t legacy_calls;
     LnvTextInputConfig last_cfg;
+    LnvTextInputConfig last_caret_cfg;
     char last_mirror[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
 } MobileImeHostSpy_;
 
@@ -1659,10 +1663,18 @@ static LnvResult mobile_ime_spy_ex_(void *user, LnvViewportId viewport, const Ln
     if (cfg == NULL) return LNV_ERR_INVALID_ARGUMENT;
     s->ex_calls++;
     s->last_cfg = *cfg;
-    if (cfg->mirror_len > 0u && cfg->mirror_utf8 != NULL) {
-        size_t n = cfg->mirror_len <= LNV_TEXT_INPUT_MAX_MIRROR_BYTES ? cfg->mirror_len : LNV_TEXT_INPUT_MAX_MIRROR_BYTES;
-        memcpy(s->last_mirror, cfg->mirror_utf8, n);
-        s->last_mirror[n] = '\0';
+    if (cfg->enabled && cfg->mirror_utf8 == NULL && cfg->mirror_len == 0u) {
+        s->caret_only_calls++;
+        s->last_caret_cfg = *cfg;
+    } else if (cfg->enabled && cfg->mirror_utf8 != NULL) {
+        s->mirror_calls++;
+        if (cfg->mirror_len > 0u) {
+            size_t n = cfg->mirror_len <= LNV_TEXT_INPUT_MAX_MIRROR_BYTES ? cfg->mirror_len : LNV_TEXT_INPUT_MAX_MIRROR_BYTES;
+            memcpy(s->last_mirror, cfg->mirror_utf8, n);
+            s->last_mirror[n] = '\0';
+        } else {
+            s->last_mirror[0] = '\0';
+        }
     } else {
         s->last_mirror[0] = '\0';
     }
@@ -1761,9 +1773,21 @@ static void test_mobile_safe_insets_and_ime_pan(void)
     LNV_CHECK(pb.y >= 29.5f && pb.y + pb.h <= 340.5f);
     lnv_ui_close_popup(ui, pop);
 
-    /* 3. No ScrollView ancestor -> root pans upward (ime_pan_y < 0) and hit-test tracks pan. */
+    /* 3. No ScrollView ancestor -> root pans upward (ime_pan_y < 0) and hit-test tracks pan.
+     * Also verify resync sends a caret-only update (same revision, no mirror payload) with panned caret_dip.y. */
     LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM));
-    step_frame(ui, 400.0f, 600.0f, 40 * LNV_NS_PER_MS);
+    {
+        uint32_t mirror_before_pan = spy.mirror_calls;
+        uint32_t caret_before_pan = spy.caret_only_calls;
+        uint64_t rev_before_pan = spy.last_cfg.revision;
+        float caret_y_before_pan = spy.last_cfg.caret_dip.y;
+        step_frame(ui, 400.0f, 600.0f, 40 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(spy.mirror_calls, mirror_before_pan);
+        LNV_CHECK(spy.caret_only_calls > caret_before_pan);
+        LNV_CHECK_EQ_U64(spy.last_caret_cfg.revision, rev_before_pan);
+        LNV_CHECK(spy.last_caret_cfg.mirror_utf8 == NULL && spy.last_caret_cfg.mirror_len == 0u);
+        LNV_CHECK(spy.last_caret_cfg.caret_dip.y < caret_y_before_pan - 100.0f);
+    }
     {
         LnvRect tfb = lnv_node_window_bounds(ui, tf);
         LnvNode hit_panned;
@@ -1834,7 +1858,8 @@ static void test_mobile_soft_keyboard_mirror(void)
     LnvUiHostServices hs;
     MobileImeHostSpy_ spy;
     LnvNode root, tf, pwd, ta;
-    uint32_t i, calls_before;
+    uint32_t i, calls_before, mirror_before, caret_before;
+    float caret_x_before, caret_y_before;
     uint64_t rev;
     LnvValue v;
     LnvEvent ev;
@@ -1863,10 +1888,13 @@ static void test_mobile_soft_keyboard_mirror(void)
     LNV_CHECK_OK(lnv_node_append(ui, root, ta));
     step_frame(ui, 400.0f, 300.0f, 10 * LNV_NS_PER_MS);
 
-    /* 1. Burst of 20 consecutive same-revision TEXT_REPLACE edits on TextField: 0 drops, 0 echoes. */
+    /* 1. Burst of 20 consecutive same-revision TEXT_REPLACE edits on TextField: 0 drops, 0 mirror echoes,
+     * caret-only updates keep the same revision and advance caret_dip.x. */
     LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM));
     rev = spy.last_cfg.revision;
-    calls_before = spy.ex_calls;
+    mirror_before = spy.mirror_calls;
+    caret_before = spy.caret_only_calls;
+    caret_x_before = spy.last_cfg.caret_dip.x;
     for (i = 0u; i < 20u; ++i) {
         char ch[2] = {(char)('a' + i), '\0'};
         memset(&ev, 0, sizeof(ev));
@@ -1883,12 +1911,68 @@ static void test_mobile_soft_keyboard_mirror(void)
         LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
     }
     step_frame(ui, 400.0f, 300.0f, 45 * LNV_NS_PER_MS);
-    LNV_CHECK_EQ_U64(spy.ex_calls, calls_before); /* same-revision apply never echoes mirror! */
+    LNV_CHECK_EQ_U64(spy.mirror_calls, mirror_before); /* same-revision apply never echoes mirror! */
+    LNV_CHECK(spy.caret_only_calls > caret_before);
+    LNV_CHECK_EQ_U64(spy.last_caret_cfg.revision, rev);
+    LNV_CHECK(spy.last_caret_cfg.mirror_utf8 == NULL && spy.last_caret_cfg.mirror_len == 0u);
+    LNV_CHECK(spy.last_caret_cfg.caret_dip.x >= caret_x_before);
     LNV_CHECK_OK(lnv_node_get(ui, tf, LNV_PROP_TEXT, &v));
     LNV_CHECK_EQ_U64(v.u.str.len, 20u);
     LNV_CHECK(memcmp(v.u.str.ptr, "abcdefghijklmnopqrst", 20u) == 0);
 
+    /* 1b. Double-insert guard (RFC-0025 §5.2): if a platform mistakenly emits BOTH TEXT_REPLACE and
+     * legacy TEXT_INPUT / TEXT_EDITING for the same edit during a mirror session, text is inserted
+     * ONCE and revision stays unchanged. */
+    mirror_before = spy.mirror_calls;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_REPLACE;
+    ev.timestamp_ns = 46 * LNV_NS_PER_MS;
+    ev.u.text_replace.revision = rev;
+    ev.u.text_replace.replace_start = 20u;
+    ev.u.text_replace.replace_end = 20u;
+    ev.u.text_replace.selection_start = 22u;
+    ev.u.text_replace.selection_end = 22u;
+    ev.u.text_replace.composing_start = -1;
+    ev.u.text_replace.composing_end = -1;
+    ev.u.text_replace.text = "uv";
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_EDITING;
+    ev.timestamp_ns = 47 * LNV_NS_PER_MS;
+    ev.u.editing.text = "uv";
+    ev.u.editing.cursor = 2;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = 48 * LNV_NS_PER_MS;
+    ev.u.text.text = "uv";
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 400.0f, 300.0f, 49 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(spy.mirror_calls, mirror_before);
+    LNV_CHECK_EQ_U64(spy.last_cfg.revision, rev);
+    LNV_CHECK_OK(lnv_node_get(ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK_EQ_U64(v.u.str.len, 22u);
+    LNV_CHECK(memcmp(v.u.str.ptr, "abcdefghijklmnopqrstuv", 22u) == 0);
+    /* Remove "uv" so divergence test below starts at length 20. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_REPLACE;
+    ev.timestamp_ns = 50 * LNV_NS_PER_MS;
+    ev.u.text_replace.revision = rev;
+    ev.u.text_replace.replace_start = 20u;
+    ev.u.text_replace.replace_end = 22u;
+    ev.u.text_replace.selection_start = 20u;
+    ev.u.text_replace.selection_end = 20u;
+    ev.u.text_replace.composing_start = -1;
+    ev.u.text_replace.composing_end = -1;
+    ev.u.text_replace.text = "";
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 400.0f, 300.0f, 51 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(spy.mirror_calls, mirror_before);
+    LNV_CHECK_OK(lnv_node_get(ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK_EQ_U64(v.u.str.len, 20u);
+
     /* 2. Divergence (maxLength=25 truncates 8 chars -> 5 accepted): revision bumps & old edit dropped. */
+    calls_before = spy.mirror_calls;
     memset(&ev, 0, sizeof(ev));
     ev.type = LNV_EVENT_TEXT_REPLACE;
     ev.u.text_replace.revision = rev;
@@ -1899,7 +1983,7 @@ static void test_mobile_soft_keyboard_mirror(void)
     ev.u.text_replace.text = "12345678";
     LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
     step_frame(ui, 400.0f, 300.0f, 55 * LNV_NS_PER_MS);
-    LNV_CHECK(spy.ex_calls > calls_before);
+    LNV_CHECK(spy.mirror_calls > calls_before);
     LNV_CHECK(spy.last_cfg.revision > rev);
     LNV_CHECK_OK(lnv_node_get(ui, tf, LNV_PROP_TEXT, &v));
     LNV_CHECK_EQ_U64(v.u.str.len, 25u);
@@ -1923,7 +2007,7 @@ static void test_mobile_soft_keyboard_mirror(void)
     LNV_CHECK_EQ_U64(spy.last_cfg.mirror_len, 6u);
     LNV_CHECK(strcmp(spy.last_mirror, "******") == 0);
     rev = spy.last_cfg.revision;
-    calls_before = spy.ex_calls;
+    mirror_before = spy.mirror_calls;
     memset(&ev, 0, sizeof(ev));
     ev.type = LNV_EVENT_TEXT_REPLACE;
     ev.u.text_replace.revision = rev;
@@ -1934,15 +2018,18 @@ static void test_mobile_soft_keyboard_mirror(void)
     ev.u.text_replace.text = "Z";
     LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
     step_frame(ui, 400.0f, 300.0f, 75 * LNV_NS_PER_MS);
-    LNV_CHECK_EQ_U64(spy.ex_calls, calls_before);
+    LNV_CHECK_EQ_U64(spy.mirror_calls, mirror_before);
     LNV_CHECK_OK(lnv_node_get(ui, pwd, LNV_PROP_TEXT, &v));
     LNV_CHECK(v.u.str.len == 4u && memcmp(v.u.str.ptr, "s3Zt", 4u) == 0);
 
-    /* 4. TextArea: burst of 20 same-revision TEXT_REPLACE edits, zero echoes. */
+    /* 4. TextArea: burst of 20 same-revision TEXT_REPLACE edits (including newline), zero mirror echoes,
+     * caret-only update moves caret_dip.y downward, and duplicate TEXT_INPUT is dropped. */
     LNV_CHECK_OK(lnv_node_focus(ui, ta, LNV_FOCUS_PROGRAM));
     LNV_CHECK_EQ_U64(spy.last_cfg.kind, LNV_TEXT_INPUT_MULTILINE);
     rev = spy.last_cfg.revision;
-    calls_before = spy.ex_calls;
+    mirror_before = spy.mirror_calls;
+    caret_before = spy.caret_only_calls;
+    caret_y_before = spy.last_cfg.caret_dip.y;
     for (i = 0u; i < 20u; ++i) {
         char ch[2] = {(char)(i == 10u ? '\n' : ('A' + i)), '\0'};
         memset(&ev, 0, sizeof(ev));
@@ -1955,11 +2042,51 @@ static void test_mobile_soft_keyboard_mirror(void)
         ev.u.text_replace.text = ch;
         LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
     }
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = 90 * LNV_NS_PER_MS;
+    ev.u.text.text = "DUP";
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
     step_frame(ui, 400.0f, 300.0f, 95 * LNV_NS_PER_MS);
-    LNV_CHECK_EQ_U64(spy.ex_calls, calls_before);
+    LNV_CHECK_EQ_U64(spy.mirror_calls, mirror_before);
+    LNV_CHECK(spy.caret_only_calls > caret_before);
+    LNV_CHECK_EQ_U64(spy.last_caret_cfg.revision, rev);
+    LNV_CHECK(spy.last_caret_cfg.mirror_utf8 == NULL && spy.last_caret_cfg.mirror_len == 0u);
+    LNV_CHECK(spy.last_caret_cfg.caret_dip.y > caret_y_before + 1.0f);
     LNV_CHECK_OK(lnv_node_get(ui, ta, LNV_PROP_TEXT, &v));
     LNV_CHECK_EQ_U64(v.u.str.len, 20u);
     LNV_CHECK(memcmp(v.u.str.ptr, "ABCDEFGHIJ\nLMNOPQRST", 20u) == 0);
+
+    /* 5. Regression for 42#10: >4096B TextArea mirror reserves headroom (<= 3072B) and
+     * mid-document insertions strictly grow length without losing trailing bytes. */
+    {
+        char doc5k[5201];
+        size_t ta_len = 0u;
+        uint32_t mid;
+        memset(doc5k, 'k', 5200u);
+        doc5k[5200u] = '\0';
+        LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_OK(lnv_text_area_set_text(ui, ta, doc5k, 5200u));
+        LNV_CHECK_OK(lnv_node_focus(ui, ta, LNV_FOCUS_PROGRAM));
+        LNV_CHECK(spy.last_cfg.mirror_len > 0u);
+        LNV_CHECK(spy.last_cfg.mirror_len <= (LNV_TEXT_INPUT_MAX_MIRROR_BYTES * 3u) / 4u);
+        rev = spy.last_cfg.revision;
+        mid = spy.last_cfg.mirror_len / 2u;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_REPLACE;
+        ev.u.text_replace.revision = rev;
+        ev.u.text_replace.replace_start = mid;
+        ev.u.text_replace.replace_end = mid;
+        ev.u.text_replace.selection_start = mid + 3u;
+        ev.u.text_replace.selection_end = mid + 3u;
+        ev.u.text_replace.composing_start = -1;
+        ev.u.text_replace.composing_end = -1;
+        ev.u.text_replace.text = "XYZ";
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        step_frame(ui, 400.0f, 300.0f, 110 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_text_area_byte_length(ui, ta, &ta_len));
+        LNV_CHECK_EQ_U64((uint64_t)ta_len, 5203u);
+    }
 
     lnv_ui_destroy(ui);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);

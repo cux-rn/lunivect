@@ -150,6 +150,9 @@ typedef struct LnvVkSwapchain_ {
     uint32_t current;              /* acquired image, UINT32_MAX if none */
     VkSemaphore current_wait;      /* acquire semaphore no submission has waited on yet */
     bool needs_recreate;
+    VkSurfaceTransformFlagBitsKHR pre_transform;
+    VkSurfaceTransformFlagBitsKHR surface_transform;
+    VkExtent2D surface_extent;
     uint64_t present_id;           /* VK_KHR_present_id: id of the last present */
     bool slot_ready;               /* swapchain_wait already waited for present_id */
 } LnvVkSwapchain_;
@@ -302,7 +305,7 @@ static LnvResult lnv_vk_fail_(const LnvVk_ *d, VkResult vr, const char *what)
         break;
     default: r = LNV_ERR_IO; break;
     }
-    return lnv_context_fail(d->ctx, r, "Vulkan %s failed (%s, %d)", what, lnv_vk_result_name_(vr), (int)vr);
+    return lnv_gpu_init_fail_(d->ctx, r, "Vulkan %s failed (%s, %d)", what, lnv_vk_result_name_(vr), (int)vr);
 }
 
 static void *lnv_vk_alloc_(const LnvVk_ *d, size_t size)
@@ -2775,12 +2778,96 @@ static LnvResult lnv_vk_swapchain_reset_acquire_sems_(LnvVk_ *d, LnvVkSwapchain_
     return LNV_OK;
 }
 
+static bool lnv_vk_is_rot90_or_270_(VkSurfaceTransformFlagBitsKHR t)
+{
+    return t == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ||
+           t == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR ||
+           t == VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_ROTATE_90_BIT_KHR ||
+           t == VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_ROTATE_270_BIT_KHR;
+}
+
+static uint32_t lnv_vk_clamp_u32_(uint32_t v, uint32_t lo, uint32_t hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static void lnv_vk_choose_transform_and_extent_(const VkSurfaceCapabilitiesKHR *sc,
+                                                uint32_t req_w, uint32_t req_h,
+                                                VkSurfaceTransformFlagBitsKHR *out_transform,
+                                                VkExtent2D *out_extent)
+{
+    VkSurfaceTransformFlagBitsKHR pre =
+        (sc->supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+            : sc->currentTransform;
+    VkExtent2D ext;
+    if (sc->currentExtent.width != UINT32_MAX) {
+        ext = sc->currentExtent;
+        /* When overriding a 90/270-degree surface transform with IDENTITY (KI-1001),
+         * Android reports currentExtent in rotated physical orientation; swap to match the
+         * logical window extent when allowed by min/max limits. */
+        if (pre == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR &&
+            lnv_vk_is_rot90_or_270_(sc->currentTransform) &&
+            ext.width != ext.height) {
+            uint32_t sw = ext.height, sh = ext.width;
+            bool req_matches_swapped =
+                (req_w > 0u && req_h > 0u) &&
+                ((req_w > req_h && sw > sh) || (req_h > req_w && sh > sw));
+            if (req_matches_swapped &&
+                sw >= sc->minImageExtent.width && sw <= sc->maxImageExtent.width &&
+                sh >= sc->minImageExtent.height && sh <= sc->maxImageExtent.height) {
+                ext.width = sw;
+                ext.height = sh;
+            }
+        }
+    } else {
+        ext.width = lnv_vk_clamp_u32_(req_w, sc->minImageExtent.width, sc->maxImageExtent.width);
+        ext.height = lnv_vk_clamp_u32_(req_h, sc->minImageExtent.height, sc->maxImageExtent.height);
+    }
+    *out_transform = pre;
+    *out_extent = ext;
+}
+
+void lnv_vk_choose_transform_and_extent_for_test_(const VkSurfaceCapabilitiesKHR *sc,
+                                                 uint32_t req_w, uint32_t req_h,
+                                                 VkSurfaceTransformFlagBitsKHR *out_transform,
+                                                 VkExtent2D *out_extent);
+
+void lnv_vk_choose_transform_and_extent_for_test_(const VkSurfaceCapabilitiesKHR *sc,
+                                                 uint32_t req_w, uint32_t req_h,
+                                                 VkSurfaceTransformFlagBitsKHR *out_transform,
+                                                 VkExtent2D *out_extent)
+{
+    lnv_vk_choose_transform_and_extent_(sc, req_w, req_h, out_transform, out_extent);
+}
+
+static void lnv_vk_handle_suboptimal_(LnvVk_ *d, LnvVkSwapchain_ *s)
+{
+    VkSurfaceCapabilitiesKHR sc;
+    /* Deliberate IDENTITY override on rotated Android displays yields VK_SUBOPTIMAL_KHR on
+     * every acquire/present; only recreate when the underlying transform or extent changes. */
+    if (s->pre_transform == s->surface_transform) {
+        s->needs_recreate = true;
+        return;
+    }
+    if (d->it.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(d->phys, s->surface, &sc) != VK_SUCCESS ||
+        sc.currentTransform != s->surface_transform ||
+        sc.currentExtent.width != s->surface_extent.width ||
+        sc.currentExtent.height != s->surface_extent.height) {
+        s->needs_recreate = true;
+    }
+}
+
 /* (Re)create the VkSwapchainKHR and its views for the current requested size. */
 static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
 {
     VkSurfaceCapabilitiesKHR sc;
     VkSwapchainCreateInfoKHR ci;
     VkSwapchainKHR old = s->swapchain;
+    VkSurfaceTransformFlagBitsKHR pre_transform;
+    VkExtent2D chosen_extent;
     VkImage *vk_images = NULL;
     uint32_t actual_count = 0, count = 0, i;
     VkResult vr;
@@ -2795,16 +2882,8 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
     if (sc.maxImageCount != 0 && ci.minImageCount > sc.maxImageCount) ci.minImageCount = sc.maxImageCount;
     ci.imageFormat = s->vk_format;
     ci.imageColorSpace = s->color_space;
-    if (sc.currentExtent.width != UINT32_MAX) {
-        ci.imageExtent = sc.currentExtent;
-    } else {
-        ci.imageExtent.width = s->width < sc.minImageExtent.width ? sc.minImageExtent.width
-                             : s->width > sc.maxImageExtent.width ? sc.maxImageExtent.width
-                                                                  : s->width;
-        ci.imageExtent.height = s->height < sc.minImageExtent.height ? sc.minImageExtent.height
-                              : s->height > sc.maxImageExtent.height ? sc.maxImageExtent.height
-                                                                     : s->height;
-    }
+    lnv_vk_choose_transform_and_extent_(&sc, s->width, s->height, &pre_transform, &chosen_extent);
+    ci.imageExtent = chosen_extent;
     if (ci.imageExtent.width == 0 || ci.imageExtent.height == 0) return LNV_ERR_BUSY;   /* minimized */
     if (old != VK_NULL_HANDLE) {
         vr = d->dt.vkDeviceWaitIdle(d->device);   /* the old images and semaphores may still be in use */
@@ -2817,7 +2896,7 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    ci.preTransform = sc.currentTransform;
+    ci.preTransform = pre_transform;
     ci.compositeAlpha = (sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
                       : (sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
                                                                                           : VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
@@ -2897,6 +2976,9 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
     lnv_vk_free_(d, vk_images, (size_t)actual_count * sizeof(VkImage));
     s->extent_w = ci.imageExtent.width;
     s->extent_h = ci.imageExtent.height;
+    s->pre_transform = ci.preTransform;
+    s->surface_transform = sc.currentTransform;
+    s->surface_extent = sc.currentExtent;
     s->needs_recreate = false;
     s->present_id = 0;
     s->slot_ready = false;
@@ -3158,7 +3240,7 @@ static LnvResult lnv_vk_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNati
             return lnv_context_fail(d->ctx, LNV_ERR_IO, "Vulkan: vkAcquireNextImageKHR returned out-of-range index %u (>= %u)",
                                     (unsigned)index, (unsigned)s->image_count);
         }
-        if (vr == VK_SUBOPTIMAL_KHR) s->needs_recreate = true;   /* still usable; rebuilt after this frame */
+        if (vr == VK_SUBOPTIMAL_KHR) lnv_vk_handle_suboptimal_(d, s);   /* still usable; skip per-frame thrash on IDENTITY override */
         s->acquire_next++;
         s->current = index;
         s->current_wait = sem;
@@ -3212,7 +3294,7 @@ static LnvResult lnv_vk_swapchain_present(void *self, LnvGpuNative n)
     s->current = UINT32_MAX;
     if (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR) {
         if (d->present_wait) s->present_id++;
-        if (vr == VK_SUBOPTIMAL_KHR) s->needs_recreate = true;
+        if (vr == VK_SUBOPTIMAL_KHR) lnv_vk_handle_suboptimal_(d, s);
         return LNV_OK;
     }
     if (vr == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -3459,10 +3541,10 @@ static LnvResult lnv_vk_enum_inst_exts_(LnvVk_ *d, PFN_vkEnumerateInstanceExtens
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkEnumerateInstanceExtensionProperties");
         if (count == 0) return LNV_OK;
         if (lnv_mul_overflow_size((size_t)count, sizeof(VkExtensionProperties), &bytes)) {
-            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: extension list too large");
+            return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: extension list too large");
         }
         items = (VkExtensionProperties *)lnv_vk_alloc_(d, bytes);
-        if (items == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+        if (items == NULL) return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
         got = count;
         vr = fn(layer, &got, items);
         if (vr == VK_SUCCESS) {
@@ -3474,7 +3556,7 @@ static LnvResult lnv_vk_enum_inst_exts_(LnvVk_ *d, PFN_vkEnumerateInstanceExtens
         lnv_vk_free_(d, items, bytes);
         if (vr != VK_INCOMPLETE) return lnv_vk_fail_(d, vr, "vkEnumerateInstanceExtensionProperties");
     }
-    return lnv_context_fail(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumerateInstanceExtensionProperties kept returning VK_INCOMPLETE");
+    return lnv_gpu_init_fail_(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumerateInstanceExtensionProperties kept returning VK_INCOMPLETE");
 }
 
 static LnvResult lnv_vk_enum_inst_layers_(LnvVk_ *d, PFN_vkEnumerateInstanceLayerProperties fn,
@@ -3492,10 +3574,10 @@ static LnvResult lnv_vk_enum_inst_layers_(LnvVk_ *d, PFN_vkEnumerateInstanceLaye
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkEnumerateInstanceLayerProperties");
         if (count == 0) return LNV_OK;
         if (lnv_mul_overflow_size((size_t)count, sizeof(VkLayerProperties), &bytes)) {
-            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: layer list too large");
+            return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: layer list too large");
         }
         items = (VkLayerProperties *)lnv_vk_alloc_(d, bytes);
-        if (items == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+        if (items == NULL) return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
         got = count;
         vr = fn(&got, items);
         if (vr == VK_SUCCESS) {
@@ -3507,7 +3589,7 @@ static LnvResult lnv_vk_enum_inst_layers_(LnvVk_ *d, PFN_vkEnumerateInstanceLaye
         lnv_vk_free_(d, items, bytes);
         if (vr != VK_INCOMPLETE) return lnv_vk_fail_(d, vr, "vkEnumerateInstanceLayerProperties");
     }
-    return lnv_context_fail(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumerateInstanceLayerProperties kept returning VK_INCOMPLETE");
+    return lnv_gpu_init_fail_(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumerateInstanceLayerProperties kept returning VK_INCOMPLETE");
 }
 
 static LnvResult lnv_vk_enum_dev_exts_(LnvVk_ *d, VkPhysicalDevice phys, VkExtensionProperties **out_items,
@@ -3525,10 +3607,10 @@ static LnvResult lnv_vk_enum_dev_exts_(LnvVk_ *d, VkPhysicalDevice phys, VkExten
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkEnumerateDeviceExtensionProperties");
         if (count == 0) return LNV_OK;
         if (lnv_mul_overflow_size((size_t)count, sizeof(VkExtensionProperties), &bytes)) {
-            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: device extension list too large");
+            return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: device extension list too large");
         }
         items = (VkExtensionProperties *)lnv_vk_alloc_(d, bytes);
-        if (items == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+        if (items == NULL) return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
         got = count;
         vr = d->it.vkEnumerateDeviceExtensionProperties(phys, NULL, &got, items);
         if (vr == VK_SUCCESS) {
@@ -3540,7 +3622,7 @@ static LnvResult lnv_vk_enum_dev_exts_(LnvVk_ *d, VkPhysicalDevice phys, VkExten
         lnv_vk_free_(d, items, bytes);
         if (vr != VK_INCOMPLETE) return lnv_vk_fail_(d, vr, "vkEnumerateDeviceExtensionProperties");
     }
-    return lnv_context_fail(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumerateDeviceExtensionProperties kept returning VK_INCOMPLETE");
+    return lnv_gpu_init_fail_(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumerateDeviceExtensionProperties kept returning VK_INCOMPLETE");
 }
 
 static LnvResult lnv_vk_enum_phys_devs_(LnvVk_ *d, VkPhysicalDevice **out_items, uint32_t *out_count, size_t *out_bytes)
@@ -3557,10 +3639,10 @@ static LnvResult lnv_vk_enum_phys_devs_(LnvVk_ *d, VkPhysicalDevice **out_items,
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkEnumeratePhysicalDevices");
         if (count == 0) return LNV_OK;
         if (lnv_mul_overflow_size((size_t)count, sizeof(VkPhysicalDevice), &bytes)) {
-            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: physical device list too large");
+            return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: physical device list too large");
         }
         items = (VkPhysicalDevice *)lnv_vk_alloc_(d, bytes);
-        if (items == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+        if (items == NULL) return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
         got = count;
         vr = d->it.vkEnumeratePhysicalDevices(d->instance, &got, items);
         if (vr == VK_SUCCESS) {
@@ -3572,7 +3654,7 @@ static LnvResult lnv_vk_enum_phys_devs_(LnvVk_ *d, VkPhysicalDevice **out_items,
         lnv_vk_free_(d, items, bytes);
         if (vr != VK_INCOMPLETE) return lnv_vk_fail_(d, vr, "vkEnumeratePhysicalDevices");
     }
-    return lnv_context_fail(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumeratePhysicalDevices kept returning VK_INCOMPLETE");
+    return lnv_gpu_init_fail_(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumeratePhysicalDevices kept returning VK_INCOMPLETE");
 }
 
 static LnvResult lnv_vk_create_instance_(LnvVk_ *d, const LnvGpuDeviceDesc *desc)
@@ -3599,11 +3681,11 @@ static LnvResult lnv_vk_create_instance_(LnvVk_ *d, const LnvGpuDeviceDesc *desc
     VkDebugUtilsMessengerCreateInfoEXT mi;
     VkResult vr;
     if (create_instance == NULL || enum_exts == NULL) {
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the loader lacks vkCreateInstance");
+        return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the loader lacks vkCreateInstance");
     }
     if (enum_version != NULL) (void)enum_version(&loader_version);
     if (loader_version < VK_API_VERSION_1_1) {
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the loader supports only Vulkan 1.0; 1.1 is required");
+        return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the loader supports only Vulkan 1.0; 1.1 is required");
     }
     if (lnv_vk_enum_inst_exts_(d, enum_exts, NULL, &exts, &n_exts, &exts_bytes) != LNV_OK) {
         n_exts = 0;
@@ -3778,7 +3860,7 @@ static LnvResult lnv_vk_pick_device_(LnvVk_ *d, const LnvGpuDeviceDesc *desc, Ln
     if (er != LNV_OK) return er;
     if (n == 0) {
         lnv_vk_free_(d, phys, phys_bytes);
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the loader reports no physical device (no driver)");
+        return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the loader reports no physical device (no driver)");
     }
     rejected[0] = '\0';
     for (i = 0; i < n; ++i) {
@@ -3824,7 +3906,7 @@ static LnvResult lnv_vk_pick_device_(LnvVk_ *d, const LnvGpuDeviceDesc *desc, Ln
     }
     lnv_vk_free_(d, phys, phys_bytes);
     if (!found) {
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "%s%s",
+        return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "%s%s",
                                 (desc->flags & LNV_GPU_DEVICE_SOFTWARE)
                                     ? "Vulkan: no software device (lavapipe) with Vulkan 1.1 and dynamic rendering"
                                     : "Vulkan: no device with Vulkan 1.1, dynamic rendering and 64 KiB uniform buffers",
@@ -3981,7 +4063,7 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
     d->it.vkGetPhysicalDeviceProperties(d->phys, &d->props);
     d->it.vkGetPhysicalDeviceMemoryProperties(d->phys, &mp);
     if (d->props.limits.minUniformBufferOffsetAlignment > 256u) {
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: uniform buffer offset alignment %llu exceeds 256",
+        return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: uniform buffer offset alignment %llu exceeds 256",
                                 (unsigned long long)d->props.limits.minUniformBufferOffsetAlignment);
     }
     if (d->api_version >= VK_API_VERSION_1_3 && d->dt.vkCmdBeginRendering != NULL) {
@@ -3992,7 +4074,7 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
         d->end_rendering = d->dt.vkCmdEndRenderingKHR;
     }
     if (d->begin_rendering == NULL || d->end_rendering == NULL) {
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: dynamic rendering commands are not available");
+        return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: dynamic rendering commands are not available");
     }
     if (d->debug_names && d->it.vkSetDebugUtilsObjectNameEXT == NULL) d->debug_names = false;
 
@@ -4205,7 +4287,7 @@ LnvResult lnv_gpu_vulkan_backend_create_ex_(LnvContext *ctx, const LnvGpuDeviceD
     *out_iface = NULL;
     *out_self = NULL;
     d = lnv_vk_new_(ctx, desc);
-    if (d == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+    if (d == NULL) return lnv_gpu_init_fail_(ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
     d->apply_android_auto_blacklist = apply_android_auto_blacklist;
     if (import != NULL) {
         uint32_t i;
@@ -4251,7 +4333,7 @@ LnvResult lnv_gpu_vulkan_backend_create_ex_(LnvContext *ctx, const LnvGpuDeviceD
     } else {
         LnvVkCandidate_ cand;
         if (lnv_volk_load_loader(&d->gipa) != VK_SUCCESS || d->gipa == NULL) {
-            r = lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "Vulkan: no Vulkan loader on this system");
+            r = lnv_gpu_init_fail_(ctx, LNV_ERR_UNSUPPORTED, "Vulkan: no Vulkan loader on this system");
         }
         if (r == LNV_OK) r = lnv_vk_create_instance_(d, desc);
         if (r == LNV_OK) r = lnv_vk_pick_device_(d, desc, &cand);

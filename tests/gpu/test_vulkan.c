@@ -1051,6 +1051,78 @@ static void test_vulkan_qa_audit_regressions(void)
 #endif
 }
 
+void lnv_vk_choose_transform_and_extent_for_test_(const VkSurfaceCapabilitiesKHR *sc,
+                                                 uint32_t req_w, uint32_t req_h,
+                                                 VkSurfaceTransformFlagBitsKHR *out_transform,
+                                                 VkExtent2D *out_extent);
+
+static void test_vulkan_pretransform_and_extent(void)
+{
+    VkSurfaceCapabilitiesKHR sc;
+    VkSurfaceTransformFlagBitsKHR pre = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    VkExtent2D ext = {0u, 0u};
+
+    /* 1. Desktop identity surface stays unchanged. */
+    memset(&sc, 0, sizeof(sc));
+    sc.currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    sc.supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    sc.currentExtent.width = 1280u;
+    sc.currentExtent.height = 720u;
+    sc.minImageExtent = sc.currentExtent;
+    sc.maxImageExtent = sc.currentExtent;
+    lnv_vk_choose_transform_and_extent_for_test_(&sc, 1280u, 720u, &pre, &ext);
+    LNV_CHECK_EQ_INT((int)pre, (int)VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
+    LNV_CHECK_EQ_U64(ext.width, 1280u);
+    LNV_CHECK_EQ_U64(ext.height, 720u);
+
+    /* 2. Rotated Android landscape surface with IDENTITY supported swaps physical extent to logical. */
+    memset(&sc, 0, sizeof(sc));
+    sc.currentTransform = VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR;
+    sc.supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR;
+    sc.currentExtent.width = 1080u;
+    sc.currentExtent.height = 2274u;
+    sc.minImageExtent.width = 1u;
+    sc.minImageExtent.height = 1u;
+    sc.maxImageExtent.width = 4096u;
+    sc.maxImageExtent.height = 4096u;
+    lnv_vk_choose_transform_and_extent_for_test_(&sc, 2274u, 1080u, &pre, &ext);
+    LNV_CHECK_EQ_INT((int)pre, (int)VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
+    LNV_CHECK_EQ_U64(ext.width, 2274u);
+    LNV_CHECK_EQ_U64(ext.height, 1080u);
+
+    /* 3. Strict min/max bounds prevent swapping out of range. */
+    sc.maxImageExtent.width = 1080u;
+    sc.maxImageExtent.height = 2274u;
+    lnv_vk_choose_transform_and_extent_for_test_(&sc, 2274u, 1080u, &pre, &ext);
+    LNV_CHECK_EQ_INT((int)pre, (int)VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
+    LNV_CHECK_EQ_U64(ext.width, 1080u);
+    LNV_CHECK_EQ_U64(ext.height, 2274u);
+
+    /* 4. When IDENTITY is unsupported, preserve currentTransform and currentExtent. */
+    sc.supportedTransforms = VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
+    sc.currentTransform = VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
+    sc.maxImageExtent.width = 4096u;
+    sc.maxImageExtent.height = 4096u;
+    lnv_vk_choose_transform_and_extent_for_test_(&sc, 2274u, 1080u, &pre, &ext);
+    LNV_CHECK_EQ_INT((int)pre, (int)VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR);
+    LNV_CHECK_EQ_U64(ext.width, 1080u);
+    LNV_CHECK_EQ_U64(ext.height, 2274u);
+
+    /* 5. Special UINT32_MAX extent (Wayland) clamps requested size. */
+    sc.supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    sc.currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    sc.currentExtent.width = UINT32_MAX;
+    sc.currentExtent.height = UINT32_MAX;
+    sc.minImageExtent.width = 64u;
+    sc.minImageExtent.height = 64u;
+    sc.maxImageExtent.width = 1920u;
+    sc.maxImageExtent.height = 1080u;
+    lnv_vk_choose_transform_and_extent_for_test_(&sc, 32u, 2000u, &pre, &ext);
+    LNV_CHECK_EQ_INT((int)pre, (int)VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
+    LNV_CHECK_EQ_U64(ext.width, 64u);
+    LNV_CHECK_EQ_U64(ext.height, 1080u);
+}
+
 LNV_TEST_SUITE(gpu_vulkan) = {
     {"gpu.vulkan.device", test_vulkan_device},
     {"gpu.vulkan.recover", test_vulkan_recover},
@@ -1060,5 +1132,6 @@ LNV_TEST_SUITE(gpu_vulkan) = {
     {"gpu.vulkan.embed_vulkan", test_vulkan_embed},
     {"gpu.vulkan.ahb_plane", test_vulkan_ahb_plane},
     {"gpu.vulkan.qa_audit_regressions", test_vulkan_qa_audit_regressions},
+    {"gpu.vulkan.pretransform_and_extent", test_vulkan_pretransform_and_extent},
 };
 LNV_TEST_SUITE_COUNT(gpu_vulkan);

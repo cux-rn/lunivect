@@ -1265,6 +1265,7 @@ drag and drop onto a window (LnvDropEventData)
 #define LNV_EVENT_DISPLAYS_CHANGED 0x601u    /* a display was added, removed or changed */
 #define LNV_EVENT_FILE_DIALOG 0x602u         /* LnvFileDialogEventData */
 #define LNV_EVENT_TRAY_ACTIVATED 0x603u      /* LnvTrayEventData (RFC-0026 §5) */
+#define LNV_EVENT_APP_MENU_ACTIVATED 0x604u  /* LnvAppMenuEventData; window_id is always 0 (RFC-0026 §7) */
 #define LNV_EVENT_GPU_DEVICE_LOST 0x700u     /* posted by App (RFC-0001) */
 #define LNV_EVENT_GPU_DEVICE_RESTORED 0x701u
 ```
@@ -1593,7 +1594,7 @@ typedef uint32_t LnvMemoryPressureLevel;
 ```c
 typedef struct LnvLowMemoryEventData {
     LnvMemoryPressureLevel level;
-} LnvLowMemoryEventData;
+} LnvLowMemoryEventData; /* 4 B, align 4 */
 ```
 
 #### `LnvBackPhase`
@@ -1634,7 +1635,7 @@ typedef struct LnvBackEventData {
     float progress;  /* [0.0, 1.0] for PREDICTIVE_PROGRESS, else 0.0 */
     float touch_x;   /* DIP in window coords, or 0 if hardware key */
     float touch_y;   /* DIP in window coords, or 0 if hardware key */
-} LnvBackEventData; /* 4 B, align 4 */
+} LnvBackEventData; /* 20 B, align 4 */
 ```
 
 #### `LnvTrayEventData`
@@ -1645,6 +1646,49 @@ typedef struct LnvTrayEventData {
     uint32_t item_id;
     bool checked;                 /* CHECKBOX state after toggle */
 } LnvTrayEventData;
+```
+
+#### `LnvAppMenuRole`
+
+```c
+typedef uint32_t LnvAppMenuRole;
+```
+
+Semantic role for native global application menu items (RFC-0026 §7.3). @stability experimental
+
+```c
+#define LNV_APP_MENU_ROLE_NONE              0u
+#define LNV_APP_MENU_ROLE_ABOUT             1u
+#define LNV_APP_MENU_ROLE_SETTINGS          2u  /* macOS Cmd+, */
+#define LNV_APP_MENU_ROLE_HIDE              3u  /* macOS Cmd+H (OS handled) */
+#define LNV_APP_MENU_ROLE_HIDE_OTHERS       4u  /* macOS Opt+Cmd+H (OS handled) */
+#define LNV_APP_MENU_ROLE_SHOW_ALL          5u  /* macOS Show All (OS handled) */
+#define LNV_APP_MENU_ROLE_QUIT              6u  /* macOS Cmd+Q (single-dispatch rule §7.1) */
+#define LNV_APP_MENU_ROLE_UNDO              7u  /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_REDO              8u  /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_CUT               9u  /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_COPY              10u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_PASTE             11u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_SELECT_ALL        12u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_MINIMIZE          13u /* OS handled on macOS: performMiniaturize: */
+#define LNV_APP_MENU_ROLE_ZOOM              14u /* OS handled on macOS: performZoom: */
+#define LNV_APP_MENU_ROLE_CLOSE_WINDOW      15u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_SERVICES          16u /* SUBMENU only (<=1): NSApp.servicesMenu */
+#define LNV_APP_MENU_ROLE_WINDOW_MENU       17u /* SUBMENU only (<=1): NSApp.windowsMenu */
+#define LNV_APP_MENU_ROLE_HELP_MENU         18u /* SUBMENU only (<=1): NSApp.helpMenu */
+#define LNV_APP_MENU_ROLE_TOGGLE_FULLSCREEN 19u /* ACTION only, OS handled on macOS: toggleFullScreen: */
+```
+
+#### `LnvAppMenuEventData`
+
+```c
+typedef struct LnvAppMenuEventData {
+    uint64_t menu_epoch;          /* epoch bound when the menu item was created */
+    uint32_t item_id;             /* unique menu item ID */
+    LnvAppMenuRole role;          /* semantic role */
+    uint32_t target_window_id;    /* focused window ID at trigger time (0 if none) */
+    bool checked;                 /* CHECKBOX state after toggle */
+} LnvAppMenuEventData;
 ```
 
 #### `LnvUserEventData`
@@ -1676,6 +1720,7 @@ typedef struct LnvEvent {
         LnvLowMemoryEventData low_memory;
         LnvBackEventData back;
         LnvTrayEventData tray;
+        LnvAppMenuEventData app_menu;
         LnvUserEventData user;
     } u;
 } LnvEvent;
@@ -4239,3 +4284,279 @@ LNV_API int64_t lnv_clock_map_to_h(const LnvClockMap *m, double x);
 ```
 
 Host time at which X reaches x.
+
+## `lunivect/core/undo.h`
+
+Lunivect Core - document-level undo/redo stack (RFC-0028 §6).
+SPDX-License-Identifier: MIT
+
+Manages command history with ownership transfer solely on LNV_OK push,
+coalescing across identical merge_id values, nestable transaction groups
+with reverse-rollback on partial failure, whole-group eviction, and clean-state
+tracking. Bound to its LnvContext's owner thread and allocator.
+@stability experimental
+
+#### `LnvUndoStack`
+
+```c
+typedef struct LnvUndoStack LnvUndoStack;
+```
+
+```c
+#define LNV_UNDO_MAX_GROUP_DEPTH      16u
+#define LNV_UNDO_MAX_LABEL_BYTES      256u
+#define LNV_UNDO_DEFAULT_MAX_BYTES    (64u * 1024u * 1024u)
+#define LNV_UNDO_DEFAULT_MAX_ENTRIES  4096u
+```
+
+#### `LnvUndoPushFlags`
+
+```c
+typedef uint32_t LnvUndoPushFlags;
+```
+
+```c
+#define LNV_UNDO_PUSH_EXECUTE         0u   /* call redo() on push; if redo() fails, do not push */
+#define LNV_UNDO_PUSH_ALREADY_APPLIED 0x1u /* mutation already applied; record without calling redo() */
+```
+
+#### `LnvUndoCommandVtbl`
+
+```c
+typedef struct LnvUndoCommandVtbl {
+    uint32_t size;                    /* = sizeof(LnvUndoCommandVtbl) */
+    LnvResult (*redo)(void *cmd_user);
+    LnvResult (*undo)(void *cmd_user);
+    /* Optional: absorb `incoming_user` into `existing_user`; write updated size to `*inout_bytes`. */
+    bool (*try_merge)(void *existing_user, void *incoming_user, size_t *inout_bytes);
+    /* Called on eviction, redo-truncation, merge-absorb of incoming, abort, clear, destroy. */
+    void (*destroy)(void *cmd_user, const LnvAllocator *allocator);
+} LnvUndoCommandVtbl;
+```
+
+#### `LnvUndoCommandDesc`
+
+```c
+typedef struct LnvUndoCommandDesc {
+    uint32_t size;                    /* = sizeof(LnvUndoCommandDesc) */
+    const LnvUndoCommandVtbl *vtbl;   /* required; must outlive stack (typically static const) */
+    void *cmd_user;                   /* transferred to stack ONLY on LNV_OK; caller keeps on any error */
+    const char *label_utf8;           /* <= 256B UTF-8, deep-copied */
+    uint64_t merge_id;                /* 0 = never merge */
+    size_t memory_bytes;              /* caller-estimated payload footprint */
+    LnvUndoPushFlags flags;
+} LnvUndoCommandDesc;
+```
+
+#### `LnvUndoStateSnapshot`
+
+```c
+typedef struct LnvUndoStateSnapshot {
+    uint32_t size;
+    uint32_t count;
+    uint32_t index;                   /* next redo slot; 0 = at bottom */
+    size_t used_bytes;
+    bool can_undo;
+    bool can_redo;
+    bool is_clean;
+    const char *undo_label;           /* borrowed until next stack mutation; NULL if !can_undo */
+    const char *redo_label;           /* borrowed until next stack mutation; NULL if !can_redo */
+} LnvUndoStateSnapshot;
+```
+
+#### `LnvUndoListenerFn`
+
+```c
+typedef void (*LnvUndoListenerFn)(LnvUndoStack *stack, const LnvUndoStateSnapshot *state, void *user);
+```
+
+#### `LnvUndoStackDesc`
+
+```c
+typedef struct LnvUndoStackDesc {
+    uint32_t size;                    /* = sizeof(LnvUndoStackDesc) */
+    size_t max_bytes;                 /* 0 = 64 MiB; minimum 4096 when non-zero */
+    uint32_t max_entries;             /* 0 = 4096; minimum 1 */
+} LnvUndoStackDesc;
+```
+
+#### `lnv_undo_stack_desc_default`
+
+```c
+LNV_INLINE LnvUndoStackDesc lnv_undo_stack_desc_default(void)
+;
+```
+
+Initialize an undo stack descriptor with defaults. @stability experimental
+
+#### `lnv_undo_command_desc_default`
+
+```c
+LNV_INLINE LnvUndoCommandDesc lnv_undo_command_desc_default(void)
+;
+```
+
+Initialize an undo command descriptor with defaults. @stability experimental
+
+#### `lnv_undo_stack_create`
+
+```c
+LNV_API LnvResult lnv_undo_stack_create(LnvContext *ctx, const LnvUndoStackDesc *desc,
+                                        LnvUndoStack **out_stack);
+```
+
+Create a document undo stack bound to `ctx`'s owner thread and allocator.
+@thread owner-thread
+@ownership Borrows `ctx` and `desc`; caller owns `*out_stack` (destroy with lnv_undo_stack_destroy).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_undo_stack_destroy`
+
+```c
+LNV_API void lnv_undo_stack_destroy(LnvUndoStack *stack);
+```
+
+Destroy `stack` and invoke `destroy` on every retained command. Accepts NULL.
+@thread owner-thread
+@ownership Consumes `stack`.
+@return void
+@stability experimental
+
+#### `lnv_undo_stack_push`
+
+```c
+LNV_API LnvResult lnv_undo_stack_push(LnvUndoStack *stack, const LnvUndoCommandDesc *desc);
+```
+
+Push a command onto `stack`. Ownership of `desc->cmd_user` transfers to `stack` ONLY on `LNV_OK`;
+on ANY error (validation, redo failure, limit exceeded, OOM, precondition), caller retains `cmd_user`.
+@thread owner-thread
+@ownership Borrows `stack` and `desc`; takes `desc->cmd_user` solely on LNV_OK.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_PRECONDITION,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or error from `redo()`.
+@stability experimental
+
+#### `lnv_undo_stack_undo`
+
+```c
+LNV_API LnvResult lnv_undo_stack_undo(LnvUndoStack *stack);
+```
+
+Undo top command or transaction group with rollback-on-partial-failure semantics (RFC-0028 §6.1).
+No-op returning LNV_OK when at the bottom of the stack.
+@thread owner-thread
+@ownership Borrows `stack`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (group open or reentrant call),
+        LNV_ERR_WRONG_THREAD, or error from `undo()`.
+@stability experimental
+
+#### `lnv_undo_stack_redo`
+
+```c
+LNV_API LnvResult lnv_undo_stack_redo(LnvUndoStack *stack);
+```
+
+Redo next command or transaction group with rollback-on-partial-failure semantics (RFC-0028 §6.1).
+No-op returning LNV_OK when at the top of the stack.
+@thread owner-thread
+@ownership Borrows `stack`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (group open or reentrant call),
+        LNV_ERR_WRONG_THREAD, or error from `redo()`.
+@stability experimental
+
+#### `lnv_undo_stack_begin_group`
+
+```c
+LNV_API LnvResult lnv_undo_stack_begin_group(LnvUndoStack *stack, const char *label_utf8);
+```
+
+Begin a transaction group (nestable up to depth LNV_UNDO_MAX_GROUP_DEPTH).
+@thread owner-thread
+@ownership Borrows `stack` and `label_utf8` (copied internally).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_undo_stack_end_group`
+
+```c
+LNV_API LnvResult lnv_undo_stack_end_group(LnvUndoStack *stack);
+```
+
+Commit the innermost open transaction group. Empty group is a no-op.
+@thread owner-thread
+@ownership Borrows `stack`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_undo_stack_abort_group`
+
+```c
+LNV_API LnvResult lnv_undo_stack_abort_group(LnvUndoStack *stack);
+```
+
+Abort innermost open group, undoing and destroying its commands in reverse order (RFC-0028 §6.1).
+@thread owner-thread
+@ownership Borrows `stack`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_WRONG_THREAD, or error from `undo()`.
+@stability experimental
+
+#### `lnv_undo_stack_seal_merge`
+
+```c
+LNV_API void lnv_undo_stack_seal_merge(LnvUndoStack *stack);
+```
+
+Prevent the next push from merging with the current top entry. Accepts NULL.
+@thread owner-thread
+@ownership Borrows `stack`.
+@return void
+@stability experimental
+
+#### `lnv_undo_stack_set_clean`
+
+```c
+LNV_API LnvResult lnv_undo_stack_set_clean(LnvUndoStack *stack);
+```
+
+Mark current cursor position as clean (saved). Forbidden inside an open group.
+@thread owner-thread
+@ownership Borrows `stack`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_undo_stack_clear`
+
+```c
+LNV_API LnvResult lnv_undo_stack_clear(LnvUndoStack *stack);
+```
+
+Clear all history entries and reset clean state to true. Forbidden inside an open group.
+@thread owner-thread
+@ownership Borrows `stack`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_undo_stack_state`
+
+```c
+LNV_API LnvResult lnv_undo_stack_state(const LnvUndoStack *stack, LnvUndoStateSnapshot *out_state);
+```
+
+Snapshot current stack state into `*out_state`.
+@thread owner-thread
+@ownership Borrows `stack`; writes snapshot with borrowed label pointers into `*out_state`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_undo_stack_set_listener`
+
+```c
+LNV_API LnvResult lnv_undo_stack_set_listener(LnvUndoStack *stack, LnvUndoListenerFn fn, void *user);
+```
+
+Set or clear (`fn == NULL`) single change listener.
+@thread owner-thread
+@ownership Borrows `stack` and `user` (must remain valid while registered).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+@stability experimental

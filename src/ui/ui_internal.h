@@ -528,6 +528,7 @@ struct LnvUi {
     LnvNode main_ime_node;
     LnvRect main_ime_caret_local;
     uint64_t ime_session_gen;    /* bumped on focus/viewport/IME-close transitions (KI-182) */
+    uint64_t focus_edit_version; /* bumped on focus/text-edit-target changes (RFC-0026 §7.1) */
     bool ui_destroying;
     LnvViewportId in_event_viewport;
     bool has_in_event_viewport;
@@ -638,6 +639,7 @@ struct LnvUi {
     float ime_scroll_pad_bottom; /* temporary bottom padding added to ime_scroll_node */
     LnvTextInputConfig main_ime_cfg; /* latest extended IME config (caret_dip in local DIP) */
     bool has_main_ime_cfg;
+    bool main_ime_has_mirror;    /* true when active main session uses mirror/TEXT_REPLACE protocol */
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
@@ -740,6 +742,7 @@ bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
+uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
 LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
 const LnvUiViewport_ *lnv_ui_viewport_find_const_(const LnvUi *ui, LnvViewportId viewport);
@@ -901,6 +904,8 @@ void lnv_uipop_close_with_reason_(LnvUi *ui, LnvNode content, LnvPopupCloseReaso
 /* widgets/widget_text_field.c & widget_text_area.c (RFC-0025 §5.2) */
 void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
 void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
+void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node);
+void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node);
 
 /* widgets/widget_media.c */
 void lnv_wm_canvas_invoke_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);

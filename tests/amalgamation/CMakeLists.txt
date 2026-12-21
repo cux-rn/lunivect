@@ -102,7 +102,8 @@ add_executable(lnv_amal_unit_tests
     ${_amal_tests}/unit/test_math_thread_time.c ${_amal_tests}/unit/test_fs_context.c
     ${_amal_tests}/unit/test_rfc0021_deprecated.c ${_amal_tests}/unit/test_rfc0021_compat.c
     ${_amal_tests}/unit/test_jobs.c
-    ${_amal_tests}/unit/test_pak.c)
+    ${_amal_tests}/unit/test_pak.c
+    ${_amal_tests}/unit/test_undo.c)
 target_include_directories(lnv_amal_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(lnv_amal_unit_tests PRIVATE lnv_amal)
 lnv_apply_defaults(lnv_amal_unit_tests)
@@ -235,7 +236,9 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
         if(APPLE)
             list(APPEND _amal_full_backends
                 "${_amal_full}/backends/lunivect_platform_clipboard_cocoa.m"
-                "${_amal_full}/backends/lunivect_platform_system_prefs_cocoa.m")
+                "${_amal_full}/backends/lunivect_platform_system_prefs_cocoa.m"
+                "${_amal_full}/backends/lunivect_platform_drag_out_cocoa.m"
+                "${_amal_full}/backends/lunivect_platform_app_menu_cocoa.m")
         endif()
     endif()
     if(WIN32)

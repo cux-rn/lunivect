@@ -7,6 +7,8 @@ add_subdirectory("${LNV_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/lunivect")
 add_library(lnv_android_hello SHARED main.c)
 target_link_libraries(lnv_android_hello PRIVATE
     Lunivect::App
+    Lunivect::UI
+    Lunivect::Text
     Lunivect::Render2D
     Lunivect::AndroidEntry
     lnv_agdk

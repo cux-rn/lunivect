@@ -1,6 +1,6 @@
 # Lunivect 架构总览
 
-> 状态：Phase 0 草案 · 2026-12-01 · 本文是入口与摘要，细节以 `docs/` 下各文档为准。
+> 状态：2026-12-01 Phase 0 起草；2026-12-21 修正状态行（`main` 截至 PR #372）：D3D12 后端（ADR-0019，`done (CI)`）与 GLES 3.0 / 桌面 GL 3.3 兼容后端（ADR-0020，`in progress`）已在 `main`，Render3D / Scene3D 与 `Lunivect::Ext::ModelImport`（ADR-0022）已 `done (CI)`。本文是入口与摘要，细节以 `docs/` 下各文档为准，逐项状态见 `docs/status/feature-matrix.md`。
 
 ## 1. 一页纸结论
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | 总体路线 | 自有接口 + 分阶段替换的后端（路线 C），否决"SDL3 全家桶"与"全部自研起步" | `docs/architecture/03-architecture-options.md` |
 | 语言 | 自有代码 C17（可作 C++17 编译），C ABI；后端可用 C++/ObjC | ADR-0002 |
-| 图形 | 自研 RHI；D3D11 + Vulkan 首批，Metal 第二批，D3D12 待定；不用 SDL_GPU（无法导入宿主设备，已核验） | `docs/rendering/01-rhi.md`、ADR-0003 |
+| 图形 | 自研 RHI；D3D11 + Vulkan 首批，Metal 第二批，D3D12 于 Phase 6 实现（ADR-0019），GLES 3.0 / GL 3.3 兼容后端于 Phase 7 实现中（ADR-0020）；不用 SDL_GPU（无法导入宿主设备，已核验） | `docs/rendering/01-rhi.md`、ADR-0003、ADR-0019、ADR-0020 |
 | 平台 | 自有 Platform API；桌面初期 SDL3 后端，Embedded 用 host 后端，Android 自研（GameActivity） | `docs/architecture/10-platform.md`、ADR-0004 |
 | 双形态 | Standalone（App 模块）与 Embedded（宿主驱动）共享全部上层代码；无可变全局状态 | `docs/architecture/05-context-and-embedding.md`、ADR-0007 |
 | 文本 | FreeType + HarfBuzz + SheenBidi + libunibreak；系统 API 只用于字体发现/回退 | `docs/text/01-text-system.md`、ADR-0005 |
@@ -72,4 +72,4 @@ Embedded:    宿主循环 ──推送 LnvEvent──► UI ──► Render2D �
 
 ## 5. 当前不确定性
 
-PoC 尚未执行；以下决定为 Proposed：ADR-0003（图形后端顺序）、0004（平台层）、0005（文本栈）、0006（布局语言/扩展名）、0008（媒体）、0009（许可证）、0010（品牌派生色）。风险登记见 `docs/architecture/15-risks.md`。
+P0 级 PoC 已执行或由 Phase 1–3 的实现回答（少数子项仍未做，见 `TASKS.md` Phase 0b 表）；ADR-0003（图形后端顺序）、0004（平台层）、0005（文本栈）、0006（布局语言/扩展名）、0008（媒体）、0009（许可证）、0010（品牌派生色）均已 Accepted（依据与日期见各 ADR 状态行）。风险登记见 `docs/architecture/15-risks.md`。
