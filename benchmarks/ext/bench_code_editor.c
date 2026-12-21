@@ -19,7 +19,7 @@ static double ns_to_ms_(int64_t ns)
 
 int main(void)
 {
-    const uint32_t target_lines = 1000000u;
+    const uint32_t target_lines = 999999u; /* leaves room for 1 mid-file '\n' -> 1,000,000 lines */
     const char *line = "0123456789abcdefghijklmnopqrstuvwxyz_abcdefghijk\n"; /* 49 bytes/line */
     const size_t line_len = strlen(line);
     const size_t total_bytes = (size_t)(target_lines - 1u) * line_len; /* 1,000,000 lines */
