@@ -52,7 +52,7 @@ LNV_STATIC_ASSERT(offsetof(LnvWin32OverlayState_, struct_size) == 8u,
                   "LnvWin32OverlayState_::struct_size must sit at offset 8");
 
 /* Return the bridge pointer only if `hwnd` belongs to the current process and validates magic. */
-static LNV_INLINE LnvWin32OverlayState_ *lnv_win32_overlay_get_own_prop_(HWND hwnd)
+LNV_INLINE LnvWin32OverlayState_ *lnv_win32_overlay_get_own_prop_(HWND hwnd)
 {
     DWORD pid = 0u;
     HANDLE h;
