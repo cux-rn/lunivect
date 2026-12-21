@@ -10,7 +10,7 @@ Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/co
 
 | Name | Macro | Type | Default | Flags | Description |
 |---|---|---|---|---|---|
-| `itemExtent` | `LNV_PROP_ITEM_EXTENT` | `Float` | `28.0` | bindable | Fixed row height in DIP. |
+| `itemExtent` | `LNV_PROP_ITEM_EXTENT` | `Float` | `28.0` | bindable | Fixed row height in DIP (aligned with ListView min; values below 8.0 are clamped to 8.0 at runtime). |
 | `indent` | `LNV_PROP_INDENT` | `Float` | `18.0` | bindable | Horizontal indentation per tree depth level in DIP. |
 | `selectionMode` | `LNV_PROP_SELECTION_MODE` | `Enum` | `"single"` | bindable | Tree item selection policy. |
 | `scrollOffset` | `LNV_PROP_SCROLL_OFFSET` | `Point` | `[0.0, 0.0]` | bindable, animatable | Current scroll offset in DIP. |

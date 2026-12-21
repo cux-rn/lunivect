@@ -817,6 +817,7 @@ static const LnvEventDesc lnv_meta_table_view_events_[] = {
     { "onItemActivate", LNV_ROUTING_BUBBLE },
     { "onScroll", LNV_ROUTING_BUBBLE },
     { "onSortRequest", LNV_ROUTING_BUBBLE },
+    { "onColumnStateChange", LNV_ROUTING_BUBBLE },
 };
 const LnvWidgetClassDesc lnv_meta_widget_table_view_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
@@ -824,7 +825,7 @@ const LnvWidgetClassDesc lnv_meta_widget_table_view_ = {
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_table_view_props_, 6u,
-    lnv_meta_table_view_events_, 4u,
+    lnv_meta_table_view_events_, 5u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_TABLE,
     true,
@@ -956,7 +957,7 @@ const LnvWidgetClassDesc lnv_meta_widget_tooltip_ = {
 static const char *const lnv_meta_tree_view_selection_mode_vals_[] = { "none", "single", "multiple" };
 static const char *const lnv_meta_tree_view_scroll_bar_visibility_vals_[] = { "auto", "always", "never" };
 static const LnvPropertyDesc lnv_meta_tree_view_props_[] = {
-    { "itemExtent", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(28.0f), NULL, 0u, 8.0f, INFINITY },
+    { "itemExtent", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(28.0f), NULL, 0u, 0.0f, INFINITY },
     { "indent", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(18.0f), NULL, 0u, 4.0f, INFINITY },
     { "selectionMode", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(1u), lnv_meta_tree_view_selection_mode_vals_, 3u, -INFINITY, INFINITY },
     { "scrollOffset", LNV_VALUE_POINT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_POINT_(0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },

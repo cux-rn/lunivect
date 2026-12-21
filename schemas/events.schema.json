@@ -9,6 +9,7 @@
     "onChange",
     "onClick",
     "onClose",
+    "onColumnStateChange",
     "onItemActivate",
     "onLayoutChange",
     "onPanelClose",
@@ -51,6 +52,13 @@
       "routing": "direct",
       "args": "LnvDialogCloseEventArgs",
       "doc": "Raised when the dialog closes programmatically or via Escape/backdrop/close button."
+    },
+    "onColumnStateChange": {
+      "id": 271,
+      "macro": "LNV_UI_EVENT_COLUMN_STATE_CHANGE",
+      "routing": "bubble",
+      "args": null,
+      "doc": "Raised after user changes column order, width, or visibility."
     },
     "onItemActivate": {
       "id": 259,

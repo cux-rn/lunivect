@@ -26,11 +26,16 @@
 #endif
 
 typedef struct LnvWin32SysPrefs_ {
+    HINSTANCE hinst;
+    ATOM cls_atom;
     HWND hwnd;
     LnvAtomicU32 dirty;
 } LnvWin32SysPrefs_;
 
 static const WCHAR LNV_WIN32_SYSPREFS_CLASS_[] = L"LunivectSysPrefsListener";
+static SRWLOCK g_lnv_win32_sysprefs_cls_lock_ = SRWLOCK_INIT;
+static uint32_t g_lnv_win32_sysprefs_cls_refs_ = 0u;
+static HINSTANCE g_lnv_win32_sysprefs_cls_hinst_ = NULL;
 
 static LRESULT CALLBACK lnv_win32_sysprefs_wndproc_(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
@@ -41,32 +46,60 @@ static LRESULT CALLBACK lnv_win32_sysprefs_wndproc_(HWND hwnd, UINT msg, WPARAM 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-static void lnv_win32_sysprefs_ensure_class_(void)
+static HINSTANCE lnv_win32_sysprefs_module_(void)
 {
-    WNDCLASSEXW wc;
-    HINSTANCE hinst = GetModuleHandleW(NULL);
-    memset(&wc, 0, sizeof(wc));
-    if (GetClassInfoExW(hinst, LNV_WIN32_SYSPREFS_CLASS_, &wc)) return;
-    wc.cbSize = (UINT)sizeof(wc);
-    wc.lpfnWndProc = lnv_win32_sysprefs_wndproc_;
-    wc.hInstance = hinst;
-    wc.lpszClassName = LNV_WIN32_SYSPREFS_CLASS_;
-    (void)RegisterClassExW(&wc);
+    HMODULE hmod = NULL;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)(uintptr_t)&lnv_win32_sysprefs_wndproc_,
+                           &hmod)) {
+        return (HINSTANCE)hmod;
+    }
+    return GetModuleHandleW(NULL);
 }
 
 void *lnv_win32_system_prefs_init_(LnvPlatform *p, bool headless)
 {
     LnvWin32SysPrefs_ *st;
+    WNDCLASSEXW wc;
     if (p == NULL || headless) return NULL;
     st = (LnvWin32SysPrefs_ *)lnv_alloc(p->allocator, sizeof(LnvWin32SysPrefs_), LNV_ALIGNOF(LnvWin32SysPrefs_));
     if (st == NULL) return NULL;
     memset(st, 0, sizeof(*st));
-    lnv_win32_sysprefs_ensure_class_();
+    st->hinst = lnv_win32_sysprefs_module_();
+    AcquireSRWLockExclusive(&g_lnv_win32_sysprefs_cls_lock_);
+    if (g_lnv_win32_sysprefs_cls_refs_ == 0u) {
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        wc.lpfnWndProc = lnv_win32_sysprefs_wndproc_;
+        wc.hInstance = st->hinst;
+        wc.lpszClassName = LNV_WIN32_SYSPREFS_CLASS_;
+        st->cls_atom = RegisterClassExW(&wc);
+        if (st->cls_atom != 0u) {
+            g_lnv_win32_sysprefs_cls_hinst_ = st->hinst;
+            g_lnv_win32_sysprefs_cls_refs_ = 1u;
+        }
+    } else if (g_lnv_win32_sysprefs_cls_hinst_ == st->hinst) {
+        g_lnv_win32_sysprefs_cls_refs_++;
+        st->cls_atom = 1u; /* Marks that this instance holds a ref to the registered class. */
+    }
+    ReleaseSRWLockExclusive(&g_lnv_win32_sysprefs_cls_lock_);
     /* Top-level hidden WS_POPUP (NOT HWND_MESSAGE) so broadcast WM_SETTINGCHANGE arrives even at 0 windows. */
     st->hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, LNV_WIN32_SYSPREFS_CLASS_, L"",
-                               WS_POPUP, 0, 0, 0, 0, NULL, NULL, GetModuleHandleW(NULL), NULL);
+                               WS_POPUP, 0, 0, 0, 0, NULL, NULL, st->hinst, NULL);
     if (st->hwnd != NULL) {
         (void)SetWindowLongPtrW(st->hwnd, GWLP_USERDATA, (LONG_PTR)(uintptr_t)st);
+    } else if (st->cls_atom != 0u) {
+        AcquireSRWLockExclusive(&g_lnv_win32_sysprefs_cls_lock_);
+        if (g_lnv_win32_sysprefs_cls_refs_ > 0u) {
+            g_lnv_win32_sysprefs_cls_refs_--;
+            if (g_lnv_win32_sysprefs_cls_refs_ == 0u) {
+                (void)UnregisterClassW(LNV_WIN32_SYSPREFS_CLASS_, g_lnv_win32_sysprefs_cls_hinst_);
+                g_lnv_win32_sysprefs_cls_hinst_ = NULL;
+            }
+        }
+        ReleaseSRWLockExclusive(&g_lnv_win32_sysprefs_cls_lock_);
+        st->cls_atom = 0u;
     }
     return st;
 }
@@ -79,6 +112,18 @@ void lnv_win32_system_prefs_destroy_(LnvPlatform *p, void *state)
         (void)SetWindowLongPtrW(st->hwnd, GWLP_USERDATA, 0);
         (void)DestroyWindow(st->hwnd);
         st->hwnd = NULL;
+    }
+    if (st->cls_atom != 0u) {
+        AcquireSRWLockExclusive(&g_lnv_win32_sysprefs_cls_lock_);
+        if (g_lnv_win32_sysprefs_cls_refs_ > 0u) {
+            g_lnv_win32_sysprefs_cls_refs_--;
+            if (g_lnv_win32_sysprefs_cls_refs_ == 0u) {
+                (void)UnregisterClassW(LNV_WIN32_SYSPREFS_CLASS_, g_lnv_win32_sysprefs_cls_hinst_);
+                g_lnv_win32_sysprefs_cls_hinst_ = NULL;
+            }
+        }
+        ReleaseSRWLockExclusive(&g_lnv_win32_sysprefs_cls_lock_);
+        st->cls_atom = 0u;
     }
     lnv_free(p->allocator, st, sizeof(LnvWin32SysPrefs_), LNV_ALIGNOF(LnvWin32SysPrefs_));
 }

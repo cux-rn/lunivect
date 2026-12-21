@@ -6,6 +6,7 @@
 #include "widget_common.h"
 #include "lunivect/ui_pro.h"
 
+#include <float.h>
 #include <math.h>
 #include <string.h>
 
@@ -38,10 +39,28 @@ static double lnv_wsb_clamp_(double v, double lo, double hi)
 static double lnv_wsb_round_decimals_(double v, int32_t decimals)
 {
     double scale;
+    if (!isfinite(v)) return v;
     if (decimals <= 0) return round(v);
     if (decimals > 15) decimals = 15;
+    if (fabs(v) >= 1e16) return v;
     scale = pow(10.0, (double)decimals);
+    if (!isfinite(scale) || fabs(v) >= DBL_MAX / scale) return v;
     return round(v * scale) / scale;
+}
+
+static double lnv_wsb_big_step_(double step)
+{
+    if (step > DBL_MAX / 10.0) return DBL_MAX;
+    return 10.0 * step;
+}
+
+static double lnv_wsb_step_target_(double cur, double delta, double lo, double hi, int32_t decimals)
+{
+    double raw;
+    if (delta > 0.0 && cur > DBL_MAX - delta) return hi;
+    if (delta < 0.0 && cur < -DBL_MAX - delta) return lo;
+    raw = cur + delta;
+    return lnv_wsb_round_decimals_(raw, decimals);
 }
 
 static void lnv_wsb_format_u64_rev_(uint64_t v, char *buf, size_t *pos, size_t cap)
@@ -145,13 +164,16 @@ static void lnv_wsb_sync_props_(LnvUi *ui, LnvNode node, LnvUiSpinBoxState_ *st)
 static void lnv_wsb_user_apply_(LnvUi *ui, LnvNode node, LnvUiSpinBoxState_ *st, double target)
 {
     double next = lnv_wsb_clamp_(target, st->min_val, st->max_val);
-    bool changed = (fabs(next - st->value) > 1e-12);
+    bool changed;
+    if (next == 0.0) next = 0.0;
+    changed = (next != st->value);
     st->value = next;
     lnv_wsb_sync_props_(ui, node, st);
     if (changed) {
         (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
         if (lnv_ui_get_node_(ui, node) == NULL) return;
         (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
+        if (lnv_ui_get_node_(ui, node) == NULL) return;
         lnv_uisem_notify_value_(ui, lnv_semantic_id_node(node));
     }
 }
@@ -290,9 +312,12 @@ static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                                             fmaxf(0.0f, g.dec_rect.w - 2.0f), fmaxf(0.0f, g.dec_rect.h - 1.0f));
                 lnv_canvas_fill_rect(canvas, inc_fill, (st->hovered_part == 1u && !disabled) ? &p_shov : &p_sbg);
                 lnv_canvas_fill_rect(canvas, dec_fill, (st->hovered_part == 2u && !disabled) ? &p_shov : &p_sbg);
-                lnv_canvas_fill_rect(canvas, lnv_rect(g.sep_x, bounds.y + 1.0f, 1.0f, fmaxf(0.0f, bounds.h - 2.0f)),
+                float sb_scale = lnv_ui_effective_content_scale_(self->ui, n->self_handle);
+                lnv_canvas_fill_rect(canvas, lnv_w_snap_vrule_(g.sep_x, bounds.y + 1.0f, 1.0f,
+                                                               fmaxf(0.0f, bounds.h - 2.0f), sb_scale),
                                      &sp);
-                lnv_canvas_fill_rect(canvas, lnv_rect(g.inc_rect.x + 1.0f, g.mid_y, fmaxf(0.0f, g.btn_w - 2.0f), 1.0f),
+                lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(g.inc_rect.x + 1.0f, g.mid_y,
+                                                               fmaxf(0.0f, g.btn_w - 2.0f), 1.0f, sb_scale),
                                      &sp);
                 lnv_w_draw_icon_(
                     canvas, "chevron-up",
@@ -378,7 +403,8 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 double delta = hit_inc ? st_cur->step : -st_cur->step;
                 st_cur->editing = false;
                 lnv_wsb_user_apply_(self->ui, self->node, st_cur,
-                                    lnv_wsb_round_decimals_(st_cur->value + delta, st_cur->decimals));
+                                    lnv_wsb_step_target_(st_cur->value, delta, st_cur->min_val, st_cur->max_val,
+                                                         st_cur->decimals));
             }
         }
         return true;
@@ -412,8 +438,18 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             lnv_wsb_commit_edit_buf_(self->ui, self->node, st);
             return true;
         }
+        if (k == LNV_KEY_ESCAPE && st->editing) {
+            st->editing = false;
+            st->edit_len = 0u;
+            st->edit_buf[0] = '\0';
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
+            return true;
+        }
         if (k == LNV_KEY_BACKSPACE && st->editing && st->edit_len > 0u) {
-            --st->edit_len;
+            while (st->edit_len > 0u && (((uint8_t)st->edit_buf[st->edit_len - 1u]) & 0xC0u) == 0x80u) {
+                --st->edit_len;
+            }
+            if (st->edit_len > 0u) --st->edit_len;
             st->edit_buf[st->edit_len] = '\0';
             lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
             return true;
@@ -421,25 +457,27 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (k == LNV_KEY_UP) {
             st->editing = false;
             lnv_wsb_user_apply_(self->ui, self->node, st,
-                                lnv_wsb_round_decimals_(st->value + st->step, st->decimals));
+                                lnv_wsb_step_target_(st->value, st->step, st->min_val, st->max_val, st->decimals));
             return true;
         }
         if (k == LNV_KEY_DOWN) {
             st->editing = false;
             lnv_wsb_user_apply_(self->ui, self->node, st,
-                                lnv_wsb_round_decimals_(st->value - st->step, st->decimals));
+                                lnv_wsb_step_target_(st->value, -st->step, st->min_val, st->max_val, st->decimals));
             return true;
         }
         if (k == LNV_KEY_PAGEUP) {
             st->editing = false;
             lnv_wsb_user_apply_(self->ui, self->node, st,
-                                lnv_wsb_round_decimals_(st->value + 10.0 * st->step, st->decimals));
+                                lnv_wsb_step_target_(st->value, lnv_wsb_big_step_(st->step),
+                                                     st->min_val, st->max_val, st->decimals));
             return true;
         }
         if (k == LNV_KEY_PAGEDOWN) {
             st->editing = false;
             lnv_wsb_user_apply_(self->ui, self->node, st,
-                                lnv_wsb_round_decimals_(st->value - 10.0 * st->step, st->decimals));
+                                lnv_wsb_step_target_(st->value, -lnv_wsb_big_step_(st->step),
+                                                     st->min_val, st->max_val, st->decimals));
             return true;
         }
         if (k == LNV_KEY_HOME) {
@@ -459,7 +497,7 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         double delta = (event->input->u.pointer.wheel_y >= 0.0f) ? st->step : -st->step;
         st->editing = false;
         lnv_wsb_user_apply_(self->ui, self->node, st,
-                            lnv_wsb_round_decimals_(st->value + delta, st->decimals));
+                            lnv_wsb_step_target_(st->value, delta, st->min_val, st->max_val, st->decimals));
         return true;
     }
     return false;
@@ -533,7 +571,7 @@ static LnvResult lnv_wsb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
         delta = (sub_id == 1u) ? st->step : -st->step;
         st->editing = false;
         lnv_wsb_user_apply_(self->ui, self->node, st,
-                            lnv_wsb_round_decimals_(st->value + delta, st->decimals));
+                            lnv_wsb_step_target_(st->value, delta, st->min_val, st->max_val, st->decimals));
         return LNV_OK;
     }
     if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
@@ -542,7 +580,7 @@ static LnvResult lnv_wsb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
         double delta = (action == LNV_SEM_ACTION_INCREMENT) ? st->step : -st->step;
         st->editing = false;
         lnv_wsb_user_apply_(self->ui, self->node, st,
-                            lnv_wsb_round_decimals_(st->value + delta, st->decimals));
+                            lnv_wsb_step_target_(st->value, delta, st->min_val, st->max_val, st->decimals));
         return LNV_OK;
     }
     if (action == LNV_SEM_ACTION_SET_VALUE) {

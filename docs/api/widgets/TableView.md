@@ -25,6 +25,7 @@ Virtualized multi-column data table supporting 1M+ rows, sticky headers, and non
 | `onItemActivate` | `LNV_UI_EVENT_ITEM_ACTIVATE` | `bubble` | Raised when a row is activated by double-click or Enter. |
 | `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | Raised when scrollOffset changes. |
 | `onSortRequest` | `LNV_UI_EVENT_SORT_REQUEST` | `bubble` | Raised when a sortable column header is clicked or sort is requested; sorting runs off the UI thread. |
+| `onColumnStateChange` | `LNV_UI_EVENT_COLUMN_STATE_CHANGE` | `bubble` | Raised after user changes column order, width, or visibility. |
 
 ## States
 
