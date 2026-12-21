@@ -1775,7 +1775,7 @@ LNV_API LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwa
                                            LnvGpuSwapchain **out_swapchain);
 ```
 
-Create a swapchain targeting `desc->surface`. @thread owner thread @ownership Caller owns `*out_swapchain`; destroy with `lnv_gpu_swapchain_destroy` before `device` and the native surface. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
+Create a swapchain targeting `desc->surface`. For `LNV_GPU_ALPHA_PREMULTIPLIED` on Windows, DirectComposition hosts the swapchain and `LNV_GPU_PRESENT_IMMEDIATE` presents tear-free (no `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING`). @thread owner thread @ownership Caller owns `*out_swapchain`; destroy with `lnv_gpu_swapchain_destroy` before `device` and the native surface. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
 
 #### `lnv_gpu_swapchain_destroy`
 

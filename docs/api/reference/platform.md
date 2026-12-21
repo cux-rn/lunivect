@@ -1061,8 +1061,11 @@ LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
 
 Set whole-window opacity multiplier in [0.0f, 1.0f] (RFC-0030 §3.3).
 Non-finite or out-of-[0, 1] values return LNV_ERR_INVALID_ARGUMENT without mutating window state.
-On Windows transparent windows (WS_EX_NOREDIRECTIONBITMAP), opacity is applied on the
-DirectComposition root visual without calling SetLayeredWindowAttributes.
+On Windows transparent windows (`WS_EX_NOREDIRECTIONBITMAP`), opacity is applied on the
+DirectComposition root visual without calling `SetLayeredWindowAttributes`; it takes visual
+effect once an `LNV_GPU_ALPHA_PREMULTIPLIED` composition swapchain is bound (values set earlier
+are buffered and applied on attach). Note that `LNV_GPU_PRESENT_IMMEDIATE` on composition
+swapchains presents tear-free through DirectComposition.
 @thread owner thread
 @ownership Borrows `platform` and `window`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_IO,
