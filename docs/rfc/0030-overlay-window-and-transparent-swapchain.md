@@ -143,3 +143,28 @@ LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
 - **OQ-1（已定案：方案 A）**：`WM_NCHITTEST` 返回 `HTTRANSPARENT` 仅转给**同线程**下层窗口，无法实现跨程序点击穿透，故方案 B 不成立。使用 `WS_EX_LAYERED | WS_EX_TRANSPARENT`；在 `WS_EX_NOREDIRECTIONBITMAP` + DirectComposition 路径下，整窗不透明度走 **DComp 视觉 opacity**（不调 `SetLayeredWindowAttributes`）。实现 PR 第一步在 Win10 22H2 和 Win11 做原型验证并回写结果。
 - **OQ-2（已定案：方案 A，自建 HWND 包装）**：复用 SDL3，但 Windows 上不依赖 `SDL_WINDOW_TRANSPARENT`（其走 `DwmEnableBlurBehindWindow` 空区域，非 DComp 交换链）。本仓库 SDL3 3.4.22 无 `SDL_PROP_WINDOW_CREATE_WIN32_STYLE_EX_NUMBER`，因此由平台层自建带 `WS_EX_NOREDIRECTIONBITMAP` 的 `HWND`，经 `SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER` 交 SDL3 包装。
 - **OQ-3（已定案：方案 A）**：1.0 仅做桌面端完整叠加窗口 + 移动端应用内透明 Surface，跨应用悬浮窗（`SYSTEM_ALERT_WINDOW`）留 1.x。
+
+---
+
+## 7. Windows 原型门禁实测记录（2026-12-22）
+
+按 §4.2 / §5 要求，在仓库外构建了独立 Windows 原型（未改动公共头或模块源码），验证 `WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE` + SDL3 3.4.22 包装 + DirectComposition 预乘透明交换链 + `WS_EX_LAYERED | WS_EX_TRANSPARENT` 跨进程点击穿透 + DComp 视觉不透明度。
+
+- **实测环境**：Windows 11（`10.0.26300`），硬件 D3D11 适配器，SDL3 `3.4.22`；**未在 Windows 10 22H2 上测试**（本机无 Win10 环境，需补测）。
+- **隐私受控截图**：[rfc0030-win11-proto.png](assets/rfc0030-win11-proto.png)（左：不透明度 `1.0`、穿透关闭；右：DComp 视觉不透明度 `0.45`、穿透开启）。截取前校验四角与中心均属于测试自有进程（自有不透明棋盘格背景窗 + 子进程目标窗 + 叠加窗），不含桌面、任务栏或其他应用像素。
+
+| 验证项 | 结果 | 实测输出 / 像素核对 |
+| :--- | :--- | :--- |
+| SDL3 3.4.22 包装外部 `HWND`（`SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER`） | 通过 | `sdl_wrap=ok exstyle=0x8200080 has_noredir=1 has_noactivate=1`（保留 `WS_EX_NOREDIRECTIONBITMAP` 与 `WS_EX_NOACTIVATE`） |
+| `ShowWindow(SW_SHOWNOACTIVATE)` 不抢焦点 | 通过 | `no_activate_preserved_fg=1`（子进程目标窗保持前台） |
+| D3D11 + DirectComposition `CreateSwapChainForComposition`（`DXGI_ALPHA_MODE_PREMULTIPLIED`） | 通过 | `dcomp_swapchain=ok driver=hardware`；左图蓝色目标上叠加 `alpha=0.72` 翠绿卡片像素 `(21, 133, 131)`、珊瑚红胶囊 `(235, 71, 56)` |
+| 穿透关闭（Phase A） | 通过 | `phase_a_hit_is_ov=1`、`overlay_delta=1 child_delta=0` |
+| 穿透开启（Phase B，`WS_EX_LAYERED \| WS_EX_TRANSPARENT`，不调 `SetLayeredWindowAttributes`）+ DComp 视觉不透明度 `0.45` | 通过 | `phase_b_exstyle=0x82800a8 gle=0 hit_is_target=1 hit_pid_is_child=1`、`overlay_delta=0 child_delta=1`；胶囊合成像素 `(126, 86, 123)`（理论 `0.45*(235,71,56)+0.55*(36,98,178)=(125.6,85.9,123.1)`，无黑边闪烁） |
+| 穿透关闭恢复（Phase C，不透明度恢复 `1.0`） | 通过 | `phase_c_ct_recovered overlay_delta=1 child_delta=0` |
+| 调整尺寸 `ResizeBuffers` | 通过 | `resize_buffers=0x00000000` |
+
+### 实现注意（供 `T6-FX-09` 参考）
+
+1. **Windows SDK `<dcomp.h>` 仅支持 C++ 编译**（含重载成员函数与引用参数，按 C17 编译报 `C2020`/`C2143`）。`T6-FX-09` 的 DirectComposition 辅助层须放在独立 `.cpp` 编译单元中（类似 `d3d12_alloc.cpp` / `a11y_win32.cpp`），对外暴露 C ABI 内部头。
+2. 跨进程目标窗若未开启 Per-Monitor DPI v2，GDI 文本居中坐标会受系统缩放影响（上图中子进程 `TARGET (CHILD PID)` 文字偏右下即此原因），不影响 DComp 合成与点击穿透结论。
+3. **剩余未测项**：Windows 10 22H2 实测、拖动缩放实时闪烁验收、多屏异倍 DPI 跨屏移动、`DWMWA_SYSTEMBACKDROP_TYPE` 联动回归。
