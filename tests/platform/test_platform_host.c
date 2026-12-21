@@ -5771,6 +5771,224 @@ static void test_host_mobile_insets_text_input_ex_and_orientation(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_host_single_instance_and_open_files(void)
+{
+    LnvTrackingAllocator tr;
+    LnvAllocStats ast;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+
+    lnv_tracking_allocator_init(&tr, NULL);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    /* 1. IPC codec roundtrip & strict rejection of malformed/oversized frames (RFC-0032 §4). */
+    {
+        static const char *const k_args[] = {"/tmp/a.mp4", "", "hello\xE4\xB8\x96\xE7\x95\x8C"};
+        uint8_t *wire = NULL;
+        size_t wire_len = 0u;
+        LnvSiMsg_ msg;
+        uint8_t *bad;
+        size_t bad_sz;
+
+        LNV_CHECK_OK(lnv_si_encode_msg_(&tr.iface, 4242u, 3, k_args, "/work/dir", "tok-123", &wire, &wire_len));
+        LNV_REQUIRE(wire != NULL && wire_len > 28u);
+        LNV_CHECK_OK(lnv_si_decode_msg_(&tr.iface, wire, wire_len, &msg));
+        LNV_CHECK_EQ_U64(msg.sender_pid, 4242u);
+        LNV_CHECK_EQ_U64(msg.argc, 3u);
+        LNV_CHECK(msg.working_dir != NULL && strcmp(msg.working_dir, "/work/dir") == 0);
+        LNV_CHECK(msg.activation_token != NULL && strcmp(msg.activation_token, "tok-123") == 0);
+        LNV_CHECK(strcmp(msg.argv[0], k_args[0]) == 0);
+        LNV_CHECK(strcmp(msg.argv[1], "") == 0);
+        LNV_CHECK(strcmp(msg.argv[2], k_args[2]) == 0);
+        lnv_si_msg_free_(&tr.iface, &msg);
+
+        /* Bad magic, bad version, truncated, trailing byte, embedded NUL. */
+        bad_sz = wire_len;
+        bad = (uint8_t *)lnv_alloc(&tr.iface, bad_sz + 1u, 1u);
+        LNV_REQUIRE(bad != NULL);
+        memcpy(bad, wire, wire_len);
+        bad[0] ^= 0xFFu;
+        LNV_CHECK_EQ_INT(lnv_si_decode_msg_(&tr.iface, bad, wire_len, &msg), LNV_ERR_INVALID_DATA);
+        memcpy(bad, wire, wire_len);
+        bad[4] = 2u;
+        LNV_CHECK_EQ_INT(lnv_si_decode_msg_(&tr.iface, bad, wire_len, &msg), LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_INT(lnv_si_decode_msg_(&tr.iface, wire, wire_len - 1u, &msg), LNV_ERR_INVALID_DATA);
+        memcpy(bad, wire, wire_len);
+        bad[wire_len] = 0u;
+        LNV_CHECK_EQ_INT(lnv_si_decode_msg_(&tr.iface, bad, wire_len + 1u, &msg), LNV_ERR_INVALID_DATA);
+        memcpy(bad, wire, wire_len);
+        bad[wire_len - 1u] = 0u; /* embedded NUL in last arg */
+        LNV_CHECK_EQ_INT(lnv_si_decode_msg_(&tr.iface, bad, wire_len, &msg), LNV_ERR_INVALID_DATA);
+        lnv_free(&tr.iface, bad, bad_sz + 1u, 1u);
+        lnv_free(&tr.iface, wire, wire_len, 1u);
+
+        /* Over-limit argc (65) and token (257) rejected cleanly. */
+        {
+            char big_tok[LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES + 2u];
+            memset(big_tok, 't', LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES + 1u);
+            big_tok[LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES + 1u] = '\0';
+            LNV_CHECK_EQ_INT(lnv_si_encode_msg_(&tr.iface, 1u, 0, NULL, NULL, big_tok, &wire, &wire_len),
+                             LNV_ERR_LIMIT_EXCEEDED);
+        }
+        {
+            const char *many[LNV_SINGLE_INSTANCE_MAX_ARGC + 1u];
+            uint32_t k;
+            for (k = 0u; k <= LNV_SINGLE_INSTANCE_MAX_ARGC; ++k) many[k] = "x";
+            LNV_CHECK_EQ_INT(lnv_si_encode_msg_(&tr.iface, 1u, (int)LNV_SINGLE_INSTANCE_MAX_ARGC + 1,
+                                                many, NULL, NULL, &wire, &wire_len),
+                             LNV_ERR_LIMIT_EXCEEDED);
+        }
+        {
+            uint8_t huge[28];
+            uint32_t v;
+            memset(huge, 0, sizeof(huge));
+            v = 0x3149534Cu; memcpy(huge + 0u, &v, 4u);
+            v = 1u; memcpy(huge + 4u, &v, 4u);
+            v = 12u; memcpy(huge + 8u, &v, 4u);
+            v = 65u; memcpy(huge + 16u, &v, 4u); /* argc = 65 */
+            LNV_CHECK_EQ_INT(lnv_si_decode_msg_(&tr.iface, huge, sizeof(huge), &msg), LNV_ERR_LIMIT_EXCEEDED);
+            v = 0u; memcpy(huge + 16u, &v, 4u);
+            v = 257u; memcpy(huge + 24u, &v, 4u); /* token_len = 257 */
+            LNV_CHECK_EQ_INT(lnv_si_decode_msg_(&tr.iface, huge, sizeof(huge), &msg), LNV_ERR_LIMIT_EXCEEDED);
+        }
+    }
+
+    /* 2. macOS 104-byte sockaddr_un.sun_path guard refuses silent truncation. */
+    {
+        char out[128];
+        char long_dir[96];
+        memset(long_dir, 'a', sizeof(long_dir));
+        long_dir[0] = '/';
+        long_dir[sizeof(long_dir) - 1u] = '\0';
+        LNV_CHECK_OK(lnv_si_build_socket_path_for_test_("/tmp/lnv-501", "org.lnv.test", 501u, 104u, out, sizeof(out)));
+        LNV_CHECK(strlen(out) < 104u);
+        LNV_CHECK_EQ_INT(lnv_si_build_socket_path_for_test_(long_dir, "org.lnv.test", 501u, 104u, out, sizeof(out)),
+                         LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_si_build_socket_path_for_test_("/tmp", "bad app id!", 501u, 104u, out, sizeof(out)),
+                         LNV_ERR_INVALID_ARGUMENT);
+    }
+
+    /* 3. Two-phase acquire WITHOUT SDL/GPU/Platform, 16-message pre-attach cap, live delivery after attach. */
+#if !defined(__ANDROID__)
+    {
+        char app_id[64];
+        LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+        LnvSingleInstance *primary = NULL;
+        LnvSingleInstance *secondary = NULL;
+        bool is_primary = false;
+        uint32_t i, got_count = 0u;
+        LnvEvent ev;
+
+        snprintf(app_id, sizeof(app_id), "lnv.si.%llu.%lu",
+                 (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull),
+                 (unsigned long)(uintptr_t)&sd);
+        sd.app_id = app_id;
+        sd.forward_timeout_ms = 1000u;
+        LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sd, &primary, &is_primary) == LNV_OK);
+        LNV_REQUIRE(is_primary && primary != NULL);
+
+        /* Send 18 messages before attach_platform: first 16 kept in FIFO order, 17-18 dropped. */
+        for (i = 0u; i < 18u; ++i) {
+            char argbuf[32];
+            const char *av[1];
+            snprintf(argbuf, sizeof(argbuf), "file-%u.txt", (unsigned)i);
+            av[0] = argbuf;
+            sd.argc = 1;
+            sd.argv = av;
+            sd.working_dir = "/pre-attach";
+            secondary = NULL;
+            is_primary = true;
+            LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd, &secondary, &is_primary));
+            LNV_CHECK(!is_primary && secondary == NULL);
+        }
+
+        pd.backend = LNV_PLATFORM_BACKEND_HOST;
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+        LNV_CHECK_OK(lnv_single_instance_attach_platform(primary, p));
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_OPEN_FILES) {
+                char exp[32];
+                snprintf(exp, sizeof(exp), "file-%u.txt", (unsigned)got_count);
+                LNV_CHECK(ev.window_id == 0u);
+                LNV_CHECK(ev.u.open_files.from_second_instance);
+                LNV_CHECK_EQ_U64(ev.u.open_files.count, 1u);
+                LNV_CHECK(ev.u.open_files.working_dir != NULL &&
+                          strcmp(ev.u.open_files.working_dir, "/pre-attach") == 0);
+                LNV_CHECK(strcmp(ev.u.open_files.paths[0], exp) == 0);
+                got_count++;
+            }
+        }
+        LNV_CHECK_EQ_U64(got_count, LNV_SINGLE_INSTANCE_MAX_PENDING);
+
+        /* Post-attach forwarding arrives via poll/wait. */
+        {
+            const char *av2[1] = {"live.mkv"};
+            sd.argc = 1;
+            sd.argv = av2;
+            sd.working_dir = "/live";
+            LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd, &secondary, &is_primary));
+            LNV_CHECK(!is_primary && secondary == NULL);
+            LNV_REQUIRE(lnv_platform_wait_event(p, 1000 * LNV_NS_PER_MS, &ev));
+            LNV_CHECK_EQ_U64(ev.type, LNV_EVENT_OPEN_FILES);
+            LNV_CHECK(ev.u.open_files.from_second_instance);
+            LNV_CHECK_EQ_U64(ev.u.open_files.count, 1u);
+            LNV_CHECK(strcmp(ev.u.open_files.paths[0], "live.mkv") == 0);
+            LNV_CHECK(ev.u.open_files.working_dir != NULL &&
+                      strcmp(ev.u.open_files.working_dir, "/live") == 0);
+        }
+
+        /* 4. Host push_event, keep-awake, and window_raise validation. */
+        {
+            static const char *const k_paths[] = {"/doc/1.pdf", "/doc/2.pdf"};
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_OPEN_FILES;
+            ev.window_id = 1u;
+            LNV_CHECK_EQ_INT(lnv_platform_push_event(p, &ev), LNV_ERR_INVALID_ARGUMENT);
+            ev.window_id = 0u;
+            ev.u.open_files.paths = k_paths;
+            ev.u.open_files.count = 2u;
+            ev.u.open_files.working_dir = "/doc";
+            ev.u.open_files.activation_token = "act-99";
+            LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+            LNV_REQUIRE(lnv_platform_poll_event(p, &ev));
+            LNV_CHECK_EQ_U64(ev.u.open_files.count, 2u);
+            LNV_CHECK(strcmp(ev.u.open_files.paths[1], "/doc/2.pdf") == 0);
+            LNV_CHECK(strcmp(ev.u.open_files.activation_token, "act-99") == 0);
+            LNV_CHECK(strcmp(lnv_event_type_name(LNV_EVENT_OPEN_FILES), "OPEN_FILES") == 0);
+        }
+        LNV_CHECK_EQ_INT(lnv_platform_set_keep_awake(p, 99u), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_set_keep_awake(p, LNV_KEEP_AWAKE_DISPLAY), LNV_ERR_UNSUPPORTED);
+        wd.width = 100; wd.height = 100;
+        wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+        wd.host_surface.window = (void *)(uintptr_t)0x1234;
+        LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_platform_window_raise(p, w, "bad\ntok"), LNV_ERR_INVALID_ARGUMENT);
+        {
+            char big_tok[LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES + 2u];
+            memset(big_tok, 'z', LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES + 1u);
+            big_tok[LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES + 1u] = '\0';
+            LNV_CHECK_EQ_INT(lnv_platform_window_raise(p, w, big_tok), LNV_ERR_LIMIT_EXCEEDED);
+        }
+        LNV_CHECK_EQ_INT(lnv_platform_window_raise(p, w, "ok-tok"), LNV_ERR_UNSUPPORTED);
+        lnv_platform_window_destroy(w);
+
+        LNV_CHECK_OK(lnv_single_instance_attach_platform(primary, NULL));
+        lnv_single_instance_destroy(primary);
+        lnv_platform_destroy(p);
+    }
+#endif
+
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &ast);
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -5810,5 +6028,6 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.android_ime_codec_and_diff", test_host_android_ime_codec_and_diff},
     {"platform.host.mobile_insets_text_input_ex_and_orientation",
      test_host_mobile_insets_text_input_ex_and_orientation},
+    {"platform.host.single_instance_and_open_files", test_host_single_instance_and_open_files},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

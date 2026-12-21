@@ -88,6 +88,7 @@ typedef struct LnvAppDesc {
     LnvTheme *theme;                    /* retained; NULL = follow system light/dark (built-in themes) */
     LnvBuiltinThemeOptions theme_options; /* accent and density for built-in themes */
     LnvAppPrefsFlags prefs_flags;       /* tail extension (RFC-0026 §6.2, default 0; @stability experimental) */
+    const LnvSingleInstanceDesc *single_instance; /* tail extension (RFC-0032 §2.2, NULL = disabled; @stability experimental) */
 } LnvAppDesc;
 
 LNV_INLINE LnvAppDesc lnv_app_desc_default(void)
@@ -103,12 +104,17 @@ LNV_INLINE LnvAppDesc lnv_app_desc_default(void)
     d.theme = NULL;
     d.theme_options = lnv_builtin_theme_options_default();
     d.prefs_flags = 0u;
+    d.single_instance = NULL;
     return d;
 }
 
 /**
  * Create the platform (SDL3) and the GPU device.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (desc->size too small),
+ * If `desc->single_instance` is non-NULL, acquires the lock before initializing SDL or GPU; when a
+ * primary instance is already running and forwarding succeeds, returns LNV_ERR_ALREADY_EXISTS with
+ * `*out_app = NULL` so main() can exit 0 cleanly (RFC-0032 §2.2).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (desc->size too small), LNV_ERR_ALREADY_EXISTS (secondary
+ *         single-instance forwarded to primary),
  *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_BUSY (an app or SDL3 platform exists),
  *         LNV_ERR_UNSUPPORTED (no platform backend with windows in this build, no display, or no GPU
  *         backend: the message says which), or the GPU device's error.

@@ -29,6 +29,8 @@
 #  endif
 #  include <windows.h>
 #  include <wchar.h>
+#elif defined(__APPLE__)
+#  include <TargetConditionals.h>
 #elif defined(__linux__)
 #  include <dlfcn.h>
 #  if !defined(__ANDROID__)
@@ -4580,6 +4582,35 @@ static void test_app_menu_native_contract(void)
     sfx_destroy(&f);
 }
 
+static void test_keep_awake_and_raise_sdl3(void)
+{
+    SdlFx f;
+    bool skipped = false;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    if (!sfx_init(&f, &skipped)) return;
+
+    LNV_CHECK_EQ_INT(lnv_platform_set_keep_awake(f.p, 99u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_DISPLAY));
+#if defined(_WIN32) || (defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX)
+    LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_SYSTEM));
+#elif defined(__linux__) && !defined(__ANDROID__)
+    LNV_CHECK_EQ_INT(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_SYSTEM), LNV_ERR_UNSUPPORTED);
+#endif
+    LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_OFF));
+
+    /* Leave DISPLAY active across destroy to exercise auto-release. */
+    LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_DISPLAY));
+
+    wd.width = 160;
+    wd.height = 120;
+    wd.title = "Raise Test";
+    LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_platform_window_raise(f.p, w, "test-token"));
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -4608,6 +4639,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.tray_sdl3_lifecycle", test_tray_sdl3_lifecycle},
     {"conformance.platform.outgoing_dnd_native_contract", test_outgoing_dnd_native_contract},
     {"conformance.platform.app_menu_native_contract", test_app_menu_native_contract},
+    {"conformance.platform.keep_awake_and_raise_sdl3", test_keep_awake_and_raise_sdl3},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif

@@ -60,6 +60,7 @@ const char *lnv_event_type_name(LnvEventType type)
     case LNV_EVENT_FILE_DIALOG: return "FILE_DIALOG";
     case LNV_EVENT_TRAY_ACTIVATED: return "TRAY_ACTIVATED";
     case LNV_EVENT_APP_MENU_ACTIVATED: return "APP_MENU_ACTIVATED";
+    case LNV_EVENT_OPEN_FILES: return "OPEN_FILES";
     case LNV_EVENT_GPU_DEVICE_LOST: return "GPU_DEVICE_LOST";
     case LNV_EVENT_GPU_DEVICE_RESTORED: return "GPU_DEVICE_RESTORED";
     default: return "UNKNOWN";

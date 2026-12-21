@@ -34,6 +34,9 @@
 #if defined(__APPLE__)
 #  include <CoreFoundation/CoreFoundation.h>
 #  include <TargetConditionals.h>
+#  if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+#    include <IOKit/pwr_mgt/IOPMLib.h>
+#  endif
 #endif
 #if defined(__linux__)
 #  include <dlfcn.h>
@@ -75,6 +78,12 @@ typedef struct LnvSdl_ {
     void *app_menu_state;
     LnvSystemPrefs last_sys_prefs;
     bool has_last_sys_prefs;
+#if defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    IOPMAssertionID keep_awake_id;
+    bool has_keep_awake_id;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    bool linux_ss_disabled;
+#endif
 #if !defined(_WIN32) && !defined(__APPLE__)
     LnvSdlClipSnapshot_ *active_clip_snap;
 #endif
@@ -2807,6 +2816,84 @@ static void lnv_sdl_app_menu_destroy(LnvPlatform *p)
 }
 #endif
 
+static LnvResult lnv_sdl_window_raise(LnvPlatform *p, LnvPlatformWindow *w, const char *activation_token)
+{
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    LNV_UNUSED(activation_token);
+    if (sw == NULL || sw->win == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "lnv_platform_window_raise: dead window");
+    }
+#if defined(_WIN32)
+    if (sw->hwnd != NULL && IsWindow(sw->hwnd)) {
+        if (IsIconic(sw->hwnd)) (void)ShowWindow(sw->hwnd, SW_RESTORE);
+        (void)SetForegroundWindow(sw->hwnd);
+    }
+#endif
+    if (!SDL_RaiseWindow(sw->win)) {
+        return lnv_sdl_fail_op_(p, "SDL_RaiseWindow");
+    }
+    return LNV_OK;
+}
+
+static LnvResult lnv_sdl_set_keep_awake(LnvPlatform *p, LnvKeepAwake kind)
+{
+    LnvSdl_ *s = lnv_sdl_(p);
+    LNV_UNUSED(s);
+#if defined(_WIN32)
+    {
+        EXECUTION_STATE st = ES_CONTINUOUS;
+        if (kind == LNV_KEEP_AWAKE_DISPLAY) st |= ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED;
+        else if (kind == LNV_KEEP_AWAKE_SYSTEM) st |= ES_SYSTEM_REQUIRED;
+        if (SetThreadExecutionState(st) == 0u) {
+            return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_set_keep_awake: SetThreadExecutionState failed");
+        }
+        return LNV_OK;
+    }
+#elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    if (s->has_keep_awake_id) {
+        (void)IOPMAssertionRelease(s->keep_awake_id);
+        s->keep_awake_id = 0;
+        s->has_keep_awake_id = false;
+    }
+    if (kind == LNV_KEEP_AWAKE_OFF) return LNV_OK;
+    {
+        CFStringRef type = (kind == LNV_KEEP_AWAKE_DISPLAY)
+                               ? kIOPMAssertionTypeNoDisplaySleep
+                               : kIOPMAssertionTypeNoIdleSleep;
+        IOPMAssertionID aid = 0;
+        IOReturn rc = IOPMAssertionCreateWithName(type, kIOPMAssertionLevelOn,
+                                                  CFSTR("Lunivect keep-awake"), &aid);
+        if (rc != kIOReturnSuccess) {
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_set_keep_awake: IOPMAssertionCreateWithName failed (%d)",
+                                      (int)rc);
+        }
+        s->keep_awake_id = aid;
+        s->has_keep_awake_id = true;
+        return LNV_OK;
+    }
+#elif defined(__linux__) && !defined(__ANDROID__)
+    if (kind == LNV_KEEP_AWAKE_SYSTEM) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_set_keep_awake: LNV_KEEP_AWAKE_SYSTEM requires login1 D-Bus inhibitor (not yet implemented)");
+    }
+    if (kind == LNV_KEEP_AWAKE_DISPLAY) {
+        if (!SDL_DisableScreenSaver()) return lnv_sdl_fail_op_(p, "SDL_DisableScreenSaver");
+        s->linux_ss_disabled = true;
+        return LNV_OK;
+    }
+    if (s->linux_ss_disabled) {
+        (void)SDL_EnableScreenSaver();
+        s->linux_ss_disabled = false;
+    }
+    return LNV_OK;
+#else
+    LNV_UNUSED(kind);
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_set_keep_awake: unsupported on this platform");
+#endif
+}
+
 static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     "sdl3",
     lnv_sdl_destroy,
@@ -2894,6 +2981,8 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     NULL,   /* set_app_menu_item_state */
     NULL,   /* app_menu_destroy */
 #endif
+    lnv_sdl_window_raise,
+    lnv_sdl_set_keep_awake,
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

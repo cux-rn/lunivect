@@ -1481,6 +1481,111 @@ LNV_API LnvResult lnv_platform_raw_input_inject(LnvPlatform *platform,
  */
 LNV_API LnvResult lnv_platform_window_set_back_intercept(LnvPlatformWindow *window, bool intercept);
 
+/* ==== Single-Instance Guard, Local IPC & Keep-Awake (RFC-0032, @stability experimental) ========== */
+
+typedef struct LnvSingleInstance LnvSingleInstance;
+
+#define LNV_SINGLE_INSTANCE_MAX_APP_ID_BYTES  128u
+#define LNV_SINGLE_INSTANCE_MAX_ARGC          64u
+#define LNV_SINGLE_INSTANCE_MAX_ARG_BYTES     4096u
+#define LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES   256u
+#define LNV_SINGLE_INSTANCE_MAX_MSG_BYTES     65536u
+#define LNV_SINGLE_INSTANCE_MAX_PENDING       16u
+
+/**
+ * Configuration for early two-phase single-instance acquisition (RFC-0032 §2.2).
+ * @stability experimental
+ */
+typedef struct LnvSingleInstanceDesc {
+    uint32_t size;               /* = sizeof(LnvSingleInstanceDesc) */
+    const char *app_id;          /* required: ASCII [A-Za-z0-9._-], 1..128 bytes */
+    int argc;                    /* caller's main() argc (optional; 0 if none) */
+    const char *const *argv;     /* UTF-8 argv (Windows callers pass GetCommandLineW-converted UTF-8) */
+    const char *working_dir;     /* optional UTF-8 cwd for resolving relative file paths */
+    uint32_t forward_timeout_ms; /* 0 = default (2000 ms), clamped to [100, 10000] */
+} LnvSingleInstanceDesc;
+
+/** Return default-initialized LnvSingleInstanceDesc. @stability experimental */
+LNV_INLINE LnvSingleInstanceDesc lnv_single_instance_desc_default(void)
+{
+    LnvSingleInstanceDesc d;
+    d.size = (uint32_t)sizeof(d);
+    d.app_id = NULL;
+    d.argc = 0;
+    d.argv = NULL;
+    d.working_dir = NULL;
+    d.forward_timeout_ms = 0u;
+    return d;
+}
+
+/**
+ * Acquire per-user single-instance lock WITHOUT initializing LnvPlatform, SDL, or GPU (RFC-0032 §2.2).
+ * Second instances read XDG_ACTIVATION_TOKEN (Wayland) / DESKTOP_STARTUP_ID (X11), forward
+ * argv/working_dir/token over internal local IPC, set `*out_is_primary = false` with
+ * `*out_handle = NULL`, and return LNV_OK so main() can exit within milliseconds.
+ *
+ * @thread owner thread of `ctx` (may be called at the very start of main()).
+ * @ownership Caller destroys `*out_handle` with lnv_single_instance_destroy.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_TIMEOUT,
+ *         LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_single_instance_acquire(LnvContext *ctx,
+                                              const LnvSingleInstanceDesc *desc,
+                                              LnvSingleInstance **out_handle,
+                                              bool *out_is_primary);
+
+/**
+ * Attach an LnvPlatform to begin dispatching LNV_EVENT_OPEN_FILES on the platform event loop (RFC-0032 §2.2).
+ * Messages received before attachment are queued in a bounded FIFO (max 16 messages; excess
+ * dropped with a warning log) and flushed after attachment.
+ * Pass `platform = NULL` to detach before destroying the platform.
+ *
+ * @thread owner thread
+ * @ownership Borrows `inst` and `platform`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_single_instance_attach_platform(LnvSingleInstance *inst,
+                                                      LnvPlatform *platform);
+
+/**
+ * Release the single-instance lock and stop the internal IPC listener. Accepts NULL.
+ * @thread owner thread (must detach from any attached platform first)
+ * @ownership Consumes `inst`.
+ * @return None.
+ * @stability experimental
+ */
+LNV_API void lnv_single_instance_destroy(LnvSingleInstance *inst);
+
+/**
+ * Raise/activate a window, honoring foreground-activation handoff when invoked from
+ * LNV_EVENT_OPEN_FILES (RFC-0032 §2.2).
+ * @thread owner thread
+ * @ownership Borrows `platform`, `window`, and nullable `activation_token`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_raise(LnvPlatform *platform,
+                                            LnvPlatformWindow *window,
+                                            const char *activation_token);
+
+/** OS idle / display keep-awake assertion kind (RFC-0032 §2.3). @stability experimental */
+typedef uint32_t LnvKeepAwake;
+#define LNV_KEEP_AWAKE_OFF     0u /* allow screensaver and system sleep (default) */
+#define LNV_KEEP_AWAKE_DISPLAY 1u /* keep display on (also keeps system awake) */
+#define LNV_KEEP_AWAKE_SYSTEM  2u /* prevent idle system sleep; display may turn off */
+
+/**
+ * Request or release an OS idle/display keep-awake assertion for this platform instance (RFC-0032 §2.3).
+ * Automatically released on lnv_platform_destroy.
+ * @thread owner thread
+ * @ownership Borrows `platform`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_set_keep_awake(LnvPlatform *platform, LnvKeepAwake kind);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_PLATFORM_H */
