@@ -2049,7 +2049,8 @@
         "lunivect/core/path.h",
         "lunivect/core/text.h",
         "lunivect/core/thread.h",
-        "lunivect/core/time.h"
+        "lunivect/core/time.h",
+        "lunivect/core/undo.h"
       ],
       "functions": [
         {
@@ -3449,6 +3450,84 @@
           "header": "lunivect/core/time.h",
           "signature": "LNV_API int64_t lnv_clock_map_to_h(const LnvClockMap *m, double x);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_undo_stack_create",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_create(LnvContext *ctx, const LnvUndoStackDesc *desc, LnvUndoStack **out_stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_destroy",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API void lnv_undo_stack_destroy(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_push",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_push(LnvUndoStack *stack, const LnvUndoCommandDesc *desc);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_undo",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_undo(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_redo",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_redo(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_begin_group",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_begin_group(LnvUndoStack *stack, const char *label_utf8);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_end_group",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_end_group(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_abort_group",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_abort_group(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_seal_merge",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API void lnv_undo_stack_seal_merge(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_set_clean",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_set_clean(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_clear",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_clear(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_state",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_state(const LnvUndoStack *stack, LnvUndoStateSnapshot *out_state);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_set_listener",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_set_listener(LnvUndoStack *stack, LnvUndoListenerFn fn, void *user);",
+          "stability": "experimental"
         }
       ],
       "types": [
@@ -3951,6 +4030,41 @@
           "name": "LnvClockMap",
           "header": "lunivect/core/time.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvUndoStack",
+          "header": "lunivect/core/undo.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUndoPushFlags",
+          "header": "lunivect/core/undo.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUndoCommandVtbl",
+          "header": "lunivect/core/undo.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUndoCommandDesc",
+          "header": "lunivect/core/undo.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUndoStateSnapshot",
+          "header": "lunivect/core/undo.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUndoListenerFn",
+          "header": "lunivect/core/undo.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUndoStackDesc",
+          "header": "lunivect/core/undo.h",
+          "stability": "experimental"
         }
       ],
       "constants": [
@@ -5561,6 +5675,42 @@
           "header": "lunivect/core/time.h",
           "value": "256",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_UNDO_MAX_GROUP_DEPTH",
+          "header": "lunivect/core/undo.h",
+          "value": "16u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UNDO_MAX_LABEL_BYTES",
+          "header": "lunivect/core/undo.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UNDO_DEFAULT_MAX_BYTES",
+          "header": "lunivect/core/undo.h",
+          "value": "(64u * 1024u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UNDO_DEFAULT_MAX_ENTRIES",
+          "header": "lunivect/core/undo.h",
+          "value": "4096u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UNDO_PUSH_EXECUTE",
+          "header": "lunivect/core/undo.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UNDO_PUSH_ALREADY_APPLIED",
+          "header": "lunivect/core/undo.h",
+          "value": "0x1u",
+          "stability": "experimental"
         }
       ]
     },
