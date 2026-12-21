@@ -716,6 +716,45 @@
         "src/D3D12MemAlloc.cpp"
       ],
       "tree_sha256": "ba12f26c857e2b0e9fc3ce108f0dc41f039c4b487ea9ac543083b341b26b5c09"
+    },
+    {
+      "name": "Android Game Development Kit (GameActivity + GameTextInput)",
+      "dir": "agdk",
+      "version": "game-activity 4.4.2 / game-text-input 4.3.1",
+      "upstream": "https://android.googlesource.com/platform/frameworks/opt/gamesdk",
+      "tag": "android-games-sdk-game-activity-release",
+      "commit": "abacb92361432e5c93a3f99729eb1247406cdbd5",
+      "spdx": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "reviewed": "2026-12-21: Apache-2.0 (LICENSE). Selected in RFC-0025 §1.1 & §10.1 (Accepted 2026-12-20, PR #324) for the Android platform backend compiled from source with NDK r30 + c++_static and 16 KB ELF page alignment. Upstream prefab-src symlinks are materialized as unmodified regular files.",
+      "modules": [
+        "platform (Android GameActivity + GameTextInput backend, RFC-0025, T7-AND-01)"
+      ],
+      "files": [
+        "LICENSE",
+        "include/common/gamesdk_common.h",
+        "src/common/system_utils.cpp",
+        "src/common/system_utils.h",
+        "game-activity/prefab-src/modules/game-activity/include/game-activity/GameActivity.h",
+        "game-activity/prefab-src/modules/game-activity/include/game-activity/GameActivityEvents.h",
+        "game-activity/prefab-src/modules/game-activity/include/game-activity/GameActivityLog.h",
+        "game-activity/prefab-src/modules/game-activity/include/game-activity/native_app_glue/android_native_app_glue.h",
+        "game-activity/prefab-src/modules/game-activity/src/game-activity/GameActivity.cpp",
+        "game-activity/prefab-src/modules/game-activity/src/game-activity/GameActivityEvents.cpp",
+        "game-activity/prefab-src/modules/game-activity/src/game-activity/GameActivityEvents_internal.h",
+        "game-activity/prefab-src/modules/game-activity/src/game-activity/native_app_glue/android_native_app_glue.c",
+        "game-text-input/prefab-src/modules/game-text-input/include/game-text-input/gametextinput.h",
+        "game-text-input/prefab-src/modules/game-text-input/src/game-text-input/gametextinput.cpp",
+        "game-activity/src/main/java/com/google/androidgamesdk/GameActivity.java",
+        "game-text-input/src/main/java/com/google/androidgamesdk/gametextinput/GameTextInput.java",
+        "game-text-input/src/main/java/com/google/androidgamesdk/gametextinput/InputConnection.java",
+        "game-text-input/src/main/java/com/google/androidgamesdk/gametextinput/Listener.java",
+        "game-text-input/src/main/java/com/google/androidgamesdk/gametextinput/Settings.java",
+        "game-text-input/src/main/java/com/google/androidgamesdk/gametextinput/State.java"
+      ],
+      "tree_sha256": "18de72934f6e71d3f9edf50393b6df38d101b41a5515c7e12875069ffe21d818"
     }
   ],
   "shared_notices": [

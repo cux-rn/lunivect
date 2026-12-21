@@ -560,18 +560,28 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
         d = *desc;
     }
     if (d.backend == LNV_PLATFORM_BACKEND_AUTO) {
-#if defined(LNV_PLATFORM_HAS_SDL3)
+#if defined(LNV_PLATFORM_HAS_ANDROID)
+        d.backend = LNV_PLATFORM_BACKEND_ANDROID;
+#elif defined(LNV_PLATFORM_HAS_SDL3)
         d.backend = LNV_PLATFORM_BACKEND_SDL3;
 #else
         d.backend = LNV_PLATFORM_BACKEND_HOST;
 #endif
     }
-    if (d.backend != LNV_PLATFORM_BACKEND_SDL3 && d.backend != LNV_PLATFORM_BACKEND_HOST) {
+    if (d.backend != LNV_PLATFORM_BACKEND_SDL3 &&
+        d.backend != LNV_PLATFORM_BACKEND_HOST &&
+        d.backend != LNV_PLATFORM_BACKEND_ANDROID) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: unknown backend %u", fn, (unsigned)d.backend);
     }
 #if !defined(LNV_PLATFORM_HAS_SDL3)
     if (d.backend == LNV_PLATFORM_BACKEND_SDL3) {
         return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "%s: the SDL3 backend is not built here (LNV_PLATFORM_SDL3)", fn);
+    }
+#endif
+#if !defined(LNV_PLATFORM_HAS_ANDROID)
+    if (d.backend == LNV_PLATFORM_BACKEND_ANDROID) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                "%s: the Android backend is not built here (LNV_PLATFORM_ANDROID)", fn);
     }
 #endif
     if (d.host != NULL && d.backend != LNV_PLATFORM_BACKEND_HOST) {
@@ -642,6 +652,10 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
     }
 #if defined(LNV_PLATFORM_HAS_SDL3)
     if (d.backend == LNV_PLATFORM_BACKEND_SDL3) r = lnv_platform_sdl3_init_(p, &d);
+    else
+#endif
+#if defined(LNV_PLATFORM_HAS_ANDROID)
+    if (d.backend == LNV_PLATFORM_BACKEND_ANDROID) r = lnv_platform_android_init_(p, &d);
     else
 #endif
         r = lnv_platform_host_init_(p);
@@ -1019,6 +1033,11 @@ LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, Ln
     *out_surface = window->surface;
     if (!lnv_native_surface_is_valid(out_surface)) {
         memset(out_surface, 0, sizeof(*out_surface));
+        if (window->platform->kind == LNV_PLATFORM_BACKEND_ANDROID) {
+            return lnv_platform_fail_(window->platform, LNV_ERR_BUSY,
+                                      "lnv_platform_window_native_surface: window %u surface temporarily unavailable",
+                                      (unsigned)window->id);
+        }
         return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_window_native_surface: window %u has no native surface Lunivect can render to",
                                   (unsigned)window->id);

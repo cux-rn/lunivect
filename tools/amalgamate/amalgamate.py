@@ -48,7 +48,7 @@ PROFILES = {
 PUBLIC = {
     "core": ["include/lunivect/core.h"],
     "image": ["include/lunivect/image.h"],
-    "platform": ["include/lunivect/platform.h"],
+    "platform": ["include/lunivect/platform.h", "include/lunivect/platform_android.h"],
     "gpu": ["include/lunivect/gpu.h", "include/lunivect/backend/gpu.h"],
     "render2d": ["include/lunivect/render2d.h"],
     "text": ["include/lunivect/text.h"],
@@ -166,6 +166,7 @@ def cmake_sources(module, modules):
     elif module == "platform":
         items.append(("src/platform/raw_input_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/clipboard_win32.c", "defined(_WIN32)"))
+        items.append(("src/platform/backend_android.c", None))
     elif module == "text":
         items.append(("src/text/platform_macos.c", "defined(__APPLE__)"))
         items.append(("src/text/platform_linux.c", "defined(__linux__) && !defined(__ANDROID__)"))

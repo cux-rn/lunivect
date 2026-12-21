@@ -51,7 +51,7 @@ import not_implemented  # noqa: E402  (check 9)
 import check_abi  # noqa: E402  (check 12)
 import known_issues  # noqa: E402  (check 15)
 
-SKIP_DIRS = {".git", ".claude", "build", "out", "node_modules", "__pycache__"}
+SKIP_DIRS = {".git", ".claude", "build", "out", "node_modules", "__pycache__", ".cxx", ".gradle"}
 # Vendored upstream code lives in third_party/<dir>/ and is checked by tools/deps/deps.py instead;
 # files directly in third_party/ (manifest, CMake, glue) are ours and are checked here.
 VENDOR_ROOT = "third_party"

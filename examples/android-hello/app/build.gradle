@@ -1,0 +1,86 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'org.lunivect.hello'
+    compileSdk 34
+    ndkVersion '30.0.16248370'
+
+    defaultConfig {
+        applicationId 'org.lunivect.hello'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0'
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+
+        externalNativeBuild {
+            cmake {
+                targets 'lnv_android_hello'
+                arguments '-DANDROID_STL=c++_static',
+                          '-DLNV_ANDROID_NDK_CHECK=ON',
+                          '-DLNV_BUILD_TESTS=OFF',
+                          '-DLNV_BUILD_EXAMPLES=OFF',
+                          '-DLNV_BUILD_BENCHMARKS=OFF',
+                          '-DLNV_BUILD_SHARED=OFF',
+                          '-DLNV_ENABLE_AUDIO=OFF',
+                          '-DLNV_ENABLE_MEDIA=OFF',
+                          '-DLNV_ENABLE_TEXT=ON',
+                          '-DLNV_ENABLE_UI=ON',
+                          '-DLNV_ENABLE_LAYOUT=OFF',
+                          '-DLNV_ENABLE_GAME2D=OFF',
+                          '-DLNV_ENABLE_RENDER3D=OFF',
+                          '-DLNV_ENABLE_SCENE3D=OFF',
+                          '-DLNV_ENABLE_MODEL_IMPORT=OFF',
+                          '-DLNV_GPU_VULKAN=ON',
+                          '-DLNV_GPU_GLES3=ON'
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs = [
+                'src/main/java',
+                '../../../third_party/agdk/game-activity/src/main/java',
+                '../../../third_party/agdk/game-text-input/src/main/java'
+            ]
+        }
+    }
+
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'androidx.core:core:1.9.0'
+    implementation 'androidx.annotation:annotation:1.3.0'
+}
