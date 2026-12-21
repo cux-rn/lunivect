@@ -361,6 +361,8 @@ bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
 /* Internal quiet probe for LnvApp startup (not LNV_API): returns true when a window-independent
  * native display handle exists; false silently without setting last_error or logging ERROR. */
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
+/* Internal hook for LnvApp (not LNV_API): acknowledge synchronous Android surface/background handshakes. */
+void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 LNV_EXTERN_C_END
 
 /* Internal locale helpers (src/platform/locale.c; not public ABI; unit-tested & fuzzed, KI-297). */
@@ -412,6 +414,12 @@ LnvResult lnv_system_prefs_android_jni_(void *jni_env, void *context, LnvSystemP
 
 /* ---- Backends ---------------------------------------------------------------------------------- */
 LnvResult lnv_platform_host_init_(LnvPlatform *p);
+#if defined(LNV_PLATFORM_HAS_ANDROID)
+typedef void (*LnvAndroidMainFn_)(void *game_activity, const void *saved_state, size_t saved_state_size);
+LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc);
+void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t saved_state_size,
+                                  LnvAndroidMainFn_ main_fn);
+#endif
 #if defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_TEST_PLATFORM_SDL3)
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc);
 #  if defined(__APPLE__)

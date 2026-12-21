@@ -835,7 +835,8 @@ if(TARGET Lunivect::Layout)
     else()
         target_compile_definitions(lnv_layout_runtime_tests PRIVATE
             LNV_LAYOUT_TEST_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf"
-            LNV_LAYOUT_DEMO_DIR="${CMAKE_SOURCE_DIR}/examples/layout-demo")
+            LNV_LAYOUT_DEMO_DIR="${CMAKE_SOURCE_DIR}/examples/layout-demo"
+            LNV_LAYOUT_FUZZ_CORPUS_DIR="${CMAKE_SOURCE_DIR}/tests/fuzz/corpus/layout_binary")
     endif()
     if(LNV_GPU_D3D11)
         target_compile_definitions(lnv_layout_runtime_tests PRIVATE LNV_TEST_D3D11=1)
@@ -1204,7 +1205,8 @@ if(LNV_BUILD_SHARED)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/render2d.h")
     endif()
     if(LNV_ENABLE_PLATFORM)
-        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/platform.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/platform.h"
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/platform_android.h")
     endif()
     if(LNV_ENABLE_IMAGE)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/image.h")

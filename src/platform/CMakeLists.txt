@@ -26,6 +26,8 @@ if(TARGET SDL3::SDL3-static)
         list(APPEND LNV_PLATFORM_SOURCES system_prefs_linux.c)
     endif()
 endif()
+# Android GameActivity backend (non-Android builds compile the UNSUPPORTED stub in backend_android.c).
+list(APPEND LNV_PLATFORM_SOURCES backend_android.c)
 list(TRANSFORM LNV_PLATFORM_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_PLATFORM_SOURCES ${LNV_PLATFORM_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 
@@ -48,6 +50,10 @@ function(lnv_platform_setup target sdl_link)
             target_link_libraries(${target} PRIVATE "-framework AppKit" "-framework CoreFoundation" "-weak_framework UniformTypeIdentifiers")
         endif()
     endif()
+    if(ANDROID AND TARGET lnv_agdk)
+        target_compile_definitions(${target} PRIVATE LNV_PLATFORM_HAS_ANDROID=1)
+        target_link_libraries(${target} PRIVATE lnv_agdk android log)
+    endif()
 endfunction()
 
 add_library(lunivect_platform STATIC ${LNV_PLATFORM_SOURCES})
@@ -56,6 +62,19 @@ set_target_properties(lunivect_platform PROPERTIES EXPORT_NAME Platform OUTPUT_N
 target_link_libraries(lunivect_platform PUBLIC Lunivect::Core)
 lnv_platform_setup(lunivect_platform "$<BUILD_INTERFACE:SDL3::SDL3-static>;$<INSTALL_INTERFACE:SDL3::SDL3-static>")
 lnv_apply_defaults(lunivect_platform)
+
+if(ANDROID AND TARGET lnv_agdk)
+    option(LNV_ANDROID_DEFAULT_ENTRY "Build Lunivect::AndroidEntry exporting GameActivity_onCreate" ON)
+    if(LNV_ANDROID_DEFAULT_ENTRY)
+        add_library(lunivect_android_entry STATIC backend_android_entry.c)
+        add_library(Lunivect::AndroidEntry ALIAS lunivect_android_entry)
+        target_compile_definitions(lunivect_android_entry PRIVATE LNV_PLATFORM_HAS_ANDROID=1)
+        target_link_libraries(lunivect_android_entry PUBLIC Lunivect::Platform PRIVATE lnv_agdk)
+        lnv_apply_defaults(lunivect_android_entry)
+        install(TARGETS lunivect_android_entry EXPORT LunivectTargets
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    endif()
+endif()
 
 install(TARGETS lunivect_platform EXPORT LunivectTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

@@ -2007,6 +2007,553 @@ static void test_qa_load_uri_sets_last_error_and_diag_get_zeros(void)
     LNV_CHECK(d.message == NULL);
     LNV_CHECK_EQ_U64(d.line, 0u);
 
+    lnv_layout_doc_release(doc);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_fuzz_when_sync_recursion_guard(void)
+{
+    /* Reproduces the Fuzz smoke 1/4 stack overflow (KI-299):
+     * a `when` node whose child installs a TWO_WAY binding and then sets a literal value on the
+     * same property triggers dep_model_changed_cb_ -> when_sync_ -> inst_build_node_ infinitely. */
+#if defined(LNV_LAYOUT_FUZZ_CORPUS_DIR)
+    static const char k_seed_path[] = LNV_LAYOUT_FUZZ_CORPUS_DIR "/when_sync_recursion_crash.bin";
+    FILE *fp = fopen(k_seed_path, "rb");
+    uint8_t *buf = NULL;
+    long sz = 0;
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvValue v;
+    LnvResult r;
+
+    LNV_REQUIRE(fp != NULL);
+    LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
+    sz = ftell(fp);
+    LNV_REQUIRE(sz > 0 && sz <= 131072);
+    LNV_REQUIRE(fseek(fp, 0, SEEK_SET) == 0);
+    buf = (uint8_t *)malloc((size_t)sz);
+    LNV_REQUIRE(buf != NULL);
+    LNV_REQUIRE(fread(buf, 1u, (size_t)sz, fp) == (size_t)sz);
+    fclose(fp);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_INT32;
+    v.u.i = 2;
+    LNV_CHECK_OK(lnv_store_set(st, "count", &v));
+    LNV_CHECK_OK(lnv_store_set(st, "items.count", &v));
+    LNV_CHECK_OK(lnv_store_set(st, "sel", &v));
+    v.type = LNV_VALUE_STRING;
+    v.u.str.ptr = "fuzz";
+    v.u.str.len = 4u;
+    LNV_CHECK_OK(lnv_store_set(st, "title", &v));
+    LNV_CHECK_OK(lnv_store_set(st, "items[0].name", &v));
+    LNV_CHECK_OK(lnv_store_set(st, "items[1].name", &v));
+
+    /* Match fuzz_layout_binary.c step 2: repair total_size [12..16) and CRC32C [24..28) so the
+     * test reliably penetrates into instantiation/bindings even when the raw fuzz seed mutates
+     * the container header. */
+    if (sz >= 64) {
+        uint32_t crc = 0xFFFFFFFFu;
+        size_t i;
+        buf[12] = (uint8_t)((uint32_t)sz & 0xFFu);
+        buf[13] = (uint8_t)(((uint32_t)sz >> 8) & 0xFFu);
+        buf[14] = (uint8_t)(((uint32_t)sz >> 16) & 0xFFu);
+        buf[15] = (uint8_t)(((uint32_t)sz >> 24) & 0xFFu);
+        buf[24] = buf[25] = buf[26] = buf[27] = 0u;
+        for (i = 0u; i < (size_t)sz; ++i) {
+            int b;
+            crc ^= (uint32_t)buf[i];
+            for (b = 0; b < 8; ++b) {
+                uint32_t mask = (uint32_t)(-(int32_t)(crc & 1u));
+                crc = (crc >> 1) ^ (0x82F63B78u & mask);
+            }
+        }
+        crc = ~crc;
+        buf[24] = (uint8_t)(crc & 0xFFu);
+        buf[25] = (uint8_t)((crc >> 8) & 0xFFu);
+        buf[26] = (uint8_t)((crc >> 16) & 0xFFu);
+        buf[27] = (uint8_t)((crc >> 24) & 0xFFu);
+    }
+
+    r = lnv_layout_load_binary(ctx, buf, (size_t)sz, NULL, &doc, &diags);
+    lnv_layout_diag_list_destroy(diags);
+    LNV_REQUIRE(r == LNV_OK && doc != NULL);
+    {
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        LnvLayoutInstance *inst = NULL;
+        idesc.model = lnv_store_model(st);
+        if (lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK && inst != NULL) {
+            step_ui_(ui, 640.0f, 480.0f, 16 * LNV_NS_PER_MS);
+            (void)lnv_layout_apply_patch(inst, doc, NULL);
+            lnv_layout_instance_destroy(inst);
+        }
+        lnv_layout_doc_release(doc);
+    }
+
+    free(buf);
+    lnv_store_destroy(st);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+#endif
+}
+
+typedef struct Ki299WarnCapture_ {
+    uint32_t warn_count;
+    bool     saw_doc_name;
+    char     last_msg[256];
+} Ki299WarnCapture_;
+
+static void ki299_log_write_(void *user, const LnvLogRecord *record)
+{
+    Ki299WarnCapture_ *cap = (Ki299WarnCapture_ *)user;
+    if (cap == NULL || record == NULL || record->message == NULL) return;
+    if (record->level == LNV_LOG_WARN) {
+        size_t n = strlen(record->message);
+        cap->warn_count++;
+        if (n >= sizeof(cap->last_msg)) n = sizeof(cap->last_msg) - 1u;
+        memcpy(cap->last_msg, record->message, n);
+        cap->last_msg[n] = '\0';
+        if (strstr(record->message, "res://cycle.lnvl") != NULL) cap->saw_doc_name = true;
+    }
+}
+
+static void ki299_register_widgets_(LnvUi *ui)
+{
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) == LNV_OK);
+}
+
+static LnvLayoutDoc *ki299_load_doc_(LnvContext *ctx, const char *src, const LnvLayoutLoadDesc *ld, const char *label)
+{
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvResult r = lnv_layout_load_text(ctx, src, strlen(src), ld, &doc, &diags);
+    if (r != LNV_OK && diags != NULL) {
+        LnvLayoutDiag d;
+        if (lnv_layout_diag_get(diags, 0u, &d) == LNV_OK) {
+            fprintf(stderr, "%s diag: %s (line %u): %s\n", label, d.code ? d.code : "",
+                    (unsigned)d.line, d.message ? d.message : "");
+        }
+    }
+    lnv_layout_diag_list_destroy(diags);
+    if (r != LNV_OK) return NULL;
+    return doc;
+}
+
+static void test_ki299_when_self_deactivate(void)
+{
+    /* when(cond) whose child two-way-binds cond and immediately writes false must finish with
+     * cond == false and no mounted child subtree (not stale when_active == true). */
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    id = \"root\";\n"
+        "    { Column;\n"
+        "        id = \"gated\";\n"
+        "        when = bind \"cond\";\n"
+        "        { CheckBox;\n"
+        "            id = \"cb\";\n"
+        "            checked = bind { \"cond\", mode = \"twoway\" };\n"
+        "            checked = false;\n"
+        "        };\n"
+        "    };\n"
+        "}\n";
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvValue v;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    ki299_register_widgets_(ui);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    v = mk_bool_(true);
+    LNV_CHECK_OK(lnv_store_set(st, "cond", &v));
+
+    doc = ki299_load_doc_(ctx, k_src, NULL, "when_self");
+    LNV_CHECK(doc != NULL);
+    if (doc == NULL) { lnv_store_destroy(st); lnv_ui_destroy(ui); lnv_context_destroy(ctx); return; }
+
+    idesc.model = lnv_store_model(st);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+    LNV_CHECK_OK(lnv_store_get(st, "cond", &v));
+    LNV_CHECK(v.type == LNV_VALUE_BOOL && !v.u.b);
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "root/gated")));
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "root/gated/cb")));
+
+    /* Flip cond back to true: child builds, writes false, and deferred sync must unmount it. */
+    v = mk_bool_(true);
+    LNV_CHECK_OK(lnv_store_set(st, "cond", &v));
+    LNV_CHECK_OK(lnv_store_get(st, "cond", &v));
+    LNV_CHECK(v.type == LNV_VALUE_BOOL && !v.u.b);
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "root/gated")));
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "root/gated/cb")));
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_store_destroy(st);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+typedef struct Ki299SingleNotifyModel_ {
+    LnvModel         base;
+    LnvModel        *inner;
+    LnvModelChangedFn cb_count;
+    void            *user_count;
+    uint64_t         tok_count;
+} Ki299SingleNotifyModel_;
+
+static LnvResult snm_get_(LnvModel *m, const char *path, LnvValue *out)
+{
+    Ki299SingleNotifyModel_ *s = (Ki299SingleNotifyModel_ *)m;
+    return s->inner->vtbl->get(s->inner, path, out);
+}
+
+static LnvResult snm_set_(LnvModel *m, const char *path, const LnvValue *val)
+{
+    Ki299SingleNotifyModel_ *s = (Ki299SingleNotifyModel_ *)m;
+    LnvResult r = s->inner->vtbl->set(s->inner, path, val);
+    if (r == LNV_OK && strcmp(path, "items.count") == 0 && s->cb_count != NULL) {
+        s->cb_count(s->user_count, path);
+    }
+    return r;
+}
+
+static LnvResult snm_sub_(LnvModel *m, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_tok)
+{
+    Ki299SingleNotifyModel_ *s = (Ki299SingleNotifyModel_ *)m;
+    if (strcmp(path, "items.count") == 0) {
+        s->cb_count = fn;
+        s->user_count = user;
+        s->tok_count = 1u;
+        *out_tok = 1u;
+        return LNV_OK;
+    }
+    return s->inner->vtbl->subscribe(s->inner, path, fn, user, out_tok);
+}
+
+static void snm_unsub_(LnvModel *m, uint64_t tok)
+{
+    Ki299SingleNotifyModel_ *s = (Ki299SingleNotifyModel_ *)m;
+    if (tok == 1u) {
+        s->cb_count = NULL;
+        s->user_count = NULL;
+        s->tok_count = 0u;
+        return;
+    }
+    s->inner->vtbl->unsubscribe(s->inner, tok);
+}
+
+static void test_ki299_repeat_count_reentry(void)
+{
+    /* Repeat whose item mutates items.count during repeat_sync_ must drain to the final count.
+     * Uses a single-notification wrapper model so Repeat isn't accidentally saved by a duplicate
+     * prefix notification from LnvStore for both "items" and "items.count". */
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    id = \"root\";\n"
+        "    { Repeat;\n"
+        "        items = bind \"items\";\n"
+        "        { Slider;\n"
+        "            min = 0;\n"
+        "            max = 10;\n"
+        "            value = bind { \"items.count\", mode = \"twoway\" };\n"
+        "            value = 1;\n"
+        "        };\n"
+        "    };\n"
+        "}\n";
+    static const LnvModelVtbl k_snm_vtbl = {
+        (uint32_t)sizeof(LnvModelVtbl), snm_get_, snm_set_, snm_sub_, snm_unsub_
+    };
+    Ki299SingleNotifyModel_ snm;
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvNode root;
+    LnvValue v;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    ki299_register_widgets_(ui);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    v = mk_i32_(0);
+    LNV_CHECK_OK(lnv_store_set(st, "items.count", &v));
+
+    memset(&snm, 0, sizeof(snm));
+    snm.base.vtbl = &k_snm_vtbl;
+    snm.inner = lnv_store_model(st);
+
+    doc = ki299_load_doc_(ctx, k_src, NULL, "repeat_reentry");
+    LNV_CHECK(doc != NULL);
+    if (doc == NULL) { lnv_store_destroy(st); lnv_ui_destroy(ui); lnv_context_destroy(ctx); return; }
+
+    idesc.model = &snm.base;
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+    root = lnv_layout_instance_root(inst);
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root), 0u);
+
+    /* Raising items.count to 3 builds item 0, which writes items.count = 1 via two-way binding.
+     * After deferred sync drains, child count MUST match final items.count (1), not 3. */
+    v = mk_i32_(3);
+    LNV_CHECK_OK(snm_set_(&snm.base, "items.count", &v));
+    LNV_CHECK_OK(lnv_store_get(st, "items.count", &v));
+    LNV_CHECK((v.type == LNV_VALUE_INT32 && v.u.i == 1) ||
+              (v.type == LNV_VALUE_FLOAT && fabsf(v.u.f - 1.0f) < 0.01f));
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root), 1u);
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_store_destroy(st);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_ki299_nested_when_uaf_guard(void)
+{
+    /* Cross-node re-entrancy:
+     * when B(cond_b) { when A(cond_a) { CheckBox <-> cond_b = false } }
+     * Activating A destroys B (and A itself) synchronously unless structural sync is queued. */
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    id = \"root\";\n"
+        "    { Column;\n"
+        "        id = \"b\";\n"
+        "        when = bind \"cond_b\";\n"
+        "        { Column;\n"
+        "            id = \"a\";\n"
+        "            when = bind \"cond_a\";\n"
+        "            { CheckBox;\n"
+        "                id = \"cb\";\n"
+        "                checked = bind { \"cond_b\", mode = \"twoway\" };\n"
+        "                checked = false;\n"
+        "            };\n"
+        "        };\n"
+        "    };\n"
+        "}\n";
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvValue v;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    ki299_register_widgets_(ui);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    v = mk_bool_(true);
+    LNV_CHECK_OK(lnv_store_set(st, "cond_b", &v));
+    v = mk_bool_(false);
+    LNV_CHECK_OK(lnv_store_set(st, "cond_a", &v));
+
+    doc = ki299_load_doc_(ctx, k_src, NULL, "nested_when");
+    LNV_CHECK(doc != NULL);
+    if (doc == NULL) { lnv_store_destroy(st); lnv_ui_destroy(ui); lnv_context_destroy(ctx); return; }
+
+    idesc.model = lnv_store_model(st);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+    LNV_CHECK(!lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "root/b")));
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "root/b/a")));
+
+    /* Trigger when_sync_(A) -> CheckBox sets cond_b = false -> B must deactivate without UAF. */
+    v = mk_bool_(true);
+    LNV_CHECK_OK(lnv_store_set(st, "cond_a", &v));
+    LNV_CHECK_OK(lnv_store_get(st, "cond_b", &v));
+    LNV_CHECK(v.type == LNV_VALUE_BOOL && !v.u.b);
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "root/b")));
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "root/b/a")));
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_store_destroy(st);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_ki299_cycle_cap_warn(void)
+{
+    /* True toggle cycle in pure .lnvl + LnvStore (B ordered before A):
+     *   A mounts on x==true  -> writes x=false (queues A), y=true (queues B) -> [A, B]
+     *   Pop A: x==false -> unmounts A; Pop B: y==true -> mounts B -> writes y=false, x=true -> [B, A]
+     *   Pop B: y==false -> unmounts B; Pop A: x==true -> mounts A -> ...
+     * The deferred sync queue must stop at the 4096-step cap, emit WARN naming the layout doc,
+     * leave the instance valid with no leak, and destroy cleanly. */
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    id = \"root\";\n"
+        "    { Column;\n"
+        "        id = \"b\";\n"
+        "        when = bind \"y\";\n"
+        "        { CheckBox; checked = bind { \"y\", mode = \"twoway\" }; checked = false; };\n"
+        "        { CheckBox; checked = bind { \"x\", mode = \"twoway\" }; checked = true; };\n"
+        "    };\n"
+        "    { Column;\n"
+        "        id = \"a\";\n"
+        "        when = bind \"x\";\n"
+        "        { CheckBox; checked = bind { \"x\", mode = \"twoway\" }; checked = false; };\n"
+        "        { CheckBox; checked = bind { \"y\", mode = \"twoway\" }; checked = true; };\n"
+        "    };\n"
+        "}\n";
+    Ki299WarnCapture_ cap;
+    LnvLogSink sink = lnv_log_sink_init();
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvValue v;
+
+    memset(&cap, 0, sizeof(cap));
+    sink.write = ki299_log_write_;
+    sink.user = &cap;
+    sink.min_level = LNV_LOG_WARN;
+    cd.log = &sink;
+    ld.source_name = "res://cycle.lnvl";
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    ki299_register_widgets_(ui);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    v = mk_bool_(true);
+    LNV_CHECK_OK(lnv_store_set(st, "x", &v));
+    v = mk_bool_(false);
+    LNV_CHECK_OK(lnv_store_set(st, "y", &v));
+
+    doc = ki299_load_doc_(ctx, k_src, &ld, "cycle");
+    LNV_CHECK(doc != NULL);
+    if (doc == NULL) { lnv_store_destroy(st); lnv_ui_destroy(ui); lnv_context_destroy(ctx); return; }
+
+    idesc.model = lnv_store_model(st);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+    LNV_CHECK(cap.warn_count > 0u);
+    LNV_CHECK(cap.saw_doc_name);
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_store_destroy(st);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_ki299_prop_cb_sync_guard(void)
+{
+    /* Verify PROP/TR callbacks cannot trigger synchronous UAF:
+     * 1) Attempt a single widget property with both a one-way bind to src and a two-way bind to flag.
+     * 2) Valid when(flag) { CheckBox { checked = bind "src" } } flushes cleanly via dirty_bindings and
+     *    tears down cleanly when flag becomes false (under ASan/LSan). */
+    static const char k_dual_src[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    id = \"root\";\n"
+        "    { Column;\n"
+        "        id = \"gated\";\n"
+        "        when = bind \"flag\";\n"
+        "        { CheckBox;\n"
+        "            id = \"cb\";\n"
+        "            checked = bind \"src\";\n"
+        "            checked = bind { \"flag\", mode = \"twoway\" };\n"
+        "        };\n"
+        "    };\n"
+        "}\n";
+    static const char k_valid_src[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    id = \"root\";\n"
+        "    { Column;\n"
+        "        id = \"gated\";\n"
+        "        when = bind \"flag\";\n"
+        "        { CheckBox;\n"
+        "            id = \"cb\";\n"
+        "            checked = bind \"src\";\n"
+        "        };\n"
+        "    };\n"
+        "}\n";
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvValue v;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    ki299_register_widgets_(ui);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    v = mk_bool_(true);
+    LNV_CHECK_OK(lnv_store_set(st, "flag", &v));
+    v = mk_bool_(false);
+    LNV_CHECK_OK(lnv_store_set(st, "src", &v));
+
+    /* If dual binding parses, instantiating and mutating src must remain memory-safe. */
+    doc = ki299_load_doc_(ctx, k_dual_src, NULL, "prop_cb_dual");
+    if (doc != NULL) {
+        idesc.model = lnv_store_model(st);
+        if (lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK) {
+            v = mk_bool_(true);
+            LNV_CHECK_OK(lnv_store_set(st, "src", &v));
+            step_ui_(ui, 400.0f, 300.0f, 16000000);
+            lnv_layout_instance_destroy(inst);
+            inst = NULL;
+        }
+        lnv_layout_doc_release(doc);
+        doc = NULL;
+    }
+
+    v = mk_bool_(true);
+    LNV_CHECK_OK(lnv_store_set(st, "flag", &v));
+    v = mk_bool_(false);
+    LNV_CHECK_OK(lnv_store_set(st, "src", &v));
+
+    doc = ki299_load_doc_(ctx, k_valid_src, NULL, "prop_cb_valid");
+    LNV_CHECK(doc != NULL);
+    if (doc != NULL) {
+        LnvNode cb;
+        idesc = lnv_layout_instantiate_desc_default();
+        idesc.model = lnv_store_model(st);
+        LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+        cb = lnv_ui_find(ui, (LnvNode){0}, "root/gated/cb");
+        LNV_CHECK(!lnv_node_is_null(cb));
+        v = mk_bool_(true);
+        LNV_CHECK_OK(lnv_store_set(st, "src", &v));
+        step_ui_(ui, 400.0f, 300.0f, 32000000);
+        LNV_CHECK(lnv_node_get_bool(ui, cb, LNV_PROP_CHECKED));
+        v = mk_bool_(false);
+        LNV_CHECK_OK(lnv_store_set(st, "flag", &v));
+        LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "root/gated")));
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(doc);
+    }
+
+    lnv_store_destroy(st);
+    lnv_ui_destroy(ui);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
     lnv_context_destroy(ctx);
 }
@@ -2025,5 +2572,11 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.qa_callback_reentry_destroy_patch_set_model", test_qa_callback_reentry_destroy_patch_set_model },
     { "layout.runtime.qa_nested_component_root_params_scope_and_no_leak", test_qa_nested_component_root_params_scope_and_no_leak },
     { "layout.runtime.qa_load_uri_sets_last_error_and_diag_get_zeros", test_qa_load_uri_sets_last_error_and_diag_get_zeros },
+    { "layout.runtime.fuzz_when_sync_recursion_guard", test_fuzz_when_sync_recursion_guard },
+    { "layout.runtime.ki299_when_self_deactivate", test_ki299_when_self_deactivate },
+    { "layout.runtime.ki299_repeat_count_reentry", test_ki299_repeat_count_reentry },
+    { "layout.runtime.ki299_nested_when_uaf_guard", test_ki299_nested_when_uaf_guard },
+    { "layout.runtime.ki299_cycle_cap_warn", test_ki299_cycle_cap_warn },
+    { "layout.runtime.ki299_prop_cb_sync_guard", test_ki299_prop_cb_sync_guard },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

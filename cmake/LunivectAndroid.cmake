@@ -29,3 +29,6 @@ if(NOT _lnv_ndk_major STREQUAL "${LNV_ANDROID_NDK_MAJOR}")
 else()
     message(STATUS "Android NDK ${_lnv_ndk_revision}")
 endif()
+
+# RFC-0025 §10.1: enforce 16 KB ELF PT_LOAD alignment on all Android shared libraries & executables.
+add_link_options("-Wl,-z,max-page-size=16384")
