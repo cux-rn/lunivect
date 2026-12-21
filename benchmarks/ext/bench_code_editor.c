@@ -26,9 +26,11 @@ int main(void)
     char *doc;
     size_t i;
     LnvCodeBuf buf;
-    int64_t t0, t1, t2, t3, t4, t5;
+    LnvCodeHighlightCache hlc;
+    int64_t t0, t1, t2, t3, t4, t5, t6, t7;
     uint64_t mid, ls = 0u;
-    double open_ms, ins_ms, del_ms, seek_ms;
+    uint32_t mid_line = 0u;
+    double open_ms, ins_ms, del_ms, nl_hl_ms, seek_ms;
     LnvResult r;
 
     doc = (char *)malloc(total_bytes);
@@ -76,9 +78,32 @@ int main(void)
         return 1;
     }
 
+    r = lnv_code_hl_cache_init(&hlc, lnv_default_allocator());
+    if (r != LNV_OK || lnv_code_hl_cache_resize(&hlc, lnv_code_buf_line_count(&buf)) != LNV_OK ||
+        lnv_code_buf_offset_to_line(&buf, mid, &mid_line) != LNV_OK) {
+        fprintf(stderr, "bench_code_editor: hl_cache setup failed\n");
+        lnv_code_hl_cache_destroy(&hlc);
+        lnv_code_buf_destroy(&buf);
+        return 1;
+    }
+    t6 = lnv_time_now_ns();
+    r = lnv_code_buf_replace_range(&buf, mid, mid, "\n", 1u);
+    if (r == LNV_OK) {
+        r = lnv_code_hl_cache_apply_edit(&hlc, mid_line, 1u, 2u,
+                                         target_lines, target_lines + 1u);
+    }
+    t7 = lnv_time_now_ns();
+    lnv_code_hl_cache_destroy(&hlc);
+    if (r != LNV_OK) {
+        fprintf(stderr, "bench_code_editor: mid newline+hl_cache failed (%d)\n", (int)r);
+        lnv_code_buf_destroy(&buf);
+        return 1;
+    }
+
     open_ms = ns_to_ms_(t1 - t0);
     ins_ms = ns_to_ms_(t3 - t2);
     del_ms = ns_to_ms_(t5 - t4);
+    nl_hl_ms = ns_to_ms_(t7 - t6);
 
     t0 = lnv_time_now_ns();
     for (i = 0u; i < 1000u; ++i) {
@@ -92,13 +117,13 @@ int main(void)
     seek_ms = ns_to_ms_(t1 - t0);
 
     printf("bench_code_editor: lines=%u bytes=%.2f MiB open=%.3f ms mid_insert=%.3f ms "
-           "mid_delete=%.3f ms line_seek_1000=%.3f ms\n",
+           "mid_delete=%.3f ms mid_nl_hl=%.3f ms line_seek_1000=%.3f ms\n",
            lnv_code_buf_line_count(&buf),
            (double)lnv_code_buf_byte_length(&buf) / (1024.0 * 1024.0),
-           open_ms, ins_ms, del_ms, seek_ms);
+           open_ms, ins_ms, del_ms, nl_hl_ms, seek_ms);
 
     lnv_code_buf_destroy(&buf);
-    if (open_ms > 1000.0 || ins_ms > 1.0 || del_ms > 1.0) {
+    if (open_ms > 1000.0 || ins_ms > 1.0 || del_ms > 1.0 || nl_hl_ms > 1.0) {
         fprintf(stderr, "bench_code_editor: EXCEEDED RFC-0023 §12.2 budget\n");
         return 2;
     }

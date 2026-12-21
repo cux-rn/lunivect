@@ -187,6 +187,9 @@ typedef struct LnvPlatformBackendIface {
                               const LnvAppMenuMirror_ *new_mirror, uint64_t next_epoch);
     LnvResult (*set_app_menu_item_state)(LnvPlatform *p, uint32_t item_id, bool enabled, bool checked);
     void (*app_menu_destroy)(LnvPlatform *p);
+    /* Optional additions (RFC-0032 §2.2-2.3): window raise with activation token & keep-awake assertion. */
+    LnvResult (*window_raise)(LnvPlatform *p, LnvPlatformWindow *w, const char *activation_token);
+    LnvResult (*set_keep_awake)(LnvPlatform *p, LnvKeepAwake kind);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -329,6 +332,9 @@ struct LnvPlatform {
     LnvRawInputState_ raw;
     /* tracked clipboard allocations returned by lnv_platform_clipboard_get_data (RFC-0026 §3.3) */
     LnvVec clip_allocs;                /* LnvClipAllocRec_ */
+    /* RFC-0032 single-instance attachment (protected by inst->mu on wake) & keep-awake state. */
+    LnvSingleInstance *attached_si;
+    LnvKeepAwake keep_awake;
 #if defined(_WIN32)
     void *win32_clip_hwnd;             /* lazy HWND_MESSAGE owner for native Win32 clipboard */
     uint32_t win32_clip_fail_at_for_test; /* 1-based SetClipboardData index to inject failure */
@@ -390,6 +396,29 @@ LnvResult lnv_platform_enter_pub_(const LnvPlatform *p, const char *fn);
 /* Cross-window IME helpers (RFC-0026 §2.3). */
 bool lnv_platform_ime_accept_backend_event_(LnvPlatform *p, LnvPlatformWindow *w, int64_t event_ts_ns,
                                             bool *out_should_stop_stale);
+/* Single-instance IPC codec & inbox pump helpers (src/platform/single_instance.c; RFC-0032). */
+typedef struct LnvSiMsg_ {
+    uint32_t sender_pid;
+    uint32_t argc;
+    char *working_dir;
+    size_t cwd_alloc;
+    char *activation_token;
+    size_t token_alloc;
+    char **argv;
+    size_t *arg_allocs;
+    size_t argv_alloc;
+} LnvSiMsg_;
+void lnv_si_msg_free_(const LnvAllocator *a, LnvSiMsg_ *msg);
+LnvResult lnv_si_encode_msg_(const LnvAllocator *a, uint32_t sender_pid,
+                             int argc, const char *const *argv,
+                             const char *working_dir, const char *activation_token,
+                             uint8_t **out_buf, size_t *out_len);
+LnvResult lnv_si_decode_msg_(const LnvAllocator *a, const uint8_t *buf, size_t len, LnvSiMsg_ *out_msg);
+void lnv_si_drain_to_platform_(LnvSingleInstance *inst, LnvPlatform *p);
+void lnv_si_clear_attached_platform_(LnvSingleInstance *inst, LnvPlatform *p);
+LnvResult lnv_si_build_socket_path_for_test_(const char *dir, const char *app_id, uint32_t uid,
+                                             size_t sun_path_cap, char *out_path, size_t out_cap);
+bool lnv_si_get_endpoint_for_test_(const LnvSingleInstance *inst, char *out_buf, size_t out_cap);
 /* Multi-format MIME clipboard helpers (RFC-0026 §3.1 / §3.3). */
 bool lnv_platform_mime_canonicalize_(const char *mime, char out[LNV_CLIPBOARD_MAX_MIME_LEN + 1u], size_t *out_len);
 bool lnv_platform_mime_is_plain_utf8_(const char *canon);
@@ -628,6 +657,7 @@ void lnv_sdl_set_scale_override_for_test_(LnvPlatformWindow *w, float coords_per
 void lnv_sdl_set_detach_fail_for_test_(LnvPlatform *p, uint32_t mask);
 void *lnv_sdl_window_handle_for_test_(const LnvPlatformWindow *w);
 void *lnv_sdl_tray_handle_for_test_(const LnvPlatformTray *t);
+void lnv_sdl_get_keep_awake_state_for_test_(const LnvPlatform *p, bool *out_ss_disabled, bool *out_sys_active);
 #endif
 
 #endif /* LUNIVECT_SRC_PLATFORM_INTERNAL_H */

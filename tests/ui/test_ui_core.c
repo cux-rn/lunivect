@@ -1943,8 +1943,8 @@ static void test_node_widget_state(void)
     LnvContext *ctx = NULL;
     LnvUi *ui1 = NULL, *ui2 = NULL;
     LnvWidgetClassDesc pdesc, cdesc, zdesc;
-    LnvWidgetClassId pid = 0u, cid = 0u, zid = 0u;
-    LnvNode pn = {0u}, cn = {0u}, zn = {0u}, fake = {0x999999u};
+    LnvWidgetClassId pid = 0u, cid = 0u, zid = 0u, pid2 = 0u;
+    LnvNode pn = {0u}, cn = {0u}, zn = {0u}, bn = {0u}, pn2 = {0u}, fake = {0x999999u};
     void *out = (void *)(uintptr_t)0xBEEFu;
     WsParentState_ *ps = NULL;
     WsWorkerArgs_ wa;
@@ -1993,6 +1993,11 @@ static void test_node_widget_state(void)
     LNV_REQUIRE(lnv_node_create(ui1, pid, &pn) == LNV_OK);
     LNV_REQUIRE(lnv_node_create(ui1, cid, &cn) == LNV_OK);
     LNV_REQUIRE(lnv_node_create(ui1, zid, &zn) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui1, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui1, LNV_WIDGET_PANEL, &bn) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget(ui2, &pdesc, &pid2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui2, pid2, &pn2) == LNV_OK);
+    (void)pn2;
 
     /* Argument validation (always zeroes *out_state on failure). */
     LNV_CHECK_EQ_INT(lnv_node_widget_state(NULL, pn, pid, &out), LNV_ERR_INVALID_ARGUMENT);
@@ -2013,9 +2018,25 @@ static void test_node_widget_state(void)
     LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, pn, pid, &out), LNV_OK);
     LNV_CHECK_EQ_U64(((WsParentState_ *)out)->value, 99u);
 
+    /* Built-in widget class IDs MUST be rejected (RFC-0023 §12.6 errata). */
+    out = (void *)(uintptr_t)0xBEEFu;
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, bn, LNV_WIDGET_PANEL, &out), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(out == NULL);
+    out = (void *)(uintptr_t)0xBEEFu;
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, bn, pid, &out), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(out == NULL);
+
+    /* Non-existent custom class ID MUST be rejected. */
+    out = (void *)(uintptr_t)0xBEEFu;
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, pn, LNV_UI_CUSTOM_ID_FIRST + 0x9999u, &out),
+                     LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(out == NULL);
+
     /* Subclass mismatch MUST be rejected (replaces state_size/align rather than extending). */
+    lnv_context_clear_error(ctx);
     LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, cn, pid, &out), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK(out == NULL);
+    LNV_CHECK(lnv_context_last_error(ctx)[0] != '\0');
     LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, cn, cid, &out), LNV_OK);
     LNV_CHECK(out != NULL);
 
@@ -2023,12 +2044,12 @@ static void test_node_widget_state(void)
     LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, zn, zid, &out), LNV_OK);
     LNV_CHECK(out == NULL);
 
-    /* Stale, cross-UI, and destroyed handles return STALE_HANDLE. */
+    /* Stale, cross-UI (with a valid node already allocated in ui2), and destroyed handles return STALE_HANDLE. */
     out = (void *)(uintptr_t)0xBEEFu;
     LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, fake, pid, &out), LNV_ERR_STALE_HANDLE);
     LNV_CHECK(out == NULL);
     out = (void *)(uintptr_t)0xBEEFu;
-    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui2, pn, pid, &out), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui2, pn, pid2, &out), LNV_ERR_STALE_HANDLE);
     LNV_CHECK(out == NULL);
 
     /* Wrong-thread call returns WRONG_THREAD and clears *out_state. */

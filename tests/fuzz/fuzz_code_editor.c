@@ -29,6 +29,49 @@ static size_t snap_utf8_start_(const char *ref, size_t len, size_t pos)
     return pos;
 }
 
+static bool ref_is_word_byte_(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+           c == '_' || c >= 0x80u;
+}
+
+static unsigned char ref_lower_(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + ('a' - 'A')) : c;
+}
+
+static bool ref_find_next_(const char *ref, size_t ref_len, const char *needle, size_t nlen,
+                           size_t from_pos, uint32_t opts, bool wrap,
+                           size_t *out_s, size_t *out_e)
+{
+    bool cs = (opts & LNV_CODE_BUF_FIND_CASE_SENSITIVE) != 0u;
+    bool ww = (opts & LNV_CODE_BUF_FIND_WHOLE_WORD) != 0u;
+    size_t pass, i, lo, hi;
+    if (nlen == 0u || nlen > ref_len) return false;
+    for (pass = 0u; pass < (wrap && from_pos > 0u ? 2u : 1u); ++pass) {
+        lo = (pass == 0u) ? from_pos : 0u;
+        hi = (pass == 0u) ? (ref_len - nlen + 1u) : from_pos;
+        for (i = lo; i < hi && i + nlen <= ref_len; ++i) {
+            size_t k;
+            bool ok = true;
+            for (k = 0u; k < nlen; ++k) {
+                unsigned char a = cs ? (unsigned char)ref[i + k] : ref_lower_((unsigned char)ref[i + k]);
+                unsigned char b = cs ? (unsigned char)needle[k] : ref_lower_((unsigned char)needle[k]);
+                if (a != b) { ok = false; break; }
+            }
+            if (!ok) continue;
+            if (ww) {
+                if (i > 0u && ref_is_word_byte_((unsigned char)ref[i - 1u])) continue;
+                if (i + nlen < ref_len && ref_is_word_byte_((unsigned char)ref[i + nlen])) continue;
+            }
+            *out_s = i;
+            *out_e = i + nlen;
+            return true;
+        }
+    }
+    return false;
+}
+
 static void verify_all_(const LnvCodeBuf *buf, const char *ref, size_t ref_len,
                         const LnvCodeBufDecor *decors, uint32_t decor_count)
 {
@@ -60,6 +103,15 @@ static void verify_all_(const LnvCodeBuf *buf, const char *ref, size_t ref_len,
             uint32_t ol = 0u;
             if (lnv_code_buf_line_start(buf, li, &s) != LNV_OK || s != (uint64_t)ls) abort();
             if (lnv_code_buf_offset_to_line(buf, s, &ol) != LNV_OK || ol != li) abort();
+            /* Verify offset_to_line at mid-line and right on '\n' itself. */
+            if (pos > ls) {
+                size_t mid = ls + (pos - ls) / 2u;
+                if (lnv_code_buf_offset_to_line(buf, (uint64_t)mid, &ol) != LNV_OK || ol != li) abort();
+                if (pos < ref_len &&
+                    (lnv_code_buf_offset_to_line(buf, (uint64_t)pos, &ol) != LNV_OK || ol != li)) {
+                    abort();
+                }
+            }
             li += 1u;
             ls = pos + 1u;
         }
@@ -92,11 +144,17 @@ static size_t sanitize_utf8_(const uint8_t *in, size_t n, char *out, size_t out_
             if (o + 2u > out_cap) break;
             out[o++] = (char)0xC3u;
             out[o++] = (char)0xA9u;
-        } else {
+        } else if (b < 0xF8u) {
             if (o + 3u > out_cap) break;
             out[o++] = (char)0xE4u;
             out[o++] = (char)0xB8u;
             out[o++] = (char)0xADu;
+        } else {
+            if (o + 4u > out_cap) break;
+            out[o++] = (char)0xF0u;
+            out[o++] = (char)0x9Fu;
+            out[o++] = (char)0x98u;
+            out[o++] = (char)0x80u;
         }
     }
     return o;
@@ -196,32 +254,47 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             decor_count += 1u;
             break;
         }
-        case 3u: { /* find_next */
-            size_t n, slen;
+        case 3u: { /* find_next starting mid-document with oracle comparison */
+            size_t n, slen, from_pos = 0u, exp_s = 0u, exp_e = 0u;
             uint64_t fs = 0u, fe = 0u;
-            bool found = false;
-            if (size - p < 2u) {
+            bool found = false, exp_found;
+            if (size - p < 3u) {
                 p = size;
                 break;
             }
+            from_pos = (ref_len > 0u) ? ((size_t)data[p++] % (ref_len + 1u)) : 0u;
             n = ((size_t)data[p++] % 16u) + 1u;
             if (n > size - p) n = size - p;
             slen = sanitize_utf8_(data + p, n, ins_buf, sizeof(ins_buf));
             p += n;
             if (slen > 0u && lnv_utf8_validate(ins_buf, slen, NULL)) {
                 uint32_t opts = (op & 0x10u) ? LNV_CODE_BUF_FIND_CASE_SENSITIVE : 0u;
+                bool do_wrap = (op & 0x40u) != 0u;
                 if (op & 0x20u) opts |= LNV_CODE_BUF_FIND_WHOLE_WORD;
-                if (lnv_code_buf_find_next(&buf, ins_buf, slen, 0u, opts, true,
+                if (lnv_code_buf_find_next(&buf, ins_buf, slen, (uint64_t)from_pos, opts, do_wrap,
                                            &fs, &fe, &found) != LNV_OK) {
                     abort();
                 }
-                if (found && (fs > fe || fe > (uint64_t)ref_len)) abort();
+                exp_found = ref_find_next_(ref, ref_len, ins_buf, slen, from_pos, opts, do_wrap,
+                                           &exp_s, &exp_e);
+                if (found != exp_found) abort();
+                if (found && (fs != (uint64_t)exp_s || fe != (uint64_t)exp_e)) abort();
             }
             break;
         }
-        case 4u: { /* raw invalid utf-8 rejection test */
-            size_t n;
+        case 4u: { /* raw invalid utf-8 and mid-codepoint rejection test */
+            size_t n, bad_off;
             LnvResult r;
+            /* Reject split UTF-8 codepoint offset if one exists. */
+            for (bad_off = 0u; bad_off < ref_len; ++bad_off) {
+                if (((uint8_t)ref[bad_off] & 0xC0u) == 0x80u) {
+                    if (lnv_code_buf_replace_range(&buf, (uint64_t)bad_off, (uint64_t)bad_off, "x", 1u) !=
+                        LNV_ERR_INVALID_ARGUMENT) {
+                        abort();
+                    }
+                    break;
+                }
+            }
             if (p >= size) break;
             n = (size_t)data[p++] % 16u;
             if (n > size - p) n = size - p;

@@ -35,6 +35,9 @@
 #  include "../../src/ext/model_import/mi_gltf.c"
 #  include "../../src/ext/model_import/mi_obj.c"
 #endif
+#if defined(LNV_UNITY_EXT)
+#  include "../../src/ext/ext_register.c"
+#endif
 #include "../../src/platform/platform.c"
 #include "../../src/platform/locale.c"
 #include "../../src/platform/system_prefs.c"

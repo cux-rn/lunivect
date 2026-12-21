@@ -1,8 +1,19 @@
 # 2026-12-21 · `T5-EXT-01` 第 2a 部分：`CodeEditor` 分片树存储核、`fuzz_code_editor` 与 100 万行基准
 
-- **分支**：`neon/T5-EXT-01-part2a-code-buf`（叠在 `neon/T5-EXT-01-part1-skeleton` `36c43d1a4` 之上）
+- **分支**：`neon/T5-EXT-01-part2a-code-buf`（叠在 `#393` `neon/T5-EXT-01-part1-skeleton` 之上）
 - **依据**：`RFC-0023 §12.2`（PR `#370`）
-- **状态**：`in progress`（本地已验证，等待 PR `#370` 与第 1 部分合入 `main` 后开 PR）
+- **状态**：`in progress`（PR `#394` 审查修订完成；`fuzz_code_editor` 当前仅覆盖存储核 `code_editor_buf.c`，尚未覆盖上层 `CodeEditor` 控件）
+
+## 审查修订说明（PR `#394`）
+
+- `lnv_code_hl_cache_apply_edit` 改为接收 `(first_line, old_span, new_span, old_line_count, new_line_count)`，校验 `old_line_count == c->count` 并将 `[first_line, first_line + new_span)` 全部置为无效；覆盖等长、缩短、增长三种多行替换用例。
+- `LNV_CODE_BUF_CHUNK_BYTES` 与 `LNV_CODE_BUF_COMPACT_MIN_ADD` 支持编译期覆盖；`fuzz_code_editor`（与 replay）使用 `32u` / `512u` 以覆盖分片与压缩路径。压缩在触发的那一次编辑内会复制全文。
+- `lnv_code_decor_shift` 改为纯无符号运算（消除 `ds >= 2^63` 有符号溢出 UB）；上层 `set_decorations` 须拒绝 `start + len > byte_length`。
+- `lnv_code_buf_find_next` 改为分片树流式 KMP（O(N+M)、零全文拷贝、`LNV_CODE_BUF_MAX_FIND_NEEDLE = 4096u`）；大小写不敏感仅限 ASCII，`>= 0x80` 字节视为单词字符。
+- `lnv_code_buf_replace_range` 先检查长度上限再做 UTF-8 校验。
+- `cb_reserve_nodes_` 合并计算“尾部余量 + 空闲链表”后再扩容。
+- 基准新增中部插入 `\n` 并更新 `LnvCodeHighlightCache` 的耗时检查（<= 1 ms）。
+- `fuzz_code_editor` 新增 `\n` / 行中 `offset_to_line`、中部起 `find_next` 回绕与参考实现对照、切开码点拒绝、4 字节 UTF-8 码点。
 
 ## 改动内容
 

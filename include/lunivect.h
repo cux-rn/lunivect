@@ -37,6 +37,9 @@
 #  include "lunivect/ui.h"
 #  include "lunivect/ui_pro.h"
 #endif
+#if defined(LNV_HAS_EXT)
+#  include "lunivect/ext/ext.h"
+#endif
 #if defined(LNV_HAS_LAYOUT)
 #  include "lunivect/layout.h"
 #endif

@@ -576,6 +576,8 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     lnv_host_set_app_menu,
     lnv_host_set_app_menu_item_state,
     NULL,   /* app_menu_destroy */
+    NULL,   /* window_raise */
+    NULL,   /* set_keep_awake */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

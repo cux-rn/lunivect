@@ -953,6 +953,11 @@ LnvRect lnv_wvv_compute_fit_rect_(LnvRect cr, float nat_w, float nat_h, uint32_t
 LnvResult lnv_text_area_set_undo_budget_for_test_(LnvUi *ui, LnvNode node, size_t max_bytes);
 LnvResult lnv_text_area_verify_for_test_(const LnvUi *ui, LnvNode node);
 uint32_t lnv_text_area_shape_count_for_test_(const LnvUi *ui, LnvNode node);
+uint32_t lnv_text_area_sem_rect_iters_for_test_(const LnvUi *ui, LnvNode node);
+size_t lnv_text_area_preedit_for_test_(const LnvUi *ui, LnvNode node, char *buf, size_t cap, int32_t *out_cursor);
+size_t lnv_text_field_preedit_for_test_(const LnvUi *ui, LnvNode node, char *buf, size_t cap, int32_t *out_cursor);
+bool lnv_wcb_row_v_align_for_test_(const LnvUi *ui, LnvNode cb, uint32_t *out_v_align);
+bool lnv_wpg_active_editor_for_test_(const LnvUi *ui, LnvNode pg, uint32_t *out_prop_id, uint32_t *out_editor_row);
 
 /* widgets/widget_dock_space.c (internal test/fuzz invariant verifier + floating close hook, T5-UI-07) */
 LnvResult lnv_dock_space_verify_for_test_(const LnvUi *ui, LnvNode dock);

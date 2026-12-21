@@ -10,7 +10,7 @@
 
 #include <string.h>
 
-#define CODE_BUF_COMPACT_MIN_ADD_ (16u * 1024u * 1024u)
+/* Compaction threshold is overridable at compile time via LNV_CODE_BUF_COMPACT_MIN_ADD. */
 
 /* ==== Small Byte / UTF-8 Helpers ========================================================= */
 
@@ -138,34 +138,36 @@ static uint32_t cb_rebalance_(LnvCodeBuf *buf, uint32_t idx)
 
 static LnvResult cb_reserve_nodes_(LnvCodeBuf *buf, uint32_t extra_needed)
 {
+    uint32_t tail_free;
     uint32_t avail_free = 0u;
     uint32_t cur = buf->free_head;
     uint32_t needed_new;
     uint32_t target_cap;
+    uint32_t required_cap;
     size_t old_bytes = 0u, new_bytes = 0u;
     LnvCodeBufNode_ *grown;
 
-    /* Fast path: check remaining tail capacity first. */
-    if (buf->node_cap > buf->node_used && (buf->node_cap - buf->node_used) >= extra_needed) {
-        return LNV_OK;
-    }
-    while (cur != 0u && avail_free < extra_needed) {
+    /* Fast path: check remaining tail capacity first, then combine with free-list count. */
+    tail_free = (buf->node_cap > buf->node_used) ? (buf->node_cap - buf->node_used) : 0u;
+    if (tail_free >= extra_needed) return LNV_OK;
+    while (cur != 0u && avail_free < extra_needed - tail_free) {
         avail_free += 1u;
         cur = buf->nodes[cur].left;
     }
-    if (avail_free >= extra_needed) return LNV_OK;
+    if (avail_free >= extra_needed - tail_free) return LNV_OK;
 
-    needed_new = extra_needed - avail_free;
+    needed_new = extra_needed - (avail_free + tail_free);
     if (buf->node_used == 0u) {
         if (needed_new == UINT32_MAX) return LNV_ERR_OUT_OF_MEMORY;
         needed_new += 1u; /* reserve slot 0 as NIL sentinel */
     }
-    if (buf->node_used > UINT32_MAX - needed_new) return LNV_ERR_OUT_OF_MEMORY;
+    if (buf->node_cap > UINT32_MAX - needed_new) return LNV_ERR_OUT_OF_MEMORY;
+    required_cap = buf->node_cap + needed_new;
 
     target_cap = (buf->node_cap == 0u) ? 64u : buf->node_cap;
-    while (target_cap < buf->node_used + needed_new) {
+    while (target_cap < required_cap) {
         if (target_cap > UINT32_MAX / 2u) {
-            target_cap = buf->node_used + needed_new;
+            target_cap = required_cap;
             break;
         }
         target_cap *= 2u;
@@ -514,7 +516,7 @@ static void cb_maybe_compact_(LnvCodeBuf *buf)
     uint32_t chunks;
     size_t dummy = 0u;
 
-    if (buf == NULL || buf->add_len <= CODE_BUF_COMPACT_MIN_ADD_) return;
+    if (buf == NULL || buf->add_len <= LNV_CODE_BUF_COMPACT_MIN_ADD) return;
     total = lnv_code_buf_byte_length(buf);
     if (total > LNV_CODE_BUF_MAX_BYTES) return;
     if (buf->add_len <= total * 2u) return;
@@ -526,7 +528,29 @@ static void cb_maybe_compact_(LnvCodeBuf *buf)
         return;
     }
     chunks = cb_chunk_count_((size_t)total);
-    if (cb_reserve_nodes_(buf, chunks) != LNV_OK) return;
+    /* Compaction resets node_used = 1 and free_head = 0, so node_cap itself must fit 1 + chunks. */
+    if (chunks >= UINT32_MAX) return;
+    if (buf->node_cap < chunks + 1u) {
+        size_t old_nb = 0u, new_nb = 0u;
+        uint32_t target_cap = (buf->node_cap == 0u) ? 64u : buf->node_cap;
+        LnvCodeBufNode_ *grown;
+        while (target_cap < chunks + 1u) {
+            if (target_cap > UINT32_MAX / 2u) {
+                target_cap = chunks + 1u;
+                break;
+            }
+            target_cap *= 2u;
+        }
+        if (lnv_mul_overflow_size((size_t)buf->node_cap, sizeof(LnvCodeBufNode_), &old_nb) ||
+            lnv_mul_overflow_size((size_t)target_cap, sizeof(LnvCodeBufNode_), &new_nb)) {
+            return;
+        }
+        grown = (LnvCodeBufNode_ *)lnv_realloc(buf->alloc, buf->nodes, old_nb, new_nb,
+                                               LNV_ALIGNOF(LnvCodeBufNode_));
+        if (grown == NULL) return;
+        buf->nodes = grown;
+        buf->node_cap = target_cap;
+    }
     new_orig = (char *)lnv_alloc(buf->alloc, (size_t)total, 1u);
     if (new_orig == NULL) return;
     cb_copy_range_node_(buf, buf->root, 0u, 0u, total, new_orig);
@@ -655,13 +679,12 @@ LnvResult lnv_code_buf_replace_range(LnvCodeBuf *buf, uint64_t start_byte, uint6
         (void)lnv_code_buf_get_byte(buf, end_byte, &b);
         if (cb_is_utf8_cont_(b)) return LNV_ERR_INVALID_ARGUMENT;
     }
-    if (len > 0u && !lnv_utf8_validate(utf8, len, &err_off)) return LNV_ERR_INVALID_DATA;
     if (len > LNV_CODE_BUF_MAX_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
-
     del_len = end_byte - start_byte;
     if ((uint64_t)len > LNV_CODE_BUF_MAX_BYTES - (total - del_len)) {
         return LNV_ERR_LIMIT_EXCEEDED;
     }
+    if (len > 0u && !lnv_utf8_validate(utf8, len, &err_off)) return LNV_ERR_INVALID_DATA;
     new_total = (total - del_len) + (uint64_t)len;
 
     cur_lf = (buf->root != 0u) ? buf->nodes[buf->root].sub_lf : 0u;
@@ -891,32 +914,153 @@ LnvResult lnv_code_buf_get_byte(const LnvCodeBuf *buf, uint64_t byte_offset, uin
     return LNV_ERR_INVALID_DATA;
 }
 
-/* ==== Plain-Text Find ==================================================================== */
+/* ==== Plain-Text Find (Streaming KMP, O(N + M), zero full-buffer copy) =================== */
 
-static bool cb_match_at_(const char *hay, size_t hay_len, size_t pos,
-                         const char *needle, size_t needle_len,
-                         bool case_sensitive, bool whole_word)
+typedef struct CbPieceCursor_ {
+    uint32_t stack[64];
+    uint32_t depth;
+    uint32_t node;
+    uint64_t start;
+    const char *ptr;
+    uint32_t len;
+} CbPieceCursor_;
+
+static bool cb_cursor_seek_(const LnvCodeBuf *buf, CbPieceCursor_ *cur, uint64_t byte_offset)
 {
-    size_t i;
-    if (pos + needle_len > hay_len) return false;
-    if (case_sensitive) {
-        if (memcmp(hay + pos, needle, needle_len) != 0) return false;
-    } else {
-        for (i = 0u; i < needle_len; ++i) {
-            if (cb_ascii_lower_((unsigned char)hay[pos + i]) !=
-                cb_ascii_lower_((unsigned char)needle[i])) {
-                return false;
-            }
+    uint32_t idx = buf->root;
+    uint64_t rem = byte_offset;
+    uint64_t node_start = 0u;
+    cur->depth = 0u;
+    cur->node = 0u;
+    cur->start = 0u;
+    cur->ptr = NULL;
+    cur->len = 0u;
+    while (idx != 0u) {
+        const LnvCodeBufNode_ *n = &buf->nodes[idx];
+        uint64_t lbytes = n->left ? buf->nodes[n->left].sub_bytes : 0u;
+        if (rem < lbytes) {
+            if (cur->depth < 64u) cur->stack[cur->depth++] = idx;
+            idx = n->left;
+        } else if (rem < lbytes + (uint64_t)n->len) {
+            cur->node = idx;
+            cur->start = node_start + lbytes;
+            cur->ptr = cb_piece_ptr_(buf, n);
+            cur->len = n->len;
+            return true;
+        } else {
+            node_start += lbytes + (uint64_t)n->len;
+            rem -= (lbytes + (uint64_t)n->len);
+            idx = n->right;
         }
     }
-    if (whole_word) {
-        if (pos > 0u && cb_is_word_byte_((unsigned char)hay[pos - 1u])) return false;
-        if (pos + needle_len < hay_len &&
-            cb_is_word_byte_((unsigned char)hay[pos + needle_len])) {
-            return false;
+    return false;
+}
+
+static bool cb_cursor_next_(const LnvCodeBuf *buf, CbPieceCursor_ *cur)
+{
+    const LnvCodeBufNode_ *n;
+    uint64_t next_start;
+    uint32_t idx;
+    if (cur->node == 0u) return false;
+    next_start = cur->start + (uint64_t)cur->len;
+    n = &buf->nodes[cur->node];
+    if (n->right != 0u) {
+        idx = n->right;
+        while (buf->nodes[idx].left != 0u) {
+            if (cur->depth < 64u) cur->stack[cur->depth++] = idx;
+            idx = buf->nodes[idx].left;
         }
+    } else if (cur->depth > 0u) {
+        idx = cur->stack[--cur->depth];
+    } else {
+        cur->node = 0u;
+        cur->ptr = NULL;
+        cur->len = 0u;
+        return false;
+    }
+    n = &buf->nodes[idx];
+    cur->node = idx;
+    cur->start = next_start;
+    cur->ptr = cb_piece_ptr_(buf, n);
+    cur->len = n->len;
+    return true;
+}
+
+static bool cb_check_word_bounds_(const LnvCodeBuf *buf, uint64_t total,
+                                  uint64_t match_start, uint64_t match_end)
+{
+    uint8_t b = 0u;
+    if (match_start > 0u) {
+        if (lnv_code_buf_get_byte(buf, match_start - 1u, &b) != LNV_OK) return false;
+        if (cb_is_word_byte_(b)) return false;
+    }
+    if (match_end < total) {
+        if (lnv_code_buf_get_byte(buf, match_end, &b) != LNV_OK) return false;
+        if (cb_is_word_byte_(b)) return false;
     }
     return true;
+}
+
+static bool cb_kmp_scan_(const LnvCodeBuf *buf, uint64_t total,
+                         const char *needle, size_t needle_len, const uint16_t *lps,
+                         uint64_t scan_start, uint64_t scan_end, uint64_t max_match_start,
+                         bool case_sensitive, bool whole_word,
+                         uint64_t *out_start, uint64_t *out_end)
+{
+    CbPieceCursor_ cur;
+    size_t j = 0u;
+    unsigned char first_byte = case_sensitive
+        ? (unsigned char)needle[0]
+        : cb_ascii_lower_((unsigned char)needle[0]);
+    if (scan_start >= scan_end) return false;
+    if (!cb_cursor_seek_(buf, &cur, scan_start)) return false;
+
+    for (;;) {
+        uint64_t piece_lo = (cur.start < scan_start) ? scan_start : cur.start;
+        uint64_t piece_hi = cur.start + (uint64_t)cur.len;
+        size_t rel, rel_end;
+        if (piece_hi > scan_end) piece_hi = scan_end;
+        rel = (size_t)(piece_lo - cur.start);
+        rel_end = (size_t)(piece_hi - cur.start);
+        while (rel < rel_end) {
+            unsigned char ch;
+            unsigned char nc;
+            if (j == 0u && case_sensitive) {
+                const void *hit = memchr(cur.ptr + rel, (int)first_byte, rel_end - rel);
+                if (hit == NULL) break;
+                rel = (size_t)((const char *)hit - cur.ptr);
+            }
+            ch = case_sensitive
+                ? (unsigned char)cur.ptr[rel]
+                : cb_ascii_lower_((unsigned char)cur.ptr[rel]);
+            nc = case_sensitive
+                ? (unsigned char)needle[j]
+                : cb_ascii_lower_((unsigned char)needle[j]);
+            while (j > 0u && ch != nc) {
+                j = lps[j - 1u];
+                nc = case_sensitive
+                    ? (unsigned char)needle[j]
+                    : cb_ascii_lower_((unsigned char)needle[j]);
+            }
+            if (ch == nc) {
+                j += 1u;
+                if (j == needle_len) {
+                    uint64_t match_end = cur.start + (uint64_t)rel + 1u;
+                    uint64_t match_start = match_end - (uint64_t)needle_len;
+                    if (match_start <= max_match_start &&
+                        (!whole_word || cb_check_word_bounds_(buf, total, match_start, match_end))) {
+                        *out_start = match_start;
+                        *out_end = match_end;
+                        return true;
+                    }
+                    j = lps[j - 1u];
+                }
+            }
+            rel += 1u;
+        }
+        if (piece_hi >= scan_end || !cb_cursor_next_(buf, &cur)) break;
+    }
+    return false;
 }
 
 LnvResult lnv_code_buf_find_next(const LnvCodeBuf *buf, const char *needle_utf8, size_t needle_len,
@@ -926,10 +1070,10 @@ LnvResult lnv_code_buf_find_next(const LnvCodeBuf *buf, const char *needle_utf8,
 {
     uint64_t total;
     size_t err_off = 0u;
-    char *flat;
+    uint16_t lps[LNV_CODE_BUF_MAX_FIND_NEEDLE];
     bool case_sensitive = (options & LNV_CODE_BUF_FIND_CASE_SENSITIVE) != 0u;
     bool whole_word = (options & LNV_CODE_BUF_FIND_WHOLE_WORD) != 0u;
-    size_t i, start_i;
+    size_t i, k;
 
     if (out_start_byte != NULL) *out_start_byte = 0u;
     if (out_end_byte != NULL) *out_end_byte = 0u;
@@ -938,6 +1082,7 @@ LnvResult lnv_code_buf_find_next(const LnvCodeBuf *buf, const char *needle_utf8,
         return LNV_ERR_INVALID_ARGUMENT;
     }
     if (needle_len == 0u || needle_utf8 == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (needle_len > LNV_CODE_BUF_MAX_FIND_NEEDLE) return LNV_ERR_LIMIT_EXCEEDED;
     if ((options & ~(LNV_CODE_BUF_FIND_CASE_SENSITIVE | LNV_CODE_BUF_FIND_WHOLE_WORD)) != 0u) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
@@ -945,34 +1090,43 @@ LnvResult lnv_code_buf_find_next(const LnvCodeBuf *buf, const char *needle_utf8,
 
     total = lnv_code_buf_byte_length(buf);
     if (from_byte > total) return LNV_ERR_INVALID_ARGUMENT;
-    if (needle_len > (size_t)total) return LNV_OK;
+    if ((uint64_t)needle_len > total) return LNV_OK;
 
-    flat = (char *)lnv_alloc(buf->alloc, (size_t)total, 1u);
-    if (flat == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    cb_copy_range_node_(buf, buf->root, 0u, 0u, total, flat);
+    lps[0] = 0u;
+    for (i = 1u, k = 0u; i < needle_len; ++i) {
+        unsigned char ci = case_sensitive
+            ? (unsigned char)needle_utf8[i]
+            : cb_ascii_lower_((unsigned char)needle_utf8[i]);
+        unsigned char ck = case_sensitive
+            ? (unsigned char)needle_utf8[k]
+            : cb_ascii_lower_((unsigned char)needle_utf8[k]);
+        while (k > 0u && ci != ck) {
+            k = lps[k - 1u];
+            ck = case_sensitive
+                ? (unsigned char)needle_utf8[k]
+                : cb_ascii_lower_((unsigned char)needle_utf8[k]);
+        }
+        if (ci == ck) k += 1u;
+        lps[i] = (uint16_t)k;
+    }
 
-    start_i = (size_t)from_byte;
-    for (i = start_i; i + needle_len <= (size_t)total; ++i) {
-        if (cb_match_at_(flat, (size_t)total, i, needle_utf8, needle_len, case_sensitive, whole_word)) {
-            *out_start_byte = (uint64_t)i;
-            *out_end_byte = (uint64_t)(i + needle_len);
+    if (from_byte <= total - (uint64_t)needle_len) {
+        if (cb_kmp_scan_(buf, total, needle_utf8, needle_len, lps,
+                         from_byte, total, total - (uint64_t)needle_len,
+                         case_sensitive, whole_word, out_start_byte, out_end_byte)) {
             *out_found = true;
-            lnv_free(buf->alloc, flat, (size_t)total, 1u);
             return LNV_OK;
         }
     }
-    if (wrap && start_i > 0u) {
-        size_t limit = (start_i < (size_t)total) ? start_i : (size_t)total;
-        for (i = 0u; i < limit && i + needle_len <= (size_t)total; ++i) {
-            if (cb_match_at_(flat, (size_t)total, i, needle_utf8, needle_len, case_sensitive, whole_word)) {
-                *out_start_byte = (uint64_t)i;
-                *out_end_byte = (uint64_t)(i + needle_len);
-                *out_found = true;
-                break;
-            }
+    if (wrap && from_byte > 0u) {
+        uint64_t wrap_end = from_byte + (uint64_t)needle_len - 1u;
+        if (wrap_end > total) wrap_end = total;
+        if (cb_kmp_scan_(buf, total, needle_utf8, needle_len, lps,
+                         0u, wrap_end, from_byte - 1u,
+                         case_sensitive, whole_word, out_start_byte, out_end_byte)) {
+            *out_found = true;
         }
     }
-    lnv_free(buf->alloc, flat, (size_t)total, 1u);
     return LNV_OK;
 }
 
@@ -1051,15 +1205,27 @@ LnvResult lnv_code_buf_verify(const LnvCodeBuf *buf)
     return LNV_OK;
 }
 
-/* ==== Decoration Shifting ================================================================ */
+/* ==== Decoration Shifting (pure unsigned, overflow-free) ================================= */
+
+static uint64_t cb_shift_u64_(uint64_t pos, uint64_t old_len, uint64_t new_len)
+{
+    if (new_len >= old_len) {
+        uint64_t inc = new_len - old_len;
+        return (pos <= UINT64_MAX - inc) ? (pos + inc) : UINT64_MAX;
+    }
+    {
+        uint64_t dec = old_len - new_len;
+        return (pos >= dec) ? (pos - dec) : 0u;
+    }
+}
 
 uint32_t lnv_code_decor_shift(LnvCodeBufDecor *items, uint32_t count,
                               uint64_t edit_start, uint64_t old_len, uint64_t new_len,
                               uint64_t new_total_bytes)
 {
     uint32_t i, out = 0u;
-    uint64_t edit_end = edit_start + old_len;
-    int64_t delta = (int64_t)new_len - (int64_t)old_len;
+    uint64_t edit_end = (old_len <= UINT64_MAX - edit_start) ? (edit_start + old_len) : UINT64_MAX;
+    uint64_t new_edit_end = (new_len <= UINT64_MAX - edit_start) ? (edit_start + new_len) : UINT64_MAX;
     for (i = 0u; i < count; ++i) {
         LnvCodeBufDecor d = items[i];
         uint64_t ds = d.start_byte;
@@ -1068,22 +1234,22 @@ uint32_t lnv_code_decor_shift(LnvCodeBufDecor *items, uint32_t count,
         if (de <= edit_start) {
             /* Strictly before edit. */
         } else if (ds >= edit_end) {
-            /* Strictly after edit: shift by delta. */
-            ds = (uint64_t)((int64_t)ds + delta);
-            de = (uint64_t)((int64_t)de + delta);
+            /* Strictly after edit: shift without signed overflow. */
+            ds = cb_shift_u64_(ds, old_len, new_len);
+            de = cb_shift_u64_(de, old_len, new_len);
         } else if (ds >= edit_start && de <= edit_end) {
             /* Completely inside deleted/replaced range: drop. */
             continue;
         } else if (ds < edit_start && de > edit_end) {
             /* Wraps edit range: expand/contract end. */
-            de = (uint64_t)((int64_t)de + delta);
+            de = cb_shift_u64_(de, old_len, new_len);
         } else if (ds < edit_start) {
             /* Starts before edit, ends inside edit: clamp end to edit_start. */
             de = edit_start;
         } else {
             /* Starts inside edit, ends after edit: shift start to edit_start + new_len. */
-            ds = edit_start + new_len;
-            de = (uint64_t)((int64_t)de + delta);
+            ds = new_edit_end;
+            de = cb_shift_u64_(de, old_len, new_len);
         }
         if (ds >= new_total_bytes) continue;
         if (de > new_total_bytes) de = new_total_bytes;
@@ -1156,35 +1322,46 @@ LnvResult lnv_code_hl_cache_resize(LnvCodeHighlightCache *c, uint32_t line_count
 }
 
 LnvResult lnv_code_hl_cache_apply_edit(LnvCodeHighlightCache *c, uint32_t first_line,
+                                       uint32_t old_span, uint32_t new_span,
                                        uint32_t old_line_count, uint32_t new_line_count)
 {
+    uint32_t tail_count, old_tail_start, new_tail_start;
     LnvResult r;
-    if (c == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    if (first_line >= new_line_count && new_line_count > 0u) first_line = new_line_count - 1u;
-    r = lnv_code_hl_cache_resize(c, new_line_count);
-    if (r != LNV_OK) return r;
-    /* Invalidate the edited line; keep subsequent lines' previous out_state so forward
-     * re-highlighting can detect convergence against the cached state. */
-    if (new_line_count > old_line_count && first_line + 1u < new_line_count) {
-        uint32_t delta = new_line_count - old_line_count;
-        uint32_t move_start = first_line + 1u;
-        uint32_t avail_tail = (old_line_count > move_start) ? (old_line_count - move_start) : 0u;
-        if (avail_tail > 0u) {
-            memmove(&c->lines[move_start + delta], &c->lines[move_start],
-                    (size_t)avail_tail * sizeof(LnvCodeHighlightLine_));
-        }
-        memset(&c->lines[move_start], 0, (size_t)delta * sizeof(LnvCodeHighlightLine_));
-    } else if (new_line_count < old_line_count && first_line + 1u < new_line_count) {
-        uint32_t delta = old_line_count - new_line_count;
-        uint32_t src_start = first_line + 1u + delta;
-        if (src_start < old_line_count) {
-            uint32_t tail = new_line_count - (first_line + 1u);
-            memmove(&c->lines[first_line + 1u], &c->lines[src_start],
-                    (size_t)tail * sizeof(LnvCodeHighlightLine_));
-        }
+    if (c == NULL || old_line_count != c->count) return LNV_ERR_INVALID_ARGUMENT;
+    if (first_line > old_line_count || old_span > old_line_count - first_line) {
+        return LNV_ERR_INVALID_ARGUMENT;
     }
-    if (first_line < c->count) {
-        c->lines[first_line].valid = 0u;
+    if (new_span > LNV_CODE_BUF_MAX_LINES ||
+        old_line_count - old_span > LNV_CODE_BUF_MAX_LINES - new_span) {
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    if (new_line_count != (old_line_count - old_span) + new_span) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+
+    old_tail_start = first_line + old_span;
+    new_tail_start = first_line + new_span;
+    tail_count = old_line_count - old_tail_start;
+
+    if (new_line_count > old_line_count) {
+        r = lnv_code_hl_cache_resize(c, new_line_count);
+        if (r != LNV_OK) return r;
+        if (tail_count > 0u && new_tail_start != old_tail_start) {
+            memmove(&c->lines[new_tail_start], &c->lines[old_tail_start],
+                    (size_t)tail_count * sizeof(LnvCodeHighlightLine_));
+        }
+    } else if (new_line_count < old_line_count) {
+        if (tail_count > 0u && new_tail_start != old_tail_start) {
+            memmove(&c->lines[new_tail_start], &c->lines[old_tail_start],
+                    (size_t)tail_count * sizeof(LnvCodeHighlightLine_));
+        }
+        r = lnv_code_hl_cache_resize(c, new_line_count);
+        if (r != LNV_OK) return r;
+    }
+    /* Invalidate EVERY line inside the post-edit span [first_line, first_line + new_span)
+     * so multi-line replacements cannot falsely converge on stale interior states. */
+    if (new_span > 0u) {
+        memset(&c->lines[first_line], 0, (size_t)new_span * sizeof(LnvCodeHighlightLine_));
     }
     return LNV_OK;
 }

@@ -96,6 +96,7 @@ struct LnvApp {
     LnvContext *ctx;
     const LnvAllocator *allocator;
     LnvPlatform *platform;
+    LnvSingleInstance *single_instance; /* RFC-0032 §2.2, NULL unless LnvAppDesc::single_instance */
     LnvGpuDevice *device;
     LnvRender2D *render2d;       /* created lazily with the first UI window */
     LnvTextEngine *text_engine;  /* created lazily with the first UI window */
@@ -2001,9 +2002,25 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     if (!LNV_DESC_HAS(desc, LnvAppDesc, frame_stats_capacity)) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: desc->size %u is too small", fn, (unsigned)desc->size);
     }
-    app = (LnvApp *)lnv_alloc(lnv_context_allocator(ctx), sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
-    if (app == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
-    memset(app, 0, sizeof(*app));
+    {
+        LnvSingleInstance *si = NULL;
+        if (LNV_DESC_HAS(desc, LnvAppDesc, single_instance) && desc->single_instance != NULL) {
+            bool is_primary = false;
+            r = lnv_single_instance_acquire(ctx, desc->single_instance, &si, &is_primary);
+            if (r != LNV_OK) return r;
+            if (!is_primary) {
+                return lnv_context_fail(ctx, LNV_ERR_ALREADY_EXISTS,
+                                        "%s: forwarded arguments to running primary instance", fn);
+            }
+        }
+        app = (LnvApp *)lnv_alloc(lnv_context_allocator(ctx), sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
+        if (app == NULL) {
+            lnv_single_instance_destroy(si);
+            return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+        }
+        memset(app, 0, sizeof(*app));
+        app->single_instance = si;
+    }
     app->ctx = ctx;
     app->allocator = lnv_context_allocator(ctx);
     app->cb = desc->callbacks;
@@ -2043,6 +2060,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
             lnv_free(app->allocator, app->stats, (size_t)app->stats_cap * sizeof(LnvFrameStats), LNV_ALIGNOF(LnvFrameStats));
         }
         lnv_theme_release(app->user_theme);
+        lnv_single_instance_destroy(app->single_instance);
         lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
         return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory (%u frame statistics)", fn,
                                 (unsigned)desc->frame_stats_capacity);
@@ -2068,6 +2086,9 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
 #endif
     pd.app_name = desc->app_name;
     r = lnv_platform_create(ctx, &pd, &app->platform);
+    if (r == LNV_OK && app->single_instance != NULL) {
+        r = lnv_single_instance_attach_platform(app->single_instance, app->platform);
+    }
     if (r == LNV_OK) {
         /* Benchmark-only trace markers ("app.startup"); message text is not a stable API. */
         lnv_context_log(ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "platform_created");
@@ -2113,7 +2134,11 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
         lnv_theme_release(app->user_theme);
         lnv_theme_release(app->sys_theme);
         lnv_gpu_device_destroy(app->device);
+        if (app->single_instance != NULL) {
+            (void)lnv_single_instance_attach_platform(app->single_instance, NULL);
+        }
         lnv_platform_destroy(app->platform);
+        lnv_single_instance_destroy(app->single_instance);
 #if defined(_WIN32)
         if (app->ole_initialized) OleUninitialize();
 #endif
@@ -2155,7 +2180,11 @@ void lnv_app_destroy(LnvApp *app)
     if (app->render2d != NULL) lnv_render2d_destroy(app->render2d);
     if (app->text_engine != NULL) lnv_text_engine_destroy(app->text_engine);
     lnv_gpu_device_destroy(app->device);
+    if (app->single_instance != NULL) {
+        (void)lnv_single_instance_attach_platform(app->single_instance, NULL);
+    }
     lnv_platform_destroy(app->platform);
+    lnv_single_instance_destroy(app->single_instance);
 #if defined(_WIN32)
     if (app->ole_initialized) OleUninitialize();
 #endif

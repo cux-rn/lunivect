@@ -267,6 +267,13 @@ static uint32_t lnv_w_count_utf8_cps_(const char *s, size_t len)
     return cps;
 }
 
+uint32_t lnv_w_clamp_u32_d_(double v, uint32_t max_val)
+{
+    if (!(v > 0.0)) return 0u; /* NaN, -inf, <= 0.0 */
+    if (!isfinite(v) || v >= (double)max_val) return max_val;
+    return (uint32_t)v;
+}
+
 LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextCache_ *tc,
                                            const LnvUiTextParams_ *p)
 {
@@ -406,7 +413,13 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         float raw_w = (float)cps * fs * 0.55f;
         uint32_t lines = 1u;
         if (p->wrap != 0u && norm_max_w > 0.0f && raw_w > norm_max_w) {
-            lines = (uint32_t)ceilf(raw_w / norm_max_w);
+            double q = (double)raw_w / (double)norm_max_w;
+            if (!isfinite(q) || q <= 0.0) {
+                lines = 1u;
+            } else {
+                lines = lnv_w_clamp_u32_d_(ceil(q), UINT32_MAX);
+                if (lines < 1u) lines = 1u;
+            }
             raw_w = norm_max_w;
         } else if (p->overflow == 1u && norm_max_w > 0.0f && raw_w > norm_max_w) {
             tc->truncated = true;

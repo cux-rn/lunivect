@@ -21,9 +21,12 @@ import sys
 
 
 FORBIDDEN_EXT_MAP_PATTERNS = [
-    r"lunivect_ext\b",
+    r"\blunivect_ext\b",
     r"ext_register\.c",
-    r"\b_?lnv_ext_register_all\b",
+    r"code_editor_buf",
+    r"src[\\/]ext[\\/](?!model_import[\\/])",
+    r"(?<![A-Za-z0-9_])_?lnv_ext_",
+    r"(?<![A-Za-z0-9_])_?lnv_code_buf_",
 ]
 
 EXPECTED_EXT_ON_GROUPS = {
@@ -138,9 +141,14 @@ def check_map_text(map_text: str, expect_present: bool) -> list[str]:
 
 def check_exports_list(exports: list[str], expect_present: bool) -> list[str]:
     errors: list[str] = []
+    if not exports:
+        errors.append("export-table FAIL: binary export table is empty")
+        return errors
     exp_set = set(exports)
+    if "lnv_context_create" not in exp_set:
+        errors.append("export-table FAIL: missing baseline export 'lnv_context_create'")
     if not expect_present:
-        leaked = sorted(s for s in EXPECTED_EXT_EXPORTS if s in exp_set)
+        leaked = sorted(s for s in exp_set if s.startswith(("lnv_ext_", "lnv_code_buf_")))
         if leaked:
             errors.append(f"zero-link FAIL: unexpected Ext exports in binary: {leaked}")
     else:
@@ -164,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
     errors = check_map_text(map_path.read_text(encoding="utf-8", errors="replace"), args.expect_present)
     if args.binary:
         exports = list_binary_exports(pathlib.Path(args.binary), errors)
-        if exports:
+        if not errors or exports:
             errors.extend(check_exports_list(exports, args.expect_present))
     if errors:
         for e in errors:

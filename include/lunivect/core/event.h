@@ -78,6 +78,8 @@ typedef uint32_t LnvEventType;
 #define LNV_EVENT_FILE_DIALOG 0x602u         /* LnvFileDialogEventData */
 #define LNV_EVENT_TRAY_ACTIVATED 0x603u      /* LnvTrayEventData (RFC-0026 §5) */
 #define LNV_EVENT_APP_MENU_ACTIVATED 0x604u  /* LnvAppMenuEventData; window_id is always 0 (RFC-0026 §7) */
+/* 0x605u reserved for LNV_EVENT_MEDIA_CONTROL (RFC-0031) */
+#define LNV_EVENT_OPEN_FILES 0x606u          /* LnvOpenFilesEventData; window_id is always 0 (RFC-0032 §2.1) */
 #define LNV_EVENT_GPU_DEVICE_LOST 0x700u     /* posted by App (RFC-0001) */
 #define LNV_EVENT_GPU_DEVICE_RESTORED 0x701u
 /* LNV_EVENT_USER and above: application-defined (LnvUserEventData) */
@@ -372,6 +374,24 @@ typedef struct LnvAppMenuEventData {
     bool checked;                 /* CHECKBOX state after toggle */
 } LnvAppMenuEventData;
 
+/**
+ * Incoming open-files / URI event (LNV_EVENT_OPEN_FILES, RFC-0032 §2.1).
+ * Strings are deep-copied into LnvEvent producer storage and stay valid until the next
+ * lnv_platform_poll_event / lnv_platform_wait_event call on the same platform.
+ * Entries forwarded from a second instance (`from_second_instance == true`) are raw
+ * command-line arguments after `argv[0]` (may include flags/options; the app parses them).
+ * Entries from OS open-file events (Finder, Android Intent, iOS URL contexts) contain only
+ * file paths or URIs.
+ * @stability experimental
+ */
+typedef struct LnvOpenFilesEventData {
+    const char *const *paths;     /* UTF-8 file paths or URIs */
+    uint32_t count;               /* number of entries in `paths` */
+    bool from_second_instance;    /* true when forwarded by a second instance */
+    const char *working_dir;      /* nullable UTF-8 cwd for resolving relative paths */
+    const char *activation_token; /* nullable Wayland XDG_ACTIVATION_TOKEN / X11 DESKTOP_STARTUP_ID */
+} LnvOpenFilesEventData;
+
 typedef struct LnvUserEventData {
     int32_t code;
     void *data1, *data2;
@@ -395,6 +415,7 @@ typedef struct LnvEvent {
         LnvBackEventData back;
         LnvTrayEventData tray;
         LnvAppMenuEventData app_menu;         /* @stability experimental */
+        LnvOpenFilesEventData open_files;     /* @stability experimental (RFC-0032 §2.1) */
         LnvUserEventData user;
     } u;
 } LnvEvent;

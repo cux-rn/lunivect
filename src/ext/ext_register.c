@@ -10,7 +10,9 @@ LnvResult lnv_ext_register_all(LnvUi *ui)
     if (ui == NULL) return LNV_ERR_INVALID_ARGUMENT;
     ctx = lnv_ui_context(ui);
     if (ctx == NULL || lnv_context_check_thread(ctx) != LNV_OK) {
-        return LNV_ERR_WRONG_THREAD;
+        return ctx != NULL
+            ? lnv_context_fail(ctx, LNV_ERR_WRONG_THREAD, "lnv_ext_register_all: called from wrong thread")
+            : LNV_ERR_WRONG_THREAD;
     }
     /* Individual T5-EXT-01 widget registrations (CodeEditor, TerminalView, TimelineView,
      * WaveformView, SpectrumView) will be invoked here as their PRs land. */
