@@ -166,6 +166,13 @@ if(TARGET Lunivect::GPU)
     if(TARGET Lunivect::UI)
         target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_UI=1 LNV_HAS_UI=1)
     endif()
+    if(TARGET Lunivect::Layout)
+        target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_LAYOUT=1 LNV_HAS_LAYOUT=1)
+        target_include_directories(lnv_all_cpp_unity PRIVATE
+            ${PROJECT_SOURCE_DIR}/src/layout/syntax
+            ${PROJECT_SOURCE_DIR}/src/layout/sema
+            ${PROJECT_SOURCE_DIR}/src/layout/binary)
+    endif()
     lnv_apply_defaults(lnv_all_cpp_unity)
 
     add_executable(lnv_gpu_tests
