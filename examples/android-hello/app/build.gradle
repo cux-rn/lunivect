@@ -60,6 +60,7 @@ android {
         main {
             java.srcDirs = [
                 'src/main/java',
+                '../../../src/platform/android/java',
                 '../../../third_party/agdk/game-activity/src/main/java',
                 '../../../third_party/agdk/game-text-input/src/main/java'
             ]

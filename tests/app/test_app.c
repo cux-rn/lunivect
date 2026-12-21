@@ -3472,6 +3472,172 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* ==== T7-AND-01 Part 2b: Back gesture ownership lock (RFC-0025 §6) =========================== */
+
+typedef struct BackTestState_ {
+    uint32_t intercept_calls;
+    bool last_intercept;
+    uint32_t minimize_calls;
+    uint32_t app_back_events;
+    uint32_t popup_closed_count;
+    bool consume_commit;
+} BackTestState_;
+
+static BackTestState_ g_back_test_;
+static const LnvPlatformBackendIface *g_back_orig_be_ = NULL;
+
+static void back_popup_closed_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    BackTestState_ *s = (BackTestState_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    s->popup_closed_count++;
+}
+
+static void back_mock_caps_ex_(const LnvPlatform *p, LnvPlatformCapsEx *out)
+{
+    if (g_back_orig_be_->caps_ex != NULL) g_back_orig_be_->caps_ex(p, out);
+    out->back_intercept = true;
+}
+
+static LnvResult back_mock_set_intercept_(LnvPlatform *p, LnvPlatformWindow *w, bool intercept)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(w);
+    g_back_test_.intercept_calls++;
+    g_back_test_.last_intercept = intercept;
+    return LNV_OK;
+}
+
+static LnvResult back_mock_minimize_(LnvPlatform *p, LnvPlatformWindow *w)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(w);
+    g_back_test_.minimize_calls++;
+    return LNV_OK;
+}
+
+static bool back_app_ev_cb_(void *user, LnvApp *app, const LnvEvent *ev)
+{
+    BackTestState_ *s = (BackTestState_ *)user;
+    LNV_UNUSED(app);
+    if (ev->type == LNV_EVENT_BACK_REQUESTED) {
+        s->app_back_events++;
+        if (ev->u.back.phase == LNV_BACK_COMMIT && s->consume_commit) return true;
+    }
+    return false;
+}
+
+static void push_back_ev_(LnvPlatform *plat, uint32_t wid, LnvBackPhase phase, float progress)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_BACK_REQUESTED;
+    ev.window_id = wid;
+    ev.u.back.phase = phase;
+    ev.u.back.edge = LNV_BACK_EDGE_LEFT;
+    ev.u.back.progress = progress;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+}
+
+static void test_mobile_back_routing_ownership_lock(void)
+{
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvContext *ctx = NULL;
+    LnvApp *app = NULL;
+    LnvPlatform *plat;
+    LnvPlatformBackendIface mock_be;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *win = NULL;
+    LnvUi *ui = NULL;
+    LnvNode pop = {0u};
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    uint32_t wid;
+    bool quit = false;
+
+    memset(&g_back_test_, 0, sizeof(g_back_test_));
+    lnv_tracking_allocator_init(&tr, NULL);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    ad.app_name = "conformance.app.mobile_back_routing_ownership_lock";
+    ad.callbacks.event = back_app_ev_cb_;
+    ad.callbacks.user = &g_back_test_;
+    if (lnv_app_create(ctx, &ad, &app) != LNV_OK) {
+        printf("  skipping mobile_back_routing_ownership_lock: %s\n", lnv_context_last_error(ctx));
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_destroy(&tr);
+        return;
+    }
+    plat = lnv_app_platform(app);
+    g_back_orig_be_ = plat->be;
+    mock_be = *g_back_orig_be_;
+    mock_be.caps_ex = back_mock_caps_ex_;
+    mock_be.window_set_back_intercept = back_mock_set_intercept_;
+    mock_be.window_minimize = back_mock_minimize_;
+    plat->be = &mock_be;
+
+    wd.width = 320;
+    wd.height = 480;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
+    wid = lnv_window_id(win);
+    ui = lnv_window_ui(win);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    LNV_CHECK_EQ_U64(g_back_test_.intercept_calls, 0u);
+
+    /* 1. App back stack enables intercept. */
+    LNV_CHECK_OK(lnv_app_set_has_back_stack(app, true));
+    LNV_CHECK(g_back_test_.last_intercept);
+    LNV_CHECK_EQ_U64(g_back_test_.intercept_calls, 1u);
+
+    /* 2. Gesture starts with open popup -> UI owns ALL phases; app sees 0 events; COMMIT closes popup. */
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &pop) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_on(ui, pop, LNV_UI_EVENT_POPUP_CLOSED, 0u, back_popup_closed_cb_, &g_back_test_, NULL));
+    pd.content = pop;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+    push_back_ev_(plat, wid, LNV_BACK_PREDICTIVE_START, 0.0f);
+    push_back_ev_(plat, wid, LNV_BACK_PREDICTIVE_PROGRESS, 0.5f);
+    push_back_ev_(plat, wid, LNV_BACK_COMMIT, 1.0f);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    LNV_CHECK_EQ_U64(g_back_test_.app_back_events, 0u);
+    LNV_CHECK_EQ_U64(g_back_test_.popup_closed_count, 1u);
+    LNV_CHECK_EQ_U64(g_back_test_.minimize_calls, 0u);
+
+    /* 3. Gesture starts with NO popup -> app receives ALL phases; consumed COMMIT does not minimize. */
+    g_back_test_.consume_commit = true;
+    push_back_ev_(plat, wid, LNV_BACK_PREDICTIVE_START, 0.0f);
+    push_back_ev_(plat, wid, LNV_BACK_PREDICTIVE_PROGRESS, 0.4f);
+    push_back_ev_(plat, wid, LNV_BACK_COMMIT, 1.0f);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    LNV_CHECK_EQ_U64(g_back_test_.app_back_events, 3u);
+    LNV_CHECK_EQ_U64(g_back_test_.minimize_calls, 0u);
+
+    /* 4. Unconsumed COMMIT invokes window_minimize (Android moveTaskToBack) without quitting. */
+    g_back_test_.consume_commit = false;
+    push_back_ev_(plat, wid, LNV_BACK_COMMIT, 0.0f);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    LNV_CHECK_EQ_U64(g_back_test_.app_back_events, 4u);
+    LNV_CHECK_EQ_U64(g_back_test_.minimize_calls, 1u);
+    LNV_CHECK(!quit);
+
+    /* Clearing back stack disables intercept. */
+    LNV_CHECK_OK(lnv_app_set_has_back_stack(app, false));
+    LNV_CHECK(!g_back_test_.last_intercept);
+
+    plat->be = g_back_orig_be_;
+    lnv_node_destroy(ui, pop);
+    lnv_window_destroy(win);
+    lnv_app_destroy(app);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 static LnvResult drag_btn_mock_start_(void *user, uint32_t window_id, const LnvDragDesc *desc, uint64_t drag_id)
 {
     LNV_UNUSED(user); LNV_UNUSED(window_id); LNV_UNUSED(desc); LNV_UNUSED(drag_id);
@@ -3992,6 +4158,8 @@ LNV_TEST_SUITE(app) = {
      test_follow_system_rtl_and_locale_changed},
     {"conformance.app.system_prefs_auto_follow_and_opt_out",
      test_system_prefs_auto_follow_and_opt_out},
+    {"conformance.app.mobile_back_routing_ownership_lock",
+     test_mobile_back_routing_ownership_lock},
     {"conformance.app.app_menu_focus_scoped_routing",
      test_app_menu_focus_scoped_routing},
     {"conformance.app.startup_no_error_logs",
