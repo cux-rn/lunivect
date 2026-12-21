@@ -102,6 +102,13 @@ EXTRA_BACKENDS = [
         "desc": "macOS native Cocoa system preferences backend (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_sdl3.c on macOS",
     },
     {
+        "module": "platform",
+        "out": "backends/lunivect_platform_drag_out_cocoa.m",
+        "source": "src/platform/drag_out_cocoa.m",
+        "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
+        "desc": "macOS native Cocoa outgoing drag-and-drop backend (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_sdl3.c and clipboard_cocoa.m on macOS",
+    },
+    {
         "module": "text",
         "out": "backends/lunivect_text_win.cpp",
         "source": "src/text/platform_win.cpp",
@@ -176,6 +183,10 @@ def cmake_sources(module, modules):
         items.append(("src/platform/drag_out_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/system_prefs_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/system_prefs_linux.c",
+                      "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/drag_out_x11.c",
+                      "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/drag_out_wayland.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/system_prefs_android.c", "defined(__ANDROID__)"))
     elif module == "text":
@@ -410,8 +421,10 @@ def generate(profile, out_root, commit):
         notes += "  - Image (Wuffs): add third_party/wuffs/release/c as a SYSTEM include directory.\n"
     if "platform" in modules:
         notes += ("  - Platform (SDL3, optional): define LNV_AMAL_SDL3, build third_party/SDL3 (static), compile\n"
-                  "    backends/lunivect_platform_sdl3.c (+ backends/lunivect_platform_clipboard_cocoa.m with -fno-objc-arc\n"
-                  "    and -framework AppKit -weak_framework UniformTypeIdentifiers on macOS), and link SDL3 (+ comctl32, dwmapi on Windows).\n"
+                  "    backends/lunivect_platform_sdl3.c (+ backends/lunivect_platform_clipboard_cocoa.m,\n"
+                  "    backends/lunivect_platform_system_prefs_cocoa.m and backends/lunivect_platform_drag_out_cocoa.m\n"
+                  "    with -fno-objc-arc and -framework AppKit -weak_framework UniformTypeIdentifiers on macOS),\n"
+                  "    and link SDL3 (+ comctl32, dwmapi on Windows).\n"
                   "    Without LNV_AMAL_SDL3, the embedded host backend still compiles and runs.\n")
     if "text" in modules:
         notes += ("  - Text (FreeType, HarfBuzz, SheenBidi, libunibreak): build the unmerged libraries in third_party/\n"

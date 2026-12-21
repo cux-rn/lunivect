@@ -2966,6 +2966,299 @@ static void dnd_mta_thread_fn_(void *user)
 }
 #endif
 
+#if defined(__linux__) && !defined(__ANDROID__)
+typedef unsigned long TstXid_;
+typedef unsigned long TstAtom_;
+typedef union TstXEvent_ {
+    int type;
+    struct {
+        int type;
+        unsigned long serial;
+        int send_event;
+        void *display;
+        TstXid_ window;
+        TstAtom_ message_type;
+        int format;
+        union { char b[20]; short s[10]; long l[5]; } data;
+    } xclient;
+    struct {
+        int type;
+        unsigned long serial;
+        int send_event;
+        void *display;
+        TstXid_ requestor;
+        TstAtom_ selection;
+        TstAtom_ target;
+        TstAtom_ property;
+        unsigned long time;
+    } xselection;
+    long pad[24];
+} TstXEvent_;
+
+static bool tst_x11_wait_ev_(int (*pending)(void *), int (*next_ev)(void *, TstXEvent_ *),
+                             void *tdpy, LnvPlatform *p, int want_type, TstAtom_ want_msg,
+                             TstXEvent_ *out)
+{
+    int64_t deadline = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
+    LnvEvent ev;
+    while (lnv_time_now_ns() < deadline) {
+        while (lnv_platform_poll_event(p, &ev)) {
+        }
+        while (pending(tdpy) > 0) {
+            memset(out, 0, sizeof(*out));
+            (void)next_ev(tdpy, out);
+            if (out->type == want_type &&
+                (want_type != 33 || out->xclient.message_type == want_msg)) {
+                return true;
+            }
+        }
+        lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    }
+    return false;
+}
+
+static bool tst_x11_load_(void *lib, const char *name, void *out)
+{
+    void *sym = dlsym(lib, name);
+    if (sym == NULL) return false;
+    memcpy(out, &sym, sizeof(sym));
+    return true;
+}
+
+static void test_linux_x11_xdnd_v5_ipc_(SdlFx *f, LnvTrackingAllocator *tr)
+{
+    void *lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+    void *(*p_open)(const char *) = NULL;
+    int (*p_close)(void *) = NULL;
+    int (*p_screen)(void *) = NULL;
+    TstXid_ (*p_root)(void *, int) = NULL;
+    TstXid_ (*p_create)(void *, TstXid_, int, int, unsigned int, unsigned int,
+                        unsigned int, unsigned long, unsigned long) = NULL;
+    int (*p_map)(void *, TstXid_) = NULL;
+    int (*p_destroy)(void *, TstXid_) = NULL;
+    TstAtom_ (*p_intern)(void *, const char *, int) = NULL;
+    int (*p_change)(void *, TstXid_, TstAtom_, TstAtom_, int, int, const unsigned char *, int) = NULL;
+    int (*p_get_prop)(void *, TstXid_, TstAtom_, long, long, int, TstAtom_,
+                      TstAtom_ *, int *, unsigned long *, unsigned long *, unsigned char **) = NULL;
+    int (*p_convert)(void *, TstAtom_, TstAtom_, TstAtom_, TstXid_, unsigned long) = NULL;
+    int (*p_send)(void *, TstXid_, int, long, TstXEvent_ *) = NULL;
+    int (*p_pending)(void *) = NULL;
+    int (*p_next)(void *, TstXEvent_ *) = NULL;
+    int (*p_flush)(void *) = NULL;
+    int (*p_sync)(void *, int) = NULL;
+    int (*p_free)(void *) = NULL;
+    void *tdpy;
+    TstXid_ target_win;
+    TstXid_ owner_win;
+    TstAtom_ a_aware, a_enter, a_pos, a_status, a_leave, a_drop, a_fin, a_tlist, a_sel;
+    TstAtom_ a_copy, a_utf8, a_uri, a_custom, a_prop;
+    long xdnd_ver = 5L;
+    LnvPlatformWindow *src;
+    void *xstate;
+    const char *files[1] = {"/tmp/a b/\xE4\xB8\xAD\xE6\x96\x87.txt"};
+    const uint8_t custom_raw[4] = {0x11u, 0x00u, 0x22u, 0x33u};
+    LnvClipboardItem mime;
+    LnvDragDesc dd = lnv_drag_desc_default();
+    uint64_t did = 0ull, did2 = 0ull;
+    TstXEvent_ xev, msg;
+    LnvEvent ev;
+    bool got_complete = false;
+    LnvAllocStats ast;
+
+    LNV_REQUIRE(lib != NULL);
+    LNV_REQUIRE(tst_x11_load_(lib, "XOpenDisplay", &p_open) &&
+                tst_x11_load_(lib, "XCloseDisplay", &p_close) &&
+                tst_x11_load_(lib, "XDefaultScreen", &p_screen) &&
+                tst_x11_load_(lib, "XRootWindow", &p_root) &&
+                tst_x11_load_(lib, "XCreateSimpleWindow", &p_create) &&
+                tst_x11_load_(lib, "XMapWindow", &p_map) &&
+                tst_x11_load_(lib, "XDestroyWindow", &p_destroy) &&
+                tst_x11_load_(lib, "XInternAtom", &p_intern) &&
+                tst_x11_load_(lib, "XChangeProperty", &p_change) &&
+                tst_x11_load_(lib, "XGetWindowProperty", &p_get_prop) &&
+                tst_x11_load_(lib, "XConvertSelection", &p_convert) &&
+                tst_x11_load_(lib, "XSendEvent", &p_send) &&
+                tst_x11_load_(lib, "XPending", &p_pending) &&
+                tst_x11_load_(lib, "XNextEvent", &p_next) &&
+                tst_x11_load_(lib, "XFlush", &p_flush) &&
+                tst_x11_load_(lib, "XSync", &p_sync) &&
+                tst_x11_load_(lib, "XFree", &p_free));
+
+    /* Separate X11 client connection simulates a cross-process XDND v5 drop target. */
+    tdpy = p_open(NULL);
+    LNV_REQUIRE(tdpy != NULL);
+    a_aware = p_intern(tdpy, "XdndAware", 0);
+    a_enter = p_intern(tdpy, "XdndEnter", 0);
+    a_pos = p_intern(tdpy, "XdndPosition", 0);
+    a_status = p_intern(tdpy, "XdndStatus", 0);
+    a_leave = p_intern(tdpy, "XdndLeave", 0);
+    a_drop = p_intern(tdpy, "XdndDrop", 0);
+    a_fin = p_intern(tdpy, "XdndFinished", 0);
+    a_tlist = p_intern(tdpy, "XdndTypeList", 0);
+    a_sel = p_intern(tdpy, "XdndSelection", 0);
+    a_copy = p_intern(tdpy, "XdndActionCopy", 0);
+    a_utf8 = p_intern(tdpy, "UTF8_STRING", 0);
+    a_uri = p_intern(tdpy, "text/uri-list", 0);
+    a_custom = p_intern(tdpy, "application/x-lnv-xdnd-test", 0);
+    a_prop = p_intern(tdpy, "LNV_XDND_RECV", 0);
+
+    target_win = p_create(tdpy, p_root(tdpy, p_screen(tdpy)), 20, 20, 200u, 200u, 0u, 0ul, 0ul);
+    LNV_REQUIRE(target_win != 0ul);
+    (void)p_change(tdpy, target_win, a_aware, 4ul /* XA_ATOM */, 32, 0,
+                   (const unsigned char *)&xdnd_ver, 1);
+    (void)p_map(tdpy, target_win);
+    (void)p_sync(tdpy, 0);
+
+    src = mk_window(f, 64, 64, LNV_PLATFORM_WINDOW_HIDDEN);
+    LNV_REQUIRE(src != NULL);
+    xstate = lnv_sdl_drag_state_for_test_(f->p);
+    LNV_REQUIRE(xstate != NULL);
+    lnv_x11_drag_set_no_grab_for_test_(xstate, true);
+
+    memset(&mime, 0, sizeof(mime));
+    mime.mime_type = "application/x-lnv-xdnd-test";
+    mime.data = custom_raw;
+    mime.size = sizeof(custom_raw);
+    dd.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+    dd.text_utf8 = "hello\nxdnd";
+    dd.file_paths_utf8 = files;
+    dd.file_count = 1u;
+    dd.mime_items = &mime;
+    dd.mime_count = 1u;
+
+    LNV_CHECK_OK(lnv_platform_start_drag(f->p, src, &dd, &did));
+    LNV_CHECK(did != 0ull);
+    owner_win = (TstXid_)lnv_x11_drag_owner_window_for_test_(xstate);
+    LNV_REQUIRE(owner_win != 0ul);
+
+    /* Move over target_win center (100, 100) -> XdndEnter + XdndPosition. */
+    lnv_x11_drag_dispatch_motion_for_test_(xstate, 100, 100, 1000ul);
+    LNV_REQUIRE(tst_x11_wait_ev_(p_pending, p_next, tdpy, f->p, 33, a_enter, &xev));
+    LNV_CHECK_EQ_U64((unsigned long)xev.xclient.data.l[0], owner_win);
+    LNV_CHECK_EQ_U64((unsigned long)((xev.xclient.data.l[1] >> 24) & 0xFFL), 5ul);
+    LNV_CHECK((xev.xclient.data.l[1] & 1L) != 0L); /* > 3 types -> XdndTypeList */
+
+    /* Read XdndTypeList property from owner window. */
+    {
+        TstAtom_ actual_type = 0ul;
+        int actual_fmt = 0;
+        unsigned long nitems = 0ul, after = 0ul;
+        unsigned char *prop = NULL;
+        LNV_REQUIRE(p_get_prop(tdpy, owner_win, a_tlist, 0L, 32L, 0, 4ul,
+                               &actual_type, &actual_fmt, &nitems, &after, &prop) == 0 && prop != NULL);
+        LNV_CHECK(nitems >= 7ul);
+        p_free(prop);
+    }
+
+    LNV_REQUIRE(tst_x11_wait_ev_(p_pending, p_next, tdpy, f->p, 33, a_pos, &xev));
+    LNV_CHECK_EQ_U64((unsigned long)xev.xclient.data.l[4], a_copy);
+
+    /* Reply XdndStatus accepted=1, action=XdndActionCopy. */
+    memset(&msg, 0, sizeof(msg));
+    msg.xclient.type = 33;
+    msg.xclient.display = tdpy;
+    msg.xclient.window = owner_win;
+    msg.xclient.message_type = a_status;
+    msg.xclient.format = 32;
+    msg.xclient.data.l[0] = (long)target_win;
+    msg.xclient.data.l[1] = 1L;
+    msg.xclient.data.l[4] = (long)a_copy;
+    (void)p_send(tdpy, owner_win, 0, 0L, &msg);
+    (void)p_sync(tdpy, 0);
+    lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    drain(f);
+
+    /* Release -> XdndDrop. */
+    lnv_x11_drag_dispatch_release_for_test_(xstate, 1050ul);
+    LNV_REQUIRE(tst_x11_wait_ev_(p_pending, p_next, tdpy, f->p, 33, a_drop, &xev));
+    LNV_CHECK_EQ_U64((unsigned long)xev.xclient.data.l[0], owner_win);
+
+    /* Fetch UTF8_STRING, text/uri-list, and custom MIME over SelectionRequest. */
+    {
+        const TstAtom_ req_targets[3] = {a_utf8, a_uri, a_custom};
+        const char *want_utf8 = "hello\nxdnd";
+        const char *want_uri = "file:///tmp/a%20b/%E4%B8%AD%E6%96%87.txt\r\n";
+        size_t ti;
+        for (ti = 0u; ti < 3u; ++ti) {
+            TstAtom_ actual_type = 0ul;
+            int actual_fmt = 0;
+            unsigned long nitems = 0ul, after = 0ul;
+            unsigned char *prop = NULL;
+            (void)p_convert(tdpy, a_sel, req_targets[ti], a_prop, target_win, 1060ul + (unsigned long)ti);
+            (void)p_flush(tdpy);
+            LNV_REQUIRE(tst_x11_wait_ev_(p_pending, p_next, tdpy, f->p, 31, 0ul, &xev));
+            LNV_CHECK_EQ_U64(xev.xselection.property, a_prop);
+            LNV_REQUIRE(p_get_prop(tdpy, target_win, a_prop, 0L, 1024L, 1, 0ul,
+                                   &actual_type, &actual_fmt, &nitems, &after, &prop) == 0 && prop != NULL);
+            if (ti == 0u) {
+                LNV_CHECK_EQ_U64(nitems, strlen(want_utf8));
+                LNV_CHECK(memcmp(prop, want_utf8, strlen(want_utf8)) == 0);
+            } else if (ti == 1u) {
+                LNV_CHECK_EQ_U64(nitems, strlen(want_uri));
+                LNV_CHECK(memcmp(prop, want_uri, strlen(want_uri)) == 0);
+            } else {
+                LNV_CHECK_EQ_U64(nitems, sizeof(custom_raw));
+                LNV_CHECK(memcmp(prop, custom_raw, sizeof(custom_raw)) == 0);
+            }
+            p_free(prop);
+        }
+    }
+
+    /* Send XdndFinished accepted=1, action=XdndActionCopy -> single DRAG_OUT_COMPLETE. */
+    memset(&msg, 0, sizeof(msg));
+    msg.xclient.type = 33;
+    msg.xclient.display = tdpy;
+    msg.xclient.window = owner_win;
+    msg.xclient.message_type = a_fin;
+    msg.xclient.format = 32;
+    msg.xclient.data.l[0] = (long)target_win;
+    msg.xclient.data.l[1] = 1L;
+    msg.xclient.data.l[2] = (long)a_copy;
+    (void)p_send(tdpy, owner_win, 0, 0L, &msg);
+    (void)p_sync(tdpy, 0);
+    {
+        int64_t deadline = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
+        while (lnv_time_now_ns() < deadline) {
+            if (lnv_platform_wait_event(f->p, 10 * LNV_NS_PER_MS, &ev) &&
+                ev.type == LNV_EVENT_DRAG_OUT_COMPLETE) {
+                got_complete = true;
+                break;
+            }
+        }
+    }
+    LNV_REQUIRE(got_complete);
+    LNV_CHECK_EQ_U64(ev.window_id, 0u);
+    LNV_CHECK_EQ_U64(ev.u.drag_out.drag_id, did);
+    LNV_CHECK_EQ_U64(ev.u.drag_out.action, LNV_DRAG_ACTION_COPY);
+    LNV_CHECK_EQ_INT(ev.u.drag_out.result, LNV_OK);
+    LNV_CHECK(ev.u.drag_out.accepted);
+
+    /* Second drag: cancel_drag sends XdndLeave and completes accepted=false. */
+    LNV_CHECK_OK(lnv_platform_start_drag(f->p, src, &dd, &did2));
+    lnv_x11_drag_dispatch_motion_for_test_(xstate, 100, 100, 2000ul);
+    LNV_REQUIRE(tst_x11_wait_ev_(p_pending, p_next, tdpy, f->p, 33, a_enter, &xev));
+    LNV_CHECK_OK(lnv_platform_cancel_drag(f->p, did2));
+    got_complete = false;
+    while (lnv_platform_poll_event(f->p, &ev)) {
+        if (ev.type == LNV_EVENT_DRAG_OUT_COMPLETE) {
+            got_complete = true;
+            LNV_CHECK_EQ_U64(ev.u.drag_out.drag_id, did2);
+            LNV_CHECK(!ev.u.drag_out.accepted);
+            LNV_CHECK_EQ_U64(ev.u.drag_out.action, LNV_DRAG_ACTION_NONE);
+        }
+    }
+    LNV_CHECK(got_complete);
+    LNV_REQUIRE(tst_x11_wait_ev_(p_pending, p_next, tdpy, f->p, 33, a_leave, &xev));
+
+    lnv_x11_drag_set_no_grab_for_test_(xstate, false);
+    lnv_platform_window_destroy(src);
+    (void)p_destroy(tdpy, target_win);
+    (void)p_close(tdpy);
+    lnv_tracking_allocator_stats(tr, &ast);
+    LNV_UNUSED(ast);
+}
+#endif
+
 static void test_outgoing_dnd_native_contract(void)
 {
 #if defined(_WIN32)
@@ -3056,19 +3349,73 @@ static void test_outgoing_dnd_native_contract(void)
     lnv_thread_join(th);
     LNV_CHECK_EQ_INT(mta_rc, LNV_ERR_PRECONDITION);
 #else
-    SdlFx f;
-    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
-    LnvPlatformWindow *w = NULL;
-    LnvDragDesc dd = lnv_drag_desc_default();
-    uint64_t did = 0ull;
-    SFX_INIT(&f);
-    LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
-    LNV_CHECK(!cx.outgoing_dnd);
-    w = mk_window(&f, 64, 64, LNV_PLATFORM_WINDOW_HIDDEN);
-    dd.text_utf8 = "unsupported";
-    LNV_CHECK_EQ_INT(lnv_platform_start_drag(f.p, w, &dd, &did), LNV_ERR_UNSUPPORTED);
-    lnv_platform_window_destroy(w);
-    sfx_destroy(&f);
+    {
+        LnvTrackingAllocator tr;
+        LnvContextDesc cd = lnv_context_desc_default();
+        SdlFx f;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        LnvPlatformCaps caps;
+        LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+        LnvPlatformWindow *w = NULL;
+        LnvDragDesc dd = lnv_drag_desc_default();
+        uint64_t did = 0ull;
+        LnvAllocStats ast;
+
+        memset(&f, 0, sizeof(f));
+        lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+        cd.allocator = &tr.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
+        pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+        pd.app_name = "Lunivect platform conformance";
+        {
+            LnvResult r = lnv_platform_create(f.ctx, &pd, &f.p);
+            if (r == LNV_ERR_UNSUPPORTED && env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+                printf("  SKIP: %s\n", lnv_context_last_error(f.ctx));
+                lnv_context_destroy(f.ctx);
+                lnv_tracking_allocator_destroy(&tr);
+                return;
+            }
+            LNV_REQUIRE(r == LNV_OK);
+        }
+        lnv_platform_caps(f.p, &caps);
+        LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+#  if defined(__linux__) && !defined(__ANDROID__)
+        if (strcmp(caps.video_driver, "x11") == 0) {
+            LNV_CHECK(cx.outgoing_dnd);
+            test_linux_x11_xdnd_v5_ipc_(&f, &tr);
+        } else if (strcmp(caps.video_driver, "wayland") == 0) {
+            w = mk_window(&f, 64, 64, LNV_PLATFORM_WINDOW_HIDDEN);
+            LNV_REQUIRE(w != NULL);
+            dd.text_utf8 = "wayland-no-serial";
+            if (cx.outgoing_dnd) {
+                /* Strict RFC-0026 §4.2: without a real pointer/touch press serial, return PRECONDITION. */
+                LNV_CHECK_EQ_INT(lnv_platform_start_drag(f.p, w, &dd, &did), LNV_ERR_PRECONDITION);
+            } else {
+                LNV_CHECK_EQ_INT(lnv_platform_start_drag(f.p, w, &dd, &did), LNV_ERR_UNSUPPORTED);
+            }
+            LNV_CHECK_EQ_U64(did, 0ull);
+            lnv_platform_window_destroy(w);
+        } else {
+            LNV_CHECK(!cx.outgoing_dnd);
+            w = mk_window(&f, 64, 64, LNV_PLATFORM_WINDOW_HIDDEN);
+            dd.text_utf8 = "unsupported";
+            LNV_CHECK_EQ_INT(lnv_platform_start_drag(f.p, w, &dd, &did), LNV_ERR_UNSUPPORTED);
+            lnv_platform_window_destroy(w);
+        }
+#  else
+        if (strcmp(caps.video_driver, "dummy") == 0 || strcmp(caps.video_driver, "offscreen") == 0) {
+            LNV_CHECK(!cx.outgoing_dnd);
+            w = mk_window(&f, 64, 64, LNV_PLATFORM_WINDOW_HIDDEN);
+            dd.text_utf8 = "unsupported";
+            LNV_CHECK_EQ_INT(lnv_platform_start_drag(f.p, w, &dd, &did), LNV_ERR_UNSUPPORTED);
+            lnv_platform_window_destroy(w);
+        }
+#  endif
+        sfx_destroy(&f);
+        lnv_tracking_allocator_stats(&tr, &ast);
+        LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+        lnv_tracking_allocator_destroy(&tr);
+    }
 #endif
 }
 

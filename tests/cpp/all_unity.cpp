@@ -47,6 +47,10 @@
 #endif
 #if defined(LNV_UNITY_SDL3)
 #  include "../../src/platform/backend_sdl3.c"
+#  if defined(__linux__) && !defined(__ANDROID__)
+#    include "../../src/platform/drag_out_x11.c"
+#    include "../../src/platform/drag_out_wayland.c"
+#  endif
 #endif
 #if defined(LNV_UNITY_IMAGE)
 #  include "../../src/image/image.c"

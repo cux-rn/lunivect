@@ -4,6 +4,7 @@
  */
 #include "platform_internal.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static bool lnv_drag_is_abs_path_(const char *path, size_t len)
@@ -423,4 +424,520 @@ LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_id)
                                   fn, (unsigned long long)drag_id);
     }
     return platform->be->cancel_drag(platform, drag_id);
+}
+
+/* ==== Shared pure helpers & OS-heap shell (RFC-0026 §4.2 #2) =================================== */
+
+static bool lnv_drag_uri_unreserved_(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+           c == '-' || c == '.' || c == '_' || c == '~';
+}
+
+static bool lnv_drag_uri_is_drive_(const char *path, size_t len)
+{
+    return len >= 3u &&
+           ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
+           path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+}
+
+static bool lnv_drag_uri_is_unc_(const char *path, size_t len)
+{
+    return len >= 3u && path[0] == '\\' && path[1] == '\\';
+}
+
+LnvResult lnv_drag_encode_uri_list_(const char *const *paths, uint32_t count, size_t max_bytes,
+                                    char *out_buf, size_t out_cap, size_t *out_len)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    size_t pos = 0u;
+    uint32_t i;
+
+    if (out_len != NULL) *out_len = 0u;
+    if (count > 0u && paths == NULL) return LNV_ERR_INVALID_ARGUMENT;
+
+    for (i = 0u; i < count; ++i) {
+        const char *fp = paths[i];
+        size_t flen = 0u;
+        size_t k;
+        bool is_drive;
+        bool is_unc;
+        size_t start_idx = 0u;
+        const char *prefix;
+        size_t prefix_len;
+
+        if (fp == NULL) return LNV_ERR_INVALID_ARGUMENT;
+        while (flen <= LNV_DRAG_MAX_PATH_BYTES && fp[flen] != '\0') ++flen;
+        if (flen == 0u || flen > LNV_DRAG_MAX_PATH_BYTES) return LNV_ERR_INVALID_ARGUMENT;
+        if (!lnv_utf8_validate(fp, flen, NULL)) return LNV_ERR_INVALID_ARGUMENT;
+        for (k = 0u; k < flen; ++k) {
+            unsigned char c = (unsigned char)fp[k];
+            if (c < 0x20u || c == 0x7Fu) return LNV_ERR_INVALID_ARGUMENT;
+        }
+        if (!lnv_drag_is_abs_path_(fp, flen)) return LNV_ERR_INVALID_ARGUMENT;
+
+        is_drive = lnv_drag_uri_is_drive_(fp, flen);
+        is_unc = lnv_drag_uri_is_unc_(fp, flen);
+        if (is_drive) {
+            prefix = "file:///";
+            prefix_len = 8u;
+            start_idx = 0u;
+        } else if (is_unc) {
+            prefix = "file://";
+            prefix_len = 7u;
+            start_idx = 2u;
+        } else {
+            prefix = "file://";
+            prefix_len = 7u;
+            start_idx = 0u;
+        }
+
+        if (lnv_add_overflow_size(pos, prefix_len, &pos)) return LNV_ERR_OVERFLOW;
+        if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
+        if (out_buf != NULL) {
+            if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
+            memcpy(out_buf + (pos - prefix_len), prefix, prefix_len);
+        }
+
+        for (k = start_idx; k < flen; ++k) {
+            unsigned char c = (unsigned char)fp[k];
+            if ((is_drive || is_unc) && c == '\\') c = '/';
+            if (lnv_drag_uri_unreserved_(c) || c == '/' || (is_drive && k == 1u && c == ':')) {
+                if (lnv_add_overflow_size(pos, 1u, &pos)) return LNV_ERR_OVERFLOW;
+                if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
+                if (out_buf != NULL) {
+                    if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
+                    out_buf[pos - 1u] = (char)c;
+                }
+            } else {
+                if (lnv_add_overflow_size(pos, 3u, &pos)) return LNV_ERR_OVERFLOW;
+                if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
+                if (out_buf != NULL) {
+                    if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
+                    out_buf[pos - 3u] = '%';
+                    out_buf[pos - 2u] = hex[(c >> 4u) & 0x0Fu];
+                    out_buf[pos - 1u] = hex[c & 0x0Fu];
+                }
+            }
+        }
+
+        if (lnv_add_overflow_size(pos, 2u, &pos)) return LNV_ERR_OVERFLOW;
+        if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
+        if (out_buf != NULL) {
+            if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
+            out_buf[pos - 2u] = '\r';
+            out_buf[pos - 1u] = '\n';
+        }
+    }
+
+    if (out_buf != NULL) {
+        if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
+        out_buf[pos] = '\0';
+    }
+    if (out_len != NULL) *out_len = pos;
+    return LNV_OK;
+}
+
+LnvDragAction lnv_drag_xdnd_choose_action_(LnvDragAction allowed, LnvDragAction requested)
+{
+    const LnvDragAction valid = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE | LNV_DRAG_ACTION_LINK;
+    allowed &= valid;
+    if (allowed == 0u) return LNV_DRAG_ACTION_NONE;
+    if (requested != 0u && (requested & valid) == requested && (allowed & requested) != 0u) {
+        return requested;
+    }
+    if ((allowed & LNV_DRAG_ACTION_COPY) != 0u) return LNV_DRAG_ACTION_COPY;
+    if ((allowed & LNV_DRAG_ACTION_MOVE) != 0u) return LNV_DRAG_ACTION_MOVE;
+    if ((allowed & LNV_DRAG_ACTION_LINK) != 0u) return LNV_DRAG_ACTION_LINK;
+    return LNV_DRAG_ACTION_NONE;
+}
+
+struct LnvDragShell_ {
+    LnvAtomicU32 refs;
+    LnvMutex mu;
+    uint64_t drag_id;
+    LnvDragPayload_ *payload;          /* NULL once unbound on platform thread */
+    uint32_t wake_sdl_event_type;      /* cleared to 0 on unbind before SDL_Quit */
+    bool cancel_requested;
+    bool has_pending_complete;
+    LnvDragAction pending_action;
+    LnvResult pending_result;
+    bool pending_accepted;
+};
+
+LnvDragShell_ *lnv_drag_shell_create_(uint64_t drag_id, LnvDragPayload_ *payload,
+                                      uint32_t wake_sdl_event_type)
+{
+    LnvDragShell_ *s = (LnvDragShell_ *)calloc(1u, sizeof(LnvDragShell_));
+    if (s == NULL) return NULL;
+    if (lnv_mutex_init(&s->mu) != LNV_OK) {
+        free(s);
+        return NULL;
+    }
+    lnv_atomic_store_u32(&s->refs, 1u, LNV_ORDER_RELAXED);
+    s->drag_id = drag_id;
+    s->payload = payload;
+    s->wake_sdl_event_type = wake_sdl_event_type;
+    return s;
+}
+
+void lnv_drag_shell_retain_(LnvDragShell_ *shell)
+{
+    if (shell == NULL) return;
+    (void)lnv_atomic_fetch_add_u32(&shell->refs, 1u, LNV_ORDER_RELAXED);
+}
+
+void lnv_drag_shell_release_(LnvDragShell_ *shell)
+{
+    uint32_t prev;
+    if (shell == NULL) return;
+    prev = lnv_atomic_fetch_sub_u32(&shell->refs, 1u, LNV_ORDER_ACQ_REL);
+    if (prev == 1u) {
+        lnv_mutex_destroy(&shell->mu);
+        free(shell);
+    }
+}
+
+void lnv_drag_shell_unbind_(LnvDragShell_ *shell)
+{
+    if (shell == NULL) return;
+    lnv_mutex_lock(&shell->mu);
+    shell->payload = NULL;
+    shell->wake_sdl_event_type = 0u;
+    lnv_mutex_unlock(&shell->mu);
+}
+
+void lnv_drag_shell_request_cancel_(LnvDragShell_ *shell)
+{
+    if (shell == NULL) return;
+    lnv_mutex_lock(&shell->mu);
+    shell->cancel_requested = true;
+    lnv_mutex_unlock(&shell->mu);
+}
+
+bool lnv_drag_shell_is_cancel_requested_(LnvDragShell_ *shell)
+{
+    bool v = false;
+    if (shell == NULL) return false;
+    lnv_mutex_lock(&shell->mu);
+    v = shell->cancel_requested;
+    lnv_mutex_unlock(&shell->mu);
+    return v;
+}
+
+uint64_t lnv_drag_shell_drag_id_(const LnvDragShell_ *shell)
+{
+    return shell != NULL ? shell->drag_id : 0ull;
+}
+
+LnvDragAction lnv_drag_shell_allowed_actions_(LnvDragShell_ *shell)
+{
+    LnvDragAction act = LNV_DRAG_ACTION_NONE;
+    if (shell == NULL) return LNV_DRAG_ACTION_NONE;
+    lnv_mutex_lock(&shell->mu);
+    if (shell->payload != NULL) act = shell->payload->allowed_actions;
+    lnv_mutex_unlock(&shell->mu);
+    return act;
+}
+
+static bool lnv_drag_copy_bytes_malloc_(const uint8_t *src, size_t size,
+                                        uint8_t **out_data, size_t *out_size)
+{
+    uint8_t *buf;
+    if (size == 0u) {
+        *out_data = NULL;
+        *out_size = 0u;
+        return true;
+    }
+    if (src == NULL) return false;
+    buf = (uint8_t *)malloc(size);
+    if (buf == NULL) return false;
+    memcpy(buf, src, size);
+    *out_data = buf;
+    *out_size = size;
+    return true;
+}
+
+static bool lnv_drag_is_text_alias_(const char *mime)
+{
+    return strcmp(mime, "UTF8_STRING") == 0 ||
+           strcmp(mime, "TEXT") == 0 ||
+           strcmp(mime, "STRING") == 0 ||
+           strcmp(mime, "COMPOUND_TEXT") == 0;
+}
+
+bool lnv_drag_shell_copy_format_malloc_(LnvDragShell_ *shell, const char *mime,
+                                        uint8_t **out_data, size_t *out_size)
+{
+    char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+    bool has_canon = false;
+    bool is_text_alias = false;
+    bool found = false;
+    uint32_t i;
+
+    if (out_data != NULL) *out_data = NULL;
+    if (out_size != NULL) *out_size = 0u;
+    if (shell == NULL || mime == NULL || mime[0] == '\0' || out_data == NULL || out_size == NULL) {
+        return false;
+    }
+    is_text_alias = lnv_drag_is_text_alias_(mime);
+    if (!is_text_alias) {
+        has_canon = lnv_platform_mime_canonicalize_(mime, canon, NULL);
+    }
+
+    /* RFC-0026 §4.2 #2: pure in-memory copy into an independent malloc buffer under lock. */
+    lnv_mutex_lock(&shell->mu);
+    if (shell->payload != NULL) {
+        const LnvDragPayload_ *pl = shell->payload;
+        if (has_canon) {
+            for (i = 0u; i < pl->mime_count; ++i) {
+                if (strcmp(pl->mimes[i].canon_mime, canon) == 0) {
+                    found = lnv_drag_copy_bytes_malloc_(pl->mimes[i].data, pl->mimes[i].size,
+                                                        out_data, out_size);
+                    break;
+                }
+            }
+        }
+        if (!found && (is_text_alias || (has_canon && lnv_platform_mime_is_plain_utf8_(canon)))) {
+            if (pl->text_utf8 != NULL) {
+                size_t tlen = pl->text_bytes > 0u ? pl->text_bytes - 1u : 0u;
+                found = lnv_drag_copy_bytes_malloc_((const uint8_t *)pl->text_utf8, tlen,
+                                                    out_data, out_size);
+            } else {
+                for (i = 0u; i < pl->mime_count; ++i) {
+                    if (lnv_platform_mime_is_plain_utf8_(pl->mimes[i].canon_mime)) {
+                        found = lnv_drag_copy_bytes_malloc_(pl->mimes[i].data, pl->mimes[i].size,
+                                                            out_data, out_size);
+                        break;
+                    }
+                }
+            }
+        }
+        if (!found && has_canon && strcmp(canon, "text/uri-list") == 0 && pl->file_count > 0u) {
+            size_t needed = 0u;
+            const char *const *ro_paths = (const char *const *)pl->file_paths;
+            if (lnv_drag_encode_uri_list_(ro_paths, pl->file_count,
+                                          (size_t)LNV_DRAG_MAX_TOTAL_BYTES,
+                                          NULL, 0u, &needed) == LNV_OK &&
+                needed < (size_t)LNV_DRAG_MAX_TOTAL_BYTES) {
+                char *buf = (char *)malloc(needed + 1u);
+                if (buf != NULL) {
+                    size_t written = 0u;
+                    if (lnv_drag_encode_uri_list_(ro_paths, pl->file_count,
+                                                  (size_t)LNV_DRAG_MAX_TOTAL_BYTES,
+                                                  buf, needed + 1u, &written) == LNV_OK) {
+                        *out_data = (uint8_t *)buf;
+                        *out_size = written;
+                        found = true;
+                    } else {
+                        free(buf);
+                    }
+                }
+            }
+        }
+    }
+    lnv_mutex_unlock(&shell->mu);
+    return found;
+}
+
+bool lnv_drag_shell_copy_text_malloc_(LnvDragShell_ *shell, char **out_utf8, size_t *out_len)
+{
+    bool ok = false;
+    if (out_utf8 != NULL) *out_utf8 = NULL;
+    if (out_len != NULL) *out_len = 0u;
+    if (shell == NULL || out_utf8 == NULL || out_len == NULL) return false;
+    lnv_mutex_lock(&shell->mu);
+    if (shell->payload != NULL && shell->payload->text_utf8 != NULL && shell->payload->text_bytes > 0u) {
+        char *buf = (char *)malloc(shell->payload->text_bytes);
+        if (buf != NULL) {
+            memcpy(buf, shell->payload->text_utf8, shell->payload->text_bytes);
+            *out_utf8 = buf;
+            *out_len = shell->payload->text_bytes - 1u;
+            ok = true;
+        }
+    }
+    lnv_mutex_unlock(&shell->mu);
+    return ok;
+}
+
+bool lnv_drag_shell_copy_files_malloc_(LnvDragShell_ *shell, char **out_nul_sep, uint32_t *out_count)
+{
+    bool ok = false;
+    if (out_nul_sep != NULL) *out_nul_sep = NULL;
+    if (out_count != NULL) *out_count = 0u;
+    if (shell == NULL || out_nul_sep == NULL || out_count == NULL) return false;
+    lnv_mutex_lock(&shell->mu);
+    if (shell->payload != NULL && shell->payload->file_count > 0u) {
+        const LnvDragPayload_ *pl = shell->payload;
+        size_t total = 0u;
+        uint32_t i;
+        bool ov = false;
+        for (i = 0u; i < pl->file_count; ++i) {
+            if (lnv_add_overflow_size(total, pl->file_path_bytes[i], &total)) {
+                ov = true;
+                break;
+            }
+        }
+        if (!ov && total > 0u) {
+            char *buf = (char *)malloc(total);
+            if (buf != NULL) {
+                size_t off = 0u;
+                for (i = 0u; i < pl->file_count; ++i) {
+                    memcpy(buf + off, pl->file_paths[i], pl->file_path_bytes[i]);
+                    off += pl->file_path_bytes[i];
+                }
+                *out_nul_sep = buf;
+                *out_count = pl->file_count;
+                ok = true;
+            }
+        }
+    }
+    lnv_mutex_unlock(&shell->mu);
+    return ok;
+}
+
+bool lnv_drag_shell_copy_preview_malloc_(LnvDragShell_ *shell, uint32_t *out_w, uint32_t *out_h,
+                                         int32_t *out_hx, int32_t *out_hy,
+                                         uint8_t **out_rgba8, size_t *out_bytes)
+{
+    bool ok = false;
+    if (out_w != NULL) *out_w = 0u;
+    if (out_h != NULL) *out_h = 0u;
+    if (out_hx != NULL) *out_hx = 0;
+    if (out_hy != NULL) *out_hy = 0;
+    if (out_rgba8 != NULL) *out_rgba8 = NULL;
+    if (out_bytes != NULL) *out_bytes = 0u;
+    if (shell == NULL || out_w == NULL || out_h == NULL || out_rgba8 == NULL || out_bytes == NULL) {
+        return false;
+    }
+    lnv_mutex_lock(&shell->mu);
+    if (shell->payload != NULL && shell->payload->preview_rgba8 != NULL && shell->payload->preview_bytes > 0u) {
+        const LnvDragPayload_ *pl = shell->payload;
+        uint8_t *buf = (uint8_t *)malloc(pl->preview_bytes);
+        if (buf != NULL) {
+            memcpy(buf, pl->preview_rgba8, pl->preview_bytes);
+            *out_w = pl->preview_w;
+            *out_h = pl->preview_h;
+            if (out_hx != NULL) *out_hx = pl->preview_hotspot_x_dip;
+            if (out_hy != NULL) *out_hy = pl->preview_hotspot_y_dip;
+            *out_rgba8 = buf;
+            *out_bytes = pl->preview_bytes;
+            ok = true;
+        }
+    }
+    lnv_mutex_unlock(&shell->mu);
+    return ok;
+}
+
+static bool lnv_drag_nul_list_contains_(const char *buf, size_t used, const char *item)
+{
+    size_t pos = 0u;
+    while (pos < used) {
+        size_t len = strlen(buf + pos);
+        if (strcmp(buf + pos, item) == 0) return true;
+        pos += len + 1u;
+    }
+    return false;
+}
+
+static bool lnv_drag_nul_list_append_(char **io_buf, size_t *io_used, size_t *io_cap,
+                                      uint32_t *io_count, const char *item)
+{
+    size_t len = strlen(item);
+    size_t need = 0u;
+    if (lnv_drag_nul_list_contains_(*io_buf, *io_used, item)) return true;
+    if (lnv_add_overflow_size(*io_used, len + 1u, &need)) return false;
+    if (need > *io_cap) {
+        size_t ncap = (*io_cap == 0u) ? 256u : *io_cap;
+        char *nbuf;
+        while (ncap < need) {
+            if (lnv_mul_overflow_size(ncap, 2u, &ncap)) return false;
+        }
+        nbuf = (char *)realloc(*io_buf, ncap);
+        if (nbuf == NULL) return false;
+        *io_buf = nbuf;
+        *io_cap = ncap;
+    }
+    memcpy(*io_buf + *io_used, item, len + 1u);
+    *io_used = need;
+    (*io_count)++;
+    return true;
+}
+
+bool lnv_drag_shell_copy_mime_list_malloc_(LnvDragShell_ *shell, char **out_nul_sep, uint32_t *out_count)
+{
+    char *buf = NULL;
+    size_t used = 0u;
+    size_t cap = 0u;
+    uint32_t count = 0u;
+    bool ok = true;
+    uint32_t i;
+
+    if (out_nul_sep != NULL) *out_nul_sep = NULL;
+    if (out_count != NULL) *out_count = 0u;
+    if (shell == NULL || out_nul_sep == NULL || out_count == NULL) return false;
+
+    lnv_mutex_lock(&shell->mu);
+    if (shell->payload == NULL) {
+        ok = false;
+    } else {
+        const LnvDragPayload_ *pl = shell->payload;
+        if (pl->text_utf8 != NULL) {
+            ok = ok && lnv_drag_nul_list_append_(&buf, &used, &cap, &count, "text/plain;charset=utf-8");
+            ok = ok && lnv_drag_nul_list_append_(&buf, &used, &cap, &count, "text/plain");
+        }
+        if (pl->file_count > 0u) {
+            ok = ok && lnv_drag_nul_list_append_(&buf, &used, &cap, &count, "text/uri-list");
+        }
+        for (i = 0u; ok && i < pl->mime_count; ++i) {
+            ok = lnv_drag_nul_list_append_(&buf, &used, &cap, &count, pl->mimes[i].canon_mime);
+        }
+    }
+    lnv_mutex_unlock(&shell->mu);
+
+    if (!ok) {
+        free(buf);
+        return false;
+    }
+    *out_nul_sep = buf;
+    *out_count = count;
+    return true;
+}
+
+bool lnv_drag_shell_set_pending_complete_(LnvDragShell_ *shell, LnvDragAction action,
+                                          LnvResult result, bool accepted, uint32_t *out_wake_type)
+{
+    bool first = false;
+    if (out_wake_type != NULL) *out_wake_type = 0u;
+    if (shell == NULL) return false;
+    lnv_mutex_lock(&shell->mu);
+    if (!shell->has_pending_complete) {
+        shell->has_pending_complete = true;
+        shell->pending_action = action;
+        shell->pending_result = result;
+        shell->pending_accepted = accepted;
+        if (out_wake_type != NULL) *out_wake_type = shell->wake_sdl_event_type;
+        first = true;
+    }
+    lnv_mutex_unlock(&shell->mu);
+    return first;
+}
+
+bool lnv_drag_shell_take_pending_complete_(LnvDragShell_ *shell, uint64_t *out_drag_id,
+                                           LnvDragAction *out_action, LnvResult *out_result,
+                                           bool *out_accepted)
+{
+    bool had = false;
+    if (shell == NULL) return false;
+    lnv_mutex_lock(&shell->mu);
+    if (shell->has_pending_complete) {
+        shell->has_pending_complete = false;
+        if (out_drag_id != NULL) *out_drag_id = shell->drag_id;
+        if (out_action != NULL) *out_action = shell->pending_action;
+        if (out_result != NULL) *out_result = shell->pending_result;
+        if (out_accepted != NULL) *out_accepted = shell->pending_accepted;
+        had = true;
+    }
+    lnv_mutex_unlock(&shell->mu);
+    return had;
 }
