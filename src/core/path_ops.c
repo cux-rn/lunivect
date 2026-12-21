@@ -1745,7 +1745,9 @@ static int po_dir_cmp_u_(const void *pa, const void *pb)
     return po_pt_cmp_yx_(ea->v, eb->v);
 }
 
-/* Choose outgoing vector making the smallest CW angle in y-down relative to `back` (prev - cur). */
+/* Choose outgoing vector making the rightmost turn (smallest CCW angle from `back` = prev - cur,
+ * equivalently largest CW angle) so contours sharing a vertex hug the interior on the right in
+ * y-down without crossing each other. */
 static bool po_turn_cw_better_(int64_t bx, int64_t by,
                                int64_t ax, int64_t ay,
                                int64_t cx, int64_t cy)
@@ -1758,7 +1760,7 @@ static bool po_turn_cw_better_(int64_t bx, int64_t by,
     int sc = po_i128_sgn_(bc_cr);
     int ha = (sa > 0 || (sa == 0 && po_i128_sgn_(ba_dt) > 0)) ? 0 : 1;
     int hc = (sc > 0 || (sc == 0 && po_i128_sgn_(bc_dt) > 0)) ? 0 : 1;
-    if (hc != ha) return hc < ha;
+    if (hc != ha) return hc > ha;
     return po_i128_sgn_(po_cross128_(ax, ay, cx, cy)) > 0;
 }
 

@@ -316,6 +316,58 @@ static void test_path_ops_boolean_oracle(void)
     LNV_CHECK(a0 * a1 < 0.0);
     LNV_CHECK(fabs(fabs(a0) - 10000.0) < 5.0 || fabs(fabs(a1) - 10000.0) < 5.0);
 
+    /* Four wedges sharing vertex (0,0): output contours must not cross/interleave at (0,0) (PR #397 Item 3). */
+    {
+        static const LnvPathVerb wv[] = {
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE,
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE,
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE,
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE
+        };
+        static const LnvVec2 wp[] = {
+            {0.0f, 0.0f}, {10.0f, -3.0f}, {10.0f, 3.0f},
+            {0.0f, 0.0f}, {3.0f, 10.0f}, {-3.0f, 10.0f},
+            {0.0f, 0.0f}, {-10.0f, 3.0f}, {-10.0f, -3.0f},
+            {0.0f, 0.0f}, {-3.0f, -10.0f}, {3.0f, -10.0f}
+        };
+        LnvPathData wd = {wv, 16u, wp, 12u};
+        double ang_in[16], ang_out[16];
+        uint32_t pairs = 0u, vi, pi = 0u, cn = 0u, i, j;
+        LnvVec2 cpts[64];
+        LNV_CHECK_OK(lnv_path_boolean(&ca.iface, &wd, LNV_FILL_NONZERO, &empty, LNV_FILL_NONZERO,
+                                      LNV_PATH_BOOL_UNION, 0.25f, &out));
+        for (vi = 0u; vi < out.verb_count; ++vi) {
+            if (out.verbs[vi] == LNV_PATH_MOVE_TO) {
+                cn = 0u;
+                cpts[cn++] = out.points[pi++];
+            } else if (out.verbs[vi] == LNV_PATH_LINE_TO) {
+                if (cn < 64u) cpts[cn++] = out.points[pi++];
+            } else if (out.verbs[vi] == LNV_PATH_CLOSE) {
+                for (i = 0u; i < cn; ++i) {
+                    if (fabsf(cpts[i].x) < 1e-3f && fabsf(cpts[i].y) < 1e-3f && pairs < 16u) {
+                        LnvVec2 pr = cpts[(i + cn - 1u) % cn];
+                        LnvVec2 nx = cpts[(i + 1u) % cn];
+                        ang_in[pairs] = atan2((double)pr.y, (double)pr.x);
+                        ang_out[pairs] = atan2((double)nx.y, (double)nx.x);
+                        pairs++;
+                    }
+                }
+            }
+        }
+        LNV_CHECK_EQ_U64((uint64_t)pairs, 4u);
+        for (i = 0u; i < pairs; ++i) {
+            for (j = i + 1u; j < pairs; ++j) {
+                double a0 = ang_in[i], a1 = ang_out[i], b0 = ang_in[j], b1 = ang_out[j];
+                bool in0, in1;
+                if (a0 > a1) { double t = a0; a0 = a1; a1 = t; }
+                if (b0 > b1) { double t = b0; b0 = b1; b1 = t; }
+                in0 = (b0 > a0 && b0 < a1);
+                in1 = (b1 > a0 && b1 < a1);
+                LNV_CHECK(in0 == in1);
+            }
+        }
+    }
+
     /* Coord beyond 2^20 returns LNV_ERR_LIMIT_EXCEEDED and resets out_path to empty. */
     LNV_CHECK_EQ_INT(lnv_path_boolean(&ca.iface, &doob, LNV_FILL_NONZERO, &empty, LNV_FILL_NONZERO,
                                       LNV_PATH_BOOL_UNION, 0.25f, &out),
