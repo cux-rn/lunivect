@@ -580,6 +580,214 @@ LNV_API LnvResult lnv_verify_arg_failed_(const char *file, int line, const char 
 
 Internal: reports a failed LNV_VERIFY_ARG and returns LNV_ERR_INVALID_ARGUMENT.
 
+## `lunivect/core/color_ops.h`
+
+Lunivect Core - perceptual color spaces and tonal palette ops (RFC-0029 Rev 2 §2.2).
+SPDX-License-Identifier: MIT
+
+Implements Oklab/OKLCH (Bjorn Ottosson revised sRGB matrices), perceptual mixing,
+WCAG 2.x relative-luminance contrast, and an independent CAM16/CIE L* 13-tone palette.
+@stability experimental
+
+#### `LnvOklab`
+
+```c
+typedef struct LnvOklab {
+    float L;      /* perceived lightness [0, 1] for sRGB gamut */
+    float a;      /* green (-) to magenta (+) */
+    float b;      /* blue (-) to yellow (+) */
+    float alpha;  /* linear alpha [0, 1] */
+} LnvOklab;
+```
+
+Perceptually uniform Oklab color (linear alpha). @stability experimental
+
+#### `LnvOklch`
+
+```c
+typedef struct LnvOklch {
+    float L;      /* perceived lightness [0, 1] for sRGB gamut */
+    float C;      /* chroma >= 0 */
+    float h_deg;  /* hue angle in [0, 360) */
+    float alpha;  /* linear alpha [0, 1] */
+} LnvOklch;
+```
+
+Polar form of Oklab (hue in degrees [0, 360)). @stability experimental
+
+#### `LnvGradientSpace`
+
+```c
+typedef uint32_t LnvGradientSpace;
+```
+
+Gradient interpolation color space (used on LnvPaint / Render2D gradient extensions).
+
+```c
+#define LNV_GRADIENT_SPACE_SRGB   0u /* default: preserves existing Render2D behavior */
+#define LNV_GRADIENT_SPACE_LINEAR 1u /* linear-light sRGB */
+#define LNV_GRADIENT_SPACE_OKLAB  2u /* perceptually uniform Cartesian */
+#define LNV_GRADIENT_SPACE_OKLCH  3u /* perceptually uniform polar (shorter-hue arc) */
+```
+
+#### `LnvTonalPalette`
+
+```c
+typedef struct LnvTonalPalette {
+    uint32_t size;       /* = sizeof(LnvTonalPalette) */
+    LnvColor8 tones[13];
+} LnvTonalPalette;
+```
+
+Material 3-style 13-tone palette: 0,10,20,30,40,50,60,70,80,90,95,99,100. @stability experimental
+
+#### `lnv_tonal_palette_default`
+
+```c
+LNV_INLINE LnvTonalPalette lnv_tonal_palette_default(void)
+;
+```
+
+Return default-initialized LnvTonalPalette (`size` set, tones zeroed).
+@thread any-thread
+@ownership Pure value.
+@return Default struct.
+@stability experimental
+
+#### `lnv_color_to_oklab`
+
+```c
+LNV_API LnvOklab lnv_color_to_oklab(LnvColor8 c);
+```
+
+Convert sRGB8 (alpha linear) to Oklab.
+@thread any-thread
+@ownership Pure value.
+@return Oklab value (finite).
+@stability experimental
+
+#### `lnv_linear_to_oklab`
+
+```c
+LNV_API LnvOklab lnv_linear_to_oklab(LnvColor c);
+```
+
+Convert linear RGBA float (may exceed [0,1] for HDR) to Oklab; non-finite channels treated as 0.
+@thread any-thread
+@ownership Pure value.
+@return Oklab value (finite).
+@stability experimental
+
+#### `lnv_oklab_to_color`
+
+```c
+LNV_API LnvColor8 lnv_oklab_to_color(LnvOklab lab);
+```
+
+Convert Oklab to clamped sRGB8 (gamut-clipped).
+@thread any-thread
+@ownership Pure value.
+@return Clamped LnvColor8.
+@stability experimental
+
+#### `lnv_oklab_to_linear`
+
+```c
+LNV_API LnvColor lnv_oklab_to_linear(LnvOklab lab);
+```
+
+Convert Oklab to linear RGBA float (unclamped RGB for HDR/gamut checks; alpha clamped [0,1]).
+@thread any-thread
+@ownership Pure value.
+@return Linear RGBA.
+@stability experimental
+
+#### `lnv_color_to_oklch`
+
+```c
+LNV_API LnvOklch lnv_color_to_oklch(LnvColor8 c);
+```
+
+Convert sRGB8 to OKLCH (achromatic hues canonicalized to 0.0f).
+@thread any-thread
+@ownership Pure value.
+@return OKLCH value (finite).
+@stability experimental
+
+#### `lnv_oklch_to_color`
+
+```c
+LNV_API LnvColor8 lnv_oklch_to_color(LnvOklch lch);
+```
+
+Convert OKLCH to clamped sRGB8.
+@thread any-thread
+@ownership Pure value.
+@return Clamped LnvColor8.
+@stability experimental
+
+#### `lnv_color_mix_oklab`
+
+```c
+LNV_API LnvColor8 lnv_color_mix_oklab(LnvColor8 a, LnvColor8 b, float t);
+```
+
+Perceptual mix in Oklab (premultiplied by alpha); t clamped to [0, 1], NaN -> 0.
+@thread any-thread
+@ownership Pure value.
+@return Mixed sRGB8.
+@stability experimental
+
+#### `lnv_color_mix_oklch`
+
+```c
+LNV_API LnvColor8 lnv_color_mix_oklch(LnvColor8 a, LnvColor8 b, float t, bool shorter_hue);
+```
+
+Perceptual mix in OKLCH; t clamped to [0, 1], NaN -> 0; shorter_hue picks <= 180 deg arc.
+@thread any-thread
+@ownership Pure value.
+@return Mixed sRGB8.
+@stability experimental
+
+#### `lnv_color_adjust_lightness`
+
+```c
+LNV_API LnvColor8 lnv_color_adjust_lightness(LnvColor8 c, float delta_l);
+```
+
+Adjust OKLCH lightness by delta_l (NaN -> 0); returns clamped sRGB8.
+@thread any-thread
+@ownership Pure value.
+@return Adjusted sRGB8.
+@stability experimental
+
+#### `lnv_color_contrast_ratio`
+
+```c
+LNV_API float lnv_color_contrast_ratio(LnvColor8 fg, LnvColor8 bg);
+```
+
+WCAG 2.x relative luminance contrast ratio in [1.0f, 21.0f]
+(ignores alpha; treats inputs as opaque sRGB).
+@thread any-thread
+@ownership Pure value.
+@return Ratio in [1, 21].
+@stability experimental
+
+#### `lnv_color_hct_palette_from_seed`
+
+```c
+LNV_API LnvResult lnv_color_hct_palette_from_seed(LnvColor8 seed, LnvTonalPalette *out_palette);
+```
+
+Generate a 13-tone HCT-style tonal palette from `seed` (independent C17 implementation from
+published CAM16 / L* equations; does not copy Material Color Utilities code).
+@thread any-thread
+@ownership Writes caller-owned `*out_palette` (guarded by `out_palette->size >= sizeof(LnvTonalPalette)`).
+@return LNV_OK, or LNV_ERR_INVALID_ARGUMENT (NULL or size too small).
+@stability experimental
+
 ## `lunivect/core/containers.h`
 
 Lunivect Core - containers: dynamic array, u64 hash map, lock-free queues.
@@ -3527,6 +3735,114 @@ points consumed by `verbs` (without overflow), and every coordinate is finite.
 @ownership Borrows `path` and its arrays for the call.
 @thread any
 @stability stable
+
+## `lunivect/core/shape_params.h`
+
+Lunivect Core - corner shape and curvature parameters (RFC-0029 Rev 2 §2.1).
+SPDX-License-Identifier: MIT
+
+Pure value types shared by Core, Render2D, and UI without introducing any
+dependency from Core onto Render2D.
+@stability experimental
+
+#### `LnvCornerShapeKind`
+
+```c
+typedef uint32_t LnvCornerShapeKind;
+```
+
+```c
+#define LNV_CORNER_SHAPE_ROUND        0u /* circular arc (superellipse n = 2, CSS K = 1) */
+#define LNV_CORNER_SHAPE_SQUIRCLE     1u /* continuous-curvature corner using `smoothing` [0, 1] only */
+#define LNV_CORNER_SHAPE_SUPERELLIPSE 2u /* CSS corner-shape: superellipse(K), using `exponent` = n = 2^K only */
+#define LNV_CORNER_SHAPE_BEVEL        3u /* straight chamfer (n = 1, CSS K = 0) */
+#define LNV_CORNER_SHAPE_SCOOP        4u /* concave quarter-circle (n = 0.5, CSS K = -1) */
+#define LNV_CORNER_SHAPE_NOTCH        5u /* inward right-angle notch (CSS K = -inf) */
+```
+
+#### `LnvCornerShape`
+
+```c
+typedef struct LnvCornerShape {
+    uint32_t size;             /* = sizeof(LnvCornerShape) */
+    float top_left;            /* DIP, >= 0, non-finite clamped to 0 */
+    float top_right;
+    float bottom_right;
+    float bottom_left;
+    LnvCornerShapeKind kind;
+    float smoothing;           /* [0.0f, 1.0f] for SQUIRCLE only; 0 = circular, ~0.6 = iOS/Figma */
+    float exponent;            /* superellipse n (> 0, n = 2^K) for SUPERELLIPSE only */
+} LnvCornerShape;
+```
+
+Per-corner radii and corner-shape parameterization (RFC-0029 Rev 2 §2.1).
+Independent of LnvCornerRadii so Core never depends on Render2D.
+
+Parameter separation:
+- `SQUIRCLE` uses `smoothing` [0, 1] exclusively (`exponent` is ignored).
+- `SUPERELLIPSE` uses `exponent` = actual superellipse exponent n (> 0) exclusively
+  (`smoothing` is ignored). Relationship to CSS `superellipse(K)`: n = 2^K:
+    round    : K =  1    -> n = 2.0
+    squircle : K =  2    -> n = 4.0
+    bevel    : K =  0    -> n = 1.0
+    scoop    : K = -1    -> n = 0.5
+    notch    : K = -inf  -> use LNV_CORNER_SHAPE_NOTCH
+    square   : K = +inf  -> sharp corner (radius 0)
+- In 1.0 all four corners share one `kind` (and `smoothing`/`exponent`). CSS permits
+  per-corner shapes; per-corner overrides can be appended at the tail gated by `size`
+  in a future revision without breaking ABI.
+@stability experimental
+
+#### `lnv_corner_shape_default`
+
+```c
+LNV_INLINE LnvCornerShape lnv_corner_shape_default(float r)
+;
+```
+
+Default-initialized LnvCornerShape (size set, circular corners of radius `r`).
+@thread any-thread
+@ownership Pure value.
+@return Default LnvCornerShape value.
+@stability experimental
+
+#### `lnv_corner_shape_from_css_superellipse`
+
+```c
+LNV_INLINE LnvCornerShape lnv_corner_shape_from_css_superellipse(float r, float k)
+;
+```
+
+Construct an LnvCornerShape from uniform radius `r` and CSS `superellipse(k)` parameter `k`
+(`exponent = 2^k`). Special cases:
+- `k == -inf` -> `LNV_CORNER_SHAPE_NOTCH` (preserves clamped `r`).
+- `k == +inf` -> sharp 90-degree corner (`LNV_CORNER_SHAPE_ROUND`, radii = 0).
+- `NaN`       -> `LNV_CORNER_SHAPE_ROUND` (`exponent = 2.0f`, clamped `r`).
+- Finite `k`  -> `LNV_CORNER_SHAPE_SUPERELLIPSE` with `exponent` clamped to [0.0625f, 64.0f].
+@thread any-thread
+@ownership Pure value.
+@return Constructed LnvCornerShape value.
+@stability experimental
+
+#### `lnv_corner_smoothing_to_exponent`
+
+```c
+LNV_API float lnv_corner_smoothing_to_exponent(float smoothing);
+```
+
+Map Figma-style smoothing `s` in [0, 1] to an approximate superellipse exponent n >= 2
+for analytical SDF/shadow approximations ONLY (NOT for clipping/fill/stroke geometry).
+Matches the 45-degree midpoint when paired with effective corner reach L_eff = (1 + s) * R:
+  n(s) = -1 / log2(1 - (1 - 1/sqrt(2)) / (1 + s))
+  (s = 0 -> n = 2.0, s = 0.6 -> n ~= 3.428, s = 1.0 -> n ~= 4.377).
+Measured symmetric Hausdorff deviation vs exact Figma cubic Bezier corner:
+  - with L_eff = (1 + s) * R: <= 3.1% of R at s = 0.6, <= 9.0% of R over s in [0, 1].
+  - WARNING: using n with unscaled L = R deviates up to 23.1% of R at s = 1.0.
+Non-finite inputs clamp to s = 0 (n = 2.0f).
+@thread any-thread
+@ownership Pure value.
+@return Finite exponent >= 2.0f.
+@stability experimental
 
 ## `lunivect/core/text.h`
 
