@@ -240,7 +240,7 @@
 | T5-WB-04 | `CommandPalette`（模糊匹配、`LnvPaletteQuery *` 引用计数取消令牌，`RFC-0028` §11 PR 4） | T5-WB-01 | not started |
 | T5-WB-05 | `LnvUndoStack`（Core）+ `LnvSettings`（Core，三层原子设置存储与 `fuzz_settings_json`）（`RFC-0028` §11 PR 5） | T5-RFC-03 | in progress (Neon, 2026-12-21；`LnvUndoStack`（`include/lunivect/core/undo.h`，`@stability experimental`）PR #372 已合入，解除 `T5-EXT-01` `CodeEditor` 对撤销栈的依赖；`LnvSettings` 与 `TextField`/`TextArea` 空栈防穿透专项测试待后续 PR) |
 | T5-WB-06 | 文档标签增强（脏圆点、固定与 `"pinned"` JSON、MRU `Ctrl+Tab`）+ Gallery Workbench 演示页（`RFC-0028` §11 PR 6） | T5-UI-07, T5-WB-02–05 | not started |
-| T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`Timeline`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | not started（精确 C API 已由 `RFC-0023` Revision 6 PR #370 定案，`Timeline` 更名为 `TimelineView`；所需 `LnvUndoStack` 已随 #372 合入） |
+| T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | in progress (Neon, 2026-12-21；第 1 部分 `Lunivect::Ext` 构建骨架、`lnv_node_widget_state` 及 CI 零链接正反证守卫 PR #393 审查修订中；精确 C API 已由 `RFC-0023` Revision 6 PR #370 定案，所需 `LnvUndoStack` 已随 #372 合入) |
 | T5-EXT-02 | 逆向与图视图扩展：`HexView`（4 GB 映射）、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor` | T5-ADR-01, T5-UI-06 | not started |
 | T5-VAL-01 | `apps/binary-viewer` 验证应用与 Phase 5 基准套件 | T5-UI-07, T5-EXT-01, T5-EXT-02 | not started |
 

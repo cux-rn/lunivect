@@ -63,6 +63,7 @@ foreach(_lnv_comp IN ITEMS
         Audio
         Media
         UI
+        Ext
         LayoutSyntax
         Layout
         App
@@ -83,7 +84,7 @@ endif()
 unset(_lnv_comp)
 
 if(_lnv_missing_fontconfig)
-    foreach(_lnv_fc_comp IN ITEMS Text Render2D UI Layout App Game2D)
+    foreach(_lnv_fc_comp IN ITEMS Text Render2D UI Ext Layout App Game2D)
         if(Lunivect_${_lnv_fc_comp}_FOUND)
             set(Lunivect_${_lnv_fc_comp}_FOUND FALSE)
             if(Lunivect_FIND_REQUIRED_${_lnv_fc_comp})
