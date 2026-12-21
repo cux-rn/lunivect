@@ -24,6 +24,7 @@
 | :--- | :--- | :--- |
 | Render2D 图层与提前渲染 | `docs/rfc/0007-render2d-api.md:315-370`、`src/render2d/render2d.c:1495-1560` | 图层按 `sort_key` 深度优先提前渲染离屏 pass；明文假设“不读取背景”。 |
 | Render2D 自定义着色器 | `src/render2d/render2d.c:277,1544`、`tools/shaderc/shaderc.py:686-949` | 已有 `lnv_canvas_draw_custom` 与 `render2d_custom.hlsli`；`shaderc.py` 已支持 GLSL ES 300 / 330 输出（`compile_glsl`），但新滤镜采样模式仍需核对并补齐 GLES3 管线接线。 |
+| Render2D 采样器与 mipmap | `src/render2d/render2d.c:1095-1102` | 默认 `smp_linear` 设 `mip_filter = LNV_GPU_FILTER_NEAREST`；无三线性采样器与离屏子树 mipmap 链生成，也无子树离屏纹理源（Opus 工作包 E 需求）。 |
 | 路径工具 | `include/lunivect/core/path.h:1-43` | 仅定义 `LnvPathVerb`、`LnvPathData` 与 `lnv_path_validate`；无布尔运算、偏移、描边转路径、化简与弧长查询。 |
 | 文字装饰 | `include/lunivect/text.h:148-167` | 仅 `LNV_TEXT_UNDERLINE` / `STRIKETHROUGH` 与 `SOLID` / `DOTTED` / `THICK`（无波浪线、虚线、双线、上划线、独立粗细与偏移）。 |
 | 图像解码 | `include/lunivect/image.h:87-96` | 仅支持 PNG 与 JPEG（APNG 仅解第一帧）；不支持 GIF 与动画 WebP。 |
@@ -237,6 +238,35 @@ typedef struct LnvBloomDesc {
 
 - **内置画面效果（#42）**：暗角（vignette）、色差（chromatic aberration）、像素化（pixelate）、胶片颗粒（film grain）、波浪（wave）、水面涟漪（ripple）、雾（fog）、故障风（glitch）、CRT 扫描线（scanline）、LED 点阵（LED matrix）。
 - **常用光效预设（#32）**：流光边框（旋转圆锥渐变 + 外发光）、光标聚光（卡片表面/边框随指针高光）、霓虹文字/线条（描边 + 辉光）、新拟态（亮暗双外阴影 + 内阴影）、发光粒子（§6.2 + 加色 + 辉光）、呼吸/脉冲光（发光强度周期动画，遵守“减少动画”）。
+
+### 3.7 UI 子树离屏纹理源（Opus 工作包 E）
+
+为需要把任意 UI 子树（如播放器封面、歌词卡片、动态缩略图或自定义 shader 输入）捕捉为可采样纹理的效果提供统一原语（类似 `ShaderEffectSource` / `Layer.enabled`），与 §4.2 共享离屏纹理池与设备丢失重建生命周期：
+
+```c
+typedef uint32_t LnvSubtreeTextureRefresh;
+#define LNV_SUBTREE_TEX_LIVE   0u   /* re-render whenever the source subtree is dirty */
+#define LNV_SUBTREE_TEX_MANUAL 1u   /* render once and only refresh on explicit invalidate */
+
+typedef struct LnvSubtreeTextureDesc {
+    uint32_t size;                        /* = sizeof(LnvSubtreeTextureDesc) */
+    uint32_t width_px;                    /* 0 = follow source layout size * scale */
+    uint32_t height_px;                   /* clamped to [1, min(caps.max_texture_2d, 4096)] */
+    bool     generate_mipmaps;            /* generate full mip chain for minification/blur */
+    bool     trilinear_filter;            /* sample with mip_filter = LINEAR (needs mipmaps) */
+    bool     hide_source;                 /* suppress drawing source in its original slot */
+    LnvSubtreeTextureRefresh refresh_mode;/* LIVE or MANUAL */
+    uint32_t flags;                       /* reserved, must be 0 */
+} LnvSubtreeTextureDesc;
+```
+
+关键契约：
+- **像素尺寸与显存上限**：`width_px`/`height_px` 为物理像素尺寸；超过硬件 `max_texture_2d` 或单源上限 `4096`（全场景默认总显存上限 `64 MiB`）时返回 `LNV_ERR_LIMIT_EXCEEDED`；零尺寸且布局未定案时跳过本帧渲染并保持上一有效帧或透明纹理。
+- **Mipmap 与三线性采样**：当前 `src/render2d/render2d.c:1095-1102` 的 `smp_linear` 硬编码 `mip_filter = LNV_GPU_FILTER_NEAREST`；本节引入独立的 `smp_trilinear`（`min/mag/mip_filter = LNV_GPU_FILTER_LINEAR`）并在渲染完子树后生成完整 mipmap 链（GPU blit/降采样管线，GLES3 走 `glGenerateMipmap` 或降采样通道；不支持 mipmap 渲染时自动回退至 1 级并记 `LNV_LOG_WARN`）。
+- **刷新模式**：`LIVE` 在源子树或缩放系数标脏时自动重绘；`MANUAL` 仅在首次创建或应用调用 `lnv_ui_subtree_texture_invalidate` 时重绘，静止期零 GPU 开销。
+- **隐藏源节点（`hide_source`）**：源子树照常参与布局与（可选）输入/语义策略声明（默认不因隐藏源丢失布局占位），但不向主画布输出像素，仅写入目标纹理供特效层/自定义着色器引用。
+- **暴露纹理句柄与生命周期**：向自定义着色器（`LNV_FILTER_CUSTOM` / `lnv_canvas_draw_custom`）与 `lnv_canvas_draw_image` 暴露借用的 `LnvRender2DImage` / `LnvGpuTexture` 句柄；该句柄仅在本次销毁、尺寸变更或设备丢失重建前有效（应用不得跨重建缓存裸句柄）。
+- **防环与重入**：禁止源子树直接或间接引用自身产出的纹理（检测到环路立即跳过采样并记 `LNV_LOG_ERROR`）；所有离屏目标归 `LnvRender2D` 池管理，设备丢失后首帧自动重建并触发一次重绘。
 
 ---
 
@@ -615,7 +645,7 @@ OS 查询与变更监听：
 - `T6-FX-01`：Core 平滑圆角、Oklab/OKLCH 色彩 API 与渐变色空间（#10, #51）
 - `T6-FX-02`：Core 路径运算 `path_ops.h`（#57）
 - `T6-FX-03`：Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、蒙版与 3D LUT + `fuzz_cube_lut`（#1, #14, #34–#37, #40, #49, #50, #53, #55, #56）
-- `T6-FX-04`：Render2D 辉光 Bloom、帧反馈、网格扭曲、自定义滤镜模式与内置效果/光效预设 + GLES3 接线（#4, #31–#33, #41, #42, #54, #65）
+- `T6-FX-04`：Render2D 辉光 Bloom、帧反馈、网格扭曲、UI 子树离屏纹理源（§3.7，Opus 工作包 E，含 mipmap 与三线性采样器）、自定义滤镜模式与内置效果/光效预设 + GLES3 接线（#4, #31–#33, #41, #42, #54, #65）
 - `T6-FX-05`：Render2D 背景滤镜、Backdrop Root、液态玻璃与全后端设备丢失恢复（#2, #3, OQ-1/OQ-2）
 - `T6-FX-06`：完整混合模式/Porter-Duff、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（#11–#13, #15, #39, #52, #58）
 - `T6-FX-07`：文字装饰扩展、文字效果与逐字形动画（#16, #59, #60）
