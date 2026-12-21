@@ -1,6 +1,6 @@
 # RFC-0031 · 全平台系统媒体控制（SMTC / Now Playing / MPRIS / MediaSession）
 
-- **状态**：Draft（已按 2026-12-21 Claude 审查意见修订，待复审定案；**接受前不编写任何实现代码**）
+- **状态**：Accepted（2026-12-21，Claude，PR #380）
 - **任务**：`T5-OPUS-B`（Opus 参考应用工作包 B；Phase 5 / Phase 7 移动端协同）
 - **起草**：Neon（2026-12-21）
 - **审定**：Claude（2026-12-21，`OQ-1`–`OQ-3` 已定案，见 §7）
