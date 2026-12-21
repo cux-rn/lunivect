@@ -223,6 +223,13 @@ void lnv_and_diff_mirror_(const char *old_utf8, size_t old_len,
     *out_ins_len = new_len - pre - suf;
 }
 
+/* API 33+ registers OnBackInvokedCallback via LnvBackHelper, which delivers LNV_BACK_COMMIT;
+ * only API 26-32 (or failed callback registration) falls back to emitting COMMIT on KEYCODE_BACK up. */
+bool lnv_and_should_emit_key_back_commit_(bool back_intercept, bool back_cb_registered, bool is_down)
+{
+    return back_intercept && !back_cb_registered && !is_down;
+}
+
 #if defined(LNV_PLATFORM_HAS_ANDROID)
 
 #include <android/configuration.h>
@@ -320,6 +327,7 @@ typedef struct LnvAndroidBridge_ {
     uint64_t bg_seq_acked;
     uint64_t bridge_id;
     bool back_intercept;
+    bool back_cb_registered;   /* true iff API 33+ OnBackInvokedCallback is registered */
 
     LnvAndMsg_ ring[LNV_AND_RING_CAP_];
     uint32_t head;
@@ -392,6 +400,22 @@ static void JNICALL lnv_and_back_native_on_back_(
         m.y = touch_y;
         pthread_mutex_lock(&br->mu);
         lnv_and_push_locked_(br, &m);
+        pthread_mutex_unlock(&br->mu);
+    }
+    pthread_mutex_unlock(&g_lnv_and_reg_mu_);
+}
+
+static void JNICALL lnv_and_back_native_on_cb_state_(
+    JNIEnv *env, jclass cls, jlong bridge_id, jboolean registered)
+{
+    LNV_UNUSED(env);
+    LNV_UNUSED(cls);
+    pthread_mutex_lock(&g_lnv_and_reg_mu_);
+    if (g_lnv_and_active_bridge_ != NULL &&
+        (uint64_t)bridge_id == g_lnv_and_active_bridge_id_) {
+        LnvAndroidBridge_ *br = g_lnv_and_active_bridge_;
+        pthread_mutex_lock(&br->mu);
+        br->back_cb_registered = (registered != JNI_FALSE);
         pthread_mutex_unlock(&br->mu);
     }
     pthread_mutex_unlock(&g_lnv_and_reg_mu_);
@@ -850,8 +874,13 @@ static bool lnv_and_cb_key_(GameActivity *activity, const GameActivityKeyEvent *
     if (br == NULL || ev == NULL || !lnv_and_should_consume_key_(br, ev->keyCode)) return false;
     memset(&m, 0, sizeof(m));
     if (ev->keyCode == AKEYCODE_BACK) {
-        /* API 26-32 fallback: emit LNV_BACK_COMMIT on ACTION_UP (RFC-0025 §6). */
-        if (!is_down) {
+        bool emit_commit = false;
+        /* Consume KEYCODE_BACK whenever back_intercept is true; only emit COMMIT on ACTION_UP
+         * when API 33+ OnBackInvokedCallback is not registered (API 26-32 or failed registration). */
+        pthread_mutex_lock(&br->mu);
+        emit_commit = lnv_and_should_emit_key_back_commit_(br->back_intercept,
+                                                           br->back_cb_registered, is_down);
+        if (emit_commit) {
             m.kind = LNV_AND_MSG_BACK_;
             /* GameActivity.java passes MotionEvent.getEventTime() in milliseconds (uptimeMillis),
              * not CLOCK_MONOTONIC nanoseconds; KeyEvent uses uptimeMillis*1e6 which still diverges
@@ -860,10 +889,9 @@ static bool lnv_and_cb_key_(GameActivity *activity, const GameActivityKeyEvent *
             m.ts_ns = lnv_time_now_ns();
             m.a = (int32_t)LNV_BACK_COMMIT;
             m.b = (int32_t)LNV_BACK_EDGE_NONE;
-            pthread_mutex_lock(&br->mu);
             lnv_and_push_locked_(br, &m);
-            pthread_mutex_unlock(&br->mu);
         }
+        pthread_mutex_unlock(&br->mu);
         return true;
     }
     m.kind = LNV_AND_MSG_KEY_;
@@ -1998,8 +2026,9 @@ static bool lnv_and_load_back_helper_(JNIEnv *env, LnvAndroidState_ *st, GameAct
     jmethodID get_loader, load_cls;
     jobject loader;
     jstring cls_name;
-    static const JNINativeMethod k_back_methods[1] = {
-        { "nativeOnBack", "(JIIFFF)V", (void *)(uintptr_t)lnv_and_back_native_on_back_ }
+    static const JNINativeMethod k_back_methods[2] = {
+        { "nativeOnBack", "(JIIFFF)V", (void *)(uintptr_t)lnv_and_back_native_on_back_ },
+        { "nativeOnBackCallbackState", "(JZ)V", (void *)(uintptr_t)lnv_and_back_native_on_cb_state_ }
     };
     if (st->back_helper_cls != NULL) return true;
     /* Attached native pthreads only see the boot classloader in FindClass(); load app classes
@@ -2033,7 +2062,7 @@ static bool lnv_and_load_back_helper_(JNIEnv *env, LnvAndroidState_ *st, GameAct
                             "Failed to load org.lunivect.platform.LnvBackHelper via Activity ClassLoader");
         return false;
     }
-    if ((*env)->RegisterNatives(env, local_cls, k_back_methods, 1) != 0 || (*env)->ExceptionCheck(env)) {
+    if ((*env)->RegisterNatives(env, local_cls, k_back_methods, 2) != 0 || (*env)->ExceptionCheck(env)) {
         lnv_and_jni_clear_exc_(env);
         __android_log_print(ANDROID_LOG_WARN, LNV_AND_LOG_TAG_,
                             "RegisterNatives failed for org.lunivect.platform.LnvBackHelper");
@@ -2097,13 +2126,22 @@ static LnvResult lnv_and_set_back_intercept(LnvPlatform *p, LnvPlatformWindow *w
     pthread_mutex_unlock(&st->bridge->mu);
 
     env = lnv_and_jni_attach_(act->vm, &attached);
-    if (env == NULL) return LNV_OK; /* API 26-32 fallback already uses bridge->back_intercept */
+    if (env == NULL) {
+        pthread_mutex_lock(&st->bridge->mu);
+        st->bridge->back_cb_registered = false;
+        pthread_mutex_unlock(&st->bridge->mu);
+        return LNV_OK; /* API 26-32 fallback already uses bridge->back_intercept */
+    }
     if (lnv_and_load_back_helper_(env, st, act) && st->back_set_intercept != NULL) {
         LNV_LOG_DEBUGF(p->ctx, "platform", "android_back set_intercept=%d bid=%llu",
                        intercept ? 1 : 0, (unsigned long long)bid);
         (*env)->CallStaticVoidMethod(env, st->back_helper_cls, st->back_set_intercept,
                                      act->javaGameActivity, (jlong)bid,
                                      intercept ? JNI_TRUE : JNI_FALSE);
+    } else {
+        pthread_mutex_lock(&st->bridge->mu);
+        st->bridge->back_cb_registered = false;
+        pthread_mutex_unlock(&st->bridge->mu);
     }
     lnv_and_jni_clear_exc_(env);
     if (attached) (*act->vm)->DetachCurrentThread(act->vm);

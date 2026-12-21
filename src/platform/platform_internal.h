@@ -416,6 +416,7 @@ void lnv_and_diff_mirror_(const char *old_utf8, size_t old_len,
                           const char *new_utf8, size_t new_len,
                           uint32_t *out_replace_start, uint32_t *out_replace_end,
                           const char **out_ins_ptr, size_t *out_ins_len);
+bool lnv_and_should_emit_key_back_commit_(bool back_intercept, bool back_cb_registered, bool is_down);
 
 /* ---- Raw input helpers (raw_input.c / raw_input_win32.c, RFC-0018) --------------------------- */
 /* Producer-only SPSC push (drop-newest on full, monotonic timestamp clamp, zero allocation). */

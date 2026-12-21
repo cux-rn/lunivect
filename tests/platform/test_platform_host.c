@@ -5387,6 +5387,30 @@ static void test_host_android_ime_codec_and_diff(void)
     LNV_CHECK_EQ_U64(rep_e, 4u);
     LNV_CHECK_EQ_U64(ins_len, 3u);
     LNV_CHECK(memcmp(ins, "\xE6\xBC\xA2", 3u) == 0);
+
+    /* API 33+ double-COMMIT guard: once OnBackInvokedCallback is registered, KEYCODE_BACK up must
+     * NOT emit a second LNV_BACK_COMMIT (while API 26-32 / failed registration still emits one). */
+    LNV_CHECK(!lnv_and_should_emit_key_back_commit_(false, false, false));
+    LNV_CHECK(!lnv_and_should_emit_key_back_commit_(false, true, false));
+    LNV_CHECK(!lnv_and_should_emit_key_back_commit_(true, false, true));
+    LNV_CHECK(lnv_and_should_emit_key_back_commit_(true, false, false));
+    LNV_CHECK(!lnv_and_should_emit_key_back_commit_(true, true, true));
+    LNV_CHECK(!lnv_and_should_emit_key_back_commit_(true, true, false));
+    {
+        uint32_t commits = 0u;
+        bool back_intercept = true;
+        bool back_cb_registered = true;
+        commits += 1u; /* simulated OnBackInvokedCallback -> nativeOnBack(PHASE_COMMIT) */
+        if (lnv_and_should_emit_key_back_commit_(back_intercept, back_cb_registered, true)) commits++;
+        if (lnv_and_should_emit_key_back_commit_(back_intercept, back_cb_registered, false)) commits++;
+        LNV_CHECK_EQ_U64(commits, 1u);
+
+        commits = 0u;
+        back_cb_registered = false; /* API 26-32 or failed registration fallback */
+        if (lnv_and_should_emit_key_back_commit_(back_intercept, back_cb_registered, true)) commits++;
+        if (lnv_and_should_emit_key_back_commit_(back_intercept, back_cb_registered, false)) commits++;
+        LNV_CHECK_EQ_U64(commits, 1u);
+    }
 }
 
 static void test_host_mobile_insets_text_input_ex_and_orientation(void)
