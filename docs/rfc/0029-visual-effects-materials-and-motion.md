@@ -97,7 +97,7 @@
 
 ## 2. Core 基础与 `T6-FX-01` 精确公共 API（平滑圆角、`corner-shape`、感知色彩空间与路径运算）
 
-> **`T6-FX-01` 精确 C API 定稿区（本 PR 待 Claude 批准后方可编写实现代码）**：所有新增符号标注 `@stability experimental`；无新依赖；**严守模块依赖方向**（`Lunivect::Core` 不包含 `render2d.h`，故 `LnvSquircleRadii` / `LnvCornerShape` 独立声明 4 角半径，在 `render2d.h` 侧通过内联转换与 `LnvCornerRadii` 互通）。
+> **`T6-FX-01` 精确 C API 定稿区（本 PR 待 Claude 批准后方可编写实现代码）**：所有新增符号标注 `@stability experimental`；无新依赖；**严守模块依赖方向**（`Lunivect::Core` 不包含 `render2d.h`，故 `LnvCornerShape` 独立声明 4 角半径，在 `render2d.h` 侧通过内联转换与 `LnvCornerRadii` 互通；Render2D/UI 只保留 `LnvCornerShape` 一种圆角形状类型）。
 
 ### 2.1 平滑圆角 / CSS `corner-shape` 与连续曲率（#10，Rev 2 扩展）
 
@@ -106,16 +106,30 @@
 ```c
 /* include/lunivect/core/shape_params.h (@stability experimental) */
 typedef uint32_t LnvCornerShapeKind;
-#define LNV_CORNER_SHAPE_ROUND       0u /* circular arc (superellipse n = 2) */
-#define LNV_CORNER_SHAPE_SQUIRCLE    1u /* continuous-curvature smoothing [0, 1] or superellipse n > 2 */
-#define LNV_CORNER_SHAPE_SUPERELLIPSE 2u /* CSS corner-shape: superellipse(exponent) */
-#define LNV_CORNER_SHAPE_BEVEL       3u /* straight chamfer (exponent = 1) */
-#define LNV_CORNER_SHAPE_SCOOP       4u /* concave quarter-circle (exponent = 0.5 / negative curvature) */
-#define LNV_CORNER_SHAPE_NOTCH       5u /* inward right-angle notch */
+#define LNV_CORNER_SHAPE_ROUND        0u /* circular arc (superellipse n = 2, CSS K = 1) */
+#define LNV_CORNER_SHAPE_SQUIRCLE     1u /* continuous-curvature corner using `smoothing` [0, 1] only */
+#define LNV_CORNER_SHAPE_SUPERELLIPSE 2u /* CSS corner-shape: superellipse(K), using `exponent` = n = 2^K only */
+#define LNV_CORNER_SHAPE_BEVEL        3u /* straight chamfer (n = 1, CSS K = 0) */
+#define LNV_CORNER_SHAPE_SCOOP        4u /* concave quarter-circle (n = 0.5, CSS K = -1) */
+#define LNV_CORNER_SHAPE_NOTCH        5u /* inward right-angle notch (CSS K = -inf) */
 
 /**
  * Per-corner radii and corner-shape parameterization (RFC-0029 Rev 2 §2.1).
  * Independent of LnvCornerRadii so Core never depends on Render2D.
+ *
+ * Parameter separation:
+ * - `SQUIRCLE` uses `smoothing` [0, 1] exclusively (`exponent` is ignored).
+ * - `SUPERELLIPSE` uses `exponent` = actual superellipse exponent n (> 0) exclusively
+ *   (`smoothing` is ignored). Relationship to CSS `superellipse(K)`: n = 2^K:
+ *     round    : K =  1    -> n = 2.0
+ *     squircle : K =  2    -> n = 4.0
+ *     bevel    : K =  0    -> n = 1.0
+ *     scoop    : K = -1    -> n = 0.5
+ *     notch    : K = -inf  -> use LNV_CORNER_SHAPE_NOTCH
+ *     square   : K = +inf  -> sharp corner (radius 0)
+ * - In 1.0 all four corners share one `kind` (and `smoothing`/`exponent`). CSS permits
+ *   per-corner shapes; per-corner overrides can be appended at the tail gated by `size`
+ *   in a future revision without breaking ABI.
  * @stability experimental
  */
 typedef struct LnvCornerShape {
@@ -125,8 +139,8 @@ typedef struct LnvCornerShape {
     float bottom_right;
     float bottom_left;
     LnvCornerShapeKind kind;
-    float smoothing;           /* [0.0f, 1.0f] for SQUIRCLE; 0 = circular, ~0.6 = iOS/Figma */
-    float exponent;            /* superellipse n (> 0) when kind == SUPERELLIPSE */
+    float smoothing;           /* [0.0f, 1.0f] for SQUIRCLE only; 0 = circular, ~0.6 = iOS/Figma */
+    float exponent;            /* superellipse n (> 0, n = 2^K) for SUPERELLIPSE only */
 } LnvCornerShape;
 
 /**
@@ -139,8 +153,29 @@ typedef struct LnvCornerShape {
 LNV_INLINE LnvCornerShape lnv_corner_shape_default(float r);
 
 /**
- * Map Figma-style smoothing [0, 1] to an approximate superellipse exponent n >= 2
- * (smoothing 0 -> 2.0, smoothing 0.6 -> ~3.4, smoothing 1.0 -> ~5.0) for analytical SDF/shadows.
+ * Construct an LnvCornerShape from uniform radius `r` and CSS `superellipse(k)` parameter `k`
+ * (`exponent = 2^k`). Special cases:
+ * - `k == -inf` -> `LNV_CORNER_SHAPE_NOTCH` (preserves clamped `r`).
+ * - `k == +inf` -> sharp 90-degree corner (`LNV_CORNER_SHAPE_ROUND`, radii = 0).
+ * - `NaN`       -> `LNV_CORNER_SHAPE_ROUND` (`exponent = 2.0f`, clamped `r`).
+ * - Finite `k`  -> `LNV_CORNER_SHAPE_SUPERELLIPSE` with `exponent` clamped to [0.0625f, 64.0f].
+ * @thread any-thread
+ * @ownership Pure value.
+ * @return Constructed LnvCornerShape value.
+ * @stability experimental
+ */
+LNV_INLINE LnvCornerShape lnv_corner_shape_from_css_superellipse(float r, float k);
+
+/**
+ * Map Figma-style smoothing `s` in [0, 1] to an approximate superellipse exponent n >= 2
+ * for analytical SDF/shadow approximations ONLY (NOT for clipping/fill/stroke geometry).
+ * Matches the 45-degree midpoint when paired with effective corner reach L_eff = (1 + s) * R:
+ *   n(s) = -1 / log2(1 - (1 - 1/sqrt(2)) / (1 + s))
+ *   (s = 0 -> n = 2.0, s = 0.6 -> n ~= 3.428, s = 1.0 -> n ~= 4.377).
+ * Measured symmetric Hausdorff deviation vs exact Figma cubic Bezier corner:
+ *   - with L_eff = (1 + s) * R: <= 3.1% of R at s = 0.6, <= 9.0% of R over s in [0, 1].
+ *   - WARNING: using n with unscaled L = R deviates up to 23.1% of R at s = 1.0.
+ * Non-finite inputs clamp to s = 0 (n = 2.0f).
  * @thread any-thread
  * @ownership Pure value.
  * @return Finite exponent >= 2.0f.
@@ -149,7 +184,7 @@ LNV_INLINE LnvCornerShape lnv_corner_shape_default(float r);
 LNV_API float lnv_corner_smoothing_to_exponent(float smoothing);
 ```
 
-裁剪、填色、描边、Raph Levien（2020）超椭圆解析阴影、背景滤镜与液态玻璃共用同一套形状参数，确保边缘严丝合缝。`LnvSquircleRadii`（§4.1 简写）作为 `render2d.h` 对 `LnvCornerShape` 的 `SQUIRCLE` 便捷构造，**`NULL` 一律表示直角（半径 0）**。
+**几何精确路径与近似路径分工**：裁剪、填色与描边使用连续曲率圆角的**精确构造**（iOS/Figma 风格由两段三次贝塞尔与中间圆弧组成，切点沿直边外延至 `p = (1 + s) * R`）；`lnv_corner_smoothing_to_exponent` **仅用于** Raph Levien（2020）超椭圆解析阴影与液态玻璃等 SDF 近似（配合 `L_eff = (1 + s) * R` 时最大对称 Hausdorff 偏差在 `s = 0.6` 为 `<= 3.1% R`、在 `[0, 1]` 全域为 `<= 9.0% R`）。裁剪、填色、描边、阴影、背景滤镜与液态玻璃一律共用 `const LnvCornerShape *`（**`NULL` 表示直角，半径 0**），不再单独定义 `LnvSquircleRadii`。
 
 ### 2.2 `T6-FX-01` 感知色彩空间与渐变色空间 API（#51，`include/lunivect/core/color_ops.h`）
 
@@ -222,7 +257,7 @@ LNV_API float lnv_color_contrast_ratio(LnvColor8 fg, LnvColor8 bg);
 LNV_API LnvResult lnv_color_hct_palette_from_seed(LnvColor8 seed, LnvTonalPalette *out_palette);
 ```
 
-- **误差与测试门禁（`T6-FX-01` 实现 PR 必带）**：sRGB↔Oklab 往返误差 `<= 1` LSB（0..255）；`lnv_color_contrast_ratio(black, white) == 21.0f`（容差 `1e-3f`）；非有限输入（NaN/Inf）不崩溃且输出有限值；`lnv_corner_smoothing_to_exponent` 单调非减；`T6-FX-01` 的渐变色空间测试覆盖 `SRGB` / `LINEAR` / `OKLAB` / `OKLCH`。
+- **误差与测试门禁（`T6-FX-01` 实现 PR 必带）**：sRGB↔Oklab 往返误差 `<= 1` LSB（0..255）；`lnv_color_contrast_ratio(black, white) == 21.0f`（容差 `1e-3f`）；非有限输入（NaN/Inf）不崩溃且输出有限值；`lnv_corner_smoothing_to_exponent` 单调非减，且与精确 Figma 三次贝塞尔平滑圆角配合 `L_eff = (1 + s) * R` 采样比对时最大对称 Hausdorff 偏差在 `s = 0.6` 为 `<= 3.1%` of `R`、在 `s ∈ [0, 1]` 全域为 `<= 9.0%` of `R`；`lnv_corner_shape_from_css_superellipse` 覆盖 `K=1/2/0/-1/-inf/+inf/NaN` 映射；`T6-FX-01` 的渐变色空间测试覆盖 `SRGB` / `LINEAR` / `OKLAB` / `OKLCH`。
 
 ### 2.3 路径运算模块（#57，归 `Lunivect::Core`，见 OQ-7）
 
@@ -323,7 +358,7 @@ typedef struct LnvBloomDesc {
     float threshold;             /* used in LNV_BLOOM_THRESHOLD (linear luminance) */
     float soft_knee;             /* [0, 1] smooth transition */
     uint32_t levels;             /* 1..7 mip pyramid levels (mobile may clamp to 4..5) */
-    LnvColorF tint;              /* linear RGBA float; RGB may exceed 1.0 for HDR */
+    LnvColor tint;               /* linear RGBA float (core/math.h); RGB may exceed 1.0 for HDR */
     uint32_t flags;
 } LnvBloomDesc;
 
@@ -335,7 +370,7 @@ LNV_INLINE LnvBloomDesc lnv_bloom_desc_default(void);
 1. 默认选择性模式将标记了发光强度（`emissive_color` 浮点强度允许 `> 1.0`）的图元绘制进半分辨率 `RGBA16_FLOAT` 缓冲（GLES3 无浮点渲染目标时退回 `RGBA8_UNORM` + 固定比例强度编码，如最大 4.0× 归一化）；
 2. Jimenez SIGGRAPH 2014 13-tap 降采样（首级含 Karis 防闪烁加权）生成金字塔，再以 3×3 tent 滤波器逐级升采样相加；
 3. 按加色混合（`LNV_BLEND_ADD`）回混到目标缓冲；
-4. 与 §4 背景滤镜共用纹理池与设备丢失重建逻辑；为未来 EDR/HDR 输出（#25/#33）预留 `LnvColorF`（强度 > 1.0 不被公共接口提前截断）。
+4. 与 §4 背景滤镜共用纹理池与设备丢失重建逻辑；为未来 EDR/HDR 输出（#25/#33）复用线性浮点 `LnvColor`（`core/math.h:26`，允许 RGB `> 1.0`，不在公共接口提前截断）。
 
 ### 3.5 帧反馈（#41）、网格扭曲（#54）与粘液融合（#65）
 
@@ -411,7 +446,7 @@ typedef struct LnvGlassStyle {
     float specular_intensity;          /* directional highlight strength */
     float rim_light_intensity;         /* Fresnel/rim light strength */
     LnvVec2 light_dir;                 /* normalized light direction */
-    LnvColorF tint;                    /* base tint + opacity */
+    LnvColor tint;                     /* linear RGBA float (core/math.h); RGB may exceed 1.0 for HDR */
     bool  adaptive_tint;               /* adjust tint against backdrop luminance (WCAG 4.5:1) */
     LnvColor8 fallback_opaque_color;   /* used when reduced_transparency is active */
     uint32_t quality_flags;            /* AUTO / FORCE_LOW_END */
@@ -421,18 +456,18 @@ typedef struct LnvGlassStyle {
 LNV_INLINE LnvBackdropDesc lnv_backdrop_desc_default(void);
 LNV_INLINE LnvGlassStyle lnv_glass_style_default(void);
 
-/** `radii == NULL` means sharp 90-degree corners (zero radius). `desc` / `desc->filters` are copied on push.
- *  @thread owner thread @ownership Borrows `canvas`, `radii`, `desc`. Sticky error on canvas. */
+/** `shape == NULL` means sharp 90-degree corners (zero radius). `desc` / `desc->filters` are copied on push.
+ *  @thread owner thread @ownership Borrows `canvas`, `shape`, `desc`. Sticky error on canvas. */
 LNV_API void lnv_canvas_push_backdrop_rect(LnvCanvas *canvas, LnvRect rect,
-                                           const LnvSquircleRadii *radii,
+                                           const LnvCornerShape *shape,
                                            const LnvBackdropDesc *desc);
 LNV_API void lnv_canvas_push_backdrop_path(LnvCanvas *canvas, const LnvPathData *path,
                                            const LnvBackdropDesc *desc);
 LNV_API void lnv_canvas_pop_backdrop(LnvCanvas *canvas);
 
-/** `radii == NULL` means sharp 90-degree corners. `style` is copied on call. */
+/** `shape == NULL` means sharp 90-degree corners. `style` is copied on call. */
 LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
-                                   const LnvSquircleRadii *radii,
+                                   const LnvCornerShape *shape,
                                    const LnvGlassStyle *style);
 ```
 
@@ -449,7 +484,7 @@ LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
 
 ### 4.3 液态玻璃（决策 C）
 
-- 由 `LnvSquircleRadii` 的解析 SDF 梯度与斜面函数求出法线（零法线贴图开销），对预模糊背景纹理做折射 UV 偏移（可选色散时 R/G/B 三通道微小偏移，低端档位自动退回单次采样）；
+- 由 `LnvCornerShape` 的解析 SDF 梯度与斜面函数求出法线（零法线贴图开销），对预模糊背景纹理做折射 UV 偏移（可选色散时 R/G/B 三通道微小偏移，低端档位自动退回单次采样）；
 - **自适应着色**：在最小金字塔级采样区域平均亮度，按 WCAG 4.5:1 对比度动态微调着色透明度；若极限情况下（如极高对比度条纹背景）仅靠微调着色仍无法达 4.5:1，则抬升着色不透明度至可调主题令牌安全阈值（默认 `0.78`，不写死）或向不透明回退底色插值，并在文档明示此回退；
 - **减少透明效果**：直接绘制 `fallback_opaque_color` + 静态 1 px 边框，跳过背景拷贝与着色器采样；
 - **使用指引**：推荐仅用于浮动导航层（工具栏、标签栏、弹窗、Toast、侧边栏），禁止嵌套于滚动列表行或深层玻璃栈中。
@@ -621,7 +656,7 @@ OS 查询与变更监听：
 
 ### 8.5 形状变形（K, #27）
 
-- **1.0 内置**：圆角矩形与圆（以及平滑圆角系数）之间通过插值 `LnvSquircleRadii` 实现零顶点开销 SDF 变形。
+- **1.0 内置**：圆角矩形与圆（以及平滑圆角系数）之间通过插值 `LnvCornerShape` 实现零顶点开销 SDF 变形（`NULL` 视作直角）。
 - **开放评估（OQ-4）**：参数化圆角多边形变形（特征点映射 + 三次贝塞尔对齐，参考算法思路不抄代码）与 1.x 任意 SVG 路径变形。
 
 ---
