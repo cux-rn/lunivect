@@ -491,6 +491,116 @@ def check_doc_api_identifiers(rel_str, parts, lines, header_idents, errors):
                     )
 
 
+PARITY_STATUSES = {"implemented", "planned", "n/a", "gap"}
+PARITY_CODE_SPAN = re.compile(r"`([^`]+)`")
+PARITY_SYMBOL_IDENT = re.compile(r"^(?:lnv_[a-z0-9_]+|Lnv[A-Z][A-Za-z0-9_]*|LNV_[A-Z0-9_]+)$")
+PARITY_TASK_ID = re.compile(r"^T[0-9R][A-Z]*-[A-Z0-9-]+$")
+PARITY_TASK_ROW = re.compile(r"^\|\s*(T[0-9R][A-Z]*-[A-Z0-9-]+)\s*\|")
+PARITY_RFC_PATH = re.compile(r"^docs/rfc/[^\s`]+\.md$")
+
+
+def collect_task_ids(root):
+    tasks_md = root / "TASKS.md"
+    if not tasks_md.is_file():
+        return None
+    ids = set()
+    for line in tasks_md.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = PARITY_TASK_ROW.match(line)
+        if m:
+            ids.add(m.group(1))
+    return ids
+
+
+def check_parity_tables(root, header_idents, errors):
+    """Check 17: docs/status/parity/*.md rows cite real header symbols or TASKS.md IDs."""
+    parity_dir = root / "docs" / "status" / "parity"
+    if not parity_dir.is_dir():
+        return
+    task_ids = collect_task_ids(root)
+    for md_path in sorted(parity_dir.glob("*.md")):
+        rel_str = md_path.relative_to(root).as_posix()
+        lines = md_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        in_table = False
+        status_col = None
+        ref_col = None
+        note_col = None
+        for lineno, line in enumerate(lines, 1):
+            cells = _split_md_table_row(line)
+            if cells is None:
+                in_table = False
+                status_col = ref_col = note_col = None
+                continue
+            if all(re.match(r"^:?-{2,}:?$", c.strip()) for c in cells if c.strip()):
+                continue
+            if not in_table:
+                headers = [c.strip() for c in cells]
+                if "状态" in headers and "依据" in headers:
+                    in_table = True
+                    status_col = headers.index("状态")
+                    ref_col = headers.index("依据")
+                    note_col = headers.index("备注") if "备注" in headers else None
+                continue
+            if status_col >= len(cells) or ref_col >= len(cells):
+                errors.append(f"{rel_str}:{lineno}: malformed parity table row")
+                continue
+            status = cells[status_col].strip().strip("`")
+            ref_cell = cells[ref_col].strip()
+            note_cell = cells[note_col].strip() if (note_col is not None and note_col < len(cells)) else ""
+            if status not in PARITY_STATUSES:
+                errors.append(
+                    f"{rel_str}:{lineno}: invalid parity status '{status}' "
+                    f"(expected one of {sorted(PARITY_STATUSES)})"
+                )
+                continue
+            spans = [m.group(1).strip() for m in PARITY_CODE_SPAN.finditer(ref_cell)]
+            if status == "implemented":
+                syms = [s for s in spans if PARITY_SYMBOL_IDENT.match(s)]
+                if not syms:
+                    errors.append(
+                        f"{rel_str}:{lineno}: parity row 'implemented' must cite at least one "
+                        f"backticked symbol in include/lunivect/"
+                    )
+                elif header_idents is not None:
+                    for sym in syms:
+                        if sym not in header_idents:
+                            errors.append(
+                                f"{rel_str}:{lineno}: parity row 'implemented' cites unknown symbol "
+                                f"'{sym}' (not found in include/)"
+                            )
+            elif status == "planned":
+                tids = [s for s in spans if PARITY_TASK_ID.match(s)]
+                rfcs = [s for s in spans if PARITY_RFC_PATH.match(s)]
+                if not tids and not rfcs:
+                    errors.append(
+                        f"{rel_str}:{lineno}: parity row 'planned' must cite at least one "
+                        f"TASKS.md ID or docs/rfc/*.md path"
+                    )
+                if task_ids is not None:
+                    for tid in tids:
+                        if tid not in task_ids:
+                            errors.append(
+                                f"{rel_str}:{lineno}: parity row 'planned' cites unknown task '{tid}' "
+                                f"(not found in TASKS.md)"
+                            )
+                for rfc in rfcs:
+                    if not (root / rfc).is_file():
+                        errors.append(
+                            f"{rel_str}:{lineno}: parity row 'planned' cites missing RFC '{rfc}'"
+                        )
+            elif status == "n/a":
+                if not note_cell or note_cell in {"—", "-"}:
+                    errors.append(
+                        f"{rel_str}:{lineno}: parity row 'n/a' must provide a reason in '备注'"
+                    )
+            elif status == "gap" and task_ids is not None:
+                for tid in [s for s in spans if PARITY_TASK_ID.match(s)]:
+                    if tid not in task_ids:
+                        errors.append(
+                            f"{rel_str}:{lineno}: parity row 'gap' cites unknown task '{tid}' "
+                            f"(not found in TASKS.md)"
+                        )
+
+
 def check_stable_doc_tags(root, errors):
     """Rule 17 (A22): every @stability stable LNV_API declaration carries @thread, @ownership, @return."""
     inc_dir = root / "include" / "lunivect"
@@ -665,6 +775,9 @@ def run_checks(root, allow_missing_configs=False):
     check_generated(root, errors, allow_missing=allow_missing_configs)
     check_fuzz_ci(root, errors, allow_missing=allow_missing_configs)
     check_fuzz_preset(root, errors, allow_missing=allow_missing_configs)
+    check_parity_tables(root, header_idents, errors)
+
+
     check_stable_doc_tags(root, errors)
     errors.extend(not_implemented.check(root))
     errors.extend(check_abi.check_repo_abi(root, allow_missing_baseline=allow_missing_configs))
