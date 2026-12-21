@@ -1609,6 +1609,26 @@ static void and_init_default_lang_(char *out_default_lang, size_t lang_cap)
     }
 }
 
+static bool and_proc_has_libart_(void)
+{
+    FILE *fp = fopen("/proc/self/maps", "r");
+    char line[1024];
+    bool found = false;
+    if (fp == NULL) return false;
+    while (fgets(line, (int)sizeof(line), fp) != NULL) {
+        const char *hit = strstr(line, "/libart.so");
+        if (hit != NULL) {
+            char next = hit[sizeof("/libart.so") - 1u];
+            if (next == '\0' || next == '\n' || next == '\r' || next == ' ' || next == '\t') {
+                found = true;
+                break;
+            }
+        }
+    }
+    (void)fclose(fp);
+    return found;
+}
+
 static void and_load_dynamic_libs_(LnvTextPlat_ *p)
 {
     int api = android_get_device_api_level();
@@ -1630,23 +1650,20 @@ static void and_load_dynamic_libs_(LnvTextPlat_ *p)
                 and_dlsym_load_(p->libandroid_h, "ASystemFontIterator_close", &p->p_iter_close, sizeof(p->p_iter_close));
 
             /* In standalone native CLI processes (outside Zygote/ART, where libart.so is not
-             * loaded), AFontMatcher_match segfaults inside libminikin.so because SystemFonts
+             * mapped), AFontMatcher_match segfaults inside libminikin.so because SystemFonts
              * is uninitialized (FontCollection::getFamilyForChar called with this == nullptr).
-             * Note: libandroid.so itself DT_NEEDEDs libandroid_runtime.so, so check libart.so.
-             * Standalone processes fall back cleanly to ASystemFontIterator + /system/etc/fonts.xml. */
-            {
-                void *art_h = dlopen("libart.so", RTLD_NOLOAD);
-                bool have_runtime = (art_h != NULL);
-                if (art_h != NULL) dlclose(art_h);
-                if (have_runtime) {
-                    p->has_font_matcher =
-                        and_dlsym_load_(p->libandroid_h, "AFontMatcher_create", &p->p_matcher_create, sizeof(p->p_matcher_create)) &&
-                        and_dlsym_load_(p->libandroid_h, "AFontMatcher_destroy", &p->p_matcher_destroy, sizeof(p->p_matcher_destroy)) &&
-                        and_dlsym_load_(p->libandroid_h, "AFontMatcher_setStyle", &p->p_matcher_set_style, sizeof(p->p_matcher_set_style)) &&
-                        and_dlsym_load_(p->libandroid_h, "AFontMatcher_setLocales", &p->p_matcher_set_locales, sizeof(p->p_matcher_set_locales)) &&
-                        and_dlsym_load_(p->libandroid_h, "AFontMatcher_setFamilyVariant", &p->p_matcher_set_variant, sizeof(p->p_matcher_set_variant)) &&
-                        and_dlsym_load_(p->libandroid_h, "AFontMatcher_match", &p->p_matcher_match, sizeof(p->p_matcher_match));
-                }
+             * Android 10+ isolates libart.so inside the ART APEX linker namespace so
+             * dlopen("libart.so", RTLD_NOLOAD) returns NULL even inside real apps; inspect
+             * /proc/self/maps once instead. Standalone processes fall back cleanly to
+             * ASystemFontIterator + /system/etc/fonts.xml. */
+            if (and_proc_has_libart_()) {
+                p->has_font_matcher =
+                    and_dlsym_load_(p->libandroid_h, "AFontMatcher_create", &p->p_matcher_create, sizeof(p->p_matcher_create)) &&
+                    and_dlsym_load_(p->libandroid_h, "AFontMatcher_destroy", &p->p_matcher_destroy, sizeof(p->p_matcher_destroy)) &&
+                    and_dlsym_load_(p->libandroid_h, "AFontMatcher_setStyle", &p->p_matcher_set_style, sizeof(p->p_matcher_set_style)) &&
+                    and_dlsym_load_(p->libandroid_h, "AFontMatcher_setLocales", &p->p_matcher_set_locales, sizeof(p->p_matcher_set_locales)) &&
+                    and_dlsym_load_(p->libandroid_h, "AFontMatcher_setFamilyVariant", &p->p_matcher_set_variant, sizeof(p->p_matcher_set_variant)) &&
+                    and_dlsym_load_(p->libandroid_h, "AFontMatcher_match", &p->p_matcher_match, sizeof(p->p_matcher_match));
             }
 
             if (p->has_font_matcher) {
@@ -1747,18 +1764,8 @@ bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
     if (out_family != NULL && family_cap > 0u) out_family[0] = '\0';
     if (plat == NULL || family == NULL || family[0] == '\0') return false;
 
-    /* Emoji family: prefer fonts.xml emoji entry, AFontMatcher color emoji, or iterator scan. */
+    /* Emoji family: prefer AFontMatcher color emoji (API 29+ app), then fonts.xml, then iterator scan. */
     if (and_ascii_icmp_(family, "emoji") == 0) {
-        if (plat->has_fonts_tbl) {
-            const LnvAndFontEntry_ *e = lnv_and_fonts_table_match_family_(
-                &plat->fonts_tbl, "emoji", 400u, LNV_FONT_STYLE_NORMAL, lang, out_family, family_cap);
-            if (e != NULL && and_join_sys_font_path_(e->filename, path, sizeof(path)) &&
-                and_load_blob_by_path_(plat, alloc, path, true, &blob)) {
-                *out_blob = blob;
-                *out_face_index = (uint32_t)e->face_index;
-                return true;
-            }
-        }
         if (plat->has_font_matcher) {
             static const uint16_t k_emoji_u16[2] = {0xD83Du, 0xDE00u};
             if (and_matcher_query_(plat, "sans-serif", 400u, LNV_FONT_STYLE_NORMAL, "und-Zsye",
@@ -1773,6 +1780,16 @@ bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
                 }
                 lnv_text_blob_release_(blob);
                 blob = NULL;
+            }
+        }
+        if (plat->has_fonts_tbl) {
+            const LnvAndFontEntry_ *e = lnv_and_fonts_table_match_family_(
+                &plat->fonts_tbl, "emoji", 400u, LNV_FONT_STYLE_NORMAL, lang, out_family, family_cap);
+            if (e != NULL && and_join_sys_font_path_(e->filename, path, sizeof(path)) &&
+                and_load_blob_by_path_(plat, alloc, path, true, &blob)) {
+                *out_blob = blob;
+                *out_face_index = (uint32_t)e->face_index;
+                return true;
             }
         }
         if (and_iterator_find_family_(plat, "emoji", 400u, LNV_FONT_STYLE_NORMAL, true,

@@ -3,7 +3,7 @@
 - 日期：2026-12-21
 - 分支：`neon/T7-AND-01-part4-android-fonts`（基线 `origin/main` `09a0ab8cf`）
 - 依据：`docs/rfc/0025-mobile-platform-gestures-and-a11y.md` §10.1 第 5 项（Accepted，PR #324）
-- **状态**：`implemented (tested on Android API 33 & API 36 standalone CLI; Zygote app-mode AFontMatcher pending)`（宿主单测、多工具链编译、NDK r30 交叉编译及两台真机 CLI `lnv_text_tests text.` 36/36 已通过）
+- **状态**：`implemented (tested on Android API 33 & API 36 Zygote APK + standalone CLI; API 26-28 & x86_64 emulator untested)`（宿主单测、fuzz 语料回放与 26 秒 libFuzzer 冒烟、多工具链编译、NDK r30 交叉编译及双真机 APK/CLI 均已验证）
 
 ## 1. 改动范围
 
@@ -51,4 +51,23 @@
   - 发现并修复真实崩溃：在非 Zygote/ART 的独立 `adb shell` 原生进程中，`ASystemFontIterator_open()` 正常（API 36 枚举 637 项、API 33 枚举 477 项），`libicu.so` `ubrk_open` 正常加载，但 `AFontMatcher_match()` 因 `libminikin.so` 未初始化 `SystemFonts`（`FontCollection::getFamilyForChar(this=NULL)`）触发 SIGSEGV；因 `libandroid.so` 自身 `DT_NEEDED` 了 `libandroid_runtime.so`，改为以 `dlopen("libart.so", RTLD_NOLOAD) != NULL` 守卫 `AFontMatcher`（独立进程回退 `ASystemFontIterator` + `/system/etc/fonts.xml`）。
   - **Android 13 平板（API 33）**：`lnv_text_tests text.` **36 tests, 0 failed**（`rc=0`）。
   - **Android 16 手机（API 36）**：`lnv_text_tests text.` **36 tests, 0 failed**（`rc=0`）。
-- **未测试项**：尚未在 Zygote 启动的真实 APK 内验证 `AFontMatcher_match` 运行时行为（将在后续演示 APK / 打包验证中实测）；未在 API 26–28 真机、Mali/PowerVR 或 `x86_64` 模拟器上运行。
+
+## 4. PR #363 审查修改（`issuecomment-7902057678`）
+
+1. **`libart.so` 进程守卫修复（APEX 命名空间隔离）**：
+   - Android 10+ 将 `libart.so` 隔离在 ART APEX linker namespace 内，此前 `dlopen("libart.so", RTLD_NOLOAD)` 在真实 Zygote APK 内同样返回 `NULL`。
+   - **修复前双真机 APK 实测**：Android 13 平板（API 33）与 Android 16 手机（API 36）均输出 `rtld_noload_libart=0 maps_has_libart=1`、`has_matcher=0`，9 项查询全部回退 `xml_hits`。
+   - **修复**：改为 `and_proc_has_libart_()` 扫描 `/proc/self/maps` 检查 `/libart.so`（带路径后缀边界校验）。
+   - **修复后双真机实测**（已卸载 APK 并删除 CLI 二进制，临时探针已还原）：
+     - Android 13 平板（API 33）与 Android 16 手机（API 36）APK 均输出 `has_matcher=1`，9/9 项查询全部命中 `AFontMatcher`（`dm>0, dx=0, di=0`：`system-ui`=2、`sans-serif`=2、`serif`=2、`monospace`=2、`emoji`=2、`zh-Hans`=5、`ja`=7、`ko`=5、`emoji` fallback=3）。
+     - 两台真机独立 CLI 进程均输出 `has_matcher=0`，零崩溃，正常回退 `fonts.xml`/`ASystemFontIterator`（`dx/di > 0`）。
+2. **`emoji` 族匹配顺序**：`src/text/platform_android.c` 中 `emoji` 分支调整为优先尝试 `AFontMatcher`（`und-Zsye` + 彩色表校验），再回退 `fonts.xml` 与 `ASystemFontIterator`。
+3. **独立 fuzz 目标 `fuzz_android_fonts_xml`**：
+   - 新增 `tests/fuzz/fuzz_android_fonts_xml.c`（检查解析边界、安全文件名、字重 1..1000、匹配/回退无环无崩溃、跟踪分配器零泄漏并调用 `lnv_tracking_allocator_destroy`）及 `tests/fuzz/corpus/android_fonts_xml/` **35 个种子**（含 1 个空种子 `bad_01.xml`，libFuzzer 载入 34 个非空文件）。
+   - 接入 `tests/CMakeLists.txt`（`LNV_FUZZ_TARGETS` + `lnv_harfbuzz` 依赖）、`.github/workflows/ci.yml` fuzz 列表与 `tools/fuzz/run_campaign.py` `TARGETS`。
+   - **验证**：`win-msvc-debug` / `win-clang-debug` `fuzz.android_fonts_xml.replay` 1/1（0.23 s / 0.20 s）；`android-arm64-release` `lnv_fuzz_android_fonts_xml_replay` 与 `shared.exports` 1/1 通过；WSL `linux-gcc-release` `lnv_text_tests text.` 37/37 与 `fuzz.android_fonts_xml.replay` 1/1（0.01 s）；WSL `linux-clang-fuzz` 运行 26 秒（**1,019,746 runs / 39,221 exec/s**），覆盖率自 `cov: 479 ft: 819 corp: 32` 增至 **`cov: 658 ft: 2720 corp: 624/354Kb`**，零崩溃/泄漏。（注：首轮 libFuzzer 检出 `fuzz_android_fonts_xml.c` 漏调 `lnv_tracking_allocator_destroy`，已修复并重跑通过。）
+4. **文档标注**：`docs/status/feature-matrix.md` 明确标注东南亚文字 `libicu.so` 字典断行 **API 31+ 支持**，API 26–30 退回 `libunibreak`。
+
+## 5. 未测试项
+
+- 未在 API 26–28 真机、API 26–30 东南亚文字断行回退、Mali/PowerVR 或 `x86_64` 模拟器上运行。
