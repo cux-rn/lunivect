@@ -8,6 +8,7 @@ set(LNV_PLATFORM_SOURCES
     tray.c
     drag_out.c
     app_menu.c
+    single_instance.c
     clipboard_bmp.c
     raw_input.c
     backend_host.c)
@@ -40,7 +41,7 @@ set(LNV_PLATFORM_SOURCES ${LNV_PLATFORM_SOURCES} PARENT_SCOPE)   # also compiled
 function(lnv_platform_setup target sdl_link)
     target_compile_definitions(${target} PUBLIC LNV_HAS_PLATFORM=1)
     if(WIN32)
-        target_link_libraries(${target} PRIVATE ole32 shell32)
+        target_link_libraries(${target} PRIVATE ole32 shell32 advapi32)
     endif()
     if(TARGET SDL3::SDL3-static)
         target_compile_definitions(${target} PRIVATE LNV_PLATFORM_HAS_SDL3=1)
@@ -48,7 +49,7 @@ function(lnv_platform_setup target sdl_link)
         if(WIN32)
             target_link_libraries(${target} PRIVATE comctl32 dwmapi)
         elseif(APPLE)
-            target_link_libraries(${target} PRIVATE "-framework AppKit" "-framework CoreFoundation" "-weak_framework UniformTypeIdentifiers")
+            target_link_libraries(${target} PRIVATE "-framework AppKit" "-framework CoreFoundation" "-framework IOKit" "-weak_framework UniformTypeIdentifiers")
         endif()
     endif()
     if(ANDROID AND TARGET lnv_agdk)
