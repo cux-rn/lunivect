@@ -39,6 +39,8 @@
 | Core | 原生窗口描述 `LnvNativeSurface`（Win32/Cocoa/UIKit/Android/Wayland/Xlib/XCB，纯数据） | done (CI) | 1 |
 | Core | 输入事件结构 `LnvEvent`（`lunivect/core/event.h`，RFC-0002）：键盘（USB HID 键码方案）、文本与组合、鼠标/触摸/笔统一指针、窗口、拖放、文件对话框结果、用户事件 | done（PR #15，CI） | 1 |
 | Core | 文档级撤销栈 `LnvUndoStack`（`include/lunivect/core/undo.h`，`@stability experimental`，`T5-WB-05`，RFC-0028 §6）：仅在 `push` 返回 `LNV_OK` 时接管命令所有权、合并（`merge_id` + `seal_merge`）、最深 16 层嵌套分组与部分失败回滚、灾难恢复清空、按整组淘汰（`max_entries`/`max_bytes`）、干净点、监听器、属主线程与回调重入保护 | done (CI)（PR #372；同任务的 `LnvSettings` 与 `TextField`/`TextArea` 空栈防穿透专项测试 `not started`） | 5 |
+| Core | 平滑圆角参数 `LnvCornerShape`（`include/lunivect/core/shape_params.h`，`@stability experimental`，`T6-FX-01`，RFC-0029 Rev 2 §2.1）：`ROUND`/`SQUIRCLE`/`SUPERELLIPSE`/`BEVEL`/`SCOOP`/`NOTCH`、CSS `superellipse(K)` (`n = 2^K`) 映射与 `lnv_corner_smoothing_to_exponent` | in progress（PR 待审；Windows MSVC/Clang-cl、NDK r30 与 WSL 校验中，未在 macOS 上测试；Render2D/UI 消费端属后续 `T6-FX-03/05/06/10`） | 6 |
+| Core | 感知色彩空间 Oklab/OKLCH、预乘混色、WCAG 2.x 对比度、渐变色空间枚举与独立 CAM16/CIE L\* 13 阶调色板（`include/lunivect/core/color_ops.h`，`@stability experimental`，`T6-FX-01`，RFC-0029 Rev 2 §2.2） | in progress（PR 待审；Windows MSVC/Clang-cl、NDK r30 与 WSL 校验中，未在 macOS 上测试；Render2D 渐变插值消费端属后续 `T6-FX-06`） | 6 |
 | Image | PNG/JPEG 解码（RFC-0004，Wuffs，ADR-0011）：格式检测、只读文件头、RGBA8 输出（16 位取高字节、灰度与调色板展开、隔行）、直通/预乘 alpha、先比较上限再分配（宽、高、像素数、解码器工作内存）、溢出检查、未写像素不带出旧内存；任意线程 | done（PR #17，CI：`image.decode` 16 个文件与参考解码器 Pillow（zlib、libjpeg-turbo）逐像素一致；`fuzz_image_png`/`fuzz_image_jpeg` 冒烟与 ASan/UBSan、TSan 构建通过；本机另跑过 libFuzzer 共 170 万次） | 1 |
 | Image | 颜色管理（ICC、gAMA、cHRM）、WebP/AVIF/GIF、编码 | not started | 2+ |
 | Platform | 公共层（RFC-0002）：事件队列与字符串生命周期、窗口表、`lnv_platform_wake`（任意线程）、参数校验 | done（PR #15，CI：`platform.host`；本机另在 Android 真机上通过） | 1 |

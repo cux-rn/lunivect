@@ -8,6 +8,8 @@ set(LNV_CORE_SOURCES
     containers.c
     text.c
     math.c
+    shape_params.c
+    color_ops.c
     path.c
     log.c
     thread.c

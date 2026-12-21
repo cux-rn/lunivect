@@ -29,7 +29,8 @@ add_executable(lnv_unit_tests
     unit/test_rfc0021_compat.c
     unit/test_pak.c
     unit/test_jobs.c
-    unit/test_undo.c)
+    unit/test_undo.c
+    unit/test_fx01_core.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
 if(WIN32)
@@ -38,7 +39,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo fx01)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
@@ -165,6 +166,13 @@ if(TARGET Lunivect::GPU)
     endif()
     if(TARGET Lunivect::UI)
         target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_UI=1 LNV_HAS_UI=1)
+    endif()
+    if(TARGET Lunivect::Layout)
+        target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_LAYOUT=1 LNV_HAS_LAYOUT=1)
+        target_include_directories(lnv_all_cpp_unity PRIVATE
+            ${PROJECT_SOURCE_DIR}/src/layout/syntax
+            ${PROJECT_SOURCE_DIR}/src/layout/sema
+            ${PROJECT_SOURCE_DIR}/src/layout/binary)
     endif()
     lnv_apply_defaults(lnv_all_cpp_unity)
 
