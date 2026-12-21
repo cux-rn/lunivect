@@ -1939,6 +1939,7 @@ static void ws_worker_fn_(void *arg)
 
 static void test_node_widget_state(void)
 {
+    LnvContextDesc cd = lnv_context_desc_default();
     LnvContext *ctx = NULL;
     LnvUi *ui1 = NULL, *ui2 = NULL;
     LnvWidgetClassDesc pdesc, cdesc, zdesc;
@@ -1959,7 +1960,8 @@ static void test_node_widget_state(void)
         .draw = ws_parent_draw_
     };
 
-    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
     LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui1) == LNV_OK);
     LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui2) == LNV_OK);
 
