@@ -1194,9 +1194,9 @@ LNV_API LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node,
 
 ---
 
-## 12. Revision 6 修订（待复审定为 Accepted）：`T5-EXT-01` 第一批扩展控件精确公共 API
+## 12. Revision 6（Accepted）：`T5-EXT-01` 第一批扩展控件精确公共 API
 
-> **状态**：待复审（2026-12-21 Claude 已审定全部开放问题与 `TimelineView` 更名；本版已按审查意见补齐 `lnv_node_widget_state` 返回签名、`CodeEditor` 存储/性能预算与 9 项 IDE 级 API；**在 Claude 复审定为 `Accepted` 前不编写 `T5-EXT-01` 实现代码**）。本节全部新增符号标注 `@stability experimental`，不修改 `specs/abi-1.0.json` 既有 `stable` 基线。
+> **状态**：Accepted（2026-12-21，Claude，PR #370）。本节全部新增符号标注 `@stability experimental`，不修改 `specs/abi-1.0.json` 既有 `stable` 基线。
 
 ### 12.1 模块配置、构建开关与关键约束
 
