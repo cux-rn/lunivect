@@ -1053,34 +1053,68 @@ static void lnv_si_posix_no_sigpipe_(int fd)
 #endif
 }
 
-static bool lnv_si_posix_ensure_dir_(const char *path)
+#if !defined(__APPLE__)
+static bool lnv_si_posix_is_safe_xdg_(const char *p)
 {
-    struct stat st;
-    uid_t uid = geteuid();
-    if (mkdir(path, 0700) != 0 && errno != EEXIST) return false;
-    if (lstat(path, &st) != 0) return false;
-    if (!S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) return false;
-    if (st.st_uid != uid) return false;
-    if ((st.st_mode & 0077) != 0) {
-        if (chmod(path, 0700) != 0) return false;
+    size_t i;
+    if (p == NULL || p[0] != '/') return false;
+    for (i = 0u; p[i] != '\0'; ++i) {
+        unsigned char c = (unsigned char)p[i];
+        if (c < 0x20u || c == 0x7fu) return false;
+        if (p[i] == '.' && p[i + 1u] == '.' &&
+            (i == 0u || p[i - 1u] == '/') &&
+            (p[i + 2u] == '\0' || p[i + 2u] == '/')) {
+            return false;
+        }
     }
     return true;
 }
+#endif
 
-static LnvResult lnv_si_posix_paths_(const char *app_id, char out_sock[128], char out_lock[128])
+static bool lnv_si_posix_ensure_dir_(const char *path, int *out_dir_fd)
+{
+    struct stat st;
+    uid_t uid = geteuid();
+    int open_flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW;
+    int dfd;
+    *out_dir_fd = -1;
+#if defined(O_CLOEXEC)
+    open_flags |= O_CLOEXEC;
+#endif
+    if (mkdir(path, 0700) != 0 && errno != EEXIST) return false;
+    /* Open with O_DIRECTORY|O_NOFOLLOW and inspect/fix mode via fstat/fchmod to avoid TOCTOU. */
+    dfd = open(path, open_flags);
+    if (dfd < 0) return false;
+#if !defined(O_CLOEXEC)
+    (void)fcntl(dfd, F_SETFD, FD_CLOEXEC);
+#endif
+    if (fstat(dfd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != uid) {
+        close(dfd);
+        return false;
+    }
+    if ((st.st_mode & 0077) != 0 && fchmod(dfd, 0700) != 0) {
+        close(dfd);
+        return false;
+    }
+    *out_dir_fd = dfd;
+    return true;
+}
+
+static LnvResult lnv_si_posix_paths_(const char *app_id, char out_sock[128], char out_lock[128], int *out_dir_fd)
 {
     uid_t uid = geteuid();
     char dir[96];
     const char *xdg = getenv("XDG_RUNTIME_DIR");
     bool ok_dir = false;
     size_t sun_cap = sizeof(((struct sockaddr_un *)0)->sun_path);
+    *out_dir_fd = -1;
 
 #if !defined(__APPLE__)
-    if (xdg != NULL && xdg[0] == '/') {
+    if (lnv_si_posix_is_safe_xdg_(xdg)) {
         int n = snprintf(dir, sizeof(dir), "%s/lunivect", xdg);
         if (n > 0 && (size_t)n < sizeof(dir) &&
             lnv_si_build_socket_path_for_test_(dir, app_id, (uint32_t)uid, sun_cap, out_sock, 128u) == LNV_OK &&
-            lnv_si_posix_ensure_dir_(dir)) {
+            lnv_si_posix_ensure_dir_(dir, out_dir_fd)) {
             ok_dir = true;
         }
     }
@@ -1092,11 +1126,14 @@ static LnvResult lnv_si_posix_paths_(const char *app_id, char out_sock[128], cha
         if (lnv_si_build_socket_path_for_test_(dir, app_id, (uint32_t)uid, sun_cap, out_sock, 128u) != LNV_OK) {
             return LNV_ERR_LIMIT_EXCEEDED;
         }
-        if (!lnv_si_posix_ensure_dir_(dir)) return LNV_ERR_IO;
+        if (!lnv_si_posix_ensure_dir_(dir, out_dir_fd)) return LNV_ERR_IO;
     }
     {
         size_t sl = strlen(out_sock);
-        if (sl + 1u > 128u || sl < 5u) return LNV_ERR_LIMIT_EXCEEDED;
+        if (sl + 1u > 128u || sl < 5u) {
+            if (*out_dir_fd >= 0) { close(*out_dir_fd); *out_dir_fd = -1; }
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
         memcpy(out_lock, out_sock, sl - 4u);
         memcpy(out_lock + (sl - 4u), "lock", 5u);
     }
@@ -1435,19 +1472,33 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
     {
         char sock_path[128];
         char lock_path[128];
+        const char *lock_base;
+        int dir_fd = -1;
         int lock_fd;
+        int lock_flags = O_CREAT | O_RDWR | O_NOFOLLOW;
         struct sockaddr_un addr;
-        LnvResult pr = lnv_si_posix_paths_(desc->app_id, sock_path, lock_path);
+        LnvResult pr = lnv_si_posix_paths_(desc->app_id, sock_path, lock_path, &dir_fd);
         if (pr != LNV_OK) {
             return lnv_context_fail(ctx, pr, "%s: single-instance socket path error", fn);
         }
+        lock_base = strrchr(lock_path, '/');
+        lock_base = (lock_base != NULL) ? (lock_base + 1) : lock_path;
+#if defined(O_CLOEXEC)
+        lock_flags |= O_CLOEXEC;
+#endif
         {
             int64_t deadline_ns = lnv_time_now_ns() + (int64_t)timeout_ms * 1000000ll;
             for (;;) {
-                lock_fd = open(lock_path, O_CREAT | O_RDWR, 0600);
-                if (lock_fd < 0) return lnv_context_fail(ctx, LNV_ERR_IO, "%s: open lock failed", fn);
+                lock_fd = openat(dir_fd, lock_base, lock_flags, 0600);
+                if (lock_fd < 0) {
+                    close(dir_fd);
+                    return lnv_context_fail(ctx, LNV_ERR_IO, "%s: open lock failed", fn);
+                }
+#if !defined(O_CLOEXEC)
                 (void)fcntl(lock_fd, F_SETFD, FD_CLOEXEC);
+#endif
                 if (flock(lock_fd, LOCK_EX | LOCK_NB) == 0) {
+                    close(dir_fd);
                     break;
                 }
                 {
@@ -1457,6 +1508,7 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
                     int ferr = errno;
                     close(lock_fd);
                     if (ferr != EWOULDBLOCK && ferr != EAGAIN) {
+                        close(dir_fd);
                         return lnv_context_fail(ctx, LNV_ERR_IO, "%s: flock failed", fn);
                     }
                     token = getenv("XDG_ACTIVATION_TOKEN");
@@ -1464,6 +1516,7 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
                     r = lnv_si_forward_batched_(ctx, a, (uint32_t)getpid(), argc, argv, working_dir, token,
                                                 deadline_ns, lnv_si_posix_forward_, sock_path, &sent_any);
                     if (r == LNV_OK) {
+                        close(dir_fd);
                         *out_is_primary = false;
                         return LNV_OK;
                     }
@@ -1471,6 +1524,7 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
                         /* Primary may have just exited and released flock (N4); re-try lock. */
                         continue;
                     }
+                    close(dir_fd);
                     if (r == LNV_ERR_NOT_FOUND) r = sent_any ? LNV_ERR_IO : LNV_ERR_TIMEOUT;
                     return lnv_context_fail(ctx, r, "%s: failed to forward args to primary instance", fn);
                 }
