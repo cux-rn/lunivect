@@ -33,9 +33,9 @@ typedef struct LnvNativeSurface {
     void *layer;
 } LnvNativeSurface;
 
-/** True if the fields required by `kind` are set. Does not check that the handles are alive. */
+/** True if the fields required by `kind` are set. Does not check that the handles are alive. @thread any-thread @ownership Borrows `surface`. @return true if required fields are non-null, false otherwise. */
 LNV_API bool lnv_native_surface_is_valid(const LnvNativeSurface *surface);
-/** "win32", "cocoa", ... ; "invalid" for unknown kinds. */
+/** "win32", "cocoa", ... ; "invalid" for unknown kinds. @thread any-thread @ownership None. @return Static NUL-terminated string. */
 LNV_API const char *lnv_native_surface_kind_name(LnvNativeSurfaceKind kind);
 
 LNV_EXTERN_C_END

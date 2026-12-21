@@ -17,7 +17,9 @@
 LNV_EXTERN_C_BEGIN
 
 /**
- * Allocator interface (RFC-0021 §3.2). Set `size = sizeof(LnvAllocator)` (or use lnv_allocator_init()).
+ * Allocator interface (RFC-0021 §3.2 / §4.2 class ③, frozen in 1.x).
+ * Set `size = sizeof(LnvAllocator)` (or use lnv_allocator_init()). No trailing fields will be added
+ * in 1.x so value-embedded wrappers such as `LnvTrackingAllocator` remain ABI-stable.
  * `align` is a power of two. `alloc` returns NULL on failure.
  * `realloc` returns NULL on failure and leaves the old block untouched.
  * `free` accepts NULL. Implementations used by more than one thread must be thread-safe.
@@ -46,7 +48,7 @@ LNV_INLINE LnvAllocator lnv_allocator_init(void)
     return a;
 }
 
-/** System allocator (malloc / aligned allocation). Thread-safe. Never NULL. @thread any-thread */
+/** System allocator (malloc / aligned allocation). Thread-safe. Never NULL. @thread any-thread @ownership Returned pointer has static storage duration. @return Non-NULL borrowed allocator pointer. */
 LNV_API const LnvAllocator *lnv_default_allocator(void);
 
 LNV_INLINE void *lnv_alloc(const LnvAllocator *a, size_t size, size_t align)
@@ -121,19 +123,20 @@ typedef struct LnvTrackingAllocator {
     int64_t fail_after_;          /* < 0: disabled; otherwise successful allocations left before failing */
 } LnvTrackingAllocator;
 
-/** @param parent NULL = default allocator. */
+/** @param parent NULL = default allocator. @thread any-thread (exclusive during init) @ownership Initializes caller-owned `t`; `parent` (if non-NULL) must outlive `t`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY. */
 LNV_API LnvResult lnv_tracking_allocator_init(LnvTrackingAllocator *t, const LnvAllocator *parent);
-/** Releases internal state. Live blocks are NOT freed (they belong to the leaking code). */
+/** Releases internal state. Live blocks are NOT freed (they belong to the leaking code). @thread any-thread (exclusive) @ownership Releases internal state owned by `t`. @return None. */
 LNV_API void lnv_tracking_allocator_destroy(LnvTrackingAllocator *t);
+/** Copy current allocation statistics into `*out_stats`. @thread any-thread @ownership Borrows `t`; writes caller-owned `*out_stats`. @return None. */
 LNV_API void lnv_tracking_allocator_stats(LnvTrackingAllocator *t, LnvAllocStats *out_stats);
-/** After `count` more successful allocations every allocation fails; count < 0 disables. */
+/** After `count` more successful allocations every allocation fails; count < 0 disables. @thread any-thread @ownership Borrows `t`. @return None. */
 LNV_API void lnv_tracking_allocator_fail_after(LnvTrackingAllocator *t, int64_t count);
 
 /** Called on the thread that calls lnv_tracking_allocator_report, without the allocator's lock held:
  *  it may use the allocator. `ptr` identifies the block; another thread may free it meanwhile. */
 typedef void (*LnvLeakFn)(void *user, const void *ptr, size_t size, uint64_t sequence);
 /** Calls `fn` for every block live when the report starts and still live when reached (newest first;
- *  blocks allocated during the report are skipped). @return number of blocks reported. */
+ *  blocks allocated during the report are skipped). @thread any-thread @ownership Borrows `t` and `user`. @return number of blocks reported. */
 LNV_API uint64_t lnv_tracking_allocator_report(LnvTrackingAllocator *t, LnvLeakFn fn, void *user);
 
 LNV_EXTERN_C_END

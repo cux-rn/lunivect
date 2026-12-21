@@ -55,7 +55,9 @@ typedef struct LnvAllocator {
 } LnvAllocator;
 ```
 
-Allocator interface (RFC-0021 §3.2). Set `size = sizeof(LnvAllocator)` (or use lnv_allocator_init()).
+Allocator interface (RFC-0021 §3.2 / §4.2 class ③, frozen in 1.x).
+Set `size = sizeof(LnvAllocator)` (or use lnv_allocator_init()). No trailing fields will be added
+in 1.x so value-embedded wrappers such as `LnvTrackingAllocator` remain ABI-stable.
 `align` is a power of two. `alloc` returns NULL on failure.
 `realloc` returns NULL on failure and leaves the old block untouched.
 `free` accepts NULL. Implementations used by more than one thread must be thread-safe.
@@ -73,7 +75,7 @@ LNV_INLINE LnvAllocator lnv_allocator_init(void)
 LNV_API const LnvAllocator *lnv_default_allocator(void);
 ```
 
-System allocator (malloc / aligned allocation). Thread-safe. Never NULL. @thread any-thread
+System allocator (malloc / aligned allocation). Thread-safe. Never NULL. @thread any-thread @ownership Returned pointer has static storage duration. @return Non-NULL borrowed allocator pointer.
 
 #### `lnv_alloc`
 
@@ -152,7 +154,7 @@ Use `&tracking.iface` wherever an LnvAllocator is expected.
 LNV_API LnvResult lnv_tracking_allocator_init(LnvTrackingAllocator *t, const LnvAllocator *parent);
 ```
 
-@param parent NULL = default allocator.
+@param parent NULL = default allocator. @thread any-thread (exclusive during init) @ownership Initializes caller-owned `t`; `parent` (if non-NULL) must outlive `t`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
 
 #### `lnv_tracking_allocator_destroy`
 
@@ -160,7 +162,7 @@ LNV_API LnvResult lnv_tracking_allocator_init(LnvTrackingAllocator *t, const Lnv
 LNV_API void lnv_tracking_allocator_destroy(LnvTrackingAllocator *t);
 ```
 
-Releases internal state. Live blocks are NOT freed (they belong to the leaking code).
+Releases internal state. Live blocks are NOT freed (they belong to the leaking code). @thread any-thread (exclusive) @ownership Releases internal state owned by `t`. @return None.
 
 #### `lnv_tracking_allocator_stats`
 
@@ -168,13 +170,15 @@ Releases internal state. Live blocks are NOT freed (they belong to the leaking c
 LNV_API void lnv_tracking_allocator_stats(LnvTrackingAllocator *t, LnvAllocStats *out_stats);
 ```
 
+Copy current allocation statistics into `*out_stats`. @thread any-thread @ownership Borrows `t`; writes caller-owned `*out_stats`. @return None.
+
 #### `lnv_tracking_allocator_fail_after`
 
 ```c
 LNV_API void lnv_tracking_allocator_fail_after(LnvTrackingAllocator *t, int64_t count);
 ```
 
-After `count` more successful allocations every allocation fails; count < 0 disables.
+After `count` more successful allocations every allocation fails; count < 0 disables. @thread any-thread @ownership Borrows `t`. @return None.
 
 #### `LnvLeakFn`
 
@@ -192,7 +196,7 @@ LNV_API uint64_t lnv_tracking_allocator_report(LnvTrackingAllocator *t, LnvLeakF
 ```
 
 Calls `fn` for every block live when the report starts and still live when reached (newest first;
- blocks allocated during the report are skipped). @return number of blocks reported.
+ blocks allocated during the report are skipped). @thread any-thread @ownership Borrows `t` and `user`. @return number of blocks reported.
 
 ## `lunivect/core/atomic.h`
 
@@ -491,6 +495,8 @@ LNV_API uint32_t lnv_version(void);
 Runtime library version, encoded like LNV_MAKE_VERSION. Compare with LNV_VERSION to
 detect a mismatch between headers and a dynamically linked library.
 @thread any-thread
+@ownership None.
+@return Packed version integer.
 
 #### `lnv_build_info`
 
@@ -500,6 +506,7 @@ LNV_API const char *lnv_build_info(void);
 
 Human-readable build description: version, compiler, architecture, build type.
 @return Static string; never NULL.
+@ownership Static storage duration (borrowed).
 @thread any-thread
 
 #### `LnvResult`
@@ -516,7 +523,7 @@ typedef int32_t LnvResult;
 LNV_API const char *lnv_result_name(LnvResult result);
 ```
 
-Symbolic name ("LNV_ERR_STALE_HANDLE"); "LNV_ERR_UNKNOWN" for unknown values. @thread any-thread
+Symbolic name ("LNV_ERR_STALE_HANDLE"); "LNV_ERR_UNKNOWN" for unknown values. @thread any-thread @ownership None. @return Static NUL-terminated string.
 
 #### `lnv_result_description`
 
@@ -524,7 +531,7 @@ Symbolic name ("LNV_ERR_STALE_HANDLE"); "LNV_ERR_UNKNOWN" for unknown values. @t
 LNV_API const char *lnv_result_description(LnvResult result);
 ```
 
-Short English description. @thread any-thread
+Short English description. @thread any-thread @ownership None. @return Static NUL-terminated string.
 
 #### `LnvStr`
 
@@ -563,6 +570,8 @@ LNV_API void lnv_set_panic_handler(LnvPanicHandler handler, void *user);
 Install a process-wide panic hook (e.g. to write a crash dump). This is the only
 process-wide mutable setting in Core; set it once during start-up.
 @thread any-thread
+@ownership Borrows `user` until replaced or cleared.
+@return None.
 
 #### `lnv_panic`
 
@@ -570,7 +579,7 @@ process-wide mutable setting in Core; set it once during start-up.
 LNV_NORETURN LNV_API void lnv_panic(const char *file, int line, const char *message);
 ```
 
-Report an unrecoverable internal error, call the panic hook, then abort().
+Report an unrecoverable internal error, call the panic hook, then abort(). @thread any-thread @ownership Borrows `file` and `message`. @return Does not return.
 
 #### `lnv_verify_arg_failed_`
 
@@ -578,7 +587,7 @@ Report an unrecoverable internal error, call the panic hook, then abort().
 LNV_API LnvResult lnv_verify_arg_failed_(const char *file, int line, const char *expression);
 ```
 
-Internal: reports a failed LNV_VERIFY_ARG and returns LNV_ERR_INVALID_ARGUMENT.
+Internal: reports a failed LNV_VERIFY_ARG and returns LNV_ERR_INVALID_ARGUMENT. @thread any-thread @ownership Borrows `file` and `expression`. @return LNV_ERR_INVALID_ARGUMENT.
 
 ## `lunivect/core/containers.h`
 
@@ -611,7 +620,11 @@ typedef struct LnvVec {
 LNV_API void lnv_vec_init(LnvVec *v, const LnvAllocator *allocator, size_t elem_size, size_t elem_align);
 ```
 
+Initialize an empty dynamic array.
 @param allocator NULL = default allocator. elem_align must be a power of two.
+@thread owner-thread (unsynchronized)
+@ownership Initializes caller-owned `v`; `allocator` (if non-NULL) must outlive `v`.
+@return None.
 
 #### `lnv_vec_destroy`
 
@@ -619,11 +632,21 @@ LNV_API void lnv_vec_init(LnvVec *v, const LnvAllocator *allocator, size_t elem_
 LNV_API void lnv_vec_destroy(LnvVec *v);
 ```
 
+Release the backing buffer of `v` and reset it to empty.
+@thread owner-thread (unsynchronized)
+@ownership Releases storage owned by `v`.
+@return None.
+
 #### `lnv_vec_reserve`
 
 ```c
 LNV_API LnvResult lnv_vec_reserve(LnvVec *v, size_t min_capacity);
 ```
+
+Ensure `v` can hold at least `min_capacity` elements without reallocating.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `v`.
+@return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
 
 #### `lnv_vec_resize`
 
@@ -631,7 +654,10 @@ LNV_API LnvResult lnv_vec_reserve(LnvVec *v, size_t min_capacity);
 LNV_API LnvResult lnv_vec_resize(LnvVec *v, size_t count);
 ```
 
-Grow (new elements zeroed) or shrink to `count`.
+Grow (new elements zeroed) or shrink `v` to `count`.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `v`.
+@return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
 
 #### `lnv_vec_push`
 
@@ -639,11 +665,21 @@ Grow (new elements zeroed) or shrink to `count`.
 LNV_API LnvResult lnv_vec_push(LnvVec *v, const void *elem);
 ```
 
+Append a copy of `elem` to `v`.
+@thread owner-thread (unsynchronized)
+@ownership Copies bytes from `elem` into `v`.
+@return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
+
 #### `lnv_vec_push_n`
 
 ```c
 LNV_API LnvResult lnv_vec_push_n(LnvVec *v, const void *elems, size_t n);
 ```
+
+Append `n` contiguous elements from `elems` to `v`.
+@thread owner-thread (unsynchronized)
+@ownership Copies bytes from `elems` into `v`.
+@return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
 
 #### `lnv_vec_emplace`
 
@@ -651,7 +687,10 @@ LNV_API LnvResult lnv_vec_push_n(LnvVec *v, const void *elems, size_t n);
 LNV_API LnvResult lnv_vec_emplace(LnvVec *v, void **out_elem);
 ```
 
-Append a zeroed element and return a pointer to it via out_elem.
+Append a zeroed element and return a pointer to it via `out_elem`.
+@thread owner-thread (unsynchronized)
+@ownership Returned `*out_elem` is borrowed from `v` and invalidated by reallocation or destroy.
+@return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
 
 #### `lnv_vec_insert`
 
@@ -659,13 +698,21 @@ Append a zeroed element and return a pointer to it via out_elem.
 LNV_API LnvResult lnv_vec_insert(LnvVec *v, size_t index, const void *elem);
 ```
 
+Insert a copy of `elem` at `index`, shifting subsequent elements right.
+@thread owner-thread (unsynchronized)
+@ownership Copies bytes from `elem` into `v`.
+@return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
+
 #### `lnv_vec_remove`
 
 ```c
 LNV_API void lnv_vec_remove(LnvVec *v, size_t index);
 ```
 
-Order-preserving removal.
+Order-preserving removal at `index`.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `v`.
+@return None.
 
 #### `lnv_vec_swap_remove`
 
@@ -674,6 +721,9 @@ LNV_API void lnv_vec_swap_remove(LnvVec *v, size_t index);
 ```
 
 O(1) removal; moves the last element into `index`.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `v`.
+@return None.
 
 #### `lnv_vec_pop`
 
@@ -681,13 +731,21 @@ O(1) removal; moves the last element into `index`.
 LNV_API bool lnv_vec_pop(LnvVec *v, void *out_elem);
 ```
 
-@return false if empty. out_elem may be NULL.
+Pop the last element into `out_elem` (may be NULL).
+@thread owner-thread (unsynchronized)
+@ownership Copies removed element into caller-owned `out_elem` if non-NULL.
+@return false if empty, true otherwise.
 
 #### `lnv_vec_clear`
 
 ```c
 LNV_API void lnv_vec_clear(LnvVec *v);
 ```
+
+Remove all elements while retaining allocated capacity.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `v`.
+@return None.
 
 #### `lnv_vec_at`
 
@@ -717,11 +775,21 @@ typedef struct LnvHashMapU64 {
 LNV_API void lnv_hashmap_u64_init(LnvHashMapU64 *m, const LnvAllocator *allocator);
 ```
 
+Initialize an empty uint64 -> uint64 hash map.
+@thread owner-thread (unsynchronized)
+@ownership Initializes caller-owned `m`; `allocator` (if non-NULL) must outlive `m`.
+@return None.
+
 #### `lnv_hashmap_u64_destroy`
 
 ```c
 LNV_API void lnv_hashmap_u64_destroy(LnvHashMapU64 *m);
 ```
+
+Release all memory owned by `m`.
+@thread owner-thread (unsynchronized)
+@ownership Releases storage owned by `m`.
+@return None.
 
 #### `lnv_hashmap_u64_clear`
 
@@ -729,11 +797,21 @@ LNV_API void lnv_hashmap_u64_destroy(LnvHashMapU64 *m);
 LNV_API void lnv_hashmap_u64_clear(LnvHashMapU64 *m);
 ```
 
+Remove all entries while retaining capacity.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `m`.
+@return None.
+
 #### `lnv_hashmap_u64_reserve`
 
 ```c
 LNV_API LnvResult lnv_hashmap_u64_reserve(LnvHashMapU64 *m, size_t count);
 ```
+
+Reserve bucket capacity for at least `count` entries.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `m`.
+@return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
 
 #### `lnv_hashmap_u64_set`
 
@@ -741,7 +819,10 @@ LNV_API LnvResult lnv_hashmap_u64_reserve(LnvHashMapU64 *m, size_t count);
 LNV_API LnvResult lnv_hashmap_u64_set(LnvHashMapU64 *m, uint64_t key, uint64_t value);
 ```
 
-Insert or overwrite. On LNV_ERR_OUT_OF_MEMORY the map is unchanged.
+Insert or overwrite `key` with `value`. On LNV_ERR_OUT_OF_MEMORY the map is unchanged.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `m`.
+@return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
 
 #### `lnv_hashmap_u64_get`
 
@@ -749,11 +830,21 @@ Insert or overwrite. On LNV_ERR_OUT_OF_MEMORY the map is unchanged.
 LNV_API bool lnv_hashmap_u64_get(const LnvHashMapU64 *m, uint64_t key, uint64_t *out_value);
 ```
 
+Look up `key` in `m`.
+@thread owner-thread (unsynchronized; concurrent reads safe if unmodified)
+@ownership Borrows `m`; writes `*out_value` if non-NULL and found.
+@return true if found, false otherwise.
+
 #### `lnv_hashmap_u64_remove`
 
 ```c
 LNV_API bool lnv_hashmap_u64_remove(LnvHashMapU64 *m, uint64_t key, uint64_t *out_value);
 ```
+
+Remove `key` from `m`.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `m`; writes removed value to `*out_value` if non-NULL and found.
+@return true if removed, false if not found.
 
 #### `lnv_hashmap_u64_count`
 
@@ -761,13 +852,21 @@ LNV_API bool lnv_hashmap_u64_remove(LnvHashMapU64 *m, uint64_t key, uint64_t *ou
 LNV_API size_t lnv_hashmap_u64_count(const LnvHashMapU64 *m);
 ```
 
+Return the number of live entries in `m`.
+@thread owner-thread (unsynchronized; concurrent reads safe if unmodified)
+@ownership Borrows `m`.
+@return Entry count.
+
 #### `lnv_hashmap_u64_next`
 
 ```c
 LNV_API bool lnv_hashmap_u64_next(const LnvHashMapU64 *m, size_t *cursor, uint64_t *out_key, uint64_t *out_value);
 ```
 
-Iterate; start with *cursor = 0. Do not modify the map while iterating.
+Iterate entries; start with `*cursor = 0`. Do not modify the map while iterating.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `m`; updates `*cursor`, `*out_key`, and `*out_value`.
+@return true if an entry was yielded, false when done.
 
 #### `LnvSpscRing`
 
@@ -792,7 +891,11 @@ typedef struct LnvSpscRing {
 LNV_API LnvResult lnv_spsc_ring_init(LnvSpscRing *r, const LnvAllocator *allocator, size_t elem_size, size_t capacity);
 ```
 
+Initialize a single-producer single-consumer lock-free ring buffer.
 @param capacity Rounded up to a power of two.
+@thread owner-thread (exclusive during init)
+@ownership Initializes caller-owned `r`; `allocator` (if non-NULL) must outlive `r`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OVERFLOW, or LNV_ERR_OUT_OF_MEMORY.
 
 #### `lnv_spsc_ring_destroy`
 
@@ -800,13 +903,21 @@ LNV_API LnvResult lnv_spsc_ring_init(LnvSpscRing *r, const LnvAllocator *allocat
 LNV_API void lnv_spsc_ring_destroy(LnvSpscRing *r);
 ```
 
+Release the ring buffer storage.
+@thread owner-thread (exclusive; no producer/consumer in flight)
+@ownership Releases storage owned by `r`.
+@return None.
+
 #### `lnv_spsc_ring_push`
 
 ```c
 LNV_API bool lnv_spsc_ring_push(LnvSpscRing *r, const void *elem);
 ```
 
-Producer only. @return false if full. [realtime-safe]
+Push one element. [realtime-safe]
+@thread single producer thread
+@ownership Copies bytes from `elem` into `r`.
+@return true on success, false if full.
 
 #### `lnv_spsc_ring_pop`
 
@@ -814,7 +925,10 @@ Producer only. @return false if full. [realtime-safe]
 LNV_API bool lnv_spsc_ring_pop(LnvSpscRing *r, void *out_elem);
 ```
 
-Consumer only. @return false if empty. [realtime-safe]
+Pop one element. [realtime-safe]
+@thread single consumer thread
+@ownership Copies bytes from `r` into caller-owned `out_elem`.
+@return true on success, false if empty.
 
 #### `lnv_spsc_ring_count`
 
@@ -822,14 +936,22 @@ Consumer only. @return false if empty. [realtime-safe]
 LNV_API size_t lnv_spsc_ring_count(LnvSpscRing *r);
 ```
 
-Approximate number of queued elements, 0 to capacity. Any thread; exact only on the producer or
- consumer thread while the other side is idle. [realtime-safe]
+Approximate number of queued elements, 0 to capacity; exact only on the producer or consumer
+thread while the other side is idle. [realtime-safe]
+@thread any-thread
+@ownership Borrows `r`.
+@return Approximate queued element count.
 
 #### `lnv_spsc_ring_capacity`
 
 ```c
 LNV_API size_t lnv_spsc_ring_capacity(const LnvSpscRing *r);
 ```
+
+Return the fixed slot capacity of `r`.
+@thread any-thread (immutable after init)
+@ownership Borrows `r`.
+@return Element capacity.
 
 #### `LnvMpmcQueue`
 
@@ -855,7 +977,11 @@ typedef struct LnvMpmcQueue {
 LNV_API LnvResult lnv_mpmc_queue_init(LnvMpmcQueue *q, const LnvAllocator *allocator, size_t elem_size, size_t capacity);
 ```
 
+Initialize a bounded multi-producer multi-consumer lock-free queue.
 @param capacity Rounded up to a power of two, minimum 2.
+@thread owner-thread (exclusive during init)
+@ownership Initializes caller-owned `q`; `allocator` (if non-NULL) must outlive `q`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OVERFLOW, or LNV_ERR_OUT_OF_MEMORY.
 
 #### `lnv_mpmc_queue_destroy`
 
@@ -863,13 +989,21 @@ LNV_API LnvResult lnv_mpmc_queue_init(LnvMpmcQueue *q, const LnvAllocator *alloc
 LNV_API void lnv_mpmc_queue_destroy(LnvMpmcQueue *q);
 ```
 
+Release queue storage.
+@thread owner-thread (exclusive; no producers/consumers in flight)
+@ownership Releases storage owned by `q`.
+@return None.
+
 #### `lnv_mpmc_queue_push`
 
 ```c
 LNV_API bool lnv_mpmc_queue_push(LnvMpmcQueue *q, const void *elem);
 ```
 
-@return false if full. [any-thread] [realtime-safe]
+Enqueue one element. [realtime-safe]
+@thread any-thread
+@ownership Copies bytes from `elem` into `q`.
+@return true on success, false if full.
 
 #### `lnv_mpmc_queue_pop`
 
@@ -877,7 +1011,10 @@ LNV_API bool lnv_mpmc_queue_push(LnvMpmcQueue *q, const void *elem);
 LNV_API bool lnv_mpmc_queue_pop(LnvMpmcQueue *q, void *out_elem);
 ```
 
-@return false if empty. [any-thread] [realtime-safe]
+Dequeue one element. [realtime-safe]
+@thread any-thread
+@ownership Copies bytes from `q` into caller-owned `out_elem`.
+@return true on success, false if empty.
 
 ## `lunivect/core/context.h`
 
@@ -955,6 +1092,9 @@ LNV_API void lnv_context_destroy(LnvContext *ctx);
 Destroy a context. Precondition: every object created from it has been destroyed.
 Leaks are reported through the log sink (and panic with LNV_CONTEXT_PANIC_ON_LEAK).
 Accepts NULL.
+@thread owner-thread (exclusive)
+@ownership Consumes `ctx`.
+@return None.
 
 #### `lnv_context_allocator`
 
@@ -962,7 +1102,7 @@ Accepts NULL.
 LNV_API const LnvAllocator *lnv_context_allocator(const LnvContext *ctx);
 ```
 
-Allocator to use for objects of this context (tracking wrapper if enabled). @thread any-thread
+Allocator to use for objects of this context (tracking wrapper if enabled). @thread any-thread @ownership Borrowed from `ctx`. @return Non-NULL allocator pointer.
 
 #### `lnv_context_log_sink`
 
@@ -970,11 +1110,15 @@ Allocator to use for objects of this context (tracking wrapper if enabled). @thr
 LNV_API const LnvLogSink *lnv_context_log_sink(const LnvContext *ctx);
 ```
 
+Log sink used by this context. @thread any-thread @ownership Borrowed from `ctx`. @return Non-NULL log sink pointer.
+
 #### `lnv_context_file_system`
 
 ```c
 LNV_API const LnvFileSystem *lnv_context_file_system(const LnvContext *ctx);
 ```
+
+Default file system used by this context. @thread any-thread @ownership Borrowed from `ctx`. @return Non-NULL file system pointer.
 
 #### `lnv_context_flags`
 
@@ -982,11 +1126,15 @@ LNV_API const LnvFileSystem *lnv_context_file_system(const LnvContext *ctx);
 LNV_API uint32_t lnv_context_flags(const LnvContext *ctx);
 ```
 
+Creation flags stored on `ctx`. @thread any-thread @ownership Borrows `ctx`. @return Bitmask of `LNV_CONTEXT_*`.
+
 #### `lnv_context_owner_thread`
 
 ```c
 LNV_API uint64_t lnv_context_owner_thread(const LnvContext *ctx);
 ```
+
+OS thread id of the thread that created `ctx`. @thread any-thread @ownership Borrows `ctx`. @return Non-zero thread id.
 
 #### `lnv_context_jobs`
 
@@ -994,7 +1142,7 @@ LNV_API uint64_t lnv_context_owner_thread(const LnvContext *ctx);
 LNV_API const LnvJobExecutor *lnv_context_jobs(const LnvContext *ctx);
 ```
 
-Executor for background work of this context (host, owned pool or inline). Never NULL. @thread any-thread
+Executor for background work of this context (host, owned pool or inline). Never NULL. @thread any-thread @ownership Borrowed from `ctx`. @return Non-NULL executor pointer.
 
 #### `lnv_context_check_thread`
 
@@ -1002,7 +1150,19 @@ Executor for background work of this context (host, owned pool or inline). Never
 LNV_API LnvResult lnv_context_check_thread(const LnvContext *ctx);
 ```
 
-@return LNV_OK on the owner thread (or when checks are disabled), LNV_ERR_WRONG_THREAD otherwise. @thread any-thread
+@thread any-thread @ownership Borrows `ctx`. @return LNV_OK on the owner thread (or when checks are disabled), LNV_ERR_WRONG_THREAD otherwise.
+
+#### `lnv_context_failv`
+
+```c
+LNV_API LnvResult lnv_context_failv(const LnvContext *ctx, LnvResult result, const char *fmt, va_list args) LNV_PRINTF_FORMAT(3, 0);
+```
+
+Record a detailed error message for the calling thread using a `va_list` and return `result`.
+The message is also logged at ERROR level.
+@thread any-thread
+@ownership Borrows `ctx` and `fmt`; caller owns `args` (`va_start`/`va_end`).
+@return Always returns `result`.
 
 #### `lnv_context_fail`
 
@@ -1012,7 +1172,10 @@ LNV_API LnvResult lnv_context_fail(const LnvContext *ctx, LnvResult result, cons
 
 Record a detailed error message for the calling thread and return `result`, so call
 sites can write `return lnv_context_fail(ctx, LNV_ERR_IO, "cannot open %s", path);`.
-The message is also logged at ERROR level. @thread any-thread
+The message is also logged at ERROR level.
+@thread any-thread
+@ownership Borrows `ctx` and `fmt`.
+@return Always returns `result`.
 
 #### `lnv_context_last_error`
 
@@ -1020,13 +1183,27 @@ The message is also logged at ERROR level. @thread any-thread
 LNV_API const char *lnv_context_last_error(const LnvContext *ctx);
 ```
 
-Last error message recorded on this thread for `ctx`; "" if none. Valid until the next error on this thread. @thread any-thread
+Last error message recorded on this thread for `ctx`; "" if none. Valid until the next error on this thread. @thread any-thread @ownership Thread-local buffer borrowed until the next error on this thread. @return NUL-terminated error message string.
 
 #### `lnv_context_clear_error`
 
 ```c
 LNV_API void lnv_context_clear_error(const LnvContext *ctx);
 ```
+
+Clear the calling thread's last error recorded for `ctx`. @thread any-thread @ownership Borrows `ctx`. @return None.
+
+#### `lnv_context_logv`
+
+```c
+LNV_API void lnv_context_logv(const LnvContext *ctx, LnvLogLevel level, const char *module, const char *file,
+                              int32_t line, const char *fmt, va_list args) LNV_PRINTF_FORMAT(6, 0);
+```
+
+Log through the context sink using a `va_list`. No-op if `ctx == NULL`.
+@thread any-thread
+@ownership Borrows `ctx`, `module`, `file`, and `fmt`; caller owns `args` (`va_start`/`va_end`).
+@return None.
 
 #### `lnv_context_log`
 
@@ -1035,7 +1212,10 @@ LNV_API void lnv_context_log(const LnvContext *ctx, LnvLogLevel level, const cha
                              int32_t line, const char *fmt, ...) LNV_PRINTF_FORMAT(6, 7);
 ```
 
-Log through the context sink. @thread any-thread
+Log through the context sink.
+@thread any-thread
+@ownership Borrows `ctx`, `module`, `file`, and `fmt`.
+@return None.
 
 #### `lnv_context_object_created`
 
@@ -1044,7 +1224,10 @@ LNV_API void lnv_context_object_created(LnvContext *ctx);
 ```
 
 Child-object accounting used by modules: register on create, unregister on destroy.
-lnv_context_destroy reports a non-zero count as a leak. @thread any-thread
+lnv_context_destroy reports a non-zero count as a leak.
+@thread any-thread
+@ownership Borrows `ctx`.
+@return None.
 
 #### `lnv_context_object_destroyed`
 
@@ -1052,11 +1235,15 @@ lnv_context_destroy reports a non-zero count as a leak. @thread any-thread
 LNV_API void lnv_context_object_destroyed(LnvContext *ctx);
 ```
 
+Decrement the live child-object count for `ctx`. @thread any-thread @ownership Borrows `ctx`. @return None.
+
 #### `lnv_context_live_objects`
 
 ```c
 LNV_API uint64_t lnv_context_live_objects(const LnvContext *ctx);
 ```
+
+Return the live child-object count tracked on `ctx`. @thread any-thread @ownership Borrows `ctx`. @return Live object count.
 
 #### `lnv_context_next_id`
 
@@ -1115,6 +1302,7 @@ LNV_API LnvResult lnv_diag_counter_register(LnvContext *ctx, const char *name, L
 
 Register a counter, or return the existing one with the same name.
 @param name "<module>.<what>", e.g. "gpu.draw_calls"; 1..LNV_DIAG_NAME_MAX-1 bytes of printable ASCII.
+@ownership Borrows `ctx` and `name`; writes `*out_counter`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS (same name, different kind),
         LNV_ERR_LIMIT_EXCEEDED (LNV_DIAG_MAX_COUNTERS reached).
 @thread any-thread
@@ -1125,7 +1313,7 @@ Register a counter, or return the existing one with the same name.
 LNV_API void lnv_diag_counter_add(LnvContext *ctx, LnvDiagCounter counter, uint64_t amount);
 ```
 
-Add to a counter. Invalid ids are ignored (asserted in debug builds). @thread any-thread [realtime-safe]
+Add to a counter. Invalid ids are ignored (asserted in debug builds). @thread any-thread [realtime-safe] @ownership Borrows `ctx`. @return None.
 
 #### `lnv_diag_counter_set`
 
@@ -1133,7 +1321,7 @@ Add to a counter. Invalid ids are ignored (asserted in debug builds). @thread an
 LNV_API void lnv_diag_counter_set(LnvContext *ctx, LnvDiagCounter counter, uint64_t value);
 ```
 
-Set a gauge. @thread any-thread [realtime-safe]
+Set a gauge. @thread any-thread [realtime-safe] @ownership Borrows `ctx`. @return None.
 
 #### `lnv_diag_counter_get`
 
@@ -1141,7 +1329,7 @@ Set a gauge. @thread any-thread [realtime-safe]
 LNV_API uint64_t lnv_diag_counter_get(const LnvContext *ctx, LnvDiagCounter counter);
 ```
 
-Current value; 0 for invalid ids. @thread any-thread [realtime-safe]
+Current value; 0 for invalid ids. @thread any-thread [realtime-safe] @ownership Borrows `ctx`. @return Counter value or 0.
 
 #### `LnvDiagSample`
 
@@ -1162,6 +1350,7 @@ LNV_API size_t lnv_diag_snapshot(const LnvContext *ctx, LnvDiagSample *out, size
 
 Copy up to `capacity` counters (in registration order) into `out`.
 Values are read one by one, not as an atomic snapshot of all counters.
+@ownership Borrows `ctx`; writes caller-owned `out`.
 @return Number of registered counters (may exceed `capacity`).
 @thread any-thread
 
@@ -1565,6 +1754,8 @@ typedef struct LnvDragOutEventData {
 } LnvDragOutEventData;
 ```
 
+Outgoing OS drag-and-drop completion payload (RFC-0026 §4.3). @stability experimental
+
 #### `LnvFileDialogEventData`
 
 ```c
@@ -1630,8 +1821,8 @@ Screen edge origin for predictive back gestures (RFC-0025 §2.2). @stability exp
 
 ```c
 typedef struct LnvBackEventData {
-    LnvBackPhase phase;
-    LnvBackEdge edge;
+    LnvBackPhase phase; /* @stability experimental */
+    LnvBackEdge edge;   /* @stability experimental */
     float progress;  /* [0.0, 1.0] for PREDICTIVE_PROGRESS, else 0.0 */
     float touch_x;   /* DIP in window coords, or 0 if hardware key */
     float touch_y;   /* DIP in window coords, or 0 if hardware key */
@@ -1691,6 +1882,8 @@ typedef struct LnvAppMenuEventData {
 } LnvAppMenuEventData;
 ```
 
+Native global application menu activation payload (RFC-0026 §7.3). @stability experimental
+
 #### `LnvUserEventData`
 
 ```c
@@ -1711,16 +1904,16 @@ typedef struct LnvEvent {
         LnvKeyEventData key;
         LnvTextEventData text;
         LnvTextEditingEventData editing;
-        LnvTextReplaceEventData text_replace;
+        LnvTextReplaceEventData text_replace; /* @stability experimental */
         LnvPointerEventData pointer;
         LnvWindowEventData window;
         LnvDropEventData drop;
-        LnvDragOutEventData drag_out;
+        LnvDragOutEventData drag_out;         /* @stability experimental */
         LnvFileDialogEventData dialog;
         LnvLowMemoryEventData low_memory;
         LnvBackEventData back;
         LnvTrayEventData tray;
-        LnvAppMenuEventData app_menu;
+        LnvAppMenuEventData app_menu;         /* @stability experimental */
         LnvUserEventData user;
     } u;
 } LnvEvent;
@@ -1732,7 +1925,7 @@ typedef struct LnvEvent {
 LNV_API const char *lnv_event_type_name(LnvEventType type);
 ```
 
-Name of an event type for logs ("KEY_DOWN", "USER", ...); "UNKNOWN" otherwise. @thread any-thread
+Name of an event type for logs ("KEY_DOWN", "USER", ...); "UNKNOWN" otherwise. @thread any-thread @ownership None. @return Static NUL-terminated string.
 
 #### `LnvSystemCursor`
 
@@ -1806,6 +1999,8 @@ Normalize an untrusted relative path:
 The output is never longer than the input, never starts with '/', and contains no "..".
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (malformed), LNV_ERR_ACCESS_DENIED (escapes root),
         LNV_ERR_LIMIT_EXCEEDED (too long, or out_cap too small).
+@thread any-thread
+@ownership Borrows `path`; writes caller-owned `out` and `*out_len`.
 
 #### `lnv_res_uri_to_path`
 
@@ -1813,7 +2008,7 @@ The output is never longer than the input, never starts with '/', and contains n
 LNV_API LnvResult lnv_res_uri_to_path(const char *uri, size_t len, char *out, size_t out_cap, size_t *out_len);
 ```
 
-Parse "res://<relative path>" into a normalized relative path (same rules as above).
+Parse "res://<relative path>" into a normalized relative path (same rules as above). @thread any-thread @ownership Borrows `uri`; writes caller-owned `out` and `*out_len`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ACCESS_DENIED, or LNV_ERR_LIMIT_EXCEEDED.
 
 #### `LnvFile`
 
@@ -1857,19 +2052,17 @@ LNV_INLINE LnvFileSystem lnv_file_system_init(void)
 LNV_API const LnvFileSystem *lnv_native_file_system(void);
 ```
 
-Native file system: `path` is a native UTF-8 path (absolute or relative to the CWD). Supports map and seek.
+Native file system: `path` is a native UTF-8 path (absolute or relative to the CWD). Supports map and seek. @thread any-thread @ownership Returned pointer has static storage duration. @return Non-NULL borrowed file system pointer.
 
-#### `LnvDirFileSystem`
+#### `lnv_dir_file_system_create`
 
 ```c
-typedef struct LnvDirFileSystem {
-    LnvFileSystem iface;
-    char root_[LNV_PATH_MAX_BYTES];
-    size_t root_len_;
-} LnvDirFileSystem;
+LNV_API LnvResult lnv_dir_file_system_create(const LnvAllocator *allocator, const char *root,
+                                             LnvFileSystem **out_fs);
 ```
 
-File system rooted at a directory: paths are normalized relative paths inside the root.
+Create a directory-rooted file system (opaque allocation so `LnvFileSystem` can grow at the tail
+in 1.x; RFC-0021 §4.2 class ①). Paths are normalized relative paths inside `root`.
 Names are case-sensitive on every platform: on Windows a request whose spelling differs from
 the name on disk (case, 8.3 short name, or a link whose resolved path differs from the requested
 relative path) fails with LNV_ERR_NOT_FOUND, as it would on Linux and Android. Supports map and
@@ -1886,16 +2079,24 @@ Symlink / reparse-point rules differ intentionally across platforms (KI-008):
    while links that redirect to another name or outside `root` fail with LNV_ERR_NOT_FOUND.
 Portable resource trees must not rely on symlinks inside `root`.
 
-#### `lnv_dir_file_system_init`
+@param allocator Allocator used for the file system object (NULL = default allocator).
+@param root Native directory path (UTF-8). Does not check that it exists.
+@param out_fs Receives the created `LnvFileSystem *` on success; set to NULL on failure.
+@thread any-thread (returned file system is safe for concurrent `open_read`/`read`/`file_size`/`close`)
+@ownership Caller owns `*out_fs`; release with `lnv_dir_file_system_destroy`. `allocator` must outlive it.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+
+#### `lnv_dir_file_system_destroy`
 
 ```c
-LNV_API LnvResult lnv_dir_file_system_init(LnvDirFileSystem *fs, const char *root);
+LNV_API void lnv_dir_file_system_destroy(LnvFileSystem *fs);
 ```
 
-Initialize a directory-rooted file system (see `LnvDirFileSystem` for per-platform symlink rules:
-POSIX rejects all symlinks below `root` including intra-root links; Windows allows intra-root
-links/reparse points whose final path remains under `root` and matches the requested relative path).
-@param root Native directory path (UTF-8). Does not check that it exists.
+Destroy a file system created by `lnv_dir_file_system_create`. Accepts NULL.
+Close all `LnvFile` handles and `LnvFileView` mappings opened from `fs` first.
+@thread owner-thread (exclusive; no concurrent calls in flight)
+@ownership Consumes `fs`.
+@return None.
 
 ```c
 #define LNV_FS_VIEW_MAP 0x1u   /* map the file if the file system supports it, else copy */
@@ -1931,6 +2132,7 @@ read user documents and shared locations without LNV_FS_VIEW_MAP.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED,
         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
 @ownership Release with lnv_fs_view_close; `fs` must outlive the view.
+@thread any-thread (if `fs` is thread-safe; returned view is single-threaded)
 
 #### `lnv_fs_view_close`
 
@@ -1938,7 +2140,7 @@ read user documents and shared locations without LNV_FS_VIEW_MAP.
 LNV_API void lnv_fs_view_close(LnvFileView *view);
 ```
 
-Release a view; resets it to empty. Accepts a zeroed view.
+Release a view; resets it to empty. Accepts a zeroed view. @thread owner-thread @ownership Releases storage or mapping owned by `view`. @return None.
 
 #### `lnv_fs_read_all`
 
@@ -1950,6 +2152,8 @@ LNV_API LnvResult lnv_fs_read_all(const LnvFileSystem *fs, const char *path, con
 Read a whole file. The buffer is allocated from `allocator` with one extra NUL byte
 (not counted in *out_size); free it with lnv_free(allocator, data, size + 1, 1).
 @param max_size Files larger than this fail with LNV_ERR_LIMIT_EXCEEDED.
+@thread any-thread (if `fs` and `allocator` are thread-safe)
+@ownership Caller owns `*out_data`; free with `lnv_free(allocator, data, size + 1, 1)`.
 @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_IO, LNV_ERR_LIMIT_EXCEEDED,
         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_INVALID_ARGUMENT.
 
@@ -2060,7 +2264,7 @@ LNV_INLINE LnvJobExecutor lnv_job_executor_init(void)
 LNV_API LnvResult lnv_job_group_init(LnvJobGroup *group);
 ```
 
-@return LNV_OK or LNV_ERR_OUT_OF_MEMORY. @thread any-thread
+@thread any-thread @ownership Initializes caller-owned `group`. @return LNV_OK or LNV_ERR_OUT_OF_MEMORY.
 
 #### `lnv_job_group_destroy`
 
@@ -2068,7 +2272,7 @@ LNV_API LnvResult lnv_job_group_init(LnvJobGroup *group);
 LNV_API void lnv_job_group_destroy(LnvJobGroup *group);
 ```
 
-Precondition: no job of this group is pending (wait first). Accepts NULL.
+Precondition: no job of this group is pending (wait first). Accepts NULL. @thread any-thread (exclusive) @ownership Releases resources held by `group`. @return None.
 
 #### `lnv_job_group_done`
 
@@ -2076,7 +2280,7 @@ Precondition: no job of this group is pending (wait first). Accepts NULL.
 LNV_API bool lnv_job_group_done(LnvJobGroup *group);
 ```
 
-True if every job submitted with this group has finished. @thread any-thread
+True if every job submitted with this group has finished. @thread any-thread @ownership Borrows `group`. @return true if done, false otherwise.
 
 #### `lnv_job_group_wait`
 
@@ -2089,6 +2293,8 @@ runs queued jobs through `executor->help` when available.
 Must not be called from a job of the same group on an executor without `help` and with
 concurrency 1 (it would wait for itself). The UI thread should not block here (08-threading §1).
 @thread any-thread
+@ownership Borrows `group` and `executor`.
+@return None.
 
 #### `lnv_job_submit`
 
@@ -2097,6 +2303,7 @@ LNV_API LnvResult lnv_job_submit(const LnvJobExecutor *executor, LnvJobGroup *gr
 ```
 
 Submit `count` jobs stored contiguously at `jobs` and attach them to `group` (may be NULL).
+@ownership Borrows `executor`, `group`, and `jobs` (caller keeps each `LnvJob` valid until its `fn` starts).
 @return LNV_OK; LNV_ERR_INVALID_ARGUMENT; otherwise the executor's error, in which case no job runs
         and the group is unchanged.
 @thread any-thread
@@ -2107,7 +2314,7 @@ Submit `count` jobs stored contiguously at `jobs` and attach them to `group` (ma
 LNV_API void lnv_job_run(LnvJob *job);
 ```
 
-For executor implementations: run `job` and signal its group. Call exactly once per job.
+For executor implementations: run `job` and signal its group. Call exactly once per job. @thread any-thread @ownership Consumes `job`. @return None.
 
 #### `lnv_job_inline_executor`
 
@@ -2115,7 +2322,7 @@ For executor implementations: run `job` and signal its group. Call exactly once 
 LNV_API const LnvJobExecutor *lnv_job_inline_executor(void);
 ```
 
-Executor that runs each job inside submit, in order, on the calling thread. Concurrency 1.
+Executor that runs each job inside submit, in order, on the calling thread. Concurrency 1. @thread any-thread @ownership Returned pointer has static storage duration. @return Non-NULL borrowed executor pointer.
 
 #### `LnvJobPool`
 
@@ -2156,7 +2363,7 @@ Upper bound on worker threads per pool.
 LNV_API uint32_t lnv_job_pool_default_thread_count(void);
 ```
 
-min(physical cores - 1, 4), at least 1 (08-threading.md §6). Uses logical cores if physical is unknown.
+min(physical cores - 1, 4), at least 1 (08-threading.md §6). Uses logical cores if physical is unknown. @thread any-thread @ownership None. @return Default worker thread count (>= 1).
 
 #### `lnv_job_pool_create`
 
@@ -2179,6 +2386,9 @@ LNV_API void lnv_job_pool_destroy(LnvJobPool *pool);
 
 Run every job still queued (including jobs those jobs submit), then stop and join the workers.
 Precondition: no thread outside the pool submits concurrently. Accepts NULL.
+@thread owner-thread (exclusive)
+@ownership Consumes `pool`.
+@return None.
 
 #### `lnv_job_pool_executor`
 
@@ -2186,7 +2396,7 @@ Precondition: no thread outside the pool submits concurrently. Accepts NULL.
 LNV_API const LnvJobExecutor *lnv_job_pool_executor(LnvJobPool *pool);
 ```
 
-The pool's executor; valid until the pool is destroyed. @thread any-thread
+The pool's executor; valid until the pool is destroyed. @thread any-thread @ownership Borrowed from `pool`. @return Borrowed executor pointer.
 
 #### `LnvJobRangeFn`
 
@@ -2208,6 +2418,7 @@ Call fn(user, begin, end) over disjoint ranges covering [0, count), each at most
 all ranges are done. Uses at most LNV_JOB_PARALLEL_MAX_JOBS job records on the stack.
 If the executor rejects the jobs (or the group cannot be created), the calling thread processes
 every range itself.
+@ownership Borrows `executor` and `user`.
 @return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
 @thread any-thread (blocks)
 
@@ -2289,13 +2500,15 @@ LNV_API const LnvLogSink *lnv_log_default_sink(void);
 ```
 
 Default sink: writes "[level] module: message" to stderr under a lock; min level WARN in
- release builds, DEBUG in debug builds. @thread any-thread
+ release builds, DEBUG in debug builds. @thread any-thread @ownership Returned pointer has static storage duration. @return Non-NULL borrowed log sink pointer.
 
 #### `lnv_log_level_name`
 
 ```c
 LNV_API const char *lnv_log_level_name(LnvLogLevel level);
 ```
+
+Symbolic name for a log level. @thread any-thread @ownership None. @return Static NUL-terminated string.
 
 #### `lnv_log_write`
 
@@ -2304,12 +2517,16 @@ LNV_API void lnv_log_write(const LnvLogSink *sink, LnvLogLevel level, const char
                            int32_t line, const char *fmt, ...) LNV_PRINTF_FORMAT(6, 7);
 ```
 
+Format and emit a log record through `sink`. @thread any-thread (if `sink->write` is thread-safe) @ownership Borrows `sink`, `module`, `file`, and `fmt`. @return None.
+
 #### `lnv_log_writev`
 
 ```c
 LNV_API void lnv_log_writev(const LnvLogSink *sink, LnvLogLevel level, const char *module, const char *file,
                             int32_t line, const char *fmt, va_list args) LNV_PRINTF_FORMAT(6, 0);
 ```
+
+Format and emit a log record through `sink` using `va_list`. @thread any-thread (if `sink->write` is thread-safe) @ownership Borrows `sink`, `module`, `file`, and `fmt`; caller owns `args`. @return None.
 
 #### `LnvLogEvent`
 
@@ -2345,8 +2562,11 @@ typedef struct LnvLogRing {
 LNV_API LnvResult lnv_log_ring_init(LnvLogRing *ring, const LnvAllocator *allocator, size_t capacity, const char *module);
 ```
 
+Initialize a single-producer single-consumer real-time log event ring.
 @param capacity Events; rounded up to a power of two.
 @param module   Module name for flushed records; must outlive the ring; NULL = "app".
+@thread owner-thread (exclusive during init)
+@ownership Initializes caller-owned `ring`; `allocator` and `module` must outlive `ring`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY.
 
 #### `lnv_log_ring_destroy`
@@ -2355,13 +2575,15 @@ LNV_API LnvResult lnv_log_ring_init(LnvLogRing *ring, const LnvAllocator *alloca
 LNV_API void lnv_log_ring_destroy(LnvLogRing *ring);
 ```
 
+Release ring storage. @thread owner-thread (exclusive) @ownership Releases storage owned by `ring`. @return None.
+
 #### `lnv_log_ring_push`
 
 ```c
 LNV_API bool lnv_log_ring_push(LnvLogRing *ring, LnvLogLevel level, uint32_t code, int64_t a0, int64_t a1, int64_t a2);
 ```
 
-Producer side. @return false if the ring was full (the event is counted as dropped). [realtime-safe]
+Producer side. [realtime-safe] @thread single producer thread @ownership Borrows `ring`. @return false if the ring was full (the event is counted as dropped), true otherwise.
 
 #### `lnv_log_ring_drain`
 
@@ -2372,6 +2594,8 @@ LNV_API size_t lnv_log_ring_drain(LnvLogRing *ring, void (*fn)(void *user, const
 
 Consumer side: pass every queued event to fn in push order.
 @param out_dropped Optional: events dropped since the previous drain.
+@thread single consumer thread
+@ownership Borrows `ring` and `user`; writes optional `*out_dropped`.
 @return Number of events passed to fn.
 
 #### `lnv_log_ring_flush`
@@ -2384,6 +2608,8 @@ LNV_API size_t lnv_log_ring_flush(LnvLogRing *ring, const LnvLogSink *sink,
 Consumer side: drain into a log sink as "<name>(a0, a1, a2)" records, where name comes from
 `code_name` (may be NULL or return NULL: the numeric code is printed). Drops are reported as
 one WARN record. Records keep the push timestamp; thread_id is the consumer's.
+@thread single consumer thread
+@ownership Borrows `ring`, `sink`, and `user`.
 @return Number of events drained.
 
 ## `lunivect/core/math.h`
@@ -2574,11 +2800,15 @@ LNV_INLINE LnvVec3 lnv_vec3_cross(LnvVec3 a, LnvVec3 b)
 LNV_API float lnv_vec2_length(LnvVec2 v);
 ```
 
+@thread any-thread @ownership Value arguments. @return Euclidean length of `v`.
+
 #### `lnv_vec3_length`
 
 ```c
 LNV_API float lnv_vec3_length(LnvVec3 v);
 ```
+
+@thread any-thread @ownership Value arguments. @return Euclidean length of `v`.
 
 #### `lnv_vec3_normalize`
 
@@ -2586,7 +2816,7 @@ LNV_API float lnv_vec3_length(LnvVec3 v);
 LNV_API LnvVec3 lnv_vec3_normalize(LnvVec3 v);
 ```
 
-Returns the zero vector for zero-length input.
+Returns the zero vector for zero-length input. @thread any-thread @ownership Value arguments. @return Unit vector or {0,0,0}.
 
 #### `lnv_rect_contains`
 
@@ -2608,7 +2838,7 @@ LNV_INLINE bool lnv_rect_is_empty(LnvRect r);
 LNV_API LnvRect lnv_rect_intersect(LnvRect a, LnvRect b);
 ```
 
-Intersection; empty rectangles yield {0,0,0,0}.
+Intersection; empty rectangles yield {0,0,0,0}. @thread any-thread @ownership Value arguments. @return Intersected rectangle.
 
 #### `lnv_rect_union`
 
@@ -2616,7 +2846,7 @@ Intersection; empty rectangles yield {0,0,0,0}.
 LNV_API LnvRect lnv_rect_union(LnvRect a, LnvRect b);
 ```
 
-Union bounding box; an empty operand is ignored.
+Union bounding box; an empty operand is ignored. @thread any-thread @ownership Value arguments. @return Union rectangle.
 
 #### `lnv_mat3_identity`
 
@@ -2624,7 +2854,7 @@ Union bounding box; an empty operand is ignored.
 LNV_API LnvMat3 lnv_mat3_identity(void);
 ```
 
-2D affine (LnvMat3)
+@thread any-thread @ownership None. @return 3x3 identity matrix.
 
 #### `lnv_mat3_mul`
 
@@ -2632,11 +2862,15 @@ LNV_API LnvMat3 lnv_mat3_identity(void);
 LNV_API LnvMat3 lnv_mat3_mul(LnvMat3 a, LnvMat3 b);
 ```
 
+@thread any-thread @ownership Value arguments. @return Product `a * b`.
+
 #### `lnv_mat3_translate`
 
 ```c
 LNV_API LnvMat3 lnv_mat3_translate(float tx, float ty);
 ```
+
+@thread any-thread @ownership Value arguments. @return Translation matrix.
 
 #### `lnv_mat3_scale`
 
@@ -2644,11 +2878,15 @@ LNV_API LnvMat3 lnv_mat3_translate(float tx, float ty);
 LNV_API LnvMat3 lnv_mat3_scale(float sx, float sy);
 ```
 
+@thread any-thread @ownership Value arguments. @return Scale matrix.
+
 #### `lnv_mat3_rotate`
 
 ```c
 LNV_API LnvMat3 lnv_mat3_rotate(float radians);
 ```
+
+@thread any-thread @ownership Value arguments. @return Rotation matrix.
 
 #### `lnv_mat3_transform_point`
 
@@ -2656,13 +2894,15 @@ LNV_API LnvMat3 lnv_mat3_rotate(float radians);
 LNV_API LnvVec2 lnv_mat3_transform_point(LnvMat3 m, LnvVec2 p);
 ```
 
+@thread any-thread @ownership Value arguments. @return Transformed point.
+
 #### `lnv_mat3_invert`
 
 ```c
 LNV_API bool lnv_mat3_invert(LnvMat3 m, LnvMat3 *out);
 ```
 
-@return false if singular (out is set to identity).
+@thread any-thread @ownership Writes caller-owned `*out`. @return false if singular (`*out` is set to identity), true otherwise.
 
 #### `lnv_mat4_identity`
 
@@ -2670,7 +2910,7 @@ LNV_API bool lnv_mat3_invert(LnvMat3 m, LnvMat3 *out);
 LNV_API LnvMat4 lnv_mat4_identity(void);
 ```
 
-3D (LnvMat4)
+@thread any-thread @ownership None. @return 4x4 identity matrix.
 
 #### `lnv_mat4_mul`
 
@@ -2678,11 +2918,15 @@ LNV_API LnvMat4 lnv_mat4_identity(void);
 LNV_API LnvMat4 lnv_mat4_mul(LnvMat4 a, LnvMat4 b);
 ```
 
+@thread any-thread @ownership Value arguments. @return Product `a * b`.
+
 #### `lnv_mat4_translate`
 
 ```c
 LNV_API LnvMat4 lnv_mat4_translate(LnvVec3 t);
 ```
+
+@thread any-thread @ownership Value arguments. @return Translation matrix.
 
 #### `lnv_mat4_scale`
 
@@ -2690,11 +2934,15 @@ LNV_API LnvMat4 lnv_mat4_translate(LnvVec3 t);
 LNV_API LnvMat4 lnv_mat4_scale(LnvVec3 s);
 ```
 
+@thread any-thread @ownership Value arguments. @return Scale matrix.
+
 #### `lnv_mat4_from_quat`
 
 ```c
 LNV_API LnvMat4 lnv_mat4_from_quat(LnvQuat q);
 ```
+
+@thread any-thread @ownership Value arguments. @return Rotation matrix for quaternion `q`.
 
 #### `lnv_mat4_perspective_reverse_z`
 
@@ -2702,7 +2950,7 @@ LNV_API LnvMat4 lnv_mat4_from_quat(LnvQuat q);
 LNV_API LnvMat4 lnv_mat4_perspective_reverse_z(float fov_y, float aspect, float z_near, float z_far);
 ```
 
-Right-handed perspective, depth [0,1], reverse-Z (near -> 1, far -> 0), y-fov in radians.
+Right-handed perspective, depth [0,1], reverse-Z (near -> 1, far -> 0), y-fov in radians. @thread any-thread @ownership Value arguments. @return Projection matrix.
 
 #### `lnv_mat4_ortho`
 
@@ -2710,7 +2958,7 @@ Right-handed perspective, depth [0,1], reverse-Z (near -> 1, far -> 0), y-fov in
 LNV_API LnvMat4 lnv_mat4_ortho(float left, float right, float bottom, float top, float z_near, float z_far);
 ```
 
-Right-handed orthographic, depth [0,1].
+Right-handed orthographic, depth [0,1]. @thread any-thread @ownership Value arguments. @return Projection matrix.
 
 #### `lnv_mat4_transform`
 
@@ -2718,13 +2966,15 @@ Right-handed orthographic, depth [0,1].
 LNV_API LnvVec4 lnv_mat4_transform(LnvMat4 m, LnvVec4 v);
 ```
 
+@thread any-thread @ownership Value arguments. @return Transformed 4D vector.
+
 #### `lnv_mat4_invert`
 
 ```c
 LNV_API bool lnv_mat4_invert(LnvMat4 m, LnvMat4 *out);
 ```
 
-@return false if singular (out is set to identity).
+@thread any-thread @ownership Writes caller-owned `*out`. @return false if singular (`*out` is set to identity), true otherwise.
 
 #### `lnv_quat_identity`
 
@@ -2732,7 +2982,7 @@ LNV_API bool lnv_mat4_invert(LnvMat4 m, LnvMat4 *out);
 LNV_API LnvQuat lnv_quat_identity(void);
 ```
 
-Quaternions (unit quaternions represent rotations)
+@thread any-thread @ownership None. @return Identity quaternion.
 
 #### `lnv_quat_from_axis_angle`
 
@@ -2740,11 +2990,15 @@ Quaternions (unit quaternions represent rotations)
 LNV_API LnvQuat lnv_quat_from_axis_angle(LnvVec3 axis, float radians);
 ```
 
+@thread any-thread @ownership Value arguments. @return Axis-angle quaternion.
+
 #### `lnv_quat_mul`
 
 ```c
 LNV_API LnvQuat lnv_quat_mul(LnvQuat a, LnvQuat b);
 ```
+
+@thread any-thread @ownership Value arguments. @return Hamilton product `a * b`.
 
 #### `lnv_quat_normalize`
 
@@ -2752,13 +3006,15 @@ LNV_API LnvQuat lnv_quat_mul(LnvQuat a, LnvQuat b);
 LNV_API LnvQuat lnv_quat_normalize(LnvQuat q);
 ```
 
+@thread any-thread @ownership Value arguments. @return Normalized quaternion.
+
 #### `lnv_quat_slerp`
 
 ```c
 LNV_API LnvQuat lnv_quat_slerp(LnvQuat a, LnvQuat b, float t);
 ```
 
-Shortest-path spherical interpolation.
+Shortest-path spherical interpolation. @thread any-thread @ownership Value arguments. @return Interpolated quaternion.
 
 #### `lnv_quat_rotate`
 
@@ -2766,13 +3022,15 @@ Shortest-path spherical interpolation.
 LNV_API LnvVec3 lnv_quat_rotate(LnvQuat q, LnvVec3 v);
 ```
 
+@thread any-thread @ownership Value arguments. @return Rotated vector.
+
 #### `lnv_srgb_to_linear`
 
 ```c
 LNV_API float lnv_srgb_to_linear(float c);
 ```
 
-Exact IEC 61966-2-1 transfer functions.
+Exact IEC 61966-2-1 transfer function (sRGB to linear). @thread any-thread @ownership Value arguments. @return Linear channel value.
 
 #### `lnv_linear_to_srgb`
 
@@ -2780,11 +3038,15 @@ Exact IEC 61966-2-1 transfer functions.
 LNV_API float lnv_linear_to_srgb(float c);
 ```
 
+Exact IEC 61966-2-1 transfer function (linear to sRGB). @thread any-thread @ownership Value arguments. @return sRGB channel value.
+
 #### `lnv_color8_to_linear`
 
 ```c
 LNV_API LnvColor lnv_color8_to_linear(LnvColor8 c);
 ```
+
+@thread any-thread @ownership Value arguments. @return Linear RGBA color.
 
 #### `lnv_color_to_srgb8`
 
@@ -2792,7 +3054,7 @@ LNV_API LnvColor lnv_color8_to_linear(LnvColor8 c);
 LNV_API LnvColor8 lnv_color_to_srgb8(LnvColor c);
 ```
 
-Rounds to nearest; clamps to [0,1]. Alpha is linear in both representations.
+Rounds to nearest; clamps to [0,1]. Alpha is linear in both representations. @thread any-thread @ownership Value arguments. @return sRGB8 RGBA color.
 
 #### `lnv_color8`
 
@@ -2849,9 +3111,13 @@ typedef struct LnvArenaMark {
 LNV_API void lnv_arena_init(LnvArena *arena, const LnvAllocator *allocator, size_t block_size, size_t max_total);
 ```
 
+Initialize a linear arena allocator.
 @param allocator  NULL = default allocator.
 @param block_size Default block capacity in bytes; 0 = 64 KiB.
 @param max_total  Maximum total bytes reserved from the allocator; 0 = unlimited.
+@thread owner-thread (unsynchronized)
+@ownership Initializes caller-owned `arena`; `allocator` (if non-NULL) must outlive `arena`.
+@return None.
 
 #### `lnv_arena_destroy`
 
@@ -2859,12 +3125,20 @@ LNV_API void lnv_arena_init(LnvArena *arena, const LnvAllocator *allocator, size
 LNV_API void lnv_arena_destroy(LnvArena *arena);
 ```
 
+Release all blocks owned by `arena`.
+@thread owner-thread (unsynchronized)
+@ownership Releases storage owned by `arena`.
+@return None.
+
 #### `lnv_arena_alloc`
 
 ```c
 LNV_API void *lnv_arena_alloc(LnvArena *arena, size_t size, size_t align);
 ```
 
+Allocate `size` bytes from `arena`.
+@thread owner-thread (unsynchronized)
+@ownership Returned memory is owned by `arena` until rewind, reset, or destroy.
 @return Pointer aligned to `align` (power of two), or NULL on OOM / limit / bad align. size 0 is allowed.
 
 #### `lnv_arena_alloc_zero`
@@ -2873,19 +3147,32 @@ LNV_API void *lnv_arena_alloc(LnvArena *arena, size_t size, size_t align);
 LNV_API void *lnv_arena_alloc_zero(LnvArena *arena, size_t size, size_t align);
 ```
 
+Allocate zero-initialized bytes from `arena`.
+@thread owner-thread (unsynchronized)
+@ownership Returned memory is owned by `arena` until rewind, reset, or destroy.
+@return Zeroed aligned pointer, or NULL on OOM / limit / bad align.
+
 #### `lnv_arena_strndup`
 
 ```c
 LNV_API char *lnv_arena_strndup(LnvArena *arena, const char *s, size_t len);
 ```
 
-Copy `len` bytes and append a NUL terminator.
+Copy `len` bytes and append a NUL terminator inside `arena`.
+@thread owner-thread (unsynchronized)
+@ownership Returned string is owned by `arena` until rewind, reset, or destroy.
+@return NUL-terminated copy, or NULL on OOM / limit.
 
 #### `lnv_arena_mark`
 
 ```c
 LNV_API LnvArenaMark lnv_arena_mark(const LnvArena *arena);
 ```
+
+Capture the current allocation cursor.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `arena`.
+@return Value mark valid until an earlier rewind, reset, or destroy.
 
 #### `lnv_arena_rewind`
 
@@ -2894,6 +3181,9 @@ LNV_API void lnv_arena_rewind(LnvArena *arena, LnvArenaMark mark);
 ```
 
 Release everything allocated after `mark`. Marks taken after `mark` become invalid.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `arena`.
+@return None.
 
 #### `lnv_arena_reset`
 
@@ -2902,6 +3192,9 @@ LNV_API void lnv_arena_reset(LnvArena *arena);
 ```
 
 Release everything; keeps the blocks for reuse.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `arena`.
+@return None.
 
 #### `lnv_arena_used`
 
@@ -2910,12 +3203,20 @@ LNV_API size_t lnv_arena_used(const LnvArena *arena);
 ```
 
 Bytes handed out since the last reset (excluding alignment padding is not guaranteed).
+@thread owner-thread (unsynchronized)
+@ownership Borrows `arena`.
+@return Used byte count.
 
 #### `lnv_arena_reserved`
 
 ```c
 LNV_API size_t lnv_arena_reserved(const LnvArena *arena);
 ```
+
+Total bytes currently reserved in backing blocks.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `arena`.
+@return Reserved byte count.
 
 #### `LnvPoolChunk_`
 
@@ -2948,7 +3249,11 @@ LNV_API LnvResult lnv_pool_init(LnvPool *pool, const LnvAllocator *allocator, si
                                 size_t items_per_chunk);
 ```
 
+Initialize a fixed-size object pool.
 @param items_per_chunk 0 = 64.
+@thread owner-thread (unsynchronized)
+@ownership Initializes caller-owned `pool`; `allocator` (if non-NULL) must outlive `pool`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OVERFLOW.
 
 #### `lnv_pool_destroy`
 
@@ -2956,12 +3261,20 @@ LNV_API LnvResult lnv_pool_init(LnvPool *pool, const LnvAllocator *allocator, si
 LNV_API void lnv_pool_destroy(LnvPool *pool);
 ```
 
+Release all chunks owned by `pool`.
+@thread owner-thread (unsynchronized)
+@ownership Releases storage owned by `pool`.
+@return None.
+
 #### `lnv_pool_alloc`
 
 ```c
 LNV_API void *lnv_pool_alloc(LnvPool *pool);
 ```
 
+Allocate one slot from `pool`.
+@thread owner-thread (unsynchronized)
+@ownership Returned pointer is owned by `pool` until `lnv_pool_free` or `lnv_pool_destroy`.
 @return Uninitialized item or NULL on OOM.
 
 #### `lnv_pool_free`
@@ -2970,13 +3283,21 @@ LNV_API void *lnv_pool_alloc(LnvPool *pool);
 LNV_API void lnv_pool_free(LnvPool *pool, void *item);
 ```
 
-`item` must come from this pool and must not be freed twice. Accepts NULL.
+Return `item` to `pool`. Must come from this pool and must not be freed twice. Accepts NULL.
+@thread owner-thread (unsynchronized)
+@ownership Returns `item` to `pool`.
+@return None.
 
 #### `lnv_pool_live_count`
 
 ```c
 LNV_API size_t lnv_pool_live_count(const LnvPool *pool);
 ```
+
+Return the number of currently allocated items in `pool`.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `pool`.
+@return Live item count.
 
 ```c
 #define LNV_HANDLE_NULL ((uint64_t)0)
@@ -3029,8 +3350,12 @@ LNV_API LnvResult lnv_handle_table_init(LnvHandleTable *table, const LnvAllocato
                                         size_t payload_align, uint32_t type_tag, uint32_t max_slots);
 ```
 
+Initialize a generational handle table.
 @param type_tag  1..255; identifies the object type (handles of other tables are rejected).
 @param max_slots Upper bound on simultaneously existing + retired slots; 0 = 2^24.
+@thread owner-thread (unsynchronized)
+@ownership Initializes caller-owned `table`; `allocator` (if non-NULL) must outlive `table`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OVERFLOW.
 
 #### `lnv_handle_table_destroy`
 
@@ -3038,13 +3363,21 @@ LNV_API LnvResult lnv_handle_table_init(LnvHandleTable *table, const LnvAllocato
 LNV_API void lnv_handle_table_destroy(LnvHandleTable *table);
 ```
 
+Release all chunks owned by `table`.
+@thread owner-thread (unsynchronized)
+@ownership Releases storage owned by `table`.
+@return None.
+
 #### `lnv_handle_table_create`
 
 ```c
 LNV_API LnvResult lnv_handle_table_create(LnvHandleTable *table, uint64_t *out_handle, void **out_payload);
 ```
 
-Create an entry with a zeroed payload. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_LIMIT_EXCEEDED.
+Create an entry with a zeroed payload.
+@thread owner-thread (unsynchronized)
+@ownership Writes new handle to `*out_handle`; `*out_payload` is owned by `table` until released or destroyed.
+@return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_LIMIT_EXCEEDED.
 
 #### `lnv_handle_table_get`
 
@@ -3052,7 +3385,10 @@ Create an entry with a zeroed payload. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LN
 LNV_API void *lnv_handle_table_get(const LnvHandleTable *table, uint64_t handle);
 ```
 
-@return Payload, or NULL if the handle is null, stale, out of range or of another type.
+Look up the payload for a live handle.
+@thread owner-thread (unsynchronized)
+@ownership Returned pointer is borrowed from `table` until released or destroyed.
+@return Payload pointer, or NULL if the handle is null, stale, out of range, or of another type.
 
 #### `lnv_handle_table_release`
 
@@ -3060,6 +3396,9 @@ LNV_API void *lnv_handle_table_get(const LnvHandleTable *table, uint64_t handle)
 LNV_API LnvResult lnv_handle_table_release(LnvHandleTable *table, uint64_t handle);
 ```
 
+Release a live handle and bump its slot generation.
+@thread owner-thread (unsynchronized)
+@ownership Invalidates `handle` and returns its slot to `table`.
 @return LNV_OK or LNV_ERR_STALE_HANDLE.
 
 #### `lnv_handle_table_count`
@@ -3068,6 +3407,11 @@ LNV_API LnvResult lnv_handle_table_release(LnvHandleTable *table, uint64_t handl
 LNV_API uint32_t lnv_handle_table_count(const LnvHandleTable *table);
 ```
 
+Return the number of live entries in `table`.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `table`.
+@return Live entry count.
+
 #### `lnv_handle_table_next`
 
 ```c
@@ -3075,9 +3419,11 @@ LNV_API bool lnv_handle_table_next(const LnvHandleTable *table, uint32_t *cursor
                                    void **out_payload);
 ```
 
-Iterate live entries. Start with *cursor = 0. Releasing the current entry during
+Iterate live entries. Start with `*cursor = 0`. Releasing the current entry during
 iteration is allowed; creating entries during iteration may or may not visit them.
-@return false when done.
+@thread owner-thread (unsynchronized)
+@ownership Borrows `table`; writes `*cursor`, `*out_handle`, and borrowed `*out_payload`.
+@return true if an entry was yielded, false when done.
 
 ## `lunivect/core/native.h`
 
@@ -3125,7 +3471,7 @@ typedef struct LnvNativeSurface {
 LNV_API bool lnv_native_surface_is_valid(const LnvNativeSurface *surface);
 ```
 
-True if the fields required by `kind` are set. Does not check that the handles are alive.
+True if the fields required by `kind` are set. Does not check that the handles are alive. @thread any-thread @ownership Borrows `surface`. @return true if required fields are non-null, false otherwise.
 
 #### `lnv_native_surface_kind_name`
 
@@ -3133,7 +3479,7 @@ True if the fields required by `kind` are set. Does not check that the handles a
 LNV_API const char *lnv_native_surface_kind_name(LnvNativeSurfaceKind kind);
 ```
 
-"win32", "cocoa", ... ; "invalid" for unknown kinds.
+"win32", "cocoa", ... ; "invalid" for unknown kinds. @thread any-thread @ownership None. @return Static NUL-terminated string.
 
 ## `lunivect/core/overflow.h`
 
@@ -3260,6 +3606,12 @@ typedef struct LnvPakOpenDesc {
 } LnvPakOpenDesc;
 ```
 
+```c
+#define LNV_PAK_OPEN_DESC_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvPakOpenDesc, copy_memory))
+```
+
+Frozen 1.0 minimum byte size of LnvPakOpenDesc (RFC-0021 §3.3). Never update when appending 1.1+ fields.
+
 #### `LnvPakEntryInfo`
 
 ```c
@@ -3384,7 +3736,7 @@ LNV_API const LnvFileSystem *lnv_pak_as_file_system(const LnvPak *pak);
 ```
 
 Return a borrowed read-only LnvFileSystem view over `pak`.
-Supports `open_read` (no pre-read), `read` (incremental streaming CRC32C verified at EOF), `size`,
+Supports `open_read` (no pre-read), `read` (incremental streaming CRC32C verified at EOF), `file_size`,
 `close`, `seek` (stops CRC verification and marks `crc_verified = false`), and `map`/`unmap`
 (zero-copy slice when underlying archive is mapped or in memory, verifying full entry CRC unless
 LNV_PAK_SKIP_ENTRY_CRC was set; both `map` and `unmap` are NULL when archive is streaming-only).
@@ -3543,7 +3895,7 @@ the Text module.
 LNV_API LnvStr lnv_str_from_cstr(const char *s);
 ```
 
-View of a NUL-terminated string (NULL -> empty view).
+View of a NUL-terminated string (NULL -> empty view). @thread any-thread @ownership Borrows `s`. @return View referencing `s`.
 
 #### `lnv_str_eq`
 
@@ -3551,13 +3903,15 @@ View of a NUL-terminated string (NULL -> empty view).
 LNV_API bool lnv_str_eq(LnvStr a, LnvStr b);
 ```
 
+@thread any-thread @ownership Borrows string views. @return true if byte-equal, false otherwise.
+
 #### `lnv_str_cmp`
 
 ```c
 LNV_API int lnv_str_cmp(LnvStr a, LnvStr b);
 ```
 
-Byte-wise ordering: <0, 0, >0.
+Byte-wise ordering. @thread any-thread @ownership Borrows string views. @return <0, 0, or >0.
 
 #### `lnv_str_starts_with`
 
@@ -3565,11 +3919,15 @@ Byte-wise ordering: <0, 0, >0.
 LNV_API bool lnv_str_starts_with(LnvStr s, LnvStr prefix);
 ```
 
+@thread any-thread @ownership Borrows string views. @return true if `s` starts with `prefix`.
+
 #### `lnv_str_ends_with`
 
 ```c
 LNV_API bool lnv_str_ends_with(LnvStr s, LnvStr suffix);
 ```
+
+@thread any-thread @ownership Borrows string views. @return true if `s` ends with `suffix`.
 
 #### `lnv_str_find`
 
@@ -3577,7 +3935,7 @@ LNV_API bool lnv_str_ends_with(LnvStr s, LnvStr suffix);
 LNV_API size_t lnv_str_find(LnvStr s, LnvStr needle);
 ```
 
-@return Byte offset of the first occurrence, or SIZE_MAX.
+@thread any-thread @ownership Borrows string views. @return Byte offset of the first occurrence, or SIZE_MAX.
 
 #### `lnv_str_find_char`
 
@@ -3585,13 +3943,15 @@ LNV_API size_t lnv_str_find(LnvStr s, LnvStr needle);
 LNV_API size_t lnv_str_find_char(LnvStr s, char c);
 ```
 
+@thread any-thread @ownership Borrows `s`. @return Byte offset of the first occurrence, or SIZE_MAX.
+
 #### `lnv_str_slice`
 
 ```c
 LNV_API LnvStr lnv_str_slice(LnvStr s, size_t begin, size_t end);
 ```
 
-Sub-view clamped to the string bounds.
+Sub-view clamped to the string bounds. @thread any-thread @ownership Borrows `s`. @return Clamped sub-view.
 
 #### `LnvStrBuf`
 
@@ -3612,11 +3972,15 @@ typedef struct LnvStrBuf {
 LNV_API void lnv_strbuf_init(LnvStrBuf *b, const LnvAllocator *allocator);
 ```
 
+@thread owner-thread (unsynchronized) @ownership Initializes caller-owned `b`; `allocator` (if non-NULL) must outlive `b`. @return None.
+
 #### `lnv_strbuf_destroy`
 
 ```c
 LNV_API void lnv_strbuf_destroy(LnvStrBuf *b);
 ```
+
+@thread owner-thread (unsynchronized) @ownership Releases storage owned by `b`. @return None.
 
 #### `lnv_strbuf_clear`
 
@@ -3624,11 +3988,15 @@ LNV_API void lnv_strbuf_destroy(LnvStrBuf *b);
 LNV_API void lnv_strbuf_clear(LnvStrBuf *b);
 ```
 
+@thread owner-thread (unsynchronized) @ownership Borrows `b`. @return None.
+
 #### `lnv_strbuf_reserve`
 
 ```c
 LNV_API LnvResult lnv_strbuf_reserve(LnvStrBuf *b, size_t len);
 ```
+
+@thread owner-thread (unsynchronized) @ownership Borrows `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
 
 #### `lnv_strbuf_append`
 
@@ -3636,11 +4004,15 @@ LNV_API LnvResult lnv_strbuf_reserve(LnvStrBuf *b, size_t len);
 LNV_API LnvResult lnv_strbuf_append(LnvStrBuf *b, LnvStr s);
 ```
 
+@thread owner-thread (unsynchronized) @ownership Copies bytes from `s` into `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
+
 #### `lnv_strbuf_append_cstr`
 
 ```c
 LNV_API LnvResult lnv_strbuf_append_cstr(LnvStrBuf *b, const char *s);
 ```
+
+@thread owner-thread (unsynchronized) @ownership Copies bytes from `s` into `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
 
 #### `lnv_strbuf_append_char`
 
@@ -3648,11 +4020,15 @@ LNV_API LnvResult lnv_strbuf_append_cstr(LnvStrBuf *b, const char *s);
 LNV_API LnvResult lnv_strbuf_append_char(LnvStrBuf *b, char c);
 ```
 
+@thread owner-thread (unsynchronized) @ownership Borrows `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
+
 #### `lnv_strbuf_appendf`
 
 ```c
 LNV_API LnvResult lnv_strbuf_appendf(LnvStrBuf *b, const char *fmt, ...) LNV_PRINTF_FORMAT(2, 3);
 ```
+
+@thread owner-thread (unsynchronized) @ownership Borrows `b` and `fmt`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
 
 #### `lnv_strbuf_appendfv`
 
@@ -3660,13 +4036,15 @@ LNV_API LnvResult lnv_strbuf_appendf(LnvStrBuf *b, const char *fmt, ...) LNV_PRI
 LNV_API LnvResult lnv_strbuf_appendfv(LnvStrBuf *b, const char *fmt, va_list args) LNV_PRINTF_FORMAT(2, 0);
 ```
 
+@thread owner-thread (unsynchronized) @ownership Borrows `b` and `fmt`; caller owns `args`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
+
 #### `lnv_strbuf_cstr`
 
 ```c
 LNV_API const char *lnv_strbuf_cstr(const LnvStrBuf *b);
 ```
 
-Always returns a valid NUL-terminated string ("" when empty).
+Always returns a valid NUL-terminated string ("" when empty). @thread owner-thread (unsynchronized) @ownership Returned pointer is borrowed from `b`. @return NUL-terminated C string.
 
 #### `lnv_strbuf_view`
 
@@ -3689,6 +4067,9 @@ LNV_API uint32_t lnv_utf8_decode(const char *s, size_t len, size_t *offset);
 Decode one code point starting at *offset and advance *offset. Invalid input yields
 U+FFFD and advances past the maximal invalid subpart (Unicode / WHATWG semantics), so a
 decoding loop always terminates. Requires *offset < len.
+@thread any-thread
+@ownership Borrows `s`; updates caller-owned `*offset`.
+@return Decoded Unicode scalar value or `LNV_REPLACEMENT_CHAR`.
 
 #### `lnv_utf8_encode`
 
@@ -3696,7 +4077,7 @@ decoding loop always terminates. Requires *offset < len.
 LNV_API size_t lnv_utf8_encode(uint32_t cp, char out[4]);
 ```
 
-Encode `cp` into out (4 bytes available). Surrogates/out-of-range encode U+FFFD. @return bytes written (1..4).
+Encode `cp` into out (4 bytes available). Surrogates/out-of-range encode U+FFFD. @thread any-thread @ownership Writes caller-owned `out`. @return bytes written (1..4).
 
 #### `lnv_utf8_validate`
 
@@ -3704,7 +4085,7 @@ Encode `cp` into out (4 bytes available). Surrogates/out-of-range encode U+FFFD.
 LNV_API bool lnv_utf8_validate(const char *s, size_t len, size_t *out_error_offset);
 ```
 
-@return true if valid; otherwise *out_error_offset (may be NULL) receives the first bad byte offset.
+@thread any-thread @ownership Borrows `s`; writes optional `*out_error_offset`. @return true if valid; otherwise `*out_error_offset` (may be NULL) receives the first bad byte offset.
 
 #### `lnv_utf8_count`
 
@@ -3712,13 +4093,15 @@ LNV_API bool lnv_utf8_validate(const char *s, size_t len, size_t *out_error_offs
 LNV_API size_t lnv_utf8_count(const char *s, size_t len);
 ```
 
+@thread any-thread @ownership Borrows `s`. @return Number of decoded code points (invalid sequences counted as U+FFFD).
+
 #### `lnv_utf8_sanitize`
 
 ```c
 LNV_API LnvResult lnv_utf8_sanitize(const char *s, size_t len, LnvStrBuf *out);
 ```
 
-Append `s` to `out`, replacing invalid sequences with U+FFFD.
+Append `s` to `out`, replacing invalid sequences with U+FFFD. @thread owner-thread (`out` unsynchronized) @ownership Borrows `s`, appends into `out`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
 
 #### `lnv_utf8_to_utf16`
 
@@ -3729,6 +4112,9 @@ LNV_API LnvResult lnv_utf8_to_utf16(const char *s, size_t len, uint16_t *out, si
 Strict UTF-8 -> UTF-16. Invalid UTF-8 -> LNV_ERR_INVALID_DATA. *out_len always receives the
 required length (uint16 units, no terminator). Pass out = NULL to query the length (LNV_OK);
 a non-NULL `out` that is too small yields LNV_ERR_LIMIT_EXCEEDED (contents unspecified).
+@thread any-thread
+@ownership Borrows `s`; writes caller-owned `out` and `*out_len`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, or LNV_ERR_LIMIT_EXCEEDED.
 
 #### `lnv_utf16_to_utf8`
 
@@ -3736,7 +4122,7 @@ a non-NULL `out` that is too small yields LNV_ERR_LIMIT_EXCEEDED (contents unspe
 LNV_API LnvResult lnv_utf16_to_utf8(const uint16_t *s, size_t len, char *out, size_t out_cap, size_t *out_len);
 ```
 
-Strict UTF-16 -> UTF-8 (unpaired surrogates -> LNV_ERR_INVALID_DATA). Same buffer contract as above.
+Strict UTF-16 -> UTF-8 (unpaired surrogates -> LNV_ERR_INVALID_DATA). Same buffer contract as above. @thread any-thread @ownership Borrows `s`; writes caller-owned `out` and `*out_len`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, or LNV_ERR_LIMIT_EXCEEDED.
 
 #### `lnv_hash_u64`
 
@@ -3753,7 +4139,7 @@ LNV_INLINE uint64_t lnv_hash_u64(uint64_t x)
 LNV_API uint64_t lnv_hash_bytes(const void *data, size_t len, uint64_t seed);
 ```
 
-Hash of a byte range. Use a random seed for maps keyed by untrusted input.
+Hash of a byte range. Use a random seed for maps keyed by untrusted input. @thread any-thread @ownership Borrows `data`. @return 64-bit hash value.
 
 #### `lnv_crc32c_update`
 
@@ -3804,11 +4190,15 @@ Maps equal strings to the same small id (1-based; 0 = none). Not synchronized.
 LNV_API void lnv_str_intern_init(LnvStrIntern *in, const LnvAllocator *allocator, uint64_t seed);
 ```
 
+@thread owner-thread (unsynchronized) @ownership Initializes caller-owned `in`; `allocator` (if non-NULL) must outlive `in`. @return None.
+
 #### `lnv_str_intern_destroy`
 
 ```c
 LNV_API void lnv_str_intern_destroy(LnvStrIntern *in);
 ```
+
+@thread owner-thread (unsynchronized) @ownership Releases storage owned by `in`. @return None.
 
 #### `lnv_str_intern`
 
@@ -3816,7 +4206,7 @@ LNV_API void lnv_str_intern_destroy(LnvStrIntern *in);
 LNV_API LnvResult lnv_str_intern(LnvStrIntern *in, LnvStr s, uint32_t *out_id);
 ```
 
-@param out_id Receives the id (stable for the lifetime of the table).
+@param out_id Receives the id (stable for the lifetime of the table). @thread owner-thread (unsynchronized) @ownership Copies `s` into `in`; writes `*out_id`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_LIMIT_EXCEEDED.
 
 #### `lnv_str_intern_find`
 
@@ -3824,7 +4214,7 @@ LNV_API LnvResult lnv_str_intern(LnvStrIntern *in, LnvStr s, uint32_t *out_id);
 LNV_API uint32_t lnv_str_intern_find(const LnvStrIntern *in, LnvStr s);
 ```
 
-@return Id or 0 if not interned.
+@thread owner-thread (unsynchronized) @ownership Borrows `in` and `s`. @return Id or 0 if not interned.
 
 #### `lnv_str_intern_get`
 
@@ -3832,13 +4222,15 @@ LNV_API uint32_t lnv_str_intern_find(const LnvStrIntern *in, LnvStr s);
 LNV_API LnvStr lnv_str_intern_get(const LnvStrIntern *in, uint32_t id);
 ```
 
-@return The string (NUL-terminated storage) or an empty view for an invalid id.
+@thread owner-thread (unsynchronized) @ownership Returned view is borrowed from `in` until destroy. @return The string (NUL-terminated storage) or an empty view for an invalid id.
 
 #### `lnv_str_intern_count`
 
 ```c
 LNV_API uint32_t lnv_str_intern_count(const LnvStrIntern *in);
 ```
+
+@thread owner-thread (unsynchronized) @ownership Borrows `in`. @return Number of interned strings.
 
 #### `lnv_parse_f64`
 
@@ -3925,7 +4317,7 @@ typedef union LnvCondVar {
 LNV_API LnvResult lnv_mutex_init(LnvMutex *mutex);
 ```
 
-@thread any-thread. Must be destroyed with lnv_mutex_destroy.
+Must be destroyed with lnv_mutex_destroy. @thread any-thread @ownership Initializes caller-owned `mutex`. @return LNV_OK or LNV_ERR_UNSUPPORTED.
 
 #### `lnv_mutex_destroy`
 
@@ -3933,11 +4325,15 @@ LNV_API LnvResult lnv_mutex_init(LnvMutex *mutex);
 LNV_API void lnv_mutex_destroy(LnvMutex *mutex);
 ```
 
+@thread any-thread (exclusive; no thread holding or waiting on `mutex`) @ownership Releases resources held by `mutex`. @return None.
+
 #### `lnv_mutex_lock`
 
 ```c
 LNV_API void lnv_mutex_lock(LnvMutex *mutex);
 ```
+
+@thread any-thread @ownership Borrows `mutex`. @return None.
 
 #### `lnv_mutex_try_lock`
 
@@ -3945,11 +4341,15 @@ LNV_API void lnv_mutex_lock(LnvMutex *mutex);
 LNV_API bool lnv_mutex_try_lock(LnvMutex *mutex);
 ```
 
+@thread any-thread @ownership Borrows `mutex`. @return true if lock was acquired, false otherwise.
+
 #### `lnv_mutex_unlock`
 
 ```c
 LNV_API void lnv_mutex_unlock(LnvMutex *mutex);
 ```
+
+@thread any-thread (owning lock holder) @ownership Borrows `mutex`. @return None.
 
 #### `lnv_cond_init`
 
@@ -3957,11 +4357,15 @@ LNV_API void lnv_mutex_unlock(LnvMutex *mutex);
 LNV_API LnvResult lnv_cond_init(LnvCondVar *cond);
 ```
 
+@thread any-thread @ownership Initializes caller-owned `cond`. @return LNV_OK or LNV_ERR_UNSUPPORTED.
+
 #### `lnv_cond_destroy`
 
 ```c
 LNV_API void lnv_cond_destroy(LnvCondVar *cond);
 ```
+
+@thread any-thread (exclusive; no waiters) @ownership Releases resources held by `cond`. @return None.
 
 #### `lnv_cond_wait`
 
@@ -3969,7 +4373,7 @@ LNV_API void lnv_cond_destroy(LnvCondVar *cond);
 LNV_API void lnv_cond_wait(LnvCondVar *cond, LnvMutex *mutex);
 ```
 
-Atomically unlocks `mutex` and waits. Spurious wake-ups are possible; always wait in a loop.
+Atomically unlocks `mutex` and waits. Spurious wake-ups are possible; always wait in a loop. @thread any-thread (holding `mutex`) @ownership Borrows `cond` and `mutex`. @return None.
 
 #### `lnv_cond_wait_timeout`
 
@@ -3977,7 +4381,7 @@ Atomically unlocks `mutex` and waits. Spurious wake-ups are possible; always wai
 LNV_API LnvResult lnv_cond_wait_timeout(LnvCondVar *cond, LnvMutex *mutex, int64_t timeout_ns);
 ```
 
-Waits at most `timeout_ns` (monotonic). @return LNV_OK if signalled (or spurious), LNV_ERR_TIMEOUT otherwise.
+Waits at most `timeout_ns` (monotonic). @thread any-thread (holding `mutex`) @ownership Borrows `cond` and `mutex`. @return LNV_OK if signalled (or spurious), LNV_ERR_TIMEOUT otherwise.
 
 #### `lnv_cond_signal`
 
@@ -3985,11 +4389,15 @@ Waits at most `timeout_ns` (monotonic). @return LNV_OK if signalled (or spurious
 LNV_API void lnv_cond_signal(LnvCondVar *cond);
 ```
 
+@thread any-thread @ownership Borrows `cond`. @return None.
+
 #### `lnv_cond_broadcast`
 
 ```c
 LNV_API void lnv_cond_broadcast(LnvCondVar *cond);
 ```
+
+@thread any-thread @ownership Borrows `cond`. @return None.
 
 #### `LnvSemaphore`
 
@@ -4009,7 +4417,7 @@ Counting semaphore built on a mutex and a condition variable. Not for real-time 
 LNV_API LnvResult lnv_semaphore_init(LnvSemaphore *sem, uint32_t initial_count);
 ```
 
-@return LNV_OK or LNV_ERR_OUT_OF_MEMORY. @thread any-thread
+@thread any-thread @ownership Initializes caller-owned `sem`. @return LNV_OK or LNV_ERR_OUT_OF_MEMORY.
 
 #### `lnv_semaphore_destroy`
 
@@ -4017,7 +4425,7 @@ LNV_API LnvResult lnv_semaphore_init(LnvSemaphore *sem, uint32_t initial_count);
 LNV_API void lnv_semaphore_destroy(LnvSemaphore *sem);
 ```
 
-Precondition: no thread is waiting.
+Precondition: no thread is waiting. @thread any-thread (exclusive) @ownership Releases resources held by `sem`. @return None.
 
 #### `lnv_semaphore_post`
 
@@ -4025,7 +4433,7 @@ Precondition: no thread is waiting.
 LNV_API void lnv_semaphore_post(LnvSemaphore *sem, uint32_t count);
 ```
 
-Add `count` permits and wake up to `count` waiters. The count saturates at UINT32_MAX. @thread any-thread
+Add `count` permits and wake up to `count` waiters. The count saturates at UINT32_MAX. @thread any-thread @ownership Borrows `sem`. @return None.
 
 #### `lnv_semaphore_wait`
 
@@ -4033,7 +4441,7 @@ Add `count` permits and wake up to `count` waiters. The count saturates at UINT3
 LNV_API void lnv_semaphore_wait(LnvSemaphore *sem);
 ```
 
-Take one permit, blocking until one is available. @thread any-thread
+Take one permit, blocking until one is available. @thread any-thread @ownership Borrows `sem`. @return None.
 
 #### `lnv_semaphore_try_wait`
 
@@ -4041,7 +4449,7 @@ Take one permit, blocking until one is available. @thread any-thread
 LNV_API bool lnv_semaphore_try_wait(LnvSemaphore *sem);
 ```
 
-Take one permit if available without blocking. @thread any-thread
+Take one permit if available without blocking. @thread any-thread @ownership Borrows `sem`. @return true if a permit was taken, false otherwise.
 
 #### `lnv_semaphore_wait_timeout`
 
@@ -4049,7 +4457,7 @@ Take one permit if available without blocking. @thread any-thread
 LNV_API LnvResult lnv_semaphore_wait_timeout(LnvSemaphore *sem, int64_t timeout_ns);
 ```
 
-Take one permit, waiting at most `timeout_ns`. @return LNV_OK or LNV_ERR_TIMEOUT. @thread any-thread
+Take one permit, waiting at most `timeout_ns`. @thread any-thread @ownership Borrows `sem`. @return LNV_OK or LNV_ERR_TIMEOUT.
 
 #### `LnvOnce`
 
@@ -4069,7 +4477,7 @@ One-time initialization. Zero-initialize: LnvOnce once = LNV_ONCE_INIT;
 LNV_API void lnv_once(LnvOnce *once, void (*fn)(void *user), void *user);
 ```
 
-Runs `fn(user)` exactly once across all threads; other callers wait until it finished.
+Runs `fn(user)` exactly once across all threads; other callers wait until it finished. @thread any-thread @ownership Borrows `once` and `user`. @return None.
 
 #### `LnvThread`
 
@@ -4096,6 +4504,7 @@ Start a thread running fn(user).
 @param allocator  Used for the thread record; NULL = default allocator.
 @param name       Optional debug name (UTF-8), applied to the new thread.
 @param out_thread Receives the thread; must be joined with lnv_thread_join exactly once.
+@ownership Caller owns `*out_thread`; join with `lnv_thread_join`. `allocator` (if non-NULL) must outlive it.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED (thread creation failed).
 @thread any-thread
 
@@ -4105,7 +4514,7 @@ Start a thread running fn(user).
 LNV_API void lnv_thread_join(LnvThread *thread);
 ```
 
-Wait for the thread to finish and release it. Accepts NULL.
+Wait for the thread to finish and release it. Accepts NULL. @thread any-thread (not the thread itself; join exactly once) @ownership Consumes `thread`. @return None.
 
 #### `lnv_thread_current_id`
 
@@ -4113,7 +4522,7 @@ Wait for the thread to finish and release it. Accepts NULL.
 LNV_API uint64_t lnv_thread_current_id(void);
 ```
 
-Operating-system thread id of the calling thread (stable for its lifetime, never 0).
+Operating-system thread id of the calling thread (stable for its lifetime, never 0). @thread any-thread @ownership None. @return Non-zero OS thread id.
 
 #### `lnv_thread_set_current_name`
 
@@ -4121,13 +4530,15 @@ Operating-system thread id of the calling thread (stable for its lifetime, never
 LNV_API void lnv_thread_set_current_name(const char *name);
 ```
 
-Set the debug name of the calling thread (best effort, may be truncated by the OS).
+Set the debug name of the calling thread (best effort, may be truncated by the OS). @thread any-thread @ownership Borrows `name`. @return None.
 
 #### `lnv_thread_yield`
 
 ```c
 LNV_API void lnv_thread_yield(void);
 ```
+
+Yield execution to another runnable thread. @thread any-thread @ownership None. @return None.
 
 #### `LnvThreadPriority`
 
@@ -4155,6 +4566,7 @@ previous priority and the caller decides whether to log the downgrade.
 Mechanisms: Windows SetThreadPriority, MMCSS for AUDIO; Linux per-thread nice value, SCHED_FIFO
 for AUDIO; Android per-thread nice value (AUDIO = -16); Apple platforms pthread_set_qos_class_self_np
 (AUDIO uses QOS_CLASS_USER_INTERACTIVE).
+@ownership Value arguments; affects only the calling thread.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ACCESS_DENIED (needs a privilege the process
         lacks, e.g. RLIMIT_RTPRIO for SCHED_FIFO), LNV_ERR_UNSUPPORTED (no mechanism on this platform).
 @thread any-thread (affects only the calling thread)
@@ -4174,7 +4586,7 @@ typedef struct LnvCpuInfo {
 LNV_API LnvCpuInfo lnv_cpu_info(void);
 ```
 
-Processor counts, queried from the OS on each call. @thread any-thread
+Processor counts, queried from the OS on each call. @thread any-thread @ownership None. @return Value `LnvCpuInfo`.
 
 ## `lunivect/core/time.h`
 
@@ -4190,7 +4602,7 @@ See docs/multimedia/01-time-and-clocks.md. H = host monotonic clock in nanosecon
 LNV_API int64_t lnv_time_now_ns(void);
 ```
 
-Host monotonic clock in nanoseconds (QPC / CLOCK_MONOTONIC). @thread any-thread
+Host monotonic clock in nanoseconds (QPC / CLOCK_MONOTONIC). @thread any-thread @ownership None. @return Monotonic timestamp in nanoseconds.
 
 #### `lnv_sleep_ns`
 
@@ -4198,7 +4610,7 @@ Host monotonic clock in nanoseconds (QPC / CLOCK_MONOTONIC). @thread any-thread
 LNV_API void lnv_sleep_ns(int64_t ns);
 ```
 
-Sleep at least `ns` nanoseconds (granularity is OS-dependent, often ~1 ms).
+Sleep at least `ns` nanoseconds (granularity is OS-dependent, often ~1 ms). @thread any-thread @ownership None. @return None.
 
 ```c
 #define LNV_NS_PER_MS 1000000ll
@@ -4251,7 +4663,7 @@ typedef struct LnvClockMap {
 LNV_API void lnv_clock_map_init(LnvClockMap *m, double nominal_rate);
 ```
 
-@param nominal_rate Expected x units per nanosecond (e.g. 48000.0 / 1e9 for audio frames).
+@param nominal_rate Expected x units per nanosecond (e.g. 48000.0 / 1e9 for audio frames). @thread owner-thread (unsynchronized) @ownership Initializes caller-owned `m`. @return None.
 
 #### `lnv_clock_map_reset`
 
@@ -4259,7 +4671,7 @@ LNV_API void lnv_clock_map_init(LnvClockMap *m, double nominal_rate);
 LNV_API void lnv_clock_map_reset(LnvClockMap *m, int64_t h_ns, double x);
 ```
 
-Discontinuity (seek, device change): forget history, anchor at (h, x), generation + 1.
+Discontinuity (seek, device change): forget history, anchor at (h, x), generation + 1. @thread owner-thread (unsynchronized) @ownership Borrows `m`. @return None.
 
 #### `lnv_clock_map_observe`
 
@@ -4267,7 +4679,7 @@ Discontinuity (seek, device change): forget history, anchor at (h, x), generatio
 LNV_API void lnv_clock_map_observe(LnvClockMap *m, int64_t h_ns, double x);
 ```
 
-Add an observation. Observations must have non-decreasing h; others are rejected.
+Add an observation. Observations must have non-decreasing h; others are rejected. @thread owner-thread (unsynchronized) @ownership Borrows `m`. @return None.
 
 #### `lnv_clock_map_from_h`
 
@@ -4275,7 +4687,7 @@ Add an observation. Observations must have non-decreasing h; others are rejected
 LNV_API double lnv_clock_map_from_h(const LnvClockMap *m, int64_t h_ns);
 ```
 
-X at host time h.
+X at host time h. @thread owner-thread (unsynchronized) @ownership Borrows `m`. @return Mapped clock coordinate X.
 
 #### `lnv_clock_map_to_h`
 
@@ -4283,7 +4695,7 @@ X at host time h.
 LNV_API int64_t lnv_clock_map_to_h(const LnvClockMap *m, double x);
 ```
 
-Host time at which X reaches x.
+Host time at which X reaches x. @thread owner-thread (unsynchronized) @ownership Borrows `m`. @return Mapped host timestamp in nanoseconds.
 
 ## `lunivect/core/undo.h`
 

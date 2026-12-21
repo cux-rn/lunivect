@@ -74,11 +74,14 @@ LnvResult lnv_audio_waveform_builder_create(LnvContext *ctx, const LnvAudioWavef
     }
 
     if (desc != NULL) {
-        if (desc->size < sizeof(uint32_t) || desc->size > sizeof(LnvAudioWaveformDesc)) {
+        size_t copy_n;
+        if (desc->size < sizeof(uint32_t)) {
             return LNV_ERR_INVALID_ARGUMENT;
         }
         d = lnv_audio_waveform_desc_default();
-        memcpy(&d, desc, desc->size);
+        copy_n = desc->size < sizeof(d) ? desc->size : sizeof(d);
+        memcpy(&d, desc, copy_n);
+        d.size = (uint32_t)sizeof(d);
     } else {
         d = lnv_audio_waveform_desc_default();
     }

@@ -467,11 +467,7 @@ LNV_ABI_FIELD(LnvEvent, window_id, 4u);
 LNV_ABI_FIELD(LnvEvent, timestamp_ns, 8u);
 LNV_ABI_FIELD(LnvEvent, u, 16u);
 
-/* core/fs.h */
-LNV_ABI_SIZE_ALIGN(LnvDirFileSystem, 1104u, 8u);
-LNV_ABI_FIELD(LnvDirFileSystem, iface, 0u);
-LNV_ABI_FIELD(LnvDirFileSystem, root_, 72u);
-LNV_ABI_FIELD(LnvDirFileSystem, root_len_, 1096u);
+/* core/fs.h (LnvDirFileSystem is opaque since 2026-12-21 A1) */
 LNV_ABI_SIZE_ALIGN(LnvFileView, 40u, 8u);
 LNV_ABI_FIELD(LnvFileView, data, 0u);
 LNV_ABI_FIELD(LnvFileView, size, 8u);
@@ -696,7 +692,10 @@ LNV_ABI_SIZE_ALIGN(LnvImage, 40u, 8u);
 
 /* render2d.h */
 LNV_ABI_SIZE_ALIGN(LnvPaint, 48u, 8u);
-LNV_ABI_SIZE_ALIGN(LnvRender2DStats, 56u, 8u);
+LNV_ABI_SIZE_ALIGN(LnvRender2DStats, 64u, 8u);
+LNV_ABI_FIELD(LnvRender2DStats, size, 0u);
+LNV_ABI_FIELD(LnvRender2DStats, upload_bytes, 32u);
+LNV_ABI_FIELD(LnvRender2DStats, glyph_paths, 56u);
 
 /* platform.h */
 LNV_ABI_SIZE_ALIGN(LnvFileDialogFilter, 16u, 8u);

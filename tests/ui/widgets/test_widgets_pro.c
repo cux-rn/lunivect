@@ -782,11 +782,12 @@ static void test_pro_rich_text_spans_links_selection_and_a11y(void)
 
     LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt, spans, 5u));
 
-    /* get_plain_text buffer sizing & copy. */
+    /* get_plain_text truncated copy contract (codepoint boundary, NUL-terminated). */
     LNV_CHECK(lnv_rich_text_get_plain_text(f.ui, rt, NULL, 0u, &out_len) == LNV_ERR_LIMIT_EXCEEDED);
-    LNV_CHECK(out_len == expected_len);
+    LNV_CHECK(out_len == 0u);
     LNV_CHECK(lnv_rich_text_get_plain_text(f.ui, rt, buf, 4u, &out_len) == LNV_ERR_LIMIT_EXCEEDED);
-    LNV_CHECK(out_len == expected_len);
+    LNV_CHECK(out_len == 3u);
+    LNV_CHECK(strncmp(buf, expected_plain, 3u) == 0 && buf[3] == '\0');
     LNV_CHECK_OK(lnv_rich_text_get_plain_text(f.ui, rt, buf, sizeof(buf), &out_len));
     LNV_CHECK(out_len == expected_len);
     LNV_CHECK(strcmp(buf, expected_plain) == 0);
@@ -909,7 +910,7 @@ static void test_pro_rich_text_spans_links_selection_and_a11y(void)
         LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt_many, many, LNV_RICH_TEXT_MAX_SPANS));
         rt_step_(f.ui, ts + 16 * LNV_NS_PER_MS);
         LNV_CHECK(lnv_rich_text_get_plain_text(f.ui, rt_many, NULL, 0u, &out_len) == LNV_ERR_LIMIT_EXCEEDED);
-        LNV_CHECK(out_len == LNV_RICH_TEXT_MAX_SPANS);
+        LNV_CHECK(out_len == 0u);
         free(many);
     }
 
@@ -1781,9 +1782,10 @@ static void test_pro_dock_space_lifecycle_splits_and_atomic_failure(void)
         LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
         LNV_CHECK_EQ_U64(cnt, 1u);
 
-        /* Short buffer -> LIMIT_EXCEEDED with exact required length (excluding NUL). */
+        /* Short buffer -> truncated NUL-terminated copy + LIMIT_EXCEEDED with actual copied bytes. */
         LNV_CHECK_EQ_INT(lnv_dock_space_active_panel(f.ui, dock, buf, 4u, &out_len), LNV_ERR_LIMIT_EXCEEDED);
-        LNV_CHECK_EQ_U64(out_len, 11u);
+        LNV_CHECK_EQ_U64(out_len, 3u);
+        LNV_CHECK(strcmp(buf, "mai") == 0);
         LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), &out_len));
         LNV_CHECK_EQ_U64(out_len, 11u);
         LNV_CHECK(strcmp(buf, "main_editor") == 0);
@@ -10705,6 +10707,35 @@ static void test_pro_divider_pixel_snap_fractional_dpi(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_pro_text_area_get_text_buf_cap_zero(void)
+{
+    ProFx_ f;
+    LnvNode ta = {0};
+    size_t written = 0u, total = 0u;
+    char small[4];
+    char ubuf[6]; /* 5 usable bytes; "a\xE4\xB8\xADz" (1+3+1) vs "a\xE4\xB8\xAD\xE6\x96\x87" (1+3+3=7) */
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, ta) == LNV_OK);
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "hello", 5u));
+    LNV_CHECK_OK(lnv_text_area_byte_length(f.ui, ta, &total));
+    LNV_CHECK_EQ_U64(total, 5u);
+    LNV_CHECK_EQ_INT(lnv_text_area_get_text(f.ui, ta, 0u, NULL, 0u, &written), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(written, 0u);
+    LNV_CHECK_EQ_INT(lnv_text_area_get_text(f.ui, ta, 0u, small, sizeof(small), &written), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(written, 3u);
+    LNV_CHECK(strcmp(small, "hel") == 0);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, written, small, sizeof(small), &written));
+    LNV_CHECK_EQ_U64(written, 2u);
+    LNV_CHECK(strcmp(small, "lo") == 0);
+    /* UTF-8 codepoint boundary truncation: "a中文" = 1+3+3 bytes, buf_cap=6 -> 5 bytes max -> "a中" (4 B). */
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "a\xE4\xB8\xAD\xE6\x96\x87", 7u));
+    LNV_CHECK_EQ_INT(lnv_text_area_get_text(f.ui, ta, 0u, ubuf, sizeof(ubuf), &written), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(written, 4u);
+    LNV_CHECK(strcmp(ubuf, "a\xE4\xB8\xAD") == 0);
+    pro_fx_destroy_(&f);
+}
+
 /* ==== Batch 4 PR 1 Regression Tests (43#1,#2,#4,#5,#6,#9,#10,#13,#16,#18,#19) ================= */
 
 typedef struct B4TfOverrideCtx_ {
@@ -11300,6 +11331,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.pr338_review_fixes", test_pro_pr338_review_fixes},
     {"ui.pro.combo_box_editable_filterable_and_ro_prefix", test_pro_combo_box_editable_filterable_and_ro_prefix},
     {"ui.pro.divider_pixel_snap_fractional_dpi", test_pro_divider_pixel_snap_fractional_dpi},
+    {"ui.pro.text_area_get_text_buf_cap_zero", test_pro_text_area_get_text_buf_cap_zero},
     {"ui.pro.b4_w1_text_field_undo_reentry_and_maxlen", test_b4_w1_text_field_undo_reentry_and_maxlen},
     {"ui.pro.b4_w2_property_grid_reflection_and_get_value_refresh", test_b4_w2_property_grid_reflection_and_get_value_refresh},
     {"ui.pro.b4_w4_text_area_preedit_home_end_and_sem", test_b4_w4_text_area_preedit_home_end_and_sem},

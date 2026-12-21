@@ -47,6 +47,9 @@ typedef struct LnvPakOpenDesc {
     bool     copy_memory; /* lnv_pak_open_memory only: true = copy caller bytes */
 } LnvPakOpenDesc;
 
+/** Frozen 1.0 minimum byte size of LnvPakOpenDesc (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
+#define LNV_PAK_OPEN_DESC_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvPakOpenDesc, copy_memory))
+
 typedef struct LnvPakEntryInfo {
     const char *path;          /* canonical UTF-8 (case-sensitive), valid until lnv_pak_destroy */
     uint32_t    path_len;
@@ -143,7 +146,7 @@ LNV_API LnvResult lnv_pak_read_entry(const LnvPak *pak, uint32_t index, void *ou
 
 /**
  * Return a borrowed read-only LnvFileSystem view over `pak`.
- * Supports `open_read` (no pre-read), `read` (incremental streaming CRC32C verified at EOF), `size`,
+ * Supports `open_read` (no pre-read), `read` (incremental streaming CRC32C verified at EOF), `file_size`,
  * `close`, `seek` (stops CRC verification and marks `crc_verified = false`), and `map`/`unmap`
  * (zero-copy slice when underlying archive is mapped or in memory, verifying full entry CRC unless
  * LNV_PAK_SKIP_ENTRY_CRC was set; both `map` and `unmap` are NULL when archive is streaming-only).

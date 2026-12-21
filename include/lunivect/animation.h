@@ -25,7 +25,7 @@ typedef struct LnvAnim {
     uint64_t id;
 } LnvAnim;
 
-LNV_INLINE bool lnv_anim_is_valid(LnvAnim a) { return a.id != 0u; }
+LNV_INLINE bool lnv_anim_is_null(LnvAnim a) { return a.id == 0u; }
 
 /* ==== Easing Curves ====================================================== */
 
@@ -621,7 +621,7 @@ typedef struct LnvTimeline {
     uint64_t id;
 } LnvTimeline;
 
-LNV_INLINE bool lnv_timeline_is_valid(LnvTimeline tl) { return tl.id != 0u; }
+LNV_INLINE bool lnv_timeline_is_null(LnvTimeline tl) { return tl.id == 0u; }
 
 #define LNV_TIMELINE_GROUP_ROOT           0u
 #define LNV_TIMELINE_DURATION_INFINITE    INT64_MAX
