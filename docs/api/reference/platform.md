@@ -31,6 +31,12 @@ typedef struct LnvPlatform LnvPlatform;
 typedef struct LnvPlatformWindow LnvPlatformWindow;
 ```
 
+#### `LnvDragDesc`
+
+```c
+typedef struct LnvDragDesc LnvDragDesc;
+```
+
 ```c
 #define LNV_CLIPBOARD_MAX_MIME_TYPES   64u
 #define LNV_CLIPBOARD_MAX_MIME_LEN     128u
@@ -164,6 +170,10 @@ typedef struct LnvPlatformHostServices {
     /* Optional system preferences & locale hooks (RFC-0026 §3.3 / §6.1; default NULL). */
     LnvResult (*get_system_prefs)(void *user, LnvSystemPrefs *out_prefs);
     LnvResult (*get_preferred_locales)(void *user, LnvStrBuf *out_nul_separated, uint32_t *out_count);
+    /* Host starts/cancels an outgoing drag with platform-assigned `drag_id`; completes by pushing
+     * LNV_EVENT_DRAG_OUT_COMPLETE (window_id == 0). */
+    LnvResult (*start_drag)(void *user, uint32_t window_id, const LnvDragDesc *desc, uint64_t drag_id);
+    LnvResult (*cancel_drag)(void *user, uint64_t drag_id);
 } LnvPlatformHostServices;
 ```
 
@@ -1044,6 +1054,79 @@ When `image/bmp` is absent but another image MIME (e.g. `image/png`) is offered,
         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW, LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY,
         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
         On error zeroes `*out_image` (when non-NULL).
+@stability experimental
+
+### Outgoing OS Drag-and-Drop (RFC-0026 §4, @stability experimental)
+
+```c
+#define LNV_DRAG_MAX_FILES       4096u
+```
+
+@stability experimental
+
+```c
+#define LNV_DRAG_MAX_PATH_BYTES  4096u
+```
+
+@stability experimental
+
+```c
+#define LNV_DRAG_MAX_MIME_ITEMS  32u
+```
+
+@stability experimental
+
+```c
+#define LNV_DRAG_MAX_TOTAL_BYTES (64u * 1024u * 1024u)
+```
+
+@stability experimental
+
+```c
+#define LNV_DRAG_MAX_PREVIEW_DIM 256u
+```
+
+@stability experimental
+
+#### `lnv_drag_desc_default`
+
+```c
+LNV_INLINE LnvDragDesc lnv_drag_desc_default(void)
+;
+```
+
+Return default-initialized LnvDragDesc (`size = sizeof(LnvDragDesc)`, `allowed_actions = COPY`).
+@stability experimental
+
+#### `lnv_platform_start_drag`
+
+```c
+LNV_API LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *source_window,
+                                          const LnvDragDesc *desc, uint64_t *out_drag_id);
+```
+
+Start an external OS drag-and-drop session with eager-copied payloads (RFC-0026 §4.2-4.3).
+On Windows runs a synchronous OLE DoDragDrop modal loop (requires COM STA; MTA returns
+LNV_ERR_PRECONDITION). Completes with a platform-level LNV_EVENT_DRAG_OUT_COMPLETE (window_id == 0).
+@thread platform-thread
+@ownership Borrows `platform`, `source_window`, and `desc` (all payloads copied before return).
+           Writes optional non-zero `*out_drag_id` (0 on error when non-NULL).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_OVERFLOW, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_platform_cancel_drag`
+
+```c
+LNV_API LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_id);
+```
+
+Request best-effort cancellation of an active outgoing drag session (RFC-0026 §4.3).
+@thread platform-thread
+@ownership Borrows `platform`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or drag_id == 0), LNV_ERR_NOT_FOUND,
+        LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 ### File dialogs

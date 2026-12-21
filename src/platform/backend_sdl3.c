@@ -2022,6 +2022,11 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     out->window_always_on_top = !is_wayland && !is_headless;
     out->window_parent_modal = !is_headless;
     out->clipboard_mime = true;
+#if defined(_WIN32)
+    out->outgoing_dnd = !is_headless;
+#else
+    out->outgoing_dnd = false;
+#endif
     out->tray = lnv_sdl_tray_supported_();
     out->system_prefs = true;
     out->system_locale = true;
@@ -2706,6 +2711,15 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_tray_set_icon,
     lnv_sdl_tray_set_tooltip,
     lnv_sdl_tray_set_menu,
+#if defined(_WIN32)
+    lnv_win32_start_drag_,
+    lnv_win32_cancel_drag_,
+    lnv_win32_cleanup_drag_,
+#else
+    NULL,   /* start_drag: non-Win32 backends not implemented yet */
+    NULL,   /* cancel_drag */
+    NULL,   /* cleanup_drag */
+#endif
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

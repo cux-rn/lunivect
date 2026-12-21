@@ -1245,6 +1245,7 @@ pointers (LnvPointerEventData)
 #define LNV_EVENT_DROP_TEXT 0x502u           /* text: dropped text */
 #define LNV_EVENT_DROP_POSITION 0x503u       /* the drag moved over the window */
 #define LNV_EVENT_DROP_COMPLETE 0x504u
+#define LNV_EVENT_DRAG_OUT_COMPLETE 0x505u   /* outgoing drag ended; window_id is always 0 (RFC-0026 §4.3) */
 ```
 
 drag and drop onto a window (LnvDropEventData)
@@ -1433,6 +1434,32 @@ typedef struct LnvDropEventData {
 } LnvDropEventData;
 ```
 
+#### `LnvDragAction`
+
+```c
+typedef uint32_t LnvDragAction;
+```
+
+Outgoing OS drag-and-drop action mask (RFC-0026 §4.3). @stability experimental
+
+```c
+#define LNV_DRAG_ACTION_NONE 0u
+#define LNV_DRAG_ACTION_COPY 0x1u
+#define LNV_DRAG_ACTION_MOVE 0x2u
+#define LNV_DRAG_ACTION_LINK 0x4u
+```
+
+#### `LnvDragOutEventData`
+
+```c
+typedef struct LnvDragOutEventData {
+    uint64_t drag_id;
+    LnvDragAction action;         /* accepted action, or LNV_DRAG_ACTION_NONE */
+    LnvResult result;             /* LNV_OK (incl. cancel) or platform error */
+    bool accepted;
+} LnvDragOutEventData;
+```
+
 #### `LnvFileDialogEventData`
 
 ```c
@@ -1478,6 +1505,7 @@ typedef struct LnvEvent {
         LnvPointerEventData pointer;
         LnvWindowEventData window;
         LnvDropEventData drop;
+        LnvDragOutEventData drag_out;
         LnvFileDialogEventData dialog;
         LnvTrayEventData tray;
         LnvUserEventData user;

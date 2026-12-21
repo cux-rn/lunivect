@@ -10,6 +10,29 @@
 
 #define LNV_PLATFORM_TITLE_MAX 256u
 
+/* Forward-declared outgoing drag-and-drop payload (src/platform/drag_out.c; RFC-0026 §4). */
+typedef struct LnvDragMimeItem_ {
+    char canon_mime[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+    uint8_t *data;
+    size_t size;
+} LnvDragMimeItem_;
+
+typedef struct LnvDragPayload_ {
+    LnvDragAction allowed_actions;
+    char *text_utf8;
+    size_t text_bytes;                 /* allocation size incl. NUL (0 when NULL) */
+    char **file_paths;
+    size_t *file_path_bytes;           /* allocation size incl. NUL per path */
+    uint32_t file_count;
+    LnvDragMimeItem_ *mimes;
+    uint32_t mime_count;
+    uint32_t preview_w, preview_h;
+    uint8_t *preview_rgba8;
+    size_t preview_bytes;
+    int32_t preview_hotspot_x_dip;
+    int32_t preview_hotspot_y_dip;
+} LnvDragPayload_;
+
 /* Forward-declared tray mirror types (src/platform/tray.c; RFC-0026 §5). */
 typedef struct LnvTrayMirrorNode_ {
     LnvPlatform *platform;
@@ -122,6 +145,11 @@ typedef struct LnvPlatformBackendIface {
     LnvResult (*tray_set_tooltip)(LnvPlatform *p, LnvPlatformTray *tray, const char *tooltip);
     LnvResult (*tray_set_menu)(LnvPlatform *p, LnvPlatformTray *tray, const LnvTrayMenuMirror_ *new_menu,
                                const LnvTrayMenuMirror_ *old_menu);
+    /* Optional additions (RFC-0026 §4.2-4.3): outgoing OS drag-and-drop. */
+    LnvResult (*start_drag)(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
+                            LnvDragPayload_ *payload, bool *out_is_sync);
+    LnvResult (*cancel_drag)(LnvPlatform *p, uint64_t drag_id);
+    void (*cleanup_drag)(LnvPlatform *p, uint64_t drag_id);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -234,6 +262,13 @@ struct LnvPlatform {
     LnvPlatformLiveResizeFn live_fn;
     void *live_user;
     bool in_live;                      /* inside live_fn: poll/wait do not pump */
+    /* outgoing OS drag-and-drop state (RFC-0026 §4.2) */
+    uint64_t next_drag_id;
+    bool in_drag_modal;                /* inside sync DoDragDrop modal loop */
+    uint64_t active_drag_id;
+    uint32_t active_drag_source_wid;
+    bool active_drag_complete_emitted;
+    LnvDragPayload_ *active_drag_payload;
     /* high-precision raw input channel (RFC-0018) */
     LnvRawInputState_ raw;
     /* tracked clipboard allocations returned by lnv_platform_clipboard_get_data (RFC-0026 §3.3) */
@@ -241,6 +276,7 @@ struct LnvPlatform {
 #if defined(_WIN32)
     void *win32_clip_hwnd;             /* lazy HWND_MESSAGE owner for native Win32 clipboard */
     uint32_t win32_clip_fail_at_for_test; /* 1-based SetClipboardData index to inject failure */
+    void *win32_drag_shell;            /* active Win32 OLE drag shell during DoDragDrop */
 #endif
 };
 
@@ -253,6 +289,12 @@ LnvPlatformWindow *lnv_platform_find_window_(const LnvPlatform *p, uint32_t id);
 void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id);
 void lnv_platform_drop_tray_events_(LnvPlatform *p, uint32_t tray_id);
 void lnv_platform_destroy_all_trays_(LnvPlatform *p);
+void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl);
+void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
+                               LnvResult result, bool accepted);
+void lnv_platform_drag_on_window_destroy_(LnvPlatform *p, uint32_t window_id);
+void lnv_platform_drag_on_destroy_(LnvPlatform *p);
+bool lnv_platform_drag_note_host_complete_(LnvPlatform *p, const LnvEvent *ev);
 LnvResult lnv_platform_enter_pub_(const LnvPlatform *p, const char *fn);
 /* Cross-window IME helpers (RFC-0026 §2.3). */
 bool lnv_platform_ime_accept_backend_event_(LnvPlatform *p, LnvPlatformWindow *w, int64_t event_ts_ns,
@@ -296,6 +338,18 @@ LnvResult lnv_win32_clipboard_list_formats_(LnvPlatform *p, LnvStrBuf *out_nul_s
 LnvResult lnv_win32_clipboard_clear_(LnvPlatform *p);
 void lnv_win32_clipboard_destroy_(LnvPlatform *p);
 void lnv_win32_clip_set_fail_at_for_test_(LnvPlatform *p, uint32_t one_based_index);
+/* Native Win32 OLE outgoing drag-and-drop (src/platform/drag_out_win32.c; RFC-0026 §4.2). */
+LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
+                                LnvDragPayload_ *payload, bool *out_is_sync);
+LnvResult lnv_win32_cancel_drag_(LnvPlatform *p, uint64_t drag_id);
+void lnv_win32_cleanup_drag_(LnvPlatform *p, uint64_t drag_id);
+/* Internal test hooks for verifying IDataObject extraction, preview helper, button release & post-unbind safety. */
+void *lnv_win32_drag_create_shell_for_test_(LnvDragPayload_ *payload);
+void lnv_win32_drag_unbind_shell_for_test_(void *shell);
+void lnv_win32_drag_release_shell_for_test_(void *shell);
+int32_t lnv_win32_drag_attach_preview_for_test_(void *shell, const LnvDragPayload_ *payload,
+                                                float scale, uint32_t *out_extra_count);
+uint32_t lnv_win32_drag_post_released_buttons_for_test_(void *hwnd, uint32_t init_mask, uint32_t now_mask);
 #endif
 
 LNV_EXTERN_C_BEGIN

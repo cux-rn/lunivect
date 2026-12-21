@@ -23,6 +23,7 @@ static void lnv_host_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
 {
     /* Host backend owns native windows externally: OS window position/icon/topmost/modal are false. */
     out->clipboard_mime = p->host.set_clipboard_data != NULL && p->host.get_clipboard_data != NULL;
+    out->outgoing_dnd = p->host.start_drag != NULL;
     out->system_prefs = p->host.get_system_prefs != NULL;
     out->system_locale = p->host.get_preferred_locales != NULL;
 }
@@ -406,6 +407,57 @@ static LnvResult lnv_host_system_prefs(LnvPlatform *p, LnvSystemPrefs *out_prefs
     return r;
 }
 
+static LnvResult lnv_host_start_drag(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
+                                     LnvDragPayload_ *payload, bool *out_is_sync)
+{
+    LnvDragDesc desc = lnv_drag_desc_default();
+    LnvClipboardItem mime_items[LNV_DRAG_MAX_MIME_ITEMS];
+    LnvPlatformIcon icon;
+    uint32_t i;
+    LnvResult r;
+    if (out_is_sync != NULL) *out_is_sync = false;
+    if (p->host.start_drag == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_start_drag: the host provides no start_drag");
+    }
+    desc.allowed_actions = payload->allowed_actions;
+    desc.text_utf8 = payload->text_utf8;
+    desc.file_paths_utf8 = (const char *const *)payload->file_paths;
+    desc.file_count = payload->file_count;
+    for (i = 0u; i < payload->mime_count && i < LNV_DRAG_MAX_MIME_ITEMS; ++i) {
+        mime_items[i].mime_type = payload->mimes[i].canon_mime;
+        mime_items[i].data = payload->mimes[i].data;
+        mime_items[i].size = payload->mimes[i].size;
+    }
+    desc.mime_items = payload->mime_count > 0u ? mime_items : NULL;
+    desc.mime_count = payload->mime_count;
+    if (payload->preview_rgba8 != NULL) {
+        icon.width = payload->preview_w;
+        icon.height = payload->preview_h;
+        icon.rgba8 = payload->preview_rgba8;
+        desc.preview_icon = &icon;
+    }
+    desc.preview_hotspot_x_dip = payload->preview_hotspot_x_dip;
+    desc.preview_hotspot_y_dip = payload->preview_hotspot_y_dip;
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.start_drag(p->host.user, src->id, &desc, drag_id);
+    lnv_platform_host_cb_leave_(p);
+    return r;
+}
+
+static LnvResult lnv_host_cancel_drag(LnvPlatform *p, uint64_t drag_id)
+{
+    LnvResult r;
+    if (p->host.cancel_drag == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_cancel_drag: the host provides no cancel_drag");
+    }
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.cancel_drag(p->host.user, drag_id);
+    lnv_platform_host_cb_leave_(p);
+    return r;
+}
+
 static const LnvPlatformBackendIface lnv_host_iface_ = {
     "host",
     lnv_host_destroy,
@@ -462,6 +514,9 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     NULL,   /* tray_set_icon */
     NULL,   /* tray_set_tooltip */
     NULL,   /* tray_set_menu */
+    lnv_host_start_drag,
+    lnv_host_cancel_drag,
+    NULL,   /* cleanup_drag */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)
