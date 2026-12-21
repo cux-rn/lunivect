@@ -1,0 +1,42 @@
+# 2026-12-21 T5-QA-02 — 桌面平台（41）、并发（46 B1/B4/B5）与 `condattr_setclock` 修复
+
+分支：`neon/T5-QA-02-platform-batch4`（基于 `cd5a187fc`）。因待审 PR 已满 6/6，本批先在本地工作树完成验证并提交，待有空位后推送开 PR。
+
+## 修复范围
+
+| 来源 | KI | 文件 | 修复摘要 |
+| :--- | :--- | :--- | :--- |
+| `41#1` / `46 B1` | `KI-1040` | `src/platform/system_prefs_cocoa.m` | 通知观察者改用 `[NSOperationQueue mainQueue]`，并通过带锁 ObjC 持有者 `LnvCocoaSysPrefsHolder_` 在销毁时清空 `_state`，避免后台线程通知与销毁竞争导致释放后使用（未在 macOS 本机测试，待 macOS CI 验证） |
+| `41#2` | `KI-1041` | `src/platform/backend_sdl3.c` | 在第二次调用 `GetUserPreferredUILanguages` 前保存分配长度 `alloc_wlen`，避免 `wlen` 被改写后触发 `lnv_free` 尺寸不匹配 panic |
+| `41#4` | `KI-1042` | `src/platform/platform.c` | 事件队列消费至 `head >= 64 && head * 2 >= queue.count` 时压缩队列与字符串池，防止“取 1 推 1”持续增长 |
+| `41#5` | `KI-1043` | `src/platform/drag_out_win32.c` | 预览热点在 `double` 下计算并钳位到 `[0, w-1]` / `[0, h-1]` 后再转 `LONG` |
+| `41#6` | `KI-1044` | `src/platform/drag_out.c` | 记录 `last_completed_drag_id`，丢弃 `active_drag_id` 清零后迟到的重复 `LNV_EVENT_DRAG_OUT_COMPLETE` |
+| `41#9` | `KI-1045` | `src/platform/system_prefs_win32.c`、`src/platform/system_prefs_linux.c`、`src/platform/backend_sdl3.c` | 系统偏好变更时推送 `SDL_Event` 唤醒 `SDL_WaitEventTimeout`（含 `timeout=-1` 空闲等待） |
+| `41#10` | `KI-1046` | `src/platform/clipboard_win32.c` | `lnv_win32_clip_find_open_fmt_` 改用 `_stricmp` 与 `RegisterClipboardFormatA` 大小写语义一致 |
+| `41#12` | `KI-1047` | `src/platform/platform.c` | `lnv_platform_window_native_surface` 补齐属主线程检查；`set_size` 将线程与存活检查前移至参数校验之前 |
+| `41#15` | `KI-1048` | `src/platform/platform.c` | `lnv_platform_window_get_insets` 补齐窗口存活检查并写回 `copy_n` |
+| `41#16` | `KI-1049` | `src/platform/clipboard_win32.c`、`src/platform/drag_out_win32.c` | 导出并复用 `lnv_win32_clip_dib_prefix_size_` 处理 `bfOffBits` 间隙，并在创建拖拽外壳时校验 `image/bmp` 拒绝无效载荷 |
+| `41#17` | `KI-1050` | `src/platform/locale.c` | 扩展子标签 singleton 之后停止大写；`@modifier` 脚本插在 3 字母 extlang 之后；大小写无关去重（`lnv_loc_ascii_ieq_both_`） |
+| `41#18` | `KI-1051` | `src/platform/clipboard_cocoa.m` | 为 macOS 10.x（无 `UTType` API）补常用 UTI→MIME 映射表（未在 macOS 本机测试，待 macOS CI 验证） |
+| `41#19` | `KI-1052` | `src/platform/tray.c` | `lnv_platform_tray_set_tooltip` 超长返回 `LNV_ERR_LIMIT_EXCEEDED` |
+| `41#20` | `KI-1053` | `src/platform/platform.c` | `lnv_platform_preferred_locales` 向宿主回调传临时 `LnvStrBuf`（预填 `orig_len` 保持缩容检测），校验通过后再回写调用方缓冲 |
+| `41#21` | `KI-1054` | `src/platform/system_prefs_linux.c` | 将阻塞式 `dbus_bus_get_private`、`dbus_bus_add_match`、初始 portal 查询与 `poll` 移入后台监听线程，`query_` 读取互斥锁保护的快照 |
+| `46 B4` | `KI-1055` | `src/gpu/common/gpu_internal.h`、`swapchain.c`、`recovery.c` | `LnvGpuSwapchain.format` 改为 `LnvAtomicU32`，保留 `lnv_gpu_swapchain_format` `@thread any-thread` 契约 |
+| `46 B5` | `KI-1056` | `src/media/audio_feeder.c` | `lnv_media_audio_feeder_destroy` 在锁内取出 `active`/`queued_next` 后解锁再调用 `lnv_mr_cancel_` |
+| `46` 待确认 | `KI-1057` | `src/core/thread.c` | `lnv_cond_init` 检查 `pthread_condattr_setclock` 返回值，失败返回 `LNV_ERR_UNSUPPORTED` |
+
+## 测试与验证状态
+
+- **平台单元测试**（`platform.host.` 含新增 `b4_platform_fixes`、`41#19` tooltip、`41#6` 迟到完成去重）：
+  - `win-msvc-debug`：34/34 通过
+  - `win-clang-debug`（`-Werror` + `lnv_all_cpp_unity`）：34/34 通过
+  - WSL `linux-gcc-release`：34/34 通过
+  - WSL `linux-clang-asan`（ASan+LSan+UBSan `-Werror`）：34/34 通过（0 错误、0 泄漏）
+- **`46 B4` / `46 B5` / `thread.c` 附加验证**：
+  - `win-msvc-debug`：`thread.` 9/9、`media.player.` 11/11、非 Vulkan `gpu.` 87/87（含 `gpu.frames.swapchain`、`gpu.frames.device_recovery`、`gpu.d3d11.recover`、`gpu.d3d12.recover`）通过；`lnv_all_cpp_unity` 通过。
+  - `win-clang-debug`（`-Werror` + `lnv_all_cpp_unity`）：`thread.` 9/9、`media.player.` 11/11、非 Vulkan `gpu.` 87/87 通过。
+  - WSL `linux-gcc-release`：`thread.` 9/9、`media.player.` 11/11 通过（首跑冷启动后 `seek_and_scrub` 出现一次瞬时节流抖动，复跑通过）。
+  - WSL `linux-clang-asan`（ASan+LSan+UBSan `-Werror`）：`thread.` 9/9（0 错误、0 泄漏）、`media.player.` 11/11（0 ASan/UBSan 错误，0 Lunivect 泄漏；仅已知 112 B `2x56 B` `<unknown module>` Mesa llvmpipe 泄漏）。
+- **macOS**：`system_prefs_cocoa.m`（`41#1` / `46 B1`）与 `clipboard_cocoa.m`（`41#18`）未在 macOS 本机测试，待 PR 的 macOS CI 验证。
+- **已知边界说明（`41#21`）**：若测试将 `DBUS_SESSION_BUS_ADDRESS` 指向只接受连接不响应且在销毁前不关闭的黑洞 socket，`lnv_platform_create` 本身立即返回，但 `lnv_platform_destroy` 的 `pthread_join` 会等待对端关闭或 libdbus 默认 25 s 超时。
+- **`41#1` / `41#9` 回归说明**：`system_prefs_win32.c` 与 `system_prefs_linux.c` 均需真机/真实桌面消息循环验证长时间空闲唤醒行为。

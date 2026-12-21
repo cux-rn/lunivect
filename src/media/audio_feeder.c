@@ -455,17 +455,23 @@ void lnv_media_audio_feeder_destroy(LnvMediaAudioFeeder *feeder)
     if (feeder == NULL) return;
     LNV_ASSERT(lnv_thread_current_id() == feeder->owner_thread_id);
 
-    /* Signal stop, wake condvar, and invoke optional reader->cancel() before joining thread! */
-    lnv_atomic_store_u32(&feeder->stop_flag, 1u, LNV_ORDER_RELEASE);
-    lnv_mutex_lock(&feeder->mutex);
-    lnv_cond_broadcast(&feeder->cond);
-    if (feeder->active != NULL && feeder->active->source != NULL) {
-        lnv_mr_cancel_(&feeder->active->source->reader);
+    /* Signal stop, wake condvar, snapshot readers, and invoke cancel() outside the mutex (46 B5). */
+    {
+        LnvMediaAudioDecoder *dec_active;
+        LnvMediaAudioDecoder *dec_queued;
+        lnv_atomic_store_u32(&feeder->stop_flag, 1u, LNV_ORDER_RELEASE);
+        lnv_mutex_lock(&feeder->mutex);
+        lnv_cond_broadcast(&feeder->cond);
+        dec_active = feeder->active;
+        dec_queued = feeder->queued_next;
+        lnv_mutex_unlock(&feeder->mutex);
+        if (dec_active != NULL && dec_active->source != NULL) {
+            lnv_mr_cancel_(&dec_active->source->reader);
+        }
+        if (dec_queued != NULL && dec_queued->source != NULL) {
+            lnv_mr_cancel_(&dec_queued->source->reader);
+        }
     }
-    if (feeder->queued_next != NULL && feeder->queued_next->source != NULL) {
-        lnv_mr_cancel_(&feeder->queued_next->source->reader);
-    }
-    lnv_mutex_unlock(&feeder->mutex);
 
     if (feeder->thread != NULL) {
         lnv_thread_join(feeder->thread);

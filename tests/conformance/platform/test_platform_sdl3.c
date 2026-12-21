@@ -2851,7 +2851,7 @@ static void test_system_prefs_smoke_sdl3(void)
         (void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                      GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                  (LPCWSTR)(uintptr_t)&lnv_win32_system_prefs_init_, &hmod);
-        s1 = lnv_win32_system_prefs_init_(p2, false);
+        s1 = lnv_win32_system_prefs_init_(p2, false, 0u);
         LNV_REQUIRE(s1 != NULL);
         hw = FindWindowW(L"LunivectSysPrefsListener", NULL);
         LNV_REQUIRE(hw != NULL);
@@ -2863,7 +2863,7 @@ static void test_system_prefs_smoke_sdl3(void)
         wc.cbSize = (UINT)sizeof(wc);
         LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
 
-        s2 = lnv_win32_system_prefs_init_(p2, false);
+        s2 = lnv_win32_system_prefs_init_(p2, false, 0u);
         LNV_REQUIRE(s2 != NULL);
         hw = FindWindowW(L"LunivectSysPrefsListener", NULL);
         LNV_REQUIRE(hw != NULL);
@@ -2876,8 +2876,8 @@ static void test_system_prefs_smoke_sdl3(void)
         LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
 
         /* Overlapping instances keep the class registered until the last one is destroyed. */
-        s1 = lnv_win32_system_prefs_init_(p2, false);
-        s2 = lnv_win32_system_prefs_init_(p2, false);
+        s1 = lnv_win32_system_prefs_init_(p2, false, 0u);
+        s2 = lnv_win32_system_prefs_init_(p2, false, 0u);
         LNV_REQUIRE(s1 != NULL && s2 != NULL);
         lnv_win32_system_prefs_destroy_(p2, s1);
         memset(&wc, 0, sizeof(wc));

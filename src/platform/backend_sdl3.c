@@ -2430,7 +2430,8 @@ static LnvResult lnv_sdl_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_se
         ULONG wlen = 0u;
         if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &num_langs, NULL, &wlen) &&
             wlen > 0u && wlen <= 4096u) {
-            WCHAR *wbuf = (WCHAR *)lnv_alloc_array(p->allocator, wlen, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+            ULONG alloc_wlen = wlen;
+            WCHAR *wbuf = (WCHAR *)lnv_alloc_array(p->allocator, alloc_wlen, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
             if (wbuf == NULL) {
                 return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_preferred_locales: out of memory");
             }
@@ -2438,14 +2439,14 @@ static LnvResult lnv_sdl_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_se
                 uint32_t count = 0u;
                 LnvResult r = lnv_locale_from_win32_multisz_((const uint16_t *)wbuf, (size_t)wlen,
                                                                out_nul_separated, &count);
-                lnv_free(p->allocator, wbuf, (size_t)wlen * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+                lnv_free(p->allocator, wbuf, (size_t)alloc_wlen * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
                 if (r != LNV_OK) return lnv_platform_fail_(p, r, "lnv_platform_preferred_locales: out of memory");
                 if (count > 0u) {
                     if (out_count != NULL) *out_count = count;
                     return LNV_OK;
                 }
             } else {
-                lnv_free(p->allocator, wbuf, (size_t)wlen * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+                lnv_free(p->allocator, wbuf, (size_t)alloc_wlen * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
             }
         }
     }
@@ -2944,7 +2945,7 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
     }
     if (!lnv_sdl_is_headless_()) {
 #if defined(_WIN32)
-        s->sys_prefs_state = lnv_win32_system_prefs_init_(p, false);
+        s->sys_prefs_state = lnv_win32_system_prefs_init_(p, false, first);
 #elif defined(__APPLE__)
         s->sys_prefs_state = lnv_cocoa_system_prefs_init_(p, first);
 #  if defined(TARGET_OS_OSX) && TARGET_OS_OSX
@@ -2952,7 +2953,7 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
 #  endif
         s->app_menu_state = lnv_cocoa_app_menu_init_(p);
 #elif defined(__linux__) && !defined(__ANDROID__)
-        s->sys_prefs_state = lnv_linux_system_prefs_init_(p);
+        s->sys_prefs_state = lnv_linux_system_prefs_init_(p, first);
         {
             const char *drv = SDL_GetCurrentVideoDriver();
             if (drv != NULL && strcmp(drv, "x11") == 0) {

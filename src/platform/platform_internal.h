@@ -315,6 +315,7 @@ struct LnvPlatform {
     uint32_t active_drag_source_wid;
     bool active_drag_complete_emitted;
     bool active_drag_cancel_emitted;
+    uint64_t last_completed_drag_id;
     LnvDragPayload_ *active_drag_payload;
     /* global application menu bar state (RFC-0026 §7.1-7.2) */
     uint32_t focused_window_id;        /* last known focused window ID (0 = none) */
@@ -490,10 +491,13 @@ bool lnv_system_prefs_equal_(const LnvSystemPrefs *a, const LnvSystemPrefs *b);
 void lnv_system_prefs_emit_if_changed_(LnvPlatform *p, LnvSystemPrefs *last_prefs,
                                        bool *has_last, const LnvSystemPrefs *cur);
 #if defined(_WIN32)
-void *lnv_win32_system_prefs_init_(LnvPlatform *p, bool headless);
+void *lnv_win32_system_prefs_init_(LnvPlatform *p, bool headless, uint32_t wake_type);
 void lnv_win32_system_prefs_destroy_(LnvPlatform *p, void *state);
 bool lnv_win32_system_prefs_take_dirty_(void *state);
 LnvResult lnv_win32_system_prefs_query_(LnvSystemPrefs *out);
+LnvResult lnv_win32_clip_dib_prefix_size_(LnvPlatform *p, const uint8_t *dib, size_t dib_sz,
+                                          const char *fn, uint32_t *out_bi_size,
+                                          size_t *out_prefix_size);
 #endif
 #if defined(__APPLE__)
 void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type);
@@ -502,7 +506,7 @@ bool lnv_cocoa_system_prefs_take_dirty_(void *state);
 LnvResult lnv_cocoa_system_prefs_query_(LnvSystemPrefs *out);
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
-void *lnv_linux_system_prefs_init_(LnvPlatform *p);
+void *lnv_linux_system_prefs_init_(LnvPlatform *p, uint32_t wake_type);
 void lnv_linux_system_prefs_destroy_(LnvPlatform *p, void *state);
 bool lnv_linux_system_prefs_take_dirty_(void *state);
 LnvResult lnv_linux_system_prefs_query_(void *state, LnvSystemPrefs *out);

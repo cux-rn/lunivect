@@ -4443,6 +4443,13 @@ static void test_host_tray_validation_atomic_and_lifecycle(void)
     g_mock_tray_.next_rc = LNV_OK;
     LNV_CHECK_OK(lnv_platform_tray_set_tooltip(tray, NULL));
     LNV_CHECK(tray->tooltip == NULL);
+    /* 41#19: oversized tooltip returns LNV_ERR_LIMIT_EXCEEDED. */
+    {
+        char long_tip[LNV_TRAY_MAX_TOOLTIP_BYTES + 2u];
+        memset(long_tip, 'a', LNV_TRAY_MAX_TOOLTIP_BYTES + 1u);
+        long_tip[LNV_TRAY_MAX_TOOLTIP_BYTES + 1u] = '\0';
+        LNV_CHECK_EQ_INT(lnv_platform_tray_set_tooltip(tray, long_tip), LNV_ERR_LIMIT_EXCEEDED);
+    }
     LNV_CHECK_OK(lnv_platform_tray_set_icon(tray, NULL));
     LNV_CHECK(tray->icon_rgba8 == NULL);
 
@@ -4719,6 +4726,9 @@ static void test_host_outgoing_dnd_validation_lifecycle_and_cancel(void)
     LNV_CHECK_EQ_U64(ev.window_id, 0u);
     LNV_CHECK_EQ_U64(ev.u.drag_out.drag_id, did);
     LNV_CHECK(ev.u.drag_out.accepted);
+    /* 41#6: duplicate completion pushed AFTER active_drag_id was cleared must also be dropped. */
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
 
     /* Destroy while async drag active frees payload without emitting completion. */
     LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
@@ -5536,6 +5546,142 @@ static void test_host_mobile_insets_text_input_ex_and_orientation(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct B4ThreadArgs_ {
+    LnvPlatformWindow *w;
+    LnvResult r_surface;
+    LnvResult r_size;
+} B4ThreadArgs_;
+
+static void b4_worker_fn_(void *user)
+{
+    B4ThreadArgs_ *a = (B4ThreadArgs_ *)user;
+    LnvNativeSurface ns;
+    memset(&ns, 0, sizeof(ns));
+    a->r_surface = lnv_platform_window_native_surface(a->w, &ns);
+    a->r_size = lnv_platform_window_set_size(a->w, 0, 0);
+}
+
+static LnvResult b4_destroy_reinit_locales_(void *user, LnvStrBuf *out, uint32_t *out_count)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(out_count);
+    lnv_strbuf_destroy(out);
+    lnv_strbuf_init(out, NULL);
+    return LNV_OK;
+}
+
+static void test_host_b4_platform_fixes(void)
+{
+    /* 41#4: queue compaction bounds memory under alternating push-1 / poll-1. */
+    {
+        LnvTrackingAllocator tr;
+        LnvAllocStats ast;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        LnvPlatform *p = NULL;
+        LnvEvent ev;
+        uint32_t i;
+        lnv_tracking_allocator_init(&tr, NULL);
+        cd.allocator = &tr.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        pd.backend = LNV_PLATFORM_BACKEND_HOST;
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+        LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+        for (i = 0u; i < 5000u; ++i) {
+            LnvEvent out;
+            LNV_REQUIRE(lnv_platform_poll_event(p, &out));
+            LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+        }
+        lnv_tracking_allocator_stats(&tr, &ast);
+        LNV_CHECK(ast.peak_bytes < 64u * 1024u);
+        LNV_CHECK(ast.live_bytes < 64u * 1024u);
+        lnv_platform_destroy(p);
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_stats(&tr, &ast);
+        LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+        lnv_tracking_allocator_destroy(&tr);
+    }
+
+    /* 41#12 & 41#15: thread checks on native_surface/set_size and get_insets returned size. */
+    {
+        HostFx f;
+        LnvPlatformWindow *w;
+        LnvThread *t = NULL;
+        B4ThreadArgs_ args;
+        unsigned char ibuf[sizeof(LnvWindowInsets) + 16u];
+        LnvWindowInsets *ins = (LnvWindowInsets *)(void *)ibuf;
+        LNV_REQUIRE(hfx_init(&f, true));
+        w = host_window(&f, 100, 100, 1.0f);
+        LNV_REQUIRE(w != NULL);
+        memset(&args, 0, sizeof(args));
+        args.w = w;
+        LNV_REQUIRE(lnv_thread_create(NULL, b4_worker_fn_, &args, "b4-thr", &t) == LNV_OK);
+        lnv_thread_join(t);
+        LNV_CHECK_EQ_INT(args.r_surface, LNV_ERR_WRONG_THREAD);
+        LNV_CHECK_EQ_INT(args.r_size, LNV_ERR_WRONG_THREAD);
+
+        memset(ibuf, 0, sizeof(ibuf));
+        ins->size = (uint32_t)sizeof(ibuf);
+        LNV_CHECK_OK(lnv_platform_window_get_insets(w, ins));
+        LNV_CHECK_EQ_U64(ins->size, sizeof(LnvWindowInsets));
+
+        lnv_platform_window_destroy(w);
+        lnv_platform_destroy(f.p);
+        lnv_context_destroy(f.ctx);
+    }
+
+    /* 41#17: BCP-47 extension casing, extlang script insertion order, case-insensitive dedup. */
+    {
+        LnvStrBuf sb;
+        size_t app = 0u, plen = 0u;
+        uint32_t cnt = 0u;
+        char pbuf[LNV_LOCALE_TAG_MAX_LEN];
+        lnv_strbuf_init(&sb, NULL);
+        LNV_CHECK_OK(lnv_locale_append_unique_bcp47_(&sb, 0u, &app, &cnt, "en-US-u-ca-gregory", false));
+        LNV_CHECK_EQ_U64(cnt, 1u);
+        LNV_CHECK(strcmp(sb.data, "en-US-u-ca-gregory") == 0);
+        lnv_strbuf_destroy(&sb);
+
+        app = 0u; cnt = 0u;
+        lnv_strbuf_init(&sb, NULL);
+        LNV_CHECK_OK(lnv_locale_append_unique_bcp47_(&sb, 0u, &app, &cnt, "en-US", true));
+        LNV_CHECK_OK(lnv_locale_append_unique_bcp47_(&sb, 0u, &app, &cnt, "en-us", true));
+        LNV_CHECK_EQ_U64(cnt, 1u);
+        lnv_strbuf_destroy(&sb);
+
+        LNV_CHECK(lnv_locale_posix_to_bcp47_("ar_arb_SY@latin", pbuf, &plen));
+        LNV_CHECK(strcmp(pbuf, "ar-arb-Latn-SY") == 0);
+    }
+
+    /* 41#20: host callback destroying/re-initing buffer cannot corrupt caller's LnvStrBuf. */
+    {
+        LnvContext *ctx = NULL;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        LnvPlatformHostServices hs;
+        LnvPlatform *p = NULL;
+        LnvStrBuf sb;
+        uint32_t cnt = 0u;
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        hs = lnv_platform_host_services_init();
+        hs.get_preferred_locales = b4_destroy_reinit_locales_;
+        pd.backend = LNV_PLATFORM_BACKEND_HOST;
+        pd.host = &hs;
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+        lnv_strbuf_init(&sb, NULL);
+        LNV_CHECK_OK(lnv_strbuf_append(&sb, lnv_str_make("seed\0", 5u)));
+        LNV_CHECK_EQ_INT(lnv_platform_preferred_locales(p, &sb, &cnt), LNV_ERR_IO);
+        LNV_CHECK(sb.len <= sb.capacity);
+        LNV_CHECK(sb.len == 5u);
+        lnv_strbuf_destroy(&sb);
+        lnv_platform_destroy(p);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -5575,5 +5721,6 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.android_ime_codec_and_diff", test_host_android_ime_codec_and_diff},
     {"platform.host.mobile_insets_text_input_ex_and_orientation",
      test_host_mobile_insets_text_input_ex_and_orientation},
+    {"platform.host.b4_platform_fixes", test_host_b4_platform_fixes},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

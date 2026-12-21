@@ -333,10 +333,14 @@ bool lnv_platform_drag_note_host_complete_(LnvPlatform *p, const LnvEvent *ev)
 {
     if (p == NULL || ev == NULL || ev->type != LNV_EVENT_DRAG_OUT_COMPLETE) return true;
     if (ev->u.drag_out.drag_id == 0ull) return false;
+    if (p->last_completed_drag_id != 0ull && ev->u.drag_out.drag_id == p->last_completed_drag_id) {
+        return false;
+    }
     if (p->active_drag_id != 0ull && ev->u.drag_out.drag_id == p->active_drag_id) {
         if (p->active_drag_complete_emitted) return false;
         p->active_drag_complete_emitted = true;
         p->active_drag_cancel_emitted = false;
+        p->last_completed_drag_id = ev->u.drag_out.drag_id;
         p->active_drag_source_wid = 0u;
         if (p->active_drag_payload != NULL) {
             lnv_drag_payload_free_(p->allocator, p->active_drag_payload);
