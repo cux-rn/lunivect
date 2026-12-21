@@ -65,16 +65,16 @@ lnv_platform_setup(lunivect_platform "$<BUILD_INTERFACE:SDL3::SDL3-static>;$<INS
 lnv_apply_defaults(lunivect_platform)
 
 if(ANDROID AND TARGET lnv_agdk)
-    option(LNV_ANDROID_DEFAULT_ENTRY "Build Lunivect::AndroidEntry exporting GameActivity_onCreate" ON)
-    if(LNV_ANDROID_DEFAULT_ENTRY)
-        add_library(lunivect_android_entry STATIC backend_android_entry.c)
-        add_library(Lunivect::AndroidEntry ALIAS lunivect_android_entry)
-        target_compile_definitions(lunivect_android_entry PRIVATE LNV_PLATFORM_HAS_ANDROID=1)
-        target_link_libraries(lunivect_android_entry PUBLIC Lunivect::Platform PRIVATE lnv_agdk)
-        lnv_apply_defaults(lunivect_android_entry)
-        install(TARGETS lunivect_android_entry EXPORT LunivectTargets
-            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-    endif()
+    option(LNV_ANDROID_DEFAULT_ENTRY "Export GameActivity_onCreate from Lunivect::AndroidEntry" ON)
+    add_library(lunivect_android_entry STATIC backend_android_entry.c)
+    add_library(Lunivect::AndroidEntry ALIAS lunivect_android_entry)
+    target_compile_definitions(lunivect_android_entry PRIVATE
+        LNV_PLATFORM_HAS_ANDROID=1
+        LNV_ANDROID_DEFAULT_ENTRY=$<BOOL:${LNV_ANDROID_DEFAULT_ENTRY}>)
+    target_link_libraries(lunivect_android_entry PUBLIC Lunivect::Platform PRIVATE lnv_agdk)
+    lnv_apply_defaults(lunivect_android_entry)
+    install(TARGETS lunivect_android_entry EXPORT LunivectTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 endif()
 
 install(TARGETS lunivect_platform EXPORT LunivectTargets

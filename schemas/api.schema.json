@@ -11742,9 +11742,21 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_android_attach_activity_ex",
+          "header": "lunivect/platform_android.h",
+          "signature": "LNV_API LnvResult lnv_platform_android_attach_activity_ex(void *game_activity, const LnvAndroidAgdkOps *ops);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_android_app_data_dir",
           "header": "lunivect/platform_android.h",
           "signature": "LNV_API LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, size_t cap, size_t *out_len);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_android_entry_start",
+          "header": "lunivect/platform_android.h",
+          "signature": "LNV_API LnvResult lnv_platform_android_entry_start(void *game_activity, const void *saved_state, size_t saved_state_size, const LnvAndroidAgdkOps *ops, void (*main_fn)(void *game_activity, const void *saved_state, size_t saved_state_size));",
           "stability": "experimental"
         }
       ],
@@ -11962,6 +11974,11 @@
         {
           "name": "LnvRawInputStats",
           "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvAndroidAgdkOps",
+          "header": "lunivect/platform_android.h",
           "stability": "experimental"
         }
       ],

@@ -4070,17 +4070,105 @@ static void test_host_ki297_native_bcp47_converters(void)
     lnv_strbuf_destroy(&sb);
 }
 
+#if !defined(__ANDROID__)
+static int32_t mock_agdk_get_density_dpi_(void *act) { LNV_UNUSED(act); return 160; }
+static void mock_agdk_get_window_insets_(void *act, int32_t t, int32_t out_ltrb[4])
+{
+    LNV_UNUSED(act); LNV_UNUSED(t);
+    out_ltrb[0] = out_ltrb[1] = out_ltrb[2] = out_ltrb[3] = 0;
+}
+static bool mock_agdk_is_ime_visible_(void *act) { LNV_UNUSED(act); return false; }
+static void mock_agdk_show_soft_input_(void *act, uint32_t flags) { LNV_UNUSED(act); LNV_UNUSED(flags); }
+static void mock_agdk_hide_soft_input_(void *act, uint32_t flags) { LNV_UNUSED(act); LNV_UNUSED(flags); }
+static void mock_agdk_set_ime_info_(void *act, uint32_t t, uint32_t a, uint32_t o)
+{
+    LNV_UNUSED(act); LNV_UNUSED(t); LNV_UNUSED(a); LNV_UNUSED(o);
+}
+static void mock_agdk_set_text_state_(void *act, const char *s, int32_t n,
+                                      int32_t ss, int32_t se, int32_t cs, int32_t ce)
+{
+    LNV_UNUSED(act); LNV_UNUSED(s); LNV_UNUSED(n);
+    LNV_UNUSED(ss); LNV_UNUSED(se); LNV_UNUSED(cs); LNV_UNUSED(ce);
+}
+
+static void mock_agdk_main_(void *act, const void *ss, size_t ss_size)
+{
+    LNV_UNUSED(act); LNV_UNUSED(ss); LNV_UNUSED(ss_size);
+}
+#endif
+
 static void test_host_android_stubs_and_backend(void)
 {
 #if !defined(__ANDROID__)
     LnvContext *ctx = NULL;
     LnvPlatformDesc pd = lnv_platform_desc_default();
     LnvPlatform *p = NULL;
+    LnvAndroidAgdkOps valid_ops;
+    LnvAndroidAgdkOps bad_ops;
+    struct {
+        LnvAndroidAgdkOps ops;
+        uint32_t trailing_field;
+    } extended_ops;
     char buf[64];
     size_t len = 123u;
+    int dummy_act = 0;
+
+    memset(&valid_ops, 0, sizeof(valid_ops));
+    valid_ops.size = (uint32_t)sizeof(valid_ops);
+    valid_ops.get_density_dpi = mock_agdk_get_density_dpi_;
+    valid_ops.get_window_insets = mock_agdk_get_window_insets_;
+    valid_ops.is_soft_keyboard_visible = mock_agdk_is_ime_visible_;
+    valid_ops.show_soft_input = mock_agdk_show_soft_input_;
+    valid_ops.hide_soft_input = mock_agdk_hide_soft_input_;
+    valid_ops.set_ime_editor_info = mock_agdk_set_ime_info_;
+    valid_ops.set_text_input_state = mock_agdk_set_text_state_;
 
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
     LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity(NULL), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, NULL), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &valid_ops), LNV_ERR_UNSUPPORTED);
+
+    /* Validate ops->size floor and every required callback in both entry_start and attach_activity_ex. */
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, NULL, mock_agdk_main_),
+                     LNV_ERR_INVALID_ARGUMENT);
+    bad_ops = valid_ops;
+    bad_ops.size = (uint32_t)(sizeof(LnvAndroidAgdkOps) - 1u);
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_),
+                     LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops),
+                     LNV_ERR_INVALID_ARGUMENT);
+
+    bad_ops = valid_ops; bad_ops.get_density_dpi = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops), LNV_ERR_INVALID_ARGUMENT);
+    bad_ops = valid_ops; bad_ops.get_window_insets = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops), LNV_ERR_INVALID_ARGUMENT);
+    bad_ops = valid_ops; bad_ops.is_soft_keyboard_visible = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops), LNV_ERR_INVALID_ARGUMENT);
+    bad_ops = valid_ops; bad_ops.show_soft_input = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops), LNV_ERR_INVALID_ARGUMENT);
+    bad_ops = valid_ops; bad_ops.hide_soft_input = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops), LNV_ERR_INVALID_ARGUMENT);
+    bad_ops = valid_ops; bad_ops.set_ime_editor_info = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops), LNV_ERR_INVALID_ARGUMENT);
+    bad_ops = valid_ops; bad_ops.set_text_input_state = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Forward-compatible larger ops->size is accepted by validation and reaches host UNSUPPORTED. */
+    extended_ops.ops = valid_ops;
+    extended_ops.trailing_field = 42u;
+    extended_ops.ops.size = (uint32_t)sizeof(extended_ops);
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &extended_ops.ops, mock_agdk_main_),
+                     LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &extended_ops.ops),
+                     LNV_ERR_UNSUPPORTED);
+
     LNV_CHECK_EQ_INT(lnv_platform_android_app_data_dir(NULL, buf, sizeof(buf), &len), LNV_ERR_UNSUPPORTED);
     LNV_CHECK_EQ_U64(len, 0u);
     pd.backend = LNV_PLATFORM_BACKEND_ANDROID;
