@@ -1,9 +1,9 @@
 # RFC-0029 · 视觉效果、材质与动效补齐
 
-- **状态**：Accepted（范围与架构，2026-12-21，Claude，PR #378；各子模块精确 C API 按每个 `T6-FX-*` 任务的首个文档 PR 逐批定稿）
-- **任务**：`T6-RFC-03`（Phase 6，覆盖 1.0 视觉效果/材质/动效主线）
+- **状态**：Accepted（范围与架构，2026-12-21，Claude，PR #378；**Rev 2 + `T6-FX-01` 精确 API 草案待审定**）
+- **任务**：`T6-RFC-03`（Rev 2 修订 + `T6-FX-01` 精确 API 文档 PR）
 - **起草**：Neon（2026-12-21）
-- **审定**：Claude（2026-12-21，开放问题 `OQ-1`–`OQ-8` 定案见 §11）
+- **审定**：Claude（2026-12-21，开放问题 `OQ-1`–`OQ-8` 定案见 §11；Rev 2 与 `T6-FX-01` 精确 API 待审）
 - **输入**：`RFC-0007`（Render2D API，§7 修订）、`RFC-0010`、`RFC-0011`、`RFC-0015`、`RFC-0016`、`RFC-0021`（ABI 尾部扩展）、`RFC-0022`、`RFC-0025`、`RFC-0026`、`RFC-0027`、`docs/architecture/04-modules.md`、`07-memory-and-lifetime.md`、`08-threading.md`、`docs/api/01-c-api-conventions.md`
 
 ---
@@ -56,18 +56,18 @@
 
 本节记录已拍板的结论，后续章节直接按此展开设计，不在 §11 重复列为开放问题：
 
-- **A. 模糊算法**：小半径（σ ≤ 6 px）用两遍分离高斯；大半径用 dual-Kawase 降采样金字塔。中间纹理用 `RGBA8_UNORM`（阴影/发光掩膜用 `R8_UNORM`）；移动端中间附件使用 `DONT_CARE` 加载/存储，GLES 上调用 `glInvalidateFramebuffer`。
-- **B. 背景滤镜**：延迟切分渲染通道（遇到背景区域才结束当前通道，有 MSAA 先 resolve），只拷贝外接矩形并按模糊半径外扩防黑边；同层互不重叠区域分组共享快照；重叠区域按绘制序分pass；遵循 W3C Filter Effects Level 2 **Backdrop Root** 语义；背后内容与区域未变时复用上一帧缓存。文档写明淡入淡出玻璃应动画化透明度而非模糊半径（半径动画允许但代价高）。
-- **C. 液态玻璃留 1.0**：紧接背景滤镜与毛玻璃之后实现；采用形状 SDF（含平滑圆角）解析求斜面法线，不用法线贴图；支持斜面宽度、曲率指数、折射强度、折返开关、色散、预模糊、高光/边缘光与自适应着色（目标 WCAG 4.5:1）；低端降级（关色散、降倍率）；减少透明效果时退回不透明底色加静态边框；使用指引限定为浮动导航层。
-- **D. 阴影与发光**：圆角矩形走解析快路径（无离屏，补内阴影、扩展与多层）；任意形状用 `R8` 单通道掩膜降采样模糊，按 `(形状哈希, 缩放, σ)` 缓存；内阴影/内发光复用反转掩膜。
-- **E. 颜色矩阵**：采用 W3C `feColorMatrix` 亮度权重（`0.213 / 0.715 / 0.072`）及 CSS 亮度/对比度/饱和度/色相旋转定义；运算前解预乘、运算后重新预乘并截断。单图元内联着色器计算，子树级才走离屏图层。
-- **F. 辉光（Bloom）留 1.0**：默认**选择性辉光**（仅声明发光的节点/图元绘制进半分辨率发光缓冲，避免误伤普通白字），允许强度 `> 1.0`（`RGBA16_FLOAT`，GLES3 不支持浮点渲染目标时退回 `RGBA8` + 强度编码）；可选按亮度阈值模式；算法为 Jimenez SIGGRAPH 2014 多级金字塔（13-tap 降采样 + 首级防闪烁加权 + 3×3 tent 升采样叠加 + 加色回混）。“减少透明效果”不影响辉光，“减少动画”仅影响辉光动画。
-- **G. 窗口材质平台约束**：Windows 需 Win11 22621+、`WS_EX_NOREDIRECTIONBITMAP` + DirectComposition + `DXGI_ALPHA_MODE_PREMULTIPLIED` 交换链 + `DwmExtendFrameIntoClientArea`（Vulkan Windows 报告不支持）；macOS/iOS 用 `NSVisualEffectView`/`UIVisualEffectView` 配 `CAMetalLayer.isOpaque = NO`（macOS 26+ 探测 `NSGlassEffectView`）；Android 12+ 用 `setBackgroundBlurRadius` / `FLAG_BLUR_BEHIND` 并必须监听 `addCrossWindowBlurEnabledListener`；Linux Wayland 优先 `ext-background-effect-v1`、退回 `org_kde_kwin_blur`，X11 不支持。
-- **H. 减少透明效果查询**：Windows 读 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\EnableTransparency` 并监听 `WM_SETTINGCHANGE`；macOS 用 `accessibilityDisplayShouldReduceTransparency` 及变更通知；iOS 用 `UIAccessibility.isReduceTransparencyEnabled` 及通知；Android 与 Linux 无对应开关，known 位不置（Android 跨窗口模糊开关仅影响窗口材质）。
-- **I. 减少动画退化**：大幅位移、缩放、视差、弹簧过冲、共享元素与变形改为约 150 ms 淡入淡出或直达终态，**禁止 0 ms 瞬跳**（修订当前 `src/ui/ui_anim.c:448` 行为）；循环/装饰动画与装饰 Lottie 停在静态帧，表达进度的指示器保留。
-- **J. 动效实现要点**：隐式布局动画用 FLIP（只改变换与透明度，父缩放时子做反向补偿）；退场动画期间节点处于“退场保留”态（继续绘制，但不命中、不聚焦、不在无障碍树，见 §8.2）；共享元素用顶层飞行覆盖层；布局属性默认使用可打断/可重定向弹簧。
-- **K. 形状变形**：1.0 内置圆角矩形与圆之间的 SDF 圆角半径插值（零顶点开销）；参数化圆角多边形变形放 1.0 还是 1.1 见 OQ-4；任意 SVG 路径自动变形放 1.x。
-- **L. Lottie 留 1.0**：自研纯 C17 子集模块 `Lunivect::Ext::Lottie`，经 Render2D 绘制以便进入全后端 Golden；明确拒绝不支持特性并报告层位置；严格溢出检查、硬上限与 `fuzz_lottie`。
+- **A. 模糊算法（Rev 2 修订）**：半径固定且 `sigma_x == sigma_y` 时用 dual-Kawase（或 σ ≤ 6 px 两遍分离高斯）；**半径处于动画中，或 `sigma_x != sigma_y` 时，改用“降采样到工作 σ ≤ 4–6 px 再做分离高斯”**，避免 dual-Kawase 金字塔级间插值时 HDR 高光跳变。Smol Gaussian（4σ 截断 + B 样条放大）放 1.x。中间纹理用 `RGBA8_UNORM`（阴影/发光掩膜用 `R8_UNORM`）；各后端丢弃附件内容写法：**D3D12 `BEGINNING_ACCESS_TYPE_DISCARD`、D3D11 `ID3D11DeviceContext1::DiscardView`、Vulkan `DONT_CARE`、Metal MSAA 用 `memoryless` + `MultisampleResolve`、GLES3 `glInvalidateFramebuffer`**。
+- **B. 背景滤镜（Rev 2 补充）**：延迟切分渲染通道（遇到背景区域才结束当前通道，有 MSAA 先 resolve），只拷贝外接矩形并按滤镜依赖半径外扩防黑边/竖条；**组合滤镜自上而下传递输出范围（coverage），避免小面板对整屏模糊**；同层互不重叠区域分组共享快照；普通毛玻璃（`push_backdrop_*`）重叠时按绘制顺序分开处理（上层可见下层）；**液态玻璃（`draw_glass`）见决策 C（永远不采样别的玻璃）**；遵循 W3C Filter Effects Level 2 **Backdrop Root** 语义；调试构建统计每帧背景拷贝次数，超过每帧 8 个阈值时告警；背后内容与区域未变时复用上一帧缓存。
+- **C. 液态玻璃留 1.0（Rev 2 修订）**：**液态玻璃（`draw_glass`）永远不采样别的玻璃**——背景快照取在玻璃组绘制之前，同容器内多块玻璃靠 SDF smooth-min 融合；短边 `< 110 dp` 的小控件斜面宽度和折射高度按短边比例的平方缩小；提供 **Clear / Tinted** 两种变体（Clear 用于照片/视频上并加底暗化；小控件按背后亮度翻转亮暗外观）；高光随倾斜/触点移动 `<= 6 px`（减少动画时取消移动）；增加 `splay`（边缘高光展开）参数；OQ-2 默认值在 `T6-FX-05` 精确 API 文档 PR 统一参数化后重定（参考：IOR ≈ 1.52，色散默认 ≈ 0.10、超过 0.25 显廉价）。
+- **D. 阴影与发光（Rev 2 补充）**：平滑圆角矩形走 Raph Levien（2020）超椭圆距离场**解析阴影快路径**（无分支、无离屏，补内阴影、扩展与多层）；任意形状用 `R8` 单通道掩膜降采样模糊，按 `(形状哈希, 缩放, σ)` 缓存；内阴影/内发光复用反转掩膜，且**纹理边界外按 `1.0` 填充**，避免假亮边。
+- **E. 颜色矩阵与工作色彩空间（Rev 2 补充）**：采用 W3C `feColorMatrix` 亮度权重（`0.213 / 0.715 / 0.072`）及 CSS 亮度/对比度/饱和度/色相旋转定义；运算前解预乘、运算后重新预乘并截断。**滤镜链工作色彩空间**：默认按 CSS 滤镜函数规定（核对中，默认 sRGB），可选 `linearRGB`（SVG 默认 `color-interpolation-filters: linearRGB`，SVG 导入路径使用后者）；默认滤镜外扩参照 SVG `-10% / 120%`。单图元内联着色器计算，子树级才走离屏图层。
+- **F. 辉光（Bloom）留 1.0（Rev 2 补充）**：默认**选择性辉光**（仅声明发光的节点/图元绘制进半分辨率发光缓冲，避免误伤普通白字），允许强度 `> 1.0`；**缓冲格式优先级：`R11G11B10F`（32 位，优先）→ `RGBA16F` → `RGBA8` + 强度编码**（GLES3 上 `R11G11B10F`/`RGBA16F` 需 `EXT_color_buffer_float`）。算法为 Jimenez SIGGRAPH 2014 多级金字塔。“减少透明效果”不影响辉光，“减少动画”仅影响辉光动画。
+- **G. 窗口材质平台约束（Rev 2 修正 macOS 视图层级）**：Windows 需 Win11 22621+、`WS_EX_NOREDIRECTIONBITMAP` + DirectComposition + `DXGI_ALPHA_MODE_PREMULTIPLIED` 交换链 + `DwmExtendFrameIntoClientArea`（Vulkan Windows 报告不支持；**GL/GLES3 透明窗与 Vulkan 外部内存 DComp 共享表面均放 1.x**）；**macOS Metal 视图必须放在 `NSVisualEffectView` 的 `contentView` 内，禁止作为同级兄弟（否则材质失效，见 winit#4205）**，macOS 26.0+ 探测 `NSGlassEffectView`；iOS 用 `UIVisualEffectView` + `CAMetalLayer.isOpaque = NO`（EDR 需 `wantsExtendedDynamicRangeContent = YES`）；Android 12+ 监听 `addCrossWindowBlurEnabledListener`；**Linux Wayland 模糊半径由合成器决定、客户端不可指定（API 半径参数在 Wayland 无效；KWin/Mutter 裁剪语义不同）**，X11 不支持。
+- **H. 减少透明效果查询（Rev 2 补充）**：Windows 读 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\EnableTransparency` 并监听 `WM_SETTINGCHANGE`；macOS 用 `accessibilityDisplayShouldReduceTransparency`（注意核对 macOS 26.1+ 优先于 Liquid Glass 开关与 iOS 27 全局透明度滑块语义）；iOS 用 `UIAccessibility.isReduceTransparencyEnabled`；Android 与 Linux 无对应开关，known 位不置。
+- **I. 减少动画与 WCAG 2.2.2（Rev 2 补充）**：调度器分 **`FULL` / `REDUCED` / `INSTANT`** 三态；被关掉的动画一步跳到终值并**照常派发完成回调**，**禁止把 `dt` 乘 0**（否则弹簧失稳、退场节点永不回收）。大幅位移/缩放/视差/共享元素在 `REDUCED` 下改为 ~150 ms 淡入淡出（修订 `src/ui/ui_anim.c:448`）。**Android `ANIMATOR_DURATION_SCALE`**：非 0 时乘到所有动画时长上，仅 0 映射为 `REDUCED`。**WCAG 2.2 SC 2.2.2**：自动播放超过 5 秒的装饰性动画（Lottie、跑马灯、粒子、循环光效）无论是否开启减少动画都必须可暂停/停止（提供全局开关与单动画暂停接口）。
+- **J. 动效实现要点（Rev 2 修订）**：纯位移继续用 FLIP（只改变换）；**尺寸变化默认每帧局部重排该子树**（节点可选：变换 / 局部重排[默认] / 交叉淡化；设子树节点数代价上限，超过自动退化为交叉淡化）。退场动画期间节点处于“退场保留”态；共享元素用顶层飞行覆盖层并支持**跨父节点移动子树保留状态**（类似 `movableContentOf`）。
+- **K. 形状变形**：1.0 内置圆角矩形与圆之间的 SDF 圆角半径插值与参数化圆角多边形变形（OQ-4）；**同拓扑路径逐点插值**（`path_ops` 公共 API，Lottie 路径关键帧复用）；任意 SVG 路径自动变形放 1.x。
+- **L. Lottie 留 1.0（Rev 2 扩子集 + 离线编译路径）**：自研纯 C17 子集模块 `Lunivect::Ext::Lottie`（按 airbnb 官方逐端基线扩子集，工作量改估 **6–9 人周**）；**增加构建期离线编译工具**将 Lottie JSON 编译为紧凑二进制，运行时可只链接二进制播放器而不带 JSON 解析器（SVG 导入同理写明两条路径），保留运行时 JSON 播放器为可选模块；严格溢出检查、环检测、`fuzz_lottie`。
 
 ### 1.2 按需与零代价（对齐 2026-12-21 负责人决定）
 
@@ -95,58 +95,169 @@
 
 ---
 
-## 2. Core 基础：平滑圆角、感知色彩空间与路径运算
+## 2. Core 基础与 `T6-FX-01` 精确公共 API（平滑圆角、`corner-shape`、感知色彩空间与路径运算）
 
-### 2.1 平滑圆角 / 连续曲率圆角（#10）
+> **`T6-FX-01` 精确 C API 定稿区（本 PR 待 Claude 批准后方可编写实现代码）**：所有新增符号标注 `@stability experimental`；无新依赖；**严守模块依赖方向**（`Lunivect::Core` 不包含 `render2d.h`，故 `LnvCornerShape` 独立声明 4 角半径，在 `render2d.h` 侧通过内联转换与 `LnvCornerRadii` 互通；Render2D/UI 只保留 `LnvCornerShape` 一种圆角形状类型）。
 
-在 `LnvCornerRadii` 旁提供带连续曲率系数 `smoothing`（`0.0` = 标准圆弧圆角，`0.6` ≈ iOS/Figma 连续曲率风格，`[0.0, 1.0]`）的扩展结构（不改动 `stable` `LnvCornerRadii` 内存布局）：
+### 2.1 平滑圆角 / CSS `corner-shape` 与连续曲率（#10，Rev 2 扩展）
+
+在 `include/lunivect/core/color_ops.h` 之外另增小型纯值头文件（或统一放 **`include/lunivect/core/shape_params.h`**，供 `Core`/`Render2D`/`UI` 共用，无堆分配、不反向依赖 `render2d.h`）：
 
 ```c
+/* include/lunivect/core/shape_params.h (@stability experimental) */
+typedef uint32_t LnvCornerShapeKind;
+#define LNV_CORNER_SHAPE_ROUND        0u /* circular arc (superellipse n = 2, CSS K = 1) */
+#define LNV_CORNER_SHAPE_SQUIRCLE     1u /* continuous-curvature corner using `smoothing` [0, 1] only */
+#define LNV_CORNER_SHAPE_SUPERELLIPSE 2u /* CSS corner-shape: superellipse(K), using `exponent` = n = 2^K only */
+#define LNV_CORNER_SHAPE_BEVEL        3u /* straight chamfer (n = 1, CSS K = 0) */
+#define LNV_CORNER_SHAPE_SCOOP        4u /* concave quarter-circle (n = 0.5, CSS K = -1) */
+#define LNV_CORNER_SHAPE_NOTCH        5u /* inward right-angle notch (CSS K = -inf) */
+
 /**
- * Per-corner radii with optional continuous-curvature smoothing (RFC-0029 §2.1).
+ * Per-corner radii and corner-shape parameterization (RFC-0029 Rev 2 §2.1).
+ * Independent of LnvCornerRadii so Core never depends on Render2D.
+ *
+ * Parameter separation:
+ * - `SQUIRCLE` uses `smoothing` [0, 1] exclusively (`exponent` is ignored).
+ * - `SUPERELLIPSE` uses `exponent` = actual superellipse exponent n (> 0) exclusively
+ *   (`smoothing` is ignored). Relationship to CSS `superellipse(K)`: n = 2^K:
+ *     round    : K =  1    -> n = 2.0
+ *     squircle : K =  2    -> n = 4.0
+ *     bevel    : K =  0    -> n = 1.0
+ *     scoop    : K = -1    -> n = 0.5
+ *     notch    : K = -inf  -> use LNV_CORNER_SHAPE_NOTCH
+ *     square   : K = +inf  -> sharp corner (radius 0)
+ * - In 1.0 all four corners share one `kind` (and `smoothing`/`exponent`). CSS permits
+ *   per-corner shapes; per-corner overrides can be appended at the tail gated by `size`
+ *   in a future revision without breaking ABI.
  * @stability experimental
  */
-typedef struct LnvSquircleRadii {
-    LnvCornerRadii radii;
-    float smoothing;        /* [0.0f, 1.0f]; 0 = circular arc, ~0.6 = iOS-style squircle */
-} LnvSquircleRadii;
+typedef struct LnvCornerShape {
+    uint32_t size;             /* = sizeof(LnvCornerShape) */
+    float top_left;            /* DIP, >= 0, non-finite clamped to 0 */
+    float top_right;
+    float bottom_right;
+    float bottom_left;
+    LnvCornerShapeKind kind;
+    float smoothing;           /* [0.0f, 1.0f] for SQUIRCLE only; 0 = circular, ~0.6 = iOS/Figma */
+    float exponent;            /* superellipse n (> 0, n = 2^K) for SUPERELLIPSE only */
+} LnvCornerShape;
+
+/**
+ * Default-initialized LnvCornerShape (size set, circular corners of radius `r`).
+ * @thread any-thread
+ * @ownership Pure value.
+ * @return Default LnvCornerShape value.
+ * @stability experimental
+ */
+LNV_INLINE LnvCornerShape lnv_corner_shape_default(float r);
+
+/**
+ * Construct an LnvCornerShape from uniform radius `r` and CSS `superellipse(k)` parameter `k`
+ * (`exponent = 2^k`). Special cases:
+ * - `k == -inf` -> `LNV_CORNER_SHAPE_NOTCH` (preserves clamped `r`).
+ * - `k == +inf` -> sharp 90-degree corner (`LNV_CORNER_SHAPE_ROUND`, radii = 0).
+ * - `NaN`       -> `LNV_CORNER_SHAPE_ROUND` (`exponent = 2.0f`, clamped `r`).
+ * - Finite `k`  -> `LNV_CORNER_SHAPE_SUPERELLIPSE` with `exponent` clamped to [0.0625f, 64.0f].
+ * @thread any-thread
+ * @ownership Pure value.
+ * @return Constructed LnvCornerShape value.
+ * @stability experimental
+ */
+LNV_INLINE LnvCornerShape lnv_corner_shape_from_css_superellipse(float r, float k);
+
+/**
+ * Map Figma-style smoothing `s` in [0, 1] to an approximate superellipse exponent n >= 2
+ * for analytical SDF/shadow approximations ONLY (NOT for clipping/fill/stroke geometry).
+ * Matches the 45-degree midpoint when paired with effective corner reach L_eff = (1 + s) * R:
+ *   n(s) = -1 / log2(1 - (1 - 1/sqrt(2)) / (1 + s))
+ *   (s = 0 -> n = 2.0, s = 0.6 -> n ~= 3.428, s = 1.0 -> n ~= 4.377).
+ * Measured symmetric Hausdorff deviation vs exact Figma cubic Bezier corner:
+ *   - with L_eff = (1 + s) * R: <= 3.1% of R at s = 0.6, <= 9.0% of R over s in [0, 1].
+ *   - WARNING: using n with unscaled L = R deviates up to 23.1% of R at s = 1.0.
+ * Non-finite inputs clamp to s = 0 (n = 2.0f).
+ * @thread any-thread
+ * @ownership Pure value.
+ * @return Finite exponent >= 2.0f.
+ * @stability experimental
+ */
+LNV_API float lnv_corner_smoothing_to_exponent(float smoothing);
 ```
 
-裁剪、填色、描边、解析内外阴影、背景滤镜与液态玻璃共用同一套解析 SDF（或等效三次贝塞尔角点轮廓生成器），确保圆角边缘严丝合缝。
+**几何精确路径与近似路径分工**：裁剪、填色与描边使用连续曲率圆角的**精确构造**（iOS/Figma 风格由两段三次贝塞尔与中间圆弧组成，切点沿直边外延至 `p = (1 + s) * R`）；`lnv_corner_smoothing_to_exponent` **仅用于** Raph Levien（2020）超椭圆解析阴影与液态玻璃等 SDF 近似（配合 `L_eff = (1 + s) * R` 时最大对称 Hausdorff 偏差在 `s = 0.6` 为 `<= 3.1% R`、在 `[0, 1]` 全域为 `<= 9.0% R`）。裁剪、填色、描边、阴影、背景滤镜与液态玻璃一律共用 `const LnvCornerShape *`（**`NULL` 表示直角，半径 0**），不再单独定义 `LnvSquircleRadii`。
 
-### 2.2 感知色彩空间与运算 API（#51）
+### 2.2 `T6-FX-01` 感知色彩空间与渐变色空间 API（#51，`include/lunivect/core/color_ops.h`）
 
-新增 `include/lunivect/core/color_ops.h`（`@stability experimental`），所有函数 `@thread any`、`@ownership` 纯值操作、无堆分配：
+新增 `include/lunivect/core/color_ops.h`（`@stability experimental`），仅依赖 `lunivect/core/math.h`；精确转换矩阵采用 Björn Ottosson 修订版（`M1`：`0.4122214708, 0.5363325363, 0.0514459929` / `0.2119034982, 0.6806995451, 0.1073969566` / `0.0883024619, 0.2817188376, 0.6299787005`；`M2`：`0.2104542553, 0.7936177850, -0.0040720468` / `1.9779984951, -2.4285922050, 0.4505937099` / `0.0259040371, 0.7827717662, -0.8086757660`；逆线性化走 `core/math.h` `lnv_srgb_to_linear` / `lnv_linear_to_srgb`）：
 
 ```c
-typedef struct LnvOklab { float L, a, b, alpha; } LnvOklab;
-typedef struct LnvOklch { float L, C, h_deg, alpha; } LnvOklch;
+/* include/lunivect/core/color_ops.h (@stability experimental) */
+typedef struct LnvOklab {
+    float L;      /* perceived lightness [0, 1] for sRGB gamut */
+    float a;      /* green (-) to magenta (+) */
+    float b;      /* blue (-) to yellow (+) */
+    float alpha;  /* linear alpha [0, 1] */
+} LnvOklab;
 
-LNV_API LnvOklab  lnv_color_to_oklab(LnvColor8 c);
-LNV_API LnvColor8 lnv_oklab_to_color(LnvOklab lab);
-LNV_API LnvOklch  lnv_color_to_oklch(LnvColor8 c);
-LNV_API LnvColor8 lnv_oklch_to_color(LnvOklch lch);
+typedef struct LnvOklch {
+    float L;      /* perceived lightness [0, 1] for sRGB gamut */
+    float C;      /* chroma >= 0 */
+    float h_deg;  /* hue angle in [0, 360) */
+    float alpha;  /* linear alpha [0, 1] */
+} LnvOklch;
 
-/** Perceptual mix in Oklab/OKLCH (analogous to CSS color-mix). t clamped to [0, 1]. */
-LNV_API LnvColor8 lnv_color_mix_oklab(LnvColor8 a, LnvColor8 b, float t);
-LNV_API LnvColor8 lnv_color_mix_oklch(LnvColor8 a, LnvColor8 b, float t, bool shorter_hue);
+/** Gradient interpolation color space (used on LnvPaint / Render2D gradient extensions). */
+typedef uint32_t LnvGradientSpace;
+#define LNV_GRADIENT_SPACE_SRGB   0u /* default: preserves existing Render2D behavior */
+#define LNV_GRADIENT_SPACE_LINEAR 1u /* linear-light sRGB */
+#define LNV_GRADIENT_SPACE_OKLAB  2u /* perceptually uniform Cartesian */
+#define LNV_GRADIENT_SPACE_OKLCH  3u /* perceptually uniform polar (shorter-hue arc) */
 
-/** Lighten/darken in OKLCH lightness; returns clamped sRGB. */
-LNV_API LnvColor8 lnv_color_adjust_lightness(LnvColor8 c, float delta_l);
-
-/** WCAG 2.x relative luminance contrast ratio in [1.0f, 21.0f]. */
-LNV_API float lnv_color_contrast_ratio(LnvColor8 fg, LnvColor8 bg);
-
-/** Generate Material 3-style HCT tonal palette (13 standard tones: 0,10,20,30,40,50,60,70,80,90,95,99,100).
- *  Implemented independently from published color-science equations; MUST NOT copy Material Color
- *  Utilities (Apache-2.0) code without a dedicated ADR. */
+/** Material 3-style 13-tone palette: 0,10,20,30,40,50,60,70,80,90,95,99,100. */
 typedef struct LnvTonalPalette {
+    uint32_t size;       /* = sizeof(LnvTonalPalette) */
     LnvColor8 tones[13];
 } LnvTonalPalette;
+
+/** Return default-initialized LnvTonalPalette (`size` set, tones zeroed). @thread any-thread @ownership Pure value. @return Default struct. */
+LNV_INLINE LnvTonalPalette lnv_tonal_palette_default(void);
+
+/** Convert sRGB8 (alpha linear) to Oklab. @thread any-thread @ownership Pure value. @return Oklab value (finite). */
+LNV_API LnvOklab  lnv_color_to_oklab(LnvColor8 c);
+/** Convert linear RGBA float (may exceed [0,1] for HDR) to Oklab; non-finite channels treated as 0. @thread any-thread @ownership Pure value. @return Oklab value. */
+LNV_API LnvOklab  lnv_linear_to_oklab(LnvColor c);
+/** Convert Oklab to clamped sRGB8 (gamut-clipped). @thread any-thread @ownership Pure value. @return Clamped LnvColor8. */
+LNV_API LnvColor8 lnv_oklab_to_color(LnvOklab lab);
+/** Convert Oklab to linear RGBA float (unclamped RGB for HDR/gamut checks; alpha clamped [0,1]). @thread any-thread @ownership Pure value. @return Linear RGBA. */
+LNV_API LnvColor  lnv_oklab_to_linear(LnvOklab lab);
+
+/** Convert sRGB8 to OKLCH (achromatic hues canonicalized to 0.0f). @thread any-thread @ownership Pure value. @return OKLCH value. */
+LNV_API LnvOklch  lnv_color_to_oklch(LnvColor8 c);
+/** Convert OKLCH to clamped sRGB8. @thread any-thread @ownership Pure value. @return Clamped LnvColor8. */
+LNV_API LnvColor8 lnv_oklch_to_color(LnvOklch lch);
+
+/** Perceptual mix in Oklab (premultiplied by alpha); t clamped to [0, 1], NaN -> 0. @thread any-thread @ownership Pure value. @return Mixed sRGB8. */
+LNV_API LnvColor8 lnv_color_mix_oklab(LnvColor8 a, LnvColor8 b, float t);
+/** Perceptual mix in OKLCH; t clamped to [0, 1], NaN -> 0; shorter_hue picks <= 180 deg arc. @thread any-thread @ownership Pure value. @return Mixed sRGB8. */
+LNV_API LnvColor8 lnv_color_mix_oklch(LnvColor8 a, LnvColor8 b, float t, bool shorter_hue);
+
+/** Adjust OKLCH lightness by delta_l (NaN -> 0); returns clamped sRGB8. @thread any-thread @ownership Pure value. @return Adjusted sRGB8. */
+LNV_API LnvColor8 lnv_color_adjust_lightness(LnvColor8 c, float delta_l);
+
+/** WCAG 2.x relative luminance contrast ratio in [1.0f, 21.0f] (ignores alpha; treats inputs as opaque sRGB). @thread any-thread @ownership Pure value. @return Ratio in [1, 21]. */
+LNV_API float lnv_color_contrast_ratio(LnvColor8 fg, LnvColor8 bg);
+
+/**
+ * Generate a 13-tone HCT-style tonal palette from `seed` (independent C17 implementation from
+ * published CAM16 / L* equations; MUST NOT copy Material Color Utilities code without an ADR).
+ * @thread any-thread
+ * @ownership Writes caller-owned `*out_palette` (guarded by `out_palette->size >= sizeof(LnvTonalPalette)`).
+ * @return LNV_OK, or LNV_ERR_INVALID_ARGUMENT (NULL or size too small).
+ */
 LNV_API LnvResult lnv_color_hct_palette_from_seed(LnvColor8 seed, LnvTonalPalette *out_palette);
 ```
 
-渐变色空间枚举（供 §5.3 使用）：`LNV_GRADIENT_SPACE_SRGB`（默认兼容既有行为）、`LNV_GRADIENT_SPACE_LINEAR`、`LNV_GRADIENT_SPACE_OKLAB`、`LNV_GRADIENT_SPACE_OKLCH`。
+- **误差与测试门禁（`T6-FX-01` 实现 PR 必带）**：sRGB↔Oklab 往返误差 `<= 1` LSB（0..255）；`lnv_color_contrast_ratio(black, white) == 21.0f`（容差 `1e-3f`）；非有限输入（NaN/Inf）不崩溃且输出有限值；`lnv_corner_smoothing_to_exponent` 单调非减，且与精确 Figma 三次贝塞尔平滑圆角配合 `L_eff = (1 + s) * R` 采样比对时最大对称 Hausdorff 偏差在 `s = 0.6` 为 `<= 3.1%` of `R`、在 `s ∈ [0, 1]` 全域为 `<= 9.0%` of `R`；`lnv_corner_shape_from_css_superellipse` 覆盖 `K=1/2/0/-1/-inf/+inf/NaN` 映射；`T6-FX-01` 的渐变色空间测试覆盖 `SRGB` / `LINEAR` / `OKLAB` / `OKLCH`。
 
 ### 2.3 路径运算模块（#57，归 `Lunivect::Core`，见 OQ-7）
 
@@ -154,7 +265,7 @@ LNV_API LnvResult lnv_color_hct_palette_from_seed(LnvColor8 seed, LnvTonalPalett
 
 - **布尔运算**：`LNV_PATH_BOOL_UNION` / `DIFF` / `INTERSECT` / `XOR`（`lnv_path_boolean`）；
 - **偏移与描边转路径**：`lnv_path_offset`（向内/向外等距偏移）、`lnv_path_stroke_to_outline`（对齐/端点/拐角/虚线）；
-- **化简与弧长采样**：`lnv_path_simplify`（道格拉斯-普克或曲线拟合，带容差）、`lnv_path_measure_length`、`lnv_path_sample_at_distance`（返回位置与单位切线向量，供 #45 沿路径运动及切线朝向使用）。
+- **化简、弧长采样与同拓扑路径插值**：`lnv_path_simplify`（道格拉斯-普克或曲线拟合，带容差）、`lnv_path_measure_length`、`lnv_path_sample_at_distance`（返回位置与单位切线向量，供 #45 沿路径运动及切线朝向使用）、`lnv_path_interpolate`（同拓扑逐点插值，类似 `SkPath::interpolate`，Lottie 路径关键帧复用；拓扑不匹配返回 `LNV_ERR_INVALID_ARGUMENT`）。
 - **硬上限与错误**：输入 `verb_count <= 65536`、`point_count <= 262144`、输出节点上限 `524288`（超限返回 `LNV_ERR_LIMIT_EXCEEDED`）；所有尺寸计算走 `lnv_mul_overflow_size` / `lnv_add_overflow_size`；`lnv_path_validate` 失败返回 `LNV_ERR_INVALID_ARGUMENT`；OOM 返回 `LNV_ERR_OUT_OF_MEMORY`。`@thread any`，调用方拥有输出数组并通过 `lnv_path_owned_free` 释放。
 
 ---
@@ -199,19 +310,21 @@ typedef struct LnvLayerFilterChain {
 所有数组元素结构均不带 `size`（RFC-0021 §3 第 ③ 类），显式保留扩展位。`@stability experimental`：
 
 - **模糊族**：
-  - `LNV_FILTER_GAUSSIAN_BLUR`（A）：`sigma_x`, `sigma_y`（`[0, 64]` px），`tile_mode`（`CLAMP` / `REPEAT` / `MIRROR` / `DECAL`，#40）；σ ≤ 6 px 走两遍分离高斯，σ > 6 px 走 dual-Kawase 金字塔。
+  - `LNV_FILTER_GAUSSIAN_BLUR`（A，Rev 2 修订）：`sigma_x`, `sigma_y`（`[0, 64]` px，支持非对称 σ），`tile_mode`（`CLAMP` / `REPEAT` / `MIRROR` / `DECAL`，#40）；半径固定且 `sigma_x == sigma_y` 时可走 dual-Kawase 金字塔（σ ≤ 6 px 两遍分离高斯），**半径在动画中或 `sigma_x != sigma_y` 时一律走“降采样至工作 σ ≤ 4–6 px 再分离高斯”**（避免 HDR 高光跳变）。Smol Gaussian（4σ + B 样条放大）放 1.x。
   - `LNV_FILTER_DIRECTIONAL_BLUR`（#34）：`angle_rad`, `radius_px`。
   - `LNV_FILTER_RADIAL_BLUR`（#34）：`center`, `strength`, `mode`（`ZOOM` / `SPIN`）。
   - `LNV_FILTER_PROGRESSIVE_BLUR`（#35）：`max_sigma_px`，`mask_gradient`（线性/径向/自定义 R8 蒙版）控制局部模糊强度（图层与背景滤镜均支持）。
 - **阴影与发光族**（D）：
   - `LNV_FILTER_DROP_SHADOW` / `LNV_FILTER_INNER_SHADOW`：`offset_x/y`, `blur_sigma`, `spread_px`, `color`（RGBAf，允许强度 > 1 供 HDR 发光）。
   - `LNV_FILTER_OUTER_GLOW` / `LNV_FILTER_INNER_GLOW`：支持与加色混合组合；任意形状用 `R8` 单通道掩膜按 `(形状哈希, scale, σ)` 缓存，内阴影/内发光复用反转掩膜。
-- **色彩与色调族**（E, #37, #40, #50）：
-  - `LNV_FILTER_COLOR_MATRIX`：`float m[20]`（4×5 W3C `feColorMatrix`，亮度权重 `0.213 / 0.715 / 0.072`；前解预乘、后重预乘截断）。
+- **色彩与色调族**（E, #37, #40, #50，Rev 2 补充）：
+  - `LNV_FILTER_COLOR_MATRIX`：`float m[20]`（4×5 W3C `feColorMatrix`，亮度权重 `0.213 / 0.715 / 0.072`；前解预乘、后重预乘截断）；内置**色盲模拟校对视图**矩阵预设（protanopia / deuteranopia / tritanopia）。
   - `LNV_FILTER_HSL_ADJUST`（#40）：`hue_deg`, `saturation`, `lightness`（非线性，颜色矩阵无法替代）。
   - `LNV_FILTER_TONE_CURVE`（#37）：色阶（in/out min/max + gamma）、按通道 1D LUT（256 项）、`colorize`（着色）、`alpha_threshold`（阈值蒙版，供 #65 粘液融合共用）。
-  - `LNV_FILTER_COLOR_EXT`（#50）：棕褐色（sepia）、自然饱和度（vibrance）、曝光（exposure）、色温/色调（temperature/tint）、通道混合器（channel mixer）、色调分离（posterize）、双色调/三色调（duotone/tritone）、反相（invert）。
+  - `LNV_FILTER_COLOR_EXT`（#50）：棕褐色（sepia）、自然饱和度（vibrance）、曝光（exposure）、色温/色调（temperature/tint）、通道混合器（channel mixer）、色调分离（posterize）、双色调/三色调（duotone/tritone）、反相（invert）、**选择性调色**（按色相区间调整，含“黑白”六色权重转灰）、**三段色彩平衡**（shadows/midtones/highlights）、阴影/高光恢复（局部色调映射，低优）。
+  - `LNV_FILTER_CHROMA_KEY`（Rev 2）：色度抠像（关键色、相似度、羽化、溢色抑制，供视频剪辑使用）。
   - `LNV_FILTER_LUT3D`（#37）：`.cube` 解析后上传 3D 纹理（维度 `2..65`，文件上限 `16 MiB`）；解析器独立归属 `src/render2d/` 或 `src/ext/` 并配 `fuzz_cube_lut`（禁止越界与 NaN/Inf）。
+- **滤镜链插值与开关规则（Rev 2）**：两种状态的滤镜列表长度或种类不同时，用恒等默认值补齐后逐项插值（CSS / Unity USS 规则）；效果“开关”类参数切换着色器变体、不可动画化，文档明确应动画化强度参数而非开关。
 - **形态学、轮廓、置换、卷积与噪点**（#14, #36, #40, #55）：
   - `LNV_FILTER_MORPHOLOGY`（`DILATE` / `ERODE`，半径 `0..16` px）；
   - `LNV_FILTER_ALPHA_OUTLINE`（按 alpha 生成任意形状外描边/内描边）；
@@ -245,7 +358,7 @@ typedef struct LnvBloomDesc {
     float threshold;             /* used in LNV_BLOOM_THRESHOLD (linear luminance) */
     float soft_knee;             /* [0, 1] smooth transition */
     uint32_t levels;             /* 1..7 mip pyramid levels (mobile may clamp to 4..5) */
-    LnvColorF tint;              /* linear RGBA float; RGB may exceed 1.0 for HDR */
+    LnvColor tint;               /* linear RGBA float (core/math.h); RGB may exceed 1.0 for HDR */
     uint32_t flags;
 } LnvBloomDesc;
 
@@ -257,7 +370,7 @@ LNV_INLINE LnvBloomDesc lnv_bloom_desc_default(void);
 1. 默认选择性模式将标记了发光强度（`emissive_color` 浮点强度允许 `> 1.0`）的图元绘制进半分辨率 `RGBA16_FLOAT` 缓冲（GLES3 无浮点渲染目标时退回 `RGBA8_UNORM` + 固定比例强度编码，如最大 4.0× 归一化）；
 2. Jimenez SIGGRAPH 2014 13-tap 降采样（首级含 Karis 防闪烁加权）生成金字塔，再以 3×3 tent 滤波器逐级升采样相加；
 3. 按加色混合（`LNV_BLEND_ADD`）回混到目标缓冲；
-4. 与 §4 背景滤镜共用纹理池与设备丢失重建逻辑；为未来 EDR/HDR 输出（#25/#33）预留 `LnvColorF`（强度 > 1.0 不被公共接口提前截断）。
+4. 与 §4 背景滤镜共用纹理池与设备丢失重建逻辑；为未来 EDR/HDR 输出（#25/#33）复用线性浮点 `LnvColor`（`core/math.h:26`，允许 RGB `> 1.0`，不在公共接口提前截断）。
 
 ### 3.5 帧反馈（#41）、网格扭曲（#54）与粘液融合（#65）
 
@@ -269,8 +382,10 @@ LNV_INLINE LnvBloomDesc lnv_bloom_desc_default(void);
 
 全部内置效果通过 §3.2 `LNV_FILTER_CUSTOM`（框架自带 `shaderc` 预编译着色器）实现，各自提供参数结构体、文档与 Golden：
 
-- **内置画面效果（#42）**：暗角（vignette）、色差（chromatic aberration）、像素化（pixelate）、胶片颗粒（film grain）、波浪（wave）、水面涟漪（ripple）、雾（fog）、故障风（glitch）、CRT 扫描线（scanline）、LED 点阵（LED matrix）。
-- **常用光效预设（#32）**：流光边框（旋转圆锥渐变 + 外发光）、光标聚光（卡片表面/边框随指针高光）、霓虹文字/线条（描边 + 辉光）、新拟态（亮暗双外阴影 + 内阴影）、发光粒子（§6.2 + 加色 + 辉光）、呼吸/脉冲光（发光强度周期动画，遵守“减少动画”）。
+- **内置画面效果（#42，Rev 2 扩展）**：暗角（vignette）、色差（chromatic aberration）、像素化（pixelate）、胶片颗粒（film grain）、波浪（wave）、水面涟漪（ripple）、雾（fog）、故障风（glitch）、CRT 扫描线（scanline）、LED 点阵（LED matrix）；低优追加：大半径非锐化掩模（复用模糊金字塔）、长投影/点光源放射投影、漩涡、极坐标、万花筒、六边形拼贴。
+- **程序化图案与参数化形状（Rev 2）**：棋盘格（透明背景预览，编辑器通用）、细胞噪声（Voronoi）；参数化形状构造器（星形、正多边形、扇形、弧，对照 `QtQuick.Shapes.DesignHelpers`）。
+- **常用光效预设（#32）**：流光边框（旋转圆锥渐变 + 外发光）、光标聚光（卡片表面/边框随指针高光）、霓虹文字/线条（描边 + 辉光）、新拟态（亮暗双外阴影 + 内阴影）、发光粒子（§6.2 + 加色 + 辉光）、呼吸/脉冲光（发光强度周期动画，遵守 WCAG 2.2.2 与“减少动画”）。
+- **放 1.x**：保边模糊、分通道模糊、矢量场模糊、直方图类自动调色（GLES3 无计算着色器，需多遍归约）。
 
 ### 3.7 UI 子树离屏纹理源（Opus 工作包 E）
 
@@ -331,7 +446,7 @@ typedef struct LnvGlassStyle {
     float specular_intensity;          /* directional highlight strength */
     float rim_light_intensity;         /* Fresnel/rim light strength */
     LnvVec2 light_dir;                 /* normalized light direction */
-    LnvColorF tint;                    /* base tint + opacity */
+    LnvColor tint;                     /* linear RGBA float (core/math.h); RGB may exceed 1.0 for HDR */
     bool  adaptive_tint;               /* adjust tint against backdrop luminance (WCAG 4.5:1) */
     LnvColor8 fallback_opaque_color;   /* used when reduced_transparency is active */
     uint32_t quality_flags;            /* AUTO / FORCE_LOW_END */
@@ -341,18 +456,18 @@ typedef struct LnvGlassStyle {
 LNV_INLINE LnvBackdropDesc lnv_backdrop_desc_default(void);
 LNV_INLINE LnvGlassStyle lnv_glass_style_default(void);
 
-/** `radii == NULL` means sharp 90-degree corners (zero radius). `desc` / `desc->filters` are copied on push.
- *  @thread owner thread @ownership Borrows `canvas`, `radii`, `desc`. Sticky error on canvas. */
+/** `shape == NULL` means sharp 90-degree corners (zero radius). `desc` / `desc->filters` are copied on push.
+ *  @thread owner thread @ownership Borrows `canvas`, `shape`, `desc`. Sticky error on canvas. */
 LNV_API void lnv_canvas_push_backdrop_rect(LnvCanvas *canvas, LnvRect rect,
-                                           const LnvSquircleRadii *radii,
+                                           const LnvCornerShape *shape,
                                            const LnvBackdropDesc *desc);
 LNV_API void lnv_canvas_push_backdrop_path(LnvCanvas *canvas, const LnvPathData *path,
                                            const LnvBackdropDesc *desc);
 LNV_API void lnv_canvas_pop_backdrop(LnvCanvas *canvas);
 
-/** `radii == NULL` means sharp 90-degree corners. `style` is copied on call. */
+/** `shape == NULL` means sharp 90-degree corners. `style` is copied on call. */
 LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
-                                   const LnvSquircleRadii *radii,
+                                   const LnvCornerShape *shape,
                                    const LnvGlassStyle *style);
 ```
 
@@ -360,14 +475,16 @@ LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
 
 1. 修订 `docs/rfc/0007-render2d-api.md:342`：普通离屏图层仍保持“不读取背景”；仅显式调用 `push_backdrop_*` / `draw_glass` 或需要读目标像素的扩展混合模式（§5.1）时，允许切分当前渲染通道并拷贝**外接矩形 + 模糊外扩像素**。
 2. **Backdrop Root（W3C Filter Effects Level 2）**：若祖先满足以下任一条件，建立新的 Backdrop Root，后代背景滤镜仅采样该根内部已绘内容，防止透明度被双重施加：根画布、`opacity < 1.0`、`filter != none`、`mask`、`clip-path != none`、`backdrop-filter != none`、`mix-blend-mode != normal`。
-3. **分组与重叠规则**：同层级内互不重叠的 `group_id`（或自动判定不重叠）区域共享一次切分与一份降采样金字塔（类比 Flutter `BackdropGroup` / Core Animation `groupName`）；重叠区域按绘制顺序分开切分，保证上层玻璃可见下层玻璃。
-4. **脏区缓存与动画指引**：若当前外扩矩形内的背后内容绘制哈希、尺寸与滤镜参数均未变化，则直接复用上一帧快照。**淡入淡出玻璃应当动画化图层 `opacity` 而非模糊半径**；模糊半径允许动画化，可按金字塔级数间三线性插值，但其每帧重算成本须在文档中明确标注。
-5. **每帧上限**：默认单帧最多 `8` 个背景滤镜区域（超限截断至纯色回退并记 `LNV_LOG_WARN`，不崩溃不触发致命错误；详见 OQ-1 关于与提前渲染 `sort_key` 共存的具体重构方案）。
-6. **设备丢失与交换链重建**：所有背景快照、模糊金字塔、`R8` 阴影掩膜缓存与反馈纹理归 `LnvRender2D` 内部池托管，监听 GPU 设备恢复标志，在设备丢失/重建后的首帧清空全部池条目并按需重新分配。
+3. **分组与重叠规则（Rev 2 修订）**：同层级内互不重叠的 `group_id`（或自动判定不重叠）区域共享一次切分与一份降采样金字塔；**普通毛玻璃（`push_backdrop_*`）重叠时按绘制序分开处理（上层可见下层）**；**液态玻璃（`draw_glass`）永远不采样别的玻璃**——背景快照取在玻璃组绘制之前，同容器多块玻璃通过 SDF smooth-min 融合（§4.3）。
+4. **背景放大镜（Rev 2）**：作为背景滤镜操作提供局部放大 + 羽化边缘（取色器、文本选择放大镜），复用液态玻璃折射采样。
+5. **纹理池分桶与覆盖范围传递（Rev 2）**：中间纹理按尺寸分桶（向上取 64 px 或 2 的幂），略小区域经 UV 缩放复用；设显存上限与淘汰策略（防范类似 Flutter `flutter#198336` 连续缩放暴涨至 2.3 GB 的故障，**把“窗口与面板连续缩放时显存不随帧增长”列为必测场景**）。组合滤镜自上而下传递输出范围（防范 `flutter#196728` 小面板整屏模糊）；脏区按滤镜依赖半径扩张（防移动型滤镜产生未模糊竖条）。
+6. **每帧上限与调试计数**：默认单帧最多 `8` 个背景滤镜区域（超限截断至纯色回退并记 `LNV_LOG_WARN`）；调试构建统计每帧背景拷贝次数，超过阈值告警。
+7. **脏区缓存与动画指引**：若当前外扩矩形内的背后内容绘制哈希、尺寸与滤镜参数均未变化，则直接复用上一帧快照。**淡入淡出玻璃应动画化图层 `opacity`**；半径动画或非对称 σ 自动切换至“降采样到工作 σ ≤ 4–6 px 再分离高斯”（决策 A）。
+8. **设备丢失与交换链重建**：所有背景快照、模糊金字塔、`R8` 阴影掩膜缓存与反馈纹理归 `LnvRender2D` 内部池托管，监听 GPU 设备恢复标志，在设备丢失/重建后的首帧清空全部池条目并按需重新分配。
 
 ### 4.3 液态玻璃（决策 C）
 
-- 由 `LnvSquircleRadii` 的解析 SDF 梯度与斜面函数求出法线（零法线贴图开销），对预模糊背景纹理做折射 UV 偏移（可选色散时 R/G/B 三通道微小偏移，低端档位自动退回单次采样）；
+- 由 `LnvCornerShape` 的解析 SDF 梯度与斜面函数求出法线（零法线贴图开销），对预模糊背景纹理做折射 UV 偏移（可选色散时 R/G/B 三通道微小偏移，低端档位自动退回单次采样）；
 - **自适应着色**：在最小金字塔级采样区域平均亮度，按 WCAG 4.5:1 对比度动态微调着色透明度；若极限情况下（如极高对比度条纹背景）仅靠微调着色仍无法达 4.5:1，则抬升着色不透明度至可调主题令牌安全阈值（默认 `0.78`，不写死）或向不透明回退底色插值，并在文档明示此回退；
 - **减少透明效果**：直接绘制 `fallback_opaque_color` + 静态 1 px 边框，跳过背景拷贝与着色器采样；
 - **使用指引**：推荐仅用于浮动导航层（工具栏、标签栏、弹窗、Toast、侧边栏），禁止嵌套于滚动列表行或深层玻璃栈中。
@@ -414,7 +531,7 @@ LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
   - `LNV_TEXT_DECORATION_WAVY = 3u`（代码诊断/拼写波浪线）、`DASHED = 4u`、`DOUBLE = 5u`；
   - 独立装饰线粗细与偏移尾字段（`decoration_thickness`, `decoration_offset`；0 表示字体度量默认）。
 - **文字效果**：通过字形轮廓 + §3.2 滤镜/填充实现多层文字阴影、外发光、内外描边字、渐变/图片填充文字以及可变字体轴动画（`LnvFontVariation` 插值）。
-- **逐字形排版与动画（#60）**：`LnvTextLayout` 新增只读查询接口，按索引返回每个字形、字簇（grapheme cluster）、词与行的边界矩形；提供逐字形绘制回调/参数数组（局部 `LnvMat3`、`opacity`、`blur_sigma`、`color_override` 或裁剪进度），配合 §8.4 `stagger` 支持逐字模糊淡入、打字机与**卡拉 OK 式逐字渐变扫色歌词**。
+- **独立装饰线、跑马灯与逐字形排版（#60，Rev 2 补充）**：`LnvTextLayout` 新增只读查询接口返回字形/字簇/词/行边界矩形，支持逐字形绘制回调（局部 `LnvMat3`、`opacity`、`blur_sigma`、`color_override` 或裁剪进度）与卡拉 OK 扫色。`Text` 控件溢出模式新增**无缝跑马灯**（文字超长时复制一份循环平移 + 裁切，供音乐播放器超长标题使用，遵守 WCAG 2.2.2 暂停开关）。
 
 ---
 
@@ -423,7 +540,7 @@ LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
 ### 6.1 2D 透视、3D 层空间与 `Render3D` 嵌入（#17, #61）
 
 - `LnvCanvasLayer` 尾扩展支持 `const LnvMat4 *transform3d`（4×4 行/列主序遵循 `core/math.h` 约定）与标志 `LNV_LAYER_3D_PRESERVE`（嵌套 3D 子图层共享深度缓冲/空间并按质心或平面序排序）、`LNV_LAYER_3D_BACKFACE_HIDDEN`（背面剔除）。
-- UI 命中测试对祖先链 4×4 逆矩阵投影射线执行反向映射，保证翻转/倾斜卡片上的按钮精确可点。
+- UI 命中测试对祖先链 4×4 逆矩阵投影射线执行反向映射，保证翻转/倾斜卡片上的按钮精确可点；**IME 候选框与预编辑下划线位置亦须经过完整 2D/3D 变换映射后再上报平台**（`dr-addendum` B.3，同步在 `RFC-0030` 注明）。
 - **UI 嵌入 `Render3D` 视图节点**：当启用 `LNV_ENABLE_RENDER3D` 时提供 `Render3DView` 控件（与 `Viewport3D` `T6-VAL-01` 衔接），将离屏 3D 渲染目标合入 UI 树并转发指针/滚轮/拾取事件。
 - 全息/镭射箔卡片预设：通过 §3.2 `LNV_FILTER_CUSTOM` 读取归一化指针坐标与可选陀螺仪倾角 uniform。
 
@@ -433,7 +550,7 @@ LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
 
 - **发射器形状**：点、线段、矩形、椭圆，以及**按图片或文字 alpha 采样发射**（“粒子文字”、“图标散开”）；支持拖尾发射器、恒定速率发射与一次性爆发（burst）。
 - **渲染方式**：图片精灵、序列帧动画图集、任意 UI 节点作为粒子（带数量上限）、自定义着色器。
-- **作用力与生命周期**：重力、吸引/排斥点、摩擦衰减、卷曲/湍流噪声、随机游走、寿命曲线（大小/颜色/透明度）、矩形/圆形碰撞边界。
+- **作用力、方向分布与生命周期（Rev 2 补充）**：重力、吸引/排斥点、摩擦衰减、卷曲/湍流噪声、随机游走、寿命曲线、碰撞边界；补充指向目标点的速度分布（`TargetDirection`）、组合速度分布（`CumulativeDirection`）与按区域生效的作用力（对齐 `QtQuick.Particles` 类型结构，注：实现前核对 `CustomParticle` 等确切类型清单）。
 - **粒子文字散开/重组（#62）**：记录每个采样粒子的原始锚点，支持弹簧回归与指针靠近斥力场。
 - **硬上限**：单发射器默认上限 `4096` 粒子（移动端可配 `1024`），分配仅发生在创建/扩容时，稳态步进零堆分配。
 
@@ -533,11 +650,13 @@ OS 查询与变更监听：
 - **主题切换动画（#46）**：亮/暗/品牌主题切换时插值语义色令牌（或配合 §8.2 快照交叉淡入淡出）；
 - **列表项增删动画（#46）**：`ListView` 虚拟化插入/删除/移动偏移过渡（不影响不可见项零分配预算）；
 - **交互微动效（#18，主题可选内置）**：按下缩放、点击涟漪、悬停抬升（阴影层级过渡）、光标跟随高光、聚焦光圈、微光扫过（shimmer）与骨架屏占位；
-- **图标符号动效（#24）**：与 `T5-UI-08` 矢量图标配合，提供弹跳、脉冲、替换过渡与分层绘制顺序动效。
+- **图标符号动效（#24，Rev 2 补充）**：与 `T5-UI-08` 矢量图标配合，提供弹跳、脉冲、替换过渡（保留共享部件只过渡差异）、分层绘制顺序动效、**多色渲染模式**与**按数值控制绘制长度**（实现前核对 Apple 文档各效果最低 OS 门槛）。
+- **擦除与溶解转场预设（Rev 2）**：基于快照过渡（§8.2）+ 阈值蒙版提供线性、时钟扇形、光圈、百叶窗、方块溶解、灰度图擦除与 3D 卡片翻转预设（演示文稿与视频剪辑复用）。
+- **叠加式动画合成（Rev 2，低优）**：同一属性上多段动画结果相加（类似 Web Animations `composite: add`）。
 
 ### 8.5 形状变形（K, #27）
 
-- **1.0 内置**：圆角矩形与圆（以及平滑圆角系数）之间通过插值 `LnvSquircleRadii` 实现零顶点开销 SDF 变形。
+- **1.0 内置**：圆角矩形与圆（以及平滑圆角系数）之间通过插值 `LnvCornerShape` 实现零顶点开销 SDF 变形（`NULL` 视作直角）。
 - **开放评估（OQ-4）**：参数化圆角多边形变形（特征点映射 + 三次贝塞尔对齐，参考算法思路不抄代码）与 1.x 任意 SVG 路径变形。
 
 ---
@@ -565,17 +684,18 @@ OS 查询与变更监听：
 ### 9.4 `Lunivect::Ext::Lottie`（L, #9）
 
 - **定位**：可选构建模块（`LNV_ENABLE_EXT_LOTTIE`，默认关），纯 C17 编写，**输出为 Render2D 图元/图层绘制命令**（自然进入 D3D11/D3D12/Vulkan/Metal/GLES3 全后端 Golden）。
-- **1.0 支持子集**：形状层、矩形、椭圆、贝塞尔路径、纯色与线性/径向渐变填充及描边、变换关键帧与贝塞尔缓动、修剪路径（复用 §5.2）、不透明度、深度有限的预合成（precomp）。
-- **1.0 明确不支持**：表达式、文字层、Merge Paths、亮度遮罩、AE 特效、3D 图层。解析时遇到不支持项必须返回 `LNV_ERR_UNSUPPORTED`（不静默丢弃），并填写出错层索引/名称诊断。
-- **安全与已知漏洞教训**：针对开源实现 `rlottie` 2026 年公开的多起尺寸计算、整数溢出与越界漏洞（如 NVD 已收录的 `CVE-2026-49510` 整数溢出、`CVE-2026-49509` 越界读，以及 Ubuntu `USN-8559-1` / `USN-8559-2`），本模块强制：
+- **1.0 支持子集（Rev 2 按 airbnb 官方逐端共同基线扩大）**：形状层、Null/Solid 图层与 `parent` 变换链、矩形/椭圆/Polystar/贝塞尔路径、Repeater、纯色与线性/径向渐变填充及描边（含虚线描边与 Fill Rule）、变换关键帧、Hold 与空间贝塞尔插值、修剪路径（复用 §5.2）、路径逐点插值（复用 §2.3）、不透明度、Mask Add/Subtract/Intersect、Alpha 与反向 Alpha 轨道遮罩（顺带支持亮度遮罩）、内嵌图片（**禁止外部资源**）、Markers（按名称播放片段）、时间重映射 `tm` 与深度有限的预合成（precomp）。
+- **1.0 明确不支持**：表达式、文字层、Merge Paths、AE 特效、3D 图层。解析时遇到不支持项必须返回 `LNV_ERR_UNSUPPORTED`，并填写出错层索引/名称诊断。
+- **离线编译路径（Rev 2，对照 Qt `lottietoqml`）**：提供构建期工具将 Lottie JSON 编译为紧凑二进制描述，运行时可仅链接二进制播放器（不带 JSON 解析器，更小且攻击面更小，符合按需原则）；运行时 JSON 播放器作为可选开关保留。
+- **安全与已知漏洞教训**：针对开源实现 `rlottie` 2026 年公开漏洞（NVD `CVE-2026-49510` 整数溢出、`CVE-2026-49509` 越界读，Ubuntu `USN-8559-1` / `USN-8559-2`），本模块强制：
+  - `parent` 链与预合成 `refId` 环检测；隐藏图层仍参与 `parent` 和遮罩计算；`ind` 仅在本合成内唯一；
   - 硬上限：文件 `4 MiB`、JSON 深度 `32`、预合成递归深度 `8`、重复器实例总数 `256`、单层关键帧 `4096`、总路径点数 `65536`、画布尺寸 `4096×4096`；
-  - 所有数组/字节分配一律走 `lnv_mul_overflow_size` / `lnv_add_overflow_size`；
-  - 配备 `fuzz_lottie` 并纳入 CI fuzz 门禁。
-- **工作量重新估算**：解析器与数据模型 ~1,100 行 + 关键帧/缓动插值 ~600 行 + Render2D 桥接与修剪/预合成 ~900 行 + 单测/Golden/fuzz ~1,000 行，合计约 **3,000–4,200 行 C17**，约 **1.2–1.5 人月**。
+  - 所有数组/字节分配一律走 `lnv_mul_overflow_size` / `lnv_add_overflow_size`；配备 `fuzz_lottie` 并纳入 CI fuzz 门禁。
+- **工作量重新估算（Rev 2）**：扩展子集与离线编译器合计约 **6–9 人周**。
 
-### 9.5 `Lunivect::Ext::Svg` 边界（#23）
+### 9.5 `Lunivect::Ext::Svg` 边界与矢量导出兜底（#23，Rev 2）
 
-静态 SVG 子集导入（路径、基础形状、变换、渐变、裁剪、蒙版、透明度、描边）**建议另开独立 RFC**（复用 §2.3 路径运算），本 RFC 明确其边界：禁用脚本、禁用外部实体与外部 URI（防 XXE/SSRF）、不支持 SMIL 动画，必须配备 `fuzz_svg` 与资源上限。
+静态 SVG 子集导入（路径、基础形状、变换、渐变、裁剪、蒙版、透明度、描边）**建议另开独立 RFC**（复用 §2.3 路径运算），同样提供“离线编译 + 可选运行时解析”双路径；禁用脚本、禁用外部实体与外部 URI（防 XXE/SSRF）、不支持 SMIL 动画，XML 不用 `libxml2`（自研小解析器或 Expat MIT，写 ADR），配备 `fuzz_svg` 与资源上限。**导出到 PDF/SVG 时的效果处理**：背景模糊、角度渐变、复杂混合等 GPU 效果导出矢量文件时按区域栅格化兜底（实现归将来 `Ext::Pdf`）。
 
 ---
 
