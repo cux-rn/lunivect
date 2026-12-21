@@ -171,16 +171,16 @@ static void test_text_wrap_max_lines_engine_and_zero_alloc(void)
        without system font discovery yet (macOS/Android), while still wrapping words where fonts exist. */
     LNV_CHECK_OK(lnv_node_set_string(ui, t_wrap, LNV_PROP_TEXT,
                                      "The quick brown fox jumps over the lazy dog\nSecond line of wrapped text"));
-    LNV_CHECK_OK(lnv_node_set_enum(ui, t_wrap, LNV_PROP_TEXT_WRAP, 1u)); /* word */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, t_wrap, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_WORD));
 
     LNV_CHECK_OK(lnv_node_set_string(ui, t_cap, LNV_PROP_TEXT,
                                      "The quick brown fox jumps over the lazy dog\nSecond line of wrapped text"));
-    LNV_CHECK_OK(lnv_node_set_enum(ui, t_cap, LNV_PROP_TEXT_WRAP, 1u));
-    LNV_CHECK_OK(lnv_node_set_enum(ui, t_cap, LNV_PROP_TEXT_OVERFLOW, 1u)); /* ellipsis */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, t_cap, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_WORD));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, t_cap, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS));
     LNV_CHECK_OK(lnv_node_set_int(ui, t_cap, LNV_PROP_MAX_LINES, 1));
 
     LNV_CHECK_OK(lnv_node_set_string(ui, t_nowrap, LNV_PROP_TEXT, "Short"));
-    LNV_CHECK_OK(lnv_node_set_enum(ui, t_nowrap, LNV_PROP_TEXT_WRAP, 0u)); /* none */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, t_nowrap, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE));
 
     wb_step(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
     b_wrap = lnv_node_bounds(ui, t_wrap);

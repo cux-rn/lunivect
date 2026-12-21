@@ -5601,6 +5601,26 @@
       "header": "lunivect/ui_widgets.h",
       "value": "21u"
     },
+    "LNV_PROP_CROSS_ALIGN_BASELINE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "4u"
+    },
+    "LNV_PROP_CROSS_ALIGN_CENTER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_CROSS_ALIGN_END": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_CROSS_ALIGN_START": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_CROSS_ALIGN_STRETCH": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
     "LNV_PROP_CURSOR": {
       "header": "lunivect/ui_widgets.h",
       "value": "22u"
@@ -5620,6 +5640,26 @@
     "LNV_PROP_DOCK_SIDE": {
       "header": "lunivect/ui_widgets.h",
       "value": "5u"
+    },
+    "LNV_PROP_DOCK_SIDE_BOTTOM": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_DOCK_SIDE_FILL": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "4u"
+    },
+    "LNV_PROP_DOCK_SIDE_LEFT": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_DOCK_SIDE_RIGHT": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_DOCK_SIDE_TOP": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
     },
     "LNV_PROP_DURATION_MS": {
       "header": "lunivect/ui_widgets.h",
@@ -5648,6 +5688,26 @@
     "LNV_PROP_FIT": {
       "header": "lunivect/ui_widgets.h",
       "value": "25u"
+    },
+    "LNV_PROP_FIT_CONTAIN": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_FIT_COVER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_FIT_FILL": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_FIT_NONE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_FIT_SCALE_DOWN": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "4u"
     },
     "LNV_PROP_FOCUSABLE": {
       "header": "lunivect/ui_widgets.h",
@@ -5717,6 +5777,22 @@
       "header": "lunivect/ui_widgets.h",
       "value": "35u"
     },
+    "LNV_PROP_H_ALIGN_CENTER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_H_ALIGN_END": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_H_ALIGN_START": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_H_ALIGN_STRETCH": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
     "LNV_PROP_ICON_NAME": {
       "header": "lunivect/ui_widgets.h",
       "value": "38u"
@@ -5760,6 +5836,30 @@
     "LNV_PROP_MAIN_ALIGN": {
       "header": "lunivect/ui_widgets.h",
       "value": "44u"
+    },
+    "LNV_PROP_MAIN_ALIGN_CENTER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_MAIN_ALIGN_END": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_MAIN_ALIGN_SPACE_AROUND": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "4u"
+    },
+    "LNV_PROP_MAIN_ALIGN_SPACE_BETWEEN": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_MAIN_ALIGN_SPACE_EVENLY": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "5u"
+    },
+    "LNV_PROP_MAIN_ALIGN_START": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
     },
     "LNV_PROP_MARGIN": {
       "header": "lunivect/ui_widgets.h",
@@ -5837,6 +5937,14 @@
       "header": "lunivect/ui_widgets.h",
       "value": "56u"
     },
+    "LNV_PROP_ORIENTATION_HORIZONTAL": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_ORIENTATION_VERTICAL": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
     "LNV_PROP_OVERSCAN": {
       "header": "lunivect/ui_widgets.h",
       "value": "95u"
@@ -5856,6 +5964,22 @@
     "LNV_PROP_PLACEMENT": {
       "header": "lunivect/ui_widgets.h",
       "value": "132u"
+    },
+    "LNV_PROP_PLACEMENT_BOTTOM_CENTER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_PLACEMENT_BOTTOM_RIGHT": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_PLACEMENT_TOP_CENTER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_PLACEMENT_TOP_RIGHT": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
     },
     "LNV_PROP_READ_ONLY": {
       "header": "lunivect/ui_widgets.h",
@@ -5877,9 +6001,29 @@
       "header": "lunivect/ui_widgets.h",
       "value": "115u"
     },
+    "LNV_PROP_SAMPLING_LINEAR": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_SAMPLING_NEAREST": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
     "LNV_PROP_SCROLL_BAR_VISIBILITY": {
       "header": "lunivect/ui_widgets.h",
       "value": "96u"
+    },
+    "LNV_PROP_SCROLL_BAR_VISIBILITY_ALWAYS": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_SCROLL_BAR_VISIBILITY_NEVER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
     },
     "LNV_PROP_SCROLL_OFFSET": {
       "header": "lunivect/ui_widgets.h",
@@ -5889,9 +6033,33 @@
       "header": "lunivect/ui_widgets.h",
       "value": "64u"
     },
+    "LNV_PROP_SCROLL_X_ALWAYS": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_SCROLL_X_AUTO": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_SCROLL_X_NONE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
     "LNV_PROP_SCROLL_Y": {
       "header": "lunivect/ui_widgets.h",
       "value": "65u"
+    },
+    "LNV_PROP_SCROLL_Y_ALWAYS": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_SCROLL_Y_AUTO": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_SCROLL_Y_NONE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
     },
     "LNV_PROP_SELECTABLE": {
       "header": "lunivect/ui_widgets.h",
@@ -5904,6 +6072,18 @@
     "LNV_PROP_SELECTION_MODE": {
       "header": "lunivect/ui_widgets.h",
       "value": "97u"
+    },
+    "LNV_PROP_SELECTION_MODE_MULTIPLE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_SELECTION_MODE_NONE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_SELECTION_MODE_SINGLE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
     },
     "LNV_PROP_SEVERITY": {
       "header": "lunivect/ui_widgets.h",
@@ -5989,6 +6169,22 @@
       "header": "lunivect/ui_widgets.h",
       "value": "111u"
     },
+    "LNV_PROP_TAB_BAR_ALIGNMENT_CENTER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_TAB_BAR_ALIGNMENT_END": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_TAB_BAR_ALIGNMENT_START": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_TAB_BAR_ALIGNMENT_STRETCH": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
     "LNV_PROP_TAB_BAR_HEIGHT": {
       "header": "lunivect/ui_widgets.h",
       "value": "144u"
@@ -6001,9 +6197,33 @@
       "header": "lunivect/ui_widgets.h",
       "value": "112u"
     },
+    "LNV_PROP_TAB_OVERFLOW_SCROLL": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_TAB_OVERFLOW_SHRINK": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
     "LNV_PROP_TAB_PLACEMENT": {
       "header": "lunivect/ui_widgets.h",
       "value": "113u"
+    },
+    "LNV_PROP_TAB_PLACEMENT_BOTTOM": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_TAB_PLACEMENT_END": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_TAB_PLACEMENT_START": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_TAB_PLACEMENT_TOP": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
     },
     "LNV_PROP_TAB_SIZE": {
       "header": "lunivect/ui_widgets.h",
@@ -6069,13 +6289,57 @@
       "header": "lunivect/ui_widgets.h",
       "value": "81u"
     },
+    "LNV_PROP_VARIANT_DANGER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_VARIANT_GHOST": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_VARIANT_PRIMARY": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_VARIANT_SECONDARY": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
     "LNV_PROP_VISIBILITY": {
       "header": "lunivect/ui_widgets.h",
       "value": "82u"
     },
+    "LNV_PROP_VISIBILITY_COLLAPSED": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_VISIBILITY_HIDDEN": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_VISIBILITY_VISIBLE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
     "LNV_PROP_V_ALIGN": {
       "header": "lunivect/ui_widgets.h",
       "value": "79u"
+    },
+    "LNV_PROP_V_ALIGN_CENTER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_V_ALIGN_END": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_V_ALIGN_START": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_V_ALIGN_STRETCH": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
     },
     "LNV_PROP_WIDTH": {
       "header": "lunivect/ui_widgets.h",

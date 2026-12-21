@@ -1090,6 +1090,20 @@ WIDGET_REG_GROUPS = {
     "TableView": "LNV_WIDGETS_PRO", "PropertyGrid": "LNV_WIDGETS_PRO", "DockSpace": "LNV_WIDGETS_PRO",
 }
 
+# Enum properties whose ordinals match an existing public C enum; reuse those constants directly
+# instead of generating duplicate LNV_PROP_<NAME>_<VALUE> macros (one concept = one constant set).
+ENUM_PROP_REUSED_C_TYPES = {
+    "accessibleLiveRegion": "LnvLiveRegion",
+    "cursor": "LnvSystemCursor",
+    "direction": "LnvTextDirection",
+    "fontStyle": "LnvFontStyle",
+    "severity": "LnvToastSeverity (ui_pro.h)",
+    "textAlign": "LnvTextAlign",
+    "textOverflow": "LnvTextOverflow",
+    "textWrap": "LnvTextWrap",
+    "windowChrome": "LnvWindowHit",
+}
+
 
 def gen_ui_widgets_h(model):
     ids = model["ids"]
@@ -1125,18 +1139,22 @@ def gen_ui_widgets_h(model):
         comment = ""
         if p is not None:
             owners = ", ".join(sorted(set(p.get("_owners") or [p["_owner"]])))
-            comment = f" /* {p['type']} · {owners} */"
+            reused = ENUM_PROP_REUSED_C_TYPES.get(name)
+            if reused:
+                comment = f" /* {p['type']} · {owners}; values: {reused} */"
+            else:
+                comment = f" /* {p['type']} · {owners} */"
         lines.append(f"#define LNV_PROP_{to_upper_snake(name)} {ids['properties'][name]}u{comment}")
     enum_props = [
         (name, model["properties"][name])
         for name in sorted(model["properties"])
-        if model["properties"][name]["type"] == "Enum"
+        if model["properties"][name]["type"] == "Enum" and name not in ENUM_PROP_REUSED_C_TYPES
     ]
     if enum_props:
         lines += [
             "",
             "/* ==== Built-in enum property values ======================================================== */",
-            "/* Prefixed with LNV_PROP_ to avoid colliding with text.h (e.g. LNV_TEXT_ALIGN_CENTER differs). */",
+            "/* Properties backed by existing C enums (see trailing comment above) reuse those constants. */",
             "",
         ]
         for name, p in enum_props:

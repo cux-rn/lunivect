@@ -4807,15 +4807,15 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_COMMAND 19u /* CommandRef · Button, MenuItem */
 #define LNV_PROP_CORNER_RADIUS 20u /* CornerRadii · Control */
 #define LNV_PROP_CROSS_ALIGN 21u /* Enum · Column, Row */
-#define LNV_PROP_CURSOR 22u /* Enum · Node */
-#define LNV_PROP_DIRECTION 23u /* Enum · Node */
+#define LNV_PROP_CURSOR 22u /* Enum · Node; values: LnvSystemCursor */
+#define LNV_PROP_DIRECTION 23u /* Enum · Node; values: LnvTextDirection */
 #define LNV_PROP_ENABLED 24u /* Bool · Node */
 #define LNV_PROP_FIT 25u /* Enum · Image, VideoView */
 #define LNV_PROP_FOCUS_SCOPE 26u /* Bool · Node */
 #define LNV_PROP_FOCUSABLE 27u /* Bool · Node */
 #define LNV_PROP_FONT_FAMILY 28u /* String · Control */
 #define LNV_PROP_FONT_SIZE 29u /* Float · Control */
-#define LNV_PROP_FONT_STYLE 30u /* Enum · Control */
+#define LNV_PROP_FONT_STYLE 30u /* Enum · Control; values: LnvFontStyle */
 #define LNV_PROP_FONT_WEIGHT 31u /* Int32 · Control */
 #define LNV_PROP_FOREGROUND 32u /* Color · Control */
 #define LNV_PROP_GAP 33u /* Float · Column, ListView, Row */
@@ -4856,9 +4856,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_STEP 68u /* Float · Slider, SpinBox */
 #define LNV_PROP_TAB_INDEX 69u /* Int32 · Node */
 #define LNV_PROP_TEXT 70u /* String · Button, CheckBox, ComboBox, MenuItem, RadioButton, Switch, Text, TextArea, TextField, Tooltip */
-#define LNV_PROP_TEXT_ALIGN 71u /* Enum · Text */
-#define LNV_PROP_TEXT_OVERFLOW 72u /* Enum · Text */
-#define LNV_PROP_TEXT_WRAP 73u /* Enum · Text */
+#define LNV_PROP_TEXT_ALIGN 71u /* Enum · Text; values: LnvTextAlign */
+#define LNV_PROP_TEXT_OVERFLOW 72u /* Enum · Text; values: LnvTextOverflow */
+#define LNV_PROP_TEXT_WRAP 73u /* Enum · Text; values: LnvTextWrap */
 #define LNV_PROP_TINT 74u /* Color · Image, VideoView */
 #define LNV_PROP_TITLE 75u /* String · Dialog, Window */
 #define LNV_PROP_TOOL_TIP 76u /* String · Node */
@@ -4869,7 +4869,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_VARIANT 81u /* Enum · Button */
 #define LNV_PROP_VISIBILITY 82u /* Enum · Node */
 #define LNV_PROP_WIDTH 83u /* Length · Node */
-#define LNV_PROP_WINDOW_CHROME 84u /* Enum · Node */
+#define LNV_PROP_WINDOW_CHROME 84u /* Enum · Node; values: LnvWindowHit */
 #define LNV_PROP_WRAP 85u /* Bool · Column, Row */
 #define LNV_PROP_Z_INDEX 86u /* Int32 · Node */
 #define LNV_PROP_SPLIT_VIEW_COLLAPSED 87u /* Bool · SplitView */
@@ -4899,7 +4899,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TAB_BAR_ALIGNMENT 111u /* Enum · TabView */
 #define LNV_PROP_TAB_OVERFLOW 112u /* Enum · TabView */
 #define LNV_PROP_TAB_PLACEMENT 113u /* Enum · TabView */
-#define LNV_PROP_ACCESSIBLE_LIVE_REGION 114u /* Enum · Control */
+#define LNV_PROP_ACCESSIBLE_LIVE_REGION 114u /* Enum · Control; values: LnvLiveRegion */
 #define LNV_PROP_SAMPLING 115u /* Enum · VideoView */
 #define LNV_PROP_SHOW_SUBTITLES 116u /* Bool · VideoView */
 #define LNV_PROP_SUBTITLE_FONT_SIZE 117u /* Float · VideoView */
@@ -4918,7 +4918,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MAX_VISIBLE 130u /* Int32 · Toast */
 #define LNV_PROP_OPEN 131u /* Bool · ComboBox */
 #define LNV_PROP_PLACEMENT 132u /* Enum · Toast */
-#define LNV_PROP_SEVERITY 133u /* Enum · Toast */
+#define LNV_PROP_SEVERITY 133u /* Enum · Toast; values: LnvToastSeverity (ui_pro.h) */
 #define LNV_PROP_DECIMALS 134u /* Int32 · SpinBox */
 #define LNV_PROP_HEADER_HEIGHT 135u /* Float · TableView */
 #define LNV_PROP_INDENT 136u /* Float · TreeView */
@@ -4940,38 +4940,16 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_DOCK_SIDE_RIGHT 2u
 #define LNV_PROP_DOCK_SIDE_BOTTOM 3u
 #define LNV_PROP_DOCK_SIDE_FILL 4u
-#define LNV_PROP_ACCESSIBLE_LIVE_REGION_OFF 0u
-#define LNV_PROP_ACCESSIBLE_LIVE_REGION_POLITE 1u
-#define LNV_PROP_ACCESSIBLE_LIVE_REGION_ASSERTIVE 2u
 #define LNV_PROP_CROSS_ALIGN_STRETCH 0u
 #define LNV_PROP_CROSS_ALIGN_START 1u
 #define LNV_PROP_CROSS_ALIGN_CENTER 2u
 #define LNV_PROP_CROSS_ALIGN_END 3u
 #define LNV_PROP_CROSS_ALIGN_BASELINE 4u
-#define LNV_PROP_CURSOR_DEFAULT 0u
-#define LNV_PROP_CURSOR_TEXT 1u
-#define LNV_PROP_CURSOR_WAIT 2u
-#define LNV_PROP_CURSOR_CROSSHAIR 3u
-#define LNV_PROP_CURSOR_PROGRESS 4u
-#define LNV_PROP_CURSOR_RESIZE_NWSE 5u
-#define LNV_PROP_CURSOR_RESIZE_NESW 6u
-#define LNV_PROP_CURSOR_RESIZE_EW 7u
-#define LNV_PROP_CURSOR_RESIZE_NS 8u
-#define LNV_PROP_CURSOR_MOVE 9u
-#define LNV_PROP_CURSOR_NOT_ALLOWED 10u
-#define LNV_PROP_CURSOR_POINTER 11u
-#define LNV_PROP_CURSOR_HIDDEN 12u
-#define LNV_PROP_DIRECTION_INHERIT 0u
-#define LNV_PROP_DIRECTION_LTR 1u
-#define LNV_PROP_DIRECTION_RTL 2u
 #define LNV_PROP_FIT_CONTAIN 0u
 #define LNV_PROP_FIT_COVER 1u
 #define LNV_PROP_FIT_FILL 2u
 #define LNV_PROP_FIT_NONE 3u
 #define LNV_PROP_FIT_SCALE_DOWN 4u
-#define LNV_PROP_FONT_STYLE_NORMAL 0u
-#define LNV_PROP_FONT_STYLE_ITALIC 1u
-#define LNV_PROP_FONT_STYLE_OBLIQUE 2u
 #define LNV_PROP_H_ALIGN_STRETCH 0u
 #define LNV_PROP_H_ALIGN_START 1u
 #define LNV_PROP_H_ALIGN_CENTER 2u
@@ -5002,10 +4980,6 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_SELECTION_MODE_NONE 0u
 #define LNV_PROP_SELECTION_MODE_SINGLE 1u
 #define LNV_PROP_SELECTION_MODE_MULTIPLE 2u
-#define LNV_PROP_SEVERITY_INFO 0u
-#define LNV_PROP_SEVERITY_SUCCESS 1u
-#define LNV_PROP_SEVERITY_WARNING 2u
-#define LNV_PROP_SEVERITY_ERROR 3u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_START 0u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_CENTER 1u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_END 2u
@@ -5016,15 +4990,6 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TAB_PLACEMENT_BOTTOM 1u
 #define LNV_PROP_TAB_PLACEMENT_START 2u
 #define LNV_PROP_TAB_PLACEMENT_END 3u
-#define LNV_PROP_TEXT_ALIGN_START 0u
-#define LNV_PROP_TEXT_ALIGN_CENTER 1u
-#define LNV_PROP_TEXT_ALIGN_END 2u
-#define LNV_PROP_TEXT_ALIGN_JUSTIFY 3u
-#define LNV_PROP_TEXT_OVERFLOW_CLIP 0u
-#define LNV_PROP_TEXT_OVERFLOW_ELLIPSIS 1u
-#define LNV_PROP_TEXT_WRAP_NONE 0u
-#define LNV_PROP_TEXT_WRAP_WORD 1u
-#define LNV_PROP_TEXT_WRAP_CHARACTER 2u
 #define LNV_PROP_V_ALIGN_STRETCH 0u
 #define LNV_PROP_V_ALIGN_START 1u
 #define LNV_PROP_V_ALIGN_CENTER 2u
@@ -5036,11 +5001,6 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_VISIBILITY_VISIBLE 0u
 #define LNV_PROP_VISIBILITY_HIDDEN 1u
 #define LNV_PROP_VISIBILITY_COLLAPSED 2u
-#define LNV_PROP_WINDOW_CHROME_NONE 0u
-#define LNV_PROP_WINDOW_CHROME_CAPTION 1u
-#define LNV_PROP_WINDOW_CHROME_MINIMIZE 2u
-#define LNV_PROP_WINDOW_CHROME_MAXIMIZE 3u
-#define LNV_PROP_WINDOW_CHROME_CLOSE 4u
 ```
 
 ### Built-in widget event IDs

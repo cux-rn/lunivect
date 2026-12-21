@@ -14,10 +14,22 @@
    - `TreeView`：`onSelectionChange` 传 `LnvListSelectionEventArgs{visible_index_or_NO_INDEX, selected_count}`，`onItemActivate`（Enter）传 `LnvListItemEventArgs{visible_index, node_id}`。
    - `metadata/widgets/TableView.json`、`TreeView.json`、`MenuItem.json` 同步声明 `args` 与准确说明（如 Enter 激活、`command` 自动同步快捷键文本）。
    - `metagen.py`：`events.schema.json` 新增 `argsByWidget`；`docs/api/widgets/<Widget>.md` 事件表新增 `Args` 列；`docs/api/widgets/README.md` 与 `SKILL.md` §9 新增注册组列（修复 `Tooltip` 大小写映射）。
-2. **`ui_widgets.h` 枚举值常量与属性尾注释**：
-   - 每个 `LNV_PROP_*` 尾注 `/* <Type> · <Owner1>, <Owner2> */`（解决 `TreeView` 误用 `rowHeight` 之类问题）。
-   - 为全部 27 个枚举属性生成 `LNV_PROP_<FULL_PROP>_<VALUE>` 常量（106 个唯一宏，0 冲突）。
-   - **命名说明（待架构确认）**：未采用裸 `LNV_<PROP>_<VALUE>`，原因是 `include/lunivect/text.h` 已存在 `LNV_TEXT_ALIGN_*`（`END=1, CENTER=4`）与 `LNV_TEXT_WRAP_*`（`WORD=0, CHAR=1, NONE=2`），与 `Text` 控件属性序（`textAlign`: `center=1, end=2, justify=3`；`textWrap`: `none=0, word=1, character=2`）**数值不同**，且 `LNV_CURSOR_*`/`LNV_FONT_STYLE_*`/`LNV_TEXT_OVERFLOW_*` 亦重名。统一使用 `LNV_PROP_` 前缀与属性宏保持一致并彻底避免宏重定义。未提前刷新 `specs/abi-1.0.json`，待审定前缀后同步。
+2. **`ui_widgets.h` 枚举值常量、既有 C 枚举对齐与属性尾注释（裁定 1 定案）**：
+   - 每个 `LNV_PROP_*` 尾注 `/* <Type> · <Owner1>, <Owner2> */`；与既有公共 C 枚举同概念的 9 个属性追加 `; values: <EnumType>` 并直接复用既有常量，不再重复生成 `LNV_PROP_*_<VALUE>`。
+   - 已核对持久化格式：`specs/lnvlb-format.md:71` 的 `VALP` `7 (ENUM)` 存储 `u32 value_name_str_idx`（按值名重映射，不存序数），`DockSpace` JSON 亦无文本枚举序数，调整冻结前序数安全。
+   - 9 个复用既有 C 枚举的属性对照表（其余 18 个无对应 C 枚举的枚举属性继续生成 `LNV_PROP_<FULL_PROP>_<VALUE>`）：
+     | 属性 | 复用 C 枚举（头文件） | 对齐/别名说明 |
+     |---|---|---|
+     | `accessibleLiveRegion` | `LnvLiveRegion`（`ui.h`：`LNV_LIVE_OFF=0..ASSERTIVE=2`） | 原已对齐 |
+     | `cursor` | `LnvSystemCursor`（`core/event.h`：`LNV_CURSOR_DEFAULT=0..HIDDEN=12`） | 原已对齐 |
+     | `direction` | `LnvTextDirection`（`text.h`：`AUTO=0, LTR=1, RTL=2`） | `inherit=0` 为 `AUTO` 语义别名 |
+     | `fontStyle` | `LnvFontStyle`（`text.h`：`NORMAL=0, ITALIC=1, OBLIQUE=2`） | 原已对齐 |
+     | `severity` | `LnvToastSeverity`（`ui_pro.h`：`LNV_TOAST_INFO=0..ERROR=3`） | 原已对齐；`ui_widgets.h` 仅写尾注不反向 `#include ui_pro.h` |
+     | `textAlign` | `LnvTextAlign`（`text.h`：`START=0, END=1, LEFT=2, RIGHT=3, CENTER=4`） | **已重排** `Text.json`：`left=2, right=3, center=4, justify=5`（`text.h` 无 `JUSTIFY`，`widget_basic.c` 暂回退 `START`）；`LnvUiTextParams_` 内部序数保持不变以保护 `memset` 默认值 |
+     | `textOverflow` | `LnvTextOverflow`（`text.h`：`CLIP=0, ELLIPSIS=1`） | 原已对齐 |
+     | `textWrap` | `LnvTextWrap`（`text.h`：`WORD=0, CHAR=1, NONE=2`） | **已重排** `Text.json`；`widget_basic.c` 转为 `LnvUiTextParams_` 内部序数 |
+     | `windowChrome` | `LnvWindowHit`（`core/event.h`：`CLIENT=0..CLOSE=4`） | `none=0` 为 `CLIENT` 语义别名 |
+   - 已运行 `python tools/checks/check_abi.py --update-additive` 刷新 `specs/abi-1.0.json`（`+0 functions, +66 constants`，仅含 18 个未对齐枚举属性的 `LNV_PROP_*_<VALUE>`）。
 3. **`tools/metagen/skill_rules.md` 与 `SKILL.md`**：
    - 删除过时的 "`TreeView` 未实现" 行，标明 `MenuBar`/`ToolBar`/`StatusBar` 属 `RFC-0028`（`T5-WB-02`–`03`，尚未实现）。
    - 写明 `LNV_WIDGETS_PRO`（9 个控件）与 `#include "lunivect/ui_pro.h"`、菜单 `LNV_PROP_COMMAND` 自动同步快捷键。
@@ -44,11 +56,11 @@
 已在本机五套构建配置与 Python 守卫套件上验证通过（含修复前失败复现）：
 
 - **修复前复现**：`win-msvc-debug` 运行 `ui.pro.table_and_tree_event_args` 失败 18 项断言（`sel_had_args` / `act_had_args` 等为 `NULL`/0）。
-- **静态与生成物检查**：`python tools/checks/test_check_repo.py`（47/47，含新增 `test_desc_defaults_rule`）、`python tools/checks/test_check_abi.py`（9/9）、`python tools/checks/check_abi.py --check`（0 破坏性变更、0 反向引用）、`python tools/known_issues.py check`（262 条）、`python tools/metagen/test_metagen.py`（ALL METAGEN TESTS PASSED）；`check_repo.py` 规则 1–18 仅本机缺 `LNV_DXC`/`LNV_SPIRV_CROSS` 的 9 项着色器生成器待 CI 核验。
-- **`win-msvc-debug`**（MSVC 19.44 `/WX`）：`ui.pro.`（66/66，含 `table_and_tree_event_args`）、`lnv_header_cpp`、`lnv_abi_layout_c`、`lnv_abi_layout_cpp`、`lnv_all_cpp_unity`、`lnv_skill_examples`（7/7）通过。
-- **`win-clang-debug`**（clang-cl 21.1 `-Wpedantic -Wshadow -Wconversion -Wcast-qual -Wformat=2 -Wundef -Wnull-dereference -Werror`）：`ui.pro.table_and_tree_event_args`、`lnv_header_cpp`、`lnv_abi_layout_c`、`lnv_abi_layout_cpp`、`lnv_all_cpp_unity`、`lnv_skill_examples`（7/7）通过。
-- **WSL `linux-gcc-release`**（GCC 13.3 `-Werror`）：`ui.pro.`（66/66）、`lnv_header_cpp`、`lnv_abi_layout_c`、`lnv_abi_layout_cpp`、`lnv_all_cpp_unity`、`lnv_skill_examples` 通过。
+- **静态与生成物检查**：`python tools/checks/test_check_repo.py`（47/47，含新增 `test_desc_defaults_rule`）、`python tools/checks/test_check_abi.py`（9/9）、`python tools/checks/check_abi.py --check`（0 破坏性变更、0 反向引用；已 `--update-additive` 增加 66 个未对齐枚举常量）、`python tools/known_issues.py check`（262 条）、`python tools/metagen/test_metagen.py`（ALL METAGEN TESTS PASSED）；`check_repo.py` 规则 1–18 仅本机缺 `LNV_DXC`/`LNV_SPIRV_CROSS` 的 9 项着色器生成器待 CI 核验。
+- **`win-msvc-debug`**（MSVC 19.44 `/WX`）：`ui.widgets.basic.`（5/5）、`ui.pro.`（66/66，含 `table_and_tree_event_args`）、`lnv_layout_sema_tests`（12/12）、`lnv_layout_runtime_tests`（19/19）、`lunivect-gallery`、`lnv_header_cpp`、`lnv_abi_layout_c`、`lnv_abi_layout_cpp`、`lnv_all_cpp_unity`、`lnv_skill_examples`（7/7）通过。
+- **`win-clang-debug`**（clang-cl 21.1 `-Wpedantic -Wshadow -Wconversion -Wcast-qual -Wformat=2 -Wundef -Wnull-dereference -Werror`）：`ui.widgets.basic.`（5/5）、`ui.pro.table_and_tree_event_args`、`lnv_layout_sema_tests`（12/12）、`lnv_layout_runtime_tests`（19/19）、`lunivect-gallery`、`lnv_header_cpp`、`lnv_abi_layout_c`、`lnv_abi_layout_cpp`、`lnv_all_cpp_unity`、`lnv_skill_examples`（7/7）通过。
+- **WSL `linux-gcc-release`**（GCC 13.3 `-Werror`）：`ui.widgets.basic.`（5/5）、`ui.pro.`（66/66）、`lnv_layout_sema_tests`（12/12）、`lnv_layout_runtime_tests`（19/19）、`lunivect-gallery`、`lnv_header_cpp`、`lnv_abi_layout_c`、`lnv_abi_layout_cpp`、`lnv_all_cpp_unity`、`lnv_skill_examples` 通过。
 - **WSL `linux-clang-debug`**（Clang 18.1 `-Werror`）：`lnv_amal_full`、`lnv_amal_full_cpp`（零 `-Wunused-function`）、`lnv_skill_examples`、`ui.pro.table_and_tree_event_args` 通过。
-- **WSL `linux-clang-asan`**（Clang 18.1 ASan/LSan/UBSan `-Werror`，预加载 `libvulkan_lvp.so`）：`ui.pro.`（66/66，0 泄漏）通过。
+- **WSL `linux-clang-asan`**（Clang 18.1 ASan/LSan/UBSan `-Werror`，预加载 `libvulkan_lvp.so`）：`ui.widgets.basic.`（5/5）、`ui.pro.`（66/66）、`lnv_layout_runtime_tests`（19/19，0 泄漏）通过。
 
 未在 macOS / Android 上本地测试。

@@ -433,8 +433,8 @@ Source: `include/lunivect/core/base.h`
 - Summary: Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering.
 - Own properties:
   - `text` (`LNV_PROP_TEXT`): `String` default=`""` [flags=bindable] — UTF-8 text content.
-  - `textAlign` (`LNV_PROP_TEXT_ALIGN`): `Enum` default=`"start"` [values=start/center/end/justify; flags=bindable] — Horizontal text alignment.
-  - `textWrap` (`LNV_PROP_TEXT_WRAP`): `Enum` default=`"word"` [values=none/word/character; flags=bindable] — Line wrapping policy.
+  - `textAlign` (`LNV_PROP_TEXT_ALIGN`): `Enum` default=`"start"` [values=start/end/left/right/center/justify; flags=bindable] — Horizontal text alignment (matches LnvTextAlign: 0=start, 1=end, 2=left, 3=right, 4=center; 5=justify falls back to start until justified layout ships).
+  - `textWrap` (`LNV_PROP_TEXT_WRAP`): `Enum` default=`"word"` [values=word/character/none; flags=bindable] — Line wrapping policy (matches LnvTextWrap: 0=word, 1=character, 2=none).
   - `textOverflow` (`LNV_PROP_TEXT_OVERFLOW`): `Enum` default=`"clip"` [values=clip/ellipsis; flags=bindable] — Overflow handling when text exceeds bounds or maxLines.
   - `maxLines` (`LNV_PROP_MAX_LINES`): `Int32` default=`0` [min=0; flags=bindable] — Maximum number of lines (0 = unlimited).
   - `lineHeight` (`LNV_PROP_LINE_HEIGHT`): `Float` default=`0.0` [min=0.0; flags=bindable] — Line height multiplier (0 = font metrics default).

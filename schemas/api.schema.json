@@ -19666,24 +19666,6 @@
           "stability": "stable"
         },
         {
-          "name": "LNV_PROP_ACCESSIBLE_LIVE_REGION_OFF",
-          "header": "lunivect/ui_widgets.h",
-          "value": "0u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_ACCESSIBLE_LIVE_REGION_POLITE",
-          "header": "lunivect/ui_widgets.h",
-          "value": "1u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_ACCESSIBLE_LIVE_REGION_ASSERTIVE",
-          "header": "lunivect/ui_widgets.h",
-          "value": "2u",
-          "stability": "stable"
-        },
-        {
           "name": "LNV_PROP_CROSS_ALIGN_STRETCH",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -19714,102 +19696,6 @@
           "stability": "stable"
         },
         {
-          "name": "LNV_PROP_CURSOR_DEFAULT",
-          "header": "lunivect/ui_widgets.h",
-          "value": "0u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_CURSOR_TEXT",
-          "header": "lunivect/ui_widgets.h",
-          "value": "1u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_CURSOR_WAIT",
-          "header": "lunivect/ui_widgets.h",
-          "value": "2u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_CURSOR_CROSSHAIR",
-          "header": "lunivect/ui_widgets.h",
-          "value": "3u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_CURSOR_PROGRESS",
-          "header": "lunivect/ui_widgets.h",
-          "value": "4u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_CURSOR_RESIZE_NWSE",
-          "header": "lunivect/ui_widgets.h",
-          "value": "5u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_CURSOR_RESIZE_NESW",
-          "header": "lunivect/ui_widgets.h",
-          "value": "6u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_CURSOR_RESIZE_EW",
-          "header": "lunivect/ui_widgets.h",
-          "value": "7u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_CURSOR_RESIZE_NS",
-          "header": "lunivect/ui_widgets.h",
-          "value": "8u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_CURSOR_MOVE",
-          "header": "lunivect/ui_widgets.h",
-          "value": "9u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_CURSOR_NOT_ALLOWED",
-          "header": "lunivect/ui_widgets.h",
-          "value": "10u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_CURSOR_POINTER",
-          "header": "lunivect/ui_widgets.h",
-          "value": "11u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_CURSOR_HIDDEN",
-          "header": "lunivect/ui_widgets.h",
-          "value": "12u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_DIRECTION_INHERIT",
-          "header": "lunivect/ui_widgets.h",
-          "value": "0u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_DIRECTION_LTR",
-          "header": "lunivect/ui_widgets.h",
-          "value": "1u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_DIRECTION_RTL",
-          "header": "lunivect/ui_widgets.h",
-          "value": "2u",
-          "stability": "stable"
-        },
-        {
           "name": "LNV_PROP_FIT_CONTAIN",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -19837,24 +19723,6 @@
           "name": "LNV_PROP_FIT_SCALE_DOWN",
           "header": "lunivect/ui_widgets.h",
           "value": "4u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_FONT_STYLE_NORMAL",
-          "header": "lunivect/ui_widgets.h",
-          "value": "0u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_FONT_STYLE_ITALIC",
-          "header": "lunivect/ui_widgets.h",
-          "value": "1u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_FONT_STYLE_OBLIQUE",
-          "header": "lunivect/ui_widgets.h",
-          "value": "2u",
           "stability": "stable"
         },
         {
@@ -20038,30 +19906,6 @@
           "stability": "stable"
         },
         {
-          "name": "LNV_PROP_SEVERITY_INFO",
-          "header": "lunivect/ui_widgets.h",
-          "value": "0u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_SEVERITY_SUCCESS",
-          "header": "lunivect/ui_widgets.h",
-          "value": "1u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_SEVERITY_WARNING",
-          "header": "lunivect/ui_widgets.h",
-          "value": "2u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_SEVERITY_ERROR",
-          "header": "lunivect/ui_widgets.h",
-          "value": "3u",
-          "stability": "stable"
-        },
-        {
           "name": "LNV_PROP_TAB_BAR_ALIGNMENT_START",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -20119,60 +19963,6 @@
           "name": "LNV_PROP_TAB_PLACEMENT_END",
           "header": "lunivect/ui_widgets.h",
           "value": "3u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_TEXT_ALIGN_START",
-          "header": "lunivect/ui_widgets.h",
-          "value": "0u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_TEXT_ALIGN_CENTER",
-          "header": "lunivect/ui_widgets.h",
-          "value": "1u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_TEXT_ALIGN_END",
-          "header": "lunivect/ui_widgets.h",
-          "value": "2u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_TEXT_ALIGN_JUSTIFY",
-          "header": "lunivect/ui_widgets.h",
-          "value": "3u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_TEXT_OVERFLOW_CLIP",
-          "header": "lunivect/ui_widgets.h",
-          "value": "0u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_TEXT_OVERFLOW_ELLIPSIS",
-          "header": "lunivect/ui_widgets.h",
-          "value": "1u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_TEXT_WRAP_NONE",
-          "header": "lunivect/ui_widgets.h",
-          "value": "0u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_TEXT_WRAP_WORD",
-          "header": "lunivect/ui_widgets.h",
-          "value": "1u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_TEXT_WRAP_CHARACTER",
-          "header": "lunivect/ui_widgets.h",
-          "value": "2u",
           "stability": "stable"
         },
         {
@@ -20239,36 +20029,6 @@
           "name": "LNV_PROP_VISIBILITY_COLLAPSED",
           "header": "lunivect/ui_widgets.h",
           "value": "2u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_WINDOW_CHROME_NONE",
-          "header": "lunivect/ui_widgets.h",
-          "value": "0u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_WINDOW_CHROME_CAPTION",
-          "header": "lunivect/ui_widgets.h",
-          "value": "1u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_WINDOW_CHROME_MINIMIZE",
-          "header": "lunivect/ui_widgets.h",
-          "value": "2u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_WINDOW_CHROME_MAXIMIZE",
-          "header": "lunivect/ui_widgets.h",
-          "value": "3u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_WINDOW_CHROME_CLOSE",
-          "header": "lunivect/ui_widgets.h",
-          "value": "4u",
           "stability": "stable"
         },
         {
