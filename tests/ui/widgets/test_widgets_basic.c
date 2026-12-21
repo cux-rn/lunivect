@@ -5,7 +5,9 @@
  */
 #include "lnv_test.h"
 #include "test_synth_font.h"
+#include "lunivect/render2d.h"
 #include "lunivect/ui.h"
+#include "lunivect/ui_pro.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -171,16 +173,16 @@ static void test_text_wrap_max_lines_engine_and_zero_alloc(void)
        without system font discovery yet (macOS/Android), while still wrapping words where fonts exist. */
     LNV_CHECK_OK(lnv_node_set_string(ui, t_wrap, LNV_PROP_TEXT,
                                      "The quick brown fox jumps over the lazy dog\nSecond line of wrapped text"));
-    LNV_CHECK_OK(lnv_node_set_enum(ui, t_wrap, LNV_PROP_TEXT_WRAP, 1u)); /* word */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, t_wrap, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_WORD));
 
     LNV_CHECK_OK(lnv_node_set_string(ui, t_cap, LNV_PROP_TEXT,
                                      "The quick brown fox jumps over the lazy dog\nSecond line of wrapped text"));
-    LNV_CHECK_OK(lnv_node_set_enum(ui, t_cap, LNV_PROP_TEXT_WRAP, 1u));
-    LNV_CHECK_OK(lnv_node_set_enum(ui, t_cap, LNV_PROP_TEXT_OVERFLOW, 1u)); /* ellipsis */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, t_cap, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_WORD));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, t_cap, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS));
     LNV_CHECK_OK(lnv_node_set_int(ui, t_cap, LNV_PROP_MAX_LINES, 1));
 
     LNV_CHECK_OK(lnv_node_set_string(ui, t_nowrap, LNV_PROP_TEXT, "Short"));
-    LNV_CHECK_OK(lnv_node_set_enum(ui, t_nowrap, LNV_PROP_TEXT_WRAP, 0u)); /* none */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, t_nowrap, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE));
 
     wb_step(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
     b_wrap = lnv_node_bounds(ui, t_wrap);
@@ -791,6 +793,100 @@ static void test_headless_text_area_hit_test_extreme_x_no_ub(void)
     lnv_context_destroy(ctx);
 }
 
+static void check_enum_prop_value_(const LnvUi *ui, LnvPropId prop, uint32_t ordinal, const char *expected_name)
+{
+    LnvPropertyInfo info;
+    memset(&info, 0, sizeof(info));
+    LNV_CHECK_OK(lnv_ui_property_info(ui, prop, &info));
+    LNV_CHECK_EQ_INT(info.type, LNV_VALUE_ENUM);
+    LNV_REQUIRE(info.value_names != NULL && ordinal < info.value_name_count);
+    LNV_CHECK(strcmp(info.value_names[ordinal], expected_name) == 0);
+}
+
+static void test_enum_property_ordinals_match_c_constants(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                    ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+
+    /* TextWrap -> LnvTextWrap (note: 0 is word, 2 is none). */
+    check_enum_prop_value_(ui, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_WORD, "word");
+    check_enum_prop_value_(ui, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_CHAR, "character");
+    check_enum_prop_value_(ui, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE, "none");
+
+    /* TextAlign -> LnvTextAlign (justify=5 has no C constant in text.h). */
+    check_enum_prop_value_(ui, LNV_PROP_TEXT_ALIGN, LNV_TEXT_ALIGN_START, "start");
+    check_enum_prop_value_(ui, LNV_PROP_TEXT_ALIGN, LNV_TEXT_ALIGN_END, "end");
+    check_enum_prop_value_(ui, LNV_PROP_TEXT_ALIGN, LNV_TEXT_ALIGN_LEFT, "left");
+    check_enum_prop_value_(ui, LNV_PROP_TEXT_ALIGN, LNV_TEXT_ALIGN_RIGHT, "right");
+    check_enum_prop_value_(ui, LNV_PROP_TEXT_ALIGN, LNV_TEXT_ALIGN_CENTER, "center");
+    check_enum_prop_value_(ui, LNV_PROP_TEXT_ALIGN, 5u, "justify");
+
+    /* TextOverflow -> LnvTextOverflow. */
+    check_enum_prop_value_(ui, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_CLIP, "clip");
+    check_enum_prop_value_(ui, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS, "ellipsis");
+
+    /* FontStyle -> LnvFontStyle. */
+    check_enum_prop_value_(ui, LNV_PROP_FONT_STYLE, LNV_FONT_STYLE_NORMAL, "normal");
+    check_enum_prop_value_(ui, LNV_PROP_FONT_STYLE, LNV_FONT_STYLE_ITALIC, "italic");
+    check_enum_prop_value_(ui, LNV_PROP_FONT_STYLE, LNV_FONT_STYLE_OBLIQUE, "oblique");
+
+    /* Direction -> LnvTextDirection (inherit=0 inherits parent node's direction). */
+    check_enum_prop_value_(ui, LNV_PROP_DIRECTION, LNV_TEXT_DIRECTION_AUTO, "inherit");
+    check_enum_prop_value_(ui, LNV_PROP_DIRECTION, LNV_TEXT_DIRECTION_LTR, "ltr");
+    check_enum_prop_value_(ui, LNV_PROP_DIRECTION, LNV_TEXT_DIRECTION_RTL, "rtl");
+
+    /* AccessibleLiveRegion -> LnvLiveRegion. */
+    check_enum_prop_value_(ui, LNV_PROP_ACCESSIBLE_LIVE_REGION, LNV_LIVE_OFF, "off");
+    check_enum_prop_value_(ui, LNV_PROP_ACCESSIBLE_LIVE_REGION, LNV_LIVE_POLITE, "polite");
+    check_enum_prop_value_(ui, LNV_PROP_ACCESSIBLE_LIVE_REGION, LNV_LIVE_ASSERTIVE, "assertive");
+
+    /* WindowChrome -> LnvWindowHit (none maps to CLIENT=0). */
+    check_enum_prop_value_(ui, LNV_PROP_WINDOW_CHROME, LNV_WINDOW_HIT_CLIENT, "none");
+    check_enum_prop_value_(ui, LNV_PROP_WINDOW_CHROME, LNV_WINDOW_HIT_CAPTION, "caption");
+    check_enum_prop_value_(ui, LNV_PROP_WINDOW_CHROME, LNV_WINDOW_HIT_MINIMIZE, "minimize");
+    check_enum_prop_value_(ui, LNV_PROP_WINDOW_CHROME, LNV_WINDOW_HIT_MAXIMIZE, "maximize");
+    check_enum_prop_value_(ui, LNV_PROP_WINDOW_CHROME, LNV_WINDOW_HIT_CLOSE, "close");
+
+    /* Cursor -> LnvSystemCursor. */
+    check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_DEFAULT, "default");
+    check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_TEXT, "text");
+    check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_WAIT, "wait");
+    check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_CROSSHAIR, "crosshair");
+    check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_PROGRESS, "progress");
+    check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_RESIZE_NWSE, "resizeNwse");
+    check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_RESIZE_NESW, "resizeNesw");
+    check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_RESIZE_EW, "resizeEw");
+    check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_RESIZE_NS, "resizeNs");
+    check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_MOVE, "move");
+    check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_NOT_ALLOWED, "notAllowed");
+    check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_POINTER, "pointer");
+    check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_HIDDEN, "hidden");
+
+    /* VideoView sampling -> LnvCanvasSampling (in render2d.h); must be registered via LNV_WIDGETS_EXTENDED. */
+    {
+        LnvPropertyInfo samp_info;
+        memset(&samp_info, 0, sizeof(samp_info));
+        LNV_REQUIRE(lnv_ui_property_info(ui, LNV_PROP_SAMPLING, &samp_info) == LNV_OK);
+        check_enum_prop_value_(ui, LNV_PROP_SAMPLING, LNV_CANVAS_SAMPLING_LINEAR, "linear");
+        check_enum_prop_value_(ui, LNV_PROP_SAMPLING, LNV_CANVAS_SAMPLING_NEAREST, "nearest");
+    }
+
+    /* Toast severity -> LnvToastSeverity (in ui_pro.h). */
+    check_enum_prop_value_(ui, LNV_PROP_SEVERITY, LNV_TOAST_INFO, "info");
+    check_enum_prop_value_(ui, LNV_PROP_SEVERITY, LNV_TOAST_SUCCESS, "success");
+    check_enum_prop_value_(ui, LNV_PROP_SEVERITY, LNV_TOAST_WARNING, "warning");
+    check_enum_prop_value_(ui, LNV_PROP_SEVERITY, LNV_TOAST_ERROR, "error");
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_widgets_basic) = {
     {"ui.widgets.basic.panel_window_icon_and_semantics", test_panel_window_icon_and_semantics},
     {"ui.widgets.basic.text_wrap_max_lines_engine_and_zero_alloc", test_text_wrap_max_lines_engine_and_zero_alloc},
@@ -800,5 +896,6 @@ LNV_TEST_SUITE(ui_widgets_basic) = {
     {"ui.widgets.basic.headless_text_measure_extreme_width_no_ub", test_headless_text_measure_extreme_width_no_ub},
     {"ui.widgets.basic.headless_text_field_hit_test_extreme_x_no_ub", test_headless_text_field_hit_test_extreme_x_no_ub},
     {"ui.widgets.basic.headless_text_area_hit_test_extreme_x_no_ub", test_headless_text_area_hit_test_extreme_x_no_ub},
+    {"ui.widgets.basic.enum_property_ordinals_match_c_constants", test_enum_property_ordinals_match_c_constants},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_basic);

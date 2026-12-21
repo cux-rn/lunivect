@@ -192,10 +192,11 @@ static void ui_on_ta_change_(LnvUi *ui, LnvUiEvent *ev, void *user)
     size_t total = 0u, got = 0u;
     LNV_UNUSED(ev);
     if (lnv_text_area_byte_length(ui, st->ta, &total) == LNV_OK) {
-        size_t req = total < sizeof(buf) - 1u ? total : sizeof(buf) - 1u;
-        if (req > 0u) (void)lnv_text_area_get_text(ui, st->ta, 0u, buf, req, &got);
-        buf[got] = '\0';
-        LOGI("UI_TA len=%zu text='%s'", total, buf);
+        LnvResult tr = lnv_text_area_get_text(ui, st->ta, 0u, buf, sizeof(buf), &got);
+        if (tr == LNV_OK || tr == LNV_ERR_LIMIT_EXCEEDED) {
+            buf[got < sizeof(buf) ? got : sizeof(buf) - 1u] = '\0';
+            LOGI("UI_TA len=%zu text='%s'", total, buf);
+        }
     }
     ui_log_geom_(st, "ta");
 }

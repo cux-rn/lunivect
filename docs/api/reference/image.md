@@ -104,7 +104,7 @@ A decoded image. Release with lnv_image_free.
 LNV_API LnvImageFormat lnv_image_detect(const void *data, size_t size);
 ```
 
-The format the first bytes announce (PNG or JPEG signature), or LNV_IMAGE_FORMAT_UNKNOWN. @thread any-thread
+The format the first bytes announce (PNG or JPEG signature), or LNV_IMAGE_FORMAT_UNKNOWN. @thread any-thread @ownership Borrows `data`. @return Detected `LnvImageFormat`.
 
 #### `lnv_image_info`
 
@@ -114,6 +114,7 @@ LNV_API LnvResult lnv_image_info(LnvContext *ctx, const void *data, size_t size,
 
 Read only the header: format, dimensions and whether there is alpha. Cheap; use it to check
 sizes before deciding to decode.
+@ownership Borrows `ctx` and `data`; writes caller-owned `*out_info`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not PNG or JPEG, or a variant the
         decoder does not handle), LNV_ERR_INVALID_DATA (corrupt or truncated header),
         LNV_ERR_OUT_OF_MEMORY.
@@ -141,7 +142,7 @@ Decode a whole PNG or JPEG file held in memory. For animated PNG only the first 
 LNV_API void lnv_image_free(LnvImage *image);
 ```
 
-Release the pixels and zero the struct. Accepts NULL and a zeroed image. @thread any-thread
+Release the pixels and zero the struct. Accepts NULL and a zeroed image. @thread any-thread @ownership Consumes `image->pixels`. @return None.
 
 #### `lnv_image_premultiply_rgba8`
 
@@ -150,4 +151,7 @@ LNV_API void lnv_image_premultiply_rgba8(uint8_t *pixels, size_t pixel_count);
 ```
 
 Convert `pixel_count` RGBA8 pixels in place from straight to premultiplied alpha:
-c' = (c * a + 127) / 255, exactly. @thread any-thread
+c' = (c * a + 127) / 255, exactly.
+@thread any-thread
+@ownership Mutates caller-owned `pixels` in place.
+@return None.

@@ -12,7 +12,7 @@
   - [Module animation](#module-animation) (59 functions, 40 types)
   - [Module app](#module-app) (29 functions, 11 types)
   - [Module audio](#module-audio) (46 functions, 36 types)
-  - [Module core](#module-core) (246 functions, 110 types)
+  - [Module core](#module-core) (249 functions, 109 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
   - [Module gpu](#module-gpu) (106 functions, 98 types)
@@ -256,7 +256,7 @@ Source: `include/lunivect/core/base.h`
 - Own properties:
   - `text` (`LNV_PROP_TEXT`): `String` default=`""` [flags=bindable] — Display label; falls back to bound command label when empty.
   - `iconName` (`LNV_PROP_ICON_NAME`): `String` default=`""` [flags=bindable] — Optional leading icon glyph name.
-  - `command` (`LNV_PROP_COMMAND`): `CommandRef` default=`null` [flags=bindable] — Bound LnvCommand syncing enabled state, fallback label, and shortcut text.
+  - `command` (`LNV_PROP_COMMAND`): `CommandRef` default=`null` [flags=bindable] — Bound LnvCommand syncing enabled state, fallback label, and shortcut text automatically (no need to also set `shortcutText`).
   - `shortcutText` (`LNV_PROP_SHORTCUT_TEXT`): `String` default=`""` [flags=bindable] — Manual shortcut hint text displayed when no command is bound.
   - `checkable` (`LNV_PROP_CHECKABLE`): `Bool` default=`false` [flags=bindable] — When true, activating the item toggles its checked state.
   - `checked` (`LNV_PROP_CHECKED`): `Bool` default=`false` [flags=bindable] — Checked state for checkable menu items.
@@ -422,7 +422,7 @@ Source: `include/lunivect/core/base.h`
   - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Main-axis scrollbar display policy.
 - Events:
   - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when the selected row set changes.
-  - `onItemActivate` (`LNV_UI_EVENT_ITEM_ACTIVATE`, routing=`bubble`): Raised when a row is activated by double-click or Enter.
+  - `onItemActivate` (`LNV_UI_EVENT_ITEM_ACTIVATE`, routing=`bubble`): Raised when a row is activated by Enter.
   - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scrollOffset changes.
   - `onSortRequest` (`LNV_UI_EVENT_SORT_REQUEST`, routing=`bubble`): Raised when a sortable column header is clicked or sort is requested; sorting runs off the UI thread.
   - `onColumnStateChange` (`LNV_UI_EVENT_COLUMN_STATE_CHANGE`, routing=`bubble`): Raised after user changes column order, width, or visibility.
@@ -433,8 +433,8 @@ Source: `include/lunivect/core/base.h`
 - Summary: Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering.
 - Own properties:
   - `text` (`LNV_PROP_TEXT`): `String` default=`""` [flags=bindable] — UTF-8 text content.
-  - `textAlign` (`LNV_PROP_TEXT_ALIGN`): `Enum` default=`"start"` [values=start/center/end/justify; flags=bindable] — Horizontal text alignment.
-  - `textWrap` (`LNV_PROP_TEXT_WRAP`): `Enum` default=`"word"` [values=none/word/character; flags=bindable] — Line wrapping policy.
+  - `textAlign` (`LNV_PROP_TEXT_ALIGN`): `Enum` default=`"start"` [values=start/end/left/right/center/justify; flags=bindable] — Horizontal text alignment (matches LnvTextAlign: 0=start, 1=end, 2=left, 3=right, 4=center; 5=justify falls back to start until justified layout ships).
+  - `textWrap` (`LNV_PROP_TEXT_WRAP`): `Enum` default=`"word"` [values=word/character/none; flags=bindable] — Line wrapping policy (matches LnvTextWrap: 0=word, 1=character, 2=none).
   - `textOverflow` (`LNV_PROP_TEXT_OVERFLOW`): `Enum` default=`"clip"` [values=clip/ellipsis; flags=bindable] — Overflow handling when text exceeds bounds or maxLines.
   - `maxLines` (`LNV_PROP_MAX_LINES`): `Int32` default=`0` [min=0; flags=bindable] — Maximum number of lines (0 = unlimited).
   - `lineHeight` (`LNV_PROP_LINE_HEIGHT`): `Float` default=`0.0` [min=0.0; flags=bindable] — Line height multiplier (0 = font metrics default).
@@ -505,8 +505,8 @@ Source: `include/lunivect/core/base.h`
   - `scrollOffset` (`LNV_PROP_SCROLL_OFFSET`): `Point` default=`[0.0, 0.0]` [flags=bindable,animatable] — Current scroll offset in DIP.
   - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Main-axis scrollbar display policy.
 - Events:
-  - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when the selected tree item set changes.
-  - `onItemActivate` (`LNV_UI_EVENT_ITEM_ACTIVATE`, routing=`bubble`): Raised when a tree item is activated by double-click or Enter.
+  - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when the selected tree item set changes. `primary_index` is the flattened visible row index (`LNV_LIST_NO_INDEX` when empty or not visible).
+  - `onItemActivate` (`LNV_UI_EVENT_ITEM_ACTIVATE`, routing=`bubble`): Raised when a tree item is activated by Enter. `index` is the flattened visible row index and `key` is `node_id`.
   - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scrollOffset changes.
 - States: `hover`, `focused`, `focusVisible`, `disabled`
 
@@ -815,7 +815,7 @@ LNV_API LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved
 
 Headers: `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/undo.h`
 
-Types: `LnvAllocator`, `LnvAllocStats`, `LnvTrackingHeader_`, `LnvTrackingAllocator`, `LnvLeakFn`, `LnvMemoryOrder`, `LnvAtomicU32`, `LnvAtomicU64`, `LnvAtomicPtr`, `LnvResult`, `LnvStr`, `LnvPanicHandler`, `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue`, `LnvContext`, `LnvContextDesc`, `LnvDiagCounter`, `LnvDiagKind`, `LnvDiagSample`, `LnvEventType`, `LnvKeyMods`, `LnvKey`, `LnvKeyEventData`, `LnvTextEventData`, `LnvTextEditingEventData`, `LnvTextReplaceEventData`, `LnvTextInputKind`, `LnvTextInputAction`, `LnvTextInputConfig`, `LnvPointerType`, `LnvPointerButton`, `LnvPointerEventData`, `LnvWindowEventData`, `LnvDropEventData`, `LnvDragAction`, `LnvDragOutEventData`, `LnvFileDialogEventData`, `LnvMemoryPressureLevel`, `LnvLowMemoryEventData`, `LnvBackPhase`, `LnvBackEdge`, `LnvBackEventData`, `LnvTrayEventData`, `LnvAppMenuRole`, `LnvAppMenuEventData`, `LnvUserEventData`, `LnvEvent`, `LnvSystemCursor`, `LnvWindowHit`, `LnvFile`, `LnvFileSystem`, `LnvDirFileSystem`, `LnvFileView`, `LnvJobPriority`, `LnvJobFn`, `LnvJobGroup`, `LnvJob`, `LnvJobExecutor`, `LnvJobPool`, `LnvJobPoolDesc`, `LnvJobRangeFn`, `LnvLogLevel`, `LnvLogRecord`, `LnvLogSink`, `LnvLogEvent`, `LnvLogRing`, `LnvVec2`, `LnvVec3`, `LnvVec4`, `LnvQuat`, `LnvRect`, `LnvInsets`, `LnvMat3`, `LnvMat4`, `LnvColor`, `LnvColor8`, `LnvArenaBlock_`, `LnvArena`, `LnvArenaMark`, `LnvPoolChunk_`, `LnvPool`, `LnvHandleTable`, `LnvNativeSurfaceKind`, `LnvNativeSurface`, `LnvPak`, `LnvPakBuilder`, `LnvPakOpenDesc`, `LnvPakEntryInfo`, `LnvPathVerb`, `LnvPathData`, `LnvStrBuf`, `LnvStrIntern`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvOnce`, `LnvThread`, `LnvThreadFn`, `LnvThreadPriority`, `LnvCpuInfo`, `LnvClockMap`, `LnvUndoStack`, `LnvUndoPushFlags`, `LnvUndoCommandVtbl`, `LnvUndoCommandDesc`, `LnvUndoStateSnapshot`, `LnvUndoListenerFn`, `LnvUndoStackDesc`
+Types: `LnvAllocator`, `LnvAllocStats`, `LnvTrackingHeader_`, `LnvTrackingAllocator`, `LnvLeakFn`, `LnvMemoryOrder`, `LnvAtomicU32`, `LnvAtomicU64`, `LnvAtomicPtr`, `LnvResult`, `LnvStr`, `LnvPanicHandler`, `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue`, `LnvContext`, `LnvContextDesc`, `LnvDiagCounter`, `LnvDiagKind`, `LnvDiagSample`, `LnvEventType`, `LnvKeyMods`, `LnvKey`, `LnvKeyEventData`, `LnvTextEventData`, `LnvTextEditingEventData`, `LnvTextReplaceEventData`, `LnvTextInputKind`, `LnvTextInputAction`, `LnvTextInputConfig`, `LnvPointerType`, `LnvPointerButton`, `LnvPointerEventData`, `LnvWindowEventData`, `LnvDropEventData`, `LnvDragAction`, `LnvDragOutEventData`, `LnvFileDialogEventData`, `LnvMemoryPressureLevel`, `LnvLowMemoryEventData`, `LnvBackPhase`, `LnvBackEdge`, `LnvBackEventData`, `LnvTrayEventData`, `LnvAppMenuRole`, `LnvAppMenuEventData`, `LnvUserEventData`, `LnvEvent`, `LnvSystemCursor`, `LnvWindowHit`, `LnvFile`, `LnvFileSystem`, `LnvFileView`, `LnvJobPriority`, `LnvJobFn`, `LnvJobGroup`, `LnvJob`, `LnvJobExecutor`, `LnvJobPool`, `LnvJobPoolDesc`, `LnvJobRangeFn`, `LnvLogLevel`, `LnvLogRecord`, `LnvLogSink`, `LnvLogEvent`, `LnvLogRing`, `LnvVec2`, `LnvVec3`, `LnvVec4`, `LnvQuat`, `LnvRect`, `LnvInsets`, `LnvMat3`, `LnvMat4`, `LnvColor`, `LnvColor8`, `LnvArenaBlock_`, `LnvArena`, `LnvArenaMark`, `LnvPoolChunk_`, `LnvPool`, `LnvHandleTable`, `LnvNativeSurfaceKind`, `LnvNativeSurface`, `LnvPak`, `LnvPakBuilder`, `LnvPakOpenDesc`, `LnvPakEntryInfo`, `LnvPathVerb`, `LnvPathData`, `LnvStrBuf`, `LnvStrIntern`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvOnce`, `LnvThread`, `LnvThreadFn`, `LnvThreadPriority`, `LnvCpuInfo`, `LnvClockMap`, `LnvUndoStack`, `LnvUndoPushFlags`, `LnvUndoCommandVtbl`, `LnvUndoCommandDesc`, `LnvUndoStateSnapshot`, `LnvUndoListenerFn`, `LnvUndoStackDesc`
 
 ```c
 LNV_API const LnvAllocator *lnv_default_allocator(void);;
@@ -871,9 +871,11 @@ LNV_API uint32_t lnv_context_flags(const LnvContext *ctx);;
 LNV_API uint64_t lnv_context_owner_thread(const LnvContext *ctx);;
 LNV_API const LnvJobExecutor *lnv_context_jobs(const LnvContext *ctx);;
 LNV_API LnvResult lnv_context_check_thread(const LnvContext *ctx);;
+LNV_API LnvResult lnv_context_failv(const LnvContext *ctx, LnvResult result, const char *fmt, va_list args) LNV_PRINTF_FORMAT(3, 0);;
 LNV_API LnvResult lnv_context_fail(const LnvContext *ctx, LnvResult result, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);;
 LNV_API const char *lnv_context_last_error(const LnvContext *ctx);;
 LNV_API void lnv_context_clear_error(const LnvContext *ctx);;
+LNV_API void lnv_context_logv(const LnvContext *ctx, LnvLogLevel level, const char *module, const char *file, int32_t line, const char *fmt, va_list args) LNV_PRINTF_FORMAT(6, 0);;
 LNV_API void lnv_context_log(const LnvContext *ctx, LnvLogLevel level, const char *module, const char *file, int32_t line, const char *fmt, ...) LNV_PRINTF_FORMAT(6, 7);;
 LNV_API void lnv_context_object_created(LnvContext *ctx);;
 LNV_API void lnv_context_object_destroyed(LnvContext *ctx);;
@@ -888,7 +890,8 @@ LNV_API const char *lnv_event_type_name(LnvEventType type);;
 LNV_API LnvResult lnv_path_normalize(const char *path, size_t len, char *out, size_t out_cap, size_t *out_len);;
 LNV_API LnvResult lnv_res_uri_to_path(const char *uri, size_t len, char *out, size_t out_cap, size_t *out_len);;
 LNV_API const LnvFileSystem *lnv_native_file_system(void);;
-LNV_API LnvResult lnv_dir_file_system_init(LnvDirFileSystem *fs, const char *root);;
+LNV_API LnvResult lnv_dir_file_system_create(const LnvAllocator *allocator, const char *root, LnvFileSystem **out_fs);;
+LNV_API void lnv_dir_file_system_destroy(LnvFileSystem *fs);;
 LNV_API LnvResult lnv_fs_view_open(const LnvFileSystem *fs, const char *path, uint32_t flags, const LnvAllocator *allocator, size_t max_size, LnvFileView *out_view);;
 LNV_API void lnv_fs_view_close(LnvFileView *view);;
 LNV_API LnvResult lnv_fs_read_all(const LnvFileSystem *fs, const char *path, const LnvAllocator *allocator, size_t max_size, void **out_data, size_t *out_size);;
@@ -1785,7 +1788,7 @@ LNV_API LnvResult lnv_store_create(LnvContext *ctx, const LnvStoreDesc *desc, Ln
 LNV_API void lnv_store_destroy(LnvStore *store);;
 LNV_API LnvModel *lnv_store_model(LnvStore *store);;
 LNV_API LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValue *value);;
-LNV_API LnvResult lnv_store_get(LnvStore *store, const char *path, LnvValue *out_value);;
+LNV_API LnvResult lnv_store_get(const LnvStore *store, const char *path, LnvValue *out_value);;
 LNV_API LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvBindingDesc *desc, LnvSubscription *out_sub);;
 LNV_API LnvResult lnv_ui_open_popup(LnvUi *ui, const LnvPopupDesc *desc);;
 LNV_API void lnv_ui_close_popup(LnvUi *ui, LnvNode content);;

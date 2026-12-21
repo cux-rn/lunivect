@@ -385,8 +385,9 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         switch (p->align) {
         case 1u: ld.align = LNV_TEXT_ALIGN_CENTER; break;
         case 2u: ld.align = LNV_TEXT_ALIGN_END; break;
+        case 3u: ld.align = LNV_TEXT_ALIGN_LEFT; break;
+        case 4u: ld.align = LNV_TEXT_ALIGN_RIGHT; break;
         case 0u:
-        case 3u:
         default: ld.align = LNV_TEXT_ALIGN_START; break;
         }
         switch (p->wrap) {

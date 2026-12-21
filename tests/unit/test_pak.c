@@ -201,7 +201,7 @@ static void test_pak_builder_and_roundtrip(void)
     LnvContext *ctx = make_tracked_ctx_(&tr);
     LnvPakBuilder *b = NULL;
     LnvPak *pak = NULL;
-    LnvDirFileSystem dfs;
+    LnvFileSystem *dfs = NULL;
     uint8_t *bytes = NULL;
     size_t sz = 0u;
     const char *tmp_path = "lnv_test_roundtrip.lnvpak";
@@ -261,15 +261,16 @@ static void test_pak_builder_and_roundtrip(void)
     LNV_CHECK(got == sizeof(payload_b) && memcmp(out_buf, payload_b, sizeof(payload_b)) == 0);
     lnv_pak_destroy(pak);
 
-    /* Write to native file and open through LnvDirFileSystem */
+    /* Write to native file and open through directory-rooted file system */
     LNV_CHECK_OK(lnv_pak_builder_write_file(b, tmp_path));
-    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "."));
-    LNV_CHECK_OK(lnv_pak_open_fs(ctx, &dfs.iface, tmp_path, NULL, &pak));
+    LNV_CHECK_OK(lnv_dir_file_system_create(&tr.iface, ".", &dfs));
+    LNV_CHECK_OK(lnv_pak_open_fs(ctx, dfs, tmp_path, NULL, &pak));
     LNV_CHECK_EQ_U64(lnv_pak_entry_count(pak), 4u);
     LNV_CHECK_OK(lnv_pak_find(pak, utf8_path, &idx));
     LNV_CHECK_OK(lnv_pak_read_entry(pak, idx, out_buf, sizeof(out_buf), &got));
     LNV_CHECK(got == sizeof(payload_b) && memcmp(out_buf, payload_b, sizeof(payload_b)) == 0);
     lnv_pak_destroy(pak);
+    lnv_dir_file_system_destroy(dfs);
     (void)remove(tmp_path);
 
     lnv_pak_builder_destroy(b);
@@ -710,6 +711,46 @@ static void test_pak_untrusted_rejection(void)
     destroy_tracked_ctx_(ctx, &tr);
 }
 
+static void test_pak_open_desc_forward_size(void)
+{
+    typedef struct GrownPakOpenDesc_ {
+        LnvPakOpenDesc base;
+        uint64_t future_field;
+    } GrownPakOpenDesc_;
+
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = make_tracked_ctx_(&tr);
+    LnvPakBuilder *b = NULL;
+    LnvPak *pak = NULL;
+    uint8_t *bytes = NULL;
+    size_t sz = 0u;
+    GrownPakOpenDesc_ gd;
+    LnvPakOpenDesc small_od;
+
+    LNV_CHECK_OK(lnv_pak_builder_create(ctx, &b));
+    LNV_CHECK_OK(lnv_pak_builder_add_bytes(b, "ok.txt", LNV_PAK_ASSET_DATA, "hi", 2u));
+    LNV_CHECK_OK(lnv_pak_builder_write_memory(b, &tr.iface, &bytes, &sz));
+    lnv_pak_builder_destroy(b);
+
+    /* Smaller than frozen 1.0 minimum must fail. */
+    memset(&small_od, 0, sizeof(small_od));
+    small_od.size = LNV_PAK_OPEN_DESC_SIZE_1_0 - 1u;
+    LNV_CHECK_EQ_INT(lnv_pak_open_memory(ctx, bytes, sz, &small_od, &pak), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(pak == NULL);
+
+    /* Larger forward-compatible descriptor must be accepted (trailing bytes ignored). */
+    memset(&gd, 0, sizeof(gd));
+    gd.base.size = (uint32_t)sizeof(gd);
+    gd.base.copy_memory = true;
+    gd.future_field = UINT64_C(0xDEADBEEFCAFEBABE);
+    LNV_CHECK_OK(lnv_pak_open_memory(ctx, bytes, sz, &gd.base, &pak));
+    LNV_CHECK_EQ_U64(lnv_pak_entry_count(pak), 1u);
+    lnv_pak_destroy(pak);
+
+    lnv_free(&tr.iface, bytes, sz, 1u);
+    destroy_tracked_ctx_(ctx, &tr);
+}
+
 LNV_TEST_SUITE(pak) = {
     {"pak.empty_archive", test_pak_empty_archive},
     {"pak.builder_and_roundtrip", test_pak_builder_and_roundtrip},
@@ -717,5 +758,6 @@ LNV_TEST_SUITE(pak) = {
     {"pak.vfs_streaming_crc_and_seek", test_pak_vfs_streaming_crc_and_seek},
     {"pak.vfs_map_zero_copy_and_stream_fallback", test_pak_vfs_map_zero_copy_and_stream_fallback},
     {"pak.untrusted_rejection", test_pak_untrusted_rejection},
+    {"pak.open_desc_forward_size", test_pak_open_desc_forward_size},
 };
 LNV_TEST_SUITE_COUNT(pak);

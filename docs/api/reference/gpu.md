@@ -502,7 +502,7 @@ typedef uint32_t LnvGpuFormatFeatures;
 LNV_API const LnvGpuFormatInfo *lnv_gpu_format_info(LnvGpuFormat format);
 ```
 
-Properties of a format; NULL for UNDEFINED or unknown values. @thread any-thread
+Properties of a format; NULL for UNDEFINED or unknown values. @thread any-thread @ownership Static storage duration (borrowed). @return Format info pointer or NULL.
 
 #### `lnv_gpu_device_format_features`
 
@@ -525,7 +525,7 @@ The feature table is fixed at device creation and refreshed only on device recov
 LNV_API const char *lnv_gpu_backend_name(LnvGpuBackend backend);
 ```
 
-"d3d11", "vulkan", ...; "invalid" for unknown values. @thread any-thread
+"d3d11", "vulkan", ...; "invalid" for unknown values. @thread any-thread @ownership None. @return Static NUL-terminated string.
 
 #### `LnvGpuShaderFormat`
 
@@ -684,6 +684,8 @@ LNV_API void lnv_gpu_device_destroy(LnvGpuDevice *device);
 
 Wait for the GPU, release every resource still alive (reported as leaks, by debug name, through
 the context log), then release the device. Accepts NULL.
+@ownership Consumes `device`.
+@return None.
 @thread owner thread
 
 #### `lnv_gpu_device_caps`
@@ -710,11 +712,15 @@ and writes back the actual byte count to `out_caps->size`.
 LNV_API LnvGpuBackend lnv_gpu_device_backend(const LnvGpuDevice *device);
 ```
 
+Return the backend enum used by `device`. @thread any-thread @ownership Borrows `device`. @return `LnvGpuBackend` value.
+
 #### `lnv_gpu_device_context`
 
 ```c
 LNV_API LnvContext *lnv_gpu_device_context(const LnvGpuDevice *device);
 ```
+
+Return the owning context of `device`. @thread any-thread @ownership Borrowed from `device`. @return Context pointer or NULL.
 
 #### `lnv_gpu_device_is_lost`
 
@@ -722,7 +728,7 @@ LNV_API LnvContext *lnv_gpu_device_context(const LnvGpuDevice *device);
 LNV_API bool lnv_gpu_device_is_lost(const LnvGpuDevice *device);
 ```
 
-True after the backend reported device loss; every later operation returns LNV_ERR_DEVICE_LOST.
+True after the backend reported device loss; every later operation returns LNV_ERR_DEVICE_LOST. @thread any-thread @ownership Borrows `device`. @return true if lost, false otherwise.
 
 #### `lnv_gpu_device_generation`
 
@@ -730,7 +736,7 @@ True after the backend reported device loss; every later operation returns LNV_E
 LNV_API uint64_t lnv_gpu_device_generation(const LnvGpuDevice *device);
 ```
 
-Times the device was recovered; 0 for a device that never was.
+Times the device was recovered; 0 for a device that never was. @thread any-thread @ownership Borrows `device`. @return Monotonic recovery generation.
 
 #### `lnv_gpu_device_simulate_loss`
 
@@ -739,6 +745,7 @@ LNV_API LnvResult lnv_gpu_device_simulate_loss(LnvGpuDevice *device);
 ```
 
 Put the device into the lost state on purpose, as a driver reset would, to test recovery code.
+@ownership Borrows `device`.
 @return LNV_OK (also if it was lost already), LNV_ERR_PRECONDITION (a frame is open), LNV_ERR_WRONG_THREAD.
 @thread owner thread
 
@@ -750,6 +757,7 @@ LNV_API LnvResult lnv_gpu_device_recover(LnvGpuDevice *device);
 
 Recover a lost device that Lunivect created (lnv_gpu_device_create): release every native object,
 create a new device with the original descriptor, then recreate every live object on it.
+@ownership Borrows `device`.
 @return LNV_OK; LNV_ERR_PRECONDITION (the device is not lost, a frame is open, or imported textures
         are still alive); LNV_ERR_UNSUPPORTED (an imported device: use lnv_gpu_device_lost and the
         backend's restore function, e.g. lnv_gpu_device_restore_d3d11); LNV_ERR_NOT_IMPLEMENTED (this
@@ -768,6 +776,7 @@ LNV_API LnvResult lnv_gpu_device_lost(LnvGpuDevice *device);
 Embedded mode (05-context §4.2): the host reports that its device is lost. Lunivect releases every
 native object and its references to the host device now, so the host can tear the old device
 down; descriptors are kept for the backend's restore function.
+@ownership Borrows `device`.
 @return LNV_OK (also if called again), LNV_ERR_PRECONDITION (a frame is open), LNV_ERR_WRONG_THREAD.
 @thread owner thread
 
@@ -777,7 +786,7 @@ down; descriptors are kept for the backend's restore function.
 LNV_API LnvResult lnv_gpu_wait_idle(LnvGpuDevice *device);
 ```
 
-Block until all submitted work has completed. @return LNV_OK or LNV_ERR_DEVICE_LOST.
+Block until all submitted work has completed. @thread owner thread @ownership Borrows `device`. @return LNV_OK or LNV_ERR_DEVICE_LOST.
 
 ### Frames
 
@@ -798,6 +807,8 @@ LNV_API LnvResult lnv_gpu_begin_frame(LnvGpuDevice *device, LnvGpuFrameInfo *out
 
 Start a frame: waits until at most frames_in_flight - 1 earlier frames are still running,
 releases resources whose last possible use has completed, and resets this frame's upload memory.
+@thread owner thread
+@ownership Borrows `device`; writes optional caller-owned `*out_info`.
 @return LNV_OK, LNV_ERR_PRECONDITION (a frame is already open), LNV_ERR_DEVICE_LOST, LNV_ERR_WRONG_THREAD,
         LNV_ERR_BUSY (host-reported completion only: the frame frames_in_flight back has not been
         reported complete with lnv_gpu_frame_completed yet; nothing changed, try again later).
@@ -810,6 +821,8 @@ LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *device);
 
 Finish the frame: the backend makes its completion observable (fence). Every acquired
 command buffer must have been submitted.
+@thread owner thread
+@ownership Borrows `device`.
 @return LNV_OK, LNV_ERR_PRECONDITION (no open frame, or unsubmitted command buffers, which
         are discarded), LNV_ERR_DEVICE_LOST.
 
@@ -822,6 +835,8 @@ LNV_API void lnv_gpu_frame_completed(LnvGpuDevice *device, uint64_t frame);
 Embedded mode with a host-owned queue (05-context-and-embedding.md §4.1): the host reports
 that every frame <= `frame` has completed on the GPU. Values that go backwards, exceed the
 last ended frame, or are reported off the owner thread are ignored.
+@ownership Borrows `device`.
+@return None.
 @thread owner thread
 @stability stable
 
@@ -834,6 +849,7 @@ LNV_API uint64_t lnv_gpu_current_frame(const LnvGpuDevice *device);
 Number of the open frame (between lnv_gpu_begin_frame and lnv_gpu_end_frame), or 0 outside frames.
 A module that reuses memory the GPU reads (an atlas, a ring) records this frame with each use and
 reuses the memory once lnv_gpu_completed_frame has reached it (RFC-0009).
+@ownership Borrows `device`.
 @return The frame number, or 0 outside frames, for NULL, or off the owner thread.
 @thread owner thread
 @stability stable
@@ -847,6 +863,7 @@ LNV_API uint64_t lnv_gpu_completed_frame(LnvGpuDevice *device);
 Highest frame known to have finished on the GPU: every frame <= it has completed. Polls the
 backend (devices Lunivect created) or returns what the host reported with lnv_gpu_frame_completed
 (imported devices); never waits. After a device loss, every ended frame counts as completed.
+@ownership Borrows `device`.
 @return The frame number; 0 for NULL or off the owner thread (that is, "nothing known complete").
 @thread owner thread
 @stability stable
@@ -871,6 +888,8 @@ LNV_API LnvResult lnv_gpu_frame_alloc(LnvGpuDevice *device, uint64_t size, uint3
 
 Allocate `size` bytes of per-frame upload memory, aligned to `align` (power of two <= 256;
 0 = 16). Must be called inside a frame. The memory is reused once the frame completes.
+@thread owner thread
+@ownership Writes `*out`; `out->data` is owned by the device's per-frame upload ring until frame completion.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (no open frame),
         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_LIMIT_EXCEEDED (size > 256 MiB), LNV_ERR_DEVICE_LOST.
 
@@ -921,6 +940,13 @@ typedef struct LnvGpuBufferDesc {
 } LnvGpuBufferDesc;
 ```
 
+#### `lnv_gpu_buffer_desc_default`
+
+```c
+LNV_INLINE LnvGpuBufferDesc lnv_gpu_buffer_desc_default(void)
+;
+```
+
 #### `lnv_gpu_buffer_create`
 
 ```c
@@ -929,6 +955,7 @@ LNV_API LnvResult lnv_gpu_buffer_create(LnvGpuDevice *device, const LnvGpuBuffer
 ```
 
 @param initial_data NULL or `byte_size` bytes (GPU memory only).
+@thread owner thread
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (with a message naming the rule), LNV_ERR_NOT_IMPLEMENTED,
         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, LNV_ERR_WRONG_THREAD.
 @ownership Destroy with lnv_gpu_buffer_destroy.
@@ -939,7 +966,7 @@ LNV_API LnvResult lnv_gpu_buffer_create(LnvGpuDevice *device, const LnvGpuBuffer
 LNV_API void lnv_gpu_buffer_destroy(LnvGpuDevice *device, LnvGpuBuffer buffer);
 ```
 
-Invalidate the handle now; the GPU object is released after its last possible use. Accepts stale/null handles.
+Invalidate the handle now; the GPU object is released after its last possible use. Accepts stale/null handles. @thread owner thread @ownership Releases `buffer`. @return None.
 
 #### `lnv_gpu_buffer_update`
 
@@ -951,6 +978,8 @@ LNV_API LnvResult lnv_gpu_buffer_update(LnvGpuDevice *device, LnvGpuBuffer buffe
 Write `size` bytes at `offset` (both multiples of 4). Needs COPY_DST usage and an open frame.
 The data is copied now; the GPU write happens at the start of the next lnv_gpu_submit, before
 that command buffer's commands.
+@thread owner thread
+@ownership Copies bytes from `data`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY,
         LNV_ERR_DEVICE_LOST.
 
@@ -962,6 +991,8 @@ LNV_API LnvResult lnv_gpu_buffer_read(LnvGpuDevice *device, LnvGpuBuffer buffer,
 ```
 
 Read from a READBACK buffer. The frame that last wrote it must have completed.
+@thread owner thread
+@ownership Writes caller-owned `dst`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_BUSY (the GPU write has not
         completed yet: try after a later begin_frame or lnv_gpu_wait_idle), LNV_ERR_DEVICE_LOST.
 
@@ -972,6 +1003,7 @@ LNV_API LnvResult lnv_gpu_buffer_desc(const LnvGpuDevice *device, LnvGpuBuffer b
 ```
 
 Copy of the creation descriptor (debug_name points to the stored copy).
+@ownership Borrows `device`; writes caller-owned `*out_desc` (`debug_name` borrowed from buffer).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
 @thread owner thread
 @stability stable
@@ -1024,6 +1056,13 @@ typedef struct LnvGpuTextureDesc {
 } LnvGpuTextureDesc;
 ```
 
+#### `lnv_gpu_texture_desc_default`
+
+```c
+LNV_INLINE LnvGpuTextureDesc lnv_gpu_texture_desc_default(void)
+;
+```
+
 #### `LnvGpuTextureData`
 
 ```c
@@ -1054,13 +1093,15 @@ LNV_API LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextu
                                          const LnvGpuTextureData *initial, LnvGpuTexture *out_texture);
 ```
 
-@return like lnv_gpu_buffer_create. @ownership Destroy with lnv_gpu_texture_destroy.
+@thread owner thread @return like lnv_gpu_buffer_create. @ownership Destroy with lnv_gpu_texture_destroy.
 
 #### `lnv_gpu_texture_destroy`
 
 ```c
 LNV_API void lnv_gpu_texture_destroy(LnvGpuDevice *device, LnvGpuTexture texture);
 ```
+
+Invalidate the handle now; the GPU object is released after its last possible use. Accepts stale/null handles. @thread owner thread @ownership Releases `texture`. @return None.
 
 #### `lnv_gpu_texture_update`
 
@@ -1071,6 +1112,9 @@ LNV_API LnvResult lnv_gpu_texture_update(LnvGpuDevice *device, LnvGpuTexture tex
 
 Write a region (needs COPY_DST usage and an open frame). Rows of the source are `row_pitch`
 bytes apart. Applied at the start of the next lnv_gpu_submit, like lnv_gpu_buffer_update.
+@thread owner thread
+@ownership Copies bytes from `data`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_DEVICE_LOST.
 
 #### `lnv_gpu_texture_desc`
 
@@ -1079,6 +1123,7 @@ LNV_API LnvResult lnv_gpu_texture_desc(const LnvGpuDevice *device, LnvGpuTexture
 ```
 
 Copy of the creation descriptor (debug_name points to the stored copy).
+@ownership Borrows `device`; writes caller-owned `*out_desc` (`debug_name` borrowed from texture).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
 @thread owner thread
 @stability stable
@@ -1237,17 +1282,28 @@ typedef struct LnvGpuSamplerDesc {
 } LnvGpuSamplerDesc;
 ```
 
+#### `lnv_gpu_sampler_desc_default`
+
+```c
+LNV_INLINE LnvGpuSamplerDesc lnv_gpu_sampler_desc_default(void)
+;
+```
+
 #### `lnv_gpu_sampler_create`
 
 ```c
 LNV_API LnvResult lnv_gpu_sampler_create(LnvGpuDevice *device, const LnvGpuSamplerDesc *desc, LnvGpuSampler *out_sampler);
 ```
 
+Create a sampler object. @thread owner thread @ownership Caller owns `*out_sampler`; destroy with `lnv_gpu_sampler_destroy`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
+
 #### `lnv_gpu_sampler_destroy`
 
 ```c
 LNV_API void lnv_gpu_sampler_destroy(LnvGpuDevice *device, LnvGpuSampler sampler);
 ```
+
+Invalidate the handle now; released after last possible GPU use. @thread owner thread @ownership Releases `sampler`. @return None.
 
 ### Shaders
 
@@ -1339,17 +1395,28 @@ typedef struct LnvGpuShaderDesc {
 } LnvGpuShaderDesc;
 ```
 
+#### `lnv_gpu_shader_desc_default`
+
+```c
+LNV_INLINE LnvGpuShaderDesc lnv_gpu_shader_desc_default(void)
+;
+```
+
 #### `lnv_gpu_shader_create`
 
 ```c
 LNV_API LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *desc, LnvGpuShader *out_shader);
 ```
 
+Create a shader object from compiled bytecode/source. @thread owner thread @ownership Caller owns `*out_shader`; destroy with `lnv_gpu_shader_destroy`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
+
 #### `lnv_gpu_shader_destroy`
 
 ```c
 LNV_API void lnv_gpu_shader_destroy(LnvGpuDevice *device, LnvGpuShader shader);
 ```
+
+Invalidate the handle now; released after last possible GPU use. @thread owner thread @ownership Releases `shader`. @return None.
 
 ### Pipelines
 
@@ -1376,7 +1443,7 @@ typedef uint32_t LnvGpuVertexFormat;
 LNV_API uint32_t lnv_gpu_vertex_format_size(LnvGpuVertexFormat format);
 ```
 
-Size in bytes of a vertex format; 0 if unknown. @thread any-thread
+Size in bytes of a vertex format; 0 if unknown. @thread any-thread @ownership None. @return Byte size or 0.
 
 #### `LnvGpuVertexStep`
 
@@ -1581,6 +1648,13 @@ typedef struct LnvGpuPipelineDesc {
 } LnvGpuPipelineDesc;
 ```
 
+#### `lnv_gpu_pipeline_desc_default`
+
+```c
+LNV_INLINE LnvGpuPipelineDesc lnv_gpu_pipeline_desc_default(void)
+;
+```
+
 #### `lnv_gpu_pipeline_create`
 
 ```c
@@ -1591,12 +1665,17 @@ LNV_API LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipe
 Create a graphics pipeline. The bindings of both shaders are merged into the pipeline layout;
 the same (group, binding) declared with different kinds is an error. The shaders may be
 destroyed afterwards.
+@thread owner thread
+@ownership Caller owns `*out_pipeline`; destroy with `lnv_gpu_pipeline_destroy`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
 
 #### `lnv_gpu_pipeline_destroy`
 
 ```c
 LNV_API void lnv_gpu_pipeline_destroy(LnvGpuDevice *device, LnvGpuPipeline pipeline);
 ```
+
+Invalidate the handle now; released after last possible GPU use. @thread owner thread @ownership Releases `pipeline`. @return None.
 
 #### `LnvGpuComputePipelineDesc`
 
@@ -1661,6 +1740,13 @@ typedef struct LnvGpuSwapchainDesc {
 } LnvGpuSwapchainDesc;
 ```
 
+#### `lnv_gpu_swapchain_desc_default`
+
+```c
+LNV_INLINE LnvGpuSwapchainDesc lnv_gpu_swapchain_desc_default(void)
+;
+```
+
 #### `lnv_gpu_swapchain_create`
 
 ```c
@@ -1668,13 +1754,15 @@ LNV_API LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwa
                                            LnvGpuSwapchain **out_swapchain);
 ```
 
+Create a swapchain targeting `desc->surface`. @thread owner thread @ownership Caller owns `*out_swapchain`; destroy with `lnv_gpu_swapchain_destroy` before `device` and the native surface. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
+
 #### `lnv_gpu_swapchain_destroy`
 
 ```c
 LNV_API void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain);
 ```
 
-Accepts NULL. Must not be called between acquire and present in the same frame.
+Accepts NULL. Must not be called between acquire and present in the same frame. @thread owner thread @ownership Consumes `swapchain`. @return None.
 
 #### `lnv_gpu_swapchain_format`
 
@@ -1695,7 +1783,7 @@ Useful when LnvGpuSwapchainDesc::format was LNV_GPU_FORMAT_UNDEFINED (0).
 LNV_API LnvResult lnv_gpu_swapchain_resize(LnvGpuSwapchain *swapchain, uint32_t width, uint32_t height);
 ```
 
-Resize outside a frame (e.g. after a window resize). 0 x 0 marks the surface as not presentable.
+Resize outside a frame (e.g. after a window resize). 0 x 0 marks the surface as not presentable. @thread owner thread @ownership Borrows `swapchain`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_DEVICE_LOST, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 
 #### `lnv_gpu_swapchain_wait`
 
@@ -1709,6 +1797,7 @@ waitable object (D3D11) or VK_KHR_present_wait (Vulkan, where the device has it)
 lnv_gpu_swapchain_acquire then does not wait again. Without such a signal, or for a 0 x 0
 swapchain, it returns LNV_OK at once (acquire and present still block as the driver requires).
 @param timeout_ns < 0 = no limit.
+@ownership Borrows `swapchain`.
 @return LNV_OK, LNV_ERR_TIMEOUT, LNV_ERR_PRECONDITION (inside a frame), LNV_ERR_DEVICE_LOST, LNV_ERR_WRONG_THREAD.
 @thread owner thread
 
@@ -1719,6 +1808,8 @@ LNV_API LnvResult lnv_gpu_swapchain_acquire(LnvGpuSwapchain *swapchain, LnvGpuTe
 ```
 
 Get this frame's back buffer as a render-target texture. The handle stays valid until present.
+@thread owner thread
+@ownership Borrows `swapchain`; `*out_texture` is owned by `swapchain` until `lnv_gpu_swapchain_present`.
 @return LNV_OK, LNV_ERR_BUSY (surface not presentable now, e.g. minimized: skip rendering),
         LNV_ERR_PRECONDITION (no open frame, or already acquired), LNV_ERR_DEVICE_LOST.
 
@@ -1728,7 +1819,7 @@ Get this frame's back buffer as a render-target texture. The handle stays valid 
 LNV_API LnvResult lnv_gpu_swapchain_present(LnvGpuSwapchain *swapchain);
 ```
 
-Present the acquired image after the commands rendering to it were submitted.
+Present the acquired image after the commands rendering to it were submitted. @thread owner thread @ownership Borrows `swapchain`. @return LNV_OK, LNV_ERR_PRECONDITION, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
 
 ### Command recording
 
@@ -1887,6 +1978,8 @@ LNV_API LnvResult lnv_gpu_acquire_command_buffer(LnvGpuDevice *device, LnvGpuCom
 ```
 
 Get a command buffer for the open frame. It must be submitted with lnv_gpu_submit in the same frame.
+@thread owner thread
+@ownership Caller submits `*out_cmd` via `lnv_gpu_submit` in the same frame.
 @return LNV_OK, LNV_ERR_PRECONDITION (no open frame), LNV_ERR_LIMIT_EXCEEDED (LNV_GPU_MAX_COMMAND_BUFFERS unsubmitted),
         LNV_ERR_DEVICE_LOST.
 
@@ -1897,6 +1990,8 @@ LNV_API LnvResult lnv_gpu_submit(LnvGpuDevice *device, LnvGpuCommandBuffer *cmd)
 ```
 
 Submit and release the command buffer. Pending buffer/texture updates are applied first.
+@thread owner thread
+@ownership Consumes `cmd`.
 @return LNV_OK; the first recording error of `cmd` (nothing of it executes; see lnv_context_last_error);
         LNV_ERR_PRECONDITION (render pass, compute pass, or timing scope still open); LNV_ERR_DEVICE_LOST.
 
@@ -1906,7 +2001,7 @@ Submit and release the command buffer. Pending buffer/texture updates are applie
 LNV_API LnvResult lnv_gpu_cmd_error(const LnvGpuCommandBuffer *cmd);
 ```
 
-First recording error so far (LNV_OK if none).
+First recording error so far (LNV_OK if none). @thread owner thread @ownership Borrows `cmd`. @return First sticky `LnvResult` on `cmd`.
 
 #### `lnv_gpu_cmd_begin_render_pass`
 
@@ -1914,11 +2009,15 @@ First recording error so far (LNV_OK if none).
 LNV_API void lnv_gpu_cmd_begin_render_pass(LnvGpuCommandBuffer *cmd, const LnvGpuRenderPassDesc *desc);
 ```
 
+Begin a render pass described by `desc`. @thread owner thread @ownership Borrows `cmd` and `desc` for the call. @return None (errors recorded on `cmd`).
+
 #### `lnv_gpu_cmd_end_render_pass`
 
 ```c
 LNV_API void lnv_gpu_cmd_end_render_pass(LnvGpuCommandBuffer *cmd);
 ```
+
+End the open render pass. @thread owner thread @ownership Borrows `cmd`. @return None (errors recorded on `cmd`).
 
 #### `lnv_gpu_cmd_set_pipeline`
 
@@ -1926,7 +2025,7 @@ LNV_API void lnv_gpu_cmd_end_render_pass(LnvGpuCommandBuffer *cmd);
 LNV_API void lnv_gpu_cmd_set_pipeline(LnvGpuCommandBuffer *cmd, LnvGpuPipeline pipeline);
 ```
 
-The pipeline's color targets must match the pass attachments in count and format.
+The pipeline's color targets must match the pass attachments in count and format. @thread owner thread @ownership Borrows `cmd`. @return None (errors recorded on `cmd`).
 
 #### `lnv_gpu_cmd_set_viewport`
 
@@ -1935,13 +2034,15 @@ LNV_API void lnv_gpu_cmd_set_viewport(LnvGpuCommandBuffer *cmd, float x, float y
                                       float min_depth, float max_depth);
 ```
 
-Defaults to the whole attachment at the start of a pass.
+Defaults to the whole attachment at the start of a pass. @thread owner thread @ownership Borrows `cmd`. @return None (errors recorded on `cmd`).
 
 #### `lnv_gpu_cmd_set_scissor`
 
 ```c
 LNV_API void lnv_gpu_cmd_set_scissor(LnvGpuCommandBuffer *cmd, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 ```
+
+Set the scissor rectangle inside an open render pass. @thread owner thread @ownership Borrows `cmd`. @return None (errors recorded on `cmd`).
 
 #### `lnv_gpu_cmd_set_stencil_reference`
 
@@ -1962,6 +2063,8 @@ Resets to 0 at the start of every render pass. Calling outside a render pass rec
 LNV_API void lnv_gpu_cmd_set_vertex_buffer(LnvGpuCommandBuffer *cmd, uint32_t slot, LnvGpuBuffer buffer, uint64_t offset);
 ```
 
+Bind a vertex buffer slot inside an open render pass. @thread owner thread @ownership Borrows `cmd`. @return None (errors recorded on `cmd`).
+
 #### `lnv_gpu_cmd_set_index_buffer`
 
 ```c
@@ -1969,13 +2072,15 @@ LNV_API void lnv_gpu_cmd_set_index_buffer(LnvGpuCommandBuffer *cmd, LnvGpuBuffer
                                           LnvGpuIndexFormat format);
 ```
 
+Bind an index buffer inside an open render pass. @thread owner thread @ownership Borrows `cmd`. @return None (errors recorded on `cmd`).
+
 #### `lnv_gpu_cmd_set_bind_group`
 
 ```c
 LNV_API void lnv_gpu_cmd_set_bind_group(LnvGpuCommandBuffer *cmd, uint32_t group, const LnvGpuBindGroupDesc *desc);
 ```
 
-Bind a group of resources inside an open render or compute pass.
+Bind a group of resources inside an open render or compute pass. @thread owner thread @ownership Borrows `cmd` and `desc` for the call. @return None (errors recorded on `cmd`).
 
 #### `lnv_gpu_cmd_push_uniforms`
 
@@ -1984,7 +2089,7 @@ LNV_API void lnv_gpu_cmd_push_uniforms(LnvGpuCommandBuffer *cmd, uint32_t group,
                                        uint32_t size);
 ```
 
-Copy `size` bytes into per-frame memory and bind them as uniform buffer (group, binding) inside a render or compute pass.
+Copy `size` bytes into per-frame memory and bind them as uniform buffer (group, binding) inside a render or compute pass. @thread owner thread @ownership Copies bytes from `data`. @return None (errors recorded on `cmd`).
 
 #### `lnv_gpu_cmd_draw`
 
@@ -1993,12 +2098,16 @@ LNV_API void lnv_gpu_cmd_draw(LnvGpuCommandBuffer *cmd, uint32_t vertex_count, u
                               uint32_t first_vertex, uint32_t first_instance);
 ```
 
+Record a non-indexed draw call inside an open render pass. @thread owner thread @ownership Borrows `cmd`. @return None (errors recorded on `cmd`).
+
 #### `lnv_gpu_cmd_draw_indexed`
 
 ```c
 LNV_API void lnv_gpu_cmd_draw_indexed(LnvGpuCommandBuffer *cmd, uint32_t index_count, uint32_t instance_count,
                                       uint32_t first_index, int32_t base_vertex, uint32_t first_instance);
 ```
+
+Record an indexed draw call inside an open render pass. @thread owner thread @ownership Borrows `cmd`. @return None (errors recorded on `cmd`).
 
 #### `lnv_gpu_cmd_draw_indirect`
 
@@ -2099,7 +2208,7 @@ LNV_API void lnv_gpu_cmd_copy_buffer(LnvGpuCommandBuffer *cmd, LnvGpuBuffer src,
                                      uint64_t dst_offset, uint64_t size);
 ```
 
-Outside any render or compute pass. Offsets and size are multiples of 4.
+Outside any render or compute pass. Offsets and size are multiples of 4. @thread owner thread @ownership Borrows `cmd`. @return None (errors recorded on `cmd`).
 
 #### `lnv_gpu_cmd_copy_texture_to_buffer`
 
@@ -2113,6 +2222,9 @@ Outside a render pass: copy a texture region into a READBACK buffer, rows `row_p
 apart (multiple of LNV_GPU_COPY_PITCH_ALIGNMENT), starting at `dst_offset` (multiple of
 LNV_GPU_COPY_OFFSET_ALIGNMENT). Phase 1 uses texture-to-buffer copies only for readback
 (D3D11 cannot copy a texture into a GPU buffer).
+@thread owner thread
+@ownership Borrows `cmd` and `region`.
+@return None (errors recorded on `cmd`).
 
 #### `lnv_gpu_cmd_copy_texture`
 
@@ -2146,6 +2258,7 @@ LNV_API LnvResult lnv_gpu_set_timing(LnvGpuDevice *device, bool enabled);
 ```
 
 Turn GPU timing on or off. Takes effect at the next lnv_gpu_begin_frame; off by default.
+@ownership Borrows `device`.
 @return LNV_OK, LNV_ERR_UNSUPPORTED (LnvGpuCaps::timestamp_queries is false), LNV_ERR_WRONG_THREAD.
 @thread owner thread
 
@@ -2161,6 +2274,8 @@ command buffer. `label` is not copied: it must stay valid until the frame's resu
 read or have left the history (string literals). No-ops while timing is off.
 Recording errors (lnv_gpu_cmd_error): end without begin, a scope still open at submit, either call
 inside a render pass -> LNV_ERR_PRECONDITION.
+@ownership Borrows `cmd` and `label` (must remain valid until results leave history).
+@return None (errors recorded on `cmd`).
 @thread owner thread
 
 #### `lnv_gpu_cmd_end_timing`
@@ -2168,6 +2283,8 @@ inside a render pass -> LNV_ERR_PRECONDITION.
 ```c
 LNV_API void lnv_gpu_cmd_end_timing(LnvGpuCommandBuffer *cmd);
 ```
+
+End the innermost GPU timing scope on `cmd`. @thread owner thread @ownership Borrows `cmd`. @return None (errors recorded on `cmd`).
 
 #### `LnvGpuTimingScope`
 
@@ -2200,6 +2317,7 @@ LNV_API LnvResult lnv_gpu_frame_timing(LnvGpuDevice *device, uint64_t frame, Lnv
 
 Results of a completed frame. Copies up to `scope_capacity` scopes (in begin order) to `scopes`
 (may be NULL when the capacity is 0).
+@ownership Borrows `device`; writes caller-owned `*out` and optional `scopes` (`label` pointers stay borrowed from caller).
 @return LNV_OK;
         LNV_ERR_BUSY (the frame has not completed yet);
         LNV_ERR_NOT_FOUND (timing was off for that frame, it is older than LNV_GPU_TIMING_HISTORY
@@ -2291,6 +2409,7 @@ Wrap a host texture as a Lunivect texture. It must belong to this device and be 
 slice, one sample, in a format Lunivect knows (an sRGB or plain view of a TYPELESS format is not
 supported). Lunivect creates its own views. Destroy with lnv_gpu_texture_destroy: that releases
 Lunivect's views and reference, never the texture itself.
+@ownership Retains `import->texture` until retirement after `lnv_gpu_texture_destroy`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not a D3D11 device, an unknown format,
         or bind flags that do not allow `usage`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
 @thread owner thread
@@ -2336,7 +2455,7 @@ Destroy with lnv_gpu_texture_destroy BEFORE calling lnv_gpu_device_recover / res
 LNV_API struct ID3D11Device *lnv_gpu_d3d11_device(const LnvGpuDevice *device);
 ```
 
-The device's ID3D11Device (borrowed, no AddRef); NULL if `device` is not a D3D11 device.
+The device's ID3D11Device (borrowed, no AddRef); NULL if `device` is not a D3D11 device. @thread owner thread @ownership Borrowed from `device`. @return `ID3D11Device *` or NULL.
 
 #### `lnv_gpu_d3d11_context`
 
@@ -2344,7 +2463,7 @@ The device's ID3D11Device (borrowed, no AddRef); NULL if `device` is not a D3D11
 LNV_API struct ID3D11DeviceContext *lnv_gpu_d3d11_context(const LnvGpuDevice *device);
 ```
 
-The immediate context Lunivect records on (borrowed); NULL if not a D3D11 device.
+The immediate context Lunivect records on (borrowed); NULL if not a D3D11 device. @thread owner thread @ownership Borrowed from `device`. @return `ID3D11DeviceContext *` or NULL.
 
 ## `lunivect/gpu_d3d12.h`
 
@@ -2918,6 +3037,7 @@ Embedded mode: the command buffer the open frame records into. Call after lnv_gp
 and before the frame's first lnv_gpu_submit. It must stay in the recording state, outside any
 render pass, until lnv_gpu_end_frame; Lunivect records its uploads, layout transitions and
 rendering into it and never begins, ends or submits it. The host submits it on `queue_family`.
+@ownership Borrows `device` and `command_buffer` until `lnv_gpu_end_frame`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, or not an imported Vulkan device),
         LNV_ERR_PRECONDITION (no open frame).
 @thread owner thread
@@ -2949,6 +3069,7 @@ Wrap a host image as a Lunivect texture (borrowed). Lunivect creates its own ima
 Every lnv_gpu_submit that uses the texture assumes it is in `initial_layout` and transitions it
 to `final_layout` at the end; between those, Lunivect tracks the layout itself.
 Destroy with lnv_gpu_texture_destroy: that releases Lunivect's views, never the image.
+@ownership Borrows `import->image` (must outlive the texture); caller owns `*out_texture`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not a Vulkan device, or the format
         lacks the features `usage` needs), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
 @thread owner thread
@@ -2994,7 +3115,7 @@ buffer uses an opaque vendor-private format (caller falls back to CPU upload).
 LNV_API VkInstance lnv_gpu_vulkan_instance(const LnvGpuDevice *device);
 ```
 
-Native objects (borrowed); VK_NULL_HANDLE / UINT32_MAX if `device` is not a Vulkan device.
+Native `VkInstance` (borrowed); `VK_NULL_HANDLE` if `device` is not a Vulkan device. @thread owner thread @ownership Borrowed from `device`. @return `VkInstance` or `VK_NULL_HANDLE`.
 
 #### `lnv_gpu_vulkan_physical_device`
 
@@ -3002,14 +3123,20 @@ Native objects (borrowed); VK_NULL_HANDLE / UINT32_MAX if `device` is not a Vulk
 LNV_API VkPhysicalDevice lnv_gpu_vulkan_physical_device(const LnvGpuDevice *device);
 ```
 
+Native `VkPhysicalDevice` (borrowed); `VK_NULL_HANDLE` if `device` is not a Vulkan device. @thread owner thread @ownership Borrowed from `device`. @return `VkPhysicalDevice` or `VK_NULL_HANDLE`.
+
 #### `lnv_gpu_vulkan_device`
 
 ```c
 LNV_API VkDevice lnv_gpu_vulkan_device(const LnvGpuDevice *device);
 ```
 
+Native `VkDevice` (borrowed); `VK_NULL_HANDLE` if `device` is not a Vulkan device. @thread owner thread @ownership Borrowed from `device`. @return `VkDevice` or `VK_NULL_HANDLE`.
+
 #### `lnv_gpu_vulkan_queue_family`
 
 ```c
 LNV_API uint32_t lnv_gpu_vulkan_queue_family(const LnvGpuDevice *device);
 ```
+
+Native queue family index; `UINT32_MAX` if `device` is not a Vulkan device. @thread owner thread @ownership Borrows `device`. @return Queue family index or `UINT32_MAX`.

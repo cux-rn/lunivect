@@ -227,6 +227,124 @@ class CheckAbiTest(unittest.TestCase):
             errs_r4 = check_abi.check_repo_abi(root, allow_missing_baseline=True)
             self.assertTrue(any("LnvMediaSource" in e for e in errs_r4), errs_r4)
 
+    def test_violation_5_stable_struct_unannotated_experimental_member(self):
+        with tempfile.TemporaryDirectory(prefix="lnv_abi_struct_exp_") as td:
+            root = pathlib.Path(td)
+            inc = root / "include" / "lunivect"
+            inc.mkdir(parents=True)
+            (inc / "sample.h").write_text(
+                "/* @stability stable */\n"
+                "/** @stability experimental */\n"
+                "typedef struct LnvExpPayload { int x; } LnvExpPayload;\n"
+                "typedef struct LnvStableWrap {\n"
+                "    LnvExpPayload bad;\n"
+                "} LnvStableWrap;\n",
+                encoding="utf-8",
+            )
+            errs = check_abi.check_struct_experimental_members(root, ["LnvExpPayload"])
+            self.assertTrue(any("LnvStableWrap" in e and "LnvExpPayload" in e for e in errs), errs)
+
+            (inc / "sample.h").write_text(
+                "/* @stability stable */\n"
+                "/** @stability experimental */\n"
+                "typedef struct LnvExpPayload { int x; } LnvExpPayload;\n"
+                "typedef struct LnvStableWrap {\n"
+                "    LnvExpPayload ok; /* @stability experimental */\n"
+                "} LnvStableWrap;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(check_abi.check_struct_experimental_members(root, ["LnvExpPayload"]), [])
+
+    def test_violation_5_multiline_doc_comment_and_non_typedef_struct(self):
+        with tempfile.TemporaryDirectory(prefix="lnv_abi_struct_ml_") as td:
+            root = pathlib.Path(td)
+            inc = root / "include" / "lunivect"
+            inc.mkdir(parents=True)
+            # Multiline /** ... @stability experimental */ must be accepted.
+            (inc / "ml_ok.h").write_text(
+                "/* @stability stable */\n"
+                "/** @stability experimental */\n"
+                "typedef struct LnvExpPayload { int x; } LnvExpPayload;\n"
+                "typedef struct LnvStableWrap {\n"
+                "    /** Experimental field.\n"
+                "     * @stability experimental\n"
+                "     */\n"
+                "    LnvExpPayload ok;\n"
+                "} LnvStableWrap;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(check_abi.check_struct_experimental_members(root, ["LnvExpPayload"]), [])
+
+            # Non-typedef `struct X { ... };` must be caught.
+            (inc / "ml_ok.h").write_text(
+                "/* @stability stable */\n"
+                "/** @stability experimental */\n"
+                "typedef struct LnvExpPayload { int x; } LnvExpPayload;\n"
+                "struct LnvStableNonTypedef {\n"
+                "    LnvExpPayload bad;\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            errs = check_abi.check_struct_experimental_members(root, ["LnvExpPayload"])
+            self.assertTrue(any("LnvStableNonTypedef" in e and "LnvExpPayload" in e for e in errs), errs)
+
+    def test_violation_6_experimental_widget_constants_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="lnv_abi_exp_const_") as td:
+            root = pathlib.Path(td)
+            wdir = root / "metadata" / "widgets"
+            wdir.mkdir(parents=True)
+            (root / "schemas").mkdir(parents=True)
+            (root / "specs").mkdir(parents=True)
+            (wdir / "Button.json").write_text(json.dumps({
+                "name": "Button",
+                "stability": "stable",
+                "semantics": {"role": "button"},
+                "properties": [{"name": "sharedProp", "values": ["a"]}],
+                "events": [{"name": "onClick"}],
+            }), encoding="utf-8")
+            (wdir / "TableView.json").write_text(json.dumps({
+                "name": "TableView",
+                "stability": "experimental",
+                "semantics": {"role": "table"},
+                "properties": [
+                    {"name": "sharedProp", "values": ["a"]},
+                    {"name": "expProp", "values": ["fast"]},
+                ],
+                "events": [{"name": "onClick"}, {"name": "onSortRequest"}],
+            }), encoding="utf-8")
+
+            bad = [
+                "LNV_WIDGET_TABLE_VIEW",
+                "LNV_PROP_EXP_PROP",
+                "LNV_PROP_EXP_PROP_FAST",
+                "LNV_UI_EVENT_SORT_REQUEST",
+                "LNV_ROLE_TABLE",
+                "LNV_ROLE_TABLE_ROW",
+            ]
+            shared = ["LNV_WIDGET_BUTTON", "LNV_PROP_SHARED_PROP", "LNV_UI_EVENT_CLICK", "LNV_ROLE_BUTTON"]
+            self.assertEqual(check_abi.find_experimental_only_widget_constants(root, bad + shared), sorted(bad))
+
+            # --check and check_repo_abi must reject experimental-only widget constants in baseline.
+            schema = make_api_schema()
+            for cname in bad + shared:
+                schema["x-modules"]["core"]["constants"].append({
+                    "name": cname, "header": "lunivect/ui.h", "value": "1u", "stability": "stable",
+                })
+            (root / "schemas" / "api.schema.json").write_text(json.dumps(schema), encoding="utf-8")
+            baseline = check_abi.derive_from_api_schema(schema)
+            (root / "specs" / "abi-1.0.json").write_text(json.dumps(baseline), encoding="utf-8")
+            errs = check_abi.check_repo_abi(root)
+            for cname in bad:
+                self.assertTrue(any(cname in e for e in errs), (cname, errs))
+            self.assertEqual(check_abi.main(["--root", str(root), "--check"]), 1)
+
+            # Removing experimental-only constants restores --check to passing, while --update-additive blocks re-adding them.
+            for cname in bad:
+                baseline["stable_constants"].pop(cname)
+            (root / "specs" / "abi-1.0.json").write_text(json.dumps(baseline), encoding="utf-8")
+            self.assertEqual(check_abi.main(["--root", str(root), "--check"]), 0)
+            self.assertEqual(check_abi.main(["--root", str(root), "--update-additive"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

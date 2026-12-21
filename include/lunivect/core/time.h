@@ -12,9 +12,9 @@
 
 LNV_EXTERN_C_BEGIN
 
-/** Host monotonic clock in nanoseconds (QPC / CLOCK_MONOTONIC). @thread any-thread */
+/** Host monotonic clock in nanoseconds (QPC / CLOCK_MONOTONIC). @thread any-thread @ownership None. @return Monotonic timestamp in nanoseconds. */
 LNV_API int64_t lnv_time_now_ns(void);
-/** Sleep at least `ns` nanoseconds (granularity is OS-dependent, often ~1 ms). */
+/** Sleep at least `ns` nanoseconds (granularity is OS-dependent, often ~1 ms). @thread any-thread @ownership None. @return None. */
 LNV_API void lnv_sleep_ns(int64_t ns);
 
 #define LNV_NS_PER_MS 1000000ll
@@ -54,15 +54,15 @@ typedef struct LnvClockMap {
     uint32_t rejected_count_;
 } LnvClockMap;
 
-/** @param nominal_rate Expected x units per nanosecond (e.g. 48000.0 / 1e9 for audio frames). */
+/** @param nominal_rate Expected x units per nanosecond (e.g. 48000.0 / 1e9 for audio frames). @thread owner-thread (unsynchronized) @ownership Initializes caller-owned `m`. @return None. */
 LNV_API void lnv_clock_map_init(LnvClockMap *m, double nominal_rate);
-/** Discontinuity (seek, device change): forget history, anchor at (h, x), generation + 1. */
+/** Discontinuity (seek, device change): forget history, anchor at (h, x), generation + 1. @thread owner-thread (unsynchronized) @ownership Borrows `m`. @return None. */
 LNV_API void lnv_clock_map_reset(LnvClockMap *m, int64_t h_ns, double x);
-/** Add an observation. Observations must have non-decreasing h; others are rejected. */
+/** Add an observation. Observations must have non-decreasing h; others are rejected. @thread owner-thread (unsynchronized) @ownership Borrows `m`. @return None. */
 LNV_API void lnv_clock_map_observe(LnvClockMap *m, int64_t h_ns, double x);
-/** X at host time h. */
+/** X at host time h. @thread owner-thread (unsynchronized) @ownership Borrows `m`. @return Mapped clock coordinate X. */
 LNV_API double lnv_clock_map_from_h(const LnvClockMap *m, int64_t h_ns);
-/** Host time at which X reaches x. */
+/** Host time at which X reaches x. @thread owner-thread (unsynchronized) @ownership Borrows `m`. @return Mapped host timestamp in nanoseconds. */
 LNV_API int64_t lnv_clock_map_to_h(const LnvClockMap *m, double x);
 
 LNV_EXTERN_C_END
