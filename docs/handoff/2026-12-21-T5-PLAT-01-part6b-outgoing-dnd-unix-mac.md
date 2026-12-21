@@ -107,3 +107,23 @@
 1. **macOS（`NSDraggingSession`）**：在按下/拖动超过阈值时调用 `lnv_platform_start_drag`（文本、绝对路径文件、自定义 MIME、可选预览图与 Retina 2×），拖向访达与编辑器，验证接收数据及缩放/热点/默认预览图正确、结束后单次收到 `LNV_EVENT_DRAG_OUT_COMPLETE`（`window_id == 0`）、放回本应用后原地再次点击不丢失；并在拖动中触发 `cancel_drag`（或销毁源窗口）确认访达无法移动/复制文件且仅收到 `{NONE, accepted=false}`。
 2. **Linux X11（`SDL_VIDEO_DRIVER=x11`）**：拖向 Nautilus/Dolphin/VS Code/浏览器，验证文本/URI/大文件（> 256 KiB）接收、边拖边滚滚轮不误放置/取消、及 `Esc` 取消后鼠标状态正常。
 3. **Linux Wayland（`SDL_VIDEO_DRIVER=wayland`）**：在 Mutter/KWin/Sway/WSLg/Weston 下验证跨进程拖放、同进程放置、预览图标及缩放、以及拖放结束前后外部文件拖入本应用窗口仍正常。
+
+## 第 3 轮审查修复摘要（对应 PR #357 `issuecomment-7901201460`）
+
+1. **X11 XI2 抓取修复（`src/platform/drag_out_x11.c`）**
+   - **根因确认**：SDL3 X11 后端使用 XInput2 监听 `XI_ButtonPress`/`XI_ButtonRelease`/`XI_Motion`（`third_party/sdl3/src/video/x11/SDL_x11xinput2.c`），左键按下后 X 服务器建立 XI2 隐式抓取；此时再发核心协议 `XGrabPointer` 会被拒绝为 `AlreadyGrabbed`（`LNV_ERR_BUSY`），且在 `SDL_SetX11EventHook` 收到 `GenericEvent` 时 SDL3 已先调用 `XGetEventData`。此外在已由 SDL3 协商过 XI2 版本的同一 `Display *` 上以较低次版本重调 `XIQueryVersion(2, 0)` 会触发 `BadValue`。
+   - **修复**：运行时按需 `dlopen("libXi.so.6", RTLD_LAZY | RTLD_LOCAL)`（零强链接依赖、不 `dlclose`）；优先以 `XIQueryDevice(XIAllMasterDevices)` 探测避免重调 `XIQueryVersion` 触发 `BadValue`（失败才回退 `XIQueryVersion(2, 0)`）。支持 XI2 时通过 `XIGetClientPointer` / `XIQueryDevice` 找到主指针及配对主键盘，以 `XIGrabDevice` 分别抓取 `XI_Motion | XI_ButtonRelease` 与 `XI_KeyPress`，并在 `lnv_x11_event_hook_` 中解析 `GenericEvent`（`XGenericEventCookie`）的 `XI_Motion` / `XI_ButtonRelease` / `XI_KeyPress`（不调 `XFreeEventData`，由 SDL3 负责释放）；释放时对称调用 `XIUngrabDevice`。服务器不支持 XI2 时保留核心 `XGrabPointer` / `XGrabKeyboard` 回退路径。
+2. **跨平台启用 `drag-out-demo`（`examples/CMakeLists.txt`、`examples/drag-out-demo/main.c`）**
+   - 移除 `WIN32` 限制（改为 `NOT ANDROID`），同步将 `_CRT_SECURE_NO_WARNINGS` 限定在 `WIN32` 并更新注释与默认演示文本（不再限定为 Win32 OLE）。
+3. **真实抓取 GTK3 + XTest 端到端回归测试（`tests/conformance/platform/test_platform_sdl3.c`）**
+   - 新增 `test_linux_x11_xi2_gtk3_xtest_`（接入 `conformance.platform.outgoing_dnd_native_contract` X11 分支）：`fork()` 独立子进程在 `GDK_BACKEND=x11` 下经 `dlopen` 加载 `libgtk-3.so.0` / `libgdk-3.so.0` / `libgobject-2.0.so.0` / `libglib-2.0.so.0` 创建真实 GTK3 拖放目标窗口，父进程经 `dlopen("libXtst.so.6")` 用 XTest 注入真实鼠标按下、拖动、滚轮、Esc 与松开，且保持 **`no_grab_for_test = false`**（走真实 `XIGrabDevice` 抓取）。覆盖：文本、文件（`text/uri-list`）、拖动中滚轮（4/5 键不终止拖放且松开正常送达）、Esc 取消（`accepted=false`、`action=NONE`、目标零收包）。
+4. **同步 `origin/main`**：合入 `origin/main` `fc997a2b9`（解决 `platform_internal.h`、`test_platform_host.c` 两侧新增字段/用例的纯增量冲突）。
+
+### 第 3 轮验证结果
+
+- **真实 `drag-out-demo` + GTK3 + XTest 探针**（Xvfb 1600×900×24、`SDL_VIDEO_DRIVER=x11`、`GDK_BACKEND=x11`）：TEXT / FILE / WHEEL / ESC 四项全部通过（`accepted=1`、`action=1`、`result=0`；ESC `accepted=0`、`action=0`、目标未收到数据）。
+- **WSL `linux-gcc-release`（`-DLNV_WARNINGS_AS_ERRORS=ON`）**：`lnv_platform_tests`、`drag-out-demo`、`lnv_all_cpp_unity` 构建通过；`platform.host.` **32/32 通过**；`xvfb-run` 下 `conformance.platform.outgoing_dnd_native_contract`（含真实 `XIGrabDevice` + GTK3 + XTest 四场景）**1/1 通过**。
+- **WSL `linux-clang-asan`（ASan + UBSan + LSan，`-DLNV_WARNINGS_AS_ERRORS=ON`）**：`lnv_platform_tests`、`drag-out-demo` 构建通过；`platform.host.` **32/32 通过**；`xvfb-run` 下 `conformance.platform.outgoing_dnd_native_contract` **1/1 通过**（零 ASan/UBSan/LSan 报错）。
+- **Android NDK r30 `android-arm64-release`**：`lunivect_platform` 构建通过。
+- **Windows `win-msvc-debug` 与 `win-clang-debug`（LLVM 21.1.0）**：`lnv_platform_tests`、`drag-out-demo` 构建通过。
+- **未测试项**：Wayland sway/wlroots 与 mutter 继续标注“未测试”；macOS 实际构建与拖放待 macOS CI 及真机验收。

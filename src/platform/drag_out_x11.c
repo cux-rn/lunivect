@@ -31,8 +31,18 @@
 #define LNV_X11_SELECTION_REQUEST_  30
 #define LNV_X11_SELECTION_NOTIFY_   31
 #define LNV_X11_CLIENT_MESSAGE_     33
+#define LNV_X11_GENERIC_EVENT_      35
 
 #define LNV_X11_PROP_DELETE_        1
+
+#define LNV_XI_KEY_PRESS_           2
+#define LNV_XI_BUTTON_RELEASE_      5
+#define LNV_XI_MOTION_              6
+#define LNV_XI_MASTER_POINTER_      1
+#define LNV_XI_ALL_MASTER_DEVICES_  1
+#define LNV_XI_GRAB_MODE_ASYNC_     1
+#define LNV_XI_GRAB_SUCCESS_        0
+#define LNV_XI_ALREADY_GRABBED_     1
 
 #define LNV_X11_NO_EVENT_MASK_      0L
 #define LNV_X11_KEY_PRESS_MASK_     1L
@@ -193,6 +203,54 @@ typedef struct LnvX11DestroyWindowEvent_ {
     LnvX11Xid_ window;
 } LnvX11DestroyWindowEvent_;
 
+typedef struct LnvX11GenericEventCookie_ {
+    int type;
+    unsigned long serial;
+    int send_event;
+    void *display;
+    int extension;
+    int evtype;
+    unsigned int cookie;
+    void *data;
+} LnvX11GenericEventCookie_;
+
+typedef struct LnvX11XIEventMask_ {
+    int deviceid;
+    int mask_len;
+    unsigned char *mask;
+} LnvX11XIEventMask_;
+
+typedef struct LnvX11XIDeviceInfo_ {
+    int deviceid;
+    char *name;
+    int use;
+    int attachment;
+    int enabled;
+    int num_classes;
+    void **classes;
+} LnvX11XIDeviceInfo_;
+
+typedef struct LnvX11XIDeviceEvent_ {
+    int type;
+    unsigned long serial;
+    int send_event;
+    void *display;
+    int extension;
+    int evtype;
+    unsigned long time;
+    int deviceid;
+    int sourceid;
+    int detail;
+    LnvX11Xid_ root;
+    LnvX11Xid_ event;
+    LnvX11Xid_ child;
+    double root_x;
+    double root_y;
+    double event_x;
+    double event_y;
+    int flags;
+} LnvX11XIDeviceEvent_;
+
 typedef union LnvX11Event_ {
     int type;
     LnvX11AnyEvent_ xany;
@@ -205,6 +263,7 @@ typedef union LnvX11Event_ {
     LnvX11SelectionRequestEvent_ xselectionrequest;
     LnvX11SelectionEvent_ xselection;
     LnvX11ClientMessageEvent_ xclient;
+    LnvX11GenericEventCookie_ xcookie;
     long pad[24];
 } LnvX11Event_;
 
@@ -285,7 +344,21 @@ typedef struct LnvX11Api_ {
     LnvX11ErrorHandlerFn_ (*set_error_handler)(LnvX11ErrorHandlerFn_ handler);
     long (*max_request_size)(void *dpy);
     long (*extended_max_request_size)(void *dpy);
+    int (*query_extension)(void *dpy, const char *name, int *major_opcode,
+                           int *first_event, int *first_error);
 } LnvX11Api_;
+
+typedef struct LnvX11XiApi_ {
+    bool loaded;
+    int (*query_version)(void *dpy, int *major_inout, int *minor_inout);
+    int (*get_client_pointer)(void *dpy, LnvX11Xid_ win, int *deviceid);
+    LnvX11XIDeviceInfo_ *(*query_device)(void *dpy, int deviceid, int *ndevices_return);
+    void (*free_device_info)(LnvX11XIDeviceInfo_ *info);
+    int (*grab_device)(void *dpy, int deviceid, LnvX11Xid_ grab_win, unsigned long time,
+                       unsigned long cursor, int grab_mode, int paired_device_mode,
+                       int owner_events, LnvX11XIEventMask_ *mask);
+    int (*ungrab_device)(void *dpy, int deviceid, unsigned long time);
+} LnvX11XiApi_;
 
 typedef struct LnvX11Atoms_ {
     bool initialized;
@@ -328,9 +401,14 @@ typedef struct LnvX11AwareCacheEntry_ {
 
 typedef struct LnvX11DragState_ {
     void *lib;
+    void *lib_xi;
     LnvX11Api_ api;
+    LnvX11XiApi_ xi;
     LnvX11Atoms_ atoms;
     void *dpy;
+    int xi_opcode;
+    bool xi2_probed;
+    bool xi2_ready;
     LnvX11Xid_ owner_win;
     uint32_t wake_type;
     bool hook_installed;
@@ -346,6 +424,10 @@ typedef struct LnvX11DragState_ {
     uint32_t type_count;
     bool pointer_grabbed;
     bool keyboard_grabbed;
+    bool xi_pointer_grabbed;
+    bool xi_keyboard_grabbed;
+    int xi_pointer_id;
+    int xi_keyboard_id;
     bool waiting_status;
     bool target_accepted;
     bool has_pending_pos;
@@ -415,7 +497,99 @@ static bool lnv_x11_load_api_(void *lib, LnvX11Api_ *api)
               lnv_x11_load_sym_(lib, "XMaxRequestSize", &api->max_request_size);
     opt_ext = dlsym(lib, "XExtendedMaxRequestSize");
     if (opt_ext != NULL) memcpy(&api->extended_max_request_size, &opt_ext, sizeof(opt_ext));
+    opt_ext = dlsym(lib, "XQueryExtension");
+    if (opt_ext != NULL) memcpy(&api->query_extension, &opt_ext, sizeof(opt_ext));
     return ok;
+}
+
+static bool lnv_x11_ensure_xi2_(LnvX11DragState_ *st, void *dpy)
+{
+    int xi_ev = 0, xi_err = 0, opcode = 0;
+    int maj = 2, min = 0;
+    int ndevs = 0;
+    LnvX11XIDeviceInfo_ *devs = NULL;
+    LnvX11ErrorHandlerFn_ prev;
+    if (st == NULL || dpy == NULL) return false;
+    if (st->xi2_probed) return st->xi2_ready;
+    st->xi2_probed = true;
+    st->xi2_ready = false;
+    if (st->api.query_extension == NULL) return false;
+    if (st->api.query_extension(dpy, "XInputExtension", &opcode, &xi_ev, &xi_err) == 0 || opcode <= 0) {
+        return false;
+    }
+    if (!st->xi.loaded) {
+        st->lib_xi = dlopen("libXi.so.6", RTLD_LAZY | RTLD_LOCAL);
+        if (st->lib_xi == NULL) return false;
+        if (!lnv_x11_load_sym_(st->lib_xi, "XIQueryVersion", &st->xi.query_version) ||
+            !lnv_x11_load_sym_(st->lib_xi, "XIGetClientPointer", &st->xi.get_client_pointer) ||
+            !lnv_x11_load_sym_(st->lib_xi, "XIQueryDevice", &st->xi.query_device) ||
+            !lnv_x11_load_sym_(st->lib_xi, "XIFreeDeviceInfo", &st->xi.free_device_info) ||
+            !lnv_x11_load_sym_(st->lib_xi, "XIGrabDevice", &st->xi.grab_device) ||
+            !lnv_x11_load_sym_(st->lib_xi, "XIUngrabDevice", &st->xi.ungrab_device)) {
+            return false;
+        }
+        st->xi.loaded = true;
+    }
+    /* First probe with XIQueryDevice so we never trigger BadValue by re-calling XIQueryVersion
+     * with a lower minor version than SDL3 already negotiated on this Display connection. */
+    lnv_x11_last_error_ = false;
+    prev = st->api.set_error_handler(lnv_x11_trap_handler_);
+    devs = st->xi.query_device(dpy, LNV_XI_ALL_MASTER_DEVICES_, &ndevs);
+    (void)st->api.sync(dpy, 0);
+    if (devs != NULL && ndevs > 0 && !lnv_x11_last_error_) {
+        st->xi.free_device_info(devs);
+        (void)st->api.set_error_handler(prev);
+        st->xi_opcode = opcode;
+        st->xi2_ready = true;
+        return true;
+    }
+    if (devs != NULL) st->xi.free_device_info(devs);
+    lnv_x11_last_error_ = false;
+    if (st->xi.query_version(dpy, &maj, &min) != 0 || lnv_x11_last_error_ || maj < 2) {
+        (void)st->api.sync(dpy, 0);
+        (void)st->api.set_error_handler(prev);
+        return false;
+    }
+    (void)st->api.sync(dpy, 0);
+    (void)st->api.set_error_handler(prev);
+    st->xi_opcode = opcode;
+    st->xi2_ready = true;
+    return true;
+}
+
+static bool lnv_x11_find_xi2_master_pair_(LnvX11DragState_ *st, void *dpy, LnvX11Xid_ xwin,
+                                          int *out_ptr_id, int *out_kbd_id)
+{
+    int ptr_id = 0, kbd_id = 0;
+    int ndevs = 0, i;
+    LnvX11XIDeviceInfo_ *devs = NULL;
+    *out_ptr_id = 0;
+    *out_kbd_id = 0;
+    if (st->xi.get_client_pointer(dpy, xwin, &ptr_id) == 0 || ptr_id <= 0) {
+        devs = st->xi.query_device(dpy, LNV_XI_ALL_MASTER_DEVICES_, &ndevs);
+        if (devs != NULL) {
+            for (i = 0; i < ndevs; ++i) {
+                if (devs[i].use == LNV_XI_MASTER_POINTER_) {
+                    ptr_id = devs[i].deviceid;
+                    kbd_id = devs[i].attachment;
+                    break;
+                }
+            }
+            st->xi.free_device_info(devs);
+        }
+    } else {
+        devs = st->xi.query_device(dpy, ptr_id, &ndevs);
+        if (devs != NULL) {
+            if (ndevs >= 1 && devs[0].use == LNV_XI_MASTER_POINTER_) {
+                kbd_id = devs[0].attachment;
+            }
+            st->xi.free_device_info(devs);
+        }
+    }
+    if (ptr_id <= 0) return false;
+    *out_ptr_id = ptr_id;
+    *out_kbd_id = (kbd_id > 0) ? kbd_id : 0;
+    return true;
 }
 
 static void lnv_x11_invalidate_tree_cache_(LnvX11DragState_ *st)
@@ -773,6 +947,16 @@ static LnvX11Xid_ lnv_x11_find_target_at_(LnvX11DragState_ *st, int root_x, int 
 static void lnv_x11_ungrab_(LnvX11DragState_ *st)
 {
     if (st->dpy == NULL) return;
+    if (st->xi_keyboard_grabbed) {
+        (void)st->xi.ungrab_device(st->dpy, st->xi_keyboard_id, LNV_X11_CURRENT_TIME_);
+        st->xi_keyboard_grabbed = false;
+        st->xi_keyboard_id = 0;
+    }
+    if (st->xi_pointer_grabbed) {
+        (void)st->xi.ungrab_device(st->dpy, st->xi_pointer_id, LNV_X11_CURRENT_TIME_);
+        st->xi_pointer_grabbed = false;
+        st->xi_pointer_id = 0;
+    }
     if (st->keyboard_grabbed) {
         (void)st->api.ungrab_keyboard(st->dpy, LNV_X11_CURRENT_TIME_);
         st->keyboard_grabbed = false;
@@ -1202,6 +1386,26 @@ static bool SDLCALL lnv_x11_event_hook_(void *userdata, XEvent *xevent)
             return false;
         }
     }
+    if (ev->type == LNV_X11_GENERIC_EVENT_) {
+        if (st->xi2_ready && ev->xcookie.extension == st->xi_opcode && ev->xcookie.data != NULL) {
+            const LnvX11XIDeviceEvent_ *xi_ev = (const LnvX11XIDeviceEvent_ *)ev->xcookie.data;
+            if (xi_ev->evtype == LNV_XI_MOTION_) {
+                lnv_x11_handle_motion_(st, (int)xi_ev->root_x, (int)xi_ev->root_y, xi_ev->time);
+                return true; /* let SDL keep cursor state consistent */
+            }
+            if (xi_ev->evtype == LNV_XI_BUTTON_RELEASE_) {
+                lnv_x11_handle_release_(st, (unsigned int)xi_ev->detail, xi_ev->time);
+                return true; /* let SDL release its pressed button tracking */
+            }
+            if (xi_ev->evtype == LNV_XI_KEY_PRESS_ && st->escape_keycode != 0u &&
+                (unsigned int)xi_ev->detail == st->escape_keycode && !st->waiting_finished) {
+                lnv_x11_send_leave_(st);
+                lnv_x11_complete_now_(st, LNV_DRAG_ACTION_NONE, LNV_OK, false);
+                return false;
+            }
+        }
+        return true;
+    }
     if (ev->type == LNV_X11_MOTION_NOTIFY_) {
         lnv_x11_handle_motion_(st, ev->xmotion.x_root, ev->xmotion.y_root, ev->xmotion.time);
         return true; /* let SDL keep cursor state consistent */
@@ -1455,25 +1659,76 @@ static LnvResult lnv_x11_start_drag_impl_(LnvPlatform *p, LnvX11DragState_ *st,
     st->accepted_action = LNV_DRAG_ACTION_NONE;
 
     if (do_grab) {
-        int gr = st->api.grab_pointer(dpy, xwin, 0,
-                                      (unsigned int)(LNV_X11_BTN_MOTION_MASK_ |
-                                                     LNV_X11_PTR_MOTION_MASK_ |
-                                                     LNV_X11_BUTTON_REL_MASK_),
-                                      LNV_X11_GRAB_MODE_ASYNC_, LNV_X11_GRAB_MODE_ASYNC_,
-                                      0ul, 0ul, LNV_X11_CURRENT_TIME_);
-        if (gr != LNV_X11_GRAB_SUCCESS_) {
-            lnv_x11_clear_active_(st, true);
-            if (gr == LNV_X11_GRAB_ALREADY_) {
-                return lnv_platform_fail_(p, LNV_ERR_BUSY, "lnv_platform_start_drag: X11 pointer already grabbed");
+        /* SDL3 uses XInput2 on X11, so button press establishes an XI2 implicit grab that rejects
+         * core XGrabPointer with AlreadyGrabbed. Prefer XIGrabDevice when XI2 is available. */
+        if (lnv_x11_ensure_xi2_(st, dpy)) {
+            int ptr_id = 0, kbd_id = 0;
+            if (lnv_x11_find_xi2_master_pair_(st, dpy, xwin, &ptr_id, &kbd_id)) {
+                unsigned char ptr_mask_bytes[4] = {0u, 0u, 0u, 0u};
+                LnvX11XIEventMask_ ptr_mask;
+                int gr;
+                ptr_mask_bytes[LNV_XI_MOTION_ >> 3] |= (unsigned char)(1u << (LNV_XI_MOTION_ & 7));
+                ptr_mask_bytes[LNV_XI_BUTTON_RELEASE_ >> 3] |=
+                    (unsigned char)(1u << (LNV_XI_BUTTON_RELEASE_ & 7));
+                ptr_mask.deviceid = ptr_id;
+                ptr_mask.mask_len = (int)sizeof(ptr_mask_bytes);
+                ptr_mask.mask = ptr_mask_bytes;
+                gr = st->xi.grab_device(dpy, ptr_id, xwin, LNV_X11_CURRENT_TIME_, 0ul,
+                                        LNV_XI_GRAB_MODE_ASYNC_, LNV_XI_GRAB_MODE_ASYNC_,
+                                        0, &ptr_mask);
+                if (gr != LNV_XI_GRAB_SUCCESS_) {
+                    lnv_x11_clear_active_(st, true);
+                    if (gr == LNV_XI_ALREADY_GRABBED_) {
+                        return lnv_platform_fail_(p, LNV_ERR_BUSY,
+                                                  "lnv_platform_start_drag: XI2 pointer already grabbed");
+                    }
+                    return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
+                                              "lnv_platform_start_drag: XI2 pointer grab failed (%d)", gr);
+                }
+                st->xi_pointer_grabbed = true;
+                st->xi_pointer_id = ptr_id;
+                if (kbd_id > 0) {
+                    unsigned char kbd_mask_bytes[4] = {0u, 0u, 0u, 0u};
+                    LnvX11XIEventMask_ kbd_mask;
+                    kbd_mask_bytes[LNV_XI_KEY_PRESS_ >> 3] |=
+                        (unsigned char)(1u << (LNV_XI_KEY_PRESS_ & 7));
+                    kbd_mask.deviceid = kbd_id;
+                    kbd_mask.mask_len = (int)sizeof(kbd_mask_bytes);
+                    kbd_mask.mask = kbd_mask_bytes;
+                    if (st->xi.grab_device(dpy, kbd_id, xwin, LNV_X11_CURRENT_TIME_, 0ul,
+                                           LNV_XI_GRAB_MODE_ASYNC_, LNV_XI_GRAB_MODE_ASYNC_,
+                                           0, &kbd_mask) == LNV_XI_GRAB_SUCCESS_) {
+                        st->xi_keyboard_grabbed = true;
+                        st->xi_keyboard_id = kbd_id;
+                    }
+                }
+            } else {
+                lnv_x11_clear_active_(st, true);
+                return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
+                                          "lnv_platform_start_drag: XI2 master pointer unavailable");
             }
-            return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
-                                      "lnv_platform_start_drag: X11 pointer grab failed (%d)", gr);
-        }
-        st->pointer_grabbed = true;
-        if (st->api.grab_keyboard(dpy, xwin, 0,
-                                  LNV_X11_GRAB_MODE_ASYNC_, LNV_X11_GRAB_MODE_ASYNC_,
-                                  LNV_X11_CURRENT_TIME_) == LNV_X11_GRAB_SUCCESS_) {
-            st->keyboard_grabbed = true;
+        } else {
+            int gr = st->api.grab_pointer(dpy, xwin, 0,
+                                          (unsigned int)(LNV_X11_BTN_MOTION_MASK_ |
+                                                         LNV_X11_PTR_MOTION_MASK_ |
+                                                         LNV_X11_BUTTON_REL_MASK_),
+                                          LNV_X11_GRAB_MODE_ASYNC_, LNV_X11_GRAB_MODE_ASYNC_,
+                                          0ul, 0ul, LNV_X11_CURRENT_TIME_);
+            if (gr != LNV_X11_GRAB_SUCCESS_) {
+                lnv_x11_clear_active_(st, true);
+                if (gr == LNV_X11_GRAB_ALREADY_) {
+                    return lnv_platform_fail_(p, LNV_ERR_BUSY,
+                                              "lnv_platform_start_drag: X11 pointer already grabbed");
+                }
+                return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
+                                          "lnv_platform_start_drag: X11 pointer grab failed (%d)", gr);
+            }
+            st->pointer_grabbed = true;
+            if (st->api.grab_keyboard(dpy, xwin, 0,
+                                      LNV_X11_GRAB_MODE_ASYNC_, LNV_X11_GRAB_MODE_ASYNC_,
+                                      LNV_X11_CURRENT_TIME_) == LNV_X11_GRAB_SUCCESS_) {
+                st->keyboard_grabbed = true;
+            }
         }
     }
     lnv_platform_drag_emit_cancel_(p, src);
