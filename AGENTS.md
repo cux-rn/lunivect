@@ -16,7 +16,7 @@
 
 1. **伪实现**：空函数返回成功、用 mock/stub/硬编码结果冒充功能、`TODO` 代替实现。未完成就返回 `LNV_ERR_NOT_IMPLEMENTED` 并登记到 `docs/status/feature-matrix.md`。
 2. **伪造或粘贴测试结果、性能数据**。测试与基准结果只能来自 CI 或基准工具生成的文件。
-3. **隐藏已知错误**。发现的问题必须登记到 `docs/known-issues/KI-<NNN>.md`（即使不是你造成的；不要直接修改根目录的 `KNOWN_ISSUES.md` 快照）。编号分段：Neon `120–299`，Claude `300–399`，其他参与者 `400+`（`DECISIONS.md` 2026-12-15）。
+3. **隐藏已知错误**。发现的问题必须登记到 `docs/known-issues/KI-<NNN>.md`（即使不是你造成的；不要直接修改根目录的 `KNOWN_ISSUES.md` 快照）。编号分段：Neon `120–299`（已用完）与 `1000–1999`，Claude `300–399`，其他参与者 `400–999`（`DECISIONS.md` 2026-12-15、2026-12-21）。已有编号的 KI 不得改写成别的问题，新问题一律用新编号。
 4. **覆盖他人未提交的修改**、在他人领取的任务范围内改代码。发现冲突时停下来，在 `HANDOFF.md` 留言。
 5. **无理由大规模重构**、顺手改格式、改无关文件。
 6. **擅自改变架构决策**：与 ADR 冲突的实现必须先写新 ADR/RFC。
@@ -38,7 +38,7 @@
    - 审查通过后由**审查者**给 PR 打 `merge-on-green` 标签，`.github/workflows/merge-on-green.yml` 在全部检查通过后合并（DECISIONS.md 2026-12-03）。标签代表负责人同意：**作者不给自己的 PR 打标签**。例外：Claude 自己的 PR，负责人豁免了非作者审查（DECISIONS.md 2026-12-02、2026-12-03）。
    - 打标签后作者又推送了提交：工作流只核对 CI，不核对审查，所以审查者要看过新提交；来不及看就先去掉标签。
    - 仓库是公开的：来自 fork 的 PR 工作流不会自动合并（fork 的作者不需要写权限就能再推送），由审查者看过最终提交后手动合并（DECISIONS.md 2026-12-04）。
-6. 完成后：更新 `TASKS.md`（状态行 / done + PR 链接）、新增独立交接文件 `docs/handoff/<YYYY-MM-DD>-<task-id>.md`（各 PR **不再修改 `HANDOFF.md`**，避免并发 PR 在 `HANDOFF.md` 顶部互相冲突；`HANDOFF.md` 顶部的"当前状态"每轮结束时由一个单独的小 PR 汇总更新，标题如 `handoff: YYYY-MM-DD 汇总`），必要时增改 `docs/known-issues/KI-<NNN>.md`（不直接改根目录 `KNOWN_ISSUES.md`，由每轮 `handoff: YYYY-MM-DD 汇总` PR 运行 `python tools/known_issues.py render` 重新生成总表快照；编号分段：Neon `120–299`、Claude `300–399`、其他参与者 `400+`）、更新 `TECH_DEBT.md`/`feature-matrix.md`。
+6. 完成后：更新 `TASKS.md`（状态行 / done + PR 链接）、新增独立交接文件 `docs/handoff/<YYYY-MM-DD>-<task-id>.md`（各 PR **不再修改 `HANDOFF.md`**，避免并发 PR 在 `HANDOFF.md` 顶部互相冲突；`HANDOFF.md` 顶部的"当前状态"每轮结束时由一个单独的小 PR 汇总更新，标题如 `handoff: YYYY-MM-DD 汇总`），必要时增改 `docs/known-issues/KI-<NNN>.md`（不直接改根目录 `KNOWN_ISSUES.md`，由每轮 `handoff: YYYY-MM-DD 汇总` PR 运行 `python tools/known_issues.py render` 重新生成总表快照；编号分段：Neon `120–299`（已用完）与 `1000–1999`、Claude `300–399`、其他参与者 `400–999`）、更新 `TECH_DEBT.md`/`feature-matrix.md`。
 7. 持续工作（负责人决定，DECISIONS.md 2026-12-06）：
    - 提交 PR 后不等审查，按 `TASKS.md` 的"任务队列"接着做下一项。
    - 下一项依赖还没合并的 PR 时，从那个 PR 的分支开新分支，PR 的目标分支也设成它；前一个合并后，合并脚本会把目标改回 main。

@@ -290,6 +290,7 @@ typedef struct LnvAndMsg_ {
 
 typedef struct LnvAndroidBridge_ {
     GameActivity *activity;
+    const LnvAndroidAgdkOps_ *agdk;
     GameActivityCallbacks callbacks;
     pthread_mutex_t mu;
     pthread_cond_t ack_cond;
@@ -652,12 +653,16 @@ static void lnv_and_cb_config_changed_(GameActivity *activity)
 {
     LnvAndroidBridge_ *br = lnv_and_bridge_(activity);
     LnvAndMsg_ m;
-    int32_t dpi = GameActivity_getDensityDpi(activity);
-    float density = (dpi > 0 && dpi != ACONFIGURATION_DENSITY_ANY &&
-                     dpi != ACONFIGURATION_DENSITY_NONE && dpi != ACONFIGURATION_DENSITY_DEFAULT)
-                        ? ((float)dpi / 160.0f)
-                        : lnv_and_read_density_(activity);
+    int32_t dpi;
+    float density;
     if (br == NULL) return;
+    dpi = (br->agdk != NULL && br->agdk->get_density_dpi != NULL)
+              ? br->agdk->get_density_dpi(activity)
+              : 0;
+    density = (dpi > 0 && dpi != ACONFIGURATION_DENSITY_ANY &&
+               dpi != ACONFIGURATION_DENSITY_NONE && dpi != ACONFIGURATION_DENSITY_DEFAULT)
+                  ? ((float)dpi / 160.0f)
+                  : lnv_and_read_density_(activity);
     memset(&m, 0, sizeof(m));
     m.kind = LNV_AND_MSG_CONFIG_;
     m.ts_ns = lnv_time_now_ns();
@@ -917,6 +922,16 @@ static void *lnv_and_thread_main_(void *arg)
     return NULL;
 }
 
+static pthread_mutex_t g_lnv_and_agdk_mu_ = PTHREAD_MUTEX_INITIALIZER;
+static const LnvAndroidAgdkOps_ *g_lnv_and_agdk_ops_ = NULL;
+
+void lnv_android_register_agdk_ops_(const LnvAndroidAgdkOps_ *ops)
+{
+    pthread_mutex_lock(&g_lnv_and_agdk_mu_);
+    g_lnv_and_agdk_ops_ = ops;
+    pthread_mutex_unlock(&g_lnv_and_agdk_mu_);
+}
+
 void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t saved_state_size,
                                   LnvAndroidMainFn_ main_fn)
 {
@@ -928,6 +943,9 @@ void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t
     br = (LnvAndroidBridge_ *)calloc(1u, sizeof(LnvAndroidBridge_));
     if (br == NULL) return;
     br->activity = activity;
+    pthread_mutex_lock(&g_lnv_and_agdk_mu_);
+    br->agdk = g_lnv_and_agdk_ops_;
+    pthread_mutex_unlock(&g_lnv_and_agdk_mu_);
     br->main_fn = main_fn;
     br->density = lnv_and_read_density_(activity);
     pthread_mutex_init(&br->mu, NULL);
@@ -1119,35 +1137,34 @@ static float lnv_and_px_to_dip_(int32_t px, float scale)
 static void lnv_and_update_insets_(LnvPlatform *p, LnvAndroidState_ *st, int64_t ts_ns, bool force_emit)
 {
     GameActivity *act;
-    ARect sb, cut, ime, gest;
+    int32_t sb[4] = {0, 0, 0, 0}, cut[4] = {0, 0, 0, 0}, ime[4] = {0, 0, 0, 0}, gest[4] = {0, 0, 0, 0};
     LnvWindowInsets next;
     float sc;
     bool changed;
     if (st->window == NULL || st->bridge == NULL || st->bridge->activity == NULL) return;
     act = st->bridge->activity;
-    memset(&sb, 0, sizeof(sb));
-    memset(&cut, 0, sizeof(cut));
-    memset(&ime, 0, sizeof(ime));
-    memset(&gest, 0, sizeof(gest));
-    GameActivity_getWindowInsets(act, GAMECOMMON_INSETS_TYPE_SYSTEM_BARS, &sb);
-    GameActivity_getWindowInsets(act, GAMECOMMON_INSETS_TYPE_DISPLAY_CUTOUT, &cut);
-    GameActivity_getWindowInsets(act, GAMECOMMON_INSETS_TYPE_IME, &ime);
-    GameActivity_getWindowInsets(act, GAMECOMMON_INSETS_TYPE_SYSTEM_GESTURES, &gest);
+    if (st->bridge->agdk != NULL && st->bridge->agdk->get_window_insets != NULL) {
+        st->bridge->agdk->get_window_insets(act, GAMECOMMON_INSETS_TYPE_SYSTEM_BARS, sb);
+        st->bridge->agdk->get_window_insets(act, GAMECOMMON_INSETS_TYPE_DISPLAY_CUTOUT, cut);
+        st->bridge->agdk->get_window_insets(act, GAMECOMMON_INSETS_TYPE_IME, ime);
+        st->bridge->agdk->get_window_insets(act, GAMECOMMON_INSETS_TYPE_SYSTEM_GESTURES, gest);
+    }
 
     sc = st->scale > 0.0f ? st->scale : 1.0f;
     next = lnv_window_insets_default();
-    next.safe_left = lnv_and_px_to_dip_(sb.left > cut.left ? sb.left : cut.left, sc);
-    next.safe_top = lnv_and_px_to_dip_(sb.top > cut.top ? sb.top : cut.top, sc);
-    next.safe_right = lnv_and_px_to_dip_(sb.right > cut.right ? sb.right : cut.right, sc);
-    next.safe_bottom = lnv_and_px_to_dip_(sb.bottom > cut.bottom ? sb.bottom : cut.bottom, sc);
-    next.ime_left = lnv_and_px_to_dip_(ime.left, sc);
-    next.ime_top = lnv_and_px_to_dip_(ime.top, sc);
-    next.ime_right = lnv_and_px_to_dip_(ime.right, sc);
-    next.ime_bottom = lnv_and_px_to_dip_(ime.bottom, sc);
-    next.gesture_left = lnv_and_px_to_dip_(gest.left, sc);
-    next.gesture_right = lnv_and_px_to_dip_(gest.right, sc);
-    next.gesture_bottom = lnv_and_px_to_dip_(gest.bottom, sc);
-    next.ime_visible = GameActivity_isSoftwareKeyboardVisible(act) ||
+    next.safe_left = lnv_and_px_to_dip_(sb[0] > cut[0] ? sb[0] : cut[0], sc);
+    next.safe_top = lnv_and_px_to_dip_(sb[1] > cut[1] ? sb[1] : cut[1], sc);
+    next.safe_right = lnv_and_px_to_dip_(sb[2] > cut[2] ? sb[2] : cut[2], sc);
+    next.safe_bottom = lnv_and_px_to_dip_(sb[3] > cut[3] ? sb[3] : cut[3], sc);
+    next.ime_left = lnv_and_px_to_dip_(ime[0], sc);
+    next.ime_top = lnv_and_px_to_dip_(ime[1], sc);
+    next.ime_right = lnv_and_px_to_dip_(ime[2], sc);
+    next.ime_bottom = lnv_and_px_to_dip_(ime[3], sc);
+    next.gesture_left = lnv_and_px_to_dip_(gest[0], sc);
+    next.gesture_right = lnv_and_px_to_dip_(gest[2], sc);
+    next.gesture_bottom = lnv_and_px_to_dip_(gest[3], sc);
+    next.ime_visible = (st->bridge->agdk != NULL && st->bridge->agdk->is_soft_keyboard_visible != NULL &&
+                        st->bridge->agdk->is_soft_keyboard_visible(act)) ||
                        next.ime_bottom > 0.0f || next.ime_top > 0.0f ||
                        next.ime_left > 0.0f || next.ime_right > 0.0f;
 
@@ -1177,8 +1194,9 @@ static void lnv_and_handle_text_input_(LnvPlatform *p, LnvAndroidState_ *st, con
     LnvEvent ev;
 
     if (st->window == NULL || !lnv_platform_ime_accept_backend_event_(p, st->window, m->ts_ns, &stop_stale)) {
-        if (stop_stale && st->bridge != NULL && st->bridge->activity != NULL) {
-            GameActivity_hideSoftInput(st->bridge->activity, GAMEACTIVITY_HIDE_SOFT_INPUT_IMPLICIT_ONLY);
+        if (stop_stale && st->bridge != NULL && st->bridge->activity != NULL &&
+            st->bridge->agdk != NULL && st->bridge->agdk->hide_soft_input != NULL) {
+            st->bridge->agdk->hide_soft_input(st->bridge->activity, GAMEACTIVITY_HIDE_SOFT_INPUT_IMPLICIT_ONLY);
         }
         return;
     }
@@ -1545,7 +1563,9 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
         st->ime_mirror_len = 0u;
         st->ime_mirror[0] = '\0';
         st->ime_had_composition = false;
-        GameActivity_hideSoftInput(act, GAMEACTIVITY_HIDE_SOFT_INPUT_IMPLICIT_ONLY);
+        if (st->bridge->agdk != NULL && st->bridge->agdk->hide_soft_input != NULL) {
+            st->bridge->agdk->hide_soft_input(act, GAMEACTIVITY_HIDE_SOFT_INPUT_IMPLICIT_ONLY);
+        }
         return LNV_OK;
     }
 
@@ -1576,9 +1596,9 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
         case LNV_TEXT_ACTION_GO:     action_id = (uint32_t)IME_ACTION_GO; break;
         default: break;
         }
-        GameActivity_setImeEditorInfo(act, (enum GameTextInputType)itype,
-                                      (enum GameTextInputActionType)action_id,
-                                      (enum GameTextInputImeOptions)opts);
+        if (st->bridge->agdk != NULL && st->bridge->agdk->set_ime_editor_info != NULL) {
+            st->bridge->agdk->set_ime_editor_info(act, itype, action_id, opts);
+        }
     }
 
     {
@@ -1625,11 +1645,17 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
                 st->ime_comp_start = -1;
                 st->ime_comp_end = -1;
             }
-            GameActivity_setTextInputState(act, &gs);
+            if (st->bridge->agdk != NULL && st->bridge->agdk->set_text_input_state != NULL) {
+                st->bridge->agdk->set_text_input_state(act, gs.text_UTF8, gs.text_length,
+                                                       gs.selection.start, gs.selection.end,
+                                                       gs.composingRegion.start, gs.composingRegion.end);
+            }
         }
         if (!st->ime_active) {
             st->ime_active = true;
-            GameActivity_showSoftInput(act, GAMEACTIVITY_SHOW_SOFT_INPUT_IMPLICIT);
+            if (st->bridge->agdk != NULL && st->bridge->agdk->show_soft_input != NULL) {
+                st->bridge->agdk->show_soft_input(act, GAMEACTIVITY_SHOW_SOFT_INPUT_IMPLICIT);
+            }
         }
     }
     return LNV_OK;
