@@ -2007,8 +2007,103 @@ static void test_qa_load_uri_sets_last_error_and_diag_get_zeros(void)
     LNV_CHECK(d.message == NULL);
     LNV_CHECK_EQ_U64(d.line, 0u);
 
+    lnv_layout_doc_release(doc);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
     lnv_context_destroy(ctx);
+}
+
+static void test_fuzz_when_sync_recursion_guard(void)
+{
+    /* Reproduces the Fuzz smoke 1/4 stack overflow (KI-187):
+     * a `when` node whose child installs a TWO_WAY binding and then sets a literal value on the
+     * same property triggers dep_model_changed_cb_ -> when_sync_ -> inst_build_node_ infinitely. */
+#if defined(LNV_LAYOUT_FUZZ_CORPUS_DIR)
+    static const char k_seed_path[] = LNV_LAYOUT_FUZZ_CORPUS_DIR "/when_sync_recursion_crash.bin";
+    FILE *fp = fopen(k_seed_path, "rb");
+    uint8_t *buf = NULL;
+    long sz = 0;
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvValue v;
+    LnvResult r;
+
+    LNV_REQUIRE(fp != NULL);
+    LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
+    sz = ftell(fp);
+    LNV_REQUIRE(sz > 0 && sz <= 131072);
+    LNV_REQUIRE(fseek(fp, 0, SEEK_SET) == 0);
+    buf = (uint8_t *)malloc((size_t)sz);
+    LNV_REQUIRE(buf != NULL);
+    LNV_REQUIRE(fread(buf, 1u, (size_t)sz, fp) == (size_t)sz);
+    fclose(fp);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_INT32;
+    v.u.i = 2;
+    LNV_CHECK_OK(lnv_store_set(st, "count", &v));
+    LNV_CHECK_OK(lnv_store_set(st, "items.count", &v));
+    LNV_CHECK_OK(lnv_store_set(st, "sel", &v));
+    v.type = LNV_VALUE_STRING;
+    v.u.str.ptr = "fuzz";
+    v.u.str.len = 4u;
+    LNV_CHECK_OK(lnv_store_set(st, "title", &v));
+    LNV_CHECK_OK(lnv_store_set(st, "items[0].name", &v));
+    LNV_CHECK_OK(lnv_store_set(st, "items[1].name", &v));
+
+    /* Match fuzz_layout_binary.c step 2: repair total_size [12..16) and CRC32C [24..28) so the
+     * test reliably penetrates into instantiation/bindings even when the raw fuzz seed mutates
+     * the container header. */
+    if (sz >= 64) {
+        uint32_t crc = 0xFFFFFFFFu;
+        size_t i;
+        buf[12] = (uint8_t)((uint32_t)sz & 0xFFu);
+        buf[13] = (uint8_t)(((uint32_t)sz >> 8) & 0xFFu);
+        buf[14] = (uint8_t)(((uint32_t)sz >> 16) & 0xFFu);
+        buf[15] = (uint8_t)(((uint32_t)sz >> 24) & 0xFFu);
+        buf[24] = buf[25] = buf[26] = buf[27] = 0u;
+        for (i = 0u; i < (size_t)sz; ++i) {
+            int b;
+            crc ^= (uint32_t)buf[i];
+            for (b = 0; b < 8; ++b) {
+                uint32_t mask = (uint32_t)(-(int32_t)(crc & 1u));
+                crc = (crc >> 1) ^ (0x82F63B78u & mask);
+            }
+        }
+        crc = ~crc;
+        buf[24] = (uint8_t)(crc & 0xFFu);
+        buf[25] = (uint8_t)((crc >> 8) & 0xFFu);
+        buf[26] = (uint8_t)((crc >> 16) & 0xFFu);
+        buf[27] = (uint8_t)((crc >> 24) & 0xFFu);
+    }
+
+    r = lnv_layout_load_binary(ctx, buf, (size_t)sz, NULL, &doc, &diags);
+    lnv_layout_diag_list_destroy(diags);
+    LNV_REQUIRE(r == LNV_OK && doc != NULL);
+    {
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        LnvLayoutInstance *inst = NULL;
+        idesc.model = lnv_store_model(st);
+        if (lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK && inst != NULL) {
+            step_ui_(ui, 640.0f, 480.0f, 16 * LNV_NS_PER_MS);
+            (void)lnv_layout_apply_patch(inst, doc, NULL);
+            lnv_layout_instance_destroy(inst);
+        }
+        lnv_layout_doc_release(doc);
+    }
+
+    free(buf);
+    lnv_store_destroy(st);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+#endif
 }
 
 LNV_TEST_SUITE(layout_runtime) = {
@@ -2025,5 +2120,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.qa_callback_reentry_destroy_patch_set_model", test_qa_callback_reentry_destroy_patch_set_model },
     { "layout.runtime.qa_nested_component_root_params_scope_and_no_leak", test_qa_nested_component_root_params_scope_and_no_leak },
     { "layout.runtime.qa_load_uri_sets_last_error_and_diag_get_zeros", test_qa_load_uri_sets_last_error_and_diag_get_zeros },
+    { "layout.runtime.fuzz_when_sync_recursion_guard", test_fuzz_when_sync_recursion_guard },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);
