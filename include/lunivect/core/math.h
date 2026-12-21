@@ -52,58 +52,79 @@ LNV_INLINE LnvVec3 lnv_vec3_cross(LnvVec3 a, LnvVec3 b)
 {
     return lnv_vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
 }
+/** @thread any-thread @ownership Value arguments. @return Euclidean length of `v`. */
 LNV_API float lnv_vec2_length(LnvVec2 v);
+/** @thread any-thread @ownership Value arguments. @return Euclidean length of `v`. */
 LNV_API float lnv_vec3_length(LnvVec3 v);
-/** Returns the zero vector for zero-length input. */
+/** Returns the zero vector for zero-length input. @thread any-thread @ownership Value arguments. @return Unit vector or {0,0,0}. */
 LNV_API LnvVec3 lnv_vec3_normalize(LnvVec3 v);
 
 /* Rectangles (x, y = top-left; w, h >= 0 for valid rectangles). */
 LNV_INLINE bool lnv_rect_contains(LnvRect r, LnvVec2 p) { return p.x >= r.x && p.y >= r.y && p.x < r.x + r.w && p.y < r.y + r.h; }
 LNV_INLINE bool lnv_rect_is_empty(LnvRect r) { return !(r.w > 0.0f && r.h > 0.0f); }
-/** Intersection; empty rectangles yield {0,0,0,0}. */
+/** Intersection; empty rectangles yield {0,0,0,0}. @thread any-thread @ownership Value arguments. @return Intersected rectangle. */
 LNV_API LnvRect lnv_rect_intersect(LnvRect a, LnvRect b);
-/** Union bounding box; an empty operand is ignored. */
+/** Union bounding box; an empty operand is ignored. @thread any-thread @ownership Value arguments. @return Union rectangle. */
 LNV_API LnvRect lnv_rect_union(LnvRect a, LnvRect b);
 
 /* 2D affine (LnvMat3) */
+/** @thread any-thread @ownership None. @return 3x3 identity matrix. */
 LNV_API LnvMat3 lnv_mat3_identity(void);
+/** @thread any-thread @ownership Value arguments. @return Product `a * b`. */
 LNV_API LnvMat3 lnv_mat3_mul(LnvMat3 a, LnvMat3 b);
+/** @thread any-thread @ownership Value arguments. @return Translation matrix. */
 LNV_API LnvMat3 lnv_mat3_translate(float tx, float ty);
+/** @thread any-thread @ownership Value arguments. @return Scale matrix. */
 LNV_API LnvMat3 lnv_mat3_scale(float sx, float sy);
+/** @thread any-thread @ownership Value arguments. @return Rotation matrix. */
 LNV_API LnvMat3 lnv_mat3_rotate(float radians);
+/** @thread any-thread @ownership Value arguments. @return Transformed point. */
 LNV_API LnvVec2 lnv_mat3_transform_point(LnvMat3 m, LnvVec2 p);
-/** @return false if singular (out is set to identity). */
+/** @thread any-thread @ownership Writes caller-owned `*out`. @return false if singular (`*out` is set to identity), true otherwise. */
 LNV_API bool lnv_mat3_invert(LnvMat3 m, LnvMat3 *out);
 
 /* 3D (LnvMat4) */
+/** @thread any-thread @ownership None. @return 4x4 identity matrix. */
 LNV_API LnvMat4 lnv_mat4_identity(void);
+/** @thread any-thread @ownership Value arguments. @return Product `a * b`. */
 LNV_API LnvMat4 lnv_mat4_mul(LnvMat4 a, LnvMat4 b);
+/** @thread any-thread @ownership Value arguments. @return Translation matrix. */
 LNV_API LnvMat4 lnv_mat4_translate(LnvVec3 t);
+/** @thread any-thread @ownership Value arguments. @return Scale matrix. */
 LNV_API LnvMat4 lnv_mat4_scale(LnvVec3 s);
+/** @thread any-thread @ownership Value arguments. @return Rotation matrix for quaternion `q`. */
 LNV_API LnvMat4 lnv_mat4_from_quat(LnvQuat q);
-/** Right-handed perspective, depth [0,1], reverse-Z (near -> 1, far -> 0), y-fov in radians. */
+/** Right-handed perspective, depth [0,1], reverse-Z (near -> 1, far -> 0), y-fov in radians. @thread any-thread @ownership Value arguments. @return Projection matrix. */
 LNV_API LnvMat4 lnv_mat4_perspective_reverse_z(float fov_y, float aspect, float z_near, float z_far);
-/** Right-handed orthographic, depth [0,1]. */
+/** Right-handed orthographic, depth [0,1]. @thread any-thread @ownership Value arguments. @return Projection matrix. */
 LNV_API LnvMat4 lnv_mat4_ortho(float left, float right, float bottom, float top, float z_near, float z_far);
+/** @thread any-thread @ownership Value arguments. @return Transformed 4D vector. */
 LNV_API LnvVec4 lnv_mat4_transform(LnvMat4 m, LnvVec4 v);
-/** @return false if singular (out is set to identity). */
+/** @thread any-thread @ownership Writes caller-owned `*out`. @return false if singular (`*out` is set to identity), true otherwise. */
 LNV_API bool lnv_mat4_invert(LnvMat4 m, LnvMat4 *out);
 
 /* Quaternions (unit quaternions represent rotations) */
+/** @thread any-thread @ownership None. @return Identity quaternion. */
 LNV_API LnvQuat lnv_quat_identity(void);
+/** @thread any-thread @ownership Value arguments. @return Axis-angle quaternion. */
 LNV_API LnvQuat lnv_quat_from_axis_angle(LnvVec3 axis, float radians);
+/** @thread any-thread @ownership Value arguments. @return Hamilton product `a * b`. */
 LNV_API LnvQuat lnv_quat_mul(LnvQuat a, LnvQuat b);
+/** @thread any-thread @ownership Value arguments. @return Normalized quaternion. */
 LNV_API LnvQuat lnv_quat_normalize(LnvQuat q);
-/** Shortest-path spherical interpolation. */
+/** Shortest-path spherical interpolation. @thread any-thread @ownership Value arguments. @return Interpolated quaternion. */
 LNV_API LnvQuat lnv_quat_slerp(LnvQuat a, LnvQuat b, float t);
+/** @thread any-thread @ownership Value arguments. @return Rotated vector. */
 LNV_API LnvVec3 lnv_quat_rotate(LnvQuat q, LnvVec3 v);
 
 /* Color */
-/** Exact IEC 61966-2-1 transfer functions. */
+/** Exact IEC 61966-2-1 transfer function (sRGB to linear). @thread any-thread @ownership Value arguments. @return Linear channel value. */
 LNV_API float lnv_srgb_to_linear(float c);
+/** Exact IEC 61966-2-1 transfer function (linear to sRGB). @thread any-thread @ownership Value arguments. @return sRGB channel value. */
 LNV_API float lnv_linear_to_srgb(float c);
+/** @thread any-thread @ownership Value arguments. @return Linear RGBA color. */
 LNV_API LnvColor lnv_color8_to_linear(LnvColor8 c);
-/** Rounds to nearest; clamps to [0,1]. Alpha is linear in both representations. */
+/** Rounds to nearest; clamps to [0,1]. Alpha is linear in both representations. @thread any-thread @ownership Value arguments. @return sRGB8 RGBA color. */
 LNV_API LnvColor8 lnv_color_to_srgb8(LnvColor c);
 LNV_INLINE LnvColor8 lnv_color8(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 {

@@ -697,13 +697,18 @@ cleanup:
 
 static LnvResult pak_validate_open_desc_(const LnvPakOpenDesc *desc, uint32_t *out_flags, bool *out_copy)
 {
+    LnvPakOpenDesc d;
+    size_t copy_n;
     *out_flags = 0u;
     *out_copy = false;
     if (desc == NULL) return LNV_OK;
-    if (desc->size != sizeof(LnvPakOpenDesc)) return LNV_ERR_INVALID_ARGUMENT;
-    if ((desc->flags & ~LNV_PAK_SKIP_ENTRY_CRC) != 0u) return LNV_ERR_INVALID_ARGUMENT;
-    *out_flags = desc->flags;
-    *out_copy = desc->copy_memory;
+    if (desc->size < LNV_PAK_OPEN_DESC_SIZE_1_0) return LNV_ERR_INVALID_ARGUMENT;
+    memset(&d, 0, sizeof(d));
+    copy_n = desc->size < sizeof(d) ? desc->size : sizeof(d);
+    memcpy(&d, desc, copy_n);
+    if ((d.flags & ~LNV_PAK_SKIP_ENTRY_CRC) != 0u) return LNV_ERR_INVALID_ARGUMENT;
+    *out_flags = d.flags;
+    *out_copy = d.copy_memory;
     return LNV_OK;
 }
 

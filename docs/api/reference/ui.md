@@ -9,7 +9,7 @@ metadata/class registry (T2-UI-01, RFC-0011).
 SPDX-License-Identifier: MIT
 
 Depends on Core, Render2D, Text, and Animation (04-modules); does NOT depend on Platform or App.
-@stability stable (except VideoView section below: @stability stable)
+@stability stable (except VideoView section below: @stability experimental)
 
 ### Limits & Resource Caps (RFC-0011 §14)
 
@@ -700,10 +700,10 @@ LNV_INLINE LnvSemanticId lnv_semantic_id_virtual(LnvNode owner, uint32_t sub_id)
 ;
 ```
 
-#### `lnv_semantic_id_is_valid`
+#### `lnv_semantic_id_is_null`
 
 ```c
-LNV_INLINE bool lnv_semantic_id_is_valid(LnvSemanticId id);
+LNV_INLINE bool lnv_semantic_id_is_null(LnvSemanticId id);
 ```
 
 #### `lnv_semantic_id_equal`
@@ -1112,9 +1112,20 @@ typedef struct LnvWidgetCallbacks {
 ```
 
 Widget class callback table registered via LnvWidgetClassDesc::callbacks.
-Always initialize with C99 designated initializers (for example:
-  static const LnvWidgetCallbacks cb = { .size = sizeof(LnvWidgetCallbacks), .draw = my_draw };
-) rather than positional lists so optional trailing callbacks stay NULL across future ABI extensions.
+Always initialize with `lnv_widget_callbacks_init()` (portable across C17 and C++17, including
+MSVC `/std:c++17`) or C99 designated initializers in C:
+  C:   static const LnvWidgetCallbacks cb = { .size = sizeof(LnvWidgetCallbacks), .draw = my_draw };
+  C++: LnvWidgetCallbacks cb = lnv_widget_callbacks_init(); cb.draw = my_draw;
+Avoid positional initializer lists so optional trailing callbacks stay NULL across ABI extensions.
+
+#### `lnv_widget_callbacks_init`
+
+```c
+LNV_INLINE LnvWidgetCallbacks lnv_widget_callbacks_init(void)
+;
+```
+
+Return a zero-initialized LnvWidgetCallbacks with `size = sizeof(LnvWidgetCallbacks)` (C17/C++17).
 
 #### `LnvWidgetContent`
 
@@ -2603,7 +2614,7 @@ Store a deep copy of `value` at dot-separated `path` and notify matching/prefix 
 #### `lnv_store_get`
 
 ```c
-LNV_API LnvResult lnv_store_get(LnvStore *store, const char *path, LnvValue *out_value);
+LNV_API LnvResult lnv_store_get(const LnvStore *store, const char *path, LnvValue *out_value);
 ```
 
 Read the value stored at `path` (RFC-0011 §9).
@@ -3411,12 +3422,13 @@ LNV_API LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t b
                                          char *out_buf, size_t buf_cap, size_t *out_written);
 ```
 
-Copy UTF-8 bytes starting at `byte_offset` into `out_buf` (NUL-terminated when `buf_cap > 0`).
-When `buf_cap == 0` (`out_buf` may be `NULL`), writes the remaining byte count to `*out_written`.
+Copy UTF-8 bytes starting at `byte_offset` into `out_buf` (NUL-terminated).
+When `out_buf == NULL` or `buf_cap < remaining + 1`, writes the remaining byte count
+(excluding NUL) to `*out_written` and returns `LNV_ERR_LIMIT_EXCEEDED`.
 @thread ui-thread
 @ownership Borrows `ui`; writes into caller-owned `out_buf` and `*out_written`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (including `byte_offset > doc_len`), LNV_ERR_STALE_HANDLE,
-        or LNV_ERR_WRONG_THREAD.
+        LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `lnv_text_area_get_selection`

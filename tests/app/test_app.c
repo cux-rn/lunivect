@@ -3391,10 +3391,12 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     /* 3. Explicit theme_options.accent wins over FOLLOW_SYSTEM_ACCENT. */
     memset(&f, 0, sizeof(f));
     LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
+    LnvBuiltinThemeOptions explicit_opts = lnv_builtin_theme_options_default();
     ad = lnv_app_desc_default();
     ad.app_name = "app.system_prefs.explicit_accent";
     ad.prefs_flags = LNV_APP_PREFS_FOLLOW_SYSTEM_ACCENT | LNV_APP_PREFS_NO_AUTO_HIGH_CONTRAST;
-    ad.theme_options.accent = explicit_accent;
+    explicit_opts.accent = explicit_accent;
+    ad.theme_options = &explicit_opts;
     LNV_REQUIRE(lnv_app_create(f.ctx, &ad, &f.app) == LNV_OK);
     plat = lnv_app_platform(f.app);
     orig_be = plat->be;
@@ -3957,8 +3959,47 @@ static void test_startup_no_error_logs(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_app_theme_options_ptr_versioning(void)
+{
+    typedef struct GrownThemeOpts_ {
+        LnvBuiltinThemeOptions base;
+        uint64_t future_field;
+    } GrownThemeOpts_;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvAppDesc ad;
+    LnvApp *app = NULL;
+    LnvBuiltinThemeOptions bad_opts;
+    GrownThemeOpts_ grown;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    /* Smaller than uint32_t must fail cleanly without leaking. */
+    memset(&bad_opts, 0, sizeof(bad_opts));
+    bad_opts.size = 0u;
+    ad = lnv_app_desc_default();
+    ad.theme_options = &bad_opts;
+    LNV_CHECK_EQ_INT(lnv_app_create(ctx, &ad, &app), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(app == NULL);
+
+    /* Larger forward-compatible options struct must be accepted. */
+    memset(&grown, 0, sizeof(grown));
+    grown.base = lnv_builtin_theme_options_default();
+    grown.base.size = (uint32_t)sizeof(grown);
+    grown.future_field = UINT64_C(0xCAFEBABE12345678);
+    ad = lnv_app_desc_default();
+    ad.app_name = "app.theme_options_ptr";
+    ad.theme_options = &grown.base;
+    LNV_CHECK_OK(lnv_app_create(ctx, &ad, &app));
+    lnv_app_destroy(app);
+
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
+    {"app.args.theme_options_ptr_versioning", test_app_theme_options_ptr_versioning},
     {"app.args.floating_placement_mixed_dpi_and_clamp", test_floating_placement_mixed_dpi_and_clamp},
     {"app.args.floating_placement_oversized_clamp", test_floating_placement_oversized_clamp},
     {"app.args.floating_apply_geometry_dpi_drift_and_retry", test_floating_apply_geometry_dpi_drift_and_retry},

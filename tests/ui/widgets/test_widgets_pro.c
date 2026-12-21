@@ -10698,6 +10698,23 @@ static void test_pro_divider_pixel_snap_fractional_dpi(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_pro_text_area_get_text_buf_cap_zero(void)
+{
+    ProFx_ f;
+    LnvNode ta = {0};
+    size_t written = 0u;
+    char small[4];
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, ta) == LNV_OK);
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "hello", 5u));
+    LNV_CHECK_EQ_INT(lnv_text_area_get_text(f.ui, ta, 0u, NULL, 0u, &written), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(written, 5u);
+    LNV_CHECK_EQ_INT(lnv_text_area_get_text(f.ui, ta, 0u, small, sizeof(small), &written), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(written, 5u);
+    pro_fx_destroy_(&f);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -10764,5 +10781,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.pr338_review_fixes", test_pro_pr338_review_fixes},
     {"ui.pro.combo_box_editable_filterable_and_ro_prefix", test_pro_combo_box_editable_filterable_and_ro_prefix},
     {"ui.pro.divider_pixel_snap_fractional_dpi", test_pro_divider_pixel_snap_fractional_dpi},
+    {"ui.pro.text_area_get_text_buf_cap_zero", test_pro_text_area_get_text_buf_cap_zero},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

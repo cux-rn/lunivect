@@ -46,12 +46,13 @@ LNV_API LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *ut
 LNV_API LnvResult lnv_text_area_byte_length(const LnvUi *ui, LnvNode node, size_t *out_len);
 
 /**
- * Copy UTF-8 bytes starting at `byte_offset` into `out_buf` (NUL-terminated when `buf_cap > 0`).
- * When `buf_cap == 0` (`out_buf` may be `NULL`), writes the remaining byte count to `*out_written`.
+ * Copy UTF-8 bytes starting at `byte_offset` into `out_buf` (NUL-terminated).
+ * When `out_buf == NULL` or `buf_cap < remaining + 1`, writes the remaining byte count
+ * (excluding NUL) to `*out_written` and returns `LNV_ERR_LIMIT_EXCEEDED`.
  * @thread ui-thread
  * @ownership Borrows `ui`; writes into caller-owned `out_buf` and `*out_written`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (including `byte_offset > doc_len`), LNV_ERR_STALE_HANDLE,
- *         or LNV_ERR_WRONG_THREAD.
+ *         LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t byte_offset,

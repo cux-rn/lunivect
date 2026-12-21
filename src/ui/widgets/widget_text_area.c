@@ -2856,11 +2856,11 @@ LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t byte_offs
     if (r != LNV_OK) return r;
     if (byte_offset > st->len) return LNV_ERR_INVALID_ARGUMENT;
     avail = st->len - byte_offset;
-    if (buf_cap == 0u) {
+    if (out_buf == NULL || buf_cap == 0u || buf_cap <= avail) {
         if (out_written != NULL) *out_written = avail;
-        return LNV_OK;
+        return LNV_ERR_LIMIT_EXCEEDED;
     }
-    copy_len = avail < (buf_cap - 1u) ? avail : (buf_cap - 1u);
+    copy_len = avail;
     lnv_wta_copy_range_(st, byte_offset, copy_len, out_buf);
     out_buf[copy_len] = '\0';
     if (out_written != NULL) *out_written = copy_len;

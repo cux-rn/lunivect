@@ -155,7 +155,7 @@ static void test_load_text_binary_uri_and_theme(void)
     LnvValue tv;
     uint8_t *bin = NULL;
     size_t bin_len = 0u;
-    LnvDirFileSystem dfs;
+    LnvFileSystem *dfs = NULL;
 
     static const char k_ui_src[] =
         "--! lnvl 1\n"
@@ -225,10 +225,10 @@ static void test_load_text_binary_uri_and_theme(void)
     lnv_free(lnv_default_allocator(), bin, bin_len, 1u);
 
     /* load_uri from examples/layout-demo. */
-    LNV_REQUIRE(lnv_dir_file_system_init(&dfs, LNV_LAYOUT_DEMO_DIR) == LNV_OK);
+    LNV_REQUIRE(lnv_dir_file_system_create(NULL, LNV_LAYOUT_DEMO_DIR, &dfs) == LNV_OK);
     {
         LnvLayoutLoadDesc uld = lnv_layout_load_desc_default();
-        uld.fs = &dfs.iface;
+        uld.fs = dfs;
         LNV_REQUIRE(lnv_layout_load_uri(ctx, "res://demo.lnvl", &uld, &doc, &diags) == LNV_OK);
         LNV_CHECK_EQ_U64(lnv_layout_doc_kind(doc), LNV_LAYOUT_DOC_UI);
         lnv_layout_diag_list_destroy(diags);
@@ -237,6 +237,7 @@ static void test_load_text_binary_uri_and_theme(void)
         LNV_CHECK(lnv_layout_load_uri(ctx, "res://../secret.lnvl", &uld, &doc, &diags) != LNV_OK);
         lnv_layout_diag_list_destroy(diags);
     }
+    lnv_dir_file_system_destroy(dfs);
 
     /* Theme doc -> lnv_layout_doc_create_theme. */
     LNV_REQUIRE(lnv_layout_load_text(ctx, k_theme_src, strlen(k_theme_src), NULL, &tdoc, &diags) == LNV_OK);

@@ -826,7 +826,7 @@ static void test_g2d_assets(void)
     LnvRender2D *r2d = NULL;
     LnvTrackingAllocator tr;
     LnvContext *ctx = NULL;
-    LnvDirFileSystem dfs;
+    LnvFileSystem *dfs = NULL;
     LnvG2dAssets *assets = NULL;
     LnvG2dAsset a_raw1 = {0u}, a_raw2 = {0u}, a_img = {0u}, a_miss = {0u};
     const void *bptr = NULL;
@@ -860,8 +860,8 @@ static void test_g2d_assets(void)
 
     ctx = g2d_make_ctx_(&tr);
     LNV_REQUIRE(ctx != NULL);
-    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "."));
-    LNV_CHECK_OK(lnv_g2d_assets_create(ctx, r2d, &dfs.iface, &assets));
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, ".", &dfs));
+    LNV_CHECK_OK(lnv_g2d_assets_create(ctx, r2d, dfs, &assets));
 
     /* Deduplication & multi-group refcounting */
     LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "lnv_g2d_test_raw.bin", LNV_G2D_ASSET_RAW_BYTES, 1u, &a_raw1));
@@ -918,6 +918,7 @@ static void test_g2d_assets(void)
     LNV_CHECK_EQ_INT(lnv_g2d_assets_get_bytes(assets, a_raw1, &bptr, &bsz), LNV_ERR_STALE_HANDLE);
 
     lnv_g2d_assets_destroy(assets);
+    lnv_dir_file_system_destroy(dfs);
     g2d_destroy_ctx_(ctx, &tr);
 
     (void)remove("lnv_g2d_test_raw.bin");
@@ -984,7 +985,7 @@ static void test_g2d_assets_refcounts(void)
     G2dGpu_ gpu;
     LnvTrackingAllocator tr;
     LnvContext *ctx = NULL;
-    LnvDirFileSystem dfs;
+    LnvFileSystem *dfs = NULL;
     LnvG2dAssets *assets = NULL;
     LnvG2dAsset a1 = {0u}, a2 = {0u}, a3 = {0u};
     const void *bptr = NULL;
@@ -999,8 +1000,8 @@ static void test_g2d_assets_refcounts(void)
     fclose(fp);
     ctx = g2d_make_ctx_(&tr);
     LNV_REQUIRE(ctx != NULL);
-    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "."));
-    LNV_CHECK_OK(lnv_g2d_assets_create(ctx, gpu.r2d, &dfs.iface, &assets));
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, ".", &dfs));
+    LNV_CHECK_OK(lnv_g2d_assets_create(ctx, gpu.r2d, dfs, &assets));
 
     /* Two references in group 1; one is released by hand (unambiguously a group-1 reference, as
      * the asset has no global reference yet); then a global reference is taken. */
@@ -1030,6 +1031,7 @@ static void test_g2d_assets_refcounts(void)
     LNV_CHECK_EQ_INT(lnv_g2d_assets_get_bytes(assets, a1, &bptr, &bsz), LNV_ERR_STALE_HANDLE);
 
     lnv_g2d_assets_destroy(assets);
+    lnv_dir_file_system_destroy(dfs);
     g2d_destroy_ctx_(ctx, &tr);
     (void)remove("lnv_g2d_qa_raw.bin");
     g2d_gpu_close_(&gpu);

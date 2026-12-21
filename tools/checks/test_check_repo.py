@@ -530,6 +530,23 @@ class CheckRepoTest(unittest.TestCase):
         )
         self.assertFlags("KNOWN_ISSUES.md: 'KI-099' appears in snapshot table but has no entry file")
 
+    def test_stable_doc_tags_rule(self):
+        self.t.write(
+            "include/lunivect/core/sample.h",
+            "/* SPDX-License-Identifier: MIT\n * @stability stable\n */\n"
+            "/** Missing tags. */\n"
+            "LNV_API void lnv_missing_tags(void);\n",
+        )
+        self.assertFlags("missing doc tag(s): @thread, @ownership, @return")
+
+        self.t.write(
+            "include/lunivect/core/sample.h",
+            "/* SPDX-License-Identifier: MIT\n * @stability stable\n */\n"
+            "/** Complete. @thread any-thread @ownership None. @return None. */\n"
+            "LNV_API void lnv_missing_tags(void);\n",
+        )
+        self.assertEqual(self.t.errors(), [])
+
     # ---- check 16: linux-clang-fuzz keeps fuzzer-no-link coverage instrumentation ---------------
 
     def test_fuzz_preset_requires_coverage_instrumentation(self):

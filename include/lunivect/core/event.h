@@ -287,6 +287,7 @@ typedef uint32_t LnvDragAction;
 #define LNV_DRAG_ACTION_MOVE 0x2u
 #define LNV_DRAG_ACTION_LINK 0x4u
 
+/** Outgoing OS drag-and-drop completion payload (RFC-0026 §4.3). @stability experimental */
 typedef struct LnvDragOutEventData {
     uint64_t drag_id;
     LnvDragAction action;         /* accepted action, or LNV_DRAG_ACTION_NONE */
@@ -340,6 +341,7 @@ typedef uint32_t LnvAppMenuRole;
 #define LNV_APP_MENU_ROLE_HELP_MENU         18u /* SUBMENU only (<=1): NSApp.helpMenu */
 #define LNV_APP_MENU_ROLE_TOGGLE_FULLSCREEN 19u /* ACTION only, OS handled on macOS: toggleFullScreen: */
 
+/** Native global application menu activation payload (RFC-0026 §7.3). @stability experimental */
 typedef struct LnvAppMenuEventData {
     uint64_t menu_epoch;          /* epoch bound when the menu item was created */
     uint32_t item_id;             /* unique menu item ID */
@@ -361,20 +363,20 @@ typedef struct LnvEvent {
         LnvKeyEventData key;
         LnvTextEventData text;
         LnvTextEditingEventData editing;
-        LnvTextReplaceEventData text_replace;
+        LnvTextReplaceEventData text_replace; /* @stability experimental */
         LnvPointerEventData pointer;
         LnvWindowEventData window;
         LnvDropEventData drop;
-        LnvDragOutEventData drag_out;
+        LnvDragOutEventData drag_out;         /* @stability experimental */
         LnvFileDialogEventData dialog;
         LnvLowMemoryEventData low_memory;
         LnvTrayEventData tray;
-        LnvAppMenuEventData app_menu;
+        LnvAppMenuEventData app_menu;         /* @stability experimental */
         LnvUserEventData user;
     } u;
 } LnvEvent;
 
-/** Name of an event type for logs ("KEY_DOWN", "USER", ...); "UNKNOWN" otherwise. @thread any-thread */
+/** Name of an event type for logs ("KEY_DOWN", "USER", ...); "UNKNOWN" otherwise. @thread any-thread @ownership None. @return Static NUL-terminated string. */
 LNV_API const char *lnv_event_type_name(LnvEventType type);
 
 /*
