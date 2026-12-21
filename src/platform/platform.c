@@ -1074,22 +1074,30 @@ LnvResult lnv_platform_native_display(const LnvPlatform *platform, LnvNativeSurf
     memset(out_surface, 0, sizeof(*out_surface));
     r = lnv_platform_enter_(platform, "lnv_platform_native_display");
     if (r != LNV_OK) return r;
-    if (platform->be->native_display == NULL) {
-        /* Normal capability probe on non-Wayland backends (called unconditionally by lnv_app_create). */
-        lnv_context_log(platform->ctx, LNV_LOG_DEBUG, "platform", NULL, 0,
-                        "lnv_platform_native_display: not supported by the %s backend",
-                        platform->be->name);
-        return LNV_ERR_UNSUPPORTED;
-    }
-    r = platform->be->native_display(platform, out_surface);
-    if (r != LNV_OK) {
+    if (platform->be->native_display == NULL || !platform->be->native_display(platform, out_surface)) {
         memset(out_surface, 0, sizeof(*out_surface));
-        return r;
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_native_display: not supported by the %s backend",
+                                  platform->be->name);
     }
     out_surface->window = NULL;
     out_surface->window_id = 0u;
     out_surface->layer = NULL;
     return LNV_OK;
+}
+
+bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface)
+{
+    if (platform == NULL || out_surface == NULL) return false;
+    memset(out_surface, 0, sizeof(*out_surface));
+    if (platform->be->native_display == NULL || !platform->be->native_display(platform, out_surface)) {
+        memset(out_surface, 0, sizeof(*out_surface));
+        return false;
+    }
+    out_surface->window = NULL;
+    out_surface->window_id = 0u;
+    out_surface->layer = NULL;
+    return true;
 }
 
 /* Shared entry for window operations: thread check, native-live check, then the backend function or UNSUPPORTED. */

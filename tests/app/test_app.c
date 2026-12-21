@@ -3474,6 +3474,7 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
 
 typedef struct AppStartupLogCap_ {
     uint32_t error_count;
+    bool expect_error;
 } AppStartupLogCap_;
 
 static void app_startup_log_write_(void *user, const LnvLogRecord *record)
@@ -3482,9 +3483,11 @@ static void app_startup_log_write_(void *user, const LnvLogRecord *record)
     if (cap == NULL || record == NULL) return;
     if (record->level >= LNV_LOG_ERROR) {
         cap->error_count++;
-        fprintf(stderr, "  unexpected [error] %s: %s\n",
-                record->module != NULL ? record->module : "",
-                record->message != NULL ? record->message : "");
+        if (!cap->expect_error) {
+            fprintf(stderr, "  unexpected [error] %s: %s\n",
+                    record->module != NULL ? record->module : "",
+                    record->message != NULL ? record->message : "");
+        }
     }
 }
 
@@ -3530,10 +3533,29 @@ static void test_startup_no_error_logs(void)
     wd.height = 160;
     LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
     LNV_CHECK_OK(lnv_app_poll(app, &quit));
-    lnv_window_destroy(win);
-    lnv_app_destroy(app);
-    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
     LNV_CHECK_EQ_U64(cap.error_count, 0u);
+
+    /* Direct public lnv_platform_native_display call must preserve last_error + ERROR log on unsupported drivers. */
+    {
+        LnvNativeSurface ds;
+        uint32_t after_direct_errors;
+        LnvResult ndr;
+        cap.expect_error = true;
+        ndr = lnv_platform_native_display(lnv_app_platform(app), &ds);
+        cap.expect_error = false;
+        if (ndr == LNV_ERR_UNSUPPORTED) {
+            LNV_CHECK(lnv_context_last_error(ctx)[0] != '\0');
+            LNV_CHECK(cap.error_count >= 1u);
+        } else {
+            LNV_CHECK_EQ_INT((int)ndr, (int)LNV_OK);
+        }
+        after_direct_errors = cap.error_count;
+        lnv_window_destroy(win);
+        lnv_app_destroy(app);
+        LNV_CHECK_EQ_U64(cap.error_count, after_direct_errors);
+    }
+
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
     lnv_context_destroy(ctx);
 }
 
