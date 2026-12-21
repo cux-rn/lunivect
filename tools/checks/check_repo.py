@@ -20,8 +20,9 @@ Checks:
      (not_implemented.py; AGENTS.md §2.1);
  10. no text file contains an unresolved merge conflict marker (a line starting with
      <<<<<<<, ||||||| or >>>>>>>; a bare ======= line is a Markdown heading underline, so it is allowed);
- 11. src/ and include/ never compare `.size`/`->size` of the 6 RFC-0021 versioned structs against
-     `sizeof(<Type>)` — validations must use the frozen `LNV_*_SIZE_1_0` constants instead;
+ 11. src/ and include/ never compare `.size`/`->size` of the RFC-0021 versioned structs listed in
+     `RFC0021_SIZE_TYPES` against `sizeof(<Type>)` — validations must use the frozen
+     `LNV_*_SIZE_1_0` constants or prefix clamping instead;
  12. 1.0 C ABI gate (tools/checks/check_abi.py): schemas/api.schema.json matches specs/abi-1.0.json
      with zero deleted/mutated stable symbols or constants and zero stable->experimental type back-refs;
  13. Markdown files (.md) contain no broken local relative links (ignoring external URLs,
@@ -32,7 +33,9 @@ Checks:
  15. Known-issue entry files under docs/known-issues/KI-<NNN>.md have valid format, unique IDs,
      matching filename/heading, and cover every ID listed in KNOWN_ISSUES.md (tools/known_issues.py);
  16. CMakePresets.json linux-clang-fuzz keeps fuzzer-no-link;address;undefined in LNV_SANITIZE so
-     library code retains SanitizerCoverage instrumentation during libFuzzer runs.
+     library code retains SanitizerCoverage instrumentation during libFuzzer runs;
+ 17. every `@stability stable` `LNV_API` declaration in `include/lunivect/` carries `@thread`,
+     `@ownership`, and `@return` doc tags (API conventions §2.4).
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -102,6 +105,15 @@ RFC0021_SIZE_TYPES = (
     "LnvGpuD3D12Import",
     "LnvGpuD3D12TextureImport",
     "LnvGpuD3D12TexturePlaneImport",
+    "LnvPakOpenDesc",
+    "LnvAudioEngineDesc",
+    "LnvAudioOutputDesc",
+    "LnvAudioStreamDesc",
+    "LnvAudioBusDesc",
+    "LnvAudioDspDesc",
+    "LnvAudioTapDesc",
+    "LnvAudioWaveformDesc",
+    "LnvRender2DStats",
 )
 _RFC0021_TYPE_ALT = "|".join(RFC0021_SIZE_TYPES)
 C_COMMENT_OR_STRING = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*', re.S)
@@ -589,6 +601,31 @@ def check_parity_tables(root, header_idents, errors):
                         )
 
 
+def check_stable_doc_tags(root, errors):
+    """Rule 17 (A22): every @stability stable LNV_API declaration carries @thread, @ownership, @return."""
+    inc_dir = root / "include" / "lunivect"
+    if not inc_dir.is_dir():
+        return
+    tools_docs = pathlib.Path(__file__).resolve().parents[1] / "docs"
+    if str(tools_docs) not in sys.path:
+        sys.path.insert(0, str(tools_docs))
+    import api_reference  # noqa: E402
+
+    for p in sorted(inc_dir.rglob("*.h")):
+        rel_p = p.relative_to(root).as_posix()
+        for it, eff_stab in api_reference.resolve_stability(api_reference.parse(p)):
+            if it[0] != "item" or eff_stab != "stable":
+                continue
+            _, name, code, comment = it
+            if "LNV_API" not in " ".join(code.split()).split() or not name:
+                continue
+            missing = [tag for tag in ("@thread", "@ownership", "@return") if tag not in comment]
+            if missing:
+                errors.append(
+                    f"{rel_p}: stable LNV_API '{name}' missing doc tag(s): {', '.join(missing)}"
+                )
+
+
 # ---- all checks ------------------------------------------------------------------------------
 
 def run_checks(root, allow_missing_configs=False):
@@ -739,6 +776,9 @@ def run_checks(root, allow_missing_configs=False):
     check_fuzz_ci(root, errors, allow_missing=allow_missing_configs)
     check_fuzz_preset(root, errors, allow_missing=allow_missing_configs)
     check_parity_tables(root, header_idents, errors)
+
+
+    check_stable_doc_tags(root, errors)
     errors.extend(not_implemented.check(root))
     errors.extend(check_abi.check_repo_abi(root, allow_missing_baseline=allow_missing_configs))
     errors.extend(known_issues.check_repo_known_issues(root, allow_missing=allow_missing_configs))

@@ -2012,8 +2012,20 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
         lnv_theme_retain(desc->theme);
         app->user_theme = desc->theme;
     }
-    if (LNV_DESC_HAS(desc, LnvAppDesc, theme_options) && desc->theme_options.size >= sizeof(LnvBuiltinThemeOptions)) {
-        app->theme_options = desc->theme_options;
+    if (LNV_DESC_HAS(desc, LnvAppDesc, theme_options) && desc->theme_options != NULL) {
+        size_t copy_n;
+        if (desc->theme_options->size < sizeof(app->theme_options)) {
+            lnv_theme_release(app->user_theme);
+            lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
+            return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                    "%s: theme_options->size %u is too small", fn,
+                                    (unsigned)desc->theme_options->size);
+        }
+        copy_n = desc->theme_options->size < sizeof(app->theme_options)
+                     ? desc->theme_options->size
+                     : sizeof(app->theme_options);
+        memcpy(&app->theme_options, desc->theme_options, copy_n);
+        app->theme_options.size = (uint32_t)sizeof(app->theme_options);
     }
     if (LNV_DESC_HAS(desc, LnvAppDesc, prefs_flags)) {
         app->prefs_flags = desc->prefs_flags;

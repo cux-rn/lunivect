@@ -25,10 +25,12 @@ LNV_EXTERN_C_BEGIN
  * The output is never longer than the input, never starts with '/', and contains no "..".
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (malformed), LNV_ERR_ACCESS_DENIED (escapes root),
  *         LNV_ERR_LIMIT_EXCEEDED (too long, or out_cap too small).
+ * @thread any-thread
+ * @ownership Borrows `path`; writes caller-owned `out` and `*out_len`.
  */
 LNV_API LnvResult lnv_path_normalize(const char *path, size_t len, char *out, size_t out_cap, size_t *out_len);
 
-/** Parse "res://<relative path>" into a normalized relative path (same rules as above). */
+/** Parse "res://<relative path>" into a normalized relative path (same rules as above). @thread any-thread @ownership Borrows `uri`; writes caller-owned `out` and `*out_len`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ACCESS_DENIED, or LNV_ERR_LIMIT_EXCEEDED. */
 LNV_API LnvResult lnv_res_uri_to_path(const char *uri, size_t len, char *out, size_t out_cap, size_t *out_len);
 
 /* ---- File system interface ---------------------------------------------------------- */
@@ -71,11 +73,12 @@ LNV_INLINE LnvFileSystem lnv_file_system_init(void)
     return fs;
 }
 
-/** Native file system: `path` is a native UTF-8 path (absolute or relative to the CWD). Supports map and seek. */
+/** Native file system: `path` is a native UTF-8 path (absolute or relative to the CWD). Supports map and seek. @thread any-thread @ownership Returned pointer has static storage duration. @return Non-NULL borrowed file system pointer. */
 LNV_API const LnvFileSystem *lnv_native_file_system(void);
 
 /**
- * File system rooted at a directory: paths are normalized relative paths inside the root.
+ * Create a directory-rooted file system (opaque allocation so `LnvFileSystem` can grow at the tail
+ * in 1.x; RFC-0021 §4.2 class ①). Paths are normalized relative paths inside `root`.
  * Names are case-sensitive on every platform: on Windows a request whose spelling differs from
  * the name on disk (case, 8.3 short name, or a link whose resolved path differs from the requested
  * relative path) fails with LNV_ERR_NOT_FOUND, as it would on Linux and Android. Supports map and
@@ -91,20 +94,25 @@ LNV_API const LnvFileSystem *lnv_native_file_system(void);
  *    (including non-redirecting reparse points such as OneDrive placeholder files) are permitted,
  *    while links that redirect to another name or outside `root` fail with LNV_ERR_NOT_FOUND.
  * Portable resource trees must not rely on symlinks inside `root`.
+ *
+ * @param allocator Allocator used for the file system object (NULL = default allocator).
+ * @param root Native directory path (UTF-8). Does not check that it exists.
+ * @param out_fs Receives the created `LnvFileSystem *` on success; set to NULL on failure.
+ * @thread any-thread (returned file system is safe for concurrent `open_read`/`read`/`file_size`/`close`)
+ * @ownership Caller owns `*out_fs`; release with `lnv_dir_file_system_destroy`. `allocator` must outlive it.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
  */
-typedef struct LnvDirFileSystem {
-    LnvFileSystem iface;
-    char root_[LNV_PATH_MAX_BYTES];
-    size_t root_len_;
-} LnvDirFileSystem;
+LNV_API LnvResult lnv_dir_file_system_create(const LnvAllocator *allocator, const char *root,
+                                             LnvFileSystem **out_fs);
 
 /**
- * Initialize a directory-rooted file system (see `LnvDirFileSystem` for per-platform symlink rules:
- * POSIX rejects all symlinks below `root` including intra-root links; Windows allows intra-root
- * links/reparse points whose final path remains under `root` and matches the requested relative path).
- * @param root Native directory path (UTF-8). Does not check that it exists.
+ * Destroy a file system created by `lnv_dir_file_system_create`. Accepts NULL.
+ * Close all `LnvFile` handles and `LnvFileView` mappings opened from `fs` first.
+ * @thread owner-thread (exclusive; no concurrent calls in flight)
+ * @ownership Consumes `fs`.
+ * @return None.
  */
-LNV_API LnvResult lnv_dir_file_system_init(LnvDirFileSystem *fs, const char *root);
+LNV_API void lnv_dir_file_system_destroy(LnvFileSystem *fs);
 
 /* ---- Whole-file views ------------------------------------------------------------------- */
 #define LNV_FS_VIEW_MAP 0x1u   /* map the file if the file system supports it, else copy */
@@ -127,16 +135,19 @@ typedef struct LnvFileView {
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED,
  *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
  * @ownership Release with lnv_fs_view_close; `fs` must outlive the view.
+ * @thread any-thread (if `fs` is thread-safe; returned view is single-threaded)
  */
 LNV_API LnvResult lnv_fs_view_open(const LnvFileSystem *fs, const char *path, uint32_t flags,
                                    const LnvAllocator *allocator, size_t max_size, LnvFileView *out_view);
-/** Release a view; resets it to empty. Accepts a zeroed view. */
+/** Release a view; resets it to empty. Accepts a zeroed view. @thread owner-thread @ownership Releases storage or mapping owned by `view`. @return None. */
 LNV_API void lnv_fs_view_close(LnvFileView *view);
 
 /**
  * Read a whole file. The buffer is allocated from `allocator` with one extra NUL byte
  * (not counted in *out_size); free it with lnv_free(allocator, data, size + 1, 1).
  * @param max_size Files larger than this fail with LNV_ERR_LIMIT_EXCEEDED.
+ * @thread any-thread (if `fs` and `allocator` are thread-safe)
+ * @ownership Caller owns `*out_data`; free with `lnv_free(allocator, data, size + 1, 1)`.
  * @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_IO, LNV_ERR_LIMIT_EXCEEDED,
  *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_INVALID_ARGUMENT.
  */

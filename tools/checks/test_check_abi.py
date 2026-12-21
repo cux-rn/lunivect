@@ -227,6 +227,67 @@ class CheckAbiTest(unittest.TestCase):
             errs_r4 = check_abi.check_repo_abi(root, allow_missing_baseline=True)
             self.assertTrue(any("LnvMediaSource" in e for e in errs_r4), errs_r4)
 
+    def test_violation_5_stable_struct_unannotated_experimental_member(self):
+        with tempfile.TemporaryDirectory(prefix="lnv_abi_struct_exp_") as td:
+            root = pathlib.Path(td)
+            inc = root / "include" / "lunivect"
+            inc.mkdir(parents=True)
+            (inc / "sample.h").write_text(
+                "/* @stability stable */\n"
+                "/** @stability experimental */\n"
+                "typedef struct LnvExpPayload { int x; } LnvExpPayload;\n"
+                "typedef struct LnvStableWrap {\n"
+                "    LnvExpPayload bad;\n"
+                "} LnvStableWrap;\n",
+                encoding="utf-8",
+            )
+            errs = check_abi.check_struct_experimental_members(root, ["LnvExpPayload"])
+            self.assertTrue(any("LnvStableWrap" in e and "LnvExpPayload" in e for e in errs), errs)
+
+            (inc / "sample.h").write_text(
+                "/* @stability stable */\n"
+                "/** @stability experimental */\n"
+                "typedef struct LnvExpPayload { int x; } LnvExpPayload;\n"
+                "typedef struct LnvStableWrap {\n"
+                "    LnvExpPayload ok; /* @stability experimental */\n"
+                "} LnvStableWrap;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(check_abi.check_struct_experimental_members(root, ["LnvExpPayload"]), [])
+
+    def test_violation_5_multiline_doc_comment_and_non_typedef_struct(self):
+        with tempfile.TemporaryDirectory(prefix="lnv_abi_struct_ml_") as td:
+            root = pathlib.Path(td)
+            inc = root / "include" / "lunivect"
+            inc.mkdir(parents=True)
+            # Multiline /** ... @stability experimental */ must be accepted.
+            (inc / "ml_ok.h").write_text(
+                "/* @stability stable */\n"
+                "/** @stability experimental */\n"
+                "typedef struct LnvExpPayload { int x; } LnvExpPayload;\n"
+                "typedef struct LnvStableWrap {\n"
+                "    /** Experimental field.\n"
+                "     * @stability experimental\n"
+                "     */\n"
+                "    LnvExpPayload ok;\n"
+                "} LnvStableWrap;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(check_abi.check_struct_experimental_members(root, ["LnvExpPayload"]), [])
+
+            # Non-typedef `struct X { ... };` must be caught.
+            (inc / "ml_ok.h").write_text(
+                "/* @stability stable */\n"
+                "/** @stability experimental */\n"
+                "typedef struct LnvExpPayload { int x; } LnvExpPayload;\n"
+                "struct LnvStableNonTypedef {\n"
+                "    LnvExpPayload bad;\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            errs = check_abi.check_struct_experimental_members(root, ["LnvExpPayload"])
+            self.assertTrue(any("LnvStableNonTypedef" in e and "LnvExpPayload" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

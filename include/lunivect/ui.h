@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Depends on Core, Render2D, Text, and Animation (04-modules); does NOT depend on Platform or App.
- * @stability stable (except VideoView section below: @stability stable)
+ * @stability stable (except VideoView section below: @stability experimental)
  */
 #ifndef LUNIVECT_UI_H
 #define LUNIVECT_UI_H
@@ -123,7 +123,8 @@ typedef struct LnvUiHostServices {
                                         LnvViewportId viewport, uint64_t *out_host_win_id);
     void (*destroy_floating_window)(void *user, uint64_t host_win_id);
     LnvResult (*set_text_input_viewport)(void *user, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
-    /* Optional extended text-input callback (RFC-0025 §5.2; checked via LNV_DESC_HAS). */
+    /* Optional extended text-input callback (RFC-0025 §5.2; checked via LNV_DESC_HAS).
+     * @stability experimental */
     LnvResult (*set_text_input_ex)(void *user, LnvViewportId viewport, const LnvTextInputConfig *cfg);
 } LnvUiHostServices;
 
@@ -491,7 +492,7 @@ LNV_INLINE LnvSemanticId lnv_semantic_id_virtual(LnvNode owner, uint32_t sub_id)
     return id;
 }
 
-LNV_INLINE bool lnv_semantic_id_is_valid(LnvSemanticId id) { return id.node.id != 0u; }
+LNV_INLINE bool lnv_semantic_id_is_null(LnvSemanticId id) { return id.node.id == 0u; }
 
 LNV_INLINE bool lnv_semantic_id_equal(LnvSemanticId a, LnvSemanticId b)
 {
@@ -744,9 +745,11 @@ typedef struct LnvWidgetSelf {
 
 /**
  * Widget class callback table registered via LnvWidgetClassDesc::callbacks.
- * Always initialize with C99 designated initializers (for example:
- *   static const LnvWidgetCallbacks cb = { .size = sizeof(LnvWidgetCallbacks), .draw = my_draw };
- * ) rather than positional lists so optional trailing callbacks stay NULL across future ABI extensions.
+ * Always initialize with `lnv_widget_callbacks_init()` (portable across C17 and C++17, including
+ * MSVC `/std:c++17`) or C99 designated initializers in C:
+ *   C:   static const LnvWidgetCallbacks cb = { .size = sizeof(LnvWidgetCallbacks), .draw = my_draw };
+ *   C++: LnvWidgetCallbacks cb = lnv_widget_callbacks_init(); cb.draw = my_draw;
+ * Avoid positional initializer lists so optional trailing callbacks stay NULL across ABI extensions.
  */
 typedef struct LnvWidgetCallbacks {
     uint32_t size;
@@ -776,6 +779,15 @@ typedef struct LnvWidgetCallbacks {
     LnvResult (*semantic_text_hit_test)(const LnvWidgetSelf *self, uint32_t sub_id,
                                         LnvVec2 point_dip, uint32_t *out_byte_offset);
 } LnvWidgetCallbacks;
+
+/** Return a zero-initialized LnvWidgetCallbacks with `size = sizeof(LnvWidgetCallbacks)` (C17/C++17). */
+LNV_INLINE LnvWidgetCallbacks lnv_widget_callbacks_init(void)
+{
+    LnvWidgetCallbacks cb;
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(LnvWidgetCallbacks);
+    return cb;
+}
 
 typedef uint32_t LnvWidgetContent;
 #define LNV_CONTENT_NONE 0u
@@ -1862,7 +1874,7 @@ LNV_API LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValu
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_store_get(LnvStore *store, const char *path, LnvValue *out_value);
+LNV_API LnvResult lnv_store_get(const LnvStore *store, const char *path, LnvValue *out_value);
 
 /**
  * Bind `prop` on `node` to `desc->model` at `desc->path` (RFC-0011 §9).

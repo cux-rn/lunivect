@@ -35,24 +35,77 @@ typedef struct LnvArenaMark {
 } LnvArenaMark;
 
 /**
+ * Initialize a linear arena allocator.
  * @param allocator  NULL = default allocator.
  * @param block_size Default block capacity in bytes; 0 = 64 KiB.
  * @param max_total  Maximum total bytes reserved from the allocator; 0 = unlimited.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Initializes caller-owned `arena`; `allocator` (if non-NULL) must outlive `arena`.
+ * @return None.
  */
 LNV_API void lnv_arena_init(LnvArena *arena, const LnvAllocator *allocator, size_t block_size, size_t max_total);
+/**
+ * Release all blocks owned by `arena`.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Releases storage owned by `arena`.
+ * @return None.
+ */
 LNV_API void lnv_arena_destroy(LnvArena *arena);
-/** @return Pointer aligned to `align` (power of two), or NULL on OOM / limit / bad align. size 0 is allowed. */
+/**
+ * Allocate `size` bytes from `arena`.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Returned memory is owned by `arena` until rewind, reset, or destroy.
+ * @return Pointer aligned to `align` (power of two), or NULL on OOM / limit / bad align. size 0 is allowed.
+ */
 LNV_API void *lnv_arena_alloc(LnvArena *arena, size_t size, size_t align);
+/**
+ * Allocate zero-initialized bytes from `arena`.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Returned memory is owned by `arena` until rewind, reset, or destroy.
+ * @return Zeroed aligned pointer, or NULL on OOM / limit / bad align.
+ */
 LNV_API void *lnv_arena_alloc_zero(LnvArena *arena, size_t size, size_t align);
-/** Copy `len` bytes and append a NUL terminator. */
+/**
+ * Copy `len` bytes and append a NUL terminator inside `arena`.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Returned string is owned by `arena` until rewind, reset, or destroy.
+ * @return NUL-terminated copy, or NULL on OOM / limit.
+ */
 LNV_API char *lnv_arena_strndup(LnvArena *arena, const char *s, size_t len);
+/**
+ * Capture the current allocation cursor.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Borrows `arena`.
+ * @return Value mark valid until an earlier rewind, reset, or destroy.
+ */
 LNV_API LnvArenaMark lnv_arena_mark(const LnvArena *arena);
-/** Release everything allocated after `mark`. Marks taken after `mark` become invalid. */
+/**
+ * Release everything allocated after `mark`. Marks taken after `mark` become invalid.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Borrows `arena`.
+ * @return None.
+ */
 LNV_API void lnv_arena_rewind(LnvArena *arena, LnvArenaMark mark);
-/** Release everything; keeps the blocks for reuse. */
+/**
+ * Release everything; keeps the blocks for reuse.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Borrows `arena`.
+ * @return None.
+ */
 LNV_API void lnv_arena_reset(LnvArena *arena);
-/** Bytes handed out since the last reset (excluding alignment padding is not guaranteed). */
+/**
+ * Bytes handed out since the last reset (excluding alignment padding is not guaranteed).
+ * @thread owner-thread (unsynchronized)
+ * @ownership Borrows `arena`.
+ * @return Used byte count.
+ */
 LNV_API size_t lnv_arena_used(const LnvArena *arena);
+/**
+ * Total bytes currently reserved in backing blocks.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Borrows `arena`.
+ * @return Reserved byte count.
+ */
 LNV_API size_t lnv_arena_reserved(const LnvArena *arena);
 
 /* ---- Pool -------------------------------------------------------------------------
@@ -71,14 +124,42 @@ typedef struct LnvPool {
     size_t capacity_;
 } LnvPool;
 
-/** @param items_per_chunk 0 = 64. */
+/**
+ * Initialize a fixed-size object pool.
+ * @param items_per_chunk 0 = 64.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Initializes caller-owned `pool`; `allocator` (if non-NULL) must outlive `pool`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OVERFLOW.
+ */
 LNV_API LnvResult lnv_pool_init(LnvPool *pool, const LnvAllocator *allocator, size_t item_size, size_t item_align,
                                 size_t items_per_chunk);
+/**
+ * Release all chunks owned by `pool`.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Releases storage owned by `pool`.
+ * @return None.
+ */
 LNV_API void lnv_pool_destroy(LnvPool *pool);
-/** @return Uninitialized item or NULL on OOM. */
+/**
+ * Allocate one slot from `pool`.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Returned pointer is owned by `pool` until `lnv_pool_free` or `lnv_pool_destroy`.
+ * @return Uninitialized item or NULL on OOM.
+ */
 LNV_API void *lnv_pool_alloc(LnvPool *pool);
-/** `item` must come from this pool and must not be freed twice. Accepts NULL. */
+/**
+ * Return `item` to `pool`. Must come from this pool and must not be freed twice. Accepts NULL.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Returns `item` to `pool`.
+ * @return None.
+ */
 LNV_API void lnv_pool_free(LnvPool *pool, void *item);
+/**
+ * Return the number of currently allocated items in `pool`.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Borrows `pool`.
+ * @return Live item count.
+ */
 LNV_API size_t lnv_pool_live_count(const LnvPool *pool);
 
 /* ---- Generational handle table ---------------------------------------------------
@@ -111,23 +192,56 @@ typedef struct LnvHandleTable {
 } LnvHandleTable;
 
 /**
+ * Initialize a generational handle table.
  * @param type_tag  1..255; identifies the object type (handles of other tables are rejected).
  * @param max_slots Upper bound on simultaneously existing + retired slots; 0 = 2^24.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Initializes caller-owned `table`; `allocator` (if non-NULL) must outlive `table`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OVERFLOW.
  */
 LNV_API LnvResult lnv_handle_table_init(LnvHandleTable *table, const LnvAllocator *allocator, size_t payload_size,
                                         size_t payload_align, uint32_t type_tag, uint32_t max_slots);
+/**
+ * Release all chunks owned by `table`.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Releases storage owned by `table`.
+ * @return None.
+ */
 LNV_API void lnv_handle_table_destroy(LnvHandleTable *table);
-/** Create an entry with a zeroed payload. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_LIMIT_EXCEEDED. */
+/**
+ * Create an entry with a zeroed payload.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Writes new handle to `*out_handle`; `*out_payload` is owned by `table` until released or destroyed.
+ * @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_LIMIT_EXCEEDED.
+ */
 LNV_API LnvResult lnv_handle_table_create(LnvHandleTable *table, uint64_t *out_handle, void **out_payload);
-/** @return Payload, or NULL if the handle is null, stale, out of range or of another type. */
+/**
+ * Look up the payload for a live handle.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Returned pointer is borrowed from `table` until released or destroyed.
+ * @return Payload pointer, or NULL if the handle is null, stale, out of range, or of another type.
+ */
 LNV_API void *lnv_handle_table_get(const LnvHandleTable *table, uint64_t handle);
-/** @return LNV_OK or LNV_ERR_STALE_HANDLE. */
+/**
+ * Release a live handle and bump its slot generation.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Invalidates `handle` and returns its slot to `table`.
+ * @return LNV_OK or LNV_ERR_STALE_HANDLE.
+ */
 LNV_API LnvResult lnv_handle_table_release(LnvHandleTable *table, uint64_t handle);
+/**
+ * Return the number of live entries in `table`.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Borrows `table`.
+ * @return Live entry count.
+ */
 LNV_API uint32_t lnv_handle_table_count(const LnvHandleTable *table);
 /**
- * Iterate live entries. Start with *cursor = 0. Releasing the current entry during
+ * Iterate live entries. Start with `*cursor = 0`. Releasing the current entry during
  * iteration is allowed; creating entries during iteration may or may not visit them.
- * @return false when done.
+ * @thread owner-thread (unsynchronized)
+ * @ownership Borrows `table`; writes `*cursor`, `*out_handle`, and borrowed `*out_payload`.
+ * @return true if an entry was yielded, false when done.
  */
 LNV_API bool lnv_handle_table_next(const LnvHandleTable *table, uint32_t *cursor, uint64_t *out_handle,
                                    void **out_payload);

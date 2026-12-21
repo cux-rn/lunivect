@@ -46,12 +46,15 @@ LNV_API LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *ut
 LNV_API LnvResult lnv_text_area_byte_length(const LnvUi *ui, LnvNode node, size_t *out_len);
 
 /**
- * Copy UTF-8 bytes starting at `byte_offset` into `out_buf` (NUL-terminated when `buf_cap > 0`).
- * When `buf_cap == 0` (`out_buf` may be `NULL`), writes the remaining byte count to `*out_written`.
+ * Copy UTF-8 bytes starting at `byte_offset` into `out_buf` (always NUL-terminated when `buf_cap > 0`).
+ * Copies up to `min(remaining, buf_cap - 1)` bytes rounded down to a UTF-8 codepoint boundary, writes
+ * the actual copied byte count (excluding NUL) to `*out_written`, and returns `LNV_ERR_LIMIT_EXCEEDED`
+ * when truncated (including `buf_cap == 0`, which writes `0`). Use `lnv_text_area_byte_length()` to
+ * query total length and advance `byte_offset` to read large documents in chunks.
  * @thread ui-thread
  * @ownership Borrows `ui`; writes into caller-owned `out_buf` and `*out_written`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (including `byte_offset > doc_len`), LNV_ERR_STALE_HANDLE,
- *         or LNV_ERR_WRONG_THREAD.
+ *         LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t byte_offset,
@@ -315,8 +318,9 @@ LNV_API LnvResult lnv_rich_text_set_link_callback(LnvUi *ui, LnvNode node,
 
 /**
  * Copy concatenated plain UTF-8 text into caller buffer (NUL-terminated when `buf_cap > 0`).
- * When `out_buf` is NULL or `buf_cap < required + 1`, writes required byte count (excluding NUL)
- * into `*out_len` and returns `LNV_ERR_LIMIT_EXCEEDED`.
+ * Copies up to `min(total, buf_cap - 1)` bytes rounded down to a UTF-8 codepoint boundary, writes
+ * the actual copied byte count (excluding NUL) into `*out_len`, and returns `LNV_ERR_LIMIT_EXCEEDED`
+ * when truncated (including `buf_cap == 0`, which writes `0`).
  * @thread ui-thread
  * @ownership Borrows `ui`; writes into caller-owned `out_buf` and `*out_len`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED,
@@ -952,8 +956,10 @@ LNV_API LnvResult lnv_dock_space_is_floating(const LnvUi *ui, LnvNode dock, cons
 LNV_API LnvResult lnv_dock_space_panel_count(const LnvUi *ui, LnvNode dock, uint32_t *out_count);
 
 /**
- * Copy the active panel's UTF-8 `panel_id` into `out_buf` (NUL-terminated). If `buf_cap` is too
- * small, returns `LNV_ERR_LIMIT_EXCEEDED` and writes the required byte count (excluding NUL) to `*out_len`.
+ * Copy the active panel's UTF-8 `panel_id` into `out_buf` (NUL-terminated when `buf_cap > 0`).
+ * Copies up to `min(id_len, buf_cap - 1)` bytes rounded down to a UTF-8 codepoint boundary, writes
+ * the actual copied byte count (excluding NUL) to `*out_len`, and returns `LNV_ERR_LIMIT_EXCEEDED`
+ * when truncated (including `buf_cap == 0`, which writes `0`).
  * @thread ui-thread
  * @ownership Borrows `ui`; writes caller buffer `out_buf` and optional `*out_len`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED,

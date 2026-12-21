@@ -2990,22 +2990,31 @@ LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t byte_offs
 {
     LnvUiTextAreaState_ *st = NULL;
     size_t avail, copy_len;
+    bool truncated = false;
     LnvResult r;
     if (out_written != NULL) *out_written = 0u;
     if (buf_cap > 0u && out_buf == NULL) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_wta_resolve_(ui, node, &st, NULL);
     if (r != LNV_OK) return r;
     if (byte_offset > st->len) return LNV_ERR_INVALID_ARGUMENT;
-    avail = st->len - byte_offset;
-    if (buf_cap == 0u) {
-        if (out_written != NULL) *out_written = avail;
-        return LNV_OK;
+    if (buf_cap == 0u || out_buf == NULL) {
+        return LNV_ERR_LIMIT_EXCEEDED;
     }
-    copy_len = avail < (buf_cap - 1u) ? avail : (buf_cap - 1u);
-    lnv_wta_copy_range_(st, byte_offset, copy_len, out_buf);
+    avail = st->len - byte_offset;
+    copy_len = avail;
+    if (copy_len > buf_cap - 1u) {
+        copy_len = buf_cap - 1u;
+        while (copy_len > 0u && !lnv_wta_is_cp_boundary_(st, byte_offset + copy_len)) {
+            copy_len--;
+        }
+        truncated = true;
+    }
+    if (copy_len > 0u) {
+        lnv_wta_copy_range_(st, byte_offset, copy_len, out_buf);
+    }
     out_buf[copy_len] = '\0';
     if (out_written != NULL) *out_written = copy_len;
-    return LNV_OK;
+    return truncated ? LNV_ERR_LIMIT_EXCEEDED : LNV_OK;
 }
 
 LnvResult lnv_text_area_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range)

@@ -1,0 +1,166 @@
+# Report-only binary size & benchmark regression monitor (T5-PERF-02).
+# Non-blocking: uploads JSON/Markdown artifacts and writes $GITHUB_STEP_SUMMARY.
+# Uses only MSVC /MAP + tools/bench/map_size_breakdown.py (Windows),
+# GNU `nm --size-sort` + tools/bench/nm_size_breakdown.py (Linux), and
+# tools/bench/check_regression.py against existing benchmarks. Zero new deps.
+# SPDX-License-Identifier: MIT
+
+name: Perf and size report
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "CMakeLists.txt"
+      - "cmake/**"
+      - "include/**"
+      - "src/**"
+      - "third_party/**"
+      - "tools/bench/**"
+      - "specs/perf-thresholds-1.0.json"
+      - ".github/workflows/perf-size.yml"
+  push:
+    branches: [main]
+    paths:
+      - "CMakeLists.txt"
+      - "cmake/**"
+      - "include/**"
+      - "src/**"
+      - "third_party/**"
+      - "tools/bench/**"
+      - "specs/perf-thresholds-1.0.json"
+      - ".github/workflows/perf-size.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: perf-size-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-size:
+    name: Linux nm size breakdown (3 configs, report-only)
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build cmake libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libasound2-dev libpulse-dev libdbus-1-dev libibus-1.0-dev libudev-dev libvulkan-dev libfontconfig-dev pkg-config binutils
+      - name: Build 3 reference configs and collect nm breakdowns
+        run: |
+          mkdir -p perf-out
+          COMMIT="$(git rev-parse --short=12 HEAD)"
+          COMMON="-G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF"
+
+          cmake -S . -B build/size-min $COMMON \
+            -DLNV_ENABLE_RENDER2D=OFF -DLNV_ENABLE_IMAGE=OFF -DLNV_ENABLE_TEXT=OFF -DLNV_ENABLE_ANIMATION=OFF \
+            -DLNV_ENABLE_UI=OFF -DLNV_ENABLE_LAYOUT=OFF -DLNV_ENABLE_APP=OFF \
+            -DLNV_ENABLE_AUDIO=OFF -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF \
+            -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF
+          cmake --build build/size-min --target lunivect
+          python3 tools/bench/nm_size_breakdown.py --binary build/size-min/liblunivect.so --commit "$COMMIT" --json-out perf-out/linux-minimal-window.json
+
+          cmake -S . -B build/size-ui $COMMON \
+            -DLNV_ENABLE_AUDIO=OFF -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF \
+            -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF
+          cmake --build build/size-ui --target lunivect
+          python3 tools/bench/nm_size_breakdown.py --binary build/size-ui/liblunivect.so --commit "$COMMIT" --json-out perf-out/linux-typical-ui.json
+
+          cmake -S . -B build/size-full $COMMON
+          cmake --build build/size-full --target lunivect
+          python3 tools/bench/nm_size_breakdown.py --binary build/size-full/liblunivect.so --commit "$COMMIT" --json-out perf-out/linux-full-features.json
+
+          python3 tools/bench/nm_size_breakdown.py \
+            --summary-title "Linux shared library size breakdown (nm --size-sort)" \
+            --summary-input "minimal-window=perf-out/linux-minimal-window.json" \
+            --summary-input "typical-ui=perf-out/linux-typical-ui.json" \
+            --summary-input "full-features=perf-out/linux-full-features.json" \
+            --commit "$COMMIT" \
+            --md-out perf-out/linux-size-summary.md
+          cat perf-out/linux-size-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: perf-size-linux
+          path: perf-out/
+          if-no-files-found: warn
+
+  windows-size-and-bench:
+    name: Windows MSVC map breakdown + quick bench (report-only)
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up MSVC developer environment
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio with C++ tools not found" }
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+          }
+      - name: Ensure Ninja
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
+      - name: Build 3 reference configs and collect /MAP breakdowns
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path perf-out | Out-Null
+          $commit = (git rev-parse --short=12 HEAD).Trim()
+          $common = @("-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DLNV_BUILD_SHARED=ON", "-DLNV_BUILD_TESTS=OFF", "-DLNV_BUILD_APPS=OFF", "-DCMAKE_SHARED_LINKER_FLAGS=/MAP:lunivect.map")
+
+          cmake -S . -B build/size-min @common -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_EXAMPLES=OFF `
+            -DLNV_ENABLE_RENDER2D=OFF -DLNV_ENABLE_IMAGE=OFF -DLNV_ENABLE_TEXT=OFF -DLNV_ENABLE_ANIMATION=OFF `
+            -DLNV_ENABLE_UI=OFF -DLNV_ENABLE_LAYOUT=OFF -DLNV_ENABLE_APP=OFF `
+            -DLNV_ENABLE_AUDIO=OFF -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF `
+            -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF
+          cmake --build build/size-min --target lunivect
+          python tools/bench/map_size_breakdown.py --map build/size-min/lunivect.map --exe build/size-min/lunivect.dll --commit $commit --json-out perf-out/win-minimal-window.json
+
+          cmake -S . -B build/size-ui @common -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_EXAMPLES=OFF `
+            -DLNV_ENABLE_AUDIO=OFF -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF `
+            -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF
+          cmake --build build/size-ui --target lunivect
+          python tools/bench/map_size_breakdown.py --map build/size-ui/lunivect.map --exe build/size-ui/lunivect.dll --commit $commit --json-out perf-out/win-typical-ui.json
+
+          cmake -S . -B build/size-full @common -DLNV_BUILD_BENCHMARKS=ON -DLNV_BUILD_EXAMPLES=ON
+          cmake --build build/size-full --target lunivect
+          python tools/bench/map_size_breakdown.py --map build/size-full/lunivect.map --exe build/size-full/lunivect.dll --commit $commit --json-out perf-out/win-full-features.json
+
+          python tools/bench/nm_size_breakdown.py `
+            --summary-title "Windows shared library size breakdown (MSVC /MAP)" `
+            --summary-input "minimal-window=perf-out/win-minimal-window.json" `
+            --summary-input "typical-ui=perf-out/win-typical-ui.json" `
+            --summary-input "full-features=perf-out/win-full-features.json" `
+            --commit $commit `
+            --md-out perf-out/win-size-summary.md
+          Get-Content perf-out/win-size-summary.md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      - name: Run quick software benchmark & regression check (report-only)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          cmake --build build/size-full --target hello-quad
+          python tools/bench/bench.py --build-dir build/size-full --out perf-out/bench --suites size --quick --software
+          $rep = Get-ChildItem perf-out/bench/*.json | Select-Object -First 1
+          if ($rep) {
+            python tools/bench/check_regression.py --report $rep.FullName --profile ci --allow-quick --json-out perf-out/bench-regression.json
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: perf-size-windows
+          path: perf-out/
+          if-no-files-found: warn
