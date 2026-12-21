@@ -3064,6 +3064,12 @@ static void test_b4_e_single_child_hot_reload(void)
         "  { Text; id = \"y\"; text = \"Y\"; };\n"
         "  { Column; id = \"z\"; { Text; text = \"Z\"; }; };\n"
         "}\n";
+    static const char k_col_bad_replace_src[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"c\";\n"
+        "  { Text; id = \"w\"; when = bind \"show_w\"; text = \"W2\"; };\n"
+        "  { Column; id = \"z\"; { Text; text = \"Z\"; }; };\n"
+        "}\n";
     const LnvAllocator *al = lnv_default_allocator();
     LnvContext *ctx = NULL;
     LnvUi *ui = NULL;
@@ -3143,6 +3149,39 @@ static void test_b4_e_single_child_hot_reload(void)
         LNV_CHECK_EQ_INT(idx, 3);
     }
 
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(dc_bad);
+    lnv_layout_doc_release(dc1);
+
+    /* Matched `when` child replaced (old InstNode freed) before a later sibling fails:
+     * old_order MUST track the replacement node instead of dereferencing the freed node (UAF). */
+    v = mk_bool_(true); LNV_CHECK_OK(lnv_store_set(st, "show_w", &v));
+    dc1 = ki299_load_doc_(ctx, k_col_old, NULL, "b4_e_r1");
+    LNV_REQUIRE(dc1 != NULL);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, dc1, &idesc, &inst) == LNV_OK);
+    LNV_REQUIRE(lnvl_parse(al, k_col_bad_replace_src, strlen(k_col_bad_replace_src), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+    LNV_REQUIRE(lnvl_sema_analyze(al, cst, NULL, &sdoc, &diags) == LNV_OK);
+    lnvl_sema_diag_list_destroy(diags);
+    lnvl_cst_destroy(cst);
+    text_sym = UINT32_MAX;
+    for (i = 0u; i < sdoc->sym_count; ++i) {
+        if (strcmp(sdoc->strings[sdoc->syms[i].name_str], "Text") == 0) { text_sym = i; break; }
+    }
+    LNV_REQUIRE(text_sym != UINT32_MAX);
+    for (i = 0u; i < sdoc->node_count; ++i) {
+        if (sdoc->nodes[i].id_str != 0u && strcmp(sdoc->strings[sdoc->nodes[i].id_str], "z") == 0) {
+            sdoc->nodes[i].sym_widget = text_sym;
+            break;
+        }
+    }
+    bin = NULL; bin_len = 0u;
+    LNV_REQUIRE(lnvl_binary_encode(sdoc, false, al, &bin, &bin_len) == LNV_OK);
+    lnvl_sema_doc_destroy(sdoc);
+    LNV_REQUIRE(lnv_layout_load_binary(ctx, bin, bin_len, NULL, &dc_bad, &ldiags) == LNV_OK);
+    lnv_layout_diag_list_destroy(ldiags);
+    lnv_free(al, bin, bin_len, 1u);
+
+    LNV_CHECK_EQ_INT(lnv_layout_apply_patch(inst, dc_bad, NULL), LNV_ERR_INVALID_ARGUMENT);
     lnv_layout_instance_destroy(inst);
     lnv_layout_doc_release(dc_bad);
     lnv_layout_doc_release(dc1);

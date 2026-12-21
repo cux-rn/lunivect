@@ -2812,6 +2812,7 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
                     }
                 }
                 if (match != NULL) {
+                    LnvLayoutInstNode_ *orig_match = match;
                     inst_unlink_child_(match);
                     r = inst_patch_node_(inst, &match, new_doc, cidx, old_in->ui_node, rt_null_node_(),
                                          &child_scope, ckey, stats);
@@ -2823,6 +2824,15 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
                         if (new_order != NULL) lnv_free(inst->alloc, new_order, (size_t)child_cnt * sizeof(*new_order),
                                                         LNV_ALIGNOF(LnvLayoutInstNode_ *));
                         return r;
+                    }
+                    if (match != orig_match && old_order != NULL) {
+                        uint32_t oi;
+                        for (oi = 0u; oi < old_cnt; ++oi) {
+                            if (old_order[oi] == orig_match) {
+                                old_order[oi] = match;
+                                break;
+                            }
+                        }
                     }
                     new_order[k++] = match;
                 } else {
