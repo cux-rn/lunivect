@@ -302,7 +302,7 @@ static LnvResult lnv_vk_fail_(const LnvVk_ *d, VkResult vr, const char *what)
         break;
     default: r = LNV_ERR_IO; break;
     }
-    return lnv_context_fail(d->ctx, r, "Vulkan %s failed (%s, %d)", what, lnv_vk_result_name_(vr), (int)vr);
+    return lnv_gpu_init_fail_(d->ctx, r, "Vulkan %s failed (%s, %d)", what, lnv_vk_result_name_(vr), (int)vr);
 }
 
 static void *lnv_vk_alloc_(const LnvVk_ *d, size_t size)
@@ -3459,10 +3459,10 @@ static LnvResult lnv_vk_enum_inst_exts_(LnvVk_ *d, PFN_vkEnumerateInstanceExtens
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkEnumerateInstanceExtensionProperties");
         if (count == 0) return LNV_OK;
         if (lnv_mul_overflow_size((size_t)count, sizeof(VkExtensionProperties), &bytes)) {
-            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: extension list too large");
+            return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: extension list too large");
         }
         items = (VkExtensionProperties *)lnv_vk_alloc_(d, bytes);
-        if (items == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+        if (items == NULL) return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
         got = count;
         vr = fn(layer, &got, items);
         if (vr == VK_SUCCESS) {
@@ -3474,7 +3474,7 @@ static LnvResult lnv_vk_enum_inst_exts_(LnvVk_ *d, PFN_vkEnumerateInstanceExtens
         lnv_vk_free_(d, items, bytes);
         if (vr != VK_INCOMPLETE) return lnv_vk_fail_(d, vr, "vkEnumerateInstanceExtensionProperties");
     }
-    return lnv_context_fail(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumerateInstanceExtensionProperties kept returning VK_INCOMPLETE");
+    return lnv_gpu_init_fail_(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumerateInstanceExtensionProperties kept returning VK_INCOMPLETE");
 }
 
 static LnvResult lnv_vk_enum_inst_layers_(LnvVk_ *d, PFN_vkEnumerateInstanceLayerProperties fn,
@@ -3492,10 +3492,10 @@ static LnvResult lnv_vk_enum_inst_layers_(LnvVk_ *d, PFN_vkEnumerateInstanceLaye
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkEnumerateInstanceLayerProperties");
         if (count == 0) return LNV_OK;
         if (lnv_mul_overflow_size((size_t)count, sizeof(VkLayerProperties), &bytes)) {
-            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: layer list too large");
+            return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: layer list too large");
         }
         items = (VkLayerProperties *)lnv_vk_alloc_(d, bytes);
-        if (items == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+        if (items == NULL) return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
         got = count;
         vr = fn(&got, items);
         if (vr == VK_SUCCESS) {
@@ -3507,7 +3507,7 @@ static LnvResult lnv_vk_enum_inst_layers_(LnvVk_ *d, PFN_vkEnumerateInstanceLaye
         lnv_vk_free_(d, items, bytes);
         if (vr != VK_INCOMPLETE) return lnv_vk_fail_(d, vr, "vkEnumerateInstanceLayerProperties");
     }
-    return lnv_context_fail(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumerateInstanceLayerProperties kept returning VK_INCOMPLETE");
+    return lnv_gpu_init_fail_(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumerateInstanceLayerProperties kept returning VK_INCOMPLETE");
 }
 
 static LnvResult lnv_vk_enum_dev_exts_(LnvVk_ *d, VkPhysicalDevice phys, VkExtensionProperties **out_items,
@@ -3525,10 +3525,10 @@ static LnvResult lnv_vk_enum_dev_exts_(LnvVk_ *d, VkPhysicalDevice phys, VkExten
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkEnumerateDeviceExtensionProperties");
         if (count == 0) return LNV_OK;
         if (lnv_mul_overflow_size((size_t)count, sizeof(VkExtensionProperties), &bytes)) {
-            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: device extension list too large");
+            return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: device extension list too large");
         }
         items = (VkExtensionProperties *)lnv_vk_alloc_(d, bytes);
-        if (items == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+        if (items == NULL) return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
         got = count;
         vr = d->it.vkEnumerateDeviceExtensionProperties(phys, NULL, &got, items);
         if (vr == VK_SUCCESS) {
@@ -3540,7 +3540,7 @@ static LnvResult lnv_vk_enum_dev_exts_(LnvVk_ *d, VkPhysicalDevice phys, VkExten
         lnv_vk_free_(d, items, bytes);
         if (vr != VK_INCOMPLETE) return lnv_vk_fail_(d, vr, "vkEnumerateDeviceExtensionProperties");
     }
-    return lnv_context_fail(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumerateDeviceExtensionProperties kept returning VK_INCOMPLETE");
+    return lnv_gpu_init_fail_(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumerateDeviceExtensionProperties kept returning VK_INCOMPLETE");
 }
 
 static LnvResult lnv_vk_enum_phys_devs_(LnvVk_ *d, VkPhysicalDevice **out_items, uint32_t *out_count, size_t *out_bytes)
@@ -3557,10 +3557,10 @@ static LnvResult lnv_vk_enum_phys_devs_(LnvVk_ *d, VkPhysicalDevice **out_items,
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkEnumeratePhysicalDevices");
         if (count == 0) return LNV_OK;
         if (lnv_mul_overflow_size((size_t)count, sizeof(VkPhysicalDevice), &bytes)) {
-            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: physical device list too large");
+            return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: physical device list too large");
         }
         items = (VkPhysicalDevice *)lnv_vk_alloc_(d, bytes);
-        if (items == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+        if (items == NULL) return lnv_gpu_init_fail_(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
         got = count;
         vr = d->it.vkEnumeratePhysicalDevices(d->instance, &got, items);
         if (vr == VK_SUCCESS) {
@@ -3572,7 +3572,7 @@ static LnvResult lnv_vk_enum_phys_devs_(LnvVk_ *d, VkPhysicalDevice **out_items,
         lnv_vk_free_(d, items, bytes);
         if (vr != VK_INCOMPLETE) return lnv_vk_fail_(d, vr, "vkEnumeratePhysicalDevices");
     }
-    return lnv_context_fail(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumeratePhysicalDevices kept returning VK_INCOMPLETE");
+    return lnv_gpu_init_fail_(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumeratePhysicalDevices kept returning VK_INCOMPLETE");
 }
 
 static LnvResult lnv_vk_create_instance_(LnvVk_ *d, const LnvGpuDeviceDesc *desc)
@@ -3599,11 +3599,11 @@ static LnvResult lnv_vk_create_instance_(LnvVk_ *d, const LnvGpuDeviceDesc *desc
     VkDebugUtilsMessengerCreateInfoEXT mi;
     VkResult vr;
     if (create_instance == NULL || enum_exts == NULL) {
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the loader lacks vkCreateInstance");
+        return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the loader lacks vkCreateInstance");
     }
     if (enum_version != NULL) (void)enum_version(&loader_version);
     if (loader_version < VK_API_VERSION_1_1) {
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the loader supports only Vulkan 1.0; 1.1 is required");
+        return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the loader supports only Vulkan 1.0; 1.1 is required");
     }
     if (lnv_vk_enum_inst_exts_(d, enum_exts, NULL, &exts, &n_exts, &exts_bytes) != LNV_OK) {
         n_exts = 0;
@@ -3778,7 +3778,7 @@ static LnvResult lnv_vk_pick_device_(LnvVk_ *d, const LnvGpuDeviceDesc *desc, Ln
     if (er != LNV_OK) return er;
     if (n == 0) {
         lnv_vk_free_(d, phys, phys_bytes);
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the loader reports no physical device (no driver)");
+        return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the loader reports no physical device (no driver)");
     }
     rejected[0] = '\0';
     for (i = 0; i < n; ++i) {
@@ -3824,7 +3824,7 @@ static LnvResult lnv_vk_pick_device_(LnvVk_ *d, const LnvGpuDeviceDesc *desc, Ln
     }
     lnv_vk_free_(d, phys, phys_bytes);
     if (!found) {
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "%s%s",
+        return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "%s%s",
                                 (desc->flags & LNV_GPU_DEVICE_SOFTWARE)
                                     ? "Vulkan: no software device (lavapipe) with Vulkan 1.1 and dynamic rendering"
                                     : "Vulkan: no device with Vulkan 1.1, dynamic rendering and 64 KiB uniform buffers",
@@ -3981,7 +3981,7 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
     d->it.vkGetPhysicalDeviceProperties(d->phys, &d->props);
     d->it.vkGetPhysicalDeviceMemoryProperties(d->phys, &mp);
     if (d->props.limits.minUniformBufferOffsetAlignment > 256u) {
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: uniform buffer offset alignment %llu exceeds 256",
+        return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: uniform buffer offset alignment %llu exceeds 256",
                                 (unsigned long long)d->props.limits.minUniformBufferOffsetAlignment);
     }
     if (d->api_version >= VK_API_VERSION_1_3 && d->dt.vkCmdBeginRendering != NULL) {
@@ -3992,7 +3992,7 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
         d->end_rendering = d->dt.vkCmdEndRenderingKHR;
     }
     if (d->begin_rendering == NULL || d->end_rendering == NULL) {
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: dynamic rendering commands are not available");
+        return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: dynamic rendering commands are not available");
     }
     if (d->debug_names && d->it.vkSetDebugUtilsObjectNameEXT == NULL) d->debug_names = false;
 
@@ -4205,7 +4205,7 @@ LnvResult lnv_gpu_vulkan_backend_create_ex_(LnvContext *ctx, const LnvGpuDeviceD
     *out_iface = NULL;
     *out_self = NULL;
     d = lnv_vk_new_(ctx, desc);
-    if (d == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+    if (d == NULL) return lnv_gpu_init_fail_(ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
     d->apply_android_auto_blacklist = apply_android_auto_blacklist;
     if (import != NULL) {
         uint32_t i;
@@ -4251,7 +4251,7 @@ LnvResult lnv_gpu_vulkan_backend_create_ex_(LnvContext *ctx, const LnvGpuDeviceD
     } else {
         LnvVkCandidate_ cand;
         if (lnv_volk_load_loader(&d->gipa) != VK_SUCCESS || d->gipa == NULL) {
-            r = lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "Vulkan: no Vulkan loader on this system");
+            r = lnv_gpu_init_fail_(ctx, LNV_ERR_UNSUPPORTED, "Vulkan: no Vulkan loader on this system");
         }
         if (r == LNV_OK) r = lnv_vk_create_instance_(d, desc);
         if (r == LNV_OK) r = lnv_vk_pick_device_(d, desc, &cand);

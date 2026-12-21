@@ -13,6 +13,9 @@ extern const char *lnv_gpu_android_vk_blacklist_reason_(uint32_t vendor_id, cons
                                                         uint32_t driver_version);
 extern uint32_t lnv_gpu_desktop_auto_candidates_(bool is_windows, bool is_linux, bool is_apple,
                                                  uint32_t avail_mask, LnvGpuBackend out[4]);
+extern bool lnv_gpu_set_probe_quiet_(bool quiet);
+extern const char *lnv_gpu_probe_last_error_(void);
+extern LnvResult lnv_gpu_init_fail_(LnvContext *ctx, LnvResult result, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -3347,6 +3350,55 @@ static void test_gles3_desktop_auto_fallback_order(void)
     LNV_CHECK_EQ_INT((int)n, 0);
 }
 
+typedef struct ProbeLogCap_ {
+    uint32_t error_count;
+    uint32_t debug_count;
+} ProbeLogCap_;
+
+static void probe_log_write_(void *user, const LnvLogRecord *record)
+{
+    ProbeLogCap_ *cap = (ProbeLogCap_ *)user;
+    if (cap == NULL || record == NULL) return;
+    if (record->level >= LNV_LOG_ERROR) cap->error_count++;
+    else if (record->level == LNV_LOG_DEBUG) cap->debug_count++;
+}
+
+static void test_gpu_auto_probe_quiet_vs_error(void)
+{
+    ProbeLogCap_ cap;
+    LnvLogSink sink;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    bool prev;
+    LnvResult r;
+
+    memset(&cap, 0, sizeof(cap));
+    memset(&sink, 0, sizeof(sink));
+    sink.size = (uint32_t)sizeof(sink);
+    sink.min_level = LNV_LOG_DEBUG;
+    sink.write = probe_log_write_;
+    sink.user = &cap;
+    cd.log = &sink;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    /* Quiet fallback probe must log DEBUG only and capture the reason for the WARNF fallback log. */
+    prev = lnv_gpu_set_probe_quiet_(true);
+    r = lnv_gpu_init_fail_(ctx, LNV_ERR_UNSUPPORTED, "probe fallback reason %d", 42);
+    (void)lnv_gpu_set_probe_quiet_(prev);
+    LNV_CHECK_EQ_INT((int)r, (int)LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_U64(cap.error_count, 0u);
+    LNV_CHECK(cap.debug_count >= 1u);
+    LNV_CHECK(strstr(lnv_gpu_probe_last_error_(), "probe fallback reason 42") != NULL);
+
+    /* Non-quiet (final candidate / explicit backend) failure must still log ERROR and set last_error. */
+    r = lnv_gpu_init_fail_(ctx, LNV_ERR_UNSUPPORTED, "real backend failure");
+    LNV_CHECK_EQ_INT((int)r, (int)LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_U64(cap.error_count, 1u);
+    LNV_CHECK(strstr(lnv_context_last_error(ctx), "real backend failure") != NULL);
+
+    lnv_context_destroy(ctx);
+}
+
 static void test_gles3_embedded_cache_invalidation_and_disable_switch(void)
 {
     static const char k_vs_es[] =
@@ -3740,6 +3792,7 @@ LNV_TEST_SUITE(gpu_gles3) = {
     {"gpu.gles3.embedded_cache_invalidation_and_disable_switch", test_gles3_embedded_cache_invalidation_and_disable_switch},
     {"gpu.gles3.android_auto_policy", test_gles3_android_auto_policy},
     {"gpu.gles3.desktop_auto_fallback_order", test_gles3_desktop_auto_fallback_order},
+    {"gpu.gles3.auto_probe_quiet_vs_error", test_gpu_auto_probe_quiet_vs_error},
 #if defined(LNV_PLATFORM_WINDOWS) || defined(LNV_PLATFORM_ANDROID) || defined(LNV_PLATFORM_LINUX)
     {"gpu.gles3.swapchain_render_and_depth_msaa", test_gles3_swapchain_render_and_depth_msaa},
     {"gpu.gles3.swapchain_surface_loss_busy", test_gles3_swapchain_surface_loss_busy},

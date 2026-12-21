@@ -132,8 +132,9 @@ typedef struct LnvPlatformBackendIface {
     /* Internal (not public API): query native outer-frame border insets in DIP (KI-403). */
     bool (*window_get_borders_dip)(const LnvPlatform *p, const LnvPlatformWindow *w,
                                    float *out_top, float *out_left, float *out_bottom, float *out_right);
-    /* Optional addition (RFC-0027 erratum): query native display connection (kind + display only). */
-    LnvResult (*native_display)(const LnvPlatform *p, LnvNativeSurface *out_surface);
+    /* Optional addition (RFC-0027 erratum): query native display connection (kind + display only).
+     * Returns true when supported; false silently when the driver has no standalone display handle. */
+    bool (*native_display)(const LnvPlatform *p, LnvNativeSurface *out_surface);
     /* Optional addition (RFC-0026 §6.1): preferred BCP-47 locale list (NUL-separated, <= 64 tags / 4 KiB). */
     LnvResult (*preferred_locales)(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count);
     /* Optional addition (RFC-0026 §6.1): system accessibility & appearance preferences snapshot. */
@@ -374,6 +375,9 @@ LNV_EXTERN_C_BEGIN
 bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
                                           float *out_top_dip, float *out_left_dip,
                                           float *out_bottom_dip, float *out_right_dip);
+/* Internal quiet probe for LnvApp startup (not LNV_API): returns true when a window-independent
+ * native display handle exists; false silently without setting last_error or logging ERROR. */
+bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
 /* Internal hook for LnvApp (not LNV_API): acknowledge synchronous Android surface/background handshakes. */
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 LNV_EXTERN_C_END
