@@ -7746,7 +7746,7 @@ static void test_pro_toast_e2e_mouse(void)
     LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &id1));
 
     /* Placement moves internal buttons across topRight / bottomCenter / RTL topLeft. */
-    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_PLACEMENT, 0u)); /* topRight */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_PLACEMENT, LNV_PROP_PLACEMENT_TOP_RIGHT)); /* topRight */
     pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
     {
         const LnvUiNode_ *tn = lnv_ui_get_node_(f.ui, toast);
@@ -7757,7 +7757,7 @@ static void test_pro_toast_e2e_mouse(void)
         close_r_tr = ct_abs_bounds_(f.ui, b1->self_handle);
     }
 
-    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_PLACEMENT, 3u)); /* bottomCenter */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_PLACEMENT, LNV_PROP_PLACEMENT_BOTTOM_CENTER)); /* bottomCenter */
     pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
     {
         const LnvUiNode_ *tn = lnv_ui_get_node_(f.ui, toast);
@@ -7769,8 +7769,8 @@ static void test_pro_toast_e2e_mouse(void)
         LNV_CHECK(close_r_bc.x < close_r_tr.x - 50.0f);
     }
 
-    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_PLACEMENT, 0u));
-    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_DIRECTION, 2u)); /* RTL mirrors to topLeft */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_PLACEMENT, LNV_PROP_PLACEMENT_TOP_RIGHT));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_DIRECTION, LNV_TEXT_DIRECTION_RTL)); /* RTL mirrors to topLeft */
     pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
     {
         const LnvUiNode_ *tn = lnv_ui_get_node_(f.ui, toast);

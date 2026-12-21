@@ -629,7 +629,7 @@ def check_stable_doc_tags(root, errors):
                 )
 
 
-_DESC_STRUCT_RE = re.compile(r"typedef\s+struct\s+(Lnv[A-Za-z0-9_]*Desc)\s*\{([^}]*)\}\s*(Lnv[A-Za-z0-9_]*Desc)\s*;", re.S)
+_DESC_STRUCT_RE = re.compile(r"\bstruct\s+(Lnv[A-Za-z0-9_]*Desc)\s*\{([^}]*)\}", re.S)
 _DESC_DEFAULT_ALLOWLIST = {"LnvWidgetClassDesc"}
 
 
@@ -650,10 +650,12 @@ def check_desc_defaults(root, errors):
     for p in headers:
         rel_p = p.relative_to(root).as_posix()
         txt = strip_c_comments(p.read_text(encoding="utf-8"))
+        seen_names = set()
         for m in _DESC_STRUCT_RE.finditer(txt):
-            tname = m.group(3)
-            if tname in _DESC_DEFAULT_ALLOWLIST:
+            tname = m.group(1)
+            if tname in seen_names or tname in _DESC_DEFAULT_ALLOWLIST:
                 continue
+            seen_names.add(tname)
             if not re.search(r"\buint32_t\s+size\s*;", m.group(2)):
                 continue
             sn = _camel_to_snake_desc(tname)

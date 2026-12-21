@@ -19960,18 +19960,6 @@
           "stability": "stable"
         },
         {
-          "name": "LNV_PROP_SAMPLING_LINEAR",
-          "header": "lunivect/ui_widgets.h",
-          "value": "0u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_PROP_SAMPLING_NEAREST",
-          "header": "lunivect/ui_widgets.h",
-          "value": "1u",
-          "stability": "stable"
-        },
-        {
           "name": "LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",

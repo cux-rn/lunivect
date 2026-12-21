@@ -1097,6 +1097,7 @@ ENUM_PROP_REUSED_C_TYPES = {
     "cursor": "LnvSystemCursor",
     "direction": "LnvTextDirection",
     "fontStyle": "LnvFontStyle",
+    "sampling": "LnvCanvasSampling",
     "severity": "LnvToastSeverity (ui_pro.h)",
     "textAlign": "LnvTextAlign",
     "textOverflow": "LnvTextOverflow",

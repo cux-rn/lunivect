@@ -456,7 +456,7 @@ static void gal_build_buttons_page(LnvGalleryState *st, LnvNode page)
         LnvNode ell = gal_make_text(ui, "Ellipsis truncation demo: this single-line label exceeds its box width.", 12.0f);
         (void)lnv_node_set_length(ui, ell, LNV_PROP_WIDTH, lnv_length_dp(260.0f));
         (void)lnv_node_set_int(ui, ell, LNV_PROP_MAX_LINES, 1);
-        (void)lnv_node_set_enum(ui, ell, LNV_PROP_TEXT_OVERFLOW, 1u); /* ellipsis */
+        (void)lnv_node_set_enum(ui, ell, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS);
         (void)lnv_node_append(ui, c_body, ell);
     }
 }

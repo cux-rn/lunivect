@@ -128,11 +128,19 @@ static void lnv_wtv_ensure_row_visible_(LnvUi *ui, LnvNode tree_view, LnvUiTreeV
 }
 
 static int32_t lnv_wtv_find_visible_(const LnvUiTreeViewState_ *st, uint64_t node_id);
+static LnvResult lnv_wtv_rebuild_all_atomic_(LnvUi *ui, LnvUiTreeViewState_ *st);
 
-static void lnv_wtv_emit_selection_change_(LnvUi *ui, LnvNode tree_view, const LnvUiTreeViewState_ *st)
+static void lnv_wtv_emit_selection_change_(LnvUi *ui, LnvNode tree_view, LnvUiTreeViewState_ *st)
 {
     LnvListSelectionEventArgs args;
-    int32_t vis = (st->primary_selected != 0ull) ? lnv_wtv_find_visible_(st, st->primary_selected) : -1;
+    int32_t vis = -1;
+    if (st->tree_dirty) {
+        if (lnv_wtv_rebuild_all_atomic_(ui, st) == LNV_OK && st->primary_selected != 0ull) {
+            vis = lnv_wtv_find_visible_(st, st->primary_selected);
+        }
+    } else if (st->primary_selected != 0ull) {
+        vis = lnv_wtv_find_visible_(st, st->primary_selected);
+    }
     args.primary_index = (vis >= 0) ? (uint32_t)vis : LNV_LIST_NO_INDEX;
     args.selected_count = (uint32_t)lnv_hashmap_u64_count(&st->selected_set);
     (void)lnv_uiev_dispatch_ext_(ui, tree_view, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, &args);

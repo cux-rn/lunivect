@@ -174,7 +174,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TAB_OVERFLOW 112u /* Enum · TabView */
 #define LNV_PROP_TAB_PLACEMENT 113u /* Enum · TabView */
 #define LNV_PROP_ACCESSIBLE_LIVE_REGION 114u /* Enum · Control; values: LnvLiveRegion */
-#define LNV_PROP_SAMPLING 115u /* Enum · VideoView */
+#define LNV_PROP_SAMPLING 115u /* Enum · VideoView; values: LnvCanvasSampling */
 #define LNV_PROP_SHOW_SUBTITLES 116u /* Bool · VideoView */
 #define LNV_PROP_SUBTITLE_FONT_SIZE 117u /* Float · VideoView */
 #define LNV_PROP_SUBTITLE_COLOR 118u /* Color · VideoView */
@@ -239,8 +239,6 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_PLACEMENT_TOP_CENTER 1u
 #define LNV_PROP_PLACEMENT_BOTTOM_RIGHT 2u
 #define LNV_PROP_PLACEMENT_BOTTOM_CENTER 3u
-#define LNV_PROP_SAMPLING_LINEAR 0u
-#define LNV_PROP_SAMPLING_NEAREST 1u
 #define LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO 0u
 #define LNV_PROP_SCROLL_BAR_VISIBILITY_ALWAYS 1u
 #define LNV_PROP_SCROLL_BAR_VISIBILITY_NEVER 2u

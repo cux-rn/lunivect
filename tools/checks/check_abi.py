@@ -439,6 +439,34 @@ def check_repo_abi(root, allow_missing_baseline=False):
     return det_errors
 
 
+def find_experimental_only_widget_constants(root, const_names):
+    """Return sorted constant names that belong exclusively to experimental widgets in metadata/widgets."""
+    wdir = pathlib.Path(root) / "metadata" / "widgets"
+    if not wdir.is_dir():
+        return []
+    owners = {}
+    for p in sorted(wdir.glob("*.json")):
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        stab = d.get("stability", "stable")
+        wname = d.get("name", "")
+        if wname:
+            wmacro = "LNV_WIDGET_" + re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", wname).upper()
+            owners.setdefault(wmacro, set()).add(stab)
+        for prop in list(d.get("properties", [])) + list(d.get("attachedProperties", [])):
+            pname = prop.get("name", "")
+            if not pname:
+                continue
+            pmacro = "LNV_PROP_" + re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", pname).upper()
+            owners.setdefault(pmacro, set()).add(stab)
+            for v in prop.get("values", []):
+                vmacro = pmacro + "_" + re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", v).upper()
+                owners.setdefault(vmacro, set()).add(stab)
+    return sorted(k for k in const_names if k in owners and "stable" not in owners[k])
+
+
 def write_baseline(path, snapshot):
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(snapshot, indent=2, ensure_ascii=False) + "\n"
@@ -492,6 +520,14 @@ def main(argv=None):
         return 1
 
     if args.update_additive:
+        base_const_names = set(baseline.get("stable_constants", {}))
+        new_const_names = [k for k in current["stable_constants"] if k not in base_const_names]
+        bad_new = find_experimental_only_widget_constants(root, new_const_names)
+        if bad_new:
+            print("ABI update-additive FAILED (experimental-only widget constants must not enter stable baseline):")
+            for k in bad_new:
+                print(f"  {k}")
+            return 1
         added_fns = len(current["stable_functions"]) - len(baseline.get("stable_functions", {}))
         added_consts = len(current["stable_constants"]) - len(baseline.get("stable_constants", {}))
         write_baseline(baseline_path, current)
