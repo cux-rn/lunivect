@@ -286,50 +286,54 @@
 | TR-VAL-01 | 负责人全量实机与硬件验收清单（原 `T4S-VAL-01` 10 项 + Phase 5–7 新增 5 项，共 15 项） | T5-VAL-01, T6-VAL-01, T7-COMPAT-01 | `blocked (待 Phase 5–7 完成并由负责人执行实机验收)` |
 | TR-REL-01 | 1.0 RC 冻结、全门禁复核、Artifact Attestations 验真与 `v1.0.0` 正式发布（原 `T4S-REL-01`） | TR-ABI-01, TR-DOC-01, TR-SEC-02, TR-BRAND-01, TR-DIST-01, TR-VAL-01 | not started |
 
-## 生态对齐缺口（来源：`docs/status/parity/qt6.md`，范围未定项标注“待 Claude 定”）
+## 生态对齐缺口（来源：`docs/status/parity/qt6.md`，已按 2026-12-21 Claude 审查定案）
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T5-PAR-01 | Core 文件系统扩展：目录枚举、`stat` 与文件监听（Qt `QDirIterator`/`QFileSystemWatcher`） | — | not started（待 Claude 定） |
-| T5-PAR-02 | 正则表达式匹配与替换（Qt `QRegularExpression`） | — | not started（待 Claude 定） |
-| T5-PAR-03 | 公开 JSON 解析/序列化公共 API（当前仅 Core 内部 `core_json_internal`） | — | not started（待 Claude 定） |
-| T5-PAR-04 | 通用 URL 解析与 MIME 工具 API（Qt `QUrl`/`QMimeType`） | — | not started（待 Claude 定） |
-| T5-PAR-05 | 可编辑富文本段落/格式文档模型（Qt `QTextDocument`） | T5-UI-05 | not started（待 Claude 定） |
-| T5-PAR-06 | 系统打印与 PDF 输出（Qt `QPrinter`/`QPdfWriter`） | — | not started（待 Claude 定） |
-| T5-PAR-07 | 日历与日期时间选择控件（Qt `QCalendarWidget`/`QDateTimeEdit`） | T5-UI-06 | not started（待 Claude 定） |
-| T5-PAR-08 | 可视化颜色与字体选择对话框（Qt `QColorDialog`/`QFontDialog`） | T5-UI-05 | not started（待 Claude 定） |
-| T5-PAR-09 | PDF 文档解析与页面渲染扩展（Qt PDF） | — | not started（待 Claude 定） |
-| T6-PAR-01 | 路径运算（布尔/偏移/描边转路径/弧长）与 Oklab/OKLCH 色彩空间（`RFC-0029` Draft 覆盖） | T6-R3D-02 | not started |
-| T6-PAR-02 | 完整 Porter-Duff/扩展混合模式、虚线/修剪/渐变描边与网格/菱形/图案填充（`RFC-0029` Draft 覆盖） | T6-PAR-01 | not started |
-| T6-PAR-03 | 图层滤镜链、内外阴影/发光缓存、颜色矩阵/色调/3D LUT、辉光、内置效果库与文字效果/装饰（`RFC-0029` Draft 覆盖） | T6-PAR-01 | not started |
-| T6-PAR-04 | 背景滤镜、液态玻璃、透明交换链、平台窗口材质与减少透明偏好（`RFC-0029` Draft 覆盖） | T6-PAR-03, T7-GPU-01 | not started |
-| T6-PAR-05 | 2D 粒子、3D 图层透视、吸顶、FLIP/退场保留/共享元素/路径运动与减少动画修订（`RFC-0029` Draft 覆盖） | T6-PAR-03, T6-PAR-04 | not started |
-| T6-PAR-06 | 动图增量解码（GIF/APNG/动画 WebP）与扩展静态图像格式（`RFC-0029` Draft 覆盖；静态扩展待定） | — | not started |
-| T6-PAR-07 | Studio 可视化效果节点编辑器（Qt Quick Effect Maker，`RFC-0029` Draft OQ-6） | T6-PAR-03 | not started（待 Claude 定） |
-| T6-PAR-08 | 2D/3D 图表与数据可视化扩展模块（Qt Data Visualization / Graphs） | T6-R3D-01 | not started（待 Claude 定） |
-| T6-PAR-09 | `Lunivect::Ext::Lottie` 纯 C17 子集播放与 `fuzz_lottie`（`RFC-0029` Draft 覆盖） | T6-PAR-02, T6-PAR-03 | not started |
-| T6-PAR-10 | 通用动画状态机（Qt State Machine / Scxml，`RFC-0029` Draft OQ-5 #70） | T6-PAR-05 | not started（待 Claude 定） |
-| T6-PAR-11 | `Lunivect::Ext::Svg` 静态 SVG 子集导入与 `fuzz_svg`（需独立 RFC，`RFC-0029` Draft §9.5） | T6-PAR-01 | not started |
-| T7-PAR-01 | 可选网络与 WebSockets 模块（Qt Network / WebSockets） | — | not started（待 Claude 定） |
-| T7-PAR-02 | 摄像头与音视频采集录制（Qt Multimedia Capture） | T7-AND-01, T7-IOS-01 | not started（待 Claude 定） |
-| T7-PAR-03 | 移动端陀螺仪/传感器输入接口（Qt Sensors） | T7-AND-01, T7-IOS-01 | not started（待 Claude 定） |
+| T5-PAR-01 | Core 文件系统扩展（目录枚举、`stat`）与 Platform 文件监听 | — | not started（1.0 · 核心 `Core`/`Platform` · 需要 RFC） |
+| T5-PAR-02 | `Ext::Regex` 线性时间正则引擎（防灾难性回溯；`CodeEditor` 正则查找仍 1.x） | — | not started（1.0 · 可选 `Ext::Regex` 默认关 · 需要 ADR） |
+| T5-PAR-03 | 公开 JSON 解析/序列化公共 API（整理 `core_json_internal`，沿用上限与 fuzz） | — | not started（1.0 · 核心 `Core` · 需要 RFC） |
+| T5-PAR-04 | 通用 URL 解析（RFC 3986）与 MIME 识别（扩展名 + 文件头嗅探） | — | not started（1.0 · 核心 `Core` · 需要 RFC） |
+| T5-PAR-05 | `Ext::Document` 可编辑富文本段落/格式文档模型（与 `T5-REF-10` 分页合并设计） | T5-UI-05 | not started（1.0 · 可选 `Ext::Document` 默认关 · 需要 RFC） |
+| T5-PAR-06 | 系统打印对话框/分页（`Platform`）与 `Ext::Pdf` 矢量 PDF 写出（Tagged PDF/PDF/UA、`hb-subset`；SVG 导出 1.x） | — | not started（1.0 · 核心 `Platform` + 可选 `Ext::Pdf` 默认关 · 需要 RFC/ADR，候选 `libHaru`） |
+| T5-PAR-07 | 日历与日期时间选择控件（优先系统对话框，其余自研） | T5-UI-06 | not started（1.0 · `UI`/`Platform` · 需要 RFC；推翻 phase5-7 §8） |
+| T5-PAR-08 | 可视化颜色与字体选择对话框（优先系统对话框，其余自研） | T5-UI-05 | not started（1.0 · `UI`/`Platform` · 需要 RFC；推翻 phase5-7 §8） |
+| T5-PAR-09 | `Ext::PdfView` PDF 文档解析与页面渲染（ADR 对比 PDFium 与系统渲染器，说明 Linux） | — | not started（1.0 · 可选 `Ext::PdfView` 默认关 · 需要 ADR/RFC） |
+| T6-PAR-01 | 路径运算（布尔/偏移/描边转路径/弧长）与 Oklab/OKLCH 色彩空间（`RFC-0029` 已 Accepted 范围与架构） | T6-R3D-02 | not started（1.0 · `Core` · 精确 API 随 `T6-FX-01`/`02` 文档 PR 定稿） |
+| T6-PAR-02 | 完整 Porter-Duff/扩展混合模式、虚线/修剪/渐变描边与网格/菱形/图案填充（`RFC-0029`） | T6-PAR-01 | not started（1.0 · `Render2D` · 精确 API 随 `T6-FX-06` 文档 PR 定稿） |
+| T6-PAR-03 | 图层滤镜链、内外阴影/发光缓存、颜色矩阵/色调/3D LUT、辉光、内置效果库与文字效果/装饰（`RFC-0029`） | T6-PAR-01 | not started（1.0 · `Render2D`/`Text` · 精确 API 随 `T6-FX-03`/`04`/`07` 文档 PR 定稿） |
+| T6-PAR-04 | 背景滤镜、液态玻璃、透明交换链、平台窗口材质与减少透明偏好（`RFC-0029` + `RFC-0030`） | T6-PAR-03, T7-GPU-01 | not started（1.0 · `Render2D`/`Platform`/`GPU` · 精确 API 随 `T6-FX-05`/`09` 文档 PR 定稿） |
+| T6-PAR-05 | 2D 粒子、3D 图层透视、吸顶、FLIP/退场保留/共享元素/路径运动与减少动画修订（`RFC-0029`） | T6-PAR-03, T6-PAR-04 | not started（1.0 · `Render2D`/`UI`/`Animation` · 精确 API 随 `T6-FX-08`/`10` 文档 PR 定稿） |
+| T6-PAR-06 | 动图增量解码（GIF/APNG/动画 WebP）与静态图格式（WebP 解码 1.0；TIFF/BMP/ICO/TGA 可选；HEIF/AVIF 走系统解码） | — | not started（1.0 · `Image` 可选构建开关 · 精确 API 随 `T6-FX-11` 文档 PR 定稿） |
+| T6-PAR-07 | Studio 可视化效果节点编辑器（Qt Quick Effect Maker，`RFC-0029` OQ-6 #48） | T6-PAR-03 | not started（1.x · 可选 Studio 工具） |
+| T6-PAR-08 | `Ext::Charts` 2D 图表（折线/柱状/面积/散点/实时滚动曲线；3D 图表 1.x） | T6-R3D-01 | not started（1.0 · 可选 `Ext::Charts` 默认关 · 需要 RFC） |
+| T6-PAR-09 | `Lunivect::Ext::Lottie` 纯 C17 子集播放、离线编译与 `fuzz_lottie`（`RFC-0029` §9.4） | T6-PAR-02, T6-PAR-03 | not started（1.0 · 可选 `Ext::Lottie` 默认关 · 精确 API 随 `T6-FX-12` 文档 PR 定稿） |
+| T6-PAR-10 | 通用动画状态机（Qt State Machine / QML States，`RFC-0029` OQ-5 #70） | T6-PAR-05 | not started（1.0 · `Animation`/`UI` · 排在 §8 过渡之后，精确 API 届时另定稿） |
+| T6-PAR-11 | `Lunivect::Ext::Svg` 静态 SVG 子集导入与 `fuzz_svg`（XML 不用 `libxml2`，自研或 Expat） | T6-PAR-01 | not started（1.0 · 可选 `Ext::Svg` 默认关 · 需要独立 RFC + XML 解析 ADR） |
+| T7-PAR-01 | `Ext::Net` HTTP(S)/WebSocket 客户端、TCP/UDP 与代理（走系统协议栈/动态 libcurl，不内置 TLS） | — | not started（1.0 · 可选 `Ext::Net` 默认关 · 需要 RFC + ADR） |
+| T7-PAR-02 | `Ext::Capture` 摄像头/麦克风采集与屏幕录制（WGC/ScreenCaptureKit/PipeWire portal；HDR FP16 scRGB + BT.2390，Wayland 遮罩依赖 `wlr-layer-shell`） | T7-AND-01, T7-IOS-01 | not started（1.0 低优 · 可选 `Ext::Capture` 默认关 · 需要 RFC） |
+| T7-PAR-03 | 移动端传感器（加速度计、陀螺仪，供视差与全息效果） | T7-AND-01, T7-IOS-01 | not started（1.0 · 核心 `Platform` · 需要 RFC） |
 
 ## 参考应用能力缺口（来源：`docs/status/parity/reference-apps.md`，按覆盖类别数排序）
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T5-REF-01 | （8/8）跨平台控件级拖放目标与延迟渲染剪贴板（补充 `T5-PAR-01` 文件监听） | T5-PLAT-01 | not started |
-| T5-REF-02 | （8/8）优先级分层作业系统（抢占调度）与可取消异步文件 I/O 封装 | — | not started（待 Claude 定） |
-| T5-REF-03 | （8/8）不可信大文件通用进程外/沙箱解析隔离框架 | — | not started（待 Claude 定） |
-| T5-REF-04 | （8/8）可选 `Ext` 插件脚本宿主选型 ADR（WAMR / Wasm3 / Lua 5.4 / QuickJS-NG，核心零代价） | — | not started（待 Claude 定） |
-| T5-REF-05 | （6/8）可选结构共享/CoW 增量状态树与 WAL 自动崩溃恢复辅助 | — | not started（待 Claude 定） |
-| T6-REF-01 | （5/8）端到端 ICC 色彩管理、Display P3/Rec.2020 与 CMYK 软打样 | T6-PAR-01 | not started（待 Claude 定） |
-| T6-REF-02 | （5/8）Render Graph 瞬态资源自动复用与跨队列异步计算调度 | T6-GPU-02 | not started（待 Claude 定） |
-| T7-REF-01 | （4/8）跨平台专业手写笔管线（压感、倾斜、旋转、悬停与 240 Hz 预测点） | T7-TOUCH-01 | not started（待 Claude 定） |
-| T6-REF-03 | （4/8）Render2D mipmap/三线性采样与超大画布分块（Tiled）稀疏纹理 | T6-PAR-03 | not started（待 Claude 定） |
-| T5-REF-06 | （4/8）可选实时协同编辑（CRDT/OT）扩展模块评估 | — | not started（待 Claude 定） |
-| T5-REF-07 | （4/8）全局热键、托盘图标点击事件与第三方原生子窗口嵌入宿主封装 | T5-PLAT-01 | not started |
-| T7-REF-02 | （3/8）可选专业外设协议扩展（MIDI 1.0/2.0、MPE、OSC、3D 鼠标 HID） | — | not started（待 Claude 定） |
-| T5-REF-08 | （2/8）可选深度 OS 扩展（Shell/缩略图/提权 Helper/进程计数/零拷贝录屏） | T5-PLAT-01 | not started（待 Claude 定） |
-| T5-REF-09 | （2/8）可选音频插件宿主（CLAP/VST3/AU/LV2）与进程外崩溃隔离 | T5-REF-07 | not started（待 Claude 定） |
-| T5-REF-10 | （2/8）可选富文本分页、浮动图文绕排、脚注与数学公式专业排版引擎 | T5-PAR-05 | not started（待 Claude 定） |
+| T5-REF-01 | （8/8）跨平台控件级拖放目标与延迟渲染剪贴板（补充 `T5-PAR-01` 文件监听） | T5-PLAT-01 | not started（1.0 · 核心 `Platform`/`UI` · 需要 RFC） |
+| T5-REF-02 | （8/8）优先级分层作业系统（抢占调度）与可取消异步文件 I/O 封装 | — | not started（1.0 · 核心 `Core` · 需要 RFC） |
+| T5-REF-03 | （8/8）辅助进程与 IPC（启动工作进程、管道 + 共享内存、崩溃检测；各系统沙箱 AppContainer/seccomp/sandbox-exec 1.x） | — | not started（1.0 · 核心 `Core`/`Platform` · 需要 RFC） |
+| T5-REF-04 | （8/8）稳定插件 C ABI 与 UI 注入点（核心）+ 可选 `Ext::Script`（QuickJS-NG 优先，WAMR 1.x） | — | not started（1.0 · 核心 C ABI + 可选 `Ext::Script` 默认关 · 需要 RFC + ADR） |
+| T5-REF-05 | （6/8）文档级 CoW 增量状态树与 WAL 自动崩溃恢复（归领域/应用层） | — | not started（不进 1.0 · 应用层按需） |
+| T6-REF-01 | （5/8）色彩管理（ICC、Display P3、HDR 输出，含 Wayland `color-management-v1`/Windows scRGB 80 nits/FP16 vs 10-bit PQ；CMYK 软打样 1.x） | T6-PAR-01 | not started（1.0 · 核心 · 需要 `T6-RFC-04`） |
+| T6-REF-02 | （5/8）内部 Render Graph（瞬态纹理复用与通道切分；公开 API 与异步计算 1.x） | T6-GPU-02 | not started（1.0 · `Render2D`/`Render3D` 内部实现） |
+| T7-REF-01 | （4/8）跨平台专业手写笔管线与低延迟墨迹（压感/倾斜/旋转/悬停/预测点、四平台 + Wayland `tablet-v2`、Android 前缓冲 + `MotionPredictor`） | T7-TOUCH-01 | not started（1.0 · 核心 `Platform` · 扩展 `RFC-0018`/`0025`，需要 RFC） |
+| T6-REF-03 | （4/8）`Render2D` 超大画布分块（Tiled）图像原语（按需解码上传、多级金字塔、驻留管理） | T6-PAR-03 | not started（1.0 · 核心 `Render2D` · 需要 RFC） |
+| T5-REF-06 | （4/8）实时协同编辑（CRDT/OT，如 `y-crdt`） | — | not started（不进 1.0 · 应用/生态层） |
+| T5-REF-07 | （4/8）全局热键、托盘图标点击事件与第三方原生子窗口嵌入宿主封装 | T5-PLAT-01 | not started（1.0 · 核心 `Platform` · 需要 RFC） |
+| T7-REF-02 | （3/8）`Ext::Midi` MIDI 1.0/2.0/UMP I/O（OSC 与其他 HID 1.x） | — | not started（1.0 · 可选 `Ext::Midi` 默认关 · 需要 RFC） |
+| T5-REF-08 | （2/8）`Ext::System` 进程列表/性能计数器、外壳图标/缩略图、系统右键菜单与提权辅助（向资源管理器提供我方扩展 1.x） | T5-PLAT-01 | not started（1.0 · 可选 `Ext::System` 默认关 · 需要 RFC） |
+| T5-REF-09 | （2/8）`Ext::PluginHost` 音频插件宿主（CLAP/VST3[3.8+ MIT]/AU，延迟补偿、子进程扫描缓存、无无障碍树兜底滑块；LV2 1.x） | T5-REF-03, T5-REF-07 | not started（1.0 · 可选 `Ext::PluginHost` 默认关 · 需要 RFC + ADR） |
+| T5-REF-10 | （2/8）`Ext::Document` 分页排版（表格、浮动图文绕排、脚注；数学公式 1.x） | T5-PAR-05 | not started（1.0 · 可选 `Ext::Document` 默认关 · 需要 RFC） |
+| T5-REF-11 | （DR 补充）安全解压与路径防 TOCTOU 工具（禁外链/限目录）+ `LnvFileView` 外部截断防护（`SIGBUS`/`EXCEPTION_IN_PAGE_ERROR`）核查 | — | not started（1.0 · 核心 `Core`/`Platform` · 需要 RFC / 核查 KI） |
+| T5-REF-12 | （DR 补充）可选 Unicode 规范化（NFC/NFD 开关）+ 路径中间省略截断与自然数字排序 | — | not started（1.0 · 核心 `Core`/`Text` · 可选构建开关 · 需要 RFC） |
+| T5-REF-13 | （DR 补充）核查项：Wayland `wp_fractional_scale_v1`（SDL3）、`Text` 彩色 emoji COLRv1、GLES3 Reversed-Z `EXT_clip_control` 能力位与 Adreno 650 验证、自定义标题栏 `HTMAXBUTTON`/`DWMWA_USE_IMMERSIVE_DARK_MODE` | — | not started（1.0 · 核查与能力位补齐） |
+| T5-REF-14 | （DR 补充）Apple 音频工作线程接入 Audio Workgroup（`os_workgroup_join`，防能效核爆音）与 Media 音画同步预算（ITU-R BT.1359） | — | not started（1.0 · `Audio`/`Media`） |
