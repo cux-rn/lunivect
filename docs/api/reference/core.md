@@ -4405,9 +4405,10 @@ LNV_API LnvResult lnv_path_boolean(const LnvAllocator *alloc,
 Boolean op (UNION / DIFF / INTERSECT / XOR) using self-authored fixed-point winding
 arrangement (`|coord| <= 2^20`, step `1/1024`) on segments flattened within `tolerance` (path
 units; 0 -> 0.25f; negative or non-finite -> LNV_ERR_INVALID_ARGUMENT).
-Output contains MOVE/LINE/CLOSE only, non-self-intersecting contours with fixed y-down winding
-(outer CW / positive signed area, holes CCW / negative signed area) and fill_rule = LNV_FILL_NONZERO
-(identical coverage under LNV_FILL_EVEN_ODD).
+Output contains MOVE/LINE/CLOSE only, non-self-intersecting in fixed-point grid space
+(1/1024 step; note that for `|coord| >= 2^14`, single-precision float ulp exceeds 1/1024),
+with fixed y-down winding (outer CW / positive signed area, holes CCW / negative signed area)
+and fill_rule = LNV_FILL_NONZERO (identical coverage under LNV_FILL_EVEN_ODD).
 @thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
@@ -4548,6 +4549,7 @@ LNV_API LnvResult lnv_path_interpolate(const LnvAllocator *alloc,
 Linearly interpolate (or extrapolate) two paths with identical verb topology.
 Accepts ANY finite `t` (supports overshoot springs/back-easing); non-finite `t` or mismatched
 verb sequence returns LNV_ERR_INVALID_ARGUMENT (and resets `*out_path` to empty per contract).
+Aliasing `a` or `b` with `out_path` (when existing capacity suffices) is safe via `memmove`.
 @thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental

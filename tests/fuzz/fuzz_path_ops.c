@@ -423,6 +423,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         double pad = has_curves_a ? 2.0 : 1.0;
         fz_check_output_invariants_(&out, so, &no, 512u, &rng);
         if (sd.align == LNV_STROKE_CENTER && sd.width >= 3.0f && no < 512u && na < 256u) {
+            bool has_len = false;
+            uint32_t si;
+            for (si = 0u; si < na; ++si) {
+                if (hypot(sa[si].x1 - sa[si].x0, sa[si].y1 - sa[si].y0) > 1e-3) {
+                    has_len = true;
+                    break;
+                }
+            }
             for (k = 0u; k < 24u; ++k) {
                 double px = fz_rng_range_(&rng, -120.0, 120.0);
                 double py = fz_rng_range_(&rng, -120.0, 120.0);
@@ -431,7 +439,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 bool away_from_bevel = (sd.join == LNV_STROKE_JOIN_ROUND) || (dv > hw + pad);
                 bool in_out = fz_inside_(so, no, LNV_FILL_NONZERO, px, py);
                 if (fz_min_dist_(so, no, px, py) < 1.0) continue;
-                if (closed_a && away_from_bevel && d < hw - pad) {
+                if (closed_a && away_from_bevel && (has_len || sd.cap != LNV_STROKE_CAP_BUTT) && d < hw - pad) {
                     if (!in_out) abort();
                 } else if (d > max_reach + pad) {
                     if (in_out) abort();
