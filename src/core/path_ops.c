@@ -2524,6 +2524,40 @@ static LnvResult po_add_join_(PoEdgeVec_ *edges,
     }
 }
 
+static LnvResult po_add_zero_len_cap_(PoEdgeVec_ *edges,
+                                      PoD2_ center,
+                                      double ux,
+                                      double uy,
+                                      double half_w,
+                                      LnvStrokeCap cap,
+                                      double tol,
+                                      int src)
+{
+    if (cap == LNV_STROKE_CAP_ROUND) {
+        uint32_t segs = po_arc_segs_(half_w, PO_TWO_PI_, tol);
+        PoD2_ poly[64];
+        uint32_t i;
+        if (segs < 4u) segs = 4u;
+        if (segs > 64u) segs = 64u;
+        for (i = 0u; i < segs; ++i) {
+            double a = PO_TWO_PI_ * ((double)i / (double)segs);
+            poly[i] = po_d2_(center.x + half_w * cos(a), center.y + half_w * sin(a));
+        }
+        return po_add_poly_to_edges_(edges, poly, segs, src);
+    }
+    if (cap == LNV_STROKE_CAP_SQUARE) {
+        double tx = ux * half_w, ty = uy * half_w;
+        double nx = -uy * half_w, ny = ux * half_w;
+        PoD2_ sq[4];
+        sq[0] = po_d2_(center.x - tx + nx, center.y - ty + ny);
+        sq[1] = po_d2_(center.x + tx + nx, center.y + ty + ny);
+        sq[2] = po_d2_(center.x + tx - nx, center.y + ty - ny);
+        sq[3] = po_d2_(center.x - tx - nx, center.y - ty - ny);
+        return po_add_poly_to_edges_(edges, sq, 4u, src);
+    }
+    return LNV_OK;
+}
+
 static LnvResult po_add_polyline_stroke_(const LnvAllocator *alloc,
                                          PoEdgeVec_ *edges,
                                          const PoD2_ *pts,
@@ -2556,18 +2590,8 @@ static LnvResult po_add_polyline_stroke_(const LnvAllocator *alloc,
     n = clean.count;
     if (n == 0u) goto done;
     if (n == 1u) {
-        /* Degenerate single-point contour: round cap draws a disk. */
-        if (cap == LNV_STROKE_CAP_ROUND) {
-            uint32_t segs = po_arc_segs_(half_w, PO_TWO_PI_, tol);
-            PoD2_ poly[64];
-            if (segs < 4u) segs = 4u;
-            if (segs > 64u) segs = 64u;
-            for (i = 0u; i < segs; ++i) {
-                double a = PO_TWO_PI_ * ((double)i / (double)segs);
-                poly[i] = po_d2_(clean.data[0].x + half_w * cos(a), clean.data[0].y + half_w * sin(a));
-            }
-            r = po_add_poly_to_edges_(edges, poly, segs, src);
-        }
+        /* Degenerate single-point contour: ROUND draws a disk, SQUARE draws a square (SVG semantics). */
+        r = po_add_zero_len_cap_(edges, clean.data[0], 1.0, 0.0, half_w, cap, tol, src);
         goto done;
     }
 
@@ -2647,11 +2671,18 @@ static LnvResult po_emit_dashed_stroke_(const LnvAllocator *alloc,
     uint32_t pat_n, i, seg_n, idx = 0u;
     double period = 0.0, off, rem;
     bool draw_on = true;
+    bool started_on = false;
+    bool capturing_first = false;
+    bool hit_gap = false;
+    bool first_was_zero = false;
+    PoD2_ first_zero_pos = {0.0, 0.0};
+    PoD2_ first_zero_u = {1.0, 0.0};
     PoD2Vec_ cur = {alloc, NULL, 0u, 0u};
+    PoD2Vec_ first_dash = {alloc, NULL, 0u, 0u};
     uint32_t emitted_dashes = 0u;
     LnvResult r = LNV_OK;
 
-    if (count < 2u) return LNV_OK;
+    if (count == 0u) return LNV_OK;
     if ((dash_count & 1u) != 0u) {
         pat_n = dash_count * 2u;
         for (i = 0u; i < dash_count; ++i) {
@@ -2663,7 +2694,11 @@ static LnvResult po_emit_dashed_stroke_(const LnvAllocator *alloc,
         for (i = 0u; i < dash_count; ++i) pat[i] = (double)dashes[i];
     }
     for (i = 0u; i < pat_n; ++i) period += pat[i];
-    if (period <= 0.0) return LNV_ERR_INVALID_ARGUMENT;
+    /* SVG semantics: an all-zero dash array renders as a solid stroke. */
+    if (period <= 0.0) {
+        return po_add_polyline_stroke_(alloc, edges, pts, count, closed,
+                                       half_w, cap, join, miter_limit, tol, src);
+    }
 
     off = fmod(dash_offset, period);
     if (off < 0.0) off += period;
@@ -2676,22 +2711,65 @@ static LnvResult po_emit_dashed_stroke_(const LnvAllocator *alloc,
     }
     rem -= off;
 
+    if (count == 1u) {
+        if (draw_on) {
+            return po_add_zero_len_cap_(edges, pts[0], 1.0, 0.0, half_w, cap, tol, src);
+        }
+        return LNV_OK;
+    }
+
+    started_on = draw_on;
+    capturing_first = closed && draw_on;
+
     seg_n = closed ? count : (count - 1u);
     for (i = 0u; i < seg_n; ++i) {
         PoD2_ a = pts[i];
         PoD2_ b = pts[(i + 1u) % count];
-        double seg_len = hypot(b.x - a.x, b.y - a.y);
+        double dx = b.x - a.x, dy = b.y - a.y;
+        double seg_len = hypot(dx, dy);
+        double ux, uy;
         double pos = 0.0;
         if (seg_len <= 1e-9) continue;
+        ux = dx / seg_len;
+        uy = dy / seg_len;
         while (pos < seg_len - 1e-9) {
             double step;
             PoD2_ p_start, p_end;
             if (rem <= 1e-12) {
-                if (!draw_on && cur.count > 0u) {
-                    r = po_add_polyline_stroke_(alloc, edges, cur.data, cur.count, false,
-                                                half_w, cap, join, miter_limit, tol, src);
-                    if (r != LNV_OK) goto done;
-                    cur.count = 0u;
+                if (draw_on) {
+                    if (cur.count == 0u) {
+                        /* Zero-length on-dash emits a ROUND dot or SQUARE cap along segment tangent. */
+                        PoD2_ zp = po_d2_(a.x + ux * pos, a.y + uy * pos);
+                        if (closed && capturing_first && !hit_gap) {
+                            first_was_zero = true;
+                            first_zero_pos = zp;
+                            first_zero_u = po_d2_(ux, uy);
+                        } else {
+                            r = po_add_zero_len_cap_(edges, zp, ux, uy, half_w, cap, tol, src);
+                            if (r != LNV_OK) goto done;
+                        }
+                    } else {
+                        if (closed && capturing_first && !hit_gap) {
+                            first_dash = cur;
+                            cur.data = NULL; cur.count = 0u; cur.cap = 0u;
+                        } else {
+                            r = po_add_polyline_stroke_(alloc, edges, cur.data, cur.count, false,
+                                                        half_w, cap, join, miter_limit, tol, src);
+                            if (r != LNV_OK) goto done;
+                            cur.count = 0u;
+                        }
+                    }
+                    capturing_first = false;
+                    hit_gap = true;
+                } else {
+                    if (cur.count > 0u) {
+                        r = po_add_polyline_stroke_(alloc, edges, cur.data, cur.count, false,
+                                                    half_w, cap, join, miter_limit, tol, src);
+                        if (r != LNV_OK) goto done;
+                        cur.count = 0u;
+                    }
+                    hit_gap = true;
+                    capturing_first = false;
                 }
                 idx = (idx + 1u) % pat_n;
                 draw_on = !draw_on;
@@ -2703,10 +2781,8 @@ static LnvResult po_emit_dashed_stroke_(const LnvAllocator *alloc,
                 continue;
             }
             step = (rem < seg_len - pos) ? rem : (seg_len - pos);
-            p_start = po_d2_(a.x + (b.x - a.x) * (pos / seg_len),
-                             a.y + (b.y - a.y) * (pos / seg_len));
-            p_end = po_d2_(a.x + (b.x - a.x) * ((pos + step) / seg_len),
-                           a.y + (b.y - a.y) * ((pos + step) / seg_len));
+            p_start = po_d2_(a.x + ux * pos, a.y + uy * pos);
+            p_end = po_d2_(a.x + ux * (pos + step), a.y + uy * (pos + step));
             if (draw_on) {
                 if (cur.count == 0u) {
                     r = po_d2vec_push_(&cur, p_start, LNV_PATH_OPS_MAX_OUTPUT_POINTS);
@@ -2719,11 +2795,24 @@ static LnvResult po_emit_dashed_stroke_(const LnvAllocator *alloc,
             rem -= step;
             if (rem <= 1e-12) {
                 if (draw_on && cur.count >= 2u) {
-                    r = po_add_polyline_stroke_(alloc, edges, cur.data, cur.count, false,
-                                                half_w, cap, join, miter_limit, tol, src);
-                    if (r != LNV_OK) goto done;
+                    if (closed && capturing_first && !hit_gap) {
+                        first_dash = cur;
+                        cur.data = NULL; cur.count = 0u; cur.cap = 0u;
+                    } else {
+                        r = po_add_polyline_stroke_(alloc, edges, cur.data, cur.count, false,
+                                                    half_w, cap, join, miter_limit, tol, src);
+                        if (r != LNV_OK) goto done;
+                        cur.count = 0u;
+                    }
+                    capturing_first = false;
+                    hit_gap = true;
+                } else {
+                    cur.count = 0u;
+                    if (!draw_on) {
+                        hit_gap = true;
+                        capturing_first = false;
+                    }
                 }
-                cur.count = 0u;
                 idx = (idx + 1u) % pat_n;
                 draw_on = !draw_on;
                 rem = pat[idx];
@@ -2734,12 +2823,47 @@ static LnvResult po_emit_dashed_stroke_(const LnvAllocator *alloc,
             }
         }
     }
-    if (draw_on && cur.count >= 2u) {
+
+    if (closed) {
+        if (started_on && !hit_gap) {
+            /* Entire closed contour remained inside a single on-dash: keep it closed with start join. */
+            if (cur.count >= 2u) {
+                r = po_add_polyline_stroke_(alloc, edges, cur.data, cur.count, true,
+                                            half_w, cap, join, miter_limit, tol, src);
+            }
+        } else if (started_on && draw_on && cur.count >= 2u) {
+            /* Merge trailing dash wrapping across the start seam with the leading dash (no seam caps). */
+            if (first_dash.count >= 2u) {
+                uint32_t fi;
+                for (fi = 1u; fi < first_dash.count; ++fi) {
+                    r = po_d2vec_push_(&cur, first_dash.data[fi], LNV_PATH_OPS_MAX_OUTPUT_POINTS);
+                    if (r != LNV_OK) goto done;
+                }
+            }
+            r = po_add_polyline_stroke_(alloc, edges, cur.data, cur.count, false,
+                                        half_w, cap, join, miter_limit, tol, src);
+        } else {
+            if (first_was_zero) {
+                r = po_add_zero_len_cap_(edges, first_zero_pos, first_zero_u.x, first_zero_u.y,
+                                         half_w, cap, tol, src);
+                if (r != LNV_OK) goto done;
+            } else if (first_dash.count >= 2u) {
+                r = po_add_polyline_stroke_(alloc, edges, first_dash.data, first_dash.count, false,
+                                            half_w, cap, join, miter_limit, tol, src);
+                if (r != LNV_OK) goto done;
+            }
+            if (draw_on && cur.count >= 2u) {
+                r = po_add_polyline_stroke_(alloc, edges, cur.data, cur.count, false,
+                                            half_w, cap, join, miter_limit, tol, src);
+            }
+        }
+    } else if (draw_on && cur.count >= 2u) {
         r = po_add_polyline_stroke_(alloc, edges, cur.data, cur.count, false,
                                     half_w, cap, join, miter_limit, tol, src);
     }
 
 done:
+    po_d2vec_free_(&first_dash);
     po_d2vec_free_(&cur);
     return r;
 }
@@ -2751,6 +2875,7 @@ LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc,
 {
     float tol = 0.0f;
     double half_w, miter_limit;
+    bool use_dashes = false;
     PoD2Vec_ pts = {alloc, NULL, 0u, 0u};
     PoContourVec_ contours = {alloc, NULL, 0u, 0u};
     PoEdgeVec_ edges = {alloc, NULL, 0u, 0u};
@@ -2779,10 +2904,8 @@ LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc,
     if (desc->dash_count > 0u) {
         double sum = 0.0;
         for (i = 0u; i < desc->dash_count; ++i) sum += (double)desc->dashes[i];
-        if (sum <= 0.0) {
-            po_out_fail_(out_path);
-            return LNV_ERR_INVALID_ARGUMENT;
-        }
+        /* SVG semantics: all-zero dash array is treated as a solid stroke. */
+        use_dashes = (sum > 0.0);
     }
     r = po_norm_tol_(desc->tolerance, &tol);
     if (r != LNV_OK) { po_out_fail_(out_path); return r; }
@@ -2808,7 +2931,7 @@ LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc,
 
     for (ci = 0u; ci < contours.count; ++ci) {
         const PoContourSpan_ *cs = &contours.data[ci];
-        if (desc->dash_count > 0u) {
+        if (use_dashes) {
             r = po_emit_dashed_stroke_(alloc, &edges, pts.data + cs->first, cs->count, cs->closed,
                                        desc->dashes, desc->dash_count, (double)desc->dash_offset,
                                        half_w, desc->cap, desc->join, miter_limit, (double)tol, 0);

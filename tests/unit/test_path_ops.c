@@ -608,6 +608,74 @@ static void test_path_ops_stroke_to_outline(void)
         LNV_CHECK_OK(lnv_path_validate(&od));
     }
 
+    /* SVG-consistent dash and single-point semantics (PR #397 Item 7). */
+    {
+        static const LnvPathVerb pt_v[] = {LNV_PATH_MOVE_TO};
+        static const LnvVec2 pt_p[] = {{0.0f, 0.0f}};
+        static const float d_zero_on[2] = {0.0f, 20.0f};
+        static const float d_all_zero[2] = {0.0f, 0.0f};
+        static const float d_wrap[2] = {40.0f, 40.0f};
+        static const float d_all_on[2] = {500.0f, 10.0f};
+        LnvPathData pt_d = {pt_v, 1u, pt_p, 1u};
+
+        /* 7a: Zero-length on-dash emits dot (ROUND) or square (SQUARE); nothing for BUTT. */
+        sd = lnv_path_stroke_desc_default();
+        sd.width = 10.0f;
+        sd.dashes = d_zero_on;
+        sd.dash_count = 2u;
+        sd.cap = LNV_STROKE_CAP_ROUND;
+        LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &ln, &sd, &out));
+        od = lnv_path_owned_data(&out);
+        ns = po_ref_flatten_segs_(&od, segs, 512u);
+        LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 0.0, 0.0));
+        LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 20.0, 0.0));
+        LNV_CHECK(!po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 10.0, 0.0));
+
+        sd.cap = LNV_STROKE_CAP_SQUARE;
+        LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &ln, &sd, &out));
+        od = lnv_path_owned_data(&out);
+        ns = po_ref_flatten_segs_(&od, segs, 512u);
+        LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 4.0, 4.0));
+        LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 24.0, 4.0));
+
+        /* 7b: Single-point subpath with SQUARE cap draws a square. */
+        sd.dashes = NULL;
+        sd.dash_count = 0u;
+        sd.cap = LNV_STROKE_CAP_SQUARE;
+        LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &pt_d, &sd, &out));
+        od = lnv_path_owned_data(&out);
+        ns = po_ref_flatten_segs_(&od, segs, 512u);
+        LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 4.0, 4.0));
+        LNV_CHECK(!po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 6.0, 0.0));
+
+        /* 7c: All-zero dash array is treated as a solid line. */
+        sd.cap = LNV_STROKE_CAP_BUTT;
+        sd.dashes = d_all_zero;
+        sd.dash_count = 2u;
+        LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &ln, &sd, &out));
+        od = lnv_path_owned_data(&out);
+        ns = po_ref_flatten_segs_(&od, segs, 512u);
+        LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 50.0, 0.0));
+
+        /* 7d: Closed contour dash wrapping past start (and all-on dash) joins corner (0,0). */
+        sd.cap = LNV_STROKE_CAP_BUTT;
+        sd.join = LNV_STROKE_JOIN_MITER;
+        sd.dashes = d_wrap;
+        sd.dash_count = 2u;
+        sd.dash_offset = 20.0f;
+        LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &sq, &sd, &out));
+        od = lnv_path_owned_data(&out);
+        ns = po_ref_flatten_segs_(&od, segs, 512u);
+        LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, -3.0, -3.0));
+
+        sd.dashes = d_all_on;
+        sd.dash_offset = 0.0f;
+        LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &sq, &sd, &out));
+        od = lnv_path_owned_data(&out);
+        ns = po_ref_flatten_segs_(&od, segs, 512u);
+        LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, -3.0, -3.0));
+    }
+
     lnv_path_owned_free(&out);
     LNV_CHECK_EQ_U64(po_cnt_load_(&ca.live_bytes), 0u);
 }
