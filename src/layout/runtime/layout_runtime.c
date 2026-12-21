@@ -1356,7 +1356,9 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
     uint32_t i, j;
     LnvResult r = LNV_OK;
     LnvLayoutAppliedProp_ *new_props = NULL;
+    LnvLayoutAppliedProp_ *fail_props = NULL;
     uint32_t kept_prop_count = 0u;
+    uint32_t union_prop_count = 0u;
     uint32_t needed_slots = 0u;
     LnvLayoutPrepProp_ *prep = NULL;
     char **new_classes = NULL;
@@ -1365,6 +1367,7 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
     LnvUiEventType *new_ev_types = NULL;
     LnvLayoutEventSub_ **new_events = NULL;
     bool committed_props = false;
+    bool swapped_applied = false;
     size_t sz = 0u;
 
     /* Phase 1 (Prepare ALL state BEFORE mutating id, classes, theme, bindings, props, or events;
@@ -1444,6 +1447,13 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
         }
         if (r != LNV_OK) goto prep_fail;
         prep[i].prop_id = pid;
+        if (!lnv_ui_widget_has_property(inst->ui, in->widget_class, pid)) {
+            snprintf(dmsg, sizeof(dmsg),
+                     "property '%s' not applicable to widget; skipped (RFC-0015 §4.3)", pname);
+            layout_emit_prop_diag_(inst, in->ui_node, pid, LNV_ERR_INVALID_ARGUMENT, dmsg);
+            prep[i].skip = true;
+            continue;
+        }
 
         if (pa->is_bind) {
             const LnvlSemaBcod *bc = &doc->sema->bcods[pa->val_or_bcod];
@@ -1546,6 +1556,67 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
         new_props = (LnvLayoutAppliedProp_ *)lnv_alloc(inst->alloc, sz, LNV_ALIGNOF(LnvLayoutAppliedProp_));
         if (new_props == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto prep_fail; }
         memset(new_props, 0, sz);
+    }
+    /* Pre-allocate union(old, new) marked "unknown" (is_binding=true, val_doc=NULL) so Phase 2
+     * commit_fail can still converge when rolling back to old_doc (RFC-0015 §6.3 #7). */
+    for (i = 0u; i < in->applied_prop_count; ++i) {
+        LnvPropId pid = in->applied_props[i].prop_id;
+        bool dup = false;
+        if (pid == 0u) continue;
+        for (j = 0u; j < i; ++j) {
+            if (in->applied_props[j].prop_id == pid) { dup = true; break; }
+        }
+        if (!dup) union_prop_count++;
+    }
+    for (i = 0u; i < sn->prop_count; ++i) {
+        LnvPropId pid = prep[i].prop_id;
+        bool dup = false;
+        if (prep[i].skip || pid == 0u) continue;
+        for (j = 0u; j < in->applied_prop_count; ++j) {
+            if (in->applied_props[j].prop_id == pid) { dup = true; break; }
+        }
+        if (!dup) {
+            for (j = 0u; j < i; ++j) {
+                if (!prep[j].skip && prep[j].prop_id == pid) { dup = true; break; }
+            }
+        }
+        if (!dup) union_prop_count++;
+    }
+    if (union_prop_count > 0u) {
+        uint32_t fp_idx = 0u;
+        if (lnv_mul_overflow_size((size_t)union_prop_count, sizeof(*fail_props), &sz)) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            goto prep_fail;
+        }
+        fail_props = (LnvLayoutAppliedProp_ *)lnv_alloc(inst->alloc, sz, LNV_ALIGNOF(LnvLayoutAppliedProp_));
+        if (fail_props == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto prep_fail; }
+        memset(fail_props, 0, sz);
+        for (i = 0u; i < in->applied_prop_count; ++i) {
+            LnvPropId pid = in->applied_props[i].prop_id;
+            bool dup = false;
+            if (pid == 0u) continue;
+            for (j = 0u; j < fp_idx; ++j) {
+                if (fail_props[j].prop_id == pid) { dup = true; break; }
+            }
+            if (!dup) {
+                fail_props[fp_idx].prop_id = pid;
+                fail_props[fp_idx].is_binding = true;
+                fp_idx++;
+            }
+        }
+        for (i = 0u; i < sn->prop_count; ++i) {
+            LnvPropId pid = prep[i].prop_id;
+            bool dup = false;
+            if (prep[i].skip || pid == 0u) continue;
+            for (j = 0u; j < fp_idx; ++j) {
+                if (fail_props[j].prop_id == pid) { dup = true; break; }
+            }
+            if (!dup) {
+                fail_props[fp_idx].prop_id = pid;
+                fail_props[fp_idx].is_binding = true;
+                fp_idx++;
+            }
+        }
     }
     if (sn->event_count > 0u) {
         if (lnv_mul_overflow_size((size_t)sn->event_count, sizeof(*new_events), &sz)) {
@@ -1760,6 +1831,7 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
     in->applied_props = new_props;
     in->applied_prop_count = kept_prop_count;
     new_props = NULL;
+    swapped_applied = true;
 
     inst_node_clear_events_(inst, in);
     if (sn->event_count > 0u) {
@@ -1777,12 +1849,16 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
     goto cleanup;
 
 commit_fail:
-    if (committed_props && in->applied_props != NULL) {
-        /* Drop stale applied_props so the next apply_patch re-applies mutated properties (44-G). */
-        lnv_free(inst->alloc, in->applied_props, (size_t)in->applied_prop_count * sizeof(LnvLayoutAppliedProp_),
-                 LNV_ALIGNOF(LnvLayoutAppliedProp_));
-        in->applied_props = NULL;
-        in->applied_prop_count = 0u;
+    if (committed_props && !swapped_applied) {
+        /* Preserve union(old, new) marked "unknown" (is_binding=true, val_doc=NULL) so a retry
+         * with either new_doc or old_doc re-applies present props and clears absent ones (44-G). */
+        if (in->applied_props != NULL) {
+            lnv_free(inst->alloc, in->applied_props, (size_t)in->applied_prop_count * sizeof(LnvLayoutAppliedProp_),
+                     LNV_ALIGNOF(LnvLayoutAppliedProp_));
+        }
+        in->applied_props = fail_props;
+        in->applied_prop_count = union_prop_count;
+        fail_props = NULL;
     }
 prep_fail:
 cleanup:
@@ -1800,6 +1876,10 @@ cleanup:
     }
     if (new_props != NULL) {
         lnv_free(inst->alloc, new_props, (size_t)kept_prop_count * sizeof(*new_props),
+                 LNV_ALIGNOF(LnvLayoutAppliedProp_));
+    }
+    if (fail_props != NULL) {
+        lnv_free(inst->alloc, fail_props, (size_t)union_prop_count * sizeof(*fail_props),
                  LNV_ALIGNOF(LnvLayoutAppliedProp_));
     }
     if (new_events != NULL) {
