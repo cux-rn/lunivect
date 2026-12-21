@@ -529,6 +529,27 @@ static void test_path_ops_stroke_to_outline(void)
         }
     }
 
+    /* 5-point polyline, width 7.45, BUTT cap, BEVEL join: previously failed to converge in 3
+     * passes, silently dropped unclosed chains, and returned empty LNV_OK (PR #397 Item 2). */
+    {
+        static const LnvPathVerb p5_v[] = {
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO
+        };
+        static const LnvVec2 p5_p[] = {
+            {-23.819f, 1.681f}, {89.296f, -90.464f}, {-5.704f, -13.634f},
+            {32.819f, -30.049f}, {-96.682f, 23.561f}
+        };
+        LnvPathData p5d = {p5_v, 5u, p5_p, 5u};
+        sd = lnv_path_stroke_desc_default();
+        sd.width = 7.45f;
+        sd.cap = LNV_STROKE_CAP_BUTT;
+        sd.join = LNV_STROKE_JOIN_BEVEL;
+        LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &p5d, &sd, &out));
+        LNV_CHECK(out.verb_count > 0u);
+        od = lnv_path_owned_data(&out);
+        LNV_CHECK_OK(lnv_path_validate(&od));
+    }
+
     lnv_path_owned_free(&out);
     LNV_CHECK_EQ_U64(ca.live_bytes, 0u);
 }

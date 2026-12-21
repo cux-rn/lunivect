@@ -128,6 +128,19 @@ static PoI128_ po_dot128_(int64_t ax, int64_t ay, int64_t bx, int64_t by)
     return po_i128_add_(po_i128_mul64_(ax, bx), po_i128_mul64_(ay, by));
 }
 
+static PoI128_ po_i128_mul_i64_(PoI128_ a, int64_t b)
+{
+    bool neg = ((a.hi < 0) != (b < 0));
+    PoI128_ ua = (a.hi < 0) ? po_i128_neg_(a) : a;
+    uint64_t ub = (b < 0) ? (0u - (uint64_t)b) : (uint64_t)b;
+    PoI128_ p_lo = po_u64_mul_(ua.lo, ub);
+    PoI128_ p_hi = po_u64_mul_((uint64_t)ua.hi, ub);
+    PoI128_ r;
+    r.lo = p_lo.lo;
+    r.hi = (int64_t)((uint64_t)p_lo.hi + p_hi.lo);
+    return neg ? po_i128_neg_(r) : r;
+}
+
 /* ==== Common geometry helpers and owned output management ====================================== */
 
 typedef struct PoD2_ {
@@ -777,19 +790,6 @@ static int64_t po_i64_clamp_(int64_t v, int64_t lo, int64_t hi)
     return v;
 }
 
-static int po_edge_cmp_minx_(const void *pa, const void *pb)
-{
-    const PoEdge_ *ea = (const PoEdge_ *)pa;
-    const PoEdge_ *eb = (const PoEdge_ *)pb;
-    int64_t ax = po_i64_min_(ea->a.x, ea->b.x);
-    int64_t bx = po_i64_min_(eb->a.x, eb->b.x);
-    if (ax < bx) return -1;
-    if (ax > bx) return 1;
-    if (ea->a.y < eb->a.y) return -1;
-    if (ea->a.y > eb->a.y) return 1;
-    return 0;
-}
-
 static int po_edge_cmp_canon_(const void *pa, const void *pb)
 {
     const PoEdge_ *ea = (const PoEdge_ *)pa;
@@ -874,101 +874,468 @@ static double po_proj_t_(PoI2_ a, PoI2_ b, PoI2_ p)
     return ((double)(p.x - a.x) * dx + (double)(p.y - a.y) * dy) / len2;
 }
 
-static bool po_pt_near_interior_(PoI2_ v, PoI2_ a, PoI2_ b)
+/* ==== Exact hot-pixel snap-rounding with flat iterative BVH ==================================== */
+
+typedef struct PoPtVec_ {
+    const LnvAllocator *alloc;
+    PoI2_ *data;
+    uint32_t count;
+    uint32_t cap;
+} PoPtVec_;
+
+static void po_ptvec_free_(PoPtVec_ *v)
 {
-    int64_t abx = b.x - a.x;
-    int64_t aby = b.y - a.y;
-    int64_t avx = v.x - a.x;
-    int64_t avy = v.y - a.y;
-    PoI128_ dot, len2, cr;
-    double dcr, dlen;
-    if (po_pt_eq_(v, a) || po_pt_eq_(v, b)) return false;
-    if (v.x < po_i64_min_(a.x, b.x) - 1 || v.x > po_i64_max_(a.x, b.x) + 1 ||
-        v.y < po_i64_min_(a.y, b.y) - 1 || v.y > po_i64_max_(a.y, b.y) + 1) {
-        return false;
+    if (v->data != NULL && v->cap > 0u) {
+        lnv_free(v->alloc, v->data, (size_t)v->cap * sizeof(PoI2_), LNV_ALIGNOF(PoI2_));
     }
-    dot = po_dot128_(avx, avy, abx, aby);
-    len2 = po_dot128_(abx, aby, abx, aby);
-    if (po_i128_sgn_(dot) <= 0 || po_i128_cmp_(dot, len2) >= 0) return false;
-    cr = po_cross128_(abx, aby, avx, avy);
-    if (po_i128_sgn_(cr) == 0) return true;
-    dcr = fabs(po_i128_to_double_(cr));
-    dlen = sqrt(po_i128_to_double_(len2));
-    return dlen > 0.0 && dcr <= 0.75 * dlen;
+    v->data = NULL;
+    v->count = 0u;
+    v->cap = 0u;
 }
 
-static LnvResult po_split_and_merge_edges_(const LnvAllocator *alloc, PoEdgeVec_ *edges)
+static LnvResult po_ptvec_push_(PoPtVec_ *v, PoI2_ p)
 {
-    uint32_t pass;
-    for (pass = 0u; pass < 3u; ++pass) {
-        PoSplitVec_ splits = {alloc, NULL, 0u, 0u};
-        PoEdgeVec_ next = {alloc, NULL, 0u, 0u};
-        uint32_t i, j;
-        bool any_split = false;
-        LnvResult r = LNV_OK;
+    uint32_t max_pts = PO_MAX_WORK_EDGES_ * 2u;
+    if (v->count >= max_pts) return LNV_ERR_LIMIT_EXCEEDED;
+    if (v->count == v->cap) {
+        uint32_t nc = v->cap == 0u ? 64u : v->cap;
+        size_t old_b = 0u, new_b = 0u;
+        PoI2_ *nd;
+        if (v->cap > 0u) nc = (v->cap > max_pts / 2u) ? max_pts : v->cap * 2u;
+        if (nc <= v->cap) return LNV_ERR_LIMIT_EXCEEDED;
+        if (lnv_mul_overflow_size((size_t)v->cap, sizeof(PoI2_), &old_b) ||
+            lnv_mul_overflow_size((size_t)nc, sizeof(PoI2_), &new_b)) {
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
+        nd = (PoI2_ *)lnv_realloc(v->alloc, v->data, old_b, new_b, LNV_ALIGNOF(PoI2_));
+        if (nd == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        v->data = nd;
+        v->cap = nc;
+    }
+    v->data[v->count++] = p;
+    return LNV_OK;
+}
 
-        if (edges->count == 0u) return LNV_OK;
-        qsort(edges->data, edges->count, sizeof(PoEdge_), po_edge_cmp_minx_);
+static int po_pt_qsort_cmp_(const void *pa, const void *pb)
+{
+    return po_pt_cmp_yx_(*(const PoI2_ *)pa, *(const PoI2_ *)pb);
+}
 
-        for (i = 0u; i < edges->count; ++i) {
-            const PoEdge_ *ei = &edges->data[i];
-            int64_t ix0 = po_i64_min_(ei->a.x, ei->b.x);
-            int64_t ix1 = po_i64_max_(ei->a.x, ei->b.x);
-            int64_t iy0 = ei->a.y; /* canon: a.y <= b.y */
-            int64_t iy1 = ei->b.y;
-            int64_t d1x = ei->b.x - ei->a.x;
-            int64_t d1y = ei->b.y - ei->a.y;
+static void po_ptvec_sort_unique_(PoPtVec_ *v)
+{
+    uint32_t i, out_n = 0u;
+    if (v->count == 0u) return;
+    qsort(v->data, v->count, sizeof(PoI2_), po_pt_qsort_cmp_);
+    for (i = 0u; i < v->count; ++i) {
+        if (out_n == 0u || !po_pt_eq_(v->data[out_n - 1u], v->data[i])) {
+            v->data[out_n++] = v->data[i];
+        }
+    }
+    v->count = out_n;
+}
 
-            for (j = i + 1u; j < edges->count; ++j) {
-                const PoEdge_ *ej = &edges->data[j];
-                int64_t jx0 = po_i64_min_(ej->a.x, ej->b.x);
-                int64_t jx1 = po_i64_max_(ej->a.x, ej->b.x);
-                int64_t jy0 = ej->a.y;
-                int64_t jy1 = ej->b.y;
+/* Quantized coordinates satisfy |coord| <= 2^20 * 2^10 = 2^30 < INT32_MAX. */
+typedef struct PoBvhBox_ {
+    int32_t minx, miny, maxx, maxy;
+    uint32_t item;
+} PoBvhBox_;
+
+typedef struct PoBvhNode_ {
+    int32_t minx, miny, maxx, maxy;
+    uint32_t start; /* leaf: offset in boxes[]; internal: left child index */
+    uint32_t count; /* leaf: > 0; internal: 0 */
+    uint32_t right; /* internal: right child index */
+} PoBvhNode_;
+
+typedef struct PoBvh_ {
+    const LnvAllocator *alloc;
+    PoBvhBox_ *boxes;
+    uint32_t box_count;
+    PoBvhNode_ *nodes;
+    uint32_t node_count;
+    uint32_t node_cap;
+} PoBvh_;
+
+typedef struct PoBvhTask_ {
+    uint32_t node;
+    uint32_t start;
+    uint32_t end;
+} PoBvhTask_;
+
+static void po_bvh_free_(PoBvh_ *bvh)
+{
+    if (bvh->boxes != NULL && bvh->box_count > 0u) {
+        lnv_free(bvh->alloc, bvh->boxes, (size_t)bvh->box_count * sizeof(PoBvhBox_), LNV_ALIGNOF(PoBvhBox_));
+    }
+    if (bvh->nodes != NULL && bvh->node_cap > 0u) {
+        lnv_free(bvh->alloc, bvh->nodes, (size_t)bvh->node_cap * sizeof(PoBvhNode_), LNV_ALIGNOF(PoBvhNode_));
+    }
+    bvh->boxes = NULL;
+    bvh->box_count = 0u;
+    bvh->nodes = NULL;
+    bvh->node_count = 0u;
+    bvh->node_cap = 0u;
+}
+
+static int32_t po_bvh_key_(const PoBvhBox_ *b, bool use_x)
+{
+    return use_x ? (int32_t)(((int64_t)b->minx + (int64_t)b->maxx) / 2)
+                 : (int32_t)(((int64_t)b->miny + (int64_t)b->maxy) / 2);
+}
+
+static void po_bvh_partition_mid_(PoBvhBox_ *arr, uint32_t start, uint32_t end, uint32_t mid, bool use_x)
+{
+    uint32_t lo = start, hi = end;
+    while (lo + 1u < hi) {
+        uint32_t pivot_i = lo + (hi - lo) / 2u;
+        int32_t pivot = po_bvh_key_(&arr[pivot_i], use_x);
+        uint32_t lt = lo, i = lo, gt = hi;
+        while (i < gt) {
+            int32_t k = po_bvh_key_(&arr[i], use_x);
+            if (k < pivot) {
+                PoBvhBox_ tmp = arr[lt]; arr[lt] = arr[i]; arr[i] = tmp;
+                lt++;
+                i++;
+            } else if (k > pivot) {
+                gt--;
+                {
+                    PoBvhBox_ tmp = arr[i]; arr[i] = arr[gt]; arr[gt] = tmp;
+                }
+            } else {
+                i++;
+            }
+        }
+        if (mid < lt) {
+            hi = lt;
+        } else if (mid >= gt) {
+            lo = gt;
+        } else {
+            break;
+        }
+    }
+}
+
+static LnvResult po_bvh_build_(const LnvAllocator *alloc, PoBvhBox_ *boxes, uint32_t count, PoBvh_ *out)
+{
+    PoBvhTask_ stk[64];
+    uint32_t sp = 0u;
+    size_t node_bytes = 0u;
+
+    out->alloc = alloc;
+    out->boxes = boxes;
+    out->box_count = count;
+    out->nodes = NULL;
+    out->node_count = 0u;
+    out->node_cap = 0u;
+    if (count == 0u) return LNV_OK;
+
+    out->node_cap = (count <= 8u) ? 1u : (2u * ((count + 3u) / 4u) + 4u);
+    if (lnv_mul_overflow_size((size_t)out->node_cap, sizeof(PoBvhNode_), &node_bytes)) {
+        out->boxes = NULL;
+        out->box_count = 0u;
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    out->nodes = (PoBvhNode_ *)lnv_alloc(alloc, node_bytes, LNV_ALIGNOF(PoBvhNode_));
+    if (out->nodes == NULL) {
+        out->boxes = NULL;
+        out->box_count = 0u;
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+
+    out->node_count = 1u;
+    stk[sp].node = 0u;
+    stk[sp].start = 0u;
+    stk[sp].end = count;
+    sp++;
+
+    while (sp > 0u) {
+        PoBvhTask_ t = stk[--sp];
+        PoBvhNode_ *nd = &out->nodes[t.node];
+        uint32_t i, n = t.end - t.start;
+        int32_t minx = boxes[t.start].minx, maxx = boxes[t.start].maxx;
+        int32_t miny = boxes[t.start].miny, maxy = boxes[t.start].maxy;
+        for (i = t.start + 1u; i < t.end; ++i) {
+            if (boxes[i].minx < minx) minx = boxes[i].minx;
+            if (boxes[i].maxx > maxx) maxx = boxes[i].maxx;
+            if (boxes[i].miny < miny) miny = boxes[i].miny;
+            if (boxes[i].maxy > maxy) maxy = boxes[i].maxy;
+        }
+        nd->minx = minx;
+        nd->miny = miny;
+        nd->maxx = maxx;
+        nd->maxy = maxy;
+        if (n <= 8u || sp + 2u >= 64u || out->node_count + 2u > out->node_cap) {
+            nd->start = t.start;
+            nd->count = n;
+            nd->right = 0u;
+        } else {
+            int64_t sx = (int64_t)maxx - (int64_t)minx;
+            int64_t sy = (int64_t)maxy - (int64_t)miny;
+            uint32_t mid = t.start + n / 2u;
+            uint32_t left = out->node_count++;
+            uint32_t right = out->node_count++;
+            po_bvh_partition_mid_(boxes, t.start, t.end, mid, sx >= sy);
+            nd->start = left;
+            nd->count = 0u;
+            nd->right = right;
+            stk[sp].node = left;  stk[sp].start = t.start; stk[sp].end = mid;   sp++;
+            stk[sp].node = right; stk[sp].start = mid;     stk[sp].end = t.end; sp++;
+        }
+    }
+    return LNV_OK;
+}
+
+/* Exact rounding of a + (t_num / den) * dx (den > 0, 0 <= t_num <= den) to floor(p + 0.5). */
+static int64_t po_round_coord_(int64_t ax, int64_t dx, PoI128_ t_num, PoI128_ den, int64_t lo, int64_t hi)
+{
+    double t = po_i128_to_double_(t_num) / po_i128_to_double_(den);
+    int64_t hx = ax + (int64_t)llround(t * (double)dx);
+    PoI128_ lhs = po_i128_mul_i64_(t_num, 2 * dx);
+    int iter;
+    hx = po_i64_clamp_(hx, lo, hi);
+    for (iter = 0; iter < 4; ++iter) {
+        int64_t k = 2 * (hx - ax);
+        PoI128_ bound_lo = po_i128_mul_i64_(den, k - 1);
+        PoI128_ bound_hi = po_i128_mul_i64_(den, k + 1);
+        if (po_i128_cmp_(lhs, bound_lo) < 0 && hx > lo) {
+            hx--;
+        } else if (po_i128_cmp_(lhs, bound_hi) >= 0 && hx < hi) {
+            hx++;
+        } else {
+            break;
+        }
+    }
+    return hx;
+}
+
+typedef struct PoRatBound_ {
+    int64_t n;
+    int64_t d; /* strictly positive */
+    bool strict;
+} PoRatBound_;
+
+static int po_rat_cmp_(PoRatBound_ a, PoRatBound_ b)
+{
+    return po_i128_cmp_(po_i128_mul64_(a.n, b.d), po_i128_mul64_(b.n, a.d));
+}
+
+static bool po_clip_axis_(int64_t a2, int64_t d2, int64_t lo2, int64_t hi2,
+                          PoRatBound_ *t_lo, PoRatBound_ *t_hi)
+{
+    PoRatBound_ c_lo, c_hi;
+    int cmp;
+    if (d2 == 0) return (a2 >= lo2 && a2 < hi2);
+    if (d2 > 0) {
+        c_lo.n = lo2 - a2; c_lo.d = d2; c_lo.strict = false;
+        c_hi.n = hi2 - a2; c_hi.d = d2; c_hi.strict = true;
+    } else {
+        int64_t ad = -d2;
+        c_lo.n = a2 - hi2; c_lo.d = ad; c_lo.strict = true;
+        c_hi.n = a2 - lo2; c_hi.d = ad; c_hi.strict = false;
+    }
+    cmp = po_rat_cmp_(c_lo, *t_lo);
+    if (cmp > 0 || (cmp == 0 && c_lo.strict)) *t_lo = c_lo;
+    cmp = po_rat_cmp_(c_hi, *t_hi);
+    if (cmp < 0 || (cmp == 0 && c_hi.strict)) *t_hi = c_hi;
+    cmp = po_rat_cmp_(*t_lo, *t_hi);
+    return (cmp < 0) || (cmp == 0 && !t_lo->strict && !t_hi->strict);
+}
+
+/* Exact Liang-Barsky test: does segment ab intersect half-open unit pixel [h.x-0.5,h.x+0.5) x [h.y-0.5,h.y+0.5)? */
+static bool po_seg_hits_pixel_(PoI2_ a, PoI2_ b, PoI2_ h)
+{
+    PoRatBound_ t_lo = {0, 1, false};
+    PoRatBound_ t_hi = {1, 1, false};
+    int64_t ax2 = 2 * a.x, ay2 = 2 * a.y;
+    int64_t dx2 = 2 * (b.x - a.x), dy2 = 2 * (b.y - a.y);
+    if (!po_clip_axis_(ax2, dx2, 2 * h.x - 1, 2 * h.x + 1, &t_lo, &t_hi)) return false;
+    return po_clip_axis_(ay2, dy2, 2 * h.y - 1, 2 * h.y + 1, &t_lo, &t_hi);
+}
+
+static bool po_pt_on_open_seg_(PoI2_ p, PoI2_ a, PoI2_ b)
+{
+    int64_t abx = b.x - a.x, aby = b.y - a.y;
+    int64_t apx = p.x - a.x, apy = p.y - a.y;
+    PoI128_ dot, len2;
+    if (po_pt_eq_(p, a) || po_pt_eq_(p, b)) return false;
+    if (!po_point_in_seg_bbox_(p, a, b)) return false;
+    if (po_i128_sgn_(po_cross128_(abx, aby, apx, apy)) != 0) return false;
+    dot = po_dot128_(apx, apy, abx, aby);
+    len2 = po_dot128_(abx, aby, abx, aby);
+    return po_i128_sgn_(dot) > 0 && po_i128_cmp_(dot, len2) < 0;
+}
+
+typedef struct PoHitPt_ {
+    PoI2_ p;
+    PoI128_ dot_key;
+} PoHitPt_;
+
+static int po_hit_cmp_(const void *pa, const void *pb)
+{
+    const PoHitPt_ *a = (const PoHitPt_ *)pa;
+    const PoHitPt_ *b = (const PoHitPt_ *)pb;
+    int c = po_i128_cmp_(a->dot_key, b->dot_key);
+    if (c != 0) return c;
+    return po_pt_cmp_yx_(a->p, b->p);
+}
+
+static LnvResult po_bvh_build_edges_(const LnvAllocator *alloc, const PoEdgeVec_ *edges, PoBvh_ *out)
+{
+    size_t bytes = 0u;
+    PoBvhBox_ *boxes;
+    uint32_t i;
+    LnvResult r;
+    out->alloc = alloc;
+    out->boxes = NULL;
+    out->box_count = 0u;
+    out->nodes = NULL;
+    out->node_count = 0u;
+    out->node_cap = 0u;
+    if (edges->count == 0u) return LNV_OK;
+    if (lnv_mul_overflow_size((size_t)edges->count, sizeof(PoBvhBox_), &bytes)) {
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    boxes = (PoBvhBox_ *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(PoBvhBox_));
+    if (boxes == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    for (i = 0u; i < edges->count; ++i) {
+        const PoEdge_ *e = &edges->data[i];
+        boxes[i].minx = (int32_t)po_i64_min_(e->a.x, e->b.x);
+        boxes[i].maxx = (int32_t)po_i64_max_(e->a.x, e->b.x);
+        boxes[i].miny = (int32_t)e->a.y; /* canonical: a.y <= b.y */
+        boxes[i].maxy = (int32_t)e->b.y;
+        boxes[i].item = i;
+    }
+    r = po_bvh_build_(alloc, boxes, edges->count, out);
+    if (r != LNV_OK) {
+        lnv_free(alloc, boxes, bytes, LNV_ALIGNOF(PoBvhBox_));
+    }
+    return r;
+}
+
+static LnvResult po_bvh_build_points_(const LnvAllocator *alloc, const PoPtVec_ *pts, PoBvh_ *out)
+{
+    size_t bytes = 0u;
+    PoBvhBox_ *boxes;
+    uint32_t i;
+    LnvResult r;
+    out->alloc = alloc;
+    out->boxes = NULL;
+    out->box_count = 0u;
+    out->nodes = NULL;
+    out->node_count = 0u;
+    out->node_cap = 0u;
+    if (pts->count == 0u) return LNV_OK;
+    if (lnv_mul_overflow_size((size_t)pts->count, sizeof(PoBvhBox_), &bytes)) {
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    boxes = (PoBvhBox_ *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(PoBvhBox_));
+    if (boxes == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    for (i = 0u; i < pts->count; ++i) {
+        boxes[i].minx = (int32_t)pts->data[i].x;
+        boxes[i].maxx = (int32_t)pts->data[i].x;
+        boxes[i].miny = (int32_t)pts->data[i].y;
+        boxes[i].maxy = (int32_t)pts->data[i].y;
+        boxes[i].item = i;
+    }
+    r = po_bvh_build_(alloc, boxes, pts->count, out);
+    if (r != LNV_OK) {
+        lnv_free(alloc, boxes, bytes, LNV_ALIGNOF(PoBvhBox_));
+    }
+    return r;
+}
+
+static void po_edge_merge_and_prune_(PoEdgeVec_ *edges)
+{
+    uint32_t i, out_n = 0u;
+    if (edges->count == 0u) return;
+    qsort(edges->data, edges->count, sizeof(PoEdge_), po_edge_cmp_canon_);
+    for (i = 0u; i < edges->count; ++i) {
+        if (out_n > 0u &&
+            po_pt_eq_(edges->data[out_n - 1u].a, edges->data[i].a) &&
+            po_pt_eq_(edges->data[out_n - 1u].b, edges->data[i].b)) {
+            edges->data[out_n - 1u].da += edges->data[i].da;
+            edges->data[out_n - 1u].db += edges->data[i].db;
+        } else {
+            edges->data[out_n++] = edges->data[i];
+        }
+    }
+    edges->count = out_n;
+    out_n = 0u;
+    for (i = 0u; i < edges->count; ++i) {
+        if (edges->data[i].da != 0 || edges->data[i].db != 0) {
+            edges->data[out_n++] = edges->data[i];
+        }
+    }
+    edges->count = out_n;
+}
+
+static LnvResult po_emit_canon_subedge_(PoEdgeVec_ *dst, PoI2_ p0, PoI2_ p1, int32_t da, int32_t db)
+{
+    PoEdge_ sub;
+    if (po_pt_eq_(p0, p1)) return LNV_OK;
+    if (po_pt_cmp_yx_(p0, p1) < 0) {
+        sub.a = p0; sub.b = p1; sub.da = da; sub.db = db;
+    } else {
+        sub.a = p1; sub.b = p0; sub.da = -da; sub.db = -db;
+    }
+    return po_evec_push_(dst, sub);
+}
+
+static LnvResult po_collect_initial_hot_(const LnvAllocator *alloc, const PoEdgeVec_ *orig, PoPtVec_ *hot)
+{
+    PoBvh_ bvh = {alloc, NULL, 0u, NULL, 0u, 0u};
+    uint32_t i;
+    LnvResult r = LNV_OK;
+
+    for (i = 0u; i < orig->count; ++i) {
+        r = po_ptvec_push_(hot, orig->data[i].a); if (r != LNV_OK) return r;
+        r = po_ptvec_push_(hot, orig->data[i].b); if (r != LNV_OK) return r;
+    }
+    r = po_bvh_build_edges_(alloc, orig, &bvh);
+    if (r != LNV_OK) return r;
+
+    for (i = 0u; i < orig->count; ++i) {
+        const PoEdge_ *ei = &orig->data[i];
+        int32_t ix0 = (int32_t)po_i64_min_(ei->a.x, ei->b.x);
+        int32_t ix1 = (int32_t)po_i64_max_(ei->a.x, ei->b.x);
+        int32_t iy0 = (int32_t)ei->a.y;
+        int32_t iy1 = (int32_t)ei->b.y;
+        int64_t d1x = ei->b.x - ei->a.x;
+        int64_t d1y = ei->b.y - ei->a.y;
+        uint32_t stk[64];
+        uint32_t sp = 0u;
+        if (bvh.node_count == 0u) break;
+        stk[sp++] = 0u;
+        while (sp > 0u) {
+            const PoBvhNode_ *nd = &bvh.nodes[stk[--sp]];
+            uint32_t k;
+            if (nd->maxx < ix0 || nd->minx > ix1 || nd->maxy < iy0 || nd->miny > iy1) continue;
+            if (nd->count == 0u) {
+                stk[sp++] = nd->start;
+                stk[sp++] = nd->right;
+                continue;
+            }
+            for (k = nd->start; k < nd->start + nd->count; ++k) {
+                uint32_t j = bvh.boxes[k].item;
+                const PoEdge_ *ej;
                 int64_t d2x, d2y, rx, ry;
                 PoI128_ den, t_num, u_num;
-
-                if (jx0 > ix1 + 1) break;
-                if (jy0 > iy1 + 1 || jy1 < iy0 - 1) continue;
-                if (po_pt_eq_(ei->a, ej->a) && po_pt_eq_(ei->b, ej->b)) continue;
-
+                if (j <= i) continue;
+                ej = &orig->data[j];
+                if (bvh.boxes[k].maxx < ix0 || bvh.boxes[k].minx > ix1 ||
+                    bvh.boxes[k].maxy < iy0 || bvh.boxes[k].miny > iy1) {
+                    continue;
+                }
+                if (po_pt_eq_(ei->a, ej->a) || po_pt_eq_(ei->a, ej->b) ||
+                    po_pt_eq_(ei->b, ej->a) || po_pt_eq_(ei->b, ej->b)) {
+                    continue;
+                }
                 d2x = ej->b.x - ej->a.x;
                 d2y = ej->b.y - ej->a.y;
                 rx = ej->a.x - ei->a.x;
                 ry = ej->a.y - ei->a.y;
                 den = po_cross128_(d1x, d1y, d2x, d2y);
-
-                if (po_i128_sgn_(den) == 0) {
-                    if (po_i128_sgn_(po_cross128_(rx, ry, d1x, d1y)) == 0) {
-                        PoSplitPt_ sp;
-                        if (po_point_in_seg_bbox_(ej->a, ei->a, ei->b) &&
-                            !po_pt_eq_(ej->a, ei->a) && !po_pt_eq_(ej->a, ei->b)) {
-                            sp.edge_idx = i; sp.p = ej->a; sp.t_key = po_proj_t_(ei->a, ei->b, ej->a);
-                            r = po_svec_push_(&splits, sp); if (r != LNV_OK) goto fail;
-                            any_split = true;
-                        }
-                        if (po_point_in_seg_bbox_(ej->b, ei->a, ei->b) &&
-                            !po_pt_eq_(ej->b, ei->a) && !po_pt_eq_(ej->b, ei->b)) {
-                            sp.edge_idx = i; sp.p = ej->b; sp.t_key = po_proj_t_(ei->a, ei->b, ej->b);
-                            r = po_svec_push_(&splits, sp); if (r != LNV_OK) goto fail;
-                            any_split = true;
-                        }
-                        if (po_point_in_seg_bbox_(ei->a, ej->a, ej->b) &&
-                            !po_pt_eq_(ei->a, ej->a) && !po_pt_eq_(ei->a, ej->b)) {
-                            sp.edge_idx = j; sp.p = ei->a; sp.t_key = po_proj_t_(ej->a, ej->b, ei->a);
-                            r = po_svec_push_(&splits, sp); if (r != LNV_OK) goto fail;
-                            any_split = true;
-                        }
-                        if (po_point_in_seg_bbox_(ei->b, ej->a, ej->b) &&
-                            !po_pt_eq_(ei->b, ej->a) && !po_pt_eq_(ei->b, ej->b)) {
-                            sp.edge_idx = j; sp.p = ei->b; sp.t_key = po_proj_t_(ej->a, ej->b, ei->b);
-                            r = po_svec_push_(&splits, sp); if (r != LNV_OK) goto fail;
-                            any_split = true;
-                        }
-                    }
-                    continue;
-                }
-
+                if (po_i128_sgn_(den) == 0) continue;
                 t_num = po_cross128_(rx, ry, d2x, d2y);
                 u_num = po_cross128_(rx, ry, d1x, d1y);
                 if (po_i128_sgn_(den) < 0) {
@@ -978,125 +1345,333 @@ static LnvResult po_split_and_merge_edges_(const LnvAllocator *alloc, PoEdgeVec_
                 }
                 if (po_i128_sgn_(t_num) >= 0 && po_i128_cmp_(t_num, den) <= 0 &&
                     po_i128_sgn_(u_num) >= 0 && po_i128_cmp_(u_num, den) <= 0) {
-                    double t = po_i128_to_double_(t_num) / po_i128_to_double_(den);
-                    double u = po_i128_to_double_(u_num) / po_i128_to_double_(den);
-                    PoI2_ ip;
-                    PoSplitPt_ sp;
-                    ip.x = ei->a.x + (int64_t)llround(t * (double)d1x);
-                    ip.y = ei->a.y + (int64_t)llround(t * (double)d1y);
-                    ip.x = po_i64_clamp_(ip.x, po_i64_max_(ix0, jx0), po_i64_min_(ix1, jx1));
-                    ip.y = po_i64_clamp_(ip.y, po_i64_max_(iy0, jy0), po_i64_min_(iy1, jy1));
-                    if (!po_pt_eq_(ip, ei->a) && !po_pt_eq_(ip, ei->b)) {
-                        sp.edge_idx = i; sp.p = ip; sp.t_key = t;
-                        r = po_svec_push_(&splits, sp); if (r != LNV_OK) goto fail;
-                        any_split = true;
-                    }
-                    if (!po_pt_eq_(ip, ej->a) && !po_pt_eq_(ip, ej->b)) {
-                        sp.edge_idx = j; sp.p = ip; sp.t_key = u;
-                        r = po_svec_push_(&splits, sp); if (r != LNV_OK) goto fail;
-                        any_split = true;
-                    }
-                } else {
-                    /* Snap-round near-miss vertices within 0.75 grid unit of the opposite segment interior. */
-                    PoSplitPt_ sp;
-                    if (po_pt_near_interior_(ej->a, ei->a, ei->b)) {
-                        sp.edge_idx = i; sp.p = ej->a; sp.t_key = po_proj_t_(ei->a, ei->b, ej->a);
-                        r = po_svec_push_(&splits, sp); if (r != LNV_OK) goto fail;
-                        any_split = true;
-                    }
-                    if (po_pt_near_interior_(ej->b, ei->a, ei->b)) {
-                        sp.edge_idx = i; sp.p = ej->b; sp.t_key = po_proj_t_(ei->a, ei->b, ej->b);
-                        r = po_svec_push_(&splits, sp); if (r != LNV_OK) goto fail;
-                        any_split = true;
-                    }
-                    if (po_pt_near_interior_(ei->a, ej->a, ej->b)) {
-                        sp.edge_idx = j; sp.p = ei->a; sp.t_key = po_proj_t_(ej->a, ej->b, ei->a);
-                        r = po_svec_push_(&splits, sp); if (r != LNV_OK) goto fail;
-                        any_split = true;
-                    }
-                    if (po_pt_near_interior_(ei->b, ej->a, ej->b)) {
-                        sp.edge_idx = j; sp.p = ei->b; sp.t_key = po_proj_t_(ej->a, ej->b, ei->b);
-                        r = po_svec_push_(&splits, sp); if (r != LNV_OK) goto fail;
-                        any_split = true;
-                    }
+                    PoI2_ h;
+                    int64_t ox0 = po_i64_max_(ix0, bvh.boxes[k].minx);
+                    int64_t ox1 = po_i64_min_(ix1, bvh.boxes[k].maxx);
+                    int64_t oy0 = po_i64_max_(iy0, bvh.boxes[k].miny);
+                    int64_t oy1 = po_i64_min_(iy1, bvh.boxes[k].maxy);
+                    h.x = po_round_coord_(ei->a.x, d1x, t_num, den, ox0, ox1);
+                    h.y = po_round_coord_(ei->a.y, d1y, t_num, den, oy0, oy1);
+                    r = po_ptvec_push_(hot, h);
+                    if (r != LNV_OK) { po_bvh_free_(&bvh); return r; }
                 }
             }
         }
-
-        if (any_split) {
-            uint32_t s_idx = 0u;
-            qsort(splits.data, splits.count, sizeof(PoSplitPt_), po_split_cmp_);
-            for (i = 0u; i < edges->count; ++i) {
-                const PoEdge_ *ei = &edges->data[i];
-                PoI2_ prev = ei->a;
-                while (s_idx < splits.count && splits.data[s_idx].edge_idx == i) {
-                    PoI2_ cur = splits.data[s_idx++].p;
-                    if (!po_pt_eq_(prev, cur)) {
-                        PoEdge_ sub;
-                        if (po_pt_cmp_yx_(prev, cur) < 0) {
-                            sub.a = prev; sub.b = cur; sub.da = ei->da; sub.db = ei->db;
-                        } else {
-                            sub.a = cur; sub.b = prev; sub.da = -ei->da; sub.db = -ei->db;
-                        }
-                        r = po_evec_push_(&next, sub);
-                        if (r != LNV_OK) goto fail;
-                        prev = cur;
-                    }
-                }
-                if (!po_pt_eq_(prev, ei->b)) {
-                    PoEdge_ sub;
-                    if (po_pt_cmp_yx_(prev, ei->b) < 0) {
-                        sub.a = prev; sub.b = ei->b; sub.da = ei->da; sub.db = ei->db;
-                    } else {
-                        sub.a = ei->b; sub.b = prev; sub.da = -ei->da; sub.db = -ei->db;
-                    }
-                    r = po_evec_push_(&next, sub);
-                    if (r != LNV_OK) goto fail;
-                }
-            }
-            po_evec_free_(edges);
-            *edges = next;
-            next.data = NULL;
-            next.count = 0u;
-            next.cap = 0u;
-        }
-        po_svec_free_(&splits);
-
-        /* Merge identical undirected edges, summing source A/B winding deltas. */
-        if (edges->count > 0u) {
-            uint32_t out_n = 0u;
-            qsort(edges->data, edges->count, sizeof(PoEdge_), po_edge_cmp_canon_);
-            for (i = 0u; i < edges->count; ++i) {
-                if (out_n > 0u &&
-                    po_pt_eq_(edges->data[out_n - 1u].a, edges->data[i].a) &&
-                    po_pt_eq_(edges->data[out_n - 1u].b, edges->data[i].b)) {
-                    edges->data[out_n - 1u].da += edges->data[i].da;
-                    edges->data[out_n - 1u].db += edges->data[i].db;
-                } else {
-                    edges->data[out_n++] = edges->data[i];
-                }
-            }
-            edges->count = out_n;
-        }
-        if (!any_split) break;
-        continue;
-
-fail:
-        po_svec_free_(&splits);
-        po_evec_free_(&next);
-        return r;
     }
-    /* Drop edges whose A and B deltas both cancelled to 0. */
-    {
-        uint32_t i, out_n = 0u;
-        for (i = 0u; i < edges->count; ++i) {
-            if (edges->data[i].da != 0 || edges->data[i].db != 0) {
-                edges->data[out_n++] = edges->data[i];
-            }
-        }
-        edges->count = out_n;
-    }
+    po_bvh_free_(&bvh);
+    po_ptvec_sort_unique_(hot);
     return LNV_OK;
+}
+
+static LnvResult po_route_edges_hot_(const LnvAllocator *alloc,
+                                     const PoEdgeVec_ *orig,
+                                     const PoPtVec_ *hot,
+                                     PoEdgeVec_ *out)
+{
+    PoBvh_ hbvh = {alloc, NULL, 0u, NULL, 0u, 0u};
+    PoHitPt_ *hits = NULL;
+    uint32_t hit_cap = 0u;
+    uint32_t i;
+    LnvResult r = po_bvh_build_points_(alloc, hot, &hbvh);
+    if (r != LNV_OK) return r;
+
+    for (i = 0u; i < orig->count; ++i) {
+        const PoEdge_ *ei = &orig->data[i];
+        int32_t ix0 = (int32_t)po_i64_min_(ei->a.x, ei->b.x);
+        int32_t ix1 = (int32_t)po_i64_max_(ei->a.x, ei->b.x);
+        int32_t iy0 = (int32_t)ei->a.y;
+        int32_t iy1 = (int32_t)ei->b.y;
+        int64_t dx = ei->b.x - ei->a.x;
+        int64_t dy = ei->b.y - ei->a.y;
+        uint32_t hit_n = 0u;
+        uint32_t stk[64];
+        uint32_t sp = 0u;
+
+        if (hbvh.node_count > 0u) stk[sp++] = 0u;
+        while (sp > 0u) {
+            const PoBvhNode_ *nd = &hbvh.nodes[stk[--sp]];
+            uint32_t k;
+            if (nd->maxx < ix0 || nd->minx > ix1 || nd->maxy < iy0 || nd->miny > iy1) continue;
+            if (nd->count == 0u) {
+                stk[sp++] = nd->start;
+                stk[sp++] = nd->right;
+                continue;
+            }
+            for (k = nd->start; k < nd->start + nd->count; ++k) {
+                PoI2_ h = hot->data[hbvh.boxes[k].item];
+                if (h.x < ix0 || h.x > ix1 || h.y < iy0 || h.y > iy1) continue;
+                if (po_pt_eq_(h, ei->a) || po_pt_eq_(h, ei->b)) continue;
+                if (!po_seg_hits_pixel_(ei->a, ei->b, h)) continue;
+                if (hit_n == hit_cap) {
+                    uint32_t nc = (hit_cap == 0u) ? 32u : (hit_cap * 2u);
+                    size_t old_b = 0u, new_b = 0u;
+                    PoHitPt_ *nh;
+                    if (lnv_mul_overflow_size((size_t)hit_cap, sizeof(PoHitPt_), &old_b) ||
+                        lnv_mul_overflow_size((size_t)nc, sizeof(PoHitPt_), &new_b)) {
+                        r = LNV_ERR_LIMIT_EXCEEDED;
+                        goto done;
+                    }
+                    nh = (PoHitPt_ *)lnv_realloc(alloc, hits, old_b, new_b, LNV_ALIGNOF(PoHitPt_));
+                    if (nh == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto done; }
+                    hits = nh;
+                    hit_cap = nc;
+                }
+                hits[hit_n].p = h;
+                hits[hit_n].dot_key = po_dot128_(h.x - ei->a.x, h.y - ei->a.y, dx, dy);
+                hit_n++;
+            }
+        }
+
+        if (hit_n == 0u) {
+            r = po_evec_push_(out, *ei);
+            if (r != LNV_OK) goto done;
+        } else {
+            PoI2_ prev = ei->a;
+            uint32_t hi;
+            if (hit_n > 1u) qsort(hits, hit_n, sizeof(PoHitPt_), po_hit_cmp_);
+            for (hi = 0u; hi < hit_n; ++hi) {
+                r = po_emit_canon_subedge_(out, prev, hits[hi].p, ei->da, ei->db);
+                if (r != LNV_OK) goto done;
+                prev = hits[hi].p;
+            }
+            r = po_emit_canon_subedge_(out, prev, ei->b, ei->da, ei->db);
+            if (r != LNV_OK) goto done;
+        }
+    }
+
+done:
+    if (hits != NULL && hit_cap > 0u) {
+        lnv_free(alloc, hits, (size_t)hit_cap * sizeof(PoHitPt_), LNV_ALIGNOF(PoHitPt_));
+    }
+    po_bvh_free_(&hbvh);
+    return r;
+}
+
+static LnvResult po_verify_and_split_collinear_(const LnvAllocator *alloc,
+                                                PoEdgeVec_ *edges,
+                                                PoPtVec_ *extra_hot,
+                                                bool *out_has_crossing,
+                                                bool *out_did_split)
+{
+    PoBvh_ bvh = {alloc, NULL, 0u, NULL, 0u, 0u};
+    PoSplitVec_ splits = {alloc, NULL, 0u, 0u};
+    uint32_t i;
+    LnvResult r = LNV_OK;
+    *out_has_crossing = false;
+    *out_did_split = false;
+
+    r = po_bvh_build_edges_(alloc, edges, &bvh);
+    if (r != LNV_OK) return r;
+
+    for (i = 0u; i < edges->count; ++i) {
+        const PoEdge_ *ei = &edges->data[i];
+        int32_t ix0 = (int32_t)po_i64_min_(ei->a.x, ei->b.x);
+        int32_t ix1 = (int32_t)po_i64_max_(ei->a.x, ei->b.x);
+        int32_t iy0 = (int32_t)ei->a.y;
+        int32_t iy1 = (int32_t)ei->b.y;
+        int64_t d1x = ei->b.x - ei->a.x;
+        int64_t d1y = ei->b.y - ei->a.y;
+        uint32_t stk[64];
+        uint32_t sp = 0u;
+        if (bvh.node_count == 0u) break;
+        stk[sp++] = 0u;
+        while (sp > 0u) {
+            const PoBvhNode_ *nd = &bvh.nodes[stk[--sp]];
+            uint32_t k;
+            if (nd->maxx < ix0 || nd->minx > ix1 || nd->maxy < iy0 || nd->miny > iy1) continue;
+            if (nd->count == 0u) {
+                stk[sp++] = nd->start;
+                stk[sp++] = nd->right;
+                continue;
+            }
+            for (k = nd->start; k < nd->start + nd->count; ++k) {
+                uint32_t j = bvh.boxes[k].item;
+                const PoEdge_ *ej;
+                int64_t d2x, d2y, rx, ry;
+                PoI128_ den, t_num, u_num;
+                if (j <= i) continue;
+                ej = &edges->data[j];
+                if (bvh.boxes[k].maxx < ix0 || bvh.boxes[k].minx > ix1 ||
+                    bvh.boxes[k].maxy < iy0 || bvh.boxes[k].miny > iy1) {
+                    continue;
+                }
+                d2x = ej->b.x - ej->a.x;
+                d2y = ej->b.y - ej->a.y;
+                rx = ej->a.x - ei->a.x;
+                ry = ej->a.y - ei->a.y;
+                den = po_cross128_(d1x, d1y, d2x, d2y);
+                if (po_i128_sgn_(den) == 0) {
+                    if (po_i128_sgn_(po_cross128_(rx, ry, d1x, d1y)) == 0) {
+                        PoSplitPt_ sp_item;
+                        if (po_pt_on_open_seg_(ej->a, ei->a, ei->b)) {
+                            sp_item.edge_idx = i; sp_item.p = ej->a; sp_item.t_key = po_proj_t_(ei->a, ei->b, ej->a);
+                            r = po_svec_push_(&splits, sp_item); if (r != LNV_OK) goto done;
+                        }
+                        if (po_pt_on_open_seg_(ej->b, ei->a, ei->b)) {
+                            sp_item.edge_idx = i; sp_item.p = ej->b; sp_item.t_key = po_proj_t_(ei->a, ei->b, ej->b);
+                            r = po_svec_push_(&splits, sp_item); if (r != LNV_OK) goto done;
+                        }
+                        if (po_pt_on_open_seg_(ei->a, ej->a, ej->b)) {
+                            sp_item.edge_idx = j; sp_item.p = ei->a; sp_item.t_key = po_proj_t_(ej->a, ej->b, ei->a);
+                            r = po_svec_push_(&splits, sp_item); if (r != LNV_OK) goto done;
+                        }
+                        if (po_pt_on_open_seg_(ei->b, ej->a, ej->b)) {
+                            sp_item.edge_idx = j; sp_item.p = ei->b; sp_item.t_key = po_proj_t_(ej->a, ej->b, ei->b);
+                            r = po_svec_push_(&splits, sp_item); if (r != LNV_OK) goto done;
+                        }
+                    }
+                    continue;
+                }
+                if (po_pt_eq_(ei->a, ej->a) || po_pt_eq_(ei->a, ej->b) ||
+                    po_pt_eq_(ei->b, ej->a) || po_pt_eq_(ei->b, ej->b)) {
+                    continue;
+                }
+                t_num = po_cross128_(rx, ry, d2x, d2y);
+                u_num = po_cross128_(rx, ry, d1x, d1y);
+                if (po_i128_sgn_(den) < 0) {
+                    den = po_i128_neg_(den);
+                    t_num = po_i128_neg_(t_num);
+                    u_num = po_i128_neg_(u_num);
+                }
+                if (po_i128_sgn_(t_num) >= 0 && po_i128_cmp_(t_num, den) <= 0 &&
+                    po_i128_sgn_(u_num) >= 0 && po_i128_cmp_(u_num, den) <= 0) {
+                    int ts = po_i128_sgn_(t_num);
+                    int tc = po_i128_cmp_(t_num, den);
+                    int us = po_i128_sgn_(u_num);
+                    int uc = po_i128_cmp_(u_num, den);
+                    bool t_end = (ts == 0 || tc == 0);
+                    bool u_end = (us == 0 || uc == 0);
+                    if (t_end && u_end) continue;
+                    if (u_end && !t_end) {
+                        PoSplitPt_ sp_item;
+                        sp_item.edge_idx = i;
+                        sp_item.p = (us == 0) ? ej->a : ej->b;
+                        sp_item.t_key = po_proj_t_(ei->a, ei->b, sp_item.p);
+                        r = po_svec_push_(&splits, sp_item);
+                        if (r != LNV_OK) goto done;
+                    } else if (t_end && !u_end) {
+                        PoSplitPt_ sp_item;
+                        sp_item.edge_idx = j;
+                        sp_item.p = (ts == 0) ? ei->a : ei->b;
+                        sp_item.t_key = po_proj_t_(ej->a, ej->b, sp_item.p);
+                        r = po_svec_push_(&splits, sp_item);
+                        if (r != LNV_OK) goto done;
+                    } else {
+                        PoI2_ h;
+                        int64_t ox0 = po_i64_max_(ix0, bvh.boxes[k].minx);
+                        int64_t ox1 = po_i64_min_(ix1, bvh.boxes[k].maxx);
+                        int64_t oy0 = po_i64_max_(iy0, bvh.boxes[k].miny);
+                        int64_t oy1 = po_i64_min_(iy1, bvh.boxes[k].maxy);
+                        h.x = po_round_coord_(ei->a.x, d1x, t_num, den, ox0, ox1);
+                        h.y = po_round_coord_(ei->a.y, d1y, t_num, den, oy0, oy1);
+                        r = po_ptvec_push_(extra_hot, h);
+                        if (r != LNV_OK) goto done;
+                        *out_has_crossing = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if (!*out_has_crossing && splits.count > 0u) {
+        PoEdgeVec_ next = {alloc, NULL, 0u, 0u};
+        uint32_t s_idx = 0u;
+        qsort(splits.data, splits.count, sizeof(PoSplitPt_), po_split_cmp_);
+        for (i = 0u; i < edges->count; ++i) {
+            const PoEdge_ *ei = &edges->data[i];
+            PoI2_ prev = ei->a;
+            while (s_idx < splits.count && splits.data[s_idx].edge_idx == i) {
+                PoI2_ cur = splits.data[s_idx++].p;
+                if (!po_pt_eq_(prev, cur)) {
+                    r = po_emit_canon_subedge_(&next, prev, cur, ei->da, ei->db);
+                    if (r != LNV_OK) { po_evec_free_(&next); goto done; }
+                    prev = cur;
+                }
+            }
+            r = po_emit_canon_subedge_(&next, prev, ei->b, ei->da, ei->db);
+            if (r != LNV_OK) { po_evec_free_(&next); goto done; }
+        }
+        po_edge_merge_and_prune_(&next);
+        po_evec_free_(edges);
+        *edges = next;
+        *out_did_split = true;
+    }
+
+done:
+    po_svec_free_(&splits);
+    po_bvh_free_(&bvh);
+    return r;
+}
+
+static LnvResult po_split_and_merge_edges_(const LnvAllocator *alloc, PoEdgeVec_ *edges)
+{
+    PoEdgeVec_ orig = *edges;
+    PoPtVec_ hot = {alloc, NULL, 0u, 0u};
+    PoEdgeVec_ work = {alloc, NULL, 0u, 0u};
+    uint32_t pass;
+    LnvResult r;
+
+    edges->data = NULL;
+    edges->count = 0u;
+    edges->cap = 0u;
+    if (orig.count == 0u) {
+        po_evec_free_(&orig);
+        return LNV_OK;
+    }
+
+    r = po_collect_initial_hot_(alloc, &orig, &hot);
+    if (r != LNV_OK) goto fail;
+
+    /* Hobby hot-pixel snap-rounding always routes the ORIGINAL unsplit edges through the
+     * monotonically-growing hot pixel set, avoiding iterative drift/oscillation. */
+    for (pass = 0u; pass < 8u; ++pass) {
+        uint32_t prev_hot_n = hot.count;
+        uint32_t col_pass;
+        bool converged = false;
+        bool need_resnap = false;
+
+        po_evec_free_(&work);
+        r = po_route_edges_hot_(alloc, &orig, &hot, &work);
+        if (r != LNV_OK) goto fail;
+        po_edge_merge_and_prune_(&work);
+
+        for (col_pass = 0u; col_pass < 4u; ++col_pass) {
+            bool has_crossing = false;
+            bool did_split = false;
+            r = po_verify_and_split_collinear_(alloc, &work, &hot, &has_crossing, &did_split);
+            if (r != LNV_OK) goto fail;
+            if (has_crossing) {
+                po_ptvec_sort_unique_(&hot);
+                if (hot.count <= prev_hot_n) {
+                    r = LNV_ERR_LIMIT_EXCEEDED;
+                    goto fail;
+                }
+                need_resnap = true;
+                break;
+            }
+            if (!did_split) {
+                converged = true;
+                break;
+            }
+        }
+        if (converged) {
+            po_evec_free_(&orig);
+            po_ptvec_free_(&hot);
+            *edges = work;
+            return LNV_OK;
+        }
+        if (!need_resnap) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            goto fail;
+        }
+    }
+
+    r = LNV_ERR_LIMIT_EXCEEDED;
+fail:
+    po_evec_free_(&work);
+    po_ptvec_free_(&hot);
+    po_evec_free_(&orig);
+    return r;
 }
 
 static bool po_fill_hit_(LnvFillRule rule, int64_t winding)
@@ -1276,7 +1851,11 @@ static LnvResult po_chain_and_emit_(const LnvAllocator *alloc,
             cur_v = dirs->data[best].v;
         }
 
-        if (!po_pt_eq_(cur_v, start_u) || rc < 3u) continue;
+        if (!po_pt_eq_(cur_v, start_u) || rc < 3u) {
+            /* Never silently drop an unclosed or degenerate directed chain as LNV_OK. */
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            goto fail;
+        }
 
         /* Remove collinear consecutive vertices around the closed ring. */
         clean_n = rc;
