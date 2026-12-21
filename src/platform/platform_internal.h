@@ -383,10 +383,13 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
                                 LnvDragPayload_ *payload, bool *out_is_sync);
 LnvResult lnv_win32_cancel_drag_(LnvPlatform *p, uint64_t drag_id);
 void lnv_win32_cleanup_drag_(LnvPlatform *p, uint64_t drag_id);
-/* Internal test hooks for verifying IDataObject extraction & post-unbind safety without modal drag. */
+/* Internal test hooks for verifying IDataObject extraction, preview helper, button release & post-unbind safety. */
 void *lnv_win32_drag_create_shell_for_test_(LnvDragPayload_ *payload);
 void lnv_win32_drag_unbind_shell_for_test_(void *shell);
 void lnv_win32_drag_release_shell_for_test_(void *shell);
+int32_t lnv_win32_drag_attach_preview_for_test_(void *shell, const LnvDragPayload_ *payload,
+                                                float scale, uint32_t *out_extra_count);
+uint32_t lnv_win32_drag_post_released_buttons_for_test_(void *hwnd, uint32_t init_mask, uint32_t now_mask);
 #endif
 
 LNV_EXTERN_C_BEGIN

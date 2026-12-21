@@ -82,6 +82,34 @@ LnvRect lnv_w_content_rect_(const LnvUiNode_ *n, LnvRect bounds)
     return lnv_rect(x, y, w, h);
 }
 
+float lnv_w_snap_px_(float dip, float scale)
+{
+    if (!(scale > 0.0f) || !isfinite(dip)) return dip;
+    return floorf(dip * scale + 0.5f) / scale;
+}
+
+LnvRect lnv_w_snap_hrule_(float x, float y, float w, float thick_dip, float scale)
+{
+    if (scale > 0.0f && isfinite(y) && isfinite(thick_dip) && thick_dip > 0.0f) {
+        float py0 = floorf(y * scale + 0.5f);
+        float px_t = fmaxf(1.0f, floorf(thick_dip * scale + 0.5f));
+        y = py0 / scale;
+        thick_dip = (py0 + px_t) / scale - y;
+    }
+    return lnv_rect(x, y, w, thick_dip);
+}
+
+LnvRect lnv_w_snap_vrule_(float x, float y, float thick_dip, float h, float scale)
+{
+    if (scale > 0.0f && isfinite(x) && isfinite(thick_dip) && thick_dip > 0.0f) {
+        float px0 = floorf(x * scale + 0.5f);
+        float px_t = fmaxf(1.0f, floorf(thick_dip * scale + 0.5f));
+        x = px0 / scale;
+        thick_dip = (px0 + px_t) / scale - x;
+    }
+    return lnv_rect(x, y, thick_dip, h);
+}
+
 LnvCornerRadii lnv_w_node_radii_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiPropEntry_ *pr = lnv_uireg_prop_by_id_(ui, LNV_PROP_CORNER_RADIUS);

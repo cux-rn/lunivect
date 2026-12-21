@@ -536,6 +536,23 @@ typedef struct LnvTableSortRequestArgs {
 typedef int (*LnvTableSortCmpFn)(uint32_t a_row, uint32_t b_row, void *user);
 typedef void (*LnvTableSortDoneFn)(void *user, LnvResult status, uint64_t expected_epoch);
 
+typedef struct LnvTableColumnState {
+    uint32_t size;       /* = sizeof(LnvTableColumnState) */
+    uint32_t column_id;
+    float width_dip;
+    bool hidden;
+} LnvTableColumnState;
+
+LNV_INLINE LnvTableColumnState lnv_table_column_state_default(void)
+{
+    LnvTableColumnState s;
+    s.size = (uint32_t)sizeof(LnvTableColumnState);
+    s.column_id = 0u;
+    s.width_dip = 120.0f;
+    s.hidden = false;
+    return s;
+}
+
 /**
  * Replace column definitions on `table_view` (validates unique `column_id` and width bounds atomically;
  * titles longer than `LNV_TABLE_MAX_TITLE_BYTES` are truncated on code-point boundaries).
@@ -547,6 +564,29 @@ typedef void (*LnvTableSortDoneFn)(void *user, LnvResult status, uint64_t expect
  */
 LNV_API LnvResult lnv_table_view_set_columns(LnvUi *ui, LnvNode table_view,
                                              const LnvTableColumnDesc *columns, uint32_t count);
+
+/**
+ * Query TableView column display order, widths, and visibility (RFC-0023 §11).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes up to `max` entries to `out` and total column count to optional `*out_total`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_table_view_get_column_states(const LnvUi *ui, LnvNode node,
+                                                   LnvTableColumnState *out, uint32_t max,
+                                                   uint32_t *out_total);
+
+/**
+ * Update TableView column display order, widths, and visibility atomically (RFC-0023 §11).
+ * Unknown column IDs are ignored; omitted existing columns stay in their prior relative order
+ * after the listed columns. On validation or allocation failure, existing state is unchanged.
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `states`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node,
+                                                   const LnvTableColumnState *states, uint32_t count);
 
 /**
  * Attach or detach the underlying `LnvListModel` row source (`NULL` clears).

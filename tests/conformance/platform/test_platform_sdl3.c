@@ -2814,6 +2814,59 @@ static void test_system_prefs_smoke_sdl3(void)
     LNV_CHECK_EQ_U64(partial[4], 0xCCu);
 
     lnv_platform_destroy(p);
+#if defined(_WIN32)
+    /* PR #349 review: verify class unregisters on destroy and second instance receives WM_SETTINGCHANGE. */
+    {
+        LnvPlatformDesc pd2 = lnv_platform_desc_default();
+        LnvPlatform *p2 = NULL;
+        WNDCLASSEXW wc;
+        HMODULE hmod = NULL;
+        void *s1 = NULL, *s2 = NULL;
+        HWND hw = NULL;
+        pd2.backend = LNV_PLATFORM_BACKEND_HOST;
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd2, &p2) == LNV_OK);
+        (void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                 (LPCWSTR)(uintptr_t)&lnv_win32_system_prefs_init_, &hmod);
+        s1 = lnv_win32_system_prefs_init_(p2, false);
+        LNV_REQUIRE(s1 != NULL);
+        hw = FindWindowW(L"LunivectSysPrefsListener", NULL);
+        LNV_REQUIRE(hw != NULL);
+        LNV_CHECK(!lnv_win32_system_prefs_take_dirty_(s1));
+        (void)SendMessageW(hw, WM_SETTINGCHANGE, 0, 0);
+        LNV_CHECK(lnv_win32_system_prefs_take_dirty_(s1));
+        lnv_win32_system_prefs_destroy_(p2, s1);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+
+        s2 = lnv_win32_system_prefs_init_(p2, false);
+        LNV_REQUIRE(s2 != NULL);
+        hw = FindWindowW(L"LunivectSysPrefsListener", NULL);
+        LNV_REQUIRE(hw != NULL);
+        LNV_CHECK(!lnv_win32_system_prefs_take_dirty_(s2));
+        (void)SendMessageW(hw, WM_SETTINGCHANGE, 0, 0);
+        LNV_CHECK(lnv_win32_system_prefs_take_dirty_(s2));
+        lnv_win32_system_prefs_destroy_(p2, s2);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+
+        /* Overlapping instances keep the class registered until the last one is destroyed. */
+        s1 = lnv_win32_system_prefs_init_(p2, false);
+        s2 = lnv_win32_system_prefs_init_(p2, false);
+        LNV_REQUIRE(s1 != NULL && s2 != NULL);
+        lnv_win32_system_prefs_destroy_(p2, s1);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+        lnv_win32_system_prefs_destroy_(p2, s2);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+        lnv_platform_destroy(p2);
+    }
+#endif
     lnv_context_destroy(ctx);
     lnv_tracking_allocator_stats(&tr, &st);
     LNV_CHECK_EQ_U64(st.live_count, 0u);
@@ -2974,16 +3027,24 @@ static void test_outgoing_dnd_native_contract(void)
     char path1[] = "C:\\Temp\\one.txt";
     char *paths[1];
     uint8_t custom_bytes[4] = {0xDEu, 0x00u, 0xADu, 0xBEu};
-    LnvDragMimeItem_ mime;
+    uint8_t dup_plain[] = "ignored";
+    uint8_t preview_px[4u * 4u * 4u];
+    LnvDragMimeItem_ mimes[2];
     void *shell;
     IDataObject *dobj;
-    FORMATETC fmt;
+    IEnumFORMATETC *en = NULL;
+    FORMATETC fmt, enum_fmt;
     STGMEDIUM med;
-    UINT cf_custom;
+    UINT cf_custom, cf_dup_plain;
+    ULONG enum_count = 0u, fetched = 0u;
+    uint32_t extra_count = 0u;
+    HRESULT ihr;
+    int32_t prev_hr;
     LnvResult mta_rc = LNV_OK;
     LnvThread *th = NULL;
 
-    /* 1. Verify IDataObject serves CF_UNICODETEXT (LF->CRLF), CF_HDROP, and raw MIME. */
+    /* 1. Verify IDataObject serves CF_UNICODETEXT (LF->CRLF), CF_HDROP, and raw MIME,
+     *    and skips duplicate text/plain;charset=utf-8 when text_utf8 is already provided. */
     memset(&pl, 0, sizeof(pl));
     pl.allowed_actions = LNV_DRAG_ACTION_COPY;
     pl.text_utf8 = text;
@@ -2991,16 +3052,49 @@ static void test_outgoing_dnd_native_contract(void)
     paths[0] = path1;
     pl.file_paths = paths;
     pl.file_count = 1u;
-    memset(&mime, 0, sizeof(mime));
-    strcpy(mime.canon_mime, "application/x-lnv-dnd-test");
-    mime.data = custom_bytes;
-    mime.size = sizeof(custom_bytes);
-    pl.mimes = &mime;
-    pl.mime_count = 1u;
+    memset(mimes, 0, sizeof(mimes));
+    strcpy(mimes[0].canon_mime, "application/x-lnv-dnd-test");
+    mimes[0].data = custom_bytes;
+    mimes[0].size = sizeof(custom_bytes);
+    strcpy(mimes[1].canon_mime, "text/plain;charset=utf-8");
+    mimes[1].data = dup_plain;
+    mimes[1].size = sizeof(dup_plain) - 1u;
+    pl.mimes = mimes;
+    pl.mime_count = 2u;
+    memset(preview_px, 0x80u, sizeof(preview_px));
+    pl.preview_w = 4u;
+    pl.preview_h = 4u;
+    pl.preview_rgba8 = preview_px;
+    pl.preview_bytes = sizeof(preview_px);
+    pl.preview_hotspot_x_dip = 1;
+    pl.preview_hotspot_y_dip = 2;
 
     shell = lnv_win32_drag_create_shell_for_test_(&pl);
     LNV_REQUIRE(shell != NULL);
     dobj = (IDataObject *)shell;
+
+    cf_dup_plain = RegisterClipboardFormatA("text/plain;charset=utf-8");
+    if (cf_dup_plain != 0u) {
+        memset(&fmt, 0, sizeof(fmt));
+        fmt.cfFormat = (CLIPFORMAT)cf_dup_plain;
+        fmt.dwAspect = DVASPECT_CONTENT;
+        fmt.lindex = -1;
+        fmt.tymed = TYMED_HGLOBAL;
+        LNV_CHECK(IDataObject_QueryGetData(dobj, &fmt) == DV_E_FORMATETC);
+    }
+
+    /* 1b. Verify IDragSourceHelper::InitializeFromBitmap succeeds and stores helper formats via SetData. */
+    ihr = OleInitialize(NULL);
+    prev_hr = lnv_win32_drag_attach_preview_for_test_(shell, &pl, 1.5f, &extra_count);
+    LNV_CHECK(SUCCEEDED((HRESULT)prev_hr));
+    LNV_CHECK(extra_count > 0u);
+    if (SUCCEEDED(IDataObject_EnumFormatEtc(dobj, DATADIR_GET, &en)) && en != NULL) {
+        while (IEnumFORMATETC_Next(en, 1u, &enum_fmt, &fetched) == S_OK && fetched == 1u) {
+            enum_count++;
+        }
+        IEnumFORMATETC_Release(en);
+    }
+    LNV_CHECK_EQ_U64(enum_count, 3u + (uint64_t)extra_count);
 
     memset(&fmt, 0, sizeof(fmt));
     fmt.cfFormat = CF_UNICODETEXT;
@@ -3050,6 +3144,23 @@ static void test_outgoing_dnd_native_contract(void)
     memset(&med, 0, sizeof(med));
     LNV_CHECK(IDataObject_GetData(dobj, &fmt, &med) == DV_E_FORMATETC);
     lnv_win32_drag_release_shell_for_test_(shell);
+    if (SUCCEEDED(ihr)) OleUninitialize();
+
+    /* 2b. Post-DoDragDrop button-up synthesis posts WM_LBUTTONUP only for newly released buttons. */
+    {
+        HWND msg_hw = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 16, 16,
+                                      NULL, NULL, GetModuleHandleW(NULL), NULL);
+        MSG m;
+        uint32_t posted;
+        LNV_REQUIRE(msg_hw != NULL);
+        posted = lnv_win32_drag_post_released_buttons_for_test_(msg_hw, MK_LBUTTON | MK_RBUTTON, MK_RBUTTON);
+        LNV_CHECK_EQ_U64(posted, (uint64_t)MK_LBUTTON);
+        memset(&m, 0, sizeof(m));
+        LNV_CHECK(PeekMessageW(&m, msg_hw, WM_LBUTTONUP, WM_LBUTTONUP, PM_REMOVE) != 0);
+        LNV_CHECK_EQ_U64((uint64_t)(m.wParam & (MK_LBUTTON | MK_RBUTTON)), (uint64_t)MK_RBUTTON);
+        LNV_CHECK(PeekMessageW(&m, msg_hw, WM_RBUTTONUP, WM_RBUTTONUP, PM_REMOVE) == 0);
+        DestroyWindow(msg_hw);
+    }
 
     /* 3. Calling start_drag on a COM MTA thread returns LNV_ERR_PRECONDITION. */
     LNV_REQUIRE(lnv_thread_create(NULL, dnd_mta_thread_fn_, &mta_rc, "dnd_mta", &th) == LNV_OK);

@@ -30,7 +30,9 @@ Checks:
      `lnv_*` / `Lnv*` / `LNV_*` identifiers that exist in `include/` (expanding `{a,b}` brace
      shorthands and exempting old-name/0.x table columns in `docs/migration/**`);
  15. Known-issue entry files under docs/known-issues/KI-<NNN>.md have valid format, unique IDs,
-     matching filename/heading, and cover every ID listed in KNOWN_ISSUES.md (tools/known_issues.py).
+     matching filename/heading, and cover every ID listed in KNOWN_ISSUES.md (tools/known_issues.py);
+ 16. CMakePresets.json linux-clang-fuzz keeps fuzzer-no-link;address;undefined in LNV_SANITIZE so
+     library code retains SanitizerCoverage instrumentation during libFuzzer runs.
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -326,6 +328,35 @@ def check_fuzz_ci(root, errors, allow_missing=False):
         )
 
 
+def check_fuzz_preset(root, errors, allow_missing=False):
+    """Check 16: linux-clang-fuzz must keep fuzzer-no-link coverage instrumentation."""
+    presets_path = root / "CMakePresets.json"
+    if not presets_path.is_file():
+        if not allow_missing:
+            errors.append("CMakePresets.json: missing presets file")
+        return
+    try:
+        data = json.loads(presets_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        errors.append(f"CMakePresets.json: invalid JSON ({exc})")
+        return
+    presets = data.get("configurePresets", [])
+    fuzz_preset = next((p for p in presets if isinstance(p, dict) and p.get("name") == "linux-clang-fuzz"), None)
+    if fuzz_preset is None:
+        if not allow_missing:
+            errors.append("CMakePresets.json: missing configurePreset 'linux-clang-fuzz'")
+        return
+    cache_vars = fuzz_preset.get("cacheVariables", {})
+    raw_san = str(cache_vars.get("LNV_SANITIZE", ""))
+    tokens = {tok.strip() for tok in raw_san.split(";") if tok.strip()}
+    required = ("fuzzer-no-link", "address", "undefined")
+    missing = [tok for tok in required if tok not in tokens]
+    if missing:
+        errors.append(
+            f"CMakePresets.json: linux-clang-fuzz LNV_SANITIZE='{raw_san}' missing {', '.join(missing)}"
+        )
+
+
 def check_markdown_links(root, path, rel_str, lines, errors):
     """Check 13: local relative Markdown links must resolve to an existing file or directory in root."""
     in_fence = False
@@ -596,6 +627,7 @@ def run_checks(root, allow_missing_configs=False):
 
     check_generated(root, errors, allow_missing=allow_missing_configs)
     check_fuzz_ci(root, errors, allow_missing=allow_missing_configs)
+    check_fuzz_preset(root, errors, allow_missing=allow_missing_configs)
     errors.extend(not_implemented.check(root))
     errors.extend(check_abi.check_repo_abi(root, allow_missing_baseline=allow_missing_configs))
     errors.extend(known_issues.check_repo_known_issues(root, allow_missing=allow_missing_configs))

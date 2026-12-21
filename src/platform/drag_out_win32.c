@@ -27,11 +27,14 @@
 #include <shlobj.h>
 
 #include <limits.h>
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
 #if defined(__cplusplus)
 #  include <new>
 #endif
+
+#define LNV_W32D_MAX_EXTRA_DATA_ 64u
 
 /* Explicit GUID constants (avoids __uuidof / C++ extensions). */
 static const IID LNV_IID_IUnknown_ = {
@@ -46,6 +49,22 @@ static const IID LNV_IID_IEnumFORMATETC_ = {
 static const IID LNV_IID_IDropSource_ = {
     0x00000121u, 0x0000u, 0x0000u, {0xC0u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x46u}
 };
+static const CLSID LNV_CLSID_DragDropHelper_ = {
+    0x4657278Au, 0x411Bu, 0x11D2u, {0x83u, 0x9Au, 0x00u, 0xC0u, 0x4Fu, 0xD9u, 0x18u, 0xD0u}
+};
+static const IID LNV_IID_IDragSourceHelper_ = {
+    0xDE5BF786u, 0x477Au, 0x11D2u, {0x83u, 0x9Du, 0x00u, 0xC0u, 0x4Fu, 0xD9u, 0x18u, 0xD0u}
+};
+
+#if defined(__cplusplus)
+#  define LNV_W32D_REFGUID_(g) (g)
+#  define LNV_W32D_ADDREF_UNK_(p) ((p)->AddRef())
+#  define LNV_W32D_ADDREF_STM_(p) ((p)->AddRef())
+#else
+#  define LNV_W32D_REFGUID_(g) (&(g))
+#  define LNV_W32D_ADDREF_UNK_(p) ((p)->lpVtbl->AddRef(p))
+#  define LNV_W32D_ADDREF_STM_(p) ((p)->lpVtbl->AddRef(p))
+#endif
 
 static bool lnv_w32d_guid_eq_(REFIID a, const IID *b)
 {
@@ -68,6 +87,11 @@ typedef struct LnvW32DragFmtEntry_ {
     LnvW32DragKind_ kind;
     uint32_t mime_index;
 } LnvW32DragFmtEntry_;
+
+typedef struct LnvW32ExtraDataItem_ {
+    FORMATETC fmt;
+    STGMEDIUM med;
+} LnvW32ExtraDataItem_;
 
 typedef struct LnvW32DragShell_ LnvW32DragShell_;
 typedef struct LnvW32EnumFmt_ LnvW32EnumFmt_;
@@ -124,6 +148,9 @@ struct LnvW32DragShell_ {
     LnvDragPayload_ *payload;          /* NULL once unbound on platform thread */
     LnvW32DragFmtEntry_ *entries;      /* allocated on process heap; immutable after init */
     ULONG entry_count;
+    LnvW32ExtraDataItem_ *extra_items; /* Shell private formats set via IDataObject::SetData */
+    ULONG extra_count;
+    ULONG extra_cap;
 };
 
 struct LnvW32EnumFmt_ {
@@ -427,6 +454,11 @@ static ULONG lnv_w32d_shell_release_(LnvW32DragShell_ *s)
 {
     LONG r = InterlockedDecrement(&s->ref_count);
     if (r == 0) {
+        ULONG i;
+        for (i = 0u; i < s->extra_count; ++i) {
+            ReleaseStgMedium(&s->extra_items[i].med);
+        }
+        if (s->extra_items != NULL) HeapFree(GetProcessHeap(), 0, s->extra_items);
         DeleteCriticalSection(&s->cs);
         if (s->entries != NULL) HeapFree(GetProcessHeap(), 0, s->entries);
         HeapFree(GetProcessHeap(), 0, s);
@@ -470,6 +502,50 @@ static int lnv_w32d_find_entry_(const LnvW32DragShell_ *s, const FORMATETC *fmt)
     return -1;
 }
 
+static int lnv_w32d_find_extra_locked_(const LnvW32DragShell_ *s, const FORMATETC *fmt)
+{
+    ULONG i;
+    if (fmt == NULL) return -1;
+    for (i = 0u; i < s->extra_count; ++i) {
+        const FORMATETC *ef = &s->extra_items[i].fmt;
+        if (ef->cfFormat == fmt->cfFormat &&
+            ef->dwAspect == fmt->dwAspect &&
+            ef->lindex == fmt->lindex &&
+            (ef->tymed & fmt->tymed) != 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static HGLOBAL lnv_w32d_dup_hglobal_(HGLOBAL src)
+{
+    SIZE_T sz;
+    const void *sp;
+    HGLOBAL dst;
+    void *dp;
+    if (src == NULL) return NULL;
+    sz = GlobalSize(src);
+    if (sz == 0u) return NULL;
+    sp = GlobalLock(src);
+    if (sp == NULL) return NULL;
+    dst = GlobalAlloc(GMEM_MOVEABLE, sz);
+    if (dst == NULL) {
+        GlobalUnlock(src);
+        return NULL;
+    }
+    dp = GlobalLock(dst);
+    if (dp == NULL) {
+        GlobalUnlock(src);
+        GlobalFree(dst);
+        return NULL;
+    }
+    memcpy(dp, sp, sz);
+    GlobalUnlock(dst);
+    GlobalUnlock(src);
+    return dst;
+}
+
 static HRESULT lnv_w32d_do_getdata_impl_(LnvW32DragShell_ *s, FORMATETC *fmt, STGMEDIUM *med)
 {
     int idx;
@@ -477,7 +553,33 @@ static HRESULT lnv_w32d_do_getdata_impl_(LnvW32DragShell_ *s, FORMATETC *fmt, ST
     if (fmt == NULL || med == NULL) return E_INVALIDARG;
     memset(med, 0, sizeof(*med));
     idx = lnv_w32d_find_entry_(s, fmt);
-    if (idx < 0) return DV_E_FORMATETC;
+    if (idx < 0) {
+        HRESULT ehr = DV_E_FORMATETC;
+        EnterCriticalSection(&s->cs);
+        idx = lnv_w32d_find_extra_locked_(s, fmt);
+        if (idx >= 0) {
+            const STGMEDIUM *src_med = &s->extra_items[idx].med;
+            if (src_med->tymed == TYMED_HGLOBAL) {
+                HGLOBAL dup = lnv_w32d_dup_hglobal_(src_med->hGlobal);
+                if (dup != NULL) {
+                    med->tymed = TYMED_HGLOBAL;
+                    med->hGlobal = dup;
+                    med->pUnkForRelease = NULL;
+                    ehr = S_OK;
+                } else {
+                    ehr = E_OUTOFMEMORY;
+                }
+            } else if (src_med->tymed == TYMED_ISTREAM && src_med->pstm != NULL) {
+                med->tymed = TYMED_ISTREAM;
+                med->pstm = src_med->pstm;
+                LNV_W32D_ADDREF_STM_(med->pstm);
+                med->pUnkForRelease = NULL;
+                ehr = S_OK;
+            }
+        }
+        LeaveCriticalSection(&s->cs);
+        return ehr;
+    }
 
     /* RFC-0026 §4.2 #2: copy exclusively inside lock into an independent OS HGLOBAL buffer. */
     EnterCriticalSection(&s->cs);
@@ -523,12 +625,92 @@ static HRESULT lnv_w32d_do_getdata_impl_(LnvW32DragShell_ *s, FORMATETC *fmt, ST
     return S_OK;
 }
 
+static HRESULT lnv_w32d_do_setdata_impl_(LnvW32DragShell_ *s, FORMATETC *fmt, STGMEDIUM *med, BOOL fRelease)
+{
+    STGMEDIUM stored;
+    FORMATETC stored_fmt;
+    int existing;
+    if (fmt == NULL || med == NULL) return E_INVALIDARG;
+    if (med->tymed != TYMED_HGLOBAL && med->tymed != TYMED_ISTREAM) return DV_E_TYMED;
+    if (med->tymed == TYMED_HGLOBAL && med->hGlobal == NULL) return E_INVALIDARG;
+    if (med->tymed == TYMED_ISTREAM && med->pstm == NULL) return E_INVALIDARG;
+
+    memset(&stored, 0, sizeof(stored));
+    stored_fmt = *fmt;
+    stored_fmt.ptd = NULL;
+    stored_fmt.tymed = med->tymed;
+
+    if (fRelease) {
+        /* Transfer ownership directly so pUnkForRelease keeps helper bitmap/context alive. */
+        stored = *med;
+    } else if (med->tymed == TYMED_HGLOBAL) {
+        if (med->pUnkForRelease != NULL) {
+            stored = *med;
+            LNV_W32D_ADDREF_UNK_(stored.pUnkForRelease);
+        } else {
+            HGLOBAL dup = lnv_w32d_dup_hglobal_(med->hGlobal);
+            if (dup == NULL) return E_OUTOFMEMORY;
+            stored.tymed = TYMED_HGLOBAL;
+            stored.hGlobal = dup;
+            stored.pUnkForRelease = NULL;
+        }
+    } else {
+        stored = *med;
+        LNV_W32D_ADDREF_STM_(stored.pstm);
+        if (stored.pUnkForRelease != NULL) LNV_W32D_ADDREF_UNK_(stored.pUnkForRelease);
+    }
+
+    EnterCriticalSection(&s->cs);
+    existing = lnv_w32d_find_extra_locked_(s, &stored_fmt);
+    if (existing >= 0) {
+        STGMEDIUM old = s->extra_items[existing].med;
+        s->extra_items[existing].fmt = stored_fmt;
+        s->extra_items[existing].med = stored;
+        LeaveCriticalSection(&s->cs);
+        ReleaseStgMedium(&old);
+        return S_OK;
+    }
+    if (s->extra_count >= LNV_W32D_MAX_EXTRA_DATA_) {
+        LeaveCriticalSection(&s->cs);
+        if (!fRelease) ReleaseStgMedium(&stored);
+        return E_OUTOFMEMORY;
+    }
+    if (s->extra_count == s->extra_cap) {
+        ULONG new_cap = s->extra_cap == 0u ? 8u : (s->extra_cap * 2u);
+        LnvW32ExtraDataItem_ *na;
+        if (new_cap > LNV_W32D_MAX_EXTRA_DATA_) new_cap = LNV_W32D_MAX_EXTRA_DATA_;
+        na = (LnvW32ExtraDataItem_ *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                               (size_t)new_cap * sizeof(LnvW32ExtraDataItem_));
+        if (na == NULL) {
+            LeaveCriticalSection(&s->cs);
+            if (!fRelease) ReleaseStgMedium(&stored);
+            return E_OUTOFMEMORY;
+        }
+        if (s->extra_items != NULL) {
+            memcpy(na, s->extra_items, (size_t)s->extra_count * sizeof(LnvW32ExtraDataItem_));
+            HeapFree(GetProcessHeap(), 0, s->extra_items);
+        }
+        s->extra_items = na;
+        s->extra_cap = new_cap;
+    }
+    s->extra_items[s->extra_count].fmt = stored_fmt;
+    s->extra_items[s->extra_count].med = stored;
+    s->extra_count++;
+    LeaveCriticalSection(&s->cs);
+    return S_OK;
+}
+
 static HRESULT lnv_w32d_do_querygetdata_impl_(LnvW32DragShell_ *s, FORMATETC *fmt)
 {
     bool alive;
-    if (lnv_w32d_find_entry_(s, fmt) < 0) return DV_E_FORMATETC;
+    if (lnv_w32d_find_entry_(s, fmt) >= 0) {
+        EnterCriticalSection(&s->cs);
+        alive = (s->payload != NULL);
+        LeaveCriticalSection(&s->cs);
+        return alive ? S_OK : DV_E_FORMATETC;
+    }
     EnterCriticalSection(&s->cs);
-    alive = (s->payload != NULL);
+    alive = (lnv_w32d_find_extra_locked_(s, fmt) >= 0);
     LeaveCriticalSection(&s->cs);
     return alive ? S_OK : DV_E_FORMATETC;
 }
@@ -536,17 +718,24 @@ static HRESULT lnv_w32d_do_querygetdata_impl_(LnvW32DragShell_ *s, FORMATETC *fm
 static HRESULT lnv_w32d_do_enumfmt_impl_(LnvW32DragShell_ *s, DWORD dir, IEnumFORMATETC **ppenum)
 {
     FORMATETC *tmp = NULL;
-    ULONG i;
+    ULONG i, total;
     HRESULT hr;
     if (ppenum == NULL) return E_POINTER;
     *ppenum = NULL;
     if (dir != DATADIR_GET) return E_NOTIMPL;
-    if (s->entry_count > 0u) {
-        tmp = (FORMATETC *)HeapAlloc(GetProcessHeap(), 0, (size_t)s->entry_count * sizeof(FORMATETC));
-        if (tmp == NULL) return E_OUTOFMEMORY;
+    EnterCriticalSection(&s->cs);
+    total = s->entry_count + s->extra_count;
+    if (total > 0u) {
+        tmp = (FORMATETC *)HeapAlloc(GetProcessHeap(), 0, (size_t)total * sizeof(FORMATETC));
+        if (tmp == NULL) {
+            LeaveCriticalSection(&s->cs);
+            return E_OUTOFMEMORY;
+        }
         for (i = 0u; i < s->entry_count; ++i) tmp[i] = s->entries[i].fmt;
+        for (i = 0u; i < s->extra_count; ++i) tmp[s->entry_count + i] = s->extra_items[i].fmt;
     }
-    hr = lnv_w32_enum_create_(tmp, s->entry_count, 0u, ppenum);
+    LeaveCriticalSection(&s->cs);
+    hr = lnv_w32_enum_create_(tmp, total, 0u, ppenum);
     if (tmp != NULL) HeapFree(GetProcessHeap(), 0, tmp);
     return hr;
 }
@@ -603,10 +792,7 @@ HRESULT STDMETHODCALLTYPE LnvW32DataObjCpp_::GetCanonicalFormatEtc(FORMATETC *in
 }
 HRESULT STDMETHODCALLTYPE LnvW32DataObjCpp_::SetData(FORMATETC *fmt, STGMEDIUM *med, BOOL fRelease)
 {
-    LNV_UNUSED(fmt);
-    LNV_UNUSED(med);
-    LNV_UNUSED(fRelease);
-    return E_NOTIMPL;
+    return lnv_w32d_do_setdata_impl_(owner, fmt, med, fRelease);
 }
 HRESULT STDMETHODCALLTYPE LnvW32DataObjCpp_::EnumFormatEtc(DWORD dir, IEnumFORMATETC **ppenum)
 {
@@ -683,11 +869,7 @@ static HRESULT STDMETHODCALLTYPE lnv_w32d_do_getcanonical_(IDataObject *self, FO
 }
 static HRESULT STDMETHODCALLTYPE lnv_w32d_do_setdata_(IDataObject *self, FORMATETC *fmt, STGMEDIUM *med, BOOL fRelease)
 {
-    LNV_UNUSED(self);
-    LNV_UNUSED(fmt);
-    LNV_UNUSED(med);
-    LNV_UNUSED(fRelease);
-    return E_NOTIMPL;
+    return lnv_w32d_do_setdata_impl_(lnv_w32d_from_data_(self), fmt, med, fRelease);
 }
 static HRESULT STDMETHODCALLTYPE lnv_w32d_do_enumfmt_(IDataObject *self, DWORD dir, IEnumFORMATETC **ppenum)
 {
@@ -806,15 +988,17 @@ static LnvW32DragShell_ *lnv_w32d_shell_create_(LnvDragPayload_ *pl)
     for (i = 0u; i < pl->mime_count; ++i) {
         const char *m = pl->mimes[i].canon_mime;
         LnvW32DragFmtEntry_ *e;
-        if (!has_text && lnv_platform_mime_is_plain_utf8_(m)) {
-            has_text = true;
-            e = &s->entries[s->entry_count++];
-            e->fmt.cfFormat = CF_UNICODETEXT;
-            e->fmt.dwAspect = DVASPECT_CONTENT;
-            e->fmt.lindex = -1;
-            e->fmt.tymed = TYMED_HGLOBAL;
-            e->kind = LNV_W32D_TEXT_;
-            e->mime_index = i;
+        if (lnv_platform_mime_is_plain_utf8_(m)) {
+            if (!has_text) {
+                has_text = true;
+                e = &s->entries[s->entry_count++];
+                e->fmt.cfFormat = CF_UNICODETEXT;
+                e->fmt.dwAspect = DVASPECT_CONTENT;
+                e->fmt.lindex = -1;
+                e->fmt.tymed = TYMED_HGLOBAL;
+                e->kind = LNV_W32D_TEXT_;
+                e->mime_index = i;
+            }
         } else if (strcmp(m, "image/png") == 0) {
             UINT cf = RegisterClipboardFormatA("PNG");
             if (cf != 0u) {
@@ -877,6 +1061,125 @@ static LnvDragAction lnv_w32d_effect_to_action_(DWORD eff)
     return LNV_DRAG_ACTION_NONE;
 }
 
+static HWND lnv_w32d_src_hwnd_(const LnvPlatformWindow *src)
+{
+    if (src == NULL || src->surface.window == NULL) return NULL;
+    if (src->surface.kind != LNV_NATIVE_SURFACE_WIN32) return NULL;
+    return (HWND)src->surface.window;
+}
+
+static HRESULT lnv_w32d_attach_preview_(LnvW32DragShell_ *s, const LnvDragPayload_ *pl, float scale)
+{
+    IDragSourceHelper *helper = NULL;
+    BITMAPINFO bi;
+    void *bits = NULL;
+    HBITMAP hbmp = NULL;
+    SHDRAGIMAGE shdi;
+    uint32_t w, h, y, x;
+    float eff_scale = (scale > 0.0f && isfinite(scale)) ? scale : 1.0f;
+    LONG hx, hy;
+    HRESULT hr;
+
+    if (s == NULL || pl == NULL || pl->preview_rgba8 == NULL || pl->preview_w == 0u || pl->preview_h == 0u) {
+        return S_OK;
+    }
+    hr = CoCreateInstance(LNV_W32D_REFGUID_(LNV_CLSID_DragDropHelper_), NULL, CLSCTX_INPROC_SERVER,
+                          LNV_W32D_REFGUID_(LNV_IID_IDragSourceHelper_), (void **)&helper);
+    if (FAILED(hr) || helper == NULL) return FAILED(hr) ? hr : E_FAIL;
+
+    w = pl->preview_w;
+    h = pl->preview_h;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = (DWORD)sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = (LONG)w;
+    bi.bmiHeader.biHeight = (LONG)h; /* bottom-up DIB for widest IDragSourceHelper compatibility */
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    hbmp = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0u);
+    if (hbmp == NULL || bits == NULL) {
+        if (hbmp != NULL) DeleteObject(hbmp);
+#if defined(__cplusplus)
+        helper->Release();
+#else
+        helper->lpVtbl->Release(helper);
+#endif
+        return E_OUTOFMEMORY;
+    }
+
+    for (y = 0u; y < h; ++y) {
+        const uint8_t *src_row = pl->preview_rgba8 + (size_t)y * (size_t)w * 4u;
+        uint8_t *dst_row = (uint8_t *)bits + (size_t)(h - 1u - y) * (size_t)w * 4u;
+        for (x = 0u; x < w; ++x) {
+            uint32_t r = src_row[x * 4u + 0u];
+            uint32_t g = src_row[x * 4u + 1u];
+            uint32_t b = src_row[x * 4u + 2u];
+            uint32_t a = src_row[x * 4u + 3u];
+            dst_row[x * 4u + 0u] = (uint8_t)((b * a + 127u) / 255u);
+            dst_row[x * 4u + 1u] = (uint8_t)((g * a + 127u) / 255u);
+            dst_row[x * 4u + 2u] = (uint8_t)((r * a + 127u) / 255u);
+            dst_row[x * 4u + 3u] = (uint8_t)a;
+        }
+    }
+
+    hx = (LONG)floorf((float)pl->preview_hotspot_x_dip * eff_scale + 0.5f);
+    hy = (LONG)floorf((float)pl->preview_hotspot_y_dip * eff_scale + 0.5f);
+    if (hx < 0) hx = 0;
+    if (hx >= (LONG)w) hx = (LONG)w - 1;
+    if (hy < 0) hy = 0;
+    if (hy >= (LONG)h) hy = (LONG)h - 1;
+
+    memset(&shdi, 0, sizeof(shdi));
+    shdi.sizeDragImage.cx = (LONG)w;
+    shdi.sizeDragImage.cy = (LONG)h;
+    shdi.ptOffset.x = hx;
+    shdi.ptOffset.y = hy;
+    shdi.hbmpDragImage = hbmp;
+    shdi.crColorKey = CLR_NONE;
+
+#if defined(__cplusplus)
+    hr = helper->InitializeFromBitmap(&shdi, &s->data_obj);
+    helper->Release();
+#else
+    hr = helper->lpVtbl->InitializeFromBitmap(helper, &shdi, &s->data_obj);
+    helper->lpVtbl->Release(helper);
+#endif
+    if (FAILED(hr)) {
+        DeleteObject(hbmp);
+    }
+    return hr;
+}
+
+static uint32_t lnv_w32d_query_logical_buttons_(void)
+{
+    uint32_t mask = 0u;
+    bool swap = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+    if ((GetAsyncKeyState(swap ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0) mask |= MK_LBUTTON;
+    if ((GetAsyncKeyState(swap ? VK_LBUTTON : VK_RBUTTON) & 0x8000) != 0) mask |= MK_RBUTTON;
+    if ((GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0) mask |= MK_MBUTTON;
+    return mask;
+}
+
+static uint32_t lnv_w32d_post_released_buttons_(HWND hwnd, uint32_t init_mask, uint32_t now_mask)
+{
+    uint32_t released = init_mask & ~now_mask;
+    uint32_t posted = 0u;
+    POINT pt;
+    WPARAM wp;
+    LPARAM lp;
+    if (released == 0u || hwnd == NULL || !IsWindow(hwnd)) return 0u;
+    memset(&pt, 0, sizeof(pt));
+    if (GetCursorPos(&pt)) (void)ScreenToClient(hwnd, &pt);
+    wp = (WPARAM)(now_mask & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON));
+    if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) wp |= MK_CONTROL;
+    if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) wp |= MK_SHIFT;
+    lp = MAKELPARAM((short)pt.x, (short)pt.y);
+    if ((released & MK_LBUTTON) != 0u && PostMessageW(hwnd, WM_LBUTTONUP, wp, lp)) posted |= MK_LBUTTON;
+    if ((released & MK_RBUTTON) != 0u && PostMessageW(hwnd, WM_RBUTTONUP, wp, lp)) posted |= MK_RBUTTON;
+    if ((released & MK_MBUTTON) != 0u && PostMessageW(hwnd, WM_MBUTTONUP, wp, lp)) posted |= MK_MBUTTON;
+    return posted;
+}
+
 LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
                                 LnvDragPayload_ *payload, bool *out_is_sync)
 {
@@ -885,6 +1188,9 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
     HRESULT apt_hr;
     bool did_ole_init = false;
     LnvW32DragShell_ *shell;
+    HWND src_hwnd;
+    uint32_t init_buttons;
+    uint32_t now_buttons;
     DWORD allowed_eff;
     DWORD out_eff = DROPEFFECT_NONE;
     HRESULT hr;
@@ -892,7 +1198,6 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
     LnvResult complete_rc = LNV_OK;
     bool accepted = false;
 
-    LNV_UNUSED(src);
     if (out_is_sync != NULL) *out_is_sync = true;
 
     apt_hr = CoGetApartmentType(&apt_type, &apt_qual);
@@ -915,6 +1220,12 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
         if (did_ole_init) OleUninitialize();
         return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_start_drag: out of memory");
     }
+    if (payload->preview_rgba8 != NULL) {
+        float scale = (src != NULL && src->scale > 0.0f) ? src->scale : 1.0f;
+        (void)lnv_w32d_attach_preview_(shell, payload, scale);
+    }
+    src_hwnd = lnv_w32d_src_hwnd_(src);
+    init_buttons = lnv_w32d_query_logical_buttons_();
     allowed_eff = lnv_w32d_actions_to_effects_(payload->allowed_actions);
 
     p->in_drag_modal = true;
@@ -927,6 +1238,10 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
     lnv_w32d_shell_unbind_(shell);
     lnv_w32d_shell_release_(shell);
     if (did_ole_init) OleUninitialize();
+
+    /* DoDragDrop swallows WM_*BUTTONUP; synthesize release on src window if button is already up. */
+    now_buttons = lnv_w32d_query_logical_buttons_();
+    (void)lnv_w32d_post_released_buttons_(src_hwnd, init_buttons, now_buttons);
 
     if (hr == DRAGDROP_S_DROP) {
         accepted_action = lnv_w32d_effect_to_action_(out_eff);
@@ -977,6 +1292,26 @@ void lnv_win32_drag_unbind_shell_for_test_(void *shell)
 void lnv_win32_drag_release_shell_for_test_(void *shell)
 {
     if (shell != NULL) lnv_w32d_shell_release_((LnvW32DragShell_ *)shell);
+}
+
+int32_t lnv_win32_drag_attach_preview_for_test_(void *shell, const LnvDragPayload_ *payload,
+                                                float scale, uint32_t *out_extra_count)
+{
+    LnvW32DragShell_ *s = (LnvW32DragShell_ *)shell;
+    HRESULT hr = E_INVALIDARG;
+    if (s == NULL || payload == NULL) return (int32_t)hr;
+    hr = lnv_w32d_attach_preview_(s, payload, scale);
+    if (out_extra_count != NULL) {
+        EnterCriticalSection(&s->cs);
+        *out_extra_count = (uint32_t)s->extra_count;
+        LeaveCriticalSection(&s->cs);
+    }
+    return (int32_t)hr;
+}
+
+uint32_t lnv_win32_drag_post_released_buttons_for_test_(void *hwnd, uint32_t init_mask, uint32_t now_mask)
+{
+    return lnv_w32d_post_released_buttons_((HWND)hwnd, init_mask, now_mask);
 }
 
 #endif /* _WIN32 */

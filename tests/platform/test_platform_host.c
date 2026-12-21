@@ -4013,6 +4013,14 @@ static void test_host_ki297_native_bcp47_converters(void)
     LNV_CHECK(explicit_c);
     LNV_CHECK_EQ_U64(cnt, 0u);
 
+    /* Unset/empty LC_ALL, LC_MESSAGES, and LANG default to C and suppress LANGUAGE. */
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_locale_from_posix_env_("fr:de", NULL, "", NULL,
+                                            &sb, &cnt, &explicit_c));
+    LNV_CHECK(explicit_c);
+    LNV_CHECK_EQ_U64(cnt, 0u);
+    LNV_CHECK_EQ_U64(sb.len, 0u);
+
     /* LC_ALL overrides LC_MESSAGES and LANG. */
     lnv_strbuf_clear(&sb);
     LNV_CHECK_OK(lnv_locale_from_posix_env_(NULL, "ku_Arab_IQ.UTF-8", "fr_FR.UTF-8", "en_US.UTF-8",
@@ -4031,10 +4039,10 @@ static void test_host_ki297_native_bcp47_converters(void)
     LNV_CHECK(strcmp(sb.data, "ar-Latn-EG") == 0);
     LNV_CHECK_EQ_U64(lnv_locale_text_direction(sb.data), LNV_LOCALE_DIRECTION_LTR);
 
-    /* All empty -> not explicit C, 0 tags. */
+    /* All empty -> treated as C, 0 tags (suppresses SDL fallback). */
     lnv_strbuf_clear(&sb);
     LNV_CHECK_OK(lnv_locale_from_posix_env_(NULL, NULL, NULL, NULL, &sb, &cnt, &explicit_c));
-    LNV_CHECK(!explicit_c);
+    LNV_CHECK(explicit_c);
     LNV_CHECK_EQ_U64(cnt, 0u);
 
     /* 3. Windows UTF-16 multi-SZ parser (preserves script subtags, skips non-ASCII, handles no final NUL). */
