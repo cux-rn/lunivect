@@ -18,6 +18,211 @@
 
 #include <string.h>
 
+/* ==== Pure-C GameTextInput codec & mirror diff helpers (testable on all hosts) ================= */
+
+static bool lnv_and_is_utf8_cont_(unsigned char c)
+{
+    return (c & 0xC0u) == 0x80u;
+}
+
+static uint32_t lnv_and_decode_utf8_cp_(const unsigned char *s, size_t len, size_t *io_pos)
+{
+    size_t i = *io_pos;
+    unsigned char b0;
+    if (i >= len) return 0u;
+    b0 = s[i];
+    if (b0 < 0x80u) {
+        *io_pos = i + 1u;
+        return (uint32_t)b0;
+    }
+    if ((b0 & 0xE0u) == 0xC0u && i + 1u < len && lnv_and_is_utf8_cont_(s[i + 1u])) {
+        *io_pos = i + 2u;
+        return (((uint32_t)(b0 & 0x1Fu)) << 6) | (uint32_t)(s[i + 1u] & 0x3Fu);
+    }
+    if ((b0 & 0xF0u) == 0xE0u && i + 2u < len &&
+        lnv_and_is_utf8_cont_(s[i + 1u]) && lnv_and_is_utf8_cont_(s[i + 2u])) {
+        *io_pos = i + 3u;
+        return (((uint32_t)(b0 & 0x0Fu)) << 12) |
+               (((uint32_t)(s[i + 1u] & 0x3Fu)) << 6) |
+               (uint32_t)(s[i + 2u] & 0x3Fu);
+    }
+    if ((b0 & 0xF8u) == 0xF0u && i + 3u < len &&
+        lnv_and_is_utf8_cont_(s[i + 1u]) && lnv_and_is_utf8_cont_(s[i + 2u]) &&
+        lnv_and_is_utf8_cont_(s[i + 3u])) {
+        *io_pos = i + 4u;
+        return (((uint32_t)(b0 & 0x07u)) << 18) |
+               (((uint32_t)(s[i + 1u] & 0x3Fu)) << 12) |
+               (((uint32_t)(s[i + 2u] & 0x3Fu)) << 6) |
+               (uint32_t)(s[i + 3u] & 0x3Fu);
+    }
+    *io_pos = i + 1u;
+    return 0xFFFDu;
+}
+
+static size_t lnv_and_encode_utf8_cp_(uint32_t cp, char *dst, size_t dst_pos, size_t dst_max)
+{
+    if (cp <= 0x7Fu) {
+        if (dst_pos + 1u <= dst_max) dst[dst_pos] = (char)cp;
+        return dst_pos + 1u;
+    }
+    if (cp <= 0x7FFu) {
+        if (dst_pos + 2u <= dst_max) {
+            dst[dst_pos] = (char)(0xC0u | (cp >> 6));
+            dst[dst_pos + 1u] = (char)(0x80u | (cp & 0x3Fu));
+        }
+        return dst_pos + 2u;
+    }
+    if (cp <= 0xFFFFu) {
+        if (dst_pos + 3u <= dst_max) {
+            dst[dst_pos] = (char)(0xE0u | (cp >> 12));
+            dst[dst_pos + 1u] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+            dst[dst_pos + 2u] = (char)(0x80u | (cp & 0x3Fu));
+        }
+        return dst_pos + 3u;
+    }
+    if (cp <= 0x10FFFFu) {
+        if (dst_pos + 4u <= dst_max) {
+            dst[dst_pos] = (char)(0xF0u | (cp >> 18));
+            dst[dst_pos + 1u] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+            dst[dst_pos + 2u] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+            dst[dst_pos + 3u] = (char)(0x80u | (cp & 0x3Fu));
+        }
+        return dst_pos + 4u;
+    }
+    return dst_pos;
+}
+
+/* Convert JNI Modified UTF-8 (CESU-8 surrogate pairs + 0xC0 0x80 NUL) to standard NUL-free UTF-8. */
+size_t lnv_and_mutf8_to_utf8_(const char *src, size_t src_len, char *dst, size_t dst_cap)
+{
+    const unsigned char *s = (const unsigned char *)src;
+    size_t i = 0u, o = 0u;
+    size_t max_w = (dst != NULL && dst_cap > 0u) ? (dst_cap - 1u) : 0u;
+    if (dst != NULL && dst_cap > 0u) dst[0] = '\0';
+    if (src == NULL || src_len == 0u || max_w == 0u) return 0u;
+
+    while (i < src_len) {
+        unsigned char b0 = s[i];
+        uint32_t cp;
+        size_t next_o;
+        if (b0 == 0xC0u && i + 1u < src_len && s[i + 1u] == 0x80u) {
+            /* Replace embedded MUTF-8 NUL with U+FFFD to preserve 1:1 UTF-16 unit indexing. */
+            cp = 0xFFFDu;
+            i += 2u;
+        } else if (b0 == 0xEDu && i + 5u < src_len &&
+                   s[i + 1u] >= 0xA0u && s[i + 1u] <= 0xAFu && lnv_and_is_utf8_cont_(s[i + 2u]) &&
+                   s[i + 3u] == 0xEDu &&
+                   s[i + 4u] >= 0xB0u && s[i + 4u] <= 0xBFu && lnv_and_is_utf8_cont_(s[i + 5u])) {
+            uint32_t hi = (((uint32_t)(b0 & 0x0Fu)) << 12) |
+                          (((uint32_t)(s[i + 1u] & 0x3Fu)) << 6) |
+                          (uint32_t)(s[i + 2u] & 0x3Fu);
+            uint32_t lo = (((uint32_t)(s[i + 3u] & 0x0Fu)) << 12) |
+                          (((uint32_t)(s[i + 4u] & 0x3Fu)) << 6) |
+                          (uint32_t)(s[i + 5u] & 0x3Fu);
+            cp = 0x10000u + (((hi - 0xD800u) << 10) | (lo - 0xDC00u));
+            i += 6u;
+        } else {
+            cp = lnv_and_decode_utf8_cp_(s, src_len, &i);
+            if (cp == 0u) cp = 0xFFFDu;
+            if (cp >= 0xD800u && cp <= 0xDFFFu) cp = 0xFFFDu;
+        }
+        next_o = lnv_and_encode_utf8_cp_(cp, dst, o, max_w);
+        if (next_o > max_w) break; /* Stop cleanly at a codepoint boundary. */
+        o = next_o;
+    }
+    dst[o] = '\0';
+    return o;
+}
+
+/* Convert standard UTF-8 (incl. 4-byte supplementary codepoints) to JNI Modified UTF-8. */
+size_t lnv_and_utf8_to_mutf8_(const char *src, size_t src_len, char *dst, size_t dst_cap)
+{
+    const unsigned char *s = (const unsigned char *)src;
+    size_t i = 0u, o = 0u;
+    size_t max_w = (dst != NULL && dst_cap > 0u) ? (dst_cap - 1u) : 0u;
+    if (dst != NULL && dst_cap > 0u) dst[0] = '\0';
+    if (src == NULL || src_len == 0u || max_w == 0u) return 0u;
+
+    while (i < src_len) {
+        uint32_t cp = lnv_and_decode_utf8_cp_(s, src_len, &i);
+        if (cp == 0u) {
+            if (o + 2u > max_w) break;
+            dst[o++] = (char)0xC0u;
+            dst[o++] = (char)0x80u;
+        } else if (cp > 0xFFFFu && cp <= 0x10FFFFu) {
+            uint32_t u = cp - 0x10000u;
+            uint32_t hi = 0xD800u | (u >> 10);
+            uint32_t lo = 0xDC00u | (u & 0x3FFu);
+            if (o + 6u > max_w) break;
+            o = lnv_and_encode_utf8_cp_(hi, dst, o, max_w);
+            o = lnv_and_encode_utf8_cp_(lo, dst, o, max_w);
+        } else {
+            size_t next_o = lnv_and_encode_utf8_cp_(cp, dst, o, max_w);
+            if (next_o > max_w) break;
+            o = next_o;
+        }
+    }
+    dst[o] = '\0';
+    return o;
+}
+
+uint32_t lnv_and_utf16_to_utf8_offset_(const char *utf8, size_t utf8_len, int32_t utf16_idx)
+{
+    const unsigned char *s = (const unsigned char *)utf8;
+    size_t i = 0u;
+    int32_t u16 = 0;
+    if (utf8 == NULL || utf8_len == 0u || utf16_idx <= 0) return 0u;
+    while (i < utf8_len && u16 < utf16_idx) {
+        size_t prev = i;
+        uint32_t cp = lnv_and_decode_utf8_cp_(s, utf8_len, &i);
+        int32_t units = (cp > 0xFFFFu) ? 2 : 1;
+        if (u16 + units > utf16_idx) return (uint32_t)prev; /* Never split a surrogate pair. */
+        u16 += units;
+    }
+    return (uint32_t)i;
+}
+
+int32_t lnv_and_utf8_to_utf16_offset_(const char *utf8, size_t utf8_len, uint32_t utf8_off)
+{
+    const unsigned char *s = (const unsigned char *)utf8;
+    size_t limit = (utf8_off < utf8_len) ? (size_t)utf8_off : utf8_len;
+    size_t i = 0u;
+    int32_t u16 = 0;
+    if (utf8 == NULL || limit == 0u) return 0;
+    while (i < limit) {
+        uint32_t cp = lnv_and_decode_utf8_cp_(s, limit, &i);
+        u16 += (cp > 0xFFFFu) ? 2 : 1;
+    }
+    return u16;
+}
+
+void lnv_and_diff_mirror_(const char *old_utf8, size_t old_len,
+                          const char *new_utf8, size_t new_len,
+                          uint32_t *out_replace_start, uint32_t *out_replace_end,
+                          const char **out_ins_ptr, size_t *out_ins_len)
+{
+    const unsigned char *o = (const unsigned char *)(old_utf8 != NULL ? old_utf8 : "");
+    const unsigned char *n = (const unsigned char *)(new_utf8 != NULL ? new_utf8 : "");
+    size_t min_len = old_len < new_len ? old_len : new_len;
+    size_t pre = 0u;
+    size_t suf = 0u;
+    size_t max_suf;
+
+    while (pre < min_len && o[pre] == n[pre]) pre++;
+    while (pre > 0u && pre < old_len && lnv_and_is_utf8_cont_(o[pre])) pre--;
+    while (pre > 0u && pre < new_len && lnv_and_is_utf8_cont_(n[pre])) pre--;
+
+    max_suf = min_len - pre;
+    while (suf < max_suf && o[old_len - 1u - suf] == n[new_len - 1u - suf]) suf++;
+    while (suf > 0u && lnv_and_is_utf8_cont_(o[old_len - suf])) suf--;
+    while (suf > 0u && lnv_and_is_utf8_cont_(n[new_len - suf])) suf--;
+
+    *out_replace_start = (uint32_t)pre;
+    *out_replace_end = (uint32_t)(old_len - suf);
+    *out_ins_ptr = (new_utf8 != NULL) ? (new_utf8 + pre) : "";
+    *out_ins_len = new_len - pre - suf;
+}
+
 #if defined(LNV_PLATFORM_HAS_ANDROID)
 
 #include <android/configuration.h>
@@ -27,6 +232,7 @@
 #include <android/native_window.h>
 #include <errno.h>
 #include <game-activity/GameActivity.h>
+#include <jni.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -36,6 +242,7 @@
 #define LNV_AND_LOG_TAG_ "LunivectPlatform"
 #define LNV_AND_RING_CAP_ 2048u
 #define LNV_AND_ONSTOP_TIMEOUT_MS_ 2000
+#define LNV_AND_IME_MAX_MUTF8_BYTES_ 8192u
 
 typedef enum LnvAndMsgKind_ {
     LNV_AND_MSG_NONE_ = 0,
@@ -49,6 +256,8 @@ typedef enum LnvAndMsgKind_ {
     LNV_AND_MSG_STOP_,
     LNV_AND_MSG_FOCUS_,
     LNV_AND_MSG_CONFIG_,
+    LNV_AND_MSG_INSETS_,
+    LNV_AND_MSG_TEXT_INPUT_,
     LNV_AND_MSG_TRIM_MEMORY_,
     LNV_AND_MSG_TERMINATING_,
     LNV_AND_MSG_POINTER_,
@@ -69,6 +278,12 @@ typedef struct LnvAndMsg_ {
     uint32_t key_meta;
     uint32_t key_repeat;
     uint32_t key_unicode;
+    char *ime_mutf8;        /* malloc-owned for LNV_AND_MSG_TEXT_INPUT_ */
+    uint32_t ime_mutf8_len;
+    int32_t ime_sel_start;  /* UTF-16 code units from GameTextInput */
+    int32_t ime_sel_end;
+    int32_t ime_comp_start;
+    int32_t ime_comp_end;
     bool flag;
 } LnvAndMsg_;
 
@@ -121,6 +336,19 @@ typedef struct LnvAndroidState_ {
     bool has_bg_pending_ack;
     uint64_t pending_bg_seq;
     uint64_t delivered_bg_seq;
+    bool window_focused_state;      /* deduplicates onResume/onPause vs onWindowFocusChanged */
+    bool has_vibrator;              /* probed once via JNI at init for caps_ex.haptics */
+    bool insets_emitted;            /* avoids duplicate initial INSETS_CHANGED events */
+    bool ime_active;
+    bool ime_has_state;
+    uint32_t ime_sel_start;
+    uint32_t ime_sel_end;
+    int32_t ime_comp_start;
+    int32_t ime_comp_end;
+    uint64_t ime_revision;
+    char ime_mirror[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
+    uint32_t ime_mirror_len;
+    bool ime_had_composition;
 } LnvAndroidState_;
 
 static _Thread_local GameActivity *t_lnv_android_activity_ = NULL;
@@ -172,6 +400,7 @@ static void lnv_and_push_locked_(LnvAndroidBridge_ *br, const LnvAndMsg_ *msg)
                 uint32_t pos = (br->head + drop) % LNV_AND_RING_CAP_;
                 if (br->ring[pos].sync_seq == 0ull) {
                     uint32_t k;
+                    free(br->ring[pos].ime_mutf8);
                     for (k = drop; k + 1u < br->count; ++k) {
                         uint32_t dst = (br->head + k) % LNV_AND_RING_CAP_;
                         uint32_t src = (br->head + k + 1u) % LNV_AND_RING_CAP_;
@@ -185,6 +414,7 @@ static void lnv_and_push_locked_(LnvAndroidBridge_ *br, const LnvAndMsg_ *msg)
             }
         }
         if (!found) {
+            free(br->ring[br->head].ime_mutf8);
             br->head = (br->head + 1u) % LNV_AND_RING_CAP_;
             br->count--;
         }
@@ -387,7 +617,11 @@ static void lnv_and_cb_config_changed_(GameActivity *activity)
 {
     LnvAndroidBridge_ *br = lnv_and_bridge_(activity);
     LnvAndMsg_ m;
-    float density = lnv_and_read_density_(activity);
+    int32_t dpi = GameActivity_getDensityDpi(activity);
+    float density = (dpi > 0 && dpi != ACONFIGURATION_DENSITY_ANY &&
+                     dpi != ACONFIGURATION_DENSITY_NONE && dpi != ACONFIGURATION_DENSITY_DEFAULT)
+                        ? ((float)dpi / 160.0f)
+                        : lnv_and_read_density_(activity);
     if (br == NULL) return;
     memset(&m, 0, sizeof(m));
     m.kind = LNV_AND_MSG_CONFIG_;
@@ -395,6 +629,54 @@ static void lnv_and_cb_config_changed_(GameActivity *activity)
     m.x = density;
     pthread_mutex_lock(&br->mu);
     br->density = density;
+    if (br->native_window != NULL) {
+        m.a = ANativeWindow_getWidth(br->native_window);
+        m.b = ANativeWindow_getHeight(br->native_window);
+        if (m.a > 0 && m.b > 0) {
+            br->pixel_w = m.a;
+            br->pixel_h = m.b;
+        }
+    }
+    lnv_and_push_locked_(br, &m);
+    pthread_mutex_unlock(&br->mu);
+}
+
+static void lnv_and_cb_insets_changed_(GameActivity *activity)
+{
+    LnvAndroidBridge_ *br = lnv_and_bridge_(activity);
+    LnvAndMsg_ m;
+    if (br == NULL) return;
+    memset(&m, 0, sizeof(m));
+    m.kind = LNV_AND_MSG_INSETS_;
+    m.ts_ns = lnv_time_now_ns();
+    pthread_mutex_lock(&br->mu);
+    lnv_and_push_locked_(br, &m);
+    pthread_mutex_unlock(&br->mu);
+}
+
+static void lnv_and_cb_text_input_(GameActivity *activity, const GameTextInputState *state)
+{
+    LnvAndroidBridge_ *br = lnv_and_bridge_(activity);
+    LnvAndMsg_ m;
+    uint32_t len;
+    if (br == NULL || state == NULL) return;
+    memset(&m, 0, sizeof(m));
+    m.kind = LNV_AND_MSG_TEXT_INPUT_;
+    m.ts_ns = lnv_time_now_ns();
+    len = (state->text_length > 0) ? (uint32_t)state->text_length : 0u;
+    if (len > LNV_AND_IME_MAX_MUTF8_BYTES_) len = LNV_AND_IME_MAX_MUTF8_BYTES_;
+    if (len > 0u && state->text_UTF8 != NULL) {
+        m.ime_mutf8 = (char *)malloc((size_t)len + 1u);
+        if (m.ime_mutf8 == NULL) return;
+        memcpy(m.ime_mutf8, state->text_UTF8, len);
+        m.ime_mutf8[len] = '\0';
+        m.ime_mutf8_len = len;
+    }
+    m.ime_sel_start = state->selection.start;
+    m.ime_sel_end = state->selection.end;
+    m.ime_comp_start = state->composingRegion.start;
+    m.ime_comp_end = state->composingRegion.end;
+    pthread_mutex_lock(&br->mu);
     lnv_and_push_locked_(br, &m);
     pthread_mutex_unlock(&br->mu);
 }
@@ -543,6 +825,12 @@ static void lnv_and_cb_destroy_(GameActivity *activity)
     pthread_mutex_unlock(&br->mu);
 
     if (join) (void)pthread_join(br->thread, NULL);
+    while (br->count > 0u) {
+        free(br->ring[br->head].ime_mutf8);
+        br->ring[br->head].ime_mutf8 = NULL;
+        br->head = (br->head + 1u) % LNV_AND_RING_CAP_;
+        br->count--;
+    }
     activity->instance = NULL;
     free(br->saved_state);
     pthread_cond_destroy(&br->ack_cond);
@@ -609,6 +897,8 @@ void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t
     br->callbacks.onNativeWindowRedrawNeeded = lnv_and_cb_window_redraw_;
     br->callbacks.onNativeWindowDestroyed = lnv_and_cb_window_destroyed_;
     br->callbacks.onConfigurationChanged = lnv_and_cb_config_changed_;
+    br->callbacks.onWindowInsetsChanged = lnv_and_cb_insets_changed_;
+    br->callbacks.onTextInputEvent = lnv_and_cb_text_input_;
     br->callbacks.onTrimMemory = lnv_and_cb_trim_memory_;
     br->callbacks.onTouchEvent = lnv_and_cb_touch_;
     br->callbacks.onKeyDown = lnv_and_cb_key_down_;
@@ -739,6 +1029,178 @@ static void lnv_and_apply_window_metrics_(LnvAndroidState_ *st, int32_t pw, int3
     }
 }
 
+static void lnv_and_emit_focus_(LnvPlatform *p, LnvAndroidState_ *st, uint32_t wid, int64_t ts_ns, bool focused)
+{
+    LnvEvent ev;
+    if (st->window == NULL || st->window_focused_state == focused) return;
+    st->window_focused_state = focused;
+    memset(&ev, 0, sizeof(ev));
+    ev.window_id = wid;
+    ev.timestamp_ns = ts_ns;
+    ev.type = focused ? LNV_EVENT_WINDOW_FOCUS_GAINED : LNV_EVENT_WINDOW_FOCUS_LOST;
+    (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+}
+
+static float lnv_and_px_to_dip_(int32_t px, float scale)
+{
+    float v;
+    if (px <= 0) return 0.0f;
+    v = (float)px / (scale > 0.0f ? scale : 1.0f);
+    return (isfinite(v) && v > 0.0f) ? v : 0.0f;
+}
+
+static void lnv_and_update_insets_(LnvPlatform *p, LnvAndroidState_ *st, int64_t ts_ns, bool force_emit)
+{
+    GameActivity *act;
+    ARect sb, cut, ime, gest;
+    LnvWindowInsets next;
+    float sc;
+    bool changed;
+    if (st->window == NULL || st->bridge == NULL || st->bridge->activity == NULL) return;
+    act = st->bridge->activity;
+    memset(&sb, 0, sizeof(sb));
+    memset(&cut, 0, sizeof(cut));
+    memset(&ime, 0, sizeof(ime));
+    memset(&gest, 0, sizeof(gest));
+    GameActivity_getWindowInsets(act, GAMECOMMON_INSETS_TYPE_SYSTEM_BARS, &sb);
+    GameActivity_getWindowInsets(act, GAMECOMMON_INSETS_TYPE_DISPLAY_CUTOUT, &cut);
+    GameActivity_getWindowInsets(act, GAMECOMMON_INSETS_TYPE_IME, &ime);
+    GameActivity_getWindowInsets(act, GAMECOMMON_INSETS_TYPE_SYSTEM_GESTURES, &gest);
+
+    sc = st->scale > 0.0f ? st->scale : 1.0f;
+    next = lnv_window_insets_default();
+    next.safe_left = lnv_and_px_to_dip_(sb.left > cut.left ? sb.left : cut.left, sc);
+    next.safe_top = lnv_and_px_to_dip_(sb.top > cut.top ? sb.top : cut.top, sc);
+    next.safe_right = lnv_and_px_to_dip_(sb.right > cut.right ? sb.right : cut.right, sc);
+    next.safe_bottom = lnv_and_px_to_dip_(sb.bottom > cut.bottom ? sb.bottom : cut.bottom, sc);
+    next.ime_left = lnv_and_px_to_dip_(ime.left, sc);
+    next.ime_top = lnv_and_px_to_dip_(ime.top, sc);
+    next.ime_right = lnv_and_px_to_dip_(ime.right, sc);
+    next.ime_bottom = lnv_and_px_to_dip_(ime.bottom, sc);
+    next.gesture_left = lnv_and_px_to_dip_(gest.left, sc);
+    next.gesture_right = lnv_and_px_to_dip_(gest.right, sc);
+    next.gesture_bottom = lnv_and_px_to_dip_(gest.bottom, sc);
+    next.ime_visible = GameActivity_isSoftwareKeyboardVisible(act) ||
+                       next.ime_bottom > 0.0f || next.ime_top > 0.0f ||
+                       next.ime_left > 0.0f || next.ime_right > 0.0f;
+
+    changed = (memcmp(&st->window->insets, &next, sizeof(next)) != 0);
+    st->window->insets = next;
+    if (changed || (force_emit && !st->insets_emitted)) {
+        LnvEvent ev;
+        st->insets_emitted = true;
+        memset(&ev, 0, sizeof(ev));
+        ev.window_id = st->window->id;
+        ev.timestamp_ns = ts_ns;
+        ev.type = LNV_EVENT_INSETS_CHANGED;
+        (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+    }
+}
+
+static void lnv_and_handle_text_input_(LnvPlatform *p, LnvAndroidState_ *st, const LnvAndMsg_ *m)
+{
+    char new_utf8[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
+    size_t new_len;
+    bool stop_stale = false;
+    uint32_t sel_s, sel_e, rep_s = 0u, rep_e = 0u;
+    int32_t comp_s = -1, comp_e = -1;
+    const char *ins_ptr = "";
+    size_t ins_len = 0u;
+    char ins_buf[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
+    LnvEvent ev;
+
+    if (st->window == NULL || !lnv_platform_ime_accept_backend_event_(p, st->window, m->ts_ns, &stop_stale)) {
+        if (stop_stale && st->bridge != NULL && st->bridge->activity != NULL) {
+            GameActivity_hideSoftInput(st->bridge->activity, GAMEACTIVITY_HIDE_SOFT_INPUT_IMPLICIT_ONLY);
+        }
+        return;
+    }
+    new_len = lnv_and_mutf8_to_utf8_(m->ime_mutf8 != NULL ? m->ime_mutf8 : "", m->ime_mutf8_len,
+                                     new_utf8, sizeof(new_utf8));
+    sel_s = lnv_and_utf16_to_utf8_offset_(new_utf8, new_len, m->ime_sel_start);
+    sel_e = lnv_and_utf16_to_utf8_offset_(new_utf8, new_len, m->ime_sel_end);
+    if (sel_s > sel_e) {
+        uint32_t t = sel_s; sel_s = sel_e; sel_e = t;
+    }
+    if (m->ime_comp_start >= 0 && m->ime_comp_end >= m->ime_comp_start) {
+        comp_s = (int32_t)lnv_and_utf16_to_utf8_offset_(new_utf8, new_len, m->ime_comp_start);
+        comp_e = (int32_t)lnv_and_utf16_to_utf8_offset_(new_utf8, new_len, m->ime_comp_end);
+    }
+    lnv_and_diff_mirror_(st->ime_mirror, st->ime_mirror_len, new_utf8, new_len,
+                         &rep_s, &rep_e, &ins_ptr, &ins_len);
+    if (st->ime_has_state && rep_s == rep_e && ins_len == 0u &&
+        sel_s == st->ime_sel_start && sel_e == st->ime_sel_end &&
+        comp_s == st->ime_comp_start && comp_e == st->ime_comp_end) {
+        return;
+    }
+    if (ins_len > LNV_TEXT_INPUT_MAX_MIRROR_BYTES) ins_len = LNV_TEXT_INPUT_MAX_MIRROR_BYTES;
+    if (ins_len > 0u) memcpy(ins_buf, ins_ptr, ins_len);
+    ins_buf[ins_len] = '\0';
+
+    /* Apply edit to platform-side mirror keeping the same revision (RFC-0025 §5.2). */
+    memcpy(st->ime_mirror, new_utf8, new_len + 1u);
+    st->ime_mirror_len = (uint32_t)new_len;
+    st->ime_has_state = true;
+    st->ime_sel_start = sel_s;
+    st->ime_sel_end = sel_e;
+    st->ime_comp_start = comp_s;
+    st->ime_comp_end = comp_e;
+
+    memset(&ev, 0, sizeof(ev));
+    ev.window_id = st->window->id;
+    ev.timestamp_ns = m->ts_ns;
+    ev.type = LNV_EVENT_TEXT_REPLACE;
+    ev.u.text_replace.revision = st->ime_revision;
+    ev.u.text_replace.replace_start = rep_s;
+    ev.u.text_replace.replace_end = rep_e;
+    ev.u.text_replace.selection_start = sel_s;
+    ev.u.text_replace.selection_end = sel_e;
+    ev.u.text_replace.composing_start = comp_s;
+    ev.u.text_replace.composing_end = comp_e;
+    {
+        const char *str = ins_buf;
+        (void)lnv_platform_queue_event_(p, &ev, &str, 1u);
+    }
+
+    /* Also emit legacy TEXT_EDITING / TEXT_INPUT for apps not yet consuming TEXT_REPLACE. */
+    if (comp_s >= 0 && comp_e > comp_s) {
+        size_t clen = (size_t)(comp_e - comp_s);
+        char cbuf[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
+        const char *cstr = cbuf;
+        if (clen > LNV_TEXT_INPUT_MAX_MIRROR_BYTES) clen = LNV_TEXT_INPUT_MAX_MIRROR_BYTES;
+        memcpy(cbuf, new_utf8 + comp_s, clen);
+        cbuf[clen] = '\0';
+        memset(&ev, 0, sizeof(ev));
+        ev.window_id = st->window->id;
+        ev.timestamp_ns = m->ts_ns;
+        ev.type = LNV_EVENT_TEXT_EDITING;
+        ev.u.editing.cursor = (int32_t)clen;
+        ev.u.editing.selection_length = 0;
+        (void)lnv_platform_queue_event_(p, &ev, &cstr, 1u);
+        st->ime_had_composition = true;
+    } else {
+        if (st->ime_had_composition) {
+            const char *empty = "";
+            memset(&ev, 0, sizeof(ev));
+            ev.window_id = st->window->id;
+            ev.timestamp_ns = m->ts_ns;
+            ev.type = LNV_EVENT_TEXT_EDITING;
+            ev.u.editing.cursor = 0;
+            ev.u.editing.selection_length = 0;
+            (void)lnv_platform_queue_event_(p, &ev, &empty, 1u);
+            st->ime_had_composition = false;
+        }
+        if (ins_len > 0u) {
+            const char *istr = ins_buf;
+            memset(&ev, 0, sizeof(ev));
+            ev.window_id = st->window->id;
+            ev.timestamp_ns = m->ts_ns;
+            ev.type = LNV_EVENT_TEXT_INPUT;
+            (void)lnv_platform_queue_event_(p, &ev, &istr, 1u);
+        }
+    }
+}
+
 static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
 {
     LnvAndroidBridge_ *br = st->bridge;
@@ -780,6 +1242,7 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
                 ev.u.window.pixel_height = st->window->pixel_height;
                 ev.u.window.scale = st->window->scale;
                 (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+                lnv_and_update_insets_(p, st, m.ts_ns, true);
             }
             break;
         case LNV_AND_MSG_SURFACE_RESIZED_:
@@ -792,6 +1255,7 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
                 ev.u.window.pixel_height = st->window->pixel_height;
                 ev.u.window.scale = st->window->scale;
                 (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+                lnv_and_update_insets_(p, st, m.ts_ns, true);
             }
             break;
         case LNV_AND_MSG_SURFACE_REDRAW_:
@@ -828,19 +1292,11 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
                 ev.type = LNV_EVENT_DID_ENTER_FOREGROUND;
                 (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
             }
-            if (st->window != NULL) {
-                ev.window_id = st->window->id;
-                ev.type = LNV_EVENT_WINDOW_FOCUS_GAINED;
-                (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-            }
+            lnv_and_emit_focus_(p, st, wid, m.ts_ns, true);
             break;
         case LNV_AND_MSG_PAUSE_:
-            /* RFC-0025 §3.2: Pause emits ONLY FOCUS_LOST. */
-            if (st->window != NULL) {
-                ev.window_id = st->window->id;
-                ev.type = LNV_EVENT_WINDOW_FOCUS_LOST;
-                (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-            }
+            /* RFC-0025 §3.2: Pause emits ONLY FOCUS_LOST (deduplicated against onWindowFocusChanged). */
+            lnv_and_emit_focus_(p, st, wid, m.ts_ns, false);
             break;
         case LNV_AND_MSG_STOP_:
             st->backgrounded = true;
@@ -853,24 +1309,40 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
             (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
             break;
         case LNV_AND_MSG_FOCUS_:
-            if (st->window != NULL) {
-                ev.type = m.flag ? LNV_EVENT_WINDOW_FOCUS_GAINED : LNV_EVENT_WINDOW_FOCUS_LOST;
-                (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-            }
+            lnv_and_emit_focus_(p, st, wid, m.ts_ns, m.flag);
             break;
-        case LNV_AND_MSG_CONFIG_:
-            if (m.x > 0.0f && isfinite(m.x) && fabsf(m.x - st->scale) > 0.001f) {
-                lnv_and_apply_window_metrics_(st, st->pixel_w, st->pixel_h, m.x);
+        case LNV_AND_MSG_CONFIG_: {
+            bool scale_chg = (m.x > 0.0f && isfinite(m.x) && fabsf(m.x - st->scale) > 0.001f);
+            bool size_chg = (m.a > 0 && m.b > 0 && (m.a != st->pixel_w || m.b != st->pixel_h));
+            if (scale_chg || size_chg) {
+                lnv_and_apply_window_metrics_(st, size_chg ? m.a : st->pixel_w,
+                                              size_chg ? m.b : st->pixel_h,
+                                              scale_chg ? m.x : st->scale);
                 if (st->window != NULL) {
-                    ev.type = LNV_EVENT_WINDOW_SCALE_CHANGED;
                     ev.u.window.scale = st->scale;
                     ev.u.window.width = st->window->width;
                     ev.u.window.height = st->window->height;
                     ev.u.window.pixel_width = st->window->pixel_width;
                     ev.u.window.pixel_height = st->window->pixel_height;
-                    (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+                    if (scale_chg) {
+                        ev.type = LNV_EVENT_WINDOW_SCALE_CHANGED;
+                        (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+                    }
+                    if (size_chg) {
+                        ev.type = LNV_EVENT_WINDOW_RESIZED;
+                        (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+                    }
                 }
             }
+            lnv_and_update_insets_(p, st, m.ts_ns, false);
+            break;
+        }
+        case LNV_AND_MSG_INSETS_:
+            lnv_and_update_insets_(p, st, m.ts_ns, false);
+            break;
+        case LNV_AND_MSG_TEXT_INPUT_:
+            lnv_and_handle_text_input_(p, st, &m);
+            free(m.ime_mutf8);
             break;
         case LNV_AND_MSG_TRIM_MEMORY_: {
             LnvMemoryPressureLevel lvl = LNV_MEM_PRESSURE_MODERATE;
@@ -956,8 +1428,312 @@ static void lnv_and_caps(const LnvPlatform *p, LnvPlatformCaps *out)
     out->clipboard = false;
     out->file_dialogs = false;
     out->cursors = false;
-    out->text_input = false;
+    out->text_input = true;
     out->fullscreen = false;
+}
+
+static void lnv_and_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
+{
+    const LnvAndroidState_ *st = (const LnvAndroidState_ *)p->be_state;
+    out->multi_window = false;
+    out->window_insets = true;
+    out->haptics = (st != NULL) ? st->has_vibrator : false;
+    out->orientation = true;
+    out->back_intercept = false; /* enabled in Part 2b with OnBackInvokedCallback */
+}
+
+static LnvResult lnv_and_window_get_insets(const LnvPlatform *p, const LnvPlatformWindow *w,
+                                           LnvWindowInsets *out_insets)
+{
+    LNV_UNUSED(p);
+    *out_insets = w->insets;
+    return LNV_OK;
+}
+
+static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
+                                           const LnvTextInputConfig *cfg)
+{
+    LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
+    GameActivity *act;
+    LNV_UNUSED(w);
+    if (st == NULL || st->bridge == NULL || st->bridge->activity == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_PRECONDITION, "lnv_platform_window_set_text_input_ex: no GameActivity");
+    }
+    act = st->bridge->activity;
+    if (!cfg->enabled) {
+        st->ime_active = false;
+        st->ime_has_state = false;
+        st->ime_mirror_len = 0u;
+        st->ime_mirror[0] = '\0';
+        st->ime_had_composition = false;
+        GameActivity_hideSoftInput(act, GAMEACTIVITY_HIDE_SOFT_INPUT_IMPLICIT_ONLY);
+        return LNV_OK;
+    }
+
+    {
+        uint32_t itype = (uint32_t)TYPE_CLASS_TEXT;
+        uint32_t action_id = (uint32_t)IME_ACTION_UNSPECIFIED;
+        uint32_t opts = (uint32_t)IME_FLAG_NO_EXTRACT_UI;
+        switch (cfg->kind) {
+        case LNV_TEXT_INPUT_EMAIL:     itype = (uint32_t)(TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_EMAIL_ADDRESS); break;
+        case LNV_TEXT_INPUT_URL:       itype = (uint32_t)(TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_URI); break;
+        case LNV_TEXT_INPUT_NUMBER:    itype = (uint32_t)(TYPE_CLASS_NUMBER | TYPE_NUMBER_FLAG_SIGNED); break;
+        case LNV_TEXT_INPUT_DECIMAL:   itype = (uint32_t)(TYPE_CLASS_NUMBER | TYPE_NUMBER_FLAG_SIGNED | TYPE_NUMBER_FLAG_DECIMAL); break;
+        case LNV_TEXT_INPUT_PASSWORD:  itype = (uint32_t)(TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD | TYPE_TEXT_FLAG_NO_SUGGESTIONS); break;
+        case LNV_TEXT_INPUT_SEARCH:    itype = (uint32_t)TYPE_CLASS_TEXT; action_id = (uint32_t)IME_ACTION_SEARCH; break;
+        case LNV_TEXT_INPUT_MULTILINE: itype = (uint32_t)(TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_MULTI_LINE); break;
+        default: break;
+        }
+        if (cfg->kind != LNV_TEXT_INPUT_NUMBER && cfg->kind != LNV_TEXT_INPUT_DECIMAL &&
+            cfg->kind != LNV_TEXT_INPUT_PASSWORD) {
+            if (cfg->autocorrect) itype |= (uint32_t)TYPE_TEXT_FLAG_AUTO_CORRECT;
+            else itype |= (uint32_t)TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+        }
+        switch (cfg->action) {
+        case LNV_TEXT_ACTION_DONE:   action_id = (uint32_t)IME_ACTION_DONE; break;
+        case LNV_TEXT_ACTION_NEXT:   action_id = (uint32_t)IME_ACTION_NEXT; break;
+        case LNV_TEXT_ACTION_SEARCH: action_id = (uint32_t)IME_ACTION_SEARCH; break;
+        case LNV_TEXT_ACTION_SEND:   action_id = (uint32_t)IME_ACTION_SEND; break;
+        case LNV_TEXT_ACTION_GO:     action_id = (uint32_t)IME_ACTION_GO; break;
+        default: break;
+        }
+        GameActivity_setImeEditorInfo(act, (enum GameTextInputType)itype,
+                                      (enum GameTextInputActionType)action_id,
+                                      (enum GameTextInputImeOptions)opts);
+    }
+
+    {
+        bool need_push = !st->ime_active || cfg->revision != st->ime_revision ||
+                         cfg->mirror_len != st->ime_mirror_len ||
+                         (cfg->mirror_len > 0u &&
+                          memcmp(cfg->mirror_utf8, st->ime_mirror, cfg->mirror_len) != 0);
+        if (need_push) {
+            char mutf8[LNV_AND_IME_MAX_MUTF8_BYTES_ + 1u];
+            size_t mlen = 0u;
+            const char *src = (cfg->mirror_utf8 != NULL && cfg->mirror_len > 0u) ? cfg->mirror_utf8 : "";
+            GameTextInputState gs;
+            memset(&gs, 0, sizeof(gs));
+            mlen = lnv_and_utf8_to_mutf8_(src, cfg->mirror_len, mutf8, sizeof(mutf8));
+            gs.text_UTF8 = mutf8;
+            gs.text_length = (int32_t)mlen;
+            gs.selection.start = lnv_and_utf8_to_utf16_offset_(src, cfg->mirror_len, cfg->selection_start);
+            gs.selection.end = lnv_and_utf8_to_utf16_offset_(src, cfg->mirror_len, cfg->selection_end);
+            if (cfg->composing_start >= 0 && cfg->composing_end >= cfg->composing_start) {
+                gs.composingRegion.start = lnv_and_utf8_to_utf16_offset_(src, cfg->mirror_len, (uint32_t)cfg->composing_start);
+                gs.composingRegion.end = lnv_and_utf8_to_utf16_offset_(src, cfg->mirror_len, (uint32_t)cfg->composing_end);
+            } else {
+                gs.composingRegion.start = SPAN_UNDEFINED;
+                gs.composingRegion.end = SPAN_UNDEFINED;
+            }
+            if (cfg->mirror_len > 0u) memcpy(st->ime_mirror, src, cfg->mirror_len);
+            st->ime_mirror[cfg->mirror_len] = '\0';
+            st->ime_mirror_len = cfg->mirror_len;
+            st->ime_revision = cfg->revision;
+            st->ime_has_state = true;
+            st->ime_sel_start = cfg->selection_start <= cfg->mirror_len ? cfg->selection_start : cfg->mirror_len;
+            st->ime_sel_end = cfg->selection_end <= cfg->mirror_len ? cfg->selection_end : cfg->mirror_len;
+            if (st->ime_sel_start > st->ime_sel_end) {
+                uint32_t t = st->ime_sel_start;
+                st->ime_sel_start = st->ime_sel_end;
+                st->ime_sel_end = t;
+            }
+            if (cfg->composing_start >= 0 && cfg->composing_end >= cfg->composing_start) {
+                uint32_t cs = (uint32_t)cfg->composing_start;
+                uint32_t ce = (uint32_t)cfg->composing_end;
+                st->ime_comp_start = (int32_t)(cs <= cfg->mirror_len ? cs : cfg->mirror_len);
+                st->ime_comp_end = (int32_t)(ce <= cfg->mirror_len ? ce : cfg->mirror_len);
+            } else {
+                st->ime_comp_start = -1;
+                st->ime_comp_end = -1;
+            }
+            GameActivity_setTextInputState(act, &gs);
+        }
+        if (!st->ime_active) {
+            st->ime_active = true;
+            GameActivity_showSoftInput(act, GAMEACTIVITY_SHOW_SOFT_INPUT_IMPLICIT);
+        }
+    }
+    return LNV_OK;
+}
+
+static LnvResult lnv_and_set_text_input(LnvPlatform *p, LnvPlatformWindow *w, bool enabled, LnvRect caret)
+{
+    LnvTextInputConfig cfg = lnv_text_input_config_default();
+    cfg.enabled = enabled;
+    cfg.caret_dip = caret;
+    return lnv_and_set_text_input_ex(p, w, &cfg);
+}
+
+static JNIEnv *lnv_and_jni_attach_(JavaVM *vm, bool *out_attached)
+{
+    JNIEnv *env = NULL;
+    jint rc;
+    *out_attached = false;
+    if (vm == NULL) return NULL;
+    rc = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
+    if (rc == JNI_OK) return env;
+    if (rc == JNI_EDETACHED && (*vm)->AttachCurrentThread(vm, &env, NULL) == JNI_OK) {
+        *out_attached = true;
+        return env;
+    }
+    return NULL;
+}
+
+static void lnv_and_jni_clear_exc_(JNIEnv *env)
+{
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+    }
+}
+
+static bool lnv_and_probe_has_vibrator_(GameActivity *act)
+{
+    bool attached = false;
+    bool has_vib_val = false;
+    JNIEnv *env;
+    jclass act_cls, vib_cls;
+    jmethodID get_svc, has_vib;
+    jstring svc_name;
+    jobject vib;
+    if (act == NULL || act->vm == NULL || act->javaGameActivity == NULL) return false;
+    env = lnv_and_jni_attach_(act->vm, &attached);
+    if (env == NULL) return false;
+    act_cls = (*env)->GetObjectClass(env, act->javaGameActivity);
+    svc_name = (*env)->NewStringUTF(env, "vibrator");
+    get_svc = (act_cls != NULL) ? (*env)->GetMethodID(env, act_cls, "getSystemService",
+                                                      "(Ljava/lang/String;)Ljava/lang/Object;") : NULL;
+    vib = (get_svc != NULL && svc_name != NULL)
+              ? (*env)->CallObjectMethod(env, act->javaGameActivity, get_svc, svc_name)
+              : NULL;
+    if ((*env)->ExceptionCheck(env)) { lnv_and_jni_clear_exc_(env); vib = NULL; }
+    if (vib != NULL) {
+        vib_cls = (*env)->GetObjectClass(env, vib);
+        has_vib = (vib_cls != NULL) ? (*env)->GetMethodID(env, vib_cls, "hasVibrator", "()Z") : NULL;
+        if (has_vib != NULL) {
+            has_vib_val = ((*env)->CallBooleanMethod(env, vib, has_vib) != JNI_FALSE);
+            if ((*env)->ExceptionCheck(env)) {
+                lnv_and_jni_clear_exc_(env);
+                has_vib_val = false;
+            }
+        }
+        if (vib_cls != NULL) (*env)->DeleteLocalRef(env, vib_cls);
+        (*env)->DeleteLocalRef(env, vib);
+    }
+    if (svc_name != NULL) (*env)->DeleteLocalRef(env, svc_name);
+    if (act_cls != NULL) (*env)->DeleteLocalRef(env, act_cls);
+    lnv_and_jni_clear_exc_(env);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+    return has_vib_val;
+}
+
+static LnvResult lnv_and_set_preferred_orientation(LnvPlatform *p, LnvPlatformWindow *w,
+                                                   LnvScreenOrientation orientation)
+{
+    LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
+    GameActivity *act;
+    bool attached = false;
+    JNIEnv *env;
+    jclass cls;
+    jmethodID mid;
+    jint j_ori = -1; /* SCREEN_ORIENTATION_UNSPECIFIED */
+    LNV_UNUSED(w);
+    if (st == NULL || st->bridge == NULL || st->bridge->activity == NULL) return LNV_ERR_PRECONDITION;
+    act = st->bridge->activity;
+    switch (orientation) {
+    case LNV_ORIENTATION_UNSPECIFIED:      j_ori = -1; break;
+    case LNV_ORIENTATION_PORTRAIT:         j_ori = 1;  break;
+    case LNV_ORIENTATION_LANDSCAPE:        j_ori = 0;  break;
+    case LNV_ORIENTATION_SENSOR_PORTRAIT:  j_ori = 7;  break;
+    case LNV_ORIENTATION_SENSOR_LANDSCAPE: j_ori = 6;  break;
+    default: return LNV_ERR_INVALID_ARGUMENT;
+    }
+    env = lnv_and_jni_attach_(act->vm, &attached);
+    if (env == NULL) return lnv_platform_fail_(p, LNV_ERR_IO, "set_preferred_orientation: JNI attach failed");
+    cls = (*env)->GetObjectClass(env, act->javaGameActivity);
+    if (cls != NULL) {
+        mid = (*env)->GetMethodID(env, cls, "setRequestedOrientation", "(I)V");
+        if (mid != NULL) {
+            (*env)->CallVoidMethod(env, act->javaGameActivity, mid, j_ori);
+        }
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    if ((*env)->ExceptionCheck(env)) {
+        lnv_and_jni_clear_exc_(env);
+        if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+        return lnv_platform_fail_(p, LNV_ERR_IO, "set_preferred_orientation: Java exception");
+    }
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+    return LNV_OK;
+}
+
+static LnvResult lnv_and_trigger_haptic(LnvPlatform *p, LnvPlatformWindow *w, LnvHapticKind kind)
+{
+    LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
+    GameActivity *act;
+    bool attached = false;
+    JNIEnv *env;
+    jclass act_cls, vib_cls, ve_cls;
+    jmethodID get_svc, has_vib, create_one_shot, vibrate_eff;
+    jstring svc_name;
+    jobject vib, eff;
+    jlong ms = 12;
+    jint amp = 128;
+    LnvResult res = LNV_ERR_UNSUPPORTED;
+    LNV_UNUSED(w);
+    if (st == NULL || st->bridge == NULL || st->bridge->activity == NULL) return LNV_ERR_PRECONDITION;
+    if (!st->has_vibrator) return LNV_ERR_UNSUPPORTED;
+    act = st->bridge->activity;
+    switch (kind) {
+    case LNV_HAPTIC_SELECTION: ms = 8;  amp = 80;  break;
+    case LNV_HAPTIC_LIGHT:     ms = 12; amp = 100; break;
+    case LNV_HAPTIC_MEDIUM:    ms = 20; amp = 170; break;
+    case LNV_HAPTIC_HEAVY:     ms = 32; amp = 255; break;
+    case LNV_HAPTIC_SUCCESS:   ms = 18; amp = 160; break;
+    case LNV_HAPTIC_WARNING:   ms = 26; amp = 200; break;
+    case LNV_HAPTIC_ERROR:     ms = 40; amp = 255; break;
+    default: return LNV_ERR_INVALID_ARGUMENT;
+    }
+    env = lnv_and_jni_attach_(act->vm, &attached);
+    if (env == NULL) return lnv_platform_fail_(p, LNV_ERR_IO, "trigger_haptic: JNI attach failed");
+    act_cls = (*env)->GetObjectClass(env, act->javaGameActivity);
+    svc_name = (*env)->NewStringUTF(env, "vibrator");
+    get_svc = (act_cls != NULL) ? (*env)->GetMethodID(env, act_cls, "getSystemService",
+                                                      "(Ljava/lang/String;)Ljava/lang/Object;") : NULL;
+    vib = (get_svc != NULL && svc_name != NULL)
+              ? (*env)->CallObjectMethod(env, act->javaGameActivity, get_svc, svc_name)
+              : NULL;
+    if ((*env)->ExceptionCheck(env)) { lnv_and_jni_clear_exc_(env); vib = NULL; }
+    if (vib != NULL) {
+        vib_cls = (*env)->GetObjectClass(env, vib);
+        has_vib = (vib_cls != NULL) ? (*env)->GetMethodID(env, vib_cls, "hasVibrator", "()Z") : NULL;
+        if (has_vib != NULL && (*env)->CallBooleanMethod(env, vib, has_vib)) {
+            ve_cls = (*env)->FindClass(env, "android/os/VibrationEffect");
+            if (ve_cls != NULL) {
+                create_one_shot = (*env)->GetStaticMethodID(env, ve_cls, "createOneShot",
+                                                            "(JI)Landroid/os/VibrationEffect;");
+                vibrate_eff = (*env)->GetMethodID(env, vib_cls, "vibrate", "(Landroid/os/VibrationEffect;)V");
+                if (create_one_shot != NULL && vibrate_eff != NULL) {
+                    eff = (*env)->CallStaticObjectMethod(env, ve_cls, create_one_shot, ms, amp);
+                    if (eff != NULL && !(*env)->ExceptionCheck(env)) {
+                        (*env)->CallVoidMethod(env, vib, vibrate_eff, eff);
+                        if (!(*env)->ExceptionCheck(env)) res = LNV_OK;
+                        else lnv_and_jni_clear_exc_(env);
+                        (*env)->DeleteLocalRef(env, eff);
+                    } else {
+                        lnv_and_jni_clear_exc_(env);
+                    }
+                }
+                (*env)->DeleteLocalRef(env, ve_cls);
+            }
+        }
+        if (vib_cls != NULL) (*env)->DeleteLocalRef(env, vib_cls);
+        (*env)->DeleteLocalRef(env, vib);
+    }
+    if (svc_name != NULL) (*env)->DeleteLocalRef(env, svc_name);
+    if (act_cls != NULL) (*env)->DeleteLocalRef(env, act_cls);
+    lnv_and_jni_clear_exc_(env);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+    return res;
 }
 
 static void lnv_and_pump(LnvPlatform *p, int64_t timeout_ns)
@@ -1002,6 +1778,7 @@ static LnvResult lnv_and_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
                                   "lnv_platform_window_create: Android supports only one native window");
     }
     st->window = w;
+    st->insets_emitted = false;
     pthread_mutex_lock(&st->bridge->mu);
     st->cur_nw = st->bridge->native_window;
     st->pixel_w = st->bridge->pixel_w;
@@ -1024,6 +1801,7 @@ static void lnv_and_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
     LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
     if (st != NULL && st->window == w) {
         st->window = NULL;
+        st->insets_emitted = false;
         if (st->bridge != NULL) {
             pthread_mutex_lock(&st->bridge->mu);
             if (st->has_surface_pending_ack) {
@@ -1136,10 +1914,10 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     lnv_and_noop_ok_str,         /* window_set_title */
     NULL,                        /* window_set_size: UNSUPPORTED */
     lnv_and_window_show,
-    NULL,                        /* window_set_fullscreen: Part 2 */
-    NULL,                        /* window_set_text_input: Part 2 (GameTextInput) */
-    NULL,                        /* window_set_cursor: no-op OK in platform.c when NULL? wait: UNSUPPORTED */
-    NULL,                        /* clipboard_set_text: Part 2+ */
+    NULL,                        /* window_set_fullscreen */
+    lnv_and_set_text_input,      /* window_set_text_input (GameTextInput) */
+    NULL,                        /* window_set_cursor */
+    NULL,                        /* clipboard_set_text: Part 3+ */
     NULL,                        /* clipboard_get_text */
     NULL,                        /* show_file_dialog: SAF in later part */
     lnv_and_display_count,
@@ -1147,12 +1925,12 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     lnv_and_system_theme,
     NULL,                        /* window_set_hit_test */
     NULL,                        /* open_url */
-    NULL,                        /* window_minimize: Part 2 */
+    NULL,                        /* window_minimize */
     NULL,                        /* window_maximize */
     lnv_and_window_restore,
     lnv_and_window_is_maximized,
     NULL,                        /* window_set_a11y_get_object */
-    NULL,                        /* caps_ex: defaults false (updated after #349-#352 merge) */
+    lnv_and_caps_ex,             /* caps_ex (RFC-0025 §2.1) */
     NULL,                        /* window_get_position */
     NULL,                        /* window_set_position */
     NULL,                        /* window_set_min_size */
@@ -1173,7 +1951,11 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     NULL,                        /* preferred_locales: Part 3 (lnv_locale_android_jni_) */
     NULL,                        /* system_prefs: Part 3 (lnv_system_prefs_android_jni_) */
     NULL, NULL, NULL, NULL, NULL,/* tray */
-    NULL, NULL, NULL             /* outgoing drag-and-drop */
+    NULL, NULL, NULL,            /* outgoing drag-and-drop */
+    lnv_and_window_get_insets,
+    lnv_and_set_text_input_ex,
+    lnv_and_set_preferred_orientation,
+    lnv_and_trigger_haptic
 };
 
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
@@ -1191,6 +1973,7 @@ LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc
     if (st == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_create: out of memory");
     memset(st, 0, sizeof(*st));
     st->bridge = br;
+    st->has_vibrator = lnv_and_probe_has_vibrator_(act);
     pthread_mutex_lock(&br->mu);
     st->cur_nw = br->native_window;
     st->pixel_w = br->pixel_w;

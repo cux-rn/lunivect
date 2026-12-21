@@ -26,6 +26,7 @@ static void lnv_host_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     out->outgoing_dnd = p->host.start_drag != NULL;
     out->system_prefs = p->host.get_system_prefs != NULL;
     out->system_locale = p->host.get_preferred_locales != NULL;
+    out->multi_window = true;
 }
 
 static void lnv_host_pump(LnvPlatform *p, int64_t timeout_ns)
@@ -82,12 +83,33 @@ static LnvResult lnv_host_set_text_input(LnvPlatform *p, LnvPlatformWindow *w, b
 {
     LnvResult r;
     if (p->host.set_text_input == NULL) {
+        if (p->host.set_text_input_ex != NULL) {
+            LnvTextInputConfig cfg = lnv_text_input_config_default();
+            cfg.enabled = enabled;
+            cfg.caret_dip = caret;
+            lnv_platform_host_cb_enter_(p);
+            r = p->host.set_text_input_ex(p->host.user, w->id, &cfg);
+            lnv_platform_host_cb_leave_(p);
+            return r;
+        }
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_text_input: the host provides no set_text_input");
     }
     lnv_platform_host_cb_enter_(p);
     r = p->host.set_text_input(p->host.user, w->id, enabled, caret);
     lnv_platform_host_cb_leave_(p);
     return r;
+}
+
+static LnvResult lnv_host_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w, const LnvTextInputConfig *cfg)
+{
+    LnvResult r;
+    if (p->host.set_text_input_ex != NULL) {
+        lnv_platform_host_cb_enter_(p);
+        r = p->host.set_text_input_ex(p->host.user, w->id, cfg);
+        lnv_platform_host_cb_leave_(p);
+        return r;
+    }
+    return lnv_host_set_text_input(p, w, cfg->enabled, cfg->caret_dip);
 }
 
 static LnvResult lnv_host_update_text_input_area(LnvPlatform *p, LnvPlatformWindow *w, LnvRect caret)
@@ -517,6 +539,10 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     lnv_host_start_drag,
     lnv_host_cancel_drag,
     NULL,   /* cleanup_drag */
+    NULL,   /* window_get_insets: returns cached/zero insets */
+    lnv_host_set_text_input_ex,
+    NULL,   /* window_set_preferred_orientation */
+    NULL,   /* window_trigger_haptic */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

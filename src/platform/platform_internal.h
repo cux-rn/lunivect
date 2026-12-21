@@ -150,6 +150,12 @@ typedef struct LnvPlatformBackendIface {
                             LnvDragPayload_ *payload, bool *out_is_sync);
     LnvResult (*cancel_drag)(LnvPlatform *p, uint64_t drag_id);
     void (*cleanup_drag)(LnvPlatform *p, uint64_t drag_id);
+    /* Optional additions (RFC-0025 §4.2, §5.1, §8.5.1): mobile insets, extended IME, orientation, haptics. */
+    LnvResult (*window_get_insets)(const LnvPlatform *p, const LnvPlatformWindow *w, LnvWindowInsets *out_insets);
+    LnvResult (*window_set_text_input_ex)(LnvPlatform *p, LnvPlatformWindow *w, const LnvTextInputConfig *cfg);
+    LnvResult (*window_set_preferred_orientation)(LnvPlatform *p, LnvPlatformWindow *w,
+                                                  LnvScreenOrientation orientation);
+    LnvResult (*window_trigger_haptic)(LnvPlatform *p, LnvPlatformWindow *w, LnvHapticKind kind);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -175,6 +181,7 @@ struct LnvPlatformWindow {
     uint64_t text_input_epoch;
     int64_t text_input_started_ns;
     LnvRect last_caret_dip;
+    LnvWindowInsets insets;            /* cached safe-area/IME/gesture insets in DIP (RFC-0025 §4.2) */
     LnvNativeSurface surface;
     LnvSystemCursor cursor;
     LnvPlatformHitTestFn hit_test_fn;
@@ -318,6 +325,16 @@ bool lnv_platform_scale_ok_(float scale);
 int32_t lnv_platform_scaled_px_(int32_t dip, float scale);
 
 void lnv_platform_live_resize_(LnvPlatform *p, LnvPlatformWindow *w);
+
+/* Pure-C Android GameTextInput codec & mirror diff helpers (backend_android.c; testable on all hosts). */
+size_t lnv_and_mutf8_to_utf8_(const char *src, size_t src_len, char *dst, size_t dst_cap);
+size_t lnv_and_utf8_to_mutf8_(const char *src, size_t src_len, char *dst, size_t dst_cap);
+uint32_t lnv_and_utf16_to_utf8_offset_(const char *utf8, size_t utf8_len, int32_t utf16_idx);
+int32_t lnv_and_utf8_to_utf16_offset_(const char *utf8, size_t utf8_len, uint32_t utf8_off);
+void lnv_and_diff_mirror_(const char *old_utf8, size_t old_len,
+                          const char *new_utf8, size_t new_len,
+                          uint32_t *out_replace_start, uint32_t *out_replace_end,
+                          const char **out_ins_ptr, size_t *out_ins_len);
 
 /* ---- Raw input helpers (raw_input.c / raw_input_win32.c, RFC-0018) --------------------------- */
 /* Producer-only SPSC push (drop-newest on full, monotonic timestamp clamp, zero allocation). */

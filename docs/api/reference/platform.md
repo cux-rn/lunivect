@@ -175,6 +175,8 @@ typedef struct LnvPlatformHostServices {
      * LNV_EVENT_DRAG_OUT_COMPLETE (window_id == 0). */
     LnvResult (*start_drag)(void *user, uint32_t window_id, const LnvDragDesc *desc, uint64_t drag_id);
     LnvResult (*cancel_drag)(void *user, uint64_t drag_id);
+    /* Optional extended soft-keyboard text input hook (RFC-0025 §5.2; default NULL falls back to set_text_input). */
+    LnvResult (*set_text_input_ex)(void *user, uint32_t window_id, const LnvTextInputConfig *cfg);
 } LnvPlatformHostServices;
 ```
 
@@ -281,6 +283,12 @@ typedef struct LnvPlatformCapsEx {
     bool app_menu;                    /* native global application menu bar supported */
     bool system_prefs;                /* high-contrast / accent color / reduced-motion query supported */
     bool system_locale;               /* system locale query supported */
+    /* Tail additions (RFC-0025 §2.1; @stability experimental). */
+    bool multi_window;                /* desktop SDL3: true; Android / iOS: false (single native window) */
+    bool window_insets;               /* Android / iOS: true (safe-area / cutout / gesture / IME insets) */
+    bool haptics;                     /* true when trigger_haptic is supported on this platform/device */
+    bool orientation;                 /* true when set_preferred_orientation is supported */
+    bool back_intercept;              /* Android: true (system back & predictive back); desktop / iOS: false */
 } LnvPlatformCapsEx;
 ```
 
@@ -626,6 +634,129 @@ events and the system does not show a floating composition window. `caret` is th
 the composition caret with its height set to the full line height so the candidate window opens
 below the line without covering the composition text. Call again whenever the caret moves inside
 the composition string to update the candidate window position.
+
+#### `lnv_platform_window_set_text_input_ex`
+
+```c
+LNV_API LnvResult lnv_platform_window_set_text_input_ex(LnvPlatformWindow *window,
+                                                        const LnvTextInputConfig *cfg);
+```
+
+Extended text-input activation with soft-keyboard hints and nearby-cursor text mirror (RFC-0025 §5.1).
+Existing `lnv_platform_window_set_text_input` remains ABI-stable.
+@thread platform-thread
+@ownership Borrows `window` and `cfg` (including `cfg->mirror_utf8`) for the duration of the call.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (mirror_len > 4096),
+        LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+### Mobile Insets, Orientation & Haptics (RFC-0025 §4.2, §8.5.1, @stability experimental)
+
+#### `LnvWindowInsets`
+
+```c
+typedef struct LnvWindowInsets {
+    uint32_t size;           /* = sizeof(LnvWindowInsets) */
+    float    safe_left;
+    float    safe_top;
+    float    safe_right;
+    float    safe_bottom;
+    float    ime_left;
+    float    ime_top;
+    float    ime_right;
+    float    ime_bottom;
+    float    gesture_left;
+    float    gesture_right;
+    float    gesture_bottom;
+    bool     ime_visible;
+    uint8_t  _pad[3];
+} LnvWindowInsets;
+```
+
+Safe-area, soft-keyboard, and system-gesture insets for a window in DIP (RFC-0025 §4.2). @stability experimental
+
+#### `lnv_window_insets_default`
+
+```c
+LNV_INLINE LnvWindowInsets lnv_window_insets_default(void)
+;
+```
+
+Return default-initialized zeroed LnvWindowInsets. @stability experimental
+
+#### `lnv_platform_window_get_insets`
+
+```c
+LNV_API LnvResult lnv_platform_window_get_insets(const LnvPlatformWindow *window,
+                                                 LnvWindowInsets *out_insets);
+```
+
+Query current safe-area, soft-keyboard, and system-gesture insets for `window` (in DIP).
+On desktop backends without cutouts/IME/gesture overlays, all values are 0 and `ime_visible = false`.
+@thread platform-thread
+@ownership Borrows `window`; writes into caller-owned `out_insets` within `out_insets->size`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or size < sizeof(uint32_t)), or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `LnvScreenOrientation`
+
+```c
+typedef uint32_t LnvScreenOrientation;
+```
+
+Preferred screen orientation hint for mobile windows (RFC-0025 §8.5.1). @stability experimental
+
+```c
+#define LNV_ORIENTATION_UNSPECIFIED      0u
+#define LNV_ORIENTATION_PORTRAIT         1u
+#define LNV_ORIENTATION_LANDSCAPE        2u
+#define LNV_ORIENTATION_SENSOR_PORTRAIT  3u
+#define LNV_ORIENTATION_SENSOR_LANDSCAPE 4u
+```
+
+#### `LnvHapticKind`
+
+```c
+typedef uint32_t LnvHapticKind;
+```
+
+Tactile feedback impulse kind (RFC-0025 §8.5.1). @stability experimental
+
+```c
+#define LNV_HAPTIC_SELECTION 0u
+#define LNV_HAPTIC_LIGHT     1u
+#define LNV_HAPTIC_MEDIUM    2u
+#define LNV_HAPTIC_HEAVY     3u
+#define LNV_HAPTIC_SUCCESS   4u
+#define LNV_HAPTIC_WARNING   5u
+#define LNV_HAPTIC_ERROR     6u
+```
+
+#### `lnv_platform_window_set_preferred_orientation`
+
+```c
+LNV_API LnvResult lnv_platform_window_set_preferred_orientation(LnvPlatformWindow *window,
+                                                                LnvScreenOrientation orientation);
+```
+
+Request preferred screen orientation for `window` (Android / iOS).
+@thread platform-thread
+@ownership Borrows `window`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (desktop), or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_platform_window_trigger_haptic`
+
+```c
+LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
+                                                     LnvHapticKind kind);
+```
+
+Trigger a lightweight tactile feedback impulse on `window` (Android Vibrator / iOS UIFeedbackGenerator).
+@thread platform-thread
+@ownership Borrows `window`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (desktop / no haptic hardware), or LNV_ERR_WRONG_THREAD.
+@stability experimental
 
 #### `lnv_platform_window_set_cursor`
 
