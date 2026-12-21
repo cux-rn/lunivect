@@ -295,7 +295,7 @@ int main(int argc, char **argv)
         tgt.load = LNV_GPU_LOAD_CLEAR;
         tgt.clear_color = lnv_color8(12u, 14u, 22u, 255u);
         tgt.content_scale = 1.0f;
-        memset(&rstats, 0, sizeof(rstats));
+        rstats = lnv_render2d_stats_init();
 
         if (lnv_gpu_begin_frame(gpu, NULL) != LNV_OK ||
             lnv_render2d_begin(r2d, &tgt, &cv) != LNV_OK) {
