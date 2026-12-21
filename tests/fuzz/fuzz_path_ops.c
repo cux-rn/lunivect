@@ -401,7 +401,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                         if (in_out) abort();
                     }
                 } else {
-                    if (in_src && d > ad + pad) {
+                    if (in_src && d > max_out + pad) {
                         if (!in_out) abort();
                     } else if ((!in_src && d > pad) || (away_from_bevel && d < ad - pad)) {
                         if (in_out) abort();
