@@ -3780,7 +3780,10 @@ LnvResult lnv_path_measure_segment(const LnvPathMeasure *measure,
     bool need_move = true;
     LnvResult r;
 
-    if (measure == NULL || out_path == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (measure == NULL || out_path == NULL) {
+        if (out_path != NULL) po_out_fail_(out_path);
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
     /* Regardless of `append`, out_path->alloc must be NULL or match measure->alloc. */
     if (out_path->alloc != NULL && out_path->alloc != measure->alloc) {
         return LNV_ERR_INVALID_ARGUMENT;
@@ -3914,11 +3917,11 @@ LnvResult lnv_path_interpolate(const LnvAllocator *alloc,
     }
     r = po_out_reserve_(alloc, out_path, a->verb_count, a->point_count, false);
     if (r != LNV_OK) return r;
-    if (a->verb_count > 0u) memcpy(out_path->verbs, a->verbs, (size_t)a->verb_count * sizeof(LnvPathVerb));
+    if (a->verb_count > 0u) memmove(out_path->verbs, a->verbs, (size_t)a->verb_count * sizeof(LnvPathVerb));
     if (t == 0.0f) {
-        if (a->point_count > 0u) memcpy(out_path->points, a->points, (size_t)a->point_count * sizeof(LnvVec2));
+        if (a->point_count > 0u) memmove(out_path->points, a->points, (size_t)a->point_count * sizeof(LnvVec2));
     } else if (t == 1.0f) {
-        if (b->point_count > 0u) memcpy(out_path->points, b->points, (size_t)b->point_count * sizeof(LnvVec2));
+        if (b->point_count > 0u) memmove(out_path->points, b->points, (size_t)b->point_count * sizeof(LnvVec2));
     } else {
         double dt = (double)t;
         for (i = 0u; i < a->point_count; ++i) {
@@ -3941,6 +3944,18 @@ LnvResult lnv_path_interpolate(const LnvAllocator *alloc,
 }
 
 /* ==== Parametric shape generators ============================================================== */
+
+static LnvResult po_check_out_finite_(LnvPathOwned *out_path)
+{
+    uint32_t i;
+    for (i = 0u; i < out_path->point_count; ++i) {
+        if (!isfinite(out_path->points[i].x) || !isfinite(out_path->points[i].y)) {
+            po_out_fail_(out_path);
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
+    }
+    return LNV_OK;
+}
 
 static LnvResult po_emit_rounded_polygon_(const LnvAllocator *alloc,
                                           const PoD2_ *verts,
@@ -4059,7 +4074,7 @@ LnvResult lnv_path_make_polygon(const LnvAllocator *alloc,
     }
     r = po_emit_rounded_polygon_(alloc, verts, desc->sides, (double)desc->corner_radius, out_path);
     if (verts != stack_verts) lnv_free(alloc, verts, heap_bytes, LNV_ALIGNOF(PoD2_));
-    return r;
+    return (r == LNV_OK) ? po_check_out_finite_(out_path) : r;
 }
 
 LnvResult lnv_path_make_star(const LnvAllocator *alloc,
@@ -4104,7 +4119,7 @@ LnvResult lnv_path_make_star(const LnvAllocator *alloc,
     }
     r = po_emit_rounded_polygon_(alloc, verts, n, (double)desc->corner_radius, out_path);
     if (verts != stack_verts) lnv_free(alloc, verts, heap_bytes, LNV_ALIGNOF(PoD2_));
-    return r;
+    return (r == LNV_OK) ? po_check_out_finite_(out_path) : r;
 }
 
 static LnvResult po_emit_arc_cubics_(const LnvAllocator *alloc,
@@ -4187,7 +4202,8 @@ LnvResult lnv_path_make_arc(const LnvAllocator *alloc,
     if (r != LNV_OK) return r;
 
     if (!desc->closed_sector) {
-        return po_emit_arc_cubics_(alloc, out_path, c, (double)desc->radius, start, sweep, true);
+        r = po_emit_arc_cubics_(alloc, out_path, c, (double)desc->radius, start, sweep, true);
+        return (r == LNV_OK) ? po_check_out_finite_(out_path) : r;
     }
 
     if (fabs(sweep) >= PO_TWO_PI_ - 1e-6) {
@@ -4202,7 +4218,7 @@ LnvResult lnv_path_make_arc(const LnvAllocator *alloc,
             r = po_out_push_verb_(alloc, out_path, LNV_PATH_CLOSE, NULL, 0u);
             if (r != LNV_OK) return r;
         }
-        return LNV_OK;
+        return po_check_out_finite_(out_path);
     }
 
     /* Closed pie or donut wedge: normalize outer arc CW in y-down (+sweep). */
@@ -4220,5 +4236,6 @@ LnvResult lnv_path_make_arc(const LnvAllocator *alloc,
         r = po_out_push_verb_(alloc, out_path, LNV_PATH_LINE_TO, &cv, 1u);
         if (r != LNV_OK) return r;
     }
-    return po_out_push_verb_(alloc, out_path, LNV_PATH_CLOSE, NULL, 0u);
+    r = po_out_push_verb_(alloc, out_path, LNV_PATH_CLOSE, NULL, 0u);
+    return (r == LNV_OK) ? po_check_out_finite_(out_path) : r;
 }

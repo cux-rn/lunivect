@@ -420,12 +420,12 @@ static void test_path_ops_offset_and_collapse(void)
         }
     }
 
-    /* Shrink by 10 -> 80x80 inner square (area = 6400). */
+    /* Shrink by 10 -> 80x80 inner square (area = 6400) within +/-tolerance. */
     LNV_CHECK_OK(lnv_path_offset(&ca.iface, &sq, LNV_FILL_NONZERO, -10.0f, LNV_STROKE_JOIN_MITER, 4.0f, 0.25f, &out));
     LNV_CHECK(fabs(po_signed_area_contour_(&out, 0u) - 6400.0) < 10.0);
     for (i = 0u; i < out.point_count; ++i) {
         double d = po_ref_min_dist_(in_segs, in_n, out.points[i].x, out.points[i].y);
-        LNV_CHECK(fabs(d - 10.0) <= 0.5);
+        LNV_CHECK(fabs(d - 10.0) <= 0.25 + 1e-3);
     }
 
     /* Excessive inward offset collapses cleanly to empty. */
@@ -676,6 +676,28 @@ static void test_path_ops_stroke_to_outline(void)
         LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, -3.0, -3.0));
     }
 
+    /* Sharp corner stroke joins: MITER extends past bevel; low miter_limit falls back to bevel. */
+    {
+        static const LnvPathVerb cv[] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO};
+        static const LnvVec2 cp[] = {{0.0f, 0.0f}, {50.0f, 0.0f}, {0.0f, 12.0f}};
+        LnvPathData cd = {cv, 3u, cp, 3u};
+        sd = lnv_path_stroke_desc_default();
+        sd.width = 20.0f;
+        sd.cap = LNV_STROKE_CAP_BUTT;
+        sd.join = LNV_STROKE_JOIN_MITER;
+        sd.miter_limit = 12.0f;
+        LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &cd, &sd, &out));
+        od = lnv_path_owned_data(&out);
+        ns = po_ref_flatten_segs_(&od, segs, 512u);
+        LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 75.0, 2.0));
+
+        sd.miter_limit = 2.0f;
+        LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &cd, &sd, &out));
+        od = lnv_path_owned_data(&out);
+        ns = po_ref_flatten_segs_(&od, segs, 512u);
+        LNV_CHECK(!po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 75.0, 2.0));
+    }
+
     lnv_path_owned_free(&out);
     LNV_CHECK_EQ_U64(po_cnt_load_(&ca.live_bytes), 0u);
 }
@@ -864,6 +886,11 @@ static void test_path_ops_measure_and_segment(void)
     lnv_thread_join(t2);
     LNV_CHECK_EQ_INT(mt.failed, 0);
 
+    /* lnv_path_measure_segment(NULL, ...) resets out_path to empty. */
+    LNV_CHECK_OK(lnv_path_measure_segment(m, 0.0f, 10.0f, false, &out));
+    LNV_CHECK_EQ_INT(lnv_path_measure_segment(NULL, 0.0f, 10.0f, false, &out), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(out.verbs == NULL && out.verb_count == 0u && out.alloc == NULL);
+
     /* Empty path measure returns 0 length and unit tangent (1, 0). */
     lnv_path_measure_destroy(m);
     m = NULL;
@@ -900,17 +927,23 @@ static void test_path_ops_interpolate_and_zero_alloc(void)
     po_cnt_init_(&ca);
 
     LNV_CHECK_OK(lnv_path_interpolate(&ca.iface, &da, &db, 0.0f, &out));
-    LNV_CHECK(out.points[0].x == 0.0f);
-    LNV_CHECK(out.points[1].y == 20.0f);
+    LNV_CHECK_EQ_U64((uint64_t)out.point_count, (uint64_t)da.point_count);
+    LNV_CHECK(memcmp(out.points, pa, sizeof(pa)) == 0);
 
-    /* Steady-state second call allocates zero times. */
+    /* Steady-state second call allocates zero times; t = 1 matches b bit-for-bit. */
     a0 = po_cnt_load_(&ca.alloc_count);
     r0 = po_cnt_load_(&ca.realloc_count);
     LNV_CHECK_OK(lnv_path_interpolate(&ca.iface, &da, &db, 1.0f, &out));
     LNV_CHECK_EQ_U64(po_cnt_load_(&ca.alloc_count), a0);
     LNV_CHECK_EQ_U64(po_cnt_load_(&ca.realloc_count), r0);
-    LNV_CHECK(out.points[0].x == 100.0f);
-    LNV_CHECK(out.points[1].y == 100.0f);
+    LNV_CHECK(memcmp(out.points, pb, sizeof(pb)) == 0);
+
+    /* In-place aliasing (a == view of out) is safe via memmove when capacity suffices. */
+    {
+        LnvPathData view = lnv_path_owned_data(&out);
+        LNV_CHECK_OK(lnv_path_interpolate(&ca.iface, &view, &view, 0.0f, &out));
+        LNV_CHECK(memcmp(out.points, pb, sizeof(pb)) == 0);
+    }
 
     /* Extrapolation t = 1.5 and t = -0.5. */
     LNV_CHECK_OK(lnv_path_interpolate(&ca.iface, &da, &db, 1.5f, &out));
@@ -982,6 +1015,114 @@ static void test_path_ops_parametric_shapes_and_validation(void)
         if (out.verbs[i] == LNV_PATH_CLOSE) close_n++;
     }
     LNV_CHECK_EQ_U64((uint64_t)close_n, 2u);
+
+    /* Parametric winding sign, non-finite LIMIT_EXCEEDED, allocator mismatch, and verb limit. */
+    {
+        PoCntAlloc_ cb;
+        LnvPathOwned other = lnv_path_owned_default();
+        LnvPathPolygonDesc pd2 = lnv_path_polygon_desc_default();
+        LnvPathArcDesc ad2 = lnv_path_arc_desc_default();
+        LnvPathStarDesc sd2 = lnv_path_star_desc_default();
+        LnvPathStrokeDesc strd = lnv_path_stroke_desc_default();
+        LnvPathData empty = {NULL, 0u, NULL, 0u};
+        PoSeg_ segs[256];
+        uint32_t ns;
+        double a0, a1;
+        static const LnvPathVerb sq_v[] = {
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE
+        };
+        static const LnvVec2 sq_p[] = {{0, 0}, {10, 0}, {10, 10}, {0, 10}};
+        LnvPathData sqd = {sq_v, 5u, sq_p, 4u};
+        po_cnt_init_(&cb);
+
+        pd2.radius = 50.0f; pd2.sides = 6u;
+        LNV_CHECK_OK(lnv_path_make_polygon(&ca.iface, &pd2, &out));
+        LNV_CHECK(po_signed_area_contour_(&out, 0u) > 0.0);
+
+        ad2.radius = 40.0f; ad2.inner_radius = 20.0f;
+        ad2.sweep_angle_rad = (float)(2.0 * PO_TEST_PI);
+        ad2.closed_sector = true;
+        LNV_CHECK_OK(lnv_path_make_arc(&ca.iface, &ad2, &out));
+        od = lnv_path_owned_data(&out);
+        ns = po_ref_flatten_segs_(&od, segs, 256u);
+        LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 30.0, 0.0));
+        LNV_CHECK(!po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 0.0, 0.0));
+        {
+            uint32_t vi, pi = 0u, cur_c = 0u;
+            double cx = 0.0, cy = 0.0, sx = 0.0, sy = 0.0, areas[2] = {0.0, 0.0};
+            for (vi = 0u; vi < od.verb_count; ++vi) {
+                LnvPathVerb v = od.verbs[vi];
+                if (v == LNV_PATH_MOVE_TO) {
+                    cx = sx = od.points[pi].x; cy = sy = od.points[pi].y; pi++;
+                } else if (v == LNV_PATH_CUBIC_TO) {
+                    double x1 = od.points[pi].x, y1 = od.points[pi].y;
+                    double x2 = od.points[pi + 1u].x, y2 = od.points[pi + 1u].y;
+                    double x3 = od.points[pi + 2u].x, y3 = od.points[pi + 2u].y;
+                    double px = cx, py = cy;
+                    int k;
+                    for (k = 1; k <= 16; ++k) {
+                        double t = (double)k / 16.0, u = 1.0 - t;
+                        double nx = u * u * u * cx + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x3;
+                        double ny = u * u * u * cy + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y3;
+                        if (cur_c < 2u) areas[cur_c] += px * ny - nx * py;
+                        px = nx; py = ny;
+                    }
+                    cx = x3; cy = y3; pi += 3u;
+                } else if (v == LNV_PATH_CLOSE) {
+                    if (cur_c < 2u) areas[cur_c] += cx * sy - sx * cy;
+                    cur_c++;
+                }
+            }
+            a0 = 0.5 * areas[0];
+            a1 = 0.5 * areas[1];
+            LNV_CHECK(a0 > 0.0 && a1 < 0.0);
+        }
+
+        pd2 = lnv_path_polygon_desc_default();
+        pd2.center.x = FLT_MAX; pd2.radius = FLT_MAX * 0.5f; pd2.sides = 4u;
+        LNV_CHECK_EQ_INT(lnv_path_make_polygon(&ca.iface, &pd2, &out), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(out.verbs == NULL && out.verb_count == 0u && out.alloc == NULL);
+
+        sd2 = lnv_path_star_desc_default();
+        sd2.center.x = FLT_MAX; sd2.outer_radius = FLT_MAX * 0.5f; sd2.inner_radius = 1.0f; sd2.points = 5u;
+        LNV_CHECK_EQ_INT(lnv_path_make_star(&ca.iface, &sd2, &out), LNV_ERR_LIMIT_EXCEEDED);
+
+        ad2 = lnv_path_arc_desc_default();
+        ad2.center.x = FLT_MAX; ad2.radius = FLT_MAX * 0.5f; ad2.sweep_angle_rad = 1.0f;
+        LNV_CHECK_EQ_INT(lnv_path_make_arc(&ca.iface, &ad2, &out), LNV_ERR_LIMIT_EXCEEDED);
+
+        LNV_CHECK_OK(lnv_path_make_polygon(&cb.iface, &pd, &other));
+        LNV_CHECK_EQ_INT(lnv_path_boolean(&ca.iface, &sqd, LNV_FILL_NONZERO, &empty, LNV_FILL_NONZERO,
+                                          LNV_PATH_BOOL_UNION, 0.25f, &other), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_path_offset(&ca.iface, &sqd, LNV_FILL_NONZERO, 1.0f, LNV_STROKE_JOIN_ROUND,
+                                         4.0f, 0.25f, &other), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_path_stroke_to_outline(&ca.iface, &sqd, &strd, &other), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_path_simplify(&ca.iface, &sqd, 0.5f, &other), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_path_interpolate(&ca.iface, &sqd, &sqd, 0.5f, &other), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_path_make_polygon(&ca.iface, &pd, &other), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_path_make_star(&ca.iface, &sd, &other), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_path_make_arc(&ca.iface, &ad, &other), LNV_ERR_INVALID_ARGUMENT);
+        lnv_path_owned_free(&other);
+
+        {
+            uint32_t over_n = LNV_PATH_OPS_MAX_VERBS + 1u;
+            LnvPathVerb *ov = (LnvPathVerb *)malloc((size_t)over_n * sizeof(LnvPathVerb));
+            LnvVec2 *op = (LnvVec2 *)calloc((size_t)over_n, sizeof(LnvVec2));
+            if (ov != NULL && op != NULL) {
+                LnvPathData overd;
+                ov[0] = LNV_PATH_MOVE_TO;
+                memset(ov + 1u, LNV_PATH_LINE_TO, (size_t)(over_n - 1u));
+                overd.verbs = ov; overd.verb_count = over_n;
+                overd.points = op; overd.point_count = over_n;
+                LNV_CHECK_EQ_INT(lnv_path_boolean(&ca.iface, &overd, LNV_FILL_NONZERO, &empty,
+                                                  LNV_FILL_NONZERO, LNV_PATH_BOOL_UNION, 0.25f, &out),
+                                 LNV_ERR_LIMIT_EXCEEDED);
+            }
+            free(ov);
+            free(op);
+        }
+        LNV_CHECK_EQ_U64(po_cnt_load_(&cb.live_bytes), 0u);
+    }
 
     /* Null / empty free safety. */
     lnv_path_owned_free(NULL);
