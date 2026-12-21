@@ -52,7 +52,7 @@ jobs:
       - name: Install build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build cmake libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libvulkan-dev pkg-config binutils
+          sudo apt-get install -y --no-install-recommends ninja-build cmake libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libasound2-dev libpulse-dev libdbus-1-dev libibus-1.0-dev libudev-dev libvulkan-dev libfontconfig-dev pkg-config binutils
       - name: Build 3 reference configs and collect nm breakdowns
         run: |
           mkdir -p perf-out
