@@ -2462,6 +2462,107 @@ static void test_r3d_pr330_shadow_only_budget_and_no_light(void)
     r3d_fx_destroy_(&f);
 }
 
+/* KI-298 regression: same-frame burst()+step(dt) must integrate dt identically on GPU compute and CPU paths. */
+static void test_r3d_particles_same_frame_burst_step_parity(void)
+{
+    LnvGpuBackend backends[5];
+    uint32_t nb = r3d_list_backends_(backends);
+    uint32_t b, ran = 0u;
+
+    for (b = 0u; b < nb; ++b) {
+        R3dFx_ f;
+        LnvR3dCaps caps = lnv_r3d_caps_init();
+        LnvGpuTexture rt;
+        LnvR3dParticleDesc pd;
+        LnvR3dParticleSystem ps_gpu = {0}, ps_cpu = {0};
+        LnvR3dCamera cam = r3d_front_camera_(4.0f);
+        LnvR3dTarget tgt = lnv_r3d_target_init();
+        LnvMat4 ident = lnv_mat4_identity();
+        uint8_t px_gpu[64u * 64u * 4u];
+        uint8_t px_cpu[64u * 64u * 4u];
+        uint32_t left_gpu = 0u, right_gpu = 0u, left_cpu = 0u, right_cpu = 0u;
+        uint32_t max_diff = 0u, i;
+
+        if (!r3d_fx_init_(&f, backends[b], NULL)) continue;
+        LNV_CHECK_OK(lnv_r3d_caps(f.r3d, &caps));
+        if (!caps.gpu_particles_compute) {
+            r3d_fx_destroy_(&f);
+            continue;
+        }
+        ran++;
+
+        rt = r3d_make_rt_(f.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
+        tgt.color_texture = rt;
+        tgt.clear_color.r = 0.0f; tgt.clear_color.g = 0.0f; tgt.clear_color.b = 0.0f; tgt.clear_color.a = 1.0f;
+
+        pd = lnv_r3d_particle_desc_init();
+        pd.max_particles = 16u;
+        pd.blend = LNV_R3D_PARTICLE_BLEND_ADDITIVE;
+        pd.emit_rate = 0.0f;
+        pd.lifetime_min = 1.0f;
+        pd.lifetime_max = 1.0f;
+        pd.size_start = 0.7f;
+        pd.size_end = 0.35f;
+        pd.color_start.r = 1.0f; pd.color_start.g = 0.2f; pd.color_start.b = 0.1f; pd.color_start.a = 1.0f;
+        pd.color_end.r = 0.1f; pd.color_end.g = 1.0f; pd.color_end.b = 0.2f; pd.color_end.a = 1.0f;
+        pd.gravity = lnv_vec3(0.0f, -0.5f, 0.0f);
+        pd.initial_velocity_min = lnv_vec3(2.2f, 0.4f, 0.0f);
+        pd.initial_velocity_max = lnv_vec3(2.2f, 0.4f, 0.0f);
+
+        pd.prefer_gpu_compute = true;
+        LNV_REQUIRE(lnv_r3d_particles_create(f.r3d, &pd, &ps_gpu) == LNV_OK);
+        pd.prefer_gpu_compute = false;
+        LNV_REQUIRE(lnv_r3d_particles_create(f.r3d, &pd, &ps_cpu) == LNV_OK);
+
+        LNV_CHECK_OK(lnv_r3d_particles_burst(f.r3d, ps_gpu, 8u));
+        LNV_CHECK_OK(lnv_r3d_particles_step(f.r3d, ps_gpu, 0.45f));
+        {
+            LnvR3dFrame *frame = NULL;
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_r3d_begin(f.r3d, &tgt, &cam, &frame) == LNV_OK);
+            lnv_r3d_frame_draw_particles(frame, ps_gpu, &ident);
+            LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        }
+        r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px_gpu);
+
+        LNV_CHECK_OK(lnv_r3d_particles_burst(f.r3d, ps_cpu, 8u));
+        LNV_CHECK_OK(lnv_r3d_particles_step(f.r3d, ps_cpu, 0.45f));
+        {
+            LnvR3dFrame *frame = NULL;
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_r3d_begin(f.r3d, &tgt, &cam, &frame) == LNV_OK);
+            lnv_r3d_frame_draw_particles(frame, ps_cpu, &ident);
+            LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        }
+        r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px_cpu);
+
+        for (i = 0u; i < 64u * 64u; ++i) {
+            uint32_t x = i % 64u;
+            uint32_t cg = (uint32_t)px_gpu[i * 4u + 0u] + (uint32_t)px_gpu[i * 4u + 1u];
+            uint32_t cc = (uint32_t)px_cpu[i * 4u + 0u] + (uint32_t)px_cpu[i * 4u + 1u];
+            uint32_t c;
+            if (x < 32u) { left_gpu += cg; left_cpu += cc; }
+            else         { right_gpu += cg; right_cpu += cc; }
+            for (c = 0u; c < 4u; ++c) {
+                int d = (int)px_gpu[i * 4u + c] - (int)px_cpu[i * 4u + c];
+                uint32_t ad = (uint32_t)(d < 0 ? -d : d);
+                if (ad > max_diff) max_diff = ad;
+            }
+        }
+        LNV_CHECK(right_gpu > left_gpu + 4000u);
+        LNV_CHECK(right_cpu > left_cpu + 4000u);
+        LNV_CHECK(max_diff <= 2u);
+
+        lnv_r3d_particles_destroy(f.r3d, ps_cpu);
+        lnv_r3d_particles_destroy(f.r3d, ps_gpu);
+        lnv_gpu_texture_destroy(f.dev, rt);
+        r3d_fx_destroy_(&f);
+    }
+    LNV_CHECK(ran > 0u);
+}
+
 LNV_TEST_SUITE(render3d) = {
     {"render3d.math_and_camera", test_r3d_math_and_camera},
     {"render3d.caps_and_contracts", test_r3d_caps_and_contracts},
@@ -2478,6 +2579,7 @@ LNV_TEST_SUITE(render3d) = {
     {"render3d.skinning_and_morph_targets", test_r3d_skinning_and_morph_targets},
     {"render3d.postprocess_bloom_and_aa", test_r3d_postprocess_bloom_and_aa},
     {"render3d.particles_gpu_and_cpu", test_r3d_particles_gpu_and_cpu},
+    {"render3d.particles_same_frame_burst_step_parity", test_r3d_particles_same_frame_burst_step_parity},
     {"render3d.custom_shaders", test_r3d_custom_shaders},
     {"render3d.batch3_fixes", test_r3d_batch3_fixes},
     {"render3d.pr330_shadow_only_budget_and_no_light", test_r3d_pr330_shadow_only_budget_and_no_light},

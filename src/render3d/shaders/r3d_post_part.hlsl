@@ -202,23 +202,24 @@ void cs_particle_step(uint3 tid_v : SV_DispatchThreadID)
         vel_life = asfloat(part_rw.Load4(boff + 16u));
         col = asfloat(part_rw.Load4(boff + 32u));
         size_seed = asfloat(part_rw.Load4(boff + 48u));
+    }
 
-        if (pos_age.w >= 0.0 && vel_life.w > 0.0)
+    // Integrate newly spawned particles in the same step so burst()+step(dt) matches CPU semantics (KI-298).
+    float dt = max(pstep0.x, 0.0);
+    if (dt > 0.0 && pos_age.w >= 0.0 && vel_life.w > 0.0)
+    {
+        pos_age.w += dt;
+        if (pos_age.w >= vel_life.w)
         {
-            float dt = max(pstep0.x, 0.0);
-            pos_age.w += dt;
-            if (pos_age.w >= vel_life.w)
-            {
-                pos_age.w = -1.0;
-            }
-            else
-            {
-                vel_life.xyz += pgravity.xyz * dt;
-                pos_age.xyz += vel_life.xyz * dt;
-                float t = saturate(pos_age.w / vel_life.w);
-                col = lerp(pcol_start, pcol_end, t);
-                size_seed.x = lerp(pstep1.w, pstep2.x, t);
-            }
+            pos_age.w = -1.0;
+        }
+        else
+        {
+            vel_life.xyz += pgravity.xyz * dt;
+            pos_age.xyz += vel_life.xyz * dt;
+            float t = saturate(pos_age.w / vel_life.w);
+            col = lerp(pcol_start, pcol_end, t);
+            size_seed.x = lerp(pstep1.w, pstep2.x, t);
         }
     }
 
