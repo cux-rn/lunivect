@@ -85,7 +85,10 @@ LnvResult lnv_cond_init(LnvCondVar *cond)
     pthread_condattr_t attr;
     int rc;
     if (pthread_condattr_init(&attr) != 0) return LNV_ERR_OUT_OF_MEMORY;
-    (void)pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);   /* timeouts immune to wall-clock changes */
+    if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) != 0) {
+        (void)pthread_condattr_destroy(&attr);
+        return LNV_ERR_UNSUPPORTED;
+    }
     rc = pthread_cond_init(LNV_PC_(cond), &attr);
     (void)pthread_condattr_destroy(&attr);
     return rc == 0 ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;

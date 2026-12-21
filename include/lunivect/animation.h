@@ -25,7 +25,7 @@ typedef struct LnvAnim {
     uint64_t id;
 } LnvAnim;
 
-LNV_INLINE bool lnv_anim_is_valid(LnvAnim a) { return a.id != 0u; }
+LNV_INLINE bool lnv_anim_is_null(LnvAnim a) { return a.id == 0u; }
 
 /* ==== Easing Curves ====================================================== */
 
@@ -374,6 +374,15 @@ typedef struct LnvAnimDriverDesc {
     uint32_t flags;            /* reserved; must be 0 */
 } LnvAnimDriverDesc;
 
+LNV_INLINE LnvAnimDriverDesc lnv_anim_driver_desc_default(void)
+{
+    LnvAnimDriverDesc d;
+    d.size = (uint32_t)sizeof(LnvAnimDriverDesc);
+    d.initial_capacity = 0u;
+    d.flags = 0u;
+    return d;
+}
+
 /**
  * Create an animation driver belonging to `ctx`'s owner thread.
  * @param desc NULL = defaults.
@@ -446,6 +455,45 @@ typedef struct LnvAnimDesc {
     LnvAnimCallbackFn on_cancel;    /* called once on transition to CANCELLED */
     void *user;                     /* borrowed until anim is destroyed/cancelled/auto-destroyed */
 } LnvAnimDesc;
+
+LNV_INLINE LnvAnimDesc lnv_anim_desc_default(void)
+{
+    LnvAnimDesc d;
+    d.size = (uint32_t)sizeof(LnvAnimDesc);
+    d.clock = 0u;
+    d.flags = 0u;
+    d.from = lnv_anim_value_f32(0.0f);
+    d.to = lnv_anim_value_f32(0.0f);
+    d.keyframes = NULL;
+    d.keyframe_count = 0u;
+    d.color_space = 0u;
+    d.delay_ns = 0;
+    d.duration_ns = 0;
+    d.start_time_ns = 0;
+    d.easing = lnv_easing_preset(LNV_EASE_LINEAR);
+    d.repeat_count = 0u;
+    d.direction = 0u;
+    d.fill_mode = 0u;
+    d.speed = 0.0f;
+    d.spring.mass = 0.0f;
+    d.spring.stiffness = 0.0f;
+    d.spring.damping = 0.0f;
+    d.spring.rest_delta = 0.0f;
+    d.spring.rest_velocity = 0.0f;
+    d.initial_velocity[0] = 0.0f;
+    d.initial_velocity[1] = 0.0f;
+    d.initial_velocity[2] = 0.0f;
+    d.initial_velocity[3] = 0.0f;
+    d.initial_velocity[4] = 0.0f;
+    d.initial_velocity[5] = 0.0f;
+    d.target_id = 0u;
+    d.prop_id = 0u;
+    d.on_update = NULL;
+    d.on_complete = NULL;
+    d.on_cancel = NULL;
+    d.user = NULL;
+    return d;
+}
 
 /**
  * Create an animation in `driver`. Starts immediately (RUNNING or DELAYED) unless
@@ -621,7 +669,7 @@ typedef struct LnvTimeline {
     uint64_t id;
 } LnvTimeline;
 
-LNV_INLINE bool lnv_timeline_is_valid(LnvTimeline tl) { return tl.id != 0u; }
+LNV_INLINE bool lnv_timeline_is_null(LnvTimeline tl) { return tl.id == 0u; }
 
 #define LNV_TIMELINE_GROUP_ROOT           0u
 #define LNV_TIMELINE_DURATION_INFINITE    INT64_MAX
@@ -650,6 +698,20 @@ typedef struct LnvStoryboardBuilderDesc {
     uint32_t flags;                    /* reserved; must be 0 */
 } LnvStoryboardBuilderDesc;
 
+LNV_INLINE LnvStoryboardBuilderDesc lnv_storyboard_builder_desc_default(void)
+{
+    LnvStoryboardBuilderDesc d;
+    d.size = (uint32_t)sizeof(LnvStoryboardBuilderDesc);
+    d.root_kind = LNV_TIMELINE_GROUP_PARALLEL;
+    d.root_min_duration_ns = 0;
+    d.root_repeat_count = 0u;
+    d.root_direction = 0u;
+    d.root_fill_mode = 0u;
+    d.root_speed = 0.0f;
+    d.flags = 0u;
+    return d;
+}
+
 typedef struct LnvTimelineGroupDesc {
     uint32_t size;                     /* = sizeof(LnvTimelineGroupDesc) */
     uint32_t parent_group;             /* parent group ID (LNV_TIMELINE_GROUP_ROOT = 0) */
@@ -662,6 +724,22 @@ typedef struct LnvTimelineGroupDesc {
     float speed;                       /* 0.0f -> 1.0f; must be finite and > 0 */
     uint32_t flags;                    /* reserved; must be 0 */
 } LnvTimelineGroupDesc;
+
+LNV_INLINE LnvTimelineGroupDesc lnv_timeline_group_desc_default(void)
+{
+    LnvTimelineGroupDesc d;
+    d.size = (uint32_t)sizeof(LnvTimelineGroupDesc);
+    d.parent_group = 0u;
+    d.kind = LNV_TIMELINE_GROUP_PARALLEL;
+    d.offset_ns = 0;
+    d.min_duration_ns = 0;
+    d.repeat_count = 0u;
+    d.direction = 0u;
+    d.fill_mode = 0u;
+    d.speed = 0.0f;
+    d.flags = 0u;
+    return d;
+}
 
 typedef struct LnvTimelineTrackDesc {
     uint32_t size;                     /* = sizeof(LnvTimelineTrackDesc) */
@@ -690,6 +768,29 @@ typedef struct LnvTimelineTrackDesc {
     uint32_t flags;                    /* reserved; must be 0 */
 } LnvTimelineTrackDesc;
 
+LNV_INLINE LnvTimelineTrackDesc lnv_timeline_track_desc_default(void)
+{
+    LnvTimelineTrackDesc d;
+    d.size = (uint32_t)sizeof(LnvTimelineTrackDesc);
+    d.parent_group = 0u;
+    d.target_slot = 0u;
+    d.prop_id = 0u;
+    d.from = lnv_anim_value_f32(0.0f);
+    d.to = lnv_anim_value_f32(0.0f);
+    d.keyframes = NULL;
+    d.keyframe_count = 0u;
+    d.color_space = 0u;
+    d.offset_ns = 0;
+    d.duration_ns = 0;
+    d.easing = lnv_easing_preset(LNV_EASE_LINEAR);
+    d.repeat_count = 0u;
+    d.direction = 0u;
+    d.fill_mode = 0u;
+    d.speed = 0.0f;
+    d.flags = 0u;
+    return d;
+}
+
 typedef struct LnvTimelineMarkerDesc {
     uint32_t size;                     /* = sizeof(LnvTimelineMarkerDesc) */
     uint32_t parent_group;             /* group whose single-iteration local time this marker sits on */
@@ -698,6 +799,18 @@ typedef struct LnvTimelineMarkerDesc {
     const char *name;                  /* optional UTF-8 name (<= 128 bytes); copied on add; NULL -> "" */
     uint64_t payload;                  /* opaque caller payload (e.g. lyric/cue index) */
 } LnvTimelineMarkerDesc;
+
+LNV_INLINE LnvTimelineMarkerDesc lnv_timeline_marker_desc_default(void)
+{
+    LnvTimelineMarkerDesc d;
+    d.size = (uint32_t)sizeof(LnvTimelineMarkerDesc);
+    d.parent_group = 0u;
+    d.time_ns = 0;
+    d.marker_id = 0u;
+    d.name = NULL;
+    d.payload = 0u;
+    return d;
+}
 
 /**
  * Create a mutable storyboard builder associated with `ctx`.
@@ -920,6 +1033,26 @@ typedef struct LnvTimelineDesc {
     LnvTimelineStateFn on_cancel;       /* called once on transition to CANCELLED */
     void *user;                         /* borrowed until timeline is destroyed/cancelled/auto-destroyed */
 } LnvTimelineDesc;
+
+LNV_INLINE LnvTimelineDesc lnv_timeline_desc_default(void)
+{
+    LnvTimelineDesc d;
+    d.size = (uint32_t)sizeof(LnvTimelineDesc);
+    d.clock = 0u;
+    d.flags = 0u;
+    d.delay_ns = 0;
+    d.start_time_ns = 0;
+    d.speed = 0.0f;
+    d.target_ids = NULL;
+    d.target_id_count = 0u;
+    d.default_target_id = 0u;
+    d.on_track_update = NULL;
+    d.on_marker = NULL;
+    d.on_complete = NULL;
+    d.on_cancel = NULL;
+    d.user = NULL;
+    return d;
+}
 
 typedef uint32_t LnvTimelineSeekMode;
 #define LNV_TIMELINE_SEEK_SUPPRESS_MARKERS    0u /* default: jump without firing skipped markers */

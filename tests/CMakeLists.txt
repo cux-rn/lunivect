@@ -28,7 +28,9 @@ add_executable(lnv_unit_tests
     unit/test_rfc0021_deprecated.c
     unit/test_rfc0021_compat.c
     unit/test_pak.c
-    unit/test_jobs.c)
+    unit/test_jobs.c
+    unit/test_undo.c
+    unit/test_fx01_core.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
 if(WIN32)
@@ -37,7 +39,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo fx01)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
@@ -164,6 +166,13 @@ if(TARGET Lunivect::GPU)
     endif()
     if(TARGET Lunivect::UI)
         target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_UI=1 LNV_HAS_UI=1)
+    endif()
+    if(TARGET Lunivect::Layout)
+        target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_LAYOUT=1 LNV_HAS_LAYOUT=1)
+        target_include_directories(lnv_all_cpp_unity PRIVATE
+            ${PROJECT_SOURCE_DIR}/src/layout/syntax
+            ${PROJECT_SOURCE_DIR}/src/layout/sema
+            ${PROJECT_SOURCE_DIR}/src/layout/binary)
     endif()
     lnv_apply_defaults(lnv_all_cpp_unity)
 
@@ -1200,6 +1209,9 @@ if(LNV_BUILD_SHARED)
         if(LNV_GPU_METAL)
             list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/gpu_metal.h")
         endif()
+        if(LNV_GPU_GLES3)
+            list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/gpu_gles3.h")
+        endif()
     endif()
     if(LNV_ENABLE_RENDER2D)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/render2d.h")
@@ -1612,6 +1624,28 @@ if(TARGET Lunivect::Ext)
     lnv_apply_defaults(lnv_ext_tests)
     add_test(NAME ext.skeleton COMMAND lnv_ext_tests ext.skeleton.)
     set_tests_properties(ext.skeleton PROPERTIES TIMEOUT 60 LABELS "unit")
+endif()
+
+# ---- Android: custom GameActivity_onCreate compile/link check (RFC-0025 §3.1.1, §10.1) ------
+# Compiles backend_android_entry.c with LNV_ANDROID_DEFAULT_ENTRY=0 alongside a custom
+# GameActivity_onCreate calling attach_activity_ex(..., lnv_android_entry_default_agdk_ops()).
+if(ANDROID AND TARGET lnv_agdk AND TARGET Lunivect::Platform)
+    add_library(lnv_android_custom_entry_compile SHARED
+        platform/android_custom_entry_compile.c
+        ${PROJECT_SOURCE_DIR}/src/platform/backend_android_entry.c)
+    set_target_properties(lnv_android_custom_entry_compile PROPERTIES LINKER_LANGUAGE CXX)
+    target_compile_definitions(lnv_android_custom_entry_compile PRIVATE
+        LNV_PLATFORM_HAS_ANDROID=1
+        LNV_ANDROID_DEFAULT_ENTRY=0)
+    target_link_libraries(lnv_android_custom_entry_compile PRIVATE
+        Lunivect::Platform
+        lnv_agdk
+        android
+        log)
+    target_link_options(lnv_android_custom_entry_compile PRIVATE
+        "-Wl,-z,max-page-size=16384"
+        "-Wl,-u,GameActivity_onCreate")
+    lnv_apply_defaults(lnv_android_custom_entry_compile)
 endif()
 
 # ---- Android: the device's GPU instead of a software rasterizer ----------------------------

@@ -3,7 +3,7 @@
 Grouped, searchable property inspector supporting metadata-driven UI node reflection and inline editing.
 
 - **ID**: `LNV_WIDGET_PROPERTY_GRID` (`40`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_PRO`
 - **Category**: `advanced` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties
@@ -18,9 +18,9 @@ Grouped, searchable property inspector supporting metadata-driven UI node reflec
 
 ## Events
 
-| Name | Macro | Routing | Description |
-|---|---|---|---|
-| `onPropertyChange` | `LNV_UI_EVENT_PROPERTY_CHANGE` | `bubble` | Raised when a property value is edited through the PropertyGrid. |
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onPropertyChange` | `LNV_UI_EVENT_PROPERTY_CHANGE` | `bubble` | — | Raised when a property value is edited through the PropertyGrid. |
 
 ## States
 

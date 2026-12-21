@@ -102,11 +102,13 @@ add_executable(lnv_amal_unit_tests
     ${_amal_tests}/unit/test_math_thread_time.c ${_amal_tests}/unit/test_fs_context.c
     ${_amal_tests}/unit/test_rfc0021_deprecated.c ${_amal_tests}/unit/test_rfc0021_compat.c
     ${_amal_tests}/unit/test_jobs.c
-    ${_amal_tests}/unit/test_pak.c)
+    ${_amal_tests}/unit/test_pak.c
+    ${_amal_tests}/unit/test_undo.c
+    ${_amal_tests}/unit/test_fx01_core.c)
 target_include_directories(lnv_amal_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(lnv_amal_unit_tests PRIVATE lnv_amal)
 lnv_apply_defaults(lnv_amal_unit_tests)
-foreach(suite base alloc memory containers text math thread time fs context job logring diag pak)
+foreach(suite base alloc memory containers text math thread time fs context job logring diag pak fx01)
     add_test(NAME amal.core.${suite} COMMAND lnv_amal_unit_tests ${suite}.)
     set_tests_properties(amal.core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit;amalgamation")
 endforeach()

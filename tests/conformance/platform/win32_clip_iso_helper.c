@@ -675,6 +675,21 @@ static int run_suite_mime_(void)
         ISO_CHECK(GetClipboardSequenceNumber() == seq_before);
         ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK);
     }
+
+    /* 8. Case-insensitive custom MIME parameter-value lookup (41#10 / KI-1046). */
+    {
+        static const uint8_t payload[] = "CaseOK";
+        LnvClipboardItem ci = {"application/x-lnv-case;profile=FOO", payload, 6u};
+        ISO_CHECK(lnv_platform_clipboard_set_data(p, &ci, 1u) == LNV_OK);
+        ISO_CHECK(lnv_platform_clipboard_has_format(p, "application/x-lnv-case;profile=foo"));
+        got = NULL;
+        got_sz = 0u;
+        ISO_CHECK(lnv_platform_clipboard_get_data(p, "application/x-lnv-case;profile=foo", &got, &got_sz) == LNV_OK);
+        ISO_CHECK(got != NULL && got_sz >= 6u && memcmp(got, payload, 6u) == 0);
+        lnv_platform_clipboard_free(p, got);
+        got = NULL;
+        ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK);
+    }
     lnv_platform_destroy(p);
     p = NULL;
 

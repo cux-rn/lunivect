@@ -111,7 +111,7 @@ LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDe
     sc->desc = d;   /* to recreate it after device loss (RFC-0001) */
     sc->width = d.width;
     sc->height = d.height;
-    sc->format = d.format;
+    lnv_atomic_store_u32(&sc->format, (uint32_t)d.format, LNV_ORDER_RELEASE);
     sc->next = device->swapchains;
     device->swapchains = sc;
     *out_swapchain = sc;
@@ -193,7 +193,8 @@ void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain)
 
 LnvGpuFormat lnv_gpu_swapchain_format(const LnvGpuSwapchain *swapchain)
 {
-    return swapchain != NULL ? swapchain->format : LNV_GPU_FORMAT_UNDEFINED;
+    return swapchain != NULL ? (LnvGpuFormat)lnv_atomic_load_u32(&swapchain->format, LNV_ORDER_ACQUIRE)
+                             : LNV_GPU_FORMAT_UNDEFINED;
 }
 
 LnvResult lnv_gpu_swapchain_resize(LnvGpuSwapchain *swapchain, uint32_t width, uint32_t height)

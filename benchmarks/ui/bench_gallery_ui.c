@@ -310,7 +310,7 @@ int main(int argc, char **argv)
     uint32_t hover_count = 0u;
     LnvRect scroll_bounds = {0};
     LnvAllocStats alloc_before = {0}, alloc_after = {0};
-    LnvRender2DStats last_stats;
+    LnvRender2DStats last_stats = lnv_render2d_stats_init();
     uint32_t f, total_frames;
     float log_w, log_h;
     int64_t sim_time_ns = 16 * LNV_NS_PER_MS;
@@ -324,7 +324,7 @@ int main(int argc, char **argv)
 
     memset(&gal, 0, sizeof(gal));
     memset(&caps, 0, sizeof(caps));
-    memset(&last_stats, 0, sizeof(last_stats));
+    last_stats = lnv_render2d_stats_init();
     if (!gal_parse_args(argc, argv, &opt)) return 2;
 
     log_w = (float)opt.width / opt.scale;

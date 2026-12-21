@@ -417,6 +417,11 @@ LnvResult lnv_platform_tray_set_tooltip(LnvPlatformTray *tray, const char *toolt
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn, p->be->name);
     }
     if (tooltip_utf8 != NULL) {
+        if (strlen(tooltip_utf8) > (size_t)LNV_TRAY_MAX_TOOLTIP_BYTES) {
+            return lnv_platform_fail_(p, LNV_ERR_LIMIT_EXCEEDED,
+                                      "%s: tooltip exceeds %u bytes",
+                                      fn, (unsigned)LNV_TRAY_MAX_TOOLTIP_BYTES);
+        }
         if (!lnv_tray_valid_text_(tooltip_utf8, LNV_TRAY_MAX_TOOLTIP_BYTES, true, &tip_len)) {
             return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT,
                                       "%s: tooltip must be valid UTF-8 <= %u bytes without controls",

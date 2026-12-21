@@ -63,12 +63,15 @@ LNV_INLINE LnvLogSink lnv_log_sink_init(void)
 }
 
 /** Default sink: writes "[level] module: message" to stderr under a lock; min level WARN in
- *  release builds, DEBUG in debug builds. @thread any-thread */
+ *  release builds, DEBUG in debug builds. @thread any-thread @ownership Returned pointer has static storage duration. @return Non-NULL borrowed log sink pointer. */
 LNV_API const LnvLogSink *lnv_log_default_sink(void);
+/** Symbolic name for a log level. @thread any-thread @ownership None. @return Static NUL-terminated string. */
 LNV_API const char *lnv_log_level_name(LnvLogLevel level);
 
+/** Format and emit a log record through `sink`. @thread any-thread (if `sink->write` is thread-safe) @ownership Borrows `sink`, `module`, `file`, and `fmt`. @return None. */
 LNV_API void lnv_log_write(const LnvLogSink *sink, LnvLogLevel level, const char *module, const char *file,
                            int32_t line, const char *fmt, ...) LNV_PRINTF_FORMAT(6, 7);
+/** Format and emit a log record through `sink` using `va_list`. @thread any-thread (if `sink->write` is thread-safe) @ownership Borrows `sink`, `module`, `file`, and `fmt`; caller owns `args`. @return None. */
 LNV_API void lnv_log_writev(const LnvLogSink *sink, LnvLogLevel level, const char *module, const char *file,
                             int32_t line, const char *fmt, va_list args) LNV_PRINTF_FORMAT(6, 0);
 
@@ -93,19 +96,25 @@ typedef struct LnvLogRing {
 } LnvLogRing;
 
 /**
+ * Initialize a single-producer single-consumer real-time log event ring.
  * @param capacity Events; rounded up to a power of two.
  * @param module   Module name for flushed records; must outlive the ring; NULL = "app".
+ * @thread owner-thread (exclusive during init)
+ * @ownership Initializes caller-owned `ring`; `allocator` and `module` must outlive `ring`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY.
  */
 LNV_API LnvResult lnv_log_ring_init(LnvLogRing *ring, const LnvAllocator *allocator, size_t capacity, const char *module);
+/** Release ring storage. @thread owner-thread (exclusive) @ownership Releases storage owned by `ring`. @return None. */
 LNV_API void lnv_log_ring_destroy(LnvLogRing *ring);
 
-/** Producer side. @return false if the ring was full (the event is counted as dropped). [realtime-safe] */
+/** Producer side. [realtime-safe] @thread single producer thread @ownership Borrows `ring`. @return false if the ring was full (the event is counted as dropped), true otherwise. */
 LNV_API bool lnv_log_ring_push(LnvLogRing *ring, LnvLogLevel level, uint32_t code, int64_t a0, int64_t a1, int64_t a2);
 
 /**
  * Consumer side: pass every queued event to fn in push order.
  * @param out_dropped Optional: events dropped since the previous drain.
+ * @thread single consumer thread
+ * @ownership Borrows `ring` and `user`; writes optional `*out_dropped`.
  * @return Number of events passed to fn.
  */
 LNV_API size_t lnv_log_ring_drain(LnvLogRing *ring, void (*fn)(void *user, const LnvLogEvent *event), void *user,
@@ -115,6 +124,8 @@ LNV_API size_t lnv_log_ring_drain(LnvLogRing *ring, void (*fn)(void *user, const
  * Consumer side: drain into a log sink as "<name>(a0, a1, a2)" records, where name comes from
  * `code_name` (may be NULL or return NULL: the numeric code is printed). Drops are reported as
  * one WARN record. Records keep the push timestamp; thread_id is the consumer's.
+ * @thread single consumer thread
+ * @ownership Borrows `ring`, `sink`, and `user`.
  * @return Number of events drained.
  */
 LNV_API size_t lnv_log_ring_flush(LnvLogRing *ring, const LnvLogSink *sink,

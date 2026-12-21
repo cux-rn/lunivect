@@ -68,6 +68,7 @@ typedef struct LnvGpuD3D11TextureImport {
  * slice, one sample, in a format Lunivect knows (an sRGB or plain view of a TYPELESS format is not
  * supported). Lunivect creates its own views. Destroy with lnv_gpu_texture_destroy: that releases
  * Lunivect's views and reference, never the texture itself.
+ * @ownership Retains `import->texture` until retirement after `lnv_gpu_texture_destroy`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not a D3D11 device, an unknown format,
  *         or bind flags that do not allow `usage`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
  * @thread owner thread
@@ -104,9 +105,9 @@ LNV_API LnvResult lnv_gpu_texture_import_d3d11_plane(LnvGpuDevice *device,
                                                      const LnvGpuD3D11TexturePlaneImport *import,
                                                      LnvGpuTexture *out_texture);
 
-/** The device's ID3D11Device (borrowed, no AddRef); NULL if `device` is not a D3D11 device. */
+/** The device's ID3D11Device (borrowed, no AddRef); NULL if `device` is not a D3D11 device. @thread owner thread @ownership Borrowed from `device`. @return `ID3D11Device *` or NULL. */
 LNV_API struct ID3D11Device *lnv_gpu_d3d11_device(const LnvGpuDevice *device);
-/** The immediate context Lunivect records on (borrowed); NULL if not a D3D11 device. */
+/** The immediate context Lunivect records on (borrowed); NULL if not a D3D11 device. @thread owner thread @ownership Borrowed from `device`. @return `ID3D11DeviceContext *` or NULL. */
 LNV_API struct ID3D11DeviceContext *lnv_gpu_d3d11_context(const LnvGpuDevice *device);
 
 LNV_EXTERN_C_END

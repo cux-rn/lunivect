@@ -16,8 +16,8 @@
     { "name": "scrollBarVisibility", "type": "Enum", "default": "auto", "values": ["auto", "always", "never"], "affects": ["render"], "bindable": true, "doc": "Main-axis scrollbar display policy." }
   ],
   "events": [
-    { "name": "onSelectionChange", "args": null, "routing": "bubble", "doc": "Raised when the selected tree item set changes." },
-    { "name": "onItemActivate", "args": null, "routing": "bubble", "doc": "Raised when a tree item is activated by double-click or Enter." },
+    { "name": "onSelectionChange", "args": "LnvListSelectionEventArgs", "routing": "bubble", "doc": "Raised when the selected tree item set changes. `primary_index` is the flattened visible row index (`LNV_LIST_NO_INDEX` when empty or not visible)." },
+    { "name": "onItemActivate", "args": "LnvListItemEventArgs", "routing": "bubble", "doc": "Raised when a tree item is activated by Enter. `index` is the flattened visible row index and `key` is `node_id`." },
     { "name": "onScroll", "args": null, "routing": "bubble", "doc": "Raised when scrollOffset changes." }
   ],
   "states": ["hover", "focused", "focusVisible", "disabled"]

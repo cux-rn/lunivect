@@ -329,8 +329,9 @@ Instantiate a `LNV_LAYOUT_DOC_UI` document into `ui` under `desc->parent` (or `l
 On failure (including OOM, or if a callback invoked during instantiation destroys the instance),
 atomically rolls back all created nodes and model subscriptions (returning `LNV_ERR_PRECONDITION`
 on callback-triggered destruction).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_NOT_FOUND,
-        LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,
+        LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
 @ownership Retains `doc`; borrows `ui`, `desc->model`, `hooks->user`, and `desc->user`.
            Caller owns `*out_instance` and must destroy it before `lnv_ui_destroy(ui)`.
 @thread owner-thread
@@ -377,7 +378,8 @@ Replace the borrowed `LnvModel` on `inst` (passing NULL detaches model subscript
 keep their fallback/default values) and re-evaluate all bindings, `when`, and `Repeat` blocks.
 Calling re-entrantly from `inst`'s own callbacks, while a tree mutation is active, or while
 deferred destruction is pending fails with `LNV_ERR_PRECONDITION`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY,
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_NOT_FOUND,
+        LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY,
         LNV_ERR_WRONG_THREAD.
 @ownership Borrows `model` until replaced or `inst` is destroyed.
 @thread owner-thread
@@ -397,8 +399,9 @@ On partial failure (e.g. OOM), `inst` remains valid, consistent, convergent on r
 all still-referenced `LnvLayoutDoc` instances to guarantee zero UAF if caller releases `new_doc`.
 Calling re-entrantly from `inst`'s own callbacks, while a tree mutation is active, or while
 deferred destruction is pending fails with `LNV_ERR_PRECONDITION`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
-        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_NOT_FOUND,
+        LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_WRONG_THREAD.
 @ownership Retains `new_doc` and releases superseded documents upon full convergence.
 @thread owner-thread
 @stability stable
