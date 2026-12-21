@@ -5132,6 +5132,11 @@ static void test_overlay_window_sdl3(void)
                                           bgwc.lpszClassName, L"ct-bg", WS_POPUP,
                                           bx, by, 200, 140, NULL, NULL, bgwc.hInstance, NULL);
                 LNV_REQUIRE(bg_hwnd != NULL);
+                {
+                    BOOL disable_trans = TRUE;
+                    (void)DwmSetWindowAttribute(bg_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED,
+                                                &disable_trans, sizeof(disable_trans));
+                }
                 ShowWindow(bg_hwnd, SW_SHOWNOACTIVATE);
                 (void)RedrawWindow(bg_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
 
@@ -5144,6 +5149,11 @@ static void test_overlay_window_sdl3(void)
                 LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &norm_w) == LNV_OK);
                 norm_hwnd = (HWND)norm_w->surface.window;
                 LNV_REQUIRE(norm_hwnd != NULL && IsWindow(norm_hwnd));
+                {
+                    BOOL disable_trans = TRUE;
+                    (void)DwmSetWindowAttribute(norm_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED,
+                                                &disable_trans, sizeof(disable_trans));
+                }
                 g_ov_ct_orig_red_proc_ = (WNDPROC)SetWindowLongPtrW(norm_hwnd, GWLP_WNDPROC,
                                                                    (LONG_PTR)ov_ct_red_wndproc_);
                 (void)SetWindowPos(norm_hwnd, HWND_TOPMOST, bx + 40, by + 30, 120, 80, SWP_NOACTIVATE);
