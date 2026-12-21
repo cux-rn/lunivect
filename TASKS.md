@@ -313,3 +313,23 @@
 | T7-PAR-01 | 可选网络与 WebSockets 模块（Qt Network / WebSockets） | — | not started（待 Claude 定） |
 | T7-PAR-02 | 摄像头与音视频采集录制（Qt Multimedia Capture） | T7-AND-01, T7-IOS-01 | not started（待 Claude 定） |
 | T7-PAR-03 | 移动端陀螺仪/传感器输入接口（Qt Sensors） | T7-AND-01, T7-IOS-01 | not started（待 Claude 定） |
+
+## 参考应用能力缺口（来源：`docs/status/parity/reference-apps.md`，按覆盖类别数排序）
+
+| ID | 任务 | 依赖 | 状态 |
+|---|---|---|---|
+| T5-REF-01 | （8/8）跨平台控件级拖放目标与延迟渲染剪贴板（补充 `T5-PAR-01` 文件监听） | T5-PLAT-01 | not started |
+| T5-REF-02 | （8/8）优先级分层作业系统（抢占调度）与可取消异步文件 I/O 封装 | — | not started（待 Claude 定） |
+| T5-REF-03 | （8/8）不可信大文件通用进程外/沙箱解析隔离框架 | — | not started（待 Claude 定） |
+| T5-REF-04 | （8/8）可选 `Ext` 插件脚本宿主选型 ADR（WAMR / Wasm3 / Lua 5.4 / QuickJS-NG，核心零代价） | — | not started（待 Claude 定） |
+| T5-REF-05 | （6/8）可选结构共享/CoW 增量状态树与 WAL 自动崩溃恢复辅助 | — | not started（待 Claude 定） |
+| T6-REF-01 | （5/8）端到端 ICC 色彩管理、Display P3/Rec.2020 与 CMYK 软打样 | T6-PAR-01 | not started（待 Claude 定） |
+| T6-REF-02 | （5/8）Render Graph 瞬态资源自动复用与跨队列异步计算调度 | T6-GPU-02 | not started（待 Claude 定） |
+| T7-REF-01 | （4/8）跨平台专业手写笔管线（压感、倾斜、旋转、悬停与 240 Hz 预测点） | T7-TOUCH-01 | not started（待 Claude 定） |
+| T6-REF-03 | （4/8）Render2D mipmap/三线性采样与超大画布分块（Tiled）稀疏纹理 | T6-PAR-03 | not started（待 Claude 定） |
+| T5-REF-06 | （4/8）可选实时协同编辑（CRDT/OT）扩展模块评估 | — | not started（待 Claude 定） |
+| T5-REF-07 | （4/8）全局热键、托盘图标点击事件与第三方原生子窗口嵌入宿主封装 | T5-PLAT-01 | not started |
+| T7-REF-02 | （3/8）可选专业外设协议扩展（MIDI 1.0/2.0、MPE、OSC、3D 鼠标 HID） | — | not started（待 Claude 定） |
+| T5-REF-08 | （2/8）可选深度 OS 扩展（Shell/缩略图/提权 Helper/进程计数/零拷贝录屏） | T5-PLAT-01 | not started（待 Claude 定） |
+| T5-REF-09 | （2/8）可选音频插件宿主（CLAP/VST3/AU/LV2）与进程外崩溃隔离 | T5-REF-07 | not started（待 Claude 定） |
+| T5-REF-10 | （2/8）可选富文本分页、浮动图文绕排、脚注与数学公式专业排版引擎 | T5-PAR-05 | not started（待 Claude 定） |
