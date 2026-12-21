@@ -26,9 +26,21 @@ typedef struct LnvCocoaSysPrefs_ {
     bool alive;
     uint32_t wake_type;
     LnvAtomicU32 dirty;
+    id holder;
     id ws_observer;
     id color_observer;
 } LnvCocoaSysPrefs_;
+
+@interface LnvCocoaSysPrefsHolder_ : NSObject {
+@public
+    LnvMutex _lock;
+    bool _lock_ok;
+    LnvCocoaSysPrefs_ *_state;
+}
+- (instancetype)initWithState:(LnvCocoaSysPrefs_ *)st;
+- (void)invalidate;
+- (void)markDirty;
+@end
 
 static void lnv_cocoa_sysprefs_mark_dirty_(LnvCocoaSysPrefs_ *st)
 {
@@ -48,10 +60,50 @@ static void lnv_cocoa_sysprefs_mark_dirty_(LnvCocoaSysPrefs_ *st)
     }
 }
 
+@implementation LnvCocoaSysPrefsHolder_
+- (instancetype)initWithState:(LnvCocoaSysPrefs_ *)st
+{
+    self = [super init];
+    if (self != nil) {
+        _lock_ok = (lnv_mutex_init(&_lock) == LNV_OK);
+        _state = st;
+    }
+    return self;
+}
+- (void)dealloc
+{
+    if (_lock_ok) {
+        lnv_mutex_destroy(&_lock);
+        _lock_ok = false;
+    }
+    [super dealloc];
+}
+- (void)invalidate
+{
+    if (!_lock_ok) {
+        _state = NULL;
+        return;
+    }
+    lnv_mutex_lock(&_lock);
+    _state = NULL;
+    lnv_mutex_unlock(&_lock);
+}
+- (void)markDirty
+{
+    if (!_lock_ok) return;
+    lnv_mutex_lock(&_lock);
+    if (_state != NULL) {
+        lnv_cocoa_sysprefs_mark_dirty_(_state);
+    }
+    lnv_mutex_unlock(&_lock);
+}
+@end
+
 void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type)
 {
     LnvCocoaSysPrefs_ *st;
     NSAutoreleasePool *pool;
+    LnvCocoaSysPrefsHolder_ *holder;
     if (p == NULL) return NULL;
     st = (LnvCocoaSysPrefs_ *)lnv_alloc(p->allocator, sizeof(LnvCocoaSysPrefs_), LNV_ALIGNOF(LnvCocoaSysPrefs_));
     if (st == NULL) return NULL;
@@ -64,27 +116,30 @@ void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type)
     st->wake_type = wake_type;
 
     pool = [[NSAutoreleasePool alloc] init];
-    {
+    holder = [[LnvCocoaSysPrefsHolder_ alloc] initWithState:st];
+    st->holder = holder;
+    if (holder != nil && holder->_lock_ok) {
+        NSOperationQueue *main_q = [NSOperationQueue mainQueue];
         NSWorkspace *ws = [NSWorkspace sharedWorkspace];
         NSNotificationCenter *ws_nc = ws != nil ? [ws notificationCenter] : nil;
         NSNotificationCenter *def_nc = [NSNotificationCenter defaultCenter];
         if (ws_nc != nil) {
             id obs = [ws_nc addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
                                         object:nil
-                                         queue:nil
+                                         queue:main_q
                                     usingBlock:^(NSNotification *note) {
                                         (void)note;
-                                        lnv_cocoa_sysprefs_mark_dirty_(st);
+                                        [holder markDirty];
                                     }];
             if (obs != nil) st->ws_observer = [obs retain];
         }
         if (def_nc != nil) {
             id obs = [def_nc addObserverForName:NSSystemColorsDidChangeNotification
                                          object:nil
-                                          queue:nil
+                                          queue:main_q
                                      usingBlock:^(NSNotification *note) {
                                          (void)note;
-                                         lnv_cocoa_sysprefs_mark_dirty_(st);
+                                         [holder markDirty];
                                      }];
             if (obs != nil) st->color_observer = [obs retain];
         }
@@ -105,6 +160,9 @@ void lnv_cocoa_system_prefs_destroy_(LnvPlatform *p, void *state)
     lnv_mutex_unlock(&st->mu);
 
     pool = [[NSAutoreleasePool alloc] init];
+    if (st->holder != nil) {
+        [(LnvCocoaSysPrefsHolder_ *)st->holder invalidate];
+    }
     if (st->ws_observer != nil) {
         [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:st->ws_observer];
         [st->ws_observer release];
@@ -114,6 +172,10 @@ void lnv_cocoa_system_prefs_destroy_(LnvPlatform *p, void *state)
         [[NSNotificationCenter defaultCenter] removeObserver:st->color_observer];
         [st->color_observer release];
         st->color_observer = nil;
+    }
+    if (st->holder != nil) {
+        [st->holder release];
+        st->holder = nil;
     }
     [pool drain];
 

@@ -292,6 +292,22 @@ LnvResult lnv_cocoa_clipboard_list_formats_(LnvPlatform *p, LnvStrBuf *out_nul_s
                                 }
                             }
                         }
+                    } else if (typeUtf8 != NULL) {
+                        /* Fallback UTI -> MIME mapping for macOS 10.x (41#18). */
+                        const char *fb = NULL;
+                        if ([type isEqualToString:@"public.html"]) fb = "text/html";
+                        else if ([type isEqualToString:@"public.rtf"]) fb = "text/rtf";
+                        else if ([type isEqualToString:@"public.png"]) fb = "image/png";
+                        else if ([type isEqualToString:@"public.jpeg"]) fb = "image/jpeg";
+                        else if ([type isEqualToString:@"com.microsoft.bmp"]) fb = "image/bmp";
+                        else if ([type isEqualToString:@"public.file-url"]) fb = "text/uri-list";
+                        else if ([type isEqualToString:@"public.utf8-plain-text"]) fb = "text/plain;charset=utf-8";
+                        if (fb != NULL) {
+                            result = lnv_platform_clip_list_add_(&b, fb);
+                            if (result == LNV_OK && strcmp(fb, "text/plain;charset=utf-8") == 0) {
+                                result = lnv_platform_clip_list_add_(&b, "text/plain");
+                            }
+                        }
                     }
                     if (result == LNV_OK && typeUtf8 != NULL && strchr(typeUtf8, '/') != NULL) {
                         result = lnv_platform_clip_list_add_(&b, typeUtf8);
