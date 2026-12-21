@@ -28,6 +28,12 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#  include <dwmapi.h>
+#  if defined(LNV_TEST_PLATFORM_GPU)
+#    define LNV_WIN32_OVERLAY_WANT_LOOKUP_ 1
+#    include "../../../src/core/win32_overlay_bridge.h"
+#    include "../../../src/gpu/common/dcomp_win32.h"
+#  endif
 #  ifndef WM_DWMCOLORIZATIONCOLORCHANGED
 #    define WM_DWMCOLORIZATIONCOLORCHANGED 0x0320u
 #  endif
@@ -4851,6 +4857,451 @@ static void test_screensaver_allowed_by_default(void)
     sfx_destroy(&f);
 }
 
+#if defined(_WIN32)
+static LnvWindowHit ov_sdl_hit_test_(void *user, uint32_t window_id, float x, float y)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(window_id);
+    if (y < 24.0f && x >= 16.0f && x < 180.0f) return LNV_WINDOW_HIT_CAPTION;
+    return LNV_WINDOW_HIT_CLIENT;
+}
+
+static LRESULT CALLBACK ov_ct_blue_wndproc_(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_ERASEBKGND) {
+        HDC hdc = (HDC)wp;
+        RECT rc;
+        HBRUSH br = CreateSolidBrush(RGB(0, 0, 255));
+        GetClientRect(hwnd, &rc);
+        FillRect(hdc, &rc, br);
+        DeleteObject(br);
+        return 1;
+    }
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        HBRUSH br = CreateSolidBrush(RGB(0, 0, 255));
+        GetClientRect(hwnd, &rc);
+        FillRect(hdc, &rc, br);
+        DeleteObject(br);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static WNDPROC g_ov_ct_orig_red_proc_ = NULL;
+
+static LRESULT CALLBACK ov_ct_red_wndproc_(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_ERASEBKGND) {
+        HDC hdc = (HDC)wp;
+        RECT rc;
+        HBRUSH br = CreateSolidBrush(RGB(255, 0, 0));
+        GetClientRect(hwnd, &rc);
+        FillRect(hdc, &rc, br);
+        DeleteObject(br);
+        return 1;
+    }
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        HBRUSH br = CreateSolidBrush(RGB(255, 0, 0));
+        GetClientRect(hwnd, &rc);
+        FillRect(hdc, &rc, br);
+        DeleteObject(br);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return CallWindowProcW(g_ov_ct_orig_red_proc_, hwnd, msg, wp, lp);
+}
+
+static bool ov_hwnd_is_own_process_(HWND hwnd)
+{
+    DWORD pid = 0u;
+    if (hwnd == NULL) return false;
+    (void)GetWindowThreadProcessId(hwnd, &pid);
+    return pid == GetCurrentProcessId();
+}
+#endif
+
+static void test_overlay_window_sdl3(void)
+{
+    SdlFx f;
+    bool skipped = false;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    if (!sfx_init(&f, &skipped)) return;
+
+    LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+#if defined(_WIN32)
+    {
+        const char *drv = SDL_GetCurrentVideoDriver();
+        bool win_drv = drv != NULL && strcmp(drv, "windows") == 0;
+        LNV_CHECK(cx.window_transparent == win_drv);
+        LNV_CHECK(cx.window_click_through == win_drv);
+        LNV_CHECK(cx.window_opacity == win_drv);
+        LNV_CHECK(cx.window_no_activate == win_drv);
+        if (win_drv) {
+            LnvPlatformWindow *fg_win = NULL;
+            HWND ov_hwnd = NULL;
+            HWND fg_before = NULL;
+            LONG_PTR ex = 0;
+            COLORREF lwa_key = 0;
+            BYTE lwa_alpha = 0;
+            DWORD lwa_flags = 0;
+            LRESULT ht = 0;
+            RECT wrc;
+            volatile float zero_v = 0.0f;
+            float nan_v = zero_v / zero_v;
+
+            /* Baseline foreground window (best-effort in non-interactive sessions). */
+            wd = lnv_platform_window_desc_default();
+            wd.width = 200;
+            wd.height = 120;
+            wd.title = "Overlay FG Baseline";
+            LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &fg_win) == LNV_OK);
+            (void)lnv_platform_window_raise(f.p, fg_win, NULL);
+            {
+                LnvEvent ev;
+                while (lnv_platform_poll_event(f.p, &ev)) {}
+            }
+            fg_before = GetForegroundWindow();
+
+            /* Create TRANSPARENT | NO_ACTIVATE | CUSTOM_CHROME | UTILITY | ALWAYS_ON_TOP overlay hidden first. */
+            wd = lnv_platform_window_desc_default();
+            wd.width = 220;
+            wd.height = 140;
+            wd.flags = LNV_PLATFORM_WINDOW_TRANSPARENT | LNV_PLATFORM_WINDOW_NO_ACTIVATE |
+                       LNV_PLATFORM_WINDOW_CUSTOM_CHROME | LNV_PLATFORM_WINDOW_UTILITY |
+                       LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP | LNV_PLATFORM_WINDOW_HIDDEN;
+            wd.title = "Overlay Test";
+            LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+            ov_hwnd = (HWND)w->surface.window;
+            LNV_REQUIRE(ov_hwnd != NULL && IsWindow(ov_hwnd));
+            {
+                HWND fg_create = GetForegroundWindow();
+                if (fg_create != fg_before) {
+                    printf("  diag: fg changed on create: before=%p after=%p fg_win=%p ov=%p\n",
+                           (void *)fg_before, (void *)fg_create, (void *)fg_win->surface.window, (void *)ov_hwnd);
+                }
+            }
+            ex = GetWindowLongPtrW(ov_hwnd, GWL_EXSTYLE);
+            LNV_CHECK((ex & WS_EX_NOREDIRECTIONBITMAP) != 0);
+            LNV_CHECK((ex & WS_EX_NOACTIVATE) != 0);
+            LNV_CHECK((ex & WS_EX_TOOLWINDOW) != 0);
+            LNV_CHECK((ex & WS_EX_TOPMOST) != 0);
+            LNV_CHECK(lnv_platform_window_is_always_on_top(w));
+            LNV_CHECK((ex & WS_EX_LAYERED) == 0);
+
+            LNV_CHECK_OK(lnv_platform_window_set_hit_test(w, ov_sdl_hit_test_, NULL));
+            LNV_CHECK_OK(lnv_platform_window_show(w));
+            {
+                HWND fg_show = GetForegroundWindow();
+                LNV_CHECK(fg_show != ov_hwnd);
+                if (fg_before != NULL && fg_before == (HWND)fg_win->surface.window) {
+                    LNV_CHECK(fg_show == fg_before);
+                } else {
+                    printf("  skip (T5-OPUS-A): foreground baseline unavailable (fg_before=%p fg_win=%p)\n",
+                           (void *)fg_before, (void *)fg_win->surface.window);
+                }
+            }
+            LNV_CHECK(SendMessageW(ov_hwnd, WM_MOUSEACTIVATE, (WPARAM)ov_hwnd,
+                                   MAKELPARAM(HTCLIENT, WM_LBUTTONDOWN)) == MA_NOACTIVATE);
+
+            /* Invalid opacity rejected without changing state. */
+            LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(f.p, w, nan_v), LNV_ERR_INVALID_ARGUMENT);
+            LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(f.p, w, 1.5f), LNV_ERR_INVALID_ARGUMENT);
+            LNV_CHECK(w->opacity == 1.0f);
+
+            /* Pre-swapchain opacity stored in bridge without calling SetLayeredWindowAttributes. */
+            LNV_CHECK_OK(lnv_platform_window_set_opacity(f.p, w, 0.45f));
+            LNV_CHECK(w->opacity == 0.45f);
+            LNV_CHECK(!GetLayeredWindowAttributes(ov_hwnd, &lwa_key, &lwa_alpha, &lwa_flags));
+
+            /* Click-through toggles WS_EX_LAYERED | WS_EX_TRANSPARENT without SetLayeredWindowAttributes,
+             * and toggling back preserves CUSTOM_CHROME WM_NCHITTEST hit testing. */
+            LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, w, true));
+            ex = GetWindowLongPtrW(ov_hwnd, GWL_EXSTYLE);
+            LNV_CHECK((ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) == (WS_EX_LAYERED | WS_EX_TRANSPARENT));
+            lwa_flags = 0u;
+            if (GetLayeredWindowAttributes(ov_hwnd, &lwa_key, &lwa_alpha, &lwa_flags)) {
+                printf("  note: GetLayeredWindowAttributes returned TRUE with flags=0x%lx alpha=%u\n",
+                       (unsigned long)lwa_flags, (unsigned)lwa_alpha);
+                LNV_CHECK_EQ_U64((uint64_t)(lwa_flags & (LWA_ALPHA | LWA_COLORKEY)), 0u);
+            }
+
+            LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, w, false));
+            ex = GetWindowLongPtrW(ov_hwnd, GWL_EXSTYLE);
+            LNV_CHECK((ex & WS_EX_TRANSPARENT) == 0);
+            LNV_CHECK((ex & WS_EX_LAYERED) == 0);
+            if (GetWindowRect(ov_hwnd, &wrc)) {
+                ht = SendMessageW(ov_hwnd, WM_NCHITTEST, 0,
+                                  MAKELPARAM(wrc.left + 40, wrc.top + 12));
+                LNV_CHECK(ht == HTCAPTION);
+            }
+
+#if defined(LNV_TEST_PLATFORM_GPU)
+            {
+                LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+                LnvGpuDevice *gdev = NULL;
+                LnvGpuCaps gcaps = lnv_gpu_caps_init();
+                LnvNativeSurface surf;
+                LnvGpuSwapchainDesc sd = lnv_gpu_swapchain_desc_default();
+                LnvGpuSwapchain *sc = NULL;
+                LnvGpuTexture back = {0};
+                LnvGpuCommandBuffer *cmd = NULL;
+                LnvGpuColorAttachment att;
+                LnvGpuRenderPassDesc rp;
+                gdd.backend = LNV_GPU_BACKEND_D3D11;
+                if (lnv_gpu_device_create(f.ctx, &gdd, &gdev) == LNV_OK) {
+                    LNV_CHECK_OK(lnv_gpu_device_caps(gdev, &gcaps));
+                    if ((gcaps.features & LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN) != 0u) {
+                        LNV_CHECK_OK(lnv_platform_window_native_surface(w, &surf));
+                        sd.surface = surf;
+                        sd.width = 220u;
+                        sd.height = 140u;
+                        sd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
+                        sd.debug_name = "sdl3.dcomp.overlay";
+                        LNV_REQUIRE(lnv_gpu_swapchain_create(gdev, &sd, &sc) == LNV_OK);
+                        /* Live opacity update travels Platform -> HWND prop -> DComp visual. */
+                        LNV_CHECK_OK(lnv_platform_window_set_opacity(f.p, w, 0.8f));
+                        {
+                            LnvWin32OverlayState_ *ov = lnv_win32_overlay_get_own_prop_(ov_hwnd);
+                            LNV_REQUIRE(ov != NULL);
+                            AcquireSRWLockExclusive(&ov->lock);
+                            LNV_REQUIRE(ov->gpu_ctx != NULL);
+                            LNV_CHECK_EQ_U64((uint64_t)lnv_dcomp_alpha_mode_for_test_((const LnvDCompState_ *)ov->gpu_ctx),
+                                             1u); /* DXGI_ALPHA_MODE_PREMULTIPLIED */
+                            LNV_CHECK(fabsf(lnv_dcomp_opacity_for_test_((const LnvDCompState_ *)ov->gpu_ctx) - 0.8f) <
+                                      1e-5f);
+                            LNV_CHECK(fabsf(ov->applied_opacity - 0.8f) < 1e-5f);
+                            ReleaseSRWLockExclusive(&ov->lock);
+                        }
+                        LNV_CHECK(!GetLayeredWindowAttributes(ov_hwnd, &lwa_key, &lwa_alpha, &lwa_flags));
+                        LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 2000000000));
+                        LNV_REQUIRE(lnv_gpu_begin_frame(gdev, NULL) == LNV_OK);
+                        LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+                        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(gdev, &cmd) == LNV_OK);
+                        memset(&att, 0, sizeof(att));
+                        att.texture = back;
+                        att.load = LNV_GPU_LOAD_CLEAR;
+                        att.store = LNV_GPU_STORE_STORE;
+                        att.clear[0] = 0.0f; att.clear[1] = 0.25f; att.clear[2] = 0.25f; att.clear[3] = 0.5f;
+                        memset(&rp, 0, sizeof(rp));
+                        rp.size = (uint32_t)sizeof(rp);
+                        rp.color = &att;
+                        rp.color_count = 1u;
+                        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+                        lnv_gpu_cmd_end_render_pass(cmd);
+                        LNV_CHECK_OK(lnv_gpu_submit(gdev, cmd));
+                        LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+                        LNV_CHECK_OK(lnv_gpu_end_frame(gdev));
+                        lnv_gpu_swapchain_destroy(sc);
+                        printf("  executed (T5-OPUS-A): overlay D3D11 DComp swapchain + opacity 0.8 + present\n");
+                    } else if (env_on("LNV_TEST_REQUIRE_OVERLAY")) {
+                        lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but D3D11 lacks LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN");
+                    } else {
+                        printf("  skip (T5-OPUS-A): D3D11 lacks LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN\n");
+                    }
+                    lnv_gpu_device_destroy(gdev);
+                } else if (env_on("LNV_TEST_REQUIRE_OVERLAY")) {
+                    lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but D3D11 device creation failed");
+                }
+            }
+#endif
+            lnv_platform_window_destroy(w);
+            LNV_CHECK(!IsWindow(ov_hwnd));
+
+            /* SMOKE TEST (CONTRIBUTING §4.1): Normal (non-TRANSPARENT) click-through SLWA(255) path.
+             * On Win11 10.0.26300 the window remains visible even without SetLayeredWindowAttributes,
+             * so reverting SLWA does not fail the pixel assertions below; the SLWA call is retained
+             * per Win32 documentation. */
+            {
+                WNDCLASSW bgwc;
+                HWND bg_hwnd = NULL;
+                LnvPlatformWindow *norm_w = NULL;
+                HWND norm_hwnd = NULL;
+                RECT work = {0, 0, 800, 600};
+                int bx, by;
+                POINT pt;
+                HWND hit;
+                HDC screen_dc;
+                COLORREF px;
+                LnvEvent ev;
+                memset(&bgwc, 0, sizeof(bgwc));
+                bgwc.lpfnWndProc = ov_ct_blue_wndproc_;
+                bgwc.hInstance = GetModuleHandleW(NULL);
+                bgwc.lpszClassName = L"LunivectCtTestBlueBg";
+                (void)RegisterClassW(&bgwc);
+                (void)SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+                bx = work.left + ((work.right - work.left) - 200) / 2;
+                by = work.top + ((work.bottom - work.top) - 140) / 2;
+                bg_hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                          bgwc.lpszClassName, L"ct-bg", WS_POPUP,
+                                          bx, by, 200, 140, NULL, NULL, bgwc.hInstance, NULL);
+                LNV_REQUIRE(bg_hwnd != NULL);
+                {
+                    BOOL disable_trans = TRUE;
+                    (void)DwmSetWindowAttribute(bg_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED,
+                                                &disable_trans, sizeof(disable_trans));
+                }
+                ShowWindow(bg_hwnd, SW_SHOWNOACTIVATE);
+                (void)RedrawWindow(bg_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+
+                wd = lnv_platform_window_desc_default();
+                wd.width = 120;
+                wd.height = 80;
+                wd.flags = LNV_PLATFORM_WINDOW_BORDERLESS | LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP |
+                           LNV_PLATFORM_WINDOW_HIDDEN;
+                wd.title = "Normal CT Red";
+                LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &norm_w) == LNV_OK);
+                norm_hwnd = (HWND)norm_w->surface.window;
+                LNV_REQUIRE(norm_hwnd != NULL && IsWindow(norm_hwnd));
+                {
+                    BOOL disable_trans = TRUE;
+                    (void)DwmSetWindowAttribute(norm_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED,
+                                                &disable_trans, sizeof(disable_trans));
+                }
+                g_ov_ct_orig_red_proc_ = (WNDPROC)SetWindowLongPtrW(norm_hwnd, GWLP_WNDPROC,
+                                                                   (LONG_PTR)ov_ct_red_wndproc_);
+                (void)SetWindowPos(norm_hwnd, HWND_TOPMOST, bx + 40, by + 30, 120, 80, SWP_NOACTIVATE);
+                LNV_CHECK_OK(lnv_platform_window_show(norm_w));
+                (void)RedrawWindow(norm_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_FRAME);
+                while (lnv_platform_poll_event(f.p, &ev)) {}
+                GdiFlush();
+                (void)DwmFlush();
+                (void)DwmFlush();
+
+                pt.x = bx + 100;
+                pt.y = by + 70;
+                hit = WindowFromPoint(pt);
+                if (!ov_hwnd_is_own_process_(hit)) {
+                    if (env_on("LNV_TEST_REQUIRE_OVERLAY")) {
+                        lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but click-through pixel readback was occluded");
+                    } else {
+                        printf("  skip (T5-OPUS-A): click-through pixel readback occluded by external window (%p)\n",
+                               (void *)hit);
+                    }
+                } else {
+                    LNV_CHECK(hit == norm_hwnd);
+                    screen_dc = GetDC(NULL);
+                    LNV_REQUIRE(screen_dc != NULL);
+                    px = GetPixel(screen_dc, pt.x, pt.y);
+                    LNV_CHECK(px != CLR_INVALID);
+                    if (!(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80)) {
+                        printf("  diag: before click-through rgb=(%u,%u,%u)\n",
+                               (unsigned)GetRValue(px), (unsigned)GetGValue(px), (unsigned)GetBValue(px));
+                    }
+                    LNV_CHECK(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80);
+
+                    LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, norm_w, true));
+                    (void)RedrawWindow(norm_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_FRAME);
+                    while (lnv_platform_poll_event(f.p, &ev)) {}
+                    GdiFlush();
+                    (void)DwmFlush();
+                    (void)DwmFlush();
+
+                    hit = WindowFromPoint(pt);
+                    LNV_CHECK(hit == bg_hwnd);
+                    if (ov_hwnd_is_own_process_(hit)) {
+                        px = GetPixel(screen_dc, pt.x, pt.y);
+                        LNV_CHECK(px != CLR_INVALID);
+                        if (!(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80)) {
+                            printf("  diag: during click-through rgb=(%u,%u,%u)\n",
+                                   (unsigned)GetRValue(px), (unsigned)GetGValue(px), (unsigned)GetBValue(px));
+                        }
+                        /* Normal click-through window must stay visible (red), NOT disappear to blue. */
+                        LNV_CHECK(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80);
+                        printf("  smoke (T5-OPUS-A): click-through pixel readback executed (during rgb=%u,%u,%u)\n",
+                               (unsigned)GetRValue(px), (unsigned)GetGValue(px), (unsigned)GetBValue(px));
+                    }
+
+                    LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, norm_w, false));
+                    (void)RedrawWindow(norm_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_FRAME);
+                    while (lnv_platform_poll_event(f.p, &ev)) {}
+                    GdiFlush();
+                    (void)DwmFlush();
+                    hit = WindowFromPoint(pt);
+                    LNV_CHECK(hit == norm_hwnd);
+                    if (ov_hwnd_is_own_process_(hit)) {
+                        px = GetPixel(screen_dc, pt.x, pt.y);
+                        LNV_CHECK(px != CLR_INVALID);
+                        if (!(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80)) {
+                            printf("  diag: after click-through rgb=(%u,%u,%u)\n",
+                                   (unsigned)GetRValue(px), (unsigned)GetGValue(px), (unsigned)GetBValue(px));
+                        }
+                        LNV_CHECK(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80);
+                    }
+                    ReleaseDC(NULL, screen_dc);
+                }
+                if (g_ov_ct_orig_red_proc_ != NULL && IsWindow(norm_hwnd)) {
+                    (void)SetWindowLongPtrW(norm_hwnd, GWLP_WNDPROC, (LONG_PTR)g_ov_ct_orig_red_proc_);
+                    g_ov_ct_orig_red_proc_ = NULL;
+                }
+                lnv_platform_window_destroy(norm_w);
+                DestroyWindow(bg_hwnd);
+                (void)UnregisterClassW(bgwc.lpszClassName, bgwc.hInstance);
+            }
+
+            /* SMOKE TEST (CONTRIBUTING §4.1): Parent destroy with a TRANSPARENT|NO_ACTIVATE child
+             * under failed detach (mask=2u). The prior destroy order showed no observable symptom
+             * on Win11 10.0.26300, so reverting the ordering fix still passes this check; it guards
+             * clean teardown and absence of crashes/leaks. */
+            {
+                LnvPlatformWindow *ov_parent = NULL;
+                LnvPlatformWindow *ov_child = NULL;
+                HWND child_hwnd = NULL;
+                wd = lnv_platform_window_desc_default();
+                wd.width = 200;
+                wd.height = 140;
+                wd.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+                wd.title = "Overlay Parent";
+                LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &ov_parent) == LNV_OK);
+                wd = lnv_platform_window_desc_default();
+                wd.width = 120;
+                wd.height = 80;
+                wd.parent = ov_parent;
+                wd.flags = LNV_PLATFORM_WINDOW_TRANSPARENT | LNV_PLATFORM_WINDOW_NO_ACTIVATE |
+                           LNV_PLATFORM_WINDOW_BORDERLESS | LNV_PLATFORM_WINDOW_HIDDEN;
+                wd.title = "Overlay Child";
+                LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &ov_child) == LNV_OK);
+                child_hwnd = (HWND)ov_child->surface.window;
+                LNV_REQUIRE(child_hwnd != NULL && IsWindow(child_hwnd));
+
+                lnv_sdl_set_detach_fail_for_test_(f.p, 2u);
+                lnv_platform_window_destroy(ov_parent);
+                lnv_sdl_set_detach_fail_for_test_(f.p, 0u);
+
+                LNV_CHECK(ov_child->native_lost);
+                LNV_CHECK(!IsWindow(child_hwnd));
+                lnv_platform_window_destroy(ov_child);
+            }
+
+            lnv_platform_window_destroy(fg_win);
+        }
+    }
+#else
+    LNV_CHECK(!cx.window_transparent);
+    LNV_CHECK(!cx.window_click_through);
+    LNV_CHECK(!cx.window_opacity);
+    LNV_CHECK(!cx.window_no_activate);
+    wd.flags = LNV_PLATFORM_WINDOW_TRANSPARENT;
+    LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &wd, &w), LNV_ERR_UNSUPPORTED);
+    wd.flags = LNV_PLATFORM_WINDOW_NO_ACTIVATE;
+    LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &wd, &w), LNV_ERR_UNSUPPORTED);
+    wd.flags = LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_HIDDEN;
+    LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_click_through(f.p, w, true), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(f.p, w, 0.5f), LNV_ERR_UNSUPPORTED);
+    lnv_platform_window_destroy(w);
+#endif
+    sfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -4881,6 +5332,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.app_menu_native_contract", test_app_menu_native_contract},
     {"conformance.platform.keep_awake_and_raise_sdl3", test_keep_awake_and_raise_sdl3},
     {"conformance.platform.screensaver_allowed_by_default", test_screensaver_allowed_by_default},
+    {"conformance.platform.overlay_window_sdl3", test_overlay_window_sdl3},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif

@@ -46,13 +46,24 @@
 /* One SDL platform per process: SDL keeps process-wide state. */
 static LnvAtomicU32 lnv_sdl_in_use_;
 
+#if defined(_WIN32)
+#  define LNV_WIN32_OVERLAY_CLASS_ L"LunivectOverlayWindow"
+#endif
+
 typedef struct LnvSdlWindow_ {
     SDL_Window *win;
     SDL_MetalView metal_view;          /* macOS */
 #if defined(_WIN32)
     HWND hwnd;
+    HWND owned_hwnd;                   /* non-NULL when Platform created the HWND (SDL_WINDOW_EXTERNAL) */
+    void *overlay_state;               /* LnvWin32OverlayState_* attached as HWND prop */
     bool win32_subclass;
     bool nc_tracking;
+    bool is_transparent;               /* WS_EX_NOREDIRECTIONBITMAP set at creation (RFC-0030) */
+    bool is_no_activate;               /* WS_EX_NOACTIVATE + SW_SHOWNOACTIVATE + MA_NOACTIVATE */
+    bool orig_ex_layered;              /* whether WS_EX_LAYERED was set prior to click-through/opacity */
+    bool has_layered_alpha;            /* true when non-transparent window uses SetLayeredWindowAttributes */
+    bool destroy_owned_after_parent;   /* defer child owned_hwnd destroy until after parent SDL_DestroyWindow */
 #endif
     bool custom_chrome;
     bool applying_size_limits;         /* re-entrancy guard while re-applying DIP min/max limits */
@@ -714,6 +725,7 @@ static void lnv_sdl_destroy(LnvPlatform *p)
     s->sys_prefs_state = NULL;
     /* Destroy only our private HWND_MESSAGE clipboard owner; NEVER clear the OS clipboard (KI-404). */
     lnv_win32_clipboard_destroy_(p);
+    (void)UnregisterClassW(LNV_WIN32_OVERLAY_CLASS_, GetModuleHandleW(NULL));
 #elif defined(__APPLE__)
     lnv_cocoa_drag_destroy_(p, s->drag_state);
     s->drag_state = NULL;
@@ -912,6 +924,10 @@ static LRESULT CALLBACK lnv_sdl_win32_subclass_proc_(HWND hwnd, UINT msg, WPARAM
     LnvPlatformWindow *w = (LnvPlatformWindow *)dwRefData;
     LnvSdlWindow_ *sw = (w != NULL) ? lnv_sdl_win_(w) : NULL;
     LNV_UNUSED(uIdSubclass);
+    /* RFC-0030 §3.1: prevent click-activation on NO_ACTIVATE overlay windows. */
+    if (sw != NULL && sw->is_no_activate && msg == WM_MOUSEACTIVATE) {
+        return MA_NOACTIVATE;
+    }
     /* RFC-0017 §4.1: Windows UIA root provider hook (UiaRootObjectId == -25). */
     if (msg == WM_GETOBJECT && w != NULL && w->a11y_get_object_fn != NULL &&
         (LONG)lParam == (LONG)-25) {
@@ -1088,6 +1104,76 @@ static SDL_HitTestResult SDLCALL lnv_sdl_hit_test_(SDL_Window *win, const SDL_Po
 }
 #endif
 
+#if defined(_WIN32)
+#  include "../core/win32_overlay_bridge.h"
+
+static bool lnv_sdl_is_win32_driver_(void)
+{
+    const char *drv = SDL_GetCurrentVideoDriver();
+    return drv != NULL && strcmp(drv, "windows") == 0;
+}
+
+static bool lnv_sdl_win32_register_overlay_class_(void)
+{
+    HINSTANCE hinst = GetModuleHandleW(NULL);
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof(wc));
+    if (GetClassInfoExW(hinst, LNV_WIN32_OVERLAY_CLASS_, &wc)) {
+        return true;
+    }
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = (UINT)sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = hinst;
+    wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)); /* IDC_ARROW */
+    wc.lpszClassName = LNV_WIN32_OVERLAY_CLASS_;
+    if (RegisterClassExW(&wc) != 0) return true;
+    return GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+}
+
+static HWND lnv_sdl_win32_create_overlay_hwnd_(const LnvPlatformWindowDesc *desc,
+                                               bool want_transparent,
+                                               bool want_no_activate,
+                                               bool want_custom_chrome)
+{
+    DWORD ex_style;
+    DWORD style;
+    RECT rc;
+    if (!lnv_sdl_win32_register_overlay_class_()) return NULL;
+    ex_style = (desc->flags & LNV_PLATFORM_WINDOW_UTILITY) ? WS_EX_TOOLWINDOW : WS_EX_APPWINDOW;
+    if (want_transparent) ex_style |= WS_EX_NOREDIRECTIONBITMAP;
+    if (want_no_activate) ex_style |= WS_EX_NOACTIVATE;
+    if (desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) ex_style |= WS_EX_TOPMOST;
+    if (want_custom_chrome || (desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS)) {
+        style = WS_POPUP;
+    } else if (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) {
+        style = WS_OVERLAPPEDWINDOW;
+    } else {
+        style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    }
+    rc.left = 0;
+    rc.top = 0;
+    rc.right = desc->width;
+    rc.bottom = desc->height;
+    (void)AdjustWindowRectExForDpi(&rc, style, FALSE, ex_style, 96u);
+    {
+        int win_w = rc.right - rc.left;
+        int win_h = rc.bottom - rc.top;
+        int x = CW_USEDEFAULT;
+        int y = CW_USEDEFAULT;
+        RECT work;
+        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+            x = work.left + ((work.right - work.left) - win_w) / 2;
+            y = work.top + ((work.bottom - work.top) - win_h) / 2;
+        }
+        return CreateWindowExW(ex_style, LNV_WIN32_OVERLAY_CLASS_, L"", style,
+                               x, y, win_w, win_h,
+                               NULL, NULL, GetModuleHandleW(NULL), NULL);
+    }
+}
+#endif
+
 static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w);
 static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out);
 
@@ -1100,6 +1186,8 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
     float f;
     int pw = 0, ph = 0;
     bool want_custom_chrome = (desc->flags & LNV_PLATFORM_WINDOW_CUSTOM_CHROME) != 0;
+    bool want_transparent = (desc->flags & LNV_PLATFORM_WINDOW_TRANSPARENT) != 0;
+    bool want_no_activate = (desc->flags & LNV_PLATFORM_WINDOW_NO_ACTIVATE) != 0;
     lnv_sdl_caps_ex(p, &cx);
     if ((desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) != 0u && !cx.window_always_on_top) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
@@ -1108,6 +1196,14 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
     if ((desc->parent != NULL || (desc->flags & LNV_PLATFORM_WINDOW_MODAL) != 0u) && !cx.window_parent_modal) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_window_create: parent/modal windows are unsupported on this SDL3 video driver");
+    }
+    if (want_transparent && !cx.window_transparent) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_create: LNV_PLATFORM_WINDOW_TRANSPARENT is unsupported on this SDL3 video driver");
+    }
+    if (want_no_activate && !cx.window_no_activate) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_create: LNV_PLATFORM_WINDOW_NO_ACTIVATE is unsupported on this SDL3 video driver");
     }
     if (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) flags |= SDL_WINDOW_RESIZABLE;
     if (desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS) flags |= SDL_WINDOW_BORDERLESS;
@@ -1122,7 +1218,82 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
     sw = (LnvSdlWindow_ *)lnv_alloc(p->allocator, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
     if (sw == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_window_create: out of memory");
     memset(sw, 0, sizeof(*sw));
+#if defined(_WIN32)
+    if (want_transparent || want_no_activate) {
+        /* SDL3 3.4.22 lacks SDL_PROP_WINDOW_CREATE_WIN32_STYLE_EX_NUMBER and its
+         * SDL_WINDOW_TRANSPARENT uses DwmEnableBlurBehindWindow instead of WS_EX_NOREDIRECTIONBITMAP.
+         * Create the HWND directly and wrap it via SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER (RFC-0030 §4.1). */
+        HWND ov_hwnd = lnv_sdl_win32_create_overlay_hwnd_(desc, want_transparent, want_no_activate,
+                                                          want_custom_chrome);
+        SDL_PropertiesID wp;
+        if (ov_hwnd == NULL) {
+            lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_window_create: CreateWindowExW failed for overlay window");
+        }
+        sw->owned_hwnd = ov_hwnd;
+        sw->hwnd = ov_hwnd;
+        sw->is_transparent = want_transparent;
+        sw->is_no_activate = want_no_activate;
+        sw->orig_ex_layered = (GetWindowLongPtrW(ov_hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0;
+        wp = SDL_CreateProperties();
+        if (wp == 0) {
+            (void)DestroyWindow(ov_hwnd);
+            lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
+            return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_window_create: SDL_CreateProperties failed");
+        }
+        (void)SDL_SetPointerProperty(wp, SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER, ov_hwnd);
+        (void)SDL_SetStringProperty(wp, SDL_PROP_WINDOW_CREATE_TITLE_STRING, w->title);
+        (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
+        if (desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) {
+            (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_ALWAYS_ON_TOP_BOOLEAN, true);
+        }
+        if (desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS) {
+            (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN, true);
+        }
+        if (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) {
+            (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
+        }
+        if (want_no_activate) {
+            (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN, false);
+        }
+        sw->win = SDL_CreateWindowWithProperties(wp);
+        SDL_DestroyProperties(wp);
+        if (sw->win == NULL) {
+            (void)DestroyWindow(ov_hwnd);
+            lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
+            return lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_CreateWindowWithProperties(HWND)");
+        }
+        (void)SDL_SetWindowTitle(sw->win, w->title);
+        if (want_transparent) {
+            LnvWin32OverlayState_ *ov = (LnvWin32OverlayState_ *)lnv_alloc(
+                p->allocator, sizeof(LnvWin32OverlayState_), LNV_ALIGNOF(LnvWin32OverlayState_));
+            if (ov == NULL) {
+                w->backend = sw;
+                lnv_sdl_window_destroy(p, w);
+                return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_window_create: out of memory");
+            }
+            memset(ov, 0, sizeof(*ov));
+            ov->magic = LNV_WIN32_OVERLAY_MAGIC_;
+            ov->version = LNV_WIN32_OVERLAY_VERSION_;
+            ov->struct_size = (uint32_t)sizeof(LnvWin32OverlayState_);
+            ov->opacity = 1.0f;
+            ov->applied_opacity = 1.0f;
+            InitializeSRWLock(&ov->lock);
+            if (!SetPropW(ov_hwnd, LNV_WIN32_OVERLAY_PROP_NAME_, (HANDLE)ov)) {
+                lnv_free(p->allocator, ov, sizeof(LnvWin32OverlayState_), LNV_ALIGNOF(LnvWin32OverlayState_));
+                w->backend = sw;
+                lnv_sdl_window_destroy(p, w);
+                return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_window_create: SetPropW failed");
+            }
+            sw->overlay_state = ov;
+        }
+    } else {
+        sw->win = SDL_CreateWindow(w->title, desc->width, desc->height, flags);
+    }
+#else
     sw->win = SDL_CreateWindow(w->title, desc->width, desc->height, flags);
+#endif
     if (sw->win == NULL) {
         lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
         return lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_CreateWindow");
@@ -1140,17 +1311,23 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
     w->surface.kind = LNV_NATIVE_SURFACE_WIN32;
     w->surface.window = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
     sw->hwnd = (HWND)w->surface.window;
-    if (want_custom_chrome && sw->hwnd != NULL &&
+    if ((want_custom_chrome || want_no_activate) && sw->hwnd != NULL &&
         SetWindowSubclass(sw->hwnd, lnv_sdl_win32_subclass_proc_, 1u, (DWORD_PTR)w)) {
-        MARGINS margins = {0, 0, 0, 1};
-        int want_w = (int)((float)desc->width * f + 0.5f);
-        int want_h = (int)((float)desc->height * f + 0.5f);
         sw->win32_subclass = true;
-        sw->custom_chrome = true;
-        (void)DwmExtendFrameIntoClientArea(sw->hwnd, &margins);
-        /* Re-apply exact client dimensions after WM_NCCALCSIZE=0 removes the standard frame. */
-        (void)SetWindowPos(sw->hwnd, NULL, 0, 0, want_w, want_h,
-                           SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        if (want_custom_chrome) {
+            MARGINS margins = {0, 0, 0, 1};
+            int want_w = (int)((float)desc->width * f + 0.5f);
+            int want_h = (int)((float)desc->height * f + 0.5f);
+            sw->custom_chrome = true;
+            if (!want_transparent) {
+                (void)DwmExtendFrameIntoClientArea(sw->hwnd, &margins);
+            }
+            /* Re-apply exact client dimensions after WM_NCCALCSIZE=0 removes the standard frame. */
+            (void)SetWindowPos(sw->hwnd, NULL, 0, 0, want_w, want_h,
+                               SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        } else if (f != 1.0f) {
+            (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
+        }
     } else if (f != 1.0f) {
         (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
     }
@@ -1228,6 +1405,9 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         }
     }
     if (desc->flags & LNV_PLATFORM_WINDOW_FULLSCREEN) (void)SDL_SetWindowFullscreen(sw->win, true);
+    /* Always go through SDL_ShowWindow: WIN_ShowWindow detects WS_EX_NOACTIVATE and uses
+     * SetWindowPos(SWP_SHOWWINDOW | SWP_NOACTIVATE) with showing_window=true so SDL_OnWindowShown
+     * does not trigger ShowWindow(SW_RESTORE) and steal focus. */
     if (!(desc->flags & LNV_PLATFORM_WINDOW_HIDDEN)) (void)SDL_ShowWindow(sw->win);
     /* Initial state; later changes arrive as RESIZED / SCALE_CHANGED events. */
     {
@@ -1271,10 +1451,24 @@ static bool lnv_sdl_is_descendant_(SDL_Window *candidate, SDL_Window *ancestor)
     return false;
 }
 
-static void lnv_sdl_teardown_native_hooks_(LnvSdlWindow_ *sw)
+static void lnv_sdl_teardown_native_hooks_(LnvPlatform *p, LnvSdlWindow_ *sw)
 {
+    LNV_UNUSED(p);
     LNV_UNUSED(sw);
 #if defined(_WIN32)
+    if (sw->overlay_state != NULL) {
+        LnvWin32OverlayState_ *ov = (LnvWin32OverlayState_ *)sw->overlay_state;
+        if (sw->hwnd != NULL && IsWindow(sw->hwnd)) {
+            (void)RemovePropW(sw->hwnd, LNV_WIN32_OVERLAY_PROP_NAME_);
+        }
+        AcquireSRWLockExclusive(&ov->lock);
+        ov->on_opacity = NULL;
+        ov->gpu_ctx = NULL;
+        ReleaseSRWLockExclusive(&ov->lock);
+        lnv_free(p->allocator, sw->overlay_state, sizeof(LnvWin32OverlayState_),
+                 LNV_ALIGNOF(LnvWin32OverlayState_));
+        sw->overlay_state = NULL;
+    }
     if (sw->win32_subclass && sw->hwnd != NULL) {
         (void)RemoveWindowSubclass(sw->hwnd, lnv_sdl_win32_subclass_proc_, 1u);
         sw->win32_subclass = false;
@@ -1304,8 +1498,14 @@ static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
             if (c == w) continue;
             c_sw = lnv_sdl_win_(c);
             if (c_sw != NULL && c_sw->win != NULL && lnv_sdl_is_descendant_(c_sw->win, sw->win)) {
-                lnv_sdl_teardown_native_hooks_(c_sw);
+                lnv_sdl_teardown_native_hooks_(p, c_sw);
                 c_sw->win = NULL;
+#if defined(_WIN32)
+                /* Keep child owned_hwnd alive until SDL_DestroyWindow(parent) finishes CleanupWindowData. */
+                if (c_sw->owned_hwnd != NULL) {
+                    c_sw->destroy_owned_after_parent = true;
+                }
+#endif
                 c->native_lost = true;
                 c->parent = NULL;
                 c->modal = false;
@@ -1313,12 +1513,33 @@ static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
                 lnv_platform_drop_window_events_(p, c->id);
             }
         }
-        lnv_sdl_teardown_native_hooks_(sw);
+        lnv_sdl_teardown_native_hooks_(p, sw);
         SDL_DestroyWindow(sw->win);
         sw->win = NULL;
+#if defined(_WIN32)
+        for (c = p->windows; c != NULL; c = c->next) {
+            LnvSdlWindow_ *c_sw;
+            if (c == w) continue;
+            c_sw = lnv_sdl_win_(c);
+            if (c_sw != NULL && c_sw->destroy_owned_after_parent) {
+                c_sw->destroy_owned_after_parent = false;
+                if (c_sw->owned_hwnd != NULL) {
+                    if (IsWindow(c_sw->owned_hwnd)) (void)DestroyWindow(c_sw->owned_hwnd);
+                    c_sw->owned_hwnd = NULL;
+                }
+            }
+        }
+#endif
     } else {
-        lnv_sdl_teardown_native_hooks_(sw);
+        lnv_sdl_teardown_native_hooks_(p, sw);
     }
+#if defined(_WIN32)
+    /* SDL3 skips DestroyWindow for SDL_WINDOW_EXTERNAL HWNDs (SDL_windowswindow.c:602). */
+    if (sw->owned_hwnd != NULL) {
+        if (IsWindow(sw->owned_hwnd)) (void)DestroyWindow(sw->owned_hwnd);
+        sw->owned_hwnd = NULL;
+    }
+#endif
     lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
     w->backend = NULL;
 }
@@ -1354,7 +1575,11 @@ static LnvResult lnv_sdl_set_size(LnvPlatform *p, LnvPlatformWindow *w, int32_t 
 
 static LnvResult lnv_sdl_show(LnvPlatform *p, LnvPlatformWindow *w, bool show)
 {
-    bool ok = show ? SDL_ShowWindow(lnv_sdl_win_(w)->win) : SDL_HideWindow(lnv_sdl_win_(w)->win);
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    /* Always go through SDL_ShowWindow: WIN_ShowWindow honors WS_EX_NOACTIVATE and keeps
+     * SDL's internal showing_window flag in sync (calling ShowWindow directly causes
+     * SDL_OnWindowShown -> WIN_RestoreWindow -> SW_RESTORE to steal foreground focus). */
+    bool ok = show ? SDL_ShowWindow(sw->win) : SDL_HideWindow(sw->win);
     return ok ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, show ? "SDL_ShowWindow" : "SDL_HideWindow");
 }
 
@@ -2131,6 +2356,134 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
 #endif
     out->system_prefs = true;
     out->system_locale = true;
+#if defined(_WIN32)
+    {
+        bool win_drv = lnv_sdl_is_win32_driver_();
+        out->window_transparent = win_drv;
+        out->window_click_through = win_drv;
+        out->window_opacity = win_drv;
+        out->window_no_activate = win_drv;
+    }
+#endif
+}
+
+static LnvResult lnv_sdl_window_set_click_through(LnvPlatform *p, LnvPlatformWindow *w, bool enabled)
+{
+#if defined(_WIN32)
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    LONG_PTR ex, new_ex;
+    if (!lnv_sdl_is_win32_driver_() || sw == NULL || sw->hwnd == NULL || !IsWindow(sw->hwnd)) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_set_click_through: unsupported on this SDL3 video driver");
+    }
+    ex = GetWindowLongPtrW(sw->hwnd, GWL_EXSTYLE);
+    if (enabled) {
+        new_ex = ex | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    } else {
+        new_ex = ex & ~(LONG_PTR)WS_EX_TRANSPARENT;
+        if (!sw->orig_ex_layered && !sw->has_layered_alpha) {
+            new_ex &= ~(LONG_PTR)WS_EX_LAYERED;
+        }
+    }
+    SetLastError(0);
+    if (SetWindowLongPtrW(sw->hwnd, GWL_EXSTYLE, new_ex) == 0 && GetLastError() != 0) {
+        return lnv_platform_fail_(p, LNV_ERR_IO,
+                                  "lnv_platform_window_set_click_through: SetWindowLongPtrW failed");
+    }
+    if (enabled && !sw->is_transparent && !sw->orig_ex_layered && !sw->has_layered_alpha) {
+        /* A normal WS_EX_LAYERED window stays invisible until SetLayeredWindowAttributes or
+         * UpdateLayeredWindow is called. RFC-0030 forbids SLWA only on DComp TRANSPARENT windows. */
+        if (!SetLayeredWindowAttributes(sw->hwnd, 0, 255u, LWA_ALPHA)) {
+            SetLastError(0);
+            (void)SetWindowLongPtrW(sw->hwnd, GWL_EXSTYLE, ex);
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_window_set_click_through: SetLayeredWindowAttributes(255) failed");
+        }
+    }
+    /* Refresh frame/hit-testing without activating or resizing. */
+    (void)SetWindowPos(sw->hwnd, NULL, 0, 0, 0, 0,
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    return LNV_OK;
+#else
+    LNV_UNUSED(w);
+    LNV_UNUSED(enabled);
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_window_set_click_through: not implemented on this platform yet (RFC-0030 Part 2)");
+#endif
+}
+
+static LnvResult lnv_sdl_window_set_opacity(LnvPlatform *p, LnvPlatformWindow *w, float opacity)
+{
+#if defined(_WIN32)
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    if (!lnv_sdl_is_win32_driver_() || sw == NULL || sw->hwnd == NULL || !IsWindow(sw->hwnd)) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_set_opacity: unsupported on this SDL3 video driver");
+    }
+    if (sw->is_transparent) {
+        /* RFC-0030 §2 / §4.2: DirectComposition root visual carries opacity; never call
+         * SetLayeredWindowAttributes on WS_EX_NOREDIRECTIONBITMAP windows. */
+        LnvWin32OverlayState_ *ov = (LnvWin32OverlayState_ *)sw->overlay_state;
+        float prev;
+        int32_t hr = 0;
+        if (ov == NULL) {
+            return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
+                                      "lnv_platform_window_set_opacity: overlay state missing");
+        }
+        AcquireSRWLockExclusive(&ov->lock);
+        prev = ov->opacity;
+        ov->opacity = opacity;
+        if (ov->on_opacity != NULL) {
+            hr = ov->on_opacity(ov->gpu_ctx, opacity);
+            if (hr != 0) {
+                ov->opacity = prev;
+            } else {
+                ov->applied_opacity = opacity;
+            }
+        }
+        ReleaseSRWLockExclusive(&ov->lock);
+        if (hr != 0) {
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_window_set_opacity: DComp SetOpacity failed (0x%08lx)",
+                                      (unsigned long)hr);
+        }
+        return LNV_OK;
+    }
+    {
+        LONG_PTR ex = GetWindowLongPtrW(sw->hwnd, GWL_EXSTYLE);
+        if (opacity < 1.0f) {
+            BYTE alpha = (BYTE)(opacity * 255.0f + 0.5f);
+            if ((ex & WS_EX_LAYERED) == 0) {
+                SetLastError(0);
+                if (SetWindowLongPtrW(sw->hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED) == 0 && GetLastError() != 0) {
+                    return lnv_platform_fail_(p, LNV_ERR_IO,
+                                              "lnv_platform_window_set_opacity: SetWindowLongPtrW failed");
+                }
+            }
+            if (!SetLayeredWindowAttributes(sw->hwnd, 0, alpha, LWA_ALPHA)) {
+                return lnv_platform_fail_(p, LNV_ERR_IO,
+                                          "lnv_platform_window_set_opacity: SetLayeredWindowAttributes failed");
+            }
+            sw->has_layered_alpha = true;
+        } else if (sw->has_layered_alpha) {
+            if (!SetLayeredWindowAttributes(sw->hwnd, 0, 255u, LWA_ALPHA)) {
+                return lnv_platform_fail_(p, LNV_ERR_IO,
+                                          "lnv_platform_window_set_opacity: SetLayeredWindowAttributes(255) failed");
+            }
+            sw->has_layered_alpha = false;
+            if (!w->click_through && !sw->orig_ex_layered) {
+                SetLastError(0);
+                (void)SetWindowLongPtrW(sw->hwnd, GWL_EXSTYLE, ex & ~(LONG_PTR)WS_EX_LAYERED);
+            }
+        }
+        return LNV_OK;
+    }
+#else
+    LNV_UNUSED(w);
+    LNV_UNUSED(opacity);
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_window_set_opacity: not implemented on this platform yet (RFC-0030 Part 2)");
+#endif
 }
 
 static LnvResult lnv_sdl_window_get_position(const LnvPlatform *p, const LnvPlatformWindow *w,
@@ -3039,6 +3392,8 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
 #endif
     lnv_sdl_window_raise,
     lnv_sdl_set_keep_awake,
+    lnv_sdl_window_set_click_through,
+    lnv_sdl_window_set_opacity,
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

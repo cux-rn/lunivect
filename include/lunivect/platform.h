@@ -252,6 +252,11 @@ typedef struct LnvPlatformCapsEx {
     bool haptics;                     /* true when trigger_haptic is supported on this platform/device */
     bool orientation;                 /* true when set_preferred_orientation is supported */
     bool back_intercept;              /* Android: true (system back & predictive back); desktop / iOS: false */
+    /* Tail additions (RFC-0030 §3.2; @stability experimental). */
+    bool window_transparent;          /* LNV_PLATFORM_WINDOW_TRANSPARENT supported */
+    bool window_click_through;        /* lnv_platform_window_set_click_through supported */
+    bool window_opacity;              /* lnv_platform_window_set_opacity supported */
+    bool window_no_activate;          /* LNV_PLATFORM_WINDOW_NO_ACTIVATE supported */
 } LnvPlatformCapsEx;
 
 /**
@@ -277,6 +282,10 @@ LNV_INLINE LnvPlatformCapsEx lnv_platform_caps_ex_default(void)
     c.haptics = false;
     c.orientation = false;
     c.back_intercept = false;
+    c.window_transparent = false;
+    c.window_click_through = false;
+    c.window_opacity = false;
+    c.window_no_activate = false;
     return c;
 }
 
@@ -354,6 +363,10 @@ typedef uint32_t LnvPlatformWindowFlags;
 #define LNV_PLATFORM_WINDOW_MODAL 0x80u
 /** Utility / floating tool window hint (RFC-0026 §2.1). @stability experimental */
 #define LNV_PLATFORM_WINDOW_UTILITY 0x100u
+/** Per-pixel premultiplied alpha backing; required at creation on Windows (WS_EX_NOREDIRECTIONBITMAP) (RFC-0030 §3.1). @stability experimental */
+#define LNV_PLATFORM_WINDOW_TRANSPARENT 0x200u
+/** Do not steal keyboard focus on show/click (RFC-0030 §3.1). @stability experimental */
+#define LNV_PLATFORM_WINDOW_NO_ACTIVATE 0x400u
 
 typedef struct LnvPlatformWindowDesc {
     uint32_t size;                    /* = sizeof(LnvPlatformWindowDesc) */
@@ -750,6 +763,37 @@ LNV_API LnvResult lnv_platform_window_set_parent(LnvPlatformWindow *window,
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_window_set_modal(LnvPlatformWindow *window, bool modal);
+
+/**
+ * Toggle whole-window cross-process pointer click-through at runtime (RFC-0030 §3.3).
+ * Toggling back to false restores hit-testing / input region without losing CUSTOM_CHROME callbacks.
+ * @thread owner thread
+ * @ownership Borrows `platform` and `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_IO,
+ *         LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_set_click_through(LnvPlatform *platform,
+                                                      LnvPlatformWindow *window,
+                                                      bool enabled);
+
+/**
+ * Set whole-window opacity multiplier in [0.0f, 1.0f] (RFC-0030 §3.3).
+ * Non-finite or out-of-[0, 1] values return LNV_ERR_INVALID_ARGUMENT without mutating window state.
+ * On Windows transparent windows (`WS_EX_NOREDIRECTIONBITMAP`), opacity is applied on the
+ * DirectComposition root visual without calling `SetLayeredWindowAttributes`; it takes visual
+ * effect once an `LNV_GPU_ALPHA_PREMULTIPLIED` composition swapchain is bound (values set earlier
+ * are buffered and applied on attach). Note that `LNV_GPU_PRESENT_IMMEDIATE` on composition
+ * swapchains presents tear-free through DirectComposition.
+ * @thread owner thread
+ * @ownership Borrows `platform` and `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_IO,
+ *         LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
+                                                  LnvPlatformWindow *window,
+                                                  float opacity);
 
 /**
  * Return the current display ID containing `window`'s center (matches LnvDisplayInfoEx::id; RFC-0026 §2.1).

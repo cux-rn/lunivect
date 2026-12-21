@@ -146,7 +146,14 @@ jobs:
           (Get-Item "$env:SystemRoot\System32\vulkan-1.dll").VersionInfo.FileVersion | ForEach-Object { Write-Host "Vulkan loader $_" }
           Get-ChildItem "$dir\x64" | ForEach-Object { Write-Host "lavapipe: $($_.Name) $($_.Length)" }
       - name: Test
+        env:
+          LNV_TEST_REQUIRE_OVERLAY: "1"
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
+      - name: Overlay and transparent swapchain verbose log (RFC-0030 / T5-OPUS-A)
+        if: matrix.preset == 'win-msvc-debug' || matrix.preset == 'win-clang-debug'
+        env:
+          LNV_TEST_REQUIRE_OVERLAY: "1"
+        run: ctest --preset ${{ matrix.preset }} -R '^(conformance\.platform|gpu\.d3d11|gpu\.d3d12)$' -V
       - name: Windows UIA client probe log (RFC-0017 / T4-A11Y-01)
         if: matrix.preset == 'win-clang-debug'
         run: ctest --preset win-clang-debug -R '^a11y\.win32$' -V

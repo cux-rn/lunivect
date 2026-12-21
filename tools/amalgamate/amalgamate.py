@@ -75,6 +75,13 @@ GPU_BACKENDS = [
 EXTRA_BACKENDS = [
     {
         "module": "gpu",
+        "out": "backends/lunivect_gpu_dcomp_win32.cpp",
+        "source": "src/gpu/common/dcomp_win32.cpp",
+        "guard": "defined(_WIN32) && (defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_D3D12))",
+        "desc": "Windows DirectComposition transparent swapchain helper (C++17); compile alongside backends/lunivect_gpu_d3d11.c or backends/lunivect_gpu_d3d12.c",
+    },
+    {
+        "module": "gpu",
         "out": "backends/lunivect_gpu_d3d12_alloc.cpp",
         "source": "src/gpu/d3d12/d3d12_alloc.cpp",
         "guard": "defined(LNV_GPU_HAS_D3D12)",
@@ -414,10 +421,12 @@ def generate(profile, out_root, commit):
              "  - Compile lunivect.c. Put this directory on the include path.\n"
              "  - Linux/Android: link pthreads and libm (and libdl for Vulkan/Audio).\n")
     if "gpu" in modules:
-        notes += ("  - Direct3D 11 (Windows, on by default): also compile backends/lunivect_gpu_d3d11.c; link d3d11, dxgi, dxguid.\n"
+        notes += ("  - Direct3D 11 (Windows, on by default): also compile backends/lunivect_gpu_d3d11.c and\n"
+                  "    backends/lunivect_gpu_dcomp_win32.cpp (C++17); link d3d11, dxgi, dxguid (dcomp.dll is loaded dynamically).\n"
                   "  - Direct3D 12 (Windows, define LNV_AMAL_D3D12 for every file): also compile backends/lunivect_gpu_d3d12.c,\n"
-                  "    backends/lunivect_gpu_d3d12_alloc.cpp, and third_party/d3d12ma/src/D3D12MemAlloc.cpp (C++17, -I third_party/d3d12ma/include);\n"
-                  "    link dxgi, dxguid (d3d12.dll is loaded dynamically).\n"
+                  "    backends/lunivect_gpu_dcomp_win32.cpp, backends/lunivect_gpu_d3d12_alloc.cpp, and\n"
+                  "    third_party/d3d12ma/src/D3D12MemAlloc.cpp (C++17, -I third_party/d3d12ma/include);\n"
+                  "    link dxgi, dxguid (d3d12.dll and dcomp.dll are loaded dynamically).\n"
                   "  - Metal (macOS/iOS, on by default): also compile backends/lunivect_gpu_metal.m with -fno-objc-arc; link\n"
                   "    -framework Metal -framework QuartzCore -framework Foundation.\n"
                   "  - Vulkan (define LNV_AMAL_VULKAN for every file): also compile backends/lunivect_gpu_vulkan.c and\n"

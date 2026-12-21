@@ -167,4 +167,18 @@ LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
 
 1. **Windows SDK `<dcomp.h>` 仅支持 C++ 编译**（含重载成员函数与引用参数，按 C17 编译报 `C2020`/`C2143`）。`T6-FX-09` 的 DirectComposition 辅助层须放在独立 `.cpp` 编译单元中（类似 `d3d12_alloc.cpp` / `a11y_win32.cpp`），对外暴露 C ABI 内部头。
 2. 跨进程目标窗若未开启 Per-Monitor DPI v2，GDI 文本居中坐标会受系统缩放影响（上图中子进程 `TARGET (CHILD PID)` 文字偏右下即此原因），不影响 DComp 合成与点击穿透结论。
-3. **剩余未测项**：Windows 10 22H2 实测、拖动缩放实时闪烁验收、多屏异倍 DPI 跨屏移动、`DWMWA_SYSTEMBACKDROP_TYPE` 联动回归。
+3. **剩余未测项**：Windows 10 22H2 实测、多屏异倍 DPI 跨屏移动（本机仅单屏 150%）、真实用户模态拖动缩放闪烁（见 `KI-1106`）、`DWMWA_SYSTEMBACKDROP_TYPE` 联动回归。
+
+### 实现阶段补充记录（Part 1：API + Host + Win32 / D3D11 / D3D12）
+
+- **真实拖动缩放闪烁门禁（未测试，见 `KI-1106`）**：此前仓库外使用 `SetWindowPos` 驱动的探针没有进入用户拖动边框时的模态消息循环（`WM_ENTERSIZEMOVE` / `WM_SIZING`），且代码不在仓库内，**不能作为本门禁的验收证据**；已恢复为**未测试**，待负责人安排真实用户拖动验收。
+- **SDL3 3.4.22 包装外部 `HWND` 实现踩坑（已修复）**：
+  1. `lnv_sdl_show` 不能绕过 `SDL_ShowWindow` 直接调 `ShowWindow(SW_SHOWNOACTIVATE)`：否则 SDL 内部 `showing_window` 仍为 `false`，`WM_SHOWWINDOW` → `SDL_OnWindowShown` → `WIN_RestoreWindow` 会调用 `ShowWindow(SW_RESTORE)` 反而抢占前台焦点。统一走 `SDL_ShowWindow`（`WIN_ShowWindow` 原生识别 `WS_EX_NOACTIVATE` 并走 `SetWindowPos(SWP_SHOWWINDOW | SWP_NOACTIVATE)`）并设 `SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN = false`。
+  2. 传入 `SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER` 时，须同步传入 `ALWAYS_ON_TOP` / `BORDERLESS` / `RESIZABLE` 属性；否则 `SetupWindowData` 会把已设的 `WS_EX_TOPMOST` 清掉。
+  3. Windows 11 上添加 `WS_EX_LAYERED` 但未调用 `SetLayeredWindowAttributes` 时，`GetLayeredWindowAttributes` 可返回 `TRUE` 且 `flags=0x0`；校验应断言 `(flags & (LWA_ALPHA | LWA_COLORKEY)) == 0`。
+  4. 非 `TRANSPARENT` 普通窗口开启点击穿透并首次添加 `WS_EX_LAYERED` 时，须调用 `SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)`（仅 DComp `TRANSPARENT` 窗口禁止调用 SLWA），否则分层窗口不会显示。
+- **返回码勘误（相对于 §2 / §3.3）**：
+  - `lnv_gpu_swapchain_create` 对 `LNV_GPU_ALPHA_PREMULTIPLIED` 额外可能返回 `LNV_ERR_PRECONDITION`（HWND 缺少 `WS_EX_NOREDIRECTIONBITMAP`）、`LNV_ERR_BUSY`（同 HWND 已绑定活动透明交换链）和 `LNV_ERR_IO`（DirectComposition / DXGI 调用失败），已同步至 `include/lunivect/gpu.h`。
+  - `lnv_platform_window_set_click_through` 与 `lnv_platform_window_set_opacity` 除 §3.3 所列返回码外，还可能返回 `LNV_ERR_PRECONDITION`（窗口句柄丢失或透明桥接状态缺失）、`LNV_ERR_IO`（Win32 `SetWindowLongPtrW` / `SetLayeredWindowAttributes` 或 DComp `SetOpacity` 失败）和 `LNV_ERR_WRONG_THREAD`（非所属线程调用），已与 `include/lunivect/platform.h` 对齐。
+  - Android 后端对 `LNV_PLATFORM_WINDOW_TRANSPARENT` / `LNV_PLATFORM_WINDOW_NO_ACTIVATE` 返回 `LNV_ERR_UNSUPPORTED`。
+- **Part 1 范围与未测项**：Part 1 落地公共 API、Host 后端、Windows Win32/SDL3 与 D3D11/D3D12 DirectComposition（`dcomp.dll` 按需在首次 `attach` 加载，能力位通过 `RtlGetVersion` 按 Win8+ 判断），以及 Vulkan `supportedCompositeAlpha` 校验分支（`LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN` 在 Vulkan/Metal/GLES3 暂不置位，macOS/Linux/Android/iOS 窗口壳与点击穿透/不透明度返回 `LNV_ERR_UNSUPPORTED`，留 Part 2）。**未在 Windows 10 22H2、物理多屏异倍 DPI 与真实模态拖动缩放上测试**（详见 `KI-1106`）。

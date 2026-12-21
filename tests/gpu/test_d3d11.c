@@ -18,6 +18,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,8 @@ static void test_d3d11_device(void)
     LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_D3D11));
     caps = lnv_gpu_caps_init();
     LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
+    /* RFC-0030: querying caps must NOT load dcomp.dll when no transparent swapchain is created. */
+    LNV_CHECK(GetModuleHandleW(L"dcomp.dll") == NULL);
     printf("  test device: '%s' driver %s (%s)\n", caps.device_name, caps.driver_version, caps.software ? "software" : "hardware");
     LNV_CHECK(caps.backend == LNV_GPU_BACKEND_D3D11 && caps.shader_format == LNV_GPU_SHADER_DXBC);
     LNV_CHECK((caps.features & (LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
@@ -1524,6 +1527,152 @@ static void test_d3d11_qa_audit_regressions(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+#include "../../src/core/win32_overlay_bridge.h"
+#include "../../src/gpu/common/dcomp_win32.h"
+
+static void test_d3d11_transparent_swapchain(void)
+{
+    RenderFx f;
+    LnvGpuCaps caps;
+    WNDCLASSW wc;
+    HWND opaque_hwnd = NULL;
+    HWND ov_hwnd = NULL;
+    LnvGpuSwapchainDesc sd;
+    LnvGpuSwapchain *sc = NULL, *sc2 = NULL;
+    LnvWin32OverlayState_ prop;
+    volatile float zero_v = 0.0f;
+    float nan_v = zero_v / zero_v;
+    int i;
+    static const uint32_t k_sizes[12][2] = {
+        {128u, 96u}, {140u, 100u}, {160u, 112u}, {192u, 144u},
+        {220u, 150u}, {180u, 130u}, {150u, 105u}, {120u, 80u},
+        {96u, 72u}, {132u, 99u}, {200u, 150u}, {128u, 96u},
+    };
+
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_D3D11));
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
+    if ((caps.features & LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN) == 0u) {
+        const char *req = getenv("LNV_TEST_REQUIRE_OVERLAY");
+        if (req != NULL && strcmp(req, "1") == 0) {
+            lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but DirectComposition unavailable on D3D11");
+        } else {
+            printf("  skip (T5-OPUS-A): DirectComposition unavailable on this Windows environment\n");
+        }
+        render_fx_destroy(&f, __LINE__);
+        return;
+    }
+
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = test_wndproc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"LunivectOverlayD3D11Test";
+    (void)RegisterClassW(&wc);
+
+    opaque_hwnd = CreateWindowExW(0, wc.lpszClassName, L"opaque", WS_POPUP,
+                                  0, 0, 128, 96, NULL, NULL, wc.hInstance, NULL);
+    LNV_REQUIRE(opaque_hwnd != NULL);
+    sd = lnv_gpu_swapchain_desc_default();
+    sd.surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    sd.surface.window = opaque_hwnd;
+    sd.width = 128u;
+    sd.height = 96u;
+    sd.debug_name = "d3d11.transp.bad";
+
+    sd.alpha_mode = 99u;
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &sd, &sc), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(sc == NULL);
+
+    /* Missing WS_EX_NOREDIRECTIONBITMAP must return LNV_ERR_PRECONDITION (RFC-0030 §2). */
+    sd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &sd, &sc), LNV_ERR_PRECONDITION);
+    LNV_CHECK(sc == NULL);
+
+    ov_hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                              wc.lpszClassName, L"overlay", WS_POPUP,
+                              0, 0, 128, 96, NULL, NULL, wc.hInstance, NULL);
+    LNV_REQUIRE(ov_hwnd != NULL);
+    memset(&prop, 0, sizeof(prop));
+    prop.magic = LNV_WIN32_OVERLAY_MAGIC_;
+    prop.version = LNV_WIN32_OVERLAY_VERSION_;
+    prop.struct_size = (uint32_t)sizeof(prop);
+    prop.opacity = 0.45f;
+    prop.applied_opacity = 1.0f;
+    InitializeSRWLock(&prop.lock);
+    LNV_REQUIRE(SetPropW(ov_hwnd, LNV_WIN32_OVERLAY_PROP_NAME_, (HANDLE)&prop));
+
+    sd.surface.window = ov_hwnd;
+    sd.debug_name = "d3d11.transp.ok";
+    LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
+    AcquireSRWLockExclusive(&prop.lock);
+    LNV_REQUIRE(sc != NULL && prop.on_opacity != NULL && prop.gpu_ctx != NULL);
+    LNV_CHECK_EQ_U64((uint64_t)prop.applied_alpha_mode, (uint64_t)DXGI_ALPHA_MODE_PREMULTIPLIED);
+    LNV_CHECK_EQ_U64((uint64_t)lnv_dcomp_alpha_mode_for_test_((const LnvDCompState_ *)prop.gpu_ctx),
+                     (uint64_t)DXGI_ALPHA_MODE_PREMULTIPLIED);
+    LNV_CHECK(fabsf(lnv_dcomp_opacity_for_test_((const LnvDCompState_ *)prop.gpu_ctx) - 0.45f) < 1e-5f);
+    LNV_CHECK(fabsf(prop.applied_opacity - 0.45f) < 1e-5f);
+
+    /* Concurrent second transparent swapchain on the same HWND must return LNV_ERR_BUSY. */
+    ReleaseSRWLockExclusive(&prop.lock);
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &sd, &sc2), LNV_ERR_BUSY);
+    LNV_CHECK(sc2 == NULL);
+
+    /* DComp visual opacity callback rejects invalid values without mutating applied opacity. */
+    AcquireSRWLockExclusive(&prop.lock);
+    LNV_CHECK(prop.on_opacity(prop.gpu_ctx, nan_v) != 0);
+    LNV_CHECK(fabsf(lnv_dcomp_opacity_for_test_((const LnvDCompState_ *)prop.gpu_ctx) - 0.45f) < 1e-5f);
+    LNV_CHECK(prop.on_opacity(prop.gpu_ctx, 1.5f) != 0);
+    LNV_CHECK(fabsf(lnv_dcomp_opacity_for_test_((const LnvDCompState_ *)prop.gpu_ctx) - 0.45f) < 1e-5f);
+    LNV_CHECK(prop.on_opacity(prop.gpu_ctx, 0.8f) == 0);
+    LNV_CHECK(fabsf(lnv_dcomp_opacity_for_test_((const LnvDCompState_ *)prop.gpu_ctx) - 0.8f) < 1e-5f);
+    LNV_CHECK(prop.on_opacity(prop.gpu_ctx, 0.0f) == 0);
+    LNV_CHECK(fabsf(lnv_dcomp_opacity_for_test_((const LnvDCompState_ *)prop.gpu_ctx) - 0.0f) < 1e-5f);
+    LNV_CHECK(prop.on_opacity(prop.gpu_ctx, 1.0f) == 0);
+    LNV_CHECK(fabsf(lnv_dcomp_opacity_for_test_((const LnvDCompState_ *)prop.gpu_ctx) - 1.0f) < 1e-5f);
+    ReleaseSRWLockExclusive(&prop.lock);
+    LNV_CHECK((GetWindowLongPtrW(ov_hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) == 0);
+
+    /* Simulate 12 rapid resize + premultiplied alpha clear + present cycles (drag-resize smoke). */
+    for (i = 0; i < 12; ++i) {
+        LnvGpuTexture back = {0};
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment att;
+        LnvGpuRenderPassDesc rp;
+        LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, k_sizes[i][0], k_sizes[i][1]));
+        LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 2000000000));
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        memset(&att, 0, sizeof(att));
+        att.texture = back;
+        att.load = LNV_GPU_LOAD_CLEAR;
+        att.store = LNV_GPU_STORE_STORE;
+        if ((i & 1) == 0) {
+            att.clear[0] = 0.0f; att.clear[1] = 0.0f; att.clear[2] = 0.0f; att.clear[3] = 0.0f;
+        } else {
+            att.clear[0] = 0.1f; att.clear[1] = 0.4f; att.clear[2] = 0.3f; att.clear[3] = 0.5f;
+        }
+        memset(&rp, 0, sizeof(rp));
+        rp.size = (uint32_t)sizeof(rp);
+        rp.color = &att;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    }
+
+    lnv_gpu_swapchain_destroy(sc);
+    LNV_CHECK(prop.on_opacity == NULL);
+    LNV_CHECK(prop.gpu_ctx == NULL);
+    (void)RemovePropW(ov_hwnd, LNV_WIN32_OVERLAY_PROP_NAME_);
+    DestroyWindow(ov_hwnd);
+    DestroyWindow(opaque_hwnd);
+    render_fx_destroy(&f, __LINE__);
+    printf("  executed (T5-OPUS-A): gpu.d3d11.transparent_swapchain (DComp PREMULTIPLIED + opacity + 12x resize)\n");
+}
+
 LNV_TEST_SUITE(gpu_d3d11) = {
     {"gpu.d3d11.device", test_d3d11_device},
     {"gpu.d3d11.swapchain", test_d3d11_swapchain},
@@ -1537,5 +1686,6 @@ LNV_TEST_SUITE(gpu_d3d11) = {
     {"gpu.d3d11.low_power_adapter", test_d3d11_low_power_adapter},
     {"gpu.d3d11.present_modes", test_d3d11_present_modes},
     {"gpu.d3d11.qa_audit_regressions", test_d3d11_qa_audit_regressions},
+    {"gpu.d3d11.transparent_swapchain", test_d3d11_transparent_swapchain},
 };
 LNV_TEST_SUITE_COUNT(gpu_d3d11);
