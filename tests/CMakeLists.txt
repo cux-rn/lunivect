@@ -28,7 +28,8 @@ add_executable(lnv_unit_tests
     unit/test_rfc0021_deprecated.c
     unit/test_rfc0021_compat.c
     unit/test_pak.c
-    unit/test_jobs.c)
+    unit/test_jobs.c
+    unit/test_undo.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
 if(WIN32)
@@ -37,7 +38,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
