@@ -14,7 +14,7 @@
    - 重新生成 `docs/api/reference/`（17 个文件）与 `metagen.py` 产物（55 个文件：`schemas/api.schema.json`、`SKILL.md`、`llms-full.txt`）。
 2. **Android 与平台层返回拦截**
    - 新增 `src/platform/android/java/org/lunivect/platform/LnvBackHelper.java`：API 34+ `OnBackAnimationCallback` / API 33 `OnBackInvokedCallback` 及 `moveTaskToBack(true)`（经 `Activity.runOnUiThread` 与 `WeakHashMap<Activity, Object>` 调用）。
-   - `src/platform/{platform_internal.h,platform.c,backend_host.c,backend_sdl3.c,backend_android.c}`：接入 `window_set_back_intercept` 与 `window_minimize`（`moveTaskToBack`）；使用带代次校验的全局注册表防止 `onDestroy` 后的迟到 JNI `nativeOnBack` 悬垂访问；API 26–32 回退为 `AKEYCODE_BACK` 的 `ACTION_UP`；`caps_ex.back_intercept = true`。
+   - `src/platform/{platform_internal.h,platform.c,backend_host.c,backend_sdl3.c,backend_android.c}`：接入 `window_set_back_intercept` 与 `window_minimize`（`moveTaskToBack`）；使用带代次校验的全局注册表防止 `onDestroy` 后的迟到 JNI `nativeOnBack` 悬垂访问；`nativeOnBack` 改为 `static` + `RegisterNatives` 动态注册以避免污染 `liblunivect.so` 导出表；API 26–32 回退为 `AKEYCODE_BACK` 的 `ACTION_UP`；`caps_ex.back_intercept = true`。
    - `examples/android-hello/app/{build.gradle,src/main/AndroidManifest.xml}`：加入 `src/platform/android/java` 源目录与 `android:enableOnBackInvokedCallback="true"`。
 3. **UI 安全区、软键盘避让与双向镜像同步**
    - `src/ui/{ui_internal.h,ui_tree.c,ui_layout.c,ui_popup.c,ui_draw.c,ui_events.c}`：
@@ -37,6 +37,7 @@
 - `python tools/checks/check_abi.py --check`：`716 baseline functions, 1017 baseline constants, 245 experimental types (0 back-references)`。
 - `win-msvc-debug` 与 `win-clang-debug`：`platform.host.` 30/30、`ui.events.` 13/13、`conformance.app.mobile_back_routing_ownership_lock` 1/1、`abi.layout`（C17 & C++17）、`lnv_all_cpp_unity` 通过。
 - WSL `linux-gcc-release` 与 `linux-clang-asan`（`-DLNV_WARNINGS_AS_ERRORS=ON`）：`platform.host.` 30/30、`ui.events.` 13/13、`conformance.app.mobile_back_routing_ownership_lock` 1/1、`abi.layout`（C17 & C++17）通过（0 泄漏/UB）。
+- 完整 `android-arm64-release` 与 `android-arm64-debug`（NDK r30 / `-DLNV_WARNINGS_AS_ERRORS=ON`）：构建通过；`ctest --preset android-arm64-release -R '^shared\.exports$'` 1/1 通过。
 - `examples/android-hello` 离线 Debug APK：`BUILD SUCCESSFUL`，`python tools/android/check_16k_alignment.py --require-abi arm64-v8a`：`PASS (1 ELF image(s))`。
 - Android 真机冒烟验证（未改系统设置，均已卸载测试 APK）：
   - **Android 13 平板（API 33，Adreno 650，Vulkan 1.1 → GLES3 回退）**：`CAPS_EX multi_window=0 window_insets=1 haptics=0 orientation=1 back_intercept=1`、`FOCUS_GAINED count=1`、`INSETS_CHANGED count=1`、`SURFACE_CREATED count=1`。

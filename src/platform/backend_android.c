@@ -362,7 +362,7 @@ static LnvAndroidBridge_ *g_lnv_and_active_bridge_ = NULL;
 static uint64_t g_lnv_and_next_bridge_id_ = 1ull;
 static uint64_t g_lnv_and_active_bridge_id_ = 0ull;
 
-JNIEXPORT void JNICALL Java_org_lunivect_platform_LnvBackHelper_nativeOnBack(
+static void JNICALL lnv_and_back_native_on_back_(
     JNIEnv *env, jclass cls, jlong bridge_id, jint phase, jint edge,
     jfloat progress, jfloat touch_x, jfloat touch_y)
 {
@@ -1991,6 +1991,12 @@ static LnvResult lnv_and_set_back_intercept(LnvPlatform *p, LnvPlatformWindow *w
     if (env == NULL) return LNV_OK; /* API 26-32 fallback already uses bridge->back_intercept */
     helper_cls = (*env)->FindClass(env, "org/lunivect/platform/LnvBackHelper");
     if (helper_cls != NULL && !(*env)->ExceptionCheck(env)) {
+        static const JNINativeMethod k_back_methods[1] = {
+            { "nativeOnBack", "(JIIFFF)V", (void *)(uintptr_t)lnv_and_back_native_on_back_ }
+        };
+        if ((*env)->RegisterNatives(env, helper_cls, k_back_methods, 1) != 0) {
+            lnv_and_jni_clear_exc_(env);
+        }
         mid = (*env)->GetStaticMethodID(env, helper_cls, "setIntercept",
                                         "(Landroid/app/Activity;JZ)V");
         if (mid != NULL) {
