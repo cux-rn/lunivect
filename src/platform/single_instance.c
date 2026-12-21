@@ -1490,10 +1490,24 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
         {
             int64_t deadline_ns = lnv_time_now_ns() + (int64_t)timeout_ms * 1000000ll;
             for (;;) {
-                lock_fd = openat(dir_fd, lock_base, lock_flags, 0600);
+                int open_tries;
+                int open_err = 0;
+                lock_fd = -1;
+                /* On macOS/XNU concurrent openat(O_CREAT|O_NOFOLLOW) can spuriously fail with
+                 * EEXIST/ENOENT/EINTR/EAGAIN; retry transiently while failing closed on ELOOP. */
+                for (open_tries = 0; open_tries < 5; ++open_tries) {
+                    lock_fd = openat(dir_fd, lock_base, lock_flags, 0600);
+                    if (lock_fd >= 0) break;
+                    open_err = errno;
+                    if (open_err != EINTR && open_err != EEXIST &&
+                        open_err != ENOENT && open_err != EAGAIN) {
+                        break;
+                    }
+                    lnv_sleep_ns(1000 * 1000ll);
+                }
                 if (lock_fd < 0) {
                     close(dir_fd);
-                    return lnv_context_fail(ctx, LNV_ERR_IO, "%s: open lock failed", fn);
+                    return lnv_context_fail(ctx, LNV_ERR_IO, "%s: open lock failed (errno=%d)", fn, open_err);
                 }
 #if !defined(O_CLOEXEC)
                 (void)fcntl(lock_fd, F_SETFD, FD_CLOEXEC);
