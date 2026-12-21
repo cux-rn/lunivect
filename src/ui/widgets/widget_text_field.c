@@ -656,8 +656,10 @@ static size_t lnv_wtf_hit_test_byte_(const LnvUi *ui, const LnvUiNode_ *n, const
     }
     {
         float fs = n->inherit_cache.font_size > 0.0f ? n->inherit_cache.font_size : 14.0f;
-        float cw = fs * 0.55f;
-        uint32_t idx = (lx <= 0.0f) ? 0u : (uint32_t)floorf(lx / cw + 0.5f);
+        double cw = (double)fs * 0.55;
+        uint32_t idx = (lx <= 0.0f || !(cw > 0.0) || !isfinite(cw))
+                           ? 0u
+                           : lnv_w_clamp_u32_d_(floor((double)lx / cw + 0.5), UINT32_MAX);
         size_t off = 0u;
         uint32_t i = 0u;
         while (off < tlen && i < idx) {
