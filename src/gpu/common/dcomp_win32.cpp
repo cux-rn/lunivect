@@ -66,6 +66,11 @@ static const LnvDCompApi_ *lnv_dcomp_api_(void)
     return g_lnv_dcomp_api_.loaded ? &g_lnv_dcomp_api_ : NULL;
 }
 
+bool lnv_dcomp_is_available_(void)
+{
+    return lnv_dcomp_api_() != NULL;
+}
+
 /* Explicit GUID constant avoids clang-cl __uuidof quirks on SDK interfaces. */
 static const GUID k_lnv_iid_idcomp_device = {
     0xC37EA93Au, 0xE7AAu, 0x450Du, {0xB1u, 0x6Fu, 0x97u, 0x46u, 0xCBu, 0x04u, 0x07u, 0xF3u}
@@ -79,24 +84,9 @@ struct LnvDCompState_ {
     IDCompositionVisual *visual;
     IDCompositionEffectGroup *effect_group;
     float opacity;
+    uint32_t alpha_mode;
     bool prop_bound;
 };
-
-static LnvWin32OverlayState_ *lnv_dcomp_get_overlay_prop_(HWND hwnd)
-{
-    HANDLE h;
-    LnvWin32OverlayState_ *ov;
-    if (hwnd == NULL || !IsWindow(hwnd)) return NULL;
-    h = GetPropW(hwnd, LNV_WIN32_OVERLAY_PROP_NAME_);
-    if (h == NULL) return NULL;
-    ov = (LnvWin32OverlayState_ *)h;
-    if (ov->magic != LNV_WIN32_OVERLAY_MAGIC_ ||
-        ov->version != LNV_WIN32_OVERLAY_VERSION_ ||
-        ov->struct_size < (uint32_t)sizeof(LnvWin32OverlayState_)) {
-        return NULL;
-    }
-    return ov;
-}
 
 static HRESULT lnv_dcomp_apply_opacity_(LnvDCompState_ *s, float opacity)
 {
@@ -136,11 +126,6 @@ static int32_t lnv_dcomp_on_opacity_cb_(void *gpu_ctx, float opacity)
     return SUCCEEDED(hr) ? 0 : (int32_t)hr;
 }
 
-bool lnv_dcomp_is_available_(void)
-{
-    return lnv_dcomp_api_() != NULL;
-}
-
 LnvResult lnv_dcomp_attach_(const LnvAllocator *allocator,
                             LnvContext *ctx,
                             HWND hwnd,
@@ -152,6 +137,7 @@ LnvResult lnv_dcomp_attach_(const LnvAllocator *allocator,
     LONG_PTR ex;
     LnvDCompState_ *s;
     LnvWin32OverlayState_ *ov;
+    DXGI_SWAP_CHAIN_DESC1 sc_desc;
     float initial_opacity = 1.0f;
     HRESULT hr;
 
@@ -168,14 +154,15 @@ LnvResult lnv_dcomp_attach_(const LnvAllocator *allocator,
         return lnv_context_fail(ctx, LNV_ERR_PRECONDITION,
                                 "DirectComposition: transparent swapchain requires HWND created with WS_EX_NOREDIRECTIONBITMAP (LNV_PLATFORM_WINDOW_TRANSPARENT)");
     }
-    ov = lnv_dcomp_get_overlay_prop_(hwnd);
+    ov = lnv_win32_overlay_get_own_prop_(hwnd);
     if (ov != NULL) {
-        if (ov->on_opacity != NULL) {
+        bool busy = false;
+        AcquireSRWLockExclusive(&ov->lock);
+        busy = (ov->on_opacity != NULL);
+        ReleaseSRWLockExclusive(&ov->lock);
+        if (busy) {
             return lnv_context_fail(ctx, LNV_ERR_BUSY,
                                     "DirectComposition: HWND already has an active transparent swapchain");
-        }
-        if (isfinite(ov->opacity) && ov->opacity >= 0.0f && ov->opacity <= 1.0f) {
-            initial_opacity = ov->opacity;
         }
     }
     api = lnv_dcomp_api_();
@@ -192,6 +179,16 @@ LnvResult lnv_dcomp_attach_(const LnvAllocator *allocator,
     s->allocator = allocator;
     s->hwnd = hwnd;
     s->opacity = 1.0f;
+
+    memset(&sc_desc, 0, sizeof(sc_desc));
+    hr = ((IDXGISwapChain1 *)swapchain)->GetDesc1(&sc_desc);
+    if (FAILED(hr)) {
+        lnv_free(allocator, s, sizeof(LnvDCompState_), LNV_ALIGNOF(LnvDCompState_));
+        return lnv_context_fail(ctx, LNV_ERR_IO,
+                                "DirectComposition: IDXGISwapChain1::GetDesc1 failed (0x%08lx)",
+                                (unsigned long)hr);
+    }
+    s->alpha_mode = (uint32_t)sc_desc.AlphaMode;
 
     if (api->create_device2 != NULL) {
         hr = api->create_device2((IUnknown *)rendering_device, k_lnv_iid_idcomp_device, (void **)&s->device);
@@ -236,14 +233,42 @@ LnvResult lnv_dcomp_attach_(const LnvAllocator *allocator,
                                 "DirectComposition: SetRoot failed (0x%08lx)",
                                 (unsigned long)hr);
     }
-    if (initial_opacity < 1.0f) {
-        hr = lnv_dcomp_apply_opacity_(s, initial_opacity);
-        if (FAILED(hr)) {
+    if (ov != NULL) {
+        AcquireSRWLockExclusive(&ov->lock);
+        if (ov->on_opacity != NULL) {
+            ReleaseSRWLockExclusive(&ov->lock);
             lnv_dcomp_destroy_(s);
-            return lnv_context_fail(ctx, LNV_ERR_IO,
-                                    "DirectComposition: initial opacity %.3f failed (0x%08lx)",
-                                    (double)initial_opacity, (unsigned long)hr);
+            return lnv_context_fail(ctx, LNV_ERR_BUSY,
+                                    "DirectComposition: HWND already has an active transparent swapchain");
         }
+        if (isfinite(ov->opacity) && ov->opacity >= 0.0f && ov->opacity <= 1.0f) {
+            initial_opacity = ov->opacity;
+        }
+        if (initial_opacity < 1.0f) {
+            hr = lnv_dcomp_apply_opacity_(s, initial_opacity);
+            if (FAILED(hr)) {
+                ReleaseSRWLockExclusive(&ov->lock);
+                lnv_dcomp_destroy_(s);
+                return lnv_context_fail(ctx, LNV_ERR_IO,
+                                        "DirectComposition: initial opacity %.3f failed (0x%08lx)",
+                                        (double)initial_opacity, (unsigned long)hr);
+            }
+        } else {
+            hr = s->device->Commit();
+            if (FAILED(hr)) {
+                ReleaseSRWLockExclusive(&ov->lock);
+                lnv_dcomp_destroy_(s);
+                return lnv_context_fail(ctx, LNV_ERR_IO,
+                                        "DirectComposition: Commit failed (0x%08lx)",
+                                        (unsigned long)hr);
+            }
+        }
+        ov->applied_opacity = s->opacity;
+        ov->applied_alpha_mode = s->alpha_mode;
+        ov->on_opacity = lnv_dcomp_on_opacity_cb_;
+        ov->gpu_ctx = s;
+        s->prop_bound = true;
+        ReleaseSRWLockExclusive(&ov->lock);
     } else {
         hr = s->device->Commit();
         if (FAILED(hr)) {
@@ -252,11 +277,6 @@ LnvResult lnv_dcomp_attach_(const LnvAllocator *allocator,
                                     "DirectComposition: Commit failed (0x%08lx)",
                                     (unsigned long)hr);
         }
-    }
-    if (ov != NULL) {
-        ov->on_opacity = lnv_dcomp_on_opacity_cb_;
-        ov->gpu_ctx = s;
-        s->prop_bound = true;
     }
     *out_state = s;
     return LNV_OK;
@@ -267,10 +287,14 @@ void lnv_dcomp_destroy_(LnvDCompState_ *state)
     const LnvAllocator *a;
     if (state == NULL) return;
     if (state->prop_bound) {
-        LnvWin32OverlayState_ *ov = lnv_dcomp_get_overlay_prop_(state->hwnd);
-        if (ov != NULL && ov->on_opacity == lnv_dcomp_on_opacity_cb_ && ov->gpu_ctx == state) {
-            ov->on_opacity = NULL;
-            ov->gpu_ctx = NULL;
+        LnvWin32OverlayState_ *ov = lnv_win32_overlay_get_own_prop_(state->hwnd);
+        if (ov != NULL) {
+            AcquireSRWLockExclusive(&ov->lock);
+            if (ov->on_opacity == lnv_dcomp_on_opacity_cb_ && ov->gpu_ctx == state) {
+                ov->on_opacity = NULL;
+                ov->gpu_ctx = NULL;
+            }
+            ReleaseSRWLockExclusive(&ov->lock);
         }
         state->prop_bound = false;
     }
@@ -307,6 +331,11 @@ void lnv_dcomp_destroy_(LnvDCompState_ *state)
 float lnv_dcomp_opacity_for_test_(const LnvDCompState_ *state)
 {
     return state != NULL ? state->opacity : 1.0f;
+}
+
+uint32_t lnv_dcomp_alpha_mode_for_test_(const LnvDCompState_ *state)
+{
+    return state != NULL ? state->alpha_mode : 0u;
 }
 
 #endif /* _WIN32 */

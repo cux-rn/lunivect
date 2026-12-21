@@ -1099,22 +1099,8 @@ static SDL_HitTestResult SDLCALL lnv_sdl_hit_test_(SDL_Window *win, const SDL_Po
 #endif
 
 #if defined(_WIN32)
-/* Shared HWND property bridge (must stay layout-identical to src/gpu/common/dcomp_win32.h). */
-#define LNV_SDL_WIN32_OVERLAY_PROP_NAME_ L"LnvWin32Overlay"
-#define LNV_SDL_WIN32_OVERLAY_MAGIC_     0x4C4E564Fu
-#define LNV_SDL_WIN32_OVERLAY_VERSION_   1u
-#define LNV_WIN32_OVERLAY_CLASS_         L"LunivectOverlayWindow"
-
-typedef int32_t (*LnvSdlWin32OverlayOpacityFn_)(void *gpu_ctx, float opacity);
-
-typedef struct LnvSdlWin32OverlayState_ {
-    uint32_t magic;
-    uint32_t version;
-    uint32_t struct_size;
-    float opacity;
-    LnvSdlWin32OverlayOpacityFn_ on_opacity;
-    void *gpu_ctx;
-} LnvSdlWin32OverlayState_;
+#  include "../core/win32_overlay_bridge.h"
+#  define LNV_WIN32_OVERLAY_CLASS_ L"LunivectOverlayWindow"
 
 static bool lnv_sdl_is_win32_driver_(void)
 {
@@ -1265,21 +1251,22 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         }
         (void)SDL_SetWindowTitle(sw->win, w->title);
         if (want_transparent) {
-            LnvSdlWin32OverlayState_ *ov = (LnvSdlWin32OverlayState_ *)lnv_alloc(
-                p->allocator, sizeof(LnvSdlWin32OverlayState_), LNV_ALIGNOF(LnvSdlWin32OverlayState_));
+            LnvWin32OverlayState_ *ov = (LnvWin32OverlayState_ *)lnv_alloc(
+                p->allocator, sizeof(LnvWin32OverlayState_), LNV_ALIGNOF(LnvWin32OverlayState_));
             if (ov == NULL) {
                 w->backend = sw;
                 lnv_sdl_window_destroy(p, w);
                 return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_window_create: out of memory");
             }
-            ov->magic = LNV_SDL_WIN32_OVERLAY_MAGIC_;
-            ov->version = LNV_SDL_WIN32_OVERLAY_VERSION_;
-            ov->struct_size = (uint32_t)sizeof(LnvSdlWin32OverlayState_);
+            memset(ov, 0, sizeof(*ov));
+            ov->magic = LNV_WIN32_OVERLAY_MAGIC_;
+            ov->version = LNV_WIN32_OVERLAY_VERSION_;
+            ov->struct_size = (uint32_t)sizeof(LnvWin32OverlayState_);
             ov->opacity = 1.0f;
-            ov->on_opacity = NULL;
-            ov->gpu_ctx = NULL;
-            if (!SetPropW(ov_hwnd, LNV_SDL_WIN32_OVERLAY_PROP_NAME_, (HANDLE)ov)) {
-                lnv_free(p->allocator, ov, sizeof(LnvSdlWin32OverlayState_), LNV_ALIGNOF(LnvSdlWin32OverlayState_));
+            ov->applied_opacity = 1.0f;
+            InitializeSRWLock(&ov->lock);
+            if (!SetPropW(ov_hwnd, LNV_WIN32_OVERLAY_PROP_NAME_, (HANDLE)ov)) {
+                lnv_free(p->allocator, ov, sizeof(LnvWin32OverlayState_), LNV_ALIGNOF(LnvWin32OverlayState_));
                 w->backend = sw;
                 lnv_sdl_window_destroy(p, w);
                 return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_window_create: SetPropW failed");
@@ -1466,11 +1453,16 @@ static void lnv_sdl_teardown_native_hooks_(LnvPlatform *p, LnvSdlWindow_ *sw)
     LNV_UNUSED(sw);
 #if defined(_WIN32)
     if (sw->overlay_state != NULL) {
+        LnvWin32OverlayState_ *ov = (LnvWin32OverlayState_ *)sw->overlay_state;
         if (sw->hwnd != NULL && IsWindow(sw->hwnd)) {
-            (void)RemovePropW(sw->hwnd, LNV_SDL_WIN32_OVERLAY_PROP_NAME_);
+            (void)RemovePropW(sw->hwnd, LNV_WIN32_OVERLAY_PROP_NAME_);
         }
-        lnv_free(p->allocator, sw->overlay_state, sizeof(LnvSdlWin32OverlayState_),
-                 LNV_ALIGNOF(LnvSdlWin32OverlayState_));
+        AcquireSRWLockExclusive(&ov->lock);
+        ov->on_opacity = NULL;
+        ov->gpu_ctx = NULL;
+        ReleaseSRWLockExclusive(&ov->lock);
+        lnv_free(p->allocator, sw->overlay_state, sizeof(LnvWin32OverlayState_),
+                 LNV_ALIGNOF(LnvWin32OverlayState_));
         sw->overlay_state = NULL;
     }
     if (sw->win32_subclass && sw->hwnd != NULL) {
@@ -2403,22 +2395,29 @@ static LnvResult lnv_sdl_window_set_opacity(LnvPlatform *p, LnvPlatformWindow *w
     if (sw->is_transparent) {
         /* RFC-0030 §2 / §4.2: DirectComposition root visual carries opacity; never call
          * SetLayeredWindowAttributes on WS_EX_NOREDIRECTIONBITMAP windows. */
-        LnvSdlWin32OverlayState_ *ov = (LnvSdlWin32OverlayState_ *)sw->overlay_state;
+        LnvWin32OverlayState_ *ov = (LnvWin32OverlayState_ *)sw->overlay_state;
         float prev;
+        int32_t hr = 0;
         if (ov == NULL) {
             return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
                                       "lnv_platform_window_set_opacity: overlay state missing");
         }
+        AcquireSRWLockExclusive(&ov->lock);
         prev = ov->opacity;
         ov->opacity = opacity;
         if (ov->on_opacity != NULL) {
-            int32_t hr = ov->on_opacity(ov->gpu_ctx, opacity);
+            hr = ov->on_opacity(ov->gpu_ctx, opacity);
             if (hr != 0) {
                 ov->opacity = prev;
-                return lnv_platform_fail_(p, LNV_ERR_IO,
-                                          "lnv_platform_window_set_opacity: DComp SetOpacity failed (0x%08lx)",
-                                          (unsigned long)hr);
+            } else {
+                ov->applied_opacity = opacity;
             }
+        }
+        ReleaseSRWLockExclusive(&ov->lock);
+        if (hr != 0) {
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_window_set_opacity: DComp SetOpacity failed (0x%08lx)",
+                                      (unsigned long)hr);
         }
         return LNV_OK;
     }

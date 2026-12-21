@@ -1524,15 +1524,7 @@ static void test_d3d11_qa_audit_regressions(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
-typedef int32_t (*OvTestOpacityFn_)(void *gpu_ctx, float opacity);
-typedef struct OvTestProp_ {
-    uint32_t magic;
-    uint32_t version;
-    uint32_t struct_size;
-    float opacity;
-    OvTestOpacityFn_ on_opacity;
-    void *gpu_ctx;
-} OvTestProp_;
+#include "../../src/core/win32_overlay_bridge.h"
 
 static void test_d3d11_transparent_swapchain(void)
 {
@@ -1543,7 +1535,7 @@ static void test_d3d11_transparent_swapchain(void)
     HWND ov_hwnd = NULL;
     LnvGpuSwapchainDesc sd;
     LnvGpuSwapchain *sc = NULL, *sc2 = NULL;
-    OvTestProp_ prop;
+    LnvWin32OverlayState_ prop;
     volatile float zero_v = 0.0f;
     float nan_v = zero_v / zero_v;
     int i;
@@ -1592,11 +1584,13 @@ static void test_d3d11_transparent_swapchain(void)
                               0, 0, 128, 96, NULL, NULL, wc.hInstance, NULL);
     LNV_REQUIRE(ov_hwnd != NULL);
     memset(&prop, 0, sizeof(prop));
-    prop.magic = 0x4C4E564Fu;
-    prop.version = 1u;
+    prop.magic = LNV_WIN32_OVERLAY_MAGIC_;
+    prop.version = LNV_WIN32_OVERLAY_VERSION_;
     prop.struct_size = (uint32_t)sizeof(prop);
     prop.opacity = 0.45f;
-    LNV_REQUIRE(SetPropW(ov_hwnd, L"LnvWin32Overlay", (HANDLE)&prop));
+    prop.applied_opacity = 1.0f;
+    InitializeSRWLock(&prop.lock);
+    LNV_REQUIRE(SetPropW(ov_hwnd, LNV_WIN32_OVERLAY_PROP_NAME_, (HANDLE)&prop));
 
     sd.surface.window = ov_hwnd;
     sd.debug_name = "d3d11.transp.ok";
@@ -1649,7 +1643,7 @@ static void test_d3d11_transparent_swapchain(void)
     lnv_gpu_swapchain_destroy(sc);
     LNV_CHECK(prop.on_opacity == NULL);
     LNV_CHECK(prop.gpu_ctx == NULL);
-    (void)RemovePropW(ov_hwnd, L"LnvWin32Overlay");
+    (void)RemovePropW(ov_hwnd, LNV_WIN32_OVERLAY_PROP_NAME_);
     DestroyWindow(ov_hwnd);
     DestroyWindow(opaque_hwnd);
     render_fx_destroy(&f, __LINE__);
