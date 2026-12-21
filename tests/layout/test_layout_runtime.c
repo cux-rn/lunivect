@@ -5019,7 +5019,7 @@ static void test_pr388_review_fixes(void)
         LNV_REQUIRE(lbl.id != 0u);
         LNV_REQUIRE(lnv_ui_find_property(ui, "textAlign", &align_id) == LNV_OK);
         LNV_REQUIRE(lnv_node_get(ui, lbl, align_id, &av) == LNV_OK);
-        LNV_CHECK(av.type == LNV_VALUE_ENUM && av.u.bits == 1u);
+        LNV_CHECK(av.type == LNV_VALUE_ENUM && av.u.bits == LNV_TEXT_ALIGN_CENTER);
         lnv_layout_instance_destroy(inst);
         inst = NULL;
         lnv_layout_doc_release(doc);
