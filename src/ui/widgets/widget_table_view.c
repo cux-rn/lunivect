@@ -486,12 +486,74 @@ static void lnv_wtb_on_model_changed_(void *user, const LnvListChange *change)
     st->row_count = lnv_wtb_model_count_(st->model);
     if (change == NULL || change->kind == LNV_LIST_CHANGE_RESET) {
         lnv_wtb_remap_selection_on_reset_(st);
+    } else if (change->kind == LNV_LIST_CHANGE_INSERT) {
+        if (st->primary_selected != LNV_LIST_NO_INDEX && st->primary_selected >= change->index) {
+            uint64_t next = (uint64_t)st->primary_selected + (uint64_t)change->count;
+            st->primary_selected = (next < (uint64_t)st->row_count) ? (uint32_t)next
+                                 : ((st->row_count > 0u) ? (st->row_count - 1u) : LNV_LIST_NO_INDEX);
+        }
+        if (st->anchor_row != LNV_LIST_NO_INDEX && st->anchor_row >= change->index) {
+            uint64_t next = (uint64_t)st->anchor_row + (uint64_t)change->count;
+            st->anchor_row = (next < (uint64_t)st->row_count) ? (uint32_t)next
+                           : ((st->row_count > 0u) ? (st->row_count - 1u) : LNV_LIST_NO_INDEX);
+        }
+        if (st->primary_selected != LNV_LIST_NO_INDEX) {
+            st->primary_key = lnv_wtb_row_key_(st->model, st->primary_selected);
+        }
+    } else if (change->kind == LNV_LIST_CHANGE_MOVE) {
+        if (st->model != NULL && st->model->vtbl != NULL && st->model->vtbl->index_of_key != NULL &&
+            st->primary_key != 0ull) {
+            uint32_t ni = st->model->vtbl->index_of_key(st->model, st->primary_key);
+            st->primary_selected = (ni < st->row_count) ? ni : LNV_LIST_NO_INDEX;
+        } else if (st->primary_selected != LNV_LIST_NO_INDEX && change->count > 0u) {
+            uint32_t p = st->primary_selected;
+            uint32_t src_end = change->index + change->count;
+            if (p >= change->index && p < src_end) {
+                uint64_t np = (uint64_t)change->to_index + (uint64_t)(p - change->index);
+                st->primary_selected = (np < (uint64_t)st->row_count) ? (uint32_t)np : LNV_LIST_NO_INDEX;
+            } else if (change->to_index > change->index && p >= src_end && p < change->to_index + change->count) {
+                st->primary_selected = p - change->count;
+            } else if (change->to_index < change->index && p >= change->to_index && p < change->index) {
+                st->primary_selected = p + change->count;
+            }
+        }
+        if (st->anchor_row != LNV_LIST_NO_INDEX && change->count > 0u) {
+            uint32_t a = st->anchor_row;
+            uint32_t src_end = change->index + change->count;
+            if (a >= change->index && a < src_end) {
+                uint64_t na = (uint64_t)change->to_index + (uint64_t)(a - change->index);
+                st->anchor_row = (na < (uint64_t)st->row_count) ? (uint32_t)na : LNV_LIST_NO_INDEX;
+            } else if (change->to_index > change->index && a >= src_end && a < change->to_index + change->count) {
+                st->anchor_row = a - change->count;
+            } else if (change->to_index < change->index && a >= change->to_index && a < change->index) {
+                st->anchor_row = a + change->count;
+            }
+        }
     } else if (change->kind == LNV_LIST_CHANGE_REMOVE) {
-        if (st->primary_selected != LNV_LIST_NO_INDEX && st->primary_selected >= st->row_count) {
-            st->primary_selected = (st->row_count > 0u) ? (st->row_count - 1u) : LNV_LIST_NO_INDEX;
+        if (st->primary_selected != LNV_LIST_NO_INDEX) {
+            uint64_t rem_end = (uint64_t)change->index + (uint64_t)change->count;
+            if ((uint64_t)st->primary_selected >= rem_end) {
+                st->primary_selected -= change->count;
+            } else if (st->primary_selected >= change->index) {
+                st->primary_selected = (st->row_count > 0u)
+                    ? (change->index < st->row_count ? change->index : (st->row_count - 1u))
+                    : LNV_LIST_NO_INDEX;
+            }
+            if (st->primary_selected >= st->row_count) {
+                st->primary_selected = (st->row_count > 0u) ? (st->row_count - 1u) : LNV_LIST_NO_INDEX;
+            }
             st->primary_key = (st->primary_selected != LNV_LIST_NO_INDEX)
                                   ? lnv_wtb_row_key_(st->model, st->primary_selected)
                                   : 0ull;
+        }
+        if (st->anchor_row != LNV_LIST_NO_INDEX) {
+            uint64_t rem_end = (uint64_t)change->index + (uint64_t)change->count;
+            if ((uint64_t)st->anchor_row >= rem_end) st->anchor_row -= change->count;
+            else if (st->anchor_row >= change->index) {
+                st->anchor_row = (st->row_count > 0u)
+                    ? (change->index < st->row_count ? change->index : (st->row_count - 1u))
+                    : LNV_LIST_NO_INDEX;
+            }
         }
     }
     n = lnv_ui_get_node_(st->self_ui, st->self_node);
@@ -1652,6 +1714,20 @@ LnvResult lnv_table_view_set_columns(LnvUi *ui, LnvNode table_view,
         return LNV_ERR_STALE_HANDLE;
     }
     st = (LnvUiTableViewState_ *)n->widget_state;
+    if (st->resizing) {
+        (void)lnv_ui_release_pointer(ui, st->resize_ptr_id);
+        st->resizing = false;
+        st->resize_changed = false;
+        st->resize_col_idx = 0u;
+    }
+    if (st->hdr_dragging) {
+        (void)lnv_ui_release_pointer(ui, st->hdr_drag_ptr_id);
+        st->hdr_dragging = false;
+        st->hdr_drag_moved = false;
+        st->hdr_drag_col_idx = 0u;
+        st->hdr_drag_target_idx = 0u;
+        st->hdr_drag_col_id = 0u;
+    }
     lnv_wtb_free_columns_(ui, st);
     st->columns = next;
     st->col_count = count;
@@ -1762,6 +1838,20 @@ LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node,
     st->columns = next;
     st->col_cap = st->col_count;
     st->struct_version++;
+    if (st->resizing) {
+        (void)lnv_ui_release_pointer(ui, st->resize_ptr_id);
+        st->resizing = false;
+        st->resize_changed = false;
+        st->resize_col_idx = 0u;
+    }
+    if (st->hdr_dragging) {
+        (void)lnv_ui_release_pointer(ui, st->hdr_drag_ptr_id);
+        st->hdr_dragging = false;
+        st->hdr_drag_moved = false;
+        st->hdr_drag_col_idx = 0u;
+        st->hdr_drag_target_idx = 0u;
+        st->hdr_drag_col_id = 0u;
+    }
     (void)lnv_wtb_ensure_focused_col_(st);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     return LNV_OK;
@@ -1774,6 +1864,9 @@ LnvResult lnv_table_view_set_model(LnvUi *ui, LnvNode table_view, LnvListModel *
     uint64_t new_tok = 0ull;
     LnvResult r = lnv_wtb_resolve_(ui, table_view, &st, &n);
     if (r != LNV_OK) return r;
+    if (model != NULL && (model->vtbl == NULL || model->vtbl->size < sizeof(LnvListModelVtbl))) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
 
     /* Subscribe to new model FIRST so failure preserves old model & selection (39#12). */
     if (model != NULL && model->vtbl != NULL && model->vtbl->subscribe != NULL) {
@@ -2135,11 +2228,120 @@ LnvResult lnv_table_sort_index_async(const LnvJobExecutor *executor, LnvJobGroup
 
 /* ==== Registration =========================================================================== */
 
+static uint32_t lnv_wtb_sem_virtual_children_(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max)
+{
+    const LnvUiTableViewState_ *st = (const LnvUiTableViewState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    float row_h, hdr_h, body_h;
+    LnvVec2 scroll;
+    uint32_t first_row = 0u, last_row = 0u, count, i, emit;
+    if (st == NULL || n == NULL || st->row_count == 0u) return 0u;
+    row_h = fmaxf(8.0f, lnv_wtb_float_prop_(self->ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
+    hdr_h = lnv_wtb_show_header_(self->ui, n)
+                ? fmaxf(12.0f, lnv_wtb_float_prop_(self->ui, n, LNV_PROP_HEADER_HEIGHT, 30.0f))
+                : 0.0f;
+    body_h = (st->last_body_h > 0.0f) ? st->last_body_h : fmaxf(0.0f, n->layout.bounds.h - hdr_h);
+    if (body_h <= 0.0f) body_h = 400.0f;
+    scroll = lnv_wtb_scroll_offset_(self->ui, n);
+    lnv_wtb_row_range_(scroll.y, body_h, row_h, st->row_count, &first_row, &last_row);
+    count = (last_row > first_row) ? (last_row - first_row) : 0u;
+    emit = (count < max) ? count : max;
+    if (out_sub_ids != NULL) {
+        for (i = 0u; i < emit; ++i) out_sub_ids[i] = first_row + i + 1u;
+    }
+    return count;
+}
+
+static LnvResult lnv_wtb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    const LnvUiTableViewState_ *st = (const LnvUiTableViewState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    uint32_t sel_mode;
+    if (st == NULL || n == NULL || io_info == NULL) return LNV_ERR_STALE_HANDLE;
+    sel_mode = lnv_wtb_selection_mode_(self->ui, n);
+    if (sub_id == 0u) {
+        io_info->set_size = st->row_count;
+        if (sel_mode == 2u) io_info->flags |= LNV_SEM_FLAG_MULTISELECT;
+        return LNV_OK;
+    }
+    {
+        uint32_t row_idx = sub_id - 1u;
+        uint64_t key, dummy = 0ull;
+        if (row_idx >= st->row_count) return LNV_ERR_NOT_FOUND;
+        key = lnv_wtb_row_key_(st->model, row_idx);
+        io_info->base.role = LNV_ROLE_TABLE_ROW;
+        io_info->set_size = st->row_count;
+        io_info->pos_in_set = row_idx + 1u;
+        io_info->base.states = LNV_SEM_STATE_FOCUSABLE;
+        if (lnv_hashmap_u64_get(&st->selected_keys, key, &dummy)) {
+            io_info->base.states |= LNV_SEM_STATE_SELECTED;
+        }
+        if (row_idx == st->primary_selected) {
+            io_info->base.states |= LNV_SEM_STATE_FOCUSED;
+        }
+        if (sel_mode != 0u) {
+            io_info->base.actions |= LNV_SEM_ACTION_SELECT | LNV_SEM_ACTION_CLICK;
+            if (sel_mode == 2u) io_info->base.actions |= LNV_SEM_ACTION_DESELECT;
+        }
+        if (n->layout.has_arranged) {
+            LnvRect wb = lnv_node_window_bounds(self->ui, self->node);
+            float row_h = fmaxf(8.0f, lnv_wtb_float_prop_(self->ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
+            float hdr_h = lnv_wtb_show_header_(self->ui, n)
+                              ? fmaxf(12.0f, lnv_wtb_float_prop_(self->ui, n, LNV_PROP_HEADER_HEIGHT, 30.0f))
+                              : 0.0f;
+            LnvVec2 scroll = lnv_wtb_scroll_offset_(self->ui, n);
+            io_info->bounds_dip = lnv_rect(wb.x, wb.y + hdr_h + (float)row_idx * row_h - scroll.y, wb.w, row_h);
+        }
+    }
+    return LNV_OK;
+}
+
+static LnvResult lnv_wtb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg)
+{
+    LnvUiTableViewState_ *st = (LnvUiTableViewState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    uint32_t row_idx, sel_mode;
+    LNV_UNUSED(arg);
+    if (st == NULL || n == NULL) return LNV_ERR_STALE_HANDLE;
+    if ((n->states & LNV_STATE_DISABLED) != 0u) return LNV_ERR_PRECONDITION;
+    if (sub_id == 0u) return LNV_ERR_UNSUPPORTED;
+    row_idx = sub_id - 1u;
+    if (row_idx >= st->row_count) return LNV_ERR_NOT_FOUND;
+    sel_mode = lnv_wtb_selection_mode_(self->ui, n);
+    if (action == LNV_SEM_ACTION_SELECT || action == LNV_SEM_ACTION_CLICK) {
+        if (sel_mode == 0u) return LNV_ERR_UNSUPPORTED;
+        return lnv_wtb_select_range_(self->ui, self->node, st, row_idx, row_idx, row_idx);
+    }
+    if (action == LNV_SEM_ACTION_DESELECT) {
+        uint64_t key, dummy = 0ull;
+        if (sel_mode != 2u) return LNV_ERR_UNSUPPORTED;
+        key = lnv_wtb_row_key_(st->model, row_idx);
+        if (lnv_hashmap_u64_remove(&st->selected_keys, key, &dummy)) {
+            if (st->primary_key == key) {
+                st->primary_selected = LNV_LIST_NO_INDEX;
+                st->primary_key = 0ull;
+            }
+            lnv_wtb_emit_selection_change_(self->ui, self->node, st);
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+        }
+        return LNV_OK;
+    }
+    return LNV_ERR_UNSUPPORTED;
+}
+
+static uint32_t lnv_wtb_sem_focused_sub_(const LnvWidgetSelf *self)
+{
+    const LnvUiTableViewState_ *st = (const LnvUiTableViewState_ *)self->state;
+    if (st == NULL || st->primary_selected == LNV_LIST_NO_INDEX || st->primary_selected >= st->row_count) return 0u;
+    return st->primary_selected + 1u;
+}
+
 static const LnvWidgetCallbacks lnv_cb_table_view_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
     lnv_wtb_init_, lnv_wtb_fini_, lnv_wtb_measure_, lnv_wtb_arrange_, lnv_wtb_draw_,
     lnv_wtb_event_, lnv_wtb_semantics_, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL,
+    lnv_wtb_sem_virtual_children_, lnv_wtb_sem_info_, lnv_wtb_sem_action_,
+    lnv_wtb_sem_focused_sub_, NULL,
     NULL, NULL, NULL,
 };
 

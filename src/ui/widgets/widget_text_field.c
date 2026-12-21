@@ -695,6 +695,7 @@ static void lnv_wtf_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     if (prop == LNV_PROP_TEXT && !st->internal_text_write) {
         size_t tlen = 0u;
         const char *txt = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &tlen);
+        lnv_te_preedit_clear_(&st->preedit);
         st->caret = lnv_te_clamp_utf8_boundary_(txt, tlen, st->caret);
         st->anchor = lnv_te_clamp_utf8_boundary_(txt, tlen, st->anchor);
         st->drag_base_lo = lnv_te_clamp_utf8_boundary_(txt, tlen, st->drag_base_lo);
@@ -1375,13 +1376,29 @@ static LnvResult lnv_wtf_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
     }
     if (st->text_cache.layout != NULL && st->preedit.len == 0u) {
         LnvRect srects[8];
+        LnvRect *rptr = srects;
+        LnvRect *heap_r = NULL;
+        uint32_t alloc_cap = 0u;
         uint32_t cnt = lnv_text_layout_selection_rects(st->text_cache.layout, start_byte, end_byte, srects, 8u);
         uint32_t out_n = 0u, i;
         float ty = cr.y + (cr.h - st->text_cache.measured_h) * 0.5f;
         float ox = cr.x - st->scroll_x;
-        if (cnt > 8u) cnt = 8u;
+        if (cnt > 8u) {
+            size_t bytes = 0u;
+            if (!lnv_mul_overflow_size((size_t)cnt, sizeof(LnvRect), &bytes)) {
+                heap_r = (LnvRect *)lnv_alloc(self->ui->alloc, bytes, LNV_ALIGNOF(LnvRect));
+            }
+            if (heap_r != NULL) {
+                alloc_cap = cnt;
+                cnt = lnv_text_layout_selection_rects(st->text_cache.layout, start_byte, end_byte, heap_r, alloc_cap);
+                if (cnt > alloc_cap) cnt = alloc_cap;
+                rptr = heap_r;
+            } else {
+                cnt = 8u;
+            }
+        }
         for (i = 0u; i < cnt; ++i) {
-            LnvRect rr = lnv_rect(srects[i].x + ox, srects[i].y + ty, srects[i].w, srects[i].h);
+            LnvRect rr = lnv_rect(rptr[i].x + ox, rptr[i].y + ty, rptr[i].w, rptr[i].h);
             float x0 = fmaxf(rr.x, cr.x);
             float x1 = fminf(rr.x + rr.w, cr.x + cr.w);
             if (x1 <= x0) continue;
@@ -1389,6 +1406,9 @@ static LnvResult lnv_wtf_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
                 out_rects[out_n] = lnv_rect(x0, rr.y, x1 - x0, rr.h);
             }
             out_n++;
+        }
+        if (heap_r != NULL) {
+            lnv_free(self->ui->alloc, heap_r, (size_t)alloc_cap * sizeof(LnvRect), LNV_ALIGNOF(LnvRect));
         }
         *out_total = out_n;
         return LNV_OK;
@@ -1403,24 +1423,49 @@ static LnvResult lnv_wtf_sem_hit_test_(const LnvWidgetSelf *self, uint32_t sub_i
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     LnvUiTextFieldState_ *st = (LnvUiTextFieldState_ *)self->state;
+    const char *txt;
     size_t tlen = 0u;
     if (sub_id != 0u || out_byte_offset == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (n == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
-    (void)lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &tlen);
-    if (lnv_te_prop_bool_(self->ui, n, LNV_PROP_PASSWORD) || st->text_cache.layout == NULL || st->preedit.len > 0u) {
+    txt = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &tlen);
+    if (lnv_te_prop_bool_(self->ui, n, LNV_PROP_PASSWORD)) {
         *out_byte_offset = 0u;
         return LNV_OK;
     }
     {
-        LnvRect cr = lnv_w_content_rect_(n, lnv_node_window_bounds(self->ui, self->node));
-        float ty = cr.y + (cr.h - st->text_cache.measured_h) * 0.5f;
-        LnvVec2 lp = lnv_vec2(point_dip.x - (cr.x - st->scroll_x), point_dip.y - ty);
-        LnvTextPosition pos;
-        memset(&pos, 0, sizeof(pos));
-        /* Per ui.h / RFC-0023 §4.2, return the nearest grapheme/code-point boundary even outside the line box. */
-        (void)lnv_text_layout_hit_test(st->text_cache.layout, lp, &pos);
+        LnvRect wb = lnv_node_window_bounds(self->ui, self->node);
+        LnvRect cr = lnv_w_content_rect_(n, wb);
+        if (st->text_cache.layout == NULL) {
+            size_t off = lnv_wtf_hit_test_byte_(self->ui, n, st, lnv_vec2(point_dip.x - wb.x, point_dip.y - wb.y));
+            off = lnv_te_clamp_utf8_boundary_(txt, tlen, off);
+            *out_byte_offset = (uint32_t)off;
+            return LNV_OK;
+        }
         {
-            size_t off = pos.offset <= tlen ? pos.offset : tlen;
+            float ty = cr.y + (cr.h - st->text_cache.measured_h) * 0.5f;
+            LnvVec2 lp = lnv_vec2(point_dip.x - (cr.x - st->scroll_x), point_dip.y - ty);
+            LnvTextPosition pos;
+            size_t off;
+            memset(&pos, 0, sizeof(pos));
+            /* Per ui.h / RFC-0023 §4.2, return the nearest grapheme/code-point boundary even outside the line box. */
+            (void)lnv_text_layout_hit_test(st->text_cache.layout, lp, &pos);
+            if (st->preedit.len > 0u && (n->dirty & LNV_UI_DIRTY_MEASURE) == 0u) {
+                size_t sel_lo = 0u, sel_hi = 0u;
+                lnv_te_selection_bounds_(st->caret, st->anchor, &sel_lo, &sel_hi);
+                if (sel_lo > tlen) sel_lo = tlen;
+                if (sel_hi > tlen) sel_hi = tlen;
+                if (pos.offset <= sel_lo) {
+                    off = pos.offset;
+                } else if (pos.offset < sel_lo + st->preedit.len) {
+                    off = (pos.offset - sel_lo <= st->preedit.len / 2u) ? sel_lo : sel_hi;
+                } else {
+                    off = sel_hi + (pos.offset - (sel_lo + st->preedit.len));
+                }
+            } else {
+                off = pos.offset;
+            }
+            if (off > tlen) off = tlen;
+            off = lnv_te_clamp_utf8_boundary_(txt, tlen, off);
             *out_byte_offset = (uint32_t)off;
         }
     }
@@ -1535,4 +1580,19 @@ void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node)
     self.node = node;
     self.state = n->widget_state;
     lnv_wtf_update_ime_rect_(&self);
+}
+
+size_t lnv_text_field_preedit_for_test_(const LnvUi *ui, LnvNode node, char *buf, size_t cap, int32_t *out_cursor)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiTextFieldState_ *st;
+    if (n == NULL || n->widget_id != LNV_WIDGET_TEXT_FIELD || n->widget_state == NULL) return 0u;
+    st = (const LnvUiTextFieldState_ *)n->widget_state;
+    if (out_cursor != NULL) *out_cursor = st->preedit.cursor;
+    if (buf != NULL && cap > 0u) {
+        size_t ncopy = st->preedit.len < (cap - 1u) ? st->preedit.len : (cap - 1u);
+        if (ncopy > 0u && st->preedit.text != NULL) memcpy(buf, st->preedit.text, ncopy);
+        buf[ncopy] = '\0';
+    }
+    return st->preedit.len;
 }

@@ -394,6 +394,9 @@ bool lnv_te_preedit_set_(const LnvAllocator *alloc, LnvTePreedit_ *pre,
         lnv_te_preedit_clear_(pre);
         return true;
     }
+    if (clen > LNV_TE_MAX_PREEDIT_BYTES) {
+        return false;
+    }
     lnv_strbuf_init(&clean_pre, alloc);
     while (off < clen) {
         uint32_t cp = lnv_utf8_decode(comp, clen, &off);

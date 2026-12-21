@@ -1739,7 +1739,7 @@ static void test_mobile_safe_insets_and_ime_pan(void)
     LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
     LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
     LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
-    LNV_CHECK_OK(lnv_node_set_enum(ui, tf, LNV_PROP_V_ALIGN, 3u)); /* bottom */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, tf, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_END));
     LNV_CHECK_OK(lnv_node_append(ui, root, child));
     LNV_CHECK_OK(lnv_node_append(ui, child, tf));
     step_frame(ui, 400.0f, 600.0f, 10 * LNV_NS_PER_MS);
