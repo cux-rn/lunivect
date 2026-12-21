@@ -182,6 +182,7 @@ typedef struct LnvR3dParticleSystem_ {
     float emit_accum;
     float pending_dt;
     uint32_t pending_spawn;
+    uint32_t cpu_spawned_this_frame;
     LnvR3dPartSpawnBatch_ spawn_batches[LNV_R3D_PART_MAX_SPAWN_BATCHES];
     uint32_t spawn_batch_count;
     bool cpu_spawn_seeded;          /* true once CPU rng_state advanced for this frame's spawns */
