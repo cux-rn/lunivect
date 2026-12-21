@@ -2060,20 +2060,31 @@ static void lnv_wta_move_visual_line_edge_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         LnvTextMetrics tm;
         lnv_text_layout_metrics(vl->layout, &tm);
         if (tm.line_count > 1u) {
-            uint32_t rel = st->caret >= ls ? (st->caret - ls) : 0u;
-            uint32_t ri = lnv_wta_vis_row_for_pos_(vl->layout, tm.line_count, rel, st->affinity);
+            bool has_pre = false;
+            uint32_t pre_off = 0u, sel_hi = 0u, line_len = le - ls;
+            uint32_t pre_len;
+            uint32_t raw_rel = st->caret >= ls ? (st->caret - ls) : 0u;
+            uint32_t vis_rel;
+            uint32_t ri;
             LnvTextLine tl;
+            (void)lnv_wta_preedit_range_on_line_(st, ls, le, &has_pre, &pre_off, &sel_hi);
+            pre_len = has_pre ? (uint32_t)st->preedit.len : 0u;
+            vis_rel = (uint32_t)lnv_wta_raw_to_vis_line_off_(raw_rel, has_pre, pre_off, sel_hi, pre_len);
+            ri = lnv_wta_vis_row_for_pos_(vl->layout, tm.line_count, vis_rel, st->affinity);
             if (lnv_text_layout_line(vl->layout, ri, &tl)) {
                 if (!to_end) {
-                    st->caret = ls + (uint32_t)tl.start;
+                    size_t ro = lnv_wta_vis_to_raw_line_off_(tl.start, line_len, has_pre, pre_off, sel_hi, pre_len);
+                    st->caret = ls + (uint32_t)ro;
                     st->affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
                 } else if (ri + 1u == tm.line_count) {
                     st->caret = le;
                     st->affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
                 } else {
-                    st->caret = ls + (uint32_t)tl.end;
+                    size_t ro = lnv_wta_vis_to_raw_line_off_(tl.end, line_len, has_pre, pre_off, sel_hi, pre_len);
+                    st->caret = ls + (uint32_t)ro;
                     st->affinity = LNV_TEXT_AFFINITY_UPSTREAM;
                 }
+                if (st->caret > (uint32_t)st->len) st->caret = (uint32_t)st->len;
                 handled = true;
             }
         }
@@ -2661,14 +2672,24 @@ static LnvResult lnv_wta_sem_unit_range_(const LnvWidgetSelf *self, uint32_t sub
             const LnvWtaVisLine_ *vl = lnv_wta_acquire_layout_(self->ui, n, st, li, cr.w, false, NULL);
             if (vl != NULL && vl->layout != NULL) {
                 LnvTextMetrics tm;
-                uint32_t ri, rel = byte_offset >= ls ? (byte_offset - ls) : 0u;
+                bool has_pre = false;
+                uint32_t pre_off = 0u, sel_hi = 0u, lb_s = 0u, lb_e = 0u, line_len, pre_len, ri;
+                uint32_t raw_rel = byte_offset >= ls ? (byte_offset - ls) : 0u;
+                uint32_t vis_rel;
+                lnv_wta_line_bounds_(st, li, &lb_s, &lb_e);
+                line_len = lb_e - lb_s;
+                (void)lnv_wta_preedit_range_on_line_(st, lb_s, lb_e, &has_pre, &pre_off, &sel_hi);
+                pre_len = has_pre ? (uint32_t)st->preedit.len : 0u;
+                vis_rel = (uint32_t)lnv_wta_raw_to_vis_line_off_(raw_rel, has_pre, pre_off, sel_hi, pre_len);
                 lnv_text_layout_metrics(vl->layout, &tm);
                 for (ri = 0u; ri < tm.line_count; ++ri) {
                     LnvTextLine tl;
                     if (lnv_text_layout_line(vl->layout, ri, &tl)) {
-                        if (rel >= tl.start && (rel < tl.end || ri + 1u == tm.line_count)) {
-                            *out_start_byte = ls + (uint32_t)tl.start;
-                            *out_end_byte = (ri + 1u == tm.line_count) ? le : (ls + (uint32_t)tl.end);
+                        if (vis_rel >= tl.start && (vis_rel < tl.end || ri + 1u == tm.line_count)) {
+                            size_t r0 = lnv_wta_vis_to_raw_line_off_(tl.start, line_len, has_pre, pre_off, sel_hi, pre_len);
+                            size_t r1 = lnv_wta_vis_to_raw_line_off_(tl.end, line_len, has_pre, pre_off, sel_hi, pre_len);
+                            *out_start_byte = ls + (uint32_t)r0;
+                            *out_end_byte = (ri + 1u == tm.line_count) ? le : (ls + (uint32_t)r1);
                             return LNV_OK;
                         }
                     }
@@ -2705,19 +2726,32 @@ static LnvResult lnv_wta_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
     l0 = lnv_wta_line_for_offset_(st, start_byte);
     l1 = lnv_wta_line_for_offset_(st, end_byte > 0u ? end_byte - 1u : 0u);
     for (li = l0; li <= l1; ++li) {
-        float lh_actual = est_lh;
-        const LnvWtaVisLine_ *vl = lnv_wta_acquire_layout_(self->ui, n, st, li, cr.w, false, &lh_actual);
         double top_y = (double)cr.y + (lnv_wta_line_y_(st, est_lh, li) - st->scroll_y);
+        double est_next_y = (double)cr.y + (lnv_wta_line_y_(st, est_lh, li + 1u) - st->scroll_y);
+        float lh_actual = est_lh;
+        const LnvWtaVisLine_ *vl;
         uint32_t ls = 0u, le = 0u;
+        bool has_pre = false;
+        uint32_t pre_off = 0u, sel_hi = 0u, pre_len = 0u;
+        /* Skip offscreen lines BEFORE shaping/acquiring layout (43#9). */
+        if (est_next_y <= (double)cr.y) continue;
+        if (top_y >= (double)(cr.y + cr.h)) break;
+        vl = lnv_wta_acquire_layout_(self->ui, n, st, li, cr.w, false, &lh_actual);
         lnv_wta_line_bounds_(st, li, &ls, &le);
         if (top_y + (double)lh_actual <= (double)cr.y || top_y >= (double)(cr.y + cr.h)) continue;
         if (vl != NULL && vl->layout != NULL && le > ls) {
-            size_t os = start_byte > ls ? (size_t)(start_byte - ls) : 0u;
-            size_t oe = end_byte < le ? (size_t)(end_byte - ls) : (size_t)(le - ls);
+            size_t raw_os = start_byte > ls ? (size_t)(start_byte - ls) : 0u;
+            size_t raw_oe = end_byte < le ? (size_t)(end_byte - ls) : (size_t)(le - ls);
+            size_t os, oe;
             LnvRect srects[8];
             LnvRect *rptr = srects;
             LnvRect *heap_r = NULL;
-            uint32_t alloc_cap = 0u, ri, cnt = lnv_text_layout_selection_rects(vl->layout, os, oe, srects, 8u);
+            uint32_t alloc_cap = 0u, ri, cnt;
+            (void)lnv_wta_preedit_range_on_line_(st, ls, le, &has_pre, &pre_off, &sel_hi);
+            if (has_pre) pre_len = (uint32_t)st->preedit.len;
+            os = lnv_wta_raw_to_vis_line_off_(raw_os, has_pre, pre_off, sel_hi, pre_len);
+            oe = lnv_wta_raw_to_vis_line_off_(raw_oe, has_pre, pre_off, sel_hi, pre_len);
+            cnt = lnv_text_layout_selection_rects(vl->layout, os, oe, srects, 8u);
             if (cnt > 8u) {
                 size_t bytes = 0u;
                 if (!lnv_mul_overflow_size((size_t)cnt, sizeof(LnvRect), &bytes)) {
@@ -3051,11 +3085,27 @@ LnvResult lnv_text_area_verify_for_test_(const LnvUi *ui, LnvNode node)
 
 /* ==== Registration =========================================================================== */
 
+static LnvResult lnv_wta_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    const LnvUiTextAreaState_ *st = (const LnvUiTextAreaState_ *)self->state;
+    size_t lo, hi;
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    if (n == NULL || st == NULL || io_info == NULL) return LNV_ERR_STALE_HANDLE;
+    lnv_te_selection_bounds_(st->caret, st->anchor, &lo, &hi);
+    if (lo > st->len) lo = st->len;
+    if (hi > st->len) hi = st->len;
+    io_info->text_sel_start = (uint32_t)lo;
+    io_info->text_sel_end = (uint32_t)hi;
+    io_info->has_text_selection = true;
+    return LNV_OK;
+}
+
 static const LnvWidgetCallbacks lnv_cb_text_area_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
     lnv_wta_init_, lnv_wta_fini_, lnv_wta_measure_, NULL, lnv_wta_draw_,
     lnv_wta_event_, lnv_wta_semantics_, lnv_wta_prop_changed_, NULL,
-    NULL, NULL, NULL, NULL, NULL,
+    NULL, lnv_wta_sem_info_, NULL, NULL, NULL,
     lnv_wta_sem_unit_range_, lnv_wta_sem_rects_, lnv_wta_sem_hit_test_,
 };
 

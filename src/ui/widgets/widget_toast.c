@@ -694,7 +694,7 @@ static bool lnv_wto_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     uint32_t placement, i;
     bool is_rtl;
     if (st == NULL || n == NULL || event == NULL) return false;
-    now_ns = lnv_time_now_ns();
+    now_ns = self->ui->frame.time_ns;
     placement = lnv_wto_placement_(self->ui, n);
     is_rtl = (n->layout_cache.direction == 2u);
 
@@ -878,7 +878,7 @@ LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
     item.severity = d.severity;
     item.duration_ms = d.duration_ms;
     item.remaining_ns = (int64_t)d.duration_ms * 1000000LL;
-    item.last_tick_ns = lnv_time_now_ns();
+    item.last_tick_ns = ui->frame.time_ns;
     item.dismissible = d.dismissible;
     lnv_wto_create_item_buttons_(ui, host, &item);
     st->items[st->count++] = item;
