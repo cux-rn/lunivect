@@ -363,12 +363,12 @@ static void test_path_ops_boolean_oracle(void)
         LNV_CHECK_EQ_U64((uint64_t)pairs, 4u);
         for (i = 0u; i < pairs; ++i) {
             for (j = i + 1u; j < pairs; ++j) {
-                double a0 = ang_in[i], a1 = ang_out[i], b0 = ang_in[j], b1 = ang_out[j];
+                double p0 = ang_in[i], p1 = ang_out[i], q0 = ang_in[j], q1 = ang_out[j];
                 bool in0, in1;
-                if (a0 > a1) { double t = a0; a0 = a1; a1 = t; }
-                if (b0 > b1) { double t = b0; b0 = b1; b1 = t; }
-                in0 = (b0 > a0 && b0 < a1);
-                in1 = (b1 > a0 && b1 < a1);
+                if (p0 > p1) { double t = p0; p0 = p1; p1 = t; }
+                if (q0 > q1) { double t = q0; q0 = q1; q1 = t; }
+                in0 = (q0 > p0 && q0 < p1);
+                in1 = (q1 > p0 && q1 < p1);
                 LNV_CHECK(in0 == in1);
             }
         }
