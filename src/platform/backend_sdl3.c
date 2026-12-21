@@ -79,6 +79,7 @@ typedef struct LnvSdl_ {
     LnvSystemPrefs last_sys_prefs;
     bool has_last_sys_prefs;
 #if defined(_WIN32)
+    HANDLE win32_power_req;
     bool win32_sys_awake;
 #elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
     IOPMAssertionID keep_awake_id;
@@ -742,6 +743,16 @@ static void lnv_sdl_destroy(LnvPlatform *p)
     /* SDL_VideoQuit calls SDL_CancelClipboardData(0) which runs cleanup_cb once while p->allocator
      * and s are still alive, without touching the system clipboard (KI-404). */
     SDL_Quit();
+#if defined(_WIN32)
+    if (s->win32_power_req != NULL && s->win32_power_req != INVALID_HANDLE_VALUE) {
+        if (s->win32_sys_awake) {
+            (void)PowerClearRequest(s->win32_power_req, PowerRequestSystemRequired);
+            s->win32_sys_awake = false;
+        }
+        CloseHandle(s->win32_power_req);
+        s->win32_power_req = NULL;
+    }
+#endif
 #if !defined(_WIN32) && !defined(__APPLE__)
     LNV_ASSERT(s->active_clip_snap == NULL);
     if (s->active_clip_snap != NULL) {
@@ -2847,8 +2858,8 @@ static LnvResult lnv_sdl_window_raise(LnvPlatform *p, LnvPlatformWindow *w, cons
 static void lnv_sdl_release_system_keep_awake_(LnvSdl_ *s)
 {
 #if defined(_WIN32)
-    if (s->win32_sys_awake) {
-        (void)SetThreadExecutionState(ES_CONTINUOUS);
+    if (s->win32_sys_awake && s->win32_power_req != NULL && s->win32_power_req != INVALID_HANDLE_VALUE) {
+        (void)PowerClearRequest(s->win32_power_req, PowerRequestSystemRequired);
         s->win32_sys_awake = false;
     }
 #elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
@@ -2874,8 +2885,9 @@ static LnvResult lnv_sdl_set_keep_awake(LnvPlatform *p, LnvKeepAwake kind)
         return LNV_OK;
     }
     if (kind == LNV_KEEP_AWAKE_DISPLAY) {
-        /* Unify DISPLAY keep-awake on SDL_DisableScreenSaver across Windows, macOS, iOS, and Linux
-         * so Lunivect never fights SDL's internal SetThreadExecutionState / IOPM / idleTimer state. */
+        /* Unify DISPLAY keep-awake on SDL_DisableScreenSaver across Windows, macOS, iOS, and Linux.
+         * SYSTEM uses PowerCreateRequest on Windows and IOPMAssertion on macOS, so neither fights
+         * SDL's per-thread SetThreadExecutionState / display assertion state. */
         if (!SDL_DisableScreenSaver()) {
             return lnv_sdl_fail_op_(p, "SDL_DisableScreenSaver");
         }
@@ -2885,10 +2897,28 @@ static LnvResult lnv_sdl_set_keep_awake(LnvPlatform *p, LnvKeepAwake kind)
     }
     /* LNV_KEEP_AWAKE_SYSTEM: platform-native idle-sleep inhibition only. */
 #if defined(_WIN32)
-    if (SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) == 0u) {
-        return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_set_keep_awake: SetThreadExecutionState failed");
+    if (s->win32_power_req == NULL || s->win32_power_req == INVALID_HANDLE_VALUE) {
+        REASON_CONTEXT rc;
+        memset(&rc, 0, sizeof(rc));
+        rc.Version = POWER_REQUEST_CONTEXT_VERSION;
+        rc.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+        rc.Reason.SimpleReasonString = (LPWSTR)L"Lunivect keep-awake";
+        s->win32_power_req = PowerCreateRequest(&rc);
+        if (s->win32_power_req == NULL || s->win32_power_req == INVALID_HANDLE_VALUE) {
+            s->win32_power_req = NULL;
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_set_keep_awake: PowerCreateRequest failed (%lu)",
+                                      (unsigned long)GetLastError());
+        }
     }
-    s->win32_sys_awake = true;
+    if (!s->win32_sys_awake) {
+        if (!PowerSetRequest(s->win32_power_req, PowerRequestSystemRequired)) {
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_set_keep_awake: PowerSetRequest failed (%lu)",
+                                      (unsigned long)GetLastError());
+        }
+        s->win32_sys_awake = true;
+    }
     if (s->ss_disabled) {
         (void)SDL_EnableScreenSaver();
         s->ss_disabled = false;
@@ -3113,6 +3143,21 @@ void *lnv_sdl_window_handle_for_test_(const LnvPlatformWindow *w)
 void *lnv_sdl_tray_handle_for_test_(const LnvPlatformTray *t)
 {
     return t != NULL ? t->backend : NULL;
+}
+
+void lnv_sdl_get_keep_awake_state_for_test_(const LnvPlatform *p, bool *out_ss_disabled, bool *out_sys_active)
+{
+    const LnvSdl_ *s = (p != NULL && p->kind == LNV_PLATFORM_BACKEND_SDL3) ? lnv_sdl_const_(p) : NULL;
+    if (out_ss_disabled != NULL) *out_ss_disabled = s != NULL ? s->ss_disabled : false;
+    if (out_sys_active != NULL) {
+#if defined(_WIN32)
+        *out_sys_active = s != NULL ? s->win32_sys_awake : false;
+#elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+        *out_sys_active = s != NULL ? s->has_keep_awake_id : false;
+#else
+        *out_sys_active = false;
+#endif
+    }
 }
 
 #if defined(__linux__) && !defined(__ANDROID__)

@@ -4773,16 +4773,55 @@ static void test_keep_awake_and_raise_sdl3(void)
     bool skipped = false;
     LnvPlatformWindow *w = NULL;
     LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    bool ss_dis = false, sys_act = false;
     if (!sfx_init(&f, &skipped)) return;
 
     LNV_CHECK_EQ_INT(lnv_platform_set_keep_awake(f.p, 99u), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_DISPLAY));
-#if defined(_WIN32) || (defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX)
+#if defined(_WIN32)
+    {
+        EXECUTION_STATE prev = SetThreadExecutionState(ES_CONTINUOUS);
+        (void)SetThreadExecutionState(prev);
+        LNV_CHECK((prev & ES_DISPLAY_REQUIRED) != 0u);
+        lnv_sdl_get_keep_awake_state_for_test_(f.p, &ss_dis, &sys_act);
+        LNV_CHECK(ss_dis && !sys_act);
+    }
+    /* DISPLAY -> SYSTEM: must hold PowerRequestSystemRequired without fighting SDL's thread state. */
+    LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_SYSTEM));
+    {
+        EXECUTION_STATE prev = SetThreadExecutionState(ES_CONTINUOUS);
+        (void)SetThreadExecutionState(prev);
+        LNV_CHECK((prev & ES_DISPLAY_REQUIRED) == 0u);
+        lnv_sdl_get_keep_awake_state_for_test_(f.p, &ss_dis, &sys_act);
+        LNV_CHECK(!ss_dis && sys_act);
+    }
+    /* SYSTEM -> DISPLAY: ES_DISPLAY_REQUIRED must remain active after releasing SYSTEM (R1 regression). */
+    LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_DISPLAY));
+    {
+        EXECUTION_STATE prev = SetThreadExecutionState(ES_CONTINUOUS);
+        (void)SetThreadExecutionState(prev);
+        LNV_CHECK((prev & ES_DISPLAY_REQUIRED) != 0u);
+        lnv_sdl_get_keep_awake_state_for_test_(f.p, &ss_dis, &sys_act);
+        LNV_CHECK(ss_dis && !sys_act);
+    }
+#elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
     LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_SYSTEM));
 #elif defined(__linux__) && !defined(__ANDROID__)
     LNV_CHECK_EQ_INT(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_SYSTEM), LNV_ERR_UNSUPPORTED);
 #endif
     LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_OFF));
+#if defined(_WIN32)
+    {
+        EXECUTION_STATE prev = SetThreadExecutionState(ES_CONTINUOUS);
+        (void)SetThreadExecutionState(prev);
+        LNV_CHECK((prev & (ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)) == 0u);
+        lnv_sdl_get_keep_awake_state_for_test_(f.p, &ss_dis, &sys_act);
+        LNV_CHECK(!ss_dis && !sys_act);
+    }
+#else
+    LNV_UNUSED(ss_dis);
+    LNV_UNUSED(sys_act);
+#endif
 
     /* Leave DISPLAY active across destroy to exercise auto-release. */
     LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_DISPLAY));

@@ -1527,9 +1527,18 @@ LNV_INLINE LnvSingleInstanceDesc lnv_single_instance_desc_default(void)
  * set `*out_is_primary = false` with `*out_handle = NULL`, and return LNV_OK so main() can
  * exit within milliseconds. Forwarded entries in LNV_EVENT_OPEN_FILES are raw CLI arguments
  * after `argv[0]` (may contain flags/options; the app parses them).
+ * Each batch is delivered as an independent LNV_EVENT_OPEN_FILES event without a cross-batch
+ * correlation ID, so batches from concurrent secondaries may interleave; before attach_platform,
+ * the 16-event inbox drops excess batches (after ACK) with a warning log (KI-1101).
+ * On Windows, if the primary runs elevated and a secondary runs unelevated, OpenProcessToken
+ * denies SID inspection and acquire returns LNV_ERR_ACCESS_DENIED (fail-closed, KI-1100).
+ * If a primary is exiting and releases its lock while a secondary retries forwarding, the
+ * secondary re-attempts the lock and promotes to primary instead of timing out (if the primary
+ * is alive and hung, LNV_ERR_TIMEOUT is still returned per RFC-0032 OQ-2).
  *
  * @thread owner thread of `ctx` (may be called at the very start of main()).
  * @ownership Caller destroys `*out_handle` with lnv_single_instance_destroy.
+ *            When the allocator is custom, it must be thread-safe (used by the listener thread).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_TIMEOUT,
  *         LNV_ERR_ACCESS_DENIED, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED,
  *         LNV_ERR_OUT_OF_MEMORY.

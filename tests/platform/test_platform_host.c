@@ -6356,8 +6356,22 @@ static void test_host_single_instance_and_open_files(void)
             if ((round & 1u) != 0u) lnv_sleep_ns(1 * LNV_NS_PER_MS);
             lnv_single_instance_destroy(primary);
             lnv_thread_join(th);
-            LNV_CHECK(rw.res == LNV_OK || rw.res == LNV_ERR_TIMEOUT);
+            LNV_CHECK_EQ_INT(rw.res, LNV_OK);
         }
+    }
+#else
+    /* Always-primary platforms (Android / iOS): consecutive acquires succeed as primary (N-f). */
+    {
+        LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+        LnvSingleInstance *h1 = NULL, *h2 = NULL;
+        bool p1 = false, p2 = false;
+        sd.app_id = "lnv.si.always_primary";
+        LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd, &h1, &p1));
+        LNV_CHECK(p1 && h1 != NULL);
+        LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd, &h2, &p2));
+        LNV_CHECK(p2 && h2 != NULL && h2 != h1);
+        lnv_single_instance_destroy(h2);
+        lnv_single_instance_destroy(h1);
     }
 #endif
 

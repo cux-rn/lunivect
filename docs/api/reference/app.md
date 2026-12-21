@@ -141,6 +141,8 @@ primary instance is already running and forwarding succeeds, returns LNV_ERR_ALR
 `*out_app = NULL` so main() can exit 0 cleanly (RFC-0032 §2.2).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (desc->size too small), LNV_ERR_ALREADY_EXISTS (secondary
         single-instance forwarded to primary),
+        LNV_ERR_TIMEOUT / LNV_ERR_ACCESS_DENIED / LNV_ERR_IO / LNV_ERR_LIMIT_EXCEEDED
+        (propagated from lnv_single_instance_acquire when desc->single_instance is non-NULL),
         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_BUSY (an app or SDL3 platform exists),
         LNV_ERR_UNSUPPORTED (no platform backend with windows in this build, no display, or no GPU
         backend: the message says which), or the GPU device's error.

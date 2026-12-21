@@ -452,6 +452,7 @@ struct LnvSingleInstance {
     HANDLE mutex_h;
     HANDLE pipe_h;
     HANDLE stop_ev;
+    PSECURITY_DESCRIPTOR user_sd;
     WCHAR pipe_name[128];
 #elif !LNV_SI_ALWAYS_PRIMARY_
     int lock_fd;
@@ -572,18 +573,19 @@ typedef LnvResult (*LnvSiSendFn_)(void *user, const uint8_t *wire, size_t wire_l
 static LnvResult lnv_si_forward_batched_(LnvContext *ctx, const LnvAllocator *a, uint32_t sender_pid,
                                          int argc, const char *const *argv,
                                          const char *working_dir, const char *activation_token,
-                                         uint32_t timeout_ms, LnvSiSendFn_ send_fn, void *send_user)
+                                         int64_t deadline_ns, LnvSiSendFn_ send_fn, void *send_user,
+                                         bool *out_sent_any)
 {
     const char *safe_cwd = working_dir;
     const char *safe_tok = activation_token;
     size_t cwd_len = 0u, tok_len = 0u;
-    int64_t deadline_ns = lnv_time_now_ns() + (int64_t)timeout_ms * 1000000ll;
     const char *batch[LNV_SINGLE_INSTANCE_MAX_ARGC];
     uint32_t batch_count = 0u;
     size_t base_payload = LNV_SI_PAYLOAD_HDR_BYTES_;
     size_t batch_payload = 0u;
     bool sent_any = false;
     int i;
+    if (out_sent_any != NULL) *out_sent_any = false;
 
     if (safe_cwd != NULL) {
         cwd_len = strlen(safe_cwd);
@@ -632,6 +634,7 @@ static LnvResult lnv_si_forward_batched_(LnvContext *ctx, const LnvAllocator *a,
             lnv_free(a, wire, wire_len, 1u);
             if (r != LNV_OK) return r;
             sent_any = true;
+            if (out_sent_any != NULL) *out_sent_any = true;
             batch_count = 0u;
             batch_payload = base_payload;
         }
@@ -890,13 +893,17 @@ static void lnv_si_win32_thread_(void *arg)
     LnvSingleInstance *inst = (LnvSingleInstance *)arg;
     HANDLE io_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
     SECURITY_ATTRIBUTES sa;
-    PSECURITY_DESCRIPTOR sd = NULL;
-    char sid_utf8[256];
-    if (io_ev == NULL) return;
-    if (!lnv_si_win32_user_sa_(&sa, &sd, sid_utf8)) {
-        CloseHandle(io_ev);
+    if (io_ev == NULL || inst->user_sd == NULL) {
+        if (inst->pipe_h != INVALID_HANDLE_VALUE) {
+            CloseHandle(inst->pipe_h);
+            inst->pipe_h = INVALID_HANDLE_VALUE;
+        }
+        if (io_ev != NULL) CloseHandle(io_ev);
         return;
     }
+    sa.nLength = (DWORD)sizeof(sa);
+    sa.lpSecurityDescriptor = inst->user_sd;
+    sa.bInheritHandle = FALSE;
 
     while (lnv_atomic_load_u32(&inst->stop, LNV_ORDER_ACQUIRE) == 0u) {
         HANDLE pipe = inst->pipe_h;
@@ -947,7 +954,6 @@ static void lnv_si_win32_thread_(void *arg)
         inst->pipe_h = INVALID_HANDLE_VALUE;
     }
     CloseHandle(io_ev);
-    LocalFree(sd);
 }
 
 static LnvResult lnv_si_win32_forward_(void *user, const uint8_t *wire, size_t wire_len, int64_t deadline_ns)
@@ -972,6 +978,7 @@ static LnvResult lnv_si_win32_forward_(void *user, const uint8_t *wire, size_t w
             (void)WaitNamedPipeW(pipe_name, (DWORD)(rem_ns / 1000000ll + 1ll));
         } else if (err == ERROR_FILE_NOT_FOUND) {
             lnv_sleep_ns(10 * LNV_NS_PER_MS);
+            return LNV_ERR_NOT_FOUND;
         } else {
             return LNV_ERR_TIMEOUT;
         }
@@ -984,7 +991,12 @@ static LnvResult lnv_si_win32_forward_(void *user, const uint8_t *wire, size_t w
     while (sent < wire_len) {
         DWORD wr = 0u;
         if (!WriteFile(pipe, wire + sent, (DWORD)(wire_len - sent), &wr, NULL) || wr == 0u) {
+            DWORD werr = GetLastError();
             CloseHandle(pipe);
+            if (werr == ERROR_BROKEN_PIPE || werr == ERROR_NO_DATA || werr == ERROR_PIPE_NOT_CONNECTED) {
+                lnv_sleep_ns(10 * LNV_NS_PER_MS);
+                return LNV_ERR_NOT_FOUND;
+            }
             return LNV_ERR_TIMEOUT;
         }
         sent += (size_t)wr;
@@ -992,7 +1004,12 @@ static LnvResult lnv_si_win32_forward_(void *user, const uint8_t *wire, size_t w
     while (got < sizeof(ack)) {
         DWORD avail = 0u, rd = 0u;
         if (!PeekNamedPipe(pipe, NULL, 0u, NULL, &avail, NULL)) {
+            DWORD perr = GetLastError();
             CloseHandle(pipe);
+            if (perr == ERROR_BROKEN_PIPE || perr == ERROR_NO_DATA || perr == ERROR_PIPE_NOT_CONNECTED) {
+                lnv_sleep_ns(10 * LNV_NS_PER_MS);
+                return LNV_ERR_NOT_FOUND;
+            }
             return LNV_ERR_TIMEOUT;
         }
         if (avail == 0u) {
@@ -1004,7 +1021,12 @@ static LnvResult lnv_si_win32_forward_(void *user, const uint8_t *wire, size_t w
             continue;
         }
         if (!ReadFile(pipe, ack + got, (DWORD)(sizeof(ack) - got), &rd, NULL) || rd == 0u) {
+            DWORD rerr = GetLastError();
             CloseHandle(pipe);
+            if (rerr == ERROR_BROKEN_PIPE || rerr == ERROR_NO_DATA || rerr == ERROR_PIPE_NOT_CONNECTED) {
+                lnv_sleep_ns(10 * LNV_NS_PER_MS);
+                return LNV_ERR_NOT_FOUND;
+            }
             return LNV_ERR_TIMEOUT;
         }
         got += (size_t)rd;
@@ -1183,15 +1205,20 @@ static LnvResult lnv_si_posix_forward_(void *user, const uint8_t *wire, size_t w
     memcpy(addr.sun_path, sock_path, sl + 1u);
 
     for (;;) {
+        int con_err;
         fd = socket(AF_UNIX, SOCK_STREAM, 0);
         if (fd < 0) return LNV_ERR_IO;
         (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
         lnv_si_posix_no_sigpipe_(fd);
         if (connect(fd, (const struct sockaddr *)&addr, (socklen_t)sizeof(addr)) == 0) break;
+        con_err = errno;
         close(fd);
         fd = -1;
         if (lnv_time_now_ns() >= deadline_ns) return LNV_ERR_TIMEOUT;
         lnv_sleep_ns(10 * LNV_NS_PER_MS);
+        if (con_err == ENOENT || con_err == ECONNREFUSED) {
+            return LNV_ERR_NOT_FOUND;
+        }
     }
     while (sent < wire_len) {
         int64_t rem_ns = deadline_ns - lnv_time_now_ns();
@@ -1201,7 +1228,15 @@ static LnvResult lnv_si_posix_forward_(void *user, const uint8_t *wire, size_t w
         pfd.fd = fd; pfd.events = POLLOUT; pfd.revents = 0;
         if (poll(&pfd, 1u, (int)(rem_ns / 1000000ll + 1ll)) <= 0) { close(fd); return LNV_ERR_TIMEOUT; }
         n = send(fd, wire + sent, wire_len - sent, LNV_SI_SEND_FLAGS_);
-        if (n <= 0) { close(fd); return LNV_ERR_TIMEOUT; }
+        if (n <= 0) {
+            int serr = errno;
+            close(fd);
+            if (n == 0 || serr == EPIPE || serr == ECONNRESET) {
+                lnv_sleep_ns(10 * LNV_NS_PER_MS);
+                return LNV_ERR_NOT_FOUND;
+            }
+            return LNV_ERR_TIMEOUT;
+        }
         sent += (size_t)n;
     }
     while (got < sizeof(ack)) {
@@ -1212,7 +1247,15 @@ static LnvResult lnv_si_posix_forward_(void *user, const uint8_t *wire, size_t w
         pfd.fd = fd; pfd.events = POLLIN; pfd.revents = 0;
         if (poll(&pfd, 1u, (int)(rem_ns / 1000000ll + 1ll)) <= 0) { close(fd); return LNV_ERR_TIMEOUT; }
         n = recv(fd, ack + got, sizeof(ack) - got, 0);
-        if (n <= 0) { close(fd); return LNV_ERR_TIMEOUT; }
+        if (n <= 0) {
+            int rerr = errno;
+            close(fd);
+            if (n == 0 || rerr == ECONNRESET) {
+                lnv_sleep_ns(10 * LNV_NS_PER_MS);
+                return LNV_ERR_NOT_FOUND;
+            }
+            return LNV_ERR_TIMEOUT;
+        }
         got += (size_t)n;
     }
     close(fd);
@@ -1313,24 +1356,37 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
         swprintf(mutex_name, 128, L"Local\\lnv_si_%ls", hex_w);
         swprintf(pipe_name, 128, L"\\\\.\\pipe\\lnv_si_%lu_%ls", (unsigned long)session_id, hex_w);
 
-        mh = CreateMutexW(&sa, TRUE, mutex_name);
-        if (mh == NULL) {
-            LocalFree(sd);
-            return lnv_context_fail(ctx, LNV_ERR_IO, "%s: CreateMutexW failed (%lu)", fn,
-                                    (unsigned long)GetLastError());
-        }
-        if (GetLastError() == ERROR_ALREADY_EXISTS) {
-            LnvResult r;
-            CloseHandle(mh);
-            LocalFree(sd);
-            r = lnv_si_forward_batched_(ctx, a, (uint32_t)GetCurrentProcessId(), argc, argv,
-                                        working_dir, NULL, timeout_ms,
-                                        lnv_si_win32_forward_, pipe_name);
-            if (r != LNV_OK) {
+        int64_t deadline_ns = lnv_time_now_ns() + (int64_t)timeout_ms * 1000000ll;
+        for (;;) {
+            mh = CreateMutexW(&sa, TRUE, mutex_name);
+            if (mh == NULL) {
+                LocalFree(sd);
+                return lnv_context_fail(ctx, LNV_ERR_IO, "%s: CreateMutexW failed (%lu)", fn,
+                                        (unsigned long)GetLastError());
+            }
+            if (GetLastError() != ERROR_ALREADY_EXISTS) {
+                break;
+            }
+            {
+                bool sent_any = false;
+                LnvResult r;
+                CloseHandle(mh);
+                r = lnv_si_forward_batched_(ctx, a, (uint32_t)GetCurrentProcessId(), argc, argv,
+                                            working_dir, NULL, deadline_ns,
+                                            lnv_si_win32_forward_, pipe_name, &sent_any);
+                if (r == LNV_OK) {
+                    LocalFree(sd);
+                    *out_is_primary = false;
+                    return LNV_OK;
+                }
+                if (r == LNV_ERR_NOT_FOUND && !sent_any && lnv_time_now_ns() < deadline_ns) {
+                    /* Primary may have just exited and released the mutex (N4); re-try lock. */
+                    continue;
+                }
+                LocalFree(sd);
+                if (r == LNV_ERR_NOT_FOUND) r = sent_any ? LNV_ERR_IO : LNV_ERR_TIMEOUT;
                 return lnv_context_fail(ctx, r, "%s: failed to forward args to primary instance", fn);
             }
-            *out_is_primary = false;
-            return LNV_OK;
         }
 
         inst = (LnvSingleInstance *)lnv_alloc(a, sizeof(*inst), LNV_ALIGNOF(LnvSingleInstance));
@@ -1345,14 +1401,15 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
         inst->allocator = a;
         inst->mutex_h = mh;
         inst->pipe_h = INVALID_HANDLE_VALUE;
+        inst->user_sd = sd;
         wcscpy_s(inst->pipe_name, 128, pipe_name);
         inst->stop_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
         inst->pipe_h = lnv_si_win32_create_pipe_(inst->pipe_name, &sa, true);
-        LocalFree(sd);
         if (inst->stop_ev == NULL || inst->pipe_h == INVALID_HANDLE_VALUE ||
             lnv_mutex_init(&inst->mu) != LNV_OK) {
             if (inst->pipe_h != INVALID_HANDLE_VALUE) CloseHandle(inst->pipe_h);
             if (inst->stop_ev != NULL) CloseHandle(inst->stop_ev);
+            LocalFree(inst->user_sd);
             ReleaseMutex(inst->mutex_h);
             CloseHandle(inst->mutex_h);
             lnv_free(a, inst, sizeof(*inst), LNV_ALIGNOF(LnvSingleInstance));
@@ -1363,6 +1420,7 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
             lnv_mutex_destroy(&inst->mu);
             CloseHandle(inst->pipe_h);
             CloseHandle(inst->stop_ev);
+            LocalFree(inst->user_sd);
             ReleaseMutex(inst->mutex_h);
             CloseHandle(inst->mutex_h);
             lnv_free(a, inst, sizeof(*inst), LNV_ALIGNOF(LnvSingleInstance));
@@ -1383,25 +1441,40 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
         if (pr != LNV_OK) {
             return lnv_context_fail(ctx, pr, "%s: single-instance socket path error", fn);
         }
-        lock_fd = open(lock_path, O_CREAT | O_RDWR, 0600);
-        if (lock_fd < 0) return lnv_context_fail(ctx, LNV_ERR_IO, "%s: open lock failed", fn);
-        (void)fcntl(lock_fd, F_SETFD, FD_CLOEXEC);
-        if (flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
-            const char *token;
-            LnvResult r;
-            close(lock_fd);
-            if (errno != EWOULDBLOCK && errno != EAGAIN) {
-                return lnv_context_fail(ctx, LNV_ERR_IO, "%s: flock failed", fn);
+        {
+            int64_t deadline_ns = lnv_time_now_ns() + (int64_t)timeout_ms * 1000000ll;
+            for (;;) {
+                lock_fd = open(lock_path, O_CREAT | O_RDWR, 0600);
+                if (lock_fd < 0) return lnv_context_fail(ctx, LNV_ERR_IO, "%s: open lock failed", fn);
+                (void)fcntl(lock_fd, F_SETFD, FD_CLOEXEC);
+                if (flock(lock_fd, LOCK_EX | LOCK_NB) == 0) {
+                    break;
+                }
+                {
+                    const char *token;
+                    bool sent_any = false;
+                    LnvResult r;
+                    int ferr = errno;
+                    close(lock_fd);
+                    if (ferr != EWOULDBLOCK && ferr != EAGAIN) {
+                        return lnv_context_fail(ctx, LNV_ERR_IO, "%s: flock failed", fn);
+                    }
+                    token = getenv("XDG_ACTIVATION_TOKEN");
+                    if (token == NULL || token[0] == '\0') token = getenv("DESKTOP_STARTUP_ID");
+                    r = lnv_si_forward_batched_(ctx, a, (uint32_t)getpid(), argc, argv, working_dir, token,
+                                                deadline_ns, lnv_si_posix_forward_, sock_path, &sent_any);
+                    if (r == LNV_OK) {
+                        *out_is_primary = false;
+                        return LNV_OK;
+                    }
+                    if (r == LNV_ERR_NOT_FOUND && !sent_any && lnv_time_now_ns() < deadline_ns) {
+                        /* Primary may have just exited and released flock (N4); re-try lock. */
+                        continue;
+                    }
+                    if (r == LNV_ERR_NOT_FOUND) r = sent_any ? LNV_ERR_IO : LNV_ERR_TIMEOUT;
+                    return lnv_context_fail(ctx, r, "%s: failed to forward args to primary instance", fn);
+                }
             }
-            token = getenv("XDG_ACTIVATION_TOKEN");
-            if (token == NULL || token[0] == '\0') token = getenv("DESKTOP_STARTUP_ID");
-            r = lnv_si_forward_batched_(ctx, a, (uint32_t)getpid(), argc, argv, working_dir, token,
-                                        timeout_ms, lnv_si_posix_forward_, sock_path);
-            if (r != LNV_OK) {
-                return lnv_context_fail(ctx, r, "%s: failed to forward args to primary instance", fn);
-            }
-            *out_is_primary = false;
-            return LNV_OK;
         }
 
         inst = (LnvSingleInstance *)lnv_alloc(a, sizeof(*inst), LNV_ALIGNOF(LnvSingleInstance));
@@ -1529,6 +1602,7 @@ void lnv_single_instance_destroy(LnvSingleInstance *inst)
 #if defined(_WIN32)
     if (inst->pipe_h != INVALID_HANDLE_VALUE) CloseHandle(inst->pipe_h);
     if (inst->stop_ev != NULL) CloseHandle(inst->stop_ev);
+    if (inst->user_sd != NULL) LocalFree(inst->user_sd);
     if (inst->mutex_h != NULL) {
         (void)ReleaseMutex(inst->mutex_h);
         CloseHandle(inst->mutex_h);
