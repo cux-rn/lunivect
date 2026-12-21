@@ -18,6 +18,22 @@
 
 #include <string.h>
 
+static LnvResult lnv_and_validate_agdk_ops_(const LnvAndroidAgdkOps *ops)
+{
+    if (ops == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (ops->size < (uint32_t)sizeof(LnvAndroidAgdkOps)) return LNV_ERR_INVALID_ARGUMENT;
+    if (ops->get_density_dpi == NULL ||
+        ops->get_window_insets == NULL ||
+        ops->is_soft_keyboard_visible == NULL ||
+        ops->show_soft_input == NULL ||
+        ops->hide_soft_input == NULL ||
+        ops->set_ime_editor_info == NULL ||
+        ops->set_text_input_state == NULL) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    return LNV_OK;
+}
+
 /* ==== Pure-C GameTextInput codec & mirror diff helpers (testable on all hosts) ================= */
 
 static bool lnv_and_is_utf8_cont_(unsigned char c)
@@ -428,7 +444,8 @@ typedef struct LnvAndMsg_ {
 
 typedef struct LnvAndroidBridge_ {
     GameActivity *activity;
-    const LnvAndroidAgdkOps_ *agdk;
+    LnvAndroidAgdkOps agdk_buf;
+    const LnvAndroidAgdkOps *agdk;
     GameActivityCallbacks callbacks;
     pthread_mutex_t mu;
     pthread_cond_t ack_cond;
@@ -497,13 +514,21 @@ typedef struct LnvAndroidState_ {
     char ime_mirror[LNV_AND_IME_RECV_MAX_BYTES_ + 1u];
     uint32_t ime_mirror_len;
     bool ime_had_composition;
+    LnvSystemPrefs last_prefs;
+    bool has_last_prefs;
+    LnvStrBuf last_locales;
+    bool has_last_locales;
     jclass back_helper_cls;         /* global ref resolved via Activity.getClassLoader() */
     jmethodID back_set_intercept;
     jmethodID back_move_to_back;
 } LnvAndroidState_;
 
 static _Thread_local GameActivity *t_lnv_android_activity_ = NULL;
+static _Thread_local LnvAndroidAgdkOps t_lnv_android_agdk_ops_buf_;
+static _Thread_local bool t_lnv_android_has_agdk_ops_ = false;
+static _Thread_local bool t_lnv_android_agdk_override_ = false;
 static void lnv_and_push_locked_(LnvAndroidBridge_ *br, const LnvAndMsg_ *msg);
+static void lnv_and_refresh_locale_and_prefs_(LnvPlatform *p, LnvAndroidState_ *st, int64_t ts_ns);
 static pthread_mutex_t g_lnv_and_reg_mu_ = PTHREAD_MUTEX_INITIALIZER;
 static LnvAndroidBridge_ *g_lnv_and_active_bridge_ = NULL;
 static uint64_t g_lnv_and_next_bridge_id_ = 1ull;
@@ -816,12 +841,14 @@ static void lnv_and_cb_config_changed_(GameActivity *activity)
 {
     LnvAndroidBridge_ *br = lnv_and_bridge_(activity);
     LnvAndMsg_ m;
+    int32_t (*get_dpi_fn)(void *) = NULL;
     int32_t dpi;
     float density;
     if (br == NULL) return;
-    dpi = (br->agdk != NULL && br->agdk->get_density_dpi != NULL)
-              ? br->agdk->get_density_dpi(activity)
-              : 0;
+    pthread_mutex_lock(&br->mu);
+    if (br->agdk != NULL) get_dpi_fn = br->agdk->get_density_dpi;
+    pthread_mutex_unlock(&br->mu);
+    dpi = (get_dpi_fn != NULL) ? get_dpi_fn(activity) : 0;
     density = (dpi > 0 && dpi != ACONFIGURATION_DENSITY_ANY &&
                dpi != ACONFIGURATION_DENSITY_NONE && dpi != ACONFIGURATION_DENSITY_DEFAULT)
                   ? ((float)dpi / 160.0f)
@@ -1090,10 +1117,16 @@ static void *lnv_and_thread_main_(void *arg)
 {
     LnvAndroidBridge_ *br = (LnvAndroidBridge_ *)arg;
     t_lnv_android_activity_ = br->activity;
+    t_lnv_android_agdk_override_ = false;
+    t_lnv_android_has_agdk_ops_ = false;
+    memset(&t_lnv_android_agdk_ops_buf_, 0, sizeof(t_lnv_android_agdk_ops_buf_));
     if (br->main_fn != NULL) {
         br->main_fn(br->activity, br->saved_state, br->saved_state_size);
     }
     t_lnv_android_activity_ = NULL;
+    t_lnv_android_agdk_override_ = false;
+    t_lnv_android_has_agdk_ops_ = false;
+    memset(&t_lnv_android_agdk_ops_buf_, 0, sizeof(t_lnv_android_agdk_ops_buf_));
     pthread_mutex_lock(&br->mu);
     br->platform_detached = true;
     br->platform_attached = false;
@@ -1103,30 +1136,25 @@ static void *lnv_and_thread_main_(void *arg)
     return NULL;
 }
 
-static pthread_mutex_t g_lnv_and_agdk_mu_ = PTHREAD_MUTEX_INITIALIZER;
-static const LnvAndroidAgdkOps_ *g_lnv_and_agdk_ops_ = NULL;
-
-void lnv_android_register_agdk_ops_(const LnvAndroidAgdkOps_ *ops)
-{
-    pthread_mutex_lock(&g_lnv_and_agdk_mu_);
-    g_lnv_and_agdk_ops_ = ops;
-    pthread_mutex_unlock(&g_lnv_and_agdk_mu_);
-}
-
-void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t saved_state_size,
-                                  LnvAndroidMainFn_ main_fn)
+LnvResult lnv_platform_android_entry_start(void *game_activity,
+                                           const void *saved_state,
+                                           size_t saved_state_size,
+                                           const LnvAndroidAgdkOps *ops,
+                                           LnvAndroidMainFn_ main_fn)
 {
     GameActivity *activity = (GameActivity *)game_activity;
     LnvAndroidBridge_ *br;
     pthread_condattr_t cattr;
-    if (activity == NULL || main_fn == NULL) return;
+    if (activity == NULL || main_fn == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (saved_state_size > 0u && saved_state == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (lnv_and_validate_agdk_ops_(ops) != LNV_OK) return LNV_ERR_INVALID_ARGUMENT;
 
     br = (LnvAndroidBridge_ *)calloc(1u, sizeof(LnvAndroidBridge_));
-    if (br == NULL) return;
+    if (br == NULL) return LNV_ERR_OUT_OF_MEMORY;
     br->activity = activity;
-    pthread_mutex_lock(&g_lnv_and_agdk_mu_);
-    br->agdk = g_lnv_and_agdk_ops_;
-    pthread_mutex_unlock(&g_lnv_and_agdk_mu_);
+    memcpy(&br->agdk_buf, ops, sizeof(LnvAndroidAgdkOps));
+    br->agdk_buf.size = (uint32_t)sizeof(LnvAndroidAgdkOps);
+    br->agdk = &br->agdk_buf;
     br->main_fn = main_fn;
     br->density = lnv_and_read_density_(activity);
     pthread_mutex_init(&br->mu, NULL);
@@ -1139,10 +1167,14 @@ void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t
 
     if (saved_state != NULL && saved_state_size > 0u) {
         br->saved_state = malloc(saved_state_size);
-        if (br->saved_state != NULL) {
-            memcpy(br->saved_state, saved_state, saved_state_size);
-            br->saved_state_size = saved_state_size;
+        if (br->saved_state == NULL) {
+            pthread_cond_destroy(&br->ack_cond);
+            pthread_mutex_destroy(&br->mu);
+            free(br);
+            return LNV_ERR_OUT_OF_MEMORY;
         }
+        memcpy(br->saved_state, saved_state, saved_state_size);
+        br->saved_state_size = saved_state_size;
     }
 
     GameActivityPointerAxes_enableAxis(AMOTION_EVENT_AXIS_PRESSURE);
@@ -1176,9 +1208,24 @@ void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t
     }
     if (pthread_create(&br->thread, NULL, lnv_and_thread_main_, br) == 0) {
         br->thread_started = true;
-    } else {
-        __android_log_print(ANDROID_LOG_ERROR, LNV_AND_LOG_TAG_, "Failed to spawn Lunivect Android thread");
+        return LNV_OK;
     }
+    __android_log_print(ANDROID_LOG_ERROR, LNV_AND_LOG_TAG_, "Failed to spawn Lunivect Android thread");
+    pthread_mutex_lock(&g_lnv_and_reg_mu_);
+    if (g_lnv_and_active_bridge_ == br) {
+        g_lnv_and_active_bridge_ = NULL;
+        g_lnv_and_active_bridge_id_ = 0ull;
+    }
+    pthread_mutex_unlock(&g_lnv_and_reg_mu_);
+    if (activity->callbacks != NULL) {
+        memset(activity->callbacks, 0, sizeof(*activity->callbacks));
+    }
+    activity->instance = NULL;
+    free(br->saved_state);
+    pthread_cond_destroy(&br->ack_cond);
+    pthread_mutex_destroy(&br->mu);
+    free(br);
+    return LNV_ERR_IO;
 }
 
 static LnvKeyMods lnv_and_meta_to_mods_(uint32_t meta)
@@ -1323,13 +1370,12 @@ static void lnv_and_update_insets_(LnvPlatform *p, LnvAndroidState_ *st, int64_t
     float sc;
     bool changed;
     if (st->window == NULL || st->bridge == NULL || st->bridge->activity == NULL) return;
+    if (st->bridge->agdk == NULL || st->bridge->agdk->get_window_insets == NULL) return;
     act = st->bridge->activity;
-    if (st->bridge->agdk != NULL && st->bridge->agdk->get_window_insets != NULL) {
-        st->bridge->agdk->get_window_insets(act, GAMECOMMON_INSETS_TYPE_SYSTEM_BARS, sb);
-        st->bridge->agdk->get_window_insets(act, GAMECOMMON_INSETS_TYPE_DISPLAY_CUTOUT, cut);
-        st->bridge->agdk->get_window_insets(act, GAMECOMMON_INSETS_TYPE_IME, ime);
-        st->bridge->agdk->get_window_insets(act, GAMECOMMON_INSETS_TYPE_SYSTEM_GESTURES, gest);
-    }
+    st->bridge->agdk->get_window_insets(act, GAMECOMMON_INSETS_TYPE_SYSTEM_BARS, sb);
+    st->bridge->agdk->get_window_insets(act, GAMECOMMON_INSETS_TYPE_DISPLAY_CUTOUT, cut);
+    st->bridge->agdk->get_window_insets(act, GAMECOMMON_INSETS_TYPE_IME, ime);
+    st->bridge->agdk->get_window_insets(act, GAMECOMMON_INSETS_TYPE_SYSTEM_GESTURES, gest);
 
     sc = st->scale > 0.0f ? st->scale : 1.0f;
     next = lnv_window_insets_default();
@@ -1591,6 +1637,7 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
                 ev.type = LNV_EVENT_DID_ENTER_FOREGROUND;
                 (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
             }
+            lnv_and_refresh_locale_and_prefs_(p, st, m.ts_ns);
             lnv_and_emit_focus_(p, st, wid, m.ts_ns, true);
             break;
         case LNV_AND_MSG_PAUSE_:
@@ -1613,6 +1660,7 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
         case LNV_AND_MSG_CONFIG_: {
             bool scale_chg = (m.x > 0.0f && isfinite(m.x) && fabsf(m.x - st->scale) > 0.001f);
             bool size_chg = (m.a > 0 && m.b > 0 && (m.a != st->pixel_w || m.b != st->pixel_h));
+            lnv_and_refresh_locale_and_prefs_(p, st, m.ts_ns);
             if (scale_chg || size_chg) {
                 lnv_and_apply_window_metrics_(st, size_chg ? m.a : st->pixel_w,
                                               size_chg ? m.b : st->pixel_h,
@@ -1739,19 +1787,20 @@ static void lnv_and_destroy(LnvPlatform *p)
         pthread_cond_broadcast(&st->bridge->ack_cond);
         pthread_mutex_unlock(&st->bridge->mu);
     }
+    lnv_strbuf_destroy(&st->last_locales);
     lnv_free(p->allocator, st, sizeof(LnvAndroidState_), LNV_ALIGNOF(LnvAndroidState_));
     p->be_state = NULL;
 }
 
 static void lnv_and_caps(const LnvPlatform *p, LnvPlatformCaps *out)
 {
-    LNV_UNUSED(p);
+    const LnvAndroidState_ *st = (const LnvAndroidState_ *)p->be_state;
     out->event_time = LNV_EVENT_TIME_OS;
     out->windows = true;
     out->clipboard = false;
     out->file_dialogs = false;
     out->cursors = false;
-    out->text_input = true;
+    out->text_input = (st != NULL && st->bridge != NULL && st->bridge->agdk != NULL);
     out->fullscreen = false;
 }
 
@@ -1759,7 +1808,7 @@ static void lnv_and_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
 {
     const LnvAndroidState_ *st = (const LnvAndroidState_ *)p->be_state;
     out->multi_window = false;
-    out->window_insets = true;
+    out->window_insets = (st != NULL && st->bridge != NULL && st->bridge->agdk != NULL);
     out->haptics = (st != NULL) ? st->has_vibrator : false;
     out->orientation = true;
     out->back_intercept = true;
@@ -1768,7 +1817,9 @@ static void lnv_and_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
 static LnvResult lnv_and_window_get_insets(const LnvPlatform *p, const LnvPlatformWindow *w,
                                            LnvWindowInsets *out_insets)
 {
-    LNV_UNUSED(p);
+    const LnvAndroidState_ *st = (const LnvAndroidState_ *)p->be_state;
+    if (st == NULL || st->bridge == NULL) return LNV_ERR_PRECONDITION;
+    if (st->bridge->agdk == NULL) return LNV_ERR_UNSUPPORTED;
     *out_insets = w->insets;
     return LNV_OK;
 }
@@ -1781,6 +1832,10 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
     LNV_UNUSED(w);
     if (st == NULL || st->bridge == NULL || st->bridge->activity == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_PRECONDITION, "lnv_platform_window_set_text_input_ex: no GameActivity");
+    }
+    if (st->bridge->agdk == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_set_text_input_ex: no AGDK callback table");
     }
     act = st->bridge->activity;
     if (!cfg->enabled) {
@@ -2358,10 +2413,94 @@ static uint32_t lnv_and_window_display_id(const LnvPlatform *p, const LnvPlatfor
     return 1u;
 }
 
+static LnvResult lnv_and_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count)
+{
+    LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
+    GameActivity *act;
+    bool attached = false;
+    JNIEnv *env;
+    LnvResult r;
+    if (out_count != NULL) *out_count = 0u;
+    if (st == NULL || st->bridge == NULL || st->bridge->activity == NULL) return LNV_ERR_PRECONDITION;
+    act = st->bridge->activity;
+    if (act->vm == NULL) return LNV_ERR_UNSUPPORTED;
+    env = lnv_and_jni_attach_(act->vm, &attached);
+    if (env == NULL) return LNV_ERR_IO;
+    r = lnv_locale_android_jni_(env, out_nul_separated, out_count);
+    lnv_and_jni_clear_exc_(env);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+    return r;
+}
+
+static LnvResult lnv_and_system_prefs(LnvPlatform *p, LnvSystemPrefs *out_prefs)
+{
+    LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
+    GameActivity *act;
+    bool attached = false;
+    JNIEnv *env;
+    LnvResult r;
+    if (st == NULL || st->bridge == NULL || st->bridge->activity == NULL) return LNV_ERR_PRECONDITION;
+    act = st->bridge->activity;
+    if (act->vm == NULL || act->javaGameActivity == NULL) return LNV_OK;
+    env = lnv_and_jni_attach_(act->vm, &attached);
+    if (env == NULL) return LNV_ERR_IO;
+    r = lnv_system_prefs_android_jni_(env, act->javaGameActivity, out_prefs);
+    lnv_and_jni_clear_exc_(env);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+    return r;
+}
+
 static LnvSystemTheme lnv_and_system_theme(LnvPlatform *p)
 {
-    LNV_UNUSED(p);
+    LnvSystemPrefs prefs = lnv_system_prefs_default();
+    if (lnv_and_system_prefs(p, &prefs) == LNV_OK) return prefs.theme;
     return LNV_THEME_UNKNOWN;
+}
+
+static void lnv_and_refresh_locale_and_prefs_(LnvPlatform *p, LnvAndroidState_ *st, int64_t ts_ns)
+{
+    LnvStrBuf cur_loc;
+    uint32_t loc_count = 0u;
+    LnvSystemPrefs cur_prefs;
+    if (p == NULL || st == NULL) return;
+
+    lnv_strbuf_init(&cur_loc, p->allocator);
+    if (lnv_and_preferred_locales(p, &cur_loc, &loc_count) == LNV_OK) {
+        bool loc_changed = false;
+        if (st->has_last_locales) {
+            if (cur_loc.len != st->last_locales.len ||
+                (cur_loc.len > 0u && memcmp(cur_loc.data, st->last_locales.data, cur_loc.len) != 0)) {
+                loc_changed = true;
+            }
+        }
+        lnv_strbuf_destroy(&st->last_locales);
+        st->last_locales = cur_loc;
+        memset(&cur_loc, 0, sizeof(cur_loc));
+        if (loc_changed) {
+            LnvEvent ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_LOCALE_CHANGED;
+            ev.window_id = 0u;
+            ev.timestamp_ns = ts_ns;
+            (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+        }
+        st->has_last_locales = true;
+    } else {
+        lnv_strbuf_destroy(&cur_loc);
+    }
+
+    cur_prefs = lnv_system_prefs_default();
+    if (lnv_and_system_prefs(p, &cur_prefs) == LNV_OK) {
+        if (st->has_last_prefs && cur_prefs.theme != st->last_prefs.theme) {
+            LnvEvent ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_THEME_CHANGED;
+            ev.window_id = 0u;
+            ev.timestamp_ns = ts_ns;
+            (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+        }
+        lnv_system_prefs_emit_if_changed_(p, &st->last_prefs, &st->has_last_prefs, &cur_prefs);
+    }
 }
 
 static int64_t lnv_and_now_ns(const LnvPlatform *p)
@@ -2415,8 +2554,8 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     NULL, NULL, NULL, NULL, NULL,/* MIME clipboard */
     NULL,                        /* window_get_borders_dip */
     NULL,                        /* native_display */
-    NULL,                        /* preferred_locales: Part 3 (lnv_locale_android_jni_) */
-    NULL,                        /* system_prefs: Part 3 (lnv_system_prefs_android_jni_) */
+    lnv_and_preferred_locales,   /* preferred_locales (RFC-0026 §6.1 / RFC-0025 Part 3) */
+    lnv_and_system_prefs,        /* system_prefs (RFC-0026 §6.1 / RFC-0025 Part 3) */
     NULL, NULL, NULL, NULL, NULL,/* tray */
     NULL, NULL, NULL,            /* outgoing drag-and-drop */
     lnv_and_window_get_insets,
@@ -2444,6 +2583,15 @@ LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc
     st->bridge = br;
     st->has_vibrator = lnv_and_probe_has_vibrator_(act);
     pthread_mutex_lock(&br->mu);
+    if (t_lnv_android_agdk_override_) {
+        if (t_lnv_android_has_agdk_ops_) {
+            br->agdk_buf = t_lnv_android_agdk_ops_buf_;
+            br->agdk = &br->agdk_buf;
+        } else {
+            memset(&br->agdk_buf, 0, sizeof(br->agdk_buf));
+            br->agdk = NULL;
+        }
+    }
     st->cur_nw = br->native_window;
     st->pixel_w = br->pixel_w;
     st->pixel_h = br->pixel_h;
@@ -2456,13 +2604,39 @@ LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc
 
     p->be = &k_lnv_android_be_;
     p->be_state = st;
+    lnv_strbuf_init(&st->last_locales, p->allocator);
+    lnv_and_refresh_locale_and_prefs_(p, st, lnv_time_now_ns());
+    return LNV_OK;
+}
+
+LnvResult lnv_platform_android_attach_activity_ex(void *game_activity, const LnvAndroidAgdkOps *ops)
+{
+    if (ops != NULL && lnv_and_validate_agdk_ops_(ops) != LNV_OK) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    t_lnv_android_activity_ = (GameActivity *)game_activity;
+    if (game_activity == NULL) {
+        t_lnv_android_agdk_override_ = false;
+        t_lnv_android_has_agdk_ops_ = false;
+        memset(&t_lnv_android_agdk_ops_buf_, 0, sizeof(t_lnv_android_agdk_ops_buf_));
+    } else {
+        t_lnv_android_agdk_override_ = true;
+        if (ops != NULL) {
+            memset(&t_lnv_android_agdk_ops_buf_, 0, sizeof(t_lnv_android_agdk_ops_buf_));
+            memcpy(&t_lnv_android_agdk_ops_buf_, ops, sizeof(LnvAndroidAgdkOps));
+            t_lnv_android_agdk_ops_buf_.size = (uint32_t)sizeof(LnvAndroidAgdkOps);
+            t_lnv_android_has_agdk_ops_ = true;
+        } else {
+            memset(&t_lnv_android_agdk_ops_buf_, 0, sizeof(t_lnv_android_agdk_ops_buf_));
+            t_lnv_android_has_agdk_ops_ = false;
+        }
+    }
     return LNV_OK;
 }
 
 LnvResult lnv_platform_android_attach_activity(void *game_activity)
 {
-    t_lnv_android_activity_ = (GameActivity *)game_activity;
-    return LNV_OK;
+    return lnv_platform_android_attach_activity_ex(game_activity, NULL);
 }
 
 LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, size_t cap, size_t *out_len)
@@ -2497,10 +2671,18 @@ void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type)
     LNV_UNUSED(event_type);
 }
 
-LnvResult lnv_platform_android_attach_activity(void *game_activity)
+LnvResult lnv_platform_android_attach_activity_ex(void *game_activity, const LnvAndroidAgdkOps *ops)
 {
     LNV_UNUSED(game_activity);
+    if (ops != NULL && lnv_and_validate_agdk_ops_(ops) != LNV_OK) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
     return LNV_ERR_UNSUPPORTED;
+}
+
+LnvResult lnv_platform_android_attach_activity(void *game_activity)
+{
+    return lnv_platform_android_attach_activity_ex(game_activity, NULL);
 }
 
 LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, size_t cap, size_t *out_len)
@@ -2509,6 +2691,24 @@ LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, si
     LNV_UNUSED(buf);
     LNV_UNUSED(cap);
     if (out_len != NULL) *out_len = 0u;
+    return LNV_ERR_UNSUPPORTED;
+}
+
+LnvResult lnv_platform_android_entry_start(void *game_activity,
+                                           const void *saved_state,
+                                           size_t saved_state_size,
+                                           const LnvAndroidAgdkOps *ops,
+                                           void (*main_fn)(void *game_activity,
+                                                           const void *saved_state,
+                                                           size_t saved_state_size))
+{
+    LNV_UNUSED(game_activity);
+    LNV_UNUSED(saved_state);
+    LNV_UNUSED(saved_state_size);
+    LNV_UNUSED(main_fn);
+    if (lnv_and_validate_agdk_ops_(ops) != LNV_OK) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
     return LNV_ERR_UNSUPPORTED;
 }
 
