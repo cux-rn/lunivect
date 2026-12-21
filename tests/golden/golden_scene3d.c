@@ -41,6 +41,8 @@ static uint32_t s3d_g_device_flags(LnvGpuBackend backend)
     } else if (backend == LNV_GPU_BACKEND_VULKAN) {
         if (!s3d_g_env_on("LNV_GOLDEN_HARDWARE")) flags |= LNV_GPU_DEVICE_SOFTWARE;
         if (!s3d_g_env_on("LNV_TEST_VK_VALIDATION")) flags &= ~LNV_GPU_DEVICE_DEBUG;
+    } else if (backend == LNV_GPU_BACKEND_GLES3) {
+        if (!s3d_g_env_on("LNV_GOLDEN_HARDWARE")) flags |= LNV_GPU_DEVICE_SOFTWARE;
     }
     return flags;
 }
@@ -52,6 +54,7 @@ static const char *s3d_g_backend_name(LnvGpuBackend backend)
     case LNV_GPU_BACKEND_D3D12:  return "d3d12";
     case LNV_GPU_BACKEND_VULKAN: return "vulkan";
     case LNV_GPU_BACKEND_METAL:  return "metal";
+    case LNV_GPU_BACKEND_GLES3:  return "gles3";
     default:                     return "unknown";
     }
 }
@@ -700,4 +703,45 @@ LNV_TEST_SUITE(golden_scene3d_metal) = {
 #endif
 };
 LNV_TEST_SUITE_COUNT(golden_scene3d_metal);
+#endif
+
+#if defined(LNV_GOLDEN_GLES3)
+static bool s3d_g_gles3_skip_(const char *scene_name)
+{
+    static int state = -1;
+    if (s3d_g_env_on("LNV_TEST_GLES3_REQUIRED")) return false;
+    if (state < 0) {
+        LnvContext *ctx = NULL;
+        LnvGpuDevice *dev = NULL;
+        LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+        LnvResult res;
+        if (lnv_context_create(NULL, &ctx) != LNV_OK) return false;
+        gd.backend = LNV_GPU_BACKEND_GLES3;
+        gd.flags = s3d_g_device_flags(LNV_GPU_BACKEND_GLES3);
+        res = lnv_gpu_device_create(ctx, &gd, &dev);
+        if (res != LNV_OK && res == LNV_ERR_UNSUPPORTED) {
+            printf("  SKIP golden.gles3.%s (GL 3.3 unavailable; set LNV_TEST_GLES3_REQUIRED=1 to fail): %s\n",
+                   scene_name, lnv_context_last_error(ctx));
+            state = 1;
+        } else {
+            state = 0;
+        }
+        if (dev != NULL) lnv_gpu_device_destroy(dev);
+        lnv_context_destroy(ctx);
+    } else if (state == 1) {
+        printf("  SKIP golden.gles3.%s (GL 3.3 unavailable)\n", scene_name);
+    }
+    return state == 1;
+}
+static void test_s3d_g_gles3(void) { if (!s3d_g_gles3_skip_("s3d_hierarchy_blend")) s3d_g_run(LNV_GPU_BACKEND_GLES3); }
+#if defined(LNV_GOLDEN_MODEL_IMPORT)
+static void test_s3d_g_obj_gles3(void) { if (!s3d_g_gles3_skip_("s3d_obj_textured_quad")) s3d_g_run_obj_textured_quad(LNV_GPU_BACKEND_GLES3); }
+#endif
+LNV_TEST_SUITE(golden_scene3d_gles3) = {
+    {"golden.gles3.s3d_hierarchy_blend", test_s3d_g_gles3},
+#if defined(LNV_GOLDEN_MODEL_IMPORT)
+    {"golden.gles3.s3d_obj_textured_quad", test_s3d_g_obj_gles3},
+#endif
+};
+LNV_TEST_SUITE_COUNT(golden_scene3d_gles3);
 #endif

@@ -40,6 +40,8 @@ static uint32_t ui_g_device_flags(LnvGpuBackend backend)
     } else if (backend == LNV_GPU_BACKEND_VULKAN) {
         if (!ui_g_env_on("LNV_GOLDEN_HARDWARE")) flags |= LNV_GPU_DEVICE_SOFTWARE;
         if (!ui_g_env_on("LNV_TEST_VK_VALIDATION")) flags &= ~LNV_GPU_DEVICE_DEBUG;
+    } else if (backend == LNV_GPU_BACKEND_GLES3) {
+        if (!ui_g_env_on("LNV_GOLDEN_HARDWARE")) flags |= LNV_GPU_DEVICE_SOFTWARE;
     }
     return flags;
 }
@@ -51,6 +53,7 @@ static const char *ui_g_backend_name(LnvGpuBackend backend)
     case LNV_GPU_BACKEND_D3D12:  return "d3d12";
     case LNV_GPU_BACKEND_VULKAN: return "vulkan";
     case LNV_GPU_BACKEND_METAL:  return "metal";
+    case LNV_GPU_BACKEND_GLES3:  return "gles3";
     default:                     return "unknown";
     }
 }
@@ -4067,4 +4070,81 @@ LNV_TEST_SUITE(golden_ui_metal) = {
 #endif
 };
 LNV_TEST_SUITE_COUNT(golden_ui_metal);
+#endif
+
+#if defined(LNV_GOLDEN_GLES3)
+static bool ui_g_gles3_skip_(const char *scene_name)
+{
+    static int state = -1;
+    if (ui_g_env_on("LNV_TEST_GLES3_REQUIRED")) return false;
+    if (state < 0) {
+        LnvContext *ctx = NULL;
+        LnvGpuDevice *dev = NULL;
+        LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+        LnvResult res;
+        if (lnv_context_create(NULL, &ctx) != LNV_OK) return false;
+        gd.backend = LNV_GPU_BACKEND_GLES3;
+        gd.flags = ui_g_device_flags(LNV_GPU_BACKEND_GLES3);
+        res = lnv_gpu_device_create(ctx, &gd, &dev);
+        if (res != LNV_OK && res == LNV_ERR_UNSUPPORTED) {
+            printf("  SKIP golden.gles3.%s (GL 3.3 unavailable; set LNV_TEST_GLES3_REQUIRED=1 to fail): %s\n",
+                   scene_name, lnv_context_last_error(ctx));
+            state = 1;
+        } else {
+            state = 0;
+        }
+        if (dev != NULL) lnv_gpu_device_destroy(dev);
+        lnv_context_destroy(ctx);
+    } else if (state == 1) {
+        printf("  SKIP golden.gles3.%s (GL 3.3 unavailable)\n", scene_name);
+    }
+    return state == 1;
+}
+static void test_golden_ui_gles3_p1(void) { if (!ui_g_gles3_skip_("ui_widgets_p1_100")) ui_g_run_p1_scene(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_ui_gles3_p2(void) { if (!ui_g_gles3_skip_("ui_widgets_p2_100")) ui_g_run_p2_scene(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_ui_gles3_p3(void) { if (!ui_g_gles3_skip_("ui_widgets_p3_text_100")) ui_g_run_p3_text_scene(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_ui_gles3_real_font(void) { if (!ui_g_gles3_skip_("ui_widgets_real_font_100")) ui_g_run_real_font_scene(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_ui_gles3_video_view(void) { if (!ui_g_gles3_skip_("ui_video_view_100")) ui_g_run_video_view_scene(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_ui_gles3_rich_text(void) { if (!ui_g_gles3_skip_("ui_rich_text_100")) ui_g_run_rich_text_scene(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_ui_gles3_pro(void) { if (!ui_g_gles3_skip_("ui_widgets_pro_100")) ui_g_run_pro_widgets_scene(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_ui_gles3_t5_06(void) { if (!ui_g_gles3_skip_("ui_t5_06_100")) ui_g_run_t5_06_scene(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_ui_gles3_t5_08_icons(void) { if (!ui_g_gles3_skip_("ui_t5_08_icons_regression")) ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_ui_gles3_dock_space(void) { if (!ui_g_gles3_skip_("ui_dock_space_100")) ui_g_run_dock_space_scene(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_ui_gles3_ta_light(void) { if (!ui_g_gles3_skip_("ui_text_area_wrap_sel_light_100")) ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_GLES3, 0u); }
+static void test_golden_ui_gles3_ta_dark(void) { if (!ui_g_gles3_skip_("ui_text_area_wrap_sel_dark_100")) ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_GLES3, 1u); }
+static void test_golden_ui_gles3_ta_rtl(void) { if (!ui_g_gles3_skip_("ui_text_area_wrap_sel_rtl_100")) ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_GLES3, 2u); }
+static void test_golden_ui_gles3_ct_light(void) { if (!ui_g_gles3_skip_("ui_combo_toast_light_100")) ui_g_run_combo_toast_scene(LNV_GPU_BACKEND_GLES3, 0u); }
+static void test_golden_ui_gles3_ct_dark(void) { if (!ui_g_gles3_skip_("ui_combo_toast_dark_100")) ui_g_run_combo_toast_scene(LNV_GPU_BACKEND_GLES3, 1u); }
+static void test_golden_ui_gles3_ct_rtl(void) { if (!ui_g_gles3_skip_("ui_combo_toast_rtl_100")) ui_g_run_combo_toast_scene(LNV_GPU_BACKEND_GLES3, 2u); }
+static void test_golden_ui_gles3_pr3_light(void) { if (!ui_g_gles3_skip_("ui_pr3_widgets_light_100")) ui_g_run_pr3_widgets_scene(LNV_GPU_BACKEND_GLES3, 0u); }
+static void test_golden_ui_gles3_pr3_dark(void) { if (!ui_g_gles3_skip_("ui_pr3_widgets_dark_100")) ui_g_run_pr3_widgets_scene(LNV_GPU_BACKEND_GLES3, 1u); }
+static void test_golden_ui_gles3_pr3_rtl(void) { if (!ui_g_gles3_skip_("ui_pr3_widgets_rtl_100")) ui_g_run_pr3_widgets_scene(LNV_GPU_BACKEND_GLES3, 2u); }
+#if defined(LNV_GOLDEN_HAS_UI_INTERNAL)
+static void test_golden_ui_gles3_multi_viewport(void) { if (!ui_g_gles3_skip_("ui_multi_viewport_100")) ui_g_run_multi_viewport_scene(LNV_GPU_BACKEND_GLES3); }
+#endif
+LNV_TEST_SUITE(golden_ui_gles3) = {
+    {"golden.gles3.ui_widgets_p1_100", test_golden_ui_gles3_p1},
+    {"golden.gles3.ui_widgets_p2_100", test_golden_ui_gles3_p2},
+    {"golden.gles3.ui_widgets_p3_text_100", test_golden_ui_gles3_p3},
+    {"golden.gles3.ui_widgets_real_font_100", test_golden_ui_gles3_real_font},
+    {"golden.gles3.ui_video_view_100", test_golden_ui_gles3_video_view},
+    {"golden.gles3.ui_rich_text_100", test_golden_ui_gles3_rich_text},
+    {"golden.gles3.ui_widgets_pro_100", test_golden_ui_gles3_pro},
+    {"golden.gles3.ui_t5_06_100", test_golden_ui_gles3_t5_06},
+    {"golden.gles3.ui_t5_08_icons_regression", test_golden_ui_gles3_t5_08_icons},
+    {"golden.gles3.ui_dock_space_100", test_golden_ui_gles3_dock_space},
+    {"golden.gles3.ui_text_area_wrap_sel_light_100", test_golden_ui_gles3_ta_light},
+    {"golden.gles3.ui_text_area_wrap_sel_dark_100", test_golden_ui_gles3_ta_dark},
+    {"golden.gles3.ui_text_area_wrap_sel_rtl_100", test_golden_ui_gles3_ta_rtl},
+    {"golden.gles3.ui_combo_toast_light_100", test_golden_ui_gles3_ct_light},
+    {"golden.gles3.ui_combo_toast_dark_100", test_golden_ui_gles3_ct_dark},
+    {"golden.gles3.ui_combo_toast_rtl_100", test_golden_ui_gles3_ct_rtl},
+    {"golden.gles3.ui_pr3_widgets_light_100", test_golden_ui_gles3_pr3_light},
+    {"golden.gles3.ui_pr3_widgets_dark_100", test_golden_ui_gles3_pr3_dark},
+    {"golden.gles3.ui_pr3_widgets_rtl_100", test_golden_ui_gles3_pr3_rtl},
+#if defined(LNV_GOLDEN_HAS_UI_INTERNAL)
+    {"golden.gles3.ui_multi_viewport_100", test_golden_ui_gles3_multi_viewport},
+#endif
+};
+LNV_TEST_SUITE_COUNT(golden_ui_gles3);
 #endif
