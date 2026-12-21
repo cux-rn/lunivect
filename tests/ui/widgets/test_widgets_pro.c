@@ -10726,8 +10726,8 @@ static void test_b4_w1_text_field_undo_reentry_and_maxlen(void)
     ev.u.text.text = "a";
     LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
     pro_step_frame_(f.ui, 400.0f, 300.0f, 2000000LL);
-    ds_push_key_(f.ui, (LnvKey)'z', LNV_MOD_CTRL, 3000000LL);
-    ds_push_key_(f.ui, (LnvKey)'z', LNV_MOD_CTRL, 4000000LL);
+    ds_push_key_(f.ui, (LnvKey)'z', LNV_MOD_PRIMARY, 3000000LL);
+    ds_push_key_(f.ui, (LnvKey)'z', LNV_MOD_PRIMARY, 4000000LL);
     pro_fx_destroy_(&f);
     LNV_CHECK(f.stats.live_allocs == 0);
 
@@ -10746,10 +10746,10 @@ static void test_b4_w1_text_field_undo_reentry_and_maxlen(void)
     LNV_CHECK_OK(lnv_node_get(f.ui, tf, LNV_PROP_TEXT, &v));
     LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 6u && memcmp(v.u.str.ptr, "abcXYZ", 6u) == 0);
     LNV_CHECK_OK(lnv_node_set_int(f.ui, tf, LNV_PROP_MAX_LENGTH, 7));
-    ds_push_key_(f.ui, (LnvKey)'z', LNV_MOD_CTRL, 10000000LL);
+    ds_push_key_(f.ui, (LnvKey)'z', LNV_MOD_PRIMARY, 10000000LL);
     LNV_CHECK_OK(lnv_node_get(f.ui, tf, LNV_PROP_TEXT, &v));
     LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 7u && memcmp(v.u.str.ptr, "abcdXYZ", 7u) == 0);
-    ds_push_key_(f.ui, (LnvKey)'y', LNV_MOD_CTRL, 11000000LL);
+    ds_push_key_(f.ui, (LnvKey)'y', LNV_MOD_PRIMARY, 11000000LL);
     LNV_CHECK_OK(lnv_node_get(f.ui, tf, LNV_PROP_TEXT, &v));
     LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 6u && memcmp(v.u.str.ptr, "abcXYZ", 6u) == 0);
     pro_fx_destroy_(&f);
@@ -10946,7 +10946,7 @@ static void test_b4_w4_text_area_preedit_home_end_and_sem(void)
     LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &sel));
     LNV_CHECK(sel.start_byte <= len && sel.end_byte <= len);
     ds_push_key_(f.ui, LNV_KEY_HOME, LNV_MOD_SHIFT, 4000000LL);
-    ds_push_key_(f.ui, (LnvKey)'c', LNV_MOD_CTRL, 5000000LL);
+    ds_push_key_(f.ui, (LnvKey)'c', LNV_MOD_PRIMARY, 5000000LL);
     LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &sel));
     LNV_CHECK(sel.start_byte <= len && sel.end_byte <= len);
 
