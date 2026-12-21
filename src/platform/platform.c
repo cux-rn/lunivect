@@ -457,6 +457,16 @@ static bool lnv_platform_deliver_strings_(LnvPlatform *p, const LnvQueuedEvent_ 
             ev->u.dialog.paths = (const char *const *)p->delivered_ptrs.data;
             ev->u.dialog.path_count = q->str_count;
             break;
+        case LNV_EVENT_OPEN_FILES: {
+            const char *const *ptrs = (const char *const *)p->delivered_ptrs.data;
+            if (q->str_count >= 2u) {
+                ev->u.open_files.working_dir = (ptrs[0][0] != '\0') ? ptrs[0] : NULL;
+                ev->u.open_files.activation_token = (ptrs[1][0] != '\0') ? ptrs[1] : NULL;
+                ev->u.open_files.count = q->str_count - 2u;
+                ev->u.open_files.paths = (ev->u.open_files.count > 0u) ? (ptrs + 2) : NULL;
+            }
+            break;
+        }
         default: break;
         }
     }
@@ -817,6 +827,14 @@ void lnv_platform_destroy(LnvPlatform *platform)
     lnv_platform_reap_deferred_windows_(platform);
     ctx = platform->ctx;
     a = platform->allocator;
+    if (platform->attached_si != NULL) {
+        lnv_si_clear_attached_platform_(platform->attached_si, platform);
+        platform->attached_si = NULL;
+    }
+    if (platform->keep_awake != LNV_KEEP_AWAKE_OFF && platform->be != NULL && platform->be->set_keep_awake != NULL) {
+        (void)platform->be->set_keep_awake(platform, LNV_KEEP_AWAKE_OFF);
+        platform->keep_awake = LNV_KEEP_AWAKE_OFF;
+    }
     lnv_platform_drag_on_destroy_(platform);
     lnv_platform_raw_input_disable(platform);
     lnv_platform_destroy_all_trays_(platform);
@@ -887,6 +905,9 @@ bool lnv_platform_poll_event(LnvPlatform *platform, LnvEvent *out)
                                  "lnv_platform_poll_event: called re-entrantly from host callback");
         return false;
     }
+    if (platform->attached_si != NULL) {
+        lnv_si_drain_to_platform_(platform->attached_si, platform);
+    }
     if (lnv_platform_pop_(platform, out)) return true;
     if (platform->in_live || platform->in_drag_modal) return false;   /* inside a modal loop: no nested pump */
     platform->be->pump(platform, 0);
@@ -905,6 +926,9 @@ bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent
                                  "lnv_platform_wait_event: called re-entrantly from host callback");
         return false;
     }
+    if (platform->attached_si != NULL) {
+        lnv_si_drain_to_platform_(platform->attached_si, platform);
+    }
     if (lnv_platform_pop_(platform, out)) return true;
     if (platform->in_live || platform->in_drag_modal) return false;   /* inside a modal loop: no nested pump, no waiting */
     deadline = timeout_ns > 0 ? lnv_platform_deadline_(lnv_time_now_ns(), timeout_ns) : 0;
@@ -916,6 +940,9 @@ bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent
             if (left < 0) left = 0;
         }
         platform->be->pump(platform, left);
+        if (platform->attached_si != NULL) {
+            lnv_si_drain_to_platform_(platform->attached_si, platform);
+        }
         if (lnv_platform_pop_(platform, out)) {
             platform->woken = false;
             return true;
@@ -1009,6 +1036,30 @@ LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event)
     if (event->type == LNV_EVENT_APP_MENU_ACTIVATED && event->window_id != 0u) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
                                   "%s: APP_MENU_ACTIVATED must have window_id == 0", fn);
+    }
+    if (event->type == LNV_EVENT_OPEN_FILES) {
+        const char *of_strings[LNV_SINGLE_INSTANCE_MAX_ARGC + 2u];
+        uint32_t of_count = 0u, oi;
+        if (event->window_id != 0u) {
+            return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: OPEN_FILES must have window_id == 0", fn);
+        }
+        if (event->u.open_files.count > LNV_SINGLE_INSTANCE_MAX_ARGC) {
+            return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
+                                      "%s: OPEN_FILES count %u exceeds %u", fn,
+                                      (unsigned)event->u.open_files.count,
+                                      (unsigned)LNV_SINGLE_INSTANCE_MAX_ARGC);
+        }
+        if (event->u.open_files.count > 0u && event->u.open_files.paths == NULL) {
+            return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: OPEN_FILES paths is NULL with count > 0", fn);
+        }
+        of_strings[of_count++] = event->u.open_files.working_dir != NULL ? event->u.open_files.working_dir : "";
+        of_strings[of_count++] = event->u.open_files.activation_token != NULL ? event->u.open_files.activation_token : "";
+        for (oi = 0u; oi < event->u.open_files.count; ++oi) {
+            of_strings[of_count++] = event->u.open_files.paths[oi] != NULL ? event->u.open_files.paths[oi] : "";
+        }
+        return lnv_platform_queue_event_(platform, event, of_strings, of_count);
     }
     if (event->window_id != 0 && lnv_platform_find_window_(platform, event->window_id) == NULL) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: no window %u", fn, (unsigned)event->window_id);
@@ -1647,6 +1698,63 @@ LnvResult lnv_platform_window_set_back_intercept(LnvPlatformWindow *window, bool
     LNV_VERIFY_ARG(window != NULL);
     LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_back_intercept",
                             window_set_back_intercept, intercept);
+}
+
+LnvResult lnv_platform_window_raise(LnvPlatform *platform,
+                                    LnvPlatformWindow *window,
+                                    const char *activation_token)
+{
+    static const char fn[] = "lnv_platform_window_raise";
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL && window != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (window->platform != platform || window->native_lost || window->deferred_destroy) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: invalid window", fn);
+    }
+    if (activation_token != NULL) {
+        size_t i = 0u;
+        while (i <= LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES && activation_token[i] != '\0') {
+            unsigned char c = (unsigned char)activation_token[i];
+            if (c < 0x20u || c == 0x7Fu) {
+                return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                          "%s: activation_token contains control character", fn);
+            }
+            i++;
+        }
+        if (i > LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES) {
+            return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
+                                      "%s: activation_token exceeds %u bytes", fn,
+                                      (unsigned)LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES);
+        }
+    }
+    if (platform->be == NULL || platform->be->window_raise == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
+                                  "%s: not supported by the %s backend", fn, platform->be->name);
+    }
+    return platform->be->window_raise(platform, window, activation_token);
+}
+
+LnvResult lnv_platform_set_keep_awake(LnvPlatform *platform, LnvKeepAwake kind)
+{
+    static const char fn[] = "lnv_platform_set_keep_awake";
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (kind > LNV_KEEP_AWAKE_SYSTEM) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: unknown keep-awake kind %u", fn, (unsigned)kind);
+    }
+    if (platform->be == NULL || platform->be->set_keep_awake == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
+                                  "%s: not supported by the %s backend", fn, platform->be->name);
+    }
+    r = platform->be->set_keep_awake(platform, kind);
+    if (r == LNV_OK) {
+        platform->keep_awake = kind;
+    }
+    return r;
 }
 
 LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor)

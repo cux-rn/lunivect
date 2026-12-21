@@ -110,8 +110,8 @@ static void test_video_view_lifecycle_and_props(void)
     LNV_CHECK_EQ_INT(lnv_video_view_set_subtitle(ui, btn, NULL, 0u), LNV_ERR_INVALID_ARGUMENT);
 
     /* Intrinsic size tracks display_width x display_height (SAR-adjusted) when not stretched. */
-    LNV_CHECK_OK(lnv_node_set_enum(ui, vv, LNV_PROP_H_ALIGN, 1u)); /* start */
-    LNV_CHECK_OK(lnv_node_set_enum(ui, vv, LNV_PROP_V_ALIGN, 1u)); /* start */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, vv, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, vv, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
     LNV_CHECK_OK(lnv_video_view_set_frame(ui, vv, &frame, 200u, 100u));
     vv_step_(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
     bb = lnv_node_bounds(ui, vv);

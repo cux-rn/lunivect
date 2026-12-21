@@ -907,21 +907,22 @@ LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
         live = (d.severity == LNV_TOAST_ERROR) ? LNV_LIVE_ASSERTIVE : LNV_LIVE_POLITE;
     }
     if (live != LNV_LIVE_OFF) {
+        LnvStrBuf ann;
+        lnv_strbuf_init(&ann, ui->alloc);
         if (d.title_utf8 != NULL && d.title_utf8[0] != '\0') {
-            LnvStrBuf ann;
-            lnv_strbuf_init(&ann, ui->alloc);
-            if (lnv_strbuf_append(&ann, lnv_str_from_cstr(d.title_utf8)) == LNV_OK &&
-                lnv_strbuf_append(&ann, lnv_str_from_cstr(": ")) == LNV_OK &&
-                lnv_strbuf_append(&ann, lnv_str_from_cstr(d.message_utf8)) == LNV_OK) {
-                (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(host), live,
-                                               ann.data != NULL ? ann.data : d.message_utf8);
-            } else {
-                (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(host), live, d.message_utf8);
-            }
-            lnv_strbuf_destroy(&ann);
-        } else {
-            (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(host), live, d.message_utf8);
+            (void)lnv_strbuf_append(&ann, lnv_str_from_cstr(d.title_utf8));
+            (void)lnv_strbuf_append(&ann, lnv_str_from_cstr(": "));
         }
+        (void)lnv_strbuf_append(&ann, lnv_str_from_cstr(d.message_utf8));
+        if (ann.data != NULL && ann.len > LNV_UI_MAX_ANNOUNCE_BYTES) {
+            size_t cut = LNV_UI_MAX_ANNOUNCE_BYTES;
+            while (cut > 0u && (((unsigned char)ann.data[cut]) & 0xC0u) == 0x80u) --cut;
+            ann.data[cut] = '\0';
+            ann.len = cut;
+        }
+        (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(host), live,
+                                       ann.data != NULL ? ann.data : d.message_utf8);
+        lnv_strbuf_destroy(&ann);
     }
     if (lnv_wto_resolve_(ui, host, &st, NULL) == LNV_OK) {
         lnv_wto_schedule_next_(ui, host, st);

@@ -4125,6 +4125,60 @@ static void test_startup_no_error_logs(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_app_single_instance_secondary_exits(void)
+{
+#if !defined(__ANDROID__)
+    LnvContext *ctx = NULL;
+    LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+    LnvSingleInstance *primary = NULL;
+    bool is_primary = false;
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvApp *app = (LnvApp *)(uintptr_t)0x1u;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    LnvEvent ev;
+    char app_id[64];
+    const char *args[2] = {"lnv-app-test.exe", "opened.flac"};
+    bool got = false;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    snprintf(app_id, sizeof(app_id), "lnv.app.si.%llu.%lu",
+             (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull),
+             (unsigned long)(uintptr_t)&sd);
+    sd.app_id = app_id;
+    sd.forward_timeout_ms = 1000u;
+    LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sd, &primary, &is_primary) == LNV_OK);
+    LNV_REQUIRE(is_primary && primary != NULL);
+
+    sd.argc = 2;
+    sd.argv = args;
+    sd.working_dir = "/music";
+    ad.single_instance = &sd;
+    LNV_CHECK_EQ_INT(lnv_app_create(ctx, &ad, &app), LNV_ERR_ALREADY_EXISTS);
+    LNV_CHECK(app == NULL);
+
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_CHECK_OK(lnv_single_instance_attach_platform(primary, p));
+    while (lnv_platform_poll_event(p, &ev)) {
+        if (ev.type == LNV_EVENT_OPEN_FILES) {
+            LNV_CHECK(ev.u.open_files.from_second_instance);
+            LNV_CHECK_EQ_U64(ev.u.open_files.count, 1u);
+            LNV_CHECK(strcmp(ev.u.open_files.paths[0], "opened.flac") == 0);
+            LNV_CHECK(ev.u.open_files.working_dir != NULL &&
+                      strcmp(ev.u.open_files.working_dir, "/music") == 0);
+            got = true;
+        }
+    }
+    LNV_CHECK(got);
+    LNV_CHECK_OK(lnv_single_instance_attach_platform(primary, NULL));
+    lnv_single_instance_destroy(primary);
+    lnv_platform_destroy(p);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+#endif
+}
+
 static void test_app_theme_options_ptr_versioning(void)
 {
     LnvContextDesc cd = lnv_context_desc_default();
@@ -4207,6 +4261,7 @@ static void test_conformance_app_theme_options_ptr_versioning(void)
 
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
+    {"app.single_instance_secondary_exits", test_app_single_instance_secondary_exits},
     {"app.args.theme_options_ptr_versioning", test_app_theme_options_ptr_versioning},
     {"app.args.floating_placement_mixed_dpi_and_clamp", test_floating_placement_mixed_dpi_and_clamp},
     {"app.args.floating_placement_oversized_clamp", test_floating_placement_oversized_clamp},

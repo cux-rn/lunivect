@@ -3885,6 +3885,11 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvOpenFilesEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvUserEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
@@ -4768,6 +4773,12 @@
           "name": "LNV_EVENT_APP_MENU_ACTIVATED",
           "header": "lunivect/core/event.h",
           "value": "0x604u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_OPEN_FILES",
+          "header": "lunivect/core/event.h",
+          "value": "0x606u",
           "stability": "stable"
         },
         {
@@ -11934,6 +11945,36 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_single_instance_acquire",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_single_instance_acquire(LnvContext *ctx, const LnvSingleInstanceDesc *desc, LnvSingleInstance **out_handle, bool *out_is_primary);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_single_instance_attach_platform",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_single_instance_attach_platform(LnvSingleInstance *inst, LnvPlatform *platform);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_single_instance_destroy",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API void lnv_single_instance_destroy(LnvSingleInstance *inst);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_raise",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_raise(LnvPlatform *platform, LnvPlatformWindow *window, const char *activation_token);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_set_keep_awake",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_set_keep_awake(LnvPlatform *platform, LnvKeepAwake kind);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_android_attach_activity",
           "header": "lunivect/platform_android.h",
           "signature": "LNV_API LnvResult lnv_platform_android_attach_activity(void *game_activity);",
@@ -12171,6 +12212,21 @@
         },
         {
           "name": "LnvRawInputStats",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSingleInstance",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSingleInstanceDesc",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvKeepAwake",
           "header": "lunivect/platform.h",
           "stability": "experimental"
         },
@@ -12689,6 +12745,60 @@
           "name": "LNV_RAW_INPUT_EVENT_BACKGROUND",
           "header": "lunivect/platform.h",
           "value": "0x4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SINGLE_INSTANCE_MAX_APP_ID_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "128u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SINGLE_INSTANCE_MAX_ARGC",
+          "header": "lunivect/platform.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SINGLE_INSTANCE_MAX_ARG_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "4096u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SINGLE_INSTANCE_MAX_MSG_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "65536u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SINGLE_INSTANCE_MAX_PENDING",
+          "header": "lunivect/platform.h",
+          "value": "16u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEEP_AWAKE_OFF",
+          "header": "lunivect/platform.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEEP_AWAKE_DISPLAY",
+          "header": "lunivect/platform.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEEP_AWAKE_SYSTEM",
+          "header": "lunivect/platform.h",
+          "value": "2u",
           "stability": "experimental"
         }
       ]

@@ -829,6 +829,7 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
+    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
 
     if (event->type == LNV_UI_EVENT_POINTER_MOVE && st->row_count > 0u) {
         LnvRect local_b = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
@@ -1079,11 +1080,13 @@ static const char *lnv_wtv_slot_text_(const LnvUi *ui, const LnvUiTreeViewState_
 
 static uint32_t lnv_wtv_sem_virtual_children_(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max)
 {
-    const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)self->state;
+    LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     float item_ext, scroll_y, vp_h;
     uint32_t first_row = 0u, last_row = 0u, count, i, emit;
-    if (st == NULL || n == NULL || st->row_count == 0u) return 0u;
+    if (st == NULL || n == NULL) return 0u;
+    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
+    if (st->row_count == 0u) return 0u;
     item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
     scroll_y = lnv_wtv_scroll_y_(self->ui, n);
     vp_h = (st->last_viewport_h > 0.0f) ? st->last_viewport_h : n->layout.bounds.h;
@@ -1101,10 +1104,11 @@ static uint32_t lnv_wtv_sem_virtual_children_(const LnvWidgetSelf *self, uint32_
 
 static LnvResult lnv_wtv_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
 {
-    const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)self->state;
+    LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     uint32_t sel_mode;
     if (st == NULL || n == NULL || io_info == NULL) return LNV_ERR_STALE_HANDLE;
+    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
     sel_mode = lnv_wtv_selection_mode_(self->ui, n);
     if (sub_id == 0u) {
         io_info->set_size = st->row_count;
@@ -1154,6 +1158,7 @@ static LnvResult lnv_wtv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     LNV_UNUSED(arg);
     if (st == NULL || n == NULL) return LNV_ERR_STALE_HANDLE;
     if ((n->states & LNV_STATE_DISABLED) != 0u) return LNV_ERR_PRECONDITION;
+    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
     if (sub_id == 0u) return LNV_ERR_UNSUPPORTED;
     idx = sub_id - 1u;
     if (idx >= st->row_count || st->rows == NULL) return LNV_ERR_NOT_FOUND;

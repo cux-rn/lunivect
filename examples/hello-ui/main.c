@@ -108,7 +108,7 @@ static LnvResult build_ui(LnvUi *ui, LnvStore *store)
     r = lnv_node_set_length(ui, titlebar, LNV_PROP_HEIGHT, lnv_length_dp(36.0f));
     if (r == LNV_OK) r = lnv_node_set_enum(ui, titlebar, LNV_PROP_WINDOW_CHROME, LNV_WINDOW_HIT_CAPTION);
     if (r == LNV_OK) r = set_padding(ui, titlebar, lnv_thickness(12.0f, 2.0f, 4.0f, 2.0f));
-    if (r == LNV_OK) r = lnv_node_set_enum(ui, titlebar, LNV_PROP_CROSS_ALIGN, 1u); /* center */
+    if (r == LNV_OK) r = lnv_node_set_enum(ui, titlebar, LNV_PROP_CROSS_ALIGN, LNV_PROP_CROSS_ALIGN_CENTER);
     if (r == LNV_OK) r = lnv_node_set_string(ui, title_txt, LNV_PROP_TEXT, "Lunivect — hello-ui");
     if (r == LNV_OK) r = lnv_node_set_length(ui, spacer, LNV_PROP_WIDTH, lnv_length_fill(1.0f));
     if (r == LNV_OK) r = make_chrome_button(ui, "minimize", "window.minimize", LNV_WINDOW_HIT_MINIMIZE, &min_b);
