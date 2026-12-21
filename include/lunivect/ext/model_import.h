@@ -16,6 +16,12 @@ extern "C" {
  * Options for importing 3D models into an LnvScene3D (RFC-0024 §4, ADR-0022).
  * Initialize with lnv_model_import_options_init().
  * Zero limit fields select ADR-0022 §5.1 defaults; values exceeding hard ceilings are rejected.
+ * When `generate_missing_tangents` is true and a mesh lacks explicit tangents while referencing a
+ * material with a normal map (`normalTexture` in glTF, decoded `norm`/`map_Bump`/`bump` in OBJ),
+ * tangents are computed from triangle position and UV0 derivatives, accumulated per vertex,
+ * Gram-Schmidt orthogonalized against the vertex normal, and given `w = +/-1` handedness matching
+ * `-dot(cross(N, T), B)` (so `cross(N, T) * w` points along `-dP/dV` for glTF V-down normal maps);
+ * degenerate/zero-area UVs fall back to an orthonormal vector perpendicular to the normal.
  * @stability experimental
  */
 typedef struct LnvModelImportOptions {
@@ -23,7 +29,7 @@ typedef struct LnvModelImportOptions {
     bool     allow_external_files;     /* default false; never reads outside `fs` sandbox */
     bool     decode_textures;          /* default true when Lunivect::Image linked */
     bool     generate_missing_normals; /* default true */
-    bool     generate_missing_tangents;/* default true when normal map used */
+    bool     generate_missing_tangents;/* default true; generates UV0-based tangents (xyz unit, w=+/-1) when a mesh lacks tangents and uses a normal map */
     bool     retain_mesh_cpu_copy;     /* sets LNV_R3D_MESH_RETAIN_CPU_COPY on imported meshes */
     LnvS3dNode parent_node;            /* optional parent in scene; {0} = scene root */
 
@@ -108,6 +114,12 @@ LNV_API LnvResult lnv_model_import_gltf_fs(LnvScene3D *scene, const LnvFileSyste
 
 /**
  * Import a Wavefront OBJ (+ optional MTL) asset from memory into `scene`.
+ * Supports leading `#` comments (plus whitespace-preceded EOL `#` comments outside name/path
+ * statements `newmtl`/`usemtl`/`mtllib`/`map_*`/`bump`/`norm`/`o`/`g`), trailing `\` line
+ * continuation, `vt` V-axis flip (`v = 1 - v` to match top-left image upload), `map_Kd` (sRGB), and
+ * `norm` (takes priority) / `map_Bump` / `bump` (linear tangent-space normal map, optional `-bm <scale>`).
+ * Missing external MTL/texture files (`LNV_ERR_NOT_FOUND`) are skipped; all other read, decode, limit,
+ * and GPU errors propagate.
  * @return LNV_OK or import/FS/GPU error; rolls back atomically on failure.
  * @ownership Borrows `scene`, `data`, `external_fs`, `opts`; caller owns `*out_asset` within `scene`.
  * @thread owner thread of `scene`

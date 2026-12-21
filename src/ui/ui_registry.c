@@ -249,6 +249,7 @@ static const LnvUiCoreEventSeed_ lnv_uireg_core_events_[] = {
     {"onLayoutChange", LNV_UI_EVENT_LAYOUT_CHANGE, LNV_ROUTING_BUBBLE},
     {"onPanelClose", LNV_UI_EVENT_PANEL_CLOSE, LNV_ROUTING_BUBBLE},
     {"onToastAction", LNV_UI_EVENT_TOAST_ACTION, LNV_ROUTING_BUBBLE},
+    {"onColumnStateChange", LNV_UI_EVENT_COLUMN_STATE_CHANGE, LNV_ROUTING_BUBBLE},
 };
 
 static uint32_t lnv_uireg_lookup_map_(const LnvUiBuiltinIdMap_ *map, size_t count, const char *name)

@@ -83,6 +83,16 @@ typedef struct CgCtx_ {
     uint32_t paint_depth;
 } CgCtx_;
 
+static uint32_t cg_max_canvas_dim_for_size(float size_px)
+{
+    double lim;
+    if (!isfinite(size_px) || size_px <= 0.0f) return CG_MAX_CANVAS_DIM;
+    lim = ceil((double)size_px * 8.0);
+    if (lim < 64.0) return 64u;
+    if (lim > (double)CG_MAX_CANVAS_DIM) return CG_MAX_CANVAS_DIM;
+    return (uint32_t)lim;
+}
+
 static uint64_t cg_budget_for_canvas(uint32_t w, uint32_t h)
 {
     uint64_t area = (uint64_t)w * (uint64_t)h;
@@ -1854,10 +1864,13 @@ static LnvResult cg_rasterize_colrv1(LnvTextEngine *engine, FT_Face ft_face, uin
         out_bitmap->format = LNV_GLYPH_BITMAP_RGBA8_PREMUL;
         return LNV_OK;
     }
-    if ((int64_t)max_x - (int64_t)min_x > (int64_t)CG_MAX_CANVAS_DIM ||
-        (int64_t)max_y - (int64_t)min_y > (int64_t)CG_MAX_CANVAS_DIM) {
-        cg_record_stats(&ctx);
-        return LNV_ERR_LIMIT_EXCEEDED;
+    {
+        uint32_t max_dim = cg_max_canvas_dim_for_size(desc->size_px);
+        if ((int64_t)max_x - (int64_t)min_x > (int64_t)max_dim ||
+            (int64_t)max_y - (int64_t)min_y > (int64_t)max_dim) {
+            cg_record_stats(&ctx);
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
     }
     w = (uint32_t)(max_x - min_x);
     h = (uint32_t)(max_y - min_y);
@@ -1969,9 +1982,13 @@ static LnvResult cg_rasterize_colrv0(LnvTextEngine *engine, FT_Face ft_face, uin
         out_bitmap->flags = ctx.uses_foreground ? LNV_GLYPH_BITMAP_USES_FOREGROUND : 0u;
         return LNV_OK;
     }
-    if ((int64_t)max_x - (int64_t)min_x > (int64_t)CG_MAX_CANVAS_DIM ||
-        (int64_t)max_y - (int64_t)min_y > (int64_t)CG_MAX_CANVAS_DIM) {
-        return LNV_ERR_LIMIT_EXCEEDED;
+    {
+        uint32_t max_dim = cg_max_canvas_dim_for_size(desc->size_px);
+        if ((int64_t)max_x - (int64_t)min_x > (int64_t)max_dim ||
+            (int64_t)max_y - (int64_t)min_y > (int64_t)max_dim) {
+            cg_record_stats(&ctx);
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
     }
     w = (uint32_t)(max_x - min_x);
     h = (uint32_t)(max_y - min_y);

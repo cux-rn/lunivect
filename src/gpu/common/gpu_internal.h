@@ -369,10 +369,12 @@ LnvResult lnv_gpu_vulkan_backend_create_ex_(LnvContext *ctx, const LnvGpuDeviceD
                                             const LnvGpuBackendInterface **out_iface, void **out_self);
 #endif
 
-/* Pure Android AUTO selection helpers (ADR-0020 §3; implemented in common/device.c, testable on all hosts). */
+/* Pure Android & desktop AUTO selection helpers (ADR-0020 §3; implemented in common/device.c, testable on all hosts). */
 bool lnv_gpu_android_auto_should_try_vulkan_(int api_level, const char **out_reason);
 const char *lnv_gpu_android_vk_blacklist_reason_(uint32_t vendor_id, const char *device_name,
                                                  uint32_t driver_version);
+uint32_t lnv_gpu_desktop_auto_candidates_(bool is_windows, bool is_linux, bool is_apple,
+                                          uint32_t avail_mask, LnvGpuBackend out[4]);
 
 #if defined(LNV_GPU_HAS_METAL)
 struct LnvGpuMetalImport;

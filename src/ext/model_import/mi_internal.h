@@ -111,6 +111,32 @@ typedef struct LnvMiTracker_ {
     uint32_t textures_skipped_no_image;
 } LnvMiTracker_;
 
+typedef struct LnvMiBudget_ {
+    LnvAllocator iface;
+    const LnvAllocator *inner;
+    uint64_t live_bytes;
+    uint64_t budget_bytes;
+    uint64_t ext_read_bytes;
+    uint64_t ext_budget_bytes;
+    bool exceeded;
+} LnvMiBudget_;
+
+void lnv_mi_budget_init_(LnvMiBudget_ *b, const LnvAllocator *inner,
+                         uint64_t budget_bytes, uint64_t ext_budget_bytes);
+
+LNV_INLINE LnvResult lnv_mi_budget_oom_err_(const LnvMiBudget_ *b)
+{
+    return (b != NULL && b->exceeded) ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
+}
+
+LNV_INLINE LnvResult lnv_mi_check_thread_(const LnvScene3D *scene)
+{
+    const LnvContext *ctx = lnv_s3d_get_context_(scene);
+    if (ctx == NULL) return LNV_OK;
+    return lnv_context_check_thread(ctx);
+}
+
+LnvResult lnv_mi_extract_base_dir_(const char *path, char *out_buf, size_t out_cap);
 LnvResult lnv_mi_resolve_opts_(const LnvModelImportOptions *in_opts, LnvMiResolvedOpts_ *out_opts);
 void lnv_mi_write_stats_(const LnvMiTracker_ *tr, LnvModelImportStats *out_stats);
 LnvResult lnv_mi_tracker_init_(LnvMiTracker_ *tr, LnvScene3D *scene, const LnvMiResolvedOpts_ *opts);
@@ -134,6 +160,10 @@ LnvResult lnv_mi_upload_image_bytes_(LnvMiTracker_ *tr, const void *encoded_byte
                                      bool srgb, LnvGpuTexture *out_tex);
 void lnv_mi_compute_flat_normals_(const LnvVec3 *pos, uint32_t vcount, const uint32_t *idx, uint32_t icount,
                                   LnvVec3 *out_normals);
+LnvResult lnv_mi_compute_tangents_(const LnvVec3 *pos, const LnvVec3 *nrm, const LnvVec2 *uv0,
+                                   uint32_t vcount, uint32_t v_base,
+                                   const uint32_t *idx, uint32_t icount,
+                                   LnvVec4 *out_tangents, const LnvAllocator *alloc);
 
 /* Headless CPU-only validation entry points for libFuzzer targets. */
 LnvResult lnv_mi_fuzz_validate_gltf_(const void *data, size_t byte_len);
