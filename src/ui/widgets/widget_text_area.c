@@ -2621,6 +2621,9 @@ static void lnv_wta_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
                 st->prop_sync_over_limit_warned = false;
                 st->has_preferred_x = false;
                 lnv_wta_clamp_scroll_(self->ui, n, st);
+                if (self->ui->focused_node.id == self->node.id) {
+                    self->ui->focus_edit_version++;
+                }
                 lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
             }
             lnv_free(self->ui->alloc, clean, clean_len + 1u, 1u);
@@ -2822,6 +2825,9 @@ LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *utf8, size
         st->prop_sync_over_limit_warned = false;
         st->scroll_y = 0.0;
         st->scroll_x = 0.0f;
+        if (ui->focused_node.id == node.id) {
+            ui->focus_edit_version++;
+        }
         lnv_wta_sync_events_(ui, node, true, true);
     }
     return r;

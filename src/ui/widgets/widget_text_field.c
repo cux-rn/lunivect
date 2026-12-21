@@ -611,6 +611,9 @@ static void lnv_wtf_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         st->drag_scroll_armed = false;
         lnv_te_preedit_clear_(&st->preedit);
         lnv_wtf_undo_clear_(self->ui->alloc, st);
+        if (self->ui->focused_node.id == self->node.id) {
+            self->ui->focus_edit_version++;
+        }
     }
 }
 
