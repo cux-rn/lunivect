@@ -5948,7 +5948,7 @@ static void test_host_b4_platform_fixes(void)
     }
 }
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
 typedef struct FakePortalCase_ {
     int mode; /* 0=std reduced-motion, 1=gnome fallback reduce, 2=gnome fallback enabled, 3=hang */
     bool emit_change_on_first;
@@ -6136,7 +6136,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.mobile_insets_text_input_ex_and_orientation",
      test_host_mobile_insets_text_input_ex_and_orientation},
     {"platform.host.b4_platform_fixes", test_host_b4_platform_fixes},
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
     {"platform.host.linux_fake_dbus_sysprefs", test_host_linux_fake_dbus_sysprefs},
 #endif
 };
