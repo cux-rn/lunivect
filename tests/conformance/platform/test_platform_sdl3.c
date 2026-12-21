@@ -4580,6 +4580,17 @@ static void test_app_menu_native_contract(void)
     sfx_destroy(&f);
 }
 
+/* KI-1095: desktop apps must allow the OS screensaver by default (SDL3 disables it unless opted in). */
+static void test_screensaver_allowed_by_default(void)
+{
+    SdlFx f;
+    bool skipped = false;
+    if (!sfx_init(&f, &skipped)) return;
+    LNV_CHECK(SDL_GetHintBoolean(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, false));
+    LNV_CHECK(SDL_ScreenSaverEnabled());
+    sfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -4608,6 +4619,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.tray_sdl3_lifecycle", test_tray_sdl3_lifecycle},
     {"conformance.platform.outgoing_dnd_native_contract", test_outgoing_dnd_native_contract},
     {"conformance.platform.app_menu_native_contract", test_app_menu_native_contract},
+    {"conformance.platform.screensaver_allowed_by_default", test_screensaver_allowed_by_default},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif

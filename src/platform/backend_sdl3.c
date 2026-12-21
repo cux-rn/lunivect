@@ -2917,6 +2917,13 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
      * Lunivect's dedicated raw input channel (RFC-0018 §3.3, RegisterRawInputDevices is per-process).
      */
     (void)SDL_SetHint(SDL_HINT_WINDOWS_RAW_KEYBOARD, "0");
+    /*
+     * Allow the OS screensaver by default (KI-1095). SDL3 disables it unless
+     * SDL_HINT_VIDEO_ALLOW_SCREENSAVER is true before SDL_Init (SDL_video.c:731-732),
+     * which would stop displays from sleeping while a desktop app is idle.
+     * Opt-in keep-awake control requires a separate RFC (T5-OPUS-T).
+     */
+    (void)SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         LnvResult r = lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_Init(VIDEO) (is there a display?)");
         SDL_Quit();
