@@ -88,6 +88,20 @@ typedef struct LnvMediaLimits {
     uint32_t max_nonseek_meta_bytes; /* 0 = default (16 MiB) */
 } LnvMediaLimits;
 
+LNV_INLINE LnvMediaLimits lnv_media_limits_default(void)
+{
+    LnvMediaLimits l;
+    l.size = (uint32_t)sizeof(LnvMediaLimits);
+    l.max_tag_value_bytes = 0u;
+    l.max_text_total_bytes = 0u;
+    l.max_tag_entries = 0u;
+    l.max_cover_bytes = 0u;
+    l.max_covers_total_bytes = 0u;
+    l.max_covers = 0u;
+    l.max_nonseek_meta_bytes = 0u;
+    return l;
+}
+
 /* ==== Codecs, Backend Layers & Runtime Capability Probing ==================================== */
 
 typedef uint32_t LnvMediaCodec;
@@ -233,6 +247,15 @@ typedef struct LnvMediaSourceDesc {
     LnvMediaLimits limits;      /* zero-initialized = hard-cap defaults */
     bool           copy_memory; /* open_memory only: true = copy bytes into source */
 } LnvMediaSourceDesc;
+
+LNV_INLINE LnvMediaSourceDesc lnv_media_source_desc_default(void)
+{
+    LnvMediaSourceDesc d;
+    d.size = (uint32_t)sizeof(LnvMediaSourceDesc);
+    d.limits = lnv_media_limits_default();
+    d.copy_memory = false;
+    return d;
+}
 
 /**
  * Open a media source through an LnvFileSystem (NULL uses `lnv_native_file_system()`).
@@ -519,6 +542,15 @@ typedef struct LnvMediaMetaReadDesc {
     bool           skip_covers;  /* true = fast library scan without retaining cover bytes */
 } LnvMediaMetaReadDesc;
 
+LNV_INLINE LnvMediaMetaReadDesc lnv_media_meta_read_desc_default(void)
+{
+    LnvMediaMetaReadDesc d;
+    d.size = (uint32_t)sizeof(LnvMediaMetaReadDesc);
+    d.limits = lnv_media_limits_default();
+    d.skip_covers = false;
+    return d;
+}
+
 /**
  * Parse read-only tags and cover art from `source` into an immutable, decoupled LnvMediaMetadata.
  * Individual oversized items are skipped with `truncated = true` and `LNV_OK` returned.
@@ -564,6 +596,16 @@ typedef struct LnvMediaAudioDecoderDesc {
     LnvAudioFormat output_format;     /* UNKNOWN = track native; F32; or lossless widening integer (narrowing -> INVALID_ARGUMENT) */
     uint32_t       output_valid_bits; /* 0 = container width or track native valid_bits */
 } LnvMediaAudioDecoderDesc;
+
+LNV_INLINE LnvMediaAudioDecoderDesc lnv_media_audio_decoder_desc_default(void)
+{
+    LnvMediaAudioDecoderDesc d;
+    d.size = (uint32_t)sizeof(LnvMediaAudioDecoderDesc);
+    d.track_index = 0u;
+    d.output_format = LNV_AUDIO_FMT_UNKNOWN;
+    d.output_valid_bits = 0u;
+    return d;
+}
 
 /**
  * Create a pull-based audio decoder on `source`. At most one active decoder may exist per source.
@@ -803,6 +845,15 @@ typedef struct LnvMediaAudioFeederDesc {
     LnvMediaFeederFlags flags;
     uint32_t            decode_chunk_frames; /* 0 = default (2048; clamped <= 65536) */
 } LnvMediaAudioFeederDesc;
+
+LNV_INLINE LnvMediaAudioFeederDesc lnv_media_audio_feeder_desc_default(void)
+{
+    LnvMediaAudioFeederDesc d;
+    d.size = (uint32_t)sizeof(LnvMediaAudioFeederDesc);
+    d.flags = 0u;
+    d.decode_chunk_frames = 0u;
+    return d;
+}
 
 typedef struct LnvMediaAudioFeederStats {
     uint64_t  total_frames_pushed; /* cumulative frames pushed across gapless tracks */
@@ -1117,6 +1168,21 @@ typedef struct LnvMediaPlayerDesc {
     int64_t             scrub_throttle_ns;       /* 0 = 50 ms */
     uint32_t            memory_budget_bytes;     /* 0 = 128 MiB */
 } LnvMediaPlayerDesc;
+
+LNV_INLINE LnvMediaPlayerDesc lnv_media_player_desc_default(void)
+{
+    LnvMediaPlayerDesc d;
+    d.size = (uint32_t)sizeof(LnvMediaPlayerDesc);
+    d.gpu = NULL;
+    d.audio_output = NULL;
+    d.flags = 0u;
+    d.packet_queue_max_bytes = 0u;
+    d.packet_queue_max_ns = 0;
+    d.video_frame_queue_count = 0u;
+    d.scrub_throttle_ns = 0;
+    d.memory_budget_bytes = 0u;
+    return d;
+}
 
 typedef struct LnvMediaPresentedFrame {
     bool           has_frame;      /* false before first frame or after clear/device_lost */

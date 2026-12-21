@@ -3,7 +3,7 @@
 Vector or glyph icon rendered at a specified DIP size using the inherited foreground color.
 
 - **ID**: `LNV_WIDGET_ICON` (`10`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_BASIC`
 - **Category**: `display` · **Content**: `none` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties

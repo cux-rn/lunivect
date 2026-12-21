@@ -27,6 +27,17 @@ typedef struct LnvTextEngineDesc {
     uint32_t flags;                  /* LNV_TEXT_ENGINE_* */
 } LnvTextEngineDesc;
 
+LNV_INLINE LnvTextEngineDesc lnv_text_engine_desc_default(void)
+{
+    LnvTextEngineDesc d;
+    d.size = (uint32_t)sizeof(LnvTextEngineDesc);
+    d.default_lang = NULL;
+    d.shaping_cache_bytes = 0u;
+    d.fallback_cache_entries = 0u;
+    d.flags = 0u;
+    return d;
+}
+
 #define LNV_TEXT_ENGINE_REPORT_MISSING 0x1u   /* log every code point no font covers (debugging) */
 
 /**
@@ -78,6 +89,16 @@ typedef struct LnvFontCollectionDesc {
     uint32_t source_count;
     uint32_t flags;                  /* LNV_FONT_COLLECTION_* */
 } LnvFontCollectionDesc;
+
+LNV_INLINE LnvFontCollectionDesc lnv_font_collection_desc_default(void)
+{
+    LnvFontCollectionDesc d;
+    d.size = (uint32_t)sizeof(LnvFontCollectionDesc);
+    d.sources = NULL;
+    d.source_count = 0u;
+    d.flags = 0u;
+    return d;
+}
 
 #define LNV_FONT_COLLECTION_NO_SYSTEM 0x1u   /* only `sources`: no system fonts, no system fallback */
 
@@ -263,6 +284,29 @@ typedef struct LnvTextLayoutDesc {
     float line_height;               /* 0 = from the font metrics; > 0 = multiple of styles[0].size */
     uint32_t tab_size;               /* in spaces of styles[0]; 0 = 8 */
 } LnvTextLayoutDesc;
+
+LNV_INLINE LnvTextLayoutDesc lnv_text_layout_desc_default(void)
+{
+    LnvTextLayoutDesc d;
+    d.size = (uint32_t)sizeof(LnvTextLayoutDesc);
+    d.fonts = NULL;
+    d.text = NULL;
+    d.text_len = 0u;
+    d.styles = NULL;
+    d.style_count = 0u;
+    d.runs = NULL;
+    d.run_count = 0u;
+    d.max_width = 0.0f;
+    d.max_lines = 0u;
+    d.direction = LNV_TEXT_DIRECTION_AUTO;
+    d.align = LNV_TEXT_ALIGN_START;
+    d.wrap = LNV_TEXT_WRAP_WORD;
+    d.line_break = LNV_TEXT_LINE_BREAK_NORMAL;
+    d.overflow = LNV_TEXT_OVERFLOW_CLIP;
+    d.line_height = 0.0f;
+    d.tab_size = 0u;
+    return d;
+}
 
 typedef struct LnvTextMetrics {
     float width;                     /* widest line advance, DIP */

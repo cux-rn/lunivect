@@ -456,7 +456,7 @@ static void gal_build_buttons_page(LnvGalleryState *st, LnvNode page)
         LnvNode ell = gal_make_text(ui, "Ellipsis truncation demo: this single-line label exceeds its box width.", 12.0f);
         (void)lnv_node_set_length(ui, ell, LNV_PROP_WIDTH, lnv_length_dp(260.0f));
         (void)lnv_node_set_int(ui, ell, LNV_PROP_MAX_LINES, 1);
-        (void)lnv_node_set_enum(ui, ell, LNV_PROP_TEXT_OVERFLOW, 1u); /* ellipsis */
+        (void)lnv_node_set_enum(ui, ell, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS);
         (void)lnv_node_append(ui, c_body, ell);
     }
 }
@@ -1292,8 +1292,8 @@ static LnvResult gal_pro_tree_create_item(LnvUi *ui, uint32_t view_type, void *u
         (void)lnv_node_set_string(ui, *out_item, LNV_PROP_FONT_FAMILY, "monospace");
         (void)lnv_node_set_enum(ui, *out_item, LNV_PROP_DIRECTION, 1u); /* LTR file/code identifiers */
         (void)lnv_node_set_float(ui, *out_item, LNV_PROP_FONT_SIZE, 12.0f);
-        (void)lnv_node_set_enum(ui, *out_item, LNV_PROP_TEXT_WRAP, 0u);
-        (void)lnv_node_set_enum(ui, *out_item, LNV_PROP_TEXT_OVERFLOW, 1u);
+        (void)lnv_node_set_enum(ui, *out_item, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE);
+        (void)lnv_node_set_enum(ui, *out_item, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS);
         (void)lnv_node_set_int(ui, *out_item, LNV_PROP_MAX_LINES, 1);
     }
     return r;
@@ -1326,7 +1326,7 @@ static void gal_pro_tree_bind_item(LnvUi *ui, LnvNode item, const LnvTreeModel *
         v_dir.type == LNV_VALUE_ENUM && v_dir.u.bits == 2u) {
         is_rtl = true;
     }
-    (void)lnv_node_set_enum(ui, item, LNV_PROP_TEXT_ALIGN, is_rtl ? 2u : 0u);
+    (void)lnv_node_set_enum(ui, item, LNV_PROP_TEXT_ALIGN, is_rtl ? LNV_TEXT_ALIGN_END : LNV_TEXT_ALIGN_START);
     (void)lnv_node_set_string(ui, item, LNV_PROP_TEXT, label);
 }
 
@@ -1385,8 +1385,8 @@ static LnvResult gal_pro_tbl_create_cell(LnvUi *ui, uint32_t column_id, void *us
         (void)lnv_node_set_string(ui, *out_cell, LNV_PROP_FONT_FAMILY, "monospace");
         (void)lnv_node_set_enum(ui, *out_cell, LNV_PROP_DIRECTION, 1u); /* LTR symbols & byte counts */
         (void)lnv_node_set_float(ui, *out_cell, LNV_PROP_FONT_SIZE, 12.0f);
-        (void)lnv_node_set_enum(ui, *out_cell, LNV_PROP_TEXT_WRAP, 0u);
-        (void)lnv_node_set_enum(ui, *out_cell, LNV_PROP_TEXT_OVERFLOW, 1u);
+        (void)lnv_node_set_enum(ui, *out_cell, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE);
+        (void)lnv_node_set_enum(ui, *out_cell, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS);
         (void)lnv_node_set_int(ui, *out_cell, LNV_PROP_MAX_LINES, 1);
     }
     return r;
@@ -1410,10 +1410,10 @@ static void gal_pro_tbl_bind_cell(LnvUi *ui, LnvNode cell, const LnvListModel *m
     }
     if (column_id == 1u) {
         /* Symbol column is START-aligned: keep LTR order while aligning to right edge in RTL. */
-        (void)lnv_node_set_enum(ui, cell, LNV_PROP_TEXT_ALIGN, is_rtl ? 2u : 0u);
+        (void)lnv_node_set_enum(ui, cell, LNV_PROP_TEXT_ALIGN, is_rtl ? LNV_TEXT_ALIGN_END : LNV_TEXT_ALIGN_START);
         (void)lnv_node_set_string(ui, cell, LNV_PROP_TEXT, g_gal_pro_syms[sym_idx].name);
     } else {
-        (void)lnv_node_set_enum(ui, cell, LNV_PROP_TEXT_ALIGN, 0u);
+        (void)lnv_node_set_enum(ui, cell, LNV_PROP_TEXT_ALIGN, LNV_TEXT_ALIGN_START);
         (void)snprintf(buf, sizeof(buf), "%u B", (unsigned)g_gal_pro_syms[sym_idx].bytes);
         (void)lnv_node_set_string(ui, cell, LNV_PROP_TEXT, buf);
     }
@@ -2078,8 +2078,8 @@ LnvResult lnv_gallery_init(LnvContext *ctx, LnvUi *ui, LnvRender2D *r2d, const L
                         }
                         lbl = gal_make_text(ui, g_gal_pages[i].nav_label, 12.5f);
                         if (lbl.id != 0u) {
-                            (void)lnv_node_set_enum(ui, lbl, LNV_PROP_TEXT_WRAP, 0u);
-                            (void)lnv_node_set_enum(ui, lbl, LNV_PROP_TEXT_OVERFLOW, 1u);
+                            (void)lnv_node_set_enum(ui, lbl, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE);
+                            (void)lnv_node_set_enum(ui, lbl, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS);
                             (void)lnv_node_set_int(ui, lbl, LNV_PROP_MAX_LINES, 1);
                             (void)lnv_node_append(ui, row, lbl);
                         }

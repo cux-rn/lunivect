@@ -37,7 +37,7 @@
 
 | 结构体 | 头文件 | 当前首字段 | 传递与持有方式 | 历史/未来演进需求 |
 |---|---|---|---|---|
-| `LnvAllocator` | `core/alloc.h` | `alloc` | `const LnvAllocator *`（`LnvContextDesc` 借用，大量 Core 容器/API 直接接收） | 未来可能追加对齐/调试/统计可选钩子 |
+| `LnvAllocator` | `core/alloc.h` | `alloc` | `const LnvAllocator *`（`LnvContextDesc` 借用，大量 Core 容器/API 直接接收） | 2026-12-21 定案（A1）：1.x **冻结为第 ③ 类**（无尾部扩展需求，`LnvTrackingAllocator` 保持按值内嵌） |
 | `LnvFileSystem` | `core/fs.h` | `open_read` | `const LnvFileSystem *`（`LnvContextDesc`、`lnv_fs_*`、`lnv_pak_open_fs` 借用） | 已两次追加 `map`/`unmap` 与 `seek`，1.x 可能追加 `stat`/目录遍历等可选回调 |
 | `LnvJobExecutor` | `core/job.h` | `submit` | `const LnvJobExecutor *`（`LnvContextDesc`、`lnv_job_*` 借用） | 未来可能追加带优先级/亲和性提交或取消可选回调 |
 | `LnvLogSink` | `core/log.h` | `write` | `const LnvLogSink *`（`LnvContextDesc`、`lnv_log_*` 借用） | 未来可能追加 `flush` 或结构化扩展回调 |
@@ -182,9 +182,9 @@ typedef struct LnvGlyphRasterDesc {
 
 | 类别 | 识别特征 | 代表类型 | 1.x 允许的变化 | 1.x 禁止的变化 |
 |---|---|---|---|---|
-| **① 带 `size` 输入/接口表结构** | 首字段为 `uint32_t size`，由调用方填 `sizeof(T)` 并以 `const T *` 传入 | `LnvContextDesc`、`LnvWindowDesc`、`LnvGlyphRasterDesc`、`LnvGpuRenderPassDesc`（RFC-0022 迁入）、`LnvGpuComputePipelineDesc`（RFC-0022 新增）、`LnvAllocator`、`LnvFileSystem`、`LnvJobExecutor`、`LnvLogSink`、`LnvPlatformHostServices`、`LnvUiHostServices`、`LnvWidgetCallbacks` 等 | 仅允许在**末尾追加可安全忽略的可选字段**（见下文硬性规则），且旧程序不传（`size` 较小）或传零值时保持 1.0 语义 | 删除/重排/改类型/改对齐既有字段；要求新追加字段非零才工作；追加“被旧库忽略会导致行为错误”的字段 |
-| **② 带 `size` 输出查询结构** | 首字段为 `uint32_t size`，由调用方先填 `sizeof(T)` 再以 `T *` 传入由库填写 | `LnvPlatformRawInputCaps`、`LnvGpuCaps`（RFC-0022 迁入；及未来 `1.x` 扩展查询结构） | 仅允许在**末尾追加字段**；库仅写入 `min(out->size, sizeof(T))` 字节，绝不触碰超出范围的尾部字节，并写回实际写入字节数 | 不检查 `out->size` 直接整结构 `memset`/`memcpy` 写越界，或对照 `sizeof(T)` 拒绝较小旧 `size` |
-| **③ 固定布局值 / 输出 / 数组元素 / 值嵌入结构** | 无 `size` 字段（含纯值类型、按值嵌入外层结构的子结构、数组元素、只写 `void` 输出结构） | `LnvRect`、`LnvEvent`、`LnvAppCallbacks`、`LnvPlatformCaps`、`LnvGpuBindGroupDesc`、`LnvPropertyDesc`、`LnvEventDesc`、`LnvJob`、`LnvAudioSpec`、`LnvAudioPosition` | **1.x 内完全冻结**（`sizeof`、`_Alignof`、所有成员 `offsetof` 零变化）；需新能力时新增函数（如 `_ex`）或独立的 ①/② 类带 `size` 结构体 | 追加任何字段、更改任何字段类型/顺序/数组长度 |
+| **① 带 `size` 输入/接口表结构** | 首字段为 `uint32_t size`，由调用方填 `sizeof(T)` 并以 `const T *` 传入 | `LnvContextDesc`、`LnvWindowDesc`、`LnvGlyphRasterDesc`、`LnvGpuRenderPassDesc`（RFC-0022 迁入）、`LnvGpuComputePipelineDesc`（RFC-0022 新增）、`LnvFileSystem`（`LnvDirFileSystem` 改为不透明创建/销毁）、`LnvJobExecutor`、`LnvLogSink`、`LnvPlatformHostServices`、`LnvUiHostServices`、`LnvWidgetCallbacks`、`LnvAppDesc`（`theme_options` 改为指针）等 | 仅允许在**末尾追加可安全忽略的可选字段**（见下文硬性规则），且旧程序不传（`size` 较小）或传零值时保持 1.0 语义；旧库必须接受更大的 `size` 并只读已知前缀 | 删除/重排/改类型/改对齐既有字段；要求新追加字段非零才工作；追加“被旧库忽略会导致行为错误”的字段 |
+| **② 带 `size` 输出查询结构** | 首字段为 `uint32_t size`，由调用方先填 `sizeof(T)` 再以 `T *` 传入由库填写 | `LnvPlatformRawInputCaps`、`LnvGpuCaps`（RFC-0022 迁入）、`LnvRender2DStats`（A8 迁入；及未来 `1.x` 扩展查询结构） | 仅允许在**末尾追加字段**；库仅写入 `min(out->size, sizeof(T))` 字节，绝不触碰超出范围的尾部字节，并写回实际写入字节数 | 不检查 `out->size` 直接整结构 `memset`/`memcpy` 写越界，或对照 `sizeof(T)` 拒绝较小旧 `size` |
+| **③ 固定布局值 / 输出 / 数组元素 / 值嵌入结构** | 无 `size` 字段（含纯值类型、按值嵌入外层结构的子结构、数组元素、只写 `void` 输出结构），或冻结不再增长的带 `size` 嵌入表 | `LnvAllocator`（2026-12-21 A1 定案冻结，`LnvTrackingAllocator` 仍按值内嵌）、`LnvRect`、`LnvEvent`、`LnvAppCallbacks`、`LnvPlatformCaps`、`LnvGpuBindGroupDesc`、`LnvPropertyDesc`、`LnvEventDesc`、`LnvJob`、`LnvAudioSpec`、`LnvAudioPosition` | **1.x 内完全冻结**（`sizeof`、`_Alignof`、所有成员 `offsetof` 零变化）；需新能力时新增函数（如 `_ex`）或独立的 ①/② 类带 `size` 结构体 | 追加任何字段、更改任何字段类型/顺序/数组长度 |
 | **④ 不透明指针与生成式句柄** | 头文件仅前向声明 `typedef struct LnvFoo LnvFoo;` 或 `typedef struct LnvBar { uint64_t id; } LnvBar;` | `LnvContext *`、`LnvUi *`、`LnvNode`、`LnvGpuTexture`、`LnvAudioStream` | 不透明结构内部布局可任意演进；生成式句柄保持 8 字节，新对象从 `07-memory-and-lifetime.md` §1 空闲段分配新标签 | 改变句柄布局或复用已废弃对象标签 |
 
 **第 ① 类结构体尾部追加的硬性“可安全忽略”规则（OQ-3 定案）**：
@@ -221,7 +221,8 @@ typedef struct LnvGlyphRasterDesc {
 
 - `specs/1.0-stable-scope.md` 中定案的 197 个 `experimental` 导出符号及其专用结构体可在 `1.x` 次版本按需调整，并在发行说明中明确标注；
 - `experimental` 符号成熟后经架构师审查通过可晋升为 `@stability stable`，自晋升版本起纳入 `T4S-ABI-01` ABI 基线快照；
-- 禁止任何 `@stability stable` 结构体或函数签名新增对 `@stability experimental` 类型的依赖（维持 `specs/1.0-stable-scope.md` §4 OQ-2/OQ-5 已确立的零反向引用不变式）。
+- 禁止任何 `@stability stable` 函数签名新增对 `@stability experimental` 类型的依赖（维持 `specs/1.0-stable-scope.md` §4 OQ-2/OQ-5 已确立的零反向引用不变式）。
+- **1.0 冻结前过渡规则（2026-12-21 A6 定案）**：在 `TR-ABI-01` 完成 1.0 冻结前，允许 `stable` 结构体或回调表中出现**按成员标注 `@stability experimental`** 的尾部成员或可选槽位（如 `LnvEvent` 的联合体成员、`LnvPlatformHostServices` 的新槽位、`LnvAppDesc.prefs_flags`）。每个引用 `experimental` 类型的成员行必须显式带有 `@stability experimental` 注释（由 `tools/checks/check_abi.py` 强制核查）。被这些成员引用的 1.0 类型（`LnvClipboardItem`、`LnvSystemPrefs`、`LnvDragDesc`、`LnvTextInputConfig`、`LnvAppMenuItem` 等）在 `TR-ABI-01` 冻结评审时统一决定晋升为 `stable`；`1.0.0` 冻结后不再允许在 `stable` 聚合中新增未标注或指向 `experimental` 的成员。
 
 ---
 

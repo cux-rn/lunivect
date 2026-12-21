@@ -46,12 +46,15 @@ LNV_API LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *ut
 LNV_API LnvResult lnv_text_area_byte_length(const LnvUi *ui, LnvNode node, size_t *out_len);
 
 /**
- * Copy UTF-8 bytes starting at `byte_offset` into `out_buf` (NUL-terminated when `buf_cap > 0`).
- * When `buf_cap == 0` (`out_buf` may be `NULL`), writes the remaining byte count to `*out_written`.
+ * Copy UTF-8 bytes starting at `byte_offset` into `out_buf` (always NUL-terminated when `buf_cap > 0`).
+ * Copies up to `min(remaining, buf_cap - 1)` bytes rounded down to a UTF-8 codepoint boundary, writes
+ * the actual copied byte count (excluding NUL) to `*out_written`, and returns `LNV_ERR_LIMIT_EXCEEDED`
+ * when truncated (including `buf_cap == 0`, which writes `0`). Use `lnv_text_area_byte_length()` to
+ * query total length and advance `byte_offset` to read large documents in chunks.
  * @thread ui-thread
  * @ownership Borrows `ui`; writes into caller-owned `out_buf` and `*out_written`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (including `byte_offset > doc_len`), LNV_ERR_STALE_HANDLE,
- *         or LNV_ERR_WRONG_THREAD.
+ *         LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t byte_offset,
@@ -315,8 +318,9 @@ LNV_API LnvResult lnv_rich_text_set_link_callback(LnvUi *ui, LnvNode node,
 
 /**
  * Copy concatenated plain UTF-8 text into caller buffer (NUL-terminated when `buf_cap > 0`).
- * When `out_buf` is NULL or `buf_cap < required + 1`, writes required byte count (excluding NUL)
- * into `*out_len` and returns `LNV_ERR_LIMIT_EXCEEDED`.
+ * Copies up to `min(total, buf_cap - 1)` bytes rounded down to a UTF-8 codepoint boundary, writes
+ * the actual copied byte count (excluding NUL) into `*out_len`, and returns `LNV_ERR_LIMIT_EXCEEDED`
+ * when truncated (including `buf_cap == 0`, which writes `0`).
  * @thread ui-thread
  * @ownership Borrows `ui`; writes into caller-owned `out_buf` and `*out_len`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED,
@@ -362,6 +366,16 @@ struct LnvTreeModel {
     const LnvTreeModelVtbl *vtbl;
 };
 
+/**
+ * Item factory and binding delegate for `TreeView` (RFC-0023 §2.4).
+ *
+ * `TreeView` draws its own expand/collapse chevron arrows and indentation per `depth`; do not add
+ * `[+]`/`[-]` text prefixes inside bound item labels. Row height is controlled by `LNV_PROP_ITEM_EXTENT`
+ * (default 28 DIP), not `LNV_PROP_ROW_HEIGHT`.
+ * Events: `onSelectionChange` passes `LnvListSelectionEventArgs` (`primary_index` = flattened visible
+ * row index or `LNV_LIST_NO_INDEX`); `onItemActivate` (Enter) passes `LnvListItemEventArgs` (`index` =
+ * flattened visible row index, `key` = `node_id`).
+ */
 typedef struct LnvTreeViewDelegate {
     uint32_t size;
     LnvResult (*create_item)(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out_node);
@@ -609,7 +623,11 @@ LNV_API LnvResult lnv_table_view_set_delegate(LnvUi *ui, LnvNode table_view,
 
 /**
  * Request an asynchronous sort for `column_id` in `dir`, incrementing `sort_epoch` and raising
- * `LNV_UI_EVENT_SORT_REQUEST` without blocking the UI thread.
+ * `LNV_UI_EVENT_SORT_REQUEST` (`LnvTableSortRequestArgs`) without blocking the UI thread.
+ * Async sort workflow (RFC-0023 §2.5): handle `onSortRequest`, run `lnv_table_sort_index_async()`
+ * off the UI thread (pass `LNV_CONTEXT_JOB_THREADS` on `LnvContextDesc` if no custom executor is
+ * supplied), then post back to the UI thread and call `lnv_table_view_commit_sort()` with the same
+ * `sort_epoch` (stale epochs are safely ignored).
  * @thread ui-thread
  * @ownership Borrows `ui`; writes optional `*out_sort_epoch`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
@@ -721,6 +739,15 @@ LNV_INLINE LnvPropertyEntry lnv_property_entry_default(void)
     return e;
 }
 
+/**
+ * Property source vtable for `PropertyGrid` (RFC-0023 §2.6).
+ *
+ * String lifetime: `PropertyGrid` stores `LnvPropertyEntry` pointers returned by `describe()`
+ * without copying them; those strings must remain valid until the next `lnv_property_grid_refresh()`,
+ * `set_source(..., NULL)`, or grid destruction. Strings returned inside `LnvValue` by `get_value()`
+ * are read synchronously during layout/draw/query and must remain valid until the next UI call or
+ * mutation on the owner thread.
+ */
 typedef struct LnvPropertySourceVtbl {
     uint32_t size;
     uint32_t (*count)(const LnvPropertySource *src);
@@ -859,7 +886,8 @@ LNV_INLINE LnvDockPanelDesc lnv_dock_panel_desc_default(void)
 /**
  * Add a panel to `dock` relative to `anchor_panel_id` (`NULL` targets the default center group, or
  * creates the first group when empty). Rejects self-anchor by UTF-8 bytes, invalid `zone`, non-finite
- * `split_ratio` (finite values clamp to [0.05, 0.95]), duplicate `panel_id`, or unknown non-NULL anchor.
+ * `split_ratio` (finite values clamp to [0.05, 0.95], specifying the fraction of space given to
+ * the newly added panel), duplicate `panel_id`, or unknown non-NULL anchor.
  * @thread ui-thread
  * @ownership Borrows `ui`, `desc`, and `anchor_panel_id`. Deep-copies `panel_id` and `title_utf8` and
  *            takes ownership of `desc->content` ONLY when returning `LNV_OK`; on failure `desc->content`
@@ -918,6 +946,7 @@ LNV_API LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char
 /**
  * Re-dock an existing docked or floating panel `panel_id` relative to `anchor_panel_id` (`NULL`
  * targets the default center group, or creates the first group when the main dock tree is empty).
+ * `split_ratio` specifies the fraction of space given to `panel_id` (finite values clamp to [0.05, 0.95]).
  * When re-docking a floating panel, destroys its secondary viewport and host floating window.
  * Preserves existing layout atomically on any validation, precondition, or allocation failure.
  * @thread ui-thread
@@ -952,8 +981,10 @@ LNV_API LnvResult lnv_dock_space_is_floating(const LnvUi *ui, LnvNode dock, cons
 LNV_API LnvResult lnv_dock_space_panel_count(const LnvUi *ui, LnvNode dock, uint32_t *out_count);
 
 /**
- * Copy the active panel's UTF-8 `panel_id` into `out_buf` (NUL-terminated). If `buf_cap` is too
- * small, returns `LNV_ERR_LIMIT_EXCEEDED` and writes the required byte count (excluding NUL) to `*out_len`.
+ * Copy the active panel's UTF-8 `panel_id` into `out_buf` (NUL-terminated when `buf_cap > 0`).
+ * Copies up to `min(id_len, buf_cap - 1)` bytes rounded down to a UTF-8 codepoint boundary, writes
+ * the actual copied byte count (excluding NUL) to `*out_len`, and returns `LNV_ERR_LIMIT_EXCEEDED`
+ * when truncated (including `buf_cap == 0`, which writes `0`).
  * @thread ui-thread
  * @ownership Borrows `ui`; writes caller buffer `out_buf` and optional `*out_len`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED,

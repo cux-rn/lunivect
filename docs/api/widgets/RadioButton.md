@@ -3,7 +3,7 @@
 Mutually exclusive option control grouped by groupName within an enclosing container.
 
 - **ID**: `LNV_WIDGET_RADIO_BUTTON` (`14`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_BASIC`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
@@ -16,9 +16,9 @@ Mutually exclusive option control grouped by groupName within an enclosing conta
 
 ## Events
 
-| Name | Macro | Routing | Description |
-|---|---|---|---|
-| `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | Raised when this option becomes checked. |
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | — | Raised when this option becomes checked. |
 
 ## States
 

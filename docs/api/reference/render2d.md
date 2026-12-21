@@ -20,7 +20,7 @@ Conventions:
    ignored, and lnv_render2d_end returns that error without drawing.
  - Shapes with width <= 0 or height <= 0 draw nothing and are not errors.
 
-@stability stable (except lnv_canvas_draw_yuv: @stability stable)
+@stability stable (except lnv_canvas_draw_yuv: @stability experimental)
 
 ### Objects and frames
 
@@ -58,6 +58,13 @@ typedef struct LnvRender2DDesc {
 } LnvRender2DDesc;
 ```
 
+#### `lnv_render2d_desc_default`
+
+```c
+LNV_INLINE LnvRender2DDesc lnv_render2d_desc_default(void)
+;
+```
+
 #### `lnv_render2d_create`
 
 ```c
@@ -82,6 +89,7 @@ LNV_API void lnv_render2d_destroy(LnvRender2D *render2d);
 Destroy a Render2D and release its GPU and host resources. Accepts NULL.
 Must not be called while a canvas is open (between begin and end).
 @ownership Releases the object owned by the caller.
+@return None.
 @thread owner thread of the device
 @stability stable
 
@@ -661,6 +669,13 @@ typedef struct LnvRender2DShaderDesc {
 } LnvRender2DShaderDesc;
 ```
 
+#### `lnv_render2d_shader_desc_default`
+
+```c
+LNV_INLINE LnvRender2DShaderDesc lnv_render2d_shader_desc_default(void)
+;
+```
+
 #### `lnv_render2d_shader_create`
 
 ```c
@@ -689,6 +704,7 @@ LNV_API void lnv_render2d_shader_destroy(LnvRender2D *render2d, LnvRender2DShade
 Destroy a custom fragment shader handle and release its pipelines and GPU shader.
 Accepts null or stale handles. Must not be called while a canvas referencing it is open.
 @ownership Releases the shader handle owned by the caller.
+@return None.
 @thread owner thread
 @stability stable
 
@@ -746,6 +762,13 @@ typedef struct LnvRender2DImageDesc {
 } LnvRender2DImageDesc;
 ```
 
+#### `lnv_render2d_image_desc_default`
+
+```c
+LNV_INLINE LnvRender2DImageDesc lnv_render2d_image_desc_default(void)
+;
+```
+
 #### `lnv_render2d_image_create`
 
 ```c
@@ -786,6 +809,7 @@ LNV_API void lnv_render2d_image_destroy(LnvRender2D *render2d, LnvRender2DImage 
 Destroy `image`, immediately invalidating the handle and releasing its atlas region or texture
 once the GPU finishes using it. Accepts null or stale handles.
 @ownership Releases the image handle owned by the caller.
+@return None.
 @thread owner thread
 @stability stable
 
@@ -877,6 +901,7 @@ SDF clip, R8 path clip masks, layers, opacity, and blend mode automatically.
 
 ```c
 typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
+    uint32_t size;                   /* = sizeof(LnvRender2DStats) */
     uint32_t batches;
     uint32_t instances;
     uint32_t texture_binds;          /* bind group changes */
@@ -891,6 +916,25 @@ typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
 } LnvRender2DStats;
 ```
 
+Statistics from the last completed lnv_render2d_end (RFC-0021 §4.2 class ② output struct).
+Initialize `size = sizeof(LnvRender2DStats)` (or use `lnv_render2d_stats_init()`) before calling
+`lnv_render2d_stats`.
+
+```c
+#define LNV_RENDER2D_STATS_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvRender2DStats, glyph_paths))
+```
+
+Frozen 1.0 minimum byte size of LnvRender2DStats (RFC-0021 §3.3). Never update when appending 1.1+ fields.
+
+#### `lnv_render2d_stats_init`
+
+```c
+LNV_INLINE LnvRender2DStats lnv_render2d_stats_init(void)
+;
+```
+
+Return a zero-initialized LnvRender2DStats with `size = sizeof(LnvRender2DStats)`.
+
 #### `lnv_render2d_stats`
 
 ```c
@@ -898,7 +942,10 @@ LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *o
 ```
 
 Copy statistics from the last completed lnv_render2d_end into `out_stats`. Zeroed if none yet.
-@return void.
+Caller initializes `out_stats->size = sizeof(LnvRender2DStats)` (or `lnv_render2d_stats_init()`).
+Writes at most `min(out_stats->size, sizeof(LnvRender2DStats))` bytes and writes back the number
+of bytes populated. If `out_stats->size < sizeof(uint32_t)`, asserts in Debug and returns safely.
+@return None.
 @ownership Writes to caller-provided `out_stats`.
 @thread owner thread
 @stability stable

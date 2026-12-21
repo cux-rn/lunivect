@@ -833,13 +833,13 @@ const LnvWidgetClassDesc lnv_meta_widget_table_view_ = {
     NULL, 0u, 0u
 };
 
-static const char *const lnv_meta_text_text_align_vals_[] = { "start", "center", "end", "justify" };
-static const char *const lnv_meta_text_text_wrap_vals_[] = { "none", "word", "character" };
+static const char *const lnv_meta_text_text_align_vals_[] = { "start", "end", "left", "right", "center", "justify" };
+static const char *const lnv_meta_text_text_wrap_vals_[] = { "word", "character", "none" };
 static const char *const lnv_meta_text_text_overflow_vals_[] = { "clip", "ellipsis" };
 static const LnvPropertyDesc lnv_meta_text_props_[] = {
     { "text", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
-    { "textAlign", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_text_text_align_vals_, 4u, -INFINITY, INFINITY },
-    { "textWrap", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(1u), lnv_meta_text_text_wrap_vals_, 3u, -INFINITY, INFINITY },
+    { "textAlign", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_text_text_align_vals_, 6u, -INFINITY, INFINITY },
+    { "textWrap", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_text_text_wrap_vals_, 3u, -INFINITY, INFINITY },
     { "textOverflow", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_text_text_overflow_vals_, 2u, -INFINITY, INFINITY },
     { "maxLines", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_INT32_(0), NULL, 0u, 0.0f, INFINITY },
     { "lineHeight", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },

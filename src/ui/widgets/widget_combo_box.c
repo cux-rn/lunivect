@@ -1687,8 +1687,9 @@ static LnvResult lnv_wcb_ensure_popup_(LnvUi *ui, LnvNode node, LnvUiComboBoxSta
 
     memset(&ev, 0, sizeof(ev));
     ev.type = LNV_VALUE_ENUM;
-    ev.u.bits = 1u; /* center */
+    ev.u.bits = LNV_TEXT_ALIGN_CENTER;
     (void)lnv_node_set(ui, st->empty_node, LNV_PROP_TEXT_ALIGN, &ev);
+    ev.u.bits = LNV_PROP_V_ALIGN_START;
     (void)lnv_node_set(ui, st->empty_node, LNV_PROP_V_ALIGN, &ev);
     (void)lnv_node_set_string(ui, st->empty_node, LNV_PROP_TEXT,
                               lnv_ui_get_builtin_str_(ui, LNV_UI_STR_COMBO_EMPTY));

@@ -3,7 +3,7 @@
 Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list.
 
 - **ID**: `LNV_WIDGET_COMBO_BOX` (`34`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_PRO`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties
@@ -20,10 +20,10 @@ Single-selection dropdown combo box with optional editable/filterable input and 
 
 ## Events
 
-| Name | Macro | Routing | Description |
-|---|---|---|---|
-| `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | Raised when selected index or editable text changes. |
-| `onSelectionChange` | `LNV_UI_EVENT_SELECTION_CHANGE` | `bubble` | Raised when the selected item index changes. |
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | — | Raised when selected index or editable text changes. |
+| `onSelectionChange` | `LNV_UI_EVENT_SELECTION_CHANGE` | `bubble` | — | Raised when the selected item index changes. |
 
 ## States
 

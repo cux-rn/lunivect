@@ -1461,6 +1461,7 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
     }
 
     memset(&stats, 0, sizeof(stats));
+    stats.size = (uint32_t)sizeof(stats);
     stats.gradients = r->pass_grad_used;
     stats.upload_bytes = r->pending_upload_bytes_for_pass;
     stats.glyph_cache_hits = r->pass_glyph_hits;
@@ -2054,10 +2055,20 @@ LnvResult lnv_canvas_error(const LnvCanvas *c)
 
 void lnv_render2d_stats(const LnvRender2D *r, LnvRender2DStats *out_stats)
 {
+    uint32_t cap, written;
+    LnvRender2DStats zero;
+    const LnvRender2DStats *src;
     if (out_stats == NULL) return;
+    cap = out_stats->size;
+    LNV_ASSERT(cap >= sizeof(uint32_t));
+    if (LNV_UNLIKELY(cap < sizeof(uint32_t))) return;
+    written = cap < (uint32_t)sizeof(zero) ? cap : (uint32_t)sizeof(zero);
     if (r == NULL) {
-        memset(out_stats, 0, sizeof(*out_stats));
-        return;
+        memset(&zero, 0, sizeof(zero));
+        src = &zero;
+    } else {
+        src = &r->last_stats;
     }
-    *out_stats = r->last_stats;
+    memcpy(out_stats, src, written);
+    out_stats->size = written;
 }

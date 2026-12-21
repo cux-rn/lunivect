@@ -66,12 +66,12 @@
 
 ## 4.2 在 C 代码中加载、绑定与差量热重载
 
-`res://` URI 通过加载描述里的文件系统解析：`lnv_layout_load_uri` 要求 `ld.fs` 非空（否则返回 `LNV_ERR_INVALID_ARGUMENT`）。下面用 `LnvDirFileSystem` 把 `res://` 映射到 `ui/` 目录，`res://hello.lnvl` 即 `ui/hello.lnvl`：
+`res://` URI 通过加载描述里的文件系统解析：`lnv_layout_load_uri` 要求 `ld.fs` 非空（否则返回 `LNV_ERR_INVALID_ARGUMENT`）。下面用 `lnv_dir_file_system_create` 把 `res://` 映射到 `ui/` 目录，`res://hello.lnvl` 即 `ui/hello.lnvl`：
 
 ```c
 #include "lunivect/layout.h"
 
-LnvDirFileSystem res_fs;
+LnvFileSystem *res_fs = NULL;
 LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
 LnvLayoutInstantiateDesc id = lnv_layout_instantiate_desc_default();
 LnvStore *store = NULL;
@@ -83,7 +83,7 @@ LnvResult r;
 
 r = lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC);
 if (r != LNV_OK) goto fail;
-r = lnv_dir_file_system_init(&res_fs, "ui");
+r = lnv_dir_file_system_create(NULL, "ui", &res_fs);
 if (r != LNV_OK) goto fail;
 r = lnv_store_create(ctx, NULL, &store);
 if (r != LNV_OK) goto fail;
@@ -105,7 +105,7 @@ if (r != LNV_OK) goto fail;
 r = lnv_ui_register_handler(ui, "on_inc", my_on_inc, store);
 if (r != LNV_OK) goto fail;
 
-ld.fs = &res_fs.iface;
+ld.fs = res_fs;
 r = lnv_layout_load_uri(ctx, "res://hello.lnvl", &ld, &doc, &diags);
 if (r != LNV_OK) goto fail;
 
@@ -129,6 +129,7 @@ if (r != LNV_OK) {
 lnv_layout_instance_destroy(inst);
 lnv_layout_doc_release(doc);
 lnv_layout_diag_list_destroy(diags);
+lnv_dir_file_system_destroy(res_fs);
 lnv_store_destroy(store);
 ```
 

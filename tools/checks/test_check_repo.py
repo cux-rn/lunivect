@@ -530,6 +530,23 @@ class CheckRepoTest(unittest.TestCase):
         )
         self.assertFlags("KNOWN_ISSUES.md: 'KI-099' appears in snapshot table but has no entry file")
 
+    def test_stable_doc_tags_rule(self):
+        self.t.write(
+            "include/lunivect/core/sample.h",
+            "/* SPDX-License-Identifier: MIT\n * @stability stable\n */\n"
+            "/** Missing tags. */\n"
+            "LNV_API void lnv_missing_tags(void);\n",
+        )
+        self.assertFlags("missing doc tag(s): @thread, @ownership, @return")
+
+        self.t.write(
+            "include/lunivect/core/sample.h",
+            "/* SPDX-License-Identifier: MIT\n * @stability stable\n */\n"
+            "/** Complete. @thread any-thread @ownership None. @return None. */\n"
+            "LNV_API void lnv_missing_tags(void);\n",
+        )
+        self.assertEqual(self.t.errors(), [])
+
     # ---- check 16: linux-clang-fuzz keeps fuzzer-no-link coverage instrumentation ---------------
 
     def test_fuzz_preset_requires_coverage_instrumentation(self):
@@ -558,6 +575,24 @@ class CheckRepoTest(unittest.TestCase):
                     }
                 ]
             }),
+        )
+        self.assertEqual(self.t.errors(), [])
+
+    # ---- check 18: versioned Lnv*Desc structs provide *_default() / *_init() --------------------
+
+    def test_desc_defaults_rule(self):
+        self.t.write(
+            "include/lunivect/core/sample_desc.h",
+            "/* SPDX-License-Identifier: MIT\n * @stability stable\n */\n"
+            "typedef struct LnvSampleDesc { uint32_t size; uint32_t flags; } LnvSampleDesc;\n",
+        )
+        self.assertFlags("missing inline helper 'lnv_sample_desc_default(void)'")
+
+        self.t.write(
+            "include/lunivect/core/sample_desc.h",
+            "/* SPDX-License-Identifier: MIT\n * @stability stable\n */\n"
+            "typedef struct LnvSampleDesc { uint32_t size; uint32_t flags; } LnvSampleDesc;\n"
+            "LNV_INLINE LnvSampleDesc lnv_sample_desc_default(void) { LnvSampleDesc d; d.size = sizeof(d); d.flags = 0u; return d; }\n",
         )
         self.assertEqual(self.t.errors(), [])
 
@@ -635,7 +670,6 @@ class CheckRepoTest(unittest.TestCase):
             "| Core | base | partial | `LnvRealThing` | ok |\n",
         )
         self.assertFlags("invalid parity status 'partial'")
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

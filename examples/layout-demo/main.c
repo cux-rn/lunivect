@@ -84,7 +84,7 @@ int main(int argc, char **argv)
     LnvResult r = LNV_OK;
     LnvContext *ctx = NULL;
     LnvContextDesc cd = lnv_context_desc_default();
-    LnvDirFileSystem dfs;
+    LnvFileSystem *dfs = NULL;
     LnvStore *store = NULL;
     LnvUi *ui = NULL;
     LnvLayoutDoc *doc_v1 = NULL;
@@ -116,8 +116,8 @@ int main(int argc, char **argv)
         return 1;   /* no context to ask for details */
     }
 
-    step = "lnv_dir_file_system_init";
-    r = lnv_dir_file_system_init(&dfs, res_dir);
+    step = "lnv_dir_file_system_create";
+    r = lnv_dir_file_system_create(NULL, res_dir, &dfs);
     if (r != LNV_OK) goto fail;
     step = "lnv_store_create";
     r = lnv_store_create(ctx, NULL, &store);
@@ -150,7 +150,7 @@ int main(int argc, char **argv)
     if (r != LNV_OK) goto fail;
 
     /* 1. Load `.lnvl` text from res:// URI. */
-    ld.fs = &dfs.iface;
+    ld.fs = dfs;
     step = "lnv_layout_load_uri(res://demo.lnvl)";
     r = lnv_layout_load_uri(ctx, "res://demo.lnvl", &ld, &doc_v1, &diags);
     if (r != LNV_OK) goto fail;
@@ -243,6 +243,7 @@ cleanup:
     lnv_layout_doc_release(doc_v2);
     lnv_layout_doc_release(doc_v1);
     lnv_layout_diag_list_destroy(diags);
+    lnv_dir_file_system_destroy(dfs);
     if (ui != NULL) lnv_ui_destroy(ui);
     lnv_store_destroy(store);
     if (lnv_context_live_objects(ctx) != 0u) {
