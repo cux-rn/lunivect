@@ -26,7 +26,7 @@
 /* Resolve a canonical MIME string to an autoreleased macOS UTI / NSPasteboardType.
  * Uses `typeWithTag:tagClass:conformingToType:nil` (no supertype constraint) so custom dynamic
  * UTIs match SDL3's `UTTypeCreatePreferredIdentifierForTag(kUTTagClassMIMEType, ..., NULL)`. */
-static NSString *lnv_cocoa_clip_uti_for_mime_(const char *canon, bool prefer_plain_text_uti)
+NSString *lnv_cocoa_clip_uti_for_mime_(const char *canon, bool prefer_plain_text_uti)
 {
     NSString *nsMime;
     if (canon == NULL || canon[0] == '\0') return nil;

@@ -3472,6 +3472,147 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+static LnvResult drag_btn_mock_start_(void *user, uint32_t window_id, const LnvDragDesc *desc, uint64_t drag_id)
+{
+    LNV_UNUSED(user); LNV_UNUSED(window_id); LNV_UNUSED(desc); LNV_UNUSED(drag_id);
+    return LNV_OK;
+}
+
+static void drag_btn_on_click_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    uint32_t *clicks = (uint32_t *)user;
+    LNV_UNUSED(ui); LNV_UNUSED(ev);
+    (*clicks)++;
+}
+
+static void test_drag_start_cancels_button_press(void)
+{
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformHostServices hs;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *plat = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvPlatformWindow *pw = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, btn;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvDragDesc dd = lnv_drag_desc_default();
+    LnvEvent ev;
+    uint32_t wid = 0u;
+    uint32_t clicks = 0u;
+    uint64_t drag_id = 0ull;
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    hs = lnv_platform_host_services_init();
+    hs.start_drag = drag_btn_mock_start_;
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &plat) == LNV_OK);
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)(uintptr_t)1u;
+    wd.width = 400;
+    wd.height = 300;
+    LNV_REQUIRE(lnv_platform_window_create(plat, &wd, &pw) == LNV_OK);
+    wid = lnv_platform_window_id(pw);
+
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget_button(ui) == LNV_OK);
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, root, btn));
+    LNV_CHECK_OK(lnv_node_on(ui, btn, LNV_UI_EVENT_CLICK, 0u, drag_btn_on_click_, &clicks, NULL));
+
+    fi.width = 400.0f;
+    fi.height = 300.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    /* Press the button and verify PRESSED state is active. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.window_id = wid;
+    ev.timestamp_ns = 20 * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_id = 1ull;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+    ev.u.pointer.x = 60.0f;
+    ev.u.pointer.y = 20.0f;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    while (lnv_platform_poll_event(plat, &ev)) LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    fi.time_ns = 24 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_PRESSED) != 0u);
+    LNV_CHECK_EQ_U64(clicks, 0u);
+
+    /* Start outgoing OS drag, then push two stale releases (simulating SDL + OS synthesis). */
+    dd.text_utf8 = "item";
+    LNV_CHECK_OK(lnv_platform_start_drag(plat, pw, &dd, &drag_id));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.window_id = wid;
+    ev.timestamp_ns = 30 * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_id = 1ull;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.x = 60.0f;
+    ev.u.pointer.y = 20.0f;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    while (lnv_platform_poll_event(plat, &ev)) LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    fi.time_ns = 34 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    /* Button must be released visually and MUST NOT fire a bogus click. */
+    LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_PRESSED) == 0u);
+    LNV_CHECK_EQ_U64(clicks, 0u);
+
+    /* Next real press + release clicks normally. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.window_id = wid;
+    ev.timestamp_ns = 40 * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_id = 1ull;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+    ev.u.pointer.x = 60.0f;
+    ev.u.pointer.y = 20.0f;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.timestamp_ns = 45 * LNV_NS_PER_MS;
+    ev.u.pointer.buttons = 0u;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    while (lnv_platform_poll_event(plat, &ev)) LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    fi.time_ns = 50 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_EQ_U64(clicks, 1u);
+    LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_PRESSED) == 0u);
+
+    lnv_ui_destroy(ui);
+    lnv_platform_window_destroy(pw);
+    lnv_platform_destroy(plat);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 typedef struct AppMenuRouteProbe_ {
     uint32_t close_requests;
     uint32_t about_events;
@@ -3821,6 +3962,7 @@ LNV_TEST_SUITE(app) = {
     {"app.args.floating_placement_mixed_dpi_and_clamp", test_floating_placement_mixed_dpi_and_clamp},
     {"app.args.floating_placement_oversized_clamp", test_floating_placement_oversized_clamp},
     {"app.args.floating_apply_geometry_dpi_drift_and_retry", test_floating_apply_geometry_dpi_drift_and_retry},
+    {"app.args.drag_start_cancels_button_press", test_drag_start_cancels_button_press},
     {"app.oom.create_theme", test_app_create_oom_theme},
     {"conformance.app.modes_requests_animation", test_modes_requests_animation},
     {"conformance.app.resize_follows", test_resize_follows},

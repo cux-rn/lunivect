@@ -4733,6 +4733,307 @@ static void test_host_outgoing_dnd_validation_lifecycle_and_cancel(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+typedef struct ShellRaceCtx_ {
+    LnvDragShell_ *shell;
+    LnvAtomicU32 stop;
+    LnvAtomicU32 ok_reads;
+    LnvAtomicU32 null_reads;
+    LnvAtomicU32 bad_reads;
+} ShellRaceCtx_;
+
+static void shell_race_reader_(void *user)
+{
+    ShellRaceCtx_ *rc = (ShellRaceCtx_ *)user;
+    static const uint8_t expect_raw[4] = {0xAAu, 0x00u, 0xBBu, 0xCCu};
+    while (lnv_atomic_load_u32(&rc->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        uint8_t *bytes = NULL;
+        size_t len = 0u;
+        bool got = lnv_drag_shell_copy_format_malloc_(rc->shell, "application/x-race", &bytes, &len);
+        if (got) {
+            if (len == sizeof(expect_raw) && bytes != NULL && memcmp(bytes, expect_raw, sizeof(expect_raw)) == 0) {
+                (void)lnv_atomic_fetch_add_u32(&rc->ok_reads, 1u, LNV_ORDER_RELAXED);
+            } else {
+                (void)lnv_atomic_fetch_add_u32(&rc->bad_reads, 1u, LNV_ORDER_RELAXED);
+            }
+            free(bytes);
+        } else {
+            (void)lnv_atomic_fetch_add_u32(&rc->null_reads, 1u, LNV_ORDER_RELAXED);
+        }
+        got = lnv_drag_shell_copy_format_malloc_(rc->shell, "text/uri-list", &bytes, &len);
+        if (got) {
+            const char *want = "file:///tmp/a%20b/%E4%B8%AD%E6%96%87.txt\r\n";
+            if (len == strlen(want) && bytes != NULL && memcmp(bytes, want, len) == 0) {
+                (void)lnv_atomic_fetch_add_u32(&rc->ok_reads, 1u, LNV_ORDER_RELAXED);
+            } else {
+                (void)lnv_atomic_fetch_add_u32(&rc->bad_reads, 1u, LNV_ORDER_RELAXED);
+            }
+            free(bytes);
+        } else {
+            (void)lnv_atomic_fetch_add_u32(&rc->null_reads, 1u, LNV_ORDER_RELAXED);
+        }
+    }
+}
+
+static void test_host_drag_uri_list_and_shell_concurrency(void)
+{
+    const char *posix_paths[2] = {"/tmp/a b/\xE4\xB8\xAD\xE6\x96\x87.txt", "/dir/x%y#z?w.bin"};
+    const char *win_paths[2] = {"C:\\My Docs\\file name.txt", "\\\\srv\\share\\a b.txt"};
+    const char *rel_path[1] = {"rel/path.txt"};
+    const char *ctrl_path[1] = {"/tmp/bad\nline"};
+    const char *bad_utf8[1] = {"/tmp/\xFF\xFE"};
+    const char *want_posix =
+        "file:///tmp/a%20b/%E4%B8%AD%E6%96%87.txt\r\n"
+        "file:///dir/x%25y%23z%3Fw.bin\r\n";
+    const char *want_win =
+        "file:///C:/My%20Docs/file%20name.txt\r\n"
+        "file://srv/share/a%20b.txt\r\n";
+    char buf[256];
+    size_t needed = 0u, written = 0u;
+    LnvTrackingAllocator tr;
+    LnvAllocStats ast;
+    LnvDragPayload_ *pl;
+    LnvDragShell_ *shell;
+    ShellRaceCtx_ race;
+    LnvThread *threads[4];
+    uint32_t i;
+    uint32_t wake_out = 0u;
+    uint64_t got_id = 0ull;
+    LnvDragAction got_act = LNV_DRAG_ACTION_NONE;
+    LnvResult got_res = LNV_ERR_IO;
+    bool got_acc = false;
+    uint8_t *out_b = NULL;
+    size_t out_n = 0u;
+
+    /* 1. RFC 2483 text/uri-list encoding & validation. */
+    LNV_CHECK_OK(lnv_drag_encode_uri_list_(posix_paths, 2u, sizeof(buf), NULL, 0u, &needed));
+    LNV_CHECK_EQ_U64(needed, strlen(want_posix));
+    LNV_CHECK_EQ_INT(lnv_drag_encode_uri_list_(posix_paths, 2u, needed - 1u, NULL, 0u, &written),
+                     LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_INT(lnv_drag_encode_uri_list_(posix_paths, 2u, sizeof(buf), buf, needed, &written),
+                     LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_OK(lnv_drag_encode_uri_list_(posix_paths, 2u, sizeof(buf), buf, needed + 1u, &written));
+    LNV_CHECK_EQ_U64(written, needed);
+    LNV_CHECK(strcmp(buf, want_posix) == 0);
+
+    LNV_CHECK_OK(lnv_drag_encode_uri_list_(win_paths, 2u, sizeof(buf), buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, want_win) == 0);
+
+    LNV_CHECK_EQ_INT(lnv_drag_encode_uri_list_(rel_path, 1u, sizeof(buf), NULL, 0u, &written),
+                     LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_drag_encode_uri_list_(ctrl_path, 1u, sizeof(buf), NULL, 0u, &written),
+                     LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_drag_encode_uri_list_(bad_utf8, 1u, sizeof(buf), NULL, 0u, &written),
+                     LNV_ERR_INVALID_ARGUMENT);
+
+    /* 2. XDND action selection helper. */
+    LNV_CHECK_EQ_U64(lnv_drag_xdnd_choose_action_(LNV_DRAG_ACTION_MOVE | LNV_DRAG_ACTION_LINK,
+                                                  LNV_DRAG_ACTION_COPY), LNV_DRAG_ACTION_MOVE);
+    LNV_CHECK_EQ_U64(lnv_drag_xdnd_choose_action_(LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_LINK,
+                                                  LNV_DRAG_ACTION_LINK), LNV_DRAG_ACTION_LINK);
+    LNV_CHECK_EQ_U64(lnv_drag_xdnd_choose_action_(LNV_DRAG_ACTION_LINK, LNV_DRAG_ACTION_MOVE),
+                     LNV_DRAG_ACTION_LINK);
+    LNV_CHECK_EQ_U64(lnv_drag_xdnd_choose_action_(0u, LNV_DRAG_ACTION_COPY), LNV_DRAG_ACTION_NONE);
+
+    /* 3. Concurrent reader copy-under-lock racing with unbind + payload free. */
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    pl = (LnvDragPayload_ *)lnv_alloc(&tr.iface, sizeof(LnvDragPayload_), LNV_ALIGNOF(LnvDragPayload_));
+    LNV_REQUIRE(pl != NULL);
+    memset(pl, 0, sizeof(*pl));
+    pl->allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+    pl->text_bytes = 6u;
+    pl->text_utf8 = (char *)lnv_alloc(&tr.iface, 6u, 1u);
+    LNV_REQUIRE(pl->text_utf8 != NULL);
+    memcpy(pl->text_utf8, "hello", 6u);
+    pl->file_count = 1u;
+    pl->file_paths = (char **)lnv_alloc_array(&tr.iface, 1u, sizeof(char *), LNV_ALIGNOF(char *));
+    pl->file_path_bytes = (size_t *)lnv_alloc_array(&tr.iface, 1u, sizeof(size_t), LNV_ALIGNOF(size_t));
+    LNV_REQUIRE(pl->file_paths != NULL && pl->file_path_bytes != NULL);
+    pl->file_path_bytes[0] = strlen(posix_paths[0]) + 1u;
+    pl->file_paths[0] = (char *)lnv_alloc(&tr.iface, pl->file_path_bytes[0], 1u);
+    LNV_REQUIRE(pl->file_paths[0] != NULL);
+    memcpy(pl->file_paths[0], posix_paths[0], pl->file_path_bytes[0]);
+    pl->mime_count = 1u;
+    pl->mimes = (LnvDragMimeItem_ *)lnv_alloc_array(&tr.iface, 1u,
+                                                    sizeof(LnvDragMimeItem_), LNV_ALIGNOF(LnvDragMimeItem_));
+    LNV_REQUIRE(pl->mimes != NULL);
+    memset(pl->mimes, 0, sizeof(LnvDragMimeItem_));
+    strcpy(pl->mimes[0].canon_mime, "application/x-race");
+    pl->mimes[0].size = 4u;
+    pl->mimes[0].data = (uint8_t *)lnv_alloc(&tr.iface, 4u, 1u);
+    LNV_REQUIRE(pl->mimes[0].data != NULL);
+    pl->mimes[0].data[0] = 0xAAu;
+    pl->mimes[0].data[1] = 0x00u;
+    pl->mimes[0].data[2] = 0xBBu;
+    pl->mimes[0].data[3] = 0xCCu;
+
+    shell = lnv_drag_shell_create_(42ull, pl, 777u);
+    LNV_REQUIRE(shell != NULL);
+    memset(&race, 0, sizeof(race));
+    race.shell = shell;
+    lnv_atomic_store_u32(&race.stop, 0u, LNV_ORDER_RELAXED);
+    for (i = 0u; i < 4u; ++i) {
+        LNV_REQUIRE(lnv_thread_create(NULL, shell_race_reader_, &race, "drag_reader", &threads[i]) == LNV_OK);
+    }
+    lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    lnv_drag_shell_unbind_(shell);
+    lnv_drag_payload_free_(&tr.iface, pl);
+    lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    lnv_atomic_store_u32(&race.stop, 1u, LNV_ORDER_RELEASE);
+    for (i = 0u; i < 4u; ++i) lnv_thread_join(threads[i]);
+
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&race.bad_reads, LNV_ORDER_RELAXED), 0u);
+    LNV_CHECK(lnv_atomic_load_u32(&race.ok_reads, LNV_ORDER_RELAXED) > 0u);
+    LNV_CHECK(lnv_atomic_load_u32(&race.null_reads, LNV_ORDER_RELAXED) > 0u);
+    LNV_CHECK(!lnv_drag_shell_copy_format_malloc_(shell, "UTF8_STRING", &out_b, &out_n));
+
+    /* 4. Single-delivery pending completion slot (first writer wins). */
+    LNV_CHECK(lnv_drag_shell_set_pending_complete_(shell, LNV_DRAG_ACTION_COPY, LNV_OK, true, &wake_out));
+    LNV_CHECK_EQ_U64(wake_out, 0u); /* cleared by unbind */
+    LNV_CHECK(!lnv_drag_shell_set_pending_complete_(shell, LNV_DRAG_ACTION_NONE, LNV_ERR_IO, false, &wake_out));
+    LNV_CHECK(lnv_drag_shell_take_pending_complete_(shell, &got_id, &got_act, &got_res, &got_acc));
+    LNV_CHECK_EQ_U64(got_id, 42ull);
+    LNV_CHECK_EQ_U64(got_act, LNV_DRAG_ACTION_COPY);
+    LNV_CHECK_EQ_INT(got_res, LNV_OK);
+    LNV_CHECK(got_acc);
+    LNV_CHECK(!lnv_drag_shell_take_pending_complete_(shell, &got_id, &got_act, &got_res, &got_acc));
+
+    lnv_drag_shell_release_(shell);
+    lnv_tracking_allocator_stats(&tr, &ast);
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+static LnvResult mock_host_fail_start_drag_(void *user, uint32_t window_id, const LnvDragDesc *desc, uint64_t drag_id)
+{
+    LNV_UNUSED(user); LNV_UNUSED(window_id); LNV_UNUSED(desc); LNV_UNUSED(drag_id);
+    return LNV_ERR_PRECONDITION;
+}
+
+static void test_host_drag_pointer_cancel_and_suppress_release(void)
+{
+    LnvTrackingAllocator tr;
+    LnvAllocStats ast;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvPlatformWindow *w = NULL;
+    LnvDragDesc dd = lnv_drag_desc_default();
+    LnvEvent ev;
+    uint64_t did = 0ull;
+    uint32_t wid;
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    /* 1. Failed start_drag must NOT emit POINTER_CANCEL or suppress POINTER_UP. */
+    hs = lnv_platform_host_services_init();
+    hs.start_drag = mock_host_fail_start_drag_;
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)(uintptr_t)1u;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    wid = lnv_platform_window_id(w);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.window_id = wid;
+    ev.u.pointer.pointer_id = 7ull;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+    ev.u.pointer.x = 42.0f;
+    ev.u.pointer.y = 24.0f;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK(lnv_platform_poll_event(p, &ev) && ev.type == LNV_EVENT_POINTER_DOWN);
+
+    dd.text_utf8 = "fail";
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_PRECONDITION);
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.window_id = wid;
+    ev.u.pointer.pointer_id = 7ull;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK(lnv_platform_poll_event(p, &ev) && ev.type == LNV_EVENT_POINTER_UP);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+
+    /* 2. Successful start_drag emits POINTER_CANCEL, drops ALL stale POINTER_UPs until next POINTER_DOWN. */
+    memset(&g_mock_drag_, 0, sizeof(g_mock_drag_));
+    hs = lnv_platform_host_services_init();
+    hs.start_drag = mock_host_start_drag_;
+    hs.cancel_drag = mock_host_cancel_drag_;
+    pd = lnv_platform_desc_default();
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    wid = lnv_platform_window_id(w);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.window_id = wid;
+    ev.u.pointer.pointer_id = 7ull;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+    ev.u.pointer.x = 55.0f;
+    ev.u.pointer.y = 33.0f;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK(lnv_platform_poll_event(p, &ev) && ev.type == LNV_EVENT_POINTER_DOWN);
+
+    dd.text_utf8 = "ok";
+    LNV_CHECK_OK(lnv_platform_start_drag(p, w, &dd, &did));
+    LNV_REQUIRE(lnv_platform_poll_event(p, &ev));
+    LNV_CHECK_EQ_INT(ev.type, LNV_EVENT_POINTER_CANCEL);
+    LNV_CHECK_EQ_U64(ev.window_id, wid);
+    LNV_CHECK_EQ_U64(ev.u.pointer.pointer_id, 7ull);
+    LNV_CHECK_EQ_U64(ev.u.pointer.button, LNV_BUTTON_LEFT);
+    LNV_CHECK(ev.u.pointer.x == 55.0f);
+    LNV_CHECK(ev.u.pointer.y == 33.0f);
+
+    /* First and second stale LEFT releases (SDL + OS synthesis) are both dropped. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.window_id = wid;
+    ev.u.pointer.pointer_id = 7ull;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+
+    /* Next real LEFT press clears suppression so its release arrives normally. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.window_id = wid;
+    ev.u.pointer.pointer_id = 7ull;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.u.pointer.buttons = 0u;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK(lnv_platform_poll_event(p, &ev) && ev.type == LNV_EVENT_POINTER_DOWN);
+    LNV_CHECK(lnv_platform_poll_event(p, &ev) && ev.type == LNV_EVENT_POINTER_UP);
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &ast);
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 typedef struct MockAppMenuState_ {
     uint64_t set_calls;
     uint64_t last_epoch;
@@ -5265,6 +5566,10 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.tray_validation_atomic_and_lifecycle", test_host_tray_validation_atomic_and_lifecycle},
     {"platform.host.outgoing_dnd_validation_lifecycle_and_cancel",
      test_host_outgoing_dnd_validation_lifecycle_and_cancel},
+    {"platform.host.drag_uri_list_and_shell_concurrency",
+     test_host_drag_uri_list_and_shell_concurrency},
+    {"platform.host.drag_pointer_cancel_and_suppress_release",
+     test_host_drag_pointer_cancel_and_suppress_release},
     {"platform.host.app_menu_validation_epoch_and_state",
      test_host_app_menu_validation_epoch_and_state},
     {"platform.host.android_ime_codec_and_diff", test_host_android_ime_codec_and_diff},

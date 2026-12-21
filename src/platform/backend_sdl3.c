@@ -71,6 +71,7 @@ typedef struct LnvSdl_ {
     float pen_pressure;
     uint32_t detach_fail_mask_for_test;
     void *sys_prefs_state;
+    void *drag_state;                  /* Cocoa / X11 / Wayland outgoing drag state */
     void *app_menu_state;
     LnvSystemPrefs last_sys_prefs;
     bool has_last_sys_prefs;
@@ -703,11 +704,22 @@ static void lnv_sdl_destroy(LnvPlatform *p)
     /* Destroy only our private HWND_MESSAGE clipboard owner; NEVER clear the OS clipboard (KI-404). */
     lnv_win32_clipboard_destroy_(p);
 #elif defined(__APPLE__)
+    lnv_cocoa_drag_destroy_(p, s->drag_state);
+    s->drag_state = NULL;
     lnv_cocoa_app_menu_destroy_(p, s->app_menu_state);
     s->app_menu_state = NULL;
     lnv_cocoa_system_prefs_destroy_(p, s->sys_prefs_state);
     s->sys_prefs_state = NULL;
 #elif defined(__linux__) && !defined(__ANDROID__)
+    {
+        const char *drv = SDL_GetCurrentVideoDriver();
+        if (drv != NULL && strcmp(drv, "x11") == 0) {
+            lnv_x11_drag_destroy_(p, s->drag_state);
+        } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
+            lnv_wayland_drag_destroy_(p, s->drag_state);
+        }
+        s->drag_state = NULL;
+    }
     lnv_linux_system_prefs_destroy_(p, s->sys_prefs_state);
     s->sys_prefs_state = NULL;
 #endif
@@ -751,35 +763,75 @@ static void lnv_sdl_caps(const LnvPlatform *p, LnvPlatformCaps *out)
     out->fullscreen = true;
 }
 
+static void lnv_sdl_pump_drag_and_prefs_(LnvPlatform *p)
+{
+    LnvSdl_ *s = lnv_sdl_(p);
+    bool dirty = false;
+#if defined(_WIN32)
+    dirty = lnv_win32_system_prefs_take_dirty_(s->sys_prefs_state);
+#elif defined(__APPLE__)
+    lnv_cocoa_app_menu_end_pump_(s->app_menu_state);
+    lnv_cocoa_drag_pump_(p, s->drag_state);
+    dirty = lnv_cocoa_system_prefs_take_dirty_(s->sys_prefs_state);
+#elif defined(__linux__) && !defined(__ANDROID__)
+    {
+        const char *drv = SDL_GetCurrentVideoDriver();
+        if (drv != NULL && strcmp(drv, "x11") == 0) {
+            lnv_x11_drag_pump_(p, s->drag_state);
+        } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
+            lnv_wayland_drag_pump_(p, s->drag_state);
+        }
+    }
+    dirty = lnv_linux_system_prefs_take_dirty_(s->sys_prefs_state);
+#endif
+    if (dirty) {
+        lnv_sdl_check_system_prefs_changed_(p);
+    }
+}
+
+static bool lnv_sdl_drag_needs_short_wait_(const LnvPlatform *p)
+{
+    if (p->active_drag_id != 0ull) return true;
+#if defined(__linux__) && !defined(__ANDROID__)
+    {
+        const char *drv = SDL_GetCurrentVideoDriver();
+        if (drv != NULL && strcmp(drv, "wayland") == 0) {
+            return lnv_wayland_drag_has_pending_work_(lnv_sdl_const_(p)->drag_state);
+        }
+    }
+#endif
+    return false;
+}
+
 static void lnv_sdl_pump(LnvPlatform *p, int64_t timeout_ns)
 {
     SDL_Event e;
+    bool has_deadline = (timeout_ns > 0);
+    int64_t deadline = has_deadline ? (lnv_time_now_ns() + timeout_ns) : 0;
     if (timeout_ns != 0 && lnv_platform_queue_empty_(p)) {
-        Sint32 ms = -1;
-        if (timeout_ns > 0) {
-            int64_t m = timeout_ns / 1000000 + (timeout_ns % 1000000 != 0);   /* round up without overflow */
-            ms = m > INT_MAX ? INT_MAX : (Sint32)m;
+        for (;;) {
+            Sint32 ms = -1;
+            bool short_wait = lnv_sdl_drag_needs_short_wait_(p);
+            if (has_deadline) {
+                int64_t rem = deadline - lnv_time_now_ns();
+                if (rem <= 0) break;
+                {
+                    int64_t m = rem / 1000000 + (rem % 1000000 != 0);
+                    ms = m > INT_MAX ? INT_MAX : (Sint32)m;
+                }
+            }
+            if (short_wait && (ms < 0 || ms > 20)) ms = 20;
+            if (SDL_WaitEventTimeout(&e, ms)) lnv_sdl_translate_(p, &e);
+            while (SDL_PollEvent(&e)) lnv_sdl_translate_(p, &e);
+            lnv_sdl_pump_drag_and_prefs_(p);
+            if (!lnv_platform_queue_empty_(p) || p->woken) break;
+            if (!short_wait) break;
+            if (has_deadline && lnv_time_now_ns() >= deadline) break;
         }
-        if (SDL_WaitEventTimeout(&e, ms)) lnv_sdl_translate_(p, &e);
+        return;
     }
     while (SDL_PollEvent(&e)) lnv_sdl_translate_(p, &e);
-    {
-        LnvSdl_ *s = lnv_sdl_(p);
-        bool dirty = false;
-#if defined(__APPLE__)
-        lnv_cocoa_app_menu_end_pump_(s->app_menu_state);
-#endif
-#if defined(_WIN32)
-        dirty = lnv_win32_system_prefs_take_dirty_(s->sys_prefs_state);
-#elif defined(__APPLE__)
-        dirty = lnv_cocoa_system_prefs_take_dirty_(s->sys_prefs_state);
-#elif defined(__linux__) && !defined(__ANDROID__)
-        dirty = lnv_linux_system_prefs_take_dirty_(s->sys_prefs_state);
-#endif
-        if (dirty) {
-            lnv_sdl_check_system_prefs_changed_(p);
-        }
-    }
+    lnv_sdl_pump_drag_and_prefs_(p);
 }
 
 static void lnv_sdl_wake(LnvPlatform *p)
@@ -2034,6 +2086,19 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     out->multi_window = true;
 #if defined(_WIN32)
     out->outgoing_dnd = !is_headless;
+#elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    out->outgoing_dnd = !is_headless && lnv_sdl_const_(p)->drag_state != NULL;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    {
+        const char *drv = SDL_GetCurrentVideoDriver();
+        if (!is_headless && drv != NULL && strcmp(drv, "x11") == 0) {
+            out->outgoing_dnd = lnv_x11_drag_supported_(lnv_sdl_const_(p)->drag_state);
+        } else if (!is_headless && drv != NULL && strcmp(drv, "wayland") == 0) {
+            out->outgoing_dnd = lnv_wayland_drag_supported_(lnv_sdl_const_(p)->drag_state);
+        } else {
+            out->outgoing_dnd = false;
+        }
+    }
 #else
     out->outgoing_dnd = false;
 #endif
@@ -2669,6 +2734,57 @@ static LnvResult lnv_sdl_tray_set_menu(LnvPlatform *p, LnvPlatformTray *tray,
     return LNV_OK;
 }
 
+#if !defined(_WIN32) && defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+static LnvResult lnv_sdl_cocoa_start_drag_wrap_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
+                                                LnvDragPayload_ *payload, bool *out_is_sync)
+{
+    return lnv_cocoa_start_drag_(p, lnv_sdl_(p)->drag_state, src, drag_id, payload, out_is_sync);
+}
+static LnvResult lnv_sdl_cocoa_cancel_drag_wrap_(LnvPlatform *p, uint64_t drag_id)
+{
+    return lnv_cocoa_cancel_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
+}
+static void lnv_sdl_cocoa_cleanup_drag_wrap_(LnvPlatform *p, uint64_t drag_id)
+{
+    lnv_cocoa_cleanup_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
+}
+#elif defined(__linux__) && !defined(__ANDROID__)
+static LnvResult lnv_sdl_linux_start_drag_wrap_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
+                                                LnvDragPayload_ *payload, bool *out_is_sync)
+{
+    const char *drv = SDL_GetCurrentVideoDriver();
+    if (drv != NULL && strcmp(drv, "x11") == 0) {
+        return lnv_x11_start_drag_(p, lnv_sdl_(p)->drag_state, src, drag_id, payload, out_is_sync);
+    }
+    if (drv != NULL && strcmp(drv, "wayland") == 0) {
+        return lnv_wayland_start_drag_(p, lnv_sdl_(p)->drag_state, src, drag_id, payload, out_is_sync);
+    }
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_start_drag: unsupported SDL3 video driver '%s'",
+                              drv != NULL ? drv : "");
+}
+static LnvResult lnv_sdl_linux_cancel_drag_wrap_(LnvPlatform *p, uint64_t drag_id)
+{
+    const char *drv = SDL_GetCurrentVideoDriver();
+    if (drv != NULL && strcmp(drv, "x11") == 0) {
+        return lnv_x11_cancel_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
+    }
+    if (drv != NULL && strcmp(drv, "wayland") == 0) {
+        return lnv_wayland_cancel_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
+    }
+    return LNV_ERR_UNSUPPORTED;
+}
+static void lnv_sdl_linux_cleanup_drag_wrap_(LnvPlatform *p, uint64_t drag_id)
+{
+    const char *drv = SDL_GetCurrentVideoDriver();
+    if (drv != NULL && strcmp(drv, "x11") == 0) {
+        lnv_x11_cleanup_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
+    } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
+        lnv_wayland_cleanup_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
+    }
+}
+#endif
+
 #if defined(__APPLE__)
 static LnvResult lnv_sdl_set_app_menu(LnvPlatform *p, const LnvAppMenuItem *top_menus, uint32_t count,
                                       const LnvAppMenuMirror_ *new_mirror, uint64_t next_epoch)
@@ -2751,8 +2867,16 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_win32_start_drag_,
     lnv_win32_cancel_drag_,
     lnv_win32_cleanup_drag_,
+#elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    lnv_sdl_cocoa_start_drag_wrap_,
+    lnv_sdl_cocoa_cancel_drag_wrap_,
+    lnv_sdl_cocoa_cleanup_drag_wrap_,
+#elif defined(__linux__) && !defined(__ANDROID__)
+    lnv_sdl_linux_start_drag_wrap_,
+    lnv_sdl_linux_cancel_drag_wrap_,
+    lnv_sdl_linux_cleanup_drag_wrap_,
 #else
-    NULL,   /* start_drag: non-Win32 backends not implemented yet */
+    NULL,   /* start_drag: unsupported platform */
     NULL,   /* cancel_drag */
     NULL,   /* cleanup_drag */
 #endif
@@ -2823,9 +2947,20 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
         s->sys_prefs_state = lnv_win32_system_prefs_init_(p, false);
 #elif defined(__APPLE__)
         s->sys_prefs_state = lnv_cocoa_system_prefs_init_(p, first);
+#  if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+        s->drag_state = lnv_cocoa_drag_init_(p, first);
+#  endif
         s->app_menu_state = lnv_cocoa_app_menu_init_(p);
 #elif defined(__linux__) && !defined(__ANDROID__)
         s->sys_prefs_state = lnv_linux_system_prefs_init_(p);
+        {
+            const char *drv = SDL_GetCurrentVideoDriver();
+            if (drv != NULL && strcmp(drv, "x11") == 0) {
+                s->drag_state = lnv_x11_drag_init_(p, first);
+            } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
+                s->drag_state = lnv_wayland_drag_init_(p, first);
+            }
+        }
 #endif
     }
     (void)lnv_sdl_system_prefs(p, &s->last_sys_prefs);
@@ -2855,3 +2990,10 @@ void *lnv_sdl_tray_handle_for_test_(const LnvPlatformTray *t)
 {
     return t != NULL ? t->backend : NULL;
 }
+
+#if defined(__linux__) && !defined(__ANDROID__)
+void *lnv_sdl_drag_state_for_test_(const LnvPlatform *p)
+{
+    return (p != NULL && p->kind == LNV_PLATFORM_BACKEND_SDL3) ? lnv_sdl_const_(p)->drag_state : NULL;
+}
+#endif
