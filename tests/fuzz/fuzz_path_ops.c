@@ -354,8 +354,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     na = fz_collect_segs_(&da, sa, 256u, true);
     nb = fz_collect_segs_(&db, sb, 256u, true);
 
-    /* 1. Boolean oracle: invariants + EVEN_ODD == NONZERO + reference coverage. */
-    if (lnv_path_boolean(&fa.iface, &da, ar, &db, br, op, 0.25f, &out) == LNV_OK) {
+    /* 1. Boolean oracle: small fuzz inputs must return LNV_OK (never spurious LIMIT_EXCEEDED). */
+    if (lnv_path_boolean(&fa.iface, &da, ar, &db, br, op, 0.25f, &out) != LNV_OK) abort();
+    {
         double edge_pad = (has_curves_a || has_curves_b) ? 3.0 : 1.5;
         fz_check_output_invariants_(&out, so, &no, 512u, &rng);
         if (no < 512u && na < 256u && nb < 256u) {
@@ -379,7 +380,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     /* 2. Offset distance oracle. */
     off_dist = (float)((int)(data[0] % 25u) - 12);
     off_join = (LnvStrokeJoin)(data[1] % 3u);
-    if (lnv_path_offset(&fa.iface, &da, ar, off_dist, off_join, 4.0f, 0.25f, &out) == LNV_OK) {
+    if (lnv_path_offset(&fa.iface, &da, ar, off_dist, off_join, 4.0f, 0.25f, &out) != LNV_OK) abort();
+    {
         double ad = fabs((double)off_dist);
         double max_out = (off_join == LNV_STROKE_JOIN_MITER) ? (ad * 4.0) : ad;
         double pad = has_curves_a ? 2.0 : 1.0;
@@ -417,7 +419,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     sd.cap = (LnvStrokeCap)(data[4] % 3u);
     sd.join = (LnvStrokeJoin)(data[5] % 3u);
     sd.miter_limit = 4.0f;
-    if (lnv_path_stroke_to_outline(&fa.iface, &da, &sd, &out) == LNV_OK) {
+    if (lnv_path_stroke_to_outline(&fa.iface, &da, &sd, &out) != LNV_OK) abort();
+    {
         double hw = 0.5 * (double)sd.width;
         double max_reach = (sd.join == LNV_STROKE_JOIN_MITER) ? (hw * 4.0) : (hw * 1.42);
         double pad = has_curves_a ? 2.0 : 1.0;
@@ -437,9 +440,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 double d = fz_min_dist_(sa, na, px, py);
                 double dv = fz_min_vertex_dist_(sa, na, px, py);
                 bool away_from_bevel = (sd.join == LNV_STROKE_JOIN_ROUND) || (dv > hw + pad);
+                bool away_from_open_butt = closed_a || (sd.cap != LNV_STROKE_CAP_BUTT) || (dv > hw + pad);
                 bool in_out = fz_inside_(so, no, LNV_FILL_NONZERO, px, py);
                 if (fz_min_dist_(so, no, px, py) < 1.0) continue;
-                if (closed_a && away_from_bevel && (has_len || sd.cap != LNV_STROKE_CAP_BUTT) && d < hw - pad) {
+                if (away_from_bevel && away_from_open_butt &&
+                    (has_len || sd.cap != LNV_STROKE_CAP_BUTT) && d < hw - pad) {
                     if (!in_out) abort();
                 } else if (d > max_reach + pad) {
                     if (in_out) abort();
@@ -448,12 +453,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
     }
 
-    (void)lnv_path_simplify(&fa.iface, &da, (float)(data[6] % 8u), &out);
-    if (lnv_path_measure_create(&fa.iface, &da, 0.25f, &m) == LNV_OK && m != NULL) {
+    if (lnv_path_simplify(&fa.iface, &da, (float)(data[6] % 8u), &out) != LNV_OK) abort();
+    if (lnv_path_measure_create(&fa.iface, &da, 0.25f, &m) != LNV_OK || m == NULL) abort();
+    {
         LnvPathSample samp;
         float len = lnv_path_measure_length(m);
-        (void)lnv_path_measure_sample(m, len * 0.5f, &samp);
-        (void)lnv_path_measure_segment(m, 0.0f, len * 0.75f, false, &out);
+        if (lnv_path_measure_sample(m, len * 0.5f, &samp) != LNV_OK) abort();
+        if (lnv_path_measure_segment(m, 0.0f, len * 0.75f, false, &out) != LNV_OK) abort();
         lnv_path_measure_destroy(m);
     }
     lnv_path_owned_free(&out);
