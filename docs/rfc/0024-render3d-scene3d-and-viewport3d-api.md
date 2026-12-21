@@ -474,7 +474,7 @@ LNV_API LnvResult lnv_r3d_particles_burst(LnvRender3D *r3d, LnvR3dParticleSystem
 LNV_API void      lnv_r3d_particles_destroy(LnvRender3D *r3d, LnvR3dParticleSystem ps);
 ```
 
-当设备具备 `LNV_GPU_FEATURE_COMPUTE && LNV_GPU_FEATURE_STORAGE_BUFFERS` 且 `prefer_gpu_compute == true` 时走计算着色器模拟 + 实例化公告牌绘制（上限为 `LnvR3dCaps::max_particles_gpu`，最高 `262,144`）；无计算能力的设备（如 GLES 3.0）或 `prefer_gpu_compute == false` 时透明回退至 CPU 步进 + 实例化上传绘制（上限为 `LnvR3dCaps::max_particles_cpu`，默认 `16,384`），`lnv_r3d_particles_create` 收到超出当前路径上限的 `max_particles` 时返回 `LNV_ERR_LIMIT_EXCEEDED`。两条路径**效果等价，上限按 `LnvR3dCaps`**。
+当设备具备 `LNV_GPU_FEATURE_COMPUTE && LNV_GPU_FEATURE_STORAGE_BUFFERS` 且 `prefer_gpu_compute == true` 时走计算着色器模拟 + 实例化公告牌绘制（上限为 `LnvR3dCaps::max_particles_gpu`，最高 `262,144`）；无计算能力的设备（如 GLES 3.0）或 `prefer_gpu_compute == false` 时透明回退至 CPU 步进 + 实例化上传绘制（上限为 `LnvR3dCaps::max_particles_cpu`，默认 `16,384`），`lnv_r3d_particles_create` 收到超出当前路径上限的 `max_particles` 时返回 `LNV_ERR_LIMIT_EXCEEDED`。两条路径**效果等价，上限按 `LnvR3dCaps`**：CPU 与 GPU 共用相同的按槽位整数哈希随机数（每帧有粒子生成时种子推进一次），且 GPU 路径按"生成之后又经过的 `dt`"最多分 8 组记录新粒子批次（`burst → step`、`step → burst`、`emit_rate`、`burst → step → burst → step` 均与 CPU 顺序一致）；若同一帧内调用 `step()` 超过 7 次导致超过 8 组，最早的两组会合并并取较大 `dt_after`，此时新粒子的同帧积分仅为近似；此外当 `gravity != 0` 且同一帧内多次调用 `step()` 时，GPU 会把各组累加后的 `dt_after` 合并为单次半隐式欧拉积分（与 CPU 分步积分相差 `g·dt1·dt2` 量级，每帧单次 `step()` 时完全一致）（KI-298）。
 
 ### 2.7 3D 自定义着色器契约（`include/lunivect/shaders/render3d_custom.hlsli`，Phase 6f）
 

@@ -400,18 +400,60 @@ LnvResult lnv_r3d_pp_record_aa_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, LnvG
 
 /* ==== 3D Particle System (Dual Path: GPU Compute & CPU Fallback) ============================== */
 
+static void r3d_part_record_spawn_gpu_(LnvR3dParticleSystem_ *ps, uint32_t count)
+{
+    uint32_t room, add;
+    if (count == 0u) return;
+    /* Saturating add avoids uint32 wraparound on huge burst counts (31#11). */
+    room = (ps->desc.max_particles > ps->pending_spawn)
+               ? (ps->desc.max_particles - ps->pending_spawn)
+               : 0u;
+    add = (count < room) ? count : room;
+    if (add == 0u) return;
+
+    if (ps->spawn_batch_count > 0u &&
+        ps->spawn_batches[ps->spawn_batch_count - 1u].dt_after == 0.0f) {
+        ps->spawn_batches[ps->spawn_batch_count - 1u].count += add;
+    } else if (ps->spawn_batch_count < LNV_R3D_PART_MAX_SPAWN_BATCHES) {
+        ps->spawn_batches[ps->spawn_batch_count].count = add;
+        ps->spawn_batches[ps->spawn_batch_count].dt_after = 0.0f;
+        ps->spawn_batch_count++;
+    } else {
+        /* More than 8 batches in one frame (>7 step() calls): merge the oldest two using max dt_after. */
+        uint32_t i;
+        ps->spawn_batches[0].count += ps->spawn_batches[1].count;
+        if (ps->spawn_batches[1].dt_after > ps->spawn_batches[0].dt_after) {
+            ps->spawn_batches[0].dt_after = ps->spawn_batches[1].dt_after;
+        }
+        for (i = 2u; i < LNV_R3D_PART_MAX_SPAWN_BATCHES; ++i) {
+            ps->spawn_batches[i - 1u] = ps->spawn_batches[i];
+        }
+        ps->spawn_batches[LNV_R3D_PART_MAX_SPAWN_BATCHES - 1u].count = add;
+        ps->spawn_batches[LNV_R3D_PART_MAX_SPAWN_BATCHES - 1u].dt_after = 0.0f;
+    }
+    ps->pending_spawn += add;
+}
+
 static void r3d_part_spawn_cpu_(LnvR3dParticleSystem_ *ps, uint32_t count)
 {
-    uint32_t i;
+    uint32_t i, seed;
     const LnvR3dParticleDesc *d = &ps->desc;
+    if (count == 0u) return;
     if (count > d->max_particles) count = d->max_particles;
+    /* Advance rng_state once per frame of spawns and hash per slot to match cs_particle_step exactly. */
+    if (!ps->cpu_spawn_seeded) {
+        ps->rng_state = r3d_hash_u32_(ps->rng_state + 1u);
+        ps->cpu_spawn_seeded = true;
+    }
+    seed = ps->rng_state & 0x00ffffffu;
     for (i = 0u; i < count; ++i) {
         uint32_t slot = ps->spawn_cursor % d->max_particles;
         LnvR3dParticleRec_ *p = &ps->cpu_recs[slot];
-        float rx = r3d_rand01_(&ps->rng_state);
-        float ry = r3d_rand01_(&ps->rng_state);
-        float rz = r3d_rand01_(&ps->rng_state);
-        float rl = r3d_rand01_(&ps->rng_state);
+        uint32_t rng = r3d_hash_u32_(slot ^ (seed * 1664525u + 1013904223u));
+        float rx = r3d_rand01_(&rng);
+        float ry = r3d_rand01_(&rng);
+        float rz = r3d_rand01_(&rng);
+        float rl = r3d_rand01_(&rng);
         float life = r3d_lerpf_(d->lifetime_min, d->lifetime_max, rl);
         ps->spawn_cursor = (slot + 1u) % d->max_particles;
 
@@ -425,7 +467,7 @@ static void r3d_part_spawn_cpu_(LnvR3dParticleSystem_ *ps, uint32_t count)
         p->color[2] = d->color_start.b;
         p->color[3] = d->color_start.a;
         p->size_seed[0] = d->size_start;
-        p->size_seed[1] = (float)(ps->rng_state & 0xffffu);
+        p->size_seed[1] = (float)(rng & 0xffffu);
         p->size_seed[2] = 0.0f;
         p->size_seed[3] = 0.0f;
     }
@@ -585,9 +627,12 @@ LnvResult lnv_r3d_particles_step(LnvRender3D *r3d, LnvR3dParticleSystem ps_handl
     }
 
     if (ps->use_gpu_compute) {
+        uint32_t bi;
         ps->pending_dt += dt_sec;
-        ps->pending_spawn += to_spawn;
-        if (ps->pending_spawn > ps->desc.max_particles) ps->pending_spawn = ps->desc.max_particles;
+        for (bi = 0u; bi < ps->spawn_batch_count; ++bi) {
+            ps->spawn_batches[bi].dt_after += dt_sec;
+        }
+        if (to_spawn > 0u) r3d_part_record_spawn_gpu_(ps, to_spawn);
         return LNV_OK;
     } else {
         uint32_t i;
@@ -632,11 +677,7 @@ LnvResult lnv_r3d_particles_burst(LnvRender3D *r3d, LnvR3dParticleSystem ps_hand
     }
     if (count == 0u) return LNV_OK;
     if (ps->use_gpu_compute) {
-        /* Saturating add avoids uint32 wraparound on huge burst counts (31#11). */
-        uint32_t room = (ps->desc.max_particles > ps->pending_spawn)
-                            ? (ps->desc.max_particles - ps->pending_spawn)
-                            : 0u;
-        ps->pending_spawn += (count < room) ? count : room;
+        r3d_part_record_spawn_gpu_(ps, count);
     } else {
         r3d_part_spawn_cpu_(ps, count);
     }
@@ -687,7 +728,9 @@ LnvResult lnv_r3d_particles_dispatch_pending_(LnvRender3D *r3d, LnvGpuCommandBuf
             pass_open = true;
         }
 
-        ps->rng_state = r3d_hash_u32_(ps->rng_state + 1u);
+        if (ps->pending_spawn > 0u) {
+            ps->rng_state = r3d_hash_u32_(ps->rng_state + 1u);
+        }
         memset(&ubo, 0, sizeof(ubo));
         ubo.pstep0[0] = ps->pending_dt;
         ubo.pstep0[1] = (float)ps->desc.max_particles;
@@ -698,6 +741,7 @@ LnvResult lnv_r3d_particles_dispatch_pending_(LnvRender3D *r3d, LnvGpuCommandBuf
         ubo.pstep1[2] = ps->desc.lifetime_max;
         ubo.pstep1[3] = ps->desc.size_start;
         ubo.pstep2[0] = ps->desc.size_end;
+        ubo.pstep2[1] = (float)ps->spawn_batch_count;
         ubo.pgravity[0] = ps->desc.gravity.x;
         ubo.pgravity[1] = ps->desc.gravity.y;
         ubo.pgravity[2] = ps->desc.gravity.z;
@@ -715,10 +759,19 @@ LnvResult lnv_r3d_particles_dispatch_pending_(LnvRender3D *r3d, LnvGpuCommandBuf
         ubo.pcol_end[1] = ps->desc.color_end.g;
         ubo.pcol_end[2] = ps->desc.color_end.b;
         ubo.pcol_end[3] = ps->desc.color_end.a;
+        {
+            uint32_t cum = 0u, bi;
+            for (bi = 0u; bi < ps->spawn_batch_count && bi < LNV_R3D_PART_MAX_SPAWN_BATCHES; ++bi) {
+                cum += ps->spawn_batches[bi].count;
+                ubo.pbatch_end[bi] = (float)cum;
+                ubo.pbatch_dt[bi] = ps->spawn_batches[bi].dt_after;
+            }
+        }
 
         ps->spawn_cursor = (ps->spawn_cursor + ps->pending_spawn) % ps->desc.max_particles;
         ps->pending_dt = 0.0f;
         ps->pending_spawn = 0u;
+        ps->spawn_batch_count = 0u;
 
         lnv_gpu_cmd_push_uniforms(cmd, 0u, 0u, &ubo, (uint32_t)sizeof(ubo));
         memset(&bg1, 0, sizeof(bg1));
@@ -809,7 +862,7 @@ LnvResult lnv_r3d_particles_record_draws_(LnvRender3D *r3d, LnvGpuCommandBuffer 
 
     for (i = 0u; i < frame->particle_draws.count; ++i) {
         const LnvR3dPartDrawItem_ *it = LNV_VEC_AT(&frame->particle_draws, LnvR3dPartDrawItem_, i);
-        const LnvR3dParticleSystem_ *ps = (const LnvR3dParticleSystem_ *)lnv_handle_table_get(&r3d->particles, it->ps_id);
+        LnvR3dParticleSystem_ *ps = (LnvR3dParticleSystem_ *)lnv_handle_table_get(&r3d->particles, it->ps_id);
         LnvR3dPartPipeKey_ pk;
         LnvGpuPipeline pipe = {0};
         LnvR3dPartDrawUbo_ dubo;
@@ -863,6 +916,7 @@ LnvResult lnv_r3d_particles_record_draws_(LnvRender3D *r3d, LnvGpuCommandBuffer 
             LnvR3dPartBatchUbo_ batch;
             uint32_t batch_n = 0u;
             uint32_t p_idx;
+            ps->cpu_spawn_seeded = false;
             /* Zero-initialize so tail uploads never read uninitialized stack bytes (31#14). */
             memset(&batch, 0, sizeof(batch));
             for (p_idx = 0u; p_idx < ps->desc.max_particles; ++p_idx) {
