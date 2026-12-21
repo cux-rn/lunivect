@@ -1447,7 +1447,8 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
         }
         if (r != LNV_OK) goto prep_fail;
         prep[i].prop_id = pid;
-        if (!lnv_ui_widget_has_property(inst->ui, in->widget_class, pid)) {
+        if ((prep[i].pinfo.flags & (LNV_PROP_INHERITS | LNV_PROP_ATTACHED)) == 0u &&
+            !lnv_ui_widget_has_property(inst->ui, in->widget_class, pid)) {
             snprintf(dmsg, sizeof(dmsg),
                      "property '%s' not applicable to widget; skipped (RFC-0015 §4.3)", pname);
             layout_emit_prop_diag_(inst, in->ui_node, pid, LNV_ERR_INVALID_ARGUMENT, dmsg);

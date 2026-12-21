@@ -3727,8 +3727,31 @@ static void test_ki1065_inapplicable_bind_skipped(void)
     LNV_REQUIRE(!lnv_node_is_null(t));
     LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_TEXT, &v));
     LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 7u && memcmp(v.u.str.ptr, "updated", 7u) == 0);
-
     lnv_layout_instance_destroy(inst);
+
+    /* Attached properties (e.g. SplitView.size/minSize) apply to any child node (RFC-0011 §4.2). */
+    {
+        static const char k_att[] =
+            "--! lnvl 1\n"
+            "{ SplitView; id = \"sv\";\n"
+            "  { Column; id = \"left\"; [\"SplitView.size\"] = 180; [\"SplitView.minSize\"] = 100; };\n"
+            "  { Column; id = \"right\"; [\"SplitView.size\"] = \"fill\"; };\n"
+            "}\n";
+        LnvLayoutDoc *d_att = ki299_load_doc_(ctx, k_att, NULL, "ki1065_attached");
+        LnvPropId pid_sz = 0u;
+        LNV_REQUIRE(d_att != NULL);
+        LNV_REQUIRE(lnv_ui_find_property(ui, "SplitView.size", &pid_sz) == LNV_OK);
+        ds.count = 0u;
+        LNV_REQUIRE(lnv_layout_instantiate(ui, d_att, &idesc, &inst) == LNV_OK);
+        LNV_CHECK_EQ_U64(ds.count, 0u);
+        t = lnv_ui_find(ui, (LnvNode){0}, "sv/left");
+        LNV_REQUIRE(!lnv_node_is_null(t));
+        LNV_CHECK_OK(lnv_node_get(ui, t, pid_sz, &v));
+        LNV_CHECK(v.type == LNV_VALUE_LENGTH && v.u.length.value == 180.0f);
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(d_att);
+    }
+
     lnv_layout_doc_release(d_ot);
     lnv_layout_doc_release(d_tw);
     lnv_layout_doc_release(d_ow);
