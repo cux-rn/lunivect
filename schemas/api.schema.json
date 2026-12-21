@@ -6507,6 +6507,7 @@
         "lunivect/gpu.h",
         "lunivect/gpu_d3d11.h",
         "lunivect/gpu_d3d12.h",
+        "lunivect/gpu_gles3.h",
         "lunivect/gpu_metal.h",
         "lunivect/gpu_vulkan.h"
       ],
@@ -7040,6 +7041,30 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_gpu_device_import_gles3",
+          "header": "lunivect/gpu_gles3.h",
+          "signature": "LNV_API LnvResult lnv_gpu_device_import_gles3(LnvContext *ctx, const LnvGpuGles3Import *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_gpu_device_restore_gles3",
+          "header": "lunivect/gpu_gles3.h",
+          "signature": "LNV_API LnvResult lnv_gpu_device_restore_gles3(LnvGpuDevice *device, const LnvGpuGles3Import *import);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_gpu_texture_import_gles3",
+          "header": "lunivect/gpu_gles3.h",
+          "signature": "LNV_API LnvResult lnv_gpu_texture_import_gles3(LnvGpuDevice *device, const LnvGpuGles3TextureImport *import, LnvGpuTexture *out_texture);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_gpu_texture_import_gles3_fbo",
+          "header": "lunivect/gpu_gles3.h",
+          "signature": "LNV_API LnvResult lnv_gpu_texture_import_gles3_fbo(LnvGpuDevice *device, const LnvGpuGles3FboImport *import, LnvGpuTexture *out_texture);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_gpu_device_import_metal",
           "header": "lunivect/gpu_metal.h",
           "signature": "LNV_API LnvResult lnv_gpu_device_import_metal(LnvContext *ctx, const LnvGpuMetalImport *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
@@ -7563,6 +7588,31 @@
         {
           "name": "LnvGpuD3D12TexturePlaneImport",
           "header": "lunivect/gpu_d3d12.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGpuGles3ImportFlags",
+          "header": "lunivect/gpu_gles3.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGpuGles3GetProcAddress",
+          "header": "lunivect/gpu_gles3.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGpuGles3Import",
+          "header": "lunivect/gpu_gles3.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGpuGles3TextureImport",
+          "header": "lunivect/gpu_gles3.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGpuGles3FboImport",
+          "header": "lunivect/gpu_gles3.h",
           "stability": "experimental"
         },
         {
@@ -9049,6 +9099,12 @@
           "header": "lunivect/gpu_d3d11.h",
           "value": "0x1u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_GLES3_IMPORT_ASSUME_DIRTY",
+          "header": "lunivect/gpu_gles3.h",
+          "value": "0x1u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_GPU_VULKAN_IMPORT_DYNAMIC_RENDERING",

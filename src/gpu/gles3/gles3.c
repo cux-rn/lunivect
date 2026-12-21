@@ -7,6 +7,7 @@
  * buffer/texture copies, and per-frame glFenceSync completion tracking.
  */
 #include "../common/gpu_internal.h"
+#include "lunivect/gpu_gles3.h"
 #include "gles3_gl_defs.h"
 
 #include <stdio.h>
@@ -45,6 +46,9 @@ typedef struct Gles3Texture_ {
     LnvGLenum target;          /* GL_TEXTURE_2D / 2D_ARRAY / CUBE_MAP, or GL_RENDERBUFFER for MSAA */
     bool is_rbo;
     bool is_default_fb;        /* true for swapchain backbuffer (FBO 0) */
+    bool is_imported;          /* true for host-owned texture or FBO (never deleted by Lunivect) */
+    bool is_host_fbo;          /* true for host-owned FBO wrapper (color-only, write-only) */
+    bool y_up;                 /* true for GL bottom-left origin; false for top-down */
     Gles3Swapchain_ *swapchain;
     LnvGpuTextureDesc desc;
     Gles3Fmt_ fmt;
@@ -208,13 +212,100 @@ typedef struct Gles3StateCache_ {
     LnvGLfloat ndc_fix[4];
 } Gles3StateCache_;
 
+typedef struct Gles3SavedTexUnit_ {
+    LnvGLint tex_2d;
+    LnvGLint tex_2d_array;
+    LnvGLint tex_cube;
+    LnvGLint tex_cube_array;
+    LnvGLint sampler;
+} Gles3SavedTexUnit_;
+
+typedef struct Gles3SavedUboSlot_ {
+    LnvGLint buf;
+    LnvGLint64 start;
+    LnvGLint64 size;
+} Gles3SavedUboSlot_;
+
+typedef struct Gles3SavedGlState_ {
+    bool active;
+    bool is_execute;
+    LnvGLint vao;
+    LnvGLint program;
+    LnvGLint draw_fbo;
+    LnvGLint read_fbo;
+    LnvGLint array_buf;
+    LnvGLint elem_buf;
+    LnvGLint pack_buf;
+    LnvGLint unpack_buf;
+    LnvGLint copy_read_buf;
+    LnvGLint copy_write_buf;
+    LnvGLint ubo_buf;
+
+    LnvGLint viewport[4];
+    LnvGLfloat depth_range[2];
+    LnvGLboolean scissor_test;
+    LnvGLint scissor_box[4];
+    LnvGLboolean blend;
+    LnvGLint blend_src_rgb;
+    LnvGLint blend_dst_rgb;
+    LnvGLint blend_src_a;
+    LnvGLint blend_dst_a;
+    LnvGLint blend_eq_rgb;
+    LnvGLint blend_eq_a;
+    LnvGLfloat blend_color[4];
+    LnvGLboolean color_mask[4];
+    bool has_ind_blend;
+    uint32_t ind_blend_count;
+    LnvGLboolean ind_blend_en[LNV_GPU_MAX_COLOR_TARGETS];
+    LnvGLboolean ind_cmask[LNV_GPU_MAX_COLOR_TARGETS][4];
+    LnvGLint ind_src_rgb[LNV_GPU_MAX_COLOR_TARGETS];
+    LnvGLint ind_dst_rgb[LNV_GPU_MAX_COLOR_TARGETS];
+    LnvGLint ind_src_a[LNV_GPU_MAX_COLOR_TARGETS];
+    LnvGLint ind_dst_a[LNV_GPU_MAX_COLOR_TARGETS];
+    LnvGLint ind_eq_rgb[LNV_GPU_MAX_COLOR_TARGETS];
+    LnvGLint ind_eq_a[LNV_GPU_MAX_COLOR_TARGETS];
+    LnvGLboolean cull_face;
+    LnvGLint cull_mode;
+    LnvGLint front_face;
+    LnvGLboolean depth_test;
+    LnvGLint depth_func;
+    LnvGLboolean depth_mask;
+    LnvGLboolean poly_offset_fill;
+    LnvGLfloat poly_offset_factor;
+    LnvGLfloat poly_offset_units;
+    LnvGLboolean stencil_test;
+    LnvGLint st_f_func, st_f_ref, st_f_rmask, st_f_fail, st_f_dpfail, st_f_dppass, st_f_wmask;
+    LnvGLint st_b_func, st_b_ref, st_b_rmask, st_b_fail, st_b_dpfail, st_b_dppass, st_b_wmask;
+    LnvGLboolean fb_srgb;
+    LnvGLboolean cube_seamless;
+    bool has_clip_control;
+    LnvGLint clip_origin;
+    LnvGLint clip_depth_mode;
+
+    LnvGLint active_texture;
+    uint32_t saved_tex_mask;
+    Gles3SavedTexUnit_ tex_units[LNV_GLES3_MAX_COMBINED_SAMPLERS];
+    uint32_t saved_ubo_mask;
+    Gles3SavedUboSlot_ ubos[LNV_GLES3_MAX_UBO_BINDINGS];
+
+    LnvGLint pack_align, pack_row_len, pack_skip_rows, pack_skip_pixels;
+    LnvGLint unpack_align, unpack_row_len, unpack_skip_rows, unpack_skip_pixels;
+} Gles3SavedGlState_;
+
 typedef struct Gles3Device_ {
     LnvContext *ctx;
     const LnvAllocator *alloc;
+    LnvGpuDevice *owner_dev;
     uint32_t create_flags;
     LnvNativeSurfaceKind compat_kind;
     void *compat_display;
     bool is_embedded;
+    bool assume_dirty;
+    bool is_lost;
+    bool in_restore;
+    LnvGpuGles3GetProcAddress embed_get_proc;
+    void *embed_get_proc_user;
+    Gles3SavedGlState_ *active_saved_state;
     LnvGlPlatformCtx_ *plat_ctx;
     LnvGlProcs_ gl;
     LnvGlProbe_ probe;
@@ -233,6 +324,8 @@ typedef struct Gles3Device_ {
     /* Active render-pass state */
     bool in_pass;
     bool pass_is_default_fb;
+    bool pass_is_host_fbo;
+    bool pass_y_up;
     Gles3Swapchain_ *pass_swapchain;
     uint32_t pass_width;
     uint32_t pass_height;
@@ -614,9 +707,334 @@ static void gles3_sc_bind_buffer_(Gles3Device_ *d, LnvGLenum target, LnvGLuint i
     d->gl.BindBuffer(target, id);
 }
 
+static bool gles3_is_lost_(const Gles3Device_ *d)
+{
+    if (d == NULL || d->is_lost) return true;
+    if (d->owner_dev != NULL && d->owner_dev->lost && !d->in_restore) return true;
+    return false;
+}
+
+static void gles3_embed_save_tex_unit_(Gles3Device_ *d, uint32_t unit)
+{
+    Gles3SavedGlState_ *s = d->active_saved_state;
+    Gles3SavedTexUnit_ *u;
+    if (s == NULL || unit >= LNV_GLES3_MAX_COMBINED_SAMPLERS) return;
+    if ((s->saved_tex_mask & (1u << unit)) != 0u) return;
+    s->saved_tex_mask |= (1u << unit);
+    u = &s->tex_units[unit];
+    d->gl.ActiveTexture(LNV_GL_TEXTURE0 + (LnvGLenum)unit);
+    d->scache.active_tex_valid = true;
+    d->scache.active_tex = unit;
+    d->gl.GetIntegerv(LNV_GL_TEXTURE_BINDING_2D, &u->tex_2d);
+    d->gl.GetIntegerv(LNV_GL_TEXTURE_BINDING_2D_ARRAY, &u->tex_2d_array);
+    d->gl.GetIntegerv(LNV_GL_TEXTURE_BINDING_CUBE_MAP, &u->tex_cube);
+    if (d->probe.has_cube_array) {
+        d->gl.GetIntegerv(LNV_GL_TEXTURE_BINDING_CUBE_MAP_ARRAY, &u->tex_cube_array);
+    }
+    d->gl.GetIntegerv(LNV_GL_SAMPLER_BINDING, &u->sampler);
+}
+
+static void gles3_embed_save_ubo_slot_(Gles3Device_ *d, uint32_t gl_point)
+{
+    Gles3SavedGlState_ *s = d->active_saved_state;
+    Gles3SavedUboSlot_ *u;
+    if (s == NULL || gl_point >= LNV_GLES3_MAX_UBO_BINDINGS) return;
+    if ((s->saved_ubo_mask & (1u << gl_point)) != 0u) return;
+    s->saved_ubo_mask |= (1u << gl_point);
+    u = &s->ubos[gl_point];
+    d->gl.GetIntegeri_v(LNV_GL_UNIFORM_BUFFER_BINDING, (LnvGLuint)gl_point, &u->buf);
+    d->gl.GetInteger64i_v(LNV_GL_UNIFORM_BUFFER_START, (LnvGLuint)gl_point, &u->start);
+    d->gl.GetInteger64i_v(LNV_GL_UNIFORM_BUFFER_SIZE, (LnvGLuint)gl_point, &u->size);
+}
+
+static void gles3_embed_drain_host_errors_(Gles3Device_ *d, const char *where)
+{
+#ifndef NDEBUG
+    int i;
+    if (!d->is_embedded || gles3_is_lost_(d) || d->gl.GetError == NULL) return;
+    for (i = 0; i < 16; ++i) {
+        LnvGLenum e = d->gl.GetError();
+        if (e == LNV_GL_NO_ERROR) break;
+        LNV_LOG_WARNF(d->ctx, "gpu", "GLES3 embed (%s): drained pre-existing host GL error 0x%x",
+                      where, (unsigned)e);
+    }
+#else
+    LNV_UNUSED(d);
+    LNV_UNUSED(where);
+#endif
+}
+
+static void gles3_embed_check_new_errors_(Gles3Device_ *d, const char *where)
+{
+#ifndef NDEBUG
+    int i;
+    if (!d->is_embedded || gles3_is_lost_(d) || d->gl.GetError == NULL) return;
+    for (i = 0; i < 16; ++i) {
+        LnvGLenum e = d->gl.GetError();
+        if (e == LNV_GL_NO_ERROR) break;
+        LNV_LOG_WARNF(d->ctx, "gpu", "GLES3 embed (%s): GL error 0x%x after Lunivect call",
+                      where, (unsigned)e);
+    }
+#else
+    LNV_UNUSED(d);
+    LNV_UNUSED(where);
+#endif
+}
+
+static bool gles3_embed_enter_(Gles3Device_ *d, Gles3SavedGlState_ *s, bool is_execute, const char *where)
+{
+    uint32_t i;
+    memset(s, 0, sizeof(*s));
+    if (!d->is_embedded || gles3_is_lost_(d)) return false;
+    gles3_sc_invalidate_all_(d);
+    gles3_embed_drain_host_errors_(d, where);
+    if (d->assume_dirty || d->active_saved_state != NULL) {
+        if (is_execute) {
+            if (!d->probe.is_es) d->gl.Enable(LNV_GL_TEXTURE_CUBE_MAP_SEAMLESS);
+            if (d->probe.has_clip_control && d->gl.ClipControl != NULL) {
+                d->gl.ClipControl(LNV_GL_LOWER_LEFT, LNV_GL_ZERO_TO_ONE);
+            }
+        }
+        return false;
+    }
+
+    s->active = true;
+    s->is_execute = is_execute;
+    d->gl.GetIntegerv(LNV_GL_VERTEX_ARRAY_BINDING, &s->vao);
+    d->gl.GetIntegerv(LNV_GL_CURRENT_PROGRAM, &s->program);
+    d->gl.GetIntegerv(LNV_GL_DRAW_FRAMEBUFFER_BINDING, &s->draw_fbo);
+    d->gl.GetIntegerv(LNV_GL_READ_FRAMEBUFFER_BINDING, &s->read_fbo);
+    d->gl.GetIntegerv(LNV_GL_ARRAY_BUFFER_BINDING, &s->array_buf);
+    if (s->vao != 0) {
+        d->gl.GetIntegerv(LNV_GL_ELEMENT_ARRAY_BUFFER_BINDING, &s->elem_buf);
+    }
+    d->gl.GetIntegerv(LNV_GL_PIXEL_PACK_BUFFER_BINDING, &s->pack_buf);
+    d->gl.GetIntegerv(LNV_GL_PIXEL_UNPACK_BUFFER_BINDING, &s->unpack_buf);
+    d->gl.GetIntegerv(LNV_GL_COPY_READ_BUFFER_BINDING, &s->copy_read_buf);
+    d->gl.GetIntegerv(LNV_GL_COPY_WRITE_BUFFER_BINDING, &s->copy_write_buf);
+    d->gl.GetIntegerv(LNV_GL_UNIFORM_BUFFER_BINDING, &s->ubo_buf);
+    d->gl.GetIntegerv(LNV_GL_ACTIVE_TEXTURE, &s->active_texture);
+
+    d->gl.GetIntegerv(LNV_GL_PACK_ALIGNMENT, &s->pack_align);
+    d->gl.GetIntegerv(LNV_GL_PACK_ROW_LENGTH, &s->pack_row_len);
+    d->gl.GetIntegerv(LNV_GL_PACK_SKIP_ROWS, &s->pack_skip_rows);
+    d->gl.GetIntegerv(LNV_GL_PACK_SKIP_PIXELS, &s->pack_skip_pixels);
+    d->gl.GetIntegerv(LNV_GL_UNPACK_ALIGNMENT, &s->unpack_align);
+    d->gl.GetIntegerv(LNV_GL_UNPACK_ROW_LENGTH, &s->unpack_row_len);
+    d->gl.GetIntegerv(LNV_GL_UNPACK_SKIP_ROWS, &s->unpack_skip_rows);
+    d->gl.GetIntegerv(LNV_GL_UNPACK_SKIP_PIXELS, &s->unpack_skip_pixels);
+
+    if (is_execute) {
+        d->gl.GetIntegerv(LNV_GL_VIEWPORT, s->viewport);
+        d->gl.GetFloatv(LNV_GL_DEPTH_RANGE, s->depth_range);
+        s->scissor_test = d->gl.IsEnabled(LNV_GL_SCISSOR_TEST);
+        d->gl.GetIntegerv(LNV_GL_SCISSOR_BOX, s->scissor_box);
+        s->blend = d->gl.IsEnabled(LNV_GL_BLEND);
+        d->gl.GetIntegerv(LNV_GL_BLEND_SRC_RGB, &s->blend_src_rgb);
+        d->gl.GetIntegerv(LNV_GL_BLEND_DST_RGB, &s->blend_dst_rgb);
+        d->gl.GetIntegerv(LNV_GL_BLEND_SRC_ALPHA, &s->blend_src_a);
+        d->gl.GetIntegerv(LNV_GL_BLEND_DST_ALPHA, &s->blend_dst_a);
+        d->gl.GetIntegerv(LNV_GL_BLEND_EQUATION_RGB, &s->blend_eq_rgb);
+        d->gl.GetIntegerv(LNV_GL_BLEND_EQUATION_ALPHA, &s->blend_eq_a);
+        d->gl.GetFloatv(LNV_GL_BLEND_COLOR, s->blend_color);
+        d->gl.GetBooleanv(LNV_GL_COLOR_WRITEMASK, s->color_mask);
+
+        if (d->probe.has_independent_blend && d->gl.IsEnabledi != NULL &&
+            d->gl.GetBooleani_v != NULL && d->gl.BlendFuncSeparatei != NULL &&
+            d->gl.BlendEquationSeparatei != NULL && d->gl.ColorMaski != NULL &&
+            d->gl.Enablei != NULL && d->gl.Disablei != NULL) {
+            uint32_t cnt = d->probe.max_draw_buffers < LNV_GPU_MAX_COLOR_TARGETS
+                               ? d->probe.max_draw_buffers
+                               : LNV_GPU_MAX_COLOR_TARGETS;
+            s->has_ind_blend = true;
+            s->ind_blend_count = cnt;
+            for (i = 0u; i < cnt; ++i) {
+                s->ind_blend_en[i] = d->gl.IsEnabledi(LNV_GL_BLEND, i);
+                d->gl.GetBooleani_v(LNV_GL_COLOR_WRITEMASK, i, s->ind_cmask[i]);
+                d->gl.GetIntegeri_v(LNV_GL_BLEND_SRC_RGB, i, &s->ind_src_rgb[i]);
+                d->gl.GetIntegeri_v(LNV_GL_BLEND_DST_RGB, i, &s->ind_dst_rgb[i]);
+                d->gl.GetIntegeri_v(LNV_GL_BLEND_SRC_ALPHA, i, &s->ind_src_a[i]);
+                d->gl.GetIntegeri_v(LNV_GL_BLEND_DST_ALPHA, i, &s->ind_dst_a[i]);
+                d->gl.GetIntegeri_v(LNV_GL_BLEND_EQUATION_RGB, i, &s->ind_eq_rgb[i]);
+                d->gl.GetIntegeri_v(LNV_GL_BLEND_EQUATION_ALPHA, i, &s->ind_eq_a[i]);
+            }
+        }
+
+        s->cull_face = d->gl.IsEnabled(LNV_GL_CULL_FACE);
+        d->gl.GetIntegerv(LNV_GL_CULL_FACE_MODE, &s->cull_mode);
+        d->gl.GetIntegerv(LNV_GL_FRONT_FACE, &s->front_face);
+        s->depth_test = d->gl.IsEnabled(LNV_GL_DEPTH_TEST);
+        d->gl.GetIntegerv(LNV_GL_DEPTH_FUNC, &s->depth_func);
+        d->gl.GetBooleanv(LNV_GL_DEPTH_WRITEMASK, &s->depth_mask);
+        s->poly_offset_fill = d->gl.IsEnabled(LNV_GL_POLYGON_OFFSET_FILL);
+        d->gl.GetFloatv(LNV_GL_POLYGON_OFFSET_FACTOR, &s->poly_offset_factor);
+        d->gl.GetFloatv(LNV_GL_POLYGON_OFFSET_UNITS, &s->poly_offset_units);
+
+        s->stencil_test = d->gl.IsEnabled(LNV_GL_STENCIL_TEST);
+        d->gl.GetIntegerv(LNV_GL_STENCIL_FUNC, &s->st_f_func);
+        d->gl.GetIntegerv(LNV_GL_STENCIL_REF, &s->st_f_ref);
+        d->gl.GetIntegerv(LNV_GL_STENCIL_VALUE_MASK, &s->st_f_rmask);
+        d->gl.GetIntegerv(LNV_GL_STENCIL_FAIL, &s->st_f_fail);
+        d->gl.GetIntegerv(LNV_GL_STENCIL_PASS_DEPTH_FAIL, &s->st_f_dpfail);
+        d->gl.GetIntegerv(LNV_GL_STENCIL_PASS_DEPTH_PASS, &s->st_f_dppass);
+        d->gl.GetIntegerv(LNV_GL_STENCIL_WRITEMASK, &s->st_f_wmask);
+        d->gl.GetIntegerv(LNV_GL_STENCIL_BACK_FUNC, &s->st_b_func);
+        d->gl.GetIntegerv(LNV_GL_STENCIL_BACK_REF, &s->st_b_ref);
+        d->gl.GetIntegerv(LNV_GL_STENCIL_BACK_VALUE_MASK, &s->st_b_rmask);
+        d->gl.GetIntegerv(LNV_GL_STENCIL_BACK_FAIL, &s->st_b_fail);
+        d->gl.GetIntegerv(LNV_GL_STENCIL_BACK_PASS_DEPTH_FAIL, &s->st_b_dpfail);
+        d->gl.GetIntegerv(LNV_GL_STENCIL_BACK_PASS_DEPTH_PASS, &s->st_b_dppass);
+        d->gl.GetIntegerv(LNV_GL_STENCIL_BACK_WRITEMASK, &s->st_b_wmask);
+
+        if (!d->probe.is_es) {
+            s->fb_srgb = d->gl.IsEnabled(LNV_GL_FRAMEBUFFER_SRGB);
+            s->cube_seamless = d->gl.IsEnabled(LNV_GL_TEXTURE_CUBE_MAP_SEAMLESS);
+            d->gl.Enable(LNV_GL_TEXTURE_CUBE_MAP_SEAMLESS);
+        }
+        if (d->probe.has_clip_control && d->gl.ClipControl != NULL) {
+            s->has_clip_control = true;
+            d->gl.GetIntegerv(LNV_GL_CLIP_ORIGIN, &s->clip_origin);
+            d->gl.GetIntegerv(LNV_GL_CLIP_DEPTH_MODE, &s->clip_depth_mode);
+            d->gl.ClipControl(LNV_GL_LOWER_LEFT, LNV_GL_ZERO_TO_ONE);
+        }
+    }
+
+    d->active_saved_state = s;
+    return true;
+}
+
+static void gles3_embed_leave_(Gles3Device_ *d, Gles3SavedGlState_ *s, bool owns_save, const char *where)
+{
+    uint32_t i;
+    if (!d->is_embedded || gles3_is_lost_(d)) {
+        if (owns_save) d->active_saved_state = NULL;
+        return;
+    }
+    if (owns_save && s->active) {
+        d->active_saved_state = NULL;
+
+        for (i = 0u; i < LNV_GLES3_MAX_COMBINED_SAMPLERS; ++i) {
+            if ((s->saved_tex_mask & (1u << i)) != 0u) {
+                const Gles3SavedTexUnit_ *u = &s->tex_units[i];
+                d->gl.ActiveTexture(LNV_GL_TEXTURE0 + (LnvGLenum)i);
+                d->gl.BindTexture(LNV_GL_TEXTURE_2D, (LnvGLuint)u->tex_2d);
+                d->gl.BindTexture(LNV_GL_TEXTURE_2D_ARRAY, (LnvGLuint)u->tex_2d_array);
+                d->gl.BindTexture(LNV_GL_TEXTURE_CUBE_MAP, (LnvGLuint)u->tex_cube);
+                if (d->probe.has_cube_array) {
+                    d->gl.BindTexture(LNV_GL_TEXTURE_CUBE_MAP_ARRAY, (LnvGLuint)u->tex_cube_array);
+                }
+                d->gl.BindSampler((LnvGLuint)i, (LnvGLuint)u->sampler);
+            }
+        }
+        d->gl.ActiveTexture((LnvGLenum)s->active_texture);
+
+        for (i = 0u; i < LNV_GLES3_MAX_UBO_BINDINGS; ++i) {
+            if ((s->saved_ubo_mask & (1u << i)) != 0u) {
+                const Gles3SavedUboSlot_ *u = &s->ubos[i];
+                if (u->buf != 0 && u->size > 0) {
+                    d->gl.BindBufferRange(LNV_GL_UNIFORM_BUFFER, (LnvGLuint)i, (LnvGLuint)u->buf,
+                                          (LnvGLintptr)u->start, (LnvGLsizeiptr)u->size);
+                } else {
+                    d->gl.BindBufferBase(LNV_GL_UNIFORM_BUFFER, (LnvGLuint)i, (LnvGLuint)u->buf);
+                }
+            }
+        }
+        d->gl.BindBuffer(LNV_GL_UNIFORM_BUFFER, (LnvGLuint)s->ubo_buf);
+        d->gl.BindBuffer(LNV_GL_ARRAY_BUFFER, (LnvGLuint)s->array_buf);
+        d->gl.BindBuffer(LNV_GL_PIXEL_PACK_BUFFER, (LnvGLuint)s->pack_buf);
+        d->gl.BindBuffer(LNV_GL_PIXEL_UNPACK_BUFFER, (LnvGLuint)s->unpack_buf);
+        d->gl.BindBuffer(LNV_GL_COPY_READ_BUFFER, (LnvGLuint)s->copy_read_buf);
+        d->gl.BindBuffer(LNV_GL_COPY_WRITE_BUFFER, (LnvGLuint)s->copy_write_buf);
+        d->gl.BindFramebuffer(LNV_GL_DRAW_FRAMEBUFFER, (LnvGLuint)s->draw_fbo);
+        d->gl.BindFramebuffer(LNV_GL_READ_FRAMEBUFFER, (LnvGLuint)s->read_fbo);
+        d->gl.UseProgram((LnvGLuint)s->program);
+        d->gl.BindVertexArray((LnvGLuint)s->vao);
+        if (s->vao != 0) {
+            d->gl.BindBuffer(LNV_GL_ELEMENT_ARRAY_BUFFER, (LnvGLuint)s->elem_buf);
+        }
+
+        d->gl.PixelStorei(LNV_GL_PACK_ALIGNMENT, s->pack_align);
+        d->gl.PixelStorei(LNV_GL_PACK_ROW_LENGTH, s->pack_row_len);
+        d->gl.PixelStorei(LNV_GL_PACK_SKIP_ROWS, s->pack_skip_rows);
+        d->gl.PixelStorei(LNV_GL_PACK_SKIP_PIXELS, s->pack_skip_pixels);
+        d->gl.PixelStorei(LNV_GL_UNPACK_ALIGNMENT, s->unpack_align);
+        d->gl.PixelStorei(LNV_GL_UNPACK_ROW_LENGTH, s->unpack_row_len);
+        d->gl.PixelStorei(LNV_GL_UNPACK_SKIP_ROWS, s->unpack_skip_rows);
+        d->gl.PixelStorei(LNV_GL_UNPACK_SKIP_PIXELS, s->unpack_skip_pixels);
+
+        if (s->is_execute) {
+            d->gl.Viewport(s->viewport[0], s->viewport[1], s->viewport[2], s->viewport[3]);
+            if (d->gl.DepthRangef != NULL) {
+                d->gl.DepthRangef(s->depth_range[0], s->depth_range[1]);
+            } else if (d->gl.DepthRange != NULL) {
+                d->gl.DepthRange((double)s->depth_range[0], (double)s->depth_range[1]);
+            }
+            if (s->scissor_test) d->gl.Enable(LNV_GL_SCISSOR_TEST);
+            else d->gl.Disable(LNV_GL_SCISSOR_TEST);
+            d->gl.Scissor(s->scissor_box[0], s->scissor_box[1], s->scissor_box[2], s->scissor_box[3]);
+
+            d->gl.BlendColor(s->blend_color[0], s->blend_color[1], s->blend_color[2], s->blend_color[3]);
+            if (s->blend) d->gl.Enable(LNV_GL_BLEND);
+            else d->gl.Disable(LNV_GL_BLEND);
+            d->gl.BlendFuncSeparate((LnvGLenum)s->blend_src_rgb, (LnvGLenum)s->blend_dst_rgb,
+                                    (LnvGLenum)s->blend_src_a, (LnvGLenum)s->blend_dst_a);
+            d->gl.BlendEquationSeparate((LnvGLenum)s->blend_eq_rgb, (LnvGLenum)s->blend_eq_a);
+            d->gl.ColorMask(s->color_mask[0], s->color_mask[1], s->color_mask[2], s->color_mask[3]);
+            if (s->has_ind_blend) {
+                for (i = 0u; i < s->ind_blend_count; ++i) {
+                    if (s->ind_blend_en[i]) d->gl.Enablei(LNV_GL_BLEND, i);
+                    else d->gl.Disablei(LNV_GL_BLEND, i);
+                    d->gl.ColorMaski(i, s->ind_cmask[i][0], s->ind_cmask[i][1],
+                                     s->ind_cmask[i][2], s->ind_cmask[i][3]);
+                    d->gl.BlendFuncSeparatei(i, (LnvGLenum)s->ind_src_rgb[i], (LnvGLenum)s->ind_dst_rgb[i],
+                                             (LnvGLenum)s->ind_src_a[i], (LnvGLenum)s->ind_dst_a[i]);
+                    d->gl.BlendEquationSeparatei(i, (LnvGLenum)s->ind_eq_rgb[i], (LnvGLenum)s->ind_eq_a[i]);
+                }
+            }
+
+            if (s->cull_face) d->gl.Enable(LNV_GL_CULL_FACE);
+            else d->gl.Disable(LNV_GL_CULL_FACE);
+            d->gl.CullFace((LnvGLenum)s->cull_mode);
+            d->gl.FrontFace((LnvGLenum)s->front_face);
+
+            if (s->depth_test) d->gl.Enable(LNV_GL_DEPTH_TEST);
+            else d->gl.Disable(LNV_GL_DEPTH_TEST);
+            d->gl.DepthFunc((LnvGLenum)s->depth_func);
+            d->gl.DepthMask(s->depth_mask);
+            if (s->poly_offset_fill) d->gl.Enable(LNV_GL_POLYGON_OFFSET_FILL);
+            else d->gl.Disable(LNV_GL_POLYGON_OFFSET_FILL);
+            d->gl.PolygonOffset(s->poly_offset_factor, s->poly_offset_units);
+
+            if (s->stencil_test) d->gl.Enable(LNV_GL_STENCIL_TEST);
+            else d->gl.Disable(LNV_GL_STENCIL_TEST);
+            d->gl.StencilFuncSeparate(LNV_GL_FRONT, (LnvGLenum)s->st_f_func, s->st_f_ref, (LnvGLuint)s->st_f_rmask);
+            d->gl.StencilOpSeparate(LNV_GL_FRONT, (LnvGLenum)s->st_f_fail, (LnvGLenum)s->st_f_dpfail,
+                                    (LnvGLenum)s->st_f_dppass);
+            d->gl.StencilMaskSeparate(LNV_GL_FRONT, (LnvGLuint)s->st_f_wmask);
+            d->gl.StencilFuncSeparate(LNV_GL_BACK, (LnvGLenum)s->st_b_func, s->st_b_ref, (LnvGLuint)s->st_b_rmask);
+            d->gl.StencilOpSeparate(LNV_GL_BACK, (LnvGLenum)s->st_b_fail, (LnvGLenum)s->st_b_dpfail,
+                                    (LnvGLenum)s->st_b_dppass);
+            d->gl.StencilMaskSeparate(LNV_GL_BACK, (LnvGLuint)s->st_b_wmask);
+
+            if (!d->probe.is_es) {
+                if (s->fb_srgb) d->gl.Enable(LNV_GL_FRAMEBUFFER_SRGB);
+                else d->gl.Disable(LNV_GL_FRAMEBUFFER_SRGB);
+                if (s->cube_seamless) d->gl.Enable(LNV_GL_TEXTURE_CUBE_MAP_SEAMLESS);
+                else d->gl.Disable(LNV_GL_TEXTURE_CUBE_MAP_SEAMLESS);
+            }
+            if (s->has_clip_control && d->gl.ClipControl != NULL) {
+                d->gl.ClipControl((LnvGLenum)s->clip_origin, (LnvGLenum)s->clip_depth_mode);
+            }
+        }
+        gles3_sc_invalidate_all_(d);
+    }
+    gles3_embed_check_new_errors_(d, where);
+}
+
 static void gles3_sc_bind_ubo_range_(Gles3Device_ *d, uint32_t gl_point, LnvGLuint buf_id,
                                      LnvGLintptr offset, LnvGLsizeiptr range)
 {
+    gles3_embed_save_ubo_slot_(d, gl_point);
     if (gl_point < LNV_GLES3_MAX_UBO_BINDINGS) {
         Gles3UboCache_ *c = &d->scache.ubos[gl_point];
         if (c->valid && c->buf_id == buf_id && c->offset == offset && c->range == range) return;
@@ -642,6 +1060,7 @@ static void gles3_sc_active_texture_(Gles3Device_ *d, uint32_t unit)
 
 static void gles3_sc_bind_texture_(Gles3Device_ *d, uint32_t unit, LnvGLenum target, LnvGLuint id)
 {
+    gles3_embed_save_tex_unit_(d, unit);
     if (unit < LNV_GLES3_MAX_COMBINED_SAMPLERS) {
         Gles3TexUnitCache_ *u = &d->scache.units[unit];
         if (u->tex_valid && u->target == target && u->tex_id == id) {
@@ -667,6 +1086,7 @@ static void gles3_sc_bind_texture_(Gles3Device_ *d, uint32_t unit, LnvGLenum tar
 
 static void gles3_sc_bind_sampler_(Gles3Device_ *d, uint32_t unit, LnvGLuint smp_id)
 {
+    gles3_embed_save_tex_unit_(d, unit);
     if (unit < LNV_GLES3_MAX_COMBINED_SAMPLERS) {
         Gles3TexUnitCache_ *u = &d->scache.units[unit];
         if (u->smp_valid && u->smp_id == smp_id) return;
@@ -782,7 +1202,9 @@ static void gles3_invalidate_fb_(Gles3Device_ *d, LnvGLenum target, LnvGLsizei c
 
 static LnvResult gles3_ensure_current_(Gles3Device_ *d)
 {
-    if (d == NULL || d->plat_ctx == NULL || d->force_make_current_fail_for_test) return LNV_ERR_DEVICE_LOST;
+    if (gles3_is_lost_(d) || d->force_make_current_fail_for_test) return LNV_ERR_DEVICE_LOST;
+    if (d->is_embedded) return LNV_OK;
+    if (d->plat_ctx == NULL) return LNV_ERR_DEVICE_LOST;
     if (d->plat_ctx->is_current != NULL && d->plat_ctx->is_current(d->plat_ctx)) return LNV_OK;
     if (d->plat_ctx->make_current == NULL || !d->plat_ctx->make_current(d->plat_ctx)) {
         return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "GLES3: failed to make GL context current");
@@ -821,6 +1243,10 @@ static void gles3_sc_destroy_backing_(Gles3Device_ *d, Gles3Swapchain_ *sc)
 static void gles3_clear_errors_(Gles3Device_ *d)
 {
     int i;
+    if (gles3_is_lost_(d) || d->gl.GetError == NULL) return;
+#ifndef NDEBUG
+    if (d->is_embedded && d->active_saved_state != NULL) return;
+#endif
     for (i = 0; i < 16 && d->gl.GetError() != LNV_GL_NO_ERROR; ++i) {}
 }
 
@@ -998,7 +1424,10 @@ static LnvResult gles3_buffer_create_(void *self, const LnvGpuBufferDesc *desc, 
 {
     Gles3Device_ *d = (Gles3Device_ *)self;
     Gles3Buffer_ *b;
+    Gles3SavedGlState_ saved;
+    bool owns_save;
     LnvGLenum err;
+    LnvResult r = LNV_OK;
     b = (Gles3Buffer_ *)gles3_zalloc_(d->alloc, sizeof(*b), LNV_ALIGNOF(Gles3Buffer_));
     if (b == NULL) return LNV_ERR_OUT_OF_MEMORY;
 
@@ -1007,19 +1436,18 @@ static LnvResult gles3_buffer_create_(void *self, const LnvGpuBufferDesc *desc, 
     b->memory = desc->memory;
     b->target = gles3_buffer_target_(desc->usage, desc->memory);
 
-    {
-        LnvResult cr = gles3_ensure_current_(d);
-        if (cr != LNV_OK) {
-            lnv_free(d->alloc, b, sizeof(*b), LNV_ALIGNOF(Gles3Buffer_));
-            return cr;
-        }
+    r = gles3_ensure_current_(d);
+    if (r != LNV_OK) {
+        lnv_free(d->alloc, b, sizeof(*b), LNV_ALIGNOF(Gles3Buffer_));
+        return r;
     }
-    if (d->is_embedded) gles3_sc_invalidate_all_(d);
+    owns_save = gles3_embed_enter_(d, &saved, false, "buffer_create");
     gles3_clear_errors_(d);
     d->gl.GenBuffers(1, &b->id);
     if (b->id == 0u) {
         lnv_free(d->alloc, b, sizeof(*b), LNV_ALIGNOF(Gles3Buffer_));
-        return LNV_ERR_OUT_OF_MEMORY;
+        r = LNV_ERR_OUT_OF_MEMORY;
+        goto done;
     }
     gles3_sc_bind_buffer_(d, b->target, b->id);
     d->gl.BufferData(b->target, (LnvGLsizeiptr)desc->byte_size, initial_data, gles3_buffer_usage_(desc->memory));
@@ -1028,18 +1456,24 @@ static LnvResult gles3_buffer_create_(void *self, const LnvGpuBufferDesc *desc, 
     if (err != LNV_GL_NO_ERROR) {
         d->gl.DeleteBuffers(1, &b->id);
         lnv_free(d->alloc, b, sizeof(*b), LNV_ALIGNOF(Gles3Buffer_));
-        return err == LNV_GL_OUT_OF_MEMORY ? LNV_ERR_OUT_OF_MEMORY
-                                           : lnv_context_fail(d->ctx, LNV_ERR_IO, "GLES3 buffer_create GL error 0x%x", err);
+        r = err == LNV_GL_OUT_OF_MEMORY ? LNV_ERR_OUT_OF_MEMORY
+                                        : lnv_context_fail(d->ctx, LNV_ERR_IO, "GLES3 buffer_create GL error 0x%x", err);
+        goto done;
     }
     *out = (LnvGpuNative)(uintptr_t)b;
-    return LNV_OK;
+done:
+    gles3_embed_leave_(d, &saved, owns_save, "buffer_create");
+    return r;
 }
 
 static LnvResult gles3_upload_buffer_create_(void *self, uint64_t size, LnvGpuNative *out, void **out_mapped)
 {
     Gles3Device_ *d = (Gles3Device_ *)self;
     Gles3Buffer_ *b;
+    Gles3SavedGlState_ saved;
+    bool owns_save;
     LnvGLenum err;
+    LnvResult r = LNV_OK;
     if (size > (uint64_t)SIZE_MAX) return LNV_ERR_OUT_OF_MEMORY;
     b = (Gles3Buffer_ *)gles3_zalloc_(d->alloc, sizeof(*b), LNV_ALIGNOF(Gles3Buffer_));
     if (b == NULL) return LNV_ERR_OUT_OF_MEMORY;
@@ -1053,21 +1487,20 @@ static LnvResult gles3_upload_buffer_create_(void *self, uint64_t size, LnvGpuNa
     b->memory = LNV_GPU_MEMORY_UPLOAD;
     b->target = LNV_GL_COPY_READ_BUFFER;
 
-    {
-        LnvResult cr = gles3_ensure_current_(d);
-        if (cr != LNV_OK) {
-            lnv_free(d->alloc, b->cpu_upload, (size_t)b->size, 16u);
-            lnv_free(d->alloc, b, sizeof(*b), LNV_ALIGNOF(Gles3Buffer_));
-            return cr;
-        }
+    r = gles3_ensure_current_(d);
+    if (r != LNV_OK) {
+        lnv_free(d->alloc, b->cpu_upload, (size_t)b->size, 16u);
+        lnv_free(d->alloc, b, sizeof(*b), LNV_ALIGNOF(Gles3Buffer_));
+        return r;
     }
-    if (d->is_embedded) gles3_sc_invalidate_all_(d);
+    owns_save = gles3_embed_enter_(d, &saved, false, "upload_buffer_create");
     gles3_clear_errors_(d);
     d->gl.GenBuffers(1, &b->id);
     if (b->id == 0u) {
         lnv_free(d->alloc, b->cpu_upload, (size_t)b->size, 16u);
         lnv_free(d->alloc, b, sizeof(*b), LNV_ALIGNOF(Gles3Buffer_));
-        return LNV_ERR_OUT_OF_MEMORY;
+        r = LNV_ERR_OUT_OF_MEMORY;
+        goto done;
     }
     d->gl.BindBuffer(LNV_GL_COPY_READ_BUFFER, b->id);
     d->gl.BufferData(LNV_GL_COPY_READ_BUFFER, (LnvGLsizeiptr)size, NULL, LNV_GL_STREAM_DRAW);
@@ -1077,24 +1510,30 @@ static LnvResult gles3_upload_buffer_create_(void *self, uint64_t size, LnvGpuNa
         d->gl.DeleteBuffers(1, &b->id);
         lnv_free(d->alloc, b->cpu_upload, (size_t)b->size, 16u);
         lnv_free(d->alloc, b, sizeof(*b), LNV_ALIGNOF(Gles3Buffer_));
-        return err == LNV_GL_OUT_OF_MEMORY ? LNV_ERR_OUT_OF_MEMORY
-                                           : lnv_context_fail(d->ctx, LNV_ERR_IO, "GLES3 upload_buffer GL error 0x%x", err);
+        r = err == LNV_GL_OUT_OF_MEMORY ? LNV_ERR_OUT_OF_MEMORY
+                                        : lnv_context_fail(d->ctx, LNV_ERR_IO, "GLES3 upload_buffer GL error 0x%x", err);
+        goto done;
     }
     *out = (LnvGpuNative)(uintptr_t)b;
     *out_mapped = b->cpu_upload;
-    return LNV_OK;
+done:
+    gles3_embed_leave_(d, &saved, owns_save, "upload_buffer_create");
+    return r;
 }
 
 static void gles3_upload_flush_(void *self, LnvGpuNative native, uint64_t offset, uint64_t size)
 {
     Gles3Device_ *d = (Gles3Device_ *)self;
     Gles3Buffer_ *b = (Gles3Buffer_ *)(uintptr_t)native;
+    Gles3SavedGlState_ saved;
+    bool owns_save;
     if (b == NULL || b->cpu_upload == NULL || size == 0u) return;
     if (gles3_ensure_current_(d) != LNV_OK) return;
-    if (d->is_embedded) gles3_sc_invalidate_all_(d);
+    owns_save = gles3_embed_enter_(d, &saved, false, "upload_flush");
     d->gl.BindBuffer(LNV_GL_COPY_READ_BUFFER, b->id);
     d->gl.BufferSubData(LNV_GL_COPY_READ_BUFFER, (LnvGLintptr)offset, (LnvGLsizeiptr)size, b->cpu_upload + offset);
     d->gl.BindBuffer(LNV_GL_COPY_READ_BUFFER, 0u);
+    gles3_embed_leave_(d, &saved, owns_save, "upload_flush");
 }
 
 static void gles3_buffer_destroy_(void *self, LnvGpuNative native)
@@ -1103,9 +1542,11 @@ static void gles3_buffer_destroy_(void *self, LnvGpuNative native)
     Gles3Buffer_ *b = (Gles3Buffer_ *)(uintptr_t)native;
     if (b == NULL) return;
     if (b->id != 0u && gles3_ensure_current_(d) == LNV_OK) {
-        if (d->is_embedded) gles3_sc_invalidate_all_(d);
+        Gles3SavedGlState_ saved;
+        bool owns_save = gles3_embed_enter_(d, &saved, false, "buffer_destroy");
         gles3_sc_on_delete_buffer_(d, b->id);
         d->gl.DeleteBuffers(1, &b->id);
+        gles3_embed_leave_(d, &saved, owns_save, "buffer_destroy");
     }
     if (b->cpu_upload != NULL) lnv_free(d->alloc, b->cpu_upload, (size_t)b->size, 16u);
     lnv_free(d->alloc, b, sizeof(*b), LNV_ALIGNOF(Gles3Buffer_));
@@ -1115,18 +1556,19 @@ static LnvResult gles3_buffer_read_(void *self, LnvGpuNative native, uint64_t of
 {
     Gles3Device_ *d = (Gles3Device_ *)self;
     Gles3Buffer_ *b = (Gles3Buffer_ *)(uintptr_t)native;
+    Gles3SavedGlState_ saved;
+    bool owns_save;
     void *mapped;
+    LnvResult r = LNV_OK;
     if (b == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (size == 0u) return LNV_OK;
     if (b->cpu_upload != NULL) {
         memcpy(dst, b->cpu_upload + offset, (size_t)size);
         return LNV_OK;
     }
-    {
-        LnvResult cr = gles3_ensure_current_(d);
-        if (cr != LNV_OK) return cr;
-    }
-    if (d->is_embedded) gles3_sc_invalidate_all_(d);
+    r = gles3_ensure_current_(d);
+    if (r != LNV_OK) return r;
+    owns_save = gles3_embed_enter_(d, &saved, false, "buffer_read");
     gles3_clear_errors_(d);
     d->gl.BindBuffer(LNV_GL_COPY_READ_BUFFER, b->id);
     mapped = d->gl.MapBufferRange(LNV_GL_COPY_READ_BUFFER, (LnvGLintptr)offset, (LnvGLsizeiptr)size,
@@ -1134,12 +1576,15 @@ static LnvResult gles3_buffer_read_(void *self, LnvGpuNative native, uint64_t of
     if (mapped == NULL) {
         LnvGLenum err = gles3_check_err_(d);
         d->gl.BindBuffer(LNV_GL_COPY_READ_BUFFER, 0u);
-        return lnv_context_fail(d->ctx, LNV_ERR_IO, "GLES3 buffer_read MapBufferRange failed (0x%x)", err);
+        r = lnv_context_fail(d->ctx, LNV_ERR_IO, "GLES3 buffer_read MapBufferRange failed (0x%x)", err);
+        goto done;
     }
     memcpy(dst, mapped, (size_t)size);
     (void)d->gl.UnmapBuffer(LNV_GL_COPY_READ_BUFFER);
     d->gl.BindBuffer(LNV_GL_COPY_READ_BUFFER, 0u);
-    return LNV_OK;
+done:
+    gles3_embed_leave_(d, &saved, owns_save, "buffer_read");
+    return r;
 }
 
 /* ==== Textures ================================================================================ */
@@ -1170,8 +1615,8 @@ static void gles3_upload_subimage_(Gles3Device_ *d, const Gles3Texture_ *t, uint
     d->gl.PixelStorei(LNV_GL_UNPACK_ROW_LENGTH, 0);
 }
 
-static LnvResult gles3_texture_create_(void *self, const LnvGpuTextureDesc *desc, const LnvGpuTextureData *initial,
-                                       LnvGpuNative *out)
+static LnvResult gles3_texture_create_impl_(void *self, const LnvGpuTextureDesc *desc,
+                                            const LnvGpuTextureData *initial, LnvGpuNative *out)
 {
     Gles3Device_ *d = (Gles3Device_ *)self;
     Gles3Texture_ *t;
@@ -1294,19 +1739,39 @@ static LnvResult gles3_texture_create_(void *self, const LnvGpuTextureDesc *desc
     return LNV_OK;
 }
 
+static LnvResult gles3_texture_create_(void *self, const LnvGpuTextureDesc *desc, const LnvGpuTextureData *initial,
+                                       LnvGpuNative *out)
+{
+    Gles3Device_ *d = (Gles3Device_ *)self;
+    Gles3SavedGlState_ saved;
+    bool owns_save;
+    LnvResult r = gles3_ensure_current_(d);
+    if (r != LNV_OK) return r;
+    owns_save = gles3_embed_enter_(d, &saved, false, "texture_create");
+    r = gles3_texture_create_impl_(self, desc, initial, out);
+    gles3_embed_leave_(d, &saved, owns_save, "texture_create");
+    return r;
+}
+
 static void gles3_texture_destroy_(void *self, LnvGpuNative native)
 {
     Gles3Device_ *d = (Gles3Device_ *)self;
     Gles3Texture_ *t = (Gles3Texture_ *)(uintptr_t)native;
     if (t == NULL) return;
+    if (t->is_imported) {
+        lnv_free(d->alloc, t, sizeof(*t), LNV_ALIGNOF(Gles3Texture_));
+        return;
+    }
     if (t->id != 0u && gles3_ensure_current_(d) == LNV_OK) {
-        if (d->is_embedded) gles3_sc_invalidate_all_(d);
+        Gles3SavedGlState_ saved;
+        bool owns_save = gles3_embed_enter_(d, &saved, false, "texture_destroy");
         if (t->is_rbo) {
             d->gl.DeleteRenderbuffers(1, &t->id);
         } else {
             gles3_sc_on_delete_texture_(d, t->id);
             d->gl.DeleteTextures(1, &t->id);
         }
+        gles3_embed_leave_(d, &saved, owns_save, "texture_destroy");
     }
     lnv_free(d->alloc, t, sizeof(*t), LNV_ALIGNOF(Gles3Texture_));
 }
@@ -1351,7 +1816,43 @@ static LnvResult gles3_sampler_create_(void *self, const LnvGpuSamplerDesc *desc
             return cr;
         }
     }
-    if (d->is_embedded) gles3_sc_invalidate_all_(d);
+    if (d->is_embedded) {
+        Gles3SavedGlState_ saved;
+        bool owns_save = gles3_embed_enter_(d, &saved, false, "sampler_create");
+        d->gl.GenSamplers(1, &s->id);
+        if (s->id == 0u) {
+            gles3_embed_leave_(d, &saved, owns_save, "sampler_create");
+            lnv_free(d->alloc, s, sizeof(*s), LNV_ALIGNOF(Gles3Sampler_));
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        mag_f = (desc->mag_filter == LNV_GPU_FILTER_LINEAR) ? LNV_GL_LINEAR : LNV_GL_NEAREST;
+        if (desc->min_filter == LNV_GPU_FILTER_LINEAR) {
+            min_f = (desc->mip_filter == LNV_GPU_FILTER_LINEAR) ? LNV_GL_LINEAR_MIPMAP_LINEAR : LNV_GL_LINEAR_MIPMAP_NEAREST;
+        } else {
+            min_f = (desc->mip_filter == LNV_GPU_FILTER_LINEAR) ? LNV_GL_NEAREST_MIPMAP_LINEAR : LNV_GL_NEAREST_MIPMAP_NEAREST;
+        }
+        d->gl.SamplerParameteri(s->id, LNV_GL_TEXTURE_MIN_FILTER, (LnvGLint)min_f);
+        d->gl.SamplerParameteri(s->id, LNV_GL_TEXTURE_MAG_FILTER, (LnvGLint)mag_f);
+        d->gl.SamplerParameteri(s->id, LNV_GL_TEXTURE_WRAP_S, (LnvGLint)gles3_wrap_(desc->address_u));
+        d->gl.SamplerParameteri(s->id, LNV_GL_TEXTURE_WRAP_T, (LnvGLint)gles3_wrap_(desc->address_v));
+        d->gl.SamplerParameteri(s->id, LNV_GL_TEXTURE_WRAP_R, (LnvGLint)gles3_wrap_(desc->address_w));
+        d->gl.SamplerParameterf(s->id, LNV_GL_TEXTURE_MIN_LOD, desc->min_lod);
+        d->gl.SamplerParameterf(s->id, LNV_GL_TEXTURE_MAX_LOD, desc->max_lod);
+        if (desc->compare != 0u) {
+            d->gl.SamplerParameteri(s->id, LNV_GL_TEXTURE_COMPARE_MODE, (LnvGLint)LNV_GL_COMPARE_REF_TO_TEXTURE);
+            d->gl.SamplerParameteri(s->id, LNV_GL_TEXTURE_COMPARE_FUNC, (LnvGLint)gles3_compare_(desc->compare));
+        } else {
+            d->gl.SamplerParameteri(s->id, LNV_GL_TEXTURE_COMPARE_MODE, (LnvGLint)LNV_GL_NONE);
+        }
+        if (d->probe.has_anisotropy) {
+            uint32_t aniso = desc->max_anisotropy ? desc->max_anisotropy : 1u;
+            if (aniso > d->caps.max_anisotropy) aniso = d->caps.max_anisotropy;
+            d->gl.SamplerParameterf(s->id, LNV_GL_TEXTURE_MAX_ANISOTROPY_EXT, (LnvGLfloat)aniso);
+        }
+        gles3_embed_leave_(d, &saved, owns_save, "sampler_create");
+        *out = (LnvGpuNative)(uintptr_t)s;
+        return LNV_OK;
+    }
     d->gl.GenSamplers(1, &s->id);
     if (s->id == 0u) {
         lnv_free(d->alloc, s, sizeof(*s), LNV_ALIGNOF(Gles3Sampler_));
@@ -1392,9 +1893,11 @@ static void gles3_sampler_destroy_(void *self, LnvGpuNative native)
     Gles3Sampler_ *s = (Gles3Sampler_ *)(uintptr_t)native;
     if (s == NULL) return;
     if (s->id != 0u && gles3_ensure_current_(d) == LNV_OK) {
-        if (d->is_embedded) gles3_sc_invalidate_all_(d);
+        Gles3SavedGlState_ saved;
+        bool owns_save = gles3_embed_enter_(d, &saved, false, "sampler_destroy");
         gles3_sc_on_delete_sampler_(d, s->id);
         d->gl.DeleteSamplers(1, &s->id);
+        gles3_embed_leave_(d, &saved, owns_save, "sampler_destroy");
     }
     lnv_free(d->alloc, s, sizeof(*s), LNV_ALIGNOF(Gles3Sampler_));
 }
@@ -1525,8 +2028,12 @@ static LnvResult gles3_shader_create_(void *self, const LnvGpuShaderDesc *desc, 
             return cr;
         }
     }
-    if (d->is_embedded) gles3_sc_invalidate_all_(d);
-    r = gles3_compile_shader_obj_(d, gl_stage, (const char *)desc->code, desc->code_size, desc->debug_name, &s->id);
+    {
+        Gles3SavedGlState_ saved;
+        bool owns_save = gles3_embed_enter_(d, &saved, false, "shader_create");
+        r = gles3_compile_shader_obj_(d, gl_stage, (const char *)desc->code, desc->code_size, desc->debug_name, &s->id);
+        gles3_embed_leave_(d, &saved, owns_save, "shader_create");
+    }
     if (r != LNV_OK) {
         lnv_free(d->alloc, s, sizeof(*s), LNV_ALIGNOF(Gles3Shader_));
         return r;
@@ -1541,8 +2048,10 @@ static void gles3_shader_destroy_(void *self, LnvGpuNative native)
     Gles3Shader_ *s = (Gles3Shader_ *)(uintptr_t)native;
     if (s == NULL) return;
     if (s->id != 0u && gles3_ensure_current_(d) == LNV_OK) {
-        if (d->is_embedded) gles3_sc_invalidate_all_(d);
+        Gles3SavedGlState_ saved;
+        bool owns_save = gles3_embed_enter_(d, &saved, false, "shader_destroy");
         d->gl.DeleteShader(s->id);
+        gles3_embed_leave_(d, &saved, owns_save, "shader_destroy");
     }
     lnv_free(d->alloc, s, sizeof(*s), LNV_ALIGNOF(Gles3Shader_));
 }
@@ -1610,8 +2119,8 @@ static LnvResult gles3_ensure_dummy_fs_(Gles3Device_ *d)
     return gles3_compile_shader_obj_(d, LNV_GL_FRAGMENT_SHADER, src, strlen(src), "lnv_dummy_depth_fs", &d->dummy_fs);
 }
 
-static LnvResult gles3_pipeline_create_(void *self, const LnvGpuPipelineDesc *desc, LnvGpuNative vs_nat,
-                                        LnvGpuNative fs_nat, LnvGpuNative *out)
+static LnvResult gles3_pipeline_create_impl_(void *self, const LnvGpuPipelineDesc *desc, LnvGpuNative vs_nat,
+                                             LnvGpuNative fs_nat, LnvGpuNative *out)
 {
     Gles3Device_ *d = (Gles3Device_ *)self;
     const Gles3Shader_ *vs = (const Gles3Shader_ *)(uintptr_t)vs_nat;
@@ -1774,6 +2283,20 @@ static LnvResult gles3_pipeline_create_(void *self, const LnvGpuPipelineDesc *de
     return LNV_OK;
 }
 
+static LnvResult gles3_pipeline_create_(void *self, const LnvGpuPipelineDesc *desc, LnvGpuNative vs_nat,
+                                        LnvGpuNative fs_nat, LnvGpuNative *out)
+{
+    Gles3Device_ *d = (Gles3Device_ *)self;
+    Gles3SavedGlState_ saved;
+    bool owns_save;
+    LnvResult r = gles3_ensure_current_(d);
+    if (r != LNV_OK) return r;
+    owns_save = gles3_embed_enter_(d, &saved, false, "pipeline_create");
+    r = gles3_pipeline_create_impl_(self, desc, vs_nat, fs_nat, out);
+    gles3_embed_leave_(d, &saved, owns_save, "pipeline_create");
+    return r;
+}
+
 static void gles3_pipeline_destroy_(void *self, LnvGpuNative native)
 {
     Gles3Device_ *d = (Gles3Device_ *)self;
@@ -1781,9 +2304,11 @@ static void gles3_pipeline_destroy_(void *self, LnvGpuNative native)
     if (p == NULL) return;
     if (d->cur_pipe == p) d->cur_pipe = NULL;
     if (p->program != 0u && gles3_ensure_current_(d) == LNV_OK) {
-        if (d->is_embedded) gles3_sc_invalidate_all_(d);
+        Gles3SavedGlState_ saved;
+        bool owns_save = gles3_embed_enter_(d, &saved, false, "pipeline_destroy");
         gles3_sc_on_delete_program_(d, p->program);
         d->gl.DeleteProgram(p->program);
+        gles3_embed_leave_(d, &saved, owns_save, "pipeline_destroy");
     }
     lnv_free(d->alloc, p, sizeof(*p), LNV_ALIGNOF(Gles3Pipeline_));
 }
@@ -1895,7 +2420,7 @@ static void gles3_apply_pipeline_(Gles3Device_ *d, const Gles3Pipeline_ *p)
      * - w: actual pass surface height on FBO 0 so FS gl_FragCoord.y maps to top-down (h - gl_FragCoord.y). */
     if (p->ndc_fix_loc >= 0) {
         LnvGLfloat ndc[4];
-        ndc[0] = d->pass_is_default_fb ? 1.0f : -1.0f;
+        ndc[0] = d->pass_y_up ? 1.0f : -1.0f;
         if (d->probe.has_clip_control && d->gl.ClipControl != NULL) {
             ndc[1] = 1.0f;
             ndc[2] = 0.0f;
@@ -1903,7 +2428,7 @@ static void gles3_apply_pipeline_(Gles3Device_ *d, const Gles3Pipeline_ *p)
             ndc[1] = 2.0f;
             ndc[2] = -1.0f;
         }
-        ndc[3] = d->pass_is_default_fb ? (LnvGLfloat)d->pass_actual_h : 0.0f;
+        ndc[3] = d->pass_y_up ? (LnvGLfloat)d->pass_actual_h : 0.0f;
         gles3_sc_set_ndc_fix_(d, p->program, p->ndc_fix_loc, ndc);
     }
 
@@ -1911,7 +2436,7 @@ static void gles3_apply_pipeline_(Gles3Device_ *d, const Gles3Pipeline_ *p)
     gles3_sc_set_cull_(d, p->cull_mode);
     {
         bool cw = (p->front_face == LNV_GPU_FRONT_CW);
-        if (!d->pass_is_default_fb) cw = !cw;
+        if (!d->pass_y_up) cw = !cw;
         gles3_sc_set_front_face_(d, cw ? LNV_GL_CW : LNV_GL_CCW);
     }
 
@@ -2198,6 +2723,8 @@ static LnvResult gles3_begin_pass_(Gles3Device_ *d, const LnvGpuCmd *cmd)
     LnvGLenum status;
     bool any_srgb = false;
     bool use_direct_fbo0 = false;
+    bool use_host_fbo = false;
+    const Gles3Texture_ *host_fbo_tex = NULL;
     Gles3Swapchain_ *direct_sc = NULL;
 
     /* Reset per-pass state (backend/gpu.h: nothing is inherited across passes). */
@@ -2231,7 +2758,26 @@ static LnvResult gles3_begin_pass_(Gles3Device_ *d, const LnvGpuCmd *cmd)
      * - Depth attachment, MRT, MSAA resolve to swapchain, or follow-up pass after backing promotion
      *   -> render into sc->backing_tex (promoting any earlier direct FBO 0 pass first) and Y-flip blit
      *   at present. */
-    if (cmd->u.begin_pass.count == 1u && cmd->u.begin_pass.depth == NULL &&
+    /* Reject pairing any host-imported FBO with depth, MRT, or MSAA resolve (RFC-0027 §2). */
+    for (i = 0u; i < cmd->u.begin_pass.count && i < LNV_GPU_MAX_COLOR_TARGETS; ++i) {
+        const LnvGpuPassAttachment *a = &cmd->u.begin_pass.attachments[i];
+        const Gles3Texture_ *t = (const Gles3Texture_ *)(uintptr_t)a->texture;
+        const Gles3Texture_ *rt = (const Gles3Texture_ *)(uintptr_t)a->resolve_texture;
+        if (rt != NULL && rt->is_host_fbo) {
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                    "GLES3 begin_pass: imported host FBO cannot be an MSAA resolve target");
+        }
+        if (t != NULL && t->is_host_fbo) {
+            if (cmd->u.begin_pass.count != 1u || cmd->u.begin_pass.depth != NULL || a->resolve_texture != 0u) {
+                return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                        "GLES3 begin_pass: imported host FBO is color-only without depth/MRT/resolve");
+            }
+            use_host_fbo = true;
+            host_fbo_tex = t;
+        }
+    }
+
+    if (!use_host_fbo && cmd->u.begin_pass.count == 1u && cmd->u.begin_pass.depth == NULL &&
         cmd->u.begin_pass.attachments[0].resolve_texture == 0u) {
         const Gles3Texture_ *t0 = (const Gles3Texture_ *)(uintptr_t)cmd->u.begin_pass.attachments[0].texture;
         if (t0 != NULL && t0->is_default_fb && t0->swapchain != NULL && !t0->swapchain->has_backing_content) {
@@ -2240,10 +2786,28 @@ static LnvResult gles3_begin_pass_(Gles3Device_ *d, const LnvGpuCmd *cmd)
         }
     }
 
-    d->pass_is_default_fb = use_direct_fbo0;
+    d->pass_is_default_fb = use_direct_fbo0 || use_host_fbo;
+    d->pass_is_host_fbo = use_host_fbo;
+    if (use_direct_fbo0) {
+        d->pass_y_up = true;
+    } else if (use_host_fbo) {
+        d->pass_y_up = host_fbo_tex->y_up;
+    } else if (cmd->u.begin_pass.count > 0u) {
+        const Gles3Texture_ *t0 = (const Gles3Texture_ *)(uintptr_t)cmd->u.begin_pass.attachments[0].texture;
+        d->pass_y_up = (t0 != NULL && t0->is_imported && t0->y_up);
+    } else {
+        d->pass_y_up = false;
+    }
     d->pass_swapchain = direct_sc;
 
-    if (use_direct_fbo0) {
+    if (use_host_fbo) {
+        LnvGpuFormat fmt = cmd->u.begin_pass.attachments[0].format;
+        d->pass_actual_w = host_fbo_tex->desc.width;
+        d->pass_actual_h = host_fbo_tex->desc.height;
+        d->gl.BindFramebuffer(LNV_GL_DRAW_FRAMEBUFFER, host_fbo_tex->id);
+        any_srgb = (fmt == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB || fmt == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB);
+        d->pass_has_depth = false;
+    } else if (use_direct_fbo0) {
         uint32_t aw = d->pass_width, ah = d->pass_height;
         LnvResult cr;
         if (direct_sc == NULL || d->plat_ctx->swapchain_make_current == NULL) {
@@ -2349,7 +2913,7 @@ static LnvResult gles3_begin_pass_(Gles3Device_ *d, const LnvGpuCmd *cmd)
 
     gles3_sc_set_scissor_test_(d, false);
     {
-        LnvGLint init_vy = use_direct_fbo0 ? ((LnvGLint)d->pass_actual_h - (LnvGLint)d->pass_height) : 0;
+        LnvGLint init_vy = d->pass_y_up ? ((LnvGLint)d->pass_actual_h - (LnvGLint)d->pass_height) : 0;
         gles3_sc_set_viewport_(d, 0, init_vy, (LnvGLsizei)d->pass_width, (LnvGLsizei)d->pass_height);
     }
     gles3_set_depth_range_(d, 0.0f, 1.0f);
@@ -2358,7 +2922,7 @@ static LnvResult gles3_begin_pass_(Gles3Device_ *d, const LnvGpuCmd *cmd)
     d->gl.StencilMask(0xFFu);
     d->scache.stencil_valid = false;
 
-    if (use_direct_fbo0) {
+    if (use_direct_fbo0 || use_host_fbo) {
         if (cmd->u.begin_pass.count > 0u && cmd->u.begin_pass.attachments[0].load == LNV_GPU_LOAD_CLEAR) {
             const float *c = cmd->u.begin_pass.attachments[0].clear;
             d->gl.ClearColor(c[0], c[1], c[2], c[3]);
@@ -2475,6 +3039,8 @@ static LnvResult gles3_end_pass_(Gles3Device_ *d)
             gles3_attach_tex_(d, LNV_GL_DRAW_FRAMEBUFFER, LNV_GL_DEPTH_STENCIL_ATTACHMENT, NULL, 0u, 0u);
         }
         d->gl.BindFramebuffer(LNV_GL_DRAW_FRAMEBUFFER, 0u);
+    } else if (d->pass_is_host_fbo) {
+        d->gl.BindFramebuffer(LNV_GL_DRAW_FRAMEBUFFER, 0u);
     } else {
         d->gl.BindFramebuffer(LNV_GL_DRAW_FRAMEBUFFER, 0u);
         if (d->pass_color_count > 0u && d->pass_attachments[0].store == LNV_GPU_STORE_DONT_CARE) {
@@ -2489,6 +3055,8 @@ static LnvResult gles3_end_pass_(Gles3Device_ *d)
 
     d->in_pass = false;
     d->pass_is_default_fb = false;
+    d->pass_is_host_fbo = false;
+    d->pass_y_up = false;
     d->pass_swapchain = NULL;
     d->cur_pipe = NULL;
     return r;
@@ -2675,17 +3243,13 @@ static LnvResult gles3_copy_texture_to_texture_(Gles3Device_ *d, const LnvGpuCop
     return LNV_OK;
 }
 
-static LnvResult gles3_execute_(void *self, uint64_t frame, const LnvGpuCmd *cmds, size_t count)
+static LnvResult gles3_execute_impl_(void *self, uint64_t frame, const LnvGpuCmd *cmds, size_t count)
 {
     Gles3Device_ *d = (Gles3Device_ *)self;
     size_t i;
     (void)frame;
 
-    {
-        LnvResult cr = gles3_ensure_current_(d);
-        if (cr != LNV_OK) return cr;
-    }
-    if (d->is_embedded || d->disable_cache_for_test) gles3_sc_invalidate_all_(d);
+    if (d->disable_cache_for_test) gles3_sc_invalidate_all_(d);
     for (i = 0u; i < count; ++i) {
         const LnvGpuCmd *c = &cmds[i];
         LnvResult r = LNV_OK;
@@ -2704,8 +3268,8 @@ static LnvResult gles3_execute_(void *self, uint64_t frame, const LnvGpuCmd *cmd
             LnvGLint vx = (LnvGLint)c->u.viewport.x;
             LnvGLint vw = (LnvGLsizei)c->u.viewport.width;
             LnvGLint vh = (LnvGLsizei)c->u.viewport.height;
-            LnvGLint vy = d->pass_is_default_fb ? ((LnvGLint)d->pass_actual_h - ((LnvGLint)c->u.viewport.y + vh))
-                                                : (LnvGLint)c->u.viewport.y;
+            LnvGLint vy = d->pass_y_up ? ((LnvGLint)d->pass_actual_h - ((LnvGLint)c->u.viewport.y + vh))
+                                       : (LnvGLint)c->u.viewport.y;
             gles3_sc_set_viewport_(d, vx, vy, vw, vh);
             gles3_set_depth_range_(d, c->u.viewport.min_depth, c->u.viewport.max_depth);
             break;
@@ -2714,8 +3278,8 @@ static LnvResult gles3_execute_(void *self, uint64_t frame, const LnvGpuCmd *cmd
             LnvGLint sx = (LnvGLint)c->u.scissor.x;
             LnvGLsizei sw = (LnvGLsizei)c->u.scissor.width;
             LnvGLsizei sh = (LnvGLsizei)c->u.scissor.height;
-            LnvGLint sy = d->pass_is_default_fb ? ((LnvGLint)d->pass_actual_h - ((LnvGLint)c->u.scissor.y + sh))
-                                                : (LnvGLint)c->u.scissor.y;
+            LnvGLint sy = d->pass_y_up ? ((LnvGLint)d->pass_actual_h - ((LnvGLint)c->u.scissor.y + sh))
+                                       : (LnvGLint)c->u.scissor.y;
             gles3_sc_set_scissor_(d, sx, sy, sw, sh);
             break;
         }
@@ -2826,6 +3390,19 @@ static LnvResult gles3_execute_(void *self, uint64_t frame, const LnvGpuCmd *cmd
     return LNV_OK;
 }
 
+static LnvResult gles3_execute_(void *self, uint64_t frame, const LnvGpuCmd *cmds, size_t count)
+{
+    Gles3Device_ *d = (Gles3Device_ *)self;
+    Gles3SavedGlState_ saved;
+    bool owns_save;
+    LnvResult r = gles3_ensure_current_(d);
+    if (r != LNV_OK) return r;
+    owns_save = gles3_embed_enter_(d, &saved, true, "execute");
+    r = gles3_execute_impl_(self, frame, cmds, count);
+    gles3_embed_leave_(d, &saved, owns_save, "execute");
+    return r;
+}
+
 /* ==== Swapchains ============================================================================== */
 
 static LnvResult gles3_swapchain_create_(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out,
@@ -2837,6 +3414,10 @@ static LnvResult gles3_swapchain_create_(void *self, const LnvGpuSwapchainDesc *
     bool srgb = (fmt == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB);
     LnvResult r;
 
+    if (d->is_embedded) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                "GLES3 swapchain_create: unavailable on an imported embedded device");
+    }
     if (fmt != LNV_GPU_FORMAT_RGBA8_UNORM && fmt != LNV_GPU_FORMAT_RGBA8_UNORM_SRGB) {
         return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
                                 "GLES3 swapchain_create: format %u unsupported (use RGBA8_UNORM or RGBA8_UNORM_SRGB)",
@@ -3046,12 +3627,13 @@ static LnvResult gles3_end_frame_(void *self, uint64_t frame)
 {
     Gles3Device_ *d = (Gles3Device_ *)self;
     Gles3SyncSlot_ *slot = &d->syncs[frame % LNV_GLES3_SYNC_RING];
-    {
-        LnvResult cr = gles3_ensure_current_(d);
-        if (cr != LNV_OK) return cr;
-        cr = gles3_check_reset_(d, "end_frame");
-        if (cr != LNV_OK) return cr;
-    }
+    Gles3SavedGlState_ saved;
+    bool owns_save;
+    LnvResult r = gles3_ensure_current_(d);
+    if (r != LNV_OK) return r;
+    owns_save = gles3_embed_enter_(d, &saved, false, "end_frame");
+    r = gles3_check_reset_(d, "end_frame");
+    if (r != LNV_OK) goto done;
     if (slot->sync != NULL) {
         d->gl.DeleteSync(slot->sync);
         slot->sync = NULL;
@@ -3059,10 +3641,14 @@ static LnvResult gles3_end_frame_(void *self, uint64_t frame)
     slot->frame = frame;
     slot->sync = d->gl.FenceSync(LNV_GL_SYNC_GPU_COMMANDS_COMPLETE, 0u);
     if (slot->sync == NULL) {
-        return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "GLES3 end_frame: glFenceSync returned NULL");
+        r = lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "GLES3 end_frame: glFenceSync returned NULL");
+        goto done;
     }
     d->gl.Flush();
-    return gles3_check_reset_(d, "end_frame");
+    r = gles3_check_reset_(d, "end_frame");
+done:
+    gles3_embed_leave_(d, &saved, owns_save, "end_frame");
+    return r;
 }
 
 static uint64_t gles3_completed_frame_(void *self)
@@ -3123,7 +3709,11 @@ static void gles3_release_context_objects_(Gles3Device_ *d)
 {
     uint32_t i;
     Gles3Swapchain_ *sc;
-    if (d->plat_ctx != NULL && d->gl.DeleteFramebuffers != NULL && gles3_ensure_current_(d) == LNV_OK) {
+    bool can_delete_gl = !gles3_is_lost_(d) && d->gl.DeleteFramebuffers != NULL &&
+                         (d->is_embedded || (d->plat_ctx != NULL && gles3_ensure_current_(d) == LNV_OK));
+    if (can_delete_gl) {
+        Gles3SavedGlState_ saved;
+        bool owns_save = d->is_embedded ? gles3_embed_enter_(d, &saved, false, "release_context_objects") : false;
         for (sc = d->sc_list_head; sc != NULL; sc = sc->next) {
             if (sc->backing_tex != 0u && d->gl.DeleteTextures != NULL) {
                 d->gl.DeleteTextures(1, &sc->backing_tex);
@@ -3145,6 +3735,7 @@ static void gles3_release_context_objects_(Gles3Device_ *d)
         if (d->draw_fbo != 0u) { d->gl.DeleteFramebuffers(1, &d->draw_fbo); d->draw_fbo = 0u; }
         if (d->read_fbo != 0u) { d->gl.DeleteFramebuffers(1, &d->read_fbo); d->read_fbo = 0u; }
         if (d->default_vao != 0u) { d->gl.DeleteVertexArrays(1, &d->default_vao); d->default_vao = 0u; }
+        if (d->is_embedded) gles3_embed_leave_(d, &saved, owns_save, "release_context_objects");
     } else {
         for (sc = d->sc_list_head; sc != NULL; sc = sc->next) {
             sc->backing_tex = 0u;
@@ -3153,8 +3744,7 @@ static void gles3_release_context_objects_(Gles3Device_ *d)
             sc->has_backing_content = false;
             sc->drew_direct_this_frame = false;
         }
-        /* Old context could not be made current (e.g. EGL_CONTEXT_LOST): drop all stale handles
-         * without passing them to GL so recovery never reuses handles from a dead context. */
+        /* Old context lost or unavailable: drop all stale handles without making any GL call. */
         for (i = 0u; i < LNV_GLES3_SYNC_RING; ++i) {
             d->syncs[i].sync = NULL;
             d->syncs[i].frame = 0u;
@@ -3173,7 +3763,71 @@ static void gles3_release_context_objects_(Gles3Device_ *d)
     d->enabled_attrib_mask = 0u;
     d->in_pass = false;
     d->pass_is_default_fb = false;
+    d->pass_is_host_fbo = false;
+    d->pass_y_up = false;
     d->pass_swapchain = NULL;
+}
+
+static LnvResult gles3_init_embedded_context_(Gles3Device_ *d, const LnvGpuGles3Import *import)
+{
+    LnvResult r;
+    Gles3SavedGlState_ saved;
+    bool owns_save;
+    if (import == NULL || import->get_proc_address == NULL) {
+        return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "GLES3 embedded init: get_proc_address is required");
+    }
+    d->is_embedded = true;
+    d->plat_ctx = NULL;
+    d->embed_get_proc = import->get_proc_address;
+    d->embed_get_proc_user = import->get_proc_user;
+    d->assume_dirty = (import->flags & LNV_GPU_GLES3_IMPORT_ASSUME_DIRTY) != 0u;
+
+    /* Temporarily mark not-lost only for probing the caller's new current context. */
+    d->is_lost = false;
+    d->in_restore = true;
+    r = lnv_gles3_load_and_probe_(d->ctx, d->embed_get_proc, d->embed_get_proc_user, &d->gl, &d->probe);
+    if (r != LNV_OK) {
+        d->is_lost = true;
+        d->in_restore = false;
+        memset(&d->gl, 0, sizeof(d->gl));
+        return r;
+    }
+    if ((d->create_flags & LNV_GPU_DEVICE_REQUIRE_HARDWARE) != 0u && d->probe.software) {
+        d->is_lost = true;
+        d->in_restore = false;
+        memset(&d->gl, 0, sizeof(d->gl));
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                "GLES3: REQUIRE_HARDWARE requested but only software renderer '%s' is available",
+                                d->probe.renderer);
+    }
+    if ((d->create_flags & LNV_GPU_DEVICE_SOFTWARE) != 0u && !d->probe.software) {
+        d->is_lost = true;
+        d->in_restore = false;
+        memset(&d->gl, 0, sizeof(d->gl));
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                "GLES3: LNV_GPU_DEVICE_SOFTWARE requested but '%s' is a hardware renderer",
+                                d->probe.renderer);
+    }
+
+    owns_save = gles3_embed_enter_(d, &saved, false, "init_embedded_context");
+    d->gl.GenFramebuffers(1, &d->draw_fbo);
+    d->gl.GenFramebuffers(1, &d->read_fbo);
+    d->gl.GenVertexArrays(1, &d->default_vao);
+    if (d->draw_fbo == 0u || d->read_fbo == 0u || d->default_vao == 0u) {
+        if (d->draw_fbo != 0u) { d->gl.DeleteFramebuffers(1, &d->draw_fbo); d->draw_fbo = 0u; }
+        if (d->read_fbo != 0u) { d->gl.DeleteFramebuffers(1, &d->read_fbo); d->read_fbo = 0u; }
+        if (d->default_vao != 0u) { d->gl.DeleteVertexArrays(1, &d->default_vao); d->default_vao = 0u; }
+        gles3_embed_leave_(d, &saved, owns_save, "init_embedded_context");
+        d->is_lost = true;
+        d->in_restore = false;
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    gles3_fill_caps_(d);
+    gles3_fill_format_features_(d);
+    gles3_embed_leave_(d, &saved, owns_save, "init_embedded_context");
+    gles3_sc_invalidate_all_(d);
+    return LNV_OK;
 }
 
 static LnvResult gles3_init_context_(Gles3Device_ *d)
@@ -3282,6 +3936,15 @@ static void gles3_device_release_(void *self)
 {
     Gles3Device_ *d = (Gles3Device_ *)self;
     if (d == NULL) return;
+    if (d->is_embedded) {
+        /* Host may already have destroyed or unbound the old GL context before calling
+         * lnv_gpu_device_lost (RFC-0027 §1): mark lost first so release makes zero GL calls. */
+        d->is_lost = true;
+        d->in_restore = false;
+        gles3_release_context_objects_(d);
+        memset(&d->gl, 0, sizeof(d->gl));
+        return;
+    }
     gles3_release_context_objects_(d);
 }
 
@@ -3289,8 +3952,14 @@ static LnvResult gles3_device_recreate_(void *self, const void *import, uint64_t
 {
     Gles3Device_ *d = (Gles3Device_ *)self;
     LnvResult r;
-    (void)import;
     if (d == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (d->is_embedded) {
+        r = gles3_init_embedded_context_(d, (const LnvGpuGles3Import *)import);
+        if (r != LNV_OK) return r;
+        d->completed_frame = completed;
+        return LNV_OK;
+    }
+    (void)import;
     r = gles3_init_context_(d);
     if (r != LNV_OK) return r;
     d->completed_frame = completed;
@@ -3379,20 +4048,252 @@ LnvResult lnv_gpu_gles3_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc 
         d->compat_display = desc->compatible_surface->display;
     }
 
-    r = gles3_init_context_(d);
+    if (import != NULL) {
+        r = gles3_init_embedded_context_(d, import);
+        d->in_restore = false;
+    } else {
+        r = gles3_init_context_(d);
+    }
     if (r != LNV_OK) {
         gles3_destroy_(d);
         return r;
     }
 
-    LNV_LOG_INFOF(ctx, "gpu", "GLES3 initialized: %s (%s %d.%d, renderer='%s', software=%d)",
+    LNV_LOG_INFOF(ctx, "gpu", "GLES3 initialized: %s (%s %d.%d, renderer='%s', software=%d, embedded=%d)",
                   d->probe.is_es ? "OpenGL ES" : "Desktop GL Core",
                   d->probe.vendor, d->probe.major, d->probe.minor, d->probe.renderer,
-                  d->probe.software ? 1 : 0);
+                  d->probe.software ? 1 : 0, d->is_embedded ? 1 : 0);
 
     *out_iface = &g_gles3_iface;
     *out_self = d;
     return LNV_OK;
+}
+
+/* ==== Public Embedded GLES3 / GL 3.3 Core API (RFC-0027) ====================================== */
+
+static bool gles3_sample_count_valid_(uint32_t s)
+{
+    return s == 0u || s == 1u || s == 2u || s == 4u || s == 8u;
+}
+
+LnvResult lnv_gpu_device_import_gles3(LnvContext *ctx, const LnvGpuGles3Import *import,
+                                      const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device)
+{
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    const LnvGpuBackendInterface *iface = NULL;
+    void *self = NULL;
+    LnvResult r;
+    LNV_VERIFY_ARG(out_device != NULL);
+    *out_device = NULL;
+    LNV_VERIFY_ARG(ctx != NULL && import != NULL);
+    if (!LNV_DESC_HAS(import, LnvGpuGles3Import, flags) || import->get_proc_address == NULL) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_gpu_device_import_gles3: need size and get_proc_address");
+    }
+    if ((import->flags & ~LNV_GPU_GLES3_IMPORT_ASSUME_DIRTY) != 0u) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_gpu_device_import_gles3: unknown flags 0x%x", (unsigned)import->flags);
+    }
+    if (desc != NULL) {
+        if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, flags)) dd.flags = desc->flags;
+        if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, frames_in_flight)) dd.frames_in_flight = desc->frames_in_flight;
+        if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, upload_ring_size)) dd.upload_ring_size = desc->upload_ring_size;
+    }
+    if (lnv_context_check_thread(ctx) != LNV_OK) {
+        return lnv_context_fail(ctx, LNV_ERR_WRONG_THREAD,
+                                "lnv_gpu_device_import_gles3: not the context's owner thread");
+    }
+    r = lnv_gpu_gles3_backend_create_(ctx, &dd, import, &iface, &self);
+    if (r != LNV_OK) return r;
+    r = lnv_gpu_device_create_custom(ctx, &dd, iface, self, out_device);
+    if (r != LNV_OK) {
+        iface->destroy(self);
+        return r;
+    }
+    (*out_device)->origin = LNV_GPU_ORIGIN_IMPORTED;
+    ((Gles3Device_ *)self)->owner_dev = *out_device;
+    return LNV_OK;
+}
+
+LnvResult lnv_gpu_device_restore_gles3(LnvGpuDevice *device, const LnvGpuGles3Import *import)
+{
+    static const char fn[] = "lnv_gpu_device_restore_gles3";
+    Gles3Device_ *d;
+    LnvResult r;
+    LNV_VERIFY_ARG(device != NULL && import != NULL);
+    d = (Gles3Device_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_GLES3);
+    if (lnv_context_check_thread(device->ctx) != LNV_OK) {
+        return lnv_gpu_fail_(device, LNV_ERR_WRONG_THREAD, "%s: called from a thread that does not own the device", fn);
+    }
+    if (d == NULL || device->origin != LNV_GPU_ORIGIN_IMPORTED) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: not an imported GLES3 device", fn);
+    }
+    if (!LNV_DESC_HAS(import, LnvGpuGles3Import, flags) || import->get_proc_address == NULL) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: need size and get_proc_address", fn);
+    }
+    if ((import->flags & ~LNV_GPU_GLES3_IMPORT_ASSUME_DIRTY) != 0u) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: unknown flags 0x%x", fn, (unsigned)import->flags);
+    }
+    if (!device->released) {
+        return lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "%s: report loss with lnv_gpu_device_lost first", fn);
+    }
+    if (device->in_frame) {
+        return lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "%s: cannot restore while a frame is open", fn);
+    }
+    r = lnv_gpu_device_rebuild_(device, import, fn);
+    d->in_restore = false;
+    return r;
+}
+
+LnvResult lnv_gpu_texture_import_gles3(LnvGpuDevice *device, const LnvGpuGles3TextureImport *import,
+                                       LnvGpuTexture *out_texture)
+{
+    static const char fn[] = "lnv_gpu_texture_import_gles3";
+    const uint32_t known = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_RENDER_TARGET |
+                           LNV_GPU_TEXTURE_COPY_SRC | LNV_GPU_TEXTURE_COPY_DST;
+    Gles3Device_ *d;
+    Gles3Texture_ *t;
+    Gles3Fmt_ gm;
+    LnvGpuTextureDesc desc;
+    LnvResult r;
+    LNV_VERIFY_ARG(out_texture != NULL);
+    out_texture->id = 0u;
+    LNV_VERIFY_ARG(device != NULL && import != NULL);
+    r = lnv_gpu_enter_(device, fn);
+    if (r != LNV_OK) return r;
+    d = (Gles3Device_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_GLES3);
+    if (d == NULL) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: not a GLES3 device", fn);
+    }
+    if (!LNV_DESC_HAS(import, LnvGpuGles3TextureImport, debug_name) || import->texture == 0u ||
+        import->width == 0u || import->height == 0u) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                             "%s: need size, non-zero texture, width, and height", fn);
+    }
+    if (import->usage == 0u || (import->usage & ~known) != 0u) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                             "%s: usage must be a subset of SAMPLED | RENDER_TARGET | COPY_SRC | COPY_DST", fn);
+    }
+    if (import->width > d->caps.max_texture_2d || import->height > d->caps.max_texture_2d) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: texture size %ux%u exceeds max_texture_2d %u",
+                             fn, import->width, import->height, d->caps.max_texture_2d);
+    }
+    if (!gles3_map_format_(&d->probe, import->format, &gm)) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: unsupported format %u", fn, (unsigned)import->format);
+    }
+    if ((import->usage & LNV_GPU_TEXTURE_RENDER_TARGET) != 0u &&
+        (gles3_format_features_(d, import->format) & LNV_GPU_FORMAT_FEATURE_RENDER_TARGET) == 0u) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: format %u is not renderable", fn,
+                             (unsigned)import->format);
+    }
+    if (gles3_is_lost_(d)) {
+        return lnv_gpu_fail_(device, LNV_ERR_DEVICE_LOST, "%s: device is lost", fn);
+    }
+
+    t = (Gles3Texture_ *)gles3_zalloc_(d->alloc, sizeof(*t), LNV_ALIGNOF(Gles3Texture_));
+    if (t == NULL) return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+    t->id = (LnvGLuint)import->texture;
+    t->target = LNV_GL_TEXTURE_2D;
+    t->is_imported = true;
+    t->is_host_fbo = false;
+    t->y_up = import->y_up;
+    t->fmt = gm;
+
+    memset(&desc, 0, sizeof(desc));
+    desc.size = (uint32_t)sizeof(desc);
+    desc.format = import->format;
+    desc.width = import->width;
+    desc.height = import->height;
+    desc.mip_levels = 1u;
+    desc.sample_count = 1u;
+    desc.usage = import->usage;
+    desc.debug_name = import->debug_name;
+    desc.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    desc.array_layers = 1u;
+    t->desc = desc;
+
+    r = lnv_gpu_texture_adopt_(device, &desc, (LnvGpuNative)(uintptr_t)t, out_texture);
+    if (r != LNV_OK) {
+        lnv_free(d->alloc, t, sizeof(*t), LNV_ALIGNOF(Gles3Texture_));
+    }
+    return r;
+}
+
+LnvResult lnv_gpu_texture_import_gles3_fbo(LnvGpuDevice *device, const LnvGpuGles3FboImport *import,
+                                           LnvGpuTexture *out_texture)
+{
+    static const char fn[] = "lnv_gpu_texture_import_gles3_fbo";
+    Gles3Device_ *d;
+    Gles3Texture_ *t;
+    Gles3Fmt_ gm;
+    LnvGpuTextureDesc desc;
+    uint32_t samples;
+    LnvResult r;
+    LNV_VERIFY_ARG(out_texture != NULL);
+    out_texture->id = 0u;
+    LNV_VERIFY_ARG(device != NULL && import != NULL);
+    r = lnv_gpu_enter_(device, fn);
+    if (r != LNV_OK) return r;
+    d = (Gles3Device_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_GLES3);
+    if (d == NULL) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: not a GLES3 device", fn);
+    }
+    if (!LNV_DESC_HAS(import, LnvGpuGles3FboImport, debug_name) ||
+        import->width == 0u || import->height == 0u) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                             "%s: need size, non-zero width, and non-zero height", fn);
+    }
+    if (!gles3_sample_count_valid_(import->sample_count)) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                             "%s: invalid sample_count %u (expected 0, 1, 2, 4, or 8)",
+                             fn, import->sample_count);
+    }
+    samples = import->sample_count == 0u ? 1u : import->sample_count;
+    if (samples > d->caps.max_msaa_samples) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                             "%s: sample_count %u exceeds max_msaa_samples %u",
+                             fn, samples, d->caps.max_msaa_samples);
+    }
+    if (import->width > d->caps.max_texture_2d || import->height > d->caps.max_texture_2d) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: FBO size %ux%u exceeds max_texture_2d %u",
+                             fn, import->width, import->height, d->caps.max_texture_2d);
+    }
+    if (!gles3_map_format_(&d->probe, import->format, &gm) ||
+        (gles3_format_features_(d, import->format) & LNV_GPU_FORMAT_FEATURE_RENDER_TARGET) == 0u) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: format %u is not renderable",
+                             fn, (unsigned)import->format);
+    }
+    if (gles3_is_lost_(d)) {
+        return lnv_gpu_fail_(device, LNV_ERR_DEVICE_LOST, "%s: device is lost", fn);
+    }
+
+    t = (Gles3Texture_ *)gles3_zalloc_(d->alloc, sizeof(*t), LNV_ALIGNOF(Gles3Texture_));
+    if (t == NULL) return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+    t->id = (LnvGLuint)import->fbo;
+    t->target = LNV_GL_FRAMEBUFFER;
+    t->is_imported = true;
+    t->is_host_fbo = true;
+    t->y_up = import->y_up;
+    t->fmt = gm;
+
+    memset(&desc, 0, sizeof(desc));
+    desc.size = (uint32_t)sizeof(desc);
+    desc.format = import->format;
+    desc.width = import->width;
+    desc.height = import->height;
+    desc.mip_levels = 1u;
+    desc.sample_count = samples;
+    desc.usage = LNV_GPU_TEXTURE_RENDER_TARGET; /* color-only, write-only (ADR-0020 OQ-4) */
+    desc.debug_name = import->debug_name;
+    desc.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    desc.array_layers = 1u;
+    t->desc = desc;
+
+    r = lnv_gpu_texture_adopt_(device, &desc, (LnvGpuNative)(uintptr_t)t, out_texture);
+    if (r != LNV_OK) {
+        lnv_free(d->alloc, t, sizeof(*t), LNV_ALIGNOF(Gles3Texture_));
+    }
+    return r;
 }
 
 /* ==== Internal test-only hooks (not LNV_API) ================================================== */
