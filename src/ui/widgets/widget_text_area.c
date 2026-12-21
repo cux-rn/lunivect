@@ -3401,3 +3401,18 @@ void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node)
     self.state = n->widget_state;
     lnv_wta_update_ime_rect_(&self);
 }
+
+size_t lnv_text_area_preedit_for_test_(const LnvUi *ui, LnvNode node, char *buf, size_t cap, int32_t *out_cursor)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiTextAreaState_ *st;
+    if (n == NULL || n->widget_id != LNV_WIDGET_TEXT_AREA || n->widget_state == NULL) return 0u;
+    st = (const LnvUiTextAreaState_ *)n->widget_state;
+    if (out_cursor != NULL) *out_cursor = st->preedit.cursor;
+    if (buf != NULL && cap > 0u) {
+        size_t ncopy = st->preedit.len < (cap - 1u) ? st->preedit.len : (cap - 1u);
+        if (ncopy > 0u && st->preedit.text != NULL) memcpy(buf, st->preedit.text, ncopy);
+        buf[ncopy] = '\0';
+    }
+    return st->preedit.len;
+}

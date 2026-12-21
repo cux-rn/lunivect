@@ -2321,7 +2321,7 @@ static LnvResult lnv_wtb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
                 st->primary_selected = LNV_LIST_NO_INDEX;
                 st->primary_key = 0ull;
             }
-            (void)lnv_uiev_dispatch_ext_(self->ui, self->node, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+            lnv_wtb_emit_selection_change_(self->ui, self->node, st);
             lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         }
         return LNV_OK;

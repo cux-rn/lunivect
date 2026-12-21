@@ -96,7 +96,7 @@ static void test_panel_window_icon_and_semantics(void)
     LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ICON, &ico2) == LNV_OK);
 
     LNV_CHECK_OK(lnv_node_set_string(ui, win, LNV_PROP_TITLE, "Main Window"));
-    LNV_CHECK_OK(lnv_node_set_enum(ui, row, LNV_PROP_CROSS_ALIGN, 1u)); /* start: keep intrinsic icon height */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, row, LNV_PROP_CROSS_ALIGN, LNV_PROP_CROSS_ALIGN_START)); /* keep intrinsic icon height */
     LNV_CHECK_OK(lnv_node_set_string(ui, ico1, LNV_PROP_ICON_NAME, "check"));
     LNV_CHECK_OK(lnv_node_set_string(ui, ico2, LNV_PROP_ICON_NAME, "settings"));
     LNV_CHECK_OK(lnv_node_set_float(ui, ico2, LNV_PROP_ICON_SIZE, 24.0f));

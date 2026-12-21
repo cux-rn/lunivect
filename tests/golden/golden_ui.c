@@ -347,7 +347,7 @@ static void ui_g_run_p2_scene(LnvGpuBackend backend)
     LNV_CHECK_OK(lnv_node_set_length(ui, left_col, LNV_PROP_WIDTH, lnv_length_dp(236.0f)));
     LNV_CHECK_OK(lnv_node_set_float(ui, left_col, LNV_PROP_GAP, 10.0f));
     LNV_CHECK_OK(lnv_node_set_float(ui, right_col, LNV_PROP_GAP, 10.0f));
-    LNV_CHECK_OK(lnv_node_set_enum(ui, right_col, LNV_PROP_CROSS_ALIGN, 2u)); /* center */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, right_col, LNV_PROP_CROSS_ALIGN, LNV_PROP_CROSS_ALIGN_CENTER));
     LNV_CHECK_OK(lnv_node_append(ui, outer, left_col));
     LNV_CHECK_OK(lnv_node_append(ui, outer, right_col));
 

@@ -2328,3 +2328,15 @@ LnvResult lnv_ui_register_widget_property_grid(LnvUi *ui)
                                              sizeof(LnvUiPropertyGridState_),
                                              LNV_ALIGNOF(LnvUiPropertyGridState_));
 }
+
+bool lnv_wpg_active_editor_for_test_(const LnvUi *ui, LnvNode pg, uint32_t *out_prop_id, uint32_t *out_editor_row)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, pg);
+    const LnvUiPropertyGridState_ *st;
+    if (n == NULL || n->widget_id != LNV_WIDGET_PROPERTY_GRID || n->widget_state == NULL) return false;
+    st = (const LnvUiPropertyGridState_ *)n->widget_state;
+    if (!st->editor_active) return false;
+    if (out_prop_id != NULL) *out_prop_id = st->editor_prop_id;
+    if (out_editor_row != NULL) *out_editor_row = st->editor_row;
+    return true;
+}
