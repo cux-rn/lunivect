@@ -1527,6 +1527,7 @@ static void test_d3d11_qa_audit_regressions(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+#include "../../src/core/win32_overlay_bridge.h"
 #include "../../src/gpu/common/dcomp_win32.h"
 
 static void test_d3d11_transparent_swapchain(void)

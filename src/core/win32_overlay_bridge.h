@@ -51,7 +51,23 @@ LNV_STATIC_ASSERT(offsetof(LnvWin32OverlayState_, version) == 4u,
 LNV_STATIC_ASSERT(offsetof(LnvWin32OverlayState_, struct_size) == 8u,
                   "LnvWin32OverlayState_::struct_size must sit at offset 8");
 
-/* Return the bridge pointer only if `hwnd` belongs to the current process and validates magic. */
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _WIN32 */
+
+#endif /* LUNIVECT_SRC_CORE_WIN32_OVERLAY_BRIDGE_H */
+
+/* Opt-in helper placed outside the main include guard so unity builds that include the struct-only
+ * header first can still materialize the lookup helper in a later TU section, while amalgamation
+ * units that never call it avoid -Wunused-function. */
+#if defined(_WIN32) && defined(LNV_WIN32_OVERLAY_WANT_LOOKUP_) && \
+    !defined(LUNIVECT_SRC_CORE_WIN32_OVERLAY_LOOKUP_DEFINED_)
+#define LUNIVECT_SRC_CORE_WIN32_OVERLAY_LOOKUP_DEFINED_ 1
+#ifdef __cplusplus
+extern "C" {
+#endif
 LNV_INLINE LnvWin32OverlayState_ *lnv_win32_overlay_get_own_prop_(HWND hwnd)
 {
     DWORD pid = 0u;
@@ -70,11 +86,7 @@ LNV_INLINE LnvWin32OverlayState_ *lnv_win32_overlay_get_own_prop_(HWND hwnd)
     }
     return ov;
 }
-
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* _WIN32 */
-
-#endif /* LUNIVECT_SRC_CORE_WIN32_OVERLAY_BRIDGE_H */
+#endif /* _WIN32 && LNV_WIN32_OVERLAY_WANT_LOOKUP_ */

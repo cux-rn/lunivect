@@ -30,6 +30,8 @@
 #  include <windows.h>
 #  include <dwmapi.h>
 #  if defined(LNV_TEST_PLATFORM_GPU)
+#    define LNV_WIN32_OVERLAY_WANT_LOOKUP_ 1
+#    include "../../../src/core/win32_overlay_bridge.h"
 #    include "../../../src/gpu/common/dcomp_win32.h"
 #  endif
 #  ifndef WM_DWMCOLORIZATIONCOLORCHANGED

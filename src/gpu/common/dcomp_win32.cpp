@@ -16,6 +16,8 @@
 #endif
 
 #include "dcomp_win32.h"
+#define LNV_WIN32_OVERLAY_WANT_LOOKUP_ 1
+#include "../../core/win32_overlay_bridge.h"
 
 #include <dcomp.h>
 #include <dxgi1_2.h>

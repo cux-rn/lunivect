@@ -2082,6 +2082,7 @@ static void test_d3d12_batch3_fixes(void)
     }
 }
 
+#include "../../src/core/win32_overlay_bridge.h"
 #include "../../src/gpu/common/dcomp_win32.h"
 
 static void test_d3d12_transparent_swapchain(void)
