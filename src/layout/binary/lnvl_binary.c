@@ -668,6 +668,10 @@ static bool validate_node_dag_(const LnvlSemaDoc *doc, const LnvAllocator *alloc
             if (depth > LNVL_MAX_NESTING_DEPTH) goto done;
             cur = doc->nodes[cur].parent_idx;
         }
+        if (n->kind == LNVL_SNODE_REPEAT &&
+            (n->child_count != 1u || n->first_child_idx == UINT32_MAX)) {
+            goto done;
+        }
         /* Check child chain matches child_count and has no cycle or duplicate child */
         {
             uint32_t ch = n->first_child_idx;
@@ -981,6 +985,10 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
             sr.pos += sl;
             if (!br_u8_(&sr, &nul) || nul != 0u) goto fail;
             if (i == 0u && sl != 0u) goto fail;
+            if (sl > 0u && memchr(sp, '\0', sl) != NULL) {
+                set_err_(out_err_buf, err_cap, "lnvlb: embedded NUL in STRT");
+                goto fail;
+            }
             if (sl > 0u && !lnv_utf8_validate(sp, sl, NULL)) {
                 set_err_(out_err_buf, err_cap, "lnvlb: invalid UTF-8 in STRT");
                 goto fail;
