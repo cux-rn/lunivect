@@ -201,12 +201,15 @@ static void test_host_basics(void)
 
     {
         LnvNativeSurface ds;
+        int errs_before = f.log.errors;
         memset(&ds, 0xAA, sizeof(ds));
         LNV_CHECK_EQ_INT(lnv_platform_native_display(NULL, &ds), LNV_ERR_INVALID_ARGUMENT);
         LNV_CHECK_EQ_INT(lnv_platform_native_display(f.p, NULL), LNV_ERR_INVALID_ARGUMENT);
         LNV_CHECK_EQ_INT(lnv_platform_native_display(f.p, &ds), LNV_ERR_UNSUPPORTED);
         LNV_CHECK_EQ_INT((int)ds.kind, (int)LNV_NATIVE_SURFACE_NONE);
         LNV_CHECK(ds.display == NULL && ds.window == NULL && ds.window_id == 0u && ds.layer == NULL);
+        LNV_CHECK(lnv_context_last_error(f.ctx)[0] != '\0');
+        LNV_CHECK_EQ_INT(f.log.errors, errs_before + 1);
     }
 
     lnv_platform_window_destroy(w);
@@ -4730,6 +4733,251 @@ static void test_host_outgoing_dnd_validation_lifecycle_and_cancel(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+typedef struct MockAppMenuState_ {
+    uint64_t set_calls;
+    uint64_t last_epoch;
+    uint32_t last_count;
+    bool last_was_reset;
+    LnvResult fail_next;
+    uint64_t state_calls;
+    uint32_t last_state_id;
+    bool last_state_enabled;
+    bool last_state_checked;
+    LnvResult fail_state;
+} MockAppMenuState_;
+
+static MockAppMenuState_ g_mock_app_menu_;
+
+static LnvResult mock_set_app_menu_(void *user, const LnvAppMenuItem *top_menus, uint32_t count, uint64_t menu_epoch)
+{
+    LNV_UNUSED(user);
+    if (g_mock_app_menu_.fail_next != LNV_OK) {
+        LnvResult r = g_mock_app_menu_.fail_next;
+        g_mock_app_menu_.fail_next = LNV_OK;
+        return r;
+    }
+    g_mock_app_menu_.set_calls++;
+    g_mock_app_menu_.last_epoch = menu_epoch;
+    g_mock_app_menu_.last_count = count;
+    g_mock_app_menu_.last_was_reset = (top_menus == NULL && count == 0u);
+    return LNV_OK;
+}
+
+static LnvResult mock_set_app_menu_state_(void *user, uint32_t item_id, bool enabled, bool checked)
+{
+    LNV_UNUSED(user);
+    if (g_mock_app_menu_.fail_state != LNV_OK) {
+        LnvResult r = g_mock_app_menu_.fail_state;
+        g_mock_app_menu_.fail_state = LNV_OK;
+        return r;
+    }
+    g_mock_app_menu_.state_calls++;
+    g_mock_app_menu_.last_state_id = item_id;
+    g_mock_app_menu_.last_state_enabled = enabled;
+    g_mock_app_menu_.last_state_checked = checked;
+    return LNV_OK;
+}
+
+static void test_host_app_menu_validation_epoch_and_state(void)
+{
+    LnvTrackingAllocator tr;
+    LnvAllocStats ast;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs = lnv_platform_host_services_init();
+    LnvPlatform *p = NULL;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvAppMenuItem items[2];
+    LnvAppMenuItem top[33];
+    LnvAppMenuItem deep[LNV_APP_MENU_MAX_DEPTH + 1u];
+    LnvAppMenuItem sep;
+    LnvAppMenuItem bad_children[2];
+    LnvEvent ev;
+    uint64_t ep = 999u, ep2 = 0u;
+    uint32_t i;
+
+    memset(&g_mock_app_menu_, 0, sizeof(g_mock_app_menu_));
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    /* 1. Without host hook: unsupported, caps_ex.app_menu == false, epoch == 0. */
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(!cx.app_menu);
+    LNV_CHECK_EQ_U64(lnv_platform_app_menu_epoch(p), 0u);
+    LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(p, NULL, 0u, &ep), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_app_menu_set_item_state(p, 1u, false, false), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_U64(ep, 999u);
+    lnv_platform_destroy(p);
+    p = NULL;
+
+    /* 2. With host hook. */
+    hs.set_app_menu = mock_set_app_menu_;
+    hs.set_app_menu_item_state = mock_set_app_menu_state_;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    cx = lnv_platform_caps_ex_default();
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(cx.app_menu);
+    LNV_CHECK_EQ_U64(lnv_platform_app_menu_epoch(p), 0u);
+
+    /* Validation rejections (none call host or advance epoch). */
+    memset(items, 0, sizeof(items));
+    items[0].item_id = 1u;
+    items[0].kind = LNV_APP_MENU_ITEM_ACTION;
+    items[0].label_utf8 = "Top Action";
+    items[0].enabled = true;
+    LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(p, items, 1u, &ep), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(p, items, 0u, &ep), LNV_ERR_INVALID_ARGUMENT);
+
+    memset(top, 0, sizeof(top));
+    for (i = 0u; i < 33u; ++i) {
+        top[i].kind = LNV_APP_MENU_ITEM_SUBMENU;
+        top[i].label_utf8 = "M";
+        top[i].enabled = true;
+    }
+    LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(p, top, 33u, &ep), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* Depth > 8 rejected. */
+    memset(deep, 0, sizeof(deep));
+    for (i = 0u; i <= LNV_APP_MENU_MAX_DEPTH; ++i) {
+        deep[i].kind = LNV_APP_MENU_ITEM_SUBMENU;
+        deep[i].label_utf8 = "D";
+        deep[i].enabled = true;
+        if (i < LNV_APP_MENU_MAX_DEPTH) {
+            deep[i].submenu_items = &deep[i + 1u];
+            deep[i].submenu_count = 1u;
+        }
+    }
+    LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(p, &deep[0], 1u, &ep), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* Unmodified shortcut rejected (IME safety). */
+    memset(bad_children, 0, sizeof(bad_children));
+    bad_children[0].item_id = 10u;
+    bad_children[0].kind = LNV_APP_MENU_ITEM_ACTION;
+    bad_children[0].label_utf8 = "Save";
+    bad_children[0].shortcut.key = (LnvKey)'s';
+    bad_children[0].enabled = true;
+    top[0].submenu_items = bad_children;
+    top[0].submenu_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(p, top, 1u, &ep), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Duplicate normalized shortcut ('S' vs 's'). */
+    bad_children[0].shortcut.key = (LnvKey)'S';
+    bad_children[0].shortcut.mods = LNV_MOD_SUPER;
+    bad_children[1].item_id = 11u;
+    bad_children[1].kind = LNV_APP_MENU_ITEM_ACTION;
+    bad_children[1].label_utf8 = "Save2";
+    bad_children[1].shortcut.key = (LnvKey)'s';
+    bad_children[1].shortcut.mods = LNV_MOD_SUPER;
+    bad_children[1].enabled = true;
+    top[0].submenu_count = 2u;
+    LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(p, top, 1u, &ep), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Duplicate item_id. */
+    bad_children[1].shortcut.key = (LnvKey)'k';
+    bad_children[1].item_id = 10u;
+    LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(p, top, 1u, &ep), LNV_ERR_INVALID_ARGUMENT);
+
+    /* System submenu role must be SUBMENU and <= 1; TOGGLE_FULLSCREEN must be ACTION. */
+    bad_children[1].item_id = 11u;
+    bad_children[1].role = LNV_APP_MENU_ROLE_HELP_MENU;
+    LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(p, top, 1u, &ep), LNV_ERR_INVALID_ARGUMENT);
+    bad_children[1].role = LNV_APP_MENU_ROLE_NONE;
+    top[0].role = LNV_APP_MENU_ROLE_SERVICES;
+    top[1].role = LNV_APP_MENU_ROLE_SERVICES;
+    LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(p, top, 2u, &ep), LNV_ERR_INVALID_ARGUMENT);
+    top[1].role = LNV_APP_MENU_ROLE_TOGGLE_FULLSCREEN;
+    LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(p, top, 2u, &ep), LNV_ERR_INVALID_ARGUMENT);
+    top[0].role = LNV_APP_MENU_ROLE_NONE;
+    top[1].role = LNV_APP_MENU_ROLE_NONE;
+
+    /* Separator with label rejected. */
+    memset(&sep, 0, sizeof(sep));
+    sep.kind = LNV_APP_MENU_ITEM_SEPARATOR;
+    sep.label_utf8 = "-";
+    top[0].submenu_items = &sep;
+    top[0].submenu_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(p, top, 1u, &ep), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(g_mock_app_menu_.set_calls, 0u);
+    LNV_CHECK_EQ_U64(lnv_platform_app_menu_epoch(p), 0u);
+
+    /* Valid menu + host failure leaves epoch untouched. */
+    bad_children[0].item_id = 42u;
+    bad_children[0].kind = LNV_APP_MENU_ITEM_CHECKBOX;
+    bad_children[0].label_utf8 = "Wrap";
+    bad_children[0].shortcut.key = LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F1);
+    bad_children[0].shortcut.mods = 0u;
+    bad_children[0].enabled = true;
+    bad_children[1].item_id = 43u;
+    bad_children[1].kind = LNV_APP_MENU_ITEM_ACTION;
+    bad_children[1].role = LNV_APP_MENU_ROLE_QUIT;
+    bad_children[1].label_utf8 = "Quit";
+    bad_children[1].shortcut.key = (LnvKey)'q';
+    bad_children[1].shortcut.mods = LNV_MOD_SUPER;
+    bad_children[1].enabled = true;
+    top[0].label_utf8 = "File";
+    top[0].submenu_items = bad_children;
+    top[0].submenu_count = 2u;
+    g_mock_app_menu_.fail_next = LNV_ERR_IO;
+    ep = 777u;
+    LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(p, top, 1u, &ep), LNV_ERR_IO);
+    LNV_CHECK_EQ_U64(ep, 777u);
+    LNV_CHECK_EQ_U64(lnv_platform_app_menu_epoch(p), 0u);
+
+    /* Commit epoch 1. */
+    LNV_CHECK_OK(lnv_platform_set_app_menu(p, top, 1u, &ep));
+    LNV_CHECK_EQ_U64(ep, 1u);
+    LNV_CHECK_EQ_U64(g_mock_app_menu_.last_epoch, 1u);
+    LNV_CHECK_EQ_U64(lnv_platform_app_menu_epoch(p), 1u);
+
+    /* Non-zero window_id rejected. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_APP_MENU_ACTIVATED;
+    ev.window_id = 1u;
+    ev.u.app_menu.menu_epoch = 1u;
+    ev.u.app_menu.item_id = 42u;
+    LNV_CHECK_EQ_INT(lnv_platform_push_event(p, &ev), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Replace menu -> epoch 2; stale epoch 1 event with reused item_id 42 is dropped. */
+    LNV_CHECK_OK(lnv_platform_set_app_menu(p, top, 1u, &ep2));
+    LNV_CHECK_EQ_U64(ep2, 2u);
+    ev.window_id = 0u;
+    ev.u.app_menu.menu_epoch = 1u;
+    ev.u.app_menu.item_id = 42u;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+
+    /* set_item_state does NOT increment epoch; disabling 42 drops queued event for 42 only. */
+    ev.type = LNV_EVENT_APP_MENU_ACTIVATED;
+    ev.window_id = 0u;
+    ev.u.app_menu.menu_epoch = 2u;
+    ev.u.app_menu.item_id = 42u;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    ev.u.app_menu.item_id = 43u;
+    ev.u.app_menu.role = LNV_APP_MENU_ROLE_QUIT;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK_OK(lnv_platform_app_menu_set_item_state(p, 42u, false, true));
+    LNV_CHECK_EQ_U64(lnv_platform_app_menu_epoch(p), 2u);
+    LNV_REQUIRE(lnv_platform_poll_event(p, &ev));
+    LNV_CHECK_EQ_U64(ev.u.app_menu.item_id, 43u);
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+
+    /* Reset to default increments epoch (2 -> 3). */
+    LNV_CHECK_OK(lnv_platform_set_app_menu(p, NULL, 0u, &ep));
+    LNV_CHECK_EQ_U64(ep, 3u);
+    LNV_CHECK(g_mock_app_menu_.last_was_reset);
+
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &ast);
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 typedef struct MockImeExState_ {
     uint32_t ex_calls;
     uint32_t legacy_calls;
@@ -5017,6 +5265,8 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.tray_validation_atomic_and_lifecycle", test_host_tray_validation_atomic_and_lifecycle},
     {"platform.host.outgoing_dnd_validation_lifecycle_and_cancel",
      test_host_outgoing_dnd_validation_lifecycle_and_cancel},
+    {"platform.host.app_menu_validation_epoch_and_state",
+     test_host_app_menu_validation_epoch_and_state},
     {"platform.host.android_ime_codec_and_diff", test_host_android_ime_codec_and_diff},
     {"platform.host.mobile_insets_text_input_ex_and_orientation",
      test_host_mobile_insets_text_input_ex_and_orientation},

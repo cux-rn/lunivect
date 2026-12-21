@@ -3472,6 +3472,516 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* ==== T7-AND-01 Part 2b: Back gesture ownership lock (RFC-0025 §6) =========================== */
+
+typedef struct BackTestState_ {
+    uint32_t intercept_calls;
+    bool last_intercept;
+    uint32_t minimize_calls;
+    uint32_t app_back_events;
+    uint32_t popup_closed_count;
+    bool consume_commit;
+} BackTestState_;
+
+static BackTestState_ g_back_test_;
+static const LnvPlatformBackendIface *g_back_orig_be_ = NULL;
+
+static void back_popup_closed_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    BackTestState_ *s = (BackTestState_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    s->popup_closed_count++;
+}
+
+static void back_mock_caps_ex_(const LnvPlatform *p, LnvPlatformCapsEx *out)
+{
+    if (g_back_orig_be_->caps_ex != NULL) g_back_orig_be_->caps_ex(p, out);
+    out->back_intercept = true;
+}
+
+static LnvResult back_mock_set_intercept_(LnvPlatform *p, LnvPlatformWindow *w, bool intercept)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(w);
+    g_back_test_.intercept_calls++;
+    g_back_test_.last_intercept = intercept;
+    return LNV_OK;
+}
+
+static LnvResult back_mock_minimize_(LnvPlatform *p, LnvPlatformWindow *w)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(w);
+    g_back_test_.minimize_calls++;
+    return LNV_OK;
+}
+
+static bool back_app_ev_cb_(void *user, LnvApp *app, const LnvEvent *ev)
+{
+    BackTestState_ *s = (BackTestState_ *)user;
+    LNV_UNUSED(app);
+    if (ev->type == LNV_EVENT_BACK_REQUESTED) {
+        s->app_back_events++;
+        if (ev->u.back.phase == LNV_BACK_COMMIT && s->consume_commit) return true;
+    }
+    return false;
+}
+
+static void push_back_ev_(LnvPlatform *plat, uint32_t wid, LnvBackPhase phase, float progress)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_BACK_REQUESTED;
+    ev.window_id = wid;
+    ev.u.back.phase = phase;
+    ev.u.back.edge = LNV_BACK_EDGE_LEFT;
+    ev.u.back.progress = progress;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+}
+
+static void test_mobile_back_routing_ownership_lock(void)
+{
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvContext *ctx = NULL;
+    LnvApp *app = NULL;
+    LnvPlatform *plat;
+    LnvPlatformBackendIface mock_be;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *win = NULL;
+    LnvUi *ui = NULL;
+    LnvNode pop = {0u};
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    uint32_t wid;
+    bool quit = false;
+
+    memset(&g_back_test_, 0, sizeof(g_back_test_));
+    lnv_tracking_allocator_init(&tr, NULL);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    ad.app_name = "conformance.app.mobile_back_routing_ownership_lock";
+    ad.callbacks.event = back_app_ev_cb_;
+    ad.callbacks.user = &g_back_test_;
+    if (lnv_app_create(ctx, &ad, &app) != LNV_OK) {
+        printf("  skipping mobile_back_routing_ownership_lock: %s\n", lnv_context_last_error(ctx));
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_destroy(&tr);
+        return;
+    }
+    plat = lnv_app_platform(app);
+    g_back_orig_be_ = plat->be;
+    mock_be = *g_back_orig_be_;
+    mock_be.caps_ex = back_mock_caps_ex_;
+    mock_be.window_set_back_intercept = back_mock_set_intercept_;
+    mock_be.window_minimize = back_mock_minimize_;
+    plat->be = &mock_be;
+
+    wd.width = 320;
+    wd.height = 480;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
+    wid = lnv_window_id(win);
+    ui = lnv_window_ui(win);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    LNV_CHECK_EQ_U64(g_back_test_.intercept_calls, 0u);
+
+    /* 1. App back stack enables intercept. */
+    LNV_CHECK_OK(lnv_app_set_has_back_stack(app, true));
+    LNV_CHECK(g_back_test_.last_intercept);
+    LNV_CHECK_EQ_U64(g_back_test_.intercept_calls, 1u);
+
+    /* 2. Gesture starts with open popup -> UI owns ALL phases; app sees 0 events; COMMIT closes popup. */
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &pop) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_on(ui, pop, LNV_UI_EVENT_POPUP_CLOSED, 0u, back_popup_closed_cb_, &g_back_test_, NULL));
+    pd.content = pop;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+    push_back_ev_(plat, wid, LNV_BACK_PREDICTIVE_START, 0.0f);
+    push_back_ev_(plat, wid, LNV_BACK_PREDICTIVE_PROGRESS, 0.5f);
+    push_back_ev_(plat, wid, LNV_BACK_COMMIT, 1.0f);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    LNV_CHECK_EQ_U64(g_back_test_.app_back_events, 0u);
+    LNV_CHECK_EQ_U64(g_back_test_.popup_closed_count, 1u);
+    LNV_CHECK_EQ_U64(g_back_test_.minimize_calls, 0u);
+
+    /* 3. Gesture starts with NO popup -> app receives ALL phases; consumed COMMIT does not minimize. */
+    g_back_test_.consume_commit = true;
+    push_back_ev_(plat, wid, LNV_BACK_PREDICTIVE_START, 0.0f);
+    push_back_ev_(plat, wid, LNV_BACK_PREDICTIVE_PROGRESS, 0.4f);
+    push_back_ev_(plat, wid, LNV_BACK_COMMIT, 1.0f);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    LNV_CHECK_EQ_U64(g_back_test_.app_back_events, 3u);
+    LNV_CHECK_EQ_U64(g_back_test_.minimize_calls, 0u);
+
+    /* 4. Unconsumed COMMIT invokes window_minimize (Android moveTaskToBack) without quitting. */
+    g_back_test_.consume_commit = false;
+    push_back_ev_(plat, wid, LNV_BACK_COMMIT, 0.0f);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    LNV_CHECK_EQ_U64(g_back_test_.app_back_events, 4u);
+    LNV_CHECK_EQ_U64(g_back_test_.minimize_calls, 1u);
+    LNV_CHECK(!quit);
+
+    /* Clearing back stack disables intercept. */
+    LNV_CHECK_OK(lnv_app_set_has_back_stack(app, false));
+    LNV_CHECK(!g_back_test_.last_intercept);
+
+    plat->be = g_back_orig_be_;
+    lnv_node_destroy(ui, pop);
+    lnv_window_destroy(win);
+    lnv_app_destroy(app);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+typedef struct AppMenuRouteProbe_ {
+    uint32_t close_requests;
+    uint32_t about_events;
+    uint32_t n1_keys;
+    uint32_t n2_keys;
+    LnvKey last_n1_key;
+    LnvKeyMods last_n1_mods;
+} AppMenuRouteProbe_;
+
+static LnvResult app_mock_set_app_menu_(LnvPlatform *p, const LnvAppMenuItem *top_menus, uint32_t count,
+                                        const LnvAppMenuMirror_ *new_mirror, uint64_t next_epoch)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(top_menus);
+    LNV_UNUSED(count);
+    LNV_UNUSED(new_mirror);
+    LNV_UNUSED(next_epoch);
+    return LNV_OK;
+}
+
+static LnvResult app_mock_set_app_menu_state_(LnvPlatform *p, uint32_t item_id, bool enabled, bool checked)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(item_id);
+    LNV_UNUSED(enabled);
+    LNV_UNUSED(checked);
+    return LNV_OK;
+}
+
+static bool app_menu_probe_event_(void *user, LnvApp *app, const LnvEvent *ev)
+{
+    AppMenuRouteProbe_ *pr = (AppMenuRouteProbe_ *)user;
+    LNV_UNUSED(app);
+    if (ev->type == LNV_EVENT_WINDOW_CLOSE_REQUESTED) {
+        pr->close_requests++;
+        return true; /* veto close so window stays alive for checks */
+    }
+    if (ev->type == LNV_EVENT_APP_MENU_ACTIVATED && ev->u.app_menu.role == LNV_APP_MENU_ROLE_ABOUT) {
+        pr->about_events++;
+        return true;
+    }
+    return false;
+}
+
+static void app_menu_n1_key_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    AppMenuRouteProbe_ *pr = (AppMenuRouteProbe_ *)user;
+    LNV_UNUSED(ui);
+    if (ev->type == LNV_UI_EVENT_KEY_DOWN && ev->input != NULL) {
+        pr->n1_keys++;
+        pr->last_n1_key = ev->input->u.key.key;
+        pr->last_n1_mods = ev->input->u.key.mods;
+        ev->handled = true;
+    }
+}
+
+static void app_menu_n2_key_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    AppMenuRouteProbe_ *pr = (AppMenuRouteProbe_ *)user;
+    LNV_UNUSED(ui);
+    if (ev->type == LNV_UI_EVENT_KEY_DOWN && ev->input != NULL) {
+        pr->n2_keys++;
+        ev->handled = true;
+    }
+}
+
+static void test_app_menu_focus_scoped_routing(void)
+{
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    LnvContextDesc cd = lnv_context_desc_default();
+    AppFx f;
+    LnvAppDesc ad;
+    LnvWindowDesc wd;
+    LnvWindow *w1 = NULL, *w2 = NULL;
+    LnvPlatform *plat;
+    const LnvPlatformBackendIface *orig_be;
+    LnvPlatformBackendIface mock_be;
+    LnvAppMenuItem items[4];
+    LnvAppMenuItem top;
+    AppMenuRouteProbe_ pr;
+    LnvUi *ui1;
+    LnvNode root1, n1 = {0u}, n2 = {0u};
+    LnvEvent ev;
+    uint64_t ep = 0u, gen_before = 0u, gen_after = 0u;
+    uint32_t w1id, w2id;
+    bool quit = false;
+    LnvKeyMods expected_primary =
+#if defined(__APPLE__)
+        LNV_MOD_SUPER;
+#else
+        LNV_MOD_CTRL;
+#endif
+
+    memset(&pr, 0, sizeof(pr));
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    cd.allocator = &tr.iface;
+    memset(&f, 0, sizeof(f));
+    LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
+    ad = lnv_app_desc_default();
+    ad.app_name = "app.menu.routing";
+    ad.callbacks.event = app_menu_probe_event_;
+    ad.callbacks.user = &pr;
+    LNV_REQUIRE(lnv_app_create(f.ctx, &ad, &f.app) == LNV_OK);
+    plat = lnv_app_platform(f.app);
+    orig_be = plat->be;
+    mock_be = *orig_be;
+    mock_be.set_app_menu = app_mock_set_app_menu_;
+    mock_be.set_app_menu_item_state = app_mock_set_app_menu_state_;
+    plat->be = &mock_be;
+
+    memset(items, 0, sizeof(items));
+    items[0].item_id = 1u;
+    items[0].kind = LNV_APP_MENU_ITEM_ACTION;
+    items[0].role = LNV_APP_MENU_ROLE_COPY;
+    items[0].label_utf8 = "Copy";
+    items[0].enabled = true;
+    items[1].item_id = 2u;
+    items[1].kind = LNV_APP_MENU_ITEM_ACTION;
+    items[1].role = LNV_APP_MENU_ROLE_CLOSE_WINDOW;
+    items[1].label_utf8 = "Close";
+    items[1].enabled = true;
+    items[2].item_id = 3u;
+    items[2].kind = LNV_APP_MENU_ITEM_ACTION;
+    items[2].role = LNV_APP_MENU_ROLE_ABOUT;
+    items[2].label_utf8 = "About";
+    items[2].enabled = true;
+    items[3].item_id = 4u;
+    items[3].kind = LNV_APP_MENU_ITEM_ACTION;
+    items[3].role = LNV_APP_MENU_ROLE_QUIT;
+    items[3].label_utf8 = "Quit";
+    items[3].enabled = true;
+    memset(&top, 0, sizeof(top));
+    top.kind = LNV_APP_MENU_ITEM_SUBMENU;
+    top.label_utf8 = "App";
+    top.enabled = true;
+    top.submenu_items = items;
+    top.submenu_count = 4u;
+    LNV_CHECK_OK(lnv_platform_set_app_menu(plat, &top, 1u, &ep));
+    LNV_CHECK_EQ_U64(ep, 1u);
+
+    wd = lnv_window_desc_default();
+    wd.title = "W1";
+    wd.width = 240;
+    wd.height = 180;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &w1) == LNV_OK);
+    wd.title = "W2";
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &w2) == LNV_OK);
+    w1id = lnv_window_id(w1);
+    w2id = lnv_window_id(w2);
+    ui1 = lnv_window_ui(w1);
+    root1 = lnv_ui_root(ui1);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui1, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui1, LNV_WIDGET_BUTTON, &n1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui1, LNV_WIDGET_BUTTON, &n2) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui1, root1, n1));
+    LNV_CHECK_OK(lnv_node_append(ui1, root1, n2));
+    LNV_CHECK_OK(lnv_node_on(ui1, n1, LNV_UI_EVENT_KEY_DOWN, 0u, app_menu_n1_key_, &pr, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui1, n2, LNV_UI_EVENT_KEY_DOWN, 0u, app_menu_n2_key_, &pr, NULL));
+
+    /* Settle initial OS focus events, then focus w1 and node n1; sync state through poll. */
+    poll_n(&f, 3);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_WINDOW_FOCUS_GAINED;
+    ev.window_id = w1id;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_OK(lnv_node_focus(ui1, n1, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_EQ_U64(lnv_platform_focused_window_id_(plat), w1id);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui1).id, n1.id);
+
+    /* 1. Valid COPY routes to focused n1 with primary mod + 'c'. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_APP_MENU_ACTIVATED;
+    ev.u.app_menu.menu_epoch = ep;
+    ev.u.app_menu.item_id = 1u;
+    ev.u.app_menu.role = LNV_APP_MENU_ROLE_COPY;
+    ev.u.app_menu.target_window_id = w1id;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_EQ_U64(pr.n1_keys, 1u);
+    LNV_CHECK_EQ_U64(pr.last_n1_key, (LnvKey)'c');
+    LNV_CHECK_EQ_U64(pr.last_n1_mods, expected_primary);
+
+    /* 2. Stale CLOSE_WINDOW across w1 -> w2 -> w1 switch must be dropped. */
+    gen_before = lnv_platform_window_focus_edit_gen_(lnv_platform_window_from_id(plat, w1id));
+    {
+        LnvEvent fe;
+        memset(&fe, 0, sizeof(fe));
+        fe.type = LNV_EVENT_WINDOW_FOCUS_LOST;
+        fe.window_id = w1id;
+        LNV_CHECK_OK(lnv_platform_push_event(plat, &fe));
+        fe.type = LNV_EVENT_WINDOW_FOCUS_GAINED;
+        fe.window_id = w2id;
+        LNV_CHECK_OK(lnv_platform_push_event(plat, &fe));
+        fe.type = LNV_EVENT_WINDOW_FOCUS_LOST;
+        fe.window_id = w2id;
+        LNV_CHECK_OK(lnv_platform_push_event(plat, &fe));
+        fe.type = LNV_EVENT_WINDOW_FOCUS_GAINED;
+        fe.window_id = w1id;
+        LNV_CHECK_OK(lnv_platform_push_event(plat, &fe));
+    }
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    gen_after = lnv_platform_window_focus_edit_gen_(lnv_platform_window_from_id(plat, w1id));
+    LNV_CHECK(gen_after > gen_before);
+    ev.u.app_menu.item_id = 2u;
+    ev.u.app_menu.role = LNV_APP_MENU_ROLE_CLOSE_WINDOW;
+    ev.u.app_menu.target_window_id = w1id;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    lnv_platform_window_bump_focus_edit_gen_(lnv_platform_window_from_id(plat, w1id));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_EQ_U64(pr.close_requests, 0u);
+
+    /* 3. Stale COPY across intra-window focus change n1 -> n2 before delivery must be dropped. */
+    ev.u.app_menu.item_id = 1u;
+    ev.u.app_menu.role = LNV_APP_MENU_ROLE_COPY;
+    ev.u.app_menu.target_window_id = w1id;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_node_focus(ui1, n2, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_EQ_U64(pr.n1_keys, 1u);
+    LNV_CHECK_EQ_U64(pr.n2_keys, 0u);
+
+    /* 4. Global ABOUT with target_window_id == 0 still delivers; destroyed target window COPY drops safely;
+     *    unhandled QUIT requests exit. */
+    lnv_window_destroy(w2);
+    w2 = NULL;
+    ev.u.app_menu.item_id = 1u;
+    ev.u.app_menu.role = LNV_APP_MENU_ROLE_COPY;
+    ev.u.app_menu.target_window_id = w2id;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev.u.app_menu.item_id = 3u;
+    ev.u.app_menu.role = LNV_APP_MENU_ROLE_ABOUT;
+    ev.u.app_menu.target_window_id = 0u;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev.u.app_menu.item_id = 4u;
+    ev.u.app_menu.role = LNV_APP_MENU_ROLE_QUIT;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_EQ_U64(pr.about_events, 1u);
+    LNV_CHECK_EQ_U64(pr.n1_keys, 1u);
+    LNV_CHECK_EQ_U64(pr.n2_keys, 0u);
+    LNV_CHECK(quit);
+
+    plat->be = orig_be;
+    lnv_window_destroy(w1);
+    lnv_app_destroy(f.app);
+    lnv_context_destroy(f.ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+typedef struct AppStartupLogCap_ {
+    uint32_t error_count;
+    bool expect_error;
+} AppStartupLogCap_;
+
+static void app_startup_log_write_(void *user, const LnvLogRecord *record)
+{
+    AppStartupLogCap_ *cap = (AppStartupLogCap_ *)user;
+    if (cap == NULL || record == NULL) return;
+    if (record->level >= LNV_LOG_ERROR) {
+        cap->error_count++;
+        if (!cap->expect_error) {
+            fprintf(stderr, "  unexpected [error] %s: %s\n",
+                    record->module != NULL ? record->module : "",
+                    record->message != NULL ? record->message : "");
+        }
+    }
+}
+
+static void test_startup_no_error_logs(void)
+{
+    AppStartupLogCap_ cap;
+    LnvLogSink sink;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc d = lnv_app_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvContext *ctx = NULL;
+    LnvApp *app = NULL;
+    LnvWindow *win = NULL;
+    bool quit = false;
+    LnvResult r;
+
+    memset(&cap, 0, sizeof(cap));
+    memset(&sink, 0, sizeof(sink));
+    sink.size = (uint32_t)sizeof(sink);
+    sink.min_level = LNV_LOG_DEBUG;
+    sink.write = app_startup_log_write_;
+    sink.user = &cap;
+    cd.log = &sink;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+#if !defined(__APPLE__)
+    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    d.app_name = "Lunivect startup log test";
+    d.gpu = &gd;
+    d.callbacks.frame = null_frame;
+    r = lnv_app_create(ctx, &d, &app);
+    if (r == LNV_ERR_UNSUPPORTED && env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+        printf("  SKIP: %s\n", lnv_context_last_error(ctx));
+        lnv_context_destroy(ctx);
+        return;
+    }
+    LNV_REQUIRE(r == LNV_OK);
+
+    wd.title = "Startup log test";
+    wd.width = 240;
+    wd.height = 160;
+    LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    LNV_CHECK_EQ_U64(cap.error_count, 0u);
+
+    /* Direct public lnv_platform_native_display call must preserve last_error + ERROR log on unsupported drivers. */
+    {
+        LnvNativeSurface ds;
+        uint32_t after_direct_errors;
+        LnvResult ndr;
+        cap.expect_error = true;
+        ndr = lnv_platform_native_display(lnv_app_platform(app), &ds);
+        cap.expect_error = false;
+        if (ndr == LNV_ERR_UNSUPPORTED) {
+            LNV_CHECK(lnv_context_last_error(ctx)[0] != '\0');
+            LNV_CHECK(cap.error_count >= 1u);
+        } else {
+            LNV_CHECK_EQ_INT((int)ndr, (int)LNV_OK);
+        }
+        after_direct_errors = cap.error_count;
+        lnv_window_destroy(win);
+        lnv_app_destroy(app);
+        LNV_CHECK_EQ_U64(cap.error_count, after_direct_errors);
+    }
+
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.args.floating_placement_mixed_dpi_and_clamp", test_floating_placement_mixed_dpi_and_clamp},
@@ -3506,5 +4016,11 @@ LNV_TEST_SUITE(app) = {
      test_follow_system_rtl_and_locale_changed},
     {"conformance.app.system_prefs_auto_follow_and_opt_out",
      test_system_prefs_auto_follow_and_opt_out},
+    {"conformance.app.mobile_back_routing_ownership_lock",
+     test_mobile_back_routing_ownership_lock},
+    {"conformance.app.app_menu_focus_scoped_routing",
+     test_app_menu_focus_scoped_routing},
+    {"conformance.app.startup_no_error_logs",
+     test_startup_no_error_logs},
 };
 LNV_TEST_SUITE_COUNT(app);

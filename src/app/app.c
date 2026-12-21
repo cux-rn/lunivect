@@ -26,11 +26,19 @@ LNV_EXTERN_C_BEGIN
  * - lnv_ui_push_native_event_viewport_for_app_: marks native App/Platform text events with the
  *   UI's active IME session generation so stale inputs are dropped at the boundary or before update. */
 bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
+bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
+bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
+uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
 bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
                                           float *out_top_dip, float *out_left_dip,
                                           float *out_bottom_dip, float *out_right_dip);
+void lnv_platform_window_bump_focus_edit_gen_(LnvPlatformWindow *window);
+uint64_t lnv_platform_window_focus_edit_gen_(const LnvPlatformWindow *window);
+bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t *out_gen);
+bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
+bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 LNV_EXTERN_C_END
 
@@ -60,6 +68,8 @@ struct LnvWindow {
     uint32_t id;
     LnvViewportId viewport_id;   /* LNV_VIEWPORT_MAIN for normal windows; secondary ID for floating aux */
     uint64_t host_win_id;        /* unique monotonic host_win_id returned by create_floating_window */
+    uint64_t focus_edit_version; /* monotonic per-window focus/edit version (RFC-0026 §7.1) */
+    uint64_t last_ui_focus_gen;  /* last observed lnv_ui_focus_edit_version_for_app_(ui) */
     LnvFrameMode mode;
     LnvGpuFormat format;
     LnvGpuPresentMode present_mode;
@@ -97,12 +107,16 @@ struct LnvApp {
     bool has_sys_prefs;
     LnvAppCallbacks cb;
     LnvWindow *windows;
+    uint32_t focused_window_id;  /* last known focused window ID (0 = none; RFC-0026 §7.1) */
     uint64_t next_host_win_id;
     uint32_t depth;               /* > 0 inside an iteration or a callback */
     bool in_frame;                /* a GPU frame is open */
     LnvAtomicU32 quit;
     bool lost;                    /* the device is lost; recovery pending */
     bool backgrounded;            /* mobile onStop/didEnterBackground: pause GPU submission (RFC-0025 §3.2) */
+    bool has_back_stack;          /* app internal navigation stack declared via lnv_app_set_has_back_stack */
+    bool back_intercept_applied;  /* last state pushed to lnv_platform_window_set_back_intercept */
+    uint8_t back_owner;           /* gesture ownership lock (RFC-0025 §6): 0=none, 1=UI, 2=app */
     int64_t next_recovery_ns;
     LnvResult fatal;              /* returned by run/poll once set */
     int64_t refresh_ns;
@@ -413,6 +427,57 @@ static LnvResult lnv_app_host_set_text_input_viewport_(void *user, LnvViewportId
     target = lnv_app_find_floating_by_vp_(owner->app, owner, viewport);
     if (target == NULL || target->pw == NULL) return LNV_ERR_NOT_FOUND;
     return lnv_platform_window_set_text_input(target->pw, enabled, caret);
+}
+
+static LnvResult lnv_app_host_set_text_input_ex_(void *user, LnvViewportId viewport, const LnvTextInputConfig *cfg)
+{
+    LnvWindow *owner = (LnvWindow *)user;
+    LnvWindow *target;
+    if (owner == NULL || owner->dead || owner->pw == NULL || cfg == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (viewport == LNV_VIEWPORT_MAIN) {
+        return lnv_platform_window_set_text_input_ex(owner->pw, cfg);
+    }
+    target = lnv_app_find_floating_by_vp_(owner->app, owner, viewport);
+    if (target == NULL || target->pw == NULL) return LNV_ERR_NOT_FOUND;
+    return lnv_platform_window_set_text_input_ex(target->pw, cfg);
+}
+
+static void lnv_app_sync_window_insets_(LnvWindow *w)
+{
+    LnvWindowInsets pin;
+    LnvUiSafeInsets uin;
+    if (w == NULL || w->dead || w->pw == NULL || w->ui == NULL || w->is_floating_aux) return;
+    pin = lnv_window_insets_default();
+    if (lnv_platform_window_get_insets(w->pw, &pin) != LNV_OK) return;
+    uin = lnv_ui_safe_insets_default();
+    uin.safe = lnv_thickness(pin.safe_left, pin.safe_top, pin.safe_right, pin.safe_bottom);
+    uin.ime = lnv_thickness(pin.ime_left, pin.ime_top, pin.ime_right, pin.ime_bottom);
+    uin.gesture = lnv_thickness(pin.gesture_left, 0.0f, pin.gesture_right, pin.gesture_bottom);
+    uin.ime_visible = pin.ime_visible;
+    (void)lnv_ui_set_safe_insets(w->ui, &uin);
+}
+
+static void lnv_app_sync_back_intercept_(LnvApp *app)
+{
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvWindow *main_w = NULL;
+    LnvWindow *it;
+    bool want;
+    if (app == NULL || app->platform == NULL) return;
+    (void)lnv_platform_caps_ex(app->platform, &cx);
+    if (!cx.back_intercept) return;
+    for (it = app->windows; it != NULL; it = it->next) {
+        if (!it->dead && !it->is_floating_aux && it->pw != NULL) {
+            main_w = it;
+            break;
+        }
+    }
+    if (main_w == NULL) return;
+    want = app->has_back_stack || (main_w->ui != NULL && lnv_ui_has_open_popup_for_app_(main_w->ui));
+    if (want != app->back_intercept_applied) {
+        app->back_intercept_applied = want;
+        (void)lnv_platform_window_set_back_intercept(main_w->pw, want);
+    }
 }
 
 static void lnv_window_free_(LnvWindow *w);
@@ -1024,6 +1089,91 @@ static void lnv_app_update_refresh_(LnvApp *app)
 
 /* ==== Events ==================================================================================== */
 
+static bool lnv_app_menu_role_is_focus_scoped_(LnvAppMenuRole role)
+{
+    return role == LNV_APP_MENU_ROLE_UNDO ||
+           role == LNV_APP_MENU_ROLE_REDO ||
+           role == LNV_APP_MENU_ROLE_CUT ||
+           role == LNV_APP_MENU_ROLE_COPY ||
+           role == LNV_APP_MENU_ROLE_PASTE ||
+           role == LNV_APP_MENU_ROLE_SELECT_ALL ||
+           role == LNV_APP_MENU_ROLE_CLOSE_WINDOW;
+}
+
+static void lnv_app_sync_ui_focus_version_(LnvWindow *w)
+{
+    LnvWindow *owner;
+    uint64_t cur_gen;
+    if (w == NULL || w->dead) return;
+    owner = w->is_floating_aux ? w->owner_window : w;
+    if (owner == NULL || owner->dead || owner->ui == NULL) return;
+    cur_gen = lnv_ui_focus_edit_version_for_app_(owner->ui);
+    if (cur_gen != w->last_ui_focus_gen) {
+        w->last_ui_focus_gen = cur_gen;
+        w->focus_edit_version++;
+        if (w->pw != NULL) lnv_platform_window_bump_focus_edit_gen_(w->pw);
+    }
+}
+
+static void lnv_app_route_app_menu_(LnvApp *app, const LnvEvent *ev)
+{
+    LnvAppMenuRole role = ev->u.app_menu.role;
+    uint32_t target_wid = ev->u.app_menu.target_window_id;
+    LnvWindow *tw;
+    uint64_t ev_gen = 0ull;
+    if (role == LNV_APP_MENU_ROLE_QUIT) {
+        lnv_app_set_quit_(app);
+        return;
+    }
+    if (!lnv_app_menu_role_is_focus_scoped_(role)) return;
+    if (target_wid == 0u || app->focused_window_id != target_wid) return;
+    tw = lnv_app_find_(app, target_wid);
+    if (tw == NULL || tw->pw == NULL) return;
+    lnv_app_sync_ui_focus_version_(tw);
+    if (!lnv_platform_last_app_menu_focus_gen_(app->platform, &ev_gen) ||
+        ev_gen == 0ull || ev_gen != lnv_platform_window_focus_edit_gen_(tw->pw)) {
+        return; /* stale focus/edit target generation: drop safely (RFC-0026 §7.1) */
+    }
+    if (role == LNV_APP_MENU_ROLE_CLOSE_WINDOW) {
+        LnvEvent syn;
+        memset(&syn, 0, sizeof(syn));
+        syn.type = LNV_EVENT_WINDOW_CLOSE_REQUESTED;
+        syn.window_id = target_wid;
+        syn.timestamp_ns = ev->timestamp_ns != 0 ? ev->timestamp_ns : lnv_time_now_ns();
+        lnv_app_handle_event_(app, &syn);
+        return;
+    }
+    {
+        LnvWindow *owner = tw->is_floating_aux ? tw->owner_window : tw;
+        LnvEvent syn;
+        LnvKeyMods primary =
+#if defined(__APPLE__)
+            LNV_MOD_SUPER;
+#else
+            LNV_MOD_CTRL;
+#endif
+        if (owner == NULL || owner->dead || owner->ui == NULL) return;
+        memset(&syn, 0, sizeof(syn));
+        syn.type = LNV_EVENT_KEY_DOWN;
+        syn.window_id = target_wid;
+        syn.timestamp_ns = ev->timestamp_ns != 0 ? ev->timestamp_ns : lnv_time_now_ns();
+        syn.u.key.mods = primary;
+        switch (role) {
+        case LNV_APP_MENU_ROLE_UNDO: syn.u.key.key = (LnvKey)'z'; break;
+        case LNV_APP_MENU_ROLE_REDO: syn.u.key.key = (LnvKey)'z'; syn.u.key.mods |= LNV_MOD_SHIFT; break;
+        case LNV_APP_MENU_ROLE_CUT: syn.u.key.key = (LnvKey)'x'; break;
+        case LNV_APP_MENU_ROLE_COPY: syn.u.key.key = (LnvKey)'c'; break;
+        case LNV_APP_MENU_ROLE_PASTE: syn.u.key.key = (LnvKey)'v'; break;
+        case LNV_APP_MENU_ROLE_SELECT_ALL: syn.u.key.key = (LnvKey)'a'; break;
+        default: return;
+        }
+        (void)lnv_ui_push_native_event_viewport_for_app_(owner->ui,
+                                                         tw->is_floating_aux ? tw->viewport_id : LNV_VIEWPORT_MAIN,
+                                                         &syn);
+        lnv_app_sync_ui_focus_version_(tw);
+    }
+}
+
 static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
 {
     LnvWindow *w = lnv_app_find_(app, ev->window_id);
@@ -1080,6 +1230,16 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
                 w->owner_window->dirty = true;
             }
             break;
+        case LNV_EVENT_WINDOW_FOCUS_GAINED:
+            app->focused_window_id = w->id;
+            w->focus_edit_version++;
+            if (w->pw != NULL) lnv_platform_window_bump_focus_edit_gen_(w->pw);
+            break;
+        case LNV_EVENT_WINDOW_FOCUS_LOST:
+            if (app->focused_window_id == w->id) app->focused_window_id = 0u;
+            w->focus_edit_version++;
+            if (w->pw != NULL) lnv_platform_window_bump_focus_edit_gen_(w->pw);
+            break;
         case LNV_EVENT_SURFACE_CREATED:
             w->surface_lost = false;
             w->blocked = false;
@@ -1091,8 +1251,73 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             w->blocked = true;
             w->dirty = false;
             break;
+        case LNV_EVENT_INSETS_CHANGED:
+            lnv_app_sync_window_insets_(w);
+            w->dirty = true;
+            break;
         default: break;
         }
+    }
+    if (ev->type == LNV_EVENT_BACK_REQUESTED) {
+        LnvWindow *bw = (ev->window_id != 0u) ? lnv_app_find_(app, ev->window_id) : NULL;
+        LnvBackPhase ph = ev->u.back.phase;
+        if (bw == NULL || bw->is_floating_aux) {
+            LnvWindow *it;
+            for (it = app->windows; it != NULL; it = it->next) {
+                if (!it->dead && !it->is_floating_aux) {
+                    bw = it;
+                    break;
+                }
+            }
+        }
+        /* Lock gesture ownership at gesture start (or standalone COMMIT; RFC-0025 §6). */
+        if (ph == LNV_BACK_PREDICTIVE_START || (ph == LNV_BACK_COMMIT && app->back_owner == 0u)) {
+            bool ui_has_overlay = (bw != NULL && bw->ui != NULL && lnv_ui_has_open_popup_for_app_(bw->ui));
+            app->back_owner = ui_has_overlay ? 1u : 2u;
+        }
+        if (app->back_owner == 1u) {
+            if (ph == LNV_BACK_COMMIT) {
+                if (bw != NULL && bw->ui != NULL) {
+                    (void)lnv_ui_close_top_popup_for_app_(bw->ui);
+                    bw->dirty = true;
+                }
+                app->back_owner = 0u;
+                lnv_app_sync_back_intercept_(app);
+            } else if (ph == LNV_BACK_PREDICTIVE_CANCEL) {
+                app->back_owner = 0u;
+            }
+            return; /* UI owns the full gesture; app receives zero phases */
+        }
+        if (app->back_owner == 2u) {
+            if (app->cb.event != NULL) {
+                app->depth++;
+                handled = app->cb.event(app->cb.user, app, ev);
+                app->depth--;
+            }
+            if (ph == LNV_BACK_COMMIT) {
+                app->back_owner = 0u;
+                if (!handled) {
+                    LnvWindow *bw_after = (ev->window_id != 0u) ? lnv_app_find_(app, ev->window_id) : NULL;
+                    if (bw_after == NULL || bw_after->is_floating_aux) {
+                        LnvWindow *it;
+                        for (it = app->windows; it != NULL; it = it->next) {
+                            if (!it->dead && !it->is_floating_aux) {
+                                bw_after = it;
+                                break;
+                            }
+                        }
+                    }
+                    if (bw_after != NULL && bw_after->pw != NULL) {
+                        (void)lnv_platform_window_minimize(bw_after->pw);
+                    }
+                }
+                lnv_app_sync_back_intercept_(app);
+            } else if (ph == LNV_BACK_PREDICTIVE_CANCEL) {
+                app->back_owner = 0u;
+            }
+            return;
+        }
+        return;
     }
     if (ev->type == LNV_EVENT_WILL_ENTER_BACKGROUND) {
         app->backgrounded = true;
@@ -1143,6 +1368,10 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         }
         return;
     }
+    if (ev->type == LNV_EVENT_APP_MENU_ACTIVATED) {
+        lnv_app_route_app_menu_(app, ev);
+        return;
+    }
     /* Forward unhandled events to window UI (floating aux windows route to owner->ui + viewport_id;
      * window_id == 0 broadcasts to all UI windows, RFC-0011 §15.1 & RFC-0023 §2.7.1). */
     if (ev->window_id != 0u) {
@@ -1151,6 +1380,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             if (w->is_floating_aux) {
                 if (w->owner_window != NULL && !w->owner_window->dead && w->owner_window->ui != NULL) {
                     (void)lnv_ui_push_native_event_viewport_for_app_(w->owner_window->ui, w->viewport_id, ev);
+                    lnv_app_sync_ui_focus_version_(w);
                     if (ev->type == LNV_EVENT_WINDOW_CLOSE_REQUESTED) {
                         w->dirty = true;
                         w->owner_window->dirty = true;
@@ -1159,6 +1389,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
                 }
             } else if (w->ui != NULL) {
                 (void)lnv_ui_push_native_event_viewport_for_app_(w->ui, LNV_VIEWPORT_MAIN, ev);
+                lnv_app_sync_ui_focus_version_(w);
             }
         }
     } else {
@@ -1348,6 +1579,8 @@ static void lnv_app_update_ui_(LnvApp *app, LnvWindow *owner, int64_t present_ti
     }
     owner->ui_retry_ns = 0;
     owner->ui_error_logged = false;
+    lnv_app_sync_back_intercept_(app);
+    lnv_app_sync_ui_focus_version_(owner);
     if (!owner->dead && owner->visible && !owner->minimized) owner->dirty = true;
     for (aux = app->windows; aux != NULL; aux = aux->next) {
         if (!aux->dead && aux->is_floating_aux && aux->owner_window == owner &&
@@ -1514,6 +1747,7 @@ static void lnv_window_free_(LnvWindow *w)
 {
     LnvApp *app = w->app;
     LnvWindow **link;
+    if (app->focused_window_id == w->id) app->focused_window_id = 0u;
     for (link = &app->windows; *link != NULL; link = &(*link)->next) {
         if (*link == w) {
             *link = w->next;
@@ -1849,7 +2083,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
             }
         }
         if (r == LNV_OK && gd.compatible_surface == NULL &&
-            lnv_platform_native_display(app->platform, &compat_surf) == LNV_OK) {
+            lnv_platform_try_native_display_(app->platform, &compat_surf)) {
             gd.compatible_surface = &compat_surf;
         }
         if (r == LNV_OK) r = lnv_gpu_device_create(ctx, &gd, &app->device);
@@ -2096,8 +2330,10 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
     if (r == LNV_OK && want_ui) {
         r = lnv_app_ensure_ui_subsystems_(app);
         if (r == LNV_OK) {
+            LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
             LnvUiHostServices host;
             LnvUiDesc ud = lnv_ui_desc_default();
+            (void)lnv_platform_caps_ex(app->platform, &cx);
             memset(&host, 0, sizeof(host));
             host.size = (uint32_t)sizeof(host);
             host.user = w;
@@ -2107,9 +2343,16 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
             host.set_text_input = lnv_app_host_set_text_input_;
             host.open_url = lnv_app_host_open_url_;
             host.request_frame = lnv_app_host_request_frame_;
-            host.create_floating_window = lnv_app_host_create_floating_window_;
-            host.destroy_floating_window = lnv_app_host_destroy_floating_window_;
+            if (cx.multi_window) {
+                host.create_floating_window = lnv_app_host_create_floating_window_;
+                host.destroy_floating_window = lnv_app_host_destroy_floating_window_;
+            }
             host.set_text_input_viewport = lnv_app_host_set_text_input_viewport_;
+            /* Only expose set_text_input_ex (mirror / TEXT_REPLACE protocol, which suppresses legacy
+             * TEXT_INPUT / TEXT_EDITING) when the platform backend actually implements extended IME. */
+            if (lnv_platform_supports_text_input_ex_(app->platform)) {
+                host.set_text_input_ex = lnv_app_host_set_text_input_ex_;
+            }
             ud.render2d = app->render2d;
             ud.text = app->text_engine;
             ud.theme = lnv_app_active_theme_(app);
@@ -2117,6 +2360,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
             r = lnv_ui_create(app->ctx, &ud, &w->ui);
         }
         if (r == LNV_OK) {
+            lnv_app_sync_window_insets_(w);
             if (!app->has_sys_prefs) lnv_app_refresh_sys_prefs_(app);
             lnv_app_apply_reduced_motion_to_window_(app, w);
         }
@@ -2273,4 +2517,15 @@ void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode)
 bool lnv_window_a11y_active(const LnvWindow *window)
 {
     return window != NULL && !window->dead && window->a11y != NULL;
+}
+
+LnvResult lnv_app_set_has_back_stack(LnvApp *app, bool has_back_stack)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(app != NULL);
+    r = lnv_app_enter_(app, "lnv_app_set_has_back_stack");
+    if (r != LNV_OK) return r;
+    app->has_back_stack = has_back_stack;
+    lnv_app_sync_back_intercept_(app);
+    return LNV_OK;
 }

@@ -376,6 +376,13 @@ const char *lnv_gpu_android_vk_blacklist_reason_(uint32_t vendor_id, const char 
 uint32_t lnv_gpu_desktop_auto_candidates_(bool is_windows, bool is_linux, bool is_apple,
                                           uint32_t avail_mask, LnvGpuBackend out[4]);
 
+/* Thread-local quiet probe mode for AUTO fallback (common/device.c):
+ * when enabled, lnv_gpu_init_fail_ records the reason in a thread-local buffer and logs at DEBUG
+ * instead of ERROR via lnv_context_fail so benign fallback probes emit no [error] logs. */
+bool lnv_gpu_set_probe_quiet_(bool quiet);
+const char *lnv_gpu_probe_last_error_(void);
+LnvResult lnv_gpu_init_fail_(LnvContext *ctx, LnvResult result, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
+
 #if defined(LNV_GPU_HAS_METAL)
 struct LnvGpuMetalImport;
 /* Create the Metal backend state (metal/metal.m). `import` NULL = create a device. Reports errors on `ctx`. */

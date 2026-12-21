@@ -7,6 +7,7 @@ set(LNV_PLATFORM_SOURCES
     system_prefs.c
     tray.c
     drag_out.c
+    app_menu.c
     clipboard_bmp.c
     raw_input.c
     backend_host.c)
@@ -21,7 +22,7 @@ if(TARGET SDL3::SDL3-static)
     if(WIN32)
         list(APPEND LNV_PLATFORM_SOURCES system_prefs_win32.c)
     elseif(APPLE)
-        list(APPEND LNV_PLATFORM_SOURCES clipboard_cocoa.m system_prefs_cocoa.m)
+        list(APPEND LNV_PLATFORM_SOURCES clipboard_cocoa.m system_prefs_cocoa.m app_menu_cocoa.m)
     elseif(UNIX AND NOT ANDROID)
         list(APPEND LNV_PLATFORM_SOURCES system_prefs_linux.c)
     endif()

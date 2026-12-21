@@ -32,6 +32,7 @@ typedef uint32_t LnvEventType;
 #define LNV_EVENT_WILL_ENTER_FOREGROUND 0x107u /* app about to become visible (RFC-0025 §2.2) */
 #define LNV_EVENT_DID_ENTER_FOREGROUND 0x108u  /* app is active in foreground again (RFC-0025 §2.2) */
 #define LNV_EVENT_LOW_MEMORY 0x109u            /* OS memory pressure; u.low_memory (RFC-0025 §2.2) */
+#define LNV_EVENT_BACK_REQUESTED 0x10Au        /* system back / predictive back; u.back (RFC-0025 §2.2) */
 /* windows (window_id set; LnvWindowEventData) */
 #define LNV_EVENT_WINDOW_SHOWN 0x200u
 #define LNV_EVENT_WINDOW_HIDDEN 0x201u
@@ -76,6 +77,7 @@ typedef uint32_t LnvEventType;
 #define LNV_EVENT_DISPLAYS_CHANGED 0x601u    /* a display was added, removed or changed */
 #define LNV_EVENT_FILE_DIALOG 0x602u         /* LnvFileDialogEventData */
 #define LNV_EVENT_TRAY_ACTIVATED 0x603u      /* LnvTrayEventData (RFC-0026 §5) */
+#define LNV_EVENT_APP_MENU_ACTIVATED 0x604u  /* LnvAppMenuEventData; window_id is always 0 (RFC-0026 §7) */
 #define LNV_EVENT_GPU_DEVICE_LOST 0x700u     /* posted by App (RFC-0001) */
 #define LNV_EVENT_GPU_DEVICE_RESTORED 0x701u
 /* LNV_EVENT_USER and above: application-defined (LnvUserEventData) */
@@ -310,11 +312,63 @@ typedef struct LnvLowMemoryEventData {
     LnvMemoryPressureLevel level;
 } LnvLowMemoryEventData; /* 4 B, align 4 */
 
+/** Back navigation phase for LNV_EVENT_BACK_REQUESTED (RFC-0025 §2.2). @stability experimental */
+typedef uint32_t LnvBackPhase;
+#define LNV_BACK_COMMIT 0u              /* final back action */
+#define LNV_BACK_PREDICTIVE_START 1u    /* Android 14+ predictive gesture began */
+#define LNV_BACK_PREDICTIVE_PROGRESS 2u /* progress in [0, 1] */
+#define LNV_BACK_PREDICTIVE_CANCEL 3u   /* user aborted back gesture */
+
+/** Screen edge origin for predictive back gestures (RFC-0025 §2.2). @stability experimental */
+typedef uint32_t LnvBackEdge;
+#define LNV_BACK_EDGE_NONE 0u
+#define LNV_BACK_EDGE_LEFT 1u
+#define LNV_BACK_EDGE_RIGHT 2u
+
+typedef struct LnvBackEventData {
+    LnvBackPhase phase;
+    LnvBackEdge edge;
+    float progress;  /* [0.0, 1.0] for PREDICTIVE_PROGRESS, else 0.0 */
+    float touch_x;   /* DIP in window coords, or 0 if hardware key */
+    float touch_y;   /* DIP in window coords, or 0 if hardware key */
+} LnvBackEventData; /* 20 B, align 4 */
+
 typedef struct LnvTrayEventData {
     uint32_t tray_id;
     uint32_t item_id;
     bool checked;                 /* CHECKBOX state after toggle */
 } LnvTrayEventData;
+
+/** Semantic role for native global application menu items (RFC-0026 §7.3). @stability experimental */
+typedef uint32_t LnvAppMenuRole;
+#define LNV_APP_MENU_ROLE_NONE              0u
+#define LNV_APP_MENU_ROLE_ABOUT             1u
+#define LNV_APP_MENU_ROLE_SETTINGS          2u  /* macOS Cmd+, */
+#define LNV_APP_MENU_ROLE_HIDE              3u  /* macOS Cmd+H (OS handled) */
+#define LNV_APP_MENU_ROLE_HIDE_OTHERS       4u  /* macOS Opt+Cmd+H (OS handled) */
+#define LNV_APP_MENU_ROLE_SHOW_ALL          5u  /* macOS Show All (OS handled) */
+#define LNV_APP_MENU_ROLE_QUIT              6u  /* macOS Cmd+Q (single-dispatch rule §7.1) */
+#define LNV_APP_MENU_ROLE_UNDO              7u  /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_REDO              8u  /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_CUT               9u  /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_COPY              10u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_PASTE             11u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_SELECT_ALL        12u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_MINIMIZE          13u /* OS handled on macOS: performMiniaturize: */
+#define LNV_APP_MENU_ROLE_ZOOM              14u /* OS handled on macOS: performZoom: */
+#define LNV_APP_MENU_ROLE_CLOSE_WINDOW      15u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_SERVICES          16u /* SUBMENU only (<=1): NSApp.servicesMenu */
+#define LNV_APP_MENU_ROLE_WINDOW_MENU       17u /* SUBMENU only (<=1): NSApp.windowsMenu */
+#define LNV_APP_MENU_ROLE_HELP_MENU         18u /* SUBMENU only (<=1): NSApp.helpMenu */
+#define LNV_APP_MENU_ROLE_TOGGLE_FULLSCREEN 19u /* ACTION only, OS handled on macOS: toggleFullScreen: */
+
+typedef struct LnvAppMenuEventData {
+    uint64_t menu_epoch;          /* epoch bound when the menu item was created */
+    uint32_t item_id;             /* unique menu item ID */
+    LnvAppMenuRole role;          /* semantic role */
+    uint32_t target_window_id;    /* focused window ID at trigger time (0 if none) */
+    bool checked;                 /* CHECKBOX state after toggle */
+} LnvAppMenuEventData;
 
 typedef struct LnvUserEventData {
     int32_t code;
@@ -336,7 +390,9 @@ typedef struct LnvEvent {
         LnvDragOutEventData drag_out;
         LnvFileDialogEventData dialog;
         LnvLowMemoryEventData low_memory;
+        LnvBackEventData back;
         LnvTrayEventData tray;
+        LnvAppMenuEventData app_menu;
         LnvUserEventData user;
     } u;
 } LnvEvent;

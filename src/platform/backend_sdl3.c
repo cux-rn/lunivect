@@ -71,6 +71,7 @@ typedef struct LnvSdl_ {
     float pen_pressure;
     uint32_t detach_fail_mask_for_test;
     void *sys_prefs_state;
+    void *app_menu_state;
     LnvSystemPrefs last_sys_prefs;
     bool has_last_sys_prefs;
 #if !defined(_WIN32) && !defined(__APPLE__)
@@ -424,6 +425,9 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
     LnvEvent ev;
     const char *str = NULL;
     memset(&ev, 0, sizeof(ev));
+#if defined(__APPLE__)
+    if (lnv_cocoa_app_menu_filter_sdl_event_(s->app_menu_state, e)) return;
+#endif
     ev.timestamp_ns = lnv_sdl_time_(p, e->common.timestamp);
     if (e->type == s->wake_type) {
         p->woken = true;
@@ -699,6 +703,8 @@ static void lnv_sdl_destroy(LnvPlatform *p)
     /* Destroy only our private HWND_MESSAGE clipboard owner; NEVER clear the OS clipboard (KI-404). */
     lnv_win32_clipboard_destroy_(p);
 #elif defined(__APPLE__)
+    lnv_cocoa_app_menu_destroy_(p, s->app_menu_state);
+    s->app_menu_state = NULL;
     lnv_cocoa_system_prefs_destroy_(p, s->sys_prefs_state);
     s->sys_prefs_state = NULL;
 #elif defined(__linux__) && !defined(__ANDROID__)
@@ -760,6 +766,9 @@ static void lnv_sdl_pump(LnvPlatform *p, int64_t timeout_ns)
     {
         LnvSdl_ *s = lnv_sdl_(p);
         bool dirty = false;
+#if defined(__APPLE__)
+        lnv_cocoa_app_menu_end_pump_(s->app_menu_state);
+#endif
 #if defined(_WIN32)
         dirty = lnv_win32_system_prefs_take_dirty_(s->sys_prefs_state);
 #elif defined(__APPLE__)
@@ -2029,6 +2038,11 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     out->outgoing_dnd = false;
 #endif
     out->tray = lnv_sdl_tray_supported_();
+#if defined(__APPLE__)
+    out->app_menu = ((const LnvSdl_ *)p->be_state)->app_menu_state != NULL;
+#else
+    out->app_menu = false;
+#endif
     out->system_prefs = true;
     out->system_locale = true;
 }
@@ -2311,8 +2325,9 @@ static bool lnv_sdl_window_get_borders_dip(const LnvPlatform *p, const LnvPlatfo
     return true;
 }
 
-static LnvResult lnv_sdl_native_display(const LnvPlatform *p, LnvNativeSurface *out_surface)
+static bool lnv_sdl_native_display(const LnvPlatform *p, LnvNativeSurface *out_surface)
 {
+    LNV_UNUSED(p);
 #if !defined(_WIN32) && !defined(__APPLE__)
     const char *driver = SDL_GetCurrentVideoDriver();
     if (driver != NULL && strcmp(driver, "wayland") == 0) {
@@ -2321,14 +2336,12 @@ static LnvResult lnv_sdl_native_display(const LnvPlatform *p, LnvNativeSurface *
         if (wl_dpy != NULL) {
             out_surface->kind = LNV_NATIVE_SURFACE_WAYLAND;
             out_surface->display = wl_dpy;
-            return LNV_OK;
+            return true;
         }
     }
 #endif
     LNV_UNUSED(out_surface);
-    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
-                              "lnv_platform_native_display: SDL3 video driver '%s' does not expose a window-independent display handle",
-                              SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "");
+    return false;
 }
 
 static LnvResult lnv_sdl_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count)
@@ -2656,6 +2669,28 @@ static LnvResult lnv_sdl_tray_set_menu(LnvPlatform *p, LnvPlatformTray *tray,
     return LNV_OK;
 }
 
+#if defined(__APPLE__)
+static LnvResult lnv_sdl_set_app_menu(LnvPlatform *p, const LnvAppMenuItem *top_menus, uint32_t count,
+                                      const LnvAppMenuMirror_ *new_mirror, uint64_t next_epoch)
+{
+    LNV_UNUSED(top_menus);
+    LNV_UNUSED(count);
+    return lnv_cocoa_app_menu_set_(p, lnv_sdl_(p)->app_menu_state, new_mirror, next_epoch);
+}
+
+static LnvResult lnv_sdl_set_app_menu_item_state(LnvPlatform *p, uint32_t item_id, bool enabled, bool checked)
+{
+    return lnv_cocoa_app_menu_set_item_state_(lnv_sdl_(p)->app_menu_state, item_id, enabled, checked);
+}
+
+static void lnv_sdl_app_menu_destroy(LnvPlatform *p)
+{
+    LnvSdl_ *s = lnv_sdl_(p);
+    lnv_cocoa_app_menu_destroy_(p, s->app_menu_state);
+    s->app_menu_state = NULL;
+}
+#endif
+
 static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     "sdl3",
     lnv_sdl_destroy,
@@ -2725,6 +2760,16 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     NULL,   /* window_set_text_input_ex: falls back to window_set_text_input */
     NULL,   /* window_set_preferred_orientation */
     NULL,   /* window_trigger_haptic */
+    NULL,   /* window_set_back_intercept */
+#if defined(__APPLE__)
+    lnv_sdl_set_app_menu,
+    lnv_sdl_set_app_menu_item_state,
+    lnv_sdl_app_menu_destroy,
+#else
+    NULL,   /* set_app_menu: non-macOS */
+    NULL,   /* set_app_menu_item_state */
+    NULL,   /* app_menu_destroy */
+#endif
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
@@ -2779,6 +2824,7 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
         s->sys_prefs_state = lnv_win32_system_prefs_init_(p, false);
 #elif defined(__APPLE__)
         s->sys_prefs_state = lnv_cocoa_system_prefs_init_(p, first);
+        s->app_menu_state = lnv_cocoa_app_menu_init_(p);
 #elif defined(__linux__) && !defined(__ANDROID__)
         s->sys_prefs_state = lnv_linux_system_prefs_init_(p);
 #endif

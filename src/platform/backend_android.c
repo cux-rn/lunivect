@@ -261,7 +261,8 @@ typedef enum LnvAndMsgKind_ {
     LNV_AND_MSG_TRIM_MEMORY_,
     LNV_AND_MSG_TERMINATING_,
     LNV_AND_MSG_POINTER_,
-    LNV_AND_MSG_KEY_
+    LNV_AND_MSG_KEY_,
+    LNV_AND_MSG_BACK_
 } LnvAndMsgKind_;
 
 typedef struct LnvAndMsg_ {
@@ -317,6 +318,8 @@ typedef struct LnvAndroidBridge_ {
     uint64_t surface_seq_acked;
     uint64_t bg_seq_issued;
     uint64_t bg_seq_acked;
+    uint64_t bridge_id;
+    bool back_intercept;
 
     LnvAndMsg_ ring[LNV_AND_RING_CAP_];
     uint32_t head;
@@ -342,6 +345,11 @@ typedef struct LnvAndroidState_ {
     bool insets_emitted;            /* avoids duplicate initial INSETS_CHANGED events */
     bool ime_active;
     bool ime_has_state;
+    bool ime_mirror_mode;           /* true iff session opened via set_text_input_ex with mirror_utf8 != NULL */
+    LnvRect ime_caret_dip;
+    uint32_t ime_last_type;
+    uint32_t ime_last_action;
+    uint32_t ime_last_opts;
     uint32_t ime_sel_start;
     uint32_t ime_sel_end;
     int32_t ime_comp_start;
@@ -350,9 +358,44 @@ typedef struct LnvAndroidState_ {
     char ime_mirror[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
     uint32_t ime_mirror_len;
     bool ime_had_composition;
+    jclass back_helper_cls;         /* global ref resolved via Activity.getClassLoader() */
+    jmethodID back_set_intercept;
+    jmethodID back_move_to_back;
 } LnvAndroidState_;
 
 static _Thread_local GameActivity *t_lnv_android_activity_ = NULL;
+static void lnv_and_push_locked_(LnvAndroidBridge_ *br, const LnvAndMsg_ *msg);
+static pthread_mutex_t g_lnv_and_reg_mu_ = PTHREAD_MUTEX_INITIALIZER;
+static LnvAndroidBridge_ *g_lnv_and_active_bridge_ = NULL;
+static uint64_t g_lnv_and_next_bridge_id_ = 1ull;
+static uint64_t g_lnv_and_active_bridge_id_ = 0ull;
+
+static void JNICALL lnv_and_back_native_on_back_(
+    JNIEnv *env, jclass cls, jlong bridge_id, jint phase, jint edge,
+    jfloat progress, jfloat touch_x, jfloat touch_y)
+{
+    LnvAndroidBridge_ *br = NULL;
+    LNV_UNUSED(env);
+    LNV_UNUSED(cls);
+    pthread_mutex_lock(&g_lnv_and_reg_mu_);
+    if (g_lnv_and_active_bridge_ != NULL &&
+        (uint64_t)bridge_id == g_lnv_and_active_bridge_id_) {
+        LnvAndMsg_ m;
+        br = g_lnv_and_active_bridge_;
+        memset(&m, 0, sizeof(m));
+        m.kind = LNV_AND_MSG_BACK_;
+        m.ts_ns = lnv_time_now_ns();
+        m.a = (int32_t)phase;
+        m.b = (int32_t)edge;
+        m.pressure = progress;
+        m.x = touch_x;
+        m.y = touch_y;
+        pthread_mutex_lock(&br->mu);
+        lnv_and_push_locked_(br, &m);
+        pthread_mutex_unlock(&br->mu);
+    }
+    pthread_mutex_unlock(&g_lnv_and_reg_mu_);
+}
 
 static float lnv_and_read_density_(GameActivity *activity)
 {
@@ -732,7 +775,11 @@ static bool lnv_and_cb_touch_(GameActivity *activity, const GameActivityMotionEv
             if (pr > 1.0f) pr = 1.0f;
             memset(&m, 0, sizeof(m));
             m.kind = LNV_AND_MSG_POINTER_;
-            m.ts_ns = ev->eventTime > 0 ? ev->eventTime : lnv_time_now_ns();
+            /* GameActivity.java passes MotionEvent.getEventTime() in milliseconds (uptimeMillis),
+             * not CLOCK_MONOTONIC nanoseconds; KeyEvent uses uptimeMillis*1e6 which still diverges
+             * from CLOCK_MONOTONIC across deep sleep. Use lnv_time_now_ns() so deadlines like UI
+             * long-press match ui->frame.time_ns. */
+            m.ts_ns = lnv_time_now_ns();
             m.ptr_ev_type = (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_POINTER_DOWN)
                 ? LNV_EVENT_POINTER_DOWN
                 : LNV_EVENT_POINTER_UP;
@@ -755,7 +802,11 @@ static bool lnv_and_cb_touch_(GameActivity *activity, const GameActivityMotionEv
             if (pr > 1.0f) pr = 1.0f;
             memset(&m, 0, sizeof(m));
             m.kind = LNV_AND_MSG_POINTER_;
-            m.ts_ns = ev->eventTime > 0 ? ev->eventTime : lnv_time_now_ns();
+            /* GameActivity.java passes MotionEvent.getEventTime() in milliseconds (uptimeMillis),
+             * not CLOCK_MONOTONIC nanoseconds; KeyEvent uses uptimeMillis*1e6 which still diverges
+             * from CLOCK_MONOTONIC across deep sleep. Use lnv_time_now_ns() so deadlines like UI
+             * long-press match ui->frame.time_ns. */
+            m.ts_ns = lnv_time_now_ns();
             m.ptr_ev_type = t;
             m.pointer_type = lnv_and_ptr_type_(ev->source, pa->toolType);
             m.pointer_id = (m.pointer_type == LNV_POINTER_MOUSE) ? 0ull : (uint64_t)(uint32_t)pa->id + 1ull;
@@ -770,15 +821,23 @@ static bool lnv_and_cb_touch_(GameActivity *activity, const GameActivityMotionEv
     return true;
 }
 
-static bool lnv_and_should_consume_key_(int32_t key_code)
+static bool lnv_and_should_consume_key_(LnvAndroidBridge_ *br, int32_t key_code)
 {
     switch (key_code) {
     case AKEYCODE_VOLUME_UP:
     case AKEYCODE_VOLUME_DOWN:
     case AKEYCODE_VOLUME_MUTE:
     case AKEYCODE_POWER:
-    case AKEYCODE_BACK: /* Handled by system until Part 2 predictive-back interception. */
         return false;
+    case AKEYCODE_BACK: {
+        bool intercept = false;
+        if (br != NULL) {
+            pthread_mutex_lock(&br->mu);
+            intercept = br->back_intercept;
+            pthread_mutex_unlock(&br->mu);
+        }
+        return intercept;
+    }
     default:
         return true;
     }
@@ -788,10 +847,27 @@ static bool lnv_and_cb_key_(GameActivity *activity, const GameActivityKeyEvent *
 {
     LnvAndroidBridge_ *br = lnv_and_bridge_(activity);
     LnvAndMsg_ m;
-    if (br == NULL || ev == NULL || !lnv_and_should_consume_key_(ev->keyCode)) return false;
+    if (br == NULL || ev == NULL || !lnv_and_should_consume_key_(br, ev->keyCode)) return false;
     memset(&m, 0, sizeof(m));
+    if (ev->keyCode == AKEYCODE_BACK) {
+        /* API 26-32 fallback: emit LNV_BACK_COMMIT on ACTION_UP (RFC-0025 §6). */
+        if (!is_down) {
+            m.kind = LNV_AND_MSG_BACK_;
+            /* GameActivity.java passes MotionEvent.getEventTime() in milliseconds (uptimeMillis),
+             * not CLOCK_MONOTONIC nanoseconds; KeyEvent uses uptimeMillis*1e6 which still diverges
+             * from CLOCK_MONOTONIC across deep sleep. Use lnv_time_now_ns() so deadlines like UI
+             * long-press match ui->frame.time_ns. */
+            m.ts_ns = lnv_time_now_ns();
+            m.a = (int32_t)LNV_BACK_COMMIT;
+            m.b = (int32_t)LNV_BACK_EDGE_NONE;
+            pthread_mutex_lock(&br->mu);
+            lnv_and_push_locked_(br, &m);
+            pthread_mutex_unlock(&br->mu);
+        }
+        return true;
+    }
     m.kind = LNV_AND_MSG_KEY_;
-    m.ts_ns = ev->eventTime > 0 ? ev->eventTime : lnv_time_now_ns();
+    m.ts_ns = lnv_time_now_ns();
     m.key_action = is_down ? 1u : 0u;
     m.key_code = (uint32_t)ev->keyCode;
     m.key_meta = (uint32_t)ev->metaState;
@@ -822,6 +898,12 @@ static void lnv_and_cb_destroy_(GameActivity *activity)
     memset(&m, 0, sizeof(m));
     m.kind = LNV_AND_MSG_TERMINATING_;
     m.ts_ns = lnv_time_now_ns();
+    pthread_mutex_lock(&g_lnv_and_reg_mu_);
+    if (g_lnv_and_active_bridge_ == br) {
+        g_lnv_and_active_bridge_ = NULL;
+        g_lnv_and_active_bridge_id_ = 0ull;
+    }
+    pthread_mutex_unlock(&g_lnv_and_reg_mu_);
     pthread_mutex_lock(&br->mu);
     br->terminating = true;
     lnv_and_push_locked_(br, &m);
@@ -923,6 +1005,11 @@ void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t
     br->callbacks.onKeyUp = lnv_and_cb_key_up_;
 
     activity->instance = br;
+    pthread_mutex_lock(&g_lnv_and_reg_mu_);
+    br->bridge_id = g_lnv_and_next_bridge_id_++;
+    g_lnv_and_active_bridge_ = br;
+    g_lnv_and_active_bridge_id_ = br->bridge_id;
+    pthread_mutex_unlock(&g_lnv_and_reg_mu_);
     if (activity->callbacks != NULL) {
         *activity->callbacks = br->callbacks;
     }
@@ -1164,24 +1251,25 @@ static void lnv_and_handle_text_input_(LnvPlatform *p, LnvAndroidState_ *st, con
     st->ime_comp_start = comp_s;
     st->ime_comp_end = comp_e;
 
-    memset(&ev, 0, sizeof(ev));
-    ev.window_id = st->window->id;
-    ev.timestamp_ns = m->ts_ns;
-    ev.type = LNV_EVENT_TEXT_REPLACE;
-    ev.u.text_replace.revision = st->ime_revision;
-    ev.u.text_replace.replace_start = rep_s;
-    ev.u.text_replace.replace_end = rep_e;
-    ev.u.text_replace.selection_start = sel_s;
-    ev.u.text_replace.selection_end = sel_e;
-    ev.u.text_replace.composing_start = comp_s;
-    ev.u.text_replace.composing_end = comp_e;
-    {
-        const char *str = ins_buf;
-        (void)lnv_platform_queue_event_(p, &ev, &str, 1u);
-    }
-
-    /* Also emit legacy TEXT_EDITING / TEXT_INPUT for apps not yet consuming TEXT_REPLACE. */
-    if (comp_s >= 0 && comp_e > comp_s) {
+    if (st->ime_mirror_mode) {
+        /* Mirror session (set_text_input_ex with mirror_utf8 != NULL): emit ONLY TEXT_REPLACE (RFC-0025 §5.2). */
+        memset(&ev, 0, sizeof(ev));
+        ev.window_id = st->window->id;
+        ev.timestamp_ns = m->ts_ns;
+        ev.type = LNV_EVENT_TEXT_REPLACE;
+        ev.u.text_replace.revision = st->ime_revision;
+        ev.u.text_replace.replace_start = rep_s;
+        ev.u.text_replace.replace_end = rep_e;
+        ev.u.text_replace.selection_start = sel_s;
+        ev.u.text_replace.selection_end = sel_e;
+        ev.u.text_replace.composing_start = comp_s;
+        ev.u.text_replace.composing_end = comp_e;
+        {
+            const char *str = ins_buf;
+            (void)lnv_platform_queue_event_(p, &ev, &str, 1u);
+        }
+    } else if (comp_s >= 0 && comp_e > comp_s) {
+        /* Legacy session (set_text_input or no mirror): emit ONLY TEXT_EDITING / TEXT_INPUT. */
         size_t clen = (size_t)(comp_e - comp_s);
         char cbuf[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
         const char *cstr = cbuf;
@@ -1416,16 +1504,40 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
                 (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
             }
             break;
+        case LNV_AND_MSG_BACK_:
+            if (st->window != NULL) {
+                float sc = st->scale > 0.0f ? st->scale : 1.0f;
+                ev.type = LNV_EVENT_BACK_REQUESTED;
+                ev.u.back.phase = (LnvBackPhase)m.a;
+                ev.u.back.edge = (LnvBackEdge)m.b;
+                ev.u.back.progress = isfinite(m.pressure) ? m.pressure : 0.0f;
+                ev.u.back.touch_x = m.x / sc;
+                ev.u.back.touch_y = m.y / sc;
+                (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+            }
+            break;
         default:
             break;
         }
     }
 }
 
+static JNIEnv *lnv_and_jni_attach_(JavaVM *vm, bool *out_attached);
+
 static void lnv_and_destroy(LnvPlatform *p)
 {
     LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
     if (st == NULL) return;
+    if (st->back_helper_cls != NULL && st->bridge != NULL && st->bridge->activity != NULL &&
+        st->bridge->activity->vm != NULL) {
+        bool attached = false;
+        JNIEnv *env = lnv_and_jni_attach_(st->bridge->activity->vm, &attached);
+        if (env != NULL) {
+            (*env)->DeleteGlobalRef(env, st->back_helper_cls);
+            if (attached) (*st->bridge->activity->vm)->DetachCurrentThread(st->bridge->activity->vm);
+        }
+        st->back_helper_cls = NULL;
+    }
     if (st->bridge != NULL) {
         pthread_mutex_lock(&st->bridge->mu);
         st->bridge->attached_platform = NULL;
@@ -1457,7 +1569,7 @@ static void lnv_and_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     out->window_insets = true;
     out->haptics = (st != NULL) ? st->has_vibrator : false;
     out->orientation = true;
-    out->back_intercept = false; /* enabled in Part 2b with OnBackInvokedCallback */
+    out->back_intercept = true;
 }
 
 static LnvResult lnv_and_window_get_insets(const LnvPlatform *p, const LnvPlatformWindow *w,
@@ -1481,12 +1593,25 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
     if (!cfg->enabled) {
         st->ime_active = false;
         st->ime_has_state = false;
+        st->ime_mirror_mode = false;
         st->ime_mirror_len = 0u;
         st->ime_mirror[0] = '\0';
         st->ime_had_composition = false;
         if (st->bridge->agdk != NULL && st->bridge->agdk->hide_soft_input != NULL) {
             st->bridge->agdk->hide_soft_input(act, GAMEACTIVITY_HIDE_SOFT_INPUT_IMPLICIT_ONLY);
         }
+        return LNV_OK;
+    }
+
+    /* Caret-only update on an active session with matching revision: never call
+     * GameTextInput_setState or reset editor info so active IME composition is preserved (RFC-0025 §5.2). */
+    if (st->ime_active && cfg->revision == st->ime_revision &&
+        (cfg->mirror_utf8 == NULL || st->ime_mirror_mode)) {
+        st->ime_caret_dip = cfg->caret_dip;
+        LNV_LOG_DEBUGF(p->ctx, "platform",
+                       "android_ime caret_only rev=%llu rect=(%.1f,%.1f,%.1f,%.1f)",
+                       (unsigned long long)cfg->revision,
+                       cfg->caret_dip.x, cfg->caret_dip.y, cfg->caret_dip.w, cfg->caret_dip.h);
         return LNV_OK;
     }
 
@@ -1517,10 +1642,18 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
         case LNV_TEXT_ACTION_GO:     action_id = (uint32_t)IME_ACTION_GO; break;
         default: break;
         }
-        if (st->bridge->agdk != NULL && st->bridge->agdk->set_ime_editor_info != NULL) {
+        if ((!st->ime_active || itype != st->ime_last_type ||
+             action_id != st->ime_last_action || opts != st->ime_last_opts) &&
+            st->bridge->agdk != NULL && st->bridge->agdk->set_ime_editor_info != NULL) {
             st->bridge->agdk->set_ime_editor_info(act, itype, action_id, opts);
         }
+        st->ime_last_type = itype;
+        st->ime_last_action = action_id;
+        st->ime_last_opts = opts;
     }
+
+    st->ime_caret_dip = cfg->caret_dip;
+    st->ime_mirror_mode = (cfg->mirror_utf8 != NULL);
 
     {
         bool need_push = !st->ime_active || cfg->revision != st->ime_revision ||
@@ -1567,6 +1700,11 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
                 st->ime_comp_end = -1;
             }
             if (st->bridge->agdk != NULL && st->bridge->agdk->set_text_input_state != NULL) {
+                LNV_LOG_DEBUGF(p->ctx, "platform",
+                               "android_ime set_state rev=%llu len=%u sel=[%u,%u] rect=(%.1f,%.1f,%.1f,%.1f)",
+                               (unsigned long long)cfg->revision, cfg->mirror_len,
+                               st->ime_sel_start, st->ime_sel_end,
+                               cfg->caret_dip.x, cfg->caret_dip.y, cfg->caret_dip.w, cfg->caret_dip.h);
                 st->bridge->agdk->set_text_input_state(act, gs.text_UTF8, gs.text_length,
                                                        gs.selection.start, gs.selection.end,
                                                        gs.composingRegion.start, gs.composingRegion.end);
@@ -1822,10 +1960,13 @@ static LnvResult lnv_and_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
     return LNV_OK;
 }
 
+static LnvResult lnv_and_set_back_intercept(LnvPlatform *p, LnvPlatformWindow *w, bool intercept);
+
 static void lnv_and_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
 {
     LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
     if (st != NULL && st->window == w) {
+        (void)lnv_and_set_back_intercept(p, w, false);
         st->window = NULL;
         st->insets_emitted = false;
         if (st->bridge != NULL) {
@@ -1849,6 +1990,124 @@ static LnvResult lnv_and_window_show(LnvPlatform *p, LnvPlatformWindow *w, bool 
 {
     LNV_UNUSED(p); LNV_UNUSED(w);
     return show ? LNV_OK : LNV_ERR_UNSUPPORTED; /* RFC-0025 §9: show=no-op OK, hide=UNSUPPORTED */
+}
+
+static bool lnv_and_load_back_helper_(JNIEnv *env, LnvAndroidState_ *st, GameActivity *act)
+{
+    jclass act_cls, loader_cls, local_cls;
+    jmethodID get_loader, load_cls;
+    jobject loader;
+    jstring cls_name;
+    static const JNINativeMethod k_back_methods[1] = {
+        { "nativeOnBack", "(JIIFFF)V", (void *)(uintptr_t)lnv_and_back_native_on_back_ }
+    };
+    if (st->back_helper_cls != NULL) return true;
+    /* Attached native pthreads only see the boot classloader in FindClass(); load app classes
+     * via Activity.getClassLoader().loadClass(...) and cache a global ref. */
+    act_cls = (*env)->GetObjectClass(env, act->javaGameActivity);
+    if (act_cls == NULL || (*env)->ExceptionCheck(env)) {
+        lnv_and_jni_clear_exc_(env);
+        return false;
+    }
+    get_loader = (*env)->GetMethodID(env, act_cls, "getClassLoader", "()Ljava/lang/ClassLoader;");
+    loader = (get_loader != NULL) ? (*env)->CallObjectMethod(env, act->javaGameActivity, get_loader) : NULL;
+    (*env)->DeleteLocalRef(env, act_cls);
+    if (loader == NULL || (*env)->ExceptionCheck(env)) {
+        lnv_and_jni_clear_exc_(env);
+        return false;
+    }
+    loader_cls = (*env)->GetObjectClass(env, loader);
+    load_cls = (loader_cls != NULL) ? (*env)->GetMethodID(env, loader_cls, "loadClass",
+                                                          "(Ljava/lang/String;)Ljava/lang/Class;")
+                                    : NULL;
+    cls_name = (*env)->NewStringUTF(env, "org.lunivect.platform.LnvBackHelper");
+    local_cls = (load_cls != NULL && cls_name != NULL)
+                    ? (jclass)(*env)->CallObjectMethod(env, loader, load_cls, cls_name)
+                    : NULL;
+    if (cls_name != NULL) (*env)->DeleteLocalRef(env, cls_name);
+    if (loader_cls != NULL) (*env)->DeleteLocalRef(env, loader_cls);
+    (*env)->DeleteLocalRef(env, loader);
+    if (local_cls == NULL || (*env)->ExceptionCheck(env)) {
+        lnv_and_jni_clear_exc_(env);
+        __android_log_print(ANDROID_LOG_WARN, LNV_AND_LOG_TAG_,
+                            "Failed to load org.lunivect.platform.LnvBackHelper via Activity ClassLoader");
+        return false;
+    }
+    if ((*env)->RegisterNatives(env, local_cls, k_back_methods, 1) != 0 || (*env)->ExceptionCheck(env)) {
+        lnv_and_jni_clear_exc_(env);
+        __android_log_print(ANDROID_LOG_WARN, LNV_AND_LOG_TAG_,
+                            "RegisterNatives failed for org.lunivect.platform.LnvBackHelper");
+        (*env)->DeleteLocalRef(env, local_cls);
+        return false;
+    }
+    st->back_helper_cls = (jclass)(*env)->NewGlobalRef(env, local_cls);
+    (*env)->DeleteLocalRef(env, local_cls);
+    if (st->back_helper_cls == NULL) return false;
+    st->back_set_intercept = (*env)->GetStaticMethodID(env, st->back_helper_cls, "setIntercept",
+                                                       "(Landroid/app/Activity;JZ)V");
+    if ((*env)->ExceptionCheck(env)) { lnv_and_jni_clear_exc_(env); st->back_set_intercept = NULL; }
+    st->back_move_to_back = (*env)->GetStaticMethodID(env, st->back_helper_cls, "moveTaskToBack",
+                                                      "(Landroid/app/Activity;)V");
+    if ((*env)->ExceptionCheck(env)) { lnv_and_jni_clear_exc_(env); st->back_move_to_back = NULL; }
+    return true;
+}
+
+static LnvResult lnv_and_window_minimize(LnvPlatform *p, LnvPlatformWindow *w)
+{
+    LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
+    GameActivity *act;
+    bool attached = false;
+    JNIEnv *env;
+    LNV_UNUSED(w);
+    if (st == NULL || st->bridge == NULL || st->bridge->activity == NULL) return LNV_ERR_PRECONDITION;
+    act = st->bridge->activity;
+    env = lnv_and_jni_attach_(act->vm, &attached);
+    if (env == NULL) return lnv_platform_fail_(p, LNV_ERR_IO, "window_minimize: JNI attach failed");
+    if (lnv_and_load_back_helper_(env, st, act) && st->back_move_to_back != NULL) {
+        (*env)->CallStaticVoidMethod(env, st->back_helper_cls, st->back_move_to_back,
+                                     act->javaGameActivity);
+    } else {
+        jclass act_cls = (*env)->GetObjectClass(env, act->javaGameActivity);
+        if (act_cls != NULL) {
+            jmethodID mid = (*env)->GetMethodID(env, act_cls, "moveTaskToBack", "(Z)Z");
+            if (mid != NULL) {
+                (void)(*env)->CallBooleanMethod(env, act->javaGameActivity, mid, JNI_TRUE);
+            }
+            (*env)->DeleteLocalRef(env, act_cls);
+        }
+    }
+    lnv_and_jni_clear_exc_(env);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+    return LNV_OK;
+}
+
+static LnvResult lnv_and_set_back_intercept(LnvPlatform *p, LnvPlatformWindow *w, bool intercept)
+{
+    LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
+    GameActivity *act;
+    bool attached = false;
+    JNIEnv *env;
+    uint64_t bid;
+    LNV_UNUSED(w);
+    if (st == NULL || st->bridge == NULL || st->bridge->activity == NULL) return LNV_ERR_PRECONDITION;
+    act = st->bridge->activity;
+    pthread_mutex_lock(&st->bridge->mu);
+    st->bridge->back_intercept = intercept;
+    bid = st->bridge->bridge_id;
+    pthread_mutex_unlock(&st->bridge->mu);
+
+    env = lnv_and_jni_attach_(act->vm, &attached);
+    if (env == NULL) return LNV_OK; /* API 26-32 fallback already uses bridge->back_intercept */
+    if (lnv_and_load_back_helper_(env, st, act) && st->back_set_intercept != NULL) {
+        LNV_LOG_DEBUGF(p->ctx, "platform", "android_back set_intercept=%d bid=%llu",
+                       intercept ? 1 : 0, (unsigned long long)bid);
+        (*env)->CallStaticVoidMethod(env, st->back_helper_cls, st->back_set_intercept,
+                                     act->javaGameActivity, (jlong)bid,
+                                     intercept ? JNI_TRUE : JNI_FALSE);
+    }
+    lnv_and_jni_clear_exc_(env);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+    return LNV_OK;
 }
 
 static LnvResult lnv_and_window_restore(LnvPlatform *p, LnvPlatformWindow *w)
@@ -1951,7 +2210,7 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     lnv_and_system_theme,
     NULL,                        /* window_set_hit_test */
     NULL,                        /* open_url */
-    NULL,                        /* window_minimize */
+    lnv_and_window_minimize,     /* window_minimize (moveTaskToBack) */
     NULL,                        /* window_maximize */
     lnv_and_window_restore,
     lnv_and_window_is_maximized,
@@ -1981,7 +2240,9 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     lnv_and_window_get_insets,
     lnv_and_set_text_input_ex,
     lnv_and_set_preferred_orientation,
-    lnv_and_trigger_haptic
+    lnv_and_trigger_haptic,
+    lnv_and_set_back_intercept,
+    NULL, NULL, NULL             /* app menu */
 };
 
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
