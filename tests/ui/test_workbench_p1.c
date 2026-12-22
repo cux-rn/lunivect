@@ -1677,6 +1677,11 @@ static void test_wb_r75_repeat_widgets_and_nb1(void)
     LnvNode tf = {0u}, btn = {0u}, menu = {0u}, mi = {0u};
     LnvCommandDesc d;
     LnvCommand c_cut = {0u}, c_del = {0u}, c_ent = {0u}, c_all = {0u}, c_kc = {0u}, c_kbs = {0u};
+#if defined(__APPLE__)
+    const LnvKeyMods select_all = LNV_MOD_SUPER; /* the text field takes Command+A there and leaves Ctrl+A alone */
+#else
+    const LnvKeyMods select_all = LNV_MOD_CTRL;
+#endif
     WbExecRec_ r_cut, r_del, r_ent, r_all, r_kc, r_kbs;
     WbChordLog_ clog;
     uint32_t btn_clicks = 0u;
@@ -1734,7 +1739,7 @@ static void test_wb_r75_repeat_widgets_and_nb1(void)
     LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &c_kbs));
 
     d.name = "c.all"; d.user = &r_all;
-    d.shortcut.key = (LnvKey)'a'; d.shortcut.mods = LNV_MOD_CTRL;
+    d.shortcut.key = (LnvKey)'a'; d.shortcut.mods = select_all;
     d.shortcut_second.key = LNV_KEY_UNKNOWN; d.shortcut_second.mods = 0u;
     LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &c_all));
 
@@ -1743,7 +1748,7 @@ static void test_wb_r75_repeat_widgets_and_nb1(void)
     LNV_CHECK_OK(lnv_node_focus(env.ui, tf, LNV_FOCUS_PROGRAM));
     wb_pump_frame_(env.ui, ts);
     ts += 10 * LNV_NS_PER_MS;
-    wb_push_key_(env.ui, (LnvKey)'a', LNV_MOD_CTRL, 0u, ts);
+    wb_push_key_(env.ui, (LnvKey)'a', select_all, 0u, ts);
     wb_pump_frame_(env.ui, ts);
     ts += 10 * LNV_NS_PER_MS;
     wb_push_key_rep_(env.ui, (LnvKey)'k', LNV_MOD_CTRL, 0u, false, ts);
@@ -1761,7 +1766,7 @@ static void test_wb_r75_repeat_widgets_and_nb1(void)
     wb_set_text_tf_(env.ui, tf, "important");
     wb_pump_frame_(env.ui, ts);
     ts += 10 * LNV_NS_PER_MS;
-    wb_push_key_(env.ui, (LnvKey)'a', LNV_MOD_CTRL, 0u, ts);
+    wb_push_key_(env.ui, (LnvKey)'a', select_all, 0u, ts);
     wb_pump_frame_(env.ui, ts);
     ts += 10 * LNV_NS_PER_MS;
     wb_push_key_rep_(env.ui, (LnvKey)'k', LNV_MOD_CTRL, 0u, false, ts);
@@ -1841,7 +1846,7 @@ static void test_wb_r75_repeat_widgets_and_nb1(void)
     LNV_CHECK(lnv_uipop_is_open_(env.ui, menu));
     lnv_menu_close(env.ui, menu);
 
-    /* 7. NB#1: Ctrl+K then 1.6s stall then Ctrl+A on same frame -> cancel timeout, TextField selects all. */
+    /* 7. NB#1: Ctrl+K then 1.6s stall then select all on same frame -> cancel timeout, TextField selects all. */
     clog.cancel_cnt = 0u;
     r_all.count = 0u;
     wb_set_text_tf_(env.ui, tf, "hello");
@@ -1851,8 +1856,8 @@ static void test_wb_r75_repeat_widgets_and_nb1(void)
     wb_push_key_rep_(env.ui, (LnvKey)'k', LNV_MOD_CTRL, 0u, false, ts);
     wb_pump_frame_(env.ui, ts);
     ts += 1800 * LNV_NS_PER_MS;
-    wb_push_key_rep_(env.ui, (LnvKey)'a', LNV_MOD_CTRL, 0u, false, ts);
-    wb_push_key_up_(env.ui, (LnvKey)'a', LNV_MOD_CTRL, 0u, ts + 5 * LNV_NS_PER_MS);
+    wb_push_key_rep_(env.ui, (LnvKey)'a', select_all, 0u, false, ts);
+    wb_push_key_up_(env.ui, (LnvKey)'a', select_all, 0u, ts + 5 * LNV_NS_PER_MS);
     wb_push_key_rep_(env.ui, (LnvKey)'z', 0u, 0u, false, ts + 10 * LNV_NS_PER_MS);
     wb_push_text_(env.ui, "Z", ts + 10 * LNV_NS_PER_MS);
     wb_pump_frame_(env.ui, ts + 20 * LNV_NS_PER_MS);

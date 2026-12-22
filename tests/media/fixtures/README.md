@@ -33,3 +33,44 @@ cat l1.ogg l2.ogg > ogg_vorbis_chained_2ch_then_1ch.ogg
 ```
 
 The fuzz seed `tests/fuzz/corpus/media_ogg_vorbis/a149eeb8f088f9799cf8b95edb5d0972e537b7ef` is built the same way with `duration=0.1` for both streams and without `-page_duration` (each stream then has a single audio page).
+
+## M4A Fixtures (`T5-OPUS-A`)
+
+A synthesized sweep, `0.4 * sin(2π(200 t + 900 t²))`, so that every sample tells its position in the file. Encoded with the FFmpeg build named at the top of this page (`aac` and `alac` encoders). `moov` comes last, so a test can change its size without moving the audio data.
+
+| File | Container / Codec | Specs | Size | SHA-256 |
+|---|---|---|---:|---|
+| `chirp_aac_44100.m4a` | MP4 / AAC-LC | 44.1 kHz mono, 1 s (44,100 frames), `elst` media time 1024 (encoder delay) | 12,322 B | `654c5585ec728635f4e36ef8fd4586cb092c23f542ceb43f802b409862fa48d8` |
+| `chirp_alac_44100.m4a` | MP4 / ALAC | 44.1 kHz mono, 16-bit, 1 s (44,100 frames), `elst` media time 0 | 35,994 B | `4774f370d407eedbce3dbd3b1f0fac8031b3b268920c064c9fbdd346314c0508` |
+
+```bash
+SWEEP='aevalsrc=0.4*sin(2*PI*(200*t+900*t*t)):s=44100:d=1'
+ffmpeg -f lavfi -i "$SWEEP" -c:a aac -b:a 96k -fflags +bitexact -flags:a +bitexact -map_metadata -1 chirp_aac_44100.m4a
+ffmpeg -f lavfi -i "$SWEEP" -c:a alac -sample_fmt s16p -fflags +bitexact -flags:a +bitexact -map_metadata -1 chirp_alac_44100.m4a
+```
+
+## Picture and Sound (`T5-OPUS-P`)
+
+For tests that read both tracks at a time. Picture `n` is a flat gray of luma `16 + 4 n`, the sound is the sweep above for 2 s. Encoded with FFmpeg 7.1 (gyan.dev essentials build, `libaom-av1` and `aac`).
+
+| File | Container / Codec | Specs | Size | SHA-256 |
+|---|---|---|---:|---|
+| `av1_aac_numbered.mp4` | MP4 / AV1 + AAC-LC | 64×64, 25 fps, 50 frames, GOP=15; 44.1 kHz mono, 2 s | 20,218 B | `5057f245f5f287afc00ab1f0665f60414d66140fae5d59c784b3c0e5a190a07f` |
+
+```bash
+ffmpeg -f lavfi -i "color=c=black:s=64x64:r=25:d=2,geq=lum='16+4*N':cb=128:cr=128" -f lavfi -i "aevalsrc=0.4*sin(2*PI*(200*t+900*t*t)):s=44100:d=2" \\
+  -c:v libaom-av1 -crf 4 -b:v 0 -cpu-used 6 -g 15 -keyint_min 15 -lag-in-frames 0 -pix_fmt yuv420p -c:a aac -b:a 64k \\
+  -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -map_metadata -1 av1_aac_numbered.mp4
+```
+
+## MP3 Fixture (`T5-OPUS-A`)
+
+The same sweep. The first frame (182 bytes) holds only the Xing/LAME tag; the 40 frames after it use the bit reservoir, so decoding a frame needs data of up to four frames before it. The first of them needs none, so a test can repeat the 40 frames to get a long file.
+
+| File | Container / Codec | Specs | Size | SHA-256 |
+|---|---|---|---:|---|
+| `chirp_mp3_44100.mp3` | MP3 (MPEG-1 Layer III) | 44.1 kHz mono, 48 kbps CBR, 1 s (44,100 frames after encoder delay and padding are removed) | 6,451 B | `09b0a9f5e1274018514e4b4ad0fc4a5579f44b8b111453aee7492e280a0cda1d` |
+
+```bash
+ffmpeg -f lavfi -i "$SWEEP" -c:a libmp3lame -b:a 48k -id3v2_version 0 -write_id3v1 0 -fflags +bitexact -flags:a +bitexact -map_metadata -1 chirp_mp3_44100.mp3
+```

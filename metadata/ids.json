@@ -190,7 +190,8 @@
     "allowFloating": 143,
     "tabBarHeight": 144,
     "displayMode": 145,
-    "overflowEnabled": 146
+    "overflowEnabled": 146,
+    "smoothScroll": 149
   },
   "events": {
     "onChange": 256,

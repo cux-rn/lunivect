@@ -877,12 +877,6 @@ static void test_enum_property_ordinals_match_c_constants(void)
         check_enum_prop_value_(ui, LNV_PROP_SAMPLING, LNV_CANVAS_SAMPLING_NEAREST, "nearest");
     }
 
-    /* Toast severity -> LnvToastSeverity (in ui_pro.h). */
-    check_enum_prop_value_(ui, LNV_PROP_SEVERITY, LNV_TOAST_INFO, "info");
-    check_enum_prop_value_(ui, LNV_PROP_SEVERITY, LNV_TOAST_SUCCESS, "success");
-    check_enum_prop_value_(ui, LNV_PROP_SEVERITY, LNV_TOAST_WARNING, "warning");
-    check_enum_prop_value_(ui, LNV_PROP_SEVERITY, LNV_TOAST_ERROR, "error");
-
     lnv_ui_destroy(ui);
     lnv_context_destroy(ctx);
 }

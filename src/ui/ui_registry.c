@@ -184,14 +184,12 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"subtitleColor", LNV_PROP_SUBTITLE_COLOR},
     {"subtitleBackground", LNV_PROP_SUBTITLE_BACKGROUND},
     {"subtitleMarginBottom", LNV_PROP_SUBTITLE_MARGIN_BOTTOM},
-    {"durationMs", LNV_PROP_DURATION_MS},
     {"editable", LNV_PROP_EDITABLE},
     {"filterable", LNV_PROP_FILTERABLE},
     {"maxDropdownHeight", LNV_PROP_MAX_DROPDOWN_HEIGHT},
     {"maxVisible", LNV_PROP_MAX_VISIBLE},
     {"open", LNV_PROP_OPEN},
     {"placement", LNV_PROP_PLACEMENT},
-    {"severity", LNV_PROP_SEVERITY},
     {"decimals", LNV_PROP_DECIMALS},
     {"filterText", LNV_PROP_FILTER_TEXT},
     {"headerHeight", LNV_PROP_HEADER_HEIGHT},
@@ -201,6 +199,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"nameColumnRatio", LNV_PROP_NAME_COLUMN_RATIO},
     {"showDescriptions", LNV_PROP_SHOW_DESCRIPTIONS},
     {"allowClose", LNV_PROP_ALLOW_CLOSE},
+    {"smoothScroll", LNV_PROP_SMOOTH_SCROLL},
     {"allowFloating", LNV_PROP_ALLOW_FLOATING},
     {"tabBarHeight", LNV_PROP_TAB_BAR_HEIGHT},
     {"displayMode", LNV_PROP_DISPLAY_MODE},
@@ -275,6 +274,12 @@ const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId
         if (c->id == id) return c;
     }
     return NULL;
+}
+
+void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks)
+{
+    const LnvUiClassEntry_ *c = lnv_uireg_class_by_id_(ui, id);
+    if (c != NULL) LNV_VEC_AT(&ui->classes, LnvUiClassEntry_, c->slot)->hooks = hooks;
 }
 
 const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot)

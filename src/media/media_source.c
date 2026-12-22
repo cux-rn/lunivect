@@ -170,6 +170,61 @@ bool lnv_mr_read_exact_(LnvMediaReader_ *r, void *out_buf, size_t bytes)
     return true;
 }
 
+static int64_t lnv_mr_read_at_locked_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes)
+{
+    if (r->is_seekable) {
+        int64_t size = lnv_mr_size_(r); /* known since the file was opened, if it has picture and sound */
+        if (offset < 0) return -1;
+        if (size >= 0 && offset >= size) return 0;
+        if (lnv_mr_seek_(r, offset, LNV_MEDIA_SEEK_SET) < 0) return -1;
+    }
+    return lnv_mr_read_(r, out_buf, bytes);
+}
+
+int64_t lnv_mr_read_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes)
+{
+    int64_t got;
+    if (r == NULL) return -1;
+    lnv_mutex_lock(&r->at_mutex);
+    got = lnv_mr_read_at_locked_(r, offset, out_buf, bytes);
+    lnv_mutex_unlock(&r->at_mutex);
+    return got;
+}
+
+bool lnv_mr_read_exact_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes)
+{
+    uint8_t *dst = (uint8_t *)out_buf;
+    size_t done = 0u;
+    if (r == NULL) return false;
+    lnv_mutex_lock(&r->at_mutex);
+    while (done < bytes) {
+        int64_t n = lnv_mr_read_at_locked_(r, offset + (int64_t)done, dst + done, bytes - done);
+        if (n <= 0) break;
+        done += (size_t)n;
+    }
+    lnv_mutex_unlock(&r->at_mutex);
+    return done == bytes;
+}
+
+#if defined(_WIN32)
+int64_t lnv_mf_stream_seek_(LnvMediaReader_ *r, uint64_t pos, int64_t offset, bool relative)
+{
+    int64_t to = offset, size, at;
+    if (relative) {
+        if (offset > 0 && pos > (uint64_t)(INT64_MAX - offset)) return -1;
+        to = (int64_t)pos + offset;
+    }
+    if (!r->is_seekable) { /* within what is buffered; it has no other reader */
+        lnv_mutex_lock(&r->at_mutex);
+        at = lnv_mr_seek_(r, to, LNV_MEDIA_SEEK_SET);
+        lnv_mutex_unlock(&r->at_mutex);
+        return at;
+    }
+    size = lnv_mr_size_(r);
+    return to < 0 || (size >= 0 && to > size) ? -1 : to;
+}
+#endif
+
 int64_t lnv_mr_seek_(LnvMediaReader_ *r, int64_t offset, LnvMediaSeekOrigin origin)
 {
     if (r == NULL) return -1;
@@ -312,6 +367,8 @@ void lnv_mr_cancel_(LnvMediaReader_ *r)
 void lnv_mr_close_(LnvMediaReader_ *r)
 {
     if (r == NULL) return;
+    if (r->has_at_mutex) lnv_mutex_destroy(&r->at_mutex);
+    r->has_at_mutex = false;
     if (r->prefix_buf != NULL && r->alloc != NULL) {
         lnv_free(r->alloc, r->prefix_buf, r->prefix_cap, 1u);
         r->prefix_buf = NULL;
@@ -471,41 +528,82 @@ static bool lnv_media_is_mpeg_audio_sync_(const uint8_t *p, size_t avail, bool *
     return false;
 }
 
+#define LNV_MEDIA_SNIFF_BYTES  64u
+#define LNV_MEDIA_PREFIX_BYTES 65536u
+
+/* Read until `bytes` are there or the stream ends. -1: read error. */
+static int64_t lnv_media_read_stream_(LnvMediaReader_ *r, uint8_t *dst, size_t bytes)
+{
+    size_t filled = 0u;
+    while (filled < bytes) {
+        int64_t got = lnv_mr_read_(r, dst + filled, bytes - filled);
+        if (got < 0) return -1;
+        if (got == 0) break;
+        filled += (size_t)got;
+    }
+    return (int64_t)filled;
+}
+
+/* A stream that cannot seek: keep its start, so that sniffing, metadata and decoding all begin at byte 0. An
+ * ID3v2 tag that leaves no room for the audio behind it (they often hold a large cover) is dropped instead. */
+static LnvResult lnv_media_fill_prefix_(LnvMediaSource *src)
+{
+    LnvMediaReader_ *r = &src->reader;
+    uint8_t *buf = (uint8_t *)lnv_alloc(src->alloc, LNV_MEDIA_PREFIX_BYTES, 1u);
+    uint8_t id3_ver = 0u;
+    uint64_t id3_sz = 0u;
+    int64_t got;
+    size_t kept;
+
+    if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    r->prefix_buf = buf; /* from here on freed by lnv_mr_close_ */
+    r->prefix_cap = LNV_MEDIA_PREFIX_BYTES;
+    r->prefix_len = 0u;
+    r->prefix_pos = 0u;
+    r->use_prefix = true;
+
+    got = lnv_media_read_stream_(r, buf, 10u);
+    if (got < 0) return LNV_ERR_IO;
+    kept = (size_t)got;
+    if (kept == 10u && lnv_media_peek_id3v2_size_(buf, &id3_sz, &id3_ver)
+        && id3_sz > LNV_MEDIA_PREFIX_BYTES - LNV_MEDIA_SNIFF_BYTES) {
+        uint64_t rest = id3_sz - 10u;
+        while (rest > 0u) {
+            size_t want = rest < LNV_MEDIA_PREFIX_BYTES ? (size_t)rest : LNV_MEDIA_PREFIX_BYTES;
+            got = lnv_media_read_stream_(r, buf, want);
+            if (got < 0) return LNV_ERR_IO;
+            if ((size_t)got < want) {
+                return lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: ID3v2 tag extends past end of stream");
+            }
+            rest -= (uint64_t)want;
+        }
+        src->id3v2_total_bytes = id3_sz;
+        kept = 0u;
+    }
+    got = lnv_media_read_stream_(r, buf + kept, LNV_MEDIA_PREFIX_BYTES - kept);
+    if (got < 0) return LNV_ERR_IO;
+    r->prefix_len = kept + (size_t)got;
+    return LNV_OK;
+}
+
 static LnvResult lnv_media_sniff_and_probe_(LnvMediaSource *src)
 {
-    uint8_t head[64];
+    uint8_t head[LNV_MEDIA_SNIFF_BYTES];
     int64_t nread;
     uint64_t sniff_off = 0u;
     uint8_t id3_ver = 0u;
     uint64_t id3_sz = 0u;
 
-    /* For unseekable streams, buffer up to 64 KiB prefix so sniffing/metadata/decode share byte 0. */
     if (!src->reader.is_seekable) {
-        const size_t cap = 65536u;
-        uint8_t *buf = (uint8_t *)lnv_alloc(src->alloc, cap, 1u);
-        size_t filled = 0u;
-        if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
-        while (filled < cap) {
-            int64_t got = lnv_mr_read_raw_(&src->reader, buf + filled, cap - filled);
-            if (got < 0) {
-                lnv_free(src->alloc, buf, cap, 1u);
-                return LNV_ERR_IO;
-            }
-            if (got == 0) break;
-            filled += (size_t)got;
-        }
-        src->reader.prefix_buf = buf;
-        src->reader.prefix_cap = cap;
-        src->reader.prefix_len = filled;
-        src->reader.prefix_pos = 0u;
-        src->reader.use_prefix = true;
+        LnvResult r = lnv_media_fill_prefix_(src);
+        if (r != LNV_OK) return r;
     }
 
     if (lnv_mr_seek_(&src->reader, 0, LNV_MEDIA_SEEK_SET) < 0 && src->reader.is_seekable) {
         return LNV_ERR_IO;
     }
     memset(head, 0, sizeof(head));
-    nread = lnv_mr_read_(&src->reader, head, sizeof(head));
+    nread = lnv_media_read_stream_(&src->reader, head, sizeof(head));
     if (nread < 0) return LNV_ERR_IO;
     if (nread < 4) {
         return lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: source too small (%lld bytes)", (long long)nread);
@@ -522,7 +620,7 @@ static LnvResult lnv_media_sniff_and_probe_(LnvMediaSource *src)
                 return lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: ID3v2 tag extends past end of stream");
             }
             memset(head, 0, sizeof(head));
-            nread = lnv_mr_read_(&src->reader, head, sizeof(head));
+            nread = lnv_media_read_stream_(&src->reader, head, sizeof(head));
             if (nread < 4) {
                 return lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: no audio payload after ID3v2 tag");
             }
@@ -587,7 +685,7 @@ static LnvResult lnv_media_sniff_and_probe_(LnvMediaSource *src)
             return lnv_media_drlibs_probe_(src, LNV_MEDIA_CODEC_MP3);
         }
         /* Scan forward up to 64 KiB for MP3 sync (handles padding/junk bytes after ID3v2). */
-        if (src->has_leading_id3v2 || (nread >= 2 && head[0] == 0xFFu)) {
+        if (src->id3v2_total_bytes > 0u || (nread >= 2 && head[0] == 0xFFu)) {
             uint8_t scan[4096];
             size_t scanned = 0u;
             if (src->reader.is_seekable) {
@@ -596,7 +694,7 @@ static LnvResult lnv_media_sniff_and_probe_(LnvMediaSource *src)
                 (void)lnv_mr_seek_(&src->reader, 0, LNV_MEDIA_SEEK_SET);
             }
             while (scanned < 65536u) {
-                int64_t got = lnv_mr_read_(&src->reader, scan, sizeof(scan));
+                int64_t got = lnv_media_read_stream_(&src->reader, scan, sizeof(scan));
                 size_t i;
                 if (got < 4) break;
                 for (i = 0u; i + 4u <= (size_t)got; i++) {
@@ -621,7 +719,9 @@ static LnvResult lnv_media_sniff_and_probe_(LnvMediaSource *src)
 
 static LnvResult lnv_media_source_finish_open_(LnvMediaSource *src, LnvMediaSource **out_source)
 {
-    LnvResult r = lnv_media_sniff_and_probe_(src);
+    LnvResult r = lnv_mutex_init(&src->reader.at_mutex);
+    src->reader.has_at_mutex = r == LNV_OK;
+    if (r == LNV_OK) r = lnv_media_sniff_and_probe_(src);
     if (r != LNV_OK) {
         lnv_media_video_demux_free_(src);
         lnv_mr_close_(&src->reader);

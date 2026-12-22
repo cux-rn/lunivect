@@ -3199,7 +3199,7 @@ static void ui_g_run_t5_08_icons_regression(LnvGpuBackend backend)
             GoldenT506Tree_ tmodel;
             LnvTreeViewDelegate tdel;
             uint32_t dir_enum = (dir_idx == 1) ? 2u : 1u; /* 1=LTR, 2=RTL */
-            uint32_t rx_tbl, rx_pg, rx_tree;
+            uint32_t rx_tbl, rx_pg, rx_tree, rx_open;
 
             ud.text = te;
             ud.fonts = fc;
@@ -3310,12 +3310,14 @@ static void ui_g_run_t5_08_icons_regression(LnvGpuBackend backend)
             ui_g_render_offscreen_(dev, r2d, ui, tex, readback, W, H, row_bytes, total_bytes, 96 * LNV_NS_PER_MS,
                                    rgba_b);
 
+            /* The five rows of the expanded tree need a scrollbar; right-to-left rows begin beside it. */
             rx_tree = (dir_idx == 0) ? 6u : 156u;
+            rx_open = (dir_idx == 0) ? 6u : 148u;
             LNV_CHECK(ui_g_region_non_bg_(rgba_a, W, rx_tree, 5u, 16u, 18u) >= 6u);
-            LNV_CHECK(ui_g_region_non_bg_(rgba_b, W, rx_tree, 5u, 16u, 18u) >= 6u);
+            LNV_CHECK(ui_g_region_non_bg_(rgba_b, W, rx_open, 5u, 16u, 18u) >= 6u);
             LNV_CHECK(ui_g_region_diff_px_(rgba_a, rgba_b, W, rx_tree, 5u, 16u, 18u) >= 8u);
             LNV_CHECK(ui_g_check_chevron_dir_(rgba_a, W, rx_tree, 5u, 16u, 18u, dir_idx == 0 ? 2 : 3)); /* collapsed */
-            LNV_CHECK(ui_g_check_chevron_dir_(rgba_b, W, rx_tree, 5u, 16u, 18u, 1));                    /* expanded */
+            LNV_CHECK(ui_g_check_chevron_dir_(rgba_b, W, rx_open, 5u, 16u, 18u, 1));                    /* expanded */
             /* Row 1 in rgba_a is Node 2 (leaf): disclosure gutter must stay empty */
             LNV_CHECK_EQ_U64(ui_g_region_non_bg_(rgba_a, W, rx_tree, 33u, 16u, 18u), 0u);
             LNV_CHECK_OK(lnv_tree_view_set_model(ui, tree, NULL));
