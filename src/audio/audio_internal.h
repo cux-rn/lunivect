@@ -263,9 +263,19 @@ typedef struct LnvAudioStreamRt_ {
     float               rt_pan;
     bool                rt_muted;
     bool                rt_ended_notified;
+    /* Click suppression (not in BITPERFECT mode): where the sound stops, its last value fades out; where it
+     * starts in the middle, it fades in. */
+    float               rt_fade_in;                          /* 0..1 factor on the stream; < 0: still waiting */
+    bool                rt_dsps_empty;                       /* they give out silence before the new sound */
+    float               rt_cut_fade;                         /* 1..0 factor on rt_cut_out */
+    float               rt_cut_out[LNV_AUDIO_MAX_CHANNELS];  /* rt_last_out at the moment of the cut */
+    float               rt_last_out[LNV_AUDIO_MAX_CHANNELS]; /* what the stream added to its bus in the last frame */
     float               rt_sim_rate;
     uint64_t            rt_frames_played;
-    double              rt_content_ns_exact;
+    double              rt_content_ns_exact; /* content taken from the ring */
+    double              rt_audible_ns;       /* content that has left the DSPs: behind the above by their latency */
+    uint32_t            rt_resampler_flushed; /* source frames of silence fed to the resampler after EOS */
+    double              rt_tail_frames;      /* device frames of silence fed to the stream DSPs after EOS */
     uint64_t            rt_underrun_count;
     uint32_t            rt_generation;
 

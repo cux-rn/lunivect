@@ -435,6 +435,8 @@ typedef struct DrLibsImpl_ {
     drwav         wav;
     drflac       *flac;
     drmp3         mp3;
+    drmp3_seek_point *mp3_points;    /* seek table, made by the first seek */
+    size_t        mp3_points_bytes;
     uint64_t      cur_frame;
     void         *scratch;
     size_t        scratch_bytes;
@@ -524,6 +526,32 @@ static LnvResult drlibs_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
     return LNV_OK;
 }
 
+#define DRLIBS_MAX_MP3_POINTS 16384u /* 4.5 hours with a point every second; 384 KiB */
+
+/* Without a table dr_mp3 decodes everything before the target. Making the table reads the whole file, so that is
+ * left to the first seek: a file that is only played or listed does not pay for it. If there is no memory for a
+ * table, seeks are slow but right. False: the reader failed to seek. */
+static bool drlibs_make_mp3_table_(LnvMediaAudioDecoder *dec, DrLibsImpl_ *imp)
+{
+    uint64_t seconds = dec->source->track.total_frames / (uint64_t)imp->mp3.sampleRate;
+    drmp3_uint32 count = seconds < DRLIBS_MAX_MP3_POINTS ? (drmp3_uint32)seconds : DRLIBS_MAX_MP3_POINTS;
+    size_t bytes;
+
+    if (count == 0u || lnv_mul_overflow_size((size_t)count, sizeof(drmp3_seek_point), &bytes)) return true;
+    imp->mp3_points = (drmp3_seek_point *)lnv_alloc(dec->alloc, bytes, LNV_ALIGNOF(drmp3_seek_point));
+    if (imp->mp3_points == NULL) return true;
+    imp->mp3_points_bytes = bytes;
+
+    /* dr_mp3 returns to the current frame when it is done, without a table. From frame 0 that costs nothing. */
+    if (drmp3_seek_to_pcm_frame(&imp->mp3, 0u) == DRMP3_TRUE
+        && drmp3_calculate_seek_points(&imp->mp3, &count, imp->mp3_points) == DRMP3_TRUE) {
+        return drmp3_bind_seek_table(&imp->mp3, count, imp->mp3_points) == DRMP3_TRUE;
+    }
+    lnv_free(dec->alloc, imp->mp3_points, bytes, LNV_ALIGNOF(drmp3_seek_point));
+    imp->mp3_points = NULL;
+    return false;
+}
+
 static LnvResult drlibs_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
                               LnvMediaSeekMode mode, uint64_t *out_actual)
 {
@@ -538,10 +566,8 @@ static LnvResult drlibs_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     } else if (imp->codec == LNV_MEDIA_CODEC_FLAC) {
         ok = (drflac_seek_to_pcm_frame(imp->flac, (drflac_uint64)clamped) == DRFLAC_TRUE);
     } else if (imp->codec == LNV_MEDIA_CODEC_MP3) {
-        ok = (drmp3_seek_to_pcm_frame(&imp->mp3, (drmp3_uint64)clamped) == DRMP3_TRUE);
-        if (ok) {
-            clamped = (uint64_t)imp->mp3.currentPCMFrame;
-        }
+        ok = (clamped == 0u || imp->mp3_points != NULL || drlibs_make_mp3_table_(dec, imp))
+          && drmp3_seek_to_pcm_frame(&imp->mp3, (drmp3_uint64)clamped) == DRMP3_TRUE;
     }
 
     if (!ok) {
@@ -562,6 +588,9 @@ static void drlibs_destroy_(LnvMediaAudioDecoder *dec)
         drflac_close(imp->flac);
     } else if (imp->codec == LNV_MEDIA_CODEC_MP3) {
         drmp3_uninit(&imp->mp3);
+        if (imp->mp3_points != NULL) {
+            lnv_free(dec->alloc, imp->mp3_points, imp->mp3_points_bytes, LNV_ALIGNOF(drmp3_seek_point));
+        }
     }
     if (imp->scratch != NULL) {
         lnv_free(dec->alloc, imp->scratch, imp->scratch_bytes, 16u);

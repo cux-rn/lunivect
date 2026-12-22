@@ -471,34 +471,75 @@ static bool lnv_media_is_mpeg_audio_sync_(const uint8_t *p, size_t avail, bool *
     return false;
 }
 
+#define LNV_MEDIA_SNIFF_BYTES  64u
+#define LNV_MEDIA_PREFIX_BYTES 65536u
+
+/* Read until `bytes` are there or the stream ends. -1: read error. */
+static int64_t lnv_media_read_stream_(LnvMediaReader_ *r, uint8_t *dst, size_t bytes)
+{
+    size_t filled = 0u;
+    while (filled < bytes) {
+        int64_t got = lnv_mr_read_raw_(r, dst + filled, bytes - filled);
+        if (got < 0) return -1;
+        if (got == 0) break;
+        filled += (size_t)got;
+    }
+    return (int64_t)filled;
+}
+
+/* A stream that cannot seek: keep its start, so that sniffing, metadata and decoding all begin at byte 0. An
+ * ID3v2 tag that leaves no room for the audio behind it (they often hold a large cover) is dropped instead. */
+static LnvResult lnv_media_fill_prefix_(LnvMediaSource *src)
+{
+    LnvMediaReader_ *r = &src->reader;
+    uint8_t *buf = (uint8_t *)lnv_alloc(src->alloc, LNV_MEDIA_PREFIX_BYTES, 1u);
+    uint8_t id3_ver = 0u;
+    uint64_t id3_sz = 0u;
+    int64_t got;
+    size_t kept;
+
+    if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    r->prefix_buf = buf; /* from here on freed by lnv_mr_close_ */
+    r->prefix_cap = LNV_MEDIA_PREFIX_BYTES;
+    r->prefix_len = 0u;
+    r->prefix_pos = 0u;
+    r->use_prefix = true;
+
+    got = lnv_media_read_stream_(r, buf, 10u);
+    if (got < 0) return LNV_ERR_IO;
+    kept = (size_t)got;
+    if (kept == 10u && lnv_media_peek_id3v2_size_(buf, &id3_sz, &id3_ver)
+        && id3_sz > LNV_MEDIA_PREFIX_BYTES - LNV_MEDIA_SNIFF_BYTES) {
+        uint64_t rest = id3_sz - 10u;
+        while (rest > 0u) {
+            size_t want = rest < LNV_MEDIA_PREFIX_BYTES ? (size_t)rest : LNV_MEDIA_PREFIX_BYTES;
+            got = lnv_media_read_stream_(r, buf, want);
+            if (got < 0) return LNV_ERR_IO;
+            if ((size_t)got < want) {
+                return lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: ID3v2 tag extends past end of stream");
+            }
+            rest -= (uint64_t)want;
+        }
+        src->id3v2_total_bytes = id3_sz;
+        kept = 0u;
+    }
+    got = lnv_media_read_stream_(r, buf + kept, LNV_MEDIA_PREFIX_BYTES - kept);
+    if (got < 0) return LNV_ERR_IO;
+    r->prefix_len = kept + (size_t)got;
+    return LNV_OK;
+}
+
 static LnvResult lnv_media_sniff_and_probe_(LnvMediaSource *src)
 {
-    uint8_t head[64];
+    uint8_t head[LNV_MEDIA_SNIFF_BYTES];
     int64_t nread;
     uint64_t sniff_off = 0u;
     uint8_t id3_ver = 0u;
     uint64_t id3_sz = 0u;
 
-    /* For unseekable streams, buffer up to 64 KiB prefix so sniffing/metadata/decode share byte 0. */
     if (!src->reader.is_seekable) {
-        const size_t cap = 65536u;
-        uint8_t *buf = (uint8_t *)lnv_alloc(src->alloc, cap, 1u);
-        size_t filled = 0u;
-        if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
-        while (filled < cap) {
-            int64_t got = lnv_mr_read_raw_(&src->reader, buf + filled, cap - filled);
-            if (got < 0) {
-                lnv_free(src->alloc, buf, cap, 1u);
-                return LNV_ERR_IO;
-            }
-            if (got == 0) break;
-            filled += (size_t)got;
-        }
-        src->reader.prefix_buf = buf;
-        src->reader.prefix_cap = cap;
-        src->reader.prefix_len = filled;
-        src->reader.prefix_pos = 0u;
-        src->reader.use_prefix = true;
+        LnvResult r = lnv_media_fill_prefix_(src);
+        if (r != LNV_OK) return r;
     }
 
     if (lnv_mr_seek_(&src->reader, 0, LNV_MEDIA_SEEK_SET) < 0 && src->reader.is_seekable) {
@@ -587,7 +628,7 @@ static LnvResult lnv_media_sniff_and_probe_(LnvMediaSource *src)
             return lnv_media_drlibs_probe_(src, LNV_MEDIA_CODEC_MP3);
         }
         /* Scan forward up to 64 KiB for MP3 sync (handles padding/junk bytes after ID3v2). */
-        if (src->has_leading_id3v2 || (nread >= 2 && head[0] == 0xFFu)) {
+        if (src->id3v2_total_bytes > 0u || (nread >= 2 && head[0] == 0xFFu)) {
             uint8_t scan[4096];
             size_t scanned = 0u;
             if (src->reader.is_seekable) {

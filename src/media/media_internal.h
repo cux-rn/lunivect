@@ -247,7 +247,7 @@ struct LnvMediaSource {
     uint64_t                audio_start_offset;
     bool                    id3v2_oversized_skipped;
     bool                    has_leading_id3v2;
-    uint64_t                id3v2_total_bytes;
+    uint64_t                id3v2_total_bytes; /* > 0 without has_leading_id3v2: dropped, see lnv_media_fill_prefix_ */
 
     /* Container-specific cached probe data. */
     LnvMediaOpusHead_       opus_head;

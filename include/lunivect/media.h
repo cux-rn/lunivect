@@ -861,7 +861,7 @@ typedef struct LnvMediaAudioFeederStats {
     uint32_t  queued_next_count;   /* 0 or 1 */
     uint32_t  finished_count;      /* handed-off decoders waiting for take_finished */
     bool      seek_pending;        /* true while async seek is pending on feeder thread */
-    bool      reached_eof;         /* true after active (and queued next) drained and mark_eos sent */
+    bool      reached_eof;         /* true once the end of the stream is marked, just before the last frame is heard */
     LnvResult last_decode_error;   /* LNV_OK unless background decode/IO failed */
 } LnvMediaAudioFeederStats;
 
@@ -895,10 +895,16 @@ LNV_API void lnv_media_audio_feeder_destroy(LnvMediaAudioFeeder *feeder);
  * Asynchronous, race-free seek with ZERO decoder IO on the owner thread.
  * Supports only `LNV_MEDIA_SEEK_EXACT` (`LNV_MEDIA_SEEK_FAST` returns `LNV_ERR_UNSUPPORTED`).
  * Writes target content timestamp (ns) to `*out_target_ns` if non-NULL.
+ * `target_frame` is in the track that is being heard. Near the end of a track the feeder already reads the
+ * next one; that one is then played again from its start after the first, so it must be seekable too. This
+ * needs the decoder of the track heard: if `take_finished` has returned it before its boundary was heard,
+ * the seek applies to the track after it. After a seek the content time of the stream counts from the start
+ * of the track heard, and the boundary of every track before it is 0.
  *
  * @thread owner-thread
  * @ownership Posts async seek request and updates stream seek anchor.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED (not
+ *         `LNV_MEDIA_SEEK_EXACT`, or a track is not seekable), LNV_ERR_STALE_HANDLE, or LNV_ERR_BUSY.
  * @stability experimental
  */
 LNV_API LnvResult lnv_media_audio_feeder_seek(LnvMediaAudioFeeder *feeder, uint64_t target_frame,
@@ -907,16 +913,23 @@ LNV_API LnvResult lnv_media_audio_feeder_seek(LnvMediaAudioFeeder *feeder, uint6
 /**
  * Queue a same-spec next decoder for sample-accurate gapless handoff without calling `mark_eos`.
  * Exact handoff boundary is recorded at switch time and returned via `take_finished`.
+ * Works until the last few dozen milliseconds of the current track. Then, or after a decode error, the end
+ * of the stream is marked (`reached_eof`): the call returns LNV_ERR_PRECONDITION and does not take
+ * `next_decoder`. Start it with a new feeder, after lnv_audio_stream_seek_reset or in a new stream.
  *
  * @thread owner-thread
- * @ownership Feeder borrows `next_decoder` until `take_finished` or `feeder_destroy`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_BUSY.
+ * @ownership Feeder borrows `next_decoder` until `take_finished` or `feeder_destroy`; not at all on error.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_BUSY (one is queued already), or
+ *         LNV_ERR_PRECONDITION (too late, see above).
  * @stability experimental
  */
 LNV_API LnvResult lnv_media_audio_feeder_queue_next(LnvMediaAudioFeeder *feeder, LnvMediaAudioDecoder *next_decoder);
 
 /**
  * Retrieve the oldest finished (handed-off) decoder and its exact stream content handoff boundary.
+ * `*out_boundary_ns` is on the clock of lnv_audio_stream_position: the next track is heard from
+ * `content_ns >= *out_boundary_ns` on. `*out_boundary_frame` counts all frames pushed since create,
+ * across seeks (like `total_frames_pushed`).
  * Detaches the returned decoder so the caller can safely destroy it and its source.
  *
  * @thread owner-thread
@@ -932,6 +945,8 @@ LNV_API LnvResult lnv_media_audio_feeder_take_finished(LnvMediaAudioFeeder *feed
 
 /**
  * Deterministic manual pump (valid only when `LNV_MEDIA_FEEDER_MANUAL` was set at creation).
+ * Keep calling it until `reached_eof`, also when nothing is left to push: the end of the stream is marked by
+ * the first call that finds little left to play, so that a next track can be queued until then.
  *
  * @thread owner-thread
  * @ownership Pushes up to `max_frames` decoded frames into the attached LnvAudioStream.

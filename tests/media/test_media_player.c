@@ -780,6 +780,7 @@ static void test_media_player_qa_threaded_seek_resets_audio(void)
     size_t wav_sz = 0u;
     uint8_t *wav = mp_make_test_wav_(48000u, 96000u, &wav_sz); /* 2 s */
     float render_buf[1024u * 2u];
+    float before;
     float first = 0.0f;
     bool seek_done = false;
     uint32_t f;
@@ -813,6 +814,7 @@ static void test_media_player_qa_threaded_seek_resets_audio(void)
         lnv_sleep_ns(2000000ULL);
         LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, render_buf, 1024u), LNV_OK);
     }
+    before = render_buf[1023u * 2u];
 
     LNV_REQUIRE(lnv_media_player_seek(player, 1500000000LL, LNV_MEDIA_SEEK_EXACT) == LNV_OK);
     for (i = 0; i < 5000 && !seek_done; ++i) {
@@ -822,12 +824,14 @@ static void test_media_player_qa_threaded_seek_resets_audio(void)
         if (!seek_done) lnv_sleep_ns(1000000ULL);
     }
     LNV_REQUIRE(seek_done);
-    /* First non-silent audio after the seek (the owner services the player in position()). */
+    /* First audio after the seek that is louder than before it (the owner services the player in position()),
+       taken behind the 5 ms in which the old level fades out and the new audio fades in. */
     for (i = 0; i < 2000; ++i) {
         LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
         LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, render_buf, 64u), LNV_OK);
-        if (render_buf[0] != 0.0f) {
-            first = render_buf[0];
+        if (render_buf[0] > before) {
+            LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, render_buf, 256u), LNV_OK);
+            first = render_buf[255u * 2u];
             break;
         }
         lnv_sleep_ns(1000000ULL);
