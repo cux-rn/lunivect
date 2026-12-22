@@ -2173,6 +2173,12 @@ static void wb79_log_sink_(void *user, const LnvLogRecord *rec)
     }
 }
 
+static void wb79_focus_exec_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    LNV_UNUSED(cmd);
+    LNV_CHECK_OK(lnv_node_focus(ui, *(const LnvNode *)user, LNV_FOCUS_PROGRAM));
+}
+
 static void test_wb_r79_followups(void)
 {
     WbTestEnv_ env;
@@ -2335,7 +2341,36 @@ static void test_wb_r79_followups(void)
         LNV_CHECK(strcmp(wb_get_text_(env.ui, tf1), "Z") == 0);
     }
 
-    /* N14: Blur / focus loss clears text suppression immediately. */
+    /* A chord that jumps to a search box: its second key must not be typed there, held down or not. */
+    {
+        LnvCommand c_find = {0u};
+        ts += 200 * LNV_NS_PER_MS;
+        wb_set_text_tf_(env.ui, tf2, "");
+        cd = lnv_command_desc_default();
+        cd.name = "ed.find"; cd.label = "Find"; cd.execute = wb79_focus_exec_; cd.user = &tf2;
+        LNV_CHECK_OK(lnv_ui_command_create(env.ui, &cd, &c_find));
+        memset(&ch, 0, sizeof(ch));
+        ch.first.key = (LnvKey)'k'; ch.first.mods = LNV_MOD_CTRL;
+        ch.second.key = (LnvKey)'f';
+        LNV_CHECK_OK(lnv_ui_keymap_set_user(env.ui, "ed.find", &ch, 1u));
+        LNV_CHECK_OK(lnv_node_focus(env.ui, tf1, LNV_FOCUS_PROGRAM));
+        wb_pump_frame_(env.ui, ts);
+        wb_push_key_rep_(env.ui, (LnvKey)'k', LNV_MOD_CTRL, 0u, false, ts);
+        wb_push_key_rep_(env.ui, (LnvKey)'f', 0u, 0u, false, ts + 2 * LNV_NS_PER_MS);
+        wb_push_text_(env.ui, "f", ts + 2 * LNV_NS_PER_MS);
+        wb_push_key_rep_(env.ui, (LnvKey)'f', 0u, 0u, true, ts + 40 * LNV_NS_PER_MS);
+        wb_push_text_(env.ui, "f", ts + 40 * LNV_NS_PER_MS);
+        wb_pump_frame_(env.ui, ts + 45 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(env.ui).id, tf2.id);
+        LNV_CHECK(strcmp(wb_get_text_(env.ui, tf2), "") == 0);
+        wb_push_key_up_(env.ui, (LnvKey)'f', 0u, 0u, ts + 50 * LNV_NS_PER_MS);
+        wb_push_key_rep_(env.ui, (LnvKey)'f', 0u, 0u, false, ts + 60 * LNV_NS_PER_MS);
+        wb_push_text_(env.ui, "f", ts + 60 * LNV_NS_PER_MS);
+        wb_pump_frame_(env.ui, ts + 65 * LNV_NS_PER_MS);
+        LNV_CHECK(strcmp(wb_get_text_(env.ui, tf2), "f") == 0);
+    }
+
+    /* N14: The window losing focus ends text suppression at once. */
     {
         ts += 200 * LNV_NS_PER_MS;
         wb_set_text_tf_(env.ui, tf2, "");
@@ -2345,6 +2380,8 @@ static void test_wb_r79_followups(void)
         wb_push_key_rep_(env.ui, (LnvKey)'c', LNV_MOD_CTRL, 0u, false, ts + 2 * LNV_NS_PER_MS);
         wb_pump_frame_(env.ui, ts + 3 * LNV_NS_PER_MS);
         LNV_CHECK_OK(lnv_node_focus(env.ui, tf2, LNV_FOCUS_PROGRAM));
+        wb_focus_window_(env.ui, false, ts + 4 * LNV_NS_PER_MS);
+        wb_focus_window_(env.ui, true, ts + 4 * LNV_NS_PER_MS);
         wb_push_text_(env.ui, "Q", ts + 4 * LNV_NS_PER_MS);
         wb_pump_frame_(env.ui, ts + 6 * LNV_NS_PER_MS);
         LNV_CHECK(strcmp(wb_get_text_(env.ui, tf2), "Q") == 0);

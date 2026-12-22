@@ -2817,8 +2817,6 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
         ui->focused_node = node;
         ui->ime_session_gen++;
         ui->focus_edit_version++;
-        ui->suppress_text_active = false;
-        ui->suppress_repeat_key_active = false;
         if (node.id != 0u) {
             lnv_ui_viewport_record_focus_(ui, node);
         }

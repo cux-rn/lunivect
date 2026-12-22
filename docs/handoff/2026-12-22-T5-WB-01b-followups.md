@@ -17,6 +17,7 @@
    - 更新 `TECH_DEBT.md` `TD-031` #4 备注为已在 `T5-WB-01b` 修复。
 4. **位图图标上传失败时驱逐上一帧未绘制的旧位图并重试一次**（`src/ui/ui_icons.c`）：
    - 记录 `draw_frame` / `last_touched_frame`，`lnv_icon_upload_one_` 在 `lnv_render2d_image_create` 失败时调用 `lnv_icon_evict_stale_` 并重试一次。
+   - 限制：图集满时，释放的是本次上传前还没画到的全部位图，仍在使用的会在绘制时重新上传，空白一帧（`TECH_DEBT.md` TD-031）。
 5. **失败位图图标等待触发条件再重试，停止每帧错误日志刷屏**（`src/ui/ui_icons.c`）：
    - 增加 `upload_failed` / `upload_failed_gen`；在注册、替换、注销图标（`lnv_icon_reset_failures_`）或设备代际变化时重置。
 6. **矢量换同名位图与内置箭头预标记**：
@@ -31,7 +32,7 @@
      - `widget_property_grid.c`（`chevron-down`, `chevron-left`, `chevron-right`）
 7. **`CANCELLED` / `chord_pending` 回调移动焦点后重新取 `target`**（`src/ui/ui_events.c`）：
    - 在 `lnv_ui_keymap_cancel_pending_` 与 `lnv_ui_keymap_on_key_down_` 返回 `false` 后刷新 `target`。
-   - 同步发现并在 `lnv_node_focus` 中清除 `suppress_text_active` / `suppress_repeat_key_active`（对应 `N14`：失焦/切换焦点立即解除文本抑制）。
+   - 审查时改掉一处（Claude）：最初在 `lnv_node_focus` 里清除抑制标记，会让"两段快捷键跳到搜索框"的第二个字母打进搜索框，按住还会连续输入。标记只在松键、重新按下和窗口失焦时清除；`N14` 改为测试窗口失焦，并加了搜索框的测试。
 8. **注释补充**（`include/lunivect/ui_workbench.h`）：
    - 为 `lnv_ui_keymap_set_user` 补充批量更新建议使用 `lnv_ui_keymap_load_json` 的注释。
 
