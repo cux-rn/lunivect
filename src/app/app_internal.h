@@ -119,6 +119,16 @@ void lnv_app_set_ack_sync_observer_for_test_(void (*fn)(uint32_t event_type, boo
 bool lnv_app_swapchain_alive_for_test_(const LnvApp *app, uint32_t window_id);
 void lnv_app_dispatch_event_for_test_(LnvApp *app, const LnvEvent *ev);
 
+typedef struct LnvAppPresentHooksForTest_ {
+    LnvResult (*set_feedback)(LnvGpuSwapchain *sc, bool on);
+    uint32_t (*poll_feedback)(LnvGpuSwapchain *sc, LnvGpuPresentFeedback *out, uint32_t cap);
+    LnvResult (*acquire_swapchain)(LnvGpuSwapchain *sc, LnvGpuTexture *out_texture);
+    void (*on_present)(LnvGpuSwapchain *sc, LnvResult r);
+    void (*on_wait_event)(int64_t timeout_ns);
+} LnvAppPresentHooksForTest_;
+
+void lnv_app_set_present_hooks_for_test_(const LnvAppPresentHooksForTest_ *hooks);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_SRC_APP_INTERNAL_H */
