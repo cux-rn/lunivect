@@ -283,6 +283,8 @@ jobs:
           EXTRA=""
           if [ "${{ matrix.preset }}" = "linux-gcc-release" ]; then
             EXTRA="-DLNV_ENABLE_EXT=ON -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-Map=lunivect.map"
+          elif [ "${{ matrix.preset }}" = "linux-clang-asan" ]; then
+            EXTRA="-DLNV_ENABLE_EXT=ON"
           fi
           cmake --preset ${{ matrix.preset }} -DLNV_WARNINGS_AS_ERRORS=ON $EXTRA
       - name: Build

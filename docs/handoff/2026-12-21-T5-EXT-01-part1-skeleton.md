@@ -31,4 +31,4 @@
 - `win-clang-debug`（`LNV_ENABLE_EXT=ON`）：`lnv_ui_tests ui.core.` **21 tests, 0 failed**，`lnv_ext_tests ext.skeleton.` **1 tests, 0 failed**，`lnv_all_cpp_unity` 构建通过
 - 零链接 OFF 证明（默认 `LNV_ENABLE_EXT=OFF` 共享库）：`PASS: Ext OFF zero-link verified (lunivect.map)`
 - 零链接 ON 反证（`LNV_ENABLE_EXT=ON` 共享库）：`PASS: Ext ON counter-proof verified (lunivect.map)`，`ctest -R "^shared\.exports$"` **1/1 Passed**
-- 未在 Linux / macOS / Android 上测试（将在开 PR 前补 WSL 验证或随 CI 验证）。
+- 已在 PR `#393` 的 Windows / Linux / macOS CI 中实跑通过（`ext.skeleton` 与 `Ext ON/OFF` 零链接正反证）；未在 Android 上测试。
