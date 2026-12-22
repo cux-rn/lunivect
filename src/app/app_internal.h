@@ -72,6 +72,7 @@ bool lnv_app_frame_cap_validate_(LnvFrameRateCapMode mode, float fps);
 bool lnv_app_frame_cap_check_(const LnvAppFrameCapState_ *st, bool fifo_snap, int64_t now_ns,
                               int64_t *out_wake_ns, int64_t *out_present_time_ns);
 int64_t lnv_app_frame_cap_commit_(LnvAppFrameCapState_ *st, bool fifo_snap, int64_t now_ns);
+int64_t lnv_app_clamp_ui_time_ns_(int64_t *last_ns, int64_t candidate_ns);
 
 void lnv_app_set_ack_sync_observer_for_test_(void (*fn)(uint32_t event_type, bool any_sc_alive));
 void lnv_app_dispatch_event_for_test_(LnvApp *app, const LnvEvent *ev);
