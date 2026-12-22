@@ -13512,7 +13512,7 @@ static void ts_on_scroll_(LnvUi *ui, LnvUiEvent *ev, void *user)
     log->count++;
     if (ev->args == NULL) {
         log->null_args++;
-    } else {
+    } else if (ev->type == LNV_UI_EVENT_SCROLL) { /* some tests count other events with it */
         const LnvScrollEventArgs *sa = (const LnvScrollEventArgs *)ev->args;
         log->last_offset = sa->offset;
         log->last_delta = sa->delta;
