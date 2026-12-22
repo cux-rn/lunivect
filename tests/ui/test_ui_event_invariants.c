@@ -102,13 +102,35 @@ static void inv_check_invariants_(LnvUi *ui)
     if (ui->popup_dismiss_anchor.id != 0u) {
         LNV_CHECK(inv_is_live_(ui, ui->popup_dismiss_anchor));
     }
+    /* Single-exit invariant (KI-1118): outside POINTER_DOWN, popup_dismiss_anchor must be cleared. */
+    LNV_CHECK_EQ_U64(ui->popup_dismiss_anchor.id, 0u);
+    if (ui->main_last_focused.id != 0u) {
+        LNV_CHECK(inv_is_live_(ui, ui->main_last_focused));
+    }
+    if (ui->ime_scroll_node.id != 0u) {
+        LNV_CHECK(inv_is_live_(ui, ui->ime_scroll_node));
+    }
+    for (i = 0u; i < LNV_UI_MAX_VIEWPORTS; ++i) {
+        if (ui->viewports[i].active) {
+            if (ui->viewports[i].ime_node.id != 0u) {
+                LNV_CHECK(inv_is_live_(ui, ui->viewports[i].ime_node));
+            }
+            if (ui->viewports[i].last_focused.id != 0u) {
+                LNV_CHECK(inv_is_live_(ui, ui->viewports[i].last_focused));
+            }
+        }
+    }
     for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
         if (ui->pointers[i].active) {
             if (ui->pointers[i].capture_node.id != 0u) {
                 LNV_CHECK(inv_is_live_(ui, ui->pointers[i].capture_node));
             }
+            if (ui->pointers[i].pressed_node.id != 0u) {
+                LNV_CHECK(inv_is_live_(ui, ui->pointers[i].pressed_node));
+            }
         } else {
             LNV_CHECK_EQ_U64(ui->pointers[i].capture_node.id, 0u);
+            LNV_CHECK_EQ_U64(ui->pointers[i].pressed_node.id, 0u);
         }
     }
     for (i = 0u; i < (uint32_t)ui->popups.count; ++i) {
@@ -292,14 +314,25 @@ static void inv_pump_(InvEnv_ *e, int64_t ts_ns)
 
 static void test_ui_event_dispatch_fuzz(void)
 {
+    static const uint64_t k_seeds[9] = {
+        0xC0FFEE5EED123456ULL, /* original failing seed (KI-1118) */
+        0x1122334455667788ULL,
+        0xA5A5A5A55A5A5A5AULL,
+        0x0123456789ABCDEFULL,
+        0xFEDCBA9876543210ULL,
+        0x3141592653589793ULL,
+        0x2718281828459045ULL,
+        0xCAFEBABE8BADF00DULL,
+        0x0F1E2D3C4B5A6978ULL,
+    };
     uint32_t trial;
-    for (trial = 0u; trial < 4u; ++trial) {
+    for (trial = 0u; trial < 9u; ++trial) {
         InvEnv_ env;
         LnvNode col = {0u};
         int64_t ts = 1000 * LNV_NS_PER_MS;
         uint32_t step, i;
 
-        LNV_CHECK(inv_env_init_(&env, 0xC0FFEE5EED123456ULL ^ ((uint64_t)trial * 0x9E3779B97F4A7C15ULL)));
+        LNV_CHECK(inv_env_init_(&env, k_seeds[trial]));
         LNV_CHECK_OK(lnv_node_create(env.ui, LNV_WIDGET_COLUMN, &col));
         LNV_CHECK_OK(lnv_node_append(env.ui, lnv_ui_root(env.ui), col));
         for (i = 0u; i < 16u; ++i) {
@@ -426,7 +459,8 @@ static void test_ui_event_dispatch_fuzz(void)
             }
         }
 
-        /* Release all pointers and confirm clean steady state. */
+        /* Release all pointers (with re-entrant random captures paused) and confirm clean steady state. */
+        env.cb_budget = 0u;
         for (i = 1u; i <= 4u; ++i) {
             LnvEvent ev;
             memset(&ev, 0, sizeof(ev));
