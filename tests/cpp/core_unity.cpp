@@ -24,3 +24,4 @@
 #include "../../src/core/event.c"
 #include "../../src/core/context.c"
 #include "../../src/core/undo.c"
+#include "../../src/core/settings.c"

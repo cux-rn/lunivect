@@ -4698,6 +4698,396 @@ Closed sector with `|sweep_angle_rad| >= 2*pi` produces a full circle or annulus
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
 
+## `lunivect/core/settings.h`
+
+Lunivect Core - three-layer versioned atomic settings store (RFC-0028 §7).
+SPDX-License-Identifier: MIT
+
+Manages WORKSPACE > USER > DEFAULT configuration layers with future format
+version read-only protection, unknown-key preservation, double round-trip
+formatting, dirty-set merge on save, symlink-preserving atomic file writes,
+and re-entrancy-safe change listeners.
+@stability experimental
+
+#### `LnvSettings`
+
+```c
+typedef struct LnvSettings LnvSettings;
+```
+
+#### `LnvSettingsLayer`
+
+```c
+typedef uint32_t LnvSettingsLayer;
+```
+
+```c
+#define LNV_SETTINGS_LAYER_DEFAULT   0u
+#define LNV_SETTINGS_LAYER_USER      1u
+#define LNV_SETTINGS_LAYER_WORKSPACE 2u
+```
+
+#### `LnvSettingType`
+
+```c
+typedef uint32_t LnvSettingType;
+```
+
+```c
+#define LNV_SETTING_NONE         0u
+#define LNV_SETTING_BOOL         1u
+#define LNV_SETTING_INT64        2u
+#define LNV_SETTING_DOUBLE       3u
+#define LNV_SETTING_STRING       4u
+#define LNV_SETTING_STRING_ARRAY 5u
+```
+
+```c
+#define LNV_SETTINGS_MAX_JSON_BYTES   (1024u * 1024u)
+#define LNV_SETTINGS_MAX_KEYS         2048u
+#define LNV_SETTINGS_MAX_KEY_BYTES    128u
+#define LNV_SETTINGS_MAX_STRING_BYTES (16u * 1024u)
+#define LNV_SETTINGS_MAX_ARRAY_ITEMS  256u
+#define LNV_SETTINGS_MAX_LISTENERS    64u
+```
+
+#### `LnvSettingsListenerId`
+
+```c
+typedef uint64_t LnvSettingsListenerId;
+```
+
+#### `LnvSettingsLoadReport`
+
+```c
+typedef struct LnvSettingsLoadReport {
+    uint32_t size;                    /* = sizeof(LnvSettingsLoadReport) */
+    uint32_t loaded_format_version;
+    uint32_t loaded_schema_version;
+    bool file_missing;                /* true when target path did not exist (normal first run) */
+    bool newer_version;               /* true when format version > 1 (file untouched, layer read-only) */
+    bool read_only;                   /* true when layer cannot be saved until explicitly cleared */
+    bool corrupt;                     /* true when syntax/limits/duplicate-key check failed */
+    bool fell_back_to_defaults;       /* true when layer was cleared in memory */
+    char backup_path[512];            /* preserved .corrupt.* path when corrupt == true and writable */
+    char diagnostic[256];             /* short UTF-8 error summary */
+} LnvSettingsLoadReport;
+```
+
+#### `LnvSettingsMigrateFn`
+
+```c
+typedef LnvResult (*LnvSettingsMigrateFn)(uint32_t from_schema_version, LnvSettingsLayer layer,
+                                          LnvSettings *settings, void *user);
+```
+
+#### `LnvSettingsListenerFn`
+
+```c
+typedef void (*LnvSettingsListenerFn)(LnvSettings *settings, const char *key,
+                                      LnvSettingsLayer effective_layer, void *user);
+```
+
+#### `LnvSettingsDesc`
+
+```c
+typedef struct LnvSettingsDesc {
+    uint32_t size;                    /* = sizeof(LnvSettingsDesc) */
+    uint32_t schema_version;          /* application schema version (>= 1; default 1) */
+    LnvSettingsMigrateFn migrate;     /* optional migration callback */
+    void *migrate_user;
+} LnvSettingsDesc;
+```
+
+#### `lnv_settings_desc_default`
+
+```c
+LNV_INLINE LnvSettingsDesc lnv_settings_desc_default(void)
+;
+```
+
+Returns default settings descriptor (schema_version = 1, no migration callback).
+@thread any-thread
+@ownership None.
+@return Initialized LnvSettingsDesc value.
+
+#### `lnv_settings_load_report_default`
+
+```c
+LNV_INLINE LnvSettingsLoadReport lnv_settings_load_report_default(void)
+;
+```
+
+Returns a zeroed LnvSettingsLoadReport with size initialized.
+@thread any-thread
+@ownership None.
+@return Initialized LnvSettingsLoadReport value.
+
+#### `lnv_settings_create`
+
+```c
+LNV_API LnvResult lnv_settings_create(LnvContext *ctx, const LnvSettingsDesc *desc,
+                                      LnvSettings **out_settings);
+```
+
+Creates a three-layer settings store bound to `ctx`.
+@thread owner-thread
+@ownership Caller owns `*out_settings` and must destroy it with `lnv_settings_destroy`.
+@return LNV_OK on success, LNV_ERR_INVALID_ARGUMENT or LNV_ERR_OUT_OF_MEMORY on failure.
+
+#### `lnv_settings_destroy`
+
+```c
+LNV_API void lnv_settings_destroy(LnvSettings *settings);
+```
+
+Destroys `settings` and releases all allocations (NULL-safe).
+@thread owner-thread
+@ownership Consumes `settings`.
+
+#### `lnv_settings_set_bool`
+
+```c
+LNV_API LnvResult lnv_settings_set_bool(LnvSettings *s, LnvSettingsLayer layer, const char *key, bool v);
+```
+
+Sets a boolean value in `layer` and marks `key` dirty for multi-instance merge.
+@thread owner-thread
+@ownership Copies `key`.
+@return LNV_OK, or LNV_ERR_INVALID_ARGUMENT / LNV_ERR_LIMIT_EXCEEDED / LNV_ERR_OUT_OF_MEMORY.
+
+#### `lnv_settings_set_i64`
+
+```c
+LNV_API LnvResult lnv_settings_set_i64(LnvSettings *s, LnvSettingsLayer layer, const char *key, int64_t v);
+```
+
+Sets a 64-bit signed integer value in `layer` and marks `key` dirty.
+@thread owner-thread
+@ownership Copies `key`.
+@return LNV_OK, or LNV_ERR_INVALID_ARGUMENT / LNV_ERR_LIMIT_EXCEEDED / LNV_ERR_OUT_OF_MEMORY.
+
+#### `lnv_settings_set_f64`
+
+```c
+LNV_API LnvResult lnv_settings_set_f64(LnvSettings *s, LnvSettingsLayer layer, const char *key, double v);
+```
+
+Sets a finite double value in `layer` (rejects NaN/Inf) and marks `key` dirty.
+@thread owner-thread
+@ownership Copies `key`.
+@return LNV_OK, or LNV_ERR_INVALID_ARGUMENT / LNV_ERR_LIMIT_EXCEEDED / LNV_ERR_OUT_OF_MEMORY.
+
+#### `lnv_settings_set_string`
+
+```c
+LNV_API LnvResult lnv_settings_set_string(LnvSettings *s, LnvSettingsLayer layer, const char *key,
+                                          const char *utf8);
+```
+
+Sets a UTF-8 string value (<= LNV_SETTINGS_MAX_STRING_BYTES) in `layer` and marks `key` dirty.
+@thread owner-thread
+@ownership Copies `key` and `utf8`.
+@return LNV_OK, or LNV_ERR_INVALID_ARGUMENT / LNV_ERR_LIMIT_EXCEEDED / LNV_ERR_OUT_OF_MEMORY.
+
+#### `lnv_settings_set_string_array`
+
+```c
+LNV_API LnvResult lnv_settings_set_string_array(LnvSettings *s, LnvSettingsLayer layer, const char *key,
+                                                const char *const *items, uint32_t count);
+```
+
+Sets a UTF-8 string array value (<= LNV_SETTINGS_MAX_ARRAY_ITEMS) in `layer` and marks `key` dirty.
+@thread owner-thread
+@ownership Copies `key` and all item strings.
+@return LNV_OK, or LNV_ERR_INVALID_ARGUMENT / LNV_ERR_LIMIT_EXCEEDED / LNV_ERR_OUT_OF_MEMORY.
+
+#### `lnv_settings_unset`
+
+```c
+LNV_API LnvResult lnv_settings_unset(LnvSettings *s, LnvSettingsLayer layer, const char *key);
+```
+
+Removes `key` from `layer`, recording an unset tombstone for merge and revealing lower layers.
+@thread owner-thread
+@ownership Copies `key` if a tombstone is recorded.
+@return LNV_OK, or LNV_ERR_INVALID_ARGUMENT / LNV_ERR_LIMIT_EXCEEDED / LNV_ERR_OUT_OF_MEMORY.
+
+#### `lnv_settings_clear_layer`
+
+```c
+LNV_API LnvResult lnv_settings_clear_layer(LnvSettings *s, LnvSettingsLayer layer);
+```
+
+Clears all keys, dirty tracking, and any read-only lock on `layer`.
+@thread owner-thread
+@ownership None.
+@return LNV_OK, or LNV_ERR_INVALID_ARGUMENT on invalid `s`/`layer`.
+
+#### `lnv_settings_get_type`
+
+```c
+LNV_API LnvSettingType lnv_settings_get_type(const LnvSettings *s, const char *key,
+                                             LnvSettingsLayer *out_origin);
+```
+
+Queries the effective value type for `key` (WORKSPACE -> USER -> DEFAULT).
+@thread owner-thread
+@ownership None.
+@return Effective LnvSettingType (LNV_SETTING_NONE if absent); writes `*out_origin` when non-NULL and found.
+
+#### `lnv_settings_get_bool`
+
+```c
+LNV_API LnvResult lnv_settings_get_bool(const LnvSettings *s, const char *key, bool *out_v);
+```
+
+Reads the effective boolean value for `key`.
+@thread owner-thread
+@ownership None.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, or LNV_ERR_INVALID_DATA on type mismatch.
+
+#### `lnv_settings_get_i64`
+
+```c
+LNV_API LnvResult lnv_settings_get_i64(const LnvSettings *s, const char *key, int64_t *out_v);
+```
+
+Reads the effective int64 value for `key`.
+@thread owner-thread
+@ownership None.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, or LNV_ERR_INVALID_DATA on type mismatch.
+
+#### `lnv_settings_get_f64`
+
+```c
+LNV_API LnvResult lnv_settings_get_f64(const LnvSettings *s, const char *key, double *out_v);
+```
+
+Reads the effective double value for `key` (transparently widens INT64 values to double).
+@thread owner-thread
+@ownership None.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, or LNV_ERR_INVALID_DATA on type mismatch.
+
+#### `lnv_settings_get_string`
+
+```c
+LNV_API LnvResult lnv_settings_get_string(const LnvSettings *s, const char *key,
+                                          char *out_buf, size_t cap, size_t *out_len);
+```
+
+Reads the effective UTF-8 string for `key` using truncated-copy semantics.
+Always writes `*out_len` (excluding NUL) when non-NULL and key exists with string type.
+@thread owner-thread
+@ownership Writes into caller-owned `out_buf`.
+@return LNV_OK, LNV_ERR_LIMIT_EXCEEDED if buffer is too small, LNV_ERR_NOT_FOUND, LNV_ERR_INVALID_DATA, or LNV_ERR_INVALID_ARGUMENT.
+
+#### `lnv_settings_get_string_array_count`
+
+```c
+LNV_API LnvResult lnv_settings_get_string_array_count(const LnvSettings *s, const char *key,
+                                                      uint32_t *out_count);
+```
+
+Queries the element count of an effective string-array setting.
+@thread owner-thread
+@ownership None.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, or LNV_ERR_INVALID_DATA on type mismatch.
+
+#### `lnv_settings_get_string_array_item`
+
+```c
+LNV_API LnvResult lnv_settings_get_string_array_item(const LnvSettings *s, const char *key,
+                                                     uint32_t index, char *out_buf, size_t cap,
+                                                     size_t *out_len);
+```
+
+Reads element `index` of an effective string-array setting using truncated-copy semantics.
+@thread owner-thread
+@ownership Writes into caller-owned `out_buf`.
+@return LNV_OK, LNV_ERR_LIMIT_EXCEEDED if buffer is too small, LNV_ERR_NOT_FOUND, LNV_ERR_INVALID_DATA, or LNV_ERR_INVALID_ARGUMENT.
+
+#### `lnv_settings_load_json`
+
+```c
+LNV_API LnvResult lnv_settings_load_json(LnvSettings *s, LnvSettingsLayer layer,
+                                         const char *json, size_t len,
+                                         LnvSettingsLoadReport *out_report);
+```
+
+Loads a versioned JSON document into `layer` (USER or WORKSPACE only).
+Format version > 1 clears `layer`, marks it read-only, and returns LNV_ERR_UNSUPPORTED.
+Corrupt JSON/limits/duplicate keys clear `layer` and return LNV_ERR_INVALID_DATA.
+@thread owner-thread
+@ownership Borrows `json` and optional `out_report`.
+@return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+
+#### `lnv_settings_save_json`
+
+```c
+LNV_API LnvResult lnv_settings_save_json(const LnvSettings *s, LnvSettingsLayer layer,
+                                         LnvStrBuf *out_json);
+```
+
+Serializes `layer` (USER or WORKSPACE only) as versioned JSON into `out_json`,
+preserving unknown keys, `max(loaded_schema_version, app_schema_version)`, and decimal points on doubles.
+@thread owner-thread
+@ownership Appends to caller-owned `out_json`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+
+#### `lnv_settings_load_file`
+
+```c
+LNV_API LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer,
+                                         const char *path_utf8, LnvSettingsLoadReport *out_report);
+```
+
+Loads a versioned JSON settings file into `layer` (USER or WORKSPACE only).
+Missing files return LNV_OK with `file_missing = true`.
+Format version > 1 never modifies or renames the file and marks `layer` read-only.
+Corrupt files are preserved via best-effort rename to `<real_path>.corrupt.<epoch_sec>`.
+@thread owner-thread
+@ownership Borrows `path_utf8` and optional `out_report`.
+@return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+
+#### `lnv_settings_save_file`
+
+```c
+LNV_API LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer,
+                                         const char *path_utf8);
+```
+
+Re-reads the current on-disk file, merges this instance's dirty keys (including unset tombstones),
+resolves symlinks (max 32 hops), preserves POSIX mode bits, writes a sibling temp file, flushes, and
+atomically replaces the resolved target without destroying symlinks.
+Returns LNV_ERR_PRECONDITION if `layer` is read-only due to a newer on-disk format version.
+@thread owner-thread
+@ownership Borrows `path_utf8`.
+@return LNV_OK, LNV_ERR_PRECONDITION, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+
+#### `lnv_settings_add_listener`
+
+```c
+LNV_API LnvResult lnv_settings_add_listener(LnvSettings *s, const char *key_prefix,
+                                            LnvSettingsListenerFn fn, void *user,
+                                            LnvSettingsListenerId *out_id);
+```
+
+Registers a change listener (`key_prefix == NULL` observes all effective changes).
+@thread owner-thread
+@ownership Copies `key_prefix`; caller must keep `user` valid until removed or destroyed.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+
+#### `lnv_settings_remove_listener`
+
+```c
+LNV_API void lnv_settings_remove_listener(LnvSettings *s, LnvSettingsListenerId id);
+```
+
+Removes a previously registered listener (safe to call with 0 or from inside a listener callback).
+@thread owner-thread
+@ownership None.
+
 ## `lunivect/core/shape_params.h`
 
 Lunivect Core - corner shape and curvature parameters (RFC-0029 Rev 2 §2.1).
