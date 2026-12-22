@@ -23,6 +23,7 @@ struct LnvMenuModel {
     LnvMenuModelObs_ *obs;
     uint32_t obs_count;
     uint32_t obs_cap;
+    uint32_t notify_depth;
     bool destroying;
 };
 
@@ -264,46 +265,37 @@ static LnvResult lnv_mm_clone_level_(LnvContext *ctx, const LnvAllocator *alloc,
     return LNV_OK;
 }
 
-static bool lnv_mm_obs_still_alive_(const LnvMenuModel *model, LnvMenuModelObsId_ id)
+static void lnv_mm_free_(LnvMenuModel *model)
 {
-    uint32_t i;
-    for (i = 0u; i < model->obs_count; ++i) {
-        if (model->obs[i].id == id) return true;
+    const LnvAllocator *alloc = model->alloc;
+    lnv_mm_free_nodes_(alloc, model->top_menus, model->top_count);
+    if (model->obs != NULL) {
+        lnv_free(alloc, model->obs, (size_t)model->obs_cap * sizeof(LnvMenuModelObs_),
+                 LNV_ALIGNOF(LnvMenuModelObs_));
     }
-    return false;
+    lnv_free(alloc, model, sizeof(LnvMenuModel), LNV_ALIGNOF(LnvMenuModel));
 }
 
+/* An observer may run user code that removes other observers, changes the model again or destroys it. So the next one
+ * is looked up each time (ids only grow, in list order), and the model is freed when the outermost call is done.
+ * `model` may be gone on return. */
 static void lnv_mm_notify_all_(LnvMenuModel *model, bool destroyed)
 {
-    LnvMenuModelObs_ stack_snap[16];
-    LnvMenuModelObs_ *snap = stack_snap;
-    uint32_t n = model->obs_count;
+    LnvMenuModelObsId_ done = 0u, end = model->next_obs_id;
     uint32_t i;
-    if (n == 0u) return;
-    if (n > 16u) {
-        snap = (LnvMenuModelObs_ *)lnv_alloc(model->alloc, (size_t)n * sizeof(LnvMenuModelObs_),
-                                             LNV_ALIGNOF(LnvMenuModelObs_));
-        if (snap == NULL) {
-            /* Best-effort in-place notify without allocation if OOM during teardown. */
-            for (i = 0u; i < model->obs_count; ++i) {
-                LnvMenuModelObs_ o = model->obs[i];
-                if (o.fn != NULL) o.fn(model, destroyed, o.user);
-            }
-            return;
+    model->notify_depth++;
+    for (;;) {
+        LnvMenuModelObs_ o;
+        for (i = 0u; i < model->obs_count && model->obs[i].id <= done; ++i) {
         }
+        if (i == model->obs_count || model->obs[i].id >= end) break;
+        o = model->obs[i];
+        done = o.id;
+        o.fn(model, destroyed, o.user);
     }
-    memcpy(snap, model->obs, (size_t)n * sizeof(LnvMenuModelObs_));
-    if (destroyed) {
-        model->obs_count = 0u;
-    }
-    for (i = 0u; i < n; ++i) {
-        if (destroyed || lnv_mm_obs_still_alive_(model, snap[i].id)) {
-            if (snap[i].fn != NULL) snap[i].fn(model, destroyed, snap[i].user);
-        }
-    }
-    if (snap != stack_snap) {
-        lnv_free(model->alloc, snap, (size_t)n * sizeof(LnvMenuModelObs_), LNV_ALIGNOF(LnvMenuModelObs_));
-    }
+    if (destroyed) model->obs_count = 0u;
+    model->notify_depth--;
+    if (model->destroying && model->notify_depth == 0u) lnv_mm_free_(model);
 }
 
 /* ==== Public LnvMenuModel API ================================================================ */
@@ -373,18 +365,9 @@ LnvResult lnv_menu_model_set_items(LnvMenuModel *model, const LnvMenuModelItem *
 
 void lnv_menu_model_destroy(LnvMenuModel *model)
 {
-    const LnvAllocator *alloc;
-    if (model == NULL) return;
-    if (model->destroying) return;
+    if (model == NULL || model->destroying) return;
     model->destroying = true;
-    lnv_mm_notify_all_(model, true);
-    alloc = model->alloc;
-    lnv_mm_free_nodes_(alloc, model->top_menus, model->top_count);
-    if (model->obs != NULL) {
-        lnv_free(alloc, model->obs, (size_t)model->obs_cap * sizeof(LnvMenuModelObs_),
-                 LNV_ALIGNOF(LnvMenuModelObs_));
-    }
-    lnv_free(alloc, model, sizeof(LnvMenuModel), LNV_ALIGNOF(LnvMenuModel));
+    lnv_mm_notify_all_(model, true);   /* frees it */
 }
 
 /* ==== Internal MenuModel API for MenuBar & LnvApp ============================================ */
