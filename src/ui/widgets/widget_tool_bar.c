@@ -563,6 +563,15 @@ static void lnv_wtb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
             st->overflow_rect = lnv_rect(content_rect.x + avail_main - LNV_WTB_OVERFLOW_EXT, content_rect.y,
                                          LNV_WTB_OVERFLOW_EXT, avail_cross);
         }
+        /* Hide any trailing separator immediately adjacent to the overflow button. */
+        {
+            int32_t j = (int32_t)st->count - 1;
+            while (j >= 0 && st->items[j].overflowed) --j;
+            while (j >= 0 && st->items[j].kind == LNV_TOOLBAR_ITEM_SEPARATOR) {
+                st->items[j].overflowed = true;
+                --j;
+            }
+        }
     } else if (spacer_count > 0u && avail_main > total_fixed) {
         extra_per_spacer = (avail_main - total_fixed) / (float)spacer_count;
     }
@@ -574,8 +583,10 @@ static void lnv_wtb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         if (it->overflowed) {
             if (it->kind == LNV_TOOLBAR_ITEM_CUSTOM && it->custom_node.id != 0u) {
                 LnvUiNode_ *cn = lnv_ui_get_node_(ui, it->custom_node);
-                if (cn != NULL) {
-                    cn->layout_cache.visibility = 2u; /* hidden while overflowed */
+                if (cn != NULL && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
+                    cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+                    lnv_ui_mark_node_dirty_handle_(ui, it->custom_node,
+                                                   LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
                 }
             }
             continue;
@@ -594,7 +605,12 @@ static void lnv_wtb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         if (it->kind == LNV_TOOLBAR_ITEM_CUSTOM && it->custom_node.id != 0u) {
             LnvUiNode_ *cn = lnv_ui_get_node_(ui, it->custom_node);
             if (cn != NULL) {
-                cn->layout_cache.visibility = 0u;
+                if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
+                    cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT);
+                    lnv_ui_mark_node_dirty_handle_(ui, it->custom_node,
+                                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                                                   LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+                }
                 lnv_uilay_arrange_node_ext_(ui, cn, it->rect, lnv_vec2(0.0f, 0.0f));
             }
         }

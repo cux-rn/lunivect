@@ -435,7 +435,7 @@ static void test_toolbar_overflow_and_keyboard(void)
     wb3_pump_(e.ui, 120.0f, 80.0f, 1000);
     total = lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(tb), kids, 16u);
     LNV_CHECK(total >= 2u && total < 7u);
-    LNV_CHECK(lnv_ui_get_node_(e.ui, custom)->layout_cache.visibility == 2u);
+    LNV_CHECK((lnv_ui_get_node_(e.ui, custom)->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u);
 
     more_si = wb3_sem_info_init_();
     LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, kids[total - 1u], &more_si));
@@ -938,6 +938,76 @@ static void test_toolbar_statusbar_snapshots(void)
     wb3_env_destroy_(&e);
 }
 
+/* R79: overflowed custom child loses focus safely & uses HIDDEN_BY_PARENT (preserving own visibility),
+ * and trailing separator immediately before overflow button is hidden. */
+static void test_toolbar_overflow_custom_focus_and_sep(void)
+{
+    Wb3Env_ e;
+    LnvNode tb = {0u}, custom = {0u};
+    LnvCommand c1 = {0u}, c2 = {0u};
+    LnvCommandDesc cd;
+    LnvToolBarItemDesc items[4];
+    LnvValue vis;
+    LnvUiNode_ *cn;
+    LnvSemanticInfo si;
+
+    LNV_CHECK(wb3_env_init_(&e));
+    cd = lnv_command_desc_default();
+    cd.execute = wb3_exec_;
+    cd.name = "ov.one"; cd.label = "One"; cd.icon_name = "plus";
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c1));
+    cd.name = "ov.two"; cd.label = "Two"; cd.icon_name = "search";
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c2));
+
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_TOOL_BAR, &tb));
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_BUTTON, &custom));
+    LNV_CHECK_OK(lnv_node_set_string(e.ui, custom, LNV_PROP_TEXT, "Custom"));
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, tb, LNV_PROP_DISPLAY_MODE, LNV_TOOLBAR_DISPLAY_ICON_ONLY));
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), tb));
+
+    memset(items, 0, sizeof(items));
+    items[0].kind = LNV_TOOLBAR_ITEM_COMMAND; items[0].command_name = "ov.one";
+    items[1].kind = LNV_TOOLBAR_ITEM_SEPARATOR;
+    items[2].kind = LNV_TOOLBAR_ITEM_COMMAND; items[2].command_name = "ov.two";
+    items[3].kind = LNV_TOOLBAR_ITEM_CUSTOM; items[3].custom_node = custom;
+    LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, tb, items, 4u));
+
+    /* Wide viewport: custom is visible and holds focus. */
+    wb3_pump_(e.ui, 400.0f, 80.0f, 1000);
+    LNV_CHECK_OK(lnv_node_focus(e.ui, custom, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_EQ_U64(lnv_ui_focused(e.ui).id, custom.id);
+    cn = lnv_ui_get_node_(e.ui, custom);
+    LNV_CHECK(cn != NULL && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u);
+    LNV_CHECK_EQ_U64(cn->layout_cache.visibility, 0u);
+
+    /* Narrow viewport: custom + c2 + trailing separator overflow! Focus clears & HIDDEN_BY_PARENT is set. */
+    wb3_pump_(e.ui, 62.0f, 80.0f, 2000);
+    cn = lnv_ui_get_node_(e.ui, custom);
+    LNV_CHECK(cn != NULL && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u);
+    LNV_CHECK_EQ_U64(cn->layout_cache.visibility, 0u); /* child's own visibility preserved! */
+    LNV_CHECK(lnv_ui_focused(e.ui).id != custom.id);
+    (void)si;
+
+    /* Simulate a property update touching visibility on custom while still overflowed: HIDDEN_BY_PARENT survives! */
+    memset(&vis, 0, sizeof(vis));
+    vis.type = LNV_VALUE_ENUM;
+    vis.u.bits = 0u;
+    LNV_CHECK_OK(lnv_node_set(e.ui, custom, LNV_PROP_VISIBILITY, &vis));
+    wb3_pump_(e.ui, 62.0f, 80.0f, 3000);
+    cn = lnv_ui_get_node_(e.ui, custom);
+    LNV_CHECK(cn != NULL && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u);
+
+    /* Widen viewport back: custom becomes visible again and can hold focus. */
+    wb3_pump_(e.ui, 400.0f, 80.0f, 4000);
+    cn = lnv_ui_get_node_(e.ui, custom);
+    LNV_CHECK(cn != NULL && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u);
+    LNV_CHECK_EQ_U64(cn->layout_cache.visibility, 0u);
+    LNV_CHECK_OK(lnv_node_focus(e.ui, custom, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_EQ_U64(lnv_ui_focused(e.ui).id, custom.id);
+
+    wb3_env_destroy_(&e);
+}
+
 LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.toolbar_validation_and_atomicity", test_toolbar_validation_and_atomicity},
     {"ui.workbench.toolbar_modes_and_custom_items", test_toolbar_modes_and_custom_items},
@@ -948,5 +1018,6 @@ LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.statusbar_layout_rtl_and_commands", test_statusbar_layout_rtl_and_commands},
     {"ui.workbench.statusbar_semantics_and_live_region", test_statusbar_semantics_and_live_region},
     {"ui.workbench.toolbar_statusbar_snapshots", test_toolbar_statusbar_snapshots},
+    {"ui.workbench.toolbar_overflow_custom_focus_and_sep", test_toolbar_overflow_custom_focus_and_sep},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p3);

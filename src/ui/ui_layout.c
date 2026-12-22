@@ -1953,6 +1953,22 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
     ui->layout_flex_scratch.count = 0u;
     ui->layout_grid_tracks.count = 0u;
     ui->layout_grid_cells.count = 0u;
+    if (ui->in_layout_depth == 0u && ui->focused_node.id != 0u) {
+        LnvNode cur_h = ui->focused_node;
+        bool hidden_by_parent = false;
+        while (cur_h.id != 0u) {
+            const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
+            if (cn == NULL) break;
+            if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
+                hidden_by_parent = true;
+                break;
+            }
+            cur_h = cn->parent;
+        }
+        if (hidden_by_parent) {
+            (void)lnv_node_focus(ui, (LnvNode){0u}, LNV_FOCUS_PROGRAM);
+        }
+    }
     if (ui->layout_error != LNV_OK) {
         ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE;
     }
