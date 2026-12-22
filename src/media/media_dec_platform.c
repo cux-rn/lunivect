@@ -600,38 +600,38 @@ static uint64_t win_mf_time_to_frames_(const LnvMediaAudioDecoder *dec, LONGLONG
 /* By how much the times of the source are ahead of the frames that the packets hold. An edit list that leaves out
  * the encoder delay is ignored by some versions of Windows (0), subtracted by others (Server 2025: -delay) and
  * added by others (Server 2022: +delay). Times below zero are cut to zero, so the first time above it counts. */
-static LnvResult win_mf_find_shift_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
+static void win_mf_find_shift_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
 {
     uint64_t frames = 0u;
+    int64_t shift = 0;
     uint32_t k;
-    LnvResult r;
-    if (imp->shift_known) return LNV_OK;
+    if (imp->shift_known) return;
     win_mf_close_reader_(imp);
-    r = win_mf_open_reader_(dec, imp);
-    if (r != LNV_OK) return r;
+    /* The start of the file may be out of reach while the target is not: then go on without, and try again next time. */
+    if (win_mf_open_reader_(dec, imp) != LNV_OK) return;
     for (k = 0u; k < 64u; k++) {
         DWORD sidx = 0, flags = 0, len = 0u;
         LONGLONG ts = 0;
         IMFSample *sample = NULL;
         HRESULT hr = IMFSourceReader_ReadSample(imp->reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &sidx,
                                                 &flags, &ts, &sample);
-        if (FAILED(hr)) return LNV_ERR_IO;
+        if (FAILED(hr)) return;
         if (sample != NULL) {
             (void)IMFSample_GetTotalLength(sample, &len);
             IMFSample_Release(sample);
         }
-        if (len == 0u || (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0u) break;
+        if (len == 0u || (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0u) return;
         if (k > 0u && ts > 0) {
-            imp->time_shift = (int64_t)win_mf_time_to_frames_(dec, ts) - (int64_t)frames;
+            shift = (int64_t)win_mf_time_to_frames_(dec, ts) - (int64_t)frames;
             break;
         }
         frames += (uint64_t)(len / imp->bytes_per_frame);
         if (ts == 0 && k > 0u && dec->source->mp4_info.has_gapless) {
-            imp->time_shift = -(int64_t)dec->source->mp4_info.encoder_delay; /* if all that is read is left out */
+            shift = -(int64_t)dec->source->mp4_info.encoder_delay; /* if all that is read is left out */
         }
     }
+    imp->time_shift = shift;
     imp->shift_known = true;
-    return LNV_OK;
 }
 
 static LnvResult win_mf_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
@@ -778,11 +778,11 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     if (!win_com_enter_(&com)) {
         return LNV_ERR_IO;
     }
-    r = win_mf_find_shift_(dec, imp);
+    win_mf_find_shift_(dec, imp);
     /* A reader that has been read from may wait for ever after a jump: its next sample request can get lost
      * (KI-315). One that is new does not, and it takes only a few milliseconds. */
     win_mf_close_reader_(imp);
-    if (r == LNV_OK) r = win_mf_open_reader_(dec, imp);
+    r = win_mf_open_reader_(dec, imp);
     if (r == LNV_ERR_INVALID_DATA) r = LNV_ERR_IO; /* it could be opened before: now it cannot be read */
     if (r == LNV_OK) {
         if (imp->time_shift < 0) start = start > (uint64_t)-imp->time_shift ? start - (uint64_t)-imp->time_shift : 0u;

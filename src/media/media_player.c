@@ -1214,8 +1214,9 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
             }
 
             lnv_mutex_lock(&p->mtx);
-            /* The frames before one that was due at the owner's last look will never be shown. */
-            if (!p->seek_pending && f->info.pts_ns <= p->video_seen_ns) mp_video_q_clear_locked_(p);
+            /* The frames before one that was due at the owner's last look will never be shown. Not so when jumping
+             * from key frame to key frame: that would decode the same one over and over, the queue never being full. */
+            if (!p->seek_pending && !want_kf_jump && f->info.pts_ns <= p->video_seen_ns) mp_video_q_clear_locked_(p);
             if (p->seek_pending || p->worker_stop || p->video_q_count >= p->video_q_cap) {
                 lnv_mutex_unlock(&p->mtx);
                 lnv_media_video_frame_release(f);

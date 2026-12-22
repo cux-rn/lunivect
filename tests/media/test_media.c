@@ -3332,10 +3332,8 @@ static LnvMediaAudioDecoder *oa_f32_decoder_(LnvMediaSource *src)
     return dec;
 }
 
-
-/* "10 seconds ahead" near the end of a song goes to its end, as with every other format. */
-/* The source reader of Windows can lose a request after a jump and then waits for ever (KI-315). It took between 50
- * and 900 jumps to happen, so this test does not fail, it hangs. */
+/* The source reader of Windows can lose a request after a jump and then waits for ever (KI-315). It took between 48
+ * and 4453 jumps to happen, so these 400 need not find it, and if they do, the test does not fail, it hangs. */
 static void test_media_m4a_many_seeks(void)
 {
 #if defined(_WIN32)
@@ -3362,6 +3360,114 @@ static void test_media_m4a_many_seeks(void)
 #endif
 }
 
+/* One read fails, each in turn, while a decoder jumps and goes on reading. It may say so; after that all is well. */
+typedef struct FlakyReader_ {
+    const uint8_t *data;
+    size_t         size;
+    size_t         pos;
+    uint32_t       until_failure; /* reads before the one that fails; UINT32_MAX: none does */
+    uint32_t       reads;
+} FlakyReader_;
+
+static int64_t fl_read_(void *user, void *out_buf, size_t bytes)
+{
+    FlakyReader_ *f = (FlakyReader_ *)user;
+    size_t left = f->pos < f->size ? f->size - f->pos : 0u;
+    size_t n = bytes < left ? bytes : left;
+    f->reads++;
+    if (f->until_failure == 0u) {
+        f->until_failure = UINT32_MAX;
+        return -1;
+    }
+    if (f->until_failure != UINT32_MAX) f->until_failure--;
+    if (n > 0u) memcpy(out_buf, f->data + f->pos, n);
+    f->pos += n;
+    return (int64_t)n;
+}
+
+static int64_t fl_seek_(void *user, int64_t offset, LnvMediaSeekOrigin origin)
+{
+    FlakyReader_ *f = (FlakyReader_ *)user;
+    int64_t to = offset + (origin == LNV_MEDIA_SEEK_CUR ? (int64_t)f->pos : origin == LNV_MEDIA_SEEK_END ? (int64_t)f->size : 0);
+    if (to < 0) return -1;
+    f->pos = (size_t)to;
+    return to;
+}
+
+static int64_t fl_size_(void *user) { return (int64_t)((FlakyReader_ *)user)->size; }
+
+static void test_media_m4a_seek_with_a_failing_read(void)
+{
+    QaTrackCtx_ t;
+    LnvMediaReader reader;
+    LnvMediaSource *src = NULL;
+    FlakyReader_ f;
+    size_t sz = 0u;
+    uint8_t *file = oa_load_fixture_("chirp_aac_44100.m4a", &sz);
+    LnvResult r;
+    uint32_t n;
+    qa_track_ctx_init_(&t);
+    memset(&f, 0, sizeof(f));
+    f.data = file;
+    f.size = sz;
+    f.until_failure = UINT32_MAX;
+    memset(&reader, 0, sizeof(reader));
+    reader.size = (uint32_t)sizeof(reader);
+    reader.user = &f;
+    reader.read = fl_read_;
+    reader.seek = fl_seek_;
+    reader.total_size = fl_size_;
+    r = lnv_media_source_open_reader(t.ctx, &reader, NULL, &src);
+    if (r == LNV_ERR_UNSUPPORTED) {
+        printf("  SKIP: no AAC decoder on this system\n");
+    } else {
+        float want[1024], pcm[1024];
+        uint32_t got = 0u, failed = 0u, first, second;
+        LnvMediaAudioDecoder *dec;
+        LNV_CHECK_EQ_INT(r, LNV_OK);
+        dec = oa_f32_decoder_(src);
+        f.reads = 0u;
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 20000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+        first = f.reads;
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 20000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+        second = f.reads - first;
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 30000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, want, 1024u, &got), LNV_OK);
+        LNV_CHECK_EQ_INT(got, 1024u);
+        lnv_media_audio_decoder_destroy(dec);
+        for (n = 0u; n < 200u; n++) {
+            LnvResult seek, read;
+            dec = oa_f32_decoder_(src);
+            f.until_failure = n;
+            seek = lnv_media_audio_decoder_seek(dec, 20000u, LNV_MEDIA_SEEK_EXACT, NULL);
+            read = lnv_media_audio_decoder_read_frames(dec, pcm, 1024u, &got);
+            LNV_CHECK(seek == LNV_OK || seek == LNV_ERR_IO);
+            LNV_CHECK(read == LNV_OK || read == LNV_ERR_IO);
+            if (seek != LNV_OK || read != LNV_OK) failed++;
+            /* On Windows the first jump begins with reads that only measure something, which can wait. */
+            if (first > second && n < (first - second) / 2u) LNV_CHECK_EQ_INT(seek, LNV_OK);
+            if (f.until_failure != UINT32_MAX) { /* there were fewer reads than that */
+                f.until_failure = UINT32_MAX;
+                lnv_media_audio_decoder_destroy(dec);
+                break;
+            }
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 30000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 1024u, &got), LNV_OK);
+            LNV_CHECK_EQ_INT(got, 1024u);
+            LNV_CHECK(memcmp(pcm, want, sizeof(pcm)) == 0);
+            lnv_media_audio_decoder_destroy(dec);
+        }
+        LNV_CHECK(n > 0u && n < 200u);
+#if defined(_WIN32)
+        LNV_CHECK(failed > 0u && first >= second + 2u);
+#endif
+        lnv_media_source_destroy(src);
+    }
+    free(file);
+    qa_track_ctx_destroy_(&t);
+}
+
+/* "10 seconds ahead" near the end of a song goes to its end, as with every other format. */
 static void test_media_m4a_seek_past_end(void)
 {
     static const char *const names[2] = { "chirp_alac_44100.m4a", "chirp_aac_44100.m4a" };
@@ -3980,6 +4086,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
     { "media.decode.m4a_seek_is_exact", test_media_m4a_seek_is_exact },
     { "media.decode.m4a_many_seeks", test_media_m4a_many_seeks },
+    { "media.decode.m4a_seek_with_a_failing_read", test_media_m4a_seek_with_a_failing_read },
     { "media.decode.m4a_seek_past_end", test_media_m4a_seek_past_end },
     { "media.decode.m4a_edit_list_range", test_media_m4a_edit_list_range },
     { "media.decode.m4a_high_sample_rate", test_media_m4a_high_sample_rate },
