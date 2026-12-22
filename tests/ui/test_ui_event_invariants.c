@@ -340,7 +340,7 @@ static void test_ui_event_dispatch_fuzz(void)
         inv_pump_(&env, ts);
 
         for (step = 0u; step < 1000u; ++step) {
-            uint32_t op = inv_u32_(&env.rng, 12u);
+            uint32_t op = inv_u32_(&env.rng, 13u);
             LnvEvent ev;
             memset(&ev, 0, sizeof(ev));
             ts += (int64_t)(1u + inv_u32_(&env.rng, 16u)) * LNV_NS_PER_MS;
@@ -451,9 +451,18 @@ static void test_ui_event_dispatch_fuzz(void)
                 }
                 break;
             }
+            case 12u: {
+                static const float k_ime_heights[4] = {0.0f, 180.0f, 280.0f, 360.0f};
+                LnvUiSafeInsets ins = lnv_ui_safe_insets_default();
+                float h = k_ime_heights[inv_u32_(&env.rng, 4u)];
+                ins.ime.bottom = h;
+                ins.ime_visible = (h > 0.0f);
+                LNV_CHECK_OK(lnv_ui_set_safe_insets(env.ui, &ins));
+                break;
+            }
             }
 
-            if (step % 2u == 0u || op == 10u || op == 11u) {
+            if (step % 2u == 0u || op == 10u || op == 11u || op == 12u) {
                 inv_pump_(&env, ts);
             }
         }
