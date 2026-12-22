@@ -836,7 +836,7 @@ static uint8_t *ed_make_(const EditFile_ *f, const EditCase_ *c, size_t *out_siz
     uint8_t *d = (uint8_t *)malloc(f->size + 64u);
     uint8_t box[48];
     size_t moov, end, trak, mdia = 0u, mdhd, hdlr, at, n;
-    uint32_t movie_ts, track_ts, entries = c->empty > 0u ? 2u : 1u;
+    uint32_t movie_ts, track_ts, length, entries = c->empty > 0u ? 2u : 1u;
     if (d == NULL) return NULL;
     memcpy(d, f->data, f->size);
     moov = ed_find_(d, 0u, f->size, "moov");
@@ -868,8 +868,12 @@ static uint8_t *ed_make_(const EditFile_ *f, const EditCase_ *c, size_t *out_siz
         ed_be32_(box + 28u, UINT32_MAX);
         ed_be32_(box + 32u, 0x10000u);
     }
-    ed_be32_(box + n - 12u, c->length > 0u ? (uint32_t)((uint64_t)c->length * movie_ts / 1000u)
-                                           : (uint32_t)((f->first_ms + f->pictures * f->step_ms - c->start) * movie_ts / 1000.0));
+    length = c->length > 0u ? (uint32_t)((uint64_t)c->length * movie_ts / 1000u)
+                            : (uint32_t)((f->first_ms + f->pictures * f->step_ms - c->start) * movie_ts / 1000.0);
+    ed_be32_(box + n - 12u, length);
+    length += (uint32_t)((uint64_t)c->empty * movie_ts / 1000u);
+    ed_be32_(d + ed_find_(d, moov + 8u, end, "mvhd") + 24u, length);
+    ed_be32_(d + ed_find_(d, trak + 8u, trak + ed_rd32_(d + trak), "tkhd") + 28u, length);
     ed_be32_(box + n - 8u, (uint32_t)((uint64_t)c->start * track_ts / 1000u));
     ed_be32_(box + n - 4u, 0x10000u);
 
@@ -883,10 +887,13 @@ static uint8_t *ed_make_(const EditFile_ *f, const EditCase_ *c, size_t *out_siz
     return d;
 }
 
-/* The next picture has to be number `n`, at `ms`. */
+/* The next picture has to be number `n`, at `ms`; one that begins before 0 is shown from 0 on, for the rest of its
+ * time. */
 static void ed_check_next_(LnvMediaVideoDecoder *dec, const EditFile_ *f, uint32_t n, double ms)
 {
     LnvMediaVideoFrame *frame = NULL;
+    const double length = ms < 0.0 ? f->step_ms + ms : f->step_ms;
+    if (ms < 0.0) ms = 0.0;
     LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &frame));
     LNV_CHECK(frame != NULL);
     if (frame != NULL) {
@@ -895,8 +902,7 @@ static void ed_check_next_(LnvMediaVideoDecoder *dec, const EditFile_ *f, uint32
         LNV_CHECK_OK(lnv_media_video_frame_info(frame, &fi));
         LNV_CHECK_OK(lnv_media_video_frame_cpu_planes(frame, &planes));
         LNV_CHECK_NEAR((double)fi.pts_ns / 1e6, ms, 0.2);
-        LNV_CHECK(fi.duration_ns > 0 && (double)fi.duration_ns / 1e6 <= f->step_ms + 0.2);
-        if (ms > 0.0) LNV_CHECK_NEAR((double)fi.duration_ns / 1e6, f->step_ms, 0.2);
+        LNV_CHECK_NEAR((double)fi.duration_ns / 1e6, length, 0.2);
         if (f->luma_step == 0) {
             uint32_t bit, seen = 0u;
             for (bit = 0u; bit < 5u; ++bit) {
@@ -939,8 +945,7 @@ static void ed_run_(LnvContext *ctx, const EditFile_ *f)
             LnvMediaVideoDecoder *dec = NULL;
             LNV_REQUIRE(lnv_media_video_decoder_create(src, &desc, &dec) == LNV_OK);
             for (n = first; pass == 0u && n <= last; ++n) {
-                double ms = begin + n * f->step_ms;
-                ed_check_next_(dec, f, n, ms > 0.0 ? ms : 0.0);
+                ed_check_next_(dec, f, n, begin + n * f->step_ms);
             }
             if (pass == 0u) {
                 LnvMediaVideoFrame *frame = NULL;
@@ -951,12 +956,11 @@ static void ed_run_(LnvContext *ctx, const EditFile_ *f)
             LNV_CHECK((last - first + 1u) % 11u != 0u);
             for (n = 0u; n < last - first + 1u; ++n) { /* to every picture, in leaps */
                 uint32_t k = last - n * 11u % (last - first + 1u);
-                double ms = begin + k * f->step_ms;
+                const double at = begin + k * f->step_ms, ms = at > 0.0 ? at : 0.0;
                 int64_t actual = -1;
-                if (ms < 0.0) ms = 0.0;
                 LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, (int64_t)(ms * 1e6), LNV_MEDIA_SEEK_EXACT, &actual));
                 LNV_CHECK_NEAR((double)actual / 1e6, ms, 0.2);
-                ed_check_next_(dec, f, k, ms);
+                ed_check_next_(dec, f, k, at);
                 if (k < last && k > first) ed_check_next_(dec, f, k + 1u, begin + (k + 1u) * f->step_ms);
 
                 actual = -1;
