@@ -6180,6 +6180,64 @@ static void test_media_controls_wake_no_deadlock(void)
 }
 #endif
 
+#if defined(_WIN32)
+typedef struct ArtFailAlloc_ {
+    LnvAllocator iface;
+    const LnvAllocator *inner;
+    bool fail_art;
+} ArtFailAlloc_;
+
+static void *art_fail_alloc_(void *user, size_t size, size_t alignment)
+{
+    ArtFailAlloc_ *a = (ArtFailAlloc_ *)user;
+    if (a->fail_art && size >= 16384u) return NULL;
+    return a->inner->alloc(a->inner->user, size, alignment);
+}
+
+static void *art_fail_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t alignment)
+{
+    ArtFailAlloc_ *a = (ArtFailAlloc_ *)user;
+    if (a->fail_art && new_size >= 16384u) return NULL;
+    return a->inner->realloc(a->inner->user, ptr, old_size, new_size, alignment);
+}
+
+static void art_fail_free_(void *user, void *ptr, size_t size, size_t alignment)
+{
+    ArtFailAlloc_ *a = (ArtFailAlloc_ *)user;
+    a->inner->free(a->inner->user, ptr, size, alignment);
+}
+
+/* 52-platform-new #9: SetLayeredWindowAttributes fails on a window reparented to HWND_MESSAGE;
+ * set_opacity must return LNV_ERR_IO and revert the WS_EX_LAYERED bit it added. */
+static void test_set_opacity_rollback_sdl3(void)
+{
+    SdlFx f;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvPlatformWindow *w = NULL;
+    HWND hwnd;
+    LONG_PTR ex_before, ex_after;
+    SFX_INIT(&f);
+    wd.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+    wd.width = 160;
+    wd.height = 120;
+    wd.title = "Opacity Rollback";
+    LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+    hwnd = (HWND)w->surface.window;
+    LNV_REQUIRE(hwnd != NULL && IsWindow(hwnd));
+    ex_before = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    LNV_CHECK((ex_before & WS_EX_LAYERED) == 0);
+    /* Smoke test: on Win11 HWND_MESSAGE forces SetLayeredWindowAttributes failure (child-without-manifest
+     * rollback path is covered defensively by restoring ex when (ex & WS_EX_LAYERED) == 0). */
+    (void)SetParent(hwnd, HWND_MESSAGE);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(f.p, w, 0.5f), LNV_ERR_IO);
+    ex_after = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    LNV_CHECK((ex_after & WS_EX_LAYERED) == 0);
+    (void)SetParent(hwnd, NULL);
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+}
+#endif
+
 static void test_media_controls_sdl3(void)
 {
     SdlFx f;
@@ -6388,6 +6446,19 @@ static void test_media_controls_sdl3(void)
                 win_test_pump_media_cmd_(f.p, LNV_MEDIA_CMD_SEEK_TO, &ev, &found);
                 LNV_CHECK(found);
                 if (found) LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.position_ns, 42000000000ull);
+
+                /* Extreme position INT64_MAX must saturate to INT64_MAX instead of overflowing negative (#3). */
+                if (SUCCEEDED(sess->lpVtbl->TryChangePlaybackPositionAsync(sess, INT64_MAX, &mop)) && mop != NULL) {
+                    (void)win_test_wait_op_(mop);
+                    mop->lpVtbl->base.Release(mop);
+                    mop = NULL;
+                }
+                win_test_pump_media_cmd_(f.p, LNV_MEDIA_CMD_SEEK_TO, &ev, &found);
+                LNV_CHECK(found);
+                if (found) {
+                    LNV_CHECK(ev.u.media_control.position_ns >= 0);
+                    LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.position_ns, (uint64_t)INT64_MAX);
+                }
 
                 /* 5. Empty artist/album strings (WinRT represents "" as S_OK + NULL HSTRING) must return LNV_OK. */
                 {
@@ -6693,6 +6764,8 @@ static void test_media_controls_sdl3(void)
                         const char *a_canplay[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:CanPlay", "variant:boolean:false", NULL};
                         const char *a_rate_big[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:Rate", "variant:double:1e300", NULL};
                         const char *a_setpos_badtrk[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", "objpath:/wrong/track", "int64:15000000", NULL};
+                        const char *a_setpos_noargs[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", NULL};
+                        const char *a_setpos_badtype[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", "string:/a", "int64:5", NULL};
                         const char *a_setpos_oob[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", obj_arg, "int64:999000000", NULL};
                         const char *a_setpos_ok[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", obj_arg, "int64:25000000", NULL};
                         const char *a_pause[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Pause", NULL};
@@ -6711,6 +6784,11 @@ static void test_media_controls_sdl3(void)
                         LNV_CHECK(!run_argv_capture_(a_canplay, out, sizeof(out)));
                         LNV_CHECK(!run_argv_capture_(a_rate_big, out, sizeof(out)));
                         LNV_CHECK(!run_argv_capture_(a_seek_bad, out, sizeof(out)));
+                        /* 52-platform-new #16: missing/wrong SetPosition argument types reply InvalidArgs. */
+                        LNV_CHECK(!run_argv_capture_(a_setpos_noargs, out, sizeof(out)));
+                        LNV_CHECK(strstr(out, "InvalidArgs") != NULL);
+                        LNV_CHECK(!run_argv_capture_(a_setpos_badtype, out, sizeof(out)));
+                        LNV_CHECK(strstr(out, "InvalidArgs") != NULL);
 
                         /* SetPosition: wrong track & out-of-range ignored; matching track in-range delivered. */
                         LNV_CHECK(run_argv_capture_(a_setpos_badtrk, NULL, 0u));
@@ -6821,10 +6899,16 @@ static void test_media_controls_sdl3(void)
                             }
                         }
 
-                        /* Clearing SET_RATE / NEXT makes Rate read-only and drops disabled inbound commands. */
+                        /* Clearing SET_RATE / SET_SHUFFLE / SET_REPEAT / NEXT makes Rate/Shuffle/LoopStatus
+                         * read-only (#15) and drops disabled inbound commands. */
                         LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PAUSED, LNV_MEDIA_CAP_PLAY));
                         lnv_sleep_ns(80 * LNV_NS_PER_MS);
                         LNV_CHECK(!run_argv_capture_(a_rate_dis, out, sizeof(out)));
+                        LNV_CHECK(strstr(out, "PropertyReadOnly") != NULL);
+                        LNV_CHECK(!run_argv_capture_(a_shuf, out, sizeof(out)));
+                        LNV_CHECK(strstr(out, "PropertyReadOnly") != NULL);
+                        LNV_CHECK(!run_argv_capture_(a_loop, out, sizeof(out)));
+                        LNV_CHECK(strstr(out, "PropertyReadOnly") != NULL);
                         LNV_CHECK(run_argv_capture_(a_next, NULL, 0u));
                         lnv_sleep_ns(50 * LNV_NS_PER_MS);
                         while (lnv_platform_poll_event(f.p, &ev)) {
@@ -6860,6 +6944,52 @@ static void test_media_controls_sdl3(void)
 #endif
     lnv_media_controls_destroy(mc);
     sfx_destroy(&f);
+#if defined(_WIN32)
+    /* Artwork encode OOM (#10): set_metadata must return LNV_ERR_OUT_OF_MEMORY while still updating title. */
+    {
+        ArtFailAlloc_ af;
+        LnvContextDesc acd = lnv_context_desc_default();
+        LnvContext *actx = NULL;
+        LnvPlatformDesc apd = lnv_platform_desc_default();
+        LnvPlatform *ap = NULL;
+        LnvPlatformWindowDesc awd = lnv_platform_window_desc_default();
+        LnvPlatformWindow *aw = NULL;
+        LnvMediaControls *amc = NULL;
+        LnvMediaMetadata am = lnv_media_metadata_default();
+        uint8_t px64[64 * 64 * 4];
+
+        memset(&af, 0, sizeof(af));
+        af.inner = lnv_default_allocator();
+        af.iface.size = (uint32_t)sizeof(af.iface);
+        af.iface.user = &af;
+        af.iface.alloc = art_fail_alloc_;
+        af.iface.realloc = art_fail_realloc_;
+        af.iface.free = art_fail_free_;
+        af.fail_art = false;
+        acd.allocator = &af.iface;
+        LNV_REQUIRE(lnv_context_create(&acd, &actx) == LNV_OK);
+        LNV_REQUIRE(lnv_platform_create(actx, &apd, &ap) == LNV_OK);
+        awd.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+        awd.width = 128;
+        awd.height = 128;
+        LNV_REQUIRE(lnv_platform_window_create(ap, &awd, &aw) == LNV_OK);
+        LNV_REQUIRE(lnv_media_controls_create(ap, aw, &md, &amc) == LNV_OK);
+        memset(px64, 0x5Au, sizeof(px64));
+        am.title = "Art OOM Title";
+        am.artist = "Art OOM Artist";
+        am.track_id = "art-oom-1";
+        am.artwork_rgba = px64;
+        am.artwork_width = 64u;
+        am.artwork_height = 64u;
+        af.fail_art = true;
+        LNV_CHECK_EQ_INT(lnv_media_controls_set_metadata(amc, &am), LNV_ERR_OUT_OF_MEMORY);
+        af.fail_art = false;
+        lnv_media_controls_destroy(amc);
+        lnv_platform_window_destroy(aw);
+        lnv_platform_destroy(ap);
+        lnv_context_destroy(actx);
+    }
+#endif
 }
 
 LNV_TEST_SUITE(platform_sdl3) = {
@@ -6900,6 +7030,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.media_controls", test_media_controls_sdl3},
 #if defined(_WIN32)
     {"conformance.platform.media_controls_wake_no_deadlock", test_media_controls_wake_no_deadlock},
+    {"conformance.platform.set_opacity_rollback", test_set_opacity_rollback_sdl3},
 #endif
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},

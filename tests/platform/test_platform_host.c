@@ -4,6 +4,9 @@
  * checks. Runs everywhere, Android included (no display needed).
  * SPDX-License-Identifier: MIT
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE 1   /* O_CLOEXEC, kill and flock with -std=c17 */
+#endif
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/platform.h"
@@ -28,8 +31,13 @@
 #  endif
 #  include <windows.h>
 #elif !defined(__ANDROID__) && !(defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_OSX)
+#  include <fcntl.h>
+#  include <signal.h>
+#  include <sys/file.h>
 #  include <sys/socket.h>
+#  include <sys/stat.h>
 #  include <sys/un.h>
+#  include <sys/wait.h>
 #  include <unistd.h>
 #endif
 
@@ -6364,6 +6372,151 @@ static void test_host_single_instance_and_open_files(void)
             LNV_CHECK_EQ_INT(rw.res, LNV_OK);
         }
     }
+    /* 9. Two single-instance handles attached to the same LnvPlatform (#1):
+     *    attaching B must detach A so detaching A never clobbers B, and destroying the platform
+     *    first must not leave a dangling pointer in A. */
+    {
+        char id_a[64], id_b[64];
+        LnvSingleInstanceDesc sda = lnv_single_instance_desc_default();
+        LnvSingleInstanceDesc sdb = lnv_single_instance_desc_default();
+        LnvSingleInstance *ha = NULL, *hb = NULL, *sec = NULL;
+        LnvPlatform *pa = NULL;
+        LnvPlatformDesc pd2 = lnv_platform_desc_default();
+        bool pa_pri = false, pb_pri = false, sec_pri = true;
+        uint32_t got_open = 0u, iter;
+        const char *farg[] = {"app", "from-b.txt"};
+
+        snprintf(id_a, sizeof(id_a), "lnv.si.swap.a.%llu", (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull));
+        snprintf(id_b, sizeof(id_b), "lnv.si.swap.b.%llu", (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull));
+        sda.app_id = id_a;
+        sdb.app_id = id_b;
+        LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sda, &ha, &pa_pri) == LNV_OK && pa_pri);
+        LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sdb, &hb, &pb_pri) == LNV_OK && pb_pri);
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd2, &pa) == LNV_OK);
+        LNV_CHECK_OK(lnv_single_instance_attach_platform(ha, pa));
+        LNV_CHECK_OK(lnv_single_instance_attach_platform(hb, pa));
+        LNV_CHECK_OK(lnv_single_instance_attach_platform(ha, NULL));
+
+        sdb.argc = 2;
+        sdb.argv = farg;
+        LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sdb, &sec, &sec_pri));
+        LNV_CHECK(!sec_pri && sec == NULL);
+
+        for (iter = 0u; iter < 50u && got_open == 0u; ++iter) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(pa, &ev)) {
+                if (ev.type == LNV_EVENT_OPEN_FILES) got_open++;
+            }
+            if (got_open == 0u) lnv_sleep_ns(10 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK_EQ_U64(got_open, 1u);
+
+        LNV_CHECK_OK(lnv_single_instance_attach_platform(hb, NULL));
+        lnv_platform_destroy(pa);
+        lnv_single_instance_destroy(hb);
+        lnv_single_instance_destroy(ha);
+
+        /* Also test destroying platform BEFORE detaching A and B (must not UAF in ASan). */
+        sda.argc = 0; sda.argv = NULL;
+        sdb.argc = 0; sdb.argv = NULL;
+        LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sda, &ha, &pa_pri) == LNV_OK && pa_pri);
+        LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sdb, &hb, &pb_pri) == LNV_OK && pb_pri);
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd2, &pa) == LNV_OK);
+        LNV_CHECK_OK(lnv_single_instance_attach_platform(ha, pa));
+        LNV_CHECK_OK(lnv_single_instance_attach_platform(hb, pa));
+        lnv_platform_destroy(pa);
+        lnv_single_instance_destroy(ha);
+        lnv_single_instance_destroy(hb);
+    }
+
+#if !defined(_WIN32)
+    /* 10. Frozen primary socket backlog full (#4): client socket must be non-blocking so the 6th
+     *     acquire returns LNV_ERR_TIMEOUT within forward_timeout_ms instead of hanging forever. */
+    {
+        char app_id[64], dir[96], sock_path[128], lock_path[128];
+        int lfd, sfd, fill[5], k;
+        struct sockaddr_un addr;
+        size_t sl;
+        uid_t uid = geteuid();
+        pid_t pid;
+        int64_t deadline;
+        int status = 0;
+        bool exited = false;
+
+        snprintf(app_id, sizeof(app_id), "lnv.si.hang.%llu", (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull));
+#if !defined(__APPLE__)
+        {
+            const char *xdg = getenv("XDG_RUNTIME_DIR");
+            if (xdg != NULL && xdg[0] == '/') {
+                (void)snprintf(dir, sizeof(dir), "%s/lunivect", xdg);
+            } else {
+                (void)snprintf(dir, sizeof(dir), "/tmp/lnv-%u", (unsigned)uid);
+            }
+        }
+#else
+        (void)snprintf(dir, sizeof(dir), "/tmp/lnv-%u", (unsigned)uid);
+#endif
+        (void)mkdir(dir, 0700);
+        LNV_REQUIRE(lnv_si_build_socket_path_for_test_(dir, app_id, (uint32_t)uid,
+                                                       sizeof(addr.sun_path), sock_path, sizeof(sock_path)) == LNV_OK);
+        sl = strlen(sock_path);
+        LNV_REQUIRE(sl >= 5u && sl + 1u <= sizeof(lock_path));
+        memcpy(lock_path, sock_path, sl - 4u);
+        memcpy(lock_path + (sl - 4u), "lock", 5u);
+
+        lfd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+        LNV_REQUIRE(lfd >= 0);
+        LNV_REQUIRE(flock(lfd, LOCK_EX | LOCK_NB) == 0);
+        (void)unlink(sock_path);
+        sfd = socket(AF_UNIX, SOCK_STREAM, 0);
+        LNV_REQUIRE(sfd >= 0);
+        memset(&addr, 0, sizeof(addr));
+        addr.sun_family = AF_UNIX;
+        memcpy(addr.sun_path, sock_path, sl + 1u);
+        LNV_REQUIRE(bind(sfd, (const struct sockaddr *)&addr, (socklen_t)sizeof(addr)) == 0);
+        LNV_REQUIRE(listen(sfd, 4) == 0);
+        for (k = 0; k < 5; ++k) {
+            fill[k] = socket(AF_UNIX, SOCK_STREAM, 0);
+            LNV_REQUIRE(fill[k] >= 0);
+            (void)fcntl(fill[k], F_SETFL, O_NONBLOCK);
+            (void)connect(fill[k], (const struct sockaddr *)&addr, (socklen_t)sizeof(addr));
+        }
+
+        pid = fork();
+        LNV_REQUIRE(pid >= 0);
+        if (pid == 0) {
+            LnvContext *cctx = NULL;
+            LnvContextDesc ccd = lnv_context_desc_default();
+            LnvSingleInstanceDesc csd = lnv_single_instance_desc_default();
+            LnvSingleInstance *ch = NULL;
+            bool cp = false;
+            LnvResult cr;
+            if (lnv_context_create(&ccd, &cctx) != LNV_OK) _exit(2);
+            csd.app_id = app_id;
+            csd.forward_timeout_ms = 100u;
+            cr = lnv_single_instance_acquire(cctx, &csd, &ch, &cp);
+            if (ch != NULL) lnv_single_instance_destroy(ch);
+            lnv_context_destroy(cctx);
+            _exit(cr == LNV_ERR_TIMEOUT ? 0 : 3);
+        }
+        deadline = lnv_time_now_ns() + 1500ll * LNV_NS_PER_MS;
+        while (lnv_time_now_ns() < deadline) {
+            pid_t done = waitpid(pid, &status, WNOHANG);
+            if (done == pid) { exited = true; break; }
+            lnv_sleep_ns(10 * LNV_NS_PER_MS);
+        }
+        if (!exited) {
+            (void)kill(pid, SIGKILL);
+            (void)waitpid(pid, &status, 0);
+        }
+        for (k = 0; k < 5; ++k) close(fill[k]);
+        close(sfd);
+        (void)unlink(sock_path);
+        close(lfd);
+        (void)unlink(lock_path);
+        LNV_CHECK(exited && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+#endif
 #else
     /* Always-primary platforms (Android / iOS): consecutive acquires succeed as primary (N-f). */
     {
@@ -6380,6 +6533,58 @@ static void test_host_single_instance_and_open_files(void)
     }
 #endif
 
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &ast);
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+typedef struct LiveDestroyCtx_ {
+    LnvContext *ctx;
+    int calls;
+    char err_msg[256];
+} LiveDestroyCtx_;
+
+static void live_destroy_cb_(void *user, LnvPlatform *p, uint32_t window_id)
+{
+    LiveDestroyCtx_ *c = (LiveDestroyCtx_ *)user;
+    const char *msg;
+    LNV_UNUSED(window_id);
+    c->calls++;
+    lnv_platform_destroy(p);
+    msg = lnv_context_last_error(c->ctx);
+    (void)snprintf(c->err_msg, sizeof(c->err_msg), "%s", msg != NULL ? msg : "");
+}
+
+static void test_host_destroy_in_live_resize(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvPlatform *p = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LiveDestroyCtx_ ldc;
+    LnvAllocStats ast;
+
+    LNV_CHECK_OK(lnv_tracking_allocator_init(&tr, NULL));
+    cd.allocator = &tr.iface;
+    LNV_CHECK_OK(lnv_context_create(&cd, &ctx));
+    LNV_CHECK_OK(lnv_platform_create(ctx, &pd, &p));
+    wd.title = "live-resize-guard";
+    LNV_CHECK_OK(lnv_platform_window_create(p, &wd, &w));
+
+    memset(&ldc, 0, sizeof(ldc));
+    ldc.ctx = ctx;
+    LNV_CHECK_OK(lnv_platform_set_live_resize_callback(p, live_destroy_cb_, &ldc));
+    lnv_platform_live_resize_(p, w);
+    LNV_CHECK_EQ_INT(ldc.calls, 1);
+    LNV_CHECK(strstr(ldc.err_msg, "live resize") != NULL);
+    /* Platform must still be alive and cleanly destroyable afterwards. */
+    (void)lnv_platform_set_live_resize_callback(p, NULL, NULL);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
     lnv_context_destroy(ctx);
     lnv_tracking_allocator_stats(&tr, &ast);
     LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
@@ -6782,6 +6987,74 @@ static void disc_task_free_(const LnvAllocator *a, void *ctx)
     lnv_atomic_fetch_add_u32(freed, 1u, LNV_ORDER_ACQ_REL);
 }
 
+typedef struct MprisOomFake_ {
+    int open_calls;
+    int fail_at_open;
+    int open_depth;
+    int bad_appends;
+    int bad_closes;
+    int abandons;
+    int sends;
+    int unrefs;
+} MprisOomFake_;
+
+static MprisOomFake_ g_mpris_oom_;
+static int g_mpris_oom_dummy_msg_;
+
+static LnvDBusMessage_ *moom_new_sig_(const char *p, const char *i, const char *n)
+{
+    LNV_UNUSED(p); LNV_UNUSED(i); LNV_UNUSED(n);
+    return (LnvDBusMessage_ *)&g_mpris_oom_dummy_msg_;
+}
+static void moom_unref_(LnvDBusMessage_ *m) { LNV_UNUSED(m); g_mpris_oom_.unrefs++; }
+static int moom_send_(LnvDBusConnection_ *c, LnvDBusMessage_ *m, uint32_t *s)
+{
+    LNV_UNUSED(c); LNV_UNUSED(m); LNV_UNUSED(s);
+    g_mpris_oom_.sends++;
+    return 1;
+}
+static void moom_init_append_(LnvDBusMessage_ *m, LnvDBusMessageIter_ *it)
+{
+    LNV_UNUSED(m);
+    memset(it, 0, sizeof(*it));
+    it->dummy4 = 1; /* root iter always open */
+}
+static int moom_open_(LnvDBusMessageIter_ *p, int type, const char *sig, LnvDBusMessageIter_ *sub)
+{
+    LNV_UNUSED(type); LNV_UNUSED(sig);
+    if (p->dummy4 != 1) { g_mpris_oom_.bad_appends++; return 0; }
+    g_mpris_oom_.open_calls++;
+    if (g_mpris_oom_.fail_at_open > 0 && g_mpris_oom_.open_calls == g_mpris_oom_.fail_at_open) {
+        sub->dummy4 = 0;
+        return 0;
+    }
+    sub->dummy4 = 1;
+    g_mpris_oom_.open_depth++;
+    return 1;
+}
+static int moom_append_(LnvDBusMessageIter_ *it, int type, const void *val)
+{
+    LNV_UNUSED(type); LNV_UNUSED(val);
+    if (it->dummy4 != 1) { g_mpris_oom_.bad_appends++; return 0; }
+    return 1;
+}
+static int moom_close_(LnvDBusMessageIter_ *p, LnvDBusMessageIter_ *sub)
+{
+    LNV_UNUSED(p);
+    if (sub->dummy4 != 1) { g_mpris_oom_.bad_closes++; return 0; }
+    sub->dummy4 = 0;
+    g_mpris_oom_.open_depth--;
+    return 1;
+}
+static void moom_abandon_(LnvDBusMessageIter_ *p, LnvDBusMessageIter_ *sub)
+{
+    LNV_UNUSED(p);
+    if (sub->dummy4 != 1) { g_mpris_oom_.bad_closes++; return; }
+    sub->dummy4 = 0;
+    g_mpris_oom_.open_depth--;
+    g_mpris_oom_.abandons++;
+}
+
 static void test_host_linux_dbus_disconnect_and_name(void)
 {
     HostFx f;
@@ -6846,6 +7119,51 @@ static void test_host_linux_dbus_disconnect_and_name(void)
             seg++;
         }
         LNV_CHECK(!bad_seg);
+    }
+
+    /* D. 52-platform-new #5: failing any open_container during PropertiesChanged must never append
+     *    into or close an unopened container, must balance open_depth via abandon, and must not send. */
+    {
+        int fail_n;
+        int total_opens = 0;
+        LnvDBusApi_ oapi;
+        DiscFakeConn_ odc;
+        LnvLinuxDBus_ *obus;
+
+        memset(&oapi, 0, sizeof(oapi));
+        oapi.conn_read_write = disc_rw_;
+        oapi.conn_pop_message = disc_pop_;
+        oapi.conn_get_unix_fd = disc_get_fd_;
+        oapi.msg_new_signal = moom_new_sig_;
+        oapi.msg_unref = moom_unref_;
+        oapi.conn_send = moom_send_;
+        oapi.msg_iter_init_append = moom_init_append_;
+        oapi.msg_iter_open_container = moom_open_;
+        oapi.msg_iter_append_basic = moom_append_;
+        oapi.msg_iter_close_container = moom_close_;
+        oapi.msg_iter_abandon_container_if_open = moom_abandon_;
+
+        memset(&odc, 0, sizeof(odc));
+        odc.fake_fd = -1;
+        obus = lnv_linux_dbus_create_fake_for_test_(f.p, &oapi, (LnvDBusConnection_ *)&odc, 200, true);
+        LNV_REQUIRE(obus != NULL);
+        memset(&g_mpris_oom_, 0, sizeof(g_mpris_oom_));
+        lnv_linux_media_controls_emit_props_for_test_(obus);
+        LNV_CHECK_EQ_INT(g_mpris_oom_.sends, 1);
+        LNV_CHECK_EQ_INT(g_mpris_oom_.open_depth, 0);
+        total_opens = g_mpris_oom_.open_calls;
+        LNV_CHECK(total_opens > 5);
+        for (fail_n = 1; fail_n <= total_opens; ++fail_n) {
+            memset(&g_mpris_oom_, 0, sizeof(g_mpris_oom_));
+            g_mpris_oom_.fail_at_open = fail_n;
+            lnv_linux_media_controls_emit_props_for_test_(obus);
+            LNV_CHECK_EQ_INT(g_mpris_oom_.bad_appends, 0);
+            LNV_CHECK_EQ_INT(g_mpris_oom_.bad_closes, 0);
+            LNV_CHECK_EQ_INT(g_mpris_oom_.open_depth, 0);
+            LNV_CHECK_EQ_INT(g_mpris_oom_.sends, 0);
+            LNV_CHECK_EQ_INT(g_mpris_oom_.unrefs, 1);
+        }
+        lnv_linux_dbus_destroy_(f.p, obus);
     }
 
     lnv_platform_destroy(f.p);
@@ -7447,6 +7765,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.mobile_insets_text_input_ex_and_orientation",
      test_host_mobile_insets_text_input_ex_and_orientation},
     {"platform.host.single_instance_and_open_files", test_host_single_instance_and_open_files},
+    {"platform.host.destroy_in_live_resize", test_host_destroy_in_live_resize},
     {"platform.host.b4_platform_fixes", test_host_b4_platform_fixes},
     {"platform.host.overlay_window_and_caps_ex", test_host_overlay_window_and_caps_ex},
     {"platform.host.media_controls", test_host_media_controls},
