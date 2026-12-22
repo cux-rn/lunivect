@@ -96,7 +96,7 @@ def compute_diff(
         attr_note = None
         if not compatible:
             attr_note = (
-                f"Module delta skipped: attribution changed "
+                f"Section and module deltas skipped: attribution changed "
                 f"(baseline source={base_sig[0]!r} v={base_sig[1]!r} vs "
                 f"current source={cur_sig[0]!r} v={cur_sig[1]!r})."
             )
@@ -121,10 +121,14 @@ def compute_diff(
                 if (bs is not None and cs is not None)
                 else None
             ),
-            "sections": {
-                k: {"baseline": int(bsec.get(k, 0)), "current": int(csec.get(k, 0)), "delta": int(csec.get(k, 0)) - int(bsec.get(k, 0))}
-                for k in ("text", "rdata", "data", "bss", "other")
-            },
+            "sections": (
+                {
+                    k: {"baseline": int(bsec.get(k, 0)), "current": int(csec.get(k, 0)), "delta": int(csec.get(k, 0)) - int(bsec.get(k, 0))}
+                    for k in ("text", "rdata", "data", "bss", "other")
+                }
+                if compatible
+                else None
+            ),
             "module_deltas": mod_deltas,
         }
     out: Dict[str, object] = {"configs": configs}
@@ -159,13 +163,18 @@ def render_diff_markdown(title: str, diff_data: Dict[str, object], top_n: int = 
     for label, row in configs.items():
         fb = row["file_bytes"]
         sb = row.get("stripped_bytes")
-        sec = row["sections"]
+        sec = row.get("sections")
         s_str = _fmt_delta_b(sb["current"], sb["baseline"]) if sb is not None else "n/a"
+        if sec is not None:
+            t_str = _fmt_delta_kib(sec["text"]["current"], sec["text"]["baseline"])
+            r_str = _fmt_delta_kib(sec["rdata"]["current"], sec["rdata"]["baseline"])
+        else:
+            t_str = "n/a"
+            r_str = "n/a"
         lines.append(
             f"| `{label}` | {fb['baseline']:,} B -> {fb['current']:,} B | "
             f"**{_fmt_delta_b(fb['current'], fb['baseline'])}** | {s_str} | "
-            f"{_fmt_delta_kib(sec['text']['current'], sec['text']['baseline'])} | "
-            f"{_fmt_delta_kib(sec['rdata']['current'], sec['rdata']['baseline'])} |"
+            f"{t_str} | {r_str} |"
         )
 
     for label, row in configs.items():
