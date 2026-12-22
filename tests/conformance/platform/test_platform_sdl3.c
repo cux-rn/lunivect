@@ -1257,6 +1257,236 @@ static DWORD WINAPI win32_stall_inject_thread_(LPVOID param)
 }
 #endif
 
+#if defined(_WIN32)
+typedef struct PresizeFx {
+    uint32_t calls, resized;
+    int32_t pw, ph;            /* lnv_platform_window_pixel_size inside the callback */
+    LnvPlatformWindow *w;
+    bool destroy;              /* destroy `w` inside the callback */
+} PresizeFx;
+
+static void presize_cb(void *user, LnvPlatform *p, uint32_t window_id)
+{
+    PresizeFx *px = (PresizeFx *)user;
+    LnvEvent e;
+    LNV_UNUSED(window_id);
+    px->calls++;
+    while (lnv_platform_poll_event(p, &e)) {
+        if (e.type == LNV_EVENT_WINDOW_RESIZED) px->resized++;
+    }
+    lnv_platform_window_pixel_size(px->w, &px->pw, &px->ph);
+    if (px->destroy) {
+        lnv_platform_window_destroy(px->w);
+        px->w = NULL;
+    }
+}
+
+static LnvPlatform *g_drag_end_platform;
+
+static void CALLBACK drag_end_timer(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
+{
+    LNV_UNUSED(msg);
+    LNV_UNUSED(time);
+    (void)KillTimer(hwnd, id);
+    lnv_platform_wake(g_drag_end_platform);
+    (void)SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
+}
+
+/* The end of a drag takes the events queued so far; a wait it interrupts must still return for them. */
+static void drag_end_wake_case(SdlFx *f)
+{
+    LnvPlatformWindow *w = mk_window(f, 200, 150, LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_HIDDEN);
+    LnvNativeSurface surf;
+    LnvEvent e;
+    int64_t t0;
+    LNV_REQUIRE(w != NULL);
+    drain(f);
+    LNV_REQUIRE(lnv_platform_window_native_surface(w, &surf) == LNV_OK);
+    g_drag_end_platform = f->p;
+    LNV_REQUIRE(SetTimer((HWND)surf.window, 0x4C4Eu, 20u, drag_end_timer) != 0);
+    t0 = lnv_time_now_ns();
+    while (lnv_platform_wait_event(f->p, INT64_C(5000000000), &e)) {   /* ends without an event when woken */
+    }
+    LNV_CHECK(lnv_time_now_ns() - t0 < INT64_C(2500000000));
+    lnv_platform_window_destroy(w);
+}
+
+/* RFC-0003 Rev 2: WM_SIZING draws for the size the window is about to take, before it takes it. */
+static void presize_case(SdlFx *f, LnvPlatformWindowFlags extra)
+{
+    PresizeFx px;
+    LnvNativeSurface surf;
+    HWND hwnd;
+    RECT wr, cr, now;
+    SDL_Event se;
+    LnvEvent e;
+    uint32_t resized = 0;
+    memset(&px, 0, sizeof(px));
+    px.w = mk_window(f, 200, 150, LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_HIDDEN | extra);
+    LNV_REQUIRE(px.w != NULL);
+    drain(f);
+    LNV_REQUIRE(lnv_platform_window_native_surface(px.w, &surf) == LNV_OK);
+    hwnd = (HWND)surf.window;
+    LNV_REQUIRE(GetWindowRect(hwnd, &wr) && GetClientRect(hwnd, &cr));
+
+    wr.right += 90;
+    wr.bottom += 60;
+    (void)SendMessageW(hwnd, WM_SIZING, WMSZ_BOTTOMRIGHT, (LPARAM)&wr);   /* no callback set: nothing happens */
+    LNV_CHECK_EQ_U64(px.calls, 0);
+    LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f->p, presize_cb, &px));
+    LNV_CHECK_OK(lnv_platform_set_resize_ahead(f->p, false));
+    (void)SendMessageW(hwnd, WM_SIZING, WMSZ_BOTTOMRIGHT, (LPARAM)&wr);   /* not asked for: nothing happens */
+    LNV_CHECK_EQ_U64(px.calls, 0);
+    LNV_CHECK_OK(lnv_platform_set_resize_ahead(f->p, true));
+    (void)SendMessageW(hwnd, WM_SIZING, WMSZ_BOTTOMRIGHT, (LPARAM)&wr);
+    LNV_CHECK_EQ_U64(px.calls, 1);
+    LNV_CHECK_EQ_U64(px.resized, 1);
+    LNV_CHECK_EQ_INT(px.pw, cr.right + 90);
+    LNV_CHECK_EQ_INT(px.ph, cr.bottom + 60);
+    LNV_CHECK(GetClientRect(hwnd, &now) && now.right == cr.right && now.bottom == cr.bottom);   /* still the old size */
+
+    /* The window then takes exactly that size: no second RESIZED event. */
+    LNV_CHECK(SetWindowPos(hwnd, NULL, 0, 0, wr.right - wr.left, wr.bottom - wr.top,
+                           SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
+    LNV_CHECK(GetClientRect(hwnd, &now) && now.right == cr.right + 90 && now.bottom == cr.bottom + 60);
+    while (lnv_platform_poll_event(f->p, &e)) {
+        if (e.type == LNV_EVENT_WINDOW_RESIZED) resized++;
+    }
+    LNV_CHECK_EQ_U64(resized, 0);
+
+    (void)SendMessageW(hwnd, WM_SIZING, WMSZ_BOTTOMRIGHT, (LPARAM)&wr);   /* unchanged size: nothing to draw */
+    LNV_CHECK_EQ_U64(px.calls, 1);
+
+    /* A proposed size the window never takes (Esc): the next report is the real size again. */
+    wr.right += 40;
+    (void)SendMessageW(hwnd, WM_SIZING, WMSZ_RIGHT, (LPARAM)&wr);
+    LNV_CHECK_EQ_U64(px.calls, 2);
+    LNV_CHECK_EQ_INT(px.pw, cr.right + 130);
+    memset(&se, 0, sizeof(se));
+    se.type = SDL_EVENT_WINDOW_EXPOSED;
+    se.window.windowID = only_sdl_window();
+    se.window.data1 = 1;
+    LNV_CHECK(SDL_PushEvent(&se));
+    LNV_CHECK_EQ_U64(px.calls, 3);
+    LNV_CHECK_EQ_INT(px.pw, cr.right + 90);
+
+    /* The same without any later timer tick: the end of the drag reports the real size. */
+    wr.right += 20;
+    (void)SendMessageW(hwnd, WM_SIZING, WMSZ_RIGHT, (LPARAM)&wr);
+    LNV_CHECK_EQ_U64(px.calls, 4);
+    LNV_CHECK_EQ_INT(px.pw, cr.right + 150);
+    (void)SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
+    while (lnv_platform_poll_event(f->p, &e)) {
+    }
+    lnv_platform_window_pixel_size(px.w, &px.pw, &px.ph);
+    LNV_CHECK_EQ_INT(px.pw, cr.right + 90);
+
+    px.destroy = true;
+    wr.right += 10;
+    (void)SendMessageW(hwnd, WM_SIZING, WMSZ_RIGHT, (LPARAM)&wr);
+    LNV_CHECK_EQ_U64(px.calls, 5);
+    LNV_CHECK(px.w == NULL && !IsWindow(hwnd));
+    LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f->p, NULL, NULL));
+}
+#endif
+
+static void test_live_presize(void)
+{
+#if defined(_WIN32)
+    SdlFx f;
+    BOOL full_windows = TRUE;
+    SFX_INIT(&f);
+    if (SystemParametersInfoW(SPI_GETDRAGFULLWINDOWS, 0, &full_windows, 0) && !full_windows) {
+        printf("  skip (T5-PLAT-04): this session drags outlines only, so nothing is drawn ahead\n");
+        sfx_destroy(&f);
+        return;
+    }
+    drag_end_wake_case(&f);
+    presize_case(&f, 0u);
+    presize_case(&f, LNV_PLATFORM_WINDOW_CUSTOM_CHROME);
+    presize_case(&f, LNV_PLATFORM_WINDOW_TRANSPARENT);
+    sfx_destroy(&f);
+#else
+    printf("  skip (KI-301): WM_SIZING exists on Windows only\n");
+#endif
+}
+
+#if defined(_WIN32)
+/* Send WM_ERASEBKGND with a memory DC pre-filled with magenta; return the pixel in the middle. */
+static COLORREF erase_pixel(HWND hwnd, LRESULT *out_lr)
+{
+    HDC screen = GetDC(NULL);
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP bmp = CreateCompatibleBitmap(screen, 64, 64);
+    HGDIOBJ old = SelectObject(dc, bmp);
+    HBRUSH magenta = CreateSolidBrush(RGB(255, 0, 255));
+    RECT all = {0, 0, 64, 64};
+    COLORREF px;
+    (void)FillRect(dc, &all, magenta);
+    *out_lr = SendMessageW(hwnd, WM_ERASEBKGND, (WPARAM)dc, 0);
+    px = GetPixel(dc, 32, 32);
+    (void)DeleteObject(magenta);
+    (void)SelectObject(dc, old);
+    (void)DeleteObject(bmp);
+    (void)DeleteDC(dc);
+    (void)ReleaseDC(NULL, screen);
+    return px;
+}
+#endif
+
+static void test_window_background(void)
+{
+    SdlFx f;
+    LnvPlatformWindow *w;
+    LnvColor8 teal = lnv_color8(10u, 120u, 130u, 255u);
+    SFX_INIT(&f);
+#if defined(_WIN32)
+    {
+        LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
+        LnvNativeSurface surf;
+        LRESULT lr = 0;
+        d.width = 200;
+        d.height = 150;
+        d.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+        d.background = lnv_color8(200u, 30u, 40u, 255u);
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &d, &w) == LNV_OK);
+        LNV_REQUIRE(lnv_platform_window_native_surface(w, &surf) == LNV_OK);
+        LNV_CHECK(erase_pixel((HWND)surf.window, &lr) == RGB(200, 30, 40));   /* from the descriptor */
+        LNV_CHECK(lr == 1);
+        LNV_CHECK_OK(lnv_platform_window_set_background(w, teal));
+        LNV_CHECK(erase_pixel((HWND)surf.window, &lr) == RGB(10, 120, 130));
+        LNV_CHECK(lr == 1);
+        LNV_CHECK_OK(lnv_platform_window_set_background(w, lnv_color8(1u, 2u, 3u, 0u)));   /* a = 0 removes it */
+        LNV_CHECK(erase_pixel((HWND)surf.window, &lr) != RGB(1, 2, 3));
+        lnv_platform_window_destroy(w);
+
+        /* A caller built against the older, shorter descriptor. */
+        d.size = (uint32_t)offsetof(LnvPlatformWindowDesc, background);
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &d, &w) == LNV_OK);
+        LNV_REQUIRE(lnv_platform_window_native_surface(w, &surf) == LNV_OK);
+        LNV_CHECK(erase_pixel((HWND)surf.window, &lr) != RGB(200, 30, 40));
+        lnv_platform_window_destroy(w);
+
+        /* Transparent windows show what is behind them: never painted. */
+        w = mk_window(&f, 200, 150, LNV_PLATFORM_WINDOW_HIDDEN | LNV_PLATFORM_WINDOW_TRANSPARENT);
+        LNV_REQUIRE(w != NULL);
+        LNV_CHECK_OK(lnv_platform_window_set_background(w, teal));
+        LNV_REQUIRE(lnv_platform_window_native_surface(w, &surf) == LNV_OK);
+        LNV_CHECK(erase_pixel((HWND)surf.window, &lr) != RGB(10, 120, 130));
+        lnv_platform_window_destroy(w);
+    }
+#else
+    LNV_CHECK_EQ_INT(lnv_platform_set_resize_ahead(f.p, true), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_platform_set_resize_ahead(f.p, false));
+    w = mk_window(&f, 200, 150, LNV_PLATFORM_WINDOW_HIDDEN);
+    LNV_REQUIRE(w != NULL);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_background(w, teal), LNV_ERR_UNSUPPORTED);   /* KI-301 */
+    lnv_platform_window_destroy(w);
+#endif
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_background(NULL, teal), LNV_ERR_INVALID_ARGUMENT);
+    sfx_destroy(&f);
+}
+
 static void test_raw_input_conformance(void)
 {
     SdlFx f;
@@ -6255,6 +6485,8 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.window_state_ops", test_window_state_ops},
     {"conformance.platform.custom_chrome", test_custom_chrome},
     {"conformance.platform.live_resize", test_live_resize},
+    {"conformance.platform.live_presize", test_live_presize},
+    {"conformance.platform.window_background", test_window_background},
     {"conformance.platform.raw_input", test_raw_input_conformance},
     {"conformance.platform.multiwindow_metadata_and_mixed_dpi", test_multiwindow_metadata_and_mixed_dpi},
     {"conformance.platform.deep_parent_chain_detach_failure", test_deep_parent_chain_detach_failure},

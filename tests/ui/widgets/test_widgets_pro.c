@@ -11667,69 +11667,68 @@ static void b4_p2_fa_free_(void *user, void *ptr, size_t size, size_t align)
     fa->inner->free(fa->inner->user, ptr, size, align);
 }
 
-static void test_b4_p2_rich_text_oom_and_grapheme(void)
+static void test_b4_p2_rich_text_oom(void)
 {
     /* 43#3: OOM on 2nd span text frees full allocated array size (no size mismatch panic). */
+    LnvTrackingAllocator tr;
+    B4P2FailAlloc_ fa;
+    LnvAllocator al = { (uint32_t)sizeof(LnvAllocator), b4_p2_fa_alloc_, b4_p2_fa_realloc_, b4_p2_fa_free_, &fa };
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    LnvNode rt = {0};
+    LnvRichTextSpan sp[2];
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    fa.inner = &tr.iface;
+    fa.fail_after = -1;
+    cd.allocator = &al;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_register_widget_rich_text(ui));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_RICH_TEXT, &rt) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), rt));
+    memset(sp, 0, sizeof(sp));
+    sp[0].text_utf8 = "first"; sp[0].text_len = 5u;
+    sp[1].text_utf8 = "second"; sp[1].text_len = 6u;
+    /* Fail on 4th alloc (0=plain, 1=spans array, 2=span0, 3=span1). */
+    fa.fail_after = 3;
+    LNV_CHECK_EQ_INT(lnv_rich_text_set_spans(ui, rt, sp, 2u), LNV_ERR_OUT_OF_MEMORY);
+    fa.fail_after = -1;
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
     {
-        LnvTrackingAllocator tr;
-        B4P2FailAlloc_ fa;
-        LnvAllocator al = { (uint32_t)sizeof(LnvAllocator), b4_p2_fa_alloc_, b4_p2_fa_realloc_, b4_p2_fa_free_, &fa };
-        LnvContext *ctx = NULL;
-        LnvContextDesc cd = lnv_context_desc_default();
-        LnvUi *ui = NULL;
-        LnvNode rt = {0};
-        LnvRichTextSpan sp[2];
-        lnv_tracking_allocator_init(&tr, lnv_default_allocator());
-        fa.inner = &tr.iface;
-        fa.fail_after = -1;
-        cd.allocator = &al;
-        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
-        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
-        LNV_CHECK_OK(lnv_ui_register_widget_rich_text(ui));
-        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_RICH_TEXT, &rt) == LNV_OK);
-        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), rt));
-        memset(sp, 0, sizeof(sp));
-        sp[0].text_utf8 = "first"; sp[0].text_len = 5u;
-        sp[1].text_utf8 = "second"; sp[1].text_len = 6u;
-        /* Fail on 4th alloc (0=plain, 1=spans array, 2=span0, 3=span1). */
-        fa.fail_after = 3;
-        LNV_CHECK_EQ_INT(lnv_rich_text_set_spans(ui, rt, sp, 2u), LNV_ERR_OUT_OF_MEMORY);
-        fa.fail_after = -1;
-        lnv_ui_destroy(ui);
-        lnv_context_destroy(ctx);
-        {
-            LnvAllocStats tstats;
-            lnv_tracking_allocator_stats(&tr, &tstats);
-            LNV_CHECK_EQ_U64(tstats.live_count, 0u);
-        }
-        lnv_tracking_allocator_destroy(&tr);
+        LnvAllocStats tstats;
+        lnv_tracking_allocator_stats(&tr, &tstats);
+        LNV_CHECK_EQ_U64(tstats.live_count, 0u);
     }
+    lnv_tracking_allocator_destroy(&tr);
+}
 
+static void test_b4_p2_rich_text_grapheme_select(void)
+{
     /* 43#14: Shift+Right on ZWJ emoji selects entire grapheme cluster (11 bytes). */
-    {
-        static const char k_zwj[] = "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9";
-        ProFx_ f;
-        LnvNode rt = {0};
-        LnvRichTextSpan sp;
-        LnvSemanticInfo info = lnv_semantic_info_init();
-        LNV_REQUIRE(pro_fx_init_(&f));
-        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_RICH_TEXT, &rt) == LNV_OK);
-        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, rt));
-        LNV_CHECK_OK(lnv_node_set_bool(f.ui, rt, LNV_PROP_SELECTABLE, true));
-        memset(&sp, 0, sizeof(sp));
-        sp.text_utf8 = k_zwj;
-        sp.text_len = (uint32_t)sizeof(k_zwj) - 1u;
-        LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt, &sp, 1u));
-        pro_step_frame_(f.ui, 400.0f, 100.0f, 1000000LL);
-        LNV_CHECK_OK(lnv_node_focus(f.ui, rt, LNV_FOCUS_PROGRAM));
-        ds_push_key_(f.ui, LNV_KEY_RIGHT, LNV_MOD_SHIFT, 2000000LL);
-        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(rt), &info));
-        LNV_CHECK(info.has_text_selection);
-        LNV_CHECK_EQ_U64(info.text_sel_start, 0u);
-        LNV_CHECK_EQ_U64(info.text_sel_end, (uint64_t)(sizeof(k_zwj) - 1u));
-        pro_fx_destroy_(&f);
-        LNV_CHECK(f.stats.live_allocs == 0);
-    }
+    static const char k_zwj[] = "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9";
+    ProFx_ f;
+    LnvNode rt = {0};
+    LnvRichTextSpan sp;
+    LnvSemanticInfo info = lnv_semantic_info_init();
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_RICH_TEXT, &rt) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, rt));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, rt, LNV_PROP_SELECTABLE, true));
+    memset(&sp, 0, sizeof(sp));
+    sp.text_utf8 = k_zwj;
+    sp.text_len = (uint32_t)sizeof(k_zwj) - 1u;
+    LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt, &sp, 1u));
+    pro_step_frame_(f.ui, 400.0f, 100.0f, 1000000LL);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, rt, LNV_FOCUS_PROGRAM));
+    ds_push_key_(f.ui, LNV_KEY_RIGHT, LNV_MOD_SHIFT, 2000000LL);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(rt), &info));
+    LNV_CHECK(info.has_text_selection);
+    LNV_CHECK_EQ_U64(info.text_sel_start, 0u);
+    LNV_CHECK_EQ_U64(info.text_sel_end, (uint64_t)(sizeof(k_zwj) - 1u));
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
 }
 
 static void test_b4_p2_set_model_vtbl_size(void)
@@ -11878,12 +11877,21 @@ static void test_b4_p2_tree_dirty_semantics(void)
     LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tv));
     LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, &tm.base));
     pro_step_frame_(f.ui, 300.0f, 200.0f, 1000000LL);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tv, LNV_FOCUS_PROGRAM));
     LNV_CHECK_OK(lnv_tree_view_select_node(f.ui, tv, 20ull, true));
-    /* Remove root 0 (id 10) without stepping layout; sub 1 must now be node 20 (selected)! */
+    /* Remove root 0 (id 10) without stepping layout; sub 1 must now be node 20 (selected),
+     * focused semantic ID must update to sub 1 (not stale sub 2), and hit_test on old row 1 must return 0. */
     tm.root_count = 1u; tm.roots[0] = 20ull;
     memset(&ch, 0, sizeof(ch));
     ch.kind = LNV_TREE_CHANGE_RESET;
     if (tm.cb != NULL) tm.cb(tm.cb_user, &ch);
+    {
+        LnvSemanticId fid = lnv_ui_semantic_focused(f.ui);
+        LnvSemanticId hit = lnv_ui_semantic_hit_test(f.ui, lnv_vec2(20.0f, 40.0f));
+        LNV_CHECK_EQ_U64(fid.node.id, tv.id);
+        LNV_CHECK_EQ_U64(fid.sub_id, 1u);
+        LNV_CHECK(!(hit.node.id == tv.id && hit.sub_id == 2u));
+    }
     LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_virtual(tv, 1u), &info));
     LNV_CHECK((info.base.states & LNV_SEM_STATE_SELECTED) != 0u);
     pro_fx_destroy_(&f);
@@ -12212,7 +12220,8 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.b4_w5_spin_box_binding_destroy_and_props_wheel", test_b4_w5_spin_box_binding_destroy_and_props_wheel},
     {"ui.pro.b4_w10_toast_virtual_clock_timeout", test_b4_w10_toast_virtual_clock_timeout},
     {"ui.pro.b4_w13_combo_box_escape_clamps_pre_open", test_b4_w13_combo_box_escape_clamps_pre_open},
-    {"ui.pro.b4_p2_rich_text_oom_and_grapheme", test_b4_p2_rich_text_oom_and_grapheme},
+    {"ui.pro.b4_p2_rich_text_oom", test_b4_p2_rich_text_oom},
+    {"ui.pro.b4_p2_rich_text_grapheme_select", test_b4_p2_rich_text_grapheme_select},
     {"ui.pro.b4_p2_set_model_vtbl_size", test_b4_p2_set_model_vtbl_size},
     {"ui.pro.b4_p2_table_shift_columns_and_semantics", test_b4_p2_table_shift_columns_and_semantics},
     {"ui.pro.b4_p2_tree_dirty_semantics", test_b4_p2_tree_dirty_semantics},

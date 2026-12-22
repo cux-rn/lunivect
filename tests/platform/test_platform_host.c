@@ -375,6 +375,7 @@ static void wrong_thread_calls(void *user)
     LNV_CHECK_EQ_INT(lnv_platform_push_event(a->p, &e), LNV_ERR_WRONG_THREAD);
     LNV_CHECK(!lnv_platform_poll_event(a->p, &e));
     LNV_CHECK_EQ_INT(lnv_platform_set_live_resize_callback(a->p, NULL, NULL), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_INT(lnv_platform_set_resize_ahead(a->p, false), LNV_ERR_WRONG_THREAD);
 }
 
 static void test_host_wait_and_threads(void)
@@ -974,6 +975,7 @@ static void meta_wrong_thread_fn_(void *arg)
     LNV_CHECK(!lnv_platform_window_is_always_on_top(a->w));
     LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(a->w, NULL), LNV_ERR_WRONG_THREAD);
     LNV_CHECK_EQ_INT(lnv_platform_window_set_modal(a->w, false), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_background(a->w, lnv_color8(1u, 2u, 3u, 255u)), LNV_ERR_WRONG_THREAD);
     LNV_CHECK_EQ_U64(lnv_platform_window_display_id(a->w), 0u);
     LNV_CHECK_EQ_INT(lnv_platform_window_client_to_desktop(a->w, 1.0f, 2.0f, &ix, &iy), LNV_ERR_WRONG_THREAD);
     LNV_CHECK(ix == 123 && iy == 456);
@@ -1152,6 +1154,8 @@ static void test_host_caps_ex_and_window_metadata(void)
     LNV_CHECK_EQ_INT(lnv_platform_window_set_modal(NULL, true), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_platform_window_set_modal(w, true), LNV_ERR_PRECONDITION);
     LNV_CHECK_EQ_INT(lnv_platform_window_set_modal(w, false), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_background(NULL, lnv_color8(1u, 2u, 3u, 255u)), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_background(w, lnv_color8(1u, 2u, 3u, 255u)), LNV_ERR_UNSUPPORTED);
     LNV_CHECK_EQ_U64(lnv_platform_window_display_id(NULL), 0u);
     LNV_CHECK_EQ_U64(lnv_platform_window_display_id(w), 0u);
 

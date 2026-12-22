@@ -447,7 +447,7 @@ def generate(profile, out_root, commit):
                   "    backends/lunivect_platform_sdl3.c (+ backends/lunivect_platform_clipboard_cocoa.m,\n"
                   "    backends/lunivect_platform_system_prefs_cocoa.m and backends/lunivect_platform_drag_out_cocoa.m\n"
                   "    with -fno-objc-arc and -framework AppKit -weak_framework UniformTypeIdentifiers on macOS),\n"
-                  "    and link SDL3 (+ comctl32, dwmapi on Windows).\n"
+                  "    and link SDL3 (+ comctl32, dwmapi, gdi32 on Windows).\n"
                   "    Without LNV_AMAL_SDL3, the embedded host backend still compiles and runs.\n")
     if "text" in modules:
         notes += ("  - Text (FreeType, HarfBuzz, SheenBidi, libunibreak): build the unmerged libraries in third_party/\n"

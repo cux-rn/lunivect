@@ -344,8 +344,8 @@ static void gal_build_overview_page(LnvGalleryState *st, LnvNode page)
         if (lnv_node_create(ui, LNV_WIDGET_STACK, &stack) == LNV_OK) {
             LnvNode back = gal_make_swatch(ui, "Stack Base", lnv_color8(51u, 65u, 85u, 255u), 110.0f, 64.0f);
             LnvNode top = gal_make_swatch(ui, "Badge", lnv_color8(220u, 38u, 38u, 255u), 56.0f, 24.0f);
-            (void)lnv_node_set_enum(ui, top, LNV_PROP_H_ALIGN, 2u); /* end */
-            (void)lnv_node_set_enum(ui, top, LNV_PROP_V_ALIGN, 2u); /* end */
+            (void)lnv_node_set_enum(ui, top, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_END);
+            (void)lnv_node_set_enum(ui, top, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_END);
             (void)lnv_node_append(ui, stack, back);
             (void)lnv_node_append(ui, stack, top);
             (void)lnv_node_append(ui, row, stack);
