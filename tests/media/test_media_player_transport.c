@@ -575,6 +575,71 @@ static void test_worker_fills_the_buffer_in_one_turn(void)
     tp_close_(&g);
 }
 
+/* ---- Track and rate changes ----------------------------------------------------------------- */
+
+/* 3x is played without sound. Back at 1x the position goes on from where it is and the sound joins it there. */
+static void tp_check_rate_and_back_(int ms_before, bool unseekable)
+{
+    static TpRig_ g;
+    TpDesc_ d = {0};
+    int64_t fast, back;
+    d.frames = 48000u * 9u;
+    d.div = 16u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    d.unseekable = unseekable;
+    LNV_REQUIRE(tp_open_(&g, &d));
+    if (ms_before > 0) {
+        LNV_CHECK_OK(lnv_media_player_play(g.player));
+        tp_run_(&g, ms_before);
+    }
+    LNV_CHECK_OK(lnv_media_player_set_rate(g.player, 3.0f));
+    LNV_CHECK_OK(lnv_media_player_play(g.player));
+    g.peak = 0.0f;
+    lnv_sleep_ns(200000000ULL); /* the monotonic clock is the machine's: at least 0.6 s of the track */
+    tp_run_(&g, 50);
+    LNV_CHECK(g.peak < 0.02f); /* the mute ramp of the first block at most */
+    fast = tp_pos_(&g).content_ns;
+    LNV_CHECK(fast >= TP_MS(ms_before - 20 + 600));
+
+    LNV_CHECK_OK(lnv_media_player_set_rate(g.player, 1.0f));
+    back = tp_pos_(&g).content_ns;
+    LNV_CHECK(back >= fast);
+    tp_run_(&g, 400);
+    LNV_CHECK(tp_pos_(&g).content_ns >= back + TP_MS(380));
+    LNV_CHECK(tp_heard_ns_(&g) >= 0);
+    LNV_CHECK_NEAR(tp_pos_(&g).content_ns, tp_heard_ns_(&g), TP_MS(11));
+    LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE], 2);
+    LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED], 0);
+    LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+    tp_close_(&g);
+}
+
+static void test_rate_out_of_range_before_play(void) { tp_check_rate_and_back_(0, false); }
+static void test_rate_out_of_range_while_playing(void) { tp_check_rate_and_back_(500, false); }
+static void test_rate_out_of_range_unseekable(void) { tp_check_rate_and_back_(500, true); }
+
+/* The end is also found while the rate silences the track, whether or not the duration is known. */
+static void test_ended_at_silent_rate(void)
+{
+    static TpRig_ g;
+    TpDesc_ d = {0};
+    int round, i;
+    for (round = 0; round < 2; ++round) {
+        d.frames = 4800u; /* 0.1 s: 25 ms at 4x */
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        d.unknown_duration = round == 1;
+        LNV_REQUIRE(tp_open_(&g, &d));
+        LNV_CHECK_OK(lnv_media_player_set_rate(g.player, 4.0f));
+        LNV_CHECK_OK(lnv_media_player_play(g.player));
+        for (i = 0; i < 2000 && g.ev[LNV_MEDIA_EVENT_ENDED] == 0u; ++i) {
+            tp_tick_(&g);
+            lnv_sleep_ns(1000000ULL);
+        }
+        LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+        tp_close_(&g);
+    }
+}
+
 /* ---- play / stop / seek --------------------------------------------------------------------- */
 
 static void test_second_play_changes_nothing(void)
@@ -722,6 +787,10 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.loop_of_an_unseekable_stream_ends", test_loop_of_an_unseekable_stream_ends},
     {"media.player.decode_error_is_reported_once", test_decode_error_is_reported_once},
     {"media.player.worker_fills_the_buffer_in_one_turn", test_worker_fills_the_buffer_in_one_turn},
+    {"media.player.rate_out_of_range_before_play", test_rate_out_of_range_before_play},
+    {"media.player.rate_out_of_range_while_playing", test_rate_out_of_range_while_playing},
+    {"media.player.rate_out_of_range_unseekable", test_rate_out_of_range_unseekable},
+    {"media.player.ended_at_silent_rate", test_ended_at_silent_rate},
     {"media.player.second_play_changes_nothing", test_second_play_changes_nothing},
     {"media.player.seek_completed_only_for_seeks", test_seek_completed_only_for_seeks},
     {"media.player.position_right_after_seek", test_position_right_after_seek},

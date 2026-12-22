@@ -322,6 +322,9 @@ static MpClock_ mp_clock_locked_(LnvMediaPlayer *p, int64_t at_ns)
 
     if (at_ns > 0) c.host_ns = at_ns;
     c.content_ns = p->anchor_content_ns + (int64_t)((double)(c.host_ns - p->anchor_host_ns) * rate);
+    if (p->audio_phase == MP_AUDIO_DRAINING && p->audio_muted_for_rate && c.content_ns >= p->audio_end_ns) {
+        p->audio_phase = MP_AUDIO_DONE;
+    }
     if (p->audio_phase == MP_AUDIO_DRAINING && p->audio_tail_ns != 0 && c.content_ns > p->audio_end_ns) {
         c.content_ns = p->audio_end_ns;
     }
@@ -676,39 +679,33 @@ static void mp_audio_destroy_owner_(LnvMediaPlayer *p)
     lnv_mutex_unlock(&p->mtx);
 }
 
-static void mp_audio_apply_rate_and_mute_owner_(LnvMediaPlayer *p)
+/* The stream can play rates in [0.5, 2] only, and a BITPERFECT output nothing but the original samples. For
+ * anything else the track goes on without sound, on the monotonic clock. Call it with the anchor up to date. */
+static void mp_update_rate_mute_locked_(LnvMediaPlayer *p)
 {
 #if defined(LNV_HAS_AUDIO)
-    bool rate_out_of_range;
-    bool prev_muted_for_rate;
-    if (p->audio_output == NULL || p->audio_stream.id == 0u) return;
-
-    rate_out_of_range = (p->playback_rate < 0.5f || p->playback_rate > 2.0f || p->audio_output_bitperfect);
-    lnv_mutex_lock(&p->mtx);
-    prev_muted_for_rate = p->audio_muted_for_rate;
-    p->audio_muted_for_rate = rate_out_of_range;
-    lnv_mutex_unlock(&p->mtx);
-
-    if (rate_out_of_range) {
-        if (!p->audio_output_bitperfect) {
-            (void)lnv_audio_stream_set_muted(p->audio_output, p->audio_stream, true);
-        } else {
-            (void)lnv_audio_stream_pause(p->audio_output, p->audio_stream);
-        }
-        if (!prev_muted_for_rate) {
-            int64_t cns;
-            lnv_mutex_lock(&p->mtx);
-            cns = mp_clock_locked_(p, 0).content_ns;
-            mp_set_anchor_locked_(p, cns);
-            mp_emit_simple_locked_(p, LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE, cns, LNV_OK, true,
-                                   LNV_MEDIA_HW_FALLBACK_NONE,
-                                   p->audio_output_bitperfect ? "bitperfect output" : "rate outside [0.5, 2.0]");
-            lnv_mutex_unlock(&p->mtx);
-        }
-        return;
+    bool mute = p->playback_rate < 0.5f || p->playback_rate > 2.0f || p->audio_output_bitperfect;
+    if (p->audio_output == NULL || p->audio_stream.id == 0u || mute == p->audio_muted_for_rate) return;
+    p->audio_muted_for_rate = mute;
+    mp_emit_simple_locked_(p, LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE, p->anchor_content_ns, LNV_OK, mute,
+                           LNV_MEDIA_HW_FALLBACK_NONE,
+                           !mute ? "audio restored" :
+                           p->audio_output_bitperfect ? "bitperfect output" : "rate outside [0.5, 2.0]");
+    /* The stream stopped where the sound went off; bring it to where the track is now. */
+    if (!mute && p->audio_phase != MP_AUDIO_DONE) {
+        mp_post_seek_locked_(p, p->anchor_content_ns, LNV_MEDIA_SEEK_EXACT, false);
     }
+#else
+    (void)p;
+#endif
+}
 
-    /* Rate is within [0.5, 2.0] and output is not BITPERFECT. */
+/* Set the stream up for the current rate, volume and mute state. */
+static void mp_audio_apply_settings_owner_(LnvMediaPlayer *p)
+{
+#if defined(LNV_HAS_AUDIO)
+    if (p->audio_output == NULL || p->audio_stream.id == 0u || p->audio_muted_for_rate) return;
+
     if (fabsf(p->playback_rate - 1.0f) > 0.001f) {
         LnvAudioStretchParams sp;
         memset(&sp, 0, sizeof(sp));
@@ -728,18 +725,8 @@ static void mp_audio_apply_rate_and_mute_owner_(LnvMediaPlayer *p)
     } else if (p->audio_stretch_dsp.id != 0u) {
         (void)lnv_audio_dsp_set_bypass(p->audio_output, p->audio_stretch_dsp, true);
     }
-
     (void)lnv_audio_stream_set_gain(p->audio_output, p->audio_stream, p->volume);
     (void)lnv_audio_stream_set_muted(p->audio_output, p->audio_stream, p->user_muted);
-    if (prev_muted_for_rate) {
-        int64_t cns;
-        lnv_mutex_lock(&p->mtx);
-        cns = mp_clock_locked_(p, 0).content_ns;
-        mp_set_anchor_locked_(p, cns);
-        mp_emit_simple_locked_(p, LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE, cns, LNV_OK, false,
-                               LNV_MEDIA_HW_FALLBACK_NONE, "audio restored");
-        lnv_mutex_unlock(&p->mtx);
-    }
 #else
     (void)p;
 #endif
@@ -796,8 +783,9 @@ static LnvResult mp_audio_open_owner_(LnvMediaPlayer *p)
     p->audio_tail_ns = 0;
     p->audio_lap_ns = 0;
     p->audio_reset_ns = 0;
+    mp_update_rate_mute_locked_(p);
     lnv_mutex_unlock(&p->mtx);
-    mp_audio_apply_rate_and_mute_owner_(p);
+    mp_audio_apply_settings_owner_(p);
     return LNV_OK;
 #else
     (void)p;
@@ -869,6 +857,7 @@ static int64_t mp_audio_frame_to_ns_(const LnvMediaPlayer *p, uint64_t frame)
 
 static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvMediaSeekMode mode, bool announce)
 {
+    bool seekable = mp_seekable_(p); /* only the player's own requests get here without it */
     int64_t landed_ns = target_ns;
     LnvMediaSeekMode dec_mode = (mode == LNV_MEDIA_SEEK_SCRUB) ? LNV_MEDIA_SEEK_FAST : mode;
     LnvMediaVideoFrame *first_frame = NULL;
@@ -876,7 +865,7 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
     bool sound_left = false;
     LnvResult r = LNV_OK;
 
-    if (p->video_dec != NULL) {
+    if (p->video_dec != NULL && seekable) {
         int64_t frame_ns = target_ns;
         r = lnv_media_video_decoder_seek_worker_(p->video_dec, target_ns, dec_mode, &frame_ns);
         if (r != LNV_OK) return r;
@@ -897,8 +886,21 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
     if (p->audio_dec != NULL) {
         int64_t track_ns = p->source->track.duration_ns;
         /* At its end the track has nothing to deliver, and not every decoder can be placed there. */
-        sound_left = track_ns <= 0 || landed_ns < track_ns;
-        if (sound_left) {
+        sound_left = !seekable || track_ns <= 0 || landed_ns < track_ns;
+        if (!seekable) {
+            /* Go forward by decoding; what is behind the decoder already is lost. */
+            uint64_t frame = mp_audio_ns_to_frame_(p, target_ns);
+            uint32_t got = 1u;
+            while (p->audio_frame_pos < frame && got > 0u) {
+                uint64_t left = frame - p->audio_frame_pos;
+                r = lnv_media_audio_decoder_read_frames(
+                    p->audio_dec, p->audio_pcm_buf,
+                    left < LNV_MP_AUDIO_CHUNK_FRAMES ? (uint32_t)left : LNV_MP_AUDIO_CHUNK_FRAMES, &got);
+                if (r != LNV_OK) return r;
+                p->audio_frame_pos += got;
+            }
+            landed_ns = mp_audio_frame_to_ns_(p, p->audio_frame_pos);
+        } else if (sound_left) {
             uint64_t frame = mp_audio_ns_to_frame_(p, landed_ns);
             r = lnv_media_audio_decoder_seek(p->audio_dec, frame, LNV_MEDIA_SEEK_EXACT, &frame);
             if (r != LNV_OK) {
@@ -920,12 +922,14 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
         p->audio_reset_ns = landed_ns;
         p->audio_reset_seq++;
     }
-    mp_video_q_clear_locked_(p);
-    p->video_eof = (p->video_dec == NULL || (!video_timed_out && first_frame == NULL));
-    p->video_end_ns = 0;
-    p->late_streak = 0u;
-    if (first_frame != NULL) {
-        (void)mp_video_q_push_locked_(p, first_frame);
+    if (seekable) {
+        mp_video_q_clear_locked_(p);
+        p->video_eof = (p->video_dec == NULL || (!video_timed_out && first_frame == NULL));
+        p->video_end_ns = 0;
+        p->late_streak = 0u;
+        if (first_frame != NULL) {
+            (void)mp_video_q_push_locked_(p, first_frame);
+        }
     }
     if (!p->seek_pending) mp_set_anchor_locked_(p, landed_ns); /* a newer request has set its own target */
     p->generation++;
@@ -947,19 +951,33 @@ static LnvResult mp_worker_pump_audio_(LnvMediaPlayer *p, uint32_t max_audio_fra
 {
 #if defined(LNV_HAS_AUDIO)
     uint32_t remaining = max_audio_frames;
+    int64_t clock_ns = 0;
     bool feeding;
+    bool silent;
     if (p->audio_dec == NULL || p->audio_output == NULL || p->audio_stream.id == 0u) {
         return LNV_OK;
     }
     lnv_mutex_lock(&p->mtx);
     /* A pending reset would discard what is written before it. */
     feeding = p->audio_phase == MP_AUDIO_FEEDING && !p->audio_reset_pending;
+    /* At a rate without sound the decoder keeps up with the clock and its output is dropped. That finds the end
+     * of the track, whatever duration was declared, and a stream that cannot seek is in place for later. */
+    silent = p->audio_muted_for_rate;
+    if (silent) clock_ns = mp_clock_locked_(p, 0).content_ns;
     lnv_mutex_unlock(&p->mtx);
     while (feeding && remaining > 0u) {
-        uint32_t req = lnv_audio_stream_writable_frames(p->audio_output, p->audio_stream);
+        uint32_t req;
         uint32_t got = 0u;
         LnvResult r;
-        if (req == 0u) break;
+        if (silent) {
+            uint64_t due = mp_audio_ns_to_frame_(p, clock_ns);
+            if (due <= p->audio_frame_pos) break;
+            due -= p->audio_frame_pos;
+            req = due < UINT32_MAX ? (uint32_t)due : UINT32_MAX;
+        } else {
+            req = lnv_audio_stream_writable_frames(p->audio_output, p->audio_stream);
+            if (req == 0u) break;
+        }
         if (req > remaining) req = remaining;
         if (req > LNV_MP_AUDIO_CHUNK_FRAMES) req = LNV_MP_AUDIO_CHUNK_FRAMES;
         r = lnv_media_audio_decoder_read_frames(p->audio_dec, p->audio_pcm_buf, req, &got);
@@ -970,8 +988,9 @@ static LnvResult mp_worker_pump_audio_(LnvMediaPlayer *p, uint32_t max_audio_fra
             lnv_mutex_lock(&p->mtx);
             p->audio_end_ns = mp_audio_frame_to_ns_(p, p->audio_frame_pos);
             if (!again && p->audio_phase == MP_AUDIO_FEEDING) { /* a stream that got nothing has nothing to play out */
-                p->audio_phase = p->audio_fed ? MP_AUDIO_DRAINING : MP_AUDIO_DONE;
+                p->audio_phase = (p->audio_fed || silent) ? MP_AUDIO_DRAINING : MP_AUDIO_DONE;
             }
+            clock_ns -= p->audio_end_ns; /* counts from the next round on */
             lnv_mutex_unlock(&p->mtx);
             if (!again) break;
             r = lnv_media_audio_decoder_seek(p->audio_dec, 0u, LNV_MEDIA_SEEK_EXACT, NULL);
@@ -979,9 +998,11 @@ static LnvResult mp_worker_pump_audio_(LnvMediaPlayer *p, uint32_t max_audio_fra
             p->audio_frame_pos = 0u;
             continue;
         }
-        (void)lnv_audio_stream_write_pcm(p->audio_output, p->audio_stream, p->audio_pcm_buf, got, NULL);
+        if (!silent) {
+            (void)lnv_audio_stream_write_pcm(p->audio_output, p->audio_stream, p->audio_pcm_buf, got, NULL);
+            p->audio_fed = true;
+        }
         p->audio_frame_pos += got;
-        p->audio_fed = true;
         remaining -= got;
     }
     return LNV_OK;
@@ -1396,6 +1417,7 @@ void lnv_media_player_close(LnvMediaPlayer *player)
     player->duration_ns = 0;
     player->video_track_index = UINT32_MAX;
     player->audio_track_index = UINT32_MAX;
+    player->audio_muted_for_rate = false;
     if (player->state != LNV_MEDIA_PLAYER_IDLE) {
         mp_set_state_locked_(player, LNV_MEDIA_PLAYER_IDLE, 0);
     }
@@ -1621,9 +1643,10 @@ LnvResult lnv_media_player_set_rate(LnvMediaPlayer *player, float rate)
         mp_emit_simple_locked_(player, LNV_MEDIA_EVENT_KEYFRAME_FALLBACK, player->anchor_content_ns, LNV_OK,
                                false, LNV_MEDIA_HW_FALLBACK_NONE, "rate <= 2.0x");
     }
+    mp_update_rate_mute_locked_(player);
     lnv_mutex_unlock(&player->mtx);
 
-    mp_audio_apply_rate_and_mute_owner_(player);
+    mp_audio_apply_settings_owner_(player);
     mp_audio_service_owner_(player);
     return LNV_OK;
 }
@@ -1644,20 +1667,13 @@ LnvResult lnv_media_player_set_volume(LnvMediaPlayer *player, float gain)
 
 LnvResult lnv_media_player_set_muted(LnvMediaPlayer *player, bool muted)
 {
-    bool muted_for_rate;
     if (player == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!mp_is_owner_(player)) return LNV_ERR_WRONG_THREAD;
     player->user_muted = muted;
-    lnv_mutex_lock(&player->mtx);
-    muted_for_rate = player->audio_muted_for_rate;
-    lnv_mutex_unlock(&player->mtx);
 #if defined(LNV_HAS_AUDIO)
     if (player->audio_output != NULL && player->audio_stream.id != 0u && !player->audio_output_bitperfect) {
-        (void)lnv_audio_stream_set_muted(player->audio_output, player->audio_stream,
-                                         muted || muted_for_rate);
+        (void)lnv_audio_stream_set_muted(player->audio_output, player->audio_stream, muted);
     }
-#else
-    (void)muted_for_rate;
 #endif
     return LNV_OK;
 }
