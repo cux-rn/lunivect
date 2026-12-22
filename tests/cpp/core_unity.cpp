@@ -11,6 +11,8 @@
 #include "../../src/core/text.c"
 #include "../../src/core/core_json_internal.c"
 #include "../../src/core/math.c"
+#include "../../src/core/shape_params.c"
+#include "../../src/core/color_ops.c"
 #include "../../src/core/path.c"
 #include "../../src/core/log.c"
 #include "../../src/core/thread.c"
@@ -21,3 +23,4 @@
 #include "../../src/core/native.c"
 #include "../../src/core/event.c"
 #include "../../src/core/context.c"
+#include "../../src/core/undo.c"

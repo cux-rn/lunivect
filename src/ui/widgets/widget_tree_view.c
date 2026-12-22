@@ -127,6 +127,25 @@ static void lnv_wtv_ensure_row_visible_(LnvUi *ui, LnvNode tree_view, LnvUiTreeV
     }
 }
 
+static int32_t lnv_wtv_find_visible_(const LnvUiTreeViewState_ *st, uint64_t node_id);
+static LnvResult lnv_wtv_rebuild_all_atomic_(LnvUi *ui, LnvUiTreeViewState_ *st);
+
+static void lnv_wtv_emit_selection_change_(LnvUi *ui, LnvNode tree_view, LnvUiTreeViewState_ *st)
+{
+    LnvListSelectionEventArgs args;
+    int32_t vis = -1;
+    if (st->tree_dirty) {
+        if (lnv_wtv_rebuild_all_atomic_(ui, st) == LNV_OK && st->primary_selected != 0ull) {
+            vis = lnv_wtv_find_visible_(st, st->primary_selected);
+        }
+    } else if (st->primary_selected != 0ull) {
+        vis = lnv_wtv_find_visible_(st, st->primary_selected);
+    }
+    args.primary_index = (vis >= 0) ? (uint32_t)vis : LNV_LIST_NO_INDEX;
+    args.selected_count = (uint32_t)lnv_hashmap_u64_count(&st->selected_set);
+    (void)lnv_uiev_dispatch_ext_(ui, tree_view, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, &args);
+}
+
 static LnvResult lnv_wtv_select_range_(LnvUi *ui, LnvNode tree_view, LnvUiTreeViewState_ *st,
                                        uint32_t from_idx, uint32_t to_idx, uint64_t primary_id)
 {
@@ -147,7 +166,7 @@ static LnvResult lnv_wtv_select_range_(LnvUi *ui, LnvNode tree_view, LnvUiTreeVi
     lnv_hashmap_u64_destroy(&st->selected_set);
     st->selected_set = next;
     st->primary_selected = primary_id;
-    (void)lnv_uiev_dispatch_ext_(ui, tree_view, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+    lnv_wtv_emit_selection_change_(ui, tree_view, st);
     lnv_ui_mark_node_dirty_handle_(ui, tree_view, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     return LNV_OK;
 }
@@ -170,7 +189,7 @@ static LnvResult lnv_wtv_toggle_selected_(LnvUi *ui, LnvNode tree_view, LnvUiTre
         st->primary_selected = node_id;
         st->anchor_node_id = node_id;
     }
-    (void)lnv_uiev_dispatch_ext_(ui, tree_view, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+    lnv_wtv_emit_selection_change_(ui, tree_view, st);
     lnv_ui_mark_node_dirty_handle_(ui, tree_view, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     return LNV_OK;
 }
@@ -810,6 +829,7 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
+    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
 
     if (event->type == LNV_UI_EVENT_POINTER_MOVE && st->row_count > 0u) {
         LnvRect local_b = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
@@ -1023,7 +1043,10 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             return true;
         }
         if (k == LNV_KEY_RETURN) {
-            (void)lnv_uiev_dispatch_ext_(self->ui, self->node, LNV_UI_EVENT_ITEM_ACTIVATE, LNV_ROUTING_BUBBLE, NULL);
+            LnvListItemEventArgs args;
+            args.index = (uint32_t)idx;
+            args.key = st->rows[idx].node_id;
+            (void)lnv_uiev_dispatch_ext_(self->ui, self->node, LNV_UI_EVENT_ITEM_ACTIVATE, LNV_ROUTING_BUBBLE, &args);
             return true;
         }
     }
@@ -1057,11 +1080,13 @@ static const char *lnv_wtv_slot_text_(const LnvUi *ui, const LnvUiTreeViewState_
 
 static uint32_t lnv_wtv_sem_virtual_children_(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max)
 {
-    const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)self->state;
+    LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     float item_ext, scroll_y, vp_h;
     uint32_t first_row = 0u, last_row = 0u, count, i, emit;
-    if (st == NULL || n == NULL || st->row_count == 0u) return 0u;
+    if (st == NULL || n == NULL) return 0u;
+    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
+    if (st->row_count == 0u) return 0u;
     item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
     scroll_y = lnv_wtv_scroll_y_(self->ui, n);
     vp_h = (st->last_viewport_h > 0.0f) ? st->last_viewport_h : n->layout.bounds.h;
@@ -1079,10 +1104,11 @@ static uint32_t lnv_wtv_sem_virtual_children_(const LnvWidgetSelf *self, uint32_
 
 static LnvResult lnv_wtv_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
 {
-    const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)self->state;
+    LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     uint32_t sel_mode;
     if (st == NULL || n == NULL || io_info == NULL) return LNV_ERR_STALE_HANDLE;
+    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
     sel_mode = lnv_wtv_selection_mode_(self->ui, n);
     if (sub_id == 0u) {
         io_info->set_size = st->row_count;
@@ -1132,6 +1158,7 @@ static LnvResult lnv_wtv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     LNV_UNUSED(arg);
     if (st == NULL || n == NULL) return LNV_ERR_STALE_HANDLE;
     if ((n->states & LNV_STATE_DISABLED) != 0u) return LNV_ERR_PRECONDITION;
+    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
     if (sub_id == 0u) return LNV_ERR_UNSUPPORTED;
     idx = sub_id - 1u;
     if (idx >= st->row_count || st->rows == NULL) return LNV_ERR_NOT_FOUND;
@@ -1144,7 +1171,7 @@ static LnvResult lnv_wtv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
         if (lnv_wtv_selection_mode_(self->ui, n) != 2u) return LNV_ERR_UNSUPPORTED;
         if (lnv_hashmap_u64_remove(&st->selected_set, nid, &dummy)) {
             if (st->primary_selected == nid) st->primary_selected = 0ull;
-            (void)lnv_uiev_dispatch_ext_(self->ui, self->node, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+            lnv_wtv_emit_selection_change_(self->ui, self->node, st);
             lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         }
         return LNV_OK;
@@ -1482,7 +1509,7 @@ LnvResult lnv_tree_view_select_node(LnvUi *ui, LnvNode tree_view, uint64_t node_
         st->primary_selected = node_id;
         st->anchor_node_id = node_id;
     }
-    (void)lnv_uiev_dispatch_ext_(ui, tree_view, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+    lnv_wtv_emit_selection_change_(ui, tree_view, st);
     lnv_ui_mark_node_dirty_handle_(ui, tree_view, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     return LNV_OK;
 }

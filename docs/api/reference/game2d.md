@@ -112,6 +112,13 @@ typedef struct LnvG2dLoopDesc {
 } LnvG2dLoopDesc;
 ```
 
+#### `lnv_g2d_loop_desc_default`
+
+```c
+LNV_INLINE LnvG2dLoopDesc lnv_g2d_loop_desc_default(void)
+;
+```
+
 #### `LnvG2dLoop`
 
 ```c
@@ -793,6 +800,13 @@ typedef struct LnvG2dTileMapDesc {
 } LnvG2dTileMapDesc;
 ```
 
+#### `lnv_g2d_tile_map_desc_default`
+
+```c
+LNV_INLINE LnvG2dTileMapDesc lnv_g2d_tile_map_desc_default(void)
+;
+```
+
 #### `lnv_g2d_tilemap_create`
 
 ```c
@@ -891,6 +905,13 @@ typedef struct LnvG2dEmitterDesc {
     float            spin_min_rad, spin_max_rad;
     LnvColor8        color_start, color_end;
 } LnvG2dEmitterDesc;
+```
+
+#### `lnv_g2d_emitter_desc_default`
+
+```c
+LNV_INLINE LnvG2dEmitterDesc lnv_g2d_emitter_desc_default(void)
+;
 ```
 
 #### `lnv_g2d_emitter_create`
@@ -1212,6 +1233,13 @@ typedef struct LnvG2dGridDesc {
     uint32_t initial_bodies; /* 0 = 256; at most 2^24 */
     uint32_t bucket_count;   /* power of two; 0 = 1024 */
 } LnvG2dGridDesc;
+```
+
+#### `lnv_g2d_grid_desc_default`
+
+```c
+LNV_INLINE LnvG2dGridDesc lnv_g2d_grid_desc_default(void)
+;
 ```
 
 #### `lnv_g2d_grid_create`

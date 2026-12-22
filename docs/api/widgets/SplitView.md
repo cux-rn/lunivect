@@ -3,7 +3,7 @@
 Multi-pane split container with draggable splitters, Length min/max bounds, collapse, and RTL support.
 
 - **ID**: `LNV_WIDGET_SPLIT_VIEW` (`26`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_EXTENDED`
 - **Category**: `layout` · **Content**: `multiple` · **Focusable**: `true` · **Stability**: `stable` (since `0.2`)
 
 ## Properties
@@ -22,9 +22,9 @@ Multi-pane split container with draggable splitters, Length min/max bounds, coll
 
 ## Events
 
-| Name | Macro | Routing | Description |
-|---|---|---|---|
-| `onResize` | `LNV_UI_EVENT_RESIZE` | `bubble` | Raised when a splitter drag or keyboard adjustment changes adjacent pane sizes. |
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onResize` | `LNV_UI_EVENT_RESIZE` | `bubble` | `LnvSplitResizeEventArgs` | Raised when a splitter drag or keyboard adjustment changes adjacent pane sizes. |
 
 ## States
 

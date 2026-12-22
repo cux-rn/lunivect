@@ -68,6 +68,29 @@ struct LnvPlatformTray {
     void *backend;                     /* SDL_Tray* for SDL3 */
 };
 
+/* Forward-declared global application menu mirror types (src/platform/app_menu.c; RFC-0026 §7). */
+typedef struct LnvAppMenuMirrorNode_ {
+    uint32_t item_id;
+    LnvAppMenuItemKind kind;
+    LnvAppMenuRole role;
+    size_t label_offset;
+    LnvKey key;
+    LnvKeyMods mods;
+    bool enabled;
+    bool checked;
+    uint32_t first_child;
+    uint32_t child_count;
+} LnvAppMenuMirrorNode_;
+
+typedef struct LnvAppMenuMirror_ {
+    LnvAppMenuMirrorNode_ *nodes;
+    uint32_t node_count;
+    uint32_t root_count;
+    uint32_t *root_indices;
+    char *strings;
+    size_t strings_bytes;
+} LnvAppMenuMirror_;
+
 /*
  * Backend function table. The common layer (platform.c) validates arguments, owns the event
  * queue and the window list; backends translate. Optional members may be NULL: the public
@@ -157,6 +180,19 @@ typedef struct LnvPlatformBackendIface {
     LnvResult (*window_set_preferred_orientation)(LnvPlatform *p, LnvPlatformWindow *w,
                                                   LnvScreenOrientation orientation);
     LnvResult (*window_trigger_haptic)(LnvPlatform *p, LnvPlatformWindow *w, LnvHapticKind kind);
+    /* Optional addition (RFC-0025 §6): system back / predictive-back interception (Android). */
+    LnvResult (*window_set_back_intercept)(LnvPlatform *p, LnvPlatformWindow *w, bool intercept);
+    /* Optional additions (RFC-0026 §7.2): native global application menu bar. */
+    LnvResult (*set_app_menu)(LnvPlatform *p, const LnvAppMenuItem *top_menus, uint32_t count,
+                              const LnvAppMenuMirror_ *new_mirror, uint64_t next_epoch);
+    LnvResult (*set_app_menu_item_state)(LnvPlatform *p, uint32_t item_id, bool enabled, bool checked);
+    void (*app_menu_destroy)(LnvPlatform *p);
+    /* Optional additions (RFC-0032 §2.2-2.3): window raise with activation token & keep-awake assertion. */
+    LnvResult (*window_raise)(LnvPlatform *p, LnvPlatformWindow *w, const char *activation_token);
+    LnvResult (*set_keep_awake)(LnvPlatform *p, LnvKeepAwake kind);
+    /* Optional additions (RFC-0030 §3.3): click-through & whole-window opacity. */
+    LnvResult (*window_set_click_through)(LnvPlatform *p, LnvPlatformWindow *w, bool enabled);
+    LnvResult (*window_set_opacity)(LnvPlatform *p, LnvPlatformWindow *w, float opacity);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -172,6 +208,8 @@ struct LnvPlatformWindow {
     float scale;                       /* pixels per DIP */
     bool always_on_top;
     bool modal;
+    bool click_through;                /* RFC-0030 §3.3 */
+    float opacity;                     /* RFC-0030 §3.3: [0.0f, 1.0f], default 1.0f */
     bool native_lost;                  /* parent destroy could not detach native child; handle is dead */
     bool detach_losing;                /* transient iterative mark during lnv_platform_window_destroy */
     bool deferred_destroy;             /* destroy deferred while inside host IME callback (KI-182) */
@@ -182,7 +220,15 @@ struct LnvPlatformWindow {
     uint64_t text_input_epoch;
     int64_t text_input_started_ns;
     LnvRect last_caret_dip;
+    /* Outgoing drag pointer cancel / stale release suppression (RFC-0026 §4.2). */
+    uint32_t pointer_buttons_down;
+    uint32_t drag_suppressed_buttons;
+    uint64_t last_pointer_id;
+    LnvPointerType last_pointer_type;
+    float last_pointer_x;
+    float last_pointer_y;
     LnvWindowInsets insets;            /* cached safe-area/IME/gesture insets in DIP (RFC-0025 §4.2) */
+    uint64_t focus_edit_gen;           /* monotonic per-window focus/edit version (RFC-0026 §7.1) */
     LnvNativeSurface surface;
     LnvSystemCursor cursor;
     LnvPlatformHitTestFn hit_test_fn;
@@ -200,6 +246,8 @@ typedef struct LnvQueuedEvent_ {
     uint32_t str_count;                /* 1 for text/editing/drop with text, path_count for dialogs */
     uint64_t ime_epoch;                /* RFC-0026 §2.3: snapshot of target window's text_input_epoch */
     bool has_ime_epoch;                /* true for TEXT_INPUT / TEXT_EDITING queued events */
+    uint64_t app_menu_focus_gen;       /* RFC-0026 §7.1: snapshot of target_window_id's focus_edit_gen */
+    bool has_app_menu_focus_gen;       /* true for APP_MENU_ACTIVATED queued events */
 } LnvQueuedEvent_;
 
 typedef struct LnvRawInputState_ {
@@ -276,11 +324,22 @@ struct LnvPlatform {
     uint64_t active_drag_id;
     uint32_t active_drag_source_wid;
     bool active_drag_complete_emitted;
+    bool active_drag_cancel_emitted;
+    uint64_t last_completed_drag_id;
     LnvDragPayload_ *active_drag_payload;
+    /* global application menu bar state (RFC-0026 §7.1-7.2) */
+    uint32_t focused_window_id;        /* last known focused window ID (0 = none) */
+    uint64_t app_menu_epoch;
+    LnvAppMenuMirror_ *app_menu_mirror;
+    uint64_t last_app_menu_focus_gen;
+    bool has_last_app_menu_focus_gen;
     /* high-precision raw input channel (RFC-0018) */
     LnvRawInputState_ raw;
     /* tracked clipboard allocations returned by lnv_platform_clipboard_get_data (RFC-0026 §3.3) */
     LnvVec clip_allocs;                /* LnvClipAllocRec_ */
+    /* RFC-0032 single-instance attachment (protected by inst->mu on wake) & keep-awake state. */
+    LnvSingleInstance *attached_si;
+    LnvKeepAwake keep_awake;
 #if defined(_WIN32)
     void *win32_clip_hwnd;             /* lazy HWND_MESSAGE owner for native Win32 clipboard */
     uint32_t win32_clip_fail_at_for_test; /* 1-based SetClipboardData index to inject failure */
@@ -297,16 +356,74 @@ LnvPlatformWindow *lnv_platform_find_window_(const LnvPlatform *p, uint32_t id);
 void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id);
 void lnv_platform_drop_tray_events_(LnvPlatform *p, uint32_t tray_id);
 void lnv_platform_destroy_all_trays_(LnvPlatform *p);
+void lnv_platform_app_menu_free_(LnvPlatform *p);
+bool lnv_platform_app_menu_accept_event_(const LnvPlatform *p, const LnvEvent *ev);
+uint32_t lnv_platform_focused_window_id_(const LnvPlatform *p);
 void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl);
+LnvResult lnv_drag_bmp_inspect_(LnvPlatform *p, const uint8_t *data, size_t size, const char *fn,
+                                uint32_t *out_bi_size, size_t *out_dib_prefix, size_t *out_bf_off_bits);
+void lnv_platform_drag_emit_cancel_(LnvPlatform *p, LnvPlatformWindow *src);
 void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
                                LnvResult result, bool accepted);
 void lnv_platform_drag_on_window_destroy_(LnvPlatform *p, uint32_t window_id);
 void lnv_platform_drag_on_destroy_(LnvPlatform *p);
 bool lnv_platform_drag_note_host_complete_(LnvPlatform *p, const LnvEvent *ev);
+/* Shared outgoing drag-and-drop helpers (src/platform/drag_out.c; RFC-0026 §4.2). */
+LnvResult lnv_drag_encode_uri_list_(const char *const *paths, uint32_t count, size_t max_bytes,
+                                    char *out_buf, size_t out_cap, size_t *out_len);
+LnvDragAction lnv_drag_xdnd_choose_action_(LnvDragAction allowed, LnvDragAction requested);
+
+typedef struct LnvDragShell_ LnvDragShell_;
+LnvDragShell_ *lnv_drag_shell_create_(uint64_t drag_id, LnvDragPayload_ *payload,
+                                      uint32_t wake_sdl_event_type);
+void lnv_drag_shell_retain_(LnvDragShell_ *shell);
+void lnv_drag_shell_release_(LnvDragShell_ *shell);
+void lnv_drag_shell_unbind_(LnvDragShell_ *shell);
+void lnv_drag_shell_unbind_payload_only_(LnvDragShell_ *shell);
+void lnv_drag_shell_request_cancel_(LnvDragShell_ *shell);
+bool lnv_drag_shell_is_cancel_requested_(LnvDragShell_ *shell);
+uint64_t lnv_drag_shell_drag_id_(const LnvDragShell_ *shell);
+LnvDragAction lnv_drag_shell_allowed_actions_(LnvDragShell_ *shell);
+bool lnv_drag_shell_copy_format_malloc_(LnvDragShell_ *shell, const char *mime,
+                                        uint8_t **out_data, size_t *out_size);
+bool lnv_drag_shell_copy_text_malloc_(LnvDragShell_ *shell, char **out_utf8, size_t *out_len);
+bool lnv_drag_shell_copy_files_malloc_(LnvDragShell_ *shell, char **out_nul_sep, uint32_t *out_count);
+bool lnv_drag_shell_copy_preview_malloc_(LnvDragShell_ *shell, uint32_t *out_w, uint32_t *out_h,
+                                         int32_t *out_hx, int32_t *out_hy,
+                                         uint8_t **out_rgba8, size_t *out_bytes);
+bool lnv_drag_shell_copy_mime_list_malloc_(LnvDragShell_ *shell, char **out_nul_sep, uint32_t *out_count);
+bool lnv_drag_shell_set_pending_complete_(LnvDragShell_ *shell, LnvDragAction action,
+                                          LnvResult result, bool accepted, uint32_t *out_wake_type);
+bool lnv_drag_shell_take_pending_complete_(LnvDragShell_ *shell, uint64_t *out_drag_id,
+                                           LnvDragAction *out_action, LnvResult *out_result,
+                                           bool *out_accepted);
 LnvResult lnv_platform_enter_pub_(const LnvPlatform *p, const char *fn);
 /* Cross-window IME helpers (RFC-0026 §2.3). */
 bool lnv_platform_ime_accept_backend_event_(LnvPlatform *p, LnvPlatformWindow *w, int64_t event_ts_ns,
                                             bool *out_should_stop_stale);
+/* Single-instance IPC codec & inbox pump helpers (src/platform/single_instance.c; RFC-0032). */
+typedef struct LnvSiMsg_ {
+    uint32_t sender_pid;
+    uint32_t argc;
+    char *working_dir;
+    size_t cwd_alloc;
+    char *activation_token;
+    size_t token_alloc;
+    char **argv;
+    size_t *arg_allocs;
+    size_t argv_alloc;
+} LnvSiMsg_;
+void lnv_si_msg_free_(const LnvAllocator *a, LnvSiMsg_ *msg);
+LnvResult lnv_si_encode_msg_(const LnvAllocator *a, uint32_t sender_pid,
+                             int argc, const char *const *argv,
+                             const char *working_dir, const char *activation_token,
+                             uint8_t **out_buf, size_t *out_len);
+LnvResult lnv_si_decode_msg_(const LnvAllocator *a, const uint8_t *buf, size_t len, LnvSiMsg_ *out_msg);
+void lnv_si_drain_to_platform_(LnvSingleInstance *inst, LnvPlatform *p);
+void lnv_si_clear_attached_platform_(LnvSingleInstance *inst, LnvPlatform *p);
+LnvResult lnv_si_build_socket_path_for_test_(const char *dir, const char *app_id, uint32_t uid,
+                                             size_t sun_path_cap, char *out_path, size_t out_cap);
+bool lnv_si_get_endpoint_for_test_(const LnvSingleInstance *inst, char *out_buf, size_t out_cap);
 /* Multi-format MIME clipboard helpers (RFC-0026 §3.1 / §3.3). */
 bool lnv_platform_mime_canonicalize_(const char *mime, char out[LNV_CLIPBOARD_MAX_MIME_LEN + 1u], size_t *out_len);
 bool lnv_platform_mime_is_plain_utf8_(const char *canon);
@@ -328,7 +445,12 @@ int32_t lnv_platform_scaled_px_(int32_t dip, float scale);
 void lnv_platform_live_resize_(LnvPlatform *p, LnvPlatformWindow *w);
 
 /* Pure-C Android GameTextInput codec & mirror diff helpers (backend_android.c; testable on all hosts). */
+#define LNV_AND_IME_RECV_MAX_BYTES_  (2u * LNV_TEXT_INPUT_MAX_MIRROR_BYTES)
+#define LNV_AND_IME_MAX_MUTF8_BYTES_ 16384u
+
 size_t lnv_and_mutf8_to_utf8_(const char *src, size_t src_len, char *dst, size_t dst_cap);
+bool lnv_and_mutf8_to_utf8_checked_(const char *src, size_t src_len, char *dst, size_t dst_cap,
+                                    size_t *out_len);
 size_t lnv_and_utf8_to_mutf8_(const char *src, size_t src_len, char *dst, size_t dst_cap);
 uint32_t lnv_and_utf16_to_utf8_offset_(const char *utf8, size_t utf8_len, int32_t utf16_idx);
 int32_t lnv_and_utf8_to_utf16_offset_(const char *utf8, size_t utf8_len, uint32_t utf8_off);
@@ -336,6 +458,17 @@ void lnv_and_diff_mirror_(const char *old_utf8, size_t old_len,
                           const char *new_utf8, size_t new_len,
                           uint32_t *out_replace_start, uint32_t *out_replace_end,
                           const char **out_ins_ptr, size_t *out_ins_len);
+bool lnv_and_ime_mirror_diff_checked_(const char *old_utf8, size_t old_len,
+                                      const char *new_mutf8, size_t new_mutf8_len,
+                                      bool input_truncated,
+                                      char *out_new_utf8, size_t new_utf8_cap,
+                                      size_t *out_new_len,
+                                      uint32_t *out_replace_start, uint32_t *out_replace_end,
+                                      const char **out_ins_ptr, size_t *out_ins_len);
+void lnv_and_compute_ime_editor_info_(uint32_t kind, uint32_t action, bool autocorrect,
+                                      uint32_t *out_type, uint32_t *out_action_id,
+                                      uint32_t *out_ime_options);
+bool lnv_and_should_emit_key_back_commit_(bool back_intercept, bool back_cb_registered, bool is_down);
 
 /* ---- Raw input helpers (raw_input.c / raw_input_win32.c, RFC-0018) --------------------------- */
 /* Producer-only SPSC push (drop-newest on full, monotonic timestamp clamp, zero allocation). */
@@ -367,6 +500,9 @@ void lnv_win32_drag_unbind_shell_for_test_(void *shell);
 void lnv_win32_drag_release_shell_for_test_(void *shell);
 int32_t lnv_win32_drag_attach_preview_for_test_(void *shell, const LnvDragPayload_ *payload,
                                                 float scale, uint32_t *out_extra_count);
+void lnv_win32_drag_clamp_hotspot_for_test_(int32_t hx_dip, int32_t hy_dip, float scale,
+                                            uint32_t w, uint32_t h,
+                                            int32_t *out_x, int32_t *out_y);
 uint32_t lnv_win32_drag_post_released_buttons_for_test_(void *hwnd, uint32_t init_mask, uint32_t now_mask);
 #endif
 
@@ -375,6 +511,11 @@ LNV_EXTERN_C_BEGIN
 bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
                                           float *out_top_dip, float *out_left_dip,
                                           float *out_bottom_dip, float *out_right_dip);
+/* Internal hooks for LnvApp (not LNV_API): focus/edit target generation for app-menu routing (RFC-0026 §7.1). */
+void lnv_platform_window_bump_focus_edit_gen_(LnvPlatformWindow *window);
+uint64_t lnv_platform_window_focus_edit_gen_(const LnvPlatformWindow *window);
+bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t *out_gen);
+bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
 /* Internal quiet probe for LnvApp startup (not LNV_API): returns true when a window-independent
  * native display handle exists; false silently without setting last_error or logging ERROR. */
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
@@ -408,10 +549,13 @@ bool lnv_system_prefs_equal_(const LnvSystemPrefs *a, const LnvSystemPrefs *b);
 void lnv_system_prefs_emit_if_changed_(LnvPlatform *p, LnvSystemPrefs *last_prefs,
                                        bool *has_last, const LnvSystemPrefs *cur);
 #if defined(_WIN32)
-void *lnv_win32_system_prefs_init_(LnvPlatform *p, bool headless);
+void *lnv_win32_system_prefs_init_(LnvPlatform *p, bool headless, uint32_t wake_type);
 void lnv_win32_system_prefs_destroy_(LnvPlatform *p, void *state);
 bool lnv_win32_system_prefs_take_dirty_(void *state);
 LnvResult lnv_win32_system_prefs_query_(LnvSystemPrefs *out);
+LnvResult lnv_win32_clip_dib_prefix_size_(LnvPlatform *p, const uint8_t *dib, size_t dib_sz,
+                                          const char *fn, uint32_t *out_bi_size,
+                                          size_t *out_prefix_size);
 #endif
 #if defined(__APPLE__)
 void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type);
@@ -420,10 +564,29 @@ bool lnv_cocoa_system_prefs_take_dirty_(void *state);
 LnvResult lnv_cocoa_system_prefs_query_(LnvSystemPrefs *out);
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
-void *lnv_linux_system_prefs_init_(LnvPlatform *p);
+void *lnv_linux_system_prefs_init_(LnvPlatform *p, uint32_t wake_type);
 void lnv_linux_system_prefs_destroy_(LnvPlatform *p, void *state);
 bool lnv_linux_system_prefs_take_dirty_(void *state);
 LnvResult lnv_linux_system_prefs_query_(void *state, LnvSystemPrefs *out);
+/* Test-only fake portal reply specification (exercising the real non-blocking D-Bus read/abort/thread loop). */
+typedef enum LnvLinuxPortalFakeKind_ {
+    LNV_PORTAL_FAKE_HANG_ = 0,
+    LNV_PORTAL_FAKE_ERROR_ = 1,
+    LNV_PORTAL_FAKE_UINT32_ = 2,
+    LNV_PORTAL_FAKE_BOOL_ = 3,
+    LNV_PORTAL_FAKE_RGB_ = 4
+} LnvLinuxPortalFakeKind_;
+typedef struct LnvLinuxPortalFakeState_ {
+    LnvLinuxPortalFakeKind_ (*on_read)(void *user, const char *ns, const char *key,
+                                       uint32_t *out_u32, double out_rgb[3], bool *out_emit_change);
+    void *user;
+    LnvAtomicU32 read_count;
+    LnvAtomicU32 saw_setting_changed;
+} LnvLinuxPortalFakeState_;
+void *lnv_linux_system_prefs_create_fake_for_test_(LnvPlatform *p, LnvLinuxPortalFakeState_ *fake,
+                                                   int timeout_ms, bool start_thread);
+bool lnv_linux_system_prefs_refresh_for_test_(void *state);
+bool lnv_linux_system_prefs_drain_for_test_(void *state);
 #endif
 #if defined(__ANDROID__)
 LnvResult lnv_system_prefs_android_jni_(void *jni_env, void *context, LnvSystemPrefs *out_prefs);
@@ -433,35 +596,65 @@ LnvResult lnv_system_prefs_android_jni_(void *jni_env, void *context, LnvSystemP
 LnvResult lnv_platform_host_init_(LnvPlatform *p);
 #if defined(LNV_PLATFORM_HAS_ANDROID)
 typedef void (*LnvAndroidMainFn_)(void *game_activity, const void *saved_state, size_t saved_state_size);
-/* Indirection table supplied by Lunivect::AndroidEntry so liblunivect_platform.a and
- * liblunivect.so do not pull GameActivity.cpp (and its undefined GameActivity_onCreate symbol)
- * into non-GameActivity executables (tests/CLI tools) or shared library builds. */
-typedef struct LnvAndroidAgdkOps_ {
-    int32_t (*get_density_dpi)(void *activity);
-    void (*get_window_insets)(void *activity, int32_t insets_type, int32_t out_ltrb[4]);
-    bool (*is_soft_keyboard_visible)(void *activity);
-    void (*show_soft_input)(void *activity, uint32_t flags);
-    void (*hide_soft_input)(void *activity, uint32_t flags);
-    void (*set_ime_editor_info)(void *activity, uint32_t input_type, uint32_t action_id, uint32_t ime_options);
-    void (*set_text_input_state)(void *activity, const char *mutf8, int32_t mutf8_len,
-                                 int32_t sel_start, int32_t sel_end,
-                                 int32_t comp_start, int32_t comp_end);
-} LnvAndroidAgdkOps_;
-void lnv_android_register_agdk_ops_(const LnvAndroidAgdkOps_ *ops);
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc);
-void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t saved_state_size,
-                                  LnvAndroidMainFn_ main_fn);
 #endif
 #if defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_TEST_PLATFORM_SDL3)
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc);
 #  if defined(__APPLE__)
 /* Native Cocoa clipboard (src/platform/clipboard_cocoa.m; immediate NSPasteboardItem write & shared UTI read; KI-404). */
+#    if defined(__OBJC__)
+#      import <Foundation/Foundation.h>
+NSString *lnv_cocoa_clip_uti_for_mime_(const char *canon, bool prefer_plain_text_uti);
+#    endif
 LnvResult lnv_cocoa_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *items, uint32_t count);
 LnvResult lnv_cocoa_clipboard_get_data_(LnvPlatform *p, const char *mime_type, uint8_t **out_data, size_t *out_size,
                                         bool *out_found);
 bool lnv_cocoa_clipboard_has_format_(LnvPlatform *p, const char *mime_type);
 LnvResult lnv_cocoa_clipboard_list_formats_(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count);
 LnvResult lnv_cocoa_clipboard_clear_(LnvPlatform *p);
+/* Native Cocoa outgoing drag-and-drop (src/platform/drag_out_cocoa.m; RFC-0026 §4.2). */
+void *lnv_cocoa_drag_init_(LnvPlatform *p, uint32_t wake_type);
+void lnv_cocoa_drag_destroy_(LnvPlatform *p, void *state);
+void lnv_cocoa_drag_pump_(LnvPlatform *p, void *state);
+LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *src, uint64_t drag_id,
+                                LnvDragPayload_ *payload, bool *out_is_sync);
+LnvResult lnv_cocoa_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
+void lnv_cocoa_cleanup_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
+/* Native Cocoa global NSMenu bar (src/platform/app_menu_cocoa.m; RFC-0026 §7). */
+void *lnv_cocoa_app_menu_init_(LnvPlatform *p);
+void lnv_cocoa_app_menu_destroy_(LnvPlatform *p, void *state);
+LnvResult lnv_cocoa_app_menu_set_(LnvPlatform *p, void *state, const LnvAppMenuMirror_ *mirror, uint64_t next_epoch);
+LnvResult lnv_cocoa_app_menu_set_item_state_(void *state, uint32_t item_id, bool enabled, bool checked);
+bool lnv_cocoa_app_menu_filter_sdl_event_(void *state, const void *sdl_event);
+void lnv_cocoa_app_menu_end_pump_(void *state);
+#  endif
+#  if defined(__linux__) && !defined(__ANDROID__)
+/* Linux X11 XDND v5 outgoing drag-and-drop (src/platform/drag_out_x11.c; runtime dlopen libX11.so.6). */
+void *lnv_x11_drag_init_(LnvPlatform *p, uint32_t wake_type);
+void lnv_x11_drag_destroy_(LnvPlatform *p, void *state);
+void lnv_x11_drag_pump_(LnvPlatform *p, void *state);
+bool lnv_x11_drag_supported_(const void *state);
+LnvResult lnv_x11_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *src, uint64_t drag_id,
+                              LnvDragPayload_ *payload, bool *out_is_sync);
+LnvResult lnv_x11_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
+void lnv_x11_cleanup_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
+/* Internal test hooks for Xvfb XDND v5 verification. */
+void *lnv_sdl_drag_state_for_test_(const LnvPlatform *p);
+void lnv_x11_drag_set_no_grab_for_test_(void *state, bool no_grab);
+unsigned long lnv_x11_drag_owner_window_for_test_(void *state);
+void lnv_x11_drag_dispatch_motion_for_test_(void *state, int root_x, int root_y, unsigned long ev_time);
+void lnv_x11_drag_dispatch_release_for_test_(void *state, unsigned long ev_time);
+void lnv_x11_drag_dispatch_release_button_for_test_(void *state, unsigned int button, unsigned long ev_time);
+/* Linux Wayland wl_data_device.start_drag (src/platform/drag_out_wayland.c; runtime dlopen libwayland-client.so.0). */
+void *lnv_wayland_drag_init_(LnvPlatform *p, uint32_t wake_type);
+void lnv_wayland_drag_destroy_(LnvPlatform *p, void *state);
+void lnv_wayland_drag_pump_(LnvPlatform *p, void *state);
+bool lnv_wayland_drag_supported_(const void *state);
+bool lnv_wayland_drag_has_pending_work_(const void *state);
+LnvResult lnv_wayland_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *src, uint64_t drag_id,
+                                  LnvDragPayload_ *payload, bool *out_is_sync);
+LnvResult lnv_wayland_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
+void lnv_wayland_cleanup_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
 #  endif
 /* Internal test hooks (not LNV_API; used only by tests/conformance/platform/test_platform_sdl3.c). */
 void lnv_sdl_set_scale_override_for_test_(LnvPlatformWindow *w, float coords_per_dip);
@@ -469,6 +662,7 @@ void lnv_sdl_set_scale_override_for_test_(LnvPlatformWindow *w, float coords_per
 void lnv_sdl_set_detach_fail_for_test_(LnvPlatform *p, uint32_t mask);
 void *lnv_sdl_window_handle_for_test_(const LnvPlatformWindow *w);
 void *lnv_sdl_tray_handle_for_test_(const LnvPlatformTray *t);
+void lnv_sdl_get_keep_awake_state_for_test_(const LnvPlatform *p, bool *out_ss_disabled, bool *out_sys_active);
 #endif
 
 #endif /* LUNIVECT_SRC_PLATFORM_INTERNAL_H */

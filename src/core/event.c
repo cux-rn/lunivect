@@ -19,6 +19,7 @@ const char *lnv_event_type_name(LnvEventType type)
     case LNV_EVENT_WILL_ENTER_FOREGROUND: return "WILL_ENTER_FOREGROUND";
     case LNV_EVENT_DID_ENTER_FOREGROUND: return "DID_ENTER_FOREGROUND";
     case LNV_EVENT_LOW_MEMORY: return "LOW_MEMORY";
+    case LNV_EVENT_BACK_REQUESTED: return "BACK_REQUESTED";
     case LNV_EVENT_WINDOW_SHOWN: return "WINDOW_SHOWN";
     case LNV_EVENT_WINDOW_HIDDEN: return "WINDOW_HIDDEN";
     case LNV_EVENT_WINDOW_EXPOSED: return "WINDOW_EXPOSED";
@@ -58,6 +59,8 @@ const char *lnv_event_type_name(LnvEventType type)
     case LNV_EVENT_DISPLAYS_CHANGED: return "DISPLAYS_CHANGED";
     case LNV_EVENT_FILE_DIALOG: return "FILE_DIALOG";
     case LNV_EVENT_TRAY_ACTIVATED: return "TRAY_ACTIVATED";
+    case LNV_EVENT_APP_MENU_ACTIVATED: return "APP_MENU_ACTIVATED";
+    case LNV_EVENT_OPEN_FILES: return "OPEN_FILES";
     case LNV_EVENT_GPU_DEVICE_LOST: return "GPU_DEVICE_LOST";
     case LNV_EVENT_GPU_DEVICE_RESTORED: return "GPU_DEVICE_RESTORED";
     default: return "UNKNOWN";

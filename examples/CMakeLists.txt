@@ -98,11 +98,13 @@ if(TARGET Lunivect::UI)
     endif()
 endif()
 
-# drag-out-demo: manual Win32 OLE outgoing drag-and-drop demo (no automated ctest).
-if(WIN32 AND TARGET Lunivect::App AND TARGET SDL3::SDL3-static)
+# drag-out-demo: manual outgoing OS drag-and-drop demo (Win32 OLE / macOS Cocoa / Linux X11 & Wayland).
+if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static AND NOT ANDROID)
     add_executable(drag-out-demo drag-out-demo/main.c)
     target_link_libraries(drag-out-demo PRIVATE Lunivect::App)
-    target_compile_definitions(drag-out-demo PRIVATE _CRT_SECURE_NO_WARNINGS)
+    if(WIN32)
+        target_compile_definitions(drag-out-demo PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
     lnv_apply_defaults(drag-out-demo)
 endif()
 

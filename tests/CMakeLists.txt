@@ -28,7 +28,9 @@ add_executable(lnv_unit_tests
     unit/test_rfc0021_deprecated.c
     unit/test_rfc0021_compat.c
     unit/test_pak.c
-    unit/test_jobs.c)
+    unit/test_jobs.c
+    unit/test_undo.c
+    unit/test_fx01_core.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
 if(WIN32)
@@ -37,7 +39,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo fx01)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
@@ -158,12 +160,22 @@ if(TARGET Lunivect::GPU)
             target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_MODEL_IMPORT_HAS_IMAGE=1)
         endif()
     endif()
+    if(TARGET Lunivect::Ext)
+        target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_EXT=1)
+    endif()
     if(TARGET Lunivect::Text)
         target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_TEXT=1 LNV_HAS_TEXT=1)
         target_link_libraries(lnv_all_cpp_unity PRIVATE lnv_freetype lnv_harfbuzz lnv_sheenbidi lnv_unibreak)
     endif()
     if(TARGET Lunivect::UI)
         target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_UI=1 LNV_HAS_UI=1)
+    endif()
+    if(TARGET Lunivect::Layout)
+        target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_LAYOUT=1 LNV_HAS_LAYOUT=1)
+        target_include_directories(lnv_all_cpp_unity PRIVATE
+            ${PROJECT_SOURCE_DIR}/src/layout/syntax
+            ${PROJECT_SOURCE_DIR}/src/layout/sema
+            ${PROJECT_SOURCE_DIR}/src/layout/binary)
     endif()
     lnv_apply_defaults(lnv_all_cpp_unity)
 
@@ -455,6 +467,7 @@ if(TARGET Lunivect::Platform)
     endif()
     if(WIN32)
         target_compile_definitions(lnv_platform_tests PRIVATE _CRT_SECURE_NO_WARNINGS)   # getenv
+        target_link_libraries(lnv_platform_tests PRIVATE gdi32 dwmapi)
     else()
         target_link_libraries(lnv_platform_tests PRIVATE m)
     endif()
@@ -1200,6 +1213,9 @@ if(LNV_BUILD_SHARED)
         if(LNV_GPU_METAL)
             list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/gpu_metal.h")
         endif()
+        if(LNV_GPU_GLES3)
+            list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/gpu_gles3.h")
+        endif()
     endif()
     if(LNV_ENABLE_RENDER2D)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/render2d.h")
@@ -1249,6 +1265,9 @@ if(LNV_BUILD_SHARED)
     if(LNV_ENABLE_MODEL_IMPORT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ext/model_import.h")
     endif()
+    if(LNV_ENABLE_EXT)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ext/ext.h")
+    endif()
     list(JOIN _lnv_api_headers "|" _lnv_api_headers_arg)
     if(WIN32)
         find_program(_lnv_dumpbin NAMES dumpbin)
@@ -1287,18 +1306,24 @@ if(TARGET Lunivect::Image)
     set(LNV_FUZZ_LIB_image_jpeg Lunivect::Image)
 endif()
 if(TARGET Lunivect::Platform)
-    list(APPEND LNV_FUZZ_TARGETS clipboard_bmp locale_tag)  # T5-PLAT-01
+    list(APPEND LNV_FUZZ_TARGETS clipboard_bmp locale_tag single_instance_ipc)  # T5-PLAT-01 / RFC-0032
     set(LNV_FUZZ_LIB_clipboard_bmp Lunivect::Platform)
     set(LNV_FUZZ_LIB_locale_tag Lunivect::Platform)
+    set(LNV_FUZZ_LIB_single_instance_ipc Lunivect::Platform)
 endif()
 if(TARGET Lunivect::Render2D)
     list(APPEND LNV_FUZZ_TARGETS r2d_path)               # T2-R2D-02
     set(LNV_FUZZ_LIB_r2d_path Lunivect::Render2D)
 endif()
 if(TARGET Lunivect::Text)
-    list(APPEND LNV_FUZZ_TARGETS font text_layout)       # T2-TEXT-01
+    list(APPEND LNV_FUZZ_TARGETS font text_layout android_fonts_xml)       # T2-TEXT-01, T7-AND-01
     set(LNV_FUZZ_LIB_font Lunivect::Text)
     set(LNV_FUZZ_LIB_text_layout Lunivect::Text)
+    set(LNV_FUZZ_LIB_android_fonts_xml Lunivect::Text lnv_harfbuzz)
+endif()
+if(TARGET Lunivect::Core)
+    list(APPEND LNV_FUZZ_TARGETS code_editor)              # T5-EXT-01 (RFC-0023 §12.2)
+    set(LNV_FUZZ_LIB_code_editor Lunivect::Core)
 endif()
 if(TARGET Lunivect::UI)
     list(APPEND LNV_FUZZ_TARGETS text_field text_area dock_layout)   # T2-UI-02, T5-UI-05, T5-UI-07
@@ -1566,8 +1591,15 @@ foreach(t ${LNV_FUZZ_TARGETS})
     target_link_libraries(lnv_fuzz_${t}_replay PRIVATE ${LNV_FUZZ_LIB_${t}})
     if(t STREQUAL "r2d_path")
         target_include_directories(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/render2d")
-    elseif(t STREQUAL "locale_tag")
+    elseif(t STREQUAL "locale_tag" OR t STREQUAL "single_instance_ipc")
         target_include_directories(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/platform")
+    elseif(t STREQUAL "android_fonts_xml")
+        target_include_directories(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/text")
+    elseif(t STREQUAL "code_editor")
+        target_sources(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/ext/code_editor_buf.c")
+        target_include_directories(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/ext")
+        target_compile_definitions(lnv_fuzz_${t}_replay PRIVATE
+            LNV_CODE_BUF_CHUNK_BYTES=32u LNV_CODE_BUF_COMPACT_MIN_ADD=512u)
     endif()
     lnv_apply_defaults(lnv_fuzz_${t}_replay)
     if(WIN32)
@@ -1587,14 +1619,57 @@ foreach(t ${LNV_FUZZ_TARGETS})
         target_link_libraries(lnv_fuzz_${t} PRIVATE ${LNV_FUZZ_LIB_${t}})
         if(t STREQUAL "r2d_path")
             target_include_directories(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/render2d")
-        elseif(t STREQUAL "locale_tag")
+        elseif(t STREQUAL "locale_tag" OR t STREQUAL "single_instance_ipc")
             target_include_directories(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/platform")
+        elseif(t STREQUAL "android_fonts_xml")
+            target_include_directories(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/text")
+        elseif(t STREQUAL "code_editor")
+            target_sources(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/ext/code_editor_buf.c")
+            target_include_directories(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/ext")
+            target_compile_definitions(lnv_fuzz_${t} PRIVATE
+                LNV_CODE_BUF_CHUNK_BYTES=32u LNV_CODE_BUF_COMPACT_MIN_ADD=512u)
         endif()
         lnv_apply_defaults(lnv_fuzz_${t})
         target_compile_options(lnv_fuzz_${t} PRIVATE -fsanitize=fuzzer)
         target_link_options(lnv_fuzz_${t} PRIVATE -fsanitize=fuzzer)
     endif()
 endforeach()
+
+# ---- Extensions widget library tests (T5-EXT-01, RFC-0023 §12) -----------------------------
+if(TARGET Lunivect::Ext)
+    add_executable(lnv_ext_tests
+        ext/test_ext.c
+        ext/test_code_editor_buf.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_ext_tests PRIVATE unit "${PROJECT_SOURCE_DIR}/src/ext")
+    target_link_libraries(lnv_ext_tests PRIVATE Lunivect::Ext)
+    lnv_apply_defaults(lnv_ext_tests)
+    add_test(NAME ext.skeleton COMMAND lnv_ext_tests ext.skeleton.)
+    add_test(NAME ext.code_buf COMMAND lnv_ext_tests ext.code_buf.)
+    set_tests_properties(ext.skeleton ext.code_buf PROPERTIES TIMEOUT 60 LABELS "unit")
+endif()
+
+# ---- Android: custom GameActivity_onCreate compile/link check (RFC-0025 §3.1.1, §10.1) ------
+# Compiles backend_android_entry.c with LNV_ANDROID_DEFAULT_ENTRY=0 alongside a custom
+# GameActivity_onCreate calling attach_activity_ex(..., lnv_android_entry_default_agdk_ops()).
+if(ANDROID AND TARGET lnv_agdk AND TARGET Lunivect::Platform)
+    add_library(lnv_android_custom_entry_compile SHARED
+        platform/android_custom_entry_compile.c
+        ${PROJECT_SOURCE_DIR}/src/platform/backend_android_entry.c)
+    set_target_properties(lnv_android_custom_entry_compile PROPERTIES LINKER_LANGUAGE CXX)
+    target_compile_definitions(lnv_android_custom_entry_compile PRIVATE
+        LNV_PLATFORM_HAS_ANDROID=1
+        LNV_ANDROID_DEFAULT_ENTRY=0)
+    target_link_libraries(lnv_android_custom_entry_compile PRIVATE
+        Lunivect::Platform
+        lnv_agdk
+        android
+        log)
+    target_link_options(lnv_android_custom_entry_compile PRIVATE
+        "-Wl,-z,max-page-size=16384"
+        "-Wl,-u,GameActivity_onCreate")
+    lnv_apply_defaults(lnv_android_custom_entry_compile)
+endif()
 
 # ---- Android: the device's GPU instead of a software rasterizer ----------------------------
 # Android has no software Vulkan driver (lavapipe), so the Vulkan tests and Golden scenes run on

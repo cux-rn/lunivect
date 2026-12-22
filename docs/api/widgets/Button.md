@@ -3,7 +3,7 @@
 Clickable push button supporting text, optional child content, and command binding.
 
 - **ID**: `LNV_WIDGET_BUTTON` (`4`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_BASIC`
 - **Category**: `basic` · **Content**: `single` · **Focusable**: `true` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
@@ -16,9 +16,9 @@ Clickable push button supporting text, optional child content, and command bindi
 
 ## Events
 
-| Name | Macro | Routing | Description |
-|---|---|---|---|
-| `onClick` | `LNV_UI_EVENT_CLICK` | `bubble` | Raised when the button is activated by pointer or keyboard. |
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onClick` | `LNV_UI_EVENT_CLICK` | `bubble` | — | Raised when the button is activated by pointer or keyboard. |
 
 ## States
 

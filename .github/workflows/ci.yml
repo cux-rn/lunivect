@@ -105,7 +105,7 @@ jobs:
         run: |
           $extra = @()
           if ($env:LNV_CLANG_CL) { $extra = @("-DCMAKE_C_COMPILER=$env:LNV_CLANG_CL", "-DCMAKE_CXX_COMPILER=$env:LNV_CLANG_CL") }
-          if ('${{ matrix.preset }}' -eq 'win-msvc-release') { $extra += @("-DCMAKE_SHARED_LINKER_FLAGS=/MAP:lunivect.map") }
+          if ('${{ matrix.preset }}' -eq 'win-msvc-release') { $extra += @("-DLNV_ENABLE_EXT=ON", "-DCMAKE_SHARED_LINKER_FLAGS=/MAP:lunivect.map") }
           cmake --preset ${{ matrix.preset }} -DLNV_WARNINGS_AS_ERRORS=ON @extra
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build
@@ -146,7 +146,14 @@ jobs:
           (Get-Item "$env:SystemRoot\System32\vulkan-1.dll").VersionInfo.FileVersion | ForEach-Object { Write-Host "Vulkan loader $_" }
           Get-ChildItem "$dir\x64" | ForEach-Object { Write-Host "lavapipe: $($_.Name) $($_.Length)" }
       - name: Test
+        env:
+          LNV_TEST_REQUIRE_OVERLAY: "1"
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
+      - name: Overlay and transparent swapchain verbose log (RFC-0030 / T5-OPUS-A)
+        if: matrix.preset == 'win-msvc-debug' || matrix.preset == 'win-clang-debug'
+        env:
+          LNV_TEST_REQUIRE_OVERLAY: "1"
+        run: ctest --preset ${{ matrix.preset }} -R '^(conformance\.platform|gpu\.d3d11|gpu\.d3d12)$' -V
       - name: Windows UIA client probe log (RFC-0017 / T4-A11Y-01)
         if: matrix.preset == 'win-clang-debug'
         run: ctest --preset win-clang-debug -R '^a11y\.win32$' -V
@@ -209,7 +216,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/checks/check_model_import_zero_link.py --expect-present --map build/win-msvc-release/lunivect.map --binary build/win-msvc-release/lunivect.dll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake -S . -B build/win-media-off -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DCMAKE_SHARED_LINKER_FLAGS="/MAP:lunivect.map"
+          python tools/checks/check_ext_zero_link.py --expect-present --map build/win-msvc-release/lunivect.map --binary build/win-msvc-release/lunivect.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake -S . -B build/win-media-off -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF -DLNV_ENABLE_EXT=OFF -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DCMAKE_SHARED_LINKER_FLAGS="/MAP:lunivect.map"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build/win-media-off --target lunivect
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -222,6 +231,8 @@ jobs:
           python tools/checks/check_scene3d_zero_link.py --map build/win-media-off/lunivect.map --binary build/win-media-off/lunivect.dll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/checks/check_model_import_zero_link.py --map build/win-media-off/lunivect.map --binary build/win-media-off/lunivect.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/checks/check_ext_zero_link.py --map build/win-media-off/lunivect.map --binary build/win-media-off/lunivect.dll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Out-of-tree installed SDK smoke (static + shared, ADR-0018 / KI-024)
         if: matrix.preset == 'win-msvc-release'
@@ -271,7 +282,7 @@ jobs:
         run: |
           EXTRA=""
           if [ "${{ matrix.preset }}" = "linux-gcc-release" ]; then
-            EXTRA="-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-Map=lunivect.map"
+            EXTRA="-DLNV_ENABLE_EXT=ON -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-Map=lunivect.map"
           fi
           cmake --preset ${{ matrix.preset }} -DLNV_WARNINGS_AS_ERRORS=ON $EXTRA
       - name: Build
@@ -346,13 +357,15 @@ jobs:
           python3 tools/checks/check_render3d_zero_link.py --expect-present --map build/linux-gcc-release/lunivect.map --binary build/linux-gcc-release/liblunivect.so
           python3 tools/checks/check_scene3d_zero_link.py --expect-present --map build/linux-gcc-release/lunivect.map --binary build/linux-gcc-release/liblunivect.so
           python3 tools/checks/check_model_import_zero_link.py --expect-present --map build/linux-gcc-release/lunivect.map --binary build/linux-gcc-release/liblunivect.so
-          cmake -S . -B build/linux-media-off -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Map=lunivect.map"
+          python3 tools/checks/check_ext_zero_link.py --expect-present --map build/linux-gcc-release/lunivect.map --binary build/linux-gcc-release/liblunivect.so
+          cmake -S . -B build/linux-media-off -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF -DLNV_ENABLE_EXT=OFF -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Map=lunivect.map"
           cmake --build build/linux-media-off --target lunivect
           python3 tools/checks/check_media_zero_link.py --map build/linux-media-off/lunivect.map --binary build/linux-media-off/liblunivect.so
           python3 tools/checks/check_game2d_zero_link.py --map build/linux-media-off/lunivect.map --binary build/linux-media-off/liblunivect.so
           python3 tools/checks/check_render3d_zero_link.py --map build/linux-media-off/lunivect.map --binary build/linux-media-off/liblunivect.so
           python3 tools/checks/check_scene3d_zero_link.py --map build/linux-media-off/lunivect.map --binary build/linux-media-off/liblunivect.so
           python3 tools/checks/check_model_import_zero_link.py --map build/linux-media-off/lunivect.map --binary build/linux-media-off/liblunivect.so
+          python3 tools/checks/check_ext_zero_link.py --map build/linux-media-off/lunivect.map --binary build/linux-media-off/liblunivect.so
           cmake -S . -B build/linux-media-no-audio -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_ENABLE_MEDIA=ON -DLNV_ENABLE_AUDIO=OFF -DLNV_ENABLE_GPU=OFF -DLNV_ENABLE_PLATFORM=OFF -DLNV_ENABLE_IMAGE=OFF -DLNV_ENABLE_TEXT=OFF -DLNV_ENABLE_ANIMATION=OFF -DLNV_ENABLE_RENDER2D=OFF -DLNV_ENABLE_UI=OFF -DLNV_ENABLE_APP=OFF -DLNV_ENABLE_GAME2D=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DLNV_BUILD_BENCHMARKS=OFF
           cmake --build build/linux-media-no-audio --target lnv_media_tests
           ctest --test-dir build/linux-media-no-audio -R '^media\.' --output-on-failure
@@ -392,7 +405,7 @@ jobs:
           clang --version
           ninja --version
       - name: Configure
-        run: cmake --preset macos-clang-debug -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_BUILD_SHARED=ON -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-map,lunivect.map"
+        run: cmake --preset macos-clang-debug -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_EXT=ON -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-map,lunivect.map"
       - name: Build
         run: cmake --build --preset macos-clang-debug
       - name: Probe Metal capabilities
@@ -424,13 +437,15 @@ jobs:
           python3 tools/checks/check_render3d_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
           python3 tools/checks/check_scene3d_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
           python3 tools/checks/check_model_import_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
-          cmake -S . -B build/macos-media-off -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-map,lunivect.map"
+          python3 tools/checks/check_ext_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
+          cmake -S . -B build/macos-media-off -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF -DLNV_ENABLE_EXT=OFF -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-map,lunivect.map"
           cmake --build build/macos-media-off --target lunivect
           python3 tools/checks/check_media_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
           python3 tools/checks/check_game2d_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
           python3 tools/checks/check_render3d_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
           python3 tools/checks/check_scene3d_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
           python3 tools/checks/check_model_import_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
+          python3 tools/checks/check_ext_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
       - name: Out-of-tree installed SDK smoke (static + shared, ADR-0018 / KI-024)
         run: python3 tools/checks/check_install_smoke.py --build-dir build/macos-clang-debug --require-shared
       - name: Upload Golden images
@@ -505,7 +520,7 @@ jobs:
           SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
           i=0
-          for t in utf8 path lnvpak image_png image_jpeg clipboard_bmp locale_tag r2d_path font text_layout text_field text_area dock_layout layout_syntax layout_bind layout_sema_inc layout_binary lnvl_lsp media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4 media_video_container media_subtitle rhythm_chart osu_parser gltf obj; do
+          for t in utf8 path lnvpak image_png image_jpeg clipboard_bmp locale_tag single_instance_ipc r2d_path font text_layout android_fonts_xml text_field text_area code_editor dock_layout layout_syntax layout_bind layout_sema_inc layout_binary lnvl_lsp media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4 media_video_container media_subtitle rhythm_chart osu_parser gltf obj; do
             i=$((i + 1))
             [ $(( (i - 1) % SHARD_TOTAL )) -eq "$SHARD_INDEX" ] || continue
             echo "::group::fuzz $t (shard $((SHARD_INDEX + 1))/$SHARD_TOTAL)"

@@ -649,6 +649,30 @@ LnvSemanticId lnv_ui_semantic_focused(const LnvUi *ui)
             return lnv_semantic_id_virtual(focused_h, sid);
         }
     }
+    /* Editable ComboBox keeps keyboard focus on its internal TextField child; expose the
+     * ComboBox's highlighted dropdown row as the focused semantic item (43#18). */
+    n = lnv_ui_get_node_(ui, ui->focused_node);
+    if (n != NULL && n->parent.id != 0u) {
+        const LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
+        if (pn != NULL && pn->widget_id == LNV_WIDGET_COMBO_BOX) {
+            const LnvUiClassEntry_ *pcls = lnv_uireg_class_by_slot_(ui, pn->class_slot);
+            if (pcls != NULL && pcls->resolved_cb.semantic_focused_sub_id != NULL) {
+                LnvWidgetSelf pself;
+                LnvNode parent_h = n->parent;
+                uint32_t psid;
+                pself.ui = ui->self_mut;
+                pself.node = parent_h;
+                pself.state = pn->widget_state;
+                ui->self_mut->callback_depth++;
+                psid = pcls->resolved_cb.semantic_focused_sub_id(&pself);
+                ui->self_mut->callback_depth--;
+                lnv_ui_flush_deferred_destroys_(ui->self_mut);
+                if (psid != 0u && lnv_ui_get_node_(ui, parent_h) != NULL) {
+                    return lnv_semantic_id_virtual(parent_h, psid);
+                }
+            }
+        }
+    }
     return lnv_uisem_nearest_nontransparent_(ui, ui->focused_node);
 }
 

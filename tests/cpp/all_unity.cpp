@@ -35,11 +35,15 @@
 #  include "../../src/ext/model_import/mi_gltf.c"
 #  include "../../src/ext/model_import/mi_obj.c"
 #endif
+#if defined(LNV_UNITY_EXT)
+#  include "../../src/ext/ext_register.c"
+#endif
 #include "../../src/platform/platform.c"
 #include "../../src/platform/locale.c"
 #include "../../src/platform/system_prefs.c"
 #include "../../src/platform/tray.c"
 #include "../../src/platform/drag_out.c"
+#include "../../src/platform/app_menu.c"
 #include "../../src/platform/clipboard_bmp.c"
 #include "../../src/platform/backend_host.c"
 #include "../../src/platform/backend_android.c"
@@ -48,6 +52,10 @@
 #endif
 #if defined(LNV_UNITY_SDL3)
 #  include "../../src/platform/backend_sdl3.c"
+#  if defined(__linux__) && !defined(__ANDROID__)
+#    include "../../src/platform/drag_out_x11.c"
+#    include "../../src/platform/drag_out_wayland.c"
+#  endif
 #endif
 #if defined(LNV_UNITY_IMAGE)
 #  include "../../src/image/image.c"
@@ -102,4 +110,18 @@
 #if defined(LNV_UNITY_GLES3)
 #  include "../../src/gpu/gles3/gles3_loader.c"
 #  include "../../src/gpu/gles3/gles3.c"
+#endif
+#if defined(LNV_UNITY_LAYOUT)
+#  include "../../src/layout/syntax/lnvl_ast.c"
+#  include "../../src/layout/syntax/lnvl_lexer.c"
+#  include "../../src/layout/syntax/lnvl_parser.c"
+#  include "../../src/layout/syntax/lnvl_format.c"
+#  include "../../src/layout/sema/generated/layout_schema_tables.c"
+#  include "../../src/layout/sema/lnvl_bind.c"
+#  include "../../src/layout/sema/lnvl_sema_values.c"
+#  include "../../src/layout/sema/lnvl_sema.c"
+#  include "../../src/layout/binary/lnvl_binary.c"
+#  include "../../src/layout/runtime/layout_doc.c"
+#  include "../../src/layout/runtime/layout_vm.c"
+#  include "../../src/layout/runtime/layout_runtime.c"
 #endif

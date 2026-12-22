@@ -306,3 +306,11 @@ if(TARGET Lunivect::Media AND NOT ANDROID)
         set_tests_properties(bench.subtitle_query PROPERTIES TIMEOUT 60 LABELS "unit")
     endif()
 endif()
+
+# T5-EXT-01 / RFC-0023 §12.2 CodeEditor 1M-line (~50 MB) open & mid-file edit benchmark.
+if(TARGET Lunivect::Ext AND NOT ANDROID)
+    add_executable(bench-code-editor ext/bench_code_editor.c "${PROJECT_SOURCE_DIR}/src/ext/code_editor_buf.c")
+    target_include_directories(bench-code-editor PRIVATE "${PROJECT_SOURCE_DIR}/src/ext")
+    target_link_libraries(bench-code-editor PRIVATE Lunivect::Core)
+    lnv_apply_defaults(bench-code-editor)
+endif()

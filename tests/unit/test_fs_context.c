@@ -118,18 +118,19 @@ static void test_read_all(void)
 static void test_dir_file_system(void)
 {
     char path[256];
-    LnvDirFileSystem dfs;
+    LnvFileSystem *dfs = NULL;
     void *data = NULL;
     size_t size = 0;
     LNV_REQUIRE(write_temp_file("lnv_test_dirfs.txt", "rooted", path, sizeof(path)) != NULL);
-    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "."));
-    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "lnv_test_dirfs.txt", NULL, 1024, &data, &size));
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, ".", &dfs));
+    LNV_CHECK_OK(lnv_fs_read_all(dfs, "lnv_test_dirfs.txt", NULL, 1024, &data, &size));
     LNV_CHECK(size == 6 && memcmp(data, "rooted", 6) == 0);
     lnv_free(lnv_default_allocator(), data, size + 1, 1);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "../lnv_test_dirfs.txt", NULL, 1024, &data, &size),
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "../lnv_test_dirfs.txt", NULL, 1024, &data, &size),
                      LNV_ERR_ACCESS_DENIED);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "/lnv_test_dirfs.txt", NULL, 1024, &data, &size),
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "/lnv_test_dirfs.txt", NULL, 1024, &data, &size),
                      LNV_ERR_INVALID_ARGUMENT);
+    lnv_dir_file_system_destroy(dfs);
     (void)remove(path);
 }
 
@@ -138,7 +139,7 @@ static void test_file_view(void)
     char path[256], empty_path[256];
     LnvFileView v;
     const LnvFileSystem *fs = lnv_native_file_system();
-    LnvDirFileSystem dfs;
+    LnvFileSystem *dfs = NULL;
     LNV_REQUIRE(write_temp_file("lnv_test_view.bin", "mapped bytes", path, sizeof(path)) != NULL);
     LNV_REQUIRE(write_temp_file("lnv_test_view_empty.bin", "", empty_path, sizeof(empty_path)) != NULL);
     LNV_REQUIRE(fs->map != NULL && fs->unmap != NULL);
@@ -167,10 +168,11 @@ static void test_file_view(void)
     lnv_fs_view_close(&v);
 
     /* through a rooted file system */
-    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "."));
-    LNV_CHECK_OK(lnv_fs_view_open(&dfs.iface, "lnv_test_view.bin", LNV_FS_VIEW_MAP, NULL, 1024, &v));
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, ".", &dfs));
+    LNV_CHECK_OK(lnv_fs_view_open(dfs, "lnv_test_view.bin", LNV_FS_VIEW_MAP, NULL, 1024, &v));
     LNV_CHECK(v.mapped_ && v.size == 12 && memcmp(v.data, "mapped bytes", 12) == 0);
     lnv_fs_view_close(&v);
+    lnv_dir_file_system_destroy(dfs);
     (void)remove(path);
     (void)remove(empty_path);
 }
@@ -180,17 +182,17 @@ static void test_dir_exact_names(void)
 {
     char path[256];
     char sub_path[256];
-    LnvDirFileSystem dfs;
+    LnvFileSystem *dfs = NULL;
     void *data = NULL;
     size_t size = 0;
     LnvResult r;
     LNV_REQUIRE(write_temp_file("lnv_Case_Test.txt", "case", path, sizeof(path)) != NULL);
-    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "."));
-    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "lnv_Case_Test.txt", NULL, 1024, &data, &size));
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, ".", &dfs));
+    LNV_CHECK_OK(lnv_fs_read_all(dfs, "lnv_Case_Test.txt", NULL, 1024, &data, &size));
     lnv_free(lnv_default_allocator(), data, size + 1, 1);
-    r = lnv_fs_read_all(&dfs.iface, "lnv_case_test.txt", NULL, 1024, &data, &size);
+    r = lnv_fs_read_all(dfs, "lnv_case_test.txt", NULL, 1024, &data, &size);
     LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "LNV_CASE_TEST.TXT", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "LNV_CASE_TEST.TXT", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
 
     /* Nested directory and file casing must both match strictly (verifies directory component on NTFS/APFS). */
 #if defined(LNV_PLATFORM_WINDOWS)
@@ -199,12 +201,13 @@ static void test_dir_exact_names(void)
     (void)mkdir("lnv_CaseSub", 0755);
 #endif
     LNV_REQUIRE(write_temp_file("lnv_CaseSub/Nested_Case.txt", "nested", sub_path, sizeof(sub_path)) != NULL);
-    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "lnv_CaseSub/Nested_Case.txt", NULL, 1024, &data, &size));
+    LNV_CHECK_OK(lnv_fs_read_all(dfs, "lnv_CaseSub/Nested_Case.txt", NULL, 1024, &data, &size));
     lnv_free(lnv_default_allocator(), data, size + 1, 1);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "lnv_casesub/Nested_Case.txt", NULL, 1024, &data, &size),
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "lnv_casesub/Nested_Case.txt", NULL, 1024, &data, &size),
                      LNV_ERR_NOT_FOUND);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "lnv_CaseSub/nested_case.txt", NULL, 1024, &data, &size),
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "lnv_CaseSub/nested_case.txt", NULL, 1024, &data, &size),
                      LNV_ERR_NOT_FOUND);
+    lnv_dir_file_system_destroy(dfs);
     (void)remove(sub_path);
 #if defined(LNV_PLATFORM_WINDOWS)
     (void)_rmdir("lnv_CaseSub");
@@ -229,7 +232,7 @@ static void test_dir_exact_names_apfs_cold_cache(void)
 {
     char base[128], dmg[192], mnt[192], sub_dir[256], f1[256], f2[256], cmd[640];
     unsigned long pid = (unsigned long)getpid();
-    LnvDirFileSystem dfs;
+    LnvFileSystem *dfs = NULL;
     void *data = NULL;
     size_t size = 0;
     LnvResult r;
@@ -293,17 +296,17 @@ static void test_dir_exact_names_apfs_cold_cache(void)
         LNV_REQUIRE(rc == 0);
     }
 
-    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, mnt));
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, mnt, &dfs));
 
-    r = lnv_fs_read_all(&dfs.iface, "lnv_case_test.txt", NULL, 1024, &data, &size);
+    r = lnv_fs_read_all(dfs, "lnv_case_test.txt", NULL, 1024, &data, &size);
     if (r == LNV_OK) lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
     LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
 
-    r = lnv_fs_read_all(&dfs.iface, "lnv_casesub/Nested_Case.txt", NULL, 1024, &data, &size);
+    r = lnv_fs_read_all(dfs, "lnv_casesub/Nested_Case.txt", NULL, 1024, &data, &size);
     if (r == LNV_OK) lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
     LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
 
-    r = lnv_fs_read_all(&dfs.iface, "lnv_CaseSub/nested_case.txt", NULL, 1024, &data, &size);
+    r = lnv_fs_read_all(dfs, "lnv_CaseSub/nested_case.txt", NULL, 1024, &data, &size);
     if (r == LNV_OK) lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
     LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
 
@@ -317,18 +320,19 @@ static void test_dir_exact_names_apfs_cold_cache(void)
     }
 
     /* Exact casing still succeeds on the same cold-mounted volume. */
-    r = lnv_fs_read_all(&dfs.iface, "lnv_Case_Test.txt", NULL, 1024, &data, &size);
+    r = lnv_fs_read_all(dfs, "lnv_Case_Test.txt", NULL, 1024, &data, &size);
     LNV_CHECK_OK(r);
     if (r == LNV_OK) {
         LNV_CHECK(size == 9u && memcmp(data, "cold_case", 9u) == 0);
         lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
     }
-    r = lnv_fs_read_all(&dfs.iface, "lnv_CaseSub/Nested_Case.txt", NULL, 1024, &data, &size);
+    r = lnv_fs_read_all(dfs, "lnv_CaseSub/Nested_Case.txt", NULL, 1024, &data, &size);
     LNV_CHECK_OK(r);
     if (r == LNV_OK) {
         LNV_CHECK(size == 11u && memcmp(data, "cold_nested", 11u) == 0);
         lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
     }
+    lnv_dir_file_system_destroy(dfs);
 
     (void)snprintf(cmd, sizeof(cmd), "hdiutil detach -quiet \"%s\"", mnt);
     if (system(cmd) != 0) {
@@ -346,7 +350,7 @@ static void test_fs_seek(void)
 {
     char path[256];
     const LnvFileSystem *nfs = lnv_native_file_system();
-    LnvDirFileSystem dfs;
+    LnvFileSystem *dfs = NULL;
     LnvFile *f = NULL;
     char buf[16];
     size_t got = 0;
@@ -374,14 +378,15 @@ static void test_fs_seek(void)
     nfs->close(nfs->user, f);
 
     /* Directory-rooted file system seek */
-    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "."));
-    LNV_REQUIRE(dfs.iface.seek != NULL);
-    LNV_CHECK_OK(dfs.iface.open_read(dfs.iface.user, "lnv_test_seek.bin", &f));
-    LNV_CHECK_OK(dfs.iface.seek(dfs.iface.user, f, 10u));
-    LNV_CHECK_OK(dfs.iface.read(dfs.iface.user, f, buf, 6u, &got));
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, ".", &dfs));
+    LNV_REQUIRE(dfs->seek != NULL);
+    LNV_CHECK_OK(dfs->open_read(dfs->user, "lnv_test_seek.bin", &f));
+    LNV_CHECK_OK(dfs->seek(dfs->user, f, 10u));
+    LNV_CHECK_OK(dfs->read(dfs->user, f, buf, 6u, &got));
     LNV_CHECK(got == 6u && memcmp(buf, "ABCDEF", 6u) == 0);
-    LNV_CHECK_EQ_INT(dfs.iface.seek(dfs.iface.user, f, 99u), LNV_ERR_INVALID_ARGUMENT);
-    dfs.iface.close(dfs.iface.user, f);
+    LNV_CHECK_EQ_INT(dfs->seek(dfs->user, f, 99u), LNV_ERR_INVALID_ARGUMENT);
+    dfs->close(dfs->user, f);
+    lnv_dir_file_system_destroy(dfs);
 
     (void)remove(path);
 }
@@ -398,7 +403,7 @@ static void test_dir_symlink_escape(void)
     char outside[224], ok_file[224], inner_file[256];
     char lnk_escape_file[256], lnk_escape_dir[256], lnk_inside[256];
     char lnk_hop1[256], lnk_chain_dir[256], lnk_loop_a[256], lnk_loop_b[256];
-    LnvDirFileSystem dfs;
+    LnvFileSystem *dfs = NULL;
     void *data = NULL;
     size_t size = 0;
     unsigned long pid = (unsigned long)getpid();
@@ -436,35 +441,38 @@ static void test_dir_symlink_escape(void)
     LNV_REQUIRE(symlink("loop_a", lnk_loop_b) == 0);
     LNV_REQUIRE(symlink("root", root_alias) == 0);
 
-    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, root));
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, root, &dfs));
 
     /* Legitimate files inside root and nested subdirectories succeed. */
-    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "ok.txt", NULL, 1024, &data, &size));
+    LNV_CHECK_OK(lnv_fs_read_all(dfs, "ok.txt", NULL, 1024, &data, &size));
     LNV_CHECK(size == 2u && memcmp(data, "OK", 2u) == 0);
     lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
     data = NULL;
-    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "sub/inner.txt", NULL, 1024, &data, &size));
+    LNV_CHECK_OK(lnv_fs_read_all(dfs, "sub/inner.txt", NULL, 1024, &data, &size));
     LNV_CHECK(size == 5u && memcmp(data, "INNER", 5u) == 0);
     lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
     data = NULL;
 
     /* Symlink escape (file and directory), intra-root link, multi-hop, and loops must be rejected. */
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "escape_file.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "escape_dir/outside.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "inside.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "sub/hop1.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "chain_dir/inner.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "loop_a", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "loop_a/x", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "sub", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "escape_file.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "escape_dir/outside.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "inside.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "sub/hop1.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "chain_dir/inner.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "loop_a", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "loop_a/x", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "sub", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    lnv_dir_file_system_destroy(dfs);
+    dfs = NULL;
 
     /* Root itself accessed through a symlink (like macOS /tmp -> /private/tmp) must still work
      * for real files while still rejecting links below the root. */
-    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, root_alias));
-    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "ok.txt", NULL, 1024, &data, &size));
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, root_alias, &dfs));
+    LNV_CHECK_OK(lnv_fs_read_all(dfs, "ok.txt", NULL, 1024, &data, &size));
     LNV_CHECK(size == 2u && memcmp(data, "OK", 2u) == 0);
     lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "escape_file.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "escape_file.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    lnv_dir_file_system_destroy(dfs);
 
     (void)unlink(root_alias);
     (void)unlink(lnk_loop_b);
@@ -494,7 +502,7 @@ static void test_dir_symlink_intra_root_rejected(void)
     char base[128], root[192], sub[224];
     char target_file[224], sub_file[256];
     char lnk_same_dir[256], lnk_to_sub_file[256], lnk_from_sub_up[256], lnk_sub_dir[256];
-    LnvDirFileSystem dfs;
+    LnvFileSystem *dfs = NULL;
     void *data = NULL;
     size_t size = 0;
     unsigned long pid = (unsigned long)getpid();
@@ -522,23 +530,24 @@ static void test_dir_symlink_intra_root_rejected(void)
     LNV_REQUIRE(symlink("../real.txt", lnk_from_sub_up) == 0);
     LNV_REQUIRE(symlink("sub", lnk_sub_dir) == 0);
 
-    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, root));
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, root, &dfs));
 
     /* Real targets are readable directly. */
-    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "real.txt", NULL, 1024, &data, &size));
+    LNV_CHECK_OK(lnv_fs_read_all(dfs, "real.txt", NULL, 1024, &data, &size));
     LNV_CHECK(size == 4u && memcmp(data, "REAL", 4u) == 0);
     lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
     data = NULL;
-    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "sub/nested.txt", NULL, 1024, &data, &size));
+    LNV_CHECK_OK(lnv_fs_read_all(dfs, "sub/nested.txt", NULL, 1024, &data, &size));
     LNV_CHECK(size == 6u && memcmp(data, "NESTED", 6u) == 0);
     lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
     data = NULL;
 
     /* Every intra-root symlink form must be rejected on POSIX. */
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "same_dir_link.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "to_sub_file.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "sub/up_within_root.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
-    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "sub_link/nested.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "same_dir_link.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "to_sub_file.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "sub/up_within_root.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(dfs, "sub_link/nested.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    lnv_dir_file_system_destroy(dfs);
 
     (void)unlink(lnk_sub_dir);
     (void)unlink(lnk_from_sub_up);
@@ -563,7 +572,7 @@ static void read_all_free_(void *data, size_t size)
 static void test_dir_junction_escape(void)
 {
     char outside_abs[_MAX_PATH], root_abs[_MAX_PATH], cmd[3 * _MAX_PATH], path[256];
-    LnvDirFileSystem dfs;
+    LnvFileSystem *dfs = NULL;
     void *data = NULL;
     size_t size = 0;
     LnvResult r;
@@ -583,20 +592,23 @@ static void test_dir_junction_escape(void)
     (void)snprintf(cmd, sizeof(cmd), "mklink /J \"lnv_jx\\root_alias\" \"%s\" >NUL", root_abs);
     LNV_REQUIRE(system(cmd) == 0);
 
-    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "lnv_jx/root"));
-    r = lnv_fs_read_all(&dfs.iface, "data/secret.txt", NULL, 1024, &data, &size);
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, "lnv_jx/root", &dfs));
+    r = lnv_fs_read_all(dfs, "data/secret.txt", NULL, 1024, &data, &size);
     if (r == LNV_OK) read_all_free_(data, size);
     LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
-    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "inside.txt", NULL, 1024, &data, &size));
+    LNV_CHECK_OK(lnv_fs_read_all(dfs, "inside.txt", NULL, 1024, &data, &size));
     read_all_free_(data, size);
+    lnv_dir_file_system_destroy(dfs);
+    dfs = NULL;
 
     /* The root itself may be reached through a link (as on POSIX). */
-    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "lnv_jx/root_alias"));
-    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "inside.txt", NULL, 1024, &data, &size));
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, "lnv_jx/root_alias", &dfs));
+    LNV_CHECK_OK(lnv_fs_read_all(dfs, "inside.txt", NULL, 1024, &data, &size));
     read_all_free_(data, size);
-    r = lnv_fs_read_all(&dfs.iface, "data/secret.txt", NULL, 1024, &data, &size);
+    r = lnv_fs_read_all(dfs, "data/secret.txt", NULL, 1024, &data, &size);
     if (r == LNV_OK) read_all_free_(data, size);
     LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
+    lnv_dir_file_system_destroy(dfs);
 
     (void)_rmdir("lnv_jx\\root_alias");   /* removes the junctions, not their targets */
     (void)_rmdir("lnv_jx\\root\\data");
@@ -1125,6 +1137,59 @@ static void test_rfc0021_host_interface_versioning(void)
     }
 }
 
+static LnvResult helper_failv_(const LnvContext *ctx, LnvResult r, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
+static LnvResult helper_failv_(const LnvContext *ctx, LnvResult r, const char *fmt, ...)
+{
+    va_list args;
+    LnvResult out;
+    va_start(args, fmt);
+    out = lnv_context_failv(ctx, r, fmt, args);
+    va_end(args);
+    return out;
+}
+
+static void helper_logv_(const LnvContext *ctx, LnvLogLevel level, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
+static void helper_logv_(const LnvContext *ctx, LnvLogLevel level, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    lnv_context_logv(ctx, level, "test", __FILE__, __LINE__, fmt, args);
+    va_end(args);
+}
+
+static void test_context_failv_and_dir_fs_create(void)
+{
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvFileSystem *dfs = NULL;
+    LnvAllocator bad_alloc = lnv_allocator_init();
+
+    LNV_CHECK_OK(lnv_tracking_allocator_init(&tr, NULL));
+    cd.allocator = &tr.iface;
+    LNV_CHECK_OK(lnv_context_create(&cd, &ctx));
+    LNV_CHECK_EQ_INT(helper_failv_(ctx, LNV_ERR_IO, "code=%d msg=%s", 42, "boom"), LNV_ERR_IO);
+    LNV_CHECK(strcmp(lnv_context_last_error(ctx), "code=42 msg=boom") == 0);
+    helper_logv_(ctx, LNV_LOG_DEBUG, "hello %d", 7);
+    helper_logv_(NULL, LNV_LOG_DEBUG, "ignored %d", 1);
+
+    bad_alloc.size = 0u;
+    LNV_CHECK_EQ_INT(lnv_dir_file_system_create(&bad_alloc, ".", &dfs), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(dfs == NULL);
+    LNV_CHECK_EQ_INT(lnv_dir_file_system_create(&tr.iface, "", &dfs), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(dfs == NULL);
+    LNV_CHECK_OK(lnv_dir_file_system_create(&tr.iface, ".", &dfs));
+    LNV_CHECK(dfs != NULL);
+    lnv_dir_file_system_destroy(dfs);
+    lnv_dir_file_system_destroy(NULL);
+
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(context) = {
     {"context.lifecycle", test_context_lifecycle},
     {"context.native_surface", test_native_surface},
@@ -1134,5 +1199,6 @@ LNV_TEST_SUITE(context) = {
     {"context.jobs", test_context_jobs},
     {"context.next_id", test_context_next_id},
     {"context.rfc0021_host_interface_versioning", test_rfc0021_host_interface_versioning},
+    {"context.failv_and_dir_fs_create", test_context_failv_and_dir_fs_create},
 };
 LNV_TEST_SUITE_COUNT(context);

@@ -20,8 +20,9 @@ Checks:
      (not_implemented.py; AGENTS.md §2.1);
  10. no text file contains an unresolved merge conflict marker (a line starting with
      <<<<<<<, ||||||| or >>>>>>>; a bare ======= line is a Markdown heading underline, so it is allowed);
- 11. src/ and include/ never compare `.size`/`->size` of the 6 RFC-0021 versioned structs against
-     `sizeof(<Type>)` — validations must use the frozen `LNV_*_SIZE_1_0` constants instead;
+ 11. src/ and include/ never compare `.size`/`->size` of the RFC-0021 versioned structs listed in
+     `RFC0021_SIZE_TYPES` against `sizeof(<Type>)` — validations must use the frozen
+     `LNV_*_SIZE_1_0` constants or prefix clamping instead;
  12. 1.0 C ABI gate (tools/checks/check_abi.py): schemas/api.schema.json matches specs/abi-1.0.json
      with zero deleted/mutated stable symbols or constants and zero stable->experimental type back-refs;
  13. Markdown files (.md) contain no broken local relative links (ignoring external URLs,
@@ -32,7 +33,12 @@ Checks:
  15. Known-issue entry files under docs/known-issues/KI-<NNN>.md have valid format, unique IDs,
      matching filename/heading, and cover every ID listed in KNOWN_ISSUES.md (tools/known_issues.py);
  16. CMakePresets.json linux-clang-fuzz keeps fuzzer-no-link;address;undefined in LNV_SANITIZE so
-     library code retains SanitizerCoverage instrumentation during libFuzzer runs.
+     library code retains SanitizerCoverage instrumentation during libFuzzer runs;
+ 17. every `@stability stable` `LNV_API` declaration in `include/lunivect/` carries `@thread`,
+     `@ownership`, and `@return` doc tags (API conventions §2.4);
+ 18. every public `typedef struct Lnv*Desc` with a `uint32_t size;` field provides a matching
+     `lnv_*_desc_default(void)` or `lnv_*_desc_init(void)` inline helper (allowlisting non-input
+     descriptors like `LnvWidgetClassDesc`).
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -85,6 +91,10 @@ ALLOWED_INTERNAL_INCLUDES = {
     # Accepted RFC-0023 §2.7 (PR #303 / #305): restricted internal JSON parser promoted into Core
     # for DockSpace layout serialization without exposing any public JSON ABI.
     ("ui", "src/core/core_json_internal.h"),
+    # Accepted RFC-0030 (PR #395): internal Win32 overlay opacity bridge shared by Platform and GPU
+    # with SRWLOCK synchronization and zero Platform <-> GPU dependency edge.
+    ("gpu", "src/core/win32_overlay_bridge.h"),
+    ("platform", "src/core/win32_overlay_bridge.h"),
 }
 
 # RFC-0021 §3.3: frozen 1.0 versioned structs whose `.size`/`->size` must never be compared against sizeof(T).
@@ -102,6 +112,15 @@ RFC0021_SIZE_TYPES = (
     "LnvGpuD3D12Import",
     "LnvGpuD3D12TextureImport",
     "LnvGpuD3D12TexturePlaneImport",
+    "LnvPakOpenDesc",
+    "LnvAudioEngineDesc",
+    "LnvAudioOutputDesc",
+    "LnvAudioStreamDesc",
+    "LnvAudioBusDesc",
+    "LnvAudioDspDesc",
+    "LnvAudioTapDesc",
+    "LnvAudioWaveformDesc",
+    "LnvRender2DStats",
 )
 _RFC0021_TYPE_ALT = "|".join(RFC0021_SIZE_TYPES)
 C_COMMENT_OR_STRING = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*', re.S)
@@ -214,14 +233,17 @@ def allowed_for(modules, module, subdir):
     return {module} | closure(modules, edges(modules, module))
 
 
-def header_module(name):
-    """lunivect/<name>/... or lunivect/<name>.h -> module ('ext/x' -> 'ext_x')."""
+def header_module(name, modules=None):
+    """lunivect/<name>/... or lunivect/<name>.h -> module ('ext/x' -> 'ext_x' if declared, else 'ext')."""
     if name.startswith("ext/"):
-        return "ext_" + name.split("/", 1)[1].split(".", 1)[0]
+        sub = "ext_" + name.split("/", 1)[1].split(".", 1)[0]
+        if modules is not None and sub not in modules and "ext" in modules:
+            return "ext"
+        return sub
     return name.split("_", 1)[0]
 
 
-def owner_of(rel_parts):
+def owner_of(rel_parts, modules=None):
     """(module, subdir) for files whose module is defined by location, else (None, None)."""
     if len(rel_parts) >= 4 and rel_parts[0] == "src" and rel_parts[1] == "ext":
         return f"ext_{rel_parts[2]}", (rel_parts[3] if len(rel_parts) >= 5 else None)
@@ -229,7 +251,10 @@ def owner_of(rel_parts):
         return rel_parts[1], (rel_parts[2] if len(rel_parts) >= 4 else None)
     if len(rel_parts) >= 4 and rel_parts[0] == "include" and rel_parts[1] == "lunivect" and rel_parts[2] == "ext":
         name = rel_parts[3][:-2] if rel_parts[3].endswith(".h") else rel_parts[3]
-        return f"ext_{name}", None
+        sub = f"ext_{name}"
+        if modules is not None and sub not in modules and "ext" in modules:
+            return "ext", None
+        return sub, None
     if len(rel_parts) >= 3 and rel_parts[0] == "include" and rel_parts[1] == "lunivect":
         name = rel_parts[2]
         if len(rel_parts) == 3:
@@ -479,6 +504,178 @@ def check_doc_api_identifiers(rel_str, parts, lines, header_idents, errors):
                     )
 
 
+PARITY_STATUSES = {"implemented", "planned", "n/a", "gap"}
+PARITY_CODE_SPAN = re.compile(r"`([^`]+)`")
+PARITY_SYMBOL_IDENT = re.compile(r"^(?:lnv_[a-z0-9_]+|Lnv[A-Z][A-Za-z0-9_]*|LNV_[A-Z0-9_]+)$")
+PARITY_TASK_ID = re.compile(r"^T[0-9R][A-Z]*-[A-Z0-9-]+$")
+PARITY_TASK_ROW = re.compile(r"^\|\s*(T[0-9R][A-Z]*-[A-Z0-9-]+)\s*\|")
+PARITY_RFC_PATH = re.compile(r"^docs/rfc/[^\s`]+\.md$")
+
+
+def collect_task_ids(root):
+    tasks_md = root / "TASKS.md"
+    if not tasks_md.is_file():
+        return None
+    ids = set()
+    for line in tasks_md.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = PARITY_TASK_ROW.match(line)
+        if m:
+            ids.add(m.group(1))
+    return ids
+
+
+def check_parity_tables(root, header_idents, errors):
+    """Check 17: docs/status/parity/*.md rows cite real header symbols or TASKS.md IDs."""
+    parity_dir = root / "docs" / "status" / "parity"
+    if not parity_dir.is_dir():
+        return
+    task_ids = collect_task_ids(root)
+    for md_path in sorted(parity_dir.glob("*.md")):
+        rel_str = md_path.relative_to(root).as_posix()
+        lines = md_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        in_table = False
+        status_col = None
+        ref_col = None
+        note_col = None
+        for lineno, line in enumerate(lines, 1):
+            cells = _split_md_table_row(line)
+            if cells is None:
+                in_table = False
+                status_col = ref_col = note_col = None
+                continue
+            if all(re.match(r"^:?-{2,}:?$", c.strip()) for c in cells if c.strip()):
+                continue
+            if not in_table:
+                headers = [c.strip() for c in cells]
+                if "状态" in headers and "依据" in headers:
+                    in_table = True
+                    status_col = headers.index("状态")
+                    ref_col = headers.index("依据")
+                    note_col = headers.index("备注") if "备注" in headers else None
+                continue
+            if status_col >= len(cells) or ref_col >= len(cells):
+                errors.append(f"{rel_str}:{lineno}: malformed parity table row")
+                continue
+            status = cells[status_col].strip().strip("`")
+            ref_cell = cells[ref_col].strip()
+            note_cell = cells[note_col].strip() if (note_col is not None and note_col < len(cells)) else ""
+            if status not in PARITY_STATUSES:
+                errors.append(
+                    f"{rel_str}:{lineno}: invalid parity status '{status}' "
+                    f"(expected one of {sorted(PARITY_STATUSES)})"
+                )
+                continue
+            spans = [m.group(1).strip() for m in PARITY_CODE_SPAN.finditer(ref_cell)]
+            if status == "implemented":
+                syms = [s for s in spans if PARITY_SYMBOL_IDENT.match(s)]
+                if not syms:
+                    errors.append(
+                        f"{rel_str}:{lineno}: parity row 'implemented' must cite at least one "
+                        f"backticked symbol in include/lunivect/"
+                    )
+                elif header_idents is not None:
+                    for sym in syms:
+                        if sym not in header_idents:
+                            errors.append(
+                                f"{rel_str}:{lineno}: parity row 'implemented' cites unknown symbol "
+                                f"'{sym}' (not found in include/)"
+                            )
+            elif status == "planned":
+                tids = [s for s in spans if PARITY_TASK_ID.match(s)]
+                rfcs = [s for s in spans if PARITY_RFC_PATH.match(s)]
+                if not tids and not rfcs:
+                    errors.append(
+                        f"{rel_str}:{lineno}: parity row 'planned' must cite at least one "
+                        f"TASKS.md ID or docs/rfc/*.md path"
+                    )
+                if task_ids is not None:
+                    for tid in tids:
+                        if tid not in task_ids:
+                            errors.append(
+                                f"{rel_str}:{lineno}: parity row 'planned' cites unknown task '{tid}' "
+                                f"(not found in TASKS.md)"
+                            )
+                for rfc in rfcs:
+                    if not (root / rfc).is_file():
+                        errors.append(
+                            f"{rel_str}:{lineno}: parity row 'planned' cites missing RFC '{rfc}'"
+                        )
+            elif status == "n/a":
+                if not note_cell or note_cell in {"—", "-"}:
+                    errors.append(
+                        f"{rel_str}:{lineno}: parity row 'n/a' must provide a reason in '备注'"
+                    )
+            elif status == "gap" and task_ids is not None:
+                for tid in [s for s in spans if PARITY_TASK_ID.match(s)]:
+                    if tid not in task_ids:
+                        errors.append(
+                            f"{rel_str}:{lineno}: parity row 'gap' cites unknown task '{tid}' "
+                            f"(not found in TASKS.md)"
+                        )
+
+
+def check_stable_doc_tags(root, errors):
+    """Rule 17 (A22): every @stability stable LNV_API declaration carries @thread, @ownership, @return."""
+    inc_dir = root / "include" / "lunivect"
+    if not inc_dir.is_dir():
+        return
+    tools_docs = pathlib.Path(__file__).resolve().parents[1] / "docs"
+    if str(tools_docs) not in sys.path:
+        sys.path.insert(0, str(tools_docs))
+    import api_reference  # noqa: E402
+
+    for p in sorted(inc_dir.rglob("*.h")):
+        rel_p = p.relative_to(root).as_posix()
+        for it, eff_stab in api_reference.resolve_stability(api_reference.parse(p)):
+            if it[0] != "item" or eff_stab != "stable":
+                continue
+            _, name, code, comment = it
+            if "LNV_API" not in " ".join(code.split()).split() or not name:
+                continue
+            missing = [tag for tag in ("@thread", "@ownership", "@return") if tag not in comment]
+            if missing:
+                errors.append(
+                    f"{rel_p}: stable LNV_API '{name}' missing doc tag(s): {', '.join(missing)}"
+                )
+
+
+_DESC_STRUCT_RE = re.compile(r"\bstruct\s+(Lnv[A-Za-z0-9_]*Desc)\s*\{([^}]*)\}", re.S)
+_DESC_DEFAULT_ALLOWLIST = {"LnvWidgetClassDesc"}
+
+
+def _camel_to_snake_desc(name):
+    s = name.replace("D3D11", "D3d11").replace("D3D12", "D3d12").replace("Render2D", "Render2d")
+    s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", s)
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s)
+    return s.lower()
+
+
+def check_desc_defaults(root, errors):
+    """Rule 18 (47-dogfood #12b): every public versioned Lnv*Desc provides *_default() or *_init()."""
+    inc_dir = root / "include" / "lunivect"
+    if not inc_dir.is_dir():
+        return
+    headers = sorted(inc_dir.rglob("*.h"))
+    all_text = "\n".join(p.read_text(encoding="utf-8") for p in headers)
+    for p in headers:
+        rel_p = p.relative_to(root).as_posix()
+        txt = strip_c_comments(p.read_text(encoding="utf-8"))
+        seen_names = set()
+        for m in _DESC_STRUCT_RE.finditer(txt):
+            tname = m.group(1)
+            if tname in seen_names or tname in _DESC_DEFAULT_ALLOWLIST:
+                continue
+            seen_names.add(tname)
+            if not re.search(r"\buint32_t\s+size\s*;", m.group(2)):
+                continue
+            sn = _camel_to_snake_desc(tname)
+            if not re.search(rf"\b{sn}_(default|init)\s*\(", all_text):
+                errors.append(
+                    f"{rel_p}: versioned descriptor '{tname}' is missing inline helper "
+                    f"'{sn}_default(void)' (or '{sn}_init(void)')"
+                )
+
+
 # ---- all checks ------------------------------------------------------------------------------
 
 def run_checks(root, allow_missing_configs=False):
@@ -547,7 +744,7 @@ def run_checks(root, allow_missing_configs=False):
                     if matches and not all(TODO_OK.match(line, m.start()) for m in matches):
                         errors.append(f"{rel(path)}:{lineno}: TODO/FIXME without task id, use TODO(T<phase>-<AREA>-<n>)")
 
-        owner, subdir = owner_of(parts)
+        owner, subdir = owner_of(parts, modules)
         bridge_name = None
         if len(parts) == 3 and parts[0] == "include" and parts[1] == "lunivect":
             stem = parts[2][:-2] if parts[2].endswith(".h") else parts[2]
@@ -615,7 +812,7 @@ def run_checks(root, allow_missing_configs=False):
                                 errors.append(f"{rel(path)}:{lineno}: module {where} must not use bridge {raw_inc} "
                                               f"(requires {', '.join(missing)})")
                             continue
-                        dep = header_module(raw_inc)
+                        dep = header_module(raw_inc, modules)
                         if dep in SHARED_HEADERS:
                             continue
                         if dep not in modules:
@@ -628,6 +825,11 @@ def run_checks(root, allow_missing_configs=False):
     check_generated(root, errors, allow_missing=allow_missing_configs)
     check_fuzz_ci(root, errors, allow_missing=allow_missing_configs)
     check_fuzz_preset(root, errors, allow_missing=allow_missing_configs)
+    check_parity_tables(root, header_idents, errors)
+
+
+    check_stable_doc_tags(root, errors)
+    check_desc_defaults(root, errors)
     errors.extend(not_implemented.check(root))
     errors.extend(check_abi.check_repo_abi(root, allow_missing_baseline=allow_missing_configs))
     errors.extend(known_issues.check_repo_known_issues(root, allow_missing=allow_missing_configs))

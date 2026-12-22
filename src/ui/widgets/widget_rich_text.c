@@ -120,22 +120,6 @@ static const LnvWrtSpan_ *lnv_wrt_span_by_link_sub_(const LnvUiRichTextState_ *s
     return NULL;
 }
 
-static size_t lnv_wrt_prev_cp_(const char *buf, size_t off)
-{
-    if (off == 0u) return 0u;
-    --off;
-    while (off > 0u && (((uint8_t)buf[off]) & 0xC0u) == 0x80u) --off;
-    return off;
-}
-
-static size_t lnv_wrt_next_cp_(const char *buf, size_t len, size_t off)
-{
-    if (off >= len) return len;
-    ++off;
-    while (off < len && (((uint8_t)buf[off]) & 0xC0u) == 0x80u) ++off;
-    return off;
-}
-
 static uint64_t lnv_wrt_style_hash_(const LnvTextStyle *s)
 {
     uint32_t fbits = 0u;
@@ -683,12 +667,12 @@ static bool lnv_wrt_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         }
         if (sel_en && (mods & LNV_MOD_SHIFT) != 0u) {
             if (k == LNV_KEY_LEFT) {
-                uint32_t nxt = (uint32_t)lnv_wrt_prev_cp_(st->plain_text, st->sel_caret);
+                uint32_t nxt = (uint32_t)lnv_text_prev_grapheme(st->plain_text, st->plain_len, st->sel_caret);
                 lnv_wrt_set_selection_(self->ui, self->node, st, st->sel_anchor, nxt);
                 return true;
             }
             if (k == LNV_KEY_RIGHT) {
-                uint32_t nxt = (uint32_t)lnv_wrt_next_cp_(st->plain_text, st->plain_len, st->sel_caret);
+                uint32_t nxt = (uint32_t)lnv_text_next_grapheme(st->plain_text, st->plain_len, st->sel_caret);
                 lnv_wrt_set_selection_(self->ui, self->node, st, st->sel_anchor, nxt);
                 return true;
             }
@@ -752,7 +736,22 @@ static LnvResult lnv_wrt_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     LnvRect cr;
     LnvTextLayout *layout;
     if (st == NULL || n == NULL || io_info == NULL) return LNV_ERR_STALE_HANDLE;
-    if (sub_id == 0u) return LNV_OK;
+    if (sub_id == 0u) {
+        if (lnv_wrt_selectable_(self->ui, n)) {
+            uint32_t s0 = st->sel_anchor < st->sel_caret ? st->sel_anchor : st->sel_caret;
+            uint32_t s1 = st->sel_anchor > st->sel_caret ? st->sel_anchor : st->sel_caret;
+            if (s0 > st->plain_len) s0 = (uint32_t)st->plain_len;
+            if (s1 > st->plain_len) s1 = (uint32_t)st->plain_len;
+            io_info->text_sel_start = s0;
+            io_info->text_sel_end = s1;
+            io_info->has_text_selection = true;
+        } else {
+            io_info->text_sel_start = 0u;
+            io_info->text_sel_end = 0u;
+            io_info->has_text_selection = false;
+        }
+        return LNV_OK;
+    }
     sp = lnv_wrt_span_by_link_sub_(st, sub_id);
     if (sp == NULL) return LNV_ERR_NOT_FOUND;
 
@@ -961,7 +960,7 @@ LnvResult lnv_rich_text_set_spans(LnvUi *ui, LnvNode node, const LnvRichTextSpan
 
             new_spans[i].text = (char *)lnv_alloc(ui->alloc, (size_t)spans[i].text_len + 1u, 1u);
             if (new_spans[i].text == NULL) {
-                lnv_wrt_free_spans_(ui->alloc, new_spans, i);
+                lnv_wrt_free_spans_(ui->alloc, new_spans, count);
                 lnv_free(ui->alloc, new_plain, new_plain_cap, 1u);
                 return LNV_ERR_OUT_OF_MEMORY;
             }
@@ -1015,19 +1014,33 @@ LnvResult lnv_rich_text_get_plain_text(const LnvUi *ui, LnvNode node,
                                        char *out_buf, size_t buf_cap, size_t *out_len)
 {
     LnvUiRichTextState_ *st = NULL;
+    size_t copy_len;
+    bool truncated = false;
     LnvResult r;
+    if (out_len != NULL) *out_len = 0u;
+    if (out_buf == NULL && buf_cap > 0u) return LNV_ERR_INVALID_ARGUMENT;
     if (out_len == NULL) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_wrt_resolve_(ui, node, &st, NULL);
     if (r != LNV_OK) return r;
-    *out_len = st->plain_len;
-    if (out_buf == NULL || buf_cap < st->plain_len + 1u) {
+    if (out_buf == NULL || buf_cap == 0u) {
         return LNV_ERR_LIMIT_EXCEEDED;
     }
-    if (st->plain_len > 0u && st->plain_text != NULL) {
-        memcpy(out_buf, st->plain_text, st->plain_len);
+    copy_len = st->plain_len;
+    if (copy_len > buf_cap - 1u) {
+        copy_len = buf_cap - 1u;
+        if (st->plain_text != NULL) {
+            while (copy_len > 0u && (((unsigned char)st->plain_text[copy_len]) & 0xC0u) == 0x80u) {
+                copy_len--;
+            }
+        }
+        truncated = true;
     }
-    out_buf[st->plain_len] = '\0';
-    return LNV_OK;
+    if (copy_len > 0u && st->plain_text != NULL) {
+        memcpy(out_buf, st->plain_text, copy_len);
+    }
+    out_buf[copy_len] = '\0';
+    *out_len = copy_len;
+    return truncated ? LNV_ERR_LIMIT_EXCEEDED : LNV_OK;
 }
 
 /* ==== Registration =========================================================================== */

@@ -363,6 +363,37 @@ LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const ch
 {
     LnvQueuedEvent_ q;
     uint32_t i;
+    if (ev->window_id != 0u &&
+        (ev->type == LNV_EVENT_POINTER_DOWN || ev->type == LNV_EVENT_POINTER_MOVE ||
+         ev->type == LNV_EVENT_POINTER_UP || ev->type == LNV_EVENT_POINTER_CANCEL)) {
+        LnvPlatformWindow *pw = lnv_platform_find_window_(p, ev->window_id);
+        if (pw != NULL) {
+            uint32_t btn = ev->u.pointer.button;
+            uint32_t bit = (btn >= 1u && btn <= 32u) ? LNV_BUTTON_MASK(btn) : 0u;
+            if (ev->type == LNV_EVENT_POINTER_DOWN) {
+                pw->drag_suppressed_buttons &= ~bit;
+                pw->pointer_buttons_down |= bit;
+                pw->last_pointer_id = ev->u.pointer.pointer_id;
+                pw->last_pointer_type = ev->u.pointer.pointer_type;
+                pw->last_pointer_x = ev->u.pointer.x;
+                pw->last_pointer_y = ev->u.pointer.y;
+            } else if (ev->type == LNV_EVENT_POINTER_MOVE) {
+                pw->last_pointer_id = ev->u.pointer.pointer_id;
+                pw->last_pointer_type = ev->u.pointer.pointer_type;
+                pw->last_pointer_x = ev->u.pointer.x;
+                pw->last_pointer_y = ev->u.pointer.y;
+            } else if (ev->type == LNV_EVENT_POINTER_UP) {
+                pw->pointer_buttons_down &= ~bit;
+                if (bit != 0u && (pw->drag_suppressed_buttons & bit) != 0u) {
+                    /* Drop every stale release (SDL- or OS-synthesized) until the next POINTER_DOWN. */
+                    return LNV_OK;
+                }
+            } else { /* LNV_EVENT_POINTER_CANCEL */
+                if (bit != 0u) pw->pointer_buttons_down &= ~bit;
+                else pw->pointer_buttons_down = 0u;
+            }
+        }
+    }
     memset(&q, 0, sizeof(q));
     q.event = *ev;
     if (q.event.timestamp_ns == 0) q.event.timestamp_ns = lnv_platform_now_ns_(p);
@@ -373,6 +404,12 @@ LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const ch
         q.ime_epoch = (tw != NULL && tw->text_input_active && tw->id == p->active_text_input_window_id)
                           ? tw->text_input_epoch
                           : 0ull;
+    }
+    if (q.event.type == LNV_EVENT_APP_MENU_ACTIVATED) {
+        uint32_t twid = q.event.u.app_menu.target_window_id;
+        LnvPlatformWindow *tw = twid != 0u ? lnv_platform_find_window_(p, twid) : NULL;
+        q.has_app_menu_focus_gen = true;
+        q.app_menu_focus_gen = tw != NULL ? tw->focus_edit_gen : 0ull;
     }
     q.str_offset = p->pool.count;
     q.str_count = count;
@@ -420,6 +457,16 @@ static bool lnv_platform_deliver_strings_(LnvPlatform *p, const LnvQueuedEvent_ 
             ev->u.dialog.paths = (const char *const *)p->delivered_ptrs.data;
             ev->u.dialog.path_count = q->str_count;
             break;
+        case LNV_EVENT_OPEN_FILES: {
+            const char *const *ptrs = (const char *const *)p->delivered_ptrs.data;
+            if (q->str_count >= 2u) {
+                ev->u.open_files.working_dir = (ptrs[0][0] != '\0') ? ptrs[0] : NULL;
+                ev->u.open_files.activation_token = (ptrs[1][0] != '\0') ? ptrs[1] : NULL;
+                ev->u.open_files.count = q->str_count - 2u;
+                ev->u.open_files.paths = (ev->u.open_files.count > 0u) ? (ptrs + 2) : NULL;
+            }
+            break;
+        }
         default: break;
         }
     }
@@ -469,6 +516,8 @@ static void lnv_platform_apply_window_event_(LnvPlatform *p, const LnvEvent *ev)
             lnv_platform_reap_deferred_windows_(p);
         }
     } else if (ev->type == LNV_EVENT_WINDOW_FOCUS_LOST) {
+        w->focus_edit_gen++;
+        if (p->focused_window_id == w->id) p->focused_window_id = 0u;
         /* Commit cutoff (RFC-0026 §2.3 #2): close A's IME session upon FOCUS_LOST delivery
          * without re-entrantly pumping OS events. */
         if (w->text_input_active || p->active_text_input_window_id == w->id) {
@@ -476,6 +525,8 @@ static void lnv_platform_apply_window_event_(LnvPlatform *p, const LnvEvent *ev)
             lnv_platform_reap_deferred_windows_(p);
         }
     } else if (ev->type == LNV_EVENT_WINDOW_FOCUS_GAINED) {
+        w->focus_edit_gen++;
+        p->focused_window_id = w->id;
         /* If another window still owns the active IME session (e.g. out-of-order WM focus events),
          * close the old window's session immediately at cutoff. */
         if (p->active_text_input_window_id != 0u && p->active_text_input_window_id != w->id) {
@@ -508,6 +559,14 @@ static bool lnv_platform_pop_(LnvPlatform *p, LnvEvent *out)
                 continue;
             }
         }
+        if (q->event.type == LNV_EVENT_APP_MENU_ACTIVATED) {
+            if (!lnv_platform_app_menu_accept_event_(p, &q->event)) continue;
+            p->has_last_app_menu_focus_gen = q->has_app_menu_focus_gen;
+            p->last_app_menu_focus_gen = q->app_menu_focus_gen;
+        } else {
+            p->has_last_app_menu_focus_gen = false;
+            p->last_app_menu_focus_gen = 0ull;
+        }
         *out = q->event;
         if (!lnv_platform_deliver_strings_(p, q, out)) {
             (void)lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "platform: out of memory delivering an event; it was dropped");
@@ -518,6 +577,30 @@ static bool lnv_platform_pop_(LnvPlatform *p, LnvEvent *out)
             lnv_vec_clear(&p->queue);
             lnv_vec_clear(&p->pool);
             p->head = 0;
+        } else if (p->head >= 64u && p->head * 2u >= p->queue.count) {
+            /* Compact partially consumed queues so alternating push/pop never grows unbounded (41#4). */
+            size_t rem = p->queue.count - p->head;
+            size_t min_off = p->pool.count;
+            size_t idx;
+            LnvQueuedEvent_ *base = (LnvQueuedEvent_ *)p->queue.data;
+            for (idx = p->head; idx < p->queue.count; ++idx) {
+                if (base[idx].str_count > 0u && base[idx].str_offset < min_off) {
+                    min_off = base[idx].str_offset;
+                }
+            }
+            if (min_off >= p->pool.count) {
+                lnv_vec_clear(&p->pool);
+            } else if (min_off > 0u) {
+                size_t keep_bytes = p->pool.count - min_off;
+                memmove(p->pool.data, (const char *)p->pool.data + min_off, keep_bytes);
+                p->pool.count = keep_bytes;
+                for (idx = p->head; idx < p->queue.count; ++idx) {
+                    if (base[idx].str_count > 0u) base[idx].str_offset -= min_off;
+                }
+            }
+            memmove(base, base + p->head, rem * sizeof(LnvQueuedEvent_));
+            p->queue.count = rem;
+            p->head = 0u;
         }
         return true;
     }
@@ -674,6 +757,12 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
         if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, set_text_input_ex)) {
             p->host.set_text_input_ex = d.host->set_text_input_ex;
         }
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, set_app_menu)) {
+            p->host.set_app_menu = d.host->set_app_menu;
+        }
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, set_app_menu_item_state)) {
+            p->host.set_app_menu_item_state = d.host->set_app_menu_item_state;
+        }
         p->has_host = true;
     }
     lnv_vec_init(&p->queue, a, sizeof(LnvQueuedEvent_), LNV_ALIGNOF(LnvQueuedEvent_));
@@ -738,9 +827,18 @@ void lnv_platform_destroy(LnvPlatform *platform)
     lnv_platform_reap_deferred_windows_(platform);
     ctx = platform->ctx;
     a = platform->allocator;
+    if (platform->attached_si != NULL) {
+        lnv_si_clear_attached_platform_(platform->attached_si, platform);
+        platform->attached_si = NULL;
+    }
+    if (platform->keep_awake != LNV_KEEP_AWAKE_OFF && platform->be != NULL && platform->be->set_keep_awake != NULL) {
+        (void)platform->be->set_keep_awake(platform, LNV_KEEP_AWAKE_OFF);
+        platform->keep_awake = LNV_KEEP_AWAKE_OFF;
+    }
     lnv_platform_drag_on_destroy_(platform);
     lnv_platform_raw_input_disable(platform);
     lnv_platform_destroy_all_trays_(platform);
+    lnv_platform_app_menu_free_(platform);
     while (platform->windows != NULL) {
         LNV_LOG_ERRORF(ctx, "platform", "leak: window %u '%s' was not destroyed before its platform", (unsigned)platform->windows->id,
                        platform->windows->title);
@@ -807,6 +905,9 @@ bool lnv_platform_poll_event(LnvPlatform *platform, LnvEvent *out)
                                  "lnv_platform_poll_event: called re-entrantly from host callback");
         return false;
     }
+    if (platform->attached_si != NULL) {
+        lnv_si_drain_to_platform_(platform->attached_si, platform);
+    }
     if (lnv_platform_pop_(platform, out)) return true;
     if (platform->in_live || platform->in_drag_modal) return false;   /* inside a modal loop: no nested pump */
     platform->be->pump(platform, 0);
@@ -825,6 +926,9 @@ bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent
                                  "lnv_platform_wait_event: called re-entrantly from host callback");
         return false;
     }
+    if (platform->attached_si != NULL) {
+        lnv_si_drain_to_platform_(platform->attached_si, platform);
+    }
     if (lnv_platform_pop_(platform, out)) return true;
     if (platform->in_live || platform->in_drag_modal) return false;   /* inside a modal loop: no nested pump, no waiting */
     deadline = timeout_ns > 0 ? lnv_platform_deadline_(lnv_time_now_ns(), timeout_ns) : 0;
@@ -836,6 +940,9 @@ bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent
             if (left < 0) left = 0;
         }
         platform->be->pump(platform, left);
+        if (platform->attached_si != NULL) {
+            lnv_si_drain_to_platform_(platform->attached_si, platform);
+        }
         if (lnv_platform_pop_(platform, out)) {
             platform->woken = false;
             return true;
@@ -873,6 +980,39 @@ void lnv_platform_live_resize_(LnvPlatform *p, LnvPlatformWindow *w)
     p->in_live = false;
 }
 
+uint32_t lnv_platform_focused_window_id_(const LnvPlatform *p)
+{
+    return p != NULL ? p->focused_window_id : 0u;
+}
+
+void lnv_platform_window_bump_focus_edit_gen_(LnvPlatformWindow *window)
+{
+    if (window != NULL) window->focus_edit_gen++;
+}
+
+uint64_t lnv_platform_window_focus_edit_gen_(const LnvPlatformWindow *window)
+{
+    return window != NULL ? window->focus_edit_gen : 0ull;
+}
+
+bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t *out_gen)
+{
+    if (platform == NULL || !platform->has_last_app_menu_focus_gen) return false;
+    if (out_gen != NULL) *out_gen = platform->last_app_menu_focus_gen;
+    return true;
+}
+
+bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform)
+{
+    if (platform == NULL || platform->be == NULL || platform->be->window_set_text_input_ex == NULL) {
+        return false;
+    }
+    if (strcmp(platform->be->name, "host") == 0) {
+        return platform->host.set_text_input_ex != NULL;
+    }
+    return true;
+}
+
 LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event)
 {
     static const char fn[] = "lnv_platform_push_event";
@@ -892,6 +1032,34 @@ LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event)
                                       "%s: DRAG_OUT_COMPLETE must have window_id == 0", fn);
         }
         if (!lnv_platform_drag_note_host_complete_(platform, event)) return LNV_OK;
+    }
+    if (event->type == LNV_EVENT_APP_MENU_ACTIVATED && event->window_id != 0u) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: APP_MENU_ACTIVATED must have window_id == 0", fn);
+    }
+    if (event->type == LNV_EVENT_OPEN_FILES) {
+        const char *of_strings[LNV_SINGLE_INSTANCE_MAX_ARGC + 2u];
+        uint32_t of_count = 0u, oi;
+        if (event->window_id != 0u) {
+            return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: OPEN_FILES must have window_id == 0", fn);
+        }
+        if (event->u.open_files.count > LNV_SINGLE_INSTANCE_MAX_ARGC) {
+            return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
+                                      "%s: OPEN_FILES count %u exceeds %u", fn,
+                                      (unsigned)event->u.open_files.count,
+                                      (unsigned)LNV_SINGLE_INSTANCE_MAX_ARGC);
+        }
+        if (event->u.open_files.count > 0u && event->u.open_files.paths == NULL) {
+            return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: OPEN_FILES paths is NULL with count > 0", fn);
+        }
+        of_strings[of_count++] = event->u.open_files.working_dir != NULL ? event->u.open_files.working_dir : "";
+        of_strings[of_count++] = event->u.open_files.activation_token != NULL ? event->u.open_files.activation_token : "";
+        for (oi = 0u; oi < event->u.open_files.count; ++oi) {
+            of_strings[of_count++] = event->u.open_files.paths[oi] != NULL ? event->u.open_files.paths[oi] : "";
+        }
+        return lnv_platform_queue_event_(platform, event, of_strings, of_count);
     }
     if (event->window_id != 0 && lnv_platform_find_window_(platform, event->window_id) == NULL) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: no window %u", fn, (unsigned)event->window_id);
@@ -954,7 +1122,7 @@ LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWin
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: size %dx%d must be 1..65536 in each dimension", fn,
                                   (int)d.width, (int)d.height);
     }
-    if (d.flags & ~(uint32_t)0x1FFu) {
+    if (d.flags & ~(uint32_t)0x7FFu) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: unknown flags 0x%x", fn, (unsigned)d.flags);
     }
     if (!(d.host_scale >= 0.0f) || d.host_scale > 16.0f) {
@@ -996,8 +1164,11 @@ LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWin
     w->parent = d.parent;
     w->always_on_top = (d.flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) != 0u;
     w->modal = (d.flags & LNV_PLATFORM_WINDOW_MODAL) != 0u;
+    w->click_through = false;
+    w->opacity = 1.0f;
     w->scale = 1.0f;
     w->insets = lnv_window_insets_default();
+    w->focus_edit_gen = 1ull;
     lnv_platform_copy_cstr_(w->title, sizeof(w->title), d.title);
     do {   /* ids are non-zero and unique among live/deferred windows */
         w->id = platform->next_window_id++;
@@ -1023,6 +1194,7 @@ void lnv_platform_window_destroy(LnvPlatformWindow *window)
     if (lnv_platform_enter_(p, "lnv_platform_window_destroy") != LNV_OK) return;
     if (window->deferred_destroy) return;
     wid = window->id;
+    if (p->focused_window_id == wid) p->focused_window_id = 0u;
     lnv_platform_drag_on_window_destroy_(p, wid);
     if (p->host_cb_depth > 0u) {
         /* Defer actual unlink/free until the active host callback unwinds (KI-182 / KI-404). */
@@ -1087,7 +1259,13 @@ float lnv_platform_window_content_scale(const LnvPlatformWindow *window)
 
 LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, LnvNativeSurface *out_surface)
 {
+    LnvResult r;
     LNV_VERIFY_ARG(window != NULL && out_surface != NULL);
+    r = lnv_platform_enter_(window->platform, "lnv_platform_window_native_surface");
+    if (r != LNV_OK) {
+        memset(out_surface, 0, sizeof(*out_surface));
+        return r;
+    }
     if (window->native_lost || window->deferred_destroy) {
         memset(out_surface, 0, sizeof(*out_surface));
         return lnv_platform_check_window_live_(window, "lnv_platform_window_native_surface");
@@ -1179,7 +1357,12 @@ LnvResult lnv_platform_window_set_title(LnvPlatformWindow *window, const char *t
 
 LnvResult lnv_platform_window_set_size(LnvPlatformWindow *window, int32_t width, int32_t height)
 {
+    LnvResult r;
     LNV_VERIFY_ARG(window != NULL);
+    r = lnv_platform_enter_(window->platform, "lnv_platform_window_set_size");
+    if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, "lnv_platform_window_set_size");
+    if (r != LNV_OK) return r;
     if (width <= 0 || height <= 0 || width > 65536 || height > 65536) {
         return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT, "lnv_platform_window_set_size: %dx%d is not 1..65536",
                                   (int)width, (int)height);
@@ -1468,6 +1651,8 @@ LnvResult lnv_platform_window_get_insets(const LnvPlatformWindow *window, LnvWin
     LNV_VERIFY_ARG(window != NULL && out_insets != NULL);
     r = lnv_platform_enter_(window->platform, fn);
     if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, fn);
+    if (r != LNV_OK) return r;
     if (out_insets->size < (uint32_t)sizeof(uint32_t)) {
         return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT,
                                   "%s: out_insets->size %u is too small", fn, (unsigned)out_insets->size);
@@ -1480,7 +1665,7 @@ LnvResult lnv_platform_window_get_insets(const LnvPlatformWindow *window, LnvWin
         full = window->insets;
     }
     copy_n = out_insets->size < (uint32_t)sizeof(full) ? out_insets->size : sizeof(full);
-    full.size = out_insets->size;
+    full.size = (uint32_t)copy_n;
     memcpy(out_insets, &full, copy_n);
     return LNV_OK;
 }
@@ -1508,6 +1693,70 @@ LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window, LnvHapti
     }
     LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_trigger_haptic",
                             window_trigger_haptic, kind);
+}
+
+LnvResult lnv_platform_window_set_back_intercept(LnvPlatformWindow *window, bool intercept)
+{
+    LNV_VERIFY_ARG(window != NULL);
+    LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_back_intercept",
+                            window_set_back_intercept, intercept);
+}
+
+LnvResult lnv_platform_window_raise(LnvPlatform *platform,
+                                    LnvPlatformWindow *window,
+                                    const char *activation_token)
+{
+    static const char fn[] = "lnv_platform_window_raise";
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL && window != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (window->platform != platform || window->native_lost || window->deferred_destroy) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: invalid window", fn);
+    }
+    if (activation_token != NULL) {
+        size_t i = 0u;
+        while (i <= LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES && activation_token[i] != '\0') {
+            unsigned char c = (unsigned char)activation_token[i];
+            if (c < 0x20u || c == 0x7Fu) {
+                return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                          "%s: activation_token contains control character", fn);
+            }
+            i++;
+        }
+        if (i > LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES) {
+            return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
+                                      "%s: activation_token exceeds %u bytes", fn,
+                                      (unsigned)LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES);
+        }
+    }
+    if (platform->be == NULL || platform->be->window_raise == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
+                                  "%s: not supported by the %s backend", fn, platform->be->name);
+    }
+    return platform->be->window_raise(platform, window, activation_token);
+}
+
+LnvResult lnv_platform_set_keep_awake(LnvPlatform *platform, LnvKeepAwake kind)
+{
+    static const char fn[] = "lnv_platform_set_keep_awake";
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (kind > LNV_KEEP_AWAKE_SYSTEM) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: unknown keep-awake kind %u", fn, (unsigned)kind);
+    }
+    if (platform->be == NULL || platform->be->set_keep_awake == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
+                                  "%s: not supported by the %s backend", fn, platform->be->name);
+    }
+    r = platform->be->set_keep_awake(platform, kind);
+    if (r == LNV_OK) {
+        platform->keep_awake = kind;
+    }
+    return r;
 }
 
 LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor)
@@ -1699,6 +1948,58 @@ LnvResult lnv_platform_window_set_always_on_top(LnvPlatformWindow *window, bool 
     }
     r = window->platform->be->window_set_always_on_top(window->platform, window, on_top);
     if (r == LNV_OK) window->always_on_top = on_top;
+    return r;
+}
+
+LnvResult lnv_platform_window_set_click_through(LnvPlatform *platform,
+                                                LnvPlatformWindow *window,
+                                                bool enabled)
+{
+    static const char fn[] = "lnv_platform_window_set_click_through";
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL && window != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (window->platform != platform) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: window belongs to another platform", fn);
+    }
+    r = lnv_platform_check_window_live_(window, fn);
+    if (r != LNV_OK) return r;
+    if (platform->be == NULL || platform->be->window_set_click_through == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
+                                  "%s: not supported by the %s backend", fn, platform->be->name);
+    }
+    r = platform->be->window_set_click_through(platform, window, enabled);
+    if (r == LNV_OK) window->click_through = enabled;
+    return r;
+}
+
+LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
+                                          LnvPlatformWindow *window,
+                                          float opacity)
+{
+    static const char fn[] = "lnv_platform_window_set_opacity";
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL && window != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (window->platform != platform) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: window belongs to another platform", fn);
+    }
+    r = lnv_platform_check_window_live_(window, fn);
+    if (r != LNV_OK) return r;
+    if (!isfinite(opacity) || opacity < 0.0f || opacity > 1.0f) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: opacity %.6g must be finite and in [0, 1]", fn, (double)opacity);
+    }
+    if (platform->be == NULL || platform->be->window_set_opacity == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
+                                  "%s: not supported by the %s backend", fn, platform->be->name);
+    }
+    r = platform->be->window_set_opacity(platform, window, opacity);
+    if (r == LNV_OK) window->opacity = opacity;
     return r;
 }
 
@@ -2492,19 +2793,12 @@ LnvResult lnv_platform_open_url(LnvPlatform *platform, const char *url)
 
 /* ==== Preferred Locales & Default Text Direction (RFC-0026 §6.1) ============================== */
 
-static void lnv_platform_strbuf_rollback_(LnvStrBuf *sb, size_t orig_len)
-{
-    if (sb == NULL) return;
-    sb->len = orig_len;
-    if (sb->data != NULL && orig_len < sb->capacity) sb->data[orig_len] = '\0';
-}
-
 LnvResult lnv_platform_preferred_locales(LnvPlatform *platform,
                                          LnvStrBuf *out_nul_separated,
                                          uint32_t *out_count)
 {
     static const char fn[] = "lnv_platform_preferred_locales";
-    size_t orig_len;
+    LnvStrBuf tmp;
     size_t appended;
     uint32_t count = 0u;
     LnvResult r;
@@ -2520,29 +2814,42 @@ LnvResult lnv_platform_preferred_locales(LnvPlatform *platform,
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
                                   "%s: not supported by the %s backend", fn, platform->be->name);
     }
-    orig_len = out_nul_separated->len;
-    r = platform->be->preferred_locales(platform, out_nul_separated, &count);
+    /* Pass a scratch buffer seeded with existing length so a buggy host callback cannot corrupt
+     * the caller's LnvStrBuf (41#20) while preserving shrink detection (`tmp.len < orig_len`). */
+    lnv_strbuf_init(&tmp, platform->allocator);
+    if (out_nul_separated->len > 0u) {
+        if (out_nul_separated->data == NULL ||
+            lnv_strbuf_append(&tmp, lnv_str_make(out_nul_separated->data, out_nul_separated->len)) != LNV_OK) {
+            lnv_strbuf_destroy(&tmp);
+            return lnv_platform_fail_(platform, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+        }
+    }
+    r = platform->be->preferred_locales(platform, &tmp, &count);
     if (r != LNV_OK) {
-        lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+        lnv_strbuf_destroy(&tmp);
         return r;
     }
-    if (out_nul_separated->len < orig_len) {
-        lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+    if (tmp.len > tmp.capacity || (tmp.len > 0u && tmp.data == NULL)) {
+        lnv_strbuf_destroy(&tmp);
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_DATA, "%s: backend corrupted output buffer", fn);
+    }
+    if (tmp.len < out_nul_separated->len) {
+        lnv_strbuf_destroy(&tmp);
         return lnv_platform_fail_(platform, LNV_ERR_IO, "%s: backend shrank output buffer", fn);
     }
-    appended = out_nul_separated->len - orig_len;
+    appended = tmp.len - out_nul_separated->len;
     if (appended > (size_t)LNV_LOCALE_MAX_BYTES) {
-        lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+        lnv_strbuf_destroy(&tmp);
         return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
                                   "%s: locale list (%zu bytes) exceeds %u byte limit", fn, appended,
                                   (unsigned)LNV_LOCALE_MAX_BYTES);
     }
     if (appended > 0u) {
-        const char *base = out_nul_separated->data + orig_len;
+        const char *base = tmp.data + out_nul_separated->len;
         size_t pos = 0u;
         uint32_t actual = 0u;
         if (base[appended - 1u] != '\0') {
-            lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+            lnv_strbuf_destroy(&tmp);
             return lnv_platform_fail_(platform, LNV_ERR_INVALID_DATA,
                                       "%s: locale list is not NUL-terminated", fn);
         }
@@ -2550,13 +2857,13 @@ LnvResult lnv_platform_preferred_locales(LnvPlatform *platform,
             size_t tag_start = pos;
             while (pos < appended && base[pos] != '\0') pos++;
             if (pos == tag_start || (pos - tag_start) >= (size_t)LNV_LOCALE_TAG_MAX_LEN) {
-                lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+                lnv_strbuf_destroy(&tmp);
                 return lnv_platform_fail_(platform, LNV_ERR_INVALID_DATA,
                                           "%s: locale list contains empty or oversized tag", fn);
             }
             actual++;
             if (actual > LNV_LOCALE_MAX_TAGS) {
-                lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+                lnv_strbuf_destroy(&tmp);
                 return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
                                           "%s: locale list exceeds %u tag limit", fn,
                                           (unsigned)LNV_LOCALE_MAX_TAGS);
@@ -2564,9 +2871,14 @@ LnvResult lnv_platform_preferred_locales(LnvPlatform *platform,
             pos++;
         }
         count = actual;
+        if (lnv_strbuf_append(out_nul_separated, lnv_str_make(base, appended)) != LNV_OK) {
+            lnv_strbuf_destroy(&tmp);
+            return lnv_platform_fail_(platform, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+        }
     } else {
         count = 0u;
     }
+    lnv_strbuf_destroy(&tmp);
     if (out_count != NULL) *out_count = count;
     return LNV_OK;
 }

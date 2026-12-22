@@ -607,10 +607,16 @@ LnvResult lnv_theme_create_builtin(LnvContext *ctx, LnvBuiltinTheme which, const
     LNV_VERIFY_ARG(ctx != NULL && out_theme != NULL);
     *out_theme = NULL;
     if (options != NULL) {
-        if (options->size < sizeof(LnvBuiltinThemeOptions) || options->density > LNV_DENSITY_COMFORTABLE) {
+        size_t copy_n;
+        if (options->size < sizeof(opts)) {
             return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_theme_create_builtin: invalid options");
         }
-        opts = *options;
+        copy_n = options->size < sizeof(opts) ? options->size : sizeof(opts);
+        memcpy(&opts, options, copy_n);
+        opts.size = (uint32_t)sizeof(opts);
+        if (opts.density > LNV_DENSITY_COMFORTABLE) {
+            return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_theme_create_builtin: invalid options");
+        }
     }
 
     for (i = 0u; i < lnv_meta_builtin_theme_count_; ++i) {

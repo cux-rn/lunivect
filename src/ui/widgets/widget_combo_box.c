@@ -712,8 +712,12 @@ static void lnv_wcb_revert_escape_(LnvUi *ui, LnvNode cnode, LnvUiComboBoxState_
     int32_t rev_idx = use_pre_open ? st->pre_open_index : st->pre_edit_index;
     const char *rev_txt = use_pre_open ? st->pre_open_text : st->pre_edit_text;
     size_t rev_len = use_pre_open ? st->pre_open_text_len : st->pre_edit_text_len;
+    uint32_t total = lnv_wcb_total_count_(st);
     bool editable;
     if (cn == NULL || st == NULL) return;
+    if (rev_idx < -1 || (rev_idx >= 0 && (uint32_t)rev_idx >= total)) {
+        rev_idx = -1;
+    }
     editable = lnv_wcb_is_editable_(ui, cn);
 
     st->user_edited_text = false;
@@ -1483,11 +1487,11 @@ static LnvResult lnv_wcb_delegate_create_(LnvUi *ui, uint32_t view_type, void *u
     (void)lnv_node_set_int(ui, txt, LNV_PROP_MAX_LINES, 1);
     memset(&ev, 0, sizeof(ev));
     ev.type = LNV_VALUE_ENUM;
-    ev.u.bits = 1u; /* ellipsis */
+    ev.u.bits = LNV_TEXT_OVERFLOW_ELLIPSIS;
     (void)lnv_node_set(ui, txt, LNV_PROP_TEXT_OVERFLOW, &ev);
     memset(&ev, 0, sizeof(ev));
     ev.type = LNV_VALUE_ENUM;
-    ev.u.bits = 1u; /* center */
+    ev.u.bits = LNV_PROP_V_ALIGN_CENTER;
     (void)lnv_node_set(ui, txt, LNV_PROP_V_ALIGN, &ev);
 
     r = lnv_node_append(ui, panel, txt);
@@ -1683,8 +1687,9 @@ static LnvResult lnv_wcb_ensure_popup_(LnvUi *ui, LnvNode node, LnvUiComboBoxSta
 
     memset(&ev, 0, sizeof(ev));
     ev.type = LNV_VALUE_ENUM;
-    ev.u.bits = 1u; /* center */
+    ev.u.bits = LNV_TEXT_ALIGN_CENTER;
     (void)lnv_node_set(ui, st->empty_node, LNV_PROP_TEXT_ALIGN, &ev);
+    ev.u.bits = LNV_PROP_V_ALIGN_START;
     (void)lnv_node_set(ui, st->empty_node, LNV_PROP_V_ALIGN, &ev);
     (void)lnv_node_set_string(ui, st->empty_node, LNV_PROP_TEXT,
                               lnv_ui_get_builtin_str_(ui, LNV_UI_STR_COMBO_EMPTY));
@@ -1761,6 +1766,8 @@ static void lnv_wcb_on_model_changed_(void *user, const LnvListChange *change)
         uint32_t total = lnv_wcb_total_count_(st);
         lnv_wcb_rebuild_filter_(ctx->ui, st);
         if (st->is_open) lnv_wcb_sync_popup_content_(ctx->ui, ctx->combo_node, st);
+        if (st->pre_open_index >= (int32_t)total) st->pre_open_index = -1;
+        if (st->pre_edit_index >= (int32_t)total) st->pre_edit_index = -1;
         if (st->selected_index >= (int32_t)total) {
             lnv_wcb_commit_selection_and_text_(ctx->ui, ctx->combo_node, st,
                                                (total > 0u) ? (int32_t)(total - 1u) : -1, false,
@@ -2282,6 +2289,9 @@ LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel *model,
     uint64_t new_tok = 0ull;
     LnvResult r = lnv_wcb_resolve_(ui, node, &st, NULL);
     if (r != LNV_OK) return r;
+    if (model != NULL && (model->vtbl == NULL || model->vtbl->size < sizeof(LnvListModelVtbl))) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
 
     /* Subscribe to the new model first so failure keeps the old model and selection intact (39#12). */
     if (model != NULL && model->vtbl != NULL && model->vtbl->subscribe != NULL) {
@@ -2376,6 +2386,8 @@ LnvResult lnv_combo_box_set_items(LnvUi *ui, LnvNode node, const char *const *ut
     st->item_cap = count;
     lnv_wcb_rebuild_filter_(ui, st);
     if (st->is_open) lnv_wcb_sync_popup_content_(ui, node, st);
+    if (st->pre_open_index >= (int32_t)count) st->pre_open_index = -1;
+    if (st->pre_edit_index >= (int32_t)count) st->pre_edit_index = -1;
     if (st->selected_index >= (int32_t)count) {
         lnv_wcb_commit_selection_and_text_(ui, node, st, -1, false, !st->user_edited_text);
     } else {
@@ -2404,6 +2416,23 @@ static const LnvWidgetCallbacks lnv_cb_combo_box_ = {
     lnv_wcb_sem_focused_sub_id_, NULL,
     NULL, NULL, NULL,
 };
+
+bool lnv_wcb_row_v_align_for_test_(const LnvUi *ui, LnvNode cb, uint32_t *out_v_align)
+{
+    LnvUiComboBoxState_ *st = NULL;
+    LnvNode row, txt;
+    LnvValue v;
+    if (out_v_align == NULL || lnv_wcb_resolve_(ui, cb, &st, NULL) != LNV_OK) return false;
+    if (st->list_node.id == 0u) return false;
+    row = lnv_node_first_child(ui, st->list_node);
+    if (row.id == 0u) return false;
+    txt = lnv_node_first_child(ui, row);
+    if (txt.id == 0u) return false;
+    memset(&v, 0, sizeof(v));
+    if (lnv_node_get(ui, txt, LNV_PROP_V_ALIGN, &v) != LNV_OK || v.type != LNV_VALUE_ENUM) return false;
+    *out_v_align = v.u.bits;
+    return true;
+}
 
 LnvResult lnv_ui_register_widget_combo_box(LnvUi *ui)
 {

@@ -61,6 +61,7 @@ typedef unsigned int LnvEGLenum;
 #define LNV_EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT 0x3138
 #define LNV_EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY     0x31BD
 #define LNV_EGL_LOSE_CONTEXT_ON_RESET                          0x31BF
+#define LNV_EGL_PLATFORM_X11_KHR                               0x31D5
 #define LNV_EGL_PLATFORM_WAYLAND_KHR                           0x31D8
 #define LNV_EGL_PLATFORM_SURFACELESS_MESA                      0x31DD
 
@@ -154,6 +155,7 @@ typedef struct LnvGlEglCtx_ {
     void *lib_wl_egl;
     LnvEGLDisplay dpy;
     bool dpy_acquired;
+    bool dpy_is_surfaceless;
     bool dpy_is_wayland;
     void *wl_display;
     LnvEGLConfig cfg;
@@ -217,6 +219,14 @@ static LnvResult gles3_egl_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
         native_win = (uintptr_t)surface->window;
     } else if (surface->kind == LNV_NATIVE_SURFACE_XLIB || surface->kind == LNV_NATIVE_SURFACE_XCB) {
         if (surface->window_id == 0u) return LNV_ERR_INVALID_ARGUMENT;
+        if (c->dpy_is_surfaceless) {
+            return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                    "GLES3 EGL: surfaceless EGLDisplay cannot create X11 window surface");
+        }
+        if (c->dpy_is_wayland) {
+            return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                    "GLES3 EGL: Wayland EGLDisplay cannot create X11 window surface");
+        }
         native_win = (uintptr_t)surface->window_id;
     } else if (surface->kind == LNV_NATIVE_SURFACE_WAYLAND) {
         if (surface->window == NULL || surface->display == NULL) return LNV_ERR_INVALID_ARGUMENT;
@@ -459,6 +469,8 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags,
     bool used_surfaceless_platform = false;
     bool want_wayland = (compat_surface != NULL && compat_surface->kind == LNV_NATIVE_SURFACE_WAYLAND &&
                          compat_surface->display != NULL);
+    bool want_xlib = (compat_surface != NULL && compat_surface->kind == LNV_NATIVE_SURFACE_XLIB &&
+                      compat_surface->display != NULL);
     (void)device_flags;
 
     *out_ctx = NULL;
@@ -567,9 +579,30 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags,
         c->dpy_is_wayland = true;
         c->wl_display = compat_surface->display;
         initialized = true;
+    } else if (want_xlib) {
+        if (p_get_plat_dpy != NULL &&
+            (gles3_egl_dlsym_(c->lib_egl, "eglGetPlatformDisplay") != NULL ||
+             gles3_egl_has_ext_(client_exts, "EGL_KHR_platform_x11") ||
+             gles3_egl_has_ext_(client_exts, "EGL_EXT_platform_x11"))) {
+            c->dpy = p_get_plat_dpy(LNV_EGL_PLATFORM_X11_KHR, compat_surface->display, NULL);
+        }
+        if (c->dpy == LNV_EGL_NO_DISPLAY) {
+            c->dpy = p_get_dpy(compat_surface->display);
+        }
+        if (!gles3_egl_dpy_acquire_(c->dpy, p_init, &egl_maj, &egl_min)) {
+            LnvEGLint err = c->eglGetError ? c->eglGetError() : 0;
+            c->dpy = LNV_EGL_NO_DISPLAY;
+            gles3_egl_destroy_(&c->base);
+            return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                    "GLES3 EGL: failed to initialize X11 EGLDisplay (0x%x)", (unsigned)err);
+        }
+        c->dpy_acquired = true;
+        initialized = true;
     }
 
 #if defined(LNV_PLATFORM_LINUX)
+    /* Under SOFTWARE mode with no explicit surface, prefer Mesa surfaceless here so gles3.c can
+     * upgrade to windowed GLX when DISPLAY is set (even if WAYLAND_DISPLAY is also set; KI-1000). */
     if (!initialized && (device_flags & LNV_GPU_DEVICE_SOFTWARE) != 0u &&
         gles3_egl_has_ext_(client_exts, "EGL_MESA_platform_surfaceless") && p_get_plat_dpy != NULL) {
         c->dpy = p_get_plat_dpy(LNV_EGL_PLATFORM_SURFACELESS_MESA, LNV_EGL_DEFAULT_DISPLAY, NULL);
@@ -605,6 +638,7 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags,
         gles3_egl_destroy_(&c->base);
         return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "GLES3 EGL: eglInitialize failed");
     }
+    c->dpy_is_surfaceless = used_surfaceless_platform;
 
     if (p_bind_api != NULL) (void)p_bind_api(LNV_EGL_OPENGL_ES_API);
     if (p_query_str != NULL) dpy_exts = p_query_str(c->dpy, LNV_EGL_EXTENSIONS);

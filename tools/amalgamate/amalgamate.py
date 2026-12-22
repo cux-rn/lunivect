@@ -75,6 +75,13 @@ GPU_BACKENDS = [
 EXTRA_BACKENDS = [
     {
         "module": "gpu",
+        "out": "backends/lunivect_gpu_dcomp_win32.cpp",
+        "source": "src/gpu/common/dcomp_win32.cpp",
+        "guard": "defined(_WIN32) && (defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_D3D12))",
+        "desc": "Windows DirectComposition transparent swapchain helper (C++17); compile alongside backends/lunivect_gpu_d3d11.c or backends/lunivect_gpu_d3d12.c",
+    },
+    {
+        "module": "gpu",
         "out": "backends/lunivect_gpu_d3d12_alloc.cpp",
         "source": "src/gpu/d3d12/d3d12_alloc.cpp",
         "guard": "defined(LNV_GPU_HAS_D3D12)",
@@ -100,6 +107,20 @@ EXTRA_BACKENDS = [
         "source": "src/platform/system_prefs_cocoa.m",
         "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
         "desc": "macOS native Cocoa system preferences backend (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_sdl3.c on macOS",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_drag_out_cocoa.m",
+        "source": "src/platform/drag_out_cocoa.m",
+        "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
+        "desc": "macOS native Cocoa outgoing drag-and-drop backend (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_sdl3.c and clipboard_cocoa.m on macOS",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_app_menu_cocoa.m",
+        "source": "src/platform/app_menu_cocoa.m",
+        "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
+        "desc": "macOS native Cocoa global NSMenu backend (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_sdl3.c on macOS",
     },
     {
         "module": "text",
@@ -178,12 +199,17 @@ def cmake_sources(module, modules):
         items.append(("src/platform/system_prefs_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/system_prefs_linux.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/drag_out_x11.c",
+                      "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/drag_out_wayland.c",
+                      "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/system_prefs_android.c", "defined(__ANDROID__)"))
     elif module == "text":
         items.append(("src/text/platform_macos.c", "defined(__APPLE__)"))
+        items.append(("src/text/platform_android.c", "defined(__ANDROID__)"))
         items.append(("src/text/platform_linux.c", "defined(__linux__) && !defined(__ANDROID__)"))
         items.append(("src/text/platform_stub.c",
-                      "!defined(_WIN32) && !defined(__APPLE__) && !(defined(__linux__) && !defined(__ANDROID__))"))
+                      "!defined(_WIN32) && !defined(__APPLE__) && !defined(__linux__) && !defined(__ANDROID__)"))
     elif module == "app":
         items.append(("src/app/a11y_stub.c", "!defined(_WIN32)"))
 
@@ -395,10 +421,12 @@ def generate(profile, out_root, commit):
              "  - Compile lunivect.c. Put this directory on the include path.\n"
              "  - Linux/Android: link pthreads and libm (and libdl for Vulkan/Audio).\n")
     if "gpu" in modules:
-        notes += ("  - Direct3D 11 (Windows, on by default): also compile backends/lunivect_gpu_d3d11.c; link d3d11, dxgi, dxguid.\n"
+        notes += ("  - Direct3D 11 (Windows, on by default): also compile backends/lunivect_gpu_d3d11.c and\n"
+                  "    backends/lunivect_gpu_dcomp_win32.cpp (C++17); link d3d11, dxgi, dxguid (dcomp.dll is loaded dynamically).\n"
                   "  - Direct3D 12 (Windows, define LNV_AMAL_D3D12 for every file): also compile backends/lunivect_gpu_d3d12.c,\n"
-                  "    backends/lunivect_gpu_d3d12_alloc.cpp, and third_party/d3d12ma/src/D3D12MemAlloc.cpp (C++17, -I third_party/d3d12ma/include);\n"
-                  "    link dxgi, dxguid (d3d12.dll is loaded dynamically).\n"
+                  "    backends/lunivect_gpu_dcomp_win32.cpp, backends/lunivect_gpu_d3d12_alloc.cpp, and\n"
+                  "    third_party/d3d12ma/src/D3D12MemAlloc.cpp (C++17, -I third_party/d3d12ma/include);\n"
+                  "    link dxgi, dxguid (d3d12.dll and dcomp.dll are loaded dynamically).\n"
                   "  - Metal (macOS/iOS, on by default): also compile backends/lunivect_gpu_metal.m with -fno-objc-arc; link\n"
                   "    -framework Metal -framework QuartzCore -framework Foundation.\n"
                   "  - Vulkan (define LNV_AMAL_VULKAN for every file): also compile backends/lunivect_gpu_vulkan.c and\n"
@@ -411,8 +439,10 @@ def generate(profile, out_root, commit):
         notes += "  - Image (Wuffs): add third_party/wuffs/release/c as a SYSTEM include directory.\n"
     if "platform" in modules:
         notes += ("  - Platform (SDL3, optional): define LNV_AMAL_SDL3, build third_party/SDL3 (static), compile\n"
-                  "    backends/lunivect_platform_sdl3.c (+ backends/lunivect_platform_clipboard_cocoa.m with -fno-objc-arc\n"
-                  "    and -framework AppKit -weak_framework UniformTypeIdentifiers on macOS), and link SDL3 (+ comctl32, dwmapi on Windows).\n"
+                  "    backends/lunivect_platform_sdl3.c (+ backends/lunivect_platform_clipboard_cocoa.m,\n"
+                  "    backends/lunivect_platform_system_prefs_cocoa.m and backends/lunivect_platform_drag_out_cocoa.m\n"
+                  "    with -fno-objc-arc and -framework AppKit -weak_framework UniformTypeIdentifiers on macOS),\n"
+                  "    and link SDL3 (+ comctl32, dwmapi on Windows).\n"
                   "    Without LNV_AMAL_SDL3, the embedded host backend still compiles and runs.\n")
     if "text" in modules:
         notes += ("  - Text (FreeType, HarfBuzz, SheenBidi, libunibreak): build the unmerged libraries in third_party/\n"
@@ -421,6 +451,7 @@ def generate(profile, out_root, commit):
                   "    third_party/libunibreak/src.\n"
                   "    Windows: also compile backends/lunivect_text_win.cpp (C++17) and link dwrite.\n"
                   "    macOS: link -framework CoreText -framework CoreFoundation.\n"
+                  "    Android: link dl, m (AFontMatcher/ASystemFontIterator and libicu.so loaded dynamically).\n"
                   "    Linux: define LNV_TEXT_HAS_FONTCONFIG=1 and link fontconfig (if available).\n"
                   "    GCC users must compile lunivect.c with -ffp-contract=off for deterministic COLRv1 float evaluation.\n")
     if "app" in modules:

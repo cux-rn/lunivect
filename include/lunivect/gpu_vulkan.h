@@ -56,6 +56,7 @@ LNV_API LnvResult lnv_gpu_device_import_vulkan(LnvContext *ctx, const LnvGpuVulk
  * and before the frame's first lnv_gpu_submit. It must stay in the recording state, outside any
  * render pass, until lnv_gpu_end_frame; Lunivect records its uploads, layout transitions and
  * rendering into it and never begins, ends or submits it. The host submits it on `queue_family`.
+ * @ownership Borrows `device` and `command_buffer` until `lnv_gpu_end_frame`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, or not an imported Vulkan device),
  *         LNV_ERR_PRECONDITION (no open frame).
  * @thread owner thread
@@ -79,6 +80,7 @@ typedef struct LnvGpuVulkanImageImport {
  * Every lnv_gpu_submit that uses the texture assumes it is in `initial_layout` and transitions it
  * to `final_layout` at the end; between those, Lunivect tracks the layout itself.
  * Destroy with lnv_gpu_texture_destroy: that releases Lunivect's views, never the image.
+ * @ownership Borrows `import->image` (must outlive the texture); caller owns `*out_texture`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not a Vulkan device, or the format
  *         lacks the features `usage` needs), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
  * @thread owner thread
@@ -115,10 +117,13 @@ LNV_API LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device,
                                                           const LnvGpuVulkanAhbPlaneImport *import,
                                                           LnvGpuTexture *out_texture);
 
-/* Native objects (borrowed); VK_NULL_HANDLE / UINT32_MAX if `device` is not a Vulkan device. */
+/** Native `VkInstance` (borrowed); `VK_NULL_HANDLE` if `device` is not a Vulkan device. @thread owner thread @ownership Borrowed from `device`. @return `VkInstance` or `VK_NULL_HANDLE`. */
 LNV_API VkInstance lnv_gpu_vulkan_instance(const LnvGpuDevice *device);
+/** Native `VkPhysicalDevice` (borrowed); `VK_NULL_HANDLE` if `device` is not a Vulkan device. @thread owner thread @ownership Borrowed from `device`. @return `VkPhysicalDevice` or `VK_NULL_HANDLE`. */
 LNV_API VkPhysicalDevice lnv_gpu_vulkan_physical_device(const LnvGpuDevice *device);
+/** Native `VkDevice` (borrowed); `VK_NULL_HANDLE` if `device` is not a Vulkan device. @thread owner thread @ownership Borrowed from `device`. @return `VkDevice` or `VK_NULL_HANDLE`. */
 LNV_API VkDevice lnv_gpu_vulkan_device(const LnvGpuDevice *device);
+/** Native queue family index; `UINT32_MAX` if `device` is not a Vulkan device. @thread owner thread @ownership Borrows `device`. @return Queue family index or `UINT32_MAX`. */
 LNV_API uint32_t lnv_gpu_vulkan_queue_family(const LnvGpuDevice *device);
 
 LNV_EXTERN_C_END

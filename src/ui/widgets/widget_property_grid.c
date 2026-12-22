@@ -40,6 +40,7 @@ typedef struct LnvUiPropertyGridState_ {
     uint32_t group_count;
     uint32_t group_cap;
     uint32_t reload_gen;
+    uint32_t rows_gen;
 
     LnvWpgRow_ *rows;
     uint32_t row_count;
@@ -336,6 +337,7 @@ static void lnv_wpg_clear_rows_(LnvUi *ui, LnvUiPropertyGridState_ *st)
     st->rows = NULL;
     st->row_count = 0u;
     st->row_cap = 0u;
+    st->rows_gen++;
 }
 
 static LnvResult lnv_wpg_push_row_arr_(LnvUi *ui, LnvWpgRow_ **rows, uint32_t *count, uint32_t *cap,
@@ -417,11 +419,23 @@ static LnvResult lnv_wpg_rebuild_rows_(LnvUi *ui, LnvUiPropertyGridState_ *st, c
     if (st->selected_row >= (int32_t)st->row_count) {
         st->selected_row = (st->row_count > 0u) ? (int32_t)(st->row_count - 1u) : -1;
     }
-    if (st->editor_active && st->editor_row >= st->row_count) {
-        st->editor_active = false;
-        st->editor_gen++;
-        if (st->editor_node.id != 0u && lnv_ui_get_node_(ui, st->editor_node) != NULL) {
-            (void)lnv_node_set_enum(ui, st->editor_node, LNV_PROP_VISIBILITY, 2u);
+    if (st->editor_active) {
+        uint32_t ri;
+        bool found = false;
+        for (ri = 0u; ri < st->row_count; ++ri) {
+            if (!st->rows[ri].is_group_header && st->rows[ri].entry_idx < st->entry_count &&
+                st->entries[st->rows[ri].entry_idx].id == st->editor_prop_id) {
+                st->editor_row = ri;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            st->editor_active = false;
+            st->editor_gen++;
+            if (st->editor_node.id != 0u && lnv_ui_get_node_(ui, st->editor_node) != NULL) {
+                (void)lnv_node_set_enum(ui, st->editor_node, LNV_PROP_VISIBILITY, 2u);
+            }
         }
     }
     return LNV_OK;
@@ -617,21 +631,37 @@ static float lnv_wpg_effective_ratio_(LnvUi *ui, const LnvUiNode_ *n, LnvUiPrope
                     if (mr.size.x > max_name_w) max_name_w = mr.size.x;
                 }
                 memset(&val, 0, sizeof(val));
-                if (st->source != NULL && st->source->vtbl != NULL && st->source->vtbl->get_value != NULL &&
-                    st->source->vtbl->get_value(st->source, e->id, &val) == LNV_OK) {
-                    lnv_wpg_format_value_(e, &val, vbuf, sizeof(vbuf));
-                    if (vbuf[0] != '\0') {
-                        LnvUiTextParams_ tp;
-                        LnvMeasureResult mr;
-                        float extra = (val.type == LNV_VALUE_COLOR) ? 16.0f : 0.0f;
-                        memset(&tp, 0, sizeof(tp));
-                        tp.text = vbuf;
-                        tp.text_len = strlen(vbuf);
-                        tp.max_width = 0.0f;
-                        tp.max_lines = 1u;
-                        if (lnv_wpg_value_is_mono_(val.type)) tp.font_family_override = mono;
-                        mr = lnv_w_text_cache_measure_(ui, n, &probe_tc, &tp);
-                        if (mr.size.x + extra > max_val_w) max_val_w = mr.size.x + extra;
+                if (st->source != NULL && st->source->vtbl != NULL && st->source->vtbl->get_value != NULL) {
+                    uint32_t gen_before = st->reload_gen;
+                    uint32_t rows_gen_before = st->rows_gen;
+                    LnvNode pg_node = n->self_handle;
+                    LnvPropertyEntry e_copy = *e;
+                    LnvPropertySource *src = st->source;
+                    LnvResult gr;
+                    ui->callback_depth++;
+                    gr = src->vtbl->get_value(src, e_copy.id, &val);
+                    ui->callback_depth--;
+                    lnv_ui_flush_deferred_destroys_(ui);
+                    if (lnv_wpg_resolve_(ui, pg_node, &st, &n) != LNV_OK || st->reload_gen != gen_before ||
+                        st->rows_gen != rows_gen_before) {
+                        lnv_w_text_cache_fini_(ui, &probe_tc);
+                        return 0.42f;
+                    }
+                    if (gr == LNV_OK) {
+                        lnv_wpg_format_value_(&e_copy, &val, vbuf, sizeof(vbuf));
+                        if (vbuf[0] != '\0') {
+                            LnvUiTextParams_ tp;
+                            LnvMeasureResult mr;
+                            float extra = (val.type == LNV_VALUE_COLOR) ? 16.0f : 0.0f;
+                            memset(&tp, 0, sizeof(tp));
+                            tp.text = vbuf;
+                            tp.text_len = strlen(vbuf);
+                            tp.max_width = 0.0f;
+                            tp.max_lines = 1u;
+                            if (lnv_wpg_value_is_mono_(val.type)) tp.font_family_override = mono;
+                            mr = lnv_w_text_cache_measure_(ui, n, &probe_tc, &tp);
+                            if (mr.size.x + extra > max_val_w) max_val_w = mr.size.x + extra;
+                        }
                     }
                 }
             }
@@ -671,7 +701,7 @@ static void lnv_wpg_format_float_roundtrip_(float f, char *buf, size_t cap)
 {
     char cand[64];
     int sig, best_sig = 9;
-    float af;
+    size_t out_len = 0u;
     if (buf == NULL || cap == 0u) return;
     if (!isfinite(f)) {
         (void)snprintf(buf, cap, "%s", isnan(f) ? "nan" : (f < 0.0f ? "-inf" : "inf"));
@@ -683,33 +713,25 @@ static void lnv_wpg_format_float_roundtrip_(float f, char *buf, size_t cap)
     }
     for (sig = 1; sig <= 9; ++sig) {
         double parsed = 0.0;
-        size_t consumed = 0u;
-        int n = snprintf(cand, sizeof(cand), "%.*g", sig, (double)f);
-        if (n > 0 && (size_t)n < sizeof(cand) &&
-            lnv_parse_f64(cand, (size_t)n, &parsed, &consumed) == LNV_OK &&
-            consumed == (size_t)n && (float)parsed == f) {
+        size_t consumed = 0u, clen = 0u;
+        if (lnv_format_f64((double)f, sig, cand, sizeof(cand), &clen) == LNV_OK &&
+            lnv_parse_f64(cand, clen, &parsed, &consumed) == LNV_OK &&
+            consumed == clen && (float)parsed == f) {
             best_sig = sig;
             break;
         }
     }
-    af = fabsf(f);
-    if (af >= 1e-4f && af < 1e7f) {
-        int exp10 = (int)floor(log10((double)af));
-        int frac = best_sig - 1 - exp10;
-        int n;
-        if (frac < 0) frac = 0;
-        if (frac > 12) frac = 12;
-        n = snprintf(buf, cap, "%.*f", frac, (double)f);
-        if (n > 0) {
-            size_t len = ((size_t)n < cap) ? (size_t)n : (cap - 1u);
-            if (memchr(buf, '.', len) != NULL) {
-                while (len > 0u && buf[len - 1u] == '0') --len;
-                if (len > 0u && buf[len - 1u] == '.') --len;
-                buf[len] = '\0';
-            }
+    {
+        float af = fabsf(f);
+        int fmt_sig = best_sig;
+        if (af >= 1.0f && af < 1e7f) {
+            int exp10 = (int)floor(log10((double)af));
+            if (exp10 + 1 > fmt_sig) fmt_sig = exp10 + 1;
+            if (fmt_sig > 17) fmt_sig = 17;
         }
-    } else {
-        (void)snprintf(buf, cap, "%.*g", best_sig, (double)f);
+        if (lnv_format_f64((double)f, fmt_sig, buf, cap, &out_len) != LNV_OK) {
+            buf[0] = '\0';
+        }
     }
 }
 
@@ -1001,7 +1023,7 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     lnv_canvas_push_clip_rect(canvas, lnv_rect(bounds.x + 1.0f, bounds.y + 1.0f,
                                                fmaxf(0.0f, bounds.w - 2.0f),
                                                fmaxf(0.0f, list_bottom - (bounds.y + 1.0f))));
-    for (r = first_row; r < last_row; ++r) {
+    for (r = first_row; r < last_row && r < st->row_count; ++r) {
         LnvWpgRow_ *rw = &st->rows[r];
         float ry = bounds.y + (float)r * row_h - scroll.y;
         LnvRect rr = lnv_rect(bounds.x + 1.0f, ry, fmaxf(0.0f, bounds.w - 2.0f), row_h);
@@ -1091,9 +1113,28 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 }
             }
 
-            memset(&val, 0, sizeof(val));
-            if (st->source != NULL && st->source->vtbl != NULL && st->source->vtbl->get_value != NULL &&
-                st->source->vtbl->get_value(st->source, e->id, &val) == LNV_OK) {
+            {
+                LnvResult gr = LNV_ERR_NOT_FOUND;
+                memset(&val, 0, sizeof(val));
+                if (st->source != NULL && st->source->vtbl != NULL && st->source->vtbl->get_value != NULL) {
+                    uint32_t gen_before = st->reload_gen;
+                    uint32_t rows_gen_before = st->rows_gen;
+                    LnvPropertyEntry e_copy = *e;
+                    LnvPropertySource *src = st->source;
+                    self->ui->callback_depth++;
+                    gr = src->vtbl->get_value(src, e_copy.id, &val);
+                    self->ui->callback_depth--;
+                    lnv_ui_flush_deferred_destroys_(self->ui);
+                    if (lnv_wpg_resolve_(self->ui, self->node, &st, &n) != LNV_OK || st->reload_gen != gen_before ||
+                        st->rows_gen != rows_gen_before || r >= st->row_count ||
+                        st->rows[r].entry_idx >= st->entry_count) {
+                        lnv_canvas_pop(canvas);
+                        return;
+                    }
+                    e = &st->entries[st->rows[r].entry_idx];
+                    rw = &st->rows[r];
+                }
+                if (gr == LNV_OK) {
                 float pad_v = 8.0f;
                 float vx = val_x + pad_v;
                 float vavail = fmaxf(8.0f, val_w - pad_v * 2.0f);
@@ -1150,6 +1191,7 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                                                lnv_rect(val_x + 4.0f, ry, fmaxf(0.0f, val_w - 8.0f), row_h), true, text_c);
                     }
                 }
+            }
             }
             lnv_canvas_fill_rect(canvas, lnv_w_snap_vrule_(split_x, ry,
                                                            (st->dragging_split || st->hovered_split) ? 2.0f : 1.0f,
@@ -1625,6 +1667,7 @@ static void lnv_wpg_open_editor_(LnvUi *ui, LnvNode pg_node, uint32_t row_idx)
     LnvValue val;
     LnvResult r;
     uint32_t gen_before;
+    uint32_t rows_gen_before;
 
     if (lnv_wpg_resolve_(ui, pg_node, &st, &n) != LNV_OK) return;
     if (row_idx >= st->row_count || st->rows[row_idx].is_group_header) return;
@@ -1634,13 +1677,14 @@ static void lnv_wpg_open_editor_(LnvUi *ui, LnvNode pg_node, uint32_t row_idx)
     if (want_id == 0u || src == NULL || src->vtbl == NULL || src->vtbl->get_value == NULL) return;
 
     gen_before = st->reload_gen;
+    rows_gen_before = st->rows_gen;
     memset(&val, 0, sizeof(val));
     ui->callback_depth++;
     r = src->vtbl->get_value(src, e_copy.id, &val);
     ui->callback_depth--;
     lnv_ui_flush_deferred_destroys_(ui);
     if (r != LNV_OK || lnv_wpg_resolve_(ui, pg_node, &st, &n) != LNV_OK) return;
-    if (st->reload_gen != gen_before || row_idx >= st->row_count) return;
+    if (st->reload_gen != gen_before || st->rows_gen != rows_gen_before || row_idx >= st->row_count) return;
 
     /* Multiline strings cannot be edited safely in single-line TextField; keep row view-only. */
     if (e_copy.type == LNV_VALUE_STRING && val.type == LNV_VALUE_STRING &&
@@ -2239,7 +2283,7 @@ LnvResult lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, LnvPropert
                     e.group_utf8 = c->name;
                     e.name_utf8 = pe->name;
                     e.type = pe->type;
-                    e.read_only = (pe->flags & LNV_PROP_READ_ONLY) != 0u;
+                    e.read_only = false; /* LnvPropFlags has no read-only bit; LNV_PROP_READ_ONLY is a property ID (43#2). */
                     e.enum_names = pe->value_names_const;
                     e.enum_count = pe->value_name_count;
                 }
@@ -2283,4 +2327,16 @@ LnvResult lnv_ui_register_widget_property_grid(LnvUi *ui)
     return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_property_grid_, &lnv_cb_property_grid_,
                                              sizeof(LnvUiPropertyGridState_),
                                              LNV_ALIGNOF(LnvUiPropertyGridState_));
+}
+
+bool lnv_wpg_active_editor_for_test_(const LnvUi *ui, LnvNode pg, uint32_t *out_prop_id, uint32_t *out_editor_row)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, pg);
+    const LnvUiPropertyGridState_ *st;
+    if (n == NULL || n->widget_id != LNV_WIDGET_PROPERTY_GRID || n->widget_state == NULL) return false;
+    st = (const LnvUiPropertyGridState_ *)n->widget_state;
+    if (!st->editor_active) return false;
+    if (out_prop_id != NULL) *out_prop_id = st->editor_prop_id;
+    if (out_editor_row != NULL) *out_editor_row = st->editor_row;
+    return true;
 }

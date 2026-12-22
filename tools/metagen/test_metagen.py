@@ -569,6 +569,11 @@ def test_ai_docs_generation():
     assert "SKILL.md" in llms and "llms-full.txt" in llms, "llms.txt missing core links"
     assert "schemas/layout.schema.json" in llms, "llms.txt missing layout.schema.json link"
     assert "docs/api/widgets/TextField.md" in llms, "llms.txt missing widget docs"
+    import re
+    ref_links = re.findall(r"\((docs/api/reference/[^)#]+\.md)\)", llms)
+    assert ref_links, "llms.txt missing docs/api/reference links"
+    for rel_link in ref_links:
+        assert (ROOT / rel_link).is_file(), f"llms.txt references missing file: {rel_link}"
     assert "## Contents" in llms_full, "llms-full.txt missing Table of Contents"
     assert "### Module ui" in llms_full, "llms-full.txt missing per-module sectioning"
     assert "### Module layout" in llms_full, "llms-full.txt missing layout module signatures"

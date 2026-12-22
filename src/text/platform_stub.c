@@ -1,9 +1,9 @@
 /*
- * Lunivect Text - platform font discovery stub for platforms pending native text tasks
- * (Android AFontMatcher, RFC-0008 §2). Application fonts still work in full.
+ * Lunivect Text - platform font discovery stub for platforms without a native text backend.
+ * Application fonts still work in full.
  * SPDX-License-Identifier: MIT
  */
-#if !defined(_WIN32) && !defined(__APPLE__) && !(defined(__linux__) && !defined(__ANDROID__))
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__linux__) && !defined(__ANDROID__)
 
 #include "text_internal.h"
 

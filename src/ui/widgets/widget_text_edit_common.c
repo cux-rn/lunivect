@@ -394,6 +394,9 @@ bool lnv_te_preedit_set_(const LnvAllocator *alloc, LnvTePreedit_ *pre,
         lnv_te_preedit_clear_(pre);
         return true;
     }
+    if (clen > LNV_TE_MAX_PREEDIT_BYTES) {
+        return false;
+    }
     lnv_strbuf_init(&clean_pre, alloc);
     while (off < clen) {
         uint32_t cp = lnv_utf8_decode(comp, clen, &off);
@@ -595,4 +598,141 @@ LnvResult lnv_te_ctx_menu_open_(LnvUi *ui, LnvNode owner, LnvTeContextMenu_ *men
     menu->popup = root;
     menu->open = true;
     return LNV_OK;
+}
+
+/* ==== Soft-Keyboard Nearby-Cursor Mirror Helpers (RFC-0025 §5.1–§5.2) ======================== */
+
+static size_t lnv_te_doc_to_mirror_off_(const char *doc_utf8, size_t doc_len,
+                                        size_t origin_byte, size_t doc_off, bool is_password)
+{
+    if (doc_off <= origin_byte) return 0u;
+    if (doc_off > doc_len) doc_off = doc_len;
+    if (!is_password) return doc_off - origin_byte;
+    return (size_t)lnv_te_count_cps_(doc_utf8 + origin_byte, doc_off - origin_byte);
+}
+
+uint32_t lnv_te_build_mirror_utf8_(const char *doc_utf8, size_t doc_len,
+                                   size_t sel_lo, size_t sel_hi, bool is_password,
+                                   char *out_buf, size_t out_cap,
+                                   uint32_t *out_origin_byte,
+                                   uint32_t *out_sel_start, uint32_t *out_sel_end)
+{
+    size_t max_bytes = LNV_TEXT_INPUT_MAX_MIRROR_BYTES;
+    size_t origin = 0u;
+    size_t end = doc_len;
+    size_t mirror_len = 0u;
+
+    if (out_buf != NULL && out_cap > 0u) out_buf[0] = '\0';
+    if (out_origin_byte != NULL) *out_origin_byte = 0u;
+    if (out_sel_start != NULL) *out_sel_start = 0u;
+    if (out_sel_end != NULL) *out_sel_end = 0u;
+    if (out_buf == NULL || out_cap == 0u || doc_utf8 == NULL || doc_len == 0u) return 0u;
+    if (out_cap - 1u < max_bytes) max_bytes = out_cap - 1u;
+
+    if (sel_lo > doc_len) sel_lo = doc_len;
+    if (sel_hi > doc_len) sel_hi = doc_len;
+    if (sel_lo > sel_hi) {
+        size_t t = sel_lo;
+        sel_lo = sel_hi;
+        sel_hi = t;
+    }
+    sel_lo = lnv_te_clamp_utf8_boundary_(doc_utf8, doc_len, sel_lo);
+    sel_hi = lnv_te_clamp_utf8_boundary_(doc_utf8, doc_len, sel_hi);
+
+    if (!is_password) {
+        if (doc_len > max_bytes) {
+            size_t half = max_bytes / 2u;
+            size_t center = sel_lo + (sel_hi - sel_lo) / 2u;
+            size_t target_s = center > half ? center - half : 0u;
+            size_t target_e = target_s + max_bytes;
+            if (target_e > doc_len) {
+                target_e = doc_len;
+                target_s = doc_len > max_bytes ? doc_len - max_bytes : 0u;
+            }
+            /* Snap window bounds inward to Extended Grapheme Cluster boundaries (UAX #29). */
+            origin = lnv_te_clamp_utf8_boundary_(doc_utf8, doc_len, target_s);
+            if (origin > 0u && origin < target_e) {
+                size_t next_g = lnv_te_next_grapheme_crlf_(doc_utf8, doc_len, origin);
+                size_t prev_g = lnv_te_prev_grapheme_crlf_(doc_utf8, doc_len, origin);
+                if (prev_g != origin && lnv_te_next_grapheme_crlf_(doc_utf8, doc_len, prev_g) > origin &&
+                    next_g <= target_e) {
+                    origin = next_g;
+                }
+            }
+            end = origin + max_bytes;
+            if (end > doc_len) end = doc_len;
+            end = lnv_te_clamp_utf8_boundary_(doc_utf8, doc_len, end);
+            if (end < doc_len) {
+                size_t prev_g = lnv_te_prev_grapheme_crlf_(doc_utf8, doc_len, end);
+                if (prev_g >= origin && lnv_te_next_grapheme_crlf_(doc_utf8, doc_len, prev_g) > end) {
+                    end = prev_g;
+                }
+            }
+            if (end < origin) end = origin;
+        }
+        mirror_len = end - origin;
+        if (mirror_len > max_bytes) mirror_len = max_bytes;
+        if (mirror_len > 0u) memcpy(out_buf, doc_utf8 + origin, mirror_len);
+        out_buf[mirror_len] = '\0';
+    } else {
+        /* Password mode: strictly 1 Unicode codepoint -> 1 '*' byte, <= max_bytes (RFC-0025 §5.2). */
+        uint32_t total_cps = lnv_te_count_cps_(doc_utf8, doc_len);
+        size_t pos;
+        if ((size_t)total_cps > max_bytes) {
+            uint32_t sel_cp = lnv_te_count_cps_(doc_utf8, sel_lo);
+            uint32_t start_cp = sel_cp > (uint32_t)(max_bytes / 2u) ? sel_cp - (uint32_t)(max_bytes / 2u) : 0u;
+            uint32_t seen = 0u;
+            if ((size_t)start_cp + max_bytes > (size_t)total_cps) {
+                start_cp = (uint32_t)((size_t)total_cps - max_bytes);
+            }
+            pos = 0u;
+            while (pos < doc_len && seen < start_cp) {
+                pos++;
+                while (pos < doc_len && (((uint8_t)doc_utf8[pos] & 0xC0u) == 0x80u)) pos++;
+                seen++;
+            }
+            origin = pos;
+        }
+        pos = origin;
+        while (pos < doc_len && mirror_len < max_bytes) {
+            out_buf[mirror_len++] = '*';
+            pos++;
+            while (pos < doc_len && (((uint8_t)doc_utf8[pos] & 0xC0u) == 0x80u)) pos++;
+        }
+        out_buf[mirror_len] = '\0';
+        end = pos;
+    }
+
+    if (out_origin_byte != NULL) *out_origin_byte = (uint32_t)origin;
+    if (out_sel_start != NULL) {
+        size_t clamped = sel_lo < origin ? origin : (sel_lo > end ? end : sel_lo);
+        *out_sel_start = (uint32_t)lnv_te_doc_to_mirror_off_(doc_utf8, doc_len, origin, clamped, is_password);
+    }
+    if (out_sel_end != NULL) {
+        size_t clamped = sel_hi < origin ? origin : (sel_hi > end ? end : sel_hi);
+        *out_sel_end = (uint32_t)lnv_te_doc_to_mirror_off_(doc_utf8, doc_len, origin, clamped, is_password);
+    }
+    return (uint32_t)mirror_len;
+}
+
+size_t lnv_te_mirror_to_doc_offset_(const char *doc_utf8, size_t doc_len,
+                                    uint32_t origin_byte, uint32_t mirror_off, bool is_password)
+{
+    size_t orig = (size_t)origin_byte < doc_len ? (size_t)origin_byte : doc_len;
+    if (doc_utf8 == NULL || doc_len == 0u) return 0u;
+    if (!is_password) {
+        size_t off = orig + (size_t)mirror_off;
+        if (off > doc_len) off = doc_len;
+        return lnv_te_clamp_utf8_boundary_(doc_utf8, doc_len, off);
+    }
+    {
+        size_t pos = lnv_te_clamp_utf8_boundary_(doc_utf8, doc_len, orig);
+        uint32_t cp = 0u;
+        while (pos < doc_len && cp < mirror_off) {
+            pos++;
+            while (pos < doc_len && (((uint8_t)doc_utf8[pos] & 0xC0u) == 0x80u)) pos++;
+            cp++;
+        }
+        return pos;
+    }
 }

@@ -10,6 +10,9 @@
  * LNV_TEST_PLATFORM_NO_CLIPBOARD=1 skips the clipboard round trip, for compositors without a seat
  * (weston's headless backend in CI): Wayland ties the clipboard to a seat's data device.
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/platform.h"
@@ -25,9 +28,27 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#  include <dwmapi.h>
+#  if defined(LNV_TEST_PLATFORM_GPU)
+#    define LNV_WIN32_OVERLAY_WANT_LOOKUP_ 1
+#    include "../../../src/core/win32_overlay_bridge.h"
+#    include "../../../src/gpu/common/dcomp_win32.h"
+#  endif
+#  ifndef WM_DWMCOLORIZATIONCOLORCHANGED
+#    define WM_DWMCOLORIZATIONCOLORCHANGED 0x0320u
+#  endif
 #  include <wchar.h>
+#elif defined(__APPLE__)
+#  include <TargetConditionals.h>
 #elif defined(__linux__)
 #  include <dlfcn.h>
+#  if !defined(__ANDROID__)
+#    include <errno.h>
+#    include <fcntl.h>
+#    include <poll.h>
+#    include <sys/wait.h>
+#    include <unistd.h>
+#  endif
 #endif
 
 #include <math.h>
@@ -1517,10 +1538,23 @@ static void test_multiwindow_metadata_and_mixed_dpi(void)
         LNV_CHECK(cx.window_always_on_top);
         LNV_CHECK(cx.window_parent_modal);
     }
-    LNV_CHECK(cx.clipboard_mime && !cx.app_menu && cx.system_prefs && cx.system_locale);
-#if defined(_WIN32)
+    LNV_CHECK(cx.clipboard_mime && cx.system_prefs && cx.system_locale);
+#if defined(__APPLE__)
+    if (is_headless) LNV_CHECK(!cx.app_menu);
+#else
+    LNV_CHECK(!cx.app_menu);
+#endif
+#if defined(_WIN32) || defined(__APPLE__)
     if (!is_headless) LNV_CHECK(cx.outgoing_dnd);
     else LNV_CHECK(!cx.outgoing_dnd);
+#elif defined(__linux__) && !defined(__ANDROID__)
+    if (strcmp(caps.video_driver, "x11") == 0) {
+        LNV_CHECK(cx.outgoing_dnd);
+    } else if (!is_wayland) {
+        LNV_CHECK(!cx.outgoing_dnd);
+    }
+    /* On Wayland, outgoing_dnd depends on compositor wl_seat/wl_data_device_manager;
+     * conformance.platform.outgoing_dnd_native_contract verifies both states. */
 #else
     LNV_CHECK(!cx.outgoing_dnd);
 #endif
@@ -2757,6 +2791,33 @@ static void test_preferred_locales_and_event_sdl3(void)
     sfx_destroy(&f);
 }
 
+#if defined(_WIN32)
+typedef struct Win32SysPrefsWakeArgs_ {
+    HWND hwnd;
+} Win32SysPrefsWakeArgs_;
+
+static void win32_sysprefs_wake_thread_(void *arg)
+{
+    Win32SysPrefsWakeArgs_ *a = (Win32SysPrefsWakeArgs_ *)arg;
+    lnv_sleep_ns(50 * LNV_NS_PER_MS);
+    /* WM_SETTINGCHANGE is sync-only for cross-thread PostMessageW/SendNotifyMessageW (err 1159);
+     * WM_DWMCOLORIZATIONCOLORCHANGED triggers the identical dirty + SDL_PushEvent wake path. */
+    (void)PostMessageW(a->hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0, 0);
+}
+
+static HWND win32_find_own_sysprefs_hwnd_(void)
+{
+    DWORD my_pid = GetCurrentProcessId();
+    HWND hw = NULL;
+    while ((hw = FindWindowExW(NULL, hw, L"LunivectSysPrefsListener", NULL)) != NULL) {
+        DWORD pid = 0u;
+        (void)GetWindowThreadProcessId(hw, &pid);
+        if (pid == my_pid) return hw;
+    }
+    return NULL;
+}
+#endif
+
 static void test_system_prefs_smoke_sdl3(void)
 {
     LnvTrackingAllocator tr;
@@ -2798,9 +2859,27 @@ static void test_system_prefs_smoke_sdl3(void)
         LnvPlatformCaps caps;
         lnv_platform_caps(p, &caps);
         if (strcmp(caps.video_driver, "windows") == 0) {
+            HWND own_hw;
             LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_HIGH_CONTRAST_KNOWN) != 0u);
             LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_REDUCED_MOTION_KNOWN) != 0u);
             LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_ACCENT_COLOR_KNOWN) != 0u);
+            /* 41#9 / KI-1045: broadcast WM_SETTINGCHANGE wakes idle wait_event promptly via wake_type. */
+            own_hw = win32_find_own_sysprefs_hwnd_();
+            LNV_REQUIRE(own_hw != NULL);
+            {
+                LnvEvent ev;
+                Win32SysPrefsWakeArgs_ wa;
+                LnvThread *wt = NULL;
+                int64_t t0, elapsed_ns;
+                while (lnv_platform_poll_event(p, &ev)) {}
+                wa.hwnd = own_hw;
+                LNV_REQUIRE(lnv_thread_create(NULL, win32_sysprefs_wake_thread_, &wa, "sp-wake", &wt) == LNV_OK);
+                t0 = lnv_time_now_ns();
+                (void)lnv_platform_wait_event(p, 1500 * LNV_NS_PER_MS, &ev);
+                elapsed_ns = lnv_time_now_ns() - t0;
+                lnv_thread_join(wt);
+                LNV_CHECK(elapsed_ns < 500 * LNV_NS_PER_MS);
+            }
         }
     }
 #endif
@@ -2828,7 +2907,7 @@ static void test_system_prefs_smoke_sdl3(void)
         (void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                      GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                  (LPCWSTR)(uintptr_t)&lnv_win32_system_prefs_init_, &hmod);
-        s1 = lnv_win32_system_prefs_init_(p2, false);
+        s1 = lnv_win32_system_prefs_init_(p2, false, 0u);
         LNV_REQUIRE(s1 != NULL);
         hw = FindWindowW(L"LunivectSysPrefsListener", NULL);
         LNV_REQUIRE(hw != NULL);
@@ -2840,7 +2919,7 @@ static void test_system_prefs_smoke_sdl3(void)
         wc.cbSize = (UINT)sizeof(wc);
         LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
 
-        s2 = lnv_win32_system_prefs_init_(p2, false);
+        s2 = lnv_win32_system_prefs_init_(p2, false, 0u);
         LNV_REQUIRE(s2 != NULL);
         hw = FindWindowW(L"LunivectSysPrefsListener", NULL);
         LNV_REQUIRE(hw != NULL);
@@ -2853,8 +2932,8 @@ static void test_system_prefs_smoke_sdl3(void)
         LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
 
         /* Overlapping instances keep the class registered until the last one is destroyed. */
-        s1 = lnv_win32_system_prefs_init_(p2, false);
-        s2 = lnv_win32_system_prefs_init_(p2, false);
+        s1 = lnv_win32_system_prefs_init_(p2, false, 0u);
+        s2 = lnv_win32_system_prefs_init_(p2, false, 0u);
         LNV_REQUIRE(s1 != NULL && s2 != NULL);
         lnv_win32_system_prefs_destroy_(p2, s1);
         memset(&wc, 0, sizeof(wc));
@@ -3019,6 +3098,1235 @@ static void dnd_mta_thread_fn_(void *user)
 }
 #endif
 
+#if defined(__linux__) && !defined(__ANDROID__)
+typedef unsigned long TstXid_;
+typedef unsigned long TstAtom_;
+typedef union TstXEvent_ {
+    int type;
+    struct {
+        int type;
+        unsigned long serial;
+        int send_event;
+        void *display;
+        TstXid_ window;
+        TstAtom_ message_type;
+        int format;
+        union { char b[20]; short s[10]; long l[5]; } data;
+    } xclient;
+    struct {
+        int type;
+        unsigned long serial;
+        int send_event;
+        void *display;
+        TstXid_ requestor;
+        TstAtom_ selection;
+        TstAtom_ target;
+        TstAtom_ property;
+        unsigned long time;
+    } xselection;
+    struct {
+        int type;
+        unsigned long serial;
+        int send_event;
+        void *display;
+        TstXid_ owner;
+        TstXid_ requestor;
+        TstAtom_ selection;
+        TstAtom_ target;
+        TstAtom_ property;
+        unsigned long time;
+    } xselectionrequest;
+    struct {
+        int type;
+        unsigned long serial;
+        int send_event;
+        void *display;
+        TstXid_ window;
+        TstAtom_ atom;
+        unsigned long time;
+        int state;
+    } xproperty;
+    long pad[24];
+} TstXEvent_;
+
+static bool tst_x11_load_(void *lib, const char *name, void *out)
+{
+    void *sym = dlsym(lib, name);
+    if (sym == NULL) return false;
+    memcpy(out, &sym, sizeof(sym));
+    return true;
+}
+
+typedef struct TstX11ChildInit_ {
+    TstXid_ target_win;
+    TstXid_ proxied_win;
+    TstXid_ proxy_win;
+} TstX11ChildInit_;
+
+typedef struct TstX11ChildFn_ {
+    int (*close_dpy)(void *);
+    TstXid_ (*create_win)(void *, TstXid_, int, int, unsigned int, unsigned int,
+                          unsigned int, unsigned long, unsigned long);
+    int (*map_win)(void *, TstXid_);
+    int (*destroy_win)(void *, TstXid_);
+    int (*select_input)(void *, TstXid_, long);
+    TstAtom_ (*intern)(void *, const char *, int);
+    int (*change_prop)(void *, TstXid_, TstAtom_, TstAtom_, int, int, const unsigned char *, int);
+    int (*get_prop)(void *, TstXid_, TstAtom_, long, long, int, TstAtom_,
+                    TstAtom_ *, int *, unsigned long *, unsigned long *, unsigned char **);
+    int (*convert_sel)(void *, TstAtom_, TstAtom_, TstAtom_, TstXid_, unsigned long);
+    int (*send_ev)(void *, TstXid_, int, long, TstXEvent_ *);
+    int (*pending)(void *);
+    int (*next_ev)(void *, TstXEvent_ *);
+    int (*flush)(void *);
+    int (*sync)(void *, int);
+    int (*free_mem)(void *);
+} TstX11ChildFn_;
+
+static bool tst_pipe_write_all_(int fd, const void *buf, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)buf;
+    while (len > 0u) {
+        ssize_t n = write(fd, p, len);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        p += (size_t)n;
+        len -= (size_t)n;
+    }
+    return true;
+}
+
+static bool tst_pipe_read_all_(int fd, void *buf, size_t len)
+{
+    uint8_t *p = (uint8_t *)buf;
+    while (len > 0u) {
+        ssize_t n = read(fd, p, len);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        p += (size_t)n;
+        len -= (size_t)n;
+    }
+    return true;
+}
+
+static bool tst_x11_child_wait_ev_(const TstX11ChildFn_ *fn, void *tdpy,
+                                   int want_type, TstAtom_ want_msg,
+                                   TstXid_ want_prop_win, TstAtom_ want_prop_atom,
+                                   TstXEvent_ *out)
+{
+    int64_t deadline = lnv_time_now_ns() + 2500LL * LNV_NS_PER_MS;
+    while (lnv_time_now_ns() < deadline) {
+        while (fn->pending(tdpy) > 0) {
+            memset(out, 0, sizeof(*out));
+            (void)fn->next_ev(tdpy, out);
+            if (out->type == want_type) {
+                if (want_type == 33 && out->xclient.message_type != want_msg) continue;
+                if (want_type == 28 &&
+                    (out->xproperty.window != want_prop_win || out->xproperty.atom != want_prop_atom ||
+                     out->xproperty.state != 0)) {
+                    continue;
+                }
+                return true;
+            }
+        }
+        lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    }
+    return false;
+}
+
+static void tst_x11_fill_large_mime_(uint8_t *buf, size_t len)
+{
+    size_t i;
+    for (i = 0u; i < len; ++i) {
+        buf[i] = (uint8_t)((i * 37u + (i >> 8) * 13u + 0x5Au) & 0xFFu);
+    }
+}
+
+static void tst_x11_child_send_msg_(const TstX11ChildFn_ *fn, void *tdpy,
+                                    TstXid_ dst, TstAtom_ mtype,
+                                    long l0, long l1, long l2, long l3, long l4)
+{
+    TstXEvent_ msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.xclient.type = 33;
+    msg.xclient.display = tdpy;
+    msg.xclient.window = dst;
+    msg.xclient.message_type = mtype;
+    msg.xclient.format = 32;
+    msg.xclient.data.l[0] = l0;
+    msg.xclient.data.l[1] = l1;
+    msg.xclient.data.l[2] = l2;
+    msg.xclient.data.l[3] = l3;
+    msg.xclient.data.l[4] = l4;
+    (void)fn->send_ev(tdpy, dst, 0, 0L, &msg);
+    (void)fn->sync(tdpy, 0);
+}
+
+static int tst_x11_child_main_(int rfd, int wfd, const uint8_t *want_large, size_t want_large_len)
+{
+    void *lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+    void *(*p_open)(const char *) = NULL;
+    int (*p_screen)(void *) = NULL;
+    TstXid_ (*p_root)(void *, int) = NULL;
+    TstX11ChildFn_ fn;
+    void *tdpy;
+    TstXid_ root, target_win, proxied_win, proxy_win, ephem_win, owner_win = 0ul;
+    TstAtom_ a_aware, a_proxy, a_enter, a_pos, a_status, a_leave, a_drop, a_fin, a_tlist, a_sel;
+    TstAtom_ a_copy, a_link, a_utf8, a_uri, a_custom, a_prop, a_incr;
+    long xdnd_ver = 5L;
+    TstX11ChildInit_ init;
+    TstXEvent_ xev;
+    uint8_t step = 0u;
+    const char *want_utf8 = "hello\nxdnd";
+    const char *want_uri = "file:///tmp/a%20b/%E4%B8%AD%E6%96%87.txt\r\n";
+
+    memset(&fn, 0, sizeof(fn));
+    if (lib == NULL) return 10;
+    if (!tst_x11_load_(lib, "XOpenDisplay", &p_open) ||
+        !tst_x11_load_(lib, "XCloseDisplay", &fn.close_dpy) ||
+        !tst_x11_load_(lib, "XDefaultScreen", &p_screen) ||
+        !tst_x11_load_(lib, "XRootWindow", &p_root) ||
+        !tst_x11_load_(lib, "XCreateSimpleWindow", &fn.create_win) ||
+        !tst_x11_load_(lib, "XMapWindow", &fn.map_win) ||
+        !tst_x11_load_(lib, "XDestroyWindow", &fn.destroy_win) ||
+        !tst_x11_load_(lib, "XSelectInput", &fn.select_input) ||
+        !tst_x11_load_(lib, "XInternAtom", &fn.intern) ||
+        !tst_x11_load_(lib, "XChangeProperty", &fn.change_prop) ||
+        !tst_x11_load_(lib, "XGetWindowProperty", &fn.get_prop) ||
+        !tst_x11_load_(lib, "XConvertSelection", &fn.convert_sel) ||
+        !tst_x11_load_(lib, "XSendEvent", &fn.send_ev) ||
+        !tst_x11_load_(lib, "XPending", &fn.pending) ||
+        !tst_x11_load_(lib, "XNextEvent", &fn.next_ev) ||
+        !tst_x11_load_(lib, "XFlush", &fn.flush) ||
+        !tst_x11_load_(lib, "XSync", &fn.sync) ||
+        !tst_x11_load_(lib, "XFree", &fn.free_mem)) {
+        return 11;
+    }
+
+    tdpy = p_open(NULL);
+    if (tdpy == NULL) return 12;
+    root = p_root(tdpy, p_screen(tdpy));
+    a_aware = fn.intern(tdpy, "XdndAware", 0);
+    a_proxy = fn.intern(tdpy, "XdndProxy", 0);
+    a_enter = fn.intern(tdpy, "XdndEnter", 0);
+    a_pos = fn.intern(tdpy, "XdndPosition", 0);
+    a_status = fn.intern(tdpy, "XdndStatus", 0);
+    a_leave = fn.intern(tdpy, "XdndLeave", 0);
+    a_drop = fn.intern(tdpy, "XdndDrop", 0);
+    a_fin = fn.intern(tdpy, "XdndFinished", 0);
+    a_tlist = fn.intern(tdpy, "XdndTypeList", 0);
+    a_sel = fn.intern(tdpy, "XdndSelection", 0);
+    a_copy = fn.intern(tdpy, "XdndActionCopy", 0);
+    a_link = fn.intern(tdpy, "XdndActionLink", 0);
+    a_utf8 = fn.intern(tdpy, "UTF8_STRING", 0);
+    a_uri = fn.intern(tdpy, "text/uri-list", 0);
+    a_custom = fn.intern(tdpy, "application/x-lnv-xdnd-test", 0);
+    a_prop = fn.intern(tdpy, "LNV_XDND_RECV", 0);
+    a_incr = fn.intern(tdpy, "INCR", 0);
+
+    target_win = fn.create_win(tdpy, root, 20, 20, 200u, 200u, 0u, 0ul, 0ul);
+    proxied_win = fn.create_win(tdpy, root, 260, 20, 200u, 200u, 0u, 0ul, 0ul);
+    proxy_win = fn.create_win(tdpy, root, 500, 20, 16u, 16u, 0u, 0ul, 0ul);
+    if (target_win == 0ul || proxied_win == 0ul || proxy_win == 0ul) return 13;
+
+    (void)fn.select_input(tdpy, target_win, 0x400000L /* PropertyChangeMask */);
+    (void)fn.change_prop(tdpy, target_win, a_aware, 4ul, 32, 0,
+                         (const unsigned char *)&xdnd_ver, 1);
+    (void)fn.change_prop(tdpy, proxied_win, a_aware, 4ul, 32, 0,
+                         (const unsigned char *)&xdnd_ver, 1);
+    (void)fn.change_prop(tdpy, proxied_win, a_proxy, 33ul /* XA_WINDOW */, 32, 0,
+                         (const unsigned char *)&proxy_win, 1);
+    (void)fn.change_prop(tdpy, proxy_win, a_proxy, 33ul /* XA_WINDOW */, 32, 0,
+                         (const unsigned char *)&proxy_win, 1);
+    (void)fn.map_win(tdpy, target_win);
+    (void)fn.map_win(tdpy, proxied_win);
+    (void)fn.map_win(tdpy, proxy_win);
+    (void)fn.sync(tdpy, 0);
+
+    init.target_win = target_win;
+    init.proxied_win = proxied_win;
+    init.proxy_win = proxy_win;
+    if (!tst_pipe_write_all_(wfd, &init, sizeof(init))) return 14;
+
+    /* ---- Drag 1: >3 types, Status, wheel scroll ignored, Drop, INCR > 256 KiB,
+     *      forged BadAtom, destroyed requestor, idle wait_event(-1) wake on XdndFinished ---- */
+    if (!tst_pipe_read_all_(rfd, &owner_win, sizeof(owner_win))) return 20;
+    if (!tst_x11_child_wait_ev_(&fn, tdpy, 33, a_enter, 0ul, 0ul, &xev)) return 21;
+    if ((unsigned long)xev.xclient.data.l[0] != owner_win) return 22;
+    if ((unsigned long)((xev.xclient.data.l[1] >> 24) & 0xFFL) != 5ul) return 23;
+    if ((xev.xclient.data.l[1] & 1L) == 0L) return 24;
+    {
+        TstAtom_ actual_type = 0ul;
+        int actual_fmt = 0;
+        unsigned long nitems = 0ul, after = 0ul;
+        unsigned char *prop = NULL;
+        if (fn.get_prop(tdpy, owner_win, a_tlist, 0L, 32L, 0, 4ul,
+                        &actual_type, &actual_fmt, &nitems, &after, &prop) != 0 || prop == NULL) {
+            return 25;
+        }
+        fn.free_mem(prop);
+        if (nitems < 7ul) return 26;
+    }
+    if (!tst_x11_child_wait_ev_(&fn, tdpy, 33, a_pos, 0ul, 0ul, &xev)) return 27;
+    if ((unsigned long)xev.xclient.data.l[4] != a_copy) return 28;
+    tst_x11_child_send_msg_(&fn, tdpy, owner_win, a_status,
+                            (long)target_win, 1L, 0L, 0L, (long)a_copy);
+    step = 1u;
+    if (!tst_pipe_write_all_(wfd, &step, 1u)) return 29;
+
+    if (!tst_x11_child_wait_ev_(&fn, tdpy, 33, a_drop, 0ul, 0ul, &xev)) return 30;
+    if ((unsigned long)xev.xclient.data.l[0] != owner_win) return 31;
+
+    /* Normal UTF8_STRING & text/uri-list. */
+    {
+        const TstAtom_ req_targets[2] = {a_utf8, a_uri};
+        size_t ti;
+        for (ti = 0u; ti < 2u; ++ti) {
+            TstAtom_ actual_type = 0ul;
+            int actual_fmt = 0;
+            unsigned long nitems = 0ul, after = 0ul;
+            unsigned char *prop = NULL;
+            const char *want = (ti == 0u) ? want_utf8 : want_uri;
+            (void)fn.convert_sel(tdpy, a_sel, req_targets[ti], a_prop, target_win, 1060ul + ti);
+            (void)fn.flush(tdpy);
+            if (!tst_x11_child_wait_ev_(&fn, tdpy, 31, 0ul, 0ul, 0ul, &xev)) return 32;
+            if (xev.xselection.property != a_prop) return 33;
+            if (fn.get_prop(tdpy, target_win, a_prop, 0L, 1024L, 1, 0ul,
+                            &actual_type, &actual_fmt, &nitems, &after, &prop) != 0 || prop == NULL) {
+                return 34;
+            }
+            if (nitems != strlen(want) || memcmp(prop, want, strlen(want)) != 0) {
+                fn.free_mem(prop);
+                return 35;
+            }
+            fn.free_mem(prop);
+        }
+    }
+
+    /* Large 320 KiB custom MIME via ICCCM INCR. */
+    {
+        TstAtom_ actual_type = 0ul;
+        int actual_fmt = 0;
+        unsigned long nitems = 0ul, after = 0ul;
+        unsigned char *prop = NULL;
+        uint8_t *got = (uint8_t *)malloc(want_large_len + 1u);
+        size_t got_len = 0u;
+        uint32_t chunks = 0u;
+        if (got == NULL) return 36;
+        (void)fn.convert_sel(tdpy, a_sel, a_custom, a_prop, target_win, 1070ul);
+        (void)fn.flush(tdpy);
+        if (!tst_x11_child_wait_ev_(&fn, tdpy, 31, 0ul, 0ul, 0ul, &xev)) {
+            free(got);
+            return 37;
+        }
+        if (xev.xselection.property != a_prop) {
+            free(got);
+            return 38;
+        }
+        if (fn.get_prop(tdpy, target_win, a_prop, 0L, 16L, 1, 0ul,
+                        &actual_type, &actual_fmt, &nitems, &after, &prop) != 0 || prop == NULL) {
+            free(got);
+            return 39;
+        }
+        fn.free_mem(prop);
+        if (actual_type != a_incr) {
+            free(got);
+            return 40;
+        }
+        while (chunks < 64u) {
+            if (!tst_x11_child_wait_ev_(&fn, tdpy, 28, 0ul, target_win, a_prop, &xev)) {
+                free(got);
+                return 41;
+            }
+            prop = NULL;
+            if (fn.get_prop(tdpy, target_win, a_prop, 0L, 1048576L, 1, 0ul,
+                            &actual_type, &actual_fmt, &nitems, &after, &prop) != 0) {
+                free(got);
+                return 42;
+            }
+            if (nitems == 0ul) {
+                if (prop != NULL) fn.free_mem(prop);
+                break;
+            }
+            if (prop == NULL || got_len + (size_t)nitems > want_large_len) {
+                if (prop != NULL) fn.free_mem(prop);
+                free(got);
+                return 43;
+            }
+            memcpy(got + got_len, prop, (size_t)nitems);
+            got_len += (size_t)nitems;
+            chunks++;
+            fn.free_mem(prop);
+        }
+        if (chunks < 2u || got_len != want_large_len || memcmp(got, want_large, want_large_len) != 0) {
+            free(got);
+            return 44;
+        }
+        free(got);
+    }
+
+    /* Forged SelectionRequest with invalid target atom (BadAtom) must not crash/exit source. */
+    {
+        TstXEvent_ bad_req;
+        memset(&bad_req, 0, sizeof(bad_req));
+        bad_req.xselectionrequest.type = 30 /* SelectionRequest */;
+        bad_req.xselectionrequest.display = tdpy;
+        bad_req.xselectionrequest.owner = owner_win;
+        bad_req.xselectionrequest.requestor = target_win;
+        bad_req.xselectionrequest.selection = a_sel;
+        bad_req.xselectionrequest.target = (TstAtom_)0x00DEAD99ul;
+        bad_req.xselectionrequest.property = a_prop;
+        bad_req.xselectionrequest.time = 1080ul;
+        (void)fn.send_ev(tdpy, owner_win, 0, 0L, &bad_req);
+        (void)fn.sync(tdpy, 0);
+        if (!tst_x11_child_wait_ev_(&fn, tdpy, 31, 0ul, 0ul, 0ul, &xev)) return 45;
+        if (xev.xselection.property != 0ul) return 46;
+    }
+
+    /* Requestor destroyed right after SelectionRequest (BadWindow) must not crash/exit source. */
+    ephem_win = fn.create_win(tdpy, root, 0, 0, 8u, 8u, 0u, 0ul, 0ul);
+    if (ephem_win == 0ul) return 47;
+    (void)fn.convert_sel(tdpy, a_sel, a_utf8, a_prop, ephem_win, 1081ul);
+    (void)fn.destroy_win(tdpy, ephem_win);
+    (void)fn.sync(tdpy, 0);
+
+    /* Tell parent we are done with SelectionRequests so it blocks in wait_event(-1). */
+    step = 2u;
+    if (!tst_pipe_write_all_(wfd, &step, 1u)) return 48;
+    lnv_sleep_ns(80 * LNV_NS_PER_MS);
+    tst_x11_child_send_msg_(&fn, tdpy, owner_win, a_fin, (long)target_win, 1L, (long)a_copy, 0L, 0L);
+
+    /* ---- Drag 2: disallowed XdndStatus action (Link when COPY|MOVE allowed) -> XdndLeave ---- */
+    if (!tst_pipe_read_all_(rfd, &owner_win, sizeof(owner_win))) return 50;
+    if (!tst_x11_child_wait_ev_(&fn, tdpy, 33, a_enter, 0ul, 0ul, &xev)) return 51;
+    if (!tst_x11_child_wait_ev_(&fn, tdpy, 33, a_pos, 0ul, 0ul, &xev)) return 52;
+    tst_x11_child_send_msg_(&fn, tdpy, owner_win, a_status,
+                            (long)target_win, 1L, 0L, 0L, (long)a_link);
+    step = 3u;
+    if (!tst_pipe_write_all_(wfd, &step, 1u)) return 53;
+    if (!tst_x11_child_wait_ev_(&fn, tdpy, 33, a_leave, 0ul, 0ul, &xev)) return 54;
+
+    /* ---- Drag 3: cancel during waiting_finished keeps XdndSelection alive + disallowed Finished ---- */
+    if (!tst_pipe_read_all_(rfd, &owner_win, sizeof(owner_win))) return 60;
+    if (!tst_x11_child_wait_ev_(&fn, tdpy, 33, a_enter, 0ul, 0ul, &xev)) return 61;
+    if (!tst_x11_child_wait_ev_(&fn, tdpy, 33, a_pos, 0ul, 0ul, &xev)) return 62;
+    tst_x11_child_send_msg_(&fn, tdpy, owner_win, a_status,
+                            (long)target_win, 1L, 0L, 0L, (long)a_copy);
+    step = 4u;
+    if (!tst_pipe_write_all_(wfd, &step, 1u)) return 63;
+    if (!tst_x11_child_wait_ev_(&fn, tdpy, 33, a_drop, 0ul, 0ul, &xev)) return 64;
+    step = 5u;
+    if (!tst_pipe_write_all_(wfd, &step, 1u)) return 65;
+    if (!tst_pipe_read_all_(rfd, &step, 1u)) return 66; /* parent called cancel_drag */
+    {
+        TstAtom_ actual_type = 0ul;
+        int actual_fmt = 0;
+        unsigned long nitems = 0ul, after = 0ul;
+        unsigned char *prop = NULL;
+        (void)fn.convert_sel(tdpy, a_sel, a_utf8, a_prop, target_win, 2060ul);
+        (void)fn.flush(tdpy);
+        if (!tst_x11_child_wait_ev_(&fn, tdpy, 31, 0ul, 0ul, 0ul, &xev)) return 67;
+        if (xev.xselection.property != a_prop) return 68;
+        if (fn.get_prop(tdpy, target_win, a_prop, 0L, 1024L, 1, 0ul,
+                        &actual_type, &actual_fmt, &nitems, &after, &prop) != 0 || prop == NULL) {
+            return 69;
+        }
+        if (nitems != strlen(want_utf8) || memcmp(prop, want_utf8, strlen(want_utf8)) != 0) {
+            fn.free_mem(prop);
+            return 70;
+        }
+        fn.free_mem(prop);
+    }
+    /* Ensure no XdndLeave arrived while waiting_finished. */
+    (void)fn.sync(tdpy, 0);
+    while (fn.pending(tdpy) > 0) {
+        memset(&xev, 0, sizeof(xev));
+        (void)fn.next_ev(tdpy, &xev);
+        if (xev.type == 33 && xev.xclient.message_type == a_leave) return 71;
+    }
+    /* Reply XdndFinished with disallowed Link action. */
+    tst_x11_child_send_msg_(&fn, tdpy, owner_win, a_fin, (long)target_win, 1L, (long)a_link, 0L, 0L);
+
+    /* ---- Drag 4: XdndProxy receives messages addressed to proxied_win ---- */
+    if (!tst_pipe_read_all_(rfd, &owner_win, sizeof(owner_win))) return 80;
+    if (!tst_x11_child_wait_ev_(&fn, tdpy, 33, a_enter, 0ul, 0ul, &xev)) return 81;
+    if (xev.xclient.window != proxied_win) return 82;
+    if ((unsigned long)xev.xclient.data.l[0] != owner_win) return 83;
+    if (!tst_x11_child_wait_ev_(&fn, tdpy, 33, a_pos, 0ul, 0ul, &xev)) return 84;
+    if (xev.xclient.window != proxied_win) return 85;
+    step = 6u;
+    if (!tst_pipe_write_all_(wfd, &step, 1u)) return 86;
+    if (!tst_x11_child_wait_ev_(&fn, tdpy, 33, a_leave, 0ul, 0ul, &xev)) return 87;
+    if (xev.xclient.window != proxied_win) return 88;
+
+    (void)fn.destroy_win(tdpy, target_win);
+    (void)fn.destroy_win(tdpy, proxied_win);
+    (void)fn.destroy_win(tdpy, proxy_win);
+    (void)fn.close_dpy(tdpy);
+    return 0;
+}
+
+static bool tst_x11_pump_until_byte_(LnvPlatform *p, int rfd, uint8_t want)
+{
+    int64_t deadline = lnv_time_now_ns() + 3000LL * LNV_NS_PER_MS;
+    LnvEvent ev;
+    while (lnv_time_now_ns() < deadline) {
+        struct pollfd pfd;
+        while (lnv_platform_poll_event(p, &ev)) {
+        }
+        pfd.fd = rfd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN) != 0) {
+            uint8_t b = 0u;
+            if (!tst_pipe_read_all_(rfd, &b, 1u)) return false;
+            return b == want;
+        }
+        lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    }
+    return false;
+}
+
+static void test_linux_x11_xdnd_v5_ipc_(SdlFx *f, LnvTrackingAllocator *tr)
+{
+    const size_t large_len = 320u * 1024u;
+    uint8_t *large_raw = (uint8_t *)malloc(large_len);
+    int p2c[2] = {-1, -1};
+    int c2p[2] = {-1, -1};
+    pid_t pid;
+    TstX11ChildInit_ init;
+    LnvPlatformWindow *src;
+    void *xstate;
+    const char *files[1] = {"/tmp/a b/\xE4\xB8\xAD\xE6\x96\x87.txt"};
+    LnvClipboardItem mime;
+    LnvDragDesc dd = lnv_drag_desc_default();
+    uint64_t did = 0ull, did2 = 0ull, did3 = 0ull, did4 = 0ull;
+    TstXid_ owner_win;
+    LnvEvent ev;
+    uint8_t step = 0u;
+    bool got_complete = false;
+    int status = 0;
+    LnvAllocStats ast;
+
+    LNV_REQUIRE(large_raw != NULL);
+    tst_x11_fill_large_mime_(large_raw, large_len);
+    LNV_REQUIRE(pipe(p2c) == 0 && pipe(c2p) == 0);
+    pid = fork();
+    LNV_REQUIRE(pid >= 0);
+    if (pid == 0) {
+        int crc;
+        close(p2c[1]);
+        close(c2p[0]);
+        crc = tst_x11_child_main_(p2c[0], c2p[1], large_raw, large_len);
+        close(p2c[0]);
+        close(c2p[1]);
+        free(large_raw);
+        _exit(crc);
+    }
+    close(p2c[0]);
+    close(c2p[1]);
+
+    memset(&init, 0, sizeof(init));
+    LNV_REQUIRE(tst_pipe_read_all_(c2p[0], &init, sizeof(init)));
+
+    src = mk_window(f, 64, 64, LNV_PLATFORM_WINDOW_HIDDEN);
+    LNV_REQUIRE(src != NULL);
+    xstate = lnv_sdl_drag_state_for_test_(f->p);
+    LNV_REQUIRE(xstate != NULL);
+    lnv_x11_drag_set_no_grab_for_test_(xstate, true);
+
+    memset(&mime, 0, sizeof(mime));
+    mime.mime_type = "application/x-lnv-xdnd-test";
+    mime.data = large_raw;
+    mime.size = large_len;
+    dd.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+    dd.text_utf8 = "hello\nxdnd";
+    dd.file_paths_utf8 = files;
+    dd.file_count = 1u;
+    dd.mime_items = &mime;
+    dd.mime_count = 1u;
+
+    /* Drag 1: full multi-process drop + wheel scroll ignored + INCR + BadAtom + BadWindow + idle wake. */
+    LNV_CHECK_OK(lnv_platform_start_drag(f->p, src, &dd, &did));
+    LNV_CHECK(did != 0ull);
+    owner_win = (TstXid_)lnv_x11_drag_owner_window_for_test_(xstate);
+    LNV_REQUIRE(owner_win != 0ul);
+    LNV_REQUIRE(tst_pipe_write_all_(p2c[1], &owner_win, sizeof(owner_win)));
+    lnv_x11_drag_dispatch_motion_for_test_(xstate, 100, 100, 1000ul);
+    LNV_REQUIRE(tst_x11_pump_until_byte_(f->p, c2p[0], 1u));
+
+    /* Wheel scroll and non-drag button releases must NOT drop or cancel the drag. */
+    lnv_x11_drag_dispatch_release_button_for_test_(xstate, 4u, 1010ul);
+    lnv_x11_drag_dispatch_release_button_for_test_(xstate, 5u, 1020ul);
+    lnv_x11_drag_dispatch_release_button_for_test_(xstate, 3u, 1030ul);
+    lnv_sleep_ns(15 * LNV_NS_PER_MS);
+    while (lnv_platform_poll_event(f->p, &ev)) {
+        LNV_CHECK(ev.type != LNV_EVENT_DRAG_OUT_COMPLETE);
+    }
+
+    /* Release primary button (1) -> XdndDrop. */
+    lnv_x11_drag_dispatch_release_button_for_test_(xstate, 1u, 1050ul);
+    LNV_REQUIRE(tst_x11_pump_until_byte_(f->p, c2p[0], 2u));
+
+    /* Idle wait_event(-1) must wake promptly when child sends XdndFinished. */
+    {
+        int64_t t0 = lnv_time_now_ns();
+        got_complete = false;
+        while (lnv_time_now_ns() - t0 < 1500LL * LNV_NS_PER_MS) {
+            if (lnv_platform_wait_event(f->p, -1, &ev) && ev.type == LNV_EVENT_DRAG_OUT_COMPLETE) {
+                got_complete = true;
+                break;
+            }
+        }
+        LNV_CHECK(lnv_time_now_ns() - t0 < 1000LL * LNV_NS_PER_MS);
+    }
+    LNV_REQUIRE(got_complete);
+    LNV_CHECK_EQ_U64(ev.window_id, 0u);
+    LNV_CHECK_EQ_U64(ev.u.drag_out.drag_id, did);
+    LNV_CHECK_EQ_U64(ev.u.drag_out.action, LNV_DRAG_ACTION_COPY);
+    LNV_CHECK_EQ_INT(ev.u.drag_out.result, LNV_OK);
+    LNV_CHECK(ev.u.drag_out.accepted);
+
+    /* Drag 2: disallowed XdndStatus action (Link) -> release cancels and sends XdndLeave. */
+    LNV_CHECK_OK(lnv_platform_start_drag(f->p, src, &dd, &did2));
+    owner_win = (TstXid_)lnv_x11_drag_owner_window_for_test_(xstate);
+    LNV_REQUIRE(tst_pipe_write_all_(p2c[1], &owner_win, sizeof(owner_win)));
+    lnv_x11_drag_dispatch_motion_for_test_(xstate, 100, 100, 2000ul);
+    LNV_REQUIRE(tst_x11_pump_until_byte_(f->p, c2p[0], 3u));
+    lnv_x11_drag_dispatch_release_button_for_test_(xstate, 1u, 2050ul);
+    got_complete = false;
+    while (lnv_platform_poll_event(f->p, &ev)) {
+        if (ev.type == LNV_EVENT_DRAG_OUT_COMPLETE) {
+            got_complete = true;
+            LNV_CHECK_EQ_U64(ev.u.drag_out.drag_id, did2);
+            LNV_CHECK(!ev.u.drag_out.accepted);
+            LNV_CHECK_EQ_U64(ev.u.drag_out.action, LNV_DRAG_ACTION_NONE);
+        }
+    }
+    LNV_CHECK(got_complete);
+
+    /* Drag 3: cancel_drag during waiting_finished keeps selection alive; disallowed Finished -> NONE. */
+    dd.allowed_actions = LNV_DRAG_ACTION_COPY;
+    LNV_CHECK_OK(lnv_platform_start_drag(f->p, src, &dd, &did3));
+    owner_win = (TstXid_)lnv_x11_drag_owner_window_for_test_(xstate);
+    LNV_REQUIRE(tst_pipe_write_all_(p2c[1], &owner_win, sizeof(owner_win)));
+    lnv_x11_drag_dispatch_motion_for_test_(xstate, 100, 100, 3000ul);
+    LNV_REQUIRE(tst_x11_pump_until_byte_(f->p, c2p[0], 4u));
+    lnv_x11_drag_dispatch_release_button_for_test_(xstate, 1u, 3050ul);
+    LNV_REQUIRE(tst_x11_pump_until_byte_(f->p, c2p[0], 5u));
+    LNV_CHECK_OK(lnv_platform_cancel_drag(f->p, did3));
+    step = 1u;
+    LNV_REQUIRE(tst_pipe_write_all_(p2c[1], &step, 1u));
+    {
+        int64_t deadline = lnv_time_now_ns() + 1500LL * LNV_NS_PER_MS;
+        got_complete = false;
+        while (lnv_time_now_ns() < deadline) {
+            if (lnv_platform_wait_event(f->p, 50 * LNV_NS_PER_MS, &ev) &&
+                ev.type == LNV_EVENT_DRAG_OUT_COMPLETE) {
+                got_complete = true;
+                break;
+            }
+        }
+    }
+    LNV_REQUIRE(got_complete);
+    LNV_CHECK_EQ_U64(ev.u.drag_out.drag_id, did3);
+    LNV_CHECK(!ev.u.drag_out.accepted);
+    LNV_CHECK_EQ_U64(ev.u.drag_out.action, LNV_DRAG_ACTION_NONE);
+
+    /* Drag 4: XdndProxy window receives Enter/Position/Leave addressed to proxied_win. */
+    LNV_CHECK_OK(lnv_platform_start_drag(f->p, src, &dd, &did4));
+    owner_win = (TstXid_)lnv_x11_drag_owner_window_for_test_(xstate);
+    LNV_REQUIRE(tst_pipe_write_all_(p2c[1], &owner_win, sizeof(owner_win)));
+    lnv_x11_drag_dispatch_motion_for_test_(xstate, 360, 100, 4000ul);
+    LNV_REQUIRE(tst_x11_pump_until_byte_(f->p, c2p[0], 6u));
+    LNV_CHECK_OK(lnv_platform_cancel_drag(f->p, did4));
+    got_complete = false;
+    while (lnv_platform_poll_event(f->p, &ev)) {
+        if (ev.type == LNV_EVENT_DRAG_OUT_COMPLETE) {
+            got_complete = true;
+            LNV_CHECK_EQ_U64(ev.u.drag_out.drag_id, did4);
+            LNV_CHECK(!ev.u.drag_out.accepted);
+        }
+    }
+    LNV_CHECK(got_complete);
+
+    close(p2c[1]);
+    close(c2p[0]);
+    LNV_REQUIRE(waitpid(pid, &status, 0) == pid);
+    LNV_CHECK(WIFEXITED(status));
+    LNV_CHECK_EQ_INT(WEXITSTATUS(status), 0);
+
+    free(large_raw);
+    lnv_x11_drag_set_no_grab_for_test_(xstate, false);
+    lnv_platform_window_destroy(src);
+    lnv_tracking_allocator_stats(tr, &ast);
+    LNV_UNUSED(ast);
+}
+
+/* Real-grab XI2 end-to-end test against an actual GTK3 drop-target window using XTest input
+ * injection (no_grab_for_test=false): covers text, file URI list, wheel scroll during drag,
+ * and Escape cancellation (RFC-0026 §4.2). Loads GTK3/GDK3/GObject/GLib/Xtst via dlopen so
+ * there is zero new link or header dependency. */
+typedef struct TstGtkTargetEntry_ {
+    char *target;
+    unsigned int flags;
+    unsigned int info;
+} TstGtkTargetEntry_;
+
+typedef struct TstGtkInit_ {
+    unsigned long xid;
+    int x, y;
+    int w, h;
+} TstGtkInit_;
+
+typedef struct TstGtkMsg_ {
+    uint32_t info;
+    uint32_t len;
+    char data[512];
+} TstGtkMsg_;
+
+typedef struct TstGtkXWinAttr_ {
+    int x, y;
+    int width, height;
+    int border_width;
+    int depth;
+    void *visual;
+    unsigned long root;
+    int cls;
+    int bit_gravity;
+    int win_gravity;
+    int backing_store;
+    unsigned long backing_planes;
+    unsigned long backing_pixel;
+    int save_under;
+    unsigned long colormap;
+    int map_installed;
+    int map_state;
+    unsigned char pad[128];
+} TstGtkXWinAttr_;
+
+static int g_tst_gtk_wfd_ = -1;
+static const unsigned char *(*g_tst_gtk_sel_data_)(void *sel) = NULL;
+static int (*g_tst_gtk_sel_len_)(void *sel) = NULL;
+
+static void tst_gtk_on_data_received_(void *widget, void *ctx, int x, int y, void *sel,
+                                      unsigned int info, unsigned int tm, void *user)
+{
+    TstGtkMsg_ msg;
+    const unsigned char *bytes = NULL;
+    int n = 0;
+    LNV_UNUSED(widget);
+    LNV_UNUSED(ctx);
+    LNV_UNUSED(x);
+    LNV_UNUSED(y);
+    LNV_UNUSED(tm);
+    LNV_UNUSED(user);
+    memset(&msg, 0, sizeof(msg));
+    if (g_tst_gtk_sel_data_ != NULL && g_tst_gtk_sel_len_ != NULL && sel != NULL) {
+        bytes = g_tst_gtk_sel_data_(sel);
+        n = g_tst_gtk_sel_len_(sel);
+    }
+    msg.info = info;
+    if (bytes != NULL && n > 0) {
+        size_t copy_n = (size_t)n;
+        if (copy_n > sizeof(msg.data) - 1u) copy_n = sizeof(msg.data) - 1u;
+        memcpy(msg.data, bytes, copy_n);
+        msg.len = (uint32_t)copy_n;
+    }
+    if (g_tst_gtk_wfd_ >= 0) {
+        (void)tst_pipe_write_all_(g_tst_gtk_wfd_, &msg, sizeof(msg));
+    }
+}
+
+static int tst_gtk_child_main_(int rfd, int wfd)
+{
+    void *lgtk, *lgdk, *lgobj, *lglib, *lx11;
+    int (*p_gtk_init_check)(int *, char ***) = NULL;
+    void *(*p_win_new)(int) = NULL;
+    void (*p_win_set_title)(void *, const char *) = NULL;
+    void (*p_win_set_size)(void *, int, int) = NULL;
+    void (*p_win_move)(void *, int, int) = NULL;
+    void (*p_show_all)(void *) = NULL;
+    void *(*p_get_win)(void *) = NULL;
+    void (*p_drag_dest_set)(void *, int, TstGtkTargetEntry_ *, int, int) = NULL;
+    unsigned long (*p_gdk_xid)(void *) = NULL;
+    unsigned long (*p_sig_conn)(void *, const char *,
+                                void (*)(void *, void *, int, int, void *, unsigned int, unsigned int, void *),
+                                void *, void *, int) = NULL;
+    int (*p_main_iter)(void *, int) = NULL;
+    void *(*p_xopen)(const char *) = NULL;
+    int (*p_xclose)(void *) = NULL;
+    unsigned long (*p_xroot)(void *) = NULL;
+    int (*p_xattr)(void *, unsigned long, TstGtkXWinAttr_ *) = NULL;
+    int (*p_xtrans)(void *, unsigned long, unsigned long, int, int, int *, int *, unsigned long *) = NULL;
+    unsigned long (*p_xintern)(void *, const char *, int) = NULL;
+    int (*p_xgetprop)(void *, unsigned long, unsigned long, long, long, int, unsigned long,
+                      unsigned long *, int *, unsigned long *, unsigned long *, unsigned char **) = NULL;
+    int (*p_xfree)(void *) = NULL;
+    void *win;
+    void *gdk_win;
+    void *dpy;
+    char t0[] = "text/uri-list";
+    char t1[] = "text/plain;charset=utf-8";
+    char t2[] = "UTF8_STRING";
+    TstGtkTargetEntry_ targets[3];
+    TstGtkInit_ init;
+    TstGtkXWinAttr_ wa;
+    unsigned long child_dummy = 0ul;
+    unsigned long xdnd_aware_atom = 0ul;
+    bool ready = false;
+    int64_t end_ns;
+
+    /* Force GTK3 onto X11 even when WAYLAND_DISPLAY is present (WSLg / XWayland). */
+    (void)setenv("GDK_BACKEND", "x11", 1);
+    lgtk = dlopen("libgtk-3.so.0", RTLD_LAZY | RTLD_LOCAL);
+    lgdk = dlopen("libgdk-3.so.0", RTLD_LAZY | RTLD_LOCAL);
+    lgobj = dlopen("libgobject-2.0.so.0", RTLD_LAZY | RTLD_LOCAL);
+    lglib = dlopen("libglib-2.0.so.0", RTLD_LAZY | RTLD_LOCAL);
+    lx11 = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+    if (lgtk == NULL || lgdk == NULL || lgobj == NULL || lglib == NULL || lx11 == NULL) {
+        return 77;
+    }
+    if (!tst_x11_load_(lgtk, "gtk_init_check", &p_gtk_init_check) ||
+        !tst_x11_load_(lgtk, "gtk_window_new", &p_win_new) ||
+        !tst_x11_load_(lgtk, "gtk_window_set_title", &p_win_set_title) ||
+        !tst_x11_load_(lgtk, "gtk_window_set_default_size", &p_win_set_size) ||
+        !tst_x11_load_(lgtk, "gtk_window_move", &p_win_move) ||
+        !tst_x11_load_(lgtk, "gtk_widget_show_all", &p_show_all) ||
+        !tst_x11_load_(lgtk, "gtk_widget_get_window", &p_get_win) ||
+        !tst_x11_load_(lgtk, "gtk_drag_dest_set", &p_drag_dest_set) ||
+        !tst_x11_load_(lgtk, "gtk_selection_data_get_data", &g_tst_gtk_sel_data_) ||
+        !tst_x11_load_(lgtk, "gtk_selection_data_get_length", &g_tst_gtk_sel_len_) ||
+        !tst_x11_load_(lgdk, "gdk_x11_window_get_xid", &p_gdk_xid) ||
+        !tst_x11_load_(lgobj, "g_signal_connect_data", &p_sig_conn) ||
+        !tst_x11_load_(lglib, "g_main_context_iteration", &p_main_iter) ||
+        !tst_x11_load_(lx11, "XOpenDisplay", &p_xopen) ||
+        !tst_x11_load_(lx11, "XCloseDisplay", &p_xclose) ||
+        !tst_x11_load_(lx11, "XDefaultRootWindow", &p_xroot) ||
+        !tst_x11_load_(lx11, "XGetWindowAttributes", &p_xattr) ||
+        !tst_x11_load_(lx11, "XTranslateCoordinates", &p_xtrans) ||
+        !tst_x11_load_(lx11, "XInternAtom", &p_xintern) ||
+        !tst_x11_load_(lx11, "XGetWindowProperty", &p_xgetprop) ||
+        !tst_x11_load_(lx11, "XFree", &p_xfree)) {
+        return 77;
+    }
+    if (!p_gtk_init_check(NULL, NULL)) {
+        return 77;
+    }
+
+    g_tst_gtk_wfd_ = wfd;
+    win = p_win_new(0); /* GTK_WINDOW_TOPLEVEL */
+    if (win == NULL) return 2;
+    p_win_set_title(win, "lnv-gtk3-dnd-target");
+    p_win_set_size(win, 260, 260);
+    p_win_move(win, 460, 120);
+    targets[0].target = t0; targets[0].flags = 0u; targets[0].info = 1u;
+    targets[1].target = t1; targets[1].flags = 0u; targets[1].info = 2u;
+    targets[2].target = t2; targets[2].flags = 0u; targets[2].info = 3u;
+    p_drag_dest_set(win, 7 /* GTK_DEST_DEFAULT_ALL */, targets, 3, 2 | 4 /* COPY | MOVE */);
+    (void)p_sig_conn(win, "drag-data-received", tst_gtk_on_data_received_, NULL, NULL, 0);
+    p_show_all(win);
+
+    dpy = p_xopen(NULL);
+    if (dpy == NULL) return 3;
+    xdnd_aware_atom = p_xintern(dpy, "XdndAware", 0);
+    memset(&init, 0, sizeof(init));
+    memset(&wa, 0, sizeof(wa));
+
+    /* Deterministic readiness handshake (KI-1002): wait until the GTK3 window is actually mapped
+     * (IsViewable) AND XdndAware is published on the X11 window before signaling the parent. */
+    end_ns = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
+    while (lnv_time_now_ns() < end_ns) {
+        while (p_main_iter(NULL, 0)) {}
+        gdk_win = p_get_win(win);
+        if (gdk_win != NULL) {
+            unsigned long xid = p_gdk_xid(gdk_win);
+            if (xid != 0ul && p_xattr(dpy, xid, &wa) != 0 &&
+                wa.map_state == 2 && wa.width > 0 && wa.height > 0 && xdnd_aware_atom != 0ul) {
+                unsigned long actual_type = 0ul, nitems = 0ul, bytes_after = 0ul;
+                int actual_fmt = 0;
+                unsigned char *prop = NULL;
+                int prc = p_xgetprop(dpy, xid, xdnd_aware_atom, 0L, 1L, 0, 0ul /* AnyPropertyType */,
+                                     &actual_type, &actual_fmt, &nitems, &bytes_after, &prop);
+                if (prop != NULL) (void)p_xfree(prop);
+                if (prc == 0 && actual_type != 0ul && nitems >= 1ul) {
+                    init.xid = xid;
+                    (void)p_xtrans(dpy, init.xid, p_xroot(dpy), 0, 0, &init.x, &init.y, &child_dummy);
+                    init.w = wa.width;
+                    init.h = wa.height;
+                    ready = true;
+                    break;
+                }
+            }
+        }
+        lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    }
+    (void)p_xclose(dpy);
+    if (!ready) return 6;
+    if (!tst_pipe_write_all_(wfd, &init, sizeof(init))) return 5;
+
+    for (;;) {
+        struct pollfd pfds[1];
+        pfds[0].fd = rfd;
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        while (p_main_iter(NULL, 0)) {}
+        if (poll(pfds, 1, 5) > 0) {
+            uint8_t cmd = 0u;
+            if (read(rfd, &cmd, 1u) != 1 || cmd == 0u) break;
+        }
+    }
+    return 0;
+}
+
+static void tst_gtk_pump_ms_cap_(LnvPlatform *p, int ms, uint64_t drag_id,
+                                 bool *io_got_comp, LnvEvent *io_comp)
+{
+    int64_t end_ns = lnv_time_now_ns() + (int64_t)ms * LNV_NS_PER_MS;
+    LnvEvent ev;
+    while (lnv_time_now_ns() < end_ns) {
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (drag_id != 0ull && io_got_comp != NULL && io_comp != NULL &&
+                ev.type == LNV_EVENT_DRAG_OUT_COMPLETE && ev.u.drag_out.drag_id == drag_id) {
+                *io_got_comp = true;
+                *io_comp = ev;
+            }
+        }
+        lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    }
+}
+
+static void tst_gtk_pump_ms_(LnvPlatform *p, int ms)
+{
+    tst_gtk_pump_ms_cap_(p, ms, 0ull, NULL, NULL);
+}
+
+static bool tst_gtk_poll_msg_(int fd, TstGtkMsg_ *out_msg)
+{
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    if (poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN) != 0) {
+        return tst_pipe_read_all_(fd, out_msg, sizeof(*out_msg));
+    }
+    return false;
+}
+
+typedef struct TstXtestApi_ {
+    void *(*xopen)(const char *);
+    int (*xclose)(void *);
+    int (*xflush)(void *);
+    unsigned long (*xroot)(void *);
+    int (*xmove)(void *, unsigned long, int, int);
+    int (*xattr)(void *, unsigned long, TstGtkXWinAttr_ *);
+    int (*xtrans)(void *, unsigned long, unsigned long, int, int, int *, int *, unsigned long *);
+    unsigned int (*xkeysym)(void *, unsigned long);
+    int (*xt_motion)(void *, int, int, int, unsigned long);
+    int (*xt_button)(void *, unsigned int, int, unsigned long);
+    int (*xt_key)(void *, unsigned int, int, unsigned long);
+} TstXtestApi_;
+
+static void tst_gtk_wait_drag_complete_(LnvPlatform *p, int c2p_fd, int sx, int sy, int tx, int ty,
+                                        const TstXtestApi_ *api, void *tdpy,
+                                        const LnvDragDesc *dd, LnvPlatformWindow *src,
+                                        bool do_wheel, bool do_esc,
+                                        bool *out_got_comp, LnvEvent *out_comp,
+                                        bool *out_got_msg, TstGtkMsg_ *out_msg)
+{
+    int64_t deadline;
+    uint64_t drag_id = 0ull;
+    bool got_down = false, got_move = false;
+    bool got_comp = false, got_msg = false;
+    LnvEvent ev;
+    int step;
+
+    *out_got_comp = false;
+    *out_got_msg = false;
+    memset(out_comp, 0, sizeof(*out_comp));
+    memset(out_msg, 0, sizeof(*out_msg));
+
+    /* Drain stale events before pressing button 1. */
+    while (lnv_platform_poll_event(p, &ev)) {}
+    (void)api->xt_motion(tdpy, -1, sx, sy, 0ul);
+    (void)api->xflush(tdpy);
+    tst_gtk_pump_ms_(p, 80);
+
+    /* Real XTest button press -> establishes SDL3's XI2 implicit grab. */
+    (void)api->xt_button(tdpy, 1u, 1, 0ul);
+    (void)api->xflush(tdpy);
+    deadline = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
+    while (!got_down && lnv_time_now_ns() < deadline) {
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_POINTER_DOWN && ev.u.pointer.button == LNV_BUTTON_LEFT) {
+                got_down = true;
+            }
+        }
+        if (!got_down) lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    }
+    LNV_CHECK(got_down);
+
+    /* Move past drag threshold before calling start_drag (real grab, NO no_grab_for_test!). */
+    (void)api->xt_motion(tdpy, -1, sx + 20, sy, 0ul);
+    (void)api->xflush(tdpy);
+    deadline = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
+    while (!got_move && lnv_time_now_ns() < deadline) {
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_POINTER_MOVE) got_move = true;
+        }
+        if (!got_move) lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    }
+    LNV_CHECK(got_move);
+
+    LNV_CHECK_OK(lnv_platform_start_drag(p, src, dd, &drag_id));
+    LNV_CHECK(drag_id != 0ull);
+
+    for (step = 1; step <= 4; ++step) {
+        int mx = sx + 20 + ((tx - (sx + 20)) * step) / 4;
+        int my = sy + ((ty - sy) * step) / 4;
+        (void)api->xt_motion(tdpy, -1, mx, my, 0ul);
+        (void)api->xflush(tdpy);
+        tst_gtk_pump_ms_cap_(p, 60, drag_id, &got_comp, out_comp);
+    }
+
+    if (do_wheel) {
+        unsigned int wb;
+        for (wb = 4u; wb <= 5u; ++wb) {
+            (void)api->xt_button(tdpy, wb, 1, 0ul);
+            (void)api->xflush(tdpy);
+            tst_gtk_pump_ms_cap_(p, 30, drag_id, &got_comp, out_comp);
+            (void)api->xt_button(tdpy, wb, 0, 0ul);
+            (void)api->xflush(tdpy);
+            tst_gtk_pump_ms_cap_(p, 30, drag_id, &got_comp, out_comp);
+        }
+        LNV_CHECK(!got_comp); /* wheel scroll during drag must not end the drag */
+    }
+
+    if (do_esc) {
+        unsigned int esc_kc = api->xkeysym(tdpy, 65307ul);
+        LNV_CHECK(esc_kc != 0u);
+        (void)api->xt_key(tdpy, esc_kc, 1, 0ul);
+        (void)api->xflush(tdpy);
+        tst_gtk_pump_ms_cap_(p, 60, drag_id, &got_comp, out_comp);
+        (void)api->xt_key(tdpy, esc_kc, 0, 0ul);
+        (void)api->xflush(tdpy);
+        tst_gtk_pump_ms_cap_(p, 150, drag_id, &got_comp, out_comp);
+    }
+
+    (void)api->xt_button(tdpy, 1u, 0, 0ul);
+    (void)api->xflush(tdpy);
+
+    deadline = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
+    while (lnv_time_now_ns() < deadline) {
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_DRAG_OUT_COMPLETE && ev.u.drag_out.drag_id == drag_id) {
+                got_comp = true;
+                *out_comp = ev;
+            }
+        }
+        if (!got_msg && tst_gtk_poll_msg_(c2p_fd, out_msg)) {
+            got_msg = true;
+        }
+        if (got_comp && (do_esc || got_msg)) break;
+        lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    }
+    if (do_esc) {
+        /* Wait briefly to confirm GTK3 never receives data after Escape cancellation. */
+        int64_t quiet_end = lnv_time_now_ns() + 150LL * LNV_NS_PER_MS;
+        while (!got_msg && lnv_time_now_ns() < quiet_end) {
+            if (tst_gtk_poll_msg_(c2p_fd, out_msg)) got_msg = true;
+            else lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
+    }
+    *out_got_comp = got_comp;
+    *out_got_msg = got_msg;
+}
+
+static void test_linux_x11_xi2_gtk3_xtest_(SdlFx *f)
+{
+    void *lx11, *lxtst;
+    TstXtestApi_ api;
+    int p2c[2] = {-1, -1};
+    int c2p[2] = {-1, -1};
+    pid_t pid;
+    TstGtkInit_ ginit;
+    LnvPlatformWindow *src = NULL;
+    void *xstate = NULL;
+    void *tdpy = NULL;
+    SDL_Window *sdl_win;
+    unsigned long src_xid = 0ul;
+    TstGtkXWinAttr_ wa;
+    int sx0 = 0, sy0 = 0;
+    unsigned long dummy = 0ul;
+    int sx, sy, tx, ty;
+    char tmp_path[128];
+    char want_uri[192];
+    const char *files[1];
+    int tmp_fd;
+    LnvDragDesc dd;
+    bool got_comp = false, got_msg = false;
+    LnvEvent comp;
+    TstGtkMsg_ msg;
+    uint8_t quit_cmd = 0u;
+    int status = 0;
+    int64_t deadline;
+
+    memset(&api, 0, sizeof(api));
+    lx11 = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+    lxtst = dlopen("libXtst.so.6", RTLD_LAZY | RTLD_LOCAL);
+    if (lx11 == NULL || lxtst == NULL ||
+        !tst_x11_load_(lx11, "XOpenDisplay", &api.xopen) ||
+        !tst_x11_load_(lx11, "XCloseDisplay", &api.xclose) ||
+        !tst_x11_load_(lx11, "XFlush", &api.xflush) ||
+        !tst_x11_load_(lx11, "XDefaultRootWindow", &api.xroot) ||
+        !tst_x11_load_(lx11, "XMoveWindow", &api.xmove) ||
+        !tst_x11_load_(lx11, "XGetWindowAttributes", &api.xattr) ||
+        !tst_x11_load_(lx11, "XTranslateCoordinates", &api.xtrans) ||
+        !tst_x11_load_(lx11, "XKeysymToKeycode", &api.xkeysym) ||
+        !tst_x11_load_(lxtst, "XTestFakeMotionEvent", &api.xt_motion) ||
+        !tst_x11_load_(lxtst, "XTestFakeButtonEvent", &api.xt_button) ||
+        !tst_x11_load_(lxtst, "XTestFakeKeyEvent", &api.xt_key)) {
+        printf("  SKIP x11 xi2 gtk3 xtest: libXtst.so.6 unavailable\n");
+        return;
+    }
+
+    LNV_REQUIRE(pipe(p2c) == 0 && pipe(c2p) == 0);
+    pid = fork();
+    LNV_REQUIRE(pid >= 0);
+    if (pid == 0) {
+        int rc;
+        close(p2c[1]);
+        close(c2p[0]);
+        rc = tst_gtk_child_main_(p2c[0], c2p[1]);
+        close(p2c[0]);
+        close(c2p[1]);
+        _exit(rc);
+    }
+    close(p2c[0]);
+    close(c2p[1]);
+
+    memset(&ginit, 0, sizeof(ginit));
+    {
+        struct pollfd rpfd;
+        rpfd.fd = c2p[0];
+        rpfd.events = POLLIN;
+        rpfd.revents = 0;
+        if (poll(&rpfd, 1, 7000) <= 0 || !tst_pipe_read_all_(c2p[0], &ginit, sizeof(ginit))) {
+            close(p2c[1]);
+            close(c2p[0]);
+            (void)waitpid(pid, &status, 0);
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 77) {
+                printf("  SKIP x11 xi2 gtk3 xtest: libgtk-3.so.0 / X11 GTK unavailable\n");
+                return;
+            }
+            LNV_CHECK(false && "GTK3 drop-target child failed during startup");
+            return;
+        }
+    }
+
+    tdpy = api.xopen(NULL);
+    LNV_REQUIRE(tdpy != NULL);
+    src = mk_window(f, 200, 200, 0u);
+    LNV_REQUIRE(src != NULL);
+    xstate = lnv_sdl_drag_state_for_test_(f->p);
+    LNV_REQUIRE(xstate != NULL);
+    lnv_x11_drag_set_no_grab_for_test_(xstate, false);
+
+    sdl_win = (SDL_Window *)lnv_sdl_window_handle_for_test_(src);
+    LNV_REQUIRE(sdl_win != NULL);
+    src_xid = (unsigned long)SDL_GetNumberProperty(SDL_GetWindowProperties(sdl_win),
+                                                    SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+    LNV_REQUIRE(src_xid != 0ul);
+    (void)api.xmove(tdpy, src_xid, 80, 120);
+    (void)api.xflush(tdpy);
+
+    deadline = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
+    memset(&wa, 0, sizeof(wa));
+    while (lnv_time_now_ns() < deadline) {
+        tst_gtk_pump_ms_(f->p, 20);
+        if (api.xattr(tdpy, src_xid, &wa) != 0 && wa.map_state == 2) {
+            (void)api.xtrans(tdpy, src_xid, api.xroot(tdpy), 0, 0, &sx0, &sy0, &dummy);
+            break;
+        }
+    }
+    LNV_REQUIRE(wa.map_state == 2);
+    sx = sx0 + wa.width / 2;
+    sy = sy0 + wa.height / 2;
+    tx = ginit.x + ginit.w / 2;
+    ty = ginit.y + ginit.h / 2;
+
+    /* 1. Text drag with real XI2 grab. */
+    dd = lnv_drag_desc_default();
+    dd.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+    dd.text_utf8 = "hello-xi2-gtk3";
+    tst_gtk_wait_drag_complete_(f->p, c2p[0], sx, sy, tx, ty, &api, tdpy, &dd, src,
+                                false, false, &got_comp, &comp, &got_msg, &msg);
+    LNV_CHECK(got_comp);
+    LNV_CHECK(comp.u.drag_out.accepted);
+    LNV_CHECK_EQ_U64(comp.u.drag_out.action, LNV_DRAG_ACTION_COPY);
+    LNV_CHECK(got_msg);
+    LNV_CHECK(strcmp(msg.data, "hello-xi2-gtk3") == 0);
+
+    /* 2. File URI list drag with real XI2 grab (0600 temp file to satisfy CodeQL). */
+    (void)snprintf(tmp_path, sizeof(tmp_path), "/tmp/lnv_xi2_dnd_XXXXXX");
+    tmp_fd = mkstemp(tmp_path);
+    LNV_REQUIRE(tmp_fd >= 0);
+    LNV_REQUIRE(write(tmp_fd, "xi2", 3u) == 3);
+    (void)close(tmp_fd);
+    (void)snprintf(want_uri, sizeof(want_uri), "file://%s\r\n", tmp_path);
+    files[0] = tmp_path;
+    dd = lnv_drag_desc_default();
+    dd.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+    dd.file_paths_utf8 = files;
+    dd.file_count = 1u;
+    tst_gtk_wait_drag_complete_(f->p, c2p[0], sx, sy, tx, ty, &api, tdpy, &dd, src,
+                                false, false, &got_comp, &comp, &got_msg, &msg);
+    LNV_CHECK(got_comp);
+    LNV_CHECK(comp.u.drag_out.accepted);
+    LNV_CHECK_EQ_U64(comp.u.drag_out.action, LNV_DRAG_ACTION_COPY);
+    LNV_CHECK(got_msg);
+    LNV_CHECK(strcmp(msg.data, want_uri) == 0);
+    (void)unlink(tmp_path);
+
+    /* 3. Wheel scroll during drag must not abort; drop still delivers payload. */
+    dd = lnv_drag_desc_default();
+    dd.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+    dd.text_utf8 = "wheel-still-drops";
+    tst_gtk_wait_drag_complete_(f->p, c2p[0], sx, sy, tx, ty, &api, tdpy, &dd, src,
+                                true, false, &got_comp, &comp, &got_msg, &msg);
+    LNV_CHECK(got_comp);
+    LNV_CHECK(comp.u.drag_out.accepted);
+    LNV_CHECK(got_msg);
+    LNV_CHECK(strcmp(msg.data, "wheel-still-drops") == 0);
+
+    /* 4. Escape cancels the drag; GTK3 receives no payload. */
+    dd = lnv_drag_desc_default();
+    dd.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+    dd.text_utf8 = "esc-cancelled";
+    tst_gtk_wait_drag_complete_(f->p, c2p[0], sx, sy, tx, ty, &api, tdpy, &dd, src,
+                                false, true, &got_comp, &comp, &got_msg, &msg);
+    LNV_CHECK(got_comp);
+    LNV_CHECK(!comp.u.drag_out.accepted);
+    LNV_CHECK_EQ_U64(comp.u.drag_out.action, LNV_DRAG_ACTION_NONE);
+    LNV_CHECK(!got_msg);
+
+    (void)tst_pipe_write_all_(p2c[1], &quit_cmd, 1u);
+    close(p2c[1]);
+    close(c2p[0]);
+    LNV_REQUIRE(waitpid(pid, &status, 0) == pid);
+    LNV_CHECK(WIFEXITED(status));
+    LNV_CHECK_EQ_INT(WEXITSTATUS(status), 0);
+
+    (void)api.xclose(tdpy);
+    lnv_platform_window_destroy(src);
+}
+#endif
+
 static void test_outgoing_dnd_native_contract(void)
 {
 #if defined(_WIN32)
@@ -3162,25 +4470,836 @@ static void test_outgoing_dnd_native_contract(void)
         DestroyWindow(msg_hw);
     }
 
+    /* 2c. 41#5 / KI-1043: preview hotspot clamping in double avoids LONG overflow on extreme DIP inputs. */
+    {
+        int32_t hx = -1, hy = -1;
+        lnv_win32_drag_clamp_hotspot_for_test_(1, 2, 1.5f, 4u, 4u, &hx, &hy);
+        LNV_CHECK_EQ_INT(hx, 2);
+        LNV_CHECK_EQ_INT(hy, 3);
+        lnv_win32_drag_clamp_hotspot_for_test_(-5, INT32_MIN, 1.5f, 4u, 4u, &hx, &hy);
+        LNV_CHECK_EQ_INT(hx, 0);
+        LNV_CHECK_EQ_INT(hy, 0);
+        lnv_win32_drag_clamp_hotspot_for_test_(INT32_MAX, 99999, 2.0f, 4u, 4u, &hx, &hy);
+        LNV_CHECK_EQ_INT(hx, 3);
+        LNV_CHECK_EQ_INT(hy, 3);
+        lnv_win32_drag_clamp_hotspot_for_test_(2, 2, (float)NAN, 4u, 4u, &hx, &hy);
+        LNV_CHECK_EQ_INT(hx, 0);
+        LNV_CHECK_EQ_INT(hy, 0);
+    }
+
+    /* 2d. 41#16 / KI-1049: BITMAPV5HEADER image/bmp advertises & serves BOTH CF_DIBV5 and CF_DIB via GetData,
+     *     stripping bfOffBits gap bytes and preserving BI_BITFIELDS masks; corrupt BMP fails shell create. */
+    {
+        uint32_t comp_i;
+        for (comp_i = 0u; comp_i < 2u; ++comp_i) {
+            static const uint8_t px[16] = {
+                0x11u, 0x22u, 0x33u, 0xFFu, 0x44u, 0x55u, 0x66u, 0xFFu,
+                0x77u, 0x88u, 0x99u, 0xFFu, 0xAAu, 0xBBu, 0xCCu, 0xFFu
+            };
+            uint32_t bi_comp = (comp_i == 0u) ? 0u /* BI_RGB */ : 3u /* BI_BITFIELDS */;
+            uint32_t mask_sz = (comp_i == 0u) ? 0u : 12u;
+            uint32_t off_bits = 14u + 124u + 8u; /* 8-byte gap between V5 header and pixel array */
+            uint8_t bmp[14u + 124u + 8u + 16u];
+            LnvDragPayload_ bpl;
+            LnvDragMimeItem_ bmi;
+            void *bshell;
+            IDataObject *bdobj;
+            FORMATETC bfmt;
+            STGMEDIUM bmed;
+
+            memset(bmp, 0, sizeof(bmp));
+            bmp[0] = (uint8_t)'B';
+            bmp[1] = (uint8_t)'M';
+            {
+                uint32_t fsz = (uint32_t)sizeof(bmp);
+                uint32_t bi_sz = 124u, w = 2u, h = 2u, sz_img = 16u;
+                uint16_t planes = 1u, bpp = 32u;
+                memcpy(bmp + 2u, &fsz, 4u);
+                memcpy(bmp + 10u, &off_bits, 4u);
+                memcpy(bmp + 14u, &bi_sz, 4u);
+                memcpy(bmp + 18u, &w, 4u);
+                memcpy(bmp + 22u, &h, 4u);
+                memcpy(bmp + 26u, &planes, 2u);
+                memcpy(bmp + 28u, &bpp, 2u);
+                memcpy(bmp + 30u, &bi_comp, 4u);
+                memcpy(bmp + 34u, &sz_img, 4u);
+                if (bi_comp == 3u) {
+                    uint32_t rm = 0x00FF0000u, gm = 0x0000FF00u, bm = 0x000000FFu;
+                    memcpy(bmp + 14u + 40u, &rm, 4u);
+                    memcpy(bmp + 14u + 44u, &gm, 4u);
+                    memcpy(bmp + 14u + 48u, &bm, 4u);
+                }
+            }
+            memset(bmp + 14u + 124u, 0x5Au, 8u);
+            memcpy(bmp + off_bits, px, sizeof(px));
+
+            memset(&bpl, 0, sizeof(bpl));
+            memset(&bmi, 0, sizeof(bmi));
+            bpl.allowed_actions = LNV_DRAG_ACTION_COPY;
+            strcpy(bmi.canon_mime, "image/bmp");
+            bmi.data = bmp;
+            bmi.size = sizeof(bmp);
+            bpl.mimes = &bmi;
+            bpl.mime_count = 1u;
+
+            bshell = lnv_win32_drag_create_shell_for_test_(&bpl);
+            LNV_REQUIRE(bshell != NULL);
+            bdobj = (IDataObject *)bshell;
+
+            memset(&bfmt, 0, sizeof(bfmt));
+            bfmt.dwAspect = DVASPECT_CONTENT;
+            bfmt.lindex = -1;
+            bfmt.tymed = TYMED_HGLOBAL;
+
+            /* CF_DIBV5 */
+            bfmt.cfFormat = CF_DIBV5;
+            LNV_CHECK(IDataObject_QueryGetData(bdobj, &bfmt) == S_OK);
+            memset(&bmed, 0, sizeof(bmed));
+            LNV_CHECK(SUCCEEDED(IDataObject_GetData(bdobj, &bfmt, &bmed)));
+            {
+                const uint8_t *d = (const uint8_t *)GlobalLock(bmed.hGlobal);
+                uint32_t got_bi = 0u;
+                LNV_REQUIRE(d != NULL);
+                LNV_CHECK(GlobalSize(bmed.hGlobal) >= 124u + sizeof(px));
+                memcpy(&got_bi, d, 4u);
+                LNV_CHECK_EQ_U64(got_bi, 124u);
+                LNV_CHECK(memcmp(d + 124u, px, sizeof(px)) == 0);
+                GlobalUnlock(bmed.hGlobal);
+                ReleaseStgMedium(&bmed);
+            }
+
+            /* CF_DIB (40-byte BITMAPINFOHEADER fallback for targets that only accept CF_DIB) */
+            bfmt.cfFormat = CF_DIB;
+            LNV_CHECK(IDataObject_QueryGetData(bdobj, &bfmt) == S_OK);
+            memset(&bmed, 0, sizeof(bmed));
+            LNV_CHECK(SUCCEEDED(IDataObject_GetData(bdobj, &bfmt, &bmed)));
+            {
+                const uint8_t *d = (const uint8_t *)GlobalLock(bmed.hGlobal);
+                uint32_t got_bi = 0u;
+                LNV_REQUIRE(d != NULL);
+                LNV_CHECK(GlobalSize(bmed.hGlobal) >= 40u + mask_sz + sizeof(px));
+                memcpy(&got_bi, d, 4u);
+                LNV_CHECK_EQ_U64(got_bi, 40u);
+                if (mask_sz == 12u) {
+                    LNV_CHECK(memcmp(d + 40u, bmp + 14u + 40u, 12u) == 0);
+                }
+                LNV_CHECK(memcmp(d + 40u + mask_sz, px, sizeof(px)) == 0);
+                GlobalUnlock(bmed.hGlobal);
+                ReleaseStgMedium(&bmed);
+            }
+
+            lnv_win32_drag_unbind_shell_for_test_(bshell);
+            lnv_win32_drag_release_shell_for_test_(bshell);
+        }
+        {
+            uint8_t bad_bmp[16] = {'X', 'X', 0};
+            LnvDragPayload_ bpl;
+            LnvDragMimeItem_ bmi;
+            memset(&bpl, 0, sizeof(bpl));
+            memset(&bmi, 0, sizeof(bmi));
+            bpl.allowed_actions = LNV_DRAG_ACTION_COPY;
+            strcpy(bmi.canon_mime, "image/bmp");
+            bmi.data = bad_bmp;
+            bmi.size = sizeof(bad_bmp);
+            bpl.mimes = &bmi;
+            bpl.mime_count = 1u;
+            LNV_CHECK(lnv_win32_drag_create_shell_for_test_(&bpl) == NULL);
+        }
+    }
+
     /* 3. Calling start_drag on a COM MTA thread returns LNV_ERR_PRECONDITION. */
     LNV_REQUIRE(lnv_thread_create(NULL, dnd_mta_thread_fn_, &mta_rc, "dnd_mta", &th) == LNV_OK);
     lnv_thread_join(th);
     LNV_CHECK_EQ_INT(mta_rc, LNV_ERR_PRECONDITION);
 #else
+    {
+        LnvTrackingAllocator tr;
+        LnvContextDesc cd = lnv_context_desc_default();
+        SdlFx f;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        LnvPlatformCaps caps;
+        LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+        LnvPlatformWindow *w = NULL;
+        LnvDragDesc dd = lnv_drag_desc_default();
+        uint64_t did = 0ull;
+        LnvAllocStats ast;
+
+        memset(&f, 0, sizeof(f));
+        lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+        cd.allocator = &tr.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
+        pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+        pd.app_name = "Lunivect platform conformance";
+        {
+            LnvResult r = lnv_platform_create(f.ctx, &pd, &f.p);
+            if (r == LNV_ERR_UNSUPPORTED && env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+                printf("  SKIP: %s\n", lnv_context_last_error(f.ctx));
+                lnv_context_destroy(f.ctx);
+                lnv_tracking_allocator_destroy(&tr);
+                return;
+            }
+            LNV_REQUIRE(r == LNV_OK);
+        }
+        lnv_platform_caps(f.p, &caps);
+        LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+#  if defined(__linux__) && !defined(__ANDROID__)
+        if (strcmp(caps.video_driver, "x11") == 0) {
+            LNV_CHECK(cx.outgoing_dnd);
+            test_linux_x11_xdnd_v5_ipc_(&f, &tr);
+            test_linux_x11_xi2_gtk3_xtest_(&f);
+        } else if (strcmp(caps.video_driver, "wayland") == 0) {
+            w = mk_window(&f, 64, 64, LNV_PLATFORM_WINDOW_HIDDEN);
+            LNV_REQUIRE(w != NULL);
+            dd.text_utf8 = "wayland-no-serial";
+            if (cx.outgoing_dnd) {
+                /* Strict RFC-0026 §4.2: without a real pointer/touch press serial, return PRECONDITION. */
+                LNV_CHECK_EQ_INT(lnv_platform_start_drag(f.p, w, &dd, &did), LNV_ERR_PRECONDITION);
+            } else {
+                LNV_CHECK_EQ_INT(lnv_platform_start_drag(f.p, w, &dd, &did), LNV_ERR_UNSUPPORTED);
+            }
+            LNV_CHECK_EQ_U64(did, 0ull);
+            lnv_platform_window_destroy(w);
+        } else {
+            LNV_CHECK(!cx.outgoing_dnd);
+            w = mk_window(&f, 64, 64, LNV_PLATFORM_WINDOW_HIDDEN);
+            dd.text_utf8 = "unsupported";
+            LNV_CHECK_EQ_INT(lnv_platform_start_drag(f.p, w, &dd, &did), LNV_ERR_UNSUPPORTED);
+            lnv_platform_window_destroy(w);
+        }
+#  else
+        if (strcmp(caps.video_driver, "dummy") == 0 || strcmp(caps.video_driver, "offscreen") == 0) {
+            LNV_CHECK(!cx.outgoing_dnd);
+            w = mk_window(&f, 64, 64, LNV_PLATFORM_WINDOW_HIDDEN);
+            dd.text_utf8 = "unsupported";
+            LNV_CHECK_EQ_INT(lnv_platform_start_drag(f.p, w, &dd, &did), LNV_ERR_UNSUPPORTED);
+            lnv_platform_window_destroy(w);
+        }
+#  endif
+        sfx_destroy(&f);
+        lnv_tracking_allocator_stats(&tr, &ast);
+        LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+        lnv_tracking_allocator_destroy(&tr);
+    }
+#endif
+}
+
+static void test_app_menu_native_contract(void)
+{
     SdlFx f;
     LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
-    LnvPlatformWindow *w = NULL;
-    LnvDragDesc dd = lnv_drag_desc_default();
-    uint64_t did = 0ull;
+    uint64_t ep = 0u;
     SFX_INIT(&f);
     LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
-    LNV_CHECK(!cx.outgoing_dnd);
-    w = mk_window(&f, 64, 64, LNV_PLATFORM_WINDOW_HIDDEN);
-    dd.text_utf8 = "unsupported";
-    LNV_CHECK_EQ_INT(lnv_platform_start_drag(f.p, w, &dd, &did), LNV_ERR_UNSUPPORTED);
+#if defined(__APPLE__)
+    if (cx.app_menu) {
+        LnvAppMenuItem app_items[6];
+        LnvAppMenuItem win_items[3];
+        LnvAppMenuItem top[3];
+        memset(app_items, 0, sizeof(app_items));
+        app_items[0].item_id = 1u;
+        app_items[0].kind = LNV_APP_MENU_ITEM_ACTION;
+        app_items[0].role = LNV_APP_MENU_ROLE_ABOUT;
+        app_items[0].label_utf8 = "About";
+        app_items[0].enabled = true;
+        app_items[1].kind = LNV_APP_MENU_ITEM_SUBMENU;
+        app_items[1].role = LNV_APP_MENU_ROLE_SERVICES;
+        app_items[1].label_utf8 = "Services";
+        app_items[1].enabled = true;
+        app_items[2].kind = LNV_APP_MENU_ITEM_ACTION;
+        app_items[2].role = LNV_APP_MENU_ROLE_HIDE;
+        app_items[2].label_utf8 = "Hide";
+        app_items[2].enabled = true;
+        app_items[3].kind = LNV_APP_MENU_ITEM_SEPARATOR;
+        app_items[4].item_id = 2u;
+        app_items[4].kind = LNV_APP_MENU_ITEM_CHECKBOX;
+        app_items[4].label_utf8 = "Auto Check";
+        app_items[4].enabled = true;
+        app_items[4].checked = true;
+        app_items[5].item_id = 3u;
+        app_items[5].kind = LNV_APP_MENU_ITEM_ACTION;
+        app_items[5].role = LNV_APP_MENU_ROLE_QUIT;
+        app_items[5].label_utf8 = "Quit";
+        app_items[5].shortcut.key = (LnvKey)'q';
+        app_items[5].shortcut.mods = LNV_MOD_SUPER;
+        app_items[5].enabled = true;
+
+        memset(win_items, 0, sizeof(win_items));
+        win_items[0].kind = LNV_APP_MENU_ITEM_ACTION;
+        win_items[0].role = LNV_APP_MENU_ROLE_MINIMIZE;
+        win_items[0].label_utf8 = "Minimize";
+        win_items[0].enabled = true;
+        win_items[1].kind = LNV_APP_MENU_ITEM_ACTION;
+        win_items[1].role = LNV_APP_MENU_ROLE_ZOOM;
+        win_items[1].label_utf8 = "Zoom";
+        win_items[1].enabled = true;
+        win_items[2].kind = LNV_APP_MENU_ITEM_ACTION;
+        win_items[2].role = LNV_APP_MENU_ROLE_TOGGLE_FULLSCREEN;
+        win_items[2].label_utf8 = "Full Screen";
+        win_items[2].enabled = true;
+
+        memset(top, 0, sizeof(top));
+        top[0].kind = LNV_APP_MENU_ITEM_SUBMENU;
+        top[0].label_utf8 = "Lunivect";
+        top[0].enabled = true;
+        top[0].submenu_items = app_items;
+        top[0].submenu_count = 6u;
+        top[1].kind = LNV_APP_MENU_ITEM_SUBMENU;
+        top[1].role = LNV_APP_MENU_ROLE_WINDOW_MENU;
+        top[1].label_utf8 = "Window";
+        top[1].enabled = true;
+        top[1].submenu_items = win_items;
+        top[1].submenu_count = 3u;
+        top[2].kind = LNV_APP_MENU_ITEM_SUBMENU;
+        top[2].role = LNV_APP_MENU_ROLE_HELP_MENU;
+        top[2].label_utf8 = "Help";
+        top[2].enabled = true;
+
+        LNV_CHECK_OK(lnv_platform_set_app_menu(f.p, top, 3u, &ep));
+        LNV_CHECK_EQ_U64(ep, 1u);
+        LNV_CHECK_OK(lnv_platform_app_menu_set_item_state(f.p, 2u, false, false));
+        LNV_CHECK_EQ_U64(lnv_platform_app_menu_epoch(f.p), 1u);
+        LNV_CHECK_OK(lnv_platform_set_app_menu(f.p, NULL, 0u, &ep));
+        LNV_CHECK_EQ_U64(ep, 2u);
+    } else {
+        LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(f.p, NULL, 0u, &ep), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_U64(lnv_platform_app_menu_epoch(f.p), 0u);
+    }
+#else
+    LNV_CHECK(!cx.app_menu);
+    LNV_CHECK_EQ_INT(lnv_platform_set_app_menu(f.p, NULL, 0u, &ep), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_app_menu_set_item_state(f.p, 1u, false, false), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_U64(lnv_platform_app_menu_epoch(f.p), 0u);
+#endif
+    sfx_destroy(&f);
+}
+
+static void test_keep_awake_and_raise_sdl3(void)
+{
+    SdlFx f;
+    bool skipped = false;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    bool ss_dis = false, sys_act = false;
+    if (!sfx_init(&f, &skipped)) return;
+
+    LNV_CHECK_EQ_INT(lnv_platform_set_keep_awake(f.p, 99u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_DISPLAY));
+#if defined(_WIN32)
+    {
+        EXECUTION_STATE prev = SetThreadExecutionState(ES_CONTINUOUS);
+        (void)SetThreadExecutionState(prev);
+        LNV_CHECK((prev & ES_DISPLAY_REQUIRED) != 0u);
+        lnv_sdl_get_keep_awake_state_for_test_(f.p, &ss_dis, &sys_act);
+        LNV_CHECK(ss_dis && !sys_act);
+    }
+    /* DISPLAY -> SYSTEM: must hold PowerRequestSystemRequired without fighting SDL's thread state. */
+    LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_SYSTEM));
+    {
+        EXECUTION_STATE prev = SetThreadExecutionState(ES_CONTINUOUS);
+        (void)SetThreadExecutionState(prev);
+        LNV_CHECK((prev & ES_DISPLAY_REQUIRED) == 0u);
+        lnv_sdl_get_keep_awake_state_for_test_(f.p, &ss_dis, &sys_act);
+        LNV_CHECK(!ss_dis && sys_act);
+    }
+    /* SYSTEM -> DISPLAY: ES_DISPLAY_REQUIRED must remain active after releasing SYSTEM (R1 regression). */
+    LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_DISPLAY));
+    {
+        EXECUTION_STATE prev = SetThreadExecutionState(ES_CONTINUOUS);
+        (void)SetThreadExecutionState(prev);
+        LNV_CHECK((prev & ES_DISPLAY_REQUIRED) != 0u);
+        lnv_sdl_get_keep_awake_state_for_test_(f.p, &ss_dis, &sys_act);
+        LNV_CHECK(ss_dis && !sys_act);
+    }
+#elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_SYSTEM));
+#elif defined(__linux__) && !defined(__ANDROID__)
+    LNV_CHECK_EQ_INT(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_SYSTEM), LNV_ERR_UNSUPPORTED);
+#endif
+    LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_OFF));
+#if defined(_WIN32)
+    {
+        EXECUTION_STATE prev = SetThreadExecutionState(ES_CONTINUOUS);
+        (void)SetThreadExecutionState(prev);
+        LNV_CHECK((prev & (ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)) == 0u);
+        lnv_sdl_get_keep_awake_state_for_test_(f.p, &ss_dis, &sys_act);
+        LNV_CHECK(!ss_dis && !sys_act);
+    }
+#else
+    LNV_UNUSED(ss_dis);
+    LNV_UNUSED(sys_act);
+#endif
+
+    /* Leave DISPLAY active across destroy to exercise auto-release. */
+    LNV_CHECK_OK(lnv_platform_set_keep_awake(f.p, LNV_KEEP_AWAKE_DISPLAY));
+
+    wd.width = 160;
+    wd.height = 120;
+    wd.title = "Raise Test";
+    LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+#if defined(__linux__) && !defined(__ANDROID__)
+    LNV_CHECK_EQ_INT(lnv_platform_window_raise(f.p, w, "test-token"), LNV_ERR_NOT_IMPLEMENTED);
+    LNV_CHECK_OK(lnv_platform_window_raise(f.p, w, NULL));
+#else
+    LNV_CHECK_OK(lnv_platform_window_raise(f.p, w, "test-token"));
+#endif
     lnv_platform_window_destroy(w);
     sfx_destroy(&f);
+}
+
+/* KI-1095: desktop apps must allow the OS screensaver by default (SDL3 disables it unless opted in). */
+static void test_screensaver_allowed_by_default(void)
+{
+    SdlFx f;
+    bool skipped = false;
+    if (!sfx_init(&f, &skipped)) return;
+    LNV_CHECK(SDL_GetHintBoolean(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, false));
+    LNV_CHECK(SDL_ScreenSaverEnabled());
+    sfx_destroy(&f);
+}
+
+#if defined(_WIN32)
+static LnvWindowHit ov_sdl_hit_test_(void *user, uint32_t window_id, float x, float y)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(window_id);
+    if (y < 24.0f && x >= 16.0f && x < 180.0f) return LNV_WINDOW_HIT_CAPTION;
+    return LNV_WINDOW_HIT_CLIENT;
+}
+
+static LRESULT CALLBACK ov_ct_blue_wndproc_(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_ERASEBKGND) {
+        HDC hdc = (HDC)wp;
+        RECT rc;
+        HBRUSH br = CreateSolidBrush(RGB(0, 0, 255));
+        GetClientRect(hwnd, &rc);
+        FillRect(hdc, &rc, br);
+        DeleteObject(br);
+        return 1;
+    }
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        HBRUSH br = CreateSolidBrush(RGB(0, 0, 255));
+        GetClientRect(hwnd, &rc);
+        FillRect(hdc, &rc, br);
+        DeleteObject(br);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static WNDPROC g_ov_ct_orig_red_proc_ = NULL;
+
+static LRESULT CALLBACK ov_ct_red_wndproc_(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_ERASEBKGND) {
+        HDC hdc = (HDC)wp;
+        RECT rc;
+        HBRUSH br = CreateSolidBrush(RGB(255, 0, 0));
+        GetClientRect(hwnd, &rc);
+        FillRect(hdc, &rc, br);
+        DeleteObject(br);
+        return 1;
+    }
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        HBRUSH br = CreateSolidBrush(RGB(255, 0, 0));
+        GetClientRect(hwnd, &rc);
+        FillRect(hdc, &rc, br);
+        DeleteObject(br);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return CallWindowProcW(g_ov_ct_orig_red_proc_, hwnd, msg, wp, lp);
+}
+
+static bool ov_hwnd_is_own_process_(HWND hwnd)
+{
+    DWORD pid = 0u;
+    if (hwnd == NULL) return false;
+    (void)GetWindowThreadProcessId(hwnd, &pid);
+    return pid == GetCurrentProcessId();
+}
 #endif
+
+static void test_overlay_window_sdl3(void)
+{
+    SdlFx f;
+    bool skipped = false;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    if (!sfx_init(&f, &skipped)) return;
+
+    LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+#if defined(_WIN32)
+    {
+        const char *drv = SDL_GetCurrentVideoDriver();
+        bool win_drv = drv != NULL && strcmp(drv, "windows") == 0;
+        LNV_CHECK(cx.window_transparent == win_drv);
+        LNV_CHECK(cx.window_click_through == win_drv);
+        LNV_CHECK(cx.window_opacity == win_drv);
+        LNV_CHECK(cx.window_no_activate == win_drv);
+        if (win_drv) {
+            LnvPlatformWindow *fg_win = NULL;
+            HWND ov_hwnd = NULL;
+            HWND fg_before = NULL;
+            LONG_PTR ex = 0;
+            COLORREF lwa_key = 0;
+            BYTE lwa_alpha = 0;
+            DWORD lwa_flags = 0;
+            LRESULT ht = 0;
+            RECT wrc;
+            volatile float zero_v = 0.0f;
+            float nan_v = zero_v / zero_v;
+
+            /* Baseline foreground window (best-effort in non-interactive sessions). */
+            wd = lnv_platform_window_desc_default();
+            wd.width = 200;
+            wd.height = 120;
+            wd.title = "Overlay FG Baseline";
+            LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &fg_win) == LNV_OK);
+            (void)lnv_platform_window_raise(f.p, fg_win, NULL);
+            {
+                LnvEvent ev;
+                while (lnv_platform_poll_event(f.p, &ev)) {}
+            }
+            fg_before = GetForegroundWindow();
+
+            /* Create TRANSPARENT | NO_ACTIVATE | CUSTOM_CHROME | UTILITY | ALWAYS_ON_TOP overlay hidden first. */
+            wd = lnv_platform_window_desc_default();
+            wd.width = 220;
+            wd.height = 140;
+            wd.flags = LNV_PLATFORM_WINDOW_TRANSPARENT | LNV_PLATFORM_WINDOW_NO_ACTIVATE |
+                       LNV_PLATFORM_WINDOW_CUSTOM_CHROME | LNV_PLATFORM_WINDOW_UTILITY |
+                       LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP | LNV_PLATFORM_WINDOW_HIDDEN;
+            wd.title = "Overlay Test";
+            LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+            ov_hwnd = (HWND)w->surface.window;
+            LNV_REQUIRE(ov_hwnd != NULL && IsWindow(ov_hwnd));
+            {
+                HWND fg_create = GetForegroundWindow();
+                if (fg_create != fg_before) {
+                    printf("  diag: fg changed on create: before=%p after=%p fg_win=%p ov=%p\n",
+                           (void *)fg_before, (void *)fg_create, (void *)fg_win->surface.window, (void *)ov_hwnd);
+                }
+            }
+            ex = GetWindowLongPtrW(ov_hwnd, GWL_EXSTYLE);
+            LNV_CHECK((ex & WS_EX_NOREDIRECTIONBITMAP) != 0);
+            LNV_CHECK((ex & WS_EX_NOACTIVATE) != 0);
+            LNV_CHECK((ex & WS_EX_TOOLWINDOW) != 0);
+            LNV_CHECK((ex & WS_EX_TOPMOST) != 0);
+            LNV_CHECK(lnv_platform_window_is_always_on_top(w));
+            LNV_CHECK((ex & WS_EX_LAYERED) == 0);
+
+            LNV_CHECK_OK(lnv_platform_window_set_hit_test(w, ov_sdl_hit_test_, NULL));
+            LNV_CHECK_OK(lnv_platform_window_show(w));
+            {
+                HWND fg_show = GetForegroundWindow();
+                LNV_CHECK(fg_show != ov_hwnd);
+                if (fg_before != NULL && fg_before == (HWND)fg_win->surface.window) {
+                    LNV_CHECK(fg_show == fg_before);
+                } else {
+                    printf("  skip (T5-OPUS-A): foreground baseline unavailable (fg_before=%p fg_win=%p)\n",
+                           (void *)fg_before, (void *)fg_win->surface.window);
+                }
+            }
+            LNV_CHECK(SendMessageW(ov_hwnd, WM_MOUSEACTIVATE, (WPARAM)ov_hwnd,
+                                   MAKELPARAM(HTCLIENT, WM_LBUTTONDOWN)) == MA_NOACTIVATE);
+
+            /* Invalid opacity rejected without changing state. */
+            LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(f.p, w, nan_v), LNV_ERR_INVALID_ARGUMENT);
+            LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(f.p, w, 1.5f), LNV_ERR_INVALID_ARGUMENT);
+            LNV_CHECK(w->opacity == 1.0f);
+
+            /* Pre-swapchain opacity stored in bridge without calling SetLayeredWindowAttributes. */
+            LNV_CHECK_OK(lnv_platform_window_set_opacity(f.p, w, 0.45f));
+            LNV_CHECK(w->opacity == 0.45f);
+            LNV_CHECK(!GetLayeredWindowAttributes(ov_hwnd, &lwa_key, &lwa_alpha, &lwa_flags));
+
+            /* Click-through toggles WS_EX_LAYERED | WS_EX_TRANSPARENT without SetLayeredWindowAttributes,
+             * and toggling back preserves CUSTOM_CHROME WM_NCHITTEST hit testing. */
+            LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, w, true));
+            ex = GetWindowLongPtrW(ov_hwnd, GWL_EXSTYLE);
+            LNV_CHECK((ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) == (WS_EX_LAYERED | WS_EX_TRANSPARENT));
+            lwa_flags = 0u;
+            if (GetLayeredWindowAttributes(ov_hwnd, &lwa_key, &lwa_alpha, &lwa_flags)) {
+                printf("  note: GetLayeredWindowAttributes returned TRUE with flags=0x%lx alpha=%u\n",
+                       (unsigned long)lwa_flags, (unsigned)lwa_alpha);
+                LNV_CHECK_EQ_U64((uint64_t)(lwa_flags & (LWA_ALPHA | LWA_COLORKEY)), 0u);
+            }
+
+            LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, w, false));
+            ex = GetWindowLongPtrW(ov_hwnd, GWL_EXSTYLE);
+            LNV_CHECK((ex & WS_EX_TRANSPARENT) == 0);
+            LNV_CHECK((ex & WS_EX_LAYERED) == 0);
+            if (GetWindowRect(ov_hwnd, &wrc)) {
+                ht = SendMessageW(ov_hwnd, WM_NCHITTEST, 0,
+                                  MAKELPARAM(wrc.left + 40, wrc.top + 12));
+                LNV_CHECK(ht == HTCAPTION);
+            }
+
+#if defined(LNV_TEST_PLATFORM_GPU)
+            {
+                LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+                LnvGpuDevice *gdev = NULL;
+                LnvGpuCaps gcaps = lnv_gpu_caps_init();
+                LnvNativeSurface surf;
+                LnvGpuSwapchainDesc sd = lnv_gpu_swapchain_desc_default();
+                LnvGpuSwapchain *sc = NULL;
+                LnvGpuTexture back = {0};
+                LnvGpuCommandBuffer *cmd = NULL;
+                LnvGpuColorAttachment att;
+                LnvGpuRenderPassDesc rp;
+                gdd.backend = LNV_GPU_BACKEND_D3D11;
+                if (lnv_gpu_device_create(f.ctx, &gdd, &gdev) == LNV_OK) {
+                    LNV_CHECK_OK(lnv_gpu_device_caps(gdev, &gcaps));
+                    if ((gcaps.features & LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN) != 0u) {
+                        LNV_CHECK_OK(lnv_platform_window_native_surface(w, &surf));
+                        sd.surface = surf;
+                        sd.width = 220u;
+                        sd.height = 140u;
+                        sd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
+                        sd.debug_name = "sdl3.dcomp.overlay";
+                        LNV_REQUIRE(lnv_gpu_swapchain_create(gdev, &sd, &sc) == LNV_OK);
+                        /* Live opacity update travels Platform -> HWND prop -> DComp visual. */
+                        LNV_CHECK_OK(lnv_platform_window_set_opacity(f.p, w, 0.8f));
+                        {
+                            LnvWin32OverlayState_ *ov = lnv_win32_overlay_get_own_prop_(ov_hwnd);
+                            LNV_REQUIRE(ov != NULL);
+                            AcquireSRWLockExclusive(&ov->lock);
+                            LNV_REQUIRE(ov->gpu_ctx != NULL);
+                            LNV_CHECK_EQ_U64((uint64_t)lnv_dcomp_alpha_mode_for_test_((const LnvDCompState_ *)ov->gpu_ctx),
+                                             1u); /* DXGI_ALPHA_MODE_PREMULTIPLIED */
+                            LNV_CHECK(fabsf(lnv_dcomp_opacity_for_test_((const LnvDCompState_ *)ov->gpu_ctx) - 0.8f) <
+                                      1e-5f);
+                            LNV_CHECK(fabsf(ov->applied_opacity - 0.8f) < 1e-5f);
+                            ReleaseSRWLockExclusive(&ov->lock);
+                        }
+                        LNV_CHECK(!GetLayeredWindowAttributes(ov_hwnd, &lwa_key, &lwa_alpha, &lwa_flags));
+                        LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 2000000000));
+                        LNV_REQUIRE(lnv_gpu_begin_frame(gdev, NULL) == LNV_OK);
+                        LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+                        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(gdev, &cmd) == LNV_OK);
+                        memset(&att, 0, sizeof(att));
+                        att.texture = back;
+                        att.load = LNV_GPU_LOAD_CLEAR;
+                        att.store = LNV_GPU_STORE_STORE;
+                        att.clear[0] = 0.0f; att.clear[1] = 0.25f; att.clear[2] = 0.25f; att.clear[3] = 0.5f;
+                        memset(&rp, 0, sizeof(rp));
+                        rp.size = (uint32_t)sizeof(rp);
+                        rp.color = &att;
+                        rp.color_count = 1u;
+                        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+                        lnv_gpu_cmd_end_render_pass(cmd);
+                        LNV_CHECK_OK(lnv_gpu_submit(gdev, cmd));
+                        LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+                        LNV_CHECK_OK(lnv_gpu_end_frame(gdev));
+                        lnv_gpu_swapchain_destroy(sc);
+                        printf("  executed (T5-OPUS-A): overlay D3D11 DComp swapchain + opacity 0.8 + present\n");
+                    } else if (env_on("LNV_TEST_REQUIRE_OVERLAY")) {
+                        lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but D3D11 lacks LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN");
+                    } else {
+                        printf("  skip (T5-OPUS-A): D3D11 lacks LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN\n");
+                    }
+                    lnv_gpu_device_destroy(gdev);
+                } else if (env_on("LNV_TEST_REQUIRE_OVERLAY")) {
+                    lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but D3D11 device creation failed");
+                }
+            }
+#endif
+            lnv_platform_window_destroy(w);
+            LNV_CHECK(!IsWindow(ov_hwnd));
+
+            /* SMOKE TEST (CONTRIBUTING §4.1): Normal (non-TRANSPARENT) click-through SLWA(255) path.
+             * On Win11 10.0.26300 the window remains visible even without SetLayeredWindowAttributes,
+             * so reverting SLWA does not fail the pixel assertions below; the SLWA call is retained
+             * per Win32 documentation. */
+            {
+                WNDCLASSW bgwc;
+                HWND bg_hwnd = NULL;
+                LnvPlatformWindow *norm_w = NULL;
+                HWND norm_hwnd = NULL;
+                RECT work = {0, 0, 800, 600};
+                int bx, by;
+                POINT pt;
+                HWND hit;
+                HDC screen_dc;
+                COLORREF px;
+                LnvEvent ev;
+                memset(&bgwc, 0, sizeof(bgwc));
+                bgwc.lpfnWndProc = ov_ct_blue_wndproc_;
+                bgwc.hInstance = GetModuleHandleW(NULL);
+                bgwc.lpszClassName = L"LunivectCtTestBlueBg";
+                (void)RegisterClassW(&bgwc);
+                (void)SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+                bx = work.left + ((work.right - work.left) - 200) / 2;
+                by = work.top + ((work.bottom - work.top) - 140) / 2;
+                bg_hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                          bgwc.lpszClassName, L"ct-bg", WS_POPUP,
+                                          bx, by, 200, 140, NULL, NULL, bgwc.hInstance, NULL);
+                LNV_REQUIRE(bg_hwnd != NULL);
+                {
+                    BOOL disable_trans = TRUE;
+                    (void)DwmSetWindowAttribute(bg_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED,
+                                                &disable_trans, sizeof(disable_trans));
+                }
+                ShowWindow(bg_hwnd, SW_SHOWNOACTIVATE);
+                (void)RedrawWindow(bg_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+
+                wd = lnv_platform_window_desc_default();
+                wd.width = 120;
+                wd.height = 80;
+                wd.flags = LNV_PLATFORM_WINDOW_BORDERLESS | LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP |
+                           LNV_PLATFORM_WINDOW_HIDDEN;
+                wd.title = "Normal CT Red";
+                LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &norm_w) == LNV_OK);
+                norm_hwnd = (HWND)norm_w->surface.window;
+                LNV_REQUIRE(norm_hwnd != NULL && IsWindow(norm_hwnd));
+                {
+                    BOOL disable_trans = TRUE;
+                    (void)DwmSetWindowAttribute(norm_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED,
+                                                &disable_trans, sizeof(disable_trans));
+                }
+                g_ov_ct_orig_red_proc_ = (WNDPROC)SetWindowLongPtrW(norm_hwnd, GWLP_WNDPROC,
+                                                                   (LONG_PTR)ov_ct_red_wndproc_);
+                (void)SetWindowPos(norm_hwnd, HWND_TOPMOST, bx + 40, by + 30, 120, 80, SWP_NOACTIVATE);
+                LNV_CHECK_OK(lnv_platform_window_show(norm_w));
+                (void)RedrawWindow(norm_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_FRAME);
+                while (lnv_platform_poll_event(f.p, &ev)) {}
+                GdiFlush();
+                (void)DwmFlush();
+                (void)DwmFlush();
+
+                pt.x = bx + 100;
+                pt.y = by + 70;
+                hit = WindowFromPoint(pt);
+                if (!ov_hwnd_is_own_process_(hit)) {
+                    if (env_on("LNV_TEST_REQUIRE_OVERLAY")) {
+                        lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but click-through pixel readback was occluded");
+                    } else {
+                        printf("  skip (T5-OPUS-A): click-through pixel readback occluded by external window (%p)\n",
+                               (void *)hit);
+                    }
+                } else {
+                    LNV_CHECK(hit == norm_hwnd);
+                    screen_dc = GetDC(NULL);
+                    LNV_REQUIRE(screen_dc != NULL);
+                    px = GetPixel(screen_dc, pt.x, pt.y);
+                    LNV_CHECK(px != CLR_INVALID);
+                    if (!(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80)) {
+                        printf("  diag: before click-through rgb=(%u,%u,%u)\n",
+                               (unsigned)GetRValue(px), (unsigned)GetGValue(px), (unsigned)GetBValue(px));
+                    }
+                    LNV_CHECK(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80);
+
+                    LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, norm_w, true));
+                    (void)RedrawWindow(norm_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_FRAME);
+                    while (lnv_platform_poll_event(f.p, &ev)) {}
+                    GdiFlush();
+                    (void)DwmFlush();
+                    (void)DwmFlush();
+
+                    hit = WindowFromPoint(pt);
+                    LNV_CHECK(hit == bg_hwnd);
+                    if (ov_hwnd_is_own_process_(hit)) {
+                        px = GetPixel(screen_dc, pt.x, pt.y);
+                        LNV_CHECK(px != CLR_INVALID);
+                        if (!(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80)) {
+                            printf("  diag: during click-through rgb=(%u,%u,%u)\n",
+                                   (unsigned)GetRValue(px), (unsigned)GetGValue(px), (unsigned)GetBValue(px));
+                        }
+                        /* Normal click-through window must stay visible (red), NOT disappear to blue. */
+                        LNV_CHECK(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80);
+                        printf("  smoke (T5-OPUS-A): click-through pixel readback executed (during rgb=%u,%u,%u)\n",
+                               (unsigned)GetRValue(px), (unsigned)GetGValue(px), (unsigned)GetBValue(px));
+                    }
+
+                    LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, norm_w, false));
+                    (void)RedrawWindow(norm_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_FRAME);
+                    while (lnv_platform_poll_event(f.p, &ev)) {}
+                    GdiFlush();
+                    (void)DwmFlush();
+                    hit = WindowFromPoint(pt);
+                    LNV_CHECK(hit == norm_hwnd);
+                    if (ov_hwnd_is_own_process_(hit)) {
+                        px = GetPixel(screen_dc, pt.x, pt.y);
+                        LNV_CHECK(px != CLR_INVALID);
+                        if (!(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80)) {
+                            printf("  diag: after click-through rgb=(%u,%u,%u)\n",
+                                   (unsigned)GetRValue(px), (unsigned)GetGValue(px), (unsigned)GetBValue(px));
+                        }
+                        LNV_CHECK(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80);
+                    }
+                    ReleaseDC(NULL, screen_dc);
+                }
+                if (g_ov_ct_orig_red_proc_ != NULL && IsWindow(norm_hwnd)) {
+                    (void)SetWindowLongPtrW(norm_hwnd, GWLP_WNDPROC, (LONG_PTR)g_ov_ct_orig_red_proc_);
+                    g_ov_ct_orig_red_proc_ = NULL;
+                }
+                lnv_platform_window_destroy(norm_w);
+                DestroyWindow(bg_hwnd);
+                (void)UnregisterClassW(bgwc.lpszClassName, bgwc.hInstance);
+            }
+
+            /* SMOKE TEST (CONTRIBUTING §4.1): Parent destroy with a TRANSPARENT|NO_ACTIVATE child
+             * under failed detach (mask=2u). The prior destroy order showed no observable symptom
+             * on Win11 10.0.26300, so reverting the ordering fix still passes this check; it guards
+             * clean teardown and absence of crashes/leaks. */
+            {
+                LnvPlatformWindow *ov_parent = NULL;
+                LnvPlatformWindow *ov_child = NULL;
+                HWND child_hwnd = NULL;
+                wd = lnv_platform_window_desc_default();
+                wd.width = 200;
+                wd.height = 140;
+                wd.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+                wd.title = "Overlay Parent";
+                LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &ov_parent) == LNV_OK);
+                wd = lnv_platform_window_desc_default();
+                wd.width = 120;
+                wd.height = 80;
+                wd.parent = ov_parent;
+                wd.flags = LNV_PLATFORM_WINDOW_TRANSPARENT | LNV_PLATFORM_WINDOW_NO_ACTIVATE |
+                           LNV_PLATFORM_WINDOW_BORDERLESS | LNV_PLATFORM_WINDOW_HIDDEN;
+                wd.title = "Overlay Child";
+                LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &ov_child) == LNV_OK);
+                child_hwnd = (HWND)ov_child->surface.window;
+                LNV_REQUIRE(child_hwnd != NULL && IsWindow(child_hwnd));
+
+                lnv_sdl_set_detach_fail_for_test_(f.p, 2u);
+                lnv_platform_window_destroy(ov_parent);
+                lnv_sdl_set_detach_fail_for_test_(f.p, 0u);
+
+                LNV_CHECK(ov_child->native_lost);
+                LNV_CHECK(!IsWindow(child_hwnd));
+                lnv_platform_window_destroy(ov_child);
+            }
+
+            lnv_platform_window_destroy(fg_win);
+        }
+    }
+#else
+    LNV_CHECK(!cx.window_transparent);
+    LNV_CHECK(!cx.window_click_through);
+    LNV_CHECK(!cx.window_opacity);
+    LNV_CHECK(!cx.window_no_activate);
+    wd.flags = LNV_PLATFORM_WINDOW_TRANSPARENT;
+    LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &wd, &w), LNV_ERR_UNSUPPORTED);
+    wd.flags = LNV_PLATFORM_WINDOW_NO_ACTIVATE;
+    LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &wd, &w), LNV_ERR_UNSUPPORTED);
+    wd.flags = LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_HIDDEN;
+    LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_click_through(f.p, w, true), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(f.p, w, 0.5f), LNV_ERR_UNSUPPORTED);
+    lnv_platform_window_destroy(w);
+#endif
+    sfx_destroy(&f);
 }
 
 LNV_TEST_SUITE(platform_sdl3) = {
@@ -3210,6 +5329,10 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.system_prefs_smoke", test_system_prefs_smoke_sdl3},
     {"conformance.platform.tray_sdl3_lifecycle", test_tray_sdl3_lifecycle},
     {"conformance.platform.outgoing_dnd_native_contract", test_outgoing_dnd_native_contract},
+    {"conformance.platform.app_menu_native_contract", test_app_menu_native_contract},
+    {"conformance.platform.keep_awake_and_raise_sdl3", test_keep_awake_and_raise_sdl3},
+    {"conformance.platform.screensaver_allowed_by_default", test_screensaver_allowed_by_default},
+    {"conformance.platform.overlay_window_sdl3", test_overlay_window_sdl3},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif

@@ -30,6 +30,9 @@
       "macro": "LNV_UI_EVENT_ACTIVE_PANEL_CHANGE",
       "routing": "bubble",
       "args": "LnvDockEventArgs",
+      "argsByWidget": {
+        "DockSpace": "LnvDockEventArgs"
+      },
       "doc": "Raised when the active panel changes."
     },
     "onChange": {
@@ -37,6 +40,16 @@
       "macro": "LNV_UI_EVENT_CHANGE",
       "routing": "bubble",
       "args": null,
+      "argsByWidget": {
+        "CheckBox": null,
+        "ComboBox": null,
+        "RadioButton": null,
+        "Slider": null,
+        "SpinBox": null,
+        "Switch": null,
+        "TextArea": null,
+        "TextField": null
+      },
       "doc": "Raised when checked changes due to user interaction."
     },
     "onClick": {
@@ -44,6 +57,11 @@
       "macro": "LNV_UI_EVENT_CLICK",
       "routing": "bubble",
       "args": null,
+      "argsByWidget": {
+        "Button": null,
+        "MenuItem": null,
+        "Toast": null
+      },
       "doc": "Raised when the button is activated by pointer or keyboard."
     },
     "onClose": {
@@ -51,6 +69,10 @@
       "macro": "LNV_UI_EVENT_CLOSE",
       "routing": "direct",
       "args": "LnvDialogCloseEventArgs",
+      "argsByWidget": {
+        "Dialog": "LnvDialogCloseEventArgs",
+        "Toast": "LnvToastEventArgs"
+      },
       "doc": "Raised when the dialog closes programmatically or via Escape/backdrop/close button."
     },
     "onColumnStateChange": {
@@ -58,6 +80,9 @@
       "macro": "LNV_UI_EVENT_COLUMN_STATE_CHANGE",
       "routing": "bubble",
       "args": null,
+      "argsByWidget": {
+        "TableView": null
+      },
       "doc": "Raised after user changes column order, width, or visibility."
     },
     "onItemActivate": {
@@ -65,6 +90,11 @@
       "macro": "LNV_UI_EVENT_ITEM_ACTIVATE",
       "routing": "bubble",
       "args": "LnvListItemEventArgs",
+      "argsByWidget": {
+        "ListView": "LnvListItemEventArgs",
+        "TableView": "LnvListItemEventArgs",
+        "TreeView": "LnvListItemEventArgs"
+      },
       "doc": "Raised when an item is activated by double-click or Enter."
     },
     "onLayoutChange": {
@@ -72,6 +102,9 @@
       "macro": "LNV_UI_EVENT_LAYOUT_CHANGE",
       "routing": "bubble",
       "args": "LnvDockEventArgs",
+      "argsByWidget": {
+        "DockSpace": "LnvDockEventArgs"
+      },
       "doc": "Raised when panels are added, removed, re-docked, or split ratios change."
     },
     "onPanelClose": {
@@ -79,6 +112,9 @@
       "macro": "LNV_UI_EVENT_PANEL_CLOSE",
       "routing": "bubble",
       "args": "LnvDockEventArgs",
+      "argsByWidget": {
+        "DockSpace": "LnvDockEventArgs"
+      },
       "doc": "Raised when the user requests closing a closable panel; does not auto-remove the panel."
     },
     "onPropertyChange": {
@@ -86,6 +122,9 @@
       "macro": "LNV_UI_EVENT_PROPERTY_CHANGE",
       "routing": "bubble",
       "args": null,
+      "argsByWidget": {
+        "PropertyGrid": null
+      },
       "doc": "Raised when a property value is edited through the PropertyGrid."
     },
     "onResize": {
@@ -93,6 +132,9 @@
       "macro": "LNV_UI_EVENT_RESIZE",
       "routing": "bubble",
       "args": "LnvSplitResizeEventArgs",
+      "argsByWidget": {
+        "SplitView": "LnvSplitResizeEventArgs"
+      },
       "doc": "Raised when a splitter drag or keyboard adjustment changes adjacent pane sizes."
     },
     "onScroll": {
@@ -100,13 +142,28 @@
       "macro": "LNV_UI_EVENT_SCROLL",
       "routing": "bubble",
       "args": "LnvScrollEventArgs",
+      "argsByWidget": {
+        "ListView": "LnvScrollEventArgs",
+        "ScrollView": null,
+        "TableView": null,
+        "TextArea": null,
+        "TreeView": null
+      },
       "doc": "Raised when scrollOffset changes."
     },
     "onSelectionChange": {
       "id": 261,
       "macro": "LNV_UI_EVENT_SELECTION_CHANGE",
       "routing": "bubble",
-      "args": null,
+      "args": "LnvListSelectionEventArgs",
+      "argsByWidget": {
+        "ComboBox": null,
+        "ListView": "LnvListSelectionEventArgs",
+        "RichText": null,
+        "TableView": "LnvListSelectionEventArgs",
+        "TextArea": null,
+        "TreeView": "LnvListSelectionEventArgs"
+      },
       "doc": "Raised when the selected item index changes."
     },
     "onSortRequest": {
@@ -114,6 +171,9 @@
       "macro": "LNV_UI_EVENT_SORT_REQUEST",
       "routing": "bubble",
       "args": "LnvTableSortRequestArgs",
+      "argsByWidget": {
+        "TableView": "LnvTableSortRequestArgs"
+      },
       "doc": "Raised when a sortable column header is clicked or sort is requested; sorting runs off the UI thread."
     },
     "onSubmit": {
@@ -121,6 +181,9 @@
       "macro": "LNV_UI_EVENT_SUBMIT",
       "routing": "bubble",
       "args": null,
+      "argsByWidget": {
+        "TextField": null
+      },
       "doc": "Raised when the user presses Enter."
     },
     "onTabChange": {
@@ -128,6 +191,9 @@
       "macro": "LNV_UI_EVENT_TAB_CHANGE",
       "routing": "bubble",
       "args": "LnvTabChangeEventArgs",
+      "argsByWidget": {
+        "TabView": "LnvTabChangeEventArgs"
+      },
       "doc": "Raised when selectedIndex changes."
     },
     "onTabCloseRequested": {
@@ -135,6 +201,9 @@
       "macro": "LNV_UI_EVENT_TAB_CLOSE_REQUESTED",
       "routing": "bubble",
       "args": "LnvTabCloseEventArgs",
+      "argsByWidget": {
+        "TabView": "LnvTabCloseEventArgs"
+      },
       "doc": "Raised when the user requests closing a closable tab (close button, middle-click, Delete, Ctrl+W)."
     },
     "onToastAction": {
@@ -142,6 +211,9 @@
       "macro": "LNV_UI_EVENT_TOAST_ACTION",
       "routing": "bubble",
       "args": "LnvToastEventArgs",
+      "argsByWidget": {
+        "Toast": "LnvToastEventArgs"
+      },
       "doc": "Raised when a toast action button is clicked, before the toast closes with reason 2."
     },
     "onValueCommitted": {
@@ -149,6 +221,10 @@
       "macro": "LNV_UI_EVENT_VALUE_COMMITTED",
       "routing": "bubble",
       "args": null,
+      "argsByWidget": {
+        "Slider": null,
+        "SpinBox": null
+      },
       "doc": "Raised when drag or keyboard adjustment completes."
     }
   }

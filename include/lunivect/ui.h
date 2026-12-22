@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Depends on Core, Render2D, Text, and Animation (04-modules); does NOT depend on Platform or App.
- * @stability stable (except VideoView section below: @stability stable)
+ * @stability stable (except VideoView section below: @stability experimental)
  */
 #ifndef LUNIVECT_UI_H
 #define LUNIVECT_UI_H
@@ -123,6 +123,9 @@ typedef struct LnvUiHostServices {
                                         LnvViewportId viewport, uint64_t *out_host_win_id);
     void (*destroy_floating_window)(void *user, uint64_t host_win_id);
     LnvResult (*set_text_input_viewport)(void *user, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
+    /* Optional extended text-input callback (RFC-0025 §5.2; checked via LNV_DESC_HAS).
+     * @stability experimental */
+    LnvResult (*set_text_input_ex)(void *user, LnvViewportId viewport, const LnvTextInputConfig *cfg);
 } LnvUiHostServices;
 
 /* ==== Value Types & Property Metadata (RFC-0011 §4) ========================================== */
@@ -224,6 +227,85 @@ LNV_INLINE LnvThickness lnv_thickness(float left, float top, float right, float 
     return t;
 }
 LNV_INLINE LnvThickness lnv_thickness_all(float v) { return lnv_thickness(v, v, v, v); }
+
+LNV_INLINE LnvValue lnv_value_bool(bool v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_BOOL;
+    out.u.b = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_int(int32_t v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_INT32;
+    out.u.i = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_float(float v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_FLOAT;
+    out.u.f = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_length(LnvLength v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_LENGTH;
+    out.u.length = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_color(LnvColor8 v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_COLOR;
+    out.u.color = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_string(const char *ptr, size_t len)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_STRING;
+    out.u.str.ptr = ptr;
+    out.u.str.len = len;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_enum(uint32_t v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_ENUM;
+    out.u.bits = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_flags(uint32_t v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_FLAGS;
+    out.u.bits = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_thickness(LnvThickness v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_THICKNESS;
+    out.u.thickness = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_command(LnvCommand cmd)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_COMMAND;
+    out.u.command = cmd;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_brush(LnvPaint brush)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_BRUSH;
+    out.u.brush = brush;
+    return out;
+}
 
 typedef uint32_t LnvPropFlags;
 #define LNV_PROP_AFFECTS_MEASURE 0x01u
@@ -489,7 +571,7 @@ LNV_INLINE LnvSemanticId lnv_semantic_id_virtual(LnvNode owner, uint32_t sub_id)
     return id;
 }
 
-LNV_INLINE bool lnv_semantic_id_is_valid(LnvSemanticId id) { return id.node.id != 0u; }
+LNV_INLINE bool lnv_semantic_id_is_null(LnvSemanticId id) { return id.node.id == 0u; }
 
 LNV_INLINE bool lnv_semantic_id_equal(LnvSemanticId a, LnvSemanticId b)
 {
@@ -742,9 +824,11 @@ typedef struct LnvWidgetSelf {
 
 /**
  * Widget class callback table registered via LnvWidgetClassDesc::callbacks.
- * Always initialize with C99 designated initializers (for example:
- *   static const LnvWidgetCallbacks cb = { .size = sizeof(LnvWidgetCallbacks), .draw = my_draw };
- * ) rather than positional lists so optional trailing callbacks stay NULL across future ABI extensions.
+ * Always initialize with `lnv_widget_callbacks_init()` (portable across C17 and C++17, including
+ * MSVC `/std:c++17`) or C99 designated initializers in C:
+ *   C:   static const LnvWidgetCallbacks cb = { .size = sizeof(LnvWidgetCallbacks), .draw = my_draw };
+ *   C++: LnvWidgetCallbacks cb = lnv_widget_callbacks_init(); cb.draw = my_draw;
+ * Avoid positional initializer lists so optional trailing callbacks stay NULL across ABI extensions.
  */
 typedef struct LnvWidgetCallbacks {
     uint32_t size;
@@ -774,6 +858,15 @@ typedef struct LnvWidgetCallbacks {
     LnvResult (*semantic_text_hit_test)(const LnvWidgetSelf *self, uint32_t sub_id,
                                         LnvVec2 point_dip, uint32_t *out_byte_offset);
 } LnvWidgetCallbacks;
+
+/** Return a zero-initialized LnvWidgetCallbacks with `size = sizeof(LnvWidgetCallbacks)` (C17/C++17). */
+LNV_INLINE LnvWidgetCallbacks lnv_widget_callbacks_init(void)
+{
+    LnvWidgetCallbacks cb;
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(LnvWidgetCallbacks);
+    return cb;
+}
 
 typedef uint32_t LnvWidgetContent;
 #define LNV_CONTENT_NONE 0u
@@ -1049,6 +1142,27 @@ LNV_API bool lnv_node_is_valid(const LnvUi *ui, LnvNode node);
 LNV_API LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node);
 
 /**
+ * Retrieve the widget-class-private instance state pointer for `node` (RFC-0023 §12.1 / Rev6, §12.6 errata).
+ * Restricted to dynamically registered classes (`>= LNV_UI_CUSTOM_ID_FIRST`); built-in widget state
+ * layouts are private to `src/ui` and always fail with LNV_ERR_INVALID_ARGUMENT.
+ * Performs an exact class match (`lnv_node_widget(ui, node) == expected_class`): subclasses in
+ * Lunivect replace `state_size` / `state_align` rather than extending the base class state struct,
+ * so subclass matching is intentionally rejected to prevent type confusion.
+ * On any failure, writes NULL to `*out_state` (when non-NULL).
+ * For classes registered with `state_size == 0`, returns LNV_OK with `*out_state = NULL`.
+ * The returned pointer is valid ONLY during the current synchronous call; NEVER cache it across
+ * callbacks or frames (the node may be destroyed or its state reallocated). Only the owning widget
+ * class implementation may interpret this memory.
+ * @thread owner-thread
+ * @ownership Borrows `ui`; writes a borrowed pointer into `*out_state`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (`ui == NULL`, `expected_class == 0`, `out_state == NULL`,
+ *         built-in class ID, or class mismatch), LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node,
+                                        LnvWidgetClassId expected_class, void **out_state);
+
+/**
  * Set or clear (`name == NULL` or `""`) a node's lookup name (copied, valid UTF-8, must not contain '/';
  * RFC-0011 §3, RFC-0015 §5.1).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
@@ -1139,7 +1253,7 @@ LNV_API LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t ro
 #define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView (7) */
 #define LNV_WIDGETS_BASIC 0x2u        /* Panel, Window, Text, Icon, Button, Image, Canvas, CheckBox, RadioButton, Switch, ProgressBar, Slider, ToolTip, TextField (14) */
 #define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView, Menu, MenuItem, MenuSeparator, Dialog, TabView, VideoView (8) */
-#define LNV_WIDGETS_PRO 0x8u          /* Phase 5 pro widgets (RFC-0023 §1.3) */
+#define LNV_WIDGETS_PRO 0x8u          /* TextArea, ComboBox, Toast, SpinBox, RichText, TreeView, TableView, PropertyGrid, DockSpace (9; include lunivect/ui_pro.h) */
 
 /**
  * Register a bitmask of built-in widget groups (LNV_WIDGETS_LAYOUT, LNV_WIDGETS_BASIC,
@@ -1258,7 +1372,8 @@ LNV_API bool lnv_ui_widget_has_property(const LnvUi *ui, LnvWidgetClassId widget
 
 /**
  * Set a local property value on `node` (deep-copied; validates type, min/max, enum, UTF-8, non-NaN; RFC-0011 §4.3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * Returns `LNV_ERR_INVALID_ARGUMENT` if `prop` is not defined on `node`'s widget class (or its bases).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (including inapplicable property), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Deep-copies `value`.
  * @thread owner-thread
  * @stability stable
@@ -1461,6 +1576,7 @@ LNV_API LnvResult lnv_theme_token(const LnvTheme *theme, const char *name, LnvVa
 
 /**
  * Set the root theme of `ui` (RFC-0011 §8). Passing NULL resets to built-in Default Light (regular density).
+ * When hosted by `LnvApp`, prefer `lnv_app_set_theme()` — otherwise system theme/preference changes overwrite this.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership `ui` retains `theme` and releases any previously bound root theme.
  * @thread owner-thread
@@ -1587,6 +1703,16 @@ LNV_API void lnv_ui_release_pointer(LnvUi *ui, uint64_t pointer_id);
  * @stability stable
  */
 LNV_API void lnv_widget_set_text_input(const LnvWidgetSelf *self, bool enabled, LnvRect caret);
+
+/**
+ * Widget-side extended text-input activation (local DIP `cfg->caret_dip`, converted to viewport DIP
+ * by UI and forwarded to `LnvUiHostServices::set_text_input_ex` or legacy `set_text_input`;
+ * RFC-0025 §5.1).
+ * @thread owner-thread
+ * @ownership Borrows `self` and `cfg` for the duration of the call.
+ * @stability experimental
+ */
+LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTextInputConfig *cfg);
 
 /**
  * Schedule a one-shot LNV_UI_EVENT_TIMER delivery to `self->node` at `time_ns` on the UI clock
@@ -1850,7 +1976,7 @@ LNV_API LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValu
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_store_get(LnvStore *store, const char *path, LnvValue *out_value);
+LNV_API LnvResult lnv_store_get(const LnvStore *store, const char *path, LnvValue *out_value);
 
 /**
  * Bind `prop` on `node` to `desc->model` at `desc->path` (RFC-0011 §9).
@@ -2408,6 +2534,63 @@ LNV_API LnvResult lnv_video_view_set_frame(LnvUi *ui, LnvNode node,
  */
 LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node,
                                               const LnvVideoSubtitleCue *cues, uint32_t cue_count);
+
+/* ==== Safe-Area, System-Gesture & Soft-Keyboard Insets (RFC-0025 §4.3) ======================= */
+
+typedef uint32_t LnvSafeAreaMode;
+#define LNV_SAFE_AREA_AUTO   0u /* default: root background edge-to-edge, root children inset to safe area */
+#define LNV_SAFE_AREA_MANUAL 1u /* manual: root children fill viewport; app queries insets */
+
+typedef struct LnvUiSafeInsets {
+    uint32_t     size;        /* = sizeof(LnvUiSafeInsets) */
+    LnvThickness safe;        /* DIP >= 0 */
+    LnvThickness ime;         /* DIP >= 0 */
+    LnvThickness gesture;     /* left/right/bottom system gesture margins (top = 0), DIP >= 0 */
+    bool         ime_visible;
+    uint8_t      _pad[3];
+} LnvUiSafeInsets;
+
+LNV_INLINE LnvUiSafeInsets lnv_ui_safe_insets_default(void)
+{
+    LnvUiSafeInsets s;
+    s.size = (uint32_t)sizeof(LnvUiSafeInsets);
+    s.safe = lnv_thickness(0.0f, 0.0f, 0.0f, 0.0f);
+    s.ime = lnv_thickness(0.0f, 0.0f, 0.0f, 0.0f);
+    s.gesture = lnv_thickness(0.0f, 0.0f, 0.0f, 0.0f);
+    s.ime_visible = false;
+    s._pad[0] = 0u;
+    s._pad[1] = 0u;
+    s._pad[2] = 0u;
+    return s;
+}
+
+/**
+ * Push the latest safe-area, soft-keyboard, and system-gesture insets into `ui` (DIP; RFC-0025 §4.3).
+ * Called by `LnvApp` on `LNV_EVENT_INSETS_CHANGED` or by embedded hosts.
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `insets`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets);
+
+/**
+ * Query the current insets previously applied via `lnv_ui_set_safe_insets` (RFC-0025 §4.3).
+ * @thread owner-thread
+ * @ownership Borrows `ui`; writes `*out_insets` within `out_insets->size`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_insets);
+
+/**
+ * Select automatic (default) or manual safe-area layout mode on `ui` (RFC-0025 §4.3).
+ * @thread owner-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);
 
 LNV_EXTERN_C_END
 

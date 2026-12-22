@@ -79,13 +79,17 @@ typedef enum LnvW32DragKind_ {
     LNV_W32D_TEXT_ = 1,
     LNV_W32D_HDROP_ = 2,
     LNV_W32D_MIME_ = 3,
-    LNV_W32D_MIME_BMP_DIB_ = 4
+    LNV_W32D_MIME_BMP_DIB_ = 4,
+    LNV_W32D_MIME_BMP_DIB40_ = 5
 } LnvW32DragKind_;
 
 typedef struct LnvW32DragFmtEntry_ {
     FORMATETC fmt;
     LnvW32DragKind_ kind;
     uint32_t mime_index;
+    uint32_t bmp_bi_size;
+    size_t bmp_dib_prefix;
+    size_t bmp_off_bits;
 } LnvW32DragFmtEntry_;
 
 typedef struct LnvW32ExtraDataItem_ {
@@ -187,7 +191,11 @@ static HGLOBAL lnv_w32d_copy_utf8_as_utf16_hglobal_(const char *utf8, size_t len
     if (len > (size_t)INT_MAX) return NULL;
     wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, (int)len, NULL, 0);
     if (wlen <= 0) return NULL;
-    tmp = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, (size_t)wlen * sizeof(WCHAR));
+    {
+        size_t tmp_bytes = 0u;
+        if (lnv_mul_overflow_size((size_t)wlen, sizeof(WCHAR), &tmp_bytes)) return NULL;
+        tmp = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, tmp_bytes);
+    }
     if (tmp == NULL) return NULL;
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, (int)len, tmp, wlen) != wlen) {
         HeapFree(GetProcessHeap(), 0, tmp);
@@ -204,7 +212,14 @@ static HGLOBAL lnv_w32d_copy_utf8_as_utf16_hglobal_(const char *utf8, size_t len
         HeapFree(GetProcessHeap(), 0, tmp);
         return NULL;
     }
-    hg = GlobalAlloc(GMEM_MOVEABLE, out_chars * sizeof(WCHAR));
+    {
+        size_t out_bytes = 0u;
+        if (lnv_mul_overflow_size(out_chars, sizeof(WCHAR), &out_bytes)) {
+            HeapFree(GetProcessHeap(), 0, tmp);
+            return NULL;
+        }
+        hg = GlobalAlloc(GMEM_MOVEABLE, out_bytes);
+    }
     if (hg == NULL) {
         HeapFree(GetProcessHeap(), 0, tmp);
         return NULL;
@@ -607,8 +622,71 @@ static HRESULT lnv_w32d_do_getdata_impl_(LnvW32DragShell_ *s, FORMATETC *fmt, ST
         case LNV_W32D_MIME_BMP_DIB_:
             if (ent->mime_index < pl->mime_count) {
                 const LnvDragMimeItem_ *mi = &pl->mimes[ent->mime_index];
-                if (mi->size > 14u && mi->data[0] == 'B' && mi->data[1] == 'M') {
-                    hg = lnv_w32d_copy_bytes_hglobal_(mi->data + 14u, mi->size - 14u);
+                if (mi->data != NULL && ent->bmp_off_bits <= mi->size &&
+                    14u + ent->bmp_dib_prefix <= mi->size) {
+                    size_t pixel_sz = mi->size - ent->bmp_off_bits;
+                    size_t compact_sz = 0u;
+                    if (!lnv_add_overflow_size(ent->bmp_dib_prefix, pixel_sz, &compact_sz) && compact_sz > 0u) {
+                        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, compact_sz);
+                        if (h != NULL) {
+                            uint8_t *dst = (uint8_t *)GlobalLock(h);
+                            if (dst != NULL) {
+                                memcpy(dst, mi->data + 14u, ent->bmp_dib_prefix);
+                                if (pixel_sz > 0u) {
+                                    memcpy(dst + ent->bmp_dib_prefix, mi->data + ent->bmp_off_bits, pixel_sz);
+                                }
+                                GlobalUnlock(h);
+                                hg = h;
+                            } else {
+                                GlobalFree(h);
+                            }
+                        }
+                    }
+                }
+            }
+            break;
+        case LNV_W32D_MIME_BMP_DIB40_:
+            if (ent->mime_index < pl->mime_count) {
+                const LnvDragMimeItem_ *mi = &pl->mimes[ent->mime_index];
+                if (mi->data != NULL && ent->bmp_off_bits <= mi->size &&
+                    ent->bmp_bi_size >= 124u && ent->bmp_bi_size <= ent->bmp_dib_prefix &&
+                    14u + ent->bmp_dib_prefix <= mi->size) {
+                    const uint8_t *dib = mi->data + 14u;
+                    uint32_t bi_comp = (uint32_t)dib[16] | ((uint32_t)dib[17] << 8u) |
+                                       ((uint32_t)dib[18] << 16u) | ((uint32_t)dib[19] << 24u);
+                    size_t mask_sz = (bi_comp == BI_BITFIELDS) ? 12u : (bi_comp == 6u ? 16u : 0u);
+                    size_t pal_sz = ent->bmp_dib_prefix - (size_t)ent->bmp_bi_size;
+                    size_t pixel_sz = mi->size - ent->bmp_off_bits;
+                    size_t hdr_sz = 0u, compact_sz = 0u;
+                    if (!lnv_add_overflow_size(40u, mask_sz, &hdr_sz) &&
+                        !lnv_add_overflow_size(hdr_sz, pal_sz, &hdr_sz) &&
+                        !lnv_add_overflow_size(hdr_sz, pixel_sz, &compact_sz) &&
+                        compact_sz > 0u) {
+                        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, compact_sz);
+                        if (h != NULL) {
+                            uint8_t *dst = (uint8_t *)GlobalLock(h);
+                            if (dst != NULL) {
+                                size_t off = 40u;
+                                memcpy(dst, dib, 40u);
+                                dst[0] = 40u; dst[1] = 0u; dst[2] = 0u; dst[3] = 0u;
+                                if (mask_sz > 0u) {
+                                    memcpy(dst + off, dib + 40u, mask_sz);
+                                    off += mask_sz;
+                                }
+                                if (pal_sz > 0u) {
+                                    memcpy(dst + off, dib + ent->bmp_bi_size, pal_sz);
+                                    off += pal_sz;
+                                }
+                                if (pixel_sz > 0u) {
+                                    memcpy(dst + off, mi->data + ent->bmp_off_bits, pixel_sz);
+                                }
+                                GlobalUnlock(h);
+                                hg = h;
+                            } else {
+                                GlobalFree(h);
+                            }
+                        }
+                    }
                 }
             }
             break;
@@ -942,13 +1020,21 @@ static IDropSourceVtbl g_lnv_w32d_ds_vtbl_ = {
 };
 #endif
 
-static LnvW32DragShell_ *lnv_w32d_shell_create_(LnvDragPayload_ *pl)
+static LnvW32DragShell_ *lnv_w32d_shell_create_(LnvPlatform *p, LnvDragPayload_ *pl, LnvResult *out_err)
 {
     LnvW32DragShell_ *s;
-    ULONG max_entries = 1u + 1u + pl->mime_count;
+    size_t max_entries = 2u;
+    size_t mime_slots = 0u;
+    size_t entries_bytes = 0u;
     bool has_text = (pl->text_utf8 != NULL);
     uint32_t i;
 
+    if (out_err != NULL) *out_err = LNV_ERR_OUT_OF_MEMORY;
+    if (lnv_mul_overflow_size((size_t)pl->mime_count, 2u, &mime_slots) ||
+        lnv_add_overflow_size(max_entries, mime_slots, &max_entries) ||
+        lnv_mul_overflow_size(max_entries, sizeof(LnvW32DragFmtEntry_), &entries_bytes)) {
+        return NULL;
+    }
     s = (LnvW32DragShell_ *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(LnvW32DragShell_));
     if (s == NULL) return NULL;
 #if defined(__cplusplus)
@@ -963,8 +1049,7 @@ static LnvW32DragShell_ *lnv_w32d_shell_create_(LnvDragPayload_ *pl)
     s->ref_count = 1;
     InitializeCriticalSection(&s->cs);
     s->payload = pl;
-    s->entries = (LnvW32DragFmtEntry_ *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
-                                                  (size_t)max_entries * sizeof(LnvW32DragFmtEntry_));
+    s->entries = (LnvW32DragFmtEntry_ *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, entries_bytes);
     if (s->entries == NULL) {
         lnv_w32d_shell_release_(s);
         return NULL;
@@ -1011,14 +1096,39 @@ static LnvW32DragShell_ *lnv_w32d_shell_create_(LnvDragPayload_ *pl)
                 e->mime_index = i;
             }
         } else if (strcmp(m, "image/bmp") == 0) {
-            if (pl->mimes[i].size > 14u && pl->mimes[i].data[0] == 'B' && pl->mimes[i].data[1] == 'M') {
+            uint32_t bi_size = 0u;
+            size_t dib_prefix = 0u;
+            size_t bf_off_bits = 0u;
+            LnvResult br = lnv_drag_bmp_inspect_(p, pl->mimes[i].data, pl->mimes[i].size,
+                                                 "lnv_platform_start_drag", &bi_size,
+                                                 &dib_prefix, &bf_off_bits);
+            if (br != LNV_OK) {
+                if (out_err != NULL) *out_err = br;
+                lnv_w32d_shell_release_(s);
+                return NULL;
+            }
+            e = &s->entries[s->entry_count++];
+            e->fmt.cfFormat = (CLIPFORMAT)(bi_size >= 124u ? CF_DIBV5 : CF_DIB);
+            e->fmt.dwAspect = DVASPECT_CONTENT;
+            e->fmt.lindex = -1;
+            e->fmt.tymed = TYMED_HGLOBAL;
+            e->kind = LNV_W32D_MIME_BMP_DIB_;
+            e->mime_index = i;
+            e->bmp_bi_size = bi_size;
+            e->bmp_dib_prefix = dib_prefix;
+            e->bmp_off_bits = bf_off_bits;
+            /* DoDragDrop does not synthesize CF_DIB from CF_DIBV5; advertise both (41#16). */
+            if (bi_size >= 124u) {
                 e = &s->entries[s->entry_count++];
-                e->fmt.cfFormat = CF_DIB;
+                e->fmt.cfFormat = (CLIPFORMAT)CF_DIB;
                 e->fmt.dwAspect = DVASPECT_CONTENT;
                 e->fmt.lindex = -1;
                 e->fmt.tymed = TYMED_HGLOBAL;
-                e->kind = LNV_W32D_MIME_BMP_DIB_;
+                e->kind = LNV_W32D_MIME_BMP_DIB40_;
                 e->mime_index = i;
+                e->bmp_bi_size = bi_size;
+                e->bmp_dib_prefix = dib_prefix;
+                e->bmp_off_bits = bf_off_bits;
             }
         } else {
             UINT cf = RegisterClipboardFormatA(m);
@@ -1066,6 +1176,21 @@ static HWND lnv_w32d_src_hwnd_(const LnvPlatformWindow *src)
     if (src == NULL || src->surface.window == NULL) return NULL;
     if (src->surface.kind != LNV_NATIVE_SURFACE_WIN32) return NULL;
     return (HWND)src->surface.window;
+}
+
+static void lnv_w32d_clamp_hotspot_(int32_t hx_dip, int32_t hy_dip, float eff_scale,
+                                    uint32_t w, uint32_t h, LONG *out_x, LONG *out_y)
+{
+    double hxd = floor((double)hx_dip * (double)eff_scale + 0.5);
+    double hyd = floor((double)hy_dip * (double)eff_scale + 0.5);
+    double max_x = (double)(w > 0u ? w - 1u : 0u);
+    double max_y = (double)(h > 0u ? h - 1u : 0u);
+    if (!isfinite(hxd) || hxd < 0.0) hxd = 0.0;
+    else if (hxd > max_x) hxd = max_x;
+    if (!isfinite(hyd) || hyd < 0.0) hyd = 0.0;
+    else if (hyd > max_y) hyd = max_y;
+    *out_x = (LONG)hxd;
+    *out_y = (LONG)hyd;
 }
 
 static HRESULT lnv_w32d_attach_preview_(LnvW32DragShell_ *s, const LnvDragPayload_ *pl, float scale)
@@ -1122,12 +1247,7 @@ static HRESULT lnv_w32d_attach_preview_(LnvW32DragShell_ *s, const LnvDragPayloa
         }
     }
 
-    hx = (LONG)floorf((float)pl->preview_hotspot_x_dip * eff_scale + 0.5f);
-    hy = (LONG)floorf((float)pl->preview_hotspot_y_dip * eff_scale + 0.5f);
-    if (hx < 0) hx = 0;
-    if (hx >= (LONG)w) hx = (LONG)w - 1;
-    if (hy < 0) hy = 0;
-    if (hy >= (LONG)h) hy = (LONG)h - 1;
+    lnv_w32d_clamp_hotspot_(pl->preview_hotspot_x_dip, pl->preview_hotspot_y_dip, eff_scale, w, h, &hx, &hy);
 
     memset(&shdi, 0, sizeof(shdi));
     shdi.sizeDragImage.cx = (LONG)w;
@@ -1215,10 +1335,16 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
         }
     }
 
-    shell = lnv_w32d_shell_create_(payload);
-    if (shell == NULL) {
-        if (did_ole_init) OleUninitialize();
-        return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_start_drag: out of memory");
+    {
+        LnvResult shell_err = LNV_ERR_OUT_OF_MEMORY;
+        shell = lnv_w32d_shell_create_(p, payload, &shell_err);
+        if (shell == NULL) {
+            if (did_ole_init) OleUninitialize();
+            if (shell_err == LNV_ERR_OUT_OF_MEMORY) {
+                return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_start_drag: out of memory");
+            }
+            return shell_err;
+        }
     }
     if (payload->preview_rgba8 != NULL) {
         float scale = (src != NULL && src->scale > 0.0f) ? src->scale : 1.0f;
@@ -1228,6 +1354,7 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
     init_buttons = lnv_w32d_query_logical_buttons_();
     allowed_eff = lnv_w32d_actions_to_effects_(payload->allowed_actions);
 
+    lnv_platform_drag_emit_cancel_(p, src);
     p->in_drag_modal = true;
     p->win32_drag_shell = shell;
     hr = DoDragDrop(&shell->data_obj, &shell->drop_src, allowed_eff, &out_eff);
@@ -1281,7 +1408,7 @@ void lnv_win32_cleanup_drag_(LnvPlatform *p, uint64_t drag_id)
 
 void *lnv_win32_drag_create_shell_for_test_(LnvDragPayload_ *payload)
 {
-    return payload != NULL ? lnv_w32d_shell_create_(payload) : NULL;
+    return payload != NULL ? lnv_w32d_shell_create_(NULL, payload, NULL) : NULL;
 }
 
 void lnv_win32_drag_unbind_shell_for_test_(void *shell)
@@ -1307,6 +1434,16 @@ int32_t lnv_win32_drag_attach_preview_for_test_(void *shell, const LnvDragPayloa
         LeaveCriticalSection(&s->cs);
     }
     return (int32_t)hr;
+}
+
+void lnv_win32_drag_clamp_hotspot_for_test_(int32_t hx_dip, int32_t hy_dip, float scale,
+                                            uint32_t w, uint32_t h,
+                                            int32_t *out_x, int32_t *out_y)
+{
+    LONG x = 0, y = 0;
+    lnv_w32d_clamp_hotspot_(hx_dip, hy_dip, scale, w, h, &x, &y);
+    if (out_x != NULL) *out_x = (int32_t)x;
+    if (out_y != NULL) *out_y = (int32_t)y;
 }
 
 uint32_t lnv_win32_drag_post_released_buttons_for_test_(void *hwnd, uint32_t init_mask, uint32_t now_mask)

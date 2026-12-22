@@ -21,6 +21,9 @@ set(_amal_backend_sources)
 if(LNV_GPU_D3D11)
     list(APPEND _amal_backend_sources "${_amal}/backends/lunivect_gpu_d3d11.c")
 endif()
+if(LNV_GPU_D3D11 OR LNV_GPU_D3D12)
+    list(APPEND _amal_backend_sources "${_amal}/backends/lunivect_gpu_dcomp_win32.cpp")
+endif()
 if(LNV_GPU_VULKAN)
     list(APPEND _amal_backend_sources "${_amal}/backends/lunivect_gpu_vulkan.c")
 endif()
@@ -102,11 +105,13 @@ add_executable(lnv_amal_unit_tests
     ${_amal_tests}/unit/test_math_thread_time.c ${_amal_tests}/unit/test_fs_context.c
     ${_amal_tests}/unit/test_rfc0021_deprecated.c ${_amal_tests}/unit/test_rfc0021_compat.c
     ${_amal_tests}/unit/test_jobs.c
-    ${_amal_tests}/unit/test_pak.c)
+    ${_amal_tests}/unit/test_pak.c
+    ${_amal_tests}/unit/test_undo.c
+    ${_amal_tests}/unit/test_fx01_core.c)
 target_include_directories(lnv_amal_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(lnv_amal_unit_tests PRIVATE lnv_amal)
 lnv_apply_defaults(lnv_amal_unit_tests)
-foreach(suite base alloc memory containers text math thread time fs context job logring diag pak)
+foreach(suite base alloc memory containers text math thread time fs context job logring diag pak fx01)
     add_test(NAME amal.core.${suite} COMMAND lnv_amal_unit_tests ${suite}.)
     set_tests_properties(amal.core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit;amalgamation")
 endforeach()
@@ -224,6 +229,9 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
     if(LNV_GPU_D3D11)
         list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_gpu_d3d11.c")
     endif()
+    if(LNV_GPU_D3D11 OR LNV_GPU_D3D12)
+        list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_gpu_dcomp_win32.cpp")
+    endif()
     if(LNV_GPU_VULKAN)
         list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_gpu_vulkan.c")
     endif()
@@ -235,7 +243,9 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
         if(APPLE)
             list(APPEND _amal_full_backends
                 "${_amal_full}/backends/lunivect_platform_clipboard_cocoa.m"
-                "${_amal_full}/backends/lunivect_platform_system_prefs_cocoa.m")
+                "${_amal_full}/backends/lunivect_platform_system_prefs_cocoa.m"
+                "${_amal_full}/backends/lunivect_platform_drag_out_cocoa.m"
+                "${_amal_full}/backends/lunivect_platform_app_menu_cocoa.m")
         endif()
     endif()
     if(WIN32)

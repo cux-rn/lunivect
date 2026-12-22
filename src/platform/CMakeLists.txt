@@ -7,6 +7,8 @@ set(LNV_PLATFORM_SOURCES
     system_prefs.c
     tray.c
     drag_out.c
+    app_menu.c
+    single_instance.c
     clipboard_bmp.c
     raw_input.c
     backend_host.c)
@@ -21,9 +23,9 @@ if(TARGET SDL3::SDL3-static)
     if(WIN32)
         list(APPEND LNV_PLATFORM_SOURCES system_prefs_win32.c)
     elseif(APPLE)
-        list(APPEND LNV_PLATFORM_SOURCES clipboard_cocoa.m system_prefs_cocoa.m)
+        list(APPEND LNV_PLATFORM_SOURCES clipboard_cocoa.m system_prefs_cocoa.m drag_out_cocoa.m app_menu_cocoa.m)
     elseif(UNIX AND NOT ANDROID)
-        list(APPEND LNV_PLATFORM_SOURCES system_prefs_linux.c)
+        list(APPEND LNV_PLATFORM_SOURCES system_prefs_linux.c drag_out_x11.c drag_out_wayland.c)
     endif()
 endif()
 # Android GameActivity backend (non-Android builds compile the UNSUPPORTED stub in backend_android.c).
@@ -39,7 +41,7 @@ set(LNV_PLATFORM_SOURCES ${LNV_PLATFORM_SOURCES} PARENT_SCOPE)   # also compiled
 function(lnv_platform_setup target sdl_link)
     target_compile_definitions(${target} PUBLIC LNV_HAS_PLATFORM=1)
     if(WIN32)
-        target_link_libraries(${target} PRIVATE ole32 shell32)
+        target_link_libraries(${target} PRIVATE ole32 shell32 advapi32)
     endif()
     if(TARGET SDL3::SDL3-static)
         target_compile_definitions(${target} PRIVATE LNV_PLATFORM_HAS_SDL3=1)
@@ -47,7 +49,7 @@ function(lnv_platform_setup target sdl_link)
         if(WIN32)
             target_link_libraries(${target} PRIVATE comctl32 dwmapi)
         elseif(APPLE)
-            target_link_libraries(${target} PRIVATE "-framework AppKit" "-framework CoreFoundation" "-weak_framework UniformTypeIdentifiers")
+            target_link_libraries(${target} PRIVATE "-framework AppKit" "-framework CoreFoundation" "-framework IOKit" "-weak_framework UniformTypeIdentifiers")
         endif()
     endif()
     if(ANDROID AND TARGET lnv_agdk)
@@ -64,16 +66,16 @@ lnv_platform_setup(lunivect_platform "$<BUILD_INTERFACE:SDL3::SDL3-static>;$<INS
 lnv_apply_defaults(lunivect_platform)
 
 if(ANDROID AND TARGET lnv_agdk)
-    option(LNV_ANDROID_DEFAULT_ENTRY "Build Lunivect::AndroidEntry exporting GameActivity_onCreate" ON)
-    if(LNV_ANDROID_DEFAULT_ENTRY)
-        add_library(lunivect_android_entry STATIC backend_android_entry.c)
-        add_library(Lunivect::AndroidEntry ALIAS lunivect_android_entry)
-        target_compile_definitions(lunivect_android_entry PRIVATE LNV_PLATFORM_HAS_ANDROID=1)
-        target_link_libraries(lunivect_android_entry PUBLIC Lunivect::Platform PRIVATE lnv_agdk)
-        lnv_apply_defaults(lunivect_android_entry)
-        install(TARGETS lunivect_android_entry EXPORT LunivectTargets
-            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-    endif()
+    option(LNV_ANDROID_DEFAULT_ENTRY "Export GameActivity_onCreate from Lunivect::AndroidEntry" ON)
+    add_library(lunivect_android_entry STATIC backend_android_entry.c)
+    add_library(Lunivect::AndroidEntry ALIAS lunivect_android_entry)
+    target_compile_definitions(lunivect_android_entry PRIVATE
+        LNV_PLATFORM_HAS_ANDROID=1
+        LNV_ANDROID_DEFAULT_ENTRY=$<BOOL:${LNV_ANDROID_DEFAULT_ENTRY}>)
+    target_link_libraries(lunivect_android_entry PUBLIC Lunivect::Platform PRIVATE lnv_agdk)
+    lnv_apply_defaults(lunivect_android_entry)
+    install(TARGETS lunivect_android_entry EXPORT LunivectTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 endif()
 
 install(TARGETS lunivect_platform EXPORT LunivectTargets

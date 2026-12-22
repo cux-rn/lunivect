@@ -34,6 +34,9 @@
 #if defined(__APPLE__)
 #  include <CoreFoundation/CoreFoundation.h>
 #  include <TargetConditionals.h>
+#  if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+#    include <IOKit/pwr_mgt/IOPMLib.h>
+#  endif
 #endif
 #if defined(__linux__)
 #  include <dlfcn.h>
@@ -43,13 +46,24 @@
 /* One SDL platform per process: SDL keeps process-wide state. */
 static LnvAtomicU32 lnv_sdl_in_use_;
 
+#if defined(_WIN32)
+#  define LNV_WIN32_OVERLAY_CLASS_ L"LunivectOverlayWindow"
+#endif
+
 typedef struct LnvSdlWindow_ {
     SDL_Window *win;
     SDL_MetalView metal_view;          /* macOS */
 #if defined(_WIN32)
     HWND hwnd;
+    HWND owned_hwnd;                   /* non-NULL when Platform created the HWND (SDL_WINDOW_EXTERNAL) */
+    void *overlay_state;               /* LnvWin32OverlayState_* attached as HWND prop */
     bool win32_subclass;
     bool nc_tracking;
+    bool is_transparent;               /* WS_EX_NOREDIRECTIONBITMAP set at creation (RFC-0030) */
+    bool is_no_activate;               /* WS_EX_NOACTIVATE + SW_SHOWNOACTIVATE + MA_NOACTIVATE */
+    bool orig_ex_layered;              /* whether WS_EX_LAYERED was set prior to click-through/opacity */
+    bool has_layered_alpha;            /* true when non-transparent window uses SetLayeredWindowAttributes */
+    bool destroy_owned_after_parent;   /* defer child owned_hwnd destroy until after parent SDL_DestroyWindow */
 #endif
     bool custom_chrome;
     bool applying_size_limits;         /* re-entrancy guard while re-applying DIP min/max limits */
@@ -71,8 +85,18 @@ typedef struct LnvSdl_ {
     float pen_pressure;
     uint32_t detach_fail_mask_for_test;
     void *sys_prefs_state;
+    void *drag_state;                  /* Cocoa / X11 / Wayland outgoing drag state */
+    void *app_menu_state;
     LnvSystemPrefs last_sys_prefs;
     bool has_last_sys_prefs;
+#if defined(_WIN32)
+    HANDLE win32_power_req;
+    bool win32_sys_awake;
+#elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    IOPMAssertionID keep_awake_id;
+    bool has_keep_awake_id;
+#endif
+    bool ss_disabled;
 #if !defined(_WIN32) && !defined(__APPLE__)
     LnvSdlClipSnapshot_ *active_clip_snap;
 #endif
@@ -424,6 +448,9 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
     LnvEvent ev;
     const char *str = NULL;
     memset(&ev, 0, sizeof(ev));
+#if defined(__APPLE__)
+    if (lnv_cocoa_app_menu_filter_sdl_event_(s->app_menu_state, e)) return;
+#endif
     ev.timestamp_ns = lnv_sdl_time_(p, e->common.timestamp);
     if (e->type == s->wake_type) {
         p->woken = true;
@@ -698,10 +725,24 @@ static void lnv_sdl_destroy(LnvPlatform *p)
     s->sys_prefs_state = NULL;
     /* Destroy only our private HWND_MESSAGE clipboard owner; NEVER clear the OS clipboard (KI-404). */
     lnv_win32_clipboard_destroy_(p);
+    (void)UnregisterClassW(LNV_WIN32_OVERLAY_CLASS_, GetModuleHandleW(NULL));
 #elif defined(__APPLE__)
+    lnv_cocoa_drag_destroy_(p, s->drag_state);
+    s->drag_state = NULL;
+    lnv_cocoa_app_menu_destroy_(p, s->app_menu_state);
+    s->app_menu_state = NULL;
     lnv_cocoa_system_prefs_destroy_(p, s->sys_prefs_state);
     s->sys_prefs_state = NULL;
 #elif defined(__linux__) && !defined(__ANDROID__)
+    {
+        const char *drv = SDL_GetCurrentVideoDriver();
+        if (drv != NULL && strcmp(drv, "x11") == 0) {
+            lnv_x11_drag_destroy_(p, s->drag_state);
+        } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
+            lnv_wayland_drag_destroy_(p, s->drag_state);
+        }
+        s->drag_state = NULL;
+    }
     lnv_linux_system_prefs_destroy_(p, s->sys_prefs_state);
     s->sys_prefs_state = NULL;
 #endif
@@ -714,6 +755,16 @@ static void lnv_sdl_destroy(LnvPlatform *p)
     /* SDL_VideoQuit calls SDL_CancelClipboardData(0) which runs cleanup_cb once while p->allocator
      * and s are still alive, without touching the system clipboard (KI-404). */
     SDL_Quit();
+#if defined(_WIN32)
+    if (s->win32_power_req != NULL && s->win32_power_req != INVALID_HANDLE_VALUE) {
+        if (s->win32_sys_awake) {
+            (void)PowerClearRequest(s->win32_power_req, PowerRequestSystemRequired);
+            s->win32_sys_awake = false;
+        }
+        CloseHandle(s->win32_power_req);
+        s->win32_power_req = NULL;
+    }
+#endif
 #if !defined(_WIN32) && !defined(__APPLE__)
     LNV_ASSERT(s->active_clip_snap == NULL);
     if (s->active_clip_snap != NULL) {
@@ -745,32 +796,75 @@ static void lnv_sdl_caps(const LnvPlatform *p, LnvPlatformCaps *out)
     out->fullscreen = true;
 }
 
+static void lnv_sdl_pump_drag_and_prefs_(LnvPlatform *p)
+{
+    LnvSdl_ *s = lnv_sdl_(p);
+    bool dirty = false;
+#if defined(_WIN32)
+    dirty = lnv_win32_system_prefs_take_dirty_(s->sys_prefs_state);
+#elif defined(__APPLE__)
+    lnv_cocoa_app_menu_end_pump_(s->app_menu_state);
+    lnv_cocoa_drag_pump_(p, s->drag_state);
+    dirty = lnv_cocoa_system_prefs_take_dirty_(s->sys_prefs_state);
+#elif defined(__linux__) && !defined(__ANDROID__)
+    {
+        const char *drv = SDL_GetCurrentVideoDriver();
+        if (drv != NULL && strcmp(drv, "x11") == 0) {
+            lnv_x11_drag_pump_(p, s->drag_state);
+        } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
+            lnv_wayland_drag_pump_(p, s->drag_state);
+        }
+    }
+    dirty = lnv_linux_system_prefs_take_dirty_(s->sys_prefs_state);
+#endif
+    if (dirty) {
+        lnv_sdl_check_system_prefs_changed_(p);
+    }
+}
+
+static bool lnv_sdl_drag_needs_short_wait_(const LnvPlatform *p)
+{
+    if (p->active_drag_id != 0ull) return true;
+#if defined(__linux__) && !defined(__ANDROID__)
+    {
+        const char *drv = SDL_GetCurrentVideoDriver();
+        if (drv != NULL && strcmp(drv, "wayland") == 0) {
+            return lnv_wayland_drag_has_pending_work_(lnv_sdl_const_(p)->drag_state);
+        }
+    }
+#endif
+    return false;
+}
+
 static void lnv_sdl_pump(LnvPlatform *p, int64_t timeout_ns)
 {
     SDL_Event e;
+    bool has_deadline = (timeout_ns > 0);
+    int64_t deadline = has_deadline ? (lnv_time_now_ns() + timeout_ns) : 0;
     if (timeout_ns != 0 && lnv_platform_queue_empty_(p)) {
-        Sint32 ms = -1;
-        if (timeout_ns > 0) {
-            int64_t m = timeout_ns / 1000000 + (timeout_ns % 1000000 != 0);   /* round up without overflow */
-            ms = m > INT_MAX ? INT_MAX : (Sint32)m;
+        for (;;) {
+            Sint32 ms = -1;
+            bool short_wait = lnv_sdl_drag_needs_short_wait_(p);
+            if (has_deadline) {
+                int64_t rem = deadline - lnv_time_now_ns();
+                if (rem <= 0) break;
+                {
+                    int64_t m = rem / 1000000 + (rem % 1000000 != 0);
+                    ms = m > INT_MAX ? INT_MAX : (Sint32)m;
+                }
+            }
+            if (short_wait && (ms < 0 || ms > 20)) ms = 20;
+            if (SDL_WaitEventTimeout(&e, ms)) lnv_sdl_translate_(p, &e);
+            while (SDL_PollEvent(&e)) lnv_sdl_translate_(p, &e);
+            lnv_sdl_pump_drag_and_prefs_(p);
+            if (!lnv_platform_queue_empty_(p) || p->woken) break;
+            if (!short_wait) break;
+            if (has_deadline && lnv_time_now_ns() >= deadline) break;
         }
-        if (SDL_WaitEventTimeout(&e, ms)) lnv_sdl_translate_(p, &e);
+        return;
     }
     while (SDL_PollEvent(&e)) lnv_sdl_translate_(p, &e);
-    {
-        LnvSdl_ *s = lnv_sdl_(p);
-        bool dirty = false;
-#if defined(_WIN32)
-        dirty = lnv_win32_system_prefs_take_dirty_(s->sys_prefs_state);
-#elif defined(__APPLE__)
-        dirty = lnv_cocoa_system_prefs_take_dirty_(s->sys_prefs_state);
-#elif defined(__linux__) && !defined(__ANDROID__)
-        dirty = lnv_linux_system_prefs_take_dirty_(s->sys_prefs_state);
-#endif
-        if (dirty) {
-            lnv_sdl_check_system_prefs_changed_(p);
-        }
-    }
+    lnv_sdl_pump_drag_and_prefs_(p);
 }
 
 static void lnv_sdl_wake(LnvPlatform *p)
@@ -830,6 +924,10 @@ static LRESULT CALLBACK lnv_sdl_win32_subclass_proc_(HWND hwnd, UINT msg, WPARAM
     LnvPlatformWindow *w = (LnvPlatformWindow *)dwRefData;
     LnvSdlWindow_ *sw = (w != NULL) ? lnv_sdl_win_(w) : NULL;
     LNV_UNUSED(uIdSubclass);
+    /* RFC-0030 §3.1: prevent click-activation on NO_ACTIVATE overlay windows. */
+    if (sw != NULL && sw->is_no_activate && msg == WM_MOUSEACTIVATE) {
+        return MA_NOACTIVATE;
+    }
     /* RFC-0017 §4.1: Windows UIA root provider hook (UiaRootObjectId == -25). */
     if (msg == WM_GETOBJECT && w != NULL && w->a11y_get_object_fn != NULL &&
         (LONG)lParam == (LONG)-25) {
@@ -1006,6 +1104,76 @@ static SDL_HitTestResult SDLCALL lnv_sdl_hit_test_(SDL_Window *win, const SDL_Po
 }
 #endif
 
+#if defined(_WIN32)
+#  include "../core/win32_overlay_bridge.h"
+
+static bool lnv_sdl_is_win32_driver_(void)
+{
+    const char *drv = SDL_GetCurrentVideoDriver();
+    return drv != NULL && strcmp(drv, "windows") == 0;
+}
+
+static bool lnv_sdl_win32_register_overlay_class_(void)
+{
+    HINSTANCE hinst = GetModuleHandleW(NULL);
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof(wc));
+    if (GetClassInfoExW(hinst, LNV_WIN32_OVERLAY_CLASS_, &wc)) {
+        return true;
+    }
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = (UINT)sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = hinst;
+    wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)); /* IDC_ARROW */
+    wc.lpszClassName = LNV_WIN32_OVERLAY_CLASS_;
+    if (RegisterClassExW(&wc) != 0) return true;
+    return GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+}
+
+static HWND lnv_sdl_win32_create_overlay_hwnd_(const LnvPlatformWindowDesc *desc,
+                                               bool want_transparent,
+                                               bool want_no_activate,
+                                               bool want_custom_chrome)
+{
+    DWORD ex_style;
+    DWORD style;
+    RECT rc;
+    if (!lnv_sdl_win32_register_overlay_class_()) return NULL;
+    ex_style = (desc->flags & LNV_PLATFORM_WINDOW_UTILITY) ? WS_EX_TOOLWINDOW : WS_EX_APPWINDOW;
+    if (want_transparent) ex_style |= WS_EX_NOREDIRECTIONBITMAP;
+    if (want_no_activate) ex_style |= WS_EX_NOACTIVATE;
+    if (desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) ex_style |= WS_EX_TOPMOST;
+    if (want_custom_chrome || (desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS)) {
+        style = WS_POPUP;
+    } else if (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) {
+        style = WS_OVERLAPPEDWINDOW;
+    } else {
+        style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    }
+    rc.left = 0;
+    rc.top = 0;
+    rc.right = desc->width;
+    rc.bottom = desc->height;
+    (void)AdjustWindowRectExForDpi(&rc, style, FALSE, ex_style, 96u);
+    {
+        int win_w = rc.right - rc.left;
+        int win_h = rc.bottom - rc.top;
+        int x = CW_USEDEFAULT;
+        int y = CW_USEDEFAULT;
+        RECT work;
+        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+            x = work.left + ((work.right - work.left) - win_w) / 2;
+            y = work.top + ((work.bottom - work.top) - win_h) / 2;
+        }
+        return CreateWindowExW(ex_style, LNV_WIN32_OVERLAY_CLASS_, L"", style,
+                               x, y, win_w, win_h,
+                               NULL, NULL, GetModuleHandleW(NULL), NULL);
+    }
+}
+#endif
+
 static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w);
 static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out);
 
@@ -1018,6 +1186,8 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
     float f;
     int pw = 0, ph = 0;
     bool want_custom_chrome = (desc->flags & LNV_PLATFORM_WINDOW_CUSTOM_CHROME) != 0;
+    bool want_transparent = (desc->flags & LNV_PLATFORM_WINDOW_TRANSPARENT) != 0;
+    bool want_no_activate = (desc->flags & LNV_PLATFORM_WINDOW_NO_ACTIVATE) != 0;
     lnv_sdl_caps_ex(p, &cx);
     if ((desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) != 0u && !cx.window_always_on_top) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
@@ -1026,6 +1196,14 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
     if ((desc->parent != NULL || (desc->flags & LNV_PLATFORM_WINDOW_MODAL) != 0u) && !cx.window_parent_modal) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_window_create: parent/modal windows are unsupported on this SDL3 video driver");
+    }
+    if (want_transparent && !cx.window_transparent) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_create: LNV_PLATFORM_WINDOW_TRANSPARENT is unsupported on this SDL3 video driver");
+    }
+    if (want_no_activate && !cx.window_no_activate) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_create: LNV_PLATFORM_WINDOW_NO_ACTIVATE is unsupported on this SDL3 video driver");
     }
     if (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) flags |= SDL_WINDOW_RESIZABLE;
     if (desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS) flags |= SDL_WINDOW_BORDERLESS;
@@ -1040,7 +1218,82 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
     sw = (LnvSdlWindow_ *)lnv_alloc(p->allocator, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
     if (sw == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_window_create: out of memory");
     memset(sw, 0, sizeof(*sw));
+#if defined(_WIN32)
+    if (want_transparent || want_no_activate) {
+        /* SDL3 3.4.22 lacks SDL_PROP_WINDOW_CREATE_WIN32_STYLE_EX_NUMBER and its
+         * SDL_WINDOW_TRANSPARENT uses DwmEnableBlurBehindWindow instead of WS_EX_NOREDIRECTIONBITMAP.
+         * Create the HWND directly and wrap it via SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER (RFC-0030 §4.1). */
+        HWND ov_hwnd = lnv_sdl_win32_create_overlay_hwnd_(desc, want_transparent, want_no_activate,
+                                                          want_custom_chrome);
+        SDL_PropertiesID wp;
+        if (ov_hwnd == NULL) {
+            lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_window_create: CreateWindowExW failed for overlay window");
+        }
+        sw->owned_hwnd = ov_hwnd;
+        sw->hwnd = ov_hwnd;
+        sw->is_transparent = want_transparent;
+        sw->is_no_activate = want_no_activate;
+        sw->orig_ex_layered = (GetWindowLongPtrW(ov_hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0;
+        wp = SDL_CreateProperties();
+        if (wp == 0) {
+            (void)DestroyWindow(ov_hwnd);
+            lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
+            return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_window_create: SDL_CreateProperties failed");
+        }
+        (void)SDL_SetPointerProperty(wp, SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER, ov_hwnd);
+        (void)SDL_SetStringProperty(wp, SDL_PROP_WINDOW_CREATE_TITLE_STRING, w->title);
+        (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
+        if (desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) {
+            (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_ALWAYS_ON_TOP_BOOLEAN, true);
+        }
+        if (desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS) {
+            (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN, true);
+        }
+        if (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) {
+            (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
+        }
+        if (want_no_activate) {
+            (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN, false);
+        }
+        sw->win = SDL_CreateWindowWithProperties(wp);
+        SDL_DestroyProperties(wp);
+        if (sw->win == NULL) {
+            (void)DestroyWindow(ov_hwnd);
+            lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
+            return lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_CreateWindowWithProperties(HWND)");
+        }
+        (void)SDL_SetWindowTitle(sw->win, w->title);
+        if (want_transparent) {
+            LnvWin32OverlayState_ *ov = (LnvWin32OverlayState_ *)lnv_alloc(
+                p->allocator, sizeof(LnvWin32OverlayState_), LNV_ALIGNOF(LnvWin32OverlayState_));
+            if (ov == NULL) {
+                w->backend = sw;
+                lnv_sdl_window_destroy(p, w);
+                return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_window_create: out of memory");
+            }
+            memset(ov, 0, sizeof(*ov));
+            ov->magic = LNV_WIN32_OVERLAY_MAGIC_;
+            ov->version = LNV_WIN32_OVERLAY_VERSION_;
+            ov->struct_size = (uint32_t)sizeof(LnvWin32OverlayState_);
+            ov->opacity = 1.0f;
+            ov->applied_opacity = 1.0f;
+            InitializeSRWLock(&ov->lock);
+            if (!SetPropW(ov_hwnd, LNV_WIN32_OVERLAY_PROP_NAME_, (HANDLE)ov)) {
+                lnv_free(p->allocator, ov, sizeof(LnvWin32OverlayState_), LNV_ALIGNOF(LnvWin32OverlayState_));
+                w->backend = sw;
+                lnv_sdl_window_destroy(p, w);
+                return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_window_create: SetPropW failed");
+            }
+            sw->overlay_state = ov;
+        }
+    } else {
+        sw->win = SDL_CreateWindow(w->title, desc->width, desc->height, flags);
+    }
+#else
     sw->win = SDL_CreateWindow(w->title, desc->width, desc->height, flags);
+#endif
     if (sw->win == NULL) {
         lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
         return lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_CreateWindow");
@@ -1058,17 +1311,23 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
     w->surface.kind = LNV_NATIVE_SURFACE_WIN32;
     w->surface.window = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
     sw->hwnd = (HWND)w->surface.window;
-    if (want_custom_chrome && sw->hwnd != NULL &&
+    if ((want_custom_chrome || want_no_activate) && sw->hwnd != NULL &&
         SetWindowSubclass(sw->hwnd, lnv_sdl_win32_subclass_proc_, 1u, (DWORD_PTR)w)) {
-        MARGINS margins = {0, 0, 0, 1};
-        int want_w = (int)((float)desc->width * f + 0.5f);
-        int want_h = (int)((float)desc->height * f + 0.5f);
         sw->win32_subclass = true;
-        sw->custom_chrome = true;
-        (void)DwmExtendFrameIntoClientArea(sw->hwnd, &margins);
-        /* Re-apply exact client dimensions after WM_NCCALCSIZE=0 removes the standard frame. */
-        (void)SetWindowPos(sw->hwnd, NULL, 0, 0, want_w, want_h,
-                           SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        if (want_custom_chrome) {
+            MARGINS margins = {0, 0, 0, 1};
+            int want_w = (int)((float)desc->width * f + 0.5f);
+            int want_h = (int)((float)desc->height * f + 0.5f);
+            sw->custom_chrome = true;
+            if (!want_transparent) {
+                (void)DwmExtendFrameIntoClientArea(sw->hwnd, &margins);
+            }
+            /* Re-apply exact client dimensions after WM_NCCALCSIZE=0 removes the standard frame. */
+            (void)SetWindowPos(sw->hwnd, NULL, 0, 0, want_w, want_h,
+                               SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        } else if (f != 1.0f) {
+            (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
+        }
     } else if (f != 1.0f) {
         (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
     }
@@ -1146,6 +1405,9 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         }
     }
     if (desc->flags & LNV_PLATFORM_WINDOW_FULLSCREEN) (void)SDL_SetWindowFullscreen(sw->win, true);
+    /* Always go through SDL_ShowWindow: WIN_ShowWindow detects WS_EX_NOACTIVATE and uses
+     * SetWindowPos(SWP_SHOWWINDOW | SWP_NOACTIVATE) with showing_window=true so SDL_OnWindowShown
+     * does not trigger ShowWindow(SW_RESTORE) and steal focus. */
     if (!(desc->flags & LNV_PLATFORM_WINDOW_HIDDEN)) (void)SDL_ShowWindow(sw->win);
     /* Initial state; later changes arrive as RESIZED / SCALE_CHANGED events. */
     {
@@ -1189,10 +1451,24 @@ static bool lnv_sdl_is_descendant_(SDL_Window *candidate, SDL_Window *ancestor)
     return false;
 }
 
-static void lnv_sdl_teardown_native_hooks_(LnvSdlWindow_ *sw)
+static void lnv_sdl_teardown_native_hooks_(LnvPlatform *p, LnvSdlWindow_ *sw)
 {
+    LNV_UNUSED(p);
     LNV_UNUSED(sw);
 #if defined(_WIN32)
+    if (sw->overlay_state != NULL) {
+        LnvWin32OverlayState_ *ov = (LnvWin32OverlayState_ *)sw->overlay_state;
+        if (sw->hwnd != NULL && IsWindow(sw->hwnd)) {
+            (void)RemovePropW(sw->hwnd, LNV_WIN32_OVERLAY_PROP_NAME_);
+        }
+        AcquireSRWLockExclusive(&ov->lock);
+        ov->on_opacity = NULL;
+        ov->gpu_ctx = NULL;
+        ReleaseSRWLockExclusive(&ov->lock);
+        lnv_free(p->allocator, sw->overlay_state, sizeof(LnvWin32OverlayState_),
+                 LNV_ALIGNOF(LnvWin32OverlayState_));
+        sw->overlay_state = NULL;
+    }
     if (sw->win32_subclass && sw->hwnd != NULL) {
         (void)RemoveWindowSubclass(sw->hwnd, lnv_sdl_win32_subclass_proc_, 1u);
         sw->win32_subclass = false;
@@ -1222,8 +1498,14 @@ static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
             if (c == w) continue;
             c_sw = lnv_sdl_win_(c);
             if (c_sw != NULL && c_sw->win != NULL && lnv_sdl_is_descendant_(c_sw->win, sw->win)) {
-                lnv_sdl_teardown_native_hooks_(c_sw);
+                lnv_sdl_teardown_native_hooks_(p, c_sw);
                 c_sw->win = NULL;
+#if defined(_WIN32)
+                /* Keep child owned_hwnd alive until SDL_DestroyWindow(parent) finishes CleanupWindowData. */
+                if (c_sw->owned_hwnd != NULL) {
+                    c_sw->destroy_owned_after_parent = true;
+                }
+#endif
                 c->native_lost = true;
                 c->parent = NULL;
                 c->modal = false;
@@ -1231,12 +1513,33 @@ static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
                 lnv_platform_drop_window_events_(p, c->id);
             }
         }
-        lnv_sdl_teardown_native_hooks_(sw);
+        lnv_sdl_teardown_native_hooks_(p, sw);
         SDL_DestroyWindow(sw->win);
         sw->win = NULL;
+#if defined(_WIN32)
+        for (c = p->windows; c != NULL; c = c->next) {
+            LnvSdlWindow_ *c_sw;
+            if (c == w) continue;
+            c_sw = lnv_sdl_win_(c);
+            if (c_sw != NULL && c_sw->destroy_owned_after_parent) {
+                c_sw->destroy_owned_after_parent = false;
+                if (c_sw->owned_hwnd != NULL) {
+                    if (IsWindow(c_sw->owned_hwnd)) (void)DestroyWindow(c_sw->owned_hwnd);
+                    c_sw->owned_hwnd = NULL;
+                }
+            }
+        }
+#endif
     } else {
-        lnv_sdl_teardown_native_hooks_(sw);
+        lnv_sdl_teardown_native_hooks_(p, sw);
     }
+#if defined(_WIN32)
+    /* SDL3 skips DestroyWindow for SDL_WINDOW_EXTERNAL HWNDs (SDL_windowswindow.c:602). */
+    if (sw->owned_hwnd != NULL) {
+        if (IsWindow(sw->owned_hwnd)) (void)DestroyWindow(sw->owned_hwnd);
+        sw->owned_hwnd = NULL;
+    }
+#endif
     lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
     w->backend = NULL;
 }
@@ -1272,7 +1575,11 @@ static LnvResult lnv_sdl_set_size(LnvPlatform *p, LnvPlatformWindow *w, int32_t 
 
 static LnvResult lnv_sdl_show(LnvPlatform *p, LnvPlatformWindow *w, bool show)
 {
-    bool ok = show ? SDL_ShowWindow(lnv_sdl_win_(w)->win) : SDL_HideWindow(lnv_sdl_win_(w)->win);
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    /* Always go through SDL_ShowWindow: WIN_ShowWindow honors WS_EX_NOACTIVATE and keeps
+     * SDL's internal showing_window flag in sync (calling ShowWindow directly causes
+     * SDL_OnWindowShown -> WIN_RestoreWindow -> SW_RESTORE to steal foreground focus). */
+    bool ok = show ? SDL_ShowWindow(sw->win) : SDL_HideWindow(sw->win);
     return ok ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, show ? "SDL_ShowWindow" : "SDL_HideWindow");
 }
 
@@ -2025,12 +2332,158 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     out->multi_window = true;
 #if defined(_WIN32)
     out->outgoing_dnd = !is_headless;
+#elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    out->outgoing_dnd = !is_headless && lnv_sdl_const_(p)->drag_state != NULL;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    {
+        const char *drv = SDL_GetCurrentVideoDriver();
+        if (!is_headless && drv != NULL && strcmp(drv, "x11") == 0) {
+            out->outgoing_dnd = lnv_x11_drag_supported_(lnv_sdl_const_(p)->drag_state);
+        } else if (!is_headless && drv != NULL && strcmp(drv, "wayland") == 0) {
+            out->outgoing_dnd = lnv_wayland_drag_supported_(lnv_sdl_const_(p)->drag_state);
+        } else {
+            out->outgoing_dnd = false;
+        }
+    }
 #else
     out->outgoing_dnd = false;
 #endif
     out->tray = lnv_sdl_tray_supported_();
+#if defined(__APPLE__)
+    out->app_menu = ((const LnvSdl_ *)p->be_state)->app_menu_state != NULL;
+#else
+    out->app_menu = false;
+#endif
     out->system_prefs = true;
     out->system_locale = true;
+#if defined(_WIN32)
+    {
+        bool win_drv = lnv_sdl_is_win32_driver_();
+        out->window_transparent = win_drv;
+        out->window_click_through = win_drv;
+        out->window_opacity = win_drv;
+        out->window_no_activate = win_drv;
+    }
+#endif
+}
+
+static LnvResult lnv_sdl_window_set_click_through(LnvPlatform *p, LnvPlatformWindow *w, bool enabled)
+{
+#if defined(_WIN32)
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    LONG_PTR ex, new_ex;
+    if (!lnv_sdl_is_win32_driver_() || sw == NULL || sw->hwnd == NULL || !IsWindow(sw->hwnd)) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_set_click_through: unsupported on this SDL3 video driver");
+    }
+    ex = GetWindowLongPtrW(sw->hwnd, GWL_EXSTYLE);
+    if (enabled) {
+        new_ex = ex | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    } else {
+        new_ex = ex & ~(LONG_PTR)WS_EX_TRANSPARENT;
+        if (!sw->orig_ex_layered && !sw->has_layered_alpha) {
+            new_ex &= ~(LONG_PTR)WS_EX_LAYERED;
+        }
+    }
+    SetLastError(0);
+    if (SetWindowLongPtrW(sw->hwnd, GWL_EXSTYLE, new_ex) == 0 && GetLastError() != 0) {
+        return lnv_platform_fail_(p, LNV_ERR_IO,
+                                  "lnv_platform_window_set_click_through: SetWindowLongPtrW failed");
+    }
+    if (enabled && !sw->is_transparent && !sw->orig_ex_layered && !sw->has_layered_alpha) {
+        /* A normal WS_EX_LAYERED window stays invisible until SetLayeredWindowAttributes or
+         * UpdateLayeredWindow is called. RFC-0030 forbids SLWA only on DComp TRANSPARENT windows. */
+        if (!SetLayeredWindowAttributes(sw->hwnd, 0, 255u, LWA_ALPHA)) {
+            SetLastError(0);
+            (void)SetWindowLongPtrW(sw->hwnd, GWL_EXSTYLE, ex);
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_window_set_click_through: SetLayeredWindowAttributes(255) failed");
+        }
+    }
+    /* Refresh frame/hit-testing without activating or resizing. */
+    (void)SetWindowPos(sw->hwnd, NULL, 0, 0, 0, 0,
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    return LNV_OK;
+#else
+    LNV_UNUSED(w);
+    LNV_UNUSED(enabled);
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_window_set_click_through: not implemented on this platform yet (RFC-0030 Part 2)");
+#endif
+}
+
+static LnvResult lnv_sdl_window_set_opacity(LnvPlatform *p, LnvPlatformWindow *w, float opacity)
+{
+#if defined(_WIN32)
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    if (!lnv_sdl_is_win32_driver_() || sw == NULL || sw->hwnd == NULL || !IsWindow(sw->hwnd)) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_set_opacity: unsupported on this SDL3 video driver");
+    }
+    if (sw->is_transparent) {
+        /* RFC-0030 §2 / §4.2: DirectComposition root visual carries opacity; never call
+         * SetLayeredWindowAttributes on WS_EX_NOREDIRECTIONBITMAP windows. */
+        LnvWin32OverlayState_ *ov = (LnvWin32OverlayState_ *)sw->overlay_state;
+        float prev;
+        int32_t hr = 0;
+        if (ov == NULL) {
+            return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
+                                      "lnv_platform_window_set_opacity: overlay state missing");
+        }
+        AcquireSRWLockExclusive(&ov->lock);
+        prev = ov->opacity;
+        ov->opacity = opacity;
+        if (ov->on_opacity != NULL) {
+            hr = ov->on_opacity(ov->gpu_ctx, opacity);
+            if (hr != 0) {
+                ov->opacity = prev;
+            } else {
+                ov->applied_opacity = opacity;
+            }
+        }
+        ReleaseSRWLockExclusive(&ov->lock);
+        if (hr != 0) {
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_window_set_opacity: DComp SetOpacity failed (0x%08lx)",
+                                      (unsigned long)hr);
+        }
+        return LNV_OK;
+    }
+    {
+        LONG_PTR ex = GetWindowLongPtrW(sw->hwnd, GWL_EXSTYLE);
+        if (opacity < 1.0f) {
+            BYTE alpha = (BYTE)(opacity * 255.0f + 0.5f);
+            if ((ex & WS_EX_LAYERED) == 0) {
+                SetLastError(0);
+                if (SetWindowLongPtrW(sw->hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED) == 0 && GetLastError() != 0) {
+                    return lnv_platform_fail_(p, LNV_ERR_IO,
+                                              "lnv_platform_window_set_opacity: SetWindowLongPtrW failed");
+                }
+            }
+            if (!SetLayeredWindowAttributes(sw->hwnd, 0, alpha, LWA_ALPHA)) {
+                return lnv_platform_fail_(p, LNV_ERR_IO,
+                                          "lnv_platform_window_set_opacity: SetLayeredWindowAttributes failed");
+            }
+            sw->has_layered_alpha = true;
+        } else if (sw->has_layered_alpha) {
+            if (!SetLayeredWindowAttributes(sw->hwnd, 0, 255u, LWA_ALPHA)) {
+                return lnv_platform_fail_(p, LNV_ERR_IO,
+                                          "lnv_platform_window_set_opacity: SetLayeredWindowAttributes(255) failed");
+            }
+            sw->has_layered_alpha = false;
+            if (!w->click_through && !sw->orig_ex_layered) {
+                SetLastError(0);
+                (void)SetWindowLongPtrW(sw->hwnd, GWL_EXSTYLE, ex & ~(LONG_PTR)WS_EX_LAYERED);
+            }
+        }
+        return LNV_OK;
+    }
+#else
+    LNV_UNUSED(w);
+    LNV_UNUSED(opacity);
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_window_set_opacity: not implemented on this platform yet (RFC-0030 Part 2)");
+#endif
 }
 
 static LnvResult lnv_sdl_window_get_position(const LnvPlatform *p, const LnvPlatformWindow *w,
@@ -2351,7 +2804,8 @@ static LnvResult lnv_sdl_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_se
         ULONG wlen = 0u;
         if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &num_langs, NULL, &wlen) &&
             wlen > 0u && wlen <= 4096u) {
-            WCHAR *wbuf = (WCHAR *)lnv_alloc_array(p->allocator, wlen, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+            ULONG alloc_wlen = wlen;
+            WCHAR *wbuf = (WCHAR *)lnv_alloc_array(p->allocator, alloc_wlen, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
             if (wbuf == NULL) {
                 return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_preferred_locales: out of memory");
             }
@@ -2359,14 +2813,14 @@ static LnvResult lnv_sdl_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_se
                 uint32_t count = 0u;
                 LnvResult r = lnv_locale_from_win32_multisz_((const uint16_t *)wbuf, (size_t)wlen,
                                                                out_nul_separated, &count);
-                lnv_free(p->allocator, wbuf, (size_t)wlen * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+                lnv_free(p->allocator, wbuf, (size_t)alloc_wlen * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
                 if (r != LNV_OK) return lnv_platform_fail_(p, r, "lnv_platform_preferred_locales: out of memory");
                 if (count > 0u) {
                     if (out_count != NULL) *out_count = count;
                     return LNV_OK;
                 }
             } else {
-                lnv_free(p->allocator, wbuf, (size_t)wlen * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+                lnv_free(p->allocator, wbuf, (size_t)alloc_wlen * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
             }
         }
     }
@@ -2655,6 +3109,200 @@ static LnvResult lnv_sdl_tray_set_menu(LnvPlatform *p, LnvPlatformTray *tray,
     return LNV_OK;
 }
 
+#if !defined(_WIN32) && defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+static LnvResult lnv_sdl_cocoa_start_drag_wrap_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
+                                                LnvDragPayload_ *payload, bool *out_is_sync)
+{
+    return lnv_cocoa_start_drag_(p, lnv_sdl_(p)->drag_state, src, drag_id, payload, out_is_sync);
+}
+static LnvResult lnv_sdl_cocoa_cancel_drag_wrap_(LnvPlatform *p, uint64_t drag_id)
+{
+    return lnv_cocoa_cancel_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
+}
+static void lnv_sdl_cocoa_cleanup_drag_wrap_(LnvPlatform *p, uint64_t drag_id)
+{
+    lnv_cocoa_cleanup_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
+}
+#elif defined(__linux__) && !defined(__ANDROID__)
+static LnvResult lnv_sdl_linux_start_drag_wrap_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
+                                                LnvDragPayload_ *payload, bool *out_is_sync)
+{
+    const char *drv = SDL_GetCurrentVideoDriver();
+    if (drv != NULL && strcmp(drv, "x11") == 0) {
+        return lnv_x11_start_drag_(p, lnv_sdl_(p)->drag_state, src, drag_id, payload, out_is_sync);
+    }
+    if (drv != NULL && strcmp(drv, "wayland") == 0) {
+        return lnv_wayland_start_drag_(p, lnv_sdl_(p)->drag_state, src, drag_id, payload, out_is_sync);
+    }
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_start_drag: unsupported SDL3 video driver '%s'",
+                              drv != NULL ? drv : "");
+}
+static LnvResult lnv_sdl_linux_cancel_drag_wrap_(LnvPlatform *p, uint64_t drag_id)
+{
+    const char *drv = SDL_GetCurrentVideoDriver();
+    if (drv != NULL && strcmp(drv, "x11") == 0) {
+        return lnv_x11_cancel_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
+    }
+    if (drv != NULL && strcmp(drv, "wayland") == 0) {
+        return lnv_wayland_cancel_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
+    }
+    return LNV_ERR_UNSUPPORTED;
+}
+static void lnv_sdl_linux_cleanup_drag_wrap_(LnvPlatform *p, uint64_t drag_id)
+{
+    const char *drv = SDL_GetCurrentVideoDriver();
+    if (drv != NULL && strcmp(drv, "x11") == 0) {
+        lnv_x11_cleanup_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
+    } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
+        lnv_wayland_cleanup_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
+    }
+}
+#endif
+
+#if defined(__APPLE__)
+static LnvResult lnv_sdl_set_app_menu(LnvPlatform *p, const LnvAppMenuItem *top_menus, uint32_t count,
+                                      const LnvAppMenuMirror_ *new_mirror, uint64_t next_epoch)
+{
+    LNV_UNUSED(top_menus);
+    LNV_UNUSED(count);
+    return lnv_cocoa_app_menu_set_(p, lnv_sdl_(p)->app_menu_state, new_mirror, next_epoch);
+}
+
+static LnvResult lnv_sdl_set_app_menu_item_state(LnvPlatform *p, uint32_t item_id, bool enabled, bool checked)
+{
+    return lnv_cocoa_app_menu_set_item_state_(lnv_sdl_(p)->app_menu_state, item_id, enabled, checked);
+}
+
+static void lnv_sdl_app_menu_destroy(LnvPlatform *p)
+{
+    LnvSdl_ *s = lnv_sdl_(p);
+    lnv_cocoa_app_menu_destroy_(p, s->app_menu_state);
+    s->app_menu_state = NULL;
+}
+#endif
+
+static LnvResult lnv_sdl_window_raise(LnvPlatform *p, LnvPlatformWindow *w, const char *activation_token)
+{
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    if (sw == NULL || sw->win == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "lnv_platform_window_raise: dead window");
+    }
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (activation_token != NULL && activation_token[0] != '\0') {
+        return lnv_platform_fail_(p, LNV_ERR_NOT_IMPLEMENTED,
+                                  "lnv_platform_window_raise: activation_token (xdg_activation_v1 / DESKTOP_STARTUP_ID) not yet implemented (KI-1096)");
+    }
+#else
+    LNV_UNUSED(activation_token);
+#endif
+#if defined(_WIN32)
+    if (sw->hwnd != NULL && IsWindow(sw->hwnd)) {
+        if (IsIconic(sw->hwnd)) (void)ShowWindow(sw->hwnd, SW_RESTORE);
+        (void)SetForegroundWindow(sw->hwnd);
+    }
+#endif
+    if (!SDL_RaiseWindow(sw->win)) {
+        return lnv_sdl_fail_op_(p, "SDL_RaiseWindow");
+    }
+    return LNV_OK;
+}
+
+static void lnv_sdl_release_system_keep_awake_(LnvSdl_ *s)
+{
+#if defined(_WIN32)
+    if (s->win32_sys_awake && s->win32_power_req != NULL && s->win32_power_req != INVALID_HANDLE_VALUE) {
+        (void)PowerClearRequest(s->win32_power_req, PowerRequestSystemRequired);
+        s->win32_sys_awake = false;
+    }
+#elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    if (s->has_keep_awake_id) {
+        (void)IOPMAssertionRelease(s->keep_awake_id);
+        s->keep_awake_id = 0;
+        s->has_keep_awake_id = false;
+    }
+#else
+    LNV_UNUSED(s);
+#endif
+}
+
+static LnvResult lnv_sdl_set_keep_awake(LnvPlatform *p, LnvKeepAwake kind)
+{
+    LnvSdl_ *s = lnv_sdl_(p);
+    if (kind == LNV_KEEP_AWAKE_OFF) {
+        if (s->ss_disabled) {
+            (void)SDL_EnableScreenSaver();
+            s->ss_disabled = false;
+        }
+        lnv_sdl_release_system_keep_awake_(s);
+        return LNV_OK;
+    }
+    if (kind == LNV_KEEP_AWAKE_DISPLAY) {
+        /* Unify DISPLAY keep-awake on SDL_DisableScreenSaver across Windows, macOS, iOS, and Linux.
+         * SYSTEM uses PowerCreateRequest on Windows and IOPMAssertion on macOS, so neither fights
+         * SDL's per-thread SetThreadExecutionState / display assertion state. */
+        if (!SDL_DisableScreenSaver()) {
+            return lnv_sdl_fail_op_(p, "SDL_DisableScreenSaver");
+        }
+        s->ss_disabled = true;
+        lnv_sdl_release_system_keep_awake_(s);
+        return LNV_OK;
+    }
+    /* LNV_KEEP_AWAKE_SYSTEM: platform-native idle-sleep inhibition only. */
+#if defined(_WIN32)
+    if (s->win32_power_req == NULL || s->win32_power_req == INVALID_HANDLE_VALUE) {
+        static WCHAR k_keep_awake_reason[] = L"Lunivect keep-awake";
+        REASON_CONTEXT rc;
+        memset(&rc, 0, sizeof(rc));
+        rc.Version = POWER_REQUEST_CONTEXT_VERSION;
+        rc.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+        rc.Reason.SimpleReasonString = k_keep_awake_reason;
+        s->win32_power_req = PowerCreateRequest(&rc);
+        if (s->win32_power_req == NULL || s->win32_power_req == INVALID_HANDLE_VALUE) {
+            s->win32_power_req = NULL;
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_set_keep_awake: PowerCreateRequest failed (%lu)",
+                                      (unsigned long)GetLastError());
+        }
+    }
+    if (!s->win32_sys_awake) {
+        if (!PowerSetRequest(s->win32_power_req, PowerRequestSystemRequired)) {
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_set_keep_awake: PowerSetRequest failed (%lu)",
+                                      (unsigned long)GetLastError());
+        }
+        s->win32_sys_awake = true;
+    }
+    if (s->ss_disabled) {
+        (void)SDL_EnableScreenSaver();
+        s->ss_disabled = false;
+    }
+    return LNV_OK;
+#elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    if (!s->has_keep_awake_id) {
+        IOPMAssertionID aid = 0;
+        IOReturn rc = IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep,
+                                                  kIOPMAssertionLevelOn,
+                                                  CFSTR("Lunivect keep-awake"), &aid);
+        if (rc != kIOReturnSuccess) {
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_set_keep_awake: IOPMAssertionCreateWithName failed (%d)",
+                                      (int)rc);
+        }
+        s->keep_awake_id = aid;
+        s->has_keep_awake_id = true;
+    }
+    if (s->ss_disabled) {
+        (void)SDL_EnableScreenSaver();
+        s->ss_disabled = false;
+    }
+    return LNV_OK;
+#else
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_set_keep_awake: LNV_KEEP_AWAKE_SYSTEM is unsupported on this platform");
+#endif
+}
+
 static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     "sdl3",
     lnv_sdl_destroy,
@@ -2715,8 +3363,16 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_win32_start_drag_,
     lnv_win32_cancel_drag_,
     lnv_win32_cleanup_drag_,
+#elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    lnv_sdl_cocoa_start_drag_wrap_,
+    lnv_sdl_cocoa_cancel_drag_wrap_,
+    lnv_sdl_cocoa_cleanup_drag_wrap_,
+#elif defined(__linux__) && !defined(__ANDROID__)
+    lnv_sdl_linux_start_drag_wrap_,
+    lnv_sdl_linux_cancel_drag_wrap_,
+    lnv_sdl_linux_cleanup_drag_wrap_,
 #else
-    NULL,   /* start_drag: non-Win32 backends not implemented yet */
+    NULL,   /* start_drag: unsupported platform */
     NULL,   /* cancel_drag */
     NULL,   /* cleanup_drag */
 #endif
@@ -2724,6 +3380,20 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     NULL,   /* window_set_text_input_ex: falls back to window_set_text_input */
     NULL,   /* window_set_preferred_orientation */
     NULL,   /* window_trigger_haptic */
+    NULL,   /* window_set_back_intercept */
+#if defined(__APPLE__)
+    lnv_sdl_set_app_menu,
+    lnv_sdl_set_app_menu_item_state,
+    lnv_sdl_app_menu_destroy,
+#else
+    NULL,   /* set_app_menu: non-macOS */
+    NULL,   /* set_app_menu_item_state */
+    NULL,   /* app_menu_destroy */
+#endif
+    lnv_sdl_window_raise,
+    lnv_sdl_set_keep_awake,
+    lnv_sdl_window_set_click_through,
+    lnv_sdl_window_set_opacity,
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
@@ -2747,6 +3417,15 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
      * Lunivect's dedicated raw input channel (RFC-0018 §3.3, RegisterRawInputDevices is per-process).
      */
     (void)SDL_SetHint(SDL_HINT_WINDOWS_RAW_KEYBOARD, "0");
+    /*
+     * Allow the OS screensaver by default (KI-1095). SDL3 disables it unless
+     * SDL_HINT_VIDEO_ALLOW_SCREENSAVER is true before SDL_Init (SDL_video.c:731-732),
+     * which would stop displays from sleeping while a desktop app is idle.
+     * Opt-in keep-awake control requires a separate RFC (T5-OPUS-T).
+     */
+    if (SDL_GetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER) == NULL) {
+        (void)SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
+    }
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         LnvResult r = lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_Init(VIDEO) (is there a display?)");
         SDL_Quit();
@@ -2775,11 +3454,23 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
     }
     if (!lnv_sdl_is_headless_()) {
 #if defined(_WIN32)
-        s->sys_prefs_state = lnv_win32_system_prefs_init_(p, false);
+        s->sys_prefs_state = lnv_win32_system_prefs_init_(p, false, first);
 #elif defined(__APPLE__)
         s->sys_prefs_state = lnv_cocoa_system_prefs_init_(p, first);
+#  if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+        s->drag_state = lnv_cocoa_drag_init_(p, first);
+#  endif
+        s->app_menu_state = lnv_cocoa_app_menu_init_(p);
 #elif defined(__linux__) && !defined(__ANDROID__)
-        s->sys_prefs_state = lnv_linux_system_prefs_init_(p);
+        s->sys_prefs_state = lnv_linux_system_prefs_init_(p, first);
+        {
+            const char *drv = SDL_GetCurrentVideoDriver();
+            if (drv != NULL && strcmp(drv, "x11") == 0) {
+                s->drag_state = lnv_x11_drag_init_(p, first);
+            } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
+                s->drag_state = lnv_wayland_drag_init_(p, first);
+            }
+        }
 #endif
     }
     (void)lnv_sdl_system_prefs(p, &s->last_sys_prefs);
@@ -2809,3 +3500,25 @@ void *lnv_sdl_tray_handle_for_test_(const LnvPlatformTray *t)
 {
     return t != NULL ? t->backend : NULL;
 }
+
+void lnv_sdl_get_keep_awake_state_for_test_(const LnvPlatform *p, bool *out_ss_disabled, bool *out_sys_active)
+{
+    const LnvSdl_ *s = (p != NULL && p->kind == LNV_PLATFORM_BACKEND_SDL3) ? lnv_sdl_const_(p) : NULL;
+    if (out_ss_disabled != NULL) *out_ss_disabled = s != NULL ? s->ss_disabled : false;
+    if (out_sys_active != NULL) {
+#if defined(_WIN32)
+        *out_sys_active = s != NULL ? s->win32_sys_awake : false;
+#elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+        *out_sys_active = s != NULL ? s->has_keep_awake_id : false;
+#else
+        *out_sys_active = false;
+#endif
+    }
+}
+
+#if defined(__linux__) && !defined(__ANDROID__)
+void *lnv_sdl_drag_state_for_test_(const LnvPlatform *p)
+{
+    return (p != NULL && p->kind == LNV_PLATFORM_BACKEND_SDL3) ? lnv_sdl_const_(p)->drag_state : NULL;
+}
+#endif

@@ -3,7 +3,7 @@
 Determinate or indeterminate linear progress indicator.
 
 - **ID**: `LNV_WIDGET_PROGRESS_BAR` (`13`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_BASIC`
 - **Category**: `display` · **Content**: `none` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties

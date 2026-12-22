@@ -2,10 +2,14 @@
  * Lunivect GPU - OpenGL ES 3.0 / Desktop OpenGL 3.3 Core backend tests (T7-GPU-01 Part 1 / 3a).
  * SPDX-License-Identifier: MIT
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
 #include "gles3_gl_defs.h"
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
+#include "lunivect/gpu_gles3.h"
 #include "shaders/generated/basic.h"
 
 extern bool lnv_gpu_android_auto_should_try_vulkan_(int api_level, const char **out_reason);
@@ -3091,6 +3095,80 @@ static void g3_wl_global_remove_(void *data, void *registry, uint32_t name)
     (void)data; (void)registry; (void)name;
 }
 
+/* KI-1000: on Linux X11 with WAYLAND_DISPLAY also set (WSLg / XWayland) and SOFTWARE requested,
+ * GLES3 must still acquire a windowed X11 display rather than EGL_MESA_platform_surfaceless. */
+static void test_gles3_swapchain_x11_software_with_wayland_env(void)
+{
+    const char *env_dpy = getenv("DISPLAY");
+    const char *prev_wl = getenv("WAYLAND_DISPLAY");
+    char saved_wl[256];
+    bool had_wl = false;
+    G3TestWin_ tw;
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuSwapchainDesc scd;
+    LnvNativeSurface compat;
+
+    if (env_dpy == NULL || env_dpy[0] == '\0') {
+        printf("  SKIP gpu.gles3.swapchain_x11_software_with_wayland_env: DISPLAY not set\n");
+        return;
+    }
+    if (prev_wl != NULL && prev_wl[0] != '\0') {
+        had_wl = true;
+        (void)snprintf(saved_wl, sizeof(saved_wl), "%s", prev_wl);
+    }
+    (void)setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+
+    LNV_REQUIRE(g3tw_create_(&tw, 64u, 64u));
+
+    /* Case 1: compatible_surface = NULL (X11 SDL app path). */
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    dd.backend = LNV_GPU_BACKEND_GLES3;
+    dd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    dd.compatible_surface = NULL;
+    LNV_REQUIRE(lnv_gpu_device_create(ctx, &dd, &dev) == LNV_OK && dev != NULL);
+    LNV_CHECK(lnv_gles3_has_window_surface_for_test_(dev));
+    memset(&scd, 0, sizeof(scd));
+    scd.size = (uint32_t)sizeof(scd);
+    scd.surface.kind = LNV_NATIVE_SURFACE_XLIB;
+    scd.surface.display = tw.dpy;
+    scd.surface.window_id = (uint64_t)tw.win;
+    scd.width = 64u;
+    scd.height = 64u;
+    scd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    LNV_REQUIRE(lnv_gpu_swapchain_create(dev, &scd, &sc) == LNV_OK && sc != NULL);
+    lnv_gpu_swapchain_destroy(sc);
+    sc = NULL;
+    lnv_gpu_device_destroy(dev);
+    dev = NULL;
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    ctx = NULL;
+
+    /* Case 2: explicit LNV_NATIVE_SURFACE_XLIB compatible_surface (EGL_PLATFORM_X11_KHR). */
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    memset(&compat, 0, sizeof(compat));
+    compat.kind = LNV_NATIVE_SURFACE_XLIB;
+    compat.display = tw.dpy;
+    dd = lnv_gpu_device_desc_default();
+    dd.backend = LNV_GPU_BACKEND_GLES3;
+    dd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    dd.compatible_surface = &compat;
+    LNV_REQUIRE(lnv_gpu_device_create(ctx, &dd, &dev) == LNV_OK && dev != NULL);
+    LNV_CHECK(lnv_gles3_has_window_surface_for_test_(dev));
+    LNV_REQUIRE(lnv_gpu_swapchain_create(dev, &scd, &sc) == LNV_OK && sc != NULL);
+    lnv_gpu_swapchain_destroy(sc);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+
+    g3tw_destroy_(&tw);
+    if (had_wl) (void)setenv("WAYLAND_DISPLAY", saved_wl, 1);
+    else (void)unsetenv("WAYLAND_DISPLAY");
+}
+
 static void test_gles3_swapchain_wayland_compatible_surface(void)
 {
     const char *wl_env = getenv("WAYLAND_DISPLAY");
@@ -3776,6 +3854,1088 @@ static void test_gles3_state_cache_active_texture_on_hit(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== RFC-0027: Embedded GLES3 / GL 3.3 Core API tests ======================================== */
+
+static uint32_t g_embed_spy_calls = 0u;
+static bool g_embed_spy_allow_gl = true;
+static uint32_t g_embed_spy_next_id = 1u;
+
+static LnvGLenum LNV_GL_APIENTRY spy_glGetError(void) { g_embed_spy_calls++; return LNV_GL_NO_ERROR; }
+static const LnvGLubyte *LNV_GL_APIENTRY spy_glGetString(LnvGLenum name)
+{
+    g_embed_spy_calls++;
+    return mock_glGetString(name);
+}
+static const LnvGLubyte *LNV_GL_APIENTRY spy_glGetStringi(LnvGLenum name, LnvGLuint idx)
+{
+    g_embed_spy_calls++;
+    return mock_glGetStringi(name, idx);
+}
+static void LNV_GL_APIENTRY spy_glGetIntegerv(LnvGLenum pname, LnvGLint *data)
+{
+    g_embed_spy_calls++;
+    mock_glGetIntegerv(pname, data);
+}
+static void LNV_GL_APIENTRY spy_glGetFloatv(LnvGLenum pname, LnvGLfloat *data)
+{
+    g_embed_spy_calls++;
+    mock_glGetFloatv(pname, data);
+}
+static void LNV_GL_APIENTRY spy_glGetBooleanv(LnvGLenum pname, LnvGLboolean *data)
+{
+    g_embed_spy_calls++;
+    if (pname == LNV_GL_COLOR_WRITEMASK) {
+        data[0] = data[1] = data[2] = data[3] = LNV_GL_TRUE;
+        return;
+    }
+    *data = LNV_GL_FALSE;
+}
+static void LNV_GL_APIENTRY spy_glGetIntegeri_v(LnvGLenum t, LnvGLuint i, LnvGLint *data)
+{
+    g_embed_spy_calls++;
+    (void)t; (void)i;
+    *data = 0;
+}
+static void LNV_GL_APIENTRY spy_glGetInteger64i_v(LnvGLenum t, LnvGLuint i, LnvGLint64 *data)
+{
+    g_embed_spy_calls++;
+    (void)t; (void)i;
+    *data = 0;
+}
+static LnvGLboolean LNV_GL_APIENTRY spy_glIsEnabled(LnvGLenum cap)
+{
+    g_embed_spy_calls++;
+    (void)cap;
+    return LNV_GL_FALSE;
+}
+static void LNV_GL_APIENTRY spy_glGenOne(LnvGLsizei n, LnvGLuint *ids)
+{
+    LnvGLsizei i;
+    g_embed_spy_calls++;
+    for (i = 0; i < n; ++i) ids[i] = g_embed_spy_next_id++;
+}
+static void LNV_GL_APIENTRY spy_glDeleteIds(LnvGLsizei n, const LnvGLuint *ids)
+{
+    g_embed_spy_calls++;
+    LNV_CHECK(g_embed_spy_allow_gl);
+    (void)n; (void)ids;
+}
+static void LNV_GL_APIENTRY spy_glGetInternalformativ(LnvGLenum target, LnvGLenum internalfmt,
+                                                      LnvGLenum pname, LnvGLsizei buf_size,
+                                                      LnvGLint *params)
+{
+    g_embed_spy_calls++;
+    LNV_CHECK(g_embed_spy_allow_gl);
+    (void)target; (void)internalfmt;
+    if (buf_size > 0 && params != NULL) {
+        if (pname == LNV_GL_NUM_SAMPLE_COUNTS) *params = 1;
+        else if (pname == LNV_GL_SAMPLES) *params = 4;
+        else *params = 0;
+    }
+}
+static void LNV_GL_APIENTRY spy_glActiveTexture(LnvGLenum tex)
+{
+    g_embed_spy_calls++;
+    LNV_CHECK(g_embed_spy_allow_gl);
+    (void)tex;
+}
+static void LNV_GL_APIENTRY spy_glBindObj(LnvGLenum target, LnvGLuint obj)
+{
+    g_embed_spy_calls++;
+    LNV_CHECK(g_embed_spy_allow_gl);
+    (void)target; (void)obj;
+}
+static void LNV_GL_APIENTRY spy_glBindOne(LnvGLuint obj)
+{
+    g_embed_spy_calls++;
+    LNV_CHECK(g_embed_spy_allow_gl);
+    (void)obj;
+}
+static void LNV_GL_APIENTRY spy_glPixelStorei(LnvGLenum pname, LnvGLint param)
+{
+    g_embed_spy_calls++;
+    LNV_CHECK(g_embed_spy_allow_gl);
+    (void)pname; (void)param;
+}
+static void LNV_GL_APIENTRY spy_glDummy(void)
+{
+    g_embed_spy_calls++;
+    LNV_CHECK(g_embed_spy_allow_gl);
+}
+
+static void *spy_get_proc(const char *name, void *user)
+{
+    void *p = NULL;
+    (void)user;
+    if (g_mock_gl.missing_sym != NULL && strcmp(name, g_mock_gl.missing_sym) == 0) return NULL;
+    if (strcmp(name, "glIsEnabledi") == 0 || strcmp(name, "glGetBooleani_v") == 0 ||
+        strcmp(name, "glClipControl") == 0) {
+        return NULL;
+    }
+    if (strcmp(name, "glGetError") == 0) { LnvGLenum (LNV_GL_APIENTRY *f)(void) = spy_glGetError; memcpy(&p, &f, sizeof(p)); return p; }
+    if (strcmp(name, "glGetString") == 0) { const LnvGLubyte *(LNV_GL_APIENTRY *f)(LnvGLenum) = spy_glGetString; memcpy(&p, &f, sizeof(p)); return p; }
+    if (strcmp(name, "glGetStringi") == 0) { const LnvGLubyte *(LNV_GL_APIENTRY *f)(LnvGLenum, LnvGLuint) = spy_glGetStringi; memcpy(&p, &f, sizeof(p)); return p; }
+    if (strcmp(name, "glGetIntegerv") == 0) { void (LNV_GL_APIENTRY *f)(LnvGLenum, LnvGLint *) = spy_glGetIntegerv; memcpy(&p, &f, sizeof(p)); return p; }
+    if (strcmp(name, "glGetFloatv") == 0) { void (LNV_GL_APIENTRY *f)(LnvGLenum, LnvGLfloat *) = spy_glGetFloatv; memcpy(&p, &f, sizeof(p)); return p; }
+    if (strcmp(name, "glGetBooleanv") == 0) { void (LNV_GL_APIENTRY *f)(LnvGLenum, LnvGLboolean *) = spy_glGetBooleanv; memcpy(&p, &f, sizeof(p)); return p; }
+    if (strcmp(name, "glGetIntegeri_v") == 0) { void (LNV_GL_APIENTRY *f)(LnvGLenum, LnvGLuint, LnvGLint *) = spy_glGetIntegeri_v; memcpy(&p, &f, sizeof(p)); return p; }
+    if (strcmp(name, "glGetInteger64i_v") == 0) { void (LNV_GL_APIENTRY *f)(LnvGLenum, LnvGLuint, LnvGLint64 *) = spy_glGetInteger64i_v; memcpy(&p, &f, sizeof(p)); return p; }
+    if (strcmp(name, "glIsEnabled") == 0) { LnvGLboolean (LNV_GL_APIENTRY *f)(LnvGLenum) = spy_glIsEnabled; memcpy(&p, &f, sizeof(p)); return p; }
+    if (strcmp(name, "glGetInternalformativ") == 0) {
+        void (LNV_GL_APIENTRY *f)(LnvGLenum, LnvGLenum, LnvGLenum, LnvGLsizei, LnvGLint *) = spy_glGetInternalformativ;
+        memcpy(&p, &f, sizeof(p));
+        return p;
+    }
+    if (strcmp(name, "glActiveTexture") == 0) {
+        void (LNV_GL_APIENTRY *f)(LnvGLenum) = spy_glActiveTexture;
+        memcpy(&p, &f, sizeof(p));
+        return p;
+    }
+    if (strcmp(name, "glBindBuffer") == 0 || strcmp(name, "glBindFramebuffer") == 0 ||
+        strcmp(name, "glBindTexture") == 0) {
+        void (LNV_GL_APIENTRY *f)(LnvGLenum, LnvGLuint) = spy_glBindObj;
+        memcpy(&p, &f, sizeof(p));
+        return p;
+    }
+    if (strcmp(name, "glUseProgram") == 0 || strcmp(name, "glBindVertexArray") == 0) {
+        void (LNV_GL_APIENTRY *f)(LnvGLuint) = spy_glBindOne;
+        memcpy(&p, &f, sizeof(p));
+        return p;
+    }
+    if (strcmp(name, "glPixelStorei") == 0) {
+        void (LNV_GL_APIENTRY *f)(LnvGLenum, LnvGLint) = spy_glPixelStorei;
+        memcpy(&p, &f, sizeof(p));
+        return p;
+    }
+    if (strcmp(name, "glGenFramebuffers") == 0 || strcmp(name, "glGenVertexArrays") == 0 ||
+        strcmp(name, "glGenBuffers") == 0 || strcmp(name, "glGenTextures") == 0 ||
+        strcmp(name, "glGenSamplers") == 0) {
+        void (LNV_GL_APIENTRY *f)(LnvGLsizei, LnvGLuint *) = spy_glGenOne;
+        memcpy(&p, &f, sizeof(p));
+        return p;
+    }
+    if (strcmp(name, "glDeleteFramebuffers") == 0 || strcmp(name, "glDeleteVertexArrays") == 0 ||
+        strcmp(name, "glDeleteBuffers") == 0 || strcmp(name, "glDeleteTextures") == 0 ||
+        strcmp(name, "glDeleteSamplers") == 0) {
+        void (LNV_GL_APIENTRY *f)(LnvGLsizei, const LnvGLuint *) = spy_glDeleteIds;
+        memcpy(&p, &f, sizeof(p));
+        return p;
+    }
+    {
+        void (LNV_GL_APIENTRY *f)(void) = spy_glDummy;
+        memcpy(&p, &f, sizeof(p));
+        return p;
+    }
+}
+
+static void test_gles3_embed_validation_and_lost_zero_gl(void)
+{
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvGpuGles3Import imp = lnv_gpu_gles3_import_default();
+    LnvGpuGles3TextureImport ti = lnv_gpu_gles3_texture_import_default();
+    LnvGpuGles3FboImport fi = lnv_gpu_gles3_fbo_import_default();
+    LnvGpuTexture htex = {0u}, hfbo = {0u};
+    LnvGpuSwapchainDesc scd;
+    LnvGpuSwapchain *sc = NULL;
+
+    mock_gl_reset_valid_es3();
+    g_embed_spy_calls = 0u;
+    g_embed_spy_allow_gl = true;
+    g_embed_spy_next_id = 1u;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+
+    /* Device import argument validation. */
+    LNV_CHECK_EQ_INT(lnv_gpu_device_import_gles3(ctx, &imp, NULL, &dev), LNV_ERR_INVALID_ARGUMENT);
+    imp.size = 4u;
+    imp.get_proc_address = spy_get_proc;
+    LNV_CHECK_EQ_INT(lnv_gpu_device_import_gles3(ctx, &imp, NULL, &dev), LNV_ERR_INVALID_ARGUMENT);
+    imp = lnv_gpu_gles3_import_default();
+    imp.get_proc_address = spy_get_proc;
+    imp.flags = 0x80u;
+    LNV_CHECK_EQ_INT(lnv_gpu_device_import_gles3(ctx, &imp, NULL, &dev), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Valid embedded import. */
+    imp.flags = 0u;
+    LNV_REQUIRE(lnv_gpu_device_import_gles3(ctx, &imp, NULL, &dev) == LNV_OK);
+    LNV_CHECK_EQ_INT((int)lnv_gpu_device_backend(dev), (int)LNV_GPU_BACKEND_GLES3);
+
+    /* Swapchain creation is unsupported on imported devices. */
+    memset(&scd, 0, sizeof(scd));
+    scd.size = (uint32_t)sizeof(scd);
+    scd.width = 64u;
+    scd.height = 64u;
+    scd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    scd.surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    scd.surface.window = (void *)(uintptr_t)1;
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(dev, &scd, &sc), LNV_ERR_UNSUPPORTED);
+
+    /* Texture import validation. */
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_import_gles3(dev, &ti, &htex), LNV_ERR_INVALID_ARGUMENT);
+    ti.texture = 42u;
+    ti.width = 16u;
+    ti.height = 16u;
+    ti.usage = 0u;
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_import_gles3(dev, &ti, &htex), LNV_ERR_INVALID_ARGUMENT);
+    ti.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_RENDER_TARGET;
+    ti.format = LNV_GPU_FORMAT_D32_FLOAT;
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_import_gles3(dev, &ti, &htex), LNV_ERR_UNSUPPORTED);
+    ti.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    LNV_REQUIRE(lnv_gpu_texture_import_gles3(dev, &ti, &htex) == LNV_OK);
+
+    /* FBO import validation (sample_count strictly in {0,1,2,4,8} and <= caps.max_msaa_samples). */
+    fi.width = 16u;
+    fi.height = 16u;
+    fi.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    fi.sample_count = 3u;
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_import_gles3_fbo(dev, &fi, &hfbo), LNV_ERR_INVALID_ARGUMENT);
+    fi.sample_count = 8u; /* mock max_samples = 4 */
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_import_gles3_fbo(dev, &fi, &hfbo), LNV_ERR_UNSUPPORTED);
+    fi.sample_count = 0u;
+    fi.fbo = 0u; /* FBO 0 is valid */
+    LNV_REQUIRE(lnv_gpu_texture_import_gles3_fbo(dev, &fi, &hfbo) == LNV_OK);
+
+    /* Restore before lost must fail with PRECONDITION and make zero GL calls. */
+    g_embed_spy_calls = 0u;
+    g_embed_spy_allow_gl = false;
+    LNV_CHECK_EQ_INT(lnv_gpu_device_restore_gles3(dev, &imp), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_U64(g_embed_spy_calls, 0u);
+
+    /* Lost + destroy imported wrappers must make ZERO GL calls (old context may be dead). */
+    LNV_CHECK_OK(lnv_gpu_device_lost(dev));
+    LNV_CHECK_EQ_U64(g_embed_spy_calls, 0u);
+    /* Restore while old imported wrappers are still alive returns PRECONDITION with zero GL calls. */
+    LNV_CHECK_EQ_INT(lnv_gpu_device_restore_gles3(dev, &imp), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_U64(g_embed_spy_calls, 0u);
+    lnv_gpu_texture_destroy(dev, htex);
+    lnv_gpu_texture_destroy(dev, hfbo);
+    LNV_CHECK_EQ_U64(g_embed_spy_calls, 0u);
+
+    /* Failed restore leaves device lost and safe to retry or destroy. */
+    g_embed_spy_allow_gl = true;
+    g_mock_gl.missing_sym = "glDrawArraysInstanced";
+    LNV_CHECK_EQ_INT(lnv_gpu_device_restore_gles3(dev, &imp), LNV_ERR_UNSUPPORTED);
+    g_mock_gl.missing_sym = NULL;
+    LNV_CHECK_OK(lnv_gpu_device_restore_gles3(dev, &imp));
+    LNV_CHECK_EQ_U64(lnv_gpu_device_generation(dev), 1u);
+
+    /* Second loss + destroy with GL forbidden makes zero GL calls. */
+    g_embed_spy_calls = 0u;
+    g_embed_spy_allow_gl = false;
+    LNV_CHECK_OK(lnv_gpu_device_lost(dev));
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(g_embed_spy_calls, 0u);
+
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static bool embed_create_host_gl_ctx_(LnvContext *ctx, LnvGlPlatformCtx_ **out_ctx)
+{
+    *out_ctx = NULL;
+#if defined(LNV_PLATFORM_WINDOWS)
+    return lnv_gles3_ctx_create_wgl_(ctx, 0u, out_ctx) == LNV_OK;
+#elif defined(LNV_PLATFORM_ANDROID)
+    return lnv_gles3_ctx_create_egl_(ctx, 0u, NULL, out_ctx) == LNV_OK;
+#elif defined(LNV_PLATFORM_LINUX)
+    if (lnv_gles3_ctx_create_egl_(ctx, 0u, NULL, out_ctx) == LNV_OK) return true;
+    return lnv_gles3_ctx_create_glx_(ctx, 0u, out_ctx) == LNV_OK;
+#else
+    LNV_UNUSED(ctx);
+    return false;
+#endif
+}
+
+static void embed_make_host_fbo_(const LnvGlProcs_ *gl, uint32_t w, uint32_t h,
+                                 LnvGLuint *out_tex, LnvGLuint *out_fbo)
+{
+    gl->GenTextures(1, out_tex);
+    gl->BindTexture(LNV_GL_TEXTURE_2D, *out_tex);
+    gl->TexImage2D(LNV_GL_TEXTURE_2D, 0, (LnvGLint)LNV_GL_RGBA8, (LnvGLsizei)w, (LnvGLsizei)h, 0,
+                   LNV_GL_RGBA, LNV_GL_UNSIGNED_BYTE, NULL);
+    gl->TexParameteri(LNV_GL_TEXTURE_2D, LNV_GL_TEXTURE_MIN_FILTER, (LnvGLint)LNV_GL_NEAREST);
+    gl->TexParameteri(LNV_GL_TEXTURE_2D, LNV_GL_TEXTURE_MAG_FILTER, (LnvGLint)LNV_GL_NEAREST);
+    gl->GenFramebuffers(1, out_fbo);
+    gl->BindFramebuffer(LNV_GL_FRAMEBUFFER, *out_fbo);
+    gl->FramebufferTexture2D(LNV_GL_FRAMEBUFFER, LNV_GL_COLOR_ATTACHMENT0, LNV_GL_TEXTURE_2D, *out_tex, 0);
+    LNV_CHECK_EQ_U64(gl->CheckFramebufferStatus(LNV_GL_FRAMEBUFFER), LNV_GL_FRAMEBUFFER_COMPLETE);
+    gl->BindFramebuffer(LNV_GL_FRAMEBUFFER, 0u);
+    gl->BindTexture(LNV_GL_TEXTURE_2D, 0u);
+}
+
+static void test_gles3_embed_host_state_and_fbo_render(void)
+{
+    LnvContext *ctx = NULL;
+    LnvGlPlatformCtx_ *host_ctx = NULL, *host_ctx2 = NULL;
+    LnvGlProcs_ hgl;
+    LnvGlProbe_ hpr;
+    LnvGLboolean (LNV_GL_APIENTRY *pIsTexture)(LnvGLuint) = NULL;
+    LnvGLboolean (LNV_GL_APIENTRY *pIsFramebuffer)(LnvGLuint) = NULL;
+    LnvGpuGles3Import imp = lnv_gpu_gles3_import_default();
+    LnvGpuDevice *dev = NULL;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
+    LnvGpuGles3TextureImport ti = lnv_gpu_gles3_texture_import_default();
+    LnvGpuGles3FboImport fi = lnv_gpu_gles3_fbo_import_default();
+    LnvGpuTexture tex_a = {0u}, tex_b = {0u}, host_tex_h = {0u}, depth_h = {0u};
+    LnvGpuTextureDesc td;
+    LnvGpuShaderDesc sd;
+    LnvGpuShader vs = {0u}, fs = {0u};
+    LnvGpuPipelineDesc pd;
+    LnvGpuColorTarget ct;
+    LnvGpuPipeline pipe = {0u};
+    LnvGpuSamplerDesc smpd;
+    LnvGpuSampler smp = {0u};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuRenderPassDesc rp;
+    LnvGpuColorAttachment ca;
+    LnvGpuDepthStencilAttachment da;
+    LnvGpuBindGroupEntry bge[2];
+    LnvGpuBindGroupDesc bgd;
+    LnvGpuBindingDecl fs_bindings[2];
+    LnvGLuint fbo_a_tex = 0u, fbo_a = 0u, fbo_b_tex = 0u, fbo_b = 0u, src_tex = 0u;
+    LnvGLuint host_vao = 0u, host_bufs[6] = {0u}, host_ubo = 0u, host_unit_tex = 0u, host_smp = 0u;
+    LnvGLuint host_vs = 0u, host_fs = 0u, host_prog = 0u;
+    LnvGLint v4[4] = {0}, sc4[4] = {0}, got_i = 0, expected_st_ref = 0;
+    LnvGLint64 got_i64 = 0;
+    LnvGLfloat f4[4] = {0};
+    LnvGLboolean b4[4] = {0}, got_b = 0;
+    unsigned char px_src[4 * 4 * 4];
+    unsigned char px_out[4 * 4 * 4];
+    size_t i;
+    LnvResult r;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    if (!embed_create_host_gl_ctx_(ctx, &host_ctx)) {
+        printf("  skipping embed_host_state_and_fbo_render: no host GL context available\n");
+        lnv_context_destroy(ctx);
+        return;
+    }
+    LNV_REQUIRE(lnv_gles3_load_and_probe_(ctx, host_ctx->get_proc, host_ctx->get_proc_user, &hgl, &hpr) == LNV_OK);
+    {
+        void *pt = host_ctx->get_proc("glIsTexture", host_ctx->get_proc_user);
+        void *pf = host_ctx->get_proc("glIsFramebuffer", host_ctx->get_proc_user);
+        if (pt != NULL) memcpy(&pIsTexture, &pt, sizeof(pt));
+        if (pf != NULL) memcpy(&pIsFramebuffer, &pf, sizeof(pf));
+    }
+
+    /* Build independent host FBOs (simulating two QOpenGLWidgets) and a host RGBA8 texture. */
+    embed_make_host_fbo_(&hgl, 4u, 4u, &fbo_a_tex, &fbo_a);
+    embed_make_host_fbo_(&hgl, 4u, 4u, &fbo_b_tex, &fbo_b);
+    for (i = 0u; i < 16u; ++i) {
+        px_src[i * 4u + 0u] = 17u;
+        px_src[i * 4u + 1u] = 200u;
+        px_src[i * 4u + 2u] = 99u;
+        px_src[i * 4u + 3u] = 255u;
+    }
+    hgl.GenTextures(1, &src_tex);
+    hgl.BindTexture(LNV_GL_TEXTURE_2D, src_tex);
+    hgl.TexImage2D(LNV_GL_TEXTURE_2D, 0, (LnvGLint)LNV_GL_RGBA8, 4, 4, 0,
+                   LNV_GL_RGBA, LNV_GL_UNSIGNED_BYTE, px_src);
+    hgl.TexParameteri(LNV_GL_TEXTURE_2D, LNV_GL_TEXTURE_BASE_LEVEL, 0);
+    hgl.TexParameteri(LNV_GL_TEXTURE_2D, LNV_GL_TEXTURE_MAX_LEVEL, 0);
+    hgl.TexParameteri(LNV_GL_TEXTURE_2D, LNV_GL_TEXTURE_MIN_FILTER, (LnvGLint)LNV_GL_NEAREST);
+    hgl.TexParameteri(LNV_GL_TEXTURE_2D, LNV_GL_TEXTURE_MAG_FILTER, (LnvGLint)LNV_GL_NEAREST);
+    hgl.BindTexture(LNV_GL_TEXTURE_2D, 0u);
+
+    /* Create distinct non-default host GL objects and state (ADR-0020 §6.2). */
+    hgl.GenVertexArrays(1, &host_vao);
+    hgl.GenBuffers(6, host_bufs);
+    hgl.GenBuffers(1, &host_ubo);
+    hgl.BindVertexArray(host_vao);
+    hgl.BindBuffer(LNV_GL_ARRAY_BUFFER, host_bufs[0]);
+    hgl.BindBuffer(LNV_GL_ELEMENT_ARRAY_BUFFER, host_bufs[1]);
+    hgl.BindBuffer(LNV_GL_PIXEL_PACK_BUFFER, host_bufs[2]);
+    hgl.BindBuffer(LNV_GL_PIXEL_UNPACK_BUFFER, host_bufs[3]);
+    hgl.BindBuffer(LNV_GL_COPY_READ_BUFFER, host_bufs[4]);
+    hgl.BindBuffer(LNV_GL_COPY_WRITE_BUFFER, host_bufs[5]);
+    hgl.BindBuffer(LNV_GL_UNIFORM_BUFFER, host_ubo);
+    hgl.BufferData(LNV_GL_UNIFORM_BUFFER, 512, NULL, LNV_GL_STATIC_DRAW);
+    hgl.BindBufferRange(LNV_GL_UNIFORM_BUFFER, 0u, host_ubo, 256, 256);
+
+    hgl.GenTextures(1, &host_unit_tex);
+    hgl.GenSamplers(1, &host_smp);
+    hgl.ActiveTexture(LNV_GL_TEXTURE0);
+    hgl.BindTexture(LNV_GL_TEXTURE_2D, host_unit_tex);
+    hgl.BindSampler(0u, host_smp);
+    hgl.ActiveTexture(LNV_GL_TEXTURE0 + 3u);
+
+    {
+        const char *vs_src = hpr.is_es ? "#version 300 es\nvoid main(){gl_Position=vec4(0.0);}\n"
+                                       : "#version 330 core\nvoid main(){gl_Position=vec4(0.0);}\n";
+        const char *fs_src = hpr.is_es ? "#version 300 es\nprecision mediump float;out vec4 c;void main(){c=vec4(1.0);}\n"
+                                       : "#version 330 core\nout vec4 c;void main(){c=vec4(1.0);}\n";
+        host_vs = hgl.CreateShader(LNV_GL_VERTEX_SHADER);
+        hgl.ShaderSource(host_vs, 1, &vs_src, NULL);
+        hgl.CompileShader(host_vs);
+        host_fs = hgl.CreateShader(LNV_GL_FRAGMENT_SHADER);
+        hgl.ShaderSource(host_fs, 1, &fs_src, NULL);
+        hgl.CompileShader(host_fs);
+        host_prog = hgl.CreateProgram();
+        hgl.AttachShader(host_prog, host_vs);
+        hgl.AttachShader(host_prog, host_fs);
+        hgl.LinkProgram(host_prog);
+        hgl.UseProgram(host_prog);
+    }
+
+    hgl.BindFramebuffer(LNV_GL_DRAW_FRAMEBUFFER, fbo_b);
+    hgl.BindFramebuffer(LNV_GL_READ_FRAMEBUFFER, fbo_a);
+    hgl.Viewport(3, 5, 17, 19);
+    hgl.Enable(LNV_GL_SCISSOR_TEST);
+    hgl.Scissor(2, 4, 11, 13);
+    hgl.Enable(LNV_GL_BLEND);
+    hgl.BlendFuncSeparate(LNV_GL_SRC_ALPHA, LNV_GL_ONE_MINUS_SRC_ALPHA, LNV_GL_ONE, LNV_GL_ZERO);
+    hgl.BlendEquationSeparate(LNV_GL_FUNC_SUBTRACT, LNV_GL_FUNC_ADD);
+    hgl.BlendColor(0.2f, 0.4f, 0.6f, 0.8f);
+    hgl.ColorMask(LNV_GL_TRUE, LNV_GL_FALSE, LNV_GL_TRUE, LNV_GL_FALSE);
+    hgl.Enable(LNV_GL_CULL_FACE);
+    hgl.CullFace(LNV_GL_FRONT);
+    hgl.FrontFace(LNV_GL_CW);
+    hgl.Enable(LNV_GL_DEPTH_TEST);
+    hgl.DepthFunc(LNV_GL_GREATER);
+    hgl.DepthMask(LNV_GL_FALSE);
+    hgl.Enable(LNV_GL_STENCIL_TEST);
+    hgl.StencilFuncSeparate(LNV_GL_FRONT, LNV_GL_NOTEQUAL, 7, 0x55u);
+    hgl.StencilMaskSeparate(LNV_GL_FRONT, 0x33u);
+    /* OpenGL ES 3.x clamps GL_STENCIL_REF to [0, 2^s - 1] for the bound draw FBO (s=0 on color-only fbo_b). */
+    hgl.GetIntegerv(LNV_GL_STENCIL_REF, &expected_st_ref);
+    if (!hpr.is_es) LNV_CHECK_EQ_INT(expected_st_ref, 7);
+    hgl.PixelStorei(LNV_GL_PACK_ALIGNMENT, 2);
+    hgl.PixelStorei(LNV_GL_PACK_ROW_LENGTH, 13);
+    hgl.PixelStorei(LNV_GL_UNPACK_ALIGNMENT, 8);
+    hgl.PixelStorei(LNV_GL_UNPACK_ROW_LENGTH, 29);
+    if (!hpr.is_es) hgl.Enable(LNV_GL_FRAMEBUFFER_SRGB);
+
+    /* Import host context with full state preservation (flags = 0). */
+    imp.get_proc_address = host_ctx->get_proc;
+    imp.get_proc_user = host_ctx->get_proc_user;
+    imp.flags = 0u;
+    LNV_REQUIRE(lnv_gpu_device_import_gles3(ctx, &imp, NULL, &dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_device_caps(dev, &caps) == LNV_OK);
+
+    /* Seed a pre-existing host GL error so Debug active-context drain path is exercised. */
+    hgl.Enable(0x1234u);
+
+    /* Import two host FBOs and one host 2D texture. */
+    fi.fbo = fbo_a; fi.width = 4u; fi.height = 4u; fi.format = LNV_GPU_FORMAT_RGBA8_UNORM; fi.y_up = true;
+    LNV_REQUIRE(lnv_gpu_texture_import_gles3_fbo(dev, &fi, &tex_a) == LNV_OK);
+    fi.fbo = fbo_b;
+    LNV_REQUIRE(lnv_gpu_texture_import_gles3_fbo(dev, &fi, &tex_b) == LNV_OK);
+    ti.texture = src_tex; ti.width = 4u; ti.height = 4u; ti.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    ti.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_SRC;
+    ti.y_up = true;
+    LNV_REQUIRE(lnv_gpu_texture_import_gles3(dev, &ti, &host_tex_h) == LNV_OK);
+
+    /* Pairing an imported FBO with a Lunivect depth texture must return LNV_ERR_UNSUPPORTED. */
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_D32_FLOAT;
+    td.width = 4u; td.height = 4u; td.mip_levels = 1u; td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_DEPTH_STENCIL;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &depth_h) == LNV_OK);
+
+    {
+        static const char k_embed_vs_es[] =
+            "#version 300 es\n"
+            "uniform vec4 u_lnv_ndc_fix;\n"
+            "out vec2 v_uv;\n"
+            "void main() {\n"
+            "  vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);\n"
+            "  v_uv = p * 0.5 + 0.5;\n"
+            "  gl_Position = vec4(p.x, p.y * u_lnv_ndc_fix.x, 0.0, 1.0);\n"
+            "}\n";
+        static const char k_embed_vs_330[] =
+            "#version 330 core\n"
+            "uniform vec4 u_lnv_ndc_fix;\n"
+            "out vec2 v_uv;\n"
+            "void main() {\n"
+            "  vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);\n"
+            "  v_uv = p * 0.5 + 0.5;\n"
+            "  gl_Position = vec4(p.x, p.y * u_lnv_ndc_fix.x, 0.0, 1.0);\n"
+            "}\n";
+        static const char k_embed_fs_es[] =
+            "#version 300 es\n"
+            "precision mediump float;\n"
+            "uniform sampler2D lnv_s_f_t0_s1;\n"
+            "in vec2 v_uv;\n"
+            "out vec4 o_col;\n"
+            "void main() { o_col = texture(lnv_s_f_t0_s1, v_uv); }\n";
+        static const char k_embed_fs_330[] =
+            "#version 330 core\n"
+            "uniform sampler2D lnv_s_f_t0_s1;\n"
+            "in vec2 v_uv;\n"
+            "out vec4 o_col;\n"
+            "void main() { o_col = texture(lnv_s_f_t0_s1, v_uv); }\n";
+        memset(&sd, 0, sizeof(sd));
+        sd.size = (uint32_t)sizeof(sd);
+        sd.stage = LNV_GPU_STAGE_VERTEX;
+        sd.format = caps.shader_format;
+        sd.code = hpr.is_es ? (const void *)k_embed_vs_es : (const void *)k_embed_vs_330;
+        sd.code_size = hpr.is_es ? (sizeof(k_embed_vs_es) - 1u) : (sizeof(k_embed_vs_330) - 1u);
+        LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &vs) == LNV_OK);
+
+        memset(fs_bindings, 0, sizeof(fs_bindings));
+        fs_bindings[0].group = 0u; fs_bindings[0].binding = 0u;
+        fs_bindings[0].kind = LNV_GPU_BINDING_TEXTURE; fs_bindings[0].slot = 0u;
+        fs_bindings[1].group = 0u; fs_bindings[1].binding = 1u;
+        fs_bindings[1].kind = LNV_GPU_BINDING_SAMPLER; fs_bindings[1].slot = 1u;
+        sd.stage = LNV_GPU_STAGE_FRAGMENT;
+        sd.code = hpr.is_es ? (const void *)k_embed_fs_es : (const void *)k_embed_fs_330;
+        sd.code_size = hpr.is_es ? (sizeof(k_embed_fs_es) - 1u) : (sizeof(k_embed_fs_330) - 1u);
+        sd.bindings = fs_bindings;
+        sd.binding_count = 2u;
+        LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &fs) == LNV_OK);
+    }
+    memset(&ct, 0, sizeof(ct));
+    ct.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    ct.write_mask = 0xFu;
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.vertex_shader = vs; pd.fragment_shader = fs;
+    pd.color_target_count = 1u; pd.color_targets = &ct;
+    pd.topology = LNV_GPU_TOPOLOGY_TRIANGLE_LIST;
+    LNV_REQUIRE(lnv_gpu_pipeline_create(dev, &pd, &pipe) == LNV_OK);
+    memset(&smpd, 0, sizeof(smpd));
+    smpd.size = (uint32_t)sizeof(smpd);
+    LNV_REQUIRE(lnv_gpu_sampler_create(dev, &smpd, &smp) == LNV_OK);
+
+    /* Verify depth + imported host FBO fails cleanly. */
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    memset(&ca, 0, sizeof(ca));
+    ca.texture = tex_a; ca.load = LNV_GPU_LOAD_CLEAR; ca.store = LNV_GPU_STORE_STORE;
+    ca.clear[0] = 1.0f; ca.clear[3] = 1.0f;
+    memset(&da, 0, sizeof(da));
+    da.texture = depth_h; da.depth_load = LNV_GPU_LOAD_CLEAR; da.depth_store = LNV_GPU_STORE_DONT_CARE;
+    da.clear_depth = 1.0f;
+    rp = lnv_gpu_render_pass_desc_default();
+    rp.color_count = 1u; rp.color = &ca; rp.depth_stencil = &da;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    r = lnv_gpu_submit(dev, cmd);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+
+    /* Draw imported host texture (17, 200, 99, 255) into fboA and clear fboB to blue (0, 0, 255, 255). */
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    rp = lnv_gpu_render_pass_desc_default();
+    rp.color_count = 1u; rp.color = &ca;
+    ca.texture = tex_a; ca.load = LNV_GPU_LOAD_CLEAR; ca.store = LNV_GPU_STORE_STORE;
+    ca.clear[0] = 1.0f; ca.clear[1] = 0.0f; ca.clear[2] = 0.0f; ca.clear[3] = 1.0f;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_set_pipeline(cmd, pipe);
+    memset(bge, 0, sizeof(bge));
+    bge[0].binding = 0u; bge[0].texture = host_tex_h;
+    bge[1].binding = 1u; bge[1].sampler = smp;
+    memset(&bgd, 0, sizeof(bgd));
+    bgd.entries = bge; bgd.entry_count = 2u;
+    lnv_gpu_cmd_set_bind_group(cmd, 0u, &bgd);
+    lnv_gpu_cmd_draw(cmd, 3u, 1u, 0u, 0u);
+    lnv_gpu_cmd_end_render_pass(cmd);
+
+    ca.texture = tex_b;
+    ca.clear[0] = 0.0f; ca.clear[1] = 0.0f; ca.clear[2] = 1.0f; ca.clear[3] = 1.0f;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+
+    /* Verify EVERY saved host GL state field is preserved bit-for-bit. */
+    hgl.GetIntegerv(LNV_GL_VERTEX_ARRAY_BINDING, &got_i); LNV_CHECK_EQ_INT(got_i, (int)host_vao);
+    hgl.GetIntegerv(LNV_GL_CURRENT_PROGRAM, &got_i); LNV_CHECK_EQ_INT(got_i, (int)host_prog);
+    hgl.GetIntegerv(LNV_GL_DRAW_FRAMEBUFFER_BINDING, &got_i); LNV_CHECK_EQ_INT(got_i, (int)fbo_b);
+    hgl.GetIntegerv(LNV_GL_READ_FRAMEBUFFER_BINDING, &got_i); LNV_CHECK_EQ_INT(got_i, (int)fbo_a);
+    hgl.GetIntegerv(LNV_GL_ARRAY_BUFFER_BINDING, &got_i); LNV_CHECK_EQ_INT(got_i, (int)host_bufs[0]);
+    hgl.GetIntegerv(LNV_GL_ELEMENT_ARRAY_BUFFER_BINDING, &got_i); LNV_CHECK_EQ_INT(got_i, (int)host_bufs[1]);
+    hgl.GetIntegerv(LNV_GL_PIXEL_PACK_BUFFER_BINDING, &got_i); LNV_CHECK_EQ_INT(got_i, (int)host_bufs[2]);
+    hgl.GetIntegerv(LNV_GL_PIXEL_UNPACK_BUFFER_BINDING, &got_i); LNV_CHECK_EQ_INT(got_i, (int)host_bufs[3]);
+    hgl.GetIntegerv(LNV_GL_COPY_READ_BUFFER_BINDING, &got_i); LNV_CHECK_EQ_INT(got_i, (int)host_bufs[4]);
+    hgl.GetIntegerv(LNV_GL_COPY_WRITE_BUFFER_BINDING, &got_i); LNV_CHECK_EQ_INT(got_i, (int)host_bufs[5]);
+    hgl.GetIntegerv(LNV_GL_UNIFORM_BUFFER_BINDING, &got_i); LNV_CHECK_EQ_INT(got_i, (int)host_ubo);
+    hgl.GetIntegeri_v(LNV_GL_UNIFORM_BUFFER_BINDING, 0u, &got_i); LNV_CHECK_EQ_INT(got_i, (int)host_ubo);
+    hgl.GetInteger64i_v(LNV_GL_UNIFORM_BUFFER_START, 0u, &got_i64); LNV_CHECK_EQ_U64((uint64_t)got_i64, 256u);
+    hgl.GetInteger64i_v(LNV_GL_UNIFORM_BUFFER_SIZE, 0u, &got_i64); LNV_CHECK_EQ_U64((uint64_t)got_i64, 256u);
+    hgl.GetIntegerv(LNV_GL_ACTIVE_TEXTURE, &got_i); LNV_CHECK_EQ_INT(got_i, (int)(LNV_GL_TEXTURE0 + 3u));
+    hgl.ActiveTexture(LNV_GL_TEXTURE0);
+    hgl.GetIntegerv(LNV_GL_TEXTURE_BINDING_2D, &got_i); LNV_CHECK_EQ_INT(got_i, (int)host_unit_tex);
+    hgl.GetIntegerv(LNV_GL_SAMPLER_BINDING, &got_i); LNV_CHECK_EQ_INT(got_i, (int)host_smp);
+    hgl.GetIntegerv(LNV_GL_VIEWPORT, v4);
+    LNV_CHECK(v4[0] == 3 && v4[1] == 5 && v4[2] == 17 && v4[3] == 19);
+    LNV_CHECK(hgl.IsEnabled(LNV_GL_SCISSOR_TEST) == LNV_GL_TRUE);
+    hgl.GetIntegerv(LNV_GL_SCISSOR_BOX, sc4);
+    LNV_CHECK(sc4[0] == 2 && sc4[1] == 4 && sc4[2] == 11 && sc4[3] == 13);
+    LNV_CHECK(hgl.IsEnabled(LNV_GL_BLEND) == LNV_GL_TRUE);
+    hgl.GetIntegerv(LNV_GL_BLEND_SRC_RGB, &got_i); LNV_CHECK_EQ_INT(got_i, (int)LNV_GL_SRC_ALPHA);
+    hgl.GetIntegerv(LNV_GL_BLEND_DST_RGB, &got_i); LNV_CHECK_EQ_INT(got_i, (int)LNV_GL_ONE_MINUS_SRC_ALPHA);
+    hgl.GetIntegerv(LNV_GL_BLEND_EQUATION_RGB, &got_i); LNV_CHECK_EQ_INT(got_i, (int)LNV_GL_FUNC_SUBTRACT);
+    hgl.GetFloatv(LNV_GL_BLEND_COLOR, f4);
+    LNV_CHECK(f4[0] > 0.19f && f4[0] < 0.21f && f4[3] > 0.79f && f4[3] < 0.81f);
+    hgl.GetBooleanv(LNV_GL_COLOR_WRITEMASK, b4);
+    LNV_CHECK(b4[0] == LNV_GL_TRUE && b4[1] == LNV_GL_FALSE && b4[2] == LNV_GL_TRUE && b4[3] == LNV_GL_FALSE);
+    LNV_CHECK(hgl.IsEnabled(LNV_GL_CULL_FACE) == LNV_GL_TRUE);
+    hgl.GetIntegerv(LNV_GL_CULL_FACE_MODE, &got_i); LNV_CHECK_EQ_INT(got_i, (int)LNV_GL_FRONT);
+    hgl.GetIntegerv(LNV_GL_FRONT_FACE, &got_i); LNV_CHECK_EQ_INT(got_i, (int)LNV_GL_CW);
+    LNV_CHECK(hgl.IsEnabled(LNV_GL_DEPTH_TEST) == LNV_GL_TRUE);
+    hgl.GetIntegerv(LNV_GL_DEPTH_FUNC, &got_i); LNV_CHECK_EQ_INT(got_i, (int)LNV_GL_GREATER);
+    hgl.GetBooleanv(LNV_GL_DEPTH_WRITEMASK, &got_b); LNV_CHECK(got_b == LNV_GL_FALSE);
+    LNV_CHECK(hgl.IsEnabled(LNV_GL_STENCIL_TEST) == LNV_GL_TRUE);
+    hgl.GetIntegerv(LNV_GL_STENCIL_FUNC, &got_i); LNV_CHECK_EQ_INT(got_i, (int)LNV_GL_NOTEQUAL);
+    hgl.GetIntegerv(LNV_GL_STENCIL_REF, &got_i); LNV_CHECK_EQ_INT(got_i, expected_st_ref);
+    hgl.GetIntegerv(LNV_GL_STENCIL_VALUE_MASK, &got_i); LNV_CHECK_EQ_INT(got_i, 0x55);
+    hgl.GetIntegerv(LNV_GL_STENCIL_WRITEMASK, &got_i); LNV_CHECK_EQ_INT(got_i, 0x33);
+    hgl.GetIntegerv(LNV_GL_PACK_ALIGNMENT, &got_i); LNV_CHECK_EQ_INT(got_i, 2);
+    hgl.GetIntegerv(LNV_GL_PACK_ROW_LENGTH, &got_i); LNV_CHECK_EQ_INT(got_i, 13);
+    hgl.GetIntegerv(LNV_GL_UNPACK_ALIGNMENT, &got_i); LNV_CHECK_EQ_INT(got_i, 8);
+    hgl.GetIntegerv(LNV_GL_UNPACK_ROW_LENGTH, &got_i); LNV_CHECK_EQ_INT(got_i, 29);
+    if (!hpr.is_es) LNV_CHECK(hgl.IsEnabled(LNV_GL_FRAMEBUFFER_SRGB) == LNV_GL_TRUE);
+
+    /* Read back fboA (sampled hostTex: 17, 200, 99, 255) and fboB (blue: 0, 0, 255, 255). */
+    hgl.BindBuffer(LNV_GL_PIXEL_PACK_BUFFER, 0u);
+    hgl.PixelStorei(LNV_GL_PACK_ALIGNMENT, 1);
+    hgl.PixelStorei(LNV_GL_PACK_ROW_LENGTH, 0);
+    hgl.BindFramebuffer(LNV_GL_READ_FRAMEBUFFER, fbo_a);
+    memset(px_out, 0, sizeof(px_out));
+    hgl.ReadPixels(0, 0, 4, 4, LNV_GL_RGBA, LNV_GL_UNSIGNED_BYTE, px_out);
+    LNV_CHECK(px_out[0] >= 15u && px_out[0] <= 19u && px_out[1] >= 198u && px_out[1] <= 202u &&
+              px_out[2] >= 97u && px_out[2] <= 101u && px_out[3] >= 250u);
+    hgl.BindFramebuffer(LNV_GL_READ_FRAMEBUFFER, fbo_b);
+    memset(px_out, 0, sizeof(px_out));
+    hgl.ReadPixels(0, 0, 4, 4, LNV_GL_RGBA, LNV_GL_UNSIGNED_BYTE, px_out);
+    LNV_CHECK(px_out[0] <= 5u && px_out[1] <= 5u && px_out[2] >= 250u && px_out[3] >= 250u);
+
+    /* Destroying imported wrappers MUST NOT delete host GL objects. */
+    lnv_gpu_texture_destroy(dev, tex_a);
+    lnv_gpu_texture_destroy(dev, tex_b);
+    lnv_gpu_texture_destroy(dev, host_tex_h);
+    if (pIsFramebuffer != NULL) {
+        LNV_CHECK(pIsFramebuffer(fbo_a) == LNV_GL_TRUE);
+        LNV_CHECK(pIsFramebuffer(fbo_b) == LNV_GL_TRUE);
+    }
+    if (pIsTexture != NULL) {
+        LNV_CHECK(pIsTexture(src_tex) == LNV_GL_TRUE);
+    }
+
+    /* Lost -> destroy old context -> restore onto a brand new host context (ASSUME_DIRTY). */
+    LNV_CHECK_OK(lnv_gpu_device_lost(dev));
+    hgl.DeleteProgram(host_prog);
+    hgl.DeleteShader(host_vs);
+    hgl.DeleteShader(host_fs);
+    hgl.DeleteSamplers(1, &host_smp);
+    hgl.DeleteTextures(1, &host_unit_tex);
+    hgl.DeleteTextures(1, &src_tex);
+    hgl.DeleteFramebuffers(1, &fbo_a);
+    hgl.DeleteTextures(1, &fbo_a_tex);
+    hgl.DeleteFramebuffers(1, &fbo_b);
+    hgl.DeleteTextures(1, &fbo_b_tex);
+    hgl.DeleteBuffers(1, &host_ubo);
+    hgl.DeleteBuffers(6, host_bufs);
+    hgl.DeleteVertexArrays(1, &host_vao);
+    host_ctx->destroy(host_ctx);
+    host_ctx = NULL;
+
+    if (embed_create_host_gl_ctx_(ctx, &host_ctx2)) {
+        LnvGlProcs_ hgl2;
+        LnvGlProbe_ hpr2;
+        LnvGLuint fbo2_tex = 0u, fbo2 = 0u;
+        LnvGpuTexture tex2 = {0u};
+        LNV_REQUIRE(lnv_gles3_load_and_probe_(ctx, host_ctx2->get_proc, host_ctx2->get_proc_user, &hgl2, &hpr2) == LNV_OK);
+        imp.get_proc_address = host_ctx2->get_proc;
+        imp.get_proc_user = host_ctx2->get_proc_user;
+        imp.flags = LNV_GPU_GLES3_IMPORT_ASSUME_DIRTY;
+        LNV_REQUIRE(lnv_gpu_device_restore_gles3(dev, &imp) == LNV_OK);
+        LNV_CHECK_EQ_U64(lnv_gpu_device_generation(dev), 1u);
+
+        embed_make_host_fbo_(&hgl2, 4u, 4u, &fbo2_tex, &fbo2);
+        fi.fbo = fbo2;
+        LNV_REQUIRE(lnv_gpu_texture_import_gles3_fbo(dev, &fi, &tex2) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+        ca.texture = tex2;
+        ca.clear[0] = 0.0f; ca.clear[1] = 1.0f; ca.clear[2] = 0.0f; ca.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
+        rp.color_count = 1u; rp.color = &ca; rp.depth_stencil = NULL;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+
+        hgl2.BindFramebuffer(LNV_GL_READ_FRAMEBUFFER, fbo2);
+        memset(px_out, 0, sizeof(px_out));
+        hgl2.ReadPixels(0, 0, 4, 4, LNV_GL_RGBA, LNV_GL_UNSIGNED_BYTE, px_out);
+        LNV_CHECK(px_out[0] <= 5u && px_out[1] >= 250u && px_out[2] <= 5u && px_out[3] >= 250u);
+
+        lnv_gpu_texture_destroy(dev, tex2);
+        lnv_gpu_sampler_destroy(dev, smp);
+        lnv_gpu_pipeline_destroy(dev, pipe);
+        lnv_gpu_shader_destroy(dev, fs);
+        lnv_gpu_shader_destroy(dev, vs);
+        lnv_gpu_texture_destroy(dev, depth_h);
+        lnv_gpu_device_destroy(dev);
+
+        hgl2.DeleteFramebuffers(1, &fbo2);
+        hgl2.DeleteTextures(1, &fbo2_tex);
+        host_ctx2->destroy(host_ctx2);
+    } else {
+        lnv_gpu_sampler_destroy(dev, smp);
+        lnv_gpu_pipeline_destroy(dev, pipe);
+        lnv_gpu_shader_destroy(dev, fs);
+        lnv_gpu_shader_destroy(dev, vs);
+        lnv_gpu_texture_destroy(dev, depth_h);
+        lnv_gpu_device_destroy(dev);
+    }
+
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* Batch 4 (40#1, #3, #4, #6, #7, #15): unaligned initial row_pitch, depth copy Read/DrawBuffer NONE,
+ * pixel-store UNPACK_SKIP_IMAGES/IMAGE_HEIGHT + PACK_SKIP_* reset, R32_UINT clear bounds,
+ * sRGB blit isolation (FRAMEBUFFER_SRGB disabled), and self-created lost-device ERROR log once. */
+static void test_gles3_b4_pitch_depth_srgb_pixel_store_and_lost_log(void)
+{
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuTextureDesc td;
+    LnvGpuBufferDesc bd;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    dd.backend = LNV_GPU_BACKEND_GLES3;
+    if (lnv_gpu_device_create(ctx, &dd, &dev) != LNV_OK) {
+        printf("  skipping test_gles3_b4_pitch_depth_srgb_pixel_store_and_lost_log: no GLES3 device\n");
+        lnv_context_destroy(ctx);
+        return;
+    }
+
+    /* 40#1: 3x2 RGBA8 initial upload with non-bpp-multiple row_pitch = 14 bytes. */
+    {
+        unsigned char src[28];
+        unsigned char rb_out[2u * 256u];
+        LnvGpuTexture tex = {0u};
+        LnvGpuBuffer rb = {0u};
+        LnvGpuTextureData init_d;
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuTextureRegion reg;
+        uint32_t i;
+        memset(src, 0xCC, sizeof(src));
+        for (i = 0u; i < 12u; ++i) {
+            src[i] = (unsigned char)(10u + i);
+            src[14u + i] = (unsigned char)(100u + i);
+        }
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.width = 3u; td.height = 2u; td.mip_levels = 1u; td.array_layers = 1u; td.sample_count = 1u;
+        td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_COPY_SRC | LNV_GPU_TEXTURE_COPY_DST;
+        memset(&init_d, 0, sizeof(init_d));
+        init_d.data = src;
+        init_d.row_pitch = 14u;
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, &init_d, &tex) == LNV_OK);
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = sizeof(rb_out);
+        bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+        memset(&reg, 0, sizeof(reg));
+        reg.width = 3u; reg.height = 2u;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &reg, rb, 0u, 256u);
+        LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+        memset(rb_out, 0, sizeof(rb_out));
+        LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb, 0u, rb_out, sizeof(rb_out)) == LNV_OK);
+        LNV_CHECK(memcmp(rb_out, src, 12u) == 0);
+        LNV_CHECK(memcmp(rb_out + 256u, src + 14u, 12u) == 0);
+        lnv_gpu_buffer_destroy(dev, rb);
+        lnv_gpu_texture_destroy(dev, tex);
+    }
+
+    /* 40#3: D32_FLOAT -> D32_FLOAT copy sets ReadBuffer/DrawBuffers(GL_NONE). */
+    {
+        LnvGpuTexture ds = {0u}, dd_tex = {0u};
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuRenderPassDesc rp;
+        LnvGpuDepthStencilAttachment da;
+        LnvGpuTextureRegion reg;
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.width = 4u; td.height = 4u; td.mip_levels = 1u; td.array_layers = 1u; td.sample_count = 1u;
+        td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        td.format = LNV_GPU_FORMAT_D32_FLOAT;
+        td.usage = LNV_GPU_TEXTURE_DEPTH_STENCIL | LNV_GPU_TEXTURE_COPY_SRC | LNV_GPU_TEXTURE_COPY_DST;
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &ds) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &dd_tex) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+        memset(&da, 0, sizeof(da));
+        da.texture = ds;
+        da.depth_load = LNV_GPU_LOAD_CLEAR;
+        da.depth_store = LNV_GPU_STORE_STORE;
+        da.clear_depth = 0.5f;
+        memset(&rp, 0, sizeof(rp));
+        rp.size = (uint32_t)sizeof(rp);
+        rp.depth_stencil = &da;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        memset(&reg, 0, sizeof(reg));
+        reg.width = 4u; reg.height = 4u;
+        lnv_gpu_cmd_copy_texture(cmd, ds, &reg, dd_tex, &reg);
+        LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+        lnv_gpu_texture_destroy(dev, dd_tex);
+        lnv_gpu_texture_destroy(dev, ds);
+    }
+
+    /* 40#6: R32_UINT clear rejects negative and >= 2^32 finite floats. */
+    {
+        LnvGpuTexture u32_tex = {0u};
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment ca;
+        LnvGpuRenderPassDesc rp;
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.width = 4u; td.height = 4u; td.mip_levels = 1u; td.array_layers = 1u; td.sample_count = 1u;
+        td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        td.format = LNV_GPU_FORMAT_R32_UINT;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &u32_tex) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+        memset(&ca, 0, sizeof(ca));
+        ca.texture = u32_tex;
+        ca.load = LNV_GPU_LOAD_CLEAR;
+        ca.store = LNV_GPU_STORE_STORE;
+        ca.clear[0] = -1.0f; ca.clear[1] = 1e20f; ca.clear[2] = 0.0f; ca.clear[3] = 0.0f;
+        memset(&rp, 0, sizeof(rp));
+        rp.size = (uint32_t)sizeof(rp);
+        rp.color = &ca;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_EQ_INT((int)lnv_gpu_submit(dev, cmd), (int)LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+        lnv_gpu_texture_destroy(dev, u32_tex);
+    }
+
+    /* 40#7: after an sRGB render pass leaves FRAMEBUFFER_SRGB enabled, SRGB -> SRGB copy stays raw bytes. */
+    {
+        unsigned char grad[256u * 4u];
+        unsigned char rb_out[256u * 4u];
+        LnvGpuTexture t_srgb1 = {0u}, t_srgb2 = {0u}, t_srgb_rt = {0u};
+        LnvGpuBuffer rb = {0u};
+        LnvGpuTextureData init_d;
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment ca;
+        LnvGpuRenderPassDesc rp;
+        LnvGpuTextureRegion reg;
+        uint32_t i;
+        for (i = 0u; i < 256u; ++i) {
+            grad[i * 4u + 0u] = (unsigned char)i;
+            grad[i * 4u + 1u] = (unsigned char)i;
+            grad[i * 4u + 2u] = (unsigned char)i;
+            grad[i * 4u + 3u] = 255u;
+        }
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.width = 256u; td.height = 1u; td.mip_levels = 1u; td.array_layers = 1u; td.sample_count = 1u;
+        td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC | LNV_GPU_TEXTURE_COPY_DST;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM_SRGB;
+        memset(&init_d, 0, sizeof(init_d));
+        init_d.data = grad;
+        init_d.row_pitch = 256u * 4u;
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, &init_d, &t_srgb1) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &t_srgb2) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &t_srgb_rt) == LNV_OK);
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = sizeof(rb_out);
+        bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+        memset(&ca, 0, sizeof(ca));
+        ca.texture = t_srgb_rt;
+        ca.load = LNV_GPU_LOAD_CLEAR;
+        ca.store = LNV_GPU_STORE_STORE;
+        memset(&rp, 0, sizeof(rp));
+        rp.size = (uint32_t)sizeof(rp);
+        rp.color = &ca;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        memset(&reg, 0, sizeof(reg));
+        reg.width = 256u; reg.height = 1u;
+        lnv_gpu_cmd_copy_texture(cmd, t_srgb1, &reg, t_srgb2, &reg);
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, t_srgb2, &reg, rb, 0u, 256u * 4u);
+        LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+        memset(rb_out, 0xAA, sizeof(rb_out));
+        LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb, 0u, rb_out, sizeof(rb_out)) == LNV_OK);
+        LNV_CHECK(memcmp(rb_out, grad, sizeof(grad)) == 0);
+
+        lnv_gpu_buffer_destroy(dev, rb);
+        lnv_gpu_texture_destroy(dev, t_srgb_rt);
+        lnv_gpu_texture_destroy(dev, t_srgb2);
+        lnv_gpu_texture_destroy(dev, t_srgb1);
+    }
+
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+
+    /* 40#4: imported GLES3 device preserves UNPACK_SKIP_IMAGES/IMAGE_HEIGHT and ignores host PACK_SKIP_*. */
+    {
+        LnvContext *ectx = NULL;
+        LnvGlPlatformCtx_ *hctx = NULL;
+        LnvGlProcs_ hgl;
+        LnvGlProbe_ hpr;
+        LnvGpuGles3Import imp = lnv_gpu_gles3_import_default();
+        LnvGpuDevice *edev = NULL;
+        LNV_REQUIRE(lnv_context_create(NULL, &ectx) == LNV_OK);
+        if (embed_create_host_gl_ctx_(ectx, &hctx)) {
+            unsigned char arr_l0[2u * 2u * 4u], arr_l1[2u * 2u * 4u];
+            unsigned char r8_px[4u * 4u], rb_r8[6u * 256u];
+            LnvGpuTextureData arr_init[2];
+            LnvGpuTextureData r8_init;
+            LnvGpuTexture t_arr = {0u}, t_r8 = {0u};
+            LnvGpuBuffer rb = {0u};
+            LnvGpuCommandBuffer *cmd = NULL;
+            LnvGpuTextureRegion reg;
+            LnvGLint got_skip_img = 0, got_img_h = 0, got_pack_sr = 0, got_pack_sp = 0;
+            uint32_t i;
+            LNV_REQUIRE(lnv_gles3_load_and_probe_(ectx, hctx->get_proc, hctx->get_proc_user, &hgl, &hpr) == LNV_OK);
+            imp.get_proc_address = hctx->get_proc;
+            imp.get_proc_user = hctx->get_proc_user;
+            LNV_REQUIRE(lnv_gpu_device_import_gles3(ectx, &imp, NULL, &edev) == LNV_OK);
+
+            for (i = 0u; i < sizeof(arr_l0); ++i) {
+                arr_l0[i] = (unsigned char)(1u + i);
+                arr_l1[i] = (unsigned char)(50u + i);
+            }
+            for (i = 0u; i < sizeof(r8_px); ++i) r8_px[i] = (unsigned char)(17u + i * 3u);
+
+            hgl.PixelStorei(LNV_GL_UNPACK_SKIP_IMAGES, 1);
+            hgl.PixelStorei(LNV_GL_UNPACK_IMAGE_HEIGHT, 8);
+            hgl.PixelStorei(LNV_GL_PACK_SKIP_ROWS, 1);
+            hgl.PixelStorei(LNV_GL_PACK_SKIP_PIXELS, 1);
+
+            memset(&td, 0, sizeof(td));
+            td.size = (uint32_t)sizeof(td);
+            td.width = 2u; td.height = 2u; td.mip_levels = 1u; td.array_layers = 2u; td.sample_count = 1u;
+            td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY;
+            td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+            td.usage = LNV_GPU_TEXTURE_COPY_SRC | LNV_GPU_TEXTURE_COPY_DST;
+            memset(arr_init, 0, sizeof(arr_init));
+            arr_init[0].data = arr_l0; arr_init[0].row_pitch = 8u;
+            arr_init[1].data = arr_l1; arr_init[1].row_pitch = 8u;
+            LNV_REQUIRE(lnv_gpu_texture_create(edev, &td, arr_init, &t_arr) == LNV_OK);
+
+            td.width = 4u; td.height = 4u; td.array_layers = 1u;
+            td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+            td.format = LNV_GPU_FORMAT_R8_UNORM;
+            memset(&r8_init, 0, sizeof(r8_init));
+            r8_init.data = r8_px; r8_init.row_pitch = 4u;
+            LNV_REQUIRE(lnv_gpu_texture_create(edev, &td, &r8_init, &t_r8) == LNV_OK);
+
+            memset(&bd, 0, sizeof(bd));
+            bd.size = (uint32_t)sizeof(bd);
+            bd.byte_size = sizeof(rb_r8);
+            bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_READBACK;
+            LNV_REQUIRE(lnv_gpu_buffer_create(edev, &bd, NULL, &rb) == LNV_OK);
+
+            LNV_REQUIRE(lnv_gpu_begin_frame(edev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_gpu_acquire_command_buffer(edev, &cmd) == LNV_OK);
+            memset(&reg, 0, sizeof(reg));
+            reg.width = 2u; reg.height = 2u; reg.layer = 1u;
+            lnv_gpu_cmd_copy_texture_to_buffer(cmd, t_arr, &reg, rb, 0u, 256u);
+            memset(&reg, 0, sizeof(reg));
+            reg.width = 4u; reg.height = 4u;
+            lnv_gpu_cmd_copy_texture_to_buffer(cmd, t_r8, &reg, rb, 512u, 256u);
+            LNV_CHECK_OK(lnv_gpu_submit(edev, cmd));
+            LNV_CHECK_OK(lnv_gpu_end_frame(edev));
+            LNV_CHECK_OK(lnv_gpu_wait_idle(edev));
+
+            memset(rb_r8, 0, sizeof(rb_r8));
+            LNV_REQUIRE(lnv_gpu_buffer_read(edev, rb, 0u, rb_r8, sizeof(rb_r8)) == LNV_OK);
+            LNV_CHECK(memcmp(rb_r8, arr_l1, 8u) == 0);
+            LNV_CHECK(memcmp(rb_r8 + 256u, arr_l1 + 8u, 8u) == 0);
+            LNV_CHECK(memcmp(rb_r8 + 512u, r8_px, 4u) == 0);
+            LNV_CHECK(memcmp(rb_r8 + 768u, r8_px + 4u, 4u) == 0);
+
+            hgl.GetIntegerv(LNV_GL_UNPACK_SKIP_IMAGES, &got_skip_img);
+            hgl.GetIntegerv(LNV_GL_UNPACK_IMAGE_HEIGHT, &got_img_h);
+            hgl.GetIntegerv(LNV_GL_PACK_SKIP_ROWS, &got_pack_sr);
+            hgl.GetIntegerv(LNV_GL_PACK_SKIP_PIXELS, &got_pack_sp);
+            LNV_CHECK_EQ_INT(got_skip_img, 1);
+            LNV_CHECK_EQ_INT(got_img_h, 8);
+            LNV_CHECK_EQ_INT(got_pack_sr, 1);
+            LNV_CHECK_EQ_INT(got_pack_sp, 1);
+
+            lnv_gpu_buffer_destroy(edev, rb);
+            lnv_gpu_texture_destroy(edev, t_r8);
+            lnv_gpu_texture_destroy(edev, t_arr);
+            lnv_gpu_device_destroy(edev);
+            hctx->destroy(hctx);
+        }
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ectx), 0u);
+        lnv_context_destroy(ectx);
+    }
+
+    /* 40#15: self-created device whose plat_ctx->make_current fails marks is_lost once (<= 1 ERROR). */
+    {
+        ProbeLogCap_ cap;
+        LnvLogSink sink;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *lctx = NULL;
+        LnvGpuDevice *ldev = NULL;
+        LnvGpuBuffer bufs[6];
+        uint32_t i;
+        memset(&cap, 0, sizeof(cap));
+        memset(&sink, 0, sizeof(sink));
+        sink.size = (uint32_t)sizeof(sink);
+        sink.min_level = LNV_LOG_ERROR;
+        sink.write = probe_log_write_;
+        sink.user = &cap;
+        cd.log = &sink;
+        LNV_REQUIRE(lnv_context_create(&cd, &lctx) == LNV_OK);
+        if (lnv_gpu_device_create(lctx, &dd, &ldev) == LNV_OK) {
+            memset(&bd, 0, sizeof(bd));
+            bd.size = (uint32_t)sizeof(bd);
+            bd.byte_size = 64u;
+            bd.usage = LNV_GPU_BUFFER_COPY_DST;
+            for (i = 0u; i < 6u; ++i) {
+                bufs[i].id = 0u;
+                LNV_REQUIRE(lnv_gpu_buffer_create(ldev, &bd, NULL, &bufs[i]) == LNV_OK);
+            }
+            lnv_gles3_set_plat_make_current_fail_for_test_(ldev);
+            LNV_CHECK_OK(lnv_gpu_device_lost(ldev));
+            LNV_CHECK(cap.error_count <= 1u);
+            /* PR #375 review #1: non-embedded device must clear is_lost on recover and recreate resources. */
+            LNV_CHECK_OK(lnv_gpu_device_recover(ldev));
+            {
+                LnvGpuBuffer after_rec = {0u};
+                LNV_CHECK_OK(lnv_gpu_buffer_create(ldev, &bd, NULL, &after_rec));
+                if (after_rec.id != 0u) lnv_gpu_buffer_destroy(ldev, after_rec);
+            }
+            for (i = 0u; i < 6u; ++i) lnv_gpu_buffer_destroy(ldev, bufs[i]);
+            lnv_gpu_device_destroy(ldev);
+        }
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(lctx), 0u);
+        lnv_context_destroy(lctx);
+    }
+}
+
 LNV_TEST_SUITE(gpu_gles3) = {
     {"gpu.gles3.loader_version_and_limit_rejection", test_gles3_loader_rejection},
     {"gpu.gles3.device_and_caps", test_gles3_device_and_caps},
@@ -3790,6 +4950,9 @@ LNV_TEST_SUITE(gpu_gles3) = {
     {"gpu.gles3.state_cache_and_invalidate_fb", test_gles3_state_cache_and_invalidate_fb},
     {"gpu.gles3.state_cache_active_texture_on_hit", test_gles3_state_cache_active_texture_on_hit},
     {"gpu.gles3.embedded_cache_invalidation_and_disable_switch", test_gles3_embedded_cache_invalidation_and_disable_switch},
+    {"gpu.gles3.embed_validation_and_lost_zero_gl", test_gles3_embed_validation_and_lost_zero_gl},
+    {"gpu.gles3.embed_host_state_and_fbo_render", test_gles3_embed_host_state_and_fbo_render},
+    {"gpu.gles3.b4_pitch_depth_srgb_pixel_store_and_lost_log", test_gles3_b4_pitch_depth_srgb_pixel_store_and_lost_log},
     {"gpu.gles3.android_auto_policy", test_gles3_android_auto_policy},
     {"gpu.gles3.desktop_auto_fallback_order", test_gles3_desktop_auto_fallback_order},
     {"gpu.gles3.auto_probe_quiet_vs_error", test_gpu_auto_probe_quiet_vs_error},
@@ -3803,6 +4966,7 @@ LNV_TEST_SUITE(gpu_gles3) = {
     {"gpu.gles3.glx_xerr_forwarding", test_gles3_glx_xerr_forwarding},
     {"gpu.gles3.swapchain_wayland_mismatch", test_gles3_swapchain_wayland_mismatch},
     {"gpu.gles3.swapchain_wayland_compatible_surface", test_gles3_swapchain_wayland_compatible_surface},
+    {"gpu.gles3.swapchain_x11_software_with_wayland_env", test_gles3_swapchain_x11_software_with_wayland_env},
 #endif
 };
 LNV_TEST_SUITE_COUNT(gpu_gles3);

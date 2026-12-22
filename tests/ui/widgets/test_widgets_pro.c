@@ -10,6 +10,7 @@
 #include "widgets/widget_text_edit_common.h"
 
 #include <float.h>
+#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -782,11 +783,12 @@ static void test_pro_rich_text_spans_links_selection_and_a11y(void)
 
     LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt, spans, 5u));
 
-    /* get_plain_text buffer sizing & copy. */
+    /* get_plain_text truncated copy contract (codepoint boundary, NUL-terminated). */
     LNV_CHECK(lnv_rich_text_get_plain_text(f.ui, rt, NULL, 0u, &out_len) == LNV_ERR_LIMIT_EXCEEDED);
-    LNV_CHECK(out_len == expected_len);
+    LNV_CHECK(out_len == 0u);
     LNV_CHECK(lnv_rich_text_get_plain_text(f.ui, rt, buf, 4u, &out_len) == LNV_ERR_LIMIT_EXCEEDED);
-    LNV_CHECK(out_len == expected_len);
+    LNV_CHECK(out_len == 3u);
+    LNV_CHECK(strncmp(buf, expected_plain, 3u) == 0 && buf[3] == '\0');
     LNV_CHECK_OK(lnv_rich_text_get_plain_text(f.ui, rt, buf, sizeof(buf), &out_len));
     LNV_CHECK(out_len == expected_len);
     LNV_CHECK(strcmp(buf, expected_plain) == 0);
@@ -909,7 +911,7 @@ static void test_pro_rich_text_spans_links_selection_and_a11y(void)
         LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt_many, many, LNV_RICH_TEXT_MAX_SPANS));
         rt_step_(f.ui, ts + 16 * LNV_NS_PER_MS);
         LNV_CHECK(lnv_rich_text_get_plain_text(f.ui, rt_many, NULL, 0u, &out_len) == LNV_ERR_LIMIT_EXCEEDED);
-        LNV_CHECK(out_len == LNV_RICH_TEXT_MAX_SPANS);
+        LNV_CHECK(out_len == 0u);
         free(many);
     }
 
@@ -1781,9 +1783,10 @@ static void test_pro_dock_space_lifecycle_splits_and_atomic_failure(void)
         LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
         LNV_CHECK_EQ_U64(cnt, 1u);
 
-        /* Short buffer -> LIMIT_EXCEEDED with exact required length (excluding NUL). */
+        /* Short buffer -> truncated NUL-terminated copy + LIMIT_EXCEEDED with actual copied bytes. */
         LNV_CHECK_EQ_INT(lnv_dock_space_active_panel(f.ui, dock, buf, 4u, &out_len), LNV_ERR_LIMIT_EXCEEDED);
-        LNV_CHECK_EQ_U64(out_len, 11u);
+        LNV_CHECK_EQ_U64(out_len, 3u);
+        LNV_CHECK(strcmp(buf, "mai") == 0);
         LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), &out_len));
         LNV_CHECK_EQ_U64(out_len, 11u);
         LNV_CHECK(strcmp(buf, "main_editor") == 0);
@@ -6324,7 +6327,11 @@ static void test_pro_prE_toast_close_reentrancy_and_eviction(void)
         fi.width = 400.0f;
         fi.height = 300.0f;
         fi.content_scale = 1.0f;
-        fi.time_ns = lnv_time_now_ns() + 500000000LL;
+        fi.time_ns = lnv_time_now_ns();
+        LNV_CHECK_OK(lnv_ui_begin_frame(f.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(f.ui));
+        /* Virtual clock starts on first frame after push (43#10); advance past 1ms duration. */
+        fi.time_ns += 500000000LL;
         LNV_CHECK_OK(lnv_ui_begin_frame(f.ui, &fi));
         LNV_CHECK_OK(lnv_ui_update(f.ui));
         LNV_CHECK_EQ_U64(tc.fires, 1u);
@@ -7693,12 +7700,15 @@ static void test_pro_toast_e2e_keyboard(void)
     LNV_CHECK(log.events[1] == LNV_UI_EVENT_CLOSE && log.reasons[1] == 3u && log.ids[1] == id4);
     LNV_CHECK_OK(lnv_toast_host_dismiss(f.ui, toast, id5));
 
-    /* Timeout -> reason 0. */
+    /* Timeout -> reason 0 (virtual clock starts on first frame after push, 43#10). */
     log.count = 0u;
     d.duration_ms = 1u;
     LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &id1));
-    lnv_sleep_ns(20LL * LNV_NS_PER_MS);
-    pro_step_frame_(f.ui, 600.0f, 400.0f, lnv_time_now_ns() + 500000000LL);
+    {
+        int64_t t0 = lnv_time_now_ns();
+        pro_step_frame_(f.ui, 600.0f, 400.0f, t0);
+        pro_step_frame_(f.ui, 600.0f, 400.0f, t0 + 500000000LL);
+    }
     LNV_CHECK(log.count == 1u && log.events[0] == LNV_UI_EVENT_CLOSE &&
               log.reasons[0] == 0u && log.ids[0] == id1);
 
@@ -7737,7 +7747,7 @@ static void test_pro_toast_e2e_mouse(void)
     LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &id1));
 
     /* Placement moves internal buttons across topRight / bottomCenter / RTL topLeft. */
-    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_PLACEMENT, 0u)); /* topRight */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_PLACEMENT, LNV_PROP_PLACEMENT_TOP_RIGHT)); /* topRight */
     pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
     {
         const LnvUiNode_ *tn = lnv_ui_get_node_(f.ui, toast);
@@ -7748,7 +7758,7 @@ static void test_pro_toast_e2e_mouse(void)
         close_r_tr = ct_abs_bounds_(f.ui, b1->self_handle);
     }
 
-    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_PLACEMENT, 3u)); /* bottomCenter */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_PLACEMENT, LNV_PROP_PLACEMENT_BOTTOM_CENTER)); /* bottomCenter */
     pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
     {
         const LnvUiNode_ *tn = lnv_ui_get_node_(f.ui, toast);
@@ -7760,8 +7770,8 @@ static void test_pro_toast_e2e_mouse(void)
         LNV_CHECK(close_r_bc.x < close_r_tr.x - 50.0f);
     }
 
-    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_PLACEMENT, 0u));
-    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_DIRECTION, 2u)); /* RTL mirrors to topLeft */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_PLACEMENT, LNV_PROP_PLACEMENT_TOP_RIGHT));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_DIRECTION, LNV_TEXT_DIRECTION_RTL)); /* RTL mirrors to topLeft */
     pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
     {
         const LnvUiNode_ *tn = lnv_ui_get_node_(f.ui, toast);
@@ -10698,6 +10708,1436 @@ static void test_pro_divider_pixel_snap_fractional_dpi(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_pro_text_area_get_text_buf_cap_zero(void)
+{
+    ProFx_ f;
+    LnvNode ta = {0};
+    size_t written = 0u, total = 0u;
+    char small[4];
+    char ubuf[6]; /* 5 usable bytes; "a\xE4\xB8\xADz" (1+3+1) vs "a\xE4\xB8\xAD\xE6\x96\x87" (1+3+3=7) */
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, ta) == LNV_OK);
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "hello", 5u));
+    LNV_CHECK_OK(lnv_text_area_byte_length(f.ui, ta, &total));
+    LNV_CHECK_EQ_U64(total, 5u);
+    LNV_CHECK_EQ_INT(lnv_text_area_get_text(f.ui, ta, 0u, NULL, 0u, &written), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(written, 0u);
+    LNV_CHECK_EQ_INT(lnv_text_area_get_text(f.ui, ta, 0u, small, sizeof(small), &written), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(written, 3u);
+    LNV_CHECK(strcmp(small, "hel") == 0);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, written, small, sizeof(small), &written));
+    LNV_CHECK_EQ_U64(written, 2u);
+    LNV_CHECK(strcmp(small, "lo") == 0);
+    /* UTF-8 codepoint boundary truncation: "a中文" = 1+3+3 bytes, buf_cap=6 -> 5 bytes max -> "a中" (4 B). */
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "a\xE4\xB8\xAD\xE6\x96\x87", 7u));
+    LNV_CHECK_EQ_INT(lnv_text_area_get_text(f.ui, ta, 0u, ubuf, sizeof(ubuf), &written), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(written, 4u);
+    LNV_CHECK(strcmp(ubuf, "a\xE4\xB8\xAD") == 0);
+    pro_fx_destroy_(&f);
+}
+
+typedef struct EvArgsCap_ {
+    uint32_t sel_calls;
+    bool sel_had_args;
+    uint32_t sel_primary;
+    uint32_t sel_count;
+    uint32_t act_calls;
+    bool act_had_args;
+    uint32_t act_index;
+    uint64_t act_key;
+} EvArgsCap_;
+
+static void ev_cap_sel_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    EvArgsCap_ *c = (EvArgsCap_ *)user;
+    LNV_UNUSED(ui);
+    c->sel_calls++;
+    c->sel_had_args = (ev != NULL && ev->args != NULL);
+    if (c->sel_had_args) {
+        const LnvListSelectionEventArgs *a = (const LnvListSelectionEventArgs *)ev->args;
+        c->sel_primary = a->primary_index;
+        c->sel_count = a->selected_count;
+    }
+}
+
+static void ev_cap_act_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    EvArgsCap_ *c = (EvArgsCap_ *)user;
+    LNV_UNUSED(ui);
+    c->act_calls++;
+    c->act_had_args = (ev != NULL && ev->args != NULL);
+    if (c->act_had_args) {
+        const LnvListItemEventArgs *a = (const LnvListItemEventArgs *)ev->args;
+        c->act_index = a->index;
+        c->act_key = a->key;
+    }
+}
+
+static void test_pro_table_and_tree_event_args(void)
+{
+    ProFx_ f;
+    LnvNode tbl = {0}, tv = {0};
+    LnvTableColumnDesc col = lnv_table_column_desc_default();
+    uint32_t keys[3] = {101u, 202u, 303u};
+    Pr3ListModel_ lm;
+    Pr3TreeModel_ tm;
+    EvArgsCap_ tc, vc;
+    int64_t ts = 10000;
+
+    memset(&lm, 0, sizeof(lm));
+    lm.base.vtbl = &g_pr3_lm_vtbl_;
+    lm.count = 3u;
+    lm.keys = keys;
+    memset(&tm, 0, sizeof(tm));
+    tm.base.vtbl = &g_pr3_tm_vtbl_;
+    tm.root_count = 3u;
+    memset(&tc, 0, sizeof(tc));
+    memset(&vc, 0, sizeof(vc));
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+
+    /* TableView: onSelectionChange + onItemActivate must carry non-NULL args. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TABLE_VIEW, &tbl) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, tbl) == LNV_OK);
+    col.column_id = 1u;
+    col.title_utf8 = "Name";
+    col.width_dip = 160.0f;
+    LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, tbl, &col, 1u));
+    LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tbl, &lm.base));
+    LNV_CHECK_OK(lnv_node_on(f.ui, tbl, LNV_UI_EVENT_SELECTION_CHANGE, 0u, ev_cap_sel_, &tc, NULL));
+    LNV_CHECK_OK(lnv_node_on(f.ui, tbl, LNV_UI_EVENT_ITEM_ACTIVATE, 0u, ev_cap_act_, &tc, NULL));
+    LNV_CHECK_OK(lnv_table_view_set_selected_row(f.ui, tbl, 1u, true));
+    LNV_CHECK_EQ_U64(tc.sel_calls, 1u);
+    LNV_CHECK(tc.sel_had_args);
+    LNV_CHECK_EQ_U64(tc.sel_primary, 1u);
+    LNV_CHECK_EQ_U64(tc.sel_count, 1u);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tbl, LNV_FOCUS_PROGRAM));
+    ct_push_key_(f.ui, LNV_KEY_RETURN, 0u, ++ts);
+    LNV_CHECK_OK(lnv_ui_update(f.ui));
+    LNV_CHECK_EQ_U64(tc.act_calls, 1u);
+    LNV_CHECK(tc.act_had_args);
+    LNV_CHECK_EQ_U64(tc.act_index, 1u);
+    LNV_CHECK_EQ_U64(tc.act_key, 202ull);
+    LNV_CHECK_OK(lnv_table_view_set_selected_row(f.ui, tbl, LNV_LIST_NO_INDEX, true));
+    LNV_CHECK_EQ_U64(tc.sel_calls, 2u);
+    LNV_CHECK(tc.sel_had_args);
+    LNV_CHECK_EQ_U64(tc.sel_primary, LNV_LIST_NO_INDEX);
+    LNV_CHECK_EQ_U64(tc.sel_count, 0u);
+
+    /* TreeView: index/primary_index is flattened visible row; key is node_id. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TREE_VIEW, &tv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, tv) == LNV_OK);
+    LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, &tm.base));
+    LNV_CHECK_OK(lnv_node_on(f.ui, tv, LNV_UI_EVENT_SELECTION_CHANGE, 0u, ev_cap_sel_, &vc, NULL));
+    LNV_CHECK_OK(lnv_node_on(f.ui, tv, LNV_UI_EVENT_ITEM_ACTIVATE, 0u, ev_cap_act_, &vc, NULL));
+    LNV_CHECK_OK(lnv_tree_view_select_node(f.ui, tv, 2ull, true));
+    LNV_CHECK_EQ_U64(vc.sel_calls, 1u);
+    LNV_CHECK(vc.sel_had_args);
+    LNV_CHECK_EQ_U64(vc.sel_primary, 1u);
+    LNV_CHECK_EQ_U64(vc.sel_count, 1u);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tv, LNV_FOCUS_PROGRAM));
+    ct_push_key_(f.ui, LNV_KEY_RETURN, 0u, ++ts);
+    LNV_CHECK_OK(lnv_ui_update(f.ui));
+    LNV_CHECK_EQ_U64(vc.act_calls, 1u);
+    LNV_CHECK(vc.act_had_args);
+    LNV_CHECK_EQ_U64(vc.act_index, 1u);
+    LNV_CHECK_EQ_U64(vc.act_key, 2ull);
+    LNV_CHECK_OK(lnv_tree_view_select_node(f.ui, tv, 0ull, true));
+    LNV_CHECK_EQ_U64(vc.sel_calls, 2u);
+    LNV_CHECK(vc.sel_had_args);
+    LNV_CHECK_EQ_U64(vc.sel_primary, LNV_LIST_NO_INDEX);
+    LNV_CHECK_EQ_U64(vc.sel_count, 0u);
+
+    pro_fx_destroy_(&f);
+}
+
+/* ==== Batch 4 PR 1 Regression Tests (43#1,#2,#4,#5,#6,#9,#10,#13,#16,#18,#19) ================= */
+
+typedef struct B4TfOverrideCtx_ {
+    LnvNode tf;
+    bool    armed;
+} B4TfOverrideCtx_;
+
+static void b4_tf_change_override_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    B4TfOverrideCtx_ *ctx = (B4TfOverrideCtx_ *)user;
+    LNV_UNUSED(ev);
+    if (ctx->armed) {
+        (void)lnv_node_set_string(ui, ctx->tf, LNV_PROP_TEXT, "x");
+    }
+}
+
+static void test_b4_w1_text_field_undo_reentry_and_maxlen(void)
+{
+    ProFx_ f;
+    LnvNode tf = {0};
+    B4TfOverrideCtx_ octx;
+    LnvEvent ev;
+    LnvValue v;
+    const char *tx;
+
+    /* 43#1: CHANGE handler overriding TEXT during Ctrl+Z clears undo stack; undo_pos must not wrap. */
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tf));
+    octx.tf = tf;
+    octx.armed = false;
+    LNV_CHECK_OK(lnv_node_on(f.ui, tf, LNV_UI_EVENT_CHANGE, 0u, b4_tf_change_override_, &octx, NULL));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 1000000LL);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_PROGRAM));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.u.text.text = "a";
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 2000000LL);
+    /* Break coalescing by moving cursor and typing a second character (ds_push_key_ advances +2ms). */
+    ds_push_key_(f.ui, LNV_KEY_LEFT, 0u, 3000000LL);
+    ds_push_key_(f.ui, LNV_KEY_RIGHT, 0u, 6000000LL);
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.u.text.text = "b";
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 10000000LL);
+    /* Now arm override so Ctrl+Z clears the undo stack mid-undo. */
+    octx.armed = true;
+    ds_push_key_(f.ui, (LnvKey)'z', LNV_MOD_PRIMARY, 11000000LL);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 15000000LL);
+    tx = lnv_node_get_string(f.ui, tf, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(tx != NULL && strcmp(tx, "x") == 0);
+    /* Second Ctrl+Z must be a safe no-op (previously read undo[UINT32_MAX - 1]). */
+    ds_push_key_(f.ui, (LnvKey)'z', LNV_MOD_PRIMARY, 16000000LL);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 20000000LL);
+    tx = lnv_node_get_string(f.ui, tf, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(tx != NULL && strcmp(tx, "x") == 0);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+
+    /* 43#16: maxLength clamping during undo must not cause redo to over-delete. */
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tf));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "abcdefXYZ"));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 1000000LL);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_PROGRAM));
+    /* Select all -> wait, use direct keys: Home, Right x3, Shift+Right x3, BackSpace. */
+    ds_push_key_(f.ui, LNV_KEY_HOME, 0u, 2000000LL);
+    for (int i = 0; i < 3; ++i) ds_push_key_(f.ui, LNV_KEY_RIGHT, 0u, 3000000LL + i * 1000000LL);
+    for (int i = 0; i < 3; ++i) ds_push_key_(f.ui, LNV_KEY_RIGHT, LNV_MOD_SHIFT, 6000000LL + i * 1000000LL);
+    ds_push_key_(f.ui, LNV_KEY_BACKSPACE, 0u, 9000000LL);
+    LNV_CHECK_OK(lnv_node_get(f.ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 6u && memcmp(v.u.str.ptr, "abcXYZ", 6u) == 0);
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, tf, LNV_PROP_MAX_LENGTH, 7));
+    ds_push_key_(f.ui, (LnvKey)'z', LNV_MOD_PRIMARY, 10000000LL);
+    LNV_CHECK_OK(lnv_node_get(f.ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 7u && memcmp(v.u.str.ptr, "abcdXYZ", 7u) == 0);
+    ds_push_key_(f.ui, (LnvKey)'y', LNV_MOD_PRIMARY, 11000000LL);
+    LNV_CHECK_OK(lnv_node_get(f.ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 6u && memcmp(v.u.str.ptr, "abcXYZ", 6u) == 0);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+typedef struct B4PgSrc_ {
+    LnvPropertySource base;
+    LnvUi            *ui;
+    LnvNode           pg;
+    bool             *refreshed_ptr;
+    int32_t           val;
+} B4PgSrc_;
+
+static uint32_t b4pg_count_(const LnvPropertySource *s) { LNV_UNUSED(s); return 1u; }
+static LnvResult b4pg_entry_(const LnvPropertySource *s, uint32_t idx, LnvPropertyEntry *out)
+{
+    LNV_UNUSED(s);
+    if (idx != 0u) return LNV_ERR_NOT_FOUND;
+    *out = lnv_property_entry_default();
+    out->id = 1u;
+    out->group_utf8 = "G";
+    out->name_utf8 = "Count";
+    out->type = LNV_VALUE_INT32;
+    return LNV_OK;
+}
+static LnvResult b4pg_get_(const LnvPropertySource *s, uint32_t id, LnvValue *out)
+{
+    const B4PgSrc_ *p = (const B4PgSrc_ *)s;
+    LNV_UNUSED(id);
+    if (p->refreshed_ptr != NULL && !*p->refreshed_ptr) {
+        *p->refreshed_ptr = true;
+        (void)lnv_property_grid_refresh(p->ui, p->pg);
+    }
+    memset(out, 0, sizeof(*out));
+    out->type = LNV_VALUE_INT32;
+    out->u.i = p->val;
+    return LNV_OK;
+}
+static LnvResult b4pg_set_(LnvPropertySource *s, uint32_t id, const LnvValue *v)
+{
+    B4PgSrc_ *p = (B4PgSrc_ *)s;
+    LNV_UNUSED(id);
+    if (v->type == LNV_VALUE_INT32) p->val = v->u.i;
+    return LNV_OK;
+}
+
+typedef struct B4PgToggleSrc_ {
+    LnvPropertySource base;
+    LnvUi            *ui;
+    LnvNode           pg;
+    bool              in_draw;
+    bool             *toggled_ptr;
+    bool             *stale_row_hit_ptr;
+} B4PgToggleSrc_;
+
+static uint32_t b4pg_tog_count_(const LnvPropertySource *s) { LNV_UNUSED(s); return 38u; }
+static LnvResult b4pg_tog_entry_(const LnvPropertySource *s, uint32_t idx, LnvPropertyEntry *out)
+{
+    LNV_UNUSED(s);
+    if (idx >= 38u) return LNV_ERR_NOT_FOUND;
+    *out = lnv_property_entry_default();
+    out->id = idx + 1u;
+    out->group_utf8 = (idx == 0u) ? "A" : "B";
+    out->name_utf8 = (idx == 0u) ? "First" : "ItemB";
+    out->type = LNV_VALUE_INT32;
+    return LNV_OK;
+}
+static LnvResult b4pg_tog_get_(const LnvPropertySource *s, uint32_t id, LnvValue *out)
+{
+    const B4PgToggleSrc_ *p = (const B4PgToggleSrc_ *)s;
+    if (p->in_draw) {
+        if (id == 1u && p->toggled_ptr != NULL && !*p->toggled_ptr) {
+            *p->toggled_ptr = true;
+            (void)lnv_property_grid_toggle_group(p->ui, p->pg, "B");
+        } else if (id > 1u && p->toggled_ptr != NULL && *p->toggled_ptr && p->stale_row_hit_ptr != NULL) {
+            *p->stale_row_hit_ptr = true;
+        }
+    }
+    memset(out, 0, sizeof(*out));
+    out->type = LNV_VALUE_INT32;
+    out->u.i = (int32_t)id;
+    return LNV_OK;
+}
+static LnvResult b4pg_tog_set_(LnvPropertySource *s, uint32_t id, const LnvValue *v)
+{ LNV_UNUSED(s); LNV_UNUSED(id); LNV_UNUSED(v); return LNV_OK; }
+
+static void b4_wheel_seen_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    uint32_t *cnt = (uint32_t *)user;
+    LNV_UNUSED(ui); LNV_UNUSED(ev);
+    (*cnt)++;
+}
+
+static void test_b4_w2_property_grid_reflection_and_get_value_refresh(void)
+{
+    static const LnvPropertySourceVtbl k_vtbl = {
+        (uint32_t)sizeof(LnvPropertySourceVtbl), b4pg_count_, b4pg_entry_, b4pg_get_, b4pg_set_
+    };
+    static const LnvPropertySourceVtbl k_tog_vtbl = {
+        (uint32_t)sizeof(LnvPropertySourceVtbl), b4pg_tog_count_, b4pg_tog_entry_, b4pg_tog_get_, b4pg_tog_set_
+    };
+    ProFx_ f;
+    LnvNode btn = {0};
+    LnvPropertySource *ref = NULL;
+    uint32_t cnt = 0u, i;
+    bool found_text = false;
+    B4PgSrc_ ps;
+
+    /* 43#2: reflected Button TEXT must NOT be marked read_only. */
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_property_source_from_ui_node(f.ui, btn, &ref));
+    cnt = ref->vtbl->count(ref);
+    for (i = 0u; i < cnt; ++i) {
+        LnvPropertyEntry e;
+        LNV_CHECK_OK(ref->vtbl->describe(ref, i, &e));
+        if (e.id == LNV_PROP_TEXT) {
+            LnvValue v;
+            found_text = true;
+            LNV_CHECK(!e.read_only);
+            memset(&v, 0, sizeof(v));
+            v.type = LNV_VALUE_STRING;
+            v.u.str.ptr = "Edited";
+            v.u.str.len = 6u;
+            LNV_CHECK_OK(ref->vtbl->set_value(ref, e.id, &v));
+        }
+    }
+    LNV_CHECK(found_text);
+    lnv_property_source_destroy(ref);
+
+    /* 43#6: get_value calling lnv_property_grid_refresh during measure/draw must not UAF. */
+    {
+        LnvContext *gctx = NULL;
+        LnvGpuDevice *dev = NULL;
+        LnvRender2D *r2d = NULL;
+        LnvTextEngine *te = NULL;
+        LnvUi *gui = NULL;
+        LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+        LnvUiDesc ud = lnv_ui_desc_default();
+        LnvGpuTextureDesc td;
+        LnvGpuTexture tex = {0u};
+        LnvRender2DTarget rt;
+        LnvCanvas *canvas = NULL;
+        LnvNode gpg = {0u};
+        LNV_REQUIRE(lnv_context_create(NULL, &gctx) == LNV_OK);
+        gdd.backend = LNV_GPU_BACKEND_AUTO;
+#if !defined(__APPLE__) && !defined(__ANDROID__)
+        gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+        if (lnv_gpu_device_create(gctx, &gdd, &dev) != LNV_OK) {
+            gdd.flags = 0u;
+            if (lnv_gpu_device_create(gctx, &gdd, &dev) != LNV_OK) {
+                fprintf(stderr, "[skip] ui.pro.b4_w2 PropertyGrid draw test: no GPU device available\n");
+                lnv_context_destroy(gctx);
+                pro_fx_destroy_(&f);
+                return;
+            }
+        }
+        LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+        LNV_REQUIRE(lnv_text_engine_create(gctx, NULL, &te) == LNV_OK);
+        ud.render2d = r2d;
+        ud.text = te;
+        LNV_REQUIRE(lnv_ui_create(gctx, &ud, &gui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                        gui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(gui, LNV_WIDGET_PROPERTY_GRID, &gpg) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(gui, lnv_ui_root(gui), gpg));
+        LNV_CHECK_OK(lnv_node_set_length(gui, gpg, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(gui, gpg, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
+        bool refreshed = false;
+        memset(&ps, 0, sizeof(ps));
+        ps.base.vtbl = &k_vtbl;
+        ps.ui = gui;
+        ps.pg = gpg;
+        ps.refreshed_ptr = &refreshed;
+        ps.val = 42;
+        LNV_CHECK_OK(lnv_property_grid_set_source(gui, gpg, &ps.base));
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.width = 320u;
+        td.height = 220u;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+        pro_step_frame_(gui, 320.0f, 220.0f, 1000000LL);
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        memset(&rt, 0, sizeof(rt));
+        rt.size = (uint32_t)sizeof(rt);
+        rt.texture = tex;
+        rt.load = LNV_GPU_LOAD_CLEAR;
+        rt.content_scale = 1.0f;
+        rt.time_ns = 1000000LL;
+        LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_draw(gui, canvas));
+        LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+        LNV_CHECK(refreshed);
+        LNV_CHECK_OK(lnv_property_grid_set_source(gui, gpg, NULL));
+        /* PR #374 #6: get_value calling toggle_group shrinks rows without bumping reload_gen. */
+        {
+            B4PgToggleSrc_ ts;
+            bool toggled = false;
+            bool stale_row_hit = false;
+            memset(&ts, 0, sizeof(ts));
+            ts.base.vtbl = &k_tog_vtbl;
+            ts.ui = gui;
+            ts.pg = gpg;
+            ts.toggled_ptr = &toggled;
+            ts.stale_row_hit_ptr = &stale_row_hit;
+            LNV_CHECK_OK(lnv_node_set_length(gui, gpg, LNV_PROP_HEIGHT, lnv_length_dp(1200.0f)));
+            LNV_CHECK_OK(lnv_node_set_float(gui, gpg, LNV_PROP_NAME_COLUMN_RATIO, 0.42f));
+            LNV_CHECK_OK(lnv_property_grid_set_source(gui, gpg, &ts.base));
+            pro_step_frame_(gui, 320.0f, 1220.0f, 2000000LL);
+            ts.in_draw = true;
+            LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+            rt.time_ns = 2000000LL;
+            LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
+            LNV_CHECK_OK(lnv_ui_draw(gui, canvas));
+            LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+            LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+            LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+            LNV_CHECK(toggled);
+            LNV_CHECK(!stale_row_hit);
+            LNV_CHECK_OK(lnv_property_grid_set_source(gui, gpg, NULL));
+        }
+        lnv_gpu_texture_destroy(dev, tex);
+        lnv_ui_destroy(gui);
+        lnv_text_engine_destroy(te);
+        lnv_render2d_destroy(r2d);
+        lnv_gpu_device_destroy(dev);
+        lnv_context_destroy(gctx);
+    }
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_b4_w4_text_area_preedit_home_end_and_sem(void)
+{
+    ProFx_ f;
+    LnvNode ta = {0}, tf = {0}, rt = {0};
+    LnvEvent ev;
+    LnvTextRange sel = {0u, 0u};
+    size_t len = 0u;
+    LnvSemanticInfo si;
+    LnvRect rects[8];
+    uint32_t total = 0u, us = 0u, ue = 0u, boff = 0u;
+    char pre[81];
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, true));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, ta));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, ta, LNV_PROP_WORD_WRAP, true));
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "abcd", 4u));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 1000000LL);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, ta, LNV_FOCUS_PROGRAM));
+
+    /* 43#4: 80B preedit + word wrap + End/Shift+Home/Ctrl+C must keep caret <= len. */
+    memset(pre, 'p', 80u);
+    pre[80u] = '\0';
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_EDITING;
+    ev.u.editing.text = pre;
+    ev.u.editing.cursor = 80;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 2000000LL);
+    ds_push_key_(f.ui, LNV_KEY_END, 0u, 3000000LL);
+    LNV_CHECK_OK(lnv_text_area_byte_length(f.ui, ta, &len));
+    LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &sel));
+    LNV_CHECK(sel.start_byte <= len && sel.end_byte <= len);
+    ds_push_key_(f.ui, LNV_KEY_HOME, LNV_MOD_SHIFT, 4000000LL);
+    ds_push_key_(f.ui, (LnvKey)'c', LNV_MOD_PRIMARY, 5000000LL);
+    LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &sel));
+    LNV_CHECK(sel.start_byte <= len && sel.end_byte <= len);
+
+    /* Clear preedit and test 43#18 TextArea sem_info selection. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_EDITING;
+    ev.u.editing.text = "";
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 10000000LL);
+    sel.start_byte = 1u; sel.end_byte = 3u;
+    LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, sel));
+    memset(&si, 0, sizeof(si));
+    si.size = (uint32_t)sizeof(si);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(ta), &si));
+    LNV_CHECK(si.has_text_selection);
+    LNV_CHECK_EQ_U64(si.text_sel_start, 1u);
+    LNV_CHECK_EQ_U64(si.text_sel_end, 3u);
+
+    /* 43#9: 5000-line doc semantic_text_rects shapes and iterates only visible rows (top & bottom). */
+    {
+        size_t big_len = 5000u * 6u;
+        char *big = (char *)malloc(big_len + 1u);
+        size_t i;
+        uint32_t s0, s1, it0, it1;
+        LNV_REQUIRE(big != NULL);
+        for (i = 0u; i < 5000u; ++i) memcpy(big + i * 6u, "hello\n", 6u);
+        big[big_len] = '\0';
+        LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, big, big_len));
+        free(big);
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 11000000LL);
+        s0 = lnv_text_area_shape_count_for_test_(f.ui, ta);
+        it0 = lnv_text_area_sem_rect_iters_for_test_(f.ui, ta);
+        LNV_CHECK_OK(lnv_ui_semantic_text_rects(f.ui, lnv_semantic_id_node(ta), 0u, (uint32_t)big_len,
+                                                rects, 8u, &total));
+        s1 = lnv_text_area_shape_count_for_test_(f.ui, ta);
+        it1 = lnv_text_area_sem_rect_iters_for_test_(f.ui, ta);
+        LNV_CHECK(total > 0u && total < 20u);
+        LNV_CHECK((s1 - s0) <= 20u);
+        LNV_CHECK((it1 - it0) > 0u && (it1 - it0) <= 20u);
+        /* Scroll to bottom via Ctrl+End and verify offscreen lines above viewport are NOT iterated/shaped. */
+        LNV_CHECK_OK(lnv_node_focus(f.ui, ta, LNV_FOCUS_PROGRAM));
+        ds_push_key_(f.ui, LNV_KEY_END, LNV_MOD_PRIMARY, 12000000LL);
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 16000000LL);
+        s0 = lnv_text_area_shape_count_for_test_(f.ui, ta);
+        it0 = lnv_text_area_sem_rect_iters_for_test_(f.ui, ta);
+        LNV_CHECK_OK(lnv_ui_semantic_text_rects(f.ui, lnv_semantic_id_node(ta), 0u, (uint32_t)big_len,
+                                                rects, 8u, &total));
+        s1 = lnv_text_area_shape_count_for_test_(f.ui, ta);
+        it1 = lnv_text_area_sem_rect_iters_for_test_(f.ui, ta);
+        LNV_CHECK(total > 0u && total < 20u);
+        LNV_CHECK((s1 - s0) <= 20u);
+        LNV_CHECK((it1 - it0) > 0u && (it1 - it0) <= 20u);
+    }
+
+    /* 43#18: TextField implements unit_range/rects/hit_test; RichText sub_id=0 exposes selection. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tf));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tf, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tf, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    /* Arrange with empty text so bounds are valid while st->text_cache.layout stays NULL. */
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 17000000LL);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "Hello World"));
+    /* PR #374 Part 2: hit_test before first measure (layout == NULL) must return nearest boundary (11). */
+    memset(&si, 0, sizeof(si));
+    si.size = (uint32_t)sizeof(si);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(tf), &si));
+    boff = 0u;
+    LNV_CHECK_OK(lnv_ui_semantic_text_hit_test(f.ui, lnv_semantic_id_node(tf),
+                                               lnv_vec2(si.bounds_dip.x + si.bounds_dip.w - 4.0f,
+                                                        si.bounds_dip.y + si.bounds_dip.h * 0.5f),
+                                               &boff));
+    LNV_CHECK_EQ_U64(boff, 11u);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 18000000LL);
+    LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(f.ui, lnv_semantic_id_node(tf), 0u, 2u, &us, &ue));
+    LNV_CHECK_EQ_U64(us, 0u);
+    LNV_CHECK_EQ_U64(ue, 11u);
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(f.ui, lnv_semantic_id_node(tf), 0u, 5u, rects, 8u, &total));
+    LNV_CHECK(total >= 1u);
+    LNV_CHECK(rects[0].w > 0.0f && rects[0].w < 100.0f);
+    /* Right of text in empty space must return nearest code-point boundary (11), not 0. */
+    LNV_CHECK_OK(lnv_ui_semantic_text_hit_test(f.ui, lnv_semantic_id_node(tf),
+                                               lnv_vec2(rects[0].x + 180.0f, rects[0].y + 2.0f), &boff));
+    LNV_CHECK_EQ_U64(boff, 11u);
+    /* PR #374 Part 2: hit_test during active IME preedit must also return nearest committed boundary (11). */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_PROGRAM));
+    ds_push_key_(f.ui, LNV_KEY_END, 0u, 18100000LL);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_EDITING;
+    ev.u.editing.text = "kana";
+    ev.u.editing.cursor = 4;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 21000000LL);
+    memset(&si, 0, sizeof(si));
+    si.size = (uint32_t)sizeof(si);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(tf), &si));
+    boff = 0u;
+    LNV_CHECK_OK(lnv_ui_semantic_text_hit_test(f.ui, lnv_semantic_id_node(tf),
+                                               lnv_vec2(si.bounds_dip.x + si.bounds_dip.w - 4.0f,
+                                                        si.bounds_dip.y + si.bounds_dip.h * 0.5f),
+                                               &boff));
+    LNV_CHECK_EQ_U64(boff, 11u);
+    ev.u.editing.text = "";
+    ev.u.editing.cursor = 0;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 22000000LL);
+    /* PR #374 #9: TextField semantic_text_rects heap fallback must report > 8 rects on nested bidi text. */
+    {
+        /* UAX #9 nesting levels 0..9: visual order interleaves a0,b1,a2,b3,... so selecting [0, end_of_a9)
+         * produces 10 disjoint visual selection rectangles from one contiguous logical range. */
+        const char *bidi =
+            "a"
+            "\xE2\x80\xAB\xD7\x90"
+            "\xE2\x80\xAA" "a"
+            "\xE2\x80\xAB\xD7\x90"
+            "\xE2\x80\xAA" "a"
+            "\xE2\x80\xAB\xD7\x90"
+            "\xE2\x80\xAA" "a"
+            "\xE2\x80\xAB\xD7\x90"
+            "\xE2\x80\xAA" "a"
+            "\xE2\x80\xAB\xD7\x90"
+            "m"
+            "\xD7\x91\xE2\x80\xAC"
+            "b\xE2\x80\xAC"
+            "\xD7\x91\xE2\x80\xAC"
+            "b\xE2\x80\xAC"
+            "\xD7\x91\xE2\x80\xAC"
+            "b\xE2\x80\xAC"
+            "\xD7\x91\xE2\x80\xAC"
+            "b\xE2\x80\xAC"
+            "\xD7\x91\xE2\x80\xAC"
+            "b";
+        const char *mid_ptr = strchr(bidi, 'm');
+        uint32_t sel_end = (uint32_t)(mid_ptr - bidi);
+        uint32_t bidi_total = 0u;
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tf, LNV_PROP_WIDTH, lnv_length_dp(380.0f)));
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, bidi));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 23000000LL);
+        LNV_CHECK_OK(lnv_ui_semantic_text_rects(f.ui, lnv_semantic_id_node(tf), 0u, sel_end,
+                                                rects, 8u, &bidi_total));
+        LNV_CHECK(bidi_total > 8u);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tf, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    }
+    /* With scroll_x > 0, rects for a visible slice translate left accordingly. */
+    {
+        float unscroll_x = 0.0f;
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT,
+                                         "0123456789abcdefghijklmnopqrstuvwxyzAB"));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 24000000LL);
+        LNV_CHECK_OK(lnv_ui_semantic_text_rects(f.ui, lnv_semantic_id_node(tf), 18u, 23u, rects, 8u, &total));
+        LNV_CHECK(total >= 1u);
+        unscroll_x = rects[0].x;
+        LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_PROGRAM));
+        ds_push_key_(f.ui, LNV_KEY_END, 0u, 25000000LL);
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 28000000LL);
+        LNV_CHECK_OK(lnv_ui_semantic_text_rects(f.ui, lnv_semantic_id_node(tf), 18u, 23u, rects, 8u, &total));
+        LNV_CHECK(total >= 1u);
+        LNV_CHECK(rects[0].x < unscroll_x);
+    }
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_RICH_TEXT, &rt) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, rt));
+    {
+        LnvRichTextSpan sp;
+        memset(&sp, 0, sizeof(sp));
+        sp.text_utf8 = "RichText";
+        LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt, &sp, 1u));
+    }
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 30000000LL);
+    memset(&si, 0, sizeof(si));
+    si.size = (uint32_t)sizeof(si);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(rt), &si));
+    LNV_CHECK(si.has_text_selection);
+    /* PR #374 #10: SELECTABLE == false must report has_text_selection == false with empty range. */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, rt, LNV_PROP_SELECTABLE, false));
+    memset(&si, 0, sizeof(si));
+    si.size = (uint32_t)sizeof(si);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(rt), &si));
+    LNV_CHECK(!si.has_text_selection);
+    LNV_CHECK_EQ_U64(si.text_sel_start, 0u);
+    LNV_CHECK_EQ_U64(si.text_sel_end, 0u);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+typedef struct B4SbDestroyModel_ {
+    LnvModel base;
+    LnvUi   *ui;
+    LnvNode  sb;
+    float    val;
+    bool     destroyed;
+} B4SbDestroyModel_;
+
+static LnvResult b4sbm_get_(LnvModel *m, const char *path, LnvValue *out)
+{
+    LNV_UNUSED(path);
+    memset(out, 0, sizeof(*out));
+    out->type = LNV_VALUE_FLOAT;
+    out->u.f = ((B4SbDestroyModel_ *)m)->val;
+    return LNV_OK;
+}
+static LnvResult b4sbm_set_(LnvModel *m, const char *path, const LnvValue *v)
+{
+    B4SbDestroyModel_ *d = (B4SbDestroyModel_ *)m;
+    LNV_UNUSED(path); LNV_UNUSED(v);
+    if (!d->destroyed) {
+        d->destroyed = true;
+        lnv_node_destroy(d->ui, d->sb);
+    }
+    return LNV_OK;
+}
+static LnvResult b4sbm_sub_(LnvModel *m, const char *p, LnvModelChangedFn fn, void *u, uint64_t *t)
+{ LNV_UNUSED(m); LNV_UNUSED(p); LNV_UNUSED(fn); LNV_UNUSED(u); *t = 1u; return LNV_OK; }
+static void b4sbm_unsub_(LnvModel *m, uint64_t t) { LNV_UNUSED(m); LNV_UNUSED(t); }
+
+static void test_b4_w5_spin_box_binding_destroy_and_props_wheel(void)
+{
+    static const LnvModelVtbl k_vtbl = {
+        (uint32_t)sizeof(LnvModelVtbl), b4sbm_get_, b4sbm_set_, b4sbm_sub_, b4sbm_unsub_
+    };
+    ProFx_ f;
+    LnvNode sb = {0};
+    B4SbDestroyModel_ dm;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    LnvSubscription sub = {0};
+    double val = 0.0;
+    LnvEvent wev;
+
+    /* 43#5: TWO_WAY set() destroying SpinBox during sync_props_ must not UAF. */
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_SPIN_BOX, &sb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, sb));
+    memset(&dm, 0, sizeof(dm));
+    dm.base.vtbl = &k_vtbl;
+    dm.ui = f.ui;
+    dm.sb = sb;
+    bd.model = &dm.base;
+    bd.path = "v";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_OK(lnv_node_bind(f.ui, sb, LNV_PROP_VALUE, &bd, &sub));
+    LNV_CHECK_OK(lnv_spin_box_set_value(f.ui, sb, 5.0));
+    LNV_CHECK(dm.destroyed);
+    LNV_CHECK(!lnv_node_is_valid(f.ui, sb));
+
+    /* 43#19: LNV_PROP_MAX via set_float must clamp set_value; wheel 0 and NaN must independently not step or consume. */
+    {
+        uint32_t wheel_seen = 0u;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_SPIN_BOX, &sb) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, sb));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, sb, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, sb, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.root, LNV_UI_EVENT_POINTER_WHEEL, 0u, b4_wheel_seen_, &wheel_seen, NULL));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, sb, LNV_PROP_MAX, 10.0f));
+        LNV_CHECK_OK(lnv_spin_box_set_value(f.ui, sb, 20.0));
+        LNV_CHECK_OK(lnv_spin_box_get_value(f.ui, sb, &val));
+        LNV_CHECK(fabs(val - 10.0) < 1e-9);
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 1000000LL);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, sb, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_OK(lnv_spin_box_set_value(f.ui, sb, 5.0));
+
+        memset(&wev, 0, sizeof(wev));
+        wev.type = LNV_EVENT_POINTER_WHEEL;
+        wev.u.pointer.x = 20.0f;
+        wev.u.pointer.y = 16.0f;
+        wev.u.pointer.wheel_y = 0.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &wev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 2000000LL);
+        LNV_CHECK_OK(lnv_spin_box_get_value(f.ui, sb, &val));
+        LNV_CHECK(fabs(val - 5.0) < 1e-9);
+        LNV_CHECK_EQ_U64(wheel_seen, 1u);
+
+        wev.u.pointer.wheel_y = NAN;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &wev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 3000000LL);
+        LNV_CHECK_OK(lnv_spin_box_get_value(f.ui, sb, &val));
+        LNV_CHECK(fabs(val - 5.0) < 1e-9);
+        LNV_CHECK_EQ_U64(wheel_seen, 2u);
+
+        wev.u.pointer.wheel_y = 1.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &wev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 4000000LL);
+        LNV_CHECK_OK(lnv_spin_box_get_value(f.ui, sb, &val));
+        LNV_CHECK(fabs(val - 6.0) < 1e-9);
+        LNV_CHECK_EQ_U64(wheel_seen, 2u);
+    }
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void b4_toast_close_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    uint32_t *cnt = (uint32_t *)user;
+    LNV_UNUSED(ui); LNV_UNUSED(ev);
+    (*cnt)++;
+}
+
+static void test_b4_w10_toast_virtual_clock_timeout(void)
+{
+    ProFx_ f;
+    LnvNode toast = {0};
+    LnvToastDesc d = lnv_toast_desc_default();
+    uint64_t tid = 0u;
+    uint32_t closes = 0u;
+
+    /* Case 1: pushed before the very first frame with large monotonic clock must last full duration. */
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TOAST, &toast) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, toast));
+    LNV_CHECK_OK(lnv_node_on(f.ui, toast, LNV_UI_EVENT_CLOSE, 0u, b4_toast_close_, &closes, NULL));
+    d.message_utf8 = "first";
+    d.duration_ms = 500u;
+    d.live_region = LNV_LIVE_OFF;
+    LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &tid));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 100000000000LL);
+    LNV_CHECK_EQ_U64(closes, 0u);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 100400000000LL);
+    LNV_CHECK_EQ_U64(closes, 0u);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 100600000000LL);
+    LNV_CHECK_EQ_U64(closes, 1u);
+
+    /* Case 2: pushed after 10s idle gap must still display for the full 4s duration. */
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 101000000000LL);
+    d.message_utf8 = "idle4s";
+    d.duration_ms = 4000u;
+    LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &tid));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 111000000000LL);
+    LNV_CHECK_EQ_U64(closes, 1u);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 114500000000LL);
+    LNV_CHECK_EQ_U64(closes, 1u);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 115500000000LL);
+    LNV_CHECK_EQ_U64(closes, 2u);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_b4_w13_combo_box_escape_clamps_pre_open(void)
+{
+    static const char *const k5[5] = {"A", "B", "C", "D", "E"};
+    static const char *const k2[2] = {"X", "Y"};
+    ProFx_ f;
+    LnvNode cb = {0};
+    LnvValue v;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+    LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, k5, 5u));
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, cb, LNV_PROP_SELECTED_INDEX, 4));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 1000000LL);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, cb, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_combo_box_set_open(f.ui, cb, true));
+    LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, k2, 2u));
+    ds_push_key_(f.ui, LNV_KEY_ESCAPE, 0u, 2000000LL);
+    LNV_CHECK_OK(lnv_node_get(f.ui, cb, LNV_PROP_SELECTED_INDEX, &v));
+    LNV_CHECK(v.type == LNV_VALUE_INT32 && v.u.i >= -1 && v.u.i < 2);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void b4_p2_change_cnt_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    uint32_t *cnt = (uint32_t *)user;
+    LNV_UNUSED(ui); LNV_UNUSED(ev);
+    (*cnt)++;
+}
+
+typedef struct B4P2ListModel_ {
+    LnvListModel base;
+    uint32_t count;
+    LnvListModelChangedFn cb;
+    void *cb_user;
+} B4P2ListModel_;
+
+static uint32_t b4_p2_lm_count_(const LnvListModel *m)
+{
+    return ((const B4P2ListModel_ *)m)->count;
+}
+static uint64_t b4_p2_lm_key_(const LnvListModel *m, uint32_t i)
+{
+    LNV_UNUSED(m);
+    return (uint64_t)i + 1ull;
+}
+static LnvResult b4_p2_lm_sub_(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *out_tok)
+{
+    B4P2ListModel_ *lm = (B4P2ListModel_ *)m;
+    lm->cb = fn;
+    lm->cb_user = user;
+    if (out_tok != NULL) *out_tok = 1ull;
+    return LNV_OK;
+}
+static void b4_p2_lm_unsub_(LnvListModel *m, uint64_t tok)
+{
+    B4P2ListModel_ *lm = (B4P2ListModel_ *)m;
+    LNV_UNUSED(tok);
+    lm->cb = NULL;
+    lm->cb_user = NULL;
+}
+
+typedef struct B4P2TreeModel_ {
+    LnvTreeModel base;
+    uint32_t root_count;
+    uint64_t roots[4];
+    LnvTreeModelChangedFn cb;
+    void *cb_user;
+} B4P2TreeModel_;
+
+static uint32_t b4_p2_tm_child_count_(const LnvTreeModel *m, uint64_t parent)
+{
+    return parent == 0ull ? ((const B4P2TreeModel_ *)m)->root_count : 0u;
+}
+static uint64_t b4_p2_tm_child_id_(const LnvTreeModel *m, uint64_t parent, uint32_t idx)
+{
+    const B4P2TreeModel_ *tm = (const B4P2TreeModel_ *)m;
+    return (parent == 0ull && idx < tm->root_count) ? tm->roots[idx] : 0ull;
+}
+static bool b4_p2_tm_has_children_(const LnvTreeModel *m, uint64_t nid)
+{
+    return nid == 0ull && ((const B4P2TreeModel_ *)m)->root_count > 0u;
+}
+static LnvResult b4_p2_tm_sub_(LnvTreeModel *m, LnvTreeModelChangedFn fn, void *user, uint64_t *out_tok)
+{
+    B4P2TreeModel_ *tm = (B4P2TreeModel_ *)m;
+    tm->cb = fn;
+    tm->cb_user = user;
+    if (out_tok != NULL) *out_tok = 1ull;
+    return LNV_OK;
+}
+static void b4_p2_tm_unsub_(LnvTreeModel *m, uint64_t tok)
+{
+    B4P2TreeModel_ *tm = (B4P2TreeModel_ *)m;
+    LNV_UNUSED(tok);
+    tm->cb = NULL;
+    tm->cb_user = NULL;
+}
+
+typedef struct B4P2FailAlloc_ {
+    const LnvAllocator *inner;
+    int64_t fail_after;
+} B4P2FailAlloc_;
+
+static void *b4_p2_fa_alloc_(void *user, size_t size, size_t align)
+{
+    B4P2FailAlloc_ *fa = (B4P2FailAlloc_ *)user;
+    if (fa->fail_after >= 0) {
+        if (fa->fail_after == 0) return NULL;
+        fa->fail_after--;
+    }
+    return fa->inner->alloc(fa->inner->user, size, align);
+}
+static void *b4_p2_fa_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    B4P2FailAlloc_ *fa = (B4P2FailAlloc_ *)user;
+    return fa->inner->realloc(fa->inner->user, ptr, old_size, new_size, align);
+}
+static void b4_p2_fa_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    B4P2FailAlloc_ *fa = (B4P2FailAlloc_ *)user;
+    fa->inner->free(fa->inner->user, ptr, size, align);
+}
+
+static void test_b4_p2_rich_text_oom_and_grapheme(void)
+{
+    /* 43#3: OOM on 2nd span text frees full allocated array size (no size mismatch panic). */
+    {
+        LnvTrackingAllocator tr;
+        B4P2FailAlloc_ fa;
+        LnvAllocator al = { (uint32_t)sizeof(LnvAllocator), b4_p2_fa_alloc_, b4_p2_fa_realloc_, b4_p2_fa_free_, &fa };
+        LnvContext *ctx = NULL;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvUi *ui = NULL;
+        LnvNode rt = {0};
+        LnvRichTextSpan sp[2];
+        lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+        fa.inner = &tr.iface;
+        fa.fail_after = -1;
+        cd.allocator = &al;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_register_widget_rich_text(ui));
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_RICH_TEXT, &rt) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), rt));
+        memset(sp, 0, sizeof(sp));
+        sp[0].text_utf8 = "first"; sp[0].text_len = 5u;
+        sp[1].text_utf8 = "second"; sp[1].text_len = 6u;
+        /* Fail on 4th alloc (0=plain, 1=spans array, 2=span0, 3=span1). */
+        fa.fail_after = 3;
+        LNV_CHECK_EQ_INT(lnv_rich_text_set_spans(ui, rt, sp, 2u), LNV_ERR_OUT_OF_MEMORY);
+        fa.fail_after = -1;
+        lnv_ui_destroy(ui);
+        lnv_context_destroy(ctx);
+        {
+            LnvAllocStats tstats;
+            lnv_tracking_allocator_stats(&tr, &tstats);
+            LNV_CHECK_EQ_U64(tstats.live_count, 0u);
+        }
+        lnv_tracking_allocator_destroy(&tr);
+    }
+
+    /* 43#14: Shift+Right on ZWJ emoji selects entire grapheme cluster (11 bytes). */
+    {
+        static const char k_zwj[] = "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9";
+        ProFx_ f;
+        LnvNode rt = {0};
+        LnvRichTextSpan sp;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        LNV_REQUIRE(pro_fx_init_(&f));
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_RICH_TEXT, &rt) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, rt));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, rt, LNV_PROP_SELECTABLE, true));
+        memset(&sp, 0, sizeof(sp));
+        sp.text_utf8 = k_zwj;
+        sp.text_len = (uint32_t)sizeof(k_zwj) - 1u;
+        LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt, &sp, 1u));
+        pro_step_frame_(f.ui, 400.0f, 100.0f, 1000000LL);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, rt, LNV_FOCUS_PROGRAM));
+        ds_push_key_(f.ui, LNV_KEY_RIGHT, LNV_MOD_SHIFT, 2000000LL);
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(rt), &info));
+        LNV_CHECK(info.has_text_selection);
+        LNV_CHECK_EQ_U64(info.text_sel_start, 0u);
+        LNV_CHECK_EQ_U64(info.text_sel_end, (uint64_t)(sizeof(k_zwj) - 1u));
+        pro_fx_destroy_(&f);
+        LNV_CHECK(f.stats.live_allocs == 0);
+    }
+}
+
+static void test_b4_p2_set_model_vtbl_size(void)
+{
+    /* 43#8: TableView and ComboBox reject truncated LnvListModelVtbl. */
+    ProFx_ f;
+    LnvNode tv = {0}, cb = {0};
+    LnvListModelVtbl bad_vtbl;
+    LnvListModel bad_model;
+    memset(&bad_vtbl, 0, sizeof(bad_vtbl));
+    bad_vtbl.size = 4u;
+    bad_model.vtbl = &bad_vtbl;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TABLE_VIEW, &tv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_table_view_set_model(f.ui, tv, &bad_model), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_combo_box_set_model(f.ui, cb, &bad_model, NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_b4_p2_table_shift_columns_and_semantics(void)
+{
+    static const LnvListModelVtbl k_vtbl = {
+        (uint32_t)sizeof(LnvListModelVtbl), b4_p2_lm_count_, b4_p2_lm_key_, NULL, NULL, b4_p2_lm_sub_, b4_p2_lm_unsub_
+    };
+    ProFx_ f;
+    LnvNode tv = {0};
+    B4P2ListModel_ lm;
+    LnvTableColumnDesc cols[2];
+    LnvListChange ch;
+    uint32_t sel_rows[4];
+    uint32_t sel_tot = 0u, n_kids = 0u;
+    LnvSemanticId kids[8];
+    LnvSemanticInfo ti = lnv_semantic_info_init();
+    LnvSemanticInfo ri = lnv_semantic_info_init();
+    LnvEvent pe;
+    LnvTableColumnState cstates[2];
+    uint32_t ctot = 0u;
+
+    memset(&lm, 0, sizeof(lm));
+    lm.base.vtbl = &k_vtbl;
+    lm.count = 10u;
+    memset(cols, 0, sizeof(cols));
+    cols[0].size = (uint32_t)sizeof(LnvTableColumnDesc); cols[0].column_id = 1u; cols[0].title_utf8 = "A"; cols[0].width_dip = 100.0f; cols[0].resizable = true;
+    cols[1].size = (uint32_t)sizeof(LnvTableColumnDesc); cols[1].column_id = 2u; cols[1].title_utf8 = "B"; cols[1].width_dip = 120.0f; cols[1].resizable = true;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TABLE_VIEW, &tv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tv));
+    LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, tv, cols, 2u));
+    LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tv, &lm.base));
+    pro_step_frame_(f.ui, 400.0f, 200.0f, 1000000LL);
+
+    /* 43#11: Select row 2, insert 3 rows at 0, press Down -> row 6 selected. */
+    LNV_CHECK_OK(lnv_table_view_set_selected_row(f.ui, tv, 2u, true));
+    lm.count = 13u;
+    memset(&ch, 0, sizeof(ch));
+    ch.kind = LNV_LIST_CHANGE_INSERT; ch.index = 0u; ch.count = 3u;
+    if (lm.cb != NULL) lm.cb(lm.cb_user, &ch);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tv, LNV_FOCUS_PROGRAM));
+    ds_push_key_(f.ui, LNV_KEY_DOWN, 0u, 2000000LL);
+    LNV_CHECK_OK(lnv_table_view_get_selected_rows(f.ui, tv, sel_rows, 4u, &sel_tot));
+    LNV_CHECK_EQ_U64(sel_tot, 1u);
+    LNV_CHECK_EQ_U64(sel_rows[0], 6u);
+
+    /* 43#18 TableView semantics: set_size + virtual TABLE_ROW children + selected state. */
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(tv), &ti));
+    LNV_CHECK_EQ_U64(ti.set_size, 13u);
+    n_kids = lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(tv), kids, 8u);
+    LNV_CHECK(n_kids > 0u);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, kids[0], &ri));
+    LNV_CHECK_EQ_U64(ri.base.role, LNV_ROLE_TABLE_ROW);
+    LNV_CHECK_EQ_U64(lnv_ui_semantic_focused(f.ui).sub_id, 7u);
+
+    /* 43#21: set_columns and set_column_states cancel active resize drag after frame starts drag. */
+    memset(&pe, 0, sizeof(pe));
+    pe.type = LNV_EVENT_POINTER_DOWN; pe.timestamp_ns = 10000000LL;
+    pe.u.pointer.pointer_id = 1u; pe.u.pointer.button = LNV_BUTTON_LEFT;
+    pe.u.pointer.x = 100.0f; pe.u.pointer.y = 10.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &pe));
+    pro_step_frame_(f.ui, 400.0f, 200.0f, 10000000LL);
+    cols[0].width_dip = 80.0f;
+    LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, tv, cols, 2u));
+    pe.type = LNV_EVENT_POINTER_MOVE; pe.timestamp_ns = 11000000LL; pe.u.pointer.x = 200.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &pe));
+    pro_step_frame_(f.ui, 400.0f, 200.0f, 11000000LL);
+    pe.type = LNV_EVENT_POINTER_UP; pe.timestamp_ns = 12000000LL;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &pe));
+    pro_step_frame_(f.ui, 400.0f, 200.0f, 12000000LL);
+    LNV_CHECK_OK(lnv_table_view_get_column_states(f.ui, tv, cstates, 2u, &ctot));
+    LNV_CHECK(fabsf(cstates[0].width_dip - 80.0f) < 0.01f);
+
+    /* Same check for set_column_states. */
+    pe.type = LNV_EVENT_POINTER_DOWN; pe.timestamp_ns = 13000000LL; pe.u.pointer.x = 80.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &pe));
+    pro_step_frame_(f.ui, 400.0f, 200.0f, 13000000LL);
+    cstates[0].width_dip = 95.0f;
+    LNV_CHECK_OK(lnv_table_view_set_column_states(f.ui, tv, cstates, 2u));
+    pe.type = LNV_EVENT_POINTER_MOVE; pe.timestamp_ns = 14000000LL; pe.u.pointer.x = 210.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &pe));
+    pro_step_frame_(f.ui, 400.0f, 200.0f, 14000000LL);
+    pe.type = LNV_EVENT_POINTER_UP; pe.timestamp_ns = 15000000LL;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &pe));
+    pro_step_frame_(f.ui, 400.0f, 200.0f, 15000000LL);
+    LNV_CHECK_OK(lnv_table_view_get_column_states(f.ui, tv, cstates, 2u, &ctot));
+    LNV_CHECK(fabsf(cstates[0].width_dip - 95.0f) < 0.01f);
+
+    /* PR #390 review #4: semantic DESELECT must emit SELECTION_CHANGE with full non-NULL args. */
+    {
+        EvArgsCap_ tc;
+        memset(&tc, 0, sizeof(tc));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, tv, LNV_PROP_SELECTION_MODE, LNV_PROP_SELECTION_MODE_MULTIPLE));
+        LNV_CHECK_OK(lnv_table_view_set_selected_row(f.ui, tv, 1u, true));
+        LNV_CHECK_OK(lnv_node_on(f.ui, tv, LNV_UI_EVENT_SELECTION_CHANGE, 0u, ev_cap_sel_, &tc, NULL));
+        LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(tv, 2u), LNV_SEM_ACTION_DESELECT, NULL));
+        LNV_CHECK_EQ_U64(tc.sel_calls, 1u);
+        LNV_CHECK(tc.sel_had_args);
+        LNV_CHECK_EQ_U64(tc.sel_primary, LNV_LIST_NO_INDEX);
+        LNV_CHECK_EQ_U64(tc.sel_count, 0u);
+    }
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_b4_p2_tree_dirty_semantics(void)
+{
+    /* 43#12: Removing root 0 and immediately calling semantic_info(sub 1) rebuilds stale rows. */
+    static const LnvTreeModelVtbl k_vtbl = {
+        (uint32_t)sizeof(LnvTreeModelVtbl), b4_p2_tm_child_count_, b4_p2_tm_child_id_,
+        b4_p2_tm_has_children_, NULL, b4_p2_tm_sub_, b4_p2_tm_unsub_
+    };
+    ProFx_ f;
+    LnvNode tv = {0};
+    B4P2TreeModel_ tm;
+    LnvTreeChange ch;
+    LnvSemanticInfo info = lnv_semantic_info_init();
+
+    memset(&tm, 0, sizeof(tm));
+    tm.base.vtbl = &k_vtbl;
+    tm.root_count = 2u; tm.roots[0] = 10ull; tm.roots[1] = 20ull;
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TREE_VIEW, &tv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tv));
+    LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, &tm.base));
+    pro_step_frame_(f.ui, 300.0f, 200.0f, 1000000LL);
+    LNV_CHECK_OK(lnv_tree_view_select_node(f.ui, tv, 20ull, true));
+    /* Remove root 0 (id 10) without stepping layout; sub 1 must now be node 20 (selected)! */
+    tm.root_count = 1u; tm.roots[0] = 20ull;
+    memset(&ch, 0, sizeof(ch));
+    ch.kind = LNV_TREE_CHANGE_RESET;
+    if (tm.cb != NULL) tm.cb(tm.cb_user, &ch);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_virtual(tv, 1u), &info));
+    LNV_CHECK((info.base.states & LNV_SEM_STATE_SELECTED) != 0u);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_b4_p2_text_preedit_cap_and_noop(void)
+{
+    ProFx_ f;
+    LnvNode tf = {0}, ta = {0};
+    LnvEvent ev;
+    char *huge = (char *)malloc(65537u);
+    uint32_t changes = 0u;
+    LnvTextRange rng = { 3u, 3u };
+    LNV_REQUIRE(huge != NULL);
+    memset(huge, 'a', 65536u);
+    huge[65536u] = '\0';
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tf));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, ta));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 1000000LL);
+
+    /* 43#20 + 43#15 on TextField (process frames and assert preedit text/cursor). */
+    {
+        char pbuf[64];
+        int32_t pcur = -1;
+        LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_PROGRAM));
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_EDITING;
+        ev.timestamp_ns = 2000000LL;
+        ev.u.editing.text = huge;
+        ev.u.editing.cursor = 0;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 2000000LL);
+        LNV_CHECK_EQ_U64(lnv_text_field_preedit_for_test_(f.ui, tf, pbuf, sizeof(pbuf), &pcur), 0u);
+
+        ev.timestamp_ns = 3000000LL;
+        ev.u.editing.text = "ab";
+        ev.u.editing.cursor = 1;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 3000000LL);
+        LNV_CHECK_EQ_U64(lnv_text_field_preedit_for_test_(f.ui, tf, pbuf, sizeof(pbuf), &pcur), 2u);
+        LNV_CHECK(strcmp(pbuf, "ab") == 0);
+        LNV_CHECK_EQ_INT(pcur, 1);
+
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "hello"));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 4000000LL);
+        LNV_CHECK_EQ_U64(lnv_text_field_preedit_for_test_(f.ui, tf, pbuf, sizeof(pbuf), &pcur), 0u);
+    }
+
+    /* 43#20 + 43#15 + 43#24 on TextArea (process frames and assert preedit text/cursor). */
+    {
+        char pbuf[64];
+        int32_t pcur = -1;
+        LNV_CHECK_OK(lnv_node_focus(f.ui, ta, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_OK(lnv_node_set_int(f.ui, ta, LNV_PROP_MAX_LENGTH, 3));
+        LNV_CHECK_OK(lnv_text_area_replace_range(f.ui, ta, (LnvTextRange){0u, 0u}, "abc", 3u));
+        LNV_CHECK_OK(lnv_node_on(f.ui, ta, LNV_UI_EVENT_CHANGE, 0u, b4_p2_change_cnt_, &changes, NULL));
+
+        ev.timestamp_ns = 5000000LL;
+        ev.u.editing.text = huge;
+        ev.u.editing.cursor = 0;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 5000000LL);
+        LNV_CHECK_EQ_U64(lnv_text_area_preedit_for_test_(f.ui, ta, pbuf, sizeof(pbuf), &pcur), 0u);
+
+        ev.timestamp_ns = 6000000LL;
+        ev.u.editing.text = "zz";
+        ev.u.editing.cursor = 1;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 6000000LL);
+        LNV_CHECK_EQ_U64(lnv_text_area_preedit_for_test_(f.ui, ta, pbuf, sizeof(pbuf), &pcur), 2u);
+        LNV_CHECK(strcmp(pbuf, "zz") == 0);
+        LNV_CHECK_EQ_INT(pcur, 1);
+
+        LNV_CHECK_OK(lnv_text_area_replace_range(f.ui, ta, rng, "x", 1u));
+        LNV_CHECK_EQ_U64(changes, 0u);
+        LNV_CHECK_EQ_U64(lnv_text_area_preedit_for_test_(f.ui, ta, pbuf, sizeof(pbuf), &pcur), 0u);
+
+        /* Also confirm set_selection clears active preedit on TextArea. */
+        ev.timestamp_ns = 7000000LL;
+        ev.u.editing.text = "qq";
+        ev.u.editing.cursor = 2;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 7000000LL);
+        LNV_CHECK_EQ_U64(lnv_text_area_preedit_for_test_(f.ui, ta, pbuf, sizeof(pbuf), &pcur), 2u);
+        LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){0u, 1u}));
+        LNV_CHECK_EQ_U64(lnv_text_area_preedit_for_test_(f.ui, ta, pbuf, sizeof(pbuf), &pcur), 0u);
+
+        /* Undo and redo clear active preedit on TextArea. */
+        ev.timestamp_ns = 8000000LL;
+        ev.u.editing.text = "uu";
+        ev.u.editing.cursor = 1;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 8000000LL);
+        LNV_CHECK_EQ_U64(lnv_text_area_preedit_for_test_(f.ui, ta, pbuf, sizeof(pbuf), &pcur), 2u);
+        (void)lnv_text_area_undo(f.ui, ta);
+        LNV_CHECK_EQ_U64(lnv_text_area_preedit_for_test_(f.ui, ta, pbuf, sizeof(pbuf), &pcur), 0u);
+
+        ev.timestamp_ns = 9000000LL;
+        ev.u.editing.text = "rr";
+        ev.u.editing.cursor = 1;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 9000000LL);
+        LNV_CHECK_EQ_U64(lnv_text_area_preedit_for_test_(f.ui, ta, pbuf, sizeof(pbuf), &pcur), 2u);
+        (void)lnv_text_area_redo(f.ui, ta);
+        LNV_CHECK_EQ_U64(lnv_text_area_preedit_for_test_(f.ui, ta, pbuf, sizeof(pbuf), &pcur), 0u);
+    }
+
+    free(huge);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_b4_p2_property_grid_and_toast_and_combo(void)
+{
+    ProFx_ f;
+    LnvNode toast = {0}, cb = {0}, pg = {0}, btn = {0};
+    LnvToastDesc td = lnv_toast_desc_default();
+    Pr338AnnRec_ rec;
+    char msg[1501];
+    uint64_t tid = 0ull;
+    const char *items[3] = { "alpha", "beta", "gamma" };
+    LnvSemanticId fsid;
+    LnvPropertySource *src = NULL;
+
+    memset(&rec, 0, sizeof(rec));
+    memset(msg, 'm', 1500u);
+    msg[1500u] = '\0';
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, pr338_sem_obs_, &rec));
+
+    /* 43#22: 1500 B toast message emits a truncated live-region announcement instead of dropping. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TOAST, &toast) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, toast));
+    td.message_utf8 = msg;
+    td.live_region = LNV_LIVE_POLITE;
+    LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &td, &tid));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 1000000LL);
+    LNV_CHECK(rec.count >= 1u);
+
+    /* 43#18: Editable ComboBox reports highlighted dropdown item even when child TextField owns focus. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_EDITABLE, true));
+    LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, items, 3u));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 2000000LL);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, cb, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_combo_box_set_open(f.ui, cb, true));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 3000000LL);
+    {
+        uint32_t row_va = UINT32_MAX;
+        LNV_CHECK(lnv_wcb_row_v_align_for_test_(f.ui, cb, &row_va));
+        LNV_CHECK_EQ_U64(row_va, LNV_PROP_V_ALIGN_CENTER);
+    }
+    ds_push_key_(f.ui, LNV_KEY_DOWN, 0u, 4000000LL);
+    fsid = lnv_ui_semantic_focused(f.ui);
+    LNV_CHECK(fsid.node.id == cb.id && fsid.sub_id >= 1u);
+
+    /* 43#17: PropertyGrid tracks active editor across row rebuilds and closes it when filtered out. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, btn, LNV_PROP_OPACITY, 0.5f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PROPERTY_GRID, &pg) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_WIDTH, lnv_length_dp(320.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_HEIGHT, lnv_length_dp(240.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, btn));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, pg));
+    LNV_CHECK_OK(lnv_property_source_from_ui_node(f.ui, btn, &src));
+    LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, src));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, pg, LNV_PROP_FILTER_TEXT, "opacity"));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 10000000LL);
+    {
+        LnvRect pb = lnv_node_window_bounds(f.ui, pg);
+        LnvEvent pe;
+        uint32_t ed_prop = 0u, ed_row = 0u, vis = 0u, ri;
+        int32_t op_row = -1;
+        LNV_CHECK_OK(lnv_property_grid_visible_count(f.ui, pg, &vis));
+        for (ri = 0u; ri < vis; ++ri) {
+            LnvPropertyEntry ent;
+            bool is_grp = false;
+            if (lnv_property_grid_get_visible_entry(f.ui, pg, ri, &ent, &is_grp) == LNV_OK &&
+                !is_grp && ent.id == LNV_PROP_OPACITY) {
+                op_row = (int32_t)ri;
+                break;
+            }
+        }
+        LNV_REQUIRE(op_row >= 0);
+        memset(&pe, 0, sizeof(pe));
+        pe.type = LNV_EVENT_POINTER_DOWN;
+        pe.timestamp_ns = 11000000LL;
+        pe.u.pointer.pointer_id = 1u;
+        pe.u.pointer.button = LNV_BUTTON_LEFT;
+        pe.u.pointer.clicks = 1u;
+        pe.u.pointer.x = pb.x + pb.w * 0.72f;
+        pe.u.pointer.y = pb.y + ((float)op_row + 0.5f) * 28.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &pe));
+        pe.type = LNV_EVENT_POINTER_UP;
+        pe.timestamp_ns = 11100000LL;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &pe));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 11100000LL);
+        LNV_REQUIRE(lnv_wpg_active_editor_for_test_(f.ui, pg, &ed_prop, &ed_row));
+        LNV_CHECK_EQ_U64(ed_prop, LNV_PROP_OPACITY);
+        LNV_CHECK_EQ_U64(ed_row, (uint32_t)op_row);
+
+        /* Clearing filter moves opacity to a different row; editor must follow editor_prop_id. */
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, pg, LNV_PROP_FILTER_TEXT, ""));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 12000000LL);
+        LNV_CHECK(lnv_wpg_active_editor_for_test_(f.ui, pg, &ed_prop, &ed_row));
+        LNV_CHECK_EQ_U64(ed_prop, LNV_PROP_OPACITY);
+        LNV_CHECK(ed_row != (uint32_t)op_row);
+
+        /* Filtering opacity out must close the active editor cleanly. */
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, pg, LNV_PROP_FILTER_TEXT, "no_such_prop_xyz"));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, 13000000LL);
+        LNV_CHECK(!lnv_wpg_active_editor_for_test_(f.ui, pg, &ed_prop, &ed_row));
+    }
+
+    /* 43#23: PropertyGrid float formatting is locale-independent ('.', never ','). */
+    {
+        char fbuf[64];
+        LnvValue fv;
+        const char *old_loc = setlocale(LC_NUMERIC, NULL);
+        char saved_loc[64];
+        const char *cands[3] = { "de_DE.UTF-8", "fr_FR.UTF-8", "German_Germany.1252" };
+        size_t ci;
+        saved_loc[0] = '\0';
+        if (old_loc != NULL) snprintf(saved_loc, sizeof(saved_loc), "%s", old_loc);
+        memset(&fv, 0, sizeof(fv));
+        fv.type = LNV_VALUE_FLOAT;
+        fv.u.f = 0.5f;
+        lnv_wpg_format_value_for_test_(&fv, fbuf, sizeof(fbuf));
+        LNV_CHECK(strcmp(fbuf, "0.5") == 0);
+        for (ci = 0u; ci < 3u; ++ci) {
+            if (setlocale(LC_NUMERIC, cands[ci]) != NULL) {
+                lnv_wpg_format_value_for_test_(&fv, fbuf, sizeof(fbuf));
+                LNV_CHECK(strcmp(fbuf, "0.5") == 0);
+                LNV_CHECK(strchr(fbuf, ',') == NULL);
+                break;
+            }
+        }
+        if (saved_loc[0] != '\0') (void)setlocale(LC_NUMERIC, saved_loc);
+    }
+
+    LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, NULL));
+    lnv_property_source_destroy(src);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -10764,5 +12204,19 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.pr338_review_fixes", test_pro_pr338_review_fixes},
     {"ui.pro.combo_box_editable_filterable_and_ro_prefix", test_pro_combo_box_editable_filterable_and_ro_prefix},
     {"ui.pro.divider_pixel_snap_fractional_dpi", test_pro_divider_pixel_snap_fractional_dpi},
+    {"ui.pro.text_area_get_text_buf_cap_zero", test_pro_text_area_get_text_buf_cap_zero},
+    {"ui.pro.table_and_tree_event_args", test_pro_table_and_tree_event_args},
+    {"ui.pro.b4_w1_text_field_undo_reentry_and_maxlen", test_b4_w1_text_field_undo_reentry_and_maxlen},
+    {"ui.pro.b4_w2_property_grid_reflection_and_get_value_refresh", test_b4_w2_property_grid_reflection_and_get_value_refresh},
+    {"ui.pro.b4_w4_text_area_preedit_home_end_and_sem", test_b4_w4_text_area_preedit_home_end_and_sem},
+    {"ui.pro.b4_w5_spin_box_binding_destroy_and_props_wheel", test_b4_w5_spin_box_binding_destroy_and_props_wheel},
+    {"ui.pro.b4_w10_toast_virtual_clock_timeout", test_b4_w10_toast_virtual_clock_timeout},
+    {"ui.pro.b4_w13_combo_box_escape_clamps_pre_open", test_b4_w13_combo_box_escape_clamps_pre_open},
+    {"ui.pro.b4_p2_rich_text_oom_and_grapheme", test_b4_p2_rich_text_oom_and_grapheme},
+    {"ui.pro.b4_p2_set_model_vtbl_size", test_b4_p2_set_model_vtbl_size},
+    {"ui.pro.b4_p2_table_shift_columns_and_semantics", test_b4_p2_table_shift_columns_and_semantics},
+    {"ui.pro.b4_p2_tree_dirty_semantics", test_b4_p2_tree_dirty_semantics},
+    {"ui.pro.b4_p2_text_preedit_cap_and_noop", test_b4_p2_text_preedit_cap_and_noop},
+    {"ui.pro.b4_p2_property_grid_and_toast_and_combo", test_b4_p2_property_grid_and_toast_and_combo},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

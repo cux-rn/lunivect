@@ -857,6 +857,56 @@ static void test_core_qa_seek_reset_busy_cas_preserves_new_eos(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_core_desc_forward_size(void)
+{
+    typedef struct GrownEngineDesc_ {
+        LnvAudioEngineDesc base;
+        uint64_t future_field;
+    } GrownEngineDesc_;
+    typedef struct GrownOutputDesc_ {
+        LnvAudioOutputDesc base;
+        uint64_t future_field;
+    } GrownOutputDesc_;
+    typedef struct GrownWaveformDesc_ {
+        LnvAudioWaveformDesc base;
+        uint64_t future_field;
+    } GrownWaveformDesc_;
+
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutput *out = NULL;
+    LnvAudioWaveformBuilder *wb = NULL;
+    GrownEngineDesc_ ged;
+    GrownOutputDesc_ god;
+    GrownWaveformDesc_ gwd;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    memset(&ged, 0, sizeof(ged));
+    ged.base = lnv_audio_engine_desc_default();
+    ged.base.size = (uint32_t)sizeof(ged);
+    ged.base.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    ged.future_field = UINT64_C(0xCAFEBABEDEADBEEF);
+    LNV_CHECK_OK(lnv_audio_engine_create(ctx, &ged.base, &eng));
+
+    memset(&god, 0, sizeof(god));
+    god.base = lnv_audio_output_desc_default();
+    god.base.size = (uint32_t)sizeof(god);
+    god.future_field = UINT64_C(0x1122334455667788);
+    LNV_CHECK_OK(lnv_audio_output_open(eng, &god.base, &out));
+
+    memset(&gwd, 0, sizeof(gwd));
+    gwd.base = lnv_audio_waveform_desc_default();
+    gwd.base.size = (uint32_t)sizeof(gwd);
+    gwd.future_field = UINT64_C(0x99AABBCCDDEEFF00);
+    LNV_CHECK_OK(lnv_audio_waveform_builder_create(ctx, &gwd.base, 2u, &wb));
+
+    lnv_audio_waveform_builder_destroy(wb);
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(audio_core) = {
     { "audio.core.lifecycle_and_modes", test_core_lifecycle_and_modes },
     { "audio.core.real_backend_smoke", test_core_real_backend_smoke },
@@ -869,6 +919,7 @@ LNV_TEST_SUITE(audio_core) = {
     { "audio.core.qa_seqlock_reader_fallback", test_core_qa_seqlock_reader_fallback },
     { "audio.core.qa_dsp_active_clears", test_core_qa_dsp_active_clears },
     { "audio.core.qa_seek_reset_busy_cas_preserves_new_eos", test_core_qa_seek_reset_busy_cas_preserves_new_eos },
+    { "audio.core.desc_forward_size", test_core_desc_forward_size },
 };
 LNV_TEST_SUITE_COUNT(audio_core);
 

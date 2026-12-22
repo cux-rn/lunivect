@@ -373,6 +373,73 @@ bool     lnv_text_color_affine_invert_for_test_(float xx, float xy, float yx, fl
 void     lnv_text_plat_set_file_loader_for_test_(LnvTextPlat_ *plat, LnvTextPlatFileLoaderFn_ fn, void *user);
 #endif
 
+#if defined(__ANDROID__) || defined(LNV_TEXT_ANDROID_HELPERS_TEST)
+/* Bounded Android /system/etc/fonts.xml parser & UTF-32/UTF-16 SA helpers (RFC-0025 §10.1 #5).
+ * Exposed internally so host unit tests exercise the exact production code without __ANDROID__. */
+#define LNV_AND_FONTS_XML_MAX_BYTES (512u * 1024u)
+#define LNV_AND_FONTS_MAX_FAMILIES  512u
+#define LNV_AND_FONTS_MAX_FONTS     2048u
+#define LNV_AND_FONTS_MAX_ALIASES   512u
+#define LNV_AND_FONTS_MAX_DEPTH     16u
+#define LNV_AND_FONTS_NAME_MAX      128u
+#define LNV_AND_FONTS_LANG_MAX      64u
+#define LNV_AND_FONTS_FILE_MAX      192u
+
+typedef struct LnvAndFontEntry_ {
+    char filename[LNV_AND_FONTS_FILE_MAX];
+    char fallback_for[LNV_AND_FONTS_NAME_MAX];
+    uint16_t weight;
+    uint16_t face_index;
+    bool italic;
+    bool has_fallback_for;
+} LnvAndFontEntry_;
+
+typedef struct LnvAndFontFamily_ {
+    char name[LNV_AND_FONTS_NAME_MAX];
+    char lang[LNV_AND_FONTS_LANG_MAX];
+    uint32_t first_font;
+    uint32_t font_count;
+    bool is_fallback;
+    bool is_emoji;
+} LnvAndFontFamily_;
+
+typedef struct LnvAndFontAlias_ {
+    char name[LNV_AND_FONTS_NAME_MAX];
+    char to[LNV_AND_FONTS_NAME_MAX];
+    uint16_t weight;
+} LnvAndFontAlias_;
+
+typedef struct LnvAndFontsTable_ {
+    const LnvAllocator *alloc;
+    LnvAndFontFamily_ *families;
+    uint32_t family_count;
+    uint32_t family_cap;
+    LnvAndFontEntry_ *fonts;
+    uint32_t font_count;
+    uint32_t font_cap;
+    LnvAndFontAlias_ *aliases;
+    uint32_t alias_count;
+    uint32_t alias_cap;
+} LnvAndFontsTable_;
+
+void      lnv_and_fonts_table_destroy_(LnvAndFontsTable_ *tbl);
+LnvResult lnv_and_fonts_xml_parse_(const LnvAllocator *alloc, const char *xml, size_t xml_len,
+                                   LnvAndFontsTable_ *out_tbl);
+bool      lnv_and_fonts_is_safe_filename_(const char *name);
+bool      lnv_and_fonts_lang_matches_(const char *family_langs, const char *want_lang, int *out_score);
+const LnvAndFontEntry_ *lnv_and_fonts_table_match_family_(const LnvAndFontsTable_ *tbl, const char *family,
+                                                          uint16_t weight, LnvFontStyle style, const char *lang,
+                                                          char *out_family, size_t family_cap);
+size_t    lnv_and_fonts_table_collect_fallbacks_(const LnvAndFontsTable_ *tbl, uint16_t weight, LnvFontStyle style,
+                                                 const char *lang, const char *base_family, bool skip_emoji,
+                                                 const LnvAndFontEntry_ **out_entries, size_t max_entries);
+bool      lnv_and_utf32_to_utf16_map_(const uint32_t *codepoints, uint32_t cp_count, bool prefer_monochrome,
+                                      uint16_t *out_u16, size_t u16_cap, uint32_t *out_u16_to_cp,
+                                      size_t *out_u16_len);
+void      lnv_and_icu_boundary_to_cp_(const uint32_t *u16_to_cp, size_t u16_len, int32_t boundary_u16,
+                                      uint32_t cp_count, uint8_t *out_breaks);
+#endif
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_TEXT_INTERNAL_H */

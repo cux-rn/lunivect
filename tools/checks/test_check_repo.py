@@ -530,6 +530,23 @@ class CheckRepoTest(unittest.TestCase):
         )
         self.assertFlags("KNOWN_ISSUES.md: 'KI-099' appears in snapshot table but has no entry file")
 
+    def test_stable_doc_tags_rule(self):
+        self.t.write(
+            "include/lunivect/core/sample.h",
+            "/* SPDX-License-Identifier: MIT\n * @stability stable\n */\n"
+            "/** Missing tags. */\n"
+            "LNV_API void lnv_missing_tags(void);\n",
+        )
+        self.assertFlags("missing doc tag(s): @thread, @ownership, @return")
+
+        self.t.write(
+            "include/lunivect/core/sample.h",
+            "/* SPDX-License-Identifier: MIT\n * @stability stable\n */\n"
+            "/** Complete. @thread any-thread @ownership None. @return None. */\n"
+            "LNV_API void lnv_missing_tags(void);\n",
+        )
+        self.assertEqual(self.t.errors(), [])
+
     # ---- check 16: linux-clang-fuzz keeps fuzzer-no-link coverage instrumentation ---------------
 
     def test_fuzz_preset_requires_coverage_instrumentation(self):
@@ -561,6 +578,118 @@ class CheckRepoTest(unittest.TestCase):
         )
         self.assertEqual(self.t.errors(), [])
 
+    # ---- check 18: versioned Lnv*Desc structs provide *_default() / *_init() --------------------
+
+    def test_desc_defaults_rule(self):
+        self.t.write(
+            "include/lunivect/core/sample_desc.h",
+            "/* SPDX-License-Identifier: MIT\n * @stability stable\n */\n"
+            "typedef struct LnvSampleDesc { uint32_t size; uint32_t flags; } LnvSampleDesc;\n",
+        )
+        self.assertFlags("missing inline helper 'lnv_sample_desc_default(void)'")
+
+        self.t.write(
+            "include/lunivect/core/sample_desc.h",
+            "/* SPDX-License-Identifier: MIT\n * @stability stable\n */\n"
+            "typedef struct LnvSampleDesc { uint32_t size; uint32_t flags; } LnvSampleDesc;\n"
+            "LNV_INLINE LnvSampleDesc lnv_sample_desc_default(void) { LnvSampleDesc d; d.size = sizeof(d); d.flags = 0u; return d; }\n",
+        )
+        self.assertEqual(self.t.errors(), [])
+
+    # ---- check 17: docs/status/parity/*.md symbol and task ID verification ----------------------
+
+    def test_parity_tables_rule(self):
+        self.t.write(
+            "include/lunivect/core/base.h",
+            "/* SPDX-License-Identifier: MIT */\n"
+            "typedef struct LnvRealThing { int x; } LnvRealThing;\n",
+        )
+        self.t.write(
+            "TASKS.md",
+            "| ID | 任务 | 依赖 | 状态 |\n|---|---|---|---|\n"
+            "| T5-PAR-01 | Sample task | — | not started |\n",
+        )
+        self.t.write(
+            "docs/rfc/0001-sample.md",
+            "# RFC-0001\n",
+        )
+        self.t.write(
+            "docs/status/parity/qt6.md",
+            "# Parity\n\n"
+            "| 模块 | 定位 | 状态 | 依据 | 备注 |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| Core | base | implemented | `LnvRealThing` | ok |\n"
+            "| Net | http | planned | `T5-PAR-01` | ok |\n"
+            "| Spec | rfc | planned | `docs/rfc/0001-sample.md` | ok |\n"
+            "| Web | webview | n/a | — | forbidden by AGENTS |\n"
+            "| Gap | extra | gap | `T5-PAR-01` | pending |\n",
+        )
+        self.assertEqual(self.t.errors(), [])
+
+        # Unknown symbol in implemented row.
+        self.t.write(
+            "docs/status/parity/qt6.md",
+            "| 模块 | 定位 | 状态 | 依据 | 备注 |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| Core | base | implemented | `LnvFakeMissing` | ok |\n",
+        )
+        self.assertFlags("unknown symbol 'LnvFakeMissing'")
+
+        # Missing symbol citation in implemented row.
+        self.t.write(
+            "docs/status/parity/qt6.md",
+            "| 模块 | 定位 | 状态 | 依据 | 备注 |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| Core | base | implemented | none | ok |\n",
+        )
+        self.assertFlags("parity row 'implemented' must cite at least one")
+
+        # Unknown task ID in planned row.
+        self.t.write(
+            "docs/status/parity/qt6.md",
+            "| 模块 | 定位 | 状态 | 依据 | 备注 |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| Net | http | planned | `T9-NOPE-99` | ok |\n",
+        )
+        self.assertFlags("unknown task 'T9-NOPE-99'")
+
+        # n/a without reason.
+        self.t.write(
+            "docs/status/parity/qt6.md",
+            "| 模块 | 定位 | 状态 | 依据 | 备注 |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| Web | webview | n/a | — | — |\n",
+        )
+        self.assertFlags("parity row 'n/a' must provide a reason")
+
+        # Invalid status.
+        self.t.write(
+            "docs/status/parity/qt6.md",
+            "| 模块 | 定位 | 状态 | 依据 | 备注 |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| Core | base | partial | `LnvRealThing` | ok |\n",
+        )
+        self.assertFlags("invalid parity status 'partial'")
+
+    def test_ext_module_fallback_and_zero_link_suite(self):
+        # Positive: header under include/lunivect/ext/ falls back to 'ext' when ext_<x> is undeclared.
+        mods = {"ext": {"target": "Lunivect::Ext", "deps": ["ui"]}, "ext_model_import": {"target": "Lunivect::Ext::ModelImport", "deps": []}}
+        self.assertEqual(check_repo.header_module("ext/ext.h", mods), "ext")
+        self.assertEqual(check_repo.header_module("ext/code_editor.h", mods), "ext")
+        self.assertEqual(check_repo.owner_of(("include", "lunivect", "ext", "ext.h"), mods), ("ext", None))
+        self.assertEqual(check_repo.owner_of(("include", "lunivect", "ext", "code_editor.h"), mods), ("ext", None))
+        # Negative: declared submodule still wins, and src/ext/<subdir>/ requires explicit declaration.
+        self.assertEqual(check_repo.header_module("ext/model_import.h", mods), "ext_model_import")
+        self.assertEqual(check_repo.owner_of(("include", "lunivect", "ext", "model_import.h"), mods), ("ext_model_import", None))
+        self.assertEqual(check_repo.owner_of(("src", "ext", "unknown_sub", "foo.c"), mods), ("ext_unknown_sub", None))
+        self.assertEqual(check_repo.header_module("ext/ext.h", {}), "ext_ext")
+        self.assertEqual(check_repo.owner_of(("include", "lunivect", "ext", "ext.h"), {}), ("ext_ext", None))
+        # Execute check_ext_zero_link unit tests as part of test_check_repo.py.
+        import test_check_ext_zero_link
+        suite = unittest.defaultTestLoader.loadTestsFromModule(test_check_ext_zero_link)
+        result = unittest.TestResult()
+        suite.run(result)
+        self.assertTrue(result.wasSuccessful(), f"test_check_ext_zero_link failed: {result.errors + result.failures}")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

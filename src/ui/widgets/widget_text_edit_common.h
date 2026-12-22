@@ -14,6 +14,7 @@
 #define LNV_TE_COALESCE_NS (1000LL * LNV_NS_PER_MS)
 #define LNV_TE_DRAG_SCROLL_NS (50LL * LNV_NS_PER_MS)
 #define LNV_TE_DRAG_SCROLL_STEP_X 24.0f
+#define LNV_TE_MAX_PREEDIT_BYTES 16384u
 #define LNV_TE_KEY_F10 LNV_KEY_FROM_SCANCODE(67u)
 #define LNV_TE_KEY_MENU LNV_KEY_FROM_SCANCODE(101u)
 
@@ -136,5 +137,21 @@ void lnv_te_ctx_menu_close_(LnvUi *ui, LnvTeContextMenu_ *menu);
 LnvResult lnv_te_ctx_menu_open_(LnvUi *ui, LnvNode owner, LnvTeContextMenu_ *menu,
                                 LnvVec2 pointer_pos, bool has_sel, bool can_copy,
                                 bool read_only, bool has_text, LnvTeMenuActionFn_ fn);
+
+/* ==== Soft-Keyboard Nearby-Cursor Mirror Helpers (RFC-0025 §5.1–§5.2) ======================== */
+
+/* Build a <= LNV_TEXT_INPUT_MAX_MIRROR_BYTES grapheme-aligned mirror slice around [sel_lo, sel_hi].
+ * When `is_password == true`, maps each Unicode codepoint strictly 1:1 to '*' so plaintext never
+ * leaves the widget. Returns mirror byte length written to `out_buf` (always NUL-terminated). */
+uint32_t lnv_te_build_mirror_utf8_(const char *doc_utf8, size_t doc_len,
+                                   size_t sel_lo, size_t sel_hi, bool is_password,
+                                   char *out_buf, size_t out_cap,
+                                   uint32_t *out_origin_byte,
+                                   uint32_t *out_sel_start, uint32_t *out_sel_end);
+
+/* Map a mirror-relative UTF-8 byte offset back to a document UTF-8 byte offset.
+ * For password mode, each '*' byte represents 1 Unicode codepoint starting at `origin_byte`. */
+size_t lnv_te_mirror_to_doc_offset_(const char *doc_utf8, size_t doc_len,
+                                    uint32_t origin_byte, uint32_t mirror_off, bool is_password);
 
 #endif

@@ -3,7 +3,7 @@
 Virtualized scrollable list supporting fixed and variable item extents, view-type recycling, and range selection.
 
 - **ID**: `LNV_WIDGET_LIST_VIEW` (`25`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_EXTENDED`
 - **Category**: `advanced` · **Content**: `none` · **Focusable**: `true` · **Stability**: `stable` (since `0.2`)
 
 ## Properties
@@ -21,11 +21,11 @@ Virtualized scrollable list supporting fixed and variable item extents, view-typ
 
 ## Events
 
-| Name | Macro | Routing | Description |
-|---|---|---|---|
-| `onSelectionChange` | `LNV_UI_EVENT_SELECTION_CHANGE` | `bubble` | Raised when the selected index set changes. |
-| `onItemActivate` | `LNV_UI_EVENT_ITEM_ACTIVATE` | `bubble` | Raised when an item is activated by double-click or Enter. |
-| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | Raised when scrollOffset changes. |
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onSelectionChange` | `LNV_UI_EVENT_SELECTION_CHANGE` | `bubble` | `LnvListSelectionEventArgs` | Raised when the selected index set changes. |
+| `onItemActivate` | `LNV_UI_EVENT_ITEM_ACTIVATE` | `bubble` | `LnvListItemEventArgs` | Raised when an item is activated by double-click or Enter. |
+| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | `LnvScrollEventArgs` | Raised when scrollOffset changes. |
 
 ## States
 

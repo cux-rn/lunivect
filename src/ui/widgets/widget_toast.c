@@ -46,6 +46,7 @@ typedef struct LnvWtoItem_ {
     uint32_t duration_ms;
     int64_t remaining_ns;
     int64_t last_tick_ns;
+    bool timer_started;
     bool dismissible;
     bool hovered;
 
@@ -326,7 +327,7 @@ static void lnv_wto_schedule_next_(LnvUi *ui, LnvNode host, LnvUiToastState_ *st
     for (i = 0u; i < st->count; ++i) {
         const LnvWtoItem_ *it = &st->items[i];
         if (it->duration_ms > 0u && !it->hovered && it->remaining_ns > 0) {
-            int64_t dl = lnv_ui_deadline_add_(it->last_tick_ns, it->remaining_ns);
+            int64_t dl = it->timer_started ? lnv_ui_deadline_add_(it->last_tick_ns, it->remaining_ns) : 0;
             if (!has_deadline || dl < earliest) {
                 earliest = dl;
                 has_deadline = true;
@@ -573,7 +574,12 @@ static void lnv_wto_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
     for (i = 0u; i < st->count; ++i) {
         LnvWtoItem_ *it = &st->items[i];
-        LnvRect cr = lnv_wto_card_rect_(st, bounds, i, placement, is_rtl);
+        LnvRect cr;
+        if (!it->timer_started && self->ui->has_frame) {
+            it->timer_started = true;
+            it->last_tick_ns = self->ui->frame.time_ns;
+        }
+        cr = lnv_wto_card_rect_(st, bounds, i, placement, is_rtl);
         bool has_title = (it->title != NULL && it->title[0] != '\0');
         bool has_action = (it->action_label != NULL && it->action_label[0] != '\0');
         LnvColor8 bg = lnv_w_theme_color_(self->ui, n, "color.surface.dialog",
@@ -694,7 +700,7 @@ static bool lnv_wto_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     uint32_t placement, i;
     bool is_rtl;
     if (st == NULL || n == NULL || event == NULL) return false;
-    now_ns = lnv_time_now_ns();
+    now_ns = self->ui->frame.time_ns;
     placement = lnv_wto_placement_(self->ui, n);
     is_rtl = (n->layout_cache.direction == 2u);
 
@@ -721,9 +727,14 @@ static bool lnv_wto_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             if (i >= st->count) continue;
             it = &st->items[i];
             if (it->duration_ms > 0u && !it->hovered) {
-                int64_t elapsed = now_ns - it->last_tick_ns;
-                if (elapsed > 0) it->remaining_ns -= elapsed;
-                it->last_tick_ns = now_ns;
+                if (!it->timer_started) {
+                    it->timer_started = true;
+                    it->last_tick_ns = now_ns;
+                } else {
+                    int64_t elapsed = now_ns - it->last_tick_ns;
+                    if (elapsed > 0) it->remaining_ns -= elapsed;
+                    it->last_tick_ns = now_ns;
+                }
                 if (it->remaining_ns <= 0) {
                     lnv_wto_remove_at_(self->ui, self->node, st, i, true, LNV_WTO_REASON_TIMEOUT);
                     if (lnv_wto_resolve_(self->ui, self->node, &st, &n) != LNV_OK) return true;
@@ -744,10 +755,16 @@ static bool lnv_wto_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             bool hit = !leave && (event->position.x >= cr.x && event->position.x <= cr.x + cr.w &&
                                   event->position.y >= cr.y && event->position.y <= cr.y + cr.h);
             if (hit && !it->hovered) {
-                int64_t elapsed = now_ns - it->last_tick_ns;
-                if (elapsed > 0) it->remaining_ns -= elapsed;
+                if (it->timer_started) {
+                    int64_t elapsed = now_ns - it->last_tick_ns;
+                    if (elapsed > 0) it->remaining_ns -= elapsed;
+                } else {
+                    it->timer_started = true;
+                }
+                it->last_tick_ns = now_ns;
                 it->hovered = true;
             } else if (!hit && it->hovered) {
+                it->timer_started = true;
                 it->last_tick_ns = now_ns;
                 it->hovered = false;
             }
@@ -878,7 +895,8 @@ LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
     item.severity = d.severity;
     item.duration_ms = d.duration_ms;
     item.remaining_ns = (int64_t)d.duration_ms * 1000000LL;
-    item.last_tick_ns = lnv_time_now_ns();
+    item.last_tick_ns = 0;
+    item.timer_started = false;
     item.dismissible = d.dismissible;
     lnv_wto_create_item_buttons_(ui, host, &item);
     st->items[st->count++] = item;
@@ -889,21 +907,22 @@ LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
         live = (d.severity == LNV_TOAST_ERROR) ? LNV_LIVE_ASSERTIVE : LNV_LIVE_POLITE;
     }
     if (live != LNV_LIVE_OFF) {
+        LnvStrBuf ann;
+        lnv_strbuf_init(&ann, ui->alloc);
         if (d.title_utf8 != NULL && d.title_utf8[0] != '\0') {
-            LnvStrBuf ann;
-            lnv_strbuf_init(&ann, ui->alloc);
-            if (lnv_strbuf_append(&ann, lnv_str_from_cstr(d.title_utf8)) == LNV_OK &&
-                lnv_strbuf_append(&ann, lnv_str_from_cstr(": ")) == LNV_OK &&
-                lnv_strbuf_append(&ann, lnv_str_from_cstr(d.message_utf8)) == LNV_OK) {
-                (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(host), live,
-                                               ann.data != NULL ? ann.data : d.message_utf8);
-            } else {
-                (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(host), live, d.message_utf8);
-            }
-            lnv_strbuf_destroy(&ann);
-        } else {
-            (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(host), live, d.message_utf8);
+            (void)lnv_strbuf_append(&ann, lnv_str_from_cstr(d.title_utf8));
+            (void)lnv_strbuf_append(&ann, lnv_str_from_cstr(": "));
         }
+        (void)lnv_strbuf_append(&ann, lnv_str_from_cstr(d.message_utf8));
+        if (ann.data != NULL && ann.len > LNV_UI_MAX_ANNOUNCE_BYTES) {
+            size_t cut = LNV_UI_MAX_ANNOUNCE_BYTES;
+            while (cut > 0u && (((unsigned char)ann.data[cut]) & 0xC0u) == 0x80u) --cut;
+            ann.data[cut] = '\0';
+            ann.len = cut;
+        }
+        (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(host), live,
+                                       ann.data != NULL ? ann.data : d.message_utf8);
+        lnv_strbuf_destroy(&ann);
     }
     if (lnv_wto_resolve_(ui, host, &st, NULL) == LNV_OK) {
         lnv_wto_schedule_next_(ui, host, st);
