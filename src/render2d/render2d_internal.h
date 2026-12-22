@@ -256,6 +256,21 @@ typedef struct LnvR2dBackdropParams_ {
     float mode[4];
 } LnvR2dBackdropParams_;
 
+/* cbuffer LnvCustomUniforms in shaders/render2d_glass.hlsl; begins like LnvR2dBackdropParams_. */
+typedef struct LnvR2dGlassParams_ {
+    float map[4];
+    float lim[4];
+    float axes[4];
+    float optic[4];
+    float light[4];
+    float tint[4];
+    float highlight[4];
+    float shadow[4];
+    float cast[4];
+    float mode[4];
+    float shape[LNV_CANVAS_MAX_GLASS_SHAPES][8];   /* centre, half size, radii */
+} LnvR2dGlassParams_;
+
 /* What a filter pass runs; arena-allocated, referenced by LnvR2dPass_::filter. */
 typedef struct LnvR2dFilterDraw_ {
     LnvR2dFilterShader_ shader;
@@ -519,6 +534,7 @@ struct LnvRender2D {
     LnvGpuPipeline path_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
     LnvGpuPipeline yuv_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
     LnvR2dShaderRec_ backdrop_shader;   /* created on first use */
+    LnvR2dShaderRec_ glass_shader;      /* created on first use */
     LnvGpuShader filter_vs;    /* layer filters: created on first use */
     LnvGpuShader filter_ps[LNV_R2D_FILTER_PS_COUNT];
     LnvGpuPipeline filter_pipelines[LNV_R2D_FILTER_PS_COUNT][LNV_R2D_TARGET_FMT_COUNT];
@@ -639,7 +655,7 @@ LnvResult lnv_r2d_filter_resolve_(LnvCanvas *c, const LnvFilterOp *ops, uint32_t
 /* The same for a backdrop: `root` is all there is of it, and `bounds`, inside of it, the shape it is drawn into. */
 LnvResult lnv_r2d_backdrop_resolve_(LnvCanvas *c, const LnvFilterOp *ops, uint32_t count, const LnvMat3 *phys,
                                     LnvR2dBox_ root, LnvR2dBox_ bounds, LnvR2dBox_ clip, LnvR2dFilterChain_ **out_chain,
-                                    LnvR2dBox_ *out_area);
+                                    LnvR2dBox_ *out_area);   /* *out_chain = NULL: the filters change nothing */
 /* Append the chain's passes behind `layer_pass` and say how to draw the result into the parent. */
 LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint32_t layer_pass, LnvR2dFilterOut_ *out);
 /* Append a pass that shows `area` of what is visible in front of the current position: `passes`, innermost
@@ -647,6 +663,8 @@ LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint3
 LnvResult lnv_r2d_backdrop_replay_(LnvCanvas *c, const uint32_t *passes, uint32_t count, LnvR2dBox_ area, uint32_t *out_pass);
 /* The shader record of lnv_canvas_draw_backdrop, created on first use. */
 LnvResult lnv_r2d_backdrop_shader_(LnvRender2D *r, LnvR2dShaderRec_ **out);
+/* The same for lnv_canvas_draw_glass. */
+LnvResult lnv_r2d_glass_shader_(LnvRender2D *r, LnvR2dShaderRec_ **out);
 LnvResult lnv_r2d_filter_prepare_(LnvRender2D *r, uint64_t *upload_bytes);
 void lnv_r2d_filter_draw_(LnvRender2D *r, const LnvR2dFilterDraw_ *d, LnvGpuCommandBuffer *cmd);
 void lnv_r2d_filter_destroy_(LnvRender2D *r);

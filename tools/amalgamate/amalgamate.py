@@ -53,7 +53,7 @@ PUBLIC = {
     "render2d": ["include/lunivect/render2d.h"],
     "text": ["include/lunivect/text.h"],
     "animation": ["include/lunivect/animation.h"],
-    "ui": ["include/lunivect/ui.h", "include/lunivect/ui_widgets.h"],
+    "ui": ["include/lunivect/ui.h", "include/lunivect/ui_widgets.h", "include/lunivect/ui_workbench.h"],
     "layout": ["include/lunivect/layout.h"],
     "app": ["include/lunivect/app.h"],
     "audio": ["include/lunivect/audio.h"],

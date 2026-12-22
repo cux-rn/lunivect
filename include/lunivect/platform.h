@@ -1698,6 +1698,7 @@ LNV_API LnvResult lnv_single_instance_acquire(LnvContext *ctx,
  * Messages received before attachment are queued in a bounded FIFO (max 16 messages; excess
  * dropped with a warning log) and flushed after attachment.
  * Pass `platform = NULL` to detach before destroying the platform.
+ * Attaching a new handle automatically detaches any handle previously attached to `platform`.
  *
  * @thread owner thread
  * @ownership Borrows `inst` and `platform`.

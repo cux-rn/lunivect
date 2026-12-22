@@ -2123,6 +2123,7 @@
         "lunivect/core/pak.h",
         "lunivect/core/path.h",
         "lunivect/core/path_ops.h",
+        "lunivect/core/settings.h",
         "lunivect/core/shape_params.h",
         "lunivect/core/text.h",
         "lunivect/core/thread.h",
@@ -3289,6 +3290,138 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_settings_create",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_create(LnvContext *ctx, const LnvSettingsDesc *desc, LnvSettings **out_settings);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_destroy",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API void lnv_settings_destroy(LnvSettings *settings);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_set_bool",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_set_bool(LnvSettings *s, LnvSettingsLayer layer, const char *key, bool v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_set_i64",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_set_i64(LnvSettings *s, LnvSettingsLayer layer, const char *key, int64_t v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_set_f64",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_set_f64(LnvSettings *s, LnvSettingsLayer layer, const char *key, double v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_set_string",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_set_string(LnvSettings *s, LnvSettingsLayer layer, const char *key, const char *utf8);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_set_string_array",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_set_string_array(LnvSettings *s, LnvSettingsLayer layer, const char *key, const char *const *items, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_unset",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_unset(LnvSettings *s, LnvSettingsLayer layer, const char *key);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_clear_layer",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_clear_layer(LnvSettings *s, LnvSettingsLayer layer);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_get_type",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvSettingType lnv_settings_get_type(const LnvSettings *s, const char *key, LnvSettingsLayer *out_origin);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_get_bool",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_get_bool(const LnvSettings *s, const char *key, bool *out_v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_get_i64",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_get_i64(const LnvSettings *s, const char *key, int64_t *out_v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_get_f64",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_get_f64(const LnvSettings *s, const char *key, double *out_v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_get_string",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_get_string(const LnvSettings *s, const char *key, char *out_buf, size_t cap, size_t *out_len);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_get_string_array_count",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_get_string_array_count(const LnvSettings *s, const char *key, uint32_t *out_count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_get_string_array_item",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_get_string_array_item(const LnvSettings *s, const char *key, uint32_t index, char *out_buf, size_t cap, size_t *out_len);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_load_json",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_load_json(LnvSettings *s, LnvSettingsLayer layer, const char *json, size_t len, LnvSettingsLoadReport *out_report);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_save_json",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_save_json(const LnvSettings *s, LnvSettingsLayer layer, LnvStrBuf *out_json);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_load_file",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer, const char *path_utf8, LnvSettingsLoadReport *out_report);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_save_file",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const char *path_utf8);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_add_listener",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_add_listener(LnvSettings *s, const char *key_prefix, LnvSettingsListenerFn fn, void *user, LnvSettingsListenerId *out_id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_remove_listener",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API void lnv_settings_remove_listener(LnvSettings *s, LnvSettingsListenerId id);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_corner_smoothing_to_exponent",
           "header": "lunivect/core/shape_params.h",
           "signature": "LNV_API float lnv_corner_smoothing_to_exponent(float smoothing);",
@@ -4350,6 +4483,46 @@
         {
           "name": "LnvPathMeasure",
           "header": "lunivect/core/path_ops.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettings",
+          "header": "lunivect/core/settings.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettingsLayer",
+          "header": "lunivect/core/settings.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettingType",
+          "header": "lunivect/core/settings.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettingsListenerId",
+          "header": "lunivect/core/settings.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettingsLoadReport",
+          "header": "lunivect/core/settings.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettingsMigrateFn",
+          "header": "lunivect/core/settings.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettingsListenerFn",
+          "header": "lunivect/core/settings.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettingsDesc",
+          "header": "lunivect/core/settings.h",
           "stability": "experimental"
         },
         {
@@ -6354,6 +6527,96 @@
           "name": "LNV_PATH_BOOL_XOR",
           "header": "lunivect/core/path_ops.h",
           "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_LAYER_DEFAULT",
+          "header": "lunivect/core/settings.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_LAYER_USER",
+          "header": "lunivect/core/settings.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_LAYER_WORKSPACE",
+          "header": "lunivect/core/settings.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTING_NONE",
+          "header": "lunivect/core/settings.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTING_BOOL",
+          "header": "lunivect/core/settings.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTING_INT64",
+          "header": "lunivect/core/settings.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTING_DOUBLE",
+          "header": "lunivect/core/settings.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTING_STRING",
+          "header": "lunivect/core/settings.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTING_STRING_ARRAY",
+          "header": "lunivect/core/settings.h",
+          "value": "5u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_MAX_JSON_BYTES",
+          "header": "lunivect/core/settings.h",
+          "value": "(1024u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_MAX_KEYS",
+          "header": "lunivect/core/settings.h",
+          "value": "2048u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_MAX_KEY_BYTES",
+          "header": "lunivect/core/settings.h",
+          "value": "128u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_MAX_STRING_BYTES",
+          "header": "lunivect/core/settings.h",
+          "value": "(16u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_MAX_ARRAY_ITEMS",
+          "header": "lunivect/core/settings.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_MAX_LISTENERS",
+          "header": "lunivect/core/settings.h",
+          "value": "64u",
           "stability": "experimental"
         },
         {
@@ -13798,6 +14061,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_cube_lut_parse",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API LnvResult lnv_cube_lut_parse(LnvContext *ctx, const LnvAllocator *alloc, const void *data, size_t data_size, LnvCubeLut *out_lut);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_cube_lut_free",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_cube_lut_free(LnvCubeLut *lut);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_canvas_push_clip_path",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_push_clip_path(LnvCanvas *canvas, const LnvPathData *path, LnvFillRule rule);",
@@ -13813,6 +14088,12 @@
           "name": "lnv_canvas_draw_backdrop",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_draw_backdrop(LnvCanvas *canvas, const LnvCanvasBackdrop *backdrop);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_canvas_draw_glass",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, const LnvCanvasGlass *glass);",
           "stability": "experimental"
         },
         {
@@ -14050,6 +14331,11 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvCubeLut",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvFilterOutline",
           "header": "lunivect/render2d.h",
           "stability": "experimental"
@@ -14076,6 +14362,16 @@
         },
         {
           "name": "LnvCanvasBackdrop",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGlassShape",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCanvasGlass",
           "header": "lunivect/render2d.h",
           "stability": "experimental"
         },
@@ -14321,6 +14617,36 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_CUBE_LUT_MAX_FILE_BYTES",
+          "header": "lunivect/render2d.h",
+          "value": "(16u * 1024u * 1024u)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CUBE_LUT_MAX_1D_SIZE",
+          "header": "lunivect/render2d.h",
+          "value": "4096u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CUBE_LUT_MIN_3D_SIZE",
+          "header": "lunivect/render2d.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CUBE_LUT_MAX_3D_SIZE",
+          "header": "lunivect/render2d.h",
+          "value": "65u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CUBE_LUT_TITLE_MAX",
+          "header": "lunivect/render2d.h",
+          "value": "256u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_FILTER_OUTLINE_ONLY",
           "header": "lunivect/render2d.h",
           "value": "0x1u",
@@ -14330,6 +14656,12 @@
           "name": "LNV_FILTER_NOISE_COLOR",
           "header": "lunivect/render2d.h",
           "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_MAX_GLASS_SHAPES",
+          "header": "lunivect/render2d.h",
+          "value": "8u",
           "stability": "stable"
         },
         {
@@ -16144,7 +16476,8 @@
       "headers": [
         "lunivect/ui.h",
         "lunivect/ui_pro.h",
-        "lunivect/ui_widgets.h"
+        "lunivect/ui_widgets.h",
+        "lunivect/ui_workbench.h"
       ],
       "functions": [
         {
@@ -17646,6 +17979,126 @@
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_window(LnvUi *ui);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_command_set_checked",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_command_set_checked(LnvUi *ui, LnvCommand command, bool checked);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_command_is_checked",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API bool lnv_ui_command_is_checked(const LnvUi *ui, LnvCommand command);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_command_set_label",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_command_set_label(LnvUi *ui, LnvCommand command, const char *label_utf8);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_command_set_icon",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_command_set_icon(LnvUi *ui, LnvCommand command, const char *icon_name);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_command_get_info",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_command_get_info(const LnvUi *ui, LnvCommand command, LnvCommandInfo *out_info);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_command_count",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API uint32_t lnv_ui_command_count(const LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_command_enumerate",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_command_enumerate(const LnvUi *ui, LnvCommand *out_commands, uint32_t cap, uint32_t *out_total);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_command_add_listener",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_command_add_listener(LnvUi *ui, LnvCommandListenerFn fn, void *user, LnvCommandListenerId *out_id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_command_remove_listener",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API void lnv_ui_command_remove_listener(LnvUi *ui, LnvCommandListenerId id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_icon_register",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_icon_register(LnvUi *ui, const char *name, const LnvIconDesc *desc);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_icon_unregister",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_icon_unregister(LnvUi *ui, const char *name);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_icon_exists",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API bool lnv_ui_icon_exists(const LnvUi *ui, const char *name);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_keymap_set_chord_timeout_ms",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_keymap_set_chord_timeout_ms(LnvUi *ui, uint32_t timeout_ms);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_keymap_set_user",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_keymap_set_user(LnvUi *ui, const char *command_name, const LnvKeyChord *chords, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_keymap_reset_user",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_keymap_reset_user(LnvUi *ui, const char *command_name);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_keymap_get_effective",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_keymap_get_effective(const LnvUi *ui, const char *command_name, LnvNode scope, LnvKeyChord *out_chords, uint32_t cap, uint32_t *out_count, LnvKeybindingOrigin *out_origin);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_keymap_find_conflicts",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_keymap_find_conflicts(const LnvUi *ui, LnvKeyChord chord, LnvNode scope, LnvKeybindingConflict *out, uint32_t cap, uint32_t *out_total);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_keymap_format_chord",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_keymap_format_chord(const LnvUi *ui, LnvKeyChord chord, char *buf, size_t cap, size_t *out_len);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_keymap_save_json",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_keymap_save_json(const LnvUi *ui, LnvStrBuf *out_json);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_keymap_load_json",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len);",
+          "stability": "experimental"
         }
       ],
       "types": [
@@ -18248,6 +18701,71 @@
           "name": "LnvUi",
           "header": "lunivect/ui_widgets.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvCommandChangeFlags",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCommandListenerId",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCommandInfo",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCommandListenerFn",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvIconKind",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvIconFlags",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvIconDesc",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvKeyChord",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvKeybindingOrigin",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvKeyConflictKind",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvKeybindingConflict",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvKeyChordCancelReason",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvKeyChordEventArgs",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
         }
       ],
       "constants": [
@@ -18483,6 +19001,18 @@
           "name": "LNV_UI_EVENT_POPUP_CLOSED",
           "header": "lunivect/ui.h",
           "value": "24u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_KEY_CHORD_PENDING",
+          "header": "lunivect/ui.h",
+          "value": "25u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_KEY_CHORD_CANCELLED",
+          "header": "lunivect/ui.h",
+          "value": "26u",
           "stability": "stable"
         },
         {
@@ -18867,6 +19397,24 @@
           "name": "LNV_MOD_PRIMARY",
           "header": "lunivect/ui.h",
           "value": "0x100u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_MAX_COMMANDS",
+          "header": "lunivect/ui.h",
+          "value": "4096u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_MAX_COMMAND_LISTENERS",
+          "header": "lunivect/ui.h",
+          "value": "64u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_MAX_COMMAND_STR_BYTES",
+          "header": "lunivect/ui.h",
+          "value": "256u",
           "stability": "stable"
         },
         {
@@ -21592,6 +22140,198 @@
           "header": "lunivect/ui_widgets.h",
           "value": "271u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_COMMAND_CHANGE_CREATED",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0x01u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_COMMAND_CHANGE_DESTROYED",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0x02u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_COMMAND_CHANGE_ENABLED",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0x04u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_COMMAND_CHANGE_CHECKED",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0x08u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_COMMAND_CHANGE_LABEL",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0x10u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_COMMAND_CHANGE_ICON",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0x20u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_COMMAND_CHANGE_SHORTCUT",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0x40u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UI_MAX_CUSTOM_ICONS",
+          "header": "lunivect/ui_workbench.h",
+          "value": "1024u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UI_MAX_ICON_NAME_BYTES",
+          "header": "lunivect/ui_workbench.h",
+          "value": "128u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UI_MAX_ICON_BITMAP_DIM",
+          "header": "lunivect/ui_workbench.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UI_MAX_ICON_PATH_COMMANDS",
+          "header": "lunivect/ui_workbench.h",
+          "value": "1024u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UI_MAX_ICON_PATH_POINTS",
+          "header": "lunivect/ui_workbench.h",
+          "value": "4096u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ICON_VECTOR",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ICON_BITMAP",
+          "header": "lunivect/ui_workbench.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ICON_FLAG_STROKE",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ICON_FLAG_TINTABLE",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEYMAP_MAX_JSON_BYTES",
+          "header": "lunivect/ui_workbench.h",
+          "value": "(256u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEYMAP_MAX_BINDINGS",
+          "header": "lunivect/ui_workbench.h",
+          "value": "2048u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEYMAP_MAX_CHORDS_PER_COMMAND",
+          "header": "lunivect/ui_workbench.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEYMAP_MAX_JSON_DEPTH",
+          "header": "lunivect/ui_workbench.h",
+          "value": "8u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEYMAP_MAX_KEY_STR_BYTES",
+          "header": "lunivect/ui_workbench.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEYBINDING_DEFAULT",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEYBINDING_USER_OVERRIDE",
+          "header": "lunivect/ui_workbench.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEYBINDING_USER_UNBIND",
+          "header": "lunivect/ui_workbench.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEY_CONFLICT_EXACT",
+          "header": "lunivect/ui_workbench.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEY_CONFLICT_PREFIX",
+          "header": "lunivect/ui_workbench.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEY_CHORD_CANCEL_NONE",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEY_CHORD_CANCEL_ESCAPE",
+          "header": "lunivect/ui_workbench.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEY_CHORD_CANCEL_MISMATCH",
+          "header": "lunivect/ui_workbench.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEY_CHORD_CANCEL_TIMEOUT",
+          "header": "lunivect/ui_workbench.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEY_CHORD_CANCEL_FOCUS",
+          "header": "lunivect/ui_workbench.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_KEY_CHORD_CANCEL_IME",
+          "header": "lunivect/ui_workbench.h",
+          "value": "5u",
+          "stability": "experimental"
         }
       ]
     }

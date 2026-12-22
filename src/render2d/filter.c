@@ -13,6 +13,7 @@
 
 #if LNV_RENDER2D_HAS_FILTERS
 #  include "shaders/generated/render2d_backdrop.h"
+#  include "shaders/generated/render2d_glass.h"
 #  include "shaders/generated/render2d_filter.h"
 #endif
 
@@ -276,7 +277,7 @@ static bool r2d_flt_resolve_step(const LnvRender2D *r, const LnvFilterOp *op, co
     case LNV_FILTER_INNER_SHADOW: {
         const LnvFilterShadow *sh = &op->u.shadow;
         const float limit = (float)LNV_R2D_BOX_LIMIT;
-        r2d_flt_stored_color(sh->color, linear, sh->intensity, s->color);
+        r2d_flt_stored_color(sh->color, linear, r2d_flt_clamp(sh->intensity, 0.0f, 1000.0f), s->color);   /* a half float holds 65504 */
         r2d_flt_scale_sigma(phys, sh->sigma, sh->sigma, s);
         r2d_flt_scale_radii(phys, sh->spread, sh->spread, LNV_FILTER_MAX_RADIUS_PX, &s->radius_x, &s->radius_y);
         /* An inner shadow is cast by the surroundings, so growing it shrinks the shape it falls on. */
@@ -736,7 +737,10 @@ static LnvR2dFilterImage_ r2d_flt_shadow(LnvR2dFilterBuilder_ *b, LnvR2dFilterIm
         }
         cov = r2d_flt_morph(b, cov, s, grown, true);
     }
-    if (blur) cov = r2d_flt_blur(b, cov, s->sigma_x, s->sigma_y, from, true);
+    /* A shape out of reach needs no blur: all of `from` lies outside of it and reads as empty. */
+    if (blur && !r2d_flt_box_empty(r2d_flt_box_intersect(cov.box, r2d_flt_blur_input(s, from)))) {
+        cov = r2d_flt_blur(b, cov, s->sigma_x, s->sigma_y, from, true);
+    }
     memset(&rows, 0, sizeof(rows));
     memcpy(rows.v[0], s->color, sizeof(rows.v[0]));
     rows.v[1][0] = s->kind == LNV_FILTER_INNER_SHADOW ? 2.0f : (s->mode != 0u ? 1.0f : 0.0f);
@@ -878,7 +882,10 @@ LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint3
         const LnvR2dFilterStep_ *s = &ch->steps[i];
         LnvR2dBox_ out = r2d_flt_box_intersect(s->need, r2d_flt_step_extent(s, cur.box));
         LnvR2dFilterImage_ next;
-        if (r2d_flt_box_empty(out)) return LNV_OK;   /* nothing of it is visible */
+        if (r2d_flt_box_empty(out)) {   /* nothing of it is visible */
+            r2d_flt_done(&b, &cur);
+            return LNV_OK;
+        }
         memset(&rows, 0, sizeof(rows));
         switch (s->kind) {
         case LNV_FILTER_GAUSSIAN_BLUR:
@@ -1020,6 +1027,20 @@ LnvResult lnv_r2d_backdrop_shader_(LnvRender2D *r, LnvR2dShaderRec_ **out)
         if (res != LNV_OK) return res;
         rec->uniform_size = (uint32_t)sizeof(LnvR2dBackdropParams_);
         (void)snprintf(rec->debug_name, sizeof(rec->debug_name), "render2d.backdrop");
+    }
+    *out = rec;
+    return LNV_OK;
+}
+
+LnvResult lnv_r2d_glass_shader_(LnvRender2D *r, LnvR2dShaderRec_ **out)
+{
+    LnvR2dShaderRec_ *rec = &r->glass_shader;
+    if (rec->ps.id == 0u) {
+        LnvGpuShaderDesc sd;
+        LnvResult res = r2d_flt_shader(r, lnv_shader_render2d_glass_ps_glass(r->caps.shader_format, &sd), &sd, &rec->ps);
+        if (res != LNV_OK) return res;
+        rec->uniform_size = (uint32_t)sizeof(LnvR2dGlassParams_);
+        (void)snprintf(rec->debug_name, sizeof(rec->debug_name), "render2d.glass");
     }
     *out = rec;
     return LNV_OK;

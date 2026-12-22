@@ -1284,6 +1284,7 @@ void lnv_render2d_destroy(LnvRender2D *r)
 #if LNV_RENDER2D_HAS_FILTERS
     lnv_r2d_filter_destroy_(r);
     r2d_shader_release_gpu(r, &r->backdrop_shader);
+    r2d_shader_release_gpu(r, &r->glass_shader);
 #endif
     if (r->yuv_ps.id != 0u) lnv_gpu_shader_destroy(r->device, r->yuv_ps);
     if (r->yuv_vs.id != 0u) lnv_gpu_shader_destroy(r->device, r->yuv_vs);
@@ -1374,6 +1375,8 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
      * Commit r->device_gen only after atlas recovery succeeds so OOM retries cleanly (08#3 / 28#22). */
     gen = lnv_gpu_device_generation(r->device);
     if (gen != r->device_gen) {
+        res = lnv_gpu_device_caps(r->device, &r->caps);   /* it may be another adapter now */
+        if (res != LNV_OK) return res;
         r2d_clear_caches_on_recovery(r);
         res = lnv_r2d_atlas_on_recovery_(r, gen);
         if (res != LNV_OK) return res;

@@ -134,7 +134,7 @@ LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *dev);
 
 **验证范围**：
 - SPIR-V：DXC 自带校验器检查改写前的模块；Linux CI 用 `spirv-val` 检查入库的最终模块；绑定、位置号、布局由 shaderc 自查。
-- MSL：macOS CI（`shaders-macos.yml`）用 `xcrun metal -std=macos-metal2.1` 编译入库的源码。为控制计费，只在着色器相关路径变化时运行。
+- MSL：macOS 工作流（`macos.yml`，每周一次和手动）用 `xcrun metal -std=macos-metal2.1` 编译入库的源码。
 - 两者都没有在 Vulkan 驱动或 Metal 设备上运行过，后端尚未实现。见 KNOWN_ISSUES KI-019。
 
 ## 5. 交换链、色彩与呈现
