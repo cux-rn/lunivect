@@ -3827,7 +3827,7 @@
     },
     "LNV_GLYPH_RASTER_COLOR": {
       "header": "lunivect/text.h",
-      "value": "1u    /* the glyph's color data (COLRv1, else COLRv0, else CBDT/sbix) as"
+      "value": "1u"
     },
     "LNV_GLYPH_RASTER_GRAY": {
       "header": "lunivect/text.h",

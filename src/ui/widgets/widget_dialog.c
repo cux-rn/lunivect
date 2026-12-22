@@ -260,7 +260,7 @@ static void lnv_wdlg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
                 LnvPaint bp = lnv_paint_solid(bg);
                 lnv_canvas_fill_rounded_rect(canvas, br, lnv_corner_radii(4.0f), &bp);
             }
-            lnv_w_draw_icon_(canvas, "close", icon_r, fg);
+            lnv_ui_icon_draw_(ui, canvas, "close", icon_r, fg);
         }
 
         {

@@ -46,6 +46,7 @@ TARGETS = [
     "layout_sema_inc",
     "layout_binary",
     "lnvl_lsp",
+    "settings_json",
     "media_wav",
     "media_flac",
     "media_mp3",

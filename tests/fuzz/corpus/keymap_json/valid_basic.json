@@ -1,0 +1,1 @@
+{"version":1,"bindings":[{"command":"edit.redo","keys":["Primary+Y","Primary+Shift+Z"]},{"command":"file.save","keys":[]},{"command":"future.chord","keys":["Ctrl+K, Ctrl+C"]}]}

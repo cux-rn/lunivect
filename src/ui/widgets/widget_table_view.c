@@ -763,6 +763,8 @@ static LnvMeasureResult lnv_wtb_measure_(const LnvWidgetSelf *self, LnvConstrain
     float nat_w = (st != NULL && st->col_count > 0u) ? lnv_wtb_total_col_width_(st) : 360.0f;
     float nat_h = hdr_h + (float)(st != NULL ? st->row_count : 0u) * row_h;
     LnvMeasureResult m;
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-up");
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-down");
     if (!isfinite(nat_h) || nat_h > 480.0f) nat_h = 480.0f;
     m.size.x = isfinite(c.max_width) ? c.max_width : nat_w;
     m.size.y = isfinite(c.max_height) ? c.max_height : nat_h;
@@ -1055,7 +1057,7 @@ static void lnv_wtb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 if (is_sorted) {
                     float ix = is_rtl ? (cx + cell_pad) : (cx + cw - cell_pad - 10.0f);
                     LnvRect ibox = lnv_rect(ix, bounds.y + (hdr_h - 10.0f) * 0.5f, 10.0f, 10.0f);
-                    lnv_w_draw_icon_(canvas, (st->sort_dir == LNV_SORT_ASC) ? "chevron-up" : "chevron-down",
+                    lnv_ui_icon_draw_(self->ui, canvas, (st->sort_dir == LNV_SORT_ASC) ? "chevron-up" : "chevron-down",
                                      ibox, accent_c);
                 }
                 {

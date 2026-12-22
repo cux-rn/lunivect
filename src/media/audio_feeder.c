@@ -345,6 +345,8 @@ static void feeder_wake_locked_(LnvMediaAudioFeeder *f)
 static void feeder_thread_main_(void *arg)
 {
     LnvMediaAudioFeeder *f = (LnvMediaAudioFeeder *)arg;
+    /* Best-effort priority boost so oversubscribed CPU load does not starve the feeder thread (TD-030). */
+    (void)lnv_thread_set_current_priority(LNV_THREAD_PRIORITY_HIGH);
     {
         uint32_t initial_w = lnv_audio_stream_writable_frames(f->output, f->stream);
         if (initial_w > f->ring_cap_seen) f->ring_cap_seen = initial_w;

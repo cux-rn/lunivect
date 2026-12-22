@@ -531,6 +531,9 @@ static LnvMeasureResult lnv_wtv_measure_(const LnvWidgetSelf *self, LnvConstrain
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     float item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
     LnvMeasureResult m;
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-down");
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-left");
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-right");
     if (st != NULL && st->tree_dirty) {
         (void)lnv_wtv_rebuild_all_(self->ui, st);
     }
@@ -800,7 +803,7 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 float ix = is_rtl ? (cr.x + cr.w - 6.0f - (float)rw->depth * indent - 16.0f)
                                   : (cr.x + 8.0f + (float)rw->depth * indent);
                 LnvRect ibox = lnv_rect(ix, ry + (item_ext - 12.0f) * 0.5f, 12.0f, 12.0f);
-                lnv_w_draw_icon_(canvas, iname, ibox, is_sel ? accent_c : icon_col);
+                lnv_ui_icon_draw_(self->ui, canvas, iname, ibox, is_sel ? accent_c : icon_col);
             }
         }
         lnv_canvas_pop(canvas);

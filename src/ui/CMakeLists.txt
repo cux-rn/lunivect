@@ -16,6 +16,8 @@ set(LNV_UI_SOURCES
     ui_popup.c
     ui_semantics.c
     ui_draw.c
+    ui_icons.c
+    ui_keymap.c
     widgets/widget_common.c
     widgets/widget_basic.c
     widgets/widget_controls.c

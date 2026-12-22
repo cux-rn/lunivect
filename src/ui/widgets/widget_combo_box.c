@@ -1838,6 +1838,8 @@ static LnvMeasureResult lnv_wcb_measure_(const LnvWidgetSelf *self, LnvConstrain
 {
     LnvUiComboBoxState_ *st = (LnvUiComboBoxState_ *)self->state;
     LnvMeasureResult m;
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-up");
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-down");
     m.size.x = fmaxf(c.min_width, fminf(180.0f, c.max_width));
     m.size.y = fmaxf(c.min_height, fminf(34.0f, c.max_height));
     m.baseline = NAN;
@@ -1948,7 +1950,7 @@ static void lnv_wcb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     {
         float cx = rtl ? (bounds.x + 12.0f) : (bounds.x + bounds.w - 12.0f);
         float cy = bounds.y + bounds.h * 0.5f;
-        lnv_w_draw_icon_(canvas, st->is_open ? "chevron-up" : "chevron-down",
+        lnv_ui_icon_draw_(self->ui, canvas, st->is_open ? "chevron-up" : "chevron-down",
                          lnv_rect(cx - 6.0f, cy - 6.0f, 12.0f, 12.0f), fg);
     }
     if (focus_visible && tfn != NULL && (n->states & LNV_STATE_FOCUS_VISIBLE) == 0u) {

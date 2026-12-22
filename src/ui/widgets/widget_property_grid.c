@@ -843,6 +843,10 @@ static LnvMeasureResult lnv_wpg_measure_(const LnvWidgetSelf *self, LnvConstrain
     float nat_h;
     LnvMeasureResult m;
 
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-down");
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-left");
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-right");
+
     if (st != NULL && n != NULL) {
         uint64_t fh = 0ull;
         (void)lnv_wpg_filter_text_(self->ui, n, &fh);
@@ -1048,7 +1052,7 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                     drew_row_focus = true;
                 }
             }
-            lnv_w_draw_icon_(canvas, icon_name, ibox, muted_c);
+            lnv_ui_icon_draw_(self->ui, canvas, icon_name, ibox, muted_c);
             memset(&tp, 0, sizeof(tp));
             tp.text = gname;
             tp.text_len = strlen(gname);

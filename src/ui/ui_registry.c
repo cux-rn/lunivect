@@ -234,6 +234,8 @@ static const LnvUiCoreEventSeed_ lnv_uireg_core_events_[] = {
     {"onPropertyChanged", LNV_UI_EVENT_PROPERTY_CHANGED, LNV_ROUTING_DIRECT},
     {"onTimer", LNV_UI_EVENT_TIMER, LNV_ROUTING_DIRECT},
     {"onPopupClosed", LNV_UI_EVENT_POPUP_CLOSED, LNV_ROUTING_DIRECT},
+    {"onKeyChordPending", LNV_UI_EVENT_KEY_CHORD_PENDING, LNV_ROUTING_DIRECT},
+    {"onKeyChordCancelled", LNV_UI_EVENT_KEY_CHORD_CANCELLED, LNV_ROUTING_DIRECT},
     {"onChange", LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE},
     {"onSubmit", LNV_UI_EVENT_SUBMIT, LNV_ROUTING_BUBBLE},
     {"onValueCommitted", LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE},
