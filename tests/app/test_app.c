@@ -4125,17 +4125,18 @@ static void test_startup_no_error_logs(void)
     lnv_context_destroy(ctx);
 }
 
-LNV_EXTERN_C_BEGIN
-void lnv_app_set_ack_sync_observer_for_test_(void (*fn)(uint32_t event_type, bool any_sc_alive));
-void lnv_app_dispatch_event_for_test_(LnvApp *app, const LnvEvent *ev);
-void lnv_app_set_in_frame_for_test_(LnvApp *app, bool in_frame);
-void lnv_app_flush_deferred_retires_for_test_(LnvApp *app);
-LNV_EXTERN_C_END
-
 typedef struct RetireAckSpy_ {
     uint32_t surf_acks;
     uint32_t bg_acks;
+    uint32_t surf_acks_in_frame;
     bool saw_sc_alive_on_ack;
+    bool in_frame_cb;
+    bool fire_in_frame;
+    bool fired_in_frame;
+    bool destroy_win_on_surf_event;
+    bool destroy_win_on_focus_event;
+    bool fired_destroy_win;
+    LnvWindow *target_win;
 } RetireAckSpy_;
 
 static RetireAckSpy_ g_retire_ack_spy_;
@@ -4143,8 +4144,48 @@ static RetireAckSpy_ g_retire_ack_spy_;
 static void retire_ack_observer_(uint32_t event_type, bool any_sc_alive)
 {
     if (any_sc_alive) g_retire_ack_spy_.saw_sc_alive_on_ack = true;
-    if (event_type == LNV_EVENT_SURFACE_DESTROYED) g_retire_ack_spy_.surf_acks++;
+    if (event_type == LNV_EVENT_SURFACE_DESTROYED) {
+        g_retire_ack_spy_.surf_acks++;
+        if (g_retire_ack_spy_.in_frame_cb) g_retire_ack_spy_.surf_acks_in_frame++;
+    }
     if (event_type == LNV_EVENT_DID_ENTER_BACKGROUND) g_retire_ack_spy_.bg_acks++;
+}
+
+static bool retire_ack_event_cb_(void *user, LnvApp *app, const LnvEvent *ev)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(app);
+    if (((ev->type == LNV_EVENT_SURFACE_DESTROYED && g_retire_ack_spy_.destroy_win_on_surf_event) ||
+         (ev->type == LNV_EVENT_WINDOW_FOCUS_GAINED && g_retire_ack_spy_.destroy_win_on_focus_event)) &&
+        !g_retire_ack_spy_.fired_destroy_win &&
+        g_retire_ack_spy_.target_win != NULL) {
+        g_retire_ack_spy_.fired_destroy_win = true;
+        lnv_window_destroy(g_retire_ack_spy_.target_win);
+        g_retire_ack_spy_.target_win = NULL;
+    }
+    return false;
+}
+
+static bool retire_ack_frame_cb_(void *user, LnvApp *app, const LnvAppFrame *fi)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(fi);
+    g_retire_ack_spy_.in_frame_cb = true;
+    if (g_retire_ack_spy_.fire_in_frame && !g_retire_ack_spy_.fired_in_frame &&
+        g_retire_ack_spy_.target_win != NULL) {
+        LnvEvent ev;
+        g_retire_ack_spy_.fired_in_frame = true;
+        memset(&ev, 0, sizeof(ev));
+        ev.window_id = lnv_window_id(g_retire_ack_spy_.target_win);
+        ev.type = LNV_EVENT_SURFACE_DESTROYED;
+        lnv_app_dispatch_event_for_test_(app, &ev);
+
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_DID_ENTER_BACKGROUND;
+        lnv_app_dispatch_event_for_test_(app, &ev);
+    }
+    g_retire_ack_spy_.in_frame_cb = false;
+    return false;
 }
 
 static void test_deferred_swapchain_retire_acks_after_destroy(void)
@@ -4156,7 +4197,6 @@ static void test_deferred_swapchain_retire_acks_after_destroy(void)
     LnvContext *ctx = NULL;
     LnvApp *app = NULL;
     LnvWindow *win = NULL;
-    LnvEvent ev;
     bool quit = false;
     LnvResult r;
 
@@ -4166,7 +4206,8 @@ static void test_deferred_swapchain_retire_acks_after_destroy(void)
 #endif
     d.app_name = "Lunivect deferred retire ack test";
     d.gpu = &gd;
-    d.callbacks.frame = null_frame;
+    d.callbacks.event = retire_ack_event_cb_;
+    d.callbacks.frame = retire_ack_frame_cb_;
     r = lnv_app_create(ctx, &d, &app);
     if (r == LNV_ERR_UNSUPPORTED && env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
         printf("  SKIP: %s\n", lnv_context_last_error(ctx));
@@ -4175,39 +4216,70 @@ static void test_deferred_swapchain_retire_acks_after_destroy(void)
     }
     LNV_REQUIRE(r == LNV_OK);
 
-    wd.title = "Deferred retire ack";
+    /* Scenario 1: real in-frame SURFACE_DESTROYED + DID_ENTER_BACKGROUND (no window destroy). */
+    wd.title = "Deferred retire ack 1";
     wd.width = 240;
     wd.height = 160;
     LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
-    LNV_CHECK_OK(lnv_app_poll(app, &quit)); /* ensures w->sc is created */
+    memset(&g_retire_ack_spy_, 0, sizeof(g_retire_ack_spy_));
+    g_retire_ack_spy_.target_win = win;
+    g_retire_ack_spy_.fire_in_frame = true;
+    lnv_app_set_ack_sync_observer_for_test_(retire_ack_observer_);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit)); /* triggers real frame callback -> dispatches inside lnv_app_render_ */
+    lnv_app_set_ack_sync_observer_for_test_(NULL);
+    LNV_CHECK(g_retire_ack_spy_.fired_in_frame);
+    LNV_CHECK_EQ_U64(g_retire_ack_spy_.surf_acks_in_frame, 0u);
+    LNV_CHECK_EQ_U64(g_retire_ack_spy_.surf_acks, 1u);
+    LNV_CHECK_EQ_U64(g_retire_ack_spy_.bg_acks, 1u);
+    LNV_CHECK(!g_retire_ack_spy_.saw_sc_alive_on_ack);
+    lnv_window_destroy(win);
+    win = NULL;
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
 
+    /* Scenario 2: callback destroys window (marking dead with sc alive), then SURFACE_DESTROYED arrives before reap. */
+    wd.title = "Deferred retire ack 2";
+    LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
     memset(&g_retire_ack_spy_, 0, sizeof(g_retire_ack_spy_));
     lnv_app_set_ack_sync_observer_for_test_(retire_ack_observer_);
-
-    /* Simulate SURFACE_DESTROYED and DID_ENTER_BACKGROUND arriving re-entrantly while app->in_frame is true. */
-    lnv_app_set_in_frame_for_test_(app, true);
-    memset(&ev, 0, sizeof(ev));
-    ev.window_id = lnv_window_id(win);
-    ev.type = LNV_EVENT_SURFACE_DESTROYED;
-    lnv_app_dispatch_event_for_test_(app, &ev);
-
-    memset(&ev, 0, sizeof(ev));
-    ev.type = LNV_EVENT_DID_ENTER_BACKGROUND;
-    lnv_app_dispatch_event_for_test_(app, &ev);
-
-    LNV_CHECK_EQ_U64(g_retire_ack_spy_.surf_acks, 0u);
-    LNV_CHECK_EQ_U64(g_retire_ack_spy_.bg_acks, 0u);
-
-    /* Closing the frame flushes the deferred swapchain destroy BEFORE issuing both acks. */
-    lnv_app_set_in_frame_for_test_(app, false);
-    lnv_app_flush_deferred_retires_for_test_(app);
-
+    LNV_CHECK_OK(lnv_app_poll(app, &quit)); /* ensures w->sc is created */
+    {
+        uint32_t wid = lnv_window_id(win);
+        LnvEvent ev;
+        g_retire_ack_spy_.target_win = win;
+        g_retire_ack_spy_.destroy_win_on_focus_event = true;
+        memset(&ev, 0, sizeof(ev));
+        ev.window_id = wid;
+        ev.type = LNV_EVENT_WINDOW_FOCUS_GAINED;
+        lnv_app_dispatch_event_for_test_(app, &ev); /* marks win->dead = true, leaves sc alive */
+        win = NULL;
+        LNV_CHECK(g_retire_ack_spy_.fired_destroy_win);
+        memset(&ev, 0, sizeof(ev));
+        ev.window_id = wid;
+        ev.type = LNV_EVENT_SURFACE_DESTROYED;
+        lnv_app_dispatch_event_for_test_(app, &ev);
+    }
     lnv_app_set_ack_sync_observer_for_test_(NULL);
+    LNV_CHECK_EQ_U64(g_retire_ack_spy_.surf_acks, 1u);
+    LNV_CHECK(!g_retire_ack_spy_.saw_sc_alive_on_ack);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+
+    /* Scenario 3: real in-frame SURFACE_DESTROYED where event callback destroys window. */
+    wd.title = "Deferred retire ack 3";
+    LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
+    memset(&g_retire_ack_spy_, 0, sizeof(g_retire_ack_spy_));
+    g_retire_ack_spy_.target_win = win;
+    g_retire_ack_spy_.fire_in_frame = true;
+    g_retire_ack_spy_.destroy_win_on_surf_event = true;
+    lnv_app_set_ack_sync_observer_for_test_(retire_ack_observer_);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    lnv_app_set_ack_sync_observer_for_test_(NULL);
+    LNV_CHECK(g_retire_ack_spy_.fired_in_frame);
+    LNV_CHECK(g_retire_ack_spy_.fired_destroy_win);
+    LNV_CHECK_EQ_U64(g_retire_ack_spy_.surf_acks_in_frame, 0u);
     LNV_CHECK_EQ_U64(g_retire_ack_spy_.surf_acks, 1u);
     LNV_CHECK_EQ_U64(g_retire_ack_spy_.bg_acks, 1u);
     LNV_CHECK(!g_retire_ack_spy_.saw_sc_alive_on_ack);
 
-    lnv_window_destroy(win);
     lnv_app_destroy(app);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
     lnv_context_destroy(ctx);

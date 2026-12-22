@@ -521,6 +521,7 @@ bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
 /* Internal hook for LnvApp (not LNV_API): acknowledge synchronous Android surface/background handshakes. */
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
+void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
 LNV_EXTERN_C_END
 
 /* Internal locale helpers (src/platform/locale.c; not public ABI; unit-tested & fuzzed, KI-297). */
