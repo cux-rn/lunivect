@@ -492,16 +492,20 @@ endif()
 # ---- Image (T1-IMG-01) ----------------------------------------------------------------------
 # Decoded pixels against the reference decoder's hashes (tests/image/data, make_test_images.py).
 if(TARGET Lunivect::Image)
-    add_executable(lnv_image_tests image/image_main.c image/test_image.c unit/lnv_test_runner.c)
+    add_executable(lnv_image_tests image/image_main.c image/test_image.c image/test_image_provider.c unit/lnv_test_runner.c)
     target_include_directories(lnv_image_tests PRIVATE unit)
     target_link_libraries(lnv_image_tests PRIVATE Lunivect::Image)
     if(WIN32)
         target_compile_definitions(lnv_image_tests PRIVATE _CRT_SECURE_NO_WARNINGS)   # getenv, fopen
+    else()
+        target_link_libraries(lnv_image_tests PRIVATE m)
     endif()
     lnv_apply_defaults(lnv_image_tests)
     add_test(NAME image.decode COMMAND lnv_image_tests image.)
     set_tests_properties(image.decode PROPERTIES TIMEOUT 120 LABELS "unit"
         ENVIRONMENT "LNV_IMAGE_TEST_DATA=${CMAKE_CURRENT_SOURCE_DIR}/image/data")
+    add_test(NAME image.provider COMMAND lnv_image_tests image_provider.)
+    set_tests_properties(image.provider PROPERTIES TIMEOUT 120 LABELS "unit")
 endif()
 
 # ---- Animation (T2-ANIM-01, RFC-0010) -------------------------------------------------------
@@ -1228,6 +1232,7 @@ if(LNV_BUILD_SHARED)
     endif()
     if(LNV_ENABLE_IMAGE)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/image.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/image_provider.h")
     endif()
     if(LNV_ENABLE_TEXT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/text.h")
