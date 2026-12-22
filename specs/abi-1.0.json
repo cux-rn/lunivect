@@ -3469,6 +3469,10 @@
       "header": "lunivect/core/base.h",
       "value": "-14"
     },
+    "LNV_ERR_CANCELLED": {
+      "header": "lunivect/core/base.h",
+      "value": "-19"
+    },
     "LNV_ERR_DEVICE_LOST": {
       "header": "lunivect/core/base.h",
       "value": "-12"
