@@ -465,19 +465,25 @@ typedef struct LnvUiCommandPaletteState_ {
     LnvNode input_tf;
     LnvSubscription tf_key_sub;
     LnvSubscription tf_change_sub;
+    LnvCommandListenerId cmd_listener;
     LnvNode previous_focus;
+    LnvNode scope_focus;     /* rv430 NB5: inherits ToolBar->previous_focus when opened from ToolBar */
     LnvViewportId open_viewport;
     bool is_open;
     bool in_open_setup;
     bool restoring_focus;
     bool closing_for_exec;
+    bool mixed_mode;         /* rv430 NB6: true when prefix "" provider merges with built-in commands */
+    bool query_final;        /* rv430 B11: tracks is_final for "Searching…" empty state */
     LnvWcpProvider_ providers[LNV_PALETTE_MAX_PROVIDERS];
     uint32_t provider_count;
-    LnvPaletteProviderId active_provider_id; /* 0 = built-in command provider */
+    LnvPaletteProviderId active_provider_id; /* 0 = built-in only; >0 with mixed_mode = merged */
     LnvPaletteQuery *active_query;
     LnvWcpItem_ *items;
     uint32_t item_count;
     uint32_t item_cap;
+    LnvWcpItem_ *mixed_builtins;
+    uint32_t mixed_builtin_count;
     int32_t selected_idx;
     int32_t hovered_idx;
     int32_t pressed_idx;
@@ -524,21 +530,122 @@ static void lnv_wcp_free_item_(LnvUi *ui, LnvWcpItem_ *it)
     lnv_w_text_cache_fini_(ui, &it->shortcut_tc);
 }
 
-static void lnv_wcp_clear_items_(LnvUi *ui, LnvUiCommandPaletteState_ *st)
+static size_t lnv_wcp_utf8_truncate_len_(const char *s, size_t len, size_t max_bytes)
+{
+    size_t n;
+    if (s == NULL || len == 0u) return 0u;
+    if (len <= max_bytes) return len;
+    n = max_bytes;
+    while (n > 0u && (((unsigned char)s[n]) & 0xC0u) == 0x80u) {
+        n--;
+    }
+    if (n < len && n > 0u) {
+        size_t next = n;
+        if (lnv_wcp_decode_cp_(s, len, n, &next) != 0xFFFFFFFFu && next > max_bytes) {
+            /* Do not emit a partial trailing multi-byte sequence. */
+            return n;
+        }
+    }
+    return n;
+}
+
+static void lnv_wcp_free_item_array_(LnvUi *ui, LnvWcpItem_ *arr, uint32_t count, uint32_t cap)
 {
     uint32_t i;
-    if (st->items != NULL) {
-        for (i = 0u; i < st->item_count; ++i) {
-            lnv_wcp_free_item_(ui, &st->items[i]);
-        }
-        lnv_free(ui->alloc, st->items, (size_t)st->item_cap * sizeof(LnvWcpItem_), LNV_ALIGNOF(LnvWcpItem_));
-        st->items = NULL;
+    if (arr == NULL) return;
+    for (i = 0u; i < count; ++i) {
+        lnv_wcp_free_item_(ui, &arr[i]);
     }
+    lnv_free(ui->alloc, arr, (size_t)cap * sizeof(LnvWcpItem_), LNV_ALIGNOF(LnvWcpItem_));
+}
+
+static void lnv_wcp_clear_items_(LnvUi *ui, LnvUiCommandPaletteState_ *st)
+{
+    lnv_wcp_free_item_array_(ui, st->items, st->item_count, st->item_cap);
+    st->items = NULL;
     st->item_count = 0u;
     st->item_cap = 0u;
     st->selected_idx = -1;
     st->hovered_idx = -1;
     st->scroll_y = 0.0f;
+}
+
+static void lnv_wcp_clear_mixed_builtins_(LnvUi *ui, LnvUiCommandPaletteState_ *st)
+{
+    lnv_wcp_free_item_array_(ui, st->mixed_builtins, st->mixed_builtin_count, st->mixed_builtin_count);
+    st->mixed_builtins = NULL;
+    st->mixed_builtin_count = 0u;
+}
+
+static void lnv_wcp_stable_sort_items_(LnvWcpItem_ *arr, uint32_t count)
+{
+    uint32_t i, j;
+    for (i = 1u; i < count; ++i) {
+        LnvWcpItem_ key = arr[i];
+        j = i;
+        while (j > 0u && arr[j - 1u].score < key.score) {
+            arr[j] = arr[j - 1u];
+            j--;
+        }
+        arr[j] = key;
+    }
+}
+
+static LnvResult lnv_wcp_clone_item_(LnvUi *ui, const LnvWcpItem_ *src, LnvWcpItem_ *dst)
+{
+    uint32_t s;
+    memset(dst, 0, sizeof(*dst));
+    dst->item_id = src->item_id;
+    dst->builtin_cmd = src->builtin_cmd;
+    dst->score = src->score;
+    dst->enabled = src->enabled;
+    dst->highlight_count = src->highlight_count;
+    for (s = 0u; s < src->highlight_count; ++s) dst->highlights[s] = src->highlights[s];
+    if (src->label != NULL) {
+        dst->label_len = src->label_len;
+        dst->label = lnv_uival_strdup_(ui->alloc, src->label, src->label_len);
+        if (dst->label == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    }
+    if (src->detail != NULL) {
+        dst->detail_len = src->detail_len;
+        dst->detail = lnv_uival_strdup_(ui->alloc, src->detail, src->detail_len);
+        if (dst->detail == NULL) {
+            lnv_wcp_free_item_(ui, dst);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+    }
+    if (src->shortcut != NULL) {
+        dst->shortcut_len = src->shortcut_len;
+        dst->shortcut = lnv_uival_strdup_(ui->alloc, src->shortcut, src->shortcut_len);
+        if (dst->shortcut == NULL) {
+            lnv_wcp_free_item_(ui, dst);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+    }
+    if (src->icon_name != NULL) {
+        dst->icon_name = lnv_uival_strdup_(ui->alloc, src->icon_name, strlen(src->icon_name));
+        if (dst->icon_name == NULL) {
+            lnv_wcp_free_item_(ui, dst);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+    }
+    return LNV_OK;
+}
+
+static int32_t lnv_wcp_restore_selected_by_id_(const LnvWcpItem_ *arr, uint32_t count,
+                                               bool had_sel, uint64_t sel_id, bool sel_is_builtin)
+{
+    uint32_t i;
+    if (count == 0u) return -1;
+    if (had_sel) {
+        for (i = 0u; i < count; ++i) {
+            bool is_b = (arr[i].builtin_cmd.id != 0u);
+            if (is_b == sel_is_builtin && arr[i].item_id == sel_id) {
+                return (int32_t)i;
+            }
+        }
+    }
+    return 0;
 }
 
 static void lnv_wcp_cancel_active_query_(LnvUiCommandPaletteState_ *st)
@@ -663,8 +770,9 @@ static uint64_t lnv_wcp_hash_str_(const char *s, size_t len)
     return (h == 0u) ? 1u : h;
 }
 
-static LnvResult lnv_wcp_run_builtin_query_(LnvUi *ui, LnvNode palette, LnvUiCommandPaletteState_ *st,
-                                            const char *query, size_t query_len)
+static LnvResult lnv_wcp_build_builtin_items_(LnvUi *ui, const LnvUiCommandPaletteState_ *st,
+                                            const char *query, size_t query_len,
+                                            LnvWcpItem_ **out_items, uint32_t *out_count)
 {
     LnvNode scope_chain[LNV_UI_MAX_DEPTH + 3u];
     uint32_t slen = 0u, alloc_count = 0u, total = 0u, i;
@@ -675,8 +783,11 @@ static LnvResult lnv_wcp_run_builtin_query_(LnvUi *ui, LnvNode palette, LnvUiCom
     LnvWcpBuiltinCand_ top[LNV_PALETTE_MAX_RESULTS];
     uint32_t top_count = 0u;
     LnvWcpItem_ *new_items = NULL;
-    LnvNode cur_h = st->previous_focus;
+    LnvNode cur_h = (st->scope_focus.id != 0u) ? st->scope_focus : st->previous_focus;
     LnvResult r;
+
+    *out_items = NULL;
+    *out_count = 0u;
 
     while (cur_h.id != 0u && slen < LNV_UI_MAX_DEPTH + 2u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
@@ -876,12 +987,31 @@ static LnvResult lnv_wcp_run_builtin_query_(LnvUi *ui, LnvNode palette, LnvUiCom
         }
     }
 
+    *out_items = new_items;
+    *out_count = top_count;
+    return LNV_OK;
+}
+
+static LnvResult lnv_wcp_run_builtin_query_(LnvUi *ui, LnvNode palette, LnvUiCommandPaletteState_ *st,
+                                            const char *query, size_t query_len)
+{
+    LnvWcpItem_ *new_items = NULL;
+    uint32_t top_count = 0u;
+    bool had_sel = (st->selected_idx >= 0 && (uint32_t)st->selected_idx < st->item_count);
+    uint64_t sel_id = had_sel ? st->items[st->selected_idx].item_id : 0u;
+    bool sel_b = had_sel && (st->items[st->selected_idx].builtin_cmd.id != 0u);
+    LnvResult r = lnv_wcp_build_builtin_items_(ui, st, query, query_len, &new_items, &top_count);
+    if (r != LNV_OK) return r;
+
+    lnv_wcp_clear_mixed_builtins_(ui, st);
     lnv_wcp_clear_items_(ui, st);
     st->items = new_items;
     st->item_count = top_count;
     st->item_cap = top_count;
-    st->selected_idx = (top_count > 0u) ? 0 : -1;
+    st->selected_idx = lnv_wcp_restore_selected_by_id_(st->items, st->item_count, had_sel, sel_id, sel_b);
     st->active_provider_id = 0u;
+    st->mixed_mode = false;
+    st->query_final = true;
     lnv_wcp_announce_results_(ui, palette, top_count);
     lnv_ui_mark_node_dirty_handle_(ui, palette,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
@@ -889,15 +1019,79 @@ static LnvResult lnv_wcp_run_builtin_query_(LnvUi *ui, LnvNode palette, LnvUiCom
     return LNV_OK;
 }
 
+static void lnv_wcp_on_cmd_change_(LnvUi *ui, LnvCommand cmd, uint32_t changed, void *user)
+{
+    LnvNode pal;
+    LnvUiNode_ *pn;
+    LnvUiCommandPaletteState_ *st;
+    LNV_UNUSED(cmd);
+    LNV_UNUSED(changed);
+    pal.id = (uint64_t)(uintptr_t)user;
+    pn = lnv_ui_get_node_(ui, pal);
+    if (!lnv_wcp_is_palette_(pn)) return;
+    st = (LnvUiCommandPaletteState_ *)pn->widget_state;
+    if (!st->is_open || st->in_open_setup) return;
+    if (st->active_provider_id == 0u) {
+        (void)lnv_wcp_run_builtin_query_(ui, pal, st, st->last_query, st->last_query_len);
+    } else if (st->mixed_mode) {
+        LnvWcpItem_ *nb = NULL;
+        uint32_t nb_cnt = 0u, i, pcnt = 0u, tot = 0u;
+        if (lnv_wcp_build_builtin_items_(ui, st, st->last_query, st->last_query_len, &nb, &nb_cnt) != LNV_OK) {
+            return;
+        }
+        lnv_wcp_clear_mixed_builtins_(ui, st);
+        st->mixed_builtins = nb;
+        st->mixed_builtin_count = nb_cnt;
+        /* Rebuild merged display list keeping any already-submitted provider items. */
+        {
+            bool had_sel = (st->selected_idx >= 0 && (uint32_t)st->selected_idx < st->item_count);
+            uint64_t sel_id = had_sel ? st->items[st->selected_idx].item_id : 0u;
+            bool sel_b = had_sel && (st->items[st->selected_idx].builtin_cmd.id != 0u);
+            for (i = 0u; i < st->item_count; ++i) {
+                if (st->items[i].builtin_cmd.id == 0u) pcnt++;
+            }
+            tot = pcnt + nb_cnt;
+            if (tot > LNV_PALETTE_MAX_RESULTS) tot = LNV_PALETTE_MAX_RESULTS;
+            if (tot > 0u) {
+                LnvWcpItem_ *merged = (LnvWcpItem_ *)lnv_alloc(ui->alloc, (size_t)tot * sizeof(LnvWcpItem_),
+                                                               LNV_ALIGNOF(LnvWcpItem_));
+                if (merged != NULL) {
+                    uint32_t w = 0u;
+                    memset(merged, 0, (size_t)tot * sizeof(LnvWcpItem_));
+                    for (i = 0u; i < st->item_count && w < tot; ++i) {
+                        if (st->items[i].builtin_cmd.id == 0u &&
+                            lnv_wcp_clone_item_(ui, &st->items[i], &merged[w]) == LNV_OK) {
+                            w++;
+                        }
+                    }
+                    for (i = 0u; i < nb_cnt && w < tot; ++i) {
+                        if (lnv_wcp_clone_item_(ui, &nb[i], &merged[w]) == LNV_OK) {
+                            w++;
+                        }
+                    }
+                    lnv_wcp_stable_sort_items_(merged, w);
+                    lnv_wcp_clear_items_(ui, st);
+                    st->items = merged;
+                    st->item_count = w;
+                    st->item_cap = tot;
+                    st->selected_idx = lnv_wcp_restore_selected_by_id_(st->items, w, had_sel, sel_id, sel_b);
+                    lnv_ui_mark_node_dirty_handle_(ui, pal,
+                                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                                                   LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+                }
+            }
+        }
+    }
+}
+
 static LnvResult lnv_wcp_dispatch_query_(LnvUi *ui, LnvNode palette, LnvUiCommandPaletteState_ *st,
                                          const char *raw_query)
 {
     const char *raw = (raw_query != NULL) ? raw_query : "";
-    size_t raw_len = strlen(raw);
+    size_t raw_len = lnv_wcp_utf8_truncate_len_(raw, strlen(raw), LNV_PALETTE_MAX_QUERY_BYTES);
     size_t strip_len = 0u;
     const LnvWcpProvider_ *prov;
 
-    if (raw_len > LNV_PALETTE_MAX_QUERY_BYTES) raw_len = LNV_PALETTE_MAX_QUERY_BYTES;
     memcpy(st->last_query, raw, raw_len);
     st->last_query[raw_len] = '\0';
     st->last_query_len = raw_len;
@@ -918,7 +1112,38 @@ static LnvResult lnv_wcp_dispatch_query_(LnvUi *ui, LnvNode palette, LnvUiComman
     }
 
     st->active_provider_id = prov->id;
+    st->mixed_mode = (prov->prefix_len == 0u);
     st->has_submitted_results = false;
+    st->query_final = false;
+    lnv_wcp_clear_mixed_builtins_(ui, st);
+    lnv_wcp_clear_items_(ui, st);
+
+    /* rv430 NB6: prefix "" merges built-in commands immediately alongside provider results. */
+    if (st->mixed_mode) {
+        LnvWcpItem_ *nb = NULL;
+        uint32_t nb_cnt = 0u, i;
+        LnvResult br = lnv_wcp_build_builtin_items_(ui, st, st->last_query, raw_len, &nb, &nb_cnt);
+        if (br != LNV_OK) return br;
+        st->mixed_builtins = nb;
+        st->mixed_builtin_count = nb_cnt;
+        if (nb_cnt > 0u) {
+            LnvWcpItem_ *disp = (LnvWcpItem_ *)lnv_alloc(ui->alloc, (size_t)nb_cnt * sizeof(LnvWcpItem_),
+                                                         LNV_ALIGNOF(LnvWcpItem_));
+            if (disp == NULL) return LNV_ERR_OUT_OF_MEMORY;
+            memset(disp, 0, (size_t)nb_cnt * sizeof(LnvWcpItem_));
+            for (i = 0u; i < nb_cnt; ++i) {
+                if (lnv_wcp_clone_item_(ui, &nb[i], &disp[i]) != LNV_OK) {
+                    lnv_wcp_free_item_array_(ui, disp, i + 1u, nb_cnt);
+                    return LNV_ERR_OUT_OF_MEMORY;
+                }
+            }
+            st->items = disp;
+            st->item_count = nb_cnt;
+            st->item_cap = nb_cnt;
+            st->selected_idx = 0;
+        }
+    }
+
     {
         LnvPaletteQuery *q = lnv_wcp_query_create_(st->instance_id, prov->id, st->next_epoch,
                                                    st->last_query + strip_len, raw_len - strip_len,
@@ -927,7 +1152,6 @@ static LnvResult lnv_wcp_dispatch_query_(LnvUi *ui, LnvNode palette, LnvUiComman
         void *quser = prov->user;
         if (q == NULL) return LNV_ERR_OUT_OF_MEMORY;
         st->active_query = q;
-        lnv_wcp_clear_items_(ui, st);
         lnv_ui_mark_node_dirty_handle_(ui, palette,
                                        LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                                        LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
@@ -942,11 +1166,16 @@ static LnvResult lnv_wcp_dispatch_query_(LnvUi *ui, LnvNode palette, LnvUiComman
 static void lnv_wcp_restore_focus_(LnvUi *ui, LnvUiCommandPaletteState_ *st)
 {
     LnvNode prev = st->previous_focus;
+    LnvNode scope = st->scope_focus;
     if (st->restoring_focus) return;
     st->restoring_focus = true;
     st->previous_focus.id = 0u;
+    st->scope_focus.id = 0u;
     if (prev.id != 0u && lnv_ui_get_node_(ui, prev) != NULL) {
-        (void)lnv_node_focus(ui, prev, LNV_FOCUS_PROGRAM);
+        if (lnv_node_focus(ui, prev, LNV_FOCUS_PROGRAM) != LNV_OK &&
+            scope.id != 0u && scope.id != prev.id && lnv_ui_get_node_(ui, scope) != NULL) {
+            (void)lnv_node_focus(ui, scope, LNV_FOCUS_PROGRAM);
+        }
     }
     st->restoring_focus = false;
 }
@@ -967,6 +1196,7 @@ static void lnv_wcp_execute_selected_(LnvUi *ui, LnvNode palette, LnvUiCommandPa
     item_id = st->items[idx].item_id;
     bcmd = st->items[idx].builtin_cmd;
 
+    pid = (bcmd.id != 0u) ? 0u : st->active_provider_id;
     if (pid != 0u) {
         const LnvWcpProvider_ *pr = lnv_wcp_find_provider_const_(st, pid);
         if (pr == NULL || pr->execute == NULL) return;
@@ -1023,6 +1253,7 @@ static void lnv_wcp_tf_key_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
         if (st->item_count > 0u) {
             st->selected_idx = (st->selected_idx + 1) % (int32_t)st->item_count;
             lnv_wcp_ensure_selected_visible_(st);
+            lnv_uisem_notify_focus_(ui);
             lnv_ui_mark_node_dirty_handle_(ui, palette, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         }
         ev->handled = true;
@@ -1031,6 +1262,7 @@ static void lnv_wcp_tf_key_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
         if (st->item_count > 0u) {
             st->selected_idx = (st->selected_idx <= 0) ? ((int32_t)st->item_count - 1) : (st->selected_idx - 1);
             lnv_wcp_ensure_selected_visible_(st);
+            lnv_uisem_notify_focus_(ui);
             lnv_ui_mark_node_dirty_handle_(ui, palette, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         }
         ev->handled = true;
@@ -1039,6 +1271,7 @@ static void lnv_wcp_tf_key_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
         if (st->item_count > 0u && (ev->input->u.key.mods & LNV_MOD_CTRL) != 0u) {
             st->selected_idx = 0;
             lnv_wcp_ensure_selected_visible_(st);
+            lnv_uisem_notify_focus_(ui);
             lnv_ui_mark_node_dirty_handle_(ui, palette, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
             ev->handled = true;
         }
@@ -1047,6 +1280,7 @@ static void lnv_wcp_tf_key_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
         if (st->item_count > 0u && (ev->input->u.key.mods & LNV_MOD_CTRL) != 0u) {
             st->selected_idx = (int32_t)st->item_count - 1;
             lnv_wcp_ensure_selected_visible_(st);
+            lnv_uisem_notify_focus_(ui);
             lnv_ui_mark_node_dirty_handle_(ui, palette, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
             ev->handled = true;
         }
@@ -1057,6 +1291,7 @@ static void lnv_wcp_tf_key_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
             if (next >= (int32_t)st->item_count) next = (int32_t)st->item_count - 1;
             st->selected_idx = next;
             lnv_wcp_ensure_selected_visible_(st);
+            lnv_uisem_notify_focus_(ui);
             lnv_ui_mark_node_dirty_handle_(ui, palette, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         }
         ev->handled = true;
@@ -1067,6 +1302,7 @@ static void lnv_wcp_tf_key_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
             if (next < 0) next = 0;
             st->selected_idx = next;
             lnv_wcp_ensure_selected_visible_(st);
+            lnv_uisem_notify_focus_(ui);
             lnv_ui_mark_node_dirty_handle_(ui, palette, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         }
         ev->handled = true;
@@ -1135,13 +1371,21 @@ static LnvResult lnv_wcp_init_(const LnvWidgetSelf *self)
                       lnv_wcp_tf_key_cb_, st, &st->tf_key_sub);
     (void)lnv_node_on(ui, st->input_tf, LNV_UI_EVENT_VALUE_CHANGED, 0u,
                       lnv_wcp_tf_text_cb_, st, &st->tf_change_sub);
+    r = lnv_uiev_add_internal_cmd_listener_(ui, lnv_wcp_on_cmd_change_,
+                                            (void *)(uintptr_t)self_h.id, &st->cmd_listener);
+    if (r != LNV_OK) return r;
     return LNV_OK;
 }
 
 static void lnv_wcp_fini_(const LnvWidgetSelf *self)
 {
     LnvUiCommandPaletteState_ *st = (LnvUiCommandPaletteState_ *)self->state;
+    if (st->cmd_listener != 0u) {
+        lnv_uiev_remove_internal_cmd_listener_(self->ui, st->cmd_listener);
+        st->cmd_listener = 0u;
+    }
     lnv_wcp_cancel_active_query_(st);
+    lnv_wcp_clear_mixed_builtins_(self->ui, st);
     lnv_wcp_clear_items_(self->ui, st);
     lnv_w_text_cache_fini_(self->ui, &st->empty_tc);
 }
@@ -1250,9 +1494,12 @@ static void lnv_wcp_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     if (st->item_count == 0u) {
         LnvUiTextParams_ tp;
         LnvMeasureResult em;
+        const char *empty_msg = (st->active_provider_id != 0u && !st->query_final)
+                                    ? "Searching\xE2\x80\xA6"
+                                    : "No matching commands";
         memset(&tp, 0, sizeof(tp));
-        tp.text = "No matching commands";
-        tp.text_len = 20u;
+        tp.text = empty_msg;
+        tp.text_len = strlen(empty_msg);
         tp.max_width = fmaxf(0.0f, list_clip.w - 24.0f);
         tp.max_lines = 1u;
         tp.align = 1u;
@@ -1473,6 +1720,81 @@ static void lnv_wcp_semantics_(const LnvWidgetSelf *self, LnvSemantics *out_sem)
     LnvUiCommandPaletteState_ *st = (LnvUiCommandPaletteState_ *)self->state;
     out_sem->role = LNV_ROLE_DIALOG;
     if (st->is_open) out_sem->states |= LNV_SEM_STATE_EXPANDED;
+    if (st->item_count == 0u && st->active_provider_id != 0u && !st->query_final) {
+        out_sem->value_text = "Searching\xE2\x80\xA6";
+    }
+}
+
+static uint32_t lnv_wcp_sem_virtual_children_(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max)
+{
+    const LnvUiCommandPaletteState_ *st = (const LnvUiCommandPaletteState_ *)self->state;
+    uint32_t i, n;
+    if (st == NULL || !st->is_open) return 0u;
+    if (out_sub_ids == NULL || max == 0u) return st->item_count;
+    n = (st->item_count < max) ? st->item_count : max;
+    for (i = 0u; i < n; ++i) out_sub_ids[i] = i + 1u;
+    return st->item_count;
+}
+
+static LnvResult lnv_wcp_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    const LnvUiCommandPaletteState_ *st = (const LnvUiCommandPaletteState_ *)self->state;
+    const LnvWcpItem_ *it;
+    uint32_t idx;
+    LnvRect pb;
+    if (st == NULL || io_info == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (sub_id == 0u) return LNV_OK;
+    if (sub_id > st->item_count) return LNV_ERR_NOT_FOUND;
+    idx = sub_id - 1u;
+    it = &st->items[idx];
+    pb = lnv_node_window_bounds(self->ui, self->node);
+    io_info->base.role = LNV_ROLE_LIST_ITEM;
+    io_info->base.name = (it->label != NULL) ? it->label : "";
+    io_info->base.description = (it->detail != NULL) ? it->detail : "";
+    io_info->base.actions = LNV_SEM_ACTION_CLICK;
+    if (!it->enabled) io_info->base.states |= LNV_SEM_STATE_DISABLED;
+    if ((int32_t)idx == st->selected_idx) io_info->base.states |= LNV_SEM_STATE_SELECTED;
+    io_info->pos_in_set = sub_id;
+    io_info->set_size = st->item_count;
+    io_info->bounds_dip = lnv_rect(pb.x + 4.0f, pb.y + st->list_rect_y + (float)idx * st->row_h - st->scroll_y,
+                                   fmaxf(0.0f, pb.w - 8.0f), st->row_h);
+    return LNV_OK;
+}
+
+static LnvResult lnv_wcp_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg)
+{
+    LnvUiCommandPaletteState_ *st = (LnvUiCommandPaletteState_ *)self->state;
+    LNV_UNUSED(arg);
+    if (st == NULL || sub_id == 0u || sub_id > st->item_count) return LNV_ERR_NOT_FOUND;
+    if (action == LNV_SEM_ACTION_CLICK) {
+        st->selected_idx = (int32_t)(sub_id - 1u);
+        lnv_wcp_execute_selected_(self->ui, self->node, st, (int32_t)(sub_id - 1u));
+        return LNV_OK;
+    }
+    return LNV_ERR_UNSUPPORTED;
+}
+
+static uint32_t lnv_wcp_sem_focused_sub_(const LnvWidgetSelf *self)
+{
+    const LnvUiCommandPaletteState_ *st = (const LnvUiCommandPaletteState_ *)self->state;
+    if (st == NULL || !st->is_open || st->selected_idx < 0 || (uint32_t)st->selected_idx >= st->item_count) {
+        return 0u;
+    }
+    return (uint32_t)st->selected_idx + 1u;
+}
+
+static uint32_t lnv_wcp_sem_hit_test_sub_(const LnvWidgetSelf *self, LnvVec2 local_pt)
+{
+    const LnvUiCommandPaletteState_ *st = (const LnvUiCommandPaletteState_ *)self->state;
+    if (st == NULL || !st->is_open || st->row_h <= 0.0f) return 0u;
+    if (local_pt.y >= st->list_rect_y && local_pt.y < st->list_rect_y + st->list_rect_h) {
+        float ry = local_pt.y - st->list_rect_y + st->scroll_y;
+        if (ry >= 0.0f) {
+            int32_t idx = (int32_t)(ry / st->row_h);
+            if (idx >= 0 && (uint32_t)idx < st->item_count) return (uint32_t)idx + 1u;
+        }
+    }
+    return 0u;
 }
 
 static const LnvWidgetCallbacks lnv_cb_command_palette_ = {
@@ -1484,8 +1806,14 @@ static const LnvWidgetCallbacks lnv_cb_command_palette_ = {
     lnv_wcp_draw_,
     lnv_wcp_event_,
     lnv_wcp_semantics_,
-    NULL, NULL, NULL, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL
+    NULL,
+    NULL,
+    lnv_wcp_sem_virtual_children_,
+    lnv_wcp_sem_info_,
+    lnv_wcp_sem_action_,
+    lnv_wcp_sem_focused_sub_,
+    lnv_wcp_sem_hit_test_sub_,
+    NULL, NULL, NULL
 };
 
 LnvResult lnv_ui_register_widget_command_palette(LnvUi *ui)
@@ -1539,6 +1867,7 @@ LnvResult lnv_command_palette_open(LnvUi *ui, LnvNode palette, LnvViewportId vie
     pd.flags = LNV_POPUP_MODAL | LNV_POPUP_LIGHT_DISMISS | LNV_POPUP_SCRIM;
 
     st->previous_focus = prev_focus;
+    st->scope_focus = lnv_w_tool_bar_effective_scope_(ui, prev_focus);
     st->open_viewport = viewport;
     st->in_open_setup = true;
     r = lnv_uipop_open_custom_(ui, &pd, false, lnv_vec2(0.0f, 0.0f), true);
@@ -1565,6 +1894,9 @@ LnvResult lnv_command_palette_open(LnvUi *ui, LnvNode palette, LnvViewportId vie
         st = (LnvUiCommandPaletteState_ *)pn->widget_state;
     }
     st->in_open_setup = false;
+    /* Fresh open session always starts selection at the top result (never inherits prior closed session). */
+    lnv_wcp_clear_mixed_builtins_(ui, st);
+    lnv_wcp_clear_items_(ui, st);
     r = lnv_wcp_dispatch_query_(ui, palette, st, q);
     if (r != LNV_OK) {
         pn = lnv_ui_get_node_(ui, palette);
@@ -1697,6 +2029,9 @@ void lnv_command_palette_remove_provider(LnvUi *ui, LnvNode palette, LnvPaletteP
             }
             if (st->active_provider_id == id) {
                 st->active_provider_id = 0u;
+                st->mixed_mode = false;
+                st->query_final = true;
+                lnv_wcp_clear_mixed_builtins_(ui, st);
                 lnv_wcp_clear_items_(ui, st);
                 lnv_ui_mark_node_dirty_handle_(ui, palette,
                                                LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
@@ -1722,7 +2057,6 @@ LnvResult lnv_command_palette_submit_results(LnvUi *ui, LnvNode palette,
     LnvWcpItem_ *staging = NULL;
     uint32_t i, s;
     LnvResult r;
-    LNV_UNUSED(is_final);
 
     if (out_accepted != NULL) *out_accepted = false;
     LNV_VERIFY_ARG(ui != NULL);
@@ -1840,16 +2174,64 @@ LnvResult lnv_command_palette_submit_results(LnvUi *ui, LnvNode palette,
         }
     }
 
-    lnv_wcp_clear_items_(ui, st);
-    st->items = staging;
-    st->item_count = count;
-    st->item_cap = count;
-    st->selected_idx = (count > 0u) ? 0 : -1;
-    st->has_submitted_results = true;
-    if (out_accepted != NULL) *out_accepted = true;
-    lnv_wcp_announce_results_(ui, palette, count);
-    lnv_ui_mark_node_dirty_handle_(ui, palette,
-                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
-                                   LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    /* rv430 B11: stable sort descending by score; preserve selection by item_id; merge built-ins in mixed mode. */
+    {
+        bool had_sel = (st->selected_idx >= 0 && (uint32_t)st->selected_idx < st->item_count);
+        uint64_t sel_id = had_sel ? st->items[st->selected_idx].item_id : 0u;
+        bool sel_b = had_sel && (st->items[st->selected_idx].builtin_cmd.id != 0u);
+        LnvWcpItem_ *final_items = staging;
+        uint32_t final_count = count;
+        uint32_t final_cap = count;
+
+        if (st->mixed_mode && st->mixed_builtin_count > 0u) {
+            uint32_t tot = count + st->mixed_builtin_count;
+            uint32_t w = 0u;
+            LnvWcpItem_ *merged = (LnvWcpItem_ *)lnv_alloc(ui->alloc, (size_t)tot * sizeof(LnvWcpItem_),
+                                                           LNV_ALIGNOF(LnvWcpItem_));
+            if (merged == NULL) {
+                lnv_wcp_free_item_array_(ui, staging, count, count);
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
+            memset(merged, 0, (size_t)tot * sizeof(LnvWcpItem_));
+            for (i = 0u; i < count; ++i) {
+                merged[w++] = staging[i];
+            }
+            if (staging != NULL) {
+                lnv_free(ui->alloc, staging, (size_t)count * sizeof(LnvWcpItem_), LNV_ALIGNOF(LnvWcpItem_));
+                staging = NULL;
+            }
+            for (i = 0u; i < st->mixed_builtin_count; ++i) {
+                if (lnv_wcp_clone_item_(ui, &st->mixed_builtins[i], &merged[w]) != LNV_OK) {
+                    lnv_wcp_free_item_array_(ui, merged, w + 1u, tot);
+                    return LNV_ERR_OUT_OF_MEMORY;
+                }
+                w++;
+            }
+            lnv_wcp_stable_sort_items_(merged, w);
+            if (w > LNV_PALETTE_MAX_RESULTS) {
+                uint32_t k;
+                for (k = LNV_PALETTE_MAX_RESULTS; k < w; ++k) lnv_wcp_free_item_(ui, &merged[k]);
+                w = LNV_PALETTE_MAX_RESULTS;
+            }
+            final_items = merged;
+            final_count = w;
+            final_cap = tot;
+        } else if (final_count > 1u) {
+            lnv_wcp_stable_sort_items_(final_items, final_count);
+        }
+
+        lnv_wcp_clear_items_(ui, st);
+        st->items = final_items;
+        st->item_count = final_count;
+        st->item_cap = final_cap;
+        st->selected_idx = lnv_wcp_restore_selected_by_id_(st->items, st->item_count, had_sel, sel_id, sel_b);
+        st->has_submitted_results = true;
+        st->query_final = is_final;
+        if (out_accepted != NULL) *out_accepted = true;
+        lnv_wcp_announce_results_(ui, palette, final_count);
+        lnv_ui_mark_node_dirty_handle_(ui, palette,
+                                       LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                                       LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    }
     return LNV_OK;
 }

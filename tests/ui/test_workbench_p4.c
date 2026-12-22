@@ -1411,6 +1411,350 @@ static void test_rv430_nb12_reject_mid_codepoint_span(void)
     wb4_env_destroy_(&e);
 }
 
+typedef struct Rv430SemLog_ {
+    uint32_t focus_events;
+    LnvSemanticId last_focus;
+} Rv430SemLog_;
+
+static void rv430_sem_obs_(LnvUi *ui, const LnvSemanticEvent *evs, uint32_t count, void *user)
+{
+    Rv430SemLog_ *log = (Rv430SemLog_ *)user;
+    uint32_t i;
+    LNV_UNUSED(ui);
+    for (i = 0u; i < count; ++i) {
+        if (evs[i].kind == LNV_SEM_EVENT_FOCUS_CHANGED) {
+            log->focus_events++;
+            log->last_focus = evs[i].id;
+        }
+    }
+}
+
+static void test_rv430_b10_virtual_children_and_focus(void)
+{
+    Wb4Env_ e;
+    LnvNode pal = {0u};
+    LnvCommand c[5];
+    LnvCommandDesc cd;
+    LnvSemanticId ids[16];
+    uint32_t sc, i;
+    Rv430SemLog_ slog;
+    LnvRect pb;
+    LnvSemanticId hit;
+    LnvSemanticInfo info;
+
+    LNV_REQUIRE(wb4_env_init_(&e));
+    memset(&slog, 0, sizeof(slog));
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(e.ui, rv430_sem_obs_, &slog));
+
+    for (i = 0u; i < 5u; ++i) {
+        char nm[32], lb[32];
+        (void)snprintf(nm, sizeof(nm), "b10.c.%u", (unsigned)i);
+        (void)snprintf(lb, sizeof(lb), "Item %u", (unsigned)i);
+        cd = lnv_command_desc_default();
+        cd.name = nm; cd.label = lb; cd.execute = wb4_noop_exec_;
+        LNV_REQUIRE(lnv_ui_command_create(e.ui, &cd, &c[i]) == LNV_OK);
+    }
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    wb4_pump_(e.ui, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, ""));
+    wb4_pump_(e.ui, 32 * LNV_NS_PER_MS);
+
+    sc = lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(pal), ids, 16u);
+    /* input_tf + 5 virtual result rows = 6 semantic children. */
+    LNV_CHECK_EQ_U64(sc, 6u);
+
+    slog.focus_events = 0u;
+    wb4_key_(e.ui, LNV_KEY_DOWN, 0u, 40 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 44 * LNV_NS_PER_MS);
+    wb4_key_(e.ui, LNV_KEY_DOWN, 0u, 48 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 52 * LNV_NS_PER_MS);
+    LNV_CHECK(slog.focus_events >= 1u);
+    LNV_CHECK_EQ_U64(slog.last_focus.sub_id, 3u); /* 0-based idx 2 -> sub_id 3 */
+
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 3u), &info));
+    LNV_CHECK(info.base.name != NULL && strcmp(info.base.name, "Item 2") == 0);
+    LNV_CHECK((info.base.states & LNV_SEM_STATE_SELECTED) != 0u);
+
+    /* Hit test on row 1 returns virtual sub_id == 2. */
+    pb = lnv_node_window_bounds(e.ui, pal);
+    hit = lnv_ui_semantic_hit_test(e.ui, lnv_vec2(pb.x + pb.w * 0.5f, pb.y + 45.0f + 34.0f + 17.0f));
+    LNV_CHECK_EQ_U64(hit.node.id, pal.id);
+    LNV_CHECK_EQ_U64(hit.sub_id, 2u);
+
+    LNV_CHECK_OK(lnv_command_palette_close(e.ui, pal));
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
+typedef struct Rv430B11Ctx_ {
+    LnvUi *ui;
+    LnvNode pal;
+    LnvPaletteQuery *last_q;
+    uint64_t exec_id;
+    size_t last_q_len;
+    char last_q_text[LNV_PALETTE_MAX_QUERY_BYTES + 1u];
+} Rv430B11Ctx_;
+
+static void rv430_b11_q_cb_(void *user, LnvPaletteQuery *q)
+{
+    Rv430B11Ctx_ *c = (Rv430B11Ctx_ *)user;
+    const char *txt;
+    size_t len = 0u;
+    if (c->last_q != NULL) lnv_palette_query_release(c->last_q);
+    lnv_palette_query_retain(q);
+    c->last_q = q;
+    txt = lnv_palette_query_text(q, &len);
+    c->last_q_len = len;
+    if (len > LNV_PALETTE_MAX_QUERY_BYTES) len = LNV_PALETTE_MAX_QUERY_BYTES;
+    if (len > 0u) memcpy(c->last_q_text, txt, len);
+    c->last_q_text[len] = '\0';
+}
+
+static void rv430_b11_exec_cb_(void *user, uint64_t item_id)
+{
+    Rv430B11Ctx_ *c = (Rv430B11Ctx_ *)user;
+    c->exec_id = item_id;
+}
+
+static bool rv430_is_valid_utf8_(const char *s, size_t len)
+{
+    size_t i = 0u;
+    while (i < len) {
+        unsigned char b0 = (unsigned char)s[i];
+        if (b0 < 0x80u) { i++; continue; }
+        if ((b0 & 0xE0u) == 0xC0u) {
+            if (i + 1u >= len || (((unsigned char)s[i + 1u]) & 0xC0u) != 0x80u) return false;
+            i += 2u; continue;
+        }
+        if ((b0 & 0xF0u) == 0xE0u) {
+            if (i + 2u >= len || (((unsigned char)s[i + 1u]) & 0xC0u) != 0x80u ||
+                (((unsigned char)s[i + 2u]) & 0xC0u) != 0x80u) return false;
+            i += 3u; continue;
+        }
+        if ((b0 & 0xF8u) == 0xF0u) {
+            if (i + 3u >= len || (((unsigned char)s[i + 1u]) & 0xC0u) != 0x80u ||
+                (((unsigned char)s[i + 2u]) & 0xC0u) != 0x80u ||
+                (((unsigned char)s[i + 3u]) & 0xC0u) != 0x80u) return false;
+            i += 4u; continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+static void test_rv430_b11_async_selection_score_searching_utf8_trunc(void)
+{
+    Wb4Env_ e;
+    LnvNode pal = {0u};
+    LnvPaletteProviderDesc pd;
+    LnvPaletteProviderId pid = 0u;
+    Rv430B11Ctx_ ctx;
+    LnvPaletteItem b1[4], b2[5];
+    bool acc = false;
+    LnvSemanticInfo si;
+    char cjk_long[257];
+    uint32_t i;
+
+    memset(&ctx, 0, sizeof(ctx));
+    LNV_REQUIRE(wb4_env_init_(&e));
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    ctx.ui = e.ui; ctx.pal = pal;
+    pd = lnv_palette_provider_desc_default();
+    pd.prefix_utf8 = "@"; pd.query = rv430_b11_q_cb_; pd.execute = rv430_b11_exec_cb_; pd.user = &ctx;
+    LNV_CHECK_OK(lnv_command_palette_add_provider(e.ui, pal, &pd, &pid));
+    wb4_pump_(e.ui, 16 * LNV_NS_PER_MS);
+
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, "@"));
+    wb4_pump_(e.ui, 32 * LNV_NS_PER_MS);
+    /* 1. Before any results arrive (is_final == false), empty text must be "Searching…" (not "No matching commands"). */
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_node(pal), &si));
+    LNV_CHECK(si.base.value_text != NULL && strstr(si.base.value_text, "Searching") != NULL);
+
+    /* 2. Submit out-of-order scores (1, 100, 50, 50) -> stable descending: high(2), midA(3), midB(4), low(1). */
+    memset(b1, 0, sizeof(b1));
+    b1[0].item_id = 1u; b1[0].label_utf8 = "low";  b1[0].score = 1;   b1[0].enabled = true;
+    b1[1].item_id = 2u; b1[1].label_utf8 = "high"; b1[1].score = 100; b1[1].enabled = true;
+    b1[2].item_id = 3u; b1[2].label_utf8 = "midA"; b1[2].score = 50;  b1[2].enabled = true;
+    b1[3].item_id = 4u; b1[3].label_utf8 = "midB"; b1[3].score = 50;  b1[3].enabled = true;
+    LNV_CHECK_OK(lnv_command_palette_submit_results(e.ui, pal, ctx.last_q, b1, 4u, false, &acc));
+    LNV_CHECK(acc);
+    wb4_pump_(e.ui, 40 * LNV_NS_PER_MS);
+
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si));
+    LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "high") == 0);
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 2u), &si));
+    LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "midA") == 0);
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 3u), &si));
+    LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "midB") == 0);
+
+    /* 3. Move selection to midA (item_id = 3), submit final batch adding top(5, score=200) ->
+     *    selection MUST stay on item_id=3 ("midA") and Enter MUST execute 3! */
+    wb4_key_(e.ui, LNV_KEY_DOWN, 0u, 44 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 48 * LNV_NS_PER_MS);
+    memset(b2, 0, sizeof(b2));
+    b2[0] = b1[0]; b2[1] = b1[1]; b2[2] = b1[2]; b2[3] = b1[3];
+    b2[4].item_id = 5u; b2[4].label_utf8 = "top"; b2[4].score = 200; b2[4].enabled = true;
+    LNV_CHECK_OK(lnv_command_palette_submit_results(e.ui, pal, ctx.last_q, b2, 5u, true, &acc));
+    LNV_CHECK(acc);
+    wb4_pump_(e.ui, 52 * LNV_NS_PER_MS);
+    wb4_key_(e.ui, LNV_KEY_RETURN, 0u, 56 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 60 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(ctx.exec_id, 3u);
+
+    /* 4. Over-256B UTF-8 query with 3-byte CJK chars must truncate on codepoint boundary (valid UTF-8). */
+    cjk_long[0] = '@';
+    for (i = 0u; i < 85u; ++i) {
+        cjk_long[1u + i * 3u + 0u] = (char)0xE4u;
+        cjk_long[1u + i * 3u + 1u] = (char)0xB8u;
+        cjk_long[1u + i * 3u + 2u] = (char)0xADu;
+    }
+    cjk_long[256] = '\0';
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, cjk_long));
+    wb4_pump_(e.ui, 64 * LNV_NS_PER_MS);
+    wb4_text_(e.ui, "\xE6\x96\x87", 68 * LNV_NS_PER_MS); /* push past 256 bytes */
+    wb4_pump_(e.ui, 72 * LNV_NS_PER_MS);
+    LNV_CHECK(rv430_is_valid_utf8_(ctx.last_q_text, ctx.last_q_len));
+    LNV_CHECK(ctx.last_q_len % 3u == 0u);
+
+    if (ctx.last_q != NULL) lnv_palette_query_release(ctx.last_q);
+    LNV_CHECK_OK(lnv_command_palette_close(e.ui, pal));
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
+static void test_rv430_nb4_command_change_refreshes_open_palette(void)
+{
+    Wb4Env_ e;
+    LnvNode pal = {0u};
+    LnvCommand c = {0u};
+    LnvCommandDesc cd;
+    uint32_t exec_cnt = 0u;
+    LnvSemanticInfo si;
+
+    LNV_REQUIRE(wb4_env_init_(&e));
+    cd = lnv_command_desc_default();
+    cd.name = "nb4.cmd"; cd.label = "Old Name"; cd.execute = wb4_count_exec_; cd.user = &exec_cnt;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c));
+    lnv_ui_command_set_enabled(e.ui, c, false);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    wb4_pump_(e.ui, 16 * LNV_NS_PER_MS);
+
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, ""));
+    wb4_pump_(e.ui, 32 * LNV_NS_PER_MS);
+    lnv_ui_command_set_enabled(e.ui, c, true);
+    LNV_CHECK_OK(lnv_ui_command_set_label(e.ui, c, "New Name"));
+    wb4_pump_(e.ui, 40 * LNV_NS_PER_MS);
+
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si));
+    LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "New Name") == 0);
+    LNV_CHECK((si.base.states & LNV_SEM_STATE_DISABLED) == 0u);
+
+    wb4_key_(e.ui, LNV_KEY_RETURN, 0u, 44 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 48 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(exec_cnt, 1u);
+
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
+static void test_rv430_nb5_open_from_toolbar_inherits_editor_scope(void)
+{
+    Wb4Env_ e;
+    LnvNode col = {0u}, ed = {0u}, tb = {0u}, pal = {0u};
+    LnvCommand c = {0u};
+    LnvCommandDesc cd;
+    LnvToolBarItemDesc ti;
+    LnvSemanticInfo si;
+
+    LNV_REQUIRE(wb4_env_init_(&e));
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TEXT_FIELD, &ed) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), col));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, ed));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, tb));
+
+    cd = lnv_command_desc_default();
+    cd.name = "ed.magic"; cd.label = "Editor Magic"; cd.scope = ed; cd.execute = wb4_noop_exec_;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c));
+    memset(&ti, 0, sizeof(ti));
+    ti.kind = LNV_TOOLBAR_ITEM_COMMAND; ti.command_name = "ed.magic";
+    LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, tb, &ti, 1u));
+
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    wb4_pump_(e.ui, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(e.ui, ed, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_node_focus(e.ui, tb, LNV_FOCUS_TAB));
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, "magic"));
+    wb4_pump_(e.ui, 32 * LNV_NS_PER_MS);
+
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si));
+    LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "Editor Magic") == 0);
+
+    LNV_CHECK_OK(lnv_command_palette_close(e.ui, pal));
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
+static void rv430_nb6_mixed_q_cb_(void *user, LnvPaletteQuery *q)
+{
+    Rv430Nb11Ctx_ *c = (Rv430Nb11Ctx_ *)user;
+    LnvPaletteItem it;
+    bool acc = false;
+    memset(&it, 0, sizeof(it));
+    it.item_id = 777u; it.label_utf8 = "Custom Mixed Item"; it.score = 100000000; it.enabled = true;
+    (void)lnv_command_palette_submit_results(c->ui, c->pal, q, &it, 1u, true, &acc);
+}
+
+static void test_rv430_nb6_empty_prefix_merges_with_builtins(void)
+{
+    Wb4Env_ e;
+    LnvNode pal = {0u};
+    LnvCommand c = {0u};
+    LnvCommandDesc cd;
+    LnvPaletteProviderDesc pd;
+    LnvPaletteProviderId pid = 0u;
+    Rv430Nb11Ctx_ ctx;
+    LnvSemanticId ids[8];
+    uint32_t sc, i;
+    bool saw_builtin = false, saw_custom = false;
+
+    LNV_REQUIRE(wb4_env_init_(&e));
+    cd = lnv_command_desc_default();
+    cd.name = "nb6.save"; cd.label = "Save File"; cd.execute = wb4_noop_exec_;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c));
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    ctx.ui = e.ui; ctx.pal = pal;
+    pd = lnv_palette_provider_desc_default();
+    pd.prefix_utf8 = ""; pd.query = rv430_nb6_mixed_q_cb_; pd.execute = rv430_b8_exec_cb_; pd.user = &ctx;
+    LNV_CHECK_OK(lnv_command_palette_add_provider(e.ui, pal, &pd, &pid));
+    wb4_pump_(e.ui, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, ""));
+    wb4_pump_(e.ui, 32 * LNV_NS_PER_MS);
+
+    sc = lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(pal), ids, 8u);
+    for (i = 0u; i < sc; ++i) {
+        LnvSemanticInfo si = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(e.ui, ids[i], &si) == LNV_OK && si.base.name != NULL) {
+            if (strcmp(si.base.name, "Save File") == 0) saw_builtin = true;
+            if (strcmp(si.base.name, "Custom Mixed Item") == 0) saw_custom = true;
+        }
+    }
+    LNV_CHECK(saw_builtin);
+    LNV_CHECK(saw_custom);
+
+    LNV_CHECK_OK(lnv_command_palette_close(e.ui, pal));
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
 LNV_TEST_SUITE(ui_workbench_p4) = {
     {"ui.workbench.cp_fuzzy_ranking", test_cp_fuzzy_ranking},
     {"ui.workbench.cp_focus_scope_keyboard_and_a11y", test_cp_focus_scope_keyboard_and_a11y},
@@ -1432,5 +1776,10 @@ LNV_TEST_SUITE(ui_workbench_p4) = {
     {"ui.workbench.rv430_b9_codepoint_and_contiguous_match", test_rv430_b9_codepoint_and_contiguous_match},
     {"ui.workbench.rv430_nb2_mnemonic_stripped_and_nb12_span_boundary", test_rv430_nb2_mnemonic_stripped_and_nb12_span_boundary},
     {"ui.workbench.rv430_nb12_reject_mid_codepoint_span", test_rv430_nb12_reject_mid_codepoint_span},
+    {"ui.workbench.rv430_b10_virtual_children_and_focus", test_rv430_b10_virtual_children_and_focus},
+    {"ui.workbench.rv430_b11_async_selection_score_searching_utf8_trunc", test_rv430_b11_async_selection_score_searching_utf8_trunc},
+    {"ui.workbench.rv430_nb4_command_change_refreshes_open_palette", test_rv430_nb4_command_change_refreshes_open_palette},
+    {"ui.workbench.rv430_nb5_open_from_toolbar_inherits_editor_scope", test_rv430_nb5_open_from_toolbar_inherits_editor_scope},
+    {"ui.workbench.rv430_nb6_empty_prefix_merges_with_builtins", test_rv430_nb6_empty_prefix_merges_with_builtins},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p4);
