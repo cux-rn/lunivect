@@ -648,6 +648,8 @@ static void test_gallery_pro_widgets_sort_and_property_edit(void)
     ev.u.pointer.x = tb.x + 115.0f;
     ev.u.pointer.y = tb.y + 12.0f;
     LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
     fi.time_ns = 32 * LNV_NS_PER_MS;
     LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
     LNV_CHECK_OK(lnv_ui_update(ui));
@@ -664,7 +666,10 @@ static void test_gallery_pro_widgets_sort_and_property_edit(void)
     LNV_CHECK_EQ_INT((int)gal.pro_table_model.order[sel_rows[0]], (int)initial_sel_sym);
 
     /* Click Symbol column header (col 1: x in [0, 84]): sorts Symbol ASC, then second click sorts Symbol DESC! */
+    ev.type = LNV_EVENT_POINTER_DOWN;
     ev.u.pointer.x = tb.x + 30.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
     LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
     fi.time_ns = 48 * LNV_NS_PER_MS;
     LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
@@ -678,6 +683,9 @@ static void test_gallery_pro_widgets_sort_and_property_edit(void)
     LNV_REQUIRE(sel_total == 1u && sel_rows[0] < 5u);
     LNV_CHECK_EQ_INT((int)gal.pro_table_model.order[sel_rows[0]], (int)initial_sel_sym);
 
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
     LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
     fi.time_ns = 64 * LNV_NS_PER_MS;
     LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
@@ -1172,6 +1180,8 @@ static void test_gallery_pro_widgets_hidpi_keyboard_focus_and_interaction(void)
                 ev.u.pointer.button = LNV_BUTTON_LEFT;
                 ev.u.pointer.x = size_hdr_x;
                 ev.u.pointer.y = r_table.y + 12.0f;
+                LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+                ev.type = LNV_EVENT_POINTER_UP;
                 LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
                 fi.time_ns = t_ms * LNV_NS_PER_MS;
                 t_ms += 16;

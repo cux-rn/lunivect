@@ -194,8 +194,9 @@
 | T4S-PERF-01 | 1.0 性能回归门槛建立、体积分解、着色器按后端裁剪与基准复测 | — | done (CI)（PR #209、#210、#211、#213；R2 与无干扰参考机复测归 `TR-VAL-01`） |
 | T5-PERF-02 | CI 体积与性能自动报告（MSVC `/MAP` + Linux `nm --size-sort` 三配置分解、`check_regression.py` 只报告不拦截、`01-budget.md` 补静止 GPU=0% 与三配置口径） | T4S-PERF-01 | done (CI)（PR #384，手动合并；首批 Release 共享库基线：最小窗口 Win 2.05 / Linux 未 strip 3.86 MiB，典型 UI 5.30 / 8.54 MiB，全功能 7.48 / 11.44 MiB） |
 | T5-PERF-03 | SDL3 子系统裁剪（逐个核对未用到的 camera/haptic/sensor/SDL_gpu/SDL_render 等并关闭，给出前后数字对比；当前最小窗口 Win 2.05 MiB 中 SDL3 占约 1.2 MiB / 60%） | T5-PERF-02 | not started（排在 `RFC-0031` 之后） |
-| T5-PERF-04 | Linux 体积归因改用链接器 map（`-Wl,-Map` 按目标文件归因，消除全功能 3.8 MiB 未归类），并同步报告 strip 后体积 | T5-PERF-02 | not started（排在 `RFC-0031` 之后） |
-| T5-PERF-05 | 体积报告与 `main` 基线做差值比较（跑稳后定阈值），补 macOS 体积统计与“空闲 CPU/GPU 为零”“冷启动” CI 测量 | T5-PERF-02 | not started（排在 `RFC-0031` 之后） |
+| T5-PERF-04 | Linux 体积归因改用链接器 map（`-Wl,-Map` 按目标文件归因，消除全功能 3.8 MiB 未归类），并同步报告 strip 后体积 | T5-PERF-02 | in progress（PR #404） |
+| T5-PERF-05 | 体积报告与 `main` 基线做差值比较（跑稳后定阈值），补 macOS 体积统计与“空闲 CPU/GPU 为零”“冷启动” CI 测量 | T5-PERF-02 | in progress（PR #404 完成 `main` 基线差值对比；macOS 统计与空闲/冷启动待后续） |
+| T5-PERF-06 | Linux 启用 `-ffunction-sections -fdata-sections` 与 `--gc-sections` 函数级裁剪，并评估 macOS `-dead_strip` 与 Android（Claude 实测最小窗口 strip 后：`#403` `3,464,800 B` → `3,214,240 B`；`#403` + `SDL_DYNAMIC_API=0` `2,991,440 B` → `2,537,344 B`） | T5-PERF-03, T5-PERF-04 | not started |
 | T4S-TEST-01 | 未测路径补测与 `docs/status/feature-matrix.md` 全量收敛 | T4S-MAC-02 | done (CI)（PR #207） |
 | T4S-SDK-01 | SDK 打包、静态安装修复（`KI-024`）与合并发行版 `ui`/`full` 配置档 | T4S-ADR-01, T4S-ABI-01, T4S-MAC-02 | done (CI)（PR #196、#197、#206；CI 验证打包过程可复现，编译产物可复现已在本机 Windows MSVC 验证、未在 Linux/macOS 验证） |
 | T4S-DOC-01 | 1.0 完整文档包（API 参考、教程、`SKILL.md` `#152`、迁移指南 `0.x-to-1.0.md`） | T4S-API-01 | done (CI)（PR #205） |
@@ -227,6 +228,7 @@
 | T5-RFC-02 | `RFC-0026`：桌面平台集成补齐（多窗口元数据/MIME 剪贴板/对外拖放/托盘/系统偏好/Locale）与运行时检查器 `Lunivect::Inspect` 公共 API | T5-PLAN-02 | done (CI)（PR #308，定为 Accepted；OQ-1=B 负责人裁定，OQ-2/3/4=A GPT/Codex 审定） |
 | T5-RFC-03 | `RFC-0028`：桌面工作台基础设施（命令源扩展、图标注册、声明式菜单模型/`MenuBar`/macOS 桥接、`ToolBar`/`StatusBar`、两段连按键位与 fuzz、`CommandPalette`、`LnvUndoStack`、三层原子设置存储与 fuzz、文档标签脏/固定/MRU）+ `RFC-0026` §7 补 4 个 macOS 菜单角色 | T5-RFC-02, T5-UI-06 | done (CI)（PR #321，2026-12-20 Claude 审定为 Accepted；OQ-1/2/3/4 均定案为 A，详见 `DECISIONS.md`） |
 | T5-PLAT-01 | 桌面平台集成补齐：多窗口元数据（位置/尺寸约束/图标/置顶/父子模态）、macOS 原生全局菜单栏（`NSMenu`）、多格式 MIME 剪贴板、对外拖放、可选托盘、高对比度/强调色/减少动画跟随与系统 Locale/RTL（`17-gaps.md` #5/#6/#7/#8/#12/#14/#16） | T5-RFC-02 | done (CI)（Neon, 2026-12-21；Part 1 多窗口元数据 #314、Part 2 跨窗 IME #316、Part 3a 通用 MIME 剪贴板 #319、Part 3b BMP 图片剪贴板与 `fuzz_clipboard_bmp` #328、Part 4a Locale 列表/文字方向/RTL 镜像 #347 与原生 BCP-47 查询 #348、Part 4b 系统偏好跟随 #349、Part 5 系统托盘 #350、Part 6 对外拖放 Win32 OLE #351 与 macOS/X11/Wayland #357、Part 7 macOS `NSMenu` #352、DnD 测试去抖 #371（`KI-1002`）均已合入；外部 PR #312 未合入。未测试：macOS 真机（跨进程拖放、托盘、`NSMenu`）、sway/mutter 上的 Wayland、带 AppIndicator / XDG Desktop Portal 的真实 Linux 桌面；`KI-185`（`text/html` 与 Windows `HTML Format` 转换）open；Android 端 Locale/系统偏好接入归 `T7-AND-01`（`KI-297`）；真机中日韩输入法与多屏混合 DPI 归 `TR-VAL-01`） |
+| T5-PLAT-04 | Windows 拖动缩放时内容与边框同步、窗口底色（`RFC-0003` Rev 2，KI-300）与真实鼠标验收程序 `tests/manual/` | T5-PLAT-01 | in progress (Claude, 2026-12-22) |
 | T5-DEV-01 | 运行时 UI 检查器与调试叠加层 `Lunivect::Inspect`（`LNV_ENABLE_INSPECT` 关闭零链接，`17-gaps.md` #17） | T5-RFC-02 | not started |
 | T5-ADR-01 | `ADR-0021`：Binary Viewer 反汇编库依赖选型（Capstone 等） | T5-RFC-01 | done (CI)（PR #266，Accepted；Capstone 5.0.9） |
 | T5-UI-05 | `TextArea`、`ComboBox`、`Toast`、`SpinBox`、只读 `RichText`、输入框右键菜单、内置文案覆写表、全控件 RTL Golden 与 Windows UIA 富文本补齐（关闭 `#156`） | T5-RFC-01 | in progress (Neon, 2026-12-21；核实发现多项 `RFC-0023` 契约未落地并重开，登记 `KI-280`–`KI-282`；补完 PR 已全部合入：`TextArea` 与共用编辑核心 + `RFC-0023` Rev5 #335、`ComboBox`/`Toast` #338、`RichText`/`SpinBox` 随 #341、可输入/可筛选 `ComboBox` #344；`KI-280`–`KI-282` 的状态文件尚未关闭（#344 审查注明合并后可关闭 `KI-281`），关闭前保持 in progress；`TextArea` 超长单行性能见 `KI-295`) |
