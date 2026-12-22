@@ -18,7 +18,8 @@ permissions: {}
 
 jobs:
   # The official Unicode 17.0.0 test files against our grapheme and line breaking
-  # (docs/text/unicode-conformance.md). Exits non-zero unless every case passes.
+  # (docs/text/unicode-conformance.md). Grapheme clusters and STRICT line breaking must pass every case; NORMAL
+  # differs from the reference on purpose (ADR-0005).
   unicode:
     name: Unicode 17.0.0 conformance
     permissions:

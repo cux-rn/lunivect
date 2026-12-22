@@ -115,7 +115,16 @@ jobs:
         env:
           MTL_DEBUG_LAYER: "1"
           LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
+          LNV_GOLDEN_KEEP: "1"
         run: ctest --preset macos-clang-release --output-on-failure
+      - name: Upload Golden images
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: golden-macos-clang-release
+          path: build/macos-clang-release/golden-out/
+          retention-days: 7
+          if-no-files-found: ignore
 
   # The MSL that tools/shaderc generates, through Apple's own compiler (T1-GPU-04).
   msl:

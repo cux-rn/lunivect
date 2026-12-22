@@ -20,7 +20,7 @@ REPO = "owner/repo"
 
 
 def run(name, status="completed", conclusion="success", run_id=1, workflow_id=1, path=None,
-        event="pull_request"):
+        event="pull_request", suite=None):
     default_paths = {
         "CI": ".github/workflows/ci.yml",
         "CodeQL": ".github/workflows/codeql.yml",
@@ -28,11 +28,11 @@ def run(name, status="completed", conclusion="success", run_id=1, workflow_id=1,
     }
     resolved_path = path or default_paths.get(name, f".github/workflows/{name.lower().split()[0]}.yml")
     return {"id": run_id, "workflow_id": workflow_id, "name": name, "path": resolved_path,
-            "event": event, "status": status, "conclusion": conclusion}
+            "event": event, "status": status, "conclusion": conclusion, "check_suite_id": suite}
 
 
-def check(name, status="completed", conclusion="success", app="github-actions"):
-    return {"name": name, "status": status, "conclusion": conclusion, "app": app}
+def check(name, status="completed", conclusion="success", app="github-actions", suite=None):
+    return {"name": name, "status": status, "conclusion": conclusion, "app": app, "suite": suite}
 
 
 def pr(**overrides):
@@ -143,6 +143,34 @@ class Decide(unittest.TestCase):
         # 16-ci.md 6.4: ignore self by exact workflow path, not display name.
         bad = run(mog.SELF_NAME, path=".github/workflows/other.yml", conclusion="failure", workflow_id=99)
         ready, reason = mog.decide(GREEN_RUNS + [bad], GREEN_CHECKS)
+        self.assertFalse(ready, reason)
+
+
+class MacosDoesNotBlock(unittest.TestCase):
+    """macos.yml is started by hand on a pull request's branch, and nobody waits for it."""
+
+    @staticmethod
+    def with_macos(status, conclusion):
+        runs = GREEN_RUNS + [run("macOS", status, conclusion, run_id=50, workflow_id=60, suite=700,
+                                 path=".github/workflows/macos.yml", event="workflow_dispatch")]
+        return runs, GREEN_CHECKS + [check("macOS macos-clang-debug", status, conclusion, suite=700)]
+
+    def test_ready_whatever_macos_does(self):
+        for status, conclusion in (("queued", None), ("in_progress", None), ("completed", "failure"),
+                                   ("completed", "cancelled"), ("completed", "success")):
+            ready, reason = mog.decide(*self.with_macos(status, conclusion))
+            self.assertTrue(ready, f"{status}/{conclusion}: {reason}")
+
+    def test_only_its_own_checks_are_ignored(self):
+        runs, checks = self.with_macos("queued", None)
+        for other in (check("macOS macos-clang-debug", conclusion="failure", suite=701),
+                      check("Linux linux-gcc-release", conclusion="failure")):
+            ready, reason = mog.decide(runs, checks + [other])
+            self.assertFalse(ready, reason)
+
+    def test_does_not_stand_in_for_ci(self):
+        runs, checks = self.with_macos("completed", "success")
+        ready, reason = mog.decide([r for r in runs if r["name"] != "CI"], checks)
         self.assertFalse(ready, reason)
 
 

@@ -410,7 +410,6 @@ jobs:
           path: build/${{ matrix.preset }}/golden-out/
           if-no-files-found: ignore
 
-  # macOS build, tests, and Metal probe (T2-MTL-01; DECISIONS.md 2026-12-04: runs on every PR).
   # macOS runs in macos.yml, weekly and on demand: runners are too scarce to wait for on every pull request.
   android:
     name: Android arm64 cross-build (NDK r30)
