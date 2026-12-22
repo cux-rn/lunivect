@@ -529,6 +529,17 @@
       "events": []
     },
     {
+      "name": "StatusBar",
+      "id": 42,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "multiple",
+      "summary": "Sectioned status bar with text, command buttons, progress, priority collapse, and opt-in live announcements.",
+      "properties": [],
+      "events": []
+    },
+    {
       "name": "Switch",
       "id": 20,
       "base": "Control",
@@ -676,6 +687,22 @@
         "onClose",
         "onToastAction"
       ]
+    },
+    {
+      "name": "ToolBar",
+      "id": 43,
+      "base": "Control",
+      "abstract": false,
+      "category": "container",
+      "content": "multiple",
+      "summary": "Command-bound toolbar with four display modes, custom items, roving keyboard focus, RTL mirroring, and overflow menu.",
+      "properties": [
+        "orientation",
+        "displayMode",
+        "iconSize",
+        "overflowEnabled"
+      ],
+      "events": []
     },
     {
       "name": "Tooltip",

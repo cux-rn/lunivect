@@ -1,0 +1,18 @@
+{
+  "name": "ToolBar",
+  "since": "0.5",
+  "stability": "experimental",
+  "category": "container",
+  "summary": "Command-bound toolbar with four display modes, custom items, roving keyboard focus, RTL mirroring, and overflow menu.",
+  "base": "Control",
+  "content": "multiple",
+  "focusable": true,
+  "semantics": { "role": "tool_bar" },
+  "properties": [
+    { "name": "orientation", "type": "Enum", "default": "horizontal", "values": ["horizontal", "vertical"], "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Toolbar layout axis (horizontal or vertical)." },
+    { "name": "displayMode", "type": "Enum", "default": "iconOnly", "values": ["iconOnly", "textOnly", "iconTextBeside", "iconTextBelow"], "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "How command items display icon and label text." },
+    { "name": "iconSize", "type": "Float", "default": 16.0, "min": 12.0, "max": 48.0, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Icon edge size in DIP (clamped to [12, 48])." },
+    { "name": "overflowEnabled", "type": "Bool", "default": true, "affects": ["measure", "arrange", "render", "semantics"], "bindable": true, "doc": "Move items that do not fit into an overflow menu button." }
+  ],
+  "states": ["hover", "pressed", "focused", "focusVisible", "disabled"]
+}

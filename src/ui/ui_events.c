@@ -1394,27 +1394,37 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 lnv_ui_node_viewport_(ui, hit) != viewport) {
                 break;
             }
-            /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3, RFC-0023 §2.7.1). */
+            /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3, RFC-0023 §2.7.1).
+             * RFC-0028 §3.1/§3.2: direct clicks on ToolBar or StatusBar MUST NOT steal or clear
+             * keyboard focus (clicks on CUSTOM children such as a search TextField still focus them). */
             {
-                LnvNode fh = hit;
-                uint32_t guard = 0u;
-                bool focused_any = false;
-                while (fh.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
-                    const LnvUiNode_ *fn = lnv_ui_get_node_(ui, fh);
-                    if (fn == NULL) break;
-                    if (lnv_uiev_node_is_focusable_(ui, fn)) {
-                        (void)lnv_node_focus(ui, fh, LNV_FOCUS_POINTER);
-                        focused_any = true;
-                        break;
+                const LnvUiNode_ *hit_n = lnv_ui_get_node_(ui, hit);
+                bool keep_focus = (hit_n != NULL &&
+                                   (hit_n->widget_id == LNV_WIDGET_TOOL_BAR ||
+                                    hit_n->widget_id == LNV_WIDGET_STATUS_BAR));
+                if (!keep_focus) {
+                    LnvNode fh = hit;
+                    uint32_t guard = 0u;
+                    bool focused_any = false;
+                    while (fh.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+                        const LnvUiNode_ *fn = lnv_ui_get_node_(ui, fh);
+                        if (fn == NULL) break;
+                        if (lnv_uiev_node_is_focusable_(ui, fn)) {
+                            (void)lnv_node_focus(ui, fh, LNV_FOCUS_POINTER);
+                            focused_any = true;
+                            break;
+                        }
+                        if ((fn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) break;
+                        fh = fn->parent;
                     }
-                    if ((fn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) break;
-                    fh = fn->parent;
-                }
-                if (!focused_any) {
+                    if (!focused_any) {
+                        ui->active_viewport = viewport;
+                        if (ui->focused_node.id != 0u) {
+                            (void)lnv_node_focus(ui, lnv_uiev_null_node_(), LNV_FOCUS_POINTER);
+                        }
+                    }
+                } else {
                     ui->active_viewport = viewport;
-                    if (ui->focused_node.id != 0u) {
-                        (void)lnv_node_focus(ui, lnv_uiev_null_node_(), LNV_FOCUS_POINTER);
-                    }
                 }
             }
             if (!lnv_ui_viewport_exists_(ui, viewport) ||
@@ -2808,6 +2818,7 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
                            : (lnv_ui_viewport_find_const_(ui, old_vp) != NULL &&
                               lnv_ui_viewport_find_const_(ui, old_vp)->ime_active);
 
+        ui->last_focused_node = old_h;
         ui->focused_node = node;
         ui->ime_session_gen++;
         ui->focus_edit_version++;

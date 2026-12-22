@@ -664,6 +664,7 @@ struct LnvUi {
     bool icons_need_rescan;
     uint64_t icons_last_dev_gen;
     bool cur_altgr_produces_text;
+    LnvNode last_focused_node; /* previous focus captured before updating focused_node (RFC-0028) */
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
@@ -701,6 +702,8 @@ extern const LnvWidgetClassDesc lnv_meta_widget_tree_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_table_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_property_grid_;
 extern const LnvWidgetClassDesc lnv_meta_widget_dock_space_;
+extern const LnvWidgetClassDesc lnv_meta_widget_tool_bar_;
+extern const LnvWidgetClassDesc lnv_meta_widget_status_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_list_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_split_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_menu_;

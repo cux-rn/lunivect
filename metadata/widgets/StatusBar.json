@@ -1,0 +1,13 @@
+{
+  "name": "StatusBar",
+  "since": "0.5",
+  "stability": "experimental",
+  "category": "display",
+  "summary": "Sectioned status bar with text, command buttons, progress, priority collapse, and opt-in live announcements.",
+  "base": "Control",
+  "content": "multiple",
+  "focusable": false,
+  "semantics": { "role": "status_bar" },
+  "properties": [],
+  "states": ["hover", "pressed", "disabled"]
+}
