@@ -839,6 +839,11 @@ void lnv_platform_destroy(LnvPlatform *platform)
         LNV_ASSERT(!platform->in_drag_modal);
         return;
     }
+    if (platform->in_live) {
+        (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
+                                 "lnv_platform_destroy: called re-entrantly during live resize callback");
+        return;
+    }
     if (platform->host_cb_depth > 0u) {
         (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
                                  "lnv_platform_destroy: called re-entrantly from host callback");

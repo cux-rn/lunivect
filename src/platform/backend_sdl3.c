@@ -2691,6 +2691,10 @@ static LnvResult lnv_sdl_window_set_opacity(LnvPlatform *p, LnvPlatformWindow *w
                 }
             }
             if (!SetLayeredWindowAttributes(sw->hwnd, 0, alpha, LWA_ALPHA)) {
+                if ((ex & WS_EX_LAYERED) == 0) {
+                    SetLastError(0);
+                    (void)SetWindowLongPtrW(sw->hwnd, GWL_EXSTYLE, ex);
+                }
                 return lnv_platform_fail_(p, LNV_ERR_IO,
                                           "lnv_platform_window_set_opacity: SetLayeredWindowAttributes failed");
             }

@@ -11106,10 +11106,23 @@ static void test_b4_w2_property_grid_reflection_and_get_value_refresh(void)
 #if !defined(__APPLE__) && !defined(__ANDROID__)
         gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
 #endif
-        if (lnv_gpu_device_create(gctx, &gdd, &dev) != LNV_OK) {
+        LnvResult gr = lnv_gpu_device_create(gctx, &gdd, &dev);
+        if (gr != LNV_OK) {
             gdd.flags = 0u;
-            if (lnv_gpu_device_create(gctx, &gdd, &dev) != LNV_OK) {
-                fprintf(stderr, "[skip] ui.pro.b4_w2 PropertyGrid draw test: no GPU device available\n");
+            gr = lnv_gpu_device_create(gctx, &gdd, &dev);
+            if (gr != LNV_OK) {
+#if defined(__linux__) && !defined(__ANDROID__)
+                if (gr == LNV_ERR_UNSUPPORTED) {
+                    fprintf(stderr, "[skip] ui.pro.b4_w2 PropertyGrid draw test: optional backend unavailable (%s)\n",
+                            lnv_result_name(gr));
+                    lnv_context_destroy(gctx);
+                    pro_fx_destroy_(&f);
+                    return;
+                }
+#endif
+                lnv_test_failf(__FILE__, __LINE__,
+                               "ui.pro.b4_w2 PropertyGrid draw test: GPU device create failed (%s): %s",
+                               lnv_result_name(gr), lnv_context_last_error(gctx));
                 lnv_context_destroy(gctx);
                 pro_fx_destroy_(&f);
                 return;

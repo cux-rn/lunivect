@@ -8,7 +8,7 @@
 
 cbuffer FrameParams : register(b0)
 {
-    float4 viewport_inv;   // (2/w, -2/h, w, h) in physical pixels
+    float4 viewport_inv;   // clip position = physical pixels * xy + zw
     float4 target_info;    // (content_scale, is_linear_target, ramp_height_inv, 0)
 };
 
@@ -63,8 +63,8 @@ YuvVSOut vs_yuv(YuvVSIn i, uint vid : SV_VertexID)
     float2 phys_pos = i.xform_t_size.xy
                     + i.xform_m.xy * local_pos.x
                     + i.xform_m.zw * local_pos.y;
-    float2 ndc = float2(phys_pos.x * viewport_inv.x - 1.0,
-                        phys_pos.y * viewport_inv.y + 1.0);
+    float2 ndc = float2(phys_pos.x * viewport_inv.x + viewport_inv.z,
+                        phys_pos.y * viewport_inv.y + viewport_inv.w);
     float2 t_uv = (local_pos / hs) * 0.5 + 0.5;
 
     o.pos = float4(ndc, 0.0, 1.0);

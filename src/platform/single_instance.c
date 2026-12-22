@@ -1244,9 +1244,12 @@ static LnvResult lnv_si_posix_forward_(void *user, const uint8_t *wire, size_t w
 
     for (;;) {
         int con_err;
+        int fl;
         fd = socket(AF_UNIX, SOCK_STREAM, 0);
         if (fd < 0) return LNV_ERR_IO;
         (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+        fl = fcntl(fd, F_GETFL, 0);
+        if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
         lnv_si_posix_no_sigpipe_(fd);
         if (connect(fd, (const struct sockaddr *)&addr, (socklen_t)sizeof(addr)) == 0) break;
         con_err = errno;
@@ -1268,6 +1271,9 @@ static LnvResult lnv_si_posix_forward_(void *user, const uint8_t *wire, size_t w
         n = send(fd, wire + sent, wire_len - sent, LNV_SI_SEND_FLAGS_);
         if (n <= 0) {
             int serr = errno;
+            if (n < 0 && (serr == EAGAIN || serr == EWOULDBLOCK || serr == EINTR)) {
+                continue;
+            }
             close(fd);
             if (n == 0 || serr == EPIPE || serr == ECONNRESET) {
                 lnv_sleep_ns(10 * LNV_NS_PER_MS);
@@ -1287,6 +1293,9 @@ static LnvResult lnv_si_posix_forward_(void *user, const uint8_t *wire, size_t w
         n = recv(fd, ack + got, sizeof(ack) - got, 0);
         if (n <= 0) {
             int rerr = errno;
+            if (n < 0 && (rerr == EAGAIN || rerr == EWOULDBLOCK || rerr == EINTR)) {
+                continue;
+            }
             close(fd);
             if (n == 0 || rerr == ECONNRESET) {
                 lnv_sleep_ns(10 * LNV_NS_PER_MS);
@@ -1625,6 +1634,10 @@ LnvResult lnv_single_instance_attach_platform(LnvSingleInstance *inst, LnvPlatfo
     }
     if (platform != NULL && lnv_context_check_thread(platform->ctx) != LNV_OK) {
         return lnv_context_fail(inst->ctx, LNV_ERR_WRONG_THREAD, "%s: not platform owner thread", fn);
+    }
+    if (platform != NULL && platform->attached_si != NULL && platform->attached_si != inst) {
+        lnv_si_clear_attached_platform_(platform->attached_si, platform);
+        platform->attached_si = NULL;
     }
     lnv_mutex_lock(&inst->mu);
     if (inst->attached_platform != NULL && inst->attached_platform != platform) {

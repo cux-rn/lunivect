@@ -356,7 +356,7 @@ typedef struct LnvFilterShadow {
     float sigma;                           /* DIP, >= 0; half of a CSS or Figma "blur" value */
     float spread;                          /* DIP; grows (or, if negative, shrinks) the shadow's shape */
     LnvColor8 color;
-    float intensity;                       /* >= 0; scales the colour, not its alpha: > 1 glows */
+    float intensity;                       /* 0..1000 (more counts as 1000); scales the colour, not its alpha: > 1 glows */
     uint32_t flags;                        /* LNV_FILTER_SHADOW_ONLY (drop shadow only) */
 } LnvFilterShadow;
 ```
@@ -414,6 +414,81 @@ and interpolates linearly between entries. Alpha only changes in LNV_FILTER_LUT_
 @stability experimental
 
 ```c
+#define LNV_CUBE_LUT_MAX_FILE_BYTES (16u * 1024u * 1024u) /* 16 MiB */
+#define LNV_CUBE_LUT_MAX_1D_SIZE    4096u                 /* larger 1D tables resampled to 4096 */
+#define LNV_CUBE_LUT_MIN_3D_SIZE    2u
+#define LNV_CUBE_LUT_MAX_3D_SIZE    65u                   /* matches LNV_FILTER_LUT_CUBE limit */
+#define LNV_CUBE_LUT_TITLE_MAX      256u                  /* UTF-8 bytes including NUL */
+```
+
+#### `LnvCubeLut`
+
+```c
+typedef struct LnvCubeLut {
+    const LnvAllocator *alloc;     /* filled by lnv_cube_lut_parse; do not modify (used by lnv_cube_lut_free) */
+    uint16_t *pixels;              /* RGBA16_FLOAT (4 x IEEE 754 binary16 per texel), width * height * 8 bytes */
+    size_t byte_size;              /* = (size_t)width * height * 8u */
+    uint32_t width;                /* 1D: 2..4096 (4096 if domain != [0,1]); 3D: N*N */
+    uint32_t height;               /* 1D: 1;       3D: N (2..65; 65 if domain != [0,1]) */
+    LnvFilterLutMode mode;         /* LNV_FILTER_LUT_CURVES (1D) or LNV_FILTER_LUT_CUBE (3D) */
+    LnvGpuFormat format;           /* always LNV_GPU_FORMAT_RGBA16_FLOAT */
+    char title[LNV_CUBE_LUT_TITLE_MAX]; /* optional validated UTF-8 TITLE (empty if absent/invalid), NUL-terminated */
+} LnvCubeLut;
+```
+
+Parsed .cube look-up table ready to upload as RGBA16_FLOAT for LNV_FILTER_COLOR_LUT.
+Pure CPU output; free with lnv_cube_lut_free.
+@stability experimental
+
+#### `lnv_cube_lut_default`
+
+```c
+LNV_INLINE LnvCubeLut lnv_cube_lut_default(void)
+;
+```
+
+#### `lnv_cube_lut_parse`
+
+```c
+LNV_API LnvResult lnv_cube_lut_parse(LnvContext *ctx,
+                                     const LnvAllocator *alloc,
+                                     const void *data,
+                                     size_t data_size,
+                                     LnvCubeLut *out_lut);
+```
+
+Parse an Adobe/Resolve .cube LUT from memory without touching the GPU (RFC-0029 §3.2.3).
+Supports TITLE (invalid UTF-8 dropped to empty), LUT_1D_SIZE, LUT_3D_SIZE, DOMAIN_MIN/MAX,
+LUT_1D_INPUT_RANGE, LUT_3D_INPUT_RANGE, comments ('#'), blank lines, LF/CRLF/CR endings, and
+leading UTF-8 BOM. Float parsing uses lnv_parse_f64 (ASCII-only, locale-independent); finite
+values are clamped to [-65504, 65504] on read before interpolation/half-float conversion.
+Output size: when domain is [0,1], keeps raw size (1D > 4096 resampled down to 4096); when
+domain is not [0,1], resamples 1D to 4096 entries and 3D to 65^3.
+1D tables write an identity alpha ramp so LNV_FILTER_LUT_CURVES preserves alpha.
+Errors record the 1-based line number in lnv_context_last_error(ctx).
+@param ctx Context receiving error messages (required).
+@param alloc Allocator for output pixels and scratch buffers (NULL uses ctx's allocator).
+@param data Borrowed input bytes.
+@param data_size Length in bytes (1..LNV_CUBE_LUT_MAX_FILE_BYTES).
+@param out_lut Output struct; reset to empty on failure.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_UNSUPPORTED (both 1D and 3D present), or LNV_ERR_OUT_OF_MEMORY.
+@ownership Caller owns `*out_lut`; release with lnv_cube_lut_free. `alloc` must outlive `*out_lut`.
+@thread any-thread
+@stability experimental
+
+#### `lnv_cube_lut_free`
+
+```c
+LNV_API void lnv_cube_lut_free(LnvCubeLut *lut);
+```
+
+Free pixels owned by `lut` and reset it to empty. Safe on NULL or zeroed/empty structs.
+@ownership Releases `lut->pixels` using `lut->alloc`.
+@thread any-thread
+@stability experimental
+
+```c
 #define LNV_FILTER_OUTLINE_ONLY 0x1u       /* draw the line without the image */
 ```
 
@@ -432,6 +507,7 @@ Parameters of LNV_FILTER_OUTLINE. Corners are round. Like a shadow, the outer pa
 shows through where that is translucent; there it is also thinner. The inner part runs where the image ends, next
 to empty pixels: a gradient of alpha, or opaque things on a pale card, have no edges inside. Put an
 outline before a blur or a shadow of the same chain, not after it: the edge of something soft is not well defined.
+For the same reason the inner part gets thinner in a picture drawn at several times its size.
 Costs least in a layer whose `bounds` fit the content; a plain border of a rectangle is cheaper as a stroke.
 @stability experimental
 
@@ -610,6 +686,82 @@ LNV_INLINE LnvFilterOp lnv_filter_noise(float amount)
 
 Grey grain of one DIP. @stability experimental
 
+#### `LnvCanvasBackdrop`
+
+```c
+typedef struct LnvCanvasBackdrop {
+    uint32_t size;                   /* = sizeof(LnvCanvasBackdrop) */
+    LnvRect rect;                    /* DIP in the current transform */
+    LnvCornerRadii radii;            /* DIP */
+    const LnvFilterOp *filters;      /* applied to the backdrop in order; copied */
+    uint32_t filter_count;           /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
+    float opacity;                   /* 0 = the backdrop as it was .. 1 = only the filtered one */
+} LnvCanvasBackdrop;
+```
+
+A filtered copy of what is behind a shape: frosted glass (RFC-0029 §4.1). @stability experimental
+
+#### `lnv_canvas_backdrop_default`
+
+```c
+LNV_INLINE LnvCanvasBackdrop lnv_canvas_backdrop_default(void)
+;
+```
+
+Return a backdrop with sharp corners, opacity 1, no filters and an empty rectangle. @stability experimental
+
+#### `LnvGlassShape`
+
+```c
+typedef struct LnvGlassShape {
+    LnvRect rect;                    /* DIP in the current transform */
+    LnvCornerRadii radii;            /* DIP; at least `bevel` of the glass, or the rim gets mitred corners */
+} LnvGlassShape;
+```
+
+One piece of lnv_canvas_draw_glass. Array element, so without a `size`. @stability experimental
+
+```c
+#define LNV_CANVAS_MAX_GLASS_SHAPES 8u
+```
+
+#### `LnvCanvasGlass`
+
+```c
+typedef struct LnvCanvasGlass {
+    uint32_t size;                   /* = sizeof(LnvCanvasGlass) */
+    uint32_t shape_count;            /* 1..LNV_CANVAS_MAX_GLASS_SHAPES */
+    const LnvGlassShape *shapes;     /* one piece of glass together; copied */
+    const LnvFilterOp *filters;      /* applied to the backdrop before it is bent, usually a small blur; copied */
+    uint32_t filter_count;           /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
+    float merge;                     /* DIP: shapes closer than this flow into each other; 0 = they only overlap. Not more than
+                                      * the radii of the shapes, or the outline gets corners where they meet */
+    float bevel;                     /* DIP: width of the curved rim, at most half of a shape's shorter side */
+    float depth;                     /* DIP: from the rim down to the backdrop; more bends further */
+    float refraction;                /* refractive index, 1..3: 1 = no bending, 1.5 = window glass */
+    float dispersion;                /* 0..1: how much red and blue are bent apart; above 0.25 looks cheap */
+    LnvVec2 light;                   /* towards the light in the current transform, any length; (0, 0) = none */
+    LnvColor8 tint;                  /* laid over the backdrop */
+    LnvColor8 highlight;             /* light along the rim */
+    LnvColor8 shadow;                /* beside the glass, never under it */
+    float shadow_sigma;              /* DIP */
+    LnvVec2 shadow_offset;           /* DIP */
+    float opacity;                   /* 0 = nothing .. 1 */
+} LnvCanvasGlass;
+```
+
+Thick glass that bends what is behind it: liquid glass (RFC-0029 §4.3). @stability experimental
+
+#### `lnv_canvas_glass_default`
+
+```c
+LNV_INLINE LnvCanvasGlass lnv_canvas_glass_default(void)
+;
+```
+
+Return clear glass with a rim of 12 DIP lit from the top left and a soft shadow, without shapes and filters.
+@stability experimental
+
 ```c
 #define LNV_CANVAS_MAX_PATH_POINTS 65536u
 ```
@@ -656,6 +808,65 @@ LNV_ERR_LIMIT_EXCEEDED.
 @ownership Borrows `layer` for the call.
 @thread owner thread
 @stability stable
+
+#### `lnv_canvas_draw_backdrop`
+
+```c
+LNV_API void lnv_canvas_draw_backdrop(LnvCanvas *canvas, const LnvCanvasBackdrop *backdrop);
+```
+
+Replace what this canvas shows inside a rounded rectangle by a filtered copy of itself: frosted glass with a
+blur, a tinted, brightened or grey area with other filters (RFC-0029 §4). Draw the glass' own colour, border and
+content over it afterwards. For another shape, draw it under lnv_canvas_push_clip_path.
+
+The backdrop is everything drawn on the canvas so far, including earlier backdrops, up to the nearest
+enclosing layer with an opacity below 1, a blend mode or filters: of such a layer it sees only the layer's own
+content. A blur takes in what is really around the rectangle, and repeats the last pixels where the canvas
+ends; with a tile mode other than DECAL it repeats the edge of the rectangle instead and ignores what is
+outside. lnv_canvas_push_opacity applies, lnv_canvas_push_blend does not. Filters that make the backdrop
+translucent (shadow, outline, fade, a colour matrix that changes alpha) let the original show through. A colour
+table is taken to keep alpha: use a matrix, not a table, to make the backdrop translucent.
+
+It replaces the original only in the layer it is drawn in. A plain layer is seen through, but what lies below
+that layer stays: where the canvas itself is translucent (a transparent window), its sharp original then shows
+through the glass. The same can happen for glass under two clips that each need a mask (paths, rounded or
+turned rectangles); if one of them was pushed under a blend mode other than NORMAL, the glass sees nothing. Draw glass
+on a translucent canvas outside of layers and under at most one such clip.
+
+What was on the target before this canvas (LNV_GPU_LOAD_LOAD) is not part of the backdrop. To have glass over
+video or a 3D scene, draw that into the canvas as a texture.
+
+Costs a second drawing of the items recorded so far that lie under the rectangle and the reach of the filters,
+the filter passes, and a texture of the rectangle's size until the end of the frame, for each call: use it for
+a few large surfaces, not for every row of a list.
+@param backdrop Descriptor (size checked with LNV_DESC_HAS).
+@return void (errors recorded on canvas; LNV_ERR_UNSUPPORTED if built with LNV_RENDER2D_FILTERS=OFF).
+@ownership Borrows `backdrop` and its filters for the call.
+@thread owner thread
+@stability experimental
+
+#### `lnv_canvas_draw_glass`
+
+```c
+LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, const LnvCanvasGlass *glass);
+```
+
+Draw thick glass over what this canvas shows: the backdrop is filtered, bent inwards along the curved rim,
+tinted and lit (RFC-0029 §4.3). Draw the content of the glass over it afterwards.
+
+What it sees, what clips and opacity do and what it costs are as for lnv_canvas_draw_backdrop. The shapes of
+one call are one piece of glass: they never show each other, and with `merge` they flow together when they
+come close, as drops do. Separate calls see the glass drawn earlier. Put shapes that touch or merge into one
+call, and shapes far apart into calls of their own: a call costs as much as the rectangle around all its shapes.
+Shapes without a width or height are left out. The shadow does not get lighter for tiny shapes: when glass
+grows from nothing, raise `opacity` along with its size.
+Meant for a few floating controls and bars. Where the user asks for less transparency, fill the shapes with an
+opaque colour instead.
+@param glass Descriptor (size checked with LNV_DESC_HAS).
+@return void (errors recorded on canvas; LNV_ERR_UNSUPPORTED if built with LNV_RENDER2D_FILTERS=OFF).
+@ownership Borrows `glass`, its shapes and its filters for the call.
+@thread owner thread
+@stability experimental
 
 #### `lnv_canvas_pop`
 
@@ -1185,7 +1396,7 @@ typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
     uint32_t glyph_cache_hits;       /* glyph draws found in the atlas (T2-R2D-03) */
     uint32_t glyph_cache_misses;     /* glyphs rasterized and uploaded in this frame */
     uint32_t glyph_paths;            /* glyph draws above 96 physical px, filled as paths */
-    uint32_t filter_passes;          /* render passes run for layer filters (not counted in layers) */
+    uint32_t filter_passes;          /* render passes run for layer filters and backdrops (not counted in layers) */
 } LnvRender2DStats;
 ```
 

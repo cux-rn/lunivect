@@ -23,7 +23,7 @@
 // Group 0: per-pass frame uniforms and analytical/R8 clip table (shared with Render2D).
 cbuffer FrameParams : register(b0)
 {
-    float4 lnv_viewport_inv_; // (2/w, -2/h, w, h) in physical pixels
+    float4 lnv_viewport_inv_; // clip position = physical pixels * xy + zw
     float4 lnv_target_info_;  // (content_scale, is_linear_target, ramp_height_inv, 0)
 };
 
