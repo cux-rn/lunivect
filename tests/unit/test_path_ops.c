@@ -398,18 +398,18 @@ static void test_path_ops_boolean_oracle(void)
             LNV_CHECK_EQ_U64((uint64_t)out.point_count, 4u);
         }
 
-        /* (b) 2 disjoint rects x 1,000 copies (10,000 verbs) -> 8 points. */
+        /* (b) R1=[0,1000]x[0,10] and R2=[500,1500]x[-10,0] x 1,000 copies (10,000 verbs) -> 8 points. */
         vi = pi = 0u;
         for (i = 0u; i < 1000u; ++i) {
-            rv[vi++] = LNV_PATH_MOVE_TO;  rp[pi].x = 0.0f;   rp[pi].y = 0.0f;  pi++;
-            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 50.0f;  rp[pi].y = 0.0f;  pi++;
-            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 50.0f;  rp[pi].y = 50.0f; pi++;
-            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 0.0f;   rp[pi].y = 50.0f; pi++;
+            rv[vi++] = LNV_PATH_MOVE_TO;  rp[pi].x = 0.0f;    rp[pi].y = 0.0f;  pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 1000.0f; rp[pi].y = 0.0f;  pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 1000.0f; rp[pi].y = 10.0f; pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 0.0f;    rp[pi].y = 10.0f; pi++;
             rv[vi++] = LNV_PATH_CLOSE;
-            rv[vi++] = LNV_PATH_MOVE_TO;  rp[pi].x = 100.0f; rp[pi].y = 0.0f;  pi++;
-            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 150.0f; rp[pi].y = 0.0f;  pi++;
-            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 150.0f; rp[pi].y = 50.0f; pi++;
-            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 100.0f; rp[pi].y = 50.0f; pi++;
+            rv[vi++] = LNV_PATH_MOVE_TO;  rp[pi].x = 500.0f;  rp[pi].y = -10.0f; pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 1500.0f; rp[pi].y = -10.0f; pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 1500.0f; rp[pi].y = 0.0f;   pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 500.0f;  rp[pi].y = 0.0f;   pi++;
             rv[vi++] = LNV_PATH_CLOSE;
         }
         {
