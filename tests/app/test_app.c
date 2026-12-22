@@ -4822,8 +4822,40 @@ static void test_frame_rate_cap_api_and_behavior(void)
     fx_destroy(&f);
 }
 
+static bool fx_init_pure_ui_fixed_motion_(AppFx *f, bool *skipped)
+{
+    LnvAppDesc d = lnv_app_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvResult r;
+    *skipped = false;
+    memset(f, 0, sizeof(*f));
+    if (lnv_context_create(NULL, &f->ctx) != LNV_OK) return false;
+#if defined(__APPLE__)
+    gd.flags = LNV_GPU_DEVICE_DEBUG;
+#else
+    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    d.app_name = "Lunivect app UI tests";
+    d.gpu = &gd;
+    d.prefs_flags = LNV_APP_PREFS_NO_AUTO_REDUCED_MOTION;
+    d.callbacks.user = f;
+    d.callbacks.event = fx_event;
+    d.callbacks.frame = NULL;
+    r = lnv_app_create(f->ctx, &d, &f->app);
+    if (r == LNV_ERR_UNSUPPORTED && env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+        printf("  SKIP: %s\n", lnv_context_last_error(f->ctx));
+        lnv_context_destroy(f->ctx);
+        *skipped = true;
+        return false;
+    }
+    if (r != LNV_OK) printf("  app(ui): %s\n", lnv_context_last_error(f->ctx));
+    return r == LNV_OK;
+}
+
 /* PR #413 item 1: capped UI window playing a continuous animation must sleep until cap_wake_ns,
- * never spin wait_event(0) in lnv_app_run. */
+ * never spin wait_event(0) in lnv_app_run. Uses NO_AUTO_REDUCED_MOTION so CI hosts with OS
+ * animations disabled (e.g. Windows Server SPI_GETCLIENTAREAANIMATION=0) do not collapse the
+ * 2 s animation to 1 frame. */
 static void test_frame_rate_cap_ui_no_spin(void)
 {
     AppFx f;
@@ -4840,7 +4872,7 @@ static void test_frame_rate_cap_ui_no_spin(void)
     uint64_t frames, wakeups;
 
     wd_begin_("conformance.app.frame_rate_cap_ui_no_spin");
-    if (!fx_init_pure_ui(&f, &skipped)) {
+    if (!fx_init_pure_ui_fixed_motion_(&f, &skipped)) {
         wd_end_();
         if (!skipped) lnv_test_failf(__FILE__, __LINE__, "no pure-UI app (see above)");
         return;
@@ -4887,7 +4919,8 @@ static void test_frame_rate_cap_ui_no_spin(void)
 }
 
 /* PR #413 item 1 companion: main window capped at 2 fps while floating aux window is uncapped;
- * aux must keep animating without being throttled by main's cap. */
+ * aux must keep animating without being throttled by main's cap. Fixes animation preference via
+ * LNV_APP_PREFS_NO_AUTO_REDUCED_MOTION so behavior is host-independent. */
 static void test_frame_rate_cap_main_capped_aux_uncapped(void)
 {
     AppFx f;
@@ -4905,7 +4938,7 @@ static void test_frame_rate_cap_main_capped_aux_uncapped(void)
     LnvThread *t = NULL;
 
     wd_begin_("conformance.app.frame_rate_cap_main_capped_aux_uncapped");
-    if (!fx_init_pure_ui(&f, &skipped)) {
+    if (!fx_init_pure_ui_fixed_motion_(&f, &skipped)) {
         wd_end_();
         if (!skipped) lnv_test_failf(__FILE__, __LINE__, "no pure-UI app (see above)");
         return;

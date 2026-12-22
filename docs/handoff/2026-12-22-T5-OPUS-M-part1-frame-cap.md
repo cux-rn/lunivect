@@ -52,3 +52,13 @@
      - 修复前：无抖动 4 组 `bad=20 / 20 / 40 / 40`；±1 ms 抖动 4 组 `bad=20 / 20 / 1620 / 798`（FAIL）。
      - 修复后：无抖动与 ±1 ms 抖动全部 8 组 `19999/19999`、`bad=0`（PASS）。
 3. **同步 `#411`（`95e51f369`）**：合入 `KI-1115`、macOS 等待阈值调整及 `raw_input` / `timer_resolution_and_wait` 测试修复。
+
+## Round 068 审查修复
+
+1. **根因证实**：在 WSL 无头 Xvfb 中用 `g_app_mock_prefs_.reduced_motion = true` 复现 `win-clang-debug` 失败：
+   - `frame_rate_cap_ui_no_spin`：`[prove] reduced_motion=1` → `ui_cap_no_spin: elapsed=500ms frames=1 wakeups=2`（FAIL，与 CI 完全一致）。
+   - `frame_rate_cap_main_capped_aux_uncapped`：`[prove] reduced_motion=1` → `total_frames=192 main_in_ring=1 aux_in_ring=63`（证实主窗被推迟时辅窗仍在无动画下重复重绘）。
+2. **修复测试**：两个新增 UI 限帧测试改用 `fx_init_pure_ui_fixed_motion_`（设置 `d.prefs_flags = LNV_APP_PREFS_NO_AUTO_REDUCED_MOTION`），消除宿主动画设置依赖；排查 `tests/app/` 无其他测试调用 `lnv_node_animate` / `lnv_anim_*`。
+3. **登记新发现问题**（按审查意见本 PR 不改产品代码）：
+   - `docs/known-issues/KI-1116.md`：主窗限帧被推迟期间，无动画的未限帧浮动辅窗仍因共享 `lnv_ui_needs_frame` 重复重绘。
+   - `docs/known-issues/KI-1117.md`：主窗限帧与未限帧辅窗并存时，共享 `ui_present_ns` 在主窗未推迟/推迟间切换导致 `lnv_ui_begin_frame: time_ns must be non-decreasing`（`LNV_ERR_INVALID_ARGUMENT`）并触发 UI 退避。
