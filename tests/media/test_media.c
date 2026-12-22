@@ -3095,10 +3095,46 @@ static void test_media_m4a_seek_is_exact(void)
 #endif
 }
 
+/* "10 seconds ahead" near the end of a song goes to its end, as with every other format. */
+static void test_media_m4a_seek_past_end(void)
+{
+    static const char *const names[2] = { "chirp_alac_44100.m4a", "chirp_aac_44100.m4a" };
+    static const uint64_t targets[3] = { OA_M4A_FRAMES, OA_M4A_FRAMES + 441000u, UINT64_MAX };
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t n, i;
+    for (n = 0u; n < 2u; n++) {
+        size_t sz = 0u;
+        uint8_t *file = oa_load_fixture_(names[n], &sz);
+        LnvMediaSource *src = NULL;
+        if (oa_open_m4a_(ctx, file, sz, &src)) {
+            LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+            for (i = 0u; i < 3u; i++) {
+                float pcm[64];
+                uint64_t actual = 0u;
+                uint32_t got = 1u;
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, targets[i], LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+                LNV_CHECK_EQ_U64(actual, OA_M4A_FRAMES);
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 64u, &got), LNV_OK);
+                LNV_CHECK_EQ_INT(got, 0u);
+                /* and back again */
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 22050u, LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+                LNV_CHECK_EQ_U64(actual, 22050u);
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 64u, &got), LNV_OK);
+                LNV_CHECK_EQ_INT(got, 64u);
+            }
+            lnv_media_audio_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+        }
+        free(file);
+    }
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
     { "media.decode.m4a_seek_is_exact", test_media_m4a_seek_is_exact },
+    { "media.decode.m4a_seek_past_end", test_media_m4a_seek_past_end },
 #if defined(LNV_TEST_MEDIA_OGG) && defined(LNV_TEST_MEDIA_OPUS)
     { "media.decode.long_ogg_duration", test_media_long_ogg_duration },
     { "media.decode.long_ogg_vorbis_duration_smoke", test_media_long_ogg_vorbis_duration_smoke },

@@ -652,22 +652,36 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
                               LnvMediaSeekMode mode, uint64_t *out_actual)
 {
     WinMfDecImpl_ *imp = (WinMfDecImpl_ *)dec->impl;
+    WinComScope_ com;
+    HRESULT hr;
     PROPVARIANT var;
     uint64_t sr = dec->output_spec.sample_rate > 0u ? (uint64_t)dec->output_spec.sample_rate : 48000u;
     uint64_t delay = dec->source->mp4_info.has_gapless ? (uint64_t)dec->source->mp4_info.encoder_delay : 0u;
-    uint64_t raw_target = (target_frame < UINT64_MAX - delay) ? (target_frame + delay) : UINT64_MAX - 1u;
     uint64_t preroll = dec->source->track.codec == LNV_MEDIA_CODEC_AAC ? LNV_MF_AAC_PREROLL_FRAMES : 0u;
-    uint64_t start = raw_target > preroll ? raw_target - preroll : 0u;
+    uint64_t total = dec->source->track.total_frames;
     uint64_t hns_u64 = 0u;
+    uint64_t raw_target;
+    uint64_t start;
     LONGLONG hns;
+    (void)mode;
+
+    /* The track counts frames at the rate in the file, which for HE-AAC can be half the output rate. */
+    (void)lnv_media_mul_div_u64_(total, sr, (uint64_t)dec->source->track.native_spec.sample_rate, &total);
+    if (total > 0u && target_frame >= total) {
+        /* Media Foundation fails for a position at or behind the end. */
+        imp->buf_len = 0u;
+        imp->emitted_frames = total;
+        imp->eof = true;
+        if (out_actual != NULL) *out_actual = total;
+        return LNV_OK;
+    }
+    raw_target = (target_frame < UINT64_MAX - delay) ? (target_frame + delay) : UINT64_MAX - 1u;
+    start = raw_target > preroll ? raw_target - preroll : 0u;
     if (!lnv_media_mul_div_u64_(start, 10000000ULL, sr, &hns_u64) || hns_u64 > (uint64_t)INT64_MAX) {
         hns = (LONGLONG)INT64_MAX;
     } else {
         hns = (LONGLONG)hns_u64;
     }
-    WinComScope_ com;
-    HRESULT hr;
-    (void)mode;
 
     if (!win_com_enter_(&com)) {
         return LNV_ERR_IO;
@@ -779,8 +793,11 @@ static LnvResult mac_at_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
                               LnvMediaSeekMode mode, uint64_t *out_actual)
 {
     MacAtDecImpl_ *imp = (MacAtDecImpl_ *)dec->impl;
+    uint64_t total = dec->source->track.total_frames;
     OSStatus st;
     (void)mode;
+    if (total > 0u && target_frame > total) target_frame = total;
+    if (target_frame > (uint64_t)INT64_MAX) target_frame = (uint64_t)INT64_MAX;
     st = ExtAudioFileSeek(imp->ext, (SInt64)target_frame);
     if (st != noErr) return LNV_ERR_IO;
     imp->emitted_frames = target_frame;
