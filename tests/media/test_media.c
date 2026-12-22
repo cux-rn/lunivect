@@ -3395,6 +3395,81 @@ static void test_media_mp3_seek_reads_little(void)
     free(one);
 }
 
+/* Network streams cannot seek. A cover in the ID3v2 tag makes it larger than the 64 KiB kept of the start. */
+static void test_media_unseekable_with_large_id3v2(void)
+{
+    static const uint32_t tag_sizes[6] = { 32768u, 65472u, 65473u, 65530u, 81920u, 300000u };
+    QaTrackCtx_ t;
+    int16_t pcm_in[256];
+    float pcm_out[256];
+    size_t wsz = 0u;
+    uint8_t *wav;
+    uint32_t n, i;
+
+    for (i = 0u; i < 256u; i++) pcm_in[i] = (int16_t)(i * 64u);
+    wav = tmed_make_wav_s16_(48000u, 2u, 128u, pcm_in, &wsz);
+    qa_track_ctx_init_(&t);
+    for (n = 0u; n < 6u; n++) {
+        uint32_t tag = tag_sizes[n];
+        uint32_t body = tag - 10u;
+        uint8_t *file = (uint8_t *)malloc(tag + wsz);
+        QaFwdReader_ fr;
+        LnvMediaReader mr;
+        LnvMediaSource *src = NULL;
+        LnvMediaMetadata *meta = NULL;
+        LnvMediaMetadataView view;
+        LnvResult r;
+
+        LNV_REQUIRE(file != NULL);
+        memset(file, 0, tag);
+        memcpy(file, "ID3\x03", 4);
+        file[6] = (uint8_t)((body >> 21) & 0x7Fu);
+        file[7] = (uint8_t)((body >> 14) & 0x7Fu);
+        file[8] = (uint8_t)((body >> 7) & 0x7Fu);
+        file[9] = (uint8_t)(body & 0x7Fu);
+        memcpy(file + tag, wav, wsz);
+        memset(&fr, 0, sizeof(fr));
+        fr.data = file;
+        fr.size = tag + wsz;
+        memset(&mr, 0, sizeof(mr));
+        mr.size = (uint32_t)sizeof(mr);
+        mr.read = qa_fwd_read_;
+        mr.user = &fr;
+
+        r = lnv_media_source_open_reader(t.ctx, &mr, NULL, &src);
+        if (r != LNV_OK) printf("  tag of %u bytes\n", (unsigned)tag);
+        LNV_CHECK_EQ_INT(r, LNV_OK);
+        if (r == LNV_OK) {
+            LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+            uint32_t got = 0u, total = 0u;
+            while (total < 128u
+                   && lnv_media_audio_decoder_read_frames(dec, pcm_out + total * 2u, 128u - total, &got) == LNV_OK
+                   && got > 0u) {
+                total += got;
+            }
+            LNV_CHECK_EQ_INT(total, 128u);
+            for (i = 0u; i < total * 2u; i++) LNV_CHECK_NEAR(pcm_out[i], (float)pcm_in[i] / 32768.0f, 1.0e-6f);
+            LNV_CHECK_EQ_INT(lnv_media_source_read_metadata(src, NULL, &meta), LNV_OK);
+            memset(&view, 0, sizeof(view));
+            LNV_CHECK_EQ_INT(lnv_media_metadata_view(meta, &view), LNV_OK);
+            LNV_CHECK_EQ_INT(view.truncated_flags, tag > 65472u ? LNV_MEDIA_TRUNC_ID3V2_OVERSIZED_SKIP : 0u);
+            lnv_media_metadata_destroy(meta);
+            lnv_media_audio_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+        }
+
+        /* The stream ends inside the tag. */
+        fr.pos = 0u;
+        fr.size = tag - 1u;
+        src = NULL;
+        LNV_CHECK_EQ_INT(lnv_media_source_open_reader(t.ctx, &mr, NULL, &src), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(src == NULL);
+        free(file);
+    }
+    qa_track_ctx_destroy_(&t);
+    free(wav);
+}
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
@@ -3403,6 +3478,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.m4a_edit_list_range", test_media_m4a_edit_list_range },
     { "media.decode.m4a_high_sample_rate", test_media_m4a_high_sample_rate },
     { "media.decode.mp3_seek_reads_little", test_media_mp3_seek_reads_little },
+    { "media.decode.unseekable_with_large_id3v2", test_media_unseekable_with_large_id3v2 },
 #if defined(LNV_TEST_MEDIA_OGG) && defined(LNV_TEST_MEDIA_OPUS)
     { "media.decode.long_ogg_duration", test_media_long_ogg_duration },
     { "media.decode.long_ogg_vorbis_duration_smoke", test_media_long_ogg_vorbis_duration_smoke },

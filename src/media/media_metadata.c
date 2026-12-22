@@ -1648,6 +1648,8 @@ LnvResult lnv_media_parse_metadata_internal_(LnvMediaSource *src, const LnvMedia
 
     if (src->has_leading_id3v2) {
         ok = meta_parse_id3v2_at_(&b, &src->reader, 0);
+    } else if (src->id3v2_total_bytes > 0u) {
+        meta_set_trunc_(&b, LNV_MEDIA_TRUNC_ID3V2_OVERSIZED_SKIP);
     }
 
     if (ok) {
