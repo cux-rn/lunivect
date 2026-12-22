@@ -48,9 +48,10 @@ typedef uint32_t LnvImageFadeMode;
 
 /**
  * 工作线程回调：按自定义 scheme 读取编码后的图片字节。
- * 实现必须在 `*out_bytes` 中返回使用 `allocator` 分配的缓冲（或通过 `lnv_image_fetch_buf_set`
- * 写入框架提供的缓冲），并在返回前检查 `cancel_flag`（非零时尽快返回 LNV_ERR_CANCELLED）。
- * 严禁触碰 UI / GPU / owner 线程对象。
+ * 实现必须在 `*out_bytes` 中返回使用 `allocator` 分配的缓冲（由框架通过
+ * `lnv_free(allocator, *out_bytes, *out_size, 1)` 释放），并在返回前检查 `cancel_flag`
+ * （非零时尽快返回 LNV_ERR_CANCELLED）。
+ * 严禁触碰 UI / GPU / owner 线程对象或回调 `provider` 的非 `cancel` 函数。
  * @thread worker thread
  */
 typedef LnvResult (*LnvImageSchemeFetchFn)(void *user,
@@ -60,8 +61,11 @@ typedef LnvResult (*LnvImageSchemeFetchFn)(void *user,
                                            uint8_t **out_bytes,
                                            size_t *out_size);
 
+#define LNV_IMAGE_PROVIDER_MAX_SCHEMES 32u
+
 typedef struct LnvImageSchemeDesc {
-    const char *scheme;                   /* ASCII 小写字母/数字/+/-/.，不含 "://"，如 "cover"、"art" */
+    uint32_t size;                        /* = sizeof(LnvImageSchemeDesc) */
+    const char *scheme;                   /* ASCII 小写字母/数字/+/-/.，<= 32 B，不含 "://"，如 "cover" */
     LnvImageSchemeFetchFn fetch;          /* 必填 */
     void *user;                           /* 可空；须在 destroy 完成之前保持有效 */
 } LnvImageSchemeDesc;
@@ -78,6 +82,23 @@ typedef struct LnvImageProviderDesc {
     LnvImageLimits decode_limits;         /* 传递给 lnv_image_decode（防像素炸弹） */
 } LnvImageProviderDesc;
 
+LNV_INLINE LnvImageProviderDesc lnv_image_provider_desc_default(void)
+{
+    LnvImageProviderDesc d;
+    d.size = (uint32_t)sizeof(LnvImageProviderDesc);
+    d.worker_count = 0u;
+    d.cache_budget_bytes = 0u;
+    d.max_source_bytes = 0u;
+    d.max_queued_requests = 0u;
+    d.max_target_dim = 0u;
+    d.fade_in_ms = 150u;
+    d.output_alpha = LNV_IMAGE_ALPHA_PREMULTIPLIED;
+    d.decode_limits.max_width = 0u;
+    d.decode_limits.max_height = 0u;
+    d.decode_limits.max_pixels = 0u;
+    return d;
+}
+
 typedef struct LnvImageRequestDesc {
     uint32_t size;                        /* = sizeof(LnvImageRequestDesc) */
     const char *uri;                      /* 必填，UTF-8，<= 1024 B，必须含 "scheme:" */
@@ -89,6 +110,20 @@ typedef struct LnvImageRequestDesc {
     uint32_t placeholder_color_rgba;      /* 占位纯色（无占位纹理时用于淡入前显示） */
 } LnvImageRequestDesc;
 
+LNV_INLINE LnvImageRequestDesc lnv_image_request_desc_default(void)
+{
+    LnvImageRequestDesc r;
+    r.size = (uint32_t)sizeof(LnvImageRequestDesc);
+    r.uri = NULL;
+    r.target_width = 0u;
+    r.target_height = 0u;
+    r.fit_mode = 0u;
+    r.priority = LNV_IMAGE_PRIORITY_NORMAL;
+    r.fade_mode = LNV_IMAGE_FADE_DEFAULT;
+    r.placeholder_color_rgba = 0u;
+    return r;
+}
+
 typedef struct LnvImageReadyView {
     uint32_t size;                        /* = sizeof(LnvImageReadyView) */
     LnvImageReqId req_id;
@@ -97,42 +132,148 @@ typedef struct LnvImageReadyView {
     uint32_t width;
     uint32_t height;
     LnvImageAlpha alpha;
-    const uint8_t *rgba_pixels;           /* owner 线程租用视图，仅在下次 poll / destroy / release 前有效 */
+    const uint8_t *rgba_pixels;           /* owner 线程租用视图；在 release(req_id) 或 destroy 前有效 */
     size_t byte_size;
     bool from_cache;                      /* true = 内存 LRU 立即命中（UI 可跳过淡入） */
     float fade_alpha;                     /* [0, 1]，依据 fade_in_ms 与就绪时间计算的建议不透明度 */
 } LnvImageReadyView;
+
+typedef struct LnvImageProviderStats {
+    uint32_t size;                        /* = sizeof(LnvImageProviderStats) */
+    uint64_t cache_hits;
+    uint64_t cache_misses;
+    uint64_t inflight_dedups;
+    uint64_t completed_count;
+    uint64_t failed_count;
+    uint64_t cancelled_count;
+    uint64_t evicted_count;
+    uint64_t total_decode_ns;
+    size_t lru_bytes;
+    size_t pinned_bytes;
+    uint32_t active_workers;
+    uint32_t queued_requests;
+    uint32_t inflight_requests;
+} LnvImageProviderStats;
 ```
 
-### 2.2 控制函数（除 `cancel` / `fetch` 外均 `@thread owner thread`）
+### 2.2 控制函数（完整声明）
 
-- `LnvResult lnv_image_provider_create(LnvContext *ctx, const LnvImageProviderDesc *desc, LnvImageProvider **out);`
-  - 惰性启动策略（或创建时按 `worker_count` 启动，见 `OQ-2`）；校验参数溢出与上限。
-  - `@ownership` 调用方拥有 `*out`，销毁前必须确保无外部持有的 `LnvImageReadyView` 视图。
-  - `@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_OUT_OF_MEMORY`。
-- `void lnv_image_provider_destroy(LnvImageProvider *provider);`
-  - 接受 `NULL`；向所有工作线程广播取消标志并 `join`，等待所有 `fetch` 回调返回后释放全部队列、LRU 缓存与上下文。
-- `LnvResult lnv_image_provider_register_scheme(LnvImageProvider *provider, const LnvImageSchemeDesc *scheme);`
-  - 注册自定义 URL scheme（如 `"cover"`、`"thumb"`、`"mem"`）；禁止重复注册（返回 `LNV_ERR_ALREADY_EXISTS`）与非法 scheme 名（`LNV_ERR_INVALID_ARGUMENT`）。
-  - 仅在创建后且无对应 scheme 在飞请求时调用（或加内部 `LnvMutex` 保护只读快照表，允许运行期新增但禁止覆盖）。
-- `LnvResult lnv_image_provider_request(LnvImageProvider *provider, const LnvImageRequestDesc *req, LnvImageReqId *out_id, LnvImageReadyView *out_immediate);`
-  - **缓存键**：`(uri, target_w_bucket, target_h_bucket, fit_mode, output_alpha)`（按尺寸分桶避免窗口微小缩放导致缓存震荡，见 §4）。
-  - **立即命中**：若内存 LRU 命中，直接填充 `*out_immediate`（`status = READY, from_cache = true, fade_alpha = 1.0f`）并返回 `LNV_OK`（`out_id` 仍返回有效句柄供统一 `release`）。
-  - **在飞去重**：若相同缓存键已有 `PENDING` 任务，复用底层工作任务并按最高优先级提升（`max(old_prio, req.priority)`），每份调用方请求拥有独立 `req_id` 以便单独取消。
-  - **队满策略**：超过 `max_queued_requests` 时优先驱逐最旧 `LOW` 优先级未启动任务；仍满则返回 `LNV_ERR_BUSY`。
-  - `@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_UNSUPPORTED`（未知 scheme）、`LNV_ERR_BUSY`、`LNV_ERR_OUT_OF_MEMORY`。
-- `void lnv_image_provider_set_priority(LnvImageProvider *provider, LnvImageReqId id, LnvImagePriority priority);`
-  - 提升/降级排队中的任务优先级（已开始解码的任务忽略或仅更新完成回调排序）。
-- `void lnv_image_provider_cancel(LnvImageProvider *provider, LnvImageReqId id);`
-  - `@thread any-thread`（受内部锁保护）：若无其他调用方共享该在飞任务，置位原子 `cancel_flag`；工作线程在 `fetch` 结束与解码/缩放前检查该标志并丢弃结果。
-- `bool lnv_image_provider_poll_ready(LnvImageProvider *provider, int64_t now_mono_ns, LnvImageReadyView *out_view);`
-  - 非阻塞弹出一条新就绪/失败结果，或刷新活跃淡入条目的 `fade_alpha`；不在 UI 线程执行任何解码或 IO。
-- `void lnv_image_provider_release(LnvImageProvider *provider, LnvImageReqId id);`
-  - 归还调用方对 LRU 条目的 pin（引用计数）；归零后才允许被 LRU 预算驱逐。
-- `void lnv_image_provider_clear_cache(LnvImageProvider *provider);`
-  - 立即释放所有未 pinned 的内存 LRU 条目（供低内存事件 `LNV_EVENT_LOW_MEMORY` 调用）。
-- `void lnv_image_provider_get_stats(const LnvImageProvider *provider, LnvImageProviderStats *out);`
-  - 导出命中率、解码耗时、LRU 字节数、当前 pinned 字节数、在飞任务数、取消数与失败数（用于基准与调试）。
+```c
+/**
+ * Create an asynchronous image provider bound to `ctx`.
+ * Workers start on creation when `worker_count` > 0 (or default); see OQ-2.
+ * @ownership Borrows `ctx` and `desc`; caller owns `*out` and destroys it with `lnv_image_provider_destroy`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO (thread start failed).
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_image_provider_create(LnvContext *ctx,
+                                            const LnvImageProviderDesc *desc,
+                                            LnvImageProvider **out);
+
+/**
+ * Cancel all queued/in-flight requests, join every worker thread, and release all cached pixels.
+ * Accepts NULL.
+ * @ownership Consumes `provider`; callers must not hold live `LnvImageReadyView` pointers past return.
+ * @return None.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_image_provider_destroy(LnvImageProvider *provider);
+
+/**
+ * Register a custom URL scheme (append-only under internal mutex; overwriting is forbidden).
+ * @ownership Borrows `provider` and `scheme`; `scheme->user` must stay valid until destroy returns.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_LIMIT_EXCEEDED (> 32 schemes),
+ *         or LNV_ERR_WRONG_THREAD.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_image_provider_register_scheme(LnvImageProvider *provider,
+                                                     const LnvImageSchemeDesc *scheme);
+
+/**
+ * Request an image at target pixel dimensions. Cache key is
+ * `(uri, target_w_bucket, target_h_bucket, fit_mode, output_alpha)`.
+ * On LRU hit, fills `*out_immediate` (status = READY, from_cache = true, fade_alpha = 1.0f) and
+ * returns LNV_OK with a pinned `*out_id` that must be released with `lnv_image_provider_release`.
+ * On miss, deduplicates identical in-flight keys (promoting priority to `max(old, new)`) or
+ * enqueues a worker job; when full, evicts oldest LOW queued job first, else returns LNV_ERR_BUSY.
+ * @ownership Borrows `provider` and `req`; writes `*out_id` (and optionally `*out_immediate`).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (unknown scheme), LNV_ERR_BUSY,
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_image_provider_request(LnvImageProvider *provider,
+                                             const LnvImageRequestDesc *req,
+                                             LnvImageReqId *out_id,
+                                             LnvImageReadyView *out_immediate);
+
+/**
+ * Adjust priority of a queued request. No-op for NULL provider, unknown/completed `id`.
+ * @ownership Borrows `provider`.
+ * @return None.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_image_provider_set_priority(LnvImageProvider *provider,
+                                             LnvImageReqId id,
+                                             LnvImagePriority priority);
+
+/**
+ * Cancel a request. Sets the atomic `cancel_flag` if no other caller shares the in-flight job.
+ * No-op for NULL provider or unknown/already-finished `id`.
+ * @ownership Borrows `provider`.
+ * @return None.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API void lnv_image_provider_cancel(LnvImageProvider *provider, LnvImageReqId id);
+
+/**
+ * Pop one completed (READY/FAILED/CANCELLED) result without blocking or running IO/decode.
+ * If `out_view->status == LNV_IMAGE_STATUS_READY`, its entry is pinned for `out_view->req_id`
+ * and `out_view->rgba_pixels` stays valid until `lnv_image_provider_release(provider, req_id)`
+ * or `lnv_image_provider_destroy`. Also computes `fade_alpha` from `now_mono_ns`.
+ * @ownership Borrows `provider`; writes caller-owned `out_view` (caller sets `out_view->size`).
+ * @return true if a view was written, false if no completed result is pending.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API bool lnv_image_provider_poll_ready(LnvImageProvider *provider,
+                                           int64_t now_mono_ns,
+                                           LnvImageReadyView *out_view);
+
+/**
+ * Release the caller's LRU pin on `id`; once refcount reaches 0 the entry becomes evictable.
+ * No-op for NULL provider or unknown `id`.
+ * @ownership Releases pin held for `id`.
+ * @return None.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_image_provider_release(LnvImageProvider *provider, LnvImageReqId id);
+
+/**
+ * Immediately free all unpinned LRU cache entries (e.g. on LNV_EVENT_LOW_MEMORY).
+ * @ownership Borrows `provider`.
+ * @return None.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_image_provider_clear_cache(LnvImageProvider *provider);
+
+/**
+ * Snapshot cache/queue/decode statistics.
+ * @ownership Borrows `provider`; writes caller-owned `out` (caller sets `out->size`).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or `out->size` too small), or LNV_ERR_WRONG_THREAD.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_image_provider_get_stats(const LnvImageProvider *provider,
+                                               LnvImageProviderStats *out);
+```
 
 ---
 
@@ -155,6 +296,14 @@ typedef struct LnvImageReadyView {
    - `fetch` 返回的字节数 > `max_source_bytes` 时立即释放并返回 `LNV_ERR_LIMIT_EXCEEDED`（不送入解码器）。
    - `lnv_image_decode` 强制传入 `decode_limits`（防压缩炸弹）。
    - 若工作线程回调发生重入/调用 `provider` 公共函数（非 `cancel`），文档严禁（调试期记录线程 ID 并断言/返回 `LNV_ERR_WRONG_THREAD`）。
+
+### 3.1 跨平台实现与能力边界
+
+| 平台 | 线程 / 解码 / 缩放 | 特点与做不到的地方 |
+| :--- | :--- | :--- |
+| Windows / Linux / macOS | `LnvThread` + `LnvMutex` + `LnvCondVar`；内置 Wuffs PNG/JPEG；纯 C17 box + bilinear 缩放 | 无平台专有代码；不包含 HTTP 客户端、磁盘扫描、ICC 色彩管理、WebP / GIF / HEIC / AVIF 解码或 GPU 纹理压缩 |
+| Android / iOS | 同上（纯 C17 可移植实现），低内存时由应用转发 `LNV_EVENT_LOW_MEMORY` 调用 `clear_cache` | 不调用 `BitmapFactory` / `ImageIO` 硬解；默认线程数应按移动端核数受限在 `min(4, max(1, cpu/2))`（上限 8） |
+| 无线程创建能力环境 | `lnv_image_provider_create` 返回 `LNV_ERR_IO` | 不做隐藏的 owner 线程同步回退解码，以免破坏“零 UI 阻塞”契约 |
 
 ---
 
