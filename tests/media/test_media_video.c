@@ -764,7 +764,7 @@ static void test_media_video_and_audio_at_once(void)
         free(both.pcm);
         lnv_media_audio_decoder_destroy(ad);
     } else {
-        LNV_CHECK_EQ_INT(r, LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND); /* a track that cannot be decoded is not listed */
         printf("  SKIP: no AAC decoder on this machine\n");
     }
     lnv_media_video_decoder_destroy(vd);
