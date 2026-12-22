@@ -10962,6 +10962,60 @@ static void test_b4_w1_text_field_undo_reentry_and_maxlen(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* KI-1102: undoing a pure deletion (or redoing a pure insertion) when text is already at maxLength
+ * must still advance undo_pos instead of stalling the undo stack. */
+static void test_ki1102_text_field_undo_pure_delete_at_max_length(void)
+{
+    ProFx_ f;
+    LnvNode tf = {0};
+    const char *tx;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tf));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "abcd"));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 1000000LL);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_PROGRAM));
+    ds_push_key_(f.ui, LNV_KEY_END, 0u, 2000000LL);
+
+    /* Entry 0: pure delete 'd' -> "abc" (pos=3, old="d", new=""). */
+    ds_push_key_(f.ui, LNV_KEY_BACKSPACE, 0u, 4000000LL);
+    tx = lnv_node_get_string(f.ui, tf, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(tx != NULL && strcmp(tx, "abc") == 0);
+
+    /* Text is now at maxLength = 3. */
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, tf, LNV_PROP_MAX_LENGTH, 3));
+
+    /* Ctrl+Z: pure deletion undo is clamped to 0 chars, text stays "abc",
+     * and undo_pos MUST advance from 1 to 0 (with old_len updated to 0). */
+    ds_push_key_(f.ui, (LnvKey)'z', LNV_MOD_PRIMARY, 6000000LL);
+    tx = lnv_node_get_string(f.ui, tf, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(tx != NULL && strcmp(tx, "abc") == 0);
+
+    /* Raise maxLength back up and press Ctrl+Z again:
+     * - Fixed: undo_pos is already 0, so text stays "abc".
+     * - Unfixed: undo_pos stayed stuck at 1, so Ctrl+Z unexpectedly resurrects "abcd". */
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, tf, LNV_PROP_MAX_LENGTH, 10));
+    ds_push_key_(f.ui, (LnvKey)'z', LNV_MOD_PRIMARY, 8000000LL);
+    tx = lnv_node_get_string(f.ui, tf, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(tx != NULL && strcmp(tx, "abc") == 0);
+
+    /* Also test redo of pure insertion clamped at maxLength = 3. */
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, tf, LNV_PROP_MAX_LENGTH, 3));
+    ds_push_key_(f.ui, (LnvKey)'y', LNV_MOD_PRIMARY, 10000000LL);
+    tx = lnv_node_get_string(f.ui, tf, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(tx != NULL && strcmp(tx, "abc") == 0);
+
+    /* After clamped redo (undo_pos=1, new_len=0), raising maxLength and undoing must stay "abc". */
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, tf, LNV_PROP_MAX_LENGTH, 10));
+    ds_push_key_(f.ui, (LnvKey)'z', LNV_MOD_PRIMARY, 12000000LL);
+    tx = lnv_node_get_string(f.ui, tf, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(tx != NULL && strcmp(tx, "abc") == 0);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 typedef struct B4PgSrc_ {
     LnvPropertySource base;
     LnvUi            *ui;
@@ -14719,6 +14773,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_get_text_buf_cap_zero", test_pro_text_area_get_text_buf_cap_zero},
     {"ui.pro.table_and_tree_event_args", test_pro_table_and_tree_event_args},
     {"ui.pro.b4_w1_text_field_undo_reentry_and_maxlen", test_b4_w1_text_field_undo_reentry_and_maxlen},
+    {"ui.pro.ki1102_text_field_undo_pure_delete_at_max_length", test_ki1102_text_field_undo_pure_delete_at_max_length},
     {"ui.pro.b4_w2_property_grid_reflection_and_get_value_refresh", test_b4_w2_property_grid_reflection_and_get_value_refresh},
     {"ui.pro.b4_w4_text_area_preedit_home_end_and_sem", test_b4_w4_text_area_preedit_home_end_and_sem},
     {"ui.pro.b4_w5_spin_box_binding_destroy_and_props_wheel", test_b4_w5_spin_box_binding_destroy_and_props_wheel},
