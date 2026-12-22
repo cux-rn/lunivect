@@ -43,6 +43,12 @@ typedef struct StStr_ {
     size_t len;
 } StStr_;
 
+/* Used only for transient stack StEntry_ passed into read-only compare/clone helpers. */
+static char *st_borrowed_ptr_(const char *p)
+{
+    return (char *)(uintptr_t)p;
+}
+
 typedef struct StEntry_ {
     char *key;
     size_t key_len;
@@ -866,7 +872,7 @@ static LnvResult st_parse_json_to_layer_(const LnvAllocator *alloc, const char *
                 return LNV_ERR_INVALID_DATA;
             }
             tmp.type = LNV_SETTING_STRING;
-            tmp.v.str.data = (char *)m->val->u.str.data;
+            tmp.v.str.data = st_borrowed_ptr_(m->val->u.str.data);
             tmp.v.str.len = m->val->u.str.len;
             break;
         case LNV_JSON_ARRAY: {
@@ -905,7 +911,7 @@ static LnvResult st_parse_json_to_layer_(const LnvAllocator *alloc, const char *
                                             "array item must be valid string");
                         return LNV_ERR_INVALID_DATA;
                     }
-                    arr_items[j].data = (char *)el->u.str.data;
+                    arr_items[j].data = st_borrowed_ptr_(el->u.str.data);
                     arr_items[j].len = el->u.str.len;
                 }
             }
@@ -1779,7 +1785,7 @@ LnvResult lnv_settings_set_string(LnvSettings *s, LnvSettingsLayer layer, const 
     if (!lnv_utf8_validate(utf8, slen, NULL)) return LNV_ERR_INVALID_ARGUMENT;
     memset(&e, 0, sizeof(e));
     e.type = LNV_SETTING_STRING;
-    e.v.str.data = (char *)utf8;
+    e.v.str.data = st_borrowed_ptr_(utf8);
     e.v.str.len = slen;
     return st_set_entry_(s, layer, key, &e);
 }
@@ -1819,7 +1825,7 @@ LnvResult lnv_settings_set_string_array(LnvSettings *s, LnvSettingsLayer layer, 
                 lnv_free(s->alloc, arr, bytes, LNV_ALIGNOF(StStr_));
                 return LNV_ERR_INVALID_ARGUMENT;
             }
-            arr[i].data = (char *)items[i];
+            arr[i].data = st_borrowed_ptr_(items[i]);
             arr[i].len = slen;
         }
         e.v.arr.items = arr;
