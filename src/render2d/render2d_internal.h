@@ -526,6 +526,7 @@ struct LnvRender2D {
     uint32_t pass_cap;
     LnvR2dLayerTex_ *layer_pool;
     uint32_t layer_pool_count;
+    uint32_t layer_released_count;   /* entries with `released` set; plain layers never release any */
     uint32_t layer_pool_cap;
 
     /* Active canvas state */

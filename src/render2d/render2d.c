@@ -556,6 +556,7 @@ static void r2d_layer_pool_finish_canvas(LnvRender2D *r, bool aborted)
             r->layer_pool[i].released = false;
         }
     }
+    r->layer_released_count = 0u;
     if (aborted) {
         lnv_r2d_atlas_flush_dedicated_destroys_(r);
     }
@@ -605,7 +606,7 @@ LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, uint32_t color
 
     /* First a texture an earlier pass of this canvas is done with. Passes run by descending sort_key, equal
      * keys in recording order: with a key at most the releasing one, this pass runs after every use so far. */
-    for (i = 0u; i < r->layer_pool_count; ++i) {
+    for (i = 0u; r->layer_released_count > 0u && i < r->layer_pool_count; ++i) {
         const LnvR2dLayerTex_ *lt = &r->layer_pool[i];
         if (lt->in_use_in_canvas && lt->released && sort_key <= lt->release_key && lt->format == fmt &&
             lt->width == bw && lt->height == bh) {
@@ -662,7 +663,8 @@ LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, uint32_t color
         r->layer_pool[slot].height = bh;
     }
 
-    if (!took_released) r->layer_pool[slot].prev_used_frame = r->layer_pool[slot].last_used_frame;
+    if (took_released) r->layer_released_count--;
+    else r->layer_pool[slot].prev_used_frame = r->layer_pool[slot].last_used_frame;
     r->layer_pool[slot].last_used_frame = cur_frame;
     r->layer_pool[slot].in_use_in_canvas = true;
     r->layer_pool[slot].released = false;
@@ -703,6 +705,7 @@ void lnv_r2d_pass_discard_empty_(LnvRender2D *r, uint32_t pass_idx)
         if (p->took_released) {   /* earlier passes of this canvas still draw into it */
             lt->released = true;
             lt->release_key = p->took_key;
+            r->layer_released_count++;
         } else {
             lt->last_used_frame = lt->prev_used_frame;
             lt->in_use_in_canvas = false;
@@ -713,9 +716,12 @@ void lnv_r2d_pass_discard_empty_(LnvRender2D *r, uint32_t pass_idx)
 void lnv_r2d_pass_release_(LnvRender2D *r, uint32_t pass_idx)
 {
     const LnvR2dPass_ *p = &r->passes[pass_idx];
+    LnvR2dLayerTex_ *lt;
     if (p->retained != 0u || p->pool_slot >= r->layer_pool_count) return;
-    r->layer_pool[p->pool_slot].released = true;
-    r->layer_pool[p->pool_slot].release_key = p->sort_key;
+    lt = &r->layer_pool[p->pool_slot];
+    if (!lt->released) r->layer_released_count++;
+    lt->released = true;
+    lt->release_key = p->sort_key;
 }
 
 void lnv_r2d_pass_retain_(LnvRender2D *r, uint32_t pass_idx) { r->passes[pass_idx].retained++; }
@@ -972,6 +978,7 @@ static void r2d_clear_caches_on_recovery(LnvRender2D *r)
         r->layer_pool[i].in_use_in_canvas = false;
         r->layer_pool[i].released = false;
     }
+    r->layer_released_count = 0u;
 #if defined(LNV_HAS_TEXT)
     lnv_r2d_glyph_on_recovery_(r);
 #endif

@@ -919,15 +919,20 @@ static void ft_draw_deeper(LnvCanvas *c, void *user)
     }
 }
 
+/* A filtered square, then `user` filtered layers of the same size without content. */
 static void ft_draw_many_empty(LnvCanvas *c, void *user)
 {
-    LnvFilterOp op = lnv_filter_blur(4.0f);
+    LnvFilterOp op = lnv_filter_saturate(0.5f);
+    LnvPaint red = lnv_paint_solid(lnv_color8(220u, 40u, 30u, 255u));
     LnvCanvasLayer l = lnv_canvas_layer_default();
     int i;
-    LNV_UNUSED(user);
+    l.bounds = lnv_rect(10, 20, 40, 40);
     l.filters = &op;
     l.filter_count = 1u;
-    for (i = 0; i < 32; ++i) {
+    lnv_canvas_push_layer(c, &l);
+    lnv_canvas_fill_rect(c, l.bounds, &red);
+    lnv_canvas_pop(c);
+    for (i = 0; i < *(const int *)user; ++i) {
         lnv_canvas_push_layer(c, &l);
         lnv_canvas_pop(c);
     }
@@ -958,18 +963,24 @@ static void run_filter_texture_order(LnvGpuBackend backend)
             }
             if (worst > 0) lnv_test_failf(__FILE__, __LINE__, "square %d differs by %d when drawn with the other", which, worst);
         }
-#if defined(LNV_TEST_RENDER2D_INTERNAL)
-        {   /* A layer in which nothing was drawn gives its texture back at once: 32 of them share one. */
-            uint32_t before = f.r2d->layer_pool_count;
-            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_many_empty, NULL));
-            LNV_CHECK(f.r2d->layer_pool_count <= before + 1u);
-        }
-#else
-        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_many_empty, NULL));
-#endif
         ft_destroy(&f);
     }
     free(both);
+    {   /* A layer in which nothing was drawn gives its texture back at once. These take the one the square has
+         * released, one after the other: no more textures than for the square alone. */
+        uint32_t pool[2] = {0u, 0u};
+        for (which = 0; which < 2; ++which) {
+            int empty = which * 32;
+            if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;   /* each with an empty pool */
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_many_empty, &empty));
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+            pool[which] = f.r2d->layer_pool_count;
+            LNV_CHECK(pool[which] > 0u);
+#endif
+            ft_destroy(&f);
+        }
+        LNV_CHECK(pool[0] == pool[1]);
+    }
 }
 
 #define FT_PITCH16 1280u   /* 160 * 8 */
