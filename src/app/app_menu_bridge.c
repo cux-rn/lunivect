@@ -329,6 +329,7 @@ static LnvResult lnv_amb_build_command_(LnvAmbCtx_ *c, const LnvMenuModelNode_ *
     bool checked = false;
     LnvAppMenuShortcut sc;
     LnvCommand cmd = {0u};
+    LnvNode no_scope = {0u};
     LnvCommandInfo info = lnv_command_info_default();
     int32_t ni;
     size_t off = 0u;
@@ -336,7 +337,7 @@ static LnvResult lnv_amb_build_command_(LnvAmbCtx_ *c, const LnvMenuModelNode_ *
 
     memset(&sc, 0, sizeof(sc));
     if (c->ui != NULL && cmd_name != NULL && cmd_name[0] != '\0') {
-        if (lnv_ui_find_command(c->ui, cmd_name, (LnvNode){0u}, &cmd) == LNV_OK &&
+        if (lnv_ui_find_command(c->ui, cmd_name, no_scope, &cmd) == LNV_OK &&
             cmd.id != 0u && lnv_ui_command_get_info(c->ui, cmd, &info) == LNV_OK) {
             if (raw_lbl == NULL || raw_lbl[0] == '\0') raw_lbl = info.label;
             enabled = info.enabled;
@@ -350,7 +351,7 @@ static LnvResult lnv_amb_build_command_(LnvAmbCtx_ *c, const LnvMenuModelNode_ *
             LnvKeyChord chords[LNV_KEYMAP_MAX_CHORDS_PER_COMMAND];
             uint32_t cnt = 0u;
             LnvKeybindingOrigin orig = LNV_KEYBINDING_DEFAULT;
-            if (lnv_ui_keymap_get_effective(c->ui, cmd_name, (LnvNode){0u},
+            if (lnv_ui_keymap_get_effective(c->ui, cmd_name, no_scope,
                                             chords, LNV_KEYMAP_MAX_CHORDS_PER_COMMAND, &cnt, &orig) == LNV_OK &&
                 cnt > 0u &&
                 chords[0].first.key != LNV_KEY_UNKNOWN &&
@@ -1036,8 +1037,9 @@ void lnv_app_menu_bridge_on_activated_(LnvApp *app, const LnvEvent *ev)
         if (ie->item_id == ev->u.app_menu.item_id && ie->command_name != NULL) {
             LnvUi *ui = lnv_amb_active_ui_(app);
             LnvCommand cmd = {0u};
+            LnvNode no_scope = {0u};
             if (ui != NULL &&
-                lnv_ui_find_command(ui, ie->command_name, (LnvNode){0u}, &cmd) == LNV_OK &&
+                lnv_ui_find_command(ui, ie->command_name, no_scope, &cmd) == LNV_OK &&
                 cmd.id != 0u) {
                 (void)lnv_ui_command_execute(ui, cmd);
             }
