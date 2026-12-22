@@ -35,6 +35,7 @@
     "SpinBox",
     "SplitView",
     "Stack",
+    "StatusBar",
     "Switch",
     "TabView",
     "TableView",
@@ -42,6 +43,7 @@
     "TextArea",
     "TextField",
     "Toast",
+    "ToolBar",
     "Tooltip",
     "TreeView",
     "VideoView",
@@ -696,6 +698,22 @@
       "events": [],
       "states": []
     },
+    "StatusBar": {
+      "id": 42,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "multiple",
+      "focusable": false,
+      "summary": "Sectioned status bar with text, command buttons, progress, priority collapse, and opt-in live announcements.",
+      "properties": [],
+      "events": [],
+      "states": [
+        "hover",
+        "pressed",
+        "disabled"
+      ]
+    },
     "Switch": {
       "id": 20,
       "base": "Control",
@@ -880,6 +898,29 @@
       ],
       "states": [
         "hover",
+        "disabled"
+      ]
+    },
+    "ToolBar": {
+      "id": 43,
+      "base": "Control",
+      "abstract": false,
+      "category": "container",
+      "content": "multiple",
+      "focusable": true,
+      "summary": "Command-bound toolbar with four display modes, custom items, roving keyboard focus, RTL mirroring, and overflow menu.",
+      "properties": [
+        "orientation",
+        "displayMode",
+        "iconSize",
+        "overflowEnabled"
+      ],
+      "events": [],
+      "states": [
+        "hover",
+        "pressed",
+        "focused",
+        "focusVisible",
         "disabled"
       ]
     },

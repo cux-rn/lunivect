@@ -380,6 +380,130 @@ LNV_API LnvResult lnv_ui_keymap_save_json(const LnvUi *ui, LnvStrBuf *out_json);
  */
 LNV_API LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len);
 
+/* ==== ToolBar (RFC-0028 §3.1, T5-WB-03) ====================================================== */
+
+#define LNV_TOOLBAR_MAX_ITEMS 128u
+
+typedef uint32_t LnvToolBarItemKind;
+#define LNV_TOOLBAR_ITEM_COMMAND   0u /* binds command_name; inherits label/icon/enabled/checked/shortcut */
+#define LNV_TOOLBAR_ITEM_SEPARATOR 1u
+#define LNV_TOOLBAR_ITEM_SPACER    2u /* flexible spacer pushing following items to far end */
+#define LNV_TOOLBAR_ITEM_CUSTOM    3u /* detached LnvNode child (e.g. search TextField / ComboBox) */
+
+typedef uint32_t LnvToolBarDisplayMode;
+#define LNV_TOOLBAR_DISPLAY_ICON_ONLY        0u
+#define LNV_TOOLBAR_DISPLAY_TEXT_ONLY        1u
+#define LNV_TOOLBAR_DISPLAY_ICON_TEXT_BESIDE 2u
+#define LNV_TOOLBAR_DISPLAY_ICON_TEXT_BELOW  3u
+
+/* Array element (RFC-0021 §3 cat. ③): flags + reserved0/reserved1 must be 0. */
+typedef struct LnvToolBarItemDesc {
+    LnvToolBarItemKind kind;
+    const char *command_name;     /* COMMAND only (1..256B UTF-8) */
+    const char *tooltip_utf8;     /* optional override; NULL uses command label + effective primary shortcut */
+    LnvNode custom_node;          /* CUSTOM only; detached node owned by ToolBar ONLY on LNV_OK */
+    bool hide_in_overflow;        /* CUSTOM only: true = hide when overflowing; false = move into popup */
+    uint32_t flags;               /* must be 0 */
+    uint32_t reserved0;           /* must be 0 */
+    uint32_t reserved1;           /* must be 0 */
+} LnvToolBarItemDesc;
+
+/**
+ * Atomically replace all items of `tool_bar`. On error, previous items remain intact and any
+ * `custom_node` entries remain caller-owned.
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `items`; takes ownership of `custom_node` children ONLY on LNV_OK.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_tool_bar_set_items(LnvUi *ui, LnvNode tool_bar,
+                                         const LnvToolBarItemDesc *items, uint32_t count);
+
+/* ==== StatusBar (RFC-0028 §3.2, T5-WB-03) ==================================================== */
+
+#define LNV_STATUS_BAR_MAX_SECTIONS   32u
+#define LNV_STATUS_BAR_MAX_TEXT_BYTES 512u
+#define LNV_STATUS_BAR_MAX_ID_BYTES   64u
+
+typedef uint32_t LnvStatusSectionKind;
+#define LNV_STATUS_SECTION_TEXT     0u /* plain text label (e.g. cursor Ln/Col, chord hint) */
+#define LNV_STATUS_SECTION_COMMAND  1u /* clickable command trigger (e.g. UTF-8 / LF / branch) */
+#define LNV_STATUS_SECTION_PROGRESS 2u /* compact progress bar (determinate 0..1 or indeterminate) + label */
+#define LNV_STATUS_SECTION_CUSTOM   3u /* detached custom LnvNode */
+
+typedef uint32_t LnvStatusSectionAlign;
+#define LNV_STATUS_ALIGN_START 0u      /* left in LTR, right in RTL */
+#define LNV_STATUS_ALIGN_END   1u      /* right in LTR, left in RTL */
+
+/* Array element (RFC-0021 §3 cat. ③): flags + reserved0/reserved1 must be 0. */
+typedef struct LnvStatusSectionDesc {
+    const char *section_id;        /* unique stable key (1..64B UTF-8) */
+    LnvStatusSectionKind kind;
+    LnvStatusSectionAlign align;
+    const char *text_utf8;         /* initial text (<= 512B; optional) */
+    const char *command_name;      /* COMMAND only */
+    const char *tooltip_utf8;      /* optional <= 256B */
+    LnvNode custom_node;           /* CUSTOM only */
+    float min_width_dip;           /* >= 0; 0 = fit content */
+    float max_width_dip;           /* 0 = unbounded */
+    float flex;                    /* >= 0; stretch weight */
+    int32_t priority;              /* higher priority kept longer when bar shrinks */
+    bool visible;                  /* default true */
+    bool live_region;              /* default false; opt-in polite screen-reader announcement for this section */
+    uint32_t flags;                /* must be 0 */
+    uint32_t reserved0;            /* must be 0 */
+    uint32_t reserved1;            /* must be 0 */
+} LnvStatusSectionDesc;
+
+/**
+ * Atomically configure all sections of `status_bar`. Rejects duplicate `section_id`, non-finite
+ * widths/flex, non-zero flags/reserved, or limits exceeded without mutating existing sections.
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `sections`; takes ownership of `custom_node` ONLY on LNV_OK.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_status_bar_set_sections(LnvUi *ui, LnvNode status_bar,
+                                              const LnvStatusSectionDesc *sections, uint32_t count);
+
+/**
+ * Update text of an existing TEXT / COMMAND / PROGRESS section without rebuilding the bar.
+ * Emits a polite live-region announcement only when the section has `live_region == true`.
+ * @thread owner-thread
+ * @ownership Borrows `ui`, `section_id`, and `text_utf8`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY,
+ *         or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_status_bar_set_text(LnvUi *ui, LnvNode status_bar,
+                                          const char *section_id, const char *text_utf8);
+
+/**
+ * Update progress state of a PROGRESS section (`value_0_1` clamped to [0,1]; NaN/Inf rejected).
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `section_id`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_PRECONDITION (layout/draw), or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_status_bar_set_progress(LnvUi *ui, LnvNode status_bar,
+                                              const char *section_id, float value_0_1,
+                                              bool indeterminate, bool visible);
+
+/**
+ * Toggle visibility of an existing section.
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `section_id`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_PRECONDITION (layout/draw), or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_status_bar_set_visible(LnvUi *ui, LnvNode status_bar,
+                                             const char *section_id, bool visible);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_UI_WORKBENCH_H */

@@ -815,6 +815,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
     /* 4b. Move focus out if the focused node became hidden/collapsed/disabled during reconcile (RFC-0011 §7.3). */
     if (r == LNV_OK) {
         lnv_uiev_validate_focus_after_reconcile_(ui);
+        lnv_uipop_close_hidden_anchors_(ui);
     }
 
     /* 5. Measure & arrange dirty subtrees against current viewports (RFC-0011 §5, RFC-0023 §2.7.1). */
