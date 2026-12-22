@@ -459,6 +459,47 @@ static void test_skip_past_the_end(void)
 
 /* ---- Loop ----------------------------------------------------------------------------------- */
 
+/* Rounds of a 0.5 s track come out as one unbroken signal, no frame missing, doubled or silent, although the
+   device plays 200 ms behind; the position belongs to the round being heard, not to the one being decoded. */
+static void test_audio_loop_is_sample_exact(void)
+{
+    static TpRig_ g;
+    TpDesc_ d = {0};
+    const int64_t behind = 9600; /* frames of latency */
+    uint32_t gen0;
+    int64_t out = 0;             /* frames that left the mixer */
+    uint32_t wrong = 0u;
+    int t;
+    d.frames = 24000u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL | LNV_MEDIA_PLAYER_LOOP;
+    LNV_REQUIRE(tp_open_(&g, &d));
+    lnv_audio_offline_set_sim_latency_ns_(g.out, TP_MS(200));
+    gen0 = tp_pos_(&g).generation;
+    LNV_CHECK_OK(lnv_media_player_play(g.player));
+    for (t = 0; t < 2000; t += 10) {
+        LnvMediaPosition pos;
+        uint32_t i;
+        tp_tick_(&g);
+        for (i = 0u; i < 480u; ++i, ++out) {
+            if (tp_frame_of_(&g, g.block[i * 2u]) != out % 24000) wrong++;
+        }
+        pos = tp_pos_(&g);
+        if (out <= behind) continue;
+        LNV_CHECK_NEAR(pos.content_ns, (out - behind) % 24000 * 1000000LL / 48, 1000);
+        LNV_CHECK_EQ_INT(pos.generation, gen0 + (uint32_t)((out - behind) / 24000));
+    }
+    LNV_CHECK_EQ_INT(wrong, 0u);
+    LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ENDED], 0);
+    LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED], 0);
+
+    /* A skip past the end starts the next round. */
+    LNV_CHECK_OK(lnv_media_player_seek(g.player, TP_MS(9000), LNV_MEDIA_SEEK_EXACT));
+    tp_run_(&g, 100);
+    LNV_CHECK_EQ_INT(tp_pos_(&g).state, LNV_MEDIA_PLAYER_PLAYING);
+    LNV_CHECK(tp_heard_ns_(&g) >= 0 && tp_heard_ns_(&g) < TP_MS(100));
+    tp_close_(&g);
+}
+
 /* A stream that cannot go back to the start plays once and ends. */
 static void test_loop_of_an_unseekable_stream_ends(void)
 {
@@ -656,6 +697,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.ended_waits_for_the_speaker", test_ended_waits_for_the_speaker},
     {"media.player.ended_waits_for_the_speaker_unknown_duration", test_ended_waits_for_the_speaker_unknown_duration},
     {"media.player.skip_past_the_end", test_skip_past_the_end},
+    {"media.player.audio_loop_is_sample_exact", test_audio_loop_is_sample_exact},
     {"media.player.loop_of_an_unseekable_stream_ends", test_loop_of_an_unseekable_stream_ends},
     {"media.player.decode_error_is_reported_once", test_decode_error_is_reported_once},
     {"media.player.second_play_changes_nothing", test_second_play_changes_nothing},

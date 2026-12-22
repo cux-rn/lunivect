@@ -126,6 +126,7 @@ struct LnvMediaPlayer {
     MpAudioPhase_         audio_phase;
     int64_t               audio_end_ns;      /* end of the audio track, once the decoder has been there */
     int64_t               audio_tail_ns;     /* host time the device needs to play out a stream that ended */
+    int64_t               audio_lap_ns;      /* stream time at which the round being heard began (LOOP) */
     /* Audio stream seek reset requested by the worker: lnv_audio_stream_seek_reset is owner-thread
      * only, so the owner performs it (mp_audio_service_owner_) and the worker writes no audio
      * until then. `audio_reset_seq` changes on every request. */
@@ -242,6 +243,14 @@ static bool mp_seekable_(const LnvMediaPlayer *p)
     return p->source->reader.is_seekable && (p->audio_dec == NULL || p->source->track.is_seekable);
 }
 
+/* A looping track without video never ends for the stream: the decoder goes back to 0 and the next round is
+ * written right behind the last sample. Anything else starts over with a seek once it is over. */
+static bool mp_loops_in_place_(const LnvMediaPlayer *p)
+{
+    return (p->flags & LNV_MEDIA_PLAYER_LOOP) != 0u && p->audio_dec != NULL && p->video_dec == NULL &&
+           mp_seekable_(p);
+}
+
 static void mp_set_anchor_locked_(LnvMediaPlayer *p, int64_t content_ns)
 {
     p->anchor_content_ns = content_ns;
@@ -303,7 +312,7 @@ static MpClock_ mp_clock_locked_(LnvMediaPlayer *p, int64_t at_ns)
                     c.host_ns = p->anchor_host_ns;
                 }
             } else {
-                p->anchor_content_ns = a.content_ns;
+                p->anchor_content_ns = a.content_ns - p->audio_lap_ns;
                 p->anchor_host_ns = a.host_time_ns;
                 rate = (double)a.playback_rate;
             }
@@ -315,6 +324,14 @@ static MpClock_ mp_clock_locked_(LnvMediaPlayer *p, int64_t at_ns)
     c.content_ns = p->anchor_content_ns + (int64_t)((double)(c.host_ns - p->anchor_host_ns) * rate);
     if (p->audio_phase == MP_AUDIO_DRAINING && p->audio_tail_ns != 0 && c.content_ns > p->audio_end_ns) {
         c.content_ns = p->audio_end_ns;
+    }
+    if (p->audio_phase == MP_AUDIO_FEEDING && p->audio_end_ns > 0 && c.content_ns >= p->audio_end_ns &&
+        mp_loops_in_place_(p)) {
+        int64_t rounds = c.content_ns / p->audio_end_ns;
+        c.content_ns -= rounds * p->audio_end_ns;
+        p->anchor_content_ns -= rounds * p->audio_end_ns;
+        p->audio_lap_ns += rounds * p->audio_end_ns;
+        p->generation += (uint32_t)rounds;
     }
     if (c.content_ns < 0) c.content_ns = 0;
     return c;
@@ -777,6 +794,7 @@ static LnvResult mp_audio_open_owner_(LnvMediaPlayer *p)
     p->audio_phase = MP_AUDIO_FEEDING;
     p->audio_end_ns = 0;
     p->audio_tail_ns = 0;
+    p->audio_lap_ns = 0;
     p->audio_reset_ns = 0;
     lnv_mutex_unlock(&p->mtx);
     mp_audio_apply_rate_and_mute_owner_(p);
@@ -897,6 +915,7 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
     if (p->audio_dec != NULL) {
         p->audio_phase = sound_left ? MP_AUDIO_FEEDING : MP_AUDIO_DONE;
         p->audio_tail_ns = 0;
+        p->audio_lap_ns = 0;
         p->audio_reset_pending = true;
         p->audio_reset_ns = landed_ns;
         p->audio_reset_seq++;
@@ -946,14 +965,19 @@ static LnvResult mp_worker_pump_audio_(LnvMediaPlayer *p, uint32_t max_audio_fra
         r = lnv_media_audio_decoder_read_frames(p->audio_dec, p->audio_pcm_buf, req, &got);
         if (r != LNV_OK) return r;
         if (got == 0u) {
-            (void)lnv_audio_stream_mark_eos(p->audio_output, p->audio_stream);
+            bool again = mp_loops_in_place_(p) && p->audio_frame_pos > 0u;
+            if (!again) (void)lnv_audio_stream_mark_eos(p->audio_output, p->audio_stream);
             lnv_mutex_lock(&p->mtx);
             p->audio_end_ns = mp_audio_frame_to_ns_(p, p->audio_frame_pos);
-            if (p->audio_phase == MP_AUDIO_FEEDING) { /* a stream that got nothing has nothing to play out */
+            if (!again && p->audio_phase == MP_AUDIO_FEEDING) { /* a stream that got nothing has nothing to play out */
                 p->audio_phase = p->audio_fed ? MP_AUDIO_DRAINING : MP_AUDIO_DONE;
             }
             lnv_mutex_unlock(&p->mtx);
-            break;
+            if (!again) break;
+            r = lnv_media_audio_decoder_seek(p->audio_dec, 0u, LNV_MEDIA_SEEK_EXACT, NULL);
+            if (r != LNV_OK) return r;
+            p->audio_frame_pos = 0u;
+            continue;
         }
         (void)lnv_audio_stream_write_pcm(p->audio_output, p->audio_stream, p->audio_pcm_buf, got, NULL);
         p->audio_frame_pos += got;
