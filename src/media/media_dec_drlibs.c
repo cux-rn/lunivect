@@ -109,12 +109,22 @@ typedef struct DrIoShim_ {
     LnvMediaReader_ *reader;
     int64_t          base_offset;
     int64_t          cur_pos; /* relative to base_offset */
+    bool             failed;  /* a read failed since this was last cleared */
+    const uint8_t   *head;    /* see drlibs_make_mp3_table_ */
+    size_t           head_bytes;
+    int64_t          head_pos;
 } DrIoShim_;
 
 static size_t dr_io_read_(void *pUserData, void *pBufferOut, size_t bytesToRead)
 {
     DrIoShim_ *io = (DrIoShim_ *)pUserData;
     int64_t n = lnv_mr_read_(io->reader, pBufferOut, bytesToRead);
+    if (n < 0) io->failed = true;
+    if (n <= 0 && io->head != NULL && io->cur_pos == io->head_pos) {
+        io->failed = true;
+        n = (int64_t)(bytesToRead < io->head_bytes ? bytesToRead : io->head_bytes);
+        memcpy(pBufferOut, io->head, (size_t)n);
+    }
     if (n <= 0) return 0u;
     io->cur_pos += n;
     return (size_t)n;
@@ -528,28 +538,64 @@ static LnvResult drlibs_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
 
 #define DRLIBS_MAX_MP3_POINTS 16384u /* 4.5 hours with a point every second; 384 KiB */
 
+/* dr_mp3 aborts if it cannot read the first frame again while it makes the table: a stick pulled out or a cancelled
+ * download at that moment. So the start of the stream is kept until the table is done. 1 = done, 0 = go on without
+ * a table, -1 = the reader failed. */
+static int drlibs_calculate_mp3_points_(DrLibsImpl_ *imp, drmp3_uint32 *count, uint8_t *head)
+{
+    DrIoShim_ *io = &imp->io;
+    float first[2]; /* one PCM frame, mono or stereo */
+    size_t got = 0u;
+    int made = 0;
+
+    io->failed = false;
+    if (drmp3_seek_to_pcm_frame(&imp->mp3, 0u) != DRMP3_TRUE) return -1;
+    io->head_pos = io->cur_pos;
+    while (got < DRMP3_DATA_CHUNK_SIZE) {
+        size_t n = dr_io_read_(io, head + got, DRMP3_DATA_CHUNK_SIZE - got);
+        if (n == 0u) break;
+        got += n;
+    }
+    io->head_bytes = got;
+    if (drmp3_seek_to_pcm_frame(&imp->mp3, 0u) != DRMP3_TRUE || io->failed) return -1;
+
+    /* Only a first frame that lies in `head` is safe. */
+    if (drmp3_read_pcm_frames_f32(&imp->mp3, 1u, first) == 1u && io->cur_pos <= io->head_pos + (int64_t)got) {
+        io->head = head;
+        /* It returns to the current frame when it is done, without a table. From frame 0 that costs nothing. */
+        if (drmp3_seek_to_pcm_frame(&imp->mp3, 0u) != DRMP3_TRUE) made = -1;
+        else if (drmp3_calculate_seek_points(&imp->mp3, count, imp->mp3_points) == DRMP3_TRUE) made = 1;
+        io->head = NULL;
+    }
+    return io->failed ? -1 : made; /* after a failed read the table is wrong, though nobody says so */
+}
+
 /* Without a table dr_mp3 decodes everything before the target. Making the table reads the whole file, so that is
  * left to the first seek: a file that is only played or listed does not pay for it. If there is no memory for a
- * table, seeks are slow but right. False: the reader failed to seek. */
+ * table, seeks are slow but right. False: the reader failed. */
 static bool drlibs_make_mp3_table_(LnvMediaAudioDecoder *dec, DrLibsImpl_ *imp)
 {
     uint64_t seconds = dec->source->track.total_frames / (uint64_t)imp->mp3.sampleRate;
     drmp3_uint32 count = seconds < DRLIBS_MAX_MP3_POINTS ? (drmp3_uint32)seconds : DRLIBS_MAX_MP3_POINTS;
+    uint8_t *head;
     size_t bytes;
+    int made = 0;
 
     if (count == 0u || lnv_mul_overflow_size((size_t)count, sizeof(drmp3_seek_point), &bytes)) return true;
+    head = (uint8_t *)lnv_alloc(dec->alloc, DRMP3_DATA_CHUNK_SIZE, 16u);
+    if (head == NULL) return true;
     imp->mp3_points = (drmp3_seek_point *)lnv_alloc(dec->alloc, bytes, LNV_ALIGNOF(drmp3_seek_point));
-    if (imp->mp3_points == NULL) return true;
-    imp->mp3_points_bytes = bytes;
-
-    /* dr_mp3 returns to the current frame when it is done, without a table. From frame 0 that costs nothing. */
-    if (drmp3_seek_to_pcm_frame(&imp->mp3, 0u) == DRMP3_TRUE
-        && drmp3_calculate_seek_points(&imp->mp3, &count, imp->mp3_points) == DRMP3_TRUE) {
-        return drmp3_bind_seek_table(&imp->mp3, count, imp->mp3_points) == DRMP3_TRUE;
+    if (imp->mp3_points != NULL) {
+        imp->mp3_points_bytes = bytes;
+        made = drlibs_calculate_mp3_points_(imp, &count, head);
+        if (made == 1 && drmp3_bind_seek_table(&imp->mp3, count, imp->mp3_points) != DRMP3_TRUE) made = 0;
+        if (made != 1) {
+            lnv_free(dec->alloc, imp->mp3_points, bytes, LNV_ALIGNOF(drmp3_seek_point));
+            imp->mp3_points = NULL;
+        }
     }
-    lnv_free(dec->alloc, imp->mp3_points, bytes, LNV_ALIGNOF(drmp3_seek_point));
-    imp->mp3_points = NULL;
-    return false;
+    lnv_free(dec->alloc, head, DRMP3_DATA_CHUNK_SIZE, 16u);
+    return made >= 0;
 }
 
 static LnvResult drlibs_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,

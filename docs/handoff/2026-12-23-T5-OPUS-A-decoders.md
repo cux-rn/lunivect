@@ -64,7 +64,6 @@ MP3 和 Opus 的模糊测试目标原来不定位，现在会向前、向后和�
 
 ## 留下的事
 
-- `src/media/media_player.c:1486`（另一项任务正在改这个文件）：判断能否定位时应看 `track.is_seekable`，不是读取器的标志；拼接的 Opus 文件不能定位。
 - `KI-310`：WAV、FLAC、MP3 的读取错误被当成正常播完。
 - `TD-033`：播放中改限幅器的前瞻时间会“哒”一声。
 - 使用 `LNV_MEDIA_FEEDER_MANUAL` 的应用必须一直调用 `pump`，直到 `reached_eof`；曲末标记现在写得更晚。

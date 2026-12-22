@@ -77,6 +77,9 @@ struct LnvMediaAudioFeeder {
     uint32_t              pcm_avail_frames;
 
     uint32_t              ring_cap_seen;  /* feeder thread */
+    bool                  fresh;          /* nothing written since the last seek (protected by mutex) */
+    bool                  flushing;       /* waiting for the sound from before it to go (feeder thread) */
+    int64_t               flush_since_ns; /* for lnv_media_wait_for_flush_ (protected by mutex) */
     uint32_t              end_margin_frames;
 
     /* Written under mutex; atomic for the non-blocking lnv_media_audio_feeder_stats (RFC-0013 §3.7). */
@@ -210,6 +213,7 @@ static LnvResult feeder_step_once_(LnvMediaAudioFeeder *f, uint32_t limit_frames
     uint32_t pushed_total = 0u;
     LnvResult r = LNV_OK;
     *out_ring_full = false;
+    f->flushing = false;
 
     while (pushed_total < limit_frames) {
         uint32_t to_push;
@@ -221,7 +225,12 @@ static LnvResult feeder_step_once_(LnvMediaAudioFeeder *f, uint32_t limit_frames
         lnv_mutex_lock(&f->mutex);
         to_push = f->pcm_avail_frames;
         if (to_push > limit_frames - pushed_total) to_push = limit_frames - pushed_total;
-        if (to_push > 0u) {
+        f->flushing = to_push > 0u && f->fresh && !f->manual &&
+                      lnv_media_wait_for_flush_(&f->flush_since_ns,
+                                                lnv_audio_stream_writable_frames(f->output, f->stream),
+                                                f->ring_cap_seen);
+        if (to_push > 0u && !f->flushing) {
+            f->fresh = false;
             r = lnv_audio_stream_write_pcm(
                 f->output, f->stream,
                 f->pcm_buf + (size_t)f->pcm_head_frames * (size_t)f->bytes_per_frame,
@@ -259,6 +268,7 @@ static uint64_t feeder_wait_ms_(LnvMediaAudioFeeder *f, bool ring_full)
     uint64_t rate = f->spec.sample_rate;
     uint64_t ms = LNV_FEEDER_MAX_WAIT_MS; /* idle after EOS */
 
+    if (f->flushing) return LNV_MEDIA_FLUSH_POLL_MS;
     if (ring_full) {
         /* RFC-0013 §3.6: min(ring_ms / 4, chunk_ms / 2). */
         uint64_t quarter_ms = ((uint64_t)f->ring_cap_seen * 1000u) / rate / 4u;
@@ -515,6 +525,8 @@ LnvResult lnv_media_audio_feeder_seek(LnvMediaAudioFeeder *feeder, uint64_t targ
         feeder->active = heard;
         feeder->content_frame = target_frame;
         feeder->pcm_avail_frames = 0u;
+        feeder->fresh = true;
+        feeder->flush_since_ns = 0;
         feeder->seek_seq++;
         lnv_atomic_store_u32(&feeder->seek_pending, 1u, LNV_ORDER_RELEASE);
         lnv_atomic_store_u32(&feeder->reached_eof, 0u, LNV_ORDER_RELEASE);

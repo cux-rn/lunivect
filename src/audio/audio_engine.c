@@ -1735,12 +1735,14 @@ LnvResult lnv_audio_stream_position(const LnvAudioOutput *output, LnvAudioStream
         if ((int32_t)(gen - rt->owner_pending_seek_gen) >= 0) {
             rt->owner_has_pending_seek = false;
         } else {
+            /* The reset wakes a stream that had come to its end. */
+            if (st == LNV_AUDIO_STREAM_DRAINING || st == LNV_AUDIO_STREAM_ENDED) st = LNV_AUDIO_STREAM_PLAYING;
+            out_pos->state = st;
             out_pos->content_ns = rt->owner_pending_seek_ns;
             out_pos->generation = rt->owner_pending_seek_gen
                                 + output->clock_generation_offset
                                 + output->clock_map.generation;
-            out_pos->playback_rate = (st == LNV_AUDIO_STREAM_PLAYING || st == LNV_AUDIO_STREAM_DRAINING)
-                ? rate : 0.0f;
+            out_pos->playback_rate = st == LNV_AUDIO_STREAM_PLAYING ? rate : 0.0f;
             return LNV_OK;
         }
     }

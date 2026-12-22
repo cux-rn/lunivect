@@ -6,6 +6,7 @@
 #define LUNIVECT_MEDIA_INTERNAL_H
 
 #include "lunivect/media.h"
+#include "lunivect/core/time.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -122,6 +123,21 @@ LNV_INLINE uint32_t lnv_media_rd_u32le_(const uint8_t *p)
 LNV_INLINE uint64_t lnv_media_rd_u64le_(const uint8_t *p)
 {
     return (uint64_t)lnv_media_rd_u32le_(p) | ((uint64_t)lnv_media_rd_u32le_(p + 4) << 32);
+}
+
+#define LNV_MEDIA_FLUSH_POLL_MS 2u
+#define LNV_MEDIA_FLUSH_MAX_NS  100000000LL /* an output that does not run never discards anything */
+
+/* After a seek the ring stays full of old sound until the audio thread discards it, a device period later. What fits
+ * in before that is a few ms: heard alone, with a gap behind it. True: look again in LNV_MEDIA_FLUSH_POLL_MS.
+ * `since_ns` is 0 at the seek. */
+LNV_INLINE bool lnv_media_wait_for_flush_(int64_t *since_ns, uint32_t writable, uint32_t capacity)
+{
+    int64_t now_ns;
+    if (writable >= capacity / 2u) return false;
+    now_ns = lnv_time_now_ns();
+    if (*since_ns == 0) *since_ns = now_ns;
+    return now_ns - *since_ns < LNV_MEDIA_FLUSH_MAX_NS;
 }
 
 LNV_INLINE int64_t lnv_media_frames_to_ns_(uint64_t frames, uint32_t sample_rate)

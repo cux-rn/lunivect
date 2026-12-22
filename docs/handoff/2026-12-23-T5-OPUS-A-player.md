@@ -89,6 +89,36 @@ Linux 本机装了多个 Vulkan 驱动时，三个会打开 Vulkan 设备的媒�
 
 ## 留给后面的
 
-- 暂停再恢复时进度向前跳一个设备延迟（审查报告第 7 条）：根源在 `lnv_audio_stream_position`。音频引擎改好以后，播放器在 `PAUSED` 时也应跟着音频流走到最后一个听到的样本，否则恢复时仍会跳。现在改没法测试。
 - WAV、FLAC、MP3 的解码库把读取错误当成正常结尾，播放器收不到错误，会按放完处理。
 - 工作线程每 10 ms 补一次缓冲。输出用低延迟模式时缓冲只有 40 ms，解码慢的文件仍可能断音，没有测。
+
+## 与解码分支合并以及独立审查之后（2026-12-23）
+
+这个分支合进了 `claude/T5-OPUS-A-decoders`（见 `2026-12-23-T5-OPUS-A-decoders.md`），两部分一起开 PR。独立审查用探针确认了下面几处，都已改好：
+
+| 问题 | 改法 | 测试 |
+|---|---|---|
+| 解码器还在找目标位置时时钟照走：进度跳回旧位置，旧声音放完还会误报 `ENDED` | 定位执行期间时钟停在目标 | `position_during_a_slow_seek` |
+| 出错后换音轨或改速率，工作线程占满一个核；拖动（`SCRUB`）时也是 | 请求还不能执行时照样睡眠，按节流时间醒来 | `worker_sleeps_while_a_seek_waits` |
+| 设备断开、输出自己暂停了流之后，`play()` 没有声音 | `play()` 发现流被暂停就重新启动它 | `play_after_the_device_went_away` |
+| 没取走的 `ENDED` 在随后的 `seek()`、`play()`、`stop()`、`open()` 之后才被读到，播放列表会多跳一首 | 这几个调用收回还没取走的 `ENDED`；`open()` 也收回上一个源的 `ERROR` | `ended_is_not_reported_late` |
+| 按画面呈现时刻查歌词，会提前进入下一轮循环 | 问未来的时刻不再改变状态 | `a_question_about_later_changes_nothing` |
+| 拖动后新位置先响几毫秒、断一下、再接上（供流线程同样） | 等音频线程丢掉旧声音再写，最多等 100 ms | `sound_after_a_seek_has_no_gap`、`media.feeder.seek_into_a_full_ring` |
+| MP3 第一次拖动时读取失败，程序中止 | 建定位表期间保留文件开头；读取失败就不用那张表 | `media.decode.mp3_seek_reads_little` |
+
+44.1 kHz 的歌在 48 kHz 设备上拖到最后 1.5 ms，`ENDED` 不来：合并解码分支后已不再出现。判断里依赖位置的那个条件也删掉了，改由 `lnv_audio_stream_position` 在定位还没生效时报告 `PLAYING`。`ended_after_a_seek_to_the_last_samples` 和 `position_over_a_short_pause` 守着这两处，它们在改之前的代码上也能通过。
+
+音频引擎现在让切断的声音在 5 ms 内淡出、从中间开始的声音淡入，七个旧测试按这个改了判断的时刻。
+
+同时按审查的其余意见改了：
+
+- 有视频轨、程序不取画面时也会正常结束和循环；放完后还能取到最后一帧。
+- 不能定位的源只能放打开时选的音轨，可以关掉，不能换（`LNV_ERR_UNSUPPORTED`）。原来关掉再打开会跳过一段内容。
+- 定位期间 `playback_rate` 是 0，`lnv_media_position_at` 不会推算过头。
+- 曲末按帧数比较，离结尾不到半帧的目标也算结尾。
+- 放完后丢失图形设备，恢复后仍是 `ENDED`，`play()` 从头开始。
+- 音轨打不开又 `stop()` 之后，`play()` 返回 `LNV_ERR_UNSUPPORTED`，不再无声地走时间。
+- 时长未知又关掉声音轨时，不会立刻报 `ENDED`。
+- 结束判断去掉了多余的条件，位置一直跟着音频引擎报告的“听到哪里”。
+
+没有改的：超过 2 倍速且视频解码跟不上时 `ENDED` 不来，main 上也有，见 KI-313。

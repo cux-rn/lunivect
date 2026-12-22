@@ -2739,7 +2739,7 @@ typedef struct OaFeederRig_ {
 
 static int16_t oa_sample_(uint32_t track, uint32_t frame) { return (int16_t)((track + 1u) * 10000u - frame); }
 
-static void oa_rig_open_(OaFeederRig_ *r, LnvMediaFeederFlags flags)
+static void oa_rig_open_ring_(OaFeederRig_ *r, LnvMediaFeederFlags flags, uint32_t ring_frames)
 {
     LnvAudioEngineDesc aed = lnv_audio_engine_desc_default();
     LnvAudioOutputDesc od = lnv_audio_output_desc_default();
@@ -2759,7 +2759,7 @@ static void oa_rig_open_(OaFeederRig_ *r, LnvMediaFeederFlags flags)
     od.desired_period_frames = 480u;
     LNV_CHECK_EQ_INT(lnv_audio_output_open(r->eng, &od, &r->out), LNV_OK);
     sd.source_spec = od.spec;
-    sd.ring_capacity_frames = 65536u; /* a seek leaves the old frames in the ring until the next render */
+    sd.ring_capacity_frames = ring_frames;
     LNV_CHECK_EQ_INT(lnv_audio_stream_create(r->out, &sd, &r->st), LNV_OK);
     LNV_CHECK_EQ_INT(lnv_audio_stream_play(r->out, r->st), LNV_OK);
 
@@ -2785,6 +2785,11 @@ static void oa_rig_open_(OaFeederRig_ *r, LnvMediaFeederFlags flags)
     fd.flags = flags;
     fd.decode_chunk_frames = 1000u;
     LNV_CHECK_EQ_INT(lnv_media_audio_feeder_create(r->ctx, r->out, r->st, r->dec[0], &fd, &r->feeder), LNV_OK);
+}
+
+static void oa_rig_open_(OaFeederRig_ *r, LnvMediaFeederFlags flags)
+{
+    oa_rig_open_ring_(r, flags, 65536u); /* a seek leaves the old frames in the ring until the next render */
 }
 
 static void oa_rig_close_(OaFeederRig_ *r)
@@ -2907,6 +2912,36 @@ static void test_media_feeder_queue_next_near_end_threaded(void)
     oa_expect_(&r, 1u, 0u, OA_TRACK_FRAMES);
     for (spin = 0u; spin < 5000u && !oa_stats_(&r).reached_eof; spin++) lnv_sleep_ns(1000000);
     LNV_CHECK(oa_stats_(&r).reached_eof);
+    oa_rig_close_(&r);
+}
+
+/* After a seek the ring is full of old sound until the audio thread discards it. The few frames that fit in before
+   that must not be written alone: they would be heard, then a gap, then the rest. */
+static void test_media_feeder_seek_into_a_full_ring(void)
+{
+    OaFeederRig_ r;
+    int16_t sink[480];
+    uint32_t spin, room;
+    int64_t t0;
+
+    oa_rig_open_ring_(&r, 0u, 8192u);
+    for (spin = 0u; spin < 5000u && oa_stats_(&r).total_frames_pushed < 8192u; spin++) lnv_sleep_ns(1000000);
+    oa_expect_(&r, 0u, 0u, 2400u);
+    for (spin = 0u; spin < 5000u && oa_stats_(&r).total_frames_pushed < OA_TRACK_FRAMES; spin++) lnv_sleep_ns(1000000);
+    room = lnv_audio_stream_writable_frames(r.out, r.st);
+    LNV_CHECK_EQ_INT(room, 992);
+
+    t0 = lnv_time_now_ns();
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 2000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    for (spin = 0u; spin < 5000u && oa_stats_(&r).seek_pending; spin++) lnv_sleep_ns(1000000);
+    lnv_sleep_ns(10000000);
+    room = lnv_audio_stream_writable_frames(r.out, r.st);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, sink, 480u), LNV_OK);
+    if (lnv_time_now_ns() - t0 < 80000000LL) { /* else the machine is so slow that the feeder has given up waiting */
+        LNV_CHECK_EQ_INT(room, 992);
+        for (spin = 0u; spin < 5000u && oa_stats_(&r).current_track_frame < OA_TRACK_FRAMES; spin++) lnv_sleep_ns(1000000);
+        oa_expect_(&r, 0u, 2000u, 4800u);
+    }
     oa_rig_close_(&r);
 }
 
@@ -3265,6 +3300,8 @@ typedef struct OaCountReader_ {
     size_t size;
     size_t pos;
     size_t total_read;
+    bool breaks;         /* reads fail once `reads_left` is used up */
+    uint32_t reads_left;
 } OaCountReader_;
 
 static int64_t oa_count_read_(void *user, void *out_buf, size_t bytes)
@@ -3272,6 +3309,10 @@ static int64_t oa_count_read_(void *user, void *out_buf, size_t bytes)
     OaCountReader_ *r = (OaCountReader_ *)user;
     size_t avail = r->size - r->pos;
     size_t take = bytes < avail ? bytes : avail;
+    if (r->breaks) {
+        if (r->reads_left == 0u) return -1;
+        r->reads_left--;
+    }
     memcpy(out_buf, r->data + r->pos, take);
     r->pos += take;
     r->total_read += take;
@@ -3386,10 +3427,29 @@ static void test_media_mp3_seek_reads_little(void)
             }
             LNV_CHECK(cr.total_read < cr.size / 8u);
         }
-        free(all.pcm);
         lnv_media_audio_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+
+        /* A medium that goes away at any moment of the first seek: an error, and once it is back the seek works. */
+        for (i = 0u; i < 500u; i++) {
+            LnvResult seek;
+            cr.pos = 0u;
+            cr.breaks = false;
+            LNV_REQUIRE(lnv_media_source_open_reader(t.ctx, &mr, NULL, &src) == LNV_OK);
+            dec = oa_f32_decoder_(src);
+            cr.breaks = true;
+            cr.reads_left = i;
+            seek = lnv_media_audio_decoder_seek(dec, 1234567u, LNV_MEDIA_SEEK_EXACT, NULL);
+            LNV_CHECK(seek == LNV_OK || seek == LNV_ERR_IO);
+            cr.breaks = false;
+            if (i % 8u == 0u || seek == LNV_OK) oa_check_mono_seek_(dec, &all, 1234567u);
+            lnv_media_audio_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+            if (seek == LNV_OK) break;
+        }
+        LNV_CHECK(i > 10u && i < 500u);
+        free(all.pcm);
     }
-    lnv_media_source_destroy(src);
     qa_track_ctx_destroy_(&t);
     free(file);
     free(one);
@@ -3502,6 +3562,7 @@ LNV_TEST_SUITE(media) = {
     { "media.feeder.qa_eos_seek_race", test_media_feeder_qa_eos_seek_race },
     { "media.feeder.queue_next_near_end", test_media_feeder_queue_next_near_end },
     { "media.feeder.queue_next_near_end_threaded", test_media_feeder_queue_next_near_end_threaded },
+    { "media.feeder.seek_into_a_full_ring", test_media_feeder_seek_into_a_full_ring },
     { "media.feeder.error_ends_stream", test_media_feeder_error_ends_stream },
     { "media.feeder.boundary_after_seek", test_media_feeder_boundary_after_seek },
     { "media.feeder.seek_applies_to_heard_track", test_media_feeder_seek_applies_to_heard_track },

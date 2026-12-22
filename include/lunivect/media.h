@@ -1119,7 +1119,8 @@ typedef struct LnvMediaPosition {
     int64_t             duration_ns;      /* 0 if unknown */
     uint32_t            generation;       /* increments on every completed Seek / track switch / device restore /
                                            * round of a loop */
-    float               playback_rate;    /* effective rate (0.0 when paused/buffering/ended/device_lost) */
+    float               playback_rate;    /* effective rate (0.0 when paused/buffering/ended/device_lost, and
+                                           * while a seek is under way) */
     LnvMediaClockSource clock_source;
     int64_t             av_sync_error_ns; /* last presented video PTS - master clock */
     LnvMediaPlayerState state;
@@ -1270,7 +1271,8 @@ LNV_API void lnv_media_player_close(LnvMediaPlayer *player);
  * `LNV_MEDIA_PLAYER_ERROR` and queues `LNV_MEDIA_EVENT_ERROR`.
  *
  * An application that never calls lnv_media_player_acquire_frame should pass `UINT32_MAX` for files that have a
- * video track: a player with a video track reaches the end only after its last frame has been fetched.
+ * video track, so that no pictures are decoded for nothing. For sources that cannot seek, and for how long the
+ * call takes, see lnv_media_player_select_audio_track.
  *
  * @thread owner-thread
  * @ownership Updates player track selection and increments `generation`.
@@ -1282,9 +1284,11 @@ LNV_API LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, ui
 
 /**
  * Select the active audio track index (`UINT32_MAX` disables audio playback).
- * Playback goes on at the current position; a source that cannot seek continues where its decoder is. If opening
- * the replacement decoder fails, `generation` is still updated; playback continues if a video track remains active, otherwise the player transitions to
- * `LNV_MEDIA_PLAYER_ERROR` and queues `LNV_MEDIA_EVENT_ERROR`.
+ * Playback goes on at the current position. If opening the replacement decoder fails, `generation` is still
+ * updated; playback continues if a video track remains active, otherwise the player transitions to
+ * `LNV_MEDIA_PLAYER_ERROR` and queues `LNV_MEDIA_EVENT_ERROR`. A source that cannot seek plays the track it was
+ * opened with: that can be disabled, but nothing else can be selected (`LNV_ERR_UNSUPPORTED`). The call waits for a
+ * read in progress, which may take long on a slow network.
  *
  * @thread owner-thread
  * @ownership Updates player audio track selection and increments `generation`.
@@ -1306,8 +1310,9 @@ LNV_API LnvResult lnv_media_player_set_subtitle_track(LnvMediaPlayer *player,
                                                       const LnvMediaSubtitleTrack *track);
 
 /**
- * Start or resume playback (non-blocking; zero decoder IO on owner thread). While playing it does nothing; after
- * the end it starts again at 0.
+ * Start or resume playback (non-blocking; zero decoder IO on owner thread). While playing it changes nothing,
+ * except that it brings back sound the output has paused because its device went away
+ * (`LNV_AUDIO_ON_DISCONNECT_PAUSE`). After the end it starts again at 0.
  *
  * @thread owner-thread
  * @ownership Mutates player transport state.
