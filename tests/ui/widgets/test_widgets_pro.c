@@ -14696,7 +14696,7 @@ static void sb_open_(SbAll_ *g, LnvWidgetClassId widget, uint32_t style, bool rt
     LnvUi *ui;
     LnvNode n = {0};
     memset(g, 0, sizeof(*g));
-    LNV_REQUIRE(pro_fx_init_(&g->f));
+    LNV_REQUIRE(pro_fx_init_host_text_(&g->f, NULL, widget == LNV_WIDGET_TEXT_AREA));
     ui = g->f.ui;
     g->t = 1000000000LL;
     if (rtl) LNV_CHECK_OK(lnv_node_set_enum(ui, g->f.root, LNV_PROP_DIRECTION, 2u));
