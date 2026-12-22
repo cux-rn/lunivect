@@ -4,7 +4,7 @@
 > 代码中返回 `LNV_ERR_NOT_IMPLEMENTED` 的函数必须在文末“未实现登记”表中有一行，`tools/checks/check_repo.py` 第 9 项核对（T1-DOC-01）。
 
 更新：2026-12-21（`main` 截至 `cd5a187fc` / PR #372；Phase 1–4S、Phase 6 主体、Phase 5 `T5-UI-06`/`08`、`T5-PLAT-01` 均已 `done (CI)`；`T5-UI-05`/`07`、`T5-WB-05`、`T7-GPU-01`（GLES3）、`T7-AND-01`（Android）为 `in progress`；人工/硬件验收项标为 `blocked (待负责人验收)`）。
-- **done (CI)**：在 CI 的 Windows x64（MSVC Debug/Release/ASan、clang-cl）、Linux x64（gcc Release、clang Debug 含 X11/Wayland、ASan+UBSan、TSan）、macOS（`macos-clang-debug`，Metal）与 Android arm64 交叉编译配置中通过。
+- **done (CI)**：在 CI 的 Windows x64（MSVC Debug/Release/ASan、clang-cl）、Linux x64（gcc Release、clang Debug 含 X11/Wayland、ASan+UBSan、TSan）、macOS（`macos-clang-debug`，Metal）与 Android arm64 交叉编译配置中通过。自 2026-12-23 起，macOS 不在每个 PR 上测试，由 `macos.yml` 每周和手动运行；此后合并、还没有经过一次 macOS 运行的功能，写成 `implemented (untested on macOS)`。
 - **本机**：Windows 11 x64，MSVC 19.44 与 clang-cl 21 的四种配置。
 - **Android 真机**：两台实机，NDK r30（`android-arm64-release`）在开发机上通过 `tools/android/adb_run.py` 跑全量 CTest：
   - 小米 14 Pro（SM8650、Adreno 750、Vulkan 1.3、Android 16）：全量 138/138 通过（含 46 个 Vulkan Golden、Render2D/Render3D/Scene3D/ModelImport、30 个 Fuzz 语料回放、合并发行版与 10 个基准）；
