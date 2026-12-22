@@ -259,14 +259,54 @@ void lnv_uiprop_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
     n->style_set = NULL;
 }
 
+static const LnvUiStoredVal_ *lnv_uiprop_find_class_default_(const LnvUi *ui, const LnvUiNode_ *n,
+                                                             LnvPropId prop_id)
+{
+    uint32_t cslot = n->class_slot;
+    uint32_t guard = 0u;
+    while (cslot != UINT32_MAX && guard++ < 64u) {
+        const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, cslot);
+        uint32_t k;
+        if (cls == NULL) break;
+        for (k = 0u; k < cls->prop_default_count; ++k) {
+            if (cls->prop_defaults[k].prop_id == prop_id) return &cls->prop_defaults[k].value;
+        }
+        cslot = cls->base_slot;
+    }
+    return NULL;
+}
+
+static bool lnv_uiprop_class_has_any_default_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    uint32_t cslot = n->class_slot;
+    uint32_t guard = 0u;
+    while (cslot != UINT32_MAX && guard++ < 64u) {
+        const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, cslot);
+        if (cls == NULL) break;
+        if (cls->prop_default_count > 0u) return true;
+        cslot = cls->base_slot;
+    }
+    return false;
+}
+
+static const LnvUiStoredVal_ *lnv_uiprop_find_with_class_default_(const LnvUi *ui, const LnvUiNode_ *n,
+                                                                  LnvPropId prop_id, bool has_override,
+                                                                  bool has_cls_def)
+{
+    const LnvUiStoredVal_ *sv = has_override ? lnv_uiprop_find_non_inherited_(ui, n, prop_id, true, NULL) : NULL;
+    if (sv != NULL) return sv;
+    return has_cls_def ? lnv_uiprop_find_class_default_(ui, n, prop_id) : NULL;
+}
+
 void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent)
 {
     const LnvUiStoredVal_ *sv;
     uint8_t flags = LNV_UI_HOT_FLAG_ENABLED | LNV_UI_HOT_FLAG_HIT_TEST | LNV_UI_HOT_FLAG_MIRROR;
     bool has_any_override = (n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE || n->own_prop_count > 0u || n->style_set != NULL);
+    bool has_cls_def = lnv_uiprop_class_has_any_default_(ui, n);
 
     /* Hot layout fields. */
-    if (!has_any_override) {
+    if (!has_any_override && !has_cls_def) {
         n->layout_cache.width = lnv_length_auto();
         n->layout_cache.height = lnv_length_auto();
         n->layout_cache.min_width = lnv_length_dp(0.0f);
@@ -282,30 +322,30 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         n->layout_cache.flags = flags;
         n->layout_cache.z_index = 0;
     } else {
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_WIDTH, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_WIDTH, has_any_override, has_cls_def);
         n->layout_cache.width = (sv != NULL && sv->type == LNV_VALUE_LENGTH) ? sv->u.length : lnv_length_auto();
 
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_HEIGHT, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_HEIGHT, has_any_override, has_cls_def);
         n->layout_cache.height = (sv != NULL && sv->type == LNV_VALUE_LENGTH) ? sv->u.length : lnv_length_auto();
 
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_MIN_WIDTH, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_MIN_WIDTH, has_any_override, has_cls_def);
         n->layout_cache.min_width = (sv != NULL && sv->type == LNV_VALUE_LENGTH) ? sv->u.length : lnv_length_dp(0.0f);
 
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_MIN_HEIGHT, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_MIN_HEIGHT, has_any_override, has_cls_def);
         n->layout_cache.min_height = (sv != NULL && sv->type == LNV_VALUE_LENGTH) ? sv->u.length : lnv_length_dp(0.0f);
 
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_MAX_WIDTH, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_MAX_WIDTH, has_any_override, has_cls_def);
         n->layout_cache.max_width = (sv != NULL && sv->type == LNV_VALUE_LENGTH) ? sv->u.length : lnv_length_auto();
 
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_MAX_HEIGHT, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_MAX_HEIGHT, has_any_override, has_cls_def);
         n->layout_cache.max_height = (sv != NULL && sv->type == LNV_VALUE_LENGTH) ? sv->u.length : lnv_length_auto();
 
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_MARGIN, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_MARGIN, has_any_override, has_cls_def);
         n->layout_cache.margin = (sv != NULL && sv->type == LNV_VALUE_THICKNESS) ? sv->u.thickness : lnv_thickness_all(0.0f);
 
         {
-            const LnvUiStoredVal_ *sv_pad = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_PADDING, true, NULL);
-            const LnvUiStoredVal_ *sv_brd = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_BORDER_THICKNESS, true, NULL);
+            const LnvUiStoredVal_ *sv_pad = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_PADDING, has_any_override, has_cls_def);
+            const LnvUiStoredVal_ *sv_brd = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_BORDER_THICKNESS, has_any_override, has_cls_def);
             LnvThickness pad = (sv_pad != NULL && sv_pad->type == LNV_VALUE_THICKNESS) ? sv_pad->u.thickness : lnv_thickness_all(0.0f);
             LnvThickness brd = (sv_brd != NULL && sv_brd->type == LNV_VALUE_THICKNESS) ? sv_brd->u.thickness : lnv_thickness_all(0.0f);
             n->layout_cache.inset.left = (pad.left > 0.0f ? pad.left : 0.0f) + (brd.left > 0.0f ? brd.left : 0.0f);
@@ -314,33 +354,33 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
             n->layout_cache.inset.bottom = (pad.bottom > 0.0f ? pad.bottom : 0.0f) + (brd.bottom > 0.0f ? brd.bottom : 0.0f);
         }
 
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_H_ALIGN, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_H_ALIGN, has_any_override, has_cls_def);
         n->layout_cache.h_align = (sv != NULL && sv->type == LNV_VALUE_ENUM) ? (uint8_t)sv->u.bits : 0u;
 
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_V_ALIGN, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_V_ALIGN, has_any_override, has_cls_def);
         n->layout_cache.v_align = (sv != NULL && sv->type == LNV_VALUE_ENUM) ? (uint8_t)sv->u.bits : 0u;
 
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_VISIBILITY, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_VISIBILITY, has_any_override, has_cls_def);
         n->layout_cache.visibility = (sv != NULL && sv->type == LNV_VALUE_ENUM) ? (uint8_t)sv->u.bits : 0u;
 
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_DIRECTION, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_DIRECTION, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_ENUM && (sv->u.bits == 1u || sv->u.bits == 2u)) {
             n->layout_cache.direction = (uint8_t)sv->u.bits;
         } else {
             n->layout_cache.direction = parent != NULL ? parent->layout_cache.direction : 1u;
         }
 
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_ENABLED, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_ENABLED, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_BOOL && !sv->u.b) flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_ENABLED);
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_CLIP, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_CLIP, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_BOOL && sv->u.b) flags |= LNV_UI_HOT_FLAG_CLIP;
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_HIT_TEST_VISIBLE, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_HIT_TEST_VISIBLE, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_BOOL && !sv->u.b) flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_HIT_TEST);
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_MIRROR, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_MIRROR, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_BOOL && !sv->u.b) flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_MIRROR);
         n->layout_cache.flags = flags;
 
-        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_Z_INDEX, true, NULL);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_Z_INDEX, has_any_override, has_cls_def);
         n->layout_cache.z_index = (sv != NULL && sv->type == LNV_VALUE_INT32) ? sv->u.i : 0;
         if (n->layout_cache.z_index != 0 && n->parent.id != 0u) {
             LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
@@ -349,7 +389,7 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
     }
 
     /* Hot inherited typography & foreground fields (inherited from parent cache in O(1), zero copy!). */
-    if (!has_any_override && parent != NULL) {
+    if (!has_any_override && !has_cls_def && parent != NULL) {
         n->inherit_cache.foreground = parent->inherit_cache.foreground;
         n->inherit_cache.font_size = parent->inherit_cache.font_size;
         n->inherit_cache.font_weight = parent->inherit_cache.font_weight;
@@ -357,27 +397,27 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.font_family_str, parent->inherit_cache.font_family_str);
         lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.lang_str, parent->inherit_cache.lang_str);
     } else {
-        sv = has_any_override ? lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_FOREGROUND, true, NULL) : NULL;
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_FOREGROUND, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_COLOR) n->inherit_cache.foreground = sv->u.color;
         else if (parent != NULL) n->inherit_cache.foreground = parent->inherit_cache.foreground;
         else n->inherit_cache.foreground = lnv_color8(26u, 29u, 33u, 255u);
 
-        sv = has_any_override ? lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_FONT_SIZE, true, NULL) : NULL;
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_FONT_SIZE, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_FLOAT) n->inherit_cache.font_size = sv->u.f;
         else if (parent != NULL) n->inherit_cache.font_size = parent->inherit_cache.font_size;
         else n->inherit_cache.font_size = 14.0f;
 
-        sv = has_any_override ? lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_FONT_WEIGHT, true, NULL) : NULL;
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_FONT_WEIGHT, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_INT32) n->inherit_cache.font_weight = (int16_t)sv->u.i;
         else if (parent != NULL) n->inherit_cache.font_weight = parent->inherit_cache.font_weight;
         else n->inherit_cache.font_weight = 400;
 
-        sv = has_any_override ? lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_FONT_STYLE, true, NULL) : NULL;
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_FONT_STYLE, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_ENUM) n->inherit_cache.font_style = (uint8_t)sv->u.bits;
         else if (parent != NULL) n->inherit_cache.font_style = parent->inherit_cache.font_style;
         else n->inherit_cache.font_style = 0u;
 
-        sv = has_any_override ? lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_FONT_FAMILY, true, NULL) : NULL;
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_FONT_FAMILY, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_STRING) {
             lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.font_family_str, sv->u.str_id);
         } else {
@@ -385,7 +425,7 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
                                        parent != NULL ? parent->inherit_cache.font_family_str : 0u);
         }
 
-        sv = has_any_override ? lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_LANG, true, NULL) : NULL;
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_LANG, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_STRING) {
             lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.lang_str, sv->u.str_id);
         } else {
@@ -429,8 +469,9 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
         break;
     case LNV_PROP_PADDING:
     case LNV_PROP_BORDER_THICKNESS: {
-        const LnvUiStoredVal_ *sv_pad = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_PADDING, true, NULL);
-        const LnvUiStoredVal_ *sv_brd = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_BORDER_THICKNESS, true, NULL);
+        bool has_cls_def = lnv_uiprop_class_has_any_default_(ui, n);
+        const LnvUiStoredVal_ *sv_pad = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_PADDING, true, has_cls_def);
+        const LnvUiStoredVal_ *sv_brd = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_BORDER_THICKNESS, true, has_cls_def);
         LnvThickness pad = (sv_pad != NULL && sv_pad->type == LNV_VALUE_THICKNESS) ? sv_pad->u.thickness : lnv_thickness_all(0.0f);
         LnvThickness brd = (sv_brd != NULL && sv_brd->type == LNV_VALUE_THICKNESS) ? sv_brd->u.thickness : lnv_thickness_all(0.0f);
         n->layout_cache.inset.left = (pad.left > 0.0f ? pad.left : 0.0f) + (brd.left > 0.0f ? brd.left : 0.0f);
