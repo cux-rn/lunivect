@@ -78,6 +78,8 @@ struct LnvWindow {
     float cap_fps;                /* used only when cap_mode == LNV_FRAME_RATE_CAP_FIXED */
     LnvAppFrameCapState_ cap;     /* zero overhead when cap_mode == NONE (period_ns == 0) */
     int64_t cap_wake_ns;          /* earliest due time while deferred in current iteration */
+    LnvPresentCallback present_cb; /* RFC-0033 §2.2; NULL = zero overhead */
+    void *present_cb_user;
     LnvColor8 platform_bg;       /* last colour given to the platform window (RFC-0003 Rev 2) */
     void *user;
     uint64_t frame_number;
@@ -1361,6 +1363,126 @@ static void lnv_app_refresh_window_cap_(LnvApp *app, LnvWindow *w)
     }
 }
 
+/* ==== Bounded ordered present feedback queue (RFC-0033 §2.2) ================================== */
+
+void lnv_app_present_queue_clear_(LnvAppPresentQueue_ *q)
+{
+    if (q == NULL) return;
+    q->head = 0u;
+    q->count = 0u;
+}
+
+int64_t lnv_app_present_idle_cap_ns_(int64_t refresh_period_ns)
+{
+    int64_t two_r;
+    if (refresh_period_ns <= 0) return LNV_APP_PRESENT_MAX_WAIT_NS;
+    if (refresh_period_ns > LNV_APP_PRESENT_MAX_WAIT_NS / 2) return LNV_APP_PRESENT_MAX_WAIT_NS;
+    two_r = refresh_period_ns * 2;
+    return (two_r < LNV_APP_PRESENT_MAX_WAIT_NS) ? two_r : LNV_APP_PRESENT_MAX_WAIT_NS;
+}
+
+static void lnv_app_present_fill_info_(const LnvAppPendingPresent_ *e, uint32_t window_id,
+                                       bool use_feedback, LnvPresentInfo *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->size = (uint32_t)sizeof(*out);
+    out->window_id = window_id;
+    out->frame_number = e->frame_number;
+    out->t_submit_end_ns = e->t_submit_end_ns;
+    out->refresh_period_ns = e->refresh_period_ns;
+    if (use_feedback && e->feedback_ready) {
+        out->flags = e->flags;
+        out->actual_display_ns = e->actual_display_ns;
+        if ((out->flags & LNV_PRESENT_INFO_DISPLAY_TIME_VALID) == 0u || out->actual_display_ns < 0) {
+            out->flags &= ~LNV_PRESENT_INFO_DISPLAY_TIME_VALID;
+            out->actual_display_ns = -1;
+        }
+    } else {
+        out->flags = 0u;
+        out->actual_display_ns = -1;
+    }
+}
+
+bool lnv_app_present_queue_push_(LnvAppPresentQueue_ *q, uint32_t window_id,
+                                 uint64_t frame_number, int64_t t_submit_end_ns,
+                                 int64_t refresh_period_ns, LnvPresentInfo *out_evicted)
+{
+    bool evicted = false;
+    uint32_t tail;
+    int64_t wait_cap;
+    LnvAppPendingPresent_ *e;
+    if (q == NULL) return false;
+    if (q->count >= LNV_APP_PRESENT_QUEUE_CAP) {
+        /* Drop oldest pending hardware timestamp while emitting an ordered -1 record so
+         * the "strictly once per frame in ascending frame_number order" contract holds. */
+        if (out_evicted != NULL) {
+            lnv_app_present_fill_info_(&q->items[q->head], window_id, false, out_evicted);
+        }
+        q->head = (q->head + 1u) % LNV_APP_PRESENT_QUEUE_CAP;
+        q->count--;
+        q->overflow_count++;
+        evicted = true;
+    }
+    tail = (q->head + q->count) % LNV_APP_PRESENT_QUEUE_CAP;
+    e = &q->items[tail];
+    e->frame_number = frame_number;
+    e->t_submit_end_ns = t_submit_end_ns;
+    e->refresh_period_ns = (refresh_period_ns > 0) ? refresh_period_ns : 0;
+    wait_cap = lnv_app_present_idle_cap_ns_(e->refresh_period_ns);
+    e->deadline_ns = (t_submit_end_ns <= INT64_MAX - wait_cap) ? (t_submit_end_ns + wait_cap) : INT64_MAX;
+    e->actual_display_ns = -1;
+    e->flags = 0u;
+    e->feedback_ready = false;
+    q->count++;
+    return evicted;
+}
+
+bool lnv_app_present_queue_complete_(LnvAppPresentQueue_ *q, uint64_t frame_number,
+                                     int64_t actual_display_ns, uint32_t flags)
+{
+    uint32_t i;
+    if (q == NULL) return false;
+    for (i = 0u; i < q->count; ++i) {
+        LnvAppPendingPresent_ *e = &q->items[(q->head + i) % LNV_APP_PRESENT_QUEUE_CAP];
+        if (e->frame_number == frame_number) {
+            e->feedback_ready = true;
+            e->flags = flags & (LNV_PRESENT_INFO_DISPLAY_TIME_VALID | LNV_PRESENT_INFO_DROPPED);
+            if ((e->flags & LNV_PRESENT_INFO_DISPLAY_TIME_VALID) != 0u && actual_display_ns >= 0) {
+                e->actual_display_ns = actual_display_ns;
+            } else {
+                e->flags &= ~LNV_PRESENT_INFO_DISPLAY_TIME_VALID;
+                e->actual_display_ns = -1;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool lnv_app_present_queue_pop_ready_(LnvAppPresentQueue_ *q, uint32_t window_id,
+                                      int64_t now_ns, LnvPresentInfo *out_info)
+{
+    LnvAppPendingPresent_ *e;
+    if (q == NULL || q->count == 0u) return false;
+    e = &q->items[q->head];
+    if (!e->feedback_ready && now_ns < e->deadline_ns) return false;
+    if (out_info != NULL) {
+        lnv_app_present_fill_info_(e, window_id, e->feedback_ready, out_info);
+    }
+    q->head = (q->head + 1u) % LNV_APP_PRESENT_QUEUE_CAP;
+    q->count--;
+    return true;
+}
+
+int64_t lnv_app_present_queue_earliest_deadline_(const LnvAppPresentQueue_ *q, int64_t now_ns)
+{
+    const LnvAppPendingPresent_ *e;
+    if (q == NULL || q->count == 0u) return INT64_MAX;
+    e = &q->items[q->head];
+    if (e->feedback_ready) return now_ns;
+    return e->deadline_ns;
+}
+
 /* The refresh period of the main display (09 §4 needs a period). 60 Hz when unknown. */
 static void lnv_app_update_refresh_(LnvApp *app)
 {
@@ -2038,6 +2160,27 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
             app->counters.frames++;
             if (live) app->counters.live_resize_frames++;
             lnv_app_record_stats_(app, &st, finfo.frame);
+            if (w->present_cb != NULL) {
+                /* RFC-0033 §2.2: deliver strictly once per presented frame after end_frame (in_frame == false).
+                 * Deferred hardware timestamp backends (DXGI/Metal/Vulkan) await the gpu.h feedback API RFC. */
+                LnvPresentCallback cb = w->present_cb;
+                void *cb_user = w->present_cb_user;
+                LnvPresentInfo info;
+                memset(&info, 0, sizeof(info));
+                info.size = (uint32_t)sizeof(info);
+                info.window_id = w->id;
+                info.flags = 0u;
+                info.reserved = 0u;
+                info.frame_number = w->frame_number;
+                info.t_submit_end_ns = st.t_present_end_ns;
+                info.actual_display_ns = -1;
+                info.refresh_period_ns = (w->cap_mode != LNV_FRAME_RATE_CAP_NONE && w->cap.period_ns > 0)
+                                             ? w->cap.period_ns
+                                             : ((w->cap.refresh_ns > 0) ? w->cap.refresh_ns : app->refresh_ns);
+                app->depth++;
+                cb(&info, cb_user);
+                app->depth--;
+            }
         }
     }
     return r;
@@ -2056,6 +2199,8 @@ static void lnv_window_free_(LnvWindow *w)
     LnvApp *app = w->app;
     LnvWindow **link;
     if (app->focused_window_id == w->id) app->focused_window_id = 0u;
+    w->present_cb = NULL;
+    w->present_cb_user = NULL;
     for (link = &app->windows; *link != NULL; link = &(*link)->next) {
         if (*link == w) {
             *link = w->next;
@@ -3017,6 +3162,21 @@ LnvResult lnv_window_frame_rate_cap(const LnvWindow *window, LnvFrameRateCapMode
     }
     if (out_mode != NULL) *out_mode = window->cap_mode;
     if (out_fps != NULL) *out_fps = window->cap_fps;
+    return LNV_OK;
+}
+
+LnvResult lnv_window_set_present_callback(LnvWindow *window, LnvPresentCallback callback, void *user)
+{
+    LnvResult r;
+    if (window == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_app_enter_(window->app, "lnv_window_set_present_callback");
+    if (r != LNV_OK) return r;
+    if (window->dead) {
+        return lnv_context_fail(window->app->ctx, LNV_ERR_PRECONDITION,
+                                "lnv_window_set_present_callback: window already destroyed");
+    }
+    window->present_cb = callback;
+    window->present_cb_user = (callback != NULL) ? user : NULL;
     return LNV_OK;
 }
 

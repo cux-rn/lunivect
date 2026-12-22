@@ -5002,6 +5002,173 @@ static void test_frame_rate_cap_main_capped_aux_uncapped(void)
     wd_end_();
 }
 
+/* ---- Per-window present callback tests (RFC-0033 §2.2, §7) ----------------------------------- */
+
+static void test_present_callback_layout_and_queue(void)
+{
+    LnvAppPresentQueue_ q;
+    LnvPresentInfo info, evicted;
+    uint64_t fno;
+
+    /* Zero internal/trailing padding layout contract (48 bytes). */
+    LNV_CHECK_EQ_U64(sizeof(LnvPresentInfo), 48u);
+    LNV_CHECK_EQ_U64(offsetof(LnvPresentInfo, reserved), 12u);
+    LNV_CHECK_EQ_U64(offsetof(LnvPresentInfo, frame_number), 16u);
+    LNV_CHECK_EQ_U64(offsetof(LnvPresentInfo, t_submit_end_ns), 24u);
+    LNV_CHECK_EQ_U64(offsetof(LnvPresentInfo, actual_display_ns), 32u);
+    LNV_CHECK_EQ_U64(offsetof(LnvPresentInfo, refresh_period_ns), 40u);
+
+    /* ON_DEMAND idle wait cap: min(2 * refresh, 100 ms). */
+    LNV_CHECK_EQ_U64((uint64_t)lnv_app_present_idle_cap_ns_(16666667), 33333334u);
+    LNV_CHECK_EQ_U64((uint64_t)lnv_app_present_idle_cap_ns_(8333333), 16666666u);
+    LNV_CHECK_EQ_U64((uint64_t)lnv_app_present_idle_cap_ns_(80 * LNV_NS_PER_MS), (uint64_t)(100 * LNV_NS_PER_MS));
+    LNV_CHECK_EQ_U64((uint64_t)lnv_app_present_idle_cap_ns_(0), (uint64_t)(100 * LNV_NS_PER_MS));
+
+    /* Ordered single delivery even when feedback arrives out of order. */
+    memset(&q, 0, sizeof(q));
+    LNV_CHECK(!lnv_app_present_queue_push_(&q, 7u, 1u, 1000, 16666667, &evicted));
+    LNV_CHECK(!lnv_app_present_queue_push_(&q, 7u, 2u, 2000, 16666667, &evicted));
+    LNV_CHECK(lnv_app_present_queue_complete_(&q, 2u, 20000, LNV_PRESENT_INFO_DISPLAY_TIME_VALID));
+    /* Frame 1 is not ready yet -> frame 2 must wait so order stays ascending. */
+    LNV_CHECK(!lnv_app_present_queue_pop_ready_(&q, 7u, 5000, &info));
+    LNV_CHECK(lnv_app_present_queue_complete_(&q, 1u, 15000, LNV_PRESENT_INFO_DISPLAY_TIME_VALID));
+    LNV_CHECK(lnv_app_present_queue_pop_ready_(&q, 7u, 5000, &info));
+    LNV_CHECK_EQ_U64(info.frame_number, 1u);
+    LNV_CHECK_EQ_U64(info.window_id, 7u);
+    LNV_CHECK_EQ_U64((uint64_t)info.actual_display_ns, 15000u);
+    LNV_CHECK((info.flags & LNV_PRESENT_INFO_DISPLAY_TIME_VALID) != 0u);
+    LNV_CHECK(lnv_app_present_queue_pop_ready_(&q, 7u, 5000, &info));
+    LNV_CHECK_EQ_U64(info.frame_number, 2u);
+    LNV_CHECK_EQ_U64((uint64_t)info.actual_display_ns, 20000u);
+    LNV_CHECK(!lnv_app_present_queue_pop_ready_(&q, 7u, 5000, &info));
+
+    /* Timeout fallback clears DISPLAY_TIME_VALID and reports actual_display_ns = -1. */
+    LNV_CHECK(!lnv_app_present_queue_push_(&q, 3u, 10u, 1000, 16666667, &evicted));
+    LNV_CHECK_EQ_U64((uint64_t)lnv_app_present_queue_earliest_deadline_(&q, 2000), 33334334u);
+    LNV_CHECK(lnv_app_present_queue_pop_ready_(&q, 3u, 33334334, &info));
+    LNV_CHECK_EQ_U64(info.frame_number, 10u);
+    LNV_CHECK_EQ_INT(info.flags, 0u);
+    LNV_CHECK(info.actual_display_ns == -1);
+
+    /* Negative actual_display_ns clears DISPLAY_TIME_VALID even if backend passed the bit. */
+    LNV_CHECK(!lnv_app_present_queue_push_(&q, 3u, 11u, 1000, 16666667, &evicted));
+    LNV_CHECK(lnv_app_present_queue_complete_(&q, 11u, -1, LNV_PRESENT_INFO_DISPLAY_TIME_VALID | LNV_PRESENT_INFO_DROPPED));
+    LNV_CHECK(lnv_app_present_queue_pop_ready_(&q, 3u, 1000, &info));
+    LNV_CHECK((info.flags & LNV_PRESENT_INFO_DISPLAY_TIME_VALID) == 0u);
+    LNV_CHECK((info.flags & LNV_PRESENT_INFO_DROPPED) != 0u);
+    LNV_CHECK(info.actual_display_ns == -1);
+
+    /* Bounded 64-entry overflow emits oldest record with -1 without losing ascending count. */
+    lnv_app_present_queue_clear_(&q);
+    for (fno = 1u; fno <= LNV_APP_PRESENT_QUEUE_CAP; ++fno) {
+        LNV_CHECK(!lnv_app_present_queue_push_(&q, 9u, fno, (int64_t)fno * 1000, 16666667, &evicted));
+    }
+    LNV_CHECK(lnv_app_present_queue_push_(&q, 9u, 65u, 65000, 16666667, &evicted));
+    LNV_CHECK_EQ_U64(evicted.frame_number, 1u);
+    LNV_CHECK(evicted.actual_display_ns == -1);
+    LNV_CHECK_EQ_U64(q.overflow_count, 1u);
+    LNV_CHECK_EQ_U64(q.count, LNV_APP_PRESENT_QUEUE_CAP);
+    lnv_app_present_queue_clear_(&q);
+    LNV_CHECK_EQ_U64(q.count, 0u);
+}
+
+typedef struct PresentCbSpy_ {
+    LnvWindow *w;
+    uint32_t calls;
+    uint64_t last_frame;
+    uint32_t last_win_id;
+    int64_t last_display_ns;
+    uint32_t last_flags;
+    uint32_t last_reserved;
+    uint32_t last_size;
+    bool clear_in_cb;
+    bool destroy_in_cb;
+    LnvResult reent_res;
+} PresentCbSpy_;
+
+static void present_cb_spy_(const LnvPresentInfo *info, void *user)
+{
+    PresentCbSpy_ *s = (PresentCbSpy_ *)user;
+    if (s->calls > 0u) LNV_CHECK(info->frame_number > s->last_frame);
+    s->calls++;
+    s->last_frame = info->frame_number;
+    s->last_win_id = info->window_id;
+    s->last_display_ns = info->actual_display_ns;
+    s->last_flags = info->flags;
+    s->last_reserved = info->reserved;
+    s->last_size = info->size;
+    if (s->clear_in_cb) {
+        s->clear_in_cb = false;
+        s->reent_res = lnv_window_set_present_callback(s->w, NULL, NULL);
+    } else if (s->destroy_in_cb) {
+        s->destroy_in_cb = false;
+        lnv_window_destroy(s->w);
+        s->reent_res = lnv_window_set_present_callback(s->w, present_cb_spy_, s);
+    }
+}
+
+static void test_present_callback_api_and_reentrancy(void)
+{
+    AppFx f;
+    WinState ws;
+    PresentCbSpy_ spy;
+    LnvWindow *w = NULL;
+    LnvFrameStats stats[16];
+    uint32_t n_stats, i, wid;
+    bool found_match = false;
+    memset(&ws, 0, sizeof(ws));
+    memset(&spy, 0, sizeof(spy));
+    FX_INIT(&f);
+
+    LNV_CHECK_EQ_INT(lnv_window_set_present_callback(NULL, present_cb_spy_, &spy), LNV_ERR_INVALID_ARGUMENT);
+    w = mk_window(&f, &ws, LNV_FRAME_ON_DEMAND, 160, 120, 0);
+    LNV_REQUIRE(w != NULL);
+    wid = lnv_window_id(w);
+    spy.w = w;
+
+    LNV_CHECK_OK(lnv_window_set_present_callback(w, present_cb_spy_, &spy));
+    for (i = 0u; i < 3u; ++i) {
+        lnv_window_request_frame(w);
+        LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    }
+    LNV_CHECK_EQ_U64(spy.calls, 3u);
+    LNV_CHECK_EQ_U64(spy.last_size, 48u);
+    LNV_CHECK_EQ_U64(spy.last_win_id, wid);
+    LNV_CHECK_EQ_U64(spy.last_flags, 0u);
+    LNV_CHECK_EQ_U64(spy.last_reserved, 0u);
+    LNV_CHECK(spy.last_display_ns == -1);
+
+    /* frame_number matches LnvFrameStats. */
+    n_stats = lnv_app_frame_stats(f.app, stats, 16u);
+    for (i = 0u; i < n_stats; ++i) {
+        if (stats[i].window_id == wid && stats[i].frame_number == spy.last_frame) {
+            found_match = true;
+            break;
+        }
+    }
+    LNV_CHECK(found_match);
+
+    /* Clearing inside callback succeeds and suppresses subsequent frames. */
+    spy.clear_in_cb = true;
+    lnv_window_request_frame(w);
+    LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    LNV_CHECK_OK(spy.reent_res);
+    LNV_CHECK_EQ_U64(spy.calls, 4u);
+    lnv_window_request_frame(w);
+    LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    LNV_CHECK_EQ_U64(spy.calls, 4u);
+
+    /* Re-register and destroy inside callback -> deferred destroy via app->depth, PRECONDITION after. */
+    LNV_CHECK_OK(lnv_window_set_present_callback(w, present_cb_spy_, &spy));
+    spy.destroy_in_cb = true;
+    lnv_window_request_frame(w);
+    LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    LNV_CHECK_EQ_U64(spy.calls, 5u);
+    LNV_CHECK_EQ_INT(spy.reent_res, LNV_ERR_PRECONDITION);
+
+    fx_destroy(&f);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.single_instance_secondary_exits", test_app_single_instance_secondary_exits},
@@ -5059,5 +5226,9 @@ LNV_TEST_SUITE(app) = {
      test_frame_rate_cap_ui_no_spin},
     {"conformance.app.frame_rate_cap_main_capped_aux_uncapped",
      test_frame_rate_cap_main_capped_aux_uncapped},
+    {"app.args.present_callback_layout_and_queue",
+     test_present_callback_layout_and_queue},
+    {"conformance.app.present_callback_api_and_reentrancy",
+     test_present_callback_api_and_reentrancy},
 };
 LNV_TEST_SUITE_COUNT(app);

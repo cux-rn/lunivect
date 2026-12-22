@@ -73,6 +73,38 @@ bool lnv_app_frame_cap_check_(const LnvAppFrameCapState_ *st, bool fifo_snap, in
                               int64_t *out_wake_ns, int64_t *out_present_time_ns);
 int64_t lnv_app_frame_cap_commit_(LnvAppFrameCapState_ *st, bool fifo_snap, int64_t now_ns);
 
+/* Bounded ordered pending presentation feedback queue (RFC-0033 §2.2, capacity = 64). */
+#define LNV_APP_PRESENT_QUEUE_CAP 64u
+#define LNV_APP_PRESENT_MAX_WAIT_NS (100 * LNV_NS_PER_MS)
+
+typedef struct LnvAppPendingPresent_ {
+    uint64_t frame_number;
+    int64_t t_submit_end_ns;
+    int64_t refresh_period_ns;
+    int64_t deadline_ns;
+    int64_t actual_display_ns;
+    uint32_t flags;
+    bool feedback_ready;
+} LnvAppPendingPresent_;
+
+typedef struct LnvAppPresentQueue_ {
+    LnvAppPendingPresent_ items[LNV_APP_PRESENT_QUEUE_CAP];
+    uint32_t head;
+    uint32_t count;
+    uint64_t overflow_count;
+} LnvAppPresentQueue_;
+
+void lnv_app_present_queue_clear_(LnvAppPresentQueue_ *q);
+int64_t lnv_app_present_idle_cap_ns_(int64_t refresh_period_ns);
+bool lnv_app_present_queue_push_(LnvAppPresentQueue_ *q, uint32_t window_id,
+                                 uint64_t frame_number, int64_t t_submit_end_ns,
+                                 int64_t refresh_period_ns, LnvPresentInfo *out_evicted);
+bool lnv_app_present_queue_complete_(LnvAppPresentQueue_ *q, uint64_t frame_number,
+                                     int64_t actual_display_ns, uint32_t flags);
+bool lnv_app_present_queue_pop_ready_(LnvAppPresentQueue_ *q, uint32_t window_id,
+                                      int64_t now_ns, LnvPresentInfo *out_info);
+int64_t lnv_app_present_queue_earliest_deadline_(const LnvAppPresentQueue_ *q, int64_t now_ns);
+
 void lnv_app_set_ack_sync_observer_for_test_(void (*fn)(uint32_t event_type, bool any_sc_alive));
 void lnv_app_dispatch_event_for_test_(LnvApp *app, const LnvEvent *ev);
 
