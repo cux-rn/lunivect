@@ -1543,8 +1543,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 on_bar = lnv_uisb_hit_(ui, lnv_ui_get_node_(ui, hit),
                                        lnv_uiev_vp_to_local_(ui, lnv_ui_get_node_(ui, hit), pt));
                 /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3, RFC-0023 §2.7.1).
-                 * RFC-0028 §3.1/§3.2: clicks directly on ToolBar/StatusBar OR on non-focusable CUSTOM
-                 * children (e.g. Text label) inside them MUST NOT steal or clear keyboard focus;
+                 * RFC-0028 §3.1/§3.2/§5: clicks directly on ToolBar/StatusBar/CommandPalette OR on
+                 * non-focusable CUSTOM children inside them MUST NOT steal or clear keyboard focus;
                  * focusable CUSTOM children (e.g. search TextField) still receive focus normally.
                  * Nor does a scrollbar take it: a text field keeps it while the form around it is scrolled
                  * (RFC-0037 §4). */
@@ -1555,7 +1555,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                     while (!keep_focus && chk_h.id != 0u && cguard++ <= LNV_UI_MAX_DEPTH + 1u) {
                         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, chk_h);
                         if (cn == NULL) break;
-                        if (cn->widget_id == LNV_WIDGET_TOOL_BAR || cn->widget_id == LNV_WIDGET_STATUS_BAR) {
+                        if (cn->widget_id == LNV_WIDGET_TOOL_BAR || cn->widget_id == LNV_WIDGET_STATUS_BAR ||
+                            cn->widget_id == LNV_WIDGET_COMMAND_PALETTE) {
                             keep_focus = true;
                             break;
                         }

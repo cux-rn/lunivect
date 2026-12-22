@@ -42,7 +42,8 @@
     "PropertyGrid": 40,
     "DockSpace": 41,
     "StatusBar": 42,
-    "ToolBar": 43
+    "ToolBar": 43,
+    "CommandPalette": 44
   },
   "properties": {
     "Absolute.bottom": 1,

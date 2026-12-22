@@ -645,6 +645,25 @@ bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_p
     return false;
 }
 
+LnvNode lnv_w_tool_bar_effective_scope_(const LnvUi *ui, LnvNode start_focus)
+{
+    const LnvUiNode_ *cur = lnv_ui_get_node_(ui, start_focus);
+    uint32_t guard = 0u;
+    while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        if (cur->widget_id == LNV_WIDGET_TOOL_BAR && cur->widget_state != NULL) {
+            const LnvUiToolBarState_ *ost = (const LnvUiToolBarState_ *)cur->widget_state;
+            if (ost->has_previous_focus && ost->previous_focus.id != 0u &&
+                lnv_ui_get_node_(ui, ost->previous_focus) != NULL) {
+                return ost->previous_focus;
+            }
+            break;
+        }
+        if (cur->parent.id == 0u) break;
+        cur = lnv_ui_get_node_(ui, cur->parent);
+    }
+    return start_focus;
+}
+
 bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiToolBarState_ *st;
