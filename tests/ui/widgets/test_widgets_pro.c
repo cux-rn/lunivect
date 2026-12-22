@@ -14998,6 +14998,27 @@ static void test_scrollbar_room(void)
     }
 }
 
+/* An overlay bar takes no clicks before it can be seen; one that is set to `always` can be seen from the start. */
+static void test_overlay_bar_always(void)
+{
+    uint32_t always;
+    for (always = 0u; always < 2u; ++always) {
+        SbAll_ g;
+        LnvRect b;
+        sb_open_(&g, LNV_WIDGET_LIST_VIEW, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY, false);
+        LNV_CHECK_OK(lnv_node_set_enum(g.f.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, always));
+        sb_frame_(&g, 2000000000LL);
+        sb_frame_(&g, 2000000000LL);
+        b = lnv_node_window_bounds(g.f.ui, g.node);
+        sb_send_(&g, LNV_EVENT_POINTER_DOWN, b.x + b.w - 5.0f, b.y + b.h - 20.0f); /* below the thumb: a page */
+        sb_send_(&g, LNV_EVENT_POINTER_UP, b.x + b.w - 5.0f, b.y + b.h - 20.0f);
+        sb_frame_(&g, 16000000LL);
+        LNV_CHECK_EQ_U64(g.scrolled.count, always);
+        LNV_CHECK_EQ_U64(g.selected.count, 1u - always); /* a row, then */
+        sb_close_(&g, LNV_WIDGET_LIST_VIEW);
+    }
+}
+
 /* The thumb of the bar at the bottom is where the content is seen, also when columns begin at the right. */
 static void test_table_scrollbar_at_the_bottom(void)
 {
@@ -15020,6 +15041,17 @@ static void test_table_scrollbar_at_the_bottom(void)
         sb_frame_(&g, 16000000LL);
         LNV_CHECK_NEAR(g.scrolled.last_offset.x, 0.0f, 0.01f);
         LNV_CHECK_NEAR(g.scrolled.last_offset.y, 0.0f, 0.0f);
+
+        /* The corner between the two bars is no row. */
+        g.selected.count = 0u;
+        sb_send_(&g, LNV_EVENT_POINTER_DOWN, b.x + b.w - 5.0f, y);
+        sb_send_(&g, LNV_EVENT_POINTER_UP, b.x + b.w - 5.0f, y);
+        sb_frame_(&g, 16000000LL);
+        LNV_CHECK_EQ_U64(g.selected.count, 0u);
+        sb_send_(&g, LNV_EVENT_POINTER_DOWN, near_x, y - 40.0f);
+        sb_send_(&g, LNV_EVENT_POINTER_UP, near_x, y - 40.0f);
+        sb_frame_(&g, 16000000LL);
+        LNV_CHECK_EQ_U64(g.selected.count, 1u);
         sb_close_(&g, LNV_WIDGET_TABLE_VIEW);
     }
 }
@@ -15267,6 +15299,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.every_scrollbar_drags", test_every_scrollbar_drags},
     {"ui.pro.scrollbar_room", test_scrollbar_room},
     {"ui.pro.table_scrollbar_at_the_bottom", test_table_scrollbar_at_the_bottom},
+    {"ui.pro.overlay_bar_always", test_overlay_bar_always},
     {"ui.pro.scan_ts_tab_rtl_offscreen", test_scan_ts_tab_rtl_offscreen},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

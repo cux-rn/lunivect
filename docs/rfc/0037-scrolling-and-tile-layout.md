@@ -71,10 +71,13 @@ typedef uint32_t LnvWheelFlags;
 
 `ScrollView` 补上滚动条，遵守已有的 `scrollX` / `scrollY`（`none`、`auto`、`always`）。所有可滚动控件增加：
 
-- **`scrollBarStyle`**（`Enum`：`classic`、`overlay`，默认 `classic`）
-  - `classic`：现在的样式，占 8 DIP。
-  - `overlay`：不占位置，画在内容上面。滑块宽 5 DIP，指针靠近时变为 8 DIP；滚动或指针移入时出现，停止 0.7 s 后淡出。可以拖动，热区比滑块宽 4 DIP。
+- **`scrollBarStyle`**（`Enum`：`auto`、`classic`、`overlay`，默认 `auto`）
+  - `auto`：由控件决定。`ListView`、`TreeView`、`TableView` 是 `classic`，与以前一样；以前没有滚动条的 `ScrollView`、`TextArea`、`PropertyGrid` 是 `overlay`，已有界面的排版因此不变。
+  - `classic`：以前的样式，占 8 DIP。
+  - `overlay`：不占位置，画在内容上面。滑块宽 5 DIP，指针在边缘 12 DIP 以内时变为 8 DIP 并显示轨道；滚动或指针移入控件时出现，停止 0.7 s 后淡出。看不见的时候不接收点击。可以拖动。
+- `PropertyGrid` 和 `TextArea` 也增加 `scrollBarVisibility`（`auto`、`always`、`never`）。
 - 点击滑块以外的轨道翻一页，按住连续翻，到指针处停下。`Shift` + 点击直接跳到该处。
+- 在滚动条上按下不移动焦点：填表时拖动表单的滚动条，光标还在原来的输入框里。
 - 从右往左排版时竖滚动条仍在右侧，与现有控件一致。
 - 颜色用主题的 `color.scrollbar.thumb`、`color.scrollbar.track`；没有定义时用现在的 `color.borderStrong`、`color.surfaceSubtle`。
 - 读屏软件通过控件自己的滚动接口操作，不另外暴露滚动条节点。

@@ -975,6 +975,7 @@ static void test_list_finds_a_row_of_unknown_height(void)
 
 /* ==== Scrollbars ============================================================================= */
 
+static uint32_t sb_button_ = LNV_BUTTON_LEFT;
 static void sb_pointer_(ScRig_ *g, LnvEventType type, float x, float y, LnvKeyMods mods)
 {
     LnvEvent ev;
@@ -985,7 +986,7 @@ static void sb_pointer_(ScRig_ *g, LnvEventType type, float x, float y, LnvKeyMo
     ev.u.pointer.x = x;
     ev.u.pointer.y = y;
     ev.u.pointer.mods = mods;
-    ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? LNV_BUTTON_NONE : LNV_BUTTON_LEFT;
+    ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? LNV_BUTTON_NONE : sb_button_;
     ev.u.pointer.clicks = 1u;
     LNV_CHECK_OK(lnv_ui_push_event(g->ui, &ev));
 }
@@ -1066,6 +1067,9 @@ static void test_ui_scroll_bar_comes_and_goes(void)
     }
     sc_frame_(&g, SC_FRAME_60);
     LNV_CHECK(sb_over_view_(&g, 195.0f, 20.0f));
+    lnv_node_destroy(g.ui, g.view);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sb_idle_for_(&g) == INT64_MAX); /* no frames for a bar that is gone */
     sc_close_(&g);
 }
 
@@ -1149,8 +1153,46 @@ static void test_ui_scroll_bar_drag_and_page(void)
     LNV_CHECK(sb_idle_for_(&g) == INT64_MAX);
     sc_close_(&g);
 
-    /* Taken out of the tree with the button down: it does not page on by itself. */
     LNV_REQUIRE(sc_open_(&g, 100000.0f));
+    /* The thumb is never smaller than 24, or nobody could take it: half of the 176 that are left is half of the way. */
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 20.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 108.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 49900.0f, 1.0f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 20.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 20.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 0.0f, 0.0f);
+
+    /* Only the left button. */
+    sb_button_ = LNV_BUTTON_RIGHT;
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 150.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 150.0f, 0u);
+    sb_button_ = LNV_BUTTON_LEFT;
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 0.0f, 0.0f);
+
+    /* Held for 1.3 s: a page at once, and after 0.4 s one every 0.08 s. */
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 150.0f, 0u);
+    for (i = 0; i < 80; i++) sc_frame_(&g, SC_FRAME_60);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 150.0f, 0u);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK(sc_at_(&g, g.view) >= 9.0f * 180.0f && sc_at_(&g, g.view) <= 13.0f * 180.0f);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 0.0f), false));
+    sc_frame_(&g, SC_FRAME_60);
+
+    /* The thumb is taken while the wheel still moves the content: it is held where it is. */
+    sc_wheel_(&g, -9.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    sc_frame_(&g, SC_FRAME_60);
+    at = sc_at_(&g, g.view);
+    LNV_CHECK(at > 0.0f && at < 150.0f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 10.0f, 0u);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), at, 0.0f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 10.0f, 0u);
+
+    /* Taken out of the tree with the button down: it does not page on by itself. */
     sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 150.0f, 0u);
     sc_frame_(&g, SC_FRAME_60);
     LNV_CHECK_OK(lnv_node_detach(g.ui, g.view));
