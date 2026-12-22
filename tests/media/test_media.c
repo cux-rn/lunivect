@@ -3130,11 +3130,115 @@ static void test_media_m4a_seek_past_end(void)
     lnv_context_destroy(ctx);
 }
 
+/* First box of the given type inside [from, to) of an MP4 file; only sizes below 4 GiB. */
+static size_t oa_find_box_(const uint8_t *f, size_t from, size_t to, const char *type)
+{
+    size_t p = from;
+    while (p + 8u <= to) {
+        size_t n = ((size_t)f[p] << 24) | ((size_t)f[p + 1u] << 16) | ((size_t)f[p + 2u] << 8) | f[p + 3u];
+        if (memcmp(f + p + 4u, type, 4u) == 0) return p;
+        if (n < 8u) break;
+        p += n;
+    }
+    LNV_CHECK(p == to && p != to); /* the fixtures have every box these tests ask for */
+    return from;
+}
+
+static size_t oa_box_size_(const uint8_t *f, size_t box) { return ((size_t)f[box + 2u] << 8) | f[box + 3u]; }
+
+typedef struct OaMp4Boxes_ {
+    size_t moov, trak, edts, elst, mdhd, stsd;
+} OaMp4Boxes_;
+
+static OaMp4Boxes_ oa_mp4_boxes_(const uint8_t *f, size_t size)
+{
+    OaMp4Boxes_ b;
+    size_t mdia, minf, stbl;
+    b.moov = oa_find_box_(f, 0u, size, "moov");
+    b.trak = oa_find_box_(f, b.moov + 8u, b.moov + oa_box_size_(f, b.moov), "trak");
+    b.edts = oa_find_box_(f, b.trak + 8u, b.trak + oa_box_size_(f, b.trak), "edts");
+    b.elst = b.edts + 8u;
+    mdia = oa_find_box_(f, b.trak + 8u, b.trak + oa_box_size_(f, b.trak), "mdia");
+    b.mdhd = oa_find_box_(f, mdia + 8u, mdia + oa_box_size_(f, mdia), "mdhd");
+    minf = oa_find_box_(f, mdia + 8u, mdia + oa_box_size_(f, mdia), "minf");
+    stbl = oa_find_box_(f, minf + 8u, minf + oa_box_size_(f, minf), "stbl");
+    b.stsd = oa_find_box_(f, stbl + 8u, stbl + oa_box_size_(f, stbl), "stsd");
+    return b;
+}
+
+/* Replace the edit list of a fixture. moov comes after the audio data, so no offset changes. */
+static size_t oa_mp4_set_edit_(uint8_t *f, size_t size, uint8_t version, uint64_t seg_dur, uint64_t media_time)
+{
+    OaMp4Boxes_ b = oa_mp4_boxes_(f, size);
+    size_t grow = 0u;
+    if (version == 1u) {
+        grow = 8u;
+        memmove(f + b.elst + 28u + grow, f + b.elst + 28u, size - b.elst - 28u);
+        qa_wr_be32_(f + b.moov, (uint32_t)(oa_box_size_(f, b.moov) + grow));
+        qa_wr_be32_(f + b.trak, (uint32_t)(oa_box_size_(f, b.trak) + grow));
+        qa_wr_be32_(f + b.edts, (uint32_t)(oa_box_size_(f, b.edts) + grow));
+        qa_wr_be32_(f + b.elst, 36u);
+        qa_wr_be64_(f + b.elst + 16u, seg_dur);
+        qa_wr_be64_(f + b.elst + 24u, media_time);
+        qa_wr_be32_(f + b.elst + 32u, 0x00010000u);
+    } else {
+        qa_wr_be32_(f + b.elst + 16u, (uint32_t)seg_dur);
+        qa_wr_be32_(f + b.elst + 20u, (uint32_t)media_time);
+    }
+    f[b.elst + 8u] = version;
+    return size + grow;
+}
+
+/* An edit list can cut a second off the start of a song, in both versions of the box. One that points
+   behind the end of the track is damaged: the song plays as if there were none. */
+static void test_media_m4a_edit_list_range(void)
+{
+    /* `ticks`: units of the media time per frame. */
+    static const struct { uint8_t version; uint32_t ticks; uint64_t media_time; uint64_t frames; } k[10] = {
+        { 0u, 1u, 0u, 44100u }, { 0u, 1u, 22050u, 22050u }, { 1u, 1u, 22050u, 22050u },
+        { 0u, 1u, 44099u, 1u }, { 1u, 1u, 44099u, 1u }, { 0u, 4u, 88200u, 22050u }, { 1u, 4u, 88200u, 22050u },
+        { 0u, 1u, 44100u, 44100u }, { 0u, 1u, 0x7FFFFFFFu, 44100u }, { 1u, 1u, 0x7FFFFFFFFFFFFFFFull, 44100u }
+    };
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t i;
+    for (i = 0u; i < 10u; i++) {
+        size_t sz = 0u;
+        uint8_t *file = oa_load_fixture_("chirp_alac_44100.m4a", &sz);
+        size_t mdhd = oa_mp4_boxes_(file, sz).mdhd;
+        LnvMediaSource *src = NULL;
+        LnvMediaAudioTrackInfo ti;
+        qa_wr_be32_(file + mdhd + 20u, 44100u * k[i].ticks); /* time scale */
+        qa_wr_be32_(file + mdhd + 24u, 44100u * k[i].ticks); /* duration */
+        sz = oa_mp4_set_edit_(file, sz, k[i].version, k[i].frames, k[i].media_time);
+        if (oa_open_m4a_(ctx, file, sz, &src)) {
+            LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+            LNV_CHECK_EQ_U64(ti.total_frames, k[i].frames);
+#if defined(_WIN32)
+            {
+                LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+                OaDecoded_ d = oa_decode_f32_(dec, 1u);
+                uint64_t first = OA_M4A_FRAMES - k[i].frames;
+                LNV_CHECK_EQ_INT(d.end, LNV_OK);
+                LNV_CHECK_EQ_U64(d.frames, k[i].frames);
+                if (d.frames > 0u) LNV_CHECK_NEAR(d.pcm[0], oa_sweep_(first), 1.0e-4);
+                if (d.frames > 700u) LNV_CHECK_NEAR(d.pcm[700], oa_sweep_(first + 700u), 1.0e-4);
+                free(d.pcm);
+                lnv_media_audio_decoder_destroy(dec);
+            }
+#endif
+            lnv_media_source_destroy(src);
+        }
+        free(file);
+    }
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
     { "media.decode.m4a_seek_is_exact", test_media_m4a_seek_is_exact },
     { "media.decode.m4a_seek_past_end", test_media_m4a_seek_past_end },
+    { "media.decode.m4a_edit_list_range", test_media_m4a_edit_list_range },
 #if defined(LNV_TEST_MEDIA_OGG) && defined(LNV_TEST_MEDIA_OPUS)
     { "media.decode.long_ogg_duration", test_media_long_ogg_duration },
     { "media.decode.long_ogg_vorbis_duration_smoke", test_media_long_ogg_vorbis_duration_smoke },

@@ -1292,7 +1292,7 @@ typedef struct Mp4Ctx_ {
     uint64_t          cur_trak_duration;
     uint32_t          mvhd_timescale;
     uint64_t          mvhd_duration;
-    uint32_t          elst_media_time;
+    uint64_t          elst_media_time;
     uint64_t          elst_seg_dur;
     bool              has_elst;
 } Mp4Ctx_;
@@ -1513,15 +1513,15 @@ static void mp4_walk_boxes_(Mp4Ctx_ *mc, int64_t start, int64_t end, uint32_t de
                         int32_t mt = (int32_t)lnv_media_rd_u32be_(eb + 12);
                         if (mt >= 0) {
                             mc->elst_seg_dur = sd;
-                            mc->elst_media_time = (uint32_t)mt;
+                            mc->elst_media_time = (uint64_t)mt;
                             mc->has_elst = true;
                         }
                     } else if (eb[0] == 1u && want >= 24u) {
                         uint64_t sd = lnv_media_rd_u64be_(eb + 8);
                         int64_t mt = (int64_t)lnv_media_rd_u64be_(eb + 16);
-                        if (mt >= 0 && mt <= 65536) {
+                        if (mt >= 0) {
                             mc->elst_seg_dur = sd;
-                            mc->elst_media_time = (uint32_t)mt;
+                            mc->elst_media_time = (uint64_t)mt;
                             mc->has_elst = true;
                         }
                     }
@@ -1538,6 +1538,7 @@ static void mp4_walk_boxes_(Mp4Ctx_ *mc, int64_t start, int64_t end, uint32_t de
                         uint32_t ch = lnv_media_rd_u16be_(e + 24);
                         uint32_t bps = lnv_media_rd_u16be_(e + 26);
                         uint32_t sr = lnv_media_rd_u16be_(e + 32);
+                        uint64_t delay_frames = 0u;
                         if (sr == 0u) sr = mc->cur_trak_timescale;
                         mc->info->valid = true;
                         mc->info->audio_codec = (memcmp(e + 4, "alac", 4) == 0)
@@ -1547,12 +1548,17 @@ static void mp4_walk_boxes_(Mp4Ctx_ *mc, int64_t start, int64_t end, uint32_t de
                         mc->info->sample_rate = sr;
                         mc->info->timescale = mc->cur_trak_timescale != 0u ? mc->cur_trak_timescale : sr;
                         mc->info->duration_ticks = mc->cur_trak_duration;
-                        if (mc->has_elst && !mc->info->has_gapless) {
+                        /* An edit that starts behind the end of the track is damaged: play the whole track. */
+                        if (mc->has_elst && !mc->info->has_gapless
+                            && (mc->cur_trak_duration == 0u || mc->elst_media_time < mc->cur_trak_duration)
+                            && lnv_media_mul_div_u64_(mc->elst_media_time, (uint64_t)sr,
+                                                      (uint64_t)mc->info->timescale, &delay_frames)
+                            && delay_frames <= UINT32_MAX) {
                             mc->info->has_gapless = true;
-                            mc->info->encoder_delay = mc->elst_media_time;
-                            if (mc->mvhd_timescale > 0u && mc->info->timescale > 0u && mc->elst_seg_dur > 0u) {
+                            mc->info->encoder_delay = (uint32_t)delay_frames;
+                            if (mc->mvhd_timescale > 0u && mc->elst_seg_dur > 0u) {
                                 uint64_t os = 0u;
-                                if (!lnv_media_mul_div_u64_(mc->elst_seg_dur, (uint64_t)mc->info->timescale,
+                                if (!lnv_media_mul_div_u64_(mc->elst_seg_dur, (uint64_t)sr,
                                                             (uint64_t)mc->mvhd_timescale, &os)) {
                                     mc->info->duration_overflow = true;
                                 } else {
