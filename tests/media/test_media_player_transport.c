@@ -6,6 +6,9 @@
  * audio-clock tests do not depend on how fast the machine is. Test tracks are generated: every sample carries
  * its own frame number, so a rendered sample says which moment of the track was heard.
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L /* clock_gettime */
+#endif
 #include "lnv_test.h"
 #include "media_internal.h"
 #include "lunivect/media.h"
