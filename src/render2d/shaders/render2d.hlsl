@@ -21,7 +21,7 @@ static const int KIND_IMAGE_A8   = 6;
 // Bind group 0: per-pass frame uniforms and analytical SDF clip table (up to 203 clips per chunk).
 cbuffer FrameParams : register(b0)
 {
-    float4 viewport_inv;   // (2/w, -2/h, w, h) in physical pixels
+    float4 viewport_inv;   // clip position = physical pixels * xy + zw
     float4 target_info;    // (content_scale, is_linear_target, ramp_height_inv, 0)
 };
 
@@ -85,8 +85,8 @@ VSOut vs_main(VSIn i, uint vid : SV_VertexID)
                     + i.xform_m.xy * local_pos.x
                     + i.xform_m.zw * local_pos.y;
 
-    float2 ndc = float2(phys_pos.x * viewport_inv.x - 1.0,
-                        phys_pos.y * viewport_inv.y + 1.0);
+    float2 ndc = float2(phys_pos.x * viewport_inv.x + viewport_inv.z,
+                        phys_pos.y * viewport_inv.y + viewport_inv.w);
     o.pos = float4(ndc, 0.0, 1.0);
     o.local_pos = local_pos;
     o.phys_pos = phys_pos;
@@ -671,8 +671,8 @@ struct PathVSOut
 PathVSOut vs_path(PathVSIn i)
 {
     PathVSOut o;
-    float2 ndc = float2(i.pos.x * viewport_inv.x - 1.0,
-                        i.pos.y * viewport_inv.y + 1.0);
+    float2 ndc = float2(i.pos.x * viewport_inv.x + viewport_inv.z,
+                        i.pos.y * viewport_inv.y + viewport_inv.w);
     o.pos = float4(ndc, 0.0, 1.0);
     o.phys_pos = i.pos.xy;
     o.dip_pos = i.pos.zw;
@@ -729,8 +729,8 @@ CustomVSOut vs_custom(CustomVSIn i, uint vid : SV_VertexID)
     float2 phys_pos = i.xform_t_size.xy
                     + i.xform_m.xy * local_pos.x
                     + i.xform_m.zw * local_pos.y;
-    float2 ndc = float2(phys_pos.x * viewport_inv.x - 1.0,
-                        phys_pos.y * viewport_inv.y + 1.0);
+    float2 ndc = float2(phys_pos.x * viewport_inv.x + viewport_inv.z,
+                        phys_pos.y * viewport_inv.y + viewport_inv.w);
     float2 hs = max(i.xform_t_size.zw, float2(1e-5, 1e-5));
     o.pos = float4(ndc, 0.0, 1.0);
     o.local_pos = local_pos;

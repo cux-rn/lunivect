@@ -4,6 +4,7 @@
  */
 #include "lnv_test.h"
 
+LNV_DECLARE_SUITE(cube_lut)
 #if defined(LNV_TEST_D3D11)
 LNV_DECLARE_SUITE(render2d_d3d11)
 LNV_DECLARE_SUITE(render2d_filters_d3d11)
@@ -25,6 +26,7 @@ LNV_DECLARE_SUITE(render2d_filters_gles3)
 #endif
 
 static const LnvTestSuiteRef g_suites[] = {
+    LNV_SUITE_REF(cube_lut),
 #if defined(LNV_TEST_D3D11)
     LNV_SUITE_REF(render2d_d3d11),
     LNV_SUITE_REF(render2d_filters_d3d11),

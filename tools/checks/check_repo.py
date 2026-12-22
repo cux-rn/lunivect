@@ -363,6 +363,55 @@ def check_fuzz_ci(root, errors, allow_missing=False):
             f".github/workflows/ci.yml: fuzz target '{t}' has no matching tests/fuzz/fuzz_{t}.c"
         )
 
+    # Keep tests/CMakeLists.txt (LNV_FUZZ_TARGETS) and tools/fuzz/run_campaign.py (TARGETS)
+    # strictly in sync with .github/workflows/ci.yml.
+    cmake_path = root / "tests" / "CMakeLists.txt"
+    if not cmake_path.is_file():
+        if not allow_missing:
+            errors.append("tests/CMakeLists.txt: missing tests CMake file")
+    else:
+        cmake_text = cmake_path.read_text(encoding="utf-8", errors="replace")
+        cmake_targets = set()
+        for cm in re.finditer(
+            r"(?:set\s*\(\s*|list\s*\(\s*APPEND\s+)LNV_FUZZ_TARGETS\s+([^)]*)\)",
+            cmake_text,
+        ):
+            for tok in cm.group(1).split():
+                if not tok.startswith("$") and not tok.startswith("#"):
+                    cmake_targets.add(tok)
+        for fm in re.finditer(
+            r"foreach\s*\(\s*_mft\s+([^)]*)\)\s*list\s*\(\s*APPEND\s+LNV_FUZZ_TARGETS\s+\$\{_mft\}\s*\)",
+            cmake_text,
+            re.DOTALL,
+        ):
+            for tok in fm.group(1).split():
+                if not tok.startswith("#"):
+                    cmake_targets.add(tok)
+        for t in sorted(ci_set - cmake_targets):
+            errors.append(f"tests/CMakeLists.txt: fuzz target '{t}' is missing from LNV_FUZZ_TARGETS")
+        for t in sorted(cmake_targets - ci_set):
+            errors.append(
+                f"tests/CMakeLists.txt: fuzz target '{t}' in LNV_FUZZ_TARGETS is missing from .github/workflows/ci.yml"
+            )
+
+    camp_path = root / "tools" / "fuzz" / "run_campaign.py"
+    if not camp_path.is_file():
+        if not allow_missing:
+            errors.append("tools/fuzz/run_campaign.py: missing fuzz campaign runner")
+    else:
+        camp_text = camp_path.read_text(encoding="utf-8", errors="replace")
+        cm = re.search(r"^TARGETS\s*=\s*\[(.*?)\]", camp_text, re.MULTILINE | re.DOTALL)
+        if not cm:
+            errors.append("tools/fuzz/run_campaign.py: missing TARGETS = [...] list")
+        else:
+            camp_targets = set(re.findall(r'"([^"]+)"', cm.group(1)))
+            for t in sorted(ci_set - camp_targets):
+                errors.append(f"tools/fuzz/run_campaign.py: fuzz target '{t}' is missing from TARGETS")
+            for t in sorted(camp_targets - ci_set):
+                errors.append(
+                    f"tools/fuzz/run_campaign.py: fuzz target '{t}' in TARGETS is missing from .github/workflows/ci.yml"
+                )
+
 
 def check_fuzz_preset(root, errors, allow_missing=False):
     """Check 16: linux-clang-fuzz must keep fuzzer-no-link coverage instrumentation."""

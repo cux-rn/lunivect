@@ -108,6 +108,8 @@ static bool lnv_dbus_load_api_(void *lib, LnvDBusApi_ *api)
            lnv_dbus_load_sym_(lib, "dbus_message_iter_init_append", &api->msg_iter_init_append) &&
            lnv_dbus_load_sym_(lib, "dbus_message_iter_open_container", &api->msg_iter_open_container) &&
            lnv_dbus_load_sym_(lib, "dbus_message_iter_close_container", &api->msg_iter_close_container) &&
+           (lnv_dbus_load_sym_(lib, "dbus_message_iter_abandon_container_if_open",
+                               &api->msg_iter_abandon_container_if_open) || true) &&
            lnv_dbus_load_sym_(lib, "dbus_message_iter_append_basic", &api->msg_iter_append_basic);
 }
 
