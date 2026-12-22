@@ -912,6 +912,57 @@ static void test_path_ops_stroke_to_outline(void)
         }
     }
 
+    /* Report 54 #3: open contours are always stroked as CENTER regardless of align;
+     * closed contours in the same path still honor INSIDE/OUTSIDE. */
+    {
+        static const LnvPathVerb ov2[] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO};
+        static const LnvVec2 op2[] = {{0, 0}, {100, 0}};
+        static const LnvPathVerb ov3[] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO};
+        static const LnvVec2 op3[] = {{0, 0}, {100, 0}, {100, 100}};
+        static const LnvPathVerb mix_v[] = {
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE,
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO
+        };
+        static const LnvVec2 mix_p[] = {
+            {0, 0}, {100, 0}, {100, 100}, {0, 100},
+            {150, 0}, {250, 0}
+        };
+        LnvPathData d_seg = {ov2, 2u, op2, 2u};
+        LnvPathData d_l = {ov3, 3u, op3, 3u};
+        LnvPathData d_mix = {mix_v, 7u, mix_p, 6u};
+        uint32_t al;
+        for (al = 0u; al < 3u; ++al) {
+            LnvPathStrokeDesc sda = lnv_path_stroke_desc_default();
+            double a_seg, a_l;
+            uint32_t ci, ccnt;
+            sda.width = 10.0f;
+            sda.align = (LnvStrokeAlign)al;
+            LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &d_seg, &sda, &out));
+            a_seg = out.verb_count > 0u ? po_signed_area_contour_(&out, 0u) : 0.0;
+            LNV_CHECK(fabs(a_seg - 1000.0) < 1.0);
+
+            LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &d_l, &sda, &out));
+            a_l = 0.0; ccnt = 0u;
+            for (ci = 0u; ci < out.verb_count; ++ci) {
+                if (out.verbs[ci] == LNV_PATH_MOVE_TO) a_l += po_signed_area_contour_(&out, ccnt++);
+            }
+            LNV_CHECK(fabs(a_l - 2000.0) < 20.0);
+        }
+        {
+            LnvPathStrokeDesc sdm = lnv_path_stroke_desc_default();
+            double a_mix = 0.0;
+            uint32_t ci, ccnt = 0u;
+            sdm.width = 10.0f;
+            sdm.align = LNV_STROKE_INSIDE;
+            LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &d_mix, &sdm, &out));
+            for (ci = 0u; ci < out.verb_count; ++ci) {
+                if (out.verbs[ci] == LNV_PATH_MOVE_TO) a_mix += po_signed_area_contour_(&out, ccnt++);
+            }
+            /* Closed 100x100 INSIDE w=10 -> 100^2 - 80^2 = 3600; open seg 100x10 CENTER -> 1000. */
+            LNV_CHECK(fabs(a_mix - 4600.0) < 20.0);
+        }
+    }
+
     lnv_path_owned_free(&out);
     LNV_CHECK_EQ_U64(po_cnt_load_(&ca.live_bytes), 0u);
 }

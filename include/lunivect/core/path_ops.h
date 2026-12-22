@@ -249,6 +249,8 @@ LNV_API LnvResult lnv_path_offset(const LnvAllocator *alloc,
 
 /**
  * Convert a stroked path (align/cap/join/dash) into a filled outline path.
+ * Open contours (contours without CLOSE whose endpoints do not coincide) are always stroked as
+ * `LNV_STROKE_CENTER` regardless of `desc->align`.
  * Output geometry, fixed-point range, winding, and `fill_rule` match `lnv_path_boolean`.
  * With `LNV_STROKE_JOIN_ROUND`, the effective input budget is roughly ~50k segments due to arc expansion.
  * @thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
