@@ -26,7 +26,8 @@
 #define LNV_WCP_DETAIL_GAP      8.0f
 #define LNV_WCP_MAX_SHORTCUT_B 64u
 #define LNV_WCP_MAX_ICON_B    128u
-#define LNV_WCP_LABEL_TIER  1000000
+#define LNV_WCP_LABEL_TIER  10000000
+#define LNV_WCP_CONTIG_TIER  1000000
 
 /* ==== Ref-counted opaque cancellation token (allocated via CRT so workers outliving LnvUi stay safe) ==== */
 
@@ -105,9 +106,57 @@ uint32_t lnv_palette_query_max_results(const LnvPaletteQuery *query)
 
 /* ==== Deterministic O(n+m) UTF-8 Fuzzy Matcher (RFC-0028 §5.1) =============================== */
 
-static unsigned char lnv_wcp_lower_(unsigned char c)
+static bool lnv_wcp_is_utf8_boundary_(const char *s, size_t len, size_t off)
 {
-    return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + ('a' - 'A')) : c;
+    if (off == 0u || off == len) return true;
+    if (off > len) return false;
+    return (((unsigned char)s[off]) & 0xC0u) != 0x80u;
+}
+
+static uint32_t lnv_wcp_decode_cp_(const char *s, size_t len, size_t pos, size_t *out_next)
+{
+    unsigned char b0;
+    if (pos >= len) {
+        if (out_next != NULL) *out_next = len;
+        return 0u;
+    }
+    b0 = (unsigned char)s[pos];
+    if (b0 < 0x80u) {
+        if (out_next != NULL) *out_next = pos + 1u;
+        return (uint32_t)b0;
+    }
+    if ((b0 & 0xE0u) == 0xC0u && pos + 1u < len && (((unsigned char)s[pos + 1u]) & 0xC0u) == 0x80u) {
+        uint32_t cp = ((uint32_t)(b0 & 0x1Fu) << 6) | (uint32_t)((unsigned char)s[pos + 1u] & 0x3Fu);
+        if (out_next != NULL) *out_next = pos + 2u;
+        return (cp >= 0x80u) ? cp : 0xFFFFFFFFu;
+    }
+    if ((b0 & 0xF0u) == 0xE0u && pos + 2u < len &&
+        (((unsigned char)s[pos + 1u]) & 0xC0u) == 0x80u &&
+        (((unsigned char)s[pos + 2u]) & 0xC0u) == 0x80u) {
+        uint32_t cp = ((uint32_t)(b0 & 0x0Fu) << 12) |
+                      ((uint32_t)((unsigned char)s[pos + 1u] & 0x3Fu) << 6) |
+                      (uint32_t)((unsigned char)s[pos + 2u] & 0x3Fu);
+        if (out_next != NULL) *out_next = pos + 3u;
+        return (cp >= 0x800u && !(cp >= 0xD800u && cp <= 0xDFFFu)) ? cp : 0xFFFFFFFFu;
+    }
+    if ((b0 & 0xF8u) == 0xF0u && pos + 3u < len &&
+        (((unsigned char)s[pos + 1u]) & 0xC0u) == 0x80u &&
+        (((unsigned char)s[pos + 2u]) & 0xC0u) == 0x80u &&
+        (((unsigned char)s[pos + 3u]) & 0xC0u) == 0x80u) {
+        uint32_t cp = ((uint32_t)(b0 & 0x07u) << 18) |
+                      ((uint32_t)((unsigned char)s[pos + 1u] & 0x3Fu) << 12) |
+                      ((uint32_t)((unsigned char)s[pos + 2u] & 0x3Fu) << 6) |
+                      (uint32_t)((unsigned char)s[pos + 3u] & 0x3Fu);
+        if (out_next != NULL) *out_next = pos + 4u;
+        return (cp >= 0x10000u && cp <= 0x10FFFFu) ? cp : 0xFFFFFFFFu;
+    }
+    if (out_next != NULL) *out_next = pos + 1u;
+    return 0xFFFFFFFFu;
+}
+
+static uint32_t lnv_wcp_fold_cp_(uint32_t cp)
+{
+    return (cp >= 'A' && cp <= 'Z') ? (cp + ('a' - 'A')) : cp;
 }
 
 static bool lnv_wcp_is_lower_ascii_(unsigned char c) { return c >= 'a' && c <= 'z'; }
@@ -129,21 +178,27 @@ static bool lnv_wcp_is_word_boundary_(const char *s, size_t pos)
     return false;
 }
 
+/* rv430 B9 + NB1: codepoint-based matcher.
+ * Pass 1 tries contiguous codepoint-substring match (preferring word boundary over mid-word).
+ * Pass 2 falls back to codepoint subsequence match. Exact UTF-8 byte spans only. */
 static bool lnv_wcp_token_match_(const char *tok, size_t tok_len,
                                  const char *cand, size_t cand_len,
                                  bool record_spans,
+                                 bool *out_is_contig,
                                  uint32_t *out_contig, uint32_t *out_boundary,
                                  uint32_t *out_first_pos,
                                  LnvWcpSpan_ *spans, uint32_t *span_count)
 {
-    size_t ti = 0u, ci = 0u;
-    size_t prev_pos = SIZE_MAX;
-    uint32_t contig = 0u, boundary = 0u;
-    uint32_t first_pos = 0u;
-    bool got_first = false;
+    uint32_t tok_cps[LNV_PALETTE_MAX_QUERY_BYTES];
+    uint32_t tok_n = 0u;
+    size_t tp = 0u, ci = 0u;
+    bool found_any = false, found_bd = false;
+    size_t best_start = 0u, best_end = 0u;
     uint32_t sc = (span_count != NULL) ? *span_count : 0u;
 
+    if (out_is_contig != NULL) *out_is_contig = false;
     if (tok_len == 0u) {
+        if (out_is_contig != NULL) *out_is_contig = true;
         if (out_contig != NULL) *out_contig = 0u;
         if (out_boundary != NULL) *out_boundary = 0u;
         if (out_first_pos != NULL) *out_first_pos = 0u;
@@ -151,43 +206,102 @@ static bool lnv_wcp_token_match_(const char *tok, size_t tok_len,
     }
     if (cand == NULL || cand_len < tok_len) return false;
 
-    while (ti < tok_len && ci < cand_len) {
-        unsigned char tc = lnv_wcp_lower_((unsigned char)tok[ti]);
-        unsigned char cc = lnv_wcp_lower_((unsigned char)cand[ci]);
-        if (tc == cc) {
-            if (!got_first) {
-                got_first = true;
-                first_pos = (uint32_t)ci;
-            }
-            if (prev_pos != SIZE_MAX && ci == prev_pos + 1u) {
-                contig++;
-                if (record_spans && sc > 0u &&
-                    spans[sc - 1u].start + spans[sc - 1u].len == (uint32_t)ci) {
-                    spans[sc - 1u].len++;
-                } else if (record_spans && sc < LNV_PALETTE_MAX_HIGHLIGHT_SPANS) {
-                    spans[sc].start = (uint32_t)ci;
-                    spans[sc].len = 1u;
-                    sc++;
-                }
-            } else {
-                if (lnv_wcp_is_word_boundary_(cand, ci)) boundary++;
-                if (record_spans && sc < LNV_PALETTE_MAX_HIGHLIGHT_SPANS) {
-                    spans[sc].start = (uint32_t)ci;
-                    spans[sc].len = 1u;
-                    sc++;
-                }
-            }
-            prev_pos = ci;
-            ti++;
-        }
-        ci++;
+    while (tp < tok_len && tok_n < LNV_PALETTE_MAX_QUERY_BYTES) {
+        size_t nt = tp;
+        uint32_t cp = lnv_wcp_decode_cp_(tok, tok_len, tp, &nt);
+        if (cp == 0xFFFFFFFFu) return false;
+        tok_cps[tok_n++] = lnv_wcp_fold_cp_(cp);
+        tp = nt;
     }
-    if (ti != tok_len) return false;
-    if (out_contig != NULL) *out_contig = contig;
-    if (out_boundary != NULL) *out_boundary = boundary;
-    if (out_first_pos != NULL) *out_first_pos = first_pos;
-    if (span_count != NULL) *span_count = sc;
-    return true;
+    if (tok_n == 0u) return false;
+
+    /* Pass 1: contiguous codepoint substring match (earliest word-boundary hit wins). */
+    while (ci < cand_len) {
+        size_t next_ci = ci;
+        uint32_t c0 = lnv_wcp_fold_cp_(lnv_wcp_decode_cp_(cand, cand_len, ci, &next_ci));
+        if (c0 == tok_cps[0]) {
+            size_t scan = next_ci;
+            uint32_t k = 1u;
+            while (k < tok_n && scan < cand_len) {
+                size_t ns = scan;
+                uint32_t ck = lnv_wcp_fold_cp_(lnv_wcp_decode_cp_(cand, cand_len, scan, &ns));
+                if (ck != tok_cps[k]) break;
+                scan = ns;
+                k++;
+            }
+            if (k == tok_n) {
+                bool at_bd = lnv_wcp_is_word_boundary_(cand, ci);
+                if (!found_any || (at_bd && !found_bd)) {
+                    found_any = true;
+                    found_bd = at_bd;
+                    best_start = ci;
+                    best_end = scan;
+                    if (found_bd) break;
+                }
+            }
+        }
+        ci = next_ci;
+    }
+    if (found_any) {
+        if (record_spans && sc < LNV_PALETTE_MAX_HIGHLIGHT_SPANS) {
+            spans[sc].start = (uint32_t)best_start;
+            spans[sc].len = (uint32_t)(best_end - best_start);
+            sc++;
+        }
+        if (out_is_contig != NULL) *out_is_contig = true;
+        if (out_contig != NULL) *out_contig = tok_n;
+        if (out_boundary != NULL) *out_boundary = found_bd ? 1u : 0u;
+        if (out_first_pos != NULL) *out_first_pos = (uint32_t)best_start;
+        if (span_count != NULL) *span_count = sc;
+        return true;
+    }
+
+    /* Pass 2: fallback codepoint subsequence match (never splits multi-byte UTF-8). */
+    {
+        uint32_t ti = 0u, contig = 0u, boundary = 0u, first_pos = 0u;
+        size_t prev_end = SIZE_MAX;
+        bool got_first = false;
+        ci = 0u;
+        while (ti < tok_n && ci < cand_len) {
+            size_t next_ci = ci;
+            uint32_t cc = lnv_wcp_fold_cp_(lnv_wcp_decode_cp_(cand, cand_len, ci, &next_ci));
+            if (cc == tok_cps[ti]) {
+                uint32_t cp_bytes = (uint32_t)(next_ci - ci);
+                if (!got_first) {
+                    got_first = true;
+                    first_pos = (uint32_t)ci;
+                }
+                if (prev_end != SIZE_MAX && ci == prev_end) {
+                    contig++;
+                    if (record_spans && sc > 0u &&
+                        spans[sc - 1u].start + spans[sc - 1u].len == (uint32_t)ci) {
+                        spans[sc - 1u].len += cp_bytes;
+                    } else if (record_spans && sc < LNV_PALETTE_MAX_HIGHLIGHT_SPANS) {
+                        spans[sc].start = (uint32_t)ci;
+                        spans[sc].len = cp_bytes;
+                        sc++;
+                    }
+                } else {
+                    if (lnv_wcp_is_word_boundary_(cand, ci)) boundary++;
+                    if (record_spans && sc < LNV_PALETTE_MAX_HIGHLIGHT_SPANS) {
+                        spans[sc].start = (uint32_t)ci;
+                        spans[sc].len = cp_bytes;
+                        sc++;
+                    }
+                }
+                prev_end = next_ci;
+                ti++;
+            }
+            ci = next_ci;
+        }
+        if (ti != tok_n) return false;
+        if (out_is_contig != NULL) *out_is_contig = false;
+        if (out_contig != NULL) *out_contig = contig;
+        if (out_boundary != NULL) *out_boundary = boundary;
+        if (out_first_pos != NULL) *out_first_pos = first_pos;
+        if (span_count != NULL) *span_count = sc;
+        return true;
+    }
 }
 
 static void lnv_wcp_sort_merge_spans_(LnvWcpSpan_ *spans, uint32_t *count)
@@ -225,18 +339,20 @@ void lnv_wcp_fuzzy_match_cmd_(const char *query, size_t query_len,
     uint32_t total_contig = 0u, total_boundary = 0u, first_pos = UINT32_MAX;
     uint32_t tok_count = 0u;
     bool all_in_label = true;
+    bool all_contig = true;
     uint32_t sc = 0u;
 
     memset(out, 0, sizeof(*out));
     if (query == NULL || query_len == 0u) {
         out->matched = true;
         out->label_tier = true;
-        out->score = LNV_WCP_LABEL_TIER;
+        out->score = LNV_WCP_LABEL_TIER + LNV_WCP_CONTIG_TIER;
         return;
     }
 
     while (p < query_len) {
         size_t start, tlen;
+        bool is_cg = false;
         uint32_t cg = 0u, bd = 0u, fp = 0u;
         while (p < query_len && (query[p] == ' ' || query[p] == '\t')) p++;
         if (p >= query_len) break;
@@ -246,19 +362,22 @@ void lnv_wcp_fuzzy_match_cmd_(const char *query, size_t query_len,
         tok_count++;
 
         if (l_len > 0u &&
-            lnv_wcp_token_match_(query + start, tlen, label, l_len, true, &cg, &bd, &fp, out->spans, &sc)) {
+            lnv_wcp_token_match_(query + start, tlen, label, l_len, true, &is_cg, &cg, &bd, &fp, out->spans, &sc)) {
+            if (!is_cg) all_contig = false;
             total_contig += cg;
             total_boundary += bd;
             if (fp < first_pos) first_pos = fp;
         } else {
             all_in_label = false;
             if (n_len > 0u &&
-                lnv_wcp_token_match_(query + start, tlen, name, n_len, false, &cg, &bd, &fp, NULL, NULL)) {
+                lnv_wcp_token_match_(query + start, tlen, name, n_len, false, &is_cg, &cg, &bd, &fp, NULL, NULL)) {
+                if (!is_cg) all_contig = false;
                 total_contig += cg;
                 total_boundary += bd;
                 if (fp < first_pos) first_pos = fp;
             } else if (c_len > 0u &&
-                       lnv_wcp_token_match_(query + start, tlen, category, c_len, false, &cg, &bd, &fp, NULL, NULL)) {
+                       lnv_wcp_token_match_(query + start, tlen, category, c_len, false, &is_cg, &cg, &bd, &fp, NULL, NULL)) {
+                if (!is_cg) all_contig = false;
                 total_contig += cg;
                 total_boundary += bd;
                 if (fp < first_pos) first_pos = fp;
@@ -272,7 +391,7 @@ void lnv_wcp_fuzzy_match_cmd_(const char *query, size_t query_len,
     if (tok_count == 0u) {
         out->matched = true;
         out->label_tier = true;
-        out->score = LNV_WCP_LABEL_TIER;
+        out->score = LNV_WCP_LABEL_TIER + LNV_WCP_CONTIG_TIER;
         return;
     }
     if (sc > 1u) lnv_wcp_sort_merge_spans_(out->spans, &sc);
@@ -285,12 +404,18 @@ void lnv_wcp_fuzzy_match_cmd_(const char *query, size_t query_len,
     out->first_pos = first_pos;
     out->span_count = sc;
     {
-        int32_t s = all_in_label ? LNV_WCP_LABEL_TIER : 0;
-        int32_t cg_pts = (int32_t)((total_contig > 1000u ? 1000u : total_contig) * 200u);
-        int32_t bd_pts = (int32_t)((total_boundary > 500u ? 500u : total_boundary) * 40u);
-        int32_t fp_pen = (int32_t)(first_pos > 200u ? 200u : first_pos);
-        int32_t len_pen = (int32_t)((l_len > 200u ? 200u : l_len) / 4u);
-        out->score = s + cg_pts + bd_pts - fp_pen - len_pen;
+        int32_t s = (all_in_label ? LNV_WCP_LABEL_TIER : 0) + (all_contig ? LNV_WCP_CONTIG_TIER : 0);
+        int32_t fp_pen = (int32_t)(first_pos > 500u ? 500u : first_pos);
+        int32_t len_pen = (int32_t)((l_len > 500u ? 500u : l_len) / 4u);
+        if (all_contig) {
+            int32_t bd_pts = (int32_t)((total_boundary > 40u ? 40u : total_boundary) * 10000u);
+            int32_t cg_pts = (int32_t)((total_contig > 1000u ? 1000u : total_contig) * 100u);
+            out->score = s + bd_pts + cg_pts - fp_pen - len_pen;
+        } else {
+            int32_t cg_pts = (int32_t)((total_contig > 1000u ? 1000u : total_contig) * 200u);
+            int32_t bd_pts = (int32_t)((total_boundary > 500u ? 500u : total_boundary) * 40u);
+            out->score = s + cg_pts + bd_pts - fp_pen - len_pen;
+        }
     }
 }
 
@@ -502,10 +627,7 @@ static void lnv_wcp_ensure_selected_visible_(LnvUiCommandPaletteState_ *st)
 
 static int lnv_wcp_cand_better_(const LnvWcpBuiltinCand_ *a, const LnvWcpBuiltinCand_ *b)
 {
-    if (a->mr.label_tier != b->mr.label_tier) return a->mr.label_tier ? 1 : -1;
-    if (a->mr.contig_hits != b->mr.contig_hits) return (a->mr.contig_hits > b->mr.contig_hits) ? 1 : -1;
-    if (a->mr.boundary_hits != b->mr.boundary_hits) return (a->mr.boundary_hits > b->mr.boundary_hits) ? 1 : -1;
-    if (a->mr.first_pos != b->mr.first_pos) return (a->mr.first_pos < b->mr.first_pos) ? 1 : -1;
+    if (a->mr.score != b->mr.score) return (a->mr.score > b->mr.score) ? 1 : -1;
     if (a->label_len != b->label_len) return (a->label_len < b->label_len) ? 1 : -1;
     if (a->reg_order != b->reg_order) return (a->reg_order < b->reg_order) ? 1 : -1;
     return 0;
@@ -648,13 +770,22 @@ static LnvResult lnv_wcp_run_builtin_query_(LnvUi *ui, LnvNode palette, LnvUiCom
             if (shadowed) continue;
         }
 
-        lbl = (info.label != NULL && info.label[0] != '\0') ? info.label : (info.name != NULL ? info.name : "");
-        memset(&cand, 0, sizeof(cand));
-        lnv_wcp_fuzzy_match_cmd_(query, query_len, lbl, info.name, info.category, &cand.mr);
-        if (!cand.mr.matched) continue;
-        cand.cmd = cmds[i];
-        cand.label_len = strlen(lbl);
-        cand.reg_order = i;
+        {
+            char lbl_buf[LNV_PALETTE_MAX_ITEM_TEXT_BYTES + 1u];
+            if (info.label != NULL && info.label[0] != '\0') {
+                /* rv430 NB2: strip UI mnemonics on built-in command labels before matching & display. */
+                (void)lnv_w_strip_mnemonic_(info.label, strlen(info.label), lbl_buf, sizeof(lbl_buf));
+                lbl = lbl_buf;
+            } else {
+                lbl = (info.name != NULL) ? info.name : "";
+            }
+            memset(&cand, 0, sizeof(cand));
+            lnv_wcp_fuzzy_match_cmd_(query, query_len, lbl, info.name, info.category, &cand.mr);
+            if (!cand.mr.matched) continue;
+            cand.cmd = cmds[i];
+            cand.label_len = strlen(lbl);
+            cand.reg_order = i;
+        }
 
         if (top_count < LNV_PALETTE_MAX_RESULTS ||
             lnv_wcp_cand_better_(&cand, &top[top_count - 1u]) > 0) {
@@ -690,16 +821,24 @@ static LnvResult lnv_wcp_run_builtin_query_(LnvUi *ui, LnvNode palette, LnvUiCom
         char sc_buf[LNV_WCP_MAX_SHORTCUT_B];
 
         if (lnv_ui_command_get_info(ui, top[i].cmd, &info) != LNV_OK) continue;
-        lbl = (info.label != NULL && info.label[0] != '\0') ? info.label : (info.name != NULL ? info.name : "");
-        det = (info.category != NULL && info.category[0] != '\0') ? info.category : info.name;
+        {
+            char lbl_buf[LNV_PALETTE_MAX_ITEM_TEXT_BYTES + 1u];
+            if (info.label != NULL && info.label[0] != '\0') {
+                (void)lnv_w_strip_mnemonic_(info.label, strlen(info.label), lbl_buf, sizeof(lbl_buf));
+                lbl = lbl_buf;
+            } else {
+                lbl = (info.name != NULL) ? info.name : "";
+            }
+            det = (info.category != NULL && info.category[0] != '\0') ? info.category : info.name;
 
-        it->builtin_cmd = top[i].cmd;
-        it->item_id = top[i].cmd.id;
-        it->enabled = info.enabled;
-        it->score = top[i].mr.score;
-        it->label_len = strlen(lbl);
-        if (it->label_len > LNV_PALETTE_MAX_ITEM_TEXT_BYTES) it->label_len = LNV_PALETTE_MAX_ITEM_TEXT_BYTES;
-        it->label = lnv_uival_strdup_(ui->alloc, lbl, it->label_len);
+            it->builtin_cmd = top[i].cmd;
+            it->item_id = top[i].cmd.id;
+            it->enabled = info.enabled;
+            it->score = top[i].mr.score;
+            it->label_len = strlen(lbl);
+            if (it->label_len > LNV_PALETTE_MAX_ITEM_TEXT_BYTES) it->label_len = LNV_PALETTE_MAX_ITEM_TEXT_BYTES;
+            it->label = lnv_uival_strdup_(ui->alloc, lbl, it->label_len);
+        }
         if (it->label == NULL) {
             uint32_t k;
             for (k = 0u; k <= i; ++k) lnv_wcp_free_item_(ui, &new_items[k]);
@@ -1688,12 +1827,14 @@ LnvResult lnv_command_palette_submit_results(LnvUi *ui, LnvNode palette,
         }
         dst->highlight_count = src->highlight_count;
         for (s = 0u; s < src->highlight_count; ++s) {
-            if (src->highlights[s].start > ll || src->highlights[s].len > ll - src->highlights[s].start) {
+            if (src->highlights[s].start > ll || src->highlights[s].len > ll - src->highlights[s].start ||
+                !lnv_wcp_is_utf8_boundary_(src->label_utf8, ll, src->highlights[s].start) ||
+                !lnv_wcp_is_utf8_boundary_(src->label_utf8, ll, src->highlights[s].start + src->highlights[s].len)) {
                 uint32_t k;
                 for (k = 0u; k < count; ++k) lnv_wcp_free_item_(ui, &staging[k]);
                 lnv_free(ui->alloc, staging, (size_t)count * sizeof(LnvWcpItem_), LNV_ALIGNOF(LnvWcpItem_));
                 return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
-                                    "lnv_command_palette_submit_results: highlight span out of range");
+                                    "lnv_command_palette_submit_results: highlight span out of range or mid-codepoint");
             }
             dst->highlights[s] = src->highlights[s];
         }

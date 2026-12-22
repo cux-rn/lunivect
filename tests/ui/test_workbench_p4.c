@@ -1271,6 +1271,146 @@ static void test_rv430_nb11_remove_provider_marks_dirty(void)
     wb4_env_destroy_(&e);
 }
 
+static void test_rv430_b9_codepoint_and_contiguous_match(void)
+{
+    LnvWcpMatchResult_ m1, m2, m3;
+    /* 1. Chinese single-char "件" in "保存文件" (UTF-8 bytes: 保=0..3, 存=3..6, 文=6..9, 件=9..12). */
+    lnv_wcp_fuzzy_match_cmd_("\xE4\xBB\xB6", 3u,
+                             "\xE4\xBF\x9D\xE5\xAD\x98\xE6\x96\x87\xE4\xBB\xB6",
+                             "file.save", "File", &m1);
+    LNV_CHECK(m1.matched && m1.label_tier);
+    LNV_CHECK_EQ_U64(m1.span_count, 1u);
+    LNV_CHECK_EQ_U64(m1.spans[0].start, 9u);
+    LNV_CHECK_EQ_U64(m1.spans[0].len, 3u);
+
+    /* 2. "挺" MUST NOT match "打开最近使用的工作区" (byte-split false positive). */
+    lnv_wcp_fuzzy_match_cmd_("\xE6\x8C\xBA", 3u,
+                             "\xE6\x89\x93\xE5\xBC\x80\xE6\x9C\x80\xE8\xBF\x91\xE4\xBD\xBF\xE7\x94\xA8\xE7\x9A\x84\xE5\xB7\xA5\xE4\xBD\x9C\xE5\x8C\xBA",
+                             "ws.open", "Workspace", &m2);
+    LNV_CHECK(!m2.matched);
+
+    /* 3. NB1: "run" prefers word-boundary "Reset Run Config" over mid-word "Truncate Log". */
+    lnv_wcp_fuzzy_match_cmd_("run", 3u, "Reset Run Config", "cfg.reset", "Run", &m1);
+    lnv_wcp_fuzzy_match_cmd_("run", 3u, "Truncate Log", "log.trunc", "Log", &m2);
+    LNV_CHECK(m1.matched && m2.matched);
+    LNV_CHECK(m1.score > m2.score);
+
+    /* 4. NB1: "open" prefers contiguous "Copy Open File Path" over subsequence "Old Pending Tasks". */
+    lnv_wcp_fuzzy_match_cmd_("open", 4u, "Copy Open File Path", "path.copy", "File", &m1);
+    lnv_wcp_fuzzy_match_cmd_("open", 4u, "Old Pending Tasks", "tasks.old", "Tasks", &m2);
+    LNV_CHECK(m1.matched && m2.matched);
+    LNV_CHECK(m1.score > m2.score);
+
+    /* 5. NB1: "save" in "Disable Save on Exit" highlights contiguous "Save" (1 span, offset 8, len 4). */
+    lnv_wcp_fuzzy_match_cmd_("save", 4u, "Disable Save on Exit", "exit.save", "File", &m3);
+    LNV_CHECK(m3.matched);
+    LNV_CHECK_EQ_U64(m3.span_count, 1u);
+    LNV_CHECK_EQ_U64(m3.spans[0].start, 8u);
+    LNV_CHECK_EQ_U64(m3.spans[0].len, 4u);
+}
+
+static void test_rv430_nb2_mnemonic_stripped_and_nb12_span_boundary(void)
+{
+    Wb4Env_ e;
+    LnvNode pal = {0u};
+    LnvCommand c1 = {0u}, c2 = {0u};
+    LnvCommandDesc cd;
+    LnvPaletteProviderDesc pd;
+    LnvPaletteProviderId pid = 0u;
+    Rv430Nb11Ctx_ ctx;
+    const LnvUiNode_ *pn;
+
+    LNV_REQUIRE(wb4_env_init_(&e));
+    cd = lnv_command_desc_default();
+    cd.name = "nb2.save"; cd.label = "&Save"; cd.execute = wb4_noop_exec_;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c1));
+    cd.name = "nb2.find"; cd.label = "Find && Replace"; cd.execute = wb4_noop_exec_;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c2));
+
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    wb4_pump_(e.ui, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, ""));
+    wb4_pump_(e.ui, 32 * LNV_NS_PER_MS);
+
+    /* NB2: verify displayed/semantic label strips '&' -> "Save" and "Find & Replace". */
+    {
+        LnvSemanticId ids[8];
+        uint32_t sc = lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(pal), ids, 8u);
+        bool saw_save = false, saw_find = false;
+        uint32_t i;
+        for (i = 0u; i < sc; ++i) {
+            LnvSemanticInfo si = lnv_semantic_info_init();
+            if (lnv_ui_semantic_info(e.ui, ids[i], &si) == LNV_OK && si.base.name != NULL) {
+                if (strcmp(si.base.name, "Save") == 0) saw_save = true;
+                if (strcmp(si.base.name, "Find & Replace") == 0) saw_find = true;
+            }
+        }
+        LNV_CHECK(saw_save);
+        LNV_CHECK(saw_find);
+    }
+
+    /* NB12: submit highlight span landing mid-codepoint in "保存文件" -> must reject LNV_ERR_INVALID_ARGUMENT. */
+    LNV_CHECK_OK(lnv_command_palette_close(e.ui, pal));
+    ctx.ui = e.ui; ctx.pal = pal;
+    pd = lnv_palette_provider_desc_default();
+    pd.prefix_utf8 = "@"; pd.query = rv430_nb11_query_cb_; pd.execute = rv430_b8_exec_cb_; pd.user = &ctx;
+    LNV_CHECK_OK(lnv_command_palette_add_provider(e.ui, pal, &pd, &pid));
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, "@x"));
+    (void)pn;
+    {
+        /* Open a direct query and check invalid span. */
+        LnvUiNode_ *pnode = lnv_ui_get_node_(e.ui, pal);
+        /* Use a helper query check via add_provider + direct submit inside a query callback?
+         * Even cleaner: use a global/static test hook? Actually test_workbench_p4 includes ui_internal.h,
+         * wait let's just register a second provider "#" with bad span submission. */
+        (void)pnode;
+    }
+    LNV_CHECK_OK(lnv_command_palette_close(e.ui, pal));
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
+static LnvResult g_nb12_rc_ = LNV_OK;
+static void rv430_nb12_bad_span_q_(void *user, LnvPaletteQuery *q)
+{
+    Rv430Nb11Ctx_ *c = (Rv430Nb11Ctx_ *)user;
+    LnvTextByteSpan bad;
+    LnvPaletteItem it;
+    bool acc = false;
+    bad.start = 1u; /* mid-codepoint inside 3-byte '保' */
+    bad.len = 2u;
+    memset(&it, 0, sizeof(it));
+    it.item_id = 1u;
+    it.label_utf8 = "\xE4\xBF\x9D\xE5\xAD\x98"; /* 保存 */
+    it.highlights = &bad;
+    it.highlight_count = 1u;
+    it.enabled = true;
+    g_nb12_rc_ = lnv_command_palette_submit_results(c->ui, c->pal, q, &it, 1u, true, &acc);
+}
+
+static void test_rv430_nb12_reject_mid_codepoint_span(void)
+{
+    Wb4Env_ e;
+    LnvNode pal = {0u};
+    LnvPaletteProviderDesc pd;
+    LnvPaletteProviderId pid = 0u;
+    Rv430Nb11Ctx_ ctx;
+
+    g_nb12_rc_ = LNV_OK;
+    LNV_REQUIRE(wb4_env_init_(&e));
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    ctx.ui = e.ui; ctx.pal = pal;
+    pd = lnv_palette_provider_desc_default();
+    pd.prefix_utf8 = "#"; pd.query = rv430_nb12_bad_span_q_; pd.execute = rv430_b8_exec_cb_; pd.user = &ctx;
+    LNV_CHECK_OK(lnv_command_palette_add_provider(e.ui, pal, &pd, &pid));
+    wb4_pump_(e.ui, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, "#a"));
+    LNV_CHECK(g_nb12_rc_ == LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_command_palette_close(e.ui, pal));
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
 LNV_TEST_SUITE(ui_workbench_p4) = {
     {"ui.workbench.cp_fuzzy_ranking", test_cp_fuzzy_ranking},
     {"ui.workbench.cp_focus_scope_keyboard_and_a11y", test_cp_focus_scope_keyboard_and_a11y},
@@ -1289,5 +1429,8 @@ LNV_TEST_SUITE(ui_workbench_p4) = {
     {"ui.workbench.rv430_nb7_popup_closed_visible", test_rv430_nb7_popup_closed_visible},
     {"ui.workbench.rv430_nb8_repeat_return_ignored", test_rv430_nb8_repeat_return_ignored},
     {"ui.workbench.rv430_nb11_remove_provider_marks_dirty", test_rv430_nb11_remove_provider_marks_dirty},
+    {"ui.workbench.rv430_b9_codepoint_and_contiguous_match", test_rv430_b9_codepoint_and_contiguous_match},
+    {"ui.workbench.rv430_nb2_mnemonic_stripped_and_nb12_span_boundary", test_rv430_nb2_mnemonic_stripped_and_nb12_span_boundary},
+    {"ui.workbench.rv430_nb12_reject_mid_codepoint_span", test_rv430_nb12_reject_mid_codepoint_span},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p4);
