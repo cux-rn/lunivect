@@ -355,6 +355,7 @@ LnvResult lnv_gpu_swapchain_set_present_feedback(LnvGpuSwapchain *swapchain, boo
         if (!enabled && !swapchain->feedback_enabled) return LNV_OK;
         return LNV_ERR_UNSUPPORTED;
     }
+    if (swapchain->feedback_enabled == enabled) return LNV_OK;
     lnv_gpu_backend_begin_(dev);
     r = dev->be->swapchain_set_present_feedback(dev->be_self, swapchain->native, enabled, swapchain->present_count);
     if (r == LNV_ERR_UNSUPPORTED) {

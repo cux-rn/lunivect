@@ -163,6 +163,7 @@ typedef struct LnvMtlGroup_ {
     pthread_mutex_t lock;
     LnvGpuPresentFeedback items[LNV_MTL_FB_CAP];
     uint32_t count;
+    uint64_t last_taken;
 }
 - (void)pushPresent:(uint64_t)present displayNs:(int64_t)displayNs flags:(uint32_t)flags;
 - (uint32_t)drainTo:(LnvGpuPresentFeedback *)out capacity:(uint32_t)capacity;
@@ -176,6 +177,7 @@ typedef struct LnvMtlGroup_ {
     if (self != nil) {
         pthread_mutex_init(&lock, NULL);
         count = 0u;
+        last_taken = 0u;
     }
     return self;
 }
@@ -193,6 +195,10 @@ typedef struct LnvMtlGroup_ {
     entry.display_ns = displayNs;
     entry.flags = flags;
     pthread_mutex_lock(&lock);
+    if (present <= last_taken) {
+        pthread_mutex_unlock(&lock);
+        return;
+    }
     if (count >= LNV_MTL_FB_CAP) {
         memmove(&items[0], &items[1], (size_t)(LNV_MTL_FB_CAP - 1u) * sizeof(items[0]));
         count = LNV_MTL_FB_CAP - 1u;
@@ -214,6 +220,9 @@ typedef struct LnvMtlGroup_ {
     take = (count < capacity) ? count : capacity;
     if (take > 0u) {
         memcpy(out, items, (size_t)take * sizeof(items[0]));
+        if (items[take - 1u].present > last_taken) {
+            last_taken = items[take - 1u].present;
+        }
         if (take < count) {
             memmove(&items[0], &items[take], (size_t)(count - take) * sizeof(items[0]));
         }
@@ -2357,9 +2366,23 @@ static LnvResult lnv_mtl_swapchain_present(void *self, LnvGpuNative n)
                 if (pt <= 0.0) {
                     flags = LNV_GPU_PRESENT_FEEDBACK_DROPPED;
                 } else {
-                    CFTimeInterval now_ca = CACurrentMediaTime();
-                    int64_t now_lnv = lnv_time_now_ns();
-                    double delta_ns = (pt - now_ca) * 1e9;
+                    CFTimeInterval now_ca = 0.0;
+                    int64_t now_lnv = 0, best_span = INT64_MAX;
+                    double delta_ns;
+                    int attempt;
+                    for (attempt = 0; attempt < 4; ++attempt) {
+                        int64_t t0 = lnv_time_now_ns();
+                        CFTimeInterval ca = CACurrentMediaTime();
+                        int64_t t1 = lnv_time_now_ns();
+                        int64_t span = (t1 >= t0) ? (t1 - t0) : INT64_MAX;
+                        if (span < best_span) {
+                            best_span = span;
+                            now_ca = ca;
+                            now_lnv = t0 + (span / 2);
+                        }
+                        if (best_span <= 200000) break;
+                    }
+                    delta_ns = (pt - now_ca) * 1e9;
                     if (isfinite(delta_ns) && fabs(delta_ns) < 60e9) {
                         int64_t d_ns = (int64_t)llround(delta_ns);
                         if (d_ns >= 0 || now_lnv >= -d_ns) {

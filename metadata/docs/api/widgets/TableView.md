@@ -1,0 +1,32 @@
+# `TableView`
+
+Virtualized multi-column data table supporting 1M+ rows, sticky headers, and non-blocking background column sorting.
+
+- **ID**: `LNV_WIDGET_TABLE_VIEW` (`38`)
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_PRO`
+- **Category**: `advanced` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
+
+## Properties
+
+| Name | Macro | Type | Default | Flags | Description |
+|---|---|---|---|---|---|
+| `rowHeight` | `LNV_PROP_ROW_HEIGHT` | `Float` | `28.0` | bindable | Fixed data row height in DIP. |
+| `headerHeight` | `LNV_PROP_HEADER_HEIGHT` | `Float` | `30.0` | bindable | Header row height in DIP. |
+| `showHeader` | `LNV_PROP_SHOW_HEADER` | `Bool` | `true` | bindable | Whether the sticky column header row is visible. |
+| `selectionMode` | `LNV_PROP_SELECTION_MODE` | `Enum` | `"single"` | bindable | Row selection policy. |
+| `scrollOffset` | `LNV_PROP_SCROLL_OFFSET` | `Point` | `[0.0, 0.0]` | bindable, animatable | Current scroll offset in DIP. |
+| `scrollBarVisibility` | `LNV_PROP_SCROLL_BAR_VISIBILITY` | `Enum` | `"auto"` | bindable | Main-axis scrollbar display policy. |
+
+## Events
+
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onSelectionChange` | `LNV_UI_EVENT_SELECTION_CHANGE` | `bubble` | `LnvListSelectionEventArgs` | Raised when the selected row set changes. |
+| `onItemActivate` | `LNV_UI_EVENT_ITEM_ACTIVATE` | `bubble` | `LnvListItemEventArgs` | Raised when a row is activated by Enter. |
+| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | — | Raised when scrollOffset changes. |
+| `onSortRequest` | `LNV_UI_EVENT_SORT_REQUEST` | `bubble` | `LnvTableSortRequestArgs` | Raised when a sortable column header is clicked or sort is requested; sorting runs off the UI thread. |
+| `onColumnStateChange` | `LNV_UI_EVENT_COLUMN_STATE_CHANGE` | `bubble` | — | Raised after user changes column order, width, or visibility. |
+
+## States
+
+`hover`, `focused`, `focusVisible`, `disabled`

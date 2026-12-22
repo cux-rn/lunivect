@@ -149,11 +149,11 @@ jobs:
         env:
           LNV_TEST_REQUIRE_OVERLAY: "1"
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
-      - name: Overlay and transparent swapchain verbose log (RFC-0030 / T5-OPUS-A)
+      - name: Overlay and transparent swapchain verbose log (RFC-0030 / T5-OPUS-A / T5-OPUS-M)
         if: matrix.preset == 'win-msvc-debug' || matrix.preset == 'win-clang-debug'
         env:
           LNV_TEST_REQUIRE_OVERLAY: "1"
-        run: ctest --preset ${{ matrix.preset }} -R '^(conformance\.platform|gpu\.d3d11|gpu\.d3d12)$' -V
+        run: ctest --preset ${{ matrix.preset }} -R '^(conformance\.platform|conformance\.app\.dxgi_present_feedback|gpu\.d3d11|gpu\.d3d12)$' -V
       - name: Windows UIA client probe log (RFC-0017 / T4-A11Y-01)
         if: matrix.preset == 'win-clang-debug'
         run: ctest --preset win-clang-debug -R '^a11y\.win32$' -V
@@ -449,6 +449,11 @@ jobs:
           MTL_DEBUG_LAYER: "1"
           LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
         run: ctest --preset macos-clang-debug --output-on-failure -L conformance
+      - name: Metal swapchain feedback verbose log (RFC-0033 / T5-OPUS-M)
+        env:
+          MTL_DEBUG_LAYER: "1"
+          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
+        run: ctest --preset macos-clang-debug -R '^gpu\.metal\.swapchain$' -V
       - name: Verify Media, Game2D & Render3D zero-link on macOS (ADR-0015 §4, ADR-0008 §5, RFC-0020, RFC-0024; OFF + ON counter-proof)
         run: |
           python3 tools/checks/check_media_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib

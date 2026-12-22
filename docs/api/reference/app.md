@@ -554,8 +554,9 @@ Register or clear (`callback == NULL`) the per-window present notification callb
 Invoked on the app thread strictly once per presented frame, in ascending `frame_number` order.
 Backends without deferred timestamps invoke right after `lnv_gpu_swapchain_present` returns (outside
 the GPU frame) with `actual_display_ns = -1` and `LNV_PRESENT_INFO_DISPLAY_TIME_VALID` clear.
-Note: hardware deferred timestamp hooks (DXGI/Metal/Vulkan `gpu.h` API) are pending RFC review;
-this implementation currently delivers `actual_display_ns = -1`.
+Backends with deferred timestamps (D3D11, D3D12, Metal) invoke when feedback arrives, or with
+`actual_display_ns = -1` once the `min(4 * monitor_refresh_ns, 100 ms)` deadline expires (or when an
+ordered later frame arrives first). Vulkan and GLES3 currently report no deferred timestamps.
 Re-entrancy: calling `lnv_window_destroy` / `lnv_window_set_present_callback` inside the callback
 follows `LnvApp`'s existing `app->depth` deferred-destroy rules.
 @ownership Borrows `window` and `user`; `info` is valid only for the duration of the call.

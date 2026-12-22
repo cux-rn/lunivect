@@ -38,8 +38,6 @@ typedef struct LnvDxgiFeedback_ {
     bool has_sync_baseline;
     bool has_last_pc;
     bool has_reported_pc;
-    bool has_last_display_ns;
-    int64_t last_display_ns;
 } LnvDxgiFeedback_;
 
 static int64_t lnv_dxgi_qpc_to_ns_(int64_t qpc, int64_t freq)
@@ -116,8 +114,12 @@ static LnvResult lnv_dxgi_fb_set_enabled_(LnvDxgiFeedback_ *fb, HWND hwnd, bool 
         fb->map_head = 0u;
         fb->map_count = 0u;
         fb->has_sync_baseline = false;
-        fb->has_last_display_ns = false;
         return LNV_OK;
+    }
+    if (last_pc_hr == DXGI_ERROR_DEVICE_REMOVED || last_pc_hr == DXGI_ERROR_DEVICE_RESET ||
+        last_pc_hr == DXGI_ERROR_DEVICE_HUNG || stats_hr == DXGI_ERROR_DEVICE_REMOVED ||
+        stats_hr == DXGI_ERROR_DEVICE_RESET || stats_hr == DXGI_ERROR_DEVICE_HUNG) {
+        return LNV_ERR_DEVICE_LOST;
     }
     if (FAILED(last_pc_hr)) return LNV_ERR_UNSUPPORTED;
     if (stats_hr == DXGI_ERROR_UNSUPPORTED || stats_hr == DXGI_ERROR_INVALID_CALL || stats_hr == E_NOTIMPL) {
@@ -136,8 +138,6 @@ static LnvResult lnv_dxgi_fb_set_enabled_(LnvDxgiFeedback_ *fb, HWND hwnd, bool 
     fb->last_sync_ns = 0;
     fb->last_sync_refresh = 0u;
     fb->has_sync_baseline = false;
-    fb->has_last_display_ns = false;
-    fb->last_display_ns = -1;
     fb->last_seen_dxgi_pc = last_pc;
     fb->has_last_pc = true;
     fb->last_reported_dxgi_pc = last_pc;
@@ -153,7 +153,6 @@ static void lnv_dxgi_fb_on_resize_(LnvDxgiFeedback_ *fb, HRESULT last_pc_hr, UIN
 {
     if (!fb->enabled) return;
     fb->has_sync_baseline = false;
-    fb->has_last_display_ns = false;
     fb->fallback_refresh_ns = lnv_dxgi_query_refresh_ns_(fb->hwnd);
     fb->est_refresh_ns = fb->fallback_refresh_ns;
     if (SUCCEEDED(last_pc_hr) && fb->has_last_pc && last_pc < fb->last_seen_dxgi_pc) {
@@ -193,6 +192,7 @@ static uint32_t lnv_dxgi_fb_consume_(LnvDxgiFeedback_ *fb, HRESULT stats_hr,
     if (!fb->enabled || out == NULL || capacity == 0u || stats == NULL) return 0u;
     if (stats_hr == DXGI_ERROR_FRAME_STATISTICS_DISJOINT) {
         fb->has_sync_baseline = false;
+        fb->fallback_refresh_ns = lnv_dxgi_query_refresh_ns_(fb->hwnd);
         fb->est_refresh_ns = fb->fallback_refresh_ns;
         return 0u;
     }
@@ -227,10 +227,6 @@ static uint32_t lnv_dxgi_fb_consume_(LnvDxgiFeedback_ *fb, HRESULT stats_hr,
     }
     fb->last_reported_dxgi_pc = stats->PresentCount;
     fb->has_reported_pc = true;
-    if (display_ns >= 0) {
-        fb->last_display_ns = display_ns;
-        fb->has_last_display_ns = true;
-    }
     memset(&out[0], 0, sizeof(out[0]));
     out[0].present = lnv_present;
     out[0].display_ns = display_ns;

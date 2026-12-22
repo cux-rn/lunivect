@@ -112,7 +112,7 @@ LNV_API LnvResult lnv_window_set_present_callback(LnvWindow *window,
 
 - **严格语义**：
   1. **每帧恰好一次、按 `frame_number` 递增**：无延迟时间戳的后端在 `present` 返回后立即回调（`actual_display_ns = -1`，不置 `DISPLAY_TIME_VALID`）；有延迟反馈的后端在结果到达时回调。同一帧绝不回调两次。
-  2. **空闲送达上限（`ON_DEMAND`）**：注册了回调且仍有待决呈现反馈时，主循环 `wait_event` 等待上限为 `min(2 * refresh_period_ns, 100 ms)`；超时仍无结果时以 `actual_display_ns = -1`（无 `DISPLAY_TIME_VALID`）回调并清理该帧待决记录。未注册回调时**不增加任何唤醒**。
+  2. **空闲送达上限（`ON_DEMAND`）**：注册了回调且仍有待决呈现反馈时，主循环 `wait_event` 等待上限为 `min(4 * 显示器刷新周期, 100 ms)`（周期取窗口所在显示器，与限帧周期无关；依据：实测 `Present` 返回后约 2 个周期上屏、`GetFrameStatistics` 再晚约 1 个周期报告，共约 3 个周期，取 4 个周期留余量；见 `docs/decisions/2026-12-22-T5-OPUS-M-present-deadline.md`）；超时仍无结果时以 `actual_display_ns = -1`（无 `DISPLAY_TIME_VALID`）回调并清理该帧待决记录。未注册回调时**不增加任何唤醒**。
   3. **线程与队列上限（Metal）**：`MTLDrawable::addPresentedHandler` 在系统线程执行，必须只写入固定容量（`64` 项）的无锁/短锁有界队列，再由应用线程按 `frame_number` 顺序送达；队列溢出时丢弃最老尚未送达反馈的硬件时间戳、记溢出计数，并由应用线程对该 `frame_number` 以 `actual_display_ns = -1` 补发一次，确保“每帧恰好一次且有序”。
   4. **与 `lnv_app_frame_stats` 的分工**：二者共享单窗单调递增的 `frame_number` 用于关联；`LnvPresentCallback` 只承载提交结束时刻、实际显示时刻、刷新周期与丢弃/有效标志，不重复 `LnvFrameStats` 已有的各阶段耗时统计。
   5. **销毁保证**：`LnvWindow` 销毁时立即清空回调指针并丢弃该窗待决队列，销毁后不再触发。
@@ -176,11 +176,11 @@ LNV_API uint32_t lnv_gpu_swapchain_poll_present_feedback(LnvGpuSwapchain *swapch
 
 ### 3.3 各平台呈现反馈表（第一版范围）
 
-第一版仅实现 **DXGI（D3D11/D3D12）**、**Metal** 与**具备对应扩展的 Vulkan**；其余路径一律返回 `actual_display_ns = -1`（不置 `DISPLAY_TIME_VALID`）。
+第一版仅实现 **DXGI（D3D11/D3D12）** 与 **Metal**；Vulkan（第一版）及其他路径一律返回 `actual_display_ns = -1`（不置 `DISPLAY_TIME_VALID`）。
 
 | 平台 / 后端 | `actual_display_ns` 来源 | 第一版状态与注意事项 | 官方文档 |
 | :--- | :--- | :--- | :--- |
-| Windows / D3D11、D3D12 | `IDXGISwapChain::GetFrameStatistics` | **实现**。适用于**翻转模型（flip-model）**窗口化交换链（不要求独占全屏）；窗口化位块传输（bitblt）模型返回全 0。需处理 `DXGI_ERROR_FRAME_STATISTICS_DISJOINT`（首次调用/电源或显示模式切换时重置基线），并用 `IDXGISwapChain::GetLastPresentCount` 映射至 `frame_number`。DirectComposition 交换链（RFC-0030）是否有效须实测后记录。 | [GetFrameStatistics](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-getframestatistics) · [GetLastPresentCount](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-getlastpresentcount) · [DXGI_ERROR](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/dxgi-error) |
+| Windows / D3D11、D3D12 | `IDXGISwapChain::GetFrameStatistics` | **实现**。适用于**翻转模型（flip-model）**窗口化交换链（不要求独占全屏）；窗口化位块传输（bitblt）模型返回全 0。需处理 `DXGI_ERROR_FRAME_STATISTICS_DISJOINT`（首次调用/电源或显示模式切换时重置基线并重查刷新率），并用 `IDXGISwapChain::GetLastPresentCount` 映射至 `frame_number`。DirectComposition 交换链（RFC-0030）实测有效（Windows 11、165 Hz：D3D11 与 D3D12 均为 15/15 有效且 `resize` 后计数连续）。 | [GetFrameStatistics](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-getframestatistics) · [GetLastPresentCount](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-getlastpresentcount) · [DXGI_ERROR](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/dxgi-error) |
 | Windows / Linux / Android（Vulkan） | `VK_EXT_present_timing` 或 `VK_GOOGLE_display_timing` | **第一版返回 `LNV_ERR_UNSUPPORTED`**（按 2026-12-22 审定仅调查可用性，后续再决定是否接入）。实测结果：Windows 11（NVIDIA GeForce RTX 4070 Laptop GPU，Vulkan 1.4.357，驱动 621.47）暴露 `VK_EXT_present_timing`（rev 3），无 `VK_GOOGLE_display_timing`；Android 13 平板（Adreno 650）与 Android 16 手机（Adreno 750）的 `/system/lib64/libvulkan.so` 静态符号均包含 `VK_GOOGLE_display_timing`（`vkGetRefreshCycleDurationGOOGLE` / `vkGetPastPresentationTimingGOOGLE`），未见 `VK_EXT_present_timing`（仅静态检查，未在运行时向设备枚举确认）。注：`VK_KHR_present_wait` 仅用于等待呈现完成，不提供显示时间戳或丢帧报告。 | [VK_EXT_present_timing](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_present_timing.html) · [VK_KHR_present_wait](https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_present_wait.html) · [VK_GOOGLE_display_timing](https://docs.vulkan.org/refpages/latest/refpages/source/VK_GOOGLE_display_timing.html) |
 | macOS / iOS（Metal） | `MTLDrawable::addPresentedHandler` 的 `presentedTime`（转换至 `lnv_time_now_ns` 域） | **实现**。回调在系统线程触发，须入有界队列（64 项）由应用线程按序送达；`presentedTime == 0.0` 置 `LNV_PRESENT_INFO_DROPPED`。未在真机验证时不得宣称真机通过。 | [addPresentedHandler(_:)](https://developer.apple.com/documentation/metal/mtldrawable/addpresentedhandler(_:)) |
 | Linux / Wayland（GLES3 / EGL） | `wp_presentation`（`presentation-time` 协议） | **未实现**（第一版不自接协议，一律返回 `-1`）。 | [presentation-time](https://wayland.app/protocols/presentation-time) |

@@ -1419,11 +1419,11 @@ void lnv_app_present_queue_clear_(LnvAppPresentQueue_ *q)
 
 int64_t lnv_app_present_idle_cap_ns_(int64_t refresh_period_ns)
 {
-    int64_t two_r;
+    int64_t four_r;
     if (refresh_period_ns <= 0) return LNV_APP_PRESENT_MAX_WAIT_NS;
-    if (refresh_period_ns > LNV_APP_PRESENT_MAX_WAIT_NS / 2) return LNV_APP_PRESENT_MAX_WAIT_NS;
-    two_r = refresh_period_ns * 2;
-    return (two_r < LNV_APP_PRESENT_MAX_WAIT_NS) ? two_r : LNV_APP_PRESENT_MAX_WAIT_NS;
+    if (refresh_period_ns > LNV_APP_PRESENT_MAX_WAIT_NS / 4) return LNV_APP_PRESENT_MAX_WAIT_NS;
+    four_r = refresh_period_ns * 4;
+    return (four_r < LNV_APP_PRESENT_MAX_WAIT_NS) ? four_r : LNV_APP_PRESENT_MAX_WAIT_NS;
 }
 
 static void lnv_app_present_fill_info_(const LnvAppPendingPresent_ *e, uint32_t window_id,
@@ -1451,7 +1451,7 @@ static void lnv_app_present_fill_info_(const LnvAppPendingPresent_ *e, uint32_t 
 bool lnv_app_present_queue_push_sc_(LnvAppPresentQueue_ *q, uint32_t window_id,
                                     uint64_t frame_number, uint64_t sc_present,
                                     int64_t t_submit_end_ns, int64_t refresh_period_ns,
-                                    LnvPresentInfo *out_evicted)
+                                    int64_t wait_refresh_ns, LnvPresentInfo *out_evicted)
 {
     bool evicted = false;
     uint32_t tail;
@@ -1475,7 +1475,7 @@ bool lnv_app_present_queue_push_sc_(LnvAppPresentQueue_ *q, uint32_t window_id,
     e->sc_present = sc_present;
     e->t_submit_end_ns = t_submit_end_ns;
     e->refresh_period_ns = (refresh_period_ns > 0) ? refresh_period_ns : 0;
-    wait_cap = lnv_app_present_idle_cap_ns_(e->refresh_period_ns);
+    wait_cap = lnv_app_present_idle_cap_ns_((wait_refresh_ns > 0) ? wait_refresh_ns : e->refresh_period_ns);
     e->deadline_ns = (t_submit_end_ns <= INT64_MAX - wait_cap) ? (t_submit_end_ns + wait_cap) : INT64_MAX;
     e->actual_display_ns = -1;
     e->flags = 0u;
@@ -1489,7 +1489,8 @@ bool lnv_app_present_queue_push_(LnvAppPresentQueue_ *q, uint32_t window_id,
                                  int64_t refresh_period_ns, LnvPresentInfo *out_evicted)
 {
     return lnv_app_present_queue_push_sc_(q, window_id, frame_number, frame_number,
-                                          t_submit_end_ns, refresh_period_ns, out_evicted);
+                                          t_submit_end_ns, refresh_period_ns,
+                                          refresh_period_ns, out_evicted);
 }
 
 bool lnv_app_present_queue_complete_(LnvAppPresentQueue_ *q, uint64_t frame_number,
@@ -2037,7 +2038,13 @@ static void lnv_app_recover_(LnvApp *app)
         for (w = app->windows; w != NULL; w = w->next) {
             w->dirty = true;
             w->blocked = false;
-            if (!w->dead && w->ui != NULL) lnv_ui_invalidate(w->ui);
+            if (!w->dead) {
+                if (w->ui != NULL) lnv_ui_invalidate(w->ui);
+                /* Sync feedback state after recovery: covers callbacks registered during device loss
+                 * and recovery-time re-enable failures where recovery.c cleared sc->feedback_enabled. */
+                w->present_feedback_active = false;
+                lnv_app_sync_present_feedback_(w);
+            }
         }
         LNV_LOG_INFOF(app->ctx, "app", "GPU device recovered (generation %llu)",
                       (unsigned long long)lnv_gpu_device_generation(app->device));
@@ -2310,12 +2317,13 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
                 int64_t refresh_ns = (w->cap_mode != LNV_FRAME_RATE_CAP_NONE && w->cap.period_ns > 0)
                                          ? w->cap.period_ns
                                          : ((w->cap.refresh_ns > 0) ? w->cap.refresh_ns : app->refresh_ns);
+                int64_t wait_refresh_ns = (w->cap.refresh_ns > 0) ? w->cap.refresh_ns : app->refresh_ns;
                 if (w->present_feedback_active && w->sc != NULL) {
                     LnvPresentInfo evicted;
                     uint64_t sc_present = lnv_gpu_swapchain_present_count(w->sc);
                     if (lnv_app_present_queue_push_sc_(&w->present_q, w->id, w->frame_number,
                                                        sc_present, st.t_present_end_ns,
-                                                       refresh_ns, &evicted)) {
+                                                       refresh_ns, wait_refresh_ns, &evicted)) {
                         lnv_app_deliver_present_info_(app, w, &evicted);
                     }
                     lnv_app_poll_present_feedback_(app, w, st.t_present_end_ns, false);

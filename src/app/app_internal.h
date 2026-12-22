@@ -104,7 +104,7 @@ bool lnv_app_present_queue_push_(LnvAppPresentQueue_ *q, uint32_t window_id,
 bool lnv_app_present_queue_push_sc_(LnvAppPresentQueue_ *q, uint32_t window_id,
                                     uint64_t frame_number, uint64_t sc_present,
                                     int64_t t_submit_end_ns, int64_t refresh_period_ns,
-                                    LnvPresentInfo *out_evicted);
+                                    int64_t wait_refresh_ns, LnvPresentInfo *out_evicted);
 bool lnv_app_present_queue_complete_(LnvAppPresentQueue_ *q, uint64_t frame_number,
                                      int64_t actual_display_ns, uint32_t flags);
 bool lnv_app_present_queue_apply_feedback_(LnvAppPresentQueue_ *q, uint64_t sc_present,
