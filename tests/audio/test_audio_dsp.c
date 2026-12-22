@@ -848,6 +848,57 @@ static void test_analysis_fft_spectrum(void)
     LNV_CHECK_EQ_INT(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* A push that runs out of memory takes none of its frames. Pushed again, every peak is in its own bucket. */
+static void test_analysis_waveform_after_out_of_memory(void)
+{
+    enum { BUCKET = 64, BUCKETS = 1100 };
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvAudioWaveformDesc wd = lnv_audio_waveform_desc_default();
+    LnvAudioWaveformBuilder *wb = NULL;
+    LnvAudioWaveform *wf = NULL;
+    const LnvAudioPeak *peaks = NULL;
+    float pcm[BUCKET * 3];
+    uint32_t failures = 0u;
+    uint32_t k, i;
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    wd.base_samples_per_bucket = BUCKET;
+    LNV_REQUIRE(lnv_audio_waveform_builder_create(ctx, &wd, 1u, &wb) == LNV_OK);
+
+    for (k = 0u; k < BUCKETS; k += 2u) { /* two buckets at a time, the peak of each says which one it is */
+        LnvResult r;
+        for (i = 0u; i < 2u * BUCKET; i++) pcm[i] = (float)(k + i / BUCKET + 1u) / 2048.0f;
+        lnv_tracking_allocator_fail_after(&tracker, 0);
+        r = lnv_audio_waveform_builder_push_f32(wb, pcm, 2u * BUCKET);
+        lnv_tracking_allocator_fail_after(&tracker, -1);
+        if (r != LNV_OK) {
+            LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+            failures++;
+            LNV_CHECK_EQ_INT(lnv_audio_waveform_builder_push_f32(wb, pcm, 2u * BUCKET), LNV_OK);
+        }
+    }
+    LNV_CHECK(failures > 1u);
+    LNV_CHECK_EQ_INT(lnv_audio_waveform_builder_finish(wb, &wf), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_waveform_level_peaks(wf, 0u, &peaks), BUCKETS);
+    for (k = 0u; k < lnv_audio_waveform_level_peaks(wf, 0u, &peaks); k++) {
+        float want = (float)(k + 1u) / 2048.0f;
+        if (peaks[k].min_sample != want || peaks[k].max_sample != want) {
+            printf("  bucket %u\n", (unsigned)k);
+            LNV_CHECK_NEAR(peaks[k].min_sample, want, 0.0f);
+            LNV_CHECK_NEAR(peaks[k].max_sample, want, 0.0f);
+            break;
+        }
+    }
+    lnv_audio_waveform_destroy(wf);
+    lnv_audio_waveform_builder_destroy(wb);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
 static void test_analysis_waveform_pyramid(void)
 {
     TestDspAlloc_ ast;
@@ -1185,6 +1236,7 @@ LNV_TEST_SUITE_COUNT(audio_dsp);
 LNV_TEST_SUITE(audio_analysis) = {
     { "audio.analysis.fft_spectrum", test_analysis_fft_spectrum },
     { "audio.analysis.waveform_pyramid", test_analysis_waveform_pyramid },
+    { "audio.analysis.waveform_after_out_of_memory", test_analysis_waveform_after_out_of_memory },
     { "audio.analysis.bpm_detect", test_analysis_bpm_detect },
 };
 LNV_TEST_SUITE_COUNT(audio_analysis);
