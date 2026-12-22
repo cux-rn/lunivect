@@ -498,6 +498,8 @@ LnvResult lnv_media_audio_decoder_create_for_player_(LnvMediaSource *source,
                                                      LnvMediaAudioDecoder **out_decoder);
 LnvResult lnv_media_video_decoder_read_frame_worker_(LnvMediaVideoDecoder *decoder,
                                                      LnvMediaVideoFrame **out_frame);
+/* The time of the last key frame up to `at_ns`; -1: the file does not tell. And of the next one, or INT64_MAX. */
+int64_t lnv_media_video_key_frame_before_(const LnvMediaVideoDecoder *decoder, int64_t at_ns, int64_t *out_next_ns);
 LnvResult lnv_media_video_decoder_seek_worker_(LnvMediaVideoDecoder *decoder, int64_t target_ns,
                                                LnvMediaSeekMode mode, int64_t *out_actual_ns);
 LnvMediaVideoDecoder *lnv_media_player_video_decoder_for_test_(LnvMediaPlayer *player);

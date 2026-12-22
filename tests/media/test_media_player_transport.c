@@ -1721,7 +1721,8 @@ static void test_key_frames_for_a_slow_owner(void)
     LnvMediaPosition pos;
     LnvMediaReader reader;
     char path[512];
-    bool key_frames = false;
+    bool key_frames = false, ended = false;
+    uint32_t n;
     FILE *fp;
 
     snprintf(path, sizeof(path), "%s/%s", LNV_MEDIA_FIXTURES_DIR, "av1_bt709_8bit_gop15.ivf");
@@ -1756,7 +1757,18 @@ static void test_key_frames_for_a_slow_owner(void)
     LNV_CHECK_OK(lnv_media_player_position(player, &pos));
     c.reads = 0u;
     LNV_CHECK_OK(lnv_media_player_step_manual(player, 100u, 0u));
-    LNV_CHECK(c.reads > 0u && c.reads <= 16u);
+    if (pos.content_ns < 450000000LL) LNV_CHECK_EQ_U64(c.reads, 0u); /* the next key frame, at 500 ms, is not due */
+
+    /* Behind the end: it does not go through the pictures after the last key frame a queue at a time. */
+    lnv_sleep_ns((pos.duration_ns - pos.content_ns) / 4 + 20000000LL);
+    for (n = 0u; n < 20u && !ended; ++n) {
+        LNV_CHECK_OK(lnv_media_player_position(player, &pos));
+        LNV_CHECK_OK(lnv_media_player_step_manual(player, 100u, 0u));
+        while (lnv_media_player_poll_event(player, &ev)) ended = ended || ev.type == LNV_MEDIA_EVENT_ENDED;
+    }
+    LNV_CHECK(ended);
+    LNV_CHECK_EQ_U64(n, 1u);
+    LNV_CHECK(c.reads <= 20u); /* of 30: those between the key frames are left out */
     lnv_media_player_destroy(player);
     lnv_media_source_destroy(src);
     lnv_context_destroy(ctx);

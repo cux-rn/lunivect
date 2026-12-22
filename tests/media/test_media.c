@@ -3443,6 +3443,7 @@ static void test_media_m4a_seek_with_a_failing_read(void)
             read = lnv_media_audio_decoder_read_frames(dec, pcm, 1024u, &got);
             LNV_CHECK(seek == LNV_OK || seek == LNV_ERR_IO);
             LNV_CHECK(read == LNV_OK || read == LNV_ERR_IO);
+            if (seek != LNV_OK) LNV_CHECK_EQ_INT(read, LNV_ERR_IO); /* not the sound of another place */
             if (seek != LNV_OK || read != LNV_OK) failed++;
             /* On Windows the first jump begins with reads that only measure something, which can wait. */
             if (first > second && n < (first - second) / 2u) LNV_CHECK_EQ_INT(seek, LNV_OK);

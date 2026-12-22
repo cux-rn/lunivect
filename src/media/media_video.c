@@ -632,6 +632,25 @@ LnvResult lnv_media_video_decoder_read_frame_worker_(LnvMediaVideoDecoder *decod
     return lnv_vid_read_shown_(decoder, out_frame);
 }
 
+int64_t lnv_media_video_key_frame_before_(const LnvMediaVideoDecoder *decoder, int64_t at_ns, int64_t *out_next_ns)
+{
+    const LnvMediaVideoSampleTable_ *tbl = &decoder->source->video_tables[decoder->track_index];
+    int64_t found = -1;
+    uint32_t i;
+    *out_next_ns = INT64_MAX;
+    for (i = 0u; i < tbl->count; ++i) {
+        int64_t t = tbl->samples[i].pts_ns;
+        if (!tbl->samples[i].is_keyframe) continue;
+        if (t > at_ns) {
+            if (t < *out_next_ns && (tbl->end_ns <= 0 || t < tbl->end_ns)) *out_next_ns = t;
+            continue;
+        }
+        if (t < 0) t = 0;
+        if (t > found) found = t;
+    }
+    return found;
+}
+
 LnvResult lnv_media_video_decoder_seek_worker_(LnvMediaVideoDecoder *decoder, int64_t target_ns,
                                                LnvMediaSeekMode mode, int64_t *out_actual_ns)
 {

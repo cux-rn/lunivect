@@ -158,6 +158,9 @@ struct LnvMediaPlayer {
     LnvMediaVideoFrame   *video_q[LNV_MP_MAX_VIDEO_Q];
     uint32_t              video_q_head;
     uint32_t              video_q_count;
+    int64_t               video_dec_ns;    /* time of the newest frame decoded; -1 = none since the last seek */
+    int64_t               key_ns;          /* the last key frame before a time, and the next one; see */
+    int64_t               next_key_ns;     /* mp_video_next_locked_ */
     int64_t               video_seen_ns;   /* content time at the owner's last look; -1 = none since the last seek */
 
     /* Fixed event ring (guarded by mtx, zero heap allocation) */
@@ -375,6 +378,15 @@ static MpClock_ mp_clock_locked_(LnvMediaPlayer *p, int64_t at_ns)
     return c;
 }
 
+/* Another place, or another file. */
+static void mp_video_forget_locked_(LnvMediaPlayer *p)
+{
+    p->video_seen_ns = -1;
+    p->video_dec_ns = -1;
+    p->key_ns = 0;
+    p->next_key_ns = 0;
+}
+
 /* Requests merge into the latest one. SEEK_COMPLETED answers seek() only, but every seek(): a request of the
  * player's own that overtakes one keeps its answer due. */
 static void mp_post_seek_locked_(LnvMediaPlayer *p, int64_t target_ns, LnvMediaSeekMode mode, bool announce)
@@ -384,7 +396,7 @@ static void mp_post_seek_locked_(LnvMediaPlayer *p, int64_t target_ns, LnvMediaS
     p->seek_target_ns = target_ns;
     p->seek_mode = mode;
     p->seek_announce = p->seek_announce || announce;
-    p->video_seen_ns = -1;
+    mp_video_forget_locked_(p);
     mp_set_anchor_locked_(p, target_ns);
     lnv_cond_broadcast(&p->cv_worker);
 }
@@ -431,6 +443,7 @@ static bool mp_video_q_push_locked_(LnvMediaPlayer *p, LnvMediaVideoFrame *f)
     idx = (p->video_q_head + p->video_q_count) % p->video_q_cap;
     p->video_q[idx] = f;
     p->video_q_count++;
+    if (f->info.pts_ns > p->video_dec_ns) p->video_dec_ns = f->info.pts_ns;
     p->video_end_ns = f->info.pts_ns;
     if (f->info.duration_ns > 0) p->video_end_ns += f->info.duration_ns;
     else if (p->video_end_ns < p->duration_ns) p->video_end_ns = p->duration_ns;
@@ -995,7 +1008,7 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
         mp_video_q_clear_locked_(p);
         p->video_eof = (p->video_dec == NULL || (!video_timed_out && first_frame == NULL));
         p->video_end_ns = 0;
-        p->video_seen_ns = -1;
+        mp_video_forget_locked_(p);
         p->late_streak = 0u;
         if (first_frame != NULL) {
             (void)mp_video_q_push_locked_(p, first_frame);
@@ -1096,6 +1109,24 @@ static bool mp_video_wanted_locked_(const LnvMediaPlayer *p)
            p->state != LNV_MEDIA_PLAYER_ERROR && p->state != LNV_MEDIA_PLAYER_ENDED;
 }
 
+/* Whether to decode now, and if `out_key_ns` is not below 0, after a jump to the key frame there. A decoder that is too
+ * slow for the rate goes from key frame to key frame, and only forward: it rests until the next one is due. What comes
+ * after the last one is decoded, or the clip would never be over. */
+static bool mp_video_next_locked_(LnvMediaPlayer *p, int64_t *out_key_ns)
+{
+    int64_t now_ns;
+    *out_key_ns = -1;
+    if (p->seek_pending || p->worker_stop || !mp_video_wanted_locked_(p)) return false;
+    if (!p->keyframe_fallback || p->state != LNV_MEDIA_PLAYER_PLAYING || !(p->playback_rate > 2.0f)) return true;
+    now_ns = mp_clock_locked_(p, 0).content_ns;
+    if (now_ns < p->key_ns || now_ns >= p->next_key_ns) {
+        p->key_ns = lnv_media_video_key_frame_before_(p->video_dec, now_ns, &p->next_key_ns);
+    }
+    if (p->key_ns <= p->video_dec_ns) return p->next_key_ns == INT64_MAX;
+    *out_key_ns = p->key_ns;
+    return true;
+}
+
 /* States in which the worker leaves everything alone, a pending seek too. */
 static bool mp_worker_idle_locked_(const LnvMediaPlayer *p)
 {
@@ -1172,21 +1203,16 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
     /* 3. Decode video frames into bounded video_q. */
     while (v_decoded < max_video_frames && p->video_dec != NULL) {
         bool can_decode;
-        bool want_kf_jump = false;
-        int64_t kf_target_ns = 0;
+        int64_t key_ns = -1;
 
         lnv_mutex_lock(&p->mtx);
-        can_decode = !p->seek_pending && !p->worker_stop && mp_video_wanted_locked_(p);
-        if (can_decode && p->keyframe_fallback && p->state == LNV_MEDIA_PLAYER_PLAYING && p->playback_rate > 2.0f) {
-            kf_target_ns = mp_clock_locked_(p, 0).content_ns;
-            want_kf_jump = true;
-        }
+        can_decode = mp_video_next_locked_(p, &key_ns);
         lnv_mutex_unlock(&p->mtx);
 
         if (!can_decode) break;
 
-        if (want_kf_jump) {
-            (void)lnv_media_video_decoder_seek_worker_(p->video_dec, kf_target_ns, LNV_MEDIA_SEEK_FAST, NULL);
+        if (key_ns >= 0) {
+            (void)lnv_media_video_decoder_seek_worker_(p->video_dec, key_ns, LNV_MEDIA_SEEK_FAST, NULL);
         }
 
         {
@@ -1214,9 +1240,9 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
             }
 
             lnv_mutex_lock(&p->mtx);
-            /* The frames before one that was due at the owner's last look will never be shown. Not so when jumping
-             * from key frame to key frame: that would decode the same one over and over, the queue never being full. */
-            if (!p->seek_pending && !want_kf_jump && f->info.pts_ns <= p->video_seen_ns) mp_video_q_clear_locked_(p);
+            if (key_ns > p->video_dec_ns) p->video_dec_ns = key_ns;
+            /* The frames before one that was due at the owner's last look will never be shown. */
+            if (!p->seek_pending && f->info.pts_ns <= p->video_seen_ns) mp_video_q_clear_locked_(p);
             if (p->seek_pending || p->worker_stop || p->video_q_count >= p->video_q_cap) {
                 lnv_mutex_unlock(&p->mtx);
                 lnv_media_video_frame_release(f);
@@ -1243,6 +1269,7 @@ static void mp_worker_thread_fn_(void *user)
         bool stop = false;
         bool did_work = false;
         int64_t wait_ns = 10000000LL; /* 10 ms */
+        int64_t key_ns;
         LnvResult r;
 
         lnv_mutex_lock(&p->mtx);
@@ -1256,7 +1283,7 @@ static void mp_worker_thread_fn_(void *user)
             bool due;
             lnv_mutex_lock(&p->mtx);
             /* Look again under the lock, so that a broadcast in between is not lost. */
-            due = r == LNV_OK && mp_video_wanted_locked_(p) && !p->seek_pending;
+            due = r == LNV_OK && mp_video_next_locked_(p, &key_ns);
             if (p->audio_flushing) wait_ns = LNV_MEDIA_FLUSH_POLL_MS * 1000000LL;
             if (p->seek_pending && !mp_worker_idle_locked_(p)) {
                 int64_t delay_ns = mp_seek_delay_locked_(p);
@@ -1514,7 +1541,7 @@ void lnv_media_player_close(LnvMediaPlayer *player)
     player->needs_reopen = false;
     player->video_eof = false;
     player->video_end_ns = 0;
-    player->video_seen_ns = -1;
+    mp_video_forget_locked_(player);
     player->keyframe_fallback = false;
     player->late_streak = 0u;
     player->anchor_content_ns = 0;
@@ -1602,7 +1629,7 @@ LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, uint32_t t
     mp_video_q_clear_locked_(player);
     player->video_eof = (player->video_dec == NULL);
     player->video_end_ns = 0;
-    player->video_seen_ns = -1;
+    mp_video_forget_locked_(player);
     lnv_mutex_unlock(&player->mtx);
     return mp_end_track_change_(player, was_running, r, player->video_dec != NULL, "video track open failed");
 }

@@ -880,6 +880,8 @@ static void ed_check_next_(LnvMediaVideoDecoder *dec, const EditFile_ *f, uint32
         LNV_CHECK_OK(lnv_media_video_frame_info(frame, &fi));
         LNV_CHECK_OK(lnv_media_video_frame_cpu_planes(frame, &planes));
         LNV_CHECK_NEAR((double)fi.pts_ns / 1e6, ms, 0.2);
+        LNV_CHECK(fi.duration_ns > 0 && (double)fi.duration_ns / 1e6 <= f->step_ms + 0.2);
+        if (ms > 0.0) LNV_CHECK_NEAR((double)fi.duration_ns / 1e6, f->step_ms, 0.2);
         LNV_CHECK_NEAR((double)planes.data[0][planes.row_pitch[0] * 32u + 32u],
                        (double)(f->luma0 + f->luma_step * (int)n), (double)f->luma_step * 0.45);
         lnv_media_video_frame_release(frame);
@@ -923,8 +925,9 @@ static void ed_run_(LnvContext *ctx, const EditFile_ *f)
                 LNV_CHECK(frame == NULL);
                 lnv_media_video_frame_release(frame);
             }
-            for (n = 0u; n < 2u * (last - first + 1u); ++n) {
-                uint32_t k = last - n * 7u % (last - first + 1u);
+            LNV_CHECK((last - first + 1u) % 11u != 0u);
+            for (n = 0u; n < last - first + 1u; ++n) { /* to every picture, in leaps */
+                uint32_t k = last - n * 11u % (last - first + 1u);
                 double ms = begin + k * f->step_ms;
                 int64_t actual = -1;
                 if (ms < 0.0) ms = 0.0;
@@ -1516,6 +1519,7 @@ static void test_media_video_mp4_minf_before_hdlr(void)
 #if defined(_WIN32) && defined(LNV_HAS_RENDER2D)
 static const GUID K_T_MF_MT_MAJOR     = { 0x48eba18e, 0xf8c9, 0x4687, { 0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f } };
 static const GUID K_T_MF_MT_SUBTYPE   = { 0xf7e34c9a, 0x42e8, 0x4714, { 0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5 } };
+static const GUID K_T_MF_MT_KEY_EVERY = { 0xc16eb52b, 0x73a1, 0x476f, { 0x8d, 0x62, 0x83, 0x9d, 0x6a, 0x02, 0x06, 0x52 } };
 static const GUID K_T_MF_MT_AVG_BR    = { 0x20332624, 0xfb0d, 0x4d9e, { 0xbd, 0x0d, 0xcb, 0xf6, 0x78, 0x6c, 0x10, 0x2e } };
 static const GUID K_T_MF_MT_INTERLACE = { 0xe2724bb8, 0xe676, 0x4806, { 0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd } };
 static const GUID K_T_MF_MT_FSIZE     = { 0x1652c33d, 0xd6b2, 0x4012, { 0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d } };
@@ -1572,6 +1576,7 @@ static bool synth_win_h264_mp4_(const wchar_t *out_wpath)
         IMFMediaType_SetGUID(out_mt, &K_T_MF_MT_MAJOR, &K_T_MF_VID);
         IMFMediaType_SetGUID(out_mt, &K_T_MF_MT_SUBTYPE, &K_T_MF_H264);
         IMFMediaType_SetUINT32(out_mt, &K_T_MF_MT_AVG_BR, 400000u);
+        IMFMediaType_SetUINT32(out_mt, &K_T_MF_MT_KEY_EVERY, 10u);
         IMFMediaType_SetUINT32(out_mt, &K_T_MF_MT_INTERLACE, 2u); /* progressive */
         IMFMediaType_SetUINT64(out_mt, &K_T_MF_MT_FSIZE, fsz);
         IMFMediaType_SetUINT64(out_mt, &K_T_MF_MT_FRATE, frt);
