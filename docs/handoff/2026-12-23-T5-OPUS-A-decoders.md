@@ -49,6 +49,7 @@
 |---|---|
 | Windows，MSVC | `lnv_audio_tests` 39 项通过；`lnv_media_tests` 64 项中 63 项通过，见下面的 `media.golden.vulkan` |
 | WSL Ubuntu 24.04，clang ASan + UBSan | `lnv_audio_tests` 39 项、`lnv_media_tests` 61 项通过，`lnv_audio_rt_probe` 通过（音频线程 0 次分配）；M4A 的测试在这里跳过，因为没有系统解码器 |
+| WSL Ubuntu 24.04，clang TSan | `media.feeder` 7 项、`media.player` 11 项、`lnv_audio_tests` 39 项通过 |
 | 模糊测试，每个 60 秒 | `media_ogg_opus`、`media_ogg_vorbis`、`media_meta_mp4`、`media_video_container`、`media_mp3`、`media_meta_id3`、`media_wav` 无发现 |
 
 MP3 和 Opus 的模糊测试目标原来不定位，现在会向前、向后和越过结尾定位。
