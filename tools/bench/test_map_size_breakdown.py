@@ -183,6 +183,23 @@ class MapSizeBreakdownTest(unittest.TestCase):
         md_zero = msb.render_comparison_markdown(dual_zero, d3d_zero, commit="unknown", date_str="2026-12-14")
         self.assertIn("n/a", md_zero)
 
+    def test_direct_obj_src_directory_lookup(self):
+        cases = [
+            ("foo_helper", "widget_combo_box.c.obj", "Lunivect::UI"),
+            ("bar_helper", "mi_gltf.c.obj", "Lunivect::ModelImport"),
+            ("baz_internal", "r3d_core.c.obj", "Lunivect::Render3D"),
+            ("layout_priv", "layout_runtime.c.obj", "Lunivect::Layout"),
+            ("lnv_r2d_path_tessellate_fill_", "path.c.obj", "Lunivect::Render2D (excl. shaders)"),
+            ("lnv_path_validate", "path.c.obj", "Lunivect::Core"),
+            ("main", "hello-quad.c.obj", "Example Entry (hello-quad)"),
+        ]
+        for sym, obj, expected in cases:
+            got, _ = msb.classify_symbol(sym, obj)
+            self.assertEqual(got, expected, f"{sym} @ {obj}")
+        parsed = msb.parse_map_text(SYNTHETIC_DUAL_MAP, exe_bytes=4096)
+        self.assertEqual(parsed["source"], "msvc-map")
+        self.assertEqual(parsed["attribution_version"], 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
