@@ -661,6 +661,7 @@ LnvResult lnv_linux_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControl
 void lnv_linux_media_controls_pump_(LnvPlatform *p);
 bool lnv_linux_media_controls_bus_name_for_test_(const LnvMediaControls *mc, char *out_buf, size_t out_cap);
 void lnv_linux_media_controls_build_bus_name_for_test_(const char *app_id, char *out_buf, size_t out_cap);
+void lnv_linux_media_controls_emit_props_for_test_(void *bus);
 uint64_t lnv_linux_media_controls_dbus_tid_for_test_(LnvPlatform *p);
 uint64_t lnv_linux_system_prefs_dbus_tid_for_test_(const void *sys_prefs_state);
 void *lnv_linux_sdl_ensure_dbus_(LnvPlatform *p, uint32_t wake_type);

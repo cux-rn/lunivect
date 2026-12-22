@@ -12,12 +12,11 @@ A pull request is merged when all of these hold:
   - its branch is in this repository, not in a fork (the repository is public; see skip_reason);
   - the `merge-on-green` label event in the PR timeline occurred after the latest commit and after
     any force-push (no unreviewed commits pushed after labeling);
-  - every required workflow (`.github/workflows/ci.yml`, plus `.github/workflows/shaders-macos.yml`
-    whenever the PR changes shader/shaderc paths) has a `pull_request` run on this commit that
-    completed with `success`, and the latest run of every other workflow completed cleanly;
+  - `.github/workflows/ci.yml` has a `pull_request` run on this commit that completed with `success`,
+    and the latest run of every other workflow completed cleanly;
   - every check run on the commit completed with success, neutral or skipped.
-Only the merge workflow's own runs (`.github/workflows/merge-on-green.yml`) and its own
-`github-actions` check runs are ignored. Anything still queued or running means "not yet": the
+Ignored are only the merge workflow's own runs (`.github/workflows/merge-on-green.yml`) with its own
+`github-actions` check runs, and the runs of `.github/workflows/macos.yml` with theirs. Anything still queued or running means "not yet": the
 next workflow to finish runs the script again.
 
 The list of workflow runs for a commit (`actions/runs?head_sha=`) can lag a few seconds behind: when
@@ -50,14 +49,16 @@ SELF_NAME = "Merge on green"   # job/check name of merge-on-green.yml
 SELF_WORKFLOW_PATH = ".github/workflows/merge-on-green.yml"
 SELF_CHECK_APP = "github-actions"
 CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
-SHADERS_WORKFLOW_PATH = ".github/workflows/shaders-macos.yml"
 REQUIRED_WORKFLOW_PATHS = (CI_WORKFLOW_PATH,)
+# Started by hand on branches that change macOS code; its result does not hold up a merge
+# (docs/decisions/2026-12-23-macos-not-on-pull-requests.md).
+NOT_BLOCKING_WORKFLOW_PATH = ".github/workflows/macos.yml"
 PASSED = {"success", "neutral", "skipped"}
 WORKFLOW_PERM_MARKER = "<!-- merge-on-green:workflow-permission -->"
 
-RUN_FIELDS = "{id, workflow_id, name, path, event, status, conclusion}"
-TRIGGER_FIELDS = "{id, workflow_id, name, path, event, status, conclusion, head_sha}"
-CHECK_FIELDS = "{name, status, conclusion, app: .app.slug}"
+RUN_FIELDS = "{id, workflow_id, name, path, event, status, conclusion, check_suite_id}"
+TRIGGER_FIELDS = "{id, workflow_id, name, path, event, status, conclusion, check_suite_id, head_sha}"
+CHECK_FIELDS = "{name, status, conclusion, app: .app.slug, suite: .check_suite.id}"
 TIMELINE_FIELDS = ("{event, created_at, label: (.label.name // null), sha: (.sha // null), "
                    "committer_date: (.committer.date // null)}")
 PR_FIELDS = ("{number, state, draft, title, merged_at, head: .head.sha, head_ref: .head.ref, "
@@ -75,26 +76,6 @@ def parse_iso8601(value):
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
-
-
-def requires_shaders_workflow(changed_files):
-    """True when any changed PR file matches `.github/workflows/shaders-macos.yml` path filters."""
-    for raw in changed_files:
-        norm = raw.replace("\\", "/").lstrip("/")
-        if norm == SHADERS_WORKFLOW_PATH:
-            return True
-        if norm.startswith("tools/shaderc/"):
-            return True
-        if "/shaders/" in f"/{norm}":
-            return True
-    return False
-
-
-def required_workflow_paths(changed_files):
-    """Exact workflow paths required to succeed (`event == 'pull_request'`, `conclusion == 'success'`)."""
-    if requires_shaders_workflow(changed_files):
-        return (CI_WORKFLOW_PATH, SHADERS_WORKFLOW_PATH)
-    return REQUIRED_WORKFLOW_PATHS
 
 
 def label_freshness_error(timeline, sha):
@@ -161,7 +142,8 @@ def with_trigger(workflow_runs, trigger, sha):
     listed copy, which may be missing or stale (KI-037). A run of another commit changes nothing."""
     if trigger is None or trigger.get("head_sha") != sha:
         return workflow_runs
-    run = {key: trigger.get(key) for key in ("id", "workflow_id", "name", "path", "event", "status", "conclusion")}
+    run = {key: trigger.get(key) for key in ("id", "workflow_id", "name", "path", "event", "status", "conclusion",
+                                             "check_suite_id")}
     return [r for r in workflow_runs if r["id"] != run["id"]] + [run]
 
 
@@ -172,6 +154,10 @@ def _is_self_check(check):
 
 def decide(workflow_runs, check_runs, required_paths=REQUIRED_WORKFLOW_PATHS):
     """(ready, reason) for one commit. Pure, so the self-test can drive it."""
+    ignored_suites = {run["check_suite_id"] for run in workflow_runs
+                      if run.get("path") == NOT_BLOCKING_WORKFLOW_PATH and run.get("check_suite_id") is not None}
+    workflow_runs = [run for run in workflow_runs if run.get("path") != NOT_BLOCKING_WORKFLOW_PATH]
+    check_runs = [check for check in check_runs if check.get("suite") not in ignored_suites]
     runs = latest_runs(workflow_runs)
 
     # Required workflows must match exact path, originate from `pull_request`, and conclude `success`.
@@ -326,8 +312,6 @@ def main(argv=None):
         try:
             timeline = api_items(f"repos/{repo}/issues/{number}/timeline?per_page=100",
                                  f".[] | {TIMELINE_FIELDS}")
-            changed_files = [f["filename"] for f in api_items(
-                f"repos/{repo}/pulls/{number}/files?per_page=100", ".[] | {filename}")]
         except RuntimeError as e:
             print(f"merge_on_green: PR #{number}: {e}", file=sys.stderr)
             return 1
@@ -335,8 +319,7 @@ def main(argv=None):
         if fresh_err:
             print(f"PR #{number}: skipped ({fresh_err})")
             continue
-        req_paths = required_workflow_paths(changed_files)
-        ready, reason = decide(runs, checks, required_paths=req_paths)
+        ready, reason = decide(runs, checks)
         if not ready:
             print(f"PR #{number}: waiting ({reason})")
             continue

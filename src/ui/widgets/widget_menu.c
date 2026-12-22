@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "widget_common.h"
+#include "lunivect/ui_workbench.h"
 
 #include <math.h>
 #include <string.h>
@@ -127,7 +128,7 @@ static const char *lnv_wmenu_item_label_(const LnvUi *ui, const LnvUiNode_ *n, s
     {
         LnvCommand cmd = lnv_wmenu_cmd_prop_(ui, n);
         const char *lbl = NULL;
-        if (cmd.id != 0u && lnv_uiev_command_info_(ui, cmd, &lbl, NULL, NULL) && lbl != NULL && lbl[0] != '\0') {
+        if (cmd.id != 0u && lnv_uiev_command_info_(ui, cmd, &lbl, NULL) && lbl != NULL && lbl[0] != '\0') {
             if (out_len != NULL) *out_len = strlen(lbl);
             return lbl;
         }
@@ -141,14 +142,26 @@ static const char *lnv_wmenu_item_shortcut_(const LnvUi *ui, const LnvUiNode_ *n
 {
     LnvCommand cmd = lnv_wmenu_cmd_prop_(ui, n);
     if (cmd.id != 0u) {
-        LnvShortcut sc;
-        memset(&sc, 0, sizeof(sc));
-        if (lnv_uiev_command_info_(ui, cmd, NULL, &sc, NULL) && sc.key != 0u) {
-            size_t slen = 0u;
-            if (lnv_ui_shortcut_text(ui, sc, st->shortcut_buf, sizeof(st->shortcut_buf), &slen) == LNV_OK &&
-                slen > 0u) {
-                if (out_len != NULL) *out_len = slen;
-                return st->shortcut_buf;
+        LnvCommandInfo ci = lnv_command_info_default();
+        if (lnv_ui_command_get_info(ui, cmd, &ci) == LNV_OK && ci.name != NULL) {
+            LnvKeyChord eff[1];
+            uint32_t cnt = 0u;
+            LnvKeybindingOrigin orig = LNV_KEYBINDING_DEFAULT;
+            memset(eff, 0, sizeof(eff));
+            if (lnv_ui_keymap_get_effective(ui, ci.name, ci.scope, eff, 1u, &cnt, &orig) == LNV_OK) {
+                if (cnt > 0u && eff[0].first.key != LNV_KEY_UNKNOWN) {
+                    size_t slen = 0u;
+                    if (lnv_ui_keymap_format_chord(ui, eff[0], st->shortcut_buf,
+                                                   sizeof(st->shortcut_buf), &slen) == LNV_OK &&
+                        slen > 0u) {
+                        if (out_len != NULL) *out_len = slen;
+                        return st->shortcut_buf;
+                    }
+                } else {
+                    st->shortcut_buf[0] = '\0';
+                    if (out_len != NULL) *out_len = 0u;
+                    return "";
+                }
             }
         }
     }
@@ -368,9 +381,12 @@ static LnvMeasureResult lnv_wmenu_measure_(const LnvWidgetSelf *self, LnvConstra
             size_t llen = 0u, ilen = 0u, slen = 0u;
             const char *lbl = lnv_wmenu_item_label_(ui, cn, &llen);
             const char *sc = ist != NULL ? lnv_wmenu_item_shortcut_(ui, cn, ist, &slen) : "";
-            (void)lnv_wmenu_str_prop_(ui, cn, LNV_PROP_ICON_NAME, &ilen);
+            const char *iname = lnv_wmenu_str_prop_(ui, cn, LNV_PROP_ICON_NAME, &ilen);
             if (ilen > 0u || lnv_wmenu_bool_prop_(ui, cn, LNV_PROP_CHECKABLE, false)) {
                 max_icon = LNV_WMENU_ICON_COL_W;
+            }
+            if (ilen > 0u) {
+                lnv_ui_icon_mark_needed_(ui, iname);
             }
             if (lnv_wmenu_submenu_prop_(ui, cn).id != 0u) {
                 any_sub = true;
@@ -581,6 +597,10 @@ static LnvMeasureResult lnv_wmi_measure_(const LnvWidgetSelf *self, LnvConstrain
     res.baseline = 0.0f;
     if (n == NULL) return res;
 
+    lnv_ui_icon_mark_needed_(ui, "check");
+    lnv_ui_icon_mark_needed_(ui, "chevron-left");
+    lnv_ui_icon_mark_needed_(ui, "chevron-right");
+
     lbl = lnv_wmenu_item_label_(ui, n, &llen);
     memset(&tp, 0, sizeof(tp));
     tp.text = lbl;
@@ -657,9 +677,9 @@ static void lnv_wmi_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         float iy = cr.y + (cr.h - 14.0f) * 0.5f;
         LnvRect ibox = lnv_rect(ix + (icon_w - 14.0f) * 0.5f, iy, 14.0f, 14.0f);
         if (is_checkable && is_checked) {
-            lnv_w_draw_icon_(canvas, "check", ibox, fg);
+            lnv_ui_icon_draw_(ui, canvas, "check", ibox, fg);
         } else if (ilen > 0u) {
-            lnv_w_draw_icon_(canvas, icon_name, ibox, fg);
+            lnv_ui_icon_draw_(ui, canvas, icon_name, ibox, fg);
         }
     }
 
@@ -692,7 +712,7 @@ static void lnv_wmi_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     if (has_sub) {
         float ax = is_rtl ? (cr.x + 1.0f) : (cr.x + cr.w - LNV_WMENU_ARROW_COL_W + 1.0f);
         float ay = cr.y + (cr.h - 12.0f) * 0.5f;
-        lnv_w_draw_icon_(canvas, is_rtl ? "chevron-left" : "chevron-right", lnv_rect(ax, ay, 12.0f, 12.0f), muted);
+        lnv_ui_icon_draw_(ui, canvas, is_rtl ? "chevron-left" : "chevron-right", lnv_rect(ax, ay, 12.0f, 12.0f), muted);
     }
 
     if ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u) {
@@ -1007,4 +1027,13 @@ void lnv_menu_close(LnvUi *ui, LnvNode menu)
     if (lnv_uipop_is_open_(ui, menu)) {
         lnv_ui_close_popup(ui, menu);
     }
+}
+
+const char *lnv_wmenu_item_displayed_shortcut_(const LnvUi *ui, LnvNode item)
+{
+    const LnvUiNode_ *n = (ui != NULL) ? lnv_ui_get_node_(ui, item) : NULL;
+    const LnvUiMenuItemState_ *st;
+    if (n == NULL || !lnv_wmenu_is_item_(ui, n) || n->widget_state == NULL) return "";
+    st = (const LnvUiMenuItemState_ *)n->widget_state;
+    return st->shortcut_buf;
 }

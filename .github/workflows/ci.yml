@@ -105,6 +105,7 @@ jobs:
         run: |
           $extra = @()
           if ($env:LNV_CLANG_CL) { $extra = @("-DCMAKE_C_COMPILER=$env:LNV_CLANG_CL", "-DCMAKE_CXX_COMPILER=$env:LNV_CLANG_CL") }
+          if ('${{ matrix.preset }}' -eq 'win-msvc-asan') { $extra += "-DLNV_ENABLE_EXT=ON" }
           if ('${{ matrix.preset }}' -eq 'win-msvc-release') { $extra += @("-DLNV_ENABLE_EXT=ON", "-DCMAKE_SHARED_LINKER_FLAGS=/MAP:lunivect.map") }
           cmake --preset ${{ matrix.preset }} -DLNV_WARNINGS_AS_ERRORS=ON @extra
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -283,7 +284,11 @@ jobs:
           # Displays for the platform conformance tests: Xvfb (X11) and weston's headless backend (Wayland).
           # Fontconfig + DejaVu fonts for Text module system font discovery on Linux (T2-TEXT-01, ADR-0005).
           # Lua 5.4 for verifying Layout v1 positive corpus is valid Lua syntax (T3-LAY-01, RFC-0015 §9).
-          sudo apt-get install -y -qq xvfb weston dbus libfontconfig-dev fonts-dejavu-core lua5.4
+          sudo apt-get install -y -qq xvfb weston dbus libfontconfig-dev fonts-dejavu-core lua5.4 locales
+          # Number parsing and printing must not follow the C locale: tests switch to one with decimal commas and
+          # skip themselves where none is installed.
+          sudo locale-gen de_DE.UTF-8
+          locale -a | grep -qix 'de_DE\.utf-\?8'
       - name: Relax ASLR entropy for TSan/ASan on recent kernels
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Configure
@@ -291,8 +296,8 @@ jobs:
           EXTRA=""
           if [ "${{ matrix.preset }}" = "linux-gcc-release" ]; then
             EXTRA="-DLNV_ENABLE_EXT=ON -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-Map=lunivect.map"
-          elif [ "${{ matrix.preset }}" = "linux-clang-asan" ]; then
-            EXTRA="-DLNV_ENABLE_EXT=ON"
+          elif [ "${{ matrix.preset }}" != "linux-clang-debug" ]; then
+            EXTRA="-DLNV_ENABLE_EXT=ON"   # linux-clang-debug covers the default, without extensions
           fi
           cmake --preset ${{ matrix.preset }} -DLNV_WARNINGS_AS_ERRORS=ON $EXTRA
       - name: Build
@@ -405,84 +410,7 @@ jobs:
           path: build/${{ matrix.preset }}/golden-out/
           if-no-files-found: ignore
 
-  # macOS build, tests, and Metal probe (T2-MTL-01; DECISIONS.md 2026-12-04: runs on every PR).
-  macos:
-    name: macOS macos-clang-debug
-    permissions:
-      contents: read
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install tools
-        run: |
-          if ! command -v ninja >/dev/null 2>&1; then
-            brew install ninja
-          fi
-          sw_vers
-          uname -m
-          xcodebuild -version
-          clang --version
-          ninja --version
-      - name: Configure
-        run: cmake --preset macos-clang-debug -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_EXT=ON -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-map,lunivect.map"
-      - name: Build
-        run: cmake --build --preset macos-clang-debug
-      - name: Probe Metal capabilities
-        env:
-          MTL_DEBUG_LAYER: "1"
-        run: ./build/macos-clang-debug/tests/lnv_metal_probe
-      - name: Probe Metal texture sampling with MTL_SHADER_VALIDATION=1 (KI-039)
-        env:
-          MTL_DEBUG_LAYER: "1"
-          MTL_SHADER_VALIDATION: "1"
-        run: ./build/macos-clang-debug/tests/lnv_metal_probe
-      - name: Test
-        env:
-          MTL_DEBUG_LAYER: "1"
-          # MTL_SHADER_VALIDATION=1 is omitted on Apple Paravirtual device (KNOWN_ISSUES.md KI-039).
-          # Metal GPU timestamps are not implemented in T2-MTL-01 (KNOWN_ISSUES.md KI-038).
-          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
-          LNV_GOLDEN_KEEP: "1"
-        run: ctest --preset macos-clang-debug --output-on-failure -LE conformance
-      - name: Platform and App conformance (macOS)
-        env:
-          MTL_DEBUG_LAYER: "1"
-          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
-        run: ctest --preset macos-clang-debug --output-on-failure -L conformance
-      - name: Metal swapchain feedback verbose log (RFC-0033 / T5-OPUS-M)
-        env:
-          MTL_DEBUG_LAYER: "1"
-          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
-        run: ctest --preset macos-clang-debug -R '^gpu\.metal$' -V
-      - name: Verify Media, Game2D & Render3D zero-link on macOS (ADR-0015 §4, ADR-0008 §5, RFC-0020, RFC-0024; OFF + ON counter-proof)
-        run: |
-          python3 tools/checks/check_media_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
-          python3 tools/checks/check_game2d_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
-          python3 tools/checks/check_render3d_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
-          python3 tools/checks/check_scene3d_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
-          python3 tools/checks/check_model_import_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
-          python3 tools/checks/check_ext_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
-          cmake -S . -B build/macos-media-off -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF -DLNV_ENABLE_EXT=OFF -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-map,lunivect.map"
-          cmake --build build/macos-media-off --target lunivect
-          python3 tools/checks/check_media_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
-          python3 tools/checks/check_game2d_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
-          python3 tools/checks/check_render3d_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
-          python3 tools/checks/check_scene3d_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
-          python3 tools/checks/check_model_import_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
-          python3 tools/checks/check_ext_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
-      - name: Out-of-tree installed SDK smoke (static + shared, ADR-0018 / KI-024)
-        run: python3 tools/checks/check_install_smoke.py --build-dir build/macos-clang-debug --require-shared
-      - name: Upload Golden images
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: golden-macos-clang-debug
-          path: build/macos-clang-debug/golden-out/
-          retention-days: 7
-          if-no-files-found: ignore
-
+  # macOS runs in macos.yml, weekly and on demand: runners are too scarce to wait for on every pull request.
   android:
     name: Android arm64 cross-build (NDK r30)
     permissions:
@@ -546,7 +474,7 @@ jobs:
           SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
           i=0
-          for t in utf8 path path_ops lnvpak image_png image_jpeg clipboard_bmp locale_tag single_instance_ipc r2d_path font text_layout android_fonts_xml text_field text_area code_editor dock_layout layout_syntax layout_bind layout_sema_inc layout_binary lnvl_lsp media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4 media_video_container media_subtitle rhythm_chart osu_parser gltf obj; do
+          for t in utf8 path path_ops lnvpak settings_json image_png image_jpeg clipboard_bmp locale_tag single_instance_ipc r2d_path cube_lut font text_layout android_fonts_xml text_field text_area code_editor dock_layout keymap_json layout_syntax layout_bind layout_sema_inc layout_binary lnvl_lsp media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4 media_video_container media_subtitle rhythm_chart osu_parser gltf obj; do
             i=$((i + 1))
             [ $(( (i - 1) % SHARD_TOTAL )) -eq "$SHARD_INDEX" ] || continue
             echo "::group::fuzz $t (shard $((SHARD_INDEX + 1))/$SHARD_TOTAL)"

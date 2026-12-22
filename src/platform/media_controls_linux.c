@@ -256,118 +256,167 @@ static int64_t lnv_mpris_extrapolated_pos_us_(const LnvMprisRec_ *rec)
     return pos_ns / 1000ll;
 }
 
-static void lnv_mpris_append_dict_basic_(const LnvDBusApi_ *api, LnvDBusMessageIter_ *dict,
+/* Checked D-Bus message iterator builder (52-platform-new #5): any OOM/failure sets ok=false,
+ * skips further opens/appends, and abandons already-opened containers instead of closing them. */
+typedef struct LnvMprisIter_ {
+    const LnvDBusApi_ *api;
+    bool ok;
+} LnvMprisIter_;
+
+static void lnv_mi_init_(LnvMprisIter_ *b, const LnvDBusApi_ *api)
+{
+    b->api = api;
+    b->ok = true;
+}
+
+static bool lnv_mi_open_(LnvMprisIter_ *b, LnvDBusMessageIter_ *parent,
+                         int type, const char *sig, LnvDBusMessageIter_ *sub)
+{
+    memset(sub, 0, sizeof(*sub));
+    if (!b->ok) return false;
+    if (!b->api->msg_iter_open_container(parent, type, sig, sub)) {
+        b->ok = false;
+        return false;
+    }
+    return true;
+}
+
+static void lnv_mi_basic_(LnvMprisIter_ *b, LnvDBusMessageIter_ *it, int type, const void *val)
+{
+    if (!b->ok) return;
+    if (!b->api->msg_iter_append_basic(it, type, val)) b->ok = false;
+}
+
+static void lnv_mi_close_(LnvMprisIter_ *b, LnvDBusMessageIter_ *parent,
+                          LnvDBusMessageIter_ *sub, bool opened)
+{
+    if (!opened) return;
+    if (b->ok) {
+        if (!b->api->msg_iter_close_container(parent, sub)) b->ok = false;
+    } else if (b->api->msg_iter_abandon_container_if_open != NULL) {
+        b->api->msg_iter_abandon_container_if_open(parent, sub);
+    }
+}
+
+static void lnv_mpris_append_dict_basic_(LnvMprisIter_ *b, LnvDBusMessageIter_ *dict,
                                          const char *key, int dbus_type, const char *sig,
                                          const void *val)
 {
     LnvDBusMessageIter_ entry, var;
-    (void)api->msg_iter_open_container(dict, LNV_DBUS_TYPE_DICT_ENTRY_, NULL, &entry);
-    (void)api->msg_iter_append_basic(&entry, LNV_DBUS_TYPE_STRING_, &key);
-    (void)api->msg_iter_open_container(&entry, LNV_DBUS_TYPE_VARIANT_, sig, &var);
-    (void)api->msg_iter_append_basic(&var, dbus_type, val);
-    (void)api->msg_iter_close_container(&entry, &var);
-    (void)api->msg_iter_close_container(dict, &entry);
+    bool oe = lnv_mi_open_(b, dict, LNV_DBUS_TYPE_DICT_ENTRY_, NULL, &entry);
+    lnv_mi_basic_(b, &entry, LNV_DBUS_TYPE_STRING_, &key);
+    {
+        bool ov = lnv_mi_open_(b, &entry, LNV_DBUS_TYPE_VARIANT_, sig, &var);
+        lnv_mi_basic_(b, &var, dbus_type, val);
+        lnv_mi_close_(b, &entry, &var, ov);
+    }
+    lnv_mi_close_(b, dict, &entry, oe);
 }
 
-static void lnv_mpris_append_dict_str_array1_(const LnvDBusApi_ *api, LnvDBusMessageIter_ *dict,
+static void lnv_mpris_append_dict_str_array1_(LnvMprisIter_ *b, LnvDBusMessageIter_ *dict,
                                               const char *key, const char *item)
 {
     LnvDBusMessageIter_ entry, var, arr;
-    (void)api->msg_iter_open_container(dict, LNV_DBUS_TYPE_DICT_ENTRY_, NULL, &entry);
-    (void)api->msg_iter_append_basic(&entry, LNV_DBUS_TYPE_STRING_, &key);
-    (void)api->msg_iter_open_container(&entry, LNV_DBUS_TYPE_VARIANT_, "as", &var);
-    (void)api->msg_iter_open_container(&var, LNV_DBUS_TYPE_ARRAY_, "s", &arr);
-    if (item != NULL && item[0] != '\0') {
-        (void)api->msg_iter_append_basic(&arr, LNV_DBUS_TYPE_STRING_, &item);
+    bool oe = lnv_mi_open_(b, dict, LNV_DBUS_TYPE_DICT_ENTRY_, NULL, &entry);
+    lnv_mi_basic_(b, &entry, LNV_DBUS_TYPE_STRING_, &key);
+    {
+        bool ov = lnv_mi_open_(b, &entry, LNV_DBUS_TYPE_VARIANT_, "as", &var);
+        bool oa = lnv_mi_open_(b, &var, LNV_DBUS_TYPE_ARRAY_, "s", &arr);
+        if (item != NULL && item[0] != '\0') {
+            lnv_mi_basic_(b, &arr, LNV_DBUS_TYPE_STRING_, &item);
+        }
+        lnv_mi_close_(b, &var, &arr, oa);
+        lnv_mi_close_(b, &entry, &var, ov);
     }
-    (void)api->msg_iter_close_container(&var, &arr);
-    (void)api->msg_iter_close_container(&entry, &var);
-    (void)api->msg_iter_close_container(dict, &entry);
+    lnv_mi_close_(b, dict, &entry, oe);
 }
 
-static void lnv_mpris_append_metadata_dict_(const LnvDBusApi_ *api, const LnvMprisRec_ *rec,
+static void lnv_mpris_append_metadata_dict_(LnvMprisIter_ *b, const LnvMprisRec_ *rec,
                                             LnvDBusMessageIter_ *dict)
 {
     const char *tp = rec->track_path[0] != '\0' ? rec->track_path : "/org/mpris/MediaPlayer2/TrackList/NoTrack";
-    lnv_mpris_append_dict_basic_(api, dict, "mpris:trackid", LNV_DBUS_TYPE_OBJECT_PATH_, "o", &tp);
+    lnv_mpris_append_dict_basic_(b, dict, "mpris:trackid", LNV_DBUS_TYPE_OBJECT_PATH_, "o", &tp);
     if (rec->dur_ns > 0) {
         int64_t len_us = rec->dur_ns / 1000ll;
-        lnv_mpris_append_dict_basic_(api, dict, "mpris:length", LNV_DBUS_TYPE_INT64_, "x", &len_us);
+        lnv_mpris_append_dict_basic_(b, dict, "mpris:length", LNV_DBUS_TYPE_INT64_, "x", &len_us);
     }
     if (rec->title[0] != '\0') {
         const char *t = rec->title;
-        lnv_mpris_append_dict_basic_(api, dict, "xesam:title", LNV_DBUS_TYPE_STRING_, "s", &t);
+        lnv_mpris_append_dict_basic_(b, dict, "xesam:title", LNV_DBUS_TYPE_STRING_, "s", &t);
     }
     if (rec->artist[0] != '\0') {
-        lnv_mpris_append_dict_str_array1_(api, dict, "xesam:artist", rec->artist);
+        lnv_mpris_append_dict_str_array1_(b, dict, "xesam:artist", rec->artist);
     }
     if (rec->album[0] != '\0') {
         const char *al = rec->album;
-        lnv_mpris_append_dict_basic_(api, dict, "xesam:album", LNV_DBUS_TYPE_STRING_, "s", &al);
+        lnv_mpris_append_dict_basic_(b, dict, "xesam:album", LNV_DBUS_TYPE_STRING_, "s", &al);
     }
     if (rec->art_url[0] != '\0') {
         const char *au = rec->art_url;
-        lnv_mpris_append_dict_basic_(api, dict, "mpris:artUrl", LNV_DBUS_TYPE_STRING_, "s", &au);
+        lnv_mpris_append_dict_basic_(b, dict, "mpris:artUrl", LNV_DBUS_TYPE_STRING_, "s", &au);
     }
 }
 
-static void lnv_mpris_append_prop_val_(const LnvDBusApi_ *api, const LnvMprisRec_ *rec,
+static void lnv_mpris_append_prop_val_(LnvMprisIter_ *b, const LnvMprisRec_ *rec,
                                        const char *iface, const char *prop,
                                        LnvDBusMessageIter_ *parent, bool *out_found)
 {
     LnvDBusMessageIter_ var;
+    bool ov;
     *out_found = true;
     if (strcmp(iface, LNV_MPRIS_IFACE_ROOT_) == 0) {
         if (strcmp(prop, "CanQuit") == 0 || strcmp(prop, "CanRaise") == 0 ||
             strcmp(prop, "HasTrackList") == 0) {
-            uint32_t b = 0u;
-            (void)api->msg_iter_open_container(parent, LNV_DBUS_TYPE_VARIANT_, "b", &var);
-            (void)api->msg_iter_append_basic(&var, LNV_DBUS_TYPE_BOOLEAN_, &b);
-            (void)api->msg_iter_close_container(parent, &var);
+            uint32_t bv = 0u;
+            ov = lnv_mi_open_(b, parent, LNV_DBUS_TYPE_VARIANT_, "b", &var);
+            lnv_mi_basic_(b, &var, LNV_DBUS_TYPE_BOOLEAN_, &bv);
+            lnv_mi_close_(b, parent, &var, ov);
             return;
         }
         if (strcmp(prop, "Identity") == 0) {
             const char *s = rec->display_name[0] != '\0' ? rec->display_name : rec->app_id;
-            (void)api->msg_iter_open_container(parent, LNV_DBUS_TYPE_VARIANT_, "s", &var);
-            (void)api->msg_iter_append_basic(&var, LNV_DBUS_TYPE_STRING_, &s);
-            (void)api->msg_iter_close_container(parent, &var);
+            ov = lnv_mi_open_(b, parent, LNV_DBUS_TYPE_VARIANT_, "s", &var);
+            lnv_mi_basic_(b, &var, LNV_DBUS_TYPE_STRING_, &s);
+            lnv_mi_close_(b, parent, &var, ov);
             return;
         }
         if (strcmp(prop, "DesktopEntry") == 0) {
             const char *s = rec->app_id;
-            (void)api->msg_iter_open_container(parent, LNV_DBUS_TYPE_VARIANT_, "s", &var);
-            (void)api->msg_iter_append_basic(&var, LNV_DBUS_TYPE_STRING_, &s);
-            (void)api->msg_iter_close_container(parent, &var);
+            ov = lnv_mi_open_(b, parent, LNV_DBUS_TYPE_VARIANT_, "s", &var);
+            lnv_mi_basic_(b, &var, LNV_DBUS_TYPE_STRING_, &s);
+            lnv_mi_close_(b, parent, &var, ov);
             return;
         }
         if (strcmp(prop, "SupportedUriSchemes") == 0 || strcmp(prop, "SupportedMimeTypes") == 0) {
             LnvDBusMessageIter_ arr;
-            (void)api->msg_iter_open_container(parent, LNV_DBUS_TYPE_VARIANT_, "as", &var);
-            (void)api->msg_iter_open_container(&var, LNV_DBUS_TYPE_ARRAY_, "s", &arr);
-            (void)api->msg_iter_close_container(&var, &arr);
-            (void)api->msg_iter_close_container(parent, &var);
+            ov = lnv_mi_open_(b, parent, LNV_DBUS_TYPE_VARIANT_, "as", &var);
+            {
+                bool oa = lnv_mi_open_(b, &var, LNV_DBUS_TYPE_ARRAY_, "s", &arr);
+                lnv_mi_close_(b, &var, &arr, oa);
+            }
+            lnv_mi_close_(b, parent, &var, ov);
             return;
         }
     } else if (strcmp(iface, LNV_MPRIS_IFACE_PLAYER_) == 0) {
         if (strcmp(prop, "PlaybackStatus") == 0) {
             const char *s = lnv_mpris_status_str_(rec->state);
-            (void)api->msg_iter_open_container(parent, LNV_DBUS_TYPE_VARIANT_, "s", &var);
-            (void)api->msg_iter_append_basic(&var, LNV_DBUS_TYPE_STRING_, &s);
-            (void)api->msg_iter_close_container(parent, &var);
+            ov = lnv_mi_open_(b, parent, LNV_DBUS_TYPE_VARIANT_, "s", &var);
+            lnv_mi_basic_(b, &var, LNV_DBUS_TYPE_STRING_, &s);
+            lnv_mi_close_(b, parent, &var, ov);
             return;
         }
         if (strcmp(prop, "LoopStatus") == 0) {
             const char *s = lnv_mpris_loop_str_(rec->repeat);
-            (void)api->msg_iter_open_container(parent, LNV_DBUS_TYPE_VARIANT_, "s", &var);
-            (void)api->msg_iter_append_basic(&var, LNV_DBUS_TYPE_STRING_, &s);
-            (void)api->msg_iter_close_container(parent, &var);
+            ov = lnv_mi_open_(b, parent, LNV_DBUS_TYPE_VARIANT_, "s", &var);
+            lnv_mi_basic_(b, &var, LNV_DBUS_TYPE_STRING_, &s);
+            lnv_mi_close_(b, parent, &var, ov);
             return;
         }
         if (strcmp(prop, "Shuffle") == 0) {
-            uint32_t b = rec->shuffle ? 1u : 0u;
-            (void)api->msg_iter_open_container(parent, LNV_DBUS_TYPE_VARIANT_, "b", &var);
-            (void)api->msg_iter_append_basic(&var, LNV_DBUS_TYPE_BOOLEAN_, &b);
-            (void)api->msg_iter_close_container(parent, &var);
+            uint32_t bv = rec->shuffle ? 1u : 0u;
+            ov = lnv_mi_open_(b, parent, LNV_DBUS_TYPE_VARIANT_, "b", &var);
+            lnv_mi_basic_(b, &var, LNV_DBUS_TYPE_BOOLEAN_, &bv);
+            lnv_mi_close_(b, parent, &var, ov);
             return;
         }
         if (strcmp(prop, "Rate") == 0 || strcmp(prop, "Volume") == 0 ||
@@ -376,39 +425,41 @@ static void lnv_mpris_append_prop_val_(const LnvDBusApi_ *api, const LnvMprisRec
             if (strcmp(prop, "Rate") == 0) d = rec->rate > 0.0 ? rec->rate : 1.0;
             else if (strcmp(prop, "MinimumRate") == 0) d = (rec->caps & LNV_MEDIA_CAP_SET_RATE) ? LNV_MPRIS_MIN_RATE_ : 1.0;
             else if (strcmp(prop, "MaximumRate") == 0) d = (rec->caps & LNV_MEDIA_CAP_SET_RATE) ? LNV_MPRIS_MAX_RATE_ : 1.0;
-            (void)api->msg_iter_open_container(parent, LNV_DBUS_TYPE_VARIANT_, "d", &var);
-            (void)api->msg_iter_append_basic(&var, LNV_DBUS_TYPE_DOUBLE_, &d);
-            (void)api->msg_iter_close_container(parent, &var);
+            ov = lnv_mi_open_(b, parent, LNV_DBUS_TYPE_VARIANT_, "d", &var);
+            lnv_mi_basic_(b, &var, LNV_DBUS_TYPE_DOUBLE_, &d);
+            lnv_mi_close_(b, parent, &var, ov);
             return;
         }
         if (strcmp(prop, "Position") == 0) {
             int64_t pos_us = lnv_mpris_extrapolated_pos_us_(rec);
-            (void)api->msg_iter_open_container(parent, LNV_DBUS_TYPE_VARIANT_, "x", &var);
-            (void)api->msg_iter_append_basic(&var, LNV_DBUS_TYPE_INT64_, &pos_us);
-            (void)api->msg_iter_close_container(parent, &var);
+            ov = lnv_mi_open_(b, parent, LNV_DBUS_TYPE_VARIANT_, "x", &var);
+            lnv_mi_basic_(b, &var, LNV_DBUS_TYPE_INT64_, &pos_us);
+            lnv_mi_close_(b, parent, &var, ov);
             return;
         }
         if (strcmp(prop, "Metadata") == 0) {
             LnvDBusMessageIter_ dict;
-            (void)api->msg_iter_open_container(parent, LNV_DBUS_TYPE_VARIANT_, "a{sv}", &var);
-            (void)api->msg_iter_open_container(&var, LNV_DBUS_TYPE_ARRAY_, "{sv}", &dict);
-            lnv_mpris_append_metadata_dict_(api, rec, &dict);
-            (void)api->msg_iter_close_container(&var, &dict);
-            (void)api->msg_iter_close_container(parent, &var);
+            ov = lnv_mi_open_(b, parent, LNV_DBUS_TYPE_VARIANT_, "a{sv}", &var);
+            {
+                bool od = lnv_mi_open_(b, &var, LNV_DBUS_TYPE_ARRAY_, "{sv}", &dict);
+                lnv_mpris_append_metadata_dict_(b, rec, &dict);
+                lnv_mi_close_(b, &var, &dict, od);
+            }
+            lnv_mi_close_(b, parent, &var, ov);
             return;
         }
         if (strcmp(prop, "CanGoNext") == 0 || strcmp(prop, "CanGoPrevious") == 0 ||
             strcmp(prop, "CanPlay") == 0 || strcmp(prop, "CanPause") == 0 ||
             strcmp(prop, "CanSeek") == 0 || strcmp(prop, "CanControl") == 0) {
-            uint32_t b = 1u;
-            if (strcmp(prop, "CanGoNext") == 0) b = (rec->caps & LNV_MEDIA_CAP_NEXT) ? 1u : 0u;
-            else if (strcmp(prop, "CanGoPrevious") == 0) b = (rec->caps & LNV_MEDIA_CAP_PREVIOUS) ? 1u : 0u;
-            else if (strcmp(prop, "CanPlay") == 0) b = (rec->caps & LNV_MEDIA_CAP_PLAY) ? 1u : 0u;
-            else if (strcmp(prop, "CanPause") == 0) b = (rec->caps & LNV_MEDIA_CAP_PAUSE) ? 1u : 0u;
-            else if (strcmp(prop, "CanSeek") == 0) b = (rec->caps & LNV_MEDIA_CAP_SEEK) ? 1u : 0u;
-            (void)api->msg_iter_open_container(parent, LNV_DBUS_TYPE_VARIANT_, "b", &var);
-            (void)api->msg_iter_append_basic(&var, LNV_DBUS_TYPE_BOOLEAN_, &b);
-            (void)api->msg_iter_close_container(parent, &var);
+            uint32_t bv = 1u;
+            if (strcmp(prop, "CanGoNext") == 0) bv = (rec->caps & LNV_MEDIA_CAP_NEXT) ? 1u : 0u;
+            else if (strcmp(prop, "CanGoPrevious") == 0) bv = (rec->caps & LNV_MEDIA_CAP_PREVIOUS) ? 1u : 0u;
+            else if (strcmp(prop, "CanPlay") == 0) bv = (rec->caps & LNV_MEDIA_CAP_PLAY) ? 1u : 0u;
+            else if (strcmp(prop, "CanPause") == 0) bv = (rec->caps & LNV_MEDIA_CAP_PAUSE) ? 1u : 0u;
+            else if (strcmp(prop, "CanSeek") == 0) bv = (rec->caps & LNV_MEDIA_CAP_SEEK) ? 1u : 0u;
+            ov = lnv_mi_open_(b, parent, LNV_DBUS_TYPE_VARIANT_, "b", &var);
+            lnv_mi_basic_(b, &var, LNV_DBUS_TYPE_BOOLEAN_, &bv);
+            lnv_mi_close_(b, parent, &var, ov);
             return;
         }
     }
@@ -422,27 +473,33 @@ static void lnv_mpris_emit_props_changed_(LnvLinuxDBus_ *bus, const LnvMprisRec_
     LnvDBusConnection_ *conn = lnv_linux_dbus_conn_(bus);
     LnvDBusMessage_ *sig;
     LnvDBusMessageIter_ it, dict, inv;
+    LnvMprisIter_ b;
+    bool od, oi;
     const char *iface = LNV_MPRIS_IFACE_PLAYER_;
     uint32_t i;
 
     if (conn == NULL || !rec->registered) return;
     sig = api->msg_new_signal(LNV_MPRIS_PATH_, LNV_MPRIS_IFACE_PROPS_, "PropertiesChanged");
     if (sig == NULL) return;
+    lnv_mi_init_(&b, api);
+    memset(&it, 0, sizeof(it));
     api->msg_iter_init_append(sig, &it);
-    (void)api->msg_iter_append_basic(&it, LNV_DBUS_TYPE_STRING_, &iface);
-    (void)api->msg_iter_open_container(&it, LNV_DBUS_TYPE_ARRAY_, "{sv}", &dict);
-    for (i = 0u; i < count; ++i) {
+    lnv_mi_basic_(&b, &it, LNV_DBUS_TYPE_STRING_, &iface);
+    od = lnv_mi_open_(&b, &it, LNV_DBUS_TYPE_ARRAY_, "{sv}", &dict);
+    for (i = 0u; i < count && b.ok; ++i) {
         LnvDBusMessageIter_ entry;
         bool found = false;
-        (void)api->msg_iter_open_container(&dict, LNV_DBUS_TYPE_DICT_ENTRY_, NULL, &entry);
-        (void)api->msg_iter_append_basic(&entry, LNV_DBUS_TYPE_STRING_, &props[i]);
-        lnv_mpris_append_prop_val_(api, rec, iface, props[i], &entry, &found);
-        (void)api->msg_iter_close_container(&dict, &entry);
+        bool oe = lnv_mi_open_(&b, &dict, LNV_DBUS_TYPE_DICT_ENTRY_, NULL, &entry);
+        lnv_mi_basic_(&b, &entry, LNV_DBUS_TYPE_STRING_, &props[i]);
+        lnv_mpris_append_prop_val_(&b, rec, iface, props[i], &entry, &found);
+        lnv_mi_close_(&b, &dict, &entry, oe);
     }
-    (void)api->msg_iter_close_container(&it, &dict);
-    (void)api->msg_iter_open_container(&it, LNV_DBUS_TYPE_ARRAY_, "s", &inv);
-    (void)api->msg_iter_close_container(&it, &inv);
-    (void)api->conn_send(conn, sig, NULL);
+    lnv_mi_close_(&b, &it, &dict, od);
+    oi = lnv_mi_open_(&b, &it, LNV_DBUS_TYPE_ARRAY_, "s", &inv);
+    lnv_mi_close_(&b, &it, &inv, oi);
+    if (b.ok) {
+        (void)api->conn_send(conn, sig, NULL);
+    }
     api->msg_unref(sig);
 }
 
@@ -552,12 +609,22 @@ static void lnv_mpris_on_message_(LnvLinuxDBus_ *bus, void *ctx, LnvDBusMessage_
         api->msg_iter_get_basic(&it, &prop);
         rep = api->msg_new_method_return(msg);
         if (rep == NULL) return;
-        api->msg_iter_init_append(rep, &rit);
-        lnv_mpris_append_prop_val_(api, rec, iface, prop, &rit, &found);
-        if (!found) {
-            api->msg_unref(rep);
-            lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.UnknownProperty", "unknown property");
-            return;
+        {
+            LnvMprisIter_ b;
+            lnv_mi_init_(&b, api);
+            memset(&rit, 0, sizeof(rit));
+            api->msg_iter_init_append(rep, &rit);
+            lnv_mpris_append_prop_val_(&b, rec, iface, prop, &rit, &found);
+            if (!found) {
+                api->msg_unref(rep);
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.UnknownProperty", "unknown property");
+                return;
+            }
+            if (!b.ok) {
+                api->msg_unref(rep);
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.NoMemory", "out of memory");
+                return;
+            }
         }
         (void)api->conn_send(conn, rep, NULL);
         api->msg_unref(rep);
@@ -567,6 +634,8 @@ static void lnv_mpris_on_message_(LnvLinuxDBus_ *bus, void *ctx, LnvDBusMessage_
         LnvDBusMessageIter_ it, rit, dict;
         const char *iface = NULL;
         LnvDBusMessage_ *rep;
+        LnvMprisIter_ b;
+        bool od;
         if (!api->msg_iter_init(msg, &it) || api->msg_iter_get_arg_type(&it) != LNV_DBUS_TYPE_STRING_) {
             lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.InvalidArgs", "expected interface");
             return;
@@ -574,21 +643,23 @@ static void lnv_mpris_on_message_(LnvLinuxDBus_ *bus, void *ctx, LnvDBusMessage_
         api->msg_iter_get_basic(&it, &iface);
         rep = api->msg_new_method_return(msg);
         if (rep == NULL) return;
+        lnv_mi_init_(&b, api);
+        memset(&rit, 0, sizeof(rit));
         api->msg_iter_init_append(rep, &rit);
-        (void)api->msg_iter_open_container(&rit, LNV_DBUS_TYPE_ARRAY_, "{sv}", &dict);
+        od = lnv_mi_open_(&b, &rit, LNV_DBUS_TYPE_ARRAY_, "{sv}", &dict);
         if (strcmp(iface, LNV_MPRIS_IFACE_ROOT_) == 0) {
             static const char *const k_root[] = {
                 "CanQuit", "CanRaise", "HasTrackList", "Identity", "DesktopEntry",
                 "SupportedUriSchemes", "SupportedMimeTypes"
             };
             size_t i;
-            for (i = 0u; i < sizeof(k_root) / sizeof(k_root[0]); ++i) {
+            for (i = 0u; i < sizeof(k_root) / sizeof(k_root[0]) && b.ok; ++i) {
                 LnvDBusMessageIter_ entry;
                 bool found = false;
-                (void)api->msg_iter_open_container(&dict, LNV_DBUS_TYPE_DICT_ENTRY_, NULL, &entry);
-                (void)api->msg_iter_append_basic(&entry, LNV_DBUS_TYPE_STRING_, &k_root[i]);
-                lnv_mpris_append_prop_val_(api, rec, iface, k_root[i], &entry, &found);
-                (void)api->msg_iter_close_container(&dict, &entry);
+                bool oe = lnv_mi_open_(&b, &dict, LNV_DBUS_TYPE_DICT_ENTRY_, NULL, &entry);
+                lnv_mi_basic_(&b, &entry, LNV_DBUS_TYPE_STRING_, &k_root[i]);
+                lnv_mpris_append_prop_val_(&b, rec, iface, k_root[i], &entry, &found);
+                lnv_mi_close_(&b, &dict, &entry, oe);
             }
         } else if (strcmp(iface, LNV_MPRIS_IFACE_PLAYER_) == 0) {
             static const char *const k_player[] = {
@@ -597,16 +668,21 @@ static void lnv_mpris_on_message_(LnvLinuxDBus_ *bus, void *ctx, LnvDBusMessage_
                 "CanGoNext", "CanGoPrevious", "CanPlay", "CanPause", "CanSeek", "CanControl"
             };
             size_t i;
-            for (i = 0u; i < sizeof(k_player) / sizeof(k_player[0]); ++i) {
+            for (i = 0u; i < sizeof(k_player) / sizeof(k_player[0]) && b.ok; ++i) {
                 LnvDBusMessageIter_ entry;
                 bool found = false;
-                (void)api->msg_iter_open_container(&dict, LNV_DBUS_TYPE_DICT_ENTRY_, NULL, &entry);
-                (void)api->msg_iter_append_basic(&entry, LNV_DBUS_TYPE_STRING_, &k_player[i]);
-                lnv_mpris_append_prop_val_(api, rec, iface, k_player[i], &entry, &found);
-                (void)api->msg_iter_close_container(&dict, &entry);
+                bool oe = lnv_mi_open_(&b, &dict, LNV_DBUS_TYPE_DICT_ENTRY_, NULL, &entry);
+                lnv_mi_basic_(&b, &entry, LNV_DBUS_TYPE_STRING_, &k_player[i]);
+                lnv_mpris_append_prop_val_(&b, rec, iface, k_player[i], &entry, &found);
+                lnv_mi_close_(&b, &dict, &entry, oe);
             }
         }
-        (void)api->msg_iter_close_container(&rit, &dict);
+        lnv_mi_close_(&b, &rit, &dict, od);
+        if (!b.ok) {
+            api->msg_unref(rep);
+            lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.NoMemory", "out of memory");
+            return;
+        }
         (void)api->conn_send(conn, rep, NULL);
         api->msg_unref(rep);
         return;
@@ -650,6 +726,11 @@ static void lnv_mpris_on_message_(LnvLinuxDBus_ *bus, void *ctx, LnvDBusMessage_
         }
         if (strcmp(prop, "Shuffle") == 0) {
             uint32_t bv = 0u;
+            if ((rec->caps & LNV_MEDIA_CAP_SET_SHUFFLE) == 0u) {
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.PropertyReadOnly",
+                                      "Shuffle is read-only without SET_SHUFFLE capability");
+                return;
+            }
             if (api->msg_iter_get_arg_type(&var) != LNV_DBUS_TYPE_BOOLEAN_) {
                 lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.InvalidArgs", "expected boolean");
                 return;
@@ -660,6 +741,11 @@ static void lnv_mpris_on_message_(LnvLinuxDBus_ *bus, void *ctx, LnvDBusMessage_
             lnv_mpris_enqueue_inbound_(rec, &ev);
         } else if (strcmp(prop, "LoopStatus") == 0) {
             const char *sv = NULL;
+            if ((rec->caps & LNV_MEDIA_CAP_SET_REPEAT) == 0u) {
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.PropertyReadOnly",
+                                      "LoopStatus is read-only without SET_REPEAT capability");
+                return;
+            }
             if (api->msg_iter_get_arg_type(&var) != LNV_DBUS_TYPE_STRING_) {
                 lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.InvalidArgs", "expected string");
                 return;
@@ -750,17 +836,23 @@ static void lnv_mpris_on_message_(LnvLinuxDBus_ *bus, void *ctx, LnvDBusMessage_
             LnvDBusMessageIter_ it;
             const char *tid = NULL;
             int64_t pos_us = 0;
-            if (api->msg_iter_init(msg, &it) && api->msg_iter_get_arg_type(&it) == LNV_DBUS_TYPE_OBJECT_PATH_) {
-                api->msg_iter_get_basic(&it, &tid);
-                if (api->msg_iter_next(&it) && api->msg_iter_get_arg_type(&it) == LNV_DBUS_TYPE_INT64_) {
-                    api->msg_iter_get_basic(&it, &pos_us);
-                    if (tid != NULL && strcmp(tid, LNV_MPRIS_NO_TRACK_) != 0 &&
-                        strcmp(tid, rec->track_path) == 0 && pos_us >= 0 &&
-                        (rec->dur_ns <= 0 || pos_us <= rec->dur_ns / 1000ll)) {
-                        ev.cmd = LNV_MEDIA_CMD_SEEK_TO;
-                        ev.position_ns = (pos_us > INT64_MAX / 1000ll) ? INT64_MAX : (pos_us * 1000ll);
-                    }
-                }
+            if (!api->msg_iter_init(msg, &it) || api->msg_iter_get_arg_type(&it) != LNV_DBUS_TYPE_OBJECT_PATH_) {
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.InvalidArgs",
+                                      "SetPosition expects (object path, int64)");
+                return;
+            }
+            api->msg_iter_get_basic(&it, &tid);
+            if (!api->msg_iter_next(&it) || api->msg_iter_get_arg_type(&it) != LNV_DBUS_TYPE_INT64_) {
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.InvalidArgs",
+                                      "SetPosition expects (object path, int64)");
+                return;
+            }
+            api->msg_iter_get_basic(&it, &pos_us);
+            if (tid != NULL && strcmp(tid, LNV_MPRIS_NO_TRACK_) != 0 &&
+                strcmp(tid, rec->track_path) == 0 && pos_us >= 0 &&
+                (rec->dur_ns <= 0 || pos_us <= rec->dur_ns / 1000ll)) {
+                ev.cmd = LNV_MEDIA_CMD_SEEK_TO;
+                ev.position_ns = (pos_us > INT64_MAX / 1000ll) ? INT64_MAX : (pos_us * 1000ll);
             }
         } else {
             lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.UnknownMethod", "unknown method");
@@ -1361,6 +1453,27 @@ void lnv_linux_media_controls_build_bus_name_for_test_(const char *app_id, char 
 {
     if (app_id == NULL || out_buf == NULL || out_cap == 0u) return;
     lnv_mpris_build_bus_name_(app_id, out_buf, out_cap);
+}
+
+void lnv_linux_media_controls_emit_props_for_test_(void *bus_ptr)
+{
+    LnvLinuxDBus_ *bus = (LnvLinuxDBus_ *)bus_ptr;
+    LnvMprisRec_ rec;
+    static const char *const k_props[] = {
+        "Metadata", "PlaybackStatus", "LoopStatus", "Shuffle", "Rate", "Position", "CanPlay"
+    };
+    if (bus == NULL) return;
+    memset(&rec, 0, sizeof(rec));
+    rec.registered = true;
+    rec.caps = LNV_MEDIA_CAP_PLAY | LNV_MEDIA_CAP_SET_RATE;
+    rec.rate = 1.0;
+    rec.dur_ns = 120000000000ll;
+    (void)snprintf(rec.track_path, sizeof(rec.track_path), "/org/lunivect/MediaPlayer2/Track/t1");
+    (void)snprintf(rec.title, sizeof(rec.title), "Title");
+    (void)snprintf(rec.artist, sizeof(rec.artist), "Artist");
+    (void)snprintf(rec.album, sizeof(rec.album), "Album");
+    (void)snprintf(rec.art_url, sizeof(rec.art_url), "file:///tmp/art.bmp");
+    lnv_mpris_emit_props_changed_(bus, &rec, k_props, (uint32_t)(sizeof(k_props) / sizeof(k_props[0])));
 }
 
 uint64_t lnv_linux_media_controls_dbus_tid_for_test_(LnvPlatform *p)
