@@ -13822,6 +13822,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_canvas_draw_backdrop",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_draw_backdrop(LnvCanvas *canvas, const LnvCanvasBackdrop *backdrop);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_canvas_draw_glass",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, const LnvCanvasGlass *glass);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_canvas_pop",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_pop(LnvCanvas *canvas);",
@@ -14084,6 +14096,21 @@
           "name": "LnvCanvasLayer",
           "header": "lunivect/render2d.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvCanvasBackdrop",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGlassShape",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCanvasGlass",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvPaintKind",
@@ -14366,6 +14393,12 @@
           "name": "LNV_FILTER_NOISE_COLOR",
           "header": "lunivect/render2d.h",
           "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_MAX_GLASS_SHAPES",
+          "header": "lunivect/render2d.h",
+          "value": "8u",
           "stability": "stable"
         },
         {
