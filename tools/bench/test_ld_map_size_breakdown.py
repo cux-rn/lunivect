@@ -25,7 +25,7 @@ SYNTHETIC_LD_MAP = textwrap.dedent("""\
 
     Linker script and memory map
 
-    .text           0x0000000000010000     0x1000
+    .text           0x0000000000010000      0x660
      .text.SDL_Init
                     0x0000000000010000      0x200 third_party/SDL3/libSDL3.a(SDL.c.o)
      .text.lnv_alloc 0x0000000000010200     0x100 CMakeFiles/lunivect.dir/src/core/memory.c.o
@@ -35,7 +35,7 @@ SYNTHETIC_LD_MAP = textwrap.dedent("""\
      .text.r3d_draw 0x00000000000105c0       0x60 CMakeFiles/lunivect.dir/src/render3d/render3d.c.o
      .text.crt      0x0000000000010620       0x40 /usr/lib/x86_64-linux-gnu/crti.o
 
-    .rodata         0x0000000000020000      0x300
+    .rodata         0x0000000000020000      0x1d0
      .rodata.lnv_shader_r2d_ps_spirv
                     0x0000000000020000      0x100 CMakeFiles/lunivect.dir/src/render2d/render2d_shaders_gen.c.o
      .rodata.lnv_shader_r2d_ps_glsl
@@ -85,6 +85,84 @@ class LdMapSizeBreakdownTest(unittest.TestCase):
     def test_empty_map_raises(self):
         with self.assertRaises(ValueError):
             lms.parse_ld_map_text("no memory map here\n")
+
+    def test_merged_rodata_no_double_count_and_fill_reconciles(self):
+        merged = textwrap.dedent("""\
+            Linker script and memory map
+
+            .text           0x0000000000010000       0x50
+             .text          0x0000000000010000       0x40 CMakeFiles/lunivect.dir/src/ext/model_import/mi_gltf.c.o
+             *fill*         0x0000000000010040       0x10
+
+            .rodata         0x00000000002a9000    0x1c1b8
+             *(.rodata .rodata.* .gnu.linkonce.r.*)
+             .rodata.str1.8
+                            0x00000000002a9000    0x1b9b0 CMakeFiles/lunivect.dir/src/core/base.c.o
+                                                     0xc2 (size before relaxing)
+             .rodata.str1.8
+                            0x00000000002c49b0      0x127 CMakeFiles/lunivect.dir/src/core/alloc.c.o
+             .rodata.str1.1
+                            0x00000000002c49b0       0x1d CMakeFiles/lunivect.dir/src/core/alloc.c.o
+             .rodata.cst8   0x00000000002c49b0      0x7f8 CMakeFiles/lunivect.dir/src/core/alloc.c.o
+                                                     0x10 (size before relaxing)
+             *fill*         0x00000000002c51a8       0x10
+
+            .dynstr         0x00000000002e0000       0x20
+             .dynstr        0x00000000002e0000       0x20 linker
+
+            OUTPUT(liblunivect.so elf64-x86-64)
+        """)
+        parsed = lms.parse_ld_map_text(merged, file_bytes=200000)
+        mods = parsed["modules"]
+        sec = parsed["section_totals"]
+        fill = parsed["fill_by_bucket"]
+        self.assertEqual(parsed["attribution_version"], 2)
+        self.assertEqual(sec["rdata"], 0x1c1b8)
+        self.assertEqual(mods["Merged Strings / Constants Pool"]["rdata"], 0x1b9b0 + 0x7f8)
+        self.assertEqual(mods["Lunivect::Core"]["rdata"], 0)
+        self.assertEqual(fill["rdata"], 0x10)
+        self.assertEqual(mods["Lunivect::ModelImport"]["text"], 0x40)
+        self.assertEqual(fill["text"], 0x10)
+        self.assertEqual(sec["other"], 0x20)
+        self.assertEqual(sum(m["rdata"] for m in mods.values()) + fill["rdata"], sec["rdata"])
+        md = lms.render_summary_markdown("Test", [("min", parsed)], commit="abc", date_str="2026-12-22")
+        self.assertIn("`other`", md)
+        self.assertIn("Fill", md)
+
+    def test_header_mismatch_raises(self):
+        bad = textwrap.dedent("""\
+            Linker script and memory map
+
+            .text           0x0000000000010000      0x100
+             .text          0x0000000000010000       0x40 CMakeFiles/lunivect.dir/src/core/base.c.o
+
+            OUTPUT(liblunivect.so elf64-x86-64)
+        """)
+        with self.assertRaises(ValueError):
+            lms.parse_ld_map_text(bad)
+
+    def test_nm_shader_symbols_reattributed_from_plain_rodata(self):
+        plain_rodata = textwrap.dedent("""\
+            Linker script and memory map
+
+            .rodata         0x0000000000020000      0x200
+             .rodata        0x0000000000020000      0x100 CMakeFiles/lunivect.dir/src/render2d/render2d.c.o
+             .rodata        0x0000000000020100      0x100 CMakeFiles/lunivect.dir/src/render3d/r3d_shaders.c.o
+
+            OUTPUT(liblunivect.so elf64-x86-64)
+        """)
+        nm_out = (
+            "0000000000020020 0000000000000080 r lnv_shader_r2d_ps_spirv\n"
+            "0000000000020110 0000000000000040 r lnv_shader_r3d_vs_glsl\n"
+        )
+        syms = lms.parse_nm_shader_symbols(nm_out)
+        parsed = lms.parse_ld_map_text(plain_rodata, shader_syms=syms)
+        mods = parsed["modules"]
+        self.assertEqual(mods["Built-in Shaders"]["rdata"], 0xC0)
+        self.assertEqual(mods["Lunivect::Render2D (excl. shaders)"]["rdata"], 0x80)
+        self.assertEqual(mods["Lunivect::Render3D"]["rdata"], 0xC0)
+        self.assertEqual(parsed["shader_rdata_by_format"], {"spirv": 0x80, "glsl": 0x40})
+        self.assertEqual(sum(m["rdata"] for m in mods.values()), parsed["section_totals"]["rdata"])
 
     def test_cli_summary_shows_stripped_column(self):
         with tempfile.TemporaryDirectory() as td:

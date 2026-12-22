@@ -64,9 +64,17 @@ def _fmt_delta_kib(cur: int, base: int) -> str:
     return f"{delta / 1024.0:+.1f} KiB"
 
 
+def _attribution_sig(d: Dict[str, object]) -> Tuple[object, object]:
+    u = _unwrap(d)
+    src = u.get("source") if u.get("source") is not None else d.get("source")
+    ver = u.get("attribution_version") if u.get("attribution_version") is not None else d.get("attribution_version")
+    return (src, ver)
+
+
 def compute_diff(
     baseline: Dict[str, Dict[str, object]],
     current: Dict[str, Dict[str, object]],
+    skipped: Optional[List[str]] = None,
 ) -> Dict[str, object]:
     configs: Dict[str, object] = {}
     for label, cur_d in current.items():
@@ -82,17 +90,31 @@ def compute_diff(
         bmods = _modules(base_d)
         cmods = _modules(cur_d)
 
+        base_sig = _attribution_sig(base_d)
+        cur_sig = _attribution_sig(cur_d)
+        compatible = (base_sig == cur_sig)
+        attr_note = None
+        if not compatible:
+            attr_note = (
+                f"Module delta skipped: attribution changed "
+                f"(baseline source={base_sig[0]!r} v={base_sig[1]!r} vs "
+                f"current source={cur_sig[0]!r} v={cur_sig[1]!r})."
+            )
+
         mod_deltas = []
-        for mod in sorted(set(bmods.keys()) | set(cmods.keys())):
-            bv = int(bmods.get(mod, {}).get("text_plus_rdata", 0))
-            cv = int(cmods.get(mod, {}).get("text_plus_rdata", 0))
-            if cv != bv:
-                mod_deltas.append({"module": mod, "baseline": bv, "current": cv, "delta": cv - bv})
-        mod_deltas.sort(key=lambda r: abs(int(r["delta"])), reverse=True)
+        if compatible:
+            for mod in sorted(set(bmods.keys()) | set(cmods.keys())):
+                bv = int(bmods.get(mod, {}).get("text_plus_rdata", 0))
+                cv = int(cmods.get(mod, {}).get("text_plus_rdata", 0))
+                if cv != bv:
+                    mod_deltas.append({"module": mod, "baseline": bv, "current": cv, "delta": cv - bv})
+            mod_deltas.sort(key=lambda r: abs(int(r["delta"])), reverse=True)
 
         configs[label] = {
             "baseline_commit": base_d.get("commit", "unknown"),
             "current_commit": cur_d.get("commit", "unknown"),
+            "attribution_compatible": compatible,
+            "attribution_note": attr_note,
             "file_bytes": {"baseline": bf, "current": cf, "delta": cf - bf},
             "stripped_bytes": (
                 {"baseline": bs, "current": cs, "delta": cs - bs}
@@ -101,24 +123,39 @@ def compute_diff(
             ),
             "sections": {
                 k: {"baseline": int(bsec.get(k, 0)), "current": int(csec.get(k, 0)), "delta": int(csec.get(k, 0)) - int(bsec.get(k, 0))}
-                for k in ("text", "rdata", "data", "bss")
+                for k in ("text", "rdata", "data", "bss", "other")
             },
             "module_deltas": mod_deltas,
         }
-    return {"configs": configs}
+    out: Dict[str, object] = {"configs": configs}
+    if skipped:
+        out["skipped_missing"] = list(skipped)
+    return out
 
 
 def render_diff_markdown(title: str, diff_data: Dict[str, object], top_n: int = 10) -> str:
     configs = diff_data.get("configs", {})
+    skipped = diff_data.get("skipped_missing", [])
     if not isinstance(configs, dict) or not configs:
-        return f"### {title}\n\n_No matching baseline configs found._\n"
+        msg = f"### {title}\n\n_No matching baseline configs found._\n"
+        if skipped:
+            msg += f"\n_Skipped missing JSON files: {', '.join(str(x) for x in skipped)}_\n"
+        return msg
 
+    base_commits = sorted({str(r.get("baseline_commit", "unknown")) for r in configs.values()})
+    cur_commits = sorted({str(r.get("current_commit", "unknown")) for r in configs.values()})
     lines = [
         f"### {title}",
         "",
+        f"- Baseline commit: `{', '.join(base_commits)}` | Current commit: `{', '.join(cur_commits)}`",
+    ]
+    if skipped:
+        lines.append(f"- Skipped missing JSON files: `{', '.join(str(x) for x in skipped)}`")
+    lines.extend([
+        "",
         "| Config | File size (base -> cur) | Delta | Stripped delta | `.text` delta | `.rodata`/`.rdata` delta |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
-    ]
+    ])
     for label, row in configs.items():
         fb = row["file_bytes"]
         sb = row.get("stripped_bytes")
@@ -132,6 +169,9 @@ def render_diff_markdown(title: str, diff_data: Dict[str, object], top_n: int = 
         )
 
     for label, row in configs.items():
+        if not row.get("attribution_compatible", True) and row.get("attribution_note"):
+            lines.extend(["", f"#### `{label}` module deltas", "", f"_{row['attribution_note']}_"])
+            continue
         md = row.get("module_deltas", [])
         if not md:
             continue
@@ -147,14 +187,20 @@ def render_diff_markdown(title: str, diff_data: Dict[str, object], top_n: int = 
     return "\n".join(lines)
 
 
-def _parse_kv_files(items: List[str], ap: argparse.ArgumentParser) -> Dict[str, Dict[str, object]]:
+def _parse_kv_files(items: List[str], ap: argparse.ArgumentParser, kind: str) -> Tuple[Dict[str, Dict[str, object]], List[str]]:
     out: Dict[str, Dict[str, object]] = {}
+    skipped: List[str] = []
     for item in items:
         if "=" not in item:
             ap.error(f"expected label=path, got {item!r}")
         lbl, p = item.split("=", 1)
-        out[lbl] = json.loads(pathlib.Path(p).read_text(encoding="utf-8"))
-    return out
+        path = pathlib.Path(p)
+        if not path.is_file():
+            print(f"size_diff: warning: missing {kind} file for '{lbl}': {path}", file=sys.stderr)
+            skipped.append(f"{kind}:{lbl}")
+            continue
+        out[lbl] = json.loads(path.read_text(encoding="utf-8"))
+    return out, skipped
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -167,9 +213,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--md-out", help="Write Markdown diff report")
     args = ap.parse_args(argv)
 
-    base = _parse_kv_files(args.baseline, ap)
-    cur = _parse_kv_files(args.current, ap)
-    diff_data = compute_diff(base, cur)
+    base, miss_b = _parse_kv_files(args.baseline, ap, "baseline")
+    cur, miss_c = _parse_kv_files(args.current, ap, "current")
+    diff_data = compute_diff(base, cur, skipped=miss_b + miss_c)
     md = render_diff_markdown(args.title, diff_data, top_n=args.top_n)
 
     if args.json_out:

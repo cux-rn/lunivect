@@ -87,30 +87,37 @@ jobs:
             --commit "$COMMIT" \
             --md-out perf-out/linux-size-summary.md
           cat perf-out/linux-size-summary.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Compare against latest main baseline (report-only)
+      - name: Download latest main baseline (report-only)
+        id: base_linux
         if: github.event_name == 'pull_request'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --branch main --workflow "Perf and size report" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --branch main --workflow perf-size.yml --status success --limit 20 --json databaseId,event --jq '[.[] | select(.event != "pull_request")][0].databaseId // empty')"
           if [ -n "$RUN_ID" ]; then
             mkdir -p base-linux
             gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n perf-size-linux -D base-linux
-            python3 tools/bench/size_diff.py \
-              --title "Linux size delta vs main (run $RUN_ID)" \
-              --baseline "minimal-window=base-linux/linux-minimal-window.json" \
-              --baseline "typical-ui=base-linux/linux-typical-ui.json" \
-              --baseline "full-features=base-linux/linux-full-features.json" \
-              --current "minimal-window=perf-out/linux-minimal-window.json" \
-              --current "typical-ui=perf-out/linux-typical-ui.json" \
-              --current "full-features=perf-out/linux-full-features.json" \
-              --json-out perf-out/linux-size-diff.json \
-              --md-out perf-out/linux-size-diff.md
-            cat perf-out/linux-size-diff.md >> "$GITHUB_STEP_SUMMARY"
+            echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
           else
             echo "_No prior main baseline artifact found._" >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Compare against latest main baseline (report-only)
+        if: github.event_name == 'pull_request' && steps.base_linux.outputs.run_id != ''
+        continue-on-error: true
+        run: |
+          RUN_ID="${{ steps.base_linux.outputs.run_id }}"
+          python3 tools/bench/size_diff.py \
+            --title "Linux size delta vs main (run $RUN_ID)" \
+            --baseline "minimal-window=base-linux/linux-minimal-window.json" \
+            --baseline "typical-ui=base-linux/linux-typical-ui.json" \
+            --baseline "full-features=base-linux/linux-full-features.json" \
+            --current "minimal-window=perf-out/linux-minimal-window.json" \
+            --current "typical-ui=perf-out/linux-typical-ui.json" \
+            --current "full-features=perf-out/linux-full-features.json" \
+            --json-out perf-out/linux-size-diff.json \
+            --md-out perf-out/linux-size-diff.md
+          cat perf-out/linux-size-diff.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
@@ -175,31 +182,40 @@ jobs:
             --commit $commit `
             --md-out perf-out/win-size-summary.md
           Get-Content perf-out/win-size-summary.md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-      - name: Compare against latest main baseline (report-only)
+      - name: Download latest main baseline (report-only)
+        id: base_win
         if: github.event_name == 'pull_request'
         continue-on-error: true
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $runId = (gh run list --repo "$env:GITHUB_REPOSITORY" --branch main --workflow "Perf and size report" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty').Trim()
+          $raw = gh run list --repo "$env:GITHUB_REPOSITORY" --branch main --workflow perf-size.yml --status success --limit 20 --json databaseId,event --jq '[.[] | select(.event != "pull_request")][0].databaseId // empty'
+          $runId = if ($raw) { ([string]$raw).Trim() } else { "" }
           if ($runId) {
             New-Item -ItemType Directory -Force -Path base-windows | Out-Null
             gh run download $runId --repo "$env:GITHUB_REPOSITORY" -n perf-size-windows -D base-windows
-            python tools/bench/size_diff.py `
-              --title "Windows size delta vs main (run $runId)" `
-              --baseline "minimal-window=base-windows/win-minimal-window.json" `
-              --baseline "typical-ui=base-windows/win-typical-ui.json" `
-              --baseline "full-features=base-windows/win-full-features.json" `
-              --current "minimal-window=perf-out/win-minimal-window.json" `
-              --current "typical-ui=perf-out/win-typical-ui.json" `
-              --current "full-features=perf-out/win-full-features.json" `
-              --json-out perf-out/win-size-diff.json `
-              --md-out perf-out/win-size-diff.md
-            Get-Content perf-out/win-size-diff.md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            "run_id=$runId" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           } else {
             "_No prior main baseline artifact found._" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
+      - name: Compare against latest main baseline (report-only)
+        if: github.event_name == 'pull_request' && steps.base_win.outputs.run_id != ''
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $runId = "${{ steps.base_win.outputs.run_id }}"
+          python tools/bench/size_diff.py `
+            --title "Windows size delta vs main (run $runId)" `
+            --baseline "minimal-window=base-windows/win-minimal-window.json" `
+            --baseline "typical-ui=base-windows/win-typical-ui.json" `
+            --baseline "full-features=base-windows/win-full-features.json" `
+            --current "minimal-window=perf-out/win-minimal-window.json" `
+            --current "typical-ui=perf-out/win-typical-ui.json" `
+            --current "full-features=perf-out/win-full-features.json" `
+            --json-out perf-out/win-size-diff.json `
+            --md-out perf-out/win-size-diff.md
+          Get-Content perf-out/win-size-diff.md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
       - name: Run quick software benchmark & regression check (report-only)
         shell: pwsh
         continue-on-error: true

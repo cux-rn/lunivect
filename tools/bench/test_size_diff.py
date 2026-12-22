@@ -57,7 +57,51 @@ class SizeDiffTest(unittest.TestCase):
             c.write_text(json.dumps({"commit": "w2", "dual_backend": {"exe_bytes": 3072, "section_totals": {"text": 2048, "rdata": 512}, "modules": {"SDL3": {"text_plus_rdata": 2048}}}}), encoding="utf-8")
             out_md = d / "d.md"
             self.assertEqual(sd.main(["--title", "Win delta", "--baseline", f"min={b}", "--current", f"min={c}", "--md-out", str(out_md)]), 0)
-            self.assertIn("+1,024 B (+50.00%)", out_md.read_text(encoding="utf-8"))
+            out_txt = out_md.read_text(encoding="utf-8")
+            self.assertIn("+1,024 B (+50.00%)", out_txt)
+            self.assertIn("w1", out_txt)
+            self.assertIn("w2", out_txt)
+
+    def test_missing_file_skipped_and_attribution_mismatch_hides_module_table(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = pathlib.Path(td)
+            b = d / "b.json"
+            c = d / "c.json"
+            b.write_text(json.dumps({
+                "source": "nm",
+                "commit": "base123",
+                "file_bytes": 1000,
+                "modules": {"SDL3": {"text_plus_rdata": 500}},
+            }), encoding="utf-8")
+            c.write_text(json.dumps({
+                "source": "gnu-ld-map",
+                "attribution_version": 2,
+                "commit": "cur456",
+                "file_bytes": 900,
+                "modules": {"SDL3": {"text_plus_rdata": 700}},
+            }), encoding="utf-8")
+            out_md = d / "d.md"
+            out_j = d / "d.json"
+            rc = sd.main([
+                "--title", "Mismatch",
+                "--baseline", f"min={b}",
+                "--baseline", f"gone={d / 'missing.json'}",
+                "--current", f"min={c}",
+                "--current", f"gone={d / 'missing2.json'}",
+                "--json-out", str(out_j),
+                "--md-out", str(out_md),
+            ])
+            self.assertEqual(rc, 0)
+            data = json.loads(out_j.read_text(encoding="utf-8"))
+            self.assertEqual(data["configs"]["min"]["module_deltas"], [])
+            self.assertFalse(data["configs"]["min"]["attribution_compatible"])
+            self.assertIn("baseline:gone", data["skipped_missing"])
+            md = out_md.read_text(encoding="utf-8")
+            self.assertIn("base123", md)
+            self.assertIn("cur456", md)
+            self.assertIn("Module delta skipped", md)
+            self.assertNotIn("| SDL3 |", md)
+            self.assertIn("baseline:gone", md)
 
 
 if __name__ == "__main__":

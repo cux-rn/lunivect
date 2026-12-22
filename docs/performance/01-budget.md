@@ -64,7 +64,7 @@ R2、R3 设备目前**尚未落实**（风险 RK-04）。
 
 ### 3.1 CI 持续跟踪的三个参考构建配置（`T5-PERF-02`）
 
-对齐 `DECISIONS.md`（2026-12-21，“轻量与性能是 Lunivect 的立身之本；体积按需”），`.github/workflows/perf-size.yml` 在 Windows（MSVC `/MAP` + `tools/bench/map_size_breakdown.py`）与 Linux（`nm --size-sort` + `tools/bench/nm_size_breakdown.py`）上持续输出以下三个参考共享库配置的体积分解（**只报告、不阻塞合并**）：
+对齐 `DECISIONS.md`（2026-12-21，“轻量与性能是 Lunivect 的立身之本；体积按需”），`.github/workflows/perf-size.yml` 在 Windows（MSVC `/MAP` + `tools/bench/map_size_breakdown.py`）与 Linux（GNU `ld -Wl,-Map=lunivect.map` + `tools/bench/ld_map_size_breakdown.py` + `strip --strip-unneeded`）上持续输出以下三个参考共享库配置的体积分解（**只报告、不阻塞合并**）：
 
 | 配置名 | 启用模块 | 说明 |
 |---|---|---|
