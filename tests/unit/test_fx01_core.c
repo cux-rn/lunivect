@@ -337,6 +337,14 @@ static void test_oklab_oklch_roundtrip_and_safety(void)
     bad_lab.L = 1e38f; bad_lab.a = 1e38f; bad_lab.b = -1e38f; bad_lab.alpha = 0.5f;
     bad_lin = lnv_oklab_to_linear(bad_lab);
     LNV_CHECK(isfinite(bad_lin.r) && isfinite(bad_lin.g) && isfinite(bad_lin.b) && isfinite(bad_lin.a));
+    /* Report 54 #5: huge finite Oklab lightness must clamp to white instead of collapsing to black. */
+    bad_lab.L = 1e30f; bad_lab.a = 0.0f; bad_lab.b = 0.0f; bad_lab.alpha = 1.0f;
+    c = lnv_oklab_to_color(bad_lab);
+    LNV_CHECK_EQ_U64(c.r, 255u);
+    LNV_CHECK_EQ_U64(c.g, 255u);
+    LNV_CHECK_EQ_U64(c.b, 255u);
+    LNV_CHECK_EQ_U64(c.a, 255u);
+
     bad_lch.L = nan_v; bad_lch.C = -pos_inf; bad_lch.h_deg = nan_v; bad_lch.alpha = neg_inf;
     c = lnv_oklch_to_color(bad_lch);
     LNV_CHECK_EQ_U64(c.a, 0u);
