@@ -1596,6 +1596,7 @@ void lnv_wtf_move_caret_to_end_(LnvUi *ui, LnvNode node)
     }
     st->caret = tlen;
     st->anchor = tlen;
+    st->scroll_x = 0.0f;
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
 }
 

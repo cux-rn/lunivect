@@ -528,7 +528,7 @@ typedef struct LnvPaletteItem {
     const char *detail_utf8;          /* optional secondary text/category/address (<= 512B) */
     const char *shortcut_utf8;        /* optional right-aligned shortcut/badge (<= 64B) */
     const char *icon_name;            /* optional icon name (<= 128B) */
-    int32_t score;                    /* higher ranks first */
+    int32_t score;                    /* higher ranks first; built-in commands score ~0..10k (fuzzy/detail), +1e6 (contiguous), +1e7 (label); prefix "" reserves up to 50 of 200 slots for provider items */
     const LnvTextByteSpan *highlights;/* optional highlight spans (<= 32) */
     uint32_t highlight_count;
     bool enabled;                     /* false = shown dimmed, Enter ignored */
