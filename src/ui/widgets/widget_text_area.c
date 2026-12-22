@@ -3354,7 +3354,7 @@ static const LnvWidgetCallbacks lnv_cb_text_area_ = {
 };
 
 static const LnvUiClassHooks_ lnv_hooks_text_area_ = {false, NULL, NULL, NULL,
-                                                       lnv_wta_scroll_range_, lnv_wta_scroll_by_};
+                                                       lnv_wta_scroll_range_, lnv_wta_scroll_by_, NULL};
 
 LnvResult lnv_ui_register_widget_text_area(LnvUi *ui)
 {

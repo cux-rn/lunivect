@@ -125,7 +125,10 @@ bool lnv_uiscroll_to_(LnvUi *ui, LnvNode node, LnvVec2 delta, bool has_goal)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     LnvUiScrollMotion_ *m;
-    if (n == NULL || lnv_uiscroll_hooks_(ui, n) == NULL || !lnv_uiscroll_may_move_(ui)) return false;
+    /* Before the first layout nobody knows how far it may go: the motion would end at the start. */
+    if (n == NULL || !n->layout.has_arranged || lnv_uiscroll_hooks_(ui, n) == NULL || !lnv_uiscroll_may_move_(ui)) {
+        return false;
+    }
     m = lnv_uiscroll_get_(ui, node);
     if (m == NULL) return false;
     m->left[0] = (double)delta.x;
@@ -236,7 +239,7 @@ void lnv_uiscroll_step_(LnvUi *ui)
         LnvUiScrollRange_ range;
         double dt, px, move[2];
         float scale;
-        bool over[2];
+        bool over[2], arrives;
         int a;
         if (hooks == NULL) {
             m->node.id = 0u;
@@ -257,11 +260,13 @@ void lnv_uiscroll_step_(LnvUi *ui)
         m->time_ns = ui->frame.time_ns;
         for (a = 0; a < 2; ++a) move[a] = lnv_uiscroll_axis_(m, a, range.back[a], range.forward[a], dt, px, &over[a]);
         if (over[0] && over[1]) m->node.id = 0u;
+        arrives = range.has_goal && over[0] && over[1];
         if (move[0] != 0.0 || move[1] != 0.0) {
             ui->scroll_mover = node;
             hooks->scroll_by(ui, node, lnv_vec2((float)move[0], (float)move[1])); /* runs handlers: `m` is stale */
             ui->scroll_mover.id = 0u;
         }
+        if (arrives && hooks->scroll_arrived != NULL) hooks->scroll_arrived(ui, node);
     }
     ui->scroll_in_step = false;
     for (i = 0u; i < ui->scroll_motions.count; ++i) {

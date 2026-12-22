@@ -165,6 +165,8 @@ typedef struct LnvUiClassHooks_ {
     void (*scroll_range)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvUiScrollRange_ *io_range);
     /* Move the content by this much now and raise onScroll. Call lnv_uiscroll_moved_ before the handlers run. */
     void (*scroll_by)(LnvUi *ui, LnvNode node, LnvVec2 delta);
+    /* A motion for the row that the widget was asked to show (`wants_goal`) has come to its end. */
+    void (*scroll_arrived)(LnvUi *ui, LnvNode node);
 } LnvUiClassHooks_;
 
 typedef struct LnvUiClassEntry_ {

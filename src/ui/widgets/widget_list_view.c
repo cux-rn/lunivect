@@ -1788,6 +1788,16 @@ static void lnv_wlv_ensure_visible_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState
     st->goal_tries = lnv_wlv_item_extent_(ui, n) > 0.0 ? 0u : 4u;
 }
 
+/* Rows around the goal are measured only now that they can be seen, and that may move it: look again as after a jump. */
+static void lnv_wlv_scroll_arrived_(LnvUi *ui, LnvNode list_view)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, list_view);
+    LnvUiListViewState_ *st = n != NULL ? (LnvUiListViewState_ *)n->widget_state : NULL;
+    if (st == NULL || st->goal_index >= st->cached_count || lnv_wlv_item_extent_(ui, n) > 0.0) return;
+    st->goal_tries = 4u;
+    lnv_ui_mark_node_dirty_handle_(ui, list_view, LNV_UI_DIRTY_ARRANGE);
+}
+
 static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 {
     LnvUi *ui = self->ui;
@@ -2031,6 +2041,7 @@ static void lnv_wlv_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
                 double pos = (double)(horiz ? v.u.vec2.x : v.u.vec2.y);
                 if (pos < 0.0) pos = 0.0;
                 st->scroll_pos_d = pos;
+                st->goal_tries = 0u; /* the app wants to be here now, not at the row it asked for before */
             }
         }
     } else if (prop == LNV_PROP_ITEM_EXTENT || prop == LNV_PROP_ESTIMATED_ITEM_EXTENT || prop == LNV_PROP_ORIENTATION) {
@@ -2244,7 +2255,8 @@ static const LnvWidgetCallbacks lnv_cb_list_view_ = {
     NULL, NULL, NULL, NULL
 };
 
-static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, NULL, NULL, lnv_wlv_scroll_range_, lnv_wlv_scroll_by_};
+static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, NULL, NULL, lnv_wlv_scroll_range_, lnv_wlv_scroll_by_,
+                                                       lnv_wlv_scroll_arrived_};
 
 LnvResult lnv_ui_register_widget_list_view(LnvUi *ui)
 {

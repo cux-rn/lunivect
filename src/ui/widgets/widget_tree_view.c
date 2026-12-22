@@ -1711,7 +1711,7 @@ static const LnvWidgetCallbacks lnv_cb_tree_view_ = {
 };
 
 static const LnvUiClassHooks_ lnv_hooks_tree_view_ = {true, NULL, lnv_wtv_post_draw_, NULL,
-                                                       lnv_wtv_scroll_range_, lnv_wtv_scroll_by_};
+                                                       lnv_wtv_scroll_range_, lnv_wtv_scroll_by_, NULL};
 
 LnvResult lnv_ui_register_widget_tree_view(LnvUi *ui)
 {

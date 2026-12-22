@@ -2580,7 +2580,7 @@ static bool lnv_wpg_child_area_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *o
 }
 
 static const LnvUiClassHooks_ lnv_hooks_property_grid_ = {true, lnv_wpg_child_area_, NULL, NULL,
-                                                           lnv_wpg_scroll_range_, lnv_wpg_scroll_by_};
+                                                           lnv_wpg_scroll_range_, lnv_wpg_scroll_by_, NULL};
 
 LnvResult lnv_ui_register_widget_property_grid(LnvUi *ui)
 {

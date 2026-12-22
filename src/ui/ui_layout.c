@@ -1750,7 +1750,7 @@ LnvResult lnv_ui_register_widget_dock(LnvUi *ui)
 {
     return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dock_, &lnv_cb_dock_, 0u, 1u);
 }
-static const LnvUiClassHooks_ lnv_hooks_scroll_view_ = {true, NULL, NULL, NULL, lnv_scroll_range_, lnv_scroll_by_};
+static const LnvUiClassHooks_ lnv_hooks_scroll_view_ = {true, NULL, NULL, NULL, lnv_scroll_range_, lnv_scroll_by_, NULL};
 
 LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui)
 {
@@ -2181,6 +2181,8 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
                 if (r != LNV_OK) return r;
                 tb.x -= (clamped_off.x - cur_off.x);
                 tb.y -= (clamped_off.y - cur_off.y);
+            } else {
+                lnv_uiscroll_stop_(ui, anc_h); /* it is in view now: do not glide on until it is not */
             }
         }
         anc_h = next_h;
