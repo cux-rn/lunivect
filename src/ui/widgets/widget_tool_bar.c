@@ -1688,6 +1688,11 @@ LnvResult lnv_tool_bar_set_items(LnvUi *ui, LnvNode tool_bar,
         st->hovered_idx = -1;
         st->pressed_idx = -1;
         st->focused_idx = -1;
+        for (i = 0u; i < old_count; ++i) { /* a node that is in the new items as well stays */
+            for (j = 0u; j < count; ++j) {
+                if (old_items[i].custom_node.id == staging[j].custom_node.id) old_items[i].custom_node.id = 0u;
+            }
+        }
         lnv_wtlb_free_items_(ui, tool_bar, old_items, old_count, true);
     }
     if (lnv_ui_get_node_(ui, tool_bar) != NULL) {

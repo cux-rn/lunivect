@@ -294,7 +294,7 @@ static HRESULT STDMETHODCALLTYPE mfbs_set_pos_(IMFByteStream *This, QWORD qwPos)
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    r = lnv_mr_seek_(s->reader, (int64_t)qwPos, LNV_MEDIA_SEEK_SET);
+    r = lnv_mf_stream_seek_(s->reader, s->pos, (int64_t)qwPos, false);
     if (r >= 0) s->pos = (QWORD)r;
     LeaveCriticalSection(&s->cs);
     return r >= 0 ? S_OK : E_FAIL;
@@ -327,7 +327,7 @@ static HRESULT STDMETHODCALLTYPE mfbs_read_(IMFByteStream *This, BYTE *pb, ULONG
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    got = lnv_mr_read_(s->reader, pb, (size_t)cb);
+    got = lnv_mr_read_at_(s->reader, (int64_t)s->pos, pb, (size_t)cb);
     if (got >= 0) {
         s->pos += (QWORD)got;
         *pcbRead = (ULONG)got;
@@ -418,7 +418,6 @@ static HRESULT STDMETHODCALLTYPE mfbs_seek_(IMFByteStream *This, MFBYTESTREAM_SE
                                             LONGLONG off, DWORD flags, QWORD *pqwCur)
 {
     LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
-    LnvMediaSeekOrigin o = (orig == msoCurrent) ? LNV_MEDIA_SEEK_CUR : LNV_MEDIA_SEEK_SET;
     int64_t r;
     (void)flags;
     EnterCriticalSection(&s->cs);
@@ -426,7 +425,7 @@ static HRESULT STDMETHODCALLTYPE mfbs_seek_(IMFByteStream *This, MFBYTESTREAM_SE
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    r = lnv_mr_seek_(s->reader, (int64_t)off, o);
+    r = lnv_mf_stream_seek_(s->reader, s->pos, (int64_t)off, orig == msoCurrent);
     if (r >= 0) {
         s->pos = (QWORD)r;
         if (pqwCur != NULL) *pqwCur = s->pos;
@@ -512,12 +511,20 @@ static IMFAttributesVtbl g_mfa_vtbl_ = {
     mfa_lock_, mfa_lock_, mfa_cnt_, mfa_idx_, mfa_copy_
 };
 
+#define LNV_MF_NO_SEEK UINT64_MAX
+/* The first AAC packet after a jump lacks its overlap with the packet before it, so decoding starts two
+ * packets early (1024 frames each, 2048 for HE-AAC). */
+#define LNV_MF_AAC_PREROLL_FRAMES 4096u
+/* Closer than this to the first sample (two of the longest packets), reading from the start is as fast as a jump. */
+#define LNV_MF_FROM_START_FRAMES 8192u
+
 typedef struct WinMfDecImpl_ {
     WinMfRuntime_     rt;
     IMFSourceReader  *reader;
     LnvMfByteStream_ *bs;
     uint32_t          bytes_per_frame;
     uint64_t          skip_delay_rem;
+    uint64_t          seek_raw_frame;    /* seek target, encoder delay included, until the first sample after it */
     uint64_t          max_output_frames; /* 0 = unlimited */
     uint64_t          emitted_frames;
     bool              eof;
@@ -525,7 +532,107 @@ typedef struct WinMfDecImpl_ {
     size_t            buf_cap;
     size_t            buf_head;
     size_t            buf_len;
+    int64_t  time_shift;  /* see win_mf_find_shift_ */
+    bool     shift_known;
 } WinMfDecImpl_;
+
+static void win_mf_close_reader_(WinMfDecImpl_ *imp)
+{
+    if (imp->bs != NULL) mfbs_detach_(imp->bs); /* the source may hold the stream longer than the reader lives */
+    if (imp->reader != NULL) IMFSourceReader_Release(imp->reader);
+    if (imp->bs != NULL) IMFByteStream_Release((IMFByteStream *)imp->bs);
+    imp->reader = NULL;
+    imp->bs = NULL;
+}
+
+/* A reader at the start of the file that gives PCM in the format of `dec->output_spec`. */
+static LnvResult win_mf_open_reader_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
+{
+    LnvMfByteStream_ *bs = (LnvMfByteStream_ *)lnv_alloc(dec->alloc, sizeof(*bs), LNV_ALIGNOF(LnvMfByteStream_));
+    IMFMediaType *req_mt = NULL;
+    HRESULT hr;
+
+    if (bs == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(bs, 0, sizeof(*bs));
+    bs->lpVtbl = &g_mfbs_vtbl_;
+    bs->attrVtbl = &g_mfa_vtbl_;
+    bs->refcount = 1;
+    bs->alloc = dec->alloc;
+    bs->reader = &dec->source->reader;
+    bs->p_MFCreateAsyncResult = imp->rt.p_MFCreateAsyncResult;
+    bs->p_MFInvokeCallback = imp->rt.p_MFInvokeCallback;
+    bs->mime_w = dec->source->is_adts_aac ? L"audio/aac" : L"audio/mp4";
+    InitializeCriticalSection(&bs->cs);
+    imp->bs = bs;
+    if (!dec->source->reader.is_seekable) (void)lnv_mf_stream_seek_(&dec->source->reader, 0u, 0, false);
+
+    hr = imp->rt.p_MFCreateSourceReaderFromByteStream((IMFByteStream *)bs, NULL, &imp->reader);
+    if (FAILED(hr)) {
+        win_mf_close_reader_(imp);
+        return LNV_ERR_INVALID_DATA;
+    }
+    hr = imp->rt.p_MFCreateMediaType(&req_mt);
+    if (SUCCEEDED(hr)) {
+        bool is_f32 = (dec->output_spec.format == LNV_AUDIO_FMT_F32);
+        UINT32 bits = lnv_media_bits_per_sample_(dec->output_spec.format);
+        IMFMediaType_SetGUID(req_mt, &K_LNV_MF_MT_MAJOR_TYPE, &K_LNV_MF_MEDIATYPE_AUDIO);
+        IMFMediaType_SetGUID(req_mt, &K_LNV_MF_MT_SUBTYPE, is_f32 ? &K_LNV_MFAUDIO_FLOAT : &K_LNV_MFAUDIO_PCM);
+        IMFMediaType_SetUINT32(req_mt, &K_LNV_MF_MT_AUDIO_BITS, bits);
+        hr = IMFSourceReader_SetCurrentMediaType(imp->reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, NULL, req_mt);
+        IMFMediaType_Release(req_mt);
+    }
+    if (FAILED(hr)) {
+        win_mf_close_reader_(imp);
+        return LNV_ERR_UNSUPPORTED;
+    }
+    return LNV_OK;
+}
+
+/* A sample time in frames. The nearest one, because times are cut to 100 ns. */
+static uint64_t win_mf_time_to_frames_(const LnvMediaAudioDecoder *dec, LONGLONG ts)
+{
+    uint64_t half_frames = 0u;
+    if (ts <= 0) return 0u;
+    (void)lnv_media_mul_div_u64_((uint64_t)ts, (uint64_t)dec->output_spec.sample_rate * 2u, 10000000ULL, &half_frames);
+    return half_frames / 2u + (half_frames & 1u);
+}
+
+/* By how much the times of the source are ahead of the frames that the packets hold. An edit list that leaves out
+ * the encoder delay is ignored by some versions of Windows (0), subtracted by others (Server 2025: -delay) and
+ * added by others (Server 2022: +delay). Times below zero are cut to zero, so the first time above it counts. */
+static void win_mf_find_shift_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
+{
+    uint64_t frames = 0u;
+    int64_t shift = 0;
+    uint32_t k;
+    if (imp->shift_known) return;
+    win_mf_close_reader_(imp);
+    /* The start of the file may be out of reach while the target is not: then go on without, and try again next time. */
+    if (win_mf_open_reader_(dec, imp) != LNV_OK) return;
+    for (k = 0u; k < 64u; k++) {
+        DWORD sidx = 0, flags = 0, len = 0u;
+        LONGLONG ts = 0;
+        IMFSample *sample = NULL;
+        HRESULT hr = IMFSourceReader_ReadSample(imp->reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &sidx,
+                                                &flags, &ts, &sample);
+        if (FAILED(hr)) return;
+        if (sample != NULL) {
+            (void)IMFSample_GetTotalLength(sample, &len);
+            IMFSample_Release(sample);
+        }
+        if (len == 0u || (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0u) return;
+        if (k > 0u && ts > 0) {
+            shift = (int64_t)win_mf_time_to_frames_(dec, ts) - (int64_t)frames;
+            break;
+        }
+        frames += (uint64_t)(len / imp->bytes_per_frame);
+        if (ts == 0 && k > 0u && dec->source->mp4_info.has_gapless) {
+            shift = -(int64_t)dec->source->mp4_info.encoder_delay; /* if all that is read is left out */
+        }
+    }
+    imp->time_shift = shift;
+    imp->shift_known = true;
+}
 
 static LnvResult win_mf_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
                                      uint32_t max_frames, uint32_t *out_read)
@@ -538,6 +645,7 @@ static LnvResult win_mf_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
     LnvResult res = LNV_OK;
 
     *out_read = 0u;
+    if (imp->reader == NULL && !imp->eof) return LNV_ERR_IO; /* the last seek failed */
     if (!win_com_enter_(&com)) {
         return LNV_ERR_IO;
     }
@@ -588,6 +696,13 @@ static LnvResult win_mf_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
                 imp->eof = true;
                 break;
             }
+            if (imp->seek_raw_frame != LNV_MF_NO_SEEK) {
+                /* The source jumps to a packet before the target; only the sample time tells to which one. */
+                int64_t landed = (int64_t)win_mf_time_to_frames_(dec, ts) - imp->time_shift;
+                if (landed < 0) landed = 0;
+                imp->skip_delay_rem = imp->seek_raw_frame > (uint64_t)landed ? imp->seek_raw_frame - (uint64_t)landed : 0u;
+                imp->seek_raw_frame = LNV_MF_NO_SEEK;
+            }
             hr = IMFSample_ConvertToContiguousBuffer(sample, &mbuf);
             if (SUCCEEDED(hr) && mbuf != NULL) {
                 BYTE *raw = NULL;
@@ -633,37 +748,82 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
                               LnvMediaSeekMode mode, uint64_t *out_actual)
 {
     WinMfDecImpl_ *imp = (WinMfDecImpl_ *)dec->impl;
+    WinComScope_ com;
+    HRESULT hr;
+    LnvResult r;
     PROPVARIANT var;
     uint64_t sr = dec->output_spec.sample_rate > 0u ? (uint64_t)dec->output_spec.sample_rate : 48000u;
     uint64_t delay = dec->source->mp4_info.has_gapless ? (uint64_t)dec->source->mp4_info.encoder_delay : 0u;
-    uint64_t raw_target = (target_frame <= UINT64_MAX - delay) ? (target_frame + delay) : UINT64_MAX;
-    uint64_t hns_u64 = 0u;
-    LONGLONG hns;
-    if (!lnv_media_mul_div_u64_(raw_target, 10000000ULL, sr, &hns_u64) || hns_u64 > (uint64_t)INT64_MAX) {
-        hns = (LONGLONG)INT64_MAX;
-    } else {
-        hns = (LONGLONG)hns_u64;
-    }
-    WinComScope_ com;
-    HRESULT hr;
+    uint64_t preroll = dec->source->track.codec == LNV_MEDIA_CODEC_AAC ? LNV_MF_AAC_PREROLL_FRAMES : 0u;
+    uint64_t total = dec->source->track.total_frames;
+    uint64_t hns = 0u;
+    uint64_t raw_target;
+    uint64_t start;
+    bool jumps = false;
     (void)mode;
+
+    /* The track counts frames at the rate in the file, which for HE-AAC can be half the output rate. */
+    (void)lnv_media_mul_div_u64_(total, sr, (uint64_t)dec->source->track.native_spec.sample_rate, &total);
+    if (total > 0u && target_frame >= total) {
+        /* Media Foundation fails for a position at or behind the end. */
+        imp->buf_len = 0u;
+        imp->emitted_frames = total;
+        imp->eof = true;
+        if (out_actual != NULL) *out_actual = total;
+        return LNV_OK;
+    }
+    raw_target = target_frame < (uint64_t)INT64_MAX - delay ? target_frame + delay : (uint64_t)INT64_MAX;
+    start = raw_target > preroll ? raw_target - preroll : 0u;
 
     if (!win_com_enter_(&com)) {
         return LNV_ERR_IO;
     }
-    PropVariantInit(&var);
-    var.vt = VT_I8;
-    var.hVal.QuadPart = hns;
-    hr = IMFSourceReader_SetCurrentPosition(imp->reader, &GUID_NULL, &var);
-    PropVariantClear(&var);
+    win_mf_find_shift_(dec, imp);
+    /* A reader that has been read from may wait for ever after a jump: its next sample request can get lost
+     * (KI-315). One that is new does not, and it takes only a few milliseconds. */
+    win_mf_close_reader_(imp);
+    r = win_mf_open_reader_(dec, imp);
+    if (r == LNV_ERR_INVALID_DATA) r = LNV_ERR_IO; /* it could be opened before: now it cannot be read */
+    if (r == LNV_OK) {
+        if (imp->time_shift < 0) start = start > (uint64_t)-imp->time_shift ? start - (uint64_t)-imp->time_shift : 0u;
+        else start += (uint64_t)imp->time_shift;
+        jumps = start >= LNV_MF_FROM_START_FRAMES;
+    }
+    if (jumps) {
+        /* Windows Server 2022 measures the length without what the edit list leaves out, but not the times of the
+         * samples, and refuses a position behind that length. The nearest one is good enough: what lies between is
+         * read and dropped. */
+        PropVariantInit(&var);
+        hr = IMFSourceReader_GetPresentationAttribute(imp->reader, (DWORD)MF_SOURCE_READER_MEDIASOURCE, &MF_PD_DURATION, &var);
+        if (SUCCEEDED(hr) && var.vt == VT_UI8) {
+            uint64_t length = win_mf_time_to_frames_(dec, (LONGLONG)var.uhVal.QuadPart);
+            length = length > LNV_MF_AAC_PREROLL_FRAMES ? length - LNV_MF_AAC_PREROLL_FRAMES : 0u;
+            if (start > length) start = length;
+        }
+        PropVariantClear(&var);
+        jumps = start >= LNV_MF_FROM_START_FRAMES;
+    }
+    if (jumps) {
+        if (!lnv_media_mul_div_u64_(start, 10000000ULL, sr, &hns) || hns > (uint64_t)INT64_MAX) hns = (uint64_t)INT64_MAX;
+        PropVariantInit(&var);
+        var.vt = VT_I8;
+        var.hVal.QuadPart = (LONGLONG)hns;
+        hr = IMFSourceReader_SetCurrentPosition(imp->reader, &GUID_NULL, &var);
+        PropVariantClear(&var);
+        if (FAILED(hr)) {
+            win_mf_close_reader_(imp);
+            r = LNV_ERR_IO;
+        }
+    }
     win_com_leave_(&com);
-    if (FAILED(hr)) return LNV_ERR_IO;
+    imp->eof = false;
+    if (r != LNV_OK) return r;
 
     imp->buf_head = 0u;
     imp->buf_len = 0u;
-    imp->skip_delay_rem = 0u;
+    imp->skip_delay_rem = jumps ? 0u : raw_target;
+    imp->seek_raw_frame = jumps ? raw_target : LNV_MF_NO_SEEK;
     imp->emitted_frames = target_frame;
-    imp->eof = false;
     if (out_actual != NULL) *out_actual = target_frame;
     return LNV_OK;
 }
@@ -674,11 +834,7 @@ static void win_mf_destroy_(LnvMediaAudioDecoder *dec)
     WinComScope_ com;
     if (imp == NULL) return;
     (void)win_com_enter_(&com);
-    if (imp->reader != NULL) IMFSourceReader_Release(imp->reader);
-    if (imp->bs != NULL) {
-        mfbs_detach_(imp->bs);
-        IMFByteStream_Release((IMFByteStream *)imp->bs);
-    }
+    win_mf_close_reader_(imp);
     if (imp->buf != NULL) lnv_free(dec->alloc, imp->buf, imp->buf_cap, 16u);
     win_mf_close_(&imp->rt);
     win_com_leave_(&com);
@@ -711,8 +867,8 @@ static OSStatus mac_af_read_(void *inClientData, SInt64 inPosition, UInt32 reque
 {
     LnvMediaReader_ *r = (LnvMediaReader_ *)inClientData;
     int64_t got;
-    if (lnv_mr_seek_(r, (int64_t)inPosition, LNV_MEDIA_SEEK_SET) < 0) return kAudioFilePositionError;
-    got = lnv_mr_read_(r, buffer, (size_t)requestCount);
+    if (inPosition < 0) return kAudioFilePositionError;
+    got = lnv_mr_read_at_(r, (int64_t)inPosition, buffer, (size_t)requestCount);
     if (got < 0) return kAudioFileUnspecifiedError;
     *actualCount = (UInt32)got;
     return noErr;
@@ -757,8 +913,11 @@ static LnvResult mac_at_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
                               LnvMediaSeekMode mode, uint64_t *out_actual)
 {
     MacAtDecImpl_ *imp = (MacAtDecImpl_ *)dec->impl;
+    uint64_t total = dec->source->track.total_frames;
     OSStatus st;
     (void)mode;
+    if (total > 0u && target_frame > total) target_frame = total;
+    if (target_frame > (uint64_t)INT64_MAX) target_frame = (uint64_t)INT64_MAX;
     st = ExtAudioFileSeek(imp->ext, (SInt64)target_frame);
     if (st != noErr) return LNV_ERR_IO;
     imp->emitted_frames = target_frame;
@@ -974,8 +1133,6 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
 #if defined(LNV_MEDIA_HAS_PLATFORM) && defined(_WIN32)
     WinComScope_ com;
     WinMfDecImpl_ *imp = NULL;
-    IMFMediaType *req_mt = NULL;
-    HRESULT hr;
     LnvResult res = LNV_OK;
 
     if (!win_com_enter_(&com)) {
@@ -992,43 +1149,8 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
         goto win_fail;
     }
 
-    (void)lnv_mr_seek_(&dec->source->reader, 0, LNV_MEDIA_SEEK_SET);
-    imp->bs = (LnvMfByteStream_ *)lnv_alloc(dec->alloc, sizeof(*imp->bs), LNV_ALIGNOF(LnvMfByteStream_));
-    if (imp->bs == NULL) {
-        res = LNV_ERR_OUT_OF_MEMORY;
-        goto win_fail;
-    }
-    memset(imp->bs, 0, sizeof(*imp->bs));
-    imp->bs->lpVtbl = &g_mfbs_vtbl_;
-    imp->bs->attrVtbl = &g_mfa_vtbl_;
-    imp->bs->refcount = 1;
-    imp->bs->alloc = dec->alloc;
-    imp->bs->reader = &dec->source->reader;
-    imp->bs->p_MFCreateAsyncResult = imp->rt.p_MFCreateAsyncResult;
-    imp->bs->p_MFInvokeCallback = imp->rt.p_MFInvokeCallback;
-    imp->bs->mime_w = dec->source->is_adts_aac ? L"audio/aac" : L"audio/mp4";
-    InitializeCriticalSection(&imp->bs->cs);
-
-    hr = imp->rt.p_MFCreateSourceReaderFromByteStream((IMFByteStream *)imp->bs, NULL, &imp->reader);
-    if (FAILED(hr)) {
-        res = LNV_ERR_INVALID_DATA;
-        goto win_fail;
-    }
-
-    hr = imp->rt.p_MFCreateMediaType(&req_mt);
-    if (SUCCEEDED(hr)) {
-        bool is_f32 = (dec->output_spec.format == LNV_AUDIO_FMT_F32);
-        UINT32 bits = lnv_media_bits_per_sample_(dec->output_spec.format);
-        IMFMediaType_SetGUID(req_mt, &K_LNV_MF_MT_MAJOR_TYPE, &K_LNV_MF_MEDIATYPE_AUDIO);
-        IMFMediaType_SetGUID(req_mt, &K_LNV_MF_MT_SUBTYPE, is_f32 ? &K_LNV_MFAUDIO_FLOAT : &K_LNV_MFAUDIO_PCM);
-        IMFMediaType_SetUINT32(req_mt, &K_LNV_MF_MT_AUDIO_BITS, bits);
-        hr = IMFSourceReader_SetCurrentMediaType(imp->reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, NULL, req_mt);
-        IMFMediaType_Release(req_mt);
-    }
-    if (FAILED(hr)) {
-        res = LNV_ERR_UNSUPPORTED;
-        goto win_fail;
-    }
+    res = win_mf_open_reader_(dec, imp);
+    if (res != LNV_OK) goto win_fail;
 
     /* Read back the negotiated MF output media type so output_spec & bytes_per_frame match real PCM (KI-142). */
     {
@@ -1051,6 +1173,7 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
     }
 
     imp->bytes_per_frame = lnv_media_bytes_per_sample_(dec->output_spec.format) * dec->output_spec.channels;
+    imp->seek_raw_frame = LNV_MF_NO_SEEK;
     if (dec->source->mp4_info.has_gapless) {
         imp->skip_delay_rem = dec->source->mp4_info.encoder_delay;
         imp->max_output_frames = dec->source->mp4_info.original_samples;
@@ -1062,11 +1185,7 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
 
 win_fail:
     if (imp != NULL) {
-        if (imp->reader != NULL) IMFSourceReader_Release(imp->reader);
-        if (imp->bs != NULL) {
-            mfbs_detach_(imp->bs);
-            IMFByteStream_Release((IMFByteStream *)imp->bs);
-        }
+        win_mf_close_reader_(imp);
         win_mf_close_(&imp->rt);
         lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(WinMfDecImpl_));
     }

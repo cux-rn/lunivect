@@ -409,7 +409,8 @@
         "gap",
         "selectionMode",
         "scrollOffset",
-        "scrollBarVisibility"
+        "scrollBarVisibility",
+        "smoothScroll"
       ],
       "events": [
         "onSelectionChange",
@@ -431,7 +432,9 @@
       "content": "multiple",
       "focusable": true,
       "summary": "Overlay menu container aligning MenuItem columns with keyboard navigation and cascading submenus.",
-      "properties": [],
+      "properties": [
+        "smoothScroll"
+      ],
       "events": [],
       "states": [
         "hover",
@@ -512,7 +515,8 @@
         "showDescriptions",
         "nameColumnRatio",
         "rowHeight",
-        "scrollOffset"
+        "scrollOffset",
+        "smoothScroll"
       ],
       "events": [
         "onPropertyChange"
@@ -610,7 +614,8 @@
       "properties": [
         "scrollX",
         "scrollY",
-        "scrollOffset"
+        "scrollOffset",
+        "smoothScroll"
       ],
       "events": [
         "onScroll"
@@ -795,7 +800,8 @@
         "showHeader",
         "selectionMode",
         "scrollOffset",
-        "scrollBarVisibility"
+        "scrollBarVisibility",
+        "smoothScroll"
       ],
       "events": [
         "onSelectionChange",
@@ -849,7 +855,8 @@
         "tabSize",
         "acceptTab",
         "minLines",
-        "maxVisibleLines"
+        "maxVisibleLines",
+        "smoothScroll"
       ],
       "events": [
         "onChange",
@@ -900,9 +907,6 @@
       "focusable": false,
       "summary": "Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements.",
       "properties": [
-        "severity",
-        "durationMs",
-        "dismissible",
         "placement",
         "maxVisible"
       ],
@@ -966,7 +970,8 @@
         "indent",
         "selectionMode",
         "scrollOffset",
-        "scrollBarVisibility"
+        "scrollBarVisibility",
+        "smoothScroll"
       ],
       "events": [
         "onSelectionChange",

@@ -106,6 +106,8 @@ typedef struct LnvAudioTap    { uint64_t id; } LnvAudioTap;
 
 1. **命令环（Owner → Audio）**：固定 POD 槽位（默认 512 槽，不扩容）。承载单流控制（`PLAY`/`PAUSE`/`STOP`/`SEEK_FLUSH`）、标量参数平滑目标（音量/声像/静音、EQ 系数、变速/变调目标值）以及新编译混音图指针的切换请求。环满时（正常帧率下不会发生）返回 `LNV_ERR_BUSY` 由属主线程下帧重试，**永不阻塞音频线程**。
    - **无竞态 `SEEK_FLUSH` 契约**：调用 `lnv_audio_stream_seek_reset(output, stream, new_content_ns)` 前，feeder 必须已暂停推送旧位置帧。`seek_reset` 在属主线程以 `memory_order_acquire` 读出该流 PCM 环当前的单调写游标 `flush_to_write_pos`，并将 `(SEEK_FLUSH, stream, flush_to_write_pos, new_content_ns, new_generation)` 投递到命令环。**feeder 在 `seek_reset` 返回后可立刻开始写入新位置 PCM**；音频线程稍后处理该 `SEEK_FLUSH` 命令时，**仅将读游标推进到 `flush_to_write_pos`**（绝不清空其后已写入的新帧），同时清零该流重采样器/Stretch 内部状态并切换内容时钟锚点与 `generation`。
+   - **`STOP` 只丢弃调用之前写入的内容**：与 `SEEK_FLUSH` 相同，命令带着调用时的写游标；之后写入的属于下一次播放。
+   - **暂停、恢复与定位的 5 ms 淡变（T5-OPUS-A）**：除 `BITPERFECT` 外，`PAUSE`、`STOP` 与 `SEEK_FLUSH` 切断声音时，该流最后输出的样本值在 5 ms 内线性降到 0（不再取出旧内容，因此上一条“旧位置 0 帧播出”不变）；从 `PAUSED` 恢复以及定位到曲目中间后，新声音在 5 ms 内线性升到原有音量，从新声音离开重采样器和该流的 DSP 时算起。从头开始的曲目不淡入，以免削弱起音。所需状态预先存在流对象里，音频线程不分配内存。
 2. **状态/时钟/分析环（Audio → Owner）**：
    - **状态与硬件时钟快照**：每次设备回调结束前发布原子快照（已播放硬件帧计数、平台补丁读得的 `(host_h_ns, device_frame)` 硬件时间戳对、当前完成 `completed_epoch`、各流已播放帧数与欠载计数、主总线 Peak/RMS 电平）；
    - **变速时钟历史环（每流一条，覆盖 ≥ 最大设备延迟 + DSP 延迟）**：见 §四详细规定；
@@ -268,6 +270,7 @@ LNV_INLINE int64_t lnv_audio_position_at(const LnvAudioPosition *pos, int64_t ta
      2. 在该流的历史环中定位包含 `audible_device_frame` 的相邻条目 `e_k`（`e_k.device_frame_start <= audible_device_frame < e_{k+1}.device_frame_start`）；
      3. 用该历史时刻的速率精确插值：`content_ns = e_k.source_content_ns + (int64_t)((double)(audible_device_frame - e_k.device_frame_start) / device_sample_rate * 1e9 * (double)e_k.playback_rate)`，并将 `out_pos->playback_rate` 设为 `e_k.playback_rate`。
    - 从而保证即使在 200 ms 蓝牙延迟下于 `0.5×–2.0×` 之间任意切换速率，`content_ns` 与实际听感输出误差始终 `< 10 ms`。
+   - **暂停与结束（T5-OPUS-A）**：`PAUSED` 与 `ENDED` 状态下同样按历史环推算，因为设备还要继续播出暂停前已渲染的声音；到达暂停点后停住，恢复后要等新的声音真正可听见才继续。暂停期间 DSP 不运行，历史条目写入的是“已离开 DSP 的内容时间”，不是已从环中取走的内容时间。同一 `generation` 内 `content_ns` 不倒退：DSP 延迟变大时时钟停下来等声音追上。
 2. **`generation` 语义**：发生以下任一事件时 `generation` 严格递增：
    - 调用 `lnv_audio_stream_seek_reset(output, stream, new_content_ns)`；
    - 输出设备热切换或重建；
@@ -384,6 +387,7 @@ LNV_API LnvResult lnv_audio_stream_mark_eos(LnvAudioOutput *output, LnvAudioStre
 
 - **无缝播放（Gapless Playback）官方做法**：
   - **同格式连续曲目**（适用于所有四种模式，包括 `BITPERFECT`）：前一首解码至末尾时**不调用 `lnv_audio_stream_mark_eos`**，直接把下一首（相同 `source_spec`）的 PCM 帧连续写入同一条 `LnvAudioStream` 的 SPSC 环；应用记录曲目拼接点累计推入的源帧数 `boundary_frame`（对应源内容时刻 `boundary_ns = boundary_frame * 1e9 / sample_rate`），当 `lnv_audio_stream_position` 报告的延迟补偿后 `content_ns >= boundary_ns` 时切换 UI 曲目信息，全程输出逐样本连续、零静音缝隙。
+  - **曲尾收尾（T5-OPUS-A）**：流在 `mark_eos` 处的最后一帧取走之后，混音器继续向该流的重采样器、Stretch 与限幅器送入静音，直到它们把存着的声音全部放出，才进入 `ENDED`。收尾期间内容时间照常前进，但不超过曲目长度。
   - **跨格式连续曲目**：
     - `STANDARD` / `CREATIVE` / `LOW_LATENCY`：可由 Media 侧统一重采样到流的 `source_spec` 后继续写入同一条流，或预建第二条流衔接；
     - `BITPERFECT`：不同采样率/位深/声道必须关闭并重开 `LnvAudioOutput` 协商硬件格式，**不支持跨格式无缝播放**。
@@ -541,7 +545,7 @@ LNV_API LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved
 | `lnv_audio_stream_create` | `owner-thread` | 由 `output` 管理槽位，调用方配对调用 `destroy` | `OK` / `INVALID_ARGUMENT` / `WRONG_THREAD` / `PRECONDITION` / `LIMIT_EXCEEDED` / `OUT_OF_MEMORY` |
 | `lnv_audio_stream_destroy` | `owner-thread` | 立即失效句柄并挂入 epoch 延迟回收（接受 `{0}`）；前提：该流 feeder 已停止调用 | `void` |
 | `lnv_audio_stream_play` / `pause` / `stop` | `owner-thread` | 投递命令环（非阻塞） | `OK` / `INVALID_ARGUMENT` / `WRONG_THREAD` / `STALE_HANDLE` / `BUSY` |
-| `lnv_audio_stream_seek_reset` | `owner-thread` | 锁存写游标并投递 `SEEK_FLUSH`，递增 `generation`；调用前 feeder 须暂停旧位置写入 | `OK` / `INVALID_ARGUMENT` / `WRONG_THREAD` / `STALE_HANDLE` / `BUSY` |
+| `lnv_audio_stream_seek_reset` | `owner-thread` | 锁存写游标并投递 `SEEK_FLUSH`，递增 `generation`；调用前 feeder 须暂停旧位置写入；从调用起，正在收尾或已结束的流就以目标位置报告 `PLAYING` | `OK` / `INVALID_ARGUMENT` / `WRONG_THREAD` / `STALE_HANDLE` / `BUSY` |
 | `lnv_audio_stream_set_gain` / `set_pan` / `set_muted` | `owner-thread` | 投递参数平滑目标（`BITPERFECT` 下 gain≠1 / pan≠0 拒收） | `OK` / `INVALID_ARGUMENT` / `WRONG_THREAD` / `STALE_HANDLE` / `PRECONDITION` / `BUSY` |
 | `lnv_audio_stream_position` | `owner-thread` | 写入调用方 `*out_pos`（经时钟历史环插值） | `OK` / `INVALID_ARGUMENT` / `WRONG_THREAD` / `STALE_HANDLE` |
 | `lnv_audio_stream_writable_frames` | `feeder-thread`（单写者） | 无锁查询固定槽位流环剩余可写帧数 | `uint32_t`（非法或过期句柄返回 0） |
@@ -595,7 +599,7 @@ LNV_API LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved
 3. **内容时钟、无竞态 `seek_reset` 与无缝衔接单元测试**：
    - 模拟 ±100 ppm 漂移 + 1 ms 抖动、Seek、暂停/恢复、欠载、设备热切换，验证 `generation` 正确递增；
    - **高延迟变速测试**：在模拟 **200 ms（蓝牙量级）输出延迟**下将速率从 `1.0×` 切换为 `2.0×` 与 `0.5×`，通过历史环插值验证整个过渡期间 `LnvAudioPosition::content_ns` 与真实可听见源位置误差 `< 10 ms`；
-   - **无竞态 Seek 测试**：调用 `lnv_audio_stream_seek_reset` 后在音频回调处理 `SEEK_FLUSH` 之前立刻向 PCM 环写入新位置音频帧，断言**新数据 0 帧丢失**且旧位置数据 0 帧播出；
+   - **无竞态 Seek 测试**：调用 `lnv_audio_stream_seek_reset` 后在音频回调处理 `SEEK_FLUSH` 之前立刻向 PCM 环写入新位置音频帧，断言**新数据 0 帧丢失**且旧位置数据 0 帧播出（5 ms 内为旧的最后一个样本值淡出与新数据淡入之和）；
    - **同格式无缝衔接测试**：两段相位连续的正弦/斜坡 PCM 首尾相接推入同一条流（不调用 `mark_eos`），在离线引擎渲染并断言拼接边界处逐样本连续、0 静音样本、无跳变；
    - **TSan 并发安全测试**：属主线程反复增删其他流的同时 feeder 线程持续对存活流调用 `write_pcm`，在 Linux TSan 下零数据竞争。
 4. **DSP、重采样与分析单测**：重采样器 44.1 → 48 kHz 通带纹波（≤ ±0.05 dB）与阻带衰减（≥ 100 dB）测量、EQ 扫频响应、限幅器防削波（峰值 ≤ `ceiling_db`）、`KISS FFT` 正弦波峰值 bin 与能量守恒、波形金字塔 min/max 与多级下采样精确一致、合成节拍音轨（90 / 120 / 140 BPM）检测误差 ≤ 1 BPM。

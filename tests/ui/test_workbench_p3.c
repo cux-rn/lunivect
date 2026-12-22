@@ -3640,6 +3640,56 @@ static void test_overflow_menu_keeps_the_focus(void)
     }
 }
 
+/* A field that is taken out and given back with the new items is the same field, with its text. */
+static void test_new_items_keep_a_custom_node(void)
+{
+    int how;
+    for (how = 0; how < 4; ++how) { /* in the bar, in the open menu, after the menu was closed; in a status bar */
+        RvEnv_ e;
+        LnvNode bar = {0u}, field = {0u};
+        LnvCommand c[4];
+        Wb3Counter_ runs;
+        const char *text;
+        memset(&runs, 0, sizeof(runs));
+        LNV_REQUIRE(rv_env_init_(&e));
+        if (how < 3) {
+            LnvToolBarItemDesc items[2];
+            rv_menu_open_(&e, &bar, &field, c, &runs);
+            if (how != 1) rv_menu_key_(&e, LNV_KEY_ESCAPE, 160.0f);
+            if (how == 0) rv_menu_frame_(&e, 700.0f);
+            LNV_CHECK_OK(lnv_node_set_string(e.ui, field, LNV_PROP_TEXT, "kept"));
+            LNV_CHECK_OK(lnv_node_detach(e.ui, field));
+            memset(items, 0, sizeof(items));
+            items[0].kind = LNV_TOOLBAR_ITEM_CUSTOM;
+            items[0].custom_node = field;
+            items[1].kind = LNV_TOOLBAR_ITEM_COMMAND;
+            items[1].command_name = "ov.0";
+            LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, bar, items, 2u));
+        } else {
+            LnvStatusSectionDesc sec[2];
+            memset(sec, 0, sizeof(sec));
+            LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TEXT_FIELD, &field) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_STATUS_BAR, &bar) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), bar));
+            sec[0].section_id = "f"; sec[0].visible = true; sec[0].kind = LNV_STATUS_SECTION_CUSTOM; sec[0].custom_node = field;
+            LNV_CHECK_OK(lnv_status_bar_set_sections(e.ui, bar, sec, 1u));
+            rv_menu_frame_(&e, 700.0f);
+            LNV_CHECK_OK(lnv_node_set_string(e.ui, field, LNV_PROP_TEXT, "kept"));
+            LNV_CHECK_OK(lnv_node_detach(e.ui, field));
+            sec[1] = sec[0];
+            sec[0].section_id = "t"; sec[0].kind = LNV_STATUS_SECTION_TEXT; sec[0].custom_node.id = 0u; sec[0].text_utf8 = "Ready";
+            LNV_CHECK_OK(lnv_status_bar_set_sections(e.ui, bar, sec, 2u));
+        }
+        rv_menu_frame_(&e, 700.0f);
+        LNV_CHECK(lnv_node_is_valid(e.ui, field));
+        LNV_CHECK_EQ_U64(lnv_node_parent(e.ui, field).id, bar.id);
+        text = lnv_node_get_string(e.ui, field, LNV_PROP_TEXT, NULL);
+        LNV_CHECK(text != NULL && strcmp(text, "kept") == 0);
+        LNV_CHECK(lnv_node_window_bounds(e.ui, field).w > 0.0f);
+        rv_env_done_(&e);
+    }
+}
+
 /* A menu is destroyed when the next one opens, not kept until the end. */
 static void test_overflow_menus_do_not_pile_up(void)
 {
@@ -3896,6 +3946,7 @@ LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.rv429c_sb_parent_hide_restore_anim", test_rv429c_sb_parent_hide_restore_anim},
     {"ui.workbench.overflow_menu_keeps_the_focus", test_overflow_menu_keeps_the_focus},
     {"ui.workbench.overflow_menus_do_not_pile_up", test_overflow_menus_do_not_pile_up},
+    {"ui.workbench.new_items_keep_a_custom_node", test_new_items_keep_a_custom_node},
     {"ui.workbench.rv429c_missed_mutations", test_rv429c_missed_mutations},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p3);

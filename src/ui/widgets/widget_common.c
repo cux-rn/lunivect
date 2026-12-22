@@ -773,3 +773,83 @@ size_t lnv_w_strip_mnemonic_(const char *src, size_t src_len, char *dst, size_t 
     dst[out] = '\0';
     return out;
 }
+
+/* ==== Shared Scrollbar Helpers =============================================================== */
+
+uint32_t lnv_w_sb_vis_prop_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_BAR_VISIBILITY);
+    LnvValue v;
+    if (p != NULL && n != NULL) {
+        (void)lnv_uiprop_eval_(ui, n, p, &v);
+        if (v.type == LNV_VALUE_ENUM && v.u.bits <= 2u) return v.u.bits;
+    }
+    return 0u; /* auto */
+}
+
+void lnv_w_sb_rects_(LnvRect content, bool horiz, double scroll_pos, double total_extent,
+                     double viewport_extent, LnvRect *out_track, LnvRect *out_thumb)
+{
+    double max_s = total_extent > viewport_extent ? (total_extent - viewport_extent) : 0.0;
+    float track_len = horiz ? content.w : content.h;
+    float thumb_len = (total_extent > 0.0 && viewport_extent > 0.0)
+                          ? (float)(track_len * (viewport_extent / total_extent))
+                          : track_len;
+    float ratio = (max_s > 0.0) ? (float)(scroll_pos / max_s) : 0.0f;
+    float thumb_pos;
+
+    if (track_len < 0.0f) track_len = 0.0f;
+    if (thumb_len < LNV_W_SCROLLBAR_MIN_THUMB) thumb_len = LNV_W_SCROLLBAR_MIN_THUMB;
+    if (thumb_len > track_len) thumb_len = track_len;
+    if (ratio < 0.0f) ratio = 0.0f;
+    if (ratio > 1.0f) ratio = 1.0f;
+    thumb_pos = ratio * (track_len - thumb_len);
+
+    if (horiz) {
+        *out_track = lnv_rect(content.x, content.y + content.h - LNV_W_SCROLLBAR_THICKNESS,
+                              content.w, LNV_W_SCROLLBAR_THICKNESS);
+        *out_thumb = lnv_rect(content.x + thumb_pos, out_track->y + 1.0f,
+                              thumb_len, LNV_W_SCROLLBAR_THICKNESS - 2.0f);
+    } else {
+        *out_track = lnv_rect(content.x + content.w - LNV_W_SCROLLBAR_THICKNESS, content.y,
+                              LNV_W_SCROLLBAR_THICKNESS, content.h);
+        *out_thumb = lnv_rect(out_track->x + 1.0f, content.y + thumb_pos,
+                              LNV_W_SCROLLBAR_THICKNESS - 2.0f, thumb_len);
+    }
+}
+
+void lnv_w_sb_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect content,
+                    bool horiz, bool visible, bool dragging, double scroll_pos,
+                    double total_extent, double viewport_extent)
+{
+    LnvRect track, thumb;
+    LnvColor8 c_track, c_thumb;
+    LnvPaint tp, hp;
+    if (!visible || canvas == NULL || n == NULL) return;
+    if (content.w <= LNV_W_SCROLLBAR_THICKNESS || content.h <= LNV_W_SCROLLBAR_THICKNESS) return;
+    c_track = lnv_w_theme_color_(ui, n, "color.surfaceSubtle", lnv_color8(239u, 242u, 246u, 255u));
+    c_thumb = lnv_w_theme_color_(ui, n, "color.borderStrong", lnv_color8(148u, 160u, 176u, 255u));
+    if (dragging) {
+        c_thumb = lnv_w_theme_color_(ui, n, "color.accent", c_thumb);
+    }
+    lnv_w_sb_rects_(content, horiz, scroll_pos, total_extent, viewport_extent, &track, &thumb);
+    tp = lnv_paint_solid(c_track);
+    hp = lnv_paint_solid(c_thumb);
+    lnv_canvas_fill_rect(canvas, track, &tp);
+    lnv_canvas_fill_rounded_rect(canvas, thumb, lnv_corner_radii(3.0f), &hp);
+}
+
+bool lnv_w_sb_hit_(LnvRect track, LnvVec2 pt)
+{
+    return isfinite(pt.x) && isfinite(pt.y) &&
+           pt.x >= track.x && pt.x <= track.x + track.w &&
+           pt.y >= track.y && pt.y <= track.y + track.h;
+}
+
+double lnv_w_sb_drag_scroll_(LnvRect track, LnvRect thumb, bool horiz, float cur_pt,
+                             const LnvWScrollbarDrag_ *drag, double max_scroll)
+{
+    float travel = horiz ? (track.w - thumb.w) : (track.h - thumb.h);
+    if (drag == NULL || !(travel > 1.0f) || !(max_scroll > 0.0)) return drag != NULL ? drag->start_scroll : 0.0;
+    return drag->start_scroll + ((double)(cur_pt - drag->start_pt) / (double)travel) * max_scroll;
+}

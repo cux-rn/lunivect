@@ -91,4 +91,25 @@ void lnv_w_draw_icon_(LnvCanvas *canvas, const char *name, LnvRect box, LnvColor
  * Always null-terminates `dst` when `dst_cap > 0`. Returns written byte length (excl. NUL). */
 size_t lnv_w_strip_mnemonic_(const char *src, size_t src_len, char *dst, size_t dst_cap);
 
+/* Shared scrollbar geometry, drawing, and drag helpers (ListView, TreeView, TableView). */
+#define LNV_W_SCROLLBAR_THICKNESS 8.0f
+#define LNV_W_SCROLLBAR_MIN_THUMB 24.0f
+
+typedef struct LnvWScrollbarDrag_ {
+    bool active;
+    uint64_t pointer_id;
+    float start_pt;
+    double start_scroll;
+} LnvWScrollbarDrag_;
+
+uint32_t lnv_w_sb_vis_prop_(const LnvUi *ui, const LnvUiNode_ *n);
+void lnv_w_sb_rects_(LnvRect content, bool horiz, double scroll_pos, double total_extent,
+                     double viewport_extent, LnvRect *out_track, LnvRect *out_thumb);
+void lnv_w_sb_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect content,
+                    bool horiz, bool visible, bool dragging, double scroll_pos,
+                    double total_extent, double viewport_extent);
+bool lnv_w_sb_hit_(LnvRect track, LnvVec2 pt);
+double lnv_w_sb_drag_scroll_(LnvRect track, LnvRect thumb, bool horiz, float cur_pt,
+                             const LnvWScrollbarDrag_ *drag, double max_scroll);
+
 #endif /* LUNIVECT_SRC_UI_WIDGET_COMMON_H */

@@ -135,7 +135,7 @@
       "argsByWidget": {
         "SplitView": "LnvSplitResizeEventArgs"
       },
-      "doc": "Raised when a splitter drag or keyboard adjustment changes adjacent pane sizes."
+      "doc": "Raised when a splitter drag, keyboard adjustment, or double-click collapse/reset changes adjacent pane sizes."
     },
     "onScroll": {
       "id": 20,
@@ -144,10 +144,10 @@
       "args": "LnvScrollEventArgs",
       "argsByWidget": {
         "ListView": "LnvScrollEventArgs",
-        "ScrollView": null,
-        "TableView": null,
-        "TextArea": null,
-        "TreeView": null
+        "ScrollView": "LnvScrollEventArgs",
+        "TableView": "LnvScrollEventArgs",
+        "TextArea": "LnvScrollEventArgs",
+        "TreeView": "LnvScrollEventArgs"
       },
       "doc": "Raised when scrollOffset changes."
     },
