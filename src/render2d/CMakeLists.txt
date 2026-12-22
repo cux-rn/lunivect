@@ -5,6 +5,7 @@ set(LNV_RENDER2D_SOURCES
     render2d.c
     atlas.c
     canvas.c
+    filter.c
     path.c)
 if(LNV_ENABLE_TEXT)
     list(APPEND LNV_RENDER2D_SOURCES glyph.c)
@@ -15,6 +16,9 @@ set(LNV_RENDER2D_SOURCES ${LNV_RENDER2D_SOURCES} PARENT_SCOPE)   # also compiled
 # Settings of the Render2D sources, for the static module library and for liblunivect.
 function(lnv_render2d_setup target)
     target_compile_definitions(${target} PUBLIC LNV_HAS_RENDER2D=1)
+    if(NOT LNV_RENDER2D_FILTERS)
+        target_compile_definitions(${target} PRIVATE LNV_RENDER2D_HAS_FILTERS=0)
+    endif()
     if(NOT WIN32)
         target_link_libraries(${target} PRIVATE m)
     endif()

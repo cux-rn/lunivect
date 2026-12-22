@@ -609,10 +609,12 @@ static bool r2d_build_analytical_clip_entry(const LnvCanvas *c, LnvRect rect, Ln
     return true;
 }
 
-/* Open a child offscreen pass (used by lnv_canvas_push_layer and promoted nested analytical clips). */
-static bool r2d_open_child_pass(LnvCanvas *c, LnvR2dStackKind_ kind, bool has_box, uint32_t lx0, uint32_t ly0,
-                                uint32_t lx1, uint32_t ly1, float child_opacity, LnvCanvasBlend child_blend,
-                                float composite_opacity, LnvCanvasBlend composite_blend, const char *fn)
+/* Open a child offscreen pass (used by lnv_canvas_push_layer and promoted nested analytical clips).
+ * The box is relative to the active pass; only layers with filters may reach outside of it. */
+static bool r2d_open_child_pass(LnvCanvas *c, LnvR2dStackKind_ kind, bool has_box, int32_t lx0, int32_t ly0,
+                                int32_t lx1, int32_t ly1, float child_opacity, LnvCanvasBlend child_blend,
+                                float composite_opacity, LnvCanvasBlend composite_blend, LnvR2dFilterChain_ *filters,
+                                const char *fn)
 {
     LnvR2dStackEntry_ *e;
     uint32_t child_pass = UINT32_MAX;
@@ -643,10 +645,9 @@ static bool r2d_open_child_pass(LnvCanvas *c, LnvR2dStackKind_ kind, bool has_bo
     e->u.layer.prev_opacity = c->opacity;
     e->u.layer.prev_blend = c->blend;
     e->u.layer.child_pass = UINT32_MAX;
-    e->u.layer.parent_local_x = lx0;
-    e->u.layer.parent_local_y = ly0;
     e->u.layer.composite_opacity = composite_opacity;
     e->u.layer.composite_blend = composite_blend;
+    e->u.layer.filters = filters;
 
     if (!has_box || lx1 <= lx0 || ly1 <= ly0 || composite_opacity <= 0.0f) {
         c->scissor_empty = true;
@@ -658,8 +659,8 @@ static bool r2d_open_child_pass(LnvCanvas *c, LnvR2dStackKind_ kind, bool has_bo
     }
 
     {
-        uint32_t pw = lx1 - lx0;
-        uint32_t ph = ly1 - ly0;
+        uint32_t pw = (uint32_t)(lx1 - lx0);
+        uint32_t ph = (uint32_t)(ly1 - ly0);
         uint32_t next_color_depth = c->r2d->passes[c->current_pass].color_depth + 1u;
         LnvResult res = lnv_r2d_pass_acquire_(c->r2d, c->target_format, next_color_depth, false,
                                               c->pass_origin_x + lx0, c->pass_origin_y + ly0, pw, ph, &child_pass);
@@ -714,8 +715,8 @@ static void r2d_push_analytical_clip(LnvCanvas *c, LnvRect rect, LnvCornerRadii 
             has_box = r2d_intersect_box_with_scissor(c, bx0 - 1.0f, by0 - 1.0f, bx1 + 1.0f, by1 + 1.0f,
                                                      &lx0, &ly0, &lx1, &ly1);
         }
-        if (!r2d_open_child_pass(c, LNV_R2D_STACK_CLIP_MASK, has_box, lx0, ly0, lx1, ly1,
-                                 c->opacity, inner_blend, 1.0f, c->blend, fn)) {
+        if (!r2d_open_child_pass(c, LNV_R2D_STACK_CLIP_MASK, has_box, (int32_t)lx0, (int32_t)ly0, (int32_t)lx1,
+                                 (int32_t)ly1, c->opacity, inner_blend, 1.0f, c->blend, NULL, fn)) {
             return;
         }
         if (c->scissor_empty) return;
@@ -947,7 +948,7 @@ void lnv_canvas_push_clip_path(LnvCanvas *c, const LnvPathData *path, LnvFillRul
     ph = ly1 - ly0;
     owner_color_depth = c->r2d->passes[c->current_pass].color_depth;
     res = lnv_r2d_pass_acquire_(c->r2d, LNV_GPU_FORMAT_R8_UNORM, owner_color_depth, true,
-                                c->pass_origin_x + lx0, c->pass_origin_y + ly0, pw, ph, &mask_pass);
+                                c->pass_origin_x + (int32_t)lx0, c->pass_origin_y + (int32_t)ly0, pw, ph, &mask_pass);
     if (res != LNV_OK) {
         lnv_r2d_canvas_fail_(c, res, "lnv_canvas_push_clip_path: failed to acquire R8 clip mask texture");
         return;
@@ -1021,10 +1022,74 @@ void lnv_canvas_push_clip_path(LnvCanvas *c, const LnvPathData *path, LnvFillRul
     c->cur_clip_entry = new_ce;
 }
 
+/* Physical bounds as a box in main-canvas pixels, clamped to +-LNV_R2D_BOX_LIMIT. */
+static LnvR2dBox_ r2d_box_from_phys(const LnvCanvas *c, float x0, float y0, float x1, float y1)
+{
+    const float limit = (float)LNV_R2D_BOX_LIMIT;
+    LnvR2dBox_ b;
+    b.x0 = (int32_t)floorf(x0 < -limit ? -limit : (x0 > limit ? limit : x0)) + c->pass_origin_x;
+    b.y0 = (int32_t)floorf(y0 < -limit ? -limit : (y0 > limit ? limit : y0)) + c->pass_origin_y;
+    b.x1 = (int32_t)ceilf(x1 < -limit ? -limit : (x1 > limit ? limit : x1)) + c->pass_origin_x;
+    b.y1 = (int32_t)ceilf(y1 < -limit ? -limit : (y1 > limit ? limit : y1)) + c->pass_origin_y;
+    return b;
+}
+
+static void r2d_push_filtered_layer(LnvCanvas *c, const LnvCanvasLayer *layer, const LnvFilterOp *ops, uint32_t count)
+{
+    static const char fn[] = "lnv_canvas_push_layer";
+    LnvResult res = lnv_r2d_filter_validate_(c->r2d, ops, count, fn);
+    if (res != LNV_OK) {
+        c->error = res;   /* lnv_r2d_filter_validate_ has recorded the message */
+        return;
+    }
+#if LNV_RENDER2D_HAS_FILTERS
+    {
+        LnvR2dFilterChain_ *chain = NULL;
+        LnvR2dBox_ clip, bounds, area;
+        LnvMat3 mp = r2d_phys_transform(c);
+        bool has_bounds = layer->bounds.w > 0.0f && layer->bounds.h > 0.0f;
+        bool has_box;
+        memset(&bounds, 0, sizeof(bounds));
+        memset(&area, 0, sizeof(area));
+        clip.x0 = c->pass_origin_x + (int32_t)c->scissor[0];
+        clip.y0 = c->pass_origin_y + (int32_t)c->scissor[1];
+        clip.x1 = clip.x0 + (int32_t)c->scissor[2];
+        clip.y1 = clip.y0 + (int32_t)c->scissor[3];
+        if (has_bounds) {
+            float bx0, by0, bx1, by1;
+            r2d_phys_bounds(&mp, layer->bounds, &bx0, &by0, &bx1, &by1);
+            if (c->snapping && r2d_is_axis_aligned_positive(&c->transform)) {
+                bx0 = floorf(bx0 + 0.5f);
+                by0 = floorf(by0 + 0.5f);
+                bx1 = floorf(bx1 + 0.5f);
+                by1 = floorf(by1 + 0.5f);
+            }
+            bounds = r2d_box_from_phys(c, bx0, by0, bx1, by1);
+        }
+        has_box = !c->scissor_empty && clip.x1 > clip.x0 && clip.y1 > clip.y0;
+        if (has_box) {
+            res = lnv_r2d_filter_resolve_(c, ops, count, &mp, has_bounds, bounds, clip, &chain, &area);
+            if (res != LNV_OK) {
+                lnv_r2d_canvas_fail_(c, res, "%s: out of memory resolving filters", fn);
+                return;
+            }
+        }
+        (void)r2d_open_child_pass(c, LNV_R2D_STACK_LAYER, has_box, area.x0 - c->pass_origin_x, area.y0 - c->pass_origin_y,
+                                  area.x1 - c->pass_origin_x, area.y1 - c->pass_origin_y, 1.0f, LNV_CANVAS_BLEND_NORMAL,
+                                  layer->opacity * c->opacity, layer->blend, chain, fn);
+    }
+#else
+    LNV_UNUSED(layer);
+    lnv_r2d_canvas_fail_(c, LNV_ERR_UNSUPPORTED, "%s: built without layer filters (LNV_RENDER2D_FILTERS=OFF)", fn);
+#endif
+}
+
 void lnv_canvas_push_layer(LnvCanvas *c, const LnvCanvasLayer *layer)
 {
     uint32_t lx0 = 0u, ly0 = 0u, lx1 = 0u, ly1 = 0u;
     bool has_box = false;
+    const LnvFilterOp *ops = NULL;
+    uint32_t op_count = 0u;
 
     if (!r2d_usable(c)) return;
     if (layer == NULL) {
@@ -1050,6 +1115,15 @@ void lnv_canvas_push_layer(LnvCanvas *c, const LnvCanvasLayer *layer)
         return;
     }
 
+    if (LNV_DESC_HAS(layer, LnvCanvasLayer, filter_count)) {
+        ops = layer->filters;
+        op_count = layer->filter_count;
+    }
+    if (op_count > 0u) {
+        r2d_push_filtered_layer(c, layer, ops, op_count);
+        return;
+    }
+
     if (!c->scissor_empty) {
         if (layer->bounds.w <= 0.0f || layer->bounds.h <= 0.0f) {
             /* RFC-0007 §6: empty bounds inherits the current clip bounds. */
@@ -1072,8 +1146,8 @@ void lnv_canvas_push_layer(LnvCanvas *c, const LnvCanvasLayer *layer)
         }
     }
 
-    (void)r2d_open_child_pass(c, LNV_R2D_STACK_LAYER, has_box, lx0, ly0, lx1, ly1,
-                              1.0f, LNV_CANVAS_BLEND_NORMAL, layer->opacity * c->opacity, layer->blend,
+    (void)r2d_open_child_pass(c, LNV_R2D_STACK_LAYER, has_box, (int32_t)lx0, (int32_t)ly0, (int32_t)lx1, (int32_t)ly1,
+                              1.0f, LNV_CANVAS_BLEND_NORMAL, layer->opacity * c->opacity, layer->blend, NULL,
                               "lnv_canvas_push_layer");
 }
 
@@ -1132,8 +1206,6 @@ void lnv_canvas_pop(LnvCanvas *c)
     case LNV_R2D_STACK_CLIP_MASK:
     {
         uint32_t child_pass = e->u.layer.child_pass;
-        uint32_t lx0 = e->u.layer.parent_local_x;
-        uint32_t ly0 = e->u.layer.parent_local_y;
         float comp_opacity = e->u.layer.composite_opacity;
         LnvCanvasBlend comp_blend = e->u.layer.composite_blend;
 
@@ -1158,14 +1230,43 @@ void lnv_canvas_pop(LnvCanvas *c)
 
         if (child_pass != UINT32_MAX && child_pass < c->r2d->pass_count) {
             const LnvR2dPass_ *cp = &c->r2d->passes[child_pass];
+            bool draw = !c->scissor_empty && comp_opacity > 0.0f, enlarge = false;
+            LnvR2dBox_ box;
+            float uv[4];
             if (cp->item_count == 0u) {
                 lnv_r2d_pass_discard_empty_(c->r2d, child_pass);
-            } else if (!c->scissor_empty && comp_opacity > 0.0f) {
+                draw = false;
+            }
+            box.x0 = cp->origin_x;
+            box.y0 = cp->origin_y;
+            box.x1 = cp->origin_x + (int32_t)cp->width;
+            box.y1 = cp->origin_y + (int32_t)cp->height;
+            uv[0] = uv[1] = 0.0f;
+            uv[2] = (float)cp->width / (float)cp->tex_w;
+            uv[3] = (float)cp->height / (float)cp->tex_h;
+#if LNV_RENDER2D_HAS_FILTERS
+            if (draw && e->u.layer.filters != NULL) {
+                LnvR2dFilterOut_ out;
+                LnvResult fr = lnv_r2d_filter_emit_(c, e->u.layer.filters, child_pass, &out);
+                if (fr != LNV_OK) {
+                    lnv_r2d_canvas_fail_(c, fr, "lnv_canvas_pop: failed to record layer filters");
+                    return;
+                }
+                draw = out.pass != UINT32_MAX;
+                cp = &c->r2d->passes[draw ? out.pass : child_pass];   /* `passes` may have moved */
+                box = out.box;
+                memcpy(uv, out.uv, sizeof(uv));
+                enlarge = out.enlarge;
+            }
+#endif
+            if (draw) {
+                float lx0 = (float)(box.x0 - c->pass_origin_x);
+                float ly0 = (float)(box.y0 - c->pass_origin_y);
                 LnvR2dInstance_ inst;
                 LnvR2dDrawItem_ item;
                 LnvResult res;
-                float pw = (float)cp->width;
-                float ph = (float)cp->height;
+                float pw = (float)(box.x1 - box.x0);
+                float ph = (float)(box.y1 - box.y0);
                 float hx = pw * 0.5f;
                 float hy = ph * 0.5f;
 
@@ -1174,14 +1275,11 @@ void lnv_canvas_pop(LnvCanvas *c)
                 inst.quad[2] = hx;   inst.quad[3] = hy;
                 inst.xform_m[0] = 1.0f; inst.xform_m[1] = 0.0f;
                 inst.xform_m[2] = 0.0f; inst.xform_m[3] = 1.0f;
-                inst.xform_t_size[0] = (float)lx0 + hx;
-                inst.xform_t_size[1] = (float)ly0 + hy;
+                inst.xform_t_size[0] = lx0 + hx;
+                inst.xform_t_size[1] = ly0 + hy;
                 inst.xform_t_size[2] = hx;
                 inst.xform_t_size[3] = hy;
-                inst.params[0] = 0.0f;
-                inst.params[1] = 0.0f;
-                inst.params[2] = pw / (float)cp->tex_w;
-                inst.params[3] = ph / (float)cp->tex_h;
+                memcpy(inst.params, uv, sizeof(uv));
                 inst.paint0[0] = comp_opacity;
                 inst.paint0[1] = comp_opacity;
                 inst.paint0[2] = comp_opacity;
@@ -1190,7 +1288,7 @@ void lnv_canvas_pop(LnvCanvas *c)
                 inst.paint1[2] = 1.0f; /* axis-aligned 1:1 physical pixel alignment */
                 inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_RGBA;
                 inst.meta[1] = lnv_r2d_target_is_linear_(cp->format) ? 1.0f : 0.0f;
-                inst.meta[2] = (float)LNV_R2D_TEX_EXTRA_NEAREST;
+                inst.meta[2] = (float)(enlarge ? LNV_R2D_TEX_EXTRA_LIN : LNV_R2D_TEX_EXTRA_NEAREST);
                 inst.meta[3] = (float)c->clip_index;
 
                 memset(&item, 0, sizeof(item));

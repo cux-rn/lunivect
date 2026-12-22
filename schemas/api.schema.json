@@ -13418,6 +13418,41 @@
           "stability": "stable"
         },
         {
+          "name": "LnvFilterKind",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterTileMode",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterBlur",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterShadow",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterColorMatrix",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterMorphology",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterOp",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvCanvasLayer",
           "header": "lunivect/render2d.h",
           "stability": "stable"
@@ -13535,6 +13570,90 @@
           "name": "LNV_CANVAS_MAX_LAYER_DEPTH",
           "header": "lunivect/render2d.h",
           "value": "8u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_MAX_LAYER_FILTERS",
+          "header": "lunivect/render2d.h",
+          "value": "16u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_FILTER_MAX_SIGMA_PX",
+          "header": "lunivect/render2d.h",
+          "value": "256.0f",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_FILTER_MAX_RADIUS_PX",
+          "header": "lunivect/render2d.h",
+          "value": "64.0f",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_FILTER_NONE",
+          "header": "lunivect/render2d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_GAUSSIAN_BLUR",
+          "header": "lunivect/render2d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_DROP_SHADOW",
+          "header": "lunivect/render2d.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_INNER_SHADOW",
+          "header": "lunivect/render2d.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_COLOR_MATRIX",
+          "header": "lunivect/render2d.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_MORPHOLOGY",
+          "header": "lunivect/render2d.h",
+          "value": "5u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_TILE_DECAL",
+          "header": "lunivect/render2d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_TILE_CLAMP",
+          "header": "lunivect/render2d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_TILE_MIRROR",
+          "header": "lunivect/render2d.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_TILE_REPEAT",
+          "header": "lunivect/render2d.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_SHADOW_ONLY",
+          "header": "lunivect/render2d.h",
+          "value": "0x1u",
           "stability": "stable"
         },
         {

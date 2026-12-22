@@ -58,7 +58,7 @@ static bool r2d_is_pow2_u32(uint32_t v)
     return v != 0u && (v & (v - 1u)) == 0u;
 }
 
-static int r2d_target_format_index(LnvGpuFormat fmt)
+int lnv_r2d_target_format_index_(LnvGpuFormat fmt)
 {
     switch (fmt) {
     case LNV_GPU_FORMAT_RGBA8_UNORM:      return 0;
@@ -73,7 +73,7 @@ static int r2d_target_format_index(LnvGpuFormat fmt)
 
 static bool r2d_is_user_target_format(LnvGpuFormat fmt)
 {
-    int fi = r2d_target_format_index(fmt);
+    int fi = lnv_r2d_target_format_index_(fmt);
     return fi >= 0 && fi < 5;
 }
 
@@ -123,7 +123,7 @@ static LnvGpuBlendState r2d_blend_state(LnvCanvasBlend blend)
 
 static LnvResult r2d_get_pipeline(LnvRender2D *r, LnvGpuFormat fmt, LnvCanvasBlend blend, LnvGpuPipeline *out_pipe)
 {
-    int fi = r2d_target_format_index(fmt);
+    int fi = lnv_r2d_target_format_index_(fmt);
     LnvGpuVertexBufferLayout vbl;
     LnvGpuVertexAttribute attrs[8];
     LnvGpuColorTarget ct;
@@ -174,7 +174,7 @@ static LnvResult r2d_get_pipeline(LnvRender2D *r, LnvGpuFormat fmt, LnvCanvasBle
 
 static LnvResult r2d_get_path_pipeline(LnvRender2D *r, LnvGpuFormat fmt, LnvCanvasBlend blend, LnvGpuPipeline *out_pipe)
 {
-    int fi = r2d_target_format_index(fmt);
+    int fi = lnv_r2d_target_format_index_(fmt);
     LnvGpuVertexBufferLayout vbl;
     LnvGpuVertexAttribute attrs[4];
     LnvGpuColorTarget ct;
@@ -225,7 +225,7 @@ static LnvResult r2d_get_path_pipeline(LnvRender2D *r, LnvGpuFormat fmt, LnvCanv
 
 static LnvResult r2d_get_yuv_pipeline(LnvRender2D *r, LnvGpuFormat fmt, LnvCanvasBlend blend, LnvGpuPipeline *out_pipe)
 {
-    int fi = r2d_target_format_index(fmt);
+    int fi = lnv_r2d_target_format_index_(fmt);
     LnvGpuVertexBufferLayout vbl;
     LnvGpuVertexAttribute attrs[8];
     LnvGpuColorTarget ct;
@@ -277,7 +277,7 @@ static LnvResult r2d_get_yuv_pipeline(LnvRender2D *r, LnvGpuFormat fmt, LnvCanva
 static LnvResult r2d_get_custom_pipeline(LnvRender2D *r, LnvR2dShaderRec_ *rec, LnvGpuFormat fmt,
                                          LnvCanvasBlend blend, LnvGpuPipeline *out_pipe)
 {
-    int fi = r2d_target_format_index(fmt);
+    int fi = lnv_r2d_target_format_index_(fmt);
     LnvGpuVertexBufferLayout vbl;
     LnvGpuVertexAttribute attrs[4];
     LnvGpuColorTarget ct;
@@ -553,6 +553,7 @@ static void r2d_layer_pool_finish_canvas(LnvRender2D *r, bool aborted)
                 r->layer_pool[i].last_used_frame = r->layer_pool[i].prev_used_frame;
             }
             r->layer_pool[i].in_use_in_canvas = false;
+            r->layer_pool[i].released = false;
         }
     }
     if (aborted) {
@@ -582,9 +583,11 @@ static LnvResult r2d_ensure_pass_cap(LnvRender2D *r, uint32_t need)
 }
 
 LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, uint32_t color_depth, bool is_mask,
-                                uint32_t origin_x, uint32_t origin_y, uint32_t w, uint32_t h, uint32_t *out_pass_idx)
+                                int32_t origin_x, int32_t origin_y, uint32_t w, uint32_t h, uint32_t *out_pass_idx)
 {
-    uint32_t bw, bh, slot = UINT32_MAX, i, pidx;
+    uint32_t bw, bh, slot = UINT32_MAX, i, pidx, took_key = 0u;
+    uint32_t sort_key = color_depth * 2u + (is_mask ? 1u : 0u);
+    bool took_released = false;
     uint64_t cur_frame, done_frame;
     LnvR2dPass_ *p;
     LnvResult res;
@@ -600,13 +603,24 @@ LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, uint32_t color
     cur_frame = lnv_gpu_current_frame(r->device);
     done_frame = lnv_gpu_completed_frame(r->device);
 
-    /* Find an idle bucketed texture whose last GPU frame has already completed (RFC-0009). */
+    /* First a texture an earlier pass of this canvas is done with. Passes run by descending sort_key, equal
+     * keys in recording order: with a key at most the releasing one, this pass runs after every use so far. */
     for (i = 0u; i < r->layer_pool_count; ++i) {
+        const LnvR2dLayerTex_ *lt = &r->layer_pool[i];
+        if (lt->in_use_in_canvas && lt->released && sort_key <= lt->release_key && lt->format == fmt &&
+            lt->width == bw && lt->height == bh) {
+            slot = i;
+            took_released = true;
+            took_key = lt->release_key;
+            break;
+        }
+    }
+    /* Then an idle bucketed texture whose last GPU frame has already completed (RFC-0009). */
+    for (i = 0u; slot == UINT32_MAX && i < r->layer_pool_count; ++i) {
         const LnvR2dLayerTex_ *lt = &r->layer_pool[i];
         if (!lt->in_use_in_canvas && lt->format == fmt && lt->width == bw && lt->height == bh &&
             lt->last_used_frame <= done_frame) {
             slot = i;
-            break;
         }
     }
 
@@ -648,9 +662,10 @@ LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, uint32_t color
         r->layer_pool[slot].height = bh;
     }
 
-    r->layer_pool[slot].prev_used_frame = r->layer_pool[slot].last_used_frame;
+    if (!took_released) r->layer_pool[slot].prev_used_frame = r->layer_pool[slot].last_used_frame;
     r->layer_pool[slot].last_used_frame = cur_frame;
     r->layer_pool[slot].in_use_in_canvas = true;
+    r->layer_pool[slot].released = false;
 
     pidx = r->pass_count++;
     p = &r->passes[pidx];
@@ -664,8 +679,10 @@ LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, uint32_t color
     p->tex_w = bw;
     p->tex_h = bh;
     p->color_depth = color_depth;
-    p->sort_key = color_depth * 2u + (is_mask ? 1u : 0u);
+    p->sort_key = sort_key;
     p->pool_slot = slot;
+    p->took_released = took_released;
+    p->took_key = took_key;
     p->item_count = 0u;
     p->path_vtx_count = 0u;
     p->is_mask = is_mask;
@@ -683,10 +700,27 @@ void lnv_r2d_pass_discard_empty_(LnvRender2D *r, uint32_t pass_idx)
     p->active = false;
     if (p->pool_slot < r->layer_pool_count) {
         LnvR2dLayerTex_ *lt = &r->layer_pool[p->pool_slot];
-        lt->last_used_frame = lt->prev_used_frame;
-        lt->in_use_in_canvas = false;
+        if (p->took_released) {   /* earlier passes of this canvas still draw into it */
+            lt->released = true;
+            lt->release_key = p->took_key;
+        } else {
+            lt->last_used_frame = lt->prev_used_frame;
+            lt->in_use_in_canvas = false;
+        }
     }
 }
+
+void lnv_r2d_pass_release_(LnvRender2D *r, uint32_t pass_idx)
+{
+    const LnvR2dPass_ *p = &r->passes[pass_idx];
+    if (p->retained != 0u || p->pool_slot >= r->layer_pool_count) return;
+    r->layer_pool[p->pool_slot].released = true;
+    r->layer_pool[p->pool_slot].release_key = p->sort_key;
+}
+
+void lnv_r2d_pass_retain_(LnvRender2D *r, uint32_t pass_idx) { r->passes[pass_idx].retained++; }
+
+void lnv_r2d_pass_unretain_(LnvRender2D *r, uint32_t pass_idx) { r->passes[pass_idx].retained--; }
 
 LnvResult lnv_r2d_push_clip_(LnvRender2D *r, const LnvR2dClipEntry_ *clip, uint32_t *out_chunk, uint32_t *out_index)
 {
@@ -936,6 +970,7 @@ static void r2d_clear_caches_on_recovery(LnvRender2D *r)
         r->layer_pool[i].last_used_frame = 0u;
         r->layer_pool[i].prev_used_frame = 0u;
         r->layer_pool[i].in_use_in_canvas = false;
+        r->layer_pool[i].released = false;
     }
 #if defined(LNV_HAS_TEXT)
     lnv_r2d_glyph_on_recovery_(r);
@@ -1233,6 +1268,9 @@ void lnv_render2d_destroy(LnvRender2D *r)
     if (r->ramp_tex.id != 0u) lnv_gpu_texture_destroy(r->device, r->ramp_tex);
     if (r->smp_nearest.id != 0u) lnv_gpu_sampler_destroy(r->device, r->smp_nearest);
     if (r->smp_linear.id != 0u) lnv_gpu_sampler_destroy(r->device, r->smp_linear);
+#if LNV_RENDER2D_HAS_FILTERS
+    lnv_r2d_filter_destroy_(r);
+#endif
     if (r->yuv_ps.id != 0u) lnv_gpu_shader_destroy(r->device, r->yuv_ps);
     if (r->yuv_vs.id != 0u) lnv_gpu_shader_destroy(r->device, r->yuv_vs);
     if (r->custom_vs.id != 0u) lnv_gpu_shader_destroy(r->device, r->custom_vs);
@@ -1371,8 +1409,8 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     r->canvas.time_ns = target->time_ns;
     r->canvas.error = LNV_OK;
     r->canvas.current_pass = 0u;
-    r->canvas.pass_origin_x = 0u;
-    r->canvas.pass_origin_y = 0u;
+    r->canvas.pass_origin_x = 0;
+    r->canvas.pass_origin_y = 0;
     r->canvas.pass_w = td.width;
     r->canvas.pass_h = td.height;
     r->canvas.layer_depth = 0u;
@@ -1534,7 +1572,7 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
         const LnvR2dDrawItem_ *it = &r->items[i];
         int pfi;
         if (it->pass_idx >= r->pass_count || !r->passes[it->pass_idx].active) continue;
-        pfi = r2d_target_format_index(r->passes[it->pass_idx].format);
+        pfi = lnv_r2d_target_format_index_(r->passes[it->pass_idx].format);
         if (pfi < 0 || it->blend >= LNV_R2D_BLEND_COUNT) continue;
         if (it->draw_kind == LNV_R2D_DRAW_PATH) {
             path_used[pfi][it->blend] = true;
@@ -1576,6 +1614,11 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
             }
         }
     }
+
+#if LNV_RENDER2D_HAS_FILTERS
+    res = lnv_r2d_filter_prepare_(r, &stats.upload_bytes);
+    if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
+#endif
 
     stats.instances = total_sdf_items + total_custom_items;
     stats.path_triangles = total_path_verts / 3u;
@@ -1749,13 +1792,14 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
         uint32_t pidx = pass_order[po];
         const LnvR2dPass_ *p = &r->passes[pidx];
         bool is_main = (pidx == 0u);
-        int pfi = r2d_target_format_index(p->format);
+        int pfi = lnv_r2d_target_format_index_(p->format);
         LnvGpuColorAttachment att;
         LnvGpuRenderPassDesc rp;
         uint32_t p_begin = pass_item_off[pidx];
         uint32_t p_end = p_begin + p->item_count;
 
-        if (!is_main) stats.layers++;
+        if (p->filter != NULL) stats.filter_passes++;
+        else if (!is_main) stats.layers++;
 
         memset(&att, 0, sizeof(att));
         att.texture = p->tex;
@@ -1775,6 +1819,8 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
             att.clear[1] = cg * ca;
             att.clear[2] = cb * ca;
             att.clear[3] = ca;
+        } else if (p->filter != NULL) {
+            att.load = LNV_GPU_LOAD_DONT_CARE;   /* writes its whole region; readers never look outside it */
         } else {
             att.load = LNV_GPU_LOAD_CLEAR;
             att.clear[0] = 0.0f;
@@ -1789,6 +1835,13 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
         lnv_gpu_cmd_begin_render_pass(use_cmd, &rp);
         lnv_gpu_cmd_set_viewport(use_cmd, 0.0f, 0.0f, (float)p->width, (float)p->height, 0.0f, 1.0f);
 
+#if LNV_RENDER2D_HAS_FILTERS
+        if (p->filter != NULL) {
+            lnv_r2d_filter_draw_(r, p->filter, use_cmd);
+            stats.batches++;
+            stats.texture_binds++;
+        }
+#endif
         if (p->item_count > 0u) {
             uint32_t cur_pipe_mode = 0u; /* 0 = unset, 1 = uber SDF, 2 = path, 3 = custom, 4 = YUV */
             uint32_t cur_blend = UINT32_MAX;
