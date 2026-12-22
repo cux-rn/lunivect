@@ -2724,6 +2724,12 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     if (!LNV_DESC_HAS(desc, LnvAppDesc, frame_stats_capacity)) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: desc->size %u is too small", fn, (unsigned)desc->size);
     }
+    if (LNV_DESC_HAS(desc, LnvAppDesc, theme_options) && desc->theme_options != NULL &&
+        desc->theme_options->size < sizeof(LnvBuiltinThemeOptions)) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "%s: theme_options->size %u is too small", fn,
+                                (unsigned)desc->theme_options->size);
+    }
     {
         LnvSingleInstance *si = NULL;
         if (LNV_DESC_HAS(desc, LnvAppDesc, single_instance) && desc->single_instance != NULL) {
@@ -2752,17 +2758,9 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
         app->user_theme = desc->theme;
     }
     if (LNV_DESC_HAS(desc, LnvAppDesc, theme_options) && desc->theme_options != NULL) {
-        size_t copy_n;
-        if (desc->theme_options->size < sizeof(app->theme_options)) {
-            lnv_theme_release(app->user_theme);
-            lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
-            return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
-                                    "%s: theme_options->size %u is too small", fn,
-                                    (unsigned)desc->theme_options->size);
-        }
-        copy_n = desc->theme_options->size < sizeof(app->theme_options)
-                     ? desc->theme_options->size
-                     : sizeof(app->theme_options);
+        size_t copy_n = desc->theme_options->size < sizeof(app->theme_options)
+                            ? desc->theme_options->size
+                            : sizeof(app->theme_options);
         memcpy(&app->theme_options, desc->theme_options, copy_n);
         app->theme_options.size = (uint32_t)sizeof(app->theme_options);
     }

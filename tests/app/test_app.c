@@ -6403,9 +6403,40 @@ static void test_present_cb_order_after_loss_fallback(void)
     wd_end_();
 }
 
+static void test_app_single_instance_bad_theme_options_releases(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvBuiltinThemeOptions opts = lnv_builtin_theme_options_default();
+    LnvApp *app = NULL;
+    LnvSingleInstance *si = NULL;
+    bool is_primary = false;
+    char app_id[64];
+
+    (void)snprintf(app_id, sizeof(app_id), "com.lunivect.test.r85_7.%lld", (long long)lnv_time_now_ns());
+    sd.app_id = app_id;
+    opts.size = 4u; /* intentionally too small */
+    ad.app_name = "r85 bad theme";
+    ad.single_instance = &sd;
+    ad.theme_options = &opts;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_app_create(ctx, &ad, &app), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(app == NULL);
+
+    /* Must not still hold the single-instance lock after a parameter validation failure. */
+    LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd, &si, &is_primary));
+    LNV_CHECK(is_primary);
+    lnv_single_instance_destroy(si);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.single_instance_secondary_exits", test_app_single_instance_secondary_exits},
+    {"app.single_instance_bad_theme_options_releases", test_app_single_instance_bad_theme_options_releases},
     {"app.args.theme_options_ptr_versioning", test_app_theme_options_ptr_versioning},
     {"app.args.floating_placement_mixed_dpi_and_clamp", test_floating_placement_mixed_dpi_and_clamp},
     {"app.args.floating_placement_oversized_clamp", test_floating_placement_oversized_clamp},
