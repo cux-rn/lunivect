@@ -2498,9 +2498,161 @@ static void test_media_qa_adts_probe_and_video_only_mp4_meta(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== T5-OPUS-A regression tests ============================================================= */
+
+typedef struct OaDecoded_ {
+    float   *pcm;    /* interleaved, free() */
+    uint64_t frames;
+    LnvResult end;   /* LNV_OK = clean end of stream */
+} OaDecoded_;
+
+/* Read an F32 decoder to its end or first error. */
+static OaDecoded_ oa_decode_f32_(LnvMediaAudioDecoder *dec, uint32_t ch)
+{
+    OaDecoded_ d = { NULL, 0u, LNV_OK };
+    size_t cap = 0u;
+    for (;;) {
+        uint32_t got = 0u;
+        if (d.frames + 4096u > cap) {
+            float *nb;
+            cap = cap * 2u + 65536u;
+            nb = (float *)realloc(d.pcm, cap * (size_t)ch * sizeof(float));
+            LNV_CHECK(nb != NULL);
+            d.pcm = nb;
+        }
+        d.end = lnv_media_audio_decoder_read_frames(dec, d.pcm + (size_t)d.frames * ch, 4096u, &got);
+        if (d.end != LNV_OK || got == 0u) return d;
+        d.frames += got;
+    }
+}
+
+#if defined(LNV_TEST_MEDIA_OGG) && defined(LNV_TEST_MEDIA_OPUS)
+
+/* Repeat the audio pages of the first link of an Ogg Vorbis file, with granule positions that go on. */
+static uint8_t *oa_repeat_ogg_vorbis_(const uint8_t *in, size_t in_size, uint32_t serial, uint32_t repeats,
+                                      int64_t link_frames, size_t *out_size)
+{
+    DynBuf_ db = { NULL, 0u, 0u };
+    uint32_t rep;
+    uint32_t page_no = 0u;
+    for (rep = 0u; rep < repeats; rep++) {
+        ogg_sync_state oy;
+        ogg_page og;
+        char *b;
+        ogg_sync_init(&oy);
+        b = ogg_sync_buffer(&oy, (long)in_size);
+        LNV_CHECK(b != NULL);
+        memcpy(b, in, in_size);
+        ogg_sync_wrote(&oy, (long)in_size);
+        while (ogg_sync_pageout(&oy, &og) == 1) {
+            int64_t gran = (int64_t)ogg_page_granulepos(&og);
+            if ((uint32_t)ogg_page_serialno(&og) != serial) break;
+            if (gran <= 0 && rep > 0u) continue; /* headers only once */
+            if (gran > 0) gran += (int64_t)rep * link_frames;
+            tmed_put_u64le_(og.header + 6, (uint64_t)gran);
+            tmed_put_u32le_(og.header + 18, page_no++);
+            if (rep + 1u < repeats) og.header[5] = (uint8_t)(og.header[5] & ~4u); /* end of stream */
+            ogg_page_checksum_set(&og);
+            db_append_(&db, og.header, (size_t)og.header_len);
+            db_append_(&db, og.body, (size_t)og.body_len);
+        }
+        ogg_sync_clear(&oy);
+    }
+    *out_size = db.len;
+    return db.data;
+}
+
+/* The end of an Ogg file is looked up in its last 64 KiB. In a longer file that window starts inside a
+   page, which must not hide the pages after it: every song would lose its duration. */
+static void test_media_long_ogg_duration(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    const uint32_t packets = 1000u; /* 20 s */
+    const uint64_t expect = (uint64_t)packets * 960u - 100u - 312u;
+    size_t sz = 0u, tail_sz = 0u;
+    uint8_t *opus = tmed_make_ogg_opus_(0x2001u, 312u, 0, packets, 100u, NULL, &sz);
+    LnvMediaSource *src = NULL;
+    LnvMediaAudioDecoder *dec = NULL;
+    LnvMediaAudioTrackInfo ti;
+    OaDecoded_ d;
+    uint64_t act = 0u;
+
+    LNV_CHECK(sz > 2u * 65536u);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, opus, sz, NULL, &src) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+    LNV_CHECK_EQ_U64(ti.total_frames, expect);
+    LNV_CHECK_EQ_INT(ti.duration_ns, (int64_t)(expect * 1000000000ULL / 48000u));
+    LNV_CHECK(ti.is_seekable && !ti.is_chained_ogg);
+    LNV_REQUIRE(lnv_media_audio_decoder_create(src, NULL, &dec) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, expect - 5000u, LNV_MEDIA_SEEK_EXACT, &act), LNV_OK);
+    LNV_CHECK_EQ_U64(act, expect - 5000u);
+    d = oa_decode_f32_(dec, 2u);
+    LNV_CHECK_EQ_INT(d.end, LNV_OK);
+    LNV_CHECK_EQ_U64(d.frames, 5000u);
+    free(d.pcm);
+    lnv_media_audio_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+
+    /* A long chained file is still recognised as chained. */
+    {
+        uint8_t *tail = tmed_make_ogg_opus_(0x2002u, 312u, 0, 10u, 0u, NULL, &tail_sz);
+        uint8_t *both = (uint8_t *)malloc(sz + tail_sz);
+        LNV_REQUIRE(both != NULL);
+        memcpy(both, opus, sz);
+        memcpy(both + sz, tail, tail_sz);
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, both, sz + tail_sz, NULL, &src) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+        LNV_CHECK(ti.is_chained_ogg && !ti.is_seekable);
+        LNV_CHECK_EQ_U64(ti.total_frames, 0u);
+        lnv_media_source_destroy(src);
+        free(both);
+        free(tail);
+    }
+    free(opus);
+    lnv_context_destroy(ctx);
+}
+
+/* Smoke test: long Ogg Vorbis files get their duration from libvorbisfile, so they never had the defect above. */
+static void test_media_long_ogg_vorbis_duration_smoke(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    char path[512];
+    FILE *f;
+    uint8_t in[16384];
+    size_t in_sz, sz = 0u;
+    uint8_t *ogg;
+    LnvMediaSource *src = NULL;
+    LnvResult r;
+
+    snprintf(path, sizeof(path), "%s/%s", LNV_MEDIA_FIXTURES_DIR, "ogg_vorbis_chained_2ch_then_1ch.ogg");
+    f = fopen(path, "rb");
+    LNV_REQUIRE(f != NULL);
+    in_sz = fread(in, 1u, sizeof(in), f);
+    fclose(f);
+    ogg = oa_repeat_ogg_vorbis_(in, in_sz, 1u, 40u, 24000, &sz);
+    LNV_CHECK(sz > 65536u);
+    r = lnv_media_source_open_memory(ctx, ogg, sz, NULL, &src);
+    if (r != LNV_ERR_UNSUPPORTED) { /* LNV_MEDIA_CODEC_VORBIS=OFF */
+        LnvMediaAudioTrackInfo ti;
+        LNV_REQUIRE(r == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+        LNV_CHECK_EQ_U64(ti.total_frames, 40u * 24000u);
+        LNV_CHECK(ti.is_seekable && !ti.is_chained_ogg);
+        lnv_media_source_destroy(src);
+    }
+    free(ogg);
+    lnv_context_destroy(ctx);
+}
+
+#endif /* LNV_TEST_MEDIA_OGG && LNV_TEST_MEDIA_OPUS */
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
+#if defined(LNV_TEST_MEDIA_OGG) && defined(LNV_TEST_MEDIA_OPUS)
+    { "media.decode.long_ogg_duration", test_media_long_ogg_duration },
+    { "media.decode.long_ogg_vorbis_duration_smoke", test_media_long_ogg_vorbis_duration_smoke },
+#endif
     { "media.decode.qa_unseekable_prefix_free_size", test_media_qa_unseekable_prefix_free_size },
     { "media.decode.qa_unseekable_wav_forward_seek", test_media_qa_unseekable_wav_forward_seek },
     { "media.decode.qa_adts_probe_and_video_only_mp4_meta", test_media_qa_adts_probe_and_video_only_mp4_meta },

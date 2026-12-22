@@ -63,8 +63,12 @@ static void lnv_ogg_scan_tail_(LnvMediaReader_ *r, int64_t base_offset, uint32_t
     if (sbuf != NULL) {
         memcpy(sbuf, buf, (size_t)got);
         ogg_sync_wrote(&oy, (long)got);
-        while (ogg_sync_pageout(&oy, &og) == 1) {
-            uint32_t ser = (uint32_t)ogg_page_serialno(&og);
+        for (;;) {
+            int pr = ogg_sync_pageout(&oy, &og);
+            uint32_t ser;
+            if (pr == 0) break;
+            if (pr < 0) continue; /* the window starts inside a page: bytes skipped up to the next one */
+            ser = (uint32_t)ogg_page_serialno(&og);
             if (ser != bos_serial) {
                 chained = true;
             }
