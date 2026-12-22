@@ -53,6 +53,7 @@ static LnvDBusMessage_ *lnv_linux_portal_read_(LnvLinuxSysPrefs_ *st,
         return NULL;
     }
     api = lnv_linux_dbus_api_(st->bus);
+    if (api == NULL) return NULL;
     msg = api->msg_new_method_call("org.freedesktop.portal.Desktop",
                                    "/org/freedesktop/portal/desktop",
                                    "org.freedesktop.portal.Settings",
@@ -219,7 +220,7 @@ static void lnv_sysprefs_on_ready_(LnvLinuxDBus_ *bus, void *ctx)
     LnvLinuxSysPrefs_ *st = (LnvLinuxSysPrefs_ *)ctx;
     const LnvDBusApi_ *api = lnv_linux_dbus_api_(bus);
     LnvDBusConnection_ *conn = lnv_linux_dbus_conn_(bus);
-    if (api->bus_add_match != NULL && conn != NULL) {
+    if (api != NULL && api->bus_add_match != NULL && conn != NULL) {
         api->bus_add_match(conn,
                            "type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged'",
                            NULL);
@@ -233,6 +234,7 @@ static void lnv_sysprefs_on_message_(LnvLinuxDBus_ *bus, void *ctx, LnvDBusMessa
 {
     LnvLinuxSysPrefs_ *st = (LnvLinuxSysPrefs_ *)ctx;
     const LnvDBusApi_ *api = lnv_linux_dbus_api_(bus);
+    if (api == NULL) return;
     if (api->msg_get_type(msg) == LNV_DBUS_MESSAGE_TYPE_SIGNAL_ &&
         api->msg_is_signal(msg, "org.freedesktop.portal.Settings", "SettingChanged")) {
         if (!lnv_linux_dbus_stopping_(bus)) {
@@ -668,6 +670,7 @@ bool lnv_linux_system_prefs_drain_for_test_(void *state)
     if (st == NULL || st->bus == NULL) return false;
     while ((m = lnv_linux_dbus_pop_msg_for_test_(st->bus)) != NULL) {
         const LnvDBusApi_ *api = lnv_linux_dbus_api_(st->bus);
+        if (api == NULL) break;
         if (api->msg_get_type(m) == LNV_DBUS_MESSAGE_TYPE_SIGNAL_ &&
             api->msg_is_signal(m, "org.freedesktop.portal.Settings", "SettingChanged")) {
             saw = true;

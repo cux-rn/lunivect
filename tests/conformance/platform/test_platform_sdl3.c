@@ -5356,6 +5356,9 @@ static void test_media_controls_sdl3(void)
     if (!sfx_init(&f, &skipped)) return;
     LNV_UNUSED(wd);
     LNV_UNUSED(w);
+    LNV_UNUSED(meta);
+    LNV_UNUSED(tl);
+    LNV_UNUSED(px4);
     md.app_id = "com.lunivect.conformance";
     md.display_name = "Lunivect Media Test";
 

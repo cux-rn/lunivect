@@ -123,7 +123,7 @@ static const GUID LNV_IID_TH_REPEAT_ =
 
 /* Generic IInspectable prefix for vtables. */
 #define LNV_IINSPECTABLE_PREFIX_(Self)                                                    \
-    HRESULT (STDMETHODCALLTYPE *QueryInterface)(Self *This, REFIID riid, void **ppv);     \
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(Self *This, const GUID *riid, void **ppv); \
     ULONG   (STDMETHODCALLTYPE *AddRef)(Self *This);                                      \
     ULONG   (STDMETHODCALLTYPE *Release)(Self *This);                                     \
     HRESULT (STDMETHODCALLTYPE *GetIids)(Self *This, ULONG *cnt, IID **iids);             \
@@ -150,7 +150,7 @@ struct LnvIAsyncInfo_ { const LnvIAsyncInfoVtbl_ *lpVtbl; };
 typedef struct LnvISmtcInterop_ LnvISmtcInterop_;
 typedef struct LnvISmtcInteropVtbl_ {
     LNV_IINSPECTABLE_PREFIX_(LnvISmtcInterop_);
-    HRESULT (STDMETHODCALLTYPE *GetForWindow)(LnvISmtcInterop_ *This, HWND hwnd, REFIID riid, void **out);
+    HRESULT (STDMETHODCALLTYPE *GetForWindow)(LnvISmtcInterop_ *This, HWND hwnd, const GUID *riid, void **out);
 } LnvISmtcInteropVtbl_;
 struct LnvISmtcInterop_ { const LnvISmtcInteropVtbl_ *lpVtbl; };
 
@@ -354,7 +354,7 @@ typedef struct LnvIDataWriterFactoryVtbl_ {
 struct LnvIDataWriterFactory_ { const LnvIDataWriterFactoryVtbl_ *lpVtbl; };
 
 /* ---- Dynamic combase.dll WinRT loader -------------------------------------------------------- */
-typedef HRESULT (WINAPI *LnvRoGetActivationFactoryFn_)(LnvHString_ classId, REFIID iid, void **factory);
+typedef HRESULT (WINAPI *LnvRoGetActivationFactoryFn_)(LnvHString_ classId, const GUID *iid, void **factory);
 typedef HRESULT (WINAPI *LnvRoActivateInstanceFn_)(LnvHString_ classId, LnvIInspectable_ **instance);
 typedef HRESULT (WINAPI *LnvWinCreateStrRefFn_)(PCWSTR src, UINT32 len, LnvHStringHeader_ *hdr, LnvHString_ *out);
 typedef HRESULT (WINAPI *LnvWinCreateStrFn_)(PCWSTR src, UINT32 len, LnvHString_ *out);
@@ -472,7 +472,7 @@ typedef enum LnvWin32HandlerKind_ {
 
 typedef struct LnvWin32Handler_ LnvWin32Handler_;
 typedef struct LnvWin32HandlerVtbl_ {
-    HRESULT (STDMETHODCALLTYPE *QueryInterface)(LnvWin32Handler_ *This, REFIID riid, void **ppv);
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(LnvWin32Handler_ *This, const GUID *riid, void **ppv);
     ULONG   (STDMETHODCALLTYPE *AddRef)(LnvWin32Handler_ *This);
     ULONG   (STDMETHODCALLTYPE *Release)(LnvWin32Handler_ *This);
     HRESULT (STDMETHODCALLTYPE *Invoke)(LnvWin32Handler_ *This, void *sender, void *args);
@@ -486,7 +486,7 @@ struct LnvWin32Handler_ {
     LnvWin32SmtcShared_ *shared;
 };
 
-static HRESULT STDMETHODCALLTYPE lnv_wh_qi_(LnvWin32Handler_ *This, REFIID riid, void **ppv)
+static HRESULT STDMETHODCALLTYPE lnv_wh_qi_(LnvWin32Handler_ *This, const GUID *riid, void **ppv)
 {
     if (ppv == NULL) return E_POINTER;
     if (memcmp(riid, &LNV_IID_IUNKNOWN_, sizeof(GUID)) == 0 ||
