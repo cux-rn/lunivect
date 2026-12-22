@@ -14826,8 +14826,8 @@ static void test_every_scrollbar_drags(void)
                 sb_frame_(&g, 16000000LL);
 
                 /* A click on the track below the thumb goes on by a page; the button up ends it. */
-                sb_send_(&g, LNV_EVENT_POINTER_DOWN, x, b.y + b.h - 8.0f);
-                sb_send_(&g, LNV_EVENT_POINTER_UP, x, b.y + b.h - 8.0f);
+                sb_send_(&g, LNV_EVENT_POINTER_DOWN, x, b.y + b.h - 20.0f);
+                sb_send_(&g, LNV_EVENT_POINTER_UP, x, b.y + b.h - 20.0f);
                 sb_frame_(&g, 16000000LL);
                 LNV_CHECK(sb_at_(&g) > 10.0f);
                 LNV_CHECK_EQ_U64(g.selected.count, 0u);
@@ -14863,6 +14863,33 @@ static void test_scrollbar_room(void)
             sb_close_(&g, all[i]);
         }
     }
+}
+
+/* A text that does not wrap has two bars; the corner between them belongs to neither. */
+static void test_text_area_bar_corner(void)
+{
+    SbAll_ g;
+    LnvRect b;
+    char text[600];
+    size_t i;
+    for (i = 0u; i + 1u < sizeof(text); ++i) text[i] = i >= 300u && i % 8u == 7u ? '\n' : 'x';
+    text[i] = '\0';
+    sb_open_(&g, LNV_WIDGET_TEXT_AREA, 1u, false);
+    LNV_CHECK_OK(lnv_node_set_bool(g.f.ui, g.node, LNV_PROP_WORD_WRAP, false));
+    LNV_CHECK_OK(lnv_node_set_string(g.f.ui, g.node, LNV_PROP_TEXT, text));
+    sb_frame_(&g, 16000000LL);
+    b = lnv_node_window_bounds(g.f.ui, g.node);
+    sb_send_(&g, LNV_EVENT_POINTER_DOWN, b.x + b.w - 4.0f, b.y + b.h - 4.0f);
+    sb_send_(&g, LNV_EVENT_POINTER_UP, b.x + b.w - 4.0f, b.y + b.h - 4.0f);
+    sb_frame_(&g, 16000000LL);
+    LNV_CHECK_EQ_U64(g.scrolled.count, 0u);
+    sb_send_(&g, LNV_EVENT_POINTER_DOWN, b.x + b.w - 14.0f, b.y + b.h - 4.0f); /* the end of the lower bar */
+    sb_send_(&g, LNV_EVENT_POINTER_UP, b.x + b.w - 14.0f, b.y + b.h - 4.0f);
+    sb_frame_(&g, 16000000LL);
+    LNV_CHECK_EQ_U64(g.scrolled.count, 1u);
+    LNV_CHECK(g.scrolled.last_offset.x > 100.0f);
+    LNV_CHECK_NEAR(g.scrolled.last_offset.y, 0.0f, 0.0f);
+    sb_close_(&g, LNV_WIDGET_TEXT_AREA);
 }
 
 /* An overlay bar takes no clicks before it can be seen; one that is set to `always` can be seen from the start. */
@@ -15034,5 +15061,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.scrollbar_room", test_scrollbar_room},
     {"ui.pro.table_scrollbar_at_the_bottom", test_table_scrollbar_at_the_bottom},
     {"ui.pro.overlay_bar_always", test_overlay_bar_always},
+    {"ui.pro.text_area_bar_corner", test_text_area_bar_corner},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

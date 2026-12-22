@@ -5043,7 +5043,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ITEM_EXTENT 93u /* Float · ListView, TreeView */
 #define LNV_PROP_LIVE_RESIZE 94u /* Bool · SplitView */
 #define LNV_PROP_OVERSCAN 95u /* Float · ListView */
-#define LNV_PROP_SCROLL_BAR_VISIBILITY 96u /* Enum · ListView, TableView, TreeView */
+#define LNV_PROP_SCROLL_BAR_VISIBILITY 96u /* Enum · ListView, PropertyGrid, TableView, TextArea, TreeView */
 #define LNV_PROP_SELECTION_MODE 97u /* Enum · ListView, TableView, TreeView */
 #define LNV_PROP_SPLITTER_HIT_THICKNESS 98u /* Float · SplitView */
 #define LNV_PROP_SPLITTER_THICKNESS 99u /* Float · DockSpace, SplitView */
@@ -5093,6 +5093,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ALLOW_FLOATING 143u /* Bool · DockSpace */
 #define LNV_PROP_TAB_BAR_HEIGHT 144u /* Float · DockSpace */
 #define LNV_PROP_SMOOTH_SCROLL 149u /* Bool · ListView, Menu, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
+#define LNV_PROP_SCROLL_BAR_STYLE 150u /* Enum · ListView, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
 ```
 
 ### Built-in enum property values
@@ -5129,6 +5130,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_PLACEMENT_TOP_CENTER 1u
 #define LNV_PROP_PLACEMENT_BOTTOM_RIGHT 2u
 #define LNV_PROP_PLACEMENT_BOTTOM_CENTER 3u
+#define LNV_PROP_SCROLL_BAR_STYLE_AUTO 0u
+#define LNV_PROP_SCROLL_BAR_STYLE_CLASSIC 1u
+#define LNV_PROP_SCROLL_BAR_STYLE_OVERLAY 2u
 #define LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO 0u
 #define LNV_PROP_SCROLL_BAR_VISIBILITY_ALWAYS 1u
 #define LNV_PROP_SCROLL_BAR_VISIBILITY_NEVER 2u

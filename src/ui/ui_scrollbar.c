@@ -257,6 +257,7 @@ static void lnv_uisb_press_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassHook
     LnvUiBar_ bar;
     lnv_uisb_get_(ui, n, hooks, &bars);
     if (!lnv_uisb_place_(ui, n, hooks, &bars, a, 1.0f, &bar)) return;
+    if (a == 1 && ev->position.y > bar.track.y + bar.track.h) return; /* the corner between two bars does nothing */
     if (lnv_node_capture_pointer(ui, node, ev->input->u.pointer.pointer_id) != LNV_OK) return;
     memset(d, 0, sizeof(*d));
     d->node = node;
