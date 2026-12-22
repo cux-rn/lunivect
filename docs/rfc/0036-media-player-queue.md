@@ -142,7 +142,7 @@ LnvResult lnv_audio_stream_follow(LnvAudioOutput *output, LnvAudioStream next, L
 
 - 没有排下一首时，内存和 CPU 与现在相同。
 - 排了之后多一个解码器；走第二条流时再多一个 200 ms 的环。`ITEM_RELEASED` 之前释放。
-- 只用音频引擎、不用 Media 的程序，只增加 `lnv_audio_stream_follow` 的混音代码。实现时用 `tools/size` 报告增量，超过 3 KB 要说明原因。
+- 只用音频引擎、不用 Media 的程序，只增加 `lnv_audio_stream_follow` 的混音代码。实现时看 `Perf and size report`（`tools/bench/size_diff.py`）的增量，超过 3 KB 要说明原因。
 
 ## 6. 兼容性
 
