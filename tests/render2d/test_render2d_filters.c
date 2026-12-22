@@ -3587,36 +3587,31 @@ static float gl_shape(const LnvGlassShape *s, float x, float y, LnvVec2 *dir)
     float tr = s->radii.top_right < 0.0f ? 0.0f : s->radii.top_right;
     float br = s->radii.bottom_right < 0.0f ? 0.0f : s->radii.bottom_right;
     float bl = s->radii.bottom_left < 0.0f ? 0.0f : s->radii.bottom_left;
-    float scale = 1.0f, dx, dy;
+    float scale = 1.0f, r = 0.0f, sx, sy, qx, qy;
     if (tl + tr > s->rect.w && s->rect.w / (tl + tr) < scale) scale = s->rect.w / (tl + tr);
     if (bl + br > s->rect.w && s->rect.w / (bl + br) < scale) scale = s->rect.w / (bl + br);
     if (tl + bl > s->rect.h && s->rect.h / (tl + bl) < scale) scale = s->rect.h / (tl + bl);
     if (tr + br > s->rect.h && s->rect.h / (tr + br) < scale) scale = s->rect.h / (tr + br);
     tl *= scale; tr *= scale; br *= scale; bl *= scale;
-    if (cx < -hw + tl && cy < -hh + tl) {
-        float qx = -hw + tl - cx, qy = -hh + tl - cy, len = sqrtf(qx * qx + qy * qy);
-        *dir = len > 1e-6f ? lnv_vec2(-qx / len, -qy / len) : lnv_vec2(-0.70710678f, -0.70710678f);
-        return len - tl;
+    sx = cx < 0.0f ? -1.0f : 1.0f;
+    sy = cy < 0.0f ? -1.0f : 1.0f;
+    if      (-cx > hw - tl && -cy > hh - tl) { r = tl; sx = -1.0f; sy = -1.0f; }
+    else if ( cx > hw - tr && -cy > hh - tr) { r = tr; sx =  1.0f; sy = -1.0f; }
+    else if ( cx > hw - br &&  cy > hh - br) { r = br; sx =  1.0f; sy =  1.0f; }
+    else if (-cx > hw - bl &&  cy > hh - bl) { r = bl; sx = -1.0f; sy =  1.0f; }
+    qx = cx * sx - hw + r;
+    qy = cy * sy - hh + r;
+    if (qx > 0.0f && qy > 0.0f) {
+        float len = sqrtf(qx * qx + qy * qy);
+        *dir = len > 1e-6f ? lnv_vec2(qx * sx / len, qy * sy / len) : lnv_vec2(sx * 0.70710678f, sy * 0.70710678f);
+        return len - r;
     }
-    if (cx > hw - tr && cy < -hh + tr) {
-        float qx = cx - (hw - tr), qy = -hh + tr - cy, len = sqrtf(qx * qx + qy * qy);
-        *dir = len > 1e-6f ? lnv_vec2(qx / len, -qy / len) : lnv_vec2(0.70710678f, -0.70710678f);
-        return len - tr;
+    if (qx > qy) {
+        *dir = lnv_vec2(sx, 0.0f);
+        return qx - r;
     }
-    if (cx > hw - br && cy > hh - br) {
-        float qx = cx - (hw - br), qy = cy - (hh - br), len = sqrtf(qx * qx + qy * qy);
-        *dir = len > 1e-6f ? lnv_vec2(qx / len, qy / len) : lnv_vec2(0.70710678f, 0.70710678f);
-        return len - br;
-    }
-    if (cx < -hw + bl && cy > hh - bl) {
-        float qx = -hw + bl - cx, qy = cy - (hh - bl), len = sqrtf(qx * qx + qy * qy);
-        *dir = len > 1e-6f ? lnv_vec2(-qx / len, qy / len) : lnv_vec2(-0.70710678f, 0.70710678f);
-        return len - bl;
-    }
-    dx = fabsf(cx) - hw;
-    dy = fabsf(cy) - hh;
-    *dir = dx > dy ? lnv_vec2(cx < 0.0f ? -1.0f : 1.0f, 0.0f) : lnv_vec2(0.0f, cy < 0.0f ? -1.0f : 1.0f);
-    return dx > dy ? dx : dy;
+    *dir = lnv_vec2(0.0f, sy);
+    return qy - r;
 }
 
 static float gl_distance(const LnvCanvasGlass *g, const LnvGlassShape *shapes, float x, float y, LnvVec2 *dir, float *rim)
@@ -4247,6 +4242,18 @@ static void ki307_draw_clip_(LnvCanvas *c, void *user)
     lnv_canvas_pop(c);
 }
 
+static void ki307_draw_three_sharp_(LnvCanvas *c, void *user)
+{
+    LnvPaint red = lnv_paint_solid(lnv_color8(255u, 40u, 40u, 255u));
+    LnvCornerRadii r;
+    LNV_UNUSED(user);
+    r.top_left = 70.0f;
+    r.top_right = 0.0f;
+    r.bottom_right = 0.0f;
+    r.bottom_left = 0.0f;
+    lnv_canvas_fill_rounded_rect(c, lnv_rect(5.0f, 15.0f, 150.0f, 90.0f), r, &red);
+}
+
 static void run_ki307_asymmetric_rrect(LnvGpuBackend backend)
 {
     LnvColor8 bg = lnv_color8(10u, 10u, 30u, 255u);
@@ -4275,6 +4282,37 @@ static void run_ki307_asymmetric_rrect(LnvGpuBackend backend)
             lnv_test_failf(__FILE__, __LINE__,
                            "ki307 mode %d right edge step at (152,59..60): above R=%u below R=%u (want 10,10)",
                            mode, (unsigned)p_above[0], (unsigned)p_below[0]);
+        }
+    }
+    /* Three sharp corners + one large rounded corner: radii (70, 0, 0, 0) on (5,15,150,90).
+     * TL must remain continuous across the midline (7,59..60 == bg), while TR/BR/BL corners fill
+     * right up to the sharp corner pixels (154,15), (154,104), (5,104). */
+    {
+        const unsigned char *p_above, *p_below, *p_tr, *p_br, *p_bl, *p_tl;
+        LNV_CHECK_OK(ft_render(&f, 1.0f, bg, ki307_draw_three_sharp_, NULL));
+        ft_read(&f);
+        p_above = f.px + (size_t)59 * FT_PITCH + (size_t)7 * 4u;
+        p_below = f.px + (size_t)60 * FT_PITCH + (size_t)7 * 4u;
+        p_tl = f.px + (size_t)15 * FT_PITCH + (size_t)5 * 4u;
+        p_tr = f.px + (size_t)15 * FT_PITCH + (size_t)154 * 4u;
+        p_br = f.px + (size_t)104 * FT_PITCH + (size_t)154 * 4u;
+        p_bl = f.px + (size_t)104 * FT_PITCH + (size_t)5 * 4u;
+        if (p_above[0] != 10u || p_below[0] != 10u || p_tl[0] != 10u) {
+            lnv_test_failf(__FILE__, __LINE__,
+                           "ki307 three-sharp TL rounded check failed: (7,59)=%u (7,60)=%u (5,15)=%u (want 10,10,10)",
+                           (unsigned)p_above[0], (unsigned)p_below[0], (unsigned)p_tl[0]);
+        }
+        if (p_tr[0] < 250u || p_br[0] < 250u || p_bl[0] < 250u) {
+            lnv_test_failf(__FILE__, __LINE__,
+                           "ki307 three-sharp corner fill failed: TR=%u BR=%u BL=%u (want >= 250)",
+                           (unsigned)p_tr[0], (unsigned)p_br[0], (unsigned)p_bl[0]);
+        }
+        /* Outside each sharp corner stays background. */
+        if (f.px[(size_t)14 * FT_PITCH + (size_t)154 * 4u + 0u] != 10u ||
+            f.px[(size_t)15 * FT_PITCH + (size_t)155 * 4u + 0u] != 10u ||
+            f.px[(size_t)105 * FT_PITCH + (size_t)154 * 4u + 0u] != 10u ||
+            f.px[(size_t)105 * FT_PITCH + (size_t)5 * 4u + 0u] != 10u) {
+            lnv_test_failf(__FILE__, __LINE__, "ki307 three-sharp outside corners bled into background");
         }
     }
     /* Liquid glass with radii (70,20,70,20) must match CPU reference gl_shape across the midline. */

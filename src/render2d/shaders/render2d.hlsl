@@ -147,45 +147,27 @@ float sd_rrect_with_grad(float2 p, float2 hs, float4 radii, out float2 g)
     // Adjacent radii sum <= edge length (r2d_clamp_radii), so the four corner boxes do not overlap.
     // Test each corner box against its own radius rather than quadrant sign (KI-307) so a corner
     // radius larger than half the shorter side stays continuous across the centre line.
-    if (p.x < -hs.x + radii.x && p.y < -hs.y + radii.x)
+    // Select the active corner first so length() is evaluated only once.
+    float r = 0.0;
+    float2 sp = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+    if      (-p.x > hs.x - radii.x && -p.y > hs.y - radii.x) { r = radii.x; sp = float2(-1.0, -1.0); }
+    else if ( p.x > hs.x - radii.y && -p.y > hs.y - radii.y) { r = radii.y; sp = float2( 1.0, -1.0); }
+    else if ( p.x > hs.x - radii.z &&  p.y > hs.y - radii.z) { r = radii.z; sp = float2( 1.0,  1.0); }
+    else if (-p.x > hs.x - radii.w &&  p.y > hs.y - radii.w) { r = radii.w; sp = float2(-1.0,  1.0); }
+    float2 q = p * sp - hs + float2(r, r);
+    if (q.x > 0.0 && q.y > 0.0)
     {
-        float2 q = float2(-hs.x + radii.x - p.x, -hs.y + radii.x - p.y);
         float len = length(q);
-        g = (len > 1e-6) ? float2(-q.x / len, -q.y / len) : float2(-0.70710678, -0.70710678);
-        return len - radii.x;
+        g = (len > 1e-6) ? (q * sp / len) : (sp * 0.70710678);
+        return len - r;
     }
-    if (p.x > hs.x - radii.y && p.y < -hs.y + radii.y)
+    if (q.x > q.y)
     {
-        float2 q = float2(p.x - (hs.x - radii.y), -hs.y + radii.y - p.y);
-        float len = length(q);
-        g = (len > 1e-6) ? float2(q.x / len, -q.y / len) : float2(0.70710678, -0.70710678);
-        return len - radii.y;
+        g = float2(sp.x, 0.0);
+        return q.x - r;
     }
-    if (p.x > hs.x - radii.z && p.y > hs.y - radii.z)
-    {
-        float2 q = float2(p.x - (hs.x - radii.z), p.y - (hs.y - radii.z));
-        float len = length(q);
-        g = (len > 1e-6) ? float2(q.x / len, q.y / len) : float2(0.70710678, 0.70710678);
-        return len - radii.z;
-    }
-    if (p.x < -hs.x + radii.w && p.y > hs.y - radii.w)
-    {
-        float2 q = float2(-hs.x + radii.w - p.x, p.y - (hs.y - radii.w));
-        float len = length(q);
-        g = (len > 1e-6) ? float2(-q.x / len, q.y / len) : float2(-0.70710678, 0.70710678);
-        return len - radii.w;
-    }
-    float dx = abs(p.x) - hs.x;
-    float dy = abs(p.y) - hs.y;
-    float sx = p.x < 0.0 ? -1.0 : 1.0;
-    float sy = p.y < 0.0 ? -1.0 : 1.0;
-    if (dx > dy)
-    {
-        g = float2(sx, 0.0);
-        return dx;
-    }
-    g = float2(0.0, sy);
-    return dy;
+    g = float2(0.0, sp.y);
+    return q.y - r;
 }
 
 float box_aa_cov(float2 p, float2 hs, float2 scale_xy)
