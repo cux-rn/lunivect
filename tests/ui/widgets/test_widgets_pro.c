@@ -11086,8 +11086,6 @@ static void test_b4_w2_property_grid_reflection_and_get_value_refresh(void)
             gdd.flags = 0u;
             gr = lnv_gpu_device_create(gctx, &gdd, &dev);
             if (gr != LNV_OK) {
-                LnvGpuBackend resolved_be = LNV_GPU_BACKEND_AUTO;
-                LNV_UNUSED(resolved_be);
 #if defined(__linux__) && !defined(__ANDROID__)
                 if (gr == LNV_ERR_UNSUPPORTED) {
                     fprintf(stderr, "[skip] ui.pro.b4_w2 PropertyGrid draw test: optional backend unavailable (%s)\n",
