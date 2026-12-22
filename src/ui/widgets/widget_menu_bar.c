@@ -308,9 +308,8 @@ static void lnv_wmb_drop_click_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
 
     if (cmd_len > 0u) {
         LnvCommand cmd = {0u};
-        LnvNode scope = (prev_focus.id != 0u && lnv_ui_get_node_(ui, prev_focus) != NULL)
-                            ? prev_focus
-                            : (LnvNode){0u};
+        LnvNode scope = {0u};
+        if (lnv_ui_get_node_(ui, prev_focus) != NULL) scope = prev_focus;
         if (lnv_ui_find_command(ui, cmd_buf, scope, &cmd) == LNV_OK && cmd.id != 0u) {
             (void)lnv_ui_command_execute(ui, cmd);
         }
@@ -365,9 +364,8 @@ static LnvResult lnv_wmb_populate_menu_(LnvUi *ui, LnvUiMenuBarState_ *st, LnvNo
             size_t clen = 0u;
             const char *raw_lbl = mn->label_utf8;
             bool enabled = true;
-            LnvNode scope = (st->previous_focus.id != 0u && lnv_ui_get_node_(ui, st->previous_focus) != NULL)
-                                ? st->previous_focus
-                                : (LnvNode){0u};
+            LnvNode scope = {0u};
+            if (lnv_ui_get_node_(ui, st->previous_focus) != NULL) scope = st->previous_focus;
             if (mn->command_name != NULL && mn->command_name[0] != '\0') {
                 if (lnv_ui_find_command(ui, mn->command_name, scope, &cmd) == LNV_OK &&
                     cmd.id != 0u && lnv_ui_command_get_info(ui, cmd, &info) == LNV_OK) {
