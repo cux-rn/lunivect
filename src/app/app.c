@@ -252,19 +252,56 @@ static bool lnv_app_ui_owner_wants_update_(const LnvApp *app, const LnvWindow *o
     return false;
 }
 
-static int64_t lnv_app_earliest_ui_deadline_(const LnvApp *app)
+static int64_t lnv_app_earliest_ui_deadline_(const LnvApp *app, int64_t now_ns)
 {
     int64_t earliest = INT64_MAX;
     const LnvWindow *w;
     for (w = app->windows; w != NULL; w = w->next) {
         int64_t dl = INT64_MAX;
+        int64_t earliest_cap_wake = INT64_MAX;
+        bool any_deferred_want = false;
+        bool any_undeferred_want = false;
+        const LnvWindow *aux;
         if (w->dead || w->is_floating_aux || w->ui == NULL) continue;
         if (!lnv_app_ui_owner_has_drawable_(app, w)) continue;
+        if (w->visible && !w->minimized && !w->blocked && !w->surface_lost && !app->backgrounded &&
+            lnv_app_wants_frame_(w, now_ns)) {
+            if (w->cap_deferred && w->cap_wake_ns > 0) {
+                any_deferred_want = true;
+                if (w->cap_wake_ns < earliest_cap_wake) earliest_cap_wake = w->cap_wake_ns;
+            } else {
+                any_undeferred_want = true;
+            }
+        }
+        for (aux = app->windows; aux != NULL; aux = aux->next) {
+            if (aux->dead || !aux->is_floating_aux || aux->owner_window != w) continue;
+            if (!aux->visible || aux->minimized || aux->blocked || aux->surface_lost || app->backgrounded) continue;
+            if (lnv_app_wants_frame_(aux, now_ns)) {
+                if (aux->cap_deferred && aux->cap_wake_ns > 0) {
+                    any_deferred_want = true;
+                    if (aux->cap_wake_ns < earliest_cap_wake) earliest_cap_wake = aux->cap_wake_ns;
+                } else {
+                    any_undeferred_want = true;
+                }
+            }
+        }
         if (w->ui_retry_ns > 0) {
-            if (w->ui_retry_ns < earliest) earliest = w->ui_retry_ns;
+            int64_t cand = w->ui_retry_ns;
+            if (any_deferred_want && !any_undeferred_want && earliest_cap_wake > cand) {
+                cand = earliest_cap_wake;
+            }
+            if (cand < earliest) earliest = cand;
             continue;
         }
-        if (lnv_ui_needs_frame(w->ui, &dl)) return 0;
+        if (lnv_ui_needs_frame(w->ui, &dl)) {
+            int64_t cand = (any_deferred_want && !any_undeferred_want) ? earliest_cap_wake : 0;
+            if (cand == 0) return 0;
+            if (cand < earliest) earliest = cand;
+            continue;
+        }
+        if (any_deferred_want && !any_undeferred_want && dl < earliest_cap_wake) {
+            dl = earliest_cap_wake;
+        }
         if (dl < earliest) earliest = dl;
     }
     return earliest;
@@ -1214,10 +1251,36 @@ bool lnv_app_frame_cap_validate_(LnvFrameRateCapMode mode, float fps)
     return true;
 }
 
+/* Under FIFO, snap target period to k * refresh_ns when within 1% of an integer multiple (OQ-1 = A).
+ * When k == 1, skip deferral and let the FIFO swapchain pace itself without beat-frequency drops. */
+static int64_t lnv_app_frame_cap_effective_period_(const LnvAppFrameCapState_ *st, bool fifo_snap,
+                                                   bool *out_skip_defer)
+{
+    int64_t eff = st->period_ns;
+    if (out_skip_defer != NULL) *out_skip_defer = false;
+    if (!fifo_snap || st->refresh_ns <= 0 || st->period_ns <= 0) return eff;
+    {
+        double ratio = (double)st->period_ns / (double)st->refresh_ns;
+        int64_t k = (int64_t)(ratio + 0.5);
+        if (k >= 1 && st->refresh_ns <= INT64_MAX / k) {
+            int64_t snapped = k * st->refresh_ns;
+            int64_t diff = (st->period_ns >= snapped)
+                               ? (st->period_ns - snapped)
+                               : (snapped - st->period_ns);
+            if (diff <= st->period_ns / 100) {
+                if (k == 1 && out_skip_defer != NULL) *out_skip_defer = true;
+                return snapped;
+            }
+        }
+    }
+    return eff;
+}
+
 bool lnv_app_frame_cap_check_(const LnvAppFrameCapState_ *st, bool fifo_snap, int64_t now_ns,
                               int64_t *out_wake_ns, int64_t *out_present_time_ns)
 {
-    int64_t rns, half_ns, pred, ready_at, target_ns;
+    int64_t rns, half_ns, pred, ready_at, target_ns, eff_period;
+    bool skip_defer = false;
     if (out_wake_ns != NULL) *out_wake_ns = 0;
     if (st == NULL || st->period_ns <= 0) {
         if (out_present_time_ns != NULL) {
@@ -1226,10 +1289,11 @@ bool lnv_app_frame_cap_check_(const LnvAppFrameCapState_ *st, bool fifo_snap, in
         }
         return true;
     }
+    eff_period = lnv_app_frame_cap_effective_period_(st, fifo_snap, &skip_defer);
     rns = fifo_snap ? ((st->refresh_ns > 0) ? st->refresh_ns : st->period_ns) : 0;
     half_ns = fifo_snap ? (rns / 2) : 0;
     pred = (now_ns <= INT64_MAX - rns) ? (now_ns + rns) : INT64_MAX;
-    if (st->next_target_ns <= 0) {
+    if (skip_defer || st->next_target_ns <= 0) {
         if (out_present_time_ns != NULL) *out_present_time_ns = pred;
         return true;
     }
@@ -1243,26 +1307,32 @@ bool lnv_app_frame_cap_check_(const LnvAppFrameCapState_ *st, bool fifo_snap, in
         return false;
     }
     /* Re-anchor if lagging by more than one full period to avoid catch-up burst. */
-    target_ns = ((pred - st->next_target_ns) > st->period_ns) ? pred : st->next_target_ns;
+    target_ns = ((pred - st->next_target_ns) > eff_period) ? pred : st->next_target_ns;
     if (out_present_time_ns != NULL) *out_present_time_ns = target_ns;
     return true;
 }
 
 int64_t lnv_app_frame_cap_commit_(LnvAppFrameCapState_ *st, bool fifo_snap, int64_t now_ns)
 {
-    int64_t rns, pred, target_ns;
+    int64_t rns, pred, target_ns, eff_period;
+    bool skip_defer = false;
     if (st == NULL || st->period_ns <= 0) {
         int64_t fb = (st != NULL && st->refresh_ns > 0) ? st->refresh_ns : 16666667;
         return (now_ns <= INT64_MAX - fb) ? (now_ns + fb) : INT64_MAX;
     }
+    eff_period = lnv_app_frame_cap_effective_period_(st, fifo_snap, &skip_defer);
     rns = fifo_snap ? ((st->refresh_ns > 0) ? st->refresh_ns : st->period_ns) : 0;
     pred = (now_ns <= INT64_MAX - rns) ? (now_ns + rns) : INT64_MAX;
-    if (st->next_target_ns <= 0 || (pred - st->next_target_ns) > st->period_ns) {
+    if (skip_defer) {
+        st->next_target_ns = 0;
+        return pred;
+    }
+    if (st->next_target_ns <= 0 || (pred - st->next_target_ns) > eff_period) {
         target_ns = pred;
     } else {
         target_ns = st->next_target_ns;
     }
-    st->next_target_ns = (target_ns <= INT64_MAX - st->period_ns) ? (target_ns + st->period_ns) : INT64_MAX;
+    st->next_target_ns = (target_ns <= INT64_MAX - eff_period) ? (target_ns + eff_period) : INT64_MAX;
     return target_ns;
 }
 
@@ -2161,7 +2231,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     t_wait_end = lnv_time_now_ns();
     if (!want && may_sleep && app->windows != NULL && !lnv_app_quitting_(app) && app->fatal == LNV_OK) {
         int64_t timeout = -1;
-        int64_t ui_dl = lnv_app_earliest_ui_deadline_(app);
+        int64_t ui_dl = lnv_app_earliest_ui_deadline_(app, t_wait_end);
         if (ui_dl < INT64_MAX) {
             timeout = ui_dl - t_wait_end;
             if (timeout < 0) timeout = 0;

@@ -39,5 +39,16 @@
 ## 备注与未测项
 
 - 未在本 PR 实现 `LnvPresentCallback` 呈现回调（`T5-OPUS-M` 第 2 部分）。
-- 未在本机运行 Linux / macOS / Android 测试及高刷真机帧间隔直方图实测（待 CI 与后续真机验证）。
+- **macOS 短等待与高刷真机**：macOS CI 虚拟机短时等待约 9 ms 下限（`KI-1115`），高刷新率 Mac 上限帧是否均匀 **未在真机测试**；后续 `T5-OPUS-M` / `RFC-0033` 需考虑最后几毫秒不能仅靠 `lnv_platform_wait_event`。
 - 注：RFC-0033 §2.1 文字中提到的 `LNV_EVENT_WINDOW_DISPLAY_CHANGED` 在 `include/lunivect/core/event.h` 中不存在，实际在 `LNV_EVENT_DISPLAYS_CHANGED`、`LNV_EVENT_WINDOW_MOVED` 与 `LNV_EVENT_WINDOW_SCALE_CHANGED` 时刷新对应显示器刷新率。
+
+## Round 067 审查修复
+
+1. **动画自旋修复（`src/app/app.c` `lnv_app_earliest_ui_deadline_`）**：某个 UI 所有者名下所有待画可见窗口均被 `cap_deferred` 推迟时，返回最早 `cap_wake_ns` 而非 `0`（同步覆盖 `ui_retry_ns > 0` 与 `dl < earliest_cap_wake` 分支）。
+   - `conformance.app.frame_rate_cap_ui_no_spin`（WSL 无头 Xvfb，`FIXED 10 fps` + 连续动画）：修复前 `elapsed=500ms frames=5 wakeups=197265`（FAIL）；修复后 `elapsed=501ms frames=5 wakeups=6`（PASS）。
+   - `conformance.app.frame_rate_cap_main_capped_aux_uncapped`（主窗 `FIXED 2 fps`、浮动辅窗不限帧）：修复后 `total_frames=177 main_in_ring=1 aux_in_ring=63`（PASS）。
+2. **`FIFO` 刷新率整数倍吸附（`src/app/app.c` `lnv_app_frame_cap_effective_period_`、`include/lunivect/app.h`）**：`FIFO` 下 `k = round(period / refresh)` 且 `|period - k * refresh| <= 1% * period` 时锁到 `k * refresh`；`k == 1` 时不推迟、交由交换链限速。
+   - `app.args.frame_rate_cap_virtual_clock`（Windows Debug，20,000 帧）：
+     - 修复前：无抖动 4 组 `bad=20 / 20 / 40 / 40`；±1 ms 抖动 4 组 `bad=20 / 20 / 1620 / 798`（FAIL）。
+     - 修复后：无抖动与 ±1 ms 抖动全部 8 组 `19999/19999`、`bad=0`（PASS）。
+3. **同步 `#411`（`95e51f369`）**：合入 `KI-1115`、macOS 等待阈值调整及 `raw_input` / `timer_resolution_and_wait` 测试修复。

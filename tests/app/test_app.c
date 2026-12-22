@@ -4620,6 +4620,50 @@ static void fcap_sim_fifo_(float display_hz, float target_fps, uint32_t target_f
     LNV_CHECK(fabs(avg_fps - (double)target_fps) <= tol_fps);
 }
 
+static void fcap_sim_fifo_mismatch_(float real_hz, float reported_hz, LnvFrameRateCapMode mode,
+                                    float target_fps, uint32_t target_frames, int64_t expected_dvb,
+                                    bool with_jitter)
+{
+    LnvAppFrameCapState_ st;
+    uint64_t rng = 0x51A7F00DCAFE1234ULL;
+    int64_t real_vb_ns = lnv_app_frame_cap_period_ns_(real_hz);
+    int64_t vb = 0, last_vb = -1;
+    uint32_t rendered = 0u, dvb1 = 0u, dvb2 = 0u, other = 0u, bad = 0u;
+
+    memset(&st, 0, sizeof(st));
+    st.refresh_ns = lnv_app_frame_cap_period_ns_(reported_hz);
+    st.period_ns = (mode == LNV_FRAME_RATE_CAP_FOLLOW_DISPLAY)
+                       ? st.refresh_ns
+                       : lnv_app_frame_cap_period_ns_(target_fps);
+
+    while (rendered < target_frames) {
+        int64_t now_ns = vb * real_vb_ns + (with_jitter ? fcap_jitter_ns_(&rng) : 0);
+        int64_t wake_ns = 0, pred_ns = 0;
+        if (now_ns < 0) now_ns = 0;
+        if (lnv_app_frame_cap_check_(&st, true, now_ns, &wake_ns, &pred_ns)) {
+            int64_t committed = lnv_app_frame_cap_commit_(&st, true, now_ns);
+            LNV_CHECK(committed == pred_ns);
+            if (last_vb >= 0) {
+                int64_t dvb = vb - last_vb;
+                if (dvb == 1) dvb1++;
+                else if (dvb == 2) dvb2++;
+                else other++;
+                if (dvb != expected_dvb) bad++;
+            }
+            last_vb = vb;
+            rendered++;
+        } else {
+            LNV_CHECK(wake_ns > now_ns);
+        }
+        vb++;
+        LNV_REQUIRE(vb < (int64_t)target_frames * 16);
+    }
+    printf("  fcap_mismatch(jit=%d): real=%.2f rep=%.2f mode=%u target=%.0f -> dvb1=%u dvb2=%u other=%u bad=%u\n",
+           with_jitter ? 1 : 0, (double)real_hz, (double)reported_hz, (unsigned)mode,
+           (double)target_fps, (unsigned)dvb1, (unsigned)dvb2, (unsigned)other, (unsigned)bad);
+    LNV_CHECK_EQ_U64(bad, 0u);
+}
+
 static void test_frame_rate_cap_virtual_clock(void)
 {
     LnvAppFrameCapState_ st;
@@ -4644,6 +4688,16 @@ static void test_frame_rate_cap_virtual_clock(void)
     fcap_sim_fifo_(120.0f, 30.0f, 10000u, 4, 4, 0.05);
     fcap_sim_fifo_(120.0f, 90.0f, 10000u, 1, 2, 0.20);
     fcap_sim_fifo_(144.0f, 60.0f, 10000u, 2, 3, 0.20);
+
+    /* PR #413: reported vs real refresh mismatch + fractional NTSC rates (20,000 frames, no jitter & ±1 ms). */
+    fcap_sim_fifo_mismatch_(60.00f, 59.94f, LNV_FRAME_RATE_CAP_FOLLOW_DISPLAY, 0.0f, 20000u, 1, false);
+    fcap_sim_fifo_mismatch_(120.00f, 119.88f, LNV_FRAME_RATE_CAP_FOLLOW_DISPLAY, 0.0f, 20000u, 1, false);
+    fcap_sim_fifo_mismatch_(119.88f, 119.88f, LNV_FRAME_RATE_CAP_FIXED, 60.0f, 20000u, 2, false);
+    fcap_sim_fifo_mismatch_(59.94f, 59.94f, LNV_FRAME_RATE_CAP_FIXED, 30.0f, 20000u, 2, false);
+    fcap_sim_fifo_mismatch_(60.00f, 59.94f, LNV_FRAME_RATE_CAP_FOLLOW_DISPLAY, 0.0f, 20000u, 1, true);
+    fcap_sim_fifo_mismatch_(120.00f, 119.88f, LNV_FRAME_RATE_CAP_FOLLOW_DISPLAY, 0.0f, 20000u, 1, true);
+    fcap_sim_fifo_mismatch_(119.88f, 119.88f, LNV_FRAME_RATE_CAP_FIXED, 60.0f, 20000u, 2, true);
+    fcap_sim_fifo_mismatch_(59.94f, 59.94f, LNV_FRAME_RATE_CAP_FIXED, 30.0f, 20000u, 2, true);
 
     /* Non-FIFO (MAILBOX/IMMEDIATE) exact pacing over 10,000 frames with zero drift. */
     memset(&st, 0, sizeof(st));
@@ -4768,6 +4822,153 @@ static void test_frame_rate_cap_api_and_behavior(void)
     fx_destroy(&f);
 }
 
+/* PR #413 item 1: capped UI window playing a continuous animation must sleep until cap_wake_ns,
+ * never spin wait_event(0) in lnv_app_run. */
+static void test_frame_rate_cap_ui_no_spin(void)
+{
+    AppFx f;
+    bool skipped = false;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *w = NULL;
+    LnvUi *ui;
+    LnvNode box = {0u};
+    LnvValue target = lnv_value_float(0.1f);
+    LnvAppCounters c0, c1;
+    Quitter q;
+    LnvThread *t = NULL;
+    int64_t t0, elapsed;
+    uint64_t frames, wakeups;
+
+    wd_begin_("conformance.app.frame_rate_cap_ui_no_spin");
+    if (!fx_init_pure_ui(&f, &skipped)) {
+        wd_end_();
+        if (!skipped) lnv_test_failf(__FILE__, __LINE__, "no pure-UI app (see above)");
+        return;
+    }
+    wd_set_app_(f.app);
+    wd.title = "Lunivect UI cap no-spin";
+    wd.width = 240;
+    wd.height = 180;
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    wd.ui = true;
+    wd.frame_rate_cap_mode = LNV_FRAME_RATE_CAP_FIXED;
+    wd.frame_rate_cap_fps = 10.0f;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &w) == LNV_OK && w != NULL);
+    ui = lnv_window_ui(w);
+    LNV_REQUIRE(ui != NULL);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_float(ui, box, LNV_PROP_OPACITY, 1.0f));
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), box) == LNV_OK);
+    LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    LNV_CHECK_OK(lnv_node_animate_to(ui, box, LNV_PROP_OPACITY, &target,
+                                      2000 * LNV_NS_PER_MS, lnv_easing_preset(LNV_EASE_LINEAR), NULL));
+
+    lnv_app_counters(f.app, &c0);
+    q.app = f.app;
+    t0 = lnv_time_now_ns();
+    LNV_REQUIRE(lnv_thread_create(NULL, quit_later, &q, "quitter", &t) == LNV_OK);
+    LNV_CHECK_OK(lnv_app_run(f.app));
+    elapsed = lnv_time_now_ns() - t0;
+    lnv_thread_join(t);
+    lnv_app_counters(f.app, &c1);
+
+    frames = c1.frames - c0.frames;
+    wakeups = c1.wakeups - c0.wakeups;
+    printf("  ui_cap_no_spin: elapsed=%.0fms frames=%llu wakeups=%llu\n",
+           (double)elapsed / 1e6, (unsigned long long)frames, (unsigned long long)wakeups);
+    LNV_CHECK(frames >= 3u && frames <= 8u);
+    LNV_CHECK(wakeups <= frames * 3u + 3u);
+
+    lnv_window_destroy(w);
+    fx_destroy(&f);
+    wd_end_();
+}
+
+/* PR #413 item 1 companion: main window capped at 2 fps while floating aux window is uncapped;
+ * aux must keep animating without being throttled by main's cap. */
+static void test_frame_rate_cap_main_capped_aux_uncapped(void)
+{
+    AppFx f;
+    bool skipped = false;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *w = NULL;
+    LnvUi *ui;
+    LnvNode dock = {0u}, p_ed = {0u}, p_insp = {0u}, box = {0u};
+    LnvDockPanelDesc pd;
+    LnvValue target = lnv_value_float(0.1f);
+    LnvFrameStats stats[64];
+    uint32_t main_id, float_id, n_stats, i, main_seen = 0u, aux_seen = 0u;
+    LnvAppCounters c0, c1;
+    Quitter q;
+    LnvThread *t = NULL;
+
+    wd_begin_("conformance.app.frame_rate_cap_main_capped_aux_uncapped");
+    if (!fx_init_pure_ui(&f, &skipped)) {
+        wd_end_();
+        if (!skipped) lnv_test_failf(__FILE__, __LINE__, "no pure-UI app (see above)");
+        return;
+    }
+    wd_set_app_(f.app);
+    wd.title = "Lunivect UI cap aux";
+    wd.width = 480;
+    wd.height = 320;
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &w) == LNV_OK && w != NULL);
+    main_id = lnv_platform_window_id(lnv_window_platform(w));
+    ui = lnv_window_ui(w);
+    LNV_REQUIRE(ui != NULL);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p_ed) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p_insp) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_float(ui, box, LNV_PROP_OPACITY, 1.0f));
+    LNV_REQUIRE(lnv_node_append(ui, p_insp, box) == LNV_OK);
+
+    pd = lnv_dock_panel_desc_default();
+    pd.panel_id = "editor"; pd.title_utf8 = "Editor"; pd.content = p_ed;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(ui, dock, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    pd = lnv_dock_panel_desc_default();
+    pd.panel_id = "inspector"; pd.title_utf8 = "Inspector"; pd.content = p_insp;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(ui, dock, &pd, "editor", LNV_DOCK_DROP_RIGHT, 0.35f));
+    poll_n(&f, 2);
+
+    LNV_CHECK_OK(lnv_dock_space_float_panel(ui, dock, "inspector", lnv_rect(80.0f, 80.0f, 280.0f, 200.0f)));
+    poll_n(&f, 2);
+    float_id = find_floating_window_id_from_stats_(f.app, main_id, 0u);
+    LNV_REQUIRE(float_id != 0u);
+
+    /* Cap ONLY the main window at 2 fps; aux stays LNV_FRAME_RATE_CAP_NONE. */
+    LNV_CHECK_OK(lnv_window_set_frame_rate_cap(w, LNV_FRAME_RATE_CAP_FIXED, 2.0f));
+    LNV_CHECK_OK(lnv_node_animate_to(ui, box, LNV_PROP_OPACITY, &target,
+                                      2000 * LNV_NS_PER_MS, lnv_easing_preset(LNV_EASE_LINEAR), NULL));
+    lnv_app_counters(f.app, &c0);
+    q.app = f.app;
+    LNV_REQUIRE(lnv_thread_create(NULL, quit_later, &q, "quitter", &t) == LNV_OK);
+    LNV_CHECK_OK(lnv_app_run(f.app));
+    lnv_thread_join(t);
+    lnv_app_counters(f.app, &c1);
+
+    n_stats = lnv_app_frame_stats(f.app, stats, 64u);
+    for (i = 0u; i < n_stats; ++i) {
+        if (stats[i].window_id == main_id) main_seen++;
+        else if (stats[i].window_id == float_id) aux_seen++;
+    }
+    printf("  ui_main_capped_aux_uncapped: total_frames=%llu main_in_ring=%u aux_in_ring=%u\n",
+           (unsigned long long)(c1.frames - c0.frames), (unsigned)main_seen, (unsigned)aux_seen);
+    LNV_CHECK(aux_seen >= 4u);
+    LNV_CHECK(aux_seen > main_seen);
+
+    lnv_window_destroy(w);
+    fx_destroy(&f);
+    wd_end_();
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.single_instance_secondary_exits", test_app_single_instance_secondary_exits},
@@ -4821,5 +5022,9 @@ LNV_TEST_SUITE(app) = {
      test_frame_rate_cap_virtual_clock},
     {"conformance.app.frame_rate_cap_api_and_behavior",
      test_frame_rate_cap_api_and_behavior},
+    {"conformance.app.frame_rate_cap_ui_no_spin",
+     test_frame_rate_cap_ui_no_spin},
+    {"conformance.app.frame_rate_cap_main_capped_aux_uncapped",
+     test_frame_rate_cap_main_capped_aux_uncapped},
 };
 LNV_TEST_SUITE_COUNT(app);

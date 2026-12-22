@@ -320,7 +320,9 @@ LNV_API void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode);
  * Set per-window frame rate cap (overrides default LNV_FRAME_RATE_CAP_NONE; RFC-0033 §2.1).
  * When `mode != LNV_FRAME_RATE_CAP_FIXED`, `fps` is ignored.
  * On FIFO swapchains, non-divisible targets (e.g. 90 fps on 120 Hz) snap to the nearest vblank
- * via predicted presentation time without altering the swapchain `present_mode`.
+ * via predicted presentation time without altering the swapchain `present_mode`; targets within
+ * 1% of an integer multiple of the display refresh period lock to that multiple (e.g. 60 fps on
+ * 59.94 Hz or 119.88 Hz displays snaps to 59.94 fps; k == 1 delegates pacing to the swapchain).
  * @ownership Borrows `window`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, unknown mode, or invalid `fps` when FIXED),
  *         LNV_ERR_PRECONDITION (`window` already destroyed), or LNV_ERR_WRONG_THREAD.
