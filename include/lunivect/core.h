@@ -29,5 +29,6 @@
 #include "lunivect/core/pak.h"
 #include "lunivect/core/diag.h"
 #include "lunivect/core/undo.h"
+#include "lunivect/core/settings.h"
 
 #endif /* LUNIVECT_CORE_H */

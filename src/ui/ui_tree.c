@@ -772,6 +772,12 @@ LnvResult lnv_ui_update(LnvUi *ui)
     /* 2. Dispatch queued platform/host input events against the previous layout (RFC-0011 §2, §7). */
     lnv_uiev_process_queue_(ui);
 
+    /* 2b. Expire any pending two-chord sequence ONLY after processing queued events so event
+       timestamps win over late frame pump timestamps (RFC-0028 §4.1). */
+    if (ui->has_frame) {
+        lnv_ui_keymap_flush_timeout_(ui, ui->frame.time_ns);
+    }
+
     /* 3. Step UI clock on internal LnvAnimDriver. */
     r = lnv_uianim_step_(ui);
 
@@ -866,6 +872,11 @@ LnvResult lnv_ui_update(LnvUi *ui)
        lnv_uisem_flush_ clears LNV_UI_DIRTY_SEMANTICS before invoking the observer so observer mutations persist. */
     if (r == LNV_OK) {
         lnv_uisem_flush_(ui);
+    }
+
+    /* 8. Pre-create/re-upload bitmap icons before render2d_begin so first frame draws pixels (RFC-0028 §1.4). */
+    if (r == LNV_OK) {
+        lnv_ui_icons_prepare_render_(ui);
     }
 
     ui->in_update = false;
