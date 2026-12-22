@@ -174,6 +174,22 @@ void lnv_app_menu_bridge_on_window_focus_(LnvApp *app, LnvWindow *w);
 void lnv_app_menu_bridge_on_window_destroyed_(LnvApp *app, LnvWindow *w);
 void lnv_app_menu_bridge_on_activated_(LnvApp *app, const LnvEvent *ev);
 
+/* Accessors exposed cleanly between app.c and app_menu_bridge.c (must share C linkage in C++ builds). */
+LnvContext *lnv_app_get_ctx_internal_(const LnvApp *app);
+LnvPlatform *lnv_app_get_platform_internal_(const LnvApp *app);
+const LnvAllocator *lnv_app_get_alloc_internal_(const LnvApp *app);
+const char *lnv_app_get_name_internal_(const LnvApp *app);
+LnvWindow *lnv_app_first_window_internal_(const LnvApp *app);
+LnvWindow *lnv_app_next_window_internal_(const LnvWindow *w);
+LnvWindow *lnv_app_find_window_internal_(const LnvApp *app, uint32_t window_id);
+uint32_t lnv_app_window_id_internal_(const LnvWindow *w);
+LnvUi *lnv_app_window_ui_internal_(const LnvWindow *w);
+bool lnv_app_window_is_aux_or_dead_internal_(const LnvWindow *w);
+uint32_t lnv_app_focused_window_id_internal_(const LnvApp *app);
+LnvAppMenuBridge_ **lnv_app_menu_bridge_slot_(LnvApp *app);
+LnvResult lnv_app_enter_for_bridge_(const LnvApp *app, const char *fn);
+bool lnv_app_busy_for_bridge_(const LnvApp *app);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_SRC_APP_INTERNAL_H */

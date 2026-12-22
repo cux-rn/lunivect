@@ -3,32 +3,10 @@
  * auto-placement translator (RFC-0028 §2.2-§2.4, RFC-0026 §7, T5-WB-02).
  * SPDX-License-Identifier: MIT
  */
-#include "app_internal.h"
-#include "lunivect/ui_workbench.h"
+#include "app_menu_bridge_internal.h"
 
 #include <stdio.h>
 #include <string.h>
-
-/* Internal UI menu-model hooks (defined in src/ui/ui_menu_model.c & widget_menu_bar.c;
- * follows src/app/app.c pattern so src/app never includes private headers from src/ui). */
-typedef struct LnvMenuModelNode_ LnvMenuModelNode_;
-typedef uint64_t LnvMenuModelObsId_;
-typedef void (*LnvMenuModelObserverFn_)(const LnvMenuModel *model, bool destroyed, void *user);
-
-LNV_EXTERN_C_BEGIN
-const LnvMenuModelNode_ *lnv_menu_model_top_menus_(const LnvMenuModel *model, uint32_t *out_count);
-const LnvMenuModelNode_ *lnv_menu_model_node_at_(const LnvMenuModelNode_ *nodes, uint32_t idx);
-const LnvMenuModelNode_ *lnv_menu_model_node_children_(const LnvMenuModelNode_ *node, uint32_t *out_count);
-LnvMenuModelItemKind lnv_menu_model_node_kind_(const LnvMenuModelNode_ *node);
-const char *lnv_menu_model_node_command_(const LnvMenuModelNode_ *node, size_t *out_len);
-const char *lnv_menu_model_node_label_(const LnvMenuModelNode_ *node, size_t *out_len);
-uint32_t lnv_menu_model_node_role_(const LnvMenuModelNode_ *node);
-LnvMenuPlatformMask lnv_menu_model_node_platform_mask_(const LnvMenuModelNode_ *node);
-LnvResult lnv_menu_model_subscribe_(const LnvMenuModel *model, LnvMenuModelObserverFn_ fn,
-                                    void *user, LnvMenuModelObsId_ *out_id);
-void lnv_menu_model_unsubscribe_(const LnvMenuModel *model, LnvMenuModelObsId_ id);
-void lnv_menu_bar_set_native_hidden_(LnvUi *ui, LnvNode menu_bar, bool hidden);
-LNV_EXTERN_C_END
 
 #define LNV_APP_MENU_BRIDGE_MAX_WARNED 64u
 
@@ -44,24 +22,6 @@ struct LnvAppMenuBridge_ {
     uint32_t warned_win_ids[LNV_APP_MENU_BRIDGE_MAX_WARNED];
     uint32_t warned_count;
 };
-
-/* Accessors exposed cleanly for app_menu_bridge without duplicating struct LnvApp/LnvWindow. */
-LNV_EXTERN_C_BEGIN
-LnvContext *lnv_app_get_ctx_internal_(const LnvApp *app);
-LnvPlatform *lnv_app_get_platform_internal_(const LnvApp *app);
-const LnvAllocator *lnv_app_get_alloc_internal_(const LnvApp *app);
-const char *lnv_app_get_name_internal_(const LnvApp *app);
-LnvWindow *lnv_app_first_window_internal_(const LnvApp *app);
-LnvWindow *lnv_app_next_window_internal_(const LnvWindow *w);
-LnvWindow *lnv_app_find_window_internal_(const LnvApp *app, uint32_t window_id);
-uint32_t lnv_app_window_id_internal_(const LnvWindow *w);
-LnvUi *lnv_app_window_ui_internal_(const LnvWindow *w);
-bool lnv_app_window_is_aux_or_dead_internal_(const LnvWindow *w);
-uint32_t lnv_app_focused_window_id_internal_(const LnvApp *app);
-LnvAppMenuBridge_ **lnv_app_menu_bridge_slot_(LnvApp *app);
-LnvResult lnv_app_enter_for_bridge_(const LnvApp *app, const char *fn);
-bool lnv_app_busy_for_bridge_(const LnvApp *app);
-LNV_EXTERN_C_END
 
 /* ==== Pure translator helpers ================================================================ */
 
