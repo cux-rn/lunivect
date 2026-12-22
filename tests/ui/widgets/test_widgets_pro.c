@@ -12440,6 +12440,59 @@ static void scan_set_scroll_(LnvUi *ui, LnvNode n, float x, float y)
     LNV_CHECK_OK(lnv_node_set(ui, n, LNV_PROP_SCROLL_OFFSET, &v));
 }
 
+static bool scan_tree_all_have_ch_(const LnvTreeModel *m, uint64_t nid)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(nid);
+    return true;
+}
+
+static const LnvTreeModelVtbl g_scan_open_tree_vtbl_ = {
+    (uint32_t)sizeof(LnvTreeModelVtbl),
+    scan_tree_cc_, scan_tree_cid_, scan_tree_all_have_ch_, NULL, NULL, NULL,
+};
+
+/* Rows that begin at the right begin beside the scrollbar, and so does what opens them. */
+static void test_tree_rtl_opens_beside_the_bar(void)
+{
+    static const struct { uint32_t rows; float x; bool opens; } at[] = {
+        {30u, 216.0f, false}, {30u, 203.0f, true}, {30u, 187.0f, true}, {30u, 185.0f, false},
+        {2u, 216.0f, false}, {2u, 213.0f, true}, {2u, 195.0f, true}, {2u, 193.0f, false},
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(at) / sizeof(at[0]); ++i) {
+        ProFx_ f;
+        LnvNode tv = {0};
+        ScanTreeModel_ tm;
+        LnvTreeViewDelegate tdel = lnv_tree_view_delegate_default();
+        bool open = false;
+        LNV_REQUIRE(pro_fx_init_(&f));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.root, LNV_PROP_DIRECTION, 2u));
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TREE_VIEW, &tv));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_WIDTH, lnv_length_dp(220.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(120.0f)));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, tv, LNV_PROP_ITEM_EXTENT, 28.0f));
+        tm.base.vtbl = &g_scan_open_tree_vtbl_;
+        tm.root_count = at[i].rows;
+        tdel.create_item = scan_create_text_item_;
+        tdel.bind_item = scan_bind_tree_item_;
+        LNV_CHECK_OK(lnv_tree_view_set_delegate(f.ui, tv, &tdel));
+        LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, &tm.base));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tv));
+        pro_step_frame_(f.ui, 600.0f, 500.0f, 1000000LL);
+        {
+            LnvRect b = lnv_node_window_bounds(f.ui, tv);
+            scan_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, b.x + at[i].x, b.y + 14.0f, 2000000LL);
+            scan_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, b.x + at[i].x, b.y + 14.0f, 3000000LL);
+        }
+        LNV_CHECK_OK(lnv_tree_view_is_expanded(f.ui, tv, 1ull, &open));
+        if (open != at[i].opens) (void)printf("  case %u\n", (unsigned)i);
+        LNV_CHECK(open == at[i].opens);
+        LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, NULL));
+        pro_fx_destroy_(&f);
+    }
+}
+
 /* N1: TreeView and TableView clip children to bounds; TableView clips rows below sticky header. */
 static void test_scan_n1_tree_table_clip_and_header_hit(void)
 {
@@ -14774,6 +14827,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.b4_p2_text_preedit_cap_and_noop", test_b4_p2_text_preedit_cap_and_noop},
     {"ui.pro.b4_p2_property_grid_and_toast_and_combo", test_b4_p2_property_grid_and_toast_and_combo},
     {"ui.pro.scan_n1_tree_table_clip_and_header_hit", test_scan_n1_tree_table_clip_and_header_hit},
+    {"ui.pro.tree_rtl_opens_beside_the_bar", test_tree_rtl_opens_beside_the_bar},
     {"ui.pro.scan_wheel_dir_and_passthrough", test_scan_wheel_dir_and_passthrough},
     {"ui.pro.scan_n4_tree_table_scrollbars", test_scan_n4_tree_table_scrollbars},
     {"ui.pro.scan_table_scrollbars_and_columns", test_scan_table_scrollbars_and_columns},
