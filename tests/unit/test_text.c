@@ -9,6 +9,7 @@
 #include <locale.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void test_str_views(void)
@@ -360,6 +361,171 @@ static void test_numfmt_c_locale(void)
     }
 }
 
+static uint64_t test_f64_bits_(double x)
+{
+    uint64_t b = 0u;
+    memcpy(&b, &x, sizeof(b));
+    return b;
+}
+
+static uint64_t test_rng_next_(uint64_t *state)
+{
+    uint64_t x = *state;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *state = x;
+    return x * 2685821657736338717ULL;
+}
+
+static void test_parse_f64_fast_path_bit_exact(void)
+{
+    static const char *const k_edges[] = {
+        "0", "+0", "-0", "0.0", "-0.0", "0.0000", "-0.0000",
+        "0e0", "-0e0", "0e999", "-0e999", "0e-999", "-0e-999",
+        "0.000e999999999999", "-0.000e999999999999",
+        /* 15 significant digits (fast path) */
+        "999999999999999", "-999999999999999",
+        "123456789012345", "-123456789012345",
+        "123456789012345e22", "123456789012345e-22",
+        "1.23456789012345e22", "1.23456789012345e-8",
+        "123456789012345000", "-123456789012345000",
+        "900719925474099", "999999999999999e22", "999999999999999e-22",
+        "999999999999995e-22", "35184372088832e-22",
+        "1.2345678901234500000000", "0.000000123456789012345",
+        /* 16 significant digits (fallback) */
+        "9007199254740993", "1000000000000001", "1234567890123456",
+        "-1234567890123456", "1.234567890123456e0",
+        "1.234567890123456e22", "1.234567890123456e-22",
+        "9999999999999999", "10000000000000009e-22",
+        /* Exponent 22 / -22 vs 23 / -23 boundaries */
+        "1e22", "-1e22", "1e-22", "-1e-22", "5e-22", "5e-23",
+        "1e23", "-1e23", "1e-23", "-1e-23",
+        "123456789012345e23", "123456789012345e-23",
+        "10000000000000000000000", "100000000000000000000000",
+        "0.0000000000000000000001", "0.00000000000000000000001",
+        "0.123456789012345e-7", "0.123456789012345e-8",
+        "123456789012345e8", "123456789012345e9",
+        /* Truncated exponents / suffixes */
+        "12345.6789e", "1.5e+", "1.5e-", "0.25x", "-0.0abc",
+        /* Exact half-way rounding stresses */
+        "2.225073858507201e-22", "9.00719925474099e15",
+        "1.00000000000001e-22", "1.000000000000001e-22"
+    };
+    char saved_loc[256];
+    const char *orig_loc = setlocale(LC_NUMERIC, NULL);
+    bool restored = false;
+    uint64_t rng = 0x5EED1234F00DC0DEULL;
+    size_t i;
+    size_t mismatches = 0u;
+
+    if (orig_loc != NULL && strlen(orig_loc) < sizeof(saved_loc)) {
+        memcpy(saved_loc, orig_loc, strlen(orig_loc) + 1u);
+        restored = true;
+    }
+    LNV_CHECK(setlocale(LC_NUMERIC, "C") != NULL);
+
+    for (i = 0u; i < sizeof(k_edges) / sizeof(k_edges[0]); ++i) {
+        const char *s = k_edges[i];
+        size_t slen = strlen(s);
+        char *endp = NULL;
+        double ref = strtod(s, &endp);
+        double got = 0.0;
+        size_t consumed = 0u;
+        LnvResult r = lnv_parse_f64(s, slen, &got, &consumed);
+        size_t ref_consumed = (size_t)(endp - s);
+        if (r != LNV_OK || consumed != ref_consumed ||
+            test_f64_bits_(got) != test_f64_bits_(ref)) {
+            if (mismatches < 10u) {
+                fprintf(stderr,
+                        "edge mismatch [%s]: r=%d consumed=%zu/%zu got=%016llx ref=%016llx\n",
+                        s, (int)r, consumed, ref_consumed,
+                        (unsigned long long)test_f64_bits_(got),
+                        (unsigned long long)test_f64_bits_(ref));
+            }
+            mismatches++;
+        }
+    }
+
+    for (i = 0u; i < 240000u; ++i) {
+        char buf[120];
+        size_t pos = 0u;
+        uint64_t r0 = test_rng_next_(&rng);
+        uint64_t r1 = test_rng_next_(&rng);
+        int sign_kind = (int)(r0 % 3u);
+        size_t lead_zeros = (size_t)((r0 >> 4) % 4u);
+        size_t sig = 1u + (size_t)((r0 >> 8) % 20u); /* 1..20 significant digits */
+        size_t trail_zeros = (size_t)((r0 >> 16) % 4u);
+        size_t total_digits = lead_zeros + sig + trail_zeros;
+        int dot_kind = (int)((r0 >> 20) % 4u); /* 0=none, 1=before, 2=inside, 3=after */
+        size_t dot_pos = 0u;
+        int has_exp = (int)((r0 >> 24) & 1u);
+        int exp_v = (int)((r1 % 61u)) - 30; /* -30..30 */
+        char exp_ch = ((r1 >> 8) & 1u) ? 'E' : 'e';
+        int exp_plus = (int)((r1 >> 9) & 1u);
+        size_t d;
+        char *endp = NULL;
+        double ref;
+        double got = 0.0;
+        size_t consumed = 0u;
+        LnvResult res;
+
+        if (dot_kind == 1) dot_pos = 0u;
+        else if (dot_kind == 2) {
+            dot_pos = (total_digits > 1u) ? (1u + (size_t)((r0 >> 28) % (total_digits - 1u))) : 0u;
+        }
+        else if (dot_kind == 3) dot_pos = total_digits;
+
+        if (sign_kind == 1) buf[pos++] = '+';
+        else if (sign_kind == 2) buf[pos++] = '-';
+
+        for (d = 0u; d < total_digits; ++d) {
+            if (dot_kind != 0 && d == dot_pos) buf[pos++] = '.';
+            if (d < lead_zeros || d >= lead_zeros + sig) {
+                buf[pos++] = '0';
+            } else {
+                uint64_t rd = test_rng_next_(&rng);
+                if (d == lead_zeros || d == lead_zeros + sig - 1u) {
+                    buf[pos++] = (char)('1' + (rd % 9u));
+                } else {
+                    buf[pos++] = (char)('0' + (rd % 10u));
+                }
+            }
+        }
+        if (dot_kind == 3 && dot_pos == total_digits) buf[pos++] = '.';
+
+        if (has_exp) {
+            buf[pos++] = exp_ch;
+            if (exp_v < 0) {
+                buf[pos++] = '-';
+                exp_v = -exp_v;
+            } else if (exp_plus) {
+                buf[pos++] = '+';
+            }
+            if (exp_v >= 10) buf[pos++] = (char)('0' + (exp_v / 10));
+            buf[pos++] = (char)('0' + (exp_v % 10));
+        }
+        buf[pos] = '\0';
+
+        ref = strtod(buf, &endp);
+        res = lnv_parse_f64(buf, pos, &got, &consumed);
+        if (res != LNV_OK || consumed != pos || (size_t)(endp - buf) != pos ||
+            test_f64_bits_(got) != test_f64_bits_(ref)) {
+            if (mismatches < 10u) {
+                fprintf(stderr,
+                        "fuzz mismatch [%s]: r=%d consumed=%zu/%zu got=%016llx ref=%016llx\n",
+                        buf, (int)res, consumed, pos,
+                        (unsigned long long)test_f64_bits_(got),
+                        (unsigned long long)test_f64_bits_(ref));
+            }
+            mismatches++;
+        }
+    }
+
+    if (restored) (void)setlocale(LC_NUMERIC, saved_loc);
+    LNV_CHECK_EQ_U64(mismatches, 0u);
+}
+
 static void test_json_internal(void)
 {
     const LnvAllocator *alloc = lnv_default_allocator();
@@ -511,6 +677,7 @@ LNV_TEST_SUITE(text) = {
     {"text.crc32c", test_crc32c},
     {"text.intern", test_intern},
     {"text.numfmt_c_locale", test_numfmt_c_locale},
+    {"text.parse_f64_fast_path_bit_exact", test_parse_f64_fast_path_bit_exact},
     {"text.json_internal", test_json_internal},
 };
 LNV_TEST_SUITE_COUNT(text);
