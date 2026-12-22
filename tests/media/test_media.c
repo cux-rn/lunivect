@@ -2997,9 +2997,108 @@ static void test_media_feeder_seek_applies_to_heard_track(void)
 
 #endif /* LNV_HAS_AUDIO */
 
+/* ---- M4A: 1 s of a sweep, 0.4 * sin(2 pi (200 t + 900 t^2)), mono, 44.1 kHz (fixtures/README.md) ---- */
+
+#define OA_M4A_FRAMES 44100u
+
+#if defined(_WIN32)
+static float oa_sweep_(uint64_t frame)
+{
+    double t = (double)frame / 44100.0;
+    return (float)(0.4 * sin(2.0 * 3.14159265358979323846 * (200.0 * t + 900.0 * t * t)));
+}
+#endif
+
+static uint8_t *oa_load_fixture_(const char *name, size_t *out_size)
+{
+    char path[512];
+    FILE *f;
+    uint8_t *b = (uint8_t *)malloc(65536u);
+    snprintf(path, sizeof(path), "%s/%s", LNV_MEDIA_FIXTURES_DIR, name);
+    f = fopen(path, "rb");
+    LNV_CHECK(b != NULL && f != NULL);
+    *out_size = 0u;
+    if (b != NULL && f != NULL) *out_size = fread(b, 1u, 65536u, f);
+    if (f != NULL) fclose(f);
+    LNV_CHECK(*out_size > 0u && *out_size < 65536u);
+    return b;
+}
+
+/* AAC and ALAC come from the operating system. False (with a note) where it has no decoder. */
+static bool oa_open_m4a_(LnvContext *ctx, const uint8_t *data, size_t size, LnvMediaSource **out_src)
+{
+    LnvResult r = lnv_media_source_open_memory(ctx, data, size, NULL, out_src);
+    if (r == LNV_ERR_UNSUPPORTED) {
+        printf("  SKIP: no AAC/ALAC decoder on this system\n");
+        return false;
+    }
+    LNV_CHECK_EQ_INT(r, LNV_OK);
+    return r == LNV_OK;
+}
+
+static LnvMediaAudioDecoder *oa_f32_decoder_(LnvMediaSource *src)
+{
+    LnvMediaAudioDecoderDesc dd = lnv_media_audio_decoder_desc_default();
+    LnvMediaAudioDecoder *dec = NULL;
+    dd.output_format = LNV_AUDIO_FMT_F32;
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_create(src, &dd, &dec), LNV_OK);
+    return dec;
+}
+
+/* After a seek the sound must be what the position says, or lyrics and pictures run ahead of it. */
+static void test_media_m4a_seek_is_exact(void)
+{
+#if defined(_WIN32)
+    static const char *const names[2] = { "chirp_alac_44100.m4a", "chirp_aac_44100.m4a" };
+    static const uint32_t targets[6] = { 20000u, 4096u, 1u, 33333u, 43000u, 0u };
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t n, i;
+    for (n = 0u; n < 2u; n++) {
+        size_t sz = 0u;
+        uint8_t *file = oa_load_fixture_(names[n], &sz);
+        LnvMediaSource *src = NULL;
+        if (oa_open_m4a_(ctx, file, sz, &src)) {
+            LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+            OaDecoded_ all = oa_decode_f32_(dec, 1u);
+            const float tolerance = n == 0u ? 1.0e-4f : 0.02f; /* AAC is lossy */
+            LNV_CHECK_EQ_INT(all.end, LNV_OK);
+            LNV_CHECK_EQ_U64(all.frames, OA_M4A_FRAMES);
+            for (i = 2048u; i < OA_M4A_FRAMES - 2048u && i < all.frames; i++) {
+                if (fabsf(all.pcm[i] - oa_sweep_(i)) > tolerance) {
+                    LNV_CHECK_NEAR(all.pcm[i], oa_sweep_(i), tolerance);
+                    break;
+                }
+            }
+            for (i = 0u; i < 6u; i++) {
+                float got_pcm[1000];
+                uint64_t actual = 0u;
+                uint32_t got = 0u, k;
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, targets[i], LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+                LNV_CHECK_EQ_U64(actual, targets[i]);
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, got_pcm, 1000u, &got), LNV_OK);
+                LNV_CHECK_EQ_INT(got, 1000u);
+                for (k = 0u; k < got && targets[i] + k < all.frames; k++) {
+                    if (fabsf(got_pcm[k] - all.pcm[targets[i] + k]) > 1.0e-4f) {
+                        printf("  %s, seek to %u, frame +%u\n", names[n], (unsigned)targets[i], (unsigned)k);
+                        LNV_CHECK_NEAR(got_pcm[k], all.pcm[targets[i] + k], 1.0e-4);
+                        break;
+                    }
+                }
+            }
+            free(all.pcm);
+            lnv_media_audio_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+        }
+        free(file);
+    }
+    lnv_context_destroy(ctx);
+#endif
+}
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
+    { "media.decode.m4a_seek_is_exact", test_media_m4a_seek_is_exact },
 #if defined(LNV_TEST_MEDIA_OGG) && defined(LNV_TEST_MEDIA_OPUS)
     { "media.decode.long_ogg_duration", test_media_long_ogg_duration },
     { "media.decode.long_ogg_vorbis_duration_smoke", test_media_long_ogg_vorbis_duration_smoke },

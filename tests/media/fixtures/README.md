@@ -33,3 +33,18 @@ cat l1.ogg l2.ogg > ogg_vorbis_chained_2ch_then_1ch.ogg
 ```
 
 The fuzz seed `tests/fuzz/corpus/media_ogg_vorbis/a149eeb8f088f9799cf8b95edb5d0972e537b7ef` is built the same way with `duration=0.1` for both streams and without `-page_duration` (each stream then has a single audio page).
+
+## M4A Fixtures (`T5-OPUS-A`)
+
+A synthesized sweep, `0.4 * sin(2π(200 t + 900 t²))`, so that every sample tells its position in the file. Encoded with the FFmpeg build named at the top of this page (`aac` and `alac` encoders). `moov` comes last, so a test can change its size without moving the audio data.
+
+| File | Container / Codec | Specs | Size | SHA-256 |
+|---|---|---|---:|---|
+| `chirp_aac_44100.m4a` | MP4 / AAC-LC | 44.1 kHz mono, 1 s (44,100 frames), `elst` media time 1024 (encoder delay) | 12,322 B | `654c5585ec728635f4e36ef8fd4586cb092c23f542ceb43f802b409862fa48d8` |
+| `chirp_alac_44100.m4a` | MP4 / ALAC | 44.1 kHz mono, 16-bit, 1 s (44,100 frames), `elst` media time 0 | 35,994 B | `4774f370d407eedbce3dbd3b1f0fac8031b3b268920c064c9fbdd346314c0508` |
+
+```bash
+SWEEP='aevalsrc=0.4*sin(2*PI*(200*t+900*t*t)):s=44100:d=1'
+ffmpeg -f lavfi -i "$SWEEP" -c:a aac -b:a 96k -fflags +bitexact -flags:a +bitexact -map_metadata -1 chirp_aac_44100.m4a
+ffmpeg -f lavfi -i "$SWEEP" -c:a alac -sample_fmt s16p -fflags +bitexact -flags:a +bitexact -map_metadata -1 chirp_alac_44100.m4a
+```

@@ -512,12 +512,18 @@ static IMFAttributesVtbl g_mfa_vtbl_ = {
     mfa_lock_, mfa_lock_, mfa_cnt_, mfa_idx_, mfa_copy_
 };
 
+#define LNV_MF_NO_SEEK UINT64_MAX
+/* The first AAC packet after a jump lacks its overlap with the packet before it, so decoding starts two
+ * packets early (1024 frames each, 2048 for HE-AAC). */
+#define LNV_MF_AAC_PREROLL_FRAMES 4096u
+
 typedef struct WinMfDecImpl_ {
     WinMfRuntime_     rt;
     IMFSourceReader  *reader;
     LnvMfByteStream_ *bs;
     uint32_t          bytes_per_frame;
     uint64_t          skip_delay_rem;
+    uint64_t          seek_raw_frame;    /* seek target, encoder delay included, until the first sample after it */
     uint64_t          max_output_frames; /* 0 = unlimited */
     uint64_t          emitted_frames;
     bool              eof;
@@ -588,6 +594,19 @@ static LnvResult win_mf_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
                 imp->eof = true;
                 break;
             }
+            if (imp->seek_raw_frame != LNV_MF_NO_SEEK) {
+                /* The source jumps to a packet before the target; only the sample time tells to which one.
+                 * Rounded to the nearest frame, because the time is cut to 100 ns. */
+                uint64_t half_frames = 0u;
+                uint64_t landed;
+                if (ts > 0) {
+                    (void)lnv_media_mul_div_u64_((uint64_t)ts, (uint64_t)dec->output_spec.sample_rate * 2u,
+                                                 10000000ULL, &half_frames);
+                }
+                landed = half_frames / 2u + (half_frames & 1u);
+                imp->skip_delay_rem = imp->seek_raw_frame > landed ? imp->seek_raw_frame - landed : 0u;
+                imp->seek_raw_frame = LNV_MF_NO_SEEK;
+            }
             hr = IMFSample_ConvertToContiguousBuffer(sample, &mbuf);
             if (SUCCEEDED(hr) && mbuf != NULL) {
                 BYTE *raw = NULL;
@@ -636,10 +655,12 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     PROPVARIANT var;
     uint64_t sr = dec->output_spec.sample_rate > 0u ? (uint64_t)dec->output_spec.sample_rate : 48000u;
     uint64_t delay = dec->source->mp4_info.has_gapless ? (uint64_t)dec->source->mp4_info.encoder_delay : 0u;
-    uint64_t raw_target = (target_frame <= UINT64_MAX - delay) ? (target_frame + delay) : UINT64_MAX;
+    uint64_t raw_target = (target_frame < UINT64_MAX - delay) ? (target_frame + delay) : UINT64_MAX - 1u;
+    uint64_t preroll = dec->source->track.codec == LNV_MEDIA_CODEC_AAC ? LNV_MF_AAC_PREROLL_FRAMES : 0u;
+    uint64_t start = raw_target > preroll ? raw_target - preroll : 0u;
     uint64_t hns_u64 = 0u;
     LONGLONG hns;
-    if (!lnv_media_mul_div_u64_(raw_target, 10000000ULL, sr, &hns_u64) || hns_u64 > (uint64_t)INT64_MAX) {
+    if (!lnv_media_mul_div_u64_(start, 10000000ULL, sr, &hns_u64) || hns_u64 > (uint64_t)INT64_MAX) {
         hns = (LONGLONG)INT64_MAX;
     } else {
         hns = (LONGLONG)hns_u64;
@@ -662,6 +683,7 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     imp->buf_head = 0u;
     imp->buf_len = 0u;
     imp->skip_delay_rem = 0u;
+    imp->seek_raw_frame = raw_target;
     imp->emitted_frames = target_frame;
     imp->eof = false;
     if (out_actual != NULL) *out_actual = target_frame;
@@ -1051,6 +1073,7 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
     }
 
     imp->bytes_per_frame = lnv_media_bytes_per_sample_(dec->output_spec.format) * dec->output_spec.channels;
+    imp->seek_raw_frame = LNV_MF_NO_SEEK;
     if (dec->source->mp4_info.has_gapless) {
         imp->skip_delay_rem = dec->source->mp4_info.encoder_delay;
         imp->max_output_frames = dec->source->mp4_info.original_samples;
