@@ -1,12 +1,11 @@
 /*
  * Lunivect UI - Fixed-seed randomized event-dispatch invariant tests (Round 079).
+ * SPDX-License-Identifier: MIT
  *
  * Exercises random sequences of pointer (multi-touch / capture / wheel / cancel), keyboard,
  * text/IME, window focus, popup/menu open/close, and re-entrant node creation/destruction/focus
  * moves inside event callbacks. Asserts internal lifetime & state invariants after every frame
  * and zero leaks on destroy via LnvTrackingAllocator.
- *
- * SPDX-License-Identifier: MIT
  */
 #include "lnv_test.h"
 #include "lunivect/ui.h"
