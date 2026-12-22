@@ -6,6 +6,7 @@
  * lnv_cube_lut_parse / lnv_cube_lut_free are called.
  */
 #include "lunivect/render2d.h"
+#include "lunivect/core/text.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -15,22 +16,15 @@
 #define LNV_CUBE_F16_MAX_FINITE_  65504.0f
 #define LNV_CUBE_F16_ONE_         0x3C00u
 
+/* Inputs are guaranteed finite and clamped to [-65504.0f, 65504.0f] on read. */
 static uint16_t cube_f32_to_f16_(float f)
 {
     uint32_t bits = 0u;
     uint32_t sign, exp, mant;
-    if (f > LNV_CUBE_F16_MAX_FINITE_) f = LNV_CUBE_F16_MAX_FINITE_;
-    else if (f < -LNV_CUBE_F16_MAX_FINITE_) f = -LNV_CUBE_F16_MAX_FINITE_;
     memcpy(&bits, &f, sizeof(bits));
     sign = (bits >> 16u) & 0x8000u;
     exp = (bits >> 23u) & 0xFFu;
     mant = bits & 0x007FFFFFu;
-    if (exp == 0xFFu) {
-        return (uint16_t)(sign | 0x7C00u | (mant != 0u ? (0x0200u | (mant >> 13u)) : 0u));
-    }
-    if (exp > 142u) {
-        return (uint16_t)(sign | 0x7BFFu);
-    }
     if (exp < 113u) {
         if (exp < 103u) return (uint16_t)sign;
         mant |= 0x00800000u;
@@ -63,23 +57,9 @@ static bool cube_is_ws_(char c)
     return c == ' ' || c == '\t';
 }
 
-static char cube_ascii_lower_(char c)
-{
-    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
-}
-
 static bool cube_is_alpha_(char c)
 {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
-}
-
-static bool cube_tok_eq_ci_(const char *s, size_t n, const char *lit)
-{
-    size_t i;
-    for (i = 0u; i < n && lit[i] != '\0'; ++i) {
-        if (cube_ascii_lower_(s[i]) != lit[i]) return false;
-    }
-    return i == n && lit[i] == '\0';
 }
 
 static bool cube_tok_eq_(const char *s, size_t n, const char *lit)
@@ -124,158 +104,27 @@ static bool cube_parse_u32_(const char *s, size_t n, uint32_t *out, bool *out_ov
     return true;
 }
 
-/* Locale-independent ASCII floating-point parser (rejects NaN, Inf, overflow, comma decimals). */
+/* Delegate to Core's locale-independent lnv_parse_f64 (rejects NaN, Inf, >127B tokens, overflow). */
 static LnvResult cube_parse_double_(LnvContext *ctx, uint32_t line_no, const char *s, size_t n, double *out)
 {
-    size_t i = 0u;
-    bool neg = false;
-    bool saw_digit = false;
-    uint64_t mant = 0u;
-    int mant_digits = 0;
-    int32_t dec_exp = 0;
-    int32_t exp_val = 0;
-    bool exp_neg = false;
-    bool exp_overflow = false;
-    double val;
-    static const double k_pow10[] = {
-        1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
-        1e16, 1e32, 1e64, 1e128, 1e256
-    };
-
-    if (n == 0u) {
-        return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA, "lnv_cube_lut_parse: line %u: empty number", line_no);
+    size_t consumed = 0u;
+    LnvResult r = lnv_parse_f64(s, n, out, &consumed);
+    if (r == LNV_ERR_LIMIT_EXCEEDED) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA,
+                                "lnv_cube_lut_parse: line %u: number overflows to Inf", line_no);
     }
-    if (s[i] == '+' || s[i] == '-') {
-        neg = (s[i] == '-');
-        i++;
+    if (r != LNV_OK) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA,
+                                "lnv_cube_lut_parse: line %u: invalid number", line_no);
     }
-    if (i == n) {
-        return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA, "lnv_cube_lut_parse: line %u: invalid number", line_no);
-    }
-    if (cube_tok_eq_ci_(s + i, n - i, "nan")) {
-        return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA, "lnv_cube_lut_parse: line %u: NaN is not allowed", line_no);
-    }
-    if (cube_tok_eq_ci_(s + i, n - i, "inf") || cube_tok_eq_ci_(s + i, n - i, "infinity")) {
-        return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA, "lnv_cube_lut_parse: line %u: Inf is not allowed", line_no);
-    }
-
-    while (i < n && s[i] >= '0' && s[i] <= '9') {
-        unsigned d = (unsigned)(s[i] - '0');
-        saw_digit = true;
-        if (mant_digits == 0 && d == 0u) {
-            i++;
-            continue;
-        }
-        if (mant_digits < 18) {
-            mant = mant * 10u + d;
-            mant_digits++;
-        } else if (dec_exp < 1000000) {
-            dec_exp++;
-        }
-        i++;
-    }
-    if (i < n && s[i] == '.') {
-        i++;
-        while (i < n && s[i] >= '0' && s[i] <= '9') {
-            unsigned d = (unsigned)(s[i] - '0');
-            saw_digit = true;
-            if (mant_digits == 0 && d == 0u) {
-                if (dec_exp > -1000000) dec_exp--;
-            } else if (mant_digits < 18) {
-                mant = mant * 10u + d;
-                mant_digits++;
-                if (dec_exp > -1000000) dec_exp--;
-            }
-            i++;
-        }
-    }
-    if (!saw_digit) {
-        return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA, "lnv_cube_lut_parse: line %u: invalid number", line_no);
-    }
-    if (i < n && (s[i] == 'e' || s[i] == 'E')) {
-        bool saw_exp_digit = false;
-        i++;
-        if (i < n && (s[i] == '+' || s[i] == '-')) {
-            exp_neg = (s[i] == '-');
-            i++;
-        }
-        while (i < n && s[i] >= '0' && s[i] <= '9') {
-            saw_exp_digit = true;
-            if (exp_val < 100000) {
-                exp_val = exp_val * 10 + (int32_t)(s[i] - '0');
-            } else {
-                exp_overflow = true;
-            }
-            i++;
-        }
-        if (!saw_exp_digit) {
-            return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA,
-                                    "lnv_cube_lut_parse: line %u: malformed exponent", line_no);
-        }
-    }
-    if (i != n) {
+    if (consumed != n) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA,
                                 "lnv_cube_lut_parse: line %u: trailing character in number", line_no);
     }
-    if (mant == 0u) {
-        *out = neg ? -0.0 : 0.0;
-        return LNV_OK;
-    }
-    if (exp_overflow) {
-        if (exp_neg) {
-            *out = 0.0;
-            return LNV_OK;
-        }
+    if (!isfinite(*out)) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA,
-                                "lnv_cube_lut_parse: line %u: number overflows to Inf", line_no);
+                                "lnv_cube_lut_parse: line %u: non-finite number", line_no);
     }
-    {
-        int32_t e = dec_exp + (exp_neg ? -exp_val : exp_val);
-        val = (double)mant;
-        if (e > 308) {
-            /* Check if mantissa digits bring it into finite range before rejecting. */
-            if (e + mant_digits - 1 > 308) {
-                return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA,
-                                        "lnv_cube_lut_parse: line %u: number overflows to Inf", line_no);
-            }
-        }
-        if (e < -342) {
-            *out = 0.0;
-            return LNV_OK;
-        }
-        if (e > 0) {
-            int32_t rem = e;
-            int bit;
-            for (bit = 4; bit >= 0; --bit) {
-                int32_t step = 16 << bit;
-                while (rem >= step) {
-                    val *= k_pow10[16 + bit];
-                    rem -= step;
-                    if (!isfinite(val)) {
-                        return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA,
-                                                "lnv_cube_lut_parse: line %u: number overflows to Inf", line_no);
-                    }
-                }
-            }
-            if (rem > 0) val *= k_pow10[rem];
-        } else if (e < 0) {
-            int32_t rem = -e;
-            int bit;
-            for (bit = 4; bit >= 0; --bit) {
-                int32_t step = 16 << bit;
-                while (rem >= step) {
-                    val /= k_pow10[16 + bit];
-                    rem -= step;
-                }
-            }
-            if (rem > 0) val /= k_pow10[rem];
-        }
-    }
-    if (!isfinite(val)) {
-        return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA,
-                                "lnv_cube_lut_parse: line %u: number overflows to Inf", line_no);
-    }
-    *out = neg ? -val : val;
     return LNV_OK;
 }
 
@@ -296,6 +145,9 @@ static void cube_copy_title_(const char *s, size_t n, char dst[LNV_CUBE_LUT_TITL
     }
     if (len > 0u) memcpy(dst, s, len);
     dst[len] = '\0';
+    if (!lnv_utf8_validate(dst, len, NULL)) {
+        dst[0] = '\0';
+    }
 }
 
 static double cube_clamp01_(double x)
@@ -402,7 +254,7 @@ LnvResult lnv_cube_lut_parse(LnvContext *ctx,
         if (cube_is_alpha_(*p)) {
             if (data_started) {
                 r = lnv_context_fail(ctx, LNV_ERR_INVALID_DATA,
-                                     "lnv_cube_lut_parse: line %u: header keyword after LUT data", line_no);
+                                     "lnv_cube_lut_parse: line %u: unexpected text after LUT data", line_no);
                 goto fail;
             }
             (void)cube_next_tok_(&p, le, &tok, &tlen);
@@ -631,6 +483,9 @@ LnvResult lnv_cube_lut_parse(LnvContext *ctx,
                 }
                 r = cube_parse_double_(ctx, line_no, tok, tlen, &rgb[c]);
                 if (r != LNV_OK) goto fail;
+                /* Clamp finite values to binary16 range BEFORE float cast/interpolation to prevent Inf-Inf=NaN. */
+                if (rgb[c] > (double)LNV_CUBE_F16_MAX_FINITE_) rgb[c] = (double)LNV_CUBE_F16_MAX_FINITE_;
+                else if (rgb[c] < -(double)LNV_CUBE_F16_MAX_FINITE_) rgb[c] = -(double)LNV_CUBE_F16_MAX_FINITE_;
                 raw[count * 3u + (size_t)c] = (float)rgb[c];
             }
             cube_skip_ws_(&p, le);
@@ -656,130 +511,133 @@ LnvResult lnv_cube_lut_parse(LnvContext *ctx,
         goto fail;
     }
 
-    if (lut_dim == 1u) {
-        out_w = (raw_n > LNV_CUBE_LUT_MAX_1D_SIZE) ? LNV_CUBE_LUT_MAX_1D_SIZE : raw_n;
-        out_h = 1u;
-        mode = LNV_FILTER_LUT_CURVES;
-    } else {
-        out_w = raw_n * raw_n;
-        out_h = raw_n;
-        mode = LNV_FILTER_LUT_CUBE;
-    }
-
     {
-        size_t texels = 0u;
-        if (lnv_mul_overflow_size((size_t)out_w, (size_t)out_h, &texels) ||
-            lnv_mul_overflow_size(texels, 4u * sizeof(uint16_t), &px_bytes)) {
-            r = lnv_context_fail(ctx, LNV_ERR_LIMIT_EXCEEDED,
-                                 "lnv_cube_lut_parse: line %u: output texture size overflow", line_no);
+        bool unit = cube_is_unit_domain_(dmin, dmax);
+        uint32_t out_n = raw_n;
+        if (lut_dim == 1u) {
+            out_w = (!unit || raw_n > LNV_CUBE_LUT_MAX_1D_SIZE) ? LNV_CUBE_LUT_MAX_1D_SIZE : raw_n;
+            out_h = 1u;
+            mode = LNV_FILTER_LUT_CURVES;
+        } else {
+            out_n = unit ? raw_n : LNV_CUBE_LUT_MAX_3D_SIZE;
+            out_w = out_n * out_n;
+            out_h = out_n;
+            mode = LNV_FILTER_LUT_CUBE;
+        }
+
+        {
+            size_t texels = 0u;
+            if (lnv_mul_overflow_size((size_t)out_w, (size_t)out_h, &texels) ||
+                lnv_mul_overflow_size(texels, 4u * sizeof(uint16_t), &px_bytes)) {
+                r = lnv_context_fail(ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                     "lnv_cube_lut_parse: line %u: output texture size overflow", line_no);
+                goto fail;
+            }
+        }
+        pixels = (uint16_t *)lnv_alloc(a, px_bytes, LNV_ALIGNOF(uint16_t));
+        if (pixels == NULL) {
+            r = lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY,
+                                 "lnv_cube_lut_parse: line %u: out of memory", line_no);
             goto fail;
         }
-    }
-    pixels = (uint16_t *)lnv_alloc(a, px_bytes, LNV_ALIGNOF(uint16_t));
-    if (pixels == NULL) {
-        r = lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY,
-                             "lnv_cube_lut_parse: line %u: out of memory", line_no);
-        goto fail;
-    }
 
-    if (lut_dim == 1u) {
-        bool unit = cube_is_unit_domain_(dmin, dmax);
-        bool direct = unit && (out_w == raw_n);
-        uint32_t i;
-        for (i = 0u; i < out_w; ++i) {
-            float out_r, out_g, out_b;
-            float out_a = (float)((double)i / (double)(out_w - 1u));
-            uint16_t *dst = pixels + (size_t)i * 4u;
-            if (direct) {
-                out_r = raw[(size_t)i * 3u + 0u];
-                out_g = raw[(size_t)i * 3u + 1u];
-                out_b = raw[(size_t)i * 3u + 2u];
-            } else {
-                double u = (double)i / (double)(out_w - 1u);
-                float vals[3];
-                int c;
-                for (c = 0; c < 3; ++c) {
-                    double g = unit ? u : cube_clamp01_((u - dmin[c]) / (dmax[c] - dmin[c]));
-                    double pos = g * (double)(raw_n - 1u);
-                    uint32_t i0 = (uint32_t)floor(pos);
-                    uint32_t i1 = (i0 + 1u < raw_n) ? (i0 + 1u) : i0;
-                    double t = pos - (double)i0;
-                    float v0 = raw[(size_t)i0 * 3u + (size_t)c];
-                    float v1 = raw[(size_t)i1 * 3u + (size_t)c];
-                    vals[c] = (float)((double)v0 + ((double)v1 - (double)v0) * t);
+        if (lut_dim == 1u) {
+            bool direct = unit && (out_w == raw_n);
+            uint32_t i;
+            for (i = 0u; i < out_w; ++i) {
+                float out_r, out_g, out_b;
+                float out_a = (float)((double)i / (double)(out_w - 1u));
+                uint16_t *dst = pixels + (size_t)i * 4u;
+                if (direct) {
+                    out_r = raw[(size_t)i * 3u + 0u];
+                    out_g = raw[(size_t)i * 3u + 1u];
+                    out_b = raw[(size_t)i * 3u + 2u];
+                } else {
+                    double u = (double)i / (double)(out_w - 1u);
+                    float vals[3];
+                    int c;
+                    for (c = 0; c < 3; ++c) {
+                        double g = unit ? u : cube_clamp01_((u - dmin[c]) / (dmax[c] - dmin[c]));
+                        double pos = g * (double)(raw_n - 1u);
+                        uint32_t i0 = (uint32_t)floor(pos);
+                        uint32_t i1 = (i0 + 1u < raw_n) ? (i0 + 1u) : i0;
+                        double t = pos - (double)i0;
+                        float v0 = raw[(size_t)i0 * 3u + (size_t)c];
+                        float v1 = raw[(size_t)i1 * 3u + (size_t)c];
+                        vals[c] = (float)((double)v0 + ((double)v1 - (double)v0) * t);
+                    }
+                    out_r = vals[0];
+                    out_g = vals[1];
+                    out_b = vals[2];
                 }
-                out_r = vals[0];
-                out_g = vals[1];
-                out_b = vals[2];
+                dst[0] = cube_f32_to_f16_(out_r);
+                dst[1] = cube_f32_to_f16_(out_g);
+                dst[2] = cube_f32_to_f16_(out_b);
+                dst[3] = cube_f32_to_f16_(out_a);
             }
-            dst[0] = cube_f32_to_f16_(out_r);
-            dst[1] = cube_f32_to_f16_(out_g);
-            dst[2] = cube_f32_to_f16_(out_b);
-            dst[3] = cube_f32_to_f16_(out_a);
-        }
-    } else {
-        bool unit = cube_is_unit_domain_(dmin, dmax);
-        uint32_t n = raw_n;
-        double span_r = dmax[0] - dmin[0];
-        double span_g = dmax[1] - dmin[1];
-        double span_b = dmax[2] - dmin[2];
-        uint32_t b, g, ri;
-        for (b = 0u; b < n; ++b) {
-            double tb = 0.0;
-            uint32_t b0 = b, b1 = b;
-            double fb = 0.0;
-            if (!unit) {
-                double u = (double)b / (double)(n - 1u);
-                tb = cube_clamp01_((u - dmin[2]) / span_b) * (double)(n - 1u);
-                b0 = (uint32_t)floor(tb);
-                b1 = (b0 + 1u < n) ? (b0 + 1u) : b0;
-                fb = tb - (double)b0;
-            }
-            for (g = 0u; g < n; ++g) {
-                double tg = 0.0;
-                uint32_t g0 = g, g1 = g;
-                double fg = 0.0;
+        } else {
+            uint32_t n = raw_n;
+            double span_r = dmax[0] - dmin[0];
+            double span_g = dmax[1] - dmin[1];
+            double span_b = dmax[2] - dmin[2];
+            uint32_t b, g, ri;
+            for (b = 0u; b < out_n; ++b) {
+                double tb = 0.0;
+                uint32_t b0 = b, b1 = b;
+                double fb = 0.0;
                 if (!unit) {
-                    double u = (double)g / (double)(n - 1u);
-                    tg = cube_clamp01_((u - dmin[1]) / span_g) * (double)(n - 1u);
-                    g0 = (uint32_t)floor(tg);
-                    g1 = (g0 + 1u < n) ? (g0 + 1u) : g0;
-                    fg = tg - (double)g0;
+                    double u = (double)b / (double)(out_n - 1u);
+                    tb = cube_clamp01_((u - dmin[2]) / span_b) * (double)(n - 1u);
+                    b0 = (uint32_t)floor(tb);
+                    b1 = (b0 + 1u < n) ? (b0 + 1u) : b0;
+                    fb = tb - (double)b0;
                 }
-                for (ri = 0u; ri < n; ++ri) {
-                    size_t dst_idx = ((size_t)g * (size_t)out_w + (size_t)b * (size_t)n + (size_t)ri) * 4u;
-                    uint16_t *dst = pixels + dst_idx;
-                    if (unit) {
-                        size_t src_idx = (((size_t)b * (size_t)n + (size_t)g) * (size_t)n + (size_t)ri) * 3u;
-                        dst[0] = cube_f32_to_f16_(raw[src_idx + 0u]);
-                        dst[1] = cube_f32_to_f16_(raw[src_idx + 1u]);
-                        dst[2] = cube_f32_to_f16_(raw[src_idx + 2u]);
-                        dst[3] = LNV_CUBE_F16_ONE_;
-                    } else {
-                        double u = (double)ri / (double)(n - 1u);
-                        double tr = cube_clamp01_((u - dmin[0]) / span_r) * (double)(n - 1u);
-                        uint32_t r0 = (uint32_t)floor(tr);
-                        uint32_t r1 = (r0 + 1u < n) ? (r0 + 1u) : r0;
-                        double fr = tr - (double)r0;
-                        size_t i000 = (((size_t)b0 * n + g0) * n + r0) * 3u;
-                        size_t i100 = (((size_t)b0 * n + g0) * n + r1) * 3u;
-                        size_t i010 = (((size_t)b0 * n + g1) * n + r0) * 3u;
-                        size_t i110 = (((size_t)b0 * n + g1) * n + r1) * 3u;
-                        size_t i001 = (((size_t)b1 * n + g0) * n + r0) * 3u;
-                        size_t i101 = (((size_t)b1 * n + g0) * n + r1) * 3u;
-                        size_t i011 = (((size_t)b1 * n + g1) * n + r0) * 3u;
-                        size_t i111 = (((size_t)b1 * n + g1) * n + r1) * 3u;
-                        int c;
-                        for (c = 0; c < 3; ++c) {
-                            double c00 = (double)raw[i000 + c] + ((double)raw[i100 + c] - (double)raw[i000 + c]) * fr;
-                            double c10 = (double)raw[i010 + c] + ((double)raw[i110 + c] - (double)raw[i010 + c]) * fr;
-                            double c01 = (double)raw[i001 + c] + ((double)raw[i101 + c] - (double)raw[i001 + c]) * fr;
-                            double c11 = (double)raw[i011 + c] + ((double)raw[i111 + c] - (double)raw[i011 + c]) * fr;
-                            double c0 = c00 + (c10 - c00) * fg;
-                            double c1 = c01 + (c11 - c01) * fg;
-                            dst[c] = cube_f32_to_f16_((float)(c0 + (c1 - c0) * fb));
+                for (g = 0u; g < out_n; ++g) {
+                    double tg = 0.0;
+                    uint32_t g0 = g, g1 = g;
+                    double fg = 0.0;
+                    if (!unit) {
+                        double u = (double)g / (double)(out_n - 1u);
+                        tg = cube_clamp01_((u - dmin[1]) / span_g) * (double)(n - 1u);
+                        g0 = (uint32_t)floor(tg);
+                        g1 = (g0 + 1u < n) ? (g0 + 1u) : g0;
+                        fg = tg - (double)g0;
+                    }
+                    for (ri = 0u; ri < out_n; ++ri) {
+                        size_t dst_idx = ((size_t)g * (size_t)out_w + (size_t)b * (size_t)out_n + (size_t)ri) * 4u;
+                        uint16_t *dst = pixels + dst_idx;
+                        if (unit) {
+                            size_t src_idx = (((size_t)b * (size_t)n + (size_t)g) * (size_t)n + (size_t)ri) * 3u;
+                            dst[0] = cube_f32_to_f16_(raw[src_idx + 0u]);
+                            dst[1] = cube_f32_to_f16_(raw[src_idx + 1u]);
+                            dst[2] = cube_f32_to_f16_(raw[src_idx + 2u]);
+                            dst[3] = LNV_CUBE_F16_ONE_;
+                        } else {
+                            double u = (double)ri / (double)(out_n - 1u);
+                            double tr = cube_clamp01_((u - dmin[0]) / span_r) * (double)(n - 1u);
+                            uint32_t r0 = (uint32_t)floor(tr);
+                            uint32_t r1 = (r0 + 1u < n) ? (r0 + 1u) : r0;
+                            double fr = tr - (double)r0;
+                            size_t i000 = (((size_t)b0 * n + g0) * n + r0) * 3u;
+                            size_t i100 = (((size_t)b0 * n + g0) * n + r1) * 3u;
+                            size_t i010 = (((size_t)b0 * n + g1) * n + r0) * 3u;
+                            size_t i110 = (((size_t)b0 * n + g1) * n + r1) * 3u;
+                            size_t i001 = (((size_t)b1 * n + g0) * n + r0) * 3u;
+                            size_t i101 = (((size_t)b1 * n + g0) * n + r1) * 3u;
+                            size_t i011 = (((size_t)b1 * n + g1) * n + r0) * 3u;
+                            size_t i111 = (((size_t)b1 * n + g1) * n + r1) * 3u;
+                            int c;
+                            for (c = 0; c < 3; ++c) {
+                                double c00 = (double)raw[i000 + c] + ((double)raw[i100 + c] - (double)raw[i000 + c]) * fr;
+                                double c10 = (double)raw[i010 + c] + ((double)raw[i110 + c] - (double)raw[i010 + c]) * fr;
+                                double c01 = (double)raw[i001 + c] + ((double)raw[i101 + c] - (double)raw[i001 + c]) * fr;
+                                double c11 = (double)raw[i011 + c] + ((double)raw[i111 + c] - (double)raw[i011 + c]) * fr;
+                                double c0 = c00 + (c10 - c00) * fg;
+                                double c1 = c01 + (c11 - c01) * fg;
+                                dst[c] = cube_f32_to_f16_((float)(c0 + (c1 - c0) * fb));
+                            }
+                            dst[3] = LNV_CUBE_F16_ONE_;
                         }
-                        dst[3] = LNV_CUBE_F16_ONE_;
                     }
                 }
             }
@@ -787,7 +645,6 @@ LnvResult lnv_cube_lut_parse(LnvContext *ctx,
     }
 
     lnv_free(a, raw, raw_bytes, LNV_ALIGNOF(float));
-    out_lut->size = (uint32_t)sizeof(LnvCubeLut);
     out_lut->alloc = a;
     out_lut->pixels = pixels;
     out_lut->byte_size = px_bytes;

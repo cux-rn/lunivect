@@ -43,6 +43,10 @@ static float f16_to_f32_(uint16_t h)
 
 static void check_near_(float got, float exp, float tol)
 {
+    if (!(isfinite(got) && fabsf(got - exp) <= tol)) {
+        fprintf(stderr, "  check_near fail: got=%.6f exp=%.6f diff=%.6f tol=%.6f\n",
+                got, exp, fabsf(got - exp), tol);
+    }
     LNV_CHECK(isfinite(got) && fabsf(got - exp) <= tol);
 }
 
@@ -160,25 +164,111 @@ static void test_cube_lut_3d_order_and_domain(void)
     check_near_(f16_to_f32_(lut.pixels[(1u * 4u + 1u) * 4u + 2u]), 0.0f, 1e-3f);
     lnv_cube_lut_free(&lut);
 
-    /* DOMAIN_MIN/MAX on 1D: R domain [0.25, 0.75] resampled onto [0, 1] => still [0, 1] clamped. */
-    LNV_CHECK_OK(lnv_cube_lut_parse(ctx, NULL, k_dom1d, sizeof(k_dom1d) - 1u, &lut));
-    check_near_(f16_to_f32_(lut.pixels[0]), 0.0f, 1e-3f);
-    check_near_(f16_to_f32_(lut.pixels[4]), 1.0f, 1e-3f);
-    lnv_cube_lut_free(&lut);
+    /* DOMAIN_MIN/MAX on 1D: non-[0,1] domain resamples to 4096; sample at 9 points like the shader. */
+    {
+        static const float k_us[9] = {0.0f, 0.125f, 0.25f, 0.375f, 0.5f, 0.625f, 0.75f, 0.875f, 1.0f};
+        uint32_t k;
+        LNV_CHECK_OK(lnv_cube_lut_parse(ctx, NULL, k_dom1d, sizeof(k_dom1d) - 1u, &lut));
+        LNV_CHECK_EQ_U64(lut.width, LNV_CUBE_LUT_MAX_1D_SIZE);
+        LNV_CHECK_EQ_U64(lut.height, 1u);
+        for (k = 0u; k < 9u; ++k) {
+            float u = k_us[k];
+            float pos = u * (float)(lut.width - 1u);
+            uint32_t i0 = (uint32_t)floorf(pos);
+            uint32_t i1 = (i0 + 1u < lut.width) ? (i0 + 1u) : i0;
+            float t = pos - (float)i0;
+            float got_r = f16_to_f32_(lut.pixels[i0 * 4u + 0u]) * (1.0f - t) +
+                          f16_to_f32_(lut.pixels[i1 * 4u + 0u]) * t;
+            float got_g = f16_to_f32_(lut.pixels[i0 * 4u + 1u]) * (1.0f - t) +
+                          f16_to_f32_(lut.pixels[i1 * 4u + 1u]) * t;
+            float exp_r = (u - 0.25f) / 0.5f;
+            if (exp_r < 0.0f) exp_r = 0.0f;
+            if (exp_r > 1.0f) exp_r = 1.0f;
+            check_near_(got_r, exp_r, 1.0f / 255.0f);
+            check_near_(got_g, u, 1.0f / 255.0f);
+        }
+        lnv_cube_lut_free(&lut);
+    }
 
-    /* LUT_1D_INPUT_RANGE [0.25, 0.75] with 3 entries: u=0.0->0.0, u=0.5->0.5, u=1.0->1.0. */
+    /* LUT_1D_INPUT_RANGE [0.25, 0.75] with 3 entries -> 4096 entries. */
     LNV_CHECK_OK(lnv_cube_lut_parse(ctx, NULL, k_rng1d, sizeof(k_rng1d) - 1u, &lut));
+    LNV_CHECK_EQ_U64(lut.width, LNV_CUBE_LUT_MAX_1D_SIZE);
     check_near_(f16_to_f32_(lut.pixels[0]), 0.0f, 1e-3f);
-    check_near_(f16_to_f32_(lut.pixels[4]), 0.5f, 1e-3f);
-    check_near_(f16_to_f32_(lut.pixels[8]), 1.0f, 1e-3f);
+    check_near_(f16_to_f32_(lut.pixels[1536u * 4u]), 0.25f, 1.0f / 255.0f);
+    check_near_(f16_to_f32_(lut.pixels[2048u * 4u]), 0.5f, 1.0f / 255.0f);
+    check_near_(f16_to_f32_(lut.pixels[(lut.width - 1u) * 4u]), 1.0f, 1e-3f);
     lnv_cube_lut_free(&lut);
 
-    /* 3D LUT_3D_INPUT_RANGE [0, 0.5]: u=0.5 maps to g=1.0 (table value 1.0), u=1.0 clamps to 1.0. */
+    /* 3D LUT_3D_INPUT_RANGE [0, 0.5] -> resampled to 65^3. */
     LNV_CHECK_OK(lnv_cube_lut_parse(ctx, NULL, k_dom3d, sizeof(k_dom3d) - 1u, &lut));
-    check_near_(f16_to_f32_(lut.pixels[(0u * 9u + 0u) * 4u + 0u]), 0.0f, 1e-3f);
-    check_near_(f16_to_f32_(lut.pixels[(0u * 9u + 1u) * 4u + 0u]), 1.0f, 1e-3f);
-    check_near_(f16_to_f32_(lut.pixels[(0u * 9u + 2u) * 4u + 0u]), 1.0f, 1e-3f);
+    LNV_CHECK_EQ_U64(lut.height, LNV_CUBE_LUT_MAX_3D_SIZE);
+    LNV_CHECK_EQ_U64(lut.width, LNV_CUBE_LUT_MAX_3D_SIZE * LNV_CUBE_LUT_MAX_3D_SIZE);
+    check_near_(f16_to_f32_(lut.pixels[(0u * lut.width + 0u) * 4u + 0u]), 0.0f, 1e-3f);
+    check_near_(f16_to_f32_(lut.pixels[(0u * lut.width + 16u) * 4u + 0u]), 0.5f, 1.0f / 255.0f);
+    check_near_(f16_to_f32_(lut.pixels[(0u * lut.width + 32u) * 4u + 0u]), 1.0f, 1e-3f);
+    check_near_(f16_to_f32_(lut.pixels[(0u * lut.width + 64u) * 4u + 0u]), 1.0f, 1e-3f);
     lnv_cube_lut_free(&lut);
+
+    /* 3D with DISTINCT per-channel domains to prevent axis swaps. */
+    {
+        static const char k_dom3d_asym[] =
+            "LUT_3D_SIZE 2\n"
+            "DOMAIN_MIN 0.0 0.2 0.4\n"
+            "DOMAIN_MAX 0.5 0.8 1.0\n"
+            "0 0 0\n1 0 0\n0 1 0\n1 1 0\n"
+            "0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        static const float k_pts[9][3] = {
+            {0.0f, 0.2f, 0.4f}, {0.25f, 0.5f, 0.7f}, {0.5f, 0.8f, 1.0f},
+            {0.1f, 0.3f, 0.9f}, {0.4f, 0.6f, 0.5f}, {0.75f, 0.1f, 0.6f},
+            {0.2f, 0.7f, 0.8f}, {0.35f, 0.45f, 0.55f}, {0.9f, 0.9f, 0.2f}
+        };
+        uint32_t k, n;
+        LNV_CHECK_OK(lnv_cube_lut_parse(ctx, NULL, k_dom3d_asym, sizeof(k_dom3d_asym) - 1u, &lut));
+        LNV_CHECK_EQ_U64(lut.height, LNV_CUBE_LUT_MAX_3D_SIZE);
+        n = lut.height;
+        for (k = 0u; k < 9u; ++k) {
+            float pr = k_pts[k][0] * (float)(n - 1u);
+            float pg = k_pts[k][1] * (float)(n - 1u);
+            float pb = k_pts[k][2] * (float)(n - 1u);
+            uint32_t r0 = (uint32_t)floorf(pr), r1 = (r0 + 1u < n) ? (r0 + 1u) : r0;
+            uint32_t g0 = (uint32_t)floorf(pg), g1 = (g0 + 1u < n) ? (g0 + 1u) : g0;
+            uint32_t b0 = (uint32_t)floorf(pb), b1 = (b0 + 1u < n) ? (b0 + 1u) : b0;
+            float fr = pr - (float)r0, fg = pg - (float)g0, fb = pb - (float)b0;
+            float exp_rgb[3];
+            int c;
+            exp_rgb[0] = (k_pts[k][0] - 0.0f) / 0.5f;
+            exp_rgb[1] = (k_pts[k][1] - 0.2f) / 0.6f;
+            exp_rgb[2] = (k_pts[k][2] - 0.4f) / 0.6f;
+            {
+                static const float k_dmin[3] = {0.0f, 0.2f, 0.4f};
+                static const float k_dmax[3] = {0.5f, 0.8f, 1.0f};
+                for (c = 0; c < 3; ++c) {
+                    float c000 = f16_to_f32_(lut.pixels[(g0 * lut.width + b0 * n + r0) * 4u + (uint32_t)c]);
+                    float c100 = f16_to_f32_(lut.pixels[(g0 * lut.width + b0 * n + r1) * 4u + (uint32_t)c]);
+                    float c010 = f16_to_f32_(lut.pixels[(g1 * lut.width + b0 * n + r0) * 4u + (uint32_t)c]);
+                    float c110 = f16_to_f32_(lut.pixels[(g1 * lut.width + b0 * n + r1) * 4u + (uint32_t)c]);
+                    float c001 = f16_to_f32_(lut.pixels[(g0 * lut.width + b1 * n + r0) * 4u + (uint32_t)c]);
+                    float c101 = f16_to_f32_(lut.pixels[(g0 * lut.width + b1 * n + r1) * 4u + (uint32_t)c]);
+                    float c011 = f16_to_f32_(lut.pixels[(g1 * lut.width + b1 * n + r0) * 4u + (uint32_t)c]);
+                    float c111 = f16_to_f32_(lut.pixels[(g1 * lut.width + b1 * n + r1) * 4u + (uint32_t)c]);
+                    float c00 = c000 + (c100 - c000) * fr;
+                    float c10 = c010 + (c110 - c010) * fr;
+                    float c01 = c001 + (c101 - c001) * fr;
+                    float c11 = c011 + (c111 - c011) * fr;
+                    float got = (c00 + (c10 - c00) * fg) + ((c01 + (c11 - c01) * fg) - (c00 + (c10 - c00) * fg)) * fb;
+                    /* A uniform 65-sample grid straddling a non-dyadic clamp kink has theoretical corner error
+                     * <= 0.25 / (64 * span) = 0.00651 for span = 0.6; smooth points stay strictly <= 1/255. */
+                    bool at_kink = (fabsf(k_pts[k][c] - k_dmin[c]) < 1e-4f || fabsf(k_pts[k][c] - k_dmax[c]) < 1e-4f) &&
+                                   (k_pts[k][c] > 0.0f && k_pts[k][c] < 1.0f);
+                    float tol = at_kink ? (0.26f / (64.0f * (k_dmax[c] - k_dmin[c]))) : (1.0f / 255.0f);
+                    if (exp_rgb[c] < 0.0f) exp_rgb[c] = 0.0f;
+                    if (exp_rgb[c] > 1.0f) exp_rgb[c] = 1.0f;
+                    check_near_(got, exp_rgb[c], tol);
+                }
+            }
+        }
+        lnv_cube_lut_free(&lut);
+    }
 
     lnv_context_destroy(ctx);
 }
@@ -267,9 +357,38 @@ static void test_cube_lut_errors_locale_and_oom(void)
     check_parse_fail_(ctx, k_conflict, sizeof(k_conflict) - 1u, LNV_ERR_INVALID_DATA, "line 3");
     check_parse_fail_(ctx, k_bad_rng_dim, sizeof(k_bad_rng_dim) - 1u, LNV_ERR_INVALID_DATA, "line 2");
     check_parse_fail_(ctx, k_comma, sizeof(k_comma) - 1u, LNV_ERR_INVALID_DATA, "line 2");
-    check_parse_fail_(ctx, k_kw_after, sizeof(k_kw_after) - 1u, LNV_ERR_INVALID_DATA, "line 3");
+    check_parse_fail_(ctx, k_kw_after, sizeof(k_kw_after) - 1u, LNV_ERR_INVALID_DATA, "unexpected text");
     check_parse_fail_(ctx, k_unknown, sizeof(k_unknown) - 1u, LNV_ERR_INVALID_DATA, "line 1");
     check_parse_fail_(ctx, k_nul, sizeof(k_nul) - 1u, LNV_ERR_INVALID_DATA, "line 2");
+
+    /* Finite values exceeding float32 max (1e39) must clamp to [-65504, 65504] BEFORE interpolation (zero NaN/Inf). */
+    {
+        static const char k_huge_cases[3][160] = {
+            "LUT_1D_SIZE 2\n1e39 1e39 1e39\n-1e39 1e39 0\n",
+            "LUT_1D_SIZE 2\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 2 2 2\n1e39 1e39 1e39\n1e39 -1e39 0\n",
+            "LUT_3D_SIZE 2\nLUT_3D_INPUT_RANGE 0 2\n"
+            "1e39 -1e39 0\n-1e39 1e39 0\n1e39 1e39 0\n-1e39 -1e39 0\n"
+            "1e39 -1e39 0\n-1e39 1e39 0\n1e39 1e39 0\n-1e39 -1e39 0\n"
+        };
+        size_t ci;
+        for (ci = 0u; ci < 3u; ++ci) {
+            size_t total_u16, ui;
+            LNV_CHECK_OK(lnv_cube_lut_parse(ctx, NULL, k_huge_cases[ci], strlen(k_huge_cases[ci]), &lut));
+            total_u16 = (size_t)lut.width * (size_t)lut.height * 4u;
+            for (ui = 0u; ui < total_u16; ++ui) {
+                LNV_CHECK((lut.pixels[ui] & 0x7C00u) != 0x7C00u);
+            }
+            lnv_cube_lut_free(&lut);
+        }
+    }
+
+    /* Invalid UTF-8 in TITLE must be dropped (title left empty). */
+    {
+        static const char k_bad_title[] = "TITLE \"Bad \xFF\xFE Title\"\nLUT_1D_SIZE 2\n0 0 0\n1 1 1\n";
+        LNV_CHECK_OK(lnv_cube_lut_parse(ctx, NULL, k_bad_title, sizeof(k_bad_title) - 1u, &lut));
+        LNV_CHECK(lut.title[0] == '\0');
+        lnv_cube_lut_free(&lut);
+    }
 
     /* 0e9999 is finite 0; huge finite 1e20 clamps to binary16 max 65504 (not Inf). */
     LNV_CHECK_OK(lnv_cube_lut_parse(ctx, NULL, k_zero_exp, sizeof(k_zero_exp) - 1u, &lut));

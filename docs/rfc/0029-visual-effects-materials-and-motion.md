@@ -760,7 +760,7 @@ LNV_INLINE LnvFilterOp lnv_filter_duotone(LnvColor8 dark, LnvColor8 light);   /*
 LNV_INLINE LnvFilterOp lnv_filter_color_lut(LnvGpuTexture texture, LnvFilterLutMode mode);
 ```
 
-### 3.2.3 `T6-FX-03b` `.cube` 调色表解析器：精确 C API（待 Claude 审定）
+### 3.2.3 `T6-FX-03b` `.cube` 调色表解析器：精确 C API（Claude 审定，2026-12-22）
 
 纯 CPU 解析（不触碰 GPU，独立源文件 `src/render2d/cube_lut.c`，静态链接时不调用则不链接），输出可直接上传为 `LNV_GPU_FORMAT_RGBA16_FLOAT` 纹理（各后端均支持线性采样）并传给 `LNV_FILTER_COLOR_LUT` 的像素缓冲：
 
@@ -773,26 +773,27 @@ LNV_INLINE LnvFilterOp lnv_filter_color_lut(LnvGpuTexture texture, LnvFilterLutM
 
 /** Parsed .cube look-up table ready to upload as RGBA16_FLOAT for LNV_FILTER_COLOR_LUT. @stability experimental */
 typedef struct LnvCubeLut {
-    uint32_t size;                 /* = sizeof(LnvCubeLut) */
-    const LnvAllocator *alloc;     /* borrowed; used by lnv_cube_lut_free */
+    const LnvAllocator *alloc;     /* filled by lnv_cube_lut_parse; do not modify (used by lnv_cube_lut_free) */
     uint16_t *pixels;              /* RGBA16_FLOAT (4 x IEEE 754 binary16 per texel), width * height * 8 bytes */
     size_t byte_size;              /* = (size_t)width * height * 8u */
-    uint32_t width;                /* 1D: 2..4096; 3D: N*N */
-    uint32_t height;               /* 1D: 1;       3D: N (2..65) */
+    uint32_t width;                /* 1D: 2..4096 (4096 if domain != [0,1]); 3D: N*N */
+    uint32_t height;               /* 1D: 1;       3D: N (2..65; 65 if domain != [0,1]) */
     LnvFilterLutMode mode;         /* LNV_FILTER_LUT_CURVES (1D) or LNV_FILTER_LUT_CUBE (3D) */
     LnvGpuFormat format;           /* always LNV_GPU_FORMAT_RGBA16_FLOAT */
-    char title[LNV_CUBE_LUT_TITLE_MAX]; /* optional TITLE string (empty if absent), NUL-terminated */
+    char title[LNV_CUBE_LUT_TITLE_MAX]; /* optional validated UTF-8 TITLE (empty if absent/invalid), NUL-terminated */
 } LnvCubeLut;
 
 LNV_INLINE LnvCubeLut lnv_cube_lut_default(void);
 
 /**
  * Parse an Adobe/Resolve .cube LUT from memory without touching the GPU.
- * Supports TITLE, LUT_1D_SIZE, LUT_3D_SIZE, DOMAIN_MIN/MAX, LUT_1D_INPUT_RANGE, LUT_3D_INPUT_RANGE,
- * comments ('#'), blank lines, LF/CRLF/CR endings, and leading UTF-8 BOM. Float parsing is ASCII-only
- * and independent of the process locale. Non-[0,1] domains are linearly/trilinearly resampled into
- * [0,1]; 1D tables larger than 4096 entries are resampled down to 4096 (raw 1D entries capped at
- * 65536). 1D tables emit an identity alpha ramp so LNV_FILTER_LUT_CURVES leaves alpha unchanged.
+ * Supports TITLE (invalid UTF-8 dropped to empty), LUT_1D_SIZE, LUT_3D_SIZE, DOMAIN_MIN/MAX,
+ * LUT_1D_INPUT_RANGE, LUT_3D_INPUT_RANGE, comments ('#'), blank lines, LF/CRLF/CR endings, and
+ * leading UTF-8 BOM. Float parsing uses lnv_parse_f64 (ASCII-only, locale-independent); finite
+ * values are clamped to [-65504, 65504] on read before interpolation/half-float conversion.
+ * Output size: when domain is [0,1], keeps raw size (1D > 4096 resampled down to 4096); when
+ * domain is not [0,1], resamples 1D to 4096 entries and 3D to 65^3.
+ * 1D tables emit an identity alpha ramp so LNV_FILTER_LUT_CURVES leaves alpha unchanged.
  * Errors include the 1-based line number in `lnv_context_last_error(ctx)`.
  * @param ctx Context receiving error messages (required).
  * @param alloc Allocator for `out_lut->pixels` and scratch buffers (NULL uses `ctx`'s allocator).
@@ -821,7 +822,7 @@ LNV_API LnvResult lnv_cube_lut_parse(LnvContext *ctx,
 LNV_API void lnv_cube_lut_free(LnvCubeLut *lut);
 ```
 
-- **数值上限**：有限 float32 值在转 `RGBA16_FLOAT` 前钳制到 `[-65504.0f, 65504.0f]`，避免大有限值静默溢出为 Inf；输入含 `NaN` / `Inf` / `-Inf` 直接报 `LNV_ERR_INVALID_DATA` 并写明行号。
+- **数值上限与输出尺寸**：有限值读入后立即钳制到 `[-65504.0, 65504.0]` 再参与插值与 `RGBA16_FLOAT` 转换，杜绝 `Inf - Inf` 产生 `NaN`；输入含 `NaN` / `Inf` / `-Inf` 直接报 `LNV_ERR_INVALID_DATA` 并写明行号。定义域为 `[0,1]` 时保留原始尺寸（一维 `>4096` 降采样至 `4096`）；定义域不是 `[0,1]` 时一维输出 `4096` 项、三维输出 `65³`。
 - **单文件上限与 Fuzz**：文件上限 `16 MiB`；新增 `fuzz_cube_lut` 目标并接入 CI fuzz 列表。
 LNV_INLINE LnvFilterOp lnv_filter_outline(float width, LnvColor8 color);
 LNV_INLINE LnvFilterOp lnv_filter_fade(LnvVec2 from, LnvVec2 to);
