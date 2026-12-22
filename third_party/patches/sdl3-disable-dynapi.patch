@@ -1,0 +1,13 @@
+--- a/src/dynapi/SDL_dynapi.h
++++ b/src/dynapi/SDL_dynapi.h
+@@ -71,7 +71,9 @@
+ 
+ // everyone else. This is where we turn on the API if nothing forced it off.
+ #ifndef SDL_DYNAMIC_API
+-#define SDL_DYNAMIC_API 1
++/* Altered by Lunivect (third_party/patches/sdl3-disable-dynapi.patch, zlib clause 2):
++ * disabled because Lunivect links SDL3 statically and never uses dynamic API override. */
++#define SDL_DYNAMIC_API 0
+ #endif
+ 
+ #endif

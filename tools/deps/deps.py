@@ -41,6 +41,22 @@ MANIFEST = "third_party/MANIFEST.json"
 REQUIRED = ("name", "dir", "version", "upstream", "tag", "commit", "spdx", "license_files", "modules", "files",
             "tree_sha256")
 SHARED_NOTICE_REQUIRED = ("name", "upstream", "spdx", "file", "sha256")
+PATCH_REQUIRED = ("file", "dep", "target", "sha256", "reason", "altered_source_notice")
+
+
+def _load_apply_patch():
+    here = str(pathlib.Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import apply_patch  # noqa: E402
+    return apply_patch
+
+
+def _is_safe_rel(path_str):
+    if not isinstance(path_str, str) or not path_str or "\\" in path_str or path_str.startswith("/"):
+        return False
+    parts = path_str.split("/")
+    return all(p not in ("", ".", "..") for p in parts)
 
 
 class DepsError(Exception):
@@ -77,6 +93,23 @@ def load(root):
         if not isinstance(applies, list) or not all(isinstance(x, str) for x in applies):
             raise DepsError(f"{MANIFEST}: shared_notice {s['name']}: bad applies_to_dirs {applies!r}")
         sn_names.add(s["name"])
+    patch_files = set()
+    for p in data.get("patches", []):
+        missing = [k for k in PATCH_REQUIRED if k not in p]
+        if missing:
+            raise DepsError(f"{MANIFEST}: patch {p.get('file', '?')} lacks {', '.join(missing)}")
+        for k in PATCH_REQUIRED:
+            if not isinstance(p[k], str) or not p[k]:
+                raise DepsError(f"{MANIFEST}: patch {p.get('file', '?')}: {k} must be a non-empty string")
+        if not _is_safe_rel(p["file"]) or not p["file"].startswith("patches/"):
+            raise DepsError(f"{MANIFEST}: patch {p['file']!r}: must be a relative path under patches/")
+        if not p["dep"] or "/" in p["dep"] or "\\" in p["dep"] or p["dep"].startswith("."):
+            raise DepsError(f"{MANIFEST}: patch {p['file']}: bad dep {p['dep']!r}")
+        if not _is_safe_rel(p["target"]):
+            raise DepsError(f"{MANIFEST}: patch {p['file']}: bad target {p['target']!r}")
+        if p["file"] in patch_files:
+            raise DepsError(f"{MANIFEST}: patch {p['file']} is listed twice")
+        patch_files.add(p["file"])
     return data
 
 
@@ -114,6 +147,8 @@ def verify(root):
     ignored = git_ignored(root)
     for entry in sorted(tp.iterdir()):
         if entry.is_dir():
+            if entry.name == "patches":
+                continue
             if entry.name not in deps:
                 errors.append(f"third_party/{entry.name}/ is not a dependency in {MANIFEST}")
         elif entry.name not in own:
@@ -160,6 +195,43 @@ def verify(root):
             got = hashlib.sha256(fpath.read_bytes()).hexdigest()
             if got != s["sha256"]:
                 errors.append(f"third_party/{s['file']}: sha256 is {got} but {MANIFEST} says {s['sha256']}")
+    declared_patches = {p["file"] for p in data.get("patches", [])}
+    patches_dir = tp / "patches"
+    if patches_dir.is_dir():
+        for rel in tree_files(patches_dir):
+            full_rel = f"patches/{rel}"
+            if full_rel not in declared_patches:
+                errors.append(f"third_party/{full_rel} is not declared in patches of {MANIFEST}")
+        hidden_p = [p for p in ignored if p.startswith("third_party/patches/")]
+        if hidden_p:
+            errors.append(f"third_party/patches/: {len(hidden_p)} file(s) are ignored by git: "
+                          f"{', '.join(hidden_p[:5])}. Add them with 'git add -f'")
+    patch_bufs = {}
+    ap_mod = _load_apply_patch() if data.get("patches") else None
+    for p in data.get("patches", []):
+        ppath = tp / p["file"]
+        if not ppath.is_file():
+            errors.append(f"third_party/{p['file']}: patch file is missing")
+            continue
+        pbytes = ppath.read_bytes()
+        got = hashlib.sha256(pbytes).hexdigest()
+        if got != p["sha256"]:
+            errors.append(f"third_party/{p['file']}: sha256 is {got} but {MANIFEST} says {p['sha256']}")
+        if p["dep"] not in deps:
+            errors.append(f"third_party/{p['file']}: references unknown dependency '{p['dep']}'")
+            continue
+        key = (p["dep"], p["target"])
+        tpath = tp / p["dep"] / p["target"]
+        if key not in patch_bufs:
+            if not tpath.is_file():
+                errors.append(f"third_party/{p['file']}: target third_party/{p['dep']}/{p['target']} is missing")
+                continue
+            patch_bufs[key] = tpath.read_bytes()
+        try:
+            patch_bufs[key] = ap_mod.apply_unified_diff(patch_bufs[key], pbytes.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as e:
+            errors.append(f"third_party/{p['file']}: dry-run apply failed on "
+                          f"third_party/{p['dep']}/{p['target']}: {e}")
     return errors
 
 
@@ -305,6 +377,14 @@ def notices(root, dirs=None):
             out.append(f"Used by: {s['used_by']}")
         text = (tp / s["file"]).read_bytes().decode("utf-8").replace("\r\n", "\n").rstrip("\n")
         out += ["", f"--- {s['file']} ---", text, ""]
+    active_patches = [p for p in data.get("patches", []) if dirs is None or p["dep"] in dirs]
+    if active_patches:
+        out += ["=" * 78, "PATCHES APPLIED AT BUILD TIME", ""]
+        for p in sorted(active_patches, key=lambda x: x["file"]):
+            out += [f"- {p['file']} (applies to third_party/{p['dep']}/{p['target']})",
+                    f"  SHA-256: {p['sha256']}",
+                    f"  Reason: {p['reason']}",
+                    f"  Notice: {p['altered_source_notice']}", ""]
     return "\n".join(out) + "\n"
 
 

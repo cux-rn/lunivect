@@ -92,11 +92,34 @@ if(LNV_ENABLE_PLATFORM AND LNV_PLATFORM_SDL3)
     endif()
     # Inside Lunivect's repository `git describe` would describe Lunivect, not SDL.
     set(SDL_REVISION "SDL-3.4.22 (vendored by Lunivect)" CACHE STRING "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
+    # T5-PERF-03: keep third_party/SDL3/ unmodified on disk (tree_sha256 intact) and apply
+    # third_party/patches/sdl3-disable-dynapi.patch to a build-dir copy to disable SDL_DYNAMIC_API
+    # (~506 KB smaller than all-safe alone, ~555 KB smaller than base on Win x64 Release;
+    # marked as altered source per zlib license clause 2).
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(_lnv_sdl_patch "${CMAKE_CURRENT_SOURCE_DIR}/patches/sdl3-disable-dynapi.patch")
+    set(_lnv_sdl_src "${CMAKE_CURRENT_BINARY_DIR}/SDL3-patched-src")
+    set(_lnv_sdl_stamp "${CMAKE_CURRENT_BINARY_DIR}/SDL3-patched-src.stamp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${_lnv_sdl_patch}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/SDL3/src/dynapi/SDL_dynapi.h")
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/deps/apply_patch.py"
+            --copy-dir "${CMAKE_CURRENT_SOURCE_DIR}/SDL3"
+            --dest-dir "${_lnv_sdl_src}"
+            --patch "${_lnv_sdl_patch}"
+            --target "src/dynapi/SDL_dynapi.h"
+            --stamp "${_lnv_sdl_stamp}"
+        RESULT_VARIABLE _lnv_sdl_patch_rc
+        ERROR_VARIABLE _lnv_sdl_patch_err)
+    if(NOT _lnv_sdl_patch_rc EQUAL 0)
+        message(FATAL_ERROR "Failed to apply ${_lnv_sdl_patch}: ${_lnv_sdl_patch_err}")
+    endif()
     block(SCOPE_FOR VARIABLES)
         set(CMAKE_INSTALL_LIBDIR "${_lnv_sdl_prefix}/lib")
         set(CMAKE_INSTALL_INCLUDEDIR "${_lnv_sdl_prefix}/include")
         set(CMAKE_INSTALL_DATAROOTDIR "${_lnv_sdl_prefix}/share")
-        add_subdirectory(SDL3)
+        add_subdirectory("${_lnv_sdl_src}" "${CMAKE_CURRENT_BINARY_DIR}/SDL3")
     endblock()
     # SDL keeps its own language level and warnings (it relies on GNU extensions on Linux); only
     # the sanitizers are shared, so that sanitizer builds instrument it too.
