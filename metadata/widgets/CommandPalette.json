@@ -6,7 +6,7 @@
   "summary": "Command palette overlay with multi-field fuzzy matching and async query cancellation.",
   "base": "Control",
   "content": "multiple",
-  "focusable": true,
+  "focusable": false,
   "semantics": { "role": "dialog" },
   "properties": [],
   "states": ["hover", "pressed", "focused", "focusVisible", "disabled"]

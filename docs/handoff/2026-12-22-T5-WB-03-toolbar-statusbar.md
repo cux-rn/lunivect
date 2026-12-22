@@ -2,7 +2,7 @@
 
 - **分支**：`neon/T5-WB-03-toolbar-statusbar`（PR #429；基于 `01bc29d9f` 并合并 `origin/neon/T5-WB-01b-followups` `7c4276ffe`）
 - **规范**：`RFC-0028` §3.1–§3.2、§9、§10、§11 PR 3
-- **状态**：`in progress`（PR #429 第 086 轮审查修订完成，待复审与 CI）
+- **状态**：`in progress`（PR #429 第 087 轮审查修订完成，待复审与 CI）
 
 ## 审查修订对照（PR #429）
 
@@ -63,6 +63,53 @@
 
 ## 未在本机验证 / 待 CI 产出
 
-- `tests/golden/ref/{vulkan,metal,gles3}/ui_workbench_chrome.png`：本机无软件 Vulkan（lavapipe）/Metal/GLES3 环境，禁止跨后端代用；需从对应 CI 真实制品核对后补入。
+- `tests/golden/ref/{vulkan,metal,gles3}/ui_workbench_chrome.png`：Metal/GLES3 在当前 Windows 主机上无对应环境（禁止跨后端代用）；WSL `Lunivect-CI` 具备软件 Vulkan（lavapipe），Vulkan 参考图待从 CI 真实制品核对后补入。
 - Linux / macOS / Android 平台编译与运行、ASan / TSan / UBSan、共享库导出与 amalgamation 全量 CI 构建待推送后由 CI 验证。
 - 真实屏幕阅读器（Narrator/NVDA）端到端语音交互未在本机人工验收。
+
+## 第 087 轮二次审查修订（`rv429b`，针对 `e59b492b0`）
+
+所有修改项均遵循“先写失败测试并确认修复前失败 → 最小修复 → 验证通过 → 独立提交推送”。
+
+### 阻塞问题（B1–B4，全部修复）
+
+| 编号 | 提交 | 修复内容 | 修复前失败 → 修复后通过 |
+| :--- | :--- | :--- | :--- |
+| B1 | `164cde494`, `1e844cb21` | `LnvWtbItem_` 新增 `has_saved_nat` / `saved_nat_main` / `saved_nat_cross`，将溢出宽度计算与自定义节点当前挂载位置彻底解耦；仅在用户关闭或按保存宽度重算后溢出集为空时关闭菜单 | `ui.workbench.rv429b_overflow_custom_stays_open`：修复前 22 项检查失败 → 修复后 `1 tests, 0 failed` |
+| B2 | `f234f93fc` | `lnv_tool_bar_set_items` / `lnv_status_bar_set_sections` 先将 `st->items` / `st->sections` 切换到 `staging` 并复位悬停/按下/焦点，再释放旧数组（防止 `FOCUS_LOST` 回调重入读写已释放内存），并重取节点指针检查存活 | `ui.workbench.rv429b_set_items_focus_lost_reentrancy`（2 控件 × 4 种重入动作）：修复前 Windows 报 `tracking allocator: pointer not owned by this allocator` 崩溃 → 修复后 Windows 与 Linux ASan+UBSan 均通过 |
+| B3 | `1a28066b5` | `widget_tool_bar.c` 纯文本/无图标与图标在上分支设 `tp.align = 3u`（`LNV_TEXT_ALIGN_LEFT`），避免 RTL 下文字右偏被裁切 | `ui.workbench.rv429b_rtl_text_not_clipped`：修复前 `fabsf(left_m - right_m) <= 4.0f` 与 `right_m >= 2.0f` 失败（9 项）→ 修复后 `1 tests, 0 failed`；并新增 `ui_workbench_chrome_rtl` Golden |
+| B4 | `1a28066b5` | `lnv_w_strip_mnemonic_` 仅在文本来自 `ci.label` 时调用；StatusBar 普通文字、进度文字、未找到命令回退与全部 `tooltip_utf8` 原样保留 `&`；同步修正旧用例 `rv429_tooltips_and_mnemonics` 对普通 StatusBar 文本 `"&Ready"` 的期望 | `ui.workbench.rv429b_plain_ampersand_preserved`：修复前 7 项失败（`Open the R&D folder` / `AT&T tool` / `Saved C:/R&D/AT&T.txt` / `Save A&B` / `Sync R&D` / `Saved C:/Tom & Jerry/x`）→ 修复后 `1 tests, 0 failed` |
+
+### 非阻塞问题与测试缺口（已按要求完成二.1–5、7、9、11、13 + `sb:126` + 3 组 Golden）
+
+| 编号 | 提交 | 修复内容 | 修复前失败 → 修复后通过 |
+| :--- | :--- | :--- | :--- |
+| 二.1 | `0013ed0de` | `ui_keymap.c` `km_notify_all_named_` 与 `km_notify_changed_overrides_` 同时检查 `internal_cmd_listeners.count` | `rv429b_nb1_keymap_updates_tooltip`：修复前 `strstr(tt, "Ctrl+K") != NULL` 失败 → 修复后通过 |
+| 二.2 | `0013ed0de` | `LnvWtbItem_.cached_label` 扩至 `LNV_UI_MAX_COMMAND_STR_BYTES + 1u`（257）、`cached_icon` 扩至 `LNV_UI_MAX_ICON_NAME_BYTES + 1u`（129）；`lnv_w_strip_mnemonic_` 改为按 UTF-8 码点边界安全截断并附省略号 | `rv429b_nb2_long_label_and_icon`：修复前 `strlen == 240u` 与 `strcmp` 失败 → 修复后通过 |
+| 二.3 | `0013ed0de` | `LnvUi` 记录 `tooltip_suppressed_node` / `tooltip_suppressed_sub`；按下后抑制同一项/子项重arm，移至不同项/子项或离开窗口时清除 | `rv429b_nb3_click_suppresses_tooltip_rearm`：修复前 `rv_active_tooltip_text_ == NULL` 失败 → 修复后通过 |
+| 二.4 | `0013ed0de` | `widget_status_bar.c` 新增 `lnv_wstb_is_effectively_visible_`，在 `arrange` 与 `TIMER` 中检查视口/包围盒/祖先可见性与挂载状态，并接入 `property_changed`（`LNV_PROP_VISIBILITY`）重arm | `rv429b_nb4_sb_hidden_no_anim_wake`（HIDDEN/COLLAPSED/detached/0×0）：修复前 `wakes == 0u (13 vs 0)` ×4 失败 → 修复后清零通过 |
+| 二.5 | `0013ed0de` | `ui_popup.c` 新增 `lnv_uipop_close_hidden_anchors_` 并在 `lnv_ui_update` step 4b（`reconcile` 后）关闭锚点不可见的 `ToolBar` 溢出菜单 | `rv429b_nb5_hidden_toolbar_closes_overflow`：修复前 `popups.count == 0u (1 vs 0)` 失败 → 修复后通过 |
+| 二.7 | `0013ed0de` | `lnv_wtlb_return_overflow_customs_` 用 `lnv_node_insert_before` 插在后续仍在工具栏上的自定义节点之前，保持 Tab 顺序 | `rv429b_nb7_overflow_return_preserves_tab_order`：修复前 `first_child == s1` 与 `next_sibling == s2` 失败 → 修复后通过 |
+| 二.9 | `0013ed0de` | `lnv_w_tool_bar_has_focus_stop_` 要求至少存在一个启用命令（或 `has_overflow`），并沿用 `FOCUS_GAINED` 的 `previous_focus` 继承规则以兼容从子控件/相邻工具栏进入 | `rv429b_nb9_all_disabled_toolbar_not_tab_stop`：修复前焦点落在全禁用 ToolBar 上 → 修复后跳过到 `b2` 通过；`rv429_scope_fallback_and_resize` 亦通过 |
+| 二.11 | `0013ed0de` | `widget_status_bar.c` 进度条轨道宽度钳制至 `fminf(LNV_WSB_PROG_W, fmaxf(0.0f, r.w - LNV_WSB_PAD_X * 2.0f))` | `rv429b_nb11_narrow_progress_clamped`：修复前 `spill_px == 0u (302 vs 0)` 失败 → 修复后通过 |
+| 二.13 | `0013ed0de` | `lnv_wtlb_init_` / `lnv_wstb_init_` 向上传播 `lnv_uiev_add_internal_cmd_listener_` 的错误码 | `rv429b_nb13_init_listener_oom_propagates`：修复前双控件均静默丢监听返回 OK → 修复后通过 |
+| `sb:126` | `1a28066b5` | 补充应用移走自定义节点后 `set_sections(NULL, 0)` 与销毁状态栏不误销毁节点的回归 | `rv429b_sb_reparented_custom_survives`：通过 |
+| Golden | `1af177f91` | 新增 `ui_workbench_chrome_dark`、`ui_workbench_chrome_150`（540×180）、`ui_workbench_chrome_rtl`（文本按钮验证 B3），仅提交真实生成并逐张目视核对的 D3D11/D3D12 PNG | `golden.d3d11.ui_workbench_chrome*` **`4 tests, 0 failed`**（`0 px > 2/255`）；`golden.d3d12.ui_workbench_chrome*` **`4 tests, 0 failed`**（`0 px > 2/255`） |
+
+> 未改动项（按指示留待后续/他处处理）：二.6（未勾选开关按钮 Toggle）、二.8（其他弹层保留作用域）、二.10（命令名索引）、二.12（`"More toolbar items"` i18n）、二.14（`ui_events.c` 直接调用/链接体积）、二.15（全局 RTL 提示框定位）。
+
+### 第 087 轮验证结果
+
+- **Windows Clang 21.1.0（Debug）**：
+  - `lnv_ui_tests.exe`：**`263 tests, 0 failed`**（含 `ui.workbench.*` 49 项，4000 命令基准 `ui_draw=0.0564 ms/frame`）
+  - `lnv_golden_tests.exe`（`d3d11`/`d3d12` `ui_workbench_chrome*`）：共 8 项全部通过，新增 6 张 PNG 均已人工目视检查（无裁切、Dark 对比清晰、150% 锐利、RTL 右端字符完整）
+  - `lnv_header_cpp`、`lnv_all_cpp_unity`：编译通过
+- **WSL `Lunivect-CI` Clang 18.1.3 ASan+UBSan（`LNV_ENABLE_APP=OFF`, `detect_leaks=0:abort_on_error=1`）**：
+  - `lnv_ui_tests --filter ui.workbench.`：**`49 tests, 0 failed`**（无 ASan/UBSan 报告；依赖 D3D11 的 4 个像素/性能子测试按预期在 Linux 打印不支持并跳过）
+- **静态检查**：
+  - `tools/checks/check_abi.py --check`：`ABI check passed: 719 baseline functions, 1071 baseline constants, 350 experimental types (0 back-references).`（exit 0）
+  - `tools/checks/check_repo.py`（带 `LNV_DXC`、`LNV_SPIRV_CROSS`）：`Repository checks passed.`（exit 0）
+- **未在本机验证**：
+  - `tests/golden/ref/{vulkan,metal,gles3}/ui_workbench_chrome{,_dark,_150,_rtl}.png` 需从对应 CI 制品核对后补入（禁止跨后端代用）。
+  - 本轮未重跑会创建真实窗口的 `lnv_a11y_win32_tests`。
+  - Linux/macOS/Android 全量 CI 与真实读屏软件交互待 CI/人工验证。

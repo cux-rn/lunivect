@@ -428,7 +428,7 @@ static const LnvlSchemaWidget lnvl_schema_widgets_[] = {
     { "CheckBox", 6u, 1, LNVL_CONTENT_NONE, false, true, 46u, 3u, 1u, 1u, 10u, 6u },
     { "Column", 7u, 1, LNVL_CONTENT_MULTIPLE, false, false, 49u, 4u, 2u, 0u, 16u, 0u },
     { "ComboBox", 34u, 1, LNVL_CONTENT_NONE, false, true, 53u, 7u, 2u, 2u, 16u, 5u },
-    { "CommandPalette", 44u, 1, LNVL_CONTENT_MULTIPLE, false, true, 60u, 0u, 4u, 0u, 21u, 5u },
+    { "CommandPalette", 44u, 1, LNVL_CONTENT_MULTIPLE, false, false, 60u, 0u, 4u, 0u, 21u, 5u },
     { "Dialog", 27u, 1, LNVL_CONTENT_SINGLE, false, true, 60u, 4u, 4u, 1u, 26u, 4u },
     { "Dock", 8u, 1, LNVL_CONTENT_MULTIPLE, false, false, 64u, 2u, 5u, 0u, 30u, 0u },
     { "DockSpace", 41u, 1, LNVL_CONTENT_NONE, false, true, 66u, 4u, 5u, 3u, 30u, 4u },
@@ -507,7 +507,7 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
 };
 
 static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
-    0x64C63F3617BB1447ULL,
+    0xD656DC4721FDC798ULL,
     lnvl_schema_widgets_,
     45u,
     lnvl_schema_props_,

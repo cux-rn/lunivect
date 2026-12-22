@@ -625,7 +625,7 @@ static void km_notify_all_named_(LnvUi *ui, const char *name)
     size_t i;
     /* Mark style and Menu measure dirty (including open popups) so shortcut labels & widths update. */
     km_mark_all_menus_dirty_(ui);
-    if (ui->cmd_listeners.count == 0u) return;
+    if (ui->cmd_listeners.count == 0u && ui->internal_cmd_listeners.count == 0u) return;
     lnv_vec_init(&snaps, ui->alloc, sizeof(LnvUiCmdSnap_), LNV_ALIGNOF(LnvUiCmdSnap_));
     lnv_vec_init(&handles, ui->alloc, sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
     if (lnv_uiev_snapshot_commands_(ui, &snaps) == LNV_OK) {
@@ -650,7 +650,7 @@ static void km_notify_changed_overrides_(LnvUi *ui, const LnvVec *old_ovs, const
     LnvVec handles;
     size_t i, j;
     km_mark_all_menus_dirty_(ui);
-    if (ui->cmd_listeners.count == 0u) return;
+    if (ui->cmd_listeners.count == 0u && ui->internal_cmd_listeners.count == 0u) return;
     lnv_vec_init(&snaps, ui->alloc, sizeof(LnvUiCmdSnap_), LNV_ALIGNOF(LnvUiCmdSnap_));
     lnv_vec_init(&handles, ui->alloc, sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
     if (lnv_uiev_snapshot_commands_(ui, &snaps) == LNV_OK) {

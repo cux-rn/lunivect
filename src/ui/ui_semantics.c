@@ -654,7 +654,8 @@ LnvSemanticId lnv_ui_semantic_focused(const LnvUi *ui)
     n = lnv_ui_get_node_(ui, ui->focused_node);
     if (n != NULL && n->parent.id != 0u) {
         const LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
-        if (pn != NULL && pn->widget_id == LNV_WIDGET_COMBO_BOX) {
+        if (pn != NULL && (pn->widget_id == LNV_WIDGET_COMBO_BOX ||
+                           pn->widget_id == LNV_WIDGET_COMMAND_PALETTE)) {
             const LnvUiClassEntry_ *pcls = lnv_uireg_class_by_slot_(ui, pn->class_slot);
             if (pcls != NULL && pcls->resolved_cb.semantic_focused_sub_id != NULL) {
                 LnvWidgetSelf pself;

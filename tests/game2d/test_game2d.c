@@ -38,17 +38,78 @@ static void g2d_destroy_ctx_(LnvContext *ctx, LnvTrackingAllocator *tr)
     lnv_tracking_allocator_destroy(tr);
 }
 
-static LnvGpuBackend g2d_pick_backend_(void)
+static bool g2d_env_truthy_(const char *name)
 {
-#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_TEST_G2D_D3D11)
-    return LNV_GPU_BACKEND_D3D11;
-#elif defined(LNV_GPU_HAS_METAL) || defined(LNV_TEST_G2D_METAL)
-    return LNV_GPU_BACKEND_METAL;
-#elif defined(LNV_GPU_HAS_VULKAN) || defined(LNV_TEST_G2D_VULKAN)
-    return LNV_GPU_BACKEND_VULKAN;
-#else
-    return LNV_GPU_BACKEND_AUTO;
+    const char *v = getenv(name);
+    return v != NULL && v[0] != '\0' && strcmp(v, "0") != 0;
+}
+
+static uint32_t g2d_collect_backends_(LnvGpuBackend out[5])
+{
+    uint32_t n = 0u;
+#if defined(LNV_TEST_G2D_D3D11)
+    out[n++] = LNV_GPU_BACKEND_D3D11;
 #endif
+#if defined(LNV_TEST_G2D_D3D12)
+    out[n++] = LNV_GPU_BACKEND_D3D12;
+#endif
+#if defined(LNV_TEST_G2D_VULKAN)
+    out[n++] = LNV_GPU_BACKEND_VULKAN;
+#endif
+#if defined(LNV_TEST_G2D_METAL)
+    out[n++] = LNV_GPU_BACKEND_METAL;
+#endif
+#if defined(LNV_TEST_G2D_GLES3)
+    out[n++] = LNV_GPU_BACKEND_GLES3;
+#endif
+    return n;
+}
+
+static bool g2d_try_open_backend_(LnvGpuBackend backend, const char *test_name,
+                                  LnvContext **out_ctx, LnvGpuDevice **out_dev, LnvRender2D **out_r2d)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvResult r;
+    *out_ctx = NULL;
+    *out_dev = NULL;
+    *out_r2d = NULL;
+    if (lnv_context_create(&cd, out_ctx) != LNV_OK) {
+        lnv_test_failf(__FILE__, __LINE__, "%s: lnv_context_create failed", test_name);
+        return false;
+    }
+    dd.backend = backend;
+#if !defined(__APPLE__) && !defined(__ANDROID__)
+    dd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    r = lnv_gpu_device_create(*out_ctx, &dd, out_dev);
+    if (r != LNV_OK) {
+        bool gles3_req = g2d_env_truthy_("LNV_TEST_GLES3_REQUIRED");
+        if (backend == LNV_GPU_BACKEND_VULKAN && r == LNV_ERR_UNSUPPORTED) {
+            printf("  SKIP %s: Vulkan unavailable (%s)\n", test_name, lnv_result_name(r));
+        } else if (backend == LNV_GPU_BACKEND_GLES3 && r == LNV_ERR_UNSUPPORTED && !gles3_req) {
+            printf("  SKIP %s: GLES3 unavailable (%s)\n", test_name, lnv_result_name(r));
+        } else {
+            lnv_test_failf(__FILE__, __LINE__, "%s: GPU device create failed on %s (%s): %s",
+                           test_name, lnv_gpu_backend_name(backend), lnv_result_name(r),
+                           lnv_context_last_error(*out_ctx));
+        }
+        lnv_context_destroy(*out_ctx);
+        *out_ctx = NULL;
+        return false;
+    }
+    r = lnv_render2d_create(*out_dev, NULL, out_r2d);
+    if (r != LNV_OK) {
+        lnv_test_failf(__FILE__, __LINE__, "%s: lnv_render2d_create failed on %s (%s): %s",
+                       test_name, lnv_gpu_backend_name(backend), lnv_result_name(r),
+                       lnv_context_last_error(*out_ctx));
+        lnv_gpu_device_destroy(*out_dev);
+        lnv_context_destroy(*out_ctx);
+        *out_dev = NULL;
+        *out_ctx = NULL;
+        return false;
+    }
+    return true;
 }
 
 /* ==== 1. Fixed-Step Loop Determinism (60 / 144 / 240 Hz) & Spiral-of-Death Clamp ========= */
@@ -550,7 +611,7 @@ static void test_g2d_grid_nonfinite(void)
     g2d_destroy_ctx_(ctx, &tr);
 }
 
-static void test_g2d_render_and_zero_alloc(void)
+static void test_g2d_render_and_zero_alloc_be_(LnvGpuBackend backend)
 {
     LnvTrackingAllocator g2d_tr;
     LnvContext *gpu_ctx = NULL;
@@ -569,20 +630,9 @@ static void test_g2d_render_and_zero_alloc(void)
     LnvG2dCamera2D cam;
     uint8_t tex_px[32 * 32 * 4];
     uint32_t i, frame;
-    LnvResult r;
 
-    {
-        LnvContextDesc cd = lnv_context_desc_default();
-        LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
-        LNV_REQUIRE(lnv_context_create(&cd, &gpu_ctx) == LNV_OK);
-        dd.backend = g2d_pick_backend_();
-        r = lnv_gpu_device_create(gpu_ctx, &dd, &dev);
-        if (r != LNV_OK) {
-            printf("  SKIP game2d.render_and_zero_alloc: no headless GPU (%s)\n", lnv_result_name(r));
-            lnv_context_destroy(gpu_ctx);
-            return;
-        }
-        LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    if (!g2d_try_open_backend_(backend, "game2d.render_and_zero_alloc", &gpu_ctx, &dev, &r2d)) {
+        return;
     }
 
     g2d_ctx = g2d_make_ctx_(&g2d_tr);
@@ -808,6 +858,17 @@ static void test_g2d_render_and_zero_alloc(void)
     lnv_context_destroy(gpu_ctx);
 }
 
+static void test_g2d_render_and_zero_alloc(void)
+{
+    LnvGpuBackend backends[5];
+    uint32_t i, nb = g2d_collect_backends_(backends);
+    if (nb == 0u) {
+        test_g2d_render_and_zero_alloc_be_(LNV_GPU_BACKEND_AUTO);
+        return;
+    }
+    for (i = 0u; i < nb; ++i) test_g2d_render_and_zero_alloc_be_(backends[i]);
+}
+
 /* ==== 6. Async Scene-Scoped Asset Loader ================================================= */
 
 /* Minimal valid 1x1 red RGBA PNG (67 bytes) */
@@ -819,7 +880,7 @@ static const uint8_t kG2dPng1x1[] = {
     0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82
 };
 
-static void test_g2d_assets(void)
+static void test_g2d_assets_be_(LnvGpuBackend backend)
 {
     LnvContext *gpu_ctx = NULL;
     LnvGpuDevice *dev = NULL;
@@ -833,20 +894,9 @@ static void test_g2d_assets(void)
     size_t bsz = 0u;
     FILE *fp;
     int spin;
-    LnvResult r;
 
-    {
-        LnvContextDesc cd = lnv_context_desc_default();
-        LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
-        LNV_REQUIRE(lnv_context_create(&cd, &gpu_ctx) == LNV_OK);
-        dd.backend = g2d_pick_backend_();
-        r = lnv_gpu_device_create(gpu_ctx, &dd, &dev);
-        if (r != LNV_OK) {
-            printf("  SKIP game2d.assets: no headless GPU (%s)\n", lnv_result_name(r));
-            lnv_context_destroy(gpu_ctx);
-            return;
-        }
-        LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    if (!g2d_try_open_backend_(backend, "game2d.assets", &gpu_ctx, &dev, &r2d)) {
+        return;
     }
 
     fp = fopen("lnv_g2d_test_raw.bin", "wb");
@@ -930,6 +980,17 @@ static void test_g2d_assets(void)
     lnv_context_destroy(gpu_ctx);
 }
 
+static void test_g2d_assets(void)
+{
+    LnvGpuBackend backends[5];
+    uint32_t i, nb = g2d_collect_backends_(backends);
+    if (nb == 0u) {
+        test_g2d_assets_be_(LNV_GPU_BACKEND_AUTO);
+        return;
+    }
+    for (i = 0u; i < nb; ++i) test_g2d_assets_be_(backends[i]);
+}
+
 /* Shared headless GPU + Render2D for tests that only need a valid LnvRender2D. */
 typedef struct G2dGpu_ {
     LnvContext *ctx;
@@ -939,24 +1000,18 @@ typedef struct G2dGpu_ {
 
 static bool g2d_gpu_open_(G2dGpu_ *g, const char *test_name)
 {
-    LnvContextDesc cd = lnv_context_desc_default();
-    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
-    LnvResult r;
+    LnvGpuBackend backends[5];
+    uint32_t i, nb = g2d_collect_backends_(backends);
     memset(g, 0, sizeof(*g));
-    if (lnv_context_create(&cd, &g->ctx) != LNV_OK) return false;
-    dd.backend = g2d_pick_backend_();
-    r = lnv_gpu_device_create(g->ctx, &dd, &g->dev);
-    if (r != LNV_OK) {
-        printf("  SKIP %s: no headless GPU (%s)\n", test_name, lnv_result_name(r));
-        lnv_context_destroy(g->ctx);
-        return false;
+    if (nb == 0u) {
+        return g2d_try_open_backend_(LNV_GPU_BACKEND_AUTO, test_name, &g->ctx, &g->dev, &g->r2d);
     }
-    if (lnv_render2d_create(g->dev, NULL, &g->r2d) != LNV_OK) {
-        lnv_gpu_device_destroy(g->dev);
-        lnv_context_destroy(g->ctx);
-        return false;
+    for (i = 0u; i < nb; ++i) {
+        if (g2d_try_open_backend_(backends[i], test_name, &g->ctx, &g->dev, &g->r2d)) {
+            return true;
+        }
     }
-    return true;
+    return false;
 }
 
 static void g2d_gpu_close_(G2dGpu_ *g)
@@ -1308,7 +1363,7 @@ static void g2d_poll_until_done_(LnvG2dAssets *assets, const LnvG2dAsset *list, 
     }
 }
 
-static void test_g2d_assets_pak_integration(void)
+static void test_g2d_assets_pak_integration_be_(LnvGpuBackend backend)
 {
     LnvContext *gpu_ctx = NULL;
     LnvGpuDevice *dev = NULL;
@@ -1321,20 +1376,9 @@ static void test_g2d_assets_pak_integration(void)
     uint8_t level_payload[1024];
     uint8_t large_payload[16384];
     uint32_t i;
-    LnvResult r;
 
-    {
-        LnvContextDesc cd = lnv_context_desc_default();
-        LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
-        LNV_REQUIRE(lnv_context_create(&cd, &gpu_ctx) == LNV_OK);
-        dd.backend = g2d_pick_backend_();
-        r = lnv_gpu_device_create(gpu_ctx, &dd, &dev);
-        if (r != LNV_OK) {
-            printf("  SKIP game2d.assets_pak: no headless GPU (%s)\n", lnv_result_name(r));
-            lnv_context_destroy(gpu_ctx);
-            return;
-        }
-        LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    if (!g2d_try_open_backend_(backend, "game2d.assets_pak", &gpu_ctx, &dev, &r2d)) {
+        return;
     }
 
     for (i = 0u; i < sizeof(level_payload); ++i) level_payload[i] = (uint8_t)((i * 37u + 11u) & 0xFFu);
@@ -1559,6 +1603,17 @@ static void test_g2d_assets_pak_integration(void)
     lnv_render2d_destroy(r2d);
     lnv_gpu_device_destroy(dev);
     lnv_context_destroy(gpu_ctx);
+}
+
+static void test_g2d_assets_pak_integration(void)
+{
+    LnvGpuBackend backends[5];
+    uint32_t i, nb = g2d_collect_backends_(backends);
+    if (nb == 0u) {
+        test_g2d_assets_pak_integration_be_(LNV_GPU_BACKEND_AUTO);
+        return;
+    }
+    for (i = 0u; i < nb; ++i) test_g2d_assets_pak_integration_be_(backends[i]);
 }
 
 /* ==== 8. Optional 2D SFX Pool (LNV_HAS_AUDIO, Offline Deterministic Verification) ======== */

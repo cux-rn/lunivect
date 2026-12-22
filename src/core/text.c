@@ -6,6 +6,7 @@
 #include "lunivect/core/thread.h"
 
 #include <errno.h>
+#include <float.h>
 #include <locale.h>
 #include <math.h>
 #include <stdio.h>
@@ -577,6 +578,14 @@ LnvResult lnv_parse_f64(const char *str, size_t len, double *out_value, size_t *
     size_t i = 0u;
     size_t tok_len;
     bool has_digits = false;
+    bool neg = false;
+    bool seen_nonzero = false;
+    bool fast_ok = true;
+    uint64_t mantissa = 0u;
+    size_t sig_digits = 0u;
+    size_t trailing_zeros = 0u;
+    int64_t frac_digits = 0;
+    int64_t exp_val = 0;
     char *endp = NULL;
     double v;
 
@@ -591,16 +600,72 @@ LnvResult lnv_parse_f64(const char *str, size_t len, double *out_value, size_t *
 
     /* Scan strict C-locale decimal float prefix: [+|-] (digits [. digits] | . digits) [(e|E) [+|-] digits]. */
     if (str[i] == '+' || str[i] == '-') {
+        neg = (str[i] == '-');
         i++;
     }
     while (i < len && str[i] >= '0' && str[i] <= '9') {
+        unsigned d = (unsigned)(str[i] - '0');
         has_digits = true;
+        if (d == 0u) {
+            if (seen_nonzero) trailing_zeros++;
+        } else {
+            seen_nonzero = true;
+            if (fast_ok) {
+                if (trailing_zeros > 0u) {
+                    if (sig_digits + trailing_zeros + 1u > 15u) {
+                        fast_ok = false;
+                    } else {
+                        while (trailing_zeros > 0u) {
+                            mantissa *= 10u;
+                            sig_digits++;
+                            trailing_zeros--;
+                        }
+                    }
+                }
+                if (fast_ok) {
+                    if (sig_digits >= 15u) {
+                        fast_ok = false;
+                    } else {
+                        mantissa = mantissa * 10u + (uint64_t)d;
+                        sig_digits++;
+                    }
+                }
+            }
+        }
         i++;
     }
     if (i < len && str[i] == '.') {
         i++;
         while (i < len && str[i] >= '0' && str[i] <= '9') {
+            unsigned d = (unsigned)(str[i] - '0');
             has_digits = true;
+            frac_digits++;
+            if (d == 0u) {
+                if (seen_nonzero) trailing_zeros++;
+            } else {
+                seen_nonzero = true;
+                if (fast_ok) {
+                    if (trailing_zeros > 0u) {
+                        if (sig_digits + trailing_zeros + 1u > 15u) {
+                            fast_ok = false;
+                        } else {
+                            while (trailing_zeros > 0u) {
+                                mantissa *= 10u;
+                                sig_digits++;
+                                trailing_zeros--;
+                            }
+                        }
+                    }
+                    if (fast_ok) {
+                        if (sig_digits >= 15u) {
+                            fast_ok = false;
+                        } else {
+                            mantissa = mantissa * 10u + (uint64_t)d;
+                            sig_digits++;
+                        }
+                    }
+                }
+            }
             i++;
         }
     }
@@ -610,15 +675,22 @@ LnvResult lnv_parse_f64(const char *str, size_t len, double *out_value, size_t *
     if (i < len && (str[i] == 'e' || str[i] == 'E')) {
         size_t exp_pos = i + 1u;
         size_t exp_digits = 0u;
+        bool exp_neg = false;
+        int64_t exp_abs = 0;
         if (exp_pos < len && (str[exp_pos] == '+' || str[exp_pos] == '-')) {
+            exp_neg = (str[exp_pos] == '-');
             exp_pos++;
         }
         while (exp_pos < len && str[exp_pos] >= '0' && str[exp_pos] <= '9') {
+            if (exp_abs < 1000000) {
+                exp_abs = exp_abs * 10 + (int64_t)(str[exp_pos] - '0');
+            }
             exp_pos++;
             exp_digits++;
         }
         if (exp_digits > 0u) {
             i = exp_pos;
+            exp_val = exp_neg ? -exp_abs : exp_abs;
         }
     }
 
@@ -626,6 +698,40 @@ LnvResult lnv_parse_f64(const char *str, size_t len, double *out_value, size_t *
     if (tok_len >= sizeof(tmp)) {
         return LNV_ERR_INVALID_DATA;
     }
+
+#if defined(FLT_EVAL_METHOD) && (FLT_EVAL_METHOD == 0)
+    /* Clinger (1990) exact fast path: <= 15 significant digits and |dec_exp| <= 22.
+     * Both mantissa (< 2^53) and 10^|dec_exp| (<= 10^22) are exact in IEEE 754 binary64,
+     * so a single mul/div produces the exact correctly-rounded result matching strtod. */
+    static const double k_pow10[23] = {
+        1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
+        1e8,  1e9,  1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+        1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
+    };
+    if (!seen_nonzero) {
+        if (out_consumed != NULL) *out_consumed = tok_len;
+        *out_value = neg ? -0.0 : 0.0;
+        return LNV_OK;
+    }
+    if (fast_ok) {
+        int64_t dec_exp = (int64_t)trailing_zeros - frac_digits + exp_val;
+        if (dec_exp >= -22 && dec_exp <= 22) {
+            double dm = (double)mantissa;
+            if (dec_exp > 0) {
+                v = dm * k_pow10[dec_exp];
+            } else if (dec_exp < 0) {
+                v = dm / k_pow10[-dec_exp];
+            } else {
+                v = dm;
+            }
+            if (neg) v = -v;
+            if (out_consumed != NULL) *out_consumed = tok_len;
+            *out_value = v;
+            return LNV_OK;
+        }
+    }
+#endif
+
     memcpy(tmp, str, tok_len);
     tmp[tok_len] = '\0';
 

@@ -239,7 +239,7 @@
 | T5-WB-01 | 命令扩展（`shortcut_second`、勾选/单选/标签/图标、枚举与监听）+ `lnv_ui_icon_register` + `LnvKeymap`（两段连按、AltGr/IME 抑制、`fuzz_keymap_json`）（`RFC-0028` §11 PR 1） | T5-RFC-03 | in progress (Neon, 2026-12-22; PR #421 审查修订中) |
 | T5-WB-02 | `LnvMenuModel` + 窗口内 `MenuBar` + `LnvApp` 绑定与 macOS `NSMenu` 自动归位桥接（`RFC-0028` §11 PR 2） | T5-WB-01, T5-PLAT-01 | not started |
 | T5-WB-03 | `ToolBar` + `StatusBar`（`RFC-0028` §11 PR 3） | T5-WB-01 | in progress (Neon, 2026-12-22; PR #429 审查修订中；阻塞 1–11 与非阻塞 1–21 已修复，Windows UIA 实测、D3D11/D3D12 Golden 与 20/20 变异通过，待 CI 产出 Metal/Vulkan/GLES3 参考图及复审) |
-| T5-WB-04 | `CommandPalette`（模糊匹配、`LnvPaletteQuery *` 引用计数取消令牌，`RFC-0028` §11 PR 4） | T5-WB-01 | not started |
+| T5-WB-04 | `CommandPalette`（模糊匹配、`LnvPaletteQuery *` 引用计数取消令牌，`RFC-0028` §11 PR 4） | T5-WB-01 | in-progress (Neon, 2026-12-22, PR #430; 第 088 轮审查修订中) |
 | T5-WB-05 | `LnvUndoStack`（Core）+ `LnvSettings`（Core，三层原子设置存储与 `fuzz_settings_json`）（`RFC-0028` §11 PR 5） | T5-RFC-03 | in progress (Neon, 2026-12-22；`LnvUndoStack` PR #372 已合入；`LnvSettings`（`include/lunivect/core/settings.h`，`@stability experimental`）与 `fuzz_settings_json` 实现待审查合并；`TextField`/`TextArea` 空栈防穿透专项测试待后续 UI PR) |
 | T5-WB-06 | 文档标签增强（脏圆点、固定与 `"pinned"` JSON、MRU `Ctrl+Tab`）+ Gallery Workbench 演示页（`RFC-0028` §11 PR 6） | T5-UI-07, T5-WB-02–05 | not started |
 | T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | in progress (Neon, 2026-12-21；第 1 部分构建骨架 PR #393 审查修订中，第 2a 部分 `CodeEditor` 分片树存储核、`fuzz_code_editor` 与基准 PR #394 审查修订中；精确 C API 已由 `RFC-0023` Revision 6 PR #370 定案，所需 `LnvUndoStack` 已随 #372 合入) |
@@ -286,7 +286,7 @@
 | T6-FX-03 | Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（`RFC-0029` §3.1–3.3） | T6-RFC-03, T6-FX-01 | in progress (Claude, 2026-12-22；第 1 部分：滤镜链、高斯模糊、投影/内阴影/发光、颜色矩阵、膨胀/腐蚀，`RFC-0029` §3.2.1；第 2 部分：调色表、描边、渐隐、噪点，§3.2.2；渐进模糊、方向与缩放模糊、置换、卷积、图层样式、复合蒙版待续) |
 | T6-FX-03b | `.cube` 调色文件解析器（1D 与 3D）+ `fuzz_cube_lut`，输出 `LNV_FILTER_COLOR_LUT` 的纹理布局（`RFC-0029` §3.2.2） | T6-FX-03 第 2 部分 | not started |
 | T6-FX-04 | Render2D 辉光 Bloom、帧反馈、网格扭曲、自定义滤镜模式与内置效果/光效预设 + GLES3 接线（`RFC-0029` §3.4–3.6） | T6-FX-03, T7-GPU-01 | not started |
-| T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | not started |
+| T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | in progress (Claude, 2026-12-22；第 1 部分：背景滤镜 `lnv_canvas_draw_backdrop` 与 Backdrop Root，§4.1、§4.2；第 2 部分：液态玻璃 `lnv_canvas_draw_glass`，§4.3；自适应着色、背景放大镜、静态背景复用待续) |
 | T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | not started |
 | T6-FX-07 | Text 装饰扩展、文字效果与逐字形动画（`RFC-0029` §5.5） | T6-FX-03 | not started |
 | T6-FX-08 | 2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（`RFC-0029` §6.1–6.2） | T6-FX-03, T6-R3D-02 | not started |

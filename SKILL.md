@@ -966,7 +966,7 @@ Key verification targets shipped in Phase 3:
 | `CheckBox` | `LNV_WIDGET_CHECK_BOX` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Boolean or tri-state toggle control with an optional text label. |
 | `Column` | `LNV_WIDGET_COLUMN` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Vertical flex-like linear layout container with optional wrapping. |
 | `ComboBox` | `LNV_WIDGET_COMBO_BOX` | `Control` | `LNV_WIDGETS_PRO` | `input` | `none` | yes | Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list. |
-| `CommandPalette` | `LNV_WIDGET_COMMAND_PALETTE` | `Control` | — | `advanced` | `multiple` | yes | Command palette overlay with multi-field fuzzy matching and async query cancellation. |
+| `CommandPalette` | `LNV_WIDGET_COMMAND_PALETTE` | `Control` | — | `advanced` | `multiple` | no | Command palette overlay with multi-field fuzzy matching and async query cancellation. |
 | `Dialog` | `LNV_WIDGET_DIALOG` | `Control` | `LNV_WIDGETS_EXTENDED` | `container` | `single` | yes | Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap. |
 | `Dock` | `LNV_WIDGET_DOCK` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area. |
 | `DockSpace` | `LNV_WIDGET_DOCK_SPACE` | `Control` | `LNV_WIDGETS_PRO` | `container` | `none` | yes | Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles. |
@@ -1029,7 +1029,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `layout` | `lunivect/layout.h` | 15 | 11 |
 | `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 66 | 57 |
 | `platform` | `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 104 | 52 |
-| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 42 | 32 |
+| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 46 | 36 |
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 30 | 35 |

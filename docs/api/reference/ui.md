@@ -6539,7 +6539,7 @@ typedef struct LnvPaletteItem {
     const char *detail_utf8;          /* optional secondary text/category/address (<= 512B) */
     const char *shortcut_utf8;        /* optional right-aligned shortcut/badge (<= 64B) */
     const char *icon_name;            /* optional icon name (<= 128B) */
-    int32_t score;                    /* higher ranks first */
+    int32_t score;                    /* higher ranks first; built-in commands score ~0..10k (fuzzy/detail), +1e6 (contiguous), +1e7 (label); prefix "" reserves up to 50 of 200 slots for provider items */
     const LnvTextByteSpan *highlights;/* optional highlight spans (<= 32) */
     uint32_t highlight_count;
     bool enabled;                     /* false = shown dimmed, Enter ignored */
@@ -6568,7 +6568,7 @@ typedef void (*LnvPaletteExecuteFn)(void *user, uint64_t item_id);
 ```c
 typedef struct LnvPaletteProviderDesc {
     uint32_t size;                    /* = sizeof(LnvPaletteProviderDesc) */
-    const char *prefix_utf8;          /* e.g. "@", ":", "#" ("" = default mixed mode; unique per palette) */
+    const char *prefix_utf8;          /* e.g. "@", ":", "#" ("" = mixed mode merged with built-in commands; unique per palette) */
     const char *placeholder_utf8;     /* optional search input placeholder when prefix active */
     LnvPaletteQueryFn query;          /* required; `query` borrowed for call duration */
     LnvPaletteExecuteFn execute;      /* required */

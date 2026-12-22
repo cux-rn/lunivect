@@ -594,6 +594,8 @@ struct LnvUi {
     bool tooltip_has_sub_rect;
     int64_t tooltip_deadline_ns; /* INT64_MAX when no hover tooltip pending */
     bool tooltip_open;
+    LnvNode tooltip_suppressed_node; /* clicked target whose tooltip stays suppressed until pointer moves off */
+    uint64_t tooltip_suppressed_sub;
 
     /* Sparse Canvas widget draw callbacks (lnv_ui_canvas_set_draw, RFC-0011 §6) */
     LnvVec canvas_draws;         /* LnvUiCanvasDrawEntry_ */
@@ -936,6 +938,7 @@ bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *o
 bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                              uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
 bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n);
+LnvNode lnv_w_tool_bar_effective_scope_(const LnvUi *ui, LnvNode start_focus);
 bool lnv_w_status_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                                uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
 
@@ -996,6 +999,7 @@ bool lnv_uipop_on_escape_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uipop_close_top_for_back_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uipop_close_for_viewport_(LnvUi *ui, LnvViewportId viewport);
+void lnv_uipop_close_hidden_anchors_(LnvUi *ui);
 void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uiev_clear_pointers_for_viewport_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uiev_clear_hover_after_viewport_detach_(LnvUi *ui);
@@ -1008,6 +1012,7 @@ void lnv_uipop_close_with_reason_(LnvUi *ui, LnvNode content, LnvPopupCloseReaso
 void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
 void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
 void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node);
+void lnv_wtf_move_caret_to_end_(LnvUi *ui, LnvNode node);
 void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node);
 
 /* widgets/widget_media.c */

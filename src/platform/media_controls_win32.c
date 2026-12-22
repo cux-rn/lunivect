@@ -587,7 +587,8 @@ static HRESULT STDMETHODCALLTYPE lnv_wh_invoke_(LnvWin32Handler_ *This, void *se
         LnvTimeSpan_ ts = {0};
         if (FAILED(pa->lpVtbl->get_RequestedPlaybackPosition(pa, &ts))) return S_OK;
         ev.cmd = LNV_MEDIA_CMD_SEEK_TO;
-        ev.position_ns = ts.duration > 0 ? ts.duration * 100ll : 0ll;
+        ev.position_ns = ts.duration > INT64_MAX / 100ll ? INT64_MAX
+                         : (ts.duration > 0 ? ts.duration * 100ll : 0ll);
     } else if (This->kind == LNV_H_RATE_) {
         LnvIRateArgs_ *ra = (LnvIRateArgs_ *)args;
         DOUBLE rate = 1.0;
@@ -929,14 +930,18 @@ LnvResult lnv_win32_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
                                   "lnv_media_controls_create: WinRT combase.dll unavailable");
     }
     st = (LnvWin32Smtc_ *)lnv_alloc(p->allocator, sizeof(*st), LNV_ALIGNOF(LnvWin32Smtc_));
-    if (st == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    if (st == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY,
+                                  "lnv_media_controls_create: out of memory allocating SMTC state");
+    }
     memset(st, 0, sizeof(*st));
     st->rate = 1.0;
     st->state = LNV_MEDIA_PLAYBACK_STOPPED;
     st->shared = (LnvWin32SmtcShared_ *)calloc(1u, sizeof(LnvWin32SmtcShared_));
     if (st->shared == NULL) {
         lnv_free(p->allocator, st, sizeof(*st), LNV_ALIGNOF(LnvWin32Smtc_));
-        return LNV_ERR_OUT_OF_MEMORY;
+        return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY,
+                                  "lnv_media_controls_create: out of memory allocating SMTC shared state");
     }
     InitializeSRWLock(&st->shared->lock);
     st->shared->refs = 1;
@@ -972,16 +977,43 @@ LnvResult lnv_win32_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
                                   "lnv_media_controls_create: CreateWindowExW(HWND_MESSAGE) failed (err=%lu)",
                                   (unsigned long)err);
     }
-    (void)st->smtc->lpVtbl->get_DisplayUpdater(st->smtc, &st->updater);
+    hr = st->smtc->lpVtbl->get_DisplayUpdater(st->smtc, &st->updater);
+    if (FAILED(hr) || st->updater == NULL) {
+        lnv_win32_smtc_release_com_(st);
+        lnv_win32_shared_release_(st->shared);
+        lnv_free(p->allocator, st, sizeof(*st), LNV_ALIGNOF(LnvWin32Smtc_));
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_media_controls_create: get_DisplayUpdater failed (0x%08lx)", (unsigned long)hr);
+    }
     (void)st->smtc->lpVtbl->QueryInterface(st->smtc, &LNV_IID_SMTC2_, (void **)&st->smtc2);
-    (void)st->smtc->lpVtbl->put_IsEnabled(st->smtc, 1u);
+    hr = st->smtc->lpVtbl->put_IsEnabled(st->smtc, 1u);
+    if (FAILED(hr)) {
+        lnv_win32_smtc_release_com_(st);
+        lnv_win32_shared_release_(st->shared);
+        lnv_free(p->allocator, st, sizeof(*st), LNV_ALIGNOF(LnvWin32Smtc_));
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_media_controls_create: put_IsEnabled failed (0x%08lx)", (unsigned long)hr);
+    }
 
     /* Register only ButtonPressed unconditionally; SMTC2 handlers follow caps in set_state (PR #398 item 4). */
     hb = lnv_wh_create_(LNV_H_BTN_, &LNV_IID_TH_BTN_, st->shared);
-    if (hb != NULL) {
-        if (SUCCEEDED(st->smtc->lpVtbl->add_ButtonPressed(st->smtc, hb, &st->tok_btn))) st->has_tok_btn = true;
-        hb->lpVtbl->Release(hb);
+    if (hb == NULL) {
+        lnv_win32_smtc_release_com_(st);
+        lnv_win32_shared_release_(st->shared);
+        lnv_free(p->allocator, st, sizeof(*st), LNV_ALIGNOF(LnvWin32Smtc_));
+        return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY,
+                                  "lnv_media_controls_create: out of memory allocating ButtonPressed handler");
     }
+    hr = st->smtc->lpVtbl->add_ButtonPressed(st->smtc, hb, &st->tok_btn);
+    hb->lpVtbl->Release(hb);
+    if (FAILED(hr)) {
+        lnv_win32_smtc_release_com_(st);
+        lnv_win32_shared_release_(st->shared);
+        lnv_free(p->allocator, st, sizeof(*st), LNV_ALIGNOF(LnvWin32Smtc_));
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_media_controls_create: add_ButtonPressed failed (0x%08lx)", (unsigned long)hr);
+    }
+    st->has_tok_btn = true;
     lnv_media_controls_set_backend_(mc, st);
     return LNV_OK;
 }
@@ -1139,38 +1171,53 @@ LnvResult lnv_win32_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControl
     } else if (SUCCEEDED(first_err)) {
         first_err = FAILED(hr) ? hr : E_FAIL;
     }
-    if (artwork_encoded != NULL && artwork_encoded_len > 0u) {
-        void *thumb = NULL;
-        if (lnv_win32_make_thumb_ref_(artwork_encoded, artwork_encoded_len, &thumb) && thumb != NULL) {
-            hr = st->updater->lpVtbl->put_Thumbnail(st->updater, thumb);
-            if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
-            ((LnvIInspectable_ *)thumb)->lpVtbl->Release((LnvIInspectable_ *)thumb);
-        }
-    } else if (artwork_rgba != NULL && artwork_w > 0u && artwork_h > 0u) {
-        uint8_t *bmp = NULL;
-        size_t bmp_sz = 0u;
-        if (lnv_media_controls_encode_bmp32_(p->allocator, artwork_rgba, artwork_w, artwork_h,
-                                             &bmp, &bmp_sz) == LNV_OK) {
+    {
+        LnvResult art_err = LNV_OK;
+        if (artwork_encoded != NULL && artwork_encoded_len > 0u) {
             void *thumb = NULL;
-            if (lnv_win32_make_thumb_ref_(bmp, bmp_sz, &thumb) && thumb != NULL) {
+            if (lnv_win32_make_thumb_ref_(artwork_encoded, artwork_encoded_len, &thumb) && thumb != NULL) {
                 hr = st->updater->lpVtbl->put_Thumbnail(st->updater, thumb);
                 if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
                 ((LnvIInspectable_ *)thumb)->lpVtbl->Release((LnvIInspectable_ *)thumb);
+            } else {
+                art_err = LNV_ERR_IO;
             }
-            lnv_free(p->allocator, bmp, bmp_sz, 1u);
+        } else if (artwork_rgba != NULL && artwork_w > 0u && artwork_h > 0u) {
+            uint8_t *bmp = NULL;
+            size_t bmp_sz = 0u;
+            LnvResult er = lnv_media_controls_encode_bmp32_(p->allocator, artwork_rgba, artwork_w, artwork_h,
+                                                            &bmp, &bmp_sz);
+            if (er == LNV_OK) {
+                void *thumb = NULL;
+                if (lnv_win32_make_thumb_ref_(bmp, bmp_sz, &thumb) && thumb != NULL) {
+                    hr = st->updater->lpVtbl->put_Thumbnail(st->updater, thumb);
+                    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+                    ((LnvIInspectable_ *)thumb)->lpVtbl->Release((LnvIInspectable_ *)thumb);
+                } else {
+                    art_err = LNV_ERR_IO;
+                }
+                lnv_free(p->allocator, bmp, bmp_sz, 1u);
+            } else {
+                art_err = er;
+            }
         }
-    }
-    hr = st->updater->lpVtbl->Update(st->updater);
-    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
-    st->dur_ns = duration_ns > 0 ? duration_ns : 0;
-    if (st->dur_ns > 0) {
-        hr = lnv_win32_push_timeline_(st, st->pos_ns, st->dur_ns, st->rate, st->sampled_mono_ns, st->state);
+        hr = st->updater->lpVtbl->Update(st->updater);
         if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
-    }
-    if (FAILED(first_err)) {
-        return lnv_platform_fail_(p, LNV_ERR_IO,
-                                  "lnv_media_controls_set_metadata: WinRT updater failed (0x%08lx)",
-                                  (unsigned long)first_err);
+        st->dur_ns = duration_ns > 0 ? duration_ns : 0;
+        if (st->dur_ns > 0) {
+            hr = lnv_win32_push_timeline_(st, st->pos_ns, st->dur_ns, st->rate, st->sampled_mono_ns, st->state);
+            if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+        }
+        if (FAILED(first_err)) {
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_media_controls_set_metadata: WinRT updater failed (0x%08lx)",
+                                      (unsigned long)first_err);
+        }
+        if (art_err != LNV_OK) {
+            return lnv_platform_fail_(p, art_err,
+                                      "lnv_media_controls_set_metadata: artwork update failed (%s)",
+                                      lnv_result_name(art_err));
+        }
     }
     return LNV_OK;
 }

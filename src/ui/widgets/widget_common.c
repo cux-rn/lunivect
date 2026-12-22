@@ -725,23 +725,50 @@ void lnv_w_draw_icon_(LnvCanvas *canvas, const char *name, LnvRect box, LnvColor
 size_t lnv_w_strip_mnemonic_(const char *src, size_t src_len, char *dst, size_t dst_cap)
 {
     size_t i = 0u, out = 0u;
+    bool truncated = false;
     if (dst == NULL || dst_cap == 0u) return 0u;
     if (src == NULL || src_len == 0u) {
         dst[0] = '\0';
         return 0u;
     }
-    while (i < src_len && out + 1u < dst_cap) {
+    while (i < src_len) {
+        unsigned char c;
+        size_t cp_len = 1u;
         if (src[i] == '&') {
             if (i + 1u < src_len && src[i + 1u] == '&') {
+                if (out + 1u >= dst_cap) { truncated = true; break; }
                 dst[out++] = '&';
                 i += 2u;
                 continue;
             }
-            /* Single '&' marks a mnemonic prefix: drop '&' and emit the following byte(s) naturally. */
+            /* Single '&' marks a mnemonic prefix: drop '&' and emit the following codepoint naturally. */
             i++;
             continue;
         }
-        dst[out++] = src[i++];
+        c = (unsigned char)src[i];
+        if ((c & 0x80u) == 0u) cp_len = 1u;
+        else if ((c & 0xE0u) == 0xC0u) cp_len = 2u;
+        else if ((c & 0xF0u) == 0xE0u) cp_len = 3u;
+        else if ((c & 0xF8u) == 0xF0u) cp_len = 4u;
+        if (i + cp_len > src_len) cp_len = src_len - i;
+        if (out + cp_len >= dst_cap) { truncated = true; break; }
+        memcpy(dst + out, src + i, cp_len);
+        out += cp_len;
+        i += cp_len;
+    }
+    if (truncated && dst_cap >= 4u) {
+        /* Back up to codepoint boundary so appending UTF-8 ellipsis (3 bytes) never overflows or splits. */
+        while (out + 4u > dst_cap && out > 0u) {
+            out--;
+            while (out > 0u && (((unsigned char)dst[out]) & 0xC0u) == 0x80u) {
+                out--;
+            }
+        }
+        if (out + 4u <= dst_cap) {
+            dst[out++] = (char)0xE2u;
+            dst[out++] = (char)0x80u;
+            dst[out++] = (char)0xA6u;
+        }
     }
     dst[out] = '\0';
     return out;
