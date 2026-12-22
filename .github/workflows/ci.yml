@@ -148,11 +148,13 @@ jobs:
       - name: Test
         env:
           LNV_TEST_REQUIRE_OVERLAY: "1"
+          LNV_TEST_REQUIRE_SMTC: "1"
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
       - name: Overlay and transparent swapchain verbose log (RFC-0030 / T5-OPUS-A / T5-OPUS-M)
         if: matrix.preset == 'win-msvc-debug' || matrix.preset == 'win-clang-debug'
         env:
           LNV_TEST_REQUIRE_OVERLAY: "1"
+          LNV_TEST_REQUIRE_SMTC: "1"
         run: ctest --preset ${{ matrix.preset }} -R '^(conformance\.platform|conformance\.app|gpu\.d3d11|gpu\.d3d12)$' -V
       - name: Windows UIA client probe log (RFC-0017 / T4-A11Y-01)
         if: matrix.preset == 'win-clang-debug'
@@ -326,9 +328,6 @@ jobs:
           tar -xzf "$RUNNER_TEMP/lua-5.5.1.tar.gz" -C "$RUNNER_TEMP"
           make -C "$RUNNER_TEMP/lua-5.5.1" linux -j"$(nproc)" MYCFLAGS="-O2"
           python3 tools/checks/check_layout_lua.py --test-bin build/${{ matrix.preset }}/tests/lnv_layout_syntax_tests --lua "$RUNNER_TEMP/lua-5.5.1/src/lua"
-      # Platform conformance (T1-PLAT-02) on X11 and on Wayland, in the plain builds (the sanitizers
-      # would report the uninstrumented X11/Wayland/Mesa libraries). Their GPU part presents through
-      # lavapipe on Xlib and Wayland surfaces.
       - name: System media controls MPRIS2 under dbus-run-session (RFC-0031 §6)
         if: ${{ matrix.preset == 'linux-gcc-release' || matrix.preset == 'linux-clang-asan' || matrix.preset == 'linux-clang-tsan' }}
         env:
@@ -340,6 +339,9 @@ jobs:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1:suppressions=${{ github.workspace }}/tests/sanitizers/tsan.supp
         run: |
           dbus-run-session -- ./build/${{ matrix.preset }}/tests/lnv_platform_tests conformance.platform.media_controls
+      # Platform conformance (T1-PLAT-02) on X11 and on Wayland, in the plain builds (the sanitizers
+      # would report the uninstrumented X11/Wayland/Mesa libraries). Their GPU part presents through
+      # lavapipe on Xlib and Wayland surfaces.
       - name: Platform conformance on X11 (Xvfb)
         if: ${{ !contains(matrix.preset, 'san') }}
         env:

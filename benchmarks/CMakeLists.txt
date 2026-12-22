@@ -82,6 +82,24 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     endif()
 endif()
 
+# Layer filters (blur, shadows, colour matrix) at 1080p, RFC-0029 §10.1.
+if(TARGET Lunivect::Render2D AND LNV_RENDER2D_FILTERS AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL OR LNV_GPU_GLES3))
+    add_executable(bench-render2d-filters render2d/bench_render2d_filters.c)
+    target_link_libraries(bench-render2d-filters PRIVATE Lunivect::Render2D)
+    if(WIN32)
+        target_compile_definitions(bench-render2d-filters PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    lnv_apply_defaults(bench-render2d-filters)
+    if(LNV_BUILD_TESTS)
+        if(APPLE OR ANDROID)
+            add_test(NAME bench.render2d_filters COMMAND bench-render2d-filters --frames 2 --warmup 2)
+        else()
+            add_test(NAME bench.render2d_filters COMMAND bench-render2d-filters --frames 2 --warmup 2 --software)
+        endif()
+        set_tests_properties(bench.render2d_filters PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
+endif()
+
 # Text COLRv1 color glyph rasterization benchmark (T2-TEXT-02, RFC-0008 §7).
 if(TARGET Lunivect::Text)
     add_executable(bench-text-color text/bench_text_color.c)
@@ -313,6 +331,18 @@ if(TARGET Lunivect::Ext AND NOT ANDROID)
     target_include_directories(bench-code-editor PRIVATE "${PROJECT_SOURCE_DIR}/src/ext")
     target_link_libraries(bench-code-editor PRIVATE Lunivect::Core)
     lnv_apply_defaults(bench-code-editor)
+endif()
+
+# T5-OPUS-I / RFC-0034 async image provider benchmark (1000 x 1024x1024 JPEG resized to 256).
+if(TARGET Lunivect::Image)
+    add_executable(bench-image-provider image/bench_image_provider.c)
+    target_link_libraries(bench-image-provider PRIVATE Lunivect::Image)
+    if(WIN32)
+        target_compile_definitions(bench-image-provider PRIVATE _CRT_SECURE_NO_WARNINGS)
+    elseif(NOT APPLE)
+        target_link_libraries(bench-image-provider PRIVATE m)
+    endif()
+    lnv_apply_defaults(bench-image-provider)
 endif()
 
 # T6-FX-02 / RFC-0029 §2.3 boolean union throughput benchmark (7,900-circle union target < 1s).

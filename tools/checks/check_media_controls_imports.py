@@ -104,6 +104,13 @@ def main():
     ap.add_argument("--binary", required=True)
     args = ap.parse_args()
     dlls, funcs = pe_imports(args.binary)
+    if not dlls or not funcs:
+        print(
+            f"FAIL: {args.binary}: import table parsed 0 DLLs or 0 symbols "
+            f"(dlls={len(dlls)}, symbols={len(funcs)})",
+            file=sys.stderr,
+        )
+        return 1
     bad = []
     for d in dlls:
         dl = d.lower()

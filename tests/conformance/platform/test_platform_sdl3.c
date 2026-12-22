@@ -47,6 +47,7 @@
 #    include <errno.h>
 #    include <fcntl.h>
 #    include <poll.h>
+#    include <signal.h>
 #    include <sys/wait.h>
 #    include <unistd.h>
 #  endif
@@ -5735,10 +5736,11 @@ static bool has_exe_in_path_(const char *name)
     for (;;) {
         const char *sep = strchr(p, ':');
         size_t dlen = (sep != NULL) ? (size_t)(sep - p) : strlen(p);
-        if (dlen > 0u && dlen + 1u + strlen(name) + 1u <= sizeof(cand)) {
+        size_t nlen = strlen(name);
+        if (dlen > 0u && dlen + 1u + nlen + 1u <= sizeof(cand)) {
             memcpy(cand, p, dlen);
             cand[dlen] = '/';
-            (void)snprintf(cand + dlen + 1u, sizeof(cand) - dlen - 1u, "%s", name);
+            memcpy(cand + dlen + 1u, name, nlen + 1u);
             if (access(cand, X_OK) == 0) return true;
         }
         if (sep == NULL) break;
@@ -6233,6 +6235,8 @@ static void test_media_controls_sdl3(void)
 
     /* Dynamic readback & inbound event check via GlobalSystemMediaTransportControlsSessionManager. */
     {
+        const char *req_smtc_env = getenv("LNV_TEST_REQUIRE_SMTC");
+        bool req_smtc = (req_smtc_env != NULL && strcmp(req_smtc_env, "1") == 0);
         static const GUID iid_mgr_stat = {0x2050c4eeu, 0x11a0u, 0x57deu, {0xaeu, 0xd7u, 0xc9u, 0x7cu, 0x70u, 0x33u, 0x82u, 0x45u}};
         static const WCHAR k_mgr[] = L"Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager";
         LnvTestCbApi_ cb;
@@ -6241,6 +6245,7 @@ static void test_media_controls_sdl3(void)
         LnvTestSessMgr_ *mgr = NULL;
         LnvTestHStrHdr_ hdr;
         LnvTestHStr_ hs = NULL;
+        bool got_sess = false;
         if (win_test_cb_load_(&cb) &&
             SUCCEEDED(cb.str_ref(k_mgr, (UINT32)(sizeof(k_mgr) / sizeof(WCHAR) - 1u), &hdr, &hs)) &&
             SUCCEEDED(cb.get_factory(hs, &iid_mgr_stat, (void **)&stat)) && stat != NULL &&
@@ -6253,6 +6258,7 @@ static void test_media_controls_sdl3(void)
                 if (sess == NULL) Sleep(20);
             }
             if (sess != NULL) {
+                got_sess = true;
                 LnvTestPbInfo_ *pbi = NULL;
                 LnvTestPbControls_ *ctrl = NULL;
                 LnvTestSessTl_ *stl = NULL;
@@ -6382,12 +6388,45 @@ static void test_media_controls_sdl3(void)
                 win_test_pump_media_cmd_(f.p, LNV_MEDIA_CMD_SEEK_TO, &ev, &found);
                 LNV_CHECK(found);
                 if (found) LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.position_ns, 42000000000ull);
+
+                /* 5. Empty artist/album strings (WinRT represents "" as S_OK + NULL HSTRING) must return LNV_OK. */
+                {
+                    LnvMediaMetadata em = lnv_media_metadata_default();
+                    bool got_empty_title = false;
+                    int etries;
+                    em.title = "Empty Tags Track";
+                    em.artist = "";
+                    em.album = "";
+                    em.track_id = "empty-tags-1";
+                    LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &em));
+                    for (etries = 0; etries < 50; ++etries) {
+                        got_empty_title = false;
+                        if (SUCCEEDED(sess->lpVtbl->TryGetMediaPropertiesAsync(sess, &mop)) && win_test_wait_op_(mop) &&
+                            SUCCEEDED(mop->lpVtbl->GetResults(mop, (void **)&mp)) && mp != NULL) {
+                            LnvTestHStr_ s_val = NULL;
+                            if (SUCCEEDED(mp->lpVtbl->get_Title(mp, &s_val)) && s_val != NULL) {
+                                UINT32 ln = 0u;
+                                got_empty_title = (wcscmp(cb.str_raw(s_val, &ln), L"Empty Tags Track") == 0);
+                                (void)cb.str_del(s_val);
+                            }
+                            mp->lpVtbl->base.Release(mp);
+                        }
+                        if (mop != NULL) { mop->lpVtbl->base.Release(mop); mop = NULL; }
+                        if (got_empty_title) break;
+                        Sleep(20);
+                    }
+                    LNV_CHECK(got_empty_title);
+                }
                 sess->lpVtbl->base.Release(sess);
             } else {
                 printf("  [INFO] WinRT SMTC session list did not expose own test session (headless session?)\n");
             }
             mgr->lpVtbl->base.Release(mgr);
         }
+        if (!req_smtc && !got_sess) {
+            printf("  SKIP: no SMTC session\n");
+        }
+        LNV_REQUIRE(!req_smtc || got_sess);
         if (op != NULL) op->lpVtbl->base.Release(op);
         if (stat != NULL) stat->lpVtbl->base.Release(stat);
     }
@@ -6424,6 +6463,7 @@ static void test_media_controls_sdl3(void)
                 uint64_t tid_mc, tid_sp;
                 bool found = false;
                 LnvEvent ev;
+                int64_t t_tl0;
                 int tries;
                 memset(&ev, 0, sizeof(ev));
                 LNV_REQUIRE(rc == LNV_OK);
@@ -6438,12 +6478,19 @@ static void test_media_controls_sdl3(void)
                                                           LNV_MEDIA_CAP_SET_RATE | LNV_MEDIA_CAP_SET_SHUFFLE |
                                                           LNV_MEDIA_CAP_SET_REPEAT));
                 LNV_CHECK_OK(lnv_media_controls_set_shuffle_repeat(mc, true, LNV_MEDIA_REPEAT_TRACK));
-                /* First metadata without track_id must NOT use TrackList/NoTrack. */
+                /* First metadata without track_id must NOT use TrackList/NoTrack:
+                 * - updating only duration/artwork (same title/artist/album) keeps the SAME auto_N path;
+                 * - changing title MUST advance to a new auto_N path;
+                 * - SetPosition referencing the previous track's auto_N must be ignored (PR #398 follow-up #8). */
                 meta = lnv_media_metadata_default();
                 meta.title = "AutoPath Track";
+                meta.duration_ns = 60000000000ll;
                 LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
                 if (has_exe_in_path_("dbus-send")) {
                     bool got_auto = false;
+                    char auto_path1[128] = "";
+                    char auto_path2[128] = "";
+                    char auto_path3[128] = "";
                     const char *argv_auto[9];
                     (void)snprintf(dest_arg, sizeof(dest_arg), "--dest=%s", bus_name);
                     argv_auto[0] = "dbus-send";
@@ -6458,6 +6505,13 @@ static void test_media_controls_sdl3(void)
                     for (tries = 0; tries < 50; ++tries) {
                         if (run_argv_capture_(argv_auto, out, sizeof(out)) &&
                             strstr(out, "/org/lunivect/MediaPlayer2/Track/auto_") != NULL) {
+                            const char *ap = strstr(out, "/org/lunivect/MediaPlayer2/Track/auto_");
+                            size_t al = 0u;
+                            while (ap[al] != '\0' && ap[al] != '"' && al + 1u < sizeof(auto_path1)) {
+                                auto_path1[al] = ap[al];
+                                ++al;
+                            }
+                            auto_path1[al] = '\0';
                             got_auto = true;
                             break;
                         }
@@ -6465,6 +6519,77 @@ static void test_media_controls_sdl3(void)
                     }
                     LNV_CHECK(got_auto);
                     LNV_CHECK(strstr(out, "NoTrack") == NULL);
+
+                    /* Same title/artist/album with late duration update keeps auto_path1. */
+                    meta.duration_ns = 90000000000ll;
+                    LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
+                    got_auto = false;
+                    for (tries = 0; tries < 50; ++tries) {
+                        if (run_argv_capture_(argv_auto, out, sizeof(out)) &&
+                            strstr(out, "90000000") != NULL) {
+                            const char *ap = strstr(out, "/org/lunivect/MediaPlayer2/Track/auto_");
+                            if (ap != NULL) {
+                                size_t al = 0u;
+                                while (ap[al] != '\0' && ap[al] != '"' && al + 1u < sizeof(auto_path2)) {
+                                    auto_path2[al] = ap[al];
+                                    ++al;
+                                }
+                                auto_path2[al] = '\0';
+                            }
+                            got_auto = true;
+                            break;
+                        }
+                        lnv_sleep_ns(20 * LNV_NS_PER_MS);
+                    }
+                    LNV_CHECK(got_auto);
+                    LNV_CHECK(auto_path1[0] != '\0' && strcmp(auto_path1, auto_path2) == 0);
+
+                    /* Changing title advances auto_N so stale SetPosition for track 1 is rejected. */
+                    meta.title = "AutoPath Next Song";
+                    LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
+                    got_auto = false;
+                    for (tries = 0; tries < 50; ++tries) {
+                        if (run_argv_capture_(argv_auto, out, sizeof(out)) &&
+                            strstr(out, "AutoPath Next Song") != NULL) {
+                            const char *ap = strstr(out, "/org/lunivect/MediaPlayer2/Track/auto_");
+                            if (ap != NULL) {
+                                size_t al = 0u;
+                                while (ap[al] != '\0' && ap[al] != '"' && al + 1u < sizeof(auto_path3)) {
+                                    auto_path3[al] = ap[al];
+                                    ++al;
+                                }
+                                auto_path3[al] = '\0';
+                            }
+                            got_auto = true;
+                            break;
+                        }
+                        lnv_sleep_ns(20 * LNV_NS_PER_MS);
+                    }
+                    LNV_CHECK(got_auto);
+                    LNV_CHECK(auto_path3[0] != '\0' && strcmp(auto_path1, auto_path3) != 0);
+                    {
+                        char stale_obj[160];
+                        const char *a_stale[] = {"dbus-send", "--session", "--print-reply", dest_arg,
+                                                 "/org/mpris/MediaPlayer2",
+                                                 "org.mpris.MediaPlayer2.Player.SetPosition",
+                                                 stale_obj, "int64:15000000", NULL};
+                        bool got_stale_seek = false;
+                        int64_t t_wait0;
+                        (void)snprintf(stale_obj, sizeof(stale_obj), "objpath:%s", auto_path1);
+                        LNV_CHECK(run_argv_capture_(a_stale, NULL, 0u));
+                        t_wait0 = lnv_time_now_ns();
+                        while ((lnv_time_now_ns() - t_wait0) < 150 * LNV_NS_PER_MS) {
+                            LnvEvent sev;
+                            while (lnv_platform_poll_event(f.p, &sev)) {
+                                if (sev.type == LNV_EVENT_MEDIA_CONTROL &&
+                                    sev.u.media_control.cmd == LNV_MEDIA_CMD_SEEK_TO) {
+                                    got_stale_seek = true;
+                                }
+                            }
+                            lnv_sleep_ns(10 * LNV_NS_PER_MS);
+                        }
+                        LNV_CHECK(!got_stale_seek);
+                    }
                 }
 
                 meta = lnv_media_metadata_default();
@@ -6481,7 +6606,8 @@ static void test_media_controls_sdl3(void)
                 tl.position_ns = 12000000000ll;
                 tl.duration_ns = 90000000000ll;
                 tl.playback_rate = 1.0;
-                tl.sampled_mono_ns = lnv_time_now_ns();
+                t_tl0 = lnv_time_now_ns();
+                tl.sampled_mono_ns = t_tl0;
                 LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
 
                 /* Shared D-Bus worker thread check when system_prefs is also active. */
@@ -6571,6 +6697,7 @@ static void test_media_controls_sdl3(void)
                         const char *a_setpos_ok[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", obj_arg, "int64:25000000", NULL};
                         const char *a_pause[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Pause", NULL};
                         const char *a_play[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Play", NULL};
+                        const char *a_seek_bad[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Seek", "string:bad", NULL};
                         const char *a_seek[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Seek", "int64:5000000", NULL};
                         const char *a_shuf[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:Shuffle", "variant:boolean:false", NULL};
                         const char *a_loop[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:LoopStatus", "variant:string:Playlist", NULL};
@@ -6583,6 +6710,7 @@ static void test_media_controls_sdl3(void)
                         LNV_CHECK(!run_argv_capture_(a_vol, out, sizeof(out)));
                         LNV_CHECK(!run_argv_capture_(a_canplay, out, sizeof(out)));
                         LNV_CHECK(!run_argv_capture_(a_rate_big, out, sizeof(out)));
+                        LNV_CHECK(!run_argv_capture_(a_seek_bad, out, sizeof(out)));
 
                         /* SetPosition: wrong track & out-of-range ignored; matching track in-range delivered. */
                         LNV_CHECK(run_argv_capture_(a_setpos_badtrk, NULL, 0u));
@@ -6615,6 +6743,83 @@ static void test_media_controls_sdl3(void)
                         pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SET_REPEAT, &ev, &found);
                         LNV_CHECK(found);
                         if (found) LNV_CHECK_EQ_U64(ev.u.media_control.repeat, LNV_MEDIA_REPEAT_ALL);
+
+                        /* Signal checks (PR #398 follow-up #6): regular advance emits 0 Seeked signals;
+                         * duration change re-emits PropertiesChanged(Metadata) with new mpris:length;
+                         * actual jump emits Seeked. */
+                        if (has_exe_in_path_("dbus-monitor")) {
+                            char mon_path[128];
+                            int mon_fd;
+                            pid_t mon_pid;
+                            (void)snprintf(mon_path, sizeof(mon_path), "/tmp/lnv_mpris_mon_%ld.log", (long)getpid());
+                            mon_fd = open(mon_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                            if (mon_fd >= 0) {
+                                mon_pid = fork();
+                                if (mon_pid == 0) {
+                                    (void)dup2(mon_fd, STDOUT_FILENO);
+                                    (void)dup2(mon_fd, STDERR_FILENO);
+                                    close(mon_fd);
+                                    execlp("dbus-monitor", "dbus-monitor", "--session",
+                                           "interface='org.mpris.MediaPlayer2.Player',member='Seeked'",
+                                           "interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/mpris/MediaPlayer2'",
+                                           (char *)NULL);
+                                    _exit(127);
+                                }
+                                close(mon_fd);
+                                if (mon_pid > 0) {
+                                    char mbuf[16384];
+                                    int rfd, st_w = 0;
+                                    ssize_t nr;
+                                    int64_t t_base;
+                                    lnv_sleep_ns(120 * LNV_NS_PER_MS);
+                                    /* Wait past the 1 Hz throttle, then send a smooth extrapolated advance
+                                     * so the backend actually processes a non-jump update (0 Seeked). */
+                                    lnv_sleep_ns(1050 * LNV_NS_PER_MS);
+                                    t_base = lnv_time_now_ns();
+                                    tl = lnv_media_timeline_default();
+                                    tl.position_ns = 12000000000ll + (t_base - t_tl0);
+                                    tl.duration_ns = 90000000000ll;
+                                    tl.playback_rate = 1.0;
+                                    tl.sampled_mono_ns = t_base;
+                                    LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
+                                    lnv_sleep_ns(150 * LNV_NS_PER_MS);
+                                    /* Verify zero Seeked so far. */
+                                    memset(mbuf, 0, sizeof(mbuf));
+                                    rfd = open(mon_path, O_RDONLY | O_CLOEXEC);
+                                    if (rfd >= 0) {
+                                        nr = read(rfd, mbuf, sizeof(mbuf) - 1u);
+                                        close(rfd);
+                                        if (nr > 0) mbuf[nr] = '\0';
+                                    }
+                                    LNV_CHECK(strstr(mbuf, "member=Seeked") == NULL);
+
+                                    /* Duration change 90s -> 120s must re-emit PropertiesChanged(Metadata). */
+                                    t_base = lnv_time_now_ns();
+                                    tl.duration_ns = 120000000000ll;
+                                    tl.position_ns = 12000000000ll + (t_base - t_tl0);
+                                    tl.sampled_mono_ns = t_base;
+                                    LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
+                                    /* Explicit jump -> 50s must emit Seeked. */
+                                    tl.position_ns = 50000000000ll;
+                                    tl.sampled_mono_ns = lnv_time_now_ns();
+                                    LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
+                                    lnv_sleep_ns(200 * LNV_NS_PER_MS);
+                                    (void)kill(mon_pid, SIGTERM);
+                                    (void)waitpid(mon_pid, &st_w, 0);
+                                    memset(mbuf, 0, sizeof(mbuf));
+                                    rfd = open(mon_path, O_RDONLY | O_CLOEXEC);
+                                    if (rfd >= 0) {
+                                        nr = read(rfd, mbuf, sizeof(mbuf) - 1u);
+                                        close(rfd);
+                                        if (nr > 0) mbuf[nr] = '\0';
+                                    }
+                                    LNV_CHECK(strstr(mbuf, "Metadata") != NULL);
+                                    LNV_CHECK(strstr(mbuf, "120000000") != NULL);
+                                    LNV_CHECK(strstr(mbuf, "member=Seeked") != NULL);
+                                }
+                                (void)unlink(mon_path);
+                            }
+                        }
 
                         /* Clearing SET_RATE / NEXT makes Rate read-only and drops disabled inbound commands. */
                         LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PAUSED, LNV_MEDIA_CAP_PLAY));

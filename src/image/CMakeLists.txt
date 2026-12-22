@@ -1,7 +1,7 @@
 # Lunivect::Image - PNG and JPEG decoding of untrusted files (T1-IMG-01, RFC-0004, ADR-0011)
 # SPDX-License-Identifier: MIT
 
-set(LNV_IMAGE_SOURCES image.c)
+set(LNV_IMAGE_SOURCES image.c image_provider.c image_fetch_file.c)
 list(TRANSFORM LNV_IMAGE_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_IMAGE_SOURCES ${LNV_IMAGE_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 

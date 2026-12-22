@@ -1,6 +1,6 @@
 # RFC-0029 · 视觉效果、材质与动效补齐
 
-- **状态**：Accepted（范围与架构，2026-12-21，Claude，PR #378；Rev 2 / `T6-FX-01` 已于 PR #382 定案并由 PR #386 合入；**`T6-FX-02` 精确 API 草案待审定**）
+- **状态**：Accepted（范围与架构，2026-12-21，Claude，PR #378；Rev 2 / `T6-FX-01` 已于 PR #382 定案并由 PR #386 合入；`T6-FX-02` 由 PR #392 定案；**`T6-FX-03` 第 1 部分的精确 API 见 §3.2.1，2026-12-22 由 Claude 审定**）
 - **任务**：`T6-RFC-03`（Rev 2 / `T6-FX-01` 已合入；`T6-FX-02` 精确 API 文档 PR）
 - **起草**：Neon（2026-12-21）
 - **审定**：Claude（2026-12-21，开放问题 `OQ-1`–`OQ-8` 定案见 §11，Rev 2 / `T6-FX-01` 已定案；`T6-FX-02` 精确 API 待审）
@@ -546,19 +546,15 @@ LNV_EXTERN_C_END
 在既有 `LnvCanvasLayer` 末尾按 `size` 门禁追加字段（既有调用方 `size` 较小则所有新字段取零值默认，保持 100% 向后兼容）：
 
 ```c
-#define LNV_CANVAS_MAX_LAYER_FILTERS 16u
-#define LNV_FILTER_MAX_SIGMA_PX      64.0f
 #define LNV_FILTER_MAX_KERNEL_DIM    7u
 #define LNV_LUT3D_MAX_DIM            65u
 #define LNV_LUT3D_MAX_FILE_BYTES     (16u * 1024u * 1024u)
 
-typedef struct LnvLayerFilterChain {
-    const struct LnvFilterOp *ops;    /* borrowed for the push_layer call */
-    uint32_t count;                   /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
-} LnvLayerFilterChain;
+/* filters / filter_count: exact API in §3.2.1. */
 
 /* Appended tail fields on LnvCanvasLayer (guarded by layer->size):
- *   const LnvLayerFilterChain *filters;         // NULL = none (#1, #34-#37, #40, #49, #50, #55)
+ *   const LnvFilterOp *filters;                 // NULL = none (#1, #34-#37, #40, #49, #50, #55)
+ *   uint32_t filter_count;                      // 0..LNV_CANVAS_MAX_LAYER_FILTERS
  *   const struct LnvBloomDesc *bloom;           // NULL = none (Decision F, #4, #33)
  *   const struct LnvLayerMaskDesc *masks;       // NULL = none (#1, #15, #53)
  *   uint32_t mask_count;                        // 0..8
@@ -606,6 +602,118 @@ typedef struct LnvLayerFilterChain {
   - 新增 `LNV_FILTER_CUSTOM`：`shader`（`LnvRender2DFilterShader`）、`outset_px`（声明采样外扩，框架按此扩增离屏尺寸）、`uniforms`（最大 256 B，内置 `time_ns`、`layer_size_px`、`pointer_pos_dp` 等）。
   - 复用 `tools/shaderc` 与 `render2d_custom.hlsli`（新增 `--render2d-filter` 模板）；**安全边界：仅采样当前图层自身离屏纹理，严格禁止读背景**。
   - GLES3 核对：`tools/shaderc/shaderc.py` 已输出 GLSL ES 300 / 330；实现时须同步补齐 `src/gpu/gles3` 与 `src/render2d/render2d.c` 对滤镜采样槽的绑定及 GLES3 测试。
+
+### 3.2.1 `T6-FX-03` 第 1 部分：精确 C API（2026-12-22 审定）
+
+第 1 部分包含：滤镜链本身、高斯模糊（四种边缘模式）、投影与外发光、内阴影与内发光、颜色矩阵、膨胀与腐蚀。§3.2 列出的其余滤镜在后续部分按同样方式追加新的 `LNV_FILTER_*` 种类，放进 `LnvFilterOp::u` 的预留空间，不改变结构大小。
+
+```c
+/* ---- Layer filters (RFC-0029 §3.2, T6-FX-03; @stability experimental) ------------------------ */
+
+#define LNV_CANVAS_MAX_LAYER_FILTERS 16u
+#define LNV_FILTER_MAX_SIGMA_PX 256.0f     /* larger values are clamped after scaling to pixels */
+#define LNV_FILTER_MAX_RADIUS_PX 64.0f     /* spread and morphology radius; clamped the same way */
+
+/** What a LnvFilterOp does and which member of `u` it uses. @stability experimental */
+typedef uint32_t LnvFilterKind;
+#define LNV_FILTER_NONE 0u                 /* passes the image through */
+#define LNV_FILTER_GAUSSIAN_BLUR 1u        /* u.blur */
+#define LNV_FILTER_DROP_SHADOW 2u          /* u.shadow: shadow or outer glow behind the image */
+#define LNV_FILTER_INNER_SHADOW 3u         /* u.shadow: shadow or glow inside the image's own shape */
+#define LNV_FILTER_COLOR_MATRIX 4u         /* u.matrix */
+#define LNV_FILTER_MORPHOLOGY 5u           /* u.morphology */
+
+/** What a blur reads outside the image. @stability experimental */
+typedef uint32_t LnvFilterTileMode;
+#define LNV_FILTER_TILE_DECAL 0u           /* transparent: the edge fades out and the result grows */
+#define LNV_FILTER_TILE_CLAMP 1u           /* the edge pixels repeat; the result keeps the image's size */
+#define LNV_FILTER_TILE_MIRROR 2u          /* the image is reflected; keeps its size */
+#define LNV_FILTER_TILE_REPEAT 3u          /* the image repeats; keeps its size */
+
+/** Parameters of LNV_FILTER_GAUSSIAN_BLUR. @stability experimental */
+typedef struct LnvFilterBlur {
+    float sigma_x, sigma_y;                /* standard deviation in DIP, >= 0 (CSS blur() radius) */
+    LnvFilterTileMode tile_mode;
+} LnvFilterBlur;
+
+#define LNV_FILTER_SHADOW_ONLY 0x1u        /* draw the shadow without the image that casts it */
+
+/** Parameters of LNV_FILTER_DROP_SHADOW and LNV_FILTER_INNER_SHADOW. @stability experimental */
+typedef struct LnvFilterShadow {
+    LnvVec2 offset;                        /* DIP, in the current transform */
+    float sigma;                           /* DIP, >= 0; half of a CSS or Figma "blur" value */
+    float spread;                          /* DIP; grows (or, if negative, shrinks) the shadow's shape */
+    LnvColor8 color;
+    float intensity;                       /* >= 0; scales the colour, not its alpha: > 1 glows */
+    uint32_t flags;                        /* LNV_FILTER_SHADOW_ONLY (drop shadow only) */
+} LnvFilterShadow;
+
+/** Parameters of LNV_FILTER_COLOR_MATRIX. @stability experimental */
+typedef struct LnvFilterColorMatrix {
+    float m[20];                           /* 4 rows (r, g, b, a) of 5: r, g, b, a, offset (0..1); as feColorMatrix */
+} LnvFilterColorMatrix;
+
+/** Parameters of LNV_FILTER_MORPHOLOGY. The element is a rectangle. @stability experimental */
+typedef struct LnvFilterMorphology {
+    float radius_x, radius_y;              /* DIP; > 0 dilates, < 0 erodes; both must have the same sign */
+} LnvFilterMorphology;
+
+/** One step of a layer's filter chain. Fixed size: new kinds fit into `reserved`. @stability experimental */
+typedef struct LnvFilterOp {
+    LnvFilterKind kind;
+    uint32_t flags;                        /* reserved, must be 0 */
+    union {
+        LnvFilterBlur blur;
+        LnvFilterShadow shadow;
+        LnvFilterColorMatrix matrix;
+        LnvFilterMorphology morphology;
+        float reserved[24];
+    } u;
+} LnvFilterOp;
+
+typedef struct LnvCanvasLayer {
+    /* ... size, bounds, opacity, blend ... */
+    const LnvFilterOp *filters;      /* applied to the finished layer in order, before opacity and blend; copied */
+    uint32_t filter_count;           /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
+} LnvCanvasLayer;
+
+LNV_INLINE LnvCanvasLayer lnv_canvas_layer_default(void);
+LNV_INLINE LnvFilterOp lnv_filter_blur(float sigma);
+LNV_INLINE LnvFilterOp lnv_filter_drop_shadow(LnvVec2 offset, float sigma, LnvColor8 color);
+LNV_INLINE LnvFilterOp lnv_filter_inner_shadow(LnvVec2 offset, float sigma, LnvColor8 color);
+LNV_INLINE LnvFilterOp lnv_filter_color_matrix(const float m[20]);
+LNV_INLINE LnvFilterOp lnv_filter_saturate(float amount);
+LNV_INLINE LnvFilterOp lnv_filter_gain_offset(float gain, float offset);
+```
+
+`LnvRender2DStats` 尾部增加 `filter_passes`。CMake 选项 `LNV_RENDER2D_FILTERS`（默认 ON）关闭时不编译着色器与实现，带滤镜的 `push_layer` 记录 `LNV_ERR_UNSUPPORTED`。
+
+**语义**
+
+- 每一步作用在上一步的结果上（与 CSS `filter` 相同）：第二个投影也从第一个投影落下。什么都不改变的步骤会被去掉；全部去掉后就是普通图层。
+- 长度以 DIP 计，随当前变换与内容缩放换算成像素；偏移随变换旋转。`sigma_x != sigma_y` 时，非直角旋转下两个 σ 沿目标的坐标轴，不随图层倾斜。换算后超过 `LNV_FILTER_MAX_SIGMA_PX`（256）或 `LNV_FILTER_MAX_RADIUS_PX`（64）时截断，不报错。
+- 裁剪不影响可见像素：裁剪区之外（包括屏幕之外）的内容仍然参与模糊和阴影。每一步只计算可见或后续步骤要读的部分。
+  - 例外：`bounds` 为空、链里又有 `CLAMP`、`MIRROR` 或 `REPEAT` 模糊时，重复边缘需要一条确定的边，这时取父级的裁剪区，它外面的内容不参与整条链。要避免这一点就设置 `bounds`。
+  - `bounds` 按目标像素的外接矩形取边，旋转的图层也是这样。
+  - `bounds` 为空时，离屏纹理要装下一切能影响结果的内容；已知范围时应当设置 `bounds`，省显存。
+- 需要的范围超过一张纹理的上限时，优先保留可见区域，舍弃模糊最外圈或偏移极大的阴影的来源。
+- 变换溢出成无穷大或 NaN 时，图层按空图层处理，不影响画布上的其他内容。
+- 模糊和阴影直接作用于目标存储的数值，与混合一致：UNORM 目标是 sRGB 编码值，线性目标是线性光。颜色矩阵在两种目标上含义相同：未预乘的 sRGB 编码值。
+- `spread` 按矩形结构元素膨胀或腐蚀。内阴影的 `spread` 为正时阴影变厚。
+- `intensity` 只放大颜色，不改变 alpha；大于 1 时在 8 位目标上接近加色发光，在浮点目标上保留大于 1 的值。
+- 里面什么都没画的图层保持为空，不产生任何通道。
+
+**与本 RFC 初稿不同的决定**
+
+1. **模糊只用一种算法**：在两个方向上各自降采样到 σ ≤ 5 个网格单元，再做可分离高斯，由读取它的通道双线性放大（链的最后一步由父画布直接放大，不多花一个全尺寸通道）；降采样和放大自身引入的方差从 σ 中扣除。初稿的"固定半径用 dual-Kawase、动画中换算法"会在切换时跳变，也要维护两套着色器。与完整高斯卷积逐像素比较，σ 从 0.3 到 40 的误差不超过 3/255。
+2. **`LNV_FILTER_MAX_SIGMA_PX` 从 64 提高到 256**：在降采样网格上，大 σ 不比小 σ 贵；64 px 在 3 倍屏上只有约 21 DIP。
+3. **外发光、内发光不设单独的种类**：就是偏移为 0 的投影、内阴影。
+4. **去掉 `LnvLayerFilterChain`**：指针加数量已经够用。
+5. **没有做"阴影缓存"**：静态界面在按需渲染下不重画。圆角矩形的阴影请用已有的解析阴影，它不需要任何通道；`LNV_FILTER_DROP_SHADOW` 用于任意形状。实测的瓶颈是 Vulkan 后端在 Adreno 上每个通道的 CPU 开销（KI-302），先解决它，再看是否需要缓存。
+
+**浮点目标**：滤镜通道只写纹理的一部分，其余部分保留显存里的旧内容。双线性采样在区域边缘会以权重 0 读到它们，旧内容若是 NaN，结果就是 NaN。所以目标是 `RGBA16_FLOAT` 时，通道开始前先清零；8 位目标不需要，也不清（24 张卡片时清零多花约 0.2 ms）。
+
+**纹理复用**：滤镜通道与图层自己的纹理在读完之后，可以被同一画布中**执行顺序更晚**的通道再次使用。通道按 `sort_key` 从大到小执行、相同时按记录顺序，所以只有 `sort_key` 不大于释放者的新通道才能取用；记录得更晚但嵌套更深的图层会先执行，不能取用。
 
 ### 3.3 亮度蒙版与布尔复合蒙版（#53）
 

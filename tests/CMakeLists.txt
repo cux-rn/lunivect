@@ -382,9 +382,13 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     add_executable(lnv_render2d_tests
         render2d/render2d_main.c
         render2d/test_render2d.c
+        render2d/test_render2d_filters.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_render2d_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/render2d")
     target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_RENDER2D_INTERNAL=1)
+    if(NOT LNV_RENDER2D_FILTERS)
+        target_compile_definitions(lnv_render2d_tests PRIVATE LNV_RENDER2D_HAS_FILTERS=0)
+    endif()
     if(TARGET Lunivect::Image)
         target_compile_definitions(lnv_render2d_tests PRIVATE LNV_HAS_IMAGE=1)
     endif()
@@ -410,6 +414,10 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     if(LNV_GPU_METAL)
         target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_METAL=1)
         list(APPEND _lnv_r2d_suites metal)
+    endif()
+    if(LNV_GPU_GLES3)   # layer filters only; the rest of Render2D is covered by golden.gles3
+        target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_GLES3=1)
+        list(APPEND _lnv_r2d_suites gles3)
     endif()
     lnv_apply_defaults(lnv_render2d_tests)
     foreach(suite ${_lnv_r2d_suites})
@@ -492,16 +500,20 @@ endif()
 # ---- Image (T1-IMG-01) ----------------------------------------------------------------------
 # Decoded pixels against the reference decoder's hashes (tests/image/data, make_test_images.py).
 if(TARGET Lunivect::Image)
-    add_executable(lnv_image_tests image/image_main.c image/test_image.c unit/lnv_test_runner.c)
+    add_executable(lnv_image_tests image/image_main.c image/test_image.c image/test_image_provider.c unit/lnv_test_runner.c)
     target_include_directories(lnv_image_tests PRIVATE unit)
     target_link_libraries(lnv_image_tests PRIVATE Lunivect::Image)
     if(WIN32)
         target_compile_definitions(lnv_image_tests PRIVATE _CRT_SECURE_NO_WARNINGS)   # getenv, fopen
+    else()
+        target_link_libraries(lnv_image_tests PRIVATE m)
     endif()
     lnv_apply_defaults(lnv_image_tests)
     add_test(NAME image.decode COMMAND lnv_image_tests image.)
     set_tests_properties(image.decode PROPERTIES TIMEOUT 120 LABELS "unit"
         ENVIRONMENT "LNV_IMAGE_TEST_DATA=${CMAKE_CURRENT_SOURCE_DIR}/image/data")
+    add_test(NAME image.provider COMMAND lnv_image_tests image_provider.)
+    set_tests_properties(image.provider PROPERTIES TIMEOUT 120 LABELS "unit")
 endif()
 
 # ---- Animation (T2-ANIM-01, RFC-0010) -------------------------------------------------------
@@ -1228,6 +1240,7 @@ if(LNV_BUILD_SHARED)
     endif()
     if(LNV_ENABLE_IMAGE)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/image.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/image_provider.h")
     endif()
     if(LNV_ENABLE_TEXT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/text.h")
@@ -1403,6 +1416,9 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
     add_test(NAME app.gallery.pro_widgets_hidpi_keyboard_focus_and_interaction
              COMMAND lnv_gallery_tests app.gallery.pro_widgets_hidpi_keyboard_focus_and_interaction)
     set_tests_properties(app.gallery.pro_widgets_hidpi_keyboard_focus_and_interaction PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.gallery.pro_widgets_rtl_text_alignment
+             COMMAND lnv_gallery_tests app.gallery.pro_widgets_rtl_text_alignment)
+    set_tests_properties(app.gallery.pro_widgets_rtl_text_alignment PROPERTIES TIMEOUT 120 LABELS "golden")
     add_test(NAME app.gallery.header_nav_and_accent_polish
              COMMAND lnv_gallery_tests app.gallery.header_nav_and_accent_polish)
     set_tests_properties(app.gallery.header_nav_and_accent_polish PROPERTIES TIMEOUT 120 LABELS "unit")

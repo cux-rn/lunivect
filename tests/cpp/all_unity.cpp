@@ -13,6 +13,7 @@
 #  include "../../src/render2d/render2d.c"
 #  include "../../src/render2d/atlas.c"
 #  include "../../src/render2d/canvas.c"
+#  include "../../src/render2d/filter.c"
 #  include "../../src/render2d/path.c"
 #  if defined(LNV_UNITY_TEXT)
 #    include "../../src/render2d/glyph.c"
@@ -59,6 +60,8 @@
 #endif
 #if defined(LNV_UNITY_IMAGE)
 #  include "../../src/image/image.c"
+#  include "../../src/image/image_provider.c"
+#  include "../../src/image/image_fetch_file.c"
 #endif
 #if defined(LNV_UNITY_APP)
 #  include "../../src/app/app.c"
