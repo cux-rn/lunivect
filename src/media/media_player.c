@@ -1134,7 +1134,8 @@ static void mp_worker_thread_fn_(void *user)
         lnv_mutex_unlock(&p->mtx);
         if (stop) break;
 
-        r = mp_worker_step_once_(p, 1u, LNV_MP_AUDIO_CHUNK_FRAMES, &did_work);
+        /* Fill the stream in every turn: a fixed amount per wait falls behind at 192 kHz or at 2x. */
+        r = mp_worker_step_once_(p, 1u, UINT32_MAX, &did_work);
         if (!did_work) {
             lnv_mutex_lock(&p->mtx);
             /* Re-check queue room under lock so a broadcast from acquire_frame cannot be lost. */

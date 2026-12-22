@@ -554,6 +554,27 @@ static void test_decode_error_is_reported_once(void)
     tp_close_(&g);
 }
 
+/* ---- Background worker ---------------------------------------------------------------------- */
+
+/* A turn of the worker must fill the whole stream buffer: one 2048-frame chunk per 10 ms wait is less than
+   192 kHz needs. Filling the empty buffer after open() shows it: chunk by chunk it takes 32 waits. */
+static void test_worker_fills_the_buffer_in_one_turn(void)
+{
+    static TpRig_ g;
+    TpDesc_ d = {0};
+    int i;
+    d.rate = 192000u;
+    d.frames = 192000u * 2u;
+    d.div = 16u;
+    LNV_REQUIRE(tp_open_(&g, &d));
+    /* The decoder has read ahead by the 65536-frame buffer when more than that has left the reader. */
+    for (i = 0; i < 5000 && g.mem.pos < 65536u * 4u; ++i) lnv_sleep_ns(1000000ULL);
+    lnv_media_player_close(g.player); /* joins the worker; the counters are ours again */
+    LNV_CHECK(g.mem.pos >= 65536u * 4u);
+    LNV_CHECK(g.mem.slow_gaps < 12u);
+    tp_close_(&g);
+}
+
 /* ---- play / stop / seek --------------------------------------------------------------------- */
 
 static void test_second_play_changes_nothing(void)
@@ -700,6 +721,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.audio_loop_is_sample_exact", test_audio_loop_is_sample_exact},
     {"media.player.loop_of_an_unseekable_stream_ends", test_loop_of_an_unseekable_stream_ends},
     {"media.player.decode_error_is_reported_once", test_decode_error_is_reported_once},
+    {"media.player.worker_fills_the_buffer_in_one_turn", test_worker_fills_the_buffer_in_one_turn},
     {"media.player.second_play_changes_nothing", test_second_play_changes_nothing},
     {"media.player.seek_completed_only_for_seeks", test_seek_completed_only_for_seeks},
     {"media.player.position_right_after_seek", test_position_right_after_seek},
