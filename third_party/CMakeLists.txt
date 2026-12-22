@@ -67,11 +67,19 @@ if(LNV_ENABLE_PLATFORM AND LNV_PLATFORM_SDL3)
     if(ANDROID OR IOS)
         message(FATAL_ERROR "LNV_PLATFORM_SDL3 is for desktop platforms; Android and iOS have their own backends.")
     endif()
+    # T5-PERF-03: disable unused SDL3 subsystems (Lunivect loads Vulkan via volk directly, never
+    # calls SDL_GetPowerInfo, never uses SDL audio/GPU/render/camera/joystick/haptic/sensor/offscreen).
+    # Keep SDL_DUMMYVIDEO (headless tests), SDL_DIALOG, SDL_TRAY, SDL_VIDEO (IME/OSK/DnD), and
+    # SDL_X11_XSCRNSAVER (screensaver inhibitor) enabled.
     foreach(_lnv_opt SDL_SHARED SDL_TEST_LIBRARY SDL_TESTS SDL_EXAMPLES SDL_INSTALL_DOCS SDL_INSTALL_CPACK
                      SDL_AUDIO SDL_GPU SDL_RENDER SDL_CAMERA SDL_JOYSTICK SDL_HAPTIC SDL_HIDAPI SDL_SENSOR
-                     SDL_OPENGL SDL_OPENGLES)
+                     SDL_OPENGL SDL_OPENGLES SDL_VULKAN SDL_POWER SDL_XINPUT SDL_DIRECTX SDL_OFFSCREEN
+                     SDL_PIPEWIRE SDL_LIBURING SDL_KMSDRM SDL_FRIBIDI SDL_LIBTHAI)
         set(${_lnv_opt} OFF CACHE BOOL "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
     endforeach()
+    if(CMAKE_BUILD_TYPE STREQUAL "Release")
+        set(SDL_ASSERTIONS "disabled" CACHE STRING "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
+    endif()
     set(SDL_STATIC ON CACHE BOOL "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
     # ADR-0018 §3.2 (KI-024): install SDL3-static into Lunivect's private dependency sub-prefix so
     # out-of-tree static consumers of Lunivect::Platform resolve SDL3 3.4.22 without modifying
