@@ -2784,6 +2784,218 @@ static void test_rv430b_missed_mutations(void)
     }
 }
 
+/* ---- KI-330: CommandPalette refresh must not break mouse click, same-frame click, touch drag, or wheel scroll ---- */
+
+typedef struct Ki330ExecLog_ {
+    uint64_t exec_id;
+    uint32_t exec_count;
+} Ki330ExecLog_;
+
+static void ki330_exec_cmd_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    Ki330ExecLog_ *log = (Ki330ExecLog_ *)user;
+    LNV_UNUSED(ui);
+    log->exec_id = cmd.id;
+    log->exec_count++;
+}
+
+static void ki330_make_cmds_(LnvUi *ui, LnvCommand *out, uint32_t n, Ki330ExecLog_ *log)
+{
+    uint32_t i;
+    for (i = 0u; i < n; ++i) {
+        char nm[32], lb[32];
+        LnvCommandDesc cd = lnv_command_desc_default();
+        (void)snprintf(nm, sizeof(nm), "k330.%02u", (unsigned)i);
+        (void)snprintf(lb, sizeof(lb), "Item %02u", (unsigned)i);
+        cd.name = nm;
+        cd.label = lb;
+        cd.execute = ki330_exec_cmd_;
+        cd.user = log;
+        LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &out[i]));
+    }
+}
+
+/* Case 1: press on a row, refresh fires while held (row stays at same index) -> release executes it.
+ * Also verify pressing a row that shifts away before release does NOT execute the wrong row. */
+static void test_ki330_press_release_with_refresh(void)
+{
+    Wb4Env_ e;
+    LnvNode pal = {0u};
+    LnvCommand cmds[40];
+    Ki330ExecLog_ log;
+    LnvSemanticInfo si;
+    LnvCommand extra = {0u};
+    LnvCommandDesc xcd;
+    memset(&log, 0, sizeof(log));
+    LNV_REQUIRE(wb4_env_init_(&e));
+    ki330_make_cmds_(e.ui, cmds, 40u, &log);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    wb4_pump_(e.ui, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, ""));
+    wb4_pump_(e.ui, 24 * LNV_NS_PER_MS);
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si));
+    /* Press row 0 (Item 00). */
+    wb4_ptr_(e.ui, LNV_EVENT_POINTER_DOWN, si.bounds_dip.x + 20.0f, si.bounds_dip.y + 17.0f,
+             LNV_BUTTON_LEFT, LNV_POINTER_MOUSE, 0u, 30 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 34 * LNV_NS_PER_MS);
+    /* Refresh with an unrelated command at the bottom (row 0 stays Item 00). */
+    lnv_ui_command_set_enabled(e.ui, cmds[39], false);
+    wb4_pump_(e.ui, 40 * LNV_NS_PER_MS);
+    /* Release on row 0 -> MUST still execute cmds[0]. */
+    wb4_ptr_(e.ui, LNV_EVENT_POINTER_UP, si.bounds_dip.x + 20.0f, si.bounds_dip.y + 17.0f,
+             LNV_BUTTON_LEFT, LNV_POINTER_MOUSE, 0u, 44 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 48 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(log.exec_id, cmds[0].id);
+
+    /* Now reopen, press row 0 (Item 00), insert higher-ranked command above it -> release must NOT exec wrong cmd. */
+    log.exec_id = 0u;
+    log.exec_count = 0u;
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, ""));
+    wb4_pump_(e.ui, 60 * LNV_NS_PER_MS);
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si));
+    wb4_ptr_(e.ui, LNV_EVENT_POINTER_DOWN, si.bounds_dip.x + 20.0f, si.bounds_dip.y + 17.0f,
+             LNV_BUTTON_LEFT, LNV_POINTER_MOUSE, 0u, 64 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 68 * LNV_NS_PER_MS);
+    xcd = lnv_command_desc_default();
+    xcd.name = "a.top"; xcd.label = "A"; xcd.execute = ki330_exec_cmd_; xcd.user = &log;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &xcd, &extra));
+    wb4_pump_(e.ui, 72 * LNV_NS_PER_MS);
+    wb4_ptr_(e.ui, LNV_EVENT_POINTER_UP, si.bounds_dip.x + 20.0f, si.bounds_dip.y + 17.0f,
+             LNV_BUTTON_LEFT, LNV_POINTER_MOUSE, 0u, 76 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 80 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(log.exec_count, 0u);
+
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
+/* Case 2: refresh and full click (DOWN+UP) in the same frame -> must execute the row seen BEFORE refresh. */
+static void test_ki330_same_frame_click_and_refresh(void)
+{
+    Wb4Env_ e;
+    LnvNode pal = {0u};
+    LnvCommand cmds[20];
+    LnvCommand top = {0u};
+    LnvCommandDesc tcd;
+    Ki330ExecLog_ log;
+    LnvSemanticInfo si;
+    memset(&log, 0, sizeof(log));
+    LNV_REQUIRE(wb4_env_init_(&e));
+    ki330_make_cmds_(e.ui, cmds, 20u, &log);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    wb4_pump_(e.ui, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, ""));
+    wb4_pump_(e.ui, 24 * LNV_NS_PER_MS);
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si));
+    /* Same frame: insert higher-ranked command AND queue DOWN+UP on row 0. */
+    tcd = lnv_command_desc_default();
+    tcd.name = "a.jump"; tcd.label = "A"; tcd.execute = ki330_exec_cmd_; tcd.user = &log;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &tcd, &top));
+    wb4_ptr_(e.ui, LNV_EVENT_POINTER_DOWN, si.bounds_dip.x + 20.0f, si.bounds_dip.y + 17.0f,
+             LNV_BUTTON_LEFT, LNV_POINTER_MOUSE, 0u, 28 * LNV_NS_PER_MS);
+    wb4_ptr_(e.ui, LNV_EVENT_POINTER_UP, si.bounds_dip.x + 20.0f, si.bounds_dip.y + 17.0f,
+             LNV_BUTTON_LEFT, LNV_POINTER_MOUSE, 0u, 29 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 32 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(log.exec_id, cmds[0].id);
+
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
+/* Case 3: active touch drag scroll must keep scrolling across a refresh. */
+static void test_ki330_touch_scroll_survives_refresh(void)
+{
+    Wb4Env_ e;
+    LnvNode pal = {0u};
+    LnvCommand cmds[40];
+    Ki330ExecLog_ log;
+    LnvSemanticInfo si0, si_after;
+    float y_before, y_after;
+    memset(&log, 0, sizeof(log));
+    LNV_REQUIRE(wb4_env_init_(&e));
+    ki330_make_cmds_(e.ui, cmds, 40u, &log);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    wb4_pump_(e.ui, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, ""));
+    wb4_pump_(e.ui, 24 * LNV_NS_PER_MS);
+    si0 = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si0));
+    /* Touch down & drag up 20 DIP to enter scroll mode. */
+    wb4_ptr_(e.ui, LNV_EVENT_POINTER_DOWN, si0.bounds_dip.x + 20.0f, si0.bounds_dip.y + 120.0f,
+             LNV_BUTTON_LEFT, LNV_POINTER_TOUCH, 7u, 28 * LNV_NS_PER_MS);
+    wb4_ptr_(e.ui, LNV_EVENT_POINTER_MOVE, si0.bounds_dip.x + 20.0f, si0.bounds_dip.y + 100.0f,
+             LNV_BUTTON_LEFT, LNV_POINTER_TOUCH, 7u, 32 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 36 * LNV_NS_PER_MS);
+    si_after = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si_after));
+    y_before = si_after.bounds_dip.y;
+    /* Trigger refresh mid-drag. */
+    lnv_ui_command_set_enabled(e.ui, cmds[39], false);
+    wb4_pump_(e.ui, 40 * LNV_NS_PER_MS);
+    /* Continue dragging up another 60 DIP -> list MUST keep scrolling. */
+    wb4_ptr_(e.ui, LNV_EVENT_POINTER_MOVE, si0.bounds_dip.x + 20.0f, si0.bounds_dip.y + 40.0f,
+             LNV_BUTTON_LEFT, LNV_POINTER_TOUCH, 7u, 44 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 48 * LNV_NS_PER_MS);
+    si_after = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si_after));
+    y_after = si_after.bounds_dip.y;
+    LNV_CHECK(y_after < y_before - 40.0f);
+    wb4_ptr_(e.ui, LNV_EVENT_POINTER_UP, si0.bounds_dip.x + 20.0f, si0.bounds_dip.y + 40.0f,
+             LNV_BUTTON_LEFT, LNV_POINTER_TOUCH, 7u, 52 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 56 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(log.exec_count, 0u);
+
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
+/* Case 4: wheel-scrolled away from selected row -> refresh must NOT jump back to selected row. */
+static void test_ki330_wheel_scrolled_away_stays_on_refresh(void)
+{
+    Wb4Env_ e;
+    LnvNode pal = {0u};
+    LnvCommand cmds[60];
+    Ki330ExecLog_ log;
+    LnvSemanticInfo si0;
+    LnvEvent wev;
+    float y_scrolled, y_after;
+    memset(&log, 0, sizeof(log));
+    LNV_REQUIRE(wb4_env_init_(&e));
+    ki330_make_cmds_(e.ui, cmds, 60u, &log);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    wb4_pump_(e.ui, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, ""));
+    wb4_pump_(e.ui, 24 * LNV_NS_PER_MS);
+    si0 = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si0));
+    /* Row 0 is selected. Wheel down far enough that row 0 is well off the top of the list. */
+    memset(&wev, 0, sizeof(wev));
+    wev.type = LNV_EVENT_POINTER_WHEEL;
+    wev.timestamp_ns = 28 * LNV_NS_PER_MS;
+    wev.u.pointer.x = si0.bounds_dip.x + 20.0f;
+    wev.u.pointer.y = si0.bounds_dip.y + 40.0f;
+    wev.u.pointer.wheel_y = -10.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(e.ui, &wev));
+    wb4_pump_(e.ui, 36 * LNV_NS_PER_MS);
+    si0 = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si0));
+    y_scrolled = si0.bounds_dip.y;
+    LNV_CHECK(y_scrolled < 0.0f);
+    /* Refresh commands while row 0 is off-screen -> scroll position MUST NOT jump back to row 0. */
+    lnv_ui_command_set_enabled(e.ui, cmds[59], false);
+    wb4_pump_(e.ui, 44 * LNV_NS_PER_MS);
+    si0 = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si0));
+    y_after = si0.bounds_dip.y;
+    LNV_CHECK(fabsf(y_after - y_scrolled) < 1.0f);
+
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
 LNV_TEST_SUITE(ui_workbench_p4) = {
     {"ui.workbench.cp_fuzzy_ranking", test_cp_fuzzy_ranking},
     {"ui.workbench.cp_focus_scope_keyboard_and_a11y", test_cp_focus_scope_keyboard_and_a11y},
@@ -2817,5 +3029,9 @@ LNV_TEST_SUITE(ui_workbench_p4) = {
     {"ui.workbench.rv430b_mixed_provider_reserve_and_open_reentry", test_rv430b_mixed_provider_reserve_and_open_reentry},
     {"ui.workbench.rv430b_missed_mutations", test_rv430b_missed_mutations},
     {"ui.workbench.mixed_refresh_oom", test_mixed_refresh_oom},
+    {"ui.workbench.ki330_press_release_with_refresh", test_ki330_press_release_with_refresh},
+    {"ui.workbench.ki330_same_frame_click_and_refresh", test_ki330_same_frame_click_and_refresh},
+    {"ui.workbench.ki330_touch_scroll_survives_refresh", test_ki330_touch_scroll_survives_refresh},
+    {"ui.workbench.ki330_wheel_scrolled_away_stays_on_refresh", test_ki330_wheel_scrolled_away_stays_on_refresh},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p4);
