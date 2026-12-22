@@ -63,7 +63,7 @@
 
 ## 未在本机验证 / 待 CI 产出
 
-- `tests/golden/ref/{vulkan,metal,gles3}/ui_workbench_chrome.png`：本机无软件 Vulkan（lavapipe）/Metal/GLES3 环境，禁止跨后端代用；需从对应 CI 真实制品核对后补入。
+- `tests/golden/ref/{vulkan,metal,gles3}/ui_workbench_chrome.png`：Metal/GLES3 在当前 Windows 主机上无对应环境（禁止跨后端代用）；WSL `Lunivect-CI` 具备软件 Vulkan（lavapipe），Vulkan 参考图待从 CI 真实制品核对后补入。
 - Linux / macOS / Android 平台编译与运行、ASan / TSan / UBSan、共享库导出与 amalgamation 全量 CI 构建待推送后由 CI 验证。
 - 真实屏幕阅读器（Narrator/NVDA）端到端语音交互未在本机人工验收。
 

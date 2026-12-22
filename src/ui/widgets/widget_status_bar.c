@@ -516,6 +516,13 @@ static void lnv_wstb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
     bool is_rtl;
 
     if (n == NULL || st == NULL) return;
+    /* rv429c 2.1: start indeterminate progress animation timer in draw_ too, because reaching draw_
+     * proves the StatusBar is effectively visible again even after a parent hide/collapse/detach. */
+    if (lnv_wstb_has_active_indeterminate_(st) && !st->anim_timer_pending) {
+        st->anim_timer_pending = true;
+        lnv_widget_request_timer(self, lnv_ui_deadline_add_(ui->has_frame ? ui->frame.time_ns : 0,
+                                                            LNV_WSB_ANIM_TICK_NS));
+    }
     scale = lnv_ui_effective_content_scale_(ui, self->node);
     is_rtl = (n->layout_cache.direction == 2u);
 

@@ -63,7 +63,7 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 - CI 中：
   - Windows（msvc-debug）安装并缓存这套工具，重新生成后比对；
   - Linux 的仓库检查用 `spirv-val` 校验入库的 SPIR-V（`tools/shaderc/validate.py`）；
-  - macOS 工作流 `shaders-macos.yml` 用 `xcrun metal` 编译入库的 MSL。为控制计费，它只在 `**/shaders/**`、`tools/shaderc/**` 或该工作流变化时运行（负责人决定，2026-12-03）。
+  - macOS 工作流 `macos.yml` 用 `xcrun metal` 编译入库的 MSL（不在 PR 上运行，见 §4）。
 
 ### 1.4 Vulkan 测试环境（T1-GPU-03）
 
@@ -134,12 +134,13 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 |---|---|---|
 | Windows x64 | MSVC Debug/Release、clang-cl ASan | WARP（D3D11）、lavapipe（Vulkan，注册到 `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`） |
 | Linux x64 | gcc Release、clang ASan+UBSan、clang TSan、clang Fuzz | lavapipe |
+| macOS arm64 | `macos.yml`：AppleClang Debug、Release，MSL 编译。**不在 PR 上运行**：每周在 `main` 上跑一次；改到 macOS 代码的分支、每个大进度之后和发布之前手动运行 `gh workflow run macos.yml --ref <分支>`（`docs/decisions/2026-12-23-macos-not-on-pull-requests.md`） | Metal（Apple Paravirtual device） |
 | Android | NDK r30（LTS，2026-12 核验）交叉编译 arm64 Debug/Release（Release 含 `liblunivect.so`），主机上运行 `shared.exports`；设备测试在开发机上用 `ctest --preset android-arm64-*` 运行（§1.5），尚无自托管设备 runner | 设备 GPU |
 | 自托管 Windows（RTX 4070 Laptop） | 夜间真实 GPU Golden + 基准 | NVIDIA |
 
 **合并（`.github/workflows/merge-on-green.yml`，DECISIONS.md 2026-12-03）**：
 - 打了 `merge-on-green` 标签的 PR，在头提交的全部检查通过后由工作流合并，并删除分支。
-- 触发时机：CI 或 macOS 着色器工作流跑完时，以及加上标签时。还有检查在排队或运行就不合并，等下一个工作流跑完再判断。
+- 触发时机：CI 或 CodeQL 跑完时，以及加上标签时。还有检查在排队或运行就不合并，等下一个工作流跑完再判断。
 - 合并后，工作流在 main 上补跑该 PR 跑过的工作流，因为用工作流令牌合并不会触发 push 工作流。main 上的这次运行失败时没有人会被自动通知，要看 Actions 页面。
 - 判断规则在 `tools/ci/merge_on_green.py`，自测 `test_merge_on_green.py` 在“Repository checks”任务里运行。
 - 不用 GitHub 自带的自动合并：它只等“必需检查”，私有仓库在免费套餐下设置不了必需检查。

@@ -5,6 +5,7 @@ set(LNV_RENDER2D_SOURCES
     render2d.c
     atlas.c
     canvas.c
+    cube_lut.c
     filter.c
     path.c)
 if(LNV_ENABLE_TEXT)
