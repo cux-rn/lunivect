@@ -53,7 +53,8 @@ typedef struct LnvAppCallbacks {
      * Optional. Every platform event after App applied it to its own state, and App's own
      * LNV_EVENT_GPU_DEVICE_LOST / LNV_EVENT_GPU_DEVICE_RESTORED (window_id 0). Return true to skip
      * App's default action: WINDOW_CLOSE_REQUESTED hides the window (and quits when no window is
-     * visible any more), QUIT_REQUESTED quits.
+     * visible any more), QUIT_REQUESTED quits. LNV_EVENT_TERMINATING cannot be cancelled by returning
+     * true and always exits the loop (KI-1110).
      */
     bool (*event)(void *user, LnvApp *app, const LnvEvent *event);
     /*
@@ -128,8 +129,9 @@ LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp
 LNV_API void lnv_app_destroy(LnvApp *app);
 
 /**
- * Run the main loop until lnv_app_quit, a QUIT_REQUESTED event, or the last visible window is
- * closed (default actions, see LnvAppCallbacks::event). Returns at once if there is no window.
+ * Run the main loop until lnv_app_quit, LNV_EVENT_TERMINATING (non-cancellable), a QUIT_REQUESTED
+ * event, or the last visible window is closed (default actions, see LnvAppCallbacks::event).
+ * Returns at once if there is no window.
  * @return LNV_OK; LNV_ERR_DEVICE_LOST (the device was lost and this backend cannot recover);
  *         LNV_ERR_PRECONDITION (called from inside a callback); LNV_ERR_WRONG_THREAD.
  * @ownership Borrows `app`.
@@ -139,7 +141,7 @@ LNV_API LnvResult lnv_app_run(LnvApp *app);
 /**
  * One iteration without sleeping: handle the pending events and render the windows that need a
  * frame (rendering may still wait for the display, see lnv_gpu_swapchain_wait).
- * @param out_quit optional: true once the app should quit.
+ * @param out_quit optional: true once the app should quit (always set after LNV_EVENT_TERMINATING).
  * @ownership Borrows `app`; writes optional `*out_quit`.
  * @return as lnv_app_run.
  * @thread app thread

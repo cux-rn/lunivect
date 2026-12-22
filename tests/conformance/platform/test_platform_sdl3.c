@@ -5532,6 +5532,131 @@ static void test_overlay_window_sdl3(void)
     sfx_destroy(&f);
 }
 
+#if defined(_WIN32)
+typedef LONG (NTAPI *LnvNtQueryTimerResolutionFn_)(PULONG min_res, PULONG max_res, PULONG cur_res);
+
+static bool query_timer_res_100ns_(ULONG *out_min, ULONG *out_max, ULONG *out_cur)
+{
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    LnvNtQueryTimerResolutionFn_ fn = NULL;
+    if (ntdll == NULL) return false;
+    fn = (LnvNtQueryTimerResolutionFn_)(uintptr_t)GetProcAddress(ntdll, "NtQueryTimerResolution");
+    if (fn == NULL) return false;
+    return fn(out_min, out_max, out_cur) == 0;
+}
+
+static double measure_sleep1_avg_ms_(int rounds)
+{
+    int64_t t0, t1;
+    int i;
+    /* Warm up one Sleep(1) to avoid first-slice quantization bias. */
+    Sleep(1);
+    t0 = lnv_time_now_ns();
+    for (i = 0; i < rounds; ++i) Sleep(1);
+    t1 = lnv_time_now_ns();
+    return ((double)(t1 - t0) / 1e6) / (double)rounds;
+}
+
+typedef struct WakeNoWinArg_ {
+    LnvPlatform *p;
+} WakeNoWinArg_;
+
+static void wake_no_win_thread_(void *user)
+{
+    WakeNoWinArg_ *a = (WakeNoWinArg_ *)user;
+    lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    lnv_platform_wake(a->p);
+}
+#endif
+
+static void test_timer_resolution_and_wait(void)
+{
+    SdlFx f;
+    bool skipped = false;
+    static const int k_targets_ms[3] = {2, 5, 8};
+    size_t ti;
+    LnvEvent ev;
+#if defined(_WIN32)
+    ULONG min_r = 0u, max_r = 0u, cur_before = 0u, cur_after = 0u;
+    bool have_ntq = query_timer_res_100ns_(&min_r, &max_r, &cur_before);
+    double sleep_before = measure_sleep1_avg_ms_(10);
+    double sleep_after = 0.0;
+    const char *hint = NULL;
+    (void)SDL_ResetHint(SDL_HINT_TIMER_RESOLUTION);
+#endif
+
+    if (!sfx_init(&f, &skipped)) return;
+#if defined(_WIN32)
+    hint = SDL_GetHint(SDL_HINT_TIMER_RESOLUTION);
+    sleep_after = measure_sleep1_avg_ms_(10);
+    if (have_ntq) (void)query_timer_res_100ns_(&min_r, &max_r, &cur_after);
+    printf("  timer_res: hint=%s sleep1_before=%.2fms sleep1_after=%.2fms ntq_before=%lu ntq_after=%lu (100ns)\n",
+           hint != NULL ? hint : "(null)", sleep_before, sleep_after,
+           (unsigned long)cur_before, (unsigned long)cur_after);
+    LNV_CHECK(hint != NULL && strcmp(hint, "0") == 0);
+    if (sleep_before >= 8.0) {
+        LNV_CHECK(sleep_after >= 8.0);
+    }
+#endif
+
+    for (ti = 0u; ti < 3u; ++ti) {
+        int target_ms = k_targets_ms[ti];
+        int r, rounds = 10, retries = 0;
+        double sum_ms = 0.0, min_ms = 1e9, max_ms = 0.0, avg_ms;
+        /* Drain any startup events first. */
+        while (lnv_platform_poll_event(f.p, &ev)) {}
+        for (r = 0; r < rounds; ++r) {
+            int64_t t0 = lnv_time_now_ns();
+            bool got = lnv_platform_wait_event(f.p, (int64_t)target_ms * LNV_NS_PER_MS, &ev);
+            double dt_ms = (double)(lnv_time_now_ns() - t0) / 1e6;
+            if (got && retries < 20) {
+                retries++;
+                --r;
+                continue;
+            }
+            LNV_CHECK(!got);
+            sum_ms += dt_ms;
+            if (dt_ms < min_ms) min_ms = dt_ms;
+            if (dt_ms > max_ms) max_ms = dt_ms;
+        }
+        avg_ms = sum_ms / (double)rounds;
+        printf("  wait_%dms: min=%.2f avg=%.2f max=%.2f avg_err=%+.2fms\n",
+               target_ms, min_ms, avg_ms, max_ms, avg_ms - (double)target_ms);
+        LNV_CHECK(avg_ms >= (double)target_ms - 0.5);
+        LNV_CHECK(avg_ms <= (double)target_ms + 4.0);
+    }
+
+#if defined(_WIN32)
+    /* Cross-thread wake with no open window must return well before the 500 ms deadline. */
+    {
+        WakeNoWinArg_ wa;
+        LnvThread *thr = NULL;
+        int64_t t0;
+        double dt_ms;
+        wa.p = f.p;
+        LNV_REQUIRE(lnv_thread_create(NULL, wake_no_win_thread_, &wa, "wake-nowin", &thr) == LNV_OK);
+        t0 = lnv_time_now_ns();
+        (void)lnv_platform_wait_event(f.p, 500 * LNV_NS_PER_MS, &ev);
+        dt_ms = (double)(lnv_time_now_ns() - t0) / 1e6;
+        lnv_thread_join(thr);
+        printf("  wake_no_window: %.2fms\n", dt_ms);
+        LNV_CHECK(dt_ms < 150.0);
+    }
+    sfx_destroy(&f);
+
+    /* Explicit app-set SDL_HINT_TIMER_RESOLUTION must be respected (not overwritten to "0"). */
+    (void)SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, "2");
+    if (sfx_init(&f, &skipped)) {
+        hint = SDL_GetHint(SDL_HINT_TIMER_RESOLUTION);
+        LNV_CHECK(hint != NULL && strcmp(hint, "2") == 0);
+        sfx_destroy(&f);
+    }
+    (void)SDL_ResetHint(SDL_HINT_TIMER_RESOLUTION);
+#else
+    sfx_destroy(&f);
+#endif
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -5564,6 +5689,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.app_menu_native_contract", test_app_menu_native_contract},
     {"conformance.platform.keep_awake_and_raise_sdl3", test_keep_awake_and_raise_sdl3},
     {"conformance.platform.screensaver_allowed_by_default", test_screensaver_allowed_by_default},
+    {"conformance.platform.timer_resolution_and_wait", test_timer_resolution_and_wait},
     {"conformance.platform.overlay_window_sdl3", test_overlay_window_sdl3},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
