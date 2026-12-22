@@ -66,6 +66,7 @@ struct LnvMediaAudioFeeder {
     uint32_t              track_count;
     uint32_t              active;
     uint64_t              seek_seq;       /* tells the feeder thread that a seek came while it was decoding */
+    uint64_t              content_frame;  /* stream content time, in frames, of the next frame written */
 
     /* Decoded frames not yet written: the counts are protected by mutex, the buffer belongs to the feeder
      * thread (or the manual pump) while pcm_avail_frames is 0. */
@@ -186,7 +187,7 @@ static LnvResult feeder_fill_(LnvMediaAudioFeeder *f)
         } else if (f->active + 1u < f->track_count && f->active < LNV_FEEDER_MAX_FINISHED) {
             /* Gapless handoff: the next track goes on in the same stream, without EOS in between. */
             track->boundary_frame = lnv_atomic_load_u64(&f->total_frames_pushed, LNV_ORDER_RELAXED);
-            track->boundary_ns = lnv_media_frames_to_ns_(track->boundary_frame, f->spec.sample_rate);
+            track->boundary_ns = lnv_media_frames_to_ns_(f->content_frame, f->spec.sample_rate);
             f->active++;
             lnv_atomic_store_u64(&f->current_track_frame, 0u, LNV_ORDER_RELEASE);
             feeder_publish_queue_locked_(f);
@@ -226,6 +227,7 @@ static LnvResult feeder_step_once_(LnvMediaAudioFeeder *f, uint32_t limit_frames
                 to_push, &written);
             f->pcm_head_frames += written;
             f->pcm_avail_frames -= written;
+            f->content_frame += written;
             lnv_atomic_fetch_add_u64(&f->total_frames_pushed, (uint64_t)written, LNV_ORDER_RELEASE);
             lnv_atomic_fetch_add_u64(&f->current_track_frame, (uint64_t)written, LNV_ORDER_RELEASE);
         }
@@ -369,6 +371,8 @@ LnvResult lnv_media_audio_feeder_create(LnvContext *ctx, LnvAudioOutput *output,
     f->tracks[0].decoder = decoder;
     f->tracks[0].seek_to = LNV_FEEDER_NO_SEEK;
     f->track_count = 1u;
+    f->content_frame = (uint64_t)(pos.content_ns / 1000000000) * dec_spec.sample_rate
+                     + (uint64_t)(pos.content_ns % 1000000000) * dec_spec.sample_rate / 1000000000u;
     f->ring_cap_seen = lnv_audio_stream_writable_frames(output, stream); /* the thread does not run yet */
     /* The longest wait of the feeder thread, and two device periods because at double speed one period takes
      * the frames of two. */
@@ -492,6 +496,7 @@ LnvResult lnv_media_audio_feeder_seek(LnvMediaAudioFeeder *feeder, uint64_t targ
     if (r == LNV_OK) r = lnv_audio_stream_seek_reset(feeder->output, feeder->stream, target_ns);
     if (r == LNV_OK) {
         feeder->tracks[feeder->active].seek_to = target_frame;
+        feeder->content_frame = target_frame;
         feeder->pcm_avail_frames = 0u;
         feeder->seek_seq++;
         lnv_atomic_store_u32(&feeder->seek_pending, 1u, LNV_ORDER_RELEASE);

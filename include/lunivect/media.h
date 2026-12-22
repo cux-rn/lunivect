@@ -921,6 +921,9 @@ LNV_API LnvResult lnv_media_audio_feeder_queue_next(LnvMediaAudioFeeder *feeder,
 
 /**
  * Retrieve the oldest finished (handed-off) decoder and its exact stream content handoff boundary.
+ * `*out_boundary_ns` is on the clock of lnv_audio_stream_position: the next track is heard from
+ * `content_ns >= *out_boundary_ns` on. `*out_boundary_frame` counts all frames pushed since create,
+ * across seeks (like `total_frames_pushed`).
  * Detaches the returned decoder so the caller can safely destroy it and its source.
  *
  * @thread owner-thread

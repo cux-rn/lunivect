@@ -454,7 +454,8 @@ LNV_API LnvResult lnv_media_audio_feeder_queue_next(LnvMediaAudioFeeder *feeder,
 /**
  * Retrieve the oldest finished (handed-off) decoder that the feeder thread will never touch again, together with the
  * exact handoff boundary in this stream's cumulative content frames / nanoseconds (recorded at the exact moment the
- * feeder switched from the finished track to the next track). Caller owns destruction of *out_decoder and its source.
+ * feeder switched from the finished track to the next track). The nanoseconds follow seeks: they are on the clock of
+ * lnv_audio_stream_position. The frames count everything pushed since create, also across seeks. Caller owns destruction of *out_decoder and its source.
  * Returns LNV_OK if a finished decoder was returned, or LNV_ERR_NOT_FOUND if none is ready.
  */
 LNV_API LnvResult lnv_media_audio_feeder_take_finished(LnvMediaAudioFeeder *feeder,

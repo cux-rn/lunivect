@@ -1273,7 +1273,7 @@ static void test_media_feeder_all(void)
         LNV_CHECK_EQ_INT(lnv_media_audio_feeder_take_finished(feeder, &fin, &bframe, &bns), LNV_OK);
         LNV_CHECK(fin == d1);
         LNV_CHECK_EQ_U64(bframe, 768u);
-        LNV_CHECK_EQ_INT(bns, 16000000); /* 768 / 48000 s = 16 ms */
+        LNV_CHECK_EQ_INT(bns, 21333333); /* content time: seek to frame 512, then 512 frames */
         LNV_CHECK_EQ_INT(lnv_media_audio_feeder_take_finished(feeder, &fin, NULL, NULL), LNV_ERR_NOT_FOUND);
 
         /* Render offline output and verify ZERO stale 0x1111 samples and ZERO silence gap at 0x5555 -> 0x2222! */
@@ -2930,6 +2930,33 @@ static void test_media_feeder_error_ends_stream(void)
     oa_rig_close_(&r);
 }
 
+/* The boundary of a gapless handoff is on the content clock that lnv_audio_stream_position reports, also
+   after a seek: the app compares the two to change the title at the right moment. */
+static void test_media_feeder_boundary_after_seek(void)
+{
+    OaFeederRig_ r;
+    LnvMediaAudioDecoder *fin = NULL;
+    int64_t bns = 0;
+    uint64_t bframe = 0u;
+    uint32_t guard = 0u;
+    int16_t sink[48];
+
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[1]), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 2u * OA_TRACK_FRAMES);
+    oa_expect_(&r, 0u, 0u, 2400u);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 6000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    (void)oa_pump_all_(&r);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_take_finished(r.feeder, &fin, &bframe, &bns), LNV_OK);
+    LNV_CHECK(fin == r.dec[0]);
+    LNV_CHECK_EQ_INT(bns, 200000000); /* the first track is 200 ms long, wherever it was played from */
+    do {
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, sink, 48u), LNV_OK);
+    } while (++guard < 1000u && oa_position_(&r).content_ns < bns);
+    LNV_CHECK_EQ_INT(sink[47], oa_sample_(0u, OA_TRACK_FRAMES - 1u)); /* that was the last frame before it */
+    oa_rig_close_(&r);
+}
+
 #endif /* LNV_HAS_AUDIO */
 
 LNV_TEST_SUITE(media) = {
@@ -2959,6 +2986,7 @@ LNV_TEST_SUITE(media) = {
     { "media.feeder.queue_next_near_end", test_media_feeder_queue_next_near_end },
     { "media.feeder.queue_next_near_end_threaded", test_media_feeder_queue_next_near_end_threaded },
     { "media.feeder.error_ends_stream", test_media_feeder_error_ends_stream },
+    { "media.feeder.boundary_after_seek", test_media_feeder_boundary_after_seek },
 #endif
 };
 LNV_TEST_SUITE_COUNT(media);
