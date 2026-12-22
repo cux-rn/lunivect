@@ -299,11 +299,13 @@ static void lnv_uisb_drag_to_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassHo
 bool lnv_uisb_event_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiEvent *ev)
 {
     const LnvUiClassHooks_ *hooks = lnv_uisb_hooks_(ui, n);
-    LnvNode node = n->self_handle;
-    bool held = ui->bar_drag.node.id == node.id &&
-                (ev->input == NULL || ev->input->u.pointer.pointer_id == ui->bar_drag.pointer_id);
+    LnvNode node;
+    bool held;
     int a;
     if (hooks == NULL || ev->phase != LNV_PHASE_TARGET) return false;
+    node = n->self_handle;
+    held = ui->bar_drag.node.id == node.id &&
+           (ev->input == NULL || ev->input->u.pointer.pointer_id == ui->bar_drag.pointer_id);
     switch (ev->type) {
         case LNV_UI_EVENT_POINTER_MOVE:
             if (held && ev->input != NULL) {
