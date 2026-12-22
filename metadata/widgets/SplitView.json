@@ -20,7 +20,7 @@
     { "name": "collapsed", "type": "Bool", "default": false, "affects": ["measure", "arrange", "render", "semantics"], "attached": true, "bindable": true, "doc": "Attached collapsed state; collapsed panes occupy 0 DIP and are hidden." }
   ],
   "events": [
-    { "name": "onResize", "args": "LnvSplitResizeEventArgs", "routing": "bubble", "doc": "Raised when a splitter drag or keyboard adjustment changes adjacent pane sizes." }
+    { "name": "onResize", "args": "LnvSplitResizeEventArgs", "routing": "bubble", "doc": "Raised when a splitter drag, keyboard adjustment, or double-click collapse/reset changes adjacent pane sizes." }
   ],
   "states": ["hover", "focused", "focusVisible", "disabled"]
 }

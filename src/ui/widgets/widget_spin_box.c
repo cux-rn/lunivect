@@ -25,6 +25,7 @@ typedef struct LnvUiSpinBoxState_ {
     bool editing;
     bool internal_prop_write;
     uint8_t hovered_part; /* 0=none, 1=inc, 2=dec */
+    float wheel_rest;     /* part of a notch that has not made a step yet */
     LnvUiTextCache_ tc;
 } LnvUiSpinBoxState_;
 
@@ -419,6 +420,7 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     }
 
     if (event->type == LNV_UI_EVENT_FOCUS_LOST) {
+        st->wheel_rest = 0.0f;
         lnv_wsb_commit_edit_buf_(self->ui, self->node, st);
         return false;
     }
@@ -503,9 +505,16 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL &&
         (n->states & LNV_STATE_FOCUSED) != 0u) {
         float wy = event->input->u.pointer.wheel_y;
+        float notches;
         double delta;
         if (!isfinite(wy) || wy == 0.0f) return false;
-        delta = (wy > 0.0f) ? st->step : -st->step;
+        /* A touchpad sends many small parts: one step for each whole notch. */
+        if ((wy > 0.0f) != (st->wheel_rest > 0.0f)) st->wheel_rest = 0.0f;
+        st->wheel_rest = fmaxf(-100.0f, fminf(st->wheel_rest + wy, 100.0f));
+        notches = truncf(st->wheel_rest * 1.001f);
+        if (notches == 0.0f) return true;
+        st->wheel_rest -= notches;
+        delta = (double)notches * st->step;
         st->editing = false;
         lnv_wsb_user_apply_(self->ui, self->node, st,
                             lnv_wsb_step_target_(st->value, delta, st->min_val, st->max_val, st->decimals));
@@ -552,7 +561,7 @@ static LnvResult lnv_wsb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     if (st == NULL || n == NULL || io_info == NULL) return LNV_ERR_STALE_HANDLE;
     if (sub_id == 0u) {
-        io_info->base.actions = LNV_SEM_ACTION_INCREMENT | LNV_SEM_ACTION_DECREMENT | LNV_SEM_ACTION_SET_VALUE;
+        io_info->base.actions |= LNV_SEM_ACTION_INCREMENT | LNV_SEM_ACTION_DECREMENT | LNV_SEM_ACTION_SET_VALUE;
         io_info->step = (float)st->step;
         return LNV_OK;
     }

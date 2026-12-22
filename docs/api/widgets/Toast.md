@@ -10,9 +10,6 @@ Non-intrusive timed notification host and toast stack with severity styling and 
 
 | Name | Macro | Type | Default | Flags | Description |
 |---|---|---|---|---|---|
-| `severity` | `LNV_PROP_SEVERITY` | `Enum` | `"info"` | bindable | Default severity for pushed toast notifications. |
-| `durationMs` | `LNV_PROP_DURATION_MS` | `Int32` | `4000` | bindable | Default auto-dismiss duration in milliseconds (0 = persistent). |
-| `dismissible` | `LNV_PROP_DISMISSIBLE` | `Bool` | `true` | bindable | Whether toasts show a dismiss button by default. |
 | `placement` | `LNV_PROP_PLACEMENT` | `Enum` | `"topRight"` | bindable | Anchor corner/edge for toast stack layout. |
 | `maxVisible` | `LNV_PROP_MAX_VISIBLE` | `Int32` | `5` | bindable | Maximum number of simultaneously visible toast items (1..32). |
 

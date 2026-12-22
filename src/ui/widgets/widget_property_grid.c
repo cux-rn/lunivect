@@ -12,6 +12,7 @@
 
 #define LNV_WPG_MAX_ENTRIES 4096u
 #define LNV_WPG_SLIDER_READOUT_W 50.0f
+#define LNV_WPG_DESC_H 46.0f
 
 typedef struct LnvWpgEditorCtx_ {
     LnvUi *ui;
@@ -91,6 +92,7 @@ typedef struct LnvUiPropertyGridState_ {
 
     LnvNode self_node;
     LnvUi *self_ui;
+    char sem_val_buf[128];
 } LnvUiPropertyGridState_;
 
 static void lnv_wpg_row_range_(float scroll_y, float view_h, float row_h, uint32_t row_count,
@@ -839,7 +841,7 @@ static LnvMeasureResult lnv_wpg_measure_(const LnvWidgetSelf *self, LnvConstrain
     LnvUiPropertyGridState_ *st = (LnvUiPropertyGridState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     float row_h = fmaxf(16.0f, lnv_wpg_float_prop_(self->ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
-    float desc_h = lnv_wpg_bool_prop_(self->ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? 44.0f : 0.0f;
+    float desc_h = lnv_wpg_bool_prop_(self->ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? LNV_WPG_DESC_H : 0.0f;
     float nat_h;
     LnvMeasureResult m;
 
@@ -865,6 +867,18 @@ static LnvMeasureResult lnv_wpg_measure_(const LnvWidgetSelf *self, LnvConstrain
     return m;
 }
 
+static double lnv_wpg_max_scroll_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiPropertyGridState_ *st = (const LnvUiPropertyGridState_ *)n->widget_state;
+    float row_h = fmaxf(16.0f, lnv_wpg_float_prop_(ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
+    float desc_h = lnv_wpg_bool_prop_(ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? LNV_WPG_DESC_H : 0.0f;
+    float list_h;
+    double total_h = (double)st->row_count * (double)row_h;
+    if (desc_h > n->layout.bounds.h * 0.4f) desc_h = 0.0f;
+    list_h = (st->last_list_h > 0.0f) ? st->last_list_h : fmaxf(0.0f, n->layout.bounds.h - desc_h);
+    return (list_h > 0.0f && total_h > (double)list_h) ? (total_h - (double)list_h) : 0.0;
+}
+
 static void lnv_wpg_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
 {
     LnvUiPropertyGridState_ *st = (LnvUiPropertyGridState_ *)self->state;
@@ -876,10 +890,17 @@ static void lnv_wpg_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     if (st == NULL || n == NULL) return;
 
     row_h = fmaxf(16.0f, lnv_wpg_float_prop_(self->ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
-    desc_h = lnv_wpg_bool_prop_(self->ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? 46.0f : 0.0f;
+    desc_h = lnv_wpg_bool_prop_(self->ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? LNV_WPG_DESC_H : 0.0f;
     if (desc_h > content_rect.h * 0.4f) desc_h = 0.0f;
     list_h = fmaxf(0.0f, content_rect.h - desc_h);
     st->last_list_h = list_h;
+    scroll = lnv_wpg_scroll_offset_(self->ui, n);
+    if ((double)scroll.y > lnv_wpg_max_scroll_(self->ui, n)) { /* there is less to show than before */
+        scroll.y = (float)lnv_wpg_max_scroll_(self->ui, n);
+        (void)lnv_uiscroll_write_(self->ui, self->node, scroll);
+        n = lnv_ui_get_node_(self->ui, self->node);
+        if (n == NULL) return;
+    }
 
     if (st->editor_node.id == 0u) return;
     en = lnv_ui_get_node_(self->ui, st->editor_node);
@@ -895,7 +916,6 @@ static void lnv_wpg_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         self->ui->in_layout_depth = saved_lay;
         return;
     }
-    scroll = lnv_wpg_scroll_offset_(self->ui, n);
     ry = content_rect.y + (float)st->editor_row * row_h - scroll.y;
     if (ry + row_h <= content_rect.y || ry >= content_rect.y + list_h) {
         uint32_t saved_lay = self->ui->in_layout_depth;
@@ -1001,7 +1021,7 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
     row_h = fmaxf(16.0f, lnv_wpg_float_prop_(self->ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
     ratio = lnv_wpg_effective_ratio_(self->ui, n, st, bounds.w);
-    desc_h = lnv_wpg_bool_prop_(self->ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? 46.0f : 0.0f;
+    desc_h = lnv_wpg_bool_prop_(self->ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? LNV_WPG_DESC_H : 0.0f;
     if (desc_h > bounds.h * 0.4f) desc_h = 0.0f;
     list_h = fmaxf(0.0f, bounds.h - desc_h);
     if (is_rtl) {
@@ -1334,7 +1354,7 @@ static int32_t lnv_wpg_row_at_point_(const LnvUi *ui, const LnvUiNode_ *n, const
     double raw;
     if (st->row_count == 0u || !isfinite(pos.x) || !isfinite(pos.y)) return -1;
     row_h = fmaxf(16.0f, lnv_wpg_float_prop_(ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
-    desc_h = lnv_wpg_bool_prop_(ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? 46.0f : 0.0f;
+    desc_h = lnv_wpg_bool_prop_(ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? LNV_WPG_DESC_H : 0.0f;
     if (desc_h > n->layout.bounds.h * 0.4f) desc_h = 0.0f;
     list_h = fmaxf(0.0f, n->layout.bounds.h - desc_h);
     if (pos.x < 0.0f || pos.x >= n->layout.bounds.w || pos.y < 0.0f || pos.y >= list_h) {
@@ -1396,35 +1416,54 @@ bool lnv_wpg_hover_tip_for_test_(LnvUi *ui, LnvNode pg, int32_t *out_hovered_row
     return true;
 }
 
+static void lnv_wpg_set_scroll_y_(LnvUi *ui, LnvNode pg_node, const LnvUiNode_ *n, double next_y)
+{
+    LnvVec2 scroll = lnv_wpg_scroll_offset_(ui, n);
+    double max_y = lnv_wpg_max_scroll_(ui, n);
+    lnv_uiscroll_moved_(ui, pg_node);
+    if (!isfinite(next_y)) return;
+    if (next_y < 0.0) next_y = 0.0;
+    if (next_y > max_y) next_y = max_y;
+    if (fabs(next_y - (double)scroll.y) <= 0.001) return;
+    if (!lnv_uiscroll_write_(ui, pg_node, lnv_vec2(scroll.x, (float)next_y))) return;
+    lnv_ui_mark_node_dirty_handle_(ui, pg_node, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+}
+
+static void lnv_wpg_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollRange_ *io_range)
+{
+    double max_y = lnv_wpg_max_scroll_(ui, n);
+    double cur_y = fmin(fmax(0.0, (double)lnv_wpg_scroll_offset_(ui, n).y), max_y);
+    io_range->back[1] = cur_y;
+    io_range->forward[1] = max_y - cur_y;
+}
+
+static void lnv_wpg_scroll_by_(LnvUi *ui, LnvNode pg_node, LnvVec2 delta)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, pg_node);
+    double cur_y;
+    if (n == NULL) return;
+    cur_y = fmin(fmax(0.0, (double)lnv_wpg_scroll_offset_(ui, n).y), lnv_wpg_max_scroll_(ui, n));
+    lnv_wpg_set_scroll_y_(ui, pg_node, n, cur_y + (double)delta.y);
+}
+
 static void lnv_wpg_ensure_row_visible_(LnvUi *ui, LnvNode pg_node, LnvUiPropertyGridState_ *st,
                                         const LnvUiNode_ *n, uint32_t row_idx)
 {
     float row_h = fmaxf(16.0f, lnv_wpg_float_prop_(ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
-    float desc_h = lnv_wpg_bool_prop_(ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? 46.0f : 0.0f;
+    float desc_h = lnv_wpg_bool_prop_(ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? LNV_WPG_DESC_H : 0.0f;
     float list_h;
     LnvVec2 scroll = lnv_wpg_scroll_offset_(ui, n);
     double cur_y = (double)scroll.y;
-    double total_h, max_y, top, bot, next_y;
+    double top, bot, next_y;
     if (desc_h > n->layout.bounds.h * 0.4f) desc_h = 0.0f;
     list_h = (st->last_list_h > 0.0f) ? st->last_list_h : fmaxf(0.0f, n->layout.bounds.h - desc_h);
     if (list_h <= 0.0f) return;
-    total_h = (double)st->row_count * (double)row_h;
-    max_y = (total_h > (double)list_h) ? (total_h - (double)list_h) : 0.0;
     top = (double)row_idx * (double)row_h;
     bot = top + (double)row_h;
     next_y = cur_y;
     if (top < cur_y) next_y = top;
     else if (bot > cur_y + (double)list_h) next_y = bot - (double)list_h;
-    if (next_y < 0.0) next_y = 0.0;
-    if (next_y > max_y) next_y = max_y;
-    if (fabs(next_y - cur_y) > 0.25) {
-        LnvValue v;
-        memset(&v, 0, sizeof(v));
-        v.type = LNV_VALUE_POINT;
-        v.u.vec2 = lnv_vec2(scroll.x, (float)next_y);
-        (void)lnv_node_set(ui, pg_node, LNV_PROP_SCROLL_OFFSET, &v);
-        lnv_ui_mark_node_dirty_handle_(ui, pg_node, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
-    }
+    lnv_wpg_set_scroll_y_(ui, pg_node, n, next_y);
 }
 
 static void lnv_wpg_commit_editor_(LnvUi *ui, LnvNode pg_node, bool close_after, bool restore_focus)
@@ -1846,6 +1885,13 @@ static bool lnv_wpg_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
 
+    if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL && st->row_count > 0u) {
+        LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input, lnv_vec2(n->layout.bounds.w, st->last_list_h));
+        if (!lnv_uiscroll_add_(self->ui, self->node, lnv_vec2(0.0f, wheel.y), event->input)) return false;
+        event->handled = true;
+        return true;
+    }
+
     if (event->type == LNV_UI_EVENT_POINTER_LEAVE) {
         if (st->hovered_row != -1 || st->hovered_split) {
             st->hovered_row = -1;
@@ -1872,7 +1918,7 @@ static bool lnv_wpg_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         {
             float ratio = lnv_wpg_effective_ratio_(self->ui, n, st, bw);
             float split_x = is_rtl ? (bw * (1.0f - ratio)) : (bw * ratio);
-            float desc_h = lnv_wpg_bool_prop_(self->ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? 46.0f : 0.0f;
+            float desc_h = lnv_wpg_bool_prop_(self->ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? LNV_WPG_DESC_H : 0.0f;
             float list_h = fmaxf(0.0f, n->layout.bounds.h - (desc_h > n->layout.bounds.h * 0.4f ? 0.0f : desc_h));
             bool on_split = (bw > 20.0f && event->position.y >= 0.0f && event->position.y < list_h &&
                              fabsf(event->position.x - split_x) <= 3.0f);
@@ -1973,7 +2019,7 @@ static bool lnv_wpg_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             moved = true;
         } else if (k == LNV_KEY_PAGEDOWN || k == LNV_KEY_PAGEUP) {
             float row_h = fmaxf(16.0f, lnv_wpg_float_prop_(self->ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
-            float desc_h = lnv_wpg_bool_prop_(self->ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? 46.0f : 0.0f;
+            float desc_h = lnv_wpg_bool_prop_(self->ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? LNV_WPG_DESC_H : 0.0f;
             float list_h = (st->last_list_h > 0.0f)
                                ? st->last_list_h
                                : fmaxf(0.0f, n->layout.bounds.h - (desc_h > n->layout.bounds.h * 0.4f ? 0.0f : desc_h));
@@ -2318,19 +2364,231 @@ void lnv_property_source_destroy(LnvPropertySource *source)
 
 /* ==== Registration =========================================================================== */
 
+static uint32_t lnv_wpg_sem_virtual_children_(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max)
+{
+    const LnvUiPropertyGridState_ *st = (const LnvUiPropertyGridState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    uint32_t count, i, emit;
+    if (st == NULL || n == NULL || st->row_count == 0u) return 0u;
+    count = st->row_count;
+    emit = (count < max) ? count : max;
+    if (out_sub_ids != NULL) {
+        for (i = 0u; i < emit; ++i) {
+            out_sub_ids[i] = i + 1u;
+        }
+    }
+    return count;
+}
+
+static LnvResult lnv_wpg_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    LnvUiPropertyGridState_ *st = (LnvUiPropertyGridState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    float row_h, desc_h, list_h;
+    LnvVec2 scroll;
+    if (st == NULL || n == NULL || io_info == NULL) return LNV_ERR_STALE_HANDLE;
+    row_h = fmaxf(16.0f, lnv_wpg_float_prop_(self->ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
+    desc_h = lnv_wpg_bool_prop_(self->ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? LNV_WPG_DESC_H : 0.0f;
+    if (desc_h > n->layout.bounds.h * 0.4f) desc_h = 0.0f;
+    list_h = (st->last_list_h > 0.0f) ? st->last_list_h : fmaxf(0.0f, n->layout.bounds.h - desc_h);
+    scroll = lnv_wpg_scroll_offset_(self->ui, n);
+
+    if (sub_id == 0u) {
+        double total_h = (double)st->row_count * (double)row_h;
+        double max_y = total_h - (double)list_h;
+        io_info->set_size = st->row_count;
+        io_info->scroll_h_percent = -1.0f;
+        io_info->scroll_h_view_percent = 100.0f;
+        if (max_y > 0.0 && list_h > 0.0f) {
+            double pct = ((double)scroll.y / max_y) * 100.0;
+            double vp_p = ((double)list_h / total_h) * 100.0;
+            if (pct < 0.0) pct = 0.0;
+            if (pct > 100.0) pct = 100.0;
+            if (vp_p < 0.0) vp_p = 0.0;
+            if (vp_p > 100.0) vp_p = 100.0;
+            io_info->scroll_v_percent = (float)pct;
+            io_info->scroll_v_view_percent = (float)vp_p;
+            io_info->base.actions |= LNV_SEM_ACTION_SCROLL;
+        } else {
+            io_info->scroll_v_percent = -1.0f;
+            io_info->scroll_v_view_percent = 100.0f;
+        }
+        return LNV_OK;
+    }
+
+    {
+        uint32_t row_idx = sub_id - 1u;
+        const LnvWpgRow_ *rw;
+        if (row_idx >= st->row_count || st->rows == NULL) return LNV_ERR_NOT_FOUND;
+        rw = &st->rows[row_idx];
+        io_info->set_size = st->row_count;
+        io_info->pos_in_set = row_idx + 1u;
+        io_info->base.states = LNV_SEM_STATE_FOCUSABLE;
+        if ((int32_t)row_idx == st->selected_row) {
+            io_info->base.states |= LNV_SEM_STATE_SELECTED;
+            if ((n->states & LNV_STATE_FOCUSED) != 0u) {
+                io_info->base.states |= LNV_SEM_STATE_FOCUSED;
+            }
+        }
+        io_info->base.actions = LNV_SEM_ACTION_SELECT | LNV_SEM_ACTION_FOCUS | LNV_SEM_ACTION_SCROLL_INTO_VIEW;
+        if (rw->is_group_header) {
+            const LnvWpgGroup_ *g = &st->groups[rw->group_idx];
+            io_info->base.role = LNV_ROLE_TREE_ITEM;
+            io_info->base.name = g->name_ptr;
+            if (!g->collapsed) {
+                io_info->base.states |= LNV_SEM_STATE_EXPANDED;
+                io_info->base.actions |= LNV_SEM_ACTION_COLLAPSE | LNV_SEM_ACTION_CLICK;
+            } else {
+                io_info->base.actions |= LNV_SEM_ACTION_EXPAND | LNV_SEM_ACTION_CLICK;
+            }
+        } else {
+            const LnvPropertyEntry *e = &st->entries[rw->entry_idx];
+            LnvValue val;
+            io_info->base.role = LNV_ROLE_TABLE_ROW;
+            io_info->base.name = (e->display_name_utf8 != NULL) ? e->display_name_utf8 : e->name_utf8;
+            if (e->read_only) io_info->base.states |= LNV_SEM_STATE_READ_ONLY;
+            if (!e->read_only && (e->type == LNV_VALUE_BOOL || e->type == LNV_VALUE_ENUM)) {
+                io_info->base.actions |= LNV_SEM_ACTION_CLICK;
+            }
+            st->sem_val_buf[0] = '\0';
+            if (st->source != NULL && st->source->vtbl != NULL && st->source->vtbl->get_value != NULL) {
+                uint32_t gen_before = st->reload_gen;
+                LnvResult gr;
+                LnvPropertyEntry e_copy = *e;
+                memset(&val, 0, sizeof(val));
+                self->ui->callback_depth++;
+                gr = st->source->vtbl->get_value(st->source, e_copy.id, &val);
+                self->ui->callback_depth--;
+                lnv_ui_flush_deferred_destroys_(self->ui);
+                if (lnv_wpg_resolve_(self->ui, self->node, &st, &n) != LNV_OK) return LNV_ERR_STALE_HANDLE;
+                /* The source reloaded in its callback: this row, and the name set above, are gone. */
+                if (st->reload_gen != gen_before) return LNV_ERR_NOT_FOUND;
+                if (gr == LNV_OK) {
+                    lnv_wpg_format_value_(&e_copy, &val, st->sem_val_buf, sizeof(st->sem_val_buf));
+                    io_info->base.value_text = st->sem_val_buf;
+                }
+            }
+        }
+        if (n->layout.has_arranged) {
+            LnvRect wb = lnv_node_window_bounds(self->ui, self->node);
+            io_info->bounds_dip = lnv_rect(wb.x, wb.y + (float)row_idx * row_h - scroll.y, wb.w, row_h);
+        }
+    }
+    return LNV_OK;
+}
+
+static LnvResult lnv_wpg_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg)
+{
+    LnvUiPropertyGridState_ *st = (LnvUiPropertyGridState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    if (st == NULL || n == NULL) return LNV_ERR_STALE_HANDLE;
+    if ((n->states & LNV_STATE_DISABLED) != 0u) return LNV_ERR_PRECONDITION;
+
+    if (sub_id == 0u) {
+        if (action == LNV_SEM_ACTION_SCROLL) {
+            double req_pct;
+            if (arg == NULL || arg->type != LNV_VALUE_POINT || !isfinite(arg->u.vec2.y)) {
+                return LNV_ERR_INVALID_ARGUMENT;
+            }
+            if (arg->u.vec2.y < 0.0f) return LNV_OK;
+            req_pct = arg->u.vec2.y > 100.0f ? 100.0 : (double)arg->u.vec2.y;
+            lnv_wpg_set_scroll_y_(self->ui, self->node, n, (req_pct * 0.01) * lnv_wpg_max_scroll_(self->ui, n));
+            return LNV_OK;
+        }
+        return LNV_ERR_UNSUPPORTED;
+    }
+
+    {
+        uint32_t row_idx = sub_id - 1u;
+        const LnvWpgRow_ *rw;
+        if (row_idx >= st->row_count || st->rows == NULL) return LNV_ERR_NOT_FOUND;
+        rw = &st->rows[row_idx];
+        if (action == LNV_SEM_ACTION_SELECT || action == LNV_SEM_ACTION_FOCUS) {
+            st->selected_row = (int32_t)row_idx;
+            (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_PROGRAM);
+            if (lnv_wpg_resolve_(self->ui, self->node, &st, &n) == LNV_OK && row_idx < st->row_count) {
+                lnv_wpg_ensure_row_visible_(self->ui, self->node, st, n, row_idx);
+            }
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+            return LNV_OK;
+        }
+        if (action == LNV_SEM_ACTION_SCROLL_INTO_VIEW) {
+            lnv_wpg_ensure_row_visible_(self->ui, self->node, st, n, row_idx);
+            return LNV_OK;
+        }
+        if (rw->is_group_header) {
+            const LnvWpgGroup_ *g = &st->groups[rw->group_idx];
+            if (action == LNV_SEM_ACTION_EXPAND) {
+                if (g->collapsed) return lnv_property_grid_toggle_group(self->ui, self->node, g->name_ptr);
+                return LNV_OK;
+            }
+            if (action == LNV_SEM_ACTION_COLLAPSE) {
+                if (!g->collapsed) return lnv_property_grid_toggle_group(self->ui, self->node, g->name_ptr);
+                return LNV_OK;
+            }
+            if (action == LNV_SEM_ACTION_CLICK) {
+                return lnv_property_grid_toggle_group(self->ui, self->node, g->name_ptr);
+            }
+        } else if (action == LNV_SEM_ACTION_CLICK) {
+            const LnvPropertyEntry *e = &st->entries[rw->entry_idx];
+            if (e->read_only || (e->type != LNV_VALUE_BOOL && e->type != LNV_VALUE_ENUM)) {
+                return LNV_ERR_UNSUPPORTED;
+            }
+            st->selected_row = (int32_t)row_idx;
+            lnv_wpg_activate_row_(self->ui, self->node, st, row_idx);
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+            return LNV_OK;
+        }
+    }
+    return LNV_ERR_UNSUPPORTED;
+}
+
+static uint32_t lnv_wpg_sem_focused_sub_(const LnvWidgetSelf *self)
+{
+    const LnvUiPropertyGridState_ *st = (const LnvUiPropertyGridState_ *)self->state;
+    if (st == NULL || st->selected_row < 0 || (uint32_t)st->selected_row >= st->row_count) return 0u;
+    return (uint32_t)st->selected_row + 1u;
+}
+
+static uint32_t lnv_wpg_sem_hit_test_sub_(const LnvWidgetSelf *self, LnvVec2 local_point)
+{
+    const LnvUiPropertyGridState_ *st = (const LnvUiPropertyGridState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    int32_t row;
+    if (st == NULL || n == NULL) return 0u;
+    row = lnv_wpg_row_at_point_(self->ui, n, st, local_point);
+    return (row >= 0) ? ((uint32_t)row + 1u) : 0u;
+}
+
 static const LnvWidgetCallbacks lnv_cb_property_grid_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
     lnv_wpg_init_, lnv_wpg_fini_, lnv_wpg_measure_, lnv_wpg_arrange_, lnv_wpg_draw_,
     lnv_wpg_event_, lnv_wpg_semantics_, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL,
+    lnv_wpg_sem_virtual_children_, lnv_wpg_sem_info_, lnv_wpg_sem_action_,
+    lnv_wpg_sem_focused_sub_, lnv_wpg_sem_hit_test_sub_,
     NULL, NULL, NULL,
 };
 
+/* An open editor scrolls with its row, but not over the description or out of the grid. */
+static bool lnv_wpg_child_area_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *out_area)
+{
+    const LnvUiPropertyGridState_ *st = (const LnvUiPropertyGridState_ *)n->widget_state;
+    LNV_UNUSED(ui);
+    if (st == NULL || st->last_list_h <= 0.0f) return false;
+    *out_area = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, fminf(st->last_list_h, n->layout.bounds.h));
+    return true;
+}
+
+static const LnvUiClassHooks_ lnv_hooks_property_grid_ = {true, lnv_wpg_child_area_, NULL, NULL,
+                                                           lnv_wpg_scroll_range_, lnv_wpg_scroll_by_, NULL};
+
 LnvResult lnv_ui_register_widget_property_grid(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_property_grid_, &lnv_cb_property_grid_,
-                                             sizeof(LnvUiPropertyGridState_),
-                                             LNV_ALIGNOF(LnvUiPropertyGridState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_property_grid_, &lnv_cb_property_grid_,
+                                                    sizeof(LnvUiPropertyGridState_),
+                                                    LNV_ALIGNOF(LnvUiPropertyGridState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_PROPERTY_GRID, &lnv_hooks_property_grid_);
+    return r;
 }
 
 bool lnv_wpg_active_editor_for_test_(const LnvUi *ui, LnvNode pg, uint32_t *out_prop_id, uint32_t *out_editor_row)

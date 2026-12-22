@@ -953,6 +953,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_style.c
         ui/test_ui_layout.c
         ui/test_ui_events.c
+        ui/test_ui_scroll.c
         ui/test_ui_extra.c
         ui/test_ui_semantics_ex.c
         ui/test_ui_viewports.c

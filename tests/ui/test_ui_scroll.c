@@ -1,0 +1,1087 @@
+/*
+ * Lunivect UI tests: how content moves when the wheel or an animated scroll function sends it (RFC-0037 §3).
+ * SPDX-License-Identifier: MIT
+ */
+#include "lnv_test.h"
+#include "lunivect/ui.h"
+#include "lunivect/ui_widgets.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#define SC_FRAME_60 16666667LL
+#define SC_FRAME_144 6944444LL
+#define SC_VIEW_W 200.0f
+#define SC_VIEW_H 200.0f
+#define SC_NOWHERE (-1.0e6f)
+
+typedef struct ScAlloc_ {
+    uint32_t calls;
+} ScAlloc_;
+
+static void *sc_alloc_(void *user, size_t size, size_t align)
+{
+    ((ScAlloc_ *)user)->calls++;
+    return lnv_alloc(lnv_default_allocator(), size, align);
+}
+
+static void *sc_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    ((ScAlloc_ *)user)->calls++;
+    return lnv_realloc(lnv_default_allocator(), ptr, old_size, new_size, align);
+}
+
+static void sc_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    LNV_UNUSED(user);
+    lnv_free(lnv_default_allocator(), ptr, size, align);
+}
+
+typedef struct ScRig_ {
+    ScAlloc_ mem;
+    LnvAllocator alloc;
+    LnvContext *ctx;
+    LnvUi *ui;
+    LnvNode view;     /* a ScrollView of 200 x 200 at the top left */
+    LnvNode content;  /* a Column as tall as asked for */
+    LnvNode stop_at;  /* what sc_on_scroll_ acts on */
+    int act;          /* 1: scroll_to(0), 2: destroy the view, in the first onScroll; 3: put the offset into the store, in each */
+    LnvStore *store;
+    int64_t t;
+    float scale;
+    uint32_t events;
+    float moved;      /* sum of the deltas */
+    float last;       /* the last offset that was reported */
+} ScRig_;
+
+static void sc_on_scroll_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    ScRig_ *g = (ScRig_ *)user;
+    const LnvScrollEventArgs *sa = (const LnvScrollEventArgs *)ev->args;
+    int act = g->act;
+    g->events++;
+    g->moved += sa->delta.y;
+    g->last = sa->offset.y;
+    g->act = 0;
+    if (act == 1) LNV_CHECK_OK(lnv_scroll_view_scroll_to(ui, g->stop_at, lnv_vec2(0.0f, 0.0f), false));
+    if (act == 2) lnv_node_destroy(ui, g->stop_at);
+    if (act == 3) { /* every time: the way back of a binding, made by hand */
+        LnvValue v;
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_POINT;
+        v.u.vec2 = sa->offset;
+        LNV_CHECK_OK(lnv_store_set(g->store, "offset", &v));
+        g->act = act;
+    }
+}
+
+static void sc_frame_(ScRig_ *g, int64_t dt)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    g->t += dt;
+    fi.time_ns = g->t;
+    fi.width = 400.0f;
+    fi.height = 300.0f;
+    fi.content_scale = g->scale;
+    LNV_CHECK_OK(lnv_ui_begin_frame(g->ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(g->ui));
+}
+
+static bool sc_open_(ScRig_ *g, float content_h)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    memset(g, 0, sizeof(*g));
+    g->alloc = lnv_allocator_init();
+    g->alloc.alloc = sc_alloc_;
+    g->alloc.realloc = sc_realloc_;
+    g->alloc.free = sc_free_;
+    g->alloc.user = &g->mem;
+    cd.allocator = &g->alloc;
+    g->scale = 1.0f;
+    g->t = 1000000000LL;
+    if (lnv_context_create(&cd, &g->ctx) != LNV_OK) return false;
+    if (lnv_ui_create(g->ctx, NULL, &g->ui) != LNV_OK) return false;
+    if (lnv_ui_register_builtin_widgets(g->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) != LNV_OK) {
+        return false;
+    }
+    LNV_CHECK_OK(lnv_node_create(g->ui, LNV_WIDGET_SCROLL_VIEW, &g->view));
+    LNV_CHECK_OK(lnv_node_set_length(g->ui, g->view, LNV_PROP_WIDTH, lnv_length_dp(SC_VIEW_W)));
+    LNV_CHECK_OK(lnv_node_set_length(g->ui, g->view, LNV_PROP_HEIGHT, lnv_length_dp(SC_VIEW_H)));
+    LNV_CHECK_OK(lnv_node_set_enum(g->ui, g->view, LNV_PROP_H_ALIGN, 1u));
+    LNV_CHECK_OK(lnv_node_set_enum(g->ui, g->view, LNV_PROP_V_ALIGN, 1u));
+    LNV_CHECK_OK(lnv_node_set_bool(g->ui, g->view, LNV_PROP_SMOOTH_SCROLL, true));
+    LNV_CHECK_OK(lnv_node_create(g->ui, LNV_WIDGET_COLUMN, &g->content));
+    LNV_CHECK_OK(lnv_node_set_length(g->ui, g->content, LNV_PROP_HEIGHT, lnv_length_dp(content_h)));
+    LNV_CHECK_OK(lnv_node_append(g->ui, g->view, g->content));
+    LNV_CHECK_OK(lnv_node_append(g->ui, lnv_ui_root(g->ui), g->view));
+    LNV_CHECK_OK(lnv_node_on(g->ui, g->view, LNV_UI_EVENT_SCROLL, 0u, sc_on_scroll_, g, NULL));
+    g->stop_at = g->view;
+    sc_frame_(g, 0);
+    return true;
+}
+
+static void sc_close_(ScRig_ *g)
+{
+    lnv_ui_destroy(g->ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(g->ctx), 0u);
+    lnv_context_destroy(g->ctx);
+}
+
+static float sc_at_(const ScRig_ *g, LnvNode node)
+{
+    LnvValue v;
+    LNV_CHECK_OK(lnv_node_get(g->ui, node, LNV_PROP_SCROLL_OFFSET, &v));
+    return v.u.vec2.y;
+}
+
+/* `y` notches, negative = down, for the next frame. 48 DIP each. */
+static void sc_wheel_(ScRig_ *g, float y, uint32_t flags)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_WHEEL;
+    ev.timestamp_ns = g->t;
+    ev.u.pointer.x = 20.0f;
+    ev.u.pointer.y = 20.0f;
+    ev.u.pointer.wheel_y = y;
+    ev.u.pointer.wheel_flags = flags;
+    ev.u.pointer.wheel_unit_dip = (flags & LNV_WHEEL_PRECISE) != 0u ? 1.0f : 48.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(g->ui, &ev));
+}
+
+static void sc_key_(ScRig_ *g, LnvKey key)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = g->t;
+    ev.u.key.key = key;
+    LNV_CHECK_OK(lnv_ui_push_event(g->ui, &ev));
+}
+
+/* Frames until nothing moves any more. */
+static int sc_settle_(ScRig_ *g, int64_t dt)
+{
+    int64_t deadline;
+    int n = 0;
+    do {
+        sc_frame_(g, dt);
+        n++;
+    } while (n < 1000 && lnv_ui_needs_frame(g->ui, &deadline));
+    LNV_CHECK(n < 1000);
+    return n;
+}
+
+/* One notch: every frame gets closer, none goes too far, and it ends exactly where it should. */
+static void test_wheel_glides(void)
+{
+    ScRig_ g;
+    float prev = 0.0f;
+    int64_t deadline;
+    int i, frames = 0;
+
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_CHECK(!lnv_ui_needs_frame(g.ui, &deadline));
+    sc_wheel_(&g, -1.0f, 0u);
+    for (i = 0; i < 60; ++i) {
+        float at;
+        sc_frame_(&g, SC_FRAME_60);
+        at = sc_at_(&g, g.view);
+        if (i == 0) LNV_CHECK(at > 0.0f && at < 24.0f); /* not a frame late, and not a jump */
+        LNV_CHECK(at >= prev && at <= 48.0f);
+        LNV_CHECK(at == floorf(at));
+        LNV_CHECK_EQ_INT((int)g.events, (at > prev ? 1 : 0));
+        LNV_CHECK_NEAR(g.moved, at > prev ? at - prev : 0.0f, 1e-3f);
+        g.events = 0u;
+        g.moved = 0.0f;
+        prev = at;
+        if (!lnv_ui_needs_frame(g.ui, &deadline)) break;
+        frames++;
+    }
+    LNV_CHECK_NEAR(prev, 48.0f, 0.0f);
+    LNV_CHECK(frames >= 6 && frames <= 24); /* 0.1 s to 0.4 s */
+    sc_close_(&g);
+}
+
+/* The path does not depend on how often it is looked at. */
+static void test_same_path_at_60_and_144_hz(void)
+{
+    static ScRig_ a, b;
+    int i, j;
+    LNV_REQUIRE(sc_open_(&a, 100000.0f));
+    LNV_REQUIRE(sc_open_(&b, 100000.0f));
+    a.scale = b.scale = 8.0f; /* rounding to pixels hides less */
+    sc_frame_(&a, 0);
+    sc_frame_(&b, 0);
+    for (i = 0; i < 40; ++i) {
+        if (i == 0 || i == 3 || i == 5 || i == 20) {
+            sc_wheel_(&a, i == 20 ? 2.0f : -1.0f, 0u);
+            sc_wheel_(&b, i == 20 ? 2.0f : -1.0f, 0u);
+        }
+        /* The same event is seen first by frames at the same time, then come more frames in between. */
+        sc_frame_(&a, 0);
+        sc_frame_(&b, 0);
+        sc_frame_(&a, 5 * SC_FRAME_144);
+        for (j = 0; j < 5; ++j) sc_frame_(&b, SC_FRAME_144);
+        LNV_CHECK_NEAR(sc_at_(&a, a.view), sc_at_(&b, b.view), 0.26f);
+    }
+    LNV_CHECK_NEAR(sc_at_(&a, a.view), 48.0f, 0.0f);
+    LNV_CHECK_NEAR(sc_at_(&b, b.view), 48.0f, 0.0f);
+    sc_close_(&a);
+    sc_close_(&b);
+}
+
+/* More notches while it is moving: all of them count, and the speed does not drop in between. */
+static void test_more_notches_keep_the_speed(void)
+{
+    ScRig_ g;
+    float at[9];
+    int i;
+    LNV_REQUIRE(sc_open_(&g, 100000.0f));
+    sc_wheel_(&g, -1.0f, 0u);
+    at[0] = 0.0f;
+    for (i = 1; i < 9; ++i) {
+        if (i == 4) sc_wheel_(&g, -1.0f, 0u);
+        sc_frame_(&g, SC_FRAME_60);
+        at[i] = sc_at_(&g, g.view);
+    }
+    LNV_CHECK(at[4] - at[3] > at[3] - at[2]);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 96.0f, 0.0f);
+
+    /* Back again before it has arrived: it turns round and ends where the sum of the notches is. */
+    sc_wheel_(&g, -2.0f, 0u);
+    for (i = 0; i < 4; ++i) sc_frame_(&g, SC_FRAME_60);
+    sc_wheel_(&g, 3.0f, 0u);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 48.0f, 0.0f);
+    sc_close_(&g);
+}
+
+/* Turning round close to the end: the speed must not carry the content past it. */
+static void test_never_past_the_end(void)
+{
+    ScRig_ g;
+    int i;
+    LNV_REQUIRE(sc_open_(&g, 400.0f)); /* 200 to scroll */
+    g.scale = 1.5f;
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 100.0f), false));
+    sc_wheel_(&g, -8.0f, 0u);
+    for (i = 0; i < 7; ++i) sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sc_at_(&g, g.view) > 150.0f);
+    sc_wheel_(&g, 0.1f, 0u);
+    for (i = 0; i < 40; ++i) {
+        float px;
+        sc_frame_(&g, SC_FRAME_144);
+        px = sc_at_(&g, g.view) * 1.5f;
+        LNV_CHECK(sc_at_(&g, g.view) <= 200.0f);
+        if (i < 5) LNV_CHECK_NEAR(px, floorf(px + 0.5f), 1e-3f); /* whole pixels on the way */
+    }
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 195.2f, 1e-3f); /* the end, then 4.8 back */
+    sc_close_(&g);
+}
+
+/* A touchpad moves the content by what it says, at once, and takes over from the wheel. */
+static void test_touchpad_is_direct(void)
+{
+    ScRig_ g;
+    float at;
+    int64_t deadline;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    sc_wheel_(&g, -10.0f, LNV_WHEEL_PRECISE);
+    sc_wheel_(&g, -7.0f, LNV_WHEEL_PRECISE);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 17.0f, 0.0f);
+    LNV_CHECK_EQ_INT((int)g.events, 1);
+    LNV_CHECK_NEAR(g.moved, 17.0f, 0.0f);
+    LNV_CHECK(!lnv_ui_needs_frame(g.ui, &deadline));
+
+    sc_wheel_(&g, -1.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    sc_frame_(&g, SC_FRAME_60);
+    at = sc_at_(&g, g.view);
+    LNV_CHECK(at > 17.0f && at < 65.0f);
+    sc_wheel_(&g, -2.0f, LNV_WHEEL_PRECISE);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), at + 2.0f, 0.0f);
+    LNV_CHECK(!lnv_ui_needs_frame(g.ui, &deadline));
+    sc_close_(&g);
+}
+
+/* An app can turn it off, and it is off while the system wants less motion. */
+static void test_direct_without_smooth_scroll(void)
+{
+    ScRig_ g;
+    LnvAnimDriver *driver;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, g.view, LNV_PROP_SMOOTH_SCROLL, false));
+    sc_wheel_(&g, -1.0f, 0u);
+    sc_wheel_(&g, -1.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 96.0f, 0.0f);
+    LNV_CHECK_EQ_INT((int)g.events, 1);
+
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, g.view, LNV_PROP_SMOOTH_SCROLL, true));
+    driver = lnv_ui_anim_driver(g.ui);
+    LNV_REQUIRE(driver != NULL);
+    lnv_anim_driver_set_reduced_motion(driver, true);
+    sc_wheel_(&g, 1.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 48.0f, 0.0f);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 0.0f), true));
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 0.0f, 0.0f);
+    sc_close_(&g);
+}
+
+/* The inner view keeps the wheel until its target is at the end, not until it is seen there. */
+static void test_outer_view_waits_for_the_target(void)
+{
+    ScRig_ g;
+    LnvNode outer = {0}, col = {0}, rest = {0};
+    LNV_REQUIRE(sc_open_(&g, 248.0f)); /* 48 to scroll: one notch */
+    LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_SCROLL_VIEW, &outer));
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, outer, LNV_PROP_SMOOTH_SCROLL, false));
+    LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_COLUMN, &col));
+    LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_STACK, &rest));
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, rest, LNV_PROP_HEIGHT, lnv_length_dp(1000.0f)));
+    LNV_CHECK_OK(lnv_node_detach(g.ui, g.view));
+    LNV_CHECK_OK(lnv_node_append(g.ui, col, g.view));
+    LNV_CHECK_OK(lnv_node_append(g.ui, col, rest));
+    LNV_CHECK_OK(lnv_node_append(g.ui, outer, col));
+    LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), outer));
+    sc_frame_(&g, SC_FRAME_60);
+
+    sc_wheel_(&g, -0.5f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    sc_wheel_(&g, -0.5f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sc_at_(&g, g.view) > 0.0f && sc_at_(&g, g.view) < 40.0f);
+    LNV_CHECK_NEAR(sc_at_(&g, outer), 0.0f, 0.0f);
+    sc_wheel_(&g, -0.25f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sc_at_(&g, g.view) < 48.0f);
+    LNV_CHECK_NEAR(sc_at_(&g, outer), 12.0f, 0.0f);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 48.0f, 0.0f);
+    LNV_CHECK_NEAR(sc_at_(&g, outer), 12.0f, 0.0f);
+    sc_close_(&g);
+}
+
+/* scroll_to(animate) uses the same motion and raises onScroll; anything direct ends it. */
+static void test_functions_and_property(void)
+{
+    ScRig_ g;
+    LnvValue v;
+    int64_t deadline;
+    float at;
+
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, g.view, LNV_PROP_SMOOTH_SCROLL, false)); /* that is for the wheel */
+    g.t += 5000000000LL; /* nothing has been drawn for a while: that time does not count */
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 300.0f), true));
+    LNV_CHECK(lnv_ui_needs_frame(g.ui, &deadline));
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 0.0f, 0.0f);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sc_at_(&g, g.view) > 0.0f && sc_at_(&g, g.view) < 100.0f);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 300.0f, 0.0f);
+    LNV_CHECK(g.events >= 6u);
+    LNV_CHECK_NEAR(g.moved, 300.0f, 1e-3f);
+    LNV_CHECK_NEAR(g.last, 300.0f, 0.0f);
+
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 0.0f), true));
+    sc_frame_(&g, SC_FRAME_60);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 500.0f), false));
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 500.0f, 0.0f);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 500.0f, 0.0f);
+    LNV_CHECK(!lnv_ui_needs_frame(g.ui, &deadline));
+
+    /* The property written by the app: the same, but without onScroll. */
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 0.0f), true));
+    sc_frame_(&g, SC_FRAME_60);
+    g.events = 0u;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_POINT;
+    v.u.vec2 = lnv_vec2(0.0f, 200.0f);
+    LNV_CHECK_OK(lnv_node_set(g.ui, g.view, LNV_PROP_SCROLL_OFFSET, &v));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 200.0f, 0.0f);
+    LNV_CHECK_EQ_INT((int)g.events, 0);
+    LNV_CHECK(!lnv_ui_needs_frame(g.ui, &deadline));
+
+    /* The app animates the property itself when the wheel comes: it goes on from there. */
+    v.u.vec2 = lnv_vec2(0.0f, 600.0f);
+    LNV_CHECK_OK(lnv_node_animate_to(g.ui, g.view, LNV_PROP_SCROLL_OFFSET, &v, 1000000000LL,
+                                     lnv_easing_preset(LNV_EASE_LINEAR), NULL));
+    sc_frame_(&g, 100000000LL);
+    sc_frame_(&g, 400000000LL);
+    at = sc_at_(&g, g.view);
+    LNV_CHECK(at > 300.0f && at < 500.0f);
+    sc_wheel_(&g, -1.0f, 0u);
+    sc_frame_(&g, 0);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), at + 48.0f, 0.01f);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), at + 48.0f, 0.01f);
+    sc_close_(&g);
+}
+
+/* What a two-way binding sends back is what the motion has written, and no reason to stop. */
+static void test_two_way_binding_does_not_stop_it(void)
+{
+    ScRig_ g;
+    LnvStore *store = NULL;
+    LnvStoreDesc sd = lnv_store_desc_default();
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    LnvValue v;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_REQUIRE(lnv_store_create(g.ctx, &sd, &store) == LNV_OK);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_POINT;
+    LNV_CHECK_OK(lnv_store_set(store, "offset", &v));
+    bd.model = lnv_store_model(store);
+    bd.path = "offset";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_OK(lnv_node_bind(g.ui, g.view, LNV_PROP_SCROLL_OFFSET, &bd, NULL));
+    sc_frame_(&g, SC_FRAME_60);
+    sc_wheel_(&g, -2.0f, 0u);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 96.0f, 0.0f);
+    LNV_CHECK_OK(lnv_store_get(store, "offset", &v));
+    LNV_CHECK_NEAR(v.u.vec2.y, 96.0f, 0.0f);
+    /* The model itself changing is. */
+    sc_wheel_(&g, -2.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    v.u.vec2 = lnv_vec2(0.0f, 10.0f);
+    LNV_CHECK_OK(lnv_store_set(store, "offset", &v));
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 10.0f, 0.0f);
+
+    /* A binding from the model only, and an app that stores what onScroll tells. */
+    LNV_CHECK_OK(lnv_node_clear(g.ui, g.view, LNV_PROP_SCROLL_OFFSET));
+    bd.mode = LNV_BINDING_ONE_WAY;
+    LNV_CHECK_OK(lnv_node_bind(g.ui, g.view, LNV_PROP_SCROLL_OFFSET, &bd, NULL));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 10.0f, 0.0f);
+    g.store = store;
+    g.act = 3;
+    sc_wheel_(&g, -2.0f, 0u);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 106.0f, 0.0f);
+    lnv_ui_destroy(g.ui);
+    lnv_store_destroy(store);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(g.ctx), 0u);
+    lnv_context_destroy(g.ctx);
+}
+
+/* Handlers of onScroll may scroll themselves, or take the view away. */
+static void test_handlers_may_interfere(void)
+{
+    ScRig_ g;
+    int64_t deadline;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    sc_wheel_(&g, -2.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    g.act = 1;
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 0.0f, 0.0f);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 0.0f, 0.0f);
+    LNV_CHECK(!lnv_ui_needs_frame(g.ui, &deadline));
+
+    sc_wheel_(&g, -2.0f, 0u);
+    g.act = 2;
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK(!lnv_node_is_valid(g.ui, g.view));
+    LNV_CHECK(!lnv_ui_needs_frame(g.ui, &deadline));
+
+    /* The same while a node is brought into view, which goes on to the views around. */
+    sc_close_(&g);
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    {
+        LnvNode outer = {0}, col = {0}, space = {0}, above = {0}, leaf = {0};
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_SCROLL_VIEW, &outer));
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_STACK, &leaf));
+        LNV_CHECK_OK(lnv_node_set_length(g.ui, leaf, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_STACK, &space));
+        LNV_CHECK_OK(lnv_node_set_length(g.ui, space, LNV_PROP_HEIGHT, lnv_length_dp(700.0f)));
+        LNV_CHECK_OK(lnv_node_append(g.ui, g.content, space));
+        LNV_CHECK_OK(lnv_node_append(g.ui, g.content, leaf));
+        LNV_CHECK_OK(lnv_node_detach(g.ui, g.view));
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_COLUMN, &col));
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_STACK, &above));
+        LNV_CHECK_OK(lnv_node_set_length(g.ui, above, LNV_PROP_HEIGHT, lnv_length_dp(500.0f)));
+        LNV_CHECK_OK(lnv_node_append(g.ui, col, above));
+        LNV_CHECK_OK(lnv_node_append(g.ui, col, g.view));
+        LNV_CHECK_OK(lnv_node_append(g.ui, outer, col));
+        LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), outer));
+        sc_frame_(&g, SC_FRAME_60);
+        g.act = 2;
+        (void)lnv_node_scroll_into_view(g.ui, leaf, false);
+        LNV_CHECK(!lnv_node_is_valid(g.ui, g.view));
+        LNV_CHECK_NEAR(sc_at_(&g, outer), 400.0f, 0.5f);
+        sc_frame_(&g, SC_FRAME_60);
+    }
+
+    /* Destroyed by something else in the middle. */
+    sc_close_(&g);
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    sc_wheel_(&g, -2.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    lnv_node_destroy(g.ui, g.view);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK(!lnv_ui_needs_frame(g.ui, &deadline));
+    sc_close_(&g);
+}
+
+/* The content gets shorter on the way: it stops at the new end and does not ask for frames for ever. */
+static void test_content_gets_shorter(void)
+{
+    ScRig_ g;
+    uint32_t calls;
+    int i;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 800.0f), true));
+    for (i = 0; i < 5; ++i) sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_HEIGHT, lnv_length_dp(700.0f)));
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(g.ui, g.content).y, -500.0f, 0.0f);
+    sc_wheel_(&g, 1.0f, 0u);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(g.ui, g.content).y, -452.0f, 0.0f);
+
+    /* No frame of a motion allocates. */
+    for (i = 0; i < 4; ++i) {
+        sc_wheel_(&g, i < 2 ? 3.0f : -3.0f, 0u);
+        (void)sc_settle_(&g, SC_FRAME_60);
+    }
+    calls = g.mem.calls;
+    for (i = 0; i < 4; ++i) {
+        sc_wheel_(&g, i < 2 ? 3.0f : -3.0f, 0u);
+        (void)sc_settle_(&g, SC_FRAME_60);
+    }
+    LNV_CHECK_EQ_INT((int)(g.mem.calls - calls), 0);
+    sc_close_(&g);
+}
+
+/* ==== ListView ================================================================================ */
+
+typedef struct ScList_ {
+    LnvListModel base;
+    uint32_t count;
+    uint32_t above;   /* rows that were added before the first one */
+    LnvListModelChangedFn changed;
+    void *changed_user;
+} ScList_;
+
+static uint32_t sc_list_count_(const LnvListModel *m)
+{
+    return ((const ScList_ *)m)->count;
+}
+
+static uint64_t sc_list_key_(const LnvListModel *m, uint32_t index)
+{
+    return 1000u + (uint64_t)index - ((const ScList_ *)m)->above;
+}
+
+static LnvResult sc_list_subscribe_(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    ScList_ *l = (ScList_ *)m;
+    l->changed = fn;
+    l->changed_user = user;
+    *out_token = 1u;
+    return LNV_OK;
+}
+
+static void sc_list_unsubscribe_(LnvListModel *m, uint64_t token)
+{
+    LNV_UNUSED(token);
+    ((ScList_ *)m)->changed = NULL;
+}
+
+static LnvResult sc_row_create_(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out_item)
+{
+    LNV_UNUSED(view_type);
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, LNV_WIDGET_STACK, out_item);
+}
+
+/* Row heights between 20 and 116; the list thinks that all are 32. */
+static float sc_row_height_(uint32_t id)
+{
+    return 20.0f + (float)((id * 7u) % 25u) * 4.0f;
+}
+
+/* `user`: NULL, or the height that all rows have. */
+static void sc_row_bind_(LnvUi *ui, LnvNode item, const LnvListModel *m, uint32_t index, void *user)
+{
+    uint32_t id = (uint32_t)sc_list_key_(m, index);
+    float h = user != NULL ? *(const float *)user : sc_row_height_(id);
+    (void)lnv_node_set_length(ui, item, LNV_PROP_HEIGHT, lnv_length_dp(h));
+    lnv_node_set_user(ui, item, (void *)(uintptr_t)id);
+}
+
+/* Where the row that began as number `row` is shown, from the top of the list; SC_NOWHERE if it is not. */
+static float sc_row_top_(const ScRig_ *g, LnvNode list, uint32_t row)
+{
+    LnvNode c = lnv_node_first_child(g->ui, list);
+    while (c.id != 0u) {
+        if (lnv_node_user(g->ui, c) == (void *)(uintptr_t)(1000u + row)) {
+            return lnv_node_window_bounds(g->ui, c).y - lnv_node_window_bounds(g->ui, list).y;
+        }
+        c = lnv_node_next_sibling(g->ui, c);
+    }
+    return SC_NOWHERE;
+}
+
+typedef struct ScListRig_ {
+    ScRig_ g;
+    ScList_ model;
+    LnvListModelVtbl vtbl;
+    LnvNode list;
+    float row_h;
+} ScListRig_;
+
+/* A list of `count` rows, 400 x 300; row_h 0: each has another height. */
+static bool sc_list_open_(ScListRig_ *l, uint32_t count, float estimate, float row_h)
+{
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+    memset(l, 0, sizeof(*l));
+    l->vtbl.size = (uint32_t)sizeof(l->vtbl);
+    l->vtbl.count = sc_list_count_;
+    l->vtbl.item_key = sc_list_key_;
+    l->vtbl.subscribe = sc_list_subscribe_;
+    l->vtbl.unsubscribe = sc_list_unsubscribe_;
+    l->model.base.vtbl = &l->vtbl;
+    l->model.count = count;
+    l->row_h = row_h;
+    del.create_item = sc_row_create_;
+    del.bind_item = sc_row_bind_;
+    del.user = row_h > 0.0f ? &l->row_h : NULL;
+    if (!sc_open_(&l->g, 100.0f)) return false;
+    lnv_node_destroy(l->g.ui, l->g.view);
+    LNV_CHECK_OK(lnv_node_create(l->g.ui, LNV_WIDGET_LIST_VIEW, &l->list));
+    LNV_CHECK_OK(lnv_node_set_float(l->g.ui, l->list, LNV_PROP_ESTIMATED_ITEM_EXTENT, estimate));
+    LNV_CHECK_OK(lnv_node_set_bool(l->g.ui, l->list, LNV_PROP_SMOOTH_SCROLL, true));
+    LNV_CHECK_OK(lnv_node_append(l->g.ui, lnv_ui_root(l->g.ui), l->list));
+    LNV_CHECK_OK(lnv_list_view_set_delegate(l->g.ui, l->list, &del));
+    LNV_CHECK_OK(lnv_list_view_set_model(l->g.ui, l->list, &l->model.base));
+    return true;
+}
+
+static void sc_list_close_(ScListRig_ *l)
+{
+    LNV_CHECK_OK(lnv_list_view_set_model(l->g.ui, l->list, NULL));
+    sc_close_(&l->g);
+}
+
+static LnvResult sc_offset_(ScRig_ *g, LnvNode node, float x, float y)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_POINT;
+    v.u.vec2 = lnv_vec2(x, y);
+    return lnv_node_set(g->ui, node, LNV_PROP_SCROLL_OFFSET, &v);
+}
+
+/* Rows that are smaller than was guessed: the row that was asked for is there in the end, however it is aligned. */
+static void test_list_arrives_at_smaller_rows(void)
+{
+    static const struct { float estimate, h; } k[] = {{80.0f, 40.0f}, {32.0f, 20.0f}, {120.0f, 28.0f}, {32.0f, 60.0f}};
+    size_t c;
+    uint32_t row, align, animate;
+    for (c = 0u; c < sizeof(k) / sizeof(k[0]); ++c) {
+        for (align = 0u; align <= LNV_LIST_SCROLL_END; ++align) {
+            for (animate = 0u; animate < 2u; ++animate) {
+                for (row = 20u; row < 960u; row += 187u) {
+                    ScListRig_ l;
+                    float at, want = align == LNV_LIST_SCROLL_START  ? 0.0f
+                                     : align == LNV_LIST_SCROLL_CENTER ? 150.0f - 0.5f * k[c].h
+                                                                       : 300.0f - k[c].h;
+                    LNV_REQUIRE(sc_list_open_(&l, 1000u, k[c].estimate, k[c].h));
+                    sc_frame_(&l.g, SC_FRAME_60);
+                    LNV_CHECK_OK(lnv_list_view_scroll_to_index(l.g.ui, l.list, row, (LnvListScrollAlign)align, animate != 0u));
+                    (void)sc_settle_(&l.g, SC_FRAME_60);
+                    at = sc_row_top_(&l.g, l.list, row);
+                    if (align == LNV_LIST_SCROLL_NEAREST) {
+                        LNV_CHECK(at >= -1.0f && at + k[c].h <= 301.0f);
+                    } else {
+                        LNV_CHECK_NEAR(at, want, 1.0f);
+                    }
+                    if (!(fabsf(at - want) <= 1.0f) && align != LNV_LIST_SCROLL_NEAREST) {
+                        (void)printf("  guess %.0f, height %.0f, align %u, row %u, animate %u\n", (double)k[c].estimate,
+                                     (double)k[c].h, align, row, animate);
+                    }
+                    sc_list_close_(&l);
+                }
+            }
+        }
+    }
+}
+
+typedef struct ScLast_ {
+    uint32_t events;
+    uint32_t at;  /* the event that is the last one of the motion */
+    int act;      /* 1: writes the offset 0; 2: another motion, to row 3 */
+    float after;  /* the offset behind that event */
+} ScLast_;
+
+static void sc_on_last_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    ScLast_ *s = (ScLast_ *)user;
+    LnvValue v;
+    if (++s->events != s->at) return;
+    if (s->act == 1) {
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_POINT;
+        LNV_CHECK_OK(lnv_node_set(ui, ev->current, LNV_PROP_SCROLL_OFFSET, &v));
+    } else if (s->act == 2) {
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, ev->current, 3u, LNV_LIST_SCROLL_START, true));
+    }
+}
+
+/* The list has just arrived, and a handler wants it to be elsewhere: that counts, not the row of before. */
+static void test_list_handler_at_the_end(void)
+{
+    ScLast_ s;
+    int act;
+    memset(&s, 0, sizeof(s));
+    for (act = 0; act < 3; ++act) {
+        ScListRig_ l;
+        float at;
+        int n;
+        s.at = s.events; /* counted without a handler that does something */
+        s.events = 0u;
+        s.act = act;
+        LNV_REQUIRE(sc_list_open_(&l, 1000u, 80.0f, 40.0f));
+        LNV_CHECK_OK(lnv_node_on(l.g.ui, l.list, LNV_UI_EVENT_SCROLL, 0u, sc_on_last_, &s, NULL));
+        sc_frame_(&l.g, SC_FRAME_60);
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(l.g.ui, l.list, 500u, LNV_LIST_SCROLL_START, true));
+        for (n = 0; n < 200 && s.events < (act == 0 ? UINT32_MAX : s.at); ++n) sc_frame_(&l.g, SC_FRAME_60);
+        at = sc_at_(&l.g, l.list);
+        if (act == 1) {
+            LNV_CHECK_NEAR(at, 0.0f, 0.0f);
+        } else if (act == 2) {
+            LNV_CHECK(at > 1000.0f); /* it goes back, and does not jump */
+        }
+        (void)sc_settle_(&l.g, SC_FRAME_60);
+        if (act == 0) LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 500u), 0.0f, 1.0f);
+        if (act == 1) LNV_CHECK_NEAR(sc_at_(&l.g, l.list), 0.0f, 0.0f);
+        if (act == 2) LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 3u), 0.0f, 1.0f);
+        sc_list_close_(&l);
+    }
+}
+
+/* Rows that are much smaller than was guessed fill the list all the same, and then it is quiet. */
+static void test_list_has_no_gap(void)
+{
+    static const struct { float estimate, h; } k[] = {{80.0f, 28.0f}, {200.0f, 28.0f}, {32.0f, 20.0f}};
+    size_t c;
+    for (c = 0u; c < sizeof(k) / sizeof(k[0]); ++c) {
+        ScListRig_ l;
+        uint32_t row;
+        float end = 0.0f;
+        LNV_REQUIRE(sc_list_open_(&l, 1000u, k[c].estimate, k[c].h));
+        LNV_CHECK(sc_settle_(&l.g, SC_FRAME_60) < 20);
+        LNV_CHECK_OK(sc_offset_(&l.g, l.list, 0.0f, 3000.0f));
+        LNV_CHECK(sc_settle_(&l.g, SC_FRAME_60) < 20);
+        for (row = 0u; row < 1000u; ++row) end = fmaxf(end, sc_row_top_(&l.g, l.list, row) + k[c].h);
+        LNV_CHECK(end >= 300.0f && end < 5000.0f);
+        sc_list_close_(&l);
+    }
+}
+
+/* Other data, and the wheel has not come to rest: the new rows are shown from where the list is told to be. */
+static void test_new_model_stops_the_motion(void)
+{
+    ScListRig_ l;
+    ScList_ other;
+    float at;
+    LNV_REQUIRE(sc_list_open_(&l, 400u, 32.0f, 28.0f));
+    sc_frame_(&l.g, SC_FRAME_60);
+    sc_wheel_(&l.g, -9.0f, 0u);
+    sc_frame_(&l.g, SC_FRAME_60);
+    sc_frame_(&l.g, SC_FRAME_60);
+    other = l.model;
+    other.changed = NULL;
+    LNV_CHECK_OK(lnv_list_view_set_model(l.g.ui, l.list, &other.base));
+    at = sc_at_(&l.g, l.list);
+    (void)sc_settle_(&l.g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&l.g, l.list), at, 0.0f);
+    sc_list_close_(&l);
+}
+
+/* Both ways at once: the way that is longer is gone to its end as well. */
+static void test_diagonal_wheel(void)
+{
+    ScRig_ g;
+    LnvEvent ev;
+    LnvValue v;
+    LNV_REQUIRE(sc_open_(&g, 230.0f)); /* 30 to go down, 1000 to the right */
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_X, LNV_PROP_SCROLL_X_AUTO));
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_WIDTH, lnv_length_dp(1200.0f)));
+    sc_frame_(&g, SC_FRAME_60);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_WHEEL;
+    ev.timestamp_ns = g.t;
+    ev.u.pointer.x = 20.0f;
+    ev.u.pointer.y = 20.0f;
+    ev.u.pointer.wheel_x = 3.0f;
+    ev.u.pointer.wheel_y = -0.1f;
+    ev.u.pointer.wheel_unit_dip = 48.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_OK(lnv_node_get(g.ui, g.view, LNV_PROP_SCROLL_OFFSET, &v));
+    LNV_CHECK_NEAR(v.u.vec2.x, 144.0f, 0.01f);
+    LNV_CHECK_NEAR(v.u.vec2.y, 4.8f, 0.5f);
+
+    /* What is not a number is no movement. */
+    ev.u.pointer.wheel_x = NAN;
+    ev.u.pointer.wheel_y = -1.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+    ev.u.pointer.wheel_x = 0.0f;
+    ev.u.pointer.wheel_y = NAN;
+    LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+    ev.u.pointer.wheel_y = INFINITY;
+    LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_OK(lnv_node_get(g.ui, g.view, LNV_PROP_SCROLL_OFFSET, &v));
+    LNV_CHECK_NEAR(v.u.vec2.x, 144.0f, 0.01f);
+    LNV_CHECK_NEAR(v.u.vec2.y, 4.8f, 0.5f);
+    sc_close_(&g);
+}
+
+/* A list that goes sideways: a page is as wide as the list, not as high. */
+static void test_horizontal_list_page(void)
+{
+    ScListRig_ l;
+    LnvValue v;
+    LNV_REQUIRE(sc_list_open_(&l, 400u, 32.0f, 28.0f));
+    LNV_CHECK_OK(lnv_node_set_enum(l.g.ui, l.list, LNV_PROP_ORIENTATION, LNV_PROP_ORIENTATION_HORIZONTAL));
+    LNV_CHECK_OK(lnv_node_set_float(l.g.ui, l.list, LNV_PROP_ITEM_EXTENT, 50.0f));
+    LNV_CHECK_OK(lnv_node_set_length(l.g.ui, l.list, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(l.g.ui, l.list, LNV_PROP_V_ALIGN, 1u));
+    sc_frame_(&l.g, SC_FRAME_60);
+    sc_wheel_(&l.g, -4.0f, 0u);
+    (void)sc_settle_(&l.g, SC_FRAME_60);
+    LNV_CHECK_OK(lnv_node_get(l.g.ui, l.list, LNV_PROP_SCROLL_OFFSET, &v));
+    LNV_CHECK_NEAR(v.u.vec2.x, 192.0f, 0.01f);
+    sc_wheel_(&l.g, -40.0f, 0u);
+    (void)sc_settle_(&l.g, SC_FRAME_60);
+    LNV_CHECK_OK(lnv_node_get(l.g.ui, l.list, LNV_PROP_SCROLL_OFFSET, &v));
+    LNV_CHECK_NEAR(v.u.vec2.x, 192.0f + 360.0f, 3.0f);
+    sc_list_close_(&l);
+}
+
+/* A position that is set again is no movement, and onScroll is not raised. */
+static void test_no_event_without_movement(void)
+{
+    ScRig_ g;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 120.0f), false));
+    LNV_CHECK_EQ_U64(g.events, 1u);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 120.0f), false));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 5000.0f), false));
+    LNV_CHECK_EQ_U64(g.events, 2u);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 6000.0f), false)); /* at the end already */
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_EQ_U64(g.events, 2u);
+    sc_close_(&g);
+}
+
+/* What the app writes counts, also after a key or a function that had nothing to move. */
+static void test_list_offset_after_a_key(void)
+{
+    int k;
+    for (k = 0; k < 3; ++k) {
+        ScListRig_ l;
+        LNV_REQUIRE(sc_list_open_(&l, 400u, 32.0f, 0.0f));
+        LNV_CHECK_OK(lnv_node_focus(l.g.ui, l.list, LNV_FOCUS_TAB));
+        (void)sc_settle_(&l.g, SC_FRAME_60);
+        if (k == 0) sc_key_(&l.g, LNV_KEY_DOWN);
+        if (k == 1) sc_key_(&l.g, LNV_KEY_UP);
+        if (k == 2) LNV_CHECK_OK(lnv_list_view_scroll_to_index(l.g.ui, l.list, 2u, LNV_LIST_SCROLL_NEAREST, false));
+        (void)sc_settle_(&l.g, SC_FRAME_60);
+        LNV_CHECK_NEAR(sc_at_(&l.g, l.list), 0.0f, 0.0f);
+        LNV_CHECK_OK(sc_offset_(&l.g, l.list, 0.0f, 2000.0f));
+        (void)sc_settle_(&l.g, SC_FRAME_60);
+        LNV_CHECK_NEAR(sc_at_(&l.g, l.list), 2000.0f, 200.0f); /* rows above are measured on the way */
+        sc_list_close_(&l);
+    }
+}
+
+/* A page that has just been made may be told where to scroll before it has been laid out. */
+static void test_scroll_before_the_first_layout(void)
+{
+    ScRig_ g;
+    ScListRig_ l;
+    LnvNode view = {0}, tall = {0};
+    uint32_t i;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_SCROLL_VIEW, &view));
+    LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_COLUMN, &tall));
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, tall, LNV_PROP_HEIGHT, lnv_length_dp(3000.0f)));
+    LNV_CHECK_OK(lnv_node_append(g.ui, view, tall));
+    LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), view));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, view, lnv_vec2(0.0f, 500.0f), true));
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, view), 500.0f, 0.0f);
+    sc_close_(&g);
+
+    LNV_REQUIRE(sc_list_open_(&l, 400u, 32.0f, 28.0f));
+    LNV_CHECK_OK(lnv_list_view_scroll_to_index(l.g.ui, l.list, 100u, LNV_LIST_SCROLL_START, true));
+    (void)sc_settle_(&l.g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 100u), 0.0f, 1.0f);
+    sc_list_close_(&l);
+
+    /* The list does not know how high it is, so it cannot know either where the middle or the end is. */
+    for (i = 0u; i < 8u; ++i) {
+        static const LnvListScrollAlign align[4] = {LNV_LIST_SCROLL_START, LNV_LIST_SCROLL_CENTER, LNV_LIST_SCROLL_END,
+                                                    LNV_LIST_SCROLL_NEAREST};
+        static const float at[3] = {0.0f, 136.0f, 272.0f}; /* of a row of 28 in 300 */
+        LNV_REQUIRE(sc_list_open_(&l, 400u, 28.0f, 28.0f));
+        LNV_CHECK_OK(lnv_node_set_float(l.g.ui, l.list, LNV_PROP_ITEM_EXTENT, 28.0f));
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(l.g.ui, l.list, 100u, align[i / 2u], i % 2u == 0u));
+        (void)sc_settle_(&l.g, SC_FRAME_60);
+        if (i < 6u) {
+            LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 100u), at[i / 2u], 1.0f);
+        } else { /* wherever it can be seen */
+            LNV_CHECK(sc_row_top_(&l.g, l.list, 100u) >= 0.0f && sc_row_top_(&l.g, l.list, 100u) <= 272.0f);
+        }
+        sc_list_close_(&l);
+    }
+}
+
+/* Something is brought into view while the wheel still moves the content: it does not slide out again. */
+static void test_into_view_ends_the_glide(void)
+{
+    ScRig_ g;
+    LnvNode above = {0}, button = {0};
+    float y;
+    LNV_REQUIRE(sc_open_(&g, 2000.0f));
+    LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_STACK, &above));
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, above, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_append(g.ui, g.content, above));
+    LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_STACK, &button));
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, button, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+    LNV_CHECK_OK(lnv_node_append(g.ui, g.content, button));
+    sc_frame_(&g, SC_FRAME_60);
+    sc_wheel_(&g, -9.0f, 0u); /* 180 DIP: the button would leave the view at the top */
+    sc_frame_(&g, SC_FRAME_60);
+    y = lnv_node_window_bounds(g.ui, button).y;
+    LNV_CHECK(y > 10.0f && y < 99.0f);
+    LNV_CHECK_OK(lnv_node_scroll_into_view(g.ui, button, false));
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(g.ui, button).y, y, 0.0f);
+    sc_close_(&g);
+}
+
+static void test_list_finds_a_row_of_unknown_height(void)
+{
+    static LnvListModelVtbl vtbl;
+    ScRig_ g;
+    ScList_ model;
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+    LnvNode list = {0};
+    LnvListChange ch;
+    float before, after;
+
+    vtbl.size = (uint32_t)sizeof(vtbl);
+    vtbl.count = sc_list_count_;
+    vtbl.item_key = sc_list_key_;
+    vtbl.subscribe = sc_list_subscribe_;
+    vtbl.unsubscribe = sc_list_unsubscribe_;
+    memset(&model, 0, sizeof(model));
+    model.base.vtbl = &vtbl;
+    model.count = 400u;
+    del.create_item = sc_row_create_;
+    del.bind_item = sc_row_bind_;
+
+    LNV_REQUIRE(sc_open_(&g, 100.0f));
+    lnv_node_destroy(g.ui, g.view);
+    LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_LIST_VIEW, &list));
+    LNV_CHECK_OK(lnv_node_set_float(g.ui, list, LNV_PROP_ESTIMATED_ITEM_EXTENT, 32.0f));
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, list, LNV_PROP_SMOOTH_SCROLL, true));
+    LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), list));
+    LNV_CHECK_OK(lnv_list_view_set_delegate(g.ui, list, &del));
+    LNV_CHECK_OK(lnv_list_view_set_model(g.ui, list, &model.base));
+    sc_frame_(&g, SC_FRAME_60);
+
+    LNV_CHECK_OK(lnv_list_view_scroll_to_index(g.ui, list, 60u, LNV_LIST_SCROLL_START, true));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sc_row_top_(&g, list, 0u) != SC_NOWHERE); /* it is not there at once */
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_row_top_(&g, list, 60u), 0.0f, 1.0f);
+
+    LNV_CHECK_OK(lnv_list_view_scroll_to_index(g.ui, list, 20u, LNV_LIST_SCROLL_END, true));
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_row_top_(&g, list, 20u) + sc_row_height_(1020u), 300.0f, 1.0f);
+
+    /* Rows are added above while the wheel moves the list: what is seen goes on moving as if nothing had happened. */
+    (void)sc_settle_(&g, SC_FRAME_60);
+    before = sc_row_top_(&g, list, 20u);
+    sc_wheel_(&g, -1.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    model.count += 3u;
+    model.above += 3u;
+    memset(&ch, 0, sizeof(ch));
+    ch.kind = LNV_LIST_CHANGE_INSERT;
+    ch.index = 0u;
+    ch.count = 3u;
+    LNV_REQUIRE(model.changed != NULL);
+    model.changed(model.changed_user, &ch);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    after = sc_row_top_(&g, list, 20u);
+    LNV_CHECK_NEAR(before - after, 48.0f, 1.0f);
+
+    /* A key takes over at once. */
+    LNV_CHECK_OK(lnv_node_focus(g.ui, list, LNV_FOCUS_POINTER));
+    sc_wheel_(&g, -9.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    sc_key_(&g, LNV_KEY_HOME);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, list), 0.0f, 0.0f);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, list), 0.0f, 0.0f);
+
+    /* Without a motion the row has to be found just the same. */
+    sc_key_(&g, LNV_KEY_END);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_row_top_(&g, list, 399u) + sc_row_height_(1399u), 300.0f, 1.0f);
+    LNV_CHECK_OK(lnv_list_view_scroll_to_index(g.ui, list, 203u, LNV_LIST_SCROLL_START, false));
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_row_top_(&g, list, 200u), 0.0f, 1.0f);
+    LNV_CHECK_OK(lnv_list_view_scroll_to_index(g.ui, list, 103u, LNV_LIST_SCROLL_CENTER, false));
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_row_top_(&g, list, 100u) + 0.5f * sc_row_height_(1100u), 150.0f, 1.0f);
+    LNV_CHECK_OK(lnv_list_view_set_model(g.ui, list, NULL));
+    sc_close_(&g);
+}
+
+LNV_TEST_SUITE(ui_scroll) = {
+    {"ui.scroll.wheel_glides", test_wheel_glides},
+    {"ui.scroll.same_path_at_60_and_144_hz", test_same_path_at_60_and_144_hz},
+    {"ui.scroll.more_notches_keep_the_speed", test_more_notches_keep_the_speed},
+    {"ui.scroll.never_past_the_end", test_never_past_the_end},
+    {"ui.scroll.touchpad_is_direct", test_touchpad_is_direct},
+    {"ui.scroll.direct_without_smooth_scroll", test_direct_without_smooth_scroll},
+    {"ui.scroll.outer_view_waits_for_the_target", test_outer_view_waits_for_the_target},
+    {"ui.scroll.functions_and_property", test_functions_and_property},
+    {"ui.scroll.two_way_binding_does_not_stop_it", test_two_way_binding_does_not_stop_it},
+    {"ui.scroll.handlers_may_interfere", test_handlers_may_interfere},
+    {"ui.scroll.content_gets_shorter", test_content_gets_shorter},
+    {"ui.scroll.list_finds_a_row_of_unknown_height", test_list_finds_a_row_of_unknown_height},
+    {"ui.scroll.list_arrives_at_smaller_rows", test_list_arrives_at_smaller_rows},
+    {"ui.scroll.list_handler_at_the_end", test_list_handler_at_the_end},
+    {"ui.scroll.list_has_no_gap", test_list_has_no_gap},
+    {"ui.scroll.new_model_stops_the_motion", test_new_model_stops_the_motion},
+    {"ui.scroll.diagonal_wheel", test_diagonal_wheel},
+    {"ui.scroll.horizontal_list_page", test_horizontal_list_page},
+    {"ui.scroll.no_event_without_movement", test_no_event_without_movement},
+    {"ui.scroll.list_offset_after_a_key", test_list_offset_after_a_key},
+    {"ui.scroll.before_the_first_layout", test_scroll_before_the_first_layout},
+    {"ui.scroll.into_view_ends_the_glide", test_into_view_ends_the_glide},
+};
+LNV_TEST_SUITE_COUNT(ui_scroll);

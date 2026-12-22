@@ -779,6 +779,7 @@ static LnvResult lnv_wrt_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     const LnvWrtSpan_ *sp;
     LNV_UNUSED(arg);
     if (st == NULL) return LNV_ERR_STALE_HANDLE;
+    if (sub_id == 0u) return LNV_ERR_UNSUPPORTED;
     sp = lnv_wrt_span_by_link_sub_(st, sub_id);
     if (sp == NULL) return LNV_ERR_NOT_FOUND;
     if (action != LNV_SEM_ACTION_CLICK) return LNV_ERR_UNSUPPORTED;
