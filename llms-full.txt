@@ -10,7 +10,7 @@
 - [Built-in Themes & Tokens](#built-in-themes--tokens)
 - [Public C API Signatures](#public-c-api-signatures)
   - [Module animation](#module-animation) (59 functions, 40 types)
-  - [Module app](#module-app) (29 functions, 11 types)
+  - [Module app](#module-app) (31 functions, 12 types)
   - [Module audio](#module-audio) (46 functions, 36 types)
   - [Module core](#module-core) (275 functions, 128 types)
   - [Module ext](#module-ext) (1 functions, 0 types)
@@ -723,7 +723,7 @@ LNV_API uint32_t lnv_anim_driver_timeline_count(const LnvAnimDriver *driver);;
 
 Headers: `lunivect/app.h`
 
-Types: `LnvApp`, `LnvWindow`, `LnvFrameMode`, `LnvAppFrame`, `LnvAppCallbacks`, `LnvAppPrefsFlags`, `LnvAppDesc`, `LnvAppCounters`, `LnvFrameStats`, `LnvWindowDesc`, `LnvA11yWin32Bridge`
+Types: `LnvApp`, `LnvWindow`, `LnvFrameMode`, `LnvAppFrame`, `LnvAppCallbacks`, `LnvAppPrefsFlags`, `LnvAppDesc`, `LnvAppCounters`, `LnvFrameStats`, `LnvFrameRateCapMode`, `LnvWindowDesc`, `LnvA11yWin32Bridge`
 
 ```c
 LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_app);;
@@ -750,6 +750,8 @@ LNV_API LnvUi *lnv_window_ui(const LnvWindow *window);;
 LNV_API void *lnv_window_user(const LnvWindow *window);;
 LNV_API void lnv_window_request_frame(LnvWindow *window);;
 LNV_API void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode);;
+LNV_API LnvResult lnv_window_set_frame_rate_cap(LnvWindow *window, LnvFrameRateCapMode mode, float fps);;
+LNV_API LnvResult lnv_window_frame_rate_cap(const LnvWindow *window, LnvFrameRateCapMode *out_mode, float *out_fps);;
 LNV_API bool lnv_window_a11y_active(const LnvWindow *window);;
 LNV_API LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_bridge);;
 LNV_API intptr_t lnv_a11y_win32_handle_get_object(LnvA11yWin32Bridge *bridge, uintptr_t wparam, intptr_t lparam);;

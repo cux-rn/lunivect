@@ -233,6 +233,12 @@ LNV_API LnvResult lnv_app_write_frame_stats_csv(const LnvApp *app, const char *p
 
 /* ==== Windows ================================================================================= */
 
+/** Per-window software frame rate cap mode (RFC-0033 §2.1). @stability experimental */
+typedef uint32_t LnvFrameRateCapMode;
+#define LNV_FRAME_RATE_CAP_NONE           0u /* no extra software frame cap (default, zero overhead) */
+#define LNV_FRAME_RATE_CAP_FOLLOW_DISPLAY 1u /* follow the refresh rate of the window's display */
+#define LNV_FRAME_RATE_CAP_FIXED          2u /* cap to custom fps in [1.0f, 1000.0f] */
+
 typedef struct LnvWindowDesc {
     uint32_t size;                      /* = sizeof(LnvWindowDesc) */
     const char *title;                  /* UTF-8, copied */
@@ -249,6 +255,9 @@ typedef struct LnvWindowDesc {
     int32_t min_height;                 /* default 0 (DIP) */
     int32_t max_width;                  /* default 0 (DIP) */
     int32_t max_height;                 /* default 0 (DIP) */
+    /* Tail extensions (RFC-0033 §2.1, read via LNV_DESC_HAS; @stability experimental). */
+    LnvFrameRateCapMode frame_rate_cap_mode; /* default LNV_FRAME_RATE_CAP_NONE */
+    float frame_rate_cap_fps;           /* default 0.0f; used only when FIXED ([1.0f, 1000.0f]) */
 } LnvWindowDesc;
 
 LNV_INLINE LnvWindowDesc lnv_window_desc_default(void)
@@ -269,6 +278,8 @@ LNV_INLINE LnvWindowDesc lnv_window_desc_default(void)
     d.min_height = 0;
     d.max_width = 0;
     d.max_height = 0;
+    d.frame_rate_cap_mode = LNV_FRAME_RATE_CAP_NONE;
+    d.frame_rate_cap_fps = 0.0f;
     return d;
 }
 
@@ -304,6 +315,33 @@ LNV_API void *lnv_window_user(const LnvWindow *window);
 LNV_API void lnv_window_request_frame(LnvWindow *window);
 /** Set window frame scheduling mode. @thread app thread @ownership Borrows `window`. @return None. */
 LNV_API void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode);
+
+/**
+ * Set per-window frame rate cap (overrides default LNV_FRAME_RATE_CAP_NONE; RFC-0033 §2.1).
+ * When `mode != LNV_FRAME_RATE_CAP_FIXED`, `fps` is ignored.
+ * On FIFO swapchains, non-divisible targets (e.g. 90 fps on 120 Hz) snap to the nearest vblank
+ * via predicted presentation time without altering the swapchain `present_mode`.
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, unknown mode, or invalid `fps` when FIXED),
+ *         LNV_ERR_PRECONDITION (`window` already destroyed), or LNV_ERR_WRONG_THREAD.
+ * @thread app thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_window_set_frame_rate_cap(LnvWindow *window,
+                                                LnvFrameRateCapMode mode,
+                                                float fps);
+
+/**
+ * Query the current frame rate cap configured on `window` (RFC-0033 §2.1).
+ * @ownership Borrows `window`; writes non-NULL `out_mode` and/or `out_fps`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL `window`, or both outputs NULL),
+ *         LNV_ERR_PRECONDITION (`window` already destroyed), or LNV_ERR_WRONG_THREAD.
+ * @thread app thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_window_frame_rate_cap(const LnvWindow *window,
+                                            LnvFrameRateCapMode *out_mode,
+                                            float *out_fps);
 
 /**
  * Return whether the OS accessibility bridge (Windows UIA) is currently active on `window` (RFC-0017 §4.1).

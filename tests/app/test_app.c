@@ -4572,6 +4572,202 @@ static void test_conformance_app_theme_options_ptr_versioning(void)
     lnv_context_destroy(ctx);
 }
 
+/* ---- Per-window frame rate cap tests (RFC-0033 §2.1, §3.1, §7) ------------------------------- */
+
+static int64_t fcap_jitter_ns_(uint64_t *rng)
+{
+    /* Deterministic LCG producing [-1,000,000, +1,000,000] ns (±1 ms). */
+    *rng = (*rng * 6364136223846793005ULL) + 1442695040888963407ULL;
+    return (int64_t)(((*rng >> 32) % 2000001u)) - 1000000;
+}
+
+static void fcap_sim_fifo_(float display_hz, float target_fps, uint32_t target_frames,
+                           int64_t min_vb, int64_t max_vb, double tol_fps)
+{
+    LnvAppFrameCapState_ st;
+    uint64_t rng = 0x123456789ABCDEF0ULL;
+    int64_t vb_ns = lnv_app_frame_cap_period_ns_(display_hz);
+    int64_t vb = 0, last_vb = -1;
+    uint32_t rendered = 0u;
+    double elapsed_s, avg_fps;
+    memset(&st, 0, sizeof(st));
+    st.refresh_ns = vb_ns;
+    st.period_ns = lnv_app_frame_cap_period_ns_(target_fps);
+
+    while (rendered < target_frames) {
+        int64_t now_ns = vb * vb_ns + fcap_jitter_ns_(&rng);
+        int64_t wake_ns = 0, pred_ns = 0;
+        if (now_ns < 0) now_ns = 0;
+        if (lnv_app_frame_cap_check_(&st, true, now_ns, &wake_ns, &pred_ns)) {
+            int64_t committed = lnv_app_frame_cap_commit_(&st, true, now_ns);
+            LNV_CHECK(committed == pred_ns);
+            if (last_vb >= 0) {
+                int64_t dvb = vb - last_vb;
+                LNV_CHECK(dvb >= min_vb && dvb <= max_vb);
+            }
+            last_vb = vb;
+            rendered++;
+        } else {
+            LNV_CHECK(wake_ns > now_ns);
+        }
+        vb++;
+        LNV_REQUIRE(vb < (int64_t)target_frames * 16);
+    }
+    elapsed_s = ((double)last_vb * (double)vb_ns) / 1e9;
+    avg_fps = (double)(target_frames - 1u) / elapsed_s;
+    printf("  fcap_fifo: %.0fHz -> %.0ffps frames=%u avg=%.3ffps\n",
+           (double)display_hz, (double)target_fps, (unsigned)target_frames, avg_fps);
+    LNV_CHECK(fabs(avg_fps - (double)target_fps) <= tol_fps);
+}
+
+static void test_frame_rate_cap_virtual_clock(void)
+{
+    LnvAppFrameCapState_ st;
+    int64_t wake_ns = 0, pred_ns = 0, t = 0, prev_commit = -1;
+    uint64_t rng = 0xCAFEBABE12345678ULL;
+    uint32_t i;
+
+    LNV_CHECK(!lnv_app_frame_cap_validate_(99u, 60.0f));
+    LNV_CHECK(!lnv_app_frame_cap_validate_(LNV_FRAME_RATE_CAP_FIXED, 0.0f));
+    LNV_CHECK(!lnv_app_frame_cap_validate_(LNV_FRAME_RATE_CAP_FIXED, 0.9f));
+    LNV_CHECK(!lnv_app_frame_cap_validate_(LNV_FRAME_RATE_CAP_FIXED, 1000.1f));
+    LNV_CHECK(!lnv_app_frame_cap_validate_(LNV_FRAME_RATE_CAP_FIXED, NAN));
+    LNV_CHECK(!lnv_app_frame_cap_validate_(LNV_FRAME_RATE_CAP_FIXED, INFINITY));
+    LNV_CHECK(!lnv_app_frame_cap_validate_(LNV_FRAME_RATE_CAP_FIXED, -INFINITY));
+    LNV_CHECK(lnv_app_frame_cap_validate_(LNV_FRAME_RATE_CAP_NONE, -1.0f));
+    LNV_CHECK(lnv_app_frame_cap_validate_(LNV_FRAME_RATE_CAP_FOLLOW_DISPLAY, NAN));
+    LNV_CHECK(lnv_app_frame_cap_validate_(LNV_FRAME_RATE_CAP_FIXED, 1.0f));
+    LNV_CHECK(lnv_app_frame_cap_validate_(LNV_FRAME_RATE_CAP_FIXED, 1000.0f));
+
+    /* FIFO virtual clock with ±1 ms jitter over 10,000 frames (RFC-0033 §7). */
+    fcap_sim_fifo_(120.0f, 60.0f, 10000u, 2, 2, 0.05);
+    fcap_sim_fifo_(120.0f, 30.0f, 10000u, 4, 4, 0.05);
+    fcap_sim_fifo_(120.0f, 90.0f, 10000u, 1, 2, 0.20);
+    fcap_sim_fifo_(144.0f, 60.0f, 10000u, 2, 3, 0.20);
+
+    /* Non-FIFO (MAILBOX/IMMEDIATE) exact pacing over 10,000 frames with zero drift. */
+    memset(&st, 0, sizeof(st));
+    st.period_ns = lnv_app_frame_cap_period_ns_(60.0f);
+    st.refresh_ns = lnv_app_frame_cap_period_ns_(120.0f);
+    for (i = 0u; i < 10000u; ++i) {
+        int64_t check_t = t + ((i > 0u) ? (fcap_jitter_ns_(&rng) / 2) : 0);
+        if (check_t < 0) check_t = 0;
+        if (!lnv_app_frame_cap_check_(&st, false, check_t, &wake_ns, &pred_ns)) {
+            LNV_CHECK(wake_ns > check_t);
+            check_t = wake_ns;
+            LNV_REQUIRE(lnv_app_frame_cap_check_(&st, false, check_t, &wake_ns, &pred_ns));
+        }
+        prev_commit = lnv_app_frame_cap_commit_(&st, false, check_t);
+        LNV_CHECK(prev_commit == (int64_t)i * st.period_ns);
+        t = prev_commit + st.period_ns;
+    }
+
+    /* Stall > 1 full period re-anchors instead of emitting a catch-up burst. */
+    {
+        int64_t stall_t = prev_commit + st.period_ns * 5;
+        int64_t r = lnv_app_frame_cap_commit_(&st, false, stall_t);
+        LNV_CHECK(r == stall_t);
+        LNV_CHECK(!lnv_app_frame_cap_check_(&st, false, stall_t + 1000, &wake_ns, NULL));
+        LNV_CHECK(wake_ns == stall_t + st.period_ns);
+    }
+}
+
+typedef struct CapDeadCheck_ {
+    LnvWindow *w;
+    LnvResult dead_set_res;
+    LnvResult dead_get_res;
+} CapDeadCheck_;
+
+static void fcap_dead_hook_(WinState *ws, LnvApp *app)
+{
+    CapDeadCheck_ *dc = (CapDeadCheck_ *)ws->hook_user;
+    LnvFrameRateCapMode m = LNV_FRAME_RATE_CAP_NONE;
+    float fps = 0.0f;
+    LNV_UNUSED(app);
+    dc->dead_set_res = lnv_window_set_frame_rate_cap(dc->w, LNV_FRAME_RATE_CAP_FIXED, 60.0f);
+    dc->dead_get_res = lnv_window_frame_rate_cap(dc->w, &m, &fps);
+}
+
+static void test_frame_rate_cap_api_and_behavior(void)
+{
+    AppFx f;
+    WinState ws;
+    CapDeadCheck_ dc;
+    LnvWindowDesc wd;
+    LnvWindow *w = NULL;
+    LnvFrameRateCapMode mode = LNV_FRAME_RATE_CAP_FIXED;
+    float fps = -1.0f;
+    LnvEvent ev;
+    int64_t t0;
+    int i;
+    memset(&ws, 0, sizeof(ws));
+    memset(&dc, 0, sizeof(dc));
+    FX_INIT(&f);
+
+    /* Desc tail validation rejects invalid cap without leaking a window. */
+    wd = lnv_window_desc_default();
+    wd.frame_mode = LNV_FRAME_CONTINUOUS;
+    wd.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+    wd.user = &ws;
+    wd.frame_rate_cap_mode = LNV_FRAME_RATE_CAP_FIXED;
+    wd.frame_rate_cap_fps = 0.0f;
+    LNV_CHECK_EQ_INT(lnv_window_create(f.app, &wd, &w), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(w == NULL);
+
+    /* Valid tail cap (FIXED, 45 fps) applies on creation. */
+    wd.frame_rate_cap_fps = 45.0f;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_window_frame_rate_cap(w, &mode, &fps));
+    LNV_CHECK_EQ_U64(mode, LNV_FRAME_RATE_CAP_FIXED);
+    LNV_CHECK_NEAR(fps, 45.0f, 1e-4f);
+
+    /* Invalid calls return INVALID_ARGUMENT without changing state. */
+    LNV_CHECK_EQ_INT(lnv_window_set_frame_rate_cap(NULL, LNV_FRAME_RATE_CAP_NONE, 0.0f), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_window_frame_rate_cap(NULL, &mode, &fps), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_window_frame_rate_cap(w, NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_window_set_frame_rate_cap(w, 99u, 60.0f), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_window_set_frame_rate_cap(w, LNV_FRAME_RATE_CAP_FIXED, NAN), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_window_set_frame_rate_cap(w, LNV_FRAME_RATE_CAP_FIXED, INFINITY), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_window_set_frame_rate_cap(w, LNV_FRAME_RATE_CAP_FIXED, 0.5f), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_window_set_frame_rate_cap(w, LNV_FRAME_RATE_CAP_FIXED, 1001.0f), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_window_frame_rate_cap(w, &mode, &fps));
+    LNV_CHECK_EQ_U64(mode, LNV_FRAME_RATE_CAP_FIXED);
+    LNV_CHECK_NEAR(fps, 45.0f, 1e-4f);
+
+    /* mode != FIXED ignores fps. */
+    LNV_CHECK_OK(lnv_window_set_frame_rate_cap(w, LNV_FRAME_RATE_CAP_FOLLOW_DISPLAY, -5.0f));
+    LNV_CHECK_OK(lnv_window_frame_rate_cap(w, &mode, &fps));
+    LNV_CHECK_EQ_U64(mode, LNV_FRAME_RATE_CAP_FOLLOW_DISPLAY);
+    LNV_CHECK_NEAR(fps, 0.0f, 1e-4f);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_DISPLAYS_CHANGED;
+    lnv_app_dispatch_event_for_test_(f.app, &ev);
+    LNV_CHECK_OK(lnv_window_frame_rate_cap(w, &mode, NULL));
+    LNV_CHECK_EQ_U64(mode, LNV_FRAME_RATE_CAP_FOLLOW_DISPLAY);
+
+    /* lnv_app_poll must never sleep and skips frames before the 1 Hz deadline. */
+    lnv_platform_window_show(lnv_window_platform(w));
+    LNV_CHECK_OK(lnv_window_set_frame_rate_cap(w, LNV_FRAME_RATE_CAP_FIXED, 1.0f));
+    ws.frames = 0u;
+    t0 = lnv_time_now_ns();
+    for (i = 0; i < 4; ++i) LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    LNV_CHECK((lnv_time_now_ns() - t0) < 250 * LNV_NS_PER_MS);
+    LNV_CHECK(ws.frames <= 1u);
+
+    /* Destroyed window inside callback returns LNV_ERR_PRECONDITION. */
+    LNV_CHECK_OK(lnv_window_set_frame_rate_cap(w, LNV_FRAME_RATE_CAP_NONE, 0.0f));
+    dc.w = w;
+    ws.hook_user = &dc;
+    ws.destroy_in_frame = true;
+    ws.frame_hook = fcap_dead_hook_;
+    lnv_window_request_frame(w);
+    LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    LNV_CHECK_EQ_INT(dc.dead_set_res, LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(dc.dead_get_res, LNV_ERR_PRECONDITION);
+
+    fx_destroy(&f);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.single_instance_secondary_exits", test_app_single_instance_secondary_exits},
@@ -4621,5 +4817,9 @@ LNV_TEST_SUITE(app) = {
      test_deferred_swapchain_retire_acks_after_destroy},
     {"conformance.app.theme_options_ptr_versioning",
      test_conformance_app_theme_options_ptr_versioning},
+    {"app.args.frame_rate_cap_virtual_clock",
+     test_frame_rate_cap_virtual_clock},
+    {"conformance.app.frame_rate_cap_api_and_behavior",
+     test_frame_rate_cap_api_and_behavior},
 };
 LNV_TEST_SUITE_COUNT(app);
