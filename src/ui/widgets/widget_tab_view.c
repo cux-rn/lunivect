@@ -821,15 +821,15 @@ static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             lnv_wtab_enum_prop_(ui, n, LNV_PROP_TAB_OVERFLOW, 0u) == 0u) {
             float max_s = fmaxf(0.0f, st->bar_content_extent - st->bar_viewport_extent);
             if (max_s > 0.0f) {
-                float delta = (fabsf(pe->wheel_x) > fabsf(pe->wheel_y)) ? -pe->wheel_x : -pe->wheel_y;
+                float delta = (fabsf(pe->wheel_x) > fabsf(pe->wheel_y)) ? pe->wheel_x : -pe->wheel_y;
                 float ns = st->bar_scroll + delta * LNV_WTAB_WHEEL_STEP;
                 if (ns < 0.0f) ns = 0.0f;
                 if (ns > max_s) ns = max_s;
                 if (ns != st->bar_scroll) {
                     st->bar_scroll = ns;
                     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+                    return true;
                 }
-                return true;
             }
         }
         return false;

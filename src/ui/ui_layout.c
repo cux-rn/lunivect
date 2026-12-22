@@ -1700,10 +1700,14 @@ LnvResult lnv_ui_register_widget_dock(LnvUi *ui)
 {
     return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dock_, &lnv_cb_dock_, 0u, 1u);
 }
+static const LnvUiClassHooks_ lnv_hooks_scroll_view_ = {true, NULL, NULL, NULL};
+
 LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_scroll_view_, &lnv_cb_scroll_,
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_scroll_view_, &lnv_cb_scroll_,
                                              sizeof(LnvUiScrollViewState_), LNV_ALIGNOF(LnvUiScrollViewState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_SCROLL_VIEW, &lnv_hooks_scroll_view_);
+    return r;
 }
 
 LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)

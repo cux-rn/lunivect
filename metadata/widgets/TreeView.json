@@ -18,7 +18,7 @@
   "events": [
     { "name": "onSelectionChange", "args": "LnvListSelectionEventArgs", "routing": "bubble", "doc": "Raised when the selected tree item set changes. `primary_index` is the flattened visible row index (`LNV_LIST_NO_INDEX` when empty or not visible)." },
     { "name": "onItemActivate", "args": "LnvListItemEventArgs", "routing": "bubble", "doc": "Raised when a tree item is activated by Enter. `index` is the flattened visible row index and `key` is `node_id`." },
-    { "name": "onScroll", "args": null, "routing": "bubble", "doc": "Raised when scrollOffset changes." }
+    { "name": "onScroll", "args": "LnvScrollEventArgs", "routing": "bubble", "doc": "Raised when scrollOffset changes via wheel, keyboard, scrollbar drag, or scroll functions (not direct property writes)." }
   ],
   "states": ["hover", "focused", "focusVisible", "disabled"]
 }

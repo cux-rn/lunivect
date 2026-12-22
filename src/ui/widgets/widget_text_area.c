@@ -2684,12 +2684,16 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL) {
         float wy = event->input->u.pointer.wheel_y;
         float lh = lnv_wta_line_height_px_(self->ui, n);
-        if (!isfinite(wy)) return true;
+        double prev_y = st->scroll_y;
+        if (!isfinite(wy) || wy == 0.0f) return false;
         st->scroll_y -= (double)wy * (double)lh * 3.0;
         lnv_wta_clamp_scroll_(self->ui, n, st);
-        (void)lnv_uiev_dispatch_ext_(self->ui, self->node, LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE, NULL);
-        lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
-        return true;
+        if (fabs(st->scroll_y - prev_y) > 1e-4) {
+            (void)lnv_uiev_dispatch_ext_(self->ui, self->node, LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE, NULL);
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
+            return true;
+        }
+        return false;
     }
 
     return false;

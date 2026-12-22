@@ -10,8 +10,6 @@
 
 #define LNV_WLV_PENDING_CAP 256u
 #define LNV_WLV_KEY_CACHE_CAP 4096u
-#define LNV_WLV_SCROLLBAR_THICKNESS 8.0f
-#define LNV_WLV_SCROLLBAR_MIN_THUMB 24.0f
 #define LNV_WLV_WHEEL_STEP 48.0
 
 typedef struct LnvUiListRange_ {
@@ -165,13 +163,7 @@ static uint32_t lnv_wlv_sel_mode_(const LnvUi *ui, const LnvUiNode_ *n)
 
 static uint32_t lnv_wlv_sb_vis_(const LnvUi *ui, const LnvUiNode_ *n)
 {
-    const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_BAR_VISIBILITY);
-    LnvValue v;
-    if (p != NULL) {
-        (void)lnv_uiprop_eval_(ui, n, p, &v);
-        if (v.type == LNV_VALUE_ENUM && v.u.bits <= 2u) return v.u.bits;
-    }
-    return 0u; /* auto */
+    return lnv_w_sb_vis_prop_(ui, n);
 }
 
 static uint32_t lnv_wlv_model_count_(const LnvUiListViewState_ *st)
@@ -1321,7 +1313,7 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     }
 
     st->sb_visible = (sb_vis == 1u) || (sb_vis == 0u && total > vp_main + 0.5);
-    item_cross = (float)vp_cross - (st->sb_visible ? LNV_WLV_SCROLLBAR_THICKNESS : 0.0f);
+    item_cross = (float)vp_cross - (st->sb_visible ? LNV_W_SCROLLBAR_THICKNESS : 0.0f);
     if (item_cross < 1.0f) item_cross = (float)vp_cross;
 
     overscan = lnv_wlv_overscan_(ui, n, vp_main);
@@ -1639,27 +1631,7 @@ static void lnv_wlv_scrollbar_rects_(const LnvUi *ui, const LnvUiNode_ *n, const
     double total = lnv_wlv_total_extent_(st, st->cached_count, lnv_wlv_item_extent_(ui, n), lnv_wlv_est_extent_(ui, n),
                                          lnv_wlv_gap_(ui, n));
     double vp = horiz ? (double)content.w : (double)content.h;
-    double max_s = total > vp ? (total - vp) : 0.0;
-    float track_len = horiz ? content.w : content.h;
-    float thumb_len = (total > 0.0 && vp > 0.0) ? (float)(track_len * (vp / total)) : track_len;
-    float ratio = (max_s > 0.0) ? (float)(st->scroll_pos_d / max_s) : 0.0f;
-    float thumb_pos;
-
-    if (thumb_len < LNV_WLV_SCROLLBAR_MIN_THUMB) thumb_len = LNV_WLV_SCROLLBAR_MIN_THUMB;
-    if (thumb_len > track_len) thumb_len = track_len;
-    if (ratio < 0.0f) ratio = 0.0f;
-    if (ratio > 1.0f) ratio = 1.0f;
-    thumb_pos = ratio * (track_len - thumb_len);
-
-    if (horiz) {
-        *out_track = lnv_rect(content.x, content.y + content.h - LNV_WLV_SCROLLBAR_THICKNESS, content.w,
-                              LNV_WLV_SCROLLBAR_THICKNESS);
-        *out_thumb = lnv_rect(content.x + thumb_pos, out_track->y + 1.0f, thumb_len, LNV_WLV_SCROLLBAR_THICKNESS - 2.0f);
-    } else {
-        *out_track = lnv_rect(content.x + content.w - LNV_WLV_SCROLLBAR_THICKNESS, content.y,
-                              LNV_WLV_SCROLLBAR_THICKNESS, content.h);
-        *out_thumb = lnv_rect(out_track->x + 1.0f, content.y + thumb_pos, LNV_WLV_SCROLLBAR_THICKNESS - 2.0f, thumb_len);
-    }
+    lnv_w_sb_rects_(content, horiz, st->scroll_pos_d, total, vp, out_track, out_thumb);
 }
 
 static void lnv_wlv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
@@ -1688,19 +1660,12 @@ static void lnv_wlv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     }
 
     /* Draw main-axis scrollbar inside reserved trailing strip (never overlaps item rows). */
-    if (st->sb_visible && content.w > LNV_WLV_SCROLLBAR_THICKNESS && content.h > LNV_WLV_SCROLLBAR_THICKNESS) {
-        LnvRect track, thumb;
-        LnvColor8 c_track = lnv_w_theme_color_(ui, n, "color.surfaceSubtle", lnv_color8(239u, 242u, 246u, 255u));
-        LnvColor8 c_thumb = lnv_w_theme_color_(ui, n, "color.borderStrong", lnv_color8(148u, 160u, 176u, 255u));
-        LnvPaint tp, hp;
-        if (st->sb_dragging) {
-            c_thumb = lnv_w_theme_color_(ui, n, "color.accent", c_thumb);
-        }
-        lnv_wlv_scrollbar_rects_(ui, n, st, content, &track, &thumb);
-        tp = lnv_paint_solid(c_track);
-        hp = lnv_paint_solid(c_thumb);
-        lnv_canvas_fill_rect(canvas, track, &tp);
-        lnv_canvas_fill_rounded_rect(canvas, thumb, lnv_corner_radii(3.0f), &hp);
+    if (st->sb_visible) {
+        bool horiz = lnv_wlv_is_horizontal_(ui, n);
+        double total = lnv_wlv_total_extent_(st, st->cached_count, lnv_wlv_item_extent_(ui, n),
+                                             lnv_wlv_est_extent_(ui, n), lnv_wlv_gap_(ui, n));
+        double vp = horiz ? (double)content.w : (double)content.h;
+        lnv_w_sb_draw_(ui, n, canvas, content, horiz, true, st->sb_dragging, st->scroll_pos_d, total, vp);
     }
 
     if ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u) {
@@ -1776,13 +1741,16 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     horiz = lnv_wlv_is_horizontal_(ui, n);
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL) {
-        double delta = horiz ? ((event->input->u.pointer.wheel_x != 0.0f) ? -(double)event->input->u.pointer.wheel_x
+        double delta = horiz ? ((event->input->u.pointer.wheel_x != 0.0f) ? (double)event->input->u.pointer.wheel_x
                                                                           : -(double)event->input->u.pointer.wheel_y)
                              : -(double)event->input->u.pointer.wheel_y;
-        if (delta != 0.0) {
-            lnv_wlv_set_scroll_d_(ui, n, st, st->scroll_pos_d + delta * LNV_WLV_WHEEL_STEP, true);
-            event->handled = true;
-            return true;
+        if (isfinite(delta) && delta != 0.0) {
+            double prev = st->scroll_pos_d;
+            lnv_wlv_set_scroll_d_(ui, n, st, prev + delta * LNV_WLV_WHEEL_STEP, true);
+            if (fabs(st->scroll_pos_d - prev) > 1e-4) {
+                event->handled = true;
+                return true;
+            }
         }
         return false;
     }
@@ -2237,10 +2205,14 @@ static const LnvWidgetCallbacks lnv_cb_list_view_ = {
     NULL, NULL, NULL, NULL
 };
 
+static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, NULL, NULL};
+
 LnvResult lnv_ui_register_widget_list_view(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_list_view_, &lnv_cb_list_view_,
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_list_view_, &lnv_cb_list_view_,
                                              sizeof(LnvUiListViewState_), LNV_ALIGNOF(LnvUiListViewState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_LIST_VIEW, &lnv_hooks_list_view_);
+    return r;
 }
 
 /* ==== Public ListView APIs (RFC-0014 §3.2) =================================================== */

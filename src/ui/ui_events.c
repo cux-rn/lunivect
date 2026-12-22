@@ -297,8 +297,10 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
 {
     LnvNode none = {0u};
     LnvVec2 local_pt;
+    LnvRect area;
     bool in_box;
     const LnvUiClassEntry_ *cls;
+    const LnvUiClassHooks_ *hooks;
 
     if (n == NULL || !n->layout.has_arranged) return none;
     if (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) return none;
@@ -311,20 +313,16 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
     /* If clipped and outside border box, prune entire subtree (RFC-0011 §7.2). */
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u && !in_box) return none;
 
-    /* ScrollView and Menu implicitly clip their viewport content. */
-    if ((n->widget_id == LNV_WIDGET_SCROLL_VIEW || n->widget_id == LNV_WIDGET_MENU) && !in_box) return none;
+    /* So do the containers that clip by themselves. */
+    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    hooks = cls != NULL ? cls->hooks : NULL;
+    if (hooks != NULL && hooks->clips_children && !in_box) return none;
 
     /* Test children in descending zIndex, then reverse document order (O(1) hot z_index, #86 review #4). */
-    if (n->child_count > 0u) {
-        bool test_children = true;
-        if (n->widget_id == LNV_WIDGET_MENU) {
-            LnvRect mclip;
-            if (lnv_w_menu_item_clip_(ui, n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h), &mclip)) {
-                test_children = (local_pt.x >= mclip.x && local_pt.y >= mclip.y &&
-                                 local_pt.x < mclip.x + mclip.w && local_pt.y < mclip.y + mclip.h);
-            }
-        }
-        if (test_children) {
+    if (n->child_count > 0u &&
+        (hooks == NULL || hooks->child_area == NULL || !hooks->child_area(ui, n, &area) ||
+         (local_pt.x >= area.x && local_pt.y >= area.y && local_pt.x < area.x + area.w &&
+          local_pt.y < area.y + area.h))) {
         LnvNode ch;
         if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
             /* Fast path (zero scratch, zero zIndex eval): reverse document order via prev_sibling! */
@@ -378,11 +376,9 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
                 zvec->count = mark;
             }
         }
-        }
     }
 
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_HIT_TEST) == 0u) return none;
-    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls != NULL && cls->resolved_cb.hit_test != NULL) {
         LnvWidgetSelf self;
         self.ui = ui->self_mut;
@@ -583,14 +579,13 @@ static void lnv_uiev_sync_cursor_(LnvUi *ui, LnvNode hit_h)
     if (!ui->has_host || ui->host.set_cursor == NULL) return;
     while (pc != NULL && cur_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
+        const LnvUiClassEntry_ *cls;
         LnvValue v;
         if (cn == NULL) break;
-        if (cn->widget_id == LNV_WIDGET_SPLIT_VIEW) {
-            LnvSystemCursor sc = lnv_w_split_view_cursor_(ui, cn);
-            if (sc != LNV_CURSOR_DEFAULT) {
-                desired = sc;
-                break;
-            }
+        cls = lnv_uireg_class_by_slot_(ui, cn->class_slot);
+        if (cls != NULL && cls->hooks != NULL && cls->hooks->cursor != NULL) {
+            desired = cls->hooks->cursor(ui, cn);
+            if (desired != LNV_CURSOR_DEFAULT) break;
         }
         (void)lnv_uiprop_eval_(ui, cn, pc, &v);
         if (v.type == LNV_VALUE_ENUM && v.u.bits < LNV_CURSOR_COUNT && v.u.bits != LNV_CURSOR_DEFAULT) {

@@ -22,7 +22,7 @@ Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/co
 |---|---|---|---|---|
 | `onSelectionChange` | `LNV_UI_EVENT_SELECTION_CHANGE` | `bubble` | `LnvListSelectionEventArgs` | Raised when the selected tree item set changes. `primary_index` is the flattened visible row index (`LNV_LIST_NO_INDEX` when empty or not visible). |
 | `onItemActivate` | `LNV_UI_EVENT_ITEM_ACTIVATE` | `bubble` | `LnvListItemEventArgs` | Raised when a tree item is activated by Enter. `index` is the flattened visible row index and `key` is `node_id`. |
-| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | — | Raised when scrollOffset changes. |
+| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | `LnvScrollEventArgs` | Raised when scrollOffset changes via wheel, keyboard, scrollbar drag, or scroll functions (not direct property writes). |
 
 ## States
 

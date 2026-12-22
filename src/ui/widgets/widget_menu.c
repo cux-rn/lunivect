@@ -621,19 +621,17 @@ static void lnv_wmenu_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     }
 }
 
-bool lnv_w_menu_item_clip_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect local_r, LnvRect *out_clip)
+static bool lnv_wmenu_child_area_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *out_area)
 {
     const LnvUiMenuState_ *ms;
     (void)ui;
-    (void)local_r;
-    if (n == NULL || out_clip == NULL) return false;
     ms = (const LnvUiMenuState_ *)n->widget_state;
     if (ms == NULL || !ms->overflowing) return false;
-    *out_clip = lnv_rect(ms->content_rect.x, ms->content_rect.y + ms->arrow_h, ms->content_rect.w, ms->vis_h);
+    *out_area = lnv_rect(ms->content_rect.x, ms->content_rect.y + ms->arrow_h, ms->content_rect.w, ms->vis_h);
     return true;
 }
 
-void lnv_w_menu_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds)
+static void lnv_wmenu_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds)
 {
     const LnvUiMenuState_ *ms;
     LnvColor8 active_col, dis_col, border_col, hover_col;
@@ -1214,10 +1212,14 @@ static const LnvWidgetCallbacks lnv_cb_menu_separator_ = {
     NULL, NULL, NULL, NULL
 };
 
+static const LnvUiClassHooks_ lnv_hooks_menu_ = {true, lnv_wmenu_child_area_, lnv_wmenu_post_draw_, NULL};
+
 LnvResult lnv_ui_register_widget_menu(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_menu_, &lnv_cb_menu_, sizeof(LnvUiMenuState_),
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_menu_, &lnv_cb_menu_, sizeof(LnvUiMenuState_),
                                              LNV_ALIGNOF(LnvUiMenuState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_MENU, &lnv_hooks_menu_);
+    return r;
 }
 
 LnvResult lnv_ui_register_widget_menu_item(LnvUi *ui)

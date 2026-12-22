@@ -1000,7 +1000,7 @@ static void lnv_wsv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     }
 }
 
-void lnv_w_split_view_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds)
+static void lnv_wsv_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds)
 {
     const LnvUiSplitViewState_ *st;
     LnvRect content, pr;
@@ -1024,7 +1024,7 @@ void lnv_w_split_view_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canv
     lnv_canvas_fill_rect(canvas, pr, &p);
 }
 
-LnvSystemCursor lnv_w_split_view_cursor_(const LnvUi *ui, const LnvUiNode_ *n)
+static LnvSystemCursor lnv_wsv_cursor_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiSplitViewState_ *st;
     if (n == NULL || n->widget_state == NULL) return LNV_CURSOR_DEFAULT;
@@ -1274,8 +1274,12 @@ static const LnvWidgetCallbacks lnv_cb_split_view_ = {
     lnv_wsv_sem_hit_test_sub_id_, NULL, NULL, NULL
 };
 
+static const LnvUiClassHooks_ lnv_hooks_split_view_ = {false, NULL, lnv_wsv_post_draw_, lnv_wsv_cursor_};
+
 LnvResult lnv_ui_register_widget_split_view(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_split_view_, &lnv_cb_split_view_,
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_split_view_, &lnv_cb_split_view_,
                                              sizeof(LnvUiSplitViewState_), LNV_ALIGNOF(LnvUiSplitViewState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_SPLIT_VIEW, &lnv_hooks_split_view_);
+    return r;
 }

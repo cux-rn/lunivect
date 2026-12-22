@@ -139,6 +139,19 @@ typedef struct LnvUiClassPropDefault_ {
     LnvUiStoredVal_ value;
 } LnvUiClassPropDefault_;
 
+/* What the core needs to know about a built-in container beyond its public callbacks. The widget hands it over when it
+ * is registered, so the core does not name the widget and a program without it need not link it (KI-268). Holds for
+ * exactly this class, not for classes derived from it. Every function may be NULL. */
+typedef struct LnvUiClassHooks_ {
+    bool clips_children;         /* children are drawn and hit inside the border box only */
+    /* The part of the box that children are drawn and hit in, node-local; false: all of it. */
+    bool (*child_area)(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *out_area);
+    /* Drawn over the children, inside the clip of the box. */
+    void (*post_draw)(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
+    /* The cursor over the widget's own parts; LNV_CURSOR_DEFAULT: use the `cursor` property. */
+    LnvSystemCursor (*cursor)(const LnvUi *ui, const LnvUiNode_ *n);
+} LnvUiClassHooks_;
+
 typedef struct LnvUiClassEntry_ {
     LnvWidgetClassId id;
     uint32_t slot;
@@ -151,6 +164,7 @@ typedef struct LnvUiClassEntry_ {
     bool focusable;
     bool uses_builtin_strs;
     LnvWidgetCallbacks resolved_cb;
+    const LnvUiClassHooks_ *hooks;   /* NULL: none */
     size_t state_size;
     size_t state_align;
     LnvPropId *own_props;
@@ -805,6 +819,7 @@ LnvResult lnv_uireg_init_(LnvUi *ui);
 void lnv_uireg_destroy_(LnvUi *ui);
 LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc *meta_desc,
                                             const LnvWidgetCallbacks *callbacks, size_t state_size, size_t state_align);
+void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks);
 const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId id);
 const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot);
 const LnvUiClassEntry_ *lnv_uireg_class_by_name_(const LnvUi *ui, const char *name);
@@ -999,12 +1014,6 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
                                 uint32_t old_states);
 
 /* widgets/widget_split_view.c (RFC-0014 §4) */
-LnvSystemCursor lnv_w_split_view_cursor_(const LnvUi *ui, const LnvUiNode_ *n);
-void lnv_w_split_view_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
-
-/* widgets/widget_menu.c (RFC-0014 §5.5 scrollable long menus) */
-bool lnv_w_menu_item_clip_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect local_r, LnvRect *out_clip);
-void lnv_w_menu_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
 
 /* widgets/widget_tab_view.c (RFC-0014 §7) */
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index);
