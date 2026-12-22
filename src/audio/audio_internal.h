@@ -498,7 +498,7 @@ typedef uint32_t LnvAudioCmdKind_;
 typedef struct LnvAudioCmd_ {
     LnvAudioCmdKind_ kind;
     uint64_t         target_id;
-    uint64_t         u64_arg; /* flush_to_write_pos */
+    uint64_t         u64_arg; /* STOP, SEEK_FLUSH: drop the ring up to this write position */
     int64_t          i64_arg; /* seek content_ns */
     float            f32_arg; /* gain / pan / rate */
     uint32_t         u32_arg; /* bool / new generation */

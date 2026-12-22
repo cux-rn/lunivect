@@ -109,6 +109,7 @@ typedef struct DrIoShim_ {
     LnvMediaReader_ *reader;
     int64_t          base_offset;
     int64_t          cur_pos; /* relative to base_offset */
+    bool             prefix_only; /* stop where the kept start of an unseekable stream ends */
     bool             failed;  /* a read failed since this was last cleared */
     const uint8_t   *head;    /* see drlibs_make_mp3_table_ */
     size_t           head_bytes;
@@ -118,16 +119,31 @@ typedef struct DrIoShim_ {
 static size_t dr_io_read_(void *pUserData, void *pBufferOut, size_t bytesToRead)
 {
     DrIoShim_ *io = (DrIoShim_ *)pUserData;
-    int64_t n = lnv_mr_read_(io->reader, pBufferOut, bytesToRead);
-    if (n < 0) io->failed = true;
-    if (n <= 0 && io->head != NULL && io->cur_pos == io->head_pos) {
-        io->failed = true;
-        n = (int64_t)(bytesToRead < io->head_bytes ? bytesToRead : io->head_bytes);
-        memcpy(pBufferOut, io->head, (size_t)n);
+    int64_t n = 0;
+    size_t got = 0u;
+    if (io->prefix_only) {
+        size_t left = io->reader->prefix_len - io->reader->prefix_pos;
+        if (bytesToRead > left) bytesToRead = left;
     }
-    if (n <= 0) return 0u;
-    io->cur_pos += n;
-    return (size_t)n;
+    /* A reader may return less than asked for, but dr_wav takes that for the end and drops part of a frame. */
+    while (got < bytesToRead) {
+        n = lnv_mr_read_(io->reader, (uint8_t *)pBufferOut + got, bytesToRead - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    if (n < 0) io->failed = true;
+    if (got < bytesToRead && io->head != NULL) {
+        int64_t at = io->cur_pos + (int64_t)got - io->head_pos;
+        if (at >= 0 && at < (int64_t)io->head_bytes) {
+            size_t left = io->head_bytes - (size_t)at;
+            size_t take = bytesToRead - got < left ? bytesToRead - got : left;
+            io->failed = true;
+            memcpy((uint8_t *)pBufferOut + got, io->head + at, take);
+            got += take;
+        }
+    }
+    io->cur_pos += (int64_t)got;
+    return got;
 }
 
 static int dr_io_seek_common_(DrIoShim_ *io, int64_t offset, LnvMediaSeekOrigin origin)
@@ -255,6 +271,14 @@ static void lnv_f32_to_s32_(const float *src, int32_t *dst, size_t samples)
     }
 }
 
+/* dr_mp3 goes back to the start of a stream, unless it knows that it cannot. */
+static bool drlibs_init_mp3_(drmp3 *mp3, DrIoShim_ *io, const drmp3_allocation_callbacks *ac)
+{
+    bool seekable = io->reader->is_seekable;
+    return drmp3_init(mp3, dr_io_read_, seekable ? drmp3_on_seek_ : NULL, seekable ? drmp3_on_tell_ : NULL,
+                      NULL, io, ac) == DRMP3_TRUE;
+}
+
 /* ==== Probe Entry Point ====================================================================== */
 
 LnvResult lnv_media_drlibs_probe_(LnvMediaSource *src, LnvMediaCodec hint)
@@ -262,6 +286,7 @@ LnvResult lnv_media_drlibs_probe_(LnvMediaSource *src, LnvMediaCodec hint)
     DrIoShim_ io;
     LnvResult vr;
 
+    memset(&io, 0, sizeof(io));
     io.reader = &src->reader;
     io.base_offset = (int64_t)src->audio_start_offset;
     io.cur_pos = 0;
@@ -400,7 +425,8 @@ LnvResult lnv_media_drlibs_probe_(LnvMediaSource *src, LnvMediaCodec hint)
         ac.onMalloc  = dr_on_malloc_;
         ac.onRealloc = dr_on_realloc_;
         ac.onFree    = dr_on_free_;
-        if (!drmp3_init(&mp3, dr_io_read_, drmp3_on_seek_, drmp3_on_tell_, NULL, &io, &ac)) {
+        io.prefix_only = !src->reader.is_seekable && src->reader.use_prefix;
+        if (!drlibs_init_mp3_(&mp3, &io, &ac)) {
             (void)lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: invalid MP3 stream");
             return LNV_ERR_INVALID_DATA;
         }
@@ -687,7 +713,7 @@ LnvResult lnv_media_drlibs_create_(LnvMediaAudioDecoder *dec)
         }
     } else if (imp->codec == LNV_MEDIA_CODEC_MP3) {
         drmp3_allocation_callbacks ac = { &imp->alloc_ctx, dr_on_malloc_, dr_on_realloc_, dr_on_free_ };
-        if (!drmp3_init(&imp->mp3, dr_io_read_, drmp3_on_seek_, drmp3_on_tell_, NULL, &imp->io, &ac)) {
+        if (!drlibs_init_mp3_(&imp->mp3, &imp->io, &ac)) {
             lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(DrLibsImpl_));
             return LNV_ERR_INVALID_DATA;
         }

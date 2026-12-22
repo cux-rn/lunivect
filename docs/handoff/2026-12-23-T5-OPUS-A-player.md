@@ -122,3 +122,30 @@ Linux 本机装了多个 Vulkan 驱动时，三个会打开 Vulkan 设备的媒�
 - 结束判断去掉了多余的条件，位置一直跟着音频引擎报告的“听到哪里”。
 
 没有改的：超过 2 倍速且视频解码跟不上时 `ENDED` 不来，main 上也有，见 KI-313。
+
+## 第二轮独立审查之后（2026-12-23）
+
+播放器复核有一处必须改，解码部分有七处可以以后改的；都一起改了。
+
+| 问题 | 改法 | 测试 |
+|---|---|---|
+| 带视频轨的文件，应用每 250 ms 查一次进度时，1 秒的片段要 2.5 秒才报 `ENDED` | 记下上次查询时的内容时间，工作线程解出的画面不晚于它就先清空队列 | `media.player.video_with_a_slow_timer` |
+| 暂停再恢复，进度向前跳一个设备延迟 | 暂停后位置跟着设备放完 | `media.player.position_over_a_long_pause` |
+| `on_device_lost()` 调用两次，恢复后变成 `PAUSED` | 第二次不改状态 | `media.player.device_lost_during_a_seek` |
+| MP3 建定位表时短读之后断线，程序中止 | 落在保留的文件开头里的数据都从那里取 | `media.decode.mp3_seek_reads_little` |
+| 读取器每次只给一点数据：WAV 错位，MP3 没有声音，每次 1 字节时打不开 | 读到要求的长度为止 | `media.decode.reader_that_returns_little` |
+| 不能定位的网络 MP3 打不开 | 不给 dr_mp3 定位回调；探测只读保留的开头 | `media.decode.unseekable_mp3` |
+| 序列号相同的 Opus 首尾相接，第二段报错 | 带 `OpusHead` 的起始页开始新的一段 | `media.decode.opus_long_trim_and_same_serial` |
+| 末页剪掉多于一个包的 Opus，多放最多 20 ms | 末页的所有包都按末页时间剪短 | 同上 |
+| 停止后从头播放，放出还没取回的上一首 | 停止后位置是 0，所以另外记住已经听到第几首 | `media.feeder.stop_and_start_over` |
+| 停止、写入、播放连着调用，开头丢失 | `STOP` 只丢弃调用之前写入的内容 | `media.feeder.stop_keeps_what_follows` |
+| 16 首放完的没有取回时，下一首不播 | `queue_next` 返回 `LNV_ERR_BUSY` | `media.feeder.too_many_finished` |
+| 挂着变速时，在最后 100 多毫秒暂停再恢复，剩下的没有声音 | 收尾时淡入也前进 | `audio.clock.tail_of_dsps` |
+
+补上的测试：`the_newest_seek_wins` 拦住第二个定位；定位期间速率为 0；`position_after_an_unattended_seek`；`seek_near_the_end_after_the_end`；`open_forgets_the_old_error`；不能定位的流调速后马上 `stop()`；`media.feeder.seek_during_a_read`、`on_a_used_stream`、`seek_in_an_unseekable_track`；停止时的淡出；从收尾中往回拖之后再到曲末；建 MP3 定位表时内存不足。
+
+留下的事：
+
+- 剪接过的 MP3 拖动后最多差约 0.2 秒，见 KI-314。
+- 变速改回 1 倍时，进度仍会向前跳约 0.16 秒：变速器里还留着这么多声音，随它一起丢掉。
+- 取回放完的曲目后，在切换点之前拖动会动到下一首；已排队的下一首不能更换。两条都由 RFC-0036 的播放队列解决。

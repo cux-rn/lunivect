@@ -314,8 +314,9 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
         case LNV_AUDIO_CMD_STOP: {
             LnvAudioStreamRt_ *s = lnv_rt_find_stream_(snap, cmd.target_id);
             if (s != NULL) {
-                uint64_t wp = lnv_atomic_load_u64(&s->write_pos, LNV_ORDER_ACQUIRE);
-                lnv_atomic_store_u64(&s->read_pos, wp, LNV_ORDER_RELEASE);
+                if (lnv_atomic_load_u64(&s->read_pos, LNV_ORDER_RELAXED) < cmd.u64_arg) {
+                    lnv_atomic_store_u64(&s->read_pos, cmd.u64_arg, LNV_ORDER_RELEASE);
+                }
                 s->rt_state = LNV_AUDIO_STREAM_STOPPED;
                 lnv_rt_cut_stream_(s, false);
                 s->rt_frames_played = 0u;
@@ -957,8 +958,9 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
                     if (g_cur < target_g) g_cur = target_g;
                 }
 
-                /* The data after a seek may come some blocks later: the fade waits for it. */
-                if (s->rt_fade_in < 1.0f && f < content_frames) {
+                /* The data after a seek may come some blocks later: the fade waits for it. After the end the DSPs
+                 * still give out what they hold. */
+                if (s->rt_fade_in < 1.0f && (f < content_frames || reached_eos)) {
                     s->rt_fade_in += 1.0f / ramp_frames;
                     if (s->rt_fade_in > 1.0f) s->rt_fade_in = 1.0f;
                 }

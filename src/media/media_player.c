@@ -158,6 +158,7 @@ struct LnvMediaPlayer {
     LnvMediaVideoFrame   *video_q[LNV_MP_MAX_VIDEO_Q];
     uint32_t              video_q_head;
     uint32_t              video_q_count;
+    int64_t               video_seen_ns;   /* content time at the owner's last look; -1 = none since the last seek */
 
     /* Fixed event ring (guarded by mtx, zero heap allocation) */
     LnvMediaPlayerEvent   events[LNV_MP_EVENT_CAP];
@@ -292,6 +293,25 @@ static bool mp_clock_stands_locked_(const LnvMediaPlayer *p)
     return p->state != LNV_MEDIA_PLAYER_PLAYING || p->seek_pending || p->seek_running || p->audio_reset_pending;
 }
 
+/* After pause() the device still plays what it already has, up to a few hundred ms over Bluetooth. */
+static void mp_follow_paused_audio_locked_(LnvMediaPlayer *p)
+{
+#if defined(LNV_HAS_AUDIO)
+    LnvAudioPosition a;
+    int64_t content_ns;
+    if (!mp_audio_is_master_locked_(p) || p->seek_pending || p->seek_running || p->audio_reset_pending) return;
+    memset(&a, 0, sizeof(a));
+    if (lnv_audio_stream_position(p->audio_output, p->audio_stream, &a) != LNV_OK) return;
+    content_ns = a.content_ns - p->audio_lap_ns;
+    if (p->audio_end_ns > 0 && content_ns >= p->audio_end_ns) {
+        content_ns = mp_loops_in_place_(p) ? content_ns % p->audio_end_ns : p->audio_end_ns;
+    }
+    if (content_ns >= 0) p->anchor_content_ns = content_ns;
+#else
+    (void)p;
+#endif
+}
+
 /* Content time at host time `at_ns` (0 = now). Owner thread; the worker may call it only while the audio is not
  * the master, because lnv_audio_stream_position belongs to the owner. */
 static MpClock_ mp_clock_locked_(LnvMediaPlayer *p, int64_t at_ns)
@@ -302,6 +322,7 @@ static MpClock_ mp_clock_locked_(LnvMediaPlayer *p, int64_t at_ns)
 
     c.source = mp_audio_is_master_locked_(p) ? LNV_MEDIA_CLOCK_AUDIO : LNV_MEDIA_CLOCK_MONOTONIC;
     c.host_ns = lnv_time_now_ns();
+    if (p->state == LNV_MEDIA_PLAYER_PAUSED) mp_follow_paused_audio_locked_(p);
     if (mp_clock_stands_locked_(p)) {
         if (at_ns > 0) c.host_ns = at_ns;
         c.content_ns = p->anchor_content_ns;
@@ -363,12 +384,13 @@ static void mp_post_seek_locked_(LnvMediaPlayer *p, int64_t target_ns, LnvMediaS
     p->seek_target_ns = target_ns;
     p->seek_mode = mode;
     p->seek_announce = p->seek_announce || announce;
+    p->video_seen_ns = -1;
     mp_set_anchor_locked_(p, target_ns);
     lnv_cond_broadcast(&p->cv_worker);
 }
 
-/* The media is over when everything decoded has been heard and its time to be seen has passed. The declared duration does not decide it:
- * it can be missing or wrong. It counts only when no track is decoded at all. */
+/* The media is over when everything decoded has been heard and its time to be seen has passed. The declared
+ * duration does not decide it: it can be missing or wrong. It counts only when no track is decoded at all. */
 static void mp_check_end_locked_(LnvMediaPlayer *p, int64_t content_ns)
 {
     if (mp_clock_stands_locked_(p) || p->audio_phase != MP_AUDIO_DONE) return;
@@ -436,7 +458,9 @@ static LnvMediaVideoFrame *mp_video_q_pop_locked_(LnvMediaPlayer *p)
 static MpClock_ mp_update_locked_(LnvMediaPlayer *p)
 {
     MpClock_ c = mp_clock_locked_(p, 0);
-    /* Frames nobody fetches must not keep the decoder from getting to the end. Drop what acquire_frame would skip. */
+    /* Frames nobody fetches must not keep the decoder from getting to the end. Drop what acquire_frame would skip;
+     * the worker does the same with what it decodes until the next call. */
+    if (!mp_clock_stands_locked_(p)) p->video_seen_ns = c.content_ns;
     while (!mp_clock_stands_locked_(p) && p->video_q_count > 1u &&
            p->video_q[(p->video_q_head + 1u) % p->video_q_cap]->info.pts_ns <= c.content_ns) {
         lnv_media_video_frame_release(mp_video_q_pop_locked_(p));
@@ -817,7 +841,8 @@ static LnvResult mp_audio_open_owner_(LnvMediaPlayer *p)
 #endif
 }
 
-/* An output whose device went away pauses its streams by itself. Only play() may undo that. */
+/* An output whose device went away pauses its streams by itself; play() has to undo that. So does a seek reset,
+ * which starts the stream anew. */
 static void mp_audio_forget_pause_owner_(LnvMediaPlayer *p)
 {
 #if defined(LNV_HAS_AUDIO)
@@ -970,6 +995,7 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
         mp_video_q_clear_locked_(p);
         p->video_eof = (p->video_dec == NULL || (!video_timed_out && first_frame == NULL));
         p->video_end_ns = 0;
+        p->video_seen_ns = -1;
         p->late_streak = 0u;
         if (first_frame != NULL) {
             (void)mp_video_q_push_locked_(p, first_frame);
@@ -1188,6 +1214,8 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
             }
 
             lnv_mutex_lock(&p->mtx);
+            /* The frames before one that was due at the owner's last look will never be shown. */
+            if (!p->seek_pending && f->info.pts_ns <= p->video_seen_ns) mp_video_q_clear_locked_(p);
             if (p->seek_pending || p->worker_stop || p->video_q_count >= p->video_q_cap) {
                 lnv_mutex_unlock(&p->mtx);
                 lnv_media_video_frame_release(f);
@@ -1485,6 +1513,7 @@ void lnv_media_player_close(LnvMediaPlayer *player)
     player->needs_reopen = false;
     player->video_eof = false;
     player->video_end_ns = 0;
+    player->video_seen_ns = -1;
     player->keyframe_fallback = false;
     player->late_streak = 0u;
     player->anchor_content_ns = 0;
@@ -1572,6 +1601,7 @@ LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, uint32_t t
     mp_video_q_clear_locked_(player);
     player->video_eof = (player->video_dec == NULL);
     player->video_end_ns = 0;
+    player->video_seen_ns = -1;
     lnv_mutex_unlock(&player->mtx);
     return mp_end_track_change_(player, was_running, r, player->video_dec != NULL, "video track open failed");
 }
@@ -2012,6 +2042,8 @@ LnvResult lnv_media_player_on_device_lost(LnvMediaPlayer *player)
 
     if (player == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!mp_is_owner_(player)) return LNV_ERR_WRONG_THREAD;
+
+    if (player->state == LNV_MEDIA_PLAYER_DEVICE_LOST) return LNV_OK; /* told twice: keep the state to come back to */
 
     lnv_mutex_lock(&player->mtx);
     cns = mp_clock_locked_(player, 0).content_ns;

@@ -479,7 +479,7 @@ static int64_t lnv_media_read_stream_(LnvMediaReader_ *r, uint8_t *dst, size_t b
 {
     size_t filled = 0u;
     while (filled < bytes) {
-        int64_t got = lnv_mr_read_raw_(r, dst + filled, bytes - filled);
+        int64_t got = lnv_mr_read_(r, dst + filled, bytes - filled);
         if (got < 0) return -1;
         if (got == 0) break;
         filled += (size_t)got;
@@ -546,7 +546,7 @@ static LnvResult lnv_media_sniff_and_probe_(LnvMediaSource *src)
         return LNV_ERR_IO;
     }
     memset(head, 0, sizeof(head));
-    nread = lnv_mr_read_(&src->reader, head, sizeof(head));
+    nread = lnv_media_read_stream_(&src->reader, head, sizeof(head));
     if (nread < 0) return LNV_ERR_IO;
     if (nread < 4) {
         return lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: source too small (%lld bytes)", (long long)nread);
@@ -563,7 +563,7 @@ static LnvResult lnv_media_sniff_and_probe_(LnvMediaSource *src)
                 return lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: ID3v2 tag extends past end of stream");
             }
             memset(head, 0, sizeof(head));
-            nread = lnv_mr_read_(&src->reader, head, sizeof(head));
+            nread = lnv_media_read_stream_(&src->reader, head, sizeof(head));
             if (nread < 4) {
                 return lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: no audio payload after ID3v2 tag");
             }
@@ -637,7 +637,7 @@ static LnvResult lnv_media_sniff_and_probe_(LnvMediaSource *src)
                 (void)lnv_mr_seek_(&src->reader, 0, LNV_MEDIA_SEEK_SET);
             }
             while (scanned < 65536u) {
-                int64_t got = lnv_mr_read_(&src->reader, scan, sizeof(scan));
+                int64_t got = lnv_media_read_stream_(&src->reader, scan, sizeof(scan));
                 size_t i;
                 if (got < 4) break;
                 for (i = 0u; i + 4u <= (size_t)got; i++) {

@@ -504,7 +504,7 @@ LNV_API LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder
 | `lnv_media_audio_feeder_create` | `owner-thread`（`LNV_HAS_AUDIO`） | 调用方拥有 `*out_feeder`；独占借用 `decoder`；启动独立轻线程（除非 `MANUAL`） | `OK` / `INVALID_ARGUMENT`（含 spec 不匹配） / `WRONG_THREAD` / `STALE_HANDLE` / `BUSY` / `OUT_OF_MEMORY` |
 | `lnv_media_audio_feeder_destroy` | `owner-thread`（`LNV_HAS_AUDIO`） | 通知停止、调用可选 `reader->cancel` 并 join 供流线程后释放 `feeder`（接受 NULL） | `void` |
 | `lnv_media_audio_feeder_seek` | `owner-thread`（`LNV_HAS_AUDIO`） | 异步无 IO：持锁 → `seek_reset(target_ns)` → 投递精确 seek 至供流线程立即返回 | `OK` / `INVALID_ARGUMENT` / `WRONG_THREAD` / `UNSUPPORTED`（`FAST` 或不可 seek） |
-| `lnv_media_audio_feeder_queue_next` | `owner-thread`（`LNV_HAS_AUDIO`） | 借用 `next_decoder` 做同格式无缝续播（spec 不同返回 `INVALID_ARGUMENT`）；流尾已标记时返回 `PRECONDITION` 且不接管 | `OK` / `INVALID_ARGUMENT` / `WRONG_THREAD` / `BUSY` / `PRECONDITION` |
+| `lnv_media_audio_feeder_queue_next` | `owner-thread`（`LNV_HAS_AUDIO`） | 借用 `next_decoder` 做同格式无缝续播（spec 不同返回 `INVALID_ARGUMENT`）；流尾已标记时返回 `PRECONDITION` 且不接管；已有一首在排队，或 16 首放完的还没有取回时返回 `BUSY` | `OK` / `INVALID_ARGUMENT` / `WRONG_THREAD` / `BUSY` / `PRECONDITION` |
 | `lnv_media_audio_feeder_take_finished` | `owner-thread`（`LNV_HAS_AUDIO`） | 返回已切换完毕的旧解码器及实际切换点（stream content 帧/ns），由调用方销毁 | `OK` / `NOT_FOUND` / `INVALID_ARGUMENT` / `WRONG_THREAD` |
 | `lnv_media_audio_feeder_pump` | `owner-thread`（`LNV_HAS_AUDIO`） | 手动拉取并写入 `LnvAudioStream`（仅 `LNV_MEDIA_FEEDER_MANUAL`） | `OK` / `PRECONDITION` / `INVALID_ARGUMENT` / `WRONG_THREAD` / `IO` / `INVALID_DATA` |
 | `lnv_media_audio_feeder_stats` | `owner-thread`（`LNV_HAS_AUDIO`） | 写入调用方 `*out_stats`（原子快照，非阻塞） | `OK` / `INVALID_ARGUMENT` / `WRONG_THREAD` |

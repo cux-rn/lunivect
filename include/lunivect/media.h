@@ -919,8 +919,8 @@ LNV_API LnvResult lnv_media_audio_feeder_seek(LnvMediaAudioFeeder *feeder, uint6
  *
  * @thread owner-thread
  * @ownership Feeder borrows `next_decoder` until `take_finished` or `feeder_destroy`; not at all on error.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_BUSY (one is queued already), or
- *         LNV_ERR_PRECONDITION (too late, see above).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_BUSY (one is queued already, or 16
+ *         finished tracks wait for `take_finished`), or LNV_ERR_PRECONDITION (too late, see above).
  * @stability experimental
  */
 LNV_API LnvResult lnv_media_audio_feeder_queue_next(LnvMediaAudioFeeder *feeder, LnvMediaAudioDecoder *next_decoder);

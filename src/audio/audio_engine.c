@@ -1533,6 +1533,8 @@ static LnvResult lnv_audio_post_stream_cmd_(LnvAudioOutput *output, LnvAudioStre
     cmd.target_id = stream.id;
     cmd.f32_arg = f32_arg;
     cmd.u32_arg = u32_arg;
+    /* STOP drops what is in the ring now, not what is written after it, which may be the start of a new track. */
+    cmd.u64_arg = lnv_atomic_load_u64(&rt->write_pos, LNV_ORDER_ACQUIRE);
     if (!lnv_spsc_ring_push(&output->cmd_ring, &cmd)) return LNV_ERR_BUSY;
     return LNV_OK;
 }

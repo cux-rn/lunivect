@@ -512,8 +512,8 @@ static LnvResult opus_dec_pump_packet_(LnvMediaAudioDecoder *dec, OpusDecImpl_ *
                     uint64_t prev_raw = imp->raw_decoded_pos;
                     imp->raw_decoded_pos += (uint64_t)avail;
 
-                    /* RFC 7845 §4.7: trim trailing padding on EOS page using page granulepos. */
-                    if (op.e_o_s && imp->cur_page_granule > 0) {
+                    /* RFC 7845 §4.7: the granule position of the last page may cut off several of its packets. */
+                    if (imp->cur_page_eos && imp->cur_page_granule > 0) {
                         uint64_t end_gran = (uint64_t)imp->cur_page_granule;
                         if (prev_raw >= end_gran) {
                             avail = 0u;
@@ -550,7 +550,8 @@ static LnvResult opus_dec_pump_packet_(LnvMediaAudioDecoder *dec, OpusDecImpl_ *
             int pr = ogg_sync_pageout(&imp->oy, &og);
             if (pr == 1) {
                 uint32_t ser = (uint32_t)ogg_page_serialno(&og);
-                if (imp->os_inited && ser != imp->serial) {
+                /* A link starts with its own serial number, but `cat a.opus a.opus` repeats it. */
+                if (imp->os_inited && (ser != imp->serial || (ogg_page_bos(&og) && imp->headers_skipped >= 2u))) {
                     LnvMediaOpusHead_ head;
                     LnvResult lr;
                     /* Only an OpusHead starts the next link; other streams in the file are not audio of ours. */
