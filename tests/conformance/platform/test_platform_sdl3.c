@@ -1235,7 +1235,9 @@ static DWORD WINAPI win32_stall_inject_thread_(LPVOID param)
     Win32StallInjectArgs_ *a = (Win32StallInjectArgs_ *)param;
     uint32_t i;
     WaitForSingleObject(a->start_ev, 5000u);
-    Sleep(4u); /* wait until main thread is inside its 40 ms stall */
+    /* Use lnv_sleep_ns (CREATE_WAITABLE_TIMER_HIGH_RESOLUTION on Win10 1803+) so the 4 ms lead-in
+     * and 2 ms spacing stay accurate after SDL_HINT_TIMER_RESOLUTION="0" leaves OS tick at 15.6 ms. */
+    lnv_sleep_ns(4 * LNV_NS_PER_MS); /* wait until main thread is inside its 45 ms stall */
     for (i = 0u; i < a->pairs; i++) {
         INPUT inp[2];
         int64_t now = lnv_time_now_ns();
@@ -1250,7 +1252,7 @@ static DWORD WINAPI win32_stall_inject_thread_(LPVOID param)
         inp[1].ki.wScan = 0x6Bu;
         inp[1].ki.dwFlags = KEYEVENTF_KEYUP;
         (void)SendInput(2u, inp, (int)sizeof(INPUT));
-        Sleep(2u);
+        lnv_sleep_ns(2 * LNV_NS_PER_MS);
     }
     return 0;
 }
@@ -1635,7 +1637,7 @@ static void test_raw_input_conformance(void)
 
         stall_start_ns = lnv_time_now_ns();
         SetEvent(args.start_ev);
-        Sleep(45u); /* Deliberate main-thread render stall (45 ms) */
+        lnv_sleep_ns(45 * LNV_NS_PER_MS); /* Deliberate main-thread render stall (45 ms, high-res timer) */
         stall_end_ns = lnv_time_now_ns();
 
         WaitForSingleObject(th, 5000u);
@@ -5594,7 +5596,11 @@ static void test_timer_resolution_and_wait(void)
            hint != NULL ? hint : "(null)", sleep_before, sleep_after,
            (unsigned long)cur_before, (unsigned long)cur_after);
     LNV_CHECK(hint != NULL && strcmp(hint, "0") == 0);
-    if (sleep_before >= 8.0) {
+    if (have_ntq) {
+        /* NtQueryTimerResolution returns 100 ns units (larger = coarser). Only assert OS tick did
+         * not become finer than before (or remains >= 10 ms); Sleep(1) averages jitter and are printed only. */
+        LNV_CHECK(cur_after >= cur_before || cur_after >= 100000u);
+    } else if (sleep_before >= 8.0) {
         LNV_CHECK(sleep_after >= 8.0);
     }
 #endif
@@ -5635,7 +5641,15 @@ static void test_timer_resolution_and_wait(void)
         printf("  wait_%dms: min=%.2f med=%.2f avg=%.2f max=%.2f med_err=%+.2fms\n",
                target_ms, min_ms, med_ms, avg_ms, max_ms, med_ms - (double)target_ms);
         LNV_CHECK(med_ms >= (double)target_ms - 0.5);
+#if defined(_WIN32)
+        /* T5-PERF-07 specifically guarantees high-res timed waits on Windows. */
         LNV_CHECK(med_ms <= (double)target_ms + 4.0);
+#else
+        /* Non-Windows keeps unchanged SDL_WaitEventTimeout. macOS CI VMs measured a ~9 ms floor
+         * (run 50992632865: wait_2ms min=6.89 med=9.10, wait_5ms min=6.06 med=9.13,
+         * wait_8ms min=9.16 med=9.56; real Mac untested, KI-1115), so guard against hangs only. */
+        LNV_CHECK(med_ms <= (double)target_ms + 25.0);
+#endif
     }
 
 #if defined(_WIN32)
