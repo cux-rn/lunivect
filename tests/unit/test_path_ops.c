@@ -882,6 +882,36 @@ static void test_path_ops_stroke_to_outline(void)
         LNV_CHECK(!po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 75.0, 2.0));
     }
 
+    /* Report 54 #7: dashed ROUND stroke of coincident-point contours must match solid dot. */
+    {
+        static const LnvPathVerb dv1[] = {LNV_PATH_MOVE_TO};
+        static const LnvPathVerb dv2[] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO};
+        static const LnvPathVerb dv3[] = {LNV_PATH_MOVE_TO, LNV_PATH_CLOSE};
+        static const LnvPathVerb dv4[] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+        static const LnvVec2 dp1[] = {{10.0f, 10.0f}};
+        static const LnvVec2 dp2[] = {{10.0f, 10.0f}, {10.0f, 10.0f}};
+        static const float dash_pat[2] = {5.0f, 5.0f};
+        LnvPathData dlist[4];
+        uint32_t di;
+        dlist[0].verbs = dv1; dlist[0].verb_count = 1u; dlist[0].points = dp1; dlist[0].point_count = 1u;
+        dlist[1].verbs = dv2; dlist[1].verb_count = 2u; dlist[1].points = dp2; dlist[1].point_count = 2u;
+        dlist[2].verbs = dv3; dlist[2].verb_count = 2u; dlist[2].points = dp1; dlist[2].point_count = 1u;
+        dlist[3].verbs = dv4; dlist[3].verb_count = 3u; dlist[3].points = dp2; dlist[3].point_count = 2u;
+        for (di = 0u; di < 4u; ++di) {
+            double a_solid, a_dash;
+            LnvPathStrokeDesc sdd = lnv_path_stroke_desc_default();
+            sdd.width = 10.0f;
+            sdd.cap = LNV_STROKE_CAP_ROUND;
+            LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &dlist[di], &sdd, &out));
+            a_solid = po_signed_area_contour_(&out, 0u);
+            sdd.dashes = dash_pat;
+            sdd.dash_count = 2u;
+            LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &dlist[di], &sdd, &out));
+            a_dash = out.verb_count > 0u ? po_signed_area_contour_(&out, 0u) : 0.0;
+            LNV_CHECK(a_solid > 50.0 && fabs(a_dash - a_solid) < 1.0);
+        }
+    }
+
     lnv_path_owned_free(&out);
     LNV_CHECK_EQ_U64(po_cnt_load_(&ca.live_bytes), 0u);
 }

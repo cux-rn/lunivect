@@ -2896,7 +2896,8 @@ static LnvResult po_emit_dashed_stroke_(const LnvAllocator *alloc,
     }
     rem -= off;
 
-    if (count == 1u) {
+    for (i = 1u; i < count && hypot(pts[i].x - pts[0].x, pts[i].y - pts[0].y) <= 1e-6; ++i) {}
+    if (i == count) {
         if (draw_on) {
             return po_add_zero_len_cap_(edges, pts[0], 1.0, 0.0, half_w, cap, tol, src);
         }
