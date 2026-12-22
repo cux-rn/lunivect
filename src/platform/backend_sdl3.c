@@ -812,7 +812,7 @@ static void lnv_sdl_pump_drag_and_prefs_(LnvPlatform *p)
     bool dirty = false;
 #if defined(_WIN32)
     dirty = lnv_win32_system_prefs_take_dirty_(s->sys_prefs_state);
-    lnv_win32_media_controls_pump_(p);
+    if (p->mc_pump != NULL) p->mc_pump(p);
 #elif defined(__APPLE__)
     lnv_cocoa_app_menu_end_pump_(s->app_menu_state);
     lnv_cocoa_drag_pump_(p, s->drag_state);
@@ -827,7 +827,7 @@ static void lnv_sdl_pump_drag_and_prefs_(LnvPlatform *p)
         }
     }
     dirty = lnv_linux_system_prefs_take_dirty_(s->sys_prefs_state);
-    lnv_linux_media_controls_pump_(p);
+    if (p->mc_pump != NULL) p->mc_pump(p);
 #endif
     if (dirty) {
         lnv_sdl_check_system_prefs_changed_(p);
@@ -3405,35 +3405,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_window_raise,
     lnv_sdl_set_keep_awake,
     lnv_sdl_window_set_click_through,
-    lnv_sdl_window_set_opacity,
-#if defined(_WIN32)
-    lnv_win32_media_controls_create_,
-    lnv_win32_media_controls_destroy_,
-    lnv_win32_media_controls_window_lost_,
-    lnv_win32_media_controls_set_state_,
-    lnv_win32_media_controls_set_shuffle_repeat_,
-    lnv_win32_media_controls_set_metadata_,
-    lnv_win32_media_controls_set_timeline_,
-    lnv_win32_media_controls_pump_,
-#elif defined(__linux__) && !defined(__ANDROID__)
-    lnv_linux_media_controls_create_,
-    lnv_linux_media_controls_destroy_,
-    lnv_linux_media_controls_window_lost_,
-    lnv_linux_media_controls_set_state_,
-    lnv_linux_media_controls_set_shuffle_repeat_,
-    lnv_linux_media_controls_set_metadata_,
-    lnv_linux_media_controls_set_timeline_,
-    lnv_linux_media_controls_pump_,
-#else
-    NULL,   /* media_controls_create: macOS/iOS/Android not implemented in Part 1 */
-    NULL,   /* media_controls_destroy */
-    NULL,   /* media_controls_window_lost */
-    NULL,   /* media_controls_set_state */
-    NULL,   /* media_controls_set_shuffle_repeat */
-    NULL,   /* media_controls_set_metadata */
-    NULL,   /* media_controls_set_timeline */
-    NULL,   /* media_controls_pump */
-#endif
+    lnv_sdl_window_set_opacity
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

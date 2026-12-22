@@ -176,6 +176,70 @@ void lnv_platform_drop_media_controls_events_(LnvPlatform *p, LnvMediaControls *
     }
 }
 
+static void lnv_mc_platform_pump_(LnvPlatform *p)
+{
+    if (p == NULL || p->kind != LNV_PLATFORM_BACKEND_SDL3) return;
+#if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
+    lnv_win32_media_controls_pump_(p);
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+    lnv_linux_media_controls_pump_(p);
+#endif
+}
+
+static void lnv_mc_attach_platform_hooks_(LnvPlatform *p)
+{
+    if (p == NULL) return;
+    p->mc_on_window_destroy = lnv_platform_media_controls_on_window_destroy_;
+    p->mc_destroy_all = lnv_platform_destroy_all_media_controls_;
+    p->mc_pump = lnv_mc_platform_pump_;
+}
+
+static LnvResult lnv_mc_be_create_(LnvPlatform *p, LnvMediaControls *mc, LnvPlatformWindow *w,
+                                   const char *app_id, const char *display_name,
+                                   uint32_t flags, bool enable_bg_audio)
+{
+    if (p->kind == LNV_PLATFORM_BACKEND_SDL3) {
+#if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
+        return lnv_win32_media_controls_create_(p, mc, w, app_id, display_name, flags, enable_bg_audio);
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+        return lnv_linux_media_controls_create_(p, mc, w, app_id, display_name, flags, enable_bg_audio);
+#else
+        LNV_UNUSED(mc); LNV_UNUSED(w); LNV_UNUSED(app_id); LNV_UNUSED(display_name);
+        LNV_UNUSED(flags); LNV_UNUSED(enable_bg_audio);
+#endif
+    } else {
+        LNV_UNUSED(mc); LNV_UNUSED(w); LNV_UNUSED(app_id); LNV_UNUSED(display_name);
+        LNV_UNUSED(flags); LNV_UNUSED(enable_bg_audio);
+    }
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_media_controls_create: not supported by the %s backend",
+                              p->be != NULL ? p->be->name : "unknown");
+}
+
+static void lnv_mc_be_window_lost_(LnvPlatform *p, LnvMediaControls *mc)
+{
+    if (p->kind != LNV_PLATFORM_BACKEND_SDL3) { LNV_UNUSED(mc); return; }
+#if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
+    lnv_win32_media_controls_window_lost_(p, mc);
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+    lnv_linux_media_controls_window_lost_(p, mc);
+#else
+    LNV_UNUSED(mc);
+#endif
+}
+
+static void lnv_mc_be_destroy_(LnvPlatform *p, LnvMediaControls *mc)
+{
+    if (p->kind != LNV_PLATFORM_BACKEND_SDL3) { LNV_UNUSED(mc); return; }
+#if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
+    lnv_win32_media_controls_destroy_(p, mc);
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+    lnv_linux_media_controls_destroy_(p, mc);
+#else
+    LNV_UNUSED(mc);
+#endif
+}
+
 void lnv_platform_media_controls_on_window_destroy_(LnvPlatform *p, const LnvPlatformWindow *window)
 {
     LnvMediaControls *mc;
@@ -188,8 +252,8 @@ void lnv_platform_media_controls_on_window_destroy_(LnvPlatform *p, const LnvPla
                 if (mc->fake_ops.on_window_lost != NULL) {
                     mc->fake_ops.on_window_lost(mc->fake_ops.user, mc);
                 }
-            } else if (p->be != NULL && p->be->media_controls_window_lost != NULL) {
-                p->be->media_controls_window_lost(p, mc);
+            } else {
+                lnv_mc_be_window_lost_(p, mc);
             }
         }
     }
@@ -209,8 +273,8 @@ static void lnv_mc_free_now_(LnvPlatform *p, LnvMediaControls *mc)
         if (mc->fake_ops.on_destroy != NULL) {
             mc->fake_ops.on_destroy(mc->fake_ops.user, mc);
         }
-    } else if (p->be != NULL && p->be->media_controls_destroy != NULL) {
-        p->be->media_controls_destroy(p, mc);
+    } else {
+        lnv_mc_be_destroy_(p, mc);
     }
     lnv_free(p->allocator, mc, sizeof(*mc), LNV_ALIGNOF(LnvMediaControls));
 }
@@ -293,11 +357,6 @@ LnvResult lnv_media_controls_create(LnvPlatform *platform, LnvPlatformWindow *wi
     }
     r = lnv_mc_validate_desc_(platform, desc, &d, fn);
     if (r != LNV_OK) return r;
-    if (platform->be == NULL || platform->be->media_controls_create == NULL) {
-        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
-                                  "%s: not supported by the %s backend", fn,
-                                  platform->be != NULL ? platform->be->name : "unknown");
-    }
 
     mc = (LnvMediaControls *)lnv_alloc(platform->allocator, sizeof(*mc), LNV_ALIGNOF(LnvMediaControls));
     if (mc == NULL) return lnv_platform_fail_(platform, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
@@ -308,12 +367,12 @@ LnvResult lnv_media_controls_create(LnvPlatform *platform, LnvPlatformWindow *wi
     mc->state = LNV_MEDIA_PLAYBACK_STOPPED;
     mc->repeat = LNV_MEDIA_REPEAT_OFF;
 
-    r = platform->be->media_controls_create(platform, mc, window, d.app_id, d.display_name,
-                                            d.flags, d.enable_bg_audio);
+    r = lnv_mc_be_create_(platform, mc, window, d.app_id, d.display_name, d.flags, d.enable_bg_audio);
     if (r != LNV_OK) {
         lnv_free(platform->allocator, mc, sizeof(*mc), LNV_ALIGNOF(LnvMediaControls));
         return r;
     }
+    lnv_mc_attach_platform_hooks_(platform);
     mc->next = platform->media_controls;
     platform->media_controls = mc;
     *out = mc;
@@ -349,8 +408,14 @@ LnvResult lnv_media_controls_set_state(LnvMediaControls *mc,
     }
     if (mc->is_fake) {
         if (mc->fake_ops.on_state != NULL) r = mc->fake_ops.on_state(mc->fake_ops.user, state, caps);
-    } else if (mc->platform->be->media_controls_set_state != NULL) {
-        r = mc->platform->be->media_controls_set_state(mc->platform, mc, state, caps);
+    } else if (mc->platform->kind == LNV_PLATFORM_BACKEND_SDL3) {
+#if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
+        r = lnv_win32_media_controls_set_state_(mc->platform, mc, state, caps);
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+        r = lnv_linux_media_controls_set_state_(mc->platform, mc, state, caps);
+#else
+        r = LNV_ERR_UNSUPPORTED;
+#endif
     } else {
         r = LNV_ERR_UNSUPPORTED;
     }
@@ -377,8 +442,14 @@ LnvResult lnv_media_controls_set_shuffle_repeat(LnvMediaControls *mc,
         if (mc->fake_ops.on_shuffle_repeat != NULL) {
             r = mc->fake_ops.on_shuffle_repeat(mc->fake_ops.user, shuffle, repeat);
         }
-    } else if (mc->platform->be->media_controls_set_shuffle_repeat != NULL) {
-        r = mc->platform->be->media_controls_set_shuffle_repeat(mc->platform, mc, shuffle, repeat);
+    } else if (mc->platform->kind == LNV_PLATFORM_BACKEND_SDL3) {
+#if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
+        r = lnv_win32_media_controls_set_shuffle_repeat_(mc->platform, mc, shuffle, repeat);
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+        r = lnv_linux_media_controls_set_shuffle_repeat_(mc->platform, mc, shuffle, repeat);
+#else
+        r = LNV_ERR_UNSUPPORTED;
+#endif
     } else {
         r = LNV_ERR_UNSUPPORTED;
     }
@@ -475,11 +546,20 @@ LnvResult lnv_media_controls_set_metadata(LnvMediaControls *mc,
                                          m.duration_ns, m.artwork_encoded_len,
                                          m.artwork_width, m.artwork_height);
         }
-    } else if (mc->platform->be->media_controls_set_metadata != NULL) {
-        r = mc->platform->be->media_controls_set_metadata(mc->platform, mc, m.title, m.artist, m.album,
-                                                          m.track_id, m.duration_ns,
-                                                          m.artwork_encoded, m.artwork_encoded_len,
-                                                          m.artwork_rgba, m.artwork_width, m.artwork_height);
+    } else if (mc->platform->kind == LNV_PLATFORM_BACKEND_SDL3) {
+#if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
+        r = lnv_win32_media_controls_set_metadata_(mc->platform, mc, m.title, m.artist, m.album,
+                                                   m.track_id, m.duration_ns,
+                                                   m.artwork_encoded, m.artwork_encoded_len,
+                                                   m.artwork_rgba, m.artwork_width, m.artwork_height);
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+        r = lnv_linux_media_controls_set_metadata_(mc->platform, mc, m.title, m.artist, m.album,
+                                                   m.track_id, m.duration_ns,
+                                                   m.artwork_encoded, m.artwork_encoded_len,
+                                                   m.artwork_rgba, m.artwork_width, m.artwork_height);
+#else
+        r = LNV_ERR_UNSUPPORTED;
+#endif
     } else {
         r = LNV_ERR_UNSUPPORTED;
     }
@@ -550,9 +630,16 @@ LnvResult lnv_media_controls_set_timeline(LnvMediaControls *mc,
             r = mc->fake_ops.on_timeline(mc->fake_ops.user, t.position_ns, t.duration_ns,
                                          t.playback_rate, t.sampled_mono_ns, mc->state);
         }
-    } else if (mc->platform->be->media_controls_set_timeline != NULL) {
-        r = mc->platform->be->media_controls_set_timeline(mc->platform, mc, t.position_ns, t.duration_ns,
-                                                          t.playback_rate, t.sampled_mono_ns, mc->state);
+    } else if (mc->platform->kind == LNV_PLATFORM_BACKEND_SDL3) {
+#if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
+        r = lnv_win32_media_controls_set_timeline_(mc->platform, mc, t.position_ns, t.duration_ns,
+                                                   t.playback_rate, t.sampled_mono_ns, mc->state);
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+        r = lnv_linux_media_controls_set_timeline_(mc->platform, mc, t.position_ns, t.duration_ns,
+                                                   t.playback_rate, t.sampled_mono_ns, mc->state);
+#else
+        r = LNV_ERR_UNSUPPORTED;
+#endif
     } else {
         r = LNV_ERR_UNSUPPORTED;
     }
@@ -614,6 +701,7 @@ LnvResult lnv_media_controls_create_fake_for_test_(LnvPlatform *p, LnvPlatformWi
     mc->repeat = LNV_MEDIA_REPEAT_OFF;
     mc->is_fake = true;
     mc->fake_ops = *ops;
+    lnv_mc_attach_platform_hooks_(p);
     mc->next = p->media_controls;
     p->media_controls = mc;
     *out = mc;

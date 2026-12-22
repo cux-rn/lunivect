@@ -193,27 +193,6 @@ typedef struct LnvPlatformBackendIface {
     /* Optional additions (RFC-0030 §3.3): click-through & whole-window opacity. */
     LnvResult (*window_set_click_through)(LnvPlatform *p, LnvPlatformWindow *w, bool enabled);
     LnvResult (*window_set_opacity)(LnvPlatform *p, LnvPlatformWindow *w, float opacity);
-    /* Optional additions (RFC-0031): system media controls (SMTC / MPRIS2 / Now Playing / MediaSession). */
-    LnvResult (*media_controls_create)(LnvPlatform *p, LnvMediaControls *mc, LnvPlatformWindow *w,
-                                       const char *app_id, const char *display_name,
-                                       uint32_t flags, bool enable_bg_audio);
-    void (*media_controls_destroy)(LnvPlatform *p, LnvMediaControls *mc);
-    void (*media_controls_window_lost)(LnvPlatform *p, LnvMediaControls *mc);
-    LnvResult (*media_controls_set_state)(LnvPlatform *p, LnvMediaControls *mc,
-                                          LnvMediaPlaybackState state, uint32_t caps);
-    LnvResult (*media_controls_set_shuffle_repeat)(LnvPlatform *p, LnvMediaControls *mc,
-                                                   bool shuffle, LnvMediaRepeatMode repeat);
-    LnvResult (*media_controls_set_metadata)(LnvPlatform *p, LnvMediaControls *mc,
-                                             const char *title, const char *artist,
-                                             const char *album, const char *track_id,
-                                             int64_t duration_ns,
-                                             const uint8_t *artwork_encoded, size_t artwork_encoded_len,
-                                             const uint8_t *artwork_rgba, uint32_t artwork_w, uint32_t artwork_h);
-    LnvResult (*media_controls_set_timeline)(LnvPlatform *p, LnvMediaControls *mc,
-                                             int64_t position_ns, int64_t duration_ns,
-                                             double playback_rate, int64_t sampled_mono_ns,
-                                             LnvMediaPlaybackState state);
-    void (*media_controls_pump)(LnvPlatform *p);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -361,8 +340,11 @@ struct LnvPlatform {
     /* RFC-0032 single-instance attachment (protected by inst->mu on wake) & keep-awake state. */
     LnvSingleInstance *attached_si;
     LnvKeepAwake keep_awake;
-    /* RFC-0031 system media controls registrations owned by this platform. */
+    /* RFC-0031 system media controls (lazily attached so unused static binaries drop media_controls*.o). */
     LnvMediaControls *media_controls;
+    void (*mc_on_window_destroy)(LnvPlatform *p, const LnvPlatformWindow *window);
+    void (*mc_destroy_all)(LnvPlatform *p);
+    void (*mc_pump)(LnvPlatform *p);
 #if defined(_WIN32)
     void *win32_clip_hwnd;             /* lazy HWND_MESSAGE owner for native Win32 clipboard */
     uint32_t win32_clip_fail_at_for_test; /* 1-based SetClipboardData index to inject failure */
