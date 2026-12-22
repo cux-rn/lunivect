@@ -14869,7 +14869,8 @@ static void test_scrollbar_room(void)
 static void test_text_area_bar_corner(void)
 {
     SbAll_ g;
-    LnvRect b;
+    LnvRect b, r;
+    uint32_t total = 0u;
     char text[600];
     size_t i;
     for (i = 0u; i + 1u < sizeof(text); ++i) text[i] = i >= 300u && i % 8u == 7u ? '\n' : 'x';
@@ -14878,6 +14879,8 @@ static void test_text_area_bar_corner(void)
     LNV_CHECK_OK(lnv_node_set_bool(g.f.ui, g.node, LNV_PROP_WORD_WRAP, false));
     LNV_CHECK_OK(lnv_node_set_string(g.f.ui, g.node, LNV_PROP_TEXT, text));
     sb_frame_(&g, 16000000LL);
+    /* A line is laid out when it is drawn or asked for. */
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(g.f.ui, lnv_semantic_id_node(g.node), 200u, 210u, &r, 1u, &total));
     b = lnv_node_window_bounds(g.f.ui, g.node);
     sb_send_(&g, LNV_EVENT_POINTER_DOWN, b.x + b.w - 4.0f, b.y + b.h - 4.0f);
     sb_send_(&g, LNV_EVENT_POINTER_UP, b.x + b.w - 4.0f, b.y + b.h - 4.0f);
