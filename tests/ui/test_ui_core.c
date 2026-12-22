@@ -2073,6 +2073,210 @@ static void test_node_widget_state(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== Binding regression tests: borrowed values and selective echo suppression ============== */
+
+typedef struct BorrowTrimCtx_ {
+    uint32_t calls;
+} BorrowTrimCtx_;
+
+static void borrow_trim_on_change_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    size_t len = 0u;
+    const char *s = lnv_node_get_string(ui, ev->target, LNV_PROP_TEXT, &len);
+    BorrowTrimCtx_ *tc = (BorrowTrimCtx_ *)user;
+    tc->calls++;
+    if (len > 0u && s[len - 1u] == ' ') {
+        while (len > 0u && s[len - 1u] == ' ') len--;
+        LNV_CHECK_OK(lnv_node_set_string_n(ui, ev->target, LNV_PROP_TEXT, s, len));
+    }
+}
+
+static void test_bind_set_from_borrowed_text(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvNode tf = {0u};
+    LnvValue v;
+    LnvEvent ev;
+    BorrowTrimCtx_ tc;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+    memset(&tc, 0, sizeof(tc));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_STRING;
+    v.u.str.ptr = "";
+    LNV_CHECK_OK(lnv_store_set(st, "name", &v));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), tf) == LNV_OK);
+    bd.path = "name";
+    bd.model = lnv_store_model(st);
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_OK(lnv_node_bind(ui, tf, LNV_PROP_TEXT, &bd, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, tf, LNV_UI_EVENT_VALUE_CHANGED, 0u, borrow_trim_on_change_, &tc, NULL));
+
+    fi.width = 400.0f;
+    fi.height = 300.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = 20 * LNV_NS_PER_MS;
+    ev.u.text.text = "a user name with a trailing blank ";
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    fi.time_ns = 32 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    LNV_CHECK(tc.calls > 0u);
+    LNV_CHECK_OK(lnv_store_get(st, "name", &v));
+    LNV_CHECK_EQ_INT(v.type, LNV_VALUE_STRING);
+    LNV_CHECK_EQ_U64((uint64_t)v.u.str.len, strlen("a user name with a trailing blank"));
+    LNV_CHECK(memcmp(v.u.str.ptr, "a user name with a trailing blank", v.u.str.len) == 0);
+
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(st);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_bind_set_from_borrowed_brush(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvNode p = {0u};
+    LnvValue v;
+    LnvGradientStop stops[2];
+    LnvBindingDesc bd = lnv_binding_desc_default();
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+
+    memset(stops, 0, sizeof(stops));
+    stops[0].color = lnv_color8(255u, 0u, 0u, 255u);
+    stops[1].offset = 1.0f;
+    stops[1].color = lnv_color8(0u, 0u, 255u, 255u);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_BRUSH;
+    v.u.brush.kind = LNV_PAINT_LINEAR_GRADIENT;
+    v.u.brush.p1 = lnv_vec2(1.0f, 0.0f);
+    v.u.brush.stops = stops;
+    v.u.brush.stop_count = 2u;
+    LNV_CHECK_OK(lnv_store_set(st, "fill", &v));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), p) == LNV_OK);
+    bd.path = "fill";
+    bd.model = lnv_store_model(st);
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_OK(lnv_node_bind(ui, p, LNV_PROP_BACKGROUND, &bd, NULL));
+
+    LNV_CHECK_OK(lnv_node_get(ui, p, LNV_PROP_BACKGROUND, &v));
+    v.u.brush.p1 = lnv_vec2(0.0f, 1.0f);
+    LNV_CHECK_OK(lnv_node_set(ui, p, LNV_PROP_BACKGROUND, &v));
+
+    LNV_CHECK_OK(lnv_store_get(st, "fill", &v));
+    LNV_CHECK_EQ_INT(v.type, LNV_VALUE_BRUSH);
+    LNV_CHECK_NEAR(v.u.brush.p1.y, 1.0f, 1e-4f);
+    LNV_CHECK_EQ_U64(v.u.brush.stop_count, 2u);
+
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(st);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static LnvNode g_linked_target_ = {0u};
+
+static void linked_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    if (prop == LNV_PROP_OPACITY && g_linked_target_.id != 0u) {
+        LNV_CHECK_OK(lnv_node_set_float(self->ui, g_linked_target_, LNV_PROP_OPACITY, 0.25f));
+    }
+}
+
+static void test_bind_write_back_other_prop_during_apply(void)
+{
+    static LnvWidgetCallbacks cb;
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvWidgetClassDesc d;
+    LnvWidgetClassId id = 0u;
+    LnvNode a = {0u}, b = {0u};
+    LnvValue v;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    cb = lnv_widget_callbacks_init();
+    cb.property_changed = linked_prop_changed_;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.name = "LinkedOpacityWidget";
+    d.callbacks = &cb;
+    LNV_CHECK_OK(lnv_ui_register_widget(ui, &d, &id));
+
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_FLOAT;
+    v.u.f = 1.0f;
+    LNV_CHECK_OK(lnv_store_set(st, "a", &v));
+    LNV_CHECK_OK(lnv_store_set(st, "b", &v));
+
+    LNV_REQUIRE(lnv_node_create(ui, id, &a) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &b) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), a));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), b));
+    bd.model = lnv_store_model(st);
+    bd.mode = LNV_BINDING_TWO_WAY;
+    bd.path = "a";
+    LNV_CHECK_OK(lnv_node_bind(ui, a, LNV_PROP_OPACITY, &bd, NULL));
+    bd.path = "b";
+    LNV_CHECK_OK(lnv_node_bind(ui, b, LNV_PROP_OPACITY, &bd, NULL));
+
+    fi.width = 400.0f;
+    fi.height = 300.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    g_linked_target_ = b;
+    v.u.f = 0.5f;
+    LNV_CHECK_OK(lnv_store_set(st, "a", &v));
+    fi.time_ns = 32 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    g_linked_target_.id = 0u;
+
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, b, LNV_PROP_OPACITY), 0.25f, 1e-3f);
+    LNV_CHECK_OK(lnv_store_get(st, "b", &v));
+    LNV_CHECK_NEAR(v.u.f, 0.25f, 1e-3f);
+
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(st);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_core) = {
     {"ui.core.lifecycle_and_threads", test_lifecycle_and_threads},
     {"ui.core.registry_and_callbacks", test_registry_and_callbacks},
@@ -2095,5 +2299,8 @@ LNV_TEST_SUITE(ui_core) = {
     {"ui.core.qa_widget_init_self_destroy_returns_error", test_qa_widget_init_self_destroy_returns_error},
     {"ui.core.qa_out_params_zeroed_on_failure", test_qa_out_params_zeroed_on_failure},
     {"ui.core.node_widget_state", test_node_widget_state},
+    {"ui.core.bind_set_from_borrowed_text", test_bind_set_from_borrowed_text},
+    {"ui.core.bind_set_from_borrowed_brush", test_bind_set_from_borrowed_brush},
+    {"ui.core.bind_write_back_other_prop_during_apply", test_bind_write_back_other_prop_during_apply},
 };
 LNV_TEST_SUITE_COUNT(ui_core);

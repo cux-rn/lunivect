@@ -2093,6 +2093,154 @@ static void test_mobile_soft_keyboard_mirror(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== Wheel scroll destroying ScrollView + command disable updating open menus ============== */
+
+typedef struct DestroyScrollModel_ {
+    LnvModel base;
+    LnvUi *ui;
+    LnvNode victim;
+    bool armed;
+    uint32_t sets;
+} DestroyScrollModel_;
+
+static LnvResult dsm_get_(LnvModel *m, const char *path, LnvValue *out)
+{
+    LNV_UNUSED(m); LNV_UNUSED(path); LNV_UNUSED(out);
+    return LNV_ERR_NOT_FOUND;
+}
+static LnvResult dsm_set_(LnvModel *m, const char *path, const LnvValue *v)
+{
+    DestroyScrollModel_ *k = (DestroyScrollModel_ *)m;
+    LNV_UNUSED(path); LNV_UNUSED(v);
+    k->sets++;
+    if (k->armed) {
+        k->armed = false;
+        lnv_node_destroy(k->ui, k->victim);
+    }
+    return LNV_OK;
+}
+static LnvResult dsm_sub_(LnvModel *m, const char *path, LnvModelChangedFn fn, void *user, uint64_t *tok)
+{
+    LNV_UNUSED(m); LNV_UNUSED(path); LNV_UNUSED(fn); LNV_UNUSED(user);
+    *tok = 1u;
+    return LNV_OK;
+}
+static const LnvModelVtbl g_dsm_vtbl_ = {(uint32_t)sizeof(LnvModelVtbl), dsm_get_, dsm_set_, dsm_sub_, NULL};
+
+static void test_wheel_scroll_model_destroys_view(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode sv = {0u}, col = {0u}, item = {0u};
+    DestroyScrollModel_ m;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    LnvEvent ev;
+    uint32_t i;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    memset(&m, 0, sizeof(m));
+    m.base.vtbl = &g_dsm_vtbl_;
+    m.ui = ui;
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &sv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, sv, col));
+    for (i = 0u; i < 20u; ++i) {
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &item) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(ui, item, LNV_PROP_HEIGHT, lnv_length_dp(50.0f)));
+        LNV_CHECK_OK(lnv_node_append(ui, col, item));
+    }
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), sv));
+    bd.path = "y";
+    bd.model = &m.base;
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_OK(lnv_node_bind(ui, sv, LNV_PROP_SCROLL_OFFSET, &bd, NULL));
+    step_frame(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+
+    m.victim = sv;
+    m.armed = true;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_WHEEL;
+    ev.timestamp_ns = 20 * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.x = 20.0f;
+    ev.u.pointer.y = 20.0f;
+    ev.u.pointer.wheel_y = -1.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
+
+    LNV_CHECK_EQ_U64(m.sets, 1u);
+    LNV_CHECK(!lnv_node_is_valid(ui, sv));
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void ev_cmd_noop_(LnvUi *ui, LnvCommand c, void *user)
+{
+    LNV_UNUSED(ui); LNV_UNUSED(c); LNV_UNUSED(user);
+}
+
+static void check_command_disable_updates_open_menu(bool centered)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode in_tree = {0u}, bar = {0u}, menu = {0u}, item = {0u};
+    LnvCommandDesc cd = lnv_command_desc_default();
+    LnvCommand cmd = {0u};
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvValue cv;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC |
+                                                        LNV_WIDGETS_EXTENDED) == LNV_OK);
+
+    cd.name = "file.save";
+    cd.label = "Save";
+    cd.execute = ev_cmd_noop_;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &cmd));
+    memset(&cv, 0, sizeof(cv));
+    cv.type = LNV_VALUE_COMMAND;
+    cv.u.command = cmd;
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &in_tree) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), in_tree));
+    LNV_CHECK_OK(lnv_node_set(ui, in_tree, LNV_PROP_COMMAND, &cv));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &bar) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), bar));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU, &menu) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &item) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, menu, item));
+    LNV_CHECK_OK(lnv_node_set(ui, item, LNV_PROP_COMMAND, &cv));
+
+    pd.content = menu;
+    if (centered) pd.placement = LNV_POPUP_CENTER;
+    else pd.anchor = bar;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+
+    step_frame(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+    lnv_ui_command_set_enabled(ui, cmd, false);
+    step_frame(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
+
+    LNV_CHECK((lnv_node_states(ui, in_tree) & LNV_STATE_DISABLED) != 0u);
+    LNV_CHECK((lnv_node_states(ui, item) & LNV_STATE_DISABLED) != 0u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_command_disable_updates_open_menu(void)
+{
+    check_command_disable_updates_open_menu(false);
+    check_command_disable_updates_open_menu(true);
+}
+
 LNV_TEST_SUITE(ui_events) = {
     {"ui.events.routing_handled_and_reentrancy", test_routing_handled_and_reentrancy},
     {"ui.events.hit_test_zindex_transform_clip_hover_cursor", test_hit_test_zindex_transform_clip_hover_cursor},
@@ -2107,5 +2255,7 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.qa_deadline_near_int64_max", test_qa_deadline_near_int64_max},
     {"ui.events.mobile_safe_insets_and_ime_pan", test_mobile_safe_insets_and_ime_pan},
     {"ui.events.mobile_soft_keyboard_mirror", test_mobile_soft_keyboard_mirror},
+    {"ui.events.wheel_scroll_model_destroys_view", test_wheel_scroll_model_destroys_view},
+    {"ui.events.command_disable_updates_open_menu", test_command_disable_updates_open_menu},
 };
 LNV_TEST_SUITE_COUNT(ui_events);
