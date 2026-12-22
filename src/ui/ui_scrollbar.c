@@ -86,7 +86,7 @@ static void lnv_uisb_get_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiClass
     hooks->scroll_bars(ui, n, out);
     if (p == NULL) return;
     (void)lnv_uiprop_eval_(ui, n, p, &v);
-    if (v.type == LNV_VALUE_ENUM && v.u.bits == 1u) out->always = true;
+    if (v.type == LNV_VALUE_ENUM && v.u.bits == 1u) out->always[0] = out->always[1] = true;
 }
 
 /* The bar for axis `a`. False: there is none, or no room for it. */
@@ -144,13 +144,15 @@ static int lnv_uisb_at_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassHo
 {
     LnvUiScrollBars_ bars;
     LnvUiBar_ bar;
+    bool seen = true;
     int a;
     lnv_uisb_get_(ui, n, hooks, &bars);
-    if (bars.overlay && !bars.always) {
+    if (bars.overlay && !(bars.always[0] && bars.always[1])) {
         const LnvUiBarFade_ *f = lnv_uisb_find_(ui, n->self_handle);
-        if (f == NULL || !(f->shown > 0.0f)) return -1; /* what cannot be seen does not stand in the way */
+        seen = f != NULL && f->shown > 0.0f;
     }
     for (a = 1; a >= 0; --a) {
+        if (!seen && !bars.always[a]) continue; /* what cannot be seen does not stand in the way */
         /* The corner between two bars belongs to the one at the right, or a click there would reach the content. */
         float corner = a == 0 || !bars.shown[0] ? 0.0f : bars.overlay ? LNV_UISB_STRIP_ + LNV_UISB_EDGE_ : LNV_W_SCROLLBAR_THICKNESS;
         if (lnv_uisb_place_(ui, n, hooks, &bars, a, 1.0f, &bar) && (!bars.overlay || bar.max > 0.0) &&
@@ -264,17 +266,16 @@ static void lnv_uisb_press_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassHook
     d->pointer_id = ev->input->u.pointer.pointer_id;
     d->axis = a;
     d->point = a == 0 ? ev->position.x : ev->position.y;
-    d->start_point = d->point;
-    d->start_pos = bar.pos;
+    d->grip = d->point - bar.from;
     d->page_at_ns = INT64_MIN;
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
     if (d->point >= bar.from && d->point < bar.from + bar.len) {
         lnv_uiscroll_stop_(ui, node); /* the thumb is held where it is */
     } else if ((ev->input->u.pointer.mods & LNV_MOD_SHIFT) != 0u && bar.travel > 0.0f) {
         /* The middle of the thumb to the pointer, and go on from there. */
-        double to = (double)(d->point - bar.len * 0.5f - bar.start) / (double)bar.travel * bar.max;
-        d->start_pos = fmin(fmax(to, 0.0), bar.max);
-        lnv_uisb_move_(ui, node, hooks, &bars, a, d->start_pos - bar.pos);
+        float from = fminf(fmaxf(d->point - bar.len * 0.5f, bar.start), bar.start + bar.travel);
+        d->grip = d->point - from;
+        lnv_uisb_move_(ui, node, hooks, &bars, a, (double)(from - bar.start) / (double)bar.travel * bar.max - bar.pos);
     } else {
         d->page = d->point < bar.from ? -1 : 1;
         lnv_uisb_page_(ui);
@@ -292,8 +293,30 @@ static void lnv_uisb_drag_to_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassHo
     if (d->page != 0) return; /* the next step sees where the pointer is */
     lnv_uisb_get_(ui, n, hooks, &bars);
     if (!lnv_uisb_place_(ui, n, hooks, &bars, d->axis, 1.0f, &bar) || !(bar.travel > 1.0f)) return;
-    to = d->start_pos + (double)(point - d->start_point) / (double)bar.travel * bar.max;
+    /* Not from where the content was: that may have grown in the meantime, and the thumb belongs under the pointer. */
+    to = (double)(point - d->grip - bar.start) / (double)bar.travel * bar.max;
     lnv_uisb_move_(ui, n->self_handle, hooks, &bars, d->axis, fmin(fmax(to, 0.0), bar.max) - bar.pos);
+}
+
+bool lnv_uisb_holds_(const LnvUi *ui, uint64_t pointer_id)
+{
+    return ui->bar_drag.node.id != 0u && ui->bar_drag.pointer_id == pointer_id;
+}
+
+/* A finger does not hover: it leaves nothing behind. */
+static void lnv_uisb_hover_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassHooks_ *hooks, const LnvUiEvent *ev)
+{
+    LnvNode node = n->self_handle;
+    int a = ev->type != LNV_UI_EVENT_POINTER_CANCEL && ev->input != NULL && ev->input->u.pointer.pointer_type == LNV_POINTER_MOUSE
+                ? lnv_uisb_at_(ui, n, hooks, ev->position)
+                : -1;
+    if ((a >= 0) != lnv_uisb_hovers_(ui, node) || (a >= 0 && a != ui->bar_hover_axis)) {
+        LnvUiBarFade_ *f = lnv_uisb_find_(ui, node);
+        if (f != NULL) f->settled = false;
+        ui->bar_hover.id = a >= 0 ? node.id : 0u;
+        ui->bar_hover_axis = a;
+        lnv_uiev_refresh_cursor_(ui);
+    }
 }
 
 bool lnv_uisb_event_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiEvent *ev)
@@ -312,14 +335,7 @@ bool lnv_uisb_event_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiEvent *ev)
                 lnv_uisb_drag_to_(ui, n, hooks, ui->bar_drag.axis == 0 ? ev->position.x : ev->position.y);
                 return true;
             }
-            a = lnv_uisb_at_(ui, n, hooks, ev->position);
-            if ((a >= 0) != lnv_uisb_hovers_(ui, node) || (a >= 0 && a != ui->bar_hover_axis)) {
-                LnvUiBarFade_ *f = lnv_uisb_find_(ui, node);
-                if (f != NULL) f->settled = false;
-                ui->bar_hover.id = a >= 0 ? node.id : 0u;
-                ui->bar_hover_axis = a;
-                lnv_uiev_refresh_cursor_(ui);
-            }
+            lnv_uisb_hover_(ui, n, hooks, ev);
             return false; /* the widget may want to know as well */
         case LNV_UI_EVENT_POINTER_DOWN:
             a = ev->input != NULL ? lnv_uisb_at_(ui, n, hooks, ev->position) : -1;
@@ -331,6 +347,7 @@ bool lnv_uisb_event_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiEvent *ev)
         case LNV_UI_EVENT_POINTER_UP:
         case LNV_UI_EVENT_POINTER_CANCEL:
             if (!held) return false;
+            lnv_uisb_hover_(ui, n, hooks, ev); /* the pointer may have left the bar */
             lnv_uisb_end_drag_(ui);
             return true;
         default: return false;
@@ -356,23 +373,22 @@ void lnv_uisb_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas)
     LnvUiScrollBars_ bars;
     LnvUiBar_ bar;
     LnvColor8 c_track, c_thumb, c_held;
-    float opacity = 1.0f;
     int a;
     if (hooks == NULL) return;
     lnv_uisb_get_(ui, n, hooks, &bars);
     if (!bars.shown[0] && !bars.shown[1]) return;
     f = bars.overlay ? lnv_uisb_find_(ui, n->self_handle) : NULL;
-    if (bars.overlay && !bars.always) opacity = f != NULL ? f->shown : 0.0f;
-    if (!(opacity > 0.0f)) return;
     c_track = lnv_w_theme_color_(ui, n, "color.surfaceSubtle", lnv_color8(239u, 242u, 246u, 255u));
     c_track = lnv_w_theme_color_(ui, n, "color.scrollbar.track", c_track);
     c_thumb = lnv_w_theme_color_(ui, n, "color.borderStrong", lnv_color8(148u, 160u, 176u, 255u));
     c_thumb = lnv_w_theme_color_(ui, n, "color.scrollbar.thumb", c_thumb);
     c_held = lnv_w_theme_color_(ui, n, "color.accent", c_thumb);
     for (a = 1; a >= 0; --a) {
+        float opacity = !bars.overlay || bars.always[a] ? 1.0f : f != NULL ? f->shown : 0.0f;
         float wide = f != NULL ? f->wide[a] : 0.0f;
         bool held = ui->bar_drag.node.id == n->self_handle.id && ui->bar_drag.axis == a && ui->bar_drag.page == 0;
         LnvPaint paint;
+        if (!(opacity > 0.0f)) continue;
         if (!lnv_uisb_place_(ui, n, hooks, &bars, a, wide, &bar) || (bars.overlay && !(bar.max > 0.0))) continue;
         if (!bars.overlay) {
             LnvCornerRadii r = lnv_corner_radii(0.0f);
@@ -405,6 +421,15 @@ static bool lnv_uisb_approach_(float *v, float to, float dt, float seconds, bool
     return *v != was;
 }
 
+static bool lnv_uisb_disabled_(const LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n;
+    for (n = lnv_ui_get_node_(ui, node); n != NULL; n = lnv_ui_get_node_(ui, n->parent)) {
+        if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_ENABLED) == 0u || (n->states & LNV_STATE_DISABLED) != 0u) return true;
+    }
+    return false;
+}
+
 void lnv_uisb_step_(LnvUi *ui)
 {
     LnvUiBarDrag_ *d = &ui->bar_drag;
@@ -415,9 +440,11 @@ void lnv_uisb_step_(LnvUi *ui)
     if (!ui->has_frame) return;
     if (d->node.id != 0u) {
         if (!lnv_uiev_has_captured_(ui, d->node, d->pointer_id)) {
-            LnvNode node = d->node; /* hidden, disabled or taken out of the tree while it was held */
+            LnvNode node = d->node; /* hidden or taken out of the tree while it was held */
             memset(d, 0, sizeof(*d));
             lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
+        } else if (lnv_uisb_disabled_(ui, d->node)) {
+            lnv_uisb_end_drag_(ui);
         } else if (d->page != 0) {
             if (d->page_at_ns == INT64_MIN) {
                 d->page_at_ns = now + LNV_UISB_HOLD_NS_;

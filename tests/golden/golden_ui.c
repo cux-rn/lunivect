@@ -3239,7 +3239,7 @@ static void ui_g_run_t5_08_icons_regression(LnvGpuBackend backend)
             ui_g_render_offscreen_(dev, r2d, ui, tex, readback, W, H, row_bytes, total_bytes, 32 * LNV_NS_PER_MS,
                                    rgba_b);
 
-            rx_tbl = (dir_idx == 0) ? 100u : 64u;
+            rx_tbl = (dir_idx == 0) ? 100u : 56u; /* all of the arrow */
             LNV_CHECK(ui_g_region_non_bg_(rgba_a, W, rx_tbl, 6u, 18u, 18u) >= 6u);
             LNV_CHECK(ui_g_region_non_bg_(rgba_b, W, rx_tbl, 6u, 18u, 18u) >= 6u);
             LNV_CHECK(ui_g_region_diff_px_(rgba_a, rgba_b, W, rx_tbl, 6u, 18u, 18u) >= 8u);

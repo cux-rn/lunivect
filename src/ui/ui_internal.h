@@ -151,7 +151,7 @@ typedef struct LnvUiScrollBars_ {
     bool    shown[2];
     bool    from_end[2];        /* the thumb is at the far end while nothing is scrolled (right to left) */
     bool    overlay;            /* over the content, only while it is used; else in room that the widget leaves */
-    bool    always;             /* an overlay bar that does not go away */
+    bool    always[2];          /* an overlay bar that does not go away */
     LnvCornerRadii outline;     /* of the widget: a track that reaches a corner is as round as that */
 } LnvUiScrollBars_;
 
@@ -161,8 +161,8 @@ typedef struct LnvUiBarDrag_ {
     uint64_t pointer_id;
     int      axis;
     int      page;              /* 0: the thumb is dragged; -1, 1: pages back or on for as long as the button is down */
-    float    point, start_point; /* of the pointer, on the axis */
-    double   start_pos;         /* of the content, when the thumb was taken */
+    float    point;             /* of the pointer, on the axis */
+    float    grip;              /* from the start of the thumb to where it was taken */
     int64_t  page_at_ns;        /* INT64_MIN: from the next step on */
 } LnvUiBarDrag_;
 
@@ -968,6 +968,7 @@ bool lnv_uisb_hit_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 pt);
 bool lnv_uisb_hovers_(const LnvUi *ui, LnvNode node);
 void lnv_uisb_use_(LnvUi *ui, LnvNode node);              /* show the overlay bars of this widget for a while */
 void lnv_uisb_pointer_over_(LnvUi *ui, LnvNode hit);
+bool lnv_uisb_holds_(const LnvUi *ui, uint64_t pointer_id); /* a bar is dragged with it */
 bool lnv_uisb_event_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiEvent *ev); /* true: not for the widget */
 void lnv_uisb_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas);
 void lnv_uisb_step_(LnvUi *ui);

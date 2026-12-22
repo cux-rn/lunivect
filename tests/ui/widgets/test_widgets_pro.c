@@ -13634,10 +13634,10 @@ static void test_scan_ts_text_area_scroll_and_semantics(void)
     LNV_CHECK(si.scroll_v_percent >= 0.0f);
 
     LNV_CHECK_OK(lnv_node_focus(f.ui, ta, LNV_FOCUS_TAB));
-    ts_push_key_(f.ui, LNV_KEY_HOME, LNV_MOD_CTRL, 4000000LL);
+    ts_push_key_(f.ui, LNV_KEY_HOME, LNV_MOD_PRIMARY, 4000000LL);
     {
         uint32_t before = log.count;
-        ts_push_key_(f.ui, LNV_KEY_END, LNV_MOD_CTRL, 5000000LL);
+        ts_push_key_(f.ui, LNV_KEY_END, LNV_MOD_PRIMARY, 5000000LL);
         LNV_CHECK(log.count > before && log.null_args == 0u && log.last_delta.y > 0.0f);
     }
 
@@ -14785,6 +14785,141 @@ static float sb_at_(const SbAll_ *g)
     return g->ps.count != 0u ? scan_get_scroll_(g->f.ui, g->node).y : g->scrolled.last_offset.y;
 }
 
+static void sb_click_(SbAll_ *g, float x, float y)
+{
+    int i;
+    sb_send_(g, LNV_EVENT_POINTER_MOVE, x, y);
+    sb_send_(g, LNV_EVENT_POINTER_DOWN, x, y);
+    sb_send_(g, LNV_EVENT_POINTER_UP, x, y);
+    for (i = 0; i < 30; ++i) sb_frame_(g, 16000000LL);
+}
+
+static LnvSystemCursor g_sb_cursor_;
+
+static LnvResult sb_set_cursor_(void *user, LnvSystemCursor shape)
+{
+    LNV_UNUSED(user);
+    g_sb_cursor_ = shape;
+    return LNV_OK;
+}
+
+/* Right to left, the start of a table is at the right end of its lower bar. */
+static void test_table_track_right_to_left(void)
+{
+    SbAll_ g;
+    LnvRect b;
+    float at;
+    sb_open_(&g, LNV_WIDGET_TABLE_VIEW, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC, true);
+    b = lnv_node_window_bounds(g.f.ui, g.node);
+    LNV_CHECK_NEAR(scan_get_scroll_(g.f.ui, g.node).x, 0.0f, 0.0f);
+    sb_click_(&g, b.x + 12.0f, b.y + b.h - 5.0f);
+    at = scan_get_scroll_(g.f.ui, g.node).x;
+    LNV_CHECK(at > 20.0f);
+    sb_click_(&g, b.x + b.w - 20.0f, b.y + b.h - 5.0f);
+    LNV_CHECK_NEAR(scan_get_scroll_(g.f.ui, g.node).x, 0.0f, 0.5f);
+    sb_close_(&g, LNV_WIDGET_TABLE_VIEW);
+}
+
+/* The editor of a property grid ends where its bar begins, and the line between the columns follows the pointer. */
+static void test_property_grid_beside_its_bar(void)
+{
+    SbAll_ g;
+    LnvUi *ui;
+    LnvRect b;
+    LnvNode c;
+    LnvValue v;
+    float y;
+    sb_open_(&g, LNV_WIDGET_PROPERTY_GRID, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC, false);
+    ui = g.f.ui;
+    b = lnv_node_window_bounds(ui, g.node);
+    for (y = 12.0f; y < b.h && !lnv_wpg_active_editor_for_test_(ui, g.node, NULL, NULL); y += 14.0f) {
+        sb_click_(&g, b.x + 220.0f, b.y + y);
+    }
+    LNV_CHECK(lnv_wpg_active_editor_for_test_(ui, g.node, NULL, NULL));
+    for (c = lnv_node_first_child(ui, g.node); c.id != 0u; c = lnv_node_next_sibling(ui, c)) {
+        LnvRect r = lnv_node_window_bounds(ui, c);
+        LNV_CHECK(r.x + r.w <= b.x + b.w - 7.5f);
+    }
+    LNV_CHECK_OK(lnv_node_set_float(ui, g.node, LNV_PROP_NAME_COLUMN_RATIO, 0.5f));
+    sb_frame_(&g, 16000000LL);
+    sb_send_(&g, LNV_EVENT_POINTER_MOVE, b.x + 146.0f, b.y + 60.0f);
+    sb_send_(&g, LNV_EVENT_POINTER_DOWN, b.x + 146.0f, b.y + 60.0f);
+    sb_send_(&g, LNV_EVENT_POINTER_MOVE, b.x + 120.0f, b.y + 60.0f);
+    sb_send_(&g, LNV_EVENT_POINTER_UP, b.x + 120.0f, b.y + 60.0f);
+    sb_frame_(&g, 16000000LL);
+    LNV_CHECK_OK(lnv_node_get(ui, g.node, LNV_PROP_NAME_COLUMN_RATIO, &v));
+    LNV_CHECK_NEAR(v.u.f, 120.0f / 292.0f, 0.002f);
+    sb_close_(&g, LNV_WIDGET_PROPERTY_GRID);
+}
+
+/* A text area as high as its lines has room for a lower bar below them; the bar has the arrow as its cursor, and is
+ * there at once when motion is reduced. */
+static void test_text_area_and_its_bars(void)
+{
+    LnvUiHostServices hs;
+    float high[3] = {0.0f, 0.0f, 0.0f};
+    LnvNode ta = {0}, col = {0};
+    LnvEvent ev;
+    int64_t deadline = 0;
+    uint32_t style;
+    ProFx_ f;
+    int i;
+    for (style = LNV_PROP_SCROLL_BAR_STYLE_CLASSIC; style <= LNV_PROP_SCROLL_BAR_STYLE_OVERLAY; ++style) {
+        LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, true));
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &col));
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, ta, LNV_PROP_WORD_WRAP, false));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, ta, LNV_PROP_SCROLL_BAR_STYLE, style));
+        LNV_CHECK_OK(lnv_node_append(f.ui, col, ta));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, col));
+        for (i = 0; i < 3; ++i) pro_step_frame_(f.ui, 600.0f, 500.0f, 1000000000LL + (int64_t)i * 16000000LL);
+        high[style] = lnv_node_window_bounds(f.ui, ta).h;
+        pro_fx_destroy_(&f);
+    }
+    LNV_CHECK_NEAR(high[LNV_PROP_SCROLL_BAR_STYLE_CLASSIC], high[LNV_PROP_SCROLL_BAR_STYLE_OVERLAY] + 8.0f, 0.1f);
+
+    memset(&hs, 0, sizeof(hs));
+    hs.size = (uint32_t)sizeof(hs);
+    hs.set_cursor = sb_set_cursor_;
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, &hs, true));
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(f.ui), true);
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, ta, LNV_PROP_TEXT, "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl"));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, ta, LNV_PROP_CURSOR, LNV_CURSOR_TEXT));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, ta, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, ta));
+    for (i = 0; i < 3; ++i) pro_step_frame_(f.ui, 600.0f, 500.0f, 1000000000LL + (int64_t)i * 16000000LL);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.timestamp_ns = 1048000000LL;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.y = 40.0f;
+    for (i = 0; i < 3; ++i) { /* over the text, over the bar, and back */
+        ev.u.pointer.x = i == 1 ? 195.0f : 50.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 600.0f, 500.0f, 1048000000LL + (int64_t)i * 16000000LL);
+        LNV_CHECK_EQ_INT((int)g_sb_cursor_, (int)(i == 1 ? LNV_CURSOR_DEFAULT : LNV_CURSOR_TEXT));
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+    }
+    /* The thumb is let go over the text: the bar does not wait for the pointer to move before it goes. */
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    for (i = 0; i < 4; ++i) {
+        static const LnvEventType types[4] = {LNV_EVENT_POINTER_MOVE, LNV_EVENT_POINTER_DOWN, LNV_EVENT_POINTER_MOVE,
+                                              LNV_EVENT_POINTER_UP};
+        ev.type = types[i];
+        ev.u.pointer.x = i < 2 ? 195.0f : 50.0f;
+        ev.u.pointer.y = i < 2 ? 10.0f : 30.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 600.0f, 500.0f, 1100000000LL + (int64_t)i * 16000000LL);
+        LNV_CHECK(lnv_uisb_hit_(f.ui, lnv_ui_get_node_(f.ui, ta), lnv_vec2(195.0f, 40.0f)));
+    }
+    for (i = 0; i < 60; ++i) pro_step_frame_(f.ui, 600.0f, 500.0f, 1164000000LL + (int64_t)i * 16000000LL);
+    LNV_CHECK(!lnv_uisb_hit_(f.ui, lnv_ui_get_node_(f.ui, ta), lnv_vec2(195.0f, 40.0f)));
+    pro_fx_destroy_(&f);
+}
+
 /* In each widget the bar goes to both ends and back, and what is under it notices nothing. */
 static void test_every_scrollbar_drags(void)
 {
@@ -15083,6 +15218,9 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.scan_ts_split_view_collapse_and_dblclick", test_scan_ts_split_view_collapse_and_dblclick},
     {"ui.pro.scan_ts_actions_scrollto_and_toast", test_scan_ts_actions_scrollto_and_toast},
     {"ui.pro.every_scrollbar_drags", test_every_scrollbar_drags},
+    {"ui.pro.table_track_right_to_left", test_table_track_right_to_left},
+    {"ui.pro.property_grid_beside_its_bar", test_property_grid_beside_its_bar},
+    {"ui.pro.text_area_and_its_bars", test_text_area_and_its_bars},
     {"ui.pro.scrollbar_room", test_scrollbar_room},
     {"ui.pro.table_scrollbar_at_the_bottom", test_table_scrollbar_at_the_bottom},
     {"ui.pro.overlay_bar_always", test_overlay_bar_always},
