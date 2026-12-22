@@ -169,7 +169,7 @@ Source: `include/lunivect/core/base.h`
 - States: `hover`, `pressed`, `focused`, `focusVisible`, `disabled`
 
 ### CommandPalette (`LNV_WIDGET_COMMAND_PALETTE` = 44)
-- Base: `Control` | Category: `advanced` | Content: `multiple` | Focusable: `true` | Abstract: `false`
+- Base: `Control` | Category: `advanced` | Content: `multiple` | Focusable: `false` | Abstract: `false`
 - Summary: Command palette overlay with multi-field fuzzy matching and async query cancellation.
 - States: `hover`, `pressed`, `focused`, `focusVisible`, `disabled`
 

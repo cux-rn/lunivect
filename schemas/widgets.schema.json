@@ -264,7 +264,7 @@
       "abstract": false,
       "category": "advanced",
       "content": "multiple",
-      "focusable": true,
+      "focusable": false,
       "summary": "Command palette overlay with multi-field fuzzy matching and async query cancellation.",
       "properties": [],
       "events": [],
