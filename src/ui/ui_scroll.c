@@ -266,7 +266,8 @@ void lnv_uiscroll_step_(LnvUi *ui)
             hooks->scroll_by(ui, node, lnv_vec2((float)move[0], (float)move[1])); /* runs handlers: `m` is stale */
             ui->scroll_mover.id = 0u;
         }
-        if (arrives && hooks->scroll_arrived != NULL) hooks->scroll_arrived(ui, node);
+        /* Not if a handler has started another motion: that one is not there yet. */
+        if (arrives && hooks->scroll_arrived != NULL && lnv_uiscroll_find_(ui, node) == NULL) hooks->scroll_arrived(ui, node);
     }
     ui->scroll_in_step = false;
     for (i = 0u; i < ui->scroll_motions.count; ++i) {
