@@ -8,12 +8,13 @@ set(LNV_PLATFORM_SOURCES
     tray.c
     drag_out.c
     app_menu.c
+    media_controls.c
     single_instance.c
     clipboard_bmp.c
     raw_input.c
     backend_host.c)
 if(WIN32)
-    list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c clipboard_win32.c drag_out_win32.c)
+    list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c clipboard_win32.c drag_out_win32.c media_controls_win32.c)
 elseif(ANDROID)
     list(APPEND LNV_PLATFORM_SOURCES system_prefs_android.c)
 endif()
@@ -25,7 +26,7 @@ if(TARGET SDL3::SDL3-static)
     elseif(APPLE)
         list(APPEND LNV_PLATFORM_SOURCES clipboard_cocoa.m system_prefs_cocoa.m drag_out_cocoa.m app_menu_cocoa.m)
     elseif(UNIX AND NOT ANDROID)
-        list(APPEND LNV_PLATFORM_SOURCES system_prefs_linux.c drag_out_x11.c drag_out_wayland.c)
+        list(APPEND LNV_PLATFORM_SOURCES dbus_linux_internal.c system_prefs_linux.c media_controls_linux.c drag_out_x11.c drag_out_wayland.c)
     endif()
 endif()
 # Android GameActivity backend (non-Android builds compile the UNSUPPORTED stub in backend_android.c).

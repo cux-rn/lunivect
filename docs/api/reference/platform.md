@@ -2,6 +2,217 @@
 
 Generated from the headers below; do not edit.
 
+## `lunivect/media_controls.h`
+
+Lunivect Platform - system media controls (RFC-0031: Windows SMTC, Linux MPRIS2,
+macOS/iOS Now Playing, Android MediaSession).
+SPDX-License-Identifier: MIT
+
+Zero dependency on Lunivect::Audio, Lunivect::Media, or Lunivect::Image.
+Inbound OS commands are delivered strictly through LNV_EVENT_MEDIA_CONTROL on the
+LnvPlatform event queue (no standalone callbacks).
+@stability experimental
+
+#### `LnvMediaControlCaps`
+
+```c
+typedef uint32_t LnvMediaControlCaps;
+```
+
+Supported transport control capability bits (RFC-0031 §2.1). @stability experimental
+
+```c
+#define LNV_MEDIA_CAP_PLAY        (1u << 0)
+#define LNV_MEDIA_CAP_PAUSE       (1u << 1)
+#define LNV_MEDIA_CAP_STOP        (1u << 2)
+#define LNV_MEDIA_CAP_NEXT        (1u << 3)
+#define LNV_MEDIA_CAP_PREVIOUS    (1u << 4)
+#define LNV_MEDIA_CAP_SEEK        (1u << 5)
+#define LNV_MEDIA_CAP_SET_RATE    (1u << 6)
+#define LNV_MEDIA_CAP_SET_SHUFFLE (1u << 7)
+#define LNV_MEDIA_CAP_SET_REPEAT  (1u << 8)
+```
+
+#### `LnvMediaControlsFlags`
+
+```c
+typedef uint32_t LnvMediaControlsFlags;
+```
+
+Behavior flags for LnvMediaControlsDesc (RFC-0031 §2.1). @stability experimental
+
+```c
+#define LNV_MEDIA_CONTROLS_AUTO_AUDIO_FOCUS (1u << 0) /* Android: auto request focus on PLAYING, emit PAUSE on loss */
+```
+
+#### `LnvMediaControlsDesc`
+
+```c
+typedef struct LnvMediaControlsDesc {
+    uint32_t size;                /* = sizeof(LnvMediaControlsDesc) */
+    const char *app_id;           /* reverse-DNS or desktop bus suffix (required, <= 128 B; unused for display identity on Win32 SMTC) */
+    const char *display_name;     /* UTF-8 identity shown by OS (nullable, <= 128 B; unused for display identity on Win32 SMTC) */
+    uint32_t flags;               /* LnvMediaControlsFlags */
+    bool enable_bg_audio;         /* hint for Android foreground service / iOS AVAudioSession */
+} LnvMediaControlsDesc;
+```
+
+Creation descriptor for LnvMediaControls (RFC-0031 §2.1). @stability experimental
+
+#### `lnv_media_controls_desc_default`
+
+```c
+LNV_INLINE LnvMediaControlsDesc lnv_media_controls_desc_default(void)
+;
+```
+
+Return default-initialized LnvMediaControlsDesc. @stability experimental
+
+#### `LnvMediaMetadata`
+
+```c
+typedef struct LnvMediaMetadata {
+    uint32_t size;                /* = sizeof(LnvMediaMetadata) */
+    const char *title;            /* UTF-8, nullable, <= 512 B */
+    const char *artist;           /* UTF-8, nullable, <= 512 B */
+    const char *album;            /* UTF-8, nullable, <= 512 B */
+    const char *track_id;         /* opaque stable id, nullable, <= 256 B */
+    int64_t duration_ns;          /* <= 0 means unknown/live stream */
+    const uint8_t *artwork_encoded; /* optional PNG/JPEG bytes (<= 4 MiB); XOR with rgba */
+    size_t artwork_encoded_len;
+    const uint8_t *artwork_rgba;  /* optional tightly packed straight RGBA8 (<= 1024x1024) */
+    uint32_t artwork_width;
+    uint32_t artwork_height;
+} LnvMediaMetadata;
+```
+
+Now-playing track metadata and optional artwork (RFC-0031 §2.1). @stability experimental
+
+#### `lnv_media_metadata_default`
+
+```c
+LNV_INLINE LnvMediaMetadata lnv_media_metadata_default(void)
+;
+```
+
+Return default-initialized LnvMediaMetadata. @stability experimental
+
+#### `LnvMediaTimeline`
+
+```c
+typedef struct LnvMediaTimeline {
+    uint32_t size;                /* = sizeof(LnvMediaTimeline) */
+    int64_t position_ns;          /* >= 0 */
+    int64_t duration_ns;          /* <= 0 unknown */
+    double  playback_rate;        /* finite, > 0 when playing */
+    int64_t sampled_mono_ns;      /* from lnv_time_now_ns() for OS extrapolation */
+} LnvMediaTimeline;
+```
+
+Playback position/rate snapshot for OS timeline extrapolation (RFC-0031 §2.1). @stability experimental
+
+#### `lnv_media_timeline_default`
+
+```c
+LNV_INLINE LnvMediaTimeline lnv_media_timeline_default(void)
+;
+```
+
+Return default-initialized LnvMediaTimeline. @stability experimental
+
+#### `lnv_media_controls_create`
+
+```c
+LNV_API LnvResult lnv_media_controls_create(LnvPlatform *platform, LnvPlatformWindow *window,
+                                            const LnvMediaControlsDesc *desc,
+                                            LnvMediaControls **out);
+```
+
+Create a system media controls registration bound to `platform` (and optionally `window`).
+On Windows desktop SMTC, `window == NULL` returns LNV_ERR_PRECONDITION, and the OS displays the
+executable/AUMID identity rather than `app_id` / `display_name`.
+Only one live registration per `platform` is allowed (a second returns LNV_ERR_BUSY).
+On Linux, create never blocks the owner thread: missing bus address or an already-failed
+connection returns LNV_ERR_UNSUPPORTED; while still connecting, create returns LNV_OK and
+subsequent updates return LNV_ERR_IO (logged once) if the connection later fails.
+@thread owner thread
+@ownership Caller owns `*out` and must destroy it with lnv_media_controls_destroy before `platform`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_media_controls_destroy`
+
+```c
+LNV_API void lnv_media_controls_destroy(LnvMediaControls *mc);
+```
+
+Destroy a system media controls registration and discard any queued LNV_EVENT_MEDIA_CONTROL
+events targeting `mc`. Accepts NULL.
+@thread owner thread
+@ownership Consumes `mc`.
+@stability experimental
+
+#### `lnv_media_controls_set_state`
+
+```c
+LNV_API LnvResult lnv_media_controls_set_state(LnvMediaControls *mc,
+                                               LnvMediaPlaybackState state,
+                                               LnvMediaControlCaps caps);
+```
+
+Publish playback state and enabled transport capability bits.
+Returns LNV_ERR_PRECONDITION if the bound window was already destroyed.
+@thread owner thread
+@ownership Borrows `mc`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_IO, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_media_controls_set_shuffle_repeat`
+
+```c
+LNV_API LnvResult lnv_media_controls_set_shuffle_repeat(LnvMediaControls *mc,
+                                                        bool shuffle,
+                                                        LnvMediaRepeatMode repeat);
+```
+
+Publish shuffle toggle and repeat mode (OFF / TRACK / ALL).
+Returns LNV_ERR_PRECONDITION if the bound window was already destroyed.
+@thread owner thread
+@ownership Borrows `mc`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_IO, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_media_controls_set_metadata`
+
+```c
+LNV_API LnvResult lnv_media_controls_set_metadata(LnvMediaControls *mc,
+                                                  const LnvMediaMetadata *meta);
+```
+
+Publish now-playing metadata and optional cover artwork (encoded PNG/JPEG XOR straight RGBA8).
+Passing NULL clears current metadata and artwork.
+Returns LNV_ERR_PRECONDITION if the bound window was already destroyed.
+@thread owner thread
+@ownership Borrows `mc` and `meta` (strings and pixels are copied during the call).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW, LNV_ERR_PRECONDITION, LNV_ERR_IO, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_media_controls_set_timeline`
+
+```c
+LNV_API LnvResult lnv_media_controls_set_timeline(LnvMediaControls *mc,
+                                                  const LnvMediaTimeline *timeline);
+```
+
+Publish playback position and rate for OS extrapolation.
+Internally throttled to <= 1 Hz, flushing immediately when playback state/rate changes or
+extrapolated drift exceeds 250 ms. `sampled_mono_ns` uses lnv_time_now_ns() domain.
+Returns LNV_ERR_PRECONDITION if the bound window was already destroyed.
+@thread owner thread
+@ownership Borrows `mc` and `timeline`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_IO, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
 ## `lunivect/platform.h`
 
 Lunivect Platform - windows, events, input methods, clipboard, file dialogs, displays (RFC-0002).

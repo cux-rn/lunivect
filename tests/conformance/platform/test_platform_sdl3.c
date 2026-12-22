@@ -16,6 +16,7 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/platform.h"
+#include "lunivect/media_controls.h"
 #include "platform_internal.h"
 #if defined(LNV_TEST_PLATFORM_GPU)
 #  include "lunivect/gpu.h"
@@ -5532,6 +5533,939 @@ static void test_overlay_window_sdl3(void)
     sfx_destroy(&f);
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+static bool has_exe_in_path_(const char *name)
+{
+    const char *path_env = getenv("PATH");
+    const char *p;
+    char cand[1024];
+    if (name == NULL || name[0] == '\0' || path_env == NULL) return false;
+    p = path_env;
+    for (;;) {
+        const char *sep = strchr(p, ':');
+        size_t dlen = (sep != NULL) ? (size_t)(sep - p) : strlen(p);
+        if (dlen > 0u && dlen + 1u + strlen(name) + 1u <= sizeof(cand)) {
+            memcpy(cand, p, dlen);
+            cand[dlen] = '/';
+            (void)snprintf(cand + dlen + 1u, sizeof(cand) - dlen - 1u, "%s", name);
+            if (access(cand, X_OK) == 0) return true;
+        }
+        if (sep == NULL) break;
+        p = sep + 1;
+    }
+    return false;
+}
+
+static bool run_argv_capture_(const char *const argv[], char *out_buf, size_t out_cap)
+{
+    int pfd[2];
+    pid_t pid;
+    size_t n = 0u;
+    int status = 0;
+    if (out_buf != NULL && out_cap > 0u) out_buf[0] = '\0';
+    if (argv == NULL || argv[0] == NULL) return false;
+    if (pipe(pfd) != 0) return false;
+    pid = fork();
+    if (pid < 0) {
+        (void)close(pfd[0]);
+        (void)close(pfd[1]);
+        return false;
+    }
+    if (pid == 0) {
+        (void)close(pfd[0]);
+        if (out_buf != NULL) {
+            (void)dup2(pfd[1], STDOUT_FILENO);
+            (void)dup2(pfd[1], STDERR_FILENO);
+        } else {
+            int dn = open("/dev/null", O_WRONLY);
+            if (dn >= 0) {
+                (void)dup2(dn, STDOUT_FILENO);
+                (void)dup2(dn, STDERR_FILENO);
+                (void)close(dn);
+            }
+        }
+        if (pfd[1] != STDOUT_FILENO && pfd[1] != STDERR_FILENO) (void)close(pfd[1]);
+        execvp(argv[0], (char *const *)(uintptr_t)argv);
+        _exit(127);
+    }
+    (void)close(pfd[1]);
+    while (out_buf != NULL && n + 1u < out_cap) {
+        ssize_t got = read(pfd[0], out_buf + n, out_cap - 1u - n);
+        if (got > 0) {
+            n += (size_t)got;
+        } else if (got < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
+    if (out_buf != NULL && out_cap > 0u) out_buf[n] = '\0';
+    /* Drain remaining pipe bytes so child never blocks on stdout. */
+    {
+        char sink[256];
+        while (read(pfd[0], sink, sizeof(sink)) > 0) {
+        }
+    }
+    (void)close(pfd[0]);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static void pump_until_media_cmd_(LnvPlatform *p, uint32_t want_cmd, LnvEvent *out_ev, bool *out_found)
+{
+    int i;
+    *out_found = false;
+    for (i = 0; i < 100; ++i) {
+        LnvEvent ev;
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_MEDIA_CONTROL && ev.u.media_control.cmd == want_cmd) {
+                *out_ev = ev;
+                *out_found = true;
+                return;
+            }
+        }
+        lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    }
+}
+#endif
+
+#if defined(_WIN32)
+typedef void *LnvTestHStr_;
+typedef struct LnvTestHStrHdr_ { union { PVOID r1; char r2[24]; } u; } LnvTestHStrHdr_;
+typedef struct LnvTestTS_ { INT64 duration; } LnvTestTS_;
+
+typedef struct LnvTestIInsp_ { const struct LnvTestIInspVtbl_ *lpVtbl; } LnvTestIInsp_;
+struct LnvTestIInspVtbl_ {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(void *This, const GUID *riid, void **ppv);
+    ULONG   (STDMETHODCALLTYPE *AddRef)(void *This);
+    ULONG   (STDMETHODCALLTYPE *Release)(void *This);
+    HRESULT (STDMETHODCALLTYPE *GetIids)(void *This, ULONG *c, IID **iids);
+    HRESULT (STDMETHODCALLTYPE *GetRuntimeClassName)(void *This, LnvTestHStr_ *n);
+    HRESULT (STDMETHODCALLTYPE *GetTrustLevel)(void *This, int *l);
+};
+
+typedef struct LnvTestAsyncInfo_ { const struct LnvTestAsyncInfoVtbl_ *lpVtbl; } LnvTestAsyncInfo_;
+struct LnvTestAsyncInfoVtbl_ {
+    struct LnvTestIInspVtbl_ base;
+    HRESULT (STDMETHODCALLTYPE *get_Id)(void *This, UINT32 *id);
+    HRESULT (STDMETHODCALLTYPE *get_Status)(void *This, int *status);
+    HRESULT (STDMETHODCALLTYPE *get_ErrorCode)(void *This, HRESULT *code);
+    HRESULT (STDMETHODCALLTYPE *Cancel)(void *This);
+    HRESULT (STDMETHODCALLTYPE *Close)(void *This);
+};
+
+typedef struct LnvTestAsyncOp_ { const struct LnvTestAsyncOpVtbl_ *lpVtbl; } LnvTestAsyncOp_;
+struct LnvTestAsyncOpVtbl_ {
+    struct LnvTestIInspVtbl_ base;
+    HRESULT (STDMETHODCALLTYPE *put_Completed)(void *This, void *h);
+    HRESULT (STDMETHODCALLTYPE *get_Completed)(void *This, void **h);
+    HRESULT (STDMETHODCALLTYPE *GetResults)(void *This, void **res);
+};
+
+typedef struct LnvTestSessMgrStatics_ { const struct LnvTestSessMgrStaticsVtbl_ *lpVtbl; } LnvTestSessMgrStatics_;
+struct LnvTestSessMgrStaticsVtbl_ {
+    struct LnvTestIInspVtbl_ base;
+    HRESULT (STDMETHODCALLTYPE *RequestAsync)(void *This, LnvTestAsyncOp_ **op);
+};
+
+typedef struct LnvTestSessView_ { const struct LnvTestSessViewVtbl_ *lpVtbl; } LnvTestSessView_;
+struct LnvTestSessViewVtbl_ {
+    struct LnvTestIInspVtbl_ base;
+    HRESULT (STDMETHODCALLTYPE *GetAt)(void *This, UINT32 idx, void **item);
+    HRESULT (STDMETHODCALLTYPE *get_Size)(void *This, UINT32 *sz);
+};
+
+typedef struct LnvTestSessMgr_ { const struct LnvTestSessMgrVtbl_ *lpVtbl; } LnvTestSessMgr_;
+struct LnvTestSessMgrVtbl_ {
+    struct LnvTestIInspVtbl_ base;
+    HRESULT (STDMETHODCALLTYPE *GetCurrentSession)(void *This, void **sess);
+    HRESULT (STDMETHODCALLTYPE *GetSessions)(void *This, LnvTestSessView_ **view);
+};
+
+typedef struct LnvTestPbControls_ { const struct LnvTestPbControlsVtbl_ *lpVtbl; } LnvTestPbControls_;
+struct LnvTestPbControlsVtbl_ {
+    struct LnvTestIInspVtbl_ base;
+    HRESULT (STDMETHODCALLTYPE *get_IsPlayEnabled)(void *This, unsigned char *v);
+    HRESULT (STDMETHODCALLTYPE *get_IsPauseEnabled)(void *This, unsigned char *v);
+    HRESULT (STDMETHODCALLTYPE *get_IsStopEnabled)(void *This, unsigned char *v);
+    HRESULT (STDMETHODCALLTYPE *get_IsRecordEnabled)(void *This, unsigned char *v);
+    HRESULT (STDMETHODCALLTYPE *get_IsFastForwardEnabled)(void *This, unsigned char *v);
+    HRESULT (STDMETHODCALLTYPE *get_IsRewindEnabled)(void *This, unsigned char *v);
+    HRESULT (STDMETHODCALLTYPE *get_IsNextEnabled)(void *This, unsigned char *v);
+    HRESULT (STDMETHODCALLTYPE *get_IsPreviousEnabled)(void *This, unsigned char *v);
+    HRESULT (STDMETHODCALLTYPE *get_IsChannelUpEnabled)(void *This, unsigned char *v);
+    HRESULT (STDMETHODCALLTYPE *get_IsChannelDownEnabled)(void *This, unsigned char *v);
+    HRESULT (STDMETHODCALLTYPE *get_IsPlayPauseToggleEnabled)(void *This, unsigned char *v);
+    HRESULT (STDMETHODCALLTYPE *get_IsShuffleEnabled)(void *This, unsigned char *v);
+    HRESULT (STDMETHODCALLTYPE *get_IsRepeatEnabled)(void *This, unsigned char *v);
+    HRESULT (STDMETHODCALLTYPE *get_IsPlaybackRateEnabled)(void *This, unsigned char *v);
+    HRESULT (STDMETHODCALLTYPE *get_IsPlaybackPositionEnabled)(void *This, unsigned char *v);
+};
+
+typedef struct LnvTestPbInfo_ { const struct LnvTestPbInfoVtbl_ *lpVtbl; } LnvTestPbInfo_;
+struct LnvTestPbInfoVtbl_ {
+    struct LnvTestIInspVtbl_ base;
+    HRESULT (STDMETHODCALLTYPE *get_Controls)(void *This, LnvTestPbControls_ **c);
+    HRESULT (STDMETHODCALLTYPE *get_PlaybackStatus)(void *This, int *st);
+};
+
+typedef struct LnvTestSessTl_ { const struct LnvTestSessTlVtbl_ *lpVtbl; } LnvTestSessTl_;
+struct LnvTestSessTlVtbl_ {
+    struct LnvTestIInspVtbl_ base;
+    HRESULT (STDMETHODCALLTYPE *get_StartTime)(void *This, LnvTestTS_ *v);
+    HRESULT (STDMETHODCALLTYPE *get_EndTime)(void *This, LnvTestTS_ *v);
+    HRESULT (STDMETHODCALLTYPE *get_MinSeekTime)(void *This, LnvTestTS_ *v);
+    HRESULT (STDMETHODCALLTYPE *get_MaxSeekTime)(void *This, LnvTestTS_ *v);
+    HRESULT (STDMETHODCALLTYPE *get_Position)(void *This, LnvTestTS_ *v);
+};
+
+typedef struct LnvTestSessMedia_ { const struct LnvTestSessMediaVtbl_ *lpVtbl; } LnvTestSessMedia_;
+struct LnvTestSessMediaVtbl_ {
+    struct LnvTestIInspVtbl_ base;
+    HRESULT (STDMETHODCALLTYPE *get_Title)(void *This, LnvTestHStr_ *v);
+    HRESULT (STDMETHODCALLTYPE *get_Subtitle)(void *This, LnvTestHStr_ *v);
+    HRESULT (STDMETHODCALLTYPE *get_AlbumArtist)(void *This, LnvTestHStr_ *v);
+    HRESULT (STDMETHODCALLTYPE *get_Artist)(void *This, LnvTestHStr_ *v);
+    HRESULT (STDMETHODCALLTYPE *get_AlbumTitle)(void *This, LnvTestHStr_ *v);
+    HRESULT (STDMETHODCALLTYPE *get_TrackNumber)(void *This, int *v);
+    HRESULT (STDMETHODCALLTYPE *get_Genres)(void *This, void **v);
+    HRESULT (STDMETHODCALLTYPE *get_AlbumTrackCount)(void *This, int *v);
+    HRESULT (STDMETHODCALLTYPE *get_PlaybackType)(void *This, void **v);
+    HRESULT (STDMETHODCALLTYPE *get_Thumbnail)(void *This, void **v);
+};
+
+typedef struct LnvTestSess_ { const struct LnvTestSessVtbl_ *lpVtbl; } LnvTestSess_;
+struct LnvTestSessVtbl_ {
+    struct LnvTestIInspVtbl_ base;
+    HRESULT (STDMETHODCALLTYPE *get_SourceAppUserModelId)(void *This, LnvTestHStr_ *v);
+    HRESULT (STDMETHODCALLTYPE *TryGetMediaPropertiesAsync)(void *This, LnvTestAsyncOp_ **op);
+    HRESULT (STDMETHODCALLTYPE *GetTimelineProperties)(void *This, LnvTestSessTl_ **tl);
+    HRESULT (STDMETHODCALLTYPE *GetPlaybackInfo)(void *This, LnvTestPbInfo_ **info);
+    HRESULT (STDMETHODCALLTYPE *TryPlayAsync)(void *This, LnvTestAsyncOp_ **op);
+    HRESULT (STDMETHODCALLTYPE *TryPauseAsync)(void *This, LnvTestAsyncOp_ **op);
+    void *pad_s[12]; /* Stop (12) .. TryChangeShuffleActiveAsync (23) */
+    HRESULT (STDMETHODCALLTYPE *TryChangePlaybackPositionAsync)(void *This, INT64 pos, LnvTestAsyncOp_ **op);
+};
+
+typedef HRESULT (WINAPI *LnvTestRoGetFactFn_)(LnvTestHStr_, const GUID *, void **);
+typedef HRESULT (WINAPI *LnvTestCreateStrRefFn_)(PCWSTR, UINT32, LnvTestHStrHdr_ *, LnvTestHStr_ *);
+typedef HRESULT (WINAPI *LnvTestDelStrFn_)(LnvTestHStr_);
+typedef PCWSTR  (WINAPI *LnvTestGetRawFn_)(LnvTestHStr_, UINT32 *);
+
+typedef struct LnvTestCbApi_ {
+    LnvTestRoGetFactFn_ get_factory;
+    LnvTestCreateStrRefFn_ str_ref;
+    LnvTestDelStrFn_ str_del;
+    LnvTestGetRawFn_ str_raw;
+} LnvTestCbApi_;
+
+static bool win_test_cb_load_(LnvTestCbApi_ *api)
+{
+    HMODULE m = LoadLibraryExW(L"combase.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    FARPROC fp;
+    if (m == NULL) return false;
+    fp = GetProcAddress(m, "RoGetActivationFactory"); if (fp == NULL) return false; memcpy(&api->get_factory, &fp, sizeof(fp));
+    fp = GetProcAddress(m, "WindowsCreateStringReference"); if (fp == NULL) return false; memcpy(&api->str_ref, &fp, sizeof(fp));
+    fp = GetProcAddress(m, "WindowsDeleteString"); if (fp == NULL) return false; memcpy(&api->str_del, &fp, sizeof(fp));
+    fp = GetProcAddress(m, "WindowsGetStringRawBuffer"); if (fp == NULL) return false; memcpy(&api->str_raw, &fp, sizeof(fp));
+    return true;
+}
+
+static bool win_test_wait_op_(LnvTestAsyncOp_ *op)
+{
+    static const GUID iid_ai = {0x00000036u, 0x0000u, 0x0000u, {0xC0u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x46u}};
+    LnvTestAsyncInfo_ *ai = NULL;
+    int i, st = 0;
+    if (op == NULL) return false;
+    if (FAILED(op->lpVtbl->base.QueryInterface(op, &iid_ai, (void **)&ai)) || ai == NULL) return false;
+    for (i = 0; i < 400; ++i) {
+        st = 0;
+        if (FAILED(ai->lpVtbl->get_Status(ai, &st)) || st != 0) break;
+        Sleep(5);
+    }
+    ai->lpVtbl->base.Release(ai);
+    return st == 1;
+}
+
+static LnvTestSess_ *win_test_find_own_session_(const LnvTestCbApi_ *api, LnvTestSessMgr_ *mgr)
+{
+    LnvTestSessView_ *view = NULL;
+    UINT32 cnt = 0u, i;
+    LnvTestSess_ *found = NULL;
+    if (FAILED(mgr->lpVtbl->GetSessions(mgr, &view)) || view == NULL) return NULL;
+    if (SUCCEEDED(view->lpVtbl->get_Size(view, &cnt))) {
+        for (i = 0u; i < cnt; ++i) {
+            LnvTestSess_ *s = NULL;
+            LnvTestHStr_ id = NULL;
+            if (SUCCEEDED(view->lpVtbl->GetAt(view, i, (void **)&s)) && s != NULL) {
+                if (SUCCEEDED(s->lpVtbl->get_SourceAppUserModelId(s, &id)) && id != NULL) {
+                    UINT32 len = 0u;
+                    PCWSTR raw = api->str_raw(id, &len);
+                    if (raw != NULL && wcsstr(raw, L"lnv_platform_tests") != NULL) {
+                        found = s;
+                        s = NULL;
+                    }
+                    (void)api->str_del(id);
+                }
+                if (s != NULL) s->lpVtbl->base.Release(s);
+                if (found != NULL) break;
+            }
+        }
+    }
+    view->lpVtbl->base.Release(view);
+    return found;
+}
+
+static void win_test_pump_media_cmd_(LnvPlatform *p, uint32_t want_cmd, LnvEvent *out_ev, bool *out_found)
+{
+    int i;
+    *out_found = false;
+    for (i = 0; i < 150; ++i) {
+        LnvEvent ev;
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_MEDIA_CONTROL && ev.u.media_control.cmd == want_cmd) {
+                *out_ev = ev;
+                *out_found = true;
+                return;
+            }
+        }
+        lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    }
+}
+#endif
+
+#if defined(_WIN32)
+typedef struct McWakeTestCtx_ {
+    HANDLE entered_evt;
+    HANDLE done_evt;
+    DWORD sleep_ms;
+    LnvMediaControls *mc;
+} McWakeTestCtx_;
+
+typedef struct McLiveDrainCtx_ {
+    LnvPlatform *p;
+    bool saw_media;
+} McLiveDrainCtx_;
+
+static void mc_wake_hook_fn_(void *user)
+{
+    McWakeTestCtx_ *c = (McWakeTestCtx_ *)user;
+    SetEvent(c->entered_evt);
+    if (c->sleep_ms > 0u) Sleep(c->sleep_ms);
+}
+
+static DWORD WINAPI mc_wake_push_thread_(LPVOID arg)
+{
+    McWakeTestCtx_ *c = (McWakeTestCtx_ *)arg;
+    LnvMediaControlEventData d = lnv_media_control_event_data_default();
+    d.cmd = LNV_MEDIA_CMD_PAUSE;
+    lnv_win32_media_controls_push_for_test_(c->mc, &d);
+    return 0u;
+}
+
+static DWORD WINAPI mc_wake_watchdog_thread_(LPVOID arg)
+{
+    HANDLE done = (HANDLE)arg;
+    if (WaitForSingleObject(done, 2000u) == WAIT_TIMEOUT) {
+        fprintf(stderr, "DEADLOCK: media controls wake timed out after 2000ms\n");
+        fflush(stderr);
+        ExitProcess(99u);
+    }
+    return 0u;
+}
+
+static void mc_wake_live_cb_(void *user, LnvPlatform *p, uint32_t window_id)
+{
+    McLiveDrainCtx_ *dc = (McLiveDrainCtx_ *)user;
+    LnvEvent ev;
+    LNV_UNUSED(window_id);
+    while (lnv_platform_poll_event(p, &ev)) {
+        if (ev.type == LNV_EVENT_MEDIA_CONTROL && ev.u.media_control.cmd == LNV_MEDIA_CMD_PAUSE) {
+            dc->saw_media = true;
+        }
+    }
+}
+
+static void test_media_controls_wake_no_deadlock(void)
+{
+    /* (a) Callback paused right before wake while UI thread destroys mc and platform. */
+    {
+        SdlFx f;
+        LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+        LnvPlatformWindow *w = NULL;
+        LnvMediaControlsDesc md = lnv_media_controls_desc_default();
+        LnvMediaControls *mc = NULL;
+        McWakeTestCtx_ wc;
+        HANDLE th, wd_th;
+        bool skipped = false;
+        if (!sfx_init(&f, &skipped)) return;
+        wd.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+        wd.width = 160;
+        wd.height = 120;
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+        md.app_id = "com.lunivect.waketest.destroy";
+        LNV_REQUIRE(lnv_media_controls_create(f.p, w, &md, &mc) == LNV_OK);
+        LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PLAYING, LNV_MEDIA_CAP_PAUSE));
+        memset(&wc, 0, sizeof(wc));
+        wc.entered_evt = CreateEventW(NULL, TRUE, FALSE, NULL);
+        wc.done_evt = CreateEventW(NULL, TRUE, FALSE, NULL);
+        wc.sleep_ms = 80u;
+        wc.mc = mc;
+        LNV_REQUIRE(wc.entered_evt != NULL && wc.done_evt != NULL);
+        lnv_win32_media_controls_set_wake_hook_for_test_(mc_wake_hook_fn_, &wc);
+        wd_th = CreateThread(NULL, 0u, mc_wake_watchdog_thread_, wc.done_evt, 0u, NULL);
+        th = CreateThread(NULL, 0u, mc_wake_push_thread_, &wc, 0u, NULL);
+        LNV_REQUIRE(wd_th != NULL && th != NULL);
+        LNV_CHECK_EQ_U64(WaitForSingleObject(wc.entered_evt, 1000u), WAIT_OBJECT_0);
+        lnv_media_controls_destroy(mc);
+        lnv_platform_window_destroy(w);
+        sfx_destroy(&f);
+        LNV_CHECK_EQ_U64(WaitForSingleObject(th, 1500u), WAIT_OBJECT_0);
+        SetEvent(wc.done_evt);
+        WaitForSingleObject(wd_th, 1000u);
+        lnv_win32_media_controls_set_wake_hook_for_test_(NULL, NULL);
+        CloseHandle(th);
+        CloseHandle(wd_th);
+        CloseHandle(wc.entered_evt);
+        CloseHandle(wc.done_evt);
+    }
+
+    /* (b) Callback paused right before wake while UI thread handles SDL live-resize callback and polls. */
+    {
+        SdlFx f;
+        LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+        LnvPlatformWindow *w = NULL;
+        LnvMediaControlsDesc md = lnv_media_controls_desc_default();
+        LnvMediaControls *mc = NULL;
+        McWakeTestCtx_ wc;
+        McLiveDrainCtx_ dc;
+        SDL_Event se;
+        HANDLE th, wd_th;
+        bool skipped = false;
+        if (!sfx_init(&f, &skipped)) return;
+        wd.flags = LNV_PLATFORM_WINDOW_HIDDEN | LNV_PLATFORM_WINDOW_RESIZABLE;
+        wd.width = 160;
+        wd.height = 120;
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+        md.app_id = "com.lunivect.waketest.liveresize";
+        LNV_REQUIRE(lnv_media_controls_create(f.p, w, &md, &mc) == LNV_OK);
+        LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PLAYING, LNV_MEDIA_CAP_PAUSE));
+        memset(&dc, 0, sizeof(dc));
+        dc.p = f.p;
+        LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f.p, mc_wake_live_cb_, &dc));
+        memset(&wc, 0, sizeof(wc));
+        wc.entered_evt = CreateEventW(NULL, TRUE, FALSE, NULL);
+        wc.done_evt = CreateEventW(NULL, TRUE, FALSE, NULL);
+        wc.sleep_ms = 80u;
+        wc.mc = mc;
+        LNV_REQUIRE(wc.entered_evt != NULL && wc.done_evt != NULL);
+        lnv_win32_media_controls_set_wake_hook_for_test_(mc_wake_hook_fn_, &wc);
+        wd_th = CreateThread(NULL, 0u, mc_wake_watchdog_thread_, wc.done_evt, 0u, NULL);
+        th = CreateThread(NULL, 0u, mc_wake_push_thread_, &wc, 0u, NULL);
+        LNV_REQUIRE(wd_th != NULL && th != NULL);
+        LNV_CHECK_EQ_U64(WaitForSingleObject(wc.entered_evt, 1000u), WAIT_OBJECT_0);
+        memset(&se, 0, sizeof(se));
+        se.type = SDL_EVENT_WINDOW_EXPOSED;
+        se.window.windowID = only_sdl_window();
+        se.window.data1 = 1;
+        LNV_CHECK(SDL_PushEvent(&se));
+        LNV_CHECK_EQ_U64(WaitForSingleObject(th, 1500u), WAIT_OBJECT_0);
+        SetEvent(wc.done_evt);
+        WaitForSingleObject(wd_th, 1000u);
+        lnv_win32_media_controls_set_wake_hook_for_test_(NULL, NULL);
+        CloseHandle(th);
+        CloseHandle(wd_th);
+        CloseHandle(wc.entered_evt);
+        CloseHandle(wc.done_evt);
+        LNV_CHECK(dc.saw_media);
+        LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f.p, NULL, NULL));
+        lnv_media_controls_destroy(mc);
+        lnv_platform_window_destroy(w);
+        sfx_destroy(&f);
+    }
+}
+#endif
+
+static void test_media_controls_sdl3(void)
+{
+    SdlFx f;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvPlatformWindow *w = NULL;
+    LnvMediaControlsDesc md = lnv_media_controls_desc_default();
+    LnvMediaControls *mc = NULL;
+    LnvMediaMetadata meta;
+    LnvMediaTimeline tl;
+    bool skipped = false;
+    uint8_t px4[16] = {
+        255u, 0u, 0u, 255u, 0u, 255u, 0u, 255u,
+        0u, 0u, 255u, 255u, 255u, 255u, 0u, 255u
+    };
+
+    if (!sfx_init(&f, &skipped)) return;
+    LNV_UNUSED(wd);
+    LNV_UNUSED(w);
+    LNV_UNUSED(meta);
+    LNV_UNUSED(tl);
+    LNV_UNUSED(px4);
+    md.app_id = "com.lunivect.conformance";
+    md.display_name = "Lunivect Media Test";
+
+#if defined(_WIN32)
+    /* Windows desktop SMTC requires a non-NULL window (RFC-0031 §2.2). */
+    LNV_CHECK_EQ_INT(lnv_media_controls_create(f.p, NULL, &md, &mc), LNV_ERR_PRECONDITION);
+    wd.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+    wd.width = 160;
+    wd.height = 120;
+    LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_media_controls_create(f.p, w, &md, &mc));
+    LNV_REQUIRE(mc != NULL);
+    /* Second registration on the same platform returns LNV_ERR_BUSY. */
+    {
+        LnvMediaControls *mc_dup = NULL;
+        LNV_CHECK_EQ_INT(lnv_media_controls_create(f.p, w, &md, &mc_dup), LNV_ERR_BUSY);
+        LNV_CHECK(mc_dup == NULL);
+    }
+    /* First publish ONLY PLAY|PAUSE -> the 4 SMTC2 controls must read back disabled. */
+    LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PLAYING,
+                                              LNV_MEDIA_CAP_PLAY | LNV_MEDIA_CAP_PAUSE));
+    meta = lnv_media_metadata_default();
+    meta.title = "WinRT SMTC Track";
+    meta.artist = "Lunivect";
+    meta.album = "Conformance";
+    meta.track_id = "win-trk-1";
+    meta.duration_ns = 180000000000ll;
+    meta.artwork_rgba = px4;
+    meta.artwork_width = 2u;
+    meta.artwork_height = 2u;
+    LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
+
+    /* Dynamic readback & inbound event check via GlobalSystemMediaTransportControlsSessionManager. */
+    {
+        static const GUID iid_mgr_stat = {0x2050c4eeu, 0x11a0u, 0x57deu, {0xaeu, 0xd7u, 0xc9u, 0x7cu, 0x70u, 0x33u, 0x82u, 0x45u}};
+        static const WCHAR k_mgr[] = L"Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager";
+        LnvTestCbApi_ cb;
+        LnvTestSessMgrStatics_ *stat = NULL;
+        LnvTestAsyncOp_ *op = NULL;
+        LnvTestSessMgr_ *mgr = NULL;
+        LnvTestHStrHdr_ hdr;
+        LnvTestHStr_ hs = NULL;
+        if (win_test_cb_load_(&cb) &&
+            SUCCEEDED(cb.str_ref(k_mgr, (UINT32)(sizeof(k_mgr) / sizeof(WCHAR) - 1u), &hdr, &hs)) &&
+            SUCCEEDED(cb.get_factory(hs, &iid_mgr_stat, (void **)&stat)) && stat != NULL &&
+            SUCCEEDED(stat->lpVtbl->RequestAsync(stat, &op)) && win_test_wait_op_(op) &&
+            SUCCEEDED(op->lpVtbl->GetResults(op, (void **)&mgr)) && mgr != NULL) {
+            LnvTestSess_ *sess = NULL;
+            int tries;
+            for (tries = 0; tries < 50 && sess == NULL; ++tries) {
+                sess = win_test_find_own_session_(&cb, mgr);
+                if (sess == NULL) Sleep(20);
+            }
+            if (sess != NULL) {
+                LnvTestPbInfo_ *pbi = NULL;
+                LnvTestPbControls_ *ctrl = NULL;
+                LnvTestSessTl_ *stl = NULL;
+                LnvTestAsyncOp_ *mop = NULL;
+                LnvTestSessMedia_ *mp = NULL;
+                unsigned char b_pos = 1u, b_rate = 1u, b_shuf = 1u, b_rep = 1u;
+                LnvEvent ev;
+                bool found = false;
+
+                /* 1. Metadata-only duration_ns propagates to SMTC EndTime. */
+                if (SUCCEEDED(sess->lpVtbl->GetTimelineProperties(sess, &stl)) && stl != NULL) {
+                    LnvTestTS_ end_ts = {0};
+                    if (SUCCEEDED(stl->lpVtbl->get_EndTime(stl, &end_ts))) {
+                        LNV_CHECK_EQ_U64((uint64_t)(end_ts.duration / 10000000ll), 180u);
+                    }
+                    stl->lpVtbl->base.Release(stl);
+                    stl = NULL;
+                }
+                /* 2. Title, Artist, Album, Thumbnail readback (poll briefly: broker delivers properties async). */
+                {
+                    bool got_title = false, got_artist = false, got_album = false, got_thumb = false;
+                    HRESULT thumb_hr = E_FAIL;
+                    int mtries;
+                    for (mtries = 0; mtries < 50; ++mtries) {
+                        got_title = got_artist = got_album = got_thumb = false;
+                        if (SUCCEEDED(sess->lpVtbl->TryGetMediaPropertiesAsync(sess, &mop)) && win_test_wait_op_(mop) &&
+                            SUCCEEDED(mop->lpVtbl->GetResults(mop, (void **)&mp)) && mp != NULL) {
+                            LnvTestHStr_ s_val = NULL;
+                            void *thumb = NULL;
+                            if (SUCCEEDED(mp->lpVtbl->get_Title(mp, &s_val)) && s_val != NULL) {
+                                UINT32 ln = 0u;
+                                got_title = (wcscmp(cb.str_raw(s_val, &ln), L"WinRT SMTC Track") == 0);
+                                (void)cb.str_del(s_val);
+                            }
+                            if (SUCCEEDED(mp->lpVtbl->get_Artist(mp, &s_val)) && s_val != NULL) {
+                                UINT32 ln = 0u;
+                                got_artist = (wcscmp(cb.str_raw(s_val, &ln), L"Lunivect") == 0);
+                                (void)cb.str_del(s_val);
+                            }
+                            if (SUCCEEDED(mp->lpVtbl->get_AlbumTitle(mp, &s_val)) && s_val != NULL) {
+                                UINT32 ln = 0u;
+                                got_album = (wcscmp(cb.str_raw(s_val, &ln), L"Conformance") == 0);
+                                (void)cb.str_del(s_val);
+                            }
+                            thumb_hr = mp->lpVtbl->get_Thumbnail(mp, &thumb);
+                            if (SUCCEEDED(thumb_hr) && thumb != NULL) {
+                                got_thumb = true;
+                                ((LnvTestIInsp_ *)thumb)->lpVtbl->Release(thumb);
+                            }
+                            mp->lpVtbl->base.Release(mp);
+                        }
+                        if (mop != NULL) { mop->lpVtbl->base.Release(mop); mop = NULL; }
+                        if (got_title && got_artist && got_album && got_thumb) break;
+                        Sleep(20);
+                    }
+                    LNV_CHECK(got_title);
+                    LNV_CHECK(got_artist);
+                    LNV_CHECK(got_album);
+                    if (!got_thumb) {
+                        fprintf(stderr, "conformance.platform.media_controls: Win32 get_Thumbnail hr=0x%08lx got_title=%d\n",
+                                (unsigned long)thumb_hr, (int)got_title);
+                    }
+                    LNV_CHECK(got_thumb);
+                }
+
+                /* 3. Unset caps disable SMTC2 handlers (PR #398 item 4). */
+                if (SUCCEEDED(sess->lpVtbl->GetPlaybackInfo(sess, &pbi)) && pbi != NULL) {
+                    if (SUCCEEDED(pbi->lpVtbl->get_Controls(pbi, &ctrl)) && ctrl != NULL) {
+                        (void)ctrl->lpVtbl->get_IsPlaybackPositionEnabled(ctrl, &b_pos);
+                        (void)ctrl->lpVtbl->get_IsPlaybackRateEnabled(ctrl, &b_rate);
+                        (void)ctrl->lpVtbl->get_IsShuffleEnabled(ctrl, &b_shuf);
+                        (void)ctrl->lpVtbl->get_IsRepeatEnabled(ctrl, &b_rep);
+                        LNV_CHECK(b_pos == 0u && b_rate == 0u && b_shuf == 0u && b_rep == 0u);
+                        ctrl->lpVtbl->base.Release(ctrl);
+                        ctrl = NULL;
+                    }
+                    pbi->lpVtbl->base.Release(pbi);
+                    pbi = NULL;
+                }
+
+                /* 4. Enabling full caps turns all 4 handlers on and delivers Pause + SeekTo. */
+                LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PLAYING,
+                                                          LNV_MEDIA_CAP_PLAY | LNV_MEDIA_CAP_PAUSE |
+                                                          LNV_MEDIA_CAP_NEXT | LNV_MEDIA_CAP_PREVIOUS |
+                                                          LNV_MEDIA_CAP_SEEK | LNV_MEDIA_CAP_SET_RATE |
+                                                          LNV_MEDIA_CAP_SET_SHUFFLE | LNV_MEDIA_CAP_SET_REPEAT));
+                LNV_CHECK_OK(lnv_media_controls_set_shuffle_repeat(mc, true, LNV_MEDIA_REPEAT_TRACK));
+                tl = lnv_media_timeline_default();
+                tl.position_ns = 30000000000ll;
+                tl.duration_ns = 180000000000ll;
+                tl.playback_rate = 1.0;
+                tl.sampled_mono_ns = lnv_time_now_ns() - 10000000000ll; /* 10s ago -> extrapolated >= 39s */
+                LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
+                Sleep(100);
+                if (SUCCEEDED(sess->lpVtbl->GetTimelineProperties(sess, &stl)) && stl != NULL) {
+                    LnvTestTS_ p_ts = {0};
+                    if (SUCCEEDED(stl->lpVtbl->get_Position(stl, &p_ts))) {
+                        LNV_CHECK(p_ts.duration >= 390000000ll);
+                    }
+                    stl->lpVtbl->base.Release(stl);
+                    stl = NULL;
+                }
+                if (SUCCEEDED(sess->lpVtbl->GetPlaybackInfo(sess, &pbi)) && pbi != NULL) {
+                    if (SUCCEEDED(pbi->lpVtbl->get_Controls(pbi, &ctrl)) && ctrl != NULL) {
+                        (void)ctrl->lpVtbl->get_IsPlaybackPositionEnabled(ctrl, &b_pos);
+                        (void)ctrl->lpVtbl->get_IsPlaybackRateEnabled(ctrl, &b_rate);
+                        (void)ctrl->lpVtbl->get_IsShuffleEnabled(ctrl, &b_shuf);
+                        (void)ctrl->lpVtbl->get_IsRepeatEnabled(ctrl, &b_rep);
+                        LNV_CHECK(b_pos != 0u && b_rate != 0u && b_shuf != 0u && b_rep != 0u);
+                        ctrl->lpVtbl->base.Release(ctrl);
+                    }
+                    pbi->lpVtbl->base.Release(pbi);
+                }
+                /* Inbound Pause & SetPosition. */
+                if (SUCCEEDED(sess->lpVtbl->TryPauseAsync(sess, &mop)) && mop != NULL) {
+                    (void)win_test_wait_op_(mop);
+                    mop->lpVtbl->base.Release(mop);
+                    mop = NULL;
+                }
+                win_test_pump_media_cmd_(f.p, LNV_MEDIA_CMD_PAUSE, &ev, &found);
+                LNV_CHECK(found);
+                if (SUCCEEDED(sess->lpVtbl->TryChangePlaybackPositionAsync(sess, 420000000ll, &mop)) && mop != NULL) {
+                    (void)win_test_wait_op_(mop);
+                    mop->lpVtbl->base.Release(mop);
+                    mop = NULL;
+                }
+                win_test_pump_media_cmd_(f.p, LNV_MEDIA_CMD_SEEK_TO, &ev, &found);
+                LNV_CHECK(found);
+                if (found) LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.position_ns, 42000000000ull);
+                sess->lpVtbl->base.Release(sess);
+            } else {
+                printf("  [INFO] WinRT SMTC session list did not expose own test session (headless session?)\n");
+            }
+            mgr->lpVtbl->base.Release(mgr);
+        }
+        if (op != NULL) op->lpVtbl->base.Release(op);
+        if (stat != NULL) stat->lpVtbl->base.Release(stat);
+    }
+
+    /* Destroying bound window detaches SMTC and returns PRECONDITION on updates (OQ-2). */
+    lnv_platform_window_destroy(w);
+    w = NULL;
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PAUSED, 0u), LNV_ERR_PRECONDITION);
+    lnv_media_controls_destroy(mc);
+    mc = NULL;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    {
+        const char *bus_addr = getenv("DBUS_SESSION_BUS_ADDRESS");
+        const char *req_env = getenv("LNV_TEST_REQUIRE_DBUS");
+        bool req_dbus = (req_env != NULL && strcmp(req_env, "1") == 0);
+        if (bus_addr == NULL || bus_addr[0] == '\0') {
+            LNV_CHECK_EQ_INT(lnv_media_controls_create(f.p, NULL, &md, &mc), LNV_ERR_UNSUPPORTED);
+            LNV_REQUIRE(!req_dbus);
+            printf("[SKIP] conformance.platform.media_controls: DBUS_SESSION_BUS_ADDRESS unset (verified UNSUPPORTED)\n");
+        } else {
+            char bus_name[280];
+            char dest_arg[300];
+            char obj_arg[160];
+            char out[8192];
+            LnvResult rc;
+            /* Test digit-leading segment sanitization (PR #398 item 3d). */
+            md.app_id = "com.3dmusic.player";
+            rc = lnv_media_controls_create(f.p, NULL, &md, &mc);
+            if (rc == LNV_ERR_UNSUPPORTED) {
+                LNV_REQUIRE(!req_dbus);
+                printf("[SKIP] conformance.platform.media_controls: libdbus/session bus unavailable\n");
+            } else {
+                LnvMediaControls *mc_dup = NULL;
+                uint64_t tid_mc, tid_sp;
+                bool found = false;
+                LnvEvent ev;
+                int tries;
+                memset(&ev, 0, sizeof(ev));
+                LNV_REQUIRE(rc == LNV_OK);
+                /* Second live instance on the same platform returns LNV_ERR_BUSY. */
+                LNV_CHECK_EQ_INT(lnv_media_controls_create(f.p, NULL, &md, &mc_dup), LNV_ERR_BUSY);
+                LNV_CHECK(mc_dup == NULL);
+                LNV_REQUIRE(lnv_linux_media_controls_bus_name_for_test_(mc, bus_name, sizeof(bus_name)));
+                /* Initially allow PLAY|PAUSE|SEEK|NEXT|SET_RATE|SET_SHUFFLE|SET_REPEAT. */
+                LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PLAYING,
+                                                          LNV_MEDIA_CAP_PLAY | LNV_MEDIA_CAP_PAUSE |
+                                                          LNV_MEDIA_CAP_SEEK | LNV_MEDIA_CAP_NEXT |
+                                                          LNV_MEDIA_CAP_SET_RATE | LNV_MEDIA_CAP_SET_SHUFFLE |
+                                                          LNV_MEDIA_CAP_SET_REPEAT));
+                LNV_CHECK_OK(lnv_media_controls_set_shuffle_repeat(mc, true, LNV_MEDIA_REPEAT_TRACK));
+                /* First metadata without track_id must NOT use TrackList/NoTrack. */
+                meta = lnv_media_metadata_default();
+                meta.title = "AutoPath Track";
+                LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
+                if (has_exe_in_path_("dbus-send")) {
+                    bool got_auto = false;
+                    const char *argv_auto[9];
+                    (void)snprintf(dest_arg, sizeof(dest_arg), "--dest=%s", bus_name);
+                    argv_auto[0] = "dbus-send";
+                    argv_auto[1] = "--session";
+                    argv_auto[2] = "--print-reply";
+                    argv_auto[3] = dest_arg;
+                    argv_auto[4] = "/org/mpris/MediaPlayer2";
+                    argv_auto[5] = "org.freedesktop.DBus.Properties.Get";
+                    argv_auto[6] = "string:org.mpris.MediaPlayer2.Player";
+                    argv_auto[7] = "string:Metadata";
+                    argv_auto[8] = NULL;
+                    for (tries = 0; tries < 50; ++tries) {
+                        if (run_argv_capture_(argv_auto, out, sizeof(out)) &&
+                            strstr(out, "/org/lunivect/MediaPlayer2/Track/auto_") != NULL) {
+                            got_auto = true;
+                            break;
+                        }
+                        lnv_sleep_ns(20 * LNV_NS_PER_MS);
+                    }
+                    LNV_CHECK(got_auto);
+                    LNV_CHECK(strstr(out, "NoTrack") == NULL);
+                }
+
+                meta = lnv_media_metadata_default();
+                meta.title = "MPRIS Test Track";
+                meta.artist = "Lunivect";
+                meta.album = "RFC-0031";
+                meta.track_id = "lnx-trk-1";
+                meta.duration_ns = 90000000000ll;
+                meta.artwork_rgba = px4;
+                meta.artwork_width = 2u;
+                meta.artwork_height = 2u;
+                LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
+                tl = lnv_media_timeline_default();
+                tl.position_ns = 12000000000ll;
+                tl.duration_ns = 90000000000ll;
+                tl.playback_rate = 1.0;
+                tl.sampled_mono_ns = lnv_time_now_ns();
+                LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
+
+                /* Shared D-Bus worker thread check when system_prefs is also active. */
+                tid_mc = lnv_linux_media_controls_dbus_tid_for_test_(f.p);
+                for (tries = 0; tries < 50 && tid_mc == 0ull; ++tries) {
+                    lnv_sleep_ns(10 * LNV_NS_PER_MS);
+                    tid_mc = lnv_linux_media_controls_dbus_tid_for_test_(f.p);
+                }
+                LNV_CHECK(tid_mc != 0ull);
+                if (lnv_linux_sdl_sys_prefs_state_for_test_(f.p) != NULL) {
+                    tid_sp = lnv_linux_system_prefs_dbus_tid_for_test_(lnv_linux_sdl_sys_prefs_state_for_test_(f.p));
+                    LNV_CHECK_EQ_U64(tid_sp, tid_mc);
+                }
+
+                if (has_exe_in_path_("dbus-send")) {
+                    char art_path[256] = "";
+                    char art_dir[256] = "";
+                    char track_path[128] = "";
+                    bool got_props = false;
+                    const char *argv_getall[8];
+                    (void)snprintf(dest_arg, sizeof(dest_arg), "--dest=%s", bus_name);
+                    argv_getall[0] = "dbus-send";
+                    argv_getall[1] = "--session";
+                    argv_getall[2] = "--print-reply";
+                    argv_getall[3] = dest_arg;
+                    argv_getall[4] = "/org/mpris/MediaPlayer2";
+                    argv_getall[5] = "org.freedesktop.DBus.Properties.GetAll";
+                    argv_getall[6] = "string:org.mpris.MediaPlayer2.Player";
+                    argv_getall[7] = NULL;
+                    for (tries = 0; tries < 50; ++tries) {
+                        if (run_argv_capture_(argv_getall, out, sizeof(out)) &&
+                            strstr(out, "MPRIS Test Track") != NULL &&
+                            strstr(out, "Playing") != NULL) {
+                            got_props = true;
+                            break;
+                        }
+                        lnv_sleep_ns(20 * LNV_NS_PER_MS);
+                    }
+                    LNV_CHECK(got_props);
+                    LNV_CHECK(strstr(out, "boolean true") != NULL); /* Shuffle = true */
+                    LNV_CHECK(strstr(out, "\"Track\"") != NULL);      /* LoopStatus = Track */
+                    LNV_CHECK(strstr(out, "file:///tmp/lnv-mpris-") != NULL);
+                    {
+                        const char *tp = strstr(out, "/org/lunivect/MediaPlayer2/Track/");
+                        if (tp != NULL) {
+                            size_t len = 0u;
+                            while (tp[len] != '\0' && tp[len] != '"' && len + 1u < sizeof(track_path)) {
+                                track_path[len] = tp[len];
+                                ++len;
+                            }
+                            track_path[len] = '\0';
+                        }
+                        LNV_CHECK(track_path[0] != '\0');
+                    }
+                    {
+                        const char *u = strstr(out, "file:///tmp/lnv-mpris-");
+                        if (u != NULL) {
+                            const char *s = u + 7;
+                            size_t len = 0u;
+                            while (s[len] != '\0' && s[len] != '"' && len + 1u < sizeof(art_path)) {
+                                art_path[len] = s[len];
+                                ++len;
+                            }
+                            art_path[len] = '\0';
+                            {
+                                char *sl = strrchr(art_path, '/');
+                                if (sl != NULL) {
+                                    size_t dl = (size_t)(sl - art_path);
+                                    memcpy(art_dir, art_path, dl);
+                                    art_dir[dl] = '\0';
+                                }
+                            }
+                            LNV_CHECK(access(art_path, F_OK) == 0);
+                        }
+                    }
+
+                    /* Protocol checks: Peer.Ping replies; OpenUri/unknown path/Volume/CanPlay/Rate 1e300 fail cleanly. */
+                    {
+                        const char *a_ping[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Peer.Ping", NULL};
+                        const char *a_badpath[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/wrong/path", "org.freedesktop.DBus.Peer.Ping", NULL};
+                        const char *a_openuri[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.OpenUri", "string:https://example.com", NULL};
+                        const char *a_vol[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:Volume", "variant:double:0.5", NULL};
+                        const char *a_canplay[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:CanPlay", "variant:boolean:false", NULL};
+                        const char *a_rate_big[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:Rate", "variant:double:1e300", NULL};
+                        const char *a_setpos_badtrk[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", "objpath:/wrong/track", "int64:15000000", NULL};
+                        const char *a_setpos_oob[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", obj_arg, "int64:999000000", NULL};
+                        const char *a_setpos_ok[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", obj_arg, "int64:25000000", NULL};
+                        const char *a_pause[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Pause", NULL};
+                        const char *a_play[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Play", NULL};
+                        const char *a_seek[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Seek", "int64:5000000", NULL};
+                        const char *a_shuf[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:Shuffle", "variant:boolean:false", NULL};
+                        const char *a_loop[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:LoopStatus", "variant:string:Playlist", NULL};
+                        const char *a_rate_dis[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:Rate", "variant:double:1.0", NULL};
+                        const char *a_next[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Next", NULL};
+                        (void)snprintf(obj_arg, sizeof(obj_arg), "objpath:%s", track_path);
+                        LNV_CHECK(run_argv_capture_(a_ping, NULL, 0u));
+                        LNV_CHECK(!run_argv_capture_(a_badpath, out, sizeof(out)));
+                        LNV_CHECK(!run_argv_capture_(a_openuri, out, sizeof(out)));
+                        LNV_CHECK(!run_argv_capture_(a_vol, out, sizeof(out)));
+                        LNV_CHECK(!run_argv_capture_(a_canplay, out, sizeof(out)));
+                        LNV_CHECK(!run_argv_capture_(a_rate_big, out, sizeof(out)));
+
+                        /* SetPosition: wrong track & out-of-range ignored; matching track in-range delivered. */
+                        LNV_CHECK(run_argv_capture_(a_setpos_badtrk, NULL, 0u));
+                        LNV_CHECK(run_argv_capture_(a_setpos_oob, NULL, 0u));
+                        LNV_CHECK(run_argv_capture_(a_setpos_ok, NULL, 0u));
+                        pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SEEK_TO, &ev, &found);
+                        LNV_CHECK(found);
+                        if (found) LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.position_ns, 25000000000ull);
+
+                        /* Inbound D-Bus calls: Pause, Play, Seek, Set(Shuffle), Set(LoopStatus). */
+                        LNV_CHECK(run_argv_capture_(a_pause, NULL, 0u));
+                        pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_PAUSE, &ev, &found);
+                        LNV_CHECK(found);
+
+                        LNV_CHECK(run_argv_capture_(a_play, NULL, 0u));
+                        pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_PLAY, &ev, &found);
+                        LNV_CHECK(found);
+
+                        LNV_CHECK(run_argv_capture_(a_seek, NULL, 0u));
+                        pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SEEK_REL, &ev, &found);
+                        LNV_CHECK(found);
+                        if (found) LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.delta_ns, 5000000000ull);
+
+                        LNV_CHECK(run_argv_capture_(a_shuf, NULL, 0u));
+                        pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SET_SHUFFLE, &ev, &found);
+                        LNV_CHECK(found);
+                        if (found) LNV_CHECK(!ev.u.media_control.shuffle);
+
+                        LNV_CHECK(run_argv_capture_(a_loop, NULL, 0u));
+                        pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SET_REPEAT, &ev, &found);
+                        LNV_CHECK(found);
+                        if (found) LNV_CHECK_EQ_U64(ev.u.media_control.repeat, LNV_MEDIA_REPEAT_ALL);
+
+                        /* Clearing SET_RATE / NEXT makes Rate read-only and drops disabled inbound commands. */
+                        LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PAUSED, LNV_MEDIA_CAP_PLAY));
+                        lnv_sleep_ns(80 * LNV_NS_PER_MS);
+                        LNV_CHECK(!run_argv_capture_(a_rate_dis, out, sizeof(out)));
+                        LNV_CHECK(run_argv_capture_(a_next, NULL, 0u));
+                        lnv_sleep_ns(50 * LNV_NS_PER_MS);
+                        while (lnv_platform_poll_event(f.p, &ev)) {
+                            LNV_CHECK(!(ev.type == LNV_EVENT_MEDIA_CONTROL && ev.u.media_control.cmd == LNV_MEDIA_CMD_NEXT));
+                        }
+                    }
+
+                    /* Clearing metadata + destroying mc cleans up temp artwork file and 0700 dir. */
+                    lnv_media_controls_destroy(mc);
+                    mc = NULL;
+                    if (art_path[0] != '\0') {
+                        bool gone = false;
+                        for (tries = 0; tries < 50; ++tries) {
+                            if (access(art_path, F_OK) != 0 &&
+                                (art_dir[0] == '\0' || access(art_dir, F_OK) != 0)) {
+                                gone = true;
+                                break;
+                            }
+                            lnv_sleep_ns(10 * LNV_NS_PER_MS);
+                        }
+                        LNV_CHECK(gone);
+                    }
+                } else {
+                    LNV_REQUIRE(!req_dbus);
+                    lnv_media_controls_destroy(mc);
+                    mc = NULL;
+                }
+            }
+        }
+    }
+#else
+    LNV_CHECK_EQ_INT(lnv_media_controls_create(f.p, NULL, &md, &mc), LNV_ERR_UNSUPPORTED);
+#endif
+    lnv_media_controls_destroy(mc);
+    sfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -5565,6 +6499,10 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.keep_awake_and_raise_sdl3", test_keep_awake_and_raise_sdl3},
     {"conformance.platform.screensaver_allowed_by_default", test_screensaver_allowed_by_default},
     {"conformance.platform.overlay_window_sdl3", test_overlay_window_sdl3},
+    {"conformance.platform.media_controls", test_media_controls_sdl3},
+#if defined(_WIN32)
+    {"conformance.platform.media_controls_wake_no_deadlock", test_media_controls_wake_no_deadlock},
+#endif
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif
