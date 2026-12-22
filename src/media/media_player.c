@@ -121,6 +121,7 @@ struct LnvMediaPlayer {
     bool                  user_muted;
     bool                  audio_muted_for_rate;
     bool                  first_frame_emitted;
+    bool                  needs_reopen;      /* stopped, and the source cannot go back to its start */
     bool                  video_eof;         /* the last frame is decoded, or there is no video */
     int64_t               video_end_ns;      /* end of the last frame decoded */
     MpAudioPhase_         audio_phase;
@@ -1408,6 +1409,7 @@ void lnv_media_player_close(LnvMediaPlayer *player)
     player->seek_pending = false;
     player->seek_announce = false;
     player->first_frame_emitted = false;
+    player->needs_reopen = false;
     player->video_eof = false;
     player->video_end_ns = 0;
     player->keyframe_fallback = false;
@@ -1526,6 +1528,10 @@ LnvResult lnv_media_player_play(LnvMediaPlayer *player)
         lnv_mutex_unlock(&player->mtx);
         return LNV_ERR_PRECONDITION;
     }
+    if (player->needs_reopen || (player->state == LNV_MEDIA_PLAYER_ENDED && !mp_seekable_(player))) {
+        lnv_mutex_unlock(&player->mtx);
+        return LNV_ERR_UNSUPPORTED;
+    }
     if (player->state != LNV_MEDIA_PLAYER_PLAYING) {
         if (player->state == LNV_MEDIA_PLAYER_ENDED) {
             mp_post_seek_locked_(player, 0, LNV_MEDIA_SEEK_FAST, false);
@@ -1571,7 +1577,17 @@ LnvResult lnv_media_player_stop(LnvMediaPlayer *player)
         lnv_mutex_unlock(&player->mtx);
         return LNV_ERR_PRECONDITION;
     }
-    mp_post_seek_locked_(player, 0, LNV_MEDIA_SEEK_FAST, false);
+    if (mp_seekable_(player)) {
+        mp_post_seek_locked_(player, 0, LNV_MEDIA_SEEK_FAST, false);
+    } else if (player->state != LNV_MEDIA_PLAYER_READY) { /* READY: nothing has been played yet */
+        player->needs_reopen = true;
+        player->seek_pending = false;
+        player->audio_phase = MP_AUDIO_DONE; /* the worker has nothing more to do */
+        player->video_eof = true;
+        mp_video_q_clear_locked_(player);
+        mp_set_anchor_locked_(player, 0);
+        player->generation++;
+    }
     mp_set_state_locked_(player, LNV_MEDIA_PLAYER_READY, 0);
     lnv_mutex_unlock(&player->mtx);
     mp_audio_service_owner_(player);

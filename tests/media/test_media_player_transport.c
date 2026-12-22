@@ -742,6 +742,39 @@ static void test_seek_completed_only_for_seeks(void)
     tp_close_(&g);
 }
 
+/* A stream that cannot rewind: stop() stops, and play() says that it has to be opened again. */
+static void test_stop_of_an_unseekable_stream(void)
+{
+    static TpRig_ g;
+    TpDesc_ d = {0};
+    d.frames = 24000u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    d.unseekable = true;
+    LNV_REQUIRE(tp_open_(&g, &d));
+    LNV_CHECK_OK(lnv_media_player_stop(g.player)); /* nothing played yet: still at the start */
+    LNV_CHECK_OK(lnv_media_player_play(g.player));
+    tp_run_(&g, 200);
+    LNV_CHECK(g.peak > 0.0f);
+    LNV_CHECK_OK(lnv_media_player_stop(g.player));
+    g.peak = 0.0f;
+    tp_run_(&g, 100);
+    LNV_CHECK(g.peak == 0.0f);
+    LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+    LNV_CHECK_EQ_INT(tp_pos_(&g).state, LNV_MEDIA_PLAYER_READY);
+    LNV_CHECK_EQ_INT(tp_pos_(&g).content_ns, 0);
+    LNV_CHECK_EQ_INT(lnv_media_player_play(g.player), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(tp_pos_(&g).state, LNV_MEDIA_PLAYER_READY);
+    tp_close_(&g);
+
+    LNV_REQUIRE(tp_open_(&g, &d));
+    LNV_CHECK_OK(lnv_media_player_play(g.player));
+    tp_run_(&g, 800);
+    LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+    LNV_CHECK_EQ_INT(lnv_media_player_play(g.player), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(tp_pos_(&g).state, LNV_MEDIA_PLAYER_ENDED);
+    tp_close_(&g);
+}
+
 /* The slider must not jump back between seek() and the moment the worker carries it out. */
 static void test_position_right_after_seek(void)
 {
@@ -838,6 +871,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.ended_at_silent_rate", test_ended_at_silent_rate},
     {"media.player.second_play_changes_nothing", test_second_play_changes_nothing},
     {"media.player.seek_completed_only_for_seeks", test_seek_completed_only_for_seeks},
+    {"media.player.stop_of_an_unseekable_stream", test_stop_of_an_unseekable_stream},
     {"media.player.position_right_after_seek", test_position_right_after_seek},
 #endif
     {"media.player.video_loop_shows_every_frame", test_video_loop_shows_every_frame},
