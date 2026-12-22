@@ -1,6 +1,7 @@
 # AGENTS.md — 给参与开发 Lunivect 的 AI（及人类）的强制规范
 
-> 适用于：Neon（Gemini 模型，主要开发）、GPT/Codex（协同开发与审查）、Claude（首席架构师，Core 地基实现）及任何新加入的 AI。
+> 适用于：Claude（首席架构师，2026-12-23 起唯一的开发者）、负责人请来的审查者（其他 AI 或人），及任何新加入的 AI。
+> Neon（Gemini 模型）的开发到 2026-12-23 结束，它留下的分支由 Claude 接手（`docs/decisions/2026-12-23-claude-solo-development.md`）。
 > 本文件是**开发 Lunivect 本身**的规范。使用 Lunivect 开发应用的 AI 请看 `SKILL.md`（Phase 2 起提供）。
 > 不要依赖任何聊天记忆。仓库中的文档是唯一事实来源。
 
