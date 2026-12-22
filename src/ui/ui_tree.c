@@ -1711,9 +1711,8 @@ LnvResult lnv_ui_set_string_overrides(LnvUi *ui, const LnvUiStringEntry *entries
         if (n != NULL) {
             const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
             if (cls != NULL && cls->uses_builtin_strs) {
-                LnvNode node_h = {raw};
                 lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
-                lnv_uisem_notify_name_(ui, lnv_semantic_id_node(node_h));
+                lnv_uisem_notify_name_(ui, lnv_semantic_id_node(n->self_handle));
             }
         }
     }

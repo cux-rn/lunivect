@@ -1038,7 +1038,10 @@ static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, float wheel_x
             if (allow_x) req_off.x += wheel_x * LNV_UI_WHEEL_STEP_DIP;
             if (allow_y) req_off.y -= wheel_y * LNV_UI_WHEEL_STEP_DIP;
             if (req_off.x != old_off.x || req_off.y != old_off.y) {
-                if (lnv_scroll_view_scroll_to(ui, cur_h, req_off, false) == LNV_OK && po != NULL) {
+                LnvResult sr = lnv_scroll_view_scroll_to(ui, cur_h, req_off, false);
+                cn = lnv_ui_get_node_(ui, cur_h); /* a two-way model's set() may have destroyed the ScrollView */
+                if (cn == NULL) return;
+                if (sr == LNV_OK && po != NULL) {
                     (void)lnv_uiprop_eval_(ui, cn, po, &v_off);
                     new_off = v_off.type == LNV_VALUE_POINT ? v_off.u.vec2 : old_off;
                     if (new_off.x != old_off.x || new_off.y != old_off.y) {
@@ -2832,7 +2835,7 @@ void lnv_ui_command_destroy(LnvUi *ui, LnvCommand command)
     lnv_uival_strfree_(ui->alloc, ce->name);
     lnv_uival_strfree_(ui->alloc, ce->label);
     (void)lnv_handle_table_release(&ui->commands, raw);
-    lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    lnv_uistyle_mark_all_dirty_(ui);
 }
 
 void lnv_ui_command_set_enabled(LnvUi *ui, LnvCommand command, bool enabled)
@@ -2844,7 +2847,7 @@ void lnv_ui_command_set_enabled(LnvUi *ui, LnvCommand command, bool enabled)
     if (ce == NULL || ce->enabled == enabled) return;
     ce->enabled = enabled;
     /* Any control bound to this command must update LNV_STATE_DISABLED on next update (RFC-0011 §7.4). */
-    lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    lnv_uistyle_mark_all_dirty_(ui);
 }
 
 bool lnv_ui_command_is_enabled(const LnvUi *ui, LnvCommand command)

@@ -1813,8 +1813,12 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
             n = lnv_ui_get_node_(ui, node);
             if (n == NULL) return;
         }
-        if (prop_id == LNV_PROP_VISIBILITY && n->parent.id != 0u) {
-            lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(n->parent));
+        if (prop_id == LNV_PROP_VISIBILITY) {
+            LnvNode owner = n->parent;
+            if (owner.id == 0u && (n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+                owner = lnv_ui_viewport_root_(ui, lnv_ui_node_viewport_(ui, node));
+            }
+            if (owner.id != 0u) lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(owner));
         }
     }
 }

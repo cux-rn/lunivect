@@ -368,6 +368,7 @@ typedef struct LnvUiPopupEntry_ {
     LnvVec2 open_pointer_pos;
     bool has_open_pointer_pos;
     bool center_in_viewport;
+    float last_layout_scale;
 } LnvUiPopupEntry_;
 
 typedef struct LnvUiCanvasDrawEntry_ {
@@ -580,7 +581,8 @@ struct LnvUi {
     LnvHandleTable bindings;     /* payload: LnvUiBindEntry_, tag: LNV_HANDLE_TAG_UI_BINDING_ */
     LnvVec dirty_bindings;       /* LnvSubscription */
     bool bind_overflow;          /* a dirty binding could not be queued (OOM): the next flush pulls all */
-    bool in_binding_apply;
+    LnvNode binding_apply_node; /* property a binding is writing right now; only its own echo is not written back */
+    LnvPropId binding_apply_prop;
 
     /* Same-surface overlay popups (RFC-0011 §10) */
     LnvVec popups;               /* LnvUiPopupEntry_ (open order, bottom -> top) */
@@ -828,6 +830,7 @@ LnvResult lnv_uistyle_init_(LnvUi *ui);
 void lnv_uistyle_destroy_(LnvUi *ui);
 void lnv_uistyle_free_node_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uistyle_mark_subtree_dirty_(LnvUi *ui, LnvNode root);
+void lnv_uistyle_mark_all_dirty_(LnvUi *ui);
 LnvResult lnv_uistyle_reconcile_(LnvUi *ui);
 LnvResult lnv_uistyle_reconcile_node_ext_(LnvUi *ui, LnvNode node);
 const LnvTheme *lnv_uistyle_effective_theme_ext_(const LnvUi *ui, const LnvUiNode_ *n);
@@ -841,6 +844,7 @@ LnvResult lnv_uilay_init_(LnvUi *ui);
 void lnv_uilay_destroy_(LnvUi *ui);
 LnvResult lnv_uilay_run_(LnvUi *ui);
 void lnv_uilay_invalidate_all_measure_ext_(LnvUi *ui);
+void lnv_uilay_invalidate_subtree_measure_ext_(LnvUi *ui, LnvNode node);
 LnvMeasureResult lnv_uilay_measure_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvConstraints outer_c);
 void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin);
 void lnv_ui_apply_ime_avoidance_(LnvUi *ui);

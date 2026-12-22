@@ -577,8 +577,10 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     bool existed;
     uint32_t old_sem_states = 0u;
     bool had_old_sem = false;
+    LnvUiStoredVal_ replaced; /* `val` may borrow from the old value: free it last */
 
     LnvPropId prop_id = prop->id;
+    memset(&replaced, 0, sizeof(replaced));
 
     if (layer != LNV_SOURCE_LOCAL && layer != LNV_SOURCE_BINDING) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_uival_validate_(prop, val);
@@ -635,7 +637,7 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
             return LNV_ERR_OUT_OF_MEMORY;
         }
     } else {
-        lnv_uival_free_(ui, &slot->value);
+        replaced = slot->value;
     }
 
     slot->value = incoming;
@@ -649,13 +651,18 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
         lnv_ui_mark_node_dirty_(ui, n, d);
     }
     /* property_changed and semantics callbacks may destroy the node or grow tables: look `n` up by handle. */
-    if (notify_widget && !lnv_uiprop_notify_widget_(ui, n, prop_id)) return LNV_OK;
+    if (notify_widget && !lnv_uiprop_notify_widget_(ui, n, prop_id)) {
+        lnv_uival_free_(ui, &replaced);
+        return LNV_OK;
+    }
     lnv_uisem_on_prop_changed_(ui, node_h, prop_id, had_old_sem, old_sem_states);
     n = lnv_ui_get_node_(ui, node_h);
-    if (n != NULL && !ui->in_binding_apply && layer == LNV_SOURCE_LOCAL &&
+    if (n != NULL && !(ui->binding_apply_node.id == node_h.id && ui->binding_apply_prop == prop_id) &&
+        layer == LNV_SOURCE_LOCAL &&
         (n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
         lnv_uibind_on_prop_set_(ui, node_h, prop_id, val);
     }
+    lnv_uival_free_(ui, &replaced);
     return LNV_OK;
 }
 

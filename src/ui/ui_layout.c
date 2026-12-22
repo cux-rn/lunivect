@@ -1899,9 +1899,6 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
             lnv_uilay_arrange_node_(ui, root, lnv_rect(0.0f, 0.0f, ui->frame.width, ui->frame.height),
                                     lnv_vec2(0.0f, 0.0f));
         }
-        if (ui->layout_error == LNV_OK && ui->popups.count > 0u) {
-            lnv_uipop_layout_all_(ui);
-        }
     }
 
     /* Measure & arrange each active secondary viewport against its own independent metrics & DPI scale
@@ -1944,6 +1941,9 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
         }
     }
 
+    /* Popups last: their anchors may live in any viewport laid out above. */
+    if (ui->layout_error == LNV_OK && ui->popups.count > 0u) lnv_uipop_layout_all_(ui);
+
     ui->layout_active_viewport = LNV_VIEWPORT_MAIN;
     ui->layout_active_root.id = 0u;
     ui->layout_active_scale = (ui->has_frame && ui->frame.content_scale > 0.0f) ? ui->frame.content_scale : 1.0f;
@@ -1955,6 +1955,11 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
         ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE;
     }
     return ui->layout_error;
+}
+
+void lnv_uilay_invalidate_subtree_measure_ext_(LnvUi *ui, LnvNode node)
+{
+    lnv_uilay_invalidate_all_measure_(ui, node);
 }
 
 void lnv_uilay_invalidate_all_measure_ext_(LnvUi *ui)

@@ -879,9 +879,15 @@ static LnvResult lnv_uibind_pull_and_apply_(LnvUi *ui, LnvUiBindEntry_ *be, cons
         return LNV_ERR_INVALID_ARGUMENT;
     }
 
-    ui->in_binding_apply = true;
-    r = lnv_uiprop_set_own_(ui, n, pe, LNV_SOURCE_BINDING, apply_val, true);
-    ui->in_binding_apply = false;
+    {
+        LnvNode saved_node = ui->binding_apply_node;
+        LnvPropId saved_prop = ui->binding_apply_prop;
+        ui->binding_apply_node = node;
+        ui->binding_apply_prop = prop_id;
+        r = lnv_uiprop_set_own_(ui, n, pe, LNV_SOURCE_BINDING, apply_val, true);
+        ui->binding_apply_node = saved_node;
+        ui->binding_apply_prop = saved_prop;
+    }
     return r;
 }
 
@@ -1046,7 +1052,6 @@ void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const L
 {
     LnvUiNode_ *n;
     LnvSubscription cur;
-    if (ui->in_binding_apply) return;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return;
     cur = n->first_bind;

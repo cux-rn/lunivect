@@ -43,6 +43,8 @@ LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root)
             !lnv_uiev_is_ancestor_ext_(ui, popup_root, anchor)) {
             return anchor;
         }
+        anchor = lnv_ui_viewport_root_(ui, LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, idx)->viewport);
+        if (anchor.id != 0u && lnv_ui_get_node_(ui, anchor) != NULL) return anchor;
     }
     return ui->root;
 }
@@ -79,7 +81,7 @@ void lnv_uipop_layout_all_(LnvUi *ui)
     float saved_scale = ui->layout_active_scale;
 
     for (i = 0u; i < ui->popups.count; ++i) {
-        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, pe->content);
         LnvNode ip_h = lnv_uipop_inherit_parent_(ui, pe->content);
         const LnvUiNode_ *ip_n = lnv_ui_get_node_(ui, ip_h);
@@ -98,6 +100,7 @@ void lnv_uipop_layout_all_(LnvUi *ui)
         LnvPopupPlacement pl = pe->placement;
 
         if (cn == NULL) continue;
+        if (pe->viewport == LNV_VIEWPORT_MAIN && !ui->has_frame) continue;
         if (pe->viewport != LNV_VIEWPORT_MAIN) {
             uint32_t vi;
             bool found = false;
@@ -130,6 +133,10 @@ void lnv_uipop_layout_all_(LnvUi *ui)
             ui->layout_active_root = ui->root;
         }
         ui->layout_active_scale = vp_scale;
+        if (pe->last_layout_scale != vp_scale) {
+            lnv_uilay_invalidate_subtree_measure_ext_(ui, pe->content);
+            pe->last_layout_scale = vp_scale;
+        }
 
         c.min_width = 0.0f;
         c.min_height = 0.0f;
@@ -425,7 +432,7 @@ LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_p
     cn = lnv_ui_get_node_(ui, desc->content);
     if (cn == NULL) return LNV_ERR_STALE_HANDLE;
     if ((cn->flags & LNV_UI_NODE_FLAG_ROOT) != 0u || cn->parent.id != 0u ||
-        (cn->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+        (cn->flags & (LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
                             "lnv_ui_open_popup: content must be a detached non-root node not already open as a popup");
     }
