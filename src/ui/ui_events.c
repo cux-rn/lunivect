@@ -1012,6 +1012,9 @@ static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, float wheel_x
 {
     LnvNode cur_h = start_h;
     uint32_t guard = 0u;
+    LNV_UNUSED(ts_ns);
+    LNV_UNUSED(vp_pt);
+    LNV_UNUSED(in_ev);
     while (cur_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
         if (cn == NULL) break;
@@ -1042,11 +1045,6 @@ static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, float wheel_x
                     (void)lnv_uiprop_eval_(ui, cn, po, &v_off);
                     new_off = v_off.type == LNV_VALUE_POINT ? v_off.u.vec2 : old_off;
                     if (new_off.x != old_off.x || new_off.y != old_off.y) {
-                        LnvScrollEventArgs sa;
-                        sa.offset = new_off;
-                        sa.delta = lnv_vec2(new_off.x - old_off.x, new_off.y - old_off.y);
-                        (void)lnv_uiev_dispatch_internal_(ui, cur_h, LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE, ts_ns,
-                                                          true, vp_pt, in_ev, &sa);
                         return;
                     }
                 }

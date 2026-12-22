@@ -2076,8 +2076,24 @@ LnvResult lnv_scroll_view_scroll_to(LnvUi *ui, LnvNode scroll_view, LnvVec2 offs
         /* Also set the local target so when FILL_NONE finishes, ScrollView stays at `clamped`. */
         return lnv_node_set(ui, scroll_view, LNV_PROP_SCROLL_OFFSET, &v);
     }
-    lnv_uianim_cancel_prop_(ui, scroll_view, LNV_PROP_SCROLL_OFFSET);
-    return lnv_node_set(ui, scroll_view, LNV_PROP_SCROLL_OFFSET, &v);
+    {
+        const LnvUiPropEntry_ *po = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_OFFSET);
+        LnvVec2 old_off = lnv_vec2(0.0f, 0.0f);
+        if (po != NULL) {
+            LnvValue ov;
+            (void)lnv_uiprop_eval_(ui, n, po, &ov);
+            if (ov.type == LNV_VALUE_POINT) old_off = ov.u.vec2;
+        }
+        lnv_uianim_cancel_prop_(ui, scroll_view, LNV_PROP_SCROLL_OFFSET);
+        r = lnv_node_set(ui, scroll_view, LNV_PROP_SCROLL_OFFSET, &v);
+        if (r == LNV_OK && (clamped.x != old_off.x || clamped.y != old_off.y)) {
+            LnvScrollEventArgs sa;
+            sa.offset = clamped;
+            sa.delta = lnv_vec2(clamped.x - old_off.x, clamped.y - old_off.y);
+            (void)lnv_uiev_dispatch_ext_(ui, scroll_view, LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE, &sa);
+        }
+        return r;
+    }
 }
 
 LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)

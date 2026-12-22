@@ -50,6 +50,10 @@ typedef struct LnvUiSplitViewState_ {
     float last_avail_main;
     float last_px_per_fill;
     float drag_px_per_fill;
+    bool pending_dblclick_resize;
+    uint32_t pending_dblclick_splitter;
+    LnvNode pending_dblclick_before;
+    LnvNode pending_dblclick_after;
 } LnvUiSplitViewState_;
 
 static bool lnv_wsv_is_vertical_(const LnvUi *ui, const LnvUiNode_ *n)
@@ -445,7 +449,7 @@ static void lnv_wsv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         if (cn->layout_cache.visibility != 2u) {
             lnv_wsv_read_pane_props_(ui, cn, avail_main, scale, &panes[i]);
             panes[i].desired = vertical ? cn->layout.measured.size.y : cn->layout.measured.size.x;
-            if (!panes[i].collapsed) active_panes++;
+            if (!panes[i].collapsed || panes[i].collapsible) active_panes++;
             i++;
         }
         ch = cn->next_sibling;
@@ -507,6 +511,20 @@ static void lnv_wsv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     }
 
     ui->split_scratch.count = mark;
+
+    if (st->pending_dblclick_resize) {
+        LnvSplitResizeEventArgs args;
+        const LnvUiNode_ *bn = lnv_ui_get_node_(ui, st->pending_dblclick_before);
+        const LnvUiNode_ *an = lnv_ui_get_node_(ui, st->pending_dblclick_after);
+        st->pending_dblclick_resize = false;
+        if (bn != NULL && an != NULL) {
+            args.splitter_index = st->pending_dblclick_splitter;
+            args.before_size = vertical ? bn->layout.bounds.h : bn->layout.bounds.w;
+            args.after_size = vertical ? an->layout.bounds.h : an->layout.bounds.w;
+            (void)lnv_uiev_dispatch_ext_(ui, self->node, LNV_UI_EVENT_RESIZE, LNV_ROUTING_BUBBLE, &args);
+            lnv_uisem_notify_value_(ui, lnv_semantic_id_virtual(self->node, args.splitter_index + 1u));
+        }
+    }
 }
 
 /* Locate splitter index between visible non-collapsed (or collapsed-collapsible) panes at local point `pt`. */
@@ -794,6 +812,10 @@ static bool lnv_wsv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                     (void)lnv_node_set_length(ui, geom.before, LNV_PROP_SPLIT_VIEW_SIZE, lnv_length_fill(1.0f));
                     (void)lnv_node_set_length(ui, geom.after, LNV_PROP_SPLIT_VIEW_SIZE, lnv_length_fill(1.0f));
                 }
+                st->pending_dblclick_resize = true;
+                st->pending_dblclick_splitter = (uint32_t)hit;
+                st->pending_dblclick_before = geom.before;
+                st->pending_dblclick_after = geom.after;
                 event->handled = true;
                 return true;
             }

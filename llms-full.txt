@@ -334,7 +334,7 @@ Source: `include/lunivect/core/base.h`
   - `scrollY` (`LNV_PROP_SCROLL_Y`): `Enum` default=`"auto"` [values=none/auto/always; flags=bindable] — Vertical scrolling policy.
   - `scrollOffset` (`LNV_PROP_SCROLL_OFFSET`): `Point` default=`[0.0, 0.0]` [flags=bindable,animatable] — Current scroll offset in DIP.
 - Events:
-  - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scrollOffset changes.
+  - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scrollOffset changes via wheel or lnv_scroll_view_scroll_to (not direct property writes).
 
 ### Slider (`LNV_WIDGET_SLIDER` = 18)
 - Base: `Control` | Category: `input` | Content: `none` | Focusable: `true` | Abstract: `false`
@@ -378,7 +378,7 @@ Source: `include/lunivect/core/base.h`
   - `SplitView.collapsible` (`LNV_PROP_SPLIT_VIEW_COLLAPSIBLE`): `Bool` default=`false` [flags=attached,bindable] — Attached flag enabling collapse when dragged below half minSize or on splitter double-click.
   - `SplitView.collapsed` (`LNV_PROP_SPLIT_VIEW_COLLAPSED`): `Bool` default=`false` [flags=attached,bindable] — Attached collapsed state; collapsed panes occupy 0 DIP and are hidden.
 - Events:
-  - `onResize` (`LNV_UI_EVENT_RESIZE`, routing=`bubble`): Raised when a splitter drag or keyboard adjustment changes adjacent pane sizes.
+  - `onResize` (`LNV_UI_EVENT_RESIZE`, routing=`bubble`): Raised when a splitter drag, keyboard adjustment, or double-click collapse/reset changes adjacent pane sizes.
 - States: `hover`, `focused`, `focusVisible`, `disabled`
 
 ### Stack (`LNV_WIDGET_STACK` = 19)
@@ -459,7 +459,7 @@ Source: `include/lunivect/core/base.h`
 - Events:
   - `onChange` (`LNV_UI_EVENT_CHANGE`, routing=`bubble`): Raised when committed text changes.
   - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when caret or selection changes.
-  - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scroll offset changes.
+  - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scroll offset changes via wheel, keyboard, drag-select, or scroll functions (not direct property writes).
 - States: `hover`, `focused`, `focusVisible`, `disabled`, `invalid`
 
 ### TextField (`LNV_WIDGET_TEXT_FIELD` = 22)
@@ -480,9 +480,6 @@ Source: `include/lunivect/core/base.h`
 - Base: `Control` | Category: `display` | Content: `none` | Focusable: `false` | Abstract: `false`
 - Summary: Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements.
 - Own properties:
-  - `severity` (`LNV_PROP_SEVERITY`): `Enum` default=`"info"` [values=info/success/warning/error; flags=bindable] — Default severity for pushed toast notifications.
-  - `durationMs` (`LNV_PROP_DURATION_MS`): `Int32` default=`4000` [min=0; flags=bindable] — Default auto-dismiss duration in milliseconds (0 = persistent).
-  - `dismissible` (`LNV_PROP_DISMISSIBLE`): `Bool` default=`true` [flags=bindable] — Whether toasts show a dismiss button by default.
   - `placement` (`LNV_PROP_PLACEMENT`): `Enum` default=`"topRight"` [values=topRight/topCenter/bottomRight/bottomCenter; flags=bindable] — Anchor corner/edge for toast stack layout.
   - `maxVisible` (`LNV_PROP_MAX_VISIBLE`): `Int32` default=`5` [min=1; max=32; flags=bindable] — Maximum number of simultaneously visible toast items (1..32).
 - Events:

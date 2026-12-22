@@ -9,9 +9,6 @@
   "focusable": false,
   "semantics": { "role": "toast" },
   "properties": [
-    { "name": "severity", "type": "Enum", "default": "info", "values": ["info", "success", "warning", "error"], "affects": ["render", "semantics"], "bindable": true, "doc": "Default severity for pushed toast notifications." },
-    { "name": "durationMs", "type": "Int32", "default": 4000, "min": 0, "affects": ["semantics"], "bindable": true, "doc": "Default auto-dismiss duration in milliseconds (0 = persistent)." },
-    { "name": "dismissible", "type": "Bool", "default": true, "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Whether toasts show a dismiss button by default." },
     { "name": "placement", "type": "Enum", "default": "topRight", "values": ["topRight", "topCenter", "bottomRight", "bottomCenter"], "affects": ["arrange", "render"], "bindable": true, "doc": "Anchor corner/edge for toast stack layout." },
     { "name": "maxVisible", "type": "Int32", "default": 5, "min": 1, "max": 32, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Maximum number of simultaneously visible toast items (1..32)." }
   ],

@@ -2093,7 +2093,7 @@ static void lnv_wcb_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
     const LnvUiComboBoxState_ *st = (const LnvUiComboBoxState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     out->role = LNV_ROLE_COMBO_BOX;
-    out->actions = LNV_SEM_ACTION_EXPAND | LNV_SEM_ACTION_COLLAPSE;
+    out->actions |= LNV_SEM_ACTION_EXPAND | LNV_SEM_ACTION_COLLAPSE;
     if (st != NULL && n != NULL) {
         if (st->is_open) out->states |= LNV_SEM_STATE_EXPANDED;
         if (lnv_wcb_is_editable_(self->ui, n)) {
