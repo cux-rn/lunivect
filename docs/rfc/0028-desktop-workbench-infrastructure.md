@@ -550,7 +550,7 @@ LNV_API LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model)
   LNV_API LnvResult lnv_status_bar_set_visible(LnvUi *ui, LnvNode status_bar,
                                                const char *section_id, bool visible);
   ```
-- **窄窗口降级与无障碍**：总宽不足时按 `priority` 从低到高依次隐藏分区；无障碍角色 `LNV_ROLE_STATUS_BAR = 40u`（Windows UIA `UIA_StatusBarControlTypeId`），仅 `live_region == true` 的分区在文本变更时发送 polite live-region 变更通知。
+- **窄窗口降级与无障碍**：总宽不足时按 `priority` 从低到高依次隐藏分区；最后一个可见分区不隐藏，宽度限制为可用宽度并以省略号截断；无障碍角色 `LNV_ROLE_STATUS_BAR = 40u`（Windows UIA `UIA_StatusBarControlTypeId`），仅 `live_region == true` 的分区在文本变更时发送 polite live-region 变更通知。
 
 ---
 

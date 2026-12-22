@@ -44,6 +44,7 @@
     "decimals",
     "direction",
     "dismissible",
+    "displayMode",
     "editable",
     "enabled",
     "estimatedItemExtent",
@@ -92,6 +93,7 @@
     "opacity",
     "open",
     "orientation",
+    "overflowEnabled",
     "overscan",
     "padding",
     "password",
@@ -731,6 +733,27 @@
       "bindable": false,
       "animatable": false,
       "affects": []
+    },
+    "displayMode": {
+      "id": 145,
+      "owner": "ToolBar",
+      "type": "Enum",
+      "default": "iconOnly",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ],
+      "values": [
+        "iconOnly",
+        "textOnly",
+        "iconTextBeside",
+        "iconTextBelow"
+      ]
     },
     "editable": {
       "id": 127,
@@ -1441,6 +1464,22 @@
       "values": [
         "horizontal",
         "vertical"
+      ]
+    },
+    "overflowEnabled": {
+      "id": 146,
+      "owner": "ToolBar",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render",
+        "semantics"
       ]
     },
     "overscan": {

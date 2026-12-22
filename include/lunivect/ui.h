@@ -521,6 +521,8 @@ typedef uint32_t LnvSemanticRole;
 #define LNV_ROLE_DOCK_SPACE 35u
 #define LNV_ROLE_GRAPH 36u
 #define LNV_ROLE_SPIN_BUTTON 37u
+#define LNV_ROLE_TOOL_BAR 39u   /* RFC-0028 §3.1 (38u reserved for MenuBar) */
+#define LNV_ROLE_STATUS_BAR 40u /* RFC-0028 §3.2 */
 
 #define LNV_SEM_STATE_CHECKED 0x001u
 #define LNV_SEM_STATE_MIXED 0x002u
@@ -1275,7 +1277,7 @@ LNV_API LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t ro
 #define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView (7) */
 #define LNV_WIDGETS_BASIC 0x2u        /* Panel, Window, Text, Icon, Button, Image, Canvas, CheckBox, RadioButton, Switch, ProgressBar, Slider, ToolTip, TextField (14) */
 #define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView, Menu, MenuItem, MenuSeparator, Dialog, TabView, VideoView (8) */
-#define LNV_WIDGETS_PRO 0x8u          /* TextArea, ComboBox, Toast, SpinBox, RichText, TreeView, TableView, PropertyGrid, DockSpace (9; include lunivect/ui_pro.h) */
+#define LNV_WIDGETS_PRO 0x8u          /* TextArea, ComboBox, Toast, SpinBox, RichText, TreeView, TableView, PropertyGrid, DockSpace, ToolBar, StatusBar (11; include lunivect/ui_pro.h / ui_workbench.h) */
 
 /**
  * Register a bitmask of built-in widget groups (LNV_WIDGETS_LAYOUT, LNV_WIDGETS_BASIC,

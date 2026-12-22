@@ -67,6 +67,7 @@
 - [SpinBox](docs/api/widgets/SpinBox.md): Numeric spin box with double-precision internal state, locale-independent parsing, and step rounding.
 - [SplitView](docs/api/widgets/SplitView.md): Multi-pane split container with draggable splitters, Length min/max bounds, collapse, and RTL support.
 - [Stack](docs/api/widgets/Stack.md): Overlay layout container that stacks children on top of each other using their hAlign and vAlign.
+- [StatusBar](docs/api/widgets/StatusBar.md): Sectioned status bar with text, command buttons, progress, priority collapse, and opt-in live announcements.
 - [Switch](docs/api/widgets/Switch.md): Immediate-effect on/off toggle switch with animated thumb transition.
 - [TabView](docs/api/widgets/TabView.md): Multi-page tabbed container preserving inactive page state with attached tab metadata and keyboard switching.
 - [TableView](docs/api/widgets/TableView.md): Virtualized multi-column data table supporting 1M+ rows, sticky headers, and non-blocking background column sorting.
@@ -74,6 +75,7 @@
 - [TextArea](docs/api/widgets/TextArea.md): Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition.
 - [TextField](docs/api/widgets/TextField.md): Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition.
 - [Toast](docs/api/widgets/Toast.md): Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements.
+- [ToolBar](docs/api/widgets/ToolBar.md): Command-bound toolbar with four display modes, custom items, roving keyboard focus, RTL mirroring, and overflow menu.
 - [Tooltip](docs/api/widgets/Tooltip.md): Transient non-focusable overlay label displaying explanatory text near a hovered target.
 - [TreeView](docs/api/widgets/TreeView.md): Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection.
 - [VideoView](docs/api/widgets/VideoView.md): Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay.

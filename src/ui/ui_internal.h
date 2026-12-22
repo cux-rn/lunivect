@@ -653,11 +653,16 @@ struct LnvUi {
     LnvVec popups;               /* LnvUiPopupEntry_ (open order, bottom -> top) */
     LnvNode popup_dismiss_anchor;/* anchor of light-dismiss popup closed during current POINTER_DOWN */
 
-    /* Built-in hover Tooltip popup state (LNV_PROP_TOOL_TIP, T2-UI-02) */
+    /* Built-in hover Tooltip popup state (LNV_PROP_TOOL_TIP, T2-UI-02, RFC-0028 §3 sub-items) */
     LnvNode tooltip_node;        /* lazily created reusable LNV_WIDGET_TOOLTIP */
-    LnvNode tooltip_target;      /* hovered node owning non-empty LNV_PROP_TOOL_TIP */
+    LnvNode tooltip_target;      /* hovered node owning non-empty LNV_PROP_TOOL_TIP or sub-item tooltip */
+    uint64_t tooltip_sub_key;    /* non-zero for ToolBar/StatusBar virtual sub-item tooltips */
+    LnvRect tooltip_anchor_rect; /* local rect inside tooltip_target when tooltip_has_sub_rect */
+    bool tooltip_has_sub_rect;
     int64_t tooltip_deadline_ns; /* INT64_MAX when no hover tooltip pending */
     bool tooltip_open;
+    LnvNode tooltip_suppressed_node; /* clicked target whose tooltip stays suppressed until pointer moves off */
+    uint64_t tooltip_suppressed_sub;
 
     /* Sparse Canvas widget draw callbacks (lnv_ui_canvas_set_draw, RFC-0011 §6) */
     LnvVec canvas_draws;         /* LnvUiCanvasDrawEntry_ */
@@ -709,11 +714,15 @@ struct LnvUi {
     bool has_main_ime_cfg;
     bool main_ime_has_mirror;    /* true when active main session uses mirror/TEXT_REPLACE protocol */
 
-    /* RFC-0028 T5-WB-01: command listeners, custom icon registry, keymap & two-chord state */
-    LnvVec cmd_listeners;        /* LnvUiCmdListenerEntry_ (opaque in ui_events.c) */
+    /* RFC-0028 T5-WB-01: command listeners, internal listeners, custom icon registry, keymap & two-chord state */
+    LnvVec cmd_listeners;          /* LnvUiCmdListenerEntry_ (app-facing, capped at 64) */
+    LnvVec internal_cmd_listeners; /* LnvUiCmdListenerEntry_ (built-in widgets, uncapped) */
     uint64_t next_cmd_listener_id;
+    uint64_t next_internal_cmd_listener_id;
     uint64_t next_cmd_reg_seq;
+    uint64_t cmd_version;          /* bumped on every command or keybinding mutation */
     uint32_t cmd_listener_dispatch_depth;
+    uint32_t internal_cmd_listener_dispatch_depth;
     void *icon_registry;         /* opaque LnvUiIconRegistry_ owned by ui_icons.c */
     void *keymap_state;          /* opaque LnvUiKeymapState_ owned by ui_keymap.c */
     uint32_t chord_timeout_ms;   /* [200, 10000], default 1500 */
@@ -732,6 +741,7 @@ struct LnvUi {
     bool icons_need_rescan;
     uint64_t icons_last_dev_gen;
     bool cur_altgr_produces_text;
+    LnvNode last_focused_node; /* previous focus captured before updating focused_node (RFC-0028) */
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
@@ -769,6 +779,8 @@ extern const LnvWidgetClassDesc lnv_meta_widget_tree_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_table_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_property_grid_;
 extern const LnvWidgetClassDesc lnv_meta_widget_dock_space_;
+extern const LnvWidgetClassDesc lnv_meta_widget_tool_bar_;
+extern const LnvWidgetClassDesc lnv_meta_widget_status_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_list_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_split_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_menu_;
@@ -973,6 +985,7 @@ bool lnv_uisb_hovers_(const LnvUi *ui, LnvNode node);
 void lnv_uisb_use_(LnvUi *ui, LnvNode node);              /* show the overlay bars of this widget for a while */
 void lnv_uisb_pointer_over_(LnvUi *ui, LnvNode hit);
 bool lnv_uisb_holds_(const LnvUi *ui, uint64_t pointer_id); /* a bar is dragged with it */
+void lnv_uisb_end_drag_(LnvUi *ui);                         /* only while one is */
 bool lnv_uisb_event_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiEvent *ev); /* true: not for the widget */
 void lnv_uisb_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas);
 void lnv_uisb_step_(LnvUi *ui);
@@ -1011,6 +1024,18 @@ bool lnv_ui_dispatch_named_handler_(LnvUi *ui, const char *name, LnvUiEvent *eve
 LnvKeyMods lnv_uiev_normalize_mods_(LnvKeyMods mods);
 const char *lnv_uiev_key_name_(LnvKey key, char tmp[16]);
 void lnv_uiev_notify_cmd_change_(LnvUi *ui, LnvCommand cmd, uint32_t flags);
+typedef void (*LnvUiInternalCmdListenerFn_)(LnvUi *ui, LnvCommand cmd, uint32_t changed, void *user);
+LnvResult lnv_uiev_add_internal_cmd_listener_(LnvUi *ui, LnvUiInternalCmdListenerFn_ fn, void *user,
+                                              uint64_t *out_id);
+void lnv_uiev_remove_internal_cmd_listener_(LnvUi *ui, uint64_t id);
+bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
+
+/* widgets/widget_tool_bar.c & widget_status_bar.c (RFC-0028 §3 internal hooks) */
+bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
+                             uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
+bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n);
+bool lnv_w_status_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
+                               uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
 
 typedef struct LnvUiCmdSnap_ {
     LnvCommand handle;
@@ -1070,6 +1095,7 @@ bool lnv_uipop_on_escape_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uipop_close_top_for_back_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uipop_close_for_viewport_(LnvUi *ui, LnvViewportId viewport);
+void lnv_uipop_close_hidden_anchors_(LnvUi *ui);
 void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uiev_clear_pointers_for_viewport_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uiev_clear_hover_after_viewport_detach_(LnvUi *ui);

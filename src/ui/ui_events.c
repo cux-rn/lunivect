@@ -250,6 +250,7 @@ static bool lnv_uiev_node_is_focusable_(const LnvUi *ui, const LnvUiNode_ *n)
     const LnvUiPropEntry_ *pf;
     LnvValue v;
     if (n == NULL || !lnv_uiev_node_is_interactable_(ui, n)) return false;
+    if (n->widget_id == LNV_WIDGET_TOOL_BAR && !lnv_w_tool_bar_has_focus_stop_(ui, n)) return false;
     pf = lnv_uireg_prop_by_id_(ui, LNV_PROP_FOCUSABLE);
     if (pf == NULL) return false;
     (void)lnv_uiprop_eval_(ui, n, pf, &v);
@@ -757,17 +758,37 @@ static void lnv_uiev_clear_pressed_from_(LnvUi *ui, LnvNode start_leaf)
 
 #define LNV_UI_TOOLTIP_DELAY_NS (500LL * LNV_NS_PER_MS)
 
-static LnvNode lnv_uiev_find_tooltip_target_(const LnvUi *ui, LnvNode start_h, const char **out_text)
+static LnvNode lnv_uiev_find_tooltip_target_(const LnvUi *ui, LnvNode start_h, LnvVec2 win_pt,
+                                             uint64_t *out_sub_key, const char **out_text,
+                                             LnvRect *out_anchor_rect, bool *out_has_sub_rect)
 {
     const LnvUiPropEntry_ *pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TOOL_TIP);
     LnvNode cur = start_h;
     uint32_t guard = 0u;
     if (out_text != NULL) *out_text = NULL;
-    if (pt == NULL) return lnv_uiev_null_node_();
+    if (out_sub_key != NULL) *out_sub_key = 0u;
+    if (out_has_sub_rect != NULL) *out_has_sub_rect = false;
     while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
         if (cn == NULL) break;
-        if (cn->own_prop_count > 0u || cn->style_set != NULL) {
+        if (cn->widget_id == LNV_WIDGET_TOOL_BAR || cn->widget_id == LNV_WIDGET_STATUS_BAR) {
+            uint64_t sk = 0u;
+            const char *stxt = NULL;
+            LnvRect sr;
+            bool ok;
+            memset(&sr, 0, sizeof(sr));
+            ok = (cn->widget_id == LNV_WIDGET_TOOL_BAR)
+                     ? lnv_w_tool_bar_tooltip_(ui, cn, win_pt, &sk, &stxt, &sr)
+                     : lnv_w_status_bar_tooltip_(ui, cn, win_pt, &sk, &stxt, &sr);
+            if (ok && stxt != NULL && stxt[0] != '\0') {
+                if (out_text != NULL) *out_text = stxt;
+                if (out_sub_key != NULL) *out_sub_key = sk;
+                if (out_anchor_rect != NULL) *out_anchor_rect = sr;
+                if (out_has_sub_rect != NULL) *out_has_sub_rect = true;
+                return cur;
+            }
+        }
+        if (pt != NULL && (cn->own_prop_count > 0u || cn->style_set != NULL)) {
             LnvValue v;
             (void)lnv_uiprop_eval_(ui, cn, pt, &v);
             if (v.type == LNV_VALUE_STRING && v.u.str.ptr != NULL && v.u.str.len > 0u) {
@@ -784,6 +805,8 @@ static void lnv_uiev_hide_tooltip_(LnvUi *ui)
 {
     ui->tooltip_deadline_ns = INT64_MAX;
     ui->tooltip_target.id = 0u;
+    ui->tooltip_sub_key = 0u;
+    ui->tooltip_has_sub_rect = false;
     if (ui->tooltip_open) {
         ui->tooltip_open = false;
         if (ui->tooltip_node.id != 0u && lnv_ui_get_node_(ui, ui->tooltip_node) != NULL) {
@@ -792,15 +815,31 @@ static void lnv_uiev_hide_tooltip_(LnvUi *ui)
     }
 }
 
-static void lnv_uiev_update_tooltip_for_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns)
+static void lnv_uiev_update_tooltip_for_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 win_pt)
 {
     const char *txt = NULL;
-    LnvNode tt_target = lnv_uiev_find_tooltip_target_(ui, new_hit, &txt);
-    if (tt_target.id == ui->tooltip_target.id) return;
+    uint64_t sub_key = 0u;
+    LnvRect sub_rect;
+    bool has_sub = false;
+    LnvNode tt_target;
+    memset(&sub_rect, 0, sizeof(sub_rect));
+    tt_target = lnv_uiev_find_tooltip_target_(ui, new_hit, win_pt, &sub_key, &txt, &sub_rect, &has_sub);
+    if (ui->tooltip_suppressed_node.id != 0u) {
+        if (tt_target.id == ui->tooltip_suppressed_node.id && sub_key == ui->tooltip_suppressed_sub) {
+            lnv_uiev_hide_tooltip_(ui);
+            return;
+        }
+        ui->tooltip_suppressed_node.id = 0u;
+        ui->tooltip_suppressed_sub = 0u;
+    }
+    if (tt_target.id == ui->tooltip_target.id && sub_key == ui->tooltip_sub_key) return;
     lnv_uiev_hide_tooltip_(ui);
     if (tt_target.id != 0u && txt != NULL && lnv_uireg_class_by_id_(ui, LNV_WIDGET_TOOLTIP) != NULL) {
         int64_t base = ui->has_frame ? ui->frame.time_ns : ts_ns;
         ui->tooltip_target = tt_target;
+        ui->tooltip_sub_key = sub_key;
+        ui->tooltip_anchor_rect = sub_rect;
+        ui->tooltip_has_sub_rect = has_sub;
         ui->tooltip_deadline_ns = lnv_ui_deadline_add_(base, LNV_UI_TOOLTIP_DELAY_NS);
     }
 }
@@ -819,7 +858,11 @@ static void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, Ln
 
     lnv_uisb_pointer_over_(ui, new_hit);
     if (old_h.id == new_hit.id) {
+        const LnvUiNode_ *nh = lnv_ui_get_node_(ui, new_hit);
         lnv_uiev_sync_cursor_(ui, new_hit);
+        if (nh != NULL && (nh->widget_id == LNV_WIDGET_TOOL_BAR || nh->widget_id == LNV_WIDGET_STATUS_BAR)) {
+            lnv_uiev_update_tooltip_for_hover_(ui, new_hit, ts_ns, vp_pt);
+        }
         return;
     }
     old_len = lnv_uiev_collect_chain_(ui, old_h, old_chain);
@@ -852,7 +895,7 @@ static void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, Ln
         }
     }
     lnv_uiev_sync_cursor_(ui, new_hit);
-    lnv_uiev_update_tooltip_for_hover_(ui, new_hit, ts_ns);
+    lnv_uiev_update_tooltip_for_hover_(ui, new_hit, ts_ns, vp_pt);
 }
 
 static LnvUiPointerTrack_ *lnv_uiev_find_pointer_(LnvUi *ui, LnvViewportId viewport, uint64_t pointer_id, bool create)
@@ -1135,27 +1178,98 @@ static void lnv_uiev_free_cmd_strings_(LnvUi *ui, LnvUiCmdEntry_ *ce)
     ce->category = NULL;
 }
 
-static void lnv_uiev_compact_cmd_listeners_(LnvUi *ui)
+static void lnv_uiev_compact_cmd_listener_vec_(LnvVec *vec)
 {
     size_t rd = 0u, wr = 0u;
-    while (rd < ui->cmd_listeners.count) {
-        LnvUiCmdListenerEntry_ *e = LNV_VEC_AT(&ui->cmd_listeners, LnvUiCmdListenerEntry_, rd);
+    while (rd < vec->count) {
+        LnvUiCmdListenerEntry_ *e = LNV_VEC_AT(vec, LnvUiCmdListenerEntry_, rd);
         if (!e->removed) {
             if (wr != rd) {
-                *LNV_VEC_AT(&ui->cmd_listeners, LnvUiCmdListenerEntry_, wr) = *e;
+                *LNV_VEC_AT(vec, LnvUiCmdListenerEntry_, wr) = *e;
             }
             wr++;
         }
         rd++;
     }
-    ui->cmd_listeners.count = wr;
+    vec->count = wr;
+}
+
+static void lnv_uiev_compact_cmd_listeners_(LnvUi *ui)
+{
+    lnv_uiev_compact_cmd_listener_vec_(&ui->cmd_listeners);
+}
+
+static void lnv_uiev_notify_internal_cmd_listeners_(LnvUi *ui, LnvCommand cmd, uint32_t flags)
+{
+    LnvUiCmdListenerEntry_ stack_snap[64];
+    LnvUiCmdListenerEntry_ *snap = stack_snap;
+    size_t snap_cnt = 0u, i, cap;
+    bool heap_snap = false;
+    if (ui == NULL || ui->internal_cmd_listeners.count == 0u) return;
+
+    cap = ui->internal_cmd_listeners.count;
+    if (cap > 64u) {
+        snap = (LnvUiCmdListenerEntry_ *)lnv_alloc(ui->alloc, cap * sizeof(LnvUiCmdListenerEntry_),
+                                                   LNV_ALIGNOF(LnvUiCmdListenerEntry_));
+        if (snap == NULL) {
+            snap = stack_snap;
+            cap = 64u;
+        } else {
+            heap_snap = true;
+        }
+    }
+    for (i = 0u; i < ui->internal_cmd_listeners.count && snap_cnt < cap; ++i) {
+        const LnvUiCmdListenerEntry_ *e = LNV_VEC_AT(&ui->internal_cmd_listeners, LnvUiCmdListenerEntry_, i);
+        if (!e->removed && e->fn != NULL) {
+            snap[snap_cnt++] = *e;
+        }
+    }
+    if (snap_cnt > 0u) {
+        ui->internal_cmd_listener_dispatch_depth++;
+        for (i = 0u; i < snap_cnt; ++i) {
+            size_t j;
+            bool still_live = false;
+            for (j = 0u; j < ui->internal_cmd_listeners.count; ++j) {
+                const LnvUiCmdListenerEntry_ *cur =
+                    LNV_VEC_AT(&ui->internal_cmd_listeners, LnvUiCmdListenerEntry_, j);
+                if (cur->id == snap[i].id && !cur->removed) {
+                    still_live = true;
+                    break;
+                }
+            }
+            if (!still_live) continue;
+            ui->callback_depth++;
+            snap[i].fn(ui, cmd, flags, snap[i].user);
+            ui->callback_depth--;
+            lnv_ui_flush_deferred_destroys_(ui);
+        }
+        ui->internal_cmd_listener_dispatch_depth--;
+        if (ui->internal_cmd_listener_dispatch_depth == 0u) {
+            lnv_uiev_compact_cmd_listener_vec_(&ui->internal_cmd_listeners);
+        }
+    }
+    if (heap_snap) {
+        lnv_free(ui->alloc, snap, cap * sizeof(LnvUiCmdListenerEntry_), LNV_ALIGNOF(LnvUiCmdListenerEntry_));
+    }
+}
+
+static void lnv_uiev_notify_internal_scope_change_(LnvUi *ui)
+{
+    LnvCommand zero;
+    zero.id = 0u;
+    lnv_uiev_notify_internal_cmd_listeners_(ui, zero, 0u);
 }
 
 void lnv_uiev_notify_cmd_change_(LnvUi *ui, LnvCommand cmd, uint32_t flags)
 {
     LnvUiCmdListenerEntry_ snap[LNV_UI_MAX_COMMAND_LISTENERS];
     uint32_t snap_cnt = 0u, i;
-    if (ui == NULL || cmd.id == 0u || ui->cmd_listeners.count == 0u) return;
+    if (ui == NULL || cmd.id == 0u) return;
+    ui->cmd_version++;
+    if (ui->internal_cmd_listeners.count > 0u) {
+        lnv_uiev_notify_internal_cmd_listeners_(ui, cmd, flags);
+    }
+    if (ui->cmd_listeners.count == 0u) return;
 
     for (i = 0u; i < (uint32_t)ui->cmd_listeners.count && snap_cnt < LNV_UI_MAX_COMMAND_LISTENERS; ++i) {
         const LnvUiCmdListenerEntry_ *e = LNV_VEC_AT(&ui->cmd_listeners, LnvUiCmdListenerEntry_, i);
@@ -1399,6 +1513,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         break;
     }
     case LNV_EVENT_WINDOW_POINTER_LEAVE:
+        ui->tooltip_suppressed_node.id = 0u;
+        ui->tooltip_suppressed_sub = 0u;
         if (ui->hovered_node.id != 0u && lnv_ui_node_viewport_(ui, ui->hovered_node) == viewport) {
             lnv_uiev_update_hover_(ui, lnv_uiev_null_node_(), ev->timestamp_ns, lnv_vec2(0.0f, 0.0f), ev);
         }
@@ -1453,7 +1569,10 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
     }
 
     case LNV_EVENT_POINTER_DOWN: {
-        if (lnv_uisb_holds_(ui, ev->u.pointer.pointer_id)) break; /* another button, while a scroll bar is dragged */
+        if (lnv_uisb_holds_(ui, ev->u.pointer.pointer_id)) {
+            if (ev->u.pointer.button != LNV_BUTTON_LEFT) break; /* another button, while a scroll bar is dragged */
+            lnv_uisb_end_drag_(ui); /* the button was let go where nobody told us */
+        }
         do {
             LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
             LnvNode hit;
@@ -1465,37 +1584,72 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 break;
             }
             hit = lnv_uiev_hit_test_viewport_(ui, viewport, pt);
+            {
+                uint64_t sup_sub = 0u;
+                const char *sup_txt = NULL;
+                LnvRect sup_r;
+                bool sup_has = false;
+                LnvNode sup_tt;
+                memset(&sup_r, 0, sizeof(sup_r));
+                sup_tt = lnv_uiev_find_tooltip_target_(ui, hit, pt, &sup_sub, &sup_txt, &sup_r, &sup_has);
+                ui->tooltip_suppressed_node = sup_tt;
+                ui->tooltip_suppressed_sub = sup_sub;
+            }
             lnv_uiev_update_hover_(ui, hit, ev->timestamp_ns, pt, ev);
             if (hit.id != 0u) {
                 LnvUiPointerTrack_ *tr;
+                bool on_bar;
                 if (!lnv_ui_viewport_exists_(ui, viewport) ||
                     lnv_ui_get_node_(ui, hit) == NULL ||
                     lnv_ui_node_viewport_(ui, hit) != viewport) {
                     break;
                 }
-                /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3, RFC-0023 §2.7.1), but not for
-                 * a scrollbar: a text field keeps the focus while the form around it is scrolled (RFC-0037 §4). */
-                if (!lnv_uisb_hit_(ui, lnv_ui_get_node_(ui, hit),
-                                   lnv_uiev_vp_to_local_(ui, lnv_ui_get_node_(ui, hit), pt))) {
-                    LnvNode fh = hit;
-                    uint32_t guard = 0u;
-                    bool focused_any = false;
-                    while (fh.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
-                        const LnvUiNode_ *fn = lnv_ui_get_node_(ui, fh);
-                        if (fn == NULL) break;
-                        if (lnv_uiev_node_is_focusable_(ui, fn)) {
-                            (void)lnv_node_focus(ui, fh, LNV_FOCUS_POINTER);
-                            focused_any = true;
+                on_bar = lnv_uisb_hit_(ui, lnv_ui_get_node_(ui, hit),
+                                       lnv_uiev_vp_to_local_(ui, lnv_ui_get_node_(ui, hit), pt));
+                /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3, RFC-0023 §2.7.1).
+                 * RFC-0028 §3.1/§3.2: clicks directly on ToolBar/StatusBar OR on non-focusable CUSTOM
+                 * children (e.g. Text label) inside them MUST NOT steal or clear keyboard focus;
+                 * focusable CUSTOM children (e.g. search TextField) still receive focus normally.
+                 * Nor does a scrollbar take it: a text field keeps it while the form around it is scrolled
+                 * (RFC-0037 §4). */
+                {
+                    bool keep_focus = on_bar;
+                    LnvNode chk_h = hit;
+                    uint32_t cguard = 0u;
+                    while (!keep_focus && chk_h.id != 0u && cguard++ <= LNV_UI_MAX_DEPTH + 1u) {
+                        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, chk_h);
+                        if (cn == NULL) break;
+                        if (cn->widget_id == LNV_WIDGET_TOOL_BAR || cn->widget_id == LNV_WIDGET_STATUS_BAR) {
+                            keep_focus = true;
                             break;
                         }
-                        if ((fn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) break;
-                        fh = fn->parent;
+                        if (lnv_uiev_node_is_focusable_(ui, cn)) break;
+                        if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) break;
+                        chk_h = cn->parent;
                     }
-                    if (!focused_any) {
-                        ui->active_viewport = viewport;
-                        if (ui->focused_node.id != 0u) {
-                            (void)lnv_node_focus(ui, lnv_uiev_null_node_(), LNV_FOCUS_POINTER);
+                    if (!keep_focus) {
+                        LnvNode fh = hit;
+                        uint32_t guard = 0u;
+                        bool focused_any = false;
+                        while (fh.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+                            const LnvUiNode_ *fn = lnv_ui_get_node_(ui, fh);
+                            if (fn == NULL) break;
+                            if (lnv_uiev_node_is_focusable_(ui, fn)) {
+                                (void)lnv_node_focus(ui, fh, LNV_FOCUS_POINTER);
+                                focused_any = true;
+                                break;
+                            }
+                            if ((fn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) break;
+                            fh = fn->parent;
                         }
+                        if (!focused_any) {
+                            ui->active_viewport = viewport;
+                            if (ui->focused_node.id != 0u) {
+                                (void)lnv_node_focus(ui, lnv_uiev_null_node_(), LNV_FOCUS_POINTER);
+                            }
+                        }
+                    } else {
+                        ui->active_viewport = viewport;
                     }
                 }
                 if (!lnv_ui_viewport_exists_(ui, viewport) ||
@@ -1535,7 +1689,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 lnv_uiev_set_chain_state_(ui, hit, LNV_STATE_PRESSED, true);
                 (void)lnv_uiev_dispatch_internal_(ui, hit, LNV_UI_EVENT_POINTER_DOWN, LNV_ROUTING_TUNNEL_BUBBLE,
                                                   ev->timestamp_ns, true, pt, ev, NULL);
-                if (lnv_uisb_holds_(ui, ev->u.pointer.pointer_id)) { /* neither a click nor a drag of the widget */
+                if (on_bar) { /* neither a click nor a drag of the widget, whichever button it is */
                     tr = lnv_uiev_find_pointer_(ui, viewport, ev->u.pointer.pointer_id, false);
                     if (tr != NULL) {
                         tr->pressed = false;
@@ -1832,12 +1986,18 @@ LnvResult lnv_uiev_init_(LnvUi *ui)
     lnv_vec_init(&ui->timers, ui->alloc, sizeof(LnvUiTimerEntry_), LNV_ALIGNOF(LnvUiTimerEntry_));
     lnv_vec_init(&ui->cmd_listeners, ui->alloc, sizeof(LnvUiCmdListenerEntry_),
                  LNV_ALIGNOF(LnvUiCmdListenerEntry_));
+    lnv_vec_init(&ui->internal_cmd_listeners, ui->alloc, sizeof(LnvUiCmdListenerEntry_),
+                 LNV_ALIGNOF(LnvUiCmdListenerEntry_));
     ui->next_cmd_listener_id = 1u;
+    ui->next_internal_cmd_listener_id = 1u;
     ui->next_cmd_reg_seq = 1u;
+    ui->cmd_version = 1u;
     ui->cmd_listener_dispatch_depth = 0u;
+    ui->internal_cmd_listener_dispatch_depth = 0u;
     lnv_ui_icons_init_(ui);
     r = lnv_ui_keymap_init_(ui);
     if (r != LNV_OK) {
+        lnv_vec_destroy(&ui->internal_cmd_listeners);
         lnv_vec_destroy(&ui->cmd_listeners);
         lnv_vec_destroy(&ui->ev_queue);
         lnv_vec_destroy(&ui->ev_drain);
@@ -1874,6 +2034,7 @@ void lnv_uiev_destroy_(LnvUi *ui)
     }
     lnv_ui_keymap_destroy_(ui);
     lnv_ui_icons_destroy_(ui);
+    lnv_vec_destroy(&ui->internal_cmd_listeners);
     lnv_vec_destroy(&ui->cmd_listeners);
     lnv_handle_table_destroy(&ui->commands);
     lnv_handle_table_destroy(&ui->subs);
@@ -2095,13 +2256,20 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
         }
     }
 
-    /* 3. Open built-in hover Tooltip popup when 500ms hover delay expires (T2-UI-02). */
+    /* 3. Open built-in hover Tooltip popup when 500ms hover delay expires (T2-UI-02, RFC-0028 §3). */
     if (!ui->tooltip_open && ui->tooltip_target.id != 0u && ui->tooltip_deadline_ns <= now_ns) {
         const char *txt = NULL;
+        uint64_t sub_key = 0u;
+        LnvRect sub_rect;
+        bool has_sub = false;
         const LnvUiNode_ *tn = lnv_ui_get_node_(ui, ui->tooltip_target);
+        LnvVec2 pt = ui->has_last_pointer_pos ? ui->last_pointer_pos : lnv_vec2(0.0f, 0.0f);
+        memset(&sub_rect, 0, sizeof(sub_rect));
         ui->tooltip_deadline_ns = INT64_MAX;
         if (tn != NULL && lnv_uiev_node_attached_to_root_(ui, tn) &&
-            lnv_uiev_find_tooltip_target_(ui, ui->tooltip_target, &txt).id == ui->tooltip_target.id && txt != NULL) {
+            lnv_uiev_find_tooltip_target_(ui, ui->tooltip_target, pt, &sub_key, &txt, &sub_rect, &has_sub).id ==
+                ui->tooltip_target.id &&
+            sub_key == ui->tooltip_sub_key && txt != NULL) {
             if (ui->tooltip_node.id == 0u || lnv_ui_get_node_(ui, ui->tooltip_node) == NULL) {
                 ui->tooltip_node.id = 0u;
                 if (lnv_node_create(ui, LNV_WIDGET_TOOLTIP, &ui->tooltip_node) == LNV_OK) {
@@ -2114,7 +2282,11 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
                 pd.content = ui->tooltip_node;
                 pd.anchor = ui->tooltip_target;
                 pd.placement = LNV_POPUP_BELOW;
-                pd.offset = lnv_vec2(0.0f, 4.0f);
+                if (has_sub) {
+                    pd.offset = lnv_vec2(sub_rect.x, (sub_rect.y + sub_rect.h) - tn->layout.bounds.h + 4.0f);
+                } else {
+                    pd.offset = lnv_vec2(0.0f, 4.0f);
+                }
                 pd.flags = LNV_POPUP_NO_FOCUS;
                 if (lnv_ui_open_popup(ui, &pd) == LNV_OK) {
                     ui->tooltip_open = true;
@@ -2122,6 +2294,8 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
             }
         } else {
             ui->tooltip_target.id = 0u;
+            ui->tooltip_sub_key = 0u;
+            ui->tooltip_has_sub_rect = false;
         }
     }
 
@@ -2972,6 +3146,7 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
                            : (lnv_ui_viewport_find_const_(ui, old_vp) != NULL &&
                               lnv_ui_viewport_find_const_(ui, old_vp)->ime_active);
 
+        ui->last_focused_node = old_h;
         ui->focused_node = node;
         ui->ime_session_gen++;
         ui->focus_edit_version++;
@@ -2979,6 +3154,7 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
             lnv_ui_viewport_record_focus_(ui, node);
         }
         lnv_uisem_notify_focus_(ui);
+        lnv_uiev_notify_internal_scope_change_(ui);
         fa.reason = reason;
 
         if (old_h.id != 0u) {
@@ -3529,6 +3705,57 @@ LnvResult lnv_ui_command_enumerate(const LnvUi *ui, LnvCommand *out_commands, ui
     }
     lnv_vec_destroy(&pairs);
     return LNV_OK;
+}
+
+LnvResult lnv_uiev_add_internal_cmd_listener_(LnvUi *ui, LnvUiInternalCmdListenerFn_ fn, void *user,
+                                              uint64_t *out_id)
+{
+    LnvUiCmdListenerEntry_ e;
+    LnvResult r;
+    if (ui == NULL || fn == NULL || out_id == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    *out_id = 0u;
+    e.id = ui->next_internal_cmd_listener_id++;
+    if (e.id == 0u) e.id = ui->next_internal_cmd_listener_id++;
+    e.fn = fn;
+    e.user = user;
+    e.removed = false;
+    r = lnv_vec_push(&ui->internal_cmd_listeners, &e);
+    if (r != LNV_OK) return r;
+    *out_id = e.id;
+    return LNV_OK;
+}
+
+void lnv_uiev_remove_internal_cmd_listener_(LnvUi *ui, uint64_t id)
+{
+    size_t i;
+    if (ui == NULL || id == 0u) return;
+    for (i = 0u; i < ui->internal_cmd_listeners.count; ++i) {
+        LnvUiCmdListenerEntry_ *e = LNV_VEC_AT(&ui->internal_cmd_listeners, LnvUiCmdListenerEntry_, i);
+        if (e->id == id && !e->removed) {
+            e->removed = true;
+            break;
+        }
+    }
+    if (ui->internal_cmd_listener_dispatch_depth == 0u) {
+        lnv_uiev_compact_cmd_listener_vec_(&ui->internal_cmd_listeners);
+    }
+}
+
+bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command)
+{
+    uint32_t cursor = 0u;
+    uint64_t raw = 0u;
+    void *payload = NULL;
+    if (out_command != NULL) out_command->id = 0u;
+    if (ui == NULL || name == NULL || name[0] == '\0' || out_command == NULL) return false;
+    while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
+        const LnvUiCmdEntry_ *ce = (const LnvUiCmdEntry_ *)payload;
+        if (!ce->destroying && ce->name != NULL && strcmp(ce->name, name) == 0) {
+            out_command->id = lnv_uiev_encode_cmd_(ui, raw);
+            return true;
+        }
+    }
+    return false;
 }
 
 LnvResult lnv_ui_command_add_listener(LnvUi *ui, LnvCommandListenerFn fn, void *user, LnvCommandListenerId *out_id)

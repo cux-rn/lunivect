@@ -139,22 +139,26 @@ static bool lnv_uisb_place_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiCla
     return true;
 }
 
+/* How much of the bar for axis `a` can be seen: 0 to 1. */
+static float lnv_uisb_opacity_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiScrollBars_ *bars, int a)
+{
+    const LnvUiBarFade_ *f;
+    if (!bars->overlay || bars->always[a]) return 1.0f;
+    f = lnv_uisb_find_(ui, n->self_handle);
+    return f != NULL ? f->shown : 0.0f;
+}
+
 /* The axis of the bar at `pt` (node-local), or -1. */
 static int lnv_uisb_at_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassHooks_ *hooks, LnvVec2 pt)
 {
     LnvUiScrollBars_ bars;
     LnvUiBar_ bar;
-    bool seen = true;
     int a;
     lnv_uisb_get_(ui, n, hooks, &bars);
-    if (bars.overlay && !(bars.always[0] && bars.always[1])) {
-        const LnvUiBarFade_ *f = lnv_uisb_find_(ui, n->self_handle);
-        seen = f != NULL && f->shown > 0.0f;
-    }
     for (a = 1; a >= 0; --a) {
-        if (!seen && !bars.always[a]) continue; /* what cannot be seen does not stand in the way */
         /* The corner between two bars belongs to the one at the right, or a click there would reach the content. */
         float corner = a == 0 || !bars.shown[0] ? 0.0f : bars.overlay ? LNV_UISB_STRIP_ + LNV_UISB_EDGE_ : LNV_W_SCROLLBAR_THICKNESS;
+        if (!(lnv_uisb_opacity_(ui, n, &bars, a) > 0.0f)) continue; /* what cannot be seen does not stand in the way */
         if (lnv_uisb_place_(ui, n, hooks, &bars, a, 1.0f, &bar) && (!bars.overlay || bar.max > 0.0) &&
             pt.x >= bar.track.x && pt.x <= bar.track.x + bar.track.w && pt.y >= bar.track.y &&
             pt.y <= bar.track.y + bar.track.h + corner) {
@@ -196,8 +200,11 @@ void lnv_uisb_use_(LnvUi *ui, LnvNode node)
     else f->wanted = true; /* the last frame may have been long ago */
 }
 
+/* The pointer brings up the bars of what it is over, and of what that is in. But not where there is one already: the
+ * bar of a page would cover that of a list that is as wide, which is the one that a press takes. */
 void lnv_uisb_pointer_over_(LnvUi *ui, LnvNode hit)
 {
+    bool inside[2] = {false, false};
     uint32_t guard = 0u;
     if (ui->bar_hover.id != 0u && ui->bar_hover.id != hit.id) {
         LnvUiBarFade_ *f = lnv_uisb_find_(ui, ui->bar_hover);
@@ -206,8 +213,15 @@ void lnv_uisb_pointer_over_(LnvUi *ui, LnvNode hit)
     }
     while (hit.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, hit);
+        const LnvUiClassHooks_ *hooks = lnv_uisb_hooks_(ui, n);
         if (n == NULL) break;
-        lnv_uisb_use_(ui, hit);
+        if (hooks != NULL && n->layout.has_arranged) {
+            LnvUiScrollBars_ bars;
+            lnv_uisb_get_(ui, n, hooks, &bars);
+            if (!(inside[0] && bars.shown[0]) && !(inside[1] && bars.shown[1])) lnv_uisb_use_(ui, hit);
+            inside[0] = inside[0] || bars.shown[0];
+            inside[1] = inside[1] || bars.shown[1];
+        }
         hit = n->parent;
     }
 }
@@ -241,7 +255,7 @@ static void lnv_uisb_page_(LnvUi *ui)
     (void)lnv_uiscroll_add_(ui, d->node, d->axis == 0 ? lnv_vec2((float)by, 0.0f) : lnv_vec2(0.0f, (float)by), NULL);
 }
 
-static void lnv_uisb_end_drag_(LnvUi *ui)
+void lnv_uisb_end_drag_(LnvUi *ui)
 {
     LnvNode node = ui->bar_drag.node;
     uint64_t pointer = ui->bar_drag.pointer_id;
@@ -293,8 +307,9 @@ static void lnv_uisb_drag_to_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassHo
     if (d->page != 0) return; /* the next step sees where the pointer is */
     lnv_uisb_get_(ui, n, hooks, &bars);
     if (!lnv_uisb_place_(ui, n, hooks, &bars, d->axis, 1.0f, &bar) || !(bar.travel > 1.0f)) return;
-    /* Not from where the content was: that may have grown in the meantime, and the thumb belongs under the pointer. */
-    to = (double)(point - d->grip - bar.start) / (double)bar.travel * bar.max;
+    /* Not from where the content was: that may have grown in the meantime, and the thumb belongs under the pointer, also
+     * when it has become shorter than what was above the pointer. */
+    to = (double)(point - fminf(d->grip, bar.len) - bar.start) / (double)bar.travel * bar.max;
     lnv_uisb_move_(ui, n->self_handle, hooks, &bars, d->axis, fmin(fmax(to, 0.0), bar.max) - bar.pos);
 }
 
@@ -307,7 +322,7 @@ bool lnv_uisb_holds_(const LnvUi *ui, uint64_t pointer_id)
 static void lnv_uisb_hover_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassHooks_ *hooks, const LnvUiEvent *ev)
 {
     LnvNode node = n->self_handle;
-    int a = ev->type != LNV_UI_EVENT_POINTER_CANCEL && ev->input != NULL && ev->input->u.pointer.pointer_type == LNV_POINTER_MOUSE
+    int a = ev->type != LNV_UI_EVENT_POINTER_CANCEL && ev->input != NULL && ev->input->u.pointer.pointer_type != LNV_POINTER_TOUCH
                 ? lnv_uisb_at_(ui, n, hooks, ev->position)
                 : -1;
     if ((a >= 0) != lnv_uisb_hovers_(ui, node) || (a >= 0 && a != ui->bar_hover_axis)) {
@@ -384,7 +399,7 @@ void lnv_uisb_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas)
     c_thumb = lnv_w_theme_color_(ui, n, "color.scrollbar.thumb", c_thumb);
     c_held = lnv_w_theme_color_(ui, n, "color.accent", c_thumb);
     for (a = 1; a >= 0; --a) {
-        float opacity = !bars.overlay || bars.always[a] ? 1.0f : f != NULL ? f->shown : 0.0f;
+        float opacity = lnv_uisb_opacity_(ui, n, &bars, a);
         float wide = f != NULL ? f->wide[a] : 0.0f;
         bool held = ui->bar_drag.node.id == n->self_handle.id && ui->bar_drag.axis == a && ui->bar_drag.page == 0;
         LnvPaint paint;
