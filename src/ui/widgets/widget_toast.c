@@ -633,14 +633,14 @@ static void lnv_wto_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             LnvRect badge = lnv_rect(ix, iy, 18.0f, 18.0f);
             LnvPaint tint = lnv_paint_solid(lnv_color8(accent.r, accent.g, accent.b, 32u));
             lnv_canvas_fill_ellipse(canvas, badge, &tint);
-            lnv_w_draw_icon_(canvas, sev_icon, lnv_rect(badge.x + 3.0f, badge.y + 3.0f, 12.0f, 12.0f), accent);
+            lnv_ui_icon_draw_(self->ui, canvas, sev_icon, lnv_rect(badge.x + 3.0f, badge.y + 3.0f, 12.0f, 12.0f), accent);
         }
 
         /* Draw close glyph fallback only when no internal close_btn child exists. */
         if (it->dismissible && it->close_btn.id == 0u) {
             float cx = is_rtl ? (cr.x + 12.0f) : (cr.x + cr.w - 24.0f);
             float cy = (has_title || has_action) ? (cr.y + 12.0f) : (cr.y + (cr.h - 12.0f) * 0.5f);
-            lnv_w_draw_icon_(canvas, "close", lnv_rect(cx, cy, 12.0f, 12.0f), muted);
+            lnv_ui_icon_draw_(self->ui, canvas, "close", lnv_rect(cx, cy, 12.0f, 12.0f), muted);
         }
 
         left_pad = is_rtl ? (it->dismissible ? 34.0f : 12.0f) : 38.0f;

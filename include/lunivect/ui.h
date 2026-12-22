@@ -83,6 +83,8 @@ LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b) { return a.id == b.id; }
 #define LNV_UI_EVENT_PROPERTY_CHANGED 22u
 #define LNV_UI_EVENT_TIMER 23u
 #define LNV_UI_EVENT_POPUP_CLOSED 24u
+#define LNV_UI_EVENT_KEY_CHORD_PENDING 25u   /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
+#define LNV_UI_EVENT_KEY_CHORD_CANCELLED 26u /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
 
 /* ==== Secondary Viewports & Host Services (RFC-0011 §12, RFC-0023 §2.7.1) ==================== */
 
@@ -427,14 +429,25 @@ typedef struct LnvShortcut {
 
 typedef void (*LnvCommandFn)(LnvUi *ui, LnvCommand command, void *user);
 
+#define LNV_UI_MAX_COMMANDS          4096u
+#define LNV_UI_MAX_COMMAND_LISTENERS 64u
+#define LNV_UI_MAX_COMMAND_STR_BYTES 256u
+
 typedef struct LnvCommandDesc {
     uint32_t size;
-    const char *name;                 /* "file.save"; unique within its scope */
-    const char *label;                /* display text; may contain the mnemonic '&' */
-    LnvShortcut shortcut;             /* key 0 = none */
+    const char *name;                 /* "file.save"; unique within its scope (1..256B UTF-8, no control chars) */
+    const char *label;                /* display text; may contain the mnemonic '&' (0..256B UTF-8) */
+    LnvShortcut shortcut;             /* default first-stroke shortcut; key 0 = none */
     LnvNode scope;                    /* {0} = whole UI; otherwise active while focus is inside scope */
     LnvCommandFn execute;
     void *user;
+    /* ---- RFC-0028 §1 tail extensions (read via LNV_DESC_HAS; @stability experimental) ---- */
+    LnvShortcut shortcut_second;      /* default second-stroke shortcut (key 0 = single-stroke; requires shortcut.key != 0) */
+    const char *icon_name;            /* default NULL; built-in or registered icon name (<= 128B UTF-8, copied) */
+    bool checkable;                   /* default false; toggle/radio command */
+    bool checked;                     /* default false; initial checked state (ignored when !checkable) */
+    const char *radio_group;          /* default NULL; non-NULL mutually-exclusive group in same scope (<= 128B) */
+    const char *category;             /* default NULL; display category e.g. "File"/"View" (<= 128B, copied) */
 } LnvCommandDesc;
 
 LNV_INLINE LnvCommandDesc lnv_command_desc_default(void)
@@ -448,6 +461,13 @@ LNV_INLINE LnvCommandDesc lnv_command_desc_default(void)
     d.scope.id = 0u;
     d.execute = NULL;
     d.user = NULL;
+    d.shortcut_second.key = LNV_KEY_UNKNOWN;
+    d.shortcut_second.mods = 0u;
+    d.icon_name = NULL;
+    d.checkable = false;
+    d.checked = false;
+    d.radio_group = NULL;
+    d.category = NULL;
     return d;
 }
 
