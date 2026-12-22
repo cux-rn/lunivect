@@ -1166,7 +1166,7 @@ OS 查询与变更监听：
 
 ### 10.2 全后端 Golden 与实机验证硬要求
 
-- 每类新增效果均须覆盖 **D3D11、D3D12、Vulkan、Metal、GLES3** 五后端及多 DPI（100% / 125% / 200%）Golden 参考图（Metal 取自 macOS CI 制品，GLES3 在 Adreno 650 平板上实测）；
+- 每类新增效果均须覆盖 **D3D11、D3D12、Vulkan、Metal、GLES3** 五后端及多 DPI（100% / 125% / 200%）Golden 参考图（Metal 取自 macOS CI 制品，GLES3 在 Adreno 650 平板上实测）。有简单参考实现的效果（图层滤镜，`T6-FX-03`）改用浮点参考逐像素比较，见 `DECISIONS.md` 2026-12-22；
 - 必测专项回归：设备丢失/交换链重建后的缓存纹理清空与恢复、背景滤镜 Backdrop Root 隔离、重叠双玻璃、Windows 透明窗口拖动缩放无闪烁、Android 12+ 跨窗口模糊动态开关、减少透明/减少动画开关切换。
 - 必配 fuzz 目标：`fuzz_cube_lut`、`fuzz_lottie`、`fuzz_design_tokens`、`fuzz_gif`、`fuzz_apng`、`fuzz_anim_webp`、`fuzz_svg`（对应模块 PR 中接入 CI）。
 

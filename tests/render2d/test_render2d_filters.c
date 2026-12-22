@@ -425,6 +425,7 @@ typedef struct FtLayer {
     float opacity;
     float parent_opacity;     /* 0 = none pushed */
     LnvCanvasBlend blend;
+    LnvRect clip;             /* w = 0: none pushed */
 } FtLayer;
 
 static void ft_draw_layer(LnvCanvas *c, void *user)
@@ -436,10 +437,12 @@ static void ft_draw_layer(LnvCanvas *c, void *user)
     d.filters = l->ops;
     d.filter_count = l->count;
     d.blend = l->blend;
+    if (l->clip.w > 0.0f) lnv_canvas_push_clip_rect(c, l->clip);
     if (l->parent_opacity > 0.0f) lnv_canvas_push_opacity(c, l->parent_opacity);
     lnv_canvas_push_layer(c, &d);
     ft_content(c, NULL);
     lnv_canvas_pop(c);
+    if (l->clip.w > 0.0f) lnv_canvas_pop(c);
     if (l->parent_opacity > 0.0f) lnv_canvas_pop(c);
 }
 
@@ -550,6 +553,19 @@ static void run_filter_tile_modes(LnvGpuBackend backend)
             ref_crop(want, 56, 34, 62, 44);   /* the result keeps the image's size */
             ft_run_layer(&f, &op, 1u, lnv_rect(56, 34, 62, 44));
             FT_COMPARE(&f, want, 3, what);
+            {   /* Only the left edge is visible: REPEAT still needs the pixels at the right one. */
+                FtLayer l;
+                memset(&l, 0, sizeof(l));
+                l.ops = &op;
+                l.count = 1u;
+                l.bounds = lnv_rect(56, 34, 62, 44);
+                l.clip = lnv_rect(56, 34, 6, 44);
+                l.opacity = 1.0f;
+                LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_layer, &l));
+                ft_read(&f);
+                ref_crop(want, 56, 34, 6, 44);
+                FT_COMPARE(&f, want, 3, what);
+            }
             free(want.p);
         }
     }
@@ -1321,6 +1337,9 @@ static void ft_draw_deeper(LnvCanvas *c, void *user)
         l.bounds = lnv_rect(10, 20, 40, 40);
         lnv_canvas_push_layer(c, &l);
         lnv_canvas_fill_rect(c, l.bounds, &red);
+        lnv_canvas_pop(c);
+        l.filter_count = 0u;   /* takes the texture just released, stays empty and gives it back */
+        lnv_canvas_push_layer(c, &l);
         lnv_canvas_pop(c);
     }
     if (which != 0) {
