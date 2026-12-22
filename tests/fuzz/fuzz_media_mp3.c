@@ -21,6 +21,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             for (iter = 0u; iter < 8u; iter++) {
                 if (lnv_media_audio_decoder_read_frames(dec, buf, 256u, &got) != LNV_OK || got == 0u) break;
             }
+            {
+                /* Forward, back and past the end: the first seek makes the seek table. */
+                const uint64_t targets[4] = { 30000u, 1000u, UINT64_MAX, 1u };
+                for (iter = 0u; iter < 4u; iter++) {
+                    if (lnv_media_audio_decoder_seek(dec, targets[iter], LNV_MEDIA_SEEK_EXACT, NULL) != LNV_OK) continue;
+                    (void)lnv_media_audio_decoder_read_frames(dec, buf, 256u, &got);
+                }
+            }
             lnv_media_audio_decoder_destroy(dec);
         }
         lnv_media_source_destroy(src);

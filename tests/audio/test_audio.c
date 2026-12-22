@@ -16,6 +16,7 @@
 #include "audio_internal.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1207,8 +1208,11 @@ static void test_clock_seek_gapless_and_eos(void)
         LNV_CHECK_EQ_INT(written, 256u);
 
         LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, out_pcm, 256u), LNV_OK);
+        /* No old frame is played and no new one is lost: over 5 ms (240 frames) the last old value fades out
+           and the new frames fade in. */
         for (i = 0u; i < 256u * 2u; i++) {
-            LNV_CHECK(fabsf(out_pcm[i] - 0.75f) < 1e-4f);
+            float k = i / 2u < 240u ? (float)(i / 2u + 1u) / 240.0f : 1.0f;
+            LNV_CHECK(fabsf(out_pcm[i] - (0.25f * (1.0f - k) + 0.75f * k)) < 1e-4f);
         }
         LNV_CHECK_EQ_INT(lnv_audio_stream_position(out, s, &pos), LNV_OK);
         LNV_CHECK(pos.generation > gen_before);
@@ -1673,6 +1677,340 @@ static void test_clock_qa_device_switch_resampler_oom(void)
     LNV_CHECK(saw_oom > 0u);
 }
 
+/* ---- T5-OPUS-A regression tests ------------------------------------------------------------------- */
+
+typedef struct OaRig_ {
+    LnvContext     *ctx;
+    LnvAudioEngine *eng;
+    LnvAudioOutput *out;
+    LnvAudioStream  s;
+} OaRig_;
+
+static OaRig_ oa_open_(LnvAudioMode mode, uint32_t source_rate)
+{
+    OaRig_ r;
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+
+    memset(&r, 0, sizeof(r));
+    LNV_CHECK_EQ_INT(lnv_context_create(NULL, &r.ctx), LNV_OK);
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(r.ctx, &ed, &r.eng), LNV_OK);
+    od.mode = mode;
+    sd.source_spec.format = LNV_AUDIO_FMT_F32;
+    sd.source_spec.sample_rate = source_rate;
+    sd.source_spec.channels = 2u;
+    if (mode == LNV_AUDIO_MODE_BITPERFECT) {
+        sd.source_spec.format = LNV_AUDIO_FMT_S16;
+        sd.source_spec.valid_bits = 16u;
+        od.spec = sd.source_spec;
+    }
+    r.out = qa_open_offline_(r.eng, &od);
+    sd.ring_capacity_frames = 65536u;
+    LNV_CHECK_EQ_INT(lnv_audio_stream_create(r.out, &sd, &r.s), LNV_OK);
+    return r;
+}
+
+static void oa_close_(OaRig_ *r)
+{
+    lnv_audio_output_close(r->out);
+    lnv_audio_engine_destroy(r->eng);
+    lnv_context_destroy(r->ctx);
+}
+
+static LnvAudioPosition oa_pos_(const OaRig_ *r)
+{
+    LnvAudioPosition pos;
+    LNV_CHECK_EQ_INT(lnv_audio_stream_position(r->out, r->s, &pos), LNV_OK);
+    return pos;
+}
+
+/* Render `blocks` blocks of 10 ms. The position must never go back and never jump. */
+static void oa_run_clock_(OaRig_ *r, uint32_t blocks, int64_t *last_ns)
+{
+    float sink[480 * 2];
+    uint32_t i;
+    for (i = 0u; i < blocks; i++) {
+        int64_t ns;
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r->out, sink, 480u), LNV_OK);
+        ns = oa_pos_(r).content_ns;
+        if (ns < *last_ns || ns > *last_ns + 30 * LNV_NS_PER_MS) {
+            printf("  block %u: %.3f ms -> %.3f ms\n", (unsigned)i, (double)*last_ns / 1e6, (double)ns / 1e6);
+            LNV_CHECK(ns >= *last_ns && ns <= *last_ns + 30 * LNV_NS_PER_MS);
+        }
+        *last_ns = ns;
+    }
+}
+
+/* With a Bluetooth headset (200 ms) the sound goes on after a pause for as long as the device holds it, and
+   starts again as late after a resume. The position follows what is heard and does not jump. */
+static void test_clock_position_over_pause_and_end(void)
+{
+    static const float rates[3] = { 1.0f, 1.5f, 0.75f };
+    float *zeros = (float *)calloc(48000u * 2u, sizeof(float));
+    uint32_t i;
+    LNV_REQUIRE(zeros != NULL);
+    for (i = 0u; i < 3u; i++) {
+        OaRig_ r = oa_open_(LNV_AUDIO_MODE_STANDARD, 48000u);
+        const int64_t half = (int64_t)(500.0 * rates[i]) * LNV_NS_PER_MS;
+        int64_t ns = 0;
+        uint32_t written = 0u;
+
+        lnv_audio_offline_set_sim_latency_ns_(r.out, 200 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_INT(lnv_audio_offline_set_stream_rate_(r.out, r.s, rates[i]), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, zeros, 48000u, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(r.out, r.s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        oa_run_clock_(&r, 50u, &ns);
+        LNV_CHECK_NEAR(ns, half * 3 / 5, LNV_NS_PER_MS); /* 200 of 500 ms are still on their way */
+
+        LNV_CHECK_EQ_INT(lnv_audio_stream_pause(r.out, r.s), LNV_OK);
+        oa_run_clock_(&r, 5u, &ns);
+        LNV_CHECK_EQ_INT(oa_pos_(&r).state, LNV_AUDIO_STREAM_PAUSED);
+        LNV_CHECK_NEAR(ns, half * 7 / 10, LNV_NS_PER_MS);
+        oa_run_clock_(&r, 30u, &ns);
+        LNV_CHECK_NEAR(ns, half, LNV_NS_PER_MS);
+
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        oa_run_clock_(&r, 20u, &ns);
+        LNV_CHECK_NEAR(ns, half, LNV_NS_PER_MS);
+        oa_run_clock_(&r, 60u, &ns); /* past the end of the track */
+        LNV_CHECK_EQ_INT(oa_pos_(&r).state, LNV_AUDIO_STREAM_ENDED);
+        LNV_CHECK_NEAR(ns, half * 2, LNV_NS_PER_MS);
+        oa_close_(&r);
+    }
+    free(zeros);
+}
+
+/* A resampler gives out the last 2 ms only when something follows them. At the end of a track that is
+   silence, or the end is cut off. */
+static void test_clock_resampled_end_is_heard(void)
+{
+    static const uint32_t rates[3] = { 44100u, 96000u, 48000u };
+    uint32_t n, k;
+    for (n = 0u; n < 6u; n++) { /* from 3 on: after going back to the start from the very end */
+        const uint32_t i = n % 3u;
+        OaRig_ r = oa_open_(LNV_AUDIO_MODE_STANDARD, rates[i]);
+        const uint32_t frames = rates[i] / 10u;
+        const uint32_t burst = rates[i] / 1000u; /* 1 ms at the very end */
+        float *pcm = (float *)calloc((size_t)frames * 2u, sizeof(float));
+        float heard[512 * 2];
+        double energy = 0.0;
+        uint32_t written = 0u;
+        int64_t ns = 0;
+
+        LNV_REQUIRE(pcm != NULL);
+        for (k = frames - burst; k < frames; k++) {
+            pcm[k * 2u] = pcm[k * 2u + 1u] = (float)(0.5 * sin(2.0 * 3.14159265358979 * 2000.0 * k / rates[i]));
+        }
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        if (n >= 3u) {
+            LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, pcm, frames, &written), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(r.out, r.s), LNV_OK);
+            for (k = 0u; k < 4840u; k += 40u) LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, heard, 40u), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(r.out, r.s, 0), LNV_OK);
+        }
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, pcm, frames, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(written, frames);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(r.out, r.s), LNV_OK);
+        for (k = 0u; k < 20u; k++) {
+            uint32_t f;
+            LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, heard, 512u), LNV_OK);
+            for (f = 0u; f < 512u; f++) energy += (double)heard[f * 2u] * (double)heard[f * 2u];
+            LNV_CHECK(oa_pos_(&r).content_ns >= ns);
+            ns = oa_pos_(&r).content_ns;
+        }
+        LNV_CHECK_NEAR(energy / (48.0 * 0.125), 1.0, 0.1); /* 1 ms of a sine with amplitude 0.5 */
+        LNV_CHECK_EQ_INT(oa_pos_(&r).state, LNV_AUDIO_STREAM_ENDED);
+        LNV_CHECK_NEAR(ns, 100 * LNV_NS_PER_MS, 100000);
+        LNV_CHECK_EQ_U64(oa_pos_(&r).underrun_count, 0u);
+        free(pcm);
+        oa_close_(&r);
+    }
+}
+
+static void oa_push_sine_(OaRig_ *r, uint32_t frames, double phase_frames)
+{
+    float pcm[4800 * 2];
+    uint32_t i, written = 0u;
+    LNV_REQUIRE(frames <= 4800u);
+    for (i = 0u; i < frames; i++) {
+        pcm[i * 2u] = pcm[i * 2u + 1u] = (float)(0.4 * sin(2.0 * 3.14159265358979 * 440.0 * (phase_frames + i) / 48000.0));
+    }
+    LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r->out, r->s, pcm, frames, &written), LNV_OK);
+    LNV_CHECK_EQ_INT(written, frames);
+}
+
+/* Largest step between two neighbouring samples in `frames` frames, `*last` being the one before them. */
+static float oa_max_step_(OaRig_ *r, uint32_t frames, float *last, float *out_peak)
+{
+    float pcm[2400 * 2];
+    float step = 0.0f;
+    uint32_t i;
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r->out, pcm, frames), LNV_OK);
+    *out_peak = 0.0f;
+    for (i = 0u; i < frames; i++) {
+        float d = fabsf(pcm[i * 2u] - *last);
+        if (d > step) step = d;
+        if (fabsf(pcm[i * 2u]) > *out_peak) *out_peak = fabsf(pcm[i * 2u]);
+        *last = pcm[i * 2u];
+    }
+    return step;
+}
+
+/* Cutting a wave off in the middle is heard as a click. Pause, resume and seek fade over 5 ms (240 frames);
+   the sine itself moves by at most 0.023 per frame. The start of a track is not faded. */
+static void test_clock_no_clicks_on_pause_resume_seek(void)
+{
+    static const uint32_t cuts[3] = { 1773u, 1800u, 2400u }; /* the first is near a crest of the sine */
+    uint32_t i;
+    for (i = 0u; i < 3u; i++) {
+        OaRig_ r = oa_open_(LNV_AUDIO_MODE_STANDARD, 48000u);
+        float last = 0.0f, peak = 0.0f;
+        float first[2];
+
+        oa_push_sine_(&r, 4800u, 27.0);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, first, 1u), LNV_OK);
+        LNV_CHECK_NEAR(first[0], 0.4 * sin(2.0 * 3.14159265358979 * 440.0 * 27.0 / 48000.0), 1e-4); /* full level */
+        last = first[0];
+        LNV_CHECK(oa_max_step_(&r, cuts[i], &last, &peak) < 0.05f);
+
+        LNV_CHECK_EQ_INT(lnv_audio_stream_pause(r.out, r.s), LNV_OK);
+        LNV_CHECK(oa_max_step_(&r, 240u, &last, &peak) < 0.05f);
+        LNV_CHECK(oa_max_step_(&r, 480u, &last, &peak) < 0.05f);
+        LNV_CHECK_NEAR(peak, 0.0, 1e-6);
+
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        LNV_CHECK(oa_max_step_(&r, 240u, &last, &peak) < 0.05f);
+        LNV_CHECK(oa_max_step_(&r, 480u + cuts[i] - 1773u, &last, &peak) < 0.05f);
+        LNV_CHECK_NEAR(peak, 0.4, 0.001); /* back at full level */
+
+        LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(r.out, r.s, 5000000000LL), LNV_OK);
+        if (i == 2u) LNV_CHECK(oa_max_step_(&r, 480u, &last, &peak) < 0.05f); /* the decoder needs some time */
+        oa_push_sine_(&r, 2400u, 27.0 + 54.5 * i);
+        LNV_CHECK(oa_max_step_(&r, 240u, &last, &peak) < 0.05f);
+        LNV_CHECK(oa_max_step_(&r, 480u, &last, &peak) < 0.05f);
+        LNV_CHECK_NEAR(peak, 0.4, 0.001);
+
+        LNV_CHECK_EQ_INT(lnv_audio_stream_stop(r.out, r.s), LNV_OK);
+        LNV_CHECK(oa_max_step_(&r, 240u, &last, &peak) < 0.05f);
+        LNV_CHECK(oa_max_step_(&r, 480u, &last, &peak) < 0.05f);
+        LNV_CHECK_NEAR(peak, 0.0, 1e-6);
+        oa_close_(&r);
+    }
+
+    /* A bit-perfect output changes no sample, so it does not fade. */
+    {
+        OaRig_ r = oa_open_(LNV_AUDIO_MODE_BITPERFECT, 48000u);
+        int16_t pcm[480 * 2], heard[240 * 2];
+        uint32_t written = 0u;
+        for (i = 0u; i < 960u; i++) pcm[i] = (int16_t)(12000 + (int)i);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, pcm, 480u, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, heard, 240u), LNV_OK);
+        LNV_CHECK(memcmp(heard, pcm, sizeof(heard)) == 0);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_pause(r.out, r.s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, heard, 240u), LNV_OK);
+        LNV_CHECK(heard[0] == 0 && heard[479] == 0);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, heard, 240u), LNV_OK);
+        LNV_CHECK(memcmp(heard, pcm + 480, sizeof(heard)) == 0);
+        oa_close_(&r);
+    }
+}
+
+/* A seek empties the DSPs of a stream. They give out silence for their latency, and the fade in must begin
+   behind it: otherwise it is over when the sound comes, and the sound starts with a click after all. */
+static void test_clock_no_clicks_after_seek_with_dsps(void)
+{
+    enum { LIMITER = 1, STRETCH = 2 };
+    static const struct { uint32_t rate; uint32_t dsps; } chains[5] = {
+        { 48000u, LIMITER }, { 44100u, 0u }, { 48000u, STRETCH }, { 44100u, LIMITER }, { 44100u, STRETCH | LIMITER }
+    };
+    uint32_t i, k;
+    for (i = 0u; i < 5u; i++) {
+        OaRig_ r = oa_open_(LNV_AUDIO_MODE_STANDARD, chains[i].rate);
+        float last = 0.0f, peak = 0.0f, step;
+        LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
+        LnvAudioDsp dsp;
+        bool supported = true;
+
+        dd.stream = r.s;
+        if ((chains[i].dsps & STRETCH) != 0u) {
+            const LnvAudioStretchParams sp = { 1.5f, 0.0f, false };
+            dd.kind = LNV_AUDIO_DSP_STRETCH;
+            supported = lnv_audio_dsp_create(r.out, &dd, &dsp) != LNV_ERR_UNSUPPORTED; /* optional in the build */
+            if (supported) LNV_CHECK_EQ_INT(lnv_audio_dsp_set_stretch(r.out, dsp, &sp), LNV_OK);
+        }
+        if ((chains[i].dsps & LIMITER) != 0u) {
+            const LnvAudioLimiterParams lp = { -0.3f, 5.0f, 50.0f };
+            dd.kind = LNV_AUDIO_DSP_LIMITER;
+            LNV_CHECK_EQ_INT(lnv_audio_dsp_create(r.out, &dd, &dsp), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_audio_dsp_set_limiter(r.out, dsp, &lp), LNV_OK);
+        }
+        if (supported) {
+            for (k = 0u; k < 6u; k++) oa_push_sine_(&r, 4800u, 4800.0 * k);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+            for (k = 0u; k < 30u; k++) (void)oa_max_step_(&r, 480u, &last, &peak);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(r.out, r.s, 5000000000LL), LNV_OK);
+            for (k = 0u; k < 6u; k++) oa_push_sine_(&r, 4800u, 27.0 + 4800.0 * k); /* begins near a crest */
+            for (k = 0u; k < 30u; k++) {
+                step = oa_max_step_(&r, 480u, &last, &peak);
+                if (step >= 0.05f) printf("  chain %u, block %u: step %.3f\n", (unsigned)i, (unsigned)k, (double)step);
+                LNV_CHECK(step < 0.05f);
+            }
+            LNV_CHECK(peak > 0.35f); /* and the sound is there */
+        }
+        oa_close_(&r);
+    }
+}
+
+/* At the end of a track the DSPs still hold up to 100 ms of it. A pause then must not cost those. */
+static void test_clock_tail_of_dsps(void)
+{
+    OaRig_ r = oa_open_(LNV_AUDIO_MODE_STANDARD, 48000u);
+    const LnvAudioStretchParams sp = { 1.0f, 0.0f, false };
+    LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
+    LnvAudioDsp dsp;
+    float last = 0.0f, peak = 0.0f;
+    uint32_t k, loud = 0u;
+
+    dd.stream = r.s;
+    dd.kind = LNV_AUDIO_DSP_STRETCH;
+    if (lnv_audio_dsp_create(r.out, &dd, &dsp) == LNV_ERR_UNSUPPORTED) { /* optional in the build */
+        printf("  SKIP: no time stretch in this build\n");
+        oa_close_(&r);
+        return;
+    }
+    LNV_CHECK_EQ_INT(lnv_audio_dsp_set_stretch(r.out, dsp, &sp), LNV_OK);
+    oa_push_sine_(&r, 4800u, 0.0);
+    oa_push_sine_(&r, 4800u, 4800.0);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(r.out, r.s), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+    for (k = 0u; k < 21u; k++) (void)oa_max_step_(&r, 480u, &last, &peak); /* the ring is empty now */
+    LNV_CHECK_EQ_INT(lnv_audio_stream_pause(r.out, r.s), LNV_OK);
+    for (k = 0u; k < 3u; k++) (void)oa_max_step_(&r, 480u, &last, &peak);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+    (void)oa_max_step_(&r, 480u, &last, &peak); /* fades in */
+    (void)oa_max_step_(&r, 480u, &last, &peak);
+    LNV_CHECK(peak > 0.3f);
+
+    /* Back to the start from the middle of the tail: the next end is not cut short. */
+    for (k = 0u; k < 4u; k++) (void)oa_max_step_(&r, 480u, &last, &peak);
+    LNV_CHECK(oa_pos_(&r).state != LNV_AUDIO_STREAM_ENDED);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(r.out, r.s, 0), LNV_OK);
+    oa_push_sine_(&r, 4800u, 0.0);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(r.out, r.s), LNV_OK);
+    for (k = 0u; k < 40u; k++) {
+        (void)oa_max_step_(&r, 480u, &last, &peak);
+        if (peak > 0.3f) loud++;
+    }
+    LNV_CHECK(loud >= 9u); /* of the 10 blocks that were written */
+    oa_close_(&r);
+}
+
 LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.seek_gapless_and_eos", test_clock_seek_gapless_and_eos },
     { "audio.clock.high_latency_variable_rate", test_clock_high_latency_variable_rate },
@@ -1680,6 +2018,11 @@ LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.qa_self_stop_no_reopen_loop", test_clock_qa_self_stop_no_reopen_loop },
     { "audio.clock.qa_device_switch_keeps_dsp_spec", test_clock_qa_device_switch_keeps_dsp_spec },
     { "audio.clock.qa_device_switch_resampler_oom", test_clock_qa_device_switch_resampler_oom },
+    { "audio.clock.position_over_pause_and_end", test_clock_position_over_pause_and_end },
+    { "audio.clock.resampled_end_is_heard", test_clock_resampled_end_is_heard },
+    { "audio.clock.no_clicks_on_pause_resume_seek", test_clock_no_clicks_on_pause_resume_seek },
+    { "audio.clock.no_clicks_after_seek_with_dsps", test_clock_no_clicks_after_seek_with_dsps },
+    { "audio.clock.tail_of_dsps", test_clock_tail_of_dsps },
 };
 LNV_TEST_SUITE_COUNT(audio_clock);
 
