@@ -1,0 +1,80 @@
+# Checks that are too slow, or need too scarce a runner, for every pull request.
+# SPDX-License-Identifier: MIT
+name: Weekly
+
+on:
+  schedule:
+    - cron: '40 18 * * 6'
+  pull_request:
+    paths:
+      - '.github/workflows/weekly.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: weekly-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  # The official Unicode 17.0.0 test files against our grapheme and line breaking
+  # (docs/text/unicode-conformance.md). Exits non-zero unless every case passes.
+  unicode:
+    name: Unicode 17.0.0 conformance
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libfontconfig-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libwayland-bin \
+            libegl-dev libdecor-0-dev libdbus-1-dev libibus-1.0-dev
+      - name: Build
+        run: |
+          cmake --preset linux-gcc-release -DLNV_WARNINGS_AS_ERRORS=ON
+          cmake --build --preset linux-gcc-release --target lnv_text_unicode
+      - name: Download the test files
+        run: |
+          mkdir "$RUNNER_TEMP/ucd" && cd "$RUNNER_TEMP/ucd"
+          for f in GraphemeBreakTest LineBreakTest; do
+            curl -fsSL --retry 5 --retry-all-errors -O "https://www.unicode.org/Public/17.0.0/ucd/auxiliary/$f.txt"
+          done
+          sha256sum -c <<'SUMS'
+          e2d134d2c52919bace503ebb6a551c1855fe1a1faec18478c78fff254a1793ec  GraphemeBreakTest.txt
+          e69884e0dde6a8724873f885d68c52dc14518abf9ae4ca9e2283b8773db3b752  LineBreakTest.txt
+          SUMS
+      - name: Test
+        run: |
+          ./build/linux-gcc-release/tests/lnv_text_unicode \
+            --grapheme "$RUNNER_TEMP/ucd/GraphemeBreakTest.txt" --linebreak "$RUNNER_TEMP/ucd/LineBreakTest.txt"
+
+  # Every pull request tests a Debug build on macOS; this is the optimised one that gets shipped.
+  macos-release:
+    name: macOS macos-clang-release
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: command -v ninja >/dev/null 2>&1 || brew install ninja
+      - name: Build
+        run: |
+          cmake --preset macos-clang-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_ENABLE_EXT=ON
+          cmake --build --preset macos-clang-release
+      - name: Test
+        env:
+          MTL_DEBUG_LAYER: "1"
+          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
+        run: ctest --preset macos-clang-release --output-on-failure

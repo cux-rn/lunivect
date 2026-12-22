@@ -105,6 +105,7 @@ jobs:
         run: |
           $extra = @()
           if ($env:LNV_CLANG_CL) { $extra = @("-DCMAKE_C_COMPILER=$env:LNV_CLANG_CL", "-DCMAKE_CXX_COMPILER=$env:LNV_CLANG_CL") }
+          if ('${{ matrix.preset }}' -eq 'win-msvc-asan') { $extra += "-DLNV_ENABLE_EXT=ON" }
           if ('${{ matrix.preset }}' -eq 'win-msvc-release') { $extra += @("-DLNV_ENABLE_EXT=ON", "-DCMAKE_SHARED_LINKER_FLAGS=/MAP:lunivect.map") }
           cmake --preset ${{ matrix.preset }} -DLNV_WARNINGS_AS_ERRORS=ON @extra
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -283,7 +284,11 @@ jobs:
           # Displays for the platform conformance tests: Xvfb (X11) and weston's headless backend (Wayland).
           # Fontconfig + DejaVu fonts for Text module system font discovery on Linux (T2-TEXT-01, ADR-0005).
           # Lua 5.4 for verifying Layout v1 positive corpus is valid Lua syntax (T3-LAY-01, RFC-0015 §9).
-          sudo apt-get install -y -qq xvfb weston dbus libfontconfig-dev fonts-dejavu-core lua5.4
+          sudo apt-get install -y -qq xvfb weston dbus libfontconfig-dev fonts-dejavu-core lua5.4 locales
+          # Number parsing and printing must not follow the C locale: tests switch to one with decimal commas and
+          # skip themselves where none is installed.
+          sudo locale-gen de_DE.UTF-8
+          locale -a | grep -qix 'de_DE\.utf-\?8'
       - name: Relax ASLR entropy for TSan/ASan on recent kernels
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Configure
@@ -291,8 +296,8 @@ jobs:
           EXTRA=""
           if [ "${{ matrix.preset }}" = "linux-gcc-release" ]; then
             EXTRA="-DLNV_ENABLE_EXT=ON -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-Map=lunivect.map"
-          elif [ "${{ matrix.preset }}" = "linux-clang-asan" ]; then
-            EXTRA="-DLNV_ENABLE_EXT=ON"
+          elif [ "${{ matrix.preset }}" != "linux-clang-debug" ]; then
+            EXTRA="-DLNV_ENABLE_EXT=ON"   # linux-clang-debug covers the default, without extensions
           fi
           cmake --preset ${{ matrix.preset }} -DLNV_WARNINGS_AS_ERRORS=ON $EXTRA
       - name: Build
