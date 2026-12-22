@@ -86,6 +86,8 @@
 #  include "../../src/ui/ui_theme.c"
 #  include "../../src/ui/ui_layout.c"
 #  include "../../src/ui/ui_events.c"
+#  include "../../src/ui/ui_icons.c"
+#  include "../../src/ui/ui_keymap.c"
 #  include "../../src/ui/ui_binding.c"
 #  include "../../src/ui/ui_popup.c"
 #  include "../../src/ui/ui_semantics.c"

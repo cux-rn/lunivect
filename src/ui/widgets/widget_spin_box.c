@@ -25,6 +25,7 @@ typedef struct LnvUiSpinBoxState_ {
     bool editing;
     bool internal_prop_write;
     uint8_t hovered_part; /* 0=none, 1=inc, 2=dec */
+    float wheel_rest;     /* part of a notch that has not made a step yet */
     LnvUiTextCache_ tc;
 } LnvUiSpinBoxState_;
 
@@ -227,7 +228,8 @@ static void lnv_wsb_fini_(const LnvWidgetSelf *self)
 static LnvMeasureResult lnv_wsb_measure_(const LnvWidgetSelf *self, LnvConstraints c)
 {
     LnvMeasureResult m;
-    LNV_UNUSED(self);
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-up");
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-down");
     m.size.x = fmaxf(c.min_width, fminf(140.0f, c.max_width));
     m.size.y = fmaxf(c.min_height, fminf(34.0f, c.max_height));
     m.baseline = NAN;
@@ -326,13 +328,13 @@ static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(g.inc_rect.x + 1.0f, g.mid_y,
                                                                fmaxf(0.0f, g.btn_w - 2.0f), 1.0f, sb_scale),
                                      &sp);
-                lnv_w_draw_icon_(
-                    canvas, "chevron-up",
+                lnv_ui_icon_draw_(
+                    self->ui, canvas, "chevron-up",
                     lnv_rect(g.inc_rect.x + (g.inc_rect.w - icon_sz) * 0.5f,
                              g.inc_rect.y + (g.inc_rect.h - icon_sz) * 0.5f, icon_sz, icon_sz),
                     ic_col);
-                lnv_w_draw_icon_(
-                    canvas, "chevron-down",
+                lnv_ui_icon_draw_(
+                    self->ui, canvas, "chevron-down",
                     lnv_rect(g.dec_rect.x + (g.dec_rect.w - icon_sz) * 0.5f,
                              g.dec_rect.y + (g.dec_rect.h - icon_sz) * 0.5f, icon_sz, icon_sz),
                     ic_col);
@@ -418,6 +420,7 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     }
 
     if (event->type == LNV_UI_EVENT_FOCUS_LOST) {
+        st->wheel_rest = 0.0f;
         lnv_wsb_commit_edit_buf_(self->ui, self->node, st);
         return false;
     }
@@ -502,9 +505,16 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL &&
         (n->states & LNV_STATE_FOCUSED) != 0u) {
         float wy = event->input->u.pointer.wheel_y;
+        float notches;
         double delta;
         if (!isfinite(wy) || wy == 0.0f) return false;
-        delta = (wy > 0.0f) ? st->step : -st->step;
+        /* A touchpad sends many small parts: one step for each whole notch. */
+        if ((wy > 0.0f) != (st->wheel_rest > 0.0f)) st->wheel_rest = 0.0f;
+        st->wheel_rest = fmaxf(-100.0f, fminf(st->wheel_rest + wy, 100.0f));
+        notches = truncf(st->wheel_rest * 1.001f);
+        if (notches == 0.0f) return true;
+        st->wheel_rest -= notches;
+        delta = (double)notches * st->step;
         st->editing = false;
         lnv_wsb_user_apply_(self->ui, self->node, st,
                             lnv_wsb_step_target_(st->value, delta, st->min_val, st->max_val, st->decimals));
@@ -551,7 +561,7 @@ static LnvResult lnv_wsb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     if (st == NULL || n == NULL || io_info == NULL) return LNV_ERR_STALE_HANDLE;
     if (sub_id == 0u) {
-        io_info->base.actions = LNV_SEM_ACTION_INCREMENT | LNV_SEM_ACTION_DECREMENT | LNV_SEM_ACTION_SET_VALUE;
+        io_info->base.actions |= LNV_SEM_ACTION_INCREMENT | LNV_SEM_ACTION_DECREMENT | LNV_SEM_ACTION_SET_VALUE;
         io_info->step = (float)st->step;
         return LNV_OK;
     }

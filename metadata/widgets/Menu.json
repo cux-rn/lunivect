@@ -8,6 +8,8 @@
   "content": "multiple",
   "focusable": true,
   "semantics": { "role": "menu" },
-  "properties": [],
+  "properties": [
+    { "name": "smoothScroll", "type": "Bool", "default": false, "bindable": true, "doc": "Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion." }
+  ],
   "states": ["hover", "focused", "focusVisible", "disabled"]
 }

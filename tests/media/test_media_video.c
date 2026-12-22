@@ -597,6 +597,182 @@ static void test_media_video_untrusted_limits(void)
     lnv_context_destroy(ctx);
 }
 
+/* ---- 3a. Picture and sound of one file, read by two threads --------------------------------- */
+
+#if defined(LNV_TEST_MEDIA_DAV1D)
+typedef struct TwoReader_ {
+    const uint8_t *data;
+    size_t         size;
+    size_t         pos;
+    LnvAtomicU32   inside;
+    LnvAtomicU32   overlaps; /* calls that began while another one was not over */
+    LnvAtomicU32   broken;   /* 1: the disk has been pulled out */
+} TwoReader_;
+
+static void two_enter_(TwoReader_ *t)
+{
+    if (lnv_atomic_exchange_u32(&t->inside, 1u, LNV_ORDER_ACQ_REL) != 0u) {
+        lnv_atomic_fetch_add_u32(&t->overlaps, 1u, LNV_ORDER_RELAXED);
+    }
+}
+
+static void two_leave_(TwoReader_ *t)
+{
+    lnv_atomic_store_u32(&t->inside, 0u, LNV_ORDER_RELEASE);
+}
+
+static int64_t two_read_(void *user, void *out, size_t bytes)
+{
+    TwoReader_ *t = (TwoReader_ *)user;
+    size_t left, n;
+    two_enter_(t);
+    left = t->pos < t->size ? t->size - t->pos : 0u;
+    n = bytes < left ? bytes : left;
+    lnv_sleep_ns(200000); /* a slow disk: time enough for the other thread to come in */
+    if (n > 0u) memcpy(out, t->data + t->pos, n);
+    t->pos += n;
+    two_leave_(t);
+    return lnv_atomic_load_u32(&t->broken, LNV_ORDER_RELAXED) != 0u ? -1 : (int64_t)n;
+}
+
+static int64_t two_seek_(void *user, int64_t offset, LnvMediaSeekOrigin origin)
+{
+    TwoReader_ *t = (TwoReader_ *)user;
+    int64_t to;
+    two_enter_(t);
+    to = offset + (origin == LNV_MEDIA_SEEK_CUR ? (int64_t)t->pos : origin == LNV_MEDIA_SEEK_END ? (int64_t)t->size : 0);
+    if (to >= 0) t->pos = (size_t)to;
+    two_leave_(t);
+    return to >= 0 ? to : -1;
+}
+
+static int64_t two_size_(void *user)
+{
+    TwoReader_ *t = (TwoReader_ *)user;
+    two_enter_(t);
+    two_leave_(t);
+    return (int64_t)t->size;
+}
+
+#define TWO_FRAMES_ 88200u
+typedef struct TwoSound_ {
+    LnvMediaAudioDecoder *dec;
+    float                *pcm;
+    LnvResult             result;
+    uint32_t              frames;
+} TwoSound_;
+
+static void two_decode_(TwoSound_ *s)
+{
+    uint32_t got = 1u;
+    s->frames = 0u;
+    s->result = s->dec->vtbl->seek(s->dec, 0u, LNV_MEDIA_SEEK_EXACT, NULL);
+    while (s->result == LNV_OK && got > 0u && s->frames < TWO_FRAMES_) {
+        s->result = s->dec->vtbl->read_frames(s->dec, s->pcm + s->frames, TWO_FRAMES_ - s->frames < 1024u ? TWO_FRAMES_ - s->frames : 1024u, &got);
+        s->frames += got;
+    }
+}
+
+static void two_sound_thread_(void *user)
+{
+    two_decode_((TwoSound_ *)user);
+}
+
+/* The decoders of the two tracks read from one file, each where it needs to, and some do so in threads of their own. */
+static void test_media_video_and_audio_at_once(void)
+{
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaAudioDecoder *ad = NULL;
+    LnvMediaVideoDecoder *vd = NULL;
+    LnvMediaAudioDecoderDesc adesc = lnv_media_audio_decoder_desc_default();
+    LnvMediaVideoDecoderDesc vdesc = lnv_media_video_decoder_desc_default();
+    LnvMediaReader reader;
+    TwoReader_ t;
+    TwoSound_ alone, both;
+    char path[512];
+    static uint8_t data[32768];
+    size_t size;
+    FILE *fp;
+    LnvResult r;
+    int round;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    fixture_path_(path, sizeof(path), "av1_aac_numbered.mp4");
+    fp = fopen(path, "rb");
+    LNV_REQUIRE(fp != NULL);
+    size = fread(data, 1u, sizeof(data), fp);
+    (void)fclose(fp);
+    LNV_REQUIRE(size > 0u && size < sizeof(data));
+    memset(&t, 0, sizeof(t));
+    t.data = data;
+    t.size = size;
+    memset(&reader, 0, sizeof(reader));
+    reader.size = (uint32_t)sizeof(reader);
+    reader.user = &t;
+    reader.read = two_read_;
+    reader.seek = two_seek_;
+    reader.total_size = two_size_;
+    LNV_REQUIRE(lnv_media_source_open_reader(ctx, &reader, NULL, &src) == LNV_OK);
+    vdesc.prefer_hardware = false;
+    LNV_REQUIRE(lnv_media_video_decoder_create(src, &vdesc, &vd) == LNV_OK);
+    adesc.output_format = LNV_AUDIO_FMT_F32;
+    r = lnv_media_audio_decoder_create_for_player_(src, &adesc, &ad); /* only the player has both */
+    if (r == LNV_OK) {
+        memset(&alone, 0, sizeof(alone));
+        memset(&both, 0, sizeof(both));
+        alone.dec = both.dec = ad;
+        alone.pcm = (float *)calloc(TWO_FRAMES_, sizeof(float));
+        both.pcm = (float *)calloc(TWO_FRAMES_, sizeof(float));
+        LNV_REQUIRE(alone.pcm != NULL && both.pcm != NULL);
+        two_decode_(&alone);
+        LNV_CHECK_OK(alone.result);
+        LNV_CHECK_EQ_U64(alone.frames, TWO_FRAMES_);
+        for (round = 0; round < 3; ++round) {
+            LnvThread *thread = NULL;
+            uint32_t n = 0u, wrong = 0u;
+            LNV_REQUIRE(lnv_thread_create(NULL, two_sound_thread_, &both, "sound", &thread) == LNV_OK);
+            LNV_CHECK_OK(lnv_media_video_decoder_seek(vd, 0, LNV_MEDIA_SEEK_EXACT, NULL));
+            for (;;) {
+                LnvMediaVideoFrame *f = NULL;
+                LnvMediaVideoCpuPlanes planes;
+                r = lnv_media_video_decoder_read_frame(vd, &f);
+                LNV_CHECK_OK(r);
+                if (r != LNV_OK || f == NULL) break;
+                LNV_CHECK_OK(lnv_media_video_frame_cpu_planes(f, &planes));
+                if (abs((int)planes.data[0][planes.row_pitch[0] * 32u + 32u] - (16 + 4 * (int)n)) > 1) wrong++;
+                n++;
+                lnv_media_video_frame_release(f);
+            }
+            lnv_thread_join(thread);
+            LNV_CHECK_EQ_U64(n, 50u);
+            LNV_CHECK_EQ_U64(wrong, 0u);
+            LNV_CHECK_OK(both.result);
+            LNV_CHECK_EQ_U64(both.frames, alone.frames);
+            LNV_CHECK(memcmp(alone.pcm, both.pcm, TWO_FRAMES_ * sizeof(float)) == 0);
+        }
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&t.overlaps, LNV_ORDER_RELAXED), 0u);
+
+        /* A file that could be opened and can no longer be read is not a damaged one. */
+        lnv_atomic_store_u32(&t.broken, 1u, LNV_ORDER_RELAXED);
+        LNV_CHECK_EQ_INT(ad->vtbl->seek(ad, 40000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_ERR_IO);
+        lnv_atomic_store_u32(&t.broken, 0u, LNV_ORDER_RELAXED);
+        two_decode_(&both);
+        LNV_CHECK_OK(both.result);
+        LNV_CHECK_EQ_U64(both.frames, alone.frames);
+        free(alone.pcm);
+        free(both.pcm);
+        lnv_media_audio_decoder_destroy(ad);
+    } else {
+        LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND); /* a track that cannot be decoded is not listed */
+        printf("  SKIP: no AAC decoder on this machine\n");
+    }
+    lnv_media_video_decoder_destroy(vd);
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+}
+#endif
+
 /* ---- 3b. MP4 sample-table mid-read failure + strict tracking allocator regression ----------- */
 
 typedef struct ShortReadFile_ {
@@ -1295,10 +1471,7 @@ static void test_media_video_win_mf_d3d11_stress(void)
 
     LNV_REQUIRE(GetTempPathW(MAX_PATH, tmp_dir) > 0u);
     swprintf(wpath, MAX_PATH, L"%slnv_t4_med02_h264_%lu.mp4", tmp_dir, (unsigned long)GetCurrentProcessId());
-    if (!synth_win_h264_mp4_(wpath)) {
-        printf("  SKIP media.video.win_mf_d3d11_stress: IMFSinkWriter H.264 encoder unavailable\n");
-        return;
-    }
+    LNV_REQUIRE(synth_win_h264_mp4_(wpath));
     LNV_REQUIRE(WideCharToMultiByte(CP_UTF8, 0, wpath, -1, utf8_path, (int)sizeof(utf8_path), NULL, NULL) > 0);
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
 
@@ -2126,6 +2299,9 @@ LNV_TEST_SUITE(media_video) = {
     {"media.video.qa_nv12_bounds_and_copy", test_media_video_qa_nv12_bounds_and_copy},
     {"media.video.dav1d_and_render", test_media_video_dav1d_and_render},
     {"media.video.untrusted_limits", test_media_video_untrusted_limits},
+#if defined(LNV_TEST_MEDIA_DAV1D)
+    {"media.video.and_audio_at_once", test_media_video_and_audio_at_once},
+#endif
     {"media.video.mp4_short_read_alloc_size", test_media_video_mp4_short_read_alloc_size},
     {"media.video.mp4_declared_count_not_preallocated", test_media_video_mp4_declared_count_not_preallocated},
     {"media.video.mp4_zero_size_sample", test_media_video_mp4_zero_size_sample},

@@ -144,6 +144,8 @@ ROLE_C = {
     "dock_space": "LNV_ROLE_DOCK_SPACE",
     "graph": "LNV_ROLE_GRAPH",
     "spin_button": "LNV_ROLE_SPIN_BUTTON",
+    "tool_bar": "LNV_ROLE_TOOL_BAR",
+    "status_bar": "LNV_ROLE_STATUS_BAR",
 }
 
 LENGTH_RE = re.compile(r"^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(dp|px|%|em|\*)$")
@@ -2144,7 +2146,7 @@ def gen_schemas(model, root, out_root):
     api_modules = {}
     declared_modules = api_reference.load_declared_modules()
     define_re = re.compile(r"^#define\s+(LNV_[A-Z0-9_]+)\s+(.+)$")
-    comment_tail_re = re.compile(r"(?:/\*.*?\*/|//.*$)")
+    comment_tail_re = re.compile(r"(?:/\*.*?(?:\*/|$)|//.*$)")
     for rel in sorted(header_paths):
         mod = api_reference.module_of(rel, declared_modules)
         entry = api_modules.setdefault(mod, {"headers": [], "functions": [], "types": [], "constants": []})

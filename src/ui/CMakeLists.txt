@@ -9,6 +9,7 @@ set(LNV_UI_SOURCES
     ui_tree.c
     ui_props.c
     ui_anim.c
+    ui_scroll.c
     ui_theme.c
     ui_layout.c
     ui_events.c
@@ -16,6 +17,8 @@ set(LNV_UI_SOURCES
     ui_popup.c
     ui_semantics.c
     ui_draw.c
+    ui_icons.c
+    ui_keymap.c
     widgets/widget_common.c
     widgets/widget_basic.c
     widgets/widget_controls.c
@@ -36,7 +39,9 @@ set(LNV_UI_SOURCES
     widgets/widget_tree_view.c
     widgets/widget_table_view.c
     widgets/widget_property_grid.c
-    widgets/widget_dock_space.c)
+    widgets/widget_dock_space.c
+    widgets/widget_tool_bar.c
+    widgets/widget_status_bar.c)
 list(TRANSFORM LNV_UI_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_UI_SOURCES ${LNV_UI_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 

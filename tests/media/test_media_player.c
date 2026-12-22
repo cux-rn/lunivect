@@ -49,10 +49,12 @@ static bool mp_env_truthy_(const char *name)
 #endif
 
 #if defined(LNV_HAS_GPU)
-static LnvGpuDevice *mp_create_test_gpu_(LnvContext *ctx)
+static LnvGpuDevice *mp_create_test_gpu_(LnvContext *ctx, LnvResult *out_r, bool *out_optional)
 {
     LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
     LnvGpuDevice *dev = NULL;
+    LnvResult r;
+    bool optional = false;
 #if defined(_WIN32)
     dd.backend = LNV_GPU_BACKEND_D3D11;
     if (!mp_env_truthy_("LNV_TEST_D3D11_HARDWARE")) dd.flags |= LNV_GPU_DEVICE_SOFTWARE;
@@ -61,12 +63,17 @@ static LnvGpuDevice *mp_create_test_gpu_(LnvContext *ctx)
 #elif defined(__ANDROID__)
     dd.backend = LNV_GPU_BACKEND_VULKAN;
     if (!mp_env_truthy_("LNV_TEST_VK_VALIDATION")) dd.flags &= ~LNV_GPU_DEVICE_DEBUG;
+    optional = true;
 #else
     dd.backend = LNV_GPU_BACKEND_VULKAN;
     if (!mp_env_truthy_("LNV_TEST_VK_HARDWARE")) dd.flags |= LNV_GPU_DEVICE_SOFTWARE;
     if (!mp_env_truthy_("LNV_TEST_VK_VALIDATION")) dd.flags &= ~LNV_GPU_DEVICE_DEBUG;
+    optional = true;
 #endif
-    if (lnv_gpu_device_create(ctx, &dd, &dev) != LNV_OK) return NULL;
+    r = lnv_gpu_device_create(ctx, &dd, &dev);
+    if (out_r != NULL) *out_r = r;
+    if (out_optional != NULL) *out_optional = optional;
+    if (r != LNV_OK) return NULL;
     return dev;
 }
 #endif
@@ -114,7 +121,14 @@ static void test_media_player_manual_playback_and_loop(void)
     LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
 
 #if defined(LNV_HAS_GPU)
-    gpu = mp_create_test_gpu_(ctx);
+    {
+        LnvResult gr = LNV_OK;
+        bool opt = false;
+        gpu = mp_create_test_gpu_(ctx, &gr, &opt);
+        if (gpu == NULL && !(opt && gr == LNV_ERR_UNSUPPORTED)) {
+            LNV_REQUIRE(gr == LNV_OK);
+        }
+    }
 #endif
     mp_fixture_path_(path, sizeof(path), "av1_bt709_8bit_gop15.ivf");
     LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, path, NULL, &src) == LNV_OK);
@@ -547,7 +561,14 @@ static void test_media_player_device_lost_recovery(void)
     cd.allocator = &tracker.iface;
     LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
 #if defined(LNV_HAS_GPU)
-    gpu = mp_create_test_gpu_(ctx);
+    {
+        LnvResult gr = LNV_OK;
+        bool opt = false;
+        gpu = mp_create_test_gpu_(ctx, &gr, &opt);
+        if (gpu == NULL && !(opt && gr == LNV_ERR_UNSUPPORTED)) {
+            LNV_REQUIRE(gr == LNV_OK);
+        }
+    }
 #endif
 
     mp_fixture_path_(path, sizeof(path), "av1_bt601_8bit_gop15.mp4");
@@ -780,6 +801,7 @@ static void test_media_player_qa_threaded_seek_resets_audio(void)
     size_t wav_sz = 0u;
     uint8_t *wav = mp_make_test_wav_(48000u, 96000u, &wav_sz); /* 2 s */
     float render_buf[1024u * 2u];
+    float before;
     float first = 0.0f;
     bool seek_done = false;
     uint32_t f;
@@ -813,6 +835,7 @@ static void test_media_player_qa_threaded_seek_resets_audio(void)
         lnv_sleep_ns(2000000ULL);
         LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, render_buf, 1024u), LNV_OK);
     }
+    before = render_buf[1023u * 2u];
 
     LNV_REQUIRE(lnv_media_player_seek(player, 1500000000LL, LNV_MEDIA_SEEK_EXACT) == LNV_OK);
     for (i = 0; i < 5000 && !seek_done; ++i) {
@@ -822,12 +845,14 @@ static void test_media_player_qa_threaded_seek_resets_audio(void)
         if (!seek_done) lnv_sleep_ns(1000000ULL);
     }
     LNV_REQUIRE(seek_done);
-    /* First non-silent audio after the seek (the owner services the player in position()). */
+    /* First audio after the seek that is louder than before it (the owner services the player in position()),
+       taken behind the 5 ms in which the old level fades out and the new audio fades in. */
     for (i = 0; i < 2000; ++i) {
         LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
         LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, render_buf, 64u), LNV_OK);
-        if (render_buf[0] != 0.0f) {
-            first = render_buf[0];
+        if (render_buf[0] > before) {
+            LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, render_buf, 256u), LNV_OK);
+            first = render_buf[255u * 2u];
             break;
         }
         lnv_sleep_ns(1000000ULL);
@@ -996,11 +1021,19 @@ static void test_media_player_qa_pres_ring_in_flight_no_overwrite(void)
     uint32_t i, j;
 
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
-    gpu = mp_create_test_gpu_(ctx);
-    if (gpu == NULL) {
-        printf("  SKIP media.player.qa_pres_ring_in_flight_no_overwrite: no GPU available\n");
-        lnv_context_destroy(ctx);
-        return;
+    {
+        LnvResult gr = LNV_OK;
+        bool opt = false;
+        gpu = mp_create_test_gpu_(ctx, &gr, &opt);
+        if (gpu == NULL) {
+            if (opt && gr == LNV_ERR_UNSUPPORTED) {
+                printf("  SKIP media.player.qa_pres_ring_in_flight_no_overwrite: optional Vulkan unavailable (%s)\n",
+                       lnv_result_name(gr));
+                lnv_context_destroy(ctx);
+                return;
+            }
+            LNV_REQUIRE(gr == LNV_OK);
+        }
     }
 
     mp_fixture_path_(path, sizeof(path), "av1_bt709_8bit_gop15.ivf");

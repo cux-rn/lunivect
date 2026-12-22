@@ -35,6 +35,7 @@
     "SpinBox",
     "SplitView",
     "Stack",
+    "StatusBar",
     "Switch",
     "TabView",
     "TableView",
@@ -42,6 +43,7 @@
     "TextArea",
     "TextField",
     "Toast",
+    "ToolBar",
     "Tooltip",
     "TreeView",
     "VideoView",
@@ -388,7 +390,8 @@
         "gap",
         "selectionMode",
         "scrollOffset",
-        "scrollBarVisibility"
+        "scrollBarVisibility",
+        "smoothScroll"
       ],
       "events": [
         "onSelectionChange",
@@ -410,7 +413,9 @@
       "content": "multiple",
       "focusable": true,
       "summary": "Overlay menu container aligning MenuItem columns with keyboard navigation and cascading submenus.",
-      "properties": [],
+      "properties": [
+        "smoothScroll"
+      ],
       "events": [],
       "states": [
         "hover",
@@ -491,7 +496,8 @@
         "showDescriptions",
         "nameColumnRatio",
         "rowHeight",
-        "scrollOffset"
+        "scrollOffset",
+        "smoothScroll"
       ],
       "events": [
         "onPropertyChange"
@@ -589,7 +595,8 @@
       "properties": [
         "scrollX",
         "scrollY",
-        "scrollOffset"
+        "scrollOffset",
+        "smoothScroll"
       ],
       "events": [
         "onScroll"
@@ -691,6 +698,22 @@
       "events": [],
       "states": []
     },
+    "StatusBar": {
+      "id": 42,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "multiple",
+      "focusable": false,
+      "summary": "Sectioned status bar with text, command buttons, progress, priority collapse, and opt-in live announcements.",
+      "properties": [],
+      "events": [],
+      "states": [
+        "hover",
+        "pressed",
+        "disabled"
+      ]
+    },
     "Switch": {
       "id": 20,
       "base": "Control",
@@ -758,7 +781,8 @@
         "showHeader",
         "selectionMode",
         "scrollOffset",
-        "scrollBarVisibility"
+        "scrollBarVisibility",
+        "smoothScroll"
       ],
       "events": [
         "onSelectionChange",
@@ -812,7 +836,8 @@
         "tabSize",
         "acceptTab",
         "minLines",
-        "maxVisibleLines"
+        "maxVisibleLines",
+        "smoothScroll"
       ],
       "events": [
         "onChange",
@@ -863,9 +888,6 @@
       "focusable": false,
       "summary": "Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements.",
       "properties": [
-        "severity",
-        "durationMs",
-        "dismissible",
         "placement",
         "maxVisible"
       ],
@@ -876,6 +898,29 @@
       ],
       "states": [
         "hover",
+        "disabled"
+      ]
+    },
+    "ToolBar": {
+      "id": 43,
+      "base": "Control",
+      "abstract": false,
+      "category": "container",
+      "content": "multiple",
+      "focusable": true,
+      "summary": "Command-bound toolbar with four display modes, custom items, roving keyboard focus, RTL mirroring, and overflow menu.",
+      "properties": [
+        "orientation",
+        "displayMode",
+        "iconSize",
+        "overflowEnabled"
+      ],
+      "events": [],
+      "states": [
+        "hover",
+        "pressed",
+        "focused",
+        "focusVisible",
         "disabled"
       ]
     },
@@ -906,7 +951,8 @@
         "indent",
         "selectionMode",
         "scrollOffset",
-        "scrollBarVisibility"
+        "scrollBarVisibility",
+        "smoothScroll"
       ],
       "events": [
         "onSelectionChange",

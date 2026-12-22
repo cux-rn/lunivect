@@ -2,7 +2,7 @@
 # (tools/ci/merge_on_green.py). GitHub's own auto-merge cannot do this here: it waits only for
 # required checks, which a private repository on the free plan cannot set (DECISIONS.md 2026-12-03).
 # Two triggers:
-# - a CI/Shaders/CodeQL workflow finishing (workflow_run, which runs the default branch's copy);
+# - a CI/CodeQL workflow finishing (workflow_run, which runs the default branch's copy);
 # - label added or new commits pushed (pull_request: [labeled, synchronize]).
 # Not pull_request_target: GitHub refuses it on public repositories (startup_failure on every run,
 # KI-036, KI-118), which silently disabled both jobs below. pull_request runs the PR branch's copy
@@ -21,7 +21,7 @@ name: Merge on green
 
 on:
   workflow_run:
-    workflows: [CI, "Shaders (macOS)", CodeQL]
+    workflows: [CI, CodeQL]
     types: [completed]
   pull_request:
     types: [labeled, synchronize]

@@ -514,6 +514,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     lnv_vec_init(&ui->canvas_draws, alloc, sizeof(LnvUiCanvasDrawEntry_), LNV_ALIGNOF(LnvUiCanvasDrawEntry_));
     lnv_vec_init(&ui->list_views, alloc, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
     lnv_vec_init(&ui->split_scratch, alloc, 1u, 8u);
+    lnv_uiscroll_init_(ui);
 
     r = lnv_uival_pool_init_(&ui->strings, alloc);
     if (r == LNV_OK) {
@@ -555,6 +556,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
             lnv_font_collection_release(ui->fonts);
             ui->fonts = NULL;
         }
+        lnv_uiscroll_destroy_(ui);
         lnv_uianim_destroy_(ui);
         lnv_uireg_destroy_(ui);
         lnv_handle_table_destroy(&ui->nodes);
@@ -621,6 +623,7 @@ void lnv_ui_destroy(LnvUi *ui)
     }
 
     /* Destroy animation driver first so no callbacks fire during node teardown. */
+    lnv_uiscroll_destroy_(ui);
     lnv_uianim_destroy_(ui);
 
     /* Reclaim root subtree, then any detached live nodes. */
@@ -772,8 +775,15 @@ LnvResult lnv_ui_update(LnvUi *ui)
     /* 2. Dispatch queued platform/host input events against the previous layout (RFC-0011 §2, §7). */
     lnv_uiev_process_queue_(ui);
 
+    /* 2b. Expire any pending two-chord sequence ONLY after processing queued events so event
+       timestamps win over late frame pump timestamps (RFC-0028 §4.1). */
+    if (ui->has_frame) {
+        lnv_ui_keymap_flush_timeout_(ui, ui->frame.time_ns);
+    }
+
     /* 3. Step UI clock on internal LnvAnimDriver. */
     r = lnv_uianim_step_(ui);
+    if (r == LNV_OK) lnv_uiscroll_step_(ui);
 
     /* 4. Reconcile styles, subtree themes, disabled propagation, and hot layout/inherited caches top-down. */
     if (r == LNV_OK) {
@@ -805,6 +815,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
     /* 4b. Move focus out if the focused node became hidden/collapsed/disabled during reconcile (RFC-0011 §7.3). */
     if (r == LNV_OK) {
         lnv_uiev_validate_focus_after_reconcile_(ui);
+        lnv_uipop_close_hidden_anchors_(ui);
     }
 
     /* 5. Measure & arrange dirty subtrees against current viewports (RFC-0011 §5, RFC-0023 §2.7.1). */
@@ -856,6 +867,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
     if (r == LNV_OK && ui->ev_prop_changes.count > 0u) {
         lnv_uiev_flush_prop_changes_(ui);
     }
+    if (r == LNV_OK && ui->split_resized.id != 0u) lnv_w_split_view_flush_resize_(ui);
 
     /* 6. Reclaim unused stale style sets and compiled themes only when themes or registry changed. */
     if (r == LNV_OK && ui->style_gc_needed) {
@@ -866,6 +878,11 @@ LnvResult lnv_ui_update(LnvUi *ui)
        lnv_uisem_flush_ clears LNV_UI_DIRTY_SEMANTICS before invoking the observer so observer mutations persist. */
     if (r == LNV_OK) {
         lnv_uisem_flush_(ui);
+    }
+
+    /* 8. Pre-create/re-upload bitmap icons before render2d_begin so first frame draws pixels (RFC-0028 §1.4). */
+    if (r == LNV_OK) {
+        lnv_ui_icons_prepare_render_(ui);
     }
 
     ui->in_update = false;
@@ -884,7 +901,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
     has_posted = lnv_atomic_load_u32(&ui->post_count, LNV_ORDER_ACQUIRE) != 0u;
 
     if (ui->tree_dirty != 0u || has_posted || lnv_uibind_needs_frame_(ui) || lnv_w_list_view_needs_frame_(ui) ||
-        lnv_uisem_needs_frame_(ui)) {
+        lnv_uisem_needs_frame_(ui) || lnv_uiscroll_needs_frame_(ui)) {
         return true;
     }
     if (ui->viewport_count > 0u) {

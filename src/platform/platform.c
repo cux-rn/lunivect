@@ -360,6 +360,25 @@ bool lnv_platform_queue_empty_(const LnvPlatform *p)
     return p->head >= p->queue.count;
 }
 
+void lnv_platform_measure_wheel_(LnvEvent *ev, const LnvWheelUnits_ *units, int64_t *last_precise_ns)
+{
+    LnvPointerEventData *pe = &ev->u.pointer;
+    bool precise;
+    if (!isfinite(pe->wheel_x) || !isfinite(pe->wheel_y)) pe->wheel_x = pe->wheel_y = 0.0f;
+    /* Only a device without notches sends parts of one. It also hits a whole number now and then. */
+    precise = pe->wheel_x != floorf(pe->wheel_x) || pe->wheel_y != floorf(pe->wheel_y);
+    if (precise) {
+        *last_precise_ns = ev->timestamp_ns;
+    } else {
+        precise = *last_precise_ns != 0 && ev->timestamp_ns >= *last_precise_ns &&
+                  ev->timestamp_ns - *last_precise_ns < 500 * LNV_NS_PER_MS;
+    }
+    /* A notched wheel turns in one direction at a time. */
+    pe->wheel_unit_dip = precise && units->precise > 0.0f ? units->precise :
+                         pe->wheel_y != 0.0f ? units->notch_y : units->notch_x;
+    pe->wheel_flags = precise ? LNV_WHEEL_PRECISE : 0u;
+}
+
 LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const char *const *strings, uint32_t count)
 {
     LnvQueuedEvent_ q;
@@ -818,6 +837,11 @@ void lnv_platform_destroy(LnvPlatform *platform)
             (void)platform->be->cancel_drag(platform, platform->active_drag_id);
         }
         LNV_ASSERT(!platform->in_drag_modal);
+        return;
+    }
+    if (platform->in_live) {
+        (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
+                                 "lnv_platform_destroy: called re-entrantly during live resize callback");
         return;
     }
     if (platform->host_cb_depth > 0u) {

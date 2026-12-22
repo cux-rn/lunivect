@@ -359,6 +359,15 @@ struct LnvPlatform {
 /* ---- Common helpers for backends (platform.c) ------------------------------------------------ */
 LnvResult lnv_platform_fail_(const LnvPlatform *p, LnvResult r, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 /* Queue an event; `strings` (count of them, may be NULL entries = "") are copied. */
+/* DIP for one unit of wheel_x and wheel_y. */
+typedef struct LnvWheelUnits_ {
+    float notch_x, notch_y;
+    float precise;                     /* of a precise device; 0 = like a notch */
+} LnvWheelUnits_;
+#define LNV_WHEEL_LINE_DIP 16.0f
+/* Fill in wheel_unit_dip and wheel_flags from wheel_x, wheel_y and the event's time. `last_precise_ns` is the caller's,
+ * 0 at first. */
+void lnv_platform_measure_wheel_(LnvEvent *ev, const LnvWheelUnits_ *units, int64_t *last_precise_ns);
 LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const char *const *strings, uint32_t count);
 bool lnv_platform_queue_empty_(const LnvPlatform *p);
 LnvPlatformWindow *lnv_platform_find_window_(const LnvPlatform *p, uint32_t id);
@@ -661,6 +670,7 @@ LnvResult lnv_linux_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControl
 void lnv_linux_media_controls_pump_(LnvPlatform *p);
 bool lnv_linux_media_controls_bus_name_for_test_(const LnvMediaControls *mc, char *out_buf, size_t out_cap);
 void lnv_linux_media_controls_build_bus_name_for_test_(const char *app_id, char *out_buf, size_t out_cap);
+void lnv_linux_media_controls_emit_props_for_test_(void *bus);
 uint64_t lnv_linux_media_controls_dbus_tid_for_test_(LnvPlatform *p);
 uint64_t lnv_linux_system_prefs_dbus_tid_for_test_(const void *sys_prefs_state);
 void *lnv_linux_sdl_ensure_dbus_(LnvPlatform *p, uint32_t wake_type);

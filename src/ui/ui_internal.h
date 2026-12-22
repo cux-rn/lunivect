@@ -139,6 +139,36 @@ typedef struct LnvUiClassPropDefault_ {
     LnvUiStoredVal_ value;
 } LnvUiClassPropDefault_;
 
+/* What the core needs to know about a built-in container beyond its public callbacks. The widget hands it over when it
+ * is registered, so the core does not name the widget and a program without it need not link it (KI-268). Holds for
+ * exactly this class, not for classes derived from it. Every function may be NULL. */
+struct LnvUiNode_;
+
+/* How far the content of a scrolling widget can still go: DIP, x and y, never negative. */
+typedef struct LnvUiScrollRange_ {
+    double back[2];             /* towards the start */
+    double forward[2];          /* towards the end */
+    bool   wants_goal;          /* in: the motion is for the row that the widget was last asked to show */
+    bool   has_goal;            /* out: `goal` is how far that is now; positive = towards the end */
+    double goal[2];
+} LnvUiScrollRange_;
+
+typedef struct LnvUiClassHooks_ {
+    bool clips_children;         /* children are drawn and hit inside the border box only */
+    /* The part of the box that children are drawn and hit in, node-local; false: all of it. */
+    bool (*child_area)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvRect *out_area);
+    /* Drawn over the children, inside the clip of the box. */
+    void (*post_draw)(LnvUi *ui, const struct LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
+    /* The cursor over the widget's own parts; LNV_CURSOR_DEFAULT: use the `cursor` property. */
+    LnvSystemCursor (*cursor)(const LnvUi *ui, const struct LnvUiNode_ *n);
+    /* Both or neither: a widget that ui_scroll.c can move. */
+    void (*scroll_range)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvUiScrollRange_ *io_range);
+    /* Move the content by this much now and raise onScroll. Call lnv_uiscroll_moved_ before the handlers run. */
+    void (*scroll_by)(LnvUi *ui, LnvNode node, LnvVec2 delta);
+    /* A motion for the row that the widget was asked to show (`wants_goal`) has come to its end. */
+    void (*scroll_arrived)(LnvUi *ui, LnvNode node);
+} LnvUiClassHooks_;
+
 typedef struct LnvUiClassEntry_ {
     LnvWidgetClassId id;
     uint32_t slot;
@@ -151,6 +181,7 @@ typedef struct LnvUiClassEntry_ {
     bool focusable;
     bool uses_builtin_strs;
     LnvWidgetCallbacks resolved_cb;
+    const LnvUiClassHooks_ *hooks;   /* NULL: none */
     size_t state_size;
     size_t state_align;
     LnvPropId *own_props;
@@ -549,6 +580,12 @@ struct LnvUi {
     LnvVec anim_slots;           /* LnvUiAnimSlot_ */
     uint32_t active_anim_count;
 
+    /* Scrolling on its way (ui_scroll.c) */
+    LnvVec scroll_motions;       /* LnvUiScrollMotion_ */
+    LnvNode scroll_mover;        /* the widget that the step is moving, until it has moved */
+    uint32_t scroll_write_depth; /* > 0: scrollOffset is written by the widget itself */
+    bool scroll_in_step;
+
     /* Events, subscriptions, commands, timers, focus & gestures (RFC-0011 §7) */
     LnvHandleTable subs;         /* payload: LnvUiSubEntry_, tag: LNV_HANDLE_TAG_UI_SUBSCRIPTION */
     LnvHandleTable commands;     /* payload: LnvUiCmdEntry_, tag: LNV_HANDLE_TAG_UI_COMMAND */
@@ -586,17 +623,23 @@ struct LnvUi {
     LnvVec popups;               /* LnvUiPopupEntry_ (open order, bottom -> top) */
     LnvNode popup_dismiss_anchor;/* anchor of light-dismiss popup closed during current POINTER_DOWN */
 
-    /* Built-in hover Tooltip popup state (LNV_PROP_TOOL_TIP, T2-UI-02) */
+    /* Built-in hover Tooltip popup state (LNV_PROP_TOOL_TIP, T2-UI-02, RFC-0028 §3 sub-items) */
     LnvNode tooltip_node;        /* lazily created reusable LNV_WIDGET_TOOLTIP */
-    LnvNode tooltip_target;      /* hovered node owning non-empty LNV_PROP_TOOL_TIP */
+    LnvNode tooltip_target;      /* hovered node owning non-empty LNV_PROP_TOOL_TIP or sub-item tooltip */
+    uint64_t tooltip_sub_key;    /* non-zero for ToolBar/StatusBar virtual sub-item tooltips */
+    LnvRect tooltip_anchor_rect; /* local rect inside tooltip_target when tooltip_has_sub_rect */
+    bool tooltip_has_sub_rect;
     int64_t tooltip_deadline_ns; /* INT64_MAX when no hover tooltip pending */
     bool tooltip_open;
+    LnvNode tooltip_suppressed_node; /* clicked target whose tooltip stays suppressed until pointer moves off */
+    uint64_t tooltip_suppressed_sub;
 
     /* Sparse Canvas widget draw callbacks (lnv_ui_canvas_set_draw, RFC-0011 §6) */
     LnvVec canvas_draws;         /* LnvUiCanvasDrawEntry_ */
 
     /* Phase 3 extended widget trackers & monotonic scratch (RFC-0014) */
     LnvVec list_views;           /* LnvNode (live ListView instances for model-change flush) */
+    LnvNode split_resized;       /* SplitView that owes a RESIZE event after the next layout */
     LnvVec split_scratch;        /* monotonic scratch stack for SplitView layout & drag */
 
     /* Named declarative event handler table (RFC-0015 §5.2) */
@@ -640,6 +683,35 @@ struct LnvUi {
     LnvTextInputConfig main_ime_cfg; /* latest extended IME config (caret_dip in local DIP) */
     bool has_main_ime_cfg;
     bool main_ime_has_mirror;    /* true when active main session uses mirror/TEXT_REPLACE protocol */
+
+    /* RFC-0028 T5-WB-01: command listeners, internal listeners, custom icon registry, keymap & two-chord state */
+    LnvVec cmd_listeners;          /* LnvUiCmdListenerEntry_ (app-facing, capped at 64) */
+    LnvVec internal_cmd_listeners; /* LnvUiCmdListenerEntry_ (built-in widgets, uncapped) */
+    uint64_t next_cmd_listener_id;
+    uint64_t next_internal_cmd_listener_id;
+    uint64_t next_cmd_reg_seq;
+    uint64_t cmd_version;          /* bumped on every command or keybinding mutation */
+    uint32_t cmd_listener_dispatch_depth;
+    uint32_t internal_cmd_listener_dispatch_depth;
+    void *icon_registry;         /* opaque LnvUiIconRegistry_ owned by ui_icons.c */
+    void *keymap_state;          /* opaque LnvUiKeymapState_ owned by ui_keymap.c */
+    uint32_t chord_timeout_ms;   /* [200, 10000], default 1500 */
+    bool chord_pending;
+    LnvShortcut chord_first;     /* active first stroke when chord_pending == true */
+    int64_t chord_deadline_ns;   /* INT64_MAX when idle */
+    bool ime_composing;
+    uint64_t ime_composing_gen;
+    LnvNode ime_composing_node;
+    bool suppress_text_active;
+    LnvKey suppress_text_key;
+    int64_t suppress_text_time_ns;
+    bool suppress_repeat_key_active;
+    LnvKey suppress_repeat_key;
+    bool icons_dirty_gpu;
+    bool icons_need_rescan;
+    uint64_t icons_last_dev_gen;
+    bool cur_altgr_produces_text;
+    LnvNode last_focused_node; /* previous focus captured before updating focused_node (RFC-0028) */
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
@@ -677,6 +749,8 @@ extern const LnvWidgetClassDesc lnv_meta_widget_tree_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_table_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_property_grid_;
 extern const LnvWidgetClassDesc lnv_meta_widget_dock_space_;
+extern const LnvWidgetClassDesc lnv_meta_widget_tool_bar_;
+extern const LnvWidgetClassDesc lnv_meta_widget_status_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_list_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_split_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_menu_;
@@ -685,9 +759,6 @@ extern const LnvWidgetClassDesc lnv_meta_widget_menu_separator_;
 extern const LnvWidgetClassDesc lnv_meta_widget_dialog_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tab_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_video_view_;
-
-/* Cross-module internal helper from Lunivect::Render2D (same UI -> Render2D edge). */
-extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
 
 #ifndef LNV_META_BUILTIN_THEME_DEFINED_
 #define LNV_META_BUILTIN_THEME_DEFINED_
@@ -706,6 +777,9 @@ typedef struct LnvMetaBuiltinTheme_ {
 extern const LnvMetaBuiltinTheme_ lnv_meta_builtin_themes_[];
 extern const uint32_t lnv_meta_builtin_theme_count_;
 #endif
+
+/* Cross-module internal helper from Lunivect::Render2D (same UI -> Render2D edge). */
+extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
 
 /* ==== Internal Helpers Across src/ui/ ======================================================== */
 
@@ -781,6 +855,7 @@ LnvResult lnv_uireg_init_(LnvUi *ui);
 void lnv_uireg_destroy_(LnvUi *ui);
 LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc *meta_desc,
                                             const LnvWidgetCallbacks *callbacks, size_t state_size, size_t state_align);
+void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks);
 const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId id);
 const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot);
 const LnvUiClassEntry_ *lnv_uireg_class_by_name_(const LnvUi *ui, const char *name);
@@ -846,6 +921,25 @@ void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, Ln
 void lnv_ui_apply_ime_avoidance_(LnvUi *ui);
 LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
 
+/* ui_scroll.c (RFC-0037 §3) */
+void lnv_uiscroll_init_(LnvUi *ui);
+void lnv_uiscroll_destroy_(LnvUi *ui);
+/* The wheel event `wheel` moves the content by `delta` DIP (positive = towards the end), with the next step. False if it
+ * is going to the end of its range already: then the event is for the view around it. */
+bool lnv_uiscroll_add_(LnvUi *ui, LnvNode node, LnvVec2 delta, const LnvEvent *wheel);
+/* Send the content `delta` DIP from where it is, smoothly. False if that is not possible: move it at once.
+ * `has_goal`: LnvUiScrollRange_.goal says in each step how far there is still to go. */
+bool lnv_uiscroll_to_(LnvUi *ui, LnvNode node, LnvVec2 delta, bool has_goal);
+void lnv_uiscroll_stop_(LnvUi *ui, LnvNode node);
+/* A widget has moved its content, and not just to correct it: ends the motion unless it was the motion that did it. */
+void lnv_uiscroll_moved_(LnvUi *ui, LnvNode node);
+/* How a widget writes its own scrollOffset, also during layout. False if that failed: nothing has moved. */
+bool lnv_uiscroll_write_(LnvUi *ui, LnvNode node, LnvVec2 offset);
+/* scrollOffset is about to be set: from outside, that ends the motion. */
+void lnv_uiscroll_on_set_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *pe, const LnvValue *val);
+void lnv_uiscroll_step_(LnvUi *ui);
+bool lnv_uiscroll_needs_frame_(const LnvUi *ui);
+
 /* ui_events.c */
 LnvResult lnv_uiev_init_(LnvUi *ui);
 void lnv_uiev_destroy_(LnvUi *ui);
@@ -853,13 +947,16 @@ void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent);
 void lnv_uiev_fire_timers_(LnvUi *ui);
 void lnv_uiev_process_queue_(LnvUi *ui);
+/* How far a wheel event moves the content, in DIP; positive = towards the end. `viewport` (0 = unknown) limits what one
+ * event of a notched wheel can do. */
+LnvVec2 lnv_uiev_wheel_delta_(const LnvEvent *ev, LnvVec2 viewport);
 void lnv_uiev_validate_focus_after_reconcile_(LnvUi *ui);
 void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *old_val);
 void lnv_uiev_flush_prop_changes_(LnvUi *ui);
 bool lnv_uiev_needs_frame_(const LnvUi *ui, int64_t *out_deadline_ns);
 bool lnv_uiev_is_command_disabled_(const LnvUi *ui, LnvCommand cmd);
-bool lnv_uiev_command_info_(const LnvUi *ui, LnvCommand cmd, const char **out_label, LnvShortcut *out_shortcut,
-                            bool *out_enabled);
+bool lnv_uiev_command_info_(const LnvUi *ui, LnvCommand cmd, const char **out_label, bool *out_enabled);
+const char *lnv_wmenu_item_displayed_shortcut_(const LnvUi *ui, LnvNode item);
 LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source);
 LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt);
 LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 point);
@@ -868,6 +965,54 @@ bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node);
 bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, const void *args);
 bool lnv_ui_dispatch_named_handler_(LnvUi *ui, const char *name, LnvUiEvent *event);
+LnvKeyMods lnv_uiev_normalize_mods_(LnvKeyMods mods);
+const char *lnv_uiev_key_name_(LnvKey key, char tmp[16]);
+void lnv_uiev_notify_cmd_change_(LnvUi *ui, LnvCommand cmd, uint32_t flags);
+typedef void (*LnvUiInternalCmdListenerFn_)(LnvUi *ui, LnvCommand cmd, uint32_t changed, void *user);
+LnvResult lnv_uiev_add_internal_cmd_listener_(LnvUi *ui, LnvUiInternalCmdListenerFn_ fn, void *user,
+                                              uint64_t *out_id);
+void lnv_uiev_remove_internal_cmd_listener_(LnvUi *ui, uint64_t id);
+bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
+
+/* widgets/widget_tool_bar.c & widget_status_bar.c (RFC-0028 §3 internal hooks) */
+bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
+                             uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
+bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n);
+bool lnv_w_status_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
+                               uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
+
+typedef struct LnvUiCmdSnap_ {
+    LnvCommand handle;
+    LnvNode scope;
+    const char *name;
+    LnvShortcut default_first;
+    LnvShortcut default_second;
+    bool enabled;
+} LnvUiCmdSnap_;
+
+/* Collect live commands for keymap index rebuild / conflict queries (ui_keymap.c). */
+LnvResult lnv_uiev_snapshot_commands_(const LnvUi *ui, LnvVec *out_snaps);
+/* Check if `name` is valid UTF-8, length in [min_len, max_len], and contains no ASCII control chars (<0x20, 0x7F). */
+bool lnv_uiev_clean_str_ok_(const char *s, size_t min_len, size_t max_len);
+
+/* ui_icons.c (RFC-0028 §1.4) */
+void lnv_ui_icons_init_(LnvUi *ui);
+void lnv_ui_icons_destroy_(LnvUi *ui);
+bool lnv_ui_icon_is_builtin_(const char *name);
+void lnv_ui_icon_mark_needed_(LnvUi *ui, const char *name);
+void lnv_ui_icons_prepare_render_(LnvUi *ui);
+void lnv_ui_icon_draw_(LnvUi *ui, LnvCanvas *canvas, const char *name, LnvRect box, LnvColor8 color);
+
+/* ui_keymap.c (RFC-0028 §4) */
+LnvResult lnv_ui_keymap_init_(LnvUi *ui);
+void lnv_ui_keymap_destroy_(LnvUi *ui);
+void lnv_ui_keymap_mark_dirty_(LnvUi *ui);
+bool lnv_ui_keymap_is_dirty_(const LnvUi *ui);
+bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produces_text);
+void lnv_ui_keymap_on_key_up_(LnvUi *ui, LnvKey key);
+void lnv_ui_keymap_cancel_pending_(LnvUi *ui, uint32_t reason);
+void lnv_ui_keymap_flush_timeout_(LnvUi *ui, int64_t now_ns);
+bool lnv_ui_keymap_is_pure_modifier_(LnvKey key, uint32_t scancode);
 
 /* ui_binding.c */
 LnvResult lnv_uibind_init_(LnvUi *ui);
@@ -893,6 +1038,7 @@ bool lnv_uipop_on_escape_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uipop_close_top_for_back_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uipop_close_for_viewport_(LnvUi *ui, LnvViewportId viewport);
+void lnv_uipop_close_hidden_anchors_(LnvUi *ui);
 void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uiev_clear_pointers_for_viewport_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uiev_clear_hover_after_viewport_detach_(LnvUi *ui);
@@ -913,6 +1059,7 @@ void lnv_wm_canvas_on_node_destroy_(LnvUi *ui, LnvNode handle);
 
 /* widgets/widget_list_view.c (RFC-0014 §3) */
 void lnv_w_list_view_flush_models_(LnvUi *ui);
+void lnv_w_split_view_flush_resize_(LnvUi *ui);
 bool lnv_w_list_view_needs_frame_(const LnvUi *ui);
 bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_node, LnvNode row_node,
                                         LnvSemanticInfo *io_info);
@@ -938,13 +1085,11 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
 void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool had_old_states,
                                 uint32_t old_states);
 
-/* widgets/widget_split_view.c (RFC-0014 §4) */
-LnvSystemCursor lnv_w_split_view_cursor_(const LnvUi *ui, const LnvUiNode_ *n);
-void lnv_w_split_view_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
-
 /* widgets/widget_tab_view.c (RFC-0014 §7) */
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index);
 LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg);
+bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t index,
+                                  LnvRect *out_icon_rect, LnvRect *out_close_rect);
 
 /* widgets/widget_video_view.c (RFC-0019 §6.1) */
 LnvRect lnv_wvv_compute_fit_rect_(LnvRect cr, float nat_w, float nat_h, uint32_t fit);

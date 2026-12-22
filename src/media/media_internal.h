@@ -6,6 +6,8 @@
 #define LUNIVECT_MEDIA_INTERNAL_H
 
 #include "lunivect/media.h"
+#include "lunivect/core/thread.h"
+#include "lunivect/core/time.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -124,6 +126,21 @@ LNV_INLINE uint64_t lnv_media_rd_u64le_(const uint8_t *p)
     return (uint64_t)lnv_media_rd_u32le_(p) | ((uint64_t)lnv_media_rd_u32le_(p + 4) << 32);
 }
 
+#define LNV_MEDIA_FLUSH_POLL_MS 2u
+#define LNV_MEDIA_FLUSH_MAX_NS  100000000LL /* an output that does not run never discards anything */
+
+/* After a seek the ring stays full of old sound until the audio thread discards it, a device period later. What fits
+ * in before that is a few ms: heard alone, with a gap behind it. True: look again in LNV_MEDIA_FLUSH_POLL_MS.
+ * `since_ns` is 0 at the seek. */
+LNV_INLINE bool lnv_media_wait_for_flush_(int64_t *since_ns, uint32_t writable, uint32_t capacity)
+{
+    int64_t now_ns;
+    if (writable >= capacity / 2u) return false;
+    now_ns = lnv_time_now_ns();
+    if (*since_ns == 0) *since_ns = now_ns;
+    return now_ns - *since_ns < LNV_MEDIA_FLUSH_MAX_NS;
+}
+
 LNV_INLINE int64_t lnv_media_frames_to_ns_(uint64_t frames, uint32_t sample_rate)
 {
     if (frames == 0u || sample_rate == 0u) return 0;
@@ -192,10 +209,22 @@ typedef struct LnvMediaReader_ {
     size_t              prefix_len;
     size_t              prefix_pos;
     bool                use_prefix;
+
+    /* Picture and sound of one file are read by different threads, also by some that belong to the system's decoders. */
+    LnvMutex            at_mutex;
+    bool                has_at_mutex;
 } LnvMediaReader_;
 
 int64_t lnv_mr_read_(LnvMediaReader_ *r, void *out_buf, size_t bytes);
 bool    lnv_mr_read_exact_(LnvMediaReader_ *r, void *out_buf, size_t bytes);
+/* Read from a position, for decoders: any number of threads may do so at a time. The two above share one position and
+ * are for one thread, when a source is opened. A stream that cannot seek ignores `offset` and goes on where it is. */
+int64_t lnv_mr_read_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes);
+bool    lnv_mr_read_exact_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes);
+#if defined(_WIN32)
+/* The position of a Media Foundation byte stream after a seek, or -1. */
+int64_t lnv_mf_stream_seek_(LnvMediaReader_ *r, uint64_t pos, int64_t offset, bool relative);
+#endif
 int64_t lnv_mr_seek_(LnvMediaReader_ *r, int64_t offset, LnvMediaSeekOrigin origin);
 int64_t lnv_mr_tell_(LnvMediaReader_ *r);
 int64_t lnv_mr_size_(LnvMediaReader_ *r);
@@ -247,7 +276,7 @@ struct LnvMediaSource {
     uint64_t                audio_start_offset;
     bool                    id3v2_oversized_skipped;
     bool                    has_leading_id3v2;
-    uint64_t                id3v2_total_bytes;
+    uint64_t                id3v2_total_bytes; /* > 0 without has_leading_id3v2: dropped, see lnv_media_fill_prefix_ */
 
     /* Container-specific cached probe data. */
     LnvMediaOpusHead_       opus_head;

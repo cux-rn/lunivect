@@ -238,7 +238,7 @@ LnvResult lnv_media_audio_decoder_seek(LnvMediaAudioDecoder *decoder, uint64_t t
     if (!lnv_media_decoder_check_not_attached_(decoder)) {
         return LNV_ERR_BUSY;
     }
-    if (!decoder->source->reader.is_seekable) {
+    if (!decoder->source->track.is_seekable) { /* also false for a chained Ogg in a seekable file */
         return LNV_ERR_UNSUPPORTED;
     }
     return decoder->vtbl->seek(decoder, target_frame, mode, out_actual_frame);

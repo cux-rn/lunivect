@@ -13,7 +13,8 @@
     { "name": "showDescriptions", "type": "Bool", "default": true, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Whether the bottom description pane is visible." },
     { "name": "nameColumnRatio", "type": "Float", "default": 0.42, "min": 0.15, "max": 0.85, "affects": ["arrange", "render"], "bindable": true, "doc": "Fraction of width allocated to the property name column." },
     { "name": "rowHeight", "type": "Float", "default": 28.0, "min": 16.0, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Fixed property row height in DIP." },
-    { "name": "scrollOffset", "type": "Point", "default": [0.0, 0.0], "affects": ["arrange", "render"], "bindable": true, "animatable": true, "doc": "Current scroll offset in DIP." }
+    { "name": "scrollOffset", "type": "Point", "default": [0.0, 0.0], "affects": ["arrange", "render"], "bindable": true, "animatable": true, "doc": "Current scroll offset in DIP." },
+    { "name": "smoothScroll", "type": "Bool", "default": false, "bindable": true, "doc": "Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion." }
   ],
   "events": [
     { "name": "onPropertyChange", "args": null, "routing": "bubble", "doc": "Raised when a property value is edited through the PropertyGrid." }

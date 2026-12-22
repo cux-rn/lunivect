@@ -30,6 +30,7 @@ add_executable(lnv_unit_tests
     unit/test_pak.c
     unit/test_jobs.c
     unit/test_undo.c
+    unit/test_settings.c
     unit/test_fx01_core.c
     unit/test_path_ops.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
@@ -40,7 +41,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo fx01 path_ops)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
@@ -378,9 +379,28 @@ if(TARGET Lunivect::GPU)
 endif()
 
 # ---- Render2D (T2-R2D-01, RFC-0007) --------------------------------------------------------
+# One backend's tests as separate CTest entries: with a software Vulkan and ASan, all of them in one process would
+# come close to the time limit.
+function(lnv_add_render2d_tests target name suite labels)
+    set(_prefix render2d.${suite})
+    set(_entries ${name}_filters.${suite})
+    add_test(NAME ${name}_filters.${suite} COMMAND ${target} ${_prefix}.filter)
+    if(NOT suite STREQUAL "gles3")   # layer filters only; the rest of Render2D is covered by golden.gles3
+        add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass)
+        list(APPEND _entries ${name}.${suite})
+    endif()
+    if(LNV_RENDER2D_FILTERS)
+        add_test(NAME ${name}_backdrop.${suite} COMMAND ${target} ${_prefix}.backdrop)
+        add_test(NAME ${name}_glass.${suite} COMMAND ${target} ${_prefix}.glass)
+        list(APPEND _entries ${name}_backdrop.${suite} ${name}_glass.${suite})
+    endif()
+    set_tests_properties(${_entries} PROPERTIES TIMEOUT 300 LABELS "${labels}")
+endfunction()
+
 if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL))
     add_executable(lnv_render2d_tests
         render2d/render2d_main.c
+        render2d/test_cube_lut.c
         render2d/test_render2d.c
         render2d/test_render2d_filters.c
         unit/lnv_test_runner.c)
@@ -415,14 +435,15 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_METAL=1)
         list(APPEND _lnv_r2d_suites metal)
     endif()
-    if(LNV_GPU_GLES3)   # layer filters only; the rest of Render2D is covered by golden.gles3
+    if(LNV_GPU_GLES3)
         target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_GLES3=1)
         list(APPEND _lnv_r2d_suites gles3)
     endif()
     lnv_apply_defaults(lnv_render2d_tests)
+    add_test(NAME render2d.cube_lut COMMAND lnv_render2d_tests render2d.cube_lut.)
+    set_tests_properties(render2d.cube_lut PROPERTIES TIMEOUT 60 LABELS "unit")
     foreach(suite ${_lnv_r2d_suites})
-        add_test(NAME render2d.${suite} COMMAND lnv_render2d_tests render2d.${suite}.)
-        set_tests_properties(render2d.${suite} PROPERTIES TIMEOUT 300 LABELS "unit")
+        lnv_add_render2d_tests(lnv_render2d_tests render2d ${suite} "unit")
     endforeach()
 endif()
 
@@ -573,6 +594,7 @@ if(TARGET Lunivect::Media)
         media/test_media_video.c
         media/test_media_subtitle.c
         media/test_media_player.c
+        media/test_media_player_transport.c
         unit/lnv_test_runner.c)
     if(APPLE)
         list(APPEND _lnv_media_test_srcs media/test_media_video_apple.m)
@@ -585,6 +607,9 @@ if(TARGET Lunivect::Media)
     add_executable(lnv_media_tests ${_lnv_media_test_srcs})
     target_include_directories(lnv_media_tests PRIVATE unit golden ${CMAKE_SOURCE_DIR}/src/media)
     target_link_libraries(lnv_media_tests PRIVATE Lunivect::Media)
+    if(LNV_ENABLE_AUDIO)
+        target_include_directories(lnv_media_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/audio) # offline test hooks
+    endif()
     if(ANDROID)
         target_compile_definitions(lnv_media_tests PRIVATE LNV_MEDIA_FIXTURES_DIR="${LNV_ANDROID_MEDIA_FIXTURES_DIR}")
     else()
@@ -932,10 +957,14 @@ if(TARGET Lunivect::UI)
         ui/test_ui_style.c
         ui/test_ui_layout.c
         ui/test_ui_events.c
+        ui/test_ui_scroll.c
         ui/test_ui_extra.c
         ui/test_ui_semantics_ex.c
         ui/test_ui_viewports.c
         ui/test_ui_reentrancy_matrix.c
+        ui/test_ui_event_invariants.c
+        ui/test_workbench_p1.c
+        ui/test_workbench_p3.c
         ui/widgets/test_widgets_basic.c
         ui/widgets/test_widgets_controls.c
         ui/widgets/test_widgets_media.c
@@ -970,6 +999,8 @@ if(TARGET Lunivect::UI)
     add_test(NAME ui.video_view COMMAND lnv_ui_tests ui.video_view)
     set_tests_properties(ui.video_view PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.pro COMMAND lnv_ui_tests ui.pro.)
+    add_test(NAME ui.workbench.p1 COMMAND lnv_ui_tests ui.workbench.)
+    set_tests_properties(ui.workbench.p1 PROPERTIES TIMEOUT 60 LABELS "unit")
     set_tests_properties(ui.pro PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.viewports COMMAND lnv_ui_tests ui.viewports.)
     set_tests_properties(ui.viewports PROPERTIES TIMEOUT 60 LABELS "unit")
@@ -990,10 +1021,18 @@ if(TARGET Lunivect::Game2D)
     endif()
     if(LNV_GPU_D3D11)
         target_compile_definitions(lnv_game2d_tests PRIVATE LNV_TEST_G2D_D3D11=1)
-    elseif(LNV_GPU_METAL)
-        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_TEST_G2D_METAL=1)
-    elseif(LNV_GPU_VULKAN)
+    endif()
+    if(LNV_GPU_D3D12)
+        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_TEST_G2D_D3D12=1)
+    endif()
+    if(LNV_GPU_VULKAN)
         target_compile_definitions(lnv_game2d_tests PRIVATE LNV_TEST_G2D_VULKAN=1)
+    endif()
+    if(LNV_GPU_METAL)
+        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_TEST_G2D_METAL=1)
+    endif()
+    if(LNV_GPU_GLES3)
+        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_TEST_G2D_GLES3=1)
     endif()
     if(WIN32)
         target_compile_definitions(lnv_game2d_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -1264,6 +1303,7 @@ if(LNV_BUILD_SHARED)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_widgets.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_pro.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_workbench.h")
     endif()
     if(LNV_ENABLE_LAYOUT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/layout.h")
@@ -1311,10 +1351,11 @@ endif()
 
 # ---- Fuzz targets ---------------------------------------------------------------------
 # Each target links the module it exercises (LNV_FUZZ_LIB_<target>).
-set(LNV_FUZZ_TARGETS utf8 path path_ops lnvpak)
+set(LNV_FUZZ_TARGETS utf8 path path_ops lnvpak settings_json)
 set(LNV_FUZZ_LIB_utf8 Lunivect::Core)
 set(LNV_FUZZ_LIB_path Lunivect::Core)
 set(LNV_FUZZ_LIB_path_ops Lunivect::Core)
+set(LNV_FUZZ_LIB_settings_json Lunivect::Core)
 set(LNV_FUZZ_LIB_lnvpak Lunivect::Core)
 if(TARGET Lunivect::Image)
     list(APPEND LNV_FUZZ_TARGETS image_png image_jpeg)   # T1-IMG-01
@@ -1328,8 +1369,9 @@ if(TARGET Lunivect::Platform)
     set(LNV_FUZZ_LIB_single_instance_ipc Lunivect::Platform)
 endif()
 if(TARGET Lunivect::Render2D)
-    list(APPEND LNV_FUZZ_TARGETS r2d_path)               # T2-R2D-02
+    list(APPEND LNV_FUZZ_TARGETS r2d_path cube_lut)      # T2-R2D-02, T6-FX-03b
     set(LNV_FUZZ_LIB_r2d_path Lunivect::Render2D)
+    set(LNV_FUZZ_LIB_cube_lut Lunivect::Render2D)
 endif()
 if(TARGET Lunivect::Text)
     list(APPEND LNV_FUZZ_TARGETS font text_layout android_fonts_xml)       # T2-TEXT-01, T7-AND-01
@@ -1342,10 +1384,11 @@ if(TARGET Lunivect::Core)
     set(LNV_FUZZ_LIB_code_editor Lunivect::Core)
 endif()
 if(TARGET Lunivect::UI)
-    list(APPEND LNV_FUZZ_TARGETS text_field text_area dock_layout)   # T2-UI-02, T5-UI-05, T5-UI-07
+    list(APPEND LNV_FUZZ_TARGETS text_field text_area dock_layout keymap_json)   # T2-UI-02, T5-UI-05, T5-UI-07, T5-WB-01
     set(LNV_FUZZ_LIB_text_field Lunivect::UI)
     set(LNV_FUZZ_LIB_text_area Lunivect::UI)
     set(LNV_FUZZ_LIB_dock_layout Lunivect::UI)
+    set(LNV_FUZZ_LIB_keymap_json Lunivect::UI)
 endif()
 if(TARGET Lunivect::Media)
     # T3-MED-01 (ADR-0015 §3, RFC-0013) + T4-MED-02 (ADR-0008, RFC-0019): audio, metadata & video container fuzzers.
