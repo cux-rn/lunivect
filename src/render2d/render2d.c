@@ -8,6 +8,7 @@
 
 #include "lunivect/core/overflow.h"
 
+#include <math.h>
 #include <stdlib.h>
 
 /* ---- Error reporting ------------------------------------------------------------------------- */
@@ -471,6 +472,7 @@ LnvResult lnv_r2d_push_item_(LnvRender2D *r, const LnvR2dDrawItem_ *item)
     r->items[r->item_count++] = *item;
     if (item->pass_idx < r->pass_count) {
         r->passes[item->pass_idx].item_count++;
+        if (item->blend != LNV_CANVAS_BLEND_NORMAL) r->passes[item->pass_idx].blends = true;
         if (item->draw_kind == LNV_R2D_DRAW_PATH) {
             r->passes[item->pass_idx].path_vtx_count += item->path_vtx_count;
         }
@@ -1534,6 +1536,58 @@ static bool r2d_replay_scissor(const LnvR2dPass_ *replay, const LnvR2dPass_ *fro
     return true;
 }
 
+/* Whether `it`, recorded for pass `from`, may show in `replay`. Conservative: compares its bounding box. */
+static bool r2d_replay_sees(const LnvRender2D *r, const LnvR2dDrawItem_ *it, const LnvR2dPass_ *from, const LnvR2dPass_ *replay)
+{
+    const float *m = it->inst.xform_m, *t = it->inst.xform_t_size;
+    float dx = (float)(from->origin_x - replay->origin_x), dy = (float)(from->origin_y - replay->origin_y);
+    float x0, y0, x1, y1, cx = 0.0f, cy = 0.0f, hx, hy;
+    LnvR2dYuvInst_ yuv;
+    if (it->draw_kind == LNV_R2D_DRAW_PATH) {
+        const LnvR2dPathVertex_ *v = r->path_verts + it->path_vtx_first;
+        uint32_t i;
+        if (it->path_vtx_count == 0u) return false;
+        x0 = x1 = v[0].pos[0];
+        y0 = y1 = v[0].pos[1];
+        for (i = 1u; i < it->path_vtx_count; ++i) {
+            if (v[i].pos[0] < x0) x0 = v[i].pos[0];
+            if (v[i].pos[0] > x1) x1 = v[i].pos[0];
+            if (v[i].pos[1] < y0) y0 = v[i].pos[1];
+            if (v[i].pos[1] > y1) y1 = v[i].pos[1];
+        }
+    } else {   /* as in the vertex shaders */
+        if (it->draw_kind == LNV_R2D_DRAW_CUSTOM) {
+            m = it->custom_inst.xform_m;
+            t = it->custom_inst.xform_t_size;
+            hx = it->custom_inst.quad_pad[0];
+            hy = it->custom_inst.quad_pad[1];
+        } else if (it->draw_kind == LNV_R2D_DRAW_YUV) {
+            memcpy(&yuv, &it->inst, sizeof(yuv));   /* stored there, but laid out differently */
+            m = yuv.xform_m;
+            t = yuv.xform_t_size;
+            hx = t[2] + yuv.meta[0];
+            hy = t[3] + yuv.meta[1];
+        } else {
+            cx = it->inst.quad[0];
+            cy = it->inst.quad[1];
+            hx = it->inst.quad[2];
+            hy = it->inst.quad[3];
+        }
+        x0 = t[0] + m[0] * cx + m[2] * cy;
+        y0 = t[1] + m[1] * cx + m[3] * cy;
+        x1 = fabsf(m[0] * hx) + fabsf(m[2] * hy);
+        y1 = fabsf(m[1] * hx) + fabsf(m[3] * hy);
+        cx = x0;
+        cy = y0;
+        x0 = cx - x1;
+        x1 = cx + x1;
+        y0 = cy - y1;
+        y1 = cy + y1;
+    }
+    /* Written so that NaN counts as visible; one pixel for rounding. */
+    return !(x1 + dx < -1.0f || y1 + dy < -1.0f || x0 + dx > (float)replay->width + 1.0f || y0 + dy > (float)replay->height + 1.0f);
+}
+
 /* Draw items [first, end), recorded for pass `from`, into the open render pass `into`: the same one, or a replay. */
 static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, const LnvR2dPass_ *from,
                            const LnvR2dPass_ *into, const LnvGpuTransient *fp)
@@ -1555,6 +1609,10 @@ static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, c
     i = first;
     while (i < end) {
         const LnvR2dDrawItem_ *head = &x->items[i];
+        if (from != into && !r2d_replay_sees(r, head, from, into)) {
+            ++i;
+            continue;
+        }
         uint32_t want_mode = (head->draw_kind == LNV_R2D_DRAW_PATH) ? 2u
                            : (head->draw_kind == LNV_R2D_DRAW_CUSTOM ? 3u
                            : (head->draw_kind == LNV_R2D_DRAW_YUV ? 4u : 1u));
@@ -1582,6 +1640,10 @@ static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, c
                 }
                 if (nx->draw_kind == LNV_R2D_DRAW_PATH) batch_path_verts += nx->path_vtx_count;
                 ++j;
+            }
+            while (from != into && j > i + 1u && !r2d_replay_sees(r, &x->items[j - 1u], from, into)) {
+                --j;
+                if (head->draw_kind == LNV_R2D_DRAW_PATH) batch_path_verts -= x->items[j].path_vtx_count;
             }
         }
 

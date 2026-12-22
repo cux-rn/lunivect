@@ -142,6 +142,7 @@ float filter_to_linear(float c) { return c <= 0.04045 ? c / 12.92 : pow(max((c +
 // Unpremultiplied, sRGB-encoded components of a stored colour, and back.
 float4 filter_decode(float4 c, bool linear_target)
 {
+    c.a = min(c.a, 1.0);   // more after LNV_CANVAS_BLEND_ADD in a float target
     float3 rgb = c.a > 1e-5 ? saturate(c.rgb / c.a) : float3(0.0, 0.0, 0.0);
     if (linear_target) rgb = float3(filter_to_srgb(rgb.r), filter_to_srgb(rgb.g), filter_to_srgb(rgb.b));
     return float4(rgb, c.a);

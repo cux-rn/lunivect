@@ -449,6 +449,7 @@ static LnvResult r2d_flt_resolve(LnvCanvas *c, const LnvFilterOp *ops, uint32_t 
             if (ch->steps[i].mode == LNV_FILTER_TILE_DECAL) ch->steps[i].mode = LNV_FILTER_TILE_CLAMP;
             else extent = bounds;
         }
+        if (root != NULL && ch->steps[i].kind == LNV_FILTER_MORPHOLOGY) ch->steps[i].mode = LNV_FILTER_TILE_CLAMP;
         ch->steps[i].extent = extent;
         extent = r2d_flt_step_extent(&ch->steps[i], extent);
         ch->steps[i].need = extent;   /* narrowed below */
@@ -690,11 +691,10 @@ static LnvR2dFilterImage_ r2d_flt_morph(LnvR2dFilterBuilder_ *b, LnvR2dFilterIma
 }
 
 /* Continue the image past its edges over everything the blur of `out` reads. */
-static LnvR2dFilterImage_ r2d_flt_tile(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_ src, const LnvR2dFilterStep_ *s, LnvR2dBox_ out)
+static LnvR2dFilterImage_ r2d_flt_tile(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_ src, const LnvR2dFilterStep_ *s, LnvR2dBox_ input)
 {
     /* On a side where the layer was not recorded up to its edge, that edge is out of reach. */
     LnvR2dBox_ edge = r2d_flt_box_intersect(s->extent, src.box);
-    LnvR2dBox_ input = r2d_flt_blur_input(s, out);
     LnvR2dFilterRows_ rows;
     LnvR2dFilterImage_ next;
     if (input.x0 >= edge.x0 && input.y0 >= edge.y0 && input.x1 <= edge.x1 && input.y1 <= edge.y1) return src;
@@ -875,7 +875,7 @@ LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint3
         memset(&rows, 0, sizeof(rows));
         switch (s->kind) {
         case LNV_FILTER_GAUSSIAN_BLUR:
-            next = s->mode != LNV_FILTER_TILE_DECAL ? r2d_flt_tile(&b, cur, s, out) : cur;
+            next = s->mode != LNV_FILTER_TILE_DECAL ? r2d_flt_tile(&b, cur, s, r2d_flt_blur_input(s, out)) : cur;
             next = r2d_flt_blur(&b, next, s->sigma_x, s->sigma_y, out, false);
             /* A coarse result is enlarged by whoever reads it: the parent, unless another step follows. */
             if (b.result == LNV_OK && (next.nx > 1 || next.ny > 1) && i + 1u < ch->count) {
@@ -889,6 +889,9 @@ LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint3
             next = r2d_flt_shadow(&b, cur, s, out);
             break;
         case LNV_FILTER_MORPHOLOGY:
+            if (s->mode == LNV_FILTER_TILE_CLAMP) {   /* a backdrop: the last pixels repeat, as for a blur */
+                cur = r2d_flt_tile(&b, cur, s, r2d_flt_box_grow(out, (int32_t)ceilf(s->radius_x), (int32_t)ceilf(s->radius_y)));
+            }
             next = r2d_flt_morph(&b, cur, s, out, false);
             break;
         case LNV_FILTER_OUTLINE:
@@ -931,28 +934,74 @@ static LnvResult r2d_flt_shader(LnvRender2D *r, bool found, const LnvGpuShaderDe
 
 /* ---- Backdrops (lnv_canvas_draw_backdrop) --------------------------------------------------------- */
 
-LnvResult lnv_r2d_backdrop_replay_(LnvCanvas *c, const uint32_t *passes, uint32_t count, LnvR2dBox_ area, uint32_t *out_pass)
+/* `inner` over what pass `pass` shows, both the size of `area`. */
+static LnvResult r2d_replay_composite(LnvRender2D *r, uint32_t inner, uint32_t pass)
+{
+    const LnvR2dPass_ *p = &r->passes[inner];
+    LnvR2dDrawItem_ item;
+    float hx = 0.5f * (float)p->width, hy = 0.5f * (float)p->height;
+    memset(&item, 0, sizeof(item));
+    item.inst.quad[2] = hx;
+    item.inst.quad[3] = hy;
+    item.inst.xform_m[0] = 1.0f;
+    item.inst.xform_m[3] = 1.0f;
+    item.inst.xform_t_size[0] = hx;
+    item.inst.xform_t_size[1] = hy;
+    item.inst.xform_t_size[2] = hx;
+    item.inst.xform_t_size[3] = hy;
+    item.inst.params[2] = (float)p->width / (float)p->tex_w;
+    item.inst.params[3] = (float)p->height / (float)p->tex_h;
+    item.inst.paint0[0] = item.inst.paint0[1] = item.inst.paint0[2] = item.inst.paint0[3] = 1.0f;
+    item.inst.paint1[1] = 1.0f;
+    item.inst.paint1[2] = 1.0f;
+    item.inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_RGBA;
+    item.inst.meta[1] = lnv_r2d_target_is_linear_(p->format) ? 1.0f : 0.0f;
+    item.inst.meta[2] = (float)LNV_R2D_TEX_EXTRA_NEAREST;
+    item.blend = LNV_CANVAS_BLEND_NORMAL;
+    item.scissor[2] = p->width;
+    item.scissor[3] = p->height;
+    item.pass_idx = pass;
+    item.extra_tex_id = p->tex.id;
+    return lnv_r2d_push_item_(r, &item);
+}
+
+static LnvResult r2d_replay(LnvCanvas *c, const uint32_t *passes, uint32_t count, bool canvas, LnvR2dBox_ area, uint32_t *out_pass)
 {
     LnvRender2D *r = c->r2d;
     LnvR2dReplay_ *rp = (LnvR2dReplay_ *)lnv_arena_alloc(&r->frame_arena, sizeof(*rp), LNV_R2D_ALIGNOF(LnvR2dReplay_));
     LnvResult res;
-    uint32_t i;
+    uint32_t i, inner = 0u;
     if (rp == NULL) return LNV_ERR_OUT_OF_MEMORY;
     memset(rp, 0, sizeof(*rp));
-    rp->clear_to_canvas = passes[count - 1u] == 0u && c->load == LNV_GPU_LOAD_CLEAR;
+    rp->clear_to_canvas = canvas;
     for (i = count; i > 0u; --i) {
-        uint32_t items = r->passes[passes[i - 1u]].item_count;
-        if (items == 0u) continue;
+        const LnvR2dPass_ *p = &r->passes[passes[i - 1u]];
+        if (p->item_count == 0u) continue;
+        if (i != count && p->blends) break;   /* its items blend with the layer alone, not with what is behind it */
         rp->segs[rp->count].pass = passes[i - 1u];
-        rp->segs[rp->count].item_count = items;
+        rp->segs[rp->count].item_count = p->item_count;
         rp->count++;
+    }
+    if (i > 0u) {
+        res = r2d_replay(c, passes, i, false, area, &inner);
+        if (res != LNV_OK) return res;
     }
     res = lnv_r2d_pass_acquire_(r, c->target_format, false, area.x0, area.y0, (uint32_t)(area.x1 - area.x0),
                                 (uint32_t)(area.y1 - area.y0), out_pass);
     if (res != LNV_OK) return res;
     r->passes[*out_pass].replay = rp;
+    if (i > 0u) {
+        res = r2d_replay_composite(r, inner, *out_pass);
+        if (res != LNV_OK) return res;
+    }
     lnv_r2d_pass_complete_(r, *out_pass);
+    if (i > 0u) lnv_r2d_pass_release_(r, inner);
     return LNV_OK;
+}
+
+LnvResult lnv_r2d_backdrop_replay_(LnvCanvas *c, const uint32_t *passes, uint32_t count, LnvR2dBox_ area, uint32_t *out_pass)
+{
+    return r2d_replay(c, passes, count, passes[count - 1u] == 0u && c->load == LNV_GPU_LOAD_CLEAR, area, out_pass);
 }
 
 LnvResult lnv_r2d_backdrop_shader_(LnvRender2D *r, LnvR2dShaderRec_ **out)

@@ -294,6 +294,7 @@ typedef struct LnvR2dPass_ {
     uint32_t item_count;       /* draw items emitted into this pass */
     uint32_t path_vtx_count;   /* total path vertices emitted into this pass */
     bool is_mask;              /* true for R8_UNORM path clip mask passes */
+    bool blends;               /* has items with a blend mode other than NORMAL */
     bool active;               /* false if discarded because unused / empty */
     bool took_released;        /* reuses a texture an earlier pass of this canvas released */
     uint32_t retained;         /* > 0: lnv_r2d_pass_release_ is ignored */

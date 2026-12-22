@@ -582,11 +582,18 @@ LNV_API void lnv_canvas_push_layer(LnvCanvas *canvas, const LnvCanvasLayer *laye
  * outside. lnv_canvas_push_opacity applies, lnv_canvas_push_blend does not. Filters that make the backdrop
  * translucent (shadow, outline, fade, a change of alpha) let the original show through.
  *
+ * It replaces the original only in the layer it is drawn in. A plain layer is seen through, but what lies below
+ * that layer stays: where the canvas itself is translucent (a transparent window), its sharp original then shows
+ * through the glass. The same goes for glass under two clips that each need a mask (paths, rounded or turned
+ * rectangles); if one of them was pushed under a blend mode other than NORMAL, the glass sees nothing. Draw glass
+ * on a translucent canvas outside of layers and under at most one such clip.
+ *
  * What was on the target before this canvas (LNV_GPU_LOAD_LOAD) is not part of the backdrop. To have glass over
  * video or a 3D scene, draw that into the canvas as a texture.
  *
- * Costs a second drawing of everything recorded so far, clipped to the rectangle and the reach of the filters,
- * plus the filter passes, for each call: use it for a few large surfaces, not for every row of a list.
+ * Costs a second drawing of the items recorded so far that lie under the rectangle and the reach of the filters,
+ * the filter passes, and a texture of the rectangle's size until the end of the frame, for each call: use it for
+ * a few large surfaces, not for every row of a list.
  * @param backdrop Descriptor (size checked with LNV_DESC_HAS).
  * @return void (errors recorded on canvas; LNV_ERR_UNSUPPORTED if built with LNV_RENDER2D_FILTERS=OFF).
  * @ownership Borrows `backdrop` and its filters for the call.
@@ -1006,7 +1013,7 @@ typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
     uint32_t glyph_cache_hits;       /* glyph draws found in the atlas (T2-R2D-03) */
     uint32_t glyph_cache_misses;     /* glyphs rasterized and uploaded in this frame */
     uint32_t glyph_paths;            /* glyph draws above 96 physical px, filled as paths */
-    uint32_t filter_passes;          /* render passes run for layer filters (not counted in layers) */
+    uint32_t filter_passes;          /* render passes run for layer filters and backdrops (not counted in layers) */
 } LnvRender2DStats;
 
 /** Frozen 1.0 minimum byte size of LnvRender2DStats (RFC-0021 §3.3). Never update when appending 1.1+ fields. */

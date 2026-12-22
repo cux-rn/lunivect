@@ -35,6 +35,7 @@ float4 ps_backdrop(LnvCustomVSOut_ i) : SV_Target
     // The centre of the pixel exactly: see uv0_of in render2d_filter.hlsl.
     float2 uv = clamp((floor(i.phys_pos) + 0.5) * b_map.xy + b_map.zw, b_lim.xy, b_lim.zw);
     float4 col = lnv_tex0.SampleLevel(lnv_sampler, uv, 0.0);
+    col.a = min(col.a, 1.0);   // LNV_CANVAS_BLEND_ADD goes past 1 in a float target
     if (b_mode.x > 0.5) col = float4(0.0, 0.0, 0.0, 1.0);
     return col * (cov * i.rect_info.w);
 }

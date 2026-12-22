@@ -2088,11 +2088,13 @@ static void run_backdrop_stacked(LnvGpuBackend backend)
 enum {
     BD_DIRECT, BD_PLAIN, BD_PLAIN_TWICE, BD_CLIP_NESTED,   /* the glass sees the whole canvas */
     BD_OPACITY, BD_FILTERED, BD_BLEND,                     /* it sees only the layer it is in */
-    BD_SIBLING_DIRECT, BD_SIBLING                          /* after another layer; directly, or in a plain layer */
+    BD_SIBLING_DIRECT, BD_SIBLING,                         /* after another layer; directly, or in a plain layer */
+    BD_BLENDS_OUTSIDE, BD_BLENDS   /* items blend with the plain layer they are in; the glass after it, or inside */
 };
 
 typedef struct BdNest {
     int mode;
+    LnvCanvasBlend blend;     /* BD_BLENDS */
     LnvCanvasBackdrop glass;
 } BdNest;
 
@@ -2131,6 +2133,24 @@ static void bd_draw_nested(LnvCanvas *c, void *user)
         lnv_canvas_fill_rect(c, lnv_rect(40, 80, 60, 9), &a);
         ++pops;
     }
+    if (n->mode == BD_BLENDS || n->mode == BD_BLENDS_OUTSIDE) {
+        l.bounds = lnv_rect(10, 6, 140, 108);
+        lnv_canvas_push_layer(c, &l);
+        lnv_canvas_fill_rect(c, lnv_rect(40, 60, 60, 20), &a);
+        lnv_canvas_push_blend(c, n->blend);
+        lnv_canvas_fill_rect(c, lnv_rect(72, 34, 24, 50), &b);
+        l.bounds = lnv_rect(30, 10, 100, 90);
+        lnv_canvas_pop(c);
+        lnv_canvas_push_layer(c, &l);
+        lnv_canvas_push_blend(c, n->blend);
+        lnv_canvas_fill_rect(c, lnv_rect(54, 40, 50, 14), &b);
+        lnv_canvas_pop(c);
+        if (n->mode == BD_BLENDS) lnv_canvas_draw_backdrop(c, &n->glass);
+        lnv_canvas_pop(c);
+        lnv_canvas_pop(c);
+        if (n->mode == BD_BLENDS_OUTSIDE) lnv_canvas_draw_backdrop(c, &n->glass);
+        return;
+    }
     if (n->mode == BD_CLIP_NESTED) {
         LnvPathData d1 = bd_polygon(p1), d2 = bd_polygon(p2);
         lnv_canvas_push_clip_path(c, &d1, LNV_FILL_NONZERO);
@@ -2154,7 +2174,9 @@ static void bd_draw_nested(LnvCanvas *c, void *user)
 
 static void run_backdrop_root(LnvGpuBackend backend)
 {
-    static const int same[3][2] = {{BD_DIRECT, BD_PLAIN}, {BD_DIRECT, BD_CLIP_NESTED}, {BD_SIBLING_DIRECT, BD_SIBLING}};
+    static const int same[6][2] = {{BD_DIRECT, BD_PLAIN}, {BD_DIRECT, BD_CLIP_NESTED}, {BD_SIBLING_DIRECT, BD_SIBLING},
+                                   {BD_BLENDS_OUTSIDE, BD_BLENDS}, {BD_BLENDS_OUTSIDE, BD_BLENDS}, {BD_BLENDS_OUTSIDE, BD_BLENDS}};
+    static const LnvCanvasBlend blends[3] = {LNV_CANVAS_BLEND_ADD, LNV_CANVAS_BLEND_SCREEN, LNV_CANVAS_BLEND_MULTIPLY};
     unsigned char *direct = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
     LnvFilterOp op = lnv_filter_blur(6.0f), grey = lnv_filter_saturate(0.0f);
     LnvRect rect = lnv_rect(50, 28, 64, 60);
@@ -2162,12 +2184,14 @@ static void run_backdrop_root(LnvGpuBackend backend)
     FtFx f;
     int i, j, k, x = 0, y = 0;
     LNV_REQUIRE(direct != NULL);
+    memset(&n, 0, sizeof(n));
     n.glass = bd_glass(rect, &op, 1u);
     n.glass.radii = lnv_corner_radii(8.0f);
     if (ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
         /* Seen through: a layer that only groups, and the ones that nested path clips make. */
-        for (i = 0; i < 3; ++i) {
+        for (i = 0; i < 6; ++i) {
             int d;
+            n.blend = i < 3 ? LNV_CANVAS_BLEND_NORMAL : blends[i - 3];
             n.mode = same[i][0];
             LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, bd_draw_nested, &n));
             ft_read(&f);
@@ -2176,7 +2200,7 @@ static void run_backdrop_root(LnvGpuBackend backend)
             LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, bd_draw_nested, &n));
             ft_read(&f);
             d = bd_difference(direct, f.px, &x, &y);
-            if (d > 2) lnv_test_failf(__FILE__, __LINE__, "nesting %d differs by %d at (%d,%d)", same[i][1], d, x, y);
+            if (d > 2) lnv_test_failf(__FILE__, __LINE__, "nesting %d (blend %u) differs by %d at (%d,%d)", same[i][1], (unsigned)n.blend, d, x, y);
         }
         {   /* two plain layers, each with content of its own */
             Ref want = bd_scene(), glass;
@@ -2397,7 +2421,7 @@ typedef struct BdItems {
     LnvGpuTexture tex;
     LnvGpuYuvFrame yuv;
     LnvFilterOp op;
-    int glass;        /* panes of a 3 x 2 grid to draw: -1 = none, 0..5 = this one, 6 = all */
+    int glass;        /* panes of a 3 x 2 grid to draw: -1 = none, 0..5 = this one, 6 = all; from 7 on a small one */
     bool layer;       /* all of it in a translucent layer that begins away from the corner of the canvas */
     LnvMat3 m;
 } BdItems;
@@ -2411,6 +2435,7 @@ static void bd_draw_items(LnvCanvas *c, void *user)
     LnvPaint ink = lnv_paint_solid(lnv_color8(200u, 40u, 30u, 255u)), soft = lnv_paint_solid(lnv_color8(20u, 90u, 210u, 150u)), grad;
     LnvGradientStop stops[2];
     LnvStroke stroke;
+    LnvBoxShadow far_shadow;
     LnvCanvasLayer l = lnv_canvas_layer_default();
     LnvFilterOp shadow = lnv_filter_drop_shadow(lnv_vec2(3, 4), 3.0f, lnv_color8(0u, 0u, 0u, 200u));
     LnvPathData path, clip = bd_polygon(clip_pts);
@@ -2457,6 +2482,11 @@ static void bd_draw_items(LnvCanvas *c, void *user)
     lnv_canvas_push_layer(c, &l);
     lnv_canvas_fill_ellipse(c, lnv_rect(90, 66, 50, 36), &ink);
     lnv_canvas_pop(c);
+    memset(&far_shadow, 0, sizeof(far_shadow));
+    far_shadow.offset = lnv_vec2(118, -40);   /* far from the rectangle that casts it */
+    far_shadow.blur = 5.0f;
+    far_shadow.color = lnv_color8(90u, 0u, 60u, 220u);
+    lnv_canvas_draw_box_shadow(c, lnv_rect(14, 92, 16, 12), lnv_corner_radii(3.0f), &far_shadow);
     lnv_canvas_push_clip_rect(c, lnv_rect(72, 40, 60, 30));
     lnv_canvas_push_blend(c, LNV_CANVAS_BLEND_MULTIPLY);
     lnv_canvas_fill_rect(c, lnv_rect(60, 30, 100, 60), &soft);
@@ -2467,6 +2497,12 @@ static void bd_draw_items(LnvCanvas *c, void *user)
         LnvCanvasBackdrop b = bd_glass(lnv_rect((float)(3 + 53 * (i % 3)), (float)(5 + 57 * (i / 3)), 49, 51), &t->op, 1u);
         b.radii = lnv_corner_radii(7.0f);
         if (t->glass == i || t->glass == 6) lnv_canvas_draw_backdrop(c, &b);
+    }
+    if (t->glass > 6) {
+        LnvCanvasBackdrop b = bd_glass(lnv_rect((float)((t->glass * 23) % 146), (float)((t->glass * 37) % 107), 13, 12), &t->op, 1u);
+        if (t->glass == 61) b.rect = lnv_rect(9, 72, 13, 12);   /* the left and the right side of the video */
+        if (t->glass == 62) b.rect = lnv_rect(29, 94, 13, 12);
+        lnv_canvas_draw_backdrop(c, &b);
     }
     if (t->layer) lnv_canvas_pop(c);
 }
@@ -2507,7 +2543,7 @@ static void run_backdrop_items(LnvGpuBackend backend)
             LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, bd_draw_items, &t));
             ft_read(&f);
             memcpy(plain, f.px, (size_t)FT_PITCH * FT_H);
-            for (i = 0; i <= 6; ++i) {
+            for (i = 0; i <= (fi == 0 ? 62 : 6); ++i) {   /* small panes: most items lie outside, some only just */
                 LnvRender2DStats st = lnv_render2d_stats_init();
                 int d;
                 t.glass = i;
@@ -2583,6 +2619,91 @@ static void run_backdrop_translucent(LnvGpuBackend backend)
 }
 
 /* A second canvas on a target that already has a picture: only what it draws itself is behind its glass. */
+static void bd_draw_glass_only(LnvCanvas *c, void *user) { lnv_canvas_draw_backdrop(c, (const LnvCanvasBackdrop *)user); }
+
+typedef struct BdAdd {
+    LnvCanvasBackdrop glass, blur;
+    LnvGpuTexture picture;    /* second frame: show this instead */
+} BdAdd;
+
+static void bd_draw_add(LnvCanvas *c, void *user)
+{
+    const BdAdd *a = (const BdAdd *)user;
+    LnvPaint p = lnv_paint_solid(lnv_color8(50u, 60u, 70u, 255u));
+    if (a->picture.id != 0u) {
+        lnv_canvas_draw_texture(c, a->picture, NULL, lnv_rect(0, 0, FT_W, FT_H), lnv_color8(255u, 255u, 255u, 255u),
+                                LNV_CANVAS_SAMPLING_NEAREST);
+        return;
+    }
+    lnv_canvas_push_blend(c, LNV_CANVAS_BLEND_ADD);
+    lnv_canvas_fill_rect(c, lnv_rect(0, 0, FT_W, FT_H), &p);
+    lnv_canvas_pop(c);
+    lnv_canvas_draw_backdrop(c, &a->glass);
+    lnv_canvas_draw_backdrop(c, &a->blur);
+}
+
+/* The two places where a backdrop must not take the numbers in the canvas as they are. */
+static void run_backdrop_alpha(LnvGpuBackend backend)
+{
+    const LnvGpuFormatFeatures need = LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_BLENDABLE |
+                                      LNV_GPU_FORMAT_FEATURE_FILTERABLE | LNV_GPU_FORMAT_FEATURE_SAMPLED;
+    LnvColor8 clear = lnv_color8(230u, 180u, 90u, 128u);
+    LnvFilterOp ops[2];
+    LnvCanvasBackdrop b;
+    Ref want = ref_new();
+    FtFx f;
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        free(want.p);
+        return;
+    }
+    /* Shrinking shapes takes the least alpha around: beyond the border of a translucent canvas that is not 0. */
+    ops[0] = lnv_filter_blur(0.0f);
+    ops[0].kind = LNV_FILTER_MORPHOLOGY;
+    ops[0].u.morphology.radius_x = -5.0f;
+    ops[0].u.morphology.radius_y = -3.0f;
+    b = bd_glass(lnv_rect(-4, -4, FT_W + 8, FT_H + 8), ops, 1u);
+    LNV_CHECK_OK(ft_render(&f, 1.0f, clear, bd_draw_glass_only, &b));
+    ft_read(&f);
+    ref_rect(want, 0, 0, FT_W, FT_H, clear);
+    bd_compare(&f, want, 1, "eroded border");
+    free(want.p);
+    /* In a float canvas, adding opaque colours makes an alpha of 2. */
+    if ((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_RGBA16_FLOAT) & need) == need) {
+        LnvGpuTextureDesc td;
+        LnvGpuTexture rt8 = f.rt, rt16;
+        BdAdd a;
+        memset(&a, 0, sizeof(a));
+        ops[0] = lnv_filter_blur(4.0f);
+        ops[1] = lnv_filter_gain_offset(1.0f, 0.1f);
+        a.glass = bd_glass(lnv_rect(20, 20, 50, 70), ops, 2u);
+        a.blur = bd_glass(lnv_rect(90, 20, 50, 70), ops, 1u);   /* changes nothing: the canvas has one colour */
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.format = LNV_GPU_FORMAT_RGBA16_FLOAT;
+        td.width = FT_W;
+        td.height = FT_H;
+        td.mip_levels = 1u;
+        td.sample_count = 1u;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED;
+        LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &rt16) == LNV_OK);
+        f.rt = rt16;
+        LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(100u, 100u, 100u, 255u), bd_draw_add, &a));
+        f.rt = rt8;
+        a.picture = rt16;
+        LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 255u), bd_draw_add, &a));
+        ft_read(&f);
+        want = ref_new();
+        /* A float canvas holds linear light, and the filter adds 0.1 to the sRGB values: encode(linear(100) + linear(50))
+         * is 0.436, 0.536 is 0.249 in linear light, which the second frame shows as it is. */
+        ref_rect(want, 0, 0, FT_W, FT_H, lnv_color8(41u, 44u, 48u, 255u));
+        ref_rect(want, 20, 20, 50, 70, lnv_color8(64u, 68u, 73u, 255u));
+        bd_compare(&f, want, 2, "alpha beyond 1");
+        free(want.p);
+        lnv_gpu_texture_destroy(f.dev, rt16);
+    }
+    ft_destroy(&f);
+}
+
 static void run_backdrop_load(LnvGpuBackend backend)
 {
     LnvFilterOp op = lnv_filter_blur(5.0f);
@@ -2607,6 +2728,7 @@ static void run_backdrop_load(LnvGpuBackend backend)
     t.size = (uint32_t)sizeof(t);
     t.texture = f.rt;
     t.load = LNV_GPU_LOAD_LOAD;
+    t.clear_color = lnv_color8(250u, 10u, 60u, 255u);   /* unused */
     t.content_scale = 1.0f;
     LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
     LNV_CHECK_OK(lnv_render2d_begin(f.r2d, &t, &c));
@@ -2656,6 +2778,32 @@ static void bd_draw_resize(LnvCanvas *c, void *user)
 }
 
 /* Many panes, a pane that changes its size all the time, steady state, device loss, out of memory. */
+typedef struct BdMany {
+    LnvCanvasBackdrop glass;
+    bool with_glass;
+} BdMany;
+
+/* Eighty batches, all in the left half: rectangles and paths take turns. */
+static void bd_draw_many(LnvCanvas *c, void *user)
+{
+    const BdMany *k = (const BdMany *)user;
+    LnvPaint a = lnv_paint_solid(lnv_color8(200u, 40u, 30u, 255u));
+    LnvVec2 pts[4];
+    int i;
+    for (i = 0; i < 40; ++i) {
+        float x = (float)(4 + 8 * (i % 8)), y = (float)(4 + 12 * (i / 8));
+        LnvPathData d;
+        pts[0] = lnv_vec2(x, y + 5);
+        pts[1] = lnv_vec2(x + 6, y + 6);
+        pts[2] = lnv_vec2(x + 5, y + 10);
+        pts[3] = lnv_vec2(x + 1, y + 9);
+        d = bd_polygon(pts);
+        lnv_canvas_fill_rect(c, lnv_rect(x, y, 6, 4), &a);
+        lnv_canvas_fill_path(c, &d, LNV_FILL_NONZERO, &a);
+    }
+    if (k->with_glass) lnv_canvas_draw_backdrop(c, &k->glass);
+}
+
 static void run_backdrop_resources(LnvGpuBackend backend)
 {
     LnvRender2DStats st = lnv_render2d_stats_init();
@@ -2666,7 +2814,12 @@ static void run_backdrop_resources(LnvGpuBackend backend)
     FtFx f;
     int i;
     uint32_t pool = 0u;
-    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    unsigned char *before = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
+    LNV_REQUIRE(before != NULL);
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        free(before);
+        return;
+    }
     scene = bd_scene();
     want = bd_copy(scene);
     for (i = 0; i < 40; ++i) {   /* a pane sees the ones before it */
@@ -2699,6 +2852,39 @@ static void run_backdrop_resources(LnvGpuBackend backend)
 #endif
     }
     LNV_UNUSED(pool);
+
+    {   /* what a pane cannot show is not drawn again for it */
+        BdMany m;
+        uint32_t plain;
+        m.with_glass = false;
+        ops[0] = lnv_filter_blur(3.0f);
+        m.glass = bd_glass(lnv_rect(100, 20, 50, 60), ops, 1u);
+        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, bd_draw_many, &m));
+        lnv_render2d_stats(f.r2d, &st);
+        plain = st.batches;
+        LNV_CHECK(plain >= 80u);
+        m.with_glass = true;
+        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, bd_draw_many, &m));
+        lnv_render2d_stats(f.r2d, &st);
+        if (st.batches > plain + 8u) {
+            lnv_test_failf(__FILE__, __LINE__, "a pane next to %u batches adds %u", (unsigned)plain, (unsigned)(st.batches - plain));
+        }
+        /* and nothing that it can show is missing: its borders move across those of the shapes */
+        ops[0] = lnv_filter_gain_offset(1.0f, 0.0002f);
+        for (i = -1; i < 8; ++i) {
+            int x = 0, y = 0, d;
+            m.with_glass = i >= 0;
+            m.glass.rect = lnv_rect((float)(12 + i), (float)(9 + i), 30, 27);
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, bd_draw_many, &m));
+            ft_read(&f);
+            if (i < 0) {
+                memcpy(before, f.px, (size_t)FT_PITCH * FT_H);
+                continue;
+            }
+            d = bd_difference(before, f.px, &x, &y);
+            if (d > 2) lnv_test_failf(__FILE__, __LINE__, "pane %d changes the picture by %d at (%d,%d)", i, d, x, y);
+        }
+    }
 
     ops[0] = lnv_filter_blur(9.0f);
     ops[1] = lnv_filter_saturate(1.4f);
@@ -2757,9 +2943,9 @@ static void run_backdrop_resources(LnvGpuBackend backend)
     free(want.p);
     free(glass.p);
     free(scene.p);
+    free(before);
 }
 
-static void bd_draw_direct(LnvCanvas *c, void *user) { lnv_canvas_draw_backdrop(c, (const LnvCanvasBackdrop *)user); }
 
 static void run_backdrop_validation(LnvGpuBackend backend)
 {
@@ -2822,7 +3008,7 @@ static void run_backdrop_validation(LnvGpuBackend backend)
     /* Over an empty canvas there is only its colour; a huge rectangle is no problem. */
     b = good;
     b.rect = lnv_rect(-1.0e6f, -1.0e6f, 2.0e6f, 2.0e6f);
-    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, bd_draw_direct, &b));
+    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, bd_draw_glass_only, &b));
     ft_read(&f);
     scene = ref_new();
     ref_rect(scene, 0, 0, FT_W, FT_H, ft_bg);
@@ -2860,6 +3046,7 @@ static void run_backdrop_validation(LnvGpuBackend backend)
     static void ft_##name##_bd_items(void) { run_backdrop_items(backend_enum); }                     \
     static void ft_##name##_bd_transl(void) { run_backdrop_translucent(backend_enum); }              \
     static void ft_##name##_bd_load(void) { run_backdrop_load(backend_enum); }                       \
+    static void ft_##name##_bd_alpha(void) { run_backdrop_alpha(backend_enum); }                     \
     static void ft_##name##_bd_res(void) { run_backdrop_resources(backend_enum); }                   \
     static void ft_##name##_bd_valid(void) { run_backdrop_validation(backend_enum); }                \
     LNV_TEST_SUITE(render2d_filters_##name) = {                                                      \
@@ -2891,6 +3078,7 @@ static void run_backdrop_validation(LnvGpuBackend backend)
         {"render2d." #name ".backdrop_items", ft_##name##_bd_items},                                 \
         {"render2d." #name ".backdrop_translucent", ft_##name##_bd_transl},                          \
         {"render2d." #name ".backdrop_load", ft_##name##_bd_load},                                   \
+        {"render2d." #name ".backdrop_alpha", ft_##name##_bd_alpha},                                 \
         {"render2d." #name ".backdrop_resources", ft_##name##_bd_res},                               \
         {"render2d." #name ".backdrop_validation", ft_##name##_bd_valid},                            \
     };                                                                                               \
