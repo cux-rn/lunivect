@@ -1580,6 +1580,11 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
                 st->goal_tries = 0u;
             }
         }
+        /* Rows that are smaller than expected leave a gap at the end: more of them with the next frame. */
+        if (fixed_ext == 0.0 && last_idx + 1u < count && last_idx - first_idx < 2048u &&
+            lnv_wlv_offset_of_(st, fixed_ext, est, gap, last_idx + 1u) < st->scroll_pos_d + vp_main) {
+            st->pending_work = true;
+        }
     }
 
     for (i = 0u; i < st->active.count; ++i) {
@@ -1768,7 +1773,8 @@ static void lnv_wlv_ensure_visible_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState
     if (n == NULL || n->widget_state == NULL || st->scroll_pos_d != pos) return;
     st->goal_index = idx;
     st->goal_align = align;
-    st->goal_tries = lnv_wlv_item_extent_(ui, n) > 0.0 ? 0u : 4u;
+    /* Rows of one size are where they should be, unless the list does not know its own size yet. */
+    st->goal_tries = lnv_wlv_item_extent_(ui, n) > 0.0 && st->last_viewport_main > 0.0f ? 0u : 4u;
 }
 
 /* Rows around the goal are measured only now that they can be seen, and that may move it: look again as after a jump. */
@@ -1979,8 +1985,12 @@ static void lnv_wlv_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
                 bool horiz = lnv_wlv_is_horizontal_(ui, n);
                 double pos = (double)(horiz ? v.u.vec2.x : v.u.vec2.y);
                 if (pos < 0.0) pos = 0.0;
+                if ((float)pos != (float)st->scroll_pos_d) {
+                    /* The app wants to be here now, not at the row it asked for before. */
+                    st->goal_index = LNV_LIST_NO_INDEX;
+                    st->goal_tries = 0u;
+                }
                 st->scroll_pos_d = pos;
-                st->goal_tries = 0u; /* the app wants to be here now, not at the row it asked for before */
             }
         }
     } else if (prop == LNV_PROP_ITEM_EXTENT || prop == LNV_PROP_ESTIMATED_ITEM_EXTENT || prop == LNV_PROP_ORIENTATION) {

@@ -13282,7 +13282,7 @@ static LnvResult scan_create_red_panel_(LnvUi *ui, uint32_t vt, void *user, LnvN
     bg.u.brush.kind = LNV_PAINT_SOLID;
     bg.u.brush.color = lnv_color8(230u, 20u, 20u, 255u);
     (void)lnv_node_set(ui, *out_node, LNV_PROP_BACKGROUND, &bg);
-    return LNV_OK;
+    return lnv_node_set_length(ui, *out_node, LNV_PROP_HEIGHT, lnv_length_dp(28.0f)); /* nothing in it: it would be flat */
 }
 
 static LnvResult scan_create_red_cell_(LnvUi *ui, uint32_t col_id, void *user, LnvNode *out_node)
@@ -13423,7 +13423,7 @@ static void scan_render_red_rows_(LnvGpuDevice *dev, LnvRender2D *r2d)
 
     {
         uint32_t x, y;
-        uint32_t leak_outside = 0u, leak_header = 0u, sb_non_red = 0u;
+        uint32_t leak_outside = 0u, leak_header = 0u, sb_non_red = 0u, red = 0u;
         for (y = 38u; y < 48u; ++y) {
             for (x = 24u; x < 236u; ++x) {
                 const unsigned char *p = rgba + (size_t)y * pitch + (size_t)x * 4u;
@@ -13458,6 +13458,12 @@ static void scan_render_red_rows_(LnvGpuDevice *dev, LnvRender2D *r2d)
             const unsigned char *p = rgba + (size_t)y * pitch + (size_t)235u * 4u;
             if (!(p[0] > 180u && p[1] < 80u && p[2] < 80u)) sb_non_red++;
         }
+        for (y = 60u; y < 160u; ++y) {
+            const unsigned char *p = rgba + (size_t)y * pitch;
+            if (p[4u * 100u] > 180u && p[4u * 100u + 1u] < 80u) red++;
+            if (p[4u * 400u] > 180u && p[4u * 400u + 1u] < 80u) red++;
+        }
+        LNV_CHECK(red > 100u); /* or the rest shows nothing */
         LNV_CHECK(leak_outside == 0u);
         LNV_CHECK(leak_header == 0u);
         LNV_CHECK(sb_non_red >= 90u);
@@ -14268,7 +14274,7 @@ static void test_sr_rows_beside_the_bar(void)
             LnvRect r = lnv_node_window_bounds(s.f.ui, c);
             if (r.w > 0.0f) right = fmaxf(right, r.x + r.w - b.x);
         }
-        LNV_CHECK(right > 80.0f && right <= 192.0f);
+        LNV_CHECK(right > 80.0f && right <= 184.0f); /* 200 less the bar and what a cell keeps free */
 
         LNV_CHECK_OK(lnv_node_focus(s.f.ui, table, LNV_FOCUS_TAB));
         scan_push_key_(s.f.ui, LNV_KEY_DOWN, 0u, s.t);

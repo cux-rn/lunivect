@@ -724,6 +724,78 @@ static void test_list_arrives_at_smaller_rows(void)
     }
 }
 
+typedef struct ScLast_ {
+    uint32_t events;
+    uint32_t at;  /* the event that is the last one of the motion */
+    int act;      /* 1: writes the offset 0; 2: another motion, to row 3 */
+    float after;  /* the offset behind that event */
+} ScLast_;
+
+static void sc_on_last_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    ScLast_ *s = (ScLast_ *)user;
+    LnvValue v;
+    if (++s->events != s->at) return;
+    if (s->act == 1) {
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_POINT;
+        LNV_CHECK_OK(lnv_node_set(ui, ev->current, LNV_PROP_SCROLL_OFFSET, &v));
+    } else if (s->act == 2) {
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, ev->current, 3u, LNV_LIST_SCROLL_START, true));
+    }
+}
+
+/* The list has just arrived, and a handler wants it to be elsewhere: that counts, not the row of before. */
+static void test_list_handler_at_the_end(void)
+{
+    ScLast_ s;
+    int act;
+    memset(&s, 0, sizeof(s));
+    for (act = 0; act < 3; ++act) {
+        ScListRig_ l;
+        float at;
+        int n;
+        s.at = s.events; /* counted without a handler that does something */
+        s.events = 0u;
+        s.act = act;
+        LNV_REQUIRE(sc_list_open_(&l, 1000u, 80.0f, 40.0f));
+        LNV_CHECK_OK(lnv_node_on(l.g.ui, l.list, LNV_UI_EVENT_SCROLL, 0u, sc_on_last_, &s, NULL));
+        sc_frame_(&l.g, SC_FRAME_60);
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(l.g.ui, l.list, 500u, LNV_LIST_SCROLL_START, true));
+        for (n = 0; n < 200 && s.events < (act == 0 ? UINT32_MAX : s.at); ++n) sc_frame_(&l.g, SC_FRAME_60);
+        at = sc_at_(&l.g, l.list);
+        if (act == 1) {
+            LNV_CHECK_NEAR(at, 0.0f, 0.0f);
+        } else if (act == 2) {
+            LNV_CHECK(at > 1000.0f); /* it goes back, and does not jump */
+        }
+        (void)sc_settle_(&l.g, SC_FRAME_60);
+        if (act == 0) LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 500u), 0.0f, 1.0f);
+        if (act == 1) LNV_CHECK_NEAR(sc_at_(&l.g, l.list), 0.0f, 0.0f);
+        if (act == 2) LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 3u), 0.0f, 1.0f);
+        sc_list_close_(&l);
+    }
+}
+
+/* Rows that are much smaller than was guessed fill the list all the same, and then it is quiet. */
+static void test_list_has_no_gap(void)
+{
+    static const struct { float estimate, h; } k[] = {{80.0f, 28.0f}, {200.0f, 28.0f}, {32.0f, 20.0f}};
+    size_t c;
+    for (c = 0u; c < sizeof(k) / sizeof(k[0]); ++c) {
+        ScListRig_ l;
+        uint32_t row;
+        float end = 0.0f;
+        LNV_REQUIRE(sc_list_open_(&l, 1000u, k[c].estimate, k[c].h));
+        LNV_CHECK(sc_settle_(&l.g, SC_FRAME_60) < 20);
+        LNV_CHECK_OK(sc_offset_(&l.g, l.list, 0.0f, 3000.0f));
+        LNV_CHECK(sc_settle_(&l.g, SC_FRAME_60) < 20);
+        for (row = 0u; row < 1000u; ++row) end = fmaxf(end, sc_row_top_(&l.g, l.list, row) + k[c].h);
+        LNV_CHECK(end >= 300.0f && end < 5000.0f);
+        sc_list_close_(&l);
+    }
+}
+
 /* Other data, and the wheel has not come to rest: the new rows are shown from where the list is told to be. */
 static void test_new_model_stops_the_motion(void)
 {
@@ -849,6 +921,7 @@ static void test_scroll_before_the_first_layout(void)
     ScRig_ g;
     ScListRig_ l;
     LnvNode view = {0}, tall = {0};
+    uint32_t i;
     LNV_REQUIRE(sc_open_(&g, 1000.0f));
     LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_SCROLL_VIEW, &view));
     LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_COLUMN, &tall));
@@ -865,6 +938,23 @@ static void test_scroll_before_the_first_layout(void)
     (void)sc_settle_(&l.g, SC_FRAME_60);
     LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 100u), 0.0f, 1.0f);
     sc_list_close_(&l);
+
+    /* The list does not know how high it is, so it cannot know either where the middle or the end is. */
+    for (i = 0u; i < 8u; ++i) {
+        static const LnvListScrollAlign align[4] = {LNV_LIST_SCROLL_START, LNV_LIST_SCROLL_CENTER, LNV_LIST_SCROLL_END,
+                                                    LNV_LIST_SCROLL_NEAREST};
+        static const float at[3] = {0.0f, 136.0f, 272.0f}; /* of a row of 28 in 300 */
+        LNV_REQUIRE(sc_list_open_(&l, 400u, 28.0f, 28.0f));
+        LNV_CHECK_OK(lnv_node_set_float(l.g.ui, l.list, LNV_PROP_ITEM_EXTENT, 28.0f));
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(l.g.ui, l.list, 100u, align[i / 2u], i % 2u == 0u));
+        (void)sc_settle_(&l.g, SC_FRAME_60);
+        if (i < 6u) {
+            LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 100u), at[i / 2u], 1.0f);
+        } else { /* wherever it can be seen */
+            LNV_CHECK(sc_row_top_(&l.g, l.list, 100u) >= 0.0f && sc_row_top_(&l.g, l.list, 100u) <= 272.0f);
+        }
+        sc_list_close_(&l);
+    }
 }
 
 /* Something is brought into view while the wheel still moves the content: it does not slide out again. */
@@ -1259,6 +1349,8 @@ LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.content_gets_shorter", test_content_gets_shorter},
     {"ui.scroll.list_finds_a_row_of_unknown_height", test_list_finds_a_row_of_unknown_height},
     {"ui.scroll.list_arrives_at_smaller_rows", test_list_arrives_at_smaller_rows},
+    {"ui.scroll.list_handler_at_the_end", test_list_handler_at_the_end},
+    {"ui.scroll.list_has_no_gap", test_list_has_no_gap},
     {"ui.scroll.new_model_stops_the_motion", test_new_model_stops_the_motion},
     {"ui.scroll.diagonal_wheel", test_diagonal_wheel},
     {"ui.scroll.horizontal_list_page", test_horizontal_list_page},
