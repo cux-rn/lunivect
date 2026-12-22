@@ -103,23 +103,46 @@ float lnv_custom_box_cov_(float2 p, float2 hs, float2 scale_xy)
 
 float lnv_custom_sd_rrect_(float2 p, float2 hs, float4 radii, out float2 g)
 {
-    float r = (p.y < 0.0) ? ((p.x < 0.0) ? radii.x : radii.y)
-                          : ((p.x < 0.0) ? radii.w : radii.z);
-    float2 q = abs(p) - hs + float2(r, r);
-    float2 sp = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
-    if (q.x > 0.0 && q.y > 0.0)
+    // Test each corner box against its own radius rather than quadrant sign (KI-307).
+    if (p.x < -hs.x + radii.x && p.y < -hs.y + radii.x)
     {
+        float2 q = float2(-hs.x + radii.x - p.x, -hs.y + radii.x - p.y);
         float len = length(q);
-        g = (len > 1e-6) ? (q / len) * sp : normalize(sp);
-        return len - r;
+        g = (len > 1e-6) ? float2(-q.x / len, -q.y / len) : float2(-0.70710678, -0.70710678);
+        return len - radii.x;
     }
-    if (q.x > q.y)
+    if (p.x > hs.x - radii.y && p.y < -hs.y + radii.y)
     {
-        g = float2(sp.x, 0.0);
-        return q.x - r;
+        float2 q = float2(p.x - (hs.x - radii.y), -hs.y + radii.y - p.y);
+        float len = length(q);
+        g = (len > 1e-6) ? float2(q.x / len, -q.y / len) : float2(0.70710678, -0.70710678);
+        return len - radii.y;
     }
-    g = float2(0.0, sp.y);
-    return q.y - r;
+    if (p.x > hs.x - radii.z && p.y > hs.y - radii.z)
+    {
+        float2 q = float2(p.x - (hs.x - radii.z), p.y - (hs.y - radii.z));
+        float len = length(q);
+        g = (len > 1e-6) ? float2(q.x / len, q.y / len) : float2(0.70710678, 0.70710678);
+        return len - radii.z;
+    }
+    if (p.x < -hs.x + radii.w && p.y > hs.y - radii.w)
+    {
+        float2 q = float2(-hs.x + radii.w - p.x, p.y - (hs.y - radii.w));
+        float len = length(q);
+        g = (len > 1e-6) ? float2(-q.x / len, q.y / len) : float2(-0.70710678, 0.70710678);
+        return len - radii.w;
+    }
+    float dx = abs(p.x) - hs.x;
+    float dy = abs(p.y) - hs.y;
+    float sx = p.x < 0.0 ? -1.0 : 1.0;
+    float sy = p.y < 0.0 ? -1.0 : 1.0;
+    if (dx > dy)
+    {
+        g = float2(sx, 0.0);
+        return dx;
+    }
+    g = float2(0.0, sy);
+    return dy;
 }
 
 float lnv_custom_eval_clip_(float2 phys_pos, int clip_index)

@@ -3577,22 +3577,46 @@ static LnvRect gl_snap(LnvRect r, const GlPlace *at)
     return lnv_rect((x0 - at->tx) / at->scale, (y0 - at->ty) / at->scale, (x1 - x0) / at->scale, (y1 - y0) / at->scale);
 }
 
-/* Distance to one shape, and the direction in which it grows. */
+/* Distance to one shape, and the direction in which it grows. Tests each corner box against its own
+ * radius rather than quadrant sign so radii larger than half the shorter side stay continuous (KI-307). */
 static float gl_shape(const LnvGlassShape *s, float x, float y, LnvVec2 *dir)
 {
-    float cx = x - (s->rect.x + s->rect.w * 0.5f), cy = y - (s->rect.y + s->rect.h * 0.5f), limit, r, qx, qy;
-    r = cy < 0.0f ? (cx < 0.0f ? s->radii.top_left : s->radii.top_right) : (cx < 0.0f ? s->radii.bottom_left : s->radii.bottom_right);
-    limit = 0.5f * (s->rect.w < s->rect.h ? s->rect.w : s->rect.h);
-    if (r > limit) r = limit;
-    qx = fabsf(cx) - s->rect.w * 0.5f + r;
-    qy = fabsf(cy) - s->rect.h * 0.5f + r;
-    if (qx > 0.0f && qy > 0.0f) {
-        float len = sqrtf(qx * qx + qy * qy);
-        *dir = lnv_vec2(cx < 0.0f ? -qx / len : qx / len, cy < 0.0f ? -qy / len : qy / len);
-        return len - r;
+    float hw = s->rect.w * 0.5f, hh = s->rect.h * 0.5f;
+    float cx = x - (s->rect.x + hw), cy = y - (s->rect.y + hh);
+    float tl = s->radii.top_left < 0.0f ? 0.0f : s->radii.top_left;
+    float tr = s->radii.top_right < 0.0f ? 0.0f : s->radii.top_right;
+    float br = s->radii.bottom_right < 0.0f ? 0.0f : s->radii.bottom_right;
+    float bl = s->radii.bottom_left < 0.0f ? 0.0f : s->radii.bottom_left;
+    float scale = 1.0f, dx, dy;
+    if (tl + tr > s->rect.w && s->rect.w / (tl + tr) < scale) scale = s->rect.w / (tl + tr);
+    if (bl + br > s->rect.w && s->rect.w / (bl + br) < scale) scale = s->rect.w / (bl + br);
+    if (tl + bl > s->rect.h && s->rect.h / (tl + bl) < scale) scale = s->rect.h / (tl + bl);
+    if (tr + br > s->rect.h && s->rect.h / (tr + br) < scale) scale = s->rect.h / (tr + br);
+    tl *= scale; tr *= scale; br *= scale; bl *= scale;
+    if (cx < -hw + tl && cy < -hh + tl) {
+        float qx = -hw + tl - cx, qy = -hh + tl - cy, len = sqrtf(qx * qx + qy * qy);
+        *dir = len > 1e-6f ? lnv_vec2(-qx / len, -qy / len) : lnv_vec2(-0.70710678f, -0.70710678f);
+        return len - tl;
     }
-    *dir = qx > qy ? lnv_vec2(cx < 0.0f ? -1.0f : 1.0f, 0.0f) : lnv_vec2(0.0f, cy < 0.0f ? -1.0f : 1.0f);
-    return (qx > qy ? qx : qy) - r;
+    if (cx > hw - tr && cy < -hh + tr) {
+        float qx = cx - (hw - tr), qy = -hh + tr - cy, len = sqrtf(qx * qx + qy * qy);
+        *dir = len > 1e-6f ? lnv_vec2(qx / len, -qy / len) : lnv_vec2(0.70710678f, -0.70710678f);
+        return len - tr;
+    }
+    if (cx > hw - br && cy > hh - br) {
+        float qx = cx - (hw - br), qy = cy - (hh - br), len = sqrtf(qx * qx + qy * qy);
+        *dir = len > 1e-6f ? lnv_vec2(qx / len, qy / len) : lnv_vec2(0.70710678f, 0.70710678f);
+        return len - br;
+    }
+    if (cx < -hw + bl && cy > hh - bl) {
+        float qx = -hw + bl - cx, qy = cy - (hh - bl), len = sqrtf(qx * qx + qy * qy);
+        *dir = len > 1e-6f ? lnv_vec2(-qx / len, qy / len) : lnv_vec2(-0.70710678f, 0.70710678f);
+        return len - bl;
+    }
+    dx = fabsf(cx) - hw;
+    dy = fabsf(cy) - hh;
+    *dir = dx > dy ? lnv_vec2(cx < 0.0f ? -1.0f : 1.0f, 0.0f) : lnv_vec2(0.0f, cy < 0.0f ? -1.0f : 1.0f);
+    return dx > dy ? dx : dy;
 }
 
 static float gl_distance(const LnvCanvasGlass *g, const LnvGlassShape *shapes, float x, float y, LnvVec2 *dir, float *rim)
@@ -4195,6 +4219,90 @@ static void run_glass_validation(LnvGpuBackend backend)
     ft_destroy(&f);
 }
 
+/* ---- KI-307: asymmetric rounded rect with radius > half shorter side must stay continuous --------- */
+
+static void ki307_draw_fill_(LnvCanvas *c, void *user)
+{
+    LnvPaint red = lnv_paint_solid(lnv_color8(255u, 40u, 40u, 255u));
+    LnvCornerRadii r;
+    LNV_UNUSED(user);
+    r.top_left = 70.0f;
+    r.top_right = 20.0f;
+    r.bottom_right = 70.0f;
+    r.bottom_left = 20.0f;
+    lnv_canvas_fill_rounded_rect(c, lnv_rect(5.0f, 15.0f, 150.0f, 90.0f), r, &red);
+}
+
+static void ki307_draw_clip_(LnvCanvas *c, void *user)
+{
+    LnvPaint red = lnv_paint_solid(lnv_color8(255u, 40u, 40u, 255u));
+    LnvCornerRadii r;
+    LNV_UNUSED(user);
+    r.top_left = 70.0f;
+    r.top_right = 20.0f;
+    r.bottom_right = 70.0f;
+    r.bottom_left = 20.0f;
+    lnv_canvas_push_clip_rounded_rect(c, lnv_rect(5.0f, 15.0f, 150.0f, 90.0f), r);
+    lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, (float)FT_W, (float)FT_H), &red);
+    lnv_canvas_pop(c);
+}
+
+static void run_ki307_asymmetric_rrect(LnvGpuBackend backend)
+{
+    LnvColor8 bg = lnv_color8(10u, 10u, 30u, 255u);
+    FtFx f;
+    int mode;
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    /* Rect (5,15,150,90) with radii (70,20,70,20): TL corner centre is at (75,85) with r=70, so on
+     * BOTH sides of the horizontal midline (y=59 and y=60, i.e. p.y=-0.5 and +0.5) the left edge is
+     * at x = 75 - sqrt(70^2 - 25^2) ≈ 9.6. Old quadrant selection snapped y=60 to BL radius 20 (x=5),
+     * leaving red pixels at (6..8, 60). */
+    for (mode = 0; mode < 2; ++mode) {
+        const unsigned char *p_above, *p_below;
+        LNV_CHECK_OK(ft_render(&f, 1.0f, bg, mode == 0 ? ki307_draw_fill_ : ki307_draw_clip_, NULL));
+        ft_read(&f);
+        p_above = f.px + (size_t)59 * FT_PITCH + (size_t)7 * 4u;
+        p_below = f.px + (size_t)60 * FT_PITCH + (size_t)7 * 4u;
+        if (p_above[0] != 10u || p_below[0] != 10u) {
+            lnv_test_failf(__FILE__, __LINE__,
+                           "ki307 mode %d left edge step at (7,59..60): above R=%u below R=%u (want 10,10)",
+                           mode, (unsigned)p_above[0], (unsigned)p_below[0]);
+        }
+        /* Symmetric right side around midline (y=59..60, x=152): BR corner r=70 pulls edge inward to ~150.4. */
+        p_above = f.px + (size_t)59 * FT_PITCH + (size_t)152 * 4u;
+        p_below = f.px + (size_t)60 * FT_PITCH + (size_t)152 * 4u;
+        if (p_above[0] != 10u || p_below[0] != 10u) {
+            lnv_test_failf(__FILE__, __LINE__,
+                           "ki307 mode %d right edge step at (152,59..60): above R=%u below R=%u (want 10,10)",
+                           mode, (unsigned)p_above[0], (unsigned)p_below[0]);
+        }
+    }
+    /* Liquid glass with radii (70,20,70,20) must match CPU reference gl_shape across the midline. */
+    {
+        LnvGlassShape s;
+        GlDraw t;
+        s.rect = lnv_rect(5.0f, 15.0f, 150.0f, 90.0f);
+        s.radii.top_left = 70.0f;
+        s.radii.top_right = 20.0f;
+        s.radii.bottom_right = 70.0f;
+        s.radii.bottom_left = 20.0f;
+        t = gl_default(&s, 1u);
+        t.glass.tint = lnv_color8(255u, 40u, 40u, 220u);
+        t.glass.shadow.a = 0u;
+        t.glass.light = lnv_vec2(0.0f, 0.0f);
+        t.glass.refraction = 1.0f;
+        LNV_CHECK_OK(ft_render(&f, 1.0f, bg, gl_draw, &t));
+        ft_read(&f);
+        if (f.px[(size_t)60 * FT_PITCH + (size_t)7 * 4u + 0u] != 10u ||
+            f.px[(size_t)59 * FT_PITCH + (size_t)152 * 4u + 0u] != 10u) {
+            lnv_test_failf(__FILE__, __LINE__, "ki307 glass edge step: (7,60) R=%u (152,59) R=%u (want 10)",
+                           (unsigned)f.px[(size_t)60 * FT_PITCH + (size_t)7 * 4u + 0u],
+                           (unsigned)f.px[(size_t)59 * FT_PITCH + (size_t)152 * 4u + 0u]);
+        }
+    }
+    ft_destroy(&f);
+}
+
 #define DEFINE_FILTER_SUITE(name, backend_enum)                                                      \
     static void ft_##name##_blur(void) { run_filter_blur(backend_enum); }                            \
     static void ft_##name##_tile(void) { run_filter_tile_modes(backend_enum); }                      \
@@ -4236,6 +4344,7 @@ static void run_glass_validation(LnvGpuBackend backend)
     static void ft_##name##_gl_stacked(void) { run_glass_stacked(backend_enum); }                    \
     static void ft_##name##_gl_res(void) { run_glass_resources(backend_enum); }                      \
     static void ft_##name##_gl_valid(void) { run_glass_validation(backend_enum); }                   \
+    static void ft_##name##_ki307(void) { run_ki307_asymmetric_rrect(backend_enum); }                \
     LNV_TEST_SUITE(render2d_filters_##name) = {                                                      \
         {"render2d." #name ".filter_blur", ft_##name##_blur},                                        \
         {"render2d." #name ".filter_tile_modes", ft_##name##_tile},                                  \
@@ -4277,6 +4386,7 @@ static void run_glass_validation(LnvGpuBackend backend)
         {"render2d." #name ".glass_stacked", ft_##name##_gl_stacked},                                \
         {"render2d." #name ".glass_resources", ft_##name##_gl_res},                                  \
         {"render2d." #name ".glass_validation", ft_##name##_gl_valid},                               \
+        {"render2d." #name ".ki307_asymmetric_rrect", ft_##name##_ki307},                            \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_filters_##name);
 
