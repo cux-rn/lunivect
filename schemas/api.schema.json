@@ -4567,6 +4567,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_ERR_CANCELLED",
+          "header": "lunivect/core/base.h",
+          "value": "-19",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_GRADIENT_SPACE_SRGB",
           "header": "lunivect/core/color_ops.h",
           "value": "0u",
@@ -10012,7 +10018,8 @@
     },
     "image": {
       "headers": [
-        "lunivect/image.h"
+        "lunivect/image.h",
+        "lunivect/image_provider.h"
       ],
       "functions": [
         {
@@ -10044,6 +10051,78 @@
           "header": "lunivect/image.h",
           "signature": "LNV_API void lnv_image_premultiply_rgba8(uint8_t *pixels, size_t pixel_count);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_image_provider_create",
+          "header": "lunivect/image_provider.h",
+          "signature": "LNV_API LnvResult lnv_image_provider_create(LnvContext *ctx, const LnvImageProviderDesc *desc, LnvImageProvider **out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_image_provider_destroy",
+          "header": "lunivect/image_provider.h",
+          "signature": "LNV_API void lnv_image_provider_destroy(LnvImageProvider *provider);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_image_provider_register_scheme",
+          "header": "lunivect/image_provider.h",
+          "signature": "LNV_API LnvResult lnv_image_provider_register_scheme(LnvImageProvider *provider, const LnvImageSchemeDesc *scheme);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_image_provider_request",
+          "header": "lunivect/image_provider.h",
+          "signature": "LNV_API LnvResult lnv_image_provider_request(LnvImageProvider *provider, const LnvImageRequestDesc *req, LnvImageReqId *out_id, LnvImageReadyView *out_immediate);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_image_provider_set_priority",
+          "header": "lunivect/image_provider.h",
+          "signature": "LNV_API void lnv_image_provider_set_priority(LnvImageProvider *provider, LnvImageReqId id, LnvImagePriority priority);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_image_provider_cancel",
+          "header": "lunivect/image_provider.h",
+          "signature": "LNV_API void lnv_image_provider_cancel(LnvImageProvider *provider, LnvImageReqId id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_image_provider_poll_ready",
+          "header": "lunivect/image_provider.h",
+          "signature": "LNV_API bool lnv_image_provider_poll_ready(LnvImageProvider *provider, LnvImageReadyView *out_view);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_image_provider_release",
+          "header": "lunivect/image_provider.h",
+          "signature": "LNV_API void lnv_image_provider_release(LnvImageProvider *provider, LnvImageReqId id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_image_provider_invalidate",
+          "header": "lunivect/image_provider.h",
+          "signature": "LNV_API void lnv_image_provider_invalidate(LnvImageProvider *provider, const char *uri);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_image_provider_clear_cache",
+          "header": "lunivect/image_provider.h",
+          "signature": "LNV_API void lnv_image_provider_clear_cache(LnvImageProvider *provider);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_image_provider_get_stats",
+          "header": "lunivect/image_provider.h",
+          "signature": "LNV_API LnvResult lnv_image_provider_get_stats(const LnvImageProvider *provider, LnvImageProviderStats *out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_image_fetch_file",
+          "header": "lunivect/image_provider.h",
+          "signature": "LNV_API LnvResult lnv_image_fetch_file(void *user, const char *uri, const LnvAtomicU32 *cancel_flag, size_t max_source_bytes, const LnvAllocator *allocator, uint8_t **out_bytes, size_t *out_size);",
+          "stability": "experimental"
         }
       ],
       "types": [
@@ -10076,6 +10155,66 @@
           "name": "LnvImage",
           "header": "lunivect/image.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvImageProvider",
+          "header": "lunivect/image_provider.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvImageReqId",
+          "header": "lunivect/image_provider.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvImagePriority",
+          "header": "lunivect/image_provider.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvImageStatus",
+          "header": "lunivect/image_provider.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvImageRequestFlags",
+          "header": "lunivect/image_provider.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvImageSchemeFetchFn",
+          "header": "lunivect/image_provider.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvImageReadyNotifyFn",
+          "header": "lunivect/image_provider.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvImageSchemeDesc",
+          "header": "lunivect/image_provider.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvImageProviderDesc",
+          "header": "lunivect/image_provider.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvImageRequestDesc",
+          "header": "lunivect/image_provider.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvImageReadyView",
+          "header": "lunivect/image_provider.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvImageProviderStats",
+          "header": "lunivect/image_provider.h",
+          "stability": "experimental"
         }
       ],
       "constants": [
@@ -10120,6 +10259,66 @@
           "header": "lunivect/image.h",
           "value": "(64ull * 1024u * 1024u)",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_IMAGE_PRIORITY_LOW",
+          "header": "lunivect/image_provider.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_IMAGE_PRIORITY_NORMAL",
+          "header": "lunivect/image_provider.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_IMAGE_PRIORITY_HIGH",
+          "header": "lunivect/image_provider.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_IMAGE_STATUS_PENDING",
+          "header": "lunivect/image_provider.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_IMAGE_STATUS_READY",
+          "header": "lunivect/image_provider.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_IMAGE_STATUS_FAILED",
+          "header": "lunivect/image_provider.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_IMAGE_STATUS_CANCELLED",
+          "header": "lunivect/image_provider.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_IMAGE_REQUEST_EXACT_SIZE",
+          "header": "lunivect/image_provider.h",
+          "value": "(1u << 0)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_IMAGE_PROVIDER_MAX_SCHEMES",
+          "header": "lunivect/image_provider.h",
+          "value": "32u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_IMAGE_PROVIDER_MAX_FAILED_ENTRIES",
+          "header": "lunivect/image_provider.h",
+          "value": "1024u",
+          "stability": "experimental"
         }
       ]
     },

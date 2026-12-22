@@ -59,6 +59,8 @@
 #endif
 #if defined(LNV_UNITY_IMAGE)
 #  include "../../src/image/image.c"
+#  include "../../src/image/image_provider.c"
+#  include "../../src/image/image_fetch_file.c"
 #endif
 #if defined(LNV_UNITY_APP)
 #  include "../../src/app/app.c"
