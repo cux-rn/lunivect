@@ -18,6 +18,7 @@
 
 typedef struct ProAllocStats_ {
     int64_t live_allocs;
+    int64_t total_allocs;
     size_t total_alloc_bytes;
     int64_t fail_after; /* < 0: disabled; 0: fail next alloc; > 0: countdown */
 } ProAllocStats_;
@@ -29,6 +30,7 @@ static void *pro_alloc_(void *user, size_t size, size_t align)
     if (s->fail_after == 0) return NULL;
     if (s->fail_after > 0) --s->fail_after;
     s->live_allocs++;
+    s->total_allocs++;
     s->total_alloc_bytes += size;
     return malloc(size == 0u ? 1u : size);
 }
@@ -15162,6 +15164,447 @@ static void test_table_scrollbar_at_the_bottom(void)
         LNV_CHECK_EQ_U64(g.selected.count, 1u);
         sb_close_(&g, LNV_WIDGET_TABLE_VIEW);
     }
+
+/* ---- KI-319: TreeView & TableView bind only on enter, identity/data/state/column/expand changes ---- */
+
+typedef struct Ki319TreeModel_ {
+    LnvTreeModel base;
+    uint32_t root_count;
+    uint32_t ver[64];
+    LnvTreeModelChangedFn cb;
+    void *cb_user;
+} Ki319TreeModel_;
+
+static uint32_t ki319_tm_child_count_(const LnvTreeModel *m, uint64_t parent_id)
+{
+    const Ki319TreeModel_ *tm = (const Ki319TreeModel_ *)m;
+    if (parent_id == LNV_TREE_ROOT_ID) return tm->root_count;
+    if (parent_id >= 1ull && parent_id <= (uint64_t)tm->root_count) return 2u;
+    return 0u;
+}
+static uint64_t ki319_tm_child_id_(const LnvTreeModel *m, uint64_t parent_id, uint32_t idx)
+{
+    const Ki319TreeModel_ *tm = (const Ki319TreeModel_ *)m;
+    if (parent_id == LNV_TREE_ROOT_ID && idx < tm->root_count) return (uint64_t)(idx + 1u);
+    if (parent_id >= 1ull && parent_id <= (uint64_t)tm->root_count && idx < 2u) {
+        return 1000ull + parent_id * 10ull + (uint64_t)idx;
+    }
+    return 0ull;
+}
+static bool ki319_tm_has_children_(const LnvTreeModel *m, uint64_t node_id)
+{
+    const Ki319TreeModel_ *tm = (const Ki319TreeModel_ *)m;
+    return node_id >= 1ull && node_id <= (uint64_t)tm->root_count;
+}
+static uint32_t ki319_tm_view_type_(const LnvTreeModel *m, uint64_t node_id)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(node_id);
+    return 0u;
+}
+static LnvResult ki319_tm_sub_(LnvTreeModel *m, LnvTreeModelChangedFn fn, void *user, uint64_t *out_tok)
+{
+    Ki319TreeModel_ *tm = (Ki319TreeModel_ *)m;
+    tm->cb = fn;
+    tm->cb_user = user;
+    *out_tok = 1ull;
+    return LNV_OK;
+}
+static void ki319_tm_unsub_(LnvTreeModel *m, uint64_t tok)
+{
+    Ki319TreeModel_ *tm = (Ki319TreeModel_ *)m;
+    LNV_UNUSED(tok);
+    tm->cb = NULL;
+    tm->cb_user = NULL;
+}
+static const LnvTreeModelVtbl g_ki319_tm_vtbl_ = {
+    sizeof(LnvTreeModelVtbl), ki319_tm_child_count_, ki319_tm_child_id_, ki319_tm_has_children_,
+    ki319_tm_view_type_, ki319_tm_sub_, ki319_tm_unsub_
+};
+
+typedef struct Ki319TreeDel_ {
+    LnvNode tree;
+    uint32_t bind_calls;
+    uint64_t last_ids[256];
+    uint32_t last_id_count;
+    bool last_sel_seen;
+    bool last_exp_seen;
+    uint32_t last_depth_seen;
+} Ki319TreeDel_;
+
+static LnvResult ki319_td_create_(LnvUi *ui, uint32_t vt, void *user, LnvNode *out)
+{
+    LNV_UNUSED(vt);
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, LNV_WIDGET_TEXT, out);
+}
+static void ki319_td_bind_(LnvUi *ui, LnvNode item, const LnvTreeModel *model, uint64_t nid,
+                           uint32_t depth, bool expanded, bool has_children, void *user)
+{
+    const Ki319TreeModel_ *tm = (const Ki319TreeModel_ *)model;
+    Ki319TreeDel_ *d = (Ki319TreeDel_ *)user;
+    uint64_t sel_ids[8];
+    uint32_t sel_tot = 0u, k, ver = (nid < 64ull) ? tm->ver[nid] : 0u;
+    bool is_sel = false;
+    char buf[96];
+    LNV_UNUSED(has_children);
+    d->bind_calls++;
+    if (d->last_id_count < 256u) d->last_ids[d->last_id_count++] = nid;
+    if (lnv_tree_view_get_selected(ui, d->tree, sel_ids, 8u, &sel_tot) == LNV_OK) {
+        for (k = 0u; k < sel_tot && k < 8u; ++k) {
+            if (sel_ids[k] == nid) is_sel = true;
+        }
+    }
+    d->last_sel_seen = is_sel;
+    d->last_exp_seen = expanded;
+    d->last_depth_seen = depth;
+    snprintf(buf, sizeof(buf), "n%llu:v%u:d%u:e%d:s%d", (unsigned long long)nid, (unsigned)ver,
+             (unsigned)depth, expanded ? 1 : 0, is_sel ? 1 : 0);
+    (void)lnv_node_set_string(ui, item, LNV_PROP_TEXT, buf);
+}
+
+static bool ki319_tree_has_text_(LnvUi *ui, LnvNode tree, const char *needle)
+{
+    LnvNode ch = lnv_node_first_child(ui, tree);
+    while (ch.id != 0u) {
+        const char *t = lnv_node_get_string(ui, ch, LNV_PROP_TEXT, NULL);
+        if (t != NULL && strstr(t, needle) != NULL) return true;
+        ch = lnv_node_next_sibling(ui, ch);
+    }
+    return false;
+}
+
+static void test_pro_ki319_tree_bind_cache(void)
+{
+    ProFx_ f;
+    LnvNode tv = {0};
+    Ki319TreeModel_ tm;
+    Ki319TreeDel_ td;
+    LnvTreeViewDelegate del;
+    int64_t tns = 1000000LL;
+    uint32_t init_binds, scroll_binds, frame_i, scroll_frames = 0u;
+    int64_t a0, a1;
+    LnvEvent ev;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    memset(&tm, 0, sizeof(tm));
+    tm.base.vtbl = &g_ki319_tm_vtbl_;
+    tm.root_count = 30u;
+    memset(&td, 0, sizeof(td));
+
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TREE_VIEW, &tv));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(224.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, tv, LNV_PROP_ITEM_EXTENT, 28.0f));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tv));
+    td.tree = tv;
+    del = lnv_tree_view_delegate_default();
+    del.create_item = ki319_td_create_;
+    del.bind_item = ki319_td_bind_;
+    del.user = &td;
+    LNV_CHECK_OK(lnv_tree_view_set_delegate(f.ui, tv, &del));
+    LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, &tm.base));
+
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns);
+    init_binds = td.bind_calls;
+    LNV_CHECK(init_binds > 0u && init_binds <= 12u);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tv, "n1:v0:d0:e0:s0"));
+
+    /* Idle re-arrange / redraw must NOT rebind anything. */
+    td.bind_calls = 0u;
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, tv, LNV_PROP_ITEM_EXTENT, 28.0f));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK_EQ_U64(td.bind_calls, 0u);
+
+    /* One wheel notch with smooth scrolling across frames: bind ONLY newly appearing rows. */
+    td.bind_calls = 0u;
+    td.last_id_count = 0u;
+    a0 = f.stats.total_allocs;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_WHEEL;
+    ev.timestamp_ns = tns;
+    ev.u.pointer.x = 120.0f;
+    ev.u.pointer.y = 100.0f;
+    ev.u.pointer.wheel_y = -1.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    for (frame_i = 0u; frame_i < 24u; ++frame_i) {
+        tns += 16000000LL;
+        pro_step_frame_(f.ui, 400.0f, 300.0f, tns);
+        scroll_frames++;
+    }
+    a1 = f.stats.total_allocs;
+    scroll_binds = td.bind_calls;
+    printf("KI319_TREE_SCROLL_STATS binds=%u allocs=%lld frames=%u\n",
+           (unsigned)scroll_binds, (long long)(a1 - a0), (unsigned)scroll_frames);
+    LNV_CHECK(scroll_binds <= 6u);
+
+    /* Model updates 1 visible node -> bind ONLY that 1 node. */
+    td.bind_calls = 0u;
+    td.last_id_count = 0u;
+    tm.ver[5] = 42u;
+    if (tm.cb != NULL) {
+        LnvTreeChange ch;
+        memset(&ch, 0, sizeof(ch));
+        ch.kind = LNV_TREE_CHANGE_NODE_UPDATE;
+        ch.parent_id = 5ull;
+        tm.cb(tm.cb_user, &ch);
+    }
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK_EQ_U64(td.bind_calls, 1u);
+    LNV_CHECK_EQ_U64(td.last_ids[0], 5ull);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tv, "n5:v42:"));
+
+    /* Selection change between two visible nodes -> bind ONLY those 2 nodes. */
+    LNV_CHECK_OK(lnv_tree_view_select_node(f.ui, tv, 5ull, true));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tv, "n5:v42:d0:e0:s1"));
+    td.bind_calls = 0u;
+    td.last_id_count = 0u;
+    LNV_CHECK_OK(lnv_tree_view_select_node(f.ui, tv, 6ull, true));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK_EQ_U64(td.bind_calls, 2u);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tv, "n5:v42:d0:e0:s0"));
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tv, "n6:v0:d0:e0:s1"));
+
+    /* Expand & collapse a visible parent node -> expanded flag & child depth update properly. */
+    LNV_CHECK_OK(lnv_tree_view_expand(f.ui, tv, 5ull));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tv, "n5:v42:d0:e1:s0"));
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tv, "n1050:v0:d1:e0:s0"));
+    LNV_CHECK_OK(lnv_tree_view_collapse(f.ui, tv, 5ull));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tv, "n5:v42:d0:e0:s0"));
+    LNV_CHECK(!ki319_tree_has_text_(f.ui, tv, "n1050:"));
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+typedef struct Ki319ListModel_ {
+    LnvListModel base;
+    uint32_t count;
+    uint32_t keys[64];
+    uint32_t vals[64];
+    LnvListModelChangedFn cb;
+    void *cb_user;
+} Ki319ListModel_;
+
+static uint32_t ki319_lm_count_(const LnvListModel *m) { return ((const Ki319ListModel_ *)m)->count; }
+static uint64_t ki319_lm_key_(const LnvListModel *m, uint32_t idx)
+{
+    const Ki319ListModel_ *lm = (const Ki319ListModel_ *)m;
+    return idx < lm->count ? (uint64_t)lm->keys[idx] : 0ull;
+}
+static uint32_t ki319_lm_idx_of_key_(const LnvListModel *m, uint64_t key)
+{
+    const Ki319ListModel_ *lm = (const Ki319ListModel_ *)m;
+    uint32_t i;
+    for (i = 0u; i < lm->count; ++i) {
+        if ((uint64_t)lm->keys[i] == key) return i;
+    }
+    return LNV_LIST_NO_INDEX;
+}
+static uint32_t ki319_lm_vt_(const LnvListModel *m, uint32_t idx)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(idx);
+    return 0u;
+}
+static LnvResult ki319_lm_sub_(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *out_tok)
+{
+    Ki319ListModel_ *lm = (Ki319ListModel_ *)m;
+    lm->cb = fn;
+    lm->cb_user = user;
+    *out_tok = 1ull;
+    return LNV_OK;
+}
+static void ki319_lm_unsub_(LnvListModel *m, uint64_t tok)
+{
+    Ki319ListModel_ *lm = (Ki319ListModel_ *)m;
+    LNV_UNUSED(tok);
+    lm->cb = NULL;
+    lm->cb_user = NULL;
+}
+static const LnvListModelVtbl g_ki319_lm_vtbl_ = {
+    sizeof(LnvListModelVtbl), ki319_lm_count_, ki319_lm_key_, ki319_lm_vt_,
+    ki319_lm_idx_of_key_, ki319_lm_sub_, ki319_lm_unsub_
+};
+
+typedef struct Ki319TableDel_ {
+    LnvNode tbl;
+    uint32_t bind_calls;
+} Ki319TableDel_;
+
+static LnvResult ki319_cd_create_(LnvUi *ui, uint32_t col_id, void *user, LnvNode *out)
+{
+    LNV_UNUSED(col_id);
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, LNV_WIDGET_TEXT, out);
+}
+static void ki319_cd_bind_(LnvUi *ui, LnvNode cell, const LnvListModel *model, uint32_t row,
+                           uint32_t col_id, void *user)
+{
+    const Ki319ListModel_ *lm = (const Ki319ListModel_ *)model;
+    Ki319TableDel_ *d = (Ki319TableDel_ *)user;
+    uint32_t sel_rows[8];
+    uint32_t sel_tot = 0u, k;
+    bool is_sel = false;
+    char buf[96];
+    d->bind_calls++;
+    if (lnv_table_view_get_selected_rows(ui, d->tbl, sel_rows, 8u, &sel_tot) == LNV_OK) {
+        for (k = 0u; k < sel_tot && k < 8u; ++k) {
+            if (sel_rows[k] == row) is_sel = true;
+        }
+    }
+    snprintf(buf, sizeof(buf), "r%u:c%u:k%u:v%u:s%d", (unsigned)row, (unsigned)col_id,
+             (unsigned)(row < lm->count ? lm->keys[row] : 0u),
+             (unsigned)(row < lm->count ? lm->vals[row] : 0u), is_sel ? 1 : 0);
+    (void)lnv_node_set_string(ui, cell, LNV_PROP_TEXT, buf);
+}
+
+static void test_pro_ki319_table_bind_cache(void)
+{
+    ProFx_ f;
+    LnvNode tbl = {0};
+    Ki319ListModel_ lm;
+    Ki319TableDel_ cd;
+    LnvTableCellDelegate del;
+    LnvTableColumnDesc cols[3];
+    LnvTableColumnState cstates[3];
+    int64_t tns = 1000000LL;
+    uint32_t i, init_binds, scroll_binds, frame_i, scroll_frames = 0u;
+    int64_t a0, a1;
+    LnvEvent ev;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    memset(&lm, 0, sizeof(lm));
+    lm.base.vtbl = &g_ki319_lm_vtbl_;
+    lm.count = 40u;
+    for (i = 0u; i < 40u; ++i) {
+        lm.keys[i] = i + 1u;
+        lm.vals[i] = (i + 1u) * 10u;
+    }
+    memset(&cd, 0, sizeof(cd));
+
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TABLE_VIEW, &tbl));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_WIDTH, lnv_length_dp(360.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_HEIGHT, lnv_length_dp(254.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, tbl, LNV_PROP_ROW_HEIGHT, 28.0f));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, tbl, LNV_PROP_HEADER_HEIGHT, 30.0f));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tbl));
+    for (i = 0u; i < 3u; ++i) {
+        cols[i] = lnv_table_column_desc_default();
+        cols[i].column_id = i + 1u;
+        cols[i].title_utf8 = (i == 0u) ? "A" : (i == 1u ? "B" : "C");
+        cols[i].width_dip = 100.0f;
+    }
+    LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, tbl, cols, 3u));
+    cd.tbl = tbl;
+    del = lnv_table_cell_delegate_default();
+    del.create_cell = ki319_cd_create_;
+    del.bind_cell = ki319_cd_bind_;
+    del.user = &cd;
+    LNV_CHECK_OK(lnv_table_view_set_delegate(f.ui, tbl, &del));
+    LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tbl, &lm.base));
+
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns);
+    init_binds = cd.bind_calls;
+    LNV_CHECK(init_binds > 0u && init_binds <= 36u);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tbl, "r0:c1:k1:v10:s0"));
+
+    /* Idle re-arrange / redraw must NOT rebind anything. */
+    cd.bind_calls = 0u;
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK_EQ_U64(cd.bind_calls, 0u);
+
+    /* Smooth scroll one wheel notch: bind ONLY newly appearing rows * 3 cols. */
+    cd.bind_calls = 0u;
+    a0 = f.stats.total_allocs;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_WHEEL;
+    ev.timestamp_ns = tns;
+    ev.u.pointer.x = 120.0f;
+    ev.u.pointer.y = 120.0f;
+    ev.u.pointer.wheel_y = -1.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    for (frame_i = 0u; frame_i < 24u; ++frame_i) {
+        tns += 16000000LL;
+        pro_step_frame_(f.ui, 400.0f, 300.0f, tns);
+        scroll_frames++;
+    }
+    a1 = f.stats.total_allocs;
+    scroll_binds = cd.bind_calls;
+    printf("KI319_TABLE_SCROLL_STATS binds=%u allocs=%lld frames=%u\n",
+           (unsigned)scroll_binds, (long long)(a1 - a0), (unsigned)scroll_frames);
+    LNV_CHECK(scroll_binds <= 18u);
+
+    /* Model updates 1 visible row -> bind ONLY that 1 row (3 cells). */
+    cd.bind_calls = 0u;
+    lm.vals[5] = 999u;
+    if (lm.cb != NULL) {
+        LnvListChange ch;
+        memset(&ch, 0, sizeof(ch));
+        ch.kind = LNV_LIST_CHANGE_UPDATE;
+        ch.index = 5u;
+        ch.count = 1u;
+        lm.cb(lm.cb_user, &ch);
+    }
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK_EQ_U64(cd.bind_calls, 3u);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tbl, "r5:c1:k6:v999:s0"));
+
+    /* Selection change between two visible rows -> bind ONLY those 2 rows (6 cells). */
+    LNV_CHECK_OK(lnv_table_view_set_selected_row(f.ui, tbl, 5u, true));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tbl, "r5:c1:k6:v999:s1"));
+    cd.bind_calls = 0u;
+    LNV_CHECK_OK(lnv_table_view_set_selected_row(f.ui, tbl, 6u, true));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK_EQ_U64(cd.bind_calls, 6u);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tbl, "r5:c1:k6:v999:s0"));
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tbl, "r6:c1:k7:v70:s1"));
+
+    /* Column change (hide col 2, reorder col 3 before col 1) -> visible cells updated. */
+    cstates[0] = lnv_table_column_state_default();
+    cstates[0].column_id = 3u; cstates[0].width_dip = 100.0f; cstates[0].hidden = false;
+    cstates[1] = lnv_table_column_state_default();
+    cstates[1].column_id = 1u; cstates[1].width_dip = 100.0f; cstates[1].hidden = false;
+    cstates[2] = lnv_table_column_state_default();
+    cstates[2].column_id = 2u; cstates[2].width_dip = 100.0f; cstates[2].hidden = true;
+    LNV_CHECK_OK(lnv_table_view_set_column_states(f.ui, tbl, cstates, 3u));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tbl, "r5:c3:k6:v999:s0"));
+
+    /* Sort (reverse) + RESET -> content matches new order. */
+    for (i = 0u; i < 40u; ++i) {
+        lm.keys[i] = 40u - i;
+        lm.vals[i] = (40u - i) * 10u;
+    }
+    if (lm.cb != NULL) {
+        LnvListChange ch;
+        memset(&ch, 0, sizeof(ch));
+        ch.kind = LNV_LIST_CHANGE_RESET;
+        lm.cb(lm.cb_user, &ch);
+    }
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tbl, "k35:v350"));
+
+    /* Filter (shrink to 3 rows) + RESET -> content matches filtered rows. */
+    lm.count = 3u;
+    lm.keys[0] = 77u; lm.vals[0] = 770u;
+    if (lm.cb != NULL) {
+        LnvListChange ch;
+        memset(&ch, 0, sizeof(ch));
+        ch.kind = LNV_LIST_CHANGE_RESET;
+        lm.cb(lm.cb_user, &ch);
+    }
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tbl, "r0:c1:k77:v770"));
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
 }
 
 LNV_TEST_SUITE(ui_widgets_pro) = {
@@ -15280,5 +15723,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.table_scrollbar_at_the_bottom", test_table_scrollbar_at_the_bottom},
     {"ui.pro.overlay_bar_always", test_overlay_bar_always},
     {"ui.pro.text_area_bar_corner", test_text_area_bar_corner},
+    {"ui.pro.ki319_tree_bind_cache", test_pro_ki319_tree_bind_cache},
+    {"ui.pro.ki319_table_bind_cache", test_pro_ki319_table_bind_cache},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
