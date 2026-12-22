@@ -267,6 +267,8 @@ typedef struct LnvAudioStreamRt_ {
     uint64_t            rt_frames_played;
     double              rt_content_ns_exact; /* content taken from the ring */
     double              rt_audible_ns;       /* content that has left the DSPs: behind the above by their latency */
+    uint32_t            rt_resampler_flushed; /* source frames of silence fed to the resampler after EOS */
+    double              rt_tail_frames;      /* device frames of silence fed to the stream DSPs after EOS */
     uint64_t            rt_underrun_count;
     uint32_t            rt_generation;
 

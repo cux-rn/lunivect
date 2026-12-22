@@ -385,6 +385,7 @@ LNV_API LnvResult lnv_audio_stream_mark_eos(LnvAudioOutput *output, LnvAudioStre
 
 - **无缝播放（Gapless Playback）官方做法**：
   - **同格式连续曲目**（适用于所有四种模式，包括 `BITPERFECT`）：前一首解码至末尾时**不调用 `lnv_audio_stream_mark_eos`**，直接把下一首（相同 `source_spec`）的 PCM 帧连续写入同一条 `LnvAudioStream` 的 SPSC 环；应用记录曲目拼接点累计推入的源帧数 `boundary_frame`（对应源内容时刻 `boundary_ns = boundary_frame * 1e9 / sample_rate`），当 `lnv_audio_stream_position` 报告的延迟补偿后 `content_ns >= boundary_ns` 时切换 UI 曲目信息，全程输出逐样本连续、零静音缝隙。
+  - **曲尾收尾（T5-OPUS-A）**：流在 `mark_eos` 处的最后一帧取走之后，混音器继续向该流的重采样器、Stretch 与限幅器送入静音，直到它们把存着的声音全部放出，才进入 `ENDED`。收尾期间内容时间照常前进，但不超过曲目长度。
   - **跨格式连续曲目**：
     - `STANDARD` / `CREATIVE` / `LOW_LATENCY`：可由 Media 侧统一重采样到流的 `source_spec` 后继续写入同一条流，或预建第二条流衔接；
     - `BITPERFECT`：不同采样率/位深/声道必须关闭并重开 `LnvAudioOutput` 协商硬件格式，**不支持跨格式无缝播放**。

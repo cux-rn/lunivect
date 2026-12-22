@@ -1067,6 +1067,110 @@ static void test_dsp_qa_limiter_torn_cfg_keeps_ceiling(void)
     LNV_CHECK_EQ_INT(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* ---- T5-OPUS-A regression tests ------------------------------------------------------------------- */
+
+#define OA_TRACK 48000u /* 1 s */
+
+typedef struct OaDspRun_ {
+    double  energy;
+    int64_t end_ns;
+    uint32_t out_frames;
+} OaDspRun_;
+
+/* Play 1 s with a tone burst of 20 ms that starts at `burst_at`, pausing once on the way; `tempo` 0 = without
+   Stretch, else with it. A limiter with 5 ms lookahead follows. */
+static OaDspRun_ oa_play_burst_(float tempo, uint32_t burst_at)
+{
+    OaDspRun_ res;
+    LnvContext *ctx = NULL;
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioOutput *out = NULL;
+    LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+    LnvAudioStream s = { 0u };
+    LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
+    LnvAudioDsp dsp = { 0u };
+    LnvAudioPosition pos;
+    float *pcm = (float *)calloc(OA_TRACK * 2u, sizeof(float));
+    float heard[256 * 2];
+    int64_t last_ns = 0;
+    uint32_t written = 0u, i, blk;
+
+    memset(&res, 0, sizeof(res));
+    LNV_CHECK(pcm != NULL);
+    if (pcm == NULL) return res;
+    for (i = 0u; i < 960u; i++) {
+        pcm[(burst_at + i) * 2u] = pcm[(burst_at + i) * 2u + 1u] = (float)(0.5 * sin(2.0 * 3.14159265358979 * 1000.0 * i / 48000.0));
+    }
+    LNV_CHECK_EQ_INT(lnv_context_create(NULL, &ctx), LNV_OK);
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(ctx, &ed, &eng), LNV_OK);
+    od.mode = LNV_AUDIO_MODE_CREATIVE;
+    LNV_CHECK_EQ_INT(lnv_audio_output_open(eng, &od, &out), LNV_OK);
+    sd.ring_capacity_frames = 65536u;
+    LNV_CHECK_EQ_INT(lnv_audio_stream_create(out, &sd, &s), LNV_OK);
+    dd.stream = s;
+    if (tempo > 0.0f) {
+        LnvAudioStretchParams sp;
+        sp.tempo = tempo;
+        sp.pitch_semitones = 0.0f;
+        sp.cheaper_mode = false;
+        dd.kind = LNV_AUDIO_DSP_STRETCH;
+        LNV_CHECK_EQ_INT(lnv_audio_dsp_create(out, &dd, &dsp), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_dsp_set_stretch(out, dsp, &sp), LNV_OK);
+    }
+    dd.kind = LNV_AUDIO_DSP_LIMITER;
+    LNV_CHECK_EQ_INT(lnv_audio_dsp_create(out, &dd, &dsp), LNV_OK);
+
+    LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(out, s, pcm, OA_TRACK, &written), LNV_OK);
+    LNV_CHECK_EQ_INT(written, OA_TRACK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(out, s), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(out, s), LNV_OK);
+    for (blk = 0u; blk < 800u; blk++) {
+        if (blk == 40u) LNV_CHECK_EQ_INT(lnv_audio_stream_pause(out, s), LNV_OK);
+        if (blk == 60u) LNV_CHECK_EQ_INT(lnv_audio_stream_play(out, s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, heard, 256u), LNV_OK);
+        for (i = 0u; i < 256u; i++) res.energy += (double)heard[i * 2u] * (double)heard[i * 2u];
+        LNV_CHECK_EQ_INT(lnv_audio_stream_position(out, s, &pos), LNV_OK);
+        if (pos.content_ns < last_ns || pos.content_ns > last_ns + 30000000) {
+            printf("  tempo %.2f, block %u: %.3f ms -> %.3f ms\n", (double)tempo, (unsigned)blk,
+                   (double)last_ns / 1e6, (double)pos.content_ns / 1e6);
+            LNV_CHECK(pos.content_ns >= last_ns && pos.content_ns <= last_ns + 30000000);
+        }
+        last_ns = pos.content_ns;
+        if (pos.state != LNV_AUDIO_STREAM_ENDED) res.out_frames += 256u;
+    }
+    LNV_CHECK_EQ_INT(pos.state, LNV_AUDIO_STREAM_ENDED);
+    LNV_CHECK_EQ_U64(pos.underrun_count, 0u);
+    res.end_ns = pos.content_ns;
+    free(pcm);
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    return res;
+}
+
+/* Stretch holds 150 to 300 ms and a limiter 5 ms. At the end of a track they must give it out: what is played
+   in the last 20 ms is as loud as the same sound in the middle, and the position ends at the track length. */
+static void test_dsp_end_of_track_is_heard(void)
+{
+    static const float tempos[4] = { 0.0f, 1.0f, 1.5f, 0.75f };
+    uint32_t i;
+    for (i = 0u; i < 4u; i++) {
+#if !defined(LNV_AUDIO_HAS_STRETCH)
+        if (tempos[i] > 0.0f) continue;
+#endif
+        {
+            OaDspRun_ mid = oa_play_burst_(tempos[i], 24000u);
+            OaDspRun_ end = oa_play_burst_(tempos[i], OA_TRACK - 960u);
+            LNV_CHECK(mid.energy > 10.0);
+            LNV_CHECK_NEAR(end.energy / mid.energy, 1.0, 0.15);
+            LNV_CHECK_NEAR(end.end_ns, 1000000000, 100000);
+        }
+    }
+}
+
 LNV_TEST_SUITE(audio_dsp) = {
     { "audio.dsp.validation_and_modes", test_dsp_validation_and_modes },
     { "audio.dsp.eq_frequency_response", test_dsp_eq_frequency_response },
@@ -1074,6 +1178,7 @@ LNV_TEST_SUITE(audio_dsp) = {
     { "audio.dsp.stretch_tempo_pitch_and_clock", test_dsp_stretch_tempo_pitch_and_clock },
     { "audio.dsp.hotswap_1000_tsan_and_oom_destroy", test_dsp_hotswap_1000_tsan_and_oom_destroy },
     { "audio.dsp.qa_limiter_torn_cfg_keeps_ceiling", test_dsp_qa_limiter_torn_cfg_keeps_ceiling },
+    { "audio.dsp.end_of_track_is_heard", test_dsp_end_of_track_is_heard },
 };
 LNV_TEST_SUITE_COUNT(audio_dsp);
 

@@ -1780,6 +1780,46 @@ static void test_clock_position_over_pause_and_end(void)
     free(zeros);
 }
 
+/* A resampler gives out the last 2 ms only when something follows them. At the end of a track that is
+   silence, or the end is cut off. */
+static void test_clock_resampled_end_is_heard(void)
+{
+    static const uint32_t rates[3] = { 44100u, 96000u, 48000u };
+    uint32_t i, k;
+    for (i = 0u; i < 3u; i++) {
+        OaRig_ r = oa_open_(LNV_AUDIO_MODE_STANDARD, rates[i]);
+        const uint32_t frames = rates[i] / 10u;
+        const uint32_t burst = rates[i] / 1000u; /* 1 ms at the very end */
+        float *pcm = (float *)calloc((size_t)frames * 2u, sizeof(float));
+        float heard[512 * 2];
+        double energy = 0.0;
+        uint32_t written = 0u;
+        int64_t ns = 0;
+
+        LNV_REQUIRE(pcm != NULL);
+        for (k = frames - burst; k < frames; k++) {
+            pcm[k * 2u] = pcm[k * 2u + 1u] = (float)(0.5 * sin(2.0 * 3.14159265358979 * 2000.0 * k / rates[i]));
+        }
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, pcm, frames, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(written, frames);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(r.out, r.s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        for (k = 0u; k < 20u; k++) {
+            uint32_t f;
+            LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, heard, 512u), LNV_OK);
+            for (f = 0u; f < 512u; f++) energy += (double)heard[f * 2u] * (double)heard[f * 2u];
+            LNV_CHECK(oa_pos_(&r).content_ns >= ns);
+            ns = oa_pos_(&r).content_ns;
+        }
+        LNV_CHECK_NEAR(energy / (48.0 * 0.125), 1.0, 0.1); /* 1 ms of a sine with amplitude 0.5 */
+        LNV_CHECK_EQ_INT(oa_pos_(&r).state, LNV_AUDIO_STREAM_ENDED);
+        LNV_CHECK_NEAR(ns, 100 * LNV_NS_PER_MS, 100000);
+        LNV_CHECK_EQ_U64(oa_pos_(&r).underrun_count, 0u);
+        free(pcm);
+        oa_close_(&r);
+    }
+}
+
 LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.seek_gapless_and_eos", test_clock_seek_gapless_and_eos },
     { "audio.clock.high_latency_variable_rate", test_clock_high_latency_variable_rate },
@@ -1788,6 +1828,7 @@ LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.qa_device_switch_keeps_dsp_spec", test_clock_qa_device_switch_keeps_dsp_spec },
     { "audio.clock.qa_device_switch_resampler_oom", test_clock_qa_device_switch_resampler_oom },
     { "audio.clock.position_over_pause_and_end", test_clock_position_over_pause_and_end },
+    { "audio.clock.resampled_end_is_heard", test_clock_resampled_end_is_heard },
 };
 LNV_TEST_SUITE_COUNT(audio_clock);
 
