@@ -3243,9 +3243,11 @@ static bool po_is_collinear_on_seg_(PoD2_ a, PoD2_ b, PoD2_ c)
     double vx = c.x - b.x, vy = c.y - b.y;
     double cr = ux * vy - uy * vx;
     double dt = ux * vx + uy * vy;
-    double scale = (hypot(ux, uy) + hypot(vx, vy)) * 1e-6;
-    if (scale < 1e-9) scale = 1e-9;
-    return fabs(cr) <= scale && dt >= -1e-9;
+    /* Float coordinates carry an error of up to half an ulp (2^-24 of the largest coordinate) each. */
+    double m = fmax(fmax(fmax(fabs(a.x), fabs(a.y)), fmax(fabs(b.x), fabs(b.y))),
+                    fmax(fabs(c.x), fabs(c.y)));
+    double err = 4.0 * m * 5.9604644775390625e-08;
+    return fabs(cr) <= err * (hypot(ux, uy) + hypot(vx, vy)) && dt >= 0.0;
 }
 
 static LnvResult po_rdp_mark_(const LnvAllocator *alloc,

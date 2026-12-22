@@ -961,6 +961,28 @@ static void test_path_ops_simplify(void)
         LNV_CHECK(po_ref_min_dist_(s_segs, ns, x, y) <= 2.6);
     }
 
+    /* Report 54 #4: simplify(0) collinearity must be scale-invariant based on float ulp rounding. */
+    {
+        LnvPathVerb lv[11];
+        LnvVec2 lp[11];
+        LnvPathData ld;
+        static const LnvPathVerb sq_v[] = {
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE
+        };
+        LnvVec2 sp[4] = {{0.0f, 0.0f}, {1e-5f, 0.0f}, {1e-5f, 1e-5f}, {0.0f, 1e-5f}};
+        LnvPathData sd = {sq_v, 5u, sp, 4u};
+        uint32_t i;
+        for (i = 0u; i < 11u; ++i) {
+            lv[i] = i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+            lp[i] = lnv_vec2((float)(1000.0 * (double)i / 10.0), (float)(1000.0 * (double)i / 30.0));
+        }
+        ld.verbs = lv; ld.verb_count = 11u; ld.points = lp; ld.point_count = 11u;
+        LNV_CHECK_OK(lnv_path_simplify(&ca.iface, &ld, 0.0f, &out));
+        LNV_CHECK_EQ_U64((uint64_t)out.point_count, 2u);
+        LNV_CHECK_OK(lnv_path_simplify(&ca.iface, &sd, 0.0f, &out));
+        LNV_CHECK_EQ_U64((uint64_t)out.point_count, 4u);
+    }
+
     LNV_CHECK_EQ_INT(lnv_path_simplify(&ca.iface, &dc, -1.0f, &out), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_path_simplify(&ca.iface, &dc, nan_v, &out), LNV_ERR_INVALID_ARGUMENT);
 
