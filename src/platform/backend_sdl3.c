@@ -746,12 +746,15 @@ static void lnv_sdl_destroy(LnvPlatform *p)
         }
         s->drag_state = NULL;
     }
-    lnv_linux_system_prefs_destroy_(p, s->sys_prefs_state);
-    s->sys_prefs_state = NULL;
+    /* Stop and join the shared D-Bus worker BEFORE freeing sys_prefs_state so no in-flight
+     * callback can dereference freed state (PR #398 item 1). */
     if (s->dbus_state != NULL) {
         lnv_linux_dbus_destroy_(p, (LnvLinuxDBus_ *)s->dbus_state);
         s->dbus_state = NULL;
     }
+    lnv_linux_system_prefs_detach_bus_(s->sys_prefs_state);
+    lnv_linux_system_prefs_destroy_(p, s->sys_prefs_state);
+    s->sys_prefs_state = NULL;
 #endif
     while (SDL_PollEvent(&e)) {   /* free pending dialog results */
         if (e.type == s->dialog_type) lnv_sdl_dialog_result_(p, &e);

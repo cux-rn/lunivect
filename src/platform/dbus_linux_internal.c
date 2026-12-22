@@ -45,13 +45,16 @@ struct LnvLinuxDBus_ {
     bool external_conn;
     bool conn_broken;
     bool has_mu;
+    bool has_cb_done;
     LnvThread *thread;
     LnvMutex mu;
+    LnvCondVar cb_done;
     LnvAtomicU32 stop;
     LnvAtomicU32 state; /* LnvDBusConnState_ */
     LnvAtomicU64 worker_tid;
     LnvDBusClientHooks_ clients[2];
     uint32_t client_gen[2];
+    uint32_t in_cb[2];
     LnvDBusTaskNode_ *task_head;
     LnvDBusTaskNode_ *task_tail;
     /* Worker-only list of non-reply messages received during lnv_linux_dbus_call_. */
@@ -150,16 +153,43 @@ static void lnv_dbus_free_pending_msgs_(LnvLinuxDBus_ *bus)
     }
 }
 
+static bool lnv_dbus_enter_slot_(LnvLinuxDBus_ *bus, uint32_t slot,
+                                 LnvDBusClientHooks_ *out_h, uint32_t *out_gen)
+{
+    lnv_mutex_lock(&bus->mu);
+    *out_h = bus->clients[slot];
+    if (out_gen != NULL) *out_gen = bus->client_gen[slot];
+    if (out_h->on_ready != NULL || out_h->on_message != NULL ||
+        out_h->next_wait_ms != NULL || out_h->on_timeout != NULL ||
+        out_h->on_shutdown != NULL) {
+        bus->in_cb[slot]++;
+        lnv_mutex_unlock(&bus->mu);
+        return true;
+    }
+    lnv_mutex_unlock(&bus->mu);
+    return false;
+}
+
+static void lnv_dbus_leave_slot_(LnvLinuxDBus_ *bus, uint32_t slot)
+{
+    lnv_mutex_lock(&bus->mu);
+    if (bus->in_cb[slot] > 0u) {
+        bus->in_cb[slot]--;
+        if (bus->in_cb[slot] == 0u && bus->has_cb_done) {
+            lnv_cond_broadcast(&bus->cb_done);
+        }
+    }
+    lnv_mutex_unlock(&bus->mu);
+}
+
 static void lnv_dbus_dispatch_msg_(LnvLinuxDBus_ *bus, LnvDBusMessage_ *msg)
 {
     uint32_t i;
     for (i = 0u; i < 2u; ++i) {
         LnvDBusClientHooks_ h;
-        lnv_mutex_lock(&bus->mu);
-        h = bus->clients[i];
-        lnv_mutex_unlock(&bus->mu);
-        if (h.on_message != NULL) {
-            h.on_message(bus, h.ctx, msg);
+        if (lnv_dbus_enter_slot_(bus, i, &h, NULL)) {
+            if (h.on_message != NULL) h.on_message(bus, h.ctx, msg);
+            lnv_dbus_leave_slot_(bus, i);
         }
     }
     bus->api.msg_unref(msg);
@@ -243,14 +273,13 @@ static void lnv_dbus_worker_thread_(void *arg)
 
         for (i = 0u; i < 2u && !lnv_linux_dbus_stopping_(bus); ++i) {
             LnvDBusClientHooks_ h;
-            uint32_t g;
-            lnv_mutex_lock(&bus->mu);
-            h = bus->clients[i];
-            g = bus->client_gen[i];
-            lnv_mutex_unlock(&bus->mu);
-            if (g != seen_gen[i]) {
-                seen_gen[i] = g;
-                if (h.on_ready != NULL) h.on_ready(bus, h.ctx);
+            uint32_t g = 0u;
+            if (lnv_dbus_enter_slot_(bus, i, &h, &g)) {
+                if (g != seen_gen[i]) {
+                    seen_gen[i] = g;
+                    if (h.on_ready != NULL) h.on_ready(bus, h.ctx);
+                }
+                lnv_dbus_leave_slot_(bus, i);
             }
         }
         if (lnv_linux_dbus_stopping_(bus)) break;
@@ -271,13 +300,12 @@ static void lnv_dbus_worker_thread_(void *arg)
 
         for (i = 0u; i < 2u; ++i) {
             LnvDBusClientHooks_ h;
-            int w;
-            lnv_mutex_lock(&bus->mu);
-            h = bus->clients[i];
-            lnv_mutex_unlock(&bus->mu);
-            if (h.next_wait_ms != NULL) {
-                w = h.next_wait_ms(bus, h.ctx);
-                if (w >= 0 && (wait_ms < 0 || w < wait_ms)) wait_ms = w;
+            if (lnv_dbus_enter_slot_(bus, i, &h, NULL)) {
+                if (h.next_wait_ms != NULL) {
+                    int w = h.next_wait_ms(bus, h.ctx);
+                    if (w >= 0 && (wait_ms < 0 || w < wait_ms)) wait_ms = w;
+                }
+                lnv_dbus_leave_slot_(bus, i);
             }
         }
         if (dbus_fd < 0 && (wait_ms < 0 || wait_ms > 50)) wait_ms = 50;
@@ -310,10 +338,10 @@ static void lnv_dbus_worker_thread_(void *arg)
         if (prc == 0) {
             for (i = 0u; i < 2u && !lnv_linux_dbus_stopping_(bus); ++i) {
                 LnvDBusClientHooks_ h;
-                lnv_mutex_lock(&bus->mu);
-                h = bus->clients[i];
-                lnv_mutex_unlock(&bus->mu);
-                if (h.on_timeout != NULL) h.on_timeout(bus, h.ctx);
+                if (lnv_dbus_enter_slot_(bus, i, &h, NULL)) {
+                    if (h.on_timeout != NULL) h.on_timeout(bus, h.ctx);
+                    lnv_dbus_leave_slot_(bus, i);
+                }
             }
         }
     }
@@ -323,10 +351,10 @@ done:
     lnv_dbus_run_tasks_(bus);
     for (i = 0u; i < 2u; ++i) {
         LnvDBusClientHooks_ h;
-        lnv_mutex_lock(&bus->mu);
-        h = bus->clients[i];
-        lnv_mutex_unlock(&bus->mu);
-        if (h.on_shutdown != NULL) h.on_shutdown(bus, h.ctx);
+        if (lnv_dbus_enter_slot_(bus, i, &h, NULL)) {
+            if (h.on_shutdown != NULL) h.on_shutdown(bus, h.ctx);
+            lnv_dbus_leave_slot_(bus, i);
+        }
     }
     lnv_dbus_free_pending_msgs_(bus);
     if (!bus->external_conn && bus->conn != NULL) {
@@ -367,7 +395,14 @@ LnvLinuxDBus_ *lnv_linux_dbus_create_(LnvPlatform *p, uint32_t wake_type)
         return NULL;
     }
     bus->has_mu = true;
+    if (lnv_cond_init(&bus->cb_done) != LNV_OK) {
+        lnv_mutex_destroy(&bus->mu);
+        lnv_free(p->allocator, bus, sizeof(*bus), LNV_ALIGNOF(LnvLinuxDBus_));
+        return NULL;
+    }
+    bus->has_cb_done = true;
     if (pipe2(bus->wake_pipe, O_CLOEXEC) != 0) {
+        lnv_cond_destroy(&bus->cb_done);
         lnv_mutex_destroy(&bus->mu);
         lnv_free(p->allocator, bus, sizeof(*bus), LNV_ALIGNOF(LnvLinuxDBus_));
         return NULL;
@@ -379,6 +414,7 @@ LnvLinuxDBus_ *lnv_linux_dbus_create_(LnvPlatform *p, uint32_t wake_type)
     if (lnv_thread_create(p->allocator, lnv_dbus_worker_thread_, bus, "lnv-dbus", &bus->thread) != LNV_OK) {
         close(bus->wake_pipe[0]);
         close(bus->wake_pipe[1]);
+        lnv_cond_destroy(&bus->cb_done);
         lnv_mutex_destroy(&bus->mu);
         lnv_free(p->allocator, bus, sizeof(*bus), LNV_ALIGNOF(LnvLinuxDBus_));
         return NULL;
@@ -401,6 +437,7 @@ void lnv_linux_dbus_destroy_(LnvPlatform *p, LnvLinuxDBus_ *bus)
     lnv_dbus_free_pending_msgs_(bus);
     if (bus->wake_pipe[0] >= 0) close(bus->wake_pipe[0]);
     if (bus->wake_pipe[1] >= 0) close(bus->wake_pipe[1]);
+    if (bus->has_cb_done) lnv_cond_destroy(&bus->cb_done);
     if (bus->has_mu) lnv_mutex_destroy(&bus->mu);
     /* Intentionally keep libdbus-1.so.3 loaded to avoid dlclose TLS/atexit crashes. */
     lnv_free(a, bus, sizeof(*bus), LNV_ALIGNOF(LnvLinuxDBus_));
@@ -418,9 +455,15 @@ void lnv_linux_dbus_set_client_(LnvLinuxDBus_ *bus, uint32_t slot, const LnvDBus
 
 void lnv_linux_dbus_clear_client_(LnvLinuxDBus_ *bus, uint32_t slot)
 {
+    uint64_t self_tid;
     if (bus == NULL || slot >= 2u) return;
+    self_tid = (uint64_t)(uintptr_t)pthread_self();
     lnv_mutex_lock(&bus->mu);
     memset(&bus->clients[slot], 0, sizeof(bus->clients[slot]));
+    while (bus->in_cb[slot] > 0u &&
+           lnv_atomic_load_u64(&bus->worker_tid, LNV_ORDER_ACQUIRE) != self_tid) {
+        lnv_cond_wait(&bus->cb_done, &bus->mu);
+    }
     lnv_mutex_unlock(&bus->mu);
 }
 
@@ -608,14 +651,17 @@ LnvLinuxDBus_ *lnv_linux_dbus_create_fake_for_test_(LnvPlatform *p, const LnvDBu
     bus->default_timeout_ms = timeout_ms > 0 ? timeout_ms : LNV_DBUS_TIMEOUT_MS_;
     bus->wake_pipe[0] = -1;
     bus->wake_pipe[1] = -1;
-    if (lnv_mutex_init(&bus->mu) != LNV_OK || pipe2(bus->wake_pipe, O_CLOEXEC) != 0) {
+    if (lnv_mutex_init(&bus->mu) != LNV_OK || lnv_cond_init(&bus->cb_done) != LNV_OK ||
+        pipe2(bus->wake_pipe, O_CLOEXEC) != 0) {
         if (bus->wake_pipe[0] >= 0) close(bus->wake_pipe[0]);
         if (bus->wake_pipe[1] >= 0) close(bus->wake_pipe[1]);
+        if (bus->has_cb_done) lnv_cond_destroy(&bus->cb_done);
         if (bus->has_mu) lnv_mutex_destroy(&bus->mu);
         lnv_free(p->allocator, bus, sizeof(*bus), LNV_ALIGNOF(LnvLinuxDBus_));
         return NULL;
     }
     bus->has_mu = true;
+    bus->has_cb_done = true;
     fl = fcntl(bus->wake_pipe[0], F_GETFL, 0);
     if (fl >= 0) (void)fcntl(bus->wake_pipe[0], F_SETFL, fl | O_NONBLOCK);
     fl = fcntl(bus->wake_pipe[1], F_GETFL, 0);
@@ -624,6 +670,7 @@ LnvLinuxDBus_ *lnv_linux_dbus_create_fake_for_test_(LnvPlatform *p, const LnvDBu
         if (lnv_thread_create(p->allocator, lnv_dbus_worker_thread_, bus, "lnv-dbus-t", &bus->thread) != LNV_OK) {
             close(bus->wake_pipe[0]);
             close(bus->wake_pipe[1]);
+            lnv_cond_destroy(&bus->cb_done);
             lnv_mutex_destroy(&bus->mu);
             lnv_free(p->allocator, bus, sizeof(*bus), LNV_ALIGNOF(LnvLinuxDBus_));
             return NULL;

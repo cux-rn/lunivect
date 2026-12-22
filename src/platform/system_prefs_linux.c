@@ -312,19 +312,26 @@ void *lnv_linux_system_prefs_init_(LnvPlatform *p, uint32_t wake_type)
 
 static void lnv_fake_conn_destroy_(LnvPlatform *p, void *conn);
 
+void lnv_linux_system_prefs_detach_bus_(void *state)
+{
+    LnvLinuxSysPrefs_ *st = (LnvLinuxSysPrefs_ *)state;
+    if (st != NULL) st->bus = NULL;
+}
+
 void lnv_linux_system_prefs_destroy_(LnvPlatform *p, void *state)
 {
     LnvLinuxSysPrefs_ *st = (LnvLinuxSysPrefs_ *)state;
     if (st == NULL) return;
     if (st->bus != NULL) {
-        lnv_linux_dbus_clear_client_(st->bus, LNV_DBUS_SLOT_SYS_PREFS_);
         if (st->owns_bus) {
             lnv_linux_dbus_destroy_(p, st->bus);
+        } else {
+            lnv_linux_dbus_clear_client_(st->bus, LNV_DBUS_SLOT_SYS_PREFS_);
         }
         st->bus = NULL;
     }
     if (st->has_mu) lnv_mutex_destroy(&st->mu);
-    if (st->fake_conn != NULL) {
+    if (st->fake_conn != NULL && st->owns_bus) {
         lnv_fake_conn_destroy_(p, st->fake_conn);
         st->fake_conn = NULL;
     }
@@ -653,6 +660,80 @@ void *lnv_linux_system_prefs_create_fake_for_test_(LnvPlatform *p, LnvLinuxPorta
         lnv_linux_dbus_set_client_(st->bus, LNV_DBUS_SLOT_SYS_PREFS_, &hooks);
     }
     return st;
+}
+
+void *lnv_linux_system_prefs_create_shared_fake_for_test_(LnvPlatform *p, LnvLinuxPortalFakeState_ *fake,
+                                                          int timeout_ms, LnvLinuxDBus_ **out_bus,
+                                                          void **out_fake_conn)
+{
+    LnvLinuxSysPrefs_ *st;
+    LnvFakeConn_ *c;
+    LnvDBusApi_ api;
+    LnvDBusClientHooks_ hooks;
+
+    if (out_bus != NULL) *out_bus = NULL;
+    if (out_fake_conn != NULL) *out_fake_conn = NULL;
+    if (p == NULL || fake == NULL || out_bus == NULL || out_fake_conn == NULL) return NULL;
+    st = (LnvLinuxSysPrefs_ *)lnv_alloc(p->allocator, sizeof(*st), LNV_ALIGNOF(LnvLinuxSysPrefs_));
+    c = (LnvFakeConn_ *)lnv_alloc(p->allocator, sizeof(*c), LNV_ALIGNOF(LnvFakeConn_));
+    if (st == NULL || c == NULL) {
+        if (st != NULL) lnv_free(p->allocator, st, sizeof(*st), LNV_ALIGNOF(LnvLinuxSysPrefs_));
+        if (c != NULL) lnv_free(p->allocator, c, sizeof(*c), LNV_ALIGNOF(LnvFakeConn_));
+        return NULL;
+    }
+    memset(st, 0, sizeof(*st));
+    memset(c, 0, sizeof(*c));
+    memset(&api, 0, sizeof(api));
+    c->fake = fake;
+    st->fake_conn = c;
+    st->owns_bus = false;
+    st->timeout_ms = timeout_ms > 0 ? timeout_ms : LNV_DBUS_TIMEOUT_MS_;
+    st->retry_ms = 250;
+    st->cached = lnv_system_prefs_default();
+    api.conn_read_write = lnv_fake_conn_rw_;
+    api.conn_pop_message = lnv_fake_conn_pop_;
+    api.conn_get_unix_fd = lnv_fake_conn_get_fd_;
+    api.conn_send = lnv_fake_conn_send_;
+    api.msg_new_method_call = lnv_fake_msg_new_;
+    api.msg_unref = lnv_fake_msg_unref_;
+    api.msg_get_type = lnv_fake_msg_get_type_;
+    api.msg_get_reply_serial = lnv_fake_msg_get_reply_serial_;
+    api.msg_is_signal = lnv_fake_msg_is_signal_;
+    api.msg_append_args = lnv_fake_msg_append_args_;
+    api.msg_iter_init = lnv_fake_msg_iter_init_;
+    api.msg_iter_get_arg_type = lnv_fake_msg_iter_get_arg_type_;
+    api.msg_iter_recurse = lnv_fake_msg_iter_recurse_;
+    api.msg_iter_get_basic = lnv_fake_msg_iter_get_basic_;
+    api.msg_iter_next = lnv_fake_msg_iter_next_;
+    if (lnv_mutex_init(&st->mu) != LNV_OK) {
+        lnv_free(p->allocator, c, sizeof(*c), LNV_ALIGNOF(LnvFakeConn_));
+        lnv_free(p->allocator, st, sizeof(*st), LNV_ALIGNOF(LnvLinuxSysPrefs_));
+        return NULL;
+    }
+    st->has_mu = true;
+    st->bus = lnv_linux_dbus_create_fake_for_test_(p, &api, (LnvDBusConnection_ *)c,
+                                                   st->timeout_ms, true);
+    if (st->bus == NULL) {
+        lnv_mutex_destroy(&st->mu);
+        lnv_free(p->allocator, c, sizeof(*c), LNV_ALIGNOF(LnvFakeConn_));
+        lnv_free(p->allocator, st, sizeof(*st), LNV_ALIGNOF(LnvLinuxSysPrefs_));
+        return NULL;
+    }
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.ctx = st;
+    hooks.on_ready = lnv_sysprefs_on_ready_;
+    hooks.on_message = lnv_sysprefs_on_message_;
+    hooks.next_wait_ms = lnv_sysprefs_next_wait_ms_;
+    hooks.on_timeout = lnv_sysprefs_on_timeout_;
+    lnv_linux_dbus_set_client_(st->bus, LNV_DBUS_SLOT_SYS_PREFS_, &hooks);
+    *out_bus = st->bus;
+    *out_fake_conn = c;
+    return st;
+}
+
+void lnv_linux_system_prefs_free_fake_conn_for_test_(LnvPlatform *p, void *fake_conn)
+{
+    if (fake_conn != NULL) lnv_fake_conn_destroy_(p, fake_conn);
 }
 
 bool lnv_linux_system_prefs_refresh_for_test_(void *state)

@@ -690,6 +690,11 @@ typedef struct LnvLinuxPortalFakeState_ {
 } LnvLinuxPortalFakeState_;
 void *lnv_linux_system_prefs_create_fake_for_test_(LnvPlatform *p, LnvLinuxPortalFakeState_ *fake,
                                                    int timeout_ms, bool start_thread);
+void *lnv_linux_system_prefs_create_shared_fake_for_test_(LnvPlatform *p, LnvLinuxPortalFakeState_ *fake,
+                                                          int timeout_ms, LnvLinuxDBus_ **out_bus,
+                                                          void **out_fake_conn);
+void lnv_linux_system_prefs_free_fake_conn_for_test_(LnvPlatform *p, void *fake_conn);
+void lnv_linux_system_prefs_detach_bus_(void *state);
 bool lnv_linux_system_prefs_refresh_for_test_(void *state);
 bool lnv_linux_system_prefs_drain_for_test_(void *state);
 #endif

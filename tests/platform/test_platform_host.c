@@ -6551,9 +6551,10 @@ static void test_host_b4_platform_fixes(void)
 
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
 typedef struct FakePortalCase_ {
-    int mode; /* 0=std reduced-motion, 1=gnome fallback reduce, 2=gnome fallback enabled, 3=hang */
+    int mode; /* 0=std reduced-motion, 1=gnome fallback reduce, 2=gnome fallback enabled, 3=hang, 4=sleep */
     bool emit_change_on_first;
     bool emitted;
+    LnvAtomicU32 entered;
 } FakePortalCase_;
 
 static LnvLinuxPortalFakeKind_ fake_portal_on_read_(void *user, const char *ns, const char *key,
@@ -6565,6 +6566,11 @@ static LnvLinuxPortalFakeKind_ fake_portal_on_read_(void *user, const char *ns, 
     if (fc->emit_change_on_first && !fc->emitted) {
         fc->emitted = true;
         *out_emit_change = true;
+    }
+    if (fc->mode == 4) {
+        lnv_atomic_store_u32(&fc->entered, 1u, LNV_ORDER_RELEASE);
+        lnv_sleep_ns(40 * LNV_NS_PER_MS);
+        return LNV_PORTAL_FAKE_ERROR_;
     }
     if (fc->mode == 3) {
         return LNV_PORTAL_FAKE_HANG_;
@@ -6690,6 +6696,31 @@ static void test_host_linux_fake_dbus_sysprefs(void)
         destroy_ns = lnv_time_now_ns() - t0;
         LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&fs.read_count, LNV_ORDER_ACQUIRE), 1u);
         LNV_CHECK(destroy_ns < 500000000ll);
+    }
+
+    /* E. Shared-bus teardown while worker callback is in flight must not UAF/race (PR #398 item 1). */
+    {
+        FakePortalCase_ fc;
+        LnvLinuxPortalFakeState_ fs;
+        LnvLinuxDBus_ *bus = NULL;
+        void *fake_conn = NULL;
+        void *st;
+        uint32_t waited = 0u;
+        memset(&fc, 0, sizeof(fc));
+        fc.mode = 4;
+        memset(&fs, 0, sizeof(fs));
+        fs.on_read = fake_portal_on_read_;
+        fs.user = &fc;
+        st = lnv_linux_system_prefs_create_shared_fake_for_test_(f.p, &fs, 2000, &bus, &fake_conn);
+        LNV_REQUIRE(st != NULL && bus != NULL && fake_conn != NULL);
+        while (lnv_atomic_load_u32(&fc.entered, LNV_ORDER_ACQUIRE) == 0u && waited < 200u) {
+            lnv_sleep_ns(1 * LNV_NS_PER_MS);
+            waited++;
+        }
+        LNV_CHECK(lnv_atomic_load_u32(&fc.entered, LNV_ORDER_ACQUIRE) == 1u);
+        lnv_linux_system_prefs_destroy_(f.p, st);
+        lnv_linux_dbus_destroy_(f.p, bus);
+        lnv_linux_system_prefs_free_fake_conn_for_test_(f.p, fake_conn);
     }
 
     lnv_platform_destroy(f.p);
