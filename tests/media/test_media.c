@@ -3460,6 +3460,8 @@ static void test_media_m4a_seek_with_a_failing_read(void)
         LNV_CHECK(n > 0u && n < 200u);
 #if defined(_WIN32)
         LNV_CHECK(failed > 0u && first >= second + 2u);
+#else
+        LNV_UNUSED(failed);
 #endif
         lnv_media_source_destroy(src);
     }
