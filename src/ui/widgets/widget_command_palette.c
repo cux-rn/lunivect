@@ -784,13 +784,18 @@ static LnvResult lnv_wcp_dispatch_query_(LnvUi *ui, LnvNode palette, LnvUiComman
         LnvPaletteQuery *q = lnv_wcp_query_create_(st->instance_id, prov->id, st->next_epoch,
                                                    st->last_query + strip_len, raw_len - strip_len,
                                                    LNV_PALETTE_MAX_RESULTS);
+        LnvPaletteQueryFn qfn = prov->query;
+        void *quser = prov->user;
         if (q == NULL) return LNV_ERR_OUT_OF_MEMORY;
         st->active_query = q;
         lnv_wcp_clear_items_(ui, st);
         lnv_ui_mark_node_dirty_handle_(ui, palette,
                                        LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                                        LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-        prov->query(prov->user, q);
+        /* rv430 B8: retain query across provider callback so self-close/remove/destroy keeps `q` valid. */
+        lnv_palette_query_retain(q);
+        qfn(quser, q);
+        lnv_palette_query_release(q);
     }
     return LNV_OK;
 }
@@ -814,6 +819,7 @@ static void lnv_wcp_execute_selected_(LnvUi *ui, LnvNode palette, LnvUiCommandPa
     LnvCommand bcmd;
     LnvPaletteExecuteFn exec_fn = NULL;
     void *exec_user = NULL;
+    LnvUiNode_ *pn_exec_chk;
 
     if (idx < 0 || (uint32_t)idx >= st->item_count) return;
     if (!st->items[idx].enabled) return;
@@ -834,8 +840,15 @@ static void lnv_wcp_execute_selected_(LnvUi *ui, LnvNode palette, LnvUiCommandPa
     lnv_wcp_cancel_active_query_(st);
     st->is_open = false;
     lnv_uipop_close_with_reason_(ui, palette, LNV_POPUP_CLOSE_PROGRAM);
-    lnv_wcp_restore_focus_(ui, st);
-    st->closing_for_exec = false;
+    pn_exec_chk = lnv_ui_get_node_(ui, palette);
+    if (lnv_wcp_is_palette_(pn_exec_chk)) {
+        st = (LnvUiCommandPaletteState_ *)pn_exec_chk->widget_state;
+        lnv_wcp_restore_focus_(ui, st);
+        pn_exec_chk = lnv_ui_get_node_(ui, palette);
+        if (lnv_wcp_is_palette_(pn_exec_chk)) {
+            ((LnvUiCommandPaletteState_ *)pn_exec_chk->widget_state)->closing_for_exec = false;
+        }
+    }
 
     if (pid == 0u) {
         if (bcmd.id != 0u) {
@@ -921,7 +934,9 @@ static void lnv_wcp_tf_key_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
         break;
     case LNV_KEY_RETURN:
         ev->handled = true;
-        lnv_wcp_execute_selected_(ui, palette, st, st->selected_idx);
+        if (!ev->input->u.key.repeat) {
+            lnv_wcp_execute_selected_(ui, palette, st, st->selected_idx);
+        }
         break;
     default:
         break;
@@ -1225,7 +1240,8 @@ static bool lnv_wcp_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             st->is_open = false;
             lnv_wcp_restore_focus_(ui, st);
         }
-        return true;
+        /* rv430 NB7: do not swallow POPUP_CLOSED so normal app subscribers observe dismissal. */
+        return false;
     }
 
     if (ev->type == LNV_UI_EVENT_POINTER_WHEEL && ev->input != NULL) {
@@ -1387,16 +1403,27 @@ LnvResult lnv_command_palette_open(LnvUi *ui, LnvNode palette, LnvViewportId vie
     st->open_viewport = viewport;
     st->in_open_setup = true;
     r = lnv_uipop_open_custom_(ui, &pd, false, lnv_vec2(0.0f, 0.0f), true);
+    /* rv430 B7: callbacks during open (e.g. FOCUS_LOST) may destroy `palette`; re-fetch before touching `st`. */
+    pn = lnv_ui_get_node_(ui, palette);
     if (r != LNV_OK) {
-        st->in_open_setup = false;
-        st->previous_focus.id = 0u;
+        if (lnv_wcp_is_palette_(pn)) {
+            st = (LnvUiCommandPaletteState_ *)pn->widget_state;
+            st->in_open_setup = false;
+            st->previous_focus.id = 0u;
+        }
         return r;
     }
+    if (!lnv_wcp_is_palette_(pn)) return LNV_OK;
+    st = (LnvUiCommandPaletteState_ *)pn->widget_state;
     st->is_open = true;
     if (st->input_tf.id != 0u) {
-        (void)lnv_node_set_string(ui, st->input_tf, LNV_PROP_TEXT, q);
-        lnv_wtf_move_caret_to_end_(ui, st->input_tf);
-        (void)lnv_node_focus(ui, st->input_tf, LNV_FOCUS_PROGRAM);
+        LnvNode tf = st->input_tf;
+        (void)lnv_node_set_string(ui, tf, LNV_PROP_TEXT, q);
+        lnv_wtf_move_caret_to_end_(ui, tf);
+        (void)lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM);
+        pn = lnv_ui_get_node_(ui, palette);
+        if (!lnv_wcp_is_palette_(pn)) return LNV_OK;
+        st = (LnvUiCommandPaletteState_ *)pn->widget_state;
     }
     st->in_open_setup = false;
     r = lnv_wcp_dispatch_query_(ui, palette, st, q);
@@ -1438,7 +1465,11 @@ LnvResult lnv_command_palette_close(LnvUi *ui, LnvNode palette)
     }
     st->is_open = false;
     lnv_uipop_close_with_reason_(ui, palette, LNV_POPUP_CLOSE_PROGRAM);
-    lnv_wcp_restore_focus_(ui, st);
+    /* rv430 B7: POPUP_CLOSED handlers may destroy `palette`; re-fetch before restoring focus. */
+    pn = lnv_ui_get_node_(ui, palette);
+    if (lnv_wcp_is_palette_(pn)) {
+        lnv_wcp_restore_focus_(ui, (LnvUiCommandPaletteState_ *)pn->widget_state);
+    }
     return LNV_OK;
 }
 
@@ -1528,6 +1559,9 @@ void lnv_command_palette_remove_provider(LnvUi *ui, LnvNode palette, LnvPaletteP
             if (st->active_provider_id == id) {
                 st->active_provider_id = 0u;
                 lnv_wcp_clear_items_(ui, st);
+                lnv_ui_mark_node_dirty_handle_(ui, palette,
+                                               LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                                               LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
             }
             if (i + 1u < st->provider_count) {
                 memmove(&st->providers[i], &st->providers[i + 1u],
