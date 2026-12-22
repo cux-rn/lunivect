@@ -951,14 +951,20 @@ LnvResult lnv_status_bar_set_sections(LnvUi *ui, LnvNode status_bar,
         appended++;
     }
 
-    lnv_wstb_free_sections_(ui, status_bar, st->sections, st->count, true);
-    st->sections = staging;
-    st->count = count;
-    st->hovered_idx = -1;
-    st->pressed_idx = -1;
-    lnv_ui_mark_node_dirty_handle_(ui, status_bar,
-                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
-                                   LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    {
+        LnvWsbSection_ *old_sections = st->sections;
+        uint32_t old_count = st->count;
+        st->sections = staging;
+        st->count = count;
+        st->hovered_idx = -1;
+        st->pressed_idx = -1;
+        lnv_wstb_free_sections_(ui, status_bar, old_sections, old_count, true);
+    }
+    if (lnv_ui_get_node_(ui, status_bar) != NULL) {
+        lnv_ui_mark_node_dirty_handle_(ui, status_bar,
+                                       LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                                       LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    }
     return LNV_OK;
 }
 

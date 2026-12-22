@@ -2332,6 +2332,121 @@ static void test_rv429b_overflow_custom_stays_open(void)
     }
 }
 
+typedef struct B2ReentryCtx_ {
+    bool is_sb;
+    int action; /* 0=re-set, 1=destroy bar, 2=set_text/update, 3=read semantics */
+    LnvNode bar;
+    uint32_t calls;
+} B2ReentryCtx_;
+
+static void b2_focus_lost_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    B2ReentryCtx_ *rc = (B2ReentryCtx_ *)user;
+    LNV_UNUSED(ev);
+    if (rc->calls++ > 0u) return;
+    if (rc->action == 0) {
+        if (rc->is_sb) {
+            (void)lnv_status_bar_set_sections(ui, rc->bar, NULL, 0u);
+        } else {
+            (void)lnv_tool_bar_set_items(ui, rc->bar, NULL, 0u);
+        }
+    } else if (rc->action == 1) {
+        lnv_node_destroy(ui, rc->bar);
+    } else if (rc->action == 2) {
+        if (rc->is_sb) {
+            (void)lnv_status_bar_set_text(ui, rc->bar, "s0", "left search");
+        } else {
+            LnvToolBarItemDesc d;
+            memset(&d, 0, sizeof(d));
+            d.kind = LNV_TOOLBAR_ITEM_SEPARATOR;
+            (void)lnv_tool_bar_set_items(ui, rc->bar, &d, 1u);
+        }
+    } else {
+        LnvSemanticId ids[8];
+        uint32_t n = lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(rc->bar), ids, 8u);
+        uint32_t i;
+        for (i = 0u; i < n; ++i) {
+            LnvSemanticInfo info = lnv_semantic_info_init();
+            (void)lnv_ui_semantic_info(ui, ids[i], &info);
+        }
+    }
+}
+
+static void test_rv429b_set_items_focus_lost_reentrancy(void)
+{
+    int is_sb, action;
+    for (is_sb = 0; is_sb < 2; ++is_sb) {
+        for (action = 0; action < 4; ++action) {
+            LnvContext *ctx = NULL;
+            LnvUi *ui = NULL;
+            LnvNode bar = {0u}, search = {0u};
+            B2ReentryCtx_ rc;
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+            memset(&rc, 0, sizeof(rc));
+            LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC |
+                                                            LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &search) == LNV_OK);
+            if (is_sb) {
+                LnvStatusSectionDesc sd[2];
+                memset(sd, 0, sizeof(sd));
+                sd[0].section_id = "s0";
+                sd[0].kind = LNV_STATUS_SECTION_TEXT;
+                sd[0].text_utf8 = "Ready";
+                sd[0].visible = true;
+                sd[1].section_id = "s1";
+                sd[1].kind = LNV_STATUS_SECTION_CUSTOM;
+                sd[1].custom_node = search;
+                sd[1].visible = true;
+                LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STATUS_BAR, &bar) == LNV_OK);
+                LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), bar));
+                LNV_CHECK_OK(lnv_status_bar_set_sections(ui, bar, sd, 2u));
+            } else {
+                LnvToolBarItemDesc td;
+                memset(&td, 0, sizeof(td));
+                td.kind = LNV_TOOLBAR_ITEM_CUSTOM;
+                td.custom_node = search;
+                LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TOOL_BAR, &bar) == LNV_OK);
+                LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), bar));
+                LNV_CHECK_OK(lnv_tool_bar_set_items(ui, bar, &td, 1u));
+            }
+
+            fi.width = 400.0f; fi.height = 240.0f; fi.content_scale = 1.0f; fi.time_ns = 16 * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            LNV_CHECK_OK(lnv_node_focus(ui, search, LNV_FOCUS_PROGRAM));
+
+            rc.is_sb = (is_sb != 0);
+            rc.action = action;
+            rc.bar = bar;
+            LNV_CHECK_OK(lnv_node_on(ui, search, LNV_UI_EVENT_FOCUS_LOST, 0u, b2_focus_lost_cb_, &rc, NULL));
+
+            if (is_sb) {
+                LnvStatusSectionDesc rep;
+                memset(&rep, 0, sizeof(rep));
+                rep.section_id = "s0";
+                rep.kind = LNV_STATUS_SECTION_TEXT;
+                rep.text_utf8 = "After";
+                rep.visible = true;
+                LNV_CHECK_OK(lnv_status_bar_set_sections(ui, bar, &rep, 1u));
+            } else {
+                LNV_CHECK_OK(lnv_tool_bar_set_items(ui, bar, NULL, 0u));
+            }
+            LNV_CHECK_EQ_U64(rc.calls, 1u);
+
+            fi.time_ns = 32 * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+
+            lnv_ui_destroy(ui);
+            LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+            lnv_context_destroy(ctx);
+        }
+    }
+}
+
 LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.toolbar_validation_and_atomicity", test_toolbar_validation_and_atomicity},
     {"ui.workbench.toolbar_modes_and_custom_items", test_toolbar_modes_and_custom_items},
@@ -2354,5 +2469,6 @@ LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.rv429_visual_pixels_and_no_icon", test_rv429_visual_pixels_and_no_icon},
     {"ui.workbench.rv429_perf_4000_cmds", test_rv429_perf_4000_cmds},
     {"ui.workbench.rv429b_overflow_custom_stays_open", test_rv429b_overflow_custom_stays_open},
+    {"ui.workbench.rv429b_set_items_focus_lost_reentrancy", test_rv429b_set_items_focus_lost_reentrancy},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p3);

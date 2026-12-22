@@ -1575,15 +1575,29 @@ LnvResult lnv_tool_bar_set_items(LnvUi *ui, LnvNode tool_bar,
         appended++;
     }
 
-    lnv_wtlb_close_overflow_menu_(ui, tool_bar, st);
-    lnv_wtlb_free_items_(ui, tool_bar, st->items, st->count, true);
-    st->items = staging;
-    st->count = count;
-    st->hovered_idx = -1;
-    st->pressed_idx = -1;
-    st->focused_idx = -1;
-    lnv_ui_mark_node_dirty_handle_(ui, tool_bar,
-                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
-                                   LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    {
+        LnvWtbItem_ *old_items;
+        uint32_t old_count;
+        lnv_wtlb_close_overflow_menu_(ui, tool_bar, st);
+        tn = lnv_ui_get_node_(ui, tool_bar);
+        if (tn == NULL || tn->widget_state == NULL) {
+            lnv_wtlb_free_items_(ui, tool_bar, staging, count, false);
+            return LNV_OK;
+        }
+        st = (LnvUiToolBarState_ *)tn->widget_state;
+        old_items = st->items;
+        old_count = st->count;
+        st->items = staging;
+        st->count = count;
+        st->hovered_idx = -1;
+        st->pressed_idx = -1;
+        st->focused_idx = -1;
+        lnv_wtlb_free_items_(ui, tool_bar, old_items, old_count, true);
+    }
+    if (lnv_ui_get_node_(ui, tool_bar) != NULL) {
+        lnv_ui_mark_node_dirty_handle_(ui, tool_bar,
+                                       LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                                       LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    }
     return LNV_OK;
 }
