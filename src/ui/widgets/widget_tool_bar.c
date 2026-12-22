@@ -41,6 +41,7 @@ typedef struct LnvWtbItem_ {
     /* Layout cache (recomputed in measure/arrange). */
     LnvRect rect;
     bool overflowed;
+    bool menu_overflowed;
     LnvUiTextCache_ label_tc;
     float nat_main;
     float nat_cross;
@@ -62,6 +63,7 @@ typedef struct LnvUiToolBarState_ {
     LnvRect overflow_rect;
     bool is_vertical;
     bool close_overflow_pending;
+    bool sync_overflow_pending;
     bool overflow_reclick_suppress;
     LnvNode overflow_menu;   /* detached Menu created when overflow opens */
     LnvNode overflow_scope;  /* pre-open scope preserved while overflow menu is open */
@@ -72,7 +74,7 @@ typedef struct LnvUiToolBarState_ {
 
 /* ==== Forward Declarations =================================================================== */
 
-static void lnv_wtlb_return_overflow_customs_(LnvUi *ui, LnvNode tb_node, LnvUiToolBarState_ *st);
+static void lnv_wtlb_return_overflow_customs_(LnvUi *ui, LnvNode tb_node, LnvUiToolBarState_ *st, LnvNode menu_node);
 static void lnv_wtlb_close_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiToolBarState_ *st);
 
 /* ==== Helpers ================================================================================ */
@@ -402,7 +404,7 @@ static void lnv_wtlb_on_cmd_change_(LnvUi *ui, LnvCommand cmd, uint32_t changed,
                                    LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
 }
 
-static void lnv_wtlb_return_overflow_customs_(LnvUi *ui, LnvNode tb_node, LnvUiToolBarState_ *st)
+static void lnv_wtlb_return_overflow_customs_(LnvUi *ui, LnvNode tb_node, LnvUiToolBarState_ *st, LnvNode menu_node)
 {
     uint32_t i;
     for (i = 0u; i < st->count; ++i) {
@@ -411,7 +413,8 @@ static void lnv_wtlb_return_overflow_customs_(LnvUi *ui, LnvNode tb_node, LnvUiT
         it->in_overflow_menu = false;
         if (it->custom_node.id != 0u) {
             LnvUiNode_ *cn = lnv_ui_get_node_(ui, it->custom_node);
-            if (cn != NULL && cn->parent.id == st->overflow_menu.id && lnv_ui_get_node_(ui, tb_node) != NULL) {
+            if (cn != NULL && menu_node.id != 0u && cn->parent.id == menu_node.id &&
+                lnv_ui_get_node_(ui, tb_node) != NULL) {
                 LnvNode before_node;
                 uint32_t j;
                 before_node.id = 0u;
@@ -435,6 +438,9 @@ static void lnv_wtlb_return_overflow_customs_(LnvUi *ui, LnvNode tb_node, LnvUiT
                         if (cn != NULL && it->overflowed) {
                             cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
                         }
+                    } else if (lnv_ui_get_node_(ui, it->custom_node) != NULL) {
+                        /* rv429c 2.3: never leak an orphaned custom node on failed re-insertion. */
+                        lnv_node_destroy(ui, it->custom_node);
                     }
                 }
             }
@@ -444,7 +450,7 @@ static void lnv_wtlb_return_overflow_customs_(LnvUi *ui, LnvNode tb_node, LnvUiT
 
 static void lnv_wtlb_overflow_menu_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
-    LnvNode tb_node;
+    LnvNode tb_node, menu;
     LnvUiNode_ *n;
     LnvUiToolBarState_ *st;
     LNV_UNUSED(ev);
@@ -452,8 +458,12 @@ static void lnv_wtlb_overflow_menu_closed_(LnvUi *ui, LnvUiEvent *ev, void *user
     n = lnv_ui_get_node_(ui, tb_node);
     if (n == NULL || n->widget_id != LNV_WIDGET_TOOL_BAR || n->widget_state == NULL) return;
     st = (LnvUiToolBarState_ *)n->widget_state;
-    lnv_wtlb_return_overflow_customs_(ui, tb_node, st);
+    menu = st->overflow_menu;
+    st->overflow_menu.id = 0u;
     st->overflow_scope.id = 0u;
+    st->close_overflow_pending = false;
+    st->sync_overflow_pending = false;
+    lnv_wtlb_return_overflow_customs_(ui, tb_node, st, menu);
     lnv_ui_mark_node_dirty_handle_(ui, tb_node,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
 }
@@ -461,17 +471,24 @@ static void lnv_wtlb_overflow_menu_closed_(LnvUi *ui, LnvUiEvent *ev, void *user
 static void lnv_wtlb_close_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiToolBarState_ *st)
 {
     st->close_overflow_pending = false;
+    st->sync_overflow_pending = false;
     if (st->overflow_menu.id != 0u) {
         LnvNode menu = st->overflow_menu;
+        LnvUiNode_ *n;
         if (st->overflow_close_sub.id != 0u) {
             lnv_ui_unsubscribe(ui, st->overflow_close_sub);
             st->overflow_close_sub.id = 0u;
         }
-        lnv_wtlb_return_overflow_customs_(ui, tb_node, st);
         st->overflow_menu.id = 0u;
         st->overflow_scope.id = 0u;
+        /* rv429c B2: close popup FIRST so focus leaves any custom child inside `menu` before
+         * detaching it; re-fetch `tb_node` afterwards because FOCUS_LOST may mutate or destroy it. */
         if (lnv_uipop_is_open_(ui, menu)) {
             lnv_menu_close(ui, menu);
+        }
+        n = lnv_ui_get_node_(ui, tb_node);
+        if (n != NULL && n->widget_id == LNV_WIDGET_TOOL_BAR && n->widget_state != NULL) {
+            lnv_wtlb_return_overflow_customs_(ui, tb_node, (LnvUiToolBarState_ *)n->widget_state, menu);
         }
         if (lnv_ui_get_node_(ui, menu) != NULL) {
             lnv_node_destroy(ui, menu);
@@ -479,7 +496,8 @@ static void lnv_wtlb_close_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiToolB
     }
 }
 
-static LnvResult lnv_wtlb_open_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiToolBarState_ *st)
+static LnvResult lnv_wtlb_open_overflow_menu_with_scope_(LnvUi *ui, LnvNode tb_node, LnvUiToolBarState_ *st,
+                                                         LnvNode forced_scope, bool use_forced_scope)
 {
     LnvNode menu;
     uint32_t i, added = 0u;
@@ -489,14 +507,19 @@ static LnvResult lnv_wtlb_open_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiT
     menu.id = 0u;
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
 
-    if (st->overflow_menu.id != 0u && lnv_uipop_is_open_(ui, st->overflow_menu)) {
+    if (!use_forced_scope && st->overflow_menu.id != 0u && lnv_uipop_is_open_(ui, st->overflow_menu)) {
         lnv_wtlb_close_overflow_menu_(ui, tb_node, st);
         return LNV_OK;
     }
     lnv_wtlb_close_overflow_menu_(ui, tb_node, st);
+    n = lnv_ui_get_node_(ui, tb_node);
+    if (n == NULL || n->widget_id != LNV_WIDGET_TOOL_BAR || n->widget_state == NULL) {
+        return LNV_ERR_STALE_HANDLE;
+    }
+    st = (LnvUiToolBarState_ *)n->widget_state;
 
     /* B6: capture pre-open scope before opening the menu. */
-    st->overflow_scope = lnv_wtlb_scope_node_(ui, st, tb_node);
+    st->overflow_scope = use_forced_scope ? forced_scope : lnv_wtlb_scope_node_(ui, st, tb_node);
 
     r = lnv_node_create(ui, LNV_WIDGET_MENU, &menu);
     if (r != LNV_OK) {
@@ -507,6 +530,7 @@ static LnvResult lnv_wtlb_open_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiT
 
     for (i = 0u; i < st->count; ++i) {
         LnvWtbItem_ *it = &st->items[i];
+        it->menu_overflowed = it->overflowed;
         if (!it->overflowed) continue;
         if (it->kind == LNV_TOOLBAR_ITEM_SEPARATOR) {
             if (added > 0u) pending_sep = true;
@@ -595,6 +619,13 @@ static LnvResult lnv_wtlb_open_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiT
         }
     }
     return r;
+}
+
+static LnvResult lnv_wtlb_open_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiToolBarState_ *st)
+{
+    LnvNode zero_scope;
+    zero_scope.id = 0u;
+    return lnv_wtlb_open_overflow_menu_with_scope_(ui, tb_node, st, zero_scope, false);
 }
 
 /* ==== Internal Hooks (ui_events.c) =========================================================== */
@@ -931,11 +962,21 @@ static void lnv_wtlb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         extra_per_spacer = (avail_main - total_fixed) / (float)spacer_count;
     }
 
-    /* NB17: if overflow menu is open but nothing overflows anymore, schedule safe post-layout close. */
-    if (st->overflow_menu.id != 0u && lnv_uipop_is_open_(ui, st->overflow_menu) && !st->has_overflow) {
-        if (!st->close_overflow_pending) {
-            st->close_overflow_pending = true;
-            lnv_widget_request_timer(self, ui->has_frame ? ui->frame.time_ns : 0);
+    /* NB17 & rv429c 2.2: when overflow menu is open, close it if empty or rebuild if set changed. */
+    if (st->overflow_menu.id != 0u && lnv_uipop_is_open_(ui, st->overflow_menu)) {
+        if (!st->has_overflow) {
+            if (!st->close_overflow_pending) {
+                st->close_overflow_pending = true;
+                lnv_widget_request_timer(self, ui->has_frame ? ui->frame.time_ns : 0);
+            }
+        } else if (!st->sync_overflow_pending) {
+            for (i = 0u; i < st->count; ++i) {
+                if (st->items[i].overflowed != st->items[i].menu_overflowed) {
+                    st->sync_overflow_pending = true;
+                    lnv_widget_request_timer(self, ui->has_frame ? ui->frame.time_ns : 0);
+                    break;
+                }
+            }
         }
     }
 
@@ -1209,8 +1250,24 @@ static bool lnv_wtlb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (event->type == LNV_UI_EVENT_TIMER) {
         if (st->close_overflow_pending) {
             st->close_overflow_pending = false;
+            st->sync_overflow_pending = false;
             if (!st->has_overflow) {
                 lnv_wtlb_close_overflow_menu_(ui, self->node, st);
+            }
+            return true;
+        }
+        if (st->sync_overflow_pending) {
+            st->sync_overflow_pending = false;
+            if (st->overflow_menu.id != 0u && lnv_uipop_is_open_(ui, st->overflow_menu)) {
+                LnvNode saved_scope = st->overflow_scope;
+                lnv_wtlb_close_overflow_menu_(ui, self->node, st);
+                n = lnv_ui_get_node_(ui, self->node);
+                if (n != NULL && n->widget_id == LNV_WIDGET_TOOL_BAR && n->widget_state != NULL) {
+                    st = (LnvUiToolBarState_ *)n->widget_state;
+                    if (st->has_overflow && st->overflow_menu.id == 0u) {
+                        (void)lnv_wtlb_open_overflow_menu_with_scope_(ui, self->node, st, saved_scope, true);
+                    }
+                }
             }
             return true;
         }

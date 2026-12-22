@@ -3873,11 +3873,6 @@ static void ui_g_run_multi_viewport_scene(LnvGpuBackend backend)
 }
 #endif
 
-#if defined(LNV_GOLDEN_D3D11)
-static void test_golden_ui_d3d11_p1(void) { ui_g_run_p1_scene(LNV_GPU_BACKEND_D3D11); }
-static void test_golden_ui_d3d11_p2(void) { ui_g_run_p2_scene(LNV_GPU_BACKEND_D3D11); }
-static void test_golden_ui_d3d11_p3(void) { ui_g_run_p3_text_scene(LNV_GPU_BACKEND_D3D11); }
-static void test_golden_ui_d3d11_real_font(void) { ui_g_run_real_font_scene(LNV_GPU_BACKEND_D3D11); }
 static void ui_g_wb_noop_cmd_(LnvUi *ui, LnvCommand cmd, void *user)
 {
     LNV_UNUSED(ui);
@@ -4129,6 +4124,11 @@ static void ui_g_run_workbench_chrome_scene(LnvGpuBackend backend, uint32_t vari
     lnv_context_destroy(ctx);
 }
 
+#if defined(LNV_GOLDEN_D3D11)
+static void test_golden_ui_d3d11_p1(void) { ui_g_run_p1_scene(LNV_GPU_BACKEND_D3D11); }
+static void test_golden_ui_d3d11_p2(void) { ui_g_run_p2_scene(LNV_GPU_BACKEND_D3D11); }
+static void test_golden_ui_d3d11_p3(void) { ui_g_run_p3_text_scene(LNV_GPU_BACKEND_D3D11); }
+static void test_golden_ui_d3d11_real_font(void) { ui_g_run_real_font_scene(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_video_view(void) { ui_g_run_video_view_scene(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_rich_text(void) { ui_g_run_rich_text_scene(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_pro(void) { ui_g_run_pro_widgets_scene(LNV_GPU_BACKEND_D3D11); }
