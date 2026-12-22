@@ -137,18 +137,161 @@ float4 ps_filter_shadow(FilterVSOut i) : SV_Target0
 float filter_to_srgb(float c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055; }
 float filter_to_linear(float c) { return c <= 0.04045 ? c / 12.92 : pow(max((c + 0.055) / 1.055, 0.0), 2.4); }
 
+// Unpremultiplied, sRGB-encoded components of a stored colour, and back.
+float4 filter_decode(float4 c, bool linear_target)
+{
+    float3 rgb = c.a > 1e-5 ? saturate(c.rgb / c.a) : float3(0.0, 0.0, 0.0);
+    if (linear_target) rgb = float3(filter_to_srgb(rgb.r), filter_to_srgb(rgb.g), filter_to_srgb(rgb.b));
+    return float4(rgb, c.a);
+}
+
+float4 filter_encode(float4 v, bool linear_target)
+{
+    v = saturate(v);
+    if (linear_target) v.rgb = float3(filter_to_linear(v.r), filter_to_linear(v.g), filter_to_linear(v.b));
+    return float4(v.rgb * v.a, v.a);
+}
+
 // f_p[0..3] = matrix rows (r, g, b, a), f_p[4] = offsets, f_p[5].x = the target stores linear values
 float4 ps_filter_matrix(FilterVSOut i) : SV_Target0
 {
-    float4 c = sample0(uv0_of(i.px));
-    float3 rgb = c.a > 1e-5 ? saturate(c.rgb / c.a) : float3(0.0, 0.0, 0.0);
-    float4 v;
-    float4 res;
-    if (f_p[5].x > 0.5) rgb = float3(filter_to_srgb(rgb.r), filter_to_srgb(rgb.g), filter_to_srgb(rgb.b));
-    v = float4(rgb, c.a);
-    res = saturate(float4(dot(f_p[0], v), dot(f_p[1], v), dot(f_p[2], v), dot(f_p[3], v)) + f_p[4]);
-    if (f_p[5].x > 0.5) res.rgb = float3(filter_to_linear(res.r), filter_to_linear(res.g), filter_to_linear(res.b));
-    return float4(res.rgb * res.a, res.a);
+    bool lin = f_p[5].x > 0.5;
+    float4 v = filter_decode(sample0(uv0_of(i.px)), lin);
+    return filter_encode(float4(dot(f_p[0], v), dot(f_p[1], v), dot(f_p[2], v), dot(f_p[3], v)) + f_p[4], lin);
+}
+
+float4 lut_at(float x, float y) { return tex1.SampleLevel(smp_linear, float2(x, y), 0.0); }
+
+// tex1 = table. f_p[0] = (mode: 0 curves, 1 gradient, 2 cube; amount; table width; the target stores linear values)
+// f_p[1].x = cube size
+float4 ps_filter_lut(FilterVSOut i) : SV_Target0
+{
+    bool lin = f_p[0].w > 0.5;
+    float4 v = filter_decode(sample0(uv0_of(i.px)), lin);
+    float4 t = v;
+    float w = f_p[0].z;
+    if (f_p[0].x > 1.5)
+    {
+        float n = f_p[1].x;
+        float b = v.b * (n - 1.0);
+        float b0 = min(floor(b), n - 1.0);
+        float b1 = min(b0 + 1.0, n - 1.0);
+        float x = v.r * (n - 1.0) + 0.5;
+        float y = (v.g * (n - 1.0) + 0.5) / n;
+        t.rgb = lerp(lut_at((b0 * n + x) / w, y).rgb, lut_at((b1 * n + x) / w, y).rgb, b - b0);
+    }
+    else if (f_p[0].x > 0.5)
+    {
+        t.rgb = lut_at((dot(v.rgb, float3(0.213, 0.715, 0.072)) * (w - 1.0) + 0.5) / w, 0.5).rgb;
+    }
+    else
+    {
+        float4 u = (v * (w - 1.0) + 0.5) / w;
+        t = float4(lut_at(u.r, 0.5).r, lut_at(u.g, 0.5).g, lut_at(u.b, 0.5).b, lut_at(u.a, 0.5).a);
+    }
+    return filter_encode(lerp(v, t, f_p[0].y), lin);
+}
+
+// Opacity along a line. f_p[0] = (t per output pixel x, y, t at the region's corner, 0), f_p[1] = (from, to, 0, 0)
+float4 ps_filter_fade(FilterVSOut i) : SV_Target0
+{
+    float t = saturate(dot(i.px, f_p[0].xy) + f_p[0].z);
+    return sample0(uv0_of(i.px)) * lerp(f_p[1].x, f_p[1].y, t);
+}
+
+// pcg3d (Jarzynski and Olano, "Hash Functions for GPU Rendering", 2020), written from its published formula.
+uint3 noise_hash(uint3 v)
+{
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return v;
+}
+
+// f_p[0] = (amount, cells per pixel, independent channels?, the target stores linear values),
+// f_p[1] = (cell x, cell y of the region's corner, seed low, seed high 16 bits)
+float4 ps_filter_noise(FilterVSOut i) : SV_Target0
+{
+    bool lin = f_p[0].w > 0.5;
+    float4 v = filter_decode(sample0(uv0_of(i.px)), lin);
+    int2 cell = int2(floor(i.px * f_p[0].y + f_p[1].xy));
+    uint seed = uint(f_p[1].z + 0.5) + (uint(f_p[1].w + 0.5) << 16u);
+    uint3 h = noise_hash(uint3(uint(cell.x), uint(cell.y), seed)) >> 16u;
+    float3 n = float3(h) / 65535.0 - 0.5;
+    if (f_p[0].z < 0.5) n = n.xxx;
+    v.rgb += n * f_p[0].x;
+    return filter_encode(v, lin);
+}
+
+// For every pixel, two pixels of its row that may be the nearest part of the shape: the one that is nearest
+// itself, and a nearby one with more coverage, which wins from further above or below. Together with the
+// second pass this gives the distance to the edge.
+// f_p[0] = (step x, 0, radius, invert the coverage?). Result: (offset / 255, coverage) twice; coverage 0 = none.
+float4 ps_filter_edge(FilterVSOut i) : SV_Target0
+{
+    float2 uv = uv0_of(i.px);
+    float2 best = float2(1000.0, 1000.0);
+    float4 res = float4(0.0, 0.0, 0.0, 0.0);
+    uint radius = uint(f_p[0].z + 0.5);
+    [loop]
+    for (uint k = 0u; k <= radius; ++k)
+    {
+        float d = float(k);
+        float a = sample0(uv + float2(f_p[0].x * d, 0.0)).a;
+        float b = sample0(uv - float2(f_p[0].x * d, 0.0)).a;
+        a = f_p[0].w > 0.5 ? 1.0 - min(a, b) : max(a, b);
+        if (a > 0.012)   // 3 / 255: well above what sampling next to a covered texel can add
+        {
+            if (d - a < best.x) { best.x = d - a; res.xy = float2(d / 255.0, a); }
+            if (d - 4.0 * a < best.y) { best.y = d - 4.0 * a; res.zw = float2(d / 255.0, a); }
+        }
+        if (d - 4.0 >= best.y) break;
+    }
+    return res;
+}
+
+// Second half of an outline: tex0 = image (1:1), tex1 = result of ps_filter_edge (1:1).
+// f_p[0] = line colour, premultiplied; f_p[1] = (step y in tex1, radius, width, inner?),
+// f_p[2].x = 0 image and line, 1 the line alone, 2 (inner only) the coverage left inside the line.
+// Line and image share an edge, so where both cover a pixel partly their coverages subtract, not multiply.
+// The edge crosses a pixel of coverage c at (1 - 2c) h past its centre, h being how far the pixel reaches towards
+// this one: 0.5 along an axis, 0.71 along a diagonal. Half of that growth fits circles and corners best (measured).
+float4 ps_filter_outline(FilterVSOut i) : SV_Target0
+{
+    float2 uv = uv1_of(i.px);
+    float best = 1000.0;
+    uint radius = uint(f_p[1].y + 0.5);
+    float4 src = sample0(uv0_of(i.px));
+    float4 res = float4(0.0, 0.0, 0.0, 0.0);
+    [loop]
+    for (uint j = 0u; j <= radius; ++j)
+    {
+        float d = float(j);
+        float4 a = sample1(uv + float2(0.0, f_p[1].x * d));
+        float4 b = sample1(uv - float2(0.0, f_p[1].x * d));
+        float4 k = round(float4(a.x, a.z, b.x, b.z) * 255.0);
+        float4 cov = float4(a.y, a.w, b.y, b.w);
+        float4 len = sqrt(k * k + d * d);
+        float4 h = 0.25 + 0.25 * max(k + d, 1.0) / max(len, 1.0);
+        float4 dist = len + (1.0 - 2.0 * cov) * h - 0.5 + 1000.0 * (1.0 - step(0.008, cov));
+        best = min(best, min(min(dist.x, dist.y), min(dist.z, dist.w)));
+        if (d - 1.11 >= best) break;   // nothing in a farther row can be nearer
+    }
+    float cov = saturate(f_p[1].z - best);
+    if (f_p[1].w > 0.5)
+    {
+        float line_cov = max(src.a + cov - 1.0, 0.0);
+        if (f_p[2].x > 1.5) return float4(0.0, 0.0, 0.0, src.a - line_cov);
+        if (f_p[2].x < 0.5) res = src * (1.0 - f_p[0].a * line_cov / max(src.a, 1e-5));
+        return res + f_p[0] * line_cov;
+    }
+    if (f_p[2].x < 0.5) res = src;
+    return res + f_p[0] * max(cov - src.a, 0.0);
 }
 
 // Continue an image past its edges. f_p[0] = image (min uv, max uv) in tex0, f_p[1] = (mode, half texel x, y, 0)

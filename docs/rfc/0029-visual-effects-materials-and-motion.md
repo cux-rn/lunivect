@@ -1,6 +1,6 @@
 # RFC-0029 · 视觉效果、材质与动效补齐
 
-- **状态**：Accepted（范围与架构，2026-12-21，Claude，PR #378；Rev 2 / `T6-FX-01` 已于 PR #382 定案并由 PR #386 合入；`T6-FX-02` 由 PR #392 定案；**`T6-FX-03` 第 1 部分的精确 API 见 §3.2.1，2026-12-22 由 Claude 审定**）
+- **状态**：Accepted（范围与架构，2026-12-21，Claude，PR #378；Rev 2 / `T6-FX-01` 已于 PR #382 定案并由 PR #386 合入；`T6-FX-02` 由 PR #392 定案；**`T6-FX-03` 第 1、2 部分的精确 API 见 §3.2.1、§3.2.2，2026-12-22 由 Claude 审定**）
 - **任务**：`T6-RFC-03`（Rev 2 / `T6-FX-01` 已合入；`T6-FX-02` 精确 API 文档 PR）
 - **起草**：Neon（2026-12-21）
 - **审定**：Claude（2026-12-21，开放问题 `OQ-1`–`OQ-8` 定案见 §11，Rev 2 / `T6-FX-01` 已定案；`T6-FX-02` 精确 API 待审）
@@ -714,6 +714,80 @@ LNV_INLINE LnvFilterOp lnv_filter_gain_offset(float gain, float offset);
 **浮点目标**：滤镜通道只写纹理的一部分，其余部分保留显存里的旧内容。双线性采样在区域边缘会以权重 0 读到它们，旧内容若是 NaN，结果就是 NaN。所以目标是 `RGBA16_FLOAT` 时，通道开始前先清零；8 位目标不需要，也不清（24 张卡片时清零多花约 0.2 ms）。
 
 **纹理复用**：滤镜通道与图层自己的纹理在读完之后，可以被同一画布中**执行顺序更晚**的通道再次使用。通道按 `sort_key` 从大到小执行、相同时按记录顺序，所以只有 `sort_key` 不大于释放者的新通道才能取用；记录得更晚但嵌套更深的图层会先执行，不能取用。
+
+### 3.2.2 `T6-FX-03` 第 2 部分：精确 C API（2026-12-22 审定）
+
+第 2 部分包含：调色表（曲线、渐变映射、三维表）、描边、渐隐、噪点。它们是 `LnvFilterOp` 的新种类，规则与 §3.2.1 相同。
+
+```c
+#define LNV_FILTER_COLOR_LUT 6u            /* u.lut: tone curves, gradient maps, 3D look-up tables */
+#define LNV_FILTER_OUTLINE 7u              /* u.outline: a line of even width along the image's shape */
+#define LNV_FILTER_FADE 8u                 /* u.fade: opacity that changes along a line */
+#define LNV_FILTER_NOISE 9u                /* u.noise: grain */
+
+typedef uint32_t LnvFilterLutMode;
+#define LNV_FILTER_LUT_CURVES 0u           /* W x 1: r, g, b and a each go through their own channel */
+#define LNV_FILTER_LUT_GRADIENT 1u         /* W x 1: the brightness of a pixel picks its colour */
+#define LNV_FILTER_LUT_CUBE 2u             /* N*N x N, N <= 65: N slices side by side; red grows to the right within
+                                            * a slice, green downwards, blue from slice to slice (.cube file order) */
+typedef struct LnvFilterLut {
+    LnvGpuTexture texture;                 /* 2D, SAMPLED, filterable and not _SRGB; borrowed as in lnv_canvas_draw_texture */
+    LnvFilterLutMode mode;
+    float amount;                          /* 0 = unchanged .. 1 = the table's colour; clamped */
+} LnvFilterLut;
+
+#define LNV_FILTER_OUTLINE_ONLY 0x1u       /* draw the line without the image */
+typedef struct LnvFilterOutline {
+    float outer, inner;                    /* width outside and inside the edge in DIP, >= 0 */
+    LnvColor8 color;
+    uint32_t flags;                        /* LNV_FILTER_OUTLINE_ONLY */
+} LnvFilterOutline;
+
+typedef struct LnvFilterFade {
+    LnvVec2 from, to;                      /* DIP, in the current transform */
+    float from_opacity, to_opacity;        /* 0..1, clamped; also hold before `from` and after `to` */
+} LnvFilterFade;
+
+#define LNV_FILTER_NOISE_COLOR 0x1u        /* independent noise in r, g and b instead of grey */
+typedef struct LnvFilterNoise {
+    float amount;                          /* 0..1, clamped: components change by at most amount / 2 */
+    float size;                            /* grain size in DIP; at least one pixel */
+    uint32_t seed;
+    uint32_t flags;                        /* LNV_FILTER_NOISE_COLOR */
+} LnvFilterNoise;
+
+LNV_INLINE LnvFilterOp lnv_filter_duotone(LnvColor8 dark, LnvColor8 light);   /* a colour matrix */
+LNV_INLINE LnvFilterOp lnv_filter_color_lut(LnvGpuTexture texture, LnvFilterLutMode mode);
+LNV_INLINE LnvFilterOp lnv_filter_outline(float width, LnvColor8 color);
+LNV_INLINE LnvFilterOp lnv_filter_fade(LnvVec2 from, LnvVec2 to);
+LNV_INLINE LnvFilterOp lnv_filter_noise(float amount);
+```
+
+**颜色效果用三种通用机制，不逐个设种类**
+
+§3.2 列出的二十多种颜色效果，都落在下面三种机制里。框架只维护三个着色器，新的风格不需要改框架。
+
+| 机制 | 能做的效果 |
+|---|---|
+| 颜色矩阵（`LNV_FILTER_COLOR_MATRIX`） | 亮度、对比度、饱和度、色相旋转、灰度、棕褐、反相、着色、双色调、色温与色调、曝光、通道混合、色盲模拟 |
+| 一维表（`CURVES`、`GRADIENT`） | 曲线、色阶、伽马、色调分离、阈值、三色调与多色渐变映射；`CURVES` 的 alpha 通道可做 alpha 阈值（先模糊再阈值就是粘液融合） |
+| 三维表（`CUBE`） | `.cube` 调色文件；自然饱和度、HSL 调整、选择性调色、三段色彩平衡、黑白六色权重、色度抠像的颜色部分：由应用或工具算好一张表即可 |
+
+`.cube` 解析器与 `fuzz_cube_lut` 是单独的任务 `T6-FX-03b`。
+
+**语义**
+
+- 调色表读写未预乘的 sRGB 编码值，与颜色矩阵相同；相邻两项之间线性插值，三维表是三线性插值。纹理不能是 `_SRGB` 格式。
+- 描边沿图层内容的 alpha 边缘，宽度各方向一致，外角是圆的。水平和竖直边与参考相差不超过 3/255；曲线、斜边与外角最多偏 0.3 像素，均方根偏差小于 0.1 像素（与解析圆比较，见 `filter_outline` 测试）。外侧部分在图像后面，图像半透明时会透出来；想让整体变淡请用图层的 `opacity`。
+- 渐隐的两个端点随变换移动，滚动区域的边缘淡出就是一端一个 `LNV_FILTER_FADE`。
+- 噪点只由种子和像素位置决定，各后端逐位相同，跟随变换的原点移动，滚动时不会闪烁；换种子就是动画颗粒。
+- 描边宽度超过 `LNV_FILTER_MAX_RADIUS_PX`（64 px）时截断。
+
+**与本 RFC 初稿不同的决定**
+
+1. 去掉 `HSL_ADJUST`、`TONE_CURVE`、`COLOR_EXT`、`LUT3D` 四个种类，由上表的三种机制代替。
+2. `CHROMA_KEY` 不进第 2 部分：抠像要按颜色改 alpha，而三维表不改 alpha；放到自定义滤镜的内置预设里。
+3. 三维表用二维长条纹理，不用三维纹理：RHI 的五个后端都已支持，精度相同，多一次采样。
 
 ### 3.3 亮度蒙版与布尔复合蒙版（#53）
 

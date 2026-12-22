@@ -238,6 +238,10 @@ typedef uint32_t LnvFilterKind;
 #define LNV_FILTER_INNER_SHADOW 3u         /* u.shadow: shadow or glow inside the image's own shape */
 #define LNV_FILTER_COLOR_MATRIX 4u         /* u.matrix */
 #define LNV_FILTER_MORPHOLOGY 5u           /* u.morphology */
+#define LNV_FILTER_COLOR_LUT 6u            /* u.lut: tone curves, gradient maps, 3D look-up tables */
+#define LNV_FILTER_OUTLINE 7u              /* u.outline: a line of even width along the image's shape */
+#define LNV_FILTER_FADE 8u                 /* u.fade: opacity that changes along a line */
+#define LNV_FILTER_NOISE 9u                /* u.noise: grain */
 
 /** What a blur reads outside the image. @stability experimental */
 typedef uint32_t LnvFilterTileMode;
@@ -274,6 +278,56 @@ typedef struct LnvFilterMorphology {
     float radius_x, radius_y;              /* DIP; > 0 dilates, < 0 erodes; both must have the same sign */
 } LnvFilterMorphology;
 
+/** How LNV_FILTER_COLOR_LUT reads its texture. @stability experimental */
+typedef uint32_t LnvFilterLutMode;
+#define LNV_FILTER_LUT_CURVES 0u           /* W x 1: r, g, b and a each go through their own channel */
+#define LNV_FILTER_LUT_GRADIENT 1u         /* W x 1: the brightness of a pixel picks its colour */
+#define LNV_FILTER_LUT_CUBE 2u             /* N*N x N, N <= 65: N slices side by side; red grows to the right within
+                                            * a slice, green downwards, blue from slice to slice (.cube file order) */
+
+/**
+ * Parameters of LNV_FILTER_COLOR_LUT. Works on unpremultiplied, sRGB-encoded colours like the colour matrix,
+ * and interpolates linearly between entries. Alpha only changes in LNV_FILTER_LUT_CURVES.
+ * @stability experimental
+ */
+typedef struct LnvFilterLut {
+    LnvGpuTexture texture;                 /* 2D, SAMPLED, filterable and not _SRGB; borrowed as in lnv_canvas_draw_texture */
+    LnvFilterLutMode mode;
+    float amount;                          /* 0 = unchanged .. 1 = the table's colour; clamped */
+} LnvFilterLut;
+
+#define LNV_FILTER_OUTLINE_ONLY 0x1u       /* draw the line without the image */
+
+/**
+ * Parameters of LNV_FILTER_OUTLINE. Corners are round. Like a shadow, the outer part lies behind the image and
+ * shows through where that is translucent. @stability experimental
+ */
+typedef struct LnvFilterOutline {
+    float outer, inner;                    /* width outside and inside the edge in DIP, >= 0 */
+    LnvColor8 color;
+    uint32_t flags;                        /* LNV_FILTER_OUTLINE_ONLY */
+} LnvFilterOutline;
+
+/** Parameters of LNV_FILTER_FADE. If both points are equal, `to_opacity` applies everywhere. @stability experimental */
+typedef struct LnvFilterFade {
+    LnvVec2 from, to;                      /* DIP, in the current transform */
+    float from_opacity, to_opacity;        /* 0..1, clamped; also hold before `from` and after `to` */
+} LnvFilterFade;
+
+#define LNV_FILTER_NOISE_COLOR 0x1u        /* independent noise in r, g and b instead of grey */
+
+/**
+ * Parameters of LNV_FILTER_NOISE. The pattern depends only on the seed and moves with the transform's origin,
+ * so it is the same on every backend and in every frame; change the seed to animate it.
+ * @stability experimental
+ */
+typedef struct LnvFilterNoise {
+    float amount;                          /* 0..1, clamped: components change by at most amount / 2 */
+    float size;                            /* grain size in DIP; at least one pixel */
+    uint32_t seed;
+    uint32_t flags;                        /* LNV_FILTER_NOISE_COLOR */
+} LnvFilterNoise;
+
 /** One step of a layer's filter chain. Fixed size: new kinds fit into `reserved`. @stability experimental */
 typedef struct LnvFilterOp {
     LnvFilterKind kind;
@@ -283,6 +337,10 @@ typedef struct LnvFilterOp {
         LnvFilterShadow shadow;
         LnvFilterColorMatrix matrix;
         LnvFilterMorphology morphology;
+        LnvFilterLut lut;
+        LnvFilterOutline outline;
+        LnvFilterFade fade;
+        LnvFilterNoise noise;
         float reserved[24];
     } u;
 } LnvFilterOp;
@@ -382,6 +440,72 @@ LNV_INLINE LnvFilterOp lnv_filter_gain_offset(float gain, float offset)
     m[4] = m[9] = m[14] = offset;
     m[18] = 1.0f;
     return lnv_filter_color_matrix(m);
+}
+
+/** Two-colour image: black becomes `dark`, white `light` (their alpha is ignored). @stability experimental */
+LNV_INLINE LnvFilterOp lnv_filter_duotone(LnvColor8 dark, LnvColor8 light)
+{
+    float m[20] = {0.0f}, lo[3], range;
+    uint32_t i;
+    lo[0] = (float)dark.r / 255.0f;
+    lo[1] = (float)dark.g / 255.0f;
+    lo[2] = (float)dark.b / 255.0f;
+    for (i = 0u; i < 3u; ++i) {
+        range = (float)(i == 0u ? light.r : (i == 1u ? light.g : light.b)) / 255.0f - lo[i];
+        m[i * 5u + 0u] = 0.213f * range;
+        m[i * 5u + 1u] = 0.715f * range;
+        m[i * 5u + 2u] = 0.072f * range;
+        m[i * 5u + 4u] = lo[i];
+    }
+    m[18] = 1.0f;
+    return lnv_filter_color_matrix(m);
+}
+
+/** Look-up table with full strength; see LnvFilterLut for the texture's layout. @stability experimental */
+LNV_INLINE LnvFilterOp lnv_filter_color_lut(LnvGpuTexture texture, LnvFilterLutMode mode)
+{
+    LnvFilterOp f = lnv_filter_blur(0.0f);
+    f.kind = LNV_FILTER_COLOR_LUT;
+    f.u.lut.texture = texture;
+    f.u.lut.mode = mode;
+    f.u.lut.amount = 1.0f;
+    return f;
+}
+
+/** Outline outside the shape. @stability experimental */
+LNV_INLINE LnvFilterOp lnv_filter_outline(float width, LnvColor8 color)
+{
+    LnvFilterOp f = lnv_filter_blur(0.0f);
+    f.kind = LNV_FILTER_OUTLINE;
+    f.u.outline.outer = width;
+    f.u.outline.inner = 0.0f;
+    f.u.outline.color = color;
+    f.u.outline.flags = 0u;
+    return f;
+}
+
+/** Transparent at `from`, opaque at `to`: one end of a scrolling area. @stability experimental */
+LNV_INLINE LnvFilterOp lnv_filter_fade(LnvVec2 from, LnvVec2 to)
+{
+    LnvFilterOp f = lnv_filter_blur(0.0f);
+    f.kind = LNV_FILTER_FADE;
+    f.u.fade.from = from;
+    f.u.fade.to = to;
+    f.u.fade.from_opacity = 0.0f;
+    f.u.fade.to_opacity = 1.0f;
+    return f;
+}
+
+/** Grey grain of one DIP. @stability experimental */
+LNV_INLINE LnvFilterOp lnv_filter_noise(float amount)
+{
+    LnvFilterOp f = lnv_filter_blur(0.0f);
+    f.kind = LNV_FILTER_NOISE;
+    f.u.noise.amount = amount;
+    f.u.noise.size = 1.0f;
+    f.u.noise.seed = 0u;
+    f.u.noise.flags = 0u;
+    return f;
 }
 
 #define LNV_CANVAS_MAX_PATH_POINTS 65536u

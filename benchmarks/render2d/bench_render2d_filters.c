@@ -29,8 +29,9 @@
 typedef struct Scene {
     const char *name;
     int kind;        /* 0 = one full-screen layer, 1 = 24 cards of 240 x 160, 2 = one panel of 400 x 300 */
-    int filter;      /* 0 = none, 1 = blur, 2 = drop shadow, 3 = inner shadow, 4 = colour matrix, 5 = shadow with spread */
-    float sigma;
+    int filter;      /* 0 = none, 1 = blur, 2 = drop shadow, 3 = inner shadow, 4 = colour matrix, 5 = shadow with spread,
+                      * 6 = curves, 7 = colour cube, 8 = outline, 9 = fade, 10 = noise */
+    float sigma;     /* of an outline: its width */
     int plain;       /* index of the scene to subtract */
 } Scene;
 
@@ -39,9 +40,38 @@ static const Scene g_scenes[] = {
     {"full_blur_12", 0, 1, 12.0f, 0},    {"full_blur_24", 0, 1, 24.0f, 0},    {"full_blur_64", 0, 1, 64.0f, 0},
     {"full_matrix", 0, 4, 0.0f, 0},      {"cards_plain", 1, 0, 0.0f, 7},      {"cards_shadow_8", 1, 2, 8.0f, 7},
     {"cards_shadow_24", 1, 2, 24.0f, 7}, {"cards_spread_8", 1, 5, 8.0f, 7},   {"cards_inner_4", 1, 3, 4.0f, 7},
-    {"panel_plain", 2, 0, 0.0f, 12},     {"panel_blur_20", 2, 1, 20.0f, 12},
+    {"panel_plain", 2, 0, 0.0f, 12},     {"panel_blur_20", 2, 1, 20.0f, 12},  {"full_curves", 0, 6, 0.0f, 0},
+    {"full_cube", 0, 7, 0.0f, 0},        {"full_fade", 0, 9, 0.0f, 0},        {"full_noise", 0, 10, 0.0f, 0},
+    {"full_outline_2", 0, 8, 2.0f, 0},   {"full_outline_16", 0, 8, 16.0f, 0}, {"cards_outline_2", 1, 8, 2.0f, 7},
+    {"cards_outline_8", 1, 8, 8.0f, 7},
 };
 #define SCENE_COUNT ((uint32_t)(sizeof(g_scenes) / sizeof(g_scenes[0])))
+
+#define CUBE 33u
+static LnvGpuTexture g_curves, g_cube;
+
+/* The colours are of no importance; the size of the textures is. */
+static LnvResult make_tables(LnvGpuDevice *dev)
+{
+    static unsigned char texels[CUBE * CUBE * CUBE * 4u];
+    LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
+    LnvGpuTextureData init;
+    LnvResult r;
+    uint32_t i;
+    for (i = 0u; i < (uint32_t)sizeof(texels); ++i) texels[i] = (unsigned char)(i * 7u);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED;
+    td.width = 256u;
+    td.height = 1u;
+    init.data = texels;
+    init.row_pitch = td.width * 4u;
+    r = lnv_gpu_texture_create(dev, &td, &init, &g_curves);
+    if (r != LNV_OK) return r;
+    td.width = CUBE * CUBE;
+    td.height = CUBE;
+    init.row_pitch = td.width * 4u;
+    return lnv_gpu_texture_create(dev, &td, &init, &g_cube);
+}
 
 static void draw_content(LnvCanvas *c, LnvRect r)
 {
@@ -64,6 +94,11 @@ static void draw_layer(LnvCanvas *c, const Scene *s, LnvRect r)
     if (s->filter == 5) op.u.shadow.spread = 6.0f;
     if (s->filter == 3) op = lnv_filter_inner_shadow(lnv_vec2(0.0f, 2.0f), s->sigma, dark);
     if (s->filter == 4) op = lnv_filter_saturate(0.4f);
+    if (s->filter == 6) op = lnv_filter_color_lut(g_curves, LNV_FILTER_LUT_CURVES);
+    if (s->filter == 7) op = lnv_filter_color_lut(g_cube, LNV_FILTER_LUT_CUBE);
+    if (s->filter == 8) op = lnv_filter_outline(s->sigma, dark);
+    if (s->filter == 9) op = lnv_filter_fade(lnv_vec2(r.x, r.y), lnv_vec2(r.x, r.y + 40.0f));
+    if (s->filter == 10) op = lnv_filter_noise(0.1f);
     l.bounds = r;
     if (s->filter != 0) {
         l.filters = &op;
@@ -162,7 +197,7 @@ int main(int argc, char **argv)
     td.debug_name = "bench.filters.rt";
     if (lnv_context_create(&cd, &ctx) != LNV_OK) return 1;
     if (lnv_gpu_device_create(ctx, &dd, &dev) != LNV_OK || lnv_render2d_create(dev, NULL, &r2d) != LNV_OK ||
-        lnv_gpu_texture_create(dev, &td, NULL, &rt) != LNV_OK || lnv_gpu_device_caps(dev, &caps) != LNV_OK) {
+        lnv_gpu_texture_create(dev, &td, NULL, &rt) != LNV_OK || lnv_gpu_device_caps(dev, &caps) != LNV_OK || make_tables(dev) != LNV_OK) {
         fprintf(stderr, "bench-render2d-filters: %s\n", lnv_context_last_error(ctx));
         return 1;
     }
@@ -228,6 +263,8 @@ int main(int argc, char **argv)
                (unsigned long long)allocs);
     }
     lnv_gpu_texture_destroy(dev, rt);
+    lnv_gpu_texture_destroy(dev, g_curves);
+    lnv_gpu_texture_destroy(dev, g_cube);
     lnv_render2d_destroy(r2d);
     lnv_gpu_device_destroy(dev);
     lnv_context_destroy(ctx);
