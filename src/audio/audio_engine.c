@@ -1396,6 +1396,7 @@ LnvResult lnv_audio_stream_create(LnvAudioOutput *output, const LnvAudioStreamDe
     rt->owner_pan = d.initial_pan;
     rt->owner_seek_gen_counter = 1u;
     rt->rt_state = LNV_AUDIO_STREAM_STOPPED;
+    rt->rt_fade_in = 1.0f;
     rt->rt_gain_current = d.initial_gain;
     rt->rt_gain_target = d.initial_gain;
     rt->rt_pan = d.initial_pan;

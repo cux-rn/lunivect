@@ -106,6 +106,7 @@ typedef struct LnvAudioTap    { uint64_t id; } LnvAudioTap;
 
 1. **命令环（Owner → Audio）**：固定 POD 槽位（默认 512 槽，不扩容）。承载单流控制（`PLAY`/`PAUSE`/`STOP`/`SEEK_FLUSH`）、标量参数平滑目标（音量/声像/静音、EQ 系数、变速/变调目标值）以及新编译混音图指针的切换请求。环满时（正常帧率下不会发生）返回 `LNV_ERR_BUSY` 由属主线程下帧重试，**永不阻塞音频线程**。
    - **无竞态 `SEEK_FLUSH` 契约**：调用 `lnv_audio_stream_seek_reset(output, stream, new_content_ns)` 前，feeder 必须已暂停推送旧位置帧。`seek_reset` 在属主线程以 `memory_order_acquire` 读出该流 PCM 环当前的单调写游标 `flush_to_write_pos`，并将 `(SEEK_FLUSH, stream, flush_to_write_pos, new_content_ns, new_generation)` 投递到命令环。**feeder 在 `seek_reset` 返回后可立刻开始写入新位置 PCM**；音频线程稍后处理该 `SEEK_FLUSH` 命令时，**仅将读游标推进到 `flush_to_write_pos`**（绝不清空其后已写入的新帧），同时清零该流重采样器/Stretch 内部状态并切换内容时钟锚点与 `generation`。
+   - **暂停、恢复与定位的 5 ms 淡变（T5-OPUS-A）**：除 `BITPERFECT` 外，`PAUSE`、`STOP` 与 `SEEK_FLUSH` 切断声音时，该流最后输出的样本值在 5 ms 内线性降到 0（不再取出旧内容，因此上一条“旧位置 0 帧播出”不变）；从 `PAUSED` 恢复以及定位到曲目中间后，新声音在 5 ms 内线性升到原有音量，从收到第一帧数据时算起。从头开始的曲目不淡入，以免削弱起音。所需状态预先存在流对象里，音频线程不分配内存。
 2. **状态/时钟/分析环（Audio → Owner）**：
    - **状态与硬件时钟快照**：每次设备回调结束前发布原子快照（已播放硬件帧计数、平台补丁读得的 `(host_h_ns, device_frame)` 硬件时间戳对、当前完成 `completed_epoch`、各流已播放帧数与欠载计数、主总线 Peak/RMS 电平）；
    - **变速时钟历史环（每流一条，覆盖 ≥ 最大设备延迟 + DSP 延迟）**：见 §四详细规定；
@@ -597,7 +598,7 @@ LNV_API LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved
 3. **内容时钟、无竞态 `seek_reset` 与无缝衔接单元测试**：
    - 模拟 ±100 ppm 漂移 + 1 ms 抖动、Seek、暂停/恢复、欠载、设备热切换，验证 `generation` 正确递增；
    - **高延迟变速测试**：在模拟 **200 ms（蓝牙量级）输出延迟**下将速率从 `1.0×` 切换为 `2.0×` 与 `0.5×`，通过历史环插值验证整个过渡期间 `LnvAudioPosition::content_ns` 与真实可听见源位置误差 `< 10 ms`；
-   - **无竞态 Seek 测试**：调用 `lnv_audio_stream_seek_reset` 后在音频回调处理 `SEEK_FLUSH` 之前立刻向 PCM 环写入新位置音频帧，断言**新数据 0 帧丢失**且旧位置数据 0 帧播出；
+   - **无竞态 Seek 测试**：调用 `lnv_audio_stream_seek_reset` 后在音频回调处理 `SEEK_FLUSH` 之前立刻向 PCM 环写入新位置音频帧，断言**新数据 0 帧丢失**且旧位置数据 0 帧播出（5 ms 内为旧的最后一个样本值淡出与新数据淡入之和）；
    - **同格式无缝衔接测试**：两段相位连续的正弦/斜坡 PCM 首尾相接推入同一条流（不调用 `mark_eos`），在离线引擎渲染并断言拼接边界处逐样本连续、0 静音样本、无跳变；
    - **TSan 并发安全测试**：属主线程反复增删其他流的同时 feeder 线程持续对存活流调用 `write_pcm`，在 Linux TSan 下零数据竞争。
 4. **DSP、重采样与分析单测**：重采样器 44.1 → 48 kHz 通带纹波（≤ ±0.05 dB）与阻带衰减（≥ 100 dB）测量、EQ 扫频响应、限幅器防削波（峰值 ≤ `ceiling_db`）、`KISS FFT` 正弦波峰值 bin 与能量守恒、波形金字塔 min/max 与多级下采样精确一致、合成节拍音轨（90 / 120 / 140 BPM）检测误差 ≤ 1 BPM。

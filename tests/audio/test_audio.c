@@ -1208,8 +1208,11 @@ static void test_clock_seek_gapless_and_eos(void)
         LNV_CHECK_EQ_INT(written, 256u);
 
         LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, out_pcm, 256u), LNV_OK);
+        /* No old frame is played and no new one is lost: over 5 ms (240 frames) the last old value fades out
+           and the new frames fade in. */
         for (i = 0u; i < 256u * 2u; i++) {
-            LNV_CHECK(fabsf(out_pcm[i] - 0.75f) < 1e-4f);
+            float k = i / 2u < 240u ? (float)(i / 2u + 1u) / 240.0f : 1.0f;
+            LNV_CHECK(fabsf(out_pcm[i] - (0.25f * (1.0f - k) + 0.75f * k)) < 1e-4f);
         }
         LNV_CHECK_EQ_INT(lnv_audio_stream_position(out, s, &pos), LNV_OK);
         LNV_CHECK(pos.generation > gen_before);
@@ -1820,6 +1823,92 @@ static void test_clock_resampled_end_is_heard(void)
     }
 }
 
+static void oa_push_sine_(OaRig_ *r, uint32_t frames, double phase_frames)
+{
+    float pcm[4800 * 2];
+    uint32_t i, written = 0u;
+    LNV_REQUIRE(frames <= 4800u);
+    for (i = 0u; i < frames; i++) {
+        pcm[i * 2u] = pcm[i * 2u + 1u] = (float)(0.4 * sin(2.0 * 3.14159265358979 * 440.0 * (phase_frames + i) / 48000.0));
+    }
+    LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r->out, r->s, pcm, frames, &written), LNV_OK);
+    LNV_CHECK_EQ_INT(written, frames);
+}
+
+/* Largest step between two neighbouring samples in `frames` frames, `*last` being the one before them. */
+static float oa_max_step_(OaRig_ *r, uint32_t frames, float *last, float *out_peak)
+{
+    float pcm[2400 * 2];
+    float step = 0.0f;
+    uint32_t i;
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r->out, pcm, frames), LNV_OK);
+    *out_peak = 0.0f;
+    for (i = 0u; i < frames; i++) {
+        float d = fabsf(pcm[i * 2u] - *last);
+        if (d > step) step = d;
+        if (fabsf(pcm[i * 2u]) > *out_peak) *out_peak = fabsf(pcm[i * 2u]);
+        *last = pcm[i * 2u];
+    }
+    return step;
+}
+
+/* Cutting a wave off in the middle is heard as a click. Pause, resume and seek fade over 5 ms (240 frames);
+   the sine itself moves by at most 0.023 per frame. The start of a track is not faded. */
+static void test_clock_no_clicks_on_pause_resume_seek(void)
+{
+    static const uint32_t cuts[3] = { 1773u, 1800u, 2400u }; /* the first is near a crest of the sine */
+    uint32_t i;
+    for (i = 0u; i < 3u; i++) {
+        OaRig_ r = oa_open_(LNV_AUDIO_MODE_STANDARD, 48000u);
+        float last = 0.0f, peak = 0.0f;
+        float first[2];
+
+        oa_push_sine_(&r, 4800u, 27.0);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, first, 1u), LNV_OK);
+        LNV_CHECK_NEAR(first[0], 0.4 * sin(2.0 * 3.14159265358979 * 440.0 * 27.0 / 48000.0), 1e-4); /* full level */
+        last = first[0];
+        LNV_CHECK(oa_max_step_(&r, cuts[i], &last, &peak) < 0.05f);
+
+        LNV_CHECK_EQ_INT(lnv_audio_stream_pause(r.out, r.s), LNV_OK);
+        LNV_CHECK(oa_max_step_(&r, 240u, &last, &peak) < 0.05f);
+        LNV_CHECK(oa_max_step_(&r, 480u, &last, &peak) < 0.05f);
+        LNV_CHECK_NEAR(peak, 0.0, 1e-6);
+
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        LNV_CHECK(oa_max_step_(&r, 240u, &last, &peak) < 0.05f);
+        LNV_CHECK(oa_max_step_(&r, 480u + cuts[i] - 1773u, &last, &peak) < 0.05f);
+        LNV_CHECK_NEAR(peak, 0.4, 0.001); /* back at full level */
+
+        LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(r.out, r.s, 5000000000LL), LNV_OK);
+        if (i == 2u) LNV_CHECK(oa_max_step_(&r, 480u, &last, &peak) < 0.05f); /* the decoder needs some time */
+        oa_push_sine_(&r, 2400u, 27.0 + 54.5 * i);
+        LNV_CHECK(oa_max_step_(&r, 240u, &last, &peak) < 0.05f);
+        LNV_CHECK(oa_max_step_(&r, 480u, &last, &peak) < 0.05f);
+        LNV_CHECK_NEAR(peak, 0.4, 0.001);
+        oa_close_(&r);
+    }
+
+    /* A bit-perfect output changes no sample, so it does not fade. */
+    {
+        OaRig_ r = oa_open_(LNV_AUDIO_MODE_BITPERFECT, 48000u);
+        int16_t pcm[480 * 2], heard[240 * 2];
+        uint32_t written = 0u;
+        for (i = 0u; i < 960u; i++) pcm[i] = (int16_t)(12000 + (int)i);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, pcm, 480u, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, heard, 240u), LNV_OK);
+        LNV_CHECK(memcmp(heard, pcm, sizeof(heard)) == 0);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_pause(r.out, r.s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, heard, 240u), LNV_OK);
+        LNV_CHECK(heard[0] == 0 && heard[479] == 0);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, heard, 240u), LNV_OK);
+        LNV_CHECK(memcmp(heard, pcm + 480, sizeof(heard)) == 0);
+        oa_close_(&r);
+    }
+}
+
 LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.seek_gapless_and_eos", test_clock_seek_gapless_and_eos },
     { "audio.clock.high_latency_variable_rate", test_clock_high_latency_variable_rate },
@@ -1829,6 +1918,7 @@ LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.qa_device_switch_resampler_oom", test_clock_qa_device_switch_resampler_oom },
     { "audio.clock.position_over_pause_and_end", test_clock_position_over_pause_and_end },
     { "audio.clock.resampled_end_is_heard", test_clock_resampled_end_is_heard },
+    { "audio.clock.no_clicks_on_pause_resume_seek", test_clock_no_clicks_on_pause_resume_seek },
 };
 LNV_TEST_SUITE_COUNT(audio_clock);
 
