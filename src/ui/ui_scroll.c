@@ -80,7 +80,7 @@ bool lnv_uiscroll_add_(LnvUi *ui, LnvNode node, LnvVec2 delta, const LnvEvent *w
     int a;
 
     if (hooks == NULL || !isfinite(delta.x) || !isfinite(delta.y)) return false;
-    spring = (wheel->u.pointer.wheel_flags & LNV_WHEEL_PRECISE) == 0u && lnv_uiscroll_may_move_(ui);
+    spring = (wheel == NULL || (wheel->u.pointer.wheel_flags & LNV_WHEEL_PRECISE) == 0u) && lnv_uiscroll_may_move_(ui);
     pe = spring ? lnv_uireg_prop_by_id_(ui, LNV_PROP_SMOOTH_SCROLL) : NULL;
     if (pe != NULL) {
         LnvValue v;
@@ -146,8 +146,15 @@ void lnv_uiscroll_stop_(LnvUi *ui, LnvNode node)
     }
 }
 
+double lnv_uiscroll_left_(LnvUi *ui, LnvNode node, int axis)
+{
+    const LnvUiScrollMotion_ *m = lnv_uiscroll_find_(ui, node);
+    return m != NULL ? m->left[axis] : 0.0;
+}
+
 void lnv_uiscroll_moved_(LnvUi *ui, LnvNode node)
 {
+    lnv_uisb_use_(ui, node);
     if (ui->scroll_mover.id == node.id) {
         ui->scroll_mover.id = 0u; /* this one is the motion's; what onScroll handlers do now is not */
         return;
@@ -174,7 +181,9 @@ bool lnv_uiscroll_write_(LnvUi *ui, LnvNode node, LnvVec2 offset)
 void lnv_uiscroll_on_set_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *pe, const LnvValue *val)
 {
     LnvValue cur;
-    if (ui->scroll_write_depth > 0u || ui->scroll_motions.count == 0u || val->type != LNV_VALUE_POINT) return;
+    if (ui->scroll_write_depth > 0u || val->type != LNV_VALUE_POINT) return;
+    lnv_uisb_use_(ui, n->self_handle);
+    if (ui->scroll_motions.count == 0u) return;
     (void)lnv_uiprop_eval_(ui, n, pe, &cur);
     /* A two-way binding sends back what the motion has written. */
     if (cur.type == LNV_VALUE_POINT && cur.u.vec2.x == val->u.vec2.x && cur.u.vec2.y == val->u.vec2.y) return;

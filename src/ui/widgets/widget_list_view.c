@@ -75,10 +75,7 @@ typedef struct LnvUiListViewState_ {
     float last_viewport_main;
     float last_viewport_cross;
     bool sb_visible;
-    bool sb_dragging;
-    uint64_t sb_pointer_id;
-    float sb_drag_start_pt;
-    double sb_drag_start_scroll;
+    bool sb_overlay;
 
     /* Scroll anchor for preserving viewport across INSERT/REMOVE/MOVE/RESET. */
     bool has_anchor;
@@ -161,11 +158,6 @@ static uint32_t lnv_wlv_sel_mode_(const LnvUi *ui, const LnvUiNode_ *n)
         if (v.type == LNV_VALUE_ENUM && v.u.bits <= 2u) return v.u.bits;
     }
     return 1u; /* single */
-}
-
-static uint32_t lnv_wlv_sb_vis_(const LnvUi *ui, const LnvUiNode_ *n)
-{
-    return lnv_w_sb_vis_prop_(ui, n);
 }
 
 static uint32_t lnv_wlv_model_count_(const LnvUiListViewState_ *st)
@@ -1351,18 +1343,18 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     uint32_t count = st->cached_count;
     double total, max_s, overscan, keep_lo, keep_hi;
     uint32_t first_idx, last_idx, vis_est, pool_cap, idx;
-    uint32_t sb_vis = lnv_wlv_sb_vis_(ui, n);
     float item_cross;
     size_t i;
 
     st->last_content = content_rect;
     st->last_viewport_main = (float)vp_main;
     st->last_viewport_cross = (float)vp_cross;
+    st->sb_overlay = lnv_uisb_overlay_(ui, n, false);
 
     if (count == 0u || !st->has_delegate || st->delegate.create_item == NULL || st->model == NULL || vp_main <= 0.0 ||
         vp_cross <= 0.0) {
         lnv_wlv_recycle_all_active_(ui, st, false);
-        st->sb_visible = (sb_vis == 1u);
+        st->sb_visible = lnv_uisb_wanted_(ui, n, false);
         return;
     }
 
@@ -1372,8 +1364,8 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         lnv_wlv_set_scroll_d_(ui, n, st, max_s, false);
     }
 
-    st->sb_visible = (sb_vis == 1u) || (sb_vis == 0u && total > vp_main + 0.5);
-    item_cross = (float)vp_cross - (st->sb_visible ? LNV_W_SCROLLBAR_THICKNESS : 0.0f);
+    st->sb_visible = lnv_uisb_wanted_(ui, n, total > vp_main + 0.5);
+    item_cross = (float)vp_cross - (st->sb_visible && !st->sb_overlay ? LNV_W_SCROLLBAR_THICKNESS : 0.0f);
     if (item_cross < 1.0f) item_cross = (float)vp_cross;
 
     overscan = lnv_wlv_overscan_(ui, n, vp_main);
@@ -1695,14 +1687,14 @@ static void lnv_wlv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     lnv_wlv_sync_window_(self, n, st, content_rect);
 }
 
-static void lnv_wlv_scrollbar_rects_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiListViewState_ *st,
-                                     LnvRect content, LnvRect *out_track, LnvRect *out_thumb)
+static void lnv_wlv_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollBars_ *out)
 {
-    bool horiz = lnv_wlv_is_horizontal_(ui, n);
-    double total = lnv_wlv_total_extent_(st, st->cached_count, lnv_wlv_item_extent_(ui, n), lnv_wlv_est_extent_(ui, n),
-                                         lnv_wlv_gap_(ui, n));
-    double vp = horiz ? (double)content.w : (double)content.h;
-    lnv_w_sb_rects_(content, horiz, st->scroll_pos_d, total, vp, out_track, out_thumb);
+    const LnvUiListViewState_ *st = (const LnvUiListViewState_ *)n->widget_state;
+    int a = lnv_wlv_is_horizontal_(ui, n) ? 0 : 1;
+    out->area[a] = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    out->view[a] = a == 0 ? (double)out->area[a].w : (double)out->area[a].h;
+    out->shown[a] = st->sb_visible;
+    out->overlay = st->sb_overlay;
 }
 
 static void lnv_wlv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
@@ -1728,15 +1720,6 @@ static void lnv_wlv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 lnv_canvas_fill_rect(canvas, in->layout.bounds, &sp);
             }
         }
-    }
-
-    /* Draw main-axis scrollbar inside reserved trailing strip (never overlaps item rows). */
-    if (st->sb_visible) {
-        bool horiz = lnv_wlv_is_horizontal_(ui, n);
-        double total = lnv_wlv_total_extent_(st, st->cached_count, lnv_wlv_item_extent_(ui, n),
-                                             lnv_wlv_est_extent_(ui, n), lnv_wlv_gap_(ui, n));
-        double vp = horiz ? (double)content.w : (double)content.h;
-        lnv_w_sb_draw_(ui, n, canvas, content, horiz, true, st->sb_dragging, st->scroll_pos_d, total, vp);
     }
 
     if ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u) {
@@ -1810,22 +1793,6 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
         event->input->u.pointer.button == LNV_BUTTON_LEFT) {
-        LnvRect content = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
-        if (st->sb_visible) {
-            LnvRect track, thumb;
-            lnv_wlv_scrollbar_rects_(ui, n, st, content, &track, &thumb);
-            if (event->position.x >= track.x && event->position.x <= track.x + track.w &&
-                event->position.y >= track.y && event->position.y <= track.y + track.h) {
-                st->sb_dragging = true;
-                st->sb_pointer_id = event->input->u.pointer.pointer_id;
-                st->sb_drag_start_pt = horiz ? event->position.x : event->position.y;
-                st->sb_drag_start_scroll = st->scroll_pos_d;
-                (void)lnv_node_capture_pointer(ui, self->node, st->sb_pointer_id);
-                lnv_node_invalidate_render(ui, self->node);
-                event->handled = true;
-                return true;
-            }
-        }
         (void)lnv_node_focus(ui, self->node, LNV_FOCUS_POINTER);
         {
             uint32_t row = lnv_wlv_row_for_target_(ui, st, event->target);
@@ -1881,34 +1848,6 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             return true;
         }
         return false;
-    }
-
-    if (event->type == LNV_UI_EVENT_POINTER_MOVE && st->sb_dragging && event->input != NULL &&
-        event->input->u.pointer.pointer_id == st->sb_pointer_id) {
-        LnvRect content = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
-        LnvRect track, thumb;
-        double total = lnv_wlv_total_extent_(st, st->cached_count, lnv_wlv_item_extent_(ui, n),
-                                             lnv_wlv_est_extent_(ui, n), lnv_wlv_gap_(ui, n));
-        double vp = (double)st->last_viewport_main;
-        double max_s = total > vp ? (total - vp) : 0.0;
-        float cur = horiz ? event->position.x : event->position.y;
-        float travel;
-        lnv_wlv_scrollbar_rects_(ui, n, st, content, &track, &thumb);
-        travel = (horiz ? (track.w - thumb.w) : (track.h - thumb.h));
-        if (travel > 1.0f && max_s > 0.0) {
-            double next = st->sb_drag_start_scroll + ((double)(cur - st->sb_drag_start_pt) / (double)travel) * max_s;
-            lnv_wlv_set_scroll_d_(ui, n, st, next, true);
-        }
-        event->handled = true;
-        return true;
-    }
-
-    if ((event->type == LNV_UI_EVENT_POINTER_UP || event->type == LNV_UI_EVENT_POINTER_CANCEL) && st->sb_dragging) {
-        lnv_ui_release_pointer(ui, st->sb_pointer_id);
-        st->sb_dragging = false;
-        lnv_node_invalidate_render(ui, self->node);
-        event->handled = true;
-        return true;
     }
 
     if (event->type == LNV_UI_EVENT_KEY_DOWN && event->input != NULL && st->cached_count > 0u) {
@@ -2244,7 +2183,8 @@ static const LnvWidgetCallbacks lnv_cb_list_view_ = {
     NULL, NULL, NULL, NULL
 };
 
-static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, NULL, NULL, lnv_wlv_scroll_range_, lnv_wlv_scroll_by_};
+static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, NULL, NULL, lnv_wlv_scroll_range_, lnv_wlv_scroll_by_,
+                                                       lnv_wlv_scroll_bars_};
 
 LnvResult lnv_ui_register_widget_list_view(LnvUi *ui)
 {

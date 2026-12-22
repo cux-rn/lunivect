@@ -82,6 +82,7 @@ typedef struct LnvUiTextAreaState_ {
     double scroll_y;
     float scroll_x;
     float widest;                   /* of the lines that have been laid out without wrapping */
+    float bar_space[2];             /* what the scrollbars take from the height and the width: 0 for overlay bars */
     float preferred_x;
     bool has_preferred_x;
     bool caret_visible;
@@ -428,6 +429,11 @@ static LnvRect lnv_wta_inner_rect_(const LnvUiNode_ *n, LnvRect bounds)
     if (n->layout_cache.inset.top == 0.0f && n->layout_cache.inset.bottom == 0.0f && cr.h > 12.0f) {
         cr.y += 6.0f;
         cr.h -= 12.0f;
+    }
+    if (n->widget_state != NULL) {
+        const LnvUiTextAreaState_ *st = (const LnvUiTextAreaState_ *)n->widget_state;
+        cr.h = fmaxf(0.0f, cr.h - st->bar_space[0]);
+        cr.w = fmaxf(0.0f, cr.w - st->bar_space[1]);
     }
     return cr;
 }
@@ -2019,12 +2025,16 @@ static LnvMeasureResult lnv_wta_measure_(const LnvWidgetSelf *self, LnvConstrain
         int32_t max_l = lnv_te_prop_int_(self->ui, n, LNV_PROP_MAX_VISIBLE_LINES, 0);
         float lh = lnv_wta_line_height_px_(self->ui, n);
         int32_t lines = min_l > 0 ? min_l : 3;
+        LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)self->state;
+        bool bar = !lnv_uisb_overlay_(self->ui, n, true) && lnv_uisb_wanted_(self->ui, n, true);
         float pad_x = n->layout_cache.inset.left + n->layout_cache.inset.right;
         float pad_y = n->layout_cache.inset.top + n->layout_cache.inset.bottom;
         float w = isfinite(constraints.max_width) ? fminf(240.0f, constraints.max_width) : 240.0f;
         float h;
         if (max_l > 0 && lines > max_l) lines = max_l;
-        h = (float)lines * lh + pad_y + 12.0f;
+        st->bar_space[0] = bar && !lnv_te_prop_bool_(self->ui, n, LNV_PROP_WORD_WRAP) ? LNV_W_SCROLLBAR_THICKNESS : 0.0f;
+        st->bar_space[1] = bar ? LNV_W_SCROLLBAR_THICKNESS : 0.0f;
+        h = (float)lines * lh + pad_y + 12.0f + st->bar_space[0];
         if (w < 120.0f + pad_x && !isfinite(constraints.min_width)) w = 120.0f + pad_x;
         res.size.x = fmaxf(constraints.min_width, fminf(constraints.max_width, w));
         res.size.y = fmaxf(constraints.min_height, fminf(constraints.max_height, h));
@@ -3353,8 +3363,31 @@ static const LnvWidgetCallbacks lnv_cb_text_area_ = {
     lnv_wta_sem_unit_range_, lnv_wta_sem_rects_, lnv_wta_sem_hit_test_,
 };
 
+static void lnv_wta_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollBars_ *out)
+{
+    const LnvUiTextAreaState_ *st = (const LnvUiTextAreaState_ *)n->widget_state;
+    LnvRect inner = lnv_wta_inner_rect_(n, n->layout.bounds);
+    LnvRect box = lnv_rect(1.0f, 1.0f, fmaxf(0.0f, n->layout.bounds.w - 2.0f), fmaxf(0.0f, n->layout.bounds.h - 2.0f));
+    LnvUiScrollRange_ range;
+    memset(&range, 0, sizeof(range));
+    lnv_wta_scroll_range_(ui, n, &range);
+    out->overlay = lnv_uisb_overlay_(ui, n, true);
+    out->area[0] = box;
+    out->area[1] = box;
+    out->area[0].w -= st->bar_space[1];
+    out->area[1].h -= st->bar_space[0];
+    out->view[0] = (double)fmaxf(0.0f, inner.w - 4.0f);
+    out->view[1] = (double)inner.h;
+    /* A bar with room of its own stays, or the text would be laid out again each time it comes and goes. */
+    out->shown[0] = out->overlay ? !lnv_te_prop_bool_(ui, n, LNV_PROP_WORD_WRAP) &&
+                                       lnv_uisb_wanted_(ui, n, range.back[0] + range.forward[0] > 0.5)
+                                 : st->bar_space[0] > 0.0f;
+    out->shown[1] = out->overlay ? lnv_uisb_wanted_(ui, n, range.back[1] + range.forward[1] > 0.5) : st->bar_space[1] > 0.0f;
+}
+
 static const LnvUiClassHooks_ lnv_hooks_text_area_ = {false, NULL, NULL, NULL,
-                                                       lnv_wta_scroll_range_, lnv_wta_scroll_by_};
+                                                       lnv_wta_scroll_range_, lnv_wta_scroll_by_,
+                                                       lnv_wta_scroll_bars_};
 
 LnvResult lnv_ui_register_widget_text_area(LnvUi *ui)
 {

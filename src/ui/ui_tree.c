@@ -515,6 +515,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     lnv_vec_init(&ui->list_views, alloc, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
     lnv_vec_init(&ui->split_scratch, alloc, 1u, 8u);
     lnv_uiscroll_init_(ui);
+    lnv_uisb_init_(ui);
 
     r = lnv_uival_pool_init_(&ui->strings, alloc);
     if (r == LNV_OK) {
@@ -556,6 +557,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
             lnv_font_collection_release(ui->fonts);
             ui->fonts = NULL;
         }
+        lnv_uisb_destroy_(ui);
         lnv_uiscroll_destroy_(ui);
         lnv_uianim_destroy_(ui);
         lnv_uireg_destroy_(ui);
@@ -623,6 +625,7 @@ void lnv_ui_destroy(LnvUi *ui)
     }
 
     /* Destroy animation driver first so no callbacks fire during node teardown. */
+    lnv_uisb_destroy_(ui);
     lnv_uiscroll_destroy_(ui);
     lnv_uianim_destroy_(ui);
 
@@ -783,7 +786,10 @@ LnvResult lnv_ui_update(LnvUi *ui)
 
     /* 3. Step UI clock on internal LnvAnimDriver. */
     r = lnv_uianim_step_(ui);
-    if (r == LNV_OK) lnv_uiscroll_step_(ui);
+    if (r == LNV_OK) {
+        lnv_uisb_step_(ui); /* may start a motion */
+        lnv_uiscroll_step_(ui);
+    }
 
     /* 4. Reconcile styles, subtree themes, disabled propagation, and hot layout/inherited caches top-down. */
     if (r == LNV_OK) {
@@ -909,7 +915,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
             if (ui->viewports[vi].active && ui->viewports[vi].dirty != 0u) return true;
         }
     }
-    if (lnv_uiev_needs_frame_(ui, &deadline)) return true;
+    if (lnv_uiev_needs_frame_(ui, &deadline) || lnv_uisb_needs_frame_(ui, &deadline)) return true;
     {
         int64_t anim_deadline = INT64_MAX;
         if (lnv_uianim_needs_frame_(ui, &anim_deadline)) return true;

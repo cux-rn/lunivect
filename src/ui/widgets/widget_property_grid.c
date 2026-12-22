@@ -69,6 +69,8 @@ typedef struct LnvUiPropertyGridState_ {
     float drag_start_x;
     uint64_t drag_pointer_id;
     float last_list_h;
+    float bar_space;      /* what the scrollbar takes from the rows: 0 without one and for an overlay bar */
+    bool bar;
 
     /* Single on-demand inline editor widget reused across edits (never per-row). */
     LnvNode editor_node;
@@ -902,6 +904,9 @@ static void lnv_wpg_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         if (n == NULL) return;
     }
 
+    st->bar = lnv_uisb_wanted_(self->ui, n, lnv_wpg_max_scroll_(self->ui, n) > 0.5);
+    st->bar_space = st->bar && !lnv_uisb_overlay_(self->ui, n, true) ? LNV_W_SCROLLBAR_THICKNESS : 0.0f;
+
     if (st->editor_node.id == 0u) return;
     en = lnv_ui_get_node_(self->ui, st->editor_node);
     if (en == NULL) {
@@ -925,6 +930,7 @@ static void lnv_wpg_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         return;
     }
 
+    content_rect.w = fmaxf(0.0f, content_rect.w - st->bar_space);
     ratio = lnv_wpg_effective_ratio_(self->ui, n, st, content_rect.w);
     is_rtl = (n->layout_cache.direction == 2u);
     if (is_rtl) {
@@ -981,7 +987,7 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     LnvCornerRadii rad;
     LnvPaint p_bg, p_hdr, p_border, p_border_strong, p_sel, p_hover, p_stripe, p_accent;
     LnvStroke outer_s;
-    float row_h, ratio, desc_h, list_h, split_x, name_x, name_w, val_x, val_w;
+    float row_h, ratio, desc_h, list_h, split_x, name_x, name_w, val_x, val_w, full_w;
     LnvVec2 scroll;
     uint32_t first_row, last_row, r;
     bool is_rtl, focused, focus_visible, drew_row_focus = false;
@@ -1020,6 +1026,8 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     lnv_canvas_fill_rounded_rect(canvas, bounds, rad, &p_bg);
 
     row_h = fmaxf(16.0f, lnv_wpg_float_prop_(self->ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
+    full_w = bounds.w;
+    bounds.w = fmaxf(0.0f, bounds.w - st->bar_space); /* for the rows */
     ratio = lnv_wpg_effective_ratio_(self->ui, n, st, bounds.w);
     desc_h = lnv_wpg_bool_prop_(self->ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? LNV_WPG_DESC_H : 0.0f;
     if (desc_h > bounds.h * 0.4f) desc_h = 0.0f;
@@ -1229,6 +1237,7 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
     lnv_canvas_pop(canvas);
 
+    bounds.w = full_w;
     if (desc_h > 0.0f) {
         LnvRect dr = lnv_rect(bounds.x + 1.0f, list_bottom, fmaxf(0.0f, bounds.w - 2.0f),
                               fmaxf(0.0f, lnv_w_snap_px_(bounds.y + bounds.h - 1.0f, scale) - list_bottom));
@@ -1392,8 +1401,8 @@ bool lnv_wpg_hover_tip_for_test_(LnvUi *ui, LnvNode pg, int32_t *out_hovered_row
     e = &st->entries[rw->entry_idx];
     label = (e->display_name_utf8 != NULL) ? e->display_name_utf8 : e->name_utf8;
     if (label == NULL) return true;
-    name_ratio = lnv_wpg_effective_ratio_(ui, n, st, n->layout.bounds.w);
-    name_w = floorf(n->layout.bounds.w * name_ratio);
+    name_ratio = lnv_wpg_effective_ratio_(ui, n, st, n->layout.bounds.w - st->bar_space);
+    name_w = floorf((n->layout.bounds.w - st->bar_space) * name_ratio);
     avail_w = fmaxf(8.0f, name_w - 18.0f);
     memset(&tp, 0, sizeof(tp));
     tp.text = label;
@@ -1903,7 +1912,7 @@ static bool lnv_wpg_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_POINTER_MOVE && st->row_count > 0u) {
         bool is_rtl = (n->layout_cache.direction == 2u);
-        float bw = n->layout.bounds.w;
+        float bw = n->layout.bounds.w - st->bar_space;
         if (st->dragging_split && bw > 20.0f) {
             float new_r = is_rtl ? ((bw - event->position.x) / bw) : (event->position.x / bw);
             if (fabsf(event->position.x - st->drag_start_x) >= 2.0f) st->drag_moved = true;
@@ -1934,7 +1943,7 @@ static bool lnv_wpg_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL && st->row_count > 0u) {
         bool is_rtl = (n->layout_cache.direction == 2u);
-        float bw = n->layout.bounds.w;
+        float bw = n->layout.bounds.w - st->bar_space;
         float ratio = lnv_wpg_effective_ratio_(self->ui, n, st, bw);
         float split_x = is_rtl ? (bw * (1.0f - ratio)) : (bw * ratio);
         int32_t row = lnv_wpg_row_at_point_(self->ui, n, st, event->position);
@@ -2569,6 +2578,16 @@ static const LnvWidgetCallbacks lnv_cb_property_grid_ = {
     NULL, NULL, NULL,
 };
 
+static void lnv_wpg_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollBars_ *out)
+{
+    const LnvUiPropertyGridState_ *st = (const LnvUiPropertyGridState_ *)n->widget_state;
+    LNV_UNUSED(ui);
+    out->area[1] = lnv_rect(1.0f, 1.0f, fmaxf(0.0f, n->layout.bounds.w - 2.0f), fmaxf(0.0f, st->last_list_h - 2.0f));
+    out->view[1] = (double)st->last_list_h;
+    out->shown[1] = st->bar;
+    out->overlay = st->bar_space == 0.0f;
+}
+
 /* An open editor scrolls with its row, but not over the description or out of the grid. */
 static bool lnv_wpg_child_area_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *out_area)
 {
@@ -2580,7 +2599,8 @@ static bool lnv_wpg_child_area_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *o
 }
 
 static const LnvUiClassHooks_ lnv_hooks_property_grid_ = {true, lnv_wpg_child_area_, NULL, NULL,
-                                                           lnv_wpg_scroll_range_, lnv_wpg_scroll_by_};
+                                                           lnv_wpg_scroll_range_, lnv_wpg_scroll_by_,
+                                                           lnv_wpg_scroll_bars_};
 
 LnvResult lnv_ui_register_widget_property_grid(LnvUi *ui)
 {
