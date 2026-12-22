@@ -38,7 +38,10 @@ Checks:
      `@ownership`, and `@return` doc tags (API conventions §2.4);
  18. every public `typedef struct Lnv*Desc` with a `uint32_t size;` field provides a matching
      `lnv_*_desc_default(void)` or `lnv_*_desc_init(void)` inline helper (allowlisting non-input
-     descriptors like `LnvWidgetClassDesc`).
+     descriptors like `LnvWidgetClassDesc`);
+ 19. new decision records live in `docs/decisions/<YYYY-MM-DD>-<task>-<short-name>.md` with a
+     first non-empty line matching `<YYYY-MM-DD> · <who>：<decision>` (or `:` / `·`), and root
+     `DECISIONS.md` stays frozen at 123 historical entries (no new entries appended).
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -676,6 +679,47 @@ def check_desc_defaults(root, errors):
                 )
 
 
+# ---- check 19: per-file decisions under docs/decisions/ and frozen DECISIONS.md --------------
+
+FROZEN_DECISIONS_COUNT = 123
+_DECISION_FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-[A-Za-z0-9][A-Za-z0-9._-]*\.md$")
+_DECISION_ENTRY_RE = re.compile(r"^\s*-\s+\d{4}-\d{2}-\d{2}\s*·")
+_DECISION_FIRST_LINE_RE = re.compile(r"^(?:-\s+)?\d{4}-\d{2}-\d{2}\s*·\s*[^·：:]+\s*[·：:]\s*\S")
+
+
+def check_decisions(root, errors):
+    """Rule 19: validate docs/decisions/*.md format and forbid appending to DECISIONS.md."""
+    decisions_md = root / "DECISIONS.md"
+    if decisions_md.is_file():
+        lines = decisions_md.read_text(encoding="utf-8").splitlines()
+        count = sum(1 for ln in lines if _DECISION_ENTRY_RE.match(ln))
+        if count > FROZEN_DECISIONS_COUNT:
+            errors.append(
+                f"DECISIONS.md: has {count} decision entries (frozen baseline is {FROZEN_DECISIONS_COUNT}); "
+                "add new decisions under docs/decisions/<YYYY-MM-DD>-<task>-<short-name>.md instead"
+            )
+    decisions_dir = root / "docs" / "decisions"
+    if not decisions_dir.is_dir():
+        return
+    for p in sorted(decisions_dir.glob("*.md")):
+        if p.name == "README.md":
+            continue
+        rel_p = p.relative_to(root).as_posix()
+        if not _DECISION_FILE_RE.match(p.name):
+            errors.append(
+                f"{rel_p}: invalid decision filename; expected <YYYY-MM-DD>-<task>-<short-name>.md"
+            )
+        first_line = ""
+        for ln in p.read_text(encoding="utf-8").splitlines():
+            if ln.strip():
+                first_line = ln.strip()
+                break
+        if not _DECISION_FIRST_LINE_RE.match(first_line):
+            errors.append(
+                f"{rel_p}: first line must match '<YYYY-MM-DD> · <who>：<decision>' (got {first_line!r})"
+            )
+
+
 # ---- all checks ------------------------------------------------------------------------------
 
 def run_checks(root, allow_missing_configs=False):
@@ -830,6 +874,7 @@ def run_checks(root, allow_missing_configs=False):
 
     check_stable_doc_tags(root, errors)
     check_desc_defaults(root, errors)
+    check_decisions(root, errors)
     errors.extend(not_implemented.check(root))
     errors.extend(check_abi.check_repo_abi(root, allow_missing_baseline=allow_missing_configs))
     errors.extend(known_issues.check_repo_known_issues(root, allow_missing=allow_missing_configs))
