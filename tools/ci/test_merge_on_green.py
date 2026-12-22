@@ -23,7 +23,6 @@ def run(name, status="completed", conclusion="success", run_id=1, workflow_id=1,
         event="pull_request"):
     default_paths = {
         "CI": ".github/workflows/ci.yml",
-        "Shaders (macOS)": ".github/workflows/shaders-macos.yml",
         "CodeQL": ".github/workflows/codeql.yml",
         mog.SELF_NAME: ".github/workflows/merge-on-green.yml",
     }
@@ -146,56 +145,6 @@ class Decide(unittest.TestCase):
         ready, reason = mog.decide(GREEN_RUNS + [bad], GREEN_CHECKS)
         self.assertFalse(ready, reason)
 
-    def test_required_shaders_workflow_missing_blocks(self):
-        # 16-ci.md 6.3: shader changes require Shaders (macOS) workflow.
-        req = mog.required_workflow_paths(["src/render2d/shaders/render2d.hlsl"])
-        self.assertIn(".github/workflows/shaders-macos.yml", req)
-        ready, reason = mog.decide(GREEN_RUNS, GREEN_CHECKS, required_paths=req)
-        self.assertFalse(ready)
-        self.assertIn("shaders-macos.yml", reason)
-
-    def test_requires_shaders_workflow_path_matching(self):
-        self.assertTrue(mog.requires_shaders_workflow(["src/gpu/shaders/foo.hlsl"]))
-        self.assertTrue(mog.requires_shaders_workflow(["shaders/top.hlsl"]))
-        self.assertTrue(mog.requires_shaders_workflow(["tools/shaderc/shaderc.py"]))
-        self.assertTrue(mog.requires_shaders_workflow([".github/workflows/shaders-macos.yml"]))
-        self.assertFalse(mog.requires_shaders_workflow(["src/core/arena.c", "docs/README.md"]))
-
-    def test_requires_shaders_workflow_matches_shaders_macos_yml(self):
-        # Parse .github/workflows/shaders-macos.yml pull_request.paths so drift is caught immediately.
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        wf_text = (repo_root / ".github" / "workflows" / "shaders-macos.yml").read_text(encoding="utf-8")
-        pr_paths = []
-        in_pr = False
-        in_paths = False
-        for line in wf_text.splitlines():
-            stripped = line.strip()
-            if stripped == "pull_request:":
-                in_pr = True
-                in_paths = False
-                continue
-            if in_pr and not line.startswith("    ") and stripped and not stripped.startswith("#"):
-                break
-            if in_pr and stripped == "paths:":
-                in_paths = True
-                continue
-            if in_paths:
-                if stripped.startswith("- "):
-                    pr_paths.append(stripped[2:].strip().strip("'\""))
-                elif stripped and not stripped.startswith("#"):
-                    break
-        expected = ["**/shaders/**", "tools/shaderc/**", ".github/workflows/shaders-macos.yml"]
-        self.assertEqual(pr_paths, expected,
-                         "shaders-macos.yml pull_request.paths drifted from merge_on_green.requires_shaders_workflow")
-        samples = {
-            "**/shaders/**": "src/render2d/shaders/generated/x.h",
-            "tools/shaderc/**": "tools/shaderc/validate.py",
-            ".github/workflows/shaders-macos.yml": ".github/workflows/shaders-macos.yml",
-        }
-        for pat in pr_paths:
-            self.assertIn(pat, samples)
-            self.assertTrue(mog.requires_shaders_workflow([samples[pat]]), pat)
-
 
 class SkipReason(unittest.TestCase):
     def test_mergeable(self):
@@ -267,14 +216,13 @@ class FakeGh:
     """Answers the API paths merge_on_green.py reads and records every call."""
 
     def __init__(self, prs, runs, checks, fail_merge=False, stacked=(), direct=None,
-                 merge_error=None, comments=(), timeline=None, files=None):
+                 merge_error=None, comments=(), timeline=None):
         self.prs, self.runs, self.checks, self.fail_merge = prs, runs, checks, fail_merge
         self.merge_error = merge_error
         self.comments = list(comments)
         self.stacked = list(stacked)   # open pull requests whose base is the merged branch
         self.direct = direct or {}     # run id -> the run as `actions/runs/{id}` returns it
         self.timeline = list(CLEAN_TIMELINE if timeline is None else timeline)
-        self.files = [{"filename": f} for f in (files or ["src/core/arena.c"])]
         self.calls = []
 
     def __call__(self, *args):
@@ -285,8 +233,6 @@ class FakeGh:
                 items = self.comments
             elif "/issues/" in path and "/timeline" in path:
                 items = self.timeline
-            elif "/pulls/" in path and "/files" in path:
-                items = self.files
             elif "/pulls?" in path:
                 items = self.stacked
             elif path.endswith(f"commits/{SHA}/pulls") or "/pulls/" in path:
@@ -324,8 +270,8 @@ class Main(unittest.TestCase):
         return code, out.getvalue() + err.getvalue()
 
     def test_merges_deletes_branch_and_restarts_workflows(self):
-        runs = GREEN_RUNS + [run("Shaders (macOS)", run_id=11, workflow_id=2,
-                                 path=".github/workflows/shaders-macos.yml")]
+        runs = GREEN_RUNS + [run("Performance and size", run_id=11, workflow_id=2,
+                                 path=".github/workflows/perf-size.yml")]
         fake = FakeGh([pr()], runs, GREEN_CHECKS)
         code, out = self.run_main(fake, "--sha", SHA)
         self.assertEqual(code, 0, out)
@@ -336,7 +282,7 @@ class Main(unittest.TestCase):
         self.assertIn("Merge PR #7: T1-X: Do a thing", merge[0])
         self.assertIn(("api", "-X", "DELETE", f"repos/{REPO}/git/refs/heads/claude/x"), fake.calls)
         started = sorted(c[2] for c in fake.calls if c[:2] == ("workflow", "run"))
-        self.assertEqual(started, ["ci.yml", "shaders-macos.yml"])
+        self.assertEqual(started, ["ci.yml", "perf-size.yml"])
         self.assertTrue(all(c[c.index("--ref") + 1] == "main" for c in fake.calls if c[:2] == ("workflow", "run")))
 
     def test_waits_while_checks_run(self):
@@ -411,19 +357,6 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(fake.merged(), [])
         self.assertIn("not labeled", out)
-
-    def test_shader_pr_waits_until_shaders_workflow_passes(self):
-        fake = FakeGh([pr()], GREEN_RUNS, GREEN_CHECKS, files=["src/render2d/shaders/render2d.hlsl"])
-        code, out = self.run_main(fake, "--sha", SHA)
-        self.assertEqual(code, 0, out)
-        self.assertEqual(fake.merged(), [])
-        self.assertIn("shaders-macos.yml", out)
-
-        runs = GREEN_RUNS + [run("Shaders (macOS)", run_id=11, workflow_id=2)]
-        fake2 = FakeGh([pr()], runs, GREEN_CHECKS, files=["src/render2d/shaders/render2d.hlsl"])
-        code2, out2 = self.run_main(fake2, "--sha", SHA)
-        self.assertEqual(code2, 0, out2)
-        self.assertEqual(len(fake2.merged()), 1)
 
     def test_stacked_prs_move_to_the_base_before_the_branch_is_deleted(self):
         # Deleting a branch through the API closes the pull requests based on it (PR #26 was closed

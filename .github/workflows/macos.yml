@@ -1,0 +1,140 @@
+# Everything that needs a Mac: Metal, Core Text, Cocoa, Core Audio, and Apple's Metal compiler over the generated MSL.
+# Not part of pull requests: GitHub's macOS runners often cannot be had for hours, and one that never came used to hold
+# every merge (docs/decisions/2026-12-23-macos-not-on-pull-requests.md). Runs weekly on main; start it by hand on a
+# branch that changes macOS code, after a milestone, and before a release: gh workflow run macos.yml --ref <branch>
+# SPDX-License-Identifier: MIT
+name: macOS
+
+on:
+  schedule:
+    - cron: '40 18 * * 6'
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  macos-debug:
+    name: macOS macos-clang-debug
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          if ! command -v ninja >/dev/null 2>&1; then
+            brew install ninja
+          fi
+          sw_vers
+          uname -m
+          xcodebuild -version
+          clang --version
+          ninja --version
+      - name: Configure
+        run: cmake --preset macos-clang-debug -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_EXT=ON -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-map,lunivect.map"
+      - name: Build
+        run: cmake --build --preset macos-clang-debug
+      - name: Probe Metal capabilities
+        env:
+          MTL_DEBUG_LAYER: "1"
+        run: ./build/macos-clang-debug/tests/lnv_metal_probe
+      - name: Probe Metal texture sampling with MTL_SHADER_VALIDATION=1 (KI-039)
+        env:
+          MTL_DEBUG_LAYER: "1"
+          MTL_SHADER_VALIDATION: "1"
+        run: ./build/macos-clang-debug/tests/lnv_metal_probe
+      - name: Test
+        env:
+          MTL_DEBUG_LAYER: "1"
+          # MTL_SHADER_VALIDATION=1 is omitted on Apple Paravirtual device (KNOWN_ISSUES.md KI-039).
+          # Metal GPU timestamps are not implemented in T2-MTL-01 (KNOWN_ISSUES.md KI-038).
+          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
+          LNV_GOLDEN_KEEP: "1"
+        run: ctest --preset macos-clang-debug --output-on-failure -LE conformance
+      - name: Platform and App conformance (macOS)
+        env:
+          MTL_DEBUG_LAYER: "1"
+          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
+        run: ctest --preset macos-clang-debug --output-on-failure -L conformance
+      - name: Metal swapchain feedback verbose log (RFC-0033 / T5-OPUS-M)
+        env:
+          MTL_DEBUG_LAYER: "1"
+          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
+        run: ctest --preset macos-clang-debug -R '^gpu\.metal$' -V
+      - name: Verify Media, Game2D & Render3D zero-link on macOS (ADR-0015 §4, ADR-0008 §5, RFC-0020, RFC-0024; OFF + ON counter-proof)
+        run: |
+          python3 tools/checks/check_media_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
+          python3 tools/checks/check_game2d_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
+          python3 tools/checks/check_render3d_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
+          python3 tools/checks/check_scene3d_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
+          python3 tools/checks/check_model_import_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
+          python3 tools/checks/check_ext_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
+          cmake -S . -B build/macos-media-off -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF -DLNV_ENABLE_EXT=OFF -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-map,lunivect.map"
+          cmake --build build/macos-media-off --target lunivect
+          python3 tools/checks/check_media_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
+          python3 tools/checks/check_game2d_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
+          python3 tools/checks/check_render3d_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
+          python3 tools/checks/check_scene3d_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
+          python3 tools/checks/check_model_import_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
+          python3 tools/checks/check_ext_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
+      - name: Out-of-tree installed SDK smoke (static + shared, ADR-0018 / KI-024)
+        run: python3 tools/checks/check_install_smoke.py --build-dir build/macos-clang-debug --require-shared
+      - name: Upload Golden images
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: golden-macos-clang-debug
+          path: build/macos-clang-debug/golden-out/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The optimised build is the one that gets shipped.
+  macos-release:
+    name: macOS macos-clang-release
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: command -v ninja >/dev/null 2>&1 || brew install ninja
+      - name: Build
+        run: |
+          cmake --preset macos-clang-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_ENABLE_EXT=ON
+          cmake --build --preset macos-clang-release
+      - name: Test
+        env:
+          MTL_DEBUG_LAYER: "1"
+          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
+        run: ctest --preset macos-clang-release --output-on-failure
+
+  # The MSL that tools/shaderc generates, through Apple's own compiler (T1-GPU-04).
+  msl:
+    name: MSL compile (Metal)
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Metal compiler
+        run: |
+          xcodebuild -version
+          if ! xcrun -sdk macosx metal --version; then
+            # Recent Xcode versions ship the Metal toolchain as a separate component.
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun -sdk macosx metal --version
+          fi
+      - name: Compile the generated MSL
+        run: python3 tools/shaderc/validate.py $(find . -path ./build -prune -o -path '*/shaders/generated/*.h' -print) --metal

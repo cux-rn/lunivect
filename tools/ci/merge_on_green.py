@@ -12,9 +12,8 @@ A pull request is merged when all of these hold:
   - its branch is in this repository, not in a fork (the repository is public; see skip_reason);
   - the `merge-on-green` label event in the PR timeline occurred after the latest commit and after
     any force-push (no unreviewed commits pushed after labeling);
-  - every required workflow (`.github/workflows/ci.yml`, plus `.github/workflows/shaders-macos.yml`
-    whenever the PR changes shader/shaderc paths) has a `pull_request` run on this commit that
-    completed with `success`, and the latest run of every other workflow completed cleanly;
+  - `.github/workflows/ci.yml` has a `pull_request` run on this commit that completed with `success`,
+    and the latest run of every other workflow completed cleanly;
   - every check run on the commit completed with success, neutral or skipped.
 Only the merge workflow's own runs (`.github/workflows/merge-on-green.yml`) and its own
 `github-actions` check runs are ignored. Anything still queued or running means "not yet": the
@@ -50,7 +49,6 @@ SELF_NAME = "Merge on green"   # job/check name of merge-on-green.yml
 SELF_WORKFLOW_PATH = ".github/workflows/merge-on-green.yml"
 SELF_CHECK_APP = "github-actions"
 CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
-SHADERS_WORKFLOW_PATH = ".github/workflows/shaders-macos.yml"
 REQUIRED_WORKFLOW_PATHS = (CI_WORKFLOW_PATH,)
 PASSED = {"success", "neutral", "skipped"}
 WORKFLOW_PERM_MARKER = "<!-- merge-on-green:workflow-permission -->"
@@ -75,26 +73,6 @@ def parse_iso8601(value):
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
-
-
-def requires_shaders_workflow(changed_files):
-    """True when any changed PR file matches `.github/workflows/shaders-macos.yml` path filters."""
-    for raw in changed_files:
-        norm = raw.replace("\\", "/").lstrip("/")
-        if norm == SHADERS_WORKFLOW_PATH:
-            return True
-        if norm.startswith("tools/shaderc/"):
-            return True
-        if "/shaders/" in f"/{norm}":
-            return True
-    return False
-
-
-def required_workflow_paths(changed_files):
-    """Exact workflow paths required to succeed (`event == 'pull_request'`, `conclusion == 'success'`)."""
-    if requires_shaders_workflow(changed_files):
-        return (CI_WORKFLOW_PATH, SHADERS_WORKFLOW_PATH)
-    return REQUIRED_WORKFLOW_PATHS
 
 
 def label_freshness_error(timeline, sha):
@@ -326,8 +304,6 @@ def main(argv=None):
         try:
             timeline = api_items(f"repos/{repo}/issues/{number}/timeline?per_page=100",
                                  f".[] | {TIMELINE_FIELDS}")
-            changed_files = [f["filename"] for f in api_items(
-                f"repos/{repo}/pulls/{number}/files?per_page=100", ".[] | {filename}")]
         except RuntimeError as e:
             print(f"merge_on_green: PR #{number}: {e}", file=sys.stderr)
             return 1
@@ -335,8 +311,7 @@ def main(argv=None):
         if fresh_err:
             print(f"PR #{number}: skipped ({fresh_err})")
             continue
-        req_paths = required_workflow_paths(changed_files)
-        ready, reason = decide(runs, checks, required_paths=req_paths)
+        ready, reason = decide(runs, checks)
         if not ready:
             print(f"PR #{number}: waiting ({reason})")
             continue

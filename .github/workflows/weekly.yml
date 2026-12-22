@@ -55,26 +55,3 @@ jobs:
         run: |
           ./build/linux-gcc-release/tests/lnv_text_unicode \
             --grapheme "$RUNNER_TEMP/ucd/GraphemeBreakTest.txt" --linebreak "$RUNNER_TEMP/ucd/LineBreakTest.txt"
-
-  # Every pull request tests a Debug build on macOS; this is the optimised one that gets shipped.
-  macos-release:
-    name: macOS macos-clang-release
-    permissions:
-      contents: read
-    runs-on: macos-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install tools
-        run: command -v ninja >/dev/null 2>&1 || brew install ninja
-      - name: Build
-        run: |
-          cmake --preset macos-clang-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_ENABLE_EXT=ON
-          cmake --build --preset macos-clang-release
-      - name: Test
-        env:
-          MTL_DEBUG_LAYER: "1"
-          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
-        run: ctest --preset macos-clang-release --output-on-failure
