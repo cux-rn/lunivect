@@ -3935,7 +3935,8 @@ void lnv_path_measure_destroy(LnvPathMeasure *measure)
 
 float lnv_path_measure_length(const LnvPathMeasure *measure)
 {
-    return measure != NULL ? (float)measure->total_length : 0.0f;
+    if (measure == NULL) return 0.0f;
+    return measure->total_length < (double)FLT_MAX ? (float)measure->total_length : FLT_MAX;
 }
 
 static void po_meas_locate_(const LnvPathMeasure *m, double d, uint32_t *out_seg, double *out_t)

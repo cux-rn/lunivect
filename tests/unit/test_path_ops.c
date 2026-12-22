@@ -1191,6 +1191,21 @@ static void test_path_ops_measure_and_segment(void)
         lnv_path_measure_destroy(m);
     }
 
+    /* Report 54 #6: huge finite segment length must clamp to FLT_MAX instead of returning inf. */
+    {
+        static const LnvPathVerb lv[] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO};
+        LnvVec2 lp[2] = {{-2e38f, 0.0f}, {2e38f, 0.0f}};
+        LnvPathData ld = {lv, 2u, lp, 2u};
+        LnvPathMeasure *hm = NULL;
+        LnvPathSample hs;
+        float hlen;
+        LNV_REQUIRE(lnv_path_measure_create(&ca.iface, &ld, 0.25f, &hm) == LNV_OK);
+        hlen = lnv_path_measure_length(hm);
+        LNV_CHECK(isfinite(hlen) && hlen > 0.0f);
+        LNV_CHECK_OK(lnv_path_measure_sample(hm, hlen, &hs));
+        lnv_path_measure_destroy(hm);
+    }
+
     lnv_path_owned_free(&out);
     LNV_CHECK_EQ_U64(po_cnt_load_(&ca.live_bytes), 0u);
     LNV_CHECK_EQ_U64(po_cnt_load_(&cb.live_bytes), 0u);
