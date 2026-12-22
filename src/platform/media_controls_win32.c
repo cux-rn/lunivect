@@ -443,7 +443,6 @@ static void lnv_win32_shared_release_(LnvWin32SmtcShared_ *sh)
 
 static void lnv_win32_shared_push_(LnvWin32SmtcShared_ *sh, const LnvMediaControlEventData *ev)
 {
-    LnvPlatform *wake_p = NULL;
     AcquireSRWLockExclusive(&sh->lock);
     if (sh->alive && sh->owner_mc != NULL && sh->platform != NULL) {
         uint32_t idx;
@@ -456,10 +455,11 @@ static void lnv_win32_shared_push_(LnvWin32SmtcShared_ *sh, const LnvMediaContro
         sh->queue[idx].size = (uint32_t)sizeof(*ev);
         sh->queue[idx].controls = sh->owner_mc;
         sh->count++;
-        wake_p = sh->platform;
+        /* Call lnv_platform_wake under sh->lock so owner teardown cannot free platform first
+         * (matches single_instance.c; PR #398 item 2). */
+        lnv_platform_wake(sh->platform);
     }
     ReleaseSRWLockExclusive(&sh->lock);
-    if (wake_p != NULL) lnv_platform_wake(wake_p);
 }
 
 typedef enum LnvWin32HandlerKind_ {
