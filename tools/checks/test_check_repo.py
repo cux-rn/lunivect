@@ -691,5 +691,56 @@ class CheckRepoTest(unittest.TestCase):
         suite.run(result)
         self.assertTrue(result.wasSuccessful(), f"test_check_ext_zero_link failed: {result.errors + result.failures}")
 
+    # ---- check 19: per-file decisions under docs/decisions/ and DECISIONS.md date cutoff ------
+
+    def test_decisions_split_rule(self):
+        # Valid README and entry file with exact date/who/decision first line.
+        self.t.write("docs/decisions/README.md", "# Decisions\n")
+        self.t.write(
+            "docs/decisions/2026-12-23-T5-TEST-sample.md",
+            "2026-12-23 · Claude（架构）：Sample decision summary.\n\nDetails.\n",
+        )
+        # Entry with optional bullet prefix and '·' separator also passes.
+        self.t.write(
+            "docs/decisions/2026-12-23-T5-TEST-alt.md",
+            "- 2026-12-23 · 负责人 · Another decision.\n",
+        )
+        # Any number of entries dated 2026-12-22 or earlier passes regardless of merge order.
+        self.t.write(
+            "DECISIONS.md",
+            "# Decisions\n\n"
+            "- 2026-12-01 · 负责人：old entry.\n"
+            "- 2026-12-22 · Claude：in-flight entry A.\n"
+            "- 2026-12-22 · Claude：in-flight entry B.\n"
+            "- 2026-12-22 · Claude：in-flight entry C.\n\n"
+            "> 2026-12-23 起的新决定见 docs/decisions/。\n",
+        )
+        self.assertEqual(self.t.errors(), [])
+
+        # Invalid filename is caught.
+        self.t.write(
+            "docs/decisions/bad-name.md",
+            "2026-12-23 · Claude：Valid first line.\n",
+        )
+        self.assertFlags("docs/decisions/bad-name.md: invalid decision filename")
+        (self.t.root / "docs/decisions/bad-name.md").unlink()
+
+        # Invalid first line is caught.
+        self.t.write(
+            "docs/decisions/2026-12-23-T5-TEST-badline.md",
+            "# Missing separator\n",
+        )
+        self.assertFlags("docs/decisions/2026-12-23-T5-TEST-badline.md: first line must match")
+        (self.t.root / "docs/decisions/2026-12-23-T5-TEST-badline.md").unlink()
+
+        # Adding an entry dated 2026-12-23 or later to DECISIONS.md is caught.
+        self.t.write(
+            "DECISIONS.md",
+            "# Decisions\n\n"
+            "- 2026-12-22 · Claude：still allowed.\n"
+            "- 2026-12-23 · Claude：Should be in docs/decisions/.\n",
+        )
+        self.assertFlags("DECISIONS.md:4: decision entry dated 2026-12-23")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

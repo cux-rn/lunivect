@@ -10,6 +10,7 @@
 | 新功能（不改公共 API） | 任务编号 + PR + 审查 |
 | 公共 API / ABI / 文件格式 / 模块依赖边 / 新运行时依赖 | **RFC**（`docs/rfc/`）通过后再实现 |
 | 架构方向 | **ADR**（`docs/adr/`） |
+| 决定记录（自 2026-12-23 起） | 新文件 `docs/decisions/<YYYY-MM-DD>-<task-id>-<short-name>.md`，首行 `<YYYY-MM-DD> · <谁>：<决定>`；不再追加根目录 `DECISIONS.md`（历史记录见 `DECISIONS.md`） |
 
 任务编号格式：`T<阶段>-<领域>-<序号>`，例如 `T1-GPU-02`。
 

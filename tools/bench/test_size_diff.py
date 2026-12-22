@@ -71,6 +71,7 @@ class SizeDiffTest(unittest.TestCase):
                 "source": "nm",
                 "commit": "base123",
                 "file_bytes": 1000,
+                "section_totals": {"text": 600, "rdata": 200},
                 "modules": {"SDL3": {"text_plus_rdata": 500}},
             }), encoding="utf-8")
             c.write_text(json.dumps({
@@ -78,6 +79,7 @@ class SizeDiffTest(unittest.TestCase):
                 "attribution_version": 2,
                 "commit": "cur456",
                 "file_bytes": 900,
+                "section_totals": {"text": 500, "rdata": 300},
                 "modules": {"SDL3": {"text_plus_rdata": 700}},
             }), encoding="utf-8")
             out_md = d / "d.md"
@@ -94,12 +96,15 @@ class SizeDiffTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             data = json.loads(out_j.read_text(encoding="utf-8"))
             self.assertEqual(data["configs"]["min"]["module_deltas"], [])
+            self.assertIsNone(data["configs"]["min"]["sections"])
             self.assertFalse(data["configs"]["min"]["attribution_compatible"])
             self.assertIn("baseline:gone", data["skipped_missing"])
             md = out_md.read_text(encoding="utf-8")
             self.assertIn("base123", md)
             self.assertIn("cur456", md)
-            self.assertIn("Module delta skipped", md)
+            self.assertIn("Section and module deltas skipped", md)
+            self.assertIn("| n/a | n/a |", md)
+            self.assertNotIn("-0.1 KiB", md)
             self.assertNotIn("| SDL3 |", md)
             self.assertIn("baseline:gone", md)
 

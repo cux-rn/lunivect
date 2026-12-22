@@ -38,7 +38,7 @@
    - 审查通过后由**审查者**给 PR 打 `merge-on-green` 标签，`.github/workflows/merge-on-green.yml` 在全部检查通过后合并（DECISIONS.md 2026-12-03）。标签代表负责人同意：**作者不给自己的 PR 打标签**。例外：Claude 自己的 PR，负责人豁免了非作者审查（DECISIONS.md 2026-12-02、2026-12-03）。
    - 打标签后作者又推送了提交：工作流只核对 CI，不核对审查，所以审查者要看过新提交；来不及看就先去掉标签。
    - 仓库是公开的：来自 fork 的 PR 工作流不会自动合并（fork 的作者不需要写权限就能再推送），由审查者看过最终提交后手动合并（DECISIONS.md 2026-12-04）。
-6. 完成后：更新 `TASKS.md`（状态行 / done + PR 链接）、新增独立交接文件 `docs/handoff/<YYYY-MM-DD>-<task-id>.md`（各 PR **不再修改 `HANDOFF.md`**，避免并发 PR 在 `HANDOFF.md` 顶部互相冲突；`HANDOFF.md` 顶部的"当前状态"每轮结束时由一个单独的小 PR 汇总更新，标题如 `handoff: YYYY-MM-DD 汇总`），必要时增改 `docs/known-issues/KI-<NNN>.md`（不直接改根目录 `KNOWN_ISSUES.md`，由每轮 `handoff: YYYY-MM-DD 汇总` PR 运行 `python tools/known_issues.py render` 重新生成总表快照；编号分段：Neon `120–299`（已用完）与 `1000–1999`、Claude `300–399`、其他参与者 `400–999`）、更新 `TECH_DEBT.md`/`feature-matrix.md`。
+6. 完成后：更新 `TASKS.md`（状态行 / done + PR 链接）、新增独立交接文件 `docs/handoff/<YYYY-MM-DD>-<task-id>.md`（各 PR **不再修改 `HANDOFF.md`**，避免并发 PR 在 `HANDOFF.md` 顶部互相冲突；`HANDOFF.md` 顶部的"当前状态"每轮结束时由一个单独的小 PR 汇总更新，标题如 `handoff: YYYY-MM-DD 汇总`），如需记录新决定则新增 `docs/decisions/<YYYY-MM-DD>-<task-id>-<short-name>.md`（自 2026-12-23 起**不再向根目录 `DECISIONS.md` 追加条目**，首行格式 `<YYYY-MM-DD> · <谁>：<决定>`），必要时增改 `docs/known-issues/KI-<NNN>.md`（不直接改根目录 `KNOWN_ISSUES.md`，由每轮 `handoff: YYYY-MM-DD 汇总` PR 运行 `python tools/known_issues.py render` 重新生成总表快照；编号分段：Neon `120–299`（已用完）与 `1000–1999`、Claude `300–399`、其他参与者 `400–999`）、更新 `TECH_DEBT.md`/`feature-matrix.md`。
 7. 持续工作（负责人决定，DECISIONS.md 2026-12-06）：
    - 提交 PR 后不等审查，按 `TASKS.md` 的"任务队列"接着做下一项。
    - 下一项依赖还没合并的 PR 时，从那个 PR 的分支开新分支，PR 的目标分支也设成它；前一个合并后，合并脚本会把目标改回 main。

@@ -56,7 +56,7 @@
 | 各阶段任务书（Phase 1–4S） | [tasks/phase1-taskbook.md](tasks/phase1-taskbook.md) · [tasks/phase2-taskbook.md](tasks/phase2-taskbook.md) · [tasks/phase3-taskbook.md](tasks/phase3-taskbook.md) · [tasks/phase4-taskbook.md](tasks/phase4-taskbook.md) · [tasks/phase4s-taskbook.md](tasks/phase4s-taskbook.md) |
 | PoC 结论（Phase 0B–4） | [poc/results/phase0b-answered-by-phase1.md](poc/results/phase0b-answered-by-phase1.md) |
 | 基准与 Fuzz 报告 | [../reports/](../reports/)（`tools/bench/bench.py`、`tools/fuzz/run_campaign.py` 生成） |
-| ADR / RFC | [adr/](adr/) · [rfc/](rfc/) |
+| ADR / RFC / 决定记录 | [adr/](adr/) · [rfc/](rfc/) · [decisions/](decisions/README.md)（2026-12-23 起新决定；历史见 [../DECISIONS.md](../DECISIONS.md)） |
 
 ## 阅读顺序建议
 

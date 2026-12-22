@@ -1,8 +1,8 @@
 # 交接：T5-PERF-06（Linux 按节裁剪、macOS `-dead_strip` 与 Android NDK r30 评估）
 
 - **日期**：2026-12-22
-- **分支**：`neon/T5-PERF-06-gc-sections`（基于 `origin/main` `788e4b704`；本地提交，待 PR 名额）
-- **状态**：`in progress`（本地 Linux 三配置实测完成，待开 PR 与 macOS/Linux/TSan CI 验证）
+- **分支**：`neon/T5-PERF-06-gc-sections`（基于 `origin/main` `788e4b704`；PR #408）
+- **状态**：`done (CI)`（PR #408 已合入 `main` `7ab1ab385`）
 
 ## 1. 改动范围
 

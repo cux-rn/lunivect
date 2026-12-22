@@ -67,11 +67,25 @@ if(LNV_ENABLE_PLATFORM AND LNV_PLATFORM_SDL3)
     if(ANDROID OR IOS)
         message(FATAL_ERROR "LNV_PLATFORM_SDL3 is for desktop platforms; Android and iOS have their own backends.")
     endif()
+    # T5-PERF-03: disable unused SDL3 subsystems (Lunivect loads Vulkan via volk directly, never
+    # calls SDL_GetPowerInfo, never uses SDL audio/GPU/render/camera/joystick/haptic/sensor/offscreen).
+    # Keep SDL_DUMMYVIDEO (headless tests), SDL_DIALOG, SDL_TRAY, SDL_VIDEO (IME/OSK/DnD), and
+    # SDL_X11_XSCRNSAVER (screensaver inhibitor) enabled.
     foreach(_lnv_opt SDL_SHARED SDL_TEST_LIBRARY SDL_TESTS SDL_EXAMPLES SDL_INSTALL_DOCS SDL_INSTALL_CPACK
                      SDL_AUDIO SDL_GPU SDL_RENDER SDL_CAMERA SDL_JOYSTICK SDL_HAPTIC SDL_HIDAPI SDL_SENSOR
-                     SDL_OPENGL SDL_OPENGLES)
+                     SDL_OPENGL SDL_OPENGLES SDL_VULKAN SDL_POWER SDL_XINPUT SDL_OFFSCREEN
+                     SDL_PIPEWIRE SDL_LIBURING SDL_KMSDRM SDL_FRIBIDI SDL_LIBTHAI)
         set(${_lnv_opt} OFF CACHE BOOL "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
     endforeach()
+    if(CMAKE_BUILD_TYPE STREQUAL "Release")
+        set(SDL_ASSERTIONS "disabled" CACHE STRING "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
+    else()
+        set(SDL_ASSERTIONS "auto" CACHE STRING "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
+    endif()
+    # T5-PERF-03: disable SDL3's dynamic API jump table by default for static linking (saves
+    # ~506 KB on Win x64 Release over subsystem trimming alone). Keep ON for distributors that
+    # need to override SDL at runtime via the SDL3_DYNAMIC_API environment variable.
+    option(LNV_SDL3_DYNAMIC_API "Enable SDL3 dynamic API override (SDL3_DYNAMIC_API env var)" OFF)
     set(SDL_STATIC ON CACHE BOOL "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
     # ADR-0018 §3.2 (KI-024): install SDL3-static into Lunivect's private dependency sub-prefix so
     # out-of-tree static consumers of Lunivect::Platform resolve SDL3 3.4.22 without modifying
@@ -93,6 +107,21 @@ if(LNV_ENABLE_PLATFORM AND LNV_PLATFORM_SDL3)
     # SDL keeps its own language level and warnings (it relies on GNU extensions on Linux); only
     # the sanitizers are shared, so that sanitizer builds instrument it too.
     lnv_apply_sanitizers(SDL3-static)
+    if(NOT LNV_SDL3_DYNAMIC_API)
+        # Borrow __RESHARPER__ because SDL_dynapi.h:38 errors if SDL_DYNAMIC_API is passed on the
+        # command line, whereas SDL_dynapi.h:60 sets SDL_DYNAMIC_API 0 when __RESHARPER__ is
+        # defined (sole occurrence in third_party/SDL3/src/). Trade-off (SDL_dynapi.h:26-36):
+        # users cannot override SDL in the field via SDL3_DYNAMIC_API, and static consumers must
+        # relink to pick up future SDL updates. Zero upstream files are modified.
+        target_compile_definitions(SDL3-static PRIVATE __RESHARPER__)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        add_custom_target(lnv_check_sdl_no_dynapi ALL
+            DEPENDS SDL3-static
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/checks/check_sdl_no_dynapi.py"
+                "$<TARGET_FILE:SDL3-static>"
+            COMMENT "Verifying SDL3-static omits SDL3_DYNAMIC_API (LNV_SDL3_DYNAMIC_API=OFF)"
+            VERBATIM)
+    endif()
 endif()
 
 # ---- AGDK GameActivity + GameTextInput: Android platform backend (RFC-0025 §1.1 & §10.1) -------
