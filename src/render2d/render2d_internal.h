@@ -56,7 +56,7 @@
 #define LNV_R2D_CLIP_FLAG_SDF 1u
 #define LNV_R2D_CLIP_FLAG_MASK 2u
 #define LNV_R2D_BLEND_COUNT 4u
-#define LNV_R2D_BLEND_ERASE LNV_R2D_BLEND_COUNT          /* dst * (1 - src.a); shader emits (0,0,0,a) */
+#define LNV_R2D_BLEND_ERASE LNV_R2D_BLEND_COUNT          /* dst * (1 - src.a), for custom items only */
 #define LNV_R2D_BLEND_STATE_COUNT (LNV_R2D_BLEND_COUNT + 1u)
 #define LNV_R2D_TARGET_FMT_COUNT 6u    /* 0..4 user color formats, 5 = R8_UNORM internal mask */
 #define LNV_R2D_LAYER_POOL_IDLE_FRAMES 180u /* release idle pooled textures unused for >= 180 frames */
@@ -530,7 +530,7 @@ struct LnvRender2D {
     LnvGpuTexture dummy_r8_2d;
     LnvGpuBuffer empty_clip_buf;
     LnvGpuBuffer empty_custom_ubuf;
-    LnvGpuPipeline pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_STATE_COUNT];
+    LnvGpuPipeline pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
     LnvGpuPipeline path_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
     LnvGpuPipeline yuv_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
     LnvR2dShaderRec_ backdrop_shader;   /* created on first use */

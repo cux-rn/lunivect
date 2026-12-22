@@ -361,7 +361,7 @@ float4 ps_yuv(YuvVSOut i) : SV_Target
     }
     if (layout == 7 && already_linear != 0)
     {
-        return out_premul;
+        return float4(out_premul.rgb, min(out_premul.a, 1.0));
     }
     return encode_target_color(out_premul);
 }

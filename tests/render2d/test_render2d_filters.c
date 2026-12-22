@@ -4362,8 +4362,8 @@ static void run_ki309_float_layer_alpha_gt1(LnvGpuBackend backend)
 
     f.rt = rt16;
     /* Clear to mid-grey (sRGB 188 ≈ linear 0.503), composite a layer with premul RGBA (3, 0, 0, 3).
-     * Old code computed 0.503 * (1 - 3) = -1.006 in G/B and A = 3 + 1 * (-2) = 1.
-     * Fixed: clamp only alpha in (1 - a) to 1 -> R=3.0, G=0.0, B=0.0, A=3.0. */
+     * Old code computed 0.503 * (1 - 3) = -1.006 in G/B.
+     * Fixed (single pass): clamp alpha to 1 while keeping RGB -> R=3.0, G=0.0, B=0.0, A=1.0. */
     LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(188u, 188u, 188u, 255u), ki309_draw_alpha_gt1_, NULL));
     LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
     LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
@@ -4381,9 +4381,10 @@ static void run_ki309_float_layer_alpha_gt1(LnvGpuBackend backend)
     g = ft_half(mid[1]);
     b = ft_half(mid[2]);
     a = ft_half(mid[3]);
-    if (g < -0.001f || b < -0.001f || fabsf(r - 3.0f) > 0.02f || fabsf(a - 3.0f) > 0.02f) {
+    if (g < -0.001f || b < -0.001f || fabsf(r - 3.0f) > 0.02f || fabsf(g) > 0.005f ||
+        fabsf(b) > 0.005f || fabsf(a - 1.0f) > 0.01f) {
         lnv_test_failf(__FILE__, __LINE__,
-                       "ki309 got (%.3f, %.3f, %.3f, %.3f), want (3.000, 0.000, 0.000, 3.000)",
+                       "ki309 got (%.3f, %.3f, %.3f, %.3f), want (3.000, 0.000, 0.000, 1.000)",
                        (double)r, (double)g, (double)b, (double)a);
     }
 

@@ -94,10 +94,7 @@ static LnvGpuBlendState r2d_blend_state(LnvCanvasBlend blend)
     b.alpha_op = LNV_GPU_BLEND_OP_ADD;
     switch (blend) {
     case LNV_R2D_BLEND_ERASE:
-        /* Shaders using ERASE emit (0, 0, 0, a). Keeping src_color = ONE avoids a D3D11 WARP JIT bug
-         * where SrcBlend = SrcBlendAlpha = ZERO on RGBA16_FLOAT drops the mode_spread == 2 branch in
-         * render2d.hlsl and uses unclamped src.a. */
-        b.src_color = LNV_GPU_BLEND_ONE;
+        b.src_color = LNV_GPU_BLEND_ZERO;
         b.dst_color = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
         b.src_alpha = LNV_GPU_BLEND_ZERO;
         b.dst_alpha = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
@@ -140,7 +137,7 @@ static LnvResult r2d_get_pipeline(LnvRender2D *r, LnvGpuFormat fmt, LnvCanvasBle
     LnvGpuPipelineDesc pd;
     uint32_t i;
     LnvResult res;
-    if (fi < 0 || blend >= LNV_R2D_BLEND_STATE_COUNT) {
+    if (fi < 0 || blend >= LNV_R2D_BLEND_COUNT) {
         return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "render2d: unsupported target format or blend mode");
     }
     if (r->pipelines[fi][blend].id != 0u) {
@@ -1263,14 +1260,14 @@ void lnv_render2d_destroy(LnvRender2D *r)
         lnv_free(alloc, r->passes, (size_t)r->pass_cap * sizeof(LnvR2dPass_), LNV_R2D_ALIGNOF(LnvR2dPass_));
     }
     for (fi = 0u; fi < LNV_R2D_TARGET_FMT_COUNT; ++fi) {
-        for (bi = 0u; bi < LNV_R2D_BLEND_STATE_COUNT; ++bi) {
+        for (bi = 0u; bi < LNV_R2D_BLEND_COUNT; ++bi) {
             if (r->pipelines[fi][bi].id != 0u) {
                 lnv_gpu_pipeline_destroy(r->device, r->pipelines[fi][bi]);
             }
-            if (bi < LNV_R2D_BLEND_COUNT && r->path_pipelines[fi][bi].id != 0u) {
+            if (r->path_pipelines[fi][bi].id != 0u) {
                 lnv_gpu_pipeline_destroy(r->device, r->path_pipelines[fi][bi]);
             }
-            if (bi < LNV_R2D_BLEND_COUNT && r->yuv_pipelines[fi][bi].id != 0u) {
+            if (r->yuv_pipelines[fi][bi].id != 0u) {
                 lnv_gpu_pipeline_destroy(r->device, r->yuv_pipelines[fi][bi]);
             }
         }
@@ -1480,7 +1477,7 @@ typedef struct LnvR2dExec_ {
     const LnvGpuTransient *custom_ubufs;
     const LnvGpuTransient *clips;
     uint32_t clip_chunk_count;
-    LnvGpuPipeline (*pipes)[LNV_R2D_BLEND_STATE_COUNT];
+    LnvGpuPipeline (*pipes)[LNV_R2D_BLEND_COUNT];
     LnvGpuPipeline (*path_pipes)[LNV_R2D_BLEND_COUNT];
     LnvGpuPipeline (*yuv_pipes)[LNV_R2D_BLEND_COUNT];
     LnvRender2DStats *stats;
@@ -1853,10 +1850,10 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
     LnvCanvas *c;
     bool own_cmd = false;
     LnvGpuCommandBuffer *use_cmd = cmd;
-    LnvGpuPipeline used_pipes[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_STATE_COUNT];
+    LnvGpuPipeline used_pipes[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
     LnvGpuPipeline used_path_pipes[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
     LnvGpuPipeline used_yuv_pipes[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
-    bool uber_used[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_STATE_COUNT];
+    bool uber_used[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
     bool path_used[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
     bool yuv_used[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
     uint32_t i, pi, po, fi, bi;
@@ -1962,9 +1959,7 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
         int pfi;
         if (it->pass_idx >= r->pass_count || !r->passes[it->pass_idx].active) continue;
         pfi = lnv_r2d_target_format_index_(r->passes[it->pass_idx].format);
-        if (pfi < 0 || it->blend >= LNV_R2D_BLEND_STATE_COUNT) continue;
-        if (it->blend >= LNV_R2D_BLEND_COUNT &&
-            (it->draw_kind == LNV_R2D_DRAW_PATH || it->draw_kind == LNV_R2D_DRAW_YUV)) continue;
+        if (pfi < 0 || (it->blend >= LNV_R2D_BLEND_COUNT && it->draw_kind != LNV_R2D_DRAW_CUSTOM)) continue;
         if (it->draw_kind == LNV_R2D_DRAW_PATH) {
             path_used[pfi][it->blend] = true;
             total_path_verts += it->path_vtx_count;
@@ -1990,16 +1985,16 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
         else if (fi == 3u) fmt = LNV_GPU_FORMAT_BGRA8_UNORM_SRGB;
         else if (fi == 4u) fmt = LNV_GPU_FORMAT_RGBA16_FLOAT;
         else fmt = LNV_GPU_FORMAT_R8_UNORM;
-        for (bi = 0u; bi < LNV_R2D_BLEND_STATE_COUNT; ++bi) {
+        for (bi = 0u; bi < LNV_R2D_BLEND_COUNT; ++bi) {
             if (uber_used[fi][bi]) {
                 res = r2d_get_pipeline(r, fmt, (LnvCanvasBlend)bi, &used_pipes[fi][bi]);
                 if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
             }
-            if (bi < LNV_R2D_BLEND_COUNT && path_used[fi][bi]) {
+            if (path_used[fi][bi]) {
                 res = r2d_get_path_pipeline(r, fmt, (LnvCanvasBlend)bi, &used_path_pipes[fi][bi]);
                 if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
             }
-            if (bi < LNV_R2D_BLEND_COUNT && yuv_used[fi][bi]) {
+            if (yuv_used[fi][bi]) {
                 res = r2d_get_yuv_pipeline(r, fmt, (LnvCanvasBlend)bi, &used_yuv_pipes[fi][bi]);
                 if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
             }

@@ -660,11 +660,12 @@ float4 ps_main(VSOut i) : SV_Target
     {
         discard;
     }
-    if (kind == KIND_IMAGE_RGBA && mode_spread != 0)
+    if (kind == KIND_IMAGE_RGBA && mode_spread == 1)
     {
-        // mode_spread == 1: draw_texture whose source is already in linear target space (skip sRGB->linear).
-        // mode_spread == 2: float-layer erase pass (clamp alpha used in dst * (1 - src.a); KI-309).
-        return (mode_spread == 2) ? float4(0.0, 0.0, 0.0, saturate(out_premul.a)) : out_premul;
+        // draw_texture whose source is already in linear target space: skip sRGB->linear decode.
+        // Clamp alpha to 1 so ADD-blended float layers (KI-309) cannot make (1 - src.a) negative
+        // or leave alpha > 1 in the target. RGB is kept unclamped.
+        return float4(out_premul.rgb, min(out_premul.a, 1.0));
     }
     return encode_target_color(out_premul);
 }
