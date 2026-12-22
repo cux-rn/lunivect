@@ -22,6 +22,11 @@
 #  ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #    define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002u
 #  endif
+#elif defined(__APPLE__)
+#  include <pthread.h>
+#  include <pthread/qos.h>
+#elif defined(__linux__) || defined(__ANDROID__)
+#  include <sys/resource.h>
 #endif
 
 #define LNV_FEEDER_MAX_FINISHED 16u
@@ -342,9 +347,23 @@ static void feeder_wake_locked_(LnvMediaAudioFeeder *f)
 #endif
 }
 
+static void feeder_raise_thread_priority_(void)
+{
+#if defined(_WIN32)
+    /* Best-effort +2 priority above normal so oversubscribed CPU load does not starve the feeder
+     * thread; never THREAD_PRIORITY_TIME_CRITICAL so OS / RT audio threads keep priority (TD-030). */
+    (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+#elif defined(__APPLE__)
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#elif defined(__linux__) || defined(__ANDROID__)
+    (void)setpriority(PRIO_PROCESS, 0, -5);
+#endif
+}
+
 static void feeder_thread_main_(void *arg)
 {
     LnvMediaAudioFeeder *f = (LnvMediaAudioFeeder *)arg;
+    feeder_raise_thread_priority_();
     {
         uint32_t initial_w = lnv_audio_stream_writable_frames(f->output, f->stream);
         if (initial_w > f->ring_cap_seen) f->ring_cap_seen = initial_w;
