@@ -193,7 +193,7 @@
 | T4S-LIC-01 | 许可证审计、`THIRD_PARTY_NOTICES.txt`（含 `KI-031`）与 `LICENSE`/`TRADEMARK.md` | — | done (CI)（PR #195、#199；2026-12-14 负责人完成法律终审并改版权人为 `cux-rn`，见 PR #215） |
 | T4S-PERF-01 | 1.0 性能回归门槛建立、体积分解、着色器按后端裁剪与基准复测 | — | done (CI)（PR #209、#210、#211、#213；R2 与无干扰参考机复测归 `TR-VAL-01`） |
 | T5-PERF-02 | CI 体积与性能自动报告（MSVC `/MAP` + Linux `nm --size-sort` 三配置分解、`check_regression.py` 只报告不拦截、`01-budget.md` 补静止 GPU=0% 与三配置口径） | T4S-PERF-01 | done (CI)（PR #384，手动合并；首批 Release 共享库基线：最小窗口 Win 2.05 / Linux 未 strip 3.86 MiB，典型 UI 5.30 / 8.54 MiB，全功能 7.48 / 11.44 MiB） |
-| T5-PERF-03 | SDL3 子系统裁剪（逐个核对未用到的 camera/haptic/sensor/SDL_gpu/SDL_render 等并关闭，给出前后数字对比；当前最小窗口 Win 2.05 MiB 中 SDL3 占约 1.2 MiB / 60%） | T5-PERF-02 | not started（排在 `RFC-0031` 之后） |
+| T5-PERF-03 | SDL3 子系统裁剪（逐个核对未用到的 camera/haptic/sensor/SDL_gpu/SDL_render 等并关闭，给出前后数字对比；当前最小窗口 Win 2.05 MiB 中 SDL3 占约 1.2 MiB / 60%） | T5-PERF-02 | in progress（PR #403） |
 | T5-PERF-04 | Linux 体积归因改用链接器 map（`-Wl,-Map` 按目标文件归因，消除全功能 3.8 MiB 未归类），并同步报告 strip 后体积 | T5-PERF-02 | in progress（PR #404） |
 | T5-PERF-05 | 体积报告与 `main` 基线做差值比较（跑稳后定阈值），补 macOS 体积统计与“空闲 CPU/GPU 为零”“冷启动” CI 测量 | T5-PERF-02 | in progress（PR #404 完成 `main` 基线差值对比；macOS 统计与空闲/冷启动待后续） |
 | T5-PERF-06 | Linux 启用 `-ffunction-sections -fdata-sections` 与 `--gc-sections` 函数级裁剪，并评估 macOS `-dead_strip` 与 Android（Claude 实测最小窗口 strip 后：`#403` `3,464,800 B` → `3,214,240 B`；`#403` + `SDL_DYNAMIC_API=0` `2,991,440 B` → `2,537,344 B`） | T5-PERF-03, T5-PERF-04 | not started |
