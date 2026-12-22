@@ -28,9 +28,10 @@
 
 typedef struct Scene {
     const char *name;
-    int kind;        /* 0 = one full-screen layer, 1 = 24 cards of 240 x 160, 2 = one panel of 400 x 300 */
+    int kind;        /* 0 = one full-screen layer, 1 = 24 cards of 240 x 160, 2 = one panel of 400 x 300,
+                      * 9 = one full-screen layer that holds no more than a line of small bars */
     int filter;      /* 0 = none, 1 = blur, 2 = drop shadow, 3 = inner shadow, 4 = colour matrix, 5 = shadow with spread,
-                      * 6 = curves, 7 = colour cube, 8 = outline, 9 = fade, 10 = noise */
+                      * 6 = curves, 7 = colour cube, 8 = outline, 9 = fade, 10 = noise, 11 = outline inside */
     float sigma;     /* of an outline: its width */
     int plain;       /* index of the scene to subtract */
 } Scene;
@@ -43,7 +44,9 @@ static const Scene g_scenes[] = {
     {"panel_plain", 2, 0, 0.0f, 12},     {"panel_blur_20", 2, 1, 20.0f, 12},  {"full_curves", 0, 6, 0.0f, 0},
     {"full_cube", 0, 7, 0.0f, 0},        {"full_fade", 0, 9, 0.0f, 0},        {"full_noise", 0, 10, 0.0f, 0},
     {"full_outline_2", 0, 8, 2.0f, 0},   {"full_outline_16", 0, 8, 16.0f, 0}, {"cards_outline_2", 1, 8, 2.0f, 7},
-    {"cards_outline_8", 1, 8, 8.0f, 7},
+    {"cards_outline_8", 1, 8, 8.0f, 7},  {"full_inline_2", 0, 11, 2.0f, 0},   {"full_inline_16", 0, 11, 16.0f, 0},
+    {"sparse_plain", 9, 0, 0.0f, 24},    {"sparse_outline_2", 9, 8, 2.0f, 24}, {"sparse_outline_16", 9, 8, 16.0f, 24},
+    {"sparse_outline_64", 9, 8, 64.0f, 24},
 };
 #define SCENE_COUNT ((uint32_t)(sizeof(g_scenes) / sizeof(g_scenes[0])))
 
@@ -97,6 +100,10 @@ static void draw_layer(LnvCanvas *c, const Scene *s, LnvRect r)
     if (s->filter == 6) op = lnv_filter_color_lut(g_curves, LNV_FILTER_LUT_CURVES);
     if (s->filter == 7) op = lnv_filter_color_lut(g_cube, LNV_FILTER_LUT_CUBE);
     if (s->filter == 8) op = lnv_filter_outline(s->sigma, dark);
+    if (s->filter == 11) {
+        op = lnv_filter_outline(0.0f, dark);
+        op.u.outline.inner = s->sigma;
+    }
     if (s->filter == 9) op = lnv_filter_fade(lnv_vec2(r.x, r.y), lnv_vec2(r.x, r.y + 40.0f));
     if (s->filter == 10) op = lnv_filter_noise(0.1f);
     l.bounds = r;
@@ -105,14 +112,20 @@ static void draw_layer(LnvCanvas *c, const Scene *s, LnvRect r)
         l.filter_count = 1u;
     }
     lnv_canvas_push_layer(c, &l);
-    draw_content(c, r);
+    if (s->kind == 9) {
+        LnvPaint ink = lnv_paint_solid(lnv_color8(40u, 90u, 200u, 255u));
+        int i;
+        for (i = 0; i < 60; ++i) lnv_canvas_fill_rect(c, lnv_rect(300.0f + 20.0f * (float)i, 500.0f, 6.0f, 40.0f), &ink);
+    } else {
+        draw_content(c, r);
+    }
     lnv_canvas_pop(c);
 }
 
 static void draw_scene(LnvCanvas *c, const Scene *s)
 {
     int i;
-    if (s->kind == 0) {
+    if (s->kind == 0 || s->kind == 9) {
         draw_layer(c, s, lnv_rect(0.0f, 0.0f, (float)BW, (float)BH));
     } else if (s->kind == 1) {
         for (i = 0; i < 24; ++i) {

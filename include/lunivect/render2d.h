@@ -291,7 +291,8 @@ typedef uint32_t LnvFilterLutMode;
  * @stability experimental
  */
 typedef struct LnvFilterLut {
-    LnvGpuTexture texture;                 /* 2D, SAMPLED, filterable and not _SRGB; borrowed as in lnv_canvas_draw_texture */
+    LnvGpuTexture texture;                 /* 2D, SAMPLED, filterable and not _SRGB, else LNV_ERR_INVALID_ARGUMENT;
+                                            * borrowed as in lnv_canvas_draw_texture */
     LnvFilterLutMode mode;
     float amount;                          /* 0 = unchanged .. 1 = the table's colour; clamped */
 } LnvFilterLut;
@@ -373,10 +374,14 @@ LNV_API void lnv_cube_lut_free(LnvCubeLut *lut);
 
 /**
  * Parameters of LNV_FILTER_OUTLINE. Corners are round. Like a shadow, the outer part lies behind the image and
- * shows through where that is translucent. @stability experimental
+ * shows through where that is translucent; there it is also thinner. The inner part follows the edges of the shape:
+ * an evenly translucent image has none inside. Put an outline before a blur or a shadow of the same chain, not
+ * after it: the edge of something soft is not well defined. Costs least in a layer whose `bounds` fit the content.
+ * @stability experimental
  */
 typedef struct LnvFilterOutline {
-    float outer, inner;                    /* width outside and inside the edge in DIP, >= 0 */
+    float outer, inner;                    /* width outside and inside the edge in DIP, >= 0; the same in all directions,
+                                            * also under an uneven scale (its mean counts) */
     LnvColor8 color;
     uint32_t flags;                        /* LNV_FILTER_OUTLINE_ONLY */
 } LnvFilterOutline;
@@ -396,7 +401,7 @@ typedef struct LnvFilterFade {
  */
 typedef struct LnvFilterNoise {
     float amount;                          /* 0..1, clamped: components change by at most amount / 2 */
-    float size;                            /* grain size in DIP; at least one pixel */
+    float size;                            /* grain size in DIP (mean scale); at least one pixel */
     uint32_t seed;
     uint32_t flags;                        /* LNV_FILTER_NOISE_COLOR */
 } LnvFilterNoise;
