@@ -8,6 +8,10 @@
 #include <string.h>
 
 #define LNV_WMENU_HOVER_OPEN_NS 150000000LL /* 150 ms cascading submenu hover delay (RFC-0014 §5.4) */
+#define LNV_WMENU_SCROLL_TICK_NS 30000000LL /* 30 ms continuous hover-scroll step (RFC-0014 §5.5) */
+#define LNV_WMENU_ARROW_BTN_H   18.0f
+#define LNV_WMENU_WHEEL_STEP    48.0f
+#define LNV_WMENU_SCROLL_TICK_PX 8.0f
 #define LNV_WMENU_MIN_WIDTH     140.0f
 #define LNV_WMENU_ICON_COL_W    20.0f
 #define LNV_WMENU_ARROW_COL_W   16.0f
@@ -23,7 +27,16 @@ typedef struct LnvUiMenuState_ {
     float col_icon_w;
     float col_label_w;
     float col_shortcut_w;
+    float scroll_y;
+    float max_scroll;
+    float content_h;
+    float vis_h;
+    float arrow_h;
+    LnvRect content_rect;
+    int8_t scroll_dir; /* -1 = up, 0 = none, +1 = down */
     bool has_any_submenu;
+    bool overflowing;
+    bool scroll_timer_pending;
 } LnvUiMenuState_;
 
 typedef struct LnvUiMenuItemState_ {
@@ -181,6 +194,99 @@ static LnvNode lnv_wmenu_root_menu_(const LnvUi *ui, LnvNode menu)
     return cur;
 }
 
+static bool lnv_wmenu_set_scroll_(LnvUi *ui, LnvNode menu, float next_y)
+{
+    LnvUiNode_ *mn = lnv_ui_get_node_(ui, menu);
+    LnvUiMenuState_ *ms = mn != NULL && lnv_wmenu_is_menu_(ui, mn) ? (LnvUiMenuState_ *)mn->widget_state : NULL;
+    float clamped;
+    if (ms == NULL || !ms->overflowing) return false;
+    clamped = next_y;
+    if (!isfinite(clamped)) return false;
+    if (clamped < 0.0f) clamped = 0.0f;
+    if (clamped > ms->max_scroll) clamped = ms->max_scroll;
+    if (fabsf(clamped - ms->scroll_y) < 0.01f) return false;
+    ms->scroll_y = clamped;
+    lnv_ui_mark_node_dirty_(ui, mn, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    return true;
+}
+
+static void lnv_wmenu_reset_scroll_(LnvUiMenuState_ *ms)
+{
+    if (ms == NULL) return;
+    ms->scroll_y = 0.0f;
+    ms->scroll_dir = 0;
+    ms->scroll_timer_pending = false;
+}
+
+static void lnv_wmenu_ensure_item_visible_(LnvUi *ui, LnvNode menu, LnvNode item)
+{
+    const LnvUiNode_ *mn = lnv_ui_get_node_(ui, menu);
+    LnvUiMenuState_ *ms = mn != NULL && lnv_wmenu_is_menu_(ui, mn) ? (LnvUiMenuState_ *)mn->widget_state : NULL;
+    LnvNode ch;
+    float y = 0.0f;
+    float item_top = 0.0f;
+    float item_h = 0.0f;
+    bool found = false;
+    bool has_prev_vis = false;
+    bool has_next_vis = false;
+
+    if (ms == NULL || !ms->overflowing || item.id == 0u) return;
+    ch = mn->first_child;
+    while (ch.id != 0u) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        if (cn == NULL) break;
+        if (cn->layout_cache.visibility == 0u) {
+            float ch_h = cn->layout.measured.size.y;
+            if (ch.id == item.id) {
+                item_top = y;
+                item_h = ch_h;
+                found = true;
+            } else if (!found) {
+                has_prev_vis = true;
+            } else {
+                has_next_vis = true;
+            }
+            y += ch_h;
+        }
+        ch = cn->next_sibling;
+    }
+    if (!found) return;
+    if (!has_prev_vis) {
+        (void)lnv_wmenu_set_scroll_(ui, menu, 0.0f);
+    } else if (!has_next_vis) {
+        (void)lnv_wmenu_set_scroll_(ui, menu, ms->max_scroll);
+    } else if (item_top < ms->scroll_y) {
+        (void)lnv_wmenu_set_scroll_(ui, menu, item_top);
+    } else if (item_top + item_h > ms->scroll_y + ms->vis_h) {
+        (void)lnv_wmenu_set_scroll_(ui, menu, item_top + item_h - ms->vis_h);
+    }
+}
+
+static int8_t lnv_wmenu_arrow_dir_at_(const LnvUi *ui, const LnvUiNode_ *mn, const LnvUiMenuState_ *ms, LnvVec2 win_pt)
+{
+    LnvRect wb;
+    float ly;
+    float top_end;
+    float bot_start;
+    if (mn == NULL || ms == NULL || !ms->overflowing) return 0;
+    wb = lnv_node_window_bounds(ui->self_mut, mn->self_handle);
+    if (win_pt.x < wb.x || win_pt.x >= wb.x + wb.w || win_pt.y < wb.y || win_pt.y >= wb.y + wb.h) {
+        return 0;
+    }
+    ly = win_pt.y - wb.y;
+    top_end = ms->content_rect.y + ms->arrow_h;
+    bot_start = ms->content_rect.y + ms->arrow_h + ms->vis_h;
+    if (ly < top_end) return -1;
+    if (ly >= bot_start) return +1;
+    return 0;
+}
+
+static bool lnv_wmenu_can_scroll_(const LnvUiMenuState_ *ms, int8_t dir)
+{
+    if (ms == NULL || !ms->overflowing || dir == 0) return false;
+    return dir < 0 ? (ms->scroll_y > 0.01f) : (ms->scroll_y < ms->max_scroll - 0.01f);
+}
+
 static void lnv_wmenu_focus_first_item_(LnvUi *ui, LnvNode menu, bool from_end)
 {
     LnvUiNode_ *mn = lnv_ui_get_node_(ui, menu);
@@ -192,6 +298,7 @@ static void lnv_wmenu_focus_first_item_(LnvUi *ui, LnvNode menu, bool from_end)
         if (cn == NULL) break;
         if (lnv_wmenu_is_item_(ui, cn) && lnv_wmenu_item_is_enabled_(ui, cn)) {
             (void)lnv_node_focus(ui, ch, LNV_FOCUS_ARROW);
+            lnv_wmenu_ensure_item_visible_(ui, menu, ch);
             return;
         }
         ch = from_end ? cn->prev_sibling : cn->next_sibling;
@@ -220,6 +327,7 @@ static void lnv_wmenu_move_item_focus_(LnvUi *ui, LnvNode menu, LnvNode cur_item
         cn = lnv_ui_get_node_(ui, it);
         if (cn != NULL && lnv_wmenu_is_item_(ui, cn) && lnv_wmenu_item_is_enabled_(ui, cn)) {
             (void)lnv_node_focus(ui, it, LNV_FOCUS_ARROW);
+            lnv_wmenu_ensure_item_visible_(ui, menu, it);
             return;
         }
         if (it.id == start_h.id) break;
@@ -273,6 +381,7 @@ static LnvResult lnv_wmenu_open_submenu_(LnvUi *ui, LnvNode parent_menu, LnvNode
     if (sms != NULL) {
         sms->parent_menu = parent_menu;
         sms->parent_item = item;
+        lnv_wmenu_reset_scroll_(sms);
     }
     pms->open_child_menu = sub_h;
     pms->open_child_item = item;
@@ -429,6 +538,16 @@ static LnvMeasureResult lnv_wmenu_measure_(const LnvWidgetSelf *self, LnvConstra
         ch = cn->next_sibling;
     }
 
+    ms->content_h = total_h;
+    if (isfinite(constraints.max_height) && total_h > fmaxf(0.0f, constraints.max_height) + 0.5f) {
+        ms->overflowing = true;
+    } else {
+        ms->overflowing = false;
+        ms->scroll_y = 0.0f;
+        ms->max_scroll = 0.0f;
+        ms->scroll_dir = 0;
+    }
+
     res.size.x = fminf(fmaxf(item_w, constraints.min_width), constraints.max_width);
     res.size.y = fminf(fmaxf(total_h, constraints.min_height), constraints.max_height);
     return res;
@@ -438,10 +557,41 @@ static void lnv_wmenu_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
 {
     LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvUiMenuState_ *ms = (LnvUiMenuState_ *)self->state;
+    float total_h = 0.0f;
     float y;
     LnvNode ch;
     if (n == NULL) return;
-    y = content_rect.y;
+
+    ch = n->first_child;
+    while (ch.id != 0u) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        if (cn == NULL) break;
+        if (cn->layout_cache.visibility == 0u) {
+            total_h += cn->layout.measured.size.y;
+        }
+        ch = cn->next_sibling;
+    }
+
+    ms->content_rect = content_rect;
+    ms->content_h = total_h;
+    if (ms->overflowing && total_h > content_rect.h + 0.5f) {
+        ms->arrow_h = fminf(LNV_WMENU_ARROW_BTN_H, fmaxf(0.0f, content_rect.h * 0.25f));
+        ms->vis_h = fmaxf(0.0f, content_rect.h - 2.0f * ms->arrow_h);
+        ms->max_scroll = fmaxf(0.0f, total_h - ms->vis_h);
+        if (ms->scroll_y < 0.0f) ms->scroll_y = 0.0f;
+        if (ms->scroll_y > ms->max_scroll) ms->scroll_y = ms->max_scroll;
+        y = content_rect.y + ms->arrow_h - ms->scroll_y;
+    } else {
+        ms->overflowing = false;
+        ms->arrow_h = 0.0f;
+        ms->vis_h = content_rect.h;
+        ms->max_scroll = 0.0f;
+        ms->scroll_y = 0.0f;
+        ms->scroll_dir = 0;
+        y = content_rect.y;
+    }
+
     ch = n->first_child;
     while (ch.id != 0u) {
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
@@ -455,11 +605,79 @@ static void lnv_wmenu_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     }
 }
 
+bool lnv_w_menu_item_clip_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect local_r, LnvRect *out_clip)
+{
+    const LnvUiMenuState_ *ms;
+    (void)ui;
+    (void)local_r;
+    if (n == NULL || out_clip == NULL) return false;
+    ms = (const LnvUiMenuState_ *)n->widget_state;
+    if (ms == NULL || !ms->overflowing) return false;
+    *out_clip = lnv_rect(ms->content_rect.x, ms->content_rect.y + ms->arrow_h, ms->content_rect.w, ms->vis_h);
+    return true;
+}
+
+void lnv_w_menu_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds)
+{
+    const LnvUiMenuState_ *ms;
+    LnvColor8 active_col, dis_col, border_col, hover_col;
+    LnvPaint bp;
+    LnvRect cr;
+    float ah;
+    bool can_up, can_down;
+    (void)bounds;
+
+    if (n == NULL || canvas == NULL) return;
+    ms = (const LnvUiMenuState_ *)n->widget_state;
+    if (ms == NULL || !ms->overflowing || ms->arrow_h < 4.0f) return;
+
+    cr = ms->content_rect;
+    ah = ms->arrow_h;
+    can_up = lnv_wmenu_can_scroll_(ms, -1);
+    can_down = lnv_wmenu_can_scroll_(ms, +1);
+    active_col = lnv_w_theme_color_(ui, n, "color.textMuted", lnv_color8(90u, 100u, 114u, 255u));
+    dis_col = lnv_w_theme_color_(ui, n, "color.textDisabled", lnv_color8(154u, 164u, 178u, 255u));
+    border_col = lnv_w_theme_color_(ui, n, "color.border", lnv_color8(203u, 210u, 220u, 255u));
+    hover_col = lnv_w_theme_color_(ui, n, "color.list.hover", lnv_color8(226u, 232u, 240u, 255u));
+    bp = lnv_paint_solid(border_col);
+
+    /* Top scroll arrow band */
+    {
+        LnvRect band = lnv_rect(cr.x, cr.y, cr.w, ah);
+        float isz = fminf(12.0f, ah - 2.0f);
+        LnvRect ibox = lnv_rect(band.x + (band.w - isz) * 0.5f, band.y + (band.h - isz) * 0.5f, isz, isz);
+        if (ms->scroll_dir < 0 && can_up) {
+            LnvPaint hp = lnv_paint_solid(hover_col);
+            lnv_canvas_fill_rounded_rect(canvas, band, lnv_w_theme_radii_(ui, n, "radius.sm", 4.0f), &hp);
+        }
+        lnv_w_draw_icon_(canvas, "chevron-up", ibox, can_up ? active_col : dis_col);
+        if (can_up) {
+            lnv_canvas_fill_rect(canvas, lnv_rect(band.x + 2.0f, floorf(band.y + band.h) - 1.0f, fmaxf(0.0f, band.w - 4.0f), 1.0f),
+                                 &bp);
+        }
+    }
+
+    /* Bottom scroll arrow band */
+    {
+        LnvRect band = lnv_rect(cr.x, cr.y + ah + ms->vis_h, cr.w, ah);
+        float isz = fminf(12.0f, ah - 2.0f);
+        LnvRect ibox = lnv_rect(band.x + (band.w - isz) * 0.5f, band.y + (band.h - isz) * 0.5f, isz, isz);
+        if (ms->scroll_dir > 0 && can_down) {
+            LnvPaint hp = lnv_paint_solid(hover_col);
+            lnv_canvas_fill_rounded_rect(canvas, band, lnv_w_theme_radii_(ui, n, "radius.sm", 4.0f), &hp);
+        }
+        lnv_w_draw_icon_(canvas, "chevron-down", ibox, can_down ? active_col : dis_col);
+        if (can_down) {
+            lnv_canvas_fill_rect(canvas, lnv_rect(band.x + 2.0f, floorf(band.y), fmaxf(0.0f, band.w - 4.0f), 1.0f), &bp);
+        }
+    }
+}
+
 static bool lnv_wmenu_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 {
     LnvUi *ui = self->ui;
     LnvUiMenuState_ *ms = (LnvUiMenuState_ *)self->state;
-    const LnvUiNode_ *mn = lnv_ui_get_node_(ui, self->node);
+    LnvUiNode_ *mn = lnv_ui_get_node_(ui, self->node);
     bool is_rtl = (mn != NULL && mn->layout_cache.direction == 2u);
 
     if (event->type == LNV_UI_EVENT_POPUP_CLOSED) {
@@ -489,11 +707,80 @@ static bool lnv_wmenu_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         ms->parent_menu.id = 0u;
         ms->parent_item.id = 0u;
         ms->hover_pending_item.id = 0u;
+        lnv_wmenu_reset_scroll_(ms);
         if (pa != NULL && pa->reason == LNV_POPUP_CLOSE_ESCAPE && restore_pitem.id != 0u &&
             lnv_ui_get_node_(ui, restore_pitem) != NULL) {
             (void)lnv_node_focus(ui, restore_pitem, LNV_FOCUS_ARROW);
         }
         return false;
+    }
+
+    if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL) {
+        float wy = event->input->u.pointer.wheel_y;
+        if (ms->overflowing && fabsf(wy) > 1e-4f) {
+            return lnv_wmenu_set_scroll_(ui, self->node, ms->scroll_y - wy * LNV_WMENU_WHEEL_STEP);
+        }
+        return false;
+    }
+
+    if ((event->type == LNV_UI_EVENT_POINTER_MOVE || event->type == LNV_UI_EVENT_POINTER_ENTER) &&
+        event->input != NULL) {
+        int8_t dir = lnv_wmenu_arrow_dir_at_(ui, mn, ms, lnv_vec2(event->input->u.pointer.x, event->input->u.pointer.y));
+        if (dir != 0 && lnv_wmenu_can_scroll_(ms, dir)) {
+            int8_t prev_dir = ms->scroll_dir;
+            ms->hover_pending_item.id = 0u;
+            ms->scroll_dir = dir;
+            if (prev_dir != dir && mn != NULL) {
+                lnv_ui_mark_node_dirty_(ui, mn, LNV_UI_DIRTY_RENDER);
+            }
+            if (!ms->scroll_timer_pending) {
+                ms->scroll_timer_pending = true;
+                lnv_widget_request_timer(self, lnv_ui_deadline_add_(ui->frame.time_ns, LNV_WMENU_SCROLL_TICK_NS));
+            }
+        } else if (ms->scroll_dir != 0) {
+            ms->scroll_dir = 0;
+            if (mn != NULL) {
+                lnv_ui_mark_node_dirty_(ui, mn, LNV_UI_DIRTY_RENDER);
+            }
+        }
+        return false;
+    }
+
+    if (event->type == LNV_UI_EVENT_POINTER_LEAVE) {
+        if (ms->scroll_dir != 0) {
+            ms->scroll_dir = 0;
+            if (mn != NULL) {
+                lnv_ui_mark_node_dirty_(ui, mn, LNV_UI_DIRTY_RENDER);
+            }
+        }
+        return false;
+    }
+
+    if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL) {
+        int8_t dir = lnv_wmenu_arrow_dir_at_(ui, mn, ms, lnv_vec2(event->input->u.pointer.x, event->input->u.pointer.y));
+        if (dir != 0) {
+            (void)lnv_wmenu_set_scroll_(ui, self->node, ms->scroll_y + (float)dir * (LNV_WMENU_WHEEL_STEP * 0.5f));
+            return true;
+        }
+        return false;
+    }
+
+    if (event->type == LNV_UI_EVENT_TIMER) {
+        ms->scroll_timer_pending = false;
+        if (ms->overflowing && ms->scroll_dir != 0) {
+            float step = (float)ms->scroll_dir * LNV_WMENU_SCROLL_TICK_PX;
+            (void)lnv_wmenu_set_scroll_(ui, self->node, ms->scroll_y + step);
+            if (lnv_wmenu_can_scroll_(ms, ms->scroll_dir)) {
+                ms->scroll_timer_pending = true;
+                lnv_widget_request_timer(self, lnv_ui_deadline_add_(ui->frame.time_ns, LNV_WMENU_SCROLL_TICK_NS));
+            } else {
+                ms->scroll_dir = 0;
+                if (mn != NULL) {
+                    lnv_ui_mark_node_dirty_(ui, mn, LNV_UI_DIRTY_RENDER);
+                }
+            }
+        }
+        return true;
     }
 
     if (event->type == LNV_UI_EVENT_KEY_DOWN && event->input != NULL) {
@@ -967,6 +1254,7 @@ static LnvResult lnv_wmenu_open_impl_(LnvUi *ui, LnvNode menu, LnvNode anchor, L
             ms->open_child_menu.id = 0u;
             ms->open_child_item.id = 0u;
             ms->hover_pending_item.id = 0u;
+            lnv_wmenu_reset_scroll_(ms);
         }
     }
     /* Move focus into the menu (first enabled item, or menu itself) so keyboard nav works immediately. */

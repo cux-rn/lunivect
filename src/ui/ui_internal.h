@@ -942,6 +942,10 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
 LnvSystemCursor lnv_w_split_view_cursor_(const LnvUi *ui, const LnvUiNode_ *n);
 void lnv_w_split_view_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
 
+/* widgets/widget_menu.c (RFC-0014 §5.5 scrollable long menus) */
+bool lnv_w_menu_item_clip_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect local_r, LnvRect *out_clip);
+void lnv_w_menu_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
+
 /* widgets/widget_tab_view.c (RFC-0014 §7) */
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index);
 LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg);

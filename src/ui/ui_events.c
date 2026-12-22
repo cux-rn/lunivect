@@ -294,11 +294,20 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
     /* If clipped and outside border box, prune entire subtree (RFC-0011 §7.2). */
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u && !in_box) return none;
 
-    /* ScrollView implicitly clips its viewport content. */
-    if (n->widget_id == LNV_WIDGET_SCROLL_VIEW && !in_box) return none;
+    /* ScrollView and Menu implicitly clip their viewport content. */
+    if ((n->widget_id == LNV_WIDGET_SCROLL_VIEW || n->widget_id == LNV_WIDGET_MENU) && !in_box) return none;
 
     /* Test children in descending zIndex, then reverse document order (O(1) hot z_index, #86 review #4). */
     if (n->child_count > 0u) {
+        bool test_children = true;
+        if (n->widget_id == LNV_WIDGET_MENU) {
+            LnvRect mclip;
+            if (lnv_w_menu_item_clip_(ui, n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h), &mclip)) {
+                test_children = (local_pt.x >= mclip.x && local_pt.y >= mclip.y &&
+                                 local_pt.x < mclip.x + mclip.w && local_pt.y < mclip.y + mclip.h);
+            }
+        }
+        if (test_children) {
         LnvNode ch;
         if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
             /* Fast path (zero scratch, zero zIndex eval): reverse document order via prev_sibling! */
@@ -351,6 +360,7 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
                 }
                 zvec->count = mark;
             }
+        }
         }
     }
 

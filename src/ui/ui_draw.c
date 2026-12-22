@@ -126,9 +126,9 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
         }
     }
 
-    /* 2. Clip to border box when `clip` is enabled or on ScrollView/ListView. */
+    /* 2. Clip to border box when `clip` is enabled or on ScrollView/ListView/Menu. */
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u || n->widget_id == LNV_WIDGET_SCROLL_VIEW ||
-        n->widget_id == LNV_WIDGET_LIST_VIEW) {
+        n->widget_id == LNV_WIDGET_LIST_VIEW || n->widget_id == LNV_WIDGET_MENU) {
         if (lnv_uidraw_radii_nonzero_(radii)) {
             lnv_canvas_push_clip_rounded_rect(canvas, local_r, radii);
         } else {
@@ -196,6 +196,12 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
 
     /* 5. Draw children in ascending (z_index, doc_order) with zero steady-state allocations. */
     if (n->child_count > 0u) {
+        LnvRect menu_clip;
+        bool pushed_menu_clip = false;
+        if (n->widget_id == LNV_WIDGET_MENU && lnv_w_menu_item_clip_(ui, n, local_r, &menu_clip)) {
+            lnv_canvas_push_clip_rect(canvas, menu_clip);
+            pushed_menu_clip = true;
+        }
         if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
             LnvNode ch = n->first_child;
             while (ch.id != 0u) {
@@ -236,10 +242,15 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
                 zvec->count = mark;
             }
         }
+        if (pushed_menu_clip) {
+            lnv_canvas_pop(canvas);
+        }
     }
 
     if (n->widget_id == LNV_WIDGET_SPLIT_VIEW) {
         lnv_w_split_view_post_draw_(ui, n, canvas, local_r);
+    } else if (n->widget_id == LNV_WIDGET_MENU) {
+        lnv_w_menu_post_draw_(ui, n, canvas, local_r);
     }
 
     while (pushes > 0u) {
