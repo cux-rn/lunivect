@@ -573,6 +573,7 @@ if(TARGET Lunivect::Media)
         media/test_media_video.c
         media/test_media_subtitle.c
         media/test_media_player.c
+        media/test_media_player_transport.c
         unit/lnv_test_runner.c)
     if(APPLE)
         list(APPEND _lnv_media_test_srcs media/test_media_video_apple.m)
@@ -585,6 +586,9 @@ if(TARGET Lunivect::Media)
     add_executable(lnv_media_tests ${_lnv_media_test_srcs})
     target_include_directories(lnv_media_tests PRIVATE unit golden ${CMAKE_SOURCE_DIR}/src/media)
     target_link_libraries(lnv_media_tests PRIVATE Lunivect::Media)
+    if(LNV_ENABLE_AUDIO)
+        target_include_directories(lnv_media_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/audio) # offline test hooks
+    endif()
     if(ANDROID)
         target_compile_definitions(lnv_media_tests PRIVATE LNV_MEDIA_FIXTURES_DIR="${LNV_ANDROID_MEDIA_FIXTURES_DIR}")
     else()

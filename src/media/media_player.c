@@ -59,6 +59,13 @@ typedef struct PresSlot_ {
 #endif
 } PresSlot_;
 
+/* How far the sound of the audio track has got. */
+typedef enum MpAudioPhase_ {
+    MP_AUDIO_DONE = 0, /* nothing more to hear: no audio track, or its last sample has left the speaker */
+    MP_AUDIO_FEEDING,  /* the worker decodes the track into the stream */
+    MP_AUDIO_DRAINING  /* the decoder is at its end; the stream and the device still hold sound */
+} MpAudioPhase_;
+
 struct LnvMediaPlayer {
     LnvContext         *ctx;
     const LnvAllocator *alloc;
@@ -87,8 +94,11 @@ struct LnvMediaPlayer {
     uint8_t              *audio_pcm_buf;
     size_t                audio_pcm_buf_bytes;
     uint32_t              audio_bytes_per_frame;
+    uint64_t              audio_frame_pos;   /* next frame the decoder delivers (worker) */
+    bool                  audio_fed;         /* the stream got sound since its last reset (worker) */
 #if defined(LNV_HAS_AUDIO)
     LnvAudioStream        audio_stream;
+    LnvAudioStreamState   audio_stream_cmd;  /* PLAYING or PAUSED as last sent, STOPPED = neither (owner) */
     LnvAudioDsp           audio_stretch_dsp;
     bool                  audio_output_bitperfect;
 #endif
@@ -100,7 +110,8 @@ struct LnvMediaPlayer {
     bool                  worker_stop;
     bool                  worker_running;
 
-    /* Transport, clock & rate state (guarded by mtx) */
+    /* Transport, clock & rate state (guarded by mtx). The anchor is the last known point of the content
+     * clock: where it stands while it does not run, and where it runs on from while no audio drives it. */
     LnvMediaPlayerState   state;
     uint32_t              generation;
     int64_t               anchor_content_ns;
@@ -110,14 +121,16 @@ struct LnvMediaPlayer {
     bool                  user_muted;
     bool                  audio_muted_for_rate;
     bool                  first_frame_emitted;
-    bool                  video_eof;
-    bool                  audio_eof;
-    bool                  audio_eos_marked;
+    bool                  video_eof;         /* the last frame is decoded, or there is no video */
+    int64_t               video_end_ns;      /* end of the last frame decoded */
+    MpAudioPhase_         audio_phase;
+    int64_t               audio_end_ns;      /* end of the audio track, once the decoder has been there */
+    int64_t               audio_tail_ns;     /* host time the device needs to play out a stream that ended */
     /* Audio stream seek reset requested by the worker: lnv_audio_stream_seek_reset is owner-thread
-     * only, so the owner performs it (mp_audio_service_reset_owner_) and the worker writes no audio
+     * only, so the owner performs it (mp_audio_service_owner_) and the worker writes no audio
      * until then. `audio_reset_seq` changes on every request. */
     bool                  audio_reset_pending;
-    int64_t               audio_reset_ns;
+    int64_t               audio_reset_ns;    /* content time the stream started from */
     uint32_t              audio_reset_seq;
     int64_t               last_av_sync_error_ns;
     bool                  keyframe_fallback;
@@ -127,7 +140,7 @@ struct LnvMediaPlayer {
     bool                  seek_pending;
     int64_t               seek_target_ns;
     LnvMediaSeekMode      seek_mode;
-    int64_t               seek_posted_ns;
+    bool                  seek_announce;     /* a call of seek() waits for its SEEK_COMPLETED */
     int64_t               scrub_last_exec_ns;
 
     /* Device lost saved state */
@@ -204,53 +217,149 @@ static void mp_set_state_locked_(LnvMediaPlayer *p, LnvMediaPlayerState next, in
                            LNV_MEDIA_HW_FALLBACK_NONE, NULL);
 }
 
-/* ---- Master Clock Evaluation ---------------------------------------------------------------- */
+/* Every error ends here, so that it is reported once and nothing is tried again behind the application's back. */
+static void mp_fail_locked_(LnvMediaPlayer *p, LnvResult r, const char *detail)
+{
+    if (p->state == LNV_MEDIA_PLAYER_ERROR) return;
+    p->seek_pending = false;
+    p->seek_announce = false;
+    mp_set_state_locked_(p, LNV_MEDIA_PLAYER_ERROR, p->anchor_content_ns);
+    mp_emit_simple_locked_(p, LNV_MEDIA_EVENT_ERROR, p->anchor_content_ns, r, false,
+                           LNV_MEDIA_HW_FALLBACK_NONE, detail);
+}
 
-static bool mp_audio_clock_active_locked_(const LnvMediaPlayer *p)
+/* ---- Content Clock & End of the Media (under mtx) ------------------------------------------- */
+
+typedef struct MpClock_ {
+    int64_t             content_ns;
+    int64_t             host_ns;    /* the time `content_ns` belongs to */
+    LnvMediaClockSource source;
+} MpClock_;
+
+/* A chained Ogg file can sit on a seekable reader; its decoder still cannot seek. */
+static bool mp_seekable_(const LnvMediaPlayer *p)
+{
+    return p->source->reader.is_seekable && (p->audio_dec == NULL || p->source->track.is_seekable);
+}
+
+static void mp_set_anchor_locked_(LnvMediaPlayer *p, int64_t content_ns)
+{
+    p->anchor_content_ns = content_ns;
+    p->anchor_host_ns = lnv_time_now_ns();
+}
+
+/* The sound is what the listener judges by, so it drives the clock until its last sample is heard. */
+static bool mp_audio_is_master_locked_(const LnvMediaPlayer *p)
 {
 #if defined(LNV_HAS_AUDIO)
-    return p->audio_output != NULL && p->audio_stream.id != 0u &&
-           !p->audio_muted_for_rate && !p->audio_output_bitperfect &&
-           !p->audio_eof && !p->audio_reset_pending &&
-           p->playback_rate >= 0.5f && p->playback_rate <= 2.0f;
+    return p->audio_output != NULL && p->audio_stream.id != 0u && !p->audio_muted_for_rate &&
+           p->audio_phase != MP_AUDIO_DONE;
 #else
     (void)p;
     return false;
 #endif
 }
 
-static void mp_eval_clock_locked_(const LnvMediaPlayer *p, int64_t eval_h_ns,
-                                  int64_t *out_content_ns, LnvMediaClockSource *out_src)
+/* While a seek is under way the position is its target already; it runs again when the stream does. */
+static bool mp_clock_stands_locked_(const LnvMediaPlayer *p)
 {
-    bool audio_master = mp_audio_clock_active_locked_(p);
-    *out_src = audio_master ? LNV_MEDIA_CLOCK_AUDIO : LNV_MEDIA_CLOCK_MONOTONIC;
+    return p->state != LNV_MEDIA_PLAYER_PLAYING || p->seek_pending || p->audio_reset_pending;
+}
 
-    if (p->state != LNV_MEDIA_PLAYER_PLAYING) {
-        *out_content_ns = p->anchor_content_ns;
-        return;
+/* Content time at host time `at_ns` (0 = now). Owner thread; the worker may call it only while the audio is not
+ * the master, because lnv_audio_stream_position belongs to the owner. */
+static MpClock_ mp_clock_locked_(LnvMediaPlayer *p, int64_t at_ns)
+{
+    MpClock_ c;
+    double rate = (double)p->playback_rate;
+
+    c.source = mp_audio_is_master_locked_(p) ? LNV_MEDIA_CLOCK_AUDIO : LNV_MEDIA_CLOCK_MONOTONIC;
+    c.host_ns = lnv_time_now_ns();
+    if (mp_clock_stands_locked_(p)) {
+        if (at_ns > 0) c.host_ns = at_ns;
+        c.content_ns = p->anchor_content_ns;
+        return c;
     }
 
 #if defined(LNV_HAS_AUDIO)
-    if (audio_master) {
-        LnvAudioPosition apos;
-        memset(&apos, 0, sizeof(apos));
-        if (lnv_audio_stream_position(p->audio_output, p->audio_stream, &apos) == LNV_OK) {
-            int64_t c = lnv_audio_position_at(&apos, eval_h_ns);
-            *out_content_ns = c >= 0 ? c : 0;
-            return;
+    if (c.source == LNV_MEDIA_CLOCK_AUDIO) {
+        LnvAudioPosition a;
+        memset(&a, 0, sizeof(a));
+        if (lnv_audio_stream_position(p->audio_output, p->audio_stream, &a) == LNV_OK) {
+            c.host_ns = a.host_time_ns;
+            /* Until the audio thread has seen a seek reset, the stream still reports ENDED from before it,
+             * with the position of the reset. */
+            if (p->audio_phase == MP_AUDIO_DRAINING && a.state == LNV_AUDIO_STREAM_ENDED &&
+                a.content_ns > p->audio_reset_ns) {
+                /* The stream is empty, the device is not: go on at the same pace until it is. */
+                if (p->audio_tail_ns == 0) p->audio_tail_ns = a.host_time_ns + a.device_latency_ns;
+                /* play() after a pause in here anchors on the machine's clock; an offline output has its own. */
+                if (p->anchor_host_ns > a.host_time_ns) p->anchor_host_ns = a.host_time_ns;
+                if (a.host_time_ns >= p->audio_tail_ns &&
+                    p->anchor_content_ns + (int64_t)((double)(a.host_time_ns - p->anchor_host_ns) * rate) >=
+                        p->audio_end_ns) {
+                    p->audio_phase = MP_AUDIO_DONE;
+                    mp_set_anchor_locked_(p, p->audio_end_ns);
+                    c.host_ns = p->anchor_host_ns;
+                }
+            } else {
+                p->anchor_content_ns = a.content_ns;
+                p->anchor_host_ns = a.host_time_ns;
+                rate = (double)a.playback_rate;
+            }
         }
     }
 #endif
 
-    {
-        int64_t dt = eval_h_ns - p->anchor_host_ns;
-        int64_t c = p->anchor_content_ns + (int64_t)((double)dt * (double)p->playback_rate);
-        if (c < 0) c = 0;
-        if (p->duration_ns > 0 && c > p->duration_ns && (p->flags & LNV_MEDIA_PLAYER_LOOP) == 0u) {
-            c = p->duration_ns;
-        }
-        *out_content_ns = c;
+    if (at_ns > 0) c.host_ns = at_ns;
+    c.content_ns = p->anchor_content_ns + (int64_t)((double)(c.host_ns - p->anchor_host_ns) * rate);
+    if (p->audio_phase == MP_AUDIO_DRAINING && p->audio_tail_ns != 0 && c.content_ns > p->audio_end_ns) {
+        c.content_ns = p->audio_end_ns;
     }
+    if (c.content_ns < 0) c.content_ns = 0;
+    return c;
+}
+
+/* Requests merge into the latest one. SEEK_COMPLETED answers seek() only, but every seek(): a request of the
+ * player's own that overtakes one keeps its answer due. */
+static void mp_post_seek_locked_(LnvMediaPlayer *p, int64_t target_ns, LnvMediaSeekMode mode, bool announce)
+{
+    p->seek_pending = true;
+    p->seek_target_ns = target_ns;
+    p->seek_mode = mode;
+    p->seek_announce = p->seek_announce || announce;
+    mp_set_anchor_locked_(p, target_ns);
+    lnv_cond_broadcast(&p->cv_worker);
+}
+
+/* The media is over when everything decoded has been heard and seen. The declared duration does not decide it:
+ * it can be missing or wrong. It counts only when no track is decoded at all. */
+static void mp_check_end_locked_(LnvMediaPlayer *p, int64_t content_ns)
+{
+    if (mp_clock_stands_locked_(p) || p->audio_phase != MP_AUDIO_DONE) return;
+    if (p->video_dec != NULL &&
+        (!p->video_eof || p->video_q_count > 0u || content_ns < p->video_end_ns)) {
+        return;
+    }
+    if (p->video_dec == NULL && p->audio_dec == NULL && content_ns < p->duration_ns) return;
+
+    if ((p->flags & LNV_MEDIA_PLAYER_LOOP) != 0u && content_ns > 0 && mp_seekable_(p)) {
+        mp_post_seek_locked_(p, 0, LNV_MEDIA_SEEK_FAST, false);
+        return;
+    }
+    mp_set_anchor_locked_(p, p->duration_ns > 0 ? p->duration_ns : content_ns);
+    mp_set_state_locked_(p, LNV_MEDIA_PLAYER_ENDED, p->anchor_content_ns);
+    mp_emit_simple_locked_(p, LNV_MEDIA_EVENT_ENDED, p->anchor_content_ns, LNV_OK, false,
+                           LNV_MEDIA_HW_FALLBACK_NONE, NULL);
+}
+
+/* Owner thread: any call that looks at the player also moves it on, so no particular one is needed. */
+static MpClock_ mp_update_locked_(LnvMediaPlayer *p)
+{
+    MpClock_ c = mp_clock_locked_(p, 0);
+    mp_check_end_locked_(p, c.content_ns);
+    if (mp_clock_stands_locked_(p)) c.content_ns = p->anchor_content_ns;
+    return c;
 }
 
 /* ---- Decoded Video Queue Helpers (under mtx) ------------------------------------------------ */
@@ -274,6 +383,9 @@ static bool mp_video_q_push_locked_(LnvMediaPlayer *p, LnvMediaVideoFrame *f)
     idx = (p->video_q_head + p->video_q_count) % p->video_q_cap;
     p->video_q[idx] = f;
     p->video_q_count++;
+    p->video_end_ns = f->info.pts_ns;
+    if (f->info.duration_ns > 0) p->video_end_ns += f->info.duration_ns;
+    else if (p->video_end_ns < p->duration_ns) p->video_end_ns = p->duration_ns;
     return true;
 }
 
@@ -528,6 +640,7 @@ static void mp_audio_destroy_owner_(LnvMediaPlayer *p)
             lnv_audio_stream_destroy(p->audio_output, p->audio_stream);
             p->audio_stream.id = 0u;
         }
+        p->audio_stream_cmd = LNV_AUDIO_STREAM_STOPPED;
     }
 #endif
     if (p->audio_dec != NULL) {
@@ -540,8 +653,8 @@ static void mp_audio_destroy_owner_(LnvMediaPlayer *p)
         p->audio_pcm_buf_bytes = 0u;
     }
     p->audio_bytes_per_frame = 0u;
-    p->audio_eos_marked = false;
     lnv_mutex_lock(&p->mtx);
+    p->audio_phase = MP_AUDIO_DONE;
     p->audio_reset_pending = false; /* the stream it was for is gone */
     lnv_mutex_unlock(&p->mtx);
 }
@@ -566,13 +679,10 @@ static void mp_audio_apply_rate_and_mute_owner_(LnvMediaPlayer *p)
             (void)lnv_audio_stream_pause(p->audio_output, p->audio_stream);
         }
         if (!prev_muted_for_rate) {
-            int64_t now_ns = lnv_time_now_ns();
-            int64_t cns = 0;
-            LnvMediaClockSource src;
+            int64_t cns;
             lnv_mutex_lock(&p->mtx);
-            mp_eval_clock_locked_(p, now_ns, &cns, &src);
-            p->anchor_content_ns = cns;
-            p->anchor_host_ns = now_ns;
+            cns = mp_clock_locked_(p, 0).content_ns;
+            mp_set_anchor_locked_(p, cns);
             mp_emit_simple_locked_(p, LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE, cns, LNV_OK, true,
                                    LNV_MEDIA_HW_FALLBACK_NONE,
                                    p->audio_output_bitperfect ? "bitperfect output" : "rate outside [0.5, 2.0]");
@@ -605,13 +715,10 @@ static void mp_audio_apply_rate_and_mute_owner_(LnvMediaPlayer *p)
     (void)lnv_audio_stream_set_gain(p->audio_output, p->audio_stream, p->volume);
     (void)lnv_audio_stream_set_muted(p->audio_output, p->audio_stream, p->user_muted);
     if (prev_muted_for_rate) {
-        int64_t now_ns = lnv_time_now_ns();
-        int64_t cns = 0;
-        LnvMediaClockSource src;
+        int64_t cns;
         lnv_mutex_lock(&p->mtx);
-        mp_eval_clock_locked_(p, now_ns, &cns, &src);
-        p->anchor_content_ns = cns;
-        p->anchor_host_ns = now_ns;
+        cns = mp_clock_locked_(p, 0).content_ns;
+        mp_set_anchor_locked_(p, cns);
         mp_emit_simple_locked_(p, LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE, cns, LNV_OK, false,
                                LNV_MEDIA_HW_FALLBACK_NONE, "audio restored");
         lnv_mutex_unlock(&p->mtx);
@@ -664,8 +771,14 @@ static LnvResult mp_audio_open_owner_(LnvMediaPlayer *p)
     r = lnv_audio_stream_create(p->audio_output, &sd, &p->audio_stream);
     if (r != LNV_OK) { mp_audio_destroy_owner_(p); return r; }
 
-    p->audio_eof = false;
-    p->audio_eos_marked = false;
+    p->audio_frame_pos = 0u;
+    p->audio_fed = false;
+    lnv_mutex_lock(&p->mtx);
+    p->audio_phase = MP_AUDIO_FEEDING;
+    p->audio_end_ns = 0;
+    p->audio_tail_ns = 0;
+    p->audio_reset_ns = 0;
+    lnv_mutex_unlock(&p->mtx);
     mp_audio_apply_rate_and_mute_owner_(p);
     return LNV_OK;
 #else
@@ -674,40 +787,47 @@ static LnvResult mp_audio_open_owner_(LnvMediaPlayer *p)
 #endif
 }
 
-/* Perform an audio stream seek reset requested by the worker (owner-thread only). Called from the
- * owner-thread entry points the application drives every frame; BUSY (command ring full) is retried
- * on the next call. */
-static void mp_audio_service_reset_owner_(LnvMediaPlayer *p)
+/* Bring the audio stream in line with the player: carry out a seek reset the worker asked for, then make the
+ * stream run exactly while the player plays. This is the only place that starts or pauses the stream. Every
+ * owner-thread entry point ends here, so a command the full command ring refused is sent again by the next one. */
+static void mp_audio_service_owner_(LnvMediaPlayer *p)
 {
 #if defined(LNV_HAS_AUDIO)
-    bool pending;
+    bool reset;
     int64_t reset_ns;
     uint32_t seq;
+    LnvAudioStreamState want;
     LnvResult r;
 
+    if (p->audio_output == NULL || p->audio_stream.id == 0u) return;
     lnv_mutex_lock(&p->mtx);
-    pending = p->audio_reset_pending;
+    reset = p->audio_reset_pending;
     reset_ns = p->audio_reset_ns;
     seq = p->audio_reset_seq;
     lnv_mutex_unlock(&p->mtx);
-    if (!pending) return;
 
-    r = (p->audio_output != NULL && p->audio_stream.id != 0u)
-            ? lnv_audio_stream_seek_reset(p->audio_output, p->audio_stream, reset_ns)
-            : LNV_OK;
-    if (r == LNV_ERR_BUSY) return;
+    if (reset) {
+        r = lnv_audio_stream_seek_reset(p->audio_output, p->audio_stream, reset_ns);
+        if (r == LNV_ERR_BUSY) return;
+        /* A reset sets a stream that had ended playing again, whatever it was told before. */
+        p->audio_stream_cmd = LNV_AUDIO_STREAM_STOPPED;
+        lnv_mutex_lock(&p->mtx);
+        if (p->audio_reset_seq == seq) {
+            p->audio_reset_pending = false; /* a newer request keeps it pending */
+        }
+        if (r != LNV_OK) mp_fail_locked_(p, r, "audio seek reset failed");
+        lnv_cond_broadcast(&p->cv_worker);
+        lnv_mutex_unlock(&p->mtx);
+    }
 
     lnv_mutex_lock(&p->mtx);
-    if (p->audio_reset_seq == seq) {
-        p->audio_reset_pending = false; /* a newer request keeps it pending */
-    }
-    if (r != LNV_OK) {
-        mp_set_state_locked_(p, LNV_MEDIA_PLAYER_ERROR, p->anchor_content_ns);
-        mp_emit_simple_locked_(p, LNV_MEDIA_EVENT_ERROR, p->anchor_content_ns, r, false,
-                               LNV_MEDIA_HW_FALLBACK_NONE, "audio seek reset failed");
-    }
-    lnv_cond_broadcast(&p->cv_worker);
+    want = (p->state == LNV_MEDIA_PLAYER_PLAYING && mp_audio_is_master_locked_(p)) ? LNV_AUDIO_STREAM_PLAYING
+                                                                                  : LNV_AUDIO_STREAM_PAUSED;
     lnv_mutex_unlock(&p->mtx);
+    if (want == p->audio_stream_cmd) return;
+    r = want == LNV_AUDIO_STREAM_PLAYING ? lnv_audio_stream_play(p->audio_output, p->audio_stream)
+                                         : lnv_audio_stream_pause(p->audio_output, p->audio_stream);
+    if (r == LNV_OK) p->audio_stream_cmd = want;
 #else
     (void)p;
 #endif
@@ -715,17 +835,32 @@ static void mp_audio_service_reset_owner_(LnvMediaPlayer *p)
 
 /* ---- Worker Step (runs on [media-worker] OR synchronously inside step_manual) --------------- */
 
-static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvMediaSeekMode mode, bool is_loop)
+#if defined(LNV_HAS_AUDIO)
+static uint64_t mp_audio_ns_to_frame_(const LnvMediaPlayer *p, int64_t ns)
 {
-    int64_t landed_ns = target_ns < 0 ? 0 : target_ns;
+    return (uint64_t)(((double)ns * (double)p->audio_spec.sample_rate) / 1e9 + 0.5);
+}
+
+static int64_t mp_audio_frame_to_ns_(const LnvMediaPlayer *p, uint64_t frame)
+{
+    uint64_t ns = 0u;
+    if (!lnv_media_mul_div_u64_(frame, 1000000000ULL, p->audio_spec.sample_rate, &ns)) return INT64_MAX;
+    return ns > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)ns;
+}
+#endif
+
+static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvMediaSeekMode mode, bool announce)
+{
+    int64_t landed_ns = target_ns;
     LnvMediaSeekMode dec_mode = (mode == LNV_MEDIA_SEEK_SCRUB) ? LNV_MEDIA_SEEK_FAST : mode;
     LnvMediaVideoFrame *first_frame = NULL;
     bool video_timed_out = false;
+    bool sound_left = false;
     LnvResult r = LNV_OK;
-    bool reset_audio = false;
 
     if (p->video_dec != NULL) {
-        r = lnv_media_video_decoder_seek_worker_(p->video_dec, landed_ns, dec_mode, &landed_ns);
+        int64_t frame_ns = target_ns;
+        r = lnv_media_video_decoder_seek_worker_(p->video_dec, target_ns, dec_mode, &frame_ns);
         if (r != LNV_OK) return r;
         r = lnv_media_video_decoder_read_frame_worker_(p->video_dec, &first_frame);
         if (r == LNV_ERR_TIMEOUT) {
@@ -734,61 +869,58 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
             r = LNV_OK;
         }
         if (r != LNV_OK) return r;
-        if (first_frame != NULL) {
-            landed_ns = first_frame->info.pts_ns;
-        }
+        if (first_frame != NULL) frame_ns = first_frame->info.pts_ns;
+        /* An exact seek past the last frame gets that frame: it stays on screen, but time and sound are at the
+         * target. */
+        if (dec_mode == LNV_MEDIA_SEEK_FAST || frame_ns > target_ns) landed_ns = frame_ns;
     }
 
 #if defined(LNV_HAS_AUDIO)
-    if (p->audio_dec != NULL && p->audio_output != NULL && p->audio_stream.id != 0u) {
-        uint64_t aframe = (uint64_t)(((double)landed_ns * (double)p->audio_spec.sample_rate) / 1e9 + 0.5);
-        r = lnv_media_audio_decoder_seek(p->audio_dec, aframe, LNV_MEDIA_SEEK_EXACT, NULL);
-        if (r != LNV_OK) {
-            if (first_frame != NULL) lnv_media_video_frame_release(first_frame);
-            return r;
-        }
-        reset_audio = true;
-        /* Synchronous step on the owner thread (step_manual): reset now; otherwise (or if the
-         * command ring is full) the owner performs it in mp_audio_service_reset_owner_. */
-        if (mp_is_owner_(p)) {
-            r = lnv_audio_stream_seek_reset(p->audio_output, p->audio_stream, landed_ns);
-            if (r == LNV_OK) {
-                reset_audio = false;
-            } else if (r != LNV_ERR_BUSY) {
+    if (p->audio_dec != NULL) {
+        int64_t track_ns = p->source->track.duration_ns;
+        /* At its end the track has nothing to deliver, and not every decoder can be placed there. */
+        sound_left = track_ns <= 0 || landed_ns < track_ns;
+        if (sound_left) {
+            uint64_t frame = mp_audio_ns_to_frame_(p, landed_ns);
+            r = lnv_media_audio_decoder_seek(p->audio_dec, frame, LNV_MEDIA_SEEK_EXACT, &frame);
+            if (r != LNV_OK) {
                 if (first_frame != NULL) lnv_media_video_frame_release(first_frame);
                 return r;
             }
+            p->audio_frame_pos = frame;
         }
+        p->audio_fed = false;
     }
 #endif
 
     lnv_mutex_lock(&p->mtx);
-    if (reset_audio) {
+    if (p->audio_dec != NULL) {
+        p->audio_phase = sound_left ? MP_AUDIO_FEEDING : MP_AUDIO_DONE;
+        p->audio_tail_ns = 0;
         p->audio_reset_pending = true;
         p->audio_reset_ns = landed_ns;
         p->audio_reset_seq++;
     }
     mp_video_q_clear_locked_(p);
-    p->video_eof = (!video_timed_out && first_frame == NULL && p->video_dec != NULL);
-    p->audio_eof = (p->audio_dec == NULL);
-    p->audio_eos_marked = false;
+    p->video_eof = (p->video_dec == NULL || (!video_timed_out && first_frame == NULL));
+    p->video_end_ns = 0;
     p->late_streak = 0u;
     if (first_frame != NULL) {
         (void)mp_video_q_push_locked_(p, first_frame);
     }
-    p->anchor_content_ns = landed_ns;
-    p->anchor_host_ns = lnv_time_now_ns();
+    if (!p->seek_pending) mp_set_anchor_locked_(p, landed_ns); /* a newer request has set its own target */
     p->generation++;
     if (!p->first_frame_emitted && first_frame != NULL) {
         p->first_frame_emitted = true;
         mp_emit_simple_locked_(p, LNV_MEDIA_EVENT_FIRST_FRAME_READY, landed_ns, LNV_OK, false,
                                LNV_MEDIA_HW_FALLBACK_NONE, NULL);
     }
-    if (!is_loop) {
+    if (announce) {
         mp_emit_simple_locked_(p, LNV_MEDIA_EVENT_SEEK_COMPLETED, landed_ns, LNV_OK, false,
                                LNV_MEDIA_HW_FALLBACK_NONE, NULL);
     }
     lnv_mutex_unlock(&p->mtx);
+    if (mp_is_owner_(p)) mp_audio_service_owner_(p); /* no need to wait for the owner's next call */
     return LNV_OK;
 }
 
@@ -796,37 +928,36 @@ static LnvResult mp_worker_pump_audio_(LnvMediaPlayer *p, uint32_t max_audio_fra
 {
 #if defined(LNV_HAS_AUDIO)
     uint32_t remaining = max_audio_frames;
-    bool reset_pending;
-    bool audio_eof;
+    bool feeding;
     if (p->audio_dec == NULL || p->audio_output == NULL || p->audio_stream.id == 0u) {
         return LNV_OK;
     }
     lnv_mutex_lock(&p->mtx);
-    audio_eof = p->audio_eof;
-    reset_pending = p->audio_reset_pending;
+    /* A pending reset would discard what is written before it. */
+    feeding = p->audio_phase == MP_AUDIO_FEEDING && !p->audio_reset_pending;
     lnv_mutex_unlock(&p->mtx);
-    if (audio_eof || reset_pending) return LNV_OK; /* post-seek audio would be discarded by the pending reset */
-    while (remaining > 0u) {
-        uint32_t avail = lnv_audio_stream_writable_frames(p->audio_output, p->audio_stream);
-        uint32_t req;
+    while (feeding && remaining > 0u) {
+        uint32_t req = lnv_audio_stream_writable_frames(p->audio_output, p->audio_stream);
         uint32_t got = 0u;
         LnvResult r;
-        if (avail == 0u) break;
-        req = avail < remaining ? avail : remaining;
+        if (req == 0u) break;
+        if (req > remaining) req = remaining;
         if (req > LNV_MP_AUDIO_CHUNK_FRAMES) req = LNV_MP_AUDIO_CHUNK_FRAMES;
         r = lnv_media_audio_decoder_read_frames(p->audio_dec, p->audio_pcm_buf, req, &got);
         if (r != LNV_OK) return r;
         if (got == 0u) {
-            if (!p->audio_eos_marked) {
-                (void)lnv_audio_stream_mark_eos(p->audio_output, p->audio_stream);
-                p->audio_eos_marked = true;
-            }
+            (void)lnv_audio_stream_mark_eos(p->audio_output, p->audio_stream);
             lnv_mutex_lock(&p->mtx);
-            p->audio_eof = true;
+            p->audio_end_ns = mp_audio_frame_to_ns_(p, p->audio_frame_pos);
+            if (p->audio_phase == MP_AUDIO_FEEDING) { /* a stream that got nothing has nothing to play out */
+                p->audio_phase = p->audio_fed ? MP_AUDIO_DRAINING : MP_AUDIO_DONE;
+            }
             lnv_mutex_unlock(&p->mtx);
             break;
         }
         (void)lnv_audio_stream_write_pcm(p->audio_output, p->audio_stream, p->audio_pcm_buf, got, NULL);
+        p->audio_frame_pos += got;
+        p->audio_fed = true;
         remaining -= got;
     }
     return LNV_OK;
@@ -836,10 +967,19 @@ static LnvResult mp_worker_pump_audio_(LnvMediaPlayer *p, uint32_t max_audio_fra
 #endif
 }
 
+static bool mp_video_wanted_locked_(const LnvMediaPlayer *p)
+{
+    return p->video_dec != NULL && !p->video_eof && p->video_q_count < p->video_q_cap &&
+           p->state != LNV_MEDIA_PLAYER_IDLE && p->state != LNV_MEDIA_PLAYER_DEVICE_LOST &&
+           p->state != LNV_MEDIA_PLAYER_ERROR && p->state != LNV_MEDIA_PLAYER_ENDED;
+}
+
 static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_frames,
                                       uint32_t max_audio_frames, bool *out_did_work)
 {
     bool do_seek = false;
+    bool idle;
+    bool announce = false;
     int64_t seek_target = 0;
     LnvMediaSeekMode seek_mode = LNV_MEDIA_SEEK_EXACT;
     uint32_t v_decoded = 0u;
@@ -851,28 +991,31 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
 
     /* 1. Check pending async seek (with SCRUB throttling). */
     lnv_mutex_lock(&p->mtx);
-    if (p->seek_pending) {
+    idle = p->state == LNV_MEDIA_PLAYER_IDLE || p->state == LNV_MEDIA_PLAYER_DEVICE_LOST ||
+           p->state == LNV_MEDIA_PLAYER_ERROR;
+    if (p->seek_pending && !idle) {
         if (p->seek_mode != LNV_MEDIA_SEEK_SCRUB ||
             (now_ns - p->scrub_last_exec_ns) >= p->scrub_throttle_ns) {
             do_seek = true;
             seek_target = p->seek_target_ns;
             seek_mode = p->seek_mode;
+            announce = p->seek_announce;
             p->seek_pending = false;
+            p->seek_announce = false;
             if (seek_mode == LNV_MEDIA_SEEK_SCRUB) {
                 p->scrub_last_exec_ns = now_ns;
             }
         }
     }
     lnv_mutex_unlock(&p->mtx);
+    if (idle) return LNV_OK;
 
     if (do_seek) {
         did_work = true;
-        r = mp_worker_exec_seek_(p, seek_target, seek_mode, false);
+        r = mp_worker_exec_seek_(p, seek_target, seek_mode, announce);
         if (r != LNV_OK) {
             lnv_mutex_lock(&p->mtx);
-            mp_set_state_locked_(p, LNV_MEDIA_PLAYER_ERROR, p->anchor_content_ns);
-            mp_emit_simple_locked_(p, LNV_MEDIA_EVENT_ERROR, p->anchor_content_ns, r, false,
-                                   LNV_MEDIA_HW_FALLBACK_NONE, "seek failed");
+            mp_fail_locked_(p, r, "seek failed");
             lnv_mutex_unlock(&p->mtx);
             return r;
         }
@@ -883,9 +1026,7 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
         r = mp_worker_pump_audio_(p, max_audio_frames);
         if (r != LNV_OK) {
             lnv_mutex_lock(&p->mtx);
-            mp_set_state_locked_(p, LNV_MEDIA_PLAYER_ERROR, p->anchor_content_ns);
-            mp_emit_simple_locked_(p, LNV_MEDIA_EVENT_ERROR, p->anchor_content_ns, r, false,
-                                   LNV_MEDIA_HW_FALLBACK_NONE, "audio decode failed");
+            mp_fail_locked_(p, r, "audio decode failed");
             lnv_mutex_unlock(&p->mtx);
             return r;
         }
@@ -893,24 +1034,15 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
 
     /* 3. Decode video frames into bounded video_q. */
     while (v_decoded < max_video_frames && p->video_dec != NULL) {
-        bool can_decode = false;
+        bool can_decode;
         bool want_kf_jump = false;
         int64_t kf_target_ns = 0;
 
         lnv_mutex_lock(&p->mtx);
-        if (p->seek_pending || p->worker_stop ||
-            p->state == LNV_MEDIA_PLAYER_IDLE ||
-            p->state == LNV_MEDIA_PLAYER_DEVICE_LOST ||
-            p->state == LNV_MEDIA_PLAYER_ERROR ||
-            p->state == LNV_MEDIA_PLAYER_ENDED) {
-            can_decode = false;
-        } else if (!p->video_eof && p->video_q_count < p->video_q_cap) {
-            can_decode = true;
-            if (p->keyframe_fallback && p->state == LNV_MEDIA_PLAYER_PLAYING && p->playback_rate > 2.0f) {
-                LnvMediaClockSource csrc;
-                mp_eval_clock_locked_(p, lnv_time_now_ns(), &kf_target_ns, &csrc);
-                want_kf_jump = true;
-            }
+        can_decode = !p->seek_pending && !p->worker_stop && mp_video_wanted_locked_(p);
+        if (can_decode && p->keyframe_fallback && p->state == LNV_MEDIA_PLAYER_PLAYING && p->playback_rate > 2.0f) {
+            kf_target_ns = mp_clock_locked_(p, 0).content_ns;
+            want_kf_jump = true;
         }
         lnv_mutex_unlock(&p->mtx);
 
@@ -929,11 +1061,7 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
             }
             if (r != LNV_OK) {
                 lnv_mutex_lock(&p->mtx);
-                if (r != LNV_ERR_DEVICE_LOST) {
-                    mp_set_state_locked_(p, LNV_MEDIA_PLAYER_ERROR, p->anchor_content_ns);
-                    mp_emit_simple_locked_(p, LNV_MEDIA_EVENT_ERROR, p->anchor_content_ns, r, false,
-                                           LNV_MEDIA_HW_FALLBACK_NONE, "video decode failed");
-                }
+                if (r != LNV_ERR_DEVICE_LOST) mp_fail_locked_(p, r, "video decode failed");
                 lnv_mutex_unlock(&p->mtx);
                 return r;
             }
@@ -941,18 +1069,10 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
             v_decoded++;
 
             if (f == NULL) {
-                bool should_loop = false;
+                /* Frames may still wait in the queue: mp_check_end_locked_ decides when the clip is over. */
                 lnv_mutex_lock(&p->mtx);
                 p->video_eof = true;
-                if ((p->flags & LNV_MEDIA_PLAYER_LOOP) != 0u && p->state == LNV_MEDIA_PLAYER_PLAYING) {
-                    should_loop = true;
-                }
                 lnv_mutex_unlock(&p->mtx);
-
-                if (should_loop) {
-                    r = mp_worker_exec_seek_(p, 0, LNV_MEDIA_SEEK_FAST, true);
-                    if (r != LNV_OK) return r;
-                }
                 break;
             }
 
@@ -983,18 +1103,18 @@ static void mp_worker_thread_fn_(void *user)
         bool stop = false;
         bool did_work = false;
         int64_t wait_ns = 10000000LL; /* 10 ms */
+        LnvResult r;
 
         lnv_mutex_lock(&p->mtx);
         stop = p->worker_stop;
         lnv_mutex_unlock(&p->mtx);
         if (stop) break;
 
-        (void)mp_worker_step_once_(p, 1u, LNV_MP_AUDIO_CHUNK_FRAMES, &did_work);
+        r = mp_worker_step_once_(p, 1u, LNV_MP_AUDIO_CHUNK_FRAMES, &did_work);
         if (!did_work) {
             lnv_mutex_lock(&p->mtx);
             /* Re-check queue room under lock so a broadcast from acquire_frame cannot be lost. */
-            if (!p->worker_stop && !p->seek_pending &&
-                !(p->video_dec != NULL && !p->video_eof && p->video_q_count < p->video_q_cap)) {
+            if (!p->worker_stop && !p->seek_pending && (r != LNV_OK || !mp_video_wanted_locked_(p))) {
                 (void)lnv_cond_wait_timeout(&p->cv_worker, &p->mtx, wait_ns);
             }
             lnv_mutex_unlock(&p->mtx);
@@ -1199,13 +1319,7 @@ LnvResult lnv_media_player_open(LnvMediaPlayer *player, LnvMediaSource *source)
         player->duration_ns = source->track.duration_ns;
     }
 
-    player->anchor_content_ns = 0;
-    player->anchor_host_ns = lnv_time_now_ns();
-    player->first_frame_emitted = false;
     player->video_eof = (player->video_track_index == UINT32_MAX);
-    player->audio_eof = (player->audio_track_index == UINT32_MAX);
-    player->keyframe_fallback = false;
-    player->late_streak = 0u;
     player->last_av_sync_error_ns = 0;
 
     r = mp_open_video_decoder_owner_(player);
@@ -1246,9 +1360,10 @@ void lnv_media_player_close(LnvMediaPlayer *player)
     lnv_mutex_lock(&player->mtx);
     mp_video_q_clear_locked_(player);
     player->seek_pending = false;
+    player->seek_announce = false;
     player->first_frame_emitted = false;
     player->video_eof = false;
-    player->audio_eof = false;
+    player->video_end_ns = 0;
     player->keyframe_fallback = false;
     player->late_streak = 0u;
     player->anchor_content_ns = 0;
@@ -1339,7 +1454,6 @@ LnvResult lnv_media_player_select_audio_track(LnvMediaPlayer *player, uint32_t t
     if (r != LNV_OK) {
         bool has_video;
         lnv_mutex_lock(&player->mtx);
-        player->audio_eof = (player->audio_dec == NULL);
         player->generation++;
         has_video = (player->video_dec != NULL);
         if (!has_video) {
@@ -1355,7 +1469,6 @@ LnvResult lnv_media_player_select_audio_track(LnvMediaPlayer *player, uint32_t t
     }
 
     lnv_mutex_lock(&player->mtx);
-    player->audio_eof = (player->audio_dec == NULL);
     player->generation++;
     lnv_mutex_unlock(&player->mtx);
 
@@ -1377,71 +1490,47 @@ LnvResult lnv_media_player_set_subtitle_track(LnvMediaPlayer *player,
 
 LnvResult lnv_media_player_play(LnvMediaPlayer *player)
 {
-    int64_t now_ns;
-    bool muted_for_rate;
     if (player == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!mp_is_owner_(player)) return LNV_ERR_WRONG_THREAD;
     if (player->source == NULL) return LNV_ERR_PRECONDITION;
 
-    now_ns = lnv_time_now_ns();
     lnv_mutex_lock(&player->mtx);
     if (player->state == LNV_MEDIA_PLAYER_IDLE ||
         player->state == LNV_MEDIA_PLAYER_DEVICE_LOST || player->state == LNV_MEDIA_PLAYER_ERROR) {
         lnv_mutex_unlock(&player->mtx);
         return LNV_ERR_PRECONDITION;
     }
-    if (player->state == LNV_MEDIA_PLAYER_ENDED) {
-        player->seek_pending = true;
-        player->seek_target_ns = 0;
-        player->seek_mode = LNV_MEDIA_SEEK_FAST;
-        player->anchor_content_ns = 0;
-        player->video_eof = false;
-        player->audio_eof = (player->audio_dec == NULL);
+    if (player->state != LNV_MEDIA_PLAYER_PLAYING) {
+        if (player->state == LNV_MEDIA_PLAYER_ENDED) {
+            mp_post_seek_locked_(player, 0, LNV_MEDIA_SEEK_FAST, false);
+        } else {
+            mp_set_anchor_locked_(player, player->anchor_content_ns);
+        }
+        mp_set_state_locked_(player, LNV_MEDIA_PLAYER_PLAYING, player->anchor_content_ns);
+        lnv_cond_broadcast(&player->cv_worker);
     }
-    player->anchor_host_ns = now_ns;
-    muted_for_rate = player->audio_muted_for_rate;
-    mp_set_state_locked_(player, LNV_MEDIA_PLAYER_PLAYING, player->anchor_content_ns);
-    lnv_cond_broadcast(&player->cv_worker);
     lnv_mutex_unlock(&player->mtx);
-
-#if defined(LNV_HAS_AUDIO)
-    if (player->audio_output != NULL && player->audio_stream.id != 0u && !muted_for_rate) {
-        (void)lnv_audio_stream_play(player->audio_output, player->audio_stream);
-    }
-#else
-    (void)muted_for_rate;
-#endif
+    mp_audio_service_owner_(player);
     return LNV_OK;
 }
 
 LnvResult lnv_media_player_pause(LnvMediaPlayer *player)
 {
-    int64_t now_ns;
-    int64_t cns = 0;
-    LnvMediaClockSource src;
     if (player == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!mp_is_owner_(player)) return LNV_ERR_WRONG_THREAD;
     if (player->source == NULL) return LNV_ERR_PRECONDITION;
 
-    now_ns = lnv_time_now_ns();
     lnv_mutex_lock(&player->mtx);
     if (player->state == LNV_MEDIA_PLAYER_IDLE) {
         lnv_mutex_unlock(&player->mtx);
         return LNV_ERR_PRECONDITION;
     }
-    mp_eval_clock_locked_(player, now_ns, &cns, &src);
-    player->anchor_content_ns = cns;
-    player->anchor_host_ns = now_ns;
-    if (player->state == LNV_MEDIA_PLAYER_PLAYING || player->state == LNV_MEDIA_PLAYER_BUFFERING) {
-        mp_set_state_locked_(player, LNV_MEDIA_PLAYER_PAUSED, cns);
+    if (player->state == LNV_MEDIA_PLAYER_PLAYING) {
+        mp_set_anchor_locked_(player, mp_clock_locked_(player, 0).content_ns);
+        mp_set_state_locked_(player, LNV_MEDIA_PLAYER_PAUSED, player->anchor_content_ns);
     }
     lnv_mutex_unlock(&player->mtx);
-
-#if defined(LNV_HAS_AUDIO)
-    if (player->audio_output != NULL && player->audio_stream.id != 0u) {
-        (void)lnv_audio_stream_pause(player->audio_output, player->audio_stream);
-    }
-#endif
+    mp_audio_service_owner_(player);
     return LNV_OK;
 }
 
@@ -1452,26 +1541,14 @@ LnvResult lnv_media_player_stop(LnvMediaPlayer *player)
     if (player->source == NULL) return LNV_ERR_PRECONDITION;
 
     lnv_mutex_lock(&player->mtx);
-    if (player->state == LNV_MEDIA_PLAYER_IDLE) {
+    if (player->state == LNV_MEDIA_PLAYER_IDLE || player->state == LNV_MEDIA_PLAYER_DEVICE_LOST) {
         lnv_mutex_unlock(&player->mtx);
         return LNV_ERR_PRECONDITION;
     }
-    player->anchor_content_ns = 0;
-    player->anchor_host_ns = lnv_time_now_ns();
-    player->seek_pending = true;
-    player->seek_target_ns = 0;
-    player->seek_mode = LNV_MEDIA_SEEK_FAST;
-    player->video_eof = false;
-    player->audio_eof = (player->audio_dec == NULL);
+    mp_post_seek_locked_(player, 0, LNV_MEDIA_SEEK_FAST, false);
     mp_set_state_locked_(player, LNV_MEDIA_PLAYER_READY, 0);
-    lnv_cond_broadcast(&player->cv_worker);
     lnv_mutex_unlock(&player->mtx);
-
-#if defined(LNV_HAS_AUDIO)
-    if (player->audio_output != NULL && player->audio_stream.id != 0u) {
-        (void)lnv_audio_stream_stop(player->audio_output, player->audio_stream);
-    }
-#endif
+    mp_audio_service_owner_(player);
     return LNV_OK;
 }
 
@@ -1483,55 +1560,46 @@ LnvResult lnv_media_player_seek(LnvMediaPlayer *player, int64_t target_ns, LnvMe
         return LNV_ERR_INVALID_ARGUMENT;
     }
     if (player->source == NULL) return LNV_ERR_PRECONDITION;
-    if (!player->source->reader.is_seekable) {
-        return LNV_ERR_UNSUPPORTED;
-    }
-    if (target_ns < 0) target_ns = 0;
 
     lnv_mutex_lock(&player->mtx);
-    if (player->state == LNV_MEDIA_PLAYER_IDLE || player->state == LNV_MEDIA_PLAYER_DEVICE_LOST) {
+    if (player->state == LNV_MEDIA_PLAYER_IDLE || player->state == LNV_MEDIA_PLAYER_DEVICE_LOST ||
+        player->state == LNV_MEDIA_PLAYER_ERROR) {
         lnv_mutex_unlock(&player->mtx);
         return LNV_ERR_PRECONDITION;
     }
-    /* Coalesce pending seeks: EXACT/FAST always immediately override any pending SCRUB. */
-    player->seek_pending = true;
-    player->seek_target_ns = target_ns;
-    player->seek_mode = mode;
-    player->seek_posted_ns = lnv_time_now_ns();
-    player->anchor_content_ns = target_ns;
-    player->anchor_host_ns = player->seek_posted_ns;
+    if (!mp_seekable_(player)) {
+        lnv_mutex_unlock(&player->mtx);
+        return LNV_ERR_UNSUPPORTED;
+    }
+    if (target_ns < 0) target_ns = 0;
+    if (player->duration_ns > 0 && target_ns > player->duration_ns) target_ns = player->duration_ns;
+    mp_post_seek_locked_(player, target_ns, mode, true);
     if (player->state == LNV_MEDIA_PLAYER_ENDED) {
         mp_set_state_locked_(player, LNV_MEDIA_PLAYER_PAUSED, target_ns);
     }
-    lnv_cond_broadcast(&player->cv_worker);
     lnv_mutex_unlock(&player->mtx);
     return LNV_OK;
 }
 
 LnvResult lnv_media_player_set_rate(LnvMediaPlayer *player, float rate)
 {
-    int64_t now_ns;
-    int64_t cns = 0;
-    LnvMediaClockSource src;
     if (player == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!mp_is_owner_(player)) return LNV_ERR_WRONG_THREAD;
     if (!(rate >= 0.25f && rate <= 4.0f)) return LNV_ERR_INVALID_ARGUMENT;
 
-    now_ns = lnv_time_now_ns();
     lnv_mutex_lock(&player->mtx);
-    mp_eval_clock_locked_(player, now_ns, &cns, &src);
-    player->anchor_content_ns = cns;
-    player->anchor_host_ns = now_ns;
+    mp_set_anchor_locked_(player, mp_clock_locked_(player, 0).content_ns);
     player->playback_rate = rate;
     if (rate <= 2.0f && player->keyframe_fallback) {
         player->keyframe_fallback = false;
         player->late_streak = 0u;
-        mp_emit_simple_locked_(player, LNV_MEDIA_EVENT_KEYFRAME_FALLBACK, cns, LNV_OK, false,
-                               LNV_MEDIA_HW_FALLBACK_NONE, "rate <= 2.0x");
+        mp_emit_simple_locked_(player, LNV_MEDIA_EVENT_KEYFRAME_FALLBACK, player->anchor_content_ns, LNV_OK,
+                               false, LNV_MEDIA_HW_FALLBACK_NONE, "rate <= 2.0x");
     }
     lnv_mutex_unlock(&player->mtx);
 
     mp_audio_apply_rate_and_mute_owner_(player);
+    mp_audio_service_owner_(player);
     return LNV_OK;
 }
 
@@ -1572,24 +1640,24 @@ LnvResult lnv_media_player_set_muted(LnvMediaPlayer *player, bool muted)
 LnvResult lnv_media_player_position(const LnvMediaPlayer *player, LnvMediaPosition *out_pos)
 {
     LnvMediaPlayer *mp = (LnvMediaPlayer *)(uintptr_t)player;
-    int64_t now_ns;
-    int64_t cns = 0;
-    LnvMediaClockSource src = LNV_MEDIA_CLOCK_MONOTONIC;
+    MpClock_ now;
 
     if (player == NULL || out_pos == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!mp_is_owner_(player)) return LNV_ERR_WRONG_THREAD;
-    mp_audio_service_reset_owner_(mp);
+    mp_audio_service_owner_(mp);
 
-    now_ns = lnv_time_now_ns();
     memset(out_pos, 0, sizeof(*out_pos));
     lnv_mutex_lock(&mp->mtx);
-    mp_eval_clock_locked_(player, now_ns, &cns, &src);
-    out_pos->content_ns = cns;
-    out_pos->host_time_ns = now_ns;
+    now = mp_update_locked_(mp);
+    out_pos->content_ns = now.content_ns;
+    if (player->duration_ns > 0 && out_pos->content_ns > player->duration_ns) {
+        out_pos->content_ns = player->duration_ns; /* a progress bar must not run past its end */
+    }
+    out_pos->host_time_ns = now.host_ns;
     out_pos->duration_ns = player->duration_ns;
     out_pos->generation = player->generation;
     out_pos->playback_rate = (player->state == LNV_MEDIA_PLAYER_PLAYING) ? player->playback_rate : 0.0f;
-    out_pos->clock_source = src;
+    out_pos->clock_source = now.source;
     out_pos->av_sync_error_ns = player->last_av_sync_error_ns;
     out_pos->state = player->state;
     lnv_mutex_unlock(&mp->mtx);
@@ -1606,9 +1674,10 @@ bool lnv_media_player_poll_event(LnvMediaPlayer *player, LnvMediaPlayerEvent *ou
     bool has = false;
     if (player == NULL || out_event == NULL) return false;
     if (!mp_is_owner_(player)) return false;
-    mp_audio_service_reset_owner_(player);
+    mp_audio_service_owner_(player);
 
     lnv_mutex_lock(&player->mtx);
+    (void)mp_update_locked_(player);
     if (player->ev_count > 0u) {
         *out_event = player->events[player->ev_head];
         player->ev_head = (player->ev_head + 1u) % LNV_MP_EVENT_CAP;
@@ -1622,24 +1691,20 @@ bool lnv_media_player_poll_event(LnvMediaPlayer *player, LnvMediaPlayerEvent *ou
 LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_present_ns,
                                          LnvMediaPresentedFrame *out_frame)
 {
-    int64_t eval_h_ns;
-    int64_t target_content_ns = 0;
-    LnvMediaClockSource csrc = LNV_MEDIA_CLOCK_MONOTONIC;
+    int64_t target_content_ns;
     LnvMediaVideoFrame *chosen = NULL;
     uint32_t cur_gen = 0u;
-    bool hit_ended = false;
 
     if (player == NULL || out_frame == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!mp_is_owner_(player)) return LNV_ERR_WRONG_THREAD;
     memset(out_frame, 0, sizeof(*out_frame));
-    mp_audio_service_reset_owner_(player);
+    mp_audio_service_owner_(player);
 
 #if defined(LNV_HAS_GPU)
     if (player->gpu != NULL && lnv_gpu_device_is_lost(player->gpu)) {
         return LNV_ERR_DEVICE_LOST;
     }
 #endif
-    eval_h_ns = (t_present_ns > 0) ? t_present_ns : lnv_time_now_ns();
 
     /* Select the newest frame in video_q whose pts_ns <= target_content_ns (or first frame if none presented yet). */
     lnv_mutex_lock(&player->mtx);
@@ -1647,7 +1712,7 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
         lnv_mutex_unlock(&player->mtx);
         return LNV_OK;
     }
-    mp_eval_clock_locked_(player, eval_h_ns, &target_content_ns, &csrc);
+    target_content_ns = mp_clock_locked_(player, t_present_ns).content_ns;
     cur_gen = player->generation;
 
     while (player->video_q_count > 0u) {
@@ -1695,22 +1760,10 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
                 player->late_streak = 0u;
             }
         }
-    } else if (player->state == LNV_MEDIA_PLAYER_PLAYING && player->video_eof &&
-               player->video_q_count == 0u &&
-               (player->audio_dec == NULL || player->audio_eof) &&
-               (player->flags & LNV_MEDIA_PLAYER_LOOP) == 0u) {
-        if (player->duration_ns <= 0 || target_content_ns >= player->duration_ns) {
-            hit_ended = true;
-            player->anchor_content_ns = player->duration_ns > 0 ? player->duration_ns : target_content_ns;
-            player->anchor_host_ns = eval_h_ns;
-            mp_set_state_locked_(player, LNV_MEDIA_PLAYER_ENDED, player->anchor_content_ns);
-            mp_emit_simple_locked_(player, LNV_MEDIA_EVENT_ENDED, player->anchor_content_ns, LNV_OK, false,
-                                   LNV_MEDIA_HW_FALLBACK_NONE, NULL);
-        }
     }
+    mp_check_end_locked_(player, target_content_ns);
     lnv_cond_broadcast(&player->cv_worker);
     lnv_mutex_unlock(&player->mtx);
-    (void)hit_ended;
 
     if (chosen == NULL) {
         /* Steady-state reuse across high-refresh display vblanks: zero upload/copy, zero allocation. */
@@ -1801,8 +1854,7 @@ LnvResult lnv_media_player_active_subtitles(const LnvMediaPlayer *player, int64_
                                             uint32_t *out_count)
 {
     LnvMediaPlayer *mp = (LnvMediaPlayer *)(uintptr_t)player;
-    int64_t cns = 0;
-    LnvMediaClockSource src = LNV_MEDIA_CLOCK_MONOTONIC;
+    int64_t cns;
     const LnvMediaSubtitleTrack *track;
 
     if (player == NULL || out_count == NULL) return LNV_ERR_INVALID_ARGUMENT;
@@ -1813,40 +1865,29 @@ LnvResult lnv_media_player_active_subtitles(const LnvMediaPlayer *player, int64_
     track = player->subtitle_track;
     if (track == NULL) return LNV_OK;
 
-    if (t_present_ns == 0) t_present_ns = lnv_time_now_ns();
     lnv_mutex_lock(&mp->mtx);
-    mp_eval_clock_locked_(player, t_present_ns, &cns, &src);
+    cns = mp_clock_locked_(mp, t_present_ns).content_ns;
     lnv_mutex_unlock(&mp->mtx);
     return lnv_media_subtitle_query(track, cns, out_cues, max_cues, out_count);
 }
 
 LnvResult lnv_media_player_on_device_lost(LnvMediaPlayer *player)
 {
-    int64_t now_ns;
-    int64_t cns = 0;
-    LnvMediaClockSource src;
+    int64_t cns;
 
     if (player == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!mp_is_owner_(player)) return LNV_ERR_WRONG_THREAD;
 
-    now_ns = lnv_time_now_ns();
     lnv_mutex_lock(&player->mtx);
-    mp_eval_clock_locked_(player, now_ns, &cns, &src);
+    cns = mp_clock_locked_(player, 0).content_ns;
     player->resume_pts_ns = cns;
     player->resume_was_playing = (player->state == LNV_MEDIA_PLAYER_PLAYING ||
                                   player->state == LNV_MEDIA_PLAYER_BUFFERING);
-    player->anchor_content_ns = cns;
-    player->anchor_host_ns = now_ns;
+    mp_set_anchor_locked_(player, cns);
     lnv_mutex_unlock(&player->mtx);
 
     /* Synchronously halt worker thread before touching any GPU / DXVA object (RFC-0019 §5.3.3). */
     mp_worker_stop_and_join_(player);
-
-#if defined(LNV_HAS_AUDIO)
-    if (player->audio_output != NULL && player->audio_stream.id != 0u) {
-        (void)lnv_audio_stream_pause(player->audio_output, player->audio_stream);
-    }
-#endif
 
     /* Destroy all GPU presentation textures and GPU-bound video decoder before lnv_gpu_device_recover. */
     mp_pres_ring_destroy_all_(player);
@@ -1862,6 +1903,7 @@ LnvResult lnv_media_player_on_device_lost(LnvMediaPlayer *player)
     mp_emit_simple_locked_(player, LNV_MEDIA_EVENT_DEVICE_LOST_PAUSED, cns, LNV_OK, true,
                            LNV_MEDIA_HW_FALLBACK_NONE, "GPU device lost");
     lnv_mutex_unlock(&player->mtx);
+    mp_audio_service_owner_(player);
     return LNV_OK;
 }
 
@@ -1889,10 +1931,11 @@ LnvResult lnv_media_player_on_device_restored(LnvMediaPlayer *player)
     if (r != LNV_OK) return r;
 
     /* Seek exact to resume_pts_ns and restore playback state (RFC-0019 §5.3.3). */
-    r = mp_worker_exec_seek_(player, player->resume_pts_ns, LNV_MEDIA_SEEK_EXACT, true);
+    r = mp_worker_exec_seek_(player, player->resume_pts_ns, LNV_MEDIA_SEEK_EXACT, player->seek_announce);
     if (r != LNV_OK) return r;
 
     lnv_mutex_lock(&player->mtx);
+    player->seek_announce = false;
     if (player->resume_was_playing) {
         mp_set_state_locked_(player, LNV_MEDIA_PLAYER_PLAYING, player->anchor_content_ns);
     } else {
@@ -1902,13 +1945,7 @@ LnvResult lnv_media_player_on_device_restored(LnvMediaPlayer *player)
                            LNV_MEDIA_HW_FALLBACK_NONE, "GPU device restored");
     lnv_mutex_unlock(&player->mtx);
 
-#if defined(LNV_HAS_AUDIO)
-    if (player->resume_was_playing && player->audio_output != NULL &&
-        player->audio_stream.id != 0u && !player->audio_muted_for_rate) {
-        (void)lnv_audio_stream_play(player->audio_output, player->audio_stream);
-    }
-#endif
-
+    mp_audio_service_owner_(player);
     return mp_worker_start_(player);
 }
 
@@ -1960,6 +1997,6 @@ LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t max_vide
     if (st == LNV_MEDIA_PLAYER_IDLE || st == LNV_MEDIA_PLAYER_DEVICE_LOST) {
         return LNV_ERR_PRECONDITION;
     }
-    mp_audio_service_reset_owner_(player); /* retries a reset that found the command ring full */
+    mp_audio_service_owner_(player);
     return mp_worker_step_once_(player, max_video_frames, max_audio_frames, NULL);
 }
