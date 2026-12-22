@@ -2719,6 +2719,219 @@ static void test_media_chained_opus_plays_every_link(void)
 
 #endif /* LNV_TEST_MEDIA_OGG && LNV_TEST_MEDIA_OPUS */
 
+#if defined(LNV_HAS_AUDIO)
+
+#define OA_TRACKS       4u
+#define OA_TRACK_FRAMES 9600u /* 200 ms */
+
+/* Bit-exact offline output with tracks whose every sample says which track and frame it is. */
+typedef struct OaFeederRig_ {
+    LnvContext           *ctx;
+    LnvAudioEngine       *eng;
+    LnvAudioOutput       *out;
+    LnvAudioStream        st;
+    LnvMediaAudioFeeder  *feeder;
+    uint8_t              *wav[OA_TRACKS];
+    GatedReader_          gr[OA_TRACKS];
+    LnvMediaSource       *src[OA_TRACKS];
+    LnvMediaAudioDecoder *dec[OA_TRACKS];
+} OaFeederRig_;
+
+static int16_t oa_sample_(uint32_t track, uint32_t frame) { return (int16_t)((track + 1u) * 10000u - frame); }
+
+static void oa_rig_open_(OaFeederRig_ *r, LnvMediaFeederFlags flags)
+{
+    LnvAudioEngineDesc aed = lnv_audio_engine_desc_default();
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+    LnvMediaAudioFeederDesc fd = lnv_media_audio_feeder_desc_default();
+    uint32_t t, i;
+
+    memset(r, 0, sizeof(*r));
+    r->ctx = tmed_ctx_create_();
+    aed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(r->ctx, &aed, &r->eng), LNV_OK);
+    od.mode = LNV_AUDIO_MODE_BITPERFECT;
+    od.spec.format = LNV_AUDIO_FMT_S16;
+    od.spec.sample_rate = 48000u;
+    od.spec.channels = 1u;
+    od.spec.valid_bits = 16u;
+    od.desired_period_frames = 480u;
+    LNV_CHECK_EQ_INT(lnv_audio_output_open(r->eng, &od, &r->out), LNV_OK);
+    sd.source_spec = od.spec;
+    sd.ring_capacity_frames = 65536u; /* a seek leaves the old frames in the ring until the next render */
+    LNV_CHECK_EQ_INT(lnv_audio_stream_create(r->out, &sd, &r->st), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(r->out, r->st), LNV_OK);
+
+    for (t = 0u; t < OA_TRACKS; t++) {
+        int16_t pcm[OA_TRACK_FRAMES];
+        size_t sz = 0u;
+        LnvMediaReader mr;
+        for (i = 0u; i < OA_TRACK_FRAMES; i++) pcm[i] = oa_sample_(t, i);
+        r->wav[t] = tmed_make_wav_s16_(48000u, 1u, OA_TRACK_FRAMES, pcm, &sz);
+        r->gr[t].data = r->wav[t];
+        r->gr[t].size = sz;
+        r->gr[t].seekable = true;
+        memset(&mr, 0, sizeof(mr));
+        mr.size = (uint32_t)sizeof(mr);
+        mr.read = gr_read_;
+        mr.seek = gr_seek_;
+        mr.total_size = gr_size_;
+        mr.cancel = gr_cancel_;
+        mr.user = &r->gr[t];
+        LNV_CHECK_EQ_INT(lnv_media_source_open_reader(r->ctx, &mr, NULL, &r->src[t]), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_create(r->src[t], NULL, &r->dec[t]), LNV_OK);
+    }
+    fd.flags = flags;
+    fd.decode_chunk_frames = 1000u;
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_create(r->ctx, r->out, r->st, r->dec[0], &fd, &r->feeder), LNV_OK);
+}
+
+static void oa_rig_close_(OaFeederRig_ *r)
+{
+    uint32_t t;
+    lnv_media_audio_feeder_destroy(r->feeder);
+    lnv_audio_stream_destroy(r->out, r->st);
+    lnv_audio_output_close(r->out);
+    lnv_audio_engine_destroy(r->eng);
+    for (t = 0u; t < OA_TRACKS; t++) {
+        lnv_media_audio_decoder_destroy(r->dec[t]);
+        lnv_media_source_destroy(r->src[t]);
+        free(r->wav[t]);
+    }
+    lnv_context_destroy(r->ctx);
+}
+
+static LnvMediaAudioFeederStats oa_stats_(const OaFeederRig_ *r)
+{
+    LnvMediaAudioFeederStats fs;
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_stats(r->feeder, &fs), LNV_OK);
+    return fs;
+}
+
+static LnvAudioPosition oa_position_(const OaFeederRig_ *r)
+{
+    LnvAudioPosition pos;
+    LNV_CHECK_EQ_INT(lnv_audio_stream_position(r->out, r->st, &pos), LNV_OK);
+    return pos;
+}
+
+static uint32_t oa_pump_all_(OaFeederRig_ *r)
+{
+    uint32_t total = 0u, pushed = 0u;
+    do {
+        LNV_CHECK_EQ_INT(lnv_media_audio_feeder_pump(r->feeder, 4096u, &pushed), LNV_OK);
+        total += pushed;
+    } while (pushed > 0u);
+    return total;
+}
+
+/* Render `count` frames and expect exactly the frames of `track` from `first` on. */
+static void oa_expect_(OaFeederRig_ *r, uint32_t track, uint32_t first, uint32_t count)
+{
+    int16_t buf[OA_TRACK_FRAMES];
+    uint32_t i;
+    LNV_REQUIRE(count <= OA_TRACK_FRAMES);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r->out, buf, count), LNV_OK);
+    for (i = 0u; i < count; i++) {
+        if (buf[i] != oa_sample_(track, first + i)) {
+            printf("  track %u frame %u: heard %d\n", (unsigned)track, (unsigned)(first + i), (int)buf[i]);
+            LNV_CHECK(buf[i] == oa_sample_(track, first + i));
+            return;
+        }
+    }
+}
+
+/* Pump and render device periods until the stream has ended; returns the frames rendered. */
+static uint32_t oa_play_to_end_(OaFeederRig_ *r)
+{
+    uint32_t n = 0u;
+    int16_t sink[480];
+    while (n < 48000u && oa_position_(r).state != LNV_AUDIO_STREAM_ENDED) {
+        (void)oa_pump_all_(r);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r->out, sink, 480u), LNV_OK);
+        n += 480u;
+    }
+    return n;
+}
+
+/* The app often queues the next song in the last moments of the current one, when that is decoded to its end
+   but still playing from the ring. The next song must follow; when it is too late, the app must be told. */
+static void test_media_feeder_queue_next_near_end(void)
+{
+    OaFeederRig_ r;
+    float unused[16];
+    uint32_t got = 0u;
+
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), OA_TRACK_FRAMES);
+    oa_expect_(&r, 0u, 0u, 4800u);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 0u);
+    LNV_CHECK(!oa_stats_(&r).reached_eof);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[1]), LNV_OK); /* 100 ms left */
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), OA_TRACK_FRAMES);
+    oa_expect_(&r, 0u, 4800u, 4800u);
+    oa_expect_(&r, 1u, 0u, OA_TRACK_FRAMES - 4800u);
+    LNV_CHECK(oa_play_to_end_(&r) <= 4800u + 480u);
+    LNV_CHECK_EQ_U64(oa_position_(&r).underrun_count, 0u);
+    LNV_CHECK(oa_stats_(&r).reached_eof);
+
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[2]), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(oa_stats_(&r).queued_next_count, 0u);
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(r.dec[2], unused, 16u, &got), LNV_OK); /* still ours */
+    LNV_CHECK_EQ_INT(got, 16u);
+
+    /* Going back into the last track after the end plays it again, and a next track can follow it. */
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 9000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[3]), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 600u + OA_TRACK_FRAMES);
+    oa_expect_(&r, 1u, 9000u, 600u);
+    oa_expect_(&r, 3u, 0u, 4800u);
+    oa_rig_close_(&r);
+}
+
+/* The same with the feeder thread. It has long read to the end when the next track comes. */
+static void test_media_feeder_queue_next_near_end_threaded(void)
+{
+    OaFeederRig_ r;
+    uint32_t spin;
+
+    oa_rig_open_(&r, 0u);
+    for (spin = 0u; spin < 5000u && oa_stats_(&r).total_frames_pushed < OA_TRACK_FRAMES; spin++) lnv_sleep_ns(1000000);
+    oa_expect_(&r, 0u, 0u, 4800u);
+    lnv_sleep_ns(100000000); /* several rounds of the thread at the end of the track */
+    LNV_CHECK(!oa_stats_(&r).reached_eof);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[1]), LNV_OK);
+    for (spin = 0u; spin < 5000u && oa_stats_(&r).total_frames_pushed < 2u * OA_TRACK_FRAMES; spin++) lnv_sleep_ns(1000000);
+    oa_expect_(&r, 0u, 4800u, 4800u);
+    oa_expect_(&r, 1u, 0u, OA_TRACK_FRAMES);
+    for (spin = 0u; spin < 5000u && !oa_stats_(&r).reached_eof; spin++) lnv_sleep_ns(1000000);
+    LNV_CHECK(oa_stats_(&r).reached_eof);
+    oa_rig_close_(&r);
+}
+
+/* A decoder that fails ends the stream, here at a seek on the feeder thread: nothing can follow in it. */
+static void test_media_feeder_error_ends_stream(void)
+{
+    OaFeederRig_ r;
+    uint32_t pushed = 0u, i;
+    int16_t sink[480];
+
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_pump(r.feeder, 1000u, &pushed), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 5000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    r.gr[0].seekable = false;
+    for (i = 0u; i < 4u; i++) (void)lnv_media_audio_feeder_pump(r.feeder, 4096u, &pushed);
+    LNV_CHECK_EQ_INT(oa_stats_(&r).last_decode_error, LNV_ERR_IO);
+    LNV_CHECK(oa_stats_(&r).reached_eof && !oa_stats_(&r).seek_pending);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[1]), LNV_ERR_PRECONDITION);
+    for (i = 0u; i < 25u; i++) LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, sink, 480u), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_position_(&r).state, LNV_AUDIO_STREAM_ENDED);
+    oa_rig_close_(&r);
+}
+
+#endif /* LNV_HAS_AUDIO */
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
@@ -2743,6 +2956,9 @@ LNV_TEST_SUITE(media) = {
 #if defined(LNV_HAS_AUDIO)
     { "media.feeder.seek_gapless_and_cancel", test_media_feeder_all },
     { "media.feeder.qa_eos_seek_race", test_media_feeder_qa_eos_seek_race },
+    { "media.feeder.queue_next_near_end", test_media_feeder_queue_next_near_end },
+    { "media.feeder.queue_next_near_end_threaded", test_media_feeder_queue_next_near_end_threaded },
+    { "media.feeder.error_ends_stream", test_media_feeder_error_ends_stream },
 #endif
 };
 LNV_TEST_SUITE_COUNT(media);

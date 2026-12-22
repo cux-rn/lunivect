@@ -420,7 +420,7 @@ typedef struct LnvMediaAudioFeederStats {
     uint32_t  queued_next_count;   /* 0 or 1 */
     uint32_t  finished_count;      /* number of handed-off old decoders waiting for take_finished */
     bool      seek_pending;        /* true while async seek is still executing on feeder thread */
-    bool      reached_eof;         /* true after active track (and queued next) drained and mark_eos sent */
+    bool      reached_eof;         /* true once mark_eos is sent, just before the last frame is heard */
     LnvResult last_decode_error;   /* LNV_OK unless background decode/IO failed (triggers mark_eos after draining buffered PCM) */
 } LnvMediaAudioFeederStats;
 
@@ -432,9 +432,9 @@ LNV_API void      lnv_media_audio_feeder_destroy(LnvMediaAudioFeeder *feeder);
 
 /**
  * Asynchronous, race-free seek (ZERO decoder IO on [owner-thread]):
- *   1. Sets atomic pause_push flag and waits for feeder thread to exit any in-flight non-blocking write_pcm (microseconds);
+ *   1. Takes the feeder mutex, which the feeder thread holds only around a non-blocking write_pcm / mark_eos (microseconds);
  *   2. Calls lnv_audio_stream_seek_reset(output, stream, target_ns) with exact target content timestamp;
- *   3. Posts pending seek request to feeder thread, clears pause_push, signals feeder condvar, and returns immediately;
+ *   3. Posts the seek request to the feeder thread, releases the mutex, signals the feeder condvar, and returns immediately;
  *   4. Feeder thread discards any buffered unwritten PCM, executes LNV_MEDIA_SEEK_EXACT on feeder thread, and resumes pushing.
  * Feeder supports ONLY LNV_MEDIA_SEEK_EXACT so the stream content anchor always equals the landed frame
  * (passing LNV_MEDIA_SEEK_FAST returns LNV_ERR_UNSUPPORTED). Writes target content timestamp to *out_target_ns (if non-NULL).
@@ -446,7 +446,8 @@ LNV_API LnvResult lnv_media_audio_feeder_seek(LnvMediaAudioFeeder *feeder, uint6
  * Queue a same-spec next decoder for sample-accurate gapless handoff (RFC-0012 §5.3).
  * Does NOT call mark_eos between tracks. Returns LNV_ERR_INVALID_ARGUMENT if next_decoder's LnvAudioSpec differs,
  * or LNV_ERR_BUSY if a next decoder is already queued. The exact handoff boundary is recorded at switch time and
- * returned via lnv_media_audio_feeder_take_finished().
+ * returned via lnv_media_audio_feeder_take_finished(). Returns LNV_ERR_PRECONDITION, without taking next_decoder,
+ * once the end of the stream is marked (too late in the last track, or after a decode error).
  */
 LNV_API LnvResult lnv_media_audio_feeder_queue_next(LnvMediaAudioFeeder *feeder, LnvMediaAudioDecoder *next_decoder);
 
@@ -472,6 +473,7 @@ LNV_API LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder
   - 每个非手动模式 `LnvMediaAudioFeeder` 拥有**一条独立轻线程**（不占用 `LnvJobExecutor`，避免阻塞图片/字形任务）；
   - 因 `RFC-0012` 严禁 `[audio-thread]` 调用任何条件变量/信号量，当 `LnvAudioStream` 环形缓冲满或高水位时，feeder 线程在私有条件变量上执行**定时等待（timed wait）**：等待时长按当前环内剩余已缓冲音频时长的一半计算，并钳位至 **`[2 ms, 20 ms]`**（例如环内剩 100 ms 时睡 20 ms，剩 12 ms 时睡 6 ms，剩 ≤ 4 ms 时睡 2 ms）；
   - **只有 `[owner-thread]`** 在 `feeder_seek`、`feeder_queue_next` 与 `feeder_destroy` 时主动 `signal` 该条件变量以实现毫秒级响应；`[audio-thread]` 永远不触碰任何同步原语。
+- **曲末标记规则（T5-OPUS-A）**：`mark_eos` 之后流不再接受数据，所以当前曲目解码完、又没有排队的下一首时，供流器**不立即** `mark_eos`，而是等环内剩余音频少于“20 ms（供流线程的最长等待）+ 两个设备周期”（且不超过环容量的一半）时才标记。在这之前 `queue_next` 仍按无缝路径接上下一首；标记之后（真正来不及）或发生解码错误之后，`queue_next` 返回 `LNV_ERR_PRECONDITION` 且不接管 `next_decoder`，由应用用新的 feeder 重新开始下一首。`feeder_seek` 会撤销该标记。手动泵模式下由发现剩余不足的那次 `feeder_pump` 调用标记，所以数据推完后仍要继续调用，直到 `reached_eof`。
 - **后台解码/IO 错误与 `feeder_destroy` 最坏延迟规则**：
   - **解码/IO 错误处理**：若供流线程在解码或 `reader->read` 时遇到不可恢复错误（非正常 EOF），供流线程立即记录错误码至 `last_decode_error`（仅记首个错误），**停止继续推送（不切往已排队的 `next_decoder`）**，并调用 `lnv_audio_stream_mark_eos` 让环内已缓冲 PCM 平滑播完而无爆音；应用通过 `feeder_stats` 观察 `last_decode_error != LNV_OK` 后决定跳曲或报错；
   - **`feeder_destroy` 最坏情况与取消钩子**：若供流线程正阻塞在一次极慢的自定义 `reader->read`（例如无响应的网络流）中，`lnv_media_audio_feeder_destroy` 必须等待该次 `read` 返回并 join 线程后才能返回。为此 `LnvMediaReader` 提供可选的线程安全、幂等 `cancel(user)` 回调：`feeder_destroy` 置停止标志并唤醒条件变量后，在 join 前于 `[owner-thread]` 调用活跃源与排队源的 `reader->cancel(user)` 以立即打断阻塞读；若应用未提供 `cancel`（`NULL`），则应自行在网络 reader 中设置有限读超时。
@@ -498,8 +500,8 @@ LNV_API LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder
 | `lnv_media_audio_decoder_seek` | `any-thread`（单实例非并发） | 定位解码器位置，写入 `*out_actual_frame` | `OK` / `INVALID_ARGUMENT` / `BUSY` / `UNSUPPORTED`（不可 seek） / `IO` / `INVALID_DATA` |
 | `lnv_media_audio_feeder_create` | `owner-thread`（`LNV_HAS_AUDIO`） | 调用方拥有 `*out_feeder`；独占借用 `decoder`；启动独立轻线程（除非 `MANUAL`） | `OK` / `INVALID_ARGUMENT`（含 spec 不匹配） / `WRONG_THREAD` / `STALE_HANDLE` / `BUSY` / `OUT_OF_MEMORY` |
 | `lnv_media_audio_feeder_destroy` | `owner-thread`（`LNV_HAS_AUDIO`） | 通知停止、调用可选 `reader->cancel` 并 join 供流线程后释放 `feeder`（接受 NULL） | `void` |
-| `lnv_media_audio_feeder_seek` | `owner-thread`（`LNV_HAS_AUDIO`） | 异步无 IO：暂停写环 → `seek_reset(target_ns)` → 投递精确 seek 至供流线程立即返回 | `OK` / `INVALID_ARGUMENT` / `WRONG_THREAD` / `UNSUPPORTED`（`FAST` 或不可 seek） |
-| `lnv_media_audio_feeder_queue_next` | `owner-thread`（`LNV_HAS_AUDIO`） | 借用 `next_decoder` 做同格式无缝续播（spec 不同返回 `INVALID_ARGUMENT`） | `OK` / `INVALID_ARGUMENT` / `WRONG_THREAD` / `BUSY` |
+| `lnv_media_audio_feeder_seek` | `owner-thread`（`LNV_HAS_AUDIO`） | 异步无 IO：持锁 → `seek_reset(target_ns)` → 投递精确 seek 至供流线程立即返回 | `OK` / `INVALID_ARGUMENT` / `WRONG_THREAD` / `UNSUPPORTED`（`FAST` 或不可 seek） |
+| `lnv_media_audio_feeder_queue_next` | `owner-thread`（`LNV_HAS_AUDIO`） | 借用 `next_decoder` 做同格式无缝续播（spec 不同返回 `INVALID_ARGUMENT`）；流尾已标记时返回 `PRECONDITION` 且不接管 | `OK` / `INVALID_ARGUMENT` / `WRONG_THREAD` / `BUSY` / `PRECONDITION` |
 | `lnv_media_audio_feeder_take_finished` | `owner-thread`（`LNV_HAS_AUDIO`） | 返回已切换完毕的旧解码器及实际切换点（stream content 帧/ns），由调用方销毁 | `OK` / `NOT_FOUND` / `INVALID_ARGUMENT` / `WRONG_THREAD` |
 | `lnv_media_audio_feeder_pump` | `owner-thread`（`LNV_HAS_AUDIO`） | 手动拉取并写入 `LnvAudioStream`（仅 `LNV_MEDIA_FEEDER_MANUAL`） | `OK` / `PRECONDITION` / `INVALID_ARGUMENT` / `WRONG_THREAD` / `IO` / `INVALID_DATA` |
 | `lnv_media_audio_feeder_stats` | `owner-thread`（`LNV_HAS_AUDIO`） | 写入调用方 `*out_stats`（原子快照，非阻塞） | `OK` / `INVALID_ARGUMENT` / `WRONG_THREAD` |
