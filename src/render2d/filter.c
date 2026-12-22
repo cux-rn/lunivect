@@ -401,12 +401,10 @@ static bool r2d_flt_keeps_opaque(const LnvR2dFilterChain_ *ch)
         case LNV_FILTER_GAUSSIAN_BLUR:
         case LNV_FILTER_MORPHOLOGY:
         case LNV_FILTER_NOISE:
+        case LNV_FILTER_COLOR_LUT:   /* what its alpha column holds is not known here; most tables only change colours */
             break;
         case LNV_FILTER_COLOR_MATRIX:
             if (a[0] != 0.0f || a[1] != 0.0f || a[2] != 0.0f || a[3] != 1.0f || a[4] != 0.0f) return false;
-            break;
-        case LNV_FILTER_COLOR_LUT:
-            if (s->mode == LNV_FILTER_LUT_CURVES) return false;   /* its alpha column is not known here */
             break;
         default:
             return false;

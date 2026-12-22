@@ -696,12 +696,13 @@ enclosing layer with an opacity below 1, a blend mode or filters: of such a laye
 content. A blur takes in what is really around the rectangle, and repeats the last pixels where the canvas
 ends; with a tile mode other than DECAL it repeats the edge of the rectangle instead and ignores what is
 outside. lnv_canvas_push_opacity applies, lnv_canvas_push_blend does not. Filters that make the backdrop
-translucent (shadow, outline, fade, a change of alpha) let the original show through.
+translucent (shadow, outline, fade, a colour matrix that changes alpha) let the original show through; a colour
+table never does.
 
 It replaces the original only in the layer it is drawn in. A plain layer is seen through, but what lies below
 that layer stays: where the canvas itself is translucent (a transparent window), its sharp original then shows
-through the glass. The same goes for glass under two clips that each need a mask (paths, rounded or turned
-rectangles); if one of them was pushed under a blend mode other than NORMAL, the glass sees nothing. Draw glass
+through the glass. The same can happen for glass under two clips that each need a mask (paths, rounded or
+turned rectangles); if one of them was pushed under a blend mode other than NORMAL, the glass sees nothing. Draw glass
 on a translucent canvas outside of layers and under at most one such clip.
 
 What was on the target before this canvas (LNV_GPU_LOAD_LOAD) is not part of the backdrop. To have glass over

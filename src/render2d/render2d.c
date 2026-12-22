@@ -1468,7 +1468,7 @@ static LnvResult r2d_reinit_dummies_after_recovery(LnvRender2D *r)
 typedef struct LnvR2dExec_ {
     LnvRender2D *r;
     LnvGpuCommandBuffer *cmd;
-    const LnvR2dDrawItem_ *items;
+    LnvR2dDrawItem_ *items;
     const uint32_t *gpu_off;              /* per item: its first instance or vertex */
     LnvGpuTransient inst, path, custom_inst;
     const LnvGpuTransient *custom_ubufs;
@@ -1537,24 +1537,32 @@ static bool r2d_replay_scissor(const LnvR2dPass_ *replay, const LnvR2dPass_ *fro
 }
 
 /* Whether `it`, recorded for pass `from`, may show in `replay`. Conservative: compares its bounding box. */
-static bool r2d_replay_sees(const LnvRender2D *r, const LnvR2dDrawItem_ *it, const LnvR2dPass_ *from, const LnvR2dPass_ *replay)
+static bool r2d_replay_sees(const LnvRender2D *r, LnvR2dDrawItem_ *it, const LnvR2dPass_ *from, const LnvR2dPass_ *replay)
 {
     const float *m = it->inst.xform_m, *t = it->inst.xform_t_size;
     float dx = (float)(from->origin_x - replay->origin_x), dy = (float)(from->origin_y - replay->origin_y);
     float x0, y0, x1, y1, cx = 0.0f, cy = 0.0f, hx, hy;
     LnvR2dYuvInst_ yuv;
     if (it->draw_kind == LNV_R2D_DRAW_PATH) {
-        const LnvR2dPathVertex_ *v = r->path_verts + it->path_vtx_first;
-        uint32_t i;
+        float *box = it->inst.quad;   /* a path does not use `inst`: it keeps the box of its vertices for the next replay */
         if (it->path_vtx_count == 0u) return false;
-        x0 = x1 = v[0].pos[0];
-        y0 = y1 = v[0].pos[1];
-        for (i = 1u; i < it->path_vtx_count; ++i) {
-            if (v[i].pos[0] < x0) x0 = v[i].pos[0];
-            if (v[i].pos[0] > x1) x1 = v[i].pos[0];
-            if (v[i].pos[1] < y0) y0 = v[i].pos[1];
-            if (v[i].pos[1] > y1) y1 = v[i].pos[1];
+        if (it->inst.xform_m[0] == 0.0f) {
+            const LnvR2dPathVertex_ *v = r->path_verts + it->path_vtx_first;
+            uint32_t i;
+            box[0] = box[2] = v[0].pos[0];
+            box[1] = box[3] = v[0].pos[1];
+            for (i = 1u; i < it->path_vtx_count; ++i) {
+                if (v[i].pos[0] < box[0]) box[0] = v[i].pos[0];
+                if (v[i].pos[0] > box[2]) box[2] = v[i].pos[0];
+                if (v[i].pos[1] < box[1]) box[1] = v[i].pos[1];
+                if (v[i].pos[1] > box[3]) box[3] = v[i].pos[1];
+            }
+            it->inst.xform_m[0] = 1.0f;
         }
+        x0 = box[0];
+        y0 = box[1];
+        x1 = box[2];
+        y1 = box[3];
     } else {   /* as in the vertex shaders */
         if (it->draw_kind == LNV_R2D_DRAW_CUSTOM) {
             m = it->custom_inst.xform_m;
@@ -1608,7 +1616,7 @@ static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, c
 
     i = first;
     while (i < end) {
-        const LnvR2dDrawItem_ *head = &x->items[i];
+        LnvR2dDrawItem_ *head = &x->items[i];
         if (from != into && !r2d_replay_sees(r, head, from, into)) {
             ++i;
             continue;
@@ -1857,7 +1865,7 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
     uint32_t active_pass_count = 0u;
     uint32_t *pass_item_off = NULL;
     uint32_t *item_gpu_off = NULL;
-    const LnvR2dDrawItem_ *exec_items = NULL;
+    LnvR2dDrawItem_ *exec_items = NULL;
     uint32_t exec_count = 0u;
     uint32_t total_sdf_items = 0u;
     uint32_t total_path_verts = 0u;
