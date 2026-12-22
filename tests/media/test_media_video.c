@@ -787,7 +787,8 @@ typedef struct EditFile_ {
     size_t         size;
     uint32_t       pictures;
     double         step_ms;
-    int            luma0, luma_step;
+    double         first_ms;    /* when the first picture is shown, in the time of the track */
+    int            luma0, luma_step; /* step 0: the number of the picture is in its last rows, as black and white bars */
 } EditFile_;
 
 static void ed_be32_(uint8_t *p, uint32_t v)
@@ -813,6 +814,20 @@ static size_t ed_find_(const uint8_t *d, size_t at, size_t end, const char *type
         at += n;
     }
     return 0u;
+}
+
+/* A table of the picture track, or 0. The file has only that track. */
+static size_t ed_table_(const uint8_t *d, size_t size, const char *type)
+{
+    static const char *const path[] = {"moov", "trak", "mdia", "minf", "stbl"};
+    size_t at = 0u, end = size, i;
+    for (i = 0u; i < sizeof(path) / sizeof(path[0]); ++i) {
+        size_t box = ed_find_(d, at, end, path[i]);
+        if (box == 0u) return 0u;
+        at = box + 8u;
+        end = box + ed_rd32_(d + box);
+    }
+    return ed_find_(d, at, end, type);
 }
 
 /* The file with this edit list in its picture track. Its `moov` has to be the last box, so that no picture moves. */
@@ -854,7 +869,7 @@ static uint8_t *ed_make_(const EditFile_ *f, const EditCase_ *c, size_t *out_siz
         ed_be32_(box + 32u, 0x10000u);
     }
     ed_be32_(box + n - 12u, c->length > 0u ? (uint32_t)((uint64_t)c->length * movie_ts / 1000u)
-                                           : (uint32_t)((f->pictures * f->step_ms - c->start) * movie_ts / 1000.0));
+                                           : (uint32_t)((f->first_ms + f->pictures * f->step_ms - c->start) * movie_ts / 1000.0));
     ed_be32_(box + n - 8u, (uint32_t)((uint64_t)c->start * track_ts / 1000u));
     ed_be32_(box + n - 4u, 0x10000u);
 
@@ -882,8 +897,16 @@ static void ed_check_next_(LnvMediaVideoDecoder *dec, const EditFile_ *f, uint32
         LNV_CHECK_NEAR((double)fi.pts_ns / 1e6, ms, 0.2);
         LNV_CHECK(fi.duration_ns > 0 && (double)fi.duration_ns / 1e6 <= f->step_ms + 0.2);
         if (ms > 0.0) LNV_CHECK_NEAR((double)fi.duration_ns / 1e6, f->step_ms, 0.2);
-        LNV_CHECK_NEAR((double)planes.data[0][planes.row_pitch[0] * 32u + 32u],
-                       (double)(f->luma0 + f->luma_step * (int)n), (double)f->luma_step * 0.45);
+        if (f->luma_step == 0) {
+            uint32_t bit, seen = 0u;
+            for (bit = 0u; bit < 5u; ++bit) {
+                if (planes.data[0][planes.row_pitch[0] * 52u + 12u + 24u * bit] > 126u) seen |= 1u << bit;
+            }
+            LNV_CHECK_EQ_U64(seen, n);
+        } else {
+            LNV_CHECK_NEAR((double)planes.data[0][planes.row_pitch[0] * 32u + 32u],
+                           (double)(f->luma0 + f->luma_step * (int)n), (double)f->luma_step * 0.45);
+        }
         lnv_media_video_frame_release(frame);
     }
 }
@@ -896,7 +919,7 @@ static void ed_run_(LnvContext *ctx, const EditFile_ *f)
     uint32_t ci;
     for (ci = 0u; ci < sizeof(cases) / sizeof(cases[0]); ++ci) {
         const EditCase_ *c = &cases[ci];
-        const double begin = (double)c->empty - (double)c->start;
+        const double begin = (double)c->empty - (double)c->start + f->first_ms;
         const double end = c->length > 0u ? (double)c->empty + (double)c->length : 1e9;
         const int failed = lnv_test_current_failed();
         LnvMediaVideoDecoderDesc desc = lnv_media_video_decoder_desc_default();
@@ -1519,7 +1542,9 @@ static void test_media_video_mp4_minf_before_hdlr(void)
 #if defined(_WIN32) && defined(LNV_HAS_RENDER2D)
 static const GUID K_T_MF_MT_MAJOR     = { 0x48eba18e, 0xf8c9, 0x4687, { 0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f } };
 static const GUID K_T_MF_MT_SUBTYPE   = { 0xf7e34c9a, 0x42e8, 0x4714, { 0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5 } };
-static const GUID K_T_MF_MT_KEY_EVERY = { 0xc16eb52b, 0x73a1, 0x476f, { 0x8d, 0x62, 0x83, 0x9d, 0x6a, 0x02, 0x06, 0x52 } };
+static const GUID K_T_MF_MT_PROFILE   = { 0xad76a80b, 0x2d5c, 0x4e0b, { 0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36 } };
+static const GUID K_T_ENC_GOP_SIZE    = { 0x95f31b26, 0x95a4, 0x41aa, { 0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1 } };
+static const GUID K_T_ENC_B_PICTURES  = { 0x8d390aac, 0xdc5c, 0x4200, { 0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2 } };
 static const GUID K_T_MF_MT_AVG_BR    = { 0x20332624, 0xfb0d, 0x4d9e, { 0xbd, 0x0d, 0xcb, 0xf6, 0x78, 0x6c, 0x10, 0x2e } };
 static const GUID K_T_MF_MT_INTERLACE = { 0xe2724bb8, 0xe676, 0x4806, { 0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd } };
 static const GUID K_T_MF_MT_FSIZE     = { 0x1652c33d, 0xd6b2, 0x4012, { 0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d } };
@@ -1534,6 +1559,7 @@ typedef HRESULT (WINAPI *PFN_T_MFStartup_)(ULONG, DWORD);
 typedef HRESULT (WINAPI *PFN_T_MFShutdown_)(void);
 typedef HRESULT (WINAPI *PFN_T_MFCreateMediaType_)(IMFMediaType **);
 typedef HRESULT (WINAPI *PFN_T_MFCreateSample_)(IMFSample **);
+typedef HRESULT (WINAPI *PFN_T_MFCreateAttributes_)(IMFAttributes **, UINT32);
 typedef HRESULT (WINAPI *PFN_T_MFCreateMemoryBuffer_)(DWORD, IMFMediaBuffer **);
 typedef HRESULT (WINAPI *PFN_T_MFCreateSinkWriterFromURL_)(LPCWSTR, IMFByteStream *, IMFAttributes *, IMFSinkWriter **);
 
@@ -1546,10 +1572,12 @@ static bool synth_win_h264_mp4_(const wchar_t *out_wpath)
     PFN_T_MFShutdown_ pShutdown;
     PFN_T_MFCreateMediaType_ pCreateMT;
     PFN_T_MFCreateSample_ pCreateSample;
+    PFN_T_MFCreateAttributes_ pCreateAttr;
     PFN_T_MFCreateMemoryBuffer_ pCreateBuf;
     PFN_T_MFCreateSinkWriterFromURL_ pCreateSW;
     IMFSinkWriter *sw = NULL;
     IMFMediaType *out_mt = NULL, *in_mt = NULL;
+    IMFAttributes *enc = NULL;
     DWORD stream_idx = 0u;
     bool ok = false;
     HRESULT co_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
@@ -1559,9 +1587,10 @@ static bool synth_win_h264_mp4_(const wchar_t *out_wpath)
     pShutdown = (PFN_T_MFShutdown_)(void *)GetProcAddress(h_plat, "MFShutdown");
     pCreateMT = (PFN_T_MFCreateMediaType_)(void *)GetProcAddress(h_plat, "MFCreateMediaType");
     pCreateSample = (PFN_T_MFCreateSample_)(void *)GetProcAddress(h_plat, "MFCreateSample");
+    pCreateAttr = (PFN_T_MFCreateAttributes_)(void *)GetProcAddress(h_plat, "MFCreateAttributes");
     pCreateBuf = (PFN_T_MFCreateMemoryBuffer_)(void *)GetProcAddress(h_plat, "MFCreateMemoryBuffer");
     pCreateSW = (PFN_T_MFCreateSinkWriterFromURL_)(void *)GetProcAddress(h_rw, "MFCreateSinkWriterFromURL");
-    if (!pStartup || !pShutdown || !pCreateMT || !pCreateSample || !pCreateBuf || !pCreateSW) goto done;
+    if (!pStartup || !pShutdown || !pCreateMT || !pCreateSample || !pCreateAttr || !pCreateBuf || !pCreateSW) goto done;
     if (FAILED(pStartup(MF_VERSION, MFSTARTUP_FULL))) goto done;
     DeleteFileW(out_wpath);
 
@@ -1575,8 +1604,8 @@ static bool synth_win_h264_mp4_(const wchar_t *out_wpath)
 
         IMFMediaType_SetGUID(out_mt, &K_T_MF_MT_MAJOR, &K_T_MF_VID);
         IMFMediaType_SetGUID(out_mt, &K_T_MF_MT_SUBTYPE, &K_T_MF_H264);
-        IMFMediaType_SetUINT32(out_mt, &K_T_MF_MT_AVG_BR, 400000u);
-        IMFMediaType_SetUINT32(out_mt, &K_T_MF_MT_KEY_EVERY, 10u);
+        IMFMediaType_SetUINT32(out_mt, &K_T_MF_MT_AVG_BR, 4000000u);
+        IMFMediaType_SetUINT32(out_mt, &K_T_MF_MT_PROFILE, 77u); /* main, which has B pictures */
         IMFMediaType_SetUINT32(out_mt, &K_T_MF_MT_INTERLACE, 2u); /* progressive */
         IMFMediaType_SetUINT64(out_mt, &K_T_MF_MT_FSIZE, fsz);
         IMFMediaType_SetUINT64(out_mt, &K_T_MF_MT_FRATE, frt);
@@ -1589,8 +1618,13 @@ static bool synth_win_h264_mp4_(const wchar_t *out_wpath)
         IMFMediaType_SetUINT64(in_mt, &K_T_MF_MT_FRATE, frt);
         IMFMediaType_SetUINT64(in_mt, &K_T_MF_MT_PAR, par);
 
+        /* A key frame every 10 pictures, and pictures that are not stored in the order they are shown in. */
+        if (SUCCEEDED(pCreateAttr(&enc, 2u))) {
+            IMFAttributes_SetUINT32(enc, &K_T_ENC_GOP_SIZE, 10u);
+            IMFAttributes_SetUINT32(enc, &K_T_ENC_B_PICTURES, 2u);
+        }
         if (SUCCEEDED(IMFSinkWriter_AddStream(sw, out_mt, &stream_idx)) &&
-            SUCCEEDED(IMFSinkWriter_SetInputMediaType(sw, stream_idx, in_mt, NULL)) &&
+            SUCCEEDED(IMFSinkWriter_SetInputMediaType(sw, stream_idx, in_mt, enc)) &&
             SUCCEEDED(IMFSinkWriter_BeginWriting(sw))) {
             uint32_t fi;
             ok = true;
@@ -1604,7 +1638,11 @@ static bool synth_win_h264_mp4_(const wchar_t *out_wpath)
                 } else if (SUCCEEDED(IMFMediaBuffer_Lock(mb, &ptr, NULL, NULL))) {
                     /* Solid BT.709 gray-to-white ramp across frames */
                     uint8_t yv = (uint8_t)(40u + (fi * 6u));
+                    uint32_t bx, by;
                     memset(ptr, yv, W * H);
+                    for (by = 40u; by < H; ++by) { /* the number of the picture, low bit at the left */
+                        for (bx = 0u; bx < 120u; ++bx) ptr[by * W + bx] = ((fi >> (bx / 24u)) & 1u) != 0u ? 235u : 16u;
+                    }
                     memset(ptr + W * H, 128u, (W * H) / 2u);
                     IMFMediaBuffer_Unlock(mb);
                     IMFMediaBuffer_SetCurrentLength(mb, nv12_sz);
@@ -1621,6 +1659,7 @@ static bool synth_win_h264_mp4_(const wchar_t *out_wpath)
             if (ok && FAILED(IMFSinkWriter_Finalize(sw))) ok = false;
         }
     }
+    if (enc != NULL) IMFAttributes_Release(enc);
     if (in_mt != NULL) IMFMediaType_Release(in_mt);
     if (out_mt != NULL) IMFMediaType_Release(out_mt);
     if (sw != NULL) IMFSinkWriter_Release(sw);
@@ -1654,8 +1693,16 @@ static void test_media_video_win_mf_edit_lists(void)
     f.data = data;
     f.pictures = 30u;
     f.step_ms = 1000.0 / 30.0;
-    f.luma0 = 40;
-    f.luma_step = 6;
+    {
+        /* Without these, half of what is checked here would be the same as for pictures that are stored in order. */
+        size_t stss = ed_table_(data, f.size, "stss"), ctts = ed_table_(data, f.size, "ctts");
+        size_t mdhd = ed_find_(data, ed_find_(data, 0u, f.size, "moov") + 8u, f.size, "trak");
+        mdhd = ed_find_(data, mdhd + 8u, f.size, "mdia");
+        mdhd = ed_find_(data, mdhd + 8u, f.size, "mdhd");
+        LNV_REQUIRE(stss != 0u && ed_rd32_(data + stss + 12u) >= 3u);
+        LNV_REQUIRE(ctts != 0u && ed_rd32_(data + ctts + 12u) >= 3u && mdhd != 0u);
+        f.first_ms = (double)ed_rd32_(data + ctts + 20u) * 1000.0 / (double)ed_rd32_(data + mdhd + 20u);
+    }
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
     ed_run_(ctx, &f);
     lnv_context_destroy(ctx);
