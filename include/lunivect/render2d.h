@@ -224,12 +224,165 @@ LNV_API void lnv_canvas_push_snapping(LnvCanvas *canvas, bool enabled);
 /* Maximum simultaneous nesting depth of offscreen layers and promoted clip-mask layers (RFC-0007 §6). */
 #define LNV_CANVAS_MAX_LAYER_DEPTH 8u
 
+/* ---- Layer filters (RFC-0029 §3.2, T6-FX-03; @stability experimental) ------------------------ */
+
+#define LNV_CANVAS_MAX_LAYER_FILTERS 16u
+#define LNV_FILTER_MAX_SIGMA_PX 256.0f     /* larger values are clamped after scaling to pixels */
+#define LNV_FILTER_MAX_RADIUS_PX 64.0f     /* spread and morphology radius; clamped the same way */
+
+/** What a LnvFilterOp does and which member of `u` it uses. @stability experimental */
+typedef uint32_t LnvFilterKind;
+#define LNV_FILTER_NONE 0u                 /* passes the image through */
+#define LNV_FILTER_GAUSSIAN_BLUR 1u        /* u.blur */
+#define LNV_FILTER_DROP_SHADOW 2u          /* u.shadow: shadow or outer glow behind the image */
+#define LNV_FILTER_INNER_SHADOW 3u         /* u.shadow: shadow or glow inside the image's own shape */
+#define LNV_FILTER_COLOR_MATRIX 4u         /* u.matrix */
+#define LNV_FILTER_MORPHOLOGY 5u           /* u.morphology */
+
+/** What a blur reads outside the image. @stability experimental */
+typedef uint32_t LnvFilterTileMode;
+#define LNV_FILTER_TILE_DECAL 0u           /* transparent: the edge fades out and the result grows */
+#define LNV_FILTER_TILE_CLAMP 1u           /* the edge pixels repeat; the result keeps the image's size */
+#define LNV_FILTER_TILE_MIRROR 2u          /* the image is reflected; keeps its size */
+#define LNV_FILTER_TILE_REPEAT 3u          /* the image repeats; keeps its size */
+
+/** Parameters of LNV_FILTER_GAUSSIAN_BLUR. @stability experimental */
+typedef struct LnvFilterBlur {
+    float sigma_x, sigma_y;                /* standard deviation in DIP, >= 0 (CSS blur() radius) */
+    LnvFilterTileMode tile_mode;
+} LnvFilterBlur;
+
+#define LNV_FILTER_SHADOW_ONLY 0x1u        /* draw the shadow without the image that casts it */
+
+/** Parameters of LNV_FILTER_DROP_SHADOW and LNV_FILTER_INNER_SHADOW. @stability experimental */
+typedef struct LnvFilterShadow {
+    LnvVec2 offset;                        /* DIP, in the current transform */
+    float sigma;                           /* DIP, >= 0; half of a CSS or Figma "blur" value */
+    float spread;                          /* DIP; grows (or, if negative, shrinks) the shadow's shape */
+    LnvColor8 color;
+    float intensity;                       /* >= 0; scales the colour, not its alpha: > 1 glows */
+    uint32_t flags;                        /* LNV_FILTER_SHADOW_ONLY (drop shadow only) */
+} LnvFilterShadow;
+
+/** Parameters of LNV_FILTER_COLOR_MATRIX. @stability experimental */
+typedef struct LnvFilterColorMatrix {
+    float m[20];                           /* 4 rows (r, g, b, a) of 5: r, g, b, a, offset (0..1); as feColorMatrix */
+} LnvFilterColorMatrix;
+
+/** Parameters of LNV_FILTER_MORPHOLOGY. The element is a rectangle. @stability experimental */
+typedef struct LnvFilterMorphology {
+    float radius_x, radius_y;              /* DIP; > 0 dilates, < 0 erodes; both must have the same sign */
+} LnvFilterMorphology;
+
+/** One step of a layer's filter chain. Fixed size: new kinds fit into `reserved`. @stability experimental */
+typedef struct LnvFilterOp {
+    LnvFilterKind kind;
+    uint32_t flags;                        /* reserved, must be 0 */
+    union {
+        LnvFilterBlur blur;
+        LnvFilterShadow shadow;
+        LnvFilterColorMatrix matrix;
+        LnvFilterMorphology morphology;
+        float reserved[24];
+    } u;
+} LnvFilterOp;
+
 typedef struct LnvCanvasLayer {
     uint32_t size;                   /* = sizeof(LnvCanvasLayer) */
     LnvRect bounds;                  /* DIP in the current transform; empty = the current clip bounds */
     float opacity;                   /* group opacity, 0..1 */
     LnvCanvasBlend blend;            /* how the layer is composited on pop */
+    /* Tail extension (RFC-0029 §3.1, read via LNV_DESC_HAS; @stability experimental). */
+    const LnvFilterOp *filters;      /* applied to the finished layer in order, before opacity and blend; copied */
+    uint32_t filter_count;           /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
 } LnvCanvasLayer;
+
+/** Return a layer with opacity 1, normal blending, empty bounds and no filters. @stability experimental */
+LNV_INLINE LnvCanvasLayer lnv_canvas_layer_default(void)
+{
+    LnvCanvasLayer l;
+    l.size = (uint32_t)sizeof(LnvCanvasLayer);
+    l.bounds.x = l.bounds.y = l.bounds.w = l.bounds.h = 0.0f;
+    l.opacity = 1.0f;
+    l.blend = LNV_CANVAS_BLEND_NORMAL;
+    l.filters = NULL;
+    l.filter_count = 0u;
+    return l;
+}
+
+/** Blur with the same standard deviation in both directions and a transparent surrounding. @stability experimental */
+LNV_INLINE LnvFilterOp lnv_filter_blur(float sigma)
+{
+    LnvFilterOp f;
+    uint32_t i;
+    f.kind = LNV_FILTER_GAUSSIAN_BLUR;
+    f.flags = 0u;
+    for (i = 0u; i < 24u; ++i) f.u.reserved[i] = 0.0f;
+    f.u.blur.sigma_x = sigma;
+    f.u.blur.sigma_y = sigma;
+    f.u.blur.tile_mode = LNV_FILTER_TILE_DECAL;
+    return f;
+}
+
+/** Drop shadow without spread; use a zero offset for an outer glow. @stability experimental */
+LNV_INLINE LnvFilterOp lnv_filter_drop_shadow(LnvVec2 offset, float sigma, LnvColor8 color)
+{
+    LnvFilterOp f = lnv_filter_blur(0.0f);
+    f.kind = LNV_FILTER_DROP_SHADOW;
+    f.u.shadow.offset = offset;
+    f.u.shadow.sigma = sigma;
+    f.u.shadow.spread = 0.0f;
+    f.u.shadow.color = color;
+    f.u.shadow.intensity = 1.0f;
+    f.u.shadow.flags = 0u;
+    return f;
+}
+
+/** Inner shadow without spread; use a zero offset for an inner glow. @stability experimental */
+LNV_INLINE LnvFilterOp lnv_filter_inner_shadow(LnvVec2 offset, float sigma, LnvColor8 color)
+{
+    LnvFilterOp f = lnv_filter_drop_shadow(offset, sigma, color);
+    f.kind = LNV_FILTER_INNER_SHADOW;
+    return f;
+}
+
+/**
+ * Colour matrix filter. The matrix works on unpremultiplied, sRGB-encoded components in 0..1
+ * whatever the target format is; results are clamped to 0..1. @stability experimental
+ */
+LNV_INLINE LnvFilterOp lnv_filter_color_matrix(const float m[20])
+{
+    LnvFilterOp f = lnv_filter_blur(0.0f);
+    uint32_t i;
+    f.kind = LNV_FILTER_COLOR_MATRIX;
+    for (i = 0u; i < 20u; ++i) f.u.matrix.m[i] = m[i];
+    return f;
+}
+
+/** Saturation change: 0 = grey, 1 = unchanged, > 1 = more saturated (CSS saturate(), feColorMatrix weights). @stability experimental */
+LNV_INLINE LnvFilterOp lnv_filter_saturate(float amount)
+{
+    float m[20] = {0.0f};
+    uint32_t i;
+    for (i = 0u; i < 3u; ++i) {
+        m[i * 5u + 0u] = 0.213f * (1.0f - amount);
+        m[i * 5u + 1u] = 0.715f * (1.0f - amount);
+        m[i * 5u + 2u] = 0.072f * (1.0f - amount);
+        m[i * 5u + i] += amount;
+    }
+    m[18] = 1.0f;
+    return lnv_filter_color_matrix(m);
+}
+
+/** Per-channel gain and offset: brightness(x) is (x, 0), contrast(x) is (x, 0.5 - 0.5x), invert is (-1, 1). @stability experimental */
+LNV_INLINE LnvFilterOp lnv_filter_gain_offset(float gain, float offset)
+{
+    float m[20] = {0.0f};
+    m[0] = m[6] = m[12] = gain;
+    m[4] = m[9] = m[14] = offset;
+    m[18] = 1.0f;
+    return lnv_filter_color_matrix(m);
+}
 
 #define LNV_CANVAS_MAX_PATH_POINTS 65536u
 
@@ -251,6 +404,17 @@ LNV_API void lnv_canvas_push_clip_path(LnvCanvas *canvas, const LnvPathData *pat
  * Content drawn until the matching lnv_canvas_pop renders into a size-bucketed pooled offscreen
  * texture matching the target format and is composited back under the parent's active clip.
  * Exceeding LNV_CANVAS_MAX_LAYER_DEPTH records LNV_ERR_LIMIT_EXCEEDED.
+ *
+ * `filters` run on the finished layer in order (RFC-0029 §3.2). Lengths are scaled by the current
+ * transform. The result may extend past `bounds` (blur, shadow); it is clipped by the parent's clip
+ * only, and content outside that clip still contributes to it. With filters, empty bounds mean
+ * everything that can contribute, unless a blur in the chain repeats the edge (CLAMP, MIRROR, REPEAT):
+ * the edge is then the parent's clip, and nothing outside it contributes. Set `bounds` whenever they are
+ * known: the pooled textures are then no larger than the content and its reach. Edges are those of the
+ * bounds' box in target pixels, also under a rotation. Blurring and shadows work on the values the target
+ * stores, like blending does. A layer in which nothing was drawn stays empty. Unknown kinds or flags, non-finite
+ * or negative parameters record LNV_ERR_INVALID_ARGUMENT, more than LNV_CANVAS_MAX_LAYER_FILTERS
+ * LNV_ERR_LIMIT_EXCEEDED.
  * @param layer Layer descriptor (borrows for the call; size checked with LNV_DESC_HAS).
  * @return void (errors recorded on canvas).
  * @ownership Borrows `layer` for the call.
@@ -670,6 +834,7 @@ typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
     uint32_t glyph_cache_hits;       /* glyph draws found in the atlas (T2-R2D-03) */
     uint32_t glyph_cache_misses;     /* glyphs rasterized and uploaded in this frame */
     uint32_t glyph_paths;            /* glyph draws above 96 physical px, filled as paths */
+    uint32_t filter_passes;          /* render passes run for layer filters (not counted in layers) */
 } LnvRender2DStats;
 
 /** Frozen 1.0 minimum byte size of LnvRender2DStats (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
@@ -692,6 +857,7 @@ LNV_INLINE LnvRender2DStats lnv_render2d_stats_init(void)
     s.glyph_cache_hits = 0u;
     s.glyph_cache_misses = 0u;
     s.glyph_paths = 0u;
+    s.filter_passes = 0u;
     return s;
 }
 

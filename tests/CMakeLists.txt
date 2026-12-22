@@ -382,9 +382,13 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     add_executable(lnv_render2d_tests
         render2d/render2d_main.c
         render2d/test_render2d.c
+        render2d/test_render2d_filters.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_render2d_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/render2d")
     target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_RENDER2D_INTERNAL=1)
+    if(NOT LNV_RENDER2D_FILTERS)
+        target_compile_definitions(lnv_render2d_tests PRIVATE LNV_RENDER2D_HAS_FILTERS=0)
+    endif()
     if(TARGET Lunivect::Image)
         target_compile_definitions(lnv_render2d_tests PRIVATE LNV_HAS_IMAGE=1)
     endif()
@@ -410,6 +414,10 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     if(LNV_GPU_METAL)
         target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_METAL=1)
         list(APPEND _lnv_r2d_suites metal)
+    endif()
+    if(LNV_GPU_GLES3)   # layer filters only; the rest of Render2D is covered by golden.gles3
+        target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_GLES3=1)
+        list(APPEND _lnv_r2d_suites gles3)
     endif()
     lnv_apply_defaults(lnv_render2d_tests)
     foreach(suite ${_lnv_r2d_suites})
