@@ -651,7 +651,6 @@ typedef struct LnvWin32Smtc_ {
     double rate;
     int64_t sampled_mono_ns;
     LnvMediaPlaybackState state;
-    char app_id[LNV_MEDIA_MAX_APP_ID_BYTES + 1u];
 } LnvWin32Smtc_;
 
 static void lnv_win32_smtc_release_com_(LnvWin32Smtc_ *st)
@@ -852,9 +851,9 @@ static int64_t lnv_win32_extrapolate_pos_ns_(int64_t pos_ns, int64_t dur_ns, dou
     return out;
 }
 
-static void lnv_win32_push_timeline_(LnvWin32Smtc_ *st, int64_t pos_ns, int64_t dur_ns,
-                                     double rate, int64_t sampled_mono_ns,
-                                     LnvMediaPlaybackState state)
+static HRESULT lnv_win32_push_timeline_(LnvWin32Smtc_ *st, int64_t pos_ns, int64_t dur_ns,
+                                        double rate, int64_t sampled_mono_ns,
+                                        LnvMediaPlaybackState state)
 {
     static const WCHAR k_tl[] = L"Windows.Media.SystemMediaTransportControlsTimelineProperties";
     LnvHStringHeader_ hdr;
@@ -863,28 +862,39 @@ static void lnv_win32_push_timeline_(LnvWin32Smtc_ *st, int64_t pos_ns, int64_t 
     LnvITimelineProps_ *tl = NULL;
     LnvTimeSpan_ zero = {0}, end = {0}, pos = {0};
     int64_t eff_pos;
-    if (st->smtc2 == NULL) return;
+    HRESULT hr = S_OK, first_err = S_OK;
+    if (st->smtc2 == NULL) return S_OK;
     if (rate > 0.0) {
-        (void)st->smtc2->lpVtbl->put_PlaybackRate(st->smtc2, rate);
+        hr = st->smtc2->lpVtbl->put_PlaybackRate(st->smtc2, rate);
+        if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
     }
-    if (FAILED(lnv_combase_.str_ref(k_tl, (UINT32)(sizeof(k_tl) / sizeof(WCHAR) - 1u), &hdr, &hs))) {
-        return;
-    }
+    hr = lnv_combase_.str_ref(k_tl, (UINT32)(sizeof(k_tl) / sizeof(WCHAR) - 1u), &hdr, &hs);
+    if (FAILED(hr)) return hr;
     eff_pos = lnv_win32_extrapolate_pos_ns_(pos_ns, dur_ns, rate, sampled_mono_ns, state);
-    if (SUCCEEDED(lnv_combase_.activate(hs, &ins)) && ins != NULL) {
-        if (SUCCEEDED(ins->lpVtbl->QueryInterface(ins, &LNV_IID_TIMELINE_PROPS_, (void **)&tl)) && tl != NULL) {
-            pos.duration = eff_pos / 100ll;
-            end.duration = dur_ns > 0 ? dur_ns / 100ll : 0ll;
-            (void)tl->lpVtbl->put_StartTime(tl, zero);
-            (void)tl->lpVtbl->put_MinSeekTime(tl, zero);
-            (void)tl->lpVtbl->put_EndTime(tl, end);
-            (void)tl->lpVtbl->put_MaxSeekTime(tl, end);
-            (void)tl->lpVtbl->put_Position(tl, pos);
-            (void)st->smtc2->lpVtbl->UpdateTimelineProperties(st->smtc2, tl);
-            tl->lpVtbl->Release(tl);
-        }
-        ins->lpVtbl->Release(ins);
+    hr = lnv_combase_.activate(hs, &ins);
+    if (FAILED(hr) || ins == NULL) return FAILED(hr) ? hr : E_FAIL;
+    hr = ins->lpVtbl->QueryInterface(ins, &LNV_IID_TIMELINE_PROPS_, (void **)&tl);
+    if (SUCCEEDED(hr) && tl != NULL) {
+        pos.duration = eff_pos / 100ll;
+        end.duration = dur_ns > 0 ? dur_ns / 100ll : 0ll;
+        hr = tl->lpVtbl->put_StartTime(tl, zero);
+        if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+        hr = tl->lpVtbl->put_MinSeekTime(tl, zero);
+        if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+        hr = tl->lpVtbl->put_EndTime(tl, end);
+        if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+        hr = tl->lpVtbl->put_MaxSeekTime(tl, end);
+        if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+        hr = tl->lpVtbl->put_Position(tl, pos);
+        if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+        hr = st->smtc2->lpVtbl->UpdateTimelineProperties(st->smtc2, tl);
+        if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+        tl->lpVtbl->Release(tl);
+    } else if (SUCCEEDED(first_err)) {
+        first_err = FAILED(hr) ? hr : E_FAIL;
     }
+    ins->lpVtbl->Release(ins);
+    return first_err;
 }
 
 /* ---- Platform backend hooks ------------------------------------------------------------------ */
@@ -900,6 +910,7 @@ LnvResult lnv_win32_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
     LnvWin32Smtc_ *st;
     LnvWin32Handler_ *hb = NULL;
     HRESULT hr;
+    LNV_UNUSED(app_id);
     LNV_UNUSED(display_name);
     LNV_UNUSED(flags);
     LNV_UNUSED(enable_bg_audio);
@@ -931,7 +942,6 @@ LnvResult lnv_win32_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
     st->shared->refs = 1;
     st->shared->alive = true;
     st->shared->owner_mc = mc;
-    (void)strncpy_s(st->app_id, sizeof(st->app_id), app_id, _TRUNCATE);
 
     hr = lnv_combase_.str_ref(k_smtc, (UINT32)(sizeof(k_smtc) / sizeof(WCHAR) - 1u), &hdr, &hs);
     if (SUCCEEDED(hr)) {
@@ -999,7 +1009,7 @@ LnvResult lnv_win32_media_controls_set_state_(LnvPlatform *p, LnvMediaControls *
 {
     LnvWin32Smtc_ *st = (LnvWin32Smtc_ *)lnv_media_controls_get_backend_(mc);
     enum LnvSmtcStatus_ s = LNV_SMTC_STATUS_STOPPED_;
-    LNV_UNUSED(p);
+    HRESULT hr, first_err = S_OK;
     if (st == NULL || st->smtc == NULL) return LNV_ERR_PRECONDITION;
     if (st->state != state && st->sampled_mono_ns > 0) {
         int64_t now_ns = lnv_time_now_ns();
@@ -1007,21 +1017,35 @@ LnvResult lnv_win32_media_controls_set_state_(LnvPlatform *p, LnvMediaControls *
                                                    st->sampled_mono_ns, st->state);
         st->sampled_mono_ns = now_ns;
         st->state = state;
-        lnv_win32_push_timeline_(st, st->pos_ns, st->dur_ns, st->rate, st->sampled_mono_ns, st->state);
+        hr = lnv_win32_push_timeline_(st, st->pos_ns, st->dur_ns, st->rate, st->sampled_mono_ns, st->state);
+        if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
     } else {
         st->state = state;
     }
     if (state == LNV_MEDIA_PLAYBACK_PLAYING) s = LNV_SMTC_STATUS_PLAYING_;
     else if (state == LNV_MEDIA_PLAYBACK_PAUSED) s = LNV_SMTC_STATUS_PAUSED_;
-    (void)st->smtc->lpVtbl->put_PlaybackStatus(st->smtc, s);
-    (void)st->smtc->lpVtbl->put_IsPlayEnabled(st->smtc, (caps & LNV_MEDIA_CAP_PLAY) ? 1u : 0u);
-    (void)st->smtc->lpVtbl->put_IsPauseEnabled(st->smtc, (caps & LNV_MEDIA_CAP_PAUSE) ? 1u : 0u);
-    (void)st->smtc->lpVtbl->put_IsStopEnabled(st->smtc, (caps & LNV_MEDIA_CAP_STOP) ? 1u : 0u);
-    (void)st->smtc->lpVtbl->put_IsNextEnabled(st->smtc, (caps & LNV_MEDIA_CAP_NEXT) ? 1u : 0u);
-    (void)st->smtc->lpVtbl->put_IsPreviousEnabled(st->smtc, (caps & LNV_MEDIA_CAP_PREVIOUS) ? 1u : 0u);
-    (void)st->smtc->lpVtbl->put_IsFastForwardEnabled(st->smtc, (caps & LNV_MEDIA_CAP_SEEK) ? 1u : 0u);
-    (void)st->smtc->lpVtbl->put_IsRewindEnabled(st->smtc, (caps & LNV_MEDIA_CAP_SEEK) ? 1u : 0u);
+    hr = st->smtc->lpVtbl->put_PlaybackStatus(st->smtc, s);
+    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+    hr = st->smtc->lpVtbl->put_IsPlayEnabled(st->smtc, (caps & LNV_MEDIA_CAP_PLAY) ? 1u : 0u);
+    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+    hr = st->smtc->lpVtbl->put_IsPauseEnabled(st->smtc, (caps & LNV_MEDIA_CAP_PAUSE) ? 1u : 0u);
+    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+    hr = st->smtc->lpVtbl->put_IsStopEnabled(st->smtc, (caps & LNV_MEDIA_CAP_STOP) ? 1u : 0u);
+    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+    hr = st->smtc->lpVtbl->put_IsNextEnabled(st->smtc, (caps & LNV_MEDIA_CAP_NEXT) ? 1u : 0u);
+    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+    hr = st->smtc->lpVtbl->put_IsPreviousEnabled(st->smtc, (caps & LNV_MEDIA_CAP_PREVIOUS) ? 1u : 0u);
+    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+    hr = st->smtc->lpVtbl->put_IsFastForwardEnabled(st->smtc, (caps & LNV_MEDIA_CAP_SEEK) ? 1u : 0u);
+    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+    hr = st->smtc->lpVtbl->put_IsRewindEnabled(st->smtc, (caps & LNV_MEDIA_CAP_SEEK) ? 1u : 0u);
+    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
     lnv_win32_sync_cap_handlers_(st, caps);
+    if (FAILED(first_err)) {
+        return lnv_platform_fail_(p, LNV_ERR_IO,
+                                  "lnv_media_controls_set_state: WinRT SMTC call failed (0x%08lx)",
+                                  (unsigned long)first_err);
+    }
     return LNV_OK;
 }
 
@@ -1030,13 +1054,20 @@ LnvResult lnv_win32_media_controls_set_shuffle_repeat_(LnvPlatform *p, LnvMediaC
 {
     LnvWin32Smtc_ *st = (LnvWin32Smtc_ *)lnv_media_controls_get_backend_(mc);
     enum LnvSmtcRepeatMode_ m = LNV_SMTC_REPEAT_NONE_;
-    LNV_UNUSED(p);
+    HRESULT hr, first_err = S_OK;
     if (st == NULL || st->smtc == NULL) return LNV_ERR_PRECONDITION;
     if (st->smtc2 == NULL) return LNV_OK;
     if (repeat == LNV_MEDIA_REPEAT_TRACK) m = LNV_SMTC_REPEAT_TRACK_;
     else if (repeat == LNV_MEDIA_REPEAT_ALL) m = LNV_SMTC_REPEAT_LIST_;
-    (void)st->smtc2->lpVtbl->put_ShuffleEnabled(st->smtc2, shuffle ? 1u : 0u);
-    (void)st->smtc2->lpVtbl->put_AutoRepeatMode(st->smtc2, m);
+    hr = st->smtc2->lpVtbl->put_ShuffleEnabled(st->smtc2, shuffle ? 1u : 0u);
+    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+    hr = st->smtc2->lpVtbl->put_AutoRepeatMode(st->smtc2, m);
+    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+    if (FAILED(first_err)) {
+        return lnv_platform_fail_(p, LNV_ERR_IO,
+                                  "lnv_media_controls_set_shuffle_repeat: WinRT SMTC2 call failed (0x%08lx)",
+                                  (unsigned long)first_err);
+    }
     return LNV_OK;
 }
 
@@ -1051,48 +1082,67 @@ LnvResult lnv_win32_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControl
     LnvIMusicProps_ *mp = NULL;
     LnvIMusicProps2_ *mp2 = NULL;
     LnvHString_ hs = NULL;
+    HRESULT hr, first_err = S_OK;
     if (st == NULL || st->updater == NULL) return LNV_ERR_PRECONDITION;
     if (title == NULL && artist == NULL && album == NULL && track_id == NULL &&
         artwork_encoded == NULL && artwork_rgba == NULL) {
         st->dur_ns = 0;
-        (void)st->updater->lpVtbl->ClearAll(st->updater);
-        (void)st->updater->lpVtbl->Update(st->updater);
-        lnv_win32_push_timeline_(st, st->pos_ns, 0, st->rate, st->sampled_mono_ns, st->state);
+        hr = st->updater->lpVtbl->ClearAll(st->updater);
+        if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+        hr = st->updater->lpVtbl->Update(st->updater);
+        if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+        hr = lnv_win32_push_timeline_(st, st->pos_ns, 0, st->rate, st->sampled_mono_ns, st->state);
+        if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+        if (FAILED(first_err)) {
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_media_controls_set_metadata: WinRT clear failed (0x%08lx)",
+                                      (unsigned long)first_err);
+        }
         return LNV_OK;
     }
-    (void)st->updater->lpVtbl->ClearAll(st->updater);
-    (void)st->updater->lpVtbl->put_Type(st->updater, LNV_SMTC_TYPE_MUSIC_);
+    hr = st->updater->lpVtbl->ClearAll(st->updater);
+    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+    hr = st->updater->lpVtbl->put_Type(st->updater, LNV_SMTC_TYPE_MUSIC_);
+    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
     if (track_id != NULL && SUCCEEDED(lnv_utf8_to_hstring_(track_id, &hs)) && hs != NULL) {
-        (void)st->updater->lpVtbl->put_AppMediaId(st->updater, hs);
+        hr = st->updater->lpVtbl->put_AppMediaId(st->updater, hs);
+        if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
         (void)lnv_combase_.str_delete(hs);
         hs = NULL;
     }
-    if (SUCCEEDED(st->updater->lpVtbl->get_MusicProperties(st->updater, &mp)) && mp != NULL) {
+    hr = st->updater->lpVtbl->get_MusicProperties(st->updater, &mp);
+    if (SUCCEEDED(hr) && mp != NULL) {
         if (title != NULL && SUCCEEDED(lnv_utf8_to_hstring_(title, &hs)) && hs != NULL) {
-            (void)mp->lpVtbl->put_Title(mp, hs);
+            hr = mp->lpVtbl->put_Title(mp, hs);
+            if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
             (void)lnv_combase_.str_delete(hs);
             hs = NULL;
         }
         if (artist != NULL && SUCCEEDED(lnv_utf8_to_hstring_(artist, &hs)) && hs != NULL) {
-            (void)mp->lpVtbl->put_Artist(mp, hs);
+            hr = mp->lpVtbl->put_Artist(mp, hs);
+            if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
             (void)lnv_combase_.str_delete(hs);
             hs = NULL;
         }
         if (album != NULL &&
             SUCCEEDED(mp->lpVtbl->QueryInterface(mp, &LNV_IID_MUSIC_PROPS2_, (void **)&mp2)) && mp2 != NULL) {
             if (SUCCEEDED(lnv_utf8_to_hstring_(album, &hs)) && hs != NULL) {
-                (void)mp2->lpVtbl->put_AlbumTitle(mp2, hs);
+                hr = mp2->lpVtbl->put_AlbumTitle(mp2, hs);
+                if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
                 (void)lnv_combase_.str_delete(hs);
                 hs = NULL;
             }
             mp2->lpVtbl->Release(mp2);
         }
         mp->lpVtbl->Release(mp);
+    } else if (SUCCEEDED(first_err)) {
+        first_err = FAILED(hr) ? hr : E_FAIL;
     }
     if (artwork_encoded != NULL && artwork_encoded_len > 0u) {
         void *thumb = NULL;
         if (lnv_win32_make_thumb_ref_(artwork_encoded, artwork_encoded_len, &thumb) && thumb != NULL) {
-            (void)st->updater->lpVtbl->put_Thumbnail(st->updater, thumb);
+            hr = st->updater->lpVtbl->put_Thumbnail(st->updater, thumb);
+            if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
             ((LnvIInspectable_ *)thumb)->lpVtbl->Release((LnvIInspectable_ *)thumb);
         }
     } else if (artwork_rgba != NULL && artwork_w > 0u && artwork_h > 0u) {
@@ -1102,16 +1152,24 @@ LnvResult lnv_win32_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControl
                                              &bmp, &bmp_sz) == LNV_OK) {
             void *thumb = NULL;
             if (lnv_win32_make_thumb_ref_(bmp, bmp_sz, &thumb) && thumb != NULL) {
-                (void)st->updater->lpVtbl->put_Thumbnail(st->updater, thumb);
+                hr = st->updater->lpVtbl->put_Thumbnail(st->updater, thumb);
+                if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
                 ((LnvIInspectable_ *)thumb)->lpVtbl->Release((LnvIInspectable_ *)thumb);
             }
             lnv_free(p->allocator, bmp, bmp_sz, 1u);
         }
     }
-    (void)st->updater->lpVtbl->Update(st->updater);
+    hr = st->updater->lpVtbl->Update(st->updater);
+    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
     st->dur_ns = duration_ns > 0 ? duration_ns : 0;
     if (st->dur_ns > 0) {
-        lnv_win32_push_timeline_(st, st->pos_ns, st->dur_ns, st->rate, st->sampled_mono_ns, st->state);
+        hr = lnv_win32_push_timeline_(st, st->pos_ns, st->dur_ns, st->rate, st->sampled_mono_ns, st->state);
+        if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+    }
+    if (FAILED(first_err)) {
+        return lnv_platform_fail_(p, LNV_ERR_IO,
+                                  "lnv_media_controls_set_metadata: WinRT updater failed (0x%08lx)",
+                                  (unsigned long)first_err);
     }
     return LNV_OK;
 }
@@ -1122,7 +1180,7 @@ LnvResult lnv_win32_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControl
                                                  LnvMediaPlaybackState state, bool jumped)
 {
     LnvWin32Smtc_ *st = (LnvWin32Smtc_ *)lnv_media_controls_get_backend_(mc);
-    LNV_UNUSED(p);
+    HRESULT hr;
     LNV_UNUSED(jumped);
     if (st == NULL || st->smtc == NULL) return LNV_ERR_PRECONDITION;
     st->pos_ns = position_ns;
@@ -1130,7 +1188,12 @@ LnvResult lnv_win32_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControl
     st->rate = playback_rate > 0.0 ? playback_rate : 1.0;
     st->sampled_mono_ns = sampled_mono_ns;
     st->state = state;
-    lnv_win32_push_timeline_(st, st->pos_ns, st->dur_ns, st->rate, st->sampled_mono_ns, st->state);
+    hr = lnv_win32_push_timeline_(st, st->pos_ns, st->dur_ns, st->rate, st->sampled_mono_ns, st->state);
+    if (FAILED(hr)) {
+        return lnv_platform_fail_(p, LNV_ERR_IO,
+                                  "lnv_media_controls_set_timeline: WinRT timeline failed (0x%08lx)",
+                                  (unsigned long)hr);
+    }
     return LNV_OK;
 }
 

@@ -128,6 +128,7 @@ typedef struct LnvMprisRec_ {
     char art_url[LNV_MPRIS_ART_PATH_CAP_ + 16u];
     uint32_t art_seq;
     uint32_t auto_track_seq;
+    bool using_auto_track;
 
     /* Inbound commands posted by worker, drained on owner thread. */
     LnvMediaControlEventData inbound[LNV_MPRIS_MAX_INBOUND_];
@@ -198,20 +199,28 @@ static void lnv_mpris_build_bus_name_(const char *app_id, char *out, size_t cap)
                    san, (unsigned long)getpid(), (unsigned)seq);
 }
 
-static void lnv_mpris_make_track_path_(const char *track_id, bool has_meta, uint32_t *auto_seq,
+static void lnv_mpris_make_track_path_(const char *track_id, bool has_meta,
+                                       uint32_t *auto_seq, bool *using_auto,
                                        char *out, size_t cap)
 {
     uint64_t h = 14695981039346656037ull;
     const unsigned char *s;
     if (!has_meta) {
+        if (using_auto != NULL) *using_auto = false;
         (void)snprintf(out, cap, "%s", LNV_MPRIS_NO_TRACK_);
         return;
     }
     if (track_id == NULL || track_id[0] == '\0') {
-        uint32_t id = (auto_seq != NULL) ? ++(*auto_seq) : 1u;
+        uint32_t id;
+        if (using_auto != NULL && !*using_auto) {
+            if (auto_seq != NULL) ++(*auto_seq);
+            *using_auto = true;
+        }
+        id = (auto_seq != NULL && *auto_seq != 0u) ? *auto_seq : 1u;
         (void)snprintf(out, cap, "/org/lunivect/MediaPlayer2/Track/auto_%u", (unsigned)id);
         return;
     }
+    if (using_auto != NULL) *using_auto = false;
     for (s = (const unsigned char *)track_id; *s != '\0'; ++s) {
         h ^= (uint64_t)(*s);
         h *= 1099511628211ull;
@@ -727,13 +736,16 @@ static void lnv_mpris_on_message_(LnvLinuxDBus_ *bus, void *ctx, LnvDBusMessage_
         else if (strcmp(member, "Seek") == 0) {
             LnvDBusMessageIter_ it;
             int64_t off_us = 0;
-            if (api->msg_iter_init(msg, &it) && api->msg_iter_get_arg_type(&it) == LNV_DBUS_TYPE_INT64_) {
-                api->msg_iter_get_basic(&it, &off_us);
-                ev.cmd = LNV_MEDIA_CMD_SEEK_REL;
-                if (off_us > INT64_MAX / 1000ll) ev.delta_ns = INT64_MAX;
-                else if (off_us < INT64_MIN / 1000ll) ev.delta_ns = INT64_MIN;
-                else ev.delta_ns = off_us * 1000ll;
+            if (!api->msg_iter_init(msg, &it) || api->msg_iter_get_arg_type(&it) != LNV_DBUS_TYPE_INT64_) {
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.InvalidArgs",
+                                      "Seek expects int64 offset");
+                return;
             }
+            api->msg_iter_get_basic(&it, &off_us);
+            ev.cmd = LNV_MEDIA_CMD_SEEK_REL;
+            if (off_us > INT64_MAX / 1000ll) ev.delta_ns = INT64_MAX;
+            else if (off_us < INT64_MIN / 1000ll) ev.delta_ns = INT64_MIN;
+            else ev.delta_ns = off_us * 1000ll;
         } else if (strcmp(member, "SetPosition") == 0) {
             LnvDBusMessageIter_ it;
             const char *tid = NULL;
@@ -969,7 +981,7 @@ static void lnv_mpris_task_meta_(LnvLinuxDBus_ *bus, void *ctx)
     memcpy(rec->title, t->title, sizeof(rec->title));
     memcpy(rec->artist, t->artist, sizeof(rec->artist));
     memcpy(rec->album, t->album, sizeof(rec->album));
-    lnv_mpris_make_track_path_(t->track_id, t->has_meta, &rec->auto_track_seq,
+    lnv_mpris_make_track_path_(t->track_id, t->has_meta, &rec->auto_track_seq, &rec->using_auto_track,
                                rec->track_path, sizeof(rec->track_path));
     rec->dur_ns = t->duration_ns;
 
@@ -1115,7 +1127,8 @@ LnvResult lnv_linux_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
         (void)snprintf(rec->display_name, sizeof(rec->display_name), "%s", display_name);
     }
     lnv_mpris_build_bus_name_(app_id, rec->bus_name, sizeof(rec->bus_name));
-    lnv_mpris_make_track_path_(NULL, false, &rec->auto_track_seq, rec->track_path, sizeof(rec->track_path));
+    lnv_mpris_make_track_path_(NULL, false, &rec->auto_track_seq, &rec->using_auto_track,
+                               rec->track_path, sizeof(rec->track_path));
 
     memset(&hooks, 0, sizeof(hooks));
     hooks.ctx = &lnv_mpris_hub_;
@@ -1330,11 +1343,6 @@ void lnv_linux_media_controls_pump_(LnvPlatform *p)
             }
         }
     }
-}
-
-void lnv_linux_media_controls_shutdown_platform_(LnvPlatform *p)
-{
-    LNV_UNUSED(p);
 }
 
 bool lnv_linux_media_controls_bus_name_for_test_(const LnvMediaControls *mc, char *out_buf, size_t out_cap)
