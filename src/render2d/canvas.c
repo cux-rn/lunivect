@@ -3139,7 +3139,7 @@ static void r2d_draw_glass(LnvCanvas *c, const LnvCanvasGlass *d)
 {
     static const char fn[] = "lnv_canvas_draw_glass";
     LnvRender2D *r = c->r2d;
-    float opacity = d->opacity * c->opacity, x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f, grow = 0.2f * d->merge, reach = 0.0f;
+    float opacity = d->opacity * c->opacity, x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f, grow = 0.3f * d->merge, reach = 0.0f;
     LnvR2dGlassPlace_ g;
     LnvR2dDrawItem_ item;
     LnvR2dGlassParams_ *params;
@@ -3160,7 +3160,7 @@ static void r2d_draw_glass(LnvCanvas *c, const LnvCanvasGlass *d)
     }
     all = lnv_rect(x0, y0, x1 - x0, y1 - y0);
     if (n == 0u || opacity <= 0.0f || !r2d_glass_place(c, all, &g)) return;
-    if (n == 1u) grow = 0.0f;   /* merged shapes leave their common rectangle by up to 0.1 * merge (measured) */
+    if (n == 1u) grow = 0.0f;   /* merged shapes leave their common rectangle, by up to 0.26 * merge (measured) */
     if (d->shadow.a != 0u) {
         reach = 2.0f * d->shadow_sigma + (fabsf(d->shadow_offset.x) > fabsf(d->shadow_offset.y) ? fabsf(d->shadow_offset.x)
                                                                                                 : fabsf(d->shadow_offset.y));

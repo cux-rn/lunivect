@@ -2250,6 +2250,7 @@ static void run_filter_validation(LnvGpuBackend backend)
                                                 LNV_GPU_FORMAT_BGRA8_UNORM_SRGB};
         LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
         LnvGpuTextureData init;
+        if ((lnv_gpu_device_format_features(f.dev, formats[i]) & LNV_GPU_FORMAT_FEATURE_SAMPLED) == 0u) continue;
         td.format = formats[i];
         td.width = i == 2u ? 66u * 66u : 8u;
         td.height = i == 2u ? 66u : 1u;
@@ -3079,9 +3080,13 @@ static void run_backdrop_translucent(LnvGpuBackend backend)
     static const unsigned char alphas[3] = {0u, 128u, 255u};
     LnvRect rect = lnv_rect(40, 24, 70, 60);
     LnvColor8 dark = lnv_color8(0u, 0u, 0u, 200u);
+    unsigned char same[256 * 4];
+    LnvGpuTexture curves;
     FtFx f;
     int i, k, x, y;
     if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    for (i = 0; i < 256 * 4; ++i) same[i] = (unsigned char)(i / 4);
+    curves = ft_table_texture(&f, same, 256u, 1u);
     for (i = 0; i < 3; ++i) {
         LnvColor8 clear = lnv_color8(230u, 180u, 90u, alphas[i]);
         LnvFilterOp ops[2];
@@ -3098,10 +3103,15 @@ static void run_backdrop_translucent(LnvGpuBackend backend)
         glass = bd_blurred(scene, 6.0f);
         want = bd_copy(scene);
         bd_apply(want, glass, rect, 10.0f, 0.75f);
-        snprintf(what, sizeof(what), "clear alpha %d", (int)alphas[i]);
-        LNV_CHECK_OK(ft_render(&f, 1.0f, clear, bd_draw_simple, &b));
-        ft_read(&f);
-        bd_compare(&f, want, 4, what);
+        for (k = 0; k < 2; ++k) {   /* a table that changes nothing does not turn it into an overlay */
+            snprintf(what, sizeof(what), "clear alpha %d%s", (int)alphas[i], k == 0 ? "" : ", curves");
+            LNV_CHECK_OK(ft_render(&f, 1.0f, clear, bd_draw_simple, &b));
+            ft_read(&f);
+            bd_compare(&f, want, 4, what);
+            ops[1] = lnv_filter_color_lut(curves, LNV_FILTER_LUT_CURVES);
+            b.filter_count = 2u;
+        }
+        ops[1] = lnv_filter_drop_shadow(lnv_vec2(4, 4), 3.0f, dark);
         free(want.p);
         /* A chain that makes the backdrop translucent on purpose is drawn over the original. */
         ref_shadow(glass, LNV_FILTER_DROP_SHADOW, 4, 4, 3.0f, 0, dark, false);
@@ -3124,6 +3134,7 @@ static void run_backdrop_translucent(LnvGpuBackend backend)
         free(glass.p);
         free(scene.p);
     }
+    lnv_gpu_texture_destroy(f.dev, curves);
     ft_destroy(&f);
 }
 
@@ -3251,7 +3262,7 @@ static void run_backdrop_load(LnvGpuBackend backend)
     t.size = (uint32_t)sizeof(t);
     t.texture = f.rt;
     t.load = LNV_GPU_LOAD_LOAD;
-    t.clear_color = lnv_color8(250u, 10u, 60u, 255u);   /* unused */
+    t.clear_color = lnv_color8(250u, 10u, 60u, 128u);   /* unused: neither shown nor taken for a translucent canvas */
     t.content_scale = 1.0f;
     LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
     LNV_CHECK_OK(lnv_render2d_begin(f.r2d, &t, &c));
@@ -4060,7 +4071,10 @@ static void run_glass_resources(LnvGpuBackend backend)
         LnvRender2DTarget t;
         LnvCanvas *c = NULL;
         LnvResult r;
-        if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) break;
+        if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {   /* no such device here */
+            i = 1;
+            break;
+        }
         memset(&t, 0, sizeof(t));
         t.size = (uint32_t)sizeof(t);
         t.texture = f.rt;
