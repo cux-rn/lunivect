@@ -4462,6 +4462,102 @@ static void run_ki308_huge_shadow_offset(LnvGpuBackend backend)
     ft_destroy(&f);
 }
 
+/* ---- KI-304: inner outline must not draw a spurious line along a max_texture_2d clip edge ---- */
+
+static void ki304_draw_(LnvCanvas *c, void *user)
+{
+    LnvFilterOp op = *(const LnvFilterOp *)user;
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvPaint green = lnv_paint_solid(lnv_color8(0u, 255u, 0u, 255u));
+    l.filters = &op;
+    l.filter_count = 1u;
+    lnv_canvas_push_layer(c, &l);
+    /* Extends past left/right edges (x = -40..600) while top/bottom (y = 20..108) stay inside the 512x128 target. */
+    lnv_canvas_fill_rect(c, lnv_rect(-40.0f, 20.0f, 640.0f, 88.0f), &green);
+    lnv_canvas_pop(c);
+}
+
+static void run_ki304_inner_outline_at_max_tex(LnvGpuBackend backend)
+{
+    const uint32_t w = 512u, h = 128u, pitch = 512u * 4u;
+    LnvGpuTextureDesc td;
+    LnvGpuTexture rt_old, rt;
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer rb = {0u};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    LnvFilterOp op;
+    unsigned char *px;
+    FtFx f;
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    rt_old = f.rt;
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = w;
+    td.height = h;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &rt) == LNV_OK);
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)pitch * h;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &rb) == LNV_OK);
+    px = (unsigned char *)calloc(pitch, h);
+    LNV_REQUIRE(px != NULL);
+    f.rt = rt;
+
+    op = lnv_filter_outline(0.0f, lnv_color8(255u, 0u, 0u, 255u));
+    op.u.outline.inner = 4.0f;
+
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+    {
+        uint32_t saved_max = f.r2d->caps.max_texture_2d;
+        f.r2d->caps.max_texture_2d = w;
+        LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 255u, 255u), ki304_draw_, &op));
+        f.r2d->caps.max_texture_2d = saved_max;
+
+        LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        memset(&reg, 0, sizeof(reg));
+        reg.width = w;
+        reg.height = h;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, pitch);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb, 0u, px, (uint64_t)pitch * h));
+
+        {
+            const unsigned char *left = px + (size_t)64 * pitch + (size_t)0 * 4u;
+            const unsigned char *right = px + (size_t)64 * pitch + (size_t)(w - 1u) * 4u;
+            const unsigned char *top_edge = px + (size_t)21 * pitch + (size_t)256 * 4u;
+            if (left[0] != 0u || left[1] != 255u || left[2] != 0u) {
+                lnv_test_failf(__FILE__, __LINE__, "ki304 left edge (0,64) got (%u,%u,%u), want green (0,255,0)",
+                               (unsigned)left[0], (unsigned)left[1], (unsigned)left[2]);
+            }
+            if (right[0] != 0u || right[1] != 255u || right[2] != 0u) {
+                lnv_test_failf(__FILE__, __LINE__, "ki304 right edge (511,64) got (%u,%u,%u), want green (0,255,0)",
+                               (unsigned)right[0], (unsigned)right[1], (unsigned)right[2]);
+            }
+            if (top_edge[0] < 200u || top_edge[1] > 40u) {
+                lnv_test_failf(__FILE__, __LINE__, "ki304 real top inner outline (256,21) got (%u,%u,%u), want red",
+                               (unsigned)top_edge[0], (unsigned)top_edge[1], (unsigned)top_edge[2]);
+            }
+        }
+    }
+#endif
+
+    free(px);
+    lnv_gpu_buffer_destroy(f.dev, rb);
+    lnv_gpu_texture_destroy(f.dev, rt);
+    f.rt = rt_old;
+    ft_destroy(&f);
+}
+
 #define DEFINE_FILTER_SUITE(name, backend_enum)                                                      \
     static void ft_##name##_blur(void) { run_filter_blur(backend_enum); }                            \
     static void ft_##name##_tile(void) { run_filter_tile_modes(backend_enum); }                      \
@@ -4506,6 +4602,7 @@ static void run_ki308_huge_shadow_offset(LnvGpuBackend backend)
     static void ft_##name##_ki307(void) { run_ki307_asymmetric_rrect(backend_enum); }                \
     static void ft_##name##_ki309(void) { run_ki309_float_layer_alpha_gt1(backend_enum); }           \
     static void ft_##name##_ki308(void) { run_ki308_huge_shadow_offset(backend_enum); }              \
+    static void ft_##name##_ki304(void) { run_ki304_inner_outline_at_max_tex(backend_enum); }        \
     LNV_TEST_SUITE(render2d_filters_##name) = {                                                      \
         {"render2d." #name ".filter_blur", ft_##name##_blur},                                        \
         {"render2d." #name ".filter_tile_modes", ft_##name##_tile},                                  \
@@ -4550,6 +4647,7 @@ static void run_ki308_huge_shadow_offset(LnvGpuBackend backend)
         {"render2d." #name ".ki307_asymmetric_rrect", ft_##name##_ki307},                            \
         {"render2d." #name ".ki309_float_layer_alpha_gt1", ft_##name##_ki309},                       \
         {"render2d." #name ".ki308_huge_shadow_offset", ft_##name##_ki308},                          \
+        {"render2d." #name ".ki304_inner_outline_at_max_tex", ft_##name##_ki304},                    \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_filters_##name);
 
