@@ -4437,6 +4437,7 @@ static void run_ki309_float_layer_alpha_gt1(LnvGpuBackend backend)
 
 typedef struct Ki308Case_ {
     LnvFilterOp op;
+    LnvRect rect;
 } Ki308Case_;
 
 static void ki308_draw_(LnvCanvas *c, void *user)
@@ -4447,7 +4448,7 @@ static void ki308_draw_(LnvCanvas *c, void *user)
     l.filters = &k->op;
     l.filter_count = 1u;
     lnv_canvas_push_layer(c, &l);
-    lnv_canvas_fill_rect(c, lnv_rect(32.0f, 24.0f, 64.0f, 48.0f), &green);
+    lnv_canvas_fill_rect(c, k->rect, &green);
     lnv_canvas_pop(c);
 }
 
@@ -4466,6 +4467,7 @@ static void run_ki308_huge_shadow_offset(LnvGpuBackend backend)
 
         /* Case 1: drop shadow far off-canvas to the right. */
         k.op = lnv_filter_drop_shadow(lnv_vec2(20000.0f, 0.0f), 8.0f, lnv_color8(255u, 0u, 0u, 255u));
+        k.rect = lnv_rect(32.0f, 24.0f, 64.0f, 48.0f);
         LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 255u, 255u), ki308_draw_, &k));
         ft_read(&f);
         {
@@ -4477,6 +4479,7 @@ static void run_ki308_huge_shadow_offset(LnvGpuBackend backend)
 
         /* Case 2: inner shadow far off-canvas diagonally. */
         k.op = lnv_filter_inner_shadow(lnv_vec2(17000.0f, 17000.0f), 8.0f, lnv_color8(255u, 0u, 0u, 255u));
+        k.rect = lnv_rect(32.0f, 24.0f, 64.0f, 48.0f);
         LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 255u, 255u), ki308_draw_, &k));
         ft_read(&f);
         {
@@ -4493,6 +4496,23 @@ static void run_ki308_huge_shadow_offset(LnvGpuBackend backend)
         if (max_w > 512u || max_h > 512u) {
             lnv_test_failf(__FILE__, __LINE__, "ki308 pooled layer too large: %ux%u (want <= 512x512)",
                            (unsigned)max_w, (unsigned)max_h);
+        }
+
+        /* Case 3: small canvas (160x120), moderate off-canvas caster at x=-560 with offset=600 DIP
+         * must still cast its red shadow onto the canvas at (40..120, 30..90). */
+        k.op = lnv_filter_drop_shadow(lnv_vec2(600.0f, 0.0f), 4.0f, lnv_color8(255u, 0u, 0u, 255u));
+        k.rect = lnv_rect(-560.0f, 30.0f, 80.0f, 60.0f);
+        LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 255u, 255u), ki308_draw_, &k));
+        ft_read(&f);
+        {
+            const unsigned char *bg = f.px + (size_t)8 * FT_PITCH + (size_t)8 * 4u;
+            const unsigned char *sh = f.px + (size_t)60 * FT_PITCH + (size_t)80 * 4u;
+            LNV_CHECK(bg[0] == 0u && bg[1] == 0u && bg[2] == 255u);
+            if (sh[0] < 200u || sh[1] > 20u || sh[2] > 20u) {
+                lnv_test_failf(__FILE__, __LINE__,
+                               "ki308 off-canvas shadow (offset=600) missing at (80,60): RGB=(%u,%u,%u) (want red)",
+                               (unsigned)sh[0], (unsigned)sh[1], (unsigned)sh[2]);
+            }
         }
         f.r2d->caps.max_texture_2d = saved_max;
     }

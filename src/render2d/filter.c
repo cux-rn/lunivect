@@ -374,8 +374,9 @@ static LnvR2dBox_ r2d_flt_shadow_input(const LnvR2dFilterStep_ *s, LnvR2dBox_ ou
 }
 
 /* Return true when uniting `out` with its shifted shadow source would blow up layer memory
- * (KI-308: huge offsets such as 17000-40000 DIP on a small canvas). Normal offsets stay far
- * below 16x max(out_area, 128*128). */
+ * (KI-308: huge offsets such as 17000-40000 DIP on a small canvas). Normal offsets — including
+ * off-canvas casters on small canvases — stay within 4x max(out_extent, 512) per axis and
+ * 16x max(out_area, 512*512) in area. */
 static bool r2d_flt_shadow_too_far(LnvR2dBox_ out, LnvR2dBox_ shadow)
 {
     LnvR2dBox_ u = r2d_flt_box_union(out, shadow);
@@ -383,10 +384,13 @@ static bool r2d_flt_shadow_too_far(LnvR2dBox_ out, LnvR2dBox_ shadow)
     int64_t oh = (int64_t)out.y1 - (int64_t)out.y0;
     int64_t uw = (int64_t)u.x1 - (int64_t)u.x0;
     int64_t uh = (int64_t)u.y1 - (int64_t)u.y0;
-    int64_t base, limit;
+    int64_t bw, bh, base, limit;
     if (ow <= 0 || oh <= 0 || uw <= 0 || uh <= 0) return false;
+    bw = ow > 512 ? ow : 512;
+    bh = oh > 512 ? oh : 512;
+    if (uw > bw * 4 || uh > bh * 4) return true;
     base = ow * oh;
-    if (base < 128LL * 128LL) base = 128LL * 128LL;
+    if (base < 512LL * 512LL) base = 512LL * 512LL;
     limit = base * 16LL;
     if (uw > limit / uh) return true;
     return uw * uh > limit;
