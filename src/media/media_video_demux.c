@@ -13,6 +13,7 @@
 
 #define LNV_VID_MAX_SAMPLES         524288u
 #define LNV_VID_MAX_EXTRADATA_BYTES 65536u
+#define LNV_VID_MAX_EDITS           64u
 
 /* ==== Helper utilities ======================================================================= */
 
@@ -34,6 +35,24 @@ static int64_t lnv_muldiv_i64_(int64_t val, int64_t num, int64_t den)
     if (!(v < (double)INT64_MAX)) return INT64_MAX;
     if (!(v > (double)INT64_MIN)) return INT64_MIN;
     return (int64_t)v;
+}
+
+static void lnv_vid_set_shown_range_(LnvMediaVideoSampleTable_ *tbl, int64_t end_ns)
+{
+    uint32_t i;
+    int64_t last = INT64_MIN;
+    tbl->first_pts_ns = INT64_MAX;
+    for (i = 0u; i < tbl->count; ++i) {
+        int64_t t = tbl->samples[i].pts_ns;
+        if (t < tbl->first_pts_ns) tbl->first_pts_ns = t;
+        if (t > last && (end_ns <= 0 || t < end_ns)) last = t;
+    }
+    if (last == INT64_MIN) { /* an end before all pictures is damaged */
+        lnv_vid_set_shown_range_(tbl, 0);
+        return;
+    }
+    tbl->last_pts_ns = last;
+    tbl->end_ns = end_ns > 0 ? end_ns : 0;
 }
 
 static LnvResult lnv_vid_validate_dims_(LnvContext *ctx, uint32_t w, uint32_t h)
@@ -367,6 +386,8 @@ LnvResult lnv_media_ivf_probe_(LnvMediaSource *src)
         }
     }
 
+    lnv_vid_set_shown_range_(tbl, 0);
+
     vt->track_index = 0u;
     vt->kind = LNV_MEDIA_TRACK_VIDEO;
     vt->codec = codec;
@@ -399,6 +420,12 @@ typedef struct Mp4TrackBuild_ {
     uint32_t timescale;
     uint64_t duration_ticks;
     char     language[16];
+
+    /* Edit list: the time before the track begins and the length of what is shown are in units of the movie. */
+    bool     has_edit;
+    uint64_t edit_empty;
+    uint64_t edit_length; /* 0: to the end */
+    int64_t  edit_start;  /* in units of the track */
 
     /* Video stsd fields */
     LnvMediaCodec     video_codec;
@@ -712,8 +739,30 @@ static uint32_t mp4_mappable_samples_(const Mp4TrackBuild_ *tb, uint32_t declare
     return total < (uint64_t)declared ? (uint32_t)total : declared;
 }
 
+/* Where the track is on the time line of the file: added to the time of each sample, in ns. Also the end of what is
+ * shown, or 0. Of several edits only the first is used. */
+static int64_t mp4_edit_shift_ns_(const Mp4TrackBuild_ *tb, uint32_t movie_timescale, int64_t *out_end_ns)
+{
+    int64_t ts = (int64_t)(tb->timescale != 0u ? tb->timescale : 1000u);
+    int64_t empty_ns = 0;
+    *out_end_ns = 0;
+    /* An edit that starts behind the end of the track is damaged: play the whole track. */
+    if (!tb->has_edit || (tb->duration_ticks > 0u && (uint64_t)tb->edit_start >= tb->duration_ticks)) return 0;
+    if (movie_timescale > 0u) {
+        if (tb->edit_empty > 0u) {
+            empty_ns = lnv_muldiv_i64_((int64_t)(tb->edit_empty > (uint64_t)INT64_MAX ? (uint64_t)INT64_MAX : tb->edit_empty),
+                                       1000000000LL, (int64_t)movie_timescale);
+        }
+        if (tb->edit_length > 0u && tb->edit_length <= (uint64_t)INT64_MAX) {
+            *out_end_ns = lnv_add_sat_i64_(empty_ns, lnv_muldiv_i64_((int64_t)tb->edit_length, 1000000000LL,
+                                                                    (int64_t)movie_timescale));
+        }
+    }
+    return empty_ns - lnv_muldiv_i64_(tb->edit_start, 1000000000LL, ts);
+}
+
 static LnvResult mp4_build_video_samples_(LnvContext *ctx, const LnvAllocator *alloc, int64_t file_size,
-                                          const Mp4TrackBuild_ *tb, uint32_t *io_total_samples,
+                                          const Mp4TrackBuild_ *tb, uint32_t movie_timescale, uint32_t *io_total_samples,
                                           uint64_t *io_total_sample_bytes, LnvMediaVideoSampleTable_ *out_tbl)
 {
     uint32_t n = tb->stsz_sample_count;
@@ -729,6 +778,8 @@ static LnvResult mp4_build_video_samples_(LnvContext *ctx, const LnvAllocator *a
     uint32_t stss_i = 0u;
     int64_t dts_ticks = 0;
     int64_t ts = (int64_t)(tb->timescale != 0u ? tb->timescale : 1000u);
+    int64_t end_ns = 0;
+    int64_t shift_ns = mp4_edit_shift_ns_(tb, movie_timescale, &end_ns);
 
     if (n == 0u || tb->chunk_count == 0u || tb->stsc_count == 0u || file_size <= 0) return LNV_ERR_INVALID_DATA;
     n = mp4_mappable_samples_(tb, n);
@@ -860,12 +911,9 @@ static LnvResult mp4_build_video_samples_(LnvContext *ctx, const LnvAllocator *a
                 memset(&smp, 0, sizeof(smp));
                 smp.offset = cur_off;
                 smp.size = sz;
-                smp.dts_ns = lnv_muldiv_i64_(dts_ticks, 1000000000LL, ts);
-                {
-                    int64_t pts_ticks = lnv_add_sat_i64_(dts_ticks, (int64_t)cto);
-                    if (pts_ticks < 0) pts_ticks = 0;
-                    smp.pts_ns = lnv_muldiv_i64_(pts_ticks, 1000000000LL, ts);
-                }
+                smp.dts_ns = lnv_add_sat_i64_(lnv_muldiv_i64_(dts_ticks, 1000000000LL, ts), shift_ns);
+                smp.pts_ns = lnv_add_sat_i64_(lnv_muldiv_i64_(lnv_add_sat_i64_(dts_ticks, (int64_t)cto), 1000000000LL, ts),
+                                              shift_ns);
                 smp.duration_ns = lnv_muldiv_i64_((int64_t)delta, 1000000000LL, ts);
                 smp.is_keyframe = is_kf;
                 out_tbl->samples[out_tbl->count++] = smp;
@@ -877,9 +925,41 @@ static LnvResult mp4_build_video_samples_(LnvContext *ctx, const LnvAllocator *a
         c_idx++;
     }
     if (out_tbl->count == 0u) return LNV_ERR_INVALID_DATA;
+    lnv_vid_set_shown_range_(out_tbl, end_ns);
     *io_total_samples += out_tbl->count;
     *io_total_sample_bytes += track_bytes;
     return LNV_OK;
+}
+
+/* elst: any number of empty edits, then the first one that shows something. */
+static void mp4_parse_elst_(LnvMediaReader_ *r, int64_t pay, int64_t next, Mp4TrackBuild_ *tb)
+{
+    uint8_t b[20];
+    uint32_t count, i, size;
+    uint64_t empty = 0u;
+    if (next - pay < 8 || lnv_mr_seek_(r, pay, LNV_MEDIA_SEEK_SET) < 0 || !lnv_mr_read_exact_(r, b, 8u)) return;
+    size = b[0] == 1u ? 20u : 12u;
+    count = lnv_media_rd_u32be_(b + 4);
+    if (count > LNV_VID_MAX_EDITS) count = LNV_VID_MAX_EDITS;
+    if ((int64_t)count * (int64_t)size > next - (pay + 8)) return;
+    for (i = 0u; i < count; ++i) {
+        uint64_t length;
+        int64_t start;
+        if (!lnv_mr_read_exact_(r, b, size)) return;
+        length = size == 20u ? lnv_media_rd_u64be_(b) : (uint64_t)lnv_media_rd_u32be_(b);
+        start = size == 20u ? (int64_t)lnv_media_rd_u64be_(b + 8) : (int64_t)(int32_t)lnv_media_rd_u32be_(b + 4);
+        if (start == -1) {
+            empty = length > UINT64_MAX - empty ? UINT64_MAX : empty + length;
+        } else if (start >= 0) {
+            tb->has_edit = true;
+            tb->edit_empty = empty;
+            tb->edit_length = length;
+            tb->edit_start = start;
+            return;
+        } else {
+            return; /* damaged */
+        }
+    }
 }
 
 static LnvResult mp4_parse_trak_(LnvContext *ctx, const LnvAllocator *alloc, LnvMediaReader_ *r,
@@ -893,13 +973,15 @@ static LnvResult mp4_parse_trak_(LnvContext *ctx, const LnvAllocator *alloc, Lnv
         (*box_count)++;
         if (!mp4_read_box_hdr_(r, pos, end, &fcc, &pay, &next)) break;
 
-        if (fcc == MP4_FCC('m','d','i','a') || fcc == MP4_FCC('m','i','n','f')) {
+        if (fcc == MP4_FCC('m','d','i','a') || fcc == MP4_FCC('m','i','n','f') || fcc == MP4_FCC('e','d','t','s')) {
             LnvResult res = mp4_parse_trak_(ctx, alloc, r, pay, next, tb, box_count, depth + 1u);
             if (res != LNV_OK) return res;
         } else if (fcc == MP4_FCC('s','t','b','l') && tb->stbl_end == 0) {
             /* Defer stbl parsing until hdlr has been read (ISO 14496-12 allows minf before hdlr). */
             tb->stbl_start = pay;
             tb->stbl_end = next;
+        } else if (fcc == MP4_FCC('e','l','s','t') && !tb->has_edit) {
+            mp4_parse_elst_(r, pay, next, tb);
         } else if (fcc == MP4_FCC('m','d','h','d') && next - pay >= 24) {
             uint8_t b[36];
             size_t want = (size_t)((next - pay) < 36 ? (next - pay) : 36);
@@ -966,12 +1048,19 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
         if (!mp4_read_box_hdr_(&src->reader, pos, fsz, &fcc, &pay, &next)) break;
         if (fcc == MP4_FCC('m','o','o','v')) {
             int64_t mpos = pay;
+            uint32_t movie_timescale = 0u;
             while (mpos + 8 <= next && box_count < LNV_MEDIA_MAX_BOX_SCAN) {
                 uint32_t mfcc = 0u;
                 int64_t mpay = 0, mnext = 0;
                 box_count++;
                 if (!mp4_read_box_hdr_(&src->reader, mpos, next, &mfcc, &mpay, &mnext)) break;
-                if (mfcc == MP4_FCC('t','r','a','k')) {
+                if (mfcc == MP4_FCC('m','v','h','d') && mnext - mpay >= 24) { /* always before the tracks */
+                    uint8_t mb[24];
+                    if (lnv_mr_seek_(&src->reader, mpay, LNV_MEDIA_SEEK_SET) >= 0 &&
+                        lnv_mr_read_exact_(&src->reader, mb, 24u)) {
+                        movie_timescale = lnv_media_rd_u32be_(mb + (mb[0] == 1u ? 20 : 12));
+                    }
+                } else if (mfcc == MP4_FCC('t','r','a','k')) {
                     if (total_tracks >= LNV_MEDIA_MAX_TRACKS) {
                         /* RFC-0019 §3.1: record first 64 tracks, silently ignore extras, flag tracks_truncated. */
                         src->tracks_truncated = true;
@@ -992,7 +1081,7 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
                             if (res == LNV_OK) {
                                 LnvMediaVideoSampleTable_ stbl;
                                 memset(&stbl, 0, sizeof(stbl));
-                                res = mp4_build_video_samples_(src->ctx, src->alloc, fsz, &tb,
+                                res = mp4_build_video_samples_(src->ctx, src->alloc, fsz, &tb, movie_timescale,
                                                                &total_video_samples, &total_video_sample_bytes,
                                                                &stbl);
                                 if (res == LNV_OK && vcount < LNV_MEDIA_MAX_TRACKS) {
@@ -1039,6 +1128,7 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
                                     } else {
                                         vi->fps_den = 1u;
                                     }
+                                    if (stbl.end_ns > 0) vi->duration_ns = stbl.end_ns;
                                     vi->is_seekable = true;
                                     snprintf(vi->container_name, sizeof(vi->container_name), "%s", "mp4");
                                     snprintf(vi->language, sizeof(vi->language), "%s", tb.language);

@@ -304,6 +304,11 @@ typedef struct LnvMediaVideoSampleTable_ {
     bool                  is_ivf;
     uint8_t              *extradata;      /* MP4 avcC/hvcC codec config bytes (owned by source->alloc) */
     uint32_t              extradata_size;
+    /* The part of the track that is shown (MP4 edit list). Samples before it have negative times: they are decoded,
+     * because later ones refer to them, and left out by the common part of the decoder. */
+    int64_t               first_pts_ns;   /* the smallest time of all samples */
+    int64_t               last_pts_ns;    /* the time of the last picture that is shown */
+    int64_t               end_ns;         /* nothing is shown from here on; 0: no such limit */
 } LnvMediaVideoSampleTable_;
 
 typedef void (*LnvMediaVideoFrameReleaseFn_)(LnvMediaVideoFrame *frame);

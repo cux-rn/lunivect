@@ -119,7 +119,7 @@ static LnvResult lnv_dav1d_picture_to_frame_(LnvMediaVideoDecoder *dec, const Da
     pw[2] = pw[1]; ph[2] = ph[1]; pbpp[2] = bpp;
 
     memset(&fi, 0, sizeof(fi));
-    fi.pts_ns = pic->m.timestamp >= 0 ? pic->m.timestamp : 0;
+    fi.pts_ns = pic->m.timestamp;
     fi.duration_ns = pic->m.duration > 0 ? pic->m.duration : 0;
     fi.width = w;
     fi.height = h;
