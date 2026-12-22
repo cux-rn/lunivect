@@ -1243,7 +1243,7 @@ LnvResult lnv_command_palette_open(LnvUi *ui, LnvNode palette, LnvViewportId vie
     prev_focus = ui->focused_node;
     pd = lnv_popup_desc_default();
     pd.content = palette;
-    pd.anchor = (viewport == LNV_VIEWPORT_MAIN) ? (LnvNode){0u} : lnv_ui_viewport_root_(ui, viewport);
+    if (viewport != LNV_VIEWPORT_MAIN) pd.anchor = lnv_ui_viewport_root_(ui, viewport);
     pd.placement = LNV_POPUP_CENTER;
     pd.offset = lnv_vec2(0.0f, -60.0f);
     pd.flags = LNV_POPUP_MODAL | LNV_POPUP_LIGHT_DISMISS | LNV_POPUP_SCRIM;
