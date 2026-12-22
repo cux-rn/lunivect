@@ -14021,7 +14021,7 @@
         {
           "name": "LNV_FILTER_LUT_CUBE",
           "header": "lunivect/render2d.h",
-          "value": "2u             /* N*N x N, N <= 65: N slices side by side; red grows to the right within",
+          "value": "2u",
           "stability": "experimental"
         },
         {
