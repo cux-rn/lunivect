@@ -6764,6 +6764,8 @@ static void test_media_controls_sdl3(void)
                         const char *a_canplay[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:CanPlay", "variant:boolean:false", NULL};
                         const char *a_rate_big[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:Rate", "variant:double:1e300", NULL};
                         const char *a_setpos_badtrk[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", "objpath:/wrong/track", "int64:15000000", NULL};
+                        const char *a_setpos_noargs[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", NULL};
+                        const char *a_setpos_badtype[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", "string:/a", "int64:5", NULL};
                         const char *a_setpos_oob[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", obj_arg, "int64:999000000", NULL};
                         const char *a_setpos_ok[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", obj_arg, "int64:25000000", NULL};
                         const char *a_pause[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Pause", NULL};
@@ -6782,6 +6784,11 @@ static void test_media_controls_sdl3(void)
                         LNV_CHECK(!run_argv_capture_(a_canplay, out, sizeof(out)));
                         LNV_CHECK(!run_argv_capture_(a_rate_big, out, sizeof(out)));
                         LNV_CHECK(!run_argv_capture_(a_seek_bad, out, sizeof(out)));
+                        /* 52-platform-new #16: missing/wrong SetPosition argument types reply InvalidArgs. */
+                        LNV_CHECK(!run_argv_capture_(a_setpos_noargs, out, sizeof(out)));
+                        LNV_CHECK(strstr(out, "InvalidArgs") != NULL);
+                        LNV_CHECK(!run_argv_capture_(a_setpos_badtype, out, sizeof(out)));
+                        LNV_CHECK(strstr(out, "InvalidArgs") != NULL);
 
                         /* SetPosition: wrong track & out-of-range ignored; matching track in-range delivered. */
                         LNV_CHECK(run_argv_capture_(a_setpos_badtrk, NULL, 0u));
@@ -6892,10 +6899,16 @@ static void test_media_controls_sdl3(void)
                             }
                         }
 
-                        /* Clearing SET_RATE / NEXT makes Rate read-only and drops disabled inbound commands. */
+                        /* Clearing SET_RATE / SET_SHUFFLE / SET_REPEAT / NEXT makes Rate/Shuffle/LoopStatus
+                         * read-only (#15) and drops disabled inbound commands. */
                         LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PAUSED, LNV_MEDIA_CAP_PLAY));
                         lnv_sleep_ns(80 * LNV_NS_PER_MS);
                         LNV_CHECK(!run_argv_capture_(a_rate_dis, out, sizeof(out)));
+                        LNV_CHECK(strstr(out, "PropertyReadOnly") != NULL);
+                        LNV_CHECK(!run_argv_capture_(a_shuf, out, sizeof(out)));
+                        LNV_CHECK(strstr(out, "PropertyReadOnly") != NULL);
+                        LNV_CHECK(!run_argv_capture_(a_loop, out, sizeof(out)));
+                        LNV_CHECK(strstr(out, "PropertyReadOnly") != NULL);
                         LNV_CHECK(run_argv_capture_(a_next, NULL, 0u));
                         lnv_sleep_ns(50 * LNV_NS_PER_MS);
                         while (lnv_platform_poll_event(f.p, &ev)) {

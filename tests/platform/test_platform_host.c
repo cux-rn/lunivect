@@ -6984,6 +6984,74 @@ static void disc_task_free_(const LnvAllocator *a, void *ctx)
     lnv_atomic_fetch_add_u32(freed, 1u, LNV_ORDER_ACQ_REL);
 }
 
+typedef struct MprisOomFake_ {
+    int open_calls;
+    int fail_at_open;
+    int open_depth;
+    int bad_appends;
+    int bad_closes;
+    int abandons;
+    int sends;
+    int unrefs;
+} MprisOomFake_;
+
+static MprisOomFake_ g_mpris_oom_;
+static int g_mpris_oom_dummy_msg_;
+
+static LnvDBusMessage_ *moom_new_sig_(const char *p, const char *i, const char *n)
+{
+    LNV_UNUSED(p); LNV_UNUSED(i); LNV_UNUSED(n);
+    return (LnvDBusMessage_ *)&g_mpris_oom_dummy_msg_;
+}
+static void moom_unref_(LnvDBusMessage_ *m) { LNV_UNUSED(m); g_mpris_oom_.unrefs++; }
+static int moom_send_(LnvDBusConnection_ *c, LnvDBusMessage_ *m, uint32_t *s)
+{
+    LNV_UNUSED(c); LNV_UNUSED(m); LNV_UNUSED(s);
+    g_mpris_oom_.sends++;
+    return 1;
+}
+static void moom_init_append_(LnvDBusMessage_ *m, LnvDBusMessageIter_ *it)
+{
+    LNV_UNUSED(m);
+    memset(it, 0, sizeof(*it));
+    it->dummy4 = 1; /* root iter always open */
+}
+static int moom_open_(LnvDBusMessageIter_ *p, int type, const char *sig, LnvDBusMessageIter_ *sub)
+{
+    LNV_UNUSED(type); LNV_UNUSED(sig);
+    if (p->dummy4 != 1) { g_mpris_oom_.bad_appends++; return 0; }
+    g_mpris_oom_.open_calls++;
+    if (g_mpris_oom_.fail_at_open > 0 && g_mpris_oom_.open_calls == g_mpris_oom_.fail_at_open) {
+        sub->dummy4 = 0;
+        return 0;
+    }
+    sub->dummy4 = 1;
+    g_mpris_oom_.open_depth++;
+    return 1;
+}
+static int moom_append_(LnvDBusMessageIter_ *it, int type, const void *val)
+{
+    LNV_UNUSED(type); LNV_UNUSED(val);
+    if (it->dummy4 != 1) { g_mpris_oom_.bad_appends++; return 0; }
+    return 1;
+}
+static int moom_close_(LnvDBusMessageIter_ *p, LnvDBusMessageIter_ *sub)
+{
+    LNV_UNUSED(p);
+    if (sub->dummy4 != 1) { g_mpris_oom_.bad_closes++; return 0; }
+    sub->dummy4 = 0;
+    g_mpris_oom_.open_depth--;
+    return 1;
+}
+static void moom_abandon_(LnvDBusMessageIter_ *p, LnvDBusMessageIter_ *sub)
+{
+    LNV_UNUSED(p);
+    if (sub->dummy4 != 1) { g_mpris_oom_.bad_closes++; return; }
+    sub->dummy4 = 0;
+    g_mpris_oom_.open_depth--;
+    g_mpris_oom_.abandons++;
+}
+
 static void test_host_linux_dbus_disconnect_and_name(void)
 {
     HostFx f;
@@ -7048,6 +7116,51 @@ static void test_host_linux_dbus_disconnect_and_name(void)
             seg++;
         }
         LNV_CHECK(!bad_seg);
+    }
+
+    /* D. 52-platform-new #5: failing any open_container during PropertiesChanged must never append
+     *    into or close an unopened container, must balance open_depth via abandon, and must not send. */
+    {
+        int fail_n;
+        int total_opens = 0;
+        LnvDBusApi_ oapi;
+        DiscFakeConn_ odc;
+        LnvLinuxDBus_ *obus;
+
+        memset(&oapi, 0, sizeof(oapi));
+        oapi.conn_read_write = disc_rw_;
+        oapi.conn_pop_message = disc_pop_;
+        oapi.conn_get_unix_fd = disc_get_fd_;
+        oapi.msg_new_signal = moom_new_sig_;
+        oapi.msg_unref = moom_unref_;
+        oapi.conn_send = moom_send_;
+        oapi.msg_iter_init_append = moom_init_append_;
+        oapi.msg_iter_open_container = moom_open_;
+        oapi.msg_iter_append_basic = moom_append_;
+        oapi.msg_iter_close_container = moom_close_;
+        oapi.msg_iter_abandon_container_if_open = moom_abandon_;
+
+        memset(&odc, 0, sizeof(odc));
+        odc.fake_fd = -1;
+        obus = lnv_linux_dbus_create_fake_for_test_(f.p, &oapi, (LnvDBusConnection_ *)&odc, 200, true);
+        LNV_REQUIRE(obus != NULL);
+        memset(&g_mpris_oom_, 0, sizeof(g_mpris_oom_));
+        lnv_linux_media_controls_emit_props_for_test_(obus);
+        LNV_CHECK_EQ_INT(g_mpris_oom_.sends, 1);
+        LNV_CHECK_EQ_INT(g_mpris_oom_.open_depth, 0);
+        total_opens = g_mpris_oom_.open_calls;
+        LNV_CHECK(total_opens > 5);
+        for (fail_n = 1; fail_n <= total_opens; ++fail_n) {
+            memset(&g_mpris_oom_, 0, sizeof(g_mpris_oom_));
+            g_mpris_oom_.fail_at_open = fail_n;
+            lnv_linux_media_controls_emit_props_for_test_(obus);
+            LNV_CHECK_EQ_INT(g_mpris_oom_.bad_appends, 0);
+            LNV_CHECK_EQ_INT(g_mpris_oom_.bad_closes, 0);
+            LNV_CHECK_EQ_INT(g_mpris_oom_.open_depth, 0);
+            LNV_CHECK_EQ_INT(g_mpris_oom_.sends, 0);
+            LNV_CHECK_EQ_INT(g_mpris_oom_.unrefs, 1);
+        }
+        lnv_linux_dbus_destroy_(f.p, obus);
     }
 
     lnv_platform_destroy(f.p);
