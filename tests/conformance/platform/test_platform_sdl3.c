@@ -6206,6 +6206,38 @@ static void art_fail_free_(void *user, void *ptr, size_t size, size_t alignment)
     a->inner->free(a->inner->user, ptr, size, alignment);
 }
 
+#if defined(_WIN32)
+/* 52-platform-new #9: SetLayeredWindowAttributes fails on a window reparented to HWND_MESSAGE;
+ * set_opacity must return LNV_ERR_IO and revert the WS_EX_LAYERED bit it added. */
+static void test_set_opacity_rollback_sdl3(void)
+{
+    SdlFx f;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvPlatformWindow *w = NULL;
+    HWND hwnd;
+    LONG_PTR ex_before, ex_after;
+    SFX_INIT(&f);
+    wd.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+    wd.width = 160;
+    wd.height = 120;
+    wd.title = "Opacity Rollback";
+    LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+    hwnd = (HWND)w->surface.window;
+    LNV_REQUIRE(hwnd != NULL && IsWindow(hwnd));
+    ex_before = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    LNV_CHECK((ex_before & WS_EX_LAYERED) == 0);
+    /* Smoke test: on Win11 HWND_MESSAGE forces SetLayeredWindowAttributes failure (child-without-manifest
+     * rollback path is covered defensively by restoring ex when (ex & WS_EX_LAYERED) == 0). */
+    (void)SetParent(hwnd, HWND_MESSAGE);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_opacity(f.p, w, 0.5f), LNV_ERR_IO);
+    ex_after = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    LNV_CHECK((ex_after & WS_EX_LAYERED) == 0);
+    (void)SetParent(hwnd, NULL);
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+}
+#endif
+
 static void test_media_controls_sdl3(void)
 {
     SdlFx f;
@@ -6985,6 +7017,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.media_controls", test_media_controls_sdl3},
 #if defined(_WIN32)
     {"conformance.platform.media_controls_wake_no_deadlock", test_media_controls_wake_no_deadlock},
+    {"conformance.platform.set_opacity_rollback", test_set_opacity_rollback_sdl3},
 #endif
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
