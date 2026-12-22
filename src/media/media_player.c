@@ -1182,16 +1182,16 @@ static LnvResult mp_worker_start_(LnvMediaPlayer *p)
     return LNV_OK;
 }
 
-static void mp_worker_stop_and_join_(LnvMediaPlayer *p)
+/* `closing`: also get a worker that waits for the network out of its read. A cancelled reader need not work again,
+ * so this is not for a pause of the worker after which the source stays in use. */
+static void mp_worker_stop_and_join_(LnvMediaPlayer *p, bool closing)
 {
     if (!p->worker_running) return;
     lnv_mutex_lock(&p->mtx);
     p->worker_stop = true;
     lnv_cond_broadcast(&p->cv_worker);
     lnv_mutex_unlock(&p->mtx);
-    if (p->source != NULL) {
-        lnv_mr_cancel_(&p->source->reader);
-    }
+    if (closing) lnv_mr_cancel_(&p->source->reader);
     lnv_thread_join(p->worker);
     p->worker = NULL;
     p->worker_running = false;
@@ -1395,7 +1395,7 @@ LnvResult lnv_media_player_open(LnvMediaPlayer *player, LnvMediaSource *source)
 void lnv_media_player_close(LnvMediaPlayer *player)
 {
     if (player == NULL) return;
-    mp_worker_stop_and_join_(player);
+    mp_worker_stop_and_join_(player, true);
     mp_pres_ring_destroy_all_(player);
     mp_audio_destroy_owner_(player);
     if (player->video_dec != NULL) {
@@ -1429,6 +1429,43 @@ void lnv_media_player_close(LnvMediaPlayer *player)
     }
 }
 
+/* Tracks change while the worker is stopped. The clock is read first, because it may go with the stream. */
+static bool mp_begin_track_change_(LnvMediaPlayer *p)
+{
+    bool was_running = p->worker_running;
+    mp_worker_stop_and_join_(p, false);
+    lnv_mutex_lock(&p->mtx);
+    mp_set_anchor_locked_(p, mp_clock_locked_(p, 0).content_ns);
+    lnv_mutex_unlock(&p->mtx);
+    return was_running;
+}
+
+/* `opened` = the new track has a decoder, which is still at the start: take it to where the other one is. */
+static LnvResult mp_end_track_change_(LnvMediaPlayer *p, bool was_running, LnvResult r, bool opened,
+                                      const char *detail)
+{
+    lnv_mutex_lock(&p->mtx);
+    p->generation++;
+    if (r != LNV_OK && p->video_dec == NULL && p->audio_dec == NULL) {
+        mp_fail_locked_(p, r, detail);
+    } else if (opened) {
+        mp_post_seek_locked_(p, p->anchor_content_ns, LNV_MEDIA_SEEK_EXACT, false);
+    }
+    lnv_mutex_unlock(&p->mtx);
+
+    if (was_running) {
+        LnvResult wr = mp_worker_start_(p);
+        if (wr != LNV_OK) {
+            lnv_mutex_lock(&p->mtx);
+            mp_fail_locked_(p, wr, "media worker start failed");
+            lnv_mutex_unlock(&p->mtx);
+            if (r == LNV_OK) r = wr;
+        }
+    }
+    mp_audio_service_owner_(p);
+    return r;
+}
+
 LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, uint32_t track_index)
 {
     LnvResult r;
@@ -1440,47 +1477,15 @@ LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, uint32_t t
         return LNV_ERR_NOT_FOUND;
     }
 
-    was_running = player->worker_running;
-    mp_worker_stop_and_join_(player);
-    lnv_mutex_lock(&player->mtx);
-    mp_video_q_clear_locked_(player);
-    lnv_mutex_unlock(&player->mtx);
-
+    was_running = mp_begin_track_change_(player);
     player->video_track_index = track_index;
     r = mp_open_video_decoder_owner_(player);
-    if (r != LNV_OK) {
-        bool has_audio;
-        lnv_mutex_lock(&player->mtx);
-        player->video_eof = (player->video_dec == NULL);
-        player->generation++;
-        has_audio = (player->audio_dec != NULL);
-        if (!has_audio) {
-            mp_set_state_locked_(player, LNV_MEDIA_PLAYER_ERROR, player->anchor_content_ns);
-            mp_emit_simple_locked_(player, LNV_MEDIA_EVENT_ERROR, player->anchor_content_ns, r, false,
-                                   LNV_MEDIA_HW_FALLBACK_NONE, "video track open failed");
-        }
-        lnv_mutex_unlock(&player->mtx);
-        if (has_audio && was_running) {
-            (void)mp_worker_start_(player);
-        }
-        return r;
-    }
-
     lnv_mutex_lock(&player->mtx);
+    mp_video_q_clear_locked_(player);
     player->video_eof = (player->video_dec == NULL);
-    player->generation++;
-    if (player->video_dec != NULL && player->anchor_content_ns > 0) {
-        player->seek_pending = true;
-        player->seek_target_ns = player->anchor_content_ns;
-        player->seek_mode = LNV_MEDIA_SEEK_EXACT;
-    }
+    player->video_end_ns = 0;
     lnv_mutex_unlock(&player->mtx);
-
-    if (was_running) {
-        r = mp_worker_start_(player);
-        if (r != LNV_OK) return r;
-    }
-    return LNV_OK;
+    return mp_end_track_change_(player, was_running, r, player->video_dec != NULL, "video track open failed");
 }
 
 LnvResult lnv_media_player_select_audio_track(LnvMediaPlayer *player, uint32_t track_index)
@@ -1494,36 +1499,10 @@ LnvResult lnv_media_player_select_audio_track(LnvMediaPlayer *player, uint32_t t
         return LNV_ERR_NOT_FOUND;
     }
 
-    was_running = player->worker_running;
-    mp_worker_stop_and_join_(player);
+    was_running = mp_begin_track_change_(player);
     player->audio_track_index = track_index;
     r = mp_audio_open_owner_(player);
-    if (r != LNV_OK) {
-        bool has_video;
-        lnv_mutex_lock(&player->mtx);
-        player->generation++;
-        has_video = (player->video_dec != NULL);
-        if (!has_video) {
-            mp_set_state_locked_(player, LNV_MEDIA_PLAYER_ERROR, player->anchor_content_ns);
-            mp_emit_simple_locked_(player, LNV_MEDIA_EVENT_ERROR, player->anchor_content_ns, r, false,
-                                   LNV_MEDIA_HW_FALLBACK_NONE, "audio track open failed");
-        }
-        lnv_mutex_unlock(&player->mtx);
-        if (has_video && was_running) {
-            (void)mp_worker_start_(player);
-        }
-        return r;
-    }
-
-    lnv_mutex_lock(&player->mtx);
-    player->generation++;
-    lnv_mutex_unlock(&player->mtx);
-
-    if (was_running) {
-        r = mp_worker_start_(player);
-        if (r != LNV_OK) return r;
-    }
-    return LNV_OK;
+    return mp_end_track_change_(player, was_running, r, player->audio_dec != NULL, "audio track open failed");
 }
 
 LnvResult lnv_media_player_set_subtitle_track(LnvMediaPlayer *player,
@@ -1928,7 +1907,7 @@ LnvResult lnv_media_player_on_device_lost(LnvMediaPlayer *player)
     lnv_mutex_unlock(&player->mtx);
 
     /* Synchronously halt worker thread before touching any GPU / DXVA object (RFC-0019 §5.3.3). */
-    mp_worker_stop_and_join_(player);
+    mp_worker_stop_and_join_(player, false);
 
     /* Destroy all GPU presentation textures and GPU-bound video decoder before lnv_gpu_device_recover. */
     mp_pres_ring_destroy_all_(player);

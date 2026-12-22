@@ -575,7 +575,50 @@ static void test_worker_fills_the_buffer_in_one_turn(void)
     tp_close_(&g);
 }
 
+/* Switching tracks stops the worker, but the source stays in use: `cancel` is only for shutting down. */
+static void test_track_change_does_not_cancel_the_reader(void)
+{
+    static TpRig_ g;
+    TpDesc_ d = {0};
+    d.frames = 48000u;
+    d.div = 2u;
+    LNV_REQUIRE(tp_open_(&g, &d));
+    LNV_CHECK_OK(lnv_media_player_select_audio_track(g.player, UINT32_MAX));
+    LNV_CHECK_OK(lnv_media_player_select_audio_track(g.player, 0u));
+    LNV_CHECK_EQ_INT(g.mem.cancels, 0u);
+    lnv_media_player_close(g.player);
+    LNV_CHECK_EQ_INT(g.mem.cancels, 1u);
+    tp_close_(&g);
+}
+
 /* ---- Track and rate changes ----------------------------------------------------------------- */
+
+/* The sound comes back where the track is, without another play(). */
+static void test_audio_track_off_and_on(void)
+{
+    static TpRig_ g;
+    TpDesc_ d = {0};
+    d.frames = 48000u * 4u;
+    d.div = 8u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(tp_open_(&g, &d));
+    LNV_CHECK_OK(lnv_media_player_play(g.player));
+    tp_run_(&g, 1500);
+    LNV_CHECK_OK(lnv_media_player_select_audio_track(g.player, UINT32_MAX));
+    g.peak = 0.0f;
+    tp_run_(&g, 50);
+    LNV_CHECK(g.peak == 0.0f);
+    LNV_CHECK_EQ_INT(tp_pos_(&g).state, LNV_MEDIA_PLAYER_PLAYING);
+    LNV_CHECK(tp_pos_(&g).content_ns >= TP_MS(1480));
+
+    LNV_CHECK_OK(lnv_media_player_select_audio_track(g.player, 0u));
+    tp_run_(&g, 500);
+    LNV_CHECK(g.peak > 0.0f);
+    LNV_CHECK(tp_pos_(&g).content_ns >= TP_MS(1960));
+    LNV_CHECK_NEAR(tp_pos_(&g).content_ns, tp_heard_ns_(&g), TP_MS(11));
+    LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED], 0);
+    tp_close_(&g);
+}
 
 /* 3x is played without sound. Back at 1x the position goes on from where it is and the sound joins it there. */
 static void tp_check_rate_and_back_(int ms_before, bool unseekable)
@@ -787,6 +830,8 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.loop_of_an_unseekable_stream_ends", test_loop_of_an_unseekable_stream_ends},
     {"media.player.decode_error_is_reported_once", test_decode_error_is_reported_once},
     {"media.player.worker_fills_the_buffer_in_one_turn", test_worker_fills_the_buffer_in_one_turn},
+    {"media.player.track_change_does_not_cancel_the_reader", test_track_change_does_not_cancel_the_reader},
+    {"media.player.audio_track_off_and_on", test_audio_track_off_and_on},
     {"media.player.rate_out_of_range_before_play", test_rate_out_of_range_before_play},
     {"media.player.rate_out_of_range_while_playing", test_rate_out_of_range_while_playing},
     {"media.player.rate_out_of_range_unseekable", test_rate_out_of_range_unseekable},
