@@ -11,6 +11,7 @@ set(LNV_CORE_SOURCES
     shape_params.c
     color_ops.c
     path.c
+    path_ops.c
     log.c
     thread.c
     job.c
