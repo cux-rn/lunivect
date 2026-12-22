@@ -559,6 +559,7 @@ static LnvResult drlibs_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
 
     imp->cur_frame += got;
     *out_read = (uint32_t)got;
+    if (got < max_frames && imp->io.failed) return LNV_ERR_IO;
     return LNV_OK;
 }
 
@@ -636,7 +637,13 @@ static LnvResult drlibs_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     if (imp->codec == LNV_MEDIA_CODEC_WAV) {
         ok = (drwav_seek_to_pcm_frame(&imp->wav, (drwav_uint64)clamped) == DRWAV_TRUE);
     } else if (imp->codec == LNV_MEDIA_CODEC_FLAC) {
+        /* dr_flac short-circuits seek(f, cur) when currentPCMFrame already matches, so a failed
+         * read on frame 0 would leave the underlying stream stuck past the error. */
+        if (imp->io.failed && clamped == 0u && imp->flac->currentPCMFrame == 0u) {
+            imp->flac->currentPCMFrame = 1u;
+        }
         ok = (drflac_seek_to_pcm_frame(imp->flac, (drflac_uint64)clamped) == DRFLAC_TRUE);
+        if (!ok && imp->io.failed && clamped == 0u) imp->flac->currentPCMFrame = 0u;
     } else if (imp->codec == LNV_MEDIA_CODEC_MP3) {
         ok = (clamped == 0u || imp->mp3_points != NULL || drlibs_make_mp3_table_(dec, imp))
           && drmp3_seek_to_pcm_frame(&imp->mp3, (drmp3_uint64)clamped) == DRMP3_TRUE;
@@ -645,6 +652,7 @@ static LnvResult drlibs_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     if (!ok) {
         return LNV_ERR_IO;
     }
+    imp->io.failed = false;
     imp->cur_frame = clamped;
     if (out_actual != NULL) *out_actual = clamped;
     return LNV_OK;
