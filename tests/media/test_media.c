@@ -3001,13 +3001,11 @@ static void test_media_feeder_seek_applies_to_heard_track(void)
 
 #define OA_M4A_FRAMES 44100u
 
-#if defined(_WIN32)
 static float oa_sweep_(uint64_t frame)
 {
     double t = (double)frame / 44100.0;
     return (float)(0.4 * sin(2.0 * 3.14159265358979323846 * (200.0 * t + 900.0 * t * t)));
 }
-#endif
 
 static uint8_t *oa_load_fixture_(const char *name, size_t *out_size)
 {
@@ -3261,6 +3259,142 @@ static void test_media_m4a_high_sample_rate(void)
     lnv_context_destroy(ctx);
 }
 
+/* A seekable reader that counts what is read. */
+typedef struct OaCountReader_ {
+    const uint8_t *data;
+    size_t size;
+    size_t pos;
+    size_t total_read;
+} OaCountReader_;
+
+static int64_t oa_count_read_(void *user, void *out_buf, size_t bytes)
+{
+    OaCountReader_ *r = (OaCountReader_ *)user;
+    size_t avail = r->size - r->pos;
+    size_t take = bytes < avail ? bytes : avail;
+    memcpy(out_buf, r->data + r->pos, take);
+    r->pos += take;
+    r->total_read += take;
+    return (int64_t)take;
+}
+
+static int64_t oa_count_seek_(void *user, int64_t offset, LnvMediaSeekOrigin origin)
+{
+    OaCountReader_ *r = (OaCountReader_ *)user;
+    int64_t base = origin == LNV_MEDIA_SEEK_SET ? 0 : (int64_t)(origin == LNV_MEDIA_SEEK_CUR ? r->pos : r->size);
+    if (base + offset < 0 || base + offset > (int64_t)r->size) return -1;
+    r->pos = (size_t)(base + offset);
+    return base + offset;
+}
+
+static int64_t oa_count_size_(void *user)
+{
+    return (int64_t)((OaCountReader_ *)user)->size;
+}
+
+/* Seek, then compare 3000 frames with the same frames of the sequential decode. */
+static void oa_check_mono_seek_(LnvMediaAudioDecoder *dec, const OaDecoded_ *all, uint64_t target)
+{
+    float pcm[3000];
+    uint64_t actual = 0u;
+    uint32_t done = 0u;
+    uint32_t i;
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, target, LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+    LNV_CHECK_EQ_U64(actual, target);
+    while (done < 3000u) {
+        uint32_t got = 0u;
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm + done, 3000u - done, &got), LNV_OK);
+        if (got == 0u) break;
+        done += got;
+    }
+    LNV_CHECK_EQ_U64(done, all->frames - target < 3000u ? all->frames - target : 3000u);
+    for (i = 0u; i < done; i++) {
+        if (fabsf(pcm[i] - all->pcm[target + i]) > 1.0e-6f) {
+            LNV_CHECK_NEAR(pcm[i], all->pcm[target + i], 1.0e-6f);
+            break;
+        }
+    }
+}
+
+/* A seek in a long MP3 file must not decode everything before the target: that takes a second and more, in
+   which nothing is heard. Bytes read are counted, because times are not the same on every machine. */
+static void test_media_mp3_seek_reads_little(void)
+{
+    static const uint64_t targets[6] = { 4000000u, 3900001u, 1234567u, 4607000u, 17u, 2500000u };
+    enum { REPEATS = 100, FRAMES = 40 * 1152 };
+    QaTrackCtx_ t;
+    LnvMediaReader mr;
+    OaCountReader_ cr;
+    LnvMediaSource *src = NULL;
+    size_t one_size = 0u;
+    uint8_t *one = oa_load_fixture_("chirp_mp3_44100.mp3", &one_size);
+    uint8_t *file;
+    const size_t info_frame = 182u; /* the first frame has no sound, only the LAME tag */
+    size_t part;
+    uint32_t i;
+
+    qa_track_ctx_init_(&t);
+
+    /* The 1 s file as it is: the frame a seek reports counts without the encoder delay. */
+    LNV_REQUIRE(one_size > info_frame);
+    LNV_REQUIRE(lnv_media_source_open_memory(t.ctx, one, one_size, NULL, &src) == LNV_OK);
+    {
+        LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+        OaDecoded_ all = oa_decode_f32_(dec, 1u);
+        LNV_CHECK_EQ_U64(all.frames, 44100u);
+        for (i = 2048u; i < 42000u && i < all.frames; i++) {
+            if (fabsf(all.pcm[i] - oa_sweep_(i)) > 0.05f) {
+                LNV_CHECK_NEAR(all.pcm[i], oa_sweep_(i), 0.05f);
+                break;
+            }
+        }
+        oa_check_mono_seek_(dec, &all, 20000u);
+        oa_check_mono_seek_(dec, &all, 1u);
+        oa_check_mono_seek_(dec, &all, 43000u);
+        oa_check_mono_seek_(dec, &all, 0u);
+        free(all.pcm);
+        lnv_media_audio_decoder_destroy(dec);
+    }
+    lnv_media_source_destroy(src);
+
+    /* 104 s without a tag. The frames use the bit reservoir: a frame needs data of up to four before it. */
+    part = one_size - info_frame;
+    file = (uint8_t *)malloc(part * REPEATS);
+    LNV_REQUIRE(file != NULL);
+    for (i = 0u; i < REPEATS; i++) memcpy(file + part * i, one + info_frame, part);
+    memset(&cr, 0, sizeof(cr));
+    cr.data = file;
+    cr.size = part * REPEATS;
+    memset(&mr, 0, sizeof(mr));
+    mr.size = (uint32_t)sizeof(mr);
+    mr.read = oa_count_read_;
+    mr.seek = oa_count_seek_;
+    mr.total_size = oa_count_size_;
+    mr.user = &cr;
+    LNV_REQUIRE(lnv_media_source_open_reader(t.ctx, &mr, NULL, &src) == LNV_OK);
+    {
+        LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+        OaDecoded_ all = oa_decode_f32_(dec, 1u);
+        LNV_CHECK_EQ_U64(all.frames, (uint64_t)REPEATS * FRAMES);
+        for (i = 0u; i < 6u; i++) {
+            cr.total_read = 0u;
+            oa_check_mono_seek_(dec, &all, targets[i]);
+            if (i == 0u) continue; /* the first seek looks through the file once */
+            if (cr.total_read >= cr.size / 8u) {
+                printf("  seek to %u read %u of %u bytes\n", (unsigned)targets[i], (unsigned)cr.total_read,
+                       (unsigned)cr.size);
+            }
+            LNV_CHECK(cr.total_read < cr.size / 8u);
+        }
+        free(all.pcm);
+        lnv_media_audio_decoder_destroy(dec);
+    }
+    lnv_media_source_destroy(src);
+    qa_track_ctx_destroy_(&t);
+    free(file);
+    free(one);
+}
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
@@ -3268,6 +3402,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.m4a_seek_past_end", test_media_m4a_seek_past_end },
     { "media.decode.m4a_edit_list_range", test_media_m4a_edit_list_range },
     { "media.decode.m4a_high_sample_rate", test_media_m4a_high_sample_rate },
+    { "media.decode.mp3_seek_reads_little", test_media_mp3_seek_reads_little },
 #if defined(LNV_TEST_MEDIA_OGG) && defined(LNV_TEST_MEDIA_OPUS)
     { "media.decode.long_ogg_duration", test_media_long_ogg_duration },
     { "media.decode.long_ogg_vorbis_duration_smoke", test_media_long_ogg_vorbis_duration_smoke },

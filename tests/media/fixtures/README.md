@@ -48,3 +48,15 @@ SWEEP='aevalsrc=0.4*sin(2*PI*(200*t+900*t*t)):s=44100:d=1'
 ffmpeg -f lavfi -i "$SWEEP" -c:a aac -b:a 96k -fflags +bitexact -flags:a +bitexact -map_metadata -1 chirp_aac_44100.m4a
 ffmpeg -f lavfi -i "$SWEEP" -c:a alac -sample_fmt s16p -fflags +bitexact -flags:a +bitexact -map_metadata -1 chirp_alac_44100.m4a
 ```
+
+## MP3 Fixture (`T5-OPUS-A`)
+
+The same sweep. The first frame (182 bytes) holds only the Xing/LAME tag; the 40 frames after it use the bit reservoir, so decoding a frame needs data of up to four frames before it. The first of them needs none, so a test can repeat the 40 frames to get a long file.
+
+| File | Container / Codec | Specs | Size | SHA-256 |
+|---|---|---|---:|---|
+| `chirp_mp3_44100.mp3` | MP3 (MPEG-1 Layer III) | 44.1 kHz mono, 48 kbps CBR, 1 s (44,100 frames after encoder delay and padding are removed) | 6,451 B | `09b0a9f5e1274018514e4b4ad0fc4a5579f44b8b111453aee7492e280a0cda1d` |
+
+```bash
+ffmpeg -f lavfi -i "$SWEEP" -c:a libmp3lame -b:a 48k -id3v2_version 0 -write_id3v1 0 -fflags +bitexact -flags:a +bitexact -map_metadata -1 chirp_mp3_44100.mp3
+```
