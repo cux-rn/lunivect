@@ -1013,6 +1013,65 @@ static void outline_varied(FtFx *f)
     free(plain);
 }
 
+/* Shapes given pixel by pixel, so that every partly covered pixel of an edge is known exactly. */
+typedef struct FtPixels {
+    LnvFilterOp op;
+    const short (*rects)[5];   /* x, y, width, height, alpha */
+    int count;
+} FtPixels;
+
+static void ft_draw_pixels(LnvCanvas *c, void *user)
+{
+    const FtPixels *k = (const FtPixels *)user;
+    LnvCanvasLayer d = lnv_canvas_layer_default();
+    int i;
+    d.filters = &k->op;
+    d.filter_count = 1u;
+    lnv_canvas_push_layer(c, &d);
+    for (i = 0; i < k->count; ++i) {
+        const short *r = k->rects[i];
+        LnvPaint a = lnv_paint_solid(lnv_color8(200u, 40u, 30u, (unsigned char)r[4]));
+        lnv_canvas_fill_rect(c, lnv_rect(r[0], r[1], r[2], r[3]), &a);
+    }
+    lnv_canvas_pop(c);
+}
+
+static void outline_edges(FtFx *f)
+{
+    /* An L whose inner corner lies in the middle of a pixel: only the diagonal neighbour of that pixel is empty. */
+    static const short corner[][5] = {{30, 20, 50, 70, 255}, {80, 20, 1, 30, 128}, {80, 50, 1, 1, 191}, {81, 50, 29, 1, 128}, {80, 51, 30, 39, 255}};
+    /* Alpha 2 of 255 is a remainder of 8-bit arithmetic, not an image: the edge of what stands on it stays an edge. */
+    static const short remainder[][5] = {{40, 30, 60, 60, 2}, {55, 45, 1, 30, 128}, {56, 45, 30, 30, 255}};
+    static const short faint[][5] = {{50, 30, 50, 40, 8}};
+    static const struct {
+        const short (*rects)[5];
+        int count;
+        float outer, inner;
+    } cases[] = {{corner, 5, 0, 1}, {corner, 5, 0, 2.5f}, {corner, 5, 0.4f, 0}, {corner, 5, 3, 0},
+                 {remainder, 3, 0, 1}, {remainder, 3, 0, 2}, {faint, 1, 3, 0}};
+    int i, n;
+    for (i = 0; i < (int)(sizeof(cases) / sizeof(cases[0])); ++i) {
+        const LnvColor8 col = lnv_color8(20u, 60u, 220u, 200u);
+        Ref want = ref_new();
+        FtPixels k;
+        char what[48];
+        k.op = lnv_filter_outline(cases[i].outer, col);
+        k.op.u.outline.inner = cases[i].inner;
+        k.rects = cases[i].rects;
+        k.count = cases[i].count;
+        for (n = 0; n < k.count; ++n) {
+            const short *r = k.rects[n];
+            ref_rect(want, r[0], r[1], r[2], r[3], lnv_color8(200u, 40u, 30u, (unsigned char)r[4]));
+        }
+        ref_outline(want, cases[i].outer, cases[i].inner, col, false);
+        snprintf(what, sizeof(what), "edges %d, outline %.1f / %.1f", i, (double)cases[i].outer, (double)cases[i].inner);
+        LNV_CHECK_OK(ft_render(f, 1.0f, ft_bg, ft_draw_pixels, &k));
+        ft_read(f);
+        FT_COMPARE(f, want, 3, what);
+        free(want.p);
+    }
+}
+
 typedef struct FtDisc {
     float radius, outline;
 } FtDisc;
@@ -1137,6 +1196,7 @@ static void run_filter_outline(LnvGpuBackend backend)
         }
     }
     outline_varied(&f);
+    outline_edges(&f);
     /* Sharp corners and slopes: the outer edge of the line is off by up to 0.63 pixels (0.22 on average), most at corners. */
     for (i = 0u; i < 3u; ++i) {
         static const float grow[3] = {1.0f, 4.0f, 11.5f};
@@ -2074,9 +2134,10 @@ static void run_filter_validation(LnvGpuBackend backend)
     FT_BAD(ops[0] = lnv_filter_color_lut(block, LNV_FILTER_LUT_CURVES));   /* two rows */
     FT_BAD(ops[0] = lnv_filter_color_lut(block, LNV_FILTER_LUT_GRADIENT));
     lnv_gpu_texture_destroy(f.dev, dot);
-    for (i = 0u; i < 3u; ++i) {
+    for (i = 0u; i < 4u; ++i) {
         /* sRGB would be decoded on the way in, integers cannot be interpolated, and 66 is one more than a cube may have. */
-        static const LnvGpuFormat formats[3] = {LNV_GPU_FORMAT_RGBA8_UNORM_SRGB, LNV_GPU_FORMAT_R32_UINT, LNV_GPU_FORMAT_R8_UNORM};
+        static const LnvGpuFormat formats[4] = {LNV_GPU_FORMAT_RGBA8_UNORM_SRGB, LNV_GPU_FORMAT_R32_UINT, LNV_GPU_FORMAT_R8_UNORM,
+                                                LNV_GPU_FORMAT_BGRA8_UNORM_SRGB};
         LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
         LnvGpuTextureData init;
         td.format = formats[i];

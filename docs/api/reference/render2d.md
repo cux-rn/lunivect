@@ -432,6 +432,7 @@ Parameters of LNV_FILTER_OUTLINE. Corners are round. Like a shadow, the outer pa
 shows through where that is translucent; there it is also thinner. The inner part runs where the image ends, next
 to empty pixels: a gradient of alpha, or opaque things on a pale card, have no edges inside. Put an
 outline before a blur or a shadow of the same chain, not after it: the edge of something soft is not well defined.
+For the same reason the inner part gets thinner in a picture drawn at several times its size.
 Costs least in a layer whose `bounds` fit the content; a plain border of a rectangle is cheaper as a stroke.
 @stability experimental
 
