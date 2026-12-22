@@ -594,6 +594,8 @@ struct LnvUi {
     bool tooltip_has_sub_rect;
     int64_t tooltip_deadline_ns; /* INT64_MAX when no hover tooltip pending */
     bool tooltip_open;
+    LnvNode tooltip_suppressed_node; /* clicked target whose tooltip stays suppressed until pointer moves off */
+    uint64_t tooltip_suppressed_sub;
 
     /* Sparse Canvas widget draw callbacks (lnv_ui_canvas_set_draw, RFC-0011 §6) */
     LnvVec canvas_draws;         /* LnvUiCanvasDrawEntry_ */
@@ -975,6 +977,7 @@ bool lnv_uipop_on_escape_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uipop_close_top_for_back_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uipop_close_for_viewport_(LnvUi *ui, LnvViewportId viewport);
+void lnv_uipop_close_hidden_anchors_(LnvUi *ui);
 void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uiev_clear_pointers_for_viewport_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uiev_clear_hover_after_viewport_detach_(LnvUi *ui);

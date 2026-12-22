@@ -736,6 +736,14 @@ static void lnv_uiev_update_tooltip_for_hover_(LnvUi *ui, LnvNode new_hit, int64
     LnvNode tt_target;
     memset(&sub_rect, 0, sizeof(sub_rect));
     tt_target = lnv_uiev_find_tooltip_target_(ui, new_hit, win_pt, &sub_key, &txt, &sub_rect, &has_sub);
+    if (ui->tooltip_suppressed_node.id != 0u) {
+        if (tt_target.id == ui->tooltip_suppressed_node.id && sub_key == ui->tooltip_suppressed_sub) {
+            lnv_uiev_hide_tooltip_(ui);
+            return;
+        }
+        ui->tooltip_suppressed_node.id = 0u;
+        ui->tooltip_suppressed_sub = 0u;
+    }
     if (tt_target.id == ui->tooltip_target.id && sub_key == ui->tooltip_sub_key) return;
     lnv_uiev_hide_tooltip_(ui);
     if (tt_target.id != 0u && txt != NULL && lnv_uireg_class_by_id_(ui, LNV_WIDGET_TOOLTIP) != NULL) {
@@ -1428,6 +1436,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         break;
     }
     case LNV_EVENT_WINDOW_POINTER_LEAVE:
+        ui->tooltip_suppressed_node.id = 0u;
+        ui->tooltip_suppressed_sub = 0u;
         if (ui->hovered_node.id != 0u && lnv_ui_node_viewport_(ui, ui->hovered_node) == viewport) {
             lnv_uiev_update_hover_(ui, lnv_uiev_null_node_(), ev->timestamp_ns, lnv_vec2(0.0f, 0.0f), ev);
         }
@@ -1492,6 +1502,17 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             break;
         }
         hit = lnv_uiev_hit_test_viewport_(ui, viewport, pt);
+        {
+            uint64_t sup_sub = 0u;
+            const char *sup_txt = NULL;
+            LnvRect sup_r;
+            bool sup_has = false;
+            LnvNode sup_tt;
+            memset(&sup_r, 0, sizeof(sup_r));
+            sup_tt = lnv_uiev_find_tooltip_target_(ui, hit, pt, &sup_sub, &sup_txt, &sup_r, &sup_has);
+            ui->tooltip_suppressed_node = sup_tt;
+            ui->tooltip_suppressed_sub = sup_sub;
+        }
         lnv_uiev_update_hover_(ui, hit, ev->timestamp_ns, pt, ev);
         if (hit.id != 0u) {
             LnvUiPointerTrack_ *tr;

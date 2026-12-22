@@ -1202,7 +1202,8 @@ static void test_rv429_tooltips_and_mnemonics(void)
 
     si = lnv_semantic_info_init();
     LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(sb, 1u), &si));
-    LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "Ready") == 0);
+    /* B4 (rv429b): plain StatusBar text preserves '&' verbatim (mnemonic stripping is ci.label only). */
+    LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "&Ready") == 0);
     LNV_CHECK(si.base.description != NULL && strcmp(si.base.description, "Status Tip") == 0);
     sb0 = si.bounds_dip;
 
@@ -2754,6 +2755,569 @@ static void test_rv429b_sb_reparented_custom_survives(void)
     wb3_env_destroy_(&e);
 }
 
+static void test_rv429b_nb1_keymap_updates_tooltip(void)
+{
+    RvEnv_ e;
+    LnvNode tb = {0u};
+    LnvCommand c = {0u};
+    LnvCommandDesc cd;
+    LnvToolBarItemDesc item;
+    LnvKeyChord ch;
+    LnvSemanticInfo si;
+    LnvEvent mv;
+    const char *tt;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+    LNV_REQUIRE(rv_env_init_(&e));
+    cd = lnv_command_desc_default();
+    cd.execute = wb3_exec_;
+    cd.name = "nb1.save";
+    cd.label = "Save";
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c));
+    memset(&ch, 0, sizeof(ch));
+    ch.first.key = (LnvKey)'s';
+    ch.first.mods = LNV_MOD_CTRL;
+    LNV_CHECK_OK(lnv_ui_keymap_set_user(e.ui, "nb1.save", &ch, 1u));
+
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), tb));
+    memset(&item, 0, sizeof(item));
+    item.kind = LNV_TOOLBAR_ITEM_COMMAND;
+    item.command_name = "nb1.save";
+    LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, tb, &item, 1u));
+
+    fi.width = 320.0f; fi.height = 100.0f; fi.content_scale = 1.0f; fi.time_ns = 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+    /* Update shortcut with NO app cmd_listeners registered; ToolBar internal listener must update tooltip. */
+    {
+        LnvKeyChord new_ch;
+        memset(&new_ch, 0, sizeof(new_ch));
+        new_ch.first.key = (LnvKey)'k';
+        new_ch.first.mods = LNV_MOD_CTRL;
+        LNV_CHECK_OK(lnv_ui_keymap_set_user(e.ui, "nb1.save", &new_ch, 1u));
+    }
+
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(tb, 1u), &si));
+    memset(&mv, 0, sizeof(mv));
+    mv.type = LNV_EVENT_POINTER_MOVE;
+    mv.timestamp_ns = 20 * LNV_NS_PER_MS;
+    mv.u.pointer.x = si.bounds_dip.x + si.bounds_dip.w * 0.5f;
+    mv.u.pointer.y = si.bounds_dip.y + si.bounds_dip.h * 0.5f;
+    LNV_CHECK_OK(lnv_ui_push_event(e.ui, &mv));
+    fi.time_ns = 20 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    fi.time_ns = 700 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    tt = rv_active_tooltip_text_(e.ui);
+    LNV_CHECK(tt != NULL && strstr(tt, "Ctrl+K") != NULL);
+
+    rv_env_done_(&e);
+}
+
+static void test_rv429b_nb2_long_label_and_icon(void)
+{
+    Wb3Env_ e;
+    LnvNode tb = {0u};
+    LnvCommand c = {0u};
+    LnvCommandDesc cd;
+    LnvToolBarItemDesc item;
+    char long_lbl[241];
+    char long_ico[101];
+    uint8_t px[4] = { 0xFFu, 0x00u, 0x00u, 0xFFu };
+    LnvIconDesc idesc;
+    LnvSemanticInfo si;
+    uint32_t i;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+    LNV_REQUIRE(wb3_env_init_(&e));
+    /* 80 CJK chars (E4 B8 AD = 3 bytes each -> 240 bytes UTF-8). */
+    for (i = 0u; i < 80u; ++i) {
+        long_lbl[i * 3u + 0u] = (char)0xE4u;
+        long_lbl[i * 3u + 1u] = (char)0xB8u;
+        long_lbl[i * 3u + 2u] = (char)0xADu;
+    }
+    long_lbl[240] = '\0';
+    memset(long_ico, 'x', 100u);
+    long_ico[100] = '\0';
+
+    idesc = lnv_icon_desc_default();
+    idesc.kind = LNV_ICON_BITMAP;
+    idesc.rgba8_pixels = px;
+    idesc.width = 1u;
+    idesc.height = 1u;
+    idesc.stride_bytes = 4u;
+    LNV_CHECK_OK(lnv_ui_icon_register(e.ui, long_ico, &idesc));
+
+    cd = lnv_command_desc_default();
+    cd.execute = wb3_exec_;
+    cd.name = "nb2.long";
+    cd.label = long_lbl;
+    cd.icon_name = long_ico;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c));
+
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), tb));
+    memset(&item, 0, sizeof(item));
+    item.kind = LNV_TOOLBAR_ITEM_COMMAND;
+    item.command_name = "nb2.long";
+    LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, tb, &item, 1u));
+
+    fi.width = 400.0f; fi.height = 100.0f; fi.content_scale = 1.0f; fi.time_ns = 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(tb, 1u), &si));
+    LNV_CHECK(si.base.name != NULL && strlen(si.base.name) == 240u);
+    LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, long_lbl) == 0);
+
+    wb3_env_destroy_(&e);
+}
+
+static void test_rv429b_nb3_click_suppresses_tooltip_rearm(void)
+{
+    RvEnv_ e;
+    LnvNode col = {0u}, tb = {0u}, sb = {0u};
+    LnvCommand c = {0u};
+    LnvCommandDesc cd;
+    Wb3Counter_ cnt;
+    LnvToolBarItemDesc tbi[2];
+    LnvStatusSectionDesc sbs[2];
+    LnvSemanticInfo si0, si1;
+    LnvEvent mv;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+    memset(&cnt, 0, sizeof(cnt));
+    LNV_REQUIRE(rv_env_init_(&e));
+    cd = lnv_command_desc_default();
+    cd.execute = wb3_exec_;
+    cd.user = &cnt;
+    cd.name = "nb3.act"; cd.label = "Act";
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c));
+
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), col));
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, tb));
+    memset(tbi, 0, sizeof(tbi));
+    tbi[0].kind = LNV_TOOLBAR_ITEM_COMMAND; tbi[0].command_name = "nb3.act"; tbi[0].tooltip_utf8 = "Tip0";
+    tbi[1].kind = LNV_TOOLBAR_ITEM_COMMAND; tbi[1].command_name = "nb3.act"; tbi[1].tooltip_utf8 = "Tip1";
+    LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, tb, tbi, 2u));
+
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, sb));
+    memset(sbs, 0, sizeof(sbs));
+    sbs[0].section_id = "s0"; sbs[0].kind = LNV_STATUS_SECTION_COMMAND;
+    sbs[0].command_name = "nb3.act"; sbs[0].tooltip_utf8 = "STip0"; sbs[0].visible = true;
+    sbs[1].section_id = "s1"; sbs[1].kind = LNV_STATUS_SECTION_COMMAND;
+    sbs[1].command_name = "nb3.act"; sbs[1].tooltip_utf8 = "STip1"; sbs[1].visible = true;
+    LNV_CHECK_OK(lnv_status_bar_set_sections(e.ui, sb, sbs, 2u));
+
+    fi.width = 400.0f; fi.height = 120.0f; fi.content_scale = 1.0f; fi.time_ns = 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+    si0 = lnv_semantic_info_init();
+    si1 = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(tb, 1u), &si0));
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(tb, 2u), &si1));
+
+    /* Click button 0: tooltip must NOT re-arm while pointer stays on button 0. */
+    wb3_click_pt_(e.ui, si0.bounds_dip.x + si0.bounds_dip.w * 0.5f,
+                  si0.bounds_dip.y + si0.bounds_dip.h * 0.5f, 20 * LNV_NS_PER_MS);
+    fi.time_ns = 25 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    fi.time_ns = 900 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    LNV_CHECK(rv_active_tooltip_text_(e.ui) == NULL);
+
+    /* Moving to button 1 re-enables tooltip normally. */
+    memset(&mv, 0, sizeof(mv));
+    mv.type = LNV_EVENT_POINTER_MOVE;
+    mv.timestamp_ns = 910 * LNV_NS_PER_MS;
+    mv.u.pointer.x = si1.bounds_dip.x + si1.bounds_dip.w * 0.5f;
+    mv.u.pointer.y = si1.bounds_dip.y + si1.bounds_dip.h * 0.5f;
+    LNV_CHECK_OK(lnv_ui_push_event(e.ui, &mv));
+    fi.time_ns = 910 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    fi.time_ns = 1600 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    LNV_CHECK(rv_active_tooltip_text_(e.ui) != NULL &&
+              strcmp(rv_active_tooltip_text_(e.ui), "Tip1") == 0);
+
+    rv_env_done_(&e);
+}
+
+static void test_rv429b_nb4_sb_hidden_no_anim_wake(void)
+{
+    int mode;
+    for (mode = 0; mode < 4; ++mode) {
+        Wb3Env_ e;
+        LnvNode sb = {0u};
+        LnvStatusSectionDesc sd;
+        int64_t t_ns = 16 * LNV_NS_PER_MS;
+        uint32_t wakes = 0u, k;
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+        LNV_REQUIRE(wb3_env_init_(&e));
+        LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), sb));
+        memset(&sd, 0, sizeof(sd));
+        sd.section_id = "p"; sd.kind = LNV_STATUS_SECTION_PROGRESS; sd.visible = true;
+        LNV_CHECK_OK(lnv_status_bar_set_sections(e.ui, sb, &sd, 1u));
+        LNV_CHECK_OK(lnv_status_bar_set_progress(e.ui, sb, "p", 0.0f, true, true));
+
+        fi.width = 400.0f; fi.height = 100.0f; fi.content_scale = 1.0f; fi.time_ns = t_ns;
+        LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+        if (mode == 0) {
+            LNV_CHECK_OK(lnv_node_set_enum(e.ui, sb, LNV_PROP_VISIBILITY, 1u)); /* HIDDEN */
+        } else if (mode == 1) {
+            LNV_CHECK_OK(lnv_node_set_enum(e.ui, sb, LNV_PROP_VISIBILITY, 2u)); /* COLLAPSED */
+        } else if (mode == 2) {
+            LNV_CHECK_OK(lnv_node_detach(e.ui, sb));
+        } else {
+            fi.width = 0.0f; fi.height = 0.0f;
+        }
+        t_ns += 16 * LNV_NS_PER_MS;
+        fi.time_ns = t_ns;
+        LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+        /* Advance once past any previously queued 33ms tick so it drains without re-arming. */
+        t_ns += 50 * LNV_NS_PER_MS;
+        fi.time_ns = t_ns;
+        LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+        for (k = 0u; k < 40u; ++k) {
+            int64_t dl = INT64_MAX;
+            t_ns += 16 * LNV_NS_PER_MS;
+            if (lnv_ui_needs_frame(e.ui, &dl) || dl <= t_ns) {
+                wakes++;
+                fi.time_ns = t_ns;
+                LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+                LNV_CHECK_OK(lnv_ui_update(e.ui));
+            }
+        }
+        LNV_CHECK_EQ_U64(wakes, 0u);
+        if (mode == 2) lnv_node_destroy(e.ui, sb);
+        wb3_env_destroy_(&e);
+    }
+}
+
+static void test_rv429b_nb5_hidden_toolbar_closes_overflow(void)
+{
+    Wb3Env_ e;
+    LnvNode tb = {0u};
+    LnvCommand c = {0u};
+    LnvCommandDesc cd;
+    LnvToolBarItemDesc items[4];
+    uint32_t i;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+    LNV_REQUIRE(wb3_env_init_(&e));
+    cd = lnv_command_desc_default();
+    cd.execute = wb3_exec_;
+    cd.name = "nb5.c"; cd.label = "Command";
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c));
+
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), tb));
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, tb, LNV_PROP_DISPLAY_MODE, (uint32_t)LNV_TOOLBAR_DISPLAY_TEXT_ONLY));
+    memset(items, 0, sizeof(items));
+    for (i = 0u; i < 4u; ++i) {
+        items[i].kind = LNV_TOOLBAR_ITEM_COMMAND;
+        items[i].command_name = "nb5.c";
+    }
+    LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, tb, items, 4u));
+
+    fi.width = 120.0f; fi.height = 100.0f; fi.content_scale = 1.0f; fi.time_ns = 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+    {
+        LnvSemanticInfo ov = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(tb, LNV_TOOLBAR_MAX_ITEMS + 1u), &ov));
+        wb3_click_pt_(e.ui, ov.bounds_dip.x + ov.bounds_dip.w * 0.5f,
+                      ov.bounds_dip.y + ov.bounds_dip.h * 0.5f, 20 * LNV_NS_PER_MS);
+    }
+    fi.time_ns = 32 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    LNV_CHECK(e.ui->popups.count > 0u);
+
+    /* Collapse ToolBar: overflow menu MUST close automatically. */
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, tb, LNV_PROP_VISIBILITY, 2u));
+    fi.time_ns = 48 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    LNV_CHECK_EQ_U64(e.ui->popups.count, 0u);
+
+    wb3_env_destroy_(&e);
+}
+
+static void test_rv429b_nb7_overflow_return_preserves_tab_order(void)
+{
+    Wb3Env_ e;
+    LnvNode tb = {0u}, s1 = {0u}, s2 = {0u};
+    LnvToolBarItemDesc items[2];
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+    LNV_REQUIRE(wb3_env_init_(&e));
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TEXT_FIELD, &s1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TEXT_FIELD, &s2) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(e.ui, s1, LNV_PROP_MIN_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(e.ui, s2, LNV_PROP_MIN_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), tb));
+    memset(items, 0, sizeof(items));
+    items[0].kind = LNV_TOOLBAR_ITEM_CUSTOM; items[0].custom_node = s1; items[0].hide_in_overflow = false;
+    items[1].kind = LNV_TOOLBAR_ITEM_CUSTOM; items[1].custom_node = s2; items[1].hide_in_overflow = true;
+    LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, tb, items, 2u));
+
+    /* Wide: verify [s1, s2] order. */
+    fi.width = 400.0f; fi.height = 100.0f; fi.content_scale = 1.0f; fi.time_ns = 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+    /* Narrow so only s1 fits? Actually s1 is first, s2 overflows; reverse so s1 overflows by putting s2 smaller?
+     * Even simpler: make s1=100, s2=100, narrow to 80 so BOTH overflow; wait when s1 is detached first and s2 stays,
+     * narrow with width=180? No, layout overflows suffix. Put s1 inside overflow by testing direct order:
+     * With [s1, s2], test returning s1 when s2 stayed: put s1 in overflow manually? Better: use real narrow->open->widen
+     * with s1(120) and s2(120) at width=60: BOTH enter overflow, then verify child order after close is [s1, s2]! */
+    fi.width = 60.0f; fi.time_ns = 32 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    {
+        LnvSemanticInfo ov = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(tb, LNV_TOOLBAR_MAX_ITEMS + 1u), &ov));
+        wb3_click_pt_(e.ui, ov.bounds_dip.x + ov.bounds_dip.w * 0.5f,
+                      ov.bounds_dip.y + ov.bounds_dip.h * 0.5f, 40 * LNV_NS_PER_MS);
+    }
+    fi.time_ns = 48 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    /* Widen so menu closes and custom nodes return; also test Tab order via s1/s2 child positions. */
+    fi.width = 400.0f; fi.time_ns = 64 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    fi.time_ns = 80 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+    /* Check child order inside ToolBar: s1 must precede s2. */
+    {
+        const LnvUiNode_ *tbn = lnv_ui_get_node_(e.ui, tb);
+        LNV_REQUIRE(tbn != NULL);
+        LNV_CHECK_EQ_U64(tbn->first_child.id, s1.id);
+        if (tbn->first_child.id != 0u) {
+            const LnvUiNode_ *c0 = lnv_ui_get_node_(e.ui, tbn->first_child);
+            LNV_REQUIRE(c0 != NULL);
+            LNV_CHECK_EQ_U64(c0->next_sibling.id, s2.id);
+        }
+    }
+    wb3_env_destroy_(&e);
+}
+
+static void test_rv429b_nb9_all_disabled_toolbar_not_tab_stop(void)
+{
+    Wb3Env_ e;
+    LnvNode col = {0u}, b1 = {0u}, tb = {0u}, b2 = {0u};
+    LnvCommand c = {0u};
+    LnvCommandDesc cd;
+    LnvToolBarItemDesc item;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+    LNV_REQUIRE(wb3_env_init_(&e));
+    cd = lnv_command_desc_default();
+    cd.execute = wb3_exec_;
+    cd.name = "nb9.dis"; cd.label = "Dis";
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c));
+    lnv_ui_command_set_enabled(e.ui, c, false);
+
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_BUTTON, &b1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_BUTTON, &b2) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), col));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, b1));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, tb));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, b2));
+    memset(&item, 0, sizeof(item));
+    item.kind = LNV_TOOLBAR_ITEM_COMMAND; item.command_name = "nb9.dis";
+    LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, tb, &item, 1u));
+
+    fi.width = 400.0f; fi.height = 160.0f; fi.content_scale = 1.0f; fi.time_ns = 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+    LNV_CHECK_OK(lnv_node_focus(e.ui, b1, LNV_FOCUS_TAB));
+    wb3_key_(e.ui, LNV_KEY_TAB, 0u, 20 * LNV_NS_PER_MS);
+    fi.time_ns = 32 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    /* Must skip all-disabled ToolBar and land on b2. */
+    LNV_CHECK_EQ_U64(e.ui->focused_node.id, b2.id);
+
+    wb3_env_destroy_(&e);
+}
+
+static void test_rv429b_nb11_narrow_progress_clamped(void)
+{
+    RvEnv_ e;
+    LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUi *ui = NULL;
+    LnvNode sb = {0u};
+    LnvStatusSectionDesc sbs[2];
+    LnvSemanticInfo sip;
+    const uint32_t W = 160u, H = 40u;
+    const uint32_t PITCH = (W * 4u + 255u) & ~255u;
+    LnvGpuTextureDesc td;
+    LnvGpuTexture rt = {0u};
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer rb = {0u};
+    LnvRender2DTarget rtt;
+    LnvCanvas *canvas = NULL;
+    LnvGpuCommandBuffer *cb = NULL;
+    LnvGpuTextureRegion reg;
+    uint8_t *buf = NULL;
+    uint8_t bg[3];
+    uint32_t x, y, spill_px = 0u;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+    LNV_REQUIRE(rv_env_init_(&e));
+    gdd.backend = LNV_GPU_BACKEND_D3D11;
+    gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    if (lnv_gpu_device_create(e.ctx, &gdd, &dev) != LNV_OK) {
+        rv_env_done_(&e);
+        return;
+    }
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    ud.render2d = r2d; ud.text = e.te; ud.fonts = e.fc;
+    LNV_REQUIRE(lnv_ui_create(e.ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC |
+                                                    LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), sb));
+    memset(sbs, 0, sizeof(sbs));
+    sbs[0].section_id = "p"; sbs[0].kind = LNV_STATUS_SECTION_PROGRESS;
+    sbs[0].max_width_dip = 40.0f; sbs[0].visible = true;
+    sbs[1].section_id = "t"; sbs[1].kind = LNV_STATUS_SECTION_TEXT;
+    sbs[1].text_utf8 = ""; sbs[1].flex = 1.0f; sbs[1].visible = true;
+    LNV_CHECK_OK(lnv_status_bar_set_sections(ui, sb, sbs, 2u));
+    LNV_CHECK_OK(lnv_status_bar_set_progress(ui, sb, "p", 1.0f, false, true));
+
+    fi.width = (float)W; fi.height = (float)H; fi.content_scale = 1.0f; fi.time_ns = 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    sip = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(sb, 1u), &sip));
+    LNV_CHECK(sip.bounds_dip.w <= 41.0f);
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td); td.width = W; td.height = H;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &rt) == LNV_OK);
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd); bd.byte_size = (uint64_t)PITCH * H;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST; bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    memset(&rtt, 0, sizeof(rtt));
+    rtt.size = (uint32_t)sizeof(rtt); rtt.texture = rt;
+    rtt.load = LNV_GPU_LOAD_CLEAR; rtt.clear_color = lnv_color8(240u, 242u, 246u, 255u);
+    rtt.content_scale = 1.0f; rtt.time_ns = fi.time_ns;
+    LNV_REQUIRE(lnv_render2d_begin(r2d, &rtt, &canvas) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+    LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cb) == LNV_OK);
+    memset(&reg, 0, sizeof(reg)); reg.width = W; reg.height = H;
+    lnv_gpu_cmd_copy_texture_to_buffer(cb, rt, &reg, rb, 0u, PITCH);
+    LNV_REQUIRE(lnv_gpu_submit(dev, cb) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+    buf = (uint8_t *)malloc((size_t)PITCH * H);
+    LNV_REQUIRE(buf != NULL);
+    LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb, 0u, buf, (uint64_t)PITCH * H) == LNV_OK);
+
+    bg[0] = buf[(size_t)(H / 2u) * PITCH + (size_t)(W - 4u) * 4u + 0u];
+    bg[1] = buf[(size_t)(H / 2u) * PITCH + (size_t)(W - 4u) * 4u + 1u];
+    bg[2] = buf[(size_t)(H / 2u) * PITCH + (size_t)(W - 4u) * 4u + 2u];
+    for (y = (uint32_t)sip.bounds_dip.y + 2u; y < (uint32_t)(sip.bounds_dip.y + sip.bounds_dip.h) - 2u && y < H; ++y) {
+        for (x = (uint32_t)(sip.bounds_dip.x + sip.bounds_dip.w) + 2u; x < W - 10u; ++x) {
+            const uint8_t *p = buf + (size_t)y * PITCH + (size_t)x * 4u;
+            if (abs((int)p[0] - (int)bg[0]) + abs((int)p[1] - (int)bg[1]) + abs((int)p[2] - (int)bg[2]) > 40) {
+                spill_px++;
+            }
+        }
+    }
+    LNV_CHECK_EQ_U64(spill_px, 0u);
+
+    free(buf);
+    lnv_gpu_buffer_destroy(dev, rb);
+    lnv_gpu_texture_destroy(dev, rt);
+    lnv_ui_destroy(ui);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    rv_env_done_(&e);
+}
+
+static void test_rv429b_nb13_init_listener_oom_propagates(void)
+{
+    int is_sb;
+    for (is_sb = 0; is_sb < 2; ++is_sb) {
+        Wb3Env_ e;
+        LnvNode bar = {0u};
+        uint32_t k, step;
+        bool saw_oom = false;
+        LnvResult r;
+
+        LNV_REQUIRE(wb3_env_init_(&e));
+        /* Pre-allocate plenty of nodes and fill internal_cmd_listeners until count == capacity
+         * so the next lnv_node_create hits realloc strictly inside internal_cmd_listeners push. */
+        for (k = 0u; k < 64u; ++k) {
+            if (e.ui->internal_cmd_listeners.capacity > 0u &&
+                e.ui->internal_cmd_listeners.count == e.ui->internal_cmd_listeners.capacity) {
+                break;
+            }
+            LNV_REQUIRE(lnv_node_create(e.ui, is_sb ? LNV_WIDGET_STATUS_BAR : LNV_WIDGET_TOOL_BAR, &bar) == LNV_OK);
+        }
+        LNV_REQUIRE(e.ui->internal_cmd_listeners.count == e.ui->internal_cmd_listeners.capacity);
+        for (step = 0u; step < 6u; ++step) {
+            uint64_t prev_cnt = e.ui->internal_cmd_listeners.count;
+            lnv_tracking_allocator_fail_after(&e.tr, (int64_t)step);
+            r = lnv_node_create(e.ui, is_sb ? LNV_WIDGET_STATUS_BAR : LNV_WIDGET_TOOL_BAR, &bar);
+            lnv_tracking_allocator_fail_after(&e.tr, -1);
+            if (r == LNV_OK) {
+                /* If node create succeeded, listener MUST have been registered (never silently dropped). */
+                LNV_CHECK(e.ui->internal_cmd_listeners.count == prev_cnt + 1u);
+                lnv_node_destroy(e.ui, bar);
+                break;
+            }
+            LNV_CHECK(r == LNV_ERR_OUT_OF_MEMORY);
+            saw_oom = true;
+        }
+        LNV_CHECK(saw_oom);
+        wb3_env_destroy_(&e);
+    }
+}
+
 LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.toolbar_validation_and_atomicity", test_toolbar_validation_and_atomicity},
     {"ui.workbench.toolbar_modes_and_custom_items", test_toolbar_modes_and_custom_items},
@@ -2780,5 +3344,14 @@ LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.rv429b_rtl_text_not_clipped", test_rv429b_rtl_text_not_clipped},
     {"ui.workbench.rv429b_plain_ampersand_preserved", test_rv429b_plain_ampersand_preserved},
     {"ui.workbench.rv429b_sb_reparented_custom_survives", test_rv429b_sb_reparented_custom_survives},
+    {"ui.workbench.rv429b_nb1_keymap_updates_tooltip", test_rv429b_nb1_keymap_updates_tooltip},
+    {"ui.workbench.rv429b_nb2_long_label_and_icon", test_rv429b_nb2_long_label_and_icon},
+    {"ui.workbench.rv429b_nb3_click_suppresses_tooltip_rearm", test_rv429b_nb3_click_suppresses_tooltip_rearm},
+    {"ui.workbench.rv429b_nb4_sb_hidden_no_anim_wake", test_rv429b_nb4_sb_hidden_no_anim_wake},
+    {"ui.workbench.rv429b_nb5_hidden_toolbar_closes_overflow", test_rv429b_nb5_hidden_toolbar_closes_overflow},
+    {"ui.workbench.rv429b_nb7_overflow_return_preserves_tab_order", test_rv429b_nb7_overflow_return_preserves_tab_order},
+    {"ui.workbench.rv429b_nb9_all_disabled_toolbar_not_tab_stop", test_rv429b_nb9_all_disabled_toolbar_not_tab_stop},
+    {"ui.workbench.rv429b_nb11_narrow_progress_clamped", test_rv429b_nb11_narrow_progress_clamped},
+    {"ui.workbench.rv429b_nb13_init_listener_oom_propagates", test_rv429b_nb13_init_listener_oom_propagates},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p3);

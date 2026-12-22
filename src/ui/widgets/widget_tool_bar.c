@@ -32,8 +32,8 @@ typedef struct LnvWtbItem_ {
     uint64_t cache_cmd_ver;
     uint64_t cache_scope_id;
     LnvCommand cached_cmd;
-    char cached_label[128];
-    char cached_icon[64];
+    char cached_label[LNV_UI_MAX_COMMAND_STR_BYTES + 1u];
+    char cached_icon[LNV_UI_MAX_ICON_NAME_BYTES + 1u];
     char tooltip_buf[384];
     bool cached_enabled;
     bool cached_checkable;
@@ -412,11 +412,29 @@ static void lnv_wtlb_return_overflow_customs_(LnvUi *ui, LnvNode tb_node, LnvUiT
         if (it->custom_node.id != 0u) {
             LnvUiNode_ *cn = lnv_ui_get_node_(ui, it->custom_node);
             if (cn != NULL && cn->parent.id == st->overflow_menu.id && lnv_ui_get_node_(ui, tb_node) != NULL) {
+                LnvNode before_node;
+                uint32_t j;
+                before_node.id = 0u;
+                for (j = i + 1u; j < st->count; ++j) {
+                    if (st->items[j].kind == LNV_TOOLBAR_ITEM_CUSTOM && !st->items[j].in_overflow_menu &&
+                        st->items[j].custom_node.id != 0u) {
+                        const LnvUiNode_ *jn = lnv_ui_get_node_(ui, st->items[j].custom_node);
+                        if (jn != NULL && jn->parent.id == tb_node.id) {
+                            before_node = st->items[j].custom_node;
+                            break;
+                        }
+                    }
+                }
                 (void)lnv_node_detach(ui, it->custom_node);
-                if (lnv_node_append(ui, tb_node, it->custom_node) == LNV_OK) {
-                    cn = lnv_ui_get_node_(ui, it->custom_node);
-                    if (cn != NULL && it->overflowed) {
-                        cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+                {
+                    LnvResult ir = (before_node.id != 0u)
+                        ? lnv_node_insert_before(ui, tb_node, it->custom_node, before_node)
+                        : lnv_node_append(ui, tb_node, it->custom_node);
+                    if (ir == LNV_OK) {
+                        cn = lnv_ui_get_node_(ui, it->custom_node);
+                        if (cn != NULL && it->overflowed) {
+                            cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+                        }
                     }
                 }
             }
@@ -612,15 +630,49 @@ bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_p
 bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiToolBarState_ *st;
+    LnvNode scope;
     uint32_t i;
-    LNV_UNUSED(ui);
     if (n == NULL || n->widget_id != LNV_WIDGET_TOOL_BAR || n->widget_state == NULL) return false;
     st = (const LnvUiToolBarState_ *)n->widget_state;
     if (st->count == 0u) return false;
     if (st->has_overflow) return true;
+    /* Determine the scope this ToolBar would use if it gained focus (matches FOCUS_GAINED NB3). */
+    scope = lnv_wtlb_scope_node_(ui, st, n->self_handle);
+    if (ui->focused_node.id != 0u && ui->focused_node.id != n->self_handle.id) {
+        const LnvUiNode_ *cur = lnv_ui_get_node_(ui, ui->focused_node);
+        uint32_t guard = 0u;
+        while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+            if (cur->widget_id == LNV_WIDGET_TOOL_BAR && cur->widget_state != NULL) {
+                const LnvUiToolBarState_ *ost = (const LnvUiToolBarState_ *)cur->widget_state;
+                if (cur->self_handle.id == n->self_handle.id && st->has_previous_focus &&
+                    st->previous_focus.id != 0u && lnv_ui_get_node_(ui, st->previous_focus) != NULL) {
+                    scope = st->previous_focus;
+                } else if (ost->has_previous_focus && ost->previous_focus.id != 0u &&
+                           ost->previous_focus.id != n->self_handle.id &&
+                           lnv_ui_get_node_(ui, ost->previous_focus) != NULL) {
+                    scope = ost->previous_focus;
+                }
+                break;
+            }
+            if (cur->parent.id == 0u) break;
+            cur = lnv_ui_get_node_(ui, cur->parent);
+        }
+    }
     for (i = 0u; i < st->count; ++i) {
         if (!st->items[i].overflowed && st->items[i].kind == LNV_TOOLBAR_ITEM_COMMAND) {
-            return true;
+            if (st->items[i].cache_valid && st->items[i].cache_cmd_ver == ui->cmd_version &&
+                st->items[i].cache_scope_id == scope.id) {
+                if (st->items[i].cached_enabled) return true;
+            } else {
+                LnvCommand cmd;
+                cmd.id = 0u;
+                if (lnv_ui_find_command(ui, st->items[i].command_name, scope, &cmd) == LNV_OK && cmd.id != 0u) {
+                    LnvCommandInfo ci = lnv_command_info_default();
+                    if (lnv_ui_command_get_info(ui, cmd, &ci) == LNV_OK && ci.enabled) {
+                        return true;
+                    }
+                }
+            }
         }
     }
     return false;
@@ -631,13 +683,15 @@ bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n)
 static LnvResult lnv_wtlb_init_(const LnvWidgetSelf *self)
 {
     LnvUiToolBarState_ *st = (LnvUiToolBarState_ *)self->state;
+    LnvResult r;
     memset(st, 0, sizeof(*st));
     st->hovered_idx = -1;
     st->pressed_idx = -1;
     st->focused_idx = -1;
     /* NB8: internal listener does NOT consume any of the app's 64 listener slots. */
-    (void)lnv_uiev_add_internal_cmd_listener_(self->ui, lnv_wtlb_on_cmd_change_,
-                                              (void *)(uintptr_t)self->node.id, &st->cmd_listener);
+    r = lnv_uiev_add_internal_cmd_listener_(self->ui, lnv_wtlb_on_cmd_change_,
+                                            (void *)(uintptr_t)self->node.id, &st->cmd_listener);
+    if (r != LNV_OK) return r;
     return LNV_OK;
 }
 
