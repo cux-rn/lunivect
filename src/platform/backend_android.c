@@ -490,12 +490,21 @@ typedef struct LnvAndroidState_ {
     int32_t pixel_h;
     float scale;
     bool backgrounded;
+    bool app_owns_acks;             /* true when owned by LnvApp (disables pump fallback acks) */
     bool has_surface_pending_ack;
     uint64_t pending_surface_seq;
     uint64_t delivered_surface_seq;
+    bool requeue_surface_destroyed;
+    uint32_t requeue_surface_wid;
+    int64_t requeue_surface_ts;
+    bool requeue_surface_logged;
     bool has_bg_pending_ack;
     uint64_t pending_bg_seq;
     uint64_t delivered_bg_seq;
+    bool requeue_will_bg;
+    bool requeue_did_bg;
+    int64_t requeue_bg_ts;
+    bool requeue_bg_logged;
     bool window_focused_state;      /* deduplicates onResume/onPause vs onWindowFocusChanged */
     bool has_vibrator;              /* probed once via JNI at init for caps_ex.haptics */
     bool insets_emitted;            /* avoids duplicate initial INSETS_CHANGED events */
@@ -1309,6 +1318,14 @@ static void lnv_and_ack_locked_(LnvAndroidState_ *st, uint64_t surf_seq, uint64_
     if (sig) pthread_cond_broadcast(&br->ack_cond);
 }
 
+void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns)
+{
+    LnvAndroidState_ *st;
+    if (p == NULL || p->kind != LNV_PLATFORM_BACKEND_ANDROID || p->be_state == NULL) return;
+    st = (LnvAndroidState_ *)p->be_state;
+    st->app_owns_acks = app_owns;
+}
+
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type)
 {
     LnvAndroidState_ *st;
@@ -1318,9 +1335,11 @@ void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type)
     pthread_mutex_lock(&st->bridge->mu);
     if (event_type == LNV_EVENT_SURFACE_DESTROYED && st->pending_surface_seq > st->delivered_surface_seq) {
         st->delivered_surface_seq = st->pending_surface_seq;
+        st->has_surface_pending_ack = false;
         lnv_and_ack_locked_(st, st->pending_surface_seq, 0ull);
     } else if (event_type == LNV_EVENT_DID_ENTER_BACKGROUND && st->pending_bg_seq > st->delivered_bg_seq) {
         st->delivered_bg_seq = st->pending_bg_seq;
+        st->has_bg_pending_ack = false;
         lnv_and_ack_locked_(st, 0ull, st->pending_bg_seq);
     }
     pthread_mutex_unlock(&st->bridge->mu);
@@ -1546,9 +1565,56 @@ static void lnv_and_handle_text_input_(LnvPlatform *p, LnvAndroidState_ *st, con
     }
 }
 
+static void lnv_and_retry_pending_sync_events_(LnvPlatform *p, LnvAndroidState_ *st)
+{
+    LnvEvent ev;
+    if (st->requeue_surface_destroyed) {
+        if (st->window == NULL) {
+            st->requeue_surface_destroyed = false;
+            st->requeue_surface_logged = false;
+            if (st->has_surface_pending_ack) {
+                pthread_mutex_lock(&st->bridge->mu);
+                lnv_and_ack_locked_(st, st->pending_surface_seq, 0ull);
+                st->has_surface_pending_ack = false;
+                pthread_mutex_unlock(&st->bridge->mu);
+            }
+        } else {
+            memset(&ev, 0, sizeof(ev));
+            ev.window_id = st->requeue_surface_wid;
+            ev.timestamp_ns = st->requeue_surface_ts;
+            ev.type = LNV_EVENT_SURFACE_DESTROYED;
+            if (lnv_platform_queue_event_(p, &ev, NULL, 0u) == LNV_OK) {
+                st->requeue_surface_destroyed = false;
+                st->requeue_surface_logged = false;
+            }
+        }
+    }
+    if (st->requeue_will_bg) {
+        memset(&ev, 0, sizeof(ev));
+        ev.window_id = 0u;
+        ev.timestamp_ns = st->requeue_bg_ts;
+        ev.type = LNV_EVENT_WILL_ENTER_BACKGROUND;
+        if (lnv_platform_queue_event_(p, &ev, NULL, 0u) == LNV_OK) {
+            st->requeue_will_bg = false;
+        }
+    }
+    if (!st->requeue_will_bg && st->requeue_did_bg) {
+        memset(&ev, 0, sizeof(ev));
+        ev.window_id = 0u;
+        ev.timestamp_ns = st->requeue_bg_ts;
+        ev.type = LNV_EVENT_DID_ENTER_BACKGROUND;
+        if (lnv_platform_queue_event_(p, &ev, NULL, 0u) == LNV_OK) {
+            st->requeue_did_bg = false;
+            st->requeue_bg_logged = false;
+        }
+    }
+}
+
 static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
 {
     LnvAndroidBridge_ *br = st->bridge;
+    if (br == NULL) return;
+    lnv_and_retry_pending_sync_events_(p, st);
     for (;;) {
         LnvAndMsg_ m;
         ANativeWindow *nw_now = NULL;
@@ -1616,7 +1682,20 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
                 st->pending_surface_seq = m.sync_seq;
                 st->has_surface_pending_ack = true;
                 ev.type = LNV_EVENT_SURFACE_DESTROYED;
-                (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+                if (lnv_platform_queue_event_(p, &ev, NULL, 0u) != LNV_OK) {
+                    /* Retain pending event for retry so app-owned acks are never dropped under OOM. */
+                    st->requeue_surface_destroyed = true;
+                    st->requeue_surface_wid = wid;
+                    st->requeue_surface_ts = m.ts_ns;
+                    if (!st->requeue_surface_logged) {
+                        st->requeue_surface_logged = true;
+                        LNV_LOG_ERRORF(p->ctx, "platform",
+                                       "android: failed to queue SURFACE_DESTROYED; retrying before ack");
+                    }
+                } else {
+                    st->requeue_surface_destroyed = false;
+                    st->requeue_surface_logged = false;
+                }
             } else {
                 pthread_mutex_lock(&br->mu);
                 lnv_and_ack_locked_(st, m.sync_seq, 0ull);
@@ -1648,11 +1727,32 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
             st->backgrounded = true;
             st->pending_bg_seq = m.sync_seq;
             st->has_bg_pending_ack = true;
+            st->requeue_bg_ts = m.ts_ns;
             ev.window_id = 0u;
             ev.type = LNV_EVENT_WILL_ENTER_BACKGROUND;
-            (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-            ev.type = LNV_EVENT_DID_ENTER_BACKGROUND;
-            (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+            if (lnv_platform_queue_event_(p, &ev, NULL, 0u) != LNV_OK) {
+                st->requeue_will_bg = true;
+                st->requeue_did_bg = true;
+                if (!st->requeue_bg_logged) {
+                    st->requeue_bg_logged = true;
+                    LNV_LOG_ERRORF(p->ctx, "platform",
+                                   "android: failed to queue WILL_ENTER_BACKGROUND; retrying before ack");
+                }
+            } else {
+                st->requeue_will_bg = false;
+                ev.type = LNV_EVENT_DID_ENTER_BACKGROUND;
+                if (lnv_platform_queue_event_(p, &ev, NULL, 0u) != LNV_OK) {
+                    st->requeue_did_bg = true;
+                    if (!st->requeue_bg_logged) {
+                        st->requeue_bg_logged = true;
+                        LNV_LOG_ERRORF(p->ctx, "platform",
+                                       "android: failed to queue DID_ENTER_BACKGROUND; retrying before ack");
+                    }
+                } else {
+                    st->requeue_did_bg = false;
+                    st->requeue_bg_logged = false;
+                }
+            }
             break;
         case LNV_AND_MSG_FOCUS_:
             lnv_and_emit_focus_(p, st, wid, m.ts_ns, m.flag);
@@ -2135,7 +2235,7 @@ static void lnv_and_pump(LnvPlatform *p, int64_t timeout_ns)
     if (!lnv_platform_queue_empty_(p)) return;
 
     /* For standalone LnvPlatform callers (no LnvApp), ack once the drained queue is completely empty. */
-    if (st->has_surface_pending_ack || st->has_bg_pending_ack) {
+    if (!st->app_owns_acks && (st->has_surface_pending_ack || st->has_bg_pending_ack)) {
         pthread_mutex_lock(&st->bridge->mu);
         if (st->has_surface_pending_ack) {
             lnv_and_ack_locked_(st, st->pending_surface_seq, 0ull);
@@ -2148,6 +2248,10 @@ static void lnv_and_pump(LnvPlatform *p, int64_t timeout_ns)
         pthread_mutex_unlock(&st->bridge->mu);
     }
     if (timeout_ns != 0) {
+        if (st->requeue_surface_destroyed || st->requeue_will_bg || st->requeue_did_bg) {
+            const int64_t retry_ns = 10 * LNV_NS_PER_MS;
+            if (timeout_ns < 0 || timeout_ns > retry_ns) timeout_ns = retry_ns;
+        }
         lnv_platform_wait_wake_(p, timeout_ns);
         lnv_and_drain_bridge_(p, st);
     }
@@ -2201,6 +2305,8 @@ static void lnv_and_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
         st->window = NULL;
         st->insets_emitted = false;
         if (st->bridge != NULL) {
+            st->requeue_surface_destroyed = false;
+            st->requeue_surface_logged = false;
             pthread_mutex_lock(&st->bridge->mu);
             if (st->has_surface_pending_ack) {
                 lnv_and_ack_locked_(st, st->pending_surface_seq, 0ull);
@@ -2586,7 +2692,8 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     lnv_and_window_raise,
     lnv_and_set_keep_awake,
     NULL,                        /* window_set_click_through */
-    NULL                         /* window_set_opacity */
+    NULL,                        /* window_set_opacity */
+    NULL                         /* window_set_background */
 };
 
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
@@ -2687,6 +2794,12 @@ LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, si
 }
 
 #else /* !LNV_PLATFORM_HAS_ANDROID */
+
+void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(app_owns);
+}
 
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type)
 {

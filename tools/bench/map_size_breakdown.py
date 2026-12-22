@@ -29,6 +29,8 @@ _SYM_RE = re.compile(
     r"^\s*([0-9a-fA-F]{4}):([0-9a-fA-F]{8})\s+(\S+)\s+([0-9a-fA-F]{16})\s+(?:[fi\s]{3}\s+)?(.+)$"
 )
 
+ATTRIBUTION_VERSION = 2
+
 # Ordered module display list for deterministic reports.
 MODULE_ORDER = [
     "SDL3",
@@ -36,20 +38,90 @@ MODULE_ORDER = [
     "FreeType",
     "SheenBidi",
     "libunibreak",
+    "Image / Media / Audio 3P",
     "Built-in Shaders",
     "GPU: Vulkan (vulkan.c + volk + VMA)",
+    "GPU: D3D12",
+    "GPU: GLES3",
     "GPU: D3D11 + RHI Core",
+    "Lunivect::Render3D",
+    "Lunivect::Scene3D",
+    "Lunivect::ModelImport",
+    "Lunivect::Game2D",
+    "Lunivect::Media",
+    "Lunivect::Audio",
     "Lunivect::UI",
+    "Lunivect::Layout",
     "Lunivect::Image (Wuffs)",
     "Lunivect::Render2D (excl. shaders)",
     "Lunivect::Text",
     "Lunivect::App (app + a11y_win32)",
     "Lunivect::Animation",
     "Lunivect::Platform",
+    "Lunivect::Ext",
     "Lunivect::Core",
     "Example Entry (hello-quad)",
     "CRT / OS / Linker",
 ]
+
+_DIR_TO_MODULE: Dict[str, str] = {
+    "ext/model_import": "Lunivect::ModelImport",
+    "ext": "Lunivect::Ext",
+    "gpu/vulkan": "GPU: Vulkan (vulkan.c + volk + VMA)",
+    "gpu/d3d12": "GPU: D3D12",
+    "gpu/gles3": "GPU: GLES3",
+    "gpu/d3d11": "GPU: D3D11 + RHI Core",
+    "gpu": "GPU: D3D11 + RHI Core",
+    "render3d": "Lunivect::Render3D",
+    "scene3d": "Lunivect::Scene3D",
+    "game2d": "Lunivect::Game2D",
+    "media": "Lunivect::Media",
+    "audio": "Lunivect::Audio",
+    "ui": "Lunivect::UI",
+    "layout": "Lunivect::Layout",
+    "render2d": "Lunivect::Render2D (excl. shaders)",
+    "text": "Lunivect::Text",
+    "image": "Lunivect::Image (Wuffs)",
+    "animation": "Lunivect::Animation",
+    "app": "Lunivect::App (app + a11y_win32)",
+    "platform": "Lunivect::Platform",
+    "core": "Lunivect::Core",
+}
+
+_SRC_MODULE_CACHE: Optional[Dict[str, Optional[str]]] = None
+
+
+def build_src_module_map(src_root: Optional[pathlib.Path] = None) -> Dict[str, Optional[str]]:
+    """Map source filename (lower-case, e.g. 'widget_combo_box.c') to its module bucket.
+
+    Duplicate basenames across modules map to `None` so callers disambiguate explicitly
+    (currently only `path.c`, shared by `src/core/path.c` and `src/render2d/path.c`).
+    """
+    global _SRC_MODULE_CACHE
+    if src_root is None and _SRC_MODULE_CACHE is not None:
+        return _SRC_MODULE_CACHE
+    root = src_root if src_root is not None else (pathlib.Path(__file__).resolve().parents[2] / "src")
+    table: Dict[str, Optional[str]] = {}
+    if root.is_dir():
+        for p in sorted(root.rglob("*")):
+            if not p.is_file() or p.suffix.lower() not in (".c", ".cpp", ".cc", ".m", ".mm"):
+                continue
+            rel = p.relative_to(root).as_posix()
+            parts = rel.split("/")
+            mod = None
+            if len(parts) >= 2:
+                two = f"{parts[0]}/{parts[1]}"
+                mod = _DIR_TO_MODULE.get(two) or _DIR_TO_MODULE.get(parts[0])
+            if mod is None:
+                continue
+            key = p.name.lower()
+            if key in table and table[key] != mod:
+                table[key] = None
+            else:
+                table[key] = mod
+    if src_root is None:
+        _SRC_MODULE_CACHE = table
+    return table
 
 
 @dataclass
@@ -169,12 +241,34 @@ def classify_symbol(sym_name: str, obj_spec: str) -> Tuple[str, Optional[str]]:
         return "libunibreak", None
     if lib_l in ("lnv_volk", "lnv_vma"):
         return "GPU: Vulkan (vulkan.c + volk + VMA)", None
+    if lib_l == "lnv_d3d12ma":
+        return "GPU: D3D12", None
+    if lib_l in ("lnv_dav1d", "lnv_opus", "lnv_vorbis", "lnv_ogg", "lnv_wuffs", "lnv_miniaudio", "lnv_speexdsp", "lnv_kissfft", "lnv_cgltf"):
+        return "Image / Media / Audio 3P", None
     if lib_l == "lunivect_gpu":
         if "vulkan" in obj_l:
             return "GPU: Vulkan (vulkan.c + volk + VMA)", None
+        if "d3d12" in obj_l:
+            return "GPU: D3D12", None
+        if "gles3" in obj_l:
+            return "GPU: GLES3", None
         return "GPU: D3D11 + RHI Core", None
+    if lib_l == "lunivect_render3d":
+        return "Lunivect::Render3D", None
+    if lib_l == "lunivect_scene3d":
+        return "Lunivect::Scene3D", None
+    if lib_l == "lunivect_model_import":
+        return "Lunivect::ModelImport", None
+    if lib_l == "lunivect_game2d":
+        return "Lunivect::Game2D", None
+    if lib_l == "lunivect_media":
+        return "Lunivect::Media", None
+    if lib_l == "lunivect_audio":
+        return "Lunivect::Audio", None
     if lib_l == "lunivect_ui":
         return "Lunivect::UI", None
+    if lib_l == "lunivect_layout":
+        return "Lunivect::Layout", None
     if lib_l == "lunivect_image":
         return "Lunivect::Image (Wuffs)", None
     if lib_l == "lunivect_render2d":
@@ -187,9 +281,32 @@ def classify_symbol(sym_name: str, obj_spec: str) -> Tuple[str, Optional[str]]:
         return "Lunivect::Animation", None
     if lib_l == "lunivect_platform":
         return "Lunivect::Platform", None
+    if lib_l == "lunivect_ext":
+        return "Lunivect::Ext", None
     if lib_l == "lunivect_core":
         return "Lunivect::Core", None
     if ":" not in obj_spec and lib_l.endswith(".obj"):
+        # Direct CMake .obj entries inside lunivect.dll strip directory prefixes in MSVC /MAP.
+        # Look up the exact filename in src/**; only path.c exists in two modules (core vs render2d).
+        src_name = lib_l[:-4]  # strip ".obj"
+        if src_name.startswith("volk"):
+            return "GPU: Vulkan (vulkan.c + volk + VMA)", None
+        if src_name.startswith("vma"):
+            return "GPU: Vulkan (vulkan.c + volk + VMA)", None
+        if src_name.startswith("d3d12ma"):
+            return "GPU: D3D12", None
+        src_map = build_src_module_map()
+        if src_name in src_map:
+            mapped = src_map[src_name]
+            if mapped is not None:
+                return mapped, None
+            # Disambiguate path.c (core vs render2d) by symbol prefix.
+            sn = sym_name.lstrip("_").lower()
+            if sn.startswith(("lnv_r2d_", "r2d_")):
+                return "Lunivect::Render2D (excl. shaders)", None
+            return "Lunivect::Core", None
+        if src_name.startswith(("sdl_", "sdl3")):
+            return "SDL3", None
         return "Example Entry (hello-quad)", None
     return "CRT / OS / Linker", None
 
@@ -319,6 +436,8 @@ def parse_map_text(text: str, exe_bytes: Optional[int] = None) -> Dict[str, obje
         del shader_by_format["other"]
 
     return {
+        "source": "msvc-map",
+        "attribution_version": ATTRIBUTION_VERSION,
         "exe_bytes": exe_bytes,
         "section_totals": section_totals,
         "unattributed_by_bucket": unattributed_by_bucket,

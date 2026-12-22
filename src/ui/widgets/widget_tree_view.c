@@ -1187,25 +1187,28 @@ static LnvResult lnv_wtv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
 
 static uint32_t lnv_wtv_sem_focused_sub_(const LnvWidgetSelf *self)
 {
-    const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)self->state;
+    LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     int32_t idx;
     if (st == NULL || n == NULL || (n->states & LNV_STATE_FOCUSED) == 0u || st->primary_selected == 0ull) {
         return 0u;
     }
+    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
     idx = lnv_wtv_find_visible_(st, st->primary_selected);
     return (idx >= 0) ? ((uint32_t)idx + 1u) : 0u;
 }
 
 static uint32_t lnv_wtv_sem_hit_test_sub_(const LnvWidgetSelf *self, LnvVec2 local_point)
 {
-    const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)self->state;
+    LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     LnvRect cr;
     float item_ext, scroll_y;
     double raw;
-    if (st == NULL || n == NULL || st->row_count == 0u) return 0u;
+    if (st == NULL || n == NULL) return 0u;
     if (!isfinite(local_point.x) || !isfinite(local_point.y)) return 0u;
+    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
+    if (st->row_count == 0u) return 0u;
     cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
     if (local_point.x < cr.x || local_point.x >= cr.x + cr.w ||
         local_point.y < cr.y || local_point.y >= cr.y + cr.h) {
