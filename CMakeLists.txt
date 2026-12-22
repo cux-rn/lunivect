@@ -26,6 +26,7 @@ option(LNV_BUILD_TESTS "Build unit tests" ${_lnv_dev})
 option(LNV_FUZZ "Build libFuzzer targets (Clang only)" OFF)
 option(LNV_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
 option(LNV_REPRODUCIBLE_BUILD "Enable deterministic compiler and linker flags (ADR-0018)" ON)
+option(LNV_DEAD_STRIP "Enable section GC (-ffunction-sections/-fdata-sections/--gc-sections on ELF, -dead_strip on Apple) for non-Debug builds" ON)
 set(LNV_SANITIZE "" CACHE STRING "Sanitizers: e.g. 'address;undefined' or 'thread'")
 
 # Modules (docs/architecture/04-modules.md). Only Core and the GPU common layer exist so far.
@@ -102,6 +103,7 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(LunivectCompilerOptions)
 lnv_configure_reproducible_build()
+lnv_configure_section_gc()
 include(GNUInstallDirs)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)

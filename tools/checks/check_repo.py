@@ -233,8 +233,16 @@ def allowed_for(modules, module, subdir):
     return {module} | closure(modules, edges(modules, module))
 
 
+HEADER_MODULE_OVERRIDES = {
+    "media_controls": "platform",  # RFC-0031: lives in Lunivect::Platform, not Lunivect::Media
+}
+
+
 def header_module(name, modules=None):
     """lunivect/<name>/... or lunivect/<name>.h -> module ('ext/x' -> 'ext_x' if declared, else 'ext')."""
+    base = name[:-2] if name.endswith(".h") else name
+    if base in HEADER_MODULE_OVERRIDES:
+        return HEADER_MODULE_OVERRIDES[base]
     if name.startswith("ext/"):
         sub = "ext_" + name.split("/", 1)[1].split(".", 1)[0]
         if modules is not None and sub not in modules and "ext" in modules:
