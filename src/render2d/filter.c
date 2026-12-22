@@ -365,6 +365,33 @@ static LnvR2dBox_ r2d_flt_blur_input(const LnvR2dFilterStep_ *s, LnvR2dBox_ out)
                     r2d_flt_blur_reach(s->sigma_y) + 2 * r2d_flt_blur_grid(s->sigma_y));
 }
 
+/* Input box needed for the shadow cast onto `out`. */
+static LnvR2dBox_ r2d_flt_shadow_input(const LnvR2dFilterStep_ *s, LnvR2dBox_ out)
+{
+    int32_t mx = (int32_t)ceilf(s->radius_x), my = (int32_t)ceilf(s->radius_y);
+    LnvR2dBox_ shadow = r2d_flt_box_grow(out, r2d_flt_blur_reach(s->sigma_x) + mx, r2d_flt_blur_reach(s->sigma_y) + my);
+    return r2d_flt_box_shift(shadow, -s->offset_x, -s->offset_y);
+}
+
+/* Return true when uniting `out` with its shifted shadow source would blow up layer memory
+ * (KI-308: huge offsets such as 17000-40000 DIP on a small canvas). Normal offsets stay far
+ * below 16x max(out_area, 128*128). */
+static bool r2d_flt_shadow_too_far(LnvR2dBox_ out, LnvR2dBox_ shadow)
+{
+    LnvR2dBox_ u = r2d_flt_box_union(out, shadow);
+    int64_t ow = (int64_t)out.x1 - (int64_t)out.x0;
+    int64_t oh = (int64_t)out.y1 - (int64_t)out.y0;
+    int64_t uw = (int64_t)u.x1 - (int64_t)u.x0;
+    int64_t uh = (int64_t)u.y1 - (int64_t)u.y0;
+    int64_t base, limit;
+    if (ow <= 0 || oh <= 0 || uw <= 0 || uh <= 0) return false;
+    base = ow * oh;
+    if (base < 128LL * 128LL) base = 128LL * 128LL;
+    limit = base * 16LL;
+    if (uw > limit / uh) return true;
+    return uw * uh > limit;
+}
+
 /* The area of a step's input that contributes to `out` of its result; `extent` is all of the input. */
 static LnvR2dBox_ r2d_flt_step_need(const LnvR2dFilterStep_ *s, LnvR2dBox_ out, LnvR2dBox_ extent)
 {
@@ -377,9 +404,10 @@ static LnvR2dBox_ r2d_flt_step_need(const LnvR2dFilterStep_ *s, LnvR2dBox_ out, 
         return r2d_flt_box_grow(out, r2d_flt_blur_reach(s->sigma_x), r2d_flt_blur_reach(s->sigma_y));
     case LNV_FILTER_DROP_SHADOW:
     case LNV_FILTER_INNER_SHADOW:
-        shadow = r2d_flt_box_grow(out, r2d_flt_blur_reach(s->sigma_x) + mx, r2d_flt_blur_reach(s->sigma_y) + my);
-        shadow = r2d_flt_box_shift(shadow, -s->offset_x, -s->offset_y);
-        return s->mode != 0u ? shadow : r2d_flt_box_union(out, shadow);
+        shadow = r2d_flt_shadow_input(s, out);
+        if (s->mode != 0u) return shadow;
+        if (r2d_flt_shadow_too_far(out, shadow)) return out;
+        return r2d_flt_box_union(out, shadow);
     case LNV_FILTER_MORPHOLOGY:
         return r2d_flt_box_grow(out, mx, my);
     case LNV_FILTER_OUTLINE:
@@ -725,6 +753,12 @@ static LnvR2dFilterImage_ r2d_flt_shadow(LnvR2dFilterBuilder_ *b, LnvR2dFilterIm
     bool spread = s->radius_x > 0.0f || s->radius_y > 0.0f, blur = s->sigma_x > 0.0f || s->sigma_y > 0.0f;
     LnvR2dFilterImage_ cov = image, next;
     LnvR2dFilterRows_ rows;
+    /* KI-308: when a huge offset pushed the shadow source far away, drop shadow skips expanding `need`
+     * and returns the unmodified image directly. */
+    if (s->mode == 0u && s->kind == LNV_FILTER_DROP_SHADOW &&
+        r2d_flt_shadow_too_far(out, r2d_flt_shadow_input(s, out))) {
+        return image;
+    }
     /* The combining pass below reads `image` again, so its texture must not be reused before that. */
     lnv_r2d_pass_retain_(b->r, image.pass);
     if (spread) {

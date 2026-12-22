@@ -4394,6 +4394,74 @@ static void run_ki309_float_layer_alpha_gt1(LnvGpuBackend backend)
     ft_destroy(&f);
 }
 
+/* ---- KI-308: huge shadow offsets must not allocate multi-GB bounding-union layer textures ---- */
+
+typedef struct Ki308Case_ {
+    LnvFilterOp op;
+} Ki308Case_;
+
+static void ki308_draw_(LnvCanvas *c, void *user)
+{
+    const Ki308Case_ *k = (const Ki308Case_ *)user;
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvPaint green = lnv_paint_solid(lnv_color8(0u, 255u, 0u, 255u));
+    l.filters = &k->op;
+    l.filter_count = 1u;
+    lnv_canvas_push_layer(c, &l);
+    lnv_canvas_fill_rect(c, lnv_rect(32.0f, 24.0f, 64.0f, 48.0f), &green);
+    lnv_canvas_pop(c);
+}
+
+static void run_ki308_huge_shadow_offset(LnvGpuBackend backend)
+{
+    Ki308Case_ k;
+    uint32_t i, max_w = 0u, max_h = 0u;
+    FtFx f;
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+    {
+        uint32_t saved_max = f.r2d->caps.max_texture_2d;
+        /* Cap max_texture_2d so unfixed code fails fast (~32 MB) instead of allocating 6.7 GB. */
+        if (f.r2d->caps.max_texture_2d > 2048u) f.r2d->caps.max_texture_2d = 2048u;
+
+        /* Case 1: drop shadow far off-canvas to the right. */
+        k.op = lnv_filter_drop_shadow(lnv_vec2(20000.0f, 0.0f), 8.0f, lnv_color8(255u, 0u, 0u, 255u));
+        LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 255u, 255u), ki308_draw_, &k));
+        ft_read(&f);
+        {
+            const unsigned char *bg = f.px + (size_t)8 * FT_PITCH + (size_t)8 * 4u;
+            const unsigned char *fg = f.px + (size_t)48 * FT_PITCH + (size_t)64 * 4u;
+            LNV_CHECK(bg[0] == 0u && bg[1] == 0u && bg[2] == 255u);
+            LNV_CHECK(fg[0] == 0u && fg[1] == 255u && fg[2] == 0u);
+        }
+
+        /* Case 2: inner shadow far off-canvas diagonally. */
+        k.op = lnv_filter_inner_shadow(lnv_vec2(17000.0f, 17000.0f), 8.0f, lnv_color8(255u, 0u, 0u, 255u));
+        LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 255u, 255u), ki308_draw_, &k));
+        ft_read(&f);
+        {
+            const unsigned char *bg = f.px + (size_t)8 * FT_PITCH + (size_t)8 * 4u;
+            const unsigned char *fg = f.px + (size_t)48 * FT_PITCH + (size_t)64 * 4u;
+            LNV_CHECK(bg[0] == 0u && bg[1] == 0u && bg[2] == 255u);
+            LNV_CHECK(fg[0] == 255u && fg[1] == 0u && fg[2] == 0u);
+        }
+
+        for (i = 0u; i < f.r2d->layer_pool_count; ++i) {
+            if (f.r2d->layer_pool[i].width > max_w) max_w = f.r2d->layer_pool[i].width;
+            if (f.r2d->layer_pool[i].height > max_h) max_h = f.r2d->layer_pool[i].height;
+        }
+        if (max_w > 512u || max_h > 512u) {
+            lnv_test_failf(__FILE__, __LINE__, "ki308 pooled layer too large: %ux%u (want <= 512x512)",
+                           (unsigned)max_w, (unsigned)max_h);
+        }
+        f.r2d->caps.max_texture_2d = saved_max;
+    }
+#endif
+
+    ft_destroy(&f);
+}
+
 #define DEFINE_FILTER_SUITE(name, backend_enum)                                                      \
     static void ft_##name##_blur(void) { run_filter_blur(backend_enum); }                            \
     static void ft_##name##_tile(void) { run_filter_tile_modes(backend_enum); }                      \
@@ -4437,6 +4505,7 @@ static void run_ki309_float_layer_alpha_gt1(LnvGpuBackend backend)
     static void ft_##name##_gl_valid(void) { run_glass_validation(backend_enum); }                   \
     static void ft_##name##_ki307(void) { run_ki307_asymmetric_rrect(backend_enum); }                \
     static void ft_##name##_ki309(void) { run_ki309_float_layer_alpha_gt1(backend_enum); }           \
+    static void ft_##name##_ki308(void) { run_ki308_huge_shadow_offset(backend_enum); }              \
     LNV_TEST_SUITE(render2d_filters_##name) = {                                                      \
         {"render2d." #name ".filter_blur", ft_##name##_blur},                                        \
         {"render2d." #name ".filter_tile_modes", ft_##name##_tile},                                  \
@@ -4480,6 +4549,7 @@ static void run_ki309_float_layer_alpha_gt1(LnvGpuBackend backend)
         {"render2d." #name ".glass_validation", ft_##name##_gl_valid},                               \
         {"render2d." #name ".ki307_asymmetric_rrect", ft_##name##_ki307},                            \
         {"render2d." #name ".ki309_float_layer_alpha_gt1", ft_##name##_ki309},                       \
+        {"render2d." #name ".ki308_huge_shadow_offset", ft_##name##_ki308},                          \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_filters_##name);
 
