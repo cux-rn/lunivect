@@ -1967,7 +1967,8 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
             cur_h = cn->parent;
         }
         if (hidden_by_parent) {
-            (void)lnv_node_focus(ui, (LnvNode){0u}, LNV_FOCUS_PROGRAM);
+            LnvNode none = {0u};
+            (void)lnv_node_focus(ui, none, LNV_FOCUS_PROGRAM);
         }
     }
     if (ui->layout_error != LNV_OK) {

@@ -50,12 +50,12 @@ typedef struct LnvUiStatusBarState_ {
 
 /* ==== Helpers ================================================================================ */
 
-static bool lnv_wsb_is_statusbar_(const LnvUi *ui, const LnvUiNode_ *n)
+static bool lnv_wstb_is_statusbar_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     return n != NULL && n->widget_id == LNV_WIDGET_STATUS_BAR && ui != NULL;
 }
 
-static void lnv_wsb_free_sections_(LnvUi *ui, LnvWsbSection_ *secs, uint32_t count, bool destroy_custom)
+static void lnv_wstb_free_sections_(LnvUi *ui, LnvWsbSection_ *secs, uint32_t count, bool destroy_custom)
 {
     uint32_t i;
     if (secs == NULL) return;
@@ -73,7 +73,7 @@ static void lnv_wsb_free_sections_(LnvUi *ui, LnvWsbSection_ *secs, uint32_t cou
     lnv_free(ui->alloc, secs, (size_t)count * sizeof(LnvWsbSection_), LNV_ALIGNOF(LnvWsbSection_));
 }
 
-static int32_t lnv_wsb_find_section_(const LnvUiStatusBarState_ *st, const char *section_id)
+static int32_t lnv_wstb_find_section_(const LnvUiStatusBarState_ *st, const char *section_id)
 {
     size_t len;
     uint32_t i;
@@ -87,7 +87,7 @@ static int32_t lnv_wsb_find_section_(const LnvUiStatusBarState_ *st, const char 
     return -1;
 }
 
-static LnvCommand lnv_wsb_find_cmd_(const LnvUi *ui, const LnvWsbSection_ *sec, bool *out_enabled,
+static LnvCommand lnv_wstb_find_cmd_(const LnvUi *ui, const LnvWsbSection_ *sec, bool *out_enabled,
                                     const char **out_label)
 {
     LnvCommand cmd = {0u};
@@ -108,7 +108,7 @@ static LnvCommand lnv_wsb_find_cmd_(const LnvUi *ui, const LnvWsbSection_ *sec, 
     return cmd;
 }
 
-static void lnv_wsb_on_cmd_change_(LnvUi *ui, LnvCommand cmd, LnvCommandChangeFlags changed, void *user)
+static void lnv_wstb_on_cmd_change_(LnvUi *ui, LnvCommand cmd, LnvCommandChangeFlags changed, void *user)
 {
     LnvNode sb_node;
     LnvUiNode_ *n;
@@ -122,7 +122,7 @@ static void lnv_wsb_on_cmd_change_(LnvUi *ui, LnvCommand cmd, LnvCommandChangeFl
                                    LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
 }
 
-static float lnv_wsb_measure_section_(LnvUi *ui, const LnvUiNode_ *n, LnvWsbSection_ *sec)
+static float lnv_wstb_measure_section_(LnvUi *ui, const LnvUiNode_ *n, LnvWsbSection_ *sec)
 {
     float w = 0.0f;
     if (!sec->visible) return 0.0f;
@@ -141,7 +141,7 @@ static float lnv_wsb_measure_section_(LnvUi *ui, const LnvUiNode_ *n, LnvWsbSect
     } else {
         const char *label = (sec->text != NULL) ? sec->text : "";
         if (sec->kind == LNV_STATUS_SECTION_COMMAND) {
-            (void)lnv_wsb_find_cmd_(ui, sec, NULL, &label);
+            (void)lnv_wstb_find_cmd_(ui, sec, NULL, &label);
         }
         if (label != NULL && label[0] != '\0') {
             LnvUiTextParams_ tp;
@@ -167,18 +167,18 @@ static float lnv_wsb_measure_section_(LnvUi *ui, const LnvUiNode_ *n, LnvWsbSect
 
 /* ==== Widget Callbacks ======================================================================= */
 
-static LnvResult lnv_wsb_init_(const LnvWidgetSelf *self)
+static LnvResult lnv_wstb_init_(const LnvWidgetSelf *self)
 {
     LnvUiStatusBarState_ *st = (LnvUiStatusBarState_ *)self->state;
     memset(st, 0, sizeof(*st));
     st->hovered_idx = -1;
     st->pressed_idx = -1;
-    (void)lnv_ui_command_add_listener(self->ui, lnv_wsb_on_cmd_change_,
+    (void)lnv_ui_command_add_listener(self->ui, lnv_wstb_on_cmd_change_,
                                       (void *)(uintptr_t)self->node.id, &st->cmd_listener);
     return LNV_OK;
 }
 
-static void lnv_wsb_fini_(const LnvWidgetSelf *self)
+static void lnv_wstb_fini_(const LnvWidgetSelf *self)
 {
     LnvUiStatusBarState_ *st = (LnvUiStatusBarState_ *)self->state;
     if (st == NULL) return;
@@ -186,12 +186,12 @@ static void lnv_wsb_fini_(const LnvWidgetSelf *self)
         lnv_ui_command_remove_listener(self->ui, st->cmd_listener);
         st->cmd_listener = 0u;
     }
-    lnv_wsb_free_sections_(self->ui, st->sections, st->count, false);
+    lnv_wstb_free_sections_(self->ui, st->sections, st->count, false);
     st->sections = NULL;
     st->count = 0u;
 }
 
-static LnvMeasureResult lnv_wsb_measure_(const LnvWidgetSelf *self, LnvConstraints constraints)
+static LnvMeasureResult lnv_wstb_measure_(const LnvWidgetSelf *self, LnvConstraints constraints)
 {
     LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
@@ -206,7 +206,7 @@ static LnvMeasureResult lnv_wsb_measure_(const LnvWidgetSelf *self, LnvConstrain
 
     for (i = 0u; i < st->count; ++i) {
         if (!st->sections[i].visible) continue;
-        st->sections[i].nat_w = lnv_wsb_measure_section_(ui, n, &st->sections[i]);
+        st->sections[i].nat_w = lnv_wstb_measure_section_(ui, n, &st->sections[i]);
         sum_w += st->sections[i].nat_w;
         vis++;
     }
@@ -222,7 +222,7 @@ static LnvMeasureResult lnv_wsb_measure_(const LnvWidgetSelf *self, LnvConstrain
     return res;
 }
 
-static void lnv_wsb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
+static void lnv_wstb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
 {
     LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
@@ -240,7 +240,7 @@ static void lnv_wsb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         st->sections[i].collapsed = false;
         memset(&st->sections[i].rect, 0, sizeof(st->sections[i].rect));
         if (st->sections[i].visible) {
-            st->sections[i].nat_w = lnv_wsb_measure_section_(ui, n, &st->sections[i]);
+            st->sections[i].nat_w = lnv_wstb_measure_section_(ui, n, &st->sections[i]);
         }
     }
 
@@ -328,7 +328,7 @@ static void lnv_wsb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     }
 }
 
-static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+static void lnv_wstb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
 {
     LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
@@ -374,7 +374,7 @@ static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         if (sec->kind == LNV_STATUS_SECTION_CUSTOM) continue;
 
         if (sec->kind == LNV_STATUS_SECTION_COMMAND) {
-            (void)lnv_wsb_find_cmd_(ui, sec, &enabled, &label);
+            (void)lnv_wstb_find_cmd_(ui, sec, &enabled, &label);
             c_fg = enabled ? fg : fg_dis;
             if (enabled && (int32_t)i == st->pressed_idx) {
                 lnv_canvas_fill_rect(canvas, r, &p_press);
@@ -428,7 +428,7 @@ static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     }
 }
 
-static int32_t lnv_wsb_hit_section_(const LnvUiStatusBarState_ *st, LnvVec2 pt)
+static int32_t lnv_wstb_hit_section_(const LnvUiStatusBarState_ *st, LnvVec2 pt)
 {
     uint32_t i;
     for (i = 0u; i < st->count; ++i) {
@@ -442,14 +442,14 @@ static int32_t lnv_wsb_hit_section_(const LnvUiStatusBarState_ *st, LnvVec2 pt)
     return -1;
 }
 
-static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
+static bool lnv_wstb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 {
     LnvUi *ui = self->ui;
     LnvUiStatusBarState_ *st = (LnvUiStatusBarState_ *)self->state;
     if (st == NULL || event == NULL) return false;
 
     if (event->type == LNV_UI_EVENT_POINTER_MOVE) {
-        int32_t hit = lnv_wsb_hit_section_(st, event->position);
+        int32_t hit = lnv_wstb_hit_section_(st, event->position);
         if (hit != st->hovered_idx) {
             st->hovered_idx = hit;
             lnv_ui_mark_node_dirty_handle_(ui, self->node, LNV_UI_DIRTY_RENDER);
@@ -464,7 +464,7 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         return false;
     }
     if (event->type == LNV_UI_EVENT_POINTER_DOWN) {
-        int32_t hit = lnv_wsb_hit_section_(st, event->position);
+        int32_t hit = lnv_wstb_hit_section_(st, event->position);
         if (hit != -1) {
             st->pressed_idx = hit;
             lnv_ui_mark_node_dirty_handle_(ui, self->node, LNV_UI_DIRTY_RENDER);
@@ -474,12 +474,12 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     }
     if (event->type == LNV_UI_EVENT_POINTER_UP) {
         int32_t was = st->pressed_idx;
-        int32_t hit = lnv_wsb_hit_section_(st, event->position);
+        int32_t hit = lnv_wstb_hit_section_(st, event->position);
         st->pressed_idx = -1;
         lnv_ui_mark_node_dirty_handle_(ui, self->node, LNV_UI_DIRTY_RENDER);
         if (was != -1 && was == hit) {
             bool enabled = false;
-            LnvCommand cmd = lnv_wsb_find_cmd_(ui, &st->sections[hit], &enabled, NULL);
+            LnvCommand cmd = lnv_wstb_find_cmd_(ui, &st->sections[hit], &enabled, NULL);
             if (enabled && cmd.id != 0u) {
                 (void)lnv_ui_command_execute(ui, cmd);
                 return true;
@@ -490,13 +490,13 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     return false;
 }
 
-static void lnv_wsb_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
+static void lnv_wstb_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
 {
     LNV_UNUSED(self);
     out->role = LNV_ROLE_STATUS_BAR;
 }
 
-static uint32_t lnv_wsb_sem_virtual_children_(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max)
+static uint32_t lnv_wstb_sem_virtual_children_(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max)
 {
     const LnvUiStatusBarState_ *st = (const LnvUiStatusBarState_ *)self->state;
     uint32_t i, total = 0u;
@@ -511,7 +511,7 @@ static uint32_t lnv_wsb_sem_virtual_children_(const LnvWidgetSelf *self, uint32_
     return total;
 }
 
-static LnvResult lnv_wsb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+static LnvResult lnv_wstb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
 {
     const LnvUi *ui = self->ui;
     const LnvUiStatusBarState_ *st = (const LnvUiStatusBarState_ *)self->state;
@@ -543,7 +543,7 @@ static LnvResult lnv_wsb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     } else if (sec->kind == LNV_STATUS_SECTION_COMMAND) {
         bool enabled = false;
         const char *label = (sec->text != NULL) ? sec->text : "";
-        (void)lnv_wsb_find_cmd_(ui, sec, &enabled, &label);
+        (void)lnv_wstb_find_cmd_(ui, sec, &enabled, &label);
         io_info->base.role = LNV_ROLE_BUTTON;
         io_info->base.name = label != NULL ? label : "";
         if (!enabled) io_info->base.states |= LNV_SEM_STATE_DISABLED;
@@ -558,7 +558,7 @@ static LnvResult lnv_wsb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     return LNV_OK;
 }
 
-static LnvResult lnv_wsb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action,
+static LnvResult lnv_wstb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action,
                                      const LnvValue *arg)
 {
     LnvUi *ui = self->ui;
@@ -573,7 +573,7 @@ static LnvResult lnv_wsb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
         return LNV_ERR_NOT_FOUND;
     }
     if (action == LNV_SEM_ACTION_CLICK && st->sections[idx].kind == LNV_STATUS_SECTION_COMMAND) {
-        cmd = lnv_wsb_find_cmd_(ui, &st->sections[idx], &enabled, NULL);
+        cmd = lnv_wstb_find_cmd_(ui, &st->sections[idx], &enabled, NULL);
         if (enabled && cmd.id != 0u) {
             return lnv_ui_command_execute(ui, cmd);
         }
@@ -584,18 +584,18 @@ static LnvResult lnv_wsb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
 
 static const LnvWidgetCallbacks lnv_cb_status_bar_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
-    lnv_wsb_init_,
-    lnv_wsb_fini_,
-    lnv_wsb_measure_,
-    lnv_wsb_arrange_,
-    lnv_wsb_draw_,
-    lnv_wsb_event_,
-    lnv_wsb_semantics_,
+    lnv_wstb_init_,
+    lnv_wstb_fini_,
+    lnv_wstb_measure_,
+    lnv_wstb_arrange_,
+    lnv_wstb_draw_,
+    lnv_wstb_event_,
+    lnv_wstb_semantics_,
     NULL,
     NULL,
-    lnv_wsb_sem_virtual_children_,
-    lnv_wsb_sem_info_,
-    lnv_wsb_sem_action_,
+    lnv_wstb_sem_virtual_children_,
+    lnv_wstb_sem_info_,
+    lnv_wstb_sem_action_,
     NULL, NULL, NULL, NULL, NULL
 };
 
@@ -626,7 +626,7 @@ LnvResult lnv_status_bar_set_sections(LnvUi *ui, LnvNode status_bar,
     }
     sn = lnv_ui_get_node_(ui, status_bar);
     if (sn == NULL) return LNV_ERR_STALE_HANDLE;
-    if (!lnv_wsb_is_statusbar_(ui, sn) || sn->widget_state == NULL) {
+    if (!lnv_wstb_is_statusbar_(ui, sn) || sn->widget_state == NULL) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_status_bar_set_sections: node is not a StatusBar");
     }
     st = (LnvUiStatusBarState_ *)sn->widget_state;
@@ -642,31 +642,31 @@ LnvResult lnv_status_bar_set_sections(LnvUi *ui, LnvNode status_bar,
         const LnvStatusSectionDesc *d = &sections[i];
         if (d->flags != 0u || d->reserved0 != 0u || d->reserved1 != 0u ||
             d->kind > LNV_STATUS_SECTION_CUSTOM || d->align > LNV_STATUS_ALIGN_END) {
-            lnv_wsb_free_sections_(ui, staging, count, false);
+            lnv_wstb_free_sections_(ui, staging, count, false);
             return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_status_bar_set_sections: invalid section flags/kind/align");
         }
         if (d->section_id == NULL || !lnv_uiev_clean_str_ok_(d->section_id, 1u, LNV_STATUS_BAR_MAX_ID_BYTES)) {
-            lnv_wsb_free_sections_(ui, staging, count, false);
+            lnv_wstb_free_sections_(ui, staging, count, false);
             return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_status_bar_set_sections: invalid section_id");
         }
         if (!isfinite(d->min_width_dip) || d->min_width_dip < 0.0f ||
             !isfinite(d->max_width_dip) || d->max_width_dip < 0.0f ||
             (d->max_width_dip > 0.0f && d->max_width_dip < d->min_width_dip) ||
             !isfinite(d->flex) || d->flex < 0.0f) {
-            lnv_wsb_free_sections_(ui, staging, count, false);
+            lnv_wstb_free_sections_(ui, staging, count, false);
             return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_status_bar_set_sections: invalid width or flex");
         }
         staging[i].id_len = strlen(d->section_id);
         for (j = 0u; j < i; ++j) {
             if (staging[j].id_len == staging[i].id_len &&
                 memcmp(staging[j].id, d->section_id, staging[i].id_len) == 0) {
-                lnv_wsb_free_sections_(ui, staging, count, false);
+                lnv_wstb_free_sections_(ui, staging, count, false);
                 return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_status_bar_set_sections: duplicate section_id");
             }
         }
         staging[i].id = lnv_uival_strdup_(ui->alloc, d->section_id, staging[i].id_len);
         if (staging[i].id == NULL) {
-            lnv_wsb_free_sections_(ui, staging, count, false);
+            lnv_wstb_free_sections_(ui, staging, count, false);
             return LNV_ERR_OUT_OF_MEMORY;
         }
         staging[i].kind = d->kind;
@@ -680,49 +680,49 @@ LnvResult lnv_status_bar_set_sections(LnvUi *ui, LnvNode status_bar,
 
         if (d->text_utf8 != NULL && d->text_utf8[0] != '\0') {
             if (!lnv_uiev_clean_str_ok_(d->text_utf8, 1u, LNV_STATUS_BAR_MAX_TEXT_BYTES)) {
-                lnv_wsb_free_sections_(ui, staging, count, false);
+                lnv_wstb_free_sections_(ui, staging, count, false);
                 return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_status_bar_set_sections: invalid or oversized text_utf8");
             }
             staging[i].text_len = strlen(d->text_utf8);
             staging[i].text = lnv_uival_strdup_(ui->alloc, d->text_utf8, staging[i].text_len);
             if (staging[i].text == NULL) {
-                lnv_wsb_free_sections_(ui, staging, count, false);
+                lnv_wstb_free_sections_(ui, staging, count, false);
                 return LNV_ERR_OUT_OF_MEMORY;
             }
         }
         if (d->tooltip_utf8 != NULL && d->tooltip_utf8[0] != '\0') {
             if (!lnv_uiev_clean_str_ok_(d->tooltip_utf8, 1u, 256u)) {
-                lnv_wsb_free_sections_(ui, staging, count, false);
+                lnv_wstb_free_sections_(ui, staging, count, false);
                 return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_status_bar_set_sections: invalid tooltip_utf8");
             }
             staging[i].tooltip = lnv_uival_strdup_(ui->alloc, d->tooltip_utf8, strlen(d->tooltip_utf8));
             if (staging[i].tooltip == NULL) {
-                lnv_wsb_free_sections_(ui, staging, count, false);
+                lnv_wstb_free_sections_(ui, staging, count, false);
                 return LNV_ERR_OUT_OF_MEMORY;
             }
         }
         if (d->kind == LNV_STATUS_SECTION_COMMAND) {
             if (d->command_name == NULL ||
                 !lnv_uiev_clean_str_ok_(d->command_name, 1u, LNV_UI_MAX_COMMAND_STR_BYTES)) {
-                lnv_wsb_free_sections_(ui, staging, count, false);
+                lnv_wstb_free_sections_(ui, staging, count, false);
                 return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_status_bar_set_sections: invalid command_name");
             }
             staging[i].command_name = lnv_uival_strdup_(ui->alloc, d->command_name, strlen(d->command_name));
             if (staging[i].command_name == NULL) {
-                lnv_wsb_free_sections_(ui, staging, count, false);
+                lnv_wstb_free_sections_(ui, staging, count, false);
                 return LNV_ERR_OUT_OF_MEMORY;
             }
         } else if (d->kind == LNV_STATUS_SECTION_CUSTOM) {
             LnvUiNode_ *cn = lnv_ui_get_node_(ui, d->custom_node);
             if (cn == NULL || cn->parent.id != 0u || cn->self_handle.id == ui->root.id ||
                 cn->self_handle.id == status_bar.id) {
-                lnv_wsb_free_sections_(ui, staging, count, false);
+                lnv_wstb_free_sections_(ui, staging, count, false);
                 return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
                                     "lnv_status_bar_set_sections: custom_node must be a live detached node");
             }
             for (j = 0u; j < i; ++j) {
                 if (staging[j].custom_node.id == d->custom_node.id) {
-                    lnv_wsb_free_sections_(ui, staging, count, false);
+                    lnv_wstb_free_sections_(ui, staging, count, false);
                     return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
                                         "lnv_status_bar_set_sections: duplicate custom_node");
                 }
@@ -731,7 +731,7 @@ LnvResult lnv_status_bar_set_sections(LnvUi *ui, LnvNode status_bar,
         }
     }
 
-    lnv_wsb_free_sections_(ui, st->sections, st->count, true);
+    lnv_wstb_free_sections_(ui, st->sections, st->count, true);
     st->sections = staging;
     st->count = count;
     st->hovered_idx = -1;
@@ -764,9 +764,9 @@ LnvResult lnv_status_bar_set_text(LnvUi *ui, LnvNode status_bar,
     if (r != LNV_OK) return r;
     sn = lnv_ui_get_node_(ui, status_bar);
     if (sn == NULL) return LNV_ERR_STALE_HANDLE;
-    if (!lnv_wsb_is_statusbar_(ui, sn) || sn->widget_state == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (!lnv_wstb_is_statusbar_(ui, sn) || sn->widget_state == NULL) return LNV_ERR_INVALID_ARGUMENT;
     st = (LnvUiStatusBarState_ *)sn->widget_state;
-    idx = lnv_wsb_find_section_(st, section_id);
+    idx = lnv_wstb_find_section_(st, section_id);
     if (idx < 0) return LNV_ERR_NOT_FOUND;
     sec = &st->sections[idx];
     if (sec->kind == LNV_STATUS_SECTION_CUSTOM) return LNV_ERR_INVALID_ARGUMENT;
@@ -816,9 +816,9 @@ LnvResult lnv_status_bar_set_progress(LnvUi *ui, LnvNode status_bar,
     if (!isfinite(value_0_1)) return LNV_ERR_INVALID_ARGUMENT;
     sn = lnv_ui_get_node_(ui, status_bar);
     if (sn == NULL) return LNV_ERR_STALE_HANDLE;
-    if (!lnv_wsb_is_statusbar_(ui, sn) || sn->widget_state == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (!lnv_wstb_is_statusbar_(ui, sn) || sn->widget_state == NULL) return LNV_ERR_INVALID_ARGUMENT;
     st = (LnvUiStatusBarState_ *)sn->widget_state;
-    idx = lnv_wsb_find_section_(st, section_id);
+    idx = lnv_wstb_find_section_(st, section_id);
     if (idx < 0) return LNV_ERR_NOT_FOUND;
     sec = &st->sections[idx];
     if (sec->kind != LNV_STATUS_SECTION_PROGRESS) return LNV_ERR_INVALID_ARGUMENT;
@@ -847,9 +847,9 @@ LnvResult lnv_status_bar_set_visible(LnvUi *ui, LnvNode status_bar,
     if (r != LNV_OK) return r;
     sn = lnv_ui_get_node_(ui, status_bar);
     if (sn == NULL) return LNV_ERR_STALE_HANDLE;
-    if (!lnv_wsb_is_statusbar_(ui, sn) || sn->widget_state == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (!lnv_wstb_is_statusbar_(ui, sn) || sn->widget_state == NULL) return LNV_ERR_INVALID_ARGUMENT;
     st = (LnvUiStatusBarState_ *)sn->widget_state;
-    idx = lnv_wsb_find_section_(st, section_id);
+    idx = lnv_wstb_find_section_(st, section_id);
     if (idx < 0) return LNV_ERR_NOT_FOUND;
     st->sections[idx].visible = visible;
     lnv_ui_mark_node_dirty_handle_(ui, status_bar,
