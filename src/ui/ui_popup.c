@@ -341,6 +341,46 @@ bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvViewportId viewport, LnvVec2 pt)
     return consumed;
 }
 
+void lnv_uipop_close_hidden_anchors_(LnvUi *ui)
+{
+    uint32_t guard = 0u;
+    if (ui == NULL || ui->popups.count == 0u) return;
+    while (guard++ < 1024u) {
+        size_t i, found = SIZE_MAX;
+        for (i = ui->popups.count; i > 0u; --i) {
+            const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i - 1u);
+            const LnvUiNode_ *an;
+            const LnvUiNode_ *cur;
+            uint32_t dg = 0u;
+            bool visible = false;
+            if (pe->anchor.id == 0u) continue;
+            an = lnv_ui_get_node_(ui, pe->anchor);
+            if (an == NULL || an->widget_id != LNV_WIDGET_TOOL_BAR) continue;
+            cur = an;
+            while (cur != NULL && dg++ <= LNV_UI_MAX_DEPTH + 1u) {
+                if (cur->layout_cache.visibility != 0u ||
+                    (cur->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
+                    visible = false;
+                    break;
+                }
+                if (cur->self_handle.id == ui->root.id ||
+                    (cur->flags & (LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) {
+                    visible = true;
+                    break;
+                }
+                if (cur->parent.id == 0u) break;
+                cur = lnv_ui_get_node_(ui, cur->parent);
+            }
+            if (!visible) {
+                found = i - 1u;
+                break;
+            }
+        }
+        if (found == SIZE_MAX) break;
+        lnv_uipop_close_idx_(ui, found, LNV_POPUP_CLOSE_PROGRAM);
+    }
+}
+
 void lnv_uipop_close_for_viewport_(LnvUi *ui, LnvViewportId viewport)
 {
     size_t guard = 0u;

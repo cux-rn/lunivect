@@ -767,6 +767,19 @@ const LnvWidgetClassDesc lnv_meta_widget_stack_ = {
     NULL, 0u, 0u
 };
 
+const LnvWidgetClassDesc lnv_meta_widget_status_bar_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "StatusBar",
+    "Control",
+    LNV_CONTENT_MULTIPLE,
+    NULL, 0u,
+    NULL, 0u,
+    LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_DISABLED,
+    LNV_ROLE_STATUS_BAR,
+    false,
+    NULL, 0u, 0u
+};
+
 static const LnvPropertyDesc lnv_meta_switch_props_[] = {
     { "text", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "checked", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
@@ -957,6 +970,27 @@ const LnvWidgetClassDesc lnv_meta_widget_toast_ = {
     NULL, 0u, 0u
 };
 
+static const char *const lnv_meta_tool_bar_orientation_vals_[] = { "horizontal", "vertical" };
+static const char *const lnv_meta_tool_bar_display_mode_vals_[] = { "iconOnly", "textOnly", "iconTextBeside", "iconTextBelow" };
+static const LnvPropertyDesc lnv_meta_tool_bar_props_[] = {
+    { "orientation", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_tool_bar_orientation_vals_, 2u, -INFINITY, INFINITY },
+    { "displayMode", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_tool_bar_display_mode_vals_, 4u, -INFINITY, INFINITY },
+    { "iconSize", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(16.0f), NULL, 0u, 12.0f, 48.0f },
+    { "overflowEnabled", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+};
+const LnvWidgetClassDesc lnv_meta_widget_tool_bar_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "ToolBar",
+    "Control",
+    LNV_CONTENT_MULTIPLE,
+    lnv_meta_tool_bar_props_, 4u,
+    NULL, 0u,
+    LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_TOOL_BAR,
+    true,
+    NULL, 0u, 0u
+};
+
 static const LnvPropertyDesc lnv_meta_tooltip_props_[] = {
     { "text", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
 };
@@ -1080,6 +1114,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_SPIN_BOX, &lnv_meta_widget_spin_box_ },
     { LNV_WIDGET_SPLIT_VIEW, &lnv_meta_widget_split_view_ },
     { LNV_WIDGET_STACK, &lnv_meta_widget_stack_ },
+    { LNV_WIDGET_STATUS_BAR, &lnv_meta_widget_status_bar_ },
     { LNV_WIDGET_SWITCH, &lnv_meta_widget_switch_ },
     { LNV_WIDGET_TAB_VIEW, &lnv_meta_widget_tab_view_ },
     { LNV_WIDGET_TABLE_VIEW, &lnv_meta_widget_table_view_ },
@@ -1087,9 +1122,10 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_TEXT_AREA, &lnv_meta_widget_text_area_ },
     { LNV_WIDGET_TEXT_FIELD, &lnv_meta_widget_text_field_ },
     { LNV_WIDGET_TOAST, &lnv_meta_widget_toast_ },
+    { LNV_WIDGET_TOOL_BAR, &lnv_meta_widget_tool_bar_ },
     { LNV_WIDGET_TOOLTIP, &lnv_meta_widget_tooltip_ },
     { LNV_WIDGET_TREE_VIEW, &lnv_meta_widget_tree_view_ },
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 41u;
+const uint32_t lnv_meta_builtin_widget_count_ = 43u;
