@@ -5635,7 +5635,15 @@ static void test_timer_resolution_and_wait(void)
         printf("  wait_%dms: min=%.2f med=%.2f avg=%.2f max=%.2f med_err=%+.2fms\n",
                target_ms, min_ms, med_ms, avg_ms, max_ms, med_ms - (double)target_ms);
         LNV_CHECK(med_ms >= (double)target_ms - 0.5);
+#if defined(_WIN32)
+        /* T5-PERF-07 specifically guarantees high-res timed waits on Windows. */
         LNV_CHECK(med_ms <= (double)target_ms + 4.0);
+#else
+        /* Non-Windows keeps unchanged SDL_WaitEventTimeout. macOS CI VMs measured a ~9 ms floor
+         * (run 50992632865: wait_2ms min=6.89 med=9.10, wait_5ms min=6.06 med=9.13,
+         * wait_8ms min=9.16 med=9.56; real Mac untested, KI-1115), so guard against hangs only. */
+        LNV_CHECK(med_ms <= (double)target_ms + 25.0);
+#endif
     }
 
 #if defined(_WIN32)
