@@ -109,15 +109,41 @@ typedef struct DrIoShim_ {
     LnvMediaReader_ *reader;
     int64_t          base_offset;
     int64_t          cur_pos; /* relative to base_offset */
+    bool             prefix_only; /* stop where the kept start of an unseekable stream ends */
+    bool             failed;  /* a read failed since this was last cleared */
+    const uint8_t   *head;    /* see drlibs_make_mp3_table_ */
+    size_t           head_bytes;
+    int64_t          head_pos;
 } DrIoShim_;
 
 static size_t dr_io_read_(void *pUserData, void *pBufferOut, size_t bytesToRead)
 {
     DrIoShim_ *io = (DrIoShim_ *)pUserData;
-    int64_t n = lnv_mr_read_(io->reader, pBufferOut, bytesToRead);
-    if (n <= 0) return 0u;
-    io->cur_pos += n;
-    return (size_t)n;
+    int64_t n = 0;
+    size_t got = 0u;
+    if (io->prefix_only) {
+        size_t left = io->reader->prefix_len - io->reader->prefix_pos;
+        if (bytesToRead > left) bytesToRead = left;
+    }
+    /* A reader may return less than asked for, but dr_wav takes that for the end and drops part of a frame. */
+    while (got < bytesToRead) {
+        n = lnv_mr_read_(io->reader, (uint8_t *)pBufferOut + got, bytesToRead - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    if (n < 0) io->failed = true;
+    if (got < bytesToRead && io->head != NULL) {
+        int64_t at = io->cur_pos + (int64_t)got - io->head_pos;
+        if (at >= 0 && at < (int64_t)io->head_bytes) {
+            size_t left = io->head_bytes - (size_t)at;
+            size_t take = bytesToRead - got < left ? bytesToRead - got : left;
+            io->failed = true;
+            memcpy((uint8_t *)pBufferOut + got, io->head + at, take);
+            got += take;
+        }
+    }
+    io->cur_pos += (int64_t)got;
+    return got;
 }
 
 static int dr_io_seek_common_(DrIoShim_ *io, int64_t offset, LnvMediaSeekOrigin origin)
@@ -245,6 +271,14 @@ static void lnv_f32_to_s32_(const float *src, int32_t *dst, size_t samples)
     }
 }
 
+/* dr_mp3 goes back to the start of a stream, unless it knows that it cannot. */
+static bool drlibs_init_mp3_(drmp3 *mp3, DrIoShim_ *io, const drmp3_allocation_callbacks *ac)
+{
+    bool seekable = io->reader->is_seekable;
+    return drmp3_init(mp3, dr_io_read_, seekable ? drmp3_on_seek_ : NULL, seekable ? drmp3_on_tell_ : NULL,
+                      NULL, io, ac) == DRMP3_TRUE;
+}
+
 /* ==== Probe Entry Point ====================================================================== */
 
 LnvResult lnv_media_drlibs_probe_(LnvMediaSource *src, LnvMediaCodec hint)
@@ -252,6 +286,7 @@ LnvResult lnv_media_drlibs_probe_(LnvMediaSource *src, LnvMediaCodec hint)
     DrIoShim_ io;
     LnvResult vr;
 
+    memset(&io, 0, sizeof(io));
     io.reader = &src->reader;
     io.base_offset = (int64_t)src->audio_start_offset;
     io.cur_pos = 0;
@@ -390,7 +425,8 @@ LnvResult lnv_media_drlibs_probe_(LnvMediaSource *src, LnvMediaCodec hint)
         ac.onMalloc  = dr_on_malloc_;
         ac.onRealloc = dr_on_realloc_;
         ac.onFree    = dr_on_free_;
-        if (!drmp3_init(&mp3, dr_io_read_, drmp3_on_seek_, drmp3_on_tell_, NULL, &io, &ac)) {
+        io.prefix_only = !src->reader.is_seekable && src->reader.use_prefix;
+        if (!drlibs_init_mp3_(&mp3, &io, &ac)) {
             (void)lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: invalid MP3 stream");
             return LNV_ERR_INVALID_DATA;
         }
@@ -435,6 +471,8 @@ typedef struct DrLibsImpl_ {
     drwav         wav;
     drflac       *flac;
     drmp3         mp3;
+    drmp3_seek_point *mp3_points;    /* seek table, made by the first seek */
+    size_t        mp3_points_bytes;
     uint64_t      cur_frame;
     void         *scratch;
     size_t        scratch_bytes;
@@ -524,6 +562,68 @@ static LnvResult drlibs_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
     return LNV_OK;
 }
 
+#define DRLIBS_MAX_MP3_POINTS 16384u /* 4.5 hours with a point every second; 384 KiB */
+
+/* dr_mp3 aborts if it cannot read the first frame again while it makes the table: a stick pulled out or a cancelled
+ * download at that moment. So the start of the stream is kept until the table is done. 1 = done, 0 = go on without
+ * a table, -1 = the reader failed. */
+static int drlibs_calculate_mp3_points_(DrLibsImpl_ *imp, drmp3_uint32 *count, uint8_t *head)
+{
+    DrIoShim_ *io = &imp->io;
+    float first[2]; /* one PCM frame, mono or stereo */
+    size_t got = 0u;
+    int made = 0;
+
+    io->failed = false;
+    if (drmp3_seek_to_pcm_frame(&imp->mp3, 0u) != DRMP3_TRUE) return -1;
+    io->head_pos = io->cur_pos;
+    while (got < DRMP3_DATA_CHUNK_SIZE) {
+        size_t n = dr_io_read_(io, head + got, DRMP3_DATA_CHUNK_SIZE - got);
+        if (n == 0u) break;
+        got += n;
+    }
+    io->head_bytes = got;
+    if (drmp3_seek_to_pcm_frame(&imp->mp3, 0u) != DRMP3_TRUE || io->failed) return -1;
+
+    /* Only a first frame that lies in `head` is safe. */
+    if (drmp3_read_pcm_frames_f32(&imp->mp3, 1u, first) == 1u && io->cur_pos <= io->head_pos + (int64_t)got) {
+        io->head = head;
+        /* It returns to the current frame when it is done, without a table. From frame 0 that costs nothing. */
+        if (drmp3_seek_to_pcm_frame(&imp->mp3, 0u) != DRMP3_TRUE) made = -1;
+        else if (drmp3_calculate_seek_points(&imp->mp3, count, imp->mp3_points) == DRMP3_TRUE) made = 1;
+        io->head = NULL;
+    }
+    return io->failed ? -1 : made; /* after a failed read the table is wrong, though nobody says so */
+}
+
+/* Without a table dr_mp3 decodes everything before the target. Making the table reads the whole file, so that is
+ * left to the first seek: a file that is only played or listed does not pay for it. If there is no memory for a
+ * table, seeks are slow but right. False: the reader failed. */
+static bool drlibs_make_mp3_table_(LnvMediaAudioDecoder *dec, DrLibsImpl_ *imp)
+{
+    uint64_t seconds = dec->source->track.total_frames / (uint64_t)imp->mp3.sampleRate;
+    drmp3_uint32 count = seconds < DRLIBS_MAX_MP3_POINTS ? (drmp3_uint32)seconds : DRLIBS_MAX_MP3_POINTS;
+    uint8_t *head;
+    size_t bytes;
+    int made = 0;
+
+    if (count == 0u || lnv_mul_overflow_size((size_t)count, sizeof(drmp3_seek_point), &bytes)) return true;
+    head = (uint8_t *)lnv_alloc(dec->alloc, DRMP3_DATA_CHUNK_SIZE, 16u);
+    if (head == NULL) return true;
+    imp->mp3_points = (drmp3_seek_point *)lnv_alloc(dec->alloc, bytes, LNV_ALIGNOF(drmp3_seek_point));
+    if (imp->mp3_points != NULL) {
+        imp->mp3_points_bytes = bytes;
+        made = drlibs_calculate_mp3_points_(imp, &count, head);
+        if (made == 1 && drmp3_bind_seek_table(&imp->mp3, count, imp->mp3_points) != DRMP3_TRUE) made = 0;
+        if (made != 1) {
+            lnv_free(dec->alloc, imp->mp3_points, bytes, LNV_ALIGNOF(drmp3_seek_point));
+            imp->mp3_points = NULL;
+        }
+    }
+    lnv_free(dec->alloc, head, DRMP3_DATA_CHUNK_SIZE, 16u);
+    return made >= 0;
+}
+
 static LnvResult drlibs_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
                               LnvMediaSeekMode mode, uint64_t *out_actual)
 {
@@ -538,10 +638,8 @@ static LnvResult drlibs_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     } else if (imp->codec == LNV_MEDIA_CODEC_FLAC) {
         ok = (drflac_seek_to_pcm_frame(imp->flac, (drflac_uint64)clamped) == DRFLAC_TRUE);
     } else if (imp->codec == LNV_MEDIA_CODEC_MP3) {
-        ok = (drmp3_seek_to_pcm_frame(&imp->mp3, (drmp3_uint64)clamped) == DRMP3_TRUE);
-        if (ok) {
-            clamped = (uint64_t)imp->mp3.currentPCMFrame;
-        }
+        ok = (clamped == 0u || imp->mp3_points != NULL || drlibs_make_mp3_table_(dec, imp))
+          && drmp3_seek_to_pcm_frame(&imp->mp3, (drmp3_uint64)clamped) == DRMP3_TRUE;
     }
 
     if (!ok) {
@@ -562,6 +660,9 @@ static void drlibs_destroy_(LnvMediaAudioDecoder *dec)
         drflac_close(imp->flac);
     } else if (imp->codec == LNV_MEDIA_CODEC_MP3) {
         drmp3_uninit(&imp->mp3);
+        if (imp->mp3_points != NULL) {
+            lnv_free(dec->alloc, imp->mp3_points, imp->mp3_points_bytes, LNV_ALIGNOF(drmp3_seek_point));
+        }
     }
     if (imp->scratch != NULL) {
         lnv_free(dec->alloc, imp->scratch, imp->scratch_bytes, 16u);
@@ -612,7 +713,7 @@ LnvResult lnv_media_drlibs_create_(LnvMediaAudioDecoder *dec)
         }
     } else if (imp->codec == LNV_MEDIA_CODEC_MP3) {
         drmp3_allocation_callbacks ac = { &imp->alloc_ctx, dr_on_malloc_, dr_on_realloc_, dr_on_free_ };
-        if (!drmp3_init(&imp->mp3, dr_io_read_, drmp3_on_seek_, drmp3_on_tell_, NULL, &imp->io, &ac)) {
+        if (!drlibs_init_mp3_(&imp->mp3, &imp->io, &ac)) {
             lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(DrLibsImpl_));
             return LNV_ERR_INVALID_DATA;
         }

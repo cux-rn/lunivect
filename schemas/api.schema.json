@@ -4101,6 +4101,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvWheelFlags",
+          "header": "lunivect/core/event.h",
+          "stability": "stable"
+        },
+        {
           "name": "LnvPointerEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
@@ -5675,6 +5680,12 @@
           "name": "LNV_BUTTON_X2",
           "header": "lunivect/core/event.h",
           "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WHEEL_PRECISE",
+          "header": "lunivect/core/event.h",
+          "value": "0x1u",
           "stability": "stable"
         },
         {
@@ -21647,6 +21658,12 @@
           "name": "LNV_PROP_TAB_BAR_HEIGHT",
           "header": "lunivect/ui_widgets.h",
           "value": "144u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SMOOTH_SCROLL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "149u",
           "stability": "stable"
         },
         {

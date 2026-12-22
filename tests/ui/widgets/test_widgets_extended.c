@@ -1333,6 +1333,7 @@ static void test_list_view_move_immediate_semantics_and_var_anchor(void)
         LNV_REQUIRE(anchor_child.id != 0u);
 
         /* Scroll UP by 1 wheel notch (+1.0 -> -48 dp scroll offset -> visible row moves DOWN by +48 dp). */
+        lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(ui), true); /* the wheel moves at once */
         memset(&we, 0, sizeof(we));
         we.type = LNV_EVENT_POINTER_WHEEL;
         we.timestamp_ns = t_ns;

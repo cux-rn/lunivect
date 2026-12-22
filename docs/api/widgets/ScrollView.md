@@ -13,9 +13,10 @@ Scrollable viewport container clipping a single content child with configurable 
 | `scrollX` | `LNV_PROP_SCROLL_X` | `Enum` | `"none"` | bindable | Horizontal scrolling policy. |
 | `scrollY` | `LNV_PROP_SCROLL_Y` | `Enum` | `"auto"` | bindable | Vertical scrolling policy. |
 | `scrollOffset` | `LNV_PROP_SCROLL_OFFSET` | `Point` | `[0.0, 0.0]` | bindable, animatable | Current scroll offset in DIP. |
+| `smoothScroll` | `LNV_PROP_SMOOTH_SCROLL` | `Bool` | `false` | bindable | Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion. |
 
 ## Events
 
 | Name | Macro | Routing | Args | Description |
 |---|---|---|---|---|
-| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | — | Raised when scrollOffset changes. |
+| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | `LnvScrollEventArgs` | Raised when scrollOffset changes via wheel or lnv_scroll_view_scroll_to (not direct property writes). |

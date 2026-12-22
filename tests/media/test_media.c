@@ -436,7 +436,8 @@ static uint8_t *tmed_make_ogg_opus_(uint32_t serial, uint16_t pre_skip, int16_t 
             op.granulepos = gran;
         }
         ogg_stream_packetin(&os, &op);
-        db_flush_ogg_(&db, &os, true);
+        /* To cut off more than one packet, the last page has to hold several. */
+        if (trim_tail_samples < 960u || p + 5u < num_packets_20ms || op.e_o_s) db_flush_ogg_(&db, &os, true);
     }
     opus_encoder_destroy(enc);
     ogg_stream_clear(&os);
@@ -1146,6 +1147,7 @@ typedef struct GatedReader_ {
     bool           block_on_read;
     LnvAtomicU32   cancelled;
     LnvAtomicU32   in_read;
+    LnvAtomicU32   hold;     /* a read waits as long as this is 1, then goes on as usual */
     LnvAtomicU32   owner_io_calls;
     uint64_t       owner_tid;
 } GatedReader_;
@@ -1163,6 +1165,11 @@ static int64_t gr_read_(void *user, void *out_buf, size_t bytes)
         }
         lnv_atomic_store_u32(&g->in_read, 0u, LNV_ORDER_RELEASE);
         return -1;
+    }
+    if (lnv_atomic_load_u32(&g->hold, LNV_ORDER_ACQUIRE) != 0u) {
+        lnv_atomic_store_u32(&g->in_read, 1u, LNV_ORDER_RELEASE);
+        while (lnv_atomic_load_u32(&g->hold, LNV_ORDER_ACQUIRE) != 0u) lnv_sleep_ns(1000000ULL);
+        lnv_atomic_store_u32(&g->in_read, 0u, LNV_ORDER_RELEASE);
     }
     g->reads++;
     if (g->fail_after_first && g->reads > 2u) {
@@ -1273,7 +1280,7 @@ static void test_media_feeder_all(void)
         LNV_CHECK_EQ_INT(lnv_media_audio_feeder_take_finished(feeder, &fin, &bframe, &bns), LNV_OK);
         LNV_CHECK(fin == d1);
         LNV_CHECK_EQ_U64(bframe, 768u);
-        LNV_CHECK_EQ_INT(bns, 16000000); /* 768 / 48000 s = 16 ms */
+        LNV_CHECK_EQ_INT(bns, 21333333); /* content time: seek to frame 512, then 512 frames */
         LNV_CHECK_EQ_INT(lnv_media_audio_feeder_take_finished(feeder, &fin, NULL, NULL), LNV_ERR_NOT_FOUND);
 
         /* Render offline output and verify ZERO stale 0x1111 samples and ZERO silence gap at 0x5555 -> 0x2222! */
@@ -2498,9 +2505,1603 @@ static void test_media_qa_adts_probe_and_video_only_mp4_meta(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== T5-OPUS-A regression tests ============================================================= */
+
+typedef struct OaDecoded_ {
+    float   *pcm;    /* interleaved, free() */
+    uint64_t frames;
+    LnvResult end;   /* LNV_OK = clean end of stream */
+} OaDecoded_;
+
+/* Read an F32 decoder to its end or first error. */
+static OaDecoded_ oa_decode_f32_(LnvMediaAudioDecoder *dec, uint32_t ch)
+{
+    OaDecoded_ d = { NULL, 0u, LNV_OK };
+    size_t cap = 0u;
+    for (;;) {
+        uint32_t got = 0u;
+        if (d.frames + 4096u > cap) {
+            float *nb;
+            cap = cap * 2u + 65536u;
+            nb = (float *)realloc(d.pcm, cap * (size_t)ch * sizeof(float));
+            LNV_CHECK(nb != NULL);
+            d.pcm = nb;
+        }
+        d.end = lnv_media_audio_decoder_read_frames(dec, d.pcm + (size_t)d.frames * ch, 4096u, &got);
+        if (d.end != LNV_OK || got == 0u) return d;
+        d.frames += got;
+    }
+}
+
+static double oa_rms_(const float *pcm, uint32_t ch, uint64_t first, uint64_t frames)
+{
+    double e = 0.0;
+    uint64_t i;
+    for (i = 0u; i < frames * ch; i++) {
+        double v = (double)pcm[(size_t)(first * ch + i)];
+        e += v * v;
+    }
+    return sqrt(e / (double)(frames * ch));
+}
+
+#if defined(LNV_TEST_MEDIA_OGG) && defined(LNV_TEST_MEDIA_OPUS)
+
+/* Repeat the audio pages of the first link of an Ogg Vorbis file, with granule positions that go on. */
+static uint8_t *oa_repeat_ogg_vorbis_(const uint8_t *in, size_t in_size, uint32_t serial, uint32_t repeats,
+                                      int64_t link_frames, size_t *out_size)
+{
+    DynBuf_ db = { NULL, 0u, 0u };
+    uint32_t rep;
+    uint32_t page_no = 0u;
+    for (rep = 0u; rep < repeats; rep++) {
+        ogg_sync_state oy;
+        ogg_page og;
+        char *b;
+        ogg_sync_init(&oy);
+        b = ogg_sync_buffer(&oy, (long)in_size);
+        LNV_CHECK(b != NULL);
+        memcpy(b, in, in_size);
+        ogg_sync_wrote(&oy, (long)in_size);
+        while (ogg_sync_pageout(&oy, &og) == 1) {
+            int64_t gran = (int64_t)ogg_page_granulepos(&og);
+            if ((uint32_t)ogg_page_serialno(&og) != serial) break;
+            if (gran <= 0 && rep > 0u) continue; /* headers only once */
+            if (gran > 0) gran += (int64_t)rep * link_frames;
+            tmed_put_u64le_(og.header + 6, (uint64_t)gran);
+            tmed_put_u32le_(og.header + 18, page_no++);
+            if (rep + 1u < repeats) og.header[5] = (uint8_t)(og.header[5] & ~4u); /* end of stream */
+            ogg_page_checksum_set(&og);
+            db_append_(&db, og.header, (size_t)og.header_len);
+            db_append_(&db, og.body, (size_t)og.body_len);
+        }
+        ogg_sync_clear(&oy);
+    }
+    *out_size = db.len;
+    return db.data;
+}
+
+/* The end of an Ogg file is looked up in its last 64 KiB. In a longer file that window starts inside a
+   page, which must not hide the pages after it: every song would lose its duration. */
+static void test_media_long_ogg_duration(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    const uint32_t packets = 1000u; /* 20 s */
+    const uint64_t expect = (uint64_t)packets * 960u - 100u - 312u;
+    size_t sz = 0u, tail_sz = 0u;
+    uint8_t *opus = tmed_make_ogg_opus_(0x2001u, 312u, 0, packets, 100u, NULL, &sz);
+    LnvMediaSource *src = NULL;
+    LnvMediaAudioDecoder *dec = NULL;
+    LnvMediaAudioTrackInfo ti;
+    OaDecoded_ d;
+    uint64_t act = 0u;
+
+    LNV_CHECK(sz > 2u * 65536u);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, opus, sz, NULL, &src) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+    LNV_CHECK_EQ_U64(ti.total_frames, expect);
+    LNV_CHECK_EQ_INT(ti.duration_ns, (int64_t)(expect * 1000000000ULL / 48000u));
+    LNV_CHECK(ti.is_seekable && !ti.is_chained_ogg);
+    LNV_REQUIRE(lnv_media_audio_decoder_create(src, NULL, &dec) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, expect - 5000u, LNV_MEDIA_SEEK_EXACT, &act), LNV_OK);
+    LNV_CHECK_EQ_U64(act, expect - 5000u);
+    d = oa_decode_f32_(dec, 2u);
+    LNV_CHECK_EQ_INT(d.end, LNV_OK);
+    LNV_CHECK_EQ_U64(d.frames, 5000u);
+    free(d.pcm);
+    lnv_media_audio_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+
+    /* A long chained file is still recognised as chained. */
+    {
+        uint8_t *tail = tmed_make_ogg_opus_(0x2002u, 312u, 0, 10u, 0u, NULL, &tail_sz);
+        uint8_t *both = (uint8_t *)malloc(sz + tail_sz);
+        LNV_REQUIRE(both != NULL);
+        memcpy(both, opus, sz);
+        memcpy(both + sz, tail, tail_sz);
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, both, sz + tail_sz, NULL, &src) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+        LNV_CHECK(ti.is_chained_ogg && !ti.is_seekable);
+        LNV_CHECK_EQ_U64(ti.total_frames, 0u);
+        lnv_media_source_destroy(src);
+        free(both);
+        free(tail);
+    }
+    free(opus);
+    lnv_context_destroy(ctx);
+}
+
+/* Smoke test: long Ogg Vorbis files get their duration from libvorbisfile, so they never had the defect above. */
+static void test_media_long_ogg_vorbis_duration_smoke(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    char path[512];
+    FILE *f;
+    uint8_t in[16384];
+    size_t in_sz, sz = 0u;
+    uint8_t *ogg;
+    LnvMediaSource *src = NULL;
+    LnvResult r;
+
+    snprintf(path, sizeof(path), "%s/%s", LNV_MEDIA_FIXTURES_DIR, "ogg_vorbis_chained_2ch_then_1ch.ogg");
+    f = fopen(path, "rb");
+    LNV_REQUIRE(f != NULL);
+    in_sz = fread(in, 1u, sizeof(in), f);
+    fclose(f);
+    ogg = oa_repeat_ogg_vorbis_(in, in_sz, 1u, 40u, 24000, &sz);
+    LNV_CHECK(sz > 65536u);
+    r = lnv_media_source_open_memory(ctx, ogg, sz, NULL, &src);
+    if (r != LNV_ERR_UNSUPPORTED) { /* LNV_MEDIA_CODEC_VORBIS=OFF */
+        LnvMediaAudioTrackInfo ti;
+        LNV_REQUIRE(r == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+        LNV_CHECK_EQ_U64(ti.total_frames, 40u * 24000u);
+        LNV_CHECK(ti.is_seekable && !ti.is_chained_ogg);
+        lnv_media_source_destroy(src);
+    }
+    free(ogg);
+    lnv_context_destroy(ctx);
+}
+
+/* The end may be cut off by more than a packet, and `cat a.opus a.opus` makes a chain without a new serial number. */
+static void test_media_opus_long_trim_and_same_serial(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    const uint64_t n = 50u * 960u - 312u - 2500u;
+    size_t sz = 0u;
+    uint8_t *one = tmed_make_ogg_opus_(0x3001u, 312u, 0, 50u, 2500u, NULL, &sz);
+    uint8_t *both = (uint8_t *)malloc(sz * 2u);
+    int links;
+
+    LNV_REQUIRE(both != NULL);
+    memcpy(both, one, sz);
+    memcpy(both + sz, one, sz);
+    for (links = 1; links <= 2; links++) {
+        LnvMediaSource *src = NULL;
+        LnvMediaAudioDecoder *dec = NULL;
+        OaDecoded_ d;
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, both, sz * (size_t)links, NULL, &src) == LNV_OK);
+        LNV_REQUIRE(lnv_media_audio_decoder_create(src, NULL, &dec) == LNV_OK);
+        d = oa_decode_f32_(dec, 2u);
+        LNV_CHECK_EQ_INT(d.end, LNV_OK);
+        LNV_CHECK_EQ_U64(d.frames, n * (uint64_t)links);
+        if (links == 2 && d.frames == 2u * n) LNV_CHECK(memcmp(d.pcm, d.pcm + n * 2u, n * 2u * sizeof(float)) == 0);
+        free(d.pcm);
+        lnv_media_audio_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+    }
+    free(both);
+    free(one);
+    lnv_context_destroy(ctx);
+}
+
+/* A recorded radio stream is a chain of Opus streams. All of them must be heard, each with the pre-skip and
+   gain of its own header, and a position in such a file cannot be looked up. */
+static void test_media_chained_opus_plays_every_link(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    const uint64_t n1 = 50u * 960u - 200u - 312u;
+    const uint64_t n2 = 100u * 960u - 700u - 1000u;
+    size_t sz1 = 0u, sz2 = 0u;
+    uint8_t *l1 = tmed_make_ogg_opus_(0x3001u, 312u, 0, 50u, 200u, NULL, &sz1);
+    uint8_t *l2 = tmed_make_ogg_opus_(0x3002u, 1000u, 1536, 100u, 700u, NULL, &sz2); /* +6 dB */
+    uint8_t *both = (uint8_t *)malloc(sz1 + sz2);
+    LnvMediaSource *src = NULL;
+    LnvMediaAudioDecoder *dec = NULL;
+    OaDecoded_ d;
+    int pass;
+
+    LNV_REQUIRE(both != NULL);
+    memcpy(both, l1, sz1);
+    memcpy(both + sz1, l2, sz2);
+
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, both, sz1 + sz2, NULL, &src) == LNV_OK);
+    LNV_REQUIRE(lnv_media_audio_decoder_create(src, NULL, &dec) == LNV_OK);
+    d = oa_decode_f32_(dec, 2u);
+    LNV_CHECK_EQ_INT(d.end, LNV_OK);
+    LNV_CHECK_EQ_U64(d.frames, n1 + n2);
+    if (d.frames == n1 + n2) {
+        double a = oa_rms_(d.pcm, 2u, 9600u, 24000u);
+        double b = oa_rms_(d.pcm, 2u, n1 + 9600u, 24000u);
+        LNV_CHECK(a > 0.1 && b / a > 1.9 && b / a < 2.1);
+    }
+    free(d.pcm);
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 60000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_ERR_UNSUPPORTED);
+    lnv_media_audio_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+
+    /* Pass 0: the second link is mono, which the stereo output cannot carry: its error comes after every
+       frame of the first link. Pass 1: a stream of another kind in the file is not audio and is passed over. */
+    for (pass = 0; pass < 2; pass++) {
+        uint8_t *head = both + sz1;
+        ogg_page og;
+        og.header = head;
+        og.header_len = 28;
+        og.body = head + 28;
+        og.body_len = 19;
+        if (pass == 0) og.body[9] = 1u;
+        else memcpy(og.body, "fishead\0", 8u);
+        ogg_page_checksum_set(&og);
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, both, sz1 + sz2, NULL, &src) == LNV_OK);
+        LNV_REQUIRE(lnv_media_audio_decoder_create(src, NULL, &dec) == LNV_OK);
+        d = oa_decode_f32_(dec, 2u);
+        LNV_CHECK_EQ_INT(d.end, pass == 0 ? LNV_ERR_INVALID_DATA : LNV_OK);
+        LNV_CHECK_EQ_U64(d.frames, n1);
+        free(d.pcm);
+        lnv_media_audio_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+    }
+    free(both);
+    free(l1);
+    free(l2);
+    lnv_context_destroy(ctx);
+}
+
+#endif /* LNV_TEST_MEDIA_OGG && LNV_TEST_MEDIA_OPUS */
+
+#if defined(LNV_HAS_AUDIO)
+
+#define OA_TRACKS       4u
+#define OA_TRACK_FRAMES 9600u /* 200 ms */
+
+/* Bit-exact offline output with tracks whose every sample says which track and frame it is. */
+typedef struct OaFeederRig_ {
+    LnvContext           *ctx;
+    LnvAudioEngine       *eng;
+    LnvAudioOutput       *out;
+    LnvAudioStream        st;
+    LnvMediaAudioFeeder  *feeder;
+    uint8_t              *wav[OA_TRACKS];
+    GatedReader_          gr[OA_TRACKS];
+    LnvMediaSource       *src[OA_TRACKS];
+    LnvMediaAudioDecoder *dec[OA_TRACKS];
+} OaFeederRig_;
+
+static int16_t oa_sample_(uint32_t track, uint32_t frame) { return (int16_t)((track + 1u) * 10000u - frame); }
+
+static void oa_rig_open_ring_(OaFeederRig_ *r, LnvMediaFeederFlags flags, uint32_t ring_frames)
+{
+    LnvAudioEngineDesc aed = lnv_audio_engine_desc_default();
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+    LnvMediaAudioFeederDesc fd = lnv_media_audio_feeder_desc_default();
+    uint32_t t, i;
+
+    memset(r, 0, sizeof(*r));
+    r->ctx = tmed_ctx_create_();
+    aed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(r->ctx, &aed, &r->eng), LNV_OK);
+    od.mode = LNV_AUDIO_MODE_BITPERFECT;
+    od.spec.format = LNV_AUDIO_FMT_S16;
+    od.spec.sample_rate = 48000u;
+    od.spec.channels = 1u;
+    od.spec.valid_bits = 16u;
+    od.desired_period_frames = 480u;
+    LNV_CHECK_EQ_INT(lnv_audio_output_open(r->eng, &od, &r->out), LNV_OK);
+    sd.source_spec = od.spec;
+    sd.ring_capacity_frames = ring_frames;
+    LNV_CHECK_EQ_INT(lnv_audio_stream_create(r->out, &sd, &r->st), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(r->out, r->st), LNV_OK);
+
+    for (t = 0u; t < OA_TRACKS; t++) {
+        int16_t pcm[OA_TRACK_FRAMES];
+        size_t sz = 0u;
+        LnvMediaReader mr;
+        for (i = 0u; i < OA_TRACK_FRAMES; i++) pcm[i] = oa_sample_(t, i);
+        r->wav[t] = tmed_make_wav_s16_(48000u, 1u, OA_TRACK_FRAMES, pcm, &sz);
+        r->gr[t].data = r->wav[t];
+        r->gr[t].size = sz;
+        r->gr[t].seekable = true;
+        memset(&mr, 0, sizeof(mr));
+        mr.size = (uint32_t)sizeof(mr);
+        mr.read = gr_read_;
+        mr.seek = gr_seek_;
+        mr.total_size = gr_size_;
+        mr.cancel = gr_cancel_;
+        mr.user = &r->gr[t];
+        LNV_CHECK_EQ_INT(lnv_media_source_open_reader(r->ctx, &mr, NULL, &r->src[t]), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_create(r->src[t], NULL, &r->dec[t]), LNV_OK);
+    }
+    fd.flags = flags;
+    fd.decode_chunk_frames = 1000u;
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_create(r->ctx, r->out, r->st, r->dec[0], &fd, &r->feeder), LNV_OK);
+}
+
+static void oa_rig_open_(OaFeederRig_ *r, LnvMediaFeederFlags flags)
+{
+    oa_rig_open_ring_(r, flags, 65536u); /* a seek leaves the old frames in the ring until the next render */
+}
+
+static void oa_rig_close_(OaFeederRig_ *r)
+{
+    uint32_t t;
+    lnv_media_audio_feeder_destroy(r->feeder);
+    lnv_audio_stream_destroy(r->out, r->st);
+    lnv_audio_output_close(r->out);
+    lnv_audio_engine_destroy(r->eng);
+    for (t = 0u; t < OA_TRACKS; t++) {
+        lnv_media_audio_decoder_destroy(r->dec[t]);
+        lnv_media_source_destroy(r->src[t]);
+        free(r->wav[t]);
+    }
+    lnv_context_destroy(r->ctx);
+}
+
+static LnvMediaAudioFeederStats oa_stats_(const OaFeederRig_ *r)
+{
+    LnvMediaAudioFeederStats fs;
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_stats(r->feeder, &fs), LNV_OK);
+    return fs;
+}
+
+static LnvAudioPosition oa_position_(const OaFeederRig_ *r)
+{
+    LnvAudioPosition pos;
+    LNV_CHECK_EQ_INT(lnv_audio_stream_position(r->out, r->st, &pos), LNV_OK);
+    return pos;
+}
+
+static uint32_t oa_pump_all_(OaFeederRig_ *r)
+{
+    uint32_t total = 0u, pushed = 0u;
+    do {
+        LNV_CHECK_EQ_INT(lnv_media_audio_feeder_pump(r->feeder, 4096u, &pushed), LNV_OK);
+        total += pushed;
+    } while (pushed > 0u);
+    return total;
+}
+
+/* Render `count` frames and expect exactly the frames of `track` from `first` on. */
+static void oa_expect_(OaFeederRig_ *r, uint32_t track, uint32_t first, uint32_t count)
+{
+    int16_t buf[OA_TRACK_FRAMES];
+    uint32_t i;
+    LNV_REQUIRE(count <= OA_TRACK_FRAMES);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r->out, buf, count), LNV_OK);
+    for (i = 0u; i < count; i++) {
+        if (buf[i] != oa_sample_(track, first + i)) {
+            printf("  track %u frame %u: heard %d\n", (unsigned)track, (unsigned)(first + i), (int)buf[i]);
+            LNV_CHECK(buf[i] == oa_sample_(track, first + i));
+            return;
+        }
+    }
+}
+
+/* Pump and render device periods until the stream has ended; returns the frames rendered. */
+static uint32_t oa_play_to_end_(OaFeederRig_ *r)
+{
+    uint32_t n = 0u;
+    int16_t sink[480];
+    while (n < 48000u && oa_position_(r).state != LNV_AUDIO_STREAM_ENDED) {
+        (void)oa_pump_all_(r);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r->out, sink, 480u), LNV_OK);
+        n += 480u;
+    }
+    return n;
+}
+
+/* The app often queues the next song in the last moments of the current one, when that is decoded to its end
+   but still playing from the ring. The next song must follow; when it is too late, the app must be told. */
+static void test_media_feeder_queue_next_near_end(void)
+{
+    OaFeederRig_ r;
+    float unused[16];
+    uint32_t got = 0u;
+
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), OA_TRACK_FRAMES);
+    oa_expect_(&r, 0u, 0u, 4800u);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 0u);
+    LNV_CHECK(!oa_stats_(&r).reached_eof);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[1]), LNV_OK); /* 100 ms left */
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), OA_TRACK_FRAMES);
+    oa_expect_(&r, 0u, 4800u, 4800u);
+    oa_expect_(&r, 1u, 0u, OA_TRACK_FRAMES - 4800u);
+    LNV_CHECK(oa_play_to_end_(&r) <= 4800u + 480u);
+    LNV_CHECK_EQ_U64(oa_position_(&r).underrun_count, 0u);
+    LNV_CHECK(oa_stats_(&r).reached_eof);
+
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[2]), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(oa_stats_(&r).queued_next_count, 0u);
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(r.dec[2], unused, 16u, &got), LNV_OK); /* still ours */
+    LNV_CHECK_EQ_INT(got, 16u);
+
+    /* Going back into the last track after the end plays it again, and a next track can follow it. */
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 9000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[3]), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 600u + OA_TRACK_FRAMES);
+    oa_expect_(&r, 1u, 9000u, 600u);
+    oa_expect_(&r, 3u, 0u, 4800u);
+    oa_rig_close_(&r);
+}
+
+/* The same with the feeder thread. It has long read to the end when the next track comes. */
+static void test_media_feeder_queue_next_near_end_threaded(void)
+{
+    OaFeederRig_ r;
+    uint32_t spin;
+
+    oa_rig_open_(&r, 0u);
+    for (spin = 0u; spin < 5000u && oa_stats_(&r).total_frames_pushed < OA_TRACK_FRAMES; spin++) lnv_sleep_ns(1000000);
+    oa_expect_(&r, 0u, 0u, 4800u);
+    lnv_sleep_ns(100000000); /* several rounds of the thread at the end of the track */
+    LNV_CHECK(!oa_stats_(&r).reached_eof);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[1]), LNV_OK);
+    for (spin = 0u; spin < 5000u && oa_stats_(&r).total_frames_pushed < 2u * OA_TRACK_FRAMES; spin++) lnv_sleep_ns(1000000);
+    oa_expect_(&r, 0u, 4800u, 4800u);
+    oa_expect_(&r, 1u, 0u, OA_TRACK_FRAMES);
+    for (spin = 0u; spin < 5000u && !oa_stats_(&r).reached_eof; spin++) lnv_sleep_ns(1000000);
+    LNV_CHECK(oa_stats_(&r).reached_eof);
+    oa_rig_close_(&r);
+}
+
+/* After a seek the ring is full of old sound until the audio thread discards it. The few frames that fit in before
+   that must not be written alone: they would be heard, then a gap, then the rest. */
+static void test_media_feeder_seek_into_a_full_ring(void)
+{
+    OaFeederRig_ r;
+    int16_t sink[480];
+    uint32_t spin, room;
+    int64_t t0;
+
+    oa_rig_open_ring_(&r, 0u, 8192u);
+    for (spin = 0u; spin < 5000u && oa_stats_(&r).total_frames_pushed < 8192u; spin++) lnv_sleep_ns(1000000);
+    oa_expect_(&r, 0u, 0u, 2400u);
+    for (spin = 0u; spin < 5000u && oa_stats_(&r).total_frames_pushed < OA_TRACK_FRAMES; spin++) lnv_sleep_ns(1000000);
+    room = lnv_audio_stream_writable_frames(r.out, r.st);
+    LNV_CHECK_EQ_INT(room, 992);
+
+    t0 = lnv_time_now_ns();
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 2000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    for (spin = 0u; spin < 5000u && oa_stats_(&r).seek_pending; spin++) lnv_sleep_ns(1000000);
+    lnv_sleep_ns(10000000);
+    room = lnv_audio_stream_writable_frames(r.out, r.st);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, sink, 480u), LNV_OK);
+    if (lnv_time_now_ns() - t0 < 80000000LL) { /* else the machine is so slow that the feeder has given up waiting */
+        LNV_CHECK_EQ_INT(room, 992);
+        for (spin = 0u; spin < 5000u && oa_stats_(&r).current_track_frame < OA_TRACK_FRAMES; spin++) lnv_sleep_ns(1000000);
+        oa_expect_(&r, 0u, 2000u, 4800u);
+    }
+    oa_rig_close_(&r);
+}
+
+/* Stop, then start from the beginning: the track that was heard, not one before it that the app has not taken yet. */
+static void test_media_feeder_stop_and_start_over(void)
+{
+    OaFeederRig_ r;
+    int16_t sink[480];
+
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[1]), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 2u * OA_TRACK_FRAMES);
+    oa_expect_(&r, 0u, 0u, 4800u);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 0u);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_stop(r.out, r.st), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, sink, 480u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 0u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.st), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 2u * OA_TRACK_FRAMES);
+    oa_expect_(&r, 0u, 0u, OA_TRACK_FRAMES);
+    oa_expect_(&r, 1u, 0u, 4800u);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 0u);
+    LNV_CHECK_EQ_INT(oa_stats_(&r).finished_count, 1u);
+
+    /* The next track goes on into the ring after stop(). That does not mean that it was heard. */
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 0u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[2]), LNV_OK);
+    {
+        uint32_t some = 0u, total = 0u;
+        while (total < OA_TRACK_FRAMES + 4800u) {
+            LNV_CHECK_EQ_INT(lnv_media_audio_feeder_pump(r.feeder, 800u, &some), LNV_OK);
+            LNV_REQUIRE(some > 0u);
+            total += some;
+        }
+    }
+    oa_expect_(&r, 1u, 0u, 4800u);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_stop(r.out, r.st), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, sink, 480u), LNV_OK);
+    (void)oa_pump_all_(&r);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 0u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.st), LNV_OK);
+    (void)oa_pump_all_(&r);
+    oa_expect_(&r, 1u, 0u, 4800u);
+    oa_rig_close_(&r);
+
+    /* The first track is over and nobody has taken it yet. The second is the one to start over. */
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[1]), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 2u * OA_TRACK_FRAMES);
+    oa_expect_(&r, 0u, 0u, OA_TRACK_FRAMES);
+    oa_expect_(&r, 1u, 0u, 4800u);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 0u);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_stop(r.out, r.st), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, sink, 480u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 0u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.st), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), OA_TRACK_FRAMES);
+    oa_expect_(&r, 1u, 0u, OA_TRACK_FRAMES);
+    oa_rig_close_(&r);
+
+    /* All in one go: what is written after stop() is the start of the track and must not get lost. */
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    (void)oa_pump_all_(&r);
+    oa_expect_(&r, 0u, 0u, 4800u);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_stop(r.out, r.st), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, sink, 480u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_stop(r.out, r.st), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 0u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.st), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), OA_TRACK_FRAMES);
+    oa_expect_(&r, 0u, 0u, OA_TRACK_FRAMES);
+    oa_rig_close_(&r);
+}
+
+/* A seek while the feeder thread is decoding: what it was decoding is from the old position and is not heard. */
+static void test_media_feeder_seek_during_a_read(void)
+{
+    OaFeederRig_ r;
+    uint32_t spin;
+
+    oa_rig_open_(&r, 0u);
+    lnv_atomic_store_u32(&r.gr[1].hold, 1u, LNV_ORDER_RELEASE);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[1]), LNV_OK);
+    for (spin = 0u; spin < 5000u && lnv_atomic_load_u32(&r.gr[1].in_read, LNV_ORDER_ACQUIRE) == 0u; spin++) {
+        lnv_sleep_ns(1000000);
+    }
+    LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&r.gr[1].in_read, LNV_ORDER_ACQUIRE), 1u);
+    oa_expect_(&r, 0u, 0u, OA_TRACK_FRAMES);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 5000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    lnv_atomic_store_u32(&r.gr[1].hold, 0u, LNV_ORDER_RELEASE);
+    for (spin = 0u; spin < 5000u && oa_stats_(&r).total_frames_pushed < OA_TRACK_FRAMES + 4600u; spin++) {
+        lnv_sleep_ns(1000000);
+    }
+    oa_expect_(&r, 1u, 5000u, 4600u);
+    oa_rig_close_(&r);
+}
+
+/* The time at which the next track begins counts from where the stream was when the feeder was made. */
+static void test_media_feeder_on_a_used_stream(void)
+{
+    OaFeederRig_ r;
+    LnvMediaAudioFeederDesc fd = lnv_media_audio_feeder_desc_default();
+    LnvMediaAudioDecoder *fin = NULL;
+    int16_t sink[480];
+    int64_t bns = 0;
+
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    lnv_media_audio_feeder_destroy(r.feeder);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(r.out, r.st, 5000000000), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, sink, 480u), LNV_OK);
+    fd.flags = LNV_MEDIA_FEEDER_MANUAL;
+    LNV_REQUIRE(lnv_media_audio_feeder_create(r.ctx, r.out, r.st, r.dec[0], &fd, &r.feeder) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[1]), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 2u * OA_TRACK_FRAMES);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_take_finished(r.feeder, &fin, NULL, &bns), LNV_OK);
+    LNV_CHECK(fin == r.dec[0]);
+    LNV_CHECK_EQ_INT(bns, 5200000000);
+    oa_rig_close_(&r);
+}
+
+/* A track that cannot seek says so, and the sound goes on. */
+static void test_media_feeder_seek_in_an_unseekable_track(void)
+{
+    OaFeederRig_ r;
+    QaFwdReader_ fr;
+    LnvMediaReader mr;
+    LnvMediaSource *src = NULL;
+    LnvMediaAudioDecoder *dec = NULL;
+
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    memset(&fr, 0, sizeof(fr));
+    fr.data = r.wav[1];
+    fr.size = r.gr[1].size;
+    memset(&mr, 0, sizeof(mr));
+    mr.size = (uint32_t)sizeof(mr);
+    mr.read = qa_fwd_read_;
+    mr.user = &fr;
+    LNV_REQUIRE(lnv_media_source_open_reader(r.ctx, &mr, NULL, &src) == LNV_OK);
+    LNV_REQUIRE(lnv_media_audio_decoder_create(src, NULL, &dec) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, dec), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 2u * OA_TRACK_FRAMES);
+    oa_expect_(&r, 0u, 0u, OA_TRACK_FRAMES);
+    oa_expect_(&r, 1u, 0u, 4800u);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 100u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(oa_stats_(&r).last_decode_error, LNV_OK);
+    oa_expect_(&r, 1u, 4800u, 4800u);
+    lnv_media_audio_feeder_destroy(r.feeder);
+    r.feeder = NULL;
+    lnv_media_audio_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+    oa_rig_close_(&r);
+}
+
+/* What is written between stop() and the audio thread's next block belongs to what comes next. */
+static void test_media_feeder_stop_keeps_what_follows(void)
+{
+    OaFeederRig_ r;
+    int16_t pcm[960], heard[960];
+    uint32_t i, written = 0u;
+
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    (void)oa_pump_all_(&r);
+    oa_expect_(&r, 0u, 0u, 480u);
+    for (i = 0u; i < 960u; i++) pcm[i] = (int16_t)(i + 1u);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_stop(r.out, r.st), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.st, pcm, 960u, &written), LNV_OK);
+    LNV_CHECK_EQ_INT(written, 960u);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.st), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, heard, 960u), LNV_OK);
+    LNV_CHECK(memcmp(heard, pcm, sizeof(pcm)) == 0);
+    oa_rig_close_(&r);
+}
+
+/* An app that never takes its finished tracks back is told so, instead of the music stopping after the 17th. */
+static void test_media_feeder_too_many_finished(void)
+{
+    enum { MORE = 20 };
+    OaFeederRig_ r;
+    LnvMediaSource *src[MORE];
+    LnvMediaAudioDecoder *dec[MORE], *fin = NULL;
+    size_t bytes;
+    uint32_t i, queued = 0u;
+    LnvResult q = LNV_OK;
+
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    bytes = r.gr[1].size;
+    for (i = 0u; i < MORE; i++) {
+        src[i] = NULL;
+        dec[i] = NULL;
+        LNV_CHECK_EQ_INT(lnv_media_source_open_memory(r.ctx, r.wav[1], bytes, NULL, &src[i]), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_create(src[i], NULL, &dec[i]), LNV_OK);
+    }
+    while (queued < MORE) {
+        q = lnv_media_audio_feeder_queue_next(r.feeder, dec[queued]);
+        if (q != LNV_OK) break;
+        queued++;
+        (void)oa_pump_all_(&r);
+        oa_expect_(&r, queued == 1u ? 0u : 1u, 0u, OA_TRACK_FRAMES);
+        (void)oa_pump_all_(&r);
+    }
+    LNV_CHECK_EQ_INT(q, LNV_ERR_BUSY);
+    LNV_CHECK_EQ_INT(queued, 16u);
+    LNV_CHECK_EQ_INT(oa_stats_(&r).finished_count, 16u);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_take_finished(r.feeder, &fin, NULL, NULL), LNV_OK);
+    LNV_CHECK(fin == r.dec[0]);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, dec[queued]), LNV_OK);
+    (void)oa_pump_all_(&r);
+    oa_expect_(&r, 1u, 0u, OA_TRACK_FRAMES);
+    oa_expect_(&r, 1u, 0u, OA_TRACK_FRAMES);
+    lnv_media_audio_feeder_destroy(r.feeder);
+    r.feeder = NULL;
+    for (i = 0u; i < MORE; i++) {
+        lnv_media_audio_decoder_destroy(dec[i]);
+        lnv_media_source_destroy(src[i]);
+    }
+    oa_rig_close_(&r);
+}
+
+/* A decoder that fails ends the stream, here at a seek on the feeder thread: nothing can follow in it. */
+static void test_media_feeder_error_ends_stream(void)
+{
+    OaFeederRig_ r;
+    uint32_t pushed = 0u, i;
+    int16_t sink[480];
+
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_pump(r.feeder, 1000u, &pushed), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 5000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    r.gr[0].seekable = false;
+    for (i = 0u; i < 4u; i++) (void)lnv_media_audio_feeder_pump(r.feeder, 4096u, &pushed);
+    LNV_CHECK_EQ_INT(oa_stats_(&r).last_decode_error, LNV_ERR_IO);
+    LNV_CHECK(oa_stats_(&r).reached_eof && !oa_stats_(&r).seek_pending);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[1]), LNV_ERR_PRECONDITION);
+    for (i = 0u; i < 25u; i++) LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, sink, 480u), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_position_(&r).state, LNV_AUDIO_STREAM_ENDED);
+    oa_rig_close_(&r);
+}
+
+/* The boundary of a gapless handoff is on the content clock that lnv_audio_stream_position reports, also
+   after a seek: the app compares the two to change the title at the right moment. */
+static void test_media_feeder_boundary_after_seek(void)
+{
+    OaFeederRig_ r;
+    LnvMediaAudioDecoder *fin = NULL;
+    int64_t bns = 0;
+    uint64_t bframe = 0u;
+    uint32_t guard = 0u;
+    int16_t sink[48];
+
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[1]), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 2u * OA_TRACK_FRAMES);
+    oa_expect_(&r, 0u, 0u, 2400u);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 6000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    (void)oa_pump_all_(&r);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_take_finished(r.feeder, &fin, &bframe, &bns), LNV_OK);
+    LNV_CHECK(fin == r.dec[0]);
+    LNV_CHECK_EQ_INT(bns, 200000000); /* the first track is 200 ms long, wherever it was played from */
+    do {
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, sink, 48u), LNV_OK);
+    } while (++guard < 1000u && oa_position_(&r).content_ns < bns);
+    LNV_CHECK_EQ_INT(sink[47], oa_sample_(0u, OA_TRACK_FRAMES - 1u)); /* that was the last frame before it */
+    oa_rig_close_(&r);
+}
+
+/* Near the end of a song the feeder already reads the next one. Dragging the progress bar then means the song
+   that is heard; the next one still follows, from its start. */
+static void test_media_feeder_seek_applies_to_heard_track(void)
+{
+    OaFeederRig_ r;
+    LnvMediaAudioDecoder *fin = NULL;
+    int64_t bns = -1;
+
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[1]), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 2u * OA_TRACK_FRAMES);
+    LNV_CHECK_EQ_INT(oa_stats_(&r).finished_count, 1u);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[2]), LNV_OK);
+    oa_expect_(&r, 0u, 0u, 4800u);
+
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 2400u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_stats_(&r).finished_count, 0u);
+    LNV_CHECK_EQ_INT(oa_stats_(&r).queued_next_count, 1u);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_take_finished(r.feeder, &fin, NULL, NULL), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[3]), LNV_ERR_BUSY);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), (OA_TRACK_FRAMES - 2400u) + 2u * OA_TRACK_FRAMES);
+    oa_expect_(&r, 0u, 2400u, OA_TRACK_FRAMES - 2400u);
+    oa_expect_(&r, 1u, 0u, 4800u);
+
+    /* The second track is heard now, although the first has not been taken back yet. */
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 1200u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), (OA_TRACK_FRAMES - 1200u) + OA_TRACK_FRAMES);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_take_finished(r.feeder, &fin, NULL, &bns), LNV_OK);
+    LNV_CHECK(fin == r.dec[0]);
+    LNV_CHECK_EQ_INT(bns, 0); /* already behind the listener, whose clock counts from the start of track 2 */
+    oa_expect_(&r, 1u, 1200u, OA_TRACK_FRAMES - 1200u);
+    oa_expect_(&r, 2u, 0u, OA_TRACK_FRAMES);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_take_finished(r.feeder, &fin, NULL, &bns), LNV_OK);
+    LNV_CHECK(fin == r.dec[1]);
+    LNV_CHECK_EQ_INT(bns, 200000000);
+    oa_rig_close_(&r);
+}
+
+#endif /* LNV_HAS_AUDIO */
+
+/* ---- M4A: 1 s of a sweep, 0.4 * sin(2 pi (200 t + 900 t^2)), mono, 44.1 kHz (fixtures/README.md) ---- */
+
+#define OA_M4A_FRAMES 44100u
+
+static float oa_sweep_(uint64_t frame)
+{
+    double t = (double)frame / 44100.0;
+    return (float)(0.4 * sin(2.0 * 3.14159265358979323846 * (200.0 * t + 900.0 * t * t)));
+}
+
+static uint8_t *oa_load_fixture_(const char *name, size_t *out_size)
+{
+    char path[512];
+    FILE *f;
+    uint8_t *b = (uint8_t *)malloc(65536u);
+    snprintf(path, sizeof(path), "%s/%s", LNV_MEDIA_FIXTURES_DIR, name);
+    f = fopen(path, "rb");
+    LNV_CHECK(b != NULL && f != NULL);
+    *out_size = 0u;
+    if (b != NULL && f != NULL) *out_size = fread(b, 1u, 65536u, f);
+    if (f != NULL) fclose(f);
+    LNV_CHECK(*out_size > 0u && *out_size < 65536u);
+    return b;
+}
+
+/* AAC and ALAC come from the operating system. False (with a note) where it has no decoder. */
+static bool oa_open_m4a_(LnvContext *ctx, const uint8_t *data, size_t size, LnvMediaSource **out_src)
+{
+    LnvResult r = lnv_media_source_open_memory(ctx, data, size, NULL, out_src);
+    if (r == LNV_ERR_UNSUPPORTED) {
+        printf("  SKIP: no AAC/ALAC decoder on this system\n");
+        return false;
+    }
+    LNV_CHECK_EQ_INT(r, LNV_OK);
+    return r == LNV_OK;
+}
+
+static LnvMediaAudioDecoder *oa_f32_decoder_(LnvMediaSource *src)
+{
+    LnvMediaAudioDecoderDesc dd = lnv_media_audio_decoder_desc_default();
+    LnvMediaAudioDecoder *dec = NULL;
+    dd.output_format = LNV_AUDIO_FMT_F32;
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_create(src, &dd, &dec), LNV_OK);
+    return dec;
+}
+
+/* The source reader of Windows can lose a request after a jump and then waits for ever (KI-315). It took between 48
+ * and 4453 jumps to happen, so these 400 need not find it, and if they do, the test does not fail, it hangs. */
+static void test_media_m4a_many_seeks(void)
+{
+#if defined(_WIN32)
+    LnvContext *ctx = tmed_ctx_create_();
+    size_t sz = 0u;
+    uint8_t *file = oa_load_fixture_("chirp_aac_44100.m4a", &sz);
+    LnvMediaSource *src = NULL;
+    if (oa_open_m4a_(ctx, file, sz, &src)) {
+        LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+        uint32_t i;
+        for (i = 0u; i < 400u; i++) {
+            float pcm[4096];
+            uint64_t target = (uint64_t)(i * 7919u) % 30000u, actual = 0u;
+            uint32_t got = 0u;
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, target, LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 1024u << (i % 3u), &got), LNV_OK);
+            LNV_CHECK_EQ_INT(got, 1024u << (i % 3u));
+        }
+        lnv_media_audio_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+    }
+    free(file);
+    lnv_context_destroy(ctx);
+#endif
+}
+
+/* One read fails, each in turn, while a decoder jumps and goes on reading. It may say so; after that all is well. */
+typedef struct FlakyReader_ {
+    const uint8_t *data;
+    size_t         size;
+    size_t         pos;
+    uint32_t       until_failure; /* reads before the one that fails; UINT32_MAX: none does */
+    uint32_t       reads;
+} FlakyReader_;
+
+static int64_t fl_read_(void *user, void *out_buf, size_t bytes)
+{
+    FlakyReader_ *f = (FlakyReader_ *)user;
+    size_t left = f->pos < f->size ? f->size - f->pos : 0u;
+    size_t n = bytes < left ? bytes : left;
+    f->reads++;
+    if (f->until_failure == 0u) {
+        f->until_failure = UINT32_MAX;
+        return -1;
+    }
+    if (f->until_failure != UINT32_MAX) f->until_failure--;
+    if (n > 0u) memcpy(out_buf, f->data + f->pos, n);
+    f->pos += n;
+    return (int64_t)n;
+}
+
+static int64_t fl_seek_(void *user, int64_t offset, LnvMediaSeekOrigin origin)
+{
+    FlakyReader_ *f = (FlakyReader_ *)user;
+    int64_t to = offset + (origin == LNV_MEDIA_SEEK_CUR ? (int64_t)f->pos : origin == LNV_MEDIA_SEEK_END ? (int64_t)f->size : 0);
+    if (to < 0) return -1;
+    f->pos = (size_t)to;
+    return to;
+}
+
+static int64_t fl_size_(void *user) { return (int64_t)((FlakyReader_ *)user)->size; }
+
+static void test_media_m4a_seek_with_a_failing_read(void)
+{
+    QaTrackCtx_ t;
+    LnvMediaReader reader;
+    LnvMediaSource *src = NULL;
+    FlakyReader_ f;
+    size_t sz = 0u;
+    uint8_t *file = oa_load_fixture_("chirp_aac_44100.m4a", &sz);
+    LnvResult r;
+    uint32_t n;
+    qa_track_ctx_init_(&t);
+    memset(&f, 0, sizeof(f));
+    f.data = file;
+    f.size = sz;
+    f.until_failure = UINT32_MAX;
+    memset(&reader, 0, sizeof(reader));
+    reader.size = (uint32_t)sizeof(reader);
+    reader.user = &f;
+    reader.read = fl_read_;
+    reader.seek = fl_seek_;
+    reader.total_size = fl_size_;
+    r = lnv_media_source_open_reader(t.ctx, &reader, NULL, &src);
+    if (r == LNV_ERR_UNSUPPORTED) {
+        printf("  SKIP: no AAC decoder on this system\n");
+    } else {
+        float want[1024], pcm[1024];
+        uint32_t got = 0u, failed = 0u, first, second;
+        LnvMediaAudioDecoder *dec;
+        LNV_CHECK_EQ_INT(r, LNV_OK);
+        dec = oa_f32_decoder_(src);
+        f.reads = 0u;
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 20000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+        first = f.reads;
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 20000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+        second = f.reads - first;
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 30000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, want, 1024u, &got), LNV_OK);
+        LNV_CHECK_EQ_INT(got, 1024u);
+        lnv_media_audio_decoder_destroy(dec);
+        for (n = 0u; n < 200u; n++) {
+            LnvResult seek, read;
+            dec = oa_f32_decoder_(src);
+            f.until_failure = n;
+            seek = lnv_media_audio_decoder_seek(dec, 20000u, LNV_MEDIA_SEEK_EXACT, NULL);
+            read = lnv_media_audio_decoder_read_frames(dec, pcm, 1024u, &got);
+            LNV_CHECK(seek == LNV_OK || seek == LNV_ERR_IO);
+            LNV_CHECK(read == LNV_OK || read == LNV_ERR_IO);
+            if (seek != LNV_OK || read != LNV_OK) failed++;
+            /* On Windows the first jump begins with reads that only measure something, which can wait. */
+            if (first > second && n < (first - second) / 2u) LNV_CHECK_EQ_INT(seek, LNV_OK);
+            if (f.until_failure != UINT32_MAX) { /* there were fewer reads than that */
+                f.until_failure = UINT32_MAX;
+                lnv_media_audio_decoder_destroy(dec);
+                break;
+            }
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 30000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 1024u, &got), LNV_OK);
+            LNV_CHECK_EQ_INT(got, 1024u);
+            LNV_CHECK(memcmp(pcm, want, sizeof(pcm)) == 0);
+            lnv_media_audio_decoder_destroy(dec);
+        }
+        LNV_CHECK(n > 0u && n < 200u);
+#if defined(_WIN32)
+        LNV_CHECK(failed > 0u && first >= second + 2u);
+#else
+        LNV_UNUSED(failed);
+#endif
+        lnv_media_source_destroy(src);
+    }
+    free(file);
+    qa_track_ctx_destroy_(&t);
+}
+
+/* "10 seconds ahead" near the end of a song goes to its end, as with every other format. */
+static void test_media_m4a_seek_past_end(void)
+{
+    static const char *const names[2] = { "chirp_alac_44100.m4a", "chirp_aac_44100.m4a" };
+    static const uint64_t targets[3] = { OA_M4A_FRAMES, OA_M4A_FRAMES + 441000u, UINT64_MAX };
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t n, i;
+    for (n = 0u; n < 2u; n++) {
+        size_t sz = 0u;
+        uint8_t *file = oa_load_fixture_(names[n], &sz);
+        LnvMediaSource *src = NULL;
+        if (oa_open_m4a_(ctx, file, sz, &src)) {
+            LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+            for (i = 0u; i < 3u; i++) {
+                float pcm[64];
+                uint64_t actual = 0u;
+                uint32_t got = 1u;
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, targets[i], LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+                LNV_CHECK_EQ_U64(actual, OA_M4A_FRAMES);
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 64u, &got), LNV_OK);
+                LNV_CHECK_EQ_INT(got, 0u);
+                /* and back again */
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 22050u, LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+                LNV_CHECK_EQ_U64(actual, 22050u);
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 64u, &got), LNV_OK);
+                LNV_CHECK_EQ_INT(got, 64u);
+            }
+            lnv_media_audio_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+        }
+        free(file);
+    }
+    lnv_context_destroy(ctx);
+}
+
+/* First box of the given type inside [from, to) of an MP4 file; only sizes below 4 GiB. */
+static size_t oa_find_box_(const uint8_t *f, size_t from, size_t to, const char *type)
+{
+    size_t p = from;
+    while (p + 8u <= to) {
+        size_t n = ((size_t)f[p] << 24) | ((size_t)f[p + 1u] << 16) | ((size_t)f[p + 2u] << 8) | f[p + 3u];
+        if (memcmp(f + p + 4u, type, 4u) == 0) return p;
+        if (n < 8u) break;
+        p += n;
+    }
+    LNV_CHECK(p == to && p != to); /* the fixtures have every box these tests ask for */
+    return from;
+}
+
+static size_t oa_box_size_(const uint8_t *f, size_t box) { return ((size_t)f[box + 2u] << 8) | f[box + 3u]; }
+
+typedef struct OaMp4Boxes_ {
+    size_t moov, trak, edts, elst, mdhd, stsd;
+} OaMp4Boxes_;
+
+static OaMp4Boxes_ oa_mp4_boxes_(const uint8_t *f, size_t size)
+{
+    OaMp4Boxes_ b;
+    size_t mdia, minf, stbl;
+    b.moov = oa_find_box_(f, 0u, size, "moov");
+    b.trak = oa_find_box_(f, b.moov + 8u, b.moov + oa_box_size_(f, b.moov), "trak");
+    b.edts = oa_find_box_(f, b.trak + 8u, b.trak + oa_box_size_(f, b.trak), "edts");
+    b.elst = b.edts + 8u;
+    mdia = oa_find_box_(f, b.trak + 8u, b.trak + oa_box_size_(f, b.trak), "mdia");
+    b.mdhd = oa_find_box_(f, mdia + 8u, mdia + oa_box_size_(f, mdia), "mdhd");
+    minf = oa_find_box_(f, mdia + 8u, mdia + oa_box_size_(f, mdia), "minf");
+    stbl = oa_find_box_(f, minf + 8u, minf + oa_box_size_(f, minf), "stbl");
+    b.stsd = oa_find_box_(f, stbl + 8u, stbl + oa_box_size_(f, stbl), "stsd");
+    return b;
+}
+
+/* Replace the edit list of a fixture. moov comes after the audio data, so no offset changes. */
+static size_t oa_mp4_set_edit_(uint8_t *f, size_t size, uint8_t version, uint64_t seg_dur, uint64_t media_time)
+{
+    OaMp4Boxes_ b = oa_mp4_boxes_(f, size);
+    size_t grow = 0u;
+    if (version == 1u) {
+        grow = 8u;
+        memmove(f + b.elst + 28u + grow, f + b.elst + 28u, size - b.elst - 28u);
+        qa_wr_be32_(f + b.moov, (uint32_t)(oa_box_size_(f, b.moov) + grow));
+        qa_wr_be32_(f + b.trak, (uint32_t)(oa_box_size_(f, b.trak) + grow));
+        qa_wr_be32_(f + b.edts, (uint32_t)(oa_box_size_(f, b.edts) + grow));
+        qa_wr_be32_(f + b.elst, 36u);
+        qa_wr_be64_(f + b.elst + 16u, seg_dur);
+        qa_wr_be64_(f + b.elst + 24u, media_time);
+        qa_wr_be32_(f + b.elst + 32u, 0x00010000u);
+    } else {
+        qa_wr_be32_(f + b.elst + 16u, (uint32_t)seg_dur);
+        qa_wr_be32_(f + b.elst + 20u, (uint32_t)media_time);
+    }
+    f[b.elst + 8u] = version;
+    return size + grow;
+}
+
+/* After a seek the sound must be what the position says, or lyrics and pictures run ahead of it. Versions of
+   Windows disagree on what an edit list does to the times of the samples; here it leaves out `cut` frames. */
+static void test_media_m4a_seek_is_exact(void)
+{
+#if defined(_WIN32)
+    static const struct { const char *name; uint32_t cut, frames, fixture_cut; float tolerance; } k[6] = {
+        { "chirp_alac_44100.m4a", 0u, OA_M4A_FRAMES, 0u, 1.0e-4f },
+        { "chirp_aac_44100.m4a", 1024u, OA_M4A_FRAMES, 1024u, 0.02f }, /* AAC is lossy */
+        { "chirp_aac_44100.m4a", 0u, OA_M4A_FRAMES, 1024u, 0.02f },
+        { "chirp_aac_44100.m4a", 2112u, 40000u, 1024u, 0.02f },
+        { "chirp_aac_44100.m4a", 20000u, 22000u, 1024u, 0.02f },
+        { "chirp_alac_44100.m4a", 10000u, 30000u, 0u, 1.0e-4f }
+    };
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t n, i;
+    for (n = 0u; n < 6u; n++) {
+        const uint32_t targets[8] = { 20000u, 4096u, 1u, k[n].frames - 10767u, k[n].frames - 1100u, 0u, 9000u, 7000u };
+        size_t sz = 0u;
+        uint8_t *file = oa_load_fixture_(k[n].name, &sz);
+        LnvMediaSource *src = NULL;
+        if (k[n].cut != k[n].fixture_cut) sz = oa_mp4_set_edit_(file, sz, 0u, k[n].frames, k[n].cut);
+        if (oa_open_m4a_(ctx, file, sz, &src)) {
+            LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+            OaDecoded_ all = oa_decode_f32_(dec, 1u);
+            const uint64_t ahead = (uint64_t)k[n].cut; /* the sweep begins at fixture_cut */
+            int failed = lnv_test_current_failed();
+            LNV_CHECK_EQ_INT(all.end, LNV_OK);
+            LNV_CHECK_EQ_U64(all.frames, k[n].frames);
+            for (i = 2048u; i < k[n].frames - 2048u && i < all.frames; i++) {
+                float want = oa_sweep_((uint64_t)i + ahead - k[n].fixture_cut);
+                if (fabsf(all.pcm[i] - want) > k[n].tolerance) {
+                    LNV_CHECK_NEAR(all.pcm[i], want, k[n].tolerance);
+                    break;
+                }
+            }
+            for (i = 0u; i < 8u; i++) {
+                float got_pcm[1000];
+                uint64_t actual = 0u;
+                uint32_t got = 0u, m;
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, targets[i], LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+                LNV_CHECK_EQ_U64(actual, targets[i]);
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, got_pcm, 1000u, &got), LNV_OK);
+                LNV_CHECK_EQ_INT(got, 1000u);
+                for (m = 0u; m < got && targets[i] + m < all.frames; m++) {
+                    if (fabsf(got_pcm[m] - all.pcm[targets[i] + m]) > 1.0e-4f) {
+                        printf("  seek to %u, frame +%u\n", (unsigned)targets[i], (unsigned)m);
+                        LNV_CHECK_NEAR(got_pcm[m], all.pcm[targets[i] + m], 1.0e-4);
+                        break;
+                    }
+                }
+            }
+            if (lnv_test_current_failed() != failed) printf("  in %s without %u frames\n", k[n].name, (unsigned)k[n].cut);
+            free(all.pcm);
+            lnv_media_audio_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+        }
+        free(file);
+    }
+    lnv_context_destroy(ctx);
+#endif
+}
+
+/* An edit list can cut a second off the start of a song, in both versions of the box. One that points
+   behind the end of the track is damaged: the song plays as if there were none. */
+static void test_media_m4a_edit_list_range(void)
+{
+    /* `ticks`: units of the media time per frame. */
+    static const struct { uint8_t version; uint32_t ticks; uint64_t media_time; uint64_t frames; } k[10] = {
+        { 0u, 1u, 0u, 44100u }, { 0u, 1u, 22050u, 22050u }, { 1u, 1u, 22050u, 22050u },
+        { 0u, 1u, 44099u, 1u }, { 1u, 1u, 44099u, 1u }, { 0u, 4u, 88200u, 22050u }, { 1u, 4u, 88200u, 22050u },
+        { 0u, 1u, 44100u, 44100u }, { 0u, 1u, 0x7FFFFFFFu, 44100u }, { 1u, 1u, 0x7FFFFFFFFFFFFFFFull, 44100u }
+    };
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t i;
+    for (i = 0u; i < 10u; i++) {
+        size_t sz = 0u;
+        uint8_t *file = oa_load_fixture_("chirp_alac_44100.m4a", &sz);
+        size_t mdhd = oa_mp4_boxes_(file, sz).mdhd;
+        LnvMediaSource *src = NULL;
+        LnvMediaAudioTrackInfo ti;
+        qa_wr_be32_(file + mdhd + 20u, 44100u * k[i].ticks); /* time scale */
+        qa_wr_be32_(file + mdhd + 24u, 44100u * k[i].ticks); /* duration */
+        sz = oa_mp4_set_edit_(file, sz, k[i].version, k[i].frames, k[i].media_time);
+        if (oa_open_m4a_(ctx, file, sz, &src)) {
+            LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+            LNV_CHECK_EQ_U64(ti.total_frames, k[i].frames);
+#if defined(_WIN32)
+            {
+                LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+                OaDecoded_ d = oa_decode_f32_(dec, 1u);
+                uint64_t first = OA_M4A_FRAMES - k[i].frames;
+                LNV_CHECK_EQ_INT(d.end, LNV_OK);
+                LNV_CHECK_EQ_U64(d.frames, k[i].frames);
+                if (d.frames > 0u) LNV_CHECK_NEAR(d.pcm[0], oa_sweep_(first), 1.0e-4);
+                if (d.frames > 700u) LNV_CHECK_NEAR(d.pcm[700], oa_sweep_(first + 700u), 1.0e-4);
+                free(d.pcm);
+                lnv_media_audio_decoder_destroy(dec);
+            }
+#endif
+            lnv_media_source_destroy(src);
+        }
+        free(file);
+    }
+    lnv_context_destroy(ctx);
+}
+
+/* The sample rate field of an MP4 track has 16 bits. Some writers put 96 or 192 kHz into it and lose the top
+   bits; the time scale still has the whole number. */
+static void test_media_m4a_high_sample_rate(void)
+{
+    static const uint32_t rates[3] = { 96000u, 192000u, 48000u };
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t i;
+    for (i = 0u; i < 3u; i++) {
+        size_t sz = 0u;
+        uint8_t *file = oa_load_fixture_("chirp_alac_44100.m4a", &sz);
+        OaMp4Boxes_ b = oa_mp4_boxes_(file, sz);
+        LnvMediaSource *src = NULL;
+        LnvMediaAudioTrackInfo ti;
+        qa_wr_be32_(file + b.mdhd + 20u, rates[i]); /* time scale */
+        qa_wr_be32_(file + b.mdhd + 24u, rates[i]); /* duration: 1 s, as in the edit list */
+        qa_wr_be32_(file + b.stsd + 48u, rates[i] << 16);
+        if (oa_open_m4a_(ctx, file, sz, &src)) {
+            LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+            LNV_CHECK_EQ_INT(ti.native_spec.sample_rate, rates[i]);
+            LNV_CHECK_EQ_U64(ti.total_frames, rates[i]);
+            LNV_CHECK_EQ_INT(ti.duration_ns, 1000000000);
+            lnv_media_source_destroy(src);
+        }
+        free(file);
+    }
+    lnv_context_destroy(ctx);
+}
+
+/* A seekable reader that counts what is read. */
+typedef struct OaCountReader_ {
+    const uint8_t *data;
+    size_t size;
+    size_t pos;
+    size_t total_read;
+    bool breaks;         /* reads fail once `reads_left` is used up */
+    uint32_t reads_left;
+    size_t last_bytes;   /* if not 0, the last read that works returns no more than this */
+} OaCountReader_;
+
+static int64_t oa_count_read_(void *user, void *out_buf, size_t bytes)
+{
+    OaCountReader_ *r = (OaCountReader_ *)user;
+    size_t avail = r->size - r->pos;
+    size_t take = bytes < avail ? bytes : avail;
+    if (r->breaks) {
+        if (r->reads_left == 0u) return -1;
+        r->reads_left--;
+        if (r->reads_left == 0u && r->last_bytes != 0u && take > r->last_bytes) take = r->last_bytes;
+    }
+    memcpy(out_buf, r->data + r->pos, take);
+    r->pos += take;
+    r->total_read += take;
+    return (int64_t)take;
+}
+
+static int64_t oa_count_seek_(void *user, int64_t offset, LnvMediaSeekOrigin origin)
+{
+    OaCountReader_ *r = (OaCountReader_ *)user;
+    int64_t base = origin == LNV_MEDIA_SEEK_SET ? 0 : (int64_t)(origin == LNV_MEDIA_SEEK_CUR ? r->pos : r->size);
+    if (base + offset < 0 || base + offset > (int64_t)r->size) return -1;
+    r->pos = (size_t)(base + offset);
+    return base + offset;
+}
+
+static int64_t oa_count_size_(void *user)
+{
+    return (int64_t)((OaCountReader_ *)user)->size;
+}
+
+/* Seek, then compare 3000 frames with the same frames of the sequential decode. */
+static void oa_check_mono_seek_(LnvMediaAudioDecoder *dec, const OaDecoded_ *all, uint64_t target)
+{
+    float pcm[3000];
+    uint64_t actual = 0u;
+    uint32_t done = 0u;
+    uint32_t i;
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, target, LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+    LNV_CHECK_EQ_U64(actual, target);
+    while (done < 3000u) {
+        uint32_t got = 0u;
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm + done, 3000u - done, &got), LNV_OK);
+        if (got == 0u) break;
+        done += got;
+    }
+    LNV_CHECK_EQ_U64(done, all->frames - target < 3000u ? all->frames - target : 3000u);
+    for (i = 0u; i < done; i++) {
+        if (fabsf(pcm[i] - all->pcm[target + i]) > 1.0e-6f) {
+            LNV_CHECK_NEAR(pcm[i], all->pcm[target + i], 1.0e-6f);
+            break;
+        }
+    }
+}
+
+/* A seek in a long MP3 file must not decode everything before the target: that takes a second and more, in
+   which nothing is heard. Bytes read are counted, because times are not the same on every machine. */
+static void test_media_mp3_seek_reads_little(void)
+{
+    static const uint64_t targets[6] = { 4000000u, 3900001u, 1234567u, 4607000u, 17u, 2500000u };
+    enum { REPEATS = 100, FRAMES = 40 * 1152 };
+    QaTrackCtx_ t;
+    LnvMediaReader mr;
+    OaCountReader_ cr;
+    LnvMediaSource *src = NULL;
+    size_t one_size = 0u;
+    uint8_t *one = oa_load_fixture_("chirp_mp3_44100.mp3", &one_size);
+    uint8_t *file;
+    const size_t info_frame = 182u; /* the first frame has no sound, only the LAME tag */
+    size_t part;
+    uint32_t i;
+
+    qa_track_ctx_init_(&t);
+
+    /* The 1 s file as it is: the frame a seek reports counts without the encoder delay. */
+    LNV_REQUIRE(one_size > info_frame);
+    LNV_REQUIRE(lnv_media_source_open_memory(t.ctx, one, one_size, NULL, &src) == LNV_OK);
+    {
+        LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+        OaDecoded_ all = oa_decode_f32_(dec, 1u);
+        LNV_CHECK_EQ_U64(all.frames, 44100u);
+        for (i = 2048u; i < 42000u && i < all.frames; i++) {
+            if (fabsf(all.pcm[i] - oa_sweep_(i)) > 0.05f) {
+                LNV_CHECK_NEAR(all.pcm[i], oa_sweep_(i), 0.05f);
+                break;
+            }
+        }
+        oa_check_mono_seek_(dec, &all, 20000u);
+        oa_check_mono_seek_(dec, &all, 1u);
+        oa_check_mono_seek_(dec, &all, 43000u);
+        oa_check_mono_seek_(dec, &all, 0u);
+        free(all.pcm);
+        lnv_media_audio_decoder_destroy(dec);
+    }
+    lnv_media_source_destroy(src);
+
+    /* 104 s without a tag. The frames use the bit reservoir: a frame needs data of up to four before it. */
+    part = one_size - info_frame;
+    file = (uint8_t *)malloc(part * REPEATS);
+    LNV_REQUIRE(file != NULL);
+    for (i = 0u; i < REPEATS; i++) memcpy(file + part * i, one + info_frame, part);
+    memset(&cr, 0, sizeof(cr));
+    cr.data = file;
+    cr.size = part * REPEATS;
+    memset(&mr, 0, sizeof(mr));
+    mr.size = (uint32_t)sizeof(mr);
+    mr.read = oa_count_read_;
+    mr.seek = oa_count_seek_;
+    mr.total_size = oa_count_size_;
+    mr.user = &cr;
+    LNV_REQUIRE(lnv_media_source_open_reader(t.ctx, &mr, NULL, &src) == LNV_OK);
+    {
+        LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+        OaDecoded_ all = oa_decode_f32_(dec, 1u);
+        LNV_CHECK_EQ_U64(all.frames, (uint64_t)REPEATS * FRAMES);
+        /* Without memory for the table a seek takes longer, but it works. */
+        lnv_tracking_allocator_fail_after(&t.tracker, 0);
+        oa_check_mono_seek_(dec, &all, 1234567u);
+        lnv_tracking_allocator_fail_after(&t.tracker, -1);
+        for (i = 0u; i < 6u; i++) {
+            cr.total_read = 0u;
+            oa_check_mono_seek_(dec, &all, targets[i]);
+            if (i == 0u) continue; /* the first seek looks through the file once */
+            if (cr.total_read >= cr.size / 8u) {
+                printf("  seek to %u read %u of %u bytes\n", (unsigned)targets[i], (unsigned)cr.total_read,
+                       (unsigned)cr.size);
+            }
+            LNV_CHECK(cr.total_read < cr.size / 8u);
+        }
+        lnv_media_audio_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+
+        /* A medium that goes away at any moment of the first seek, or in the middle of a read: an error, and once
+           it is back the seek works. */
+        for (i = 0u; i < 1000u; i++) {
+            LnvResult seek;
+            cr.pos = 0u;
+            cr.breaks = false;
+            LNV_REQUIRE(lnv_media_source_open_reader(t.ctx, &mr, NULL, &src) == LNV_OK);
+            dec = oa_f32_decoder_(src);
+            cr.breaks = true;
+            cr.reads_left = i / 2u;
+            cr.last_bytes = (i & 1u) != 0u ? 5u : 0u;
+            seek = lnv_media_audio_decoder_seek(dec, 1234567u, LNV_MEDIA_SEEK_EXACT, NULL);
+            LNV_CHECK(seek == LNV_OK || seek == LNV_ERR_IO);
+            cr.breaks = false;
+            if (i % 16u < 2u || seek == LNV_OK) oa_check_mono_seek_(dec, &all, 1234567u);
+            lnv_media_audio_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+            if (seek == LNV_OK) break;
+        }
+        LNV_CHECK(i > 20u && i < 1000u);
+        free(all.pcm);
+    }
+    qa_track_ctx_destroy_(&t);
+    free(file);
+    free(one);
+}
+
+typedef struct OaShortReader_ {
+    const uint8_t *data;
+    size_t         size;
+    size_t         pos;
+    size_t         most; /* bytes for one call */
+} OaShortReader_;
+
+static int64_t oa_short_read_(void *user, void *out_buf, size_t bytes)
+{
+    OaShortReader_ *r = (OaShortReader_ *)user;
+    size_t left = r->size - r->pos;
+    if (bytes > left) bytes = left;
+    if (bytes > r->most) bytes = r->most;
+    memcpy(out_buf, r->data + r->pos, bytes);
+    r->pos += bytes;
+    return (int64_t)bytes;
+}
+
+static int64_t oa_short_seek_(void *user, int64_t offset, LnvMediaSeekOrigin origin)
+{
+    OaShortReader_ *r = (OaShortReader_ *)user;
+    int64_t to = offset + (origin == LNV_MEDIA_SEEK_CUR ? (int64_t)r->pos : origin == LNV_MEDIA_SEEK_END ? (int64_t)r->size : 0);
+    if (to < 0 || to > (int64_t)r->size) return -1;
+    r->pos = (size_t)to;
+    return to;
+}
+
+static int64_t oa_short_size_(void *user) { return (int64_t)((OaShortReader_ *)user)->size; }
+
+static OaDecoded_ oa_decode_reader_(LnvContext *ctx, OaShortReader_ *sr, bool seekable, uint32_t ch)
+{
+    LnvMediaReader mr;
+    LnvMediaSource *src = NULL;
+    OaDecoded_ d = { NULL, 0u, LNV_ERR_IO };
+    memset(&mr, 0, sizeof(mr));
+    mr.size = (uint32_t)sizeof(mr);
+    mr.read = oa_short_read_;
+    if (seekable) {
+        mr.seek = oa_short_seek_;
+        mr.total_size = oa_short_size_;
+    }
+    mr.user = sr;
+    LNV_CHECK_EQ_INT(lnv_media_source_open_reader(ctx, &mr, NULL, &src), LNV_OK);
+    if (src != NULL) {
+        LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+        d = oa_decode_f32_(dec, ch);
+        lnv_media_audio_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+    }
+    return d;
+}
+
+/* A reader for a network stream returns what has arrived, however little and wherever it was cut. */
+static void test_media_reader_that_returns_little(void)
+{
+    static const size_t most[4] = { 1u, 777u, 1000u, 1460u };
+    QaTrackCtx_ t;
+    int16_t pcm[4000];
+    size_t wsz = 0u, msz = 0u;
+    uint8_t *wav, *mp3 = oa_load_fixture_("chirp_mp3_44100.mp3", &msz);
+    uint32_t i, k;
+
+    for (i = 0u; i < 4000u; i++) pcm[i] = (int16_t)(i * 7u);
+    wav = tmed_make_wav_s16_(48000u, 2u, 2000u, pcm, &wsz);
+    qa_track_ctx_init_(&t);
+    for (k = 0u; k < 8u; k++) {
+        bool is_mp3 = (k & 1u) != 0u;
+        OaShortReader_ sr;
+        OaDecoded_ all, d;
+        sr.data = is_mp3 ? mp3 : wav;
+        sr.size = is_mp3 ? msz : wsz;
+        sr.pos = 0u;
+        sr.most = SIZE_MAX;
+        all = oa_decode_reader_(t.ctx, &sr, true, is_mp3 ? 1u : 2u);
+        LNV_CHECK_EQ_U64(all.frames, is_mp3 ? 44100u : 2000u);
+        sr.pos = 0u;
+        sr.most = most[k / 2u];
+        d = oa_decode_reader_(t.ctx, &sr, true, is_mp3 ? 1u : 2u);
+        LNV_CHECK_EQ_INT(d.end, LNV_OK);
+        LNV_CHECK_EQ_U64(d.frames, all.frames);
+        if (d.frames == all.frames) {
+            LNV_CHECK(memcmp(d.pcm, all.pcm, (size_t)all.frames * (is_mp3 ? 1u : 2u) * sizeof(float)) == 0);
+        }
+        free(d.pcm);
+        free(all.pcm);
+    }
+    qa_track_ctx_destroy_(&t);
+    free(wav);
+    free(mp3);
+}
+
+/* MP3 is what most network streams are. Nothing of the start may be missing, whatever comes before it. */
+static void test_media_unseekable_mp3(void)
+{
+    static const uint32_t tag_sizes[4] = { 0u, 16384u, 65000u, 200000u };
+    enum { REPEATS = 20 }; /* well beyond the 64 KiB that are kept of the start */
+    QaTrackCtx_ t;
+    const size_t info_frame = 182u; /* its LAME tag would end the sound after the first round */
+    size_t one_size = 0u;
+    uint8_t *one = oa_load_fixture_("chirp_mp3_44100.mp3", &one_size);
+    size_t audio;
+    uint32_t n, i;
+
+    LNV_REQUIRE(one_size > info_frame);
+    one_size -= info_frame;
+    audio = one_size * REPEATS;
+    qa_track_ctx_init_(&t);
+    for (n = 0u; n < 4u; n++) {
+        uint32_t tag = tag_sizes[n];
+        uint8_t *file = (uint8_t *)calloc(1u, tag + audio);
+        OaShortReader_ sr;
+        OaDecoded_ all, d;
+        LNV_REQUIRE(file != NULL);
+        if (tag > 0u) {
+            uint32_t body = tag - 10u;
+            memcpy(file, "ID3\x03", 4);
+            file[6] = (uint8_t)((body >> 21) & 0x7Fu);
+            file[7] = (uint8_t)((body >> 14) & 0x7Fu);
+            file[8] = (uint8_t)((body >> 7) & 0x7Fu);
+            file[9] = (uint8_t)(body & 0x7Fu);
+        }
+        for (i = 0u; i < REPEATS; i++) memcpy(file + tag + one_size * i, one + info_frame, one_size);
+        sr.data = file;
+        sr.size = tag + audio;
+        sr.pos = 0u;
+        sr.most = SIZE_MAX;
+        all = oa_decode_reader_(t.ctx, &sr, true, 1u);
+        LNV_CHECK(all.frames > 40000u * REPEATS / 2u);
+        sr.pos = 0u;
+        d = oa_decode_reader_(t.ctx, &sr, false, 1u);
+        LNV_CHECK_EQ_INT(d.end, LNV_OK);
+        if (d.frames != all.frames) printf("  tag of %u bytes\n", (unsigned)tag);
+        LNV_CHECK_EQ_U64(d.frames, all.frames);
+        if (d.frames == all.frames) LNV_CHECK(memcmp(d.pcm, all.pcm, (size_t)d.frames * sizeof(float)) == 0);
+        free(d.pcm);
+        free(all.pcm);
+        free(file);
+    }
+    qa_track_ctx_destroy_(&t);
+    free(one);
+}
+
+/* Network streams cannot seek. A cover in the ID3v2 tag makes it larger than the 64 KiB kept of the start. */
+static void test_media_unseekable_with_large_id3v2(void)
+{
+    static const uint32_t tag_sizes[6] = { 32768u, 65472u, 65473u, 65530u, 81920u, 300000u };
+    QaTrackCtx_ t;
+    int16_t pcm_in[256];
+    float pcm_out[256];
+    size_t wsz = 0u;
+    uint8_t *wav;
+    uint32_t n, i;
+
+    for (i = 0u; i < 256u; i++) pcm_in[i] = (int16_t)(i * 64u);
+    wav = tmed_make_wav_s16_(48000u, 2u, 128u, pcm_in, &wsz);
+    qa_track_ctx_init_(&t);
+    for (n = 0u; n < 6u; n++) {
+        uint32_t tag = tag_sizes[n];
+        uint32_t body = tag - 10u;
+        uint8_t *file = (uint8_t *)malloc(tag + wsz);
+        QaFwdReader_ fr;
+        LnvMediaReader mr;
+        LnvMediaSource *src = NULL;
+        LnvMediaMetadata *meta = NULL;
+        LnvMediaMetadataView view;
+        LnvResult r;
+
+        LNV_REQUIRE(file != NULL);
+        memset(file, 0, tag);
+        memcpy(file, "ID3\x03", 4);
+        file[6] = (uint8_t)((body >> 21) & 0x7Fu);
+        file[7] = (uint8_t)((body >> 14) & 0x7Fu);
+        file[8] = (uint8_t)((body >> 7) & 0x7Fu);
+        file[9] = (uint8_t)(body & 0x7Fu);
+        memcpy(file + tag, wav, wsz);
+        memset(&fr, 0, sizeof(fr));
+        fr.data = file;
+        fr.size = tag + wsz;
+        memset(&mr, 0, sizeof(mr));
+        mr.size = (uint32_t)sizeof(mr);
+        mr.read = qa_fwd_read_;
+        mr.user = &fr;
+
+        r = lnv_media_source_open_reader(t.ctx, &mr, NULL, &src);
+        if (r != LNV_OK) printf("  tag of %u bytes\n", (unsigned)tag);
+        LNV_CHECK_EQ_INT(r, LNV_OK);
+        if (r == LNV_OK) {
+            LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+            uint32_t got = 0u, total = 0u;
+            while (total < 128u
+                   && lnv_media_audio_decoder_read_frames(dec, pcm_out + total * 2u, 128u - total, &got) == LNV_OK
+                   && got > 0u) {
+                total += got;
+            }
+            LNV_CHECK_EQ_INT(total, 128u);
+            for (i = 0u; i < total * 2u; i++) LNV_CHECK_NEAR(pcm_out[i], (float)pcm_in[i] / 32768.0f, 1.0e-6f);
+            LNV_CHECK_EQ_INT(lnv_media_source_read_metadata(src, NULL, &meta), LNV_OK);
+            memset(&view, 0, sizeof(view));
+            LNV_CHECK_EQ_INT(lnv_media_metadata_view(meta, &view), LNV_OK);
+            LNV_CHECK_EQ_INT(view.truncated_flags, tag > 65472u ? LNV_MEDIA_TRUNC_ID3V2_OVERSIZED_SKIP : 0u);
+            lnv_media_metadata_destroy(meta);
+            lnv_media_audio_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+        }
+
+        /* The stream ends inside the tag. */
+        fr.pos = 0u;
+        fr.size = tag - 1u;
+        src = NULL;
+        LNV_CHECK_EQ_INT(lnv_media_source_open_reader(t.ctx, &mr, NULL, &src), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(src == NULL);
+        free(file);
+    }
+    qa_track_ctx_destroy_(&t);
+    free(wav);
+}
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
+    { "media.decode.m4a_seek_is_exact", test_media_m4a_seek_is_exact },
+    { "media.decode.m4a_many_seeks", test_media_m4a_many_seeks },
+    { "media.decode.m4a_seek_with_a_failing_read", test_media_m4a_seek_with_a_failing_read },
+    { "media.decode.m4a_seek_past_end", test_media_m4a_seek_past_end },
+    { "media.decode.m4a_edit_list_range", test_media_m4a_edit_list_range },
+    { "media.decode.m4a_high_sample_rate", test_media_m4a_high_sample_rate },
+    { "media.decode.mp3_seek_reads_little", test_media_mp3_seek_reads_little },
+    { "media.decode.reader_that_returns_little", test_media_reader_that_returns_little },
+    { "media.decode.unseekable_mp3", test_media_unseekable_mp3 },
+    { "media.decode.unseekable_with_large_id3v2", test_media_unseekable_with_large_id3v2 },
+#if defined(LNV_TEST_MEDIA_OGG) && defined(LNV_TEST_MEDIA_OPUS)
+    { "media.decode.long_ogg_duration", test_media_long_ogg_duration },
+    { "media.decode.long_ogg_vorbis_duration_smoke", test_media_long_ogg_vorbis_duration_smoke },
+    { "media.decode.chained_opus_plays_every_link", test_media_chained_opus_plays_every_link },
+    { "media.decode.opus_long_trim_and_same_serial", test_media_opus_long_trim_and_same_serial },
+#endif
     { "media.decode.qa_unseekable_prefix_free_size", test_media_qa_unseekable_prefix_free_size },
     { "media.decode.qa_unseekable_wav_forward_seek", test_media_qa_unseekable_wav_forward_seek },
     { "media.decode.qa_adts_probe_and_video_only_mp4_meta", test_media_qa_adts_probe_and_video_only_mp4_meta },
@@ -2517,6 +4118,18 @@ LNV_TEST_SUITE(media) = {
 #if defined(LNV_HAS_AUDIO)
     { "media.feeder.seek_gapless_and_cancel", test_media_feeder_all },
     { "media.feeder.qa_eos_seek_race", test_media_feeder_qa_eos_seek_race },
+    { "media.feeder.queue_next_near_end", test_media_feeder_queue_next_near_end },
+    { "media.feeder.queue_next_near_end_threaded", test_media_feeder_queue_next_near_end_threaded },
+    { "media.feeder.seek_into_a_full_ring", test_media_feeder_seek_into_a_full_ring },
+    { "media.feeder.stop_and_start_over", test_media_feeder_stop_and_start_over },
+    { "media.feeder.stop_keeps_what_follows", test_media_feeder_stop_keeps_what_follows },
+    { "media.feeder.seek_during_a_read", test_media_feeder_seek_during_a_read },
+    { "media.feeder.on_a_used_stream", test_media_feeder_on_a_used_stream },
+    { "media.feeder.seek_in_an_unseekable_track", test_media_feeder_seek_in_an_unseekable_track },
+    { "media.feeder.too_many_finished", test_media_feeder_too_many_finished },
+    { "media.feeder.error_ends_stream", test_media_feeder_error_ends_stream },
+    { "media.feeder.boundary_after_seek", test_media_feeder_boundary_after_seek },
+    { "media.feeder.seek_applies_to_heard_track", test_media_feeder_seek_applies_to_heard_track },
 #endif
 };
 LNV_TEST_SUITE_COUNT(media);

@@ -14,11 +14,12 @@
 #define LNV_WTAB_CLOSE_SZ        16.0f
 #define LNV_WTAB_ARROW_SZ        24.0f
 #define LNV_WTAB_MIN_SHRINK_W    44.0f
-#define LNV_WTAB_WHEEL_STEP      48.0f
+#define LNV_WTAB_ARROW_STEP      48.0f
 
 typedef struct LnvUiTabSlot_ {
     LnvUiTextCache_ tc;
     LnvRect rect;
+    LnvRect icon_rect;
     LnvRect close_rect;
     float natural_extent;
     bool has_icon;
@@ -568,6 +569,14 @@ static void lnv_wtab_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
             } else {
                 sl->close_rect = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
             }
+            if (sl->has_icon) {
+                float ix = is_rtl ? (sl->rect.x + sl->rect.w - LNV_WTAB_PAD_X - LNV_WTAB_ICON_SZ)
+                                  : (sl->rect.x + LNV_WTAB_PAD_X);
+                float iy = sl->rect.y + (sl->rect.h - LNV_WTAB_ICON_SZ) * 0.5f;
+                sl->icon_rect = lnv_rect(ix, iy, LNV_WTAB_ICON_SZ, LNV_WTAB_ICON_SZ);
+            } else {
+                sl->icon_rect = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+            }
             pos += ext;
         }
     }
@@ -666,17 +675,22 @@ static void lnv_wtab_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
             lnv_canvas_fill_rect(canvas, tr, &p_hover);
         }
 
-        text_x = tr.x + LNV_WTAB_PAD_X;
+        text_x = is_rtl ? (tr.x + tr.w - LNV_WTAB_PAD_X) : (tr.x + LNV_WTAB_PAD_X);
         if (sl->has_icon && cn != NULL) {
             size_t ilen = 0u;
             const char *iname = lnv_wtab_child_str_(ui, cn, LNV_PROP_TAB_VIEW_ICON_NAME, &ilen);
-            LnvRect ib = lnv_rect(text_x, tr.y + (tr.h - LNV_WTAB_ICON_SZ) * 0.5f, LNV_WTAB_ICON_SZ, LNV_WTAB_ICON_SZ);
+            LnvRect ib = lnv_rect(bounds.x + sl->icon_rect.x, bounds.y + sl->icon_rect.y,
+                                  sl->icon_rect.w, sl->icon_rect.h);
             lnv_ui_icon_draw_(ui, canvas, iname, ib, tcol);
-            text_x += LNV_WTAB_ICON_SZ + 6.0f;
+            if (is_rtl) {
+                text_x -= LNV_WTAB_ICON_SZ + 6.0f;
+            } else {
+                text_x += LNV_WTAB_ICON_SZ + 6.0f;
+            }
         }
         if (sl->tc.valid) {
             float ty = tr.y + (tr.h - sl->tc.measured_h) * 0.5f;
-            float max_tx = is_rtl ? (tr.x + tr.w - LNV_WTAB_PAD_X - sl->tc.measured_w) : text_x;
+            float max_tx = is_rtl ? (text_x - sl->tc.measured_w) : text_x;
             lnv_w_text_cache_draw_(ui, canvas, &sl->tc, lnv_vec2(max_tx, ty), tr, true, tcol);
         }
         if (sl->closable && sl->close_rect.w > 0.0f) {
@@ -765,12 +779,12 @@ static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (pe->button == LNV_BUTTON_LEFT && st->has_arrows) {
             float max_s = fmaxf(0.0f, st->bar_content_extent - st->bar_viewport_extent);
             if (lnv_wtab_pt_in_(pt, st->arrow_prev_rect)) {
-                st->bar_scroll = fmaxf(0.0f, st->bar_scroll - LNV_WTAB_WHEEL_STEP);
+                st->bar_scroll = fmaxf(0.0f, st->bar_scroll - LNV_WTAB_ARROW_STEP);
                 lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
                 return true;
             }
             if (lnv_wtab_pt_in_(pt, st->arrow_next_rect)) {
-                st->bar_scroll = fminf(max_s, st->bar_scroll + LNV_WTAB_WHEEL_STEP);
+                st->bar_scroll = fminf(max_s, st->bar_scroll + LNV_WTAB_ARROW_STEP);
                 lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
                 return true;
             }
@@ -816,20 +830,20 @@ static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     }
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL && event->target.id == self->node.id) {
-        const LnvPointerEventData *pe = &event->input->u.pointer;
         if (lnv_wtab_pt_in_(event->position, st->bar_rect) &&
             lnv_wtab_enum_prop_(ui, n, LNV_PROP_TAB_OVERFLOW, 0u) == 0u) {
             float max_s = fmaxf(0.0f, st->bar_content_extent - st->bar_viewport_extent);
             if (max_s > 0.0f) {
-                float delta = (fabsf(pe->wheel_x) > fabsf(pe->wheel_y)) ? -pe->wheel_x : -pe->wheel_y;
-                float ns = st->bar_scroll + delta * LNV_WTAB_WHEEL_STEP;
+                LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input, lnv_vec2(st->bar_viewport_extent,
+                                                                             st->bar_viewport_extent));
+                float ns = st->bar_scroll + (fabsf(wheel.x) > fabsf(wheel.y) ? wheel.x : wheel.y);
                 if (ns < 0.0f) ns = 0.0f;
                 if (ns > max_s) ns = max_s;
                 if (ns != st->bar_scroll) {
                     st->bar_scroll = ns;
                     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+                    return true;
                 }
-                return true;
             }
         }
         return false;
@@ -1066,4 +1080,21 @@ LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui)
 {
     return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_tab_view_, &lnv_cb_tab_view_,
                                              sizeof(LnvUiTabViewState_), LNV_ALIGNOF(LnvUiTabViewState_));
+}
+
+bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t index,
+                                  LnvRect *out_icon_rect, LnvRect *out_close_rect)
+{
+    const LnvUiNode_ *n;
+    const LnvUiTabViewState_ *st;
+    const LnvUiTabSlot_ *sl;
+    if (ui == NULL) return false;
+    n = lnv_ui_get_node_(ui, tab_view);
+    if (n == NULL || n->widget_id != LNV_WIDGET_TAB_VIEW || n->widget_state == NULL) return false;
+    st = (const LnvUiTabViewState_ *)n->widget_state;
+    if (index >= (uint32_t)st->slots.count) return false;
+    sl = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, index);
+    if (out_icon_rect != NULL) *out_icon_rect = sl->icon_rect;
+    if (out_close_rect != NULL) *out_close_rect = sl->close_rect;
+    return true;
 }
