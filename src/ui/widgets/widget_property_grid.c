@@ -843,6 +843,10 @@ static LnvMeasureResult lnv_wpg_measure_(const LnvWidgetSelf *self, LnvConstrain
     float nat_h;
     LnvMeasureResult m;
 
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-down");
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-left");
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-right");
+
     if (st != NULL && n != NULL) {
         uint64_t fh = 0ull;
         (void)lnv_wpg_filter_text_(self->ui, n, &fh);

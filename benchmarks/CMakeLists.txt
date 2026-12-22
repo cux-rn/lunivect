@@ -82,6 +82,24 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     endif()
 endif()
 
+# Layer filters (blur, shadows, colour matrix) at 1080p, RFC-0029 §10.1.
+if(TARGET Lunivect::Render2D AND LNV_RENDER2D_FILTERS AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL OR LNV_GPU_GLES3))
+    add_executable(bench-render2d-filters render2d/bench_render2d_filters.c)
+    target_link_libraries(bench-render2d-filters PRIVATE Lunivect::Render2D)
+    if(WIN32)
+        target_compile_definitions(bench-render2d-filters PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    lnv_apply_defaults(bench-render2d-filters)
+    if(LNV_BUILD_TESTS)
+        if(APPLE OR ANDROID)
+            add_test(NAME bench.render2d_filters COMMAND bench-render2d-filters --frames 2 --warmup 2)
+        else()
+            add_test(NAME bench.render2d_filters COMMAND bench-render2d-filters --frames 2 --warmup 2 --software)
+        endif()
+        set_tests_properties(bench.render2d_filters PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
+endif()
+
 # Text COLRv1 color glyph rasterization benchmark (T2-TEXT-02, RFC-0008 §7).
 if(TARGET Lunivect::Text)
     add_executable(bench-text-color text/bench_text_color.c)

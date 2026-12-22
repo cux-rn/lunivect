@@ -584,11 +584,50 @@ def test_ai_docs_generation():
     print(f"PASS: AI docs generation (SKILL.md {len(blocks)} C + {len(lnvl_blocks)} .lnvl examples, llms.txt, llms-full.txt)")
 
 
+def test_multiline_comment_constant_stripping():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = make_minimal_workspace(pathlib.Path(d))
+        hdr = tmp / "include" / "lunivect" / "sample_const.h"
+        hdr.parent.mkdir(parents=True, exist_ok=True)
+        hdr.write_text(
+            "#ifndef SAMPLE_CONST_H\n"
+            "#define SAMPLE_CONST_H\n"
+            "/** @stability stable */\n"
+            "#define LNV_SAMPLE_SINGLE 1u /* closed on same line */\n"
+            "/** @stability stable */\n"
+            "#define LNV_SAMPLE_MULTI 2u /* opened here\n"
+            "                               and closed on next line */\n"
+            "/** @stability stable */\n"
+            "#define LNV_SAMPLE_SLASH 3u // line comment\n"
+            "#endif\n",
+            encoding="utf-8",
+        )
+        metagen.run_generate(tmp, tmp, update_ids=False)
+        schema = json.loads((tmp / "schemas" / "api.schema.json").read_text(encoding="utf-8"))
+        consts = {
+            c["name"]: c["value"]
+            for mod in schema["x-modules"].values()
+            for c in mod["constants"]
+        }
+        assert consts["LNV_SAMPLE_SINGLE"] == "1u", consts["LNV_SAMPLE_SINGLE"]
+        assert consts["LNV_SAMPLE_MULTI"] == "2u", consts["LNV_SAMPLE_MULTI"]
+        assert consts["LNV_SAMPLE_SLASH"] == "3u", consts["LNV_SAMPLE_SLASH"]
+    real_schema = json.loads((ROOT / "schemas" / "api.schema.json").read_text(encoding="utf-8"))
+    for mod in real_schema["x-modules"].values():
+        for c in mod["constants"]:
+            val = c.get("value", "")
+            assert "/*" not in val and "//" not in val, f"comment leaked in {c['name']}: {val!r}"
+            if c["name"] == "LNV_GLYPH_RASTER_COLOR":
+                assert val == "1u", f"unexpected LNV_GLYPH_RASTER_COLOR value: {val!r}"
+    print("PASS: multiline comment constant stripping")
+
+
 def main():
     test_negative_rules()
     test_real_repo_and_determinism()
     test_mutation_parser_smoke()
     test_ai_docs_generation()
+    test_multiline_comment_constant_stripping()
     print("ALL METAGEN TESTS PASSED")
     return 0
 

@@ -782,10 +782,29 @@ LnvResult lnv_ui_update(LnvUi *ui)
     r = lnv_uianim_step_(ui);
 
     /* 4. Reconcile styles, subtree themes, disabled propagation, and hot layout/inherited caches top-down. */
-    if (r == LNV_OK && (ui->tree_dirty & (LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE)) != 0u) {
-        r = lnv_uistyle_reconcile_(ui);
-        if (r == LNV_OK) {
-            ui->tree_dirty &= ~(uint32_t)(LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE);
+    if (r == LNV_OK) {
+        const uint32_t style_mask = LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE;
+        bool need_style = (ui->tree_dirty & style_mask) != 0u;
+        if (!need_style && ui->viewport_count > 0u) {
+            uint32_t vi;
+            for (vi = 0u; vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
+                if (ui->viewports[vi].active && (ui->viewports[vi].dirty & style_mask) != 0u) {
+                    need_style = true;
+                    break;
+                }
+            }
+        }
+        if (need_style) {
+            r = lnv_uistyle_reconcile_(ui);
+            if (r == LNV_OK) {
+                uint32_t vi;
+                ui->tree_dirty &= ~style_mask;
+                for (vi = 0u; vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
+                    if (ui->viewports[vi].active) {
+                        ui->viewports[vi].dirty &= ~style_mask;
+                    }
+                }
+            }
         }
     }
 
@@ -822,10 +841,21 @@ LnvResult lnv_ui_update(LnvUi *ui)
         }
     }
     /* Clear layout/render/semantic dirty bits handled by steps 1..5 BEFORE Step 5b/7 callbacks so
-       mutations made by PROPERTY_CHANGED handlers or semantic observers stay dirty (KI-098 / 10#11). */
+       mutations made by PROPERTY_CHANGED handlers or semantic observers stay dirty (KI-098 / 10#11).
+       Clear the same bits on active secondary viewports too so idle floating aux windows stop
+       spinning lnv_ui_needs_frame (KI-1116). */
     if (r == LNV_OK) {
-        ui->tree_dirty &= ~(uint32_t)(LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
-                                      LNV_UI_DIRTY_SEMANTICS);
+        const uint32_t step5_mask = LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
+                                    LNV_UI_DIRTY_SEMANTICS;
+        uint32_t vi;
+        ui->tree_dirty &= ~step5_mask;
+        if (ui->viewport_count > 0u) {
+            for (vi = 0u; vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
+                if (ui->viewports[vi].active) {
+                    ui->viewports[vi].dirty &= ~step5_mask;
+                }
+            }
+        }
     }
 
     /* 5b. Emit deferred LNV_UI_EVENT_PROPERTY_CHANGED after layout so subscribers see new bounds (RFC-0011 §7.1). */

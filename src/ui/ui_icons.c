@@ -33,12 +33,51 @@ typedef struct LnvUiIconEntry_ {
     LnvRender2DImage image;
     uint64_t image_gen;
     bool needed_gpu;
+    bool upload_failed;
+    uint64_t upload_failed_gen;
+    uint64_t last_touched_frame;
     bool upload_failed_logged;
 } LnvUiIconEntry_;
 
 typedef struct LnvUiIconRegistry_ {
     LnvVec entries; /* LnvUiIconEntry_ */
+    uint64_t draw_frame;
 } LnvUiIconRegistry_;
+
+static void lnv_icon_reset_failures_(LnvUi *ui)
+{
+    LnvUiIconRegistry_ *reg;
+    size_t i;
+    if (ui == NULL || ui->icon_registry == NULL) return;
+    reg = (LnvUiIconRegistry_ *)ui->icon_registry;
+    for (i = 0u; i < reg->entries.count; ++i) {
+        LnvUiIconEntry_ *e = LNV_VEC_AT(&reg->entries, LnvUiIconEntry_, i);
+        e->upload_failed = false;
+        e->upload_failed_logged = false;
+    }
+    ui->icons_dirty_gpu = true;
+}
+
+static uint32_t lnv_icon_evict_stale_(LnvUi *ui, uint64_t cur_frame)
+{
+    LnvUiIconRegistry_ *reg;
+    size_t i;
+    uint32_t evicted = 0u;
+    if (ui == NULL || ui->icon_registry == NULL) return 0u;
+    reg = (LnvUiIconRegistry_ *)ui->icon_registry;
+    for (i = 0u; i < reg->entries.count; ++i) {
+        LnvUiIconEntry_ *e = LNV_VEC_AT(&reg->entries, LnvUiIconEntry_, i);
+        if (e->kind == LNV_ICON_BITMAP && e->image.id != 0u && e->image_r2d != NULL &&
+            e->last_touched_frame < cur_frame) {
+            lnv_render2d_image_destroy(e->image_r2d, e->image);
+            e->image.id = 0u;
+            e->image_r2d = NULL;
+            e->needed_gpu = false;
+            evicted++;
+        }
+    }
+    return evicted;
+}
 
 static uint64_t lnv_icon_hash_(const char *s, size_t len)
 {
@@ -263,9 +302,11 @@ LnvResult lnv_ui_icon_register(LnvUi *ui, const char *name, const LnvIconDesc *d
         return LNV_ERR_OUT_OF_MEMORY;
     }
     if (existing != NULL) {
+        bool vec_to_bmp = (existing->kind == LNV_ICON_VECTOR && ne.kind == LNV_ICON_BITMAP);
         ne.needed_gpu = existing->needed_gpu;
         lnv_icon_entry_free_(ui, existing);
         *existing = ne;
+        if (vec_to_bmp) ui->icons_need_rescan = true;
     } else {
         r = lnv_vec_push(&reg->entries, &ne);
         if (r != LNV_OK) {
@@ -276,6 +317,7 @@ LnvResult lnv_ui_icon_register(LnvUi *ui, const char *name, const LnvIconDesc *d
             ui->icons_need_rescan = true;
         }
     }
+    lnv_icon_reset_failures_(ui);
     lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
     ui->icons_dirty_gpu = true;
     return LNV_OK;
@@ -301,6 +343,7 @@ LnvResult lnv_ui_icon_unregister(LnvUi *ui, const char *name)
         *e = *LNV_VEC_AT(&reg->entries, LnvUiIconEntry_, reg->entries.count - 1u);
     }
     reg->entries.count--;
+    lnv_icon_reset_failures_(ui);
     lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
     ui->icons_dirty_gpu = true;
     return LNV_OK;
@@ -358,14 +401,55 @@ static void lnv_ui_icon_scan_tree_(LnvUi *ui, LnvNode node)
     }
 }
 
+static LnvResult lnv_icon_upload_one_(LnvUi *ui, LnvUiIconRegistry_ *reg,
+                                      LnvUiIconEntry_ *e, uint64_t gen)
+{
+    LnvRender2DImageDesc idesc = lnv_render2d_image_desc_default();
+    LnvResult cr;
+    if (e->upload_failed && e->upload_failed_gen == gen) return LNV_ERR_LIMIT_EXCEEDED;
+    if (e->image.id != 0u && e->image_r2d != NULL) {
+        lnv_render2d_image_destroy(e->image_r2d, e->image);
+        e->image.id = 0u;
+        e->image_r2d = NULL;
+    }
+    idesc.width = e->width;
+    idesc.height = e->height;
+    idesc.format = LNV_RENDER2D_IMAGE_RGBA8;
+    idesc.pixels = e->rgba8;
+    idesc.row_pitch = e->width * 4u;
+    cr = lnv_render2d_image_create(ui->render2d, &idesc, &e->image);
+    if (cr != LNV_OK && lnv_icon_evict_stale_(ui, reg->draw_frame) > 0u) {
+        /* Evicted stale bitmap icons not drawn in the previous frame: retry once. */
+        cr = lnv_render2d_image_create(ui->render2d, &idesc, &e->image);
+    }
+    if (cr == LNV_OK) {
+        e->image_r2d = ui->render2d;
+        e->image_gen = gen;
+        e->upload_failed = false;
+        e->upload_failed_logged = false;
+        e->last_touched_frame = reg->draw_frame;
+        return LNV_OK;
+    }
+    e->image.id = 0u;
+    e->upload_failed = true;
+    e->upload_failed_gen = gen;
+    if (!e->upload_failed_logged) {
+        e->upload_failed_logged = true;
+        lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_ERROR, "ui", NULL, 0,
+                      "custom bitmap icon '%s' (%ux%u) upload failed (%d)",
+                      e->name != NULL ? e->name : "", (unsigned)e->width, (unsigned)e->height, (int)cr);
+    }
+    return cr;
+}
+
 void lnv_ui_icons_prepare_render_(LnvUi *ui)
 {
     LnvUiIconRegistry_ *reg;
     LnvGpuDevice *dev;
     uint64_t gen;
     size_t i;
-    bool any_failed = false;
     if (ui == NULL || ui->icon_registry == NULL || ui->render2d == NULL) return;
+    reg = (LnvUiIconRegistry_ *)ui->icon_registry;
     if (ui->icons_need_rescan) {
         lnv_ui_icon_scan_tree_(ui, ui->root);
         ui->icons_need_rescan = false;
@@ -373,42 +457,15 @@ void lnv_ui_icons_prepare_render_(LnvUi *ui)
     dev = lnv_r2d_device_(ui->render2d);
     gen = (dev != NULL) ? lnv_gpu_device_generation(dev) : 0u;
     if (!ui->icons_dirty_gpu && ui->icons_last_dev_gen == gen) return;
-    reg = (LnvUiIconRegistry_ *)ui->icon_registry;
+    reg->draw_frame++;
     for (i = 0u; i < reg->entries.count; ++i) {
         LnvUiIconEntry_ *e = LNV_VEC_AT(&reg->entries, LnvUiIconEntry_, i);
         if (e->kind != LNV_ICON_BITMAP || e->rgba8 == NULL || !e->needed_gpu) continue;
         if (e->image.id == 0u || e->image_r2d != ui->render2d || e->image_gen != gen) {
-            LnvRender2DImageDesc idesc = lnv_render2d_image_desc_default();
-            LnvResult cr;
-            if (e->image.id != 0u && e->image_r2d != NULL) {
-                lnv_render2d_image_destroy(e->image_r2d, e->image);
-                e->image.id = 0u;
-                e->image_r2d = NULL;
-            }
-            idesc.width = e->width;
-            idesc.height = e->height;
-            idesc.format = LNV_RENDER2D_IMAGE_RGBA8;
-            idesc.pixels = e->rgba8;
-            idesc.row_pitch = e->width * 4u;
-            cr = lnv_render2d_image_create(ui->render2d, &idesc, &e->image);
-            if (cr == LNV_OK) {
-                e->image_r2d = ui->render2d;
-                e->image_gen = gen;
-                e->upload_failed_logged = false;
-            } else {
-                e->image.id = 0u;
-                any_failed = true;
-                if (!e->upload_failed_logged) {
-                    e->upload_failed_logged = true;
-                    lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_ERROR, "ui", NULL, 0,
-                                  "custom bitmap icon '%s' (%ux%u) upload failed (%d)",
-                                  e->name != NULL ? e->name : "", (unsigned)e->width, (unsigned)e->height, (int)cr);
-                }
-                /* Continue so one failed icon does not block remaining used icons. */
-            }
+            (void)lnv_icon_upload_one_(ui, reg, e, gen);
         }
     }
-    ui->icons_dirty_gpu = any_failed;
+    ui->icons_dirty_gpu = false;
     ui->icons_last_dev_gen = gen;
 }
 
@@ -450,40 +507,19 @@ void lnv_ui_icon_draw_(LnvUi *ui, LnvCanvas *canvas, const char *name, LnvRect b
         }
         lnv_canvas_pop(canvas);
     } else if (ui != NULL && ui->render2d != NULL) {
+        LnvUiIconRegistry_ *reg = (LnvUiIconRegistry_ *)ui->icon_registry;
         LnvGpuDevice *dev = lnv_r2d_device_(ui->render2d);
         uint64_t gen = (dev != NULL) ? lnv_gpu_device_generation(dev) : 0u;
+        e->needed_gpu = true;
         if (e->image.id == 0u || e->image_r2d != ui->render2d || e->image_gen != gen) {
-            LnvRender2DImageDesc idesc = lnv_render2d_image_desc_default();
-            LnvResult cr;
-            e->needed_gpu = true;
-            if (e->image.id != 0u && e->image_r2d != NULL) {
-                lnv_render2d_image_destroy(e->image_r2d, e->image);
-                e->image.id = 0u;
-                e->image_r2d = NULL;
-            }
-            idesc.width = e->width;
-            idesc.height = e->height;
-            idesc.format = LNV_RENDER2D_IMAGE_RGBA8;
-            idesc.pixels = e->rgba8;
-            idesc.row_pitch = e->width * 4u;
-            cr = lnv_render2d_image_create(ui->render2d, &idesc, &e->image);
-            if (cr == LNV_OK) {
-                e->image_r2d = ui->render2d;
-                e->image_gen = gen;
-                e->upload_failed_logged = false;
+            if (lnv_icon_upload_one_(ui, reg, e, gen) == LNV_OK) {
                 /* Fallback upload inside draw(): request one more frame since pixels land on next render2d_begin. */
                 ui->tree_dirty |= LNV_UI_DIRTY_RENDER;
             } else {
-                e->image.id = 0u;
-                if (!e->upload_failed_logged) {
-                    e->upload_failed_logged = true;
-                    lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_ERROR, "ui", NULL, 0,
-                                  "custom bitmap icon '%s' (%ux%u) upload failed (%d)",
-                                  e->name != NULL ? e->name : "", (unsigned)e->width, (unsigned)e->height, (int)cr);
-                }
                 return;
             }
         }
+        e->last_touched_frame = reg->draw_frame;
         {
             LnvColor8 tint = ((e->flags & LNV_ICON_FLAG_TINTABLE) != 0u)
                                  ? color

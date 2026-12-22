@@ -721,3 +721,28 @@ void lnv_w_draw_icon_(LnvCanvas *canvas, const char *name, LnvRect box, LnvColor
                                        lnv_corner_radii(s * 0.16f), &st, &paint);
     }
 }
+
+size_t lnv_w_strip_mnemonic_(const char *src, size_t src_len, char *dst, size_t dst_cap)
+{
+    size_t i = 0u, out = 0u;
+    if (dst == NULL || dst_cap == 0u) return 0u;
+    if (src == NULL || src_len == 0u) {
+        dst[0] = '\0';
+        return 0u;
+    }
+    while (i < src_len && out + 1u < dst_cap) {
+        if (src[i] == '&') {
+            if (i + 1u < src_len && src[i + 1u] == '&') {
+                dst[out++] = '&';
+                i += 2u;
+                continue;
+            }
+            /* Single '&' marks a mnemonic prefix: drop '&' and emit the following byte(s) naturally. */
+            i++;
+            continue;
+        }
+        dst[out++] = src[i++];
+    }
+    dst[out] = '\0';
+    return out;
+}

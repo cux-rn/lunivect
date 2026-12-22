@@ -150,12 +150,12 @@ jobs:
           LNV_TEST_REQUIRE_OVERLAY: "1"
           LNV_TEST_REQUIRE_SMTC: "1"
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
-      - name: Overlay and transparent swapchain verbose log (RFC-0030 / T5-OPUS-A)
+      - name: Overlay and transparent swapchain verbose log (RFC-0030 / T5-OPUS-A / T5-OPUS-M)
         if: matrix.preset == 'win-msvc-debug' || matrix.preset == 'win-clang-debug'
         env:
           LNV_TEST_REQUIRE_OVERLAY: "1"
           LNV_TEST_REQUIRE_SMTC: "1"
-        run: ctest --preset ${{ matrix.preset }} -R '^(conformance\.platform|gpu\.d3d11|gpu\.d3d12)$' -V
+        run: ctest --preset ${{ matrix.preset }} -R '^(conformance\.platform|conformance\.app|gpu\.d3d11|gpu\.d3d12)$' -V
       - name: Windows UIA client probe log (RFC-0017 / T4-A11Y-01)
         if: matrix.preset == 'win-clang-debug'
         run: ctest --preset win-clang-debug -R '^a11y\.win32$' -V
@@ -451,6 +451,11 @@ jobs:
           MTL_DEBUG_LAYER: "1"
           LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
         run: ctest --preset macos-clang-debug --output-on-failure -L conformance
+      - name: Metal swapchain feedback verbose log (RFC-0033 / T5-OPUS-M)
+        env:
+          MTL_DEBUG_LAYER: "1"
+          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
+        run: ctest --preset macos-clang-debug -R '^gpu\.metal$' -V
       - name: Verify Media, Game2D & Render3D zero-link on macOS (ADR-0015 §4, ADR-0008 §5, RFC-0020, RFC-0024; OFF + ON counter-proof)
         run: |
           python3 tools/checks/check_media_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
@@ -541,7 +546,7 @@ jobs:
           SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
           i=0
-          for t in utf8 path path_ops lnvpak image_png image_jpeg clipboard_bmp locale_tag single_instance_ipc r2d_path font text_layout android_fonts_xml text_field text_area code_editor dock_layout keymap_json layout_syntax layout_bind layout_sema_inc layout_binary lnvl_lsp media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4 media_video_container media_subtitle rhythm_chart osu_parser gltf obj; do
+          for t in utf8 path path_ops lnvpak settings_json image_png image_jpeg clipboard_bmp locale_tag single_instance_ipc r2d_path font text_layout android_fonts_xml text_field text_area code_editor dock_layout keymap_json layout_syntax layout_bind layout_sema_inc layout_binary lnvl_lsp media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4 media_video_container media_subtitle rhythm_chart osu_parser gltf obj; do
             i=$((i + 1))
             [ $(( (i - 1) % SHARD_TOTAL )) -eq "$SHARD_INDEX" ] || continue
             echo "::group::fuzz $t (shard $((SHARD_INDEX + 1))/$SHARD_TOTAL)"
