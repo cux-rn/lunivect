@@ -4768,7 +4768,7 @@ typedef struct LnvSettingsLoadReport {
     bool newer_version;               /* true when format version > 1 (file untouched, layer read-only) */
     bool read_only;                   /* true when layer cannot be saved until explicitly cleared */
     bool corrupt;                     /* true when syntax/limits/duplicate-key check failed */
-    bool fell_back_to_defaults;       /* true when layer was cleared in memory */
+    bool fell_back_to_defaults;       /* true when the layer was cleared because the load failed */
     char backup_path[512];            /* preserved .corrupt.* path when corrupt == true and writable */
     char diagnostic[256];             /* short UTF-8 error summary */
     uint32_t skipped_keys;            /* reserved for Decision E single-key tolerance */
@@ -4920,9 +4920,9 @@ Removes `key` from `layer`, recording an unset tombstone for merge and revealing
 LNV_API LnvResult lnv_settings_clear_layer(LnvSettings *s, LnvSettingsLayer layer);
 ```
 
-Clears all keys, dirty tracking, and any in-memory read-only lock on `layer`.
-Marks `layer` for full replacement on the next `lnv_settings_save_file`.
-Note (Decision D): does NOT allow overwriting an on-disk future-version file at its original path.
+Clears all keys, recorded changes, and any in-memory read-only lock on `layer`; the bound path stays.
+The next save to the bound path replaces the whole file (see `lnv_settings_save_file`).
+A file with a newer format version still cannot be overwritten.
 @thread owner-thread
 @ownership None.
 @return LNV_OK, LNV_ERR_WRONG_THREAD, or LNV_ERR_INVALID_ARGUMENT on invalid `s`/`layer`.
@@ -5019,13 +5019,14 @@ LNV_API LnvResult lnv_settings_load_json(LnvSettings *s, LnvSettingsLayer layer,
 ```
 
 Loads a versioned JSON document into `layer` (USER or WORKSPACE only).
-Skips an optional leading UTF-8 BOM. On any error (unsupported format version > 1,
-corrupt JSON/limits/duplicate keys, or OOM), leaves the in-memory layer and bound path
-unchanged and does NOT set the full-replacement flag (Decision B2).
-On LNV_OK, marks `layer` for full replacement on the next `lnv_settings_save_file`.
+Skips an optional leading UTF-8 BOM. A document that cannot be read (format version > 1, corrupt
+JSON, limits, duplicate keys, or out of memory) changes nothing in the layer.
+On success the next save to the bound path replaces the whole file. If the `migrate` callback
+fails, its result is returned: the document is loaded, but the layer is read-only.
+The bound path stays in every case.
 @thread owner-thread
 @ownership Borrows `json` and optional `out_report` (honors `out_report->size`).
-@return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA, LNV_ERR_WRONG_THREAD, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+@return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA, LNV_ERR_WRONG_THREAD, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or the result of a failed `migrate` callback.
 
 #### `lnv_settings_save_json`
 
@@ -5048,14 +5049,20 @@ LNV_API LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer,
                                          const char *path_utf8, LnvSettingsLoadReport *out_report);
 ```
 
-Loads a versioned JSON settings file into `layer` (USER or WORKSPACE only).
-Missing files return LNV_OK with `file_missing = true`.
-Format version > 1 never modifies or renames the file and marks `layer` read-only.
-Corrupt non-symlink files are preserved via best-effort rename to `<real_path>.corrupt.<epoch_sec>`.
-Corrupt symlink targets (Decision A) are never renamed or overwritten; `read_only = true`.
+Loads a versioned JSON settings file into `layer` (USER or WORKSPACE only) and binds the layer to
+`path_utf8`. Afterwards the layer holds what the file holds:
+- Missing file: LNV_OK, `file_missing = true`, the layer is empty.
+- Format version > 1: LNV_ERR_UNSUPPORTED, the layer is empty and read-only, the file is not touched.
+- Corrupt file: LNV_ERR_INVALID_DATA, the layer is empty. The file is renamed to
+  `<real_path>.corrupt.<epoch_sec>` if possible; behind a symbolic link it is not touched and the
+  layer is read-only.
+- File not read (I/O error or out of memory): the layer stays as it was if it is already bound to
+  the same path (a failed reload), otherwise it is emptied and bound to the new path, so one
+  project's settings never reach another project's file.
+- `migrate` callback failed: its result is returned, the values are loaded, the layer is read-only.
 @thread owner-thread
 @ownership Borrows `path_utf8` and optional `out_report` (honors `out_report->size`).
-@return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+@return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or the result of a failed `migrate` callback.
 
 #### `lnv_settings_save_file`
 
@@ -5064,15 +5071,18 @@ LNV_API LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer,
                                          const char *path_utf8);
 ```
 
-Persists `layer` atomically to `path_utf8`.
-Decision B2 invariant: without a successful `clear_layer` or `load_json`, keys on disk only
-ever disappear because of `unset`. Saves always read and merge onto the target file:
-- Same caller-passed path as the bound path: applies only this instance's dirty keys/tombstones.
-- Different caller-passed path: applies all live keys of `layer` onto the target file.
-- After successful `clear_layer` or `load_json`: writes the full layer once and clears the flag.
-Corrupt non-symlink disk files are backed up only after the replacement temp file is written
-and flushed (Decision C). A rejected save (e.g. target is format version > 1 or corrupt symlink)
-never mutates any state on `layer` (Decisions A & D).
+Persists `layer` atomically to `path_utf8`. The file is read again and changed, never blindly
+overwritten: without a successful `clear_layer` or `load_json`, a key in the file only ever
+disappears because of `unset`.
+- To the bound path: writes the keys changed since the last load or save, so several running
+  instances can share one file. After `clear_layer` or `load_json` the layer replaces the file.
+- To any other path (an export): writes every key of the layer and removes the unset ones. The
+  bound path and the recorded changes stay, so a later save to the bound path is still complete.
+The bound path is the string last passed to `lnv_settings_load_file`, or to the first successful
+save if nothing was loaded; paths are compared as strings. An application that moves its settings
+to a new file calls `lnv_settings_load_file` once for the new path after saving there.
+A corrupt file is renamed to `<real_path>.corrupt.<epoch_sec>` once the new content is written and
+flushed. A failed save changes nothing in the layer.
 @thread owner-thread
 @ownership Borrows `path_utf8`.
 @return LNV_OK, LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.

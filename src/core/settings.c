@@ -71,6 +71,12 @@ typedef struct StDirty_ {
     bool tombstone;
 } StDirty_;
 
+enum {
+    ST_SAVE_CHANGES_ = 0, /* changed keys only */
+    ST_SAVE_ALL_KEYS_,    /* every key of the layer, keys only on disk stay */
+    ST_SAVE_REPLACE_      /* the layer replaces the file (after clear_layer / load_json) */
+};
+
 typedef struct StLayer_ {
     StEntry_ *entries;
     uint32_t count;
@@ -82,7 +88,7 @@ typedef struct StLayer_ {
     size_t bound_path_len;
     uint32_t loaded_schema_version;
     bool read_only;
-    bool replace_on_save;
+    uint8_t save_mode; /* ST_SAVE_*_: what the next save to the bound path writes */
     bool migrate_failed;
 } StLayer_;
 
@@ -421,7 +427,7 @@ static void st_layer_destroy_(const LnvAllocator *alloc, StLayer_ *L)
     L->bound_path_len = 0u;
     L->loaded_schema_version = 0u;
     L->read_only = false;
-    L->replace_on_save = false;
+    L->save_mode = ST_SAVE_CHANGES_;
     L->migrate_failed = false;
 }
 
@@ -1348,25 +1354,17 @@ static void st_free_notify_list_(const LnvAllocator *alloc, char **keys, size_t 
 }
 
 static LnvResult st_collect_and_swap_layer_(LnvSettings *s, LnvSettingsLayer layer,
-                                            StLayer_ *replacement, bool new_read_only,
-                                            bool run_migrate, bool replace_on_save,
-                                            const char *bound_path, bool *out_swapped)
+                                            StLayer_ *replacement, uint8_t save_mode,
+                                            char **bound, size_t bound_len, bool *out_swapped)
 {
     const LnvAllocator *alloc = s->alloc;
     uint32_t i, notify_count = 0u;
     uint32_t notify_cap = s->layers[layer].count + replacement->count;
     char **notify_keys = NULL;
     size_t *notify_lens = NULL;
-    char *new_bound = NULL;
-    size_t new_bound_len = 0u;
     LnvResult mig_res = LNV_OK;
 
-    if (out_swapped != NULL) *out_swapped = false;
-    if (bound_path != NULL && bound_path[0] != '\0') {
-        new_bound_len = strlen(bound_path);
-        new_bound = st_dup_bytes_(alloc, bound_path, new_bound_len);
-        if (new_bound == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    }
+    *out_swapped = false;
 
     /* Pre-allocate the notification list before swapping so OOM leaves the old layer untouched. */
     if (notify_cap > 0u) {
@@ -1374,7 +1372,6 @@ static LnvResult st_collect_and_swap_layer_(LnvSettings *s, LnvSettingsLayer lay
         notify_lens = (size_t *)lnv_alloc(alloc, (size_t)notify_cap * sizeof(size_t), LNV_ALIGNOF(size_t));
         if (notify_keys == NULL || notify_lens == NULL) {
             st_free_notify_list_(alloc, notify_keys, notify_lens, 0u, notify_cap);
-            st_free_bytes_(alloc, new_bound, new_bound_len);
             return LNV_ERR_OUT_OF_MEMORY;
         }
         for (i = 0u; i < s->layers[layer].count; ++i) {
@@ -1400,18 +1397,17 @@ static LnvResult st_collect_and_swap_layer_(LnvSettings *s, LnvSettingsLayer lay
         }
     }
 
+    replacement->save_mode = save_mode;
+    replacement->bound_path = *bound;
+    replacement->bound_path_len = bound_len;
+    *bound = NULL;
     st_layer_destroy_(alloc, &s->layers[layer]);
     s->layers[layer] = *replacement;
-    s->layers[layer].read_only = new_read_only;
-    s->layers[layer].replace_on_save = replace_on_save;
-    s->layers[layer].migrate_failed = false;
-    s->layers[layer].bound_path = new_bound;
-    s->layers[layer].bound_path_len = new_bound_len;
     memset(replacement, 0, sizeof(*replacement));
-    if (out_swapped != NULL) *out_swapped = true;
+    *out_swapped = true;
 
     /* Run migration before notifications so listeners observe final values once. */
-    if (run_migrate && s->migrate != NULL &&
+    if (s->migrate != NULL &&
         s->layers[layer].loaded_schema_version > 0u &&
         s->layers[layer].loaded_schema_version < s->schema_version) {
         s->in_load_migrate = true;
@@ -1450,8 +1446,33 @@ done:
 
 oom_notify:
     st_free_notify_list_(alloc, notify_keys, notify_lens, notify_count, notify_cap);
-    st_free_bytes_(alloc, new_bound, new_bound_len);
     return LNV_ERR_OUT_OF_MEMORY;
+}
+
+/* Empties `layer` without allocating, so it cannot fail: a layer that could not be loaded never
+ * keeps the previous project's keys. Takes ownership of `bound`. Listeners may destroy `s`. */
+static void st_reset_layer_(LnvSettings *s, LnvSettingsLayer layer, bool read_only,
+                            uint8_t save_mode, char *bound, size_t bound_len)
+{
+    const LnvAllocator *alloc = s->alloc;
+    StLayer_ old = s->layers[layer];
+    uint32_t i;
+    memset(&s->layers[layer], 0, sizeof(s->layers[layer]));
+    s->layers[layer].read_only = read_only;
+    s->layers[layer].save_mode = save_mode;
+    s->layers[layer].bound_path = bound;
+    s->layers[layer].bound_path_len = bound_len;
+    s->dispatch_depth++;
+    for (i = 0u; i < old.count && !s->destroy_pending; ++i) {
+        const StEntry_ *e = &old.entries[i];
+        LnvSettingsLayer eff_layer = layer;
+        if (!st_effective_changed_at_(s, layer, e->key, e->key_len)) continue;
+        (void)st_effective_find_(s, e->key, e->key_len, &eff_layer);
+        st_notify_key_(s, e->key, e->key_len, eff_layer);
+    }
+    s->dispatch_depth--;
+    st_layer_destroy_(alloc, &old);
+    if (s->dispatch_depth == 0u && s->destroy_pending) st_settings_free_now_(s);
 }
 
 /* ==== Filesystem, symlink resolution & atomic write ================================= */
@@ -1621,7 +1642,8 @@ static LnvResult st_resolve_real_path_(const LnvAllocator *alloc, const char *pa
             if (hop == 0u && is_rep) {
                 got_rp = st_win_read_reparse_(cur, rbuf, &got, out_is_symlink);
             }
-            h = CreateFileW(cur, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            h = !is_rep ? INVALID_HANDLE_VALUE :
+                CreateFileW(cur, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                             NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
             if (h != INVALID_HANDLE_VALUE) {
                 r = st_win_handle_final_path_(alloc, h, out_real);
@@ -1669,50 +1691,8 @@ static LnvResult st_resolve_real_path_(const LnvAllocator *alloc, const char *pa
             r = st_wide_to_utf8_(alloc, cur, cur_len, out_real, NULL);
             goto done;
         }
-        /* Path does not exist yet: resolve parent directory if present. */
-        {
-            size_t sep = cur_len;
-            while (sep > 0u && !st_win_is_sep_(cur[sep - 1u])) --sep;
-            if (sep > 0u) {
-                size_t pdir_len = (sep > 1u && cur[sep - 2u] != L':') ? sep - 1u : sep;
-                wchar_t *pdir = (wchar_t *)lnv_alloc(alloc, (pdir_len + 1u) * sizeof(wchar_t),
-                                                     LNV_ALIGNOF(wchar_t));
-                if (pdir != NULL) {
-                    HANDLE hp;
-                    memcpy(pdir, cur, pdir_len * sizeof(wchar_t));
-                    pdir[pdir_len] = L'\0';
-                    hp = CreateFileW(pdir, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                     NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-                    lnv_free(alloc, pdir, (pdir_len + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-                    if (hp != INVALID_HANDLE_VALUE) {
-                        char *pdir_real = NULL;
-                        r = st_win_handle_final_path_(alloc, hp, &pdir_real);
-                        CloseHandle(hp);
-                        if (r == LNV_OK) {
-                            char *leaf = NULL;
-                            r = st_wide_to_utf8_(alloc, cur + sep, cur_len - sep, &leaf, NULL);
-                            if (r == LNV_OK) {
-                                size_t plen = strlen(pdir_real), llen = strlen(leaf);
-                                bool nsep = (plen > 0u && pdir_real[plen - 1u] != '\\' && pdir_real[plen - 1u] != '/');
-                                char *joined = (char *)lnv_alloc(alloc, plen + (nsep ? 1u : 0u) + llen + 1u, 1u);
-                                r = (joined != NULL) ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;
-                                if (r == LNV_OK) {
-                                    memcpy(joined, pdir_real, plen);
-                                    if (nsep) joined[plen] = '\\';
-                                    memcpy(joined + plen + (nsep ? 1u : 0u), leaf, llen + 1u);
-                                    *out_real = joined;
-                                }
-                                st_free_bytes_(alloc, leaf, llen);
-                            }
-                            st_free_bytes_(alloc, pdir_real, strlen(pdir_real));
-                            goto done;
-                        }
-                    }
-                }
-            }
-            r = st_wide_to_utf8_(alloc, cur, cur_len, out_real, NULL);
-            goto done;
-        }
+        r = st_wide_to_utf8_(alloc, cur, cur_len, out_real, NULL);
+        goto done;
     }
     r = LNV_ERR_IO;
 done:
@@ -1815,43 +1795,40 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
     }
 }
 
+/* Converts without allocating, so nothing can fail for lack of memory once the temp file exists. */
+static bool st_wide_path_(const char *utf8, wchar_t out[ST_MAX_PATH_BYTES_])
+{
+    size_t n = 0u;
+    if (lnv_utf8_to_utf16(utf8, strlen(utf8), (uint16_t *)out, ST_MAX_PATH_BYTES_, &n) != LNV_OK ||
+        n >= ST_MAX_PATH_BYTES_) {
+        return false;
+    }
+    out[n] = L'\0';
+    return true;
+}
+
 static bool st_rename_corrupt_file_(const LnvAllocator *alloc, const char *real_path,
                                     char *out_backup, size_t out_cap)
 {
     int64_t sec = (int64_t)time(NULL);
     char backup[ST_MAX_PATH_BYTES_];
-    wchar_t *wsrc = NULL, *wdst = NULL;
-    size_t slen = 0u, dlen = 0u;
+    wchar_t wsrc[ST_MAX_PATH_BYTES_], wdst[ST_MAX_PATH_BYTES_];
     int n;
+    LNV_UNUSED(alloc);
     if (sec < 0) sec = 0;
     n = snprintf(backup, sizeof(backup), "%s.corrupt.%lld", real_path, (long long)sec);
     if (n <= 0 || (size_t)n >= sizeof(backup)) return false;
-    if (st_utf8_to_wide_(alloc, real_path, &wsrc, &slen) != LNV_OK) return false;
-    if (st_utf8_to_wide_(alloc, backup, &wdst, &dlen) != LNV_OK) {
-        lnv_free(alloc, wsrc, (slen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-        return false;
-    }
-    {
-        BOOL ok = MoveFileExW(wsrc, wdst, MOVEFILE_REPLACE_EXISTING);
-        lnv_free(alloc, wsrc, (slen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-        lnv_free(alloc, wdst, (dlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-        if (ok) {
-            st_copy_cstr_trunc_(out_backup, out_cap, backup);
-            return true;
-        }
-    }
-    return false;
+    if (!st_wide_path_(real_path, wsrc) || !st_wide_path_(backup, wdst)) return false;
+    if (!MoveFileExW(wsrc, wdst, MOVEFILE_REPLACE_EXISTING)) return false;
+    st_copy_cstr_trunc_(out_backup, out_cap, backup);
+    return true;
 }
 
 static void st_discard_temp_(const LnvAllocator *alloc, const char *tmp_path)
 {
-    wchar_t *wtmp = NULL;
-    size_t wtlen = 0u;
-    if (tmp_path == NULL || tmp_path[0] == '\0') return;
-    if (st_utf8_to_wide_(alloc, tmp_path, &wtmp, &wtlen) == LNV_OK) {
-        DeleteFileW(wtmp);
-        lnv_free(alloc, wtmp, (wtlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-    }
+    wchar_t wtmp[ST_MAX_PATH_BYTES_];
+    LNV_UNUSED(alloc);
+    if (tmp_path[0] != '\0' && st_wide_path_(tmp_path, wtmp)) DeleteFileW(wtmp);
 }
 
 static LnvResult st_write_temp_and_flush_(const LnvAllocator *alloc, const char *real_path,
@@ -1911,21 +1888,14 @@ fail:
     return r;
 }
 
-static LnvResult st_replace_with_temp_(const LnvAllocator *alloc, const char *tmp_path,
-                                       const char *real_path)
+static LnvResult st_move_over_(const LnvAllocator *alloc, const char *tmp_path,
+                               const char *real_path)
 {
-    wchar_t *wtmp = NULL, *wdst = NULL;
-    size_t wtlen = 0u, wdlen = 0u;
+    wchar_t wtmp[ST_MAX_PATH_BYTES_], wdst[ST_MAX_PATH_BYTES_];
     uint32_t attempt;
     BOOL moved = FALSE;
-    LnvResult r = st_utf8_to_wide_(alloc, tmp_path, &wtmp, &wtlen);
-    if (r != LNV_OK) return r;
-    r = st_utf8_to_wide_(alloc, real_path, &wdst, &wdlen);
-    if (r != LNV_OK) {
-        DeleteFileW(wtmp);
-        lnv_free(alloc, wtmp, (wtlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-        return r;
-    }
+    LNV_UNUSED(alloc);
+    if (!st_wide_path_(tmp_path, wtmp) || !st_wide_path_(real_path, wdst)) return LNV_ERR_IO;
     /* Retry briefly when another reader transiently holds the target file open. */
     for (attempt = 0u; attempt < 16u; ++attempt) {
         if (MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
@@ -1938,9 +1908,6 @@ static LnvResult st_replace_with_temp_(const LnvAllocator *alloc, const char *tm
             Sleep(5u);
         }
     }
-    if (!moved) DeleteFileW(wtmp);
-    lnv_free(alloc, wtmp, (wtlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-    lnv_free(alloc, wdst, (wdlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
     return moved ? LNV_OK : LNV_ERR_IO;
 }
 
@@ -1964,11 +1931,8 @@ static LnvResult st_posix_join_(const LnvAllocator *alloc, const char *dir, size
 static LnvResult st_resolve_real_path_(const LnvAllocator *alloc, const char *path_utf8,
                                        char **out_real, bool *out_is_symlink)
 {
-    char *cur = NULL;
-    char *visited[ST_MAX_SYMLINK_HOPS_ + 1u];
-    uint32_t vis_count = 0u;
+    char *cur;
     uint32_t hop;
-    LnvResult res = LNV_OK;
 
     *out_real = NULL;
     *out_is_symlink = false;
@@ -1978,98 +1942,33 @@ static LnvResult st_resolve_real_path_(const LnvAllocator *alloc, const char *pa
 
     for (hop = 0u; hop <= ST_MAX_SYMLINK_HOPS_; ++hop) {
         struct stat lst;
-        uint32_t vi;
+        char linkbuf[ST_MAX_PATH_BYTES_];
+        ssize_t llen;
+        const char *slash;
+        char *next = NULL;
+        LnvResult r;
         if (lstat(cur, &lst) != 0) {
-            if (errno == ENOENT) {
-                /* Resolve existing parent directory for new/dangling target. */
-                const char *slash = strrchr(cur, '/');
-                if (slash != NULL) {
-                    size_t dlen = (slash == cur) ? 1u : (size_t)(slash - cur);
-                    char *dir = st_dup_bytes_(alloc, cur, dlen);
-                    if (dir != NULL) {
-                        char *dir_real = realpath(dir, NULL);
-                        st_free_bytes_(alloc, dir, dlen);
-                        if (dir_real != NULL) {
-                            res = st_posix_join_(alloc, dir_real, strlen(dir_real),
-                                                 slash + 1, strlen(slash + 1), out_real);
-                            free(dir_real);
-                            goto cleanup;
-                        }
-                    }
-                }
-                *out_real = st_dup_bytes_(alloc, cur, strlen(cur));
-                res = (*out_real != NULL) ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;
-                goto cleanup;
-            }
-            res = LNV_ERR_IO;
-            goto cleanup;
+            if (errno != ENOENT) break;
+            *out_real = cur;
+            return LNV_OK;
         }
-        if (hop == 0u && S_ISLNK(lst.st_mode)) {
-            *out_is_symlink = true;
+        if (!S_ISLNK(lst.st_mode)) {
+            *out_real = cur;
+            return LNV_OK;
         }
-        if (S_ISLNK(lst.st_mode)) {
-            char linkbuf[ST_MAX_PATH_BYTES_];
-            ssize_t llen;
-            char *next = NULL;
-            if (hop == ST_MAX_SYMLINK_HOPS_) {
-                res = LNV_ERR_IO;
-                goto cleanup;
-            }
-            for (vi = 0u; vi < vis_count; ++vi) {
-                if (strcmp(visited[vi], cur) == 0) {
-                    res = LNV_ERR_IO; /* symlink loop */
-                    goto cleanup;
-                }
-            }
-            visited[vis_count++] = cur;
-            llen = readlink(cur, linkbuf, sizeof(linkbuf) - 1u);
-            if (llen < 0) {
-                res = LNV_ERR_IO;
-                goto cleanup;
-            }
-            linkbuf[llen] = '\0';
-            if (linkbuf[0] == '/') {
-                next = st_dup_bytes_(alloc, linkbuf, (size_t)llen);
-                if (next == NULL) {
-                    res = LNV_ERR_OUT_OF_MEMORY;
-                    goto cleanup;
-                }
-            } else {
-                const char *slash = strrchr(cur, '/');
-                size_t dlen = (slash == NULL) ? 0u : ((slash == cur) ? 1u : (size_t)(slash - cur));
-                res = st_posix_join_(alloc, cur, dlen, linkbuf, (size_t)llen, &next);
-                if (res != LNV_OK) goto cleanup;
-            }
-            cur = next;
-            continue;
-        }
-        {
-            char *rp = realpath(cur, NULL);
-            if (rp != NULL) {
-                *out_real = st_dup_bytes_(alloc, rp, strlen(rp));
-                free(rp);
-            } else {
-                *out_real = st_dup_bytes_(alloc, cur, strlen(cur));
-            }
-            res = (*out_real != NULL) ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;
-            goto cleanup;
-        }
+        *out_is_symlink = true;
+        llen = readlink(cur, linkbuf, sizeof(linkbuf) - 1u);
+        if (llen < 0) break;
+        linkbuf[llen] = '\0';
+        slash = (linkbuf[0] == '/') ? NULL : strrchr(cur, '/');
+        r = st_posix_join_(alloc, cur, (slash == NULL) ? 0u : ((slash == cur) ? 1u : (size_t)(slash - cur)),
+                           linkbuf, (size_t)llen, &next);
+        st_free_bytes_(alloc, cur, strlen(cur));
+        if (r != LNV_OK) return r;
+        cur = next;
     }
-    res = LNV_ERR_IO;
-
-cleanup:
-    {
-        uint32_t vi;
-        bool cur_in_visited = false;
-        for (vi = 0u; vi < vis_count; ++vi) {
-            if (visited[vi] == cur) cur_in_visited = true;
-            st_free_bytes_(alloc, visited[vi], strlen(visited[vi]));
-        }
-        if (!cur_in_visited && cur != NULL) {
-            st_free_bytes_(alloc, cur, strlen(cur));
-        }
-    }
-    return res;
+    st_free_bytes_(alloc, cur, strlen(cur));
+    return LNV_ERR_IO;
 }
 
 static bool st_probe_future_version_file_(const LnvAllocator *alloc, const char *path_utf8,
@@ -2249,14 +2148,11 @@ fail:
     return LNV_ERR_IO;
 }
 
-static LnvResult st_replace_with_temp_(const LnvAllocator *alloc, const char *tmp_path,
-                                       const char *real_path)
+static LnvResult st_move_over_(const LnvAllocator *alloc, const char *tmp_path,
+                               const char *real_path)
 {
     LNV_UNUSED(alloc);
-    if (rename(tmp_path, real_path) != 0) {
-        unlink(tmp_path);
-        return LNV_ERR_IO;
-    }
+    if (rename(tmp_path, real_path) != 0) return LNV_ERR_IO;
     st_fsync_parent_dir_(real_path);
     return LNV_OK;
 }
@@ -2440,16 +2336,17 @@ LnvResult lnv_settings_unset(LnvSettings *s, LnvSettingsLayer layer, const char 
 
 LnvResult lnv_settings_clear_layer(LnvSettings *s, LnvSettingsLayer layer)
 {
-    StLayer_ empty;
+    char *bound;
     LnvResult r;
     if (s == NULL || layer >= ST_LAYER_COUNT_) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_context_check_thread(s->ctx);
     if (r != LNV_OK) return r;
     if (s->destroy_pending) return LNV_ERR_STALE_HANDLE;
-    memset(&empty, 0, sizeof(empty));
-    /* Explicit clear_layer marks the layer for full replacement on the next save_file.
-     * It only unlocks in-memory read_only; saving over an on-disk future-version file stays rejected. */
-    return st_collect_and_swap_layer_(s, layer, &empty, false, false, true, NULL, NULL);
+    /* The binding stays, so a later export to another file does not end the pending replacement. */
+    bound = s->layers[layer].bound_path;
+    s->layers[layer].bound_path = NULL;
+    st_reset_layer_(s, layer, false, ST_SAVE_REPLACE_, bound, s->layers[layer].bound_path_len);
+    return LNV_OK;
 }
 
 LnvSettingType lnv_settings_get_type(const LnvSettings *s, const char *key,
@@ -2591,14 +2488,14 @@ LnvResult lnv_settings_load_json(LnvSettings *s, LnvSettingsLayer layer,
     memset(&parsed, 0, sizeof(parsed));
     r = st_parse_json_to_layer_(alloc, json, len, &parsed, &rep);
     if (r != LNV_OK) {
-        /* Failed load_json leaves memory, bound path, and replace_on_save unchanged. */
+        /* Failed load_json changes nothing in the layer. */
         rep.fell_back_to_defaults = false;
         if (r == LNV_ERR_UNSUPPORTED) rep.read_only = false;
         st_write_report_(out_report, &rep);
         return r;
     }
-    /* Only a successful load_json sets replace_on_save for the next save_file. */
-    sr = st_collect_and_swap_layer_(s, layer, &parsed, false, true, true, NULL, &swapped);
+    sr = st_collect_and_swap_layer_(s, layer, &parsed, ST_SAVE_REPLACE_, &s->layers[layer].bound_path,
+                                    s->layers[layer].bound_path_len, &swapped);
     if (!swapped) {
         st_layer_destroy_(alloc, &parsed);
     } else if (sr != LNV_OK) {
@@ -2628,12 +2525,13 @@ LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer,
     char *real_path = NULL;
     bool is_symlink = false;
     bool same_path = false;
+    char *bound = NULL;
+    size_t path_len = 0u;
     char *data = NULL;
     size_t data_len = 0u;
     size_t data_alloc_len = 0u;
     bool missing = false;
     StLayer_ parsed;
-    StLayer_ empty;
     bool swapped = false;
     LnvResult r = LNV_OK;
 
@@ -2654,9 +2552,11 @@ LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer,
     same_path = (s->layers[layer].bound_path != NULL &&
                  strcmp(s->layers[layer].bound_path, path_utf8) == 0);
     memset(&parsed, 0, sizeof(parsed));
-    memset(&empty, 0, sizeof(empty));
+    path_len = strlen(path_utf8);
+    bound = st_dup_bytes_(alloc, path_utf8, path_len);
 
-    r = st_resolve_real_path_(alloc, path_utf8, &real_path, &is_symlink);
+    r = (bound != NULL) ? st_resolve_real_path_(alloc, path_utf8, &real_path, &is_symlink)
+                        : LNV_ERR_OUT_OF_MEMORY;
     if (r == LNV_OK) {
         r = st_read_file_bounded_(alloc, real_path, &data, &data_len, &data_alloc_len, &missing);
     }
@@ -2666,8 +2566,6 @@ LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer,
         if (st_probe_future_version_file_(alloc, real_path, &future_ver)) {
             rep.loaded_format_version = future_ver;
             rep.newer_version = true;
-            rep.read_only = true;
-            rep.corrupt = false;
             st_copy_cstr_trunc_(rep.diagnostic, sizeof(rep.diagnostic), "newer settings format version");
             r = LNV_ERR_UNSUPPORTED;
         } else {
@@ -2675,83 +2573,37 @@ LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer,
             st_copy_cstr_trunc_(rep.diagnostic, sizeof(rep.diagnostic), "file exceeds 1 MiB limit");
             r = LNV_ERR_INVALID_DATA;
         }
-    } else if (r != LNV_OK) {
-        /* Read/resolve failure: keep layer on same path (hot reload), clear on path switch. */
-        if (!same_path) {
-            LnvResult sr = st_collect_and_swap_layer_(s, layer, &empty, false, false, false,
-                                                      path_utf8, &swapped);
-            if (!swapped) {
-                /* Even if OOM prevented binding path_utf8, clear old project's keys so they never leak. */
-                st_layer_clear_entries_(alloc, &s->layers[layer]);
-                st_layer_clear_dirty_(alloc, &s->layers[layer]);
-                s->layers[layer].replace_on_save = false;
-                s->layers[layer].read_only = false;
-                st_free_bytes_(alloc, s->layers[layer].bound_path, s->layers[layer].bound_path_len);
-                s->layers[layer].bound_path = NULL;
-                s->layers[layer].bound_path_len = 0u;
-                LNV_UNUSED(sr);
-            }
-        }
-        goto out;
-    } else if (missing) {
-        LnvResult sr = st_collect_and_swap_layer_(s, layer, &empty, false, false, false,
-                                                  path_utf8, &swapped);
-        if (sr != LNV_OK) {
-            r = sr;
-        } else {
-            rep.file_missing = true;
-            r = LNV_OK;
-        }
-        goto out;
-    } else {
+    } else if (r == LNV_OK && !missing) {
         r = st_parse_json_to_layer_(alloc, data, data_len, &parsed, &rep);
-        st_free_bytes_(alloc, data, data_alloc_len);
-        data = NULL;
-        data_alloc_len = 0u;
     }
 
-    if (r == LNV_ERR_UNSUPPORTED) {
-        /* Future format version: never rename, back up, or touch the disk file. */
-        LnvResult sr = st_collect_and_swap_layer_(s, layer, &empty, true, false, false,
-                                                  path_utf8, &swapped);
-        if (swapped) {
-            rep.fell_back_to_defaults = true;
-        } else {
-            rep.fell_back_to_defaults = false;
-            r = sr;
-        }
-    } else if (r == LNV_ERR_INVALID_DATA) {
-        bool ro = is_symlink;
-        if (is_symlink) {
-            /* Corrupt symlink targets are never renamed or overwritten. */
-            rep.read_only = true;
-            rep.backup_path[0] = '\0';
-        } else {
+    if (r == LNV_OK && !missing) {
+        r = st_collect_and_swap_layer_(s, layer, &parsed, ST_SAVE_CHANGES_, &bound, path_len, &swapped);
+    }
+    if (swapped) {
+        rep.read_only = (r != LNV_OK); /* the migrate callback failed */
+    } else if (missing || r == LNV_ERR_UNSUPPORTED || r == LNV_ERR_INVALID_DATA) {
+        /* The file has nothing to offer. Broken link targets and newer files are never touched. */
+        rep.file_missing = missing;
+        rep.fell_back_to_defaults = !missing;
+        rep.read_only = !missing && (r == LNV_ERR_UNSUPPORTED || is_symlink);
+        if (r == LNV_ERR_INVALID_DATA && !is_symlink) {
             (void)st_rename_corrupt_file_(alloc, real_path, rep.backup_path, sizeof(rep.backup_path));
         }
-        /* Do NOT set replace_on_save: if the user repairs the file, next save_file merges. */
-        {
-            LnvResult sr = st_collect_and_swap_layer_(s, layer, &empty, ro, false, false,
-                                                      path_utf8, &swapped);
-            if (swapped) {
-                rep.fell_back_to_defaults = true;
-            } else {
-                rep.fell_back_to_defaults = false;
-                r = sr;
-            }
-        }
-    } else if (r == LNV_OK) {
-        LnvResult sr = st_collect_and_swap_layer_(s, layer, &parsed, false, true, false,
-                                                  path_utf8, &swapped);
-        if (!swapped) {
-            st_layer_destroy_(alloc, &parsed);
-        } else if (sr != LNV_OK) {
-            rep.read_only = true;
-        }
-        r = sr;
+        st_reset_layer_(s, layer, rep.read_only, ST_SAVE_CHANGES_, bound, path_len);
+        bound = NULL;
+    } else if (!same_path) {
+        /* Not read: the previous project's keys must not reach the new file. */
+        rep.fell_back_to_defaults = true;
+        st_reset_layer_(s, layer, false, ST_SAVE_CHANGES_, bound, path_len);
+        bound = NULL;
+    } else if (s->layers[layer].save_mode == ST_SAVE_REPLACE_) {
+        /* The unread file may hold keys this layer has never seen: merge instead of replacing. */
+        s->layers[layer].save_mode = ST_SAVE_ALL_KEYS_;
     }
 
-out:
+    st_layer_destroy_(alloc, &parsed);
+    st_free_bytes_(alloc, bound, path_len);
     if (data != NULL) st_free_bytes_(alloc, data, data_alloc_len);
     if (real_path != NULL) st_free_bytes_(alloc, real_path, strlen(real_path));
     st_write_report_(out_report, &rep);
@@ -2774,10 +2626,13 @@ LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const c
     LnvSettingsLoadReport disk_rep = lnv_settings_load_report_default();
     LnvStrBuf sb;
     char tmp_path[ST_MAX_PATH_BYTES_];
+    char bak_path[ST_MAX_PATH_BYTES_];
     uint32_t i;
     uint32_t merged_sv = 0u;
     LnvResult r;
     bool merged_active = false;
+    bool all_keys = false;
+    bool keeps_state = false;
     bool need_corrupt_backup = false;
 
     if (s == NULL || path_utf8 == NULL || path_utf8[0] == '\0' ||
@@ -2796,7 +2651,10 @@ LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const c
     /* Compare caller-passed strings verbatim so path spelling differences never drop disk keys. */
     same_bound = (s->layers[layer].bound_path != NULL &&
                   strcmp(s->layers[layer].bound_path, path_utf8) == 0);
-    if (!same_bound) {
+    all_keys = !same_bound || s->layers[layer].save_mode == ST_SAVE_ALL_KEYS_;
+    /* Saving to another file is an export: the bound file still needs these changes. */
+    keeps_state = !same_bound && s->layers[layer].bound_path != NULL;
+    if (s->layers[layer].bound_path == NULL) {
         /* Pre-allocate bound path copy before touching disk so post-write state cannot desync on OOM. */
         new_bound = st_dup_bytes_(alloc, path_utf8, path_len);
         if (new_bound == NULL) return LNV_ERR_OUT_OF_MEMORY;
@@ -2846,7 +2704,7 @@ LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const c
             }
             need_corrupt_backup = true;
         } else if (pr == LNV_OK) {
-            if (!s->layers[layer].replace_on_save) {
+            if (s->layers[layer].save_mode != ST_SAVE_REPLACE_) {
                 merged_active = true;
             } else {
                 st_layer_destroy_(alloc, &merged);
@@ -2862,28 +2720,22 @@ LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const c
             merged.loaded_schema_version = s->layers[layer].loaded_schema_version;
         }
         merged_sv = merged.loaded_schema_version;
-        if (same_bound) {
-            /* Same binding: apply only this instance's dirty changes (including unset tombstones). */
-            for (i = 0u; i < s->layers[layer].dirty_count; ++i) {
-                const StDirty_ *d = &s->layers[layer].dirty[i];
-                if (d->tombstone) {
-                    (void)st_layer_remove_(alloc, &merged, d->key, d->key_len);
-                } else {
-                    int32_t idx = st_layer_find_idx_(&s->layers[layer], d->key, d->key_len);
-                    if (idx >= 0) {
-                        r = st_layer_upsert_raw_(alloc, &merged, d->key, d->key_len,
-                                                 &s->layers[layer].entries[idx]);
-                        if (r != LNV_OK) goto fail;
-                    }
-                }
-            }
-        } else {
-            /* Different path: overlay all live keys onto the target file without applying old tombstones. */
-            for (i = 0u; i < s->layers[layer].count; ++i) {
-                const StEntry_ *e = &s->layers[layer].entries[i];
-                r = st_layer_upsert_raw_(alloc, &merged, e->key, e->key_len, e);
+        /* Removed keys go from any file; values: every key, or only the changed ones. */
+        for (i = 0u; i < s->layers[layer].dirty_count; ++i) {
+            const StDirty_ *d = &s->layers[layer].dirty[i];
+            int32_t idx = st_layer_find_idx_(&s->layers[layer], d->key, d->key_len);
+            if (d->tombstone) {
+                (void)st_layer_remove_(alloc, &merged, d->key, d->key_len);
+            } else if (!all_keys && idx >= 0) {
+                r = st_layer_upsert_raw_(alloc, &merged, d->key, d->key_len,
+                                         &s->layers[layer].entries[idx]);
                 if (r != LNV_OK) goto fail;
             }
+        }
+        for (i = 0u; all_keys && i < s->layers[layer].count; ++i) {
+            const StEntry_ *e = &s->layers[layer].entries[i];
+            r = st_layer_upsert_raw_(alloc, &merged, e->key, e->key_len, e);
+            if (r != LNV_OK) goto fail;
         }
     }
 
@@ -2891,7 +2743,7 @@ LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const c
     r = st_serialize_layer_(merged_active ? &merged : &s->layers[layer], s->schema_version, &sb);
     st_layer_destroy_(alloc, &merged);
     if (r != LNV_OK) {
-        /* Preserve dirty set, replace_on_save, and disk file on size limit / OOM. */
+        /* Preserve dirty set, save mode, and disk file on size limit / OOM. */
         lnv_strbuf_destroy(&sb);
         goto fail;
     }
@@ -2903,25 +2755,23 @@ LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const c
     lnv_strbuf_destroy(&sb);
     if (r != LNV_OK) goto fail;
 
-    if (need_corrupt_backup) {
-        char bak_path[ST_MAX_PATH_BYTES_];
-        bak_path[0] = '\0';
-        if (!st_rename_corrupt_file_(alloc, real_path, bak_path, sizeof(bak_path))) {
-            st_discard_temp_(alloc, tmp_path);
-            r = LNV_ERR_IO;
-            goto fail;
-        }
+    bak_path[0] = '\0';
+    if (need_corrupt_backup &&
+        !st_rename_corrupt_file_(alloc, real_path, bak_path, sizeof(bak_path))) {
+        r = LNV_ERR_IO;
+    } else {
+        r = st_move_over_(alloc, tmp_path, real_path);
+        /* Never leave the settings file missing: put the broken one back. */
+        if (r != LNV_OK && bak_path[0] != '\0') (void)st_move_over_(alloc, bak_path, real_path);
     }
-
-    r = st_replace_with_temp_(alloc, tmp_path, real_path);
-    if (r == LNV_OK) {
+    if (r != LNV_OK) st_discard_temp_(alloc, tmp_path);
+    if (r == LNV_OK && !keeps_state) {
         if (merged_active && merged_sv > s->layers[layer].loaded_schema_version) {
             s->layers[layer].loaded_schema_version = merged_sv;
         }
         st_layer_clear_dirty_(alloc, &s->layers[layer]);
-        s->layers[layer].replace_on_save = false;
-        if (!same_bound) {
-            st_free_bytes_(alloc, s->layers[layer].bound_path, s->layers[layer].bound_path_len);
+        s->layers[layer].save_mode = ST_SAVE_CHANGES_;
+        if (new_bound != NULL) {
             s->layers[layer].bound_path = new_bound;
             s->layers[layer].bound_path_len = path_len;
             new_bound = NULL;

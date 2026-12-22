@@ -22,6 +22,8 @@
 #  include <dirent.h>
 #  include <errno.h>
 #  include <fcntl.h>
+#  include <signal.h>
+#  include <sys/resource.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
@@ -49,12 +51,44 @@ static void st_rm_file_(const char *path)
 #endif
 }
 
+/* Removes the directory and the backups (`*.corrupt.*`) that were left in it. */
 static void st_rm_dir_(const char *path)
 {
+    char file[1024];
 #if defined(_WIN32)
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    (void)snprintf(file, sizeof(file), "%s\\*.corrupt.*", path);
+    h = FindFirstFileA(file, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            (void)snprintf(file, sizeof(file), "%s\\%s", path, fd.cFileName);
+            (void)DeleteFileA(file);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
     (void)RemoveDirectoryA(path);
 #else
+    DIR *d = opendir(path);
+    if (d != NULL) {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (strstr(e->d_name, ".corrupt.") == NULL) continue;
+            (void)snprintf(file, sizeof(file), "%s/%s", path, e->d_name);
+            (void)unlink(file);
+        }
+        closedir(d);
+    }
     (void)rmdir(path);
+#endif
+}
+
+static void st_mk_dir_(const char *path)
+{
+#if defined(_WIN32)
+    LNV_CHECK(CreateDirectoryA(path, NULL));
+#else
+    LNV_CHECK(mkdir(path, 0700) == 0);
 #endif
 }
 
@@ -110,6 +144,12 @@ static bool st_file_exists_(const char *path)
     struct stat st;
     return lstat(path, &st) == 0;
 #endif
+}
+
+static bool st_has_(const char *path, const char *text)
+{
+    char raw[4096];
+    return st_read_raw_(path, raw, sizeof(raw)) > 0u && strstr(raw, text) != NULL;
 }
 
 typedef struct StMigState_ {
@@ -1629,7 +1669,7 @@ static void test_settings_r77_b2_regressions(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
-/* Randomized 20,000-step B2 model test: without clear_layer/load_json, NO disk key disappears except via unset! */
+/* Randomized model test: without clear_layer/load_json, NO disk key disappears except via unset! */
 static uint64_t r77_rng_(uint64_t *st)
 {
     uint64_t x = *st;
@@ -1642,7 +1682,11 @@ static uint64_t r77_rng_(uint64_t *st)
 
 static void test_settings_r77_b2_randomized_model(void)
 {
+#if defined(_WIN32)
+    enum { NKEYS = 16, STEPS = 1000 }; /* flushing and renaming files is slow there: 20,000 take 76 s */
+#else
     enum { NKEYS = 16, STEPS = 20000 };
+#endif
     LnvTrackingAllocator tr;
     LnvContext *ctx = NULL;
     LnvContextDesc cd;
@@ -1698,9 +1742,7 @@ static void test_settings_r77_b2_randomized_model(void)
             unset_on_main[who][ki] = false;
         } else if (op < 44u) {
             LNV_CHECK_OK(lnv_settings_unset(inst[who], LNV_SETTINGS_LAYER_USER, key_names[ki]));
-            if (bound_tag[who] == 'm' || bound_tag[who] == 'd') {
-                unset_on_main[who][ki] = true;
-            }
+            unset_on_main[who][ki] = true;
         } else if (op < 68u) {
             bool was_corrupt = disk_corrupt;
             bool same_str = (bound_tag[who] == use_tag);
@@ -1716,7 +1758,7 @@ static void test_settings_r77_b2_randomized_model(void)
                     for (k = 0u; k < NKEYS; ++k) {
                         int64_t v = 0;
                         bool now_on_disk = (lnv_settings_get_i64(chk, key_names[k], &v) == LNV_OK);
-                        if (!was_corrupt && disk_has[k] && !(same_str && unset_on_main[who][k])) {
+                        if (!was_corrupt && disk_has[k] && !unset_on_main[who][k]) {
                             LNV_CHECK(now_on_disk);
                         }
                         disk_has[k] = now_on_disk;
@@ -1724,8 +1766,10 @@ static void test_settings_r77_b2_randomized_model(void)
                     }
                     lnv_settings_destroy(chk);
                 }
-                bound_tag[who] = use_tag;
-                memset(unset_on_main[who], 0, sizeof(unset_on_main[who]));
+                if (bound_tag[who] == 0 || same_str) {   /* anything else is an export */
+                    bound_tag[who] = use_tag;
+                    memset(unset_on_main[who], 0, sizeof(unset_on_main[who]));
+                }
             }
         } else if (op < 84u) {
             bool was_corrupt = disk_corrupt;
@@ -1781,6 +1825,233 @@ static void test_settings_r77_b2_randomized_model(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* Saving to another file is an export: what was changed or unset still reaches the bound file. */
+static void test_settings_export_keeps_changes(void)
+{
+    static const char k_a[] =
+        "{\"version\":1,\"schema_version\":1,\"values\":{\"build_cmd\":\"make one\",\"keep\":1}}\n";
+    static const char k_a2[] =
+        "{\"version\":1,\"schema_version\":1,\"values\":{\"build_cmd\":\"make one\",\"keep\":2,\"other\":3}}\n";
+    static const char k_b[] = "{\"version\":1,\"schema_version\":1,\"values\":{\"mine\":5}}\n";
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    char dir[512], p_a[640], p_dot[640], p_b[640];
+    int mode;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    st_make_temp_dir_(dir, sizeof(dir), "export");
+    (void)snprintf(p_a, sizeof(p_a), "%s/a.json", dir);
+    (void)snprintf(p_dot, sizeof(p_dot), "%s/./a.json", dir);
+    (void)snprintf(p_b, sizeof(p_b), "%s/b.json", dir);
+    for (mode = 0; mode < 3; ++mode) {
+        st_write_raw_(p_a, k_a, sizeof(k_a) - 1u);
+        st_write_raw_(p_b, k_b, sizeof(k_b) - 1u);
+        LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &s));
+        LNV_CHECK_OK(lnv_settings_load_file(s, U, p_a, NULL));
+        if (mode == 0) LNV_CHECK_OK(lnv_settings_save_file(s, U, p_b));   /* export, then reset a setting */
+        LNV_CHECK_OK(lnv_settings_unset(s, U, "build_cmd"));
+        if (mode == 1) LNV_CHECK_OK(lnv_settings_save_file(s, U, p_b));   /* reset it, then export */
+        if (mode == 2) {                                                  /* the same file, spelled differently */
+            LNV_CHECK_OK(lnv_settings_save_file(s, U, p_dot));
+            LNV_CHECK(!st_has_(p_a, "build_cmd"));
+        } else {
+            LNV_CHECK(st_has_(p_b, "\"mine\":5") && st_has_(p_b, "\"keep\":1"));
+            LNV_CHECK(st_has_(p_b, "build_cmd") == (mode == 0));
+            st_write_raw_(p_a, k_a2, sizeof(k_a2) - 1u);                  /* another instance saves meanwhile */
+        }
+        LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+        LNV_CHECK(!st_has_(p_a, "build_cmd"));
+        /* Only the change was written: the export did not turn it into a save of every key. */
+        if (mode != 2) LNV_CHECK(st_has_(p_a, "\"keep\":2") && st_has_(p_a, "\"other\":3"));
+        lnv_settings_destroy(s);
+    }
+    /* A pending replacement survives an export, too, and ends with the save to the bound file. */
+    st_write_raw_(p_a, k_a, sizeof(k_a) - 1u);
+    LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &s));
+    LNV_CHECK_OK(lnv_settings_load_file(s, U, p_a, NULL));
+    LNV_CHECK_OK(lnv_settings_clear_layer(s, U));
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "fresh", 1));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_b));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+    LNV_CHECK(st_has_(p_a, "fresh") && !st_has_(p_a, "keep"));
+    st_write_raw_(p_a, k_a2, sizeof(k_a2) - 1u);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "fresh", 2));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+    LNV_CHECK(st_has_(p_a, "\"fresh\":2") && st_has_(p_a, "other"));
+    lnv_settings_destroy(s);
+
+    st_rm_file_(p_a);
+    st_rm_file_(p_b);
+    st_rm_dir_(dir);
+    lnv_context_destroy(ctx);
+}
+
+/* A file that could not be read: a failed reload keeps the layer, another project's file empties it. */
+static void test_settings_unread_file(void)
+{
+    static const char k_one[] =
+        "{\"version\":1,\"schema_version\":1,\"values\":{\"build_cmd\":\"make one\",\"project\":\"one\"}}\n";
+    static const char k_one2[] =
+        "{\"version\":1,\"schema_version\":1,\"values\":{\"project\":\"one\",\"late\":7}}\n";
+    static const char k_two[] = "{\"version\":1,\"schema_version\":1,\"values\":{\"project\":\"two\",\"own\":2}}\n";
+    const LnvSettingsLayer W = LNV_SETTINGS_LAYER_WORKSPACE;
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    LnvSettingsListenerId lid = 0u;
+    LnvSettingsLoadReport rep;
+    char dir[512], p_a[640], p_b[640], buf[32];
+    int count = 0, cleared;
+
+    lnv_tracking_allocator_init(&tr, NULL);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    st_make_temp_dir_(dir, sizeof(dir), "unread");
+    (void)snprintf(p_a, sizeof(p_a), "%s/a.json", dir);
+    (void)snprintf(p_b, sizeof(p_b), "%s/b.json", dir);
+
+    /* Reading a directory fails on every system, for every user. */
+    st_write_raw_(p_a, k_one, sizeof(k_one) - 1u);
+    st_mk_dir_(p_b);
+    LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &s));
+    LNV_CHECK_OK(lnv_settings_load_file(s, W, p_a, NULL));
+    LNV_CHECK_OK(lnv_settings_add_listener(s, NULL, st_r77_count_cb_, &count, &lid));
+    st_rm_file_(p_a);
+    st_mk_dir_(p_a);
+    rep = lnv_settings_load_report_default();
+    LNV_CHECK_EQ_INT(lnv_settings_load_file(s, W, p_a, &rep), LNV_ERR_IO);
+    LNV_CHECK(!rep.fell_back_to_defaults && count == 0);
+    LNV_CHECK_OK(lnv_settings_get_string(s, "project", buf, sizeof(buf), NULL));
+    LNV_CHECK_EQ_INT(lnv_settings_load_file(s, W, p_b, &rep), LNV_ERR_IO);
+    LNV_CHECK(rep.fell_back_to_defaults && count == 2);
+    LNV_CHECK_EQ_INT(lnv_settings_get_string(s, "project", buf, sizeof(buf), NULL), LNV_ERR_NOT_FOUND);
+    st_rm_dir_(p_b);
+    st_write_raw_(p_b, k_two, sizeof(k_two) - 1u);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, W, "tab", 2));
+    LNV_CHECK_OK(lnv_settings_save_file(s, W, p_b));
+    LNV_CHECK(st_has_(p_b, "\"two\"") && st_has_(p_b, "own") && st_has_(p_b, "tab") && !st_has_(p_b, "build_cmd"));
+    lnv_settings_destroy(s);
+    st_rm_dir_(p_a);
+
+    /* Cleared, then reloading the same file fails: its keys were never seen, so they must stay. */
+    st_write_raw_(p_a, k_one, sizeof(k_one) - 1u);
+    LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &s));
+    LNV_CHECK_OK(lnv_settings_load_file(s, W, p_a, NULL));
+    LNV_CHECK_OK(lnv_settings_clear_layer(s, W));
+    st_rm_file_(p_a);
+    st_mk_dir_(p_a);
+    LNV_CHECK_EQ_INT(lnv_settings_load_file(s, W, p_a, NULL), LNV_ERR_IO);
+    st_rm_dir_(p_a);
+    st_write_raw_(p_a, k_one2, sizeof(k_one2) - 1u);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, W, "tab", 2));
+    LNV_CHECK_OK(lnv_settings_save_file(s, W, p_a));
+    LNV_CHECK(st_has_(p_a, "late") && st_has_(p_a, "tab"));
+    lnv_settings_destroy(s);
+
+    /* A document that cannot be imported does not turn the next save into a replacement. */
+    st_write_raw_(p_a, k_one, sizeof(k_one) - 1u);
+    LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &s));
+    LNV_CHECK_OK(lnv_settings_load_file(s, W, p_a, NULL));
+    st_write_raw_(p_a, k_one2, sizeof(k_one2) - 1u);
+    LNV_CHECK_EQ_INT(lnv_settings_load_json(s, W, "{oops", 5u, NULL), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_OK(lnv_settings_save_file(s, W, p_a));
+    LNV_CHECK(st_has_(p_a, "late"));
+    lnv_settings_destroy(s);
+
+    /* Out of memory at every point of opening another project. */
+    for (cleared = 0; cleared < 2; ++cleared) {
+        LnvResult r = LNV_ERR_OUT_OF_MEMORY;
+        int64_t n;
+        for (n = 0; n < 200 && r != LNV_OK; ++n) {
+            st_write_raw_(p_a, k_one, sizeof(k_one) - 1u);
+            st_write_raw_(p_b, k_two, sizeof(k_two) - 1u);
+            LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &s));
+            LNV_CHECK_OK(lnv_settings_load_file(s, W, p_a, NULL));
+            if (cleared != 0) LNV_CHECK_OK(lnv_settings_clear_layer(s, W));
+            lnv_tracking_allocator_fail_after(&tr, n);
+            r = lnv_settings_load_file(s, W, p_b, NULL);
+            lnv_tracking_allocator_fail_after(&tr, -1);
+            if (r != LNV_OK) {
+                LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+                LNV_CHECK_EQ_INT(lnv_settings_get_string(s, "project", buf, sizeof(buf), NULL), LNV_ERR_NOT_FOUND);
+            }
+            LNV_CHECK_OK(lnv_settings_set_i64(s, W, "tab", 2));
+            LNV_CHECK_OK(lnv_settings_save_file(s, W, p_b));
+            LNV_CHECK(st_has_(p_b, "\"two\"") && st_has_(p_b, "own") && st_has_(p_b, "tab") &&
+                      !st_has_(p_b, "build_cmd"));
+            lnv_settings_destroy(s);
+        }
+        LNV_CHECK_OK(r);
+        LNV_CHECK(n > 10);
+    }
+
+    st_rm_file_(p_a);
+    st_rm_file_(p_b);
+    st_rm_dir_(dir);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&tr, NULL, NULL), 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+/* Saving over a corrupt file: until the new content is safe on disk, the old one keeps its name. */
+static void test_settings_corrupt_file_stays_until_written(void)
+{
+    static const char k_ok[] = "{\"version\":1,\"schema_version\":1,\"values\":{\"a\":1}}\n";
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    LnvResult r = LNV_ERR_OUT_OF_MEMORY;
+    char dir[512], p_a[640];
+    int64_t n;
+
+    lnv_tracking_allocator_init(&tr, NULL);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    st_make_temp_dir_(dir, sizeof(dir), "corrupt");
+    (void)snprintf(p_a, sizeof(p_a), "%s/a.json", dir);
+    st_write_raw_(p_a, k_ok, sizeof(k_ok) - 1u);
+    LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &s));
+    LNV_CHECK_OK(lnv_settings_load_file(s, U, p_a, NULL));
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "b", 2));
+    st_write_raw_(p_a, "{bad!", 5u);
+#if !defined(_WIN32)
+    {   /* a full disk: the temporary file cannot be written */
+        struct rlimit old, tiny;
+        void (*prev)(int) = signal(SIGXFSZ, SIG_IGN);
+        LNV_CHECK(getrlimit(RLIMIT_FSIZE, &old) == 0);
+        tiny = old;
+        tiny.rlim_cur = 1u;
+        LNV_CHECK(setrlimit(RLIMIT_FSIZE, &tiny) == 0);
+        r = lnv_settings_save_file(s, U, p_a);
+        LNV_CHECK(setrlimit(RLIMIT_FSIZE, &old) == 0);
+        (void)signal(SIGXFSZ, prev);
+        LNV_CHECK_EQ_INT(r, LNV_ERR_IO);
+        LNV_CHECK(st_has_(p_a, "{bad!"));
+    }
+#endif
+    r = LNV_ERR_OUT_OF_MEMORY;
+    for (n = 0; n < 200 && r != LNV_OK; ++n) {
+        lnv_tracking_allocator_fail_after(&tr, n);
+        r = lnv_settings_save_file(s, U, p_a);
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        LNV_CHECK(st_has_(p_a, r == LNV_OK ? "\"b\":2" : "{bad!"));
+    }
+    LNV_CHECK_OK(r);
+    LNV_CHECK(n > 5);
+    LNV_CHECK(st_has_(p_a, "\"a\":1"));
+    lnv_settings_destroy(s);
+    st_rm_file_(p_a);
+    st_rm_dir_(dir);
+    LNV_CHECK(!st_file_exists_(dir));   /* no temporary file was left behind */
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&tr, NULL, NULL), 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(settings) = {
     {"settings.layers_types_and_roundtrip", test_settings_layers_types_and_roundtrip},
     {"settings.newer_version_and_corrupt_files", test_settings_newer_version_and_corrupt_files},
@@ -1789,5 +2060,8 @@ LNV_TEST_SUITE(settings) = {
     {"settings.r74_blockers_and_limits", test_settings_r74_blockers_and_limits},
     {"settings.r77_b2_regressions", test_settings_r77_b2_regressions},
     {"settings.r77_b2_randomized_model", test_settings_r77_b2_randomized_model},
+    {"settings.export_keeps_changes", test_settings_export_keeps_changes},
+    {"settings.unread_file", test_settings_unread_file},
+    {"settings.corrupt_file_stays_until_written", test_settings_corrupt_file_stays_until_written},
 };
 LNV_TEST_SUITE_COUNT(settings);
