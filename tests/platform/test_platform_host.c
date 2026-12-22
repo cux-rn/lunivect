@@ -6392,6 +6392,7 @@ static void test_host_single_instance_and_open_files(void)
         sdb.app_id = id_b;
         LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sda, &ha, &pa_pri) == LNV_OK && pa_pri);
         LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sdb, &hb, &pb_pri) == LNV_OK && pb_pri);
+        pd2.backend = LNV_PLATFORM_BACKEND_HOST;
         LNV_REQUIRE(lnv_platform_create(ctx, &pd2, &pa) == LNV_OK);
         LNV_CHECK_OK(lnv_single_instance_attach_platform(ha, pa));
         LNV_CHECK_OK(lnv_single_instance_attach_platform(hb, pa));
@@ -6571,8 +6572,11 @@ static void test_host_destroy_in_live_resize(void)
     LNV_CHECK_OK(lnv_tracking_allocator_init(&tr, NULL));
     cd.allocator = &tr.iface;
     LNV_CHECK_OK(lnv_context_create(&cd, &ctx));
-    LNV_CHECK_OK(lnv_platform_create(ctx, &pd, &p));
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
     wd.title = "live-resize-guard";
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)(uintptr_t)0x1234; /* never dereferenced */
     LNV_CHECK_OK(lnv_platform_window_create(p, &wd, &w));
 
     memset(&ldc, 0, sizeof(ldc));
