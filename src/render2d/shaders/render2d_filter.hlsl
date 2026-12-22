@@ -230,15 +230,25 @@ float4 ps_filter_noise(FilterVSOut i) : SV_Target0
     return filter_encode(v, lin);
 }
 
-// How much of the pixel at `uv` the image covers if it is as opaque there as its most opaque neighbour, so that
-// an evenly translucent image has no edges inside. `a` is its alpha.
+// How much of the pixel at `uv` the image covers. A translucent pixel is part of the edge only if one next to it is
+// (almost) empty; its most opaque neighbour then tells how opaque the image is there. So gradients, grain and
+// things that lie on a pale card have no edges inside. `a` is the pixel's alpha.
 float edge_coverage(float2 uv, float a)
 {
-    if (a <= 0.0 || a >= 1.0) return a;
-    float2 t = f_lim0.zw;
-    float m = max(max(sample0(uv + float2(t.x, 0.0)).a, sample0(uv - float2(t.x, 0.0)).a),
-                  max(sample0(uv + float2(0.0, t.y)).a, sample0(uv - float2(0.0, t.y)).a));
-    return a / max(a, m);
+    if (a <= 0.0 || a >= 1.0) return saturate(a);
+    float lo = a, hi = a;
+    [loop]
+    for (int y = -1; y <= 1; ++y)
+    {
+        [loop]
+        for (int x = -1; x <= 1; ++x)
+        {
+            float n = sample0(uv + float2(float(x), float(y)) * f_lim0.zw).a;
+            lo = min(lo, n);
+            hi = max(hi, n);
+        }
+    }
+    return lerp(1.0, a / hi, saturate(1.0 - 8.0 * lo / hi));
 }
 
 // For every pixel, two pixels of its row that may be the nearest part of the shape: the one that is nearest
