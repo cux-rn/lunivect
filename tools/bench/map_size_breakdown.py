@@ -190,6 +190,29 @@ def classify_symbol(sym_name: str, obj_spec: str) -> Tuple[str, Optional[str]]:
     if lib_l == "lunivect_core":
         return "Lunivect::Core", None
     if ":" not in obj_spec and lib_l.endswith(".obj"):
+        # Direct CMake .obj entries inside lunivect.dll strip directory prefixes in MSVC /MAP.
+        # Classify by symbol prefix before falling back to Example Entry (hello-quad).
+        sn = sym_name.lstrip("_").lower()
+        if sn.startswith(("lnv_vk_", "lnv_gpu_vk_", "vma")) or lib_l.startswith(("vulkan.", "volk", "vma")):
+            return "GPU: Vulkan (vulkan.c + volk + VMA)", None
+        if sn.startswith("lnv_gpu_") or lib_l.startswith(("d3d11", "d3d12", "gles3", "dcomp", "swapchain", "device")):
+            return "GPU: D3D11 + RHI Core", None
+        if sn.startswith(("lnv_ui_", "lnv_node_", "lnv_widget_", "lnv_theme_", "lnv_dock_", "lnv_tree_", "lnv_table_", "lnv_prop_", "lnv_toast_", "lnv_combo_", "lnv_spin_", "lnv_rich_text_", "lnv_text_area_", "lnv_text_field_")) or lib_l.startswith(("ui_", "widget_")):
+            return "Lunivect::UI", None
+        if sn.startswith("lnv_image_") or lib_l.startswith("image."):
+            return "Lunivect::Image (Wuffs)", None
+        if sn.startswith(("lnv_render2d_", "lnv_r2d_", "lnv_canvas_")) or lib_l.startswith(("render2d", "canvas", "glyph")):
+            return "Lunivect::Render2D (excl. shaders)", None
+        if sn.startswith(("lnv_text_", "lnv_font_", "lnv_glyph_", "lnv_locale_")) or lib_l.startswith("text."):
+            return "Lunivect::Text", None
+        if sn.startswith(("lnv_app_", "lnv_a11y_")) or lib_l.startswith(("app.", "a11y_")):
+            return "Lunivect::App (app + a11y_win32)", None
+        if sn.startswith(("lnv_anim_", "lnv_spring_")) or lib_l.startswith("anim_"):
+            return "Lunivect::Animation", None
+        if sn.startswith(("lnv_platform_", "lnv_sdl_", "lnv_clip_", "lnv_dnd_", "lnv_tray_", "lnv_win32_media_", "lnv_media_controls_")) or lib_l.startswith(("platform.", "backend_sdl3", "backend_host", "backend_android", "clipboard_", "drag_out_", "system_prefs_", "media_controls", "raw_input")):
+            return "Lunivect::Platform", None
+        if sn.startswith("lnv_"):
+            return "Lunivect::Core", None
         return "Example Entry (hello-quad)", None
     return "CRT / OS / Linker", None
 

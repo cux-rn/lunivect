@@ -1,7 +1,8 @@
-# Report-only binary size & benchmark regression monitor (T5-PERF-02).
+# Report-only binary size & benchmark regression monitor (T5-PERF-02, T5-PERF-04, T5-PERF-05).
 # Non-blocking: uploads JSON/Markdown artifacts and writes $GITHUB_STEP_SUMMARY.
-# Uses only MSVC /MAP + tools/bench/map_size_breakdown.py (Windows),
-# GNU `nm --size-sort` + tools/bench/nm_size_breakdown.py (Linux), and
+# Uses GNU `ld -Wl,-Map` + tools/bench/ld_map_size_breakdown.py + `strip --strip-unneeded` (Linux),
+# MSVC /MAP + tools/bench/map_size_breakdown.py (Windows),
+# tools/bench/size_diff.py (delta vs latest main baseline), and
 # tools/bench/check_regression.py against existing benchmarks. Zero new deps.
 # SPDX-License-Identifier: MIT
 
@@ -40,9 +41,10 @@ concurrency:
 
 jobs:
   linux-size:
-    name: Linux nm size breakdown (3 configs, report-only)
+    name: Linux ld-map size breakdown + strip + diff (3 configs, report-only)
     permissions:
       contents: read
+      actions: read
     runs-on: ubuntu-24.04
     continue-on-error: true
     steps:
@@ -53,11 +55,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build cmake libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libasound2-dev libpulse-dev libdbus-1-dev libibus-1.0-dev libudev-dev libvulkan-dev libfontconfig-dev pkg-config binutils
-      - name: Build 3 reference configs and collect nm breakdowns
+      - name: Build 3 reference configs and collect GNU ld map + stripped sizes
         run: |
           mkdir -p perf-out
           COMMIT="$(git rev-parse --short=12 HEAD)"
-          COMMON="-G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF"
+          COMMON="-G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-Map=lunivect.map"
 
           cmake -S . -B build/size-min $COMMON \
             -DLNV_ENABLE_RENDER2D=OFF -DLNV_ENABLE_IMAGE=OFF -DLNV_ENABLE_TEXT=OFF -DLNV_ENABLE_ANIMATION=OFF \
@@ -65,26 +67,50 @@ jobs:
             -DLNV_ENABLE_AUDIO=OFF -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF \
             -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF
           cmake --build build/size-min --target lunivect
-          python3 tools/bench/nm_size_breakdown.py --binary build/size-min/liblunivect.so --commit "$COMMIT" --json-out perf-out/linux-minimal-window.json
+          python3 tools/bench/ld_map_size_breakdown.py --map build/size-min/lunivect.map --binary build/size-min/liblunivect.so --strip --commit "$COMMIT" --json-out perf-out/linux-minimal-window.json
 
           cmake -S . -B build/size-ui $COMMON \
             -DLNV_ENABLE_AUDIO=OFF -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF \
             -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF
           cmake --build build/size-ui --target lunivect
-          python3 tools/bench/nm_size_breakdown.py --binary build/size-ui/liblunivect.so --commit "$COMMIT" --json-out perf-out/linux-typical-ui.json
+          python3 tools/bench/ld_map_size_breakdown.py --map build/size-ui/lunivect.map --binary build/size-ui/liblunivect.so --strip --commit "$COMMIT" --json-out perf-out/linux-typical-ui.json
 
           cmake -S . -B build/size-full $COMMON
           cmake --build build/size-full --target lunivect
-          python3 tools/bench/nm_size_breakdown.py --binary build/size-full/liblunivect.so --commit "$COMMIT" --json-out perf-out/linux-full-features.json
+          python3 tools/bench/ld_map_size_breakdown.py --map build/size-full/lunivect.map --binary build/size-full/liblunivect.so --strip --commit "$COMMIT" --json-out perf-out/linux-full-features.json
 
-          python3 tools/bench/nm_size_breakdown.py \
-            --summary-title "Linux shared library size breakdown (nm --size-sort)" \
+          python3 tools/bench/ld_map_size_breakdown.py \
+            --summary-title "Linux shared library size breakdown (GNU ld -Wl,-Map + strip)" \
             --summary-input "minimal-window=perf-out/linux-minimal-window.json" \
             --summary-input "typical-ui=perf-out/linux-typical-ui.json" \
             --summary-input "full-features=perf-out/linux-full-features.json" \
             --commit "$COMMIT" \
             --md-out perf-out/linux-size-summary.md
           cat perf-out/linux-size-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare against latest main baseline (report-only)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --branch main --workflow "Perf and size report" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          if [ -n "$RUN_ID" ]; then
+            mkdir -p base-linux
+            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n perf-size-linux -D base-linux
+            python3 tools/bench/size_diff.py \
+              --title "Linux size delta vs main (run $RUN_ID)" \
+              --baseline "minimal-window=base-linux/linux-minimal-window.json" \
+              --baseline "typical-ui=base-linux/linux-typical-ui.json" \
+              --baseline "full-features=base-linux/linux-full-features.json" \
+              --current "minimal-window=perf-out/linux-minimal-window.json" \
+              --current "typical-ui=perf-out/linux-typical-ui.json" \
+              --current "full-features=perf-out/linux-full-features.json" \
+              --json-out perf-out/linux-size-diff.json \
+              --md-out perf-out/linux-size-diff.md
+            cat perf-out/linux-size-diff.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "_No prior main baseline artifact found._" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
@@ -93,9 +119,10 @@ jobs:
           if-no-files-found: warn
 
   windows-size-and-bench:
-    name: Windows MSVC map breakdown + quick bench (report-only)
+    name: Windows MSVC map breakdown + diff + quick bench (report-only)
     permissions:
       contents: read
+      actions: read
     runs-on: windows-latest
     continue-on-error: true
     steps:
@@ -148,6 +175,31 @@ jobs:
             --commit $commit `
             --md-out perf-out/win-size-summary.md
           Get-Content perf-out/win-size-summary.md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      - name: Compare against latest main baseline (report-only)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $runId = (gh run list --repo "$env:GITHUB_REPOSITORY" --branch main --workflow "Perf and size report" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty').Trim()
+          if ($runId) {
+            New-Item -ItemType Directory -Force -Path base-windows | Out-Null
+            gh run download $runId --repo "$env:GITHUB_REPOSITORY" -n perf-size-windows -D base-windows
+            python tools/bench/size_diff.py `
+              --title "Windows size delta vs main (run $runId)" `
+              --baseline "minimal-window=base-windows/win-minimal-window.json" `
+              --baseline "typical-ui=base-windows/win-typical-ui.json" `
+              --baseline "full-features=base-windows/win-full-features.json" `
+              --current "minimal-window=perf-out/win-minimal-window.json" `
+              --current "typical-ui=perf-out/win-typical-ui.json" `
+              --current "full-features=perf-out/win-full-features.json" `
+              --json-out perf-out/win-size-diff.json `
+              --md-out perf-out/win-size-diff.md
+            Get-Content perf-out/win-size-diff.md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            "_No prior main baseline artifact found._" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
       - name: Run quick software benchmark & regression check (report-only)
         shell: pwsh
         continue-on-error: true
