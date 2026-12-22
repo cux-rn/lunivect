@@ -659,7 +659,8 @@ typedef struct LnvCanvasGlass {
     const LnvGlassShape *shapes;     /* one piece of glass together; copied */
     const LnvFilterOp *filters;      /* applied to the backdrop before it is bent, usually a small blur; copied */
     uint32_t filter_count;           /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
-    float merge;                     /* DIP: shapes closer than this flow into each other; 0 = they only overlap */
+    float merge;                     /* DIP: shapes closer than this flow into each other; 0 = they only overlap. Not more than
+                                      * the radii of the shapes, or the outline gets corners where they meet */
     float bevel;                     /* DIP: width of the curved rim, at most half of a shape's shorter side */
     float depth;                     /* DIP: from the rim down to the backdrop; more bends further */
     float refraction;                /* refractive index, 1..3: 1 = no bending, 1.5 = window glass */
@@ -780,7 +781,10 @@ tinted and lit (RFC-0029 §4.3). Draw the content of the glass over it afterward
 
 What it sees, what clips and opacity do and what it costs are as for lnv_canvas_draw_backdrop. The shapes of
 one call are one piece of glass: they never show each other, and with `merge` they flow together when they
-come close, as drops do. Separate calls see the glass drawn earlier; put glass that belongs together into one.
+come close, as drops do. Separate calls see the glass drawn earlier. Put shapes that touch or merge into one
+call, and shapes far apart into calls of their own: a call costs as much as the rectangle around all its shapes.
+Shapes without a width or height are left out. The shadow does not get lighter for tiny shapes: when glass
+grows from nothing, raise `opacity` along with its size.
 Meant for a few floating controls and bars. Where the user asks for less transparency, fill the shapes with an
 opaque colour instead.
 @param glass Descriptor (size checked with LNV_DESC_HAS).

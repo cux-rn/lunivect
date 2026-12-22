@@ -2140,6 +2140,7 @@ static void run_filter_validation(LnvGpuBackend backend)
                                                 LNV_GPU_FORMAT_BGRA8_UNORM_SRGB};
         LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
         LnvGpuTextureData init;
+        if ((lnv_gpu_device_format_features(f.dev, formats[i]) & LNV_GPU_FORMAT_FEATURE_SAMPLED) == 0u) continue;
         td.format = formats[i];
         td.width = i == 2u ? 66u * 66u : 8u;
         td.height = i == 2u ? 66u : 1u;
@@ -3951,7 +3952,10 @@ static void run_glass_resources(LnvGpuBackend backend)
         LnvRender2DTarget t;
         LnvCanvas *c = NULL;
         LnvResult r;
-        if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) break;
+        if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {   /* no such device here */
+            i = 1;
+            break;
+        }
         memset(&t, 0, sizeof(t));
         t.size = (uint32_t)sizeof(t);
         t.texture = f.rt;
