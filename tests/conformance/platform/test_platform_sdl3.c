@@ -6413,8 +6413,8 @@ static void test_media_controls_sdl3(void)
                 /* The broker passes changes on asynchronously: ask until they have arrived. */
                 {
                     int64_t pos = 0;
-                    int tries;
-                    for (tries = 0; tries < 100; ++tries) {
+                    int asked;
+                    for (asked = 0; asked < 100; ++asked) {
                         Sleep(30);
                         if (SUCCEEDED(sess->lpVtbl->GetTimelineProperties(sess, &stl)) && stl != NULL) {
                             LnvTestTS_ p_ts = {0};
