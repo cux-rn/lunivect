@@ -3167,6 +3167,8 @@ LnvResult lnv_path_offset(const LnvAllocator *alloc,
     PoD2Vec_ pts = {alloc, NULL, 0u, 0u};
     PoContourVec_ contours = {alloc, NULL, 0u, 0u};
     PoEdgeVec_ edges = {alloc, NULL, 0u, 0u};
+    LnvPathOwned region = lnv_path_owned_default();
+    LnvPathData region_data;
     uint32_t ci;
     LnvResult r;
 
@@ -3195,6 +3197,15 @@ LnvResult lnv_path_offset(const LnvAllocator *alloc,
         r = po_eval_boolean_edges_(alloc, &edges, fill_rule, LNV_FILL_NONZERO, LNV_PATH_BOOL_UNION, out_path);
     } else {
         double abs_d = fabs((double)distance);
+        r = po_eval_boolean_edges_(alloc, &edges, fill_rule, LNV_FILL_NONZERO, LNV_PATH_BOOL_UNION, &region);
+        if (r != LNV_OK) goto fail;
+        region_data = lnv_path_owned_data(&region);
+        edges.count = 0u;
+        pts.count = 0u;
+        contours.count = 0u;
+        r = po_flatten_path_(&region_data, (double)tol, true, LNV_PATH_OPS_MAX_OUTPUT_POINTS, &pts, &contours);
+        if (r == LNV_OK) r = po_add_contours_to_edges_(&edges, &pts, &contours, 0);
+        if (r != LNV_OK) goto fail;
         /* Expand = P union stroke(dP, 2*d); Shrink = P diff stroke(dP, 2*|d|). */
         for (ci = 0u; ci < contours.count; ++ci) {
             const PoContourSpan_ *cs = &contours.data[ci];
@@ -3203,7 +3214,7 @@ LnvResult lnv_path_offset(const LnvAllocator *alloc,
                                         abs_d, LNV_STROKE_CAP_ROUND, join, ml, (double)tol, 1);
             if (r != LNV_OK) goto fail;
         }
-        r = po_eval_boolean_edges_(alloc, &edges, fill_rule, LNV_FILL_NONZERO,
+        r = po_eval_boolean_edges_(alloc, &edges, LNV_FILL_NONZERO, LNV_FILL_NONZERO,
                                    distance > 0.0f ? LNV_PATH_BOOL_UNION : LNV_PATH_BOOL_DIFF,
                                    out_path);
     }
@@ -3211,12 +3222,14 @@ LnvResult lnv_path_offset(const LnvAllocator *alloc,
     po_d2vec_free_(&pts);
     po_cvec_free_(&contours);
     po_evec_free_(&edges);
+    lnv_path_owned_free(&region);
     return r;
 
 fail:
     po_d2vec_free_(&pts);
     po_cvec_free_(&contours);
     po_evec_free_(&edges);
+    lnv_path_owned_free(&region);
     po_out_fail_(out_path);
     return r;
 }

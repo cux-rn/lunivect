@@ -498,22 +498,119 @@ static void test_path_ops_offset_and_collapse(void)
     LNV_CHECK_OK(lnv_path_offset(&ca.iface, &sq, LNV_FILL_NONZERO, -60.0f, LNV_STROKE_JOIN_ROUND, 4.0f, 0.25f, &out));
     LNV_CHECK_EQ_U64((uint64_t)out.verb_count, 0u);
 
-    /* 180-degree hairpin slit with ROUND join must include outward semicircular caps (fuzz regression). */
+    /* 180-degree hairpin slit has zero area: offset returns empty (Report 54 #2);
+     * check the semicircular ROUND caps on stroke_to_outline instead. */
     {
         static const LnvPathVerb slit_v[] = {
             LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE
         };
         static const LnvVec2 slit_p[] = {{-48.0f, -48.0f}, {-48.0f, -36.0f}, {-48.0f, -48.0f}};
         LnvPathData slit_d = {slit_v, 4u, slit_p, 3u};
+        LnvPathStrokeDesc s_desc = lnv_path_stroke_desc_default();
         PoSeg_ out_segs[256];
         uint32_t out_n;
         LnvPathData od;
         LNV_CHECK_OK(lnv_path_offset(&ca.iface, &slit_d, LNV_FILL_NONZERO, 8.0f,
                                      LNV_STROKE_JOIN_ROUND, 4.0f, 0.25f, &out));
+        LNV_CHECK_EQ_U64((uint64_t)out.verb_count, 0u);
+        s_desc.width = 16.0f;
+        s_desc.cap = LNV_STROKE_CAP_ROUND;
+        s_desc.join = LNV_STROKE_JOIN_ROUND;
+        LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &slit_d, &s_desc, &out));
         od = lnv_path_owned_data(&out);
         out_n = po_ref_flatten_segs_(&od, out_segs, 256u);
         LNV_CHECK(po_ref_inside_(out_segs, out_n, LNV_FILL_NONZERO, -48.0, -30.0));
         LNV_CHECK(po_ref_inside_(out_segs, out_n, LNV_FILL_NONZERO, -48.0, -54.0));
+    }
+
+    /* Report 54 #2: offset must normalize the region boundary first (overlapping/self-intersecting/cancelled contours). */
+    {
+        static const LnvPathVerb two_v[] = {
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE,
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE
+        };
+        static const LnvVec2 ov_p[] = {
+            {0, 0}, {100, 0}, {100, 100}, {0, 100},
+            {50, 0}, {150, 0}, {150, 100}, {50, 100}
+        };
+        static const LnvVec2 same_p[] = {
+            {0, 0}, {100, 0}, {100, 100}, {0, 100},
+            {0, 0}, {100, 0}, {100, 100}, {0, 100}
+        };
+        static const LnvVec2 c_p[] = {
+            {0, 0}, {100, 0}, {100, 100}, {0, 100},
+            {50, 25}, {50, 75}, {100, 75}, {100, 25}
+        };
+        static const LnvPathVerb star_v[] = {
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE
+        };
+        LnvVec2 star_p[5];
+        LnvPathData ov_d = {two_v, 10u, ov_p, 8u};
+        LnvPathData same_d = {two_v, 10u, same_p, 8u};
+        LnvPathData c_d = {two_v, 10u, c_p, 8u};
+        LnvPathData star_d = {star_v, 6u, star_p, 5u};
+        PoSeg_ segs[512];
+        uint32_t ns, ci, k;
+        double tot_area;
+        LnvPathData od;
+
+        for (k = 0u; k < 5u; ++k) {
+            double ang = -1.5707963267948966 + (double)k * 4.0 * 3.14159265358979323846 / 5.0;
+            star_p[k] = lnv_vec2((float)(100.0 * cos(ang)), (float)(100.0 * sin(ang)));
+        }
+
+        /* 1. Overlapping rects NONZERO -10 -> single rect [10,140]x[10,90], area 10400. */
+        LNV_CHECK_OK(lnv_path_offset(&ca.iface, &ov_d, LNV_FILL_NONZERO, -10.0f,
+                                     LNV_STROKE_JOIN_MITER, 4.0f, 0.25f, &out));
+        od = lnv_path_owned_data(&out);
+        ns = po_ref_flatten_segs_(&od, segs, 512u);
+        LNV_CHECK(fabs(po_signed_area_contour_(&out, 0u) - 10400.0) < 20.0);
+        LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 50.0, 50.0));
+        LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 100.0, 50.0));
+
+        /* 2. Pentagram NONZERO -8 -> 1 contour, area ~6166. */
+        LNV_CHECK_OK(lnv_path_offset(&ca.iface, &star_d, LNV_FILL_NONZERO, -8.0f,
+                                     LNV_STROKE_JOIN_MITER, 4.0f, 0.25f, &out));
+        {
+            uint32_t contours = 0u;
+            tot_area = 0.0;
+            for (ci = 0u; ci < out.verb_count; ++ci) {
+                if (out.verbs[ci] == LNV_PATH_MOVE_TO) {
+                    tot_area += po_signed_area_contour_(&out, contours);
+                    contours++;
+                }
+            }
+            LNV_CHECK_EQ_U64((uint64_t)contours, 1u);
+            LNV_CHECK(fabs(tot_area - 6166.0) < 60.0);
+        }
+
+        /* 3. C-shape NONZERO +5 -> shared notch edge stays open. */
+        LNV_CHECK_OK(lnv_path_offset(&ca.iface, &c_d, LNV_FILL_NONZERO, 5.0f,
+                                     LNV_STROKE_JOIN_MITER, 4.0f, 0.25f, &out));
+        od = lnv_path_owned_data(&out);
+        ns = po_ref_flatten_segs_(&od, segs, 512u);
+        LNV_CHECK(!po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 97.0, 50.0));
+        LNV_CHECK(!po_ref_inside_(segs, ns, LNV_FILL_NONZERO, 102.0, 50.0));
+
+        /* 4. Overlapping rects EVEN_ODD +10 -> area ~16800. */
+        LNV_CHECK_OK(lnv_path_offset(&ca.iface, &ov_d, LNV_FILL_EVEN_ODD, 10.0f,
+                                     LNV_STROKE_JOIN_MITER, 4.0f, 0.25f, &out));
+        {
+            uint32_t contours = 0u;
+            tot_area = 0.0;
+            for (ci = 0u; ci < out.verb_count; ++ci) {
+                if (out.verbs[ci] == LNV_PATH_MOVE_TO) {
+                    tot_area += po_signed_area_contour_(&out, contours);
+                    contours++;
+                }
+            }
+            LNV_CHECK(fabs(tot_area - 16800.0) < 80.0);
+        }
+
+        /* 5. Identical rects EVEN_ODD +10 -> empty. */
+        LNV_CHECK_OK(lnv_path_offset(&ca.iface, &same_d, LNV_FILL_EVEN_ODD, 10.0f,
+                                     LNV_STROKE_JOIN_MITER, 4.0f, 0.25f, &out));
+        LNV_CHECK_EQ_U64((uint64_t)out.verb_count, 0u);
     }
 
     lnv_path_owned_free(&out);
