@@ -1367,6 +1367,87 @@ static void test_path_ops_parametric_shapes_and_validation(void)
     LNV_CHECK_EQ_U64(po_cnt_load_(&ca.live_bytes), 0u);
 }
 
+typedef struct PoFailAlloc_ {
+    LnvAllocator iface;
+    uint64_t calls;
+    uint64_t fail_at;
+    uint64_t live_bytes;
+} PoFailAlloc_;
+
+static void *po_fa_alloc_(void *u, size_t n, size_t al)
+{
+    PoFailAlloc_ *c = (PoFailAlloc_ *)u;
+    void *p;
+    if (++c->calls == c->fail_at) return NULL;
+    p = lnv_alloc(lnv_default_allocator(), n, al);
+    if (p != NULL) c->live_bytes += (uint64_t)n;
+    return p;
+}
+
+static void *po_fa_realloc_(void *u, void *q, size_t on, size_t n, size_t al)
+{
+    PoFailAlloc_ *c = (PoFailAlloc_ *)u;
+    void *p;
+    if (++c->calls == c->fail_at) return NULL;
+    p = lnv_realloc(lnv_default_allocator(), q, on, n, al);
+    if (p != NULL) c->live_bytes = c->live_bytes - (uint64_t)on + (uint64_t)n;
+    return p;
+}
+
+static void po_fa_free_(void *u, void *q, size_t n, size_t al)
+{
+    PoFailAlloc_ *c = (PoFailAlloc_ *)u;
+    if (q == NULL) return;
+    c->live_bytes -= (uint64_t)n;
+    lnv_free(lnv_default_allocator(), q, n, al);
+}
+
+static void test_path_ops_oom_zero_leak(void)
+{
+    static const LnvPathVerb sq_v[] = {
+        LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE
+    };
+    static const LnvVec2 sq_p[] = {{0, 0}, {100, 0}, {100, 100}, {0, 100}};
+    LnvPathData sq = {sq_v, 5u, sq_p, 4u};
+    uint32_t kind;
+    for (kind = 0u; kind < 6u; ++kind) {
+        uint64_t fail_at;
+        for (fail_at = 1u; fail_at < 200u; ++fail_at) {
+            PoFailAlloc_ fa;
+            LnvPathOwned out = lnv_path_owned_default();
+            LnvResult r;
+            memset(&fa, 0, sizeof(fa));
+            fa.fail_at = fail_at;
+            fa.iface.size = (uint32_t)sizeof(LnvAllocator);
+            fa.iface.user = &fa;
+            fa.iface.alloc = po_fa_alloc_;
+            fa.iface.realloc = po_fa_realloc_;
+            fa.iface.free = po_fa_free_;
+            if (kind == 0u) {
+                r = lnv_path_interpolate(&fa.iface, &sq, &sq, 0.5f, &out);
+            } else if (kind == 1u) {
+                r = lnv_path_boolean(&fa.iface, &sq, LNV_FILL_NONZERO, &sq, LNV_FILL_NONZERO,
+                                     LNV_PATH_BOOL_UNION, 0.25f, &out);
+            } else if (kind == 2u) {
+                r = lnv_path_offset(&fa.iface, &sq, LNV_FILL_NONZERO, 5.0f,
+                                    LNV_STROKE_JOIN_MITER, 0.0f, 0.25f, &out);
+            } else if (kind == 3u) {
+                LnvPathStrokeDesc sd = lnv_path_stroke_desc_default();
+                sd.width = 4.0f;
+                r = lnv_path_stroke_to_outline(&fa.iface, &sq, &sd, &out);
+            } else if (kind == 4u) {
+                r = lnv_path_simplify(&fa.iface, &sq, 0.5f, &out);
+            } else {
+                LnvPathPolygonDesc pd = lnv_path_polygon_desc_default();
+                r = lnv_path_make_polygon(&fa.iface, &pd, &out);
+            }
+            lnv_path_owned_free(&out);
+            LNV_CHECK_EQ_U64(fa.live_bytes, 0u);
+            if (r == LNV_OK) break;
+        }
+    }
+}
+
 LNV_TEST_SUITE(path_ops) = {
     {"path_ops.boolean_oracle", test_path_ops_boolean_oracle},
     {"path_ops.offset_and_collapse", test_path_ops_offset_and_collapse},
@@ -1375,5 +1456,6 @@ LNV_TEST_SUITE(path_ops) = {
     {"path_ops.measure_and_segment", test_path_ops_measure_and_segment},
     {"path_ops.interpolate_and_zero_alloc", test_path_ops_interpolate_and_zero_alloc},
     {"path_ops.parametric_shapes_and_validation", test_path_ops_parametric_shapes_and_validation},
+    {"path_ops.oom_zero_leak", test_path_ops_oom_zero_leak},
 };
 LNV_TEST_SUITE_COUNT(path_ops);

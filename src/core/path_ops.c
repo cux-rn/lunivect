@@ -255,6 +255,8 @@ static LnvResult po_out_reserve_(const LnvAllocator *alloc,
     uint32_t new_pcap = out_path->point_cap;
     size_t vbytes = 0u, pbytes = 0u;
 
+    out_path->size = (uint32_t)sizeof(LnvPathOwned);
+    out_path->alloc = alloc;
     if (need_points > LNV_PATH_OPS_MAX_OUTPUT_POINTS) {
         po_out_fail_(out_path);
         return LNV_ERR_LIMIT_EXCEEDED;
@@ -338,8 +340,6 @@ static LnvResult po_out_reserve_(const LnvAllocator *alloc,
     }
     LNV_UNUSED(new_vcap);
     LNV_UNUSED(new_pcap);
-    out_path->size = (uint32_t)sizeof(LnvPathOwned);
-    out_path->alloc = alloc;
     return LNV_OK;
 }
 
