@@ -1313,7 +1313,21 @@ void lnv_canvas_pop(LnvCanvas *c)
                 item.extra_tex_id = cp->tex.id;
                 item.mask_tex_id = c->has_mask_clip ? c->mask_tex_id : 0u;
                 if (c->has_mask_clip) c->mask_used = true;
-                res = lnv_r2d_push_item_(c->r2d, &item);
+                if (comp_blend == LNV_CANVAS_BLEND_NORMAL &&
+                    c->target_format == LNV_GPU_FORMAT_RGBA16_FLOAT) {
+                    /* KI-309: clamp only the alpha used in (1 - src.a) on float targets while keeping
+                     * layer RGB and alpha untouched: dst *= (1 - saturate(src.a)), then dst += src. */
+                    item.blend = LNV_R2D_BLEND_ERASE;
+                    item.inst.meta[1] = 2.0f;
+                    res = lnv_r2d_push_item_(c->r2d, &item);
+                    if (res == LNV_OK) {
+                        item.blend = LNV_CANVAS_BLEND_ADD;
+                        item.inst.meta[1] = lnv_r2d_target_is_linear_(cp->format) ? 1.0f : 0.0f;
+                        res = lnv_r2d_push_item_(c->r2d, &item);
+                    }
+                } else {
+                    res = lnv_r2d_push_item_(c->r2d, &item);
+                }
                 if (res != LNV_OK) {
                     lnv_r2d_canvas_fail_(c, res, "lnv_canvas_pop: out of memory recording layer composite");
                 }

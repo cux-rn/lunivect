@@ -4303,6 +4303,97 @@ static void run_ki307_asymmetric_rrect(LnvGpuBackend backend)
     ft_destroy(&f);
 }
 
+/* ---- KI-309: float canvas NORMAL layer composite must clamp (1 - src.a) at 0 without clamping color ---- */
+
+static void ki309_draw_alpha_gt1_(LnvCanvas *c, void *user)
+{
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvPaint red = lnv_paint_solid(lnv_color8(255u, 0u, 0u, 255u));
+    int i;
+    LNV_UNUSED(user);
+    l.bounds = lnv_rect(10.0f, 10.0f, 60.0f, 50.0f);
+    lnv_canvas_push_layer(c, &l);
+    lnv_canvas_push_blend(c, LNV_CANVAS_BLEND_ADD);
+    for (i = 0; i < 3; ++i) {
+        lnv_canvas_fill_rect(c, lnv_rect(10.0f, 10.0f, 60.0f, 50.0f), &red);
+    }
+    lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+}
+
+static void run_ki309_float_layer_alpha_gt1(LnvGpuBackend backend)
+{
+    LnvGpuFormatFeatures need = LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_BLENDABLE |
+                                LNV_GPU_FORMAT_FEATURE_SAMPLED;
+    LnvGpuTextureDesc td;
+    LnvGpuTexture rt8, rt16;
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer rb16 = {0u};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    uint16_t *px;
+    const uint16_t *mid;
+    float r, g, b, a;
+    FtFx f;
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    if ((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_RGBA16_FLOAT) & need) != need) {
+        printf("  SKIP: device lacks blendable RGBA16_FLOAT\n");
+        ft_destroy(&f);
+        return;
+    }
+    rt8 = f.rt;
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA16_FLOAT;
+    td.width = FT_W;
+    td.height = FT_H;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &rt16) == LNV_OK);
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)FT_PITCH16 * FT_H;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &rb16) == LNV_OK);
+    px = (uint16_t *)malloc((size_t)FT_PITCH16 * FT_H);
+    LNV_REQUIRE(px != NULL);
+
+    f.rt = rt16;
+    /* Clear to mid-grey (sRGB 188 ≈ linear 0.503), composite a layer with premul RGBA (3, 0, 0, 3).
+     * Old code computed 0.503 * (1 - 3) = -1.006 in G/B and A = 3 + 1 * (-2) = 1.
+     * Fixed: clamp only alpha in (1 - a) to 1 -> R=3.0, G=0.0, B=0.0, A=3.0. */
+    LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(188u, 188u, 188u, 255u), ki309_draw_alpha_gt1_, NULL));
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+    memset(&reg, 0, sizeof(reg));
+    reg.width = FT_W;
+    reg.height = FT_H;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt16, &reg, rb16, 0u, FT_PITCH16);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+    LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb16, 0u, px, (uint64_t)FT_PITCH16 * FT_H));
+
+    mid = (const uint16_t *)((const unsigned char *)px + (size_t)30 * FT_PITCH16 + (size_t)30 * 8u);
+    r = ft_half(mid[0]);
+    g = ft_half(mid[1]);
+    b = ft_half(mid[2]);
+    a = ft_half(mid[3]);
+    if (g < -0.001f || b < -0.001f || fabsf(r - 3.0f) > 0.02f || fabsf(a - 3.0f) > 0.02f) {
+        lnv_test_failf(__FILE__, __LINE__,
+                       "ki309 got (%.3f, %.3f, %.3f, %.3f), want (3.000, 0.000, 0.000, 3.000)",
+                       (double)r, (double)g, (double)b, (double)a);
+    }
+
+    free(px);
+    lnv_gpu_buffer_destroy(f.dev, rb16);
+    lnv_gpu_texture_destroy(f.dev, rt16);
+    f.rt = rt8;
+    ft_destroy(&f);
+}
+
 #define DEFINE_FILTER_SUITE(name, backend_enum)                                                      \
     static void ft_##name##_blur(void) { run_filter_blur(backend_enum); }                            \
     static void ft_##name##_tile(void) { run_filter_tile_modes(backend_enum); }                      \
@@ -4345,6 +4436,7 @@ static void run_ki307_asymmetric_rrect(LnvGpuBackend backend)
     static void ft_##name##_gl_res(void) { run_glass_resources(backend_enum); }                      \
     static void ft_##name##_gl_valid(void) { run_glass_validation(backend_enum); }                   \
     static void ft_##name##_ki307(void) { run_ki307_asymmetric_rrect(backend_enum); }                \
+    static void ft_##name##_ki309(void) { run_ki309_float_layer_alpha_gt1(backend_enum); }           \
     LNV_TEST_SUITE(render2d_filters_##name) = {                                                      \
         {"render2d." #name ".filter_blur", ft_##name##_blur},                                        \
         {"render2d." #name ".filter_tile_modes", ft_##name##_tile},                                  \
@@ -4387,6 +4479,7 @@ static void run_ki307_asymmetric_rrect(LnvGpuBackend backend)
         {"render2d." #name ".glass_resources", ft_##name##_gl_res},                                  \
         {"render2d." #name ".glass_validation", ft_##name##_gl_valid},                               \
         {"render2d." #name ".ki307_asymmetric_rrect", ft_##name##_ki307},                            \
+        {"render2d." #name ".ki309_float_layer_alpha_gt1", ft_##name##_ki309},                       \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_filters_##name);
 
