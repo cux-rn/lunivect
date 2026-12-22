@@ -256,7 +256,7 @@
 | T5-OPUS-E | UI 子树离屏纹理源（像素尺寸、mipmap + 三线性采样器、live/manual 刷新、`hide_source`、借用纹理句柄；已并入 `RFC-0029` §3.7） | RFC-0029 | not started（随 `T6-FX-04` 推进） |
 | T5-OPUS-G | 列表增强：虚拟化网格视图（GridView）、弹簧平滑滚轮、精确触控板滚动标志与细滚动条样式（需先补 RFC 或并入后续修订） | T5-UI-06 | not started |
 | T5-OPUS-I | 异步图片提供器（自定义 URL scheme、私有惰性线程池、面积平均缩放、内存 LRU、失败缓存与失效，RFC-0034；WebP 另需 ADR） | RFC-0034（PR #407） | in progress（PR #410） |
-| T5-OPUS-M | 帧率上限（每窗口 120/60/30/跟随屏幕）、呈现回调与图形管线缓存持久化（Vulkan/D3D12/GLES3/Metal） | — | not started |
+| T5-OPUS-M | 帧率上限（每窗口 120/60/30/跟随屏幕）与呈现回调（`RFC-0033` Accepted；管线缓存持久化已拆出，见 §6） | T5-PERF-07 | in progress (Neon, 2026-12-22；Part 1 每窗口帧率上限 PR #413；Part 2 呈现回调与交换链硬件反馈 DXGI/Metal PR #415，Vulkan/GLES3 第一版返回 `LNV_ERR_UNSUPPORTED`，Metal 有效时间戳数量待 macOS CI 日志核实) |
 | T5-OPUS-N | 文本属性补齐（`letterSpacing`/`fontFeatures`/缩字号适配）与运行时语言切换批量重算全部 `tr()` 绑定 | T5-UI-05 | not started |
 | T5-OPUS-Q | 运行时改键 `LnvKeymap`（复用已 Accepted 的 `RFC-0028` §4，直接跟踪 `T5-WB-01`） | T5-WB-01 | not started（见 `T5-WB-01`） |
 | T5-OPUS-S | 跨平台文件系统监视（Win `ReadDirectoryChangesW` / macOS FSEvents / Linux inotify，结果回投主线程） | — | not started |
@@ -283,7 +283,7 @@
 | T6-RFC-05 | 渲染线程 RFC（目标 1.0；先在 Windows D3D11 与 Adreno 650 GLES3 做原型测量收益与风险，须覆盖“渲染线程动画 + 逐帧回调混用”刷新率减半场景；`RFC-0029` OQ-6 #47） | T6-RFC-03 | not started |
 | T6-FX-01 | Core 平滑圆角、Oklab/OKLCH 色彩 API 与渐变色空间（`RFC-0029` §2.1–2.2） | T6-RFC-03 | in progress (Neon, 2026-12-22；`shape_params.h`/`color_ops.h` 与独立 CAM16/L* 13 阶调色板已实现，待 CI 与审查) |
 | T6-FX-02 | Core 路径运算 `core/path_ops.h`（布尔、偏移、描边转路径、化简、弧长采样；`RFC-0029` §2.3） | T6-RFC-03 | in progress (Neon, 2026-12-22；四组枚举下沉 `core/path.h`、纯 C17 路径运算/测量/插值/参数化形状、`fuzz_path_ops` 与 CI 接入已实现，待 CI 与审查) |
-| T6-FX-03 | Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（`RFC-0029` §3.1–3.3） | T6-RFC-03, T6-FX-01 | not started |
+| T6-FX-03 | Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（`RFC-0029` §3.1–3.3） | T6-RFC-03, T6-FX-01 | in progress (Claude, 2026-12-22；第 1 部分：滤镜链、高斯模糊、投影/内阴影/发光、颜色矩阵、膨胀/腐蚀，`RFC-0029` §3.2.1；其余滤镜、图层样式、复合蒙版、3D LUT 待续) |
 | T6-FX-04 | Render2D 辉光 Bloom、帧反馈、网格扭曲、自定义滤镜模式与内置效果/光效预设 + GLES3 接线（`RFC-0029` §3.4–3.6） | T6-FX-03, T7-GPU-01 | not started |
 | T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | not started |
 | T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | not started |
