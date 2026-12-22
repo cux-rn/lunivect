@@ -14878,6 +14878,7 @@ static void test_text_area_bar_corner(void)
     LnvRect b, r;
     uint32_t total = 0u;
     char text[600];
+    float end, travel;
     size_t i;
     for (i = 0u; i + 1u < sizeof(text); ++i) text[i] = i >= 300u && i % 8u == 7u ? '\n' : 'x';
     text[i] = '\0';
@@ -14898,6 +14899,21 @@ static void test_text_area_bar_corner(void)
     LNV_CHECK_EQ_U64(g.scrolled.count, 1u);
     LNV_CHECK(g.scrolled.last_offset.x > 100.0f);
     LNV_CHECK_NEAR(g.scrolled.last_offset.y, 0.0f, 0.0f);
+
+    /* The lower bar ends at the corner: that decides how far its thumb has to go. */
+    LNV_CHECK_OK(lnv_text_area_set_text(g.f.ui, g.node, text, sizeof(text) - 1u));
+    sb_frame_(&g, 16000000LL);
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(g.f.ui, lnv_semantic_id_node(g.node), 200u, 210u, &r, 1u, &total));
+    sb_send_(&g, LNV_EVENT_POINTER_DOWN, b.x + 10.0f, b.y + b.h - 4.0f);
+    sb_send_(&g, LNV_EVENT_POINTER_MOVE, b.x + 1000.0f, b.y + b.h - 4.0f);
+    sb_frame_(&g, 16000000LL);
+    end = g.scrolled.last_offset.x;
+    sb_send_(&g, LNV_EVENT_POINTER_MOVE, b.x + 60.0f, b.y + b.h - 4.0f);
+    sb_send_(&g, LNV_EVENT_POINTER_UP, b.x + 60.0f, b.y + b.h - 4.0f);
+    sb_frame_(&g, 16000000LL);
+    /* 290: without the border and the other bar. 272: that without the padding, and room for the caret. */
+    travel = 290.0f - 290.0f * 272.0f / (272.0f + end);
+    LNV_CHECK_NEAR(g.scrolled.last_offset.x, 50.0f * end / travel, 1.0f);
     sb_close_(&g, LNV_WIDGET_TEXT_AREA);
 }
 
