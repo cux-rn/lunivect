@@ -72,6 +72,7 @@ bool lnv_app_frame_cap_validate_(LnvFrameRateCapMode mode, float fps);
 bool lnv_app_frame_cap_check_(const LnvAppFrameCapState_ *st, bool fifo_snap, int64_t now_ns,
                               int64_t *out_wake_ns, int64_t *out_present_time_ns);
 int64_t lnv_app_frame_cap_commit_(LnvAppFrameCapState_ *st, bool fifo_snap, int64_t now_ns);
+int64_t lnv_app_clamp_ui_time_ns_(int64_t *last_ns, int64_t candidate_ns);
 
 /* Bounded ordered pending presentation feedback queue (RFC-0033 §2.2, capacity = 64). */
 #define LNV_APP_PRESENT_QUEUE_CAP 64u

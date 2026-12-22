@@ -61,4 +61,9 @@
 2. **修复测试**：两个新增 UI 限帧测试改用 `fx_init_pure_ui_fixed_motion_`（设置 `d.prefs_flags = LNV_APP_PREFS_NO_AUTO_REDUCED_MOTION`），消除宿主动画设置依赖；排查 `tests/app/` 无其他测试调用 `lnv_node_animate` / `lnv_anim_*`。
 3. **登记新发现问题**（按审查意见本 PR 不改产品代码）：
    - `docs/known-issues/KI-1116.md`：主窗限帧被推迟期间，无动画的未限帧浮动辅窗仍因共享 `lnv_ui_needs_frame` 重复重绘。
-   - `docs/known-issues/KI-1117.md`：主窗限帧与未限帧辅窗并存时，共享 `ui_present_ns` 在主窗未推迟/推迟间切换导致 `lnv_ui_begin_frame: time_ns must be non-decreasing`（`LNV_ERR_INVALID_ARGUMENT`）并触发 UI 退避。
+   - `docs/known-issues/KI-1117.md`：主窗限帧与未限帧辅窗并存或切换限帧时，共享 `ui_present_ns` 可能回退最多约半个刷新周期导致 `lnv_ui_begin_frame: time_ns must be non-decreasing`——**已在 Round 069 修复**（`lnv_app_clamp_ui_time_ns_` 单点取 `max(last_ui_time_ns, present_time_ns)`）。
+
+## Round 069 审查修复
+
+- **`KI-1117` 修复（`src/app/app.c`、`src/app/app_internal.h`）**：`LnvWindow::last_ui_time_ns` + `lnv_app_clamp_ui_time_ns_` 在 `lnv_app_update_ui_` 单点保证同一 `LnvUi` 的 `time_ns` 单调不减；更正 `KI-1117.md` 根因并标为 `fixed`。
+- **验证（WSL 无头 Xvfb）**：`frame_rate_cap_ui_no_spin`（`frames=5 wakeups=6`）、`frame_rate_cap_main_capped_aux_uncapped`（`total_frames=191 errors=0`）、`frame_rate_cap_virtual_clock`（8 组 `bad=0`）、`frame_rate_cap_toggle_monotonic_ui_time`（`raw_back=-4166664ns final_op=0.500`）全部通过。

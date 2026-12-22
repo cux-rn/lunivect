@@ -85,6 +85,7 @@ struct LnvWindow {
     uint64_t frame_number;
     LnvAtomicU32 ui_frame_requested; /* set from any thread by LnvUiHostServices::request_frame */
     int64_t ui_retry_ns; /* B-IDLE backoff deadline after lnv_ui_update failure (0 = healthy) */
+    int64_t last_ui_time_ns; /* monotonic floor for lnv_ui_begin_frame time_ns (KI-1117) */
     bool ui_error_logged;
     bool is_floating_aux;/* owned internally by LnvApp on behalf of owner_window->ui */
     bool hidden_with_owner; /* floating aux hidden in lockstep when owner closed/hidden */
@@ -1338,6 +1339,14 @@ int64_t lnv_app_frame_cap_commit_(LnvAppFrameCapState_ *st, bool fifo_snap, int6
     return target_ns;
 }
 
+int64_t lnv_app_clamp_ui_time_ns_(int64_t *last_ns, int64_t candidate_ns)
+{
+    int64_t prev = (last_ns != NULL) ? *last_ns : 0;
+    int64_t out = (candidate_ns < prev) ? prev : candidate_ns;
+    if (last_ns != NULL) *last_ns = out;
+    return out;
+}
+
 static int64_t lnv_app_query_window_refresh_ns_(LnvApp *app, const LnvWindow *w)
 {
     uint32_t did = (w->pw != NULL) ? lnv_platform_window_display_id(w->pw) : 0u;
@@ -1990,7 +1999,7 @@ static void lnv_app_update_ui_(LnvApp *app, LnvWindow *owner, int64_t present_ti
     ufi.width = dw > 0 ? (float)dw : 0.0f;
     ufi.height = dh > 0 ? (float)dh : 0.0f;
     ufi.content_scale = scale;
-    ufi.time_ns = present_time_ns;
+    ufi.time_ns = lnv_app_clamp_ui_time_ns_(&owner->last_ui_time_ns, present_time_ns);
     app->depth++;
     r = lnv_ui_begin_frame(owner->ui, &ufi);
     if (r == LNV_OK) r = lnv_ui_update(owner->ui);

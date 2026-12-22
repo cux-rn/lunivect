@@ -4726,6 +4726,80 @@ static void test_frame_rate_cap_virtual_clock(void)
     }
 }
 
+/* KI-1117: toggling a single 120 Hz FIFO window FIXED 60 -> NONE -> FIXED 60 must keep UI time_ns
+ * monotonic and animation opacity non-decreasing with zero errors. */
+static void test_frame_rate_cap_toggle_monotonic_ui_time(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUi *ui = NULL;
+    LnvNode box = {0u};
+    LnvValue target = lnv_value_float(1.0f);
+    LnvUiFrameInfo fi;
+    LnvAppFrameCapState_ cap;
+    int64_t refresh_ns = lnv_app_frame_cap_period_ns_(120.0f);
+    int64_t last_ui_ns = 0;
+    int64_t t_seq[5];
+    int i;
+    float prev_op = -1.0f;
+
+    memset(&cap, 0, sizeof(cap));
+    cap.refresh_ns = refresh_ns;
+    cap.period_ns = lnv_app_frame_cap_period_ns_(60.0f);
+
+    /* Build realistic FIXED 60 -> NONE -> FIXED 60 sequence on 120 Hz FIFO:
+     * frame 0 (FIXED 60 at t=0): target = 8.333 ms, next_target = 25.000 ms
+     * frame 1 (FIXED 60 at t=12.500001 ms): pred = 20.833334 >= 20.833334 -> target = 25.000 ms (+4.167 ms ahead)
+     * frame 2 (NONE at t=12.500002 ms): t + refresh_ns = 20.833335 ms (< 25.000 ms, raw regression!)
+     * frame 3 (FIXED 60 at t=30.000 ms): pred = 38.333 ms >= 41.667 - 4.167 ms -> target = 41.667 ms
+     * frame 4 (FIXED 60 at t=46.000 ms): pred = 54.333 ms -> target = 58.333 ms */
+    LNV_REQUIRE(lnv_app_frame_cap_check_(&cap, true, 0, NULL, &t_seq[0]));
+    (void)lnv_app_frame_cap_commit_(&cap, true, 0);
+    LNV_REQUIRE(lnv_app_frame_cap_check_(&cap, true, 12500001, NULL, &t_seq[1]));
+    (void)lnv_app_frame_cap_commit_(&cap, true, 12500001);
+    t_seq[2] = 12500002 + refresh_ns; /* NONE path */
+    LNV_CHECK(t_seq[2] < t_seq[1]);
+    LNV_REQUIRE(lnv_app_frame_cap_check_(&cap, true, 30000000, NULL, &t_seq[3]));
+    (void)lnv_app_frame_cap_commit_(&cap, true, 30000000);
+    LNV_REQUIRE(lnv_app_frame_cap_check_(&cap, true, 46000000, NULL, &t_seq[4]));
+    (void)lnv_app_frame_cap_commit_(&cap, true, 46000000);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_float(ui, box, LNV_PROP_OPACITY, 0.0f));
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), box) == LNV_OK);
+
+    memset(&fi, 0, sizeof(fi));
+    fi.size = (uint32_t)sizeof(fi);
+    fi.width = 200.0f;
+    fi.height = 100.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = lnv_app_clamp_ui_time_ns_(&last_ui_ns, t_seq[0]);
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_animate_to(ui, box, LNV_PROP_OPACITY, &target,
+                                      100 * LNV_NS_PER_MS, lnv_easing_preset(LNV_EASE_LINEAR), NULL));
+
+    for (i = 1; i < 5; ++i) {
+        float op;
+        int64_t clamped = lnv_app_clamp_ui_time_ns_(&last_ui_ns, t_seq[i]);
+        fi.time_ns = clamped;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        op = lnv_node_get_float(ui, box, LNV_PROP_OPACITY);
+        LNV_CHECK(op >= prev_op - 1e-6f);
+        prev_op = op;
+    }
+    printf("  toggle_monotonic_ui_time: raw_back=%lldns final_op=%.3f\n",
+           (long long)(t_seq[2] - t_seq[1]), (double)prev_op);
+    LNV_CHECK(prev_op > 0.2f);
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 typedef struct CapDeadCheck_ {
     LnvWindow *w;
     LnvResult dead_set_res;
@@ -4822,14 +4896,16 @@ static void test_frame_rate_cap_api_and_behavior(void)
     fx_destroy(&f);
 }
 
-static bool fx_init_pure_ui_fixed_motion_(AppFx *f, bool *skipped)
+static bool fx_init_pure_ui_fixed_motion_(AppFx *f, bool *skipped, const LnvLogSink *log_sink)
 {
     LnvAppDesc d = lnv_app_desc_default();
     LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvContextDesc cd = lnv_context_desc_default();
     LnvResult r;
     *skipped = false;
     memset(f, 0, sizeof(*f));
-    if (lnv_context_create(NULL, &f->ctx) != LNV_OK) return false;
+    cd.log = log_sink;
+    if (lnv_context_create(&cd, &f->ctx) != LNV_OK) return false;
 #if defined(__APPLE__)
     gd.flags = LNV_GPU_DEVICE_DEBUG;
 #else
@@ -4872,7 +4948,7 @@ static void test_frame_rate_cap_ui_no_spin(void)
     uint64_t frames, wakeups;
 
     wd_begin_("conformance.app.frame_rate_cap_ui_no_spin");
-    if (!fx_init_pure_ui_fixed_motion_(&f, &skipped)) {
+    if (!fx_init_pure_ui_fixed_motion_(&f, &skipped, NULL)) {
         wd_end_();
         if (!skipped) lnv_test_failf(__FILE__, __LINE__, "no pure-UI app (see above)");
         return;
@@ -4937,8 +5013,17 @@ static void test_frame_rate_cap_main_capped_aux_uncapped(void)
     Quitter q;
     LnvThread *t = NULL;
 
+    AppStartupLogCap_ log_cap;
+    LnvLogSink log_sink;
+    memset(&log_cap, 0, sizeof(log_cap));
+    memset(&log_sink, 0, sizeof(log_sink));
+    log_sink.size = (uint32_t)sizeof(log_sink);
+    log_sink.min_level = LNV_LOG_ERROR;
+    log_sink.write = app_startup_log_write_;
+    log_sink.user = &log_cap;
+
     wd_begin_("conformance.app.frame_rate_cap_main_capped_aux_uncapped");
-    if (!fx_init_pure_ui_fixed_motion_(&f, &skipped)) {
+    if (!fx_init_pure_ui_fixed_motion_(&f, &skipped, &log_sink)) {
         wd_end_();
         if (!skipped) lnv_test_failf(__FILE__, __LINE__, "no pure-UI app (see above)");
         return;
@@ -4992,8 +5077,10 @@ static void test_frame_rate_cap_main_capped_aux_uncapped(void)
         if (stats[i].window_id == main_id) main_seen++;
         else if (stats[i].window_id == float_id) aux_seen++;
     }
-    printf("  ui_main_capped_aux_uncapped: total_frames=%llu main_in_ring=%u aux_in_ring=%u\n",
-           (unsigned long long)(c1.frames - c0.frames), (unsigned)main_seen, (unsigned)aux_seen);
+    printf("  ui_main_capped_aux_uncapped: total_frames=%llu main_in_ring=%u aux_in_ring=%u errors=%u\n",
+           (unsigned long long)(c1.frames - c0.frames), (unsigned)main_seen, (unsigned)aux_seen,
+           (unsigned)log_cap.error_count);
+    LNV_CHECK_EQ_U64(log_cap.error_count, 0u);
     LNV_CHECK(aux_seen >= 4u);
     LNV_CHECK(aux_seen > main_seen);
 
@@ -5220,6 +5307,8 @@ LNV_TEST_SUITE(app) = {
      test_conformance_app_theme_options_ptr_versioning},
     {"app.args.frame_rate_cap_virtual_clock",
      test_frame_rate_cap_virtual_clock},
+    {"app.args.frame_rate_cap_toggle_monotonic_ui_time",
+     test_frame_rate_cap_toggle_monotonic_ui_time},
     {"conformance.app.frame_rate_cap_api_and_behavior",
      test_frame_rate_cap_api_and_behavior},
     {"conformance.app.frame_rate_cap_ui_no_spin",
