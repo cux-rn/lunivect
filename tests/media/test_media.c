@@ -3233,12 +3233,41 @@ static void test_media_m4a_edit_list_range(void)
     lnv_context_destroy(ctx);
 }
 
+/* The sample rate field of an MP4 track has 16 bits. Some writers put 96 or 192 kHz into it and lose the top
+   bits; the time scale still has the whole number. */
+static void test_media_m4a_high_sample_rate(void)
+{
+    static const uint32_t rates[3] = { 96000u, 192000u, 48000u };
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t i;
+    for (i = 0u; i < 3u; i++) {
+        size_t sz = 0u;
+        uint8_t *file = oa_load_fixture_("chirp_alac_44100.m4a", &sz);
+        OaMp4Boxes_ b = oa_mp4_boxes_(file, sz);
+        LnvMediaSource *src = NULL;
+        LnvMediaAudioTrackInfo ti;
+        qa_wr_be32_(file + b.mdhd + 20u, rates[i]); /* time scale */
+        qa_wr_be32_(file + b.mdhd + 24u, rates[i]); /* duration: 1 s, as in the edit list */
+        qa_wr_be32_(file + b.stsd + 48u, rates[i] << 16);
+        if (oa_open_m4a_(ctx, file, sz, &src)) {
+            LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+            LNV_CHECK_EQ_INT(ti.native_spec.sample_rate, rates[i]);
+            LNV_CHECK_EQ_U64(ti.total_frames, rates[i]);
+            LNV_CHECK_EQ_INT(ti.duration_ns, 1000000000);
+            lnv_media_source_destroy(src);
+        }
+        free(file);
+    }
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
     { "media.decode.m4a_seek_is_exact", test_media_m4a_seek_is_exact },
     { "media.decode.m4a_seek_past_end", test_media_m4a_seek_past_end },
     { "media.decode.m4a_edit_list_range", test_media_m4a_edit_list_range },
+    { "media.decode.m4a_high_sample_rate", test_media_m4a_high_sample_rate },
 #if defined(LNV_TEST_MEDIA_OGG) && defined(LNV_TEST_MEDIA_OPUS)
     { "media.decode.long_ogg_duration", test_media_long_ogg_duration },
     { "media.decode.long_ogg_vorbis_duration_smoke", test_media_long_ogg_vorbis_duration_smoke },

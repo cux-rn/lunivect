@@ -1539,7 +1539,11 @@ static void mp4_walk_boxes_(Mp4Ctx_ *mc, int64_t start, int64_t end, uint32_t de
                         uint32_t bps = lnv_media_rd_u16be_(e + 26);
                         uint32_t sr = lnv_media_rd_u16be_(e + 32);
                         uint64_t delay_frames = 0u;
-                        if (sr == 0u) sr = mc->cur_trak_timescale;
+                        /* The field has 16 bits. For higher rates it is 0 or, from careless writers, the rest. */
+                        if (sr == 0u || (mc->cur_trak_timescale > UINT16_MAX
+                                         && sr == (mc->cur_trak_timescale & UINT16_MAX))) {
+                            sr = mc->cur_trak_timescale;
+                        }
                         mc->info->valid = true;
                         mc->info->audio_codec = (memcmp(e + 4, "alac", 4) == 0)
                                               ? LNV_MEDIA_CODEC_ALAC : LNV_MEDIA_CODEC_AAC;
