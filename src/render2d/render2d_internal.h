@@ -174,13 +174,32 @@ typedef struct LnvR2dBox_ {
 /* One LnvFilterOp with its lengths in pixels. */
 typedef struct LnvR2dFilterStep_ {
     LnvFilterKind kind;
-    uint32_t mode;             /* tile mode, or shadow flags */
+    uint32_t mode;             /* tile mode, look-up mode, or flags */
     bool erode;
     float sigma_x, sigma_y;
     float radius_x, radius_y;  /* spread or morphology radius, >= 0 */
     float offset_x, offset_y;
-    float color[4];            /* shadow colour: premultiplied, in the target's encoding, times intensity */
-    float matrix[20];
+    float color[4];            /* shadow or line colour: premultiplied, in the target's encoding, times intensity */
+    union {
+        float matrix[20];
+        struct {
+            uint64_t tex_id;
+            uint32_t tex_w, tex_h;
+            float amount;
+        } lut;
+        struct {
+            float outer, inner;    /* widths */
+        } outline;
+        struct {
+            float dx, dy, t0;      /* t = canvas pixel . (dx, dy) + t0 */
+            float from, to;        /* opacities */
+        } fade;
+        struct {
+            float amount, cell;    /* cell: size in pixels, >= 1 */
+            float origin_x, origin_y;
+            uint32_t seed;
+        } noise;
+    } p;
     LnvR2dBox_ extent;         /* everything the input can cover */
     LnvR2dBox_ need;           /* the part of the result that is visible or read by later steps */
 } LnvR2dFilterStep_;
@@ -206,7 +225,12 @@ typedef uint32_t LnvR2dFilterShader_;
 #define LNV_R2D_FILTER_PS_SHADOW 3u
 #define LNV_R2D_FILTER_PS_MATRIX 4u
 #define LNV_R2D_FILTER_PS_TILE 5u
-#define LNV_R2D_FILTER_PS_COUNT 6u
+#define LNV_R2D_FILTER_PS_LUT 6u
+#define LNV_R2D_FILTER_PS_FADE 7u
+#define LNV_R2D_FILTER_PS_NOISE 8u
+#define LNV_R2D_FILTER_PS_EDGE 9u
+#define LNV_R2D_FILTER_PS_OUTLINE 10u
+#define LNV_R2D_FILTER_PS_COUNT 11u
 
 typedef struct LnvR2dFilterRows_ {
     float v[11][4];

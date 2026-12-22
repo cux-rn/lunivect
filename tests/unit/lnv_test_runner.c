@@ -38,6 +38,9 @@ static int matches(const char *name, int argc, char **argv)
 {
     int i, any = 0;
     for (i = 1; i < argc; ++i) {
+        if (strncmp(argv[i], "--skip=", 7) == 0 && strncmp(name, argv[i] + 7, strlen(argv[i] + 7)) == 0) return 0;
+    }
+    for (i = 1; i < argc; ++i) {
         if (argv[i][0] == '-') continue;
         any = 1;
         if (strncmp(name, argv[i], strlen(argv[i])) == 0) return 1;
