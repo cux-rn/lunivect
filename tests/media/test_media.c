@@ -2957,6 +2957,44 @@ static void test_media_feeder_boundary_after_seek(void)
     oa_rig_close_(&r);
 }
 
+/* Near the end of a song the feeder already reads the next one. Dragging the progress bar then means the song
+   that is heard; the next one still follows, from its start. */
+static void test_media_feeder_seek_applies_to_heard_track(void)
+{
+    OaFeederRig_ r;
+    LnvMediaAudioDecoder *fin = NULL;
+    int64_t bns = -1;
+
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[1]), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), 2u * OA_TRACK_FRAMES);
+    LNV_CHECK_EQ_INT(oa_stats_(&r).finished_count, 1u);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[2]), LNV_OK);
+    oa_expect_(&r, 0u, 0u, 4800u);
+
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 2400u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_stats_(&r).finished_count, 0u);
+    LNV_CHECK_EQ_INT(oa_stats_(&r).queued_next_count, 1u);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_take_finished(r.feeder, &fin, NULL, NULL), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_queue_next(r.feeder, r.dec[3]), LNV_ERR_BUSY);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), (OA_TRACK_FRAMES - 2400u) + 2u * OA_TRACK_FRAMES);
+    oa_expect_(&r, 0u, 2400u, OA_TRACK_FRAMES - 2400u);
+    oa_expect_(&r, 1u, 0u, 4800u);
+
+    /* The second track is heard now, although the first has not been taken back yet. */
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 1200u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(oa_pump_all_(&r), (OA_TRACK_FRAMES - 1200u) + OA_TRACK_FRAMES);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_take_finished(r.feeder, &fin, NULL, &bns), LNV_OK);
+    LNV_CHECK(fin == r.dec[0]);
+    LNV_CHECK_EQ_INT(bns, 0); /* already behind the listener, whose clock counts from the start of track 2 */
+    oa_expect_(&r, 1u, 1200u, OA_TRACK_FRAMES - 1200u);
+    oa_expect_(&r, 2u, 0u, OA_TRACK_FRAMES);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_take_finished(r.feeder, &fin, NULL, &bns), LNV_OK);
+    LNV_CHECK(fin == r.dec[1]);
+    LNV_CHECK_EQ_INT(bns, 200000000);
+    oa_rig_close_(&r);
+}
+
 #endif /* LNV_HAS_AUDIO */
 
 LNV_TEST_SUITE(media) = {
@@ -2987,6 +3025,7 @@ LNV_TEST_SUITE(media) = {
     { "media.feeder.queue_next_near_end_threaded", test_media_feeder_queue_next_near_end_threaded },
     { "media.feeder.error_ends_stream", test_media_feeder_error_ends_stream },
     { "media.feeder.boundary_after_seek", test_media_feeder_boundary_after_seek },
+    { "media.feeder.seek_applies_to_heard_track", test_media_feeder_seek_applies_to_heard_track },
 #endif
 };
 LNV_TEST_SUITE_COUNT(media);

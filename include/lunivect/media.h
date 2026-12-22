@@ -895,10 +895,16 @@ LNV_API void lnv_media_audio_feeder_destroy(LnvMediaAudioFeeder *feeder);
  * Asynchronous, race-free seek with ZERO decoder IO on the owner thread.
  * Supports only `LNV_MEDIA_SEEK_EXACT` (`LNV_MEDIA_SEEK_FAST` returns `LNV_ERR_UNSUPPORTED`).
  * Writes target content timestamp (ns) to `*out_target_ns` if non-NULL.
+ * `target_frame` is in the track that is being heard. Near the end of a track the feeder already reads the
+ * next one; that one is then played again from its start after the first, so it must be seekable too. This
+ * needs the decoder of the track heard: if `take_finished` has returned it before its boundary was heard,
+ * the seek applies to the track after it. After a seek the content time of the stream counts from the start
+ * of the track heard, and the boundary of every track before it is 0.
  *
  * @thread owner-thread
  * @ownership Posts async seek request and updates stream seek anchor.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED (not
+ *         `LNV_MEDIA_SEEK_EXACT`, or a track is not seekable), LNV_ERR_STALE_HANDLE, or LNV_ERR_BUSY.
  * @stability experimental
  */
 LNV_API LnvResult lnv_media_audio_feeder_seek(LnvMediaAudioFeeder *feeder, uint64_t target_frame,

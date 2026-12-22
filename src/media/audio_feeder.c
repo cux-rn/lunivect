@@ -26,7 +26,7 @@
 #endif
 
 #define LNV_FEEDER_MAX_FINISHED 16u
-/* Behind the finished tracks: the active one and the next one. */
+/* Behind the finished tracks: the active one and the next one. A seek back into an earlier track adds none. */
 #define LNV_FEEDER_MAX_TRACKS   (LNV_FEEDER_MAX_FINISHED + 2u)
 #define LNV_FEEDER_MAX_WAIT_MS  20u
 #define LNV_FEEDER_NO_SEEK      UINT64_MAX
@@ -61,7 +61,8 @@ struct LnvMediaAudioFeeder {
     LnvAtomicU32          stop_flag;
 
     /* All tracks in playing order (protected by mutex): [0, active) are finished and wait for take_finished,
-     * [active] is being decoded, the rest follows. */
+     * [active] is being decoded, the rest follows. A finished track may still be audible: what was decoded
+     * last sits in the ring. */
     FeederTrack_          tracks[LNV_FEEDER_MAX_TRACKS];
     uint32_t              track_count;
     uint32_t              active;
@@ -479,8 +480,11 @@ void lnv_media_audio_feeder_destroy(LnvMediaAudioFeeder *feeder)
 LnvResult lnv_media_audio_feeder_seek(LnvMediaAudioFeeder *feeder, uint64_t target_frame,
                                       LnvMediaSeekMode mode, int64_t *out_target_ns)
 {
+    LnvAudioPosition pos;
     int64_t target_ns;
-    LnvResult r = LNV_OK;
+    uint32_t heard = 0u;
+    uint32_t i;
+    LnvResult r;
 
     if (feeder == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!feeder_check_owner_(feeder)) return LNV_ERR_WRONG_THREAD;
@@ -488,20 +492,32 @@ LnvResult lnv_media_audio_feeder_seek(LnvMediaAudioFeeder *feeder, uint64_t targ
         /* RFC-0013 §3.6: feeder supports ONLY LNV_MEDIA_SEEK_EXACT. */
         return LNV_ERR_UNSUPPORTED;
     }
+    r = lnv_audio_stream_position(feeder->output, feeder->stream, &pos);
+    if (r != LNV_OK) return r;
     target_ns = lnv_media_frames_to_ns_(target_frame, feeder->spec.sample_rate);
 
-    /* No decoder IO here: the feeder thread goes to the position noted below. */
+    /* No decoder IO here: the feeder thread goes to the positions noted below. */
     lnv_mutex_lock(&feeder->mutex);
-    if (!feeder->tracks[feeder->active].decoder->source->track.is_seekable) r = LNV_ERR_UNSUPPORTED;
+    /* The listener means the track that is audible, which may be finished already as far as decoding goes. */
+    while (heard < feeder->active && pos.content_ns >= feeder->tracks[heard].boundary_ns) heard++;
+    for (i = heard; i <= feeder->active; i++) {
+        if (!feeder->tracks[i].decoder->source->track.is_seekable) r = LNV_ERR_UNSUPPORTED;
+    }
     if (r == LNV_OK) r = lnv_audio_stream_seek_reset(feeder->output, feeder->stream, target_ns);
     if (r == LNV_OK) {
-        feeder->tracks[feeder->active].seek_to = target_frame;
+        /* From here on the content time counts from the start of the audible track. */
+        for (i = 0u; i < heard; i++) feeder->tracks[i].boundary_ns = 0;
+        /* Tracks after it that were read ahead are played again, from their start. */
+        for (i = heard; i <= feeder->active; i++) feeder->tracks[i].seek_to = 0u;
+        feeder->tracks[heard].seek_to = target_frame;
+        feeder->active = heard;
         feeder->content_frame = target_frame;
         feeder->pcm_avail_frames = 0u;
         feeder->seek_seq++;
         lnv_atomic_store_u32(&feeder->seek_pending, 1u, LNV_ORDER_RELEASE);
         lnv_atomic_store_u32(&feeder->reached_eof, 0u, LNV_ORDER_RELEASE);
         lnv_atomic_store_u32(&feeder->last_decode_error, (uint32_t)LNV_OK, LNV_ORDER_RELEASE);
+        feeder_publish_queue_locked_(feeder);
         feeder_wake_locked_(feeder);
     }
     lnv_mutex_unlock(&feeder->mutex);

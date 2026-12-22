@@ -438,6 +438,7 @@ LNV_API void      lnv_media_audio_feeder_destroy(LnvMediaAudioFeeder *feeder);
  *   4. Feeder thread discards any buffered unwritten PCM, executes LNV_MEDIA_SEEK_EXACT on feeder thread, and resumes pushing.
  * Feeder supports ONLY LNV_MEDIA_SEEK_EXACT so the stream content anchor always equals the landed frame
  * (passing LNV_MEDIA_SEEK_FAST returns LNV_ERR_UNSUPPORTED). Writes target content timestamp to *out_target_ns (if non-NULL).
+ * The seek applies to the track that is being heard, not to the one being decoded; see "定位作用于正在听的曲目" below.
  */
 LNV_API LnvResult lnv_media_audio_feeder_seek(LnvMediaAudioFeeder *feeder, uint64_t target_frame,
                                               LnvMediaSeekMode mode, int64_t *out_target_ns);
@@ -474,6 +475,7 @@ LNV_API LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder
   - 每个非手动模式 `LnvMediaAudioFeeder` 拥有**一条独立轻线程**（不占用 `LnvJobExecutor`，避免阻塞图片/字形任务）；
   - 因 `RFC-0012` 严禁 `[audio-thread]` 调用任何条件变量/信号量，当 `LnvAudioStream` 环形缓冲满或高水位时，feeder 线程在私有条件变量上执行**定时等待（timed wait）**：等待时长按当前环内剩余已缓冲音频时长的一半计算，并钳位至 **`[2 ms, 20 ms]`**（例如环内剩 100 ms 时睡 20 ms，剩 12 ms 时睡 6 ms，剩 ≤ 4 ms 时睡 2 ms）；
   - **只有 `[owner-thread]`** 在 `feeder_seek`、`feeder_queue_next` 与 `feeder_destroy` 时主动 `signal` 该条件变量以实现毫秒级响应；`[audio-thread]` 永远不触碰任何同步原语。
+- **定位作用于正在听的曲目（T5-OPUS-A）**：供流器比声音早 200 ms 以上，曲末时可能已经在解码下一首。`feeder_seek` 用 `lnv_audio_stream_position` 与各曲目的切换点判断用户正在听哪一首，把它重新设为活跃曲目并定位；其后已经提前读过的曲目回到各自开头，仍按原顺序无缝接上（因此它们也必须可定位，否则返回 `LNV_ERR_UNSUPPORTED`）。定位后流的内容时间从这首曲目的开头算起，之前已结束、尚未取回的曲目的 `boundary_ns` 变为 0。如果应用在切换点播出之前就用 `take_finished` 取回了正在听的曲目，供流器已没有它的解码器，定位作用于下一首；因此应用应等 `content_ns >= boundary_ns` 之后再定位，或不提前取回。
 - **曲末标记规则（T5-OPUS-A）**：`mark_eos` 之后流不再接受数据，所以当前曲目解码完、又没有排队的下一首时，供流器**不立即** `mark_eos`，而是等环内剩余音频少于“20 ms（供流线程的最长等待）+ 两个设备周期”（且不超过环容量的一半）时才标记。在这之前 `queue_next` 仍按无缝路径接上下一首；标记之后（真正来不及）或发生解码错误之后，`queue_next` 返回 `LNV_ERR_PRECONDITION` 且不接管 `next_decoder`，由应用用新的 feeder 重新开始下一首。`feeder_seek` 会撤销该标记。手动泵模式下由发现剩余不足的那次 `feeder_pump` 调用标记，所以数据推完后仍要继续调用，直到 `reached_eof`。
 - **后台解码/IO 错误与 `feeder_destroy` 最坏延迟规则**：
   - **解码/IO 错误处理**：若供流线程在解码或 `reader->read` 时遇到不可恢复错误（非正常 EOF），供流线程立即记录错误码至 `last_decode_error`（仅记首个错误），**停止继续推送（不切往已排队的 `next_decoder`）**，并调用 `lnv_audio_stream_mark_eos` 让环内已缓冲 PCM 平滑播完而无爆音；应用通过 `feeder_stats` 观察 `last_decode_error != LNV_OK` 后决定跳曲或报错；
