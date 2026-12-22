@@ -4130,12 +4130,21 @@ typedef struct RetireAckSpy_ {
     uint32_t bg_acks;
     uint32_t surf_acks_in_frame;
     bool saw_sc_alive_on_ack;
+    bool saw_target_sc_alive_on_ack;
+    LnvApp *obs_app;
     bool in_frame_cb;
     bool fire_in_frame;
     bool fired_in_frame;
     bool destroy_win_on_surf_event;
     bool destroy_win_on_focus_event;
     bool fired_destroy_win;
+    bool fail_create_in_frame;
+    bool consume_terminating;
+    uint32_t terminating_seen;
+    int64_t fail_after_alloc;
+    uint32_t expected_fail_wid;
+    LnvResult fail_create_rc;
+    LnvTrackingAllocator *tr;
     LnvWindow *target_win;
 } RetireAckSpy_;
 
@@ -4144,6 +4153,11 @@ static RetireAckSpy_ g_retire_ack_spy_;
 static void retire_ack_observer_(uint32_t event_type, bool any_sc_alive)
 {
     if (any_sc_alive) g_retire_ack_spy_.saw_sc_alive_on_ack = true;
+    if (event_type == LNV_EVENT_SURFACE_DESTROYED && g_retire_ack_spy_.obs_app != NULL &&
+        g_retire_ack_spy_.expected_fail_wid != 0u &&
+        lnv_app_swapchain_alive_for_test_(g_retire_ack_spy_.obs_app, g_retire_ack_spy_.expected_fail_wid)) {
+        g_retire_ack_spy_.saw_target_sc_alive_on_ack = true;
+    }
     if (event_type == LNV_EVENT_SURFACE_DESTROYED) {
         g_retire_ack_spy_.surf_acks++;
         if (g_retire_ack_spy_.in_frame_cb) g_retire_ack_spy_.surf_acks_in_frame++;
@@ -4155,6 +4169,10 @@ static bool retire_ack_event_cb_(void *user, LnvApp *app, const LnvEvent *ev)
 {
     LNV_UNUSED(user);
     LNV_UNUSED(app);
+    if (ev->type == LNV_EVENT_TERMINATING) {
+        g_retire_ack_spy_.terminating_seen++;
+        return g_retire_ack_spy_.consume_terminating;
+    }
     if (((ev->type == LNV_EVENT_SURFACE_DESTROYED && g_retire_ack_spy_.destroy_win_on_surf_event) ||
          (ev->type == LNV_EVENT_WINDOW_FOCUS_GAINED && g_retire_ack_spy_.destroy_win_on_focus_event)) &&
         !g_retire_ack_spy_.fired_destroy_win &&
@@ -4171,8 +4189,24 @@ static bool retire_ack_frame_cb_(void *user, LnvApp *app, const LnvAppFrame *fi)
     LNV_UNUSED(user);
     LNV_UNUSED(fi);
     g_retire_ack_spy_.in_frame_cb = true;
-    if (g_retire_ack_spy_.fire_in_frame && !g_retire_ack_spy_.fired_in_frame &&
-        g_retire_ack_spy_.target_win != NULL) {
+    if (g_retire_ack_spy_.fail_create_in_frame && !g_retire_ack_spy_.fired_in_frame &&
+        g_retire_ack_spy_.tr != NULL) {
+        LnvWindow *w_fail = NULL;
+        LnvEvent ev;
+        g_retire_ack_spy_.fired_in_frame = true;
+        g_retire_ack_spy_.fail_create_rc =
+            create_window_failing_after_(app, g_retire_ack_spy_.tr, true,
+                                         g_retire_ack_spy_.fail_after_alloc, &w_fail);
+        if (g_retire_ack_spy_.fail_create_rc == LNV_OK && w_fail != NULL) {
+            lnv_window_destroy(w_fail);
+        } else {
+            memset(&ev, 0, sizeof(ev));
+            ev.window_id = g_retire_ack_spy_.expected_fail_wid;
+            ev.type = LNV_EVENT_SURFACE_DESTROYED;
+            lnv_app_dispatch_event_for_test_(app, &ev);
+        }
+    } else if (g_retire_ack_spy_.fire_in_frame && !g_retire_ack_spy_.fired_in_frame &&
+               g_retire_ack_spy_.target_win != NULL) {
         LnvEvent ev;
         g_retire_ack_spy_.fired_in_frame = true;
         memset(&ev, 0, sizeof(ev));
@@ -4283,6 +4317,154 @@ static void test_deferred_swapchain_retire_acks_after_destroy(void)
     lnv_app_destroy(app);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
     lnv_context_destroy(ctx);
+}
+
+/* KI-1110: LNV_EVENT_TERMINATING must quit LnvApp whether or not event callback returns true. */
+static void test_terminating_exits_loop(void)
+{
+    int consume;
+    for (consume = 0; consume <= 1; ++consume) {
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvAppDesc d = lnv_app_desc_default();
+        LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+        LnvWindowDesc wd = lnv_window_desc_default();
+        LnvContext *ctx = NULL;
+        LnvApp *app = NULL;
+        LnvWindow *win = NULL;
+        LnvEvent ev;
+        bool quit = false;
+        LnvResult r;
+
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+#if !defined(__APPLE__)
+        gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+        d.app_name = "Lunivect terminating test";
+        d.gpu = &gd;
+        d.callbacks.event = retire_ack_event_cb_;
+        d.callbacks.frame = retire_ack_frame_cb_;
+        r = lnv_app_create(ctx, &d, &app);
+        if (r == LNV_ERR_UNSUPPORTED && env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+            printf("  SKIP: %s\n", lnv_context_last_error(ctx));
+            lnv_context_destroy(ctx);
+            return;
+        }
+        LNV_REQUIRE(r == LNV_OK);
+        wd.title = "Terminating";
+        wd.width = 200;
+        wd.height = 120;
+        wd.frame_mode = LNV_FRAME_ON_DEMAND;
+        LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
+
+        memset(&g_retire_ack_spy_, 0, sizeof(g_retire_ack_spy_));
+        g_retire_ack_spy_.consume_terminating = (consume != 0);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TERMINATING;
+        LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(app), &ev));
+        LNV_CHECK_OK(lnv_app_poll(app, &quit));
+        LNV_CHECK_EQ_U64(g_retire_ack_spy_.terminating_seen, 1u);
+        LNV_CHECK(quit);
+        lnv_window_destroy(win);
+        lnv_app_destroy(app);
+
+        /* Also confirm lnv_app_run exits immediately on a fresh app when TERMINATING arrives. */
+        LNV_REQUIRE(lnv_app_create(ctx, &d, &app) == LNV_OK);
+        LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
+        memset(&g_retire_ack_spy_, 0, sizeof(g_retire_ack_spy_));
+        g_retire_ack_spy_.consume_terminating = (consume != 0);
+        LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(app), &ev));
+        LNV_CHECK_OK(lnv_app_run(app));
+        LNV_CHECK_EQ_U64(g_retire_ack_spy_.terminating_seen, 1u);
+
+        lnv_window_destroy(win);
+        lnv_app_destroy(app);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+}
+
+/* PR #401 follow-up #3: window created inside a callback that fails AFTER swapchain creation
+ * must already carry its platform window id so SURFACE_DESTROYED defers ack until sc is retired. */
+static void test_window_create_fail_after_sc_acks_safely(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc d = lnv_app_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvContext *ctx = NULL;
+    LnvApp *app = NULL;
+    LnvWindow *win = NULL;
+    LnvWindow *probe = NULL;
+    LnvAllocStats a, b;
+    int64_t plain_allocs;
+    uint32_t probe_wid;
+    bool quit = false;
+    LnvResult r;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+#if !defined(__APPLE__)
+    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    d.app_name = "Lunivect fail-after-sc ack test";
+    d.gpu = &gd;
+    d.callbacks.event = retire_ack_event_cb_;
+    d.callbacks.frame = retire_ack_frame_cb_;
+    r = lnv_app_create(ctx, &d, &app);
+    if (r == LNV_ERR_UNSUPPORTED && env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+        printf("  SKIP: %s\n", lnv_context_last_error(ctx));
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_destroy(&tr);
+        return;
+    }
+    LNV_REQUIRE(r == LNV_OK);
+
+    wd.title = "Host win";
+    wd.width = 200;
+    wd.height = 140;
+    wd.frame_mode = LNV_FRAME_CONTINUOUS;
+    wd.ui = false;
+    LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
+    /* Warm up UI subsystems so the failing create allocates right inside lnv_ui_create after sc. */
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(app, &wd, &probe) == LNV_OK);
+    lnv_window_destroy(probe);
+    probe = NULL;
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+
+    /* Measure plain (window + swapchain) allocations and next platform window id. */
+    lnv_tracking_allocator_stats(&tr, &a);
+    LNV_REQUIRE(create_window_failing_after_(app, &tr, false, -1, &probe) == LNV_OK);
+    probe_wid = lnv_window_id(probe);
+    lnv_tracking_allocator_stats(&tr, &b);
+    lnv_window_destroy(probe);
+    probe = NULL;
+    plain_allocs = (int64_t)(b.total_count - a.total_count);
+    LNV_REQUIRE(plain_allocs > 0);
+
+    memset(&g_retire_ack_spy_, 0, sizeof(g_retire_ack_spy_));
+    g_retire_ack_spy_.obs_app = app;
+    g_retire_ack_spy_.fail_create_in_frame = true;
+    g_retire_ack_spy_.fail_after_alloc = plain_allocs;
+    g_retire_ack_spy_.expected_fail_wid = probe_wid + 1u;
+    g_retire_ack_spy_.tr = &tr;
+    lnv_app_set_ack_sync_observer_for_test_(retire_ack_observer_);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    lnv_app_set_ack_sync_observer_for_test_(NULL);
+
+    LNV_CHECK(g_retire_ack_spy_.fired_in_frame);
+    LNV_CHECK_EQ_INT(g_retire_ack_spy_.fail_create_rc, LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK_EQ_U64(g_retire_ack_spy_.surf_acks_in_frame, 0u);
+    LNV_CHECK_EQ_U64(g_retire_ack_spy_.surf_acks, 1u);
+    LNV_CHECK(!g_retire_ack_spy_.saw_target_sc_alive_on_ack);
+
+    lnv_window_destroy(win);
+    lnv_app_destroy(app);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_destroy(&tr);
 }
 
 static void test_app_single_instance_secondary_exits(void)
@@ -4464,6 +4646,10 @@ LNV_TEST_SUITE(app) = {
      test_startup_no_error_logs},
     {"conformance.app.deferred_swapchain_retire_acks_after_destroy",
      test_deferred_swapchain_retire_acks_after_destroy},
+    {"conformance.app.terminating_exits_loop",
+     test_terminating_exits_loop},
+    {"conformance.app.window_create_fail_after_sc_acks_safely",
+     test_window_create_fail_after_sc_acks_safely},
     {"conformance.app.theme_options_ptr_versioning",
      test_conformance_app_theme_options_ptr_versioning},
 };

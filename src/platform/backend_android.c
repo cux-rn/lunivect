@@ -2248,6 +2248,10 @@ static void lnv_and_pump(LnvPlatform *p, int64_t timeout_ns)
         pthread_mutex_unlock(&st->bridge->mu);
     }
     if (timeout_ns != 0) {
+        if (st->requeue_surface_destroyed || st->requeue_will_bg || st->requeue_did_bg) {
+            const int64_t retry_ns = 10 * LNV_NS_PER_MS;
+            if (timeout_ns < 0 || timeout_ns > retry_ns) timeout_ns = retry_ns;
+        }
         lnv_platform_wait_wake_(p, timeout_ns);
         lnv_and_drain_bridge_(p, st);
     }
