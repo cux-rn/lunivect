@@ -17806,6 +17806,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_ui_register_widget_command_palette",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_command_palette(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_register_widget_dialog",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_dialog(LnvUi *ui);",
@@ -18151,6 +18157,66 @@
           "name": "lnv_status_bar_set_visible",
           "header": "lunivect/ui_workbench.h",
           "signature": "LNV_API LnvResult lnv_status_bar_set_visible(LnvUi *ui, LnvNode status_bar, const char *section_id, bool visible);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_palette_query_retain",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API void lnv_palette_query_retain(LnvPaletteQuery *query);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_palette_query_release",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API void lnv_palette_query_release(LnvPaletteQuery *query);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_palette_query_is_cancelled",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API bool lnv_palette_query_is_cancelled(const LnvPaletteQuery *query);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_palette_query_text",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API const char *lnv_palette_query_text(const LnvPaletteQuery *query, size_t *out_len);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_palette_query_max_results",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API uint32_t lnv_palette_query_max_results(const LnvPaletteQuery *query);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_command_palette_open",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_command_palette_open(LnvUi *ui, LnvNode palette, LnvViewportId viewport, const char *initial_query_utf8);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_command_palette_close",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_command_palette_close(LnvUi *ui, LnvNode palette);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_command_palette_add_provider",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_command_palette_add_provider(LnvUi *ui, LnvNode palette, const LnvPaletteProviderDesc *desc, LnvPaletteProviderId *out_id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_command_palette_remove_provider",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API void lnv_command_palette_remove_provider(LnvUi *ui, LnvNode palette, LnvPaletteProviderId id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_command_palette_submit_results",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_command_palette_submit_results(LnvUi *ui, LnvNode palette, const LnvPaletteQuery *query, const LnvPaletteItem *items, uint32_t count, bool is_final, bool *out_accepted);",
           "stability": "experimental"
         }
       ],
@@ -18847,6 +18913,41 @@
         },
         {
           "name": "LnvStatusSectionDesc",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPaletteProviderId",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPaletteQuery",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTextByteSpan",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPaletteItem",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPaletteQueryFn",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPaletteExecuteFn",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPaletteProviderDesc",
           "header": "lunivect/ui_workbench.h",
           "stability": "experimental"
         }
@@ -20893,6 +20994,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_WIDGET_COMMAND_PALETTE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "44u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_ABSOLUTE_BOTTOM",
           "header": "lunivect/ui_widgets.h",
           "value": "1u",
@@ -22588,6 +22695,42 @@
           "name": "LNV_STATUS_ALIGN_END",
           "header": "lunivect/ui_workbench.h",
           "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PALETTE_MAX_PROVIDERS",
+          "header": "lunivect/ui_workbench.h",
+          "value": "16u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PALETTE_MAX_PREFIX_BYTES",
+          "header": "lunivect/ui_workbench.h",
+          "value": "16u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PALETTE_MAX_QUERY_BYTES",
+          "header": "lunivect/ui_workbench.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PALETTE_MAX_RESULTS",
+          "header": "lunivect/ui_workbench.h",
+          "value": "200u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PALETTE_MAX_HIGHLIGHT_SPANS",
+          "header": "lunivect/ui_workbench.h",
+          "value": "32u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PALETTE_MAX_ITEM_TEXT_BYTES",
+          "header": "lunivect/ui_workbench.h",
+          "value": "512u",
           "stability": "experimental"
         }
       ]

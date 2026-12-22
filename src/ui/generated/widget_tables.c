@@ -317,6 +317,19 @@ const LnvWidgetClassDesc lnv_meta_widget_combo_box_ = {
     NULL, 0u, 0u
 };
 
+const LnvWidgetClassDesc lnv_meta_widget_command_palette_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "CommandPalette",
+    "Control",
+    LNV_CONTENT_MULTIPLE,
+    NULL, 0u,
+    NULL, 0u,
+    LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_DIALOG,
+    false,
+    NULL, 0u, 0u
+};
+
 static const LnvPropertyDesc lnv_meta_dialog_props_[] = {
     { "title", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "modal", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
@@ -1077,6 +1090,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_CHECK_BOX, &lnv_meta_widget_check_box_ },
     { LNV_WIDGET_COLUMN, &lnv_meta_widget_column_ },
     { LNV_WIDGET_COMBO_BOX, &lnv_meta_widget_combo_box_ },
+    { LNV_WIDGET_COMMAND_PALETTE, &lnv_meta_widget_command_palette_ },
     { LNV_WIDGET_DIALOG, &lnv_meta_widget_dialog_ },
     { LNV_WIDGET_DOCK, &lnv_meta_widget_dock_ },
     { LNV_WIDGET_DOCK_SPACE, &lnv_meta_widget_dock_space_ },
@@ -1112,4 +1126,4 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 43u;
+const uint32_t lnv_meta_builtin_widget_count_ = 44u;
