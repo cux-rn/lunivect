@@ -433,7 +433,6 @@ typedef struct LnvR2dFilterImage_ {
 typedef struct LnvR2dFilterBuilder_ {
     LnvRender2D *r;
     LnvGpuFormat color_format;
-    uint32_t color_depth;
     LnvR2dBox_ clip;
     LnvResult result;
 } LnvR2dFilterBuilder_;
@@ -477,9 +476,10 @@ static LnvR2dFilterImage_ r2d_flt_pass(LnvR2dFilterBuilder_ *b, LnvR2dFilterShad
         b->result = LNV_ERR_OUT_OF_MEMORY;
         return out;
     }
-    b->result = lnv_r2d_pass_acquire_(r, coverage ? LNV_GPU_FORMAT_R8_UNORM : b->color_format, b->color_depth, false,
-                                      box.x0, box.y0, (uint32_t)(box.x1 - box.x0), (uint32_t)(box.y1 - box.y0), &idx);
+    b->result = lnv_r2d_pass_acquire_(r, coverage ? LNV_GPU_FORMAT_R8_UNORM : b->color_format, false, box.x0, box.y0,
+                                      (uint32_t)(box.x1 - box.x0), (uint32_t)(box.y1 - box.y0), &idx);
     if (b->result != LNV_OK) return out;
+    lnv_r2d_pass_complete_(r, idx);
     memset(d, 0, sizeof(*d));
     d->shader = shader;
     d->tex0_id = a->tex_id;
@@ -803,7 +803,6 @@ LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint3
     uint32_t i;
     b.r = r;
     b.color_format = lp->format;
-    b.color_depth = lp->color_depth;
     b.clip = ch->clip;
     b.result = LNV_OK;
     memset(&cur, 0, sizeof(cur));

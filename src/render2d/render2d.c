@@ -583,11 +583,10 @@ static LnvResult r2d_ensure_pass_cap(LnvRender2D *r, uint32_t need)
     return LNV_OK;
 }
 
-LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, uint32_t color_depth, bool is_mask,
-                                int32_t origin_x, int32_t origin_y, uint32_t w, uint32_t h, uint32_t *out_pass_idx)
+LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, bool is_mask, int32_t origin_x, int32_t origin_y,
+                                uint32_t w, uint32_t h, uint32_t *out_pass_idx)
 {
-    uint32_t bw, bh, slot = UINT32_MAX, i, pidx, took_key = 0u;
-    uint32_t sort_key = color_depth * 2u + (is_mask ? 1u : 0u);
+    uint32_t bw, bh, slot = UINT32_MAX, i, pidx;
     bool took_released = false;
     uint64_t cur_frame, done_frame;
     LnvR2dPass_ *p;
@@ -604,15 +603,12 @@ LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, uint32_t color
     cur_frame = lnv_gpu_current_frame(r->device);
     done_frame = lnv_gpu_completed_frame(r->device);
 
-    /* First a texture an earlier pass of this canvas is done with. Passes run by descending sort_key, equal
-     * keys in recording order: with a key at most the releasing one, this pass runs after every use so far. */
+    /* First a texture earlier passes of this canvas are done with: they are complete, so this one runs later. */
     for (i = 0u; r->layer_released_count > 0u && i < r->layer_pool_count; ++i) {
         const LnvR2dLayerTex_ *lt = &r->layer_pool[i];
-        if (lt->in_use_in_canvas && lt->released && sort_key <= lt->release_key && lt->format == fmt &&
-            lt->width == bw && lt->height == bh) {
+        if (lt->in_use_in_canvas && lt->released && lt->format == fmt && lt->width == bw && lt->height == bh) {
             slot = i;
             took_released = true;
-            took_key = lt->release_key;
             break;
         }
     }
@@ -680,11 +676,8 @@ LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, uint32_t color
     p->height = h;
     p->tex_w = bw;
     p->tex_h = bh;
-    p->color_depth = color_depth;
-    p->sort_key = sort_key;
     p->pool_slot = slot;
     p->took_released = took_released;
-    p->took_key = took_key;
     p->item_count = 0u;
     p->path_vtx_count = 0u;
     p->is_mask = is_mask;
@@ -692,6 +685,13 @@ LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, uint32_t color
 
     *out_pass_idx = pidx;
     return LNV_OK;
+}
+
+void lnv_r2d_pass_complete_(LnvRender2D *r, uint32_t pass_idx)
+{
+    if (r->pass_last_run != 0u) r->passes[r->pass_last_run].next_run = pass_idx;
+    else r->pass_first_run = pass_idx;
+    r->pass_last_run = pass_idx;
 }
 
 void lnv_r2d_pass_discard_empty_(LnvRender2D *r, uint32_t pass_idx)
@@ -704,7 +704,6 @@ void lnv_r2d_pass_discard_empty_(LnvRender2D *r, uint32_t pass_idx)
         LnvR2dLayerTex_ *lt = &r->layer_pool[p->pool_slot];
         if (p->took_released) {   /* earlier passes of this canvas still draw into it */
             lt->released = true;
-            lt->release_key = p->took_key;
             r->layer_released_count++;
         } else {
             lt->last_used_frame = lt->prev_used_frame;
@@ -721,7 +720,6 @@ void lnv_r2d_pass_release_(LnvRender2D *r, uint32_t pass_idx)
     lt = &r->layer_pool[p->pool_slot];
     if (!lt->released) r->layer_released_count++;
     lt->released = true;
-    lt->release_key = p->sort_key;
 }
 
 void lnv_r2d_pass_retain_(LnvRender2D *r, uint32_t pass_idx) { r->passes[pass_idx].retained++; }
@@ -1383,6 +1381,7 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     r->path_vert_count = 0u;
     r->clip_count = 0u;
     r->pass_count = 0u;
+    r->pass_first_run = r->pass_last_run = 0u;
     r->pass_seq++;
     r->pass_grad_used = 0u;
     r->pass_glyph_hits = 0u;
@@ -1399,8 +1398,6 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     r->passes[0].height = td.height;
     r->passes[0].tex_w = td.width;
     r->passes[0].tex_h = td.height;
-    r->passes[0].color_depth = 0u;
-    r->passes[0].sort_key = 0u;
     r->passes[0].pool_slot = UINT32_MAX;
     r->passes[0].active = true;
 
@@ -1541,8 +1538,6 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
         r->grad_dirty_hi = 0u;
     }
 
-    /* Order active passes by descending sort_key (deepest masks/layers first, main pass 0 last),
-     * preserving ascending pass_idx within the same sort_key so nested R8 masks run in order. */
     pass_order = (uint32_t *)lnv_arena_alloc(&r->frame_arena, (size_t)r->pass_count * sizeof(uint32_t),
                                              LNV_R2D_ALIGNOF(uint32_t));
     pass_item_off = (uint32_t *)lnv_arena_alloc(&r->frame_arena, (size_t)r->pass_count * sizeof(uint32_t),
@@ -1556,17 +1551,10 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
     memset(pass_item_off, 0, (size_t)r->pass_count * sizeof(uint32_t));
     memset(fp_trs, 0, (size_t)r->pass_count * sizeof(LnvGpuTransient));
 
-    {
-        int sk;
-        int max_sk = (int)(LNV_CANVAS_MAX_LAYER_DEPTH * 2u + 1u);
-        for (sk = max_sk; sk >= 0; --sk) {
-            for (pi = 0u; pi < r->pass_count; ++pi) {
-                if (r->passes[pi].active && r->passes[pi].sort_key == (uint32_t)sk) {
-                    pass_order[active_pass_count++] = pi;
-                }
-            }
-        }
+    for (pi = r->pass_first_run; pi != 0u; pi = r->passes[pi].next_run) {
+        if (r->passes[pi].active) pass_order[active_pass_count++] = pi;
     }
+    pass_order[active_pass_count++] = 0u;
 
     /* Lazily create any uber, path, YUV, or custom pipelines needed across all active passes BEFORE opening passes. */
     memset(uber_used, 0, sizeof(uber_used));

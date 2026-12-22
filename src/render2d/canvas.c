@@ -661,9 +661,8 @@ static bool r2d_open_child_pass(LnvCanvas *c, LnvR2dStackKind_ kind, bool has_bo
     {
         uint32_t pw = (uint32_t)(lx1 - lx0);
         uint32_t ph = (uint32_t)(ly1 - ly0);
-        uint32_t next_color_depth = c->r2d->passes[c->current_pass].color_depth + 1u;
-        LnvResult res = lnv_r2d_pass_acquire_(c->r2d, c->target_format, next_color_depth, false,
-                                              c->pass_origin_x + lx0, c->pass_origin_y + ly0, pw, ph, &child_pass);
+        LnvResult res = lnv_r2d_pass_acquire_(c->r2d, c->target_format, false, c->pass_origin_x + lx0,
+                                              c->pass_origin_y + ly0, pw, ph, &child_pass);
         if (res != LNV_OK) {
             c->stack_depth--;
             lnv_r2d_canvas_fail_(c, res, "%s: failed to acquire offscreen layer texture", fn);
@@ -890,7 +889,6 @@ void lnv_canvas_push_clip_path(LnvCanvas *c, const LnvPathData *path, LnvFillRul
     uint32_t m_chunk = 0u, m_idx = 0u;
     uint32_t new_chunk = 0u, new_idx = 0u;
     uint32_t mask_scissor[4];
-    uint32_t owner_color_depth;
     uint32_t k;
     LnvPaint white;
     LnvR2dClipEntry_ new_ce;
@@ -946,9 +944,8 @@ void lnv_canvas_push_clip_path(LnvCanvas *c, const LnvPathData *path, LnvFillRul
 
     pw = lx1 - lx0;
     ph = ly1 - ly0;
-    owner_color_depth = c->r2d->passes[c->current_pass].color_depth;
-    res = lnv_r2d_pass_acquire_(c->r2d, LNV_GPU_FORMAT_R8_UNORM, owner_color_depth, true,
-                                c->pass_origin_x + (int32_t)lx0, c->pass_origin_y + (int32_t)ly0, pw, ph, &mask_pass);
+    res = lnv_r2d_pass_acquire_(c->r2d, LNV_GPU_FORMAT_R8_UNORM, true, c->pass_origin_x + (int32_t)lx0,
+                                c->pass_origin_y + (int32_t)ly0, pw, ph, &mask_pass);
     if (res != LNV_OK) {
         lnv_r2d_canvas_fail_(c, res, "lnv_canvas_push_clip_path: failed to acquire R8 clip mask texture");
         return;
@@ -991,6 +988,8 @@ void lnv_canvas_push_clip_path(LnvCanvas *c, const LnvPathData *path, LnvFillRul
         lnv_r2d_pass_discard_empty_(c->r2d, mask_pass);
         return;
     }
+
+    lnv_r2d_pass_complete_(c->r2d, mask_pass);
 
     /* Install the new R8 mask as the active clip on the current pass (outer SDF is already baked in). */
     memset(&new_ce, 0, sizeof(new_ce));
@@ -1243,6 +1242,7 @@ void lnv_canvas_pop(LnvCanvas *c)
             bool draw = !c->scissor_empty && comp_opacity > 0.0f, enlarge = false;
             LnvR2dBox_ box;
             float uv[4];
+            lnv_r2d_pass_complete_(c->r2d, child_pass);
             if (cp->item_count == 0u) {
                 lnv_r2d_pass_discard_empty_(c->r2d, child_pass);
                 draw = false;

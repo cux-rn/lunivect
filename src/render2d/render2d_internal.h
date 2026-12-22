@@ -158,8 +158,7 @@ typedef struct LnvR2dLayerTex_ {
     uint64_t last_used_frame;
     uint64_t prev_used_frame;  /* restored if pass ends up empty or canvas fails */
     bool in_use_in_canvas;
-    bool released;             /* its content was read for the last time in this canvas */
-    uint32_t release_key;      /* sort_key of the pass that released it (lnv_r2d_pass_release_) */
+    bool released;             /* its content was read for the last time in this canvas (lnv_r2d_pass_release_) */
 } LnvR2dLayerTex_;
 
 /* ---- Layer filters (filter.c, RFC-0029 §3.2) ------------------------------------------------- */
@@ -256,7 +255,9 @@ typedef struct LnvR2dFilterDraw_ {
     uint64_t ubuf_offset;
 } LnvR2dFilterDraw_;
 
-/* Recorded render pass node (pass 0 = main target; passes 1..N = offscreen layers / R8 masks). */
+/* Recorded render pass node (pass 0 = main target; passes 1..N = offscreen layers / R8 masks).
+ * Passes run in the order in which their recording was finished (lnv_r2d_pass_complete_): whatever a pass
+ * reads was finished before it, and pass 0 comes last. */
 typedef struct LnvR2dPass_ {
     LnvGpuTexture tex;
     LnvGpuFormat format;
@@ -266,15 +267,13 @@ typedef struct LnvR2dPass_ {
     uint32_t height;           /* active region height in physical pixels */
     uint32_t tex_w;            /* pooled texture width (>= width) */
     uint32_t tex_h;            /* pooled texture height (>= height) */
-    uint32_t color_depth;      /* 0 = main pass; 1..LNV_CANVAS_MAX_LAYER_DEPTH */
-    uint32_t sort_key;         /* 2*color_depth for color pass; 2*color_depth+1 for R8 mask pass */
+    uint32_t next_run;         /* the pass finished after this one, 0 = none */
     uint32_t pool_slot;        /* index into r->layer_pool (UINT32_MAX for pass 0) */
     uint32_t item_count;       /* draw items emitted into this pass */
     uint32_t path_vtx_count;   /* total path vertices emitted into this pass */
     bool is_mask;              /* true for R8_UNORM path clip mask passes */
     bool active;               /* false if discarded because unused / empty */
-    bool took_released;        /* reuses a texture an earlier pass of this canvas released ... */
-    uint32_t took_key;         /* ... with this release_key */
+    bool took_released;        /* reuses a texture an earlier pass of this canvas released */
     uint32_t retained;         /* > 0: lnv_r2d_pass_release_ is ignored */
     LnvR2dFilterDraw_ *filter; /* non-NULL: a filter pass; it has no draw items */
 } LnvR2dPass_;
@@ -548,6 +547,7 @@ struct LnvRender2D {
     LnvR2dPass_ *passes;
     uint32_t pass_count;
     uint32_t pass_cap;
+    uint32_t pass_first_run, pass_last_run;   /* list of finished passes (LnvR2dPass_::next_run), 0 = empty */
     LnvR2dLayerTex_ *layer_pool;
     uint32_t layer_pool_count;
     uint32_t layer_released_count;   /* entries with `released` set; plain layers never release any */
@@ -592,11 +592,13 @@ LnvResult lnv_r2d_push_item_(LnvRender2D *r, const LnvR2dDrawItem_ *item);
 LnvResult lnv_r2d_push_path_verts_(LnvRender2D *r, const LnvR2dPathVertex_ *verts, uint32_t count, uint32_t *out_first);
 LnvResult lnv_r2d_push_clip_(LnvRender2D *r, const LnvR2dClipEntry_ *clip, uint32_t *out_chunk, uint32_t *out_index);
 int lnv_r2d_target_format_index_(LnvGpuFormat fmt);
-LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, uint32_t color_depth, bool is_mask,
-                                int32_t origin_x, int32_t origin_y, uint32_t w, uint32_t h, uint32_t *out_pass_idx);
+LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, bool is_mask, int32_t origin_x, int32_t origin_y,
+                                uint32_t w, uint32_t h, uint32_t *out_pass_idx);
+/* Everything pass `pass_idx` draws is recorded. Call it once for each pass but the main one. */
+void lnv_r2d_pass_complete_(LnvRender2D *r, uint32_t pass_idx);
 void lnv_r2d_pass_discard_empty_(LnvRender2D *r, uint32_t pass_idx);
-/* No pass recorded from now on reads what pass `pass_idx` drew, and the ones that do were recorded with
- * its sort_key: later passes that run after them may take its texture. */
+/* Every pass that reads what pass `pass_idx` drew is complete: passes acquired from now on, which run after
+ * them, may take its texture. */
 void lnv_r2d_pass_release_(LnvRender2D *r, uint32_t pass_idx);
 void lnv_r2d_pass_retain_(LnvRender2D *r, uint32_t pass_idx);
 void lnv_r2d_pass_unretain_(LnvRender2D *r, uint32_t pass_idx);
