@@ -607,6 +607,8 @@ LNV_API LnvResult lnv_audio_stream_position(const LnvAudioOutput *output, LnvAud
 ```
 
 Query the latency-compensated content clock snapshot of `stream` (interpolated via history ring; RFC-0012 §4).
+Between lnv_audio_stream_seek_reset and the audio thread's next block, a stream that was draining or had ended is
+already reported as PLAYING at the target.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_STALE_HANDLE.
 @ownership Writes into caller-owned `*out_pos`.
 @thread owner-thread

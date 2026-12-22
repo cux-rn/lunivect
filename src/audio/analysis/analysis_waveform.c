@@ -37,27 +37,28 @@ struct LnvAudioWaveform {
     LnvAudioPeak       *level_data[LNV_AUDIO_WF_MAX_LEVELS];
 };
 
-static LnvResult lnv_wf_append_l0_(LnvAudioWaveformBuilder *b, float min_v, float max_v)
+/* Make room for `extra` more buckets. */
+static LnvResult lnv_wf_reserve_l0_(LnvAudioWaveformBuilder *b, uint64_t extra)
 {
-    if (b->l0_count == b->l0_cap) {
-        uint32_t new_cap = b->l0_cap == 0u ? 256u : b->l0_cap * 2u;
-        size_t old_bytes;
-        size_t new_bytes;
-        LnvAudioPeak *nb;
-        if (new_cap < b->l0_cap) return LNV_ERR_OUT_OF_MEMORY;
-        if (lnv_mul_overflow_size((size_t)b->l0_cap, sizeof(LnvAudioPeak), &old_bytes)
-            || lnv_mul_overflow_size((size_t)new_cap, sizeof(LnvAudioPeak), &new_bytes)) {
-            return LNV_ERR_OUT_OF_MEMORY;
-        }
-        nb = (LnvAudioPeak *)lnv_realloc(b->alloc, b->l0_peaks, old_bytes, new_bytes,
-                                         LNV_ALIGNOF(LnvAudioPeak));
-        if (nb == NULL) return LNV_ERR_OUT_OF_MEMORY;
-        b->l0_peaks = nb;
-        b->l0_cap = new_cap;
+    uint64_t need = (uint64_t)b->l0_count + extra;
+    uint32_t new_cap = b->l0_cap == 0u ? 256u : b->l0_cap;
+    size_t old_bytes;
+    size_t new_bytes;
+    LnvAudioPeak *nb;
+
+    if (need <= (uint64_t)b->l0_cap) return LNV_OK;
+    while ((uint64_t)new_cap < need) {
+        if (new_cap > UINT32_MAX / 2u) return LNV_ERR_OUT_OF_MEMORY;
+        new_cap *= 2u;
     }
-    b->l0_peaks[b->l0_count].min_sample = min_v;
-    b->l0_peaks[b->l0_count].max_sample = max_v;
-    b->l0_count++;
+    if (lnv_mul_overflow_size((size_t)b->l0_cap, sizeof(LnvAudioPeak), &old_bytes)
+        || lnv_mul_overflow_size((size_t)new_cap, sizeof(LnvAudioPeak), &new_bytes)) {
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    nb = (LnvAudioPeak *)lnv_realloc(b->alloc, b->l0_peaks, old_bytes, new_bytes, LNV_ALIGNOF(LnvAudioPeak));
+    if (nb == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    b->l0_peaks = nb;
+    b->l0_cap = new_cap;
     return LNV_OK;
 }
 
@@ -119,6 +120,7 @@ LnvResult lnv_audio_waveform_builder_push_f32(LnvAudioWaveformBuilder *b, const 
     uint32_t c;
     uint32_t ch;
     uint32_t bucket_len;
+    LnvResult r;
 
     if (b == NULL || (frame_count > 0u && interleaved_pcm == NULL)) {
         return LNV_ERR_INVALID_ARGUMENT;
@@ -127,6 +129,10 @@ LnvResult lnv_audio_waveform_builder_push_f32(LnvAudioWaveformBuilder *b, const 
 
     ch = b->channels;
     bucket_len = b->base_samples_per_bucket;
+
+    /* Before anything is taken: if this fails, the caller can push the same frames again. */
+    r = lnv_wf_reserve_l0_(b, ((uint64_t)b->cur_frames + (uint64_t)frame_count) / (uint64_t)bucket_len);
+    if (r != LNV_OK) return r;
 
     for (f = 0u; f < frame_count; f++) {
         const float *row = interleaved_pcm + (size_t)f * (size_t)ch;
@@ -143,12 +149,9 @@ LnvResult lnv_audio_waveform_builder_push_f32(LnvAudioWaveformBuilder *b, const 
         }
         b->cur_frames++;
         if (b->cur_frames >= bucket_len) {
-            LnvResult r = lnv_wf_append_l0_(b, b->cur_min, b->cur_max);
-            if (r != LNV_OK) {
-                /* Keep cur_frames clamped so retry/destroy stays consistent. */
-                b->cur_frames = bucket_len;
-                return r;
-            }
+            b->l0_peaks[b->l0_count].min_sample = b->cur_min;
+            b->l0_peaks[b->l0_count].max_sample = b->cur_max;
+            b->l0_count++;
             b->cur_frames = 0u;
             b->cur_min = 0.0f;
             b->cur_max = 0.0f;

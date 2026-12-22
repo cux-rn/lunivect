@@ -208,8 +208,7 @@ static ssize_t and_ds_read_at_(void *userdata, off64_t offset, void *buffer, siz
     LnvMediaReader_ *r = (LnvMediaReader_ *)userdata;
     int64_t got;
     if (r == NULL || offset < 0) return -1;
-    if (lnv_mr_seek_(r, (int64_t)offset, LNV_MEDIA_SEEK_SET) < 0) return -1;
-    got = lnv_mr_read_(r, buffer, size);
+    got = lnv_mr_read_at_(r, (int64_t)offset, buffer, size);
     return (got < 0) ? -1 : (ssize_t)got;
 }
 
