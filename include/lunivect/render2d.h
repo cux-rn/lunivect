@@ -649,8 +649,8 @@ LNV_API void lnv_canvas_push_layer(LnvCanvas *canvas, const LnvCanvasLayer *laye
  * content. A blur takes in what is really around the rectangle, and repeats the last pixels where the canvas
  * ends; with a tile mode other than DECAL it repeats the edge of the rectangle instead and ignores what is
  * outside. lnv_canvas_push_opacity applies, lnv_canvas_push_blend does not. Filters that make the backdrop
- * translucent (shadow, outline, fade, a colour matrix that changes alpha) let the original show through; a colour
- * table never does.
+ * translucent (shadow, outline, fade, a colour matrix that changes alpha) let the original show through. A colour
+ * table is taken to keep alpha: use a matrix, not a table, to make the backdrop translucent.
  *
  * It replaces the original only in the layer it is drawn in. A plain layer is seen through, but what lies below
  * that layer stays: where the canvas itself is translucent (a transparent window), its sharp original then shows

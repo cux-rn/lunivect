@@ -1952,7 +1952,7 @@ static void ft_draw_bright(LnvCanvas *c, void *user)
     lnv_canvas_pop(c);
 }
 
-/* A shadow behind something whose alpha exceeds 1 is hidden, not taken away; no intensity overflows a half float. */
+/* A shadow behind something whose alpha exceeds 1 is hidden, not taken away; the intensity stops at 1000. */
 static void run_filter_float_alpha(LnvGpuBackend backend)
 {
     const LnvGpuFormatFeatures want = LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_BLENDABLE |
@@ -1996,6 +1996,7 @@ static void run_filter_float_alpha(LnvGpuBackend backend)
         LnvFilterOp ops[2];
         FtBright k;
         const uint16_t *mid = img + (55 * FT_W + 70) * 4, *beside = img + (55 * FT_W + 43) * 4, *below = img + (84 * FT_W + 70) * 4;
+        const float limit = i == 4 ? 1002.0f : 65504.0f;
         int n, bad = 0;
         ops[0] = lnv_filter_drop_shadow(lnv_vec2(0, 8), i == 1 ? 3.0f : 0.0f, white);
         ops[1] = lnv_filter_blur(4.0f);
@@ -2006,7 +2007,7 @@ static void run_filter_float_alpha(LnvGpuBackend backend)
         LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), ft_draw_bright, &k));
         ft_read16(&f, rb, img);
         for (n = 0; n < FT_W * FT_H * 4; ++n) {   /* neither negative nor infinite nor NaN */
-            if (!(ft_half(img[n]) >= 0.0f) || ft_half(img[n]) > 65504.0f) bad++;
+            if (!(ft_half(img[n]) >= 0.0f) || ft_half(img[n]) > limit) bad++;
         }
         LNV_CHECK_EQ_U64((uint64_t)bad, 0u);
         if (i < 4 && (fabsf(ft_half(mid[0]) - 1.006f) > 0.01f || fabsf(ft_half(mid[3]) - 2.0f) > 0.01f)) {
@@ -3663,7 +3664,7 @@ static void gl_apply(Ref img, Ref behind, const LnvCanvasGlass *g, const GlPlace
         if (r.x + r.w > x1) x1 = r.x + r.w;
         if (r.y + r.h > y1) y1 = r.y + r.h;
     }
-    grow = g->shape_count > 1u ? 0.2f * g->merge : 0.0f;
+    grow = g->shape_count > 1u ? 0.3f * g->merge : 0.0f;
     if (grow == 0.0f) {
         LnvRect all = gl_snap(lnv_rect(x0, y0, x1 - x0, y1 - y0), at);
         x0 = all.x;
