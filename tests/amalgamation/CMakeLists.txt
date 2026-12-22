@@ -162,6 +162,7 @@ endforeach()
 if(LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL)
     add_executable(lnv_amal_render2d_tests
         ${_amal_tests}/render2d/render2d_main.c
+        ${_amal_tests}/render2d/test_cube_lut.c
         ${_amal_tests}/render2d/test_render2d.c
         ${_amal_tests}/render2d/test_render2d_filters.c
         ${_amal_tests}/unit/lnv_test_runner.c)
