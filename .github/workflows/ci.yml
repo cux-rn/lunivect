@@ -234,6 +234,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/checks/check_ext_zero_link.py --map build/win-media-off/lunivect.map --binary build/win-media-off/lunivect.dll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check Windows media controls have zero hard WinRT imports (RFC-0031 §6)
+        if: matrix.preset == 'win-msvc-release'
+        shell: pwsh
+        run: |
+          python tools/checks/check_media_controls_imports.py --binary build/win-msvc-release/lunivect.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Out-of-tree installed SDK smoke (static + shared, ADR-0018 / KI-024)
         if: matrix.preset == 'win-msvc-release'
         shell: pwsh
@@ -275,7 +281,7 @@ jobs:
           # Displays for the platform conformance tests: Xvfb (X11) and weston's headless backend (Wayland).
           # Fontconfig + DejaVu fonts for Text module system font discovery on Linux (T2-TEXT-01, ADR-0005).
           # Lua 5.4 for verifying Layout v1 positive corpus is valid Lua syntax (T3-LAY-01, RFC-0015 §9).
-          sudo apt-get install -y -qq xvfb weston libfontconfig-dev fonts-dejavu-core lua5.4
+          sudo apt-get install -y -qq xvfb weston dbus libfontconfig-dev fonts-dejavu-core lua5.4
       - name: Relax ASLR entropy for TSan/ASan on recent kernels
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Configure
@@ -321,6 +327,17 @@ jobs:
       # Platform conformance (T1-PLAT-02) on X11 and on Wayland, in the plain builds (the sanitizers
       # would report the uninstrumented X11/Wayland/Mesa libraries). Their GPU part presents through
       # lavapipe on Xlib and Wayland surfaces.
+      - name: System media controls MPRIS2 under dbus-run-session (RFC-0031 §6)
+        if: ${{ matrix.preset == 'linux-gcc-release' || matrix.preset == 'linux-clang-asan' || matrix.preset == 'linux-clang-tsan' }}
+        env:
+          SDL_VIDEO_DRIVER: dummy
+          LNV_TEST_REQUIRE_DBUS: '1'
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/sanitizers/lsan.supp
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1:suppressions=${{ github.workspace }}/tests/sanitizers/tsan.supp
+        run: |
+          dbus-run-session -- ./build/${{ matrix.preset }}/tests/lnv_platform_tests conformance.platform.media_controls
       - name: Platform conformance on X11 (Xvfb)
         if: ${{ !contains(matrix.preset, 'san') }}
         env:
