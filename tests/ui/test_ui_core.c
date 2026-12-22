@@ -2632,6 +2632,204 @@ static void test_class_default_updates_hot_layout_cache(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== Animation cancel/bad-replace (#20), layout immutability (#11), grid track cap (#22) ==== */
+
+typedef struct AnimPropRec_ {
+    uint32_t events;
+    float last_new;
+} AnimPropRec_;
+
+static void anim_prop_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    AnimPropRec_ *r = (AnimPropRec_ *)user;
+    const LnvValueChangedEventArgs *a = (const LnvValueChangedEventArgs *)ev->args;
+    LNV_UNUSED(ui);
+    if (a->property != LNV_PROP_OPACITY) return;
+    r->events++;
+    r->last_new = a->new_value.u.f;
+}
+
+static LnvAnimDesc anim_test_desc_(int64_t dur_ns)
+{
+    LnvAnimDesc d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.from.type = LNV_ANIM_VALUE_FLOAT;
+    d.from.v.f32 = 1.0f;
+    d.to.type = LNV_ANIM_VALUE_FLOAT;
+    d.to.v.f32 = 0.2f;
+    d.duration_ns = dur_ns;
+    d.easing = lnv_easing_preset(LNV_EASE_LINEAR);
+    d.fill_mode = LNV_ANIM_FILL_NONE;
+    return d;
+}
+
+static void test_anim_cancel_emits_prop_changed(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode p = {0u};
+    LnvAnim an = {0u};
+    LnvAnimDesc d = anim_test_desc_(100 * LNV_NS_PER_MS);
+    AnimPropRec_ rec;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    int64_t t;
+
+    memset(&rec, 0, sizeof(rec));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), p));
+    LNV_CHECK_OK(lnv_node_on(ui, p, LNV_UI_EVENT_PROPERTY_CHANGED, 0u, anim_prop_cb_, &rec, NULL));
+
+    fi.width = 400.0f; fi.height = 300.0f; fi.content_scale = 1.0f; fi.time_ns = 0;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_animate(ui, p, LNV_PROP_OPACITY, &d, &an));
+    for (t = 16; t <= 64; t += 16) {
+        fi.time_ns = t * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+    }
+    LNV_CHECK_OK(lnv_anim_cancel(lnv_ui_anim_driver(ui), an));
+    for (; t <= 240; t += 16) {
+        fi.time_ns = t * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+    }
+    LNV_CHECK(rec.events > 0u);
+    LNV_CHECK_NEAR(rec.last_new, lnv_node_get_float(ui, p, LNV_PROP_OPACITY), 1e-3f);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_anim_bad_replace_keeps_old(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode p = {0u};
+    LnvAnim an = {0u}, an2 = {0u};
+    LnvAnimDesc d = anim_test_desc_(100 * LNV_NS_PER_MS);
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), p));
+
+    fi.width = 400.0f; fi.height = 300.0f; fi.content_scale = 1.0f; fi.time_ns = 0;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_animate(ui, p, LNV_PROP_OPACITY, &d, &an));
+    fi.time_ns = 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    fi.time_ns = 48 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    d.duration_ns = -5;
+    LNV_CHECK(lnv_node_animate(ui, p, LNV_PROP_OPACITY, &d, &an2) != LNV_OK);
+    LNV_CHECK_EQ_U64(ui->active_anim_count, 1u);
+    fi.time_ns = 64 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK(lnv_node_get_float(ui, p, LNV_PROP_OPACITY) < 0.9f);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static LnvResult g_meas_set_res_ = LNV_OK, g_meas_anim_res_ = LNV_OK, g_meas_reg_res_ = LNV_OK;
+
+static LnvMeasureResult immut_measure_cb_(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult m;
+    LnvValue to;
+    LnvUiEventType et = 0u;
+    LNV_UNUSED(c);
+    memset(&to, 0, sizeof(to));
+    to.type = LNV_VALUE_FLOAT;
+    to.u.f = 0.5f;
+    g_meas_set_res_ = lnv_node_set(self->ui, self->node, LNV_PROP_OPACITY, &to);
+    g_meas_anim_res_ = lnv_node_animate_to(self->ui, self->node, LNV_PROP_OPACITY, &to, 1000,
+                                           lnv_easing_preset(LNV_EASE_STANDARD), NULL);
+    g_meas_reg_res_ = lnv_ui_register_event(self->ui, "onFromMeasureCheck", LNV_ROUTING_BUBBLE, &et);
+    m.size = lnv_vec2(10.0f, 10.0f);
+    m.baseline = NAN;
+    return m;
+}
+
+static void test_anim_rejected_inside_measure(void)
+{
+    LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassDesc d;
+    LnvWidgetClassId id = 0u;
+    LnvNode n = {0u};
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+    cb.measure = immut_measure_cb_;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.name = "MeasureMutateProbeWidget";
+    d.callbacks = &cb;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &d, &id) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, id, &n) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), n));
+
+    fi.width = 400.0f; fi.height = 300.0f; fi.content_scale = 1.0f; fi.time_ns = 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_EQ_INT(g_meas_set_res_, LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(g_meas_anim_res_, LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(g_meas_reg_res_, LNV_OK);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_grid_tracks_limit_exceeded(void)
+{
+    static LnvGridTrack tracks[300000];
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode g = {0u};
+    LnvValue v;
+    uint32_t i;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_GRID, &g) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), g));
+    for (i = 0u; i < 300000u; ++i) {
+        tracks[i].size = lnv_length_dp(1.0f);
+        tracks[i].min_size = 0.0f;
+        tracks[i].max_size = INFINITY;
+        tracks[i].shared_group = NULL;
+    }
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_TRACKS;
+    v.u.tracks.items = tracks;
+    v.u.tracks.count = 300000u;
+    LNV_CHECK_EQ_INT(lnv_node_set(ui, g, LNV_PROP_ROWS, &v), LNV_ERR_LIMIT_EXCEEDED);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_core) = {
     {"ui.core.lifecycle_and_threads", test_lifecycle_and_threads},
     {"ui.core.registry_and_callbacks", test_registry_and_callbacks},
@@ -2662,5 +2860,9 @@ LNV_TEST_SUITE(ui_core) = {
     {"ui.core.bind_failed_rebind_keeps_old", test_bind_failed_rebind_keeps_old},
     {"ui.core.bind_flush_caps_nonconverging_cycle", test_bind_flush_caps_nonconverging_cycle},
     {"ui.core.class_default_updates_hot_layout_cache", test_class_default_updates_hot_layout_cache},
+    {"ui.core.anim_cancel_emits_prop_changed", test_anim_cancel_emits_prop_changed},
+    {"ui.core.anim_bad_replace_keeps_old", test_anim_bad_replace_keeps_old},
+    {"ui.core.anim_rejected_inside_measure", test_anim_rejected_inside_measure},
+    {"ui.core.grid_tracks_limit_exceeded", test_grid_tracks_limit_exceeded},
 };
 LNV_TEST_SUITE_COUNT(ui_core);

@@ -2003,6 +2003,64 @@ static void test_popup_root_visibility_notifies_structure(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct AnnFloodCtx_ {
+    LnvNode nodes[10];
+    bool done;
+    size_t calls;
+    bool matched_hello;
+} AnnFloodCtx_;
+
+static void ann_flood_obs_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    AnnFloodCtx_ *c = (AnnFloodCtx_ *)user;
+    static char text[LNV_UI_MAX_ANNOUNCE_BYTES + 1u];
+    uint32_t i, r;
+    for (i = 0u; i < count; ++i) {
+        if (c->done || events[i].kind != LNV_SEM_EVENT_LIVE_REGION || events[i].announcement == NULL) continue;
+        c->done = true;
+        memset(text, 'x', sizeof(text));
+        for (r = 1u; r <= 1024u; ++r) {
+            uint32_t k;
+            uint32_t len = r <= LNV_UI_MAX_ANNOUNCE_BYTES ? r : LNV_UI_MAX_ANNOUNCE_BYTES;
+            text[len] = '\0';
+            for (k = 0u; k < 10u; ++k) {
+                LNV_CHECK_OK(lnv_ui_semantic_announce(ui, lnv_semantic_id_node(c->nodes[k]), LNV_LIVE_POLITE, text));
+                c->calls++;
+            }
+            text[len] = 'x';
+        }
+        c->matched_hello = (strcmp(events[i].announcement, "hello") == 0);
+    }
+}
+
+static void test_observer_announce_flood_safe(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    AnnFloodCtx_ c;
+    uint32_t i;
+
+    memset(&c, 0, sizeof(c));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    for (i = 0u; i < 10u; ++i) {
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &c.nodes[i]) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), c.nodes[i]));
+    }
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(ui, ann_flood_obs_, &c));
+    semex_step(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_semantic_announce(ui, lnv_semantic_id_node(c.nodes[0]), LNV_LIVE_POLITE, "hello"));
+    semex_step(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
+    LNV_CHECK(c.done);
+    LNV_CHECK(c.matched_hello);
+    LNV_CHECK_EQ_U64(c.calls, 10240u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.split_view_virtual_splitters", test_split_view_virtual_splitters},
     {"ui.semantics.ex.tab_view_virtual_tabs", test_tab_view_virtual_tabs},
@@ -2020,5 +2078,6 @@ LNV_TEST_SUITE(ui_semantics_ex) = {
      test_prI_readonly_text_area_live_utf8_password_oom},
     {"ui.semantics.ex.string_overrides_valid_handle", test_string_overrides_valid_handle},
     {"ui.semantics.ex.popup_root_visibility_notifies_structure", test_popup_root_visibility_notifies_structure},
+    {"ui.semantics.ex.observer_announce_flood_safe", test_observer_announce_flood_safe},
 };
 LNV_TEST_SUITE_COUNT(ui_semantics_ex);

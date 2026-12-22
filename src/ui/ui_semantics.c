@@ -1386,12 +1386,24 @@ void lnv_uisem_flush_(LnvUi *ui)
         lnv_uisem_dedup_clear_(ui);
 
         if (ui->sem_drain_v2.count > 0u) {
+            /* Move drain buffers out so re-entrant announcements/compactions inside observer cannot move them (finding 3). */
+            LnvVec drain_keep = ui->sem_drain_v2;
+            LnvVec str_keep = ui->sem_str_drain;
+            lnv_vec_init(&ui->sem_drain_v2, ui->alloc, sizeof(LnvSemanticEventV2), LNV_ALIGNOF(LnvSemanticEventV2));
+            lnv_vec_init(&ui->sem_str_drain, ui->alloc, sizeof(char), 1u);
             ui->callback_depth++;
-            fn_v2(ui, (const LnvSemanticEventV2 *)ui->sem_drain_v2.data, (uint32_t)ui->sem_drain_v2.count, user);
+            fn_v2(ui, (const LnvSemanticEventV2 *)drain_keep.data, (uint32_t)drain_keep.count, user);
             ui->callback_depth--;
+            lnv_vec_destroy(&ui->sem_drain_v2);
+            lnv_vec_destroy(&ui->sem_str_drain);
+            drain_keep.count = 0u;
+            str_keep.count = 0u;
+            ui->sem_drain_v2 = drain_keep;
+            ui->sem_str_drain = str_keep;
+        } else {
+            ui->sem_drain_v2.count = 0u;
+            ui->sem_str_drain.count = 0u;
         }
-        ui->sem_drain_v2.count = 0u;
-        ui->sem_str_drain.count = 0u;
         return;
     }
 
@@ -1458,12 +1470,24 @@ void lnv_uisem_flush_(LnvUi *ui)
     lnv_uisem_dedup_clear_(ui);
 
     if (fn != NULL && ui->sem_drain.count > 0u) {
+        /* Move drain buffers out so re-entrant announcements/compactions inside observer cannot move them (finding 3). */
+        LnvVec drain_keep = ui->sem_drain;
+        LnvVec str_keep = ui->sem_str_drain;
+        lnv_vec_init(&ui->sem_drain, ui->alloc, sizeof(LnvSemanticEvent), LNV_ALIGNOF(LnvSemanticEvent));
+        lnv_vec_init(&ui->sem_str_drain, ui->alloc, sizeof(char), 1u);
         ui->callback_depth++;
-        fn(ui, (const LnvSemanticEvent *)ui->sem_drain.data, (uint32_t)ui->sem_drain.count, user);
+        fn(ui, (const LnvSemanticEvent *)drain_keep.data, (uint32_t)drain_keep.count, user);
         ui->callback_depth--;
+        lnv_vec_destroy(&ui->sem_drain);
+        lnv_vec_destroy(&ui->sem_str_drain);
+        drain_keep.count = 0u;
+        str_keep.count = 0u;
+        ui->sem_drain = drain_keep;
+        ui->sem_str_drain = str_keep;
+    } else {
+        ui->sem_drain.count = 0u;
+        ui->sem_str_drain.count = 0u;
     }
-    ui->sem_drain.count = 0u;
-    ui->sem_str_drain.count = 0u;
 }
 
 LnvResult lnv_ui_set_semantic_observer(LnvUi *ui, LnvSemanticObserverFn fn, void *user)
