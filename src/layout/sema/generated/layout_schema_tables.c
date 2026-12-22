@@ -38,7 +38,6 @@ static const char *const lnvl_enum_table_view_scroll_bar_visibility_[] = { "auto
 static const char *const lnvl_enum_text_text_align_[] = { "start", "end", "left", "right", "center", "justify" };
 static const char *const lnvl_enum_text_text_wrap_[] = { "word", "character", "none" };
 static const char *const lnvl_enum_text_text_overflow_[] = { "clip", "ellipsis" };
-static const char *const lnvl_enum_toast_severity_[] = { "info", "success", "warning", "error" };
 static const char *const lnvl_enum_toast_placement_[] = { "topRight", "topCenter", "bottomRight", "bottomCenter" };
 static const char *const lnvl_enum_tree_view_selection_mode_[] = { "none", "single", "multiple" };
 static const char *const lnvl_enum_tree_view_scroll_bar_visibility_[] = { "auto", "always", "never" };
@@ -221,9 +220,6 @@ static const LnvlSchemaProp lnvl_schema_props_[] = {
     { "readOnly", 60u, 35u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "password", 58u, 35u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "maxLength", 48u, 35u, LNVL_VTYPE_INT32, LNVL_PROP_FLAG_BINDABLE, true, false, 0, 0.0, NULL, 0u },
-    { "severity", 133u, 36u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_toast_severity_, 4u },
-    { "durationMs", 126u, 36u, LNVL_VTYPE_INT32, LNVL_PROP_FLAG_BINDABLE, true, false, 0, 0.0, NULL, 0u },
-    { "dismissible", 105u, 36u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "placement", 132u, 36u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_toast_placement_, 4u },
     { "maxVisible", 130u, 36u, LNVL_VTYPE_INT32, LNVL_PROP_FLAG_BINDABLE, true, true, 1, 32, NULL, 0u },
     { "text", 70u, 37u, LNVL_VTYPE_STRING, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
@@ -428,11 +424,11 @@ static const LnvlSchemaWidget lnvl_schema_widgets_[] = {
     { "Text", 21u, 1, LNVL_CONTENT_NONE, false, false, 153u, 7u, 29u, 0u, 86u, 0u },
     { "TextArea", 33u, 1, LNVL_CONTENT_NONE, false, true, 160u, 10u, 29u, 3u, 86u, 5u },
     { "TextField", 22u, 1, LNVL_CONTENT_NONE, false, true, 170u, 5u, 32u, 2u, 91u, 5u },
-    { "Toast", 35u, 1, LNVL_CONTENT_NONE, false, false, 175u, 5u, 34u, 3u, 96u, 2u },
-    { "Tooltip", 23u, 1, LNVL_CONTENT_SINGLE, false, false, 180u, 1u, 37u, 0u, 98u, 0u },
-    { "TreeView", 39u, 1, LNVL_CONTENT_NONE, false, true, 181u, 5u, 37u, 3u, 98u, 4u },
-    { "VideoView", 32u, 1, LNVL_CONTENT_NONE, false, false, 186u, 8u, 40u, 0u, 102u, 0u },
-    { "Window", 24u, 1, LNVL_CONTENT_SINGLE, false, false, 194u, 1u, 40u, 0u, 102u, 0u },
+    { "Toast", 35u, 1, LNVL_CONTENT_NONE, false, false, 175u, 2u, 34u, 3u, 96u, 2u },
+    { "Tooltip", 23u, 1, LNVL_CONTENT_SINGLE, false, false, 177u, 1u, 37u, 0u, 98u, 0u },
+    { "TreeView", 39u, 1, LNVL_CONTENT_NONE, false, true, 178u, 5u, 37u, 3u, 98u, 4u },
+    { "VideoView", 32u, 1, LNVL_CONTENT_NONE, false, false, 183u, 8u, 40u, 0u, 102u, 0u },
+    { "Window", 24u, 1, LNVL_CONTENT_SINGLE, false, false, 191u, 1u, 40u, 0u, 102u, 0u },
 };
 
 static const LnvlSchemaToken lnvl_schema_tokens_[] = {
@@ -476,11 +472,11 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
 };
 
 static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
-    0xDFB93094B672608FULL,
+    0x7CCE447491657987ULL,
     lnvl_schema_widgets_,
     41u,
     lnvl_schema_props_,
-    195u,
+    192u,
     lnvl_schema_events_,
     40u,
     lnvl_schema_states_,

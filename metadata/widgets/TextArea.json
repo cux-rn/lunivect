@@ -23,7 +23,7 @@
   "events": [
     { "name": "onChange", "args": null, "routing": "bubble", "doc": "Raised when committed text changes." },
     { "name": "onSelectionChange", "args": null, "routing": "bubble", "doc": "Raised when caret or selection changes." },
-    { "name": "onScroll", "args": null, "routing": "bubble", "doc": "Raised when scroll offset changes." }
+    { "name": "onScroll", "args": "LnvScrollEventArgs", "routing": "bubble", "doc": "Raised when scroll offset changes via wheel, keyboard, drag-select, or scroll functions (not direct property writes)." }
   ],
   "states": ["hover", "focused", "focusVisible", "disabled", "invalid"]
 }

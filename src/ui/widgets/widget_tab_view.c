@@ -19,6 +19,7 @@
 typedef struct LnvUiTabSlot_ {
     LnvUiTextCache_ tc;
     LnvRect rect;
+    LnvRect icon_rect;
     LnvRect close_rect;
     float natural_extent;
     bool has_icon;
@@ -568,6 +569,14 @@ static void lnv_wtab_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
             } else {
                 sl->close_rect = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
             }
+            if (sl->has_icon) {
+                float ix = is_rtl ? (sl->rect.x + sl->rect.w - LNV_WTAB_PAD_X - LNV_WTAB_ICON_SZ)
+                                  : (sl->rect.x + LNV_WTAB_PAD_X);
+                float iy = sl->rect.y + (sl->rect.h - LNV_WTAB_ICON_SZ) * 0.5f;
+                sl->icon_rect = lnv_rect(ix, iy, LNV_WTAB_ICON_SZ, LNV_WTAB_ICON_SZ);
+            } else {
+                sl->icon_rect = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+            }
             pos += ext;
         }
     }
@@ -666,17 +675,22 @@ static void lnv_wtab_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
             lnv_canvas_fill_rect(canvas, tr, &p_hover);
         }
 
-        text_x = tr.x + LNV_WTAB_PAD_X;
+        text_x = is_rtl ? (tr.x + tr.w - LNV_WTAB_PAD_X) : (tr.x + LNV_WTAB_PAD_X);
         if (sl->has_icon && cn != NULL) {
             size_t ilen = 0u;
             const char *iname = lnv_wtab_child_str_(ui, cn, LNV_PROP_TAB_VIEW_ICON_NAME, &ilen);
-            LnvRect ib = lnv_rect(text_x, tr.y + (tr.h - LNV_WTAB_ICON_SZ) * 0.5f, LNV_WTAB_ICON_SZ, LNV_WTAB_ICON_SZ);
+            LnvRect ib = lnv_rect(bounds.x + sl->icon_rect.x, bounds.y + sl->icon_rect.y,
+                                  sl->icon_rect.w, sl->icon_rect.h);
             lnv_ui_icon_draw_(ui, canvas, iname, ib, tcol);
-            text_x += LNV_WTAB_ICON_SZ + 6.0f;
+            if (is_rtl) {
+                text_x -= LNV_WTAB_ICON_SZ + 6.0f;
+            } else {
+                text_x += LNV_WTAB_ICON_SZ + 6.0f;
+            }
         }
         if (sl->tc.valid) {
             float ty = tr.y + (tr.h - sl->tc.measured_h) * 0.5f;
-            float max_tx = is_rtl ? (tr.x + tr.w - LNV_WTAB_PAD_X - sl->tc.measured_w) : text_x;
+            float max_tx = is_rtl ? (text_x - sl->tc.measured_w) : text_x;
             lnv_w_text_cache_draw_(ui, canvas, &sl->tc, lnv_vec2(max_tx, ty), tr, true, tcol);
         }
         if (sl->closable && sl->close_rect.w > 0.0f) {
@@ -1066,4 +1080,21 @@ LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui)
 {
     return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_tab_view_, &lnv_cb_tab_view_,
                                              sizeof(LnvUiTabViewState_), LNV_ALIGNOF(LnvUiTabViewState_));
+}
+
+bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t index,
+                                  LnvRect *out_icon_rect, LnvRect *out_close_rect)
+{
+    const LnvUiNode_ *n;
+    const LnvUiTabViewState_ *st;
+    const LnvUiTabSlot_ *sl;
+    if (ui == NULL) return false;
+    n = lnv_ui_get_node_(ui, tab_view);
+    if (n == NULL || n->widget_id != LNV_WIDGET_TAB_VIEW || n->widget_state == NULL) return false;
+    st = (const LnvUiTabViewState_ *)n->widget_state;
+    if (index >= (uint32_t)st->slots.count) return false;
+    sl = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, index);
+    if (out_icon_rect != NULL) *out_icon_rect = sl->icon_rect;
+    if (out_close_rect != NULL) *out_close_rect = sl->close_rect;
+    return true;
 }

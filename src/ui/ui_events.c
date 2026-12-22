@@ -1127,8 +1127,7 @@ LnvResult lnv_uiev_snapshot_commands_(const LnvUi *ui, LnvVec *out_snaps)
 
 /* ==== Wheel Scrolling on Nearest ScrollView ================================================== */
 
-static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, float wheel_x, float wheel_y, int64_t ts_ns,
-                                       LnvVec2 vp_pt, const LnvEvent *in_ev)
+static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, float wheel_x, float wheel_y)
 {
     LnvNode cur_h = start_h;
     uint32_t guard = 0u;
@@ -1162,11 +1161,6 @@ static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, float wheel_x
                     (void)lnv_uiprop_eval_(ui, cn, po, &v_off);
                     new_off = v_off.type == LNV_VALUE_POINT ? v_off.u.vec2 : old_off;
                     if (new_off.x != old_off.x || new_off.y != old_off.y) {
-                        LnvScrollEventArgs sa;
-                        sa.offset = new_off;
-                        sa.delta = lnv_vec2(new_off.x - old_off.x, new_off.y - old_off.y);
-                        (void)lnv_uiev_dispatch_internal_(ui, cur_h, LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE, ts_ns,
-                                                          true, vp_pt, in_ev, &sa);
                         return;
                     }
                 }
@@ -1554,8 +1548,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             bool handled = lnv_uiev_dispatch_internal_(ui, hit, LNV_UI_EVENT_POINTER_WHEEL, LNV_ROUTING_TUNNEL_BUBBLE,
                                                        ev->timestamp_ns, true, pt, ev, NULL);
             if (!handled) {
-                lnv_uiev_try_wheel_scroll_(ui, hit, ev->u.pointer.wheel_x, ev->u.pointer.wheel_y, ev->timestamp_ns, pt,
-                                           ev);
+                lnv_uiev_try_wheel_scroll_(ui, hit, ev->u.pointer.wheel_x, ev->u.pointer.wheel_y);
             }
         }
         break;

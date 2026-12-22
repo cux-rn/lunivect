@@ -18,4 +18,4 @@ Scrollable viewport container clipping a single content child with configurable 
 
 | Name | Macro | Routing | Args | Description |
 |---|---|---|---|---|
-| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | — | Raised when scrollOffset changes. |
+| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | `LnvScrollEventArgs` | Raised when scrollOffset changes via wheel or lnv_scroll_view_scroll_to (not direct property writes). |

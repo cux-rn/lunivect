@@ -27,7 +27,7 @@ Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME compo
 |---|---|---|---|---|
 | `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | — | Raised when committed text changes. |
 | `onSelectionChange` | `LNV_UI_EVENT_SELECTION_CHANGE` | `bubble` | — | Raised when caret or selection changes. |
-| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | — | Raised when scroll offset changes. |
+| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | `LnvScrollEventArgs` | Raised when scroll offset changes via wheel, keyboard, drag-select, or scroll functions (not direct property writes). |
 
 ## States
 

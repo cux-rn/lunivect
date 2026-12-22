@@ -863,9 +863,6 @@
       "focusable": false,
       "summary": "Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements.",
       "properties": [
-        "severity",
-        "durationMs",
-        "dismissible",
         "placement",
         "maxVisible"
       ],

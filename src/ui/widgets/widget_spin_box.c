@@ -552,7 +552,7 @@ static LnvResult lnv_wsb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     if (st == NULL || n == NULL || io_info == NULL) return LNV_ERR_STALE_HANDLE;
     if (sub_id == 0u) {
-        io_info->base.actions = LNV_SEM_ACTION_INCREMENT | LNV_SEM_ACTION_DECREMENT | LNV_SEM_ACTION_SET_VALUE;
+        io_info->base.actions |= LNV_SEM_ACTION_INCREMENT | LNV_SEM_ACTION_DECREMENT | LNV_SEM_ACTION_SET_VALUE;
         io_info->step = (float)st->step;
         return LNV_OK;
     }

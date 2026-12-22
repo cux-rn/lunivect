@@ -912,12 +912,8 @@ const LnvWidgetClassDesc lnv_meta_widget_text_field_ = {
     NULL, 0u, 0u
 };
 
-static const char *const lnv_meta_toast_severity_vals_[] = { "info", "success", "warning", "error" };
 static const char *const lnv_meta_toast_placement_vals_[] = { "topRight", "topCenter", "bottomRight", "bottomCenter" };
 static const LnvPropertyDesc lnv_meta_toast_props_[] = {
-    { "severity", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_toast_severity_vals_, 4u, -INFINITY, INFINITY },
-    { "durationMs", LNV_VALUE_INT32, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_INT32_(4000), NULL, 0u, 0.0f, INFINITY },
-    { "dismissible", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
     { "placement", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_toast_placement_vals_, 4u, -INFINITY, INFINITY },
     { "maxVisible", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_INT32_(5), NULL, 0u, 1.0f, 32.0f },
 };
@@ -931,7 +927,7 @@ const LnvWidgetClassDesc lnv_meta_widget_toast_ = {
     "Toast",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_toast_props_, 5u,
+    lnv_meta_toast_props_, 2u,
     lnv_meta_toast_events_, 3u,
     LNV_STATE_HOVER | LNV_STATE_DISABLED,
     LNV_ROLE_TOAST,

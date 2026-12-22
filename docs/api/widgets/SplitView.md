@@ -24,7 +24,7 @@ Multi-pane split container with draggable splitters, Length min/max bounds, coll
 
 | Name | Macro | Routing | Args | Description |
 |---|---|---|---|---|
-| `onResize` | `LNV_UI_EVENT_RESIZE` | `bubble` | `LnvSplitResizeEventArgs` | Raised when a splitter drag or keyboard adjustment changes adjacent pane sizes. |
+| `onResize` | `LNV_UI_EVENT_RESIZE` | `bubble` | `LnvSplitResizeEventArgs` | Raised when a splitter drag, keyboard adjustment, or double-click collapse/reset changes adjacent pane sizes. |
 
 ## States
 
