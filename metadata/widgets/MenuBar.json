@@ -1,0 +1,16 @@
+{
+  "name": "MenuBar",
+  "since": "0.5",
+  "stability": "experimental",
+  "category": "container",
+  "summary": "In-window menu bar bound to LnvMenuModel with mnemonics, AltGr safety, RTL mirroring, and submenu navigation.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "menu_bar" },
+  "properties": [
+    { "name": "autoHideOnNativeAppMenu", "type": "Bool", "default": true, "affects": ["measure", "arrange", "render", "semantics"], "bindable": true, "doc": "Hide in-window menu bar when LnvApp uses a native global app menu (macOS)." },
+    { "name": "showMnemonics", "type": "Enum", "default": "auto", "values": ["auto", "always", "never"], "affects": ["render"], "bindable": true, "doc": "When to underline '&' mnemonic access keys." }
+  ],
+  "states": ["hover", "pressed", "focused", "focusVisible", "disabled"]
+}

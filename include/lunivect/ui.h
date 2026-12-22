@@ -521,7 +521,8 @@ typedef uint32_t LnvSemanticRole;
 #define LNV_ROLE_DOCK_SPACE 35u
 #define LNV_ROLE_GRAPH 36u
 #define LNV_ROLE_SPIN_BUTTON 37u
-#define LNV_ROLE_TOOL_BAR 39u   /* RFC-0028 §3.1 (38u reserved for MenuBar) */
+#define LNV_ROLE_MENU_BAR 38u   /* RFC-0028 §2.3 */
+#define LNV_ROLE_TOOL_BAR 39u   /* RFC-0028 §3.1 */
 #define LNV_ROLE_STATUS_BAR 40u /* RFC-0028 §3.2 */
 
 #define LNV_SEM_STATE_CHECKED 0x001u

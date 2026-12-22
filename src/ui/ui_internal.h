@@ -704,6 +704,7 @@ extern const LnvWidgetClassDesc lnv_meta_widget_property_grid_;
 extern const LnvWidgetClassDesc lnv_meta_widget_dock_space_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tool_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_command_palette_;
+extern const LnvWidgetClassDesc lnv_meta_widget_menu_bar_;
 
 /* Internal fuzzy matcher hook for unit tests (T5-WB-04, RFC-0028 §5.1). */
 typedef struct LnvWcpSpan_ {

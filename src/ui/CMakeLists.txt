@@ -18,6 +18,7 @@ set(LNV_UI_SOURCES
     ui_draw.c
     ui_icons.c
     ui_keymap.c
+    ui_menu_model.c
     widgets/widget_common.c
     widgets/widget_basic.c
     widgets/widget_controls.c
@@ -41,7 +42,8 @@ set(LNV_UI_SOURCES
     widgets/widget_dock_space.c
     widgets/widget_tool_bar.c
     widgets/widget_status_bar.c
-    widgets/widget_command_palette.c)
+    widgets/widget_command_palette.c
+    widgets/widget_menu_bar.c)
 list(TRANSFORM LNV_UI_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_UI_SOURCES ${LNV_UI_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 

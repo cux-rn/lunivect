@@ -60,6 +60,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_STATUS_BAR 42u
 #define LNV_WIDGET_TOOL_BAR 43u
 #define LNV_WIDGET_COMMAND_PALETTE 44u
+#define LNV_WIDGET_MENU_BAR 45u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -209,6 +210,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TAB_BAR_HEIGHT 144u /* Float · DockSpace */
 #define LNV_PROP_DISPLAY_MODE 145u /* Enum · ToolBar */
 #define LNV_PROP_OVERFLOW_ENABLED 146u /* Bool · ToolBar */
+#define LNV_PROP_AUTO_HIDE_ON_NATIVE_APP_MENU 147u /* Bool · MenuBar */
+#define LNV_PROP_SHOW_MNEMONICS 148u /* Enum · MenuBar */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */
@@ -260,6 +263,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_SELECTION_MODE_NONE 0u
 #define LNV_PROP_SELECTION_MODE_SINGLE 1u
 #define LNV_PROP_SELECTION_MODE_MULTIPLE 2u
+#define LNV_PROP_SHOW_MNEMONICS_AUTO 0u
+#define LNV_PROP_SHOW_MNEMONICS_ALWAYS 1u
+#define LNV_PROP_SHOW_MNEMONICS_NEVER 2u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_START 0u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_CENTER 1u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_END 2u
@@ -433,6 +439,14 @@ LNV_API LnvResult lnv_ui_register_widget_list_view(LnvUi *ui);
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget_menu(LnvUi *ui);
+/**
+ * Register the built-in `MenuBar` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_menu_bar(LnvUi *ui);
 /**
  * Register the built-in `MenuItem` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

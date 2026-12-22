@@ -323,6 +323,20 @@
       "events": []
     },
     {
+      "name": "MenuBar",
+      "id": 45,
+      "base": "Control",
+      "abstract": false,
+      "category": "container",
+      "content": "none",
+      "summary": "In-window menu bar bound to LnvMenuModel with mnemonics, AltGr safety, RTL mirroring, and submenu navigation.",
+      "properties": [
+        "autoHideOnNativeAppMenu",
+        "showMnemonics"
+      ],
+      "events": []
+    },
+    {
       "name": "MenuItem",
       "id": 29,
       "base": "Control",

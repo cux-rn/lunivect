@@ -144,6 +144,7 @@ ROLE_C = {
     "dock_space": "LNV_ROLE_DOCK_SPACE",
     "graph": "LNV_ROLE_GRAPH",
     "spin_button": "LNV_ROLE_SPIN_BUTTON",
+    "menu_bar": "LNV_ROLE_MENU_BAR",
     "tool_bar": "LNV_ROLE_TOOL_BAR",
     "status_bar": "LNV_ROLE_STATUS_BAR",
 }

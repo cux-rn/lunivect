@@ -29,6 +29,7 @@
     "accessibleName",
     "allowClose",
     "allowFloating",
+    "autoHideOnNativeAppMenu",
     "background",
     "borderBrush",
     "borderThickness",
@@ -117,6 +118,7 @@
     "showCloseButton",
     "showDescriptions",
     "showHeader",
+    "showMnemonics",
     "showSubtitles",
     "source",
     "splitterHitThickness",
@@ -498,6 +500,22 @@
       "animatable": false,
       "affects": [
         "render"
+      ]
+    },
+    "autoHideOnNativeAppMenu": {
+      "id": 147,
+      "owner": "MenuBar",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render",
+        "semantics"
       ]
     },
     "background": {
@@ -1848,6 +1866,24 @@
         "measure",
         "arrange",
         "render"
+      ]
+    },
+    "showMnemonics": {
+      "id": 148,
+      "owner": "MenuBar",
+      "type": "Enum",
+      "default": "auto",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ],
+      "values": [
+        "auto",
+        "always",
+        "never"
       ]
     },
     "showSubtitles": {

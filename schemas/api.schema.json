@@ -1204,6 +1204,12 @@
           "header": "lunivect/app.h",
           "signature": "LNV_API LnvResult lnv_app_set_has_back_stack(LnvApp *app, bool has_back_stack);",
           "stability": "experimental"
+        },
+        {
+          "name": "lnv_app_set_menu_model",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model);",
+          "stability": "experimental"
         }
       ],
       "types": [
@@ -1259,6 +1265,11 @@
         },
         {
           "name": "LnvA11yWin32Bridge",
+          "header": "lunivect/app.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvMenuModel",
           "header": "lunivect/app.h",
           "stability": "stable"
         }
@@ -17211,6 +17222,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_ui_register_widget_menu_bar",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_menu_bar(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_register_widget_menu_item",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_menu_item(LnvUi *ui);",
@@ -17359,6 +17376,30 @@
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_window(LnvUi *ui);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_menu_model_create",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_menu_model_create(LnvContext *ctx, const LnvMenuModelItem *top_menus, uint32_t count, LnvMenuModel **out_model);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_menu_model_set_items",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_menu_model_set_items(LnvMenuModel *model, const LnvMenuModelItem *top_menus, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_menu_model_destroy",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API void lnv_menu_model_destroy(LnvMenuModel *model);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_menu_bar_set_model",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_menu_bar_set_model(LnvUi *ui, LnvNode menu_bar, const LnvMenuModel *model);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_ui_command_set_checked",
@@ -18171,6 +18212,26 @@
           "name": "LnvUi",
           "header": "lunivect/ui_widgets.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvMenuModel",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMenuModelItemKind",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMenuPlatformMask",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMenuModelItem",
+          "header": "lunivect/ui_workbench.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvCommandChangeFlags",
@@ -19232,6 +19293,12 @@
           "name": "LNV_ROLE_SPIN_BUTTON",
           "header": "lunivect/ui.h",
           "value": "37u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_ROLE_MENU_BAR",
+          "header": "lunivect/ui.h",
+          "value": "38u",
           "stability": "stable"
         },
         {
@@ -20351,6 +20418,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_WIDGET_MENU_BAR",
+          "header": "lunivect/ui_widgets.h",
+          "value": "45u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_ABSOLUTE_BOTTOM",
           "header": "lunivect/ui_widgets.h",
           "value": "1u",
@@ -21227,6 +21300,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_AUTO_HIDE_ON_NATIVE_APP_MENU",
+          "header": "lunivect/ui_widgets.h",
+          "value": "147u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SHOW_MNEMONICS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "148u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -21509,6 +21594,24 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_SHOW_MNEMONICS_AUTO",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SHOW_MNEMONICS_ALWAYS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SHOW_MNEMONICS_NEVER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_TAB_BAR_ALIGNMENT_START",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -21741,6 +21844,72 @@
           "header": "lunivect/ui_widgets.h",
           "value": "271u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_MENU_MODEL_COMMAND",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MENU_MODEL_SUBMENU",
+          "header": "lunivect/ui_workbench.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MENU_MODEL_SEPARATOR",
+          "header": "lunivect/ui_workbench.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MENU_PLAT_ALL",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MENU_PLAT_WINDOWS",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MENU_PLAT_LINUX",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MENU_PLAT_MACOS",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0x4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MENU_MODEL_MAX_TOP_MENUS",
+          "header": "lunivect/ui_workbench.h",
+          "value": "32u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MENU_MODEL_MAX_DEPTH",
+          "header": "lunivect/ui_workbench.h",
+          "value": "8u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MENU_MODEL_MAX_ITEMS",
+          "header": "lunivect/ui_workbench.h",
+          "value": "512u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MENU_MODEL_MAX_LABEL_BYTES",
+          "header": "lunivect/ui_workbench.h",
+          "value": "256u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_COMMAND_CHANGE_CREATED",

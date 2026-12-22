@@ -174,6 +174,7 @@ static long role_to_uia_control_type(LnvSemanticRole role)
     case LNV_ROLE_SPIN_BUTTON: return UIA_SpinnerControlTypeId;
     case LNV_ROLE_TOOL_BAR:    return UIA_ToolBarControlTypeId;
     case LNV_ROLE_STATUS_BAR:  return UIA_StatusBarControlTypeId;
+    case LNV_ROLE_MENU_BAR:    return UIA_MenuBarControlTypeId;
     case LNV_ROLE_SCROLL_VIEW: return UIA_PaneControlTypeId;
     case LNV_ROLE_LIST:        return UIA_ListControlTypeId;
     case LNV_ROLE_LIST_ITEM:   return UIA_ListItemControlTypeId;

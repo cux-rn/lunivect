@@ -43,7 +43,8 @@
     "DockSpace": 41,
     "StatusBar": 42,
     "ToolBar": 43,
-    "CommandPalette": 44
+    "CommandPalette": 44,
+    "MenuBar": 45
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -191,7 +192,9 @@
     "allowFloating": 143,
     "tabBarHeight": 144,
     "displayMode": 145,
-    "overflowEnabled": 146
+    "overflowEnabled": 146,
+    "autoHideOnNativeAppMenu": 147,
+    "showMnemonics": 148
   },
   "events": {
     "onChange": 256,

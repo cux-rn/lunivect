@@ -15,6 +15,86 @@
 
 LNV_EXTERN_C_BEGIN
 
+/* ==== LnvMenuModel & MenuBar (RFC-0028 §2.2-§2.3, T5-WB-02) ================================== */
+
+typedef struct LnvMenuModel LnvMenuModel;
+
+typedef uint32_t LnvMenuModelItemKind;
+#define LNV_MENU_MODEL_COMMAND   0u /* binds `command_name` (or OS-handled role) */
+#define LNV_MENU_MODEL_SUBMENU   1u /* nested submenu with `children[0..child_count-1]` */
+#define LNV_MENU_MODEL_SEPARATOR 2u
+
+typedef uint32_t LnvMenuPlatformMask;
+#define LNV_MENU_PLAT_ALL     0u   /* visible on all desktop platforms */
+#define LNV_MENU_PLAT_WINDOWS 0x1u
+#define LNV_MENU_PLAT_LINUX   0x2u
+#define LNV_MENU_PLAT_MACOS   0x4u
+
+#define LNV_MENU_MODEL_MAX_TOP_MENUS   32u
+#define LNV_MENU_MODEL_MAX_DEPTH       8u
+#define LNV_MENU_MODEL_MAX_ITEMS       512u
+#define LNV_MENU_MODEL_MAX_LABEL_BYTES 256u
+
+/* Array element (RFC-0021 §3 cat. ③): flags + reserved0/reserved1 must be 0. */
+typedef struct LnvMenuModelItem {
+    LnvMenuModelItemKind kind;
+    const char *command_name;         /* COMMAND: target command name (NULL only if OS-handled role) */
+    const char *label_utf8;           /* SUBMENU: required; COMMAND: optional override (NULL = command label) */
+    uint32_t role;                    /* 0 = NONE; cross-platform role matching RFC-0026 §7 LnvAppMenuRole 0..19 */
+    LnvMenuPlatformMask platform_mask;/* 0 = all platforms */
+    const struct LnvMenuModelItem *children;
+    uint32_t child_count;
+    uint32_t flags;                   /* must be 0 */
+    uint32_t reserved0;               /* must be 0 */
+    uint32_t reserved1;               /* must be 0 */
+} LnvMenuModelItem;
+
+/**
+ * Create a declarative menu model by validating and deep-copying `top_menus`.
+ * Top-level items must all be `LNV_MENU_MODEL_SUBMENU`. Validates depth (<=8), total items (<=512),
+ * UTF-8/label limits (<=256B), zero flags/reserved fields, and role constraints
+ * (`SERVICES`/`WINDOW_MENU`/`HELP_MENU` on SUBMENU only, <=1 each; `TOGGLE_FULLSCREEN` on COMMAND only).
+ * @thread owner-thread (of `ctx`)
+ * @ownership Caller owns `*out_model` (NULL on error); destroy with lnv_menu_model_destroy.
+ *            All input strings and arrays are deep-copied before return.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_menu_model_create(LnvContext *ctx, const LnvMenuModelItem *top_menus,
+                                        uint32_t count, LnvMenuModel **out_model);
+
+/**
+ * Atomically replace all items in `model` and notify all bound `MenuBar`s and `LnvApp`.
+ * On any validation or OOM error, previous items remain intact.
+ * @thread owner-thread
+ * @ownership Borrows `model` and `top_menus` (deep-copied before return).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_menu_model_set_items(LnvMenuModel *model, const LnvMenuModelItem *top_menus,
+                                           uint32_t count);
+
+/**
+ * Destroy `model` (NULL-safe). Automatically unbinds from every attached `MenuBar` and `LnvApp`
+ * via internal observer teardown before freeing (callers do not need to unbind manually first).
+ * @thread owner-thread
+ * @ownership Consumes `model`.
+ * @return None.
+ * @stability experimental
+ */
+LNV_API void lnv_menu_model_destroy(LnvMenuModel *model);
+
+/**
+ * Bind or clear (`model == NULL`) the declarative menu model rendered by `menu_bar`.
+ * Destroying `model` automatically unbinds `menu_bar`.
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `model`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (layout/draw),
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_menu_bar_set_model(LnvUi *ui, LnvNode menu_bar, const LnvMenuModel *model);
+
 /* ==== §1.3 Command state, query, enumeration & listeners ===================================== */
 
 typedef uint32_t LnvCommandChangeFlags;

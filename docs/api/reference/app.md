@@ -531,3 +531,33 @@ and updates `lnv_platform_window_set_back_intercept` whenever either term change
 @ownership Borrows `app`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
 @stability experimental
+
+#### `LnvMenuModel`
+
+```c
+typedef struct LnvMenuModel LnvMenuModel;
+```
+
+#### `lnv_app_set_menu_model`
+
+```c
+LNV_API LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model);
+```
+
+Attach an application-wide declarative menu model to `app` (write once, run on all three desktops).
+- On Windows / Linux (`caps_ex.app_menu == false`): binds `model` to every UI window that already
+  contains a `MenuBar` widget in its UI tree. The library NEVER injects nodes into the user's UI
+  tree; if a UI window has no `MenuBar` node, no in-window menu is rendered and a single warning
+  is logged once per window.
+- On macOS (`caps_ex.app_menu == true`): hides in-window `MenuBar` nodes whose
+  `autoHideOnNativeAppMenu` is true, translates `model` + active window's `LnvUi` commands into
+  `lnv_platform_set_app_menu`, incrementally updates enabled/checked via
+  `lnv_platform_app_menu_set_item_state`, and dispatches `LNV_EVENT_APP_MENU_ACTIVATED` once
+  (honoring RFC-0026 §7.1 target_window_id and focus/document version guards).
+Destroying `model` automatically unbinds `app`. Passing `model == NULL` unbinds and restores
+default macOS menu / clears bound `MenuBar`s.
+@thread app-thread
+@ownership Borrows `app` and `model`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (inside callback),
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or platform error.
+@stability experimental
