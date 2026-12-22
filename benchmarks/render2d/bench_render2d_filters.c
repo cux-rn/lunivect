@@ -30,9 +30,10 @@ typedef struct Scene {
     const char *name;
     int kind;        /* 0 = one full-screen layer, 1 = 24 cards of 240 x 160, 2 = one panel of 400 x 300,
                       * 3 = a page of 2,000 items under `filter` = 1: a bar at the top, 2: the full screen, 3: 8 panes of
-                      * 240 x 160, 0: nothing; 4 = the same with 20,000 items */
+                      * 240 x 160, 0: nothing; 4 = the same with 20,000 items; 5 = as 3, but every item is a batch of its own;
+                      * 9 = one full-screen layer that holds no more than a line of small bars */
     int filter;      /* 0 = none, 1 = blur, 2 = drop shadow, 3 = inner shadow, 4 = colour matrix, 5 = shadow with spread,
-                      * 6 = curves, 7 = colour cube, 8 = outline, 9 = fade, 10 = noise */
+                      * 6 = curves, 7 = colour cube, 8 = outline, 9 = fade, 10 = noise, 11 = outline inside */
     float sigma;     /* of an outline: its width */
     int plain;       /* index of the scene to subtract */
 } Scene;
@@ -47,7 +48,10 @@ static const Scene g_scenes[] = {
     {"full_outline_2", 0, 8, 2.0f, 0},   {"full_outline_16", 0, 8, 16.0f, 0}, {"cards_outline_2", 1, 8, 2.0f, 7},
     {"cards_outline_8", 1, 8, 8.0f, 7},  {"page_plain", 3, 0, 0.0f, 22},      {"page_bar_20", 3, 1, 20.0f, 22},
     {"page_full_20", 3, 2, 20.0f, 22},   {"page_panes_20", 3, 3, 20.0f, 22},  {"page20k_plain", 4, 0, 0.0f, 26},
-    {"page20k_bar_20", 4, 1, 20.0f, 26}, {"page20k_panes_20", 4, 3, 20.0f, 26},
+    {"page20k_bar_20", 4, 1, 20.0f, 26}, {"page20k_panes_20", 4, 3, 20.0f, 26}, {"mixed_plain", 5, 0, 0.0f, 29},
+    {"mixed_bar_20", 5, 1, 20.0f, 29},   {"mixed_panes_20", 5, 3, 20.0f, 29}, {"full_inline_2", 0, 11, 2.0f, 0},
+    {"full_inline_16", 0, 11, 16.0f, 0}, {"sparse_plain", 9, 0, 0.0f, 34},    {"sparse_outline_2", 9, 8, 2.0f, 34},
+    {"sparse_outline_16", 9, 8, 16.0f, 34}, {"sparse_outline_64", 9, 8, 64.0f, 34},
 };
 #define SCENE_COUNT ((uint32_t)(sizeof(g_scenes) / sizeof(g_scenes[0])))
 
@@ -101,6 +105,10 @@ static void draw_layer(LnvCanvas *c, const Scene *s, LnvRect r)
     if (s->filter == 6) op = lnv_filter_color_lut(g_curves, LNV_FILTER_LUT_CURVES);
     if (s->filter == 7) op = lnv_filter_color_lut(g_cube, LNV_FILTER_LUT_CUBE);
     if (s->filter == 8) op = lnv_filter_outline(s->sigma, dark);
+    if (s->filter == 11) {
+        op = lnv_filter_outline(0.0f, dark);
+        op.u.outline.inner = s->sigma;
+    }
     if (s->filter == 9) op = lnv_filter_fade(lnv_vec2(r.x, r.y), lnv_vec2(r.x, r.y + 40.0f));
     if (s->filter == 10) op = lnv_filter_noise(0.1f);
     l.bounds = r;
@@ -109,19 +117,41 @@ static void draw_layer(LnvCanvas *c, const Scene *s, LnvRect r)
         l.filter_count = 1u;
     }
     lnv_canvas_push_layer(c, &l);
-    draw_content(c, r);
+    if (s->kind == 9) {
+        LnvPaint ink = lnv_paint_solid(lnv_color8(40u, 90u, 200u, 255u));
+        int i;
+        for (i = 0; i < 60; ++i) lnv_canvas_fill_rect(c, lnv_rect(300.0f + 20.0f * (float)i, 500.0f, 6.0f, 40.0f), &ink);
+    } else {
+        draw_content(c, r);
+    }
     lnv_canvas_pop(c);
 }
 
 /* Lines of small shapes over the whole canvas, like text in a list, then frosted glass over a part of it. */
 static void draw_page(LnvCanvas *c, const Scene *s)
 {
-    int cols = s->kind == 3 ? 50 : 160, rows = s->kind == 3 ? 40 : 125, i, n = 0;
+    int cols = s->kind != 4 ? 50 : 160, rows = s->kind != 4 ? 40 : 125, i, n = 0;
     float w = (float)BW / (float)cols, h = (float)BH / (float)rows;
     LnvPaint a = lnv_paint_solid(lnv_color8(40u, 90u, 200u, 255u)), b = lnv_paint_solid(lnv_color8(220u, 120u, 40u, 255u));
     LnvFilterOp ops[2];
     LnvCanvasBackdrop g = lnv_canvas_backdrop_default();
     for (i = 0; i < cols * rows; ++i) {
+        if (s->kind == 5 && (i & 1) != 0) {   /* a path between two rectangles: none of them can be drawn together */
+            static const LnvPathVerb verbs[4] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+            float x = (float)(i % cols) * w, y = (float)(i / cols) * h;
+            LnvVec2 pts[3];
+            LnvPathData d;
+            pts[0] = lnv_vec2(x, y);
+            pts[1] = lnv_vec2(x + w * 0.8f, y + h * 0.3f);
+            pts[2] = lnv_vec2(x, y + h * 0.6f);
+            memset(&d, 0, sizeof(d));
+            d.verbs = verbs;
+            d.verb_count = 4u;
+            d.points = pts;
+            d.point_count = 3u;
+            lnv_canvas_fill_path(c, &d, LNV_FILL_NONZERO, &a);
+            continue;
+        }
         lnv_canvas_fill_rounded_rect(c, lnv_rect((float)(i % cols) * w, (float)(i / cols) * h, w * 0.8f, h * 0.6f), lnv_corner_radii(2.0f),
                                      i % 7 == 0 ? &b : &a);
     }
@@ -142,11 +172,11 @@ static void draw_page(LnvCanvas *c, const Scene *s)
 static void draw_scene(LnvCanvas *c, const Scene *s)
 {
     int i;
-    if (s->kind >= 3) {
+    if (s->kind >= 3 && s->kind <= 5) {
         draw_page(c, s);
         return;
     }
-    if (s->kind == 0) {
+    if (s->kind == 0 || s->kind == 9) {
         draw_layer(c, s, lnv_rect(0.0f, 0.0f, (float)BW, (float)BH));
     } else if (s->kind == 1) {
         for (i = 0; i < 24; ++i) {

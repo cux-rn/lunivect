@@ -401,7 +401,8 @@ How LNV_FILTER_COLOR_LUT reads its texture. @stability experimental
 
 ```c
 typedef struct LnvFilterLut {
-    LnvGpuTexture texture;                 /* 2D, SAMPLED, filterable and not _SRGB; borrowed as in lnv_canvas_draw_texture */
+    LnvGpuTexture texture;                 /* 2D, SAMPLED, filterable and not _SRGB, else LNV_ERR_INVALID_ARGUMENT;
+                                            * borrowed as in lnv_canvas_draw_texture */
     LnvFilterLutMode mode;
     float amount;                          /* 0 = unchanged .. 1 = the table's colour; clamped */
 } LnvFilterLut;
@@ -419,14 +420,18 @@ and interpolates linearly between entries. Alpha only changes in LNV_FILTER_LUT_
 
 ```c
 typedef struct LnvFilterOutline {
-    float outer, inner;                    /* width outside and inside the edge in DIP, >= 0 */
+    float outer, inner;                    /* width outside and inside the edge in DIP, >= 0; the same in all directions,
+                                            * also under an uneven scale (its mean counts) */
     LnvColor8 color;
     uint32_t flags;                        /* LNV_FILTER_OUTLINE_ONLY */
 } LnvFilterOutline;
 ```
 
 Parameters of LNV_FILTER_OUTLINE. Corners are round. Like a shadow, the outer part lies behind the image and
-shows through where that is translucent. @stability experimental
+shows through where that is translucent; there it is also thinner. The inner part follows the edges of the shape:
+an evenly translucent image has none inside. Put an outline before a blur or a shadow of the same chain, not
+after it: the edge of something soft is not well defined. Costs least in a layer whose `bounds` fit the content.
+@stability experimental
 
 #### `LnvFilterFade`
 
@@ -448,7 +453,7 @@ Parameters of LNV_FILTER_FADE. If both points are equal, `to_opacity` applies ev
 ```c
 typedef struct LnvFilterNoise {
     float amount;                          /* 0..1, clamped: components change by at most amount / 2 */
-    float size;                            /* grain size in DIP; at least one pixel */
+    float size;                            /* grain size in DIP (mean scale); at least one pixel */
     uint32_t seed;
     uint32_t flags;                        /* LNV_FILTER_NOISE_COLOR */
 } LnvFilterNoise;
@@ -691,11 +696,18 @@ ends; with a tile mode other than DECAL it repeats the edge of the rectangle ins
 outside. lnv_canvas_push_opacity applies, lnv_canvas_push_blend does not. Filters that make the backdrop
 translucent (shadow, outline, fade, a change of alpha) let the original show through.
 
+It replaces the original only in the layer it is drawn in. A plain layer is seen through, but what lies below
+that layer stays: where the canvas itself is translucent (a transparent window), its sharp original then shows
+through the glass. The same goes for glass under two clips that each need a mask (paths, rounded or turned
+rectangles); if one of them was pushed under a blend mode other than NORMAL, the glass sees nothing. Draw glass
+on a translucent canvas outside of layers and under at most one such clip.
+
 What was on the target before this canvas (LNV_GPU_LOAD_LOAD) is not part of the backdrop. To have glass over
 video or a 3D scene, draw that into the canvas as a texture.
 
-Costs a second drawing of everything recorded so far, clipped to the rectangle and the reach of the filters,
-plus the filter passes, for each call: use it for a few large surfaces, not for every row of a list.
+Costs a second drawing of the items recorded so far that lie under the rectangle and the reach of the filters,
+the filter passes, and a texture of the rectangle's size until the end of the frame, for each call: use it for
+a few large surfaces, not for every row of a list.
 @param backdrop Descriptor (size checked with LNV_DESC_HAS).
 @return void (errors recorded on canvas; LNV_ERR_UNSUPPORTED if built with LNV_RENDER2D_FILTERS=OFF).
 @ownership Borrows `backdrop` and its filters for the call.
@@ -1230,7 +1242,7 @@ typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
     uint32_t glyph_cache_hits;       /* glyph draws found in the atlas (T2-R2D-03) */
     uint32_t glyph_cache_misses;     /* glyphs rasterized and uploaded in this frame */
     uint32_t glyph_paths;            /* glyph draws above 96 physical px, filled as paths */
-    uint32_t filter_passes;          /* render passes run for layer filters (not counted in layers) */
+    uint32_t filter_passes;          /* render passes run for layer filters and backdrops (not counted in layers) */
 } LnvRender2DStats;
 ```
 

@@ -217,12 +217,14 @@ uint3 noise_hash(uint3 v)
 }
 
 // f_p[0] = (amount, cells per pixel, independent channels?, the target stores linear values),
-// f_p[1] = (cell x, cell y of the region's corner, seed low, seed high 16 bits)
+// f_p[1] = (centre of the region's first pixel from the origin x, y, seed low, seed high 16 bits)
+// Borders of grains often fall exactly on the centre of a pixel (at 125%, say); moved a little, rounding cannot
+// decide differently from one frame or region to the next.
 float4 ps_filter_noise(FilterVSOut i) : SV_Target0
 {
     bool lin = f_p[0].w > 0.5;
     float4 v = filter_decode(sample0(uv0_of(i.px)), lin);
-    int2 cell = int2(floor(i.px * f_p[0].y + f_p[1].xy));
+    int2 cell = int2(floor((floor(i.px) + f_p[1].xy) * f_p[0].y + 1.0 / 256.0));
     uint seed = uint(f_p[1].z + 0.5) + (uint(f_p[1].w + 0.5) << 16u);
     uint3 h = noise_hash(uint3(uint(cell.x), uint(cell.y), seed)) >> 16u;
     float3 n = float3(h) / 65535.0 - 0.5;
@@ -231,10 +233,21 @@ float4 ps_filter_noise(FilterVSOut i) : SV_Target0
     return filter_encode(v, lin);
 }
 
+// How much of the pixel at `uv` the image covers if it is as opaque there as its most opaque neighbour, so that
+// an evenly translucent image has no edges inside. `a` is its alpha.
+float edge_coverage(float2 uv, float a)
+{
+    if (a <= 0.0 || a >= 1.0) return a;
+    float2 t = f_lim0.zw;
+    float m = max(max(sample0(uv + float2(t.x, 0.0)).a, sample0(uv - float2(t.x, 0.0)).a),
+                  max(sample0(uv + float2(0.0, t.y)).a, sample0(uv - float2(0.0, t.y)).a));
+    return a / max(a, m);
+}
+
 // For every pixel, two pixels of its row that may be the nearest part of the shape: the one that is nearest
 // itself, and a nearby one with more coverage, which wins from further above or below. Together with the
 // second pass this gives the distance to the edge.
-// f_p[0] = (step x, 0, radius, invert the coverage?). Result: (offset / 255, coverage) twice; coverage 0 = none.
+// f_p[0] = (step x, 0, radius, look for the outside of the shape?). Result: (offset / 255, coverage) twice; coverage 0 = none.
 float4 ps_filter_edge(FilterVSOut i) : SV_Target0
 {
     float2 uv = uv0_of(i.px);
@@ -245,9 +258,11 @@ float4 ps_filter_edge(FilterVSOut i) : SV_Target0
     for (uint k = 0u; k <= radius; ++k)
     {
         float d = float(k);
-        float a = sample0(uv + float2(f_p[0].x * d, 0.0)).a;
-        float b = sample0(uv - float2(f_p[0].x * d, 0.0)).a;
-        a = f_p[0].w > 0.5 ? 1.0 - min(a, b) : max(a, b);
+        float2 at = float2(f_p[0].x * d, 0.0);
+        float a = sample0(uv + at).a;
+        float b = sample0(uv - at).a;
+        if (f_p[0].w > 0.5) a = 1.0 - min(edge_coverage(uv + at, a), edge_coverage(uv - at, b));
+        else a = max(a, b);
         if (a > 0.012)   // 3 / 255: well above what sampling next to a covered texel can add
         {
             if (d - a < best.x) { best.x = d - a; res.xy = float2(d / 255.0, a); }
@@ -288,7 +303,8 @@ float4 ps_filter_outline(FilterVSOut i) : SV_Target0
     float cov = saturate(f_p[1].z - best);
     if (f_p[1].w > 0.5)
     {
-        float line_cov = max(src.a + cov - 1.0, 0.0);
+        float shape = edge_coverage(uv0_of(i.px), src.a);
+        float line_cov = max(shape + cov - 1.0, 0.0) * src.a / max(shape, 1e-5);
         if (f_p[2].x > 1.5) return float4(0.0, 0.0, 0.0, src.a - line_cov);
         if (f_p[2].x < 0.5) res = src * (1.0 - f_p[0].a * line_cov / max(src.a, 1e-5));
         return res + f_p[0] * line_cov;
