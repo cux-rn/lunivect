@@ -11722,6 +11722,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_window_set_background",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_background(LnvPlatformWindow *window, LnvColor8 color);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_window_set_click_through",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_window_set_click_through(LnvPlatform *platform, LnvPlatformWindow *window, bool enabled);",

@@ -1,6 +1,6 @@
 # RFC-0003: App 模块 Phase 1 API、平台的实时尺寸调整回调与交换链帧节拍等待
 
-- 状态：Accepted（2026-12-03）
+- 状态：Accepted（2026-12-03；Rev 2 于 2026-12-22 由 Claude 审定，见 §2.1）
 - 作者：Claude
 - 审查者：负责人按 2026-12-01 的长期决定采纳架构师方案（DECISIONS.md）；非作者技术复核待 T0-REVIEW
 - 关联任务 / ADR：T1-APP-01；04-modules §1；05-context §3–4；09-frame-scheduling；RFC-0001（设备丢失后恢复）；RFC-0002（Platform）
@@ -28,6 +28,24 @@ T1-APP-01 要交付 Standalone 胶水层：`lnv_app_*`、窗口与交换链绑�
 - 回调里 `lnv_platform_poll_event` 只返回已收到的事件（新尺寸在其中），**不再向系统抽取**；`lnv_platform_wait_event` 不等待。这样不会在 SDL 的事件抽取中再嵌套抽取。
 - 设了回调时，模态循环的这些 expose 事件不再入队（已由回调处理）。
 - SDL3 后端用 `SDL_AddEventWatch` 实现：只处理 SDL 保证在主线程发出的这类事件；先用 `SDL_PeepEvents` 把 SDL 已排队的事件移入平台队列（不抽取），报告当前尺寸，再调用回调。X11、Wayland、host 后端没有模态循环，从不调用。
+
+### 2.1 Rev 2（2026-12-22）：在窗口改变尺寸之前绘制，以及窗口底色
+
+用真实鼠标拖动、逐帧读取合成画面后发现（KI-300）：模态循环里靠约 10 ms 的定时器重画，内容总比边框晚一帧以上；普通窗口露出黑条，透明窗口露出后面的桌面。
+
+1. **提前绘制（Windows）**：收到 `WM_SIZING` 时窗口还是旧尺寸。Platform 先让 SDL 处理这条消息（它可能按宽高比修改矩形），算出窗口即将采用的客户区像素尺寸，把它作为 `LNV_EVENT_WINDOW_RESIZED` 报告，然后调用实时调整回调。回调期间 `lnv_platform_window_size` / `_pixel_size` 返回的就是这个即将采用的尺寸。
+   - 尺寸没有变化、没有设置回调、或回调正在执行时不调用。
+   - 窗口随后采用同一尺寸，不会再报告一次；如果没有采用（例如按 Esc），下一次报告恢复为实际尺寸。
+   - 回调里可以销毁窗口。
+   - 定时器触发的回调保留，拖动停住时动画继续。
+2. **窗口底色**：`LnvPlatformWindowDesc::background` 与
+   ```c
+   LNV_API LnvResult lnv_platform_window_set_background(LnvPlatformWindow *window, LnvColor8 color);
+   ```
+   给出系统在"应用还没有绘制到的区域"显示的颜色：第一帧之前，以及放大时某一帧晚到的边缘。`a == 0` 表示不设置，其他 alpha 当作不透明。`TRANSPARENT` 窗口不受影响。只有 Windows 实现（`WM_ERASEBKGND`），其他后端返回 `LNV_ERR_UNSUPPORTED`（KI-301）。
+3. **App**：对有 UI 的窗口（含浮动窗口）自动使用主题的 `window.background`，主题变化后随下一帧更新。没有 UI 的窗口由应用自己绘制，App 不知道它的底色，因此不设置，应用可以自己调用上面的函数。
+
+没有采用的做法：在 `WM_WINDOWPOSCHANGED` 里同步重画，实测黑帧从 68 增加到 365；在 `WM_NCCALCSIZE` 里预先绘制，效果好，但系统此时正在改变窗口，在里面运行应用代码（可能销毁窗口、弹出对话框）不安全。
 
 ### 3. App：`lunivect/app.h`
 
@@ -67,6 +85,8 @@ T1-APP-01 要交付 Standalone 胶水层：`lnv_app_*`、窗口与交换链绑�
 
 ## 兼容性
 
+- Rev 2：`LnvPlatformWindowDesc` 按 RFC-0021 在尾部追加 `background`，旧调用方的 `size` 较小时取默认值（无）；新增一个 `@stability experimental` 函数。`LnvPlatformLiveResizeFn` 的签名不变，只多了一个调用时机。
+
 - GPU、Platform：新增函数；后端 SPI 末尾新增可选成员（见 §1）。
 - App：新模块与新头文件。
 
@@ -79,6 +99,7 @@ T1-APP-01 要交付 Standalone 胶水层：`lnv_app_*`、窗口与交换链绑�
 
 ## 测试计划
 
+- Rev 2：`conformance.platform.live_presize`（普通、自定义标题栏、透明窗口：直接发送 `WM_SIZING`）、`conformance.platform.window_background`（向内存 DC 发送 `WM_ERASEBKGND` 并读回像素）、`conformance.app.live_resize`、`conformance.app.window_background`；真实鼠标拖动由 `tests/manual/win32_drag_resize.cpp` 手动验收。
 - GPU：公共层规则（测试后端）；D3D11（WARP）与 Vulkan（lavapipe）在每帧前等待。
 - Platform：`conformance.platform.live_resize` 在隐藏窗口上注入 SDL 的模态循环 expose，检查回调看到的事件与新尺寸、回调里不等待、expose 不入队。
 - App（`tests/app/`）：参数校验（所有平台）；需要显示器的部分（标签 `conformance`）：两个窗口（按需与连续）各自的帧数、请求重绘与动画、尺寸跟随、回调里销毁窗口、关闭请求与退出、静止时不唤醒、帧统计与 CSV、实时调整尺寸、D3D11 上模拟设备丢失后自动恢复。

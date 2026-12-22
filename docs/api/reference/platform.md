@@ -403,6 +403,9 @@ at its new size. Inside `fn`, lnv_platform_poll_event returns the events receive
 new size among them) without asking the system for more, and lnv_platform_wait_event does not
 wait. While a callback is set, the expose events of the modal loop are not queued. Backends
 without modal loops (X11, Wayland, host) never call it.
+On Windows `fn` is also called right before a dragged border moves (RFC-0003 Rev 2). The events
+and lnv_platform_window_size / _pixel_size then already report the size the window is about to
+take, so a frame presented inside `fn` appears together with the new border instead of after it.
 @param fn NULL turns it off.
 @ownership Borrows `platform` and `user` until cleared or platform destroy.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
@@ -490,6 +493,8 @@ typedef struct LnvPlatformWindowDesc {
     int32_t min_height;               /* default 0 (DIP; 0 = unlimited) */
     int32_t max_width;                /* default 0 (DIP; 0 = unlimited) */
     int32_t max_height;               /* default 0 (DIP; 0 = unlimited) */
+    /* Tail extension (RFC-0003 Rev 2; @stability experimental). */
+    LnvColor8 background;             /* see lnv_platform_window_set_background; default a = 0 (none) */
 } LnvPlatformWindowDesc;
 ```
 
@@ -1033,6 +1038,23 @@ Enabling modal when `window` has no parent returns LNV_ERR_PRECONDITION.
 @ownership Borrows `window`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_WRONG_THREAD,
         LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+@stability experimental
+
+#### `lnv_platform_window_set_background`
+
+```c
+LNV_API LnvResult lnv_platform_window_set_background(LnvPlatformWindow *window, LnvColor8 color);
+```
+
+Set the colour the system shows inside `window` where nothing has been drawn yet: before the first
+frame, and along the edges when a frame arrives later than an enlarged border (RFC-0003 Rev 2).
+Without it those areas are black. Pass the colour the application clears its frames with.
+`color.a == 0` removes the colour; any other alpha is treated as opaque. It has no effect on
+LNV_PLATFORM_WINDOW_TRANSPARENT windows, where such areas show what is behind the window.
+@thread platform-thread
+@ownership Borrows `window`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED (only
+        Windows implements it; LnvPlatformWindowDesc::background is then ignored as well).
 @stability experimental
 
 #### `lnv_platform_window_set_click_through`

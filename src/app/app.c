@@ -73,6 +73,7 @@ struct LnvWindow {
     LnvFrameMode mode;
     LnvGpuFormat format;
     LnvGpuPresentMode present_mode;
+    LnvColor8 platform_bg;       /* last colour given to the platform window (RFC-0003 Rev 2) */
     void *user;
     uint64_t frame_number;
     LnvAtomicU32 ui_frame_requested; /* set from any thread by LnvUiHostServices::request_frame */
@@ -262,6 +263,16 @@ static LnvColor8 lnv_app_window_bg_(const LnvApp *app)
         return v.u.color;
     }
     return lnv_color8(246u, 247u, 249u, 255u);
+}
+
+/* Keep the colour the system shows in undrawn areas equal to the theme's window background. Only for
+ * windows with a UI: elsewhere the application draws everything and App does not know its colour. */
+static void lnv_app_sync_platform_bg_(LnvApp *app, LnvWindow *w)
+{
+    LnvColor8 bg = lnv_app_window_bg_(app);
+    if (bg.r == w->platform_bg.r && bg.g == w->platform_bg.g && bg.b == w->platform_bg.b && bg.a == w->platform_bg.a) return;
+    w->platform_bg = bg;   /* not retried: a platform without support never gains it */
+    (void)lnv_platform_window_set_background(w->pw, bg);
 }
 
 static void lnv_app_refresh_sys_prefs_(LnvApp *app)
@@ -882,6 +893,8 @@ static LnvResult lnv_app_host_create_floating_window_(void *user, const char *ti
     pd.width = pl.width_dip;
     pd.height = pl.height_dip;
     pd.flags = LNV_PLATFORM_WINDOW_RESIZABLE | (owner->visible ? 0u : LNV_PLATFORM_WINDOW_HIDDEN);
+    pd.background = lnv_app_window_bg_(app);
+    aux->platform_bg = pd.background;
     r = lnv_platform_window_create(app->platform, &pd, &aux->pw);
     if (r == LNV_OK) {
         LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
@@ -1631,6 +1644,7 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
         draw_ui = w->ui;
         draw_vp = LNV_VIEWPORT_MAIN;
     }
+    if (draw_ui != NULL) lnv_app_sync_platform_bg_(app, w);
 
     if (w->sc == NULL) {
         r = lnv_app_ensure_swapchain_(app, w, pw, ph);
@@ -2344,6 +2358,10 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
     if (LNV_DESC_HAS(desc, LnvWindowDesc, min_height)) pd.min_height = desc->min_height;
     if (LNV_DESC_HAS(desc, LnvWindowDesc, max_width)) pd.max_width = desc->max_width;
     if (LNV_DESC_HAS(desc, LnvWindowDesc, max_height)) pd.max_height = desc->max_height;
+    if (want_ui) {
+        pd.background = lnv_app_window_bg_(app);
+        w->platform_bg = pd.background;
+    }
     r = lnv_platform_window_create(app->platform, &pd, &w->pw);
     if (r == LNV_OK) {
         lnv_context_log(app->ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "window_created");

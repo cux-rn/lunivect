@@ -1117,6 +1117,7 @@ LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWin
     if (LNV_DESC_HAS(desc, LnvPlatformWindowDesc, min_height)) d.min_height = desc->min_height;
     if (LNV_DESC_HAS(desc, LnvPlatformWindowDesc, max_width)) d.max_width = desc->max_width;
     if (LNV_DESC_HAS(desc, LnvPlatformWindowDesc, max_height)) d.max_height = desc->max_height;
+    if (LNV_DESC_HAS(desc, LnvPlatformWindowDesc, background)) d.background = desc->background;
 
     if (d.width <= 0 || d.height <= 0 || d.width > 65536 || d.height > 65536) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: size %dx%d must be 1..65536 in each dimension", fn,
@@ -1166,6 +1167,7 @@ LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWin
     w->modal = (d.flags & LNV_PLATFORM_WINDOW_MODAL) != 0u;
     w->click_through = false;
     w->opacity = 1.0f;
+    w->background = d.background;
     w->scale = 1.0f;
     w->insets = lnv_window_insets_default();
     w->focus_edit_gen = 1ull;
@@ -1972,6 +1974,25 @@ LnvResult lnv_platform_window_set_click_through(LnvPlatform *platform,
     }
     r = platform->be->window_set_click_through(platform, window, enabled);
     if (r == LNV_OK) window->click_through = enabled;
+    return r;
+}
+
+LnvResult lnv_platform_window_set_background(LnvPlatformWindow *window, LnvColor8 color)
+{
+    static const char fn[] = "lnv_platform_window_set_background";
+    LnvPlatform *p;
+    LnvResult r;
+    LNV_VERIFY_ARG(window != NULL);
+    p = window->platform;
+    r = lnv_platform_enter_(p, fn);
+    if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, fn);
+    if (r != LNV_OK) return r;
+    if (p->be->window_set_background == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn, p->be->name);
+    }
+    r = p->be->window_set_background(p, window, color);
+    if (r == LNV_OK) window->background = color;
     return r;
 }
 

@@ -92,6 +92,8 @@ typedef struct LnvSdl_ {
 #if defined(_WIN32)
     HANDLE win32_power_req;
     bool win32_sys_awake;
+    LnvPlatformWindow *presize_window; /* set while the live-resize callback draws ahead of WM_SIZING */
+    int presize_w, presize_h;          /* the client size, in pixels, that window is about to take */
 #elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
     IOPMAssertionID keep_awake_id;
     bool has_keep_awake_id;
@@ -339,6 +341,12 @@ static void lnv_sdl_report_size_(LnvPlatform *p, LnvPlatformWindow *w, Uint64 sd
     scale = SDL_GetWindowDisplayScale(sw->win);
     (void)SDL_GetWindowSize(sw->win, &cw, &ch);
     (void)SDL_GetWindowSizeInPixels(sw->win, &pw, &ph);
+#if defined(_WIN32)
+    if (lnv_sdl_(p)->presize_window == w) {   /* SDL window coordinates are pixels on Windows */
+        cw = pw = lnv_sdl_(p)->presize_w;
+        ch = ph = lnv_sdl_(p)->presize_h;
+    }
+#endif
     if (!(scale > 0.0f)) scale = 1.0f;
     dw = (int32_t)((float)cw / f + 0.5f);
     dh = (int32_t)((float)ch / f + 0.5f);
@@ -918,6 +926,32 @@ static void lnv_sdl_win32_emit_nc_pointer_(LnvPlatformWindow *w, HWND hwnd, UINT
     (void)lnv_platform_queue_event_(w->platform, &ev, NULL, 0);
 }
 
+/*
+ * WM_SIZING arrives before the window takes the size in `outer`. Drawing the frame for that size now
+ * lets the compositor show the new content and the new border together. Drawing after the window has
+ * grown is one frame late, and the uncovered edge flickers (KI-300).
+ */
+static void lnv_sdl_win32_presize_(LnvPlatformWindow *w, HWND hwnd, const RECT *outer)
+{
+    LnvPlatform *p = w->platform;
+    LnvSdl_ *s = lnv_sdl_(p);
+    RECT wr, cr;
+    SDL_Event q;
+    int cw, ch;
+    if (p->live_fn == NULL || p->in_live || outer == NULL) return;
+    if (!GetWindowRect(hwnd, &wr) || !GetClientRect(hwnd, &cr)) return;
+    cw = (outer->right - outer->left) - ((wr.right - wr.left) - cr.right);
+    ch = (outer->bottom - outer->top) - ((wr.bottom - wr.top) - cr.bottom);
+    if (cw <= 0 || ch <= 0 || (cw == cr.right && ch == cr.bottom)) return;
+    while (SDL_PeepEvents(&q, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1) lnv_sdl_translate_(p, &q);
+    s->presize_window = w;
+    s->presize_w = cw;
+    s->presize_h = ch;
+    lnv_sdl_report_size_(p, w, 0);
+    lnv_platform_live_resize_(p, w);
+    s->presize_window = NULL;   /* the callback may have destroyed `w`: do not touch it here */
+}
+
 static LRESULT CALLBACK lnv_sdl_win32_subclass_proc_(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
                                                      UINT_PTR uIdSubclass, DWORD_PTR dwRefData)
 {
@@ -933,6 +967,20 @@ static LRESULT CALLBACK lnv_sdl_win32_subclass_proc_(HWND hwnd, UINT msg, WPARAM
         (LONG)lParam == (LONG)-25) {
         intptr_t lr = w->a11y_get_object_fn(w->a11y_get_object_user, w->id, (uintptr_t)wParam, (intptr_t)lParam);
         if (lr != 0) return (LRESULT)lr;
+    }
+    if (sw != NULL && msg == WM_ERASEBKGND && w->background.a != 0u && !sw->is_transparent) {
+        HDC dc = (HDC)wParam;
+        RECT rc;
+        if (dc != NULL && GetClientRect(hwnd, &rc)) {
+            (void)SetDCBrushColor(dc, RGB(w->background.r, w->background.g, w->background.b));
+            (void)FillRect(dc, &rc, (HBRUSH)GetStockObject(DC_BRUSH));
+            return 1;
+        }
+    }
+    if (sw != NULL && msg == WM_SIZING) {
+        LRESULT lr = DefSubclassProc(hwnd, msg, wParam, lParam);   /* SDL may adjust the rectangle */
+        lnv_sdl_win32_presize_(w, hwnd, (const RECT *)lParam);
+        return lr;
     }
     if (sw != NULL && sw->custom_chrome) {
         switch (msg) {
@@ -1311,23 +1359,20 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
     w->surface.kind = LNV_NATIVE_SURFACE_WIN32;
     w->surface.window = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
     sw->hwnd = (HWND)w->surface.window;
-    if ((want_custom_chrome || want_no_activate) && sw->hwnd != NULL &&
-        SetWindowSubclass(sw->hwnd, lnv_sdl_win32_subclass_proc_, 1u, (DWORD_PTR)w)) {
+    if (sw->hwnd != NULL && SetWindowSubclass(sw->hwnd, lnv_sdl_win32_subclass_proc_, 1u, (DWORD_PTR)w)) {
         sw->win32_subclass = true;
-        if (want_custom_chrome) {
-            MARGINS margins = {0, 0, 0, 1};
-            int want_w = (int)((float)desc->width * f + 0.5f);
-            int want_h = (int)((float)desc->height * f + 0.5f);
-            sw->custom_chrome = true;
-            if (!want_transparent) {
-                (void)DwmExtendFrameIntoClientArea(sw->hwnd, &margins);
-            }
-            /* Re-apply exact client dimensions after WM_NCCALCSIZE=0 removes the standard frame. */
-            (void)SetWindowPos(sw->hwnd, NULL, 0, 0, want_w, want_h,
-                               SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        } else if (f != 1.0f) {
-            (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
+    }
+    if (want_custom_chrome && sw->win32_subclass) {
+        MARGINS margins = {0, 0, 0, 1};
+        int want_w = (int)((float)desc->width * f + 0.5f);
+        int want_h = (int)((float)desc->height * f + 0.5f);
+        sw->custom_chrome = true;
+        if (!want_transparent) {
+            (void)DwmExtendFrameIntoClientArea(sw->hwnd, &margins);
         }
+        /* Re-apply exact client dimensions after WM_NCCALCSIZE=0 removes the standard frame. */
+        (void)SetWindowPos(sw->hwnd, NULL, 0, 0, want_w, want_h,
+                           SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     } else if (f != 1.0f) {
         (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
     }
@@ -2412,6 +2457,23 @@ static LnvResult lnv_sdl_window_set_click_through(LnvPlatform *p, LnvPlatformWin
 #endif
 }
 
+static LnvResult lnv_sdl_window_set_background(LnvPlatform *p, LnvPlatformWindow *w, LnvColor8 color)
+{
+#if defined(_WIN32)
+    LNV_UNUSED(color);   /* stored by the caller; WM_ERASEBKGND reads it */
+    if (!lnv_sdl_win_(w)->win32_subclass) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_set_background: unsupported on this SDL3 video driver");
+    }
+    return LNV_OK;
+#else
+    LNV_UNUSED(w);
+    LNV_UNUSED(color);
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_window_set_background: not implemented on this platform yet (KI-301)");
+#endif
+}
+
 static LnvResult lnv_sdl_window_set_opacity(LnvPlatform *p, LnvPlatformWindow *w, float opacity)
 {
 #if defined(_WIN32)
@@ -3394,6 +3456,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_set_keep_awake,
     lnv_sdl_window_set_click_through,
     lnv_sdl_window_set_opacity,
+    lnv_sdl_window_set_background,
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

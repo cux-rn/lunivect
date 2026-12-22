@@ -193,6 +193,8 @@ typedef struct LnvPlatformBackendIface {
     /* Optional additions (RFC-0030 §3.3): click-through & whole-window opacity. */
     LnvResult (*window_set_click_through)(LnvPlatform *p, LnvPlatformWindow *w, bool enabled);
     LnvResult (*window_set_opacity)(LnvPlatform *p, LnvPlatformWindow *w, float opacity);
+    /* Optional addition (RFC-0003 Rev 2): the backend reads w->background when the system erases. */
+    LnvResult (*window_set_background)(LnvPlatform *p, LnvPlatformWindow *w, LnvColor8 color);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -210,6 +212,7 @@ struct LnvPlatformWindow {
     bool modal;
     bool click_through;                /* RFC-0030 §3.3 */
     float opacity;                     /* RFC-0030 §3.3: [0.0f, 1.0f], default 1.0f */
+    LnvColor8 background;              /* RFC-0003 Rev 2: a = 0 means none */
     bool native_lost;                  /* parent destroy could not detach native child; handle is dead */
     bool detach_losing;                /* transient iterative mark during lnv_platform_window_destroy */
     bool deferred_destroy;             /* destroy deferred while inside host IME callback (KI-182) */

@@ -84,7 +84,7 @@ loop:
 
 - Windows 的模态尺寸调整循环会阻塞普通消息循环：平台后端在 `WM_SIZE`/`WM_PAINT`（SDL3 中为事件监视回调）中同步执行一帧，保证拖动时内容实时重排。
 - 调整期间交换链 `ResizeBuffers` 合并：同一帧内多次尺寸变化只执行最后一次。
-- **实现**：SDL3 在模态循环里约每 10 ms 发一个 `data1 = 1` 的 expose，并先调用事件监视回调；Platform 的 `lnv_platform_set_live_resize_callback` 把这个时机交给 App，App 在回调里处理已收到的事件（不再抽取）并立即渲染该窗口。交换链只在渲染前调成窗口当前像素尺寸，所以多次变化自然合并。真实拖动的体验验收见 KI-026。
+- **实现**：SDL3 在模态循环里约每 10 ms 发一个 `data1 = 1` 的 expose，并先调用事件监视回调；Platform 的 `lnv_platform_set_live_resize_callback` 把这个时机交给 App，App 在回调里处理已收到的事件（不再抽取）并立即渲染该窗口。交换链只在渲染前调成窗口当前像素尺寸，所以多次变化自然合并。Windows 上还会在 `WM_SIZING`（窗口尚未改变尺寸）时按即将采用的尺寸调用同一个回调，使内容和边框在同一次合成里出现；仍然晚到的部分显示窗口底色（RFC-0003 Rev 2，KI-300）。真实拖动用 `tests/manual/win32_drag_resize.cpp` 验收。
 
 ## 9. 游戏模拟的固定步长
 

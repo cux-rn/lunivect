@@ -18,6 +18,15 @@
 #if defined(LNV_TEST_APP_SDL3)
 #  include <SDL3/SDL.h>
 #endif
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
 
 #include <float.h>
 #include <math.h>
@@ -760,6 +769,22 @@ static void test_live_resize(void)
         LNV_CHECK_EQ_U64(lnv_app_frame_stats(f.app, &st, 1), 1);
         LNV_CHECK((st.flags & LNV_FRAME_STATS_LIVE_RESIZE) != 0);
     }
+#  if defined(_WIN32)
+    {   /* RFC-0003 Rev 2: WM_SIZING presents a frame of the size the window is about to take */
+        LnvNativeSurface surf;
+        RECT wr, cr, now;
+        wd_step_("WM_SIZING");
+        LNV_REQUIRE(lnv_platform_window_native_surface(lnv_window_platform(w), &surf) == LNV_OK);
+        LNV_REQUIRE(GetWindowRect((HWND)surf.window, &wr) && GetClientRect((HWND)surf.window, &cr));
+        wr.right += 50;
+        wr.bottom += 30;
+        (void)SendMessageW((HWND)surf.window, WM_SIZING, WMSZ_BOTTOMRIGHT, (LPARAM)&wr);
+        LNV_CHECK_EQ_U64(s.live_frames, 2);
+        LNV_CHECK_EQ_INT((int32_t)s.width, cr.right + 50);
+        LNV_CHECK_EQ_INT((int32_t)s.height, cr.bottom + 30);
+        LNV_CHECK(GetClientRect((HWND)surf.window, &now) && now.right == cr.right && now.bottom == cr.bottom);
+    }
+#  endif
     wd_step_("destroy w & fx_destroy");
     lnv_window_destroy(w);
     fx_destroy(&f);
@@ -1342,6 +1367,62 @@ static LnvWindow *mk_ui_window_(AppFx *f, WinState *ws, LnvFrameMode mode)
     d.ui = true;
     if (lnv_window_create(f->app, &d, &win) != LNV_OK) printf("  window: %s\n", lnv_context_last_error(f->ctx));
     return win;
+}
+
+#if defined(_WIN32)
+static LnvColor8 platform_bg_(const LnvWindow *w)
+{
+    return lnv_window_platform(w)->background;
+}
+
+static LnvColor8 theme_bg_(LnvTheme *t)
+{
+    LnvValue v;
+    if (lnv_theme_token(t, "window.background", &v) == LNV_OK && v.type == LNV_VALUE_COLOR) return v.u.color;
+    lnv_test_failf(__FILE__, __LINE__, "theme has no window.background colour");
+    return lnv_color8(0u, 0u, 0u, 0u);
+}
+#endif
+
+/* RFC-0003 Rev 2: a UI window's undrawn areas have the theme's colour, from creation on and after a
+ * theme change; the colour of a window the application draws itself is unknown, so none is set. */
+static void test_window_background(void)
+{
+#if defined(_WIN32)
+    AppFx f;
+    WinState s;
+    LnvTheme *dark = NULL, *light = NULL;
+    LnvWindow *w, *own;
+    LnvColor8 bg, want;
+    memset(&s, 0, sizeof(s));
+    wd_begin_("conformance.app.window_background");
+    FX_INIT(&f);
+    LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_DARK, NULL, &dark) == LNV_OK);
+    LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &light) == LNV_OK);
+    LNV_CHECK_OK(lnv_app_set_theme(f.app, dark));
+    w = mk_ui_window_(&f, &s, LNV_FRAME_ON_DEMAND);
+    LNV_REQUIRE(w != NULL);
+    bg = platform_bg_(w);
+    want = theme_bg_(dark);
+    LNV_CHECK(bg.r == want.r && bg.g == want.g && bg.b == want.b && bg.a == 255u);
+    LNV_CHECK_OK(lnv_app_set_theme(f.app, light));
+    settle_app_frames(&f);
+    bg = platform_bg_(w);
+    want = theme_bg_(light);
+    LNV_CHECK(bg.r == want.r && bg.g == want.g && bg.b == want.b && bg.a == 255u);
+    own = mk_window(&f, &s, LNV_FRAME_ON_DEMAND, 200, 150, LNV_PLATFORM_WINDOW_RESIZABLE);
+    LNV_REQUIRE(own != NULL);
+    settle_app_frames(&f);
+    LNV_CHECK_EQ_INT(platform_bg_(own).a, 0);
+    lnv_window_destroy(own);
+    lnv_window_destroy(w);
+    lnv_theme_release(light);
+    lnv_theme_release(dark);
+    fx_destroy(&f);
+    wd_end_();
+#else
+    printf("  skip (KI-301): lnv_platform_window_set_background is implemented on Windows only\n");
+#endif
 }
 
 /* Allocations made by one successful lnv_window_create, or 0 when it fails. */
@@ -4276,6 +4357,7 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.frame_stats", test_frame_stats},
 #if defined(LNV_TEST_APP_SDL3)
     {"conformance.app.live_resize", test_live_resize},
+    {"conformance.app.window_background", test_window_background},
 #endif
     {"conformance.app.device_loss", test_device_loss},
     {"conformance.app.ui_input_layout_and_chrome", test_ui_input_layout_and_chrome},
