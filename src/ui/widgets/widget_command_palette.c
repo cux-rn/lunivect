@@ -995,8 +995,9 @@ static LnvResult lnv_wcp_build_builtin_items_(LnvUi *ui, const LnvUiCommandPalet
     return LNV_OK;
 }
 
+/* Takes `prov_items`, an allocation of `prov_cap` items, also when it fails. */
 static LnvResult lnv_wcp_merge_mixed_(LnvUi *ui,
-                                      LnvWcpItem_ *prov_items, uint32_t prov_count, bool consume_prov,
+                                      LnvWcpItem_ *prov_items, uint32_t prov_count, uint32_t prov_cap,
                                       const LnvWcpItem_ *builtin_items, uint32_t builtin_count,
                                       LnvWcpItem_ **out_items, uint32_t *out_count, uint32_t *out_cap)
 {
@@ -1006,9 +1007,7 @@ static LnvResult lnv_wcp_merge_mixed_(LnvUi *ui,
     *out_count = 0u;
     *out_cap = 0u;
 
-    if (consume_prov && prov_count > 1u) {
-        lnv_wcp_stable_sort_items_(prov_items, prov_count);
-    }
+    if (prov_count > 1u) lnv_wcp_stable_sort_items_(prov_items, prov_count);
     reserve_p = (prov_count < LNV_WCP_MIXED_PROVIDER_RESERVE) ? prov_count : LNV_WCP_MIXED_PROVIDER_RESERVE;
     take_b = (builtin_count < (LNV_PALETTE_MAX_RESULTS - reserve_p))
                  ? builtin_count
@@ -1018,34 +1017,20 @@ static LnvResult lnv_wcp_merge_mixed_(LnvUi *ui,
                  : (LNV_PALETTE_MAX_RESULTS - take_b);
     tot = take_p + take_b;
     if (tot == 0u) {
-        if (consume_prov && prov_items != NULL) {
-            lnv_wcp_free_item_array_(ui, prov_items, prov_count, prov_count);
-        }
+        if (prov_items != NULL) lnv_wcp_free_item_array_(ui, prov_items, prov_count, prov_cap);
         return LNV_OK;
     }
 
     merged = (LnvWcpItem_ *)lnv_alloc(ui->alloc, (size_t)tot * sizeof(LnvWcpItem_), LNV_ALIGNOF(LnvWcpItem_));
     if (merged == NULL) {
-        if (consume_prov && prov_items != NULL) {
-            lnv_wcp_free_item_array_(ui, prov_items, prov_count, prov_count);
-        }
+        if (prov_items != NULL) lnv_wcp_free_item_array_(ui, prov_items, prov_count, prov_cap);
         return LNV_ERR_OUT_OF_MEMORY;
     }
     memset(merged, 0, (size_t)tot * sizeof(LnvWcpItem_));
-    if (consume_prov) {
-        for (i = 0u; i < take_p; ++i) merged[w++] = prov_items[i];
-        for (i = take_p; i < prov_count; ++i) lnv_wcp_free_item_(ui, &prov_items[i]);
-        if (prov_items != NULL) {
-            lnv_free(ui->alloc, prov_items, (size_t)prov_count * sizeof(LnvWcpItem_), LNV_ALIGNOF(LnvWcpItem_));
-        }
-    } else {
-        for (i = 0u; i < take_p; ++i) {
-            if (lnv_wcp_clone_item_(ui, &prov_items[i], &merged[w]) != LNV_OK) {
-                lnv_wcp_free_item_array_(ui, merged, w + 1u, tot);
-                return LNV_ERR_OUT_OF_MEMORY;
-            }
-            w++;
-        }
+    for (i = 0u; i < take_p; ++i) merged[w++] = prov_items[i];
+    for (i = take_p; i < prov_count; ++i) lnv_wcp_free_item_(ui, &prov_items[i]);
+    if (prov_items != NULL) {
+        lnv_free(ui->alloc, prov_items, (size_t)prov_cap * sizeof(LnvWcpItem_), LNV_ALIGNOF(LnvWcpItem_));
     }
     for (i = 0u; i < take_b; ++i) {
         if (lnv_wcp_clone_item_(ui, &builtin_items[i], &merged[w]) != LNV_OK) {
@@ -1128,7 +1113,7 @@ static void lnv_wcp_flush_cmd_refresh_(LnvUi *ui, LnvNode pal, LnvUiCommandPalet
                 }
             }
         }
-        if (lnv_wcp_merge_mixed_(ui, prov_copy, pw, true, nb, nb_cnt, &merged, &mcnt, &mcap) == LNV_OK) {
+        if (lnv_wcp_merge_mixed_(ui, prov_copy, pw, pcnt, nb, nb_cnt, &merged, &mcnt, &mcap) == LNV_OK) {
             lnv_wcp_clear_items_(ui, st);
             st->items = merged;
             st->item_count = mcnt;
@@ -2290,7 +2275,7 @@ LnvResult lnv_command_palette_submit_results(LnvUi *ui, LnvNode palette,
         if (st->mixed_mode && st->mixed_builtin_count > 0u) {
             LnvWcpItem_ *merged = NULL;
             uint32_t mcnt = 0u, mcap = 0u;
-            LnvResult mr = lnv_wcp_merge_mixed_(ui, staging, count, true,
+            LnvResult mr = lnv_wcp_merge_mixed_(ui, staging, count, count,
                                                 st->mixed_builtins, st->mixed_builtin_count,
                                                 &merged, &mcnt, &mcap);
             if (mr != LNV_OK) return mr;
