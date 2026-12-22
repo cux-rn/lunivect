@@ -41,7 +41,6 @@ typedef struct LnvWtbItem_ {
     /* Layout cache (recomputed in measure/arrange). */
     LnvRect rect;
     bool overflowed;
-    bool menu_overflowed;
     LnvUiTextCache_ label_tc;
     float nat_main;
     float nat_cross;
@@ -63,7 +62,6 @@ typedef struct LnvUiToolBarState_ {
     LnvRect overflow_rect;
     bool is_vertical;
     bool close_overflow_pending;
-    bool sync_overflow_pending;
     bool overflow_reclick_suppress;
     LnvNode overflow_menu;   /* detached Menu created when overflow opens */
     LnvNode overflow_scope;  /* pre-open scope preserved while overflow menu is open */
@@ -458,11 +456,10 @@ static void lnv_wtlb_overflow_menu_closed_(LnvUi *ui, LnvUiEvent *ev, void *user
     n = lnv_ui_get_node_(ui, tb_node);
     if (n == NULL || n->widget_id != LNV_WIDGET_TOOL_BAR || n->widget_state == NULL) return;
     st = (LnvUiToolBarState_ *)n->widget_state;
+    /* The menu stays for now: the command of the chosen item runs after this. It goes when the next one opens. */
     menu = st->overflow_menu;
-    st->overflow_menu.id = 0u;
     st->overflow_scope.id = 0u;
     st->close_overflow_pending = false;
-    st->sync_overflow_pending = false;
     lnv_wtlb_return_overflow_customs_(ui, tb_node, st, menu);
     lnv_ui_mark_node_dirty_handle_(ui, tb_node,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
@@ -471,7 +468,6 @@ static void lnv_wtlb_overflow_menu_closed_(LnvUi *ui, LnvUiEvent *ev, void *user
 static void lnv_wtlb_close_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiToolBarState_ *st)
 {
     st->close_overflow_pending = false;
-    st->sync_overflow_pending = false;
     if (st->overflow_menu.id != 0u) {
         LnvNode menu = st->overflow_menu;
         LnvUiNode_ *n;
@@ -496,8 +492,7 @@ static void lnv_wtlb_close_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiToolB
     }
 }
 
-static LnvResult lnv_wtlb_open_overflow_menu_with_scope_(LnvUi *ui, LnvNode tb_node, LnvUiToolBarState_ *st,
-                                                         LnvNode forced_scope, bool use_forced_scope)
+static LnvResult lnv_wtlb_open_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiToolBarState_ *st)
 {
     LnvNode menu;
     uint32_t i, added = 0u;
@@ -507,7 +502,7 @@ static LnvResult lnv_wtlb_open_overflow_menu_with_scope_(LnvUi *ui, LnvNode tb_n
     menu.id = 0u;
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
 
-    if (!use_forced_scope && st->overflow_menu.id != 0u && lnv_uipop_is_open_(ui, st->overflow_menu)) {
+    if (st->overflow_menu.id != 0u && lnv_uipop_is_open_(ui, st->overflow_menu)) {
         lnv_wtlb_close_overflow_menu_(ui, tb_node, st);
         return LNV_OK;
     }
@@ -519,7 +514,7 @@ static LnvResult lnv_wtlb_open_overflow_menu_with_scope_(LnvUi *ui, LnvNode tb_n
     st = (LnvUiToolBarState_ *)n->widget_state;
 
     /* B6: capture pre-open scope before opening the menu. */
-    st->overflow_scope = use_forced_scope ? forced_scope : lnv_wtlb_scope_node_(ui, st, tb_node);
+    st->overflow_scope = lnv_wtlb_scope_node_(ui, st, tb_node);
 
     r = lnv_node_create(ui, LNV_WIDGET_MENU, &menu);
     if (r != LNV_OK) {
@@ -530,7 +525,6 @@ static LnvResult lnv_wtlb_open_overflow_menu_with_scope_(LnvUi *ui, LnvNode tb_n
 
     for (i = 0u; i < st->count; ++i) {
         LnvWtbItem_ *it = &st->items[i];
-        it->menu_overflowed = it->overflowed;
         if (!it->overflowed) continue;
         if (it->kind == LNV_TOOLBAR_ITEM_SEPARATOR) {
             if (added > 0u) pending_sep = true;
@@ -619,13 +613,6 @@ static LnvResult lnv_wtlb_open_overflow_menu_with_scope_(LnvUi *ui, LnvNode tb_n
         }
     }
     return r;
-}
-
-static LnvResult lnv_wtlb_open_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiToolBarState_ *st)
-{
-    LnvNode zero_scope;
-    zero_scope.id = 0u;
-    return lnv_wtlb_open_overflow_menu_with_scope_(ui, tb_node, st, zero_scope, false);
 }
 
 /* ==== Internal Hooks (ui_events.c) =========================================================== */
@@ -962,22 +949,12 @@ static void lnv_wtlb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         extra_per_spacer = (avail_main - total_fixed) / (float)spacer_count;
     }
 
-    /* NB17 & rv429c 2.2: when overflow menu is open, close it if empty or rebuild if set changed. */
-    if (st->overflow_menu.id != 0u && lnv_uipop_is_open_(ui, st->overflow_menu)) {
-        if (!st->has_overflow) {
-            if (!st->close_overflow_pending) {
-                st->close_overflow_pending = true;
-                lnv_widget_request_timer(self, ui->has_frame ? ui->frame.time_ns : 0);
-            }
-        } else if (!st->sync_overflow_pending) {
-            for (i = 0u; i < st->count; ++i) {
-                if (st->items[i].overflowed != st->items[i].menu_overflowed) {
-                    st->sync_overflow_pending = true;
-                    lnv_widget_request_timer(self, ui->has_frame ? ui->frame.time_ns : 0);
-                    break;
-                }
-            }
-        }
+    /* The open menu keeps its items when others overflow now: to build it anew would take the focus from a field in it.
+     * It is closed when nothing overflows any more, after the layout. */
+    if (st->overflow_menu.id != 0u && !st->has_overflow && !st->close_overflow_pending &&
+        lnv_uipop_is_open_(ui, st->overflow_menu)) {
+        st->close_overflow_pending = true;
+        lnv_widget_request_timer(self, ui->has_frame ? ui->frame.time_ns : 0);
     }
 
     cursor = is_rtl ? (content_rect.x + content_rect.w) : (vert ? content_rect.y : content_rect.x);
@@ -1250,24 +1227,8 @@ static bool lnv_wtlb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (event->type == LNV_UI_EVENT_TIMER) {
         if (st->close_overflow_pending) {
             st->close_overflow_pending = false;
-            st->sync_overflow_pending = false;
             if (!st->has_overflow) {
                 lnv_wtlb_close_overflow_menu_(ui, self->node, st);
-            }
-            return true;
-        }
-        if (st->sync_overflow_pending) {
-            st->sync_overflow_pending = false;
-            if (st->overflow_menu.id != 0u && lnv_uipop_is_open_(ui, st->overflow_menu)) {
-                LnvNode saved_scope = st->overflow_scope;
-                lnv_wtlb_close_overflow_menu_(ui, self->node, st);
-                n = lnv_ui_get_node_(ui, self->node);
-                if (n != NULL && n->widget_id == LNV_WIDGET_TOOL_BAR && n->widget_state != NULL) {
-                    st = (LnvUiToolBarState_ *)n->widget_state;
-                    if (st->has_overflow && st->overflow_menu.id == 0u) {
-                        (void)lnv_wtlb_open_overflow_menu_with_scope_(ui, self->node, st, saved_scope, true);
-                    }
-                }
             }
             return true;
         }

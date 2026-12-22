@@ -3535,70 +3535,133 @@ static void test_rv429c_sb_parent_hide_restore_anim(void)
     }
 }
 
-/* rv429c 2.2: widening window while overflow menu is open updates menu contents (no duplicates). */
-static void test_rv429c_resize_updates_overflow_menu(void)
+static void rv_menu_frame_(RvEnv_ *e, float w)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    e->t += 16 * LNV_NS_PER_MS;
+    fi.width = w; fi.height = 300.0f; fi.content_scale = 1.0f; fi.time_ns = e->t;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e->ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e->ui));
+}
+
+static void rv_menu_key_(RvEnv_ *e, LnvKey key, float w)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN; ev.timestamp_ns = e->t; ev.u.key.key = key;
+    LNV_CHECK_OK(lnv_ui_push_event(e->ui, &ev));
+    ev.type = LNV_EVENT_KEY_UP;
+    LNV_CHECK_OK(lnv_ui_push_event(e->ui, &ev));
+    rv_menu_frame_(e, w);
+}
+
+static void rv_menu_text_(RvEnv_ *e, const char *text, float w)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT; ev.timestamp_ns = e->t; ev.u.text.text = text;
+    LNV_CHECK_OK(lnv_ui_push_event(e->ui, &ev));
+    rv_menu_frame_(e, w);
+}
+
+static void rv_menu_toggle_(RvEnv_ *e, LnvNode tb, float w)
+{
+    LnvRect b = lnv_node_window_bounds(e->ui, tb);
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN; ev.timestamp_ns = e->t;
+    ev.u.pointer.button = LNV_BUTTON_LEFT; ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.x = b.x + b.w - 14.0f; ev.u.pointer.y = b.y + b.h * 0.5f;
+    LNV_CHECK_OK(lnv_ui_push_event(e->ui, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    LNV_CHECK_OK(lnv_ui_push_event(e->ui, &ev));
+    rv_menu_frame_(e, w);
+}
+
+/* [Alpha][Beta][Gamma][field][Delta] in 160 DIP; the menu is open. */
+static void rv_menu_open_(RvEnv_ *e, LnvNode *out_tb, LnvNode *out_field, LnvCommand c[4], Wb3Counter_ *runs)
+{
+    static const char *names[4] = {"ov.0", "ov.1", "ov.2", "ov.3"};
+    static const char *labels[4] = {"Alpha", "Beta", "Gamma", "Delta"};
+    LnvToolBarItemDesc items[5];
+    uint32_t i;
+    memset(items, 0, sizeof(items));
+    for (i = 0u; i < 4u; ++i) {
+        LnvCommandDesc cd = lnv_command_desc_default();
+        cd.execute = wb3_exec_;
+        cd.user = runs;
+        cd.name = names[i];
+        cd.label = labels[i];
+        LNV_CHECK_OK(lnv_ui_command_create(e->ui, &cd, &c[i]));
+        items[i == 3u ? 4u : i].kind = LNV_TOOLBAR_ITEM_COMMAND;
+        items[i == 3u ? 4u : i].command_name = names[i];
+    }
+    LNV_REQUIRE(lnv_node_create(e->ui, LNV_WIDGET_TEXT_FIELD, out_field) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(e->ui, *out_field, LNV_PROP_WIDTH, lnv_length_dp(150.0f)));
+    items[3].kind = LNV_TOOLBAR_ITEM_CUSTOM;
+    items[3].custom_node = *out_field;
+    LNV_REQUIRE(lnv_node_create(e->ui, LNV_WIDGET_TOOL_BAR, out_tb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(e->ui, lnv_ui_root(e->ui), *out_tb));
+    LNV_CHECK_OK(lnv_tool_bar_set_items(e->ui, *out_tb, items, 5u));
+    rv_menu_frame_(e, 160.0f);
+    rv_menu_toggle_(e, *out_tb, 160.0f);
+    LNV_REQUIRE(e->ui->popups.count == 1u);
+}
+
+/* What overflows changes while somebody types in a field in the menu: the field keeps the focus, and Return does not
+ * run a command. */
+static void test_overflow_menu_keeps_the_focus(void)
+{
+    int how;
+    for (how = 0; how < 4; ++how) {
+        static const float widths[4] = {160.0f, 130.0f, 200.0f, 160.0f};
+        const float w = widths[how];
+        RvEnv_ e;
+        LnvNode tb = {0u}, field = {0u};
+        LnvCommand c[4];
+        LnvValue v;
+        Wb3Counter_ runs;
+        int i;
+        memset(&runs, 0, sizeof(runs));
+        LNV_REQUIRE(rv_env_init_(&e));
+        rv_menu_open_(&e, &tb, &field, c, &runs);
+        LNV_CHECK_OK(lnv_node_focus(e.ui, field, LNV_FOCUS_PROGRAM));
+        rv_menu_text_(&e, "ab", 160.0f);
+        if (how == 3) LNV_CHECK_OK(lnv_ui_command_set_label(e.ui, c[0], "A label that is much longer"));
+        for (i = 0; i < 4; ++i) rv_menu_frame_(&e, w);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(e.ui).id, field.id);
+        LNV_CHECK_EQ_U64(e.ui->popups.count, 1u);
+        rv_menu_text_(&e, "cd", w);
+        LNV_CHECK_OK(lnv_node_get(e.ui, field, LNV_PROP_TEXT, &v));
+        LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 4u && memcmp(v.u.str.ptr, "abcd", 4u) == 0);
+        rv_menu_key_(&e, LNV_KEY_RETURN, w);
+        LNV_CHECK_EQ_INT((int)runs.count, 0);
+        rv_env_done_(&e);
+    }
+}
+
+/* A menu is destroyed when the next one opens, not kept until the end. */
+static void test_overflow_menus_do_not_pile_up(void)
 {
     RvEnv_ e;
-    LnvNode tb = {0u};
-    LnvCommand c[5];
-    LnvCommandDesc cd;
-    LnvToolBarItemDesc items[5];
-    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
-    LnvRect tbb;
-    LnvEvent ev;
-    uint32_t i, menu_cnt_before, menu_cnt_after;
-
+    LnvNode tb = {0u}, field = {0u};
+    LnvCommand c[4];
+    LnvAllocStats early, late;
+    Wb3Counter_ runs;
+    int i;
+    memset(&runs, 0, sizeof(runs));
     LNV_REQUIRE(rv_env_init_(&e));
-    for (i = 0u; i < 5u; ++i) {
-        char nm[24], lb[24];
-        (void)snprintf(nm, sizeof(nm), "rz.%u", (unsigned)i);
-        (void)snprintf(lb, sizeof(lb), "Item%u", (unsigned)i);
-        cd = lnv_command_desc_default(); cd.execute = wb3_exec_;
-        cd.name = nm; cd.label = lb;
-        LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c[i]));
-        memset(&items[i], 0, sizeof(items[i]));
-        items[i].kind = LNV_TOOLBAR_ITEM_COMMAND;
-        items[i].command_name = NULL;
+    rv_menu_open_(&e, &tb, &field, c, &runs);
+    memset(&early, 0, sizeof(early));
+    for (i = 0; i < 30; ++i) {
+        rv_menu_key_(&e, LNV_KEY_ESCAPE, 160.0f);
+        LNV_CHECK_EQ_U64(e.ui->popups.count, 0u);
+        rv_menu_toggle_(&e, tb, 160.0f);
+        LNV_CHECK_EQ_U64(e.ui->popups.count, 1u);
+        if (i == 9) lnv_tracking_allocator_stats(&e.tr, &early);
     }
-    items[0].command_name = "rz.0"; items[1].command_name = "rz.1";
-    items[2].command_name = "rz.2"; items[3].command_name = "rz.3";
-    items[4].command_name = "rz.4";
-
-    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
-    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), tb));
-    LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, tb, items, 5u));
-
-    /* Narrow width overflows several items; open overflow menu. */
-    fi.width = 120.0f; fi.height = 300.0f; fi.content_scale = 1.0f; fi.time_ns = 16 * LNV_NS_PER_MS;
-    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
-    LNV_CHECK_OK(lnv_ui_update(e.ui));
-    tbb = lnv_node_window_bounds(e.ui, tb);
-    memset(&ev, 0, sizeof(ev));
-    ev.type = LNV_EVENT_POINTER_DOWN; ev.timestamp_ns = 20 * LNV_NS_PER_MS;
-    ev.u.pointer.button = LNV_BUTTON_LEFT; ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
-    ev.u.pointer.x = tbb.x + tbb.w - 14.0f; ev.u.pointer.y = tbb.y + tbb.h * 0.5f;
-    LNV_CHECK_OK(lnv_ui_push_event(e.ui, &ev));
-    ev.type = LNV_EVENT_POINTER_UP; ev.timestamp_ns = 22 * LNV_NS_PER_MS;
-    LNV_CHECK_OK(lnv_ui_push_event(e.ui, &ev));
-    fi.time_ns = 24 * LNV_NS_PER_MS;
-    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
-    LNV_CHECK_OK(lnv_ui_update(e.ui));
-
-    LNV_REQUIRE(e.ui->popups.count == 1u);
-    menu_cnt_before = lnv_node_child_count(e.ui, LNV_VEC_AT(&e.ui->popups, LnvUiPopupEntry_, 0u)->content);
-    LNV_CHECK(menu_cnt_before >= 2u);
-
-    /* Widen slightly so some (not all) items move back to bar; menu must refresh with fewer items. */
-    fi.width = 210.0f; fi.time_ns = 40 * LNV_NS_PER_MS;
-    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
-    LNV_CHECK_OK(lnv_ui_update(e.ui));
-    fi.time_ns = 60 * LNV_NS_PER_MS;
-    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
-    LNV_CHECK_OK(lnv_ui_update(e.ui));
-    LNV_REQUIRE(e.ui->popups.count == 1u);
-    menu_cnt_after = lnv_node_child_count(e.ui, LNV_VEC_AT(&e.ui->popups, LnvUiPopupEntry_, 0u)->content);
-    LNV_CHECK(menu_cnt_after < menu_cnt_before);
-
+    lnv_tracking_allocator_stats(&e.tr, &late);
+    LNV_CHECK_EQ_U64(late.live_count, early.live_count);
     rv_env_done_(&e);
 }
 
@@ -3831,7 +3894,8 @@ LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.rv429b_nb13_init_listener_oom_propagates", test_rv429b_nb13_init_listener_oom_propagates},
     {"ui.workbench.rv429c_overflow_custom_focus_lost_reentrancy", test_rv429c_overflow_custom_focus_lost_reentrancy},
     {"ui.workbench.rv429c_sb_parent_hide_restore_anim", test_rv429c_sb_parent_hide_restore_anim},
-    {"ui.workbench.rv429c_resize_updates_overflow_menu", test_rv429c_resize_updates_overflow_menu},
+    {"ui.workbench.overflow_menu_keeps_the_focus", test_overflow_menu_keeps_the_focus},
+    {"ui.workbench.overflow_menus_do_not_pile_up", test_overflow_menus_do_not_pile_up},
     {"ui.workbench.rv429c_missed_mutations", test_rv429c_missed_mutations},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p3);
