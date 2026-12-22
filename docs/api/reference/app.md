@@ -213,7 +213,11 @@ Return the owning context of `app`. @thread app thread @ownership Borrowed from 
 LNV_API LnvPlatform *lnv_app_platform(const LnvApp *app);
 ```
 
-The platform App created: use it for clipboard, dialogs, displays, and to push LNV_EVENT_USER events. @thread app thread @ownership Borrowed from `app`. @return Platform pointer (or NULL if `app == NULL`).
+The platform App created: use it for clipboard, dialogs, displays, and to push LNV_EVENT_USER events.
+On Android, `LnvApp` owns sync acks for `LNV_EVENT_SURFACE_DESTROYED` and `LNV_EVENT_DID_ENTER_BACKGROUND`;
+if the application polls and consumes `LNV_EVENT_SURFACE_DESTROYED` directly from this platform, `LnvApp`
+will not send the ack (which can block `onNativeWindowDestroyed` and trigger an ANR).
+@thread app thread @ownership Borrowed from `app`. @return Platform pointer (or NULL if `app == NULL`).
 
 #### `lnv_app_device`
 

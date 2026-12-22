@@ -66,6 +66,28 @@ function(lnv_configure_reproducible_build)
     endif()
 endfunction()
 
+# lnv_configure_section_gc(): place every function/object in its own section on non-Debug ELF
+# builds (including vendored third_party/ compiled below) and pass --gc-sections / -dead_strip
+# when linking (T5-PERF-06).
+# Audit: src/** defines zero constructors, destructors, or custom sections; third_party/** only
+# defines SDL3's optional .note.dlopen metadata (marked `used`, and SDL_DLOPEN_NOTES is OFF).
+# Android NDK r30 (flags.cmake:29-30,88-89; android-legacy.toolchain.cmake:463-464,518-520)
+# already enables these flags in non-Debug builds. MSVC enables /Gy and /OPT:REF,ICF in Release.
+function(lnv_configure_section_gc)
+    if(NOT LNV_DEAD_STRIP)
+        return()
+    endif()
+    if(APPLE)
+        # Mach-O supports subsections-via-symbols natively; linker flag removes unreferenced atoms.
+        add_link_options("$<$<NOT:$<CONFIG:Debug>>:-Wl,-dead_strip>")
+    elseif(UNIX AND NOT ANDROID)
+        add_compile_options(
+            "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:-ffunction-sections>"
+            "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:-fdata-sections>")
+        add_link_options("$<$<NOT:$<CONFIG:Debug>>:-Wl,--gc-sections>")
+    endif()
+endfunction()
+
 # lnv_apply_defaults(<target>)
 #   C17 (no extensions), C++17 for C++ sources, warnings, hidden visibility, sanitizers.
 function(lnv_apply_defaults target)

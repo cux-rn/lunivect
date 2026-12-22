@@ -518,6 +518,12 @@ void lnv_app_set_ack_sync_observer_for_test_(void (*fn)(uint32_t event_type, boo
     g_lnv_app_ack_sync_observer_ = fn;
 }
 
+bool lnv_app_swapchain_alive_for_test_(const LnvApp *app, uint32_t window_id)
+{
+    const LnvWindow *w = lnv_app_find_any_(app, window_id);
+    return w != NULL && w->sc != NULL;
+}
+
 static bool lnv_app_any_swapchain_alive_(const LnvApp *app)
 {
     const LnvWindow *it;
@@ -533,6 +539,14 @@ static void lnv_app_ack_sync_(LnvApp *app, uint32_t event_type)
         g_lnv_app_ack_sync_observer_(event_type, lnv_app_any_swapchain_alive_(app));
     }
     lnv_platform_android_ack_sync_(app->platform, event_type);
+}
+
+static void lnv_app_ack_background_(LnvApp *app)
+{
+    if (app->device != NULL && !lnv_gpu_device_is_lost(app->device)) {
+        (void)lnv_gpu_wait_idle(app->device);
+    }
+    lnv_app_ack_sync_(app, LNV_EVENT_DID_ENTER_BACKGROUND);
 }
 
 static void lnv_app_maybe_ack_sync_(LnvApp *app, uint32_t window_id, uint32_t event_type)
@@ -558,10 +572,7 @@ static void lnv_app_maybe_ack_sync_(LnvApp *app, uint32_t window_id, uint32_t ev
             app->pending_bg_ack = true;
             return;
         }
-        if (app->device != NULL && !lnv_gpu_device_is_lost(app->device)) {
-            (void)lnv_gpu_wait_idle(app->device);
-        }
-        lnv_app_ack_sync_(app, event_type);
+        lnv_app_ack_background_(app);
     }
 }
 
@@ -605,10 +616,7 @@ static void lnv_app_flush_deferred_retires_(LnvApp *app)
     }
     if (app->pending_bg_ack && !any_sc_pending) {
         app->pending_bg_ack = false;
-        if (app->device != NULL && !lnv_gpu_device_is_lost(app->device)) {
-            (void)lnv_gpu_wait_idle(app->device);
-        }
-        lnv_app_ack_sync_(app, LNV_EVENT_DID_ENTER_BACKGROUND);
+        lnv_app_ack_background_(app);
     }
 }
 
@@ -1488,6 +1496,10 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         handled = app->cb.event(app->cb.user, app, ev);
         app->depth--;
     }
+    if (ev->type == LNV_EVENT_TERMINATING) {
+        /* Session end is non-cancellable (event.h); quitting unblocks Android onDestroy pthread_join (KI-1110). */
+        lnv_app_set_quit_(app);
+    }
     if (handled) {
         lnv_app_maybe_ack_sync_(app, ev->window_id, ev->type);
         return;
@@ -1933,7 +1945,7 @@ static void lnv_window_free_(LnvWindow *w)
         }
         if (!any_pending) {
             app->pending_bg_ack = false;
-            lnv_app_ack_sync_(app, LNV_EVENT_DID_ENTER_BACKGROUND);
+            lnv_app_ack_background_(app);
         }
     }
 }
@@ -2511,6 +2523,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
     }
     r = lnv_platform_window_create(app->platform, &pd, &w->pw);
     if (r == LNV_OK) {
+        w->id = lnv_platform_window_id(w->pw);
         lnv_context_log(app->ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "window_created");
         memset(&sd, 0, sizeof(sd));
         sd.size = (uint32_t)sizeof(sd);
@@ -2643,7 +2656,6 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
         return r;
     }
     w->app = app;
-    w->id = lnv_platform_window_id(w->pw);
     w->mode = desc->frame_mode;
     w->format = w->sc != NULL ? lnv_gpu_swapchain_format(w->sc) : desc->format;
     w->present_mode = desc->present_mode;
