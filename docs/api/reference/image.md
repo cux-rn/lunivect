@@ -240,7 +240,8 @@ Returned `*out_bytes` must be allocated with `allocator` (freed via `lnv_free(al
 and must not exceed `max_source_bytes`. Implementations must poll `cancel_flag` via
 `lnv_atomic_load_u32(cancel_flag, LNV_ORDER_ACQUIRE)` and return `LNV_ERR_CANCELLED` promptly
 when non-zero, otherwise `lnv_image_provider_destroy` will block in `lnv_job_group_wait`.
-Long-blocking sources (such as network I/O) should pass a dedicated `LnvJobExecutor`.
+Long-blocking sources (such as network I/O) should pass a dedicated `LnvJobExecutor`;
+the default private pool only has `min(4, cpu/2)` worker threads.
 Never touch UI/GPU/owner-thread objects or call back into `provider`.
 @thread worker thread
 @stability experimental

@@ -764,8 +764,8 @@ static void lnv_img_resample_row_x_(const uint8_t *src_row, uint32_t src_w,
             float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f, wsum = 0.0f;
             if (x0 < 0.0) x0 = 0.0;
             if (x1 > (double)src_w) x1 = (double)src_w;
-            sx0 = (uint32_t)floor(x0);
-            sx1 = (uint32_t)floor(x1);
+            sx0 = (uint32_t)x0;
+            sx1 = (uint32_t)x1;
             if (sx0 >= src_w) sx0 = src_w - 1u;
             if (sx1 >= src_w) sx1 = src_w - 1u;
             if (sx0 == sx1) {
@@ -785,13 +785,20 @@ static void lnv_img_resample_row_x_(const uint8_t *src_row, uint32_t src_w,
                     acc3 += (float)sp[3] * w0;
                     wsum += w0;
                 }
-                for (sx = sx0 + 1u; sx < sx1; ++sx) {
-                    sp = src_row + (size_t)sx * 4u;
-                    acc0 += (float)sp[0];
-                    acc1 += (float)sp[1];
-                    acc2 += (float)sp[2];
-                    acc3 += (float)sp[3];
-                    wsum += 1.0f;
+                if (sx0 + 1u < sx1) {
+                    uint32_t i0 = 0u, i1 = 0u, i2 = 0u, i3 = 0u;
+                    for (sx = sx0 + 1u; sx < sx1; ++sx) {
+                        sp = src_row + (size_t)sx * 4u;
+                        i0 += (uint32_t)sp[0];
+                        i1 += (uint32_t)sp[1];
+                        i2 += (uint32_t)sp[2];
+                        i3 += (uint32_t)sp[3];
+                    }
+                    acc0 += (float)i0;
+                    acc1 += (float)i1;
+                    acc2 += (float)i2;
+                    acc3 += (float)i3;
+                    wsum += (float)(sx1 - (sx0 + 1u));
                 }
                 if (w1 > 0.0f) {
                     sp = src_row + (size_t)sx1 * 4u;
@@ -1356,11 +1363,24 @@ static void lnv_img_pull_job_fn_(void *user)
              * jobs are never stranded (PR #410 item 5). */
             if (lnv_img_submit_reserved_(p, resubmit, n_resub) != LNV_OK) {
                 lnv_mutex_lock(&p->mu);
-                if (!p->stopping && p->queued_count > 0u && !slot->in_use) {
-                    slot->in_use = true;
-                    p->active_pull_jobs++;
-                    lnv_mutex_unlock(&p->mu);
-                    continue;
+                if (!p->stopping && p->queued_count > 0u) {
+                    LnvImgPullSlot_ *reuse = !slot->in_use ? slot : NULL;
+                    if (reuse == NULL) {
+                        uint32_t si;
+                        for (si = 0u; si < p->concurrency; ++si) {
+                            if (!p->pull_slots[si].in_use) {
+                                reuse = &p->pull_slots[si];
+                                break;
+                            }
+                        }
+                    }
+                    if (reuse != NULL) {
+                        slot = reuse;
+                        slot->in_use = true;
+                        p->active_pull_jobs++;
+                        lnv_mutex_unlock(&p->mu);
+                        continue;
+                    }
                 }
                 lnv_mutex_unlock(&p->mu);
             }
@@ -1665,8 +1685,26 @@ LnvResult lnv_image_provider_request(LnvImageProvider *p,
     memset(&key, 0, sizeof(key));
     key.uri = (char *)(uintptr_t)rd.uri;
     key.uri_len = uri_len;
-    key.target_w = lnv_img_bucket_dim_(rd.target_width, p->max_target_dim, exact);
-    key.target_h = lnv_img_bucket_dim_(rd.target_height, p->max_target_dim, exact);
+    {
+        uint32_t req_w = rd.target_width;
+        uint32_t req_h = rd.target_height;
+        /* Cover with both dimensions set: scale uniformly into max_target_dim BEFORE bucketing
+         * or exact checks so requested aspect ratio is preserved (PR #410 Blocking 2). */
+        if (rd.fit_mode == 1u && req_w > 0u && req_h > 0u &&
+            (req_w > p->max_target_dim || req_h > p->max_target_dim)) {
+            double sx = (double)p->max_target_dim / (double)req_w;
+            double sy = (double)p->max_target_dim / (double)req_h;
+            double s = sx < sy ? sx : sy;
+            req_w = (uint32_t)((double)req_w * s + 0.5);
+            req_h = (uint32_t)((double)req_h * s + 0.5);
+            if (req_w == 0u) req_w = 1u;
+            if (req_h == 0u) req_h = 1u;
+            if (req_w > p->max_target_dim) req_w = p->max_target_dim;
+            if (req_h > p->max_target_dim) req_h = p->max_target_dim;
+        }
+        key.target_w = lnv_img_bucket_dim_(req_w, p->max_target_dim, exact);
+        key.target_h = lnv_img_bucket_dim_(req_h, p->max_target_dim, exact);
+    }
     key.fit_mode = rd.fit_mode;
     key.output_alpha = p->output_alpha;
     key.exact = exact;
@@ -1770,7 +1808,7 @@ LnvResult lnv_image_provider_request(LnvImageProvider *p,
         return LNV_OK;
     }
 
-    /* 3. Cache miss: lazily create private LnvJobPool if executor is inline (OQ-2 = B). */
+    /* 3. Cache miss: lazily create private LnvJobPool when desc->jobs was NULL (Decision B). */
     if (p->needs_lazy_pool) {
         LnvJobPoolDesc pd = lnv_job_pool_desc_default();
         LnvJobPool *pool = NULL;
@@ -1912,15 +1950,58 @@ LnvResult lnv_image_provider_request(LnvImageProvider *p,
         if (n_sub > 0u) {
             sr = lnv_img_submit_reserved_(p, to_submit, n_sub);
             if (sr != LNV_OK) {
+                LnvImgJob_ *drained_head = NULL;
+                bool fail_notify = false;
                 lnv_mutex_lock(&p->mu);
-                if (!job->started && p->active_pull_jobs == 0u) {
-                    lnv_img_q_remove_locked_(p, job);
-                    lnv_img_job_hash_remove_locked_(p, job);
-                    lnv_img_waiter_hash_remove_locked_(p, waiter);
-                    p->cache_misses--;
-                    free_job = job;
+                /* Never dereference saved `job`/`waiter` pointers after unlock: a racing pull job
+                 * may already have popped, finished, and freed them (PR #410 Blocking 1). */
+                if (p->active_pull_jobs == 0u) {
+                    LnvImgWaiter_ *cur_w = lnv_img_waiter_find_locked_(p, id);
+                    if (cur_w != NULL && !cur_w->emitted && cur_w->job != NULL &&
+                        !cur_w->job->started && cur_w->job->waiters == cur_w && cur_w->next == NULL) {
+                        LnvImgJob_ *cur_j = cur_w->job;
+                        lnv_img_q_remove_locked_(p, cur_j);
+                        lnv_img_job_hash_remove_locked_(p, cur_j);
+                        lnv_img_waiter_hash_remove_locked_(p, cur_w);
+                        p->cache_misses--;
+                        free_job = cur_j;
+                    }
+                    if (!p->stopping && p->queued_count > 0u) {
+                        int pr;
+                        for (pr = (int)LNV_IMAGE_PRIORITY_HIGH; pr >= 0; --pr) {
+                            while (p->q_head[pr] != NULL) {
+                                LnvImgJob_ *qj = p->q_head[pr];
+                                LnvImgWaiter_ *qw;
+                                lnv_img_q_remove_locked_(p, qj);
+                                lnv_img_job_hash_remove_locked_(p, qj);
+                                for (qw = qj->waiters; qw != NULL; qw = qw->next) {
+                                    lnv_img_waiter_hash_remove_locked_(p, qw);
+                                    if (!qw->emitted && !qw->cancelled) {
+                                        LnvImgReadyNode_ *qrn = qw->prealloc_ready;
+                                        qw->prealloc_ready = NULL;
+                                        qw->emitted = true;
+                                        p->failed_count++;
+                                        if (lnv_img_ready_enqueue_node_locked_(p, qrn, qw->req_id,
+                                                                               LNV_IMAGE_STATUS_FAILED, sr,
+                                                                               NULL, false) &&
+                                            p->on_ready != NULL) {
+                                            fail_notify = true;
+                                        }
+                                    }
+                                }
+                                qj->next = drained_head;
+                                drained_head = qj;
+                            }
+                        }
+                    }
                 }
                 lnv_mutex_unlock(&p->mu);
+                while (drained_head != NULL) {
+                    LnvImgJob_ *nx = drained_head->next;
+                    lnv_img_job_free_(p->alloc, drained_head);
+                    drained_head = nx;
+                }
+                if (fail_notify) p->on_ready(p->on_ready_user);
                 if (free_job != NULL) {
                     lnv_img_job_free_(p->alloc, free_job);
                     *out_id = 0u;

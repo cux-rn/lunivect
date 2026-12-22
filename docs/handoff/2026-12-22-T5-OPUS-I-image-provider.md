@@ -62,3 +62,18 @@
 - 本 PR 仅在 Windows MSVC 与 WSL Linux Clang 上验证；macOS、Android 与共享库 ABI 导出由 CI 作业覆盖。
 - 请审查者确认在 `include/lunivect/core/base.h` 纯追加 `LNV_ERR_CANCELLED = -19`（匹配已定案 RFC-0034 §2 中的错误码契约，未变更已有结果码 `0..-18`）。
 - 后续待办：若需在 UI 控件中直接接入异步图片渲染，可按 RFC-0034 §5 在独立 PR 增加可选 UI 适配器（本 PR 未修改 `UI` / `Render2D`）。
+
+## Round 070 审查修复摘要（`a009d8d7e` → 本次提交）
+
+- **阻塞 1（执行器拒绝提交时的释放后读取与滞留请求）**：`lnv_image_provider_request` 提交返回错误后不再解引用旧 `job` / `waiter` 指针，改为加锁按 `id` 重新查找等待者；`active_pull_jobs == 0u` 时安全撤销唯一未启动作业，并对队列中其余未启动作业逐个以 `FAILED(sr)`（复用 `prealloc_ready`，零分配）终态送达并在锁外通知 `on_ready`。worker 续提被拒且原 `slot` 被占时改为查找任意空闲 `slot` 继续循环。未在 `lnv_img_reserve_pull_jobs_locked_` 中减去 `submitting_count`。
+- **阻塞 2（`cover` + `max_target_dim` 比例失真）**：`lnv_image_provider_request` 在 `fit_mode == 1u` 且宽高均 `> 0` 且超 `max_target_dim` 时，先按同一系数等比缩至 `max_target_dim` 以内，再执行分桶 / `EXACT_SIZE`。
+- **阻塞 3（`reg_oom_no_lost_terminal_results`）**：将 `lnv_tracking_allocator_fail_after(&tr, -1)` 移至收结果循环之后并将 `poll_until_` 超时缩短为 50 ms。在旧代码 `647689e90` 上稳定失败（`lost=108`），在当前代码上通过（`lost=0`）。
+- **前 4 条变异测试补齐**：
+  - `image_provider.reg_worker_resubmit_reject_loops`（worker 续提被拒后继续循环）
+  - `image_provider.reg_destroy_waits_external_executor`（显式传入 `desc->jobs` 时 `destroy` 等待 `lnv_job_group_wait`）
+  - `image_provider.reg_decision_a_evict_failhit_cancel_lock`（满队列淘汰通知、失败缓存命中通知、`cancel` 锁外调用 `on_ready`）
+  - `image_provider.reg_upscale_interp_and_cover_portrait`（X/Y 双向放大插值与竖图 `cover` 纵向中心偏移）
+- **面积平均优化（`lnv_img_resample_row_x_`）**：非负坐标去掉 `floor()`，中间整像素改用 `uint32_t` 累加；新旧交替 8 次中位数（Windows Release）：`3469.66 ms` → `3203.62 ms`（`-7.67%`），`max_diff=0/1/0/0/0 /255` 不变。
+- **注释与临时目录**：更新 `src/image/image_provider.c` 第 1773 行（决策 B）与 `include/lunivect/image_provider.h:51`（默认私有池仅 `min(4, cpu/2)` 线程）；`reg_fetch_file_tracking_alloc` 在 Windows 上改用 `GetTempPathA` 并于结束时清理。
+- **未补测试的其余变异项记录**（审查列出的 12 处中除前 4 条与 2 处无需补外）：`lnv_image_fetch_file` 取消分支与空文件分支以错误大小释放。
+- **根目录遗留目录核查**：`D:/Project/Lunivect/lnv_img_reg1_51924` 与 `lnv_img_reg1_55004` 内各含一个 332 字节的 `t.png`（非空），未代为删除，留待负责人处理。
