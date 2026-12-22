@@ -126,9 +126,10 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
         }
     }
 
-    /* 2. Clip to border box when `clip` is enabled or on ScrollView/ListView. */
+    /* 2. Clip to border box when `clip` is enabled or on ScrollView/ListView/TreeView/TableView. */
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u || n->widget_id == LNV_WIDGET_SCROLL_VIEW ||
-        n->widget_id == LNV_WIDGET_LIST_VIEW) {
+        n->widget_id == LNV_WIDGET_LIST_VIEW || n->widget_id == LNV_WIDGET_TREE_VIEW ||
+        n->widget_id == LNV_WIDGET_TABLE_VIEW) {
         if (lnv_uidraw_radii_nonzero_(radii)) {
             lnv_canvas_push_clip_rounded_rect(canvas, local_r, radii);
         } else {
@@ -196,6 +197,14 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
 
     /* 5. Draw children in ascending (z_index, doc_order) with zero steady-state allocations. */
     if (n->child_count > 0u) {
+        bool pushed_child_clip = false;
+        if (n->widget_id == LNV_WIDGET_TABLE_VIEW) {
+            float hdr_h = lnv_w_table_view_header_height_(ui, n);
+            if (hdr_h > 0.0f) {
+                lnv_canvas_push_clip_rect(canvas, lnv_rect(0.0f, hdr_h, local_r.w, fmaxf(0.0f, local_r.h - hdr_h)));
+                pushed_child_clip = true;
+            }
+        }
         if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
             LnvNode ch = n->first_child;
             while (ch.id != 0u) {
@@ -236,10 +245,17 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
                 zvec->count = mark;
             }
         }
+        if (pushed_child_clip) {
+            lnv_canvas_pop(canvas);
+        }
     }
 
     if (n->widget_id == LNV_WIDGET_SPLIT_VIEW) {
         lnv_w_split_view_post_draw_(ui, n, canvas, local_r);
+    } else if (n->widget_id == LNV_WIDGET_TREE_VIEW) {
+        lnv_w_tree_view_post_draw_(ui, n, canvas, local_r);
+    } else if (n->widget_id == LNV_WIDGET_TABLE_VIEW) {
+        lnv_w_table_view_post_draw_(ui, n, canvas, local_r);
     }
 
     while (pushes > 0u) {

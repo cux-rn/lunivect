@@ -23,7 +23,7 @@ Virtualized multi-column data table supporting 1M+ rows, sticky headers, and non
 |---|---|---|---|---|
 | `onSelectionChange` | `LNV_UI_EVENT_SELECTION_CHANGE` | `bubble` | `LnvListSelectionEventArgs` | Raised when the selected row set changes. |
 | `onItemActivate` | `LNV_UI_EVENT_ITEM_ACTIVATE` | `bubble` | `LnvListItemEventArgs` | Raised when a row is activated by Enter. |
-| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | — | Raised when scrollOffset changes. |
+| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | `LnvScrollEventArgs` | Raised when scrollOffset changes via wheel, keyboard, scrollbar drag, or scroll functions (not direct property writes). |
 | `onSortRequest` | `LNV_UI_EVENT_SORT_REQUEST` | `bubble` | `LnvTableSortRequestArgs` | Raised when a sortable column header is clicked or sort is requested; sorting runs off the UI thread. |
 | `onColumnStateChange` | `LNV_UI_EVENT_COLUMN_STATE_CHANGE` | `bubble` | — | Raised after user changes column order, width, or visibility. |
 

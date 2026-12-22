@@ -19,7 +19,7 @@
   "events": [
     { "name": "onSelectionChange", "args": "LnvListSelectionEventArgs", "routing": "bubble", "doc": "Raised when the selected row set changes." },
     { "name": "onItemActivate", "args": "LnvListItemEventArgs", "routing": "bubble", "doc": "Raised when a row is activated by Enter." },
-    { "name": "onScroll", "args": null, "routing": "bubble", "doc": "Raised when scrollOffset changes." },
+    { "name": "onScroll", "args": "LnvScrollEventArgs", "routing": "bubble", "doc": "Raised when scrollOffset changes via wheel, keyboard, scrollbar drag, or scroll functions (not direct property writes)." },
     { "name": "onSortRequest", "args": "LnvTableSortRequestArgs", "routing": "bubble", "doc": "Raised when a sortable column header is clicked or sort is requested; sorting runs off the UI thread." },
     { "name": "onColumnStateChange", "args": null, "routing": "bubble", "doc": "Raised after user changes column order, width, or visibility." }
   ],

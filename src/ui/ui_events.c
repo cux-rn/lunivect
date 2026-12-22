@@ -294,11 +294,15 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
     /* If clipped and outside border box, prune entire subtree (RFC-0011 §7.2). */
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u && !in_box) return none;
 
-    /* ScrollView implicitly clips its viewport content. */
-    if (n->widget_id == LNV_WIDGET_SCROLL_VIEW && !in_box) return none;
+    /* ScrollView/ListView/TreeView/TableView implicitly clip viewport content. */
+    if ((n->widget_id == LNV_WIDGET_SCROLL_VIEW || n->widget_id == LNV_WIDGET_LIST_VIEW ||
+         n->widget_id == LNV_WIDGET_TREE_VIEW || n->widget_id == LNV_WIDGET_TABLE_VIEW) && !in_box) {
+        return none;
+    }
 
     /* Test children in descending zIndex, then reverse document order (O(1) hot z_index, #86 review #4). */
-    if (n->child_count > 0u) {
+    if (n->child_count > 0u &&
+        (n->widget_id != LNV_WIDGET_TABLE_VIEW || local_pt.y >= lnv_w_table_view_header_height_(ui, n))) {
         LnvNode ch;
         if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
             /* Fast path (zero scratch, zero zIndex eval): reverse document order via prev_sibling! */

@@ -58,6 +58,8 @@ typedef struct LnvUiTreeViewState_ {
     int32_t hovered_row;
     float last_viewport_h;
     bool tree_dirty;
+    bool sb_visible;
+    LnvWScrollbarDrag_ sb_drag;
     uint8_t last_focus_ring_mode; /* 0=none, 1=row, 2=outer (for deterministic focus-ring tests) */
 } LnvUiTreeViewState_;
 
@@ -101,30 +103,50 @@ static float lnv_wtv_scroll_y_(const LnvUi *ui, const LnvUiNode_ *n)
 
 static float lnv_wtv_float_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id, float fallback);
 
-static void lnv_wtv_ensure_row_visible_(LnvUi *ui, LnvNode tree_view, LnvUiTreeViewState_ *st,
-                                        const LnvUiNode_ *n, uint32_t row_idx)
+static bool lnv_wtv_set_scroll_y_(LnvUi *ui, LnvNode tree_view, LnvUiTreeViewState_ *st,
+                                  const LnvUiNode_ *n, double next_y, bool emit_event)
 {
     float item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
     float vp_h = (st->last_viewport_h > 0.0f) ? st->last_viewport_h : n->layout.bounds.h;
     double cur_y = (double)lnv_wtv_scroll_y_(ui, n);
     double total_h = (double)st->row_count * (double)item_ext;
     double max_y = (total_h > (double)vp_h) ? (total_h - (double)vp_h) : 0.0;
+    LnvValue v;
+    uint32_t saved_lay;
+    if (!isfinite(next_y)) next_y = cur_y;
+    if (next_y < 0.0) next_y = 0.0;
+    if (next_y > max_y) next_y = max_y;
+    if (fabs(next_y - cur_y) <= 0.25) return false;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_POINT;
+    v.u.vec2 = lnv_vec2(0.0f, (float)next_y);
+    saved_lay = ui->in_layout_depth;
+    ui->in_layout_depth = 0u;
+    (void)lnv_node_set(ui, tree_view, LNV_PROP_SCROLL_OFFSET, &v);
+    ui->in_layout_depth = saved_lay;
+    lnv_ui_mark_node_dirty_handle_(ui, tree_view, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    if (emit_event) {
+        LnvScrollEventArgs sa;
+        sa.offset = v.u.vec2;
+        sa.delta = lnv_vec2(0.0f, (float)(next_y - cur_y));
+        (void)lnv_uiev_dispatch_ext_(ui, tree_view, LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE, &sa);
+    }
+    return true;
+}
+
+static void lnv_wtv_ensure_row_visible_(LnvUi *ui, LnvNode tree_view, LnvUiTreeViewState_ *st,
+                                        const LnvUiNode_ *n, uint32_t row_idx)
+{
+    float item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
+    float vp_h = (st->last_viewport_h > 0.0f) ? st->last_viewport_h : n->layout.bounds.h;
+    double cur_y = (double)lnv_wtv_scroll_y_(ui, n);
     double top = (double)row_idx * (double)item_ext;
     double bot = top + (double)item_ext;
     double next_y = cur_y;
     if (vp_h <= 0.0f) return;
     if (top < cur_y) next_y = top;
     else if (bot > cur_y + (double)vp_h) next_y = bot - (double)vp_h;
-    if (next_y < 0.0) next_y = 0.0;
-    if (next_y > max_y) next_y = max_y;
-    if (fabs(next_y - cur_y) > 0.25) {
-        LnvValue v;
-        memset(&v, 0, sizeof(v));
-        v.type = LNV_VALUE_POINT;
-        v.u.vec2 = lnv_vec2(0.0f, (float)next_y);
-        (void)lnv_node_set(ui, tree_view, LNV_PROP_SCROLL_OFFSET, &v);
-        lnv_ui_mark_node_dirty_handle_(ui, tree_view, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
-    }
+    (void)lnv_wtv_set_scroll_y_(ui, tree_view, st, n, next_y, true);
 }
 
 static int32_t lnv_wtv_find_visible_(const LnvUiTreeViewState_ *st, uint64_t node_id);
@@ -636,6 +658,11 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     indent = lnv_wtv_float_prop_(self->ui, n, LNV_PROP_INDENT, 18.0f);
     scroll_y = lnv_wtv_scroll_y_(self->ui, n);
     st->last_viewport_h = content_rect.h;
+    {
+        uint32_t sb_vis = lnv_w_sb_vis_prop_(self->ui, n);
+        double total_h = (double)st->row_count * (double)item_ext;
+        st->sb_visible = (sb_vis == 1u) || (sb_vis == 0u && total_h > (double)content_rect.h + 0.5);
+    }
     lnv_wtv_row_range_(scroll_y, content_rect.h, item_ext, st->row_count, &first_row, &last_row);
 
     for (i = first_row; i < last_row; ++i) {
@@ -676,7 +703,7 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
             float lead_off = 6.0f + (float)rw.depth * indent + disc_gutter;
             float x_off = is_rtl ? content_rect.x : (content_rect.x + lead_off);
             float y_off = content_rect.y + (float)i * item_ext - scroll_y;
-            float w = fmaxf(0.0f, content_rect.w - lead_off);
+            float w = fmaxf(0.0f, content_rect.w - lead_off - (st->sb_visible ? LNV_W_SCROLLBAR_THICKNESS : 0.0f));
             if (in != NULL && st->delegate.bind_item != NULL) {
                 uint32_t saved_lay = self->ui->in_layout_depth;
                 self->ui->in_layout_depth = 0u;
@@ -817,6 +844,26 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     }
 }
 
+void lnv_w_tree_view_post_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds)
+{
+    const LnvUiTreeViewState_ *st;
+    LnvRect cr;
+    float item_ext, scroll_y;
+    double total_h;
+    if (ui == NULL || n == NULL || canvas == NULL || n->widget_state == NULL) return;
+    st = (const LnvUiTreeViewState_ *)n->widget_state;
+    if (!st->sb_visible) return;
+    cr = lnv_w_content_rect_(n, bounds);
+    if (cr.w > 2.0f && cr.h > 2.0f) {
+        cr = lnv_rect(cr.x + 1.0f, cr.y + 1.0f, cr.w - 2.0f, cr.h - 2.0f);
+    }
+    item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
+    scroll_y = lnv_wtv_scroll_y_(ui, n);
+    total_h = (double)st->row_count * (double)item_ext;
+    lnv_w_sb_draw_(ui, n, canvas, cr, false, st->sb_visible, st->sb_drag.active,
+                   (double)scroll_y, total_h, (double)cr.h);
+}
+
 uint8_t lnv_wtv_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node)
 {
     LnvUiTreeViewState_ *st = NULL;
@@ -830,6 +877,52 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
     if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
+
+    if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL && st->row_count > 0u) {
+        float wy = event->input->u.pointer.wheel_y;
+        if (isfinite(wy) && wy != 0.0f) {
+            float item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
+            float vp_h = (st->last_viewport_h > 0.0f) ? st->last_viewport_h : n->layout.bounds.h;
+            double total_h = (double)st->row_count * (double)item_ext;
+            double max_y = (total_h > (double)vp_h) ? (total_h - (double)vp_h) : 0.0;
+            double cur_y = (double)lnv_wtv_scroll_y_(self->ui, n);
+            double clamped = (cur_y < 0.0) ? 0.0 : (cur_y > max_y ? max_y : cur_y);
+            double next_y = clamped - (double)wy * 48.0;
+            if (next_y < 0.0) next_y = 0.0;
+            if (next_y > max_y) next_y = max_y;
+            if (fabs(next_y - clamped) > 0.25 &&
+                lnv_wtv_set_scroll_y_(self->ui, self->node, st, n, next_y, true)) {
+                event->handled = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (event->type == LNV_UI_EVENT_POINTER_MOVE && st->sb_drag.active && event->input != NULL &&
+        event->input->u.pointer.pointer_id == st->sb_drag.pointer_id) {
+        LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+        float item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
+        double total_h = (double)st->row_count * (double)item_ext;
+        double max_y = total_h > (double)cr.h ? (total_h - (double)cr.h) : 0.0;
+        LnvRect track, thumb;
+        double next_y;
+        lnv_w_sb_rects_(cr, false, (double)lnv_wtv_scroll_y_(self->ui, n), total_h, (double)cr.h, &track, &thumb);
+        next_y = lnv_w_sb_drag_scroll_(track, thumb, false, event->position.y, &st->sb_drag, max_y);
+        (void)lnv_wtv_set_scroll_y_(self->ui, self->node, st, n, next_y, true);
+        event->handled = true;
+        return true;
+    }
+
+    if ((event->type == LNV_UI_EVENT_POINTER_UP || event->type == LNV_UI_EVENT_POINTER_CANCEL) && st->sb_drag.active &&
+        (event->input == NULL || event->input->u.pointer.pointer_id == st->sb_drag.pointer_id)) {
+        uint64_t pid = st->sb_drag.pointer_id;
+        st->sb_drag.active = false;
+        (void)lnv_ui_release_pointer(self->ui, pid);
+        lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
+        event->handled = true;
+        return true;
+    }
 
     if (event->type == LNV_UI_EVENT_POINTER_MOVE && st->row_count > 0u) {
         LnvRect local_b = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
@@ -878,6 +971,22 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (event->position.x < cr.x || event->position.x >= cr.x + cr.w ||
             event->position.y < cr.y || event->position.y >= cr.y + cr.h) {
             return false;
+        }
+        if (st->sb_visible) {
+            LnvRect track, thumb;
+            double total_h = (double)st->row_count * (double)item_ext;
+            double cur_y = (double)lnv_wtv_scroll_y_(self->ui, n);
+            lnv_w_sb_rects_(cr, false, cur_y, total_h, (double)cr.h, &track, &thumb);
+            if (lnv_w_sb_hit_(track, event->position)) {
+                st->sb_drag.active = true;
+                st->sb_drag.pointer_id = event->input->u.pointer.pointer_id;
+                st->sb_drag.start_pt = event->position.y;
+                st->sb_drag.start_scroll = cur_y;
+                (void)lnv_node_capture_pointer(self->ui, self->node, st->sb_drag.pointer_id);
+                lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
+                event->handled = true;
+                return true;
+            }
         }
         if (pe != NULL) {
             LnvValue sv;
@@ -1111,8 +1220,28 @@ static LnvResult lnv_wtv_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
     sel_mode = lnv_wtv_selection_mode_(self->ui, n);
     if (sub_id == 0u) {
+        float item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
+        float vp_h = (st->last_viewport_h > 0.0f) ? st->last_viewport_h : n->layout.bounds.h;
+        double total_h = (double)st->row_count * (double)item_ext;
+        double max_y = total_h - (double)vp_h;
         io_info->set_size = st->row_count;
         if (sel_mode == 2u) io_info->flags |= LNV_SEM_FLAG_MULTISELECT;
+        io_info->scroll_h_percent = -1.0f;
+        io_info->scroll_h_view_percent = 100.0f;
+        if (max_y > 0.0 && vp_h > 0.0f) {
+            double pct = ((double)lnv_wtv_scroll_y_(self->ui, n) / max_y) * 100.0;
+            double vp_p = ((double)vp_h / total_h) * 100.0;
+            if (pct < 0.0) pct = 0.0;
+            if (pct > 100.0) pct = 100.0;
+            if (vp_p < 0.0) vp_p = 0.0;
+            if (vp_p > 100.0) vp_p = 100.0;
+            io_info->scroll_v_percent = (float)pct;
+            io_info->scroll_v_view_percent = (float)vp_p;
+            io_info->base.actions |= LNV_SEM_ACTION_SCROLL;
+        } else {
+            io_info->scroll_v_percent = -1.0f;
+            io_info->scroll_v_view_percent = 100.0f;
+        }
         return LNV_OK;
     }
     {
@@ -1128,11 +1257,15 @@ static LnvResult lnv_wtv_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
         io_info->level = rw->depth + 1u;
         io_info->set_size = rw->set_size;
         io_info->pos_in_set = rw->pos_in_set;
+        io_info->base.states |= LNV_SEM_STATE_FOCUSABLE;
         if (rw->expanded) io_info->base.states |= LNV_SEM_STATE_EXPANDED;
         if (is_sel) io_info->base.states |= LNV_SEM_STATE_SELECTED;
-        io_info->base.actions = 0u;
+        if (rw->node_id == st->primary_selected && (n->states & LNV_STATE_FOCUSED) != 0u) {
+            io_info->base.states |= LNV_SEM_STATE_FOCUSED;
+        }
+        io_info->base.actions = LNV_SEM_ACTION_SCROLL_INTO_VIEW;
         if (sel_mode != 0u) {
-            io_info->base.actions |= LNV_SEM_ACTION_SELECT;
+            io_info->base.actions |= LNV_SEM_ACTION_SELECT | LNV_SEM_ACTION_CLICK;
             if (sel_mode == 2u) io_info->base.actions |= LNV_SEM_ACTION_DESELECT;
         }
         if (rw->has_children) {
@@ -1159,10 +1292,32 @@ static LnvResult lnv_wtv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     if (st == NULL || n == NULL) return LNV_ERR_STALE_HANDLE;
     if ((n->states & LNV_STATE_DISABLED) != 0u) return LNV_ERR_PRECONDITION;
     if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
-    if (sub_id == 0u) return LNV_ERR_UNSUPPORTED;
+    if (sub_id == 0u) {
+        if (action == LNV_SEM_ACTION_SCROLL) {
+            float item_ext, vp_h;
+            double total_h, max_y, req_pct;
+            if (arg == NULL || arg->type != LNV_VALUE_POINT || !isfinite(arg->u.vec2.y)) {
+                return LNV_ERR_INVALID_ARGUMENT;
+            }
+            if (arg->u.vec2.y < 0.0f) return LNV_OK;
+            req_pct = (double)arg->u.vec2.y;
+            if (req_pct > 100.0) req_pct = 100.0;
+            item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
+            vp_h = (st->last_viewport_h > 0.0f) ? st->last_viewport_h : n->layout.bounds.h;
+            total_h = (double)st->row_count * (double)item_ext;
+            max_y = total_h > (double)vp_h ? (total_h - (double)vp_h) : 0.0;
+            (void)lnv_wtv_set_scroll_y_(self->ui, self->node, st, n, (req_pct * 0.01) * max_y, true);
+            return LNV_OK;
+        }
+        return LNV_ERR_UNSUPPORTED;
+    }
     idx = sub_id - 1u;
     if (idx >= st->row_count || st->rows == NULL) return LNV_ERR_NOT_FOUND;
     nid = st->rows[idx].node_id;
+    if (action == LNV_SEM_ACTION_SCROLL_INTO_VIEW) {
+        lnv_wtv_ensure_row_visible_(self->ui, self->node, st, n, idx);
+        return LNV_OK;
+    }
     if (action == LNV_SEM_ACTION_SELECT || action == LNV_SEM_ACTION_CLICK) {
         return lnv_tree_view_select_node(self->ui, self->node, nid, lnv_wtv_selection_mode_(self->ui, n) != 2u);
     }

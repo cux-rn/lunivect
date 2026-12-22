@@ -942,6 +942,11 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
 LnvSystemCursor lnv_w_split_view_cursor_(const LnvUi *ui, const LnvUiNode_ *n);
 void lnv_w_split_view_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
 
+/* widgets/widget_tree_view.c & widget_table_view.c (N1 clip + N4 post-draw scrollbars) */
+void lnv_w_tree_view_post_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
+float lnv_w_table_view_header_height_(const LnvUi *ui, const LnvUiNode_ *n);
+void lnv_w_table_view_post_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
+
 /* widgets/widget_tab_view.c (RFC-0014 §7) */
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index);
 LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg);

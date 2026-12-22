@@ -327,6 +327,18 @@
       ]
     },
     {
+      "widget": "TreeView",
+      "setters": [
+        { "property": "clip", "value": true }
+      ]
+    },
+    {
+      "widget": "TableView",
+      "setters": [
+        { "property": "clip", "value": true }
+      ]
+    },
+    {
       "widget": "SplitView",
       "setters": [
         { "property": "clip", "value": true }
