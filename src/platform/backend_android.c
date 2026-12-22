@@ -2161,8 +2161,12 @@ static void lnv_and_wake(LnvPlatform *p)
 static LnvResult lnv_and_window_create(LnvPlatform *p, LnvPlatformWindow *w, const LnvPlatformWindowDesc *desc)
 {
     LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
-    LNV_UNUSED(desc);
     if (st == NULL || st->bridge == NULL) return LNV_ERR_PRECONDITION;
+    if (desc != NULL &&
+        (desc->flags & (LNV_PLATFORM_WINDOW_TRANSPARENT | LNV_PLATFORM_WINDOW_NO_ACTIVATE)) != 0u) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_create: TRANSPARENT and NO_ACTIVATE are unsupported on Android");
+    }
     /* RFC-0025 §4.1: single native window on mobile; ignore desktop-only fields on first window. */
     if (st->window != NULL) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
@@ -2580,7 +2584,9 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     lnv_and_set_back_intercept,
     NULL, NULL, NULL,            /* app menu */
     lnv_and_window_raise,
-    lnv_and_set_keep_awake
+    lnv_and_set_keep_awake,
+    NULL,                        /* window_set_click_through */
+    NULL                         /* window_set_opacity */
 };
 
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

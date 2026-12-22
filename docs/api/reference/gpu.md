@@ -613,6 +613,12 @@ typedef uint64_t LnvGpuFeatureFlags;
 #define LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP               (1ULL << 12) /* non-zero LnvGpuDepthStencilState::depth_bias_clamp */
 ```
 
+```c
+#define LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN             (1ULL << 13)
+```
+
+Transparent premultiplied-alpha swapchain supported (RFC-0030 §2). @stability experimental
+
 #### `LnvGpuCaps`
 
 ```c
@@ -1727,6 +1733,19 @@ Accepts stale/null handles.
 
 ### Swapchains
 
+#### `LnvGpuAlphaMode`
+
+```c
+typedef uint32_t LnvGpuAlphaMode;
+```
+
+Swapchain alpha composition mode (RFC-0030 §2). @stability experimental
+
+```c
+#define LNV_GPU_ALPHA_OPAQUE        0u /* default: preserves existing opaque behavior */
+#define LNV_GPU_ALPHA_PREMULTIPLIED 1u /* transparent window backing (RGB premultiplied by A) */
+```
+
 #### `LnvGpuSwapchainDesc`
 
 ```c
@@ -1737,6 +1756,8 @@ typedef struct LnvGpuSwapchainDesc {
     LnvGpuFormat format;          /* 0 = device/surface preferred format (query with lnv_gpu_swapchain_format); or explicit BGRA8/RGBA8 (+_SRGB) / RGBA16_FLOAT */
     LnvGpuPresentMode present_mode;
     const char *debug_name;
+    /* Tail extension (RFC-0030 §2, read via LNV_DESC_HAS; @stability experimental). */
+    LnvGpuAlphaMode alpha_mode;
 } LnvGpuSwapchainDesc;
 ```
 
@@ -1754,7 +1775,7 @@ LNV_API LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwa
                                            LnvGpuSwapchain **out_swapchain);
 ```
 
-Create a swapchain targeting `desc->surface`. @thread owner thread @ownership Caller owns `*out_swapchain`; destroy with `lnv_gpu_swapchain_destroy` before `device` and the native surface. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
+Create a swapchain targeting `desc->surface`. For `LNV_GPU_ALPHA_PREMULTIPLIED` on Windows, DirectComposition hosts the swapchain and `LNV_GPU_PRESENT_IMMEDIATE` presents tear-free (no `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING`). @thread owner thread @ownership Caller owns `*out_swapchain`; destroy with `lnv_gpu_swapchain_destroy` before `device` and the native surface. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
 
 #### `lnv_gpu_swapchain_destroy`
 

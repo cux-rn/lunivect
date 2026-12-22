@@ -204,6 +204,8 @@ typedef uint64_t LnvGpuFeatureFlags;
 #define LNV_GPU_FEATURE_MSAA_RESOLVE                   (1ULL << 10) /* LnvGpuColorAttachment::resolve_texture */
 #define LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS         (1ULL << 11) /* STORAGE_BUFFER_RO bound in vertex stage */
 #define LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP               (1ULL << 12) /* non-zero LnvGpuDepthStencilState::depth_bias_clamp */
+/** Transparent premultiplied-alpha swapchain supported (RFC-0030 §2). @stability experimental */
+#define LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN             (1ULL << 13)
 
 typedef struct LnvGpuCaps {
     uint32_t size;                      /* = sizeof(LnvGpuCaps); caller MUST set before calling lnv_gpu_device_caps */
@@ -1013,6 +1015,11 @@ LNV_API void lnv_gpu_compute_pipeline_destroy(LnvGpuDevice *device, LnvGpuComput
 
 /* ==== Swapchains ============================================================================== */
 
+/** Swapchain alpha composition mode (RFC-0030 §2). @stability experimental */
+typedef uint32_t LnvGpuAlphaMode;
+#define LNV_GPU_ALPHA_OPAQUE        0u /* default: preserves existing opaque behavior */
+#define LNV_GPU_ALPHA_PREMULTIPLIED 1u /* transparent window backing (RGB premultiplied by A) */
+
 typedef struct LnvGpuSwapchainDesc {
     uint32_t size;                /* = sizeof(LnvGpuSwapchainDesc) */
     LnvNativeSurface surface;     /* borrowed: must stay valid until the swapchain is destroyed */
@@ -1020,6 +1027,8 @@ typedef struct LnvGpuSwapchainDesc {
     LnvGpuFormat format;          /* 0 = device/surface preferred format (query with lnv_gpu_swapchain_format); or explicit BGRA8/RGBA8 (+_SRGB) / RGBA16_FLOAT */
     LnvGpuPresentMode present_mode;
     const char *debug_name;
+    /* Tail extension (RFC-0030 §2, read via LNV_DESC_HAS; @stability experimental). */
+    LnvGpuAlphaMode alpha_mode;
 } LnvGpuSwapchainDesc;
 
 LNV_INLINE LnvGpuSwapchainDesc lnv_gpu_swapchain_desc_default(void)
@@ -1036,10 +1045,11 @@ LNV_INLINE LnvGpuSwapchainDesc lnv_gpu_swapchain_desc_default(void)
     d.format = LNV_GPU_FORMAT_UNDEFINED;
     d.present_mode = LNV_GPU_PRESENT_FIFO;
     d.debug_name = NULL;
+    d.alpha_mode = LNV_GPU_ALPHA_OPAQUE;
     return d;
 }
 
-/** Create a swapchain targeting `desc->surface`. @thread owner thread @ownership Caller owns `*out_swapchain`; destroy with `lnv_gpu_swapchain_destroy` before `device` and the native surface. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD. */
+/** Create a swapchain targeting `desc->surface`. For `LNV_GPU_ALPHA_PREMULTIPLIED` on Windows, DirectComposition hosts the swapchain and `LNV_GPU_PRESENT_IMMEDIATE` presents tear-free (no `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING`). @thread owner thread @ownership Caller owns `*out_swapchain`; destroy with `lnv_gpu_swapchain_destroy` before `device` and the native surface. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD. */
 LNV_API LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDesc *desc,
                                            LnvGpuSwapchain **out_swapchain);
 /** Accepts NULL. Must not be called between acquire and present in the same frame. @thread owner thread @ownership Consumes `swapchain`. @return None. */

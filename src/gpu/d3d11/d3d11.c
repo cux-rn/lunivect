@@ -19,6 +19,7 @@
  *  - Bindings use LnvGpuBindingDecl::slot as the register (b#, t#, s#) of their stage.
  */
 #include "../common/gpu_internal.h"
+#include "../common/dcomp_win32.h"
 #include "lunivect/gpu_d3d11.h"
 #include "lunivect/core/time.h"
 
@@ -144,6 +145,7 @@ typedef struct LnvD3DPipeline_ {
 
 typedef struct LnvD3DSwapchain_ {
     IDXGISwapChain1 *swapchain;
+    LnvDCompState_ *dcomp;
     HANDLE waitable;
     LnvD3DTexture_ back;           /* wraps buffer 0 (the current back buffer with flip-discard) */
     DXGI_FORMAT storage_format;
@@ -152,6 +154,7 @@ typedef struct LnvD3DSwapchain_ {
     LnvGpuPresentMode mode;
     UINT flags;
     uint32_t width, height;
+    bool composition;              /* DirectComposition premultiplied-alpha swapchain (RFC-0030) */
     bool slot_ready;               /* swapchain_wait took the waitable's signal for the next acquire */
 } LnvD3DSwapchain_;
 
@@ -604,6 +607,9 @@ static LnvResult lnv_d3d_query_adapter_(LnvD3D11_ *d)
     c->tearing_supported = d->tearing;
     c->present_modes = (1u << LNV_GPU_PRESENT_FIFO) | (1u << LNV_GPU_PRESENT_MAILBOX);
     if (d->tearing) c->present_modes |= 1u << LNV_GPU_PRESENT_IMMEDIATE;
+    if (d->factory != NULL && lnv_dcomp_is_available_()) {
+        c->features |= LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN;
+    }
     LNV_D3D_RELEASE(adapter1);
     LNV_D3D_RELEASE(adapter);
     LNV_D3D_RELEASE(dxgi_device);
@@ -2437,6 +2443,8 @@ static LnvResult lnv_d3d_swapchain_create(void *self, const LnvGpuSwapchainDesc 
     DXGI_SWAP_CHAIN_DESC1 sd;
     IDXGISwapChain2 *sc2 = NULL;
     LnvGpuFormat chosen = desc->format != LNV_GPU_FORMAT_UNDEFINED ? desc->format : LNV_GPU_FORMAT_BGRA8_UNORM;
+    bool want_premul = LNV_DESC_HAS(desc, LnvGpuSwapchainDesc, alpha_mode) &&
+                       desc->alpha_mode == LNV_GPU_ALPHA_PREMULTIPLIED;
     HWND hwnd;
     HRESULT hr;
     if (desc->surface.kind != LNV_NATIVE_SURFACE_WIN32) {
@@ -2445,6 +2453,16 @@ static LnvResult lnv_d3d_swapchain_create(void *self, const LnvGpuSwapchainDesc 
     }
     if (d->factory == NULL) return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "D3D11: no DXGI factory");
     hwnd = (HWND)desc->surface.window;
+    if (want_premul) {
+        if (hwnd == NULL || !IsWindow(hwnd)) {
+            return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                    "D3D11: invalid HWND for transparent swapchain");
+        }
+        if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) == 0) {
+            return lnv_context_fail(d->ctx, LNV_ERR_PRECONDITION,
+                                    "D3D11: transparent swapchain requires HWND with WS_EX_NOREDIRECTIONBITMAP (LNV_PLATFORM_WINDOW_TRANSPARENT)");
+        }
+    }
     s = (LnvD3DSwapchain_ *)lnv_alloc(d->allocator, sizeof(LnvD3DSwapchain_), LNV_ALIGNOF(LnvD3DSwapchain_));
     if (s == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: out of memory");
     memset(s, 0, sizeof(*s));
@@ -2455,8 +2473,10 @@ static LnvResult lnv_d3d_swapchain_create(void *self, const LnvGpuSwapchainDesc 
                       : chosen == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM
                                                                   : s->view_format;
     s->mode = desc->present_mode;
+    s->composition = want_premul;
+    /* DXGI forbids ALLOW_TEARING on DirectComposition swapchains (RFC-0030 §2). */
     s->flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-    if (d->tearing) s->flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    if (!s->composition && d->tearing) s->flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     s->width = desc->width;
     s->height = desc->height;
     memset(&sd, 0, sizeof(sd));
@@ -2468,14 +2488,37 @@ static LnvResult lnv_d3d_swapchain_create(void *self, const LnvGpuSwapchainDesc 
     sd.BufferCount = 2;
     sd.Scaling = DXGI_SCALING_STRETCH;
     sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    sd.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
+    sd.AlphaMode = s->composition ? DXGI_ALPHA_MODE_PREMULTIPLIED : DXGI_ALPHA_MODE_UNSPECIFIED;
     sd.Flags = s->flags;
-    hr = LNV_COM(d->factory, CreateSwapChainForHwnd, (IUnknown *)d->device, hwnd, &sd, NULL, NULL, &s->swapchain);
-    if (FAILED(hr)) {
-        lnv_free(d->allocator, s, sizeof(LnvD3DSwapchain_), LNV_ALIGNOF(LnvD3DSwapchain_));
-        return lnv_d3d_result_(d, hr, "CreateSwapChainForHwnd");
+    if (s->composition) {
+        IDXGIDevice *dxgi_dev = NULL;
+        LnvResult dr;
+        hr = LNV_COM(d->factory, CreateSwapChainForComposition, (IUnknown *)d->device, &sd, NULL, &s->swapchain);
+        if (FAILED(hr)) {
+            lnv_free(d->allocator, s, sizeof(LnvD3DSwapchain_), LNV_ALIGNOF(LnvD3DSwapchain_));
+            return lnv_d3d_result_(d, hr, "CreateSwapChainForComposition");
+        }
+        hr = LNV_COM(d->device, QueryInterface, LNV_REF(IID_IDXGIDevice), (void **)&dxgi_dev);
+        if (FAILED(hr) || dxgi_dev == NULL) {
+            LNV_D3D_RELEASE(s->swapchain);
+            lnv_free(d->allocator, s, sizeof(LnvD3DSwapchain_), LNV_ALIGNOF(LnvD3DSwapchain_));
+            return lnv_d3d_result_(d, FAILED(hr) ? hr : E_FAIL, "QueryInterface(IDXGIDevice)");
+        }
+        dr = lnv_dcomp_attach_(d->allocator, d->ctx, hwnd, (void *)dxgi_dev, (void *)s->swapchain, &s->dcomp);
+        LNV_D3D_RELEASE(dxgi_dev);
+        if (dr != LNV_OK) {
+            LNV_D3D_RELEASE(s->swapchain);
+            lnv_free(d->allocator, s, sizeof(LnvD3DSwapchain_), LNV_ALIGNOF(LnvD3DSwapchain_));
+            return dr;
+        }
+    } else {
+        hr = LNV_COM(d->factory, CreateSwapChainForHwnd, (IUnknown *)d->device, hwnd, &sd, NULL, NULL, &s->swapchain);
+        if (FAILED(hr)) {
+            lnv_free(d->allocator, s, sizeof(LnvD3DSwapchain_), LNV_ALIGNOF(LnvD3DSwapchain_));
+            return lnv_d3d_result_(d, hr, "CreateSwapChainForHwnd");
+        }
+        (void)LNV_COM(d->factory, MakeWindowAssociation, hwnd, DXGI_MWA_NO_ALT_ENTER);
     }
-    (void)LNV_COM(d->factory, MakeWindowAssociation, hwnd, DXGI_MWA_NO_ALT_ENTER);
     if (SUCCEEDED(LNV_COM(s->swapchain, QueryInterface, LNV_REF(IID_IDXGISwapChain2), (void **)&sc2))) {
         (void)LNV_COM(sc2, SetMaximumFrameLatency, 1);
         s->waitable = LNV_COM0(sc2, GetFrameLatencyWaitableObject);
@@ -2491,6 +2534,8 @@ static void lnv_d3d_swapchain_destroy(void *self, LnvGpuNative n)
     LnvD3D11_ *d = lnv_d3d_(self);
     LnvD3DSwapchain_ *s = LNV_D3D_PTR(LnvD3DSwapchain_, n);
     lnv_d3d_swapchain_release_back_(s);
+    lnv_dcomp_destroy_(s->dcomp);
+    s->dcomp = NULL;
     LNV_D3D_RELEASE(s->swapchain);
     if (s->waitable != NULL) (void)CloseHandle(s->waitable);
     lnv_free(d->allocator, s, sizeof(LnvD3DSwapchain_), LNV_ALIGNOF(LnvD3DSwapchain_));
@@ -2596,7 +2641,7 @@ static LnvResult lnv_d3d_swapchain_present(void *self, LnvGpuNative n)
     LnvD3D11_ *d = lnv_d3d_(self);
     LnvD3DSwapchain_ *s = LNV_D3D_PTR(LnvD3DSwapchain_, n);
     UINT sync = s->mode == LNV_GPU_PRESENT_FIFO ? 1u : 0u;
-    UINT flags = (s->mode == LNV_GPU_PRESENT_IMMEDIATE && d->tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+    UINT flags = (!s->composition && s->mode == LNV_GPU_PRESENT_IMMEDIATE && d->tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
     HRESULT hr = LNV_COM(s->swapchain, Present, sync, flags);
     if (hr == DXGI_STATUS_OCCLUDED) return LNV_OK;
     return lnv_d3d_result_(d, hr, "Present");
