@@ -303,6 +303,8 @@ static void feeder_wait_(LnvMediaAudioFeeder *f, uint64_t wait_ms)
 static void feeder_thread_main_(void *arg)
 {
     LnvMediaAudioFeeder *f = (LnvMediaAudioFeeder *)arg;
+    /* Best-effort priority boost so oversubscribed CPU load does not starve the feeder thread (TD-030). */
+    (void)lnv_thread_set_current_priority(LNV_THREAD_PRIORITY_HIGH);
 
     while (lnv_atomic_load_u32(&f->stop_flag, LNV_ORDER_ACQUIRE) == 0u) {
         uint32_t pushed = 0u;
