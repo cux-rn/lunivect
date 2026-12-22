@@ -42,10 +42,25 @@ LnvResult lnv_image_fetch_file(void *user,
     r = lnv_fs_read_all(fs, path, allocator, max_source_bytes, &raw, &sz);
     if (r != LNV_OK) return r;
     if (cancel_flag != NULL && lnv_atomic_load_u32(cancel_flag, LNV_ORDER_ACQUIRE) != 0u) {
-        lnv_free(allocator, raw, sz, 1u);
+        lnv_free(allocator, raw, sz + 1u, 1u);
         return LNV_ERR_CANCELLED;
     }
-    *out_bytes = (uint8_t *)raw;
-    *out_size = sz;
+    if (sz == 0u) {
+        lnv_free(allocator, raw, 1u, 1u);
+        return LNV_ERR_INVALID_DATA;
+    }
+    /* lnv_fs_read_all allocates (sz + 1) bytes for a trailing NUL; copy into an exact-size buffer
+     * so the provider frees the exact allocation size (tracking & sized allocators). */
+    {
+        uint8_t *exact = (uint8_t *)lnv_alloc(allocator, sz, 1u);
+        if (exact == NULL) {
+            lnv_free(allocator, raw, sz + 1u, 1u);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        memcpy(exact, raw, sz);
+        lnv_free(allocator, raw, sz + 1u, 1u);
+        *out_bytes = exact;
+        *out_size = sz;
+    }
     return LNV_OK;
 }

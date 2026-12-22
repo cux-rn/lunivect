@@ -18,7 +18,7 @@
 - 放在 `Lunivect::Image` 的独立实验头 `include/lunivect/image_provider.h`（**`OQ-1 = A`**），**不引入任何新运行时依赖**（复用内置 PNG/JPEG 解码器与 Core 的 `LnvJobExecutor` / `LnvJobPool`）。
 - **WebP 支持不纳入本 RFC**（需单独 ADR 与许可/体积审查）。
 - **零磁盘/网络 IO 在 UI 线程**：核心层不内置 HTTP 客户端、不默认访问文件系统；所有字节拉取经应用显式注册的自定义 URL scheme 回调（在**工作线程**执行）完成。可选便捷回调 `lnv_image_fetch_file` 仅在应用显式注册时链接进入二进制。
-- **零额外开销与按需付费**：默认复用 `lnv_context_jobs(ctx)`，不自建线程池；若上下文执行器为 inline 执行器，则在**第一次缓存未命中时**才惰性创建私有 `LnvJobPool`（**`OQ-2 = B`**）。不创建 `LnvImageProvider` 时零线程、零缓存。
+- **零额外开销与按需付费**：默认（`desc->jobs == NULL`）**一律惰性创建私有 `LnvJobPool`**，不再借用 `lnv_context_jobs(ctx)`（架构决定 B，2026-12-22）：网络等阻塞拉取会占住共用池，且 `lnv_job_parallel_for` / `lnv_job_group_wait` 会在 owner 线程协助执行共用池任务（违反“界面线程零 IO”）。不创建 `LnvImageProvider` 或无缓存未命中时零线程、零缓存。
 
 ---
 
@@ -77,23 +77,26 @@ typedef LnvResult (*LnvImageSchemeFetchFn)(void *user,
                                            size_t *out_size);
 
 /**
- * Optional wake callback invoked when the ready queue transitions from empty to non-empty.
- * Called on a worker thread with NO provider mutex held; never invoked after destroy returns.
- * Typical use: call `lnv_platform_wake` / `lnv_app_wake` so ON_DEMAND UIs repaint immediately.
- * @thread worker thread
+ * Optional wake callback invoked once when the ready queue transitions from empty to non-empty,
+ * regardless of whether the entry was pushed by a worker thread or the owner thread (cancel,
+ * full-queue eviction, or cache hit with `out_immediate == NULL`).
+ * Called with NO provider mutex held; never invoked after destroy returns.
+ * Because it may fire inside `request` / `cancel`, it must only wake the UI and must NEVER
+ * call back into `provider`.
+ * @thread worker thread or owner thread
  */
 typedef void (*LnvImageReadyNotifyFn)(void *user);
 
 typedef struct LnvImageSchemeDesc {
     uint32_t size;                        /* = sizeof(LnvImageSchemeDesc) */
-    const char *scheme;                   /* ASCII 小写字母/数字/+/-/.，<= 32 B，不含 "://"，如 "cover" */
+    const char *scheme;                   /* ASCII [a-z][a-z0-9+.-]{0,31}，首字符必须小写字母，不含 "://" */
     LnvImageSchemeFetchFn fetch;          /* 必填 */
     void *user;                           /* 可空；须在 destroy 完成之前保持有效 */
 } LnvImageSchemeDesc;
 
 typedef struct LnvImageProviderDesc {
     uint32_t size;                        /* = sizeof(LnvImageProviderDesc) */
-    const LnvJobExecutor *jobs;           /* NULL = lnv_context_jobs(ctx)；若为 inline 则首次未命中时惰性建池 */
+    const LnvJobExecutor *jobs;           /* NULL = 首次未命中时惰性自建私有 LnvJobPool（不借用 ctx 池）；显式传入时须自行承担阻塞与协助执行风险 */
     uint32_t worker_count;                /* 仅惰性自建池时使用；0 = 默认 min(4, max(1, cpu/2))，上限 8 */
     uint32_t concurrency;                 /* 同时在途作业上限；0 = 取 min(默认/worker_count, executor->concurrency) */
     LnvImageReadyNotifyFn on_ready;       /* 可空；就绪队列由空变非空时在锁外触发一次 */
@@ -360,18 +363,19 @@ LNV_EXTERN_C_END
 1. **复用 Core 任务系统（不自建线程池）**：
    - `provider` 自己维护按优先级分桶的待办队列，**同优先级采用后进先出（LIFO）**，保证快速滚动时最新请求的可见项最先解码。
    - 提交给 `LnvJobExecutor` 的作业是通用的“从待办队列弹出一个当前最该做任务并执行”的拉取作业，**同时在途作业数不超过 `concurrency`**。这样在工作线程弹出前，`set_priority` 与 `cancel` 对所有排队任务始终有效。
-   - `desc->jobs == NULL` 时取 `lnv_context_jobs(ctx)`；仅当执行器为 `lnv_job_inline_executor()` 时，在第一次缓存未命中时调用 `lnv_job_pool_create` 惰性建池（线程数 `worker_count`），创建失败直接由那次 `request` 返回。
+   - `desc->jobs == NULL` 时**不借用 `lnv_context_jobs(ctx)`**，而是在第一次缓存未命中时调用 `lnv_job_pool_create` 惰性创建私有线程池（线程数 `worker_count`，默认 `min(4, max(1, cpu/2))`），创建失败直接由那次 `request` 返回。应用显式传入 `desc->jobs` 时照用，但须自行承担阻塞共用池与 owner 线程协助执行 `fetch` 的风险。
    - `destroy` 置位全局停止与所有原子 `cancel_flag`，调用 `lnv_job_group_wait` 等待全部在途作业结束，再销毁私有池（若有）与缓存。
-2. **就绪唤醒通知（无锁调用）**：
-   - 就绪队列从空变为非空时，**先释放内部互斥锁**，再调用一次 `desc->on_ready(desc->on_ready_user)`（严禁持锁唤醒，防止重现 PR #398 类 AB-BA 死锁）。
+2. **就绪唤醒通知（无锁、无例外规则，架构决定 A）**：
+   - 就绪队列在上次被 `poll_ready` 取空之后第一次有新条目时，**先释放内部互斥锁**，再调用一次 `desc->on_ready(desc->on_ready_user)`，不管条目来自工作线程还是 owner 线程（取消、满队列淘汰、`out_immediate == NULL` 的缓存命中均算）。
+   - 因可能在 `request` / `cancel` 内部同步触发，回调只能唤醒界面，不得再调用提供器的函数。
    - `destroy` 在 `lnv_job_group_wait` 完成后返回，保证返回后绝不再调用 `on_ready`。
-3. **解码峰值内存预算（`max_decode_bytes`）与缩放质量**：
+3. **解码峰值内存预算（`max_decode_bytes`）与缩放质量（架构决定 C）**：
    - 解码前先调 `lnv_image_info` 读取头部宽高并按溢出检查估算 RGBA8 字节数；校验 `decode_limits`（防像素炸弹）。
    - 并发解码估算总字节数不得超过 `max_decode_bytes`（默认 `128 MiB`）；若单张估算超过 `max_decode_bytes`，等待 `active_decode_bytes == 0` 后单独解码。
-   - 解码后立即在工作线程缩放：大倍率缩小先整数 2× box 降采样防混叠，再双线性至目标尺寸。**缩放全程先预乘 Alpha 再滤波，最后按 `output_alpha` 转换输出**（避免透明边缘混入杂色）；**滤波在 sRGB 编码值上进行**（不做 sRGB↔linear 转换，控制缩略图 CPU 成本）。原始大图缓冲立即释放，不进入 LRU。
+   - 解码后立即在工作线程缩放：**缩小改用逐轴独立的面积平均**（每个目标像素取覆盖源区间并按边缘覆盖比例加权），**放大仍用双线性**；逐行流式处理，临时内存仅需 `O(目标宽度)`。**缩放全程先预乘 Alpha 再滤波，最后按 `output_alpha` 转换输出**；**滤波在 sRGB 编码值上进行**。原始大图缓冲立即释放，不进入 LRU。
 4. **成功 LRU、失败缓存与失效**：
    - 成功条目按 `refcount`（pin）+ 双向链表维护 LRU 顺序；仅 `refcount == 0` 条目可驱逐；全部 pinned 且超预算时临时超支，在 `release` 时立即回收。
-   - 失败结果（如缺失封面、损坏数据）写入独立有界失败缓存（仅存键与 `LnvResult` 错误码，**上限 `1024` 条**，按 FIFO/LRU 淘汰），避免滚动列表反复重拉失败资源；`clear_cache` 或 `invalidate(provider, uri)` 时清除。
+   - 失败结果仅白名单内的可重复错误（`NOT_FOUND`、`INVALID_DATA`、`UNSUPPORTED`、`LIMIT_EXCEEDED`）写入独立有界失败缓存（上限 `1024` 条）；`ACCESS_DENIED`（Windows 下含临时共享冲突 `ERROR_SHARING_VIOLATION`）、`CANCELLED`、`OUT_OF_MEMORY`、`IO` 及建池失败均不写入；`clear_cache` 或 `invalidate(provider, uri)` 时清除。
    - `invalidate(provider, uri)` 移除该 `uri` 的全部尺寸与失败记录，已租出像素保持有效至 `release`，在途作业完成后仍向对应 `req_id` 送达一次终态结果（`READY` 照常 pin 给调用方），但不写回 LRU 或失败缓存。
 5. **精确结果计数**：
    - 每次 `request` 返回唯一 `LnvImageReqId`（去重时亦然）。
@@ -430,5 +434,6 @@ LNV_EXTERN_C_END
 ## 7. 开放问题结论（已定案，Claude，2026-12-22）
 
 - **`OQ-1 = A`**：新增独立实验头 `include/lunivect/image_provider.h`（不改动极简 `image.h`）。
-- **`OQ-2 = B`**：默认复用 `lnv_context_jobs(ctx)`；仅在执行器为 inline 时，于首次缓存未命中时惰性创建私有 `LnvJobPool`（`worker_count` 线程）。
+- **`OQ-2 = B`（2026-12-22 PR #410 修订）**：`desc->jobs == NULL` 时**一律**在首次缓存未命中时惰性创建私有 `LnvJobPool`（`worker_count` 默认 `min(4, max(1, cpu/2))`），不再借用 `lnv_context_jobs(ctx)`，防止阻塞拉取占住共用池或经协助执行落回 owner 线程。
 - **`OQ-3 = B`**：删除提供器内淡入与占位色（`LnvImageFadeMode`、`fade_in_ms`、`fade_alpha`、`placeholder_color_rgba`、`now_mono_ns`），仅保留 `from_cache`，淡入交由 UI 动画系统统一处理。
+- **PR #410 架构决定 A / B / C（2026-12-22，Claude）**：(A) 就绪队列由空变非空一律锁外触发一次 `on_ready`（含 owner 线程入队，回调不得重入提供器）；(B) 见上方 `OQ-2` 修订；(C) 缩小改为逐轴面积平均、放大仍为双线性，逐行处理临时内存 `O(目标宽度)`。

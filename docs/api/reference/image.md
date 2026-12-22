@@ -161,11 +161,11 @@ c' = (c * a + 127) / 255, exactly.
 Lunivect Image - asynchronous image provider (T5-OPUS-I, RFC-0034).
 SPDX-License-Identifier: MIT
 
-Fetches encoded image bytes via app-registered URL schemes on worker jobs (Core LnvJobExecutor,
-lazily creating a private LnvJobPool only when the executor is inline), decodes and resizes to
-bucketed target pixels with premultiplied sRGB filtering, deduplicates in-flight keys, caches
-decoded pixels in a byte-budgeted pinned LRU, caches repeatable failures (bounded to 1024),
-and notifies idle UIs outside provider locks.
+Fetches encoded image bytes via app-registered URL schemes on worker jobs (a private lazy
+LnvJobPool by default, or an app-supplied LnvJobExecutor), decodes and resizes with premultiplied
+sRGB area-averaging downscale / bilinear upscale to bucketed target pixels, deduplicates in-flight
+keys, caches decoded pixels in a byte-budgeted pinned LRU, caches repeatable failures (bounded
+to 1024), and notifies idle UIs outside provider locks.
 
 No network client or default filesystem access is built in; register `lnv_image_fetch_file`
 explicitly if you want `file://` loading from a sandboxed `LnvFileSystem`.
@@ -251,9 +251,13 @@ Never touch UI/GPU/owner-thread objects or call back into `provider`.
 typedef void (*LnvImageReadyNotifyFn)(void *user);
 ```
 
-Optional wake callback invoked once when the ready queue transitions from empty to non-empty.
-Called on a worker thread with NO provider mutex held; never called after destroy returns.
-@thread worker thread
+Optional wake callback invoked once when the ready queue transitions from empty to non-empty,
+regardless of whether the entry was pushed by a worker thread or the owner thread (including
+`cancel`, full-queue eviction, and cache hits with `out_immediate == NULL`).
+Always called with NO provider mutex held; never called after destroy returns.
+Because it may fire synchronously inside `request` / `cancel`, the callback must only wake the
+UI (e.g. `lnv_platform_wake` / `lnv_app_wake`) and must NEVER call back into `provider`.
+@thread worker thread or owner thread
 @stability experimental
 
 #### `LnvImageSchemeDesc`
@@ -279,8 +283,10 @@ LNV_INLINE LnvImageSchemeDesc lnv_image_scheme_desc_default(void)
 ```c
 typedef struct LnvImageProviderDesc {
     uint32_t size;                        /* = sizeof(LnvImageProviderDesc) */
-    const LnvJobExecutor *jobs;           /* NULL = lnv_context_jobs(ctx); inline lazily creates a pool */
-    uint32_t worker_count;                /* lazy pool threads only; 0 = min(4, max(1, cpu/2)), cap 8 */
+    const LnvJobExecutor *jobs;           /* NULL = private lazy LnvJobPool (does NOT borrow ctx jobs);
+                                           * explicit executor risks blocking shared workers on slow IO
+                                           * and running fetch on the owner thread during help-work. */
+    uint32_t worker_count;                /* private lazy pool threads only; 0 = min(4, max(1, cpu/2)), cap 8 */
     uint32_t concurrency;                 /* max concurrent pull jobs; 0 = auto from pool/executor */
     LnvImageReadyNotifyFn on_ready;       /* optional lock-free wake callback */
     void *on_ready_user;                  /* borrowed; must outlive destroy */
@@ -309,7 +315,8 @@ typedef struct LnvImageRequestDesc {
     const char *uri;                      /* required UTF-8, <= 1024 B, must start with "scheme:" */
     uint32_t target_width;                /* 0 = aspect-derived; both 0 = source size within decode_limits */
     uint32_t target_height;               /* 0 = aspect-derived */
-    uint32_t fit_mode;                    /* 0 = contain, 1 = cover (center crop) */
+    uint32_t fit_mode;                    /* 0 = contain, 1 = cover (center crop to bucketed dims;
+                                           * pass LNV_IMAGE_REQUEST_EXACT_SIZE for exact aspect ratio) */
     LnvImagePriority priority;            /* LOW / NORMAL / HIGH */
     LnvImageRequestFlags flags;           /* 0 or LNV_IMAGE_REQUEST_EXACT_SIZE */
 } LnvImageRequestDesc;
@@ -333,7 +340,7 @@ typedef struct LnvImageReadyView {
     uint32_t width;                       /* actual output width (may differ due to bucketing/aspect) */
     uint32_t height;                      /* actual output height */
     LnvImageAlpha alpha;
-    bool from_cache;                      /* true on immediate LRU hit */
+    bool from_cache;                      /* true on LRU or failure cache hit (incl. poll_ready) */
     uint8_t reserved[3];                  /* must be 0; eliminates internal and tail padding */
     const uint8_t *rgba_pixels;           /* valid until release(req_id) or destroy */
     size_t byte_size;
@@ -429,9 +436,9 @@ LNV_API LnvResult lnv_image_provider_request(LnvImageProvider *provider,
 
 Request an image at target pixel dimensions. Always assigns a distinct `*out_id` (even when deduplicated).
 On LRU hit or repeatable-failure-cache hit, populates `*out_immediate` (caller passes initialized `size`)
-and returns LNV_OK immediately. Only repeatable errors (`NOT_FOUND`, `ACCESS_DENIED`, `INVALID_DATA`,
-`UNSUPPORTED`, `LIMIT_EXCEEDED`) are cached; `CANCELLED`, `OUT_OF_MEMORY`, `IO`, and pool-creation
-failures are never cached.
+and returns LNV_OK immediately. Only repeatable errors (`NOT_FOUND`, `INVALID_DATA`,
+`UNSUPPORTED`, `LIMIT_EXCEEDED`) are cached; `CANCELLED`, `ACCESS_DENIED` (e.g. transient sharing
+violation), `OUT_OF_MEMORY`, `IO`, and pool-creation failures are never cached.
 Every non-immediate request yields exactly one terminal result via `lnv_image_provider_poll_ready`.
 @ownership Borrows `provider` and `req`; writes `*out_id` and optionally `*out_immediate`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_BUSY, LNV_ERR_LIMIT_EXCEEDED,

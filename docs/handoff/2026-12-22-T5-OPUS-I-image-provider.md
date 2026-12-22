@@ -24,20 +24,38 @@
 
 ## 验证证据
 
-- **Windows Debug (`win-msvc-debug`, `/W4 /WX`)**：`lnv_image_tests.exe` **18/18 passed**（含 `LNV_CONTEXT_TRACK_ALLOCATIONS | LNV_CONTEXT_PANIC_ON_LEAK | LNV_CONTEXT_CHECK_THREAD`、`on_ready` AB-BA 死锁 2s 看门狗、URI/scheme 边界、沙箱 `lnv_image_fetch_file`、失败缓存白名单与惰性建池失败不缓存、`invalidate` 在途不回填等）。
-- **C++17 Unity**：`tests/cpp/all_unity.cpp`（`LNV_UNITY_IMAGE=1`，MSVC `/std:c++17 /W4 /WX`）编译通过（exit 0）。
+- **Windows Debug (`win-msvc-debug`, `/W4 /WX`)**：`lnv_image_tests.exe image_provider` **23/23 passed**（含 #1–#9 与决定 A/B/C 全部回归）。
+- **C++17 语法与编译**：`src/image/image_provider.c`、`src/image/image_fetch_file.c`（MSVC `/Zs /TP /std:c++17 /W4 /WX`）通过（exit 0）；`tests/cpp/all_unity.cpp` 此前亦通过。
 - **Amalgamation 可复现性**：`python tools/amalgamate/amalgamate.py --profile full --check-reproducible` → `two runs are identical (2519 files)`。
-- **ABI / 仓库检查**：`check_abi.py --check` 通过（719 baseline functions / 1070 baseline constants / 289 experimental types / 0 back-references）；`check_repo.py` 仅报本机未安装 DXC 导致的 9 个 shader 生成器检查项。
-- **WSL Clang ASan + UBSan**（`-std=c17 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Wcast-qual -Wformat=2 -Wundef -Werror`，`detect_leaks=1`）：**18/18 passed**（0 leaks / 0 UB）。
-- **WSL Clang TSan**（同严格警告标志，`halt_on_error=1:second_deadlock_stack=1`）：**18/18 passed**（0 data races / 0 lock-order inversions）。
-- **CI 中运行 ASan/TSan 的作业名**：`image.provider` 注册于 `tests/CMakeLists.txt` 且带 `LABELS "unit"`；CI 中由 `Linux linux-clang-asan` 和 `Linux linux-clang-tsan`（执行 `ctest --preset ... -LE conformance`）运行。
-- **Release 基准（`bench-image-provider --count 1000 --target 256`，1024×1024 基线 YCbCr 4:4:4 JPEG，38420 B/张）**：
-  - `total_ms=2856.76`、`images_per_sec=350.05`、`max_poll_ready_us=48.30`、`completed=1000`、`failed=0`、`cache_misses=1000`、`evicted=744`。
-- **Release 体积证明（Linux Clang `-O2 -ffunction-sections -fdata-sections -Wl,--gc-sections`）**：
-  - `min_old`（无 `image_provider.c` / `image_fetch_file.c`）：`16016 B`（stripped `14512 B`，`.text=1415 B`，`.data=592 B`，`.bss=8 B`）
-  - `min_new_no_prov`（链接含新文件的 `libimg_new.a`，不调用 `provider`）：`16016 B`（stripped `14512 B`，`.text=1415 B`，`.data=592 B`，`.bss=8 B`）— **+0 B**，link map 中 `lnv_image_provider_create` = `0`、`lnv_image_fetch_file` = `0`。
-  - `min_prov_no_file`（调用 `lnv_image_provider_create/destroy`，未注册 `lnv_image_fetch_file`）：`348192 B`（stripped `310040 B`，`.text=297326 B`），link map 中 `lnv_image_fetch_file` = `0`。
-  - `min_prov_with_file`（显式注册 `lnv_image_fetch_file`）：`348408 B`（stripped `310040 B`，`.text=300350 B`），link map 中 `lnv_image_fetch_file` = `3`（反证）。
+- **ABI / 仓库检查**：`check_abi.py --check` 通过（`719 baseline functions, 1071 baseline constants, 289 experimental types (0 back-references)`）；`check_repo.py`（配 `LNV_DXC` 与 `LNV_SPIRV_CROSS`）通过（`Repository checks passed.`，exit 0）。
+- **WSL Clang ASan + UBSan**（`-std=c17 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Wcast-qual -Wformat=2 -Wundef -Werror`，`detect_leaks=1`）：**23/23 passed**（0 leaks / 0 UB；同步修复 `test_image_provider.c:1959` `-Wcast-qual`）。
+- **WSL Clang TSan**（同严格警告标志，`halt_on_error=1:second_deadlock_stack=1`）：**23/23 passed**（0 data races / 0 lock-order inversions）。
+- **Release 基准（`bench-image-provider --count 1000 --target 256`，1024×1024 JPEG → 256×256）**：
+  - 改动前（2× 整数 box + bilinear）：`total_ms=3160.55`、`images_per_sec=316.40`、`max_poll_ready_us=48.70`
+  - 改动后（逐轴面积平均，`double` 边界 + 无分支 `float` 内部循环）：`total_ms=3319.27`、`images_per_sec=301.27`、`max_poll_ready_us=34.50`（`completed=1000`、`failed=0`、`evicted=744`）。
+- **Release 体积证明（前版提交 `647689e90` Linux Clang `-O2 -ffunction-sections -fdata-sections -Wl,--gc-sections`）**：
+  - `min_old`（无 `image_provider.c` / `image_fetch_file.c`）：`16016 B`（stripped `14512 B`）
+  - `min_new_no_prov`：`16016 B`（stripped `14512 B`）— **+0 B**，link map 中 `lnv_image_provider_create` = `0`、`lnv_image_fetch_file` = `0`。
+  - `min_prov_no_file`：`348192 B`（stripped `310040 B`），link map 中 `lnv_image_fetch_file` = `0`。
+  - `min_prov_with_file`：`348408 B`（stripped `310040 B`），link map 中 `lnv_image_fetch_file` = `3`。
+
+## Round 066 审查修复摘要
+
+- **阻塞问题 1–9**：
+  1. `image_fetch_file.c` 按 `sz + 1u` 释放 `lnv_fs_read_all` 缓冲（含取消与 `sz == 0` 分支），并返回精确 `sz` 字节拷贝。
+  2. `lnv_img_job_find_locked_` 跳过 `cancel_flag != 0` 的已取消在途作业，防止重新请求误挂接到已取消作业。
+  3. 预分配 `LnvImgReadyNode_` 经 `lnv_img_ready_enqueue_node_locked_` 转移所有权；worker 与 owner 线程（`cancel`、满队列淘汰、`out_immediate == NULL` 缓存/失败命中）在锁外由空变非空一律触发一次 `on_ready`。
+  4. `lnv_img_reserve_pull_jobs_locked_` 改为检查 `(active_pull_jobs - active_workers) < queued_count`。
+  5. `create` 校验 `exec->size >= LNV_JOB_EXECUTOR_SIZE_1_0`；`lnv_img_submit_reserved_` 返回 `LnvResult`；`!job->started && active_pull_jobs == 0u` 时撤销入队并返回错误；worker 续提失败时在当前 worker 循环取作业。
+  6. `LnvImgWaiter_::prealloc_ready` 在 `request` 中预分配，入队阶段不再分配内存。
+  7. `lnv_img_compute_dims_` 先在 `double` 中算宽高，超 `max_target_dim` 时按同一比例等比缩小。
+  8. 从 `lnv_img_is_cacheable_error_` 移除 `LNV_ERR_ACCESS_DENIED`（同步更新头文件、RFC-0034 与 `failure_cache_allowlist`）。
+  9. `tests/CMakeLists.txt:1232` 补充 `include/lunivect/image_provider.h` 供 `shared.exports` 校验。
+- **架构决定 A / B / C**（已同步写入 `docs/rfc/0034-async-image-provider.md` 与 `DECISIONS.md`）：
+  - **A**：空→非空统一锁外通知（含 owner 入队）；头文件警示回调仅唤醒 UI，严禁重入提供器。
+  - **B**：`jobs == NULL` 一律惰性创建私有 `LnvJobPool`，不再借用 `lnv_context_jobs(ctx)`。
+  - **C**：缩小改为逐轴面积平均、放大仍为双线性，逐行处理 `O(dw)` 临时缓冲。
+- **其余审查项**：默认线程数 `min(4, max(1, cpu/2))`（基于 `lnv_cpu_info()`）；`cancel` 后重算共享排队作业优先级；`out_immediate == NULL` 缓存命中传播 `from_cache = true`；头文件提醒 `cover` 分桶裁剪与 `EXACT_SIZE`；RFC-0034 修正 scheme 首字符规则 `[a-z]`；补齐解码峰值、销毁等待、淘汰、清失败缓存、失效不回填与 cover/contain 测试；更新 `TASKS.md` 与 `docs/status/feature-matrix.md`。
 
 ## 未在本机验证 / 提醒审查者
 

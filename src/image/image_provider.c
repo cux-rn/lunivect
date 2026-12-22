@@ -68,6 +68,7 @@ typedef struct LnvImgReadyNode_ {
     LnvImageReqId req_id;
     LnvImageStatus status;
     LnvResult error;
+    bool from_cache;
     LnvImgEntry_ *entry; /* pinned if status == READY */
     struct LnvImgReadyNode_ *next;
 } LnvImgReadyNode_;
@@ -80,6 +81,7 @@ typedef struct LnvImgWaiter_ {
     bool cancelled;
     bool emitted;
     LnvImgJob_ *job;
+    LnvImgReadyNode_ *prealloc_ready; /* pre-allocated in request(); zero-OOM terminal delivery */
     struct LnvImgWaiter_ *next;
     struct LnvImgWaiter_ *id_hash_next;
 } LnvImgWaiter_;
@@ -296,17 +298,21 @@ static uint32_t lnv_img_bucket_dim_(uint32_t dim, uint32_t max_dim, bool exact)
 
 static uint32_t lnv_img_default_workers_(void)
 {
-    uint32_t def = lnv_job_pool_default_thread_count();
-    if (def < 1u) def = 1u;
-    if (def > 4u) def = 4u;
-    return def;
+    LnvCpuInfo cpu = lnv_cpu_info();
+    uint32_t cores = cpu.physical_cores != 0u ? cpu.physical_cores : cpu.logical_cores;
+    uint32_t n;
+    if (cpu.logical_cores != 0u && cores > cpu.logical_cores) cores = cpu.logical_cores;
+    n = cores / 2u;
+    if (n < 1u) n = 1u;
+    if (n > 4u) n = 4u;
+    return n;
 }
 
-/* Only deterministically repeatable fetch/decode errors enter the failure cache. */
+/* Only deterministically repeatable fetch/decode errors enter the failure cache.
+ * LNV_ERR_ACCESS_DENIED is excluded because Windows maps ERROR_SHARING_VIOLATION to it. */
 static bool lnv_img_is_cacheable_error_(LnvResult r)
 {
     return r == LNV_ERR_NOT_FOUND ||
-           r == LNV_ERR_ACCESS_DENIED ||
            r == LNV_ERR_INVALID_DATA ||
            r == LNV_ERR_UNSUPPORTED ||
            r == LNV_ERR_LIMIT_EXCEEDED;
@@ -376,7 +382,11 @@ static LnvImgJob_ *lnv_img_job_find_locked_(const LnvImageProvider *p, const Lnv
 {
     LnvImgJob_ *j = p->job_buckets[lnv_img_bucket_u64_(k->hash)];
     while (j != NULL) {
-        if (!j->invalidated && lnv_img_key_eq_(&j->key, k)) return j;
+        if (!j->invalidated &&
+            lnv_atomic_load_u32(&j->cancel_flag, LNV_ORDER_ACQUIRE) == 0u &&
+            lnv_img_key_eq_(&j->key, k)) {
+            return j;
+        }
         j = j->key_hash_next;
     }
     return NULL;
@@ -603,22 +613,25 @@ static void lnv_img_entry_dec_ref_locked_(LnvImageProvider *p, LnvImgEntry_ *e)
     }
 }
 
-static bool lnv_img_ready_push_locked_(LnvImageProvider *p, LnvImageReqId req_id,
-                                       LnvImageStatus status, LnvResult error,
-                                       LnvImgEntry_ *entry)
+/* Transfer ownership of a pre-allocated ready node onto the queue (never allocates).
+ * Returns true iff the queue transitioned from empty to non-empty (caller notifies outside lock). */
+static bool lnv_img_ready_enqueue_node_locked_(LnvImageProvider *p, LnvImgReadyNode_ *n,
+                                               LnvImageReqId req_id, LnvImageStatus status,
+                                               LnvResult error, LnvImgEntry_ *entry,
+                                               bool from_cache)
 {
-    LnvImgReadyNode_ *n = (LnvImgReadyNode_ *)lnv_alloc(p->alloc, sizeof(*n), LNV_ALIGNOF(LnvImgReadyNode_));
-    if (n == NULL) return false;
+    bool was_empty = (p->ready_count == 0u);
     n->req_id = req_id;
     n->status = status;
     n->error = error;
+    n->from_cache = from_cache;
     n->entry = entry;
     n->next = NULL;
     if (p->ready_tail != NULL) p->ready_tail->next = n;
     else p->ready_head = n;
     p->ready_tail = n;
     p->ready_count++;
-    return true;
+    return was_empty;
 }
 
 static void lnv_img_job_free_(const LnvAllocator *alloc, LnvImgJob_ *j)
@@ -626,6 +639,10 @@ static void lnv_img_job_free_(const LnvAllocator *alloc, LnvImgJob_ *j)
     LnvImgWaiter_ *w = j->waiters;
     while (w != NULL) {
         LnvImgWaiter_ *nx = w->next;
+        if (w->prealloc_ready != NULL) {
+            lnv_free(alloc, w->prealloc_ready, sizeof(LnvImgReadyNode_), LNV_ALIGNOF(LnvImgReadyNode_));
+            w->prealloc_ready = NULL;
+        }
         lnv_free(alloc, w, sizeof(*w), LNV_ALIGNOF(LnvImgWaiter_));
         w = nx;
     }
@@ -669,28 +686,25 @@ static void lnv_img_compute_dims_(uint32_t src_w, uint32_t src_h,
                                   double *out_crop_x, double *out_crop_y,
                                   double *out_crop_w, double *out_crop_h)
 {
-    uint32_t dw = src_w, dh = src_h;
+    double fw = (double)src_w, fh = (double)src_h;
     double cx = 0.0, cy = 0.0, cw = (double)src_w, ch = (double)src_h;
+    uint32_t dw, dh;
     if (req_w == 0u && req_h == 0u) {
-        dw = src_w > max_dim ? max_dim : src_w;
-        dh = src_h > max_dim ? max_dim : src_h;
+        fw = (double)src_w;
+        fh = (double)src_h;
     } else if (req_w > 0u && req_h == 0u) {
-        dw = req_w;
-        dh = (uint32_t)((double)src_h * ((double)req_w / (double)src_w) + 0.5);
-        if (dh == 0u) dh = 1u;
-        if (dh > max_dim) dh = max_dim;
+        fw = (double)req_w;
+        fh = (double)src_h * ((double)req_w / (double)src_w);
     } else if (req_w == 0u && req_h > 0u) {
-        dh = req_h;
-        dw = (uint32_t)((double)src_w * ((double)req_h / (double)src_h) + 0.5);
-        if (dw == 0u) dw = 1u;
-        if (dw > max_dim) dw = max_dim;
+        fh = (double)req_h;
+        fw = (double)src_w * ((double)req_h / (double)src_h);
     } else if (fit_mode == 1u) {
         /* Cover: output fills (req_w, req_h) with aspect-preserving center crop. */
         double sx = (double)req_w / (double)src_w;
         double sy = (double)req_h / (double)src_h;
         double sc = sx > sy ? sx : sy;
-        dw = req_w;
-        dh = req_h;
+        fw = (double)req_w;
+        fh = (double)req_h;
         cw = (double)req_w / sc;
         ch = (double)req_h / sc;
         if (cw > (double)src_w) cw = (double)src_w;
@@ -702,10 +716,24 @@ static void lnv_img_compute_dims_(uint32_t src_w, uint32_t src_h,
         double sx = (double)req_w / (double)src_w;
         double sy = (double)req_h / (double)src_h;
         double sc = sx < sy ? sx : sy;
-        dw = (uint32_t)((double)src_w * sc + 0.5);
-        dh = (uint32_t)((double)src_h * sc + 0.5);
-        if (dw == 0u) dw = 1u;
-        if (dh == 0u) dh = 1u;
+        fw = (double)src_w * sc;
+        fh = (double)src_h * sc;
+    }
+    /* Uniformly scale down whenever either dimension exceeds max_dim (preserves aspect ratio). */
+    if (fw > (double)max_dim || fh > (double)max_dim) {
+        double sx = (fw > 0.0) ? ((double)max_dim / fw) : 1.0;
+        double sy = (fh > 0.0) ? ((double)max_dim / fh) : 1.0;
+        double s = sx < sy ? sx : sy;
+        fw *= s;
+        fh *= s;
+    }
+    dw = (uint32_t)(fw + 0.5);
+    dh = (uint32_t)(fh + 0.5);
+    if (dw == 0u) dw = 1u;
+    if (dh == 0u) dh = 1u;
+    if (dw > max_dim) dw = max_dim;
+    if (dh > max_dim) dh = max_dim;
+    if (fit_mode != 1u && req_w > 0u && req_h > 0u) {
         if (dw > req_w) dw = req_w;
         if (dh > req_h) dh = req_h;
     }
@@ -717,6 +745,100 @@ static void lnv_img_compute_dims_(uint32_t src_w, uint32_t src_h,
     *out_crop_h = ch;
 }
 
+/* Horizontal pass for a single premultiplied RGBA8 row into float[dw * 4].
+ * Downscaling (cw >= dw) uses exact area-averaging coverage; upscaling uses linear interpolation. */
+static void lnv_img_resample_row_x_(const uint8_t *src_row, uint32_t src_w,
+                                    double cx, double cw, uint32_t dw, float *dst_row)
+{
+    uint32_t dx;
+    if (dw == src_w && cx == 0.0 && cw == (double)src_w) {
+        for (dx = 0u; dx < dw * 4u; ++dx) dst_row[dx] = (float)src_row[dx];
+        return;
+    }
+    if (cw >= (double)dw) {
+        double scale = cw / (double)dw;
+        for (dx = 0u; dx < dw; ++dx) {
+            double x0 = cx + (double)dx * scale;
+            double x1 = cx + (double)(dx + 1u) * scale;
+            uint32_t sx0, sx1, sx;
+            float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f, wsum = 0.0f;
+            if (x0 < 0.0) x0 = 0.0;
+            if (x1 > (double)src_w) x1 = (double)src_w;
+            sx0 = (uint32_t)floor(x0);
+            sx1 = (uint32_t)floor(x1);
+            if (sx0 >= src_w) sx0 = src_w - 1u;
+            if (sx1 >= src_w) sx1 = src_w - 1u;
+            if (sx0 == sx1) {
+                const uint8_t *sp = src_row + (size_t)sx0 * 4u;
+                dst_row[(size_t)dx * 4u + 0u] = (float)sp[0];
+                dst_row[(size_t)dx * 4u + 1u] = (float)sp[1];
+                dst_row[(size_t)dx * 4u + 2u] = (float)sp[2];
+                dst_row[(size_t)dx * 4u + 3u] = (float)sp[3];
+            } else {
+                float w0 = (float)((double)(sx0 + 1u) - x0);
+                float w1 = (float)(x1 - (double)sx1);
+                const uint8_t *sp = src_row + (size_t)sx0 * 4u;
+                if (w0 > 0.0f) {
+                    acc0 += (float)sp[0] * w0;
+                    acc1 += (float)sp[1] * w0;
+                    acc2 += (float)sp[2] * w0;
+                    acc3 += (float)sp[3] * w0;
+                    wsum += w0;
+                }
+                for (sx = sx0 + 1u; sx < sx1; ++sx) {
+                    sp = src_row + (size_t)sx * 4u;
+                    acc0 += (float)sp[0];
+                    acc1 += (float)sp[1];
+                    acc2 += (float)sp[2];
+                    acc3 += (float)sp[3];
+                    wsum += 1.0f;
+                }
+                if (w1 > 0.0f) {
+                    sp = src_row + (size_t)sx1 * 4u;
+                    acc0 += (float)sp[0] * w1;
+                    acc1 += (float)sp[1] * w1;
+                    acc2 += (float)sp[2] * w1;
+                    acc3 += (float)sp[3] * w1;
+                    wsum += w1;
+                }
+                if (wsum > 0.0f) {
+                    float inv = 1.0f / wsum;
+                    dst_row[(size_t)dx * 4u + 0u] = acc0 * inv;
+                    dst_row[(size_t)dx * 4u + 1u] = acc1 * inv;
+                    dst_row[(size_t)dx * 4u + 2u] = acc2 * inv;
+                    dst_row[(size_t)dx * 4u + 3u] = acc3 * inv;
+                } else {
+                    dst_row[(size_t)dx * 4u + 0u] = 0.0f;
+                    dst_row[(size_t)dx * 4u + 1u] = 0.0f;
+                    dst_row[(size_t)dx * 4u + 2u] = 0.0f;
+                    dst_row[(size_t)dx * 4u + 3u] = 0.0f;
+                }
+            }
+        }
+    } else {
+        double scale = cw / (double)dw;
+        for (dx = 0u; dx < dw; ++dx) {
+            double sx = cx + ((double)dx + 0.5) * scale - 0.5;
+            uint32_t ix0, ix1;
+            float fx;
+            const uint8_t *p0, *p1;
+            if (sx < 0.0) sx = 0.0;
+            if (sx > (double)(src_w - 1u)) sx = (double)(src_w - 1u);
+            ix0 = (uint32_t)floor(sx);
+            ix1 = ix0 + 1u < src_w ? ix0 + 1u : ix0;
+            fx = (float)(sx - (double)ix0);
+            p0 = src_row + (size_t)ix0 * 4u;
+            p1 = src_row + (size_t)ix1 * 4u;
+            dst_row[(size_t)dx * 4u + 0u] = (float)p0[0] + ((float)p1[0] - (float)p0[0]) * fx;
+            dst_row[(size_t)dx * 4u + 1u] = (float)p0[1] + ((float)p1[1] - (float)p0[1]) * fx;
+            dst_row[(size_t)dx * 4u + 2u] = (float)p0[2] + ((float)p1[2] - (float)p0[2]) * fx;
+            dst_row[(size_t)dx * 4u + 3u] = (float)p0[3] + ((float)p1[3] - (float)p0[3]) * fx;
+        }
+    }
+}
+
+/* Separable premultiplied sRGB resampler (Decision C):
+ * per-axis area averaging for downscale, linear interpolation for upscale, O(dw) row scratch. */
 static LnvResult lnv_img_scale_premult_(const LnvAllocator *alloc,
                                         uint8_t *src_px, uint32_t src_w, uint32_t src_h,
                                         size_t src_bytes,
@@ -728,13 +850,12 @@ static LnvResult lnv_img_scale_premult_(const LnvAllocator *alloc,
 {
     uint32_t dw = 0u, dh = 0u;
     double cx = 0.0, cy = 0.0, cw = 0.0, ch = 0.0;
-    uint8_t *cur = src_px;
-    uint32_t cur_w = src_w, cur_h = src_h;
-    size_t cur_bytes = src_bytes;
-    bool cur_is_src = true;
     size_t dst_px_count = 0u, dst_bytes = 0u;
+    size_t row_floats = 0u, row_f_bytes = 0u, acc_d_bytes = 0u;
     uint8_t *dst = NULL;
-    uint32_t y, x;
+    float *row_a = NULL, *row_b = NULL;
+    double *acc_row = NULL;
+    uint32_t dy, k;
 
     *out_px = NULL;
     *out_w = 0u;
@@ -756,93 +877,118 @@ static LnvResult lnv_img_scale_premult_(const LnvAllocator *alloc,
         return LNV_OK;
     }
 
-    /* Repeated integer 2x box prefilter while source crop region is >= 2x target size. */
-    while (cw >= (double)dw * 2.0 && ch >= (double)dh * 2.0 && cur_w >= 2u && cur_h >= 2u) {
-        uint32_t nw = cur_w / 2u;
-        uint32_t nh = cur_h / 2u;
-        size_t npx = 0u, nbytes = 0u;
-        uint8_t *nbuf;
-        if (lnv_mul_overflow_size((size_t)nw, (size_t)nh, &npx) ||
-            lnv_mul_overflow_size(npx, 4u, &nbytes)) {
-            if (!cur_is_src) lnv_free(alloc, cur, cur_bytes, 16u);
-            return LNV_ERR_OVERFLOW;
-        }
-        nbuf = (uint8_t *)lnv_alloc(alloc, nbytes, 16u);
-        if (nbuf == NULL) {
-            if (!cur_is_src) lnv_free(alloc, cur, cur_bytes, 16u);
-            return LNV_ERR_OUT_OF_MEMORY;
-        }
-        for (y = 0u; y < nh; ++y) {
-            const uint8_t *r0 = cur + ((size_t)y * 2u) * (size_t)cur_w * 4u;
-            const uint8_t *r1 = r0 + (size_t)cur_w * 4u;
-            uint8_t *dr = nbuf + (size_t)y * (size_t)nw * 4u;
-            for (x = 0u; x < nw; ++x) {
-                const uint8_t *p00 = r0 + (size_t)x * 8u;
-                const uint8_t *p10 = p00 + 4u;
-                const uint8_t *p01 = r1 + (size_t)x * 8u;
-                const uint8_t *p11 = p01 + 4u;
-                dr[(size_t)x * 4u + 0u] = (uint8_t)((p00[0] + p10[0] + p01[0] + p11[0] + 2u) / 4u);
-                dr[(size_t)x * 4u + 1u] = (uint8_t)((p00[1] + p10[1] + p01[1] + p11[1] + 2u) / 4u);
-                dr[(size_t)x * 4u + 2u] = (uint8_t)((p00[2] + p10[2] + p01[2] + p11[2] + 2u) / 4u);
-                dr[(size_t)x * 4u + 3u] = (uint8_t)((p00[3] + p10[3] + p01[3] + p11[3] + 2u) / 4u);
-            }
-        }
-        if (!cur_is_src) lnv_free(alloc, cur, cur_bytes, 16u);
-        cur = nbuf;
-        cur_w = nw;
-        cur_h = nh;
-        cur_bytes = nbytes;
-        cur_is_src = false;
-        cx *= 0.5;
-        cy *= 0.5;
-        cw *= 0.5;
-        ch *= 0.5;
-    }
-
     if (lnv_mul_overflow_size((size_t)dw, (size_t)dh, &dst_px_count) ||
-        lnv_mul_overflow_size(dst_px_count, 4u, &dst_bytes)) {
-        if (!cur_is_src) lnv_free(alloc, cur, cur_bytes, 16u);
+        lnv_mul_overflow_size(dst_px_count, 4u, &dst_bytes) ||
+        lnv_mul_overflow_size((size_t)dw, 4u, &row_floats) ||
+        lnv_mul_overflow_size(row_floats, sizeof(float), &row_f_bytes) ||
+        lnv_mul_overflow_size(row_floats, sizeof(double), &acc_d_bytes)) {
         return LNV_ERR_OVERFLOW;
     }
     dst = (uint8_t *)lnv_alloc(alloc, dst_bytes, 16u);
-    if (dst == NULL) {
-        if (!cur_is_src) lnv_free(alloc, cur, cur_bytes, 16u);
+    row_a = (float *)lnv_alloc(alloc, row_f_bytes, 16u);
+    if (dst == NULL || row_a == NULL) {
+        if (row_a != NULL) lnv_free(alloc, row_a, row_f_bytes, 16u);
+        if (dst != NULL) lnv_free(alloc, dst, dst_bytes, 16u);
         return LNV_ERR_OUT_OF_MEMORY;
     }
 
-    for (y = 0u; y < dh; ++y) {
-        double sy = cy + (((double)y + 0.5) * ch / (double)dh) - 0.5;
-        int iy0, iy1;
-        float fy;
-        if (sy < 0.0) sy = 0.0;
-        if (sy > (double)(cur_h - 1u)) sy = (double)(cur_h - 1u);
-        iy0 = (int)floor(sy);
-        iy1 = iy0 + 1 < (int)cur_h ? iy0 + 1 : iy0;
-        fy = (float)(sy - (double)iy0);
-        for (x = 0u; x < dw; ++x) {
-            double sx = cx + (((double)x + 0.5) * cw / (double)dw) - 0.5;
-            int ix0, ix1;
-            float fx;
-            const uint8_t *p00, *p10, *p01, *p11;
-            uint32_t c;
-            uint8_t *outp = dst + ((size_t)y * (size_t)dw + (size_t)x) * 4u;
-            if (sx < 0.0) sx = 0.0;
-            if (sx > (double)(cur_w - 1u)) sx = (double)(cur_w - 1u);
-            ix0 = (int)floor(sx);
-            ix1 = ix0 + 1 < (int)cur_w ? ix0 + 1 : ix0;
-            fx = (float)(sx - (double)ix0);
-            p00 = cur + ((size_t)iy0 * (size_t)cur_w + (size_t)ix0) * 4u;
-            p10 = cur + ((size_t)iy0 * (size_t)cur_w + (size_t)ix1) * 4u;
-            p01 = cur + ((size_t)iy1 * (size_t)cur_w + (size_t)ix0) * 4u;
-            p11 = cur + ((size_t)iy1 * (size_t)cur_w + (size_t)ix1) * 4u;
-            for (c = 0u; c < 4u; ++c) {
-                float v0 = (float)p00[c] + ((float)p10[c] - (float)p00[c]) * fx;
-                float v1 = (float)p01[c] + ((float)p11[c] - (float)p01[c]) * fx;
-                outp[c] = lnv_img_clamp_u8_(v0 + (v1 - v0) * fy);
+    if (ch >= (double)dh) {
+        int cached_sy = -1;
+        double yscale = ch / (double)dh;
+        acc_row = (double *)lnv_alloc(alloc, acc_d_bytes, 16u);
+        if (acc_row == NULL) {
+            lnv_free(alloc, row_a, row_f_bytes, 16u);
+            lnv_free(alloc, dst, dst_bytes, 16u);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        for (dy = 0u; dy < dh; ++dy) {
+            double y0 = cy + (double)dy * yscale;
+            double y1 = cy + (double)(dy + 1u) * yscale;
+            uint32_t sy0, sy1, sy;
+            double wsum = 0.0;
+            uint8_t *out_row = dst + (size_t)dy * row_floats;
+            if (y0 < 0.0) y0 = 0.0;
+            if (y1 > (double)src_h) y1 = (double)src_h;
+            sy0 = (uint32_t)floor(y0);
+            sy1 = (uint32_t)floor(y1);
+            if (sy0 >= src_h) sy0 = src_h - 1u;
+            if (sy1 >= src_h) sy1 = src_h - 1u;
+            memset(acc_row, 0, acc_d_bytes);
+            for (sy = sy0; sy <= sy1; ++sy) {
+                double wy0 = y0 > (double)sy ? y0 : (double)sy;
+                double wy1 = y1 < (double)(sy + 1u) ? y1 : (double)(sy + 1u);
+                double wy = wy1 - wy0;
+                if (wy <= 0.0) continue;
+                if ((int)sy != cached_sy) {
+                    lnv_img_resample_row_x_(src_px + (size_t)sy * (size_t)src_w * 4u,
+                                            src_w, cx, cw, dw, row_a);
+                    cached_sy = (int)sy;
+                }
+                for (k = 0u; k < (uint32_t)row_floats; ++k) {
+                    acc_row[k] += (double)row_a[k] * wy;
+                }
+                wsum += wy;
+            }
+            if (wsum > 0.0) {
+                double inv = 1.0 / wsum;
+                for (k = 0u; k < (uint32_t)row_floats; ++k) {
+                    out_row[k] = lnv_img_clamp_u8_((float)(acc_row[k] * inv));
+                }
+            } else {
+                memset(out_row, 0, row_floats);
             }
         }
+        lnv_free(alloc, acc_row, acc_d_bytes, 16u);
+    } else {
+        int sy_a = -1, sy_b = -1;
+        double yscale = ch / (double)dh;
+        row_b = (float *)lnv_alloc(alloc, row_f_bytes, 16u);
+        if (row_b == NULL) {
+            lnv_free(alloc, row_a, row_f_bytes, 16u);
+            lnv_free(alloc, dst, dst_bytes, 16u);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        for (dy = 0u; dy < dh; ++dy) {
+            double sy = cy + ((double)dy + 0.5) * yscale - 0.5;
+            uint32_t iy0, iy1;
+            float fy;
+            float *r0, *r1;
+            uint8_t *out_row = dst + (size_t)dy * row_floats;
+            if (sy < 0.0) sy = 0.0;
+            if (sy > (double)(src_h - 1u)) sy = (double)(src_h - 1u);
+            iy0 = (uint32_t)floor(sy);
+            iy1 = iy0 + 1u < src_h ? iy0 + 1u : iy0;
+            fy = (float)(sy - (double)iy0);
+            if ((int)iy0 == sy_a) {
+                r0 = row_a;
+            } else if ((int)iy0 == sy_b) {
+                r0 = row_b;
+            } else {
+                lnv_img_resample_row_x_(src_px + (size_t)iy0 * (size_t)src_w * 4u,
+                                        src_w, cx, cw, dw, row_a);
+                sy_a = (int)iy0;
+                r0 = row_a;
+            }
+            if ((int)iy1 == sy_a) {
+                r1 = row_a;
+            } else if ((int)iy1 == sy_b) {
+                r1 = row_b;
+            } else {
+                float *tgt = (r0 == row_a) ? row_b : row_a;
+                lnv_img_resample_row_x_(src_px + (size_t)iy1 * (size_t)src_w * 4u,
+                                        src_w, cx, cw, dw, tgt);
+                if (tgt == row_b) sy_b = (int)iy1;
+                else sy_a = (int)iy1;
+                r1 = tgt;
+            }
+            for (k = 0u; k < (uint32_t)row_floats; ++k) {
+                out_row[k] = lnv_img_clamp_u8_(r0[k] + (r1[k] - r0[k]) * fy);
+            }
+        }
+        lnv_free(alloc, row_b, row_f_bytes, 16u);
     }
-    if (!cur_is_src) lnv_free(alloc, cur, cur_bytes, 16u);
+
+    lnv_free(alloc, row_a, row_f_bytes, 16u);
     if (out_alpha == LNV_IMAGE_ALPHA_STRAIGHT) {
         lnv_img_unpremultiply_(dst, dst_px_count);
     }
@@ -860,7 +1006,7 @@ static uint32_t lnv_img_reserve_pull_jobs_locked_(LnvImageProvider *p, LnvJob **
     uint32_t n = 0u, i;
     if (p->stopping) return 0u;
     while (p->active_pull_jobs < p->concurrency &&
-           p->active_pull_jobs < p->queued_count &&
+           (p->active_pull_jobs - p->active_workers) < p->queued_count &&
            n < max_out) {
         LnvImgPullSlot_ *slot = NULL;
         for (i = 0u; i < p->concurrency; ++i) {
@@ -907,9 +1053,10 @@ static void lnv_img_unlink_inflight_locked_(LnvImageProvider *p, LnvImgJob_ *j)
     p->inflight_count--;
 }
 
-static void lnv_img_submit_reserved_(LnvImageProvider *p, LnvJob **jobs, uint32_t count)
+static LnvResult lnv_img_submit_reserved_(LnvImageProvider *p, LnvJob **jobs, uint32_t count)
 {
     uint32_t i;
+    LnvResult first_err = LNV_OK;
     for (i = 0u; i < count; ++i) {
         LnvResult sr = lnv_job_submit(p->exec, &p->job_group, jobs[i], 1u);
         lnv_mutex_lock(&p->mu);
@@ -918,281 +1065,308 @@ static void lnv_img_submit_reserved_(LnvImageProvider *p, LnvJob **jobs, uint32_
             LnvImgPullSlot_ *slot = (LnvImgPullSlot_ *)jobs[i]->user;
             slot->in_use = false;
             p->active_pull_jobs--;
+            if (first_err == LNV_OK) first_err = sr;
         }
         if (p->submitting_count == 0u) lnv_cond_broadcast(&p->decode_cv);
         lnv_mutex_unlock(&p->mu);
     }
+    return first_err;
 }
 
 static void lnv_img_pull_job_fn_(void *user)
 {
     LnvImgPullSlot_ *slot = (LnvImgPullSlot_ *)user;
     LnvImageProvider *p = slot->provider;
-    LnvImgJob_ *j = NULL;
-    uint8_t *enc_bytes = NULL;
-    size_t enc_size = 0u;
-    LnvImageInfo info;
-    size_t est_px = 0u, est_bytes = 0u;
-    bool reserved_decode = false;
-    LnvImage decoded;
-    uint8_t *out_px = NULL;
-    uint32_t out_w = 0u, out_h = 0u;
-    size_t out_bytes = 0u;
-    bool took_src = false;
-    LnvResult err = LNV_OK;
-    int64_t t0 = 0, t_dec_ns = 0;
-    bool notify = false;
-    LnvJob *resubmit[1];
-    uint32_t n_resub = 0u;
 
-    memset(&info, 0, sizeof(info));
-    memset(&decoded, 0, sizeof(decoded));
+    for (;;) {
+        LnvImgJob_ *j = NULL;
+        uint8_t *enc_bytes = NULL;
+        size_t enc_size = 0u;
+        LnvImageInfo info;
+        size_t est_px = 0u, est_bytes = 0u;
+        bool reserved_decode = false;
+        LnvImage decoded;
+        uint8_t *out_px = NULL;
+        uint32_t out_w = 0u, out_h = 0u;
+        size_t out_bytes = 0u;
+        bool took_src = false;
+        LnvResult err = LNV_OK;
+        int64_t t0 = 0, t_dec_ns = 0;
+        bool notify = false;
+        LnvJob *resubmit[1];
+        uint32_t n_resub = 0u;
 
-    lnv_mutex_lock(&p->mu);
-    if (!p->stopping) {
-        j = lnv_img_pop_best_pending_locked_(p);
-    }
-    if (j == NULL) {
-        slot->in_use = false;
-        p->active_pull_jobs--;
-        lnv_mutex_unlock(&p->mu);
-        return;
-    }
-    p->active_workers++;
-    lnv_mutex_unlock(&p->mu);
+        memset(&info, 0, sizeof(info));
+        memset(&decoded, 0, sizeof(decoded));
 
-    /* 1. Fetch encoded bytes outside mutex. */
-    if (lnv_atomic_load_u32(&j->cancel_flag, LNV_ORDER_ACQUIRE) != 0u) {
-        err = LNV_ERR_CANCELLED;
-    } else {
-        err = j->fetch(j->fetch_user, j->key.uri, &j->cancel_flag,
-                       p->max_source_bytes, p->alloc, &enc_bytes, &enc_size);
-        if (err == LNV_OK) {
-            if (enc_bytes == NULL && enc_size > 0u) {
-                err = LNV_ERR_INVALID_DATA;
-            } else if (enc_size > p->max_source_bytes) {
-                err = LNV_ERR_LIMIT_EXCEEDED;
-            } else if (enc_size == 0u || enc_bytes == NULL) {
-                err = LNV_ERR_INVALID_DATA;
-            }
-        }
-    }
-
-    /* 2. Inspect header and acquire decode peak-memory budget. */
-    if (err == LNV_OK && lnv_atomic_load_u32(&j->cancel_flag, LNV_ORDER_ACQUIRE) != 0u) {
-        err = LNV_ERR_CANCELLED;
-    }
-    if (err == LNV_OK) {
-        err = lnv_image_info(p->ctx, enc_bytes, enc_size, &info);
-    }
-    if (err == LNV_OK) {
-        uint32_t max_w = p->decode_limits.max_width != 0u ? p->decode_limits.max_width : LNV_IMAGE_DEFAULT_MAX_DIMENSION;
-        uint32_t max_h = p->decode_limits.max_height != 0u ? p->decode_limits.max_height : LNV_IMAGE_DEFAULT_MAX_DIMENSION;
-        uint64_t max_px = p->decode_limits.max_pixels != 0u ? p->decode_limits.max_pixels : LNV_IMAGE_DEFAULT_MAX_PIXELS;
-        uint64_t px = (uint64_t)info.width * (uint64_t)info.height;
-        if (info.width == 0u || info.height == 0u || info.width > max_w || info.height > max_h || px > max_px) {
-            err = LNV_ERR_LIMIT_EXCEEDED;
-        } else if (lnv_mul_overflow_size((size_t)info.width, (size_t)info.height, &est_px) ||
-                   lnv_mul_overflow_size(est_px, 4u, &est_bytes)) {
-            err = LNV_ERR_OVERFLOW;
-        }
-    }
-    if (err == LNV_OK) {
         lnv_mutex_lock(&p->mu);
-        for (;;) {
-            if (p->stopping || lnv_atomic_load_u32(&j->cancel_flag, LNV_ORDER_ACQUIRE) != 0u) {
-                err = LNV_ERR_CANCELLED;
-                break;
-            }
-            if (p->active_decode_bytes == 0u) break;
-            if (est_bytes <= p->max_decode_bytes &&
-                p->active_decode_bytes <= p->max_decode_bytes - est_bytes) {
-                break;
-            }
-            lnv_cond_wait(&p->decode_cv, &p->mu);
+        if (!p->stopping) {
+            j = lnv_img_pop_best_pending_locked_(p);
         }
-        if (err == LNV_OK) {
-            p->active_decode_bytes += est_bytes;
-            reserved_decode = true;
+        if (j == NULL) {
+            slot->in_use = false;
+            p->active_pull_jobs--;
+            lnv_mutex_unlock(&p->mu);
+            return;
         }
+        p->active_workers++;
         lnv_mutex_unlock(&p->mu);
-    }
 
-    /* 3. Decode straight RGBA8, premultiply, downsample (sRGB values), release raw immediately. */
-    if (err == LNV_OK) {
-        LnvImageDecodeDesc dd = lnv_image_decode_desc_default();
-        dd.alpha = LNV_IMAGE_ALPHA_STRAIGHT;
-        dd.limits = p->decode_limits;
-        t0 = lnv_time_now_ns();
-        err = lnv_image_decode(p->ctx, enc_bytes, enc_size, &dd, &decoded);
+        /* 1. Fetch encoded bytes outside mutex. */
+        if (lnv_atomic_load_u32(&j->cancel_flag, LNV_ORDER_ACQUIRE) != 0u) {
+            err = LNV_ERR_CANCELLED;
+        } else {
+            err = j->fetch(j->fetch_user, j->key.uri, &j->cancel_flag,
+                           p->max_source_bytes, p->alloc, &enc_bytes, &enc_size);
+            if (err == LNV_OK) {
+                if (enc_bytes == NULL && enc_size > 0u) {
+                    err = LNV_ERR_INVALID_DATA;
+                } else if (enc_size > p->max_source_bytes) {
+                    err = LNV_ERR_LIMIT_EXCEEDED;
+                } else if (enc_size == 0u || enc_bytes == NULL) {
+                    err = LNV_ERR_INVALID_DATA;
+                }
+            }
+        }
+
+        /* 2. Inspect header and acquire decode peak-memory budget. */
         if (err == LNV_OK && lnv_atomic_load_u32(&j->cancel_flag, LNV_ORDER_ACQUIRE) != 0u) {
             err = LNV_ERR_CANCELLED;
         }
         if (err == LNV_OK) {
-            uint32_t dw = 0u, dh = 0u;
-            double cx = 0.0, cy = 0.0, cw = 0.0, ch = 0.0;
-            bool exact_copy;
-            lnv_img_compute_dims_(decoded.width, decoded.height,
-                                  j->key.target_w, j->key.target_h,
-                                  j->key.fit_mode, p->max_target_dim,
-                                  &dw, &dh, &cx, &cy, &cw, &ch);
-            exact_copy = (dw == decoded.width && dh == decoded.height &&
-                          cx == 0.0 && cy == 0.0 &&
-                          cw == (double)decoded.width && ch == (double)decoded.height);
-            if (!exact_copy || j->key.output_alpha == LNV_IMAGE_ALPHA_PREMULTIPLIED) {
-                size_t px_n = (size_t)decoded.width * (size_t)decoded.height;
-                lnv_image_premultiply_rgba8(decoded.pixels, px_n);
+            err = lnv_image_info(p->ctx, enc_bytes, enc_size, &info);
+        }
+        if (err == LNV_OK) {
+            uint32_t max_w = p->decode_limits.max_width != 0u ? p->decode_limits.max_width : LNV_IMAGE_DEFAULT_MAX_DIMENSION;
+            uint32_t max_h = p->decode_limits.max_height != 0u ? p->decode_limits.max_height : LNV_IMAGE_DEFAULT_MAX_DIMENSION;
+            uint64_t max_px = p->decode_limits.max_pixels != 0u ? p->decode_limits.max_pixels : LNV_IMAGE_DEFAULT_MAX_PIXELS;
+            uint64_t px = (uint64_t)info.width * (uint64_t)info.height;
+            if (info.width == 0u || info.height == 0u || info.width > max_w || info.height > max_h || px > max_px) {
+                err = LNV_ERR_LIMIT_EXCEEDED;
+            } else if (lnv_mul_overflow_size((size_t)info.width, (size_t)info.height, &est_px) ||
+                       lnv_mul_overflow_size(est_px, 4u, &est_bytes)) {
+                err = LNV_ERR_OVERFLOW;
             }
-            err = lnv_img_scale_premult_(p->alloc, decoded.pixels, decoded.width, decoded.height,
-                                         decoded.pixels_size,
-                                         j->key.target_w, j->key.target_h,
-                                         j->key.fit_mode, p->max_target_dim,
-                                         j->key.output_alpha,
-                                         &out_px, &out_w, &out_h, &out_bytes, &took_src);
-            if (took_src) {
-                /* Ownership transferred from `decoded` to `out_px`; match alignment?
-                 * `lnv_image_decode` allocates via context allocator; avoid cross-align free by
-                 * allocating a clean 16-byte aligned copy only if needed. */
-                uint8_t *copy = (uint8_t *)lnv_alloc(p->alloc, out_bytes, 16u);
-                if (copy == NULL) {
+        }
+        if (err == LNV_OK) {
+            lnv_mutex_lock(&p->mu);
+            for (;;) {
+                if (p->stopping || lnv_atomic_load_u32(&j->cancel_flag, LNV_ORDER_ACQUIRE) != 0u) {
+                    err = LNV_ERR_CANCELLED;
+                    break;
+                }
+                if (p->active_decode_bytes == 0u) break;
+                if (est_bytes <= p->max_decode_bytes &&
+                    p->active_decode_bytes <= p->max_decode_bytes - est_bytes) {
+                    break;
+                }
+                lnv_cond_wait(&p->decode_cv, &p->mu);
+            }
+            if (err == LNV_OK) {
+                p->active_decode_bytes += est_bytes;
+                reserved_decode = true;
+            }
+            lnv_mutex_unlock(&p->mu);
+        }
+
+        /* 3. Decode straight RGBA8, premultiply, area-average downsample (sRGB values), release raw. */
+        if (err == LNV_OK) {
+            LnvImageDecodeDesc dd = lnv_image_decode_desc_default();
+            dd.alpha = LNV_IMAGE_ALPHA_STRAIGHT;
+            dd.limits = p->decode_limits;
+            t0 = lnv_time_now_ns();
+            err = lnv_image_decode(p->ctx, enc_bytes, enc_size, &dd, &decoded);
+            if (err == LNV_OK && lnv_atomic_load_u32(&j->cancel_flag, LNV_ORDER_ACQUIRE) != 0u) {
+                err = LNV_ERR_CANCELLED;
+            }
+            if (err == LNV_OK) {
+                uint32_t dw = 0u, dh = 0u;
+                double cx = 0.0, cy = 0.0, cw = 0.0, ch = 0.0;
+                bool exact_copy;
+                lnv_img_compute_dims_(decoded.width, decoded.height,
+                                      j->key.target_w, j->key.target_h,
+                                      j->key.fit_mode, p->max_target_dim,
+                                      &dw, &dh, &cx, &cy, &cw, &ch);
+                exact_copy = (dw == decoded.width && dh == decoded.height &&
+                              cx == 0.0 && cy == 0.0 &&
+                              cw == (double)decoded.width && ch == (double)decoded.height);
+                if (!exact_copy || j->key.output_alpha == LNV_IMAGE_ALPHA_PREMULTIPLIED) {
+                    size_t px_n = (size_t)decoded.width * (size_t)decoded.height;
+                    lnv_image_premultiply_rgba8(decoded.pixels, px_n);
+                }
+                err = lnv_img_scale_premult_(p->alloc, decoded.pixels, decoded.width, decoded.height,
+                                             decoded.pixels_size,
+                                             j->key.target_w, j->key.target_h,
+                                             j->key.fit_mode, p->max_target_dim,
+                                             j->key.output_alpha,
+                                             &out_px, &out_w, &out_h, &out_bytes, &took_src);
+                if (took_src) {
+                    uint8_t *copy = (uint8_t *)lnv_alloc(p->alloc, out_bytes, 16u);
+                    if (copy == NULL) {
+                        out_px = NULL;
+                        err = LNV_ERR_OUT_OF_MEMORY;
+                    } else {
+                        memcpy(copy, decoded.pixels, out_bytes);
+                        lnv_image_free(&decoded);
+                        out_px = copy;
+                    }
+                }
+            }
+            t_dec_ns = lnv_time_now_ns() - t0;
+            if (decoded.pixels != NULL) lnv_image_free(&decoded);
+        }
+        if (enc_bytes != NULL) {
+            lnv_free(p->alloc, enc_bytes, enc_size, 1u);
+            enc_bytes = NULL;
+        }
+
+        /* 4. Commit result using pre-allocated ready nodes (zero OOM drops), update caches. */
+        lnv_mutex_lock(&p->mu);
+        if (reserved_decode) {
+            p->active_decode_bytes -= est_bytes;
+            lnv_cond_broadcast(&p->decode_cv);
+        }
+        p->active_workers--;
+        if (t_dec_ns > 0) p->total_decode_ns += (uint64_t)t_dec_ns;
+
+        lnv_img_unlink_inflight_locked_(p, j);
+        lnv_img_job_hash_remove_locked_(p, j);
+
+        {
+            bool pushed_from_empty = false;
+            uint32_t live_waiters = 0u;
+            LnvImgWaiter_ *w;
+            for (w = j->waiters; w != NULL; w = w->next) {
+                lnv_img_waiter_hash_remove_locked_(p, w);
+                if (!w->emitted && !w->cancelled) live_waiters++;
+            }
+
+            if (p->stopping || live_waiters == 0u) {
+                if (out_px != NULL) {
+                    lnv_free(p->alloc, out_px, out_bytes, 16u);
+                    out_px = NULL;
+                }
+                for (w = j->waiters; w != NULL; w = w->next) {
+                    if (!w->emitted && !w->cancelled) p->cancelled_count++;
+                }
+            } else if (err == LNV_OK && out_px != NULL) {
+                LnvImgEntry_ *e = (LnvImgEntry_ *)lnv_alloc(p->alloc, sizeof(*e), LNV_ALIGNOF(LnvImgEntry_));
+                if (e == NULL || !lnv_img_key_copy_(p->alloc, &e->key, &j->key)) {
+                    if (e != NULL) lnv_free(p->alloc, e, sizeof(*e), LNV_ALIGNOF(LnvImgEntry_));
+                    lnv_free(p->alloc, out_px, out_bytes, 16u);
                     out_px = NULL;
                     err = LNV_ERR_OUT_OF_MEMORY;
+                    for (w = j->waiters; w != NULL; w = w->next) {
+                        if (!w->emitted && !w->cancelled) {
+                            LnvImgReadyNode_ *rn = w->prealloc_ready;
+                            w->prealloc_ready = NULL;
+                            w->emitted = true;
+                            p->failed_count++;
+                            if (lnv_img_ready_enqueue_node_locked_(p, rn, w->req_id, LNV_IMAGE_STATUS_FAILED, err, NULL, false)) {
+                                pushed_from_empty = true;
+                            }
+                        }
+                    }
                 } else {
-                    memcpy(copy, decoded.pixels, out_bytes);
-                    lnv_image_free(&decoded);
-                    out_px = copy;
-                }
-            }
-        }
-        t_dec_ns = lnv_time_now_ns() - t0;
-        if (decoded.pixels != NULL) lnv_image_free(&decoded);
-    }
-    if (enc_bytes != NULL) {
-        lnv_free(p->alloc, enc_bytes, enc_size, 1u);
-        enc_bytes = NULL;
-    }
-
-    /* 4. Commit result, update decode budget/caches/ready queue, release slot. */
-    lnv_mutex_lock(&p->mu);
-    if (reserved_decode) {
-        p->active_decode_bytes -= est_bytes;
-        lnv_cond_broadcast(&p->decode_cv);
-    }
-    p->active_workers--;
-    if (t_dec_ns > 0) p->total_decode_ns += (uint64_t)t_dec_ns;
-
-    lnv_img_unlink_inflight_locked_(p, j);
-    lnv_img_job_hash_remove_locked_(p, j);
-
-    {
-        bool ready_was_empty = (p->ready_count == 0u);
-        uint32_t live_waiters = 0u;
-        LnvImgWaiter_ *w;
-        for (w = j->waiters; w != NULL; w = w->next) {
-            lnv_img_waiter_hash_remove_locked_(p, w);
-            if (!w->emitted && !w->cancelled) live_waiters++;
-        }
-
-        if (p->stopping || live_waiters == 0u) {
-            if (out_px != NULL) {
-                lnv_free(p->alloc, out_px, out_bytes, 16u);
-                out_px = NULL;
-            }
-            for (w = j->waiters; w != NULL; w = w->next) {
-                if (!w->emitted && !w->cancelled) {
-                    p->cancelled_count++;
-                }
-            }
-        } else if (err == LNV_OK && out_px != NULL) {
-            LnvImgEntry_ *e = (LnvImgEntry_ *)lnv_alloc(p->alloc, sizeof(*e), LNV_ALIGNOF(LnvImgEntry_));
-            if (e == NULL || !lnv_img_key_copy_(p->alloc, &e->key, &j->key)) {
-                if (e != NULL) lnv_free(p->alloc, e, sizeof(*e), LNV_ALIGNOF(LnvImgEntry_));
-                lnv_free(p->alloc, out_px, out_bytes, 16u);
-                out_px = NULL;
-                err = LNV_ERR_OUT_OF_MEMORY;
-                for (w = j->waiters; w != NULL; w = w->next) {
-                    if (!w->emitted && !w->cancelled) {
-                        w->emitted = true;
-                        p->failed_count++;
-                        (void)lnv_img_ready_push_locked_(p, w->req_id, LNV_IMAGE_STATUS_FAILED, err, NULL);
+                    uint32_t delivered = 0u;
+                    e->width = out_w;
+                    e->height = out_h;
+                    e->pixels = out_px;
+                    e->byte_size = out_bytes;
+                    e->refcount = 0u;
+                    e->in_lru = false;
+                    e->lru_prev = e->lru_next = e->hash_next = NULL;
+                    out_px = NULL;
+                    if (!j->invalidated) {
+                        LnvImgEntry_ *dup = lnv_img_lru_find_locked_(p, &e->key);
+                        if (dup != NULL) {
+                            lnv_img_entry_detach_or_drop_locked_(p, dup);
+                        }
+                        e->in_lru = true;
+                        lnv_img_lru_link_head_locked_(p, e);
+                        lnv_img_lru_hash_add_locked_(p, e);
+                    }
+                    for (w = j->waiters; w != NULL; w = w->next) {
+                        if (!w->emitted && !w->cancelled) {
+                            LnvImgReadyNode_ *rn = w->prealloc_ready;
+                            w->prealloc_ready = NULL;
+                            w->emitted = true;
+                            delivered++;
+                            p->completed_count++;
+                            if (lnv_img_ready_enqueue_node_locked_(p, rn, w->req_id, LNV_IMAGE_STATUS_READY, LNV_OK, e, false)) {
+                                pushed_from_empty = true;
+                            }
+                        }
+                    }
+                    e->refcount = delivered;
+                    if (delivered > 0u) {
+                        p->pinned_bytes += e->byte_size;
+                        if (e->in_lru) lnv_img_evict_lru_locked_(p);
+                    } else if (e->in_lru) {
+                        p->lru_bytes += e->byte_size;
+                        lnv_img_evict_lru_locked_(p);
+                    } else {
+                        lnv_img_entry_free_(p->alloc, e);
                     }
                 }
             } else {
-                uint32_t delivered = 0u;
-                e->width = out_w;
-                e->height = out_h;
-                e->pixels = out_px;
-                e->byte_size = out_bytes;
-                e->refcount = 0u;
-                e->in_lru = false;
-                e->lru_prev = e->lru_next = e->hash_next = NULL;
-                out_px = NULL;
-                if (!j->invalidated) {
-                    LnvImgEntry_ *dup = lnv_img_lru_find_locked_(p, &e->key);
-                    if (dup != NULL) {
-                        lnv_img_entry_detach_or_drop_locked_(p, dup);
-                    }
-                    e->in_lru = true;
-                    lnv_img_lru_link_head_locked_(p, e);
-                    lnv_img_lru_hash_add_locked_(p, e);
+                LnvResult final_err = (err != LNV_OK) ? err : LNV_ERR_INVALID_DATA;
+                if (out_px != NULL) {
+                    lnv_free(p->alloc, out_px, out_bytes, 16u);
+                    out_px = NULL;
+                }
+                if (!j->invalidated && lnv_img_is_cacheable_error_(final_err)) {
+                    lnv_img_fail_put_locked_(p, &j->key, final_err);
                 }
                 for (w = j->waiters; w != NULL; w = w->next) {
                     if (!w->emitted && !w->cancelled) {
+                        LnvImgReadyNode_ *rn = w->prealloc_ready;
+                        w->prealloc_ready = NULL;
                         w->emitted = true;
-                        if (lnv_img_ready_push_locked_(p, w->req_id, LNV_IMAGE_STATUS_READY, LNV_OK, e)) {
-                            delivered++;
-                            p->completed_count++;
+                        if (final_err == LNV_ERR_CANCELLED) {
+                            p->cancelled_count++;
+                            if (lnv_img_ready_enqueue_node_locked_(p, rn, w->req_id, LNV_IMAGE_STATUS_CANCELLED, LNV_OK, NULL, false)) {
+                                pushed_from_empty = true;
+                            }
+                        } else {
+                            p->failed_count++;
+                            if (lnv_img_ready_enqueue_node_locked_(p, rn, w->req_id, LNV_IMAGE_STATUS_FAILED, final_err, NULL, false)) {
+                                pushed_from_empty = true;
+                            }
                         }
                     }
                 }
-                e->refcount = delivered;
-                if (delivered > 0u) {
-                    p->pinned_bytes += e->byte_size;
-                    if (e->in_lru) lnv_img_evict_lru_locked_(p);
-                } else if (e->in_lru) {
-                    p->lru_bytes += e->byte_size;
-                    lnv_img_evict_lru_locked_(p);
-                } else {
-                    lnv_img_entry_free_(p->alloc, e);
-                }
             }
-        } else {
-            LnvResult final_err = (err != LNV_OK) ? err : LNV_ERR_INVALID_DATA;
-            if (out_px != NULL) {
-                lnv_free(p->alloc, out_px, out_bytes, 16u);
-                out_px = NULL;
-            }
-            if (!j->invalidated && lnv_img_is_cacheable_error_(final_err)) {
-                lnv_img_fail_put_locked_(p, &j->key, final_err);
-            }
-            for (w = j->waiters; w != NULL; w = w->next) {
-                if (!w->emitted && !w->cancelled) {
-                    w->emitted = true;
-                    if (final_err == LNV_ERR_CANCELLED) {
-                        p->cancelled_count++;
-                        (void)lnv_img_ready_push_locked_(p, w->req_id, LNV_IMAGE_STATUS_CANCELLED, LNV_OK, NULL);
-                    } else {
-                        p->failed_count++;
-                        (void)lnv_img_ready_push_locked_(p, w->req_id, LNV_IMAGE_STATUS_FAILED, final_err, NULL);
-                    }
-                }
+            if (pushed_from_empty && p->on_ready != NULL && !p->stopping) {
+                notify = true;
             }
         }
-        if (ready_was_empty && p->ready_count > 0u && p->on_ready != NULL && !p->stopping) {
-            notify = true;
+
+        slot->in_use = false;
+        p->active_pull_jobs--;
+        if (!p->stopping && p->queued_count > 0u) {
+            n_resub = lnv_img_reserve_pull_jobs_locked_(p, resubmit, 1u);
         }
-    }
+        lnv_mutex_unlock(&p->mu);
 
-    slot->in_use = false;
-    p->active_pull_jobs--;
-    if (!p->stopping && p->queued_count > 0u) {
-        n_resub = lnv_img_reserve_pull_jobs_locked_(p, resubmit, 1u);
+        lnv_img_job_free_(p->alloc, j);
+        if (notify) p->on_ready(p->on_ready_user);
+        if (n_resub > 0u) {
+            /* If the executor rejects continuation submit, keep looping on this worker so queued
+             * jobs are never stranded (PR #410 item 5). */
+            if (lnv_img_submit_reserved_(p, resubmit, n_resub) != LNV_OK) {
+                lnv_mutex_lock(&p->mu);
+                if (!p->stopping && p->queued_count > 0u && !slot->in_use) {
+                    slot->in_use = true;
+                    p->active_pull_jobs++;
+                    lnv_mutex_unlock(&p->mu);
+                    continue;
+                }
+                lnv_mutex_unlock(&p->mu);
+            }
+        }
+        return;
     }
-    lnv_mutex_unlock(&p->mu);
-
-    lnv_img_job_free_(p->alloc, j);
-    if (n_resub > 0u) lnv_img_submit_reserved_(p, resubmit, n_resub);
-    if (notify) p->on_ready(p->on_ready_user);
 }
 
 /* ---- Public API ----------------------------------------------------------------------------- */
@@ -1236,9 +1410,11 @@ LnvResult lnv_image_provider_create(LnvContext *ctx,
     if (d.max_target_dim > LNV_IMAGE_DEFAULT_MAX_DIMENSION) return LNV_ERR_LIMIT_EXCEEDED;
 
     alloc = lnv_context_allocator(ctx);
-    exec = d.jobs != NULL ? d.jobs : lnv_context_jobs(ctx);
-    if (exec == NULL || exec->submit == NULL || exec->concurrency == 0u) {
-        return LNV_ERR_INVALID_ARGUMENT;
+    exec = d.jobs; /* Decision B: NULL ALWAYS creates a private lazy LnvJobPool; never borrows ctx jobs. */
+    if (exec != NULL) {
+        if (exec->size < LNV_JOB_EXECUTOR_SIZE_1_0 || exec->submit == NULL || exec->concurrency == 0u) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
     }
 
     p = (LnvImageProvider *)lnv_alloc(alloc, sizeof(*p), LNV_ALIGNOF(LnvImageProvider));
@@ -1247,7 +1423,7 @@ LnvResult lnv_image_provider_create(LnvContext *ctx,
     p->ctx = ctx;
     p->alloc = alloc;
     p->exec = exec;
-    p->needs_lazy_pool = (exec == lnv_job_inline_executor());
+    p->needs_lazy_pool = (exec == NULL);
     def_w = lnv_img_default_workers_();
     p->worker_count = d.worker_count != 0u ? d.worker_count : def_w;
     if (p->needs_lazy_pool) {
@@ -1351,7 +1527,7 @@ void lnv_image_provider_destroy(LnvImageProvider *p)
     }
     lnv_mutex_unlock(&p->mu);
 
-    if (p->group_inited) {
+    if (p->group_inited && p->exec != NULL) {
         lnv_job_group_wait(&p->job_group, p->exec);
     }
     if (p->owned_pool != NULL) {
@@ -1514,6 +1690,7 @@ LnvResult lnv_image_provider_request(LnvImageProvider *p,
     /* 1. LRU cache hit. */
     hit = lnv_img_lru_find_locked_(p, &key);
     if (hit != NULL) {
+        bool notify = false;
         id = lnv_img_alloc_id_locked_(p);
         if (out_immediate != NULL) {
             if (!lnv_img_pin_add_locked_(p, id, hit)) {
@@ -1539,8 +1716,8 @@ LnvResult lnv_image_provider_request(LnvImageProvider *p,
             out_immediate->rgba_pixels = hit->pixels;
             out_immediate->byte_size = hit->byte_size;
         } else {
-            /* No out_immediate: push READY directly into ready queue for poll_ready. */
-            if (!lnv_img_ready_push_locked_(p, id, LNV_IMAGE_STATUS_READY, LNV_OK, hit)) {
+            LnvImgReadyNode_ *rn = (LnvImgReadyNode_ *)lnv_alloc(p->alloc, sizeof(*rn), LNV_ALIGNOF(LnvImgReadyNode_));
+            if (rn == NULL) {
                 lnv_mutex_unlock(&p->mu);
                 return LNV_ERR_OUT_OF_MEMORY;
             }
@@ -1551,9 +1728,14 @@ LnvResult lnv_image_provider_request(LnvImageProvider *p,
             hit->refcount++;
             lnv_img_lru_unlink_locked_(p, hit);
             lnv_img_lru_link_head_locked_(p, hit);
+            if (lnv_img_ready_enqueue_node_locked_(p, rn, id, LNV_IMAGE_STATUS_READY, LNV_OK, hit, true) &&
+                p->on_ready != NULL && !p->stopping) {
+                notify = true;
+            }
         }
         p->cache_hits++;
         lnv_mutex_unlock(&p->mu);
+        if (notify) p->on_ready(p->on_ready_user);
         *out_id = id;
         return LNV_OK;
     }
@@ -1561,6 +1743,7 @@ LnvResult lnv_image_provider_request(LnvImageProvider *p,
     /* 2. Repeatable failure cache hit. */
     fhit = lnv_img_fail_find_locked_(p, &key);
     if (fhit != NULL) {
+        bool notify = false;
         id = lnv_img_alloc_id_locked_(p);
         if (out_immediate != NULL) {
             *out_immediate = lnv_image_ready_view_init();
@@ -1570,13 +1753,19 @@ LnvResult lnv_image_provider_request(LnvImageProvider *p,
             out_immediate->error = fhit->error;
             out_immediate->from_cache = true;
         } else {
-            if (!lnv_img_ready_push_locked_(p, id, LNV_IMAGE_STATUS_FAILED, fhit->error, NULL)) {
+            LnvImgReadyNode_ *rn = (LnvImgReadyNode_ *)lnv_alloc(p->alloc, sizeof(*rn), LNV_ALIGNOF(LnvImgReadyNode_));
+            if (rn == NULL) {
                 lnv_mutex_unlock(&p->mu);
                 return LNV_ERR_OUT_OF_MEMORY;
+            }
+            if (lnv_img_ready_enqueue_node_locked_(p, rn, id, LNV_IMAGE_STATUS_FAILED, fhit->error, NULL, true) &&
+                p->on_ready != NULL && !p->stopping) {
+                notify = true;
             }
         }
         p->failed_cache_hits++;
         lnv_mutex_unlock(&p->mu);
+        if (notify) p->on_ready(p->on_ready_user);
         *out_id = id;
         return LNV_OK;
     }
@@ -1604,11 +1793,17 @@ LnvResult lnv_image_provider_request(LnvImageProvider *p,
         }
     }
 
-    /* 4. Deduplicate against queued or in-flight job with the same key. */
+    /* 4. Deduplicate against active non-cancelled queued or in-flight job with the same key. */
     job = lnv_img_job_find_locked_(p, &key);
-    if (job != NULL && !job->invalidated) {
+    if (job != NULL) {
+        LnvImgReadyNode_ *rn = (LnvImgReadyNode_ *)lnv_alloc(p->alloc, sizeof(*rn), LNV_ALIGNOF(LnvImgReadyNode_));
+        if (rn == NULL) {
+            lnv_mutex_unlock(&p->mu);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
         waiter = (LnvImgWaiter_ *)lnv_alloc(p->alloc, sizeof(*waiter), LNV_ALIGNOF(LnvImgWaiter_));
         if (waiter == NULL) {
+            lnv_free(p->alloc, rn, sizeof(*rn), LNV_ALIGNOF(LnvImgReadyNode_));
             lnv_mutex_unlock(&p->mu);
             return LNV_ERR_OUT_OF_MEMORY;
         }
@@ -1617,6 +1812,7 @@ LnvResult lnv_image_provider_request(LnvImageProvider *p,
         waiter->req_id = id;
         waiter->priority = rd.priority;
         waiter->job = job;
+        waiter->prealloc_ready = rn;
         waiter->next = job->waiters;
         job->waiters = waiter;
         lnv_img_waiter_hash_add_locked_(p, waiter);
@@ -1631,66 +1827,110 @@ LnvResult lnv_image_provider_request(LnvImageProvider *p,
         return LNV_OK;
     }
 
-    /* 5. Enqueue new job (evict oldest LOW queued job if full). */
-    if (p->queued_count >= p->max_queued_requests) {
-        LnvImgJob_ *victim = p->q_tail[LNV_IMAGE_PRIORITY_LOW];
-        LnvImgWaiter_ *vw;
-        if (victim == NULL) {
+    /* 5. Allocate new job/waiter/ready-node BEFORE evicting so OOM never disturbs the queue. */
+    {
+        LnvImgReadyNode_ *rn = (LnvImgReadyNode_ *)lnv_alloc(p->alloc, sizeof(*rn), LNV_ALIGNOF(LnvImgReadyNode_));
+        bool notify = false;
+        LnvResult sr = LNV_OK;
+        LnvImgJob_ *free_job = NULL;
+        if (rn == NULL) {
             lnv_mutex_unlock(&p->mu);
-            return LNV_ERR_BUSY;
+            return LNV_ERR_OUT_OF_MEMORY;
         }
-        lnv_img_q_remove_locked_(p, victim);
-        lnv_img_job_hash_remove_locked_(p, victim);
-        for (vw = victim->waiters; vw != NULL; vw = vw->next) {
-            lnv_img_waiter_hash_remove_locked_(p, vw);
-            if (!vw->emitted && !vw->cancelled) {
-                vw->emitted = true;
-                p->cancelled_count++;
-                (void)lnv_img_ready_push_locked_(p, vw->req_id, LNV_IMAGE_STATUS_CANCELLED, LNV_OK, NULL);
+        job = (LnvImgJob_ *)lnv_alloc(p->alloc, sizeof(*job), LNV_ALIGNOF(LnvImgJob_));
+        if (job == NULL) {
+            lnv_free(p->alloc, rn, sizeof(*rn), LNV_ALIGNOF(LnvImgReadyNode_));
+            lnv_mutex_unlock(&p->mu);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        memset(job, 0, sizeof(*job));
+        if (!lnv_img_key_copy_(p->alloc, &job->key, &key)) {
+            lnv_free(p->alloc, job, sizeof(*job), LNV_ALIGNOF(LnvImgJob_));
+            lnv_free(p->alloc, rn, sizeof(*rn), LNV_ALIGNOF(LnvImgReadyNode_));
+            lnv_mutex_unlock(&p->mu);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        waiter = (LnvImgWaiter_ *)lnv_alloc(p->alloc, sizeof(*waiter), LNV_ALIGNOF(LnvImgWaiter_));
+        if (waiter == NULL) {
+            lnv_img_key_free_(p->alloc, &job->key);
+            lnv_free(p->alloc, job, sizeof(*job), LNV_ALIGNOF(LnvImgJob_));
+            lnv_free(p->alloc, rn, sizeof(*rn), LNV_ALIGNOF(LnvImgReadyNode_));
+            lnv_mutex_unlock(&p->mu);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        memset(waiter, 0, sizeof(*waiter));
+
+        /* Evict oldest LOW queued job if full (zero allocation: reuses victim's prealloc_ready). */
+        if (p->queued_count >= p->max_queued_requests) {
+            LnvImgJob_ *victim = p->q_tail[LNV_IMAGE_PRIORITY_LOW];
+            LnvImgWaiter_ *vw;
+            if (victim == NULL) {
+                lnv_free(p->alloc, waiter, sizeof(*waiter), LNV_ALIGNOF(LnvImgWaiter_));
+                lnv_img_key_free_(p->alloc, &job->key);
+                lnv_free(p->alloc, job, sizeof(*job), LNV_ALIGNOF(LnvImgJob_));
+                lnv_free(p->alloc, rn, sizeof(*rn), LNV_ALIGNOF(LnvImgReadyNode_));
+                lnv_mutex_unlock(&p->mu);
+                return LNV_ERR_BUSY;
+            }
+            lnv_img_q_remove_locked_(p, victim);
+            lnv_img_job_hash_remove_locked_(p, victim);
+            for (vw = victim->waiters; vw != NULL; vw = vw->next) {
+                lnv_img_waiter_hash_remove_locked_(p, vw);
+                if (!vw->emitted && !vw->cancelled) {
+                    LnvImgReadyNode_ *vrn = vw->prealloc_ready;
+                    vw->prealloc_ready = NULL;
+                    vw->emitted = true;
+                    p->cancelled_count++;
+                    if (lnv_img_ready_enqueue_node_locked_(p, vrn, vw->req_id, LNV_IMAGE_STATUS_CANCELLED, LNV_OK, NULL, false) &&
+                        p->on_ready != NULL && !p->stopping) {
+                        notify = true;
+                    }
+                }
+            }
+            lnv_img_job_free_(p->alloc, victim);
+        }
+
+        id = lnv_img_alloc_id_locked_(p);
+        job->fetch = fetch;
+        job->fetch_user = fetch_user;
+        job->priority = rd.priority;
+        lnv_atomic_store_u32(&job->cancel_flag, 0u, LNV_ORDER_RELAXED);
+        waiter->req_id = id;
+        waiter->priority = rd.priority;
+        waiter->job = job;
+        waiter->prealloc_ready = rn;
+        job->waiters = waiter;
+        lnv_img_waiter_hash_add_locked_(p, waiter);
+        lnv_img_job_hash_add_locked_(p, job);
+        lnv_img_q_push_head_locked_(p, job);
+        p->cache_misses++;
+
+        n_sub = lnv_img_reserve_pull_jobs_locked_(p, to_submit, 1u);
+        lnv_mutex_unlock(&p->mu);
+
+        if (notify) p->on_ready(p->on_ready_user);
+        if (n_sub > 0u) {
+            sr = lnv_img_submit_reserved_(p, to_submit, n_sub);
+            if (sr != LNV_OK) {
+                lnv_mutex_lock(&p->mu);
+                if (!job->started && p->active_pull_jobs == 0u) {
+                    lnv_img_q_remove_locked_(p, job);
+                    lnv_img_job_hash_remove_locked_(p, job);
+                    lnv_img_waiter_hash_remove_locked_(p, waiter);
+                    p->cache_misses--;
+                    free_job = job;
+                }
+                lnv_mutex_unlock(&p->mu);
+                if (free_job != NULL) {
+                    lnv_img_job_free_(p->alloc, free_job);
+                    *out_id = 0u;
+                    return sr;
+                }
             }
         }
-        lnv_img_job_free_(p->alloc, victim);
+        *out_id = id;
+        return LNV_OK;
     }
-
-    job = (LnvImgJob_ *)lnv_alloc(p->alloc, sizeof(*job), LNV_ALIGNOF(LnvImgJob_));
-    if (job == NULL) {
-        lnv_mutex_unlock(&p->mu);
-        return LNV_ERR_OUT_OF_MEMORY;
-    }
-    memset(job, 0, sizeof(*job));
-    if (!lnv_img_key_copy_(p->alloc, &job->key, &key)) {
-        lnv_free(p->alloc, job, sizeof(*job), LNV_ALIGNOF(LnvImgJob_));
-        lnv_mutex_unlock(&p->mu);
-        return LNV_ERR_OUT_OF_MEMORY;
-    }
-    waiter = (LnvImgWaiter_ *)lnv_alloc(p->alloc, sizeof(*waiter), LNV_ALIGNOF(LnvImgWaiter_));
-    if (waiter == NULL) {
-        lnv_img_key_free_(p->alloc, &job->key);
-        lnv_free(p->alloc, job, sizeof(*job), LNV_ALIGNOF(LnvImgJob_));
-        lnv_mutex_unlock(&p->mu);
-        return LNV_ERR_OUT_OF_MEMORY;
-    }
-    memset(waiter, 0, sizeof(*waiter));
-    id = lnv_img_alloc_id_locked_(p);
-    job->fetch = fetch;
-    job->fetch_user = fetch_user;
-    job->priority = rd.priority;
-    lnv_atomic_store_u32(&job->cancel_flag, 0u, LNV_ORDER_RELAXED);
-    waiter->req_id = id;
-    waiter->priority = rd.priority;
-    waiter->job = job;
-    job->waiters = waiter;
-    lnv_img_waiter_hash_add_locked_(p, waiter);
-    lnv_img_job_hash_add_locked_(p, job);
-    lnv_img_q_push_head_locked_(p, job);
-    p->cache_misses++;
-
-    n_sub = lnv_img_reserve_pull_jobs_locked_(p, to_submit, 1u);
-    lnv_mutex_unlock(&p->mu);
-
-    if (n_sub > 0u) lnv_img_submit_reserved_(p, to_submit, n_sub);
-    *out_id = id;
-    return LNV_OK;
 }
 
 void lnv_image_provider_set_priority(LnvImageProvider *p, LnvImageReqId id, LnvImagePriority priority)
@@ -1729,6 +1969,7 @@ void lnv_image_provider_cancel(LnvImageProvider *p, LnvImageReqId id)
     LnvImgJob_ *j;
     LnvImgWaiter_ *it;
     bool any_live = false;
+    bool notify = false;
     LnvImgJob_ *free_job = NULL;
 
     if (p == NULL || id == 0u) return;
@@ -1737,31 +1978,45 @@ void lnv_image_provider_cancel(LnvImageProvider *p, LnvImageReqId id)
     lnv_mutex_lock(&p->mu);
     w = lnv_img_waiter_find_locked_(p, id);
     if (w != NULL && !w->cancelled && !w->emitted) {
+        LnvImgReadyNode_ *rn = w->prealloc_ready;
+        w->prealloc_ready = NULL;
         j = w->job;
         w->cancelled = true;
         w->emitted = true;
         lnv_img_waiter_hash_remove_locked_(p, w);
         p->cancelled_count++;
-        (void)lnv_img_ready_push_locked_(p, id, LNV_IMAGE_STATUS_CANCELLED, LNV_OK, NULL);
-        for (it = j->waiters; it != NULL; it = it->next) {
-            if (!it->cancelled && !it->emitted) {
-                any_live = true;
-                break;
-            }
+        if (lnv_img_ready_enqueue_node_locked_(p, rn, id, LNV_IMAGE_STATUS_CANCELLED, LNV_OK, NULL, false) &&
+            p->on_ready != NULL && !p->stopping) {
+            notify = true;
         }
-        if (!any_live) {
-            if (!j->started) {
+        {
+            LnvImagePriority best = LNV_IMAGE_PRIORITY_LOW;
+            for (it = j->waiters; it != NULL; it = it->next) {
+                if (!it->cancelled && !it->emitted) {
+                    any_live = true;
+                    if (it->priority > best) best = it->priority;
+                }
+            }
+            if (!any_live) {
+                if (!j->started) {
+                    lnv_img_q_remove_locked_(p, j);
+                    lnv_img_job_hash_remove_locked_(p, j);
+                    free_job = j;
+                } else {
+                    lnv_atomic_store_u32(&j->cancel_flag, 1u, LNV_ORDER_RELEASE);
+                    lnv_cond_broadcast(&p->decode_cv);
+                }
+            } else if (!j->started && best != j->priority) {
+                /* Recompute shared queued job priority after cancelling a higher-priority waiter. */
                 lnv_img_q_remove_locked_(p, j);
-                lnv_img_job_hash_remove_locked_(p, j);
-                free_job = j;
-            } else {
-                lnv_atomic_store_u32(&j->cancel_flag, 1u, LNV_ORDER_RELEASE);
-                lnv_cond_broadcast(&p->decode_cv);
+                j->priority = best;
+                lnv_img_q_push_head_locked_(p, j);
             }
         }
     }
     lnv_mutex_unlock(&p->mu);
     if (free_job != NULL) lnv_img_job_free_(p->alloc, free_job);
+    if (notify) p->on_ready(p->on_ready_user);
 }
 
 bool lnv_image_provider_poll_ready(LnvImageProvider *p, LnvImageReadyView *out_view)
@@ -1786,12 +2041,12 @@ bool lnv_image_provider_poll_ready(LnvImageProvider *p, LnvImageReadyView *out_v
     out_view->req_id = n->req_id;
     out_view->status = n->status;
     out_view->error = n->error;
+    out_view->from_cache = n->from_cache;
     if (n->status == LNV_IMAGE_STATUS_READY && n->entry != NULL) {
         if (lnv_img_pin_add_locked_(p, n->req_id, n->entry)) {
             out_view->width = n->entry->width;
             out_view->height = n->entry->height;
             out_view->alpha = n->entry->key.output_alpha;
-            out_view->from_cache = false;
             out_view->rgba_pixels = n->entry->pixels;
             out_view->byte_size = n->entry->byte_size;
         } else {

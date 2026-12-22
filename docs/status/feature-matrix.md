@@ -42,6 +42,7 @@
 | Core | 平滑圆角参数 `LnvCornerShape`（`include/lunivect/core/shape_params.h`，`@stability experimental`，`T6-FX-01`，RFC-0029 Rev 2 §2.1）：`ROUND`/`SQUIRCLE`/`SUPERELLIPSE`/`BEVEL`/`SCOOP`/`NOTCH`、CSS `superellipse(K)` (`n = 2^K`) 映射与 `lnv_corner_smoothing_to_exponent` | in progress（PR 待审；Windows MSVC/Clang-cl、NDK r30 与 WSL 校验中，未在 macOS 上测试；Render2D/UI 消费端属后续 `T6-FX-03/05/06/10`） | 6 |
 | Core | 感知色彩空间 Oklab/OKLCH、预乘混色、WCAG 2.x 对比度、渐变色空间枚举与独立 CAM16/CIE L\* 13 阶调色板（`include/lunivect/core/color_ops.h`，`@stability experimental`，`T6-FX-01`，RFC-0029 Rev 2 §2.2） | in progress（PR 待审；Windows MSVC/Clang-cl、NDK r30 与 WSL 校验中，未在 macOS 上测试；Render2D 渐变插值消费端属后续 `T6-FX-06`） | 6 |
 | Image | PNG/JPEG 解码（RFC-0004，Wuffs，ADR-0011）：格式检测、只读文件头、RGBA8 输出（16 位取高字节、灰度与调色板展开、隔行）、直通/预乘 alpha、先比较上限再分配（宽、高、像素数、解码器工作内存）、溢出检查、未写像素不带出旧内存；任意线程 | done（PR #17，CI：`image.decode` 16 个文件与参考解码器 Pillow（zlib、libjpeg-turbo）逐像素一致；`fuzz_image_png`/`fuzz_image_jpeg` 冒烟与 ASan/UBSan、TSan 构建通过；本机另跑过 libFuzzer 共 170 万次） | 1 |
+| Image | 异步图片提供器（`include/lunivect/image_provider.h`，`@stability experimental`，`T5-OPUS-I`，RFC-0034）：自定义 URL scheme、可选 `lnv_image_fetch_file` 独立 TU、默认惰性私有 `LnvJobPool`、在飞去重与取消、有界失败缓存（1024 条，不含 `ACCESS_DENIED`）、字节预算 LRU 与预乘 sRGB 面积平均缩放 | in progress（PR #410；Windows/WSL ASan+UBSan+TSan 验证中） | 5 |
 | Image | 颜色管理（ICC、gAMA、cHRM）、WebP/AVIF/GIF、编码 | not started | 2+ |
 | Platform | 公共层（RFC-0002）：事件队列与字符串生命周期、窗口表、`lnv_platform_wake`（任意线程）、参数校验 | done（PR #15，CI：`platform.host`；本机另在 Android 真机上通过） | 1 |
 | Platform | host 后端（嵌入）：包装宿主窗口，宿主推送事件，剪贴板/光标/输入法位置经回调交给宿主 | done（同上） | 1 |
