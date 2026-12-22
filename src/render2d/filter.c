@@ -123,24 +123,35 @@ static LnvR2dBox_ r2d_flt_box_reduce(LnvR2dBox_ b, int32_t nx, int32_t ny)
     return b;
 }
 
-/* Keep the middle of a box no texture can hold; what is lost is the outermost reach of a blur. */
-static LnvR2dBox_ r2d_flt_box_fit(LnvR2dBox_ b, uint32_t max_dim)
+/* Shrink a range to `m` around its middle, moved so that it holds as much of [keep0, keep1) as it can. */
+static void r2d_flt_range_fit(int32_t *v0, int32_t *v1, int32_t keep0, int32_t keep1, int32_t m)
 {
-    int32_t m = (int32_t)max_dim;
-    if (b.x1 - b.x0 > m) {
-        b.x0 += (b.x1 - b.x0 - m) / 2;
-        b.x1 = b.x0 + m;
+    int32_t lo = *v0, hi = *v1, at;
+    if (hi - lo <= m) return;
+    at = lo + (hi - lo - m) / 2;
+    if (keep0 < lo) keep0 = lo;
+    if (keep1 > hi) keep1 = hi;
+    if (keep0 < keep1) {
+        if (at + m < keep1) at = keep1 - m;
+        if (at > keep0) at = keep0;
     }
-    if (b.y1 - b.y0 > m) {
-        b.y0 += (b.y1 - b.y0 - m) / 2;
-        b.y1 = b.y0 + m;
-    }
+    *v0 = at;
+    *v1 = at + m;
+}
+
+/* A box no texture can hold keeps the visible part of the image. What is lost is the outermost reach of a
+ * blur, or the far end of a shadow whose offset is larger than a texture. */
+static LnvR2dBox_ r2d_flt_box_fit(LnvR2dBox_ b, LnvR2dBox_ keep, uint32_t max_dim)
+{
+    r2d_flt_range_fit(&b.x0, &b.x1, keep.x0, keep.x1, (int32_t)max_dim);
+    r2d_flt_range_fit(&b.y0, &b.y1, keep.y0, keep.y1, (int32_t)max_dim);
     return b;
 }
 
 /* ---- Resolving a chain --------------------------------------------------------------------------- */
 
-static float r2d_flt_clamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+/* NaN (from a transform that overflows) becomes `lo`. */
+static float r2d_flt_clamp(float v, float lo, float hi) { return v > lo ? (v < hi ? v : hi) : lo; }
 
 /* Half extents along the pixel axes of an ellipse (rx, ry) under the linear part of `m`: exact for
  * axis-aligned transforms and quarter turns, and for circles under any rotation. */
@@ -279,6 +290,7 @@ LnvResult lnv_r2d_filter_resolve_(LnvCanvas *c, const LnvFilterOp *ops, uint32_t
     }
     if (n == 0u) return LNV_OK;
     ch->count = n;
+    ch->clip = clip;
 
     if (!has_bounds) {
         /* The content is unlimited, except that repeating an edge needs one: then it is the clip. */
@@ -302,7 +314,7 @@ LnvResult lnv_r2d_filter_resolve_(LnvCanvas *c, const LnvFilterOp *ops, uint32_t
         if (r2d_flt_box_empty(need)) break;
         need = r2d_flt_box_intersect(r2d_flt_step_need(s, need, s->extent), s->extent);
     }
-    *out_layer = r2d_flt_box_empty(need) ? need : r2d_flt_box_fit(need, r->caps.max_texture_2d);
+    *out_layer = r2d_flt_box_empty(need) ? need : r2d_flt_box_fit(need, clip, r->caps.max_texture_2d);
     *out_chain = ch;
     return LNV_OK;
 }
@@ -323,6 +335,7 @@ typedef struct LnvR2dFilterBuilder_ {
     LnvRender2D *r;
     LnvGpuFormat color_format;
     uint32_t color_depth;
+    LnvR2dBox_ clip;
     LnvResult result;
 } LnvR2dFilterBuilder_;
 
@@ -359,7 +372,7 @@ static LnvR2dFilterImage_ r2d_flt_pass(LnvR2dFilterBuilder_ *b, LnvR2dFilterShad
     uint32_t idx = 0u;
     memset(&out, 0, sizeof(out));
     if (b->result != LNV_OK) return out;
-    box = r2d_flt_box_fit(box, r->caps.max_texture_2d);
+    box = r2d_flt_box_fit(box, r2d_flt_box_reduce(b->clip, nx, ny), r->caps.max_texture_2d);
     d = (LnvR2dFilterDraw_ *)lnv_arena_alloc(&r->frame_arena, sizeof(*d), LNV_R2D_ALIGNOF(LnvR2dFilterDraw_));
     if (d == NULL) {
         b->result = LNV_ERR_OUT_OF_MEMORY;
@@ -592,6 +605,7 @@ LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint3
     b.r = r;
     b.color_format = lp->format;
     b.color_depth = lp->color_depth;
+    b.clip = ch->clip;
     b.result = LNV_OK;
     memset(&cur, 0, sizeof(cur));
     cur.tex_id = lp->tex.id;

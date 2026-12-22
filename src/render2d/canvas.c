@@ -1022,15 +1022,24 @@ void lnv_canvas_push_clip_path(LnvCanvas *c, const LnvPathData *path, LnvFillRul
     c->cur_clip_entry = new_ce;
 }
 
+static bool r2d_mat3_is_finite(const LnvMat3 *m)
+{
+    uint32_t i;
+    for (i = 0u; i < 9u; ++i) {
+        if (!r2d_finite_f(m->m[i])) return false;
+    }
+    return true;
+}
+
 /* Physical bounds as a box in main-canvas pixels, clamped to +-LNV_R2D_BOX_LIMIT. */
 static LnvR2dBox_ r2d_box_from_phys(const LnvCanvas *c, float x0, float y0, float x1, float y1)
 {
     const float limit = (float)LNV_R2D_BOX_LIMIT;
     LnvR2dBox_ b;
-    b.x0 = (int32_t)floorf(x0 < -limit ? -limit : (x0 > limit ? limit : x0)) + c->pass_origin_x;
-    b.y0 = (int32_t)floorf(y0 < -limit ? -limit : (y0 > limit ? limit : y0)) + c->pass_origin_y;
-    b.x1 = (int32_t)ceilf(x1 < -limit ? -limit : (x1 > limit ? limit : x1)) + c->pass_origin_x;
-    b.y1 = (int32_t)ceilf(y1 < -limit ? -limit : (y1 > limit ? limit : y1)) + c->pass_origin_y;
+    b.x0 = (int32_t)floorf(x0 > -limit ? (x0 < limit ? x0 : limit) : -limit) + c->pass_origin_x;   /* NaN: -limit */
+    b.y0 = (int32_t)floorf(y0 > -limit ? (y0 < limit ? y0 : limit) : -limit) + c->pass_origin_y;
+    b.x1 = (int32_t)ceilf(x1 > -limit ? (x1 < limit ? x1 : limit) : -limit) + c->pass_origin_x;
+    b.y1 = (int32_t)ceilf(y1 > -limit ? (y1 < limit ? y1 : limit) : -limit) + c->pass_origin_y;
     return b;
 }
 
@@ -1066,7 +1075,8 @@ static void r2d_push_filtered_layer(LnvCanvas *c, const LnvCanvasLayer *layer, c
             }
             bounds = r2d_box_from_phys(c, bx0, by0, bx1, by1);
         }
-        has_box = !c->scissor_empty && clip.x1 > clip.x0 && clip.y1 > clip.y0;
+        /* Under a transform that has overflowed nothing has a place on the canvas: an empty layer. */
+        has_box = !c->scissor_empty && clip.x1 > clip.x0 && clip.y1 > clip.y0 && r2d_mat3_is_finite(&mp);
         if (has_box) {
             res = lnv_r2d_filter_resolve_(c, ops, count, &mp, has_bounds, bounds, clip, &chain, &area);
             if (res != LNV_OK) {

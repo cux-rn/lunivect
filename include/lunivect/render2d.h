@@ -408,8 +408,11 @@ LNV_API void lnv_canvas_push_clip_path(LnvCanvas *canvas, const LnvPathData *pat
  * `filters` run on the finished layer in order (RFC-0029 §3.2). Lengths are scaled by the current
  * transform. The result may extend past `bounds` (blur, shadow); it is clipped by the parent's clip
  * only, and content outside that clip still contributes to it. With filters, empty bounds mean
- * everything that can contribute. Blurring and shadows work on the values the target stores, like
- * blending does. A layer in which nothing was drawn stays empty. Unknown kinds or flags, non-finite
+ * everything that can contribute, unless a blur in the chain repeats the edge (CLAMP, MIRROR, REPEAT):
+ * the edge is then the parent's clip, and nothing outside it contributes. Set `bounds` whenever they are
+ * known: the pooled textures are then no larger than the content and its reach. Edges are those of the
+ * bounds' box in target pixels, also under a rotation. Blurring and shadows work on the values the target
+ * stores, like blending does. A layer in which nothing was drawn stays empty. Unknown kinds or flags, non-finite
  * or negative parameters record LNV_ERR_INVALID_ARGUMENT, more than LNV_CANVAS_MAX_LAYER_FILTERS
  * LNV_ERR_LIMIT_EXCEEDED.
  * @param layer Layer descriptor (borrows for the call; size checked with LNV_DESC_HAS).

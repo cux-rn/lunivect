@@ -1820,7 +1820,9 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
             att.clear[2] = cb * ca;
             att.clear[3] = ca;
         } else if (p->filter != NULL) {
-            att.load = LNV_GPU_LOAD_DONT_CARE;   /* writes its whole region; readers never look outside it */
+            /* The pass writes its whole region. A bilinear read at the region's edge still touches the texel
+             * outside with weight 0, which must be finite: recycled memory seen as floats may hold NaN. */
+            att.load = p->format == LNV_GPU_FORMAT_RGBA16_FLOAT ? LNV_GPU_LOAD_CLEAR : LNV_GPU_LOAD_DONT_CARE;
         } else {
             att.load = LNV_GPU_LOAD_CLEAR;
             att.clear[0] = 0.0f;

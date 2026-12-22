@@ -187,6 +187,7 @@ typedef struct LnvR2dFilterStep_ {
 
 typedef struct LnvR2dFilterChain_ {
     uint32_t count;
+    LnvR2dBox_ clip;           /* the visible area: what a texture too small for everything must hold */
     LnvR2dFilterStep_ steps[LNV_CANVAS_MAX_LAYER_FILTERS];
 } LnvR2dFilterChain_;
 

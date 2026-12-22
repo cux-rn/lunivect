@@ -3,7 +3,8 @@
 //
 // Every pass covers its whole region with one triangle strip and reads one or two pooled textures.
 // Textures are larger than the region they hold, so sampling is limited to that region here and
-// everything outside it reads as transparent (a "decal" border), whatever the texture contains.
+// everything outside it reads as transparent (a "decal" border). The texels there must be finite, since
+// bilinear samples at the edge read them with weight 0: passes into float targets clear them.
 
 cbuffer FilterParams : register(b0)
 {
@@ -74,7 +75,7 @@ float4 ps_filter_sample(FilterVSOut i) : SV_Target0
 }
 
 // One direction of a Gaussian. f_p[0] = (step x, step y, pairs, alpha only), f_p[1].x = centre weight,
-// f_p[2..6] = (offset, weight) of up to 10 bilinear tap pairs, two per row.
+// f_p[2..5] = (offset, weight) of up to 8 bilinear tap pairs, two per row.
 float4 ps_filter_blur(FilterVSOut i) : SV_Target0
 {
     float2 uv = uv0_of(i.px);
