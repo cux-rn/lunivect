@@ -13,6 +13,7 @@
 
 #if LNV_RENDER2D_HAS_FILTERS
 #  include "shaders/generated/render2d_backdrop.h"
+#  include "shaders/generated/render2d_glass.h"
 #  include "shaders/generated/render2d_filter.h"
 #endif
 
@@ -1022,6 +1023,20 @@ LnvResult lnv_r2d_backdrop_shader_(LnvRender2D *r, LnvR2dShaderRec_ **out)
         if (res != LNV_OK) return res;
         rec->uniform_size = (uint32_t)sizeof(LnvR2dBackdropParams_);
         (void)snprintf(rec->debug_name, sizeof(rec->debug_name), "render2d.backdrop");
+    }
+    *out = rec;
+    return LNV_OK;
+}
+
+LnvResult lnv_r2d_glass_shader_(LnvRender2D *r, LnvR2dShaderRec_ **out)
+{
+    LnvR2dShaderRec_ *rec = &r->glass_shader;
+    if (rec->ps.id == 0u) {
+        LnvGpuShaderDesc sd;
+        LnvResult res = r2d_flt_shader(r, lnv_shader_render2d_glass_ps_glass(r->caps.shader_format, &sd), &sd, &rec->ps);
+        if (res != LNV_OK) return res;
+        rec->uniform_size = (uint32_t)sizeof(LnvR2dGlassParams_);
+        (void)snprintf(rec->debug_name, sizeof(rec->debug_name), "render2d.glass");
     }
     *out = rec;
     return LNV_OK;

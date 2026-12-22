@@ -634,6 +634,57 @@ LNV_INLINE LnvCanvasBackdrop lnv_canvas_backdrop_default(void)
 
 Return a backdrop with sharp corners, opacity 1, no filters and an empty rectangle. @stability experimental
 
+#### `LnvGlassShape`
+
+```c
+typedef struct LnvGlassShape {
+    LnvRect rect;                    /* DIP in the current transform */
+    LnvCornerRadii radii;            /* DIP; at least `bevel` of the glass, or the rim gets mitred corners */
+} LnvGlassShape;
+```
+
+One piece of lnv_canvas_draw_glass. Array element, so without a `size`. @stability experimental
+
+```c
+#define LNV_CANVAS_MAX_GLASS_SHAPES 8u
+```
+
+#### `LnvCanvasGlass`
+
+```c
+typedef struct LnvCanvasGlass {
+    uint32_t size;                   /* = sizeof(LnvCanvasGlass) */
+    uint32_t shape_count;            /* 1..LNV_CANVAS_MAX_GLASS_SHAPES */
+    const LnvGlassShape *shapes;     /* one piece of glass together; copied */
+    const LnvFilterOp *filters;      /* applied to the backdrop before it is bent, usually a small blur; copied */
+    uint32_t filter_count;           /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
+    float merge;                     /* DIP: shapes closer than this flow into each other; 0 = they only overlap */
+    float bevel;                     /* DIP: width of the curved rim, at most half of a shape's shorter side */
+    float depth;                     /* DIP: from the rim down to the backdrop; more bends further */
+    float refraction;                /* refractive index, 1..3: 1 = no bending, 1.5 = window glass */
+    float dispersion;                /* 0..1: how much red and blue are bent apart; above 0.25 looks cheap */
+    LnvVec2 light;                   /* towards the light in the current transform, any length; (0, 0) = none */
+    LnvColor8 tint;                  /* laid over the backdrop */
+    LnvColor8 highlight;             /* light along the rim */
+    LnvColor8 shadow;                /* beside the glass, never under it */
+    float shadow_sigma;              /* DIP */
+    LnvVec2 shadow_offset;           /* DIP */
+    float opacity;                   /* 0 = nothing .. 1 */
+} LnvCanvasGlass;
+```
+
+Thick glass that bends what is behind it: liquid glass (RFC-0029 §4.3). @stability experimental
+
+#### `lnv_canvas_glass_default`
+
+```c
+LNV_INLINE LnvCanvasGlass lnv_canvas_glass_default(void)
+;
+```
+
+Return clear glass with a rim of 12 DIP lit from the top left and a soft shadow, without shapes and filters.
+@stability experimental
+
 ```c
 #define LNV_CANVAS_MAX_PATH_POINTS 65536u
 ```
@@ -713,6 +764,26 @@ a few large surfaces, not for every row of a list.
 @param backdrop Descriptor (size checked with LNV_DESC_HAS).
 @return void (errors recorded on canvas; LNV_ERR_UNSUPPORTED if built with LNV_RENDER2D_FILTERS=OFF).
 @ownership Borrows `backdrop` and its filters for the call.
+@thread owner thread
+@stability experimental
+
+#### `lnv_canvas_draw_glass`
+
+```c
+LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, const LnvCanvasGlass *glass);
+```
+
+Draw thick glass over what this canvas shows: the backdrop is filtered, bent inwards along the curved rim,
+tinted and lit (RFC-0029 §4.3). Draw the content of the glass over it afterwards.
+
+What it sees, what clips and opacity do and what it costs are as for lnv_canvas_draw_backdrop. The shapes of
+one call are one piece of glass: they never show each other, and with `merge` they flow together when they
+come close, as drops do. Separate calls see the glass drawn earlier; put glass that belongs together into one.
+Meant for a few floating controls and bars. Where the user asks for less transparency, fill the shapes with an
+opaque colour instead.
+@param glass Descriptor (size checked with LNV_DESC_HAS).
+@return void (errors recorded on canvas; LNV_ERR_UNSUPPORTED if built with LNV_RENDER2D_FILTERS=OFF).
+@ownership Borrows `glass`, its shapes and its filters for the call.
 @thread owner thread
 @stability experimental
 

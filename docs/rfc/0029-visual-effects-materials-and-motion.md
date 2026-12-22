@@ -58,7 +58,7 @@
 
 - **A. 模糊算法（Rev 2 修订）**：半径固定且 `sigma_x == sigma_y` 时用 dual-Kawase（或 σ ≤ 6 px 两遍分离高斯）；**半径处于动画中，或 `sigma_x != sigma_y` 时，改用“降采样到工作 σ ≤ 4–6 px 再做分离高斯”**，避免 dual-Kawase 金字塔级间插值时 HDR 高光跳变。Smol Gaussian（4σ 截断 + B 样条放大）放 1.x。中间纹理用 `RGBA8_UNORM`（阴影/发光掩膜用 `R8_UNORM`）；各后端丢弃附件内容写法：**D3D12 `BEGINNING_ACCESS_TYPE_DISCARD`、D3D11 `ID3D11DeviceContext1::DiscardView`、Vulkan `DONT_CARE`、Metal MSAA 用 `memoryless` + `MultisampleResolve`、GLES3 `glInvalidateFramebuffer`**。
 - **B. 背景滤镜**（**2026-12-22 修订：改为“重放”，不切分通道、不拷贝，也不设每帧数量阈值，见 §4.2；下面是当时的方案，仅供对照**）：延迟切分渲染通道（遇到背景区域才结束当前通道，有 MSAA 先 resolve），只拷贝外接矩形并按滤镜依赖半径外扩防黑边/竖条；**组合滤镜自上而下传递输出范围（coverage），避免小面板对整屏模糊**；同层互不重叠区域分组共享快照；普通毛玻璃（`push_backdrop_*`）重叠时按绘制顺序分开处理（上层可见下层）；**液态玻璃（`draw_glass`）见决策 C（永远不采样别的玻璃）**；遵循 W3C Filter Effects Level 2 **Backdrop Root** 语义；调试构建统计每帧背景拷贝次数，超过每帧 8 个阈值时告警；背后内容与区域未变时复用上一帧缓存。
-- **C. 液态玻璃留 1.0（Rev 2 修订）**：**液态玻璃（`draw_glass`）永远不采样别的玻璃**——背景快照取在玻璃组绘制之前，同容器内多块玻璃靠 SDF smooth-min 融合；短边 `< 110 dp` 的小控件斜面宽度和折射高度按短边比例的平方缩小；提供 **Clear / Tinted** 两种变体（Clear 用于照片/视频上并加底暗化；小控件按背后亮度翻转亮暗外观）；高光随倾斜/触点移动 `<= 6 px`（减少动画时取消移动）；增加 `splay`（边缘高光展开）参数；OQ-2 默认值在 `T6-FX-05` 精确 API 文档 PR 统一参数化后重定（参考：IOR ≈ 1.52，色散默认 ≈ 0.10、超过 0.25 显廉价）。
+- **C. 液态玻璃留 1.0（Rev 2 修订；精确接口与算法以 §4.3 为准，2026-12-22）**：**液态玻璃（`draw_glass`）永远不采样别的玻璃**——背景快照取在玻璃组绘制之前，同容器内多块玻璃靠 SDF smooth-min 融合；短边 `< 110 dp` 的小控件斜面宽度和折射高度按短边比例的平方缩小；提供 **Clear / Tinted** 两种变体（Clear 用于照片/视频上并加底暗化；小控件按背后亮度翻转亮暗外观）；高光随倾斜/触点移动 `<= 6 px`（减少动画时取消移动）；增加 `splay`（边缘高光展开）参数；OQ-2 默认值在 `T6-FX-05` 精确 API 文档 PR 统一参数化后重定（参考：IOR ≈ 1.52，色散默认 ≈ 0.10、超过 0.25 显廉价）。
 - **D. 阴影与发光（Rev 2 补充）**：平滑圆角矩形走 Raph Levien（2020）超椭圆距离场**解析阴影快路径**（无分支、无离屏，补内阴影、扩展与多层）；任意形状用 `R8` 单通道掩膜降采样模糊，按 `(形状哈希, 缩放, σ)` 缓存；内阴影/内发光复用反转掩膜，且**纹理边界外按 `1.0` 填充**，避免假亮边。
 - **E. 颜色矩阵与工作色彩空间（Rev 2 补充）**：采用 W3C `feColorMatrix` 亮度权重（`0.213 / 0.715 / 0.072`）及 CSS 亮度/对比度/饱和度/色相旋转定义；运算前解预乘、运算后重新预乘并截断。**滤镜链工作色彩空间**：默认按 CSS 滤镜函数规定（核对中，默认 sRGB），可选 `linearRGB`（SVG 默认 `color-interpolation-filters: linearRGB`，SVG 导入路径使用后者）；默认滤镜外扩参照 SVG `-10% / 120%`。单图元内联着色器计算，子树级才走离屏图层。
 - **F. 辉光（Bloom）留 1.0（Rev 2 补充）**：默认**选择性辉光**（仅声明发光的节点/图元绘制进半分辨率发光缓冲，避免误伤普通白字），允许强度 `> 1.0`；**缓冲格式优先级：`R11G11B10F`（32 位，优先）→ `RGBA16F` → `RGBA8` + 强度编码**（GLES3 上 `R11G11B10F`/`RGBA16F` 需 `EXT_color_buffer_float`）。算法为 Jimenez SIGGRAPH 2014 多级金字塔。“减少透明效果”不影响辉光，“减少动画”仅影响辉光动画。
@@ -921,41 +921,62 @@ LNV_API void lnv_canvas_draw_backdrop(LnvCanvas *canvas, const LnvCanvasBackdrop
 8. **透明度不超过 1**：浮点画布上 `ADD` 会让 alpha 大于 1，滤镜和玻璃都按 1 处理。
 9. **以后再做**：背后内容不变时复用上一帧的结果；相邻玻璃共享一次重放。先有实测瓶颈再加。
 
-### 4.3 液态玻璃（决策 C）
-
-以下 C 声明是初稿，精确 API 随 `T6-FX-05` 第 2 部分定案。背景的取得方式同 §4.2：重放到玻璃组开始之前为止，因此不会采样别的玻璃。
+### 4.3 液态玻璃：精确 C API（决策 C，`T6-FX-05` 第 2 部分，2026-12-22 审定）
 
 ```c
-typedef struct LnvGlassStyle {
-    uint32_t size;                     /* = sizeof(LnvGlassStyle) */
-    float bevel_width_dp;              /* SDF bevel zone width (default proposed in OQ-2) */
-    float curvature;                   /* bevel profile exponent */
-    float refraction_strength;         /* refraction displacement strength */
-    bool  allow_foldover;              /* mirror-ring compression near edge */
-    float dispersion;                  /* chromatic dispersion; default tiny, off on low-end */
-    float preblur_sigma_px;            /* pre-blur sigma */
-    float specular_intensity;          /* directional highlight strength */
-    float rim_light_intensity;         /* Fresnel/rim light strength */
-    LnvVec2 light_dir;                 /* normalized light direction */
-    LnvColor tint;                     /* linear RGBA float (core/math.h); RGB may exceed 1.0 for HDR */
-    bool  adaptive_tint;               /* adjust tint against backdrop luminance (WCAG 4.5:1) */
-    LnvColor8 fallback_opaque_color;   /* used when reduced_transparency is active */
-    uint32_t quality_flags;            /* AUTO / FORCE_LOW_END */
-} LnvGlassStyle;
+/** One piece of lnv_canvas_draw_glass. Array element, so without a `size`. @stability experimental */
+typedef struct LnvGlassShape {
+    LnvRect rect;                    /* DIP in the current transform */
+    LnvCornerRadii radii;            /* DIP; at least `bevel` of the glass, or the rim gets mitred corners */
+} LnvGlassShape;
 
-LNV_INLINE LnvGlassStyle lnv_glass_style_default(void);
+#define LNV_CANVAS_MAX_GLASS_SHAPES 8u
 
-/** `shape == NULL` means sharp 90-degree corners. `style` is copied on call. */
-LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
-                                   const LnvCornerShape *shape,
-                                   const LnvGlassStyle *style);
+/** Thick glass that bends what is behind it: liquid glass (RFC-0029 §4.3). @stability experimental */
+typedef struct LnvCanvasGlass {
+    uint32_t size;                   /* = sizeof(LnvCanvasGlass) */
+    uint32_t shape_count;            /* 1..LNV_CANVAS_MAX_GLASS_SHAPES */
+    const LnvGlassShape *shapes;     /* one piece of glass together; copied */
+    const LnvFilterOp *filters;      /* applied to the backdrop before it is bent, usually a small blur; copied */
+    uint32_t filter_count;           /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
+    float merge;                     /* DIP: shapes closer than this flow into each other; 0 = they only overlap */
+    float bevel;                     /* DIP: width of the curved rim, at most half of a shape's shorter side */
+    float depth;                     /* DIP: from the rim down to the backdrop; more bends further */
+    float refraction;                /* refractive index, 1..3: 1 = no bending, 1.5 = window glass */
+    float dispersion;                /* 0..1: how much red and blue are bent apart; above 0.25 looks cheap */
+    LnvVec2 light;                   /* towards the light in the current transform, any length; (0, 0) = none */
+    LnvColor8 tint;                  /* laid over the backdrop */
+    LnvColor8 highlight;             /* light along the rim */
+    LnvColor8 shadow;                /* beside the glass, never under it */
+    float shadow_sigma;              /* DIP */
+    LnvVec2 shadow_offset;           /* DIP */
+    float opacity;                   /* 0 = nothing .. 1 */
+} LnvCanvasGlass;
+
+LNV_INLINE LnvCanvasGlass lnv_canvas_glass_default(void);
+LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, const LnvCanvasGlass *glass);
 ```
 
-- **背景放大镜**（取色器、文本选择放大镜）复用液态玻璃的折射采样：局部放大加羽化边缘。
-- 由 `LnvCornerShape` 的解析 SDF 梯度与斜面函数求出法线（零法线贴图开销），对预模糊背景纹理做折射 UV 偏移（可选色散时 R/G/B 三通道微小偏移，低端档位自动退回单次采样）；
-- **自适应着色**：在最小金字塔级采样区域平均亮度，按 WCAG 4.5:1 对比度动态微调着色透明度；若极限情况下（如极高对比度条纹背景）仅靠微调着色仍无法达 4.5:1，则抬升着色不透明度至可调主题令牌安全阈值（默认 `0.78`，不写死）或向不透明回退底色插值，并在文档明示此回退；
-- **减少透明效果**：直接绘制 `fallback_opaque_color` + 静态 1 px 边框，跳过背景拷贝与着色器采样；
-- **使用指引**：推荐仅用于浮动导航层（工具栏、标签栏、弹窗、Toast、侧边栏），禁止嵌套于滚动列表行或深层玻璃栈中。
+默认值：斜面 12 DIP、深度 14 DIP、折射率 1.5、色散 0.1、光从左上方来、白色着色 10%、高光 70%、投影 σ 8 DIP 下移 4 DIP（`OQ-2` 的初值，等负责人看过真实界面后微调）。
+
+1. **背景从哪来**：与 §4.1、§4.2 完全相同（重放、Backdrop Root、替换语义、半透明画布、`LOAD` 目标的限制）。
+2. **不采样别的玻璃**：同一次调用里的形状算一整块玻璃，互相看不见。分开的调用按先后叠加，后面的能看到前面的；应当连成一体的控件放进同一次调用。
+3. **光学模型**：玻璃中间是平的，边缘 `bevel` 宽的一圈沿超椭圆 `h = (1 - u⁴)^¼` 弯下去（`u` 从内侧的 0 到外缘的 1）。视线垂直向下，在曲面上按斯涅尔定律偏折，再走过 `depth + bevel·h` 的距离落到背景上。平的部分没有偏移，也不多采样。
+4. **色散**：红、蓝的偏移量分别乘 `1 ∓ dispersion`，只在边缘多采样两次；设为 0 就没有。
+5. **融合**：对有符号距离做三次平滑最小值，作用距离是 `3·merge`，两个形状的间距正好等于 `merge` 时连上。作用强度再乘 `(1 - n₁·n₂)/2`（两条边的法线夹角）：并排的胶囊，上下边缘朝向相同，不参与融合，所以不会鼓包；相对的两条边完全参与。实测轮廓最多超出外接矩形 `0.1·merge`。三个以上形状同时靠在一起时，结果与数组顺序略有关系。
+6. **光**：沿轮廓一条约 1 DIP 宽的亮线，朝光的一侧最亮，背光侧是 60%，侧面 25%；曲面上再有一层淡的反光。光的方向随当前变换一起转。跟随陀螺仪或触点移动由应用每帧改 `light`；减少动画时保持不动。
+7. **投影**只画在玻璃旁边，不会让玻璃本身变暗。
+8. **圆角半径至少取 `bevel`**：更小时，斜面在角上是斜接的，会看到一条折线。§2 的连续曲率圆角接入后，折射和投影随轮廓一起更新。
+9. `LNV_RENDER2D_FILTERS=OFF` 时记录 `LNV_ERR_UNSUPPORTED`。静态链接时，不调用本函数的程序不会带上它的着色器。
+
+与初稿的差别：去掉 `curvature`（曲面固定）、`allow_foldover`（真实折射自然会在强弯曲处翻转，减小 `depth` 即可避免）、`preblur_sigma_px`（改用通用的 `filters`）、`fallback_opaque_color`（减少透明效果时，应用或主题直接填充不透明颜色，不需要玻璃参数）、`quality_flags`（低端设备把 `dispersion` 设为 0、少用模糊）、决策 C 的 `splay`。
+
+**留到后面**：
+
+- **自适应着色**：在背景的最小一级上取平均亮度，按 WCAG 4.5:1 调整着色；达不到时抬高着色不透明度（默认上限 `0.78`，主题令牌）。
+- **Clear / Tinted 两种预设**、短边 `< 110 dp` 的小控件按比例缩小斜面、浅深色翻转：由主题提供（`T6-FX-10`），底层参数已经够用。
+- **背景放大镜**（取色器、文本选择）：需要中间也放大，与本函数的平顶不同，单独设计。
+- **使用指引**：只用于浮动导航层（工具栏、标签栏、弹窗、Toast、侧边栏），不用于滚动列表的每一行，也不要一层层叠很多块。
 
 ---
 

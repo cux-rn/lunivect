@@ -31,6 +31,7 @@ typedef struct Scene {
     int kind;        /* 0 = one full-screen layer, 1 = 24 cards of 240 x 160, 2 = one panel of 400 x 300,
                       * 3 = a page of 2,000 items under `filter` = 1: a bar at the top, 2: the full screen, 3: 8 panes of
                       * 240 x 160, 0: nothing; 4 = the same with 20,000 items; 5 = as 3, but every item is a batch of its own;
+                      * with liquid glass instead 4: a floating bar and a button, 5: the 8 panes, 6: the 8 panes as one;
                       * 9 = one full-screen layer that holds no more than a line of small bars, 10 = one that holds a
                       * translucent card */
     int filter;      /* 0 = none, 1 = blur, 2 = drop shadow, 3 = inner shadow, 4 = colour matrix, 5 = shadow with spread,
@@ -54,6 +55,7 @@ static const Scene g_scenes[] = {
     {"full_inline_16", 0, 11, 16.0f, 0}, {"sparse_plain", 9, 0, 0.0f, 34},    {"sparse_outline_2", 9, 8, 2.0f, 34},
     {"sparse_outline_16", 9, 8, 16.0f, 34}, {"sparse_outline_64", 9, 8, 64.0f, 34},
     {"pale_plain", 10, 0, 0.0f, 38},     {"pale_inline_2", 10, 11, 2.0f, 38}, {"pale_inline_16", 10, 11, 16.0f, 38},
+    {"page_glass_bar", 3, 4, 3.0f, 22},  {"page_glass_8", 3, 5, 3.0f, 22},    {"page_glass_1x8", 3, 6, 3.0f, 22},
 };
 #define SCENE_COUNT ((uint32_t)(sizeof(g_scenes) / sizeof(g_scenes[0])))
 
@@ -132,6 +134,28 @@ static void draw_layer(LnvCanvas *c, const Scene *s, LnvRect r)
     lnv_canvas_pop(c);
 }
 
+static void draw_glass(LnvCanvas *c, const Scene *s, LnvRect *rects)
+{
+    LnvFilterOp op = lnv_filter_blur(s->sigma);
+    LnvGlassShape shapes[8];
+    LnvCanvasGlass g = lnv_canvas_glass_default();
+    uint32_t i, count = s->filter == 4 ? 2u : 8u;
+    rects[8] = lnv_rect(560.0f, 980.0f, 700.0f, 72.0f);
+    rects[9] = lnv_rect(1270.0f, 980.0f, 72.0f, 72.0f);
+    for (i = 0u; i < count; ++i) {
+        shapes[i].rect = rects[s->filter == 4 ? 8u + i : i];
+        shapes[i].radii = lnv_corner_radii(36.0f);
+    }
+    g.filters = &op;
+    g.filter_count = 1u;
+    g.merge = s->filter == 4 ? 16.0f : 0.0f;
+    g.shape_count = s->filter == 5 ? 1u : count;
+    for (i = 0u; i < (s->filter == 5 ? count : 1u); ++i) {
+        g.shapes = &shapes[i];
+        lnv_canvas_draw_glass(c, &g);
+    }
+}
+
 /* Lines of small shapes over the whole canvas, like text in a list, then frosted glass over a part of it. */
 static void draw_page(LnvCanvas *c, const Scene *s)
 {
@@ -140,6 +164,7 @@ static void draw_page(LnvCanvas *c, const Scene *s)
     LnvPaint a = lnv_paint_solid(lnv_color8(40u, 90u, 200u, 255u)), b = lnv_paint_solid(lnv_color8(220u, 120u, 40u, 255u));
     LnvFilterOp ops[2];
     LnvCanvasBackdrop g = lnv_canvas_backdrop_default();
+    LnvRect panes[10];
     for (i = 0; i < cols * rows; ++i) {
         if (s->kind == 5 && (i & 1) != 0) {   /* a path between two rectangles: none of them can be drawn together */
             static const LnvPathVerb verbs[4] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
@@ -160,6 +185,11 @@ static void draw_page(LnvCanvas *c, const Scene *s)
         lnv_canvas_fill_rounded_rect(c, lnv_rect((float)(i % cols) * w, (float)(i / cols) * h, w * 0.8f, h * 0.6f), lnv_corner_radii(2.0f),
                                      i % 7 == 0 ? &b : &a);
     }
+    for (i = 0; i < 8; ++i) panes[i] = lnv_rect(100.0f + 440.0f * (float)(i % 4), 200.0f + 400.0f * (float)(i / 4), 240.0f, 160.0f);
+    if (s->filter >= 4) {
+        draw_glass(c, s, panes);
+        return;
+    }
     ops[0] = lnv_filter_blur(s->sigma);
     ops[1] = lnv_filter_saturate(1.6f);
     g.filters = ops;
@@ -169,7 +199,7 @@ static void draw_page(LnvCanvas *c, const Scene *s)
     if (s->filter == 3) g.radii = lnv_corner_radii(12.0f);
     if (s->filter != 0) n = s->filter == 3 ? 8 : 1;
     for (i = 0; i < n; ++i) {
-        if (s->filter == 3) g.rect = lnv_rect(100.0f + 440.0f * (float)(i % 4), 200.0f + 400.0f * (float)(i / 4), 240.0f, 160.0f);
+        if (s->filter == 3) g.rect = panes[i];
         lnv_canvas_draw_backdrop(c, &g);
     }
 }
