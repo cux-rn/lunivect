@@ -78,7 +78,7 @@ typedef uint32_t LnvEventType;
 #define LNV_EVENT_FILE_DIALOG 0x602u         /* LnvFileDialogEventData */
 #define LNV_EVENT_TRAY_ACTIVATED 0x603u      /* LnvTrayEventData (RFC-0026 §5) */
 #define LNV_EVENT_APP_MENU_ACTIVATED 0x604u  /* LnvAppMenuEventData; window_id is always 0 (RFC-0026 §7) */
-/* 0x605u reserved for LNV_EVENT_MEDIA_CONTROL (RFC-0031) */
+#define LNV_EVENT_MEDIA_CONTROL 0x605u       /* LnvMediaControlEventData; window_id is always 0 (RFC-0031 §2.1) */
 #define LNV_EVENT_OPEN_FILES 0x606u          /* LnvOpenFilesEventData; window_id is always 0 (RFC-0032 §2.1) */
 #define LNV_EVENT_GPU_DEVICE_LOST 0x700u     /* posted by App (RFC-0001) */
 #define LNV_EVENT_GPU_DEVICE_RESTORED 0x701u
@@ -374,6 +374,80 @@ typedef struct LnvAppMenuEventData {
     bool checked;                 /* CHECKBOX state after toggle */
 } LnvAppMenuEventData;
 
+typedef struct LnvMediaControls LnvMediaControls;
+
+/** System media playback state (RFC-0031 §2.1). @stability experimental */
+typedef uint32_t LnvMediaPlaybackState;
+#define LNV_MEDIA_PLAYBACK_STOPPED 0u
+#define LNV_MEDIA_PLAYBACK_PAUSED  1u
+#define LNV_MEDIA_PLAYBACK_PLAYING 2u
+
+/** System media repeat mode (RFC-0031 §2.1). @stability experimental */
+typedef uint32_t LnvMediaRepeatMode;
+#define LNV_MEDIA_REPEAT_OFF   0u
+#define LNV_MEDIA_REPEAT_TRACK 1u
+#define LNV_MEDIA_REPEAT_ALL   2u
+
+/** System media control command kind (RFC-0031 §2.1). @stability experimental */
+typedef uint32_t LnvMediaControlCmd;
+#define LNV_MEDIA_CMD_PLAY        1u
+#define LNV_MEDIA_CMD_PAUSE       2u
+#define LNV_MEDIA_CMD_TOGGLE      3u
+#define LNV_MEDIA_CMD_STOP        4u
+#define LNV_MEDIA_CMD_NEXT        5u
+#define LNV_MEDIA_CMD_PREVIOUS    6u
+#define LNV_MEDIA_CMD_SEEK_TO     7u  /* position_ns is absolute target */
+#define LNV_MEDIA_CMD_SEEK_REL    8u  /* delta_ns is signed offset */
+#define LNV_MEDIA_CMD_SET_RATE    9u  /* playback_rate > 0 */
+#define LNV_MEDIA_CMD_SET_SHUFFLE 10u /* shuffle boolean */
+#define LNV_MEDIA_CMD_SET_REPEAT  11u /* repeat mode (OFF / TRACK / ALL) */
+
+/** Reason for an inbound system media control command (RFC-0031 §2.1). @stability experimental */
+typedef uint32_t LnvMediaControlReason;
+#define LNV_MEDIA_REASON_USER         0u /* media key, headset button, OS overlay */
+#define LNV_MEDIA_REASON_INTERRUPTION 1u /* incoming call, Android audio focus loss */
+#define LNV_MEDIA_REASON_OUTPUT_LOST  2u /* ACTION_AUDIO_BECOMING_NOISY, iOS route change */
+
+/**
+ * Inbound system media control command payload (LNV_EVENT_MEDIA_CONTROL, RFC-0031 §2.1).
+ * Fields are packed to 56 bytes (align 8) so sizeof(LnvEvent) remains 72 bytes.
+ * @stability experimental
+ */
+typedef struct LnvMediaControlEventData {
+    uint32_t size;                /* = sizeof(LnvMediaControlEventData) */
+    LnvMediaControlCmd cmd;
+    LnvMediaControls *controls;   /* handle that emitted this event (never dereference if destroyed) */
+    LnvMediaControlReason reason;
+    bool can_resume;              /* valid when reason == INTERRUPTION */
+    bool shuffle;                 /* for SET_SHUFFLE */
+    uint8_t _pad[2];
+    LnvMediaRepeatMode repeat;    /* for SET_REPEAT */
+    uint32_t _pad2;
+    int64_t position_ns;          /* for SEEK_TO */
+    int64_t delta_ns;             /* for SEEK_REL */
+    double  playback_rate;        /* for SET_RATE */
+} LnvMediaControlEventData;
+
+/** Return default-initialized LnvMediaControlEventData. @stability experimental */
+LNV_INLINE LnvMediaControlEventData lnv_media_control_event_data_default(void)
+{
+    LnvMediaControlEventData e;
+    e.size = (uint32_t)sizeof(e);
+    e.cmd = 0u;
+    e.controls = NULL;
+    e.reason = LNV_MEDIA_REASON_USER;
+    e.can_resume = false;
+    e.shuffle = false;
+    e._pad[0] = 0u;
+    e._pad[1] = 0u;
+    e.repeat = LNV_MEDIA_REPEAT_OFF;
+    e._pad2 = 0u;
+    e.position_ns = 0;
+    e.delta_ns = 0;
+    e.playback_rate = 0.0;
+    return e;
+}
+
 /**
  * Incoming open-files / URI event (LNV_EVENT_OPEN_FILES, RFC-0032 §2.1).
  * Strings are deep-copied into LnvEvent producer storage and stay valid until the next
@@ -415,6 +489,7 @@ typedef struct LnvEvent {
         LnvBackEventData back;
         LnvTrayEventData tray;
         LnvAppMenuEventData app_menu;         /* @stability experimental */
+        LnvMediaControlEventData media_control; /* @stability experimental (RFC-0031 §2.1) */
         LnvOpenFilesEventData open_files;     /* @stability experimental (RFC-0032 §2.1) */
         LnvUserEventData user;
     } u;
