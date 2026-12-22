@@ -155,3 +155,399 @@ c' = (c * a + 127) / 255, exactly.
 @thread any-thread
 @ownership Mutates caller-owned `pixels` in place.
 @return None.
+
+## `lunivect/image_provider.h`
+
+Lunivect Image - asynchronous image provider (T5-OPUS-I, RFC-0034).
+SPDX-License-Identifier: MIT
+
+Fetches encoded image bytes via app-registered URL schemes on worker jobs (Core LnvJobExecutor,
+lazily creating a private LnvJobPool only when the executor is inline), decodes and resizes to
+bucketed target pixels with premultiplied sRGB filtering, deduplicates in-flight keys, caches
+decoded pixels in a byte-budgeted pinned LRU, caches repeatable failures (bounded to 1024),
+and notifies idle UIs outside provider locks.
+
+No network client or default filesystem access is built in; register `lnv_image_fetch_file`
+explicitly if you want `file://` loading from a sandboxed `LnvFileSystem`.
+@stability experimental
+
+#### `LnvImageProvider`
+
+```c
+typedef struct LnvImageProvider LnvImageProvider;
+```
+
+#### `LnvImageReqId`
+
+```c
+typedef uint32_t LnvImageReqId;           /* 0 = invalid */
+```
+
+#### `LnvImagePriority`
+
+```c
+typedef uint32_t LnvImagePriority;
+```
+
+```c
+#define LNV_IMAGE_PRIORITY_LOW    0u      /* prefetch / near-viewport items */
+#define LNV_IMAGE_PRIORITY_NORMAL 1u      /* default */
+#define LNV_IMAGE_PRIORITY_HIGH   2u      /* visible viewport items */
+```
+
+#### `LnvImageStatus`
+
+```c
+typedef uint32_t LnvImageStatus;
+```
+
+```c
+#define LNV_IMAGE_STATUS_PENDING   0u     /* queued or fetching/decoding */
+#define LNV_IMAGE_STATUS_READY     1u     /* decoded pixels valid on owner thread until release/destroy */
+#define LNV_IMAGE_STATUS_FAILED    2u     /* fetch, decode, or limit error */
+#define LNV_IMAGE_STATUS_CANCELLED 3u     /* cancelled or evicted while queued */
+```
+
+#### `LnvImageRequestFlags`
+
+```c
+typedef uint32_t LnvImageRequestFlags;
+```
+
+```c
+#define LNV_IMAGE_REQUEST_EXACT_SIZE (1u << 0) /* skip size bucketing; still preserves aspect & max_target_dim */
+```
+
+```c
+#define LNV_IMAGE_PROVIDER_MAX_SCHEMES        32u
+#define LNV_IMAGE_PROVIDER_MAX_FAILED_ENTRIES 1024u
+```
+
+#### `LnvImageSchemeFetchFn`
+
+```c
+typedef LnvResult (*LnvImageSchemeFetchFn)(void *user,
+                                           const char *uri,
+                                           const LnvAtomicU32 *cancel_flag,
+                                           size_t max_source_bytes,
+                                           const LnvAllocator *allocator,
+                                           uint8_t **out_bytes,
+                                           size_t *out_size);
+```
+
+Worker-thread callback that loads encoded image bytes for a custom URL scheme.
+Returned `*out_bytes` must be allocated with `allocator` (freed via `lnv_free(allocator, *out_bytes, *out_size, 1)`)
+and must not exceed `max_source_bytes`. Implementations must poll `cancel_flag` via
+`lnv_atomic_load_u32(cancel_flag, LNV_ORDER_ACQUIRE)` and return `LNV_ERR_CANCELLED` promptly
+when non-zero, otherwise `lnv_image_provider_destroy` will block in `lnv_job_group_wait`.
+Long-blocking sources (such as network I/O) should pass a dedicated `LnvJobExecutor`.
+Never touch UI/GPU/owner-thread objects or call back into `provider`.
+@thread worker thread
+@stability experimental
+
+#### `LnvImageReadyNotifyFn`
+
+```c
+typedef void (*LnvImageReadyNotifyFn)(void *user);
+```
+
+Optional wake callback invoked once when the ready queue transitions from empty to non-empty.
+Called on a worker thread with NO provider mutex held; never called after destroy returns.
+@thread worker thread
+@stability experimental
+
+#### `LnvImageSchemeDesc`
+
+```c
+typedef struct LnvImageSchemeDesc {
+    uint32_t size;                        /* = sizeof(LnvImageSchemeDesc) */
+    const char *scheme;                   /* lowercase ASCII [a-z][a-z0-9+.-]{0,31}, without "://" */
+    LnvImageSchemeFetchFn fetch;          /* required */
+    void *user;                           /* optional; must outlive destroy */
+} LnvImageSchemeDesc;
+```
+
+#### `lnv_image_scheme_desc_default`
+
+```c
+LNV_INLINE LnvImageSchemeDesc lnv_image_scheme_desc_default(void)
+;
+```
+
+#### `LnvImageProviderDesc`
+
+```c
+typedef struct LnvImageProviderDesc {
+    uint32_t size;                        /* = sizeof(LnvImageProviderDesc) */
+    const LnvJobExecutor *jobs;           /* NULL = lnv_context_jobs(ctx); inline lazily creates a pool */
+    uint32_t worker_count;                /* lazy pool threads only; 0 = min(4, max(1, cpu/2)), cap 8 */
+    uint32_t concurrency;                 /* max concurrent pull jobs; 0 = auto from pool/executor */
+    LnvImageReadyNotifyFn on_ready;       /* optional lock-free wake callback */
+    void *on_ready_user;                  /* borrowed; must outlive destroy */
+    size_t cache_budget_bytes;            /* 0 = 64 MiB decoded RGBA8 LRU budget */
+    size_t max_decode_bytes;              /* 0 = 128 MiB concurrent header-estimated decode peak */
+    size_t max_source_bytes;              /* 0 = 16 MiB encoded source byte cap */
+    uint32_t max_queued_requests;         /* 0 = 512, cap 4096 */
+    uint32_t max_target_dim;              /* 0 = 2048 */
+    LnvImageAlpha output_alpha;           /* default LNV_IMAGE_ALPHA_PREMULTIPLIED */
+    LnvImageLimits decode_limits;         /* forwarded to lnv_image_decode */
+} LnvImageProviderDesc;
+```
+
+#### `lnv_image_provider_desc_default`
+
+```c
+LNV_INLINE LnvImageProviderDesc lnv_image_provider_desc_default(void)
+;
+```
+
+#### `LnvImageRequestDesc`
+
+```c
+typedef struct LnvImageRequestDesc {
+    uint32_t size;                        /* = sizeof(LnvImageRequestDesc) */
+    const char *uri;                      /* required UTF-8, <= 1024 B, must start with "scheme:" */
+    uint32_t target_width;                /* 0 = aspect-derived; both 0 = source size within decode_limits */
+    uint32_t target_height;               /* 0 = aspect-derived */
+    uint32_t fit_mode;                    /* 0 = contain, 1 = cover (center crop) */
+    LnvImagePriority priority;            /* LOW / NORMAL / HIGH */
+    LnvImageRequestFlags flags;           /* 0 or LNV_IMAGE_REQUEST_EXACT_SIZE */
+} LnvImageRequestDesc;
+```
+
+#### `lnv_image_request_desc_default`
+
+```c
+LNV_INLINE LnvImageRequestDesc lnv_image_request_desc_default(void)
+;
+```
+
+#### `LnvImageReadyView`
+
+```c
+typedef struct LnvImageReadyView {
+    uint32_t size;                        /* = sizeof(LnvImageReadyView) */
+    LnvImageReqId req_id;
+    LnvImageStatus status;
+    LnvResult error;                      /* set when status == LNV_IMAGE_STATUS_FAILED */
+    uint32_t width;                       /* actual output width (may differ due to bucketing/aspect) */
+    uint32_t height;                      /* actual output height */
+    LnvImageAlpha alpha;
+    bool from_cache;                      /* true on immediate LRU hit */
+    uint8_t reserved[3];                  /* must be 0; eliminates internal and tail padding */
+    const uint8_t *rgba_pixels;           /* valid until release(req_id) or destroy */
+    size_t byte_size;
+} LnvImageReadyView;
+```
+
+#### `lnv_image_ready_view_init`
+
+```c
+LNV_INLINE LnvImageReadyView lnv_image_ready_view_init(void)
+;
+```
+
+#### `LnvImageProviderStats`
+
+```c
+typedef struct LnvImageProviderStats {
+    uint32_t size;                        /* = sizeof(LnvImageProviderStats) */
+    uint64_t cache_hits;
+    uint64_t cache_misses;
+    uint64_t failed_cache_hits;
+    uint64_t inflight_dedups;
+    uint64_t completed_count;
+    uint64_t failed_count;
+    uint64_t cancelled_count;
+    uint64_t evicted_count;
+    uint64_t total_decode_ns;
+    size_t lru_bytes;
+    size_t pinned_bytes;
+    size_t active_decode_bytes;
+    uint32_t active_workers;
+    uint32_t queued_requests;
+    uint32_t inflight_requests;
+    uint32_t failed_cache_entries;
+} LnvImageProviderStats;
+```
+
+#### `lnv_image_provider_stats_init`
+
+```c
+LNV_INLINE LnvImageProviderStats lnv_image_provider_stats_init(void)
+;
+```
+
+#### `lnv_image_provider_create`
+
+```c
+LNV_API LnvResult lnv_image_provider_create(LnvContext *ctx,
+                                            const LnvImageProviderDesc *desc,
+                                            LnvImageProvider **out);
+```
+
+Create an asynchronous image provider bound to `ctx`. Does not spawn threads on create.
+@ownership Borrows `ctx`, `desc`, and `desc->jobs`; caller owns `*out` (destroy with `lnv_image_provider_destroy`).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+@thread owner thread
+@stability experimental
+
+#### `lnv_image_provider_destroy`
+
+```c
+LNV_API void lnv_image_provider_destroy(LnvImageProvider *provider);
+```
+
+Cancel all queued/in-flight requests, wait via `lnv_job_group_wait`, destroy any lazy pool,
+and release all cached pixels. `on_ready` is never called after return. Accepts NULL.
+@ownership Consumes `provider`; callers must not retain `LnvImageReadyView::rgba_pixels` past return.
+@return None.
+@thread owner thread
+@stability experimental
+
+#### `lnv_image_provider_register_scheme`
+
+```c
+LNV_API LnvResult lnv_image_provider_register_scheme(LnvImageProvider *provider,
+                                                     const LnvImageSchemeDesc *scheme);
+```
+
+Register a custom URL scheme (append-only; overwriting is rejected).
+@ownership Borrows `provider` and `scheme`; `scheme->user` must remain valid until destroy returns.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_WRONG_THREAD.
+@thread owner thread
+@stability experimental
+
+#### `lnv_image_provider_request`
+
+```c
+LNV_API LnvResult lnv_image_provider_request(LnvImageProvider *provider,
+                                             const LnvImageRequestDesc *req,
+                                             LnvImageReqId *out_id,
+                                             LnvImageReadyView *out_immediate);
+```
+
+Request an image at target pixel dimensions. Always assigns a distinct `*out_id` (even when deduplicated).
+On LRU hit or repeatable-failure-cache hit, populates `*out_immediate` (caller passes initialized `size`)
+and returns LNV_OK immediately. Only repeatable errors (`NOT_FOUND`, `ACCESS_DENIED`, `INVALID_DATA`,
+`UNSUPPORTED`, `LIMIT_EXCEEDED`) are cached; `CANCELLED`, `OUT_OF_MEMORY`, `IO`, and pool-creation
+failures are never cached.
+Every non-immediate request yields exactly one terminal result via `lnv_image_provider_poll_ready`.
+@ownership Borrows `provider` and `req`; writes `*out_id` and optionally `*out_immediate`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_BUSY, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+@thread owner thread
+@stability experimental
+
+#### `lnv_image_provider_set_priority`
+
+```c
+LNV_API void lnv_image_provider_set_priority(LnvImageProvider *provider,
+                                             LnvImageReqId id,
+                                             LnvImagePriority priority);
+```
+
+Adjust priority of a queued request (effective until a worker pops it). No-op if unknown/started.
+@ownership Borrows `provider`.
+@return None.
+@thread owner thread
+@stability experimental
+
+#### `lnv_image_provider_cancel`
+
+```c
+LNV_API void lnv_image_provider_cancel(LnvImageProvider *provider, LnvImageReqId id);
+```
+
+Cancel a request on the owner thread. Queued requests emit CANCELLED immediately; in-flight jobs
+set their atomic `cancel_flag` once no active caller remains. No-op for NULL or unknown/finished `id`.
+@ownership Borrows `provider`.
+@return None.
+@thread owner thread
+@stability experimental
+
+#### `lnv_image_provider_poll_ready`
+
+```c
+LNV_API bool lnv_image_provider_poll_ready(LnvImageProvider *provider,
+                                           LnvImageReadyView *out_view);
+```
+
+Pop one completed result without blocking or running IO/decode.
+Only `LNV_IMAGE_STATUS_READY` holds a pin that requires `lnv_image_provider_release`.
+@ownership Borrows `provider`; writes caller-owned `out_view` (caller initializes `out_view->size`).
+@return true if a view was written, false if the ready queue is empty or args are invalid.
+@thread owner thread
+@stability experimental
+
+#### `lnv_image_provider_release`
+
+```c
+LNV_API void lnv_image_provider_release(LnvImageProvider *provider, LnvImageReqId id);
+```
+
+Release the pin associated with `id`. Harmless no-op for NULL, unknown, FAILED, or CANCELLED ids.
+@ownership Releases pin held for `id`.
+@return None.
+@thread owner thread
+@stability experimental
+
+#### `lnv_image_provider_invalidate`
+
+```c
+LNV_API void lnv_image_provider_invalidate(LnvImageProvider *provider, const char *uri);
+```
+
+Drop all cached sizes and failure-cache entries for `uri`. Already-pinned views remain valid
+until released; in-flight results for `uri` still deliver once to waiters but do not enter cache.
+@ownership Borrows `provider` and `uri`.
+@return None.
+@thread owner thread
+@stability experimental
+
+#### `lnv_image_provider_clear_cache`
+
+```c
+LNV_API void lnv_image_provider_clear_cache(LnvImageProvider *provider);
+```
+
+Immediately free all unpinned LRU entries and clear the failure cache (e.g. on LNV_EVENT_LOW_MEMORY).
+@ownership Borrows `provider`.
+@return None.
+@thread owner thread
+@stability experimental
+
+#### `lnv_image_provider_get_stats`
+
+```c
+LNV_API LnvResult lnv_image_provider_get_stats(const LnvImageProvider *provider,
+                                               LnvImageProviderStats *out);
+```
+
+Snapshot cache, queue, decode, and memory statistics.
+@ownership Borrows `provider`; writes caller-owned `out` (caller initializes `out->size`).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@thread owner thread
+@stability experimental
+
+#### `lnv_image_fetch_file`
+
+```c
+LNV_API LnvResult lnv_image_fetch_file(void *user,
+                                       const char *uri,
+                                       const LnvAtomicU32 *cancel_flag,
+                                       size_t max_source_bytes,
+                                       const LnvAllocator *allocator,
+                                       uint8_t **out_bytes,
+                                       size_t *out_size);
+```
+
+Optional built-in `LnvImageSchemeFetchFn` backed by `lnv_fs_read_all`.
+`user` must be a non-NULL borrowed `const LnvFileSystem *` (e.g. from `lnv_dir_file_system_create`).
+Strips the `"file://"` prefix, checks `cancel_flag`, and enforces `max_source_bytes` before reading.
+Only linked into static binaries when explicitly referenced.
+@ownership Borrows `user`, `uri`, `cancel_flag`, and `allocator`; caller frees `*out_bytes` via `lnv_free`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_CANCELLED, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_NOT_FOUND,
+        LNV_ERR_ACCESS_DENIED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO.
+@thread worker thread
+@stability experimental

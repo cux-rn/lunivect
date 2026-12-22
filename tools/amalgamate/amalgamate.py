@@ -47,7 +47,7 @@ PROFILES = {
 # Public headers of each module, included by lunivect.h in module order.
 PUBLIC = {
     "core": ["include/lunivect/core.h"],
-    "image": ["include/lunivect/image.h"],
+    "image": ["include/lunivect/image.h", "include/lunivect/image_provider.h"],
     "platform": ["include/lunivect/platform.h", "include/lunivect/platform_android.h"],
     "gpu": ["include/lunivect/gpu.h", "include/lunivect/backend/gpu.h"],
     "render2d": ["include/lunivect/render2d.h"],
