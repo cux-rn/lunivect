@@ -29,7 +29,7 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 | `LNV_SANITIZE` | 空 | `address;undefined` / `thread` |
 | `LNV_FUZZ` | OFF | 构建 libFuzzer 目标（clang） |
 | `LNV_LTO` | Release ON | IPO/LTO |
-| `LNV_DEAD_STRIP` | ON | 非 Debug 构建启用按节裁剪（`T5-PERF-06`）：Linux（GNU ld/lld）对 `src/**` 与全部 `third_party/**` 加 `-ffunction-sections -fdata-sections` 并链接 `-Wl,--gc-sections`；macOS/iOS 链接 `-Wl,-dead_strip`；Android NDK r30 在非 Debug 构建默认已开启（`flags.cmake:29-30,88-89`、`android-legacy.toolchain.cmake:463-464,518-520`）；MSVC Release 默认 `/Gy` + `/OPT:REF,ICF`。核对结论：`src/**` 无构造函数/析构函数或自定义段，`third_party/**` 仅 SDL3 含标记 `used` 的 `.note.dlopen`（且当前 `SDL_DLOPEN_NOTES=OFF`） |
+| `LNV_DEAD_STRIP` | ON | 非 Debug 构建启用按节裁剪（`T5-PERF-06`）：Linux（GNU ld/lld）对 `src/**` 与全部 `third_party/**` 加 `-ffunction-sections -fdata-sections` 并链接 `-Wl,--gc-sections`；macOS/iOS 链接 `-Wl,-dead_strip`；Android NDK r30 在非 Debug 构建默认已开启（`flags.cmake:29-30,88-89`、`android-legacy.toolchain.cmake:463-464,518-520`）；MSVC 与 clang-cl 的 Release 默认 `/Gy` + `/OPT:REF,ICF`，只作用于函数，因此对 `src/**` 再加 `/Gw`，没用到的常量数据（主要是着色器）也能去掉。`/Gw` 会让内容相同的只读常量合并成同一个地址，所以 `src/**` 不得靠比较两个常量对象的地址来区分它们；第三方代码不加（实测只再省约 30 KB，却要逐个核对这一点）。核对结论：`src/**` 无构造函数/析构函数或自定义段，`third_party/**` 仅 SDL3 含标记 `used` 的 `.note.dlopen`（且当前 `SDL_DLOPEN_NOTES=OFF`） |
 | `LNV_DEPS_PROVIDER` | `vendored` | `vendored`（third_party 源码）/ `system` / `vcpkg` |
 
 #### 静态库消费者如何获得裁剪收益（`T5-PERF-06`）
@@ -39,7 +39,7 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 - **Linux（GNU ld / lld）**：`target_link_options(MyApp PRIVATE -Wl,--gc-sections)`（同时建议给应用自身源文件加 `-ffunction-sections -fdata-sections`）；
 - **macOS / iOS（ld64 / ld-prime）**：`target_link_options(MyApp PRIVATE -Wl,-dead_strip)`（Mach-O 原生支持 subsections-via-symbols）；
 - **Android（NDK r30）**：Release / RelWithDebInfo / MinSizeRel 默认已启用；
-- **Windows（MSVC）**：Release 默认启用 `/OPT:REF,ICF`。
+- **Windows（MSVC、clang-cl）**：Release 默认启用 `/OPT:REF,ICF`；自己编译 Lunivect 源码（例如单文件合并版）时给它加 `/Gy /Gw`，否则没用到的着色器数据会留在程序里。
 
 ### 1.2 第三方依赖管理
 

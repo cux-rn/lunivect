@@ -14,6 +14,16 @@
 
 #if defined(LNV_HAS_AUDIO)
 
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#  ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#    define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002u
+#  endif
+#endif
+
 #define LNV_FEEDER_MAX_FINISHED 16u
 
 typedef struct FinishedEntry_ {
@@ -37,6 +47,12 @@ struct LnvMediaAudioFeeder {
     LnvMutex              mutex;
     LnvCondVar            cond;
     LnvThread            *thread;
+#if defined(_WIN32)
+    /* High-res timer avoids SleepConditionVariableSRW ~15.6 ms oversleep without timeBeginPeriod(1) (KI-1112). */
+    HANDLE                wait_timer;
+    HANDLE                wake_event;
+#endif
+    uint32_t              ring_cap_seen;
 
     /* Lock-free fast-path atomics for async seek & pause handshake. */
     LnvAtomicU32          stop_flag;
@@ -301,6 +317,10 @@ static LnvResult feeder_step_once_(LnvMediaAudioFeeder *f, uint32_t limit_frames
                 *out_ring_full = true;
                 break;
             }
+            {
+                uint32_t rem_w = lnv_audio_stream_writable_frames(f->output, f->stream);
+                if (rem_w > f->ring_cap_seen) f->ring_cap_seen = rem_w;
+            }
             f->pcm_head_frames += written;
             f->pcm_avail_frames -= written;
             pushed_total += written;
@@ -314,9 +334,23 @@ static LnvResult feeder_step_once_(LnvMediaAudioFeeder *f, uint32_t limit_frames
     return LNV_OK;
 }
 
+static void feeder_wake_locked_(LnvMediaAudioFeeder *f)
+{
+    lnv_cond_broadcast(&f->cond);
+#if defined(_WIN32)
+    if (f->wake_event != NULL) (void)SetEvent(f->wake_event);
+#endif
+}
+
 static void feeder_thread_main_(void *arg)
 {
     LnvMediaAudioFeeder *f = (LnvMediaAudioFeeder *)arg;
+    /* Best-effort priority boost so oversubscribed CPU load does not starve the feeder thread (TD-030). */
+    (void)lnv_thread_set_current_priority(LNV_THREAD_PRIORITY_HIGH);
+    {
+        uint32_t initial_w = lnv_audio_stream_writable_frames(f->output, f->stream);
+        if (initial_w > f->ring_cap_seen) f->ring_cap_seen = initial_w;
+    }
 
     while (lnv_atomic_load_u32(&f->stop_flag, LNV_ORDER_ACQUIRE) == 0u) {
         uint32_t pushed = 0u;
@@ -327,23 +361,59 @@ static void feeder_thread_main_(void *arg)
             break;
         }
 
-        /* If paused, ring full, or idle at EOF, perform timed wait on private condvar
-         * (RFC-0013 §3.6: clamp(buffered_ms / 2, 2 ms, 20 ms); audio thread NEVER signals!). */
+        /* If paused, ring full, or idle at EOF, perform timed wait
+         * (RFC-0013 §3.6: bounded by min(ring_ms / 4, chunk_ms / 2), clamped [2 ms, 20 ms];
+         * audio thread NEVER signals!). */
         if (ring_full || pushed == 0u || lnv_atomic_load_u32(&f->pause_push, LNV_ORDER_ACQUIRE) != 0u) {
             uint64_t wait_ns = 10000000ULL; /* default 10 ms */
             if (ring_full) {
-                /* Estimate sleep from chunk duration (or buffered frames), clamped to [2 ms, 20 ms]. */
                 uint64_t chunk_ms = (f->spec.sample_rate > 0u)
                     ? ((uint64_t)f->chunk_frames * 1000ULL) / (uint64_t)f->spec.sample_rate : 10ULL;
-                uint64_t half_ms = chunk_ms / 2ULL;
-                if (half_ms < 2ULL) half_ms = 2ULL;
-                if (half_ms > 20ULL) half_ms = 20ULL;
-                wait_ns = half_ms * 1000000ULL;
+                uint64_t target_ms = chunk_ms / 2ULL;
+                if (f->spec.sample_rate > 0u && f->ring_cap_seen > 0u) {
+                    uint64_t ring_ms = ((uint64_t)f->ring_cap_seen * 1000ULL) / (uint64_t)f->spec.sample_rate;
+                    uint64_t quarter_ms = ring_ms / 4ULL;
+                    if (quarter_ms < target_ms) target_ms = quarter_ms;
+                }
+                if (target_ms < 2ULL) target_ms = 2ULL;
+                if (target_ms > 20ULL) target_ms = 20ULL;
+                wait_ns = target_ms * 1000000ULL;
             } else if (lnv_atomic_load_u32(&f->pause_push, LNV_ORDER_ACQUIRE) != 0u) {
                 wait_ns = 2000000ULL; /* 2 ms */
             } else {
                 wait_ns = 20000000ULL; /* 20 ms at EOF / idle */
             }
+#if defined(_WIN32)
+            if (f->wait_timer != NULL && f->wake_event != NULL) {
+                bool should_wait = false;
+                lnv_mutex_lock(&f->mutex);
+                if (lnv_atomic_load_u32(&f->stop_flag, LNV_ORDER_ACQUIRE) == 0u
+                    && lnv_atomic_load_u32(&f->seek_pending, LNV_ORDER_ACQUIRE) == 0u) {
+                    (void)ResetEvent(f->wake_event);
+                    should_wait = true;
+                }
+                lnv_mutex_unlock(&f->mutex);
+                if (should_wait) {
+                    LARGE_INTEGER due;
+                    int64_t ticks_100ns = (wait_ns > (uint64_t)(INT64_MAX - 99))
+                        ? (INT64_MAX / 100) : (int64_t)((wait_ns + 99ULL) / 100ULL);
+                    if (ticks_100ns < 1) ticks_100ns = 1;
+                    due.QuadPart = -(LONGLONG)ticks_100ns;
+                    if (SetWaitableTimer(f->wait_timer, &due, 0, NULL, NULL, FALSE)) {
+                        HANDLE hs[2] = { f->wait_timer, f->wake_event };
+                        (void)WaitForMultipleObjects(2u, hs, FALSE, INFINITE);
+                        continue;
+                    }
+                    lnv_mutex_lock(&f->mutex);
+                    if (lnv_atomic_load_u32(&f->stop_flag, LNV_ORDER_ACQUIRE) == 0u
+                        && lnv_atomic_load_u32(&f->seek_pending, LNV_ORDER_ACQUIRE) == 0u) {
+                        (void)lnv_cond_wait_timeout(&f->cond, &f->mutex, (int64_t)wait_ns);
+                    }
+                    lnv_mutex_unlock(&f->mutex);
+                }
+                continue;
+            }
+#endif
             lnv_mutex_lock(&f->mutex);
             if (lnv_atomic_load_u32(&f->stop_flag, LNV_ORDER_ACQUIRE) == 0u
                 && lnv_atomic_load_u32(&f->seek_pending, LNV_ORDER_ACQUIRE) == 0u) {
@@ -433,8 +503,25 @@ LnvResult lnv_media_audio_feeder_create(LnvContext *ctx, LnvAudioOutput *output,
     feeder_attach_dec_(decoder);
 
     if (!manual) {
+#if defined(_WIN32)
+        f->wait_timer = CreateWaitableTimerExW(
+            NULL, NULL,
+            CREATE_WAITABLE_TIMER_MANUAL_RESET | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_MODIFY_STATE | SYNCHRONIZE);
+        if (f->wait_timer != NULL) {
+            f->wake_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+            if (f->wake_event == NULL) {
+                (void)CloseHandle(f->wait_timer);
+                f->wait_timer = NULL;
+            }
+        }
+#endif
         r = lnv_thread_create(al, feeder_thread_main_, f, "lnv-media-feeder", &f->thread);
         if (r != LNV_OK) {
+#if defined(_WIN32)
+            if (f->wake_event != NULL) (void)CloseHandle(f->wake_event);
+            if (f->wait_timer != NULL) (void)CloseHandle(f->wait_timer);
+#endif
             feeder_detach_dec_(decoder);
             lnv_cond_destroy(&f->cond);
             lnv_mutex_destroy(&f->mutex);
@@ -461,7 +548,7 @@ void lnv_media_audio_feeder_destroy(LnvMediaAudioFeeder *feeder)
         LnvMediaAudioDecoder *dec_queued;
         lnv_atomic_store_u32(&feeder->stop_flag, 1u, LNV_ORDER_RELEASE);
         lnv_mutex_lock(&feeder->mutex);
-        lnv_cond_broadcast(&feeder->cond);
+        feeder_wake_locked_(feeder);
         dec_active = feeder->active;
         dec_queued = feeder->queued_next;
         lnv_mutex_unlock(&feeder->mutex);
@@ -488,6 +575,10 @@ void lnv_media_audio_feeder_destroy(LnvMediaAudioFeeder *feeder)
 
     lnv_cond_destroy(&feeder->cond);
     lnv_mutex_destroy(&feeder->mutex);
+#if defined(_WIN32)
+    if (feeder->wake_event != NULL) (void)CloseHandle(feeder->wake_event);
+    if (feeder->wait_timer != NULL) (void)CloseHandle(feeder->wait_timer);
+#endif
     al = feeder->alloc;
     if (feeder->pcm_buf != NULL) lnv_free(al, feeder->pcm_buf, feeder->pcm_buf_bytes, 16u);
     lnv_free(al, feeder, sizeof(*feeder), LNV_ALIGNOF(LnvMediaAudioFeeder));
@@ -534,7 +625,7 @@ LnvResult lnv_media_audio_feeder_seek(LnvMediaAudioFeeder *feeder, uint64_t targ
     feeder->seek_seq++;
     lnv_atomic_store_u32(&feeder->seek_pending, 1u, LNV_ORDER_RELEASE);
     lnv_atomic_store_u32(&feeder->pause_push, 0u, LNV_ORDER_RELEASE);
-    lnv_cond_signal(&feeder->cond);
+    feeder_wake_locked_(feeder);
     lnv_mutex_unlock(&feeder->mutex);
 
     if (out_target_ns != NULL) *out_target_ns = target_ns;
@@ -564,7 +655,7 @@ LnvResult lnv_media_audio_feeder_queue_next(LnvMediaAudioFeeder *feeder, LnvMedi
     feeder_attach_dec_(next_decoder);
     feeder->queued_next = next_decoder;
     lnv_atomic_store_u32(&feeder->queued_next_count, 1u, LNV_ORDER_RELEASE);
-    lnv_cond_signal(&feeder->cond);
+    feeder_wake_locked_(feeder);
     lnv_mutex_unlock(&feeder->mutex);
     return LNV_OK;
 }

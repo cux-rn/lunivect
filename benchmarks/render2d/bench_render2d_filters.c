@@ -29,7 +29,8 @@
 typedef struct Scene {
     const char *name;
     int kind;        /* 0 = one full-screen layer, 1 = 24 cards of 240 x 160, 2 = one panel of 400 x 300,
-                      * 9 = one full-screen layer that holds no more than a line of small bars */
+                      * 9 = one full-screen layer that holds no more than a line of small bars, 10 = one that holds a
+                      * translucent card */
     int filter;      /* 0 = none, 1 = blur, 2 = drop shadow, 3 = inner shadow, 4 = colour matrix, 5 = shadow with spread,
                       * 6 = curves, 7 = colour cube, 8 = outline, 9 = fade, 10 = noise, 11 = outline inside */
     float sigma;     /* of an outline: its width */
@@ -46,7 +47,8 @@ static const Scene g_scenes[] = {
     {"full_outline_2", 0, 8, 2.0f, 0},   {"full_outline_16", 0, 8, 16.0f, 0}, {"cards_outline_2", 1, 8, 2.0f, 7},
     {"cards_outline_8", 1, 8, 8.0f, 7},  {"full_inline_2", 0, 11, 2.0f, 0},   {"full_inline_16", 0, 11, 16.0f, 0},
     {"sparse_plain", 9, 0, 0.0f, 24},    {"sparse_outline_2", 9, 8, 2.0f, 24}, {"sparse_outline_16", 9, 8, 16.0f, 24},
-    {"sparse_outline_64", 9, 8, 64.0f, 24},
+    {"sparse_outline_64", 9, 8, 64.0f, 24}, {"pale_plain", 10, 0, 0.0f, 28}, {"pale_inline_2", 10, 11, 2.0f, 28},
+    {"pale_inline_16", 10, 11, 16.0f, 28},
 };
 #define SCENE_COUNT ((uint32_t)(sizeof(g_scenes) / sizeof(g_scenes[0])))
 
@@ -116,6 +118,9 @@ static void draw_layer(LnvCanvas *c, const Scene *s, LnvRect r)
         LnvPaint ink = lnv_paint_solid(lnv_color8(40u, 90u, 200u, 255u));
         int i;
         for (i = 0; i < 60; ++i) lnv_canvas_fill_rect(c, lnv_rect(300.0f + 20.0f * (float)i, 500.0f, 6.0f, 40.0f), &ink);
+    } else if (s->kind == 10) {
+        LnvPaint ink = lnv_paint_solid(lnv_color8(40u, 90u, 200u, 100u));
+        lnv_canvas_fill_rounded_rect(c, lnv_rect(r.x + 8.0f, r.y + 8.0f, r.w - 16.0f, r.h - 16.0f), lnv_corner_radii(16.0f), &ink);
     } else {
         draw_content(c, r);
     }
@@ -125,7 +130,7 @@ static void draw_layer(LnvCanvas *c, const Scene *s, LnvRect r)
 static void draw_scene(LnvCanvas *c, const Scene *s)
 {
     int i;
-    if (s->kind == 0 || s->kind == 9) {
+    if (s->kind == 0 || s->kind >= 9) {
         draw_layer(c, s, lnv_rect(0.0f, 0.0f, (float)BW, (float)BH));
     } else if (s->kind == 1) {
         for (i = 0; i < 24; ++i) {

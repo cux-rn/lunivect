@@ -389,12 +389,13 @@ Parameters of LNV_FILTER_MORPHOLOGY. The element is a rectangle. @stability expe
 typedef uint32_t LnvFilterLutMode;
 ```
 
-How LNV_FILTER_COLOR_LUT reads its texture. @stability experimental
+How LNV_FILTER_COLOR_LUT reads its texture. A cube is N slices side by side; red grows to the right within a
+slice, green downwards, blue from slice to slice (the order of .cube files). @stability experimental
 
 ```c
 #define LNV_FILTER_LUT_CURVES 0u           /* W x 1: r, g, b and a each go through their own channel */
 #define LNV_FILTER_LUT_GRADIENT 1u         /* W x 1: the brightness of a pixel picks its colour */
-#define LNV_FILTER_LUT_CUBE 2u             /* N*N x N, N <= 65: N slices side by side; red grows to the right within
+#define LNV_FILTER_LUT_CUBE 2u             /* N*N x N, N <= 65: a table of three dimensions */
 ```
 
 #### `LnvFilterLut`
@@ -503,9 +504,10 @@ typedef struct LnvFilterOutline {
 ```
 
 Parameters of LNV_FILTER_OUTLINE. Corners are round. Like a shadow, the outer part lies behind the image and
-shows through where that is translucent; there it is also thinner. The inner part follows the edges of the shape:
-an evenly translucent image has none inside. Put an outline before a blur or a shadow of the same chain, not
-after it: the edge of something soft is not well defined. Costs least in a layer whose `bounds` fit the content.
+shows through where that is translucent; there it is also thinner. The inner part runs where the image ends, next
+to empty pixels: a gradient of alpha, or opaque things on a pale card, have no edges inside. Put an
+outline before a blur or a shadow of the same chain, not after it: the edge of something soft is not well defined.
+Costs least in a layer whose `bounds` fit the content; a plain border of a rectangle is cheaper as a stroke.
 @stability experimental
 
 #### `LnvFilterFade`

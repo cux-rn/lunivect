@@ -31,6 +31,7 @@
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include "../common/dxgi_feedback_win32.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -293,6 +294,8 @@ typedef struct LnvD12Swapchain_ {
     LnvGpuPresentMode mode;
     UINT flags;
     uint32_t width, height;
+    HWND hwnd;
+    LnvDxgiFeedback_ feedback;
     bool composition;
     bool slot_ready;
 } LnvD12Swapchain_;
@@ -4115,6 +4118,7 @@ static LnvResult lnv_d12_swapchain_create(void *self, const LnvGpuSwapchainDesc 
                       : chosen == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM
                                                                   : s->view_format;
     s->mode = desc->present_mode;
+    s->hwnd = hwnd;
     s->composition = want_premul;
     /* DXGI forbids ALLOW_TEARING on DirectComposition swapchains (RFC-0030 §2). */
     s->flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
@@ -4223,6 +4227,10 @@ static LnvResult lnv_d12_swapchain_resize(void *self, LnvGpuNative n, uint32_t w
     if (r != LNV_OK) {
         s->width = 0u;
         s->height = 0u;
+    } else if (s->feedback.enabled) {
+        UINT last_pc = 0u;
+        HRESULT pc_hr = LNV_D12_COM(s->swapchain, GetLastPresentCount, &last_pc);
+        lnv_dxgi_fb_on_resize_(&s->feedback, pc_hr, last_pc);
     }
     return r;
 }
@@ -4290,8 +4298,44 @@ static LnvResult lnv_d12_swapchain_present(void *self, LnvGpuNative n)
         if (r != LNV_OK) return r;
     }
     hr = LNV_D12_COM(s->swapchain, Present, sync, flags);
-    if (hr == DXGI_STATUS_OCCLUDED) return LNV_OK;
+    if (hr == DXGI_STATUS_OCCLUDED || SUCCEEDED(hr)) {
+        if (s->feedback.enabled) {
+            UINT last_pc = 0u;
+            HRESULT pc_hr = LNV_D12_COM(s->swapchain, GetLastPresentCount, &last_pc);
+            lnv_dxgi_fb_on_present_(&s->feedback, hr, pc_hr, last_pc);
+        }
+        if (hr == DXGI_STATUS_OCCLUDED) return LNV_OK;
+    }
     return lnv_d12_result_(d, hr, "IDXGISwapChain3::Present");
+}
+
+static LnvResult lnv_d12_swapchain_set_present_feedback(void *self, LnvGpuNative n, bool enabled,
+                                                        uint64_t present_count)
+{
+    LnvD12Swapchain_ *s = LNV_D12_PTR(LnvD12Swapchain_, n);
+    DXGI_FRAME_STATISTICS stats;
+    UINT last_pc = 0u;
+    HRESULT stats_hr = S_OK, pc_hr = S_OK;
+    LNV_UNUSED(self);
+    if (enabled) {
+        memset(&stats, 0, sizeof(stats));
+        stats_hr = LNV_D12_COM(s->swapchain, GetFrameStatistics, &stats);
+        pc_hr = LNV_D12_COM(s->swapchain, GetLastPresentCount, &last_pc);
+    }
+    return lnv_dxgi_fb_set_enabled_(&s->feedback, s->hwnd, enabled, present_count, stats_hr, pc_hr, last_pc);
+}
+
+static uint32_t lnv_d12_swapchain_poll_present_feedback(void *self, LnvGpuNative n,
+                                                        LnvGpuPresentFeedback *out, uint32_t capacity)
+{
+    LnvD12Swapchain_ *s = LNV_D12_PTR(LnvD12Swapchain_, n);
+    DXGI_FRAME_STATISTICS stats;
+    HRESULT hr;
+    LNV_UNUSED(self);
+    if (!s->feedback.enabled || out == NULL || capacity == 0u) return 0u;
+    memset(&stats, 0, sizeof(stats));
+    hr = LNV_D12_COM(s->swapchain, GetFrameStatistics, &stats);
+    return lnv_dxgi_fb_consume_(&s->feedback, hr, &stats, out, capacity);
 }
 
 /* ==== GPU timing (RFC-0005, ADR-0019 §4.4) ================================================== */
@@ -4960,6 +5004,8 @@ static const LnvGpuBackendInterface lnv_d12_iface_ = {
     lnv_d12_format_features,
     lnv_d12_compute_pipeline_create,
     lnv_d12_compute_pipeline_destroy,
+    lnv_d12_swapchain_set_present_feedback,
+    lnv_d12_swapchain_poll_present_feedback,
 };
 
 static const LnvGpuBackendInterface lnv_d12_iface_imported_ = {
@@ -5002,6 +5048,8 @@ static const LnvGpuBackendInterface lnv_d12_iface_imported_ = {
     lnv_d12_format_features,
     lnv_d12_compute_pipeline_create,
     lnv_d12_compute_pipeline_destroy,
+    NULL,   /* swapchain_set_present_feedback: host owns swapchains */
+    NULL,   /* swapchain_poll_present_feedback */
 };
 
 LnvResult lnv_gpu_d3d12_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,

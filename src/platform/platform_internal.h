@@ -659,7 +659,6 @@ LnvResult lnv_linux_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControl
                                                  double playback_rate, int64_t sampled_mono_ns,
                                                  LnvMediaPlaybackState state, bool jumped);
 void lnv_linux_media_controls_pump_(LnvPlatform *p);
-void lnv_linux_media_controls_shutdown_platform_(LnvPlatform *p);
 bool lnv_linux_media_controls_bus_name_for_test_(const LnvMediaControls *mc, char *out_buf, size_t out_cap);
 void lnv_linux_media_controls_build_bus_name_for_test_(const char *app_id, char *out_buf, size_t out_cap);
 uint64_t lnv_linux_media_controls_dbus_tid_for_test_(LnvPlatform *p);
@@ -772,6 +771,8 @@ void lnv_sdl_set_detach_fail_for_test_(LnvPlatform *p, uint32_t mask);
 void *lnv_sdl_window_handle_for_test_(const LnvPlatformWindow *w);
 void *lnv_sdl_tray_handle_for_test_(const LnvPlatformTray *t);
 void lnv_sdl_get_keep_awake_state_for_test_(const LnvPlatform *p, bool *out_ss_disabled, bool *out_sys_active);
+void *lnv_sdl_dialog_make_req_for_test_(LnvPlatform *p, uint64_t request_id);
+void lnv_sdl_dialog_fire_cb_for_test_(void *req, const char *const *filelist, int filter);
 #endif
 
 #endif /* LUNIVECT_SRC_PLATFORM_INTERNAL_H */

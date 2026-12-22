@@ -70,7 +70,8 @@ typedef struct LnvAppCallbacks {
      * Optional. Every platform event after App applied it to its own state, and App's own
      * LNV_EVENT_GPU_DEVICE_LOST / LNV_EVENT_GPU_DEVICE_RESTORED (window_id 0). Return true to skip
      * App's default action: WINDOW_CLOSE_REQUESTED hides the window (and quits when no window is
-     * visible any more), QUIT_REQUESTED quits.
+     * visible any more), QUIT_REQUESTED quits. LNV_EVENT_TERMINATING cannot be cancelled by returning
+     * true and always exits the loop (KI-1110).
      */
     bool (*event)(void *user, LnvApp *app, const LnvEvent *event);
     /*
@@ -163,8 +164,9 @@ Destroys remaining windows (reported as leaks), the device and the platform. Acc
 LNV_API LnvResult lnv_app_run(LnvApp *app);
 ```
 
-Run the main loop until lnv_app_quit, a QUIT_REQUESTED event, or the last visible window is
-closed (default actions, see LnvAppCallbacks::event). Returns at once if there is no window.
+Run the main loop until lnv_app_quit, LNV_EVENT_TERMINATING (non-cancellable), a QUIT_REQUESTED
+event, or the last visible window is closed (default actions, see LnvAppCallbacks::event).
+Returns at once if there is no window.
 @return LNV_OK; LNV_ERR_DEVICE_LOST (the device was lost and this backend cannot recover);
         LNV_ERR_PRECONDITION (called from inside a callback); LNV_ERR_WRONG_THREAD.
 @ownership Borrows `app`.
@@ -178,7 +180,7 @@ LNV_API LnvResult lnv_app_poll(LnvApp *app, bool *out_quit);
 
 One iteration without sleeping: handle the pending events and render the windows that need a
 frame (rendering may still wait for the display, see lnv_gpu_swapchain_wait).
-@param out_quit optional: true once the app should quit.
+@param out_quit optional: true once the app should quit (always set after LNV_EVENT_TERMINATING).
 @ownership Borrows `app`; writes optional `*out_quit`.
 @return as lnv_app_run.
 @thread app thread
@@ -334,6 +336,20 @@ Write every kept frame as CSV (a header line, then one line per frame, oldest fi
 
 ### Windows
 
+#### `LnvFrameRateCapMode`
+
+```c
+typedef uint32_t LnvFrameRateCapMode;
+```
+
+Per-window software frame rate cap mode (RFC-0033 §2.1). @stability experimental
+
+```c
+#define LNV_FRAME_RATE_CAP_NONE           0u /* no extra software frame cap (default, zero overhead) */
+#define LNV_FRAME_RATE_CAP_FOLLOW_DISPLAY 1u /* follow the refresh rate of the window's display */
+#define LNV_FRAME_RATE_CAP_FIXED          2u /* cap to custom fps in [1.0f, 1000.0f] */
+```
+
 #### `LnvWindowDesc`
 
 ```c
@@ -353,6 +369,9 @@ typedef struct LnvWindowDesc {
     int32_t min_height;                 /* default 0 (DIP) */
     int32_t max_width;                  /* default 0 (DIP) */
     int32_t max_height;                 /* default 0 (DIP) */
+    /* Tail extensions (RFC-0033 §2.1, read via LNV_DESC_HAS; @stability experimental). */
+    LnvFrameRateCapMode frame_rate_cap_mode; /* default LNV_FRAME_RATE_CAP_NONE */
+    float frame_rate_cap_fps;           /* default 0.0f; used only when FIXED ([1.0f, 1000.0f]) */
 } LnvWindowDesc;
 ```
 
@@ -444,6 +463,107 @@ LNV_API void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode);
 ```
 
 Set window frame scheduling mode. @thread app thread @ownership Borrows `window`. @return None.
+
+#### `lnv_window_set_frame_rate_cap`
+
+```c
+LNV_API LnvResult lnv_window_set_frame_rate_cap(LnvWindow *window,
+                                                LnvFrameRateCapMode mode,
+                                                float fps);
+```
+
+Set per-window frame rate cap (overrides default LNV_FRAME_RATE_CAP_NONE; RFC-0033 §2.1).
+When `mode != LNV_FRAME_RATE_CAP_FIXED`, `fps` is ignored.
+On FIFO swapchains, non-divisible targets (e.g. 90 fps on 120 Hz) snap to the nearest vblank
+via predicted presentation time without altering the swapchain `present_mode`; targets within
+1% of an integer multiple of the display refresh period lock to that multiple (e.g. 60 fps on
+59.94 Hz or 119.88 Hz displays snaps to 59.94 fps; k == 1 delegates pacing to the swapchain).
+@ownership Borrows `window`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, unknown mode, or invalid `fps` when FIXED),
+        LNV_ERR_PRECONDITION (`window` already destroyed), or LNV_ERR_WRONG_THREAD.
+@thread app thread
+@stability experimental
+
+#### `lnv_window_frame_rate_cap`
+
+```c
+LNV_API LnvResult lnv_window_frame_rate_cap(const LnvWindow *window,
+                                            LnvFrameRateCapMode *out_mode,
+                                            float *out_fps);
+```
+
+Query the current frame rate cap configured on `window` (RFC-0033 §2.1).
+@ownership Borrows `window`; writes non-NULL `out_mode` and/or `out_fps`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL `window`, or both outputs NULL),
+        LNV_ERR_PRECONDITION (`window` already destroyed), or LNV_ERR_WRONG_THREAD.
+@thread app thread
+@stability experimental
+
+#### `LnvPresentInfoFlags`
+
+```c
+typedef uint32_t LnvPresentInfoFlags;
+```
+
+Flags describing an `LnvPresentInfo` presentation feedback record (RFC-0033 §2.2).
+@stability experimental
+
+```c
+#define LNV_PRESENT_INFO_DISPLAY_TIME_VALID (1u << 0) /* actual_display_ns comes from hardware/OS timing */
+#define LNV_PRESENT_INFO_DROPPED            (1u << 1) /* backend reported frame dropped or superseded */
+```
+
+#### `LnvPresentInfo`
+
+```c
+typedef struct LnvPresentInfo {
+    uint32_t size;                 /* = sizeof(LnvPresentInfo) */
+    uint32_t window_id;
+    uint32_t flags;                /* LnvPresentInfoFlags */
+    uint32_t reserved;             /* must be 0; eliminates trailing padding */
+    uint64_t frame_number;         /* matches LnvFrameStats::frame_number (monotonic per window) */
+    int64_t t_submit_end_ns;       /* lnv_gpu_swapchain_present return time (lnv_time_now_ns domain) */
+    int64_t actual_display_ns;     /* valid only when flags & DISPLAY_TIME_VALID; otherwise -1 */
+    int64_t refresh_period_ns;     /* target or display refresh period; 0 if unknown */
+} LnvPresentInfo;
+```
+
+Per-frame presentation notification payload delivered by `LnvPresentCallback` (RFC-0033 §2.2).
+Naturally aligned, zero internal or trailing padding (48 bytes).
+@stability experimental
+
+#### `LnvPresentCallback`
+
+```c
+typedef void (*LnvPresentCallback)(const LnvPresentInfo *info, void *user);
+```
+
+Callback invoked on the app thread once per presented frame in ascending `frame_number` order (RFC-0033 §2.2).
+`info` is valid only for the duration of the call.
+@stability experimental
+
+#### `lnv_window_set_present_callback`
+
+```c
+LNV_API LnvResult lnv_window_set_present_callback(LnvWindow *window,
+                                                  LnvPresentCallback callback,
+                                                  void *user);
+```
+
+Register or clear (`callback == NULL`) the per-window present notification callback (RFC-0033 §2.2).
+Invoked on the app thread strictly once per presented frame, in ascending `frame_number` order.
+Backends without deferred timestamps invoke right after `lnv_gpu_swapchain_present` returns (outside
+the GPU frame) with `actual_display_ns = -1` and `LNV_PRESENT_INFO_DISPLAY_TIME_VALID` clear.
+Backends with deferred timestamps (D3D11, D3D12, Metal) invoke when feedback arrives, or with
+`actual_display_ns = -1` once the `min(4 * monitor_refresh_ns, 100 ms)` deadline expires (or when an
+ordered later frame arrives first). Vulkan and GLES3 currently report no deferred timestamps.
+Re-entrancy: calling `lnv_window_destroy` / `lnv_window_set_present_callback` inside the callback
+follows `LnvApp`'s existing `app->depth` deferred-destroy rules.
+@ownership Borrows `window` and `user`; `info` is valid only for the duration of the call.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL `window`),
+        LNV_ERR_PRECONDITION (`window` already destroyed), or LNV_ERR_WRONG_THREAD.
+@thread app thread
+@stability experimental
 
 #### `lnv_window_a11y_active`
 

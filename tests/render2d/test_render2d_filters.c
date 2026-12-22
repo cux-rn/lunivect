@@ -907,6 +907,79 @@ static void ft_draw_shapes(LnvCanvas *c, void *user)
     lnv_canvas_pop(c);
 }
 
+/* Images whose alpha varies: a gradient, the grain of a photo, opaque things on a pale card. */
+typedef struct FtVaried {
+    float inner;
+    int kind;
+    unsigned char from, to;
+} FtVaried;
+
+static void ft_draw_varied(LnvCanvas *c, void *user)
+{
+    const FtVaried *k = (const FtVaried *)user;
+    LnvCanvasLayer d = lnv_canvas_layer_default();
+    LnvFilterOp op = lnv_filter_outline(0.0f, lnv_color8(20u, 60u, 220u, 255u));
+    LnvPaint a;
+    int i;
+    op.u.outline.inner = k->inner;
+    d.filters = &op;
+    d.filter_count = k->inner > 0.0f ? 1u : 0u;
+    lnv_canvas_push_layer(c, &d);
+    for (i = 0; i < 140; ++i) {   /* columns: every alpha is known exactly */
+        int v = k->kind == 0 ? k->from + (k->to - k->from) * i / 139 : k->from + ((i * 7) % 5 - 2) * k->to;
+        a = lnv_paint_solid(lnv_color8(200u, 40u, 30u, (unsigned char)(k->kind == 2 ? k->from : v)));
+        lnv_canvas_fill_rect(c, lnv_rect((float)(10 + i), 10, 1, 100), &a);
+    }
+    if (k->kind == 2) {
+        a = lnv_paint_solid(lnv_color8(30u, 40u, 50u, 255u));
+        lnv_canvas_fill_rect(c, lnv_rect(40, 30, 30, 40), &a);
+        lnv_canvas_fill_ellipse(c, lnv_rect(90.3f, 40.6f, 41, 33), &a);
+    }
+    lnv_canvas_pop(c);
+}
+
+/* An inner outline runs along the edge of the image, not along changes of its alpha. */
+static void outline_varied(FtFx *f)
+{
+    static const FtVaried cases[] = {{2, 0, 77u, 26u}, {2, 0, 128u, 64u}, {5, 0, 255u, 12u}, {1, 1, 128u, 1u}, {3, 1, 77u, 2u},
+                                     {2, 1, 230u, 2u}, {2, 2, 128u, 0u}, {1, 2, 26u, 0u}, {2, 2, 13u, 0u}};
+    unsigned char *plain = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
+    uint32_t i;
+    LNV_REQUIRE(plain != NULL);
+    for (i = 0u; i < (uint32_t)(sizeof(cases) / sizeof(cases[0])); ++i) {
+        FtVaried k = cases[i];
+        int x, y, n, w = (int)k.inner, inside = 0, missing = 0;
+        k.inner = 0.0f;
+        LNV_CHECK_OK(ft_render(f, 1.0f, ft_bg, ft_draw_varied, &k));
+        ft_read(f);
+        memcpy(plain, f->px, (size_t)FT_PITCH * FT_H);
+        k.inner = cases[i].inner;
+        LNV_CHECK_OK(ft_render(f, 1.0f, ft_bg, ft_draw_varied, &k));
+        ft_read(f);
+        for (y = 10; y < 110; ++y) {
+            for (x = 10; x < 150; ++x) {
+                size_t o = (size_t)y * FT_PITCH + (size_t)x * 4u;
+                int in = x - 10, d = 0;   /* pixels to the nearest edge */
+                if (149 - x < in) in = 149 - x;
+                if (y - 10 < in) in = y - 10;
+                if (109 - y < in) in = 109 - y;
+                for (n = 0; n < 3; ++n) {
+                    int e = abs((int)f->px[o + (size_t)n] - (int)plain[o + (size_t)n]);
+                    if (e > d) d = e;
+                }
+                if (in < w && d < 4) missing++;
+                /* Grain or a slope at the edge looks like a pixel that is not quite covered: there the line may reach a
+                 * fraction of a pixel further. */
+                if (in >= w && d > (in > w ? 1 : (k.kind == 1 ? 10 : 2))) inside++;
+            }
+        }
+        if (inside != 0 || missing != 0) {
+            lnv_test_failf(__FILE__, __LINE__, "varied image %d: the inner line covers %d pixels inside and misses %d of the edge", (int)i, inside, missing);
+        }
+    }
+    free(plain);
+}
+
 typedef struct FtDisc {
     float radius, outline;
 } FtDisc;
@@ -1030,6 +1103,7 @@ static void run_filter_outline(LnvGpuBackend backend)
             free(want.p);
         }
     }
+    outline_varied(&f);
     /* Sharp corners and slopes: the outer edge of the line is off by up to 0.63 pixels (0.22 on average), most at corners. */
     for (i = 0u; i < 3u; ++i) {
         static const float grow[3] = {1.0f, 4.0f, 11.5f};
