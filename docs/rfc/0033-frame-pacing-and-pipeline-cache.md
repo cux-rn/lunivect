@@ -55,8 +55,8 @@ LNV_INLINE LnvFrameRateCap lnv_frame_rate_cap_fixed(float fps)
 /**
  * Set per-window frame rate cap (overrides default LNV_FRAME_RATE_CAP_NONE).
  * @ownership Borrows `window` and `cap` (copied).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, desc->size too small, unknown mode, or invalid custom_fps),
- *         LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, cap->size too small, unknown mode, or invalid custom_fps),
+ *         LNV_ERR_PRECONDITION (`window` already destroyed), or LNV_ERR_WRONG_THREAD.
  * @thread app thread
  * @stability experimental
  */
@@ -65,7 +65,8 @@ LNV_API LnvResult lnv_window_set_frame_rate_cap(LnvWindow *window, const LnvFram
 /**
  * Query the current frame rate cap configured on `window`.
  * @ownership Borrows `window`; writes caller-owned `out_cap` (caller sets `out_cap->size`).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (`window` already destroyed),
+ *         or LNV_ERR_WRONG_THREAD.
  * @thread app thread
  * @stability experimental
  */
@@ -103,7 +104,8 @@ typedef void (*LnvPresentCallback)(const LnvPresentInfo *info, void *user);
  * Re-entrancy: calling `lnv_window_destroy` / `lnv_window_set_present_callback` inside the
  * callback follows `LnvApp`'s existing `app->depth` deferred-destroy rules.
  * @ownership Borrows `window` and `user`; `info` is valid only for the duration of the call.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (`window` already destroyed),
+ *         or LNV_ERR_WRONG_THREAD.
  * @thread app thread
  * @stability experimental
  */
@@ -131,28 +133,54 @@ typedef struct LnvGpuPipelineCacheBlob {
     const void *data;       /* borrowed initial cache container bytes; NULL = start empty */
     size_t byte_size;       /* <= LNV_GPU_PIPELINE_CACHE_MAX_BYTES */
 } LnvGpuPipelineCacheBlob;
+
+LNV_INLINE LnvGpuPipelineCacheBlob lnv_gpu_pipeline_cache_blob_default(void)
+{
+    LnvGpuPipelineCacheBlob b;
+    b.size = (uint32_t)sizeof(LnvGpuPipelineCacheBlob);
+    b.data = NULL;
+    b.byte_size = 0;
+    return b;
+}
+
+typedef struct LnvGpuPipelineCacheBuffer {
+    uint32_t size;                  /* = sizeof(LnvGpuPipelineCacheBuffer) */
+    void *data;                     /* owned container bytes; NULL when empty */
+    size_t byte_size;
+    const LnvAllocator *allocator;  /* allocator used to allocate `data`, for release */
+} LnvGpuPipelineCacheBuffer;
 ```
 
 在 `LnvGpuDeviceDesc` 尾追加（经 `LNV_DESC_HAS` 读取；默认 `NULL`，零开销）：
 - `const LnvGpuPipelineCacheBlob *initial_pipeline_cache;`（仅在 `lnv_gpu_device_create` 调用期间借用，不保留指针）。
-- 若 `data != NULL` 但容器头校验失败、版本/驱动/设备/架构不匹配、超限或损坏：**忽略旧缓存、记 `warn` 日志并从空缓存启动**，绝不让 `lnv_gpu_device_create` 失败（仅当 `data == NULL && byte_size > 0` 或 `desc->size` 无效等调用方参数错误时返回 `LNV_ERR_INVALID_ARGUMENT`）。
+- 若 `data == NULL && byte_size > 0` 或 `blob->size < sizeof(LnvGpuPipelineCacheBlob)`：返回 `LNV_ERR_INVALID_ARGUMENT`。
+- 若 `data != NULL` 但 `byte_size > LNV_GPU_PIPELINE_CACHE_MAX_BYTES`、容器头校验失败、版本/驱动/设备/架构不匹配或损坏：**忽略旧缓存、记 `warn` 日志并从空缓存启动**，绝不让 `lnv_gpu_device_create` 失败。
 
 新增函数（`include/lunivect/gpu.h`）：
 
 ```c
 /**
  * Serialize the device's pipeline cache into a versioned, checksummed container owned by the caller.
- * Uses `alloc` (or the default allocator when NULL).
+ * Uses `alloc` (or the device's `LnvContext` allocator when NULL).
  * Returns LNV_ERR_UNSUPPORTED if `LNV_GPU_FEATURE_PIPELINE_CACHE` is not set.
- * @ownership Writes newly allocated buffer to `*out_data`; caller releases with `lnv_free(alloc, *out_data, *out_size, 1)`.
+ * @ownership Writes newly allocated buffer to `*out_buf`; release with `lnv_gpu_pipeline_cache_free(out_buf)`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
  * @thread device thread
  * @stability experimental
  */
 LNV_API LnvResult lnv_gpu_device_export_pipeline_cache(LnvGpuDevice *device,
                                                        const LnvAllocator *alloc,
-                                                       void **out_data,
-                                                       size_t *out_size);
+                                                       LnvGpuPipelineCacheBuffer *out_buf);
+
+/**
+ * Release a buffer returned by `lnv_gpu_device_export_pipeline_cache` and zero the struct.
+ * Accepts NULL and a zeroed buffer.
+ * @ownership Consumes `buf->data` via `buf->allocator`.
+ * @return None.
+ * @thread any-thread (allocator must match cross-thread rules)
+ * @stability experimental
+ */
+LNV_API void lnv_gpu_pipeline_cache_free(LnvGpuPipelineCacheBuffer *buf);
 ```
 
 在 `LnvAppDesc` 尾追加可选便捷字段（详见 `OQ-2`）：
@@ -172,6 +200,16 @@ LNV_API LnvResult lnv_gpu_device_export_pipeline_cache(LnvGpuDevice *device,
 **多窗口调度原则**：
 - 每个 `LnvWindow` 独立维护 `next_due_ns` 与 `last_present_ns`；一个限 30 fps 的副屏窗口未到期时只跳过该窗口，**绝不**拖慢或 `sleep` 阻塞另一个 120 fps 主窗口。
 - `LnvApp` 主循环用所有“有待渲染且被限帧推迟的窗口”的最小 `next_due_ns` 作为 `wait_event` 超时上限，不使用忙等自旋（`ON_DEMAND` 无脏帧时仍完全休眠，空闲 CPU/GPU 为零）。
+
+### 3.2 各平台呈现回调与限帧实现差异及能力边界
+
+| 平台 / 后端 | 软件帧率上限 | `actual_display_ns`（`DISPLAY_TIME_VALID`） | `VRR_ACTIVE` / `DROPPED` | 做不到的地方 |
+| :--- | :--- | :--- | :--- | :--- |
+| Windows / D3D11、D3D12 | `LnvApp` 单调时钟 `next_due_ns` | `IDXGISwapChain::GetFrameStatistics`（仅在硬件翻页且时钟映射校验有效时置位；否则 `-1`） | 仅在 `ALLOW_TEARING` 且非独占全屏确认时上报 `VRR_ACTIVE`；合成桌面（DWM）下一般为 `0` | 无法区分 DWM 内部是否实际跳帧；`FIFO` 下高于屏幕刷新率仍被 vblank 封顶 |
+| Windows / Linux / Android（Vulkan） | 同上 | 首版仅在扩展 `VK_GOOGLE_display_timing` 可用时回填（否则 `-1`，绝不拿 `t_submit_end_ns` 冒充） | 无通用标准查询时保持 `0`；丢帧仅在 `VK_EXT_present_wait`/驱动反馈确认时置位 | 多数桌面驱动无 `VK_GOOGLE_display_timing`；Android 真机与模拟器行为差异须分别标明 |
+| Linux / X11、Wayland（GLES3） | 同上 | 仅当 `EGL_CHROMIUM_sync_control` / `wp_presentation` 提供真实硬件时间戳时置位（否则 `-1`） | 一般保持 `0` | 缺少跨合成器统一 VRR 状态查询；X11/Wayland 合成器自身节奏可能额外引入 1 帧缓冲 |
+| macOS / iOS（Metal） | 同上（另可对接 `CAMetalDisplayLink` 后续评估） | 首版使用 `MTLDrawable::addPresentedHandler` 的 `presentedTime`（转换为 `lnv_time_now_ns` 域，否则 `-1`） | 仅在 macOS ProMotion 可确认时上报；丢帧按 `presentedTime == 0.0` 置 `DROPPED` | 无真机硬件时只能靠 CI 编译/软件验证，不得宣称真机 VRR 实测通过 |
+| Android（Surface / GameActivity） | 同上 | `AChoreographer` / `VK_GOOGLE_display_timing`（不可用时 `-1`） | 保持 `0` | 受系统热节流与 `FrameRate` 投票影响，固定高帧率不保证持续达成 |
 
 ---
 
