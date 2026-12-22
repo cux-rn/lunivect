@@ -703,6 +703,26 @@ extern const LnvWidgetClassDesc lnv_meta_widget_table_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_property_grid_;
 extern const LnvWidgetClassDesc lnv_meta_widget_dock_space_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tool_bar_;
+extern const LnvWidgetClassDesc lnv_meta_widget_command_palette_;
+
+/* Internal fuzzy matcher hook for unit tests (T5-WB-04, RFC-0028 §5.1). */
+typedef struct LnvWcpSpan_ {
+    uint32_t start;
+    uint32_t len;
+} LnvWcpSpan_;
+typedef struct LnvWcpMatchResult_ {
+    bool matched;
+    bool label_tier;
+    int32_t score;
+    uint32_t contig_hits;
+    uint32_t boundary_hits;
+    uint32_t first_pos;
+    uint32_t span_count;
+    LnvWcpSpan_ spans[32];
+} LnvWcpMatchResult_;
+void lnv_wcp_fuzzy_match_cmd_(const char *query, size_t query_len,
+                              const char *label, const char *name, const char *category,
+                              LnvWcpMatchResult_ *out);
 extern const LnvWidgetClassDesc lnv_meta_widget_status_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_list_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_split_view_;

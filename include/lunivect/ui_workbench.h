@@ -503,6 +503,165 @@ LNV_API LnvResult lnv_status_bar_set_progress(LnvUi *ui, LnvNode status_bar,
 LNV_API LnvResult lnv_status_bar_set_visible(LnvUi *ui, LnvNode status_bar,
                                              const char *section_id, bool visible);
 
+/* ==== CommandPalette (RFC-0028 §5.2, T5-WB-04) =============================================== */
+
+#define LNV_PALETTE_MAX_PROVIDERS       16u
+#define LNV_PALETTE_MAX_PREFIX_BYTES    16u
+#define LNV_PALETTE_MAX_QUERY_BYTES     256u
+#define LNV_PALETTE_MAX_RESULTS         200u
+#define LNV_PALETTE_MAX_HIGHLIGHT_SPANS 32u
+#define LNV_PALETTE_MAX_ITEM_TEXT_BYTES 512u
+
+typedef uint64_t LnvPaletteProviderId;
+typedef struct LnvPaletteQuery LnvPaletteQuery;
+
+typedef struct LnvTextByteSpan {
+    uint32_t start;                   /* UTF-8 byte offset within label_utf8 */
+    uint32_t len;                     /* UTF-8 byte length */
+} LnvTextByteSpan;
+
+/* Array element (RFC-0021 §3 cat. ③): flags + reserved0/reserved1 must be 0. */
+typedef struct LnvPaletteItem {
+    uint64_t item_id;                 /* provider-defined stable ID */
+    const char *label_utf8;           /* primary text (1..512B UTF-8, copied) */
+    const char *detail_utf8;          /* optional secondary text/category/address (<= 512B) */
+    const char *shortcut_utf8;        /* optional right-aligned shortcut/badge (<= 64B) */
+    const char *icon_name;            /* optional icon name (<= 128B) */
+    int32_t score;                    /* higher ranks first */
+    const LnvTextByteSpan *highlights;/* optional highlight spans (<= 32) */
+    uint32_t highlight_count;
+    bool enabled;                     /* false = shown dimmed, Enter ignored */
+    uint32_t flags;                   /* must be 0 */
+    uint32_t reserved0;               /* must be 0 */
+    uint32_t reserved1;               /* must be 0 */
+} LnvPaletteItem;
+
+typedef void (*LnvPaletteQueryFn)(void *user, LnvPaletteQuery *query);
+typedef void (*LnvPaletteExecuteFn)(void *user, uint64_t item_id);
+
+typedef struct LnvPaletteProviderDesc {
+    uint32_t size;                    /* = sizeof(LnvPaletteProviderDesc) */
+    const char *prefix_utf8;          /* e.g. "@", ":", "#" ("" = default mixed mode; unique per palette) */
+    const char *placeholder_utf8;     /* optional search input placeholder when prefix active */
+    LnvPaletteQueryFn query;          /* required; `query` borrowed for call duration */
+    LnvPaletteExecuteFn execute;      /* required */
+    void *user;
+} LnvPaletteProviderDesc;
+
+LNV_INLINE LnvPaletteProviderDesc lnv_palette_provider_desc_default(void)
+{
+    LnvPaletteProviderDesc d;
+    d.size = (uint32_t)sizeof(LnvPaletteProviderDesc);
+    d.prefix_utf8 = "";
+    d.placeholder_utf8 = NULL;
+    d.query = NULL;
+    d.execute = NULL;
+    d.user = NULL;
+    return d;
+}
+
+/**
+ * Increment atomic reference count of `query` so an async worker can safely hold it past `query()`.
+ * @thread any-thread
+ * @ownership Caller acquires one reference and must pair with `lnv_palette_query_release`.
+ * @return None.
+ * @stability experimental
+ */
+LNV_API void lnv_palette_query_retain(LnvPaletteQuery *query);
+
+/**
+ * Decrement atomic reference count of `query`, freeing its immutable buffer when count hits 0. NULL-safe.
+ * @thread any-thread
+ * @ownership Releases one reference.
+ * @return None.
+ * @stability experimental
+ */
+LNV_API void lnv_palette_query_release(LnvPaletteQuery *query);
+
+/**
+ * Poll whether `query` has been superseded, provider removed, or palette closed/destroyed.
+ * @thread any-thread
+ * @ownership Pure atomic load.
+ * @return true if cancelled (or NULL), false while still current.
+ * @stability experimental
+ */
+LNV_API bool lnv_palette_query_is_cancelled(const LnvPaletteQuery *query);
+
+/**
+ * Return immutable NUL-terminated UTF-8 query text (prefix stripped) owned by `query`.
+ * Valid for as long as the caller holds a reference to `query`.
+ * @thread any-thread
+ * @ownership Borrowed from `query`.
+ * @return Non-NULL UTF-8 string ("" on NULL), writing byte length to optional `*out_len`.
+ * @stability experimental
+ */
+LNV_API const char *lnv_palette_query_text(const LnvPaletteQuery *query, size_t *out_len);
+
+/**
+ * Return maximum requested result count for `query` (<= LNV_PALETTE_MAX_RESULTS).
+ * @thread any-thread
+ * @ownership Pure immutable read.
+ * @return Maximum result count (0 on NULL).
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_palette_query_max_results(const LnvPaletteQuery *query);
+
+/**
+ * Open `palette` as a top-centered dismissible overlay on `viewport`, saving `previous_focus`.
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `initial_query_utf8`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_command_palette_open(LnvUi *ui, LnvNode palette, LnvViewportId viewport,
+                                           const char *initial_query_utf8);
+
+/**
+ * Close `palette`, cancel active `LnvPaletteQuery`, and restore `previous_focus`.
+ * @thread owner-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_command_palette_close(LnvUi *ui, LnvNode palette);
+
+/**
+ * Register a custom sync/async data provider on `palette`. Rejects duplicate `prefix_utf8` or >16 providers.
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `desc` (`desc->user` remains caller-owned until unregistered or palette destroyed).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_command_palette_add_provider(LnvUi *ui, LnvNode palette,
+                                                   const LnvPaletteProviderDesc *desc,
+                                                   LnvPaletteProviderId *out_id);
+
+/**
+ * Unregister a custom provider and cancel any active query bound to it. Safe if unknown/0.
+ * @thread owner-thread
+ * @ownership Borrows `ui`.
+ * @return None.
+ * @stability experimental
+ */
+LNV_API void lnv_command_palette_remove_provider(LnvUi *ui, LnvNode palette, LnvPaletteProviderId id);
+
+/**
+ * Submit sync or async results for `query` on the UI owner thread.
+ * If `query` is cancelled, belongs to another palette, or its provider was removed, discards cleanly
+ * (returns `LNV_OK`, `*out_accepted = false`). Deep-copies all items/spans (<= 200 items, zero flags/reserved).
+ * @thread owner-thread
+ * @ownership Borrows `ui`, `query`, and `items[0..count-1]`; writes optional `*out_accepted`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_command_palette_submit_results(LnvUi *ui, LnvNode palette,
+                                                     const LnvPaletteQuery *query,
+                                                     const LnvPaletteItem *items, uint32_t count,
+                                                     bool is_final, bool *out_accepted);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_UI_WORKBENCH_H */

@@ -56,6 +56,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"DockSpace", LNV_WIDGET_DOCK_SPACE},
     {"StatusBar", LNV_WIDGET_STATUS_BAR},
     {"ToolBar", LNV_WIDGET_TOOL_BAR},
+    {"CommandPalette", LNV_WIDGET_COMMAND_PALETTE},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {

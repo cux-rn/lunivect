@@ -1,0 +1,636 @@
+/*
+ * Lunivect UI Workbench PR 4 unit tests: CommandPalette (RFC-0028 §5, §11; T5-WB-04).
+ * SPDX-License-Identifier: MIT
+ */
+#include "lnv_test.h"
+#include "../unit/test_synth_font.h"
+#include "lunivect/core/thread.h"
+#include "lunivect/core/time.h"
+#include "lunivect/ui_workbench.h"
+#include "ui_internal.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct Wb4Env_ {
+    LnvTrackingAllocator tr;
+    LnvContext *ctx;
+    LnvUi *ui;
+} Wb4Env_;
+
+static bool wb4_env_init_(Wb4Env_ *e)
+{
+    LnvContextDesc cd;
+    LnvUiDesc ud;
+    memset(e, 0, sizeof(*e));
+    if (lnv_tracking_allocator_init(&e->tr, NULL) != LNV_OK) return false;
+    cd = lnv_context_desc_default();
+    cd.allocator = &e->tr.iface;
+    if (lnv_context_create(&cd, &e->ctx) != LNV_OK) {
+        lnv_tracking_allocator_destroy(&e->tr);
+        return false;
+    }
+    ud = lnv_ui_desc_default();
+    if (lnv_ui_create(e->ctx, &ud, &e->ui) != LNV_OK) {
+        lnv_context_destroy(e->ctx);
+        lnv_tracking_allocator_destroy(&e->tr);
+        return false;
+    }
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(
+        e->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    return true;
+}
+
+static void wb4_env_destroy_(Wb4Env_ *e)
+{
+    LnvAllocStats st;
+    if (e->ui != NULL) lnv_ui_destroy(e->ui);
+    if (e->ctx != NULL) lnv_context_destroy(e->ctx);
+    lnv_tracking_allocator_stats(&e->tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&e->tr);
+}
+
+static void wb4_pump_(LnvUi *ui, int64_t ts_ns)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.time_ns = ts_ns;
+    fi.width = 800.0f;
+    fi.height = 600.0f;
+    fi.content_scale = 1.0f;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+}
+
+static void wb4_key_(LnvUi *ui, LnvKey key, LnvKeyMods mods, int64_t ts_ns)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = ts_ns;
+    ev.u.key.key = key;
+    ev.u.key.mods = mods;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+/* ==== 1. Deterministic multi-field fuzzy matching & ranking (CP-05, CP-06, CP-07) ============ */
+
+static void test_cp_fuzzy_ranking(void)
+{
+    LnvWcpMatchResult_ m_label, m_name, m_contig, m_scatter, m_boundary, m_mid, m_short, m_long, m_miss;
+
+    /* Label match strictly outranks name/category-only match (even Chinese label + English name). */
+    lnv_wcp_fuzzy_match_cmd_("save", 4u, "Save File", "file.save", "File", &m_label);
+    lnv_wcp_fuzzy_match_cmd_("save", 4u, "\xE4\xBF\x9D\xE5\xAD\x98\xE6\x96\x87\xE4\xBB\xB6", "file.save", "File", &m_name);
+    LNV_CHECK(m_label.matched && m_label.label_tier);
+    LNV_CHECK(m_name.matched && !m_name.label_tier);
+    LNV_CHECK(m_label.score > m_name.score);
+
+    /* Multi-token query matching English command name on Chinese label works. */
+    lnv_wcp_fuzzy_match_cmd_("file save", 9u, "\xE4\xBF\x9D\xE5\xAD\x98\xE6\x96\x87\xE4\xBB\xB6", "file.save", "File", &m_name);
+    LNV_CHECK(m_name.matched && !m_name.label_tier);
+
+    /* UTF-8 Chinese label match hits label tier with exact byte spans. */
+    lnv_wcp_fuzzy_match_cmd_("\xE4\xBF\x9D\xE5\xAD\x98", 6u,
+                             "\xE4\xBF\x9D\xE5\xAD\x98\xE6\x96\x87\xE4\xBB\xB6", "file.save", "File", &m_label);
+    LNV_CHECK(m_label.matched && m_label.label_tier);
+    LNV_CHECK_EQ_U64(m_label.span_count, 1u);
+    LNV_CHECK_EQ_U64(m_label.spans[0].start, 0u);
+    LNV_CHECK_EQ_U64(m_label.spans[0].len, 6u);
+
+    /* Contiguous > scattered. */
+    lnv_wcp_fuzzy_match_cmd_("open", 4u, "Open File", "file.open", NULL, &m_contig);
+    lnv_wcp_fuzzy_match_cmd_("open", 4u, "Opt PEn", "view.opt", NULL, &m_scatter);
+    LNV_CHECK(m_contig.matched && m_scatter.matched);
+    LNV_CHECK(m_contig.contig_hits > m_scatter.contig_hits);
+    LNV_CHECK(m_contig.score > m_scatter.score);
+
+    /* Word boundary (camelCase / separator) > mid-word. */
+    lnv_wcp_fuzzy_match_cmd_("sf", 2u, "SaveFile", "a", NULL, &m_boundary);
+    lnv_wcp_fuzzy_match_cmd_("sf", 2u, "Asdfghjk", "b", NULL, &m_mid);
+    LNV_CHECK(m_boundary.matched && m_mid.matched);
+    LNV_CHECK(m_boundary.boundary_hits > m_mid.boundary_hits);
+    LNV_CHECK(m_boundary.score > m_mid.score);
+
+    /* Shorter candidate beats longer candidate on equal match quality. */
+    lnv_wcp_fuzzy_match_cmd_("run", 3u, "Run", "c1", NULL, &m_short);
+    lnv_wcp_fuzzy_match_cmd_("run", 3u, "Run All Project Tests", "c2", NULL, &m_long);
+    LNV_CHECK(m_short.matched && m_long.matched);
+    LNV_CHECK(m_short.score > m_long.score);
+
+    /* Non-matching query fails cleanly. */
+    lnv_wcp_fuzzy_match_cmd_("zzz", 3u, "Save File", "file.save", "File", &m_miss);
+    LNV_CHECK(!m_miss.matched);
+}
+
+/* ==== 2. Focus resolution, scope shadowing, keyboard nav, exec order, a11y (CP-01..04, 12, 13) ==== */
+
+typedef struct Wb4ExecCtx_ {
+    LnvUi *ui;
+    LnvNode expected_focus;
+    uint32_t exec_count;
+    LnvNode last_cmd_focus;
+    uint32_t last_tag;
+} Wb4ExecCtx_;
+
+static void wb4_exec_global_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    Wb4ExecCtx_ *c = (Wb4ExecCtx_ *)user;
+    LNV_UNUSED(cmd);
+    c->exec_count++;
+    c->last_tag = 1u;
+    c->last_cmd_focus = lnv_ui_focused(ui);
+}
+
+static void wb4_exec_scoped_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    Wb4ExecCtx_ *c = (Wb4ExecCtx_ *)user;
+    LNV_UNUSED(cmd);
+    c->exec_count++;
+    c->last_tag = 2u;
+    c->last_cmd_focus = lnv_ui_focused(ui);
+}
+
+typedef struct Wb4SemRec_ {
+    uint32_t live_count;
+    char last_live[128];
+} Wb4SemRec_;
+
+static void wb4_sem_obs_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    Wb4SemRec_ *r = (Wb4SemRec_ *)user;
+    uint32_t i;
+    LNV_UNUSED(ui);
+    for (i = 0u; i < count; ++i) {
+        if (events[i].kind == LNV_SEM_EVENT_LIVE_REGION && events[i].announcement != NULL) {
+            r->live_count++;
+            (void)snprintf(r->last_live, sizeof(r->last_live), "%s", events[i].announcement);
+        }
+    }
+}
+
+static void test_cp_focus_scope_keyboard_and_a11y(void)
+{
+    Wb4Env_ e;
+    LnvNode scope = {0u}, tf = {0u}, pal = {0u};
+    LnvCommand c_glob = {0u}, c_loc = {0u}, c_dis = {0u};
+    LnvCommandDesc cd;
+    Wb4ExecCtx_ ec;
+    Wb4SemRec_ srec;
+    LnvSemanticInfo sinfo;
+    int64_t ts = 1000 * LNV_NS_PER_MS;
+
+    LNV_CHECK(wb4_env_init_(&e));
+    memset(&ec, 0, sizeof(ec));
+    memset(&srec, 0, sizeof(srec));
+    lnv_ui_set_semantic_observer(e.ui, wb4_sem_obs_, &srec);
+
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_PANEL, &scope));
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_TEXT_FIELD, &tf));
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal));
+    LNV_CHECK_OK(lnv_node_append(e.ui, scope, tf));
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), scope));
+
+    ec.ui = e.ui;
+    ec.expected_focus = tf;
+    cd = lnv_command_desc_default();
+    cd.name = "edit.run"; cd.label = "Alpha Run"; cd.category = "Edit"; cd.execute = wb4_exec_global_; cd.user = &ec;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c_glob));
+    cd.name = "edit.run"; cd.label = "Beta Scoped"; cd.category = "Edit"; cd.scope = scope;
+    cd.execute = wb4_exec_scoped_; cd.user = &ec;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c_loc));
+    cd.name = "edit.off"; cd.label = "Disabled Cmd"; cd.scope = scope;
+    cd.execute = wb4_exec_scoped_; cd.user = &ec;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c_dis));
+    lnv_ui_command_set_enabled(e.ui, c_dis, false);
+
+    /* Focus tf before opening palette. */
+    LNV_CHECK_OK(lnv_node_focus(e.ui, tf, LNV_FOCUS_PROGRAM));
+    wb4_pump_(e.ui, ts);
+
+    /* Open palette -> captures previous_focus=tf, emits polite live announcement, role=DIALOG. */
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, ""));
+    wb4_pump_(e.ui, ts + 10 * LNV_NS_PER_MS);
+    LNV_CHECK(srec.live_count >= 1u);
+    memset(&sinfo, 0, sizeof(sinfo));
+    sinfo.size = (uint32_t)sizeof(sinfo);
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_node(pal), &sinfo));
+    LNV_CHECK_EQ_U64(sinfo.base.role, LNV_ROLE_DIALOG);
+
+    /* Double open rejected. */
+    LNV_CHECK_EQ_INT(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, ""), LNV_ERR_PRECONDITION);
+
+    /* Execute first item (Beta Scoped, since edit.run is shadowed by scope!). */
+    wb4_key_(e.ui, LNV_KEY_RETURN, 0u, ts + 20 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, ts + 25 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(ec.exec_count, 1u);
+    LNV_CHECK_EQ_U64(ec.last_tag, 2u);
+    /* Focus MUST already be restored to tf BEFORE execute callback ran! */
+    LNV_CHECK_EQ_U64(ec.last_cmd_focus.id, tf.id);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(e.ui).id, tf.id);
+
+    /* Disabled item: open with "Disabled Cmd", Return must NOT execute or close. */
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, "Disabled Cmd"));
+    wb4_pump_(e.ui, ts + 40 * LNV_NS_PER_MS);
+    wb4_key_(e.ui, LNV_KEY_RETURN, 0u, ts + 50 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, ts + 55 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(ec.exec_count, 1u);
+
+    /* Escape closes and restores focus to tf. */
+    wb4_key_(e.ui, LNV_KEY_ESCAPE, 0u, ts + 60 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, ts + 65 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(e.ui).id, tf.id);
+
+    /* Keyboard Down wraps and selects second item cleanly (empty query has 2 items: Beta Scoped, Disabled Cmd). */
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, ""));
+    wb4_pump_(e.ui, ts + 80 * LNV_NS_PER_MS);
+    wb4_key_(e.ui, LNV_KEY_DOWN, 0u, ts + 85 * LNV_NS_PER_MS);
+    wb4_key_(e.ui, LNV_KEY_UP, 0u, ts + 90 * LNV_NS_PER_MS);
+    wb4_key_(e.ui, LNV_KEY_RETURN, 0u, ts + 95 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, ts + 100 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(ec.exec_count, 2u);
+    LNV_CHECK_EQ_U64(ec.last_tag, 2u);
+
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
+/* ==== 3. Custom providers, prefix stripping, async ref-counted token safety (CP-08..11) ====== */
+
+typedef struct Wb4ProvCtx_ {
+    LnvPaletteQuery *held;
+    char last_text[128];
+    uint32_t query_calls;
+    uint32_t exec_calls;
+    uint64_t last_item_id;
+} Wb4ProvCtx_;
+
+static void wb4_prov_query_(void *user, LnvPaletteQuery *q)
+{
+    Wb4ProvCtx_ *pc = (Wb4ProvCtx_ *)user;
+    size_t len = 0u;
+    const char *t = lnv_palette_query_text(q, &len);
+    pc->query_calls++;
+    (void)snprintf(pc->last_text, sizeof(pc->last_text), "%s", t);
+    if (pc->held != NULL) lnv_palette_query_release(pc->held);
+    lnv_palette_query_retain(q);
+    pc->held = q;
+}
+
+static void wb4_prov_exec_(void *user, uint64_t item_id)
+{
+    Wb4ProvCtx_ *pc = (Wb4ProvCtx_ *)user;
+    pc->exec_calls++;
+    pc->last_item_id = item_id;
+}
+
+typedef struct Wb4WorkerArgs_ {
+    LnvPaletteQuery *q;
+    LnvAtomicU32 started;
+    uint32_t polls;
+    bool saw_cancelled;
+} Wb4WorkerArgs_;
+
+static void wb4_worker_fn_(void *user)
+{
+    Wb4WorkerArgs_ *wa = (Wb4WorkerArgs_ *)user;
+    size_t len = 0u;
+    lnv_atomic_store_u32(&wa->started, 1u, LNV_ORDER_RELEASE);
+    while (!lnv_palette_query_is_cancelled(wa->q) && wa->polls < 10000000u) {
+        (void)lnv_palette_query_text(wa->q, &len);
+        (void)lnv_palette_query_max_results(wa->q);
+        wa->polls++;
+    }
+    wa->saw_cancelled = lnv_palette_query_is_cancelled(wa->q);
+    lnv_palette_query_release(wa->q);
+}
+
+static void test_cp_providers_and_async_tokens(void)
+{
+    Wb4Env_ e;
+    LnvNode pal = {0u}, pal2 = {0u};
+    LnvPaletteProviderDesc pd;
+    LnvPaletteProviderId pid = 0u, extra_id = 0u;
+    Wb4ProvCtx_ pc;
+    LnvPaletteItem item;
+    bool accepted = true;
+    uint32_t i;
+
+    LNV_CHECK(wb4_env_init_(&e));
+    memset(&pc, 0, sizeof(pc));
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal));
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal2));
+
+    pd = lnv_palette_provider_desc_default();
+    pd.prefix_utf8 = "@";
+    pd.placeholder_utf8 = "Go to symbol...";
+    pd.query = wb4_prov_query_;
+    pd.execute = wb4_prov_exec_;
+    pd.user = &pc;
+    LNV_CHECK_OK(lnv_command_palette_add_provider(e.ui, pal, &pd, &pid));
+    LNV_CHECK(pid != 0u);
+    /* Duplicate prefix rejected. */
+    LNV_CHECK_EQ_INT(lnv_command_palette_add_provider(e.ui, pal, &pd, &extra_id), LNV_ERR_ALREADY_EXISTS);
+
+    /* Limit of 16 providers enforced. */
+    for (i = 1u; i < LNV_PALETTE_MAX_PROVIDERS; ++i) {
+        char pfx[16];
+        (void)snprintf(pfx, sizeof(pfx), "#%u", (unsigned)i);
+        pd.prefix_utf8 = pfx;
+        LNV_CHECK_OK(lnv_command_palette_add_provider(e.ui, pal, &pd, &extra_id));
+    }
+    pd.prefix_utf8 = ":over";
+    LNV_CHECK_EQ_INT(lnv_command_palette_add_provider(e.ui, pal, &pd, &extra_id), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* Prefix stripped when passed to provider. */
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, "@mySymbol"));
+    LNV_CHECK_EQ_U64(pc.query_calls, 1u);
+    LNV_CHECK(strcmp(pc.last_text, "mySymbol") == 0);
+    LNV_CHECK(!lnv_palette_query_is_cancelled(pc.held));
+
+    /* Foreign palette rejects submission cleanly (LNV_OK, accepted=false). */
+    memset(&item, 0, sizeof(item));
+    item.item_id = 42u;
+    item.label_utf8 = "mySymbol()";
+    item.enabled = true;
+    LNV_CHECK_OK(lnv_command_palette_submit_results(e.ui, pal2, pc.held, &item, 1u, true, &accepted));
+    LNV_CHECK(!accepted);
+
+    /* Bad flags rejected. */
+    item.flags = 1u;
+    LNV_CHECK_EQ_INT(lnv_command_palette_submit_results(e.ui, pal, pc.held, &item, 1u, true, &accepted),
+                     LNV_ERR_INVALID_ARGUMENT);
+    item.flags = 0u;
+
+    /* Valid submission accepted. */
+    LNV_CHECK_OK(lnv_command_palette_submit_results(e.ui, pal, pc.held, &item, 1u, true, &accepted));
+    LNV_CHECK(accepted);
+
+    /* Close cancels token; subsequent submit discarded. */
+    LNV_CHECK_OK(lnv_command_palette_close(e.ui, pal));
+    LNV_CHECK(lnv_palette_query_is_cancelled(pc.held));
+    LNV_CHECK_OK(lnv_command_palette_submit_results(e.ui, pal, pc.held, &item, 1u, true, &accepted));
+    LNV_CHECK(!accepted);
+
+    /* Worker thread outliving palette & LnvUi destruction MUST stay UAF-free! */
+    {
+        Wb4WorkerArgs_ wa;
+        LnvThread *th = NULL;
+        LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, "@async"));
+        memset(&wa, 0, sizeof(wa));
+        wa.q = pc.held;
+        lnv_palette_query_retain(wa.q);
+        lnv_atomic_store_u32(&wa.started, 0u, LNV_ORDER_RELAXED);
+        LNV_CHECK_OK(lnv_thread_create(NULL, wb4_worker_fn_, &wa, "cp-test-worker", &th));
+        while (lnv_atomic_load_u32(&wa.started, LNV_ORDER_ACQUIRE) == 0u) {
+            lnv_cpu_relax();
+        }
+        /* Destroy palette AND entire LnvUi while worker thread still holds & polls wa.q! */
+        lnv_palette_query_release(pc.held);
+        pc.held = NULL;
+        lnv_node_destroy(e.ui, pal);
+        lnv_node_destroy(e.ui, pal2);
+        wb4_env_destroy_(&e);
+        lnv_thread_join(th);
+        LNV_CHECK(wa.saw_cancelled);
+    }
+}
+
+/* ==== 4. 10,000-command fuzzy match timing (CP-15) =========================================== */
+
+static void test_cp_scale_10k_perf(void)
+{
+    enum { N = 10000 };
+    static char labels[N][48];
+    static char names[N][48];
+    static char cats[N][16];
+    uint32_t i, iter;
+    int64_t times[5];
+
+    for (i = 0u; i < N; ++i) {
+        (void)snprintf(labels[i], sizeof(labels[i]), "Action Item %u Save Document", (unsigned)i);
+        (void)snprintf(names[i], sizeof(names[i]), "mod%u.action.save_%u", (unsigned)(i % 64u), (unsigned)i);
+        (void)snprintf(cats[i], sizeof(cats[i]), "Cat%u", (unsigned)(i % 16u));
+    }
+
+    for (iter = 0u; iter < 5u; ++iter) {
+        int64_t t0 = lnv_time_now_ns();
+        uint32_t hits = 0u;
+        for (i = 0u; i < N; ++i) {
+            LnvWcpMatchResult_ mr;
+            lnv_wcp_fuzzy_match_cmd_("save doc", 8u, labels[i], names[i], cats[i], &mr);
+            if (mr.matched) hits++;
+        }
+        times[iter] = lnv_time_now_ns() - t0;
+        LNV_CHECK_EQ_U64(hits, N);
+    }
+    /* Sort 5 timings and print median. */
+    for (i = 1u; i < 5u; ++i) {
+        int64_t k = times[i];
+        uint32_t j = i;
+        while (j > 0u && times[j - 1u] > k) { times[j] = times[j - 1u]; j--; }
+        times[j] = k;
+    }
+    printf("[cp-bench] 10000 cmds fuzzy scan median: %.3f ms\n", (double)times[2] / 1e6);
+    LNV_CHECK(times[2] < 50LL * LNV_NS_PER_MS);
+}
+
+/* ==== 5. Font-loaded offscreen rendering snapshots & pixel assertions (CP-14, CP-16) ========= */
+
+static uint32_t wb4_count_diff_px_(const uint8_t *px, uint32_t w, uint32_t h, LnvColor8 bg)
+{
+    uint32_t i, diff = 0u;
+    for (i = 0u; i < w * h; ++i) {
+        int dr = (int)px[i * 4u + 0u] - (int)bg.r;
+        int dg = (int)px[i * 4u + 1u] - (int)bg.g;
+        int db = (int)px[i * 4u + 2u] - (int)bg.b;
+        if (dr < 0) dr = -dr;
+        if (dg < 0) dg = -dg;
+        if (db < 0) db = -db;
+        if (dr + dg + db > 18) diff++;
+    }
+    return diff;
+}
+
+static void wb4_save_ppm_(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
+{
+    FILE *fp = NULL;
+    uint32_t i;
+#if defined(_MSC_VER)
+    if (fopen_s(&fp, path, "wb") != 0 || fp == NULL) return;
+#else
+    fp = fopen(path, "wb");
+    if (fp == NULL) return;
+#endif
+    (void)fprintf(fp, "P6\n%u %u\n255\n", (unsigned)w, (unsigned)h);
+    for (i = 0u; i < w * h; ++i) {
+        (void)fwrite(&rgba[i * 4u], 1u, 3u, fp);
+    }
+    (void)fclose(fp);
+}
+
+static void test_cp_snapshots_and_pixels(void)
+{
+    Wb4Env_ e;
+    LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *dev = NULL;
+    LnvRender2DDesc rdesc = lnv_render2d_desc_default();
+    LnvRender2D *r2d = NULL;
+    LnvTextEngine *te = NULL;
+    LnvFontCollection *fc = NULL;
+    uint8_t *ttf = NULL;
+    size_t ttf_size = 0u;
+    LnvUiDesc ud;
+    LnvUi *ui = NULL;
+    LnvNode pal = {0u};
+    LnvCommand c = {0u};
+    LnvCommandDesc cd;
+    static const struct {
+        const char *tag;
+        LnvBuiltinTheme theme;
+        const char *query;
+        float scale;
+    } k_cases[] = {
+        {"dark_100", LNV_BUILTIN_THEME_DARK, "save", 1.0f},
+        {"light_200", LNV_BUILTIN_THEME_LIGHT, "save", 2.0f},
+        {"empty_100", LNV_BUILTIN_THEME_DARK, "zzzz_nomatch", 1.0f},
+    };
+    size_t ci;
+
+    LNV_CHECK(wb4_env_init_(&e));
+#if defined(__APPLE__)
+    gdd.flags = 0u;
+#else
+    gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    if (lnv_gpu_device_create(e.ctx, &gdd, &dev) != LNV_OK || dev == NULL) {
+        wb4_env_destroy_(&e);
+        return;
+    }
+    LNV_CHECK_OK(lnv_render2d_create(dev, &rdesc, &r2d));
+    LNV_CHECK_OK(lnv_text_engine_create(e.ctx, NULL, &te));
+    ttf = lnv_build_synth_multiscript_ttf("LnvTestSans", &ttf_size);
+    LNV_CHECK(ttf != NULL && ttf_size > 0u);
+    {
+        LnvFontSource src;
+        LnvFontCollectionDesc fcd;
+        memset(&src, 0, sizeof(src));
+        memset(&fcd, 0, sizeof(fcd));
+        src.data = ttf; src.data_size = ttf_size;
+        fcd.size = (uint32_t)sizeof(fcd); fcd.sources = &src; fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_CHECK_OK(lnv_font_collection_create(te, &fcd, &fc));
+    }
+
+    ud = lnv_ui_desc_default();
+    ud.render2d = r2d; ud.text = te; ud.fonts = fc;
+    LNV_CHECK_OK(lnv_ui_create(e.ctx, &ud, &ui));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(
+        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+
+    cd = lnv_command_desc_default();
+    cd.execute = wb4_exec_global_;
+    cd.name = "file.save"; cd.label = "Save File"; cd.category = "File"; cd.icon_name = "search";
+    cd.shortcut.key = (LnvKey)'s'; cd.shortcut.mods = LNV_MOD_CTRL;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c));
+    cd.name = "file.saveAll"; cd.label = "Save All Files"; cd.category = "File"; cd.shortcut.mods = LNV_MOD_CTRL | LNV_MOD_SHIFT;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c));
+
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COMMAND_PALETTE, &pal));
+
+    for (ci = 0u; ci < sizeof(k_cases) / sizeof(k_cases[0]); ++ci) {
+        uint32_t pw = (uint32_t)(640.0f * k_cases[ci].scale);
+        uint32_t ph = (uint32_t)(300.0f * k_cases[ci].scale);
+        uint32_t pitch = ((pw * 4u + 255u) / 256u) * 256u;
+        LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
+        LnvGpuTexture rt = {0u};
+        LnvGpuBufferDesc bd = lnv_gpu_buffer_desc_default();
+        LnvGpuBuffer rb = {0u};
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        LnvRender2DTarget tgt;
+        LnvCanvas *canvas = NULL;
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuTextureRegion reg;
+        LnvTheme *th = NULL;
+        LnvColor8 clear_c = lnv_color8(20u, 22u, 28u, 255u);
+        uint8_t *raw_buf;
+        uint8_t *rgba;
+        uint32_t y;
+        char path[128];
+
+        LNV_CHECK_OK(lnv_theme_create_builtin(e.ctx, k_cases[ci].theme, NULL, &th));
+        LNV_CHECK_OK(lnv_ui_set_theme(ui, th));
+        lnv_theme_release(th);
+        LNV_CHECK_OK(lnv_command_palette_open(ui, pal, LNV_VIEWPORT_MAIN, k_cases[ci].query));
+
+        td.width = pw; td.height = ph; td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_SRC;
+        LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &rt));
+        bd.byte_size = (uint64_t)pitch * (uint64_t)ph;
+        bd.usage = LNV_GPU_BUFFER_COPY_DST; bd.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_CHECK_OK(lnv_gpu_buffer_create(dev, &bd, NULL, &rb));
+
+        fi.width = 640.0f; fi.height = 300.0f; fi.content_scale = k_cases[ci].scale;
+        fi.time_ns = (int64_t)(ci + 1u) * 100 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+
+        memset(&tgt, 0, sizeof(tgt));
+        tgt.size = (uint32_t)sizeof(tgt); tgt.texture = rt; tgt.content_scale = k_cases[ci].scale;
+        tgt.load = LNV_GPU_LOAD_CLEAR; tgt.clear_color = clear_c;
+        LNV_CHECK_OK(lnv_gpu_begin_frame(dev, NULL));
+        LNV_CHECK_OK(lnv_render2d_begin(r2d, &tgt, &canvas));
+        LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+        LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+
+        memset(&reg, 0, sizeof(reg));
+        reg.width = pw; reg.height = ph;
+        LNV_CHECK_OK(lnv_gpu_begin_frame(dev, NULL));
+        LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(dev, &cmd));
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, pitch);
+        LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+
+        raw_buf = (uint8_t *)malloc((size_t)pitch * (size_t)ph);
+        rgba = (uint8_t *)malloc((size_t)pw * (size_t)ph * 4u);
+        LNV_CHECK(raw_buf != NULL && rgba != NULL);
+        LNV_CHECK_OK(lnv_gpu_buffer_read(dev, rb, 0u, raw_buf, (size_t)pitch * (size_t)ph));
+        for (y = 0u; y < ph; ++y) {
+            memcpy(rgba + (size_t)y * pw * 4u, raw_buf + (size_t)y * pitch, (size_t)pw * 4u);
+        }
+        free(raw_buf);
+
+        /* Must draw substantial non-background pixels (palette card, rows, highlights, or empty state). */
+        LNV_CHECK(wb4_count_diff_px_(rgba, pw, ph, clear_c) > (pw * ph) / 6u);
+        (void)snprintf(path, sizeof(path), "D:/LnvBuild/neon/wb04_%s.ppm", k_cases[ci].tag);
+        wb4_save_ppm_(path, rgba, pw, ph);
+        free(rgba);
+
+        LNV_CHECK_OK(lnv_command_palette_close(ui, pal));
+        lnv_gpu_buffer_destroy(dev, rb);
+        lnv_gpu_texture_destroy(dev, rt);
+    }
+
+    lnv_node_destroy(ui, pal);
+    lnv_ui_destroy(ui);
+    lnv_font_collection_release(fc);
+    lnv_text_engine_destroy(te);
+    free(ttf);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    wb4_env_destroy_(&e);
+}
+
+LNV_TEST_SUITE(ui_workbench_p4) = {
+    {"ui.workbench.cp_fuzzy_ranking", test_cp_fuzzy_ranking},
+    {"ui.workbench.cp_focus_scope_keyboard_and_a11y", test_cp_focus_scope_keyboard_and_a11y},
+    {"ui.workbench.cp_providers_and_async_tokens", test_cp_providers_and_async_tokens},
+    {"ui.workbench.cp_scale_10k_perf", test_cp_scale_10k_perf},
+    {"ui.workbench.cp_snapshots_and_pixels", test_cp_snapshots_and_pixels},
+};
+LNV_TEST_SUITE_COUNT(ui_workbench_p4);
