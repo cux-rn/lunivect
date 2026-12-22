@@ -59,6 +59,7 @@ typedef struct TestBackend {
     LnvResult next_execute_result;
     LnvResult next_create_result;
     LnvResult next_recreate_result;
+    LnvResult next_present_result;
     /* device loss recovery (device_release / device_recreate) */
     bool gpu_lost;                      /* an injected DEVICE_LOST: queued frames never complete */
     bool device_alive;
@@ -68,6 +69,13 @@ typedef struct TestBackend {
     /* frame pacing (swapchain_wait) */
     uint32_t swapchain_waits;
     LnvResult next_wait_result;         /* returned once by the next swapchain_wait */
+    /* presentation feedback (RFC-0033 §2.3) */
+    bool feedback_enabled;
+    uint32_t feedback_set_calls;
+    uint64_t feedback_last_present_count;
+    LnvResult feedback_enable_result;
+    LnvGpuPresentFeedback feedback_queue[8];
+    uint32_t feedback_queue_count;
     /* RFC-0022 test hooks */
     bool has_format_features_override;
     LnvGpuFormatFeatures format_features_table[20];
@@ -97,6 +105,8 @@ typedef struct TestBackend {
 void tb_init(TestBackend *tb, bool host_completion);
 /* Remove the optional timing SPI group and set caps.timestamp_queries = false. */
 void tb_disable_timing(TestBackend *tb);
+/* Install optional RFC-0033 §2.3 presentation feedback SPI slots. */
+void tb_enable_present_feedback(TestBackend *tb);
 /* The simulated GPU finishes every frame <= frame (bounded by the last ended frame). */
 void tb_complete(TestBackend *tb, uint64_t frame);
 /* Release the backend's memory after the device that owned it was destroyed. */

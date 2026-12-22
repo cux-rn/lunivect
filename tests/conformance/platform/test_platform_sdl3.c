@@ -1237,7 +1237,9 @@ static DWORD WINAPI win32_stall_inject_thread_(LPVOID param)
     Win32StallInjectArgs_ *a = (Win32StallInjectArgs_ *)param;
     uint32_t i;
     WaitForSingleObject(a->start_ev, 5000u);
-    Sleep(4u); /* wait until main thread is inside its 40 ms stall */
+    /* Use lnv_sleep_ns (CREATE_WAITABLE_TIMER_HIGH_RESOLUTION on Win10 1803+) so the 4 ms lead-in
+     * and 2 ms spacing stay accurate after SDL_HINT_TIMER_RESOLUTION="0" leaves OS tick at 15.6 ms. */
+    lnv_sleep_ns(4 * LNV_NS_PER_MS); /* wait until main thread is inside its 45 ms stall */
     for (i = 0u; i < a->pairs; i++) {
         INPUT inp[2];
         int64_t now = lnv_time_now_ns();
@@ -1252,7 +1254,7 @@ static DWORD WINAPI win32_stall_inject_thread_(LPVOID param)
         inp[1].ki.wScan = 0x6Bu;
         inp[1].ki.dwFlags = KEYEVENTF_KEYUP;
         (void)SendInput(2u, inp, (int)sizeof(INPUT));
-        Sleep(2u);
+        lnv_sleep_ns(2 * LNV_NS_PER_MS);
     }
     return 0;
 }
@@ -1637,7 +1639,7 @@ static void test_raw_input_conformance(void)
 
         stall_start_ns = lnv_time_now_ns();
         SetEvent(args.start_ev);
-        Sleep(45u); /* Deliberate main-thread render stall (45 ms) */
+        lnv_sleep_ns(45 * LNV_NS_PER_MS); /* Deliberate main-thread render stall (45 ms, high-res timer) */
         stall_end_ns = lnv_time_now_ns();
 
         WaitForSingleObject(th, 5000u);
@@ -5534,6 +5536,195 @@ static void test_overlay_window_sdl3(void)
     sfx_destroy(&f);
 }
 
+#if defined(_WIN32)
+typedef LONG (NTAPI *LnvNtQueryTimerResolutionFn_)(PULONG min_res, PULONG max_res, PULONG cur_res);
+
+static bool query_timer_res_100ns_(ULONG *out_min, ULONG *out_max, ULONG *out_cur)
+{
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    LnvNtQueryTimerResolutionFn_ fn = NULL;
+    if (ntdll == NULL) return false;
+    fn = (LnvNtQueryTimerResolutionFn_)(uintptr_t)GetProcAddress(ntdll, "NtQueryTimerResolution");
+    if (fn == NULL) return false;
+    return fn(out_min, out_max, out_cur) == 0;
+}
+
+static double measure_sleep1_avg_ms_(int rounds)
+{
+    int64_t t0, t1;
+    int i;
+    /* Warm up one Sleep(1) to avoid first-slice quantization bias. */
+    Sleep(1);
+    t0 = lnv_time_now_ns();
+    for (i = 0; i < rounds; ++i) Sleep(1);
+    t1 = lnv_time_now_ns();
+    return ((double)(t1 - t0) / 1e6) / (double)rounds;
+}
+
+typedef struct WakeNoWinArg_ {
+    LnvPlatform *p;
+} WakeNoWinArg_;
+
+static void wake_no_win_thread_(void *user)
+{
+    WakeNoWinArg_ *a = (WakeNoWinArg_ *)user;
+    lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    lnv_platform_wake(a->p);
+}
+#endif
+
+static void test_timer_resolution_and_wait(void)
+{
+    SdlFx f;
+    bool skipped = false;
+    static const int k_targets_ms[3] = {2, 5, 8};
+    size_t ti;
+    LnvEvent ev;
+#if defined(_WIN32)
+    ULONG min_r = 0u, max_r = 0u, cur_before = 0u, cur_after = 0u;
+    bool have_ntq = query_timer_res_100ns_(&min_r, &max_r, &cur_before);
+    double sleep_before = measure_sleep1_avg_ms_(10);
+    double sleep_after = 0.0;
+    const char *hint = NULL;
+    (void)SDL_ResetHint(SDL_HINT_TIMER_RESOLUTION);
+#endif
+
+    if (!sfx_init(&f, &skipped)) return;
+#if defined(_WIN32)
+    hint = SDL_GetHint(SDL_HINT_TIMER_RESOLUTION);
+    sleep_after = measure_sleep1_avg_ms_(10);
+    if (have_ntq) (void)query_timer_res_100ns_(&min_r, &max_r, &cur_after);
+    printf("  timer_res: hint=%s sleep1_before=%.2fms sleep1_after=%.2fms ntq_before=%lu ntq_after=%lu (100ns)\n",
+           hint != NULL ? hint : "(null)", sleep_before, sleep_after,
+           (unsigned long)cur_before, (unsigned long)cur_after);
+    LNV_CHECK(hint != NULL && strcmp(hint, "0") == 0);
+    if (have_ntq) {
+        /* NtQueryTimerResolution returns 100 ns units (larger = coarser). Only assert OS tick did
+         * not become finer than before (or remains >= 10 ms); Sleep(1) averages jitter and are printed only. */
+        LNV_CHECK(cur_after >= cur_before || cur_after >= 100000u);
+    } else if (sleep_before >= 8.0) {
+        LNV_CHECK(sleep_after >= 8.0);
+    }
+#endif
+
+    for (ti = 0u; ti < 3u; ++ti) {
+        int target_ms = k_targets_ms[ti];
+        int r, i, j, rounds = 10, retries = 0;
+        double samples[10];
+        double sum_ms = 0.0, min_ms = 1e9, max_ms = 0.0, avg_ms, med_ms;
+        /* Drain any startup events first. */
+        while (lnv_platform_poll_event(f.p, &ev)) {}
+        for (r = 0; r < rounds; ++r) {
+            int64_t t0 = lnv_time_now_ns();
+            bool got = lnv_platform_wait_event(f.p, (int64_t)target_ms * LNV_NS_PER_MS, &ev);
+            double dt_ms = (double)(lnv_time_now_ns() - t0) / 1e6;
+            if (got && retries < 20) {
+                retries++;
+                --r;
+                continue;
+            }
+            LNV_CHECK(!got);
+            samples[r] = dt_ms;
+            sum_ms += dt_ms;
+            if (dt_ms < min_ms) min_ms = dt_ms;
+            if (dt_ms > max_ms) max_ms = dt_ms;
+        }
+        for (i = 0; i < rounds; ++i) {
+            for (j = i + 1; j < rounds; ++j) {
+                if (samples[j] < samples[i]) {
+                    double tmp = samples[i];
+                    samples[i] = samples[j];
+                    samples[j] = tmp;
+                }
+            }
+        }
+        med_ms = (samples[rounds / 2 - 1] + samples[rounds / 2]) * 0.5;
+        avg_ms = sum_ms / (double)rounds;
+        printf("  wait_%dms: min=%.2f med=%.2f avg=%.2f max=%.2f med_err=%+.2fms\n",
+               target_ms, min_ms, med_ms, avg_ms, max_ms, med_ms - (double)target_ms);
+        LNV_CHECK(med_ms >= (double)target_ms - 0.5);
+#if defined(_WIN32)
+        /* T5-PERF-07 specifically guarantees high-res timed waits on Windows. */
+        LNV_CHECK(med_ms <= (double)target_ms + 4.0);
+#else
+        /* Non-Windows keeps unchanged SDL_WaitEventTimeout. macOS CI VMs measured a ~9 ms floor
+         * (run 50992632865: wait_2ms min=6.89 med=9.10, wait_5ms min=6.06 med=9.13,
+         * wait_8ms min=9.16 med=9.56; real Mac untested, KI-1115), so guard against hangs only. */
+        LNV_CHECK(med_ms <= (double)target_ms + 25.0);
+#endif
+    }
+
+#if defined(_WIN32)
+    /* Cross-thread wake with no open window must return well before the 500 ms deadline. */
+    {
+        WakeNoWinArg_ wa;
+        LnvThread *thr = NULL;
+        int64_t t0;
+        double dt_ms;
+        wa.p = f.p;
+        LNV_REQUIRE(lnv_thread_create(NULL, wake_no_win_thread_, &wa, "wake-nowin", &thr) == LNV_OK);
+        t0 = lnv_time_now_ns();
+        (void)lnv_platform_wait_event(f.p, 500 * LNV_NS_PER_MS, &ev);
+        dt_ms = (double)(lnv_time_now_ns() - t0) / 1e6;
+        lnv_thread_join(thr);
+        printf("  wake_no_window: %.2fms\n", dt_ms);
+        LNV_CHECK(dt_ms < 150.0);
+    }
+    sfx_destroy(&f);
+
+    /* Explicit app-set SDL_HINT_TIMER_RESOLUTION must be respected (not overwritten to "0"). */
+    (void)SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, "2");
+    if (sfx_init(&f, &skipped)) {
+        hint = SDL_GetHint(SDL_HINT_TIMER_RESOLUTION);
+        LNV_CHECK(hint != NULL && strcmp(hint, "2") == 0);
+        sfx_destroy(&f);
+    }
+    (void)SDL_ResetHint(SDL_HINT_TIMER_RESOLUTION);
+#else
+    sfx_destroy(&f);
+#endif
+}
+
+typedef struct DialogCbWakeArg_ {
+    void *req;
+} DialogCbWakeArg_;
+
+static void dialog_cb_wake_thread_(void *user)
+{
+    static const char *const k_files[] = {"C:/example.txt", NULL};
+    DialogCbWakeArg_ *a = (DialogCbWakeArg_ *)user;
+    lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    lnv_sdl_dialog_fire_cb_for_test_(a->req, k_files, 0);
+}
+
+/* Regression (PR #411 item 1): dialog callbacks push SDL events from a worker thread without
+ * calling lnv_platform_wake; timed waits using MsgWaitForMultipleObjectsEx must still wake promptly. */
+static void test_dialog_callback_wakes_wait(void)
+{
+    SdlFx f;
+    bool skipped = false;
+    DialogCbWakeArg_ da;
+    LnvThread *thr = NULL;
+    LnvEvent ev;
+    int64_t t0;
+    double dt_ms = 0.0;
+    bool got = false;
+    if (!sfx_init(&f, &skipped)) return;
+    while (lnv_platform_poll_event(f.p, &ev)) {}
+    da.req = lnv_sdl_dialog_make_req_for_test_(f.p, 42u);
+    LNV_REQUIRE(da.req != NULL);
+    LNV_REQUIRE(lnv_thread_create(NULL, dialog_cb_wake_thread_, &da, "dlg-wake", &thr) == LNV_OK);
+    t0 = lnv_time_now_ns();
+    got = lnv_platform_wait_event(f.p, 500 * LNV_NS_PER_MS, &ev);
+    dt_ms = (double)(lnv_time_now_ns() - t0) / 1e6;
+    lnv_thread_join(thr);
+    printf("  dialog_callback_wake: got=%d type=0x%x req_id=%llu dt=%.2fms\n",
+           got ? 1 : 0, (unsigned)ev.type, (unsigned long long)ev.u.dialog.request_id, dt_ms);
+    LNV_CHECK(got && ev.type == LNV_EVENT_FILE_DIALOG && ev.u.dialog.request_id == 42u);
+    LNV_CHECK(dt_ms < 150.0);
+    sfx_destroy(&f);
+}
+
 #if defined(__linux__) && !defined(__ANDROID__)
 static bool has_exe_in_path_(const char *name)
 {
@@ -6703,6 +6894,8 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.app_menu_native_contract", test_app_menu_native_contract},
     {"conformance.platform.keep_awake_and_raise_sdl3", test_keep_awake_and_raise_sdl3},
     {"conformance.platform.screensaver_allowed_by_default", test_screensaver_allowed_by_default},
+    {"conformance.platform.timer_resolution_and_wait", test_timer_resolution_and_wait},
+    {"conformance.platform.dialog_callback_wakes_wait", test_dialog_callback_wakes_wait},
     {"conformance.platform.overlay_window_sdl3", test_overlay_window_sdl3},
     {"conformance.platform.media_controls", test_media_controls_sdl3},
 #if defined(_WIN32)

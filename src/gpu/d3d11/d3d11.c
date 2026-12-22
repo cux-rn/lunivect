@@ -32,6 +32,7 @@
 #include <windows.h>
 #include <d3d11_4.h>
 #include <dxgi1_6.h>
+#include "../common/dxgi_feedback_win32.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -154,6 +155,8 @@ typedef struct LnvD3DSwapchain_ {
     LnvGpuPresentMode mode;
     UINT flags;
     uint32_t width, height;
+    HWND hwnd;
+    LnvDxgiFeedback_ feedback;
     bool composition;              /* DirectComposition premultiplied-alpha swapchain (RFC-0030) */
     bool slot_ready;               /* swapchain_wait took the waitable's signal for the next acquire */
 } LnvD3DSwapchain_;
@@ -2473,6 +2476,7 @@ static LnvResult lnv_d3d_swapchain_create(void *self, const LnvGpuSwapchainDesc 
                       : chosen == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM
                                                                   : s->view_format;
     s->mode = desc->present_mode;
+    s->hwnd = hwnd;
     s->composition = want_premul;
     /* DXGI forbids ALLOW_TEARING on DirectComposition swapchains (RFC-0030 §2). */
     s->flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
@@ -2574,8 +2578,11 @@ static LnvResult lnv_d3d_swapchain_resize(void *self, LnvGpuNative n, uint32_t w
         LNV_D3D_RELEASE(saved_dsv);
     }
     if (SUCCEEDED(hr)) {
+        UINT last_pc = 0u;
+        HRESULT pc_hr = s->feedback.enabled ? LNV_COM(s->swapchain, GetLastPresentCount, &last_pc) : E_FAIL;
         s->width = width;
         s->height = height;
+        lnv_dxgi_fb_on_resize_(&s->feedback, pc_hr, last_pc);
     }
     return lnv_d3d_result_(d, hr, "ResizeBuffers");
 }
@@ -2643,8 +2650,44 @@ static LnvResult lnv_d3d_swapchain_present(void *self, LnvGpuNative n)
     UINT sync = s->mode == LNV_GPU_PRESENT_FIFO ? 1u : 0u;
     UINT flags = (!s->composition && s->mode == LNV_GPU_PRESENT_IMMEDIATE && d->tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
     HRESULT hr = LNV_COM(s->swapchain, Present, sync, flags);
-    if (hr == DXGI_STATUS_OCCLUDED) return LNV_OK;
+    if (hr == DXGI_STATUS_OCCLUDED || SUCCEEDED(hr)) {
+        if (s->feedback.enabled) {
+            UINT last_pc = 0u;
+            HRESULT pc_hr = LNV_COM(s->swapchain, GetLastPresentCount, &last_pc);
+            lnv_dxgi_fb_on_present_(&s->feedback, hr, pc_hr, last_pc);
+        }
+        if (hr == DXGI_STATUS_OCCLUDED) return LNV_OK;
+    }
     return lnv_d3d_result_(d, hr, "Present");
+}
+
+static LnvResult lnv_d3d_swapchain_set_present_feedback(void *self, LnvGpuNative n, bool enabled,
+                                                        uint64_t present_count)
+{
+    LnvD3DSwapchain_ *s = LNV_D3D_PTR(LnvD3DSwapchain_, n);
+    DXGI_FRAME_STATISTICS stats;
+    UINT last_pc = 0u;
+    HRESULT stats_hr = S_OK, pc_hr = S_OK;
+    LNV_UNUSED(self);
+    if (enabled) {
+        memset(&stats, 0, sizeof(stats));
+        stats_hr = LNV_COM(s->swapchain, GetFrameStatistics, &stats);
+        pc_hr = LNV_COM(s->swapchain, GetLastPresentCount, &last_pc);
+    }
+    return lnv_dxgi_fb_set_enabled_(&s->feedback, s->hwnd, enabled, present_count, stats_hr, pc_hr, last_pc);
+}
+
+static uint32_t lnv_d3d_swapchain_poll_present_feedback(void *self, LnvGpuNative n,
+                                                        LnvGpuPresentFeedback *out, uint32_t capacity)
+{
+    LnvD3DSwapchain_ *s = LNV_D3D_PTR(LnvD3DSwapchain_, n);
+    DXGI_FRAME_STATISTICS stats;
+    HRESULT hr;
+    LNV_UNUSED(self);
+    if (!s->feedback.enabled || out == NULL || capacity == 0u) return 0u;
+    memset(&stats, 0, sizeof(stats));
+    hr = LNV_COM(s->swapchain, GetFrameStatistics, &stats);
+    return lnv_dxgi_fb_consume_(&s->feedback, hr, &stats, out, capacity);
 }
 
 /* ==== GPU timing (RFC-0005) ================================================================================ */
@@ -2801,6 +2844,8 @@ static const LnvGpuBackendInterface lnv_d3d_iface_ = {
     lnv_d3d_format_features,
     lnv_d3d_compute_pipeline_create,
     lnv_d3d_compute_pipeline_destroy,
+    lnv_d3d_swapchain_set_present_feedback,
+    lnv_d3d_swapchain_poll_present_feedback,
 };
 
 static LnvD3D11_ *lnv_d3d_new_(LnvContext *ctx)
