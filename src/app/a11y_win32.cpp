@@ -1312,7 +1312,9 @@ public:
             }
             break;
         case UIA_TogglePatternId:
-            if (role == LNV_ROLE_CHECKBOX || role == LNV_ROLE_SWITCH) {
+            if (role == LNV_ROLE_CHECKBOX || role == LNV_ROLE_SWITCH ||
+                (role == LNV_ROLE_BUTTON &&
+                 (info.base.states & (LNV_SEM_STATE_CHECKED | LNV_SEM_STATE_MIXED)) != 0u)) {
                 *ret = static_cast<IToggleProvider *>(this);
                 AddRef();
             }
