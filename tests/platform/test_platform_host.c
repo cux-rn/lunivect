@@ -4,6 +4,9 @@
  * checks. Runs everywhere, Android included (no display needed).
  * SPDX-License-Identifier: MIT
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE 1   /* O_CLOEXEC, kill and flock with -std=c17 */
+#endif
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/platform.h"
@@ -6498,8 +6501,8 @@ static void test_host_single_instance_and_open_files(void)
         }
         deadline = lnv_time_now_ns() + 1500ll * LNV_NS_PER_MS;
         while (lnv_time_now_ns() < deadline) {
-            pid_t w = waitpid(pid, &status, WNOHANG);
-            if (w == pid) { exited = true; break; }
+            pid_t done = waitpid(pid, &status, WNOHANG);
+            if (done == pid) { exited = true; break; }
             lnv_sleep_ns(10 * LNV_NS_PER_MS);
         }
         if (!exited) {

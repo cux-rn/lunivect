@@ -6180,6 +6180,7 @@ static void test_media_controls_wake_no_deadlock(void)
 }
 #endif
 
+#if defined(_WIN32)
 typedef struct ArtFailAlloc_ {
     LnvAllocator iface;
     const LnvAllocator *inner;
@@ -6206,7 +6207,6 @@ static void art_fail_free_(void *user, void *ptr, size_t size, size_t alignment)
     a->inner->free(a->inner->user, ptr, size, alignment);
 }
 
-#if defined(_WIN32)
 /* 52-platform-new #9: SetLayeredWindowAttributes fails on a window reparented to HWND_MESSAGE;
  * set_opacity must return LNV_ERR_IO and revert the WS_EX_LAYERED bit it added. */
 static void test_set_opacity_rollback_sdl3(void)
