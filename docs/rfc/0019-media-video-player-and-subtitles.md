@@ -793,13 +793,23 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 2. **Seek 与 `generation` 契约**：
    - 三种 Seek 均在属主线程**异步投递**（零解码 IO），由后台工作线程（或手动模式下的 `step_manual`）执行；
    - 连续快速调用 `LNV_MEDIA_SEEK_SCRUB` 时，合并旧请求并节流至每 `scrub_throttle_ns`（默认 50 ms）执行一次关键帧解码；随后调用 `EXACT` 或 `FAST` 会立即取消挂起的 `SCRUB` 并执行最终定位；
-   - Seek 完成时将音频流 `lnv_audio_stream_seek_reset` 与视频首帧对齐，递增 `generation`（`+1`），并发送 `LNV_MEDIA_EVENT_SEEK_COMPLETED`。
+   - Seek 完成时将音频流 `lnv_audio_stream_seek_reset` 与视频首帧对齐，递增 `generation`（`+1`），并发送 `LNV_MEDIA_EVENT_SEEK_COMPLETED`。该事件只回应 `lnv_media_player_seek()`，合并的请求只回应一次；`stop()`、重播、循环、换轨和速率恢复时播放器自己的定位不发；
+   - 目标限制在 `[0, duration]`；从投递起 `position()` 就报告目标，声音到位后时钟才继续走；`ERROR` 状态返回 `LNV_ERR_PRECONDITION`；`ENDED` 状态下 seek 后变为 `PAUSED`。
 3. **GPU 设备丢失恢复严格顺序（`07-memory` §4、`PoC-9`）**：
    - 收到 `LNV_EVENT_GPU_DEVICE_LOST`（或 `acquire_frame` 返回 `LNV_ERR_DEVICE_LOST`）后，应用必须在调用 `lnv_gpu_device_recover` / `restore_*` **之前**调用 `lnv_media_player_on_device_lost(player)`；
-   - `on_device_lost` 同步暂停后台解码、保存 `resume_pts_ns` 与 `was_playing`、销毁播放器持有的全部 `LnvGpuTexture`（含导入的零拷贝平面纹理）与平台解码器 GPU 上下文，并置状态为 `LNV_MEDIA_PLAYER_DEVICE_LOST`；
-   - GPU 设备恢复后调用 `lnv_media_player_on_device_restored(player)`，播放器重建与新设备绑定的解码器与 GPU 呈现环，对 `resume_pts_ns` 发起 `LNV_MEDIA_SEEK_EXACT`，若 `was_playing == true` 则自动恢复播放。
+   - `on_device_lost` 同步暂停后台解码、保存 `resume_pts_ns` 与原来的状态、销毁播放器持有的全部 `LnvGpuTexture`（含导入的零拷贝平面纹理）与平台解码器 GPU 上下文，并置状态为 `LNV_MEDIA_PLAYER_DEVICE_LOST`；
+   - GPU 设备恢复后调用 `lnv_media_player_on_device_restored(player)`，播放器重建与新设备绑定的解码器与 GPU 呈现环，对 `resume_pts_ns` 发起 `LNV_MEDIA_SEEK_EXACT`，并回到原来的状态：正在播放的继续播放，已经 `ENDED` 的仍是 `ENDED`，其余为 `PAUSED`。
 4. **GPU 呈现环防竞态（零撕裂、零覆写）**：
    - 播放器在 GPU 属主线程维护 `frames_in_flight + 1` 槽位的呈现环；每次向槽位执行 `CopySubresourceRegion` / `lnv_gpu_texture_update` / `CVMetalTextureCache` 导入前，仅选用 `last_used_frame <= lnv_gpu_completed_frame(gpu)` 的空闲槽（`RFC-0009`），并用 `lnv_gpu_current_frame(gpu)` 标记本次使用帧号。稳态播放期间呈现环纹理复用，**零堆分配、零每帧新建纹理**。
+5. **播放结束、循环与停止**：
+   - `ENDED` 的条件是所选轨道全部放完：最后一个样本已离开扬声器（计入设备延迟），最后一帧已显示完它的时长（没有取走的画面到时间就丢掉，不影响结束；应用隔多久查一次，`ENDED` 最多就晚多久）。容器声明的时长可能缺失或有误，只在没有任何解码器时作数。`position()`、`poll_event()`、`acquire_frame()` 都会推进这个判断，只放声音的应用不需要调用 `acquire_frame()`；文件带视频轨而应用不取帧时，应以 `UINT32_MAX` 关掉视频轨，省下解码；
+   - `LOOP`：没有视频轨时，解码器回到 0 后接着写同一个音频流，两轮之间没有间隙；有视频轨时，放完后定位到 0。每轮 `generation` 加 1，`position()` 属于正在听到的那一轮。不能定位的源放一遍后 `ENDED`；
+   - 不能定位的源 `stop()` 后停在 `READY`、位置 0；此时或 `ENDED` 后调用 `play()` 返回 `LNV_ERR_UNSUPPORTED`，应用需要重新打开它；
+   - 速率超出 `[0.5, 2]` 期间音频流暂停，解码跟着时钟走并丢弃输出；速率恢复后声音从当前位置接上；
+   - 换轨从当前位置继续，不调用读取器的 `cancel`，会等正在进行的一次读取；只有 `close()`、`destroy()` 调用它。不能定位的源只能放打开时选的轨道：可以关掉，不能换（`LNV_ERR_UNSUPPORTED`）；
+   - `pause()` 后设备还会放完已经交给它的声音（蓝牙可达几百毫秒），`position()` 跟着走到最后听到的位置再停，恢复时不跳；
+   - 输出因设备断开自己暂停了流（`LNV_AUDIO_ON_DISCONNECT_PAUSE`）时，`play()` 让声音继续；
+   - 每个错误只报告一次，之后停止解码；`stop()` 可以离开 `ERROR`。
 
 ---
 
@@ -909,4 +919,5 @@ LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node,
 
 ## 修订记录
 
+- **2026-12-23（Claude，`T5-OPUS-A`）**：§5.3 第 2 条补充 `SEEK_COMPLETED` 的范围、目标上限和定位期间的位置；新增第 5 条，写明播放结束、循环、停止、静音速率、换轨和错误的行为。公共函数与结构体不变。
 - **2026-12-10（Claude / Neon，PR #161 & `T4-MED-04`）**：明确 §3.1 视频尺寸总像素上限为 8K UHD（`8192 × 4320 = 35,389,440`，横竖屏统一由解封装器与解码器拒绝）；明确 §6.1 `VideoView.fit` 影响 `measure` 与绘制区域计算，且 `fit=none` 按 1 视频像素 = 1 DIP 显示。

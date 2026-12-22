@@ -15,6 +15,7 @@ Grouped, searchable property inspector supporting metadata-driven UI node reflec
 | `nameColumnRatio` | `LNV_PROP_NAME_COLUMN_RATIO` | `Float` | `0.42` | bindable | Fraction of width allocated to the property name column. |
 | `rowHeight` | `LNV_PROP_ROW_HEIGHT` | `Float` | `28.0` | bindable | Fixed property row height in DIP. |
 | `scrollOffset` | `LNV_PROP_SCROLL_OFFSET` | `Point` | `[0.0, 0.0]` | bindable, animatable | Current scroll offset in DIP. |
+| `smoothScroll` | `LNV_PROP_SMOOTH_SCROLL` | `Bool` | `false` | bindable | Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion. |
 
 ## Events
 

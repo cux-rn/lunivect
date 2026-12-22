@@ -8,6 +8,7 @@ LNV_DECLARE_SUITE(media)
 LNV_DECLARE_SUITE(media_video)
 LNV_DECLARE_SUITE(media_subtitle)
 LNV_DECLARE_SUITE(media_player)
+LNV_DECLARE_SUITE(media_player_transport)
 
 int main(int argc, char **argv)
 {
@@ -16,6 +17,7 @@ int main(int argc, char **argv)
         LNV_SUITE_REF(media_video),
         LNV_SUITE_REF(media_subtitle),
         LNV_SUITE_REF(media_player),
+        LNV_SUITE_REF(media_player_transport),
     };
     return lnv_test_run(suites, sizeof(suites) / sizeof(suites[0]), argc, argv);
 }

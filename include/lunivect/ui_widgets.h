@@ -168,7 +168,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TAB_VIEW_ICON_NAME 102u /* String · TabView */
 #define LNV_PROP_TAB_VIEW_TITLE 103u /* String · TabView */
 #define LNV_PROP_CHECKABLE 104u /* Bool · MenuItem */
-#define LNV_PROP_DISMISSIBLE 105u /* Bool · Dialog, Toast */
+#define LNV_PROP_DISMISSIBLE 105u /* Bool · Dialog */
 #define LNV_PROP_MODAL 106u /* Bool · Dialog */
 #define LNV_PROP_SELECTED_INDEX 107u /* Int32 · ComboBox, TabView */
 #define LNV_PROP_SHORTCUT_TEXT 108u /* String · MenuItem */
@@ -189,14 +189,14 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MIN_LINES 123u /* Int32 · TextArea */
 #define LNV_PROP_TAB_SIZE 124u /* Int32 · TextArea */
 #define LNV_PROP_WORD_WRAP 125u /* Bool · TextArea */
-#define LNV_PROP_DURATION_MS 126u /* Int32 · Toast */
+#define LNV_PROP_DURATION_MS 126u
 #define LNV_PROP_EDITABLE 127u /* Bool · ComboBox */
 #define LNV_PROP_FILTERABLE 128u /* Bool · ComboBox */
 #define LNV_PROP_MAX_DROPDOWN_HEIGHT 129u /* Length · ComboBox */
 #define LNV_PROP_MAX_VISIBLE 130u /* Int32 · Toast */
 #define LNV_PROP_OPEN 131u /* Bool · ComboBox */
 #define LNV_PROP_PLACEMENT 132u /* Enum · Toast */
-#define LNV_PROP_SEVERITY 133u /* Enum · Toast; values: LnvToastSeverity (ui_pro.h) */
+#define LNV_PROP_SEVERITY 133u
 #define LNV_PROP_DECIMALS 134u /* Int32 · SpinBox */
 #define LNV_PROP_HEADER_HEIGHT 135u /* Float · TableView */
 #define LNV_PROP_INDENT 136u /* Float · TreeView */
@@ -212,6 +212,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_OVERFLOW_ENABLED 146u /* Bool · ToolBar */
 #define LNV_PROP_AUTO_HIDE_ON_NATIVE_APP_MENU 147u /* Bool · MenuBar */
 #define LNV_PROP_SHOW_MNEMONICS 148u /* Enum · MenuBar */
+#define LNV_PROP_SMOOTH_SCROLL 149u /* Bool · ListView, Menu, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */

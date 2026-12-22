@@ -46,7 +46,6 @@
     "direction",
     "dismissible",
     "displayMode",
-    "durationMs",
     "editable",
     "enabled",
     "estimatedItemExtent",
@@ -113,13 +112,13 @@
     "selectable",
     "selectedIndex",
     "selectionMode",
-    "severity",
     "shortcutText",
     "showCloseButton",
     "showDescriptions",
     "showHeader",
     "showMnemonics",
     "showSubtitles",
+    "smoothScroll",
     "source",
     "splitterHitThickness",
     "splitterThickness",
@@ -772,20 +771,6 @@
         "iconTextBeside",
         "iconTextBelow"
       ]
-    },
-    "durationMs": {
-      "id": 126,
-      "owner": "Toast",
-      "type": "Int32",
-      "default": 4000,
-      "attached": false,
-      "inherits": false,
-      "bindable": true,
-      "animatable": false,
-      "affects": [
-        "semantics"
-      ],
-      "min": 0
     },
     "editable": {
       "id": 127,
@@ -1789,26 +1774,6 @@
         "multiple"
       ]
     },
-    "severity": {
-      "id": 133,
-      "owner": "Toast",
-      "type": "Enum",
-      "default": "info",
-      "attached": false,
-      "inherits": false,
-      "bindable": true,
-      "animatable": false,
-      "affects": [
-        "render",
-        "semantics"
-      ],
-      "values": [
-        "info",
-        "success",
-        "warning",
-        "error"
-      ]
-    },
     "shortcutText": {
       "id": 108,
       "owner": "MenuItem",
@@ -1898,6 +1863,17 @@
       "affects": [
         "render"
       ]
+    },
+    "smoothScroll": {
+      "id": 149,
+      "owner": "ListView",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": []
     },
     "source": {
       "id": 67,

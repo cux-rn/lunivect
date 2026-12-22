@@ -1532,6 +1532,56 @@ static void rv430_b11_exec_cb_(void *user, uint64_t item_id)
     c->exec_id = item_id;
 }
 
+/* Memory runs out in the refresh that a changed command causes while a provider's results are in the list. */
+static void test_mixed_refresh_oom(void)
+{
+    Wb4Env_ e;
+    LnvNode pal = {0u};
+    LnvPaletteProviderDesc pd;
+    LnvPaletteProviderId pid = 0u;
+    Rv430B11Ctx_ ctx;
+    LnvPaletteItem it[3];
+    LnvCommand c = {0u};
+    LnvCommandDesc cd = lnv_command_desc_default();
+    LnvSemanticId ids[8];
+    bool acc = false;
+    uint32_t i;
+
+    memset(&ctx, 0, sizeof(ctx));
+    LNV_REQUIRE(wb4_env_init_(&e));
+    cd.name = "mix.cmd"; cd.label = "Built in"; cd.execute = wb4_noop_exec_;
+    LNV_REQUIRE(lnv_ui_command_create(e.ui, &cd, &c) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    ctx.ui = e.ui; ctx.pal = pal;
+    pd = lnv_palette_provider_desc_default();
+    pd.prefix_utf8 = ""; pd.query = rv430_b11_q_cb_; pd.execute = rv430_b11_exec_cb_; pd.user = &ctx;
+    LNV_CHECK_OK(lnv_command_palette_add_provider(e.ui, pal, &pd, &pid));
+    memset(it, 0, sizeof(it));
+    it[0].item_id = 1u; it[0].label_utf8 = "first";  it[0].enabled = true;
+    it[1].item_id = 2u; it[1].label_utf8 = "second"; it[1].enabled = true;
+    it[2].item_id = 3u; it[2].label_utf8 = "third";  it[2].enabled = true;
+    for (i = 0u; i < 40u; ++i) {
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        int64_t t = (int64_t)(i + 1u) * 100 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, ""));
+        LNV_CHECK_OK(lnv_command_palette_submit_results(e.ui, pal, ctx.last_q, it, 3u, true, &acc));
+        LNV_CHECK(acc);
+        wb4_pump_(e.ui, t);
+        LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(pal), ids, 8u), 5u); /* field, 4 rows */
+        lnv_ui_command_set_enabled(e.ui, c, (i & 1u) != 0u);
+        fi.width = 800.0f; fi.height = 600.0f; fi.content_scale = 1.0f; fi.time_ns = t + 50 * LNV_NS_PER_MS;
+        lnv_tracking_allocator_fail_after(&e.tr, (int64_t)i);
+        (void)lnv_ui_begin_frame(e.ui, &fi);
+        (void)lnv_ui_update(e.ui);
+        lnv_tracking_allocator_fail_after(&e.tr, -1);
+        LNV_CHECK_OK(lnv_command_palette_close(e.ui, pal));
+        wb4_pump_(e.ui, t + 60 * LNV_NS_PER_MS);
+    }
+    if (ctx.last_q != NULL) lnv_palette_query_release(ctx.last_q);
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
 static bool rv430_is_valid_utf8_(const char *s, size_t len)
 {
     size_t i = 0u;
@@ -1772,9 +1822,9 @@ static void test_rv430_nb6_empty_prefix_merges_with_builtins(void)
 
 static void rv430_b12_tag_exec_(LnvUi *ui, LnvCommand cmd, void *user)
 {
-    uint32_t *out = (uint32_t *)user;
+    uint64_t *out = (uint64_t *)user;
     LNV_UNUSED(ui);
-    *out = (uint32_t)(cmd.id & 0xFFFFFFFFu);
+    *out = cmd.id;
 }
 
 static void test_rv430_b12_interactions_and_edge_cases(void)
@@ -1783,7 +1833,8 @@ static void test_rv430_b12_interactions_and_edge_cases(void)
     LnvNode pal = {0u};
     LnvCommand c[260];
     LnvCommandDesc cd;
-    uint32_t last_cmd = 0u, i;
+    uint64_t last_cmd = 0u;
+    uint32_t i;
     LnvSemanticInfo si0, si1, si_end;
     LnvRect pb;
     LnvEvent wev, tev;
@@ -1891,7 +1942,7 @@ static void test_rv430_b12_interactions_and_edge_cases(void)
     wb4_ptr_(e.ui, LNV_EVENT_POINTER_UP, si0.bounds_dip.x + 20.0f, si0.bounds_dip.y + 17.0f,
              LNV_BUTTON_LEFT, LNV_POINTER_MOUSE, 0u, 104 * LNV_NS_PER_MS);
     wb4_pump_(e.ui, 106 * LNV_NS_PER_MS);
-    LNV_CHECK_EQ_U64(last_cmd, (uint32_t)(c[250].id & 0xFFFFFFFFu));
+    LNV_CHECK_EQ_U64(last_cmd, c[250].id);
 
     /* 7. Small viewport clamps height cleanly inside window. */
     LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, ""));
@@ -2095,7 +2146,7 @@ static void test_rv430b_typing_resets_selection_to_top(void)
     LnvNode pal = {0u};
     LnvCommand c_find = {0u}, c_fif = {0u}, c_save = {0u}, c_sall = {0u}, c_sas = {0u};
     LnvCommandDesc cd;
-    uint32_t exec_id = 0u;
+    uint64_t exec_id = 0u;
     LnvEvent tev;
 
     LNV_REQUIRE(wb4_env_init_(&e));
@@ -2119,7 +2170,7 @@ static void test_rv430b_typing_resets_selection_to_top(void)
     wb4_pump_(e.ui, 32 * LNV_NS_PER_MS);
     wb4_key_(e.ui, LNV_KEY_RETURN, 0u, 36 * LNV_NS_PER_MS);
     wb4_pump_(e.ui, 40 * LNV_NS_PER_MS);
-    LNV_CHECK_EQ_U64(exec_id, (uint32_t)(c_fif.id & 0xFFFFFFFFu));
+    LNV_CHECK_EQ_U64(exec_id, c_fif.id);
 
     /* Case 2: open "save", type " a", press Enter -> must execute "Save All", NOT "Save". */
     exec_id = 0u;
@@ -2131,7 +2182,7 @@ static void test_rv430b_typing_resets_selection_to_top(void)
     wb4_pump_(e.ui, 56 * LNV_NS_PER_MS);
     wb4_key_(e.ui, LNV_KEY_RETURN, 0u, 60 * LNV_NS_PER_MS);
     wb4_pump_(e.ui, 64 * LNV_NS_PER_MS);
-    LNV_CHECK_EQ_U64(exec_id, (uint32_t)(c_sall.id & 0xFFFFFFFFu));
+    LNV_CHECK_EQ_U64(exec_id, c_sall.id);
 
     lnv_node_destroy(e.ui, pal);
     wb4_env_destroy_(&e);
@@ -2172,7 +2223,8 @@ static void test_rv430b_cmd_refresh_preserves_scroll_and_coalesces(void)
         LnvNode pal = {0u};
         LnvCommand c[80];
         LnvCommandDesc cd;
-        uint32_t i, exec_id = 0u;
+        uint64_t exec_id = 0u;
+        uint32_t i;
         LnvSemanticId sel_id;
         LnvSemanticInfo si;
         LnvRect pb;
@@ -2367,7 +2419,7 @@ static void test_rv430b_mixed_provider_reserve_and_open_reentry(void)
         LnvGpuTextureRegion reg;
         uint8_t *raw = NULL;
         LnvRect pb;
-        uint32_t x, y, ink_px = 0u;
+        uint32_t x, y, ink_columns = 0u;
         LnvUiFrameInfo fi = lnv_ui_frame_info_default();
 
         memset(long_q, 'W', 100u); long_q[100u] = '\0';
@@ -2448,15 +2500,18 @@ static void test_rv430b_mixed_provider_reserve_and_open_reentry(void)
             LNV_REQUIRE(raw != NULL);
             LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb, 0u, raw, (uint64_t)PITCH * H) == LNV_OK);
             pb = lnv_node_window_bounds(ui, pal);
-            /* Search box text "sa" must draw dark ink pixels inside [pb.x+14, pb.x+56], [pb.y+12, pb.y+34]. */
-            for (y = (uint32_t)pb.y + 12u; y < (uint32_t)pb.y + 34u && y < H; ++y) {
-                for (x = (uint32_t)pb.x + 14u; x < (uint32_t)pb.x + 56u && x < W; ++x) {
+            /* "sa" is in the search box, not only the caret behind it, which is 2 columns wide at the most. */
+            for (x = (uint32_t)pb.x + 14u; x < (uint32_t)pb.x + 56u && x < W; ++x) {
+                for (y = (uint32_t)pb.y + 12u; y < (uint32_t)pb.y + 34u && y < H; ++y) {
                     const uint8_t *p = raw + (size_t)y * PITCH + (size_t)x * 4u;
-                    if (p[0] < 180u && p[1] < 180u && p[2] < 180u) ink_px++;
+                    if (p[0] < 180u && p[1] < 180u && p[2] < 180u) {
+                        ink_columns++;
+                        break;
+                    }
                 }
             }
             free(raw);
-            LNV_CHECK(ink_px > 10u);
+            LNV_CHECK(ink_columns >= 8u);
             LNV_CHECK_OK(lnv_command_palette_close(ui, pal));
             lnv_node_destroy(ui, pal);
             lnv_gpu_buffer_destroy(dev, rb);
@@ -2753,5 +2808,6 @@ LNV_TEST_SUITE(ui_workbench_p4) = {
     {"ui.workbench.rv430b_cmd_refresh_preserves_scroll_and_coalesces", test_rv430b_cmd_refresh_preserves_scroll_and_coalesces},
     {"ui.workbench.rv430b_mixed_provider_reserve_and_open_reentry", test_rv430b_mixed_provider_reserve_and_open_reentry},
     {"ui.workbench.rv430b_missed_mutations", test_rv430b_missed_mutations},
+    {"ui.workbench.mixed_refresh_oom", test_mixed_refresh_oom},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p4);

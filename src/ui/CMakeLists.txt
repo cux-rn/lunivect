@@ -9,6 +9,7 @@ set(LNV_UI_SOURCES
     ui_tree.c
     ui_props.c
     ui_anim.c
+    ui_scroll.c
     ui_theme.c
     ui_layout.c
     ui_events.c

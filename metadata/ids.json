@@ -194,7 +194,8 @@
     "displayMode": 145,
     "overflowEnabled": 146,
     "autoHideOnNativeAppMenu": 147,
-    "showMnemonics": 148
+    "showMnemonics": 148,
+    "smoothScroll": 149
   },
   "events": {
     "onChange": 256,

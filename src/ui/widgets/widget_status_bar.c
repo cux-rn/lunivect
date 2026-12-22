@@ -1017,6 +1017,11 @@ LnvResult lnv_status_bar_set_sections(LnvUi *ui, LnvNode status_bar,
         st->count = count;
         st->hovered_idx = -1;
         st->pressed_idx = -1;
+        for (i = 0u; i < old_count; ++i) { /* a node that is in the new sections as well stays */
+            for (j = 0u; j < count; ++j) {
+                if (old_sections[i].custom_node.id == staging[j].custom_node.id) old_sections[i].custom_node.id = 0u;
+            }
+        }
         lnv_wstb_free_sections_(ui, status_bar, old_sections, old_count, true);
     }
     if (lnv_ui_get_node_(ui, status_bar) != NULL) {

@@ -79,3 +79,10 @@
 - `tests/golden/ref/{vulkan,metal,gles3}/ui_command_palette{,_dark,_rtl}.png`：本机无软件 Vulkan（lavapipe）/Metal/GLES3 环境，禁止跨后端代用；需从对应 CI 制品核对后补入。
 - TSan 本轮未在 WSL 单独重跑（`g_wcp_next_instance_id_` 已改为 `LnvAtomicU64`，待 CI 验证）。
 - 真实窗口、真实输入法、读屏软件（Narrator/NVDA/VoiceOver）、macOS、Android、共享库导出与 amalgamation 全量构建待 CI 与人工验收。
+
+## 复审之后（Claude）
+
+- 两个测试原来测不出问题，已改：`rv430b_typing_resets_selection_to_top` 只比较命令句柄的低 32 位，各命令的低位相同；搜索框滚动位置的检查只数深色像素，光标本身就够数。去掉各自的修复后，现在都会失败。
+- 合并刷新时内存不足，会用错误的大小释放提供方结果的副本。现在把容量一起传下去；测试 `ui.workbench.mixed_refresh_oom` 让第 1 到第 40 次分配依次失败。
+- 列表刷新会打断鼠标和手指：`KI-330`，没有修。
+- 选中项不跟着后到的结果换，见决定记录第 3 条。

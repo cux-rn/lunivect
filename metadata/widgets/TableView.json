@@ -14,12 +14,13 @@
     { "name": "showHeader", "type": "Bool", "default": true, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Whether the sticky column header row is visible." },
     { "name": "selectionMode", "type": "Enum", "default": "single", "values": ["none", "single", "multiple"], "affects": ["semantics"], "bindable": true, "doc": "Row selection policy." },
     { "name": "scrollOffset", "type": "Point", "default": [0.0, 0.0], "affects": ["arrange", "render"], "bindable": true, "animatable": true, "doc": "Current scroll offset in DIP." },
-    { "name": "scrollBarVisibility", "type": "Enum", "default": "auto", "values": ["auto", "always", "never"], "affects": ["render"], "bindable": true, "doc": "Main-axis scrollbar display policy." }
+    { "name": "scrollBarVisibility", "type": "Enum", "default": "auto", "values": ["auto", "always", "never"], "affects": ["render"], "bindable": true, "doc": "Main-axis scrollbar display policy." },
+    { "name": "smoothScroll", "type": "Bool", "default": false, "bindable": true, "doc": "Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion." }
   ],
   "events": [
     { "name": "onSelectionChange", "args": "LnvListSelectionEventArgs", "routing": "bubble", "doc": "Raised when the selected row set changes." },
     { "name": "onItemActivate", "args": "LnvListItemEventArgs", "routing": "bubble", "doc": "Raised when a row is activated by Enter." },
-    { "name": "onScroll", "args": null, "routing": "bubble", "doc": "Raised when scrollOffset changes." },
+    { "name": "onScroll", "args": "LnvScrollEventArgs", "routing": "bubble", "doc": "Raised when scrollOffset changes via wheel, keyboard, scrollbar drag, or scroll functions (not direct property writes)." },
     { "name": "onSortRequest", "args": "LnvTableSortRequestArgs", "routing": "bubble", "doc": "Raised when a sortable column header is clicked or sort is requested; sorting runs off the UI thread." },
     { "name": "onColumnStateChange", "args": null, "routing": "bubble", "doc": "Raised after user changes column order, width, or visibility." }
   ],

@@ -200,8 +200,7 @@ static LnvResult lnv_dav1d_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoF
             }
             buf = dav1d_data_create(&ddata, smp->size);
             if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
-            if (lnv_mr_seek_(&dec->source->reader, (int64_t)smp->offset, LNV_MEDIA_SEEK_SET) < 0 ||
-                !lnv_mr_read_exact_(&dec->source->reader, buf, smp->size)) {
+            if (!lnv_mr_read_exact_at_(&dec->source->reader, (int64_t)smp->offset, buf, smp->size)) {
                 dav1d_data_unref(&ddata);
                 return LNV_ERR_IO;
             }
