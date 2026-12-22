@@ -6180,6 +6180,32 @@ static void test_media_controls_wake_no_deadlock(void)
 }
 #endif
 
+typedef struct ArtFailAlloc_ {
+    LnvAllocator iface;
+    const LnvAllocator *inner;
+    bool fail_art;
+} ArtFailAlloc_;
+
+static void *art_fail_alloc_(void *user, size_t size, size_t alignment)
+{
+    ArtFailAlloc_ *a = (ArtFailAlloc_ *)user;
+    if (a->fail_art && size >= 16384u) return NULL;
+    return a->inner->alloc(a->inner->user, size, alignment);
+}
+
+static void *art_fail_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t alignment)
+{
+    ArtFailAlloc_ *a = (ArtFailAlloc_ *)user;
+    if (a->fail_art && new_size >= 16384u) return NULL;
+    return a->inner->realloc(a->inner->user, ptr, old_size, new_size, alignment);
+}
+
+static void art_fail_free_(void *user, void *ptr, size_t size, size_t alignment)
+{
+    ArtFailAlloc_ *a = (ArtFailAlloc_ *)user;
+    a->inner->free(a->inner->user, ptr, size, alignment);
+}
+
 static void test_media_controls_sdl3(void)
 {
     SdlFx f;
@@ -6388,6 +6414,19 @@ static void test_media_controls_sdl3(void)
                 win_test_pump_media_cmd_(f.p, LNV_MEDIA_CMD_SEEK_TO, &ev, &found);
                 LNV_CHECK(found);
                 if (found) LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.position_ns, 42000000000ull);
+
+                /* Extreme position INT64_MAX must saturate to INT64_MAX instead of overflowing negative (#3). */
+                if (SUCCEEDED(sess->lpVtbl->TryChangePlaybackPositionAsync(sess, INT64_MAX, &mop)) && mop != NULL) {
+                    (void)win_test_wait_op_(mop);
+                    mop->lpVtbl->base.Release(mop);
+                    mop = NULL;
+                }
+                win_test_pump_media_cmd_(f.p, LNV_MEDIA_CMD_SEEK_TO, &ev, &found);
+                LNV_CHECK(found);
+                if (found) {
+                    LNV_CHECK(ev.u.media_control.position_ns >= 0);
+                    LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.position_ns, (uint64_t)INT64_MAX);
+                }
 
                 /* 5. Empty artist/album strings (WinRT represents "" as S_OK + NULL HSTRING) must return LNV_OK. */
                 {
@@ -6860,6 +6899,52 @@ static void test_media_controls_sdl3(void)
 #endif
     lnv_media_controls_destroy(mc);
     sfx_destroy(&f);
+#if defined(_WIN32)
+    /* Artwork encode OOM (#10): set_metadata must return LNV_ERR_OUT_OF_MEMORY while still updating title. */
+    {
+        ArtFailAlloc_ af;
+        LnvContextDesc acd = lnv_context_desc_default();
+        LnvContext *actx = NULL;
+        LnvPlatformDesc apd = lnv_platform_desc_default();
+        LnvPlatform *ap = NULL;
+        LnvPlatformWindowDesc awd = lnv_platform_window_desc_default();
+        LnvPlatformWindow *aw = NULL;
+        LnvMediaControls *amc = NULL;
+        LnvMediaMetadata am = lnv_media_metadata_default();
+        uint8_t px64[64 * 64 * 4];
+
+        memset(&af, 0, sizeof(af));
+        af.inner = lnv_default_allocator();
+        af.iface.size = (uint32_t)sizeof(af.iface);
+        af.iface.user = &af;
+        af.iface.alloc = art_fail_alloc_;
+        af.iface.realloc = art_fail_realloc_;
+        af.iface.free = art_fail_free_;
+        af.fail_art = false;
+        acd.allocator = &af.iface;
+        LNV_REQUIRE(lnv_context_create(&acd, &actx) == LNV_OK);
+        LNV_REQUIRE(lnv_platform_create(actx, &apd, &ap) == LNV_OK);
+        awd.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+        awd.width = 128;
+        awd.height = 128;
+        LNV_REQUIRE(lnv_platform_window_create(ap, &awd, &aw) == LNV_OK);
+        LNV_REQUIRE(lnv_media_controls_create(ap, aw, &md, &amc) == LNV_OK);
+        memset(px64, 0x5Au, sizeof(px64));
+        am.title = "Art OOM Title";
+        am.artist = "Art OOM Artist";
+        am.track_id = "art-oom-1";
+        am.artwork_rgba = px64;
+        am.artwork_width = 64u;
+        am.artwork_height = 64u;
+        af.fail_art = true;
+        LNV_CHECK_EQ_INT(lnv_media_controls_set_metadata(amc, &am), LNV_ERR_OUT_OF_MEMORY);
+        af.fail_art = false;
+        lnv_media_controls_destroy(amc);
+        lnv_platform_window_destroy(aw);
+        lnv_platform_destroy(ap);
+        lnv_context_destroy(actx);
+    }
+#endif
 }
 
 LNV_TEST_SUITE(platform_sdl3) = {
