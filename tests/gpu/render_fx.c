@@ -66,21 +66,25 @@ bool render_skip(LnvGpuBackend backend)
     static int vulkan_state = -1;   /* -1 unknown, 0 available, 1 skip */
     static int gles3_state = -1;
 #if defined(_WIN32)
-    if (backend == LNV_GPU_BACKEND_GLES3) {
+    if (backend == LNV_GPU_BACKEND_GLES3 && !env_is("LNV_TEST_GLES3_REQUIRED", "1")) {
         if (gles3_state < 0) {
             LnvContext *ctx = NULL;
             LnvContextDesc cd = lnv_context_desc_default();
             LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
             LnvGpuDevice *dev = NULL;
+            LnvResult r;
             gles3_state = 1;
             if (lnv_context_create(&cd, &ctx) == LNV_OK) {
                 dd.backend = LNV_GPU_BACKEND_GLES3;
                 dd.flags = render_device_flags(LNV_GPU_BACKEND_GLES3);
-                if (lnv_gpu_device_create(ctx, &dd, &dev) == LNV_OK) {
+                r = lnv_gpu_device_create(ctx, &dd, &dev);
+                if (r == LNV_OK) {
                     gles3_state = 0;
                     lnv_gpu_device_destroy(dev);
-                } else {
+                } else if (r == LNV_ERR_UNSUPPORTED) {
                     printf("  SKIP GLES3 tests (win32 lacks OpenGL 3.3 Core): %s\n", lnv_context_last_error(ctx));
+                } else {
+                    gles3_state = 0;
                 }
                 lnv_context_destroy(ctx);
             }

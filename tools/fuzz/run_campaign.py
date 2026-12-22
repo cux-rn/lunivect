@@ -28,11 +28,13 @@ import time
 TARGETS = [
     "utf8",
     "path",
+    "path_ops",
     "lnvpak",
     "image_png",
     "image_jpeg",
     "clipboard_bmp",
     "locale_tag",
+    "single_instance_ipc",
     "r2d_path",
     "font",
     "text_layout",
