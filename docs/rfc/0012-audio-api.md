@@ -106,7 +106,7 @@ typedef struct LnvAudioTap    { uint64_t id; } LnvAudioTap;
 
 1. **命令环（Owner → Audio）**：固定 POD 槽位（默认 512 槽，不扩容）。承载单流控制（`PLAY`/`PAUSE`/`STOP`/`SEEK_FLUSH`）、标量参数平滑目标（音量/声像/静音、EQ 系数、变速/变调目标值）以及新编译混音图指针的切换请求。环满时（正常帧率下不会发生）返回 `LNV_ERR_BUSY` 由属主线程下帧重试，**永不阻塞音频线程**。
    - **无竞态 `SEEK_FLUSH` 契约**：调用 `lnv_audio_stream_seek_reset(output, stream, new_content_ns)` 前，feeder 必须已暂停推送旧位置帧。`seek_reset` 在属主线程以 `memory_order_acquire` 读出该流 PCM 环当前的单调写游标 `flush_to_write_pos`，并将 `(SEEK_FLUSH, stream, flush_to_write_pos, new_content_ns, new_generation)` 投递到命令环。**feeder 在 `seek_reset` 返回后可立刻开始写入新位置 PCM**；音频线程稍后处理该 `SEEK_FLUSH` 命令时，**仅将读游标推进到 `flush_to_write_pos`**（绝不清空其后已写入的新帧），同时清零该流重采样器/Stretch 内部状态并切换内容时钟锚点与 `generation`。
-   - **暂停、恢复与定位的 5 ms 淡变（T5-OPUS-A）**：除 `BITPERFECT` 外，`PAUSE`、`STOP` 与 `SEEK_FLUSH` 切断声音时，该流最后输出的样本值在 5 ms 内线性降到 0（不再取出旧内容，因此上一条“旧位置 0 帧播出”不变）；从 `PAUSED` 恢复以及定位到曲目中间后，新声音在 5 ms 内线性升到原有音量，从收到第一帧数据时算起。从头开始的曲目不淡入，以免削弱起音。所需状态预先存在流对象里，音频线程不分配内存。
+   - **暂停、恢复与定位的 5 ms 淡变（T5-OPUS-A）**：除 `BITPERFECT` 外，`PAUSE`、`STOP` 与 `SEEK_FLUSH` 切断声音时，该流最后输出的样本值在 5 ms 内线性降到 0（不再取出旧内容，因此上一条“旧位置 0 帧播出”不变）；从 `PAUSED` 恢复以及定位到曲目中间后，新声音在 5 ms 内线性升到原有音量，从新声音离开重采样器和该流的 DSP 时算起。从头开始的曲目不淡入，以免削弱起音。所需状态预先存在流对象里，音频线程不分配内存。
 2. **状态/时钟/分析环（Audio → Owner）**：
    - **状态与硬件时钟快照**：每次设备回调结束前发布原子快照（已播放硬件帧计数、平台补丁读得的 `(host_h_ns, device_frame)` 硬件时间戳对、当前完成 `completed_epoch`、各流已播放帧数与欠载计数、主总线 Peak/RMS 电平）；
    - **变速时钟历史环（每流一条，覆盖 ≥ 最大设备延迟 + DSP 延迟）**：见 §四详细规定；

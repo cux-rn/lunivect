@@ -1909,6 +1909,52 @@ static void test_clock_no_clicks_on_pause_resume_seek(void)
     }
 }
 
+/* A seek empties the DSPs of a stream. They give out silence for their latency, and the fade in must begin
+   behind it: otherwise it is over when the sound comes, and the sound starts with a click after all. */
+static void test_clock_no_clicks_after_seek_with_dsps(void)
+{
+    enum { LIMITER = 1, STRETCH = 2 };
+    static const struct { uint32_t rate; uint32_t dsps; } chains[5] = {
+        { 48000u, LIMITER }, { 44100u, 0u }, { 48000u, STRETCH }, { 44100u, LIMITER }, { 44100u, STRETCH | LIMITER }
+    };
+    uint32_t i, k;
+    for (i = 0u; i < 5u; i++) {
+        OaRig_ r = oa_open_(LNV_AUDIO_MODE_STANDARD, chains[i].rate);
+        float last = 0.0f, peak = 0.0f, step;
+        LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
+        LnvAudioDsp dsp;
+        bool supported = true;
+
+        dd.stream = r.s;
+        if ((chains[i].dsps & STRETCH) != 0u) {
+            const LnvAudioStretchParams sp = { 1.5f, 0.0f, false };
+            dd.kind = LNV_AUDIO_DSP_STRETCH;
+            supported = lnv_audio_dsp_create(r.out, &dd, &dsp) != LNV_ERR_UNSUPPORTED; /* optional in the build */
+            if (supported) LNV_CHECK_EQ_INT(lnv_audio_dsp_set_stretch(r.out, dsp, &sp), LNV_OK);
+        }
+        if ((chains[i].dsps & LIMITER) != 0u) {
+            const LnvAudioLimiterParams lp = { -0.3f, 5.0f, 50.0f };
+            dd.kind = LNV_AUDIO_DSP_LIMITER;
+            LNV_CHECK_EQ_INT(lnv_audio_dsp_create(r.out, &dd, &dsp), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_audio_dsp_set_limiter(r.out, dsp, &lp), LNV_OK);
+        }
+        if (supported) {
+            for (k = 0u; k < 6u; k++) oa_push_sine_(&r, 4800u, 4800.0 * k);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+            for (k = 0u; k < 30u; k++) (void)oa_max_step_(&r, 480u, &last, &peak);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(r.out, r.s, 5000000000LL), LNV_OK);
+            for (k = 0u; k < 6u; k++) oa_push_sine_(&r, 4800u, 27.0 + 4800.0 * k); /* begins near a crest */
+            for (k = 0u; k < 30u; k++) {
+                step = oa_max_step_(&r, 480u, &last, &peak);
+                if (step >= 0.05f) printf("  chain %u, block %u: step %.3f\n", (unsigned)i, (unsigned)k, (double)step);
+                LNV_CHECK(step < 0.05f);
+            }
+            LNV_CHECK(peak > 0.35f); /* and the sound is there */
+        }
+        oa_close_(&r);
+    }
+}
+
 LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.seek_gapless_and_eos", test_clock_seek_gapless_and_eos },
     { "audio.clock.high_latency_variable_rate", test_clock_high_latency_variable_rate },
@@ -1919,6 +1965,7 @@ LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.position_over_pause_and_end", test_clock_position_over_pause_and_end },
     { "audio.clock.resampled_end_is_heard", test_clock_resampled_end_is_heard },
     { "audio.clock.no_clicks_on_pause_resume_seek", test_clock_no_clicks_on_pause_resume_seek },
+    { "audio.clock.no_clicks_after_seek_with_dsps", test_clock_no_clicks_after_seek_with_dsps },
 };
 LNV_TEST_SUITE_COUNT(audio_clock);
 

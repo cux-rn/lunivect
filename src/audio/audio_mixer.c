@@ -257,6 +257,7 @@ static void lnv_rt_reset_stream_dsps_(const LnvAudioGraphSnapshot_ *snap, uint64
             snap->streams[si]->stretch_in_accum = 0.0;
             snap->streams[si]->rt_resampler_flushed = 0u;
             snap->streams[si]->rt_tail_frames = 0.0;
+            snap->streams[si]->rt_dsps_empty = true;
             if (snap->streams[si]->resampler != NULL) lnv_audio_resampler_reset_(snap->streams[si]->resampler);
             for (di = 0u; di < snap->stream_dsp_counts[si]; di++) {
                 LnvAudioDspRt_ *dsp = snap->stream_dsps[si][di];
@@ -938,6 +939,15 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
 
         if (bus_buf != NULL) {
             float target_g = s->rt_muted ? 0.0f : s->rt_gain_target;
+            float fade = 0.0f;
+            if (s->rt_dsps_empty && content_frames > 0u) {
+                s->rt_dsps_empty = false;
+                if (s->rt_fade_in < 1.0f) {
+                    double wait = held_frames + ((double)s->resampler_latency_frames * (double)dev.sample_rate)
+                                              / (double)s->source_spec.sample_rate;
+                    s->rt_fade_in = -(float)wait / ramp_frames;
+                }
+            }
             for (f = 0u; f < chunk_frames; f++) {
                 if (g_step > 0.0f) {
                     g_cur += g_step;
@@ -952,12 +962,13 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
                     s->rt_fade_in += 1.0f / ramp_frames;
                     if (s->rt_fade_in > 1.0f) s->rt_fade_in = 1.0f;
                 }
+                fade = s->rt_fade_in > 0.0f ? s->rt_fade_in : 0.0f;
                 lnv_rt_mix_frame_(src_f32 + (size_t)f * (size_t)src_ch, src_ch,
                                   bus_buf + (size_t)f * (size_t)dev_ch, dev_ch,
-                                  g_cur * s->rt_fade_in, pan_l, pan_r);
+                                  g_cur * fade, pan_l, pan_r);
             }
             lnv_rt_mix_frame_(src_f32 + (size_t)(chunk_frames - 1u) * (size_t)src_ch, src_ch,
-                              last_frame, dev_ch, g_cur * s->rt_fade_in, pan_l, pan_r);
+                              last_frame, dev_ch, g_cur * fade, pan_l, pan_r);
             lnv_rt_mix_cut_(s, bus_buf, chunk_frames, dev_ch, ramp_frames, last_frame);
             s->rt_gain_current = g_cur;
         }
