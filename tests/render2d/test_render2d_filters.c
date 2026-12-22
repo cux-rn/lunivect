@@ -942,7 +942,7 @@ static void ft_draw_varied(LnvCanvas *c, void *user)
 static void outline_varied(FtFx *f)
 {
     static const FtVaried cases[] = {{2, 0, 77u, 26u}, {2, 0, 128u, 64u}, {5, 0, 255u, 12u}, {1, 1, 128u, 1u}, {3, 1, 77u, 2u},
-                                     {2, 1, 230u, 2u}, {2, 2, 128u, 0u}, {1, 2, 40u, 0u}};
+                                     {2, 1, 230u, 2u}, {2, 2, 128u, 0u}, {1, 2, 26u, 0u}, {2, 2, 13u, 0u}};
     unsigned char *plain = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
     uint32_t i;
     LNV_REQUIRE(plain != NULL);

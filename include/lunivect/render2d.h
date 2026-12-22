@@ -304,7 +304,7 @@ typedef struct LnvFilterLut {
 /**
  * Parameters of LNV_FILTER_OUTLINE. Corners are round. Like a shadow, the outer part lies behind the image and
  * shows through where that is translucent; there it is also thinner. The inner part runs where the image ends, next
- * to (almost) empty pixels: a gradient of alpha, or opaque things on a pale card, have no edges inside. Put an
+ * to empty pixels: a gradient of alpha, or opaque things on a pale card, have no edges inside. Put an
  * outline before a blur or a shadow of the same chain, not after it: the edge of something soft is not well defined.
  * Costs least in a layer whose `bounds` fit the content; a plain border of a rectangle is cheaper as a stroke.
  * @stability experimental
