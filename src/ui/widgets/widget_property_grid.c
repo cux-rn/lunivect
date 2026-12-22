@@ -2249,7 +2249,7 @@ LnvResult lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, LnvPropert
 
     walk_slot = cls->slot;
     while (walk_slot < ui->classes.count) {
-        const LnvUiClassEntry_ *c = &((const LnvUiClassEntry_ *)ui->classes.data)[walk_slot];
+        const LnvUiClassEntry_ *c = lnv_uireg_class_by_slot_(ui, walk_slot);
         total += c->own_prop_count;
         if (c->base_slot == UINT32_MAX) break;
         walk_slot = c->base_slot;
@@ -2273,7 +2273,7 @@ LnvResult lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, LnvPropert
         }
         walk_slot = cls->slot;
         while (walk_slot < ui->classes.count) {
-            const LnvUiClassEntry_ *c = &((const LnvUiClassEntry_ *)ui->classes.data)[walk_slot];
+            const LnvUiClassEntry_ *c = lnv_uireg_class_by_slot_(ui, walk_slot);
             uint32_t i;
             for (i = 0u; i < c->own_prop_count; ++i) {
                 const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, c->own_props[i]);

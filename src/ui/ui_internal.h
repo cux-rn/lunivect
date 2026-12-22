@@ -454,8 +454,8 @@ struct LnvUi {
     LnvUiStrPool_ strings;
 
     /* Registries */
-    LnvVec classes;              /* LnvUiClassEntry_ */
-    LnvVec props;                /* LnvUiPropEntry_ */
+    LnvVec classes;              /* LnvUiClassEntry_ * (individually allocated so pointers stay stable across growth) */
+    LnvVec props;                /* LnvUiPropEntry_ * (individually allocated so pointers stay stable across growth) */
     LnvVec inheritable_props;    /* uint32_t prop_slots with LNV_PROP_INHERITS */
     LnvVec events;               /* LnvUiEventEntry_ */
     uint32_t builtin_prop_slots[LNV_UI_BUILTIN_PROP_TABLE_SIZE]; /* O(1) lookup for built-in prop IDs */
