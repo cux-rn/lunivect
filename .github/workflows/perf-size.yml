@@ -97,8 +97,11 @@ jobs:
           RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --branch main --workflow perf-size.yml --status success --limit 20 --json databaseId,event --jq '[.[] | select(.event != "pull_request")][0].databaseId // empty')"
           if [ -n "$RUN_ID" ]; then
             mkdir -p base-linux
-            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n perf-size-linux -D base-linux
-            echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+            if gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n perf-size-linux -D base-linux; then
+              echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+            else
+              echo "_Failed to download main baseline artifact (run $RUN_ID)._" >> "$GITHUB_STEP_SUMMARY"
+            fi
           else
             echo "_No prior main baseline artifact found._" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -195,7 +198,11 @@ jobs:
           if ($runId) {
             New-Item -ItemType Directory -Force -Path base-windows | Out-Null
             gh run download $runId --repo "$env:GITHUB_REPOSITORY" -n perf-size-windows -D base-windows
-            "run_id=$runId" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            if ($LASTEXITCODE -eq 0) {
+              "run_id=$runId" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            } else {
+              "_Failed to download main baseline artifact (run $runId)._" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            }
           } else {
             "_No prior main baseline artifact found._" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
