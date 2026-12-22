@@ -12055,7 +12055,7 @@
         {
           "name": "LNV_MEDIA_PLAYER_ENDED",
           "header": "lunivect/media.h",
-          "value": "5u",
+          "value": "5u /* everything has been heard and shown; never entered with LOOP on a",
           "stability": "experimental"
         },
         {
@@ -12175,7 +12175,7 @@
         {
           "name": "LNV_MEDIA_PLAYER_LOOP",
           "header": "lunivect/media.h",
-          "value": "(1u << 2)",
+          "value": "(1u << 2) /* start again at the end (increments generation): without a",
           "stability": "experimental"
         }
       ]

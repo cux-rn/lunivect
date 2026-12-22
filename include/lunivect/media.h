@@ -1088,19 +1088,22 @@ typedef uint32_t LnvMediaPlayerState;
 #define LNV_MEDIA_PLAYER_PLAYING     2u
 #define LNV_MEDIA_PLAYER_PAUSED      3u
 #define LNV_MEDIA_PLAYER_BUFFERING   4u /* stalled waiting for demux/decode */
-#define LNV_MEDIA_PLAYER_ENDED       5u /* reached end of media */
+#define LNV_MEDIA_PLAYER_ENDED       5u /* everything has been heard and shown; never entered with LOOP on a
+                                         * source that can seek */
 #define LNV_MEDIA_PLAYER_DEVICE_LOST 6u /* paused awaiting lnv_media_player_on_device_restored */
-#define LNV_MEDIA_PLAYER_ERROR       7u /* fatal decode/IO error; inspect poll_event */
+#define LNV_MEDIA_PLAYER_ERROR       7u /* fatal decode/IO error, reported by one event; stop() starts over */
 
 typedef uint32_t LnvMediaClockSource;
 #define LNV_MEDIA_CLOCK_MONOTONIC 0u /* monotonic H-clock scaled by playback_rate */
 #define LNV_MEDIA_CLOCK_AUDIO     1u /* LnvAudioStream content clock (RFC-0012 LnvAudioPosition) */
 
 typedef struct LnvMediaPosition {
-    int64_t             content_ns;       /* audible/visible media position at host_time_ns */
+    int64_t             content_ns;       /* audible/visible media position at host_time_ns, at most duration_ns;
+                                           * the target already while a seek is under way */
     int64_t             host_time_ns;     /* lnv_time_now_ns() when evaluated */
     int64_t             duration_ns;      /* 0 if unknown */
-    uint32_t            generation;       /* increments on every completed Seek / track switch / device restore */
+    uint32_t            generation;       /* increments on every completed Seek / track switch / device restore /
+                                           * round of a loop */
     float               playback_rate;    /* effective rate (0.0 when paused/buffering/ended/device_lost) */
     LnvMediaClockSource clock_source;
     int64_t             av_sync_error_ns; /* last presented video PTS - master clock */
@@ -1132,7 +1135,7 @@ typedef uint32_t LnvMediaPlayerEventType;
 #define LNV_MEDIA_EVENT_FIRST_FRAME_READY    2u
 #define LNV_MEDIA_EVENT_BUFFERING_START      3u
 #define LNV_MEDIA_EVENT_BUFFERING_END        4u
-#define LNV_MEDIA_EVENT_SEEK_COMPLETED       5u
+#define LNV_MEDIA_EVENT_SEEK_COMPLETED       5u  /* answers lnv_media_player_seek only; merged seeks get one */
 #define LNV_MEDIA_EVENT_ENDED                6u
 #define LNV_MEDIA_EVENT_HW_FALLBACK_TO_SW    7u  /* detail + fallback_reason */
 #define LNV_MEDIA_EVENT_KEYFRAME_FALLBACK    8u  /* rate > 2x decode lag -> keyframe-only */
@@ -1155,7 +1158,9 @@ typedef struct LnvMediaPlayerEvent {
 typedef uint32_t LnvMediaPlayerFlags;
 #define LNV_MEDIA_PLAYER_MANUAL            (1u << 0) /* no background threads; caller pumps via step_manual */
 #define LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO (1u << 1) /* force software video decode */
-#define LNV_MEDIA_PLAYER_LOOP              (1u << 2) /* seamlessly loop at EOF (increments generation) */
+#define LNV_MEDIA_PLAYER_LOOP              (1u << 2) /* start again at the end (increments generation): without a
+                                                      * gap when no video track is selected; a source that cannot
+                                                      * seek plays once and ends */
 
 typedef struct LnvMediaPlayerDesc {
     uint32_t            size;                    /* = sizeof(LnvMediaPlayerDesc) */
@@ -1245,9 +1250,12 @@ LNV_API void lnv_media_player_close(LnvMediaPlayer *player);
 
 /**
  * Select the active video track index (`UINT32_MAX` disables video decoding).
- * If opening the replacement decoder fails, `generation` and `video_eof` are still updated;
- * playback continues if an audio track remains active, otherwise the player transitions to
+ * Playback goes on at the current position. If opening the replacement decoder fails, `generation` is still
+ * updated; playback continues if an audio track remains active, otherwise the player transitions to
  * `LNV_MEDIA_PLAYER_ERROR` and queues `LNV_MEDIA_EVENT_ERROR`.
+ *
+ * An application that never calls lnv_media_player_acquire_frame should pass `UINT32_MAX` for files that have a
+ * video track: a player with a video track reaches the end only after its last frame has been fetched.
  *
  * @thread owner-thread
  * @ownership Updates player track selection and increments `generation`.
@@ -1259,8 +1267,8 @@ LNV_API LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, ui
 
 /**
  * Select the active audio track index (`UINT32_MAX` disables audio playback).
- * If opening the replacement decoder fails, `generation` and `audio_eof` are still updated;
- * playback continues if a video track remains active, otherwise the player transitions to
+ * Playback goes on at the current position; a source that cannot seek continues where its decoder is. If opening
+ * the replacement decoder fails, `generation` is still updated; playback continues if a video track remains active, otherwise the player transitions to
  * `LNV_MEDIA_PLAYER_ERROR` and queues `LNV_MEDIA_EVENT_ERROR`.
  *
  * @thread owner-thread
@@ -1283,11 +1291,14 @@ LNV_API LnvResult lnv_media_player_set_subtitle_track(LnvMediaPlayer *player,
                                                       const LnvMediaSubtitleTrack *track);
 
 /**
- * Start or resume playback (non-blocking; zero decoder IO on owner thread).
+ * Start or resume playback (non-blocking; zero decoder IO on owner thread). While playing it does nothing; after
+ * the end it starts again at 0.
  *
  * @thread owner-thread
  * @ownership Mutates player transport state.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION (no source, device lost or
+ *         ERROR), or LNV_ERR_UNSUPPORTED (after the end or after stop() on a source that cannot seek: open it
+ *         again).
  * @stability experimental
  */
 LNV_API LnvResult lnv_media_player_play(LnvMediaPlayer *player);
@@ -1303,7 +1314,8 @@ LNV_API LnvResult lnv_media_player_play(LnvMediaPlayer *player);
 LNV_API LnvResult lnv_media_player_pause(LnvMediaPlayer *player);
 
 /**
- * Stop playback and asynchronously reset position to 0 (`LNV_MEDIA_PLAYER_READY`).
+ * Stop playback and asynchronously reset position to 0 (`LNV_MEDIA_PLAYER_READY`). Also leaves the ERROR state.
+ * A source that cannot seek stops too, but must be opened again before it can play.
  *
  * @thread owner-thread
  * @ownership Mutates player transport state.
@@ -1314,19 +1326,22 @@ LNV_API LnvResult lnv_media_player_stop(LnvMediaPlayer *player);
 
 /**
  * Post an asynchronous seek to `target_ns` (`EXACT`, `FAST`, or coalesced/throttled `SCRUB`).
- * Zero decoder IO on the owner thread.
+ * Zero decoder IO on the owner thread. The target is limited to `[0, duration]`; the position reports it at once.
+ * A playing player goes on playing, and ends if the target is the end. From `LNV_MEDIA_PLAYER_ENDED` the player
+ * becomes `LNV_MEDIA_PLAYER_PAUSED` at the target.
  *
  * @thread owner-thread
  * @ownership Enqueues async seek request; increments `generation` upon completion.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION,
- *         or LNV_ERR_UNSUPPORTED.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION (no source, device lost or
+ *         ERROR), or LNV_ERR_UNSUPPORTED (the source cannot seek).
  * @stability experimental
  */
 LNV_API LnvResult lnv_media_player_seek(LnvMediaPlayer *player, int64_t target_ns, LnvMediaSeekMode mode);
 
 /**
  * Set playback speed in `[0.25f, 4.0f]`. Rates outside `[0.5f, 2.0f]` (or `BITPERFECT` output)
- * automatically mute audio (`LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE`) and use the monotonic clock.
+ * automatically mute audio (`LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE`) and use the monotonic clock. Back in range the
+ * sound returns at the current position.
  *
  * @thread owner-thread
  * @ownership Updates playback rate and audio stretch/mute state.
@@ -1357,7 +1372,8 @@ LNV_API LnvResult lnv_media_player_set_muted(LnvMediaPlayer *player, bool muted)
 
 /**
  * Snapshot the current master clock position, generation, A/V sync error, and state.
- * Zero heap allocation; non-blocking.
+ * Zero heap allocation; non-blocking. Notices the end of the media, as poll_event and acquire_frame do; one of the
+ * three has to be called regularly.
  *
  * @thread owner-thread
  * @ownership Writes into caller-owned `*out_pos`.
@@ -1368,7 +1384,8 @@ LNV_API LnvResult lnv_media_player_position(const LnvMediaPlayer *player, LnvMed
 
 /**
  * Pop the oldest pending player event into `*out_event`. Returns `false` if the queue is empty.
- * Zero heap allocation; non-blocking.
+ * Zero heap allocation; non-blocking. `LNV_MEDIA_EVENT_ENDED` comes once per play-through, when the last sample has
+ * left the speaker and the last frame has had its time.
  *
  * @thread owner-thread
  * @ownership Writes into caller-owned `*out_event`.
