@@ -4101,6 +4101,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvWheelFlags",
+          "header": "lunivect/core/event.h",
+          "stability": "stable"
+        },
+        {
           "name": "LnvPointerEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
@@ -5675,6 +5680,12 @@
           "name": "LNV_BUTTON_X2",
           "header": "lunivect/core/event.h",
           "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WHEEL_PRECISE",
+          "header": "lunivect/core/event.h",
+          "value": "0x1u",
           "stability": "stable"
         },
         {
@@ -14061,6 +14072,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_cube_lut_parse",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API LnvResult lnv_cube_lut_parse(LnvContext *ctx, const LnvAllocator *alloc, const void *data, size_t data_size, LnvCubeLut *out_lut);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_cube_lut_free",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_cube_lut_free(LnvCubeLut *lut);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_canvas_push_clip_path",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_push_clip_path(LnvCanvas *canvas, const LnvPathData *path, LnvFillRule rule);",
@@ -14071,6 +14094,18 @@
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_push_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_canvas_draw_backdrop",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_draw_backdrop(LnvCanvas *canvas, const LnvCanvasBackdrop *backdrop);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_canvas_draw_glass",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, const LnvCanvasGlass *glass);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_canvas_pop",
@@ -14307,6 +14342,11 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvCubeLut",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvFilterOutline",
           "header": "lunivect/render2d.h",
           "stability": "experimental"
@@ -14330,6 +14370,21 @@
           "name": "LnvCanvasLayer",
           "header": "lunivect/render2d.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvCanvasBackdrop",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGlassShape",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCanvasGlass",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvPaintKind",
@@ -14573,6 +14628,36 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_CUBE_LUT_MAX_FILE_BYTES",
+          "header": "lunivect/render2d.h",
+          "value": "(16u * 1024u * 1024u)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CUBE_LUT_MAX_1D_SIZE",
+          "header": "lunivect/render2d.h",
+          "value": "4096u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CUBE_LUT_MIN_3D_SIZE",
+          "header": "lunivect/render2d.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CUBE_LUT_MAX_3D_SIZE",
+          "header": "lunivect/render2d.h",
+          "value": "65u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CUBE_LUT_TITLE_MAX",
+          "header": "lunivect/render2d.h",
+          "value": "256u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_FILTER_OUTLINE_ONLY",
           "header": "lunivect/render2d.h",
           "value": "0x1u",
@@ -14582,6 +14667,12 @@
           "name": "LNV_FILTER_NOISE_COLOR",
           "header": "lunivect/render2d.h",
           "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_MAX_GLASS_SHAPES",
+          "header": "lunivect/render2d.h",
+          "value": "8u",
           "stability": "stable"
         },
         {
@@ -21570,6 +21661,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_SMOOTH_SCROLL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "149u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_BAR_STYLE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "150u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -21753,6 +21856,24 @@
           "name": "LNV_PROP_PLACEMENT_BOTTOM_CENTER",
           "header": "lunivect/ui_widgets.h",
           "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_BAR_STYLE_AUTO",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_BAR_STYLE_CLASSIC",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_BAR_STYLE_OVERLAY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
           "stability": "stable"
         },
         {

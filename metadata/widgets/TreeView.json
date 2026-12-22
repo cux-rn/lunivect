@@ -13,12 +13,14 @@
     { "name": "indent", "type": "Float", "default": 18.0, "min": 4.0, "affects": ["arrange", "render"], "bindable": true, "doc": "Horizontal indentation per tree depth level in DIP." },
     { "name": "selectionMode", "type": "Enum", "default": "single", "values": ["none", "single", "multiple"], "affects": ["semantics"], "bindable": true, "doc": "Tree item selection policy." },
     { "name": "scrollOffset", "type": "Point", "default": [0.0, 0.0], "affects": ["arrange", "render"], "bindable": true, "animatable": true, "doc": "Current scroll offset in DIP." },
-    { "name": "scrollBarVisibility", "type": "Enum", "default": "auto", "values": ["auto", "always", "never"], "affects": ["render"], "bindable": true, "doc": "Main-axis scrollbar display policy." }
+    { "name": "scrollBarVisibility", "type": "Enum", "default": "auto", "values": ["auto", "always", "never"], "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Whether there is a scrollbar. auto: while there is something to scroll." },
+    { "name": "scrollBarStyle", "type": "Enum", "default": "auto", "values": ["auto", "classic", "overlay"], "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others." },
+    { "name": "smoothScroll", "type": "Bool", "default": false, "bindable": true, "doc": "Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion." }
   ],
   "events": [
     { "name": "onSelectionChange", "args": "LnvListSelectionEventArgs", "routing": "bubble", "doc": "Raised when the selected tree item set changes. `primary_index` is the flattened visible row index (`LNV_LIST_NO_INDEX` when empty or not visible)." },
     { "name": "onItemActivate", "args": "LnvListItemEventArgs", "routing": "bubble", "doc": "Raised when a tree item is activated by Enter. `index` is the flattened visible row index and `key` is `node_id`." },
-    { "name": "onScroll", "args": null, "routing": "bubble", "doc": "Raised when scrollOffset changes." }
+    { "name": "onScroll", "args": "LnvScrollEventArgs", "routing": "bubble", "doc": "Raised when scrollOffset changes via wheel, keyboard, scrollbar drag, or scroll functions (not direct property writes)." }
   ],
   "states": ["hover", "focused", "focusVisible", "disabled"]
 }

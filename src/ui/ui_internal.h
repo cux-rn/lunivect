@@ -139,6 +139,60 @@ typedef struct LnvUiClassPropDefault_ {
     LnvUiStoredVal_ value;
 } LnvUiClassPropDefault_;
 
+/* What the core needs to know about a built-in container beyond its public callbacks. The widget hands it over when it
+ * is registered, so the core does not name the widget and a program without it need not link it (KI-268). Holds for
+ * exactly this class, not for classes derived from it. Every function may be NULL. */
+struct LnvUiNode_;
+
+/* Where a widget has its scrollbars; [0]: the one that moves the content along x. The coordinates are node-local. */
+typedef struct LnvUiScrollBars_ {
+    LnvRect area[2];            /* the bar is inside, at the bottom edge (x) or the right edge (y) */
+    double  view[2];            /* how much of the content is visible, DIP */
+    bool    shown[2];
+    bool    from_end[2];        /* the thumb is at the far end while nothing is scrolled (right to left) */
+    bool    overlay;            /* over the content, only while it is used; else in room that the widget leaves */
+    bool    always[2];          /* an overlay bar that does not go away */
+    LnvCornerRadii outline;     /* of the widget: a track that reaches a corner is as round as that */
+} LnvUiScrollBars_;
+
+/* A scrollbar that the pointer holds. */
+typedef struct LnvUiBarDrag_ {
+    LnvNode  node;              /* id 0: none */
+    uint64_t pointer_id;
+    int      axis;
+    int      page;              /* 0: the thumb is dragged; -1, 1: pages back or on for as long as the button is down */
+    float    point;             /* of the pointer, on the axis */
+    float    grip;              /* from the start of the thumb to where it was taken */
+    int64_t  page_at_ns;        /* INT64_MIN: from the next step on */
+} LnvUiBarDrag_;
+
+/* How far the content of a scrolling widget can still go: DIP, x and y, never negative. */
+typedef struct LnvUiScrollRange_ {
+    double back[2];             /* towards the start */
+    double forward[2];          /* towards the end */
+    bool   wants_goal;          /* in: the motion is for the row that the widget was last asked to show */
+    bool   has_goal;            /* out: `goal` is how far that is now; positive = towards the end */
+    double goal[2];
+} LnvUiScrollRange_;
+
+typedef struct LnvUiClassHooks_ {
+    bool clips_children;         /* children are drawn and hit inside the border box only */
+    /* The part of the box that children are drawn and hit in, node-local; false: all of it. */
+    bool (*child_area)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvRect *out_area);
+    /* Drawn over the children, inside the clip of the box. */
+    void (*post_draw)(LnvUi *ui, const struct LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
+    /* The cursor over the widget's own parts; LNV_CURSOR_DEFAULT: use the `cursor` property. */
+    LnvSystemCursor (*cursor)(const LnvUi *ui, const struct LnvUiNode_ *n);
+    /* Both or neither: a widget that ui_scroll.c can move. */
+    void (*scroll_range)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvUiScrollRange_ *io_range);
+    /* Move the content by this much now and raise onScroll. Call lnv_uiscroll_moved_ before the handlers run. */
+    void (*scroll_by)(LnvUi *ui, LnvNode node, LnvVec2 delta);
+    /* A motion for the row that the widget was asked to show (`wants_goal`) has come to its end. */
+    void (*scroll_arrived)(LnvUi *ui, LnvNode node);
+    /* Needs the two above. ui_scrollbar.c draws the bars over everything else and handles the pointer on them. */
+    void (*scroll_bars)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvUiScrollBars_ *out);
+} LnvUiClassHooks_;
+
 typedef struct LnvUiClassEntry_ {
     LnvWidgetClassId id;
     uint32_t slot;
@@ -151,6 +205,7 @@ typedef struct LnvUiClassEntry_ {
     bool focusable;
     bool uses_builtin_strs;
     LnvWidgetCallbacks resolved_cb;
+    const LnvUiClassHooks_ *hooks;   /* NULL: none */
     size_t state_size;
     size_t state_align;
     LnvPropId *own_props;
@@ -550,6 +605,16 @@ struct LnvUi {
     LnvVec anim_slots;           /* LnvUiAnimSlot_ */
     uint32_t active_anim_count;
 
+    /* Scrolling on its way (ui_scroll.c) */
+    LnvVec scroll_motions;       /* LnvUiScrollMotion_ */
+    LnvNode scroll_mover;        /* the widget that the step is moving, until it has moved */
+    uint32_t scroll_write_depth; /* > 0: scrollOffset is written by the widget itself */
+    bool scroll_in_step;
+    LnvVec bar_fades;            /* LnvUiBarFade_ */
+    LnvUiBarDrag_ bar_drag;
+    LnvNode bar_hover;           /* the widget with the pointer on one of its scrollbars */
+    int bar_hover_axis;
+
     /* Events, subscriptions, commands, timers, focus & gestures (RFC-0011 §7) */
     LnvHandleTable subs;         /* payload: LnvUiSubEntry_, tag: LNV_HANDLE_TAG_UI_SUBSCRIPTION */
     LnvHandleTable commands;     /* payload: LnvUiCmdEntry_, tag: LNV_HANDLE_TAG_UI_COMMAND */
@@ -599,6 +664,7 @@ struct LnvUi {
 
     /* Phase 3 extended widget trackers & monotonic scratch (RFC-0014) */
     LnvVec list_views;           /* LnvNode (live ListView instances for model-change flush) */
+    LnvNode split_resized;       /* SplitView that owes a RESIZE event after the next layout */
     LnvVec split_scratch;        /* monotonic scratch stack for SplitView layout & drag */
 
     /* Named declarative event handler table (RFC-0015 §5.2) */
@@ -807,6 +873,7 @@ LnvResult lnv_uireg_init_(LnvUi *ui);
 void lnv_uireg_destroy_(LnvUi *ui);
 LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc *meta_desc,
                                             const LnvWidgetCallbacks *callbacks, size_t state_size, size_t state_align);
+void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks);
 const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId id);
 const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot);
 const LnvUiClassEntry_ *lnv_uireg_class_by_name_(const LnvUi *ui, const char *name);
@@ -874,13 +941,55 @@ void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, Ln
 void lnv_ui_apply_ime_avoidance_(LnvUi *ui);
 LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
 
+/* ui_scroll.c (RFC-0037 §3) */
+void lnv_uiscroll_init_(LnvUi *ui);
+void lnv_uiscroll_destroy_(LnvUi *ui);
+/* The wheel event `wheel` (NULL: a click beside the thumb) moves the content by `delta` DIP (positive = towards the end),
+ * with the next step. False if it is going to the end of its range already: then the event is for the view around it. */
+bool lnv_uiscroll_add_(LnvUi *ui, LnvNode node, LnvVec2 delta, const LnvEvent *wheel);
+/* Send the content `delta` DIP from where it is, smoothly. False if that is not possible: move it at once.
+ * `has_goal`: LnvUiScrollRange_.goal says in each step how far there is still to go. */
+bool lnv_uiscroll_to_(LnvUi *ui, LnvNode node, LnvVec2 delta, bool has_goal);
+void lnv_uiscroll_stop_(LnvUi *ui, LnvNode node);
+/* A widget has moved its content, and not just to correct it: ends the motion unless it was the motion that did it. */
+void lnv_uiscroll_moved_(LnvUi *ui, LnvNode node);
+/* How a widget writes its own scrollOffset, also during layout. False if that failed: nothing has moved. */
+bool lnv_uiscroll_write_(LnvUi *ui, LnvNode node, LnvVec2 offset);
+/* scrollOffset is about to be set: from outside, that ends the motion. */
+void lnv_uiscroll_on_set_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *pe, const LnvValue *val);
+void lnv_uiscroll_step_(LnvUi *ui);
+bool lnv_uiscroll_needs_frame_(const LnvUi *ui);
+/* How far the motion of `node` still has to go along `axis`; 0 without one. */
+double lnv_uiscroll_left_(LnvUi *ui, LnvNode node, int axis);
+
+/* ui_scrollbar.c (RFC-0037 §4) */
+void lnv_uisb_init_(LnvUi *ui);
+void lnv_uisb_destroy_(LnvUi *ui);
+/* For widgets: whether their bars are overlay bars, and whether there is a bar. */
+bool lnv_uisb_overlay_(const LnvUi *ui, const LnvUiNode_ *n, bool by_default);
+bool lnv_uisb_wanted_(const LnvUi *ui, const LnvUiNode_ *n, bool overflows);
+bool lnv_uisb_hit_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 pt);
+bool lnv_uisb_hovers_(const LnvUi *ui, LnvNode node);
+void lnv_uisb_use_(LnvUi *ui, LnvNode node);              /* show the overlay bars of this widget for a while */
+void lnv_uisb_pointer_over_(LnvUi *ui, LnvNode hit);
+bool lnv_uisb_holds_(const LnvUi *ui, uint64_t pointer_id); /* a bar is dragged with it */
+bool lnv_uisb_event_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiEvent *ev); /* true: not for the widget */
+void lnv_uisb_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas);
+void lnv_uisb_step_(LnvUi *ui);
+bool lnv_uisb_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns);
+
 /* ui_events.c */
 LnvResult lnv_uiev_init_(LnvUi *ui);
 void lnv_uiev_destroy_(LnvUi *ui);
 void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent);
 void lnv_uiev_fire_timers_(LnvUi *ui);
+void lnv_uiev_refresh_cursor_(LnvUi *ui);
+bool lnv_uiev_has_captured_(const LnvUi *ui, LnvNode node, uint64_t pointer_id);
 void lnv_uiev_process_queue_(LnvUi *ui);
+/* How far a wheel event moves the content, in DIP; positive = towards the end. `viewport` (0 = unknown) limits what one
+ * event of a notched wheel can do. */
+LnvVec2 lnv_uiev_wheel_delta_(const LnvEvent *ev, LnvVec2 viewport);
 void lnv_uiev_validate_focus_after_reconcile_(LnvUi *ui);
 void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *old_val);
 void lnv_uiev_flush_prop_changes_(LnvUi *ui);
@@ -981,6 +1090,7 @@ void lnv_wm_canvas_on_node_destroy_(LnvUi *ui, LnvNode handle);
 
 /* widgets/widget_list_view.c (RFC-0014 §3) */
 void lnv_w_list_view_flush_models_(LnvUi *ui);
+void lnv_w_split_view_flush_resize_(LnvUi *ui);
 bool lnv_w_list_view_needs_frame_(const LnvUi *ui);
 bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_node, LnvNode row_node,
                                         LnvSemanticInfo *io_info);
@@ -1006,13 +1116,11 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
 void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool had_old_states,
                                 uint32_t old_states);
 
-/* widgets/widget_split_view.c (RFC-0014 §4) */
-LnvSystemCursor lnv_w_split_view_cursor_(const LnvUi *ui, const LnvUiNode_ *n);
-void lnv_w_split_view_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
-
 /* widgets/widget_tab_view.c (RFC-0014 §7) */
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index);
 LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg);
+bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t index,
+                                  LnvRect *out_icon_rect, LnvRect *out_close_rect);
 
 /* widgets/widget_video_view.c (RFC-0019 §6.1) */
 LnvRect lnv_wvv_compute_fit_rect_(LnvRect cr, float nat_w, float nat_h, uint32_t fit);

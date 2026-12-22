@@ -15,7 +15,9 @@ Virtualized multi-column data table supporting 1M+ rows, sticky headers, and non
 | `showHeader` | `LNV_PROP_SHOW_HEADER` | `Bool` | `true` | bindable | Whether the sticky column header row is visible. |
 | `selectionMode` | `LNV_PROP_SELECTION_MODE` | `Enum` | `"single"` | bindable | Row selection policy. |
 | `scrollOffset` | `LNV_PROP_SCROLL_OFFSET` | `Point` | `[0.0, 0.0]` | bindable, animatable | Current scroll offset in DIP. |
-| `scrollBarVisibility` | `LNV_PROP_SCROLL_BAR_VISIBILITY` | `Enum` | `"auto"` | bindable | Main-axis scrollbar display policy. |
+| `scrollBarVisibility` | `LNV_PROP_SCROLL_BAR_VISIBILITY` | `Enum` | `"auto"` | bindable | Whether there is a scrollbar. auto: while there is something to scroll. |
+| `scrollBarStyle` | `LNV_PROP_SCROLL_BAR_STYLE` | `Enum` | `"auto"` | bindable | classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others. |
+| `smoothScroll` | `LNV_PROP_SMOOTH_SCROLL` | `Bool` | `false` | bindable | Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion. |
 
 ## Events
 
@@ -23,7 +25,7 @@ Virtualized multi-column data table supporting 1M+ rows, sticky headers, and non
 |---|---|---|---|---|
 | `onSelectionChange` | `LNV_UI_EVENT_SELECTION_CHANGE` | `bubble` | `LnvListSelectionEventArgs` | Raised when the selected row set changes. |
 | `onItemActivate` | `LNV_UI_EVENT_ITEM_ACTIVATE` | `bubble` | `LnvListItemEventArgs` | Raised when a row is activated by Enter. |
-| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | — | Raised when scrollOffset changes. |
+| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | `LnvScrollEventArgs` | Raised when scrollOffset changes via wheel, keyboard, scrollbar drag, or scroll functions (not direct property writes). |
 | `onSortRequest` | `LNV_UI_EVENT_SORT_REQUEST` | `bubble` | `LnvTableSortRequestArgs` | Raised when a sortable column header is clicked or sort is requested; sorting runs off the UI thread. |
 | `onColumnStateChange` | `LNV_UI_EVENT_COLUMN_STATE_CHANGE` | `bubble` | — | Raised after user changes column order, width, or visibility. |
 

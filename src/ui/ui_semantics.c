@@ -110,7 +110,7 @@ LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
         out->name = lnv_uisem_str_prop_(ui, n, LNV_PROP_TITLE);
     } else if (out->role == LNV_ROLE_TAB_PANEL) {
         out->name = lnv_uisem_str_prop_(ui, n, LNV_PROP_TAB_VIEW_TITLE);
-    } else if (out->role != LNV_ROLE_TEXT_FIELD) {
+    } else if (out->role != LNV_ROLE_TEXT_FIELD && out->role != LNV_ROLE_TEXT_AREA) {
         out->name = lnv_uisem_str_prop_(ui, n, LNV_PROP_TEXT);
     }
     out->description = lnv_uisem_str_prop_(ui, n, LNV_PROP_ACCESSIBLE_DESCRIPTION);
@@ -148,7 +148,8 @@ LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
         if ((out->states & LNV_SEM_STATE_CHECKED) != 0u) out->states |= LNV_SEM_STATE_SELECTED;
     } else if (out->role == LNV_ROLE_SLIDER) {
         out->actions |= LNV_SEM_ACTION_SET_VALUE | LNV_SEM_ACTION_INCREMENT | LNV_SEM_ACTION_DECREMENT;
-    } else if (out->role == LNV_ROLE_TEXT_FIELD) {
+    } else if (out->role == LNV_ROLE_TEXT_FIELD ||
+               (out->role == LNV_ROLE_TEXT_AREA && (out->states & LNV_SEM_STATE_READ_ONLY) == 0u)) {
         out->actions |= LNV_SEM_ACTION_SET_VALUE;
     } else if (out->role == LNV_ROLE_TAB_LIST && n->child_count > 0u) {
         out->actions |= LNV_SEM_ACTION_SET_VALUE;

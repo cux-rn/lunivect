@@ -32,30 +32,11 @@ static int g_failures_ = 0;
 
 /* ---- Minimal internal helpers required by src/media/media_video_ffmpeg.c -------------------- */
 
-int64_t lnv_mr_seek_(LnvMediaReader_ *r, int64_t offset, LnvMediaSeekOrigin origin)
-{
-    int64_t pos = 0;
-    if (r == NULL || r->mem_data == NULL) return -1;
-    if (origin == LNV_MEDIA_SEEK_SET) {
-        pos = offset;
-    } else if (origin == LNV_MEDIA_SEEK_CUR) {
-        pos = (int64_t)r->mem_pos + offset;
-    } else if (origin == LNV_MEDIA_SEEK_END) {
-        pos = (int64_t)r->mem_size + offset;
-    } else {
-        return -1;
-    }
-    if (pos < 0 || (uint64_t)pos > (uint64_t)r->mem_size) return -1;
-    r->mem_pos = (size_t)pos;
-    return pos;
-}
-
-bool lnv_mr_read_exact_(LnvMediaReader_ *r, void *out_buf, size_t bytes)
+bool lnv_mr_read_exact_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes)
 {
     if (r == NULL || r->mem_data == NULL || out_buf == NULL) return false;
-    if (bytes > r->mem_size - r->mem_pos) return false;
-    memcpy(out_buf, r->mem_data + r->mem_pos, bytes);
-    r->mem_pos += bytes;
+    if (offset < 0 || (uint64_t)offset > (uint64_t)r->mem_size || bytes > r->mem_size - (size_t)offset) return false;
+    memcpy(out_buf, r->mem_data + (size_t)offset, bytes);
     return true;
 }
 

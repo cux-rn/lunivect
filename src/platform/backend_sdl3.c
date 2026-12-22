@@ -105,6 +105,7 @@ typedef struct LnvSdl_ {
     bool has_keep_awake_id;
 #endif
     bool ss_disabled;
+    int64_t last_precise_wheel_ns;     /* see lnv_platform_measure_wheel_ */
 #if !defined(_WIN32) && !defined(__APPLE__)
     LnvSdlClipSnapshot_ *active_clip_snap;
 #endif
@@ -444,6 +445,37 @@ static void lnv_sdl_pointer_(LnvPlatform *p, LnvPlatformWindow *w, LnvEventType 
     ev->u.pointer.mods = lnv_sdl_mods_(SDL_GetModState());
 }
 
+#if defined(_WIN32)
+/* The system setting for one direction. Reading it costs next to nothing, so a change needs no attention. */
+static float lnv_win32_wheel_notch_dip_(UINT which, int32_t page)
+{
+    UINT lines = 3u;
+    if (!SystemParametersInfoW(which, 0u, &lines, 0u)) lines = 3u;
+    if (lines == WHEEL_PAGESCROLL) return (float)page;
+    if (lines == 0u) return 1e-6f; /* the wheel must not scroll; 0 would mean that the distance is not known */
+    return (float)(lines < 1000u ? lines : 1000u) * LNV_WHEEL_LINE_DIP;
+}
+#endif
+
+static LnvWheelUnits_ lnv_sdl_wheel_units_(const LnvPlatformWindow *w)
+{
+    LnvWheelUnits_ u;
+    u.notch_x = u.notch_y = 3.0f * LNV_WHEEL_LINE_DIP;
+    u.precise = 0.0f;
+#if defined(_WIN32)
+    u.notch_x = lnv_win32_wheel_notch_dip_(SPI_GETWHEELSCROLLCHARS, w->width);
+    u.notch_y = lnv_win32_wheel_notch_dip_(SPI_GETWHEELSCROLLLINES, w->height);
+#else
+    {
+        const char *drv = SDL_GetCurrentVideoDriver();
+        (void)w;
+        /* These report how far the fingers moved; SDL divides it by 10. */
+        if (drv != NULL && (strcmp(drv, "cocoa") == 0 || strcmp(drv, "wayland") == 0)) u.precise = 10.0f;
+    }
+#endif
+    return u;
+}
+
 /* Translate one SDL event into zero or more queued events. */
 static bool lnv_sdl_tray_supported_(void);
 static bool lnv_sdl_is_headless_(void);
@@ -613,10 +645,13 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
         w = lnv_sdl_window_by_sdl_id_(p, e->wheel.windowID);
         if (w == NULL) return;
         lnv_sdl_pointer_(p, w, LNV_EVENT_POINTER_WHEEL, e->common.timestamp, e->wheel.mouse_x, e->wheel.mouse_y, &ev);
+        /* SDL_MOUSEWHEEL_FLIPPED only tells that the user has chosen "natural scrolling": the values are what the
+         * content is to do in either case (KI-311). */
+        ev.u.pointer.wheel_x = e->wheel.x;
+        ev.u.pointer.wheel_y = e->wheel.y;
         {
-            float sign = e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
-            ev.u.pointer.wheel_x = e->wheel.x * sign;
-            ev.u.pointer.wheel_y = e->wheel.y * sign;
+            LnvWheelUnits_ units = lnv_sdl_wheel_units_(w);
+            lnv_platform_measure_wheel_(&ev, &units, &((LnvSdl_ *)p->be_state)->last_precise_wheel_ns);
         }
         (void)lnv_platform_queue_event_(p, &ev, NULL, 0);
         return;
@@ -2656,6 +2691,10 @@ static LnvResult lnv_sdl_window_set_opacity(LnvPlatform *p, LnvPlatformWindow *w
                 }
             }
             if (!SetLayeredWindowAttributes(sw->hwnd, 0, alpha, LWA_ALPHA)) {
+                if ((ex & WS_EX_LAYERED) == 0) {
+                    SetLastError(0);
+                    (void)SetWindowLongPtrW(sw->hwnd, GWL_EXSTYLE, ex);
+                }
                 return lnv_platform_fail_(p, LNV_ERR_IO,
                                           "lnv_platform_window_set_opacity: SetLayeredWindowAttributes failed");
             }

@@ -36,3 +36,5 @@
 ```sh
 lnv_text_unicode --grapheme <ucd_dir>/GraphemeBreakTest.txt --linebreak <ucd_dir>/LineBreakTest.txt
 ```
+
+`.github/workflows/weekly.yml` 每周下载同样两个文件，核对哈希后运行一次。

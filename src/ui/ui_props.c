@@ -642,6 +642,7 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
         }
     }
 
+    if (prop_id == LNV_PROP_SCROLL_OFFSET) lnv_uiscroll_on_set_(ui, n, prop, val);
     if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
         LnvValue old_eff;
         if (n->widget_id == LNV_WIDGET_TEXT_AREA && prop_id == LNV_PROP_TEXT) {

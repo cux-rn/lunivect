@@ -16,7 +16,6 @@
 #include <string.h>
 
 #define LNV_UI_LONG_PRESS_NS 500000000LL /* 500 ms (RFC-0011 §7.5) */
-#define LNV_UI_WHEEL_STEP_DIP 48.0f
 
 typedef struct LnvUiSubEntry_ {
     LnvSubscription self_handle;
@@ -338,12 +337,15 @@ const LnvUiNode_ *lnv_uiev_next_zchild_(const LnvUi *ui, const LnvUiNode_ *paren
     return best;
 }
 
-static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt)
+/* `on_bar`: the point is on a scroll bar of the node that is returned. */
+static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt, bool *on_bar)
 {
     LnvNode none = {0u};
     LnvVec2 local_pt;
-    bool in_box;
+    LnvRect area = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+    bool in_box, own_bar;
     const LnvUiClassEntry_ *cls;
+    const LnvUiClassHooks_ *hooks;
 
     if (n == NULL || !n->layout.has_arranged) return none;
     if (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) return none;
@@ -356,11 +358,19 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
     /* If clipped and outside border box, prune entire subtree (RFC-0011 §7.2). */
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u && !in_box) return none;
 
-    /* ScrollView implicitly clips its viewport content. */
-    if (n->widget_id == LNV_WIDGET_SCROLL_VIEW && !in_box) return none;
+    /* So do the containers that clip by themselves. */
+    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    hooks = cls != NULL ? cls->hooks : NULL;
+    if (hooks != NULL && hooks->clips_children && !in_box) return none;
+    /* Its scroll bars are above its children, but not above a bar of something further inside: a list that is as wide
+     * as the page would else have a bar that nobody can reach. */
+    own_bar = hooks != NULL && hooks->scroll_bars != NULL && in_box && lnv_uisb_hit_(ui, n, local_pt);
 
     /* Test children in descending zIndex, then reverse document order (O(1) hot z_index, #86 review #4). */
-    if (n->child_count > 0u) {
+    if (n->child_count > 0u &&
+        (hooks == NULL || hooks->child_area == NULL || !hooks->child_area(ui, n, &area) ||
+         (local_pt.x >= area.x && local_pt.y >= area.y && local_pt.x < area.x + area.w &&
+          local_pt.y < area.y + area.h))) {
         LnvNode ch;
         if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
             /* Fast path (zero scratch, zero zIndex eval): reverse document order via prev_sibling! */
@@ -370,8 +380,11 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
                 LnvNode hit;
                 if (cn == NULL) break;
                 if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) {
-                    hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt);
-                    if (hit.id != 0u) return hit;
+                    hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt, on_bar);
+                    if (hit.id != 0u) {
+                        if (!own_bar || *on_bar) return hit;
+                        break;
+                    }
                 }
                 ch = cn->prev_sibling;
             }
@@ -405,8 +418,9 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
                     const LnvUiNode_ *cn = lnv_ui_get_node_(ui, c_h);
                     LnvNode hit;
                     if (cn == NULL || (cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) continue;
-                    hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt);
+                    hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt, on_bar);
                     if (hit.id != 0u) {
+                        if (own_bar && !*on_bar) break;
                         zvec->count = mark;
                         return hit;
                     }
@@ -423,16 +437,22 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
                     prev_z = cur_z;
                     prev_doc = cur_doc;
                     if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) {
-                        LnvNode hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt);
-                        if (hit.id != 0u) return hit;
+                        LnvNode hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt, on_bar);
+                        if (hit.id != 0u) {
+                            if (!own_bar || *on_bar) return hit;
+                            break;
+                        }
                     }
                 }
             }
         }
     }
 
+    if (own_bar) {
+        *on_bar = true;
+        return n->self_handle;
+    }
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_HIT_TEST) == 0u) return none;
-    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls != NULL && cls->resolved_cb.hit_test != NULL) {
         LnvWidgetSelf self;
         self.ui = ui->self_mut;
@@ -459,7 +479,15 @@ static void lnv_uiev_invoke_node_handlers_(LnvUi *ui, LnvNode cur_h, LnvUiEvent 
     /* 1. Widget class handler runs BEFORE instance handlers in target & bubble phases (RFC §7.1). */
     if (call_class_cb && !ev->handled) {
         const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
-        if (cls != NULL && cls->resolved_cb.event != NULL) {
+        if (cls != NULL && cls->hooks != NULL && cls->hooks->scroll_bars != NULL) {
+            ui->callback_depth++;
+            ev->handled = lnv_uisb_event_(ui, n, ev);
+            ui->callback_depth--;
+            lnv_ui_flush_deferred_destroys_(ui);
+            n = lnv_ui_get_node_(ui, cur_h);
+            if (n == NULL) return;
+        }
+        if (cls != NULL && cls->resolved_cb.event != NULL && !ev->handled) {
             LnvWidgetSelf self;
             bool handled;
             self.ui = ui;
@@ -631,16 +659,16 @@ static void lnv_uiev_sync_cursor_(LnvUi *ui, LnvNode hit_h)
     LnvNode cur_h = hit_h;
     uint32_t guard = 0u;
     if (!ui->has_host || ui->host.set_cursor == NULL) return;
+    if (lnv_uisb_hovers_(ui, hit_h)) cur_h.id = 0u; /* not the cursor for the text below the bar */
     while (pc != NULL && cur_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
+        const LnvUiClassEntry_ *cls;
         LnvValue v;
         if (cn == NULL) break;
-        if (cn->widget_id == LNV_WIDGET_SPLIT_VIEW) {
-            LnvSystemCursor sc = lnv_w_split_view_cursor_(ui, cn);
-            if (sc != LNV_CURSOR_DEFAULT) {
-                desired = sc;
-                break;
-            }
+        cls = lnv_uireg_class_by_slot_(ui, cn->class_slot);
+        if (cls != NULL && cls->hooks != NULL && cls->hooks->cursor != NULL) {
+            desired = cls->hooks->cursor(ui, cn);
+            if (desired != LNV_CURSOR_DEFAULT) break;
         }
         (void)lnv_uiprop_eval_(ui, cn, pc, &v);
         if (v.type == LNV_VALUE_ENUM && v.u.bits < LNV_CURSOR_COUNT && v.u.bits != LNV_CURSOR_DEFAULT) {
@@ -777,6 +805,11 @@ static void lnv_uiev_update_tooltip_for_hover_(LnvUi *ui, LnvNode new_hit, int64
     }
 }
 
+void lnv_uiev_refresh_cursor_(LnvUi *ui)
+{
+    lnv_uiev_sync_cursor_(ui, ui->hovered_node);
+}
+
 static void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 vp_pt, const LnvEvent *in_ev)
 {
     LnvNode old_h = ui->hovered_node;
@@ -784,6 +817,7 @@ static void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, Ln
     LnvNode new_chain[LNV_UI_MAX_DEPTH + 2u];
     uint32_t old_len, new_len, common = 0u, i;
 
+    lnv_uisb_pointer_over_(ui, new_hit);
     if (old_h.id == new_hit.id) {
         lnv_uiev_sync_cursor_(ui, new_hit);
         return;
@@ -1182,8 +1216,23 @@ LnvResult lnv_uiev_snapshot_commands_(const LnvUi *ui, LnvVec *out_snaps)
 
 /* ==== Wheel Scrolling on Nearest ScrollView ================================================== */
 
-static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, float wheel_x, float wheel_y, int64_t ts_ns,
-                                       LnvVec2 vp_pt, const LnvEvent *in_ev)
+LnvVec2 lnv_uiev_wheel_delta_(const LnvEvent *ev, LnvVec2 viewport)
+{
+    const LnvPointerEventData *pe = &ev->u.pointer;
+    float unit = pe->wheel_unit_dip > 0.0f ? pe->wheel_unit_dip : 48.0f;
+    LnvVec2 d = lnv_vec2(pe->wheel_x * unit, -pe->wheel_y * unit);
+    if (!isfinite(d.x) || !isfinite(d.y)) return lnv_vec2(0.0f, 0.0f);
+    if ((pe->mods & LNV_MOD_SHIFT) != 0u && d.x == 0.0f) d = lnv_vec2(d.y, 0.0f);
+    if ((pe->wheel_flags & LNV_WHEEL_PRECISE) == 0u) {
+        /* The system may be set to a page for each notch: keep a little of the old page in sight. */
+        float mx = viewport.x * 0.9f, my = viewport.y * 0.9f;
+        if (mx > 0.0f && fabsf(d.x) > mx) d.x = d.x > 0.0f ? mx : -mx;
+        if (my > 0.0f && fabsf(d.y) > my) d.y = d.y > 0.0f ? my : -my;
+    }
+    return d;
+}
+
+static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, const LnvEvent *ev)
 {
     LnvNode cur_h = start_h;
     uint32_t guard = 0u;
@@ -1191,44 +1240,8 @@ static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, float wheel_x
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
         if (cn == NULL) break;
         if (cn->widget_id == LNV_WIDGET_SCROLL_VIEW) {
-            const LnvUiPropEntry_ *po = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_OFFSET);
-            const LnvUiPropEntry_ *psx = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_X);
-            const LnvUiPropEntry_ *psy = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_Y);
-            LnvValue v_off, v_sx, v_sy;
-            LnvVec2 old_off = lnv_vec2(0.0f, 0.0f), req_off, new_off;
-            bool allow_x = false, allow_y = true;
-            if (po != NULL) {
-                (void)lnv_uiprop_eval_(ui, cn, po, &v_off);
-                if (v_off.type == LNV_VALUE_POINT) old_off = v_off.u.vec2;
-            }
-            if (psx != NULL) {
-                (void)lnv_uiprop_eval_(ui, cn, psx, &v_sx);
-                if (v_sx.type == LNV_VALUE_ENUM) allow_x = (v_sx.u.bits != 0u);
-            }
-            if (psy != NULL) {
-                (void)lnv_uiprop_eval_(ui, cn, psy, &v_sy);
-                if (v_sy.type == LNV_VALUE_ENUM) allow_y = (v_sy.u.bits != 0u);
-            }
-            req_off = old_off;
-            if (allow_x) req_off.x += wheel_x * LNV_UI_WHEEL_STEP_DIP;
-            if (allow_y) req_off.y -= wheel_y * LNV_UI_WHEEL_STEP_DIP;
-            if (req_off.x != old_off.x || req_off.y != old_off.y) {
-                LnvResult sr = lnv_scroll_view_scroll_to(ui, cur_h, req_off, false);
-                cn = lnv_ui_get_node_(ui, cur_h); /* a two-way model's set() may have destroyed the ScrollView */
-                if (cn == NULL) return;
-                if (sr == LNV_OK && po != NULL) {
-                    (void)lnv_uiprop_eval_(ui, cn, po, &v_off);
-                    new_off = v_off.type == LNV_VALUE_POINT ? v_off.u.vec2 : old_off;
-                    if (new_off.x != old_off.x || new_off.y != old_off.y) {
-                        LnvScrollEventArgs sa;
-                        sa.offset = new_off;
-                        sa.delta = lnv_vec2(new_off.x - old_off.x, new_off.y - old_off.y);
-                        (void)lnv_uiev_dispatch_internal_(ui, cur_h, LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE, ts_ns,
-                                                          true, vp_pt, in_ev, &sa);
-                        return;
-                    }
-                }
-            }
+            LnvVec2 wheel = lnv_uiev_wheel_delta_(ev, lnv_vec2(cn->layout.bounds.w, cn->layout.bounds.h));
+            if (lnv_uiscroll_add_(ui, cur_h, wheel, ev)) return;
         }
         cur_h = cn->parent;
     }
@@ -1440,6 +1453,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
     }
 
     case LNV_EVENT_POINTER_DOWN: {
+        if (lnv_uisb_holds_(ui, ev->u.pointer.pointer_id)) break; /* another button, while a scroll bar is dragged */
         do {
             LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
             LnvNode hit;
@@ -1459,8 +1473,10 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                     lnv_ui_node_viewport_(ui, hit) != viewport) {
                     break;
                 }
-                /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3, RFC-0023 §2.7.1). */
-                {
+                /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3, RFC-0023 §2.7.1), but not for
+                 * a scrollbar: a text field keeps the focus while the form around it is scrolled (RFC-0037 §4). */
+                if (!lnv_uisb_hit_(ui, lnv_ui_get_node_(ui, hit),
+                                   lnv_uiev_vp_to_local_(ui, lnv_ui_get_node_(ui, hit), pt))) {
                     LnvNode fh = hit;
                     uint32_t guard = 0u;
                     bool focused_any = false;
@@ -1519,6 +1535,15 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 lnv_uiev_set_chain_state_(ui, hit, LNV_STATE_PRESSED, true);
                 (void)lnv_uiev_dispatch_internal_(ui, hit, LNV_UI_EVENT_POINTER_DOWN, LNV_ROUTING_TUNNEL_BUBBLE,
                                                   ev->timestamp_ns, true, pt, ev, NULL);
+                if (lnv_uisb_holds_(ui, ev->u.pointer.pointer_id)) { /* neither a click nor a drag of the widget */
+                    tr = lnv_uiev_find_pointer_(ui, viewport, ev->u.pointer.pointer_id, false);
+                    if (tr != NULL) {
+                        tr->pressed = false;
+                        tr->pressed_node.id = 0u;
+                        tr->long_press_deadline_ns = INT64_MAX;
+                    }
+                    lnv_uiev_clear_pressed_from_(ui, hit);
+                }
             }
         } while (0);
         /* Single exit point: popup_dismiss_anchor is valid only during this POINTER_DOWN (KI-1118). */
@@ -1537,6 +1562,10 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         bool was_long = tr != NULL && tr->long_pressed;
         LnvDragEventArgs da;
         LnvClickEventArgs ca;
+        if (lnv_uisb_holds_(ui, pointer_id) && ev->u.pointer.button != LNV_BUTTON_LEFT &&
+            ev->u.pointer.button != LNV_BUTTON_NONE) {
+            break;
+        }
         memset(&da, 0, sizeof(da));
         memset(&ca, 0, sizeof(ca));
         if (tr != NULL) {
@@ -1616,8 +1645,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             bool handled = lnv_uiev_dispatch_internal_(ui, hit, LNV_UI_EVENT_POINTER_WHEEL, LNV_ROUTING_TUNNEL_BUBBLE,
                                                        ev->timestamp_ns, true, pt, ev, NULL);
             if (!handled) {
-                lnv_uiev_try_wheel_scroll_(ui, hit, ev->u.pointer.wheel_x, ev->u.pointer.wheel_y, ev->timestamp_ns, pt,
-                                           ev);
+                lnv_uiev_try_wheel_scroll_(ui, hit, ev);
             }
         }
         break;
@@ -2606,7 +2634,8 @@ LnvResult lnv_ui_dispatch(LnvUi *ui, LnvNode target, LnvUiEventType type, const 
 
 LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt)
 {
-    return lnv_uiev_hit_test_rec_(ui, n, parent_pt);
+    bool on_bar = false;
+    return lnv_uiev_hit_test_rec_(ui, n, parent_pt, &on_bar);
 }
 
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node)
@@ -2630,7 +2659,7 @@ LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, Lnv
     LnvNode none = {0u};
     LnvNode root_h;
     const LnvUiNode_ *root;
-    bool blocked_below = false;
+    bool blocked_below = false, on_bar = false;
     if (ui == NULL || !isfinite(point.x) || !isfinite(point.y)) return none;
     if (lnv_context_check_thread(ui->ctx) != LNV_OK) return none;
     if (ui->popups.count > 0u) {
@@ -2644,12 +2673,22 @@ LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, Lnv
     if (viewport == LNV_VIEWPORT_MAIN && ui->ime_pan_y != 0.0f) {
         point.y -= ui->ime_pan_y;
     }
-    return lnv_uiev_hit_test_rec_(ui, root, point);
+    return lnv_uiev_hit_test_rec_(ui, root, point, &on_bar);
 }
 
 LnvNode lnv_ui_hit_test(const LnvUi *ui, LnvVec2 point)
 {
     return lnv_uiev_hit_test_viewport_(ui, LNV_VIEWPORT_MAIN, point);
+}
+
+bool lnv_uiev_has_captured_(const LnvUi *ui, LnvNode node, uint64_t pointer_id)
+{
+    uint32_t i;
+    for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
+        const LnvUiPointerTrack_ *tr = &ui->pointers[i];
+        if (tr->active && tr->pointer_id == pointer_id && tr->capture_node.id == node.id) return true;
+    }
+    return false;
 }
 
 LnvResult lnv_node_capture_pointer(LnvUi *ui, LnvNode node, uint64_t pointer_id)

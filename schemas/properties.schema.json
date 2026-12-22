@@ -44,7 +44,6 @@
     "decimals",
     "direction",
     "dismissible",
-    "durationMs",
     "editable",
     "enabled",
     "estimatedItemExtent",
@@ -103,6 +102,7 @@
     "rowHeight",
     "rows",
     "sampling",
+    "scrollBarStyle",
     "scrollBarVisibility",
     "scrollOffset",
     "scrollX",
@@ -110,12 +110,12 @@
     "selectable",
     "selectedIndex",
     "selectionMode",
-    "severity",
     "shortcutText",
     "showCloseButton",
     "showDescriptions",
     "showHeader",
     "showSubtitles",
+    "smoothScroll",
     "source",
     "splitterHitThickness",
     "splitterThickness",
@@ -731,20 +731,6 @@
       "bindable": false,
       "animatable": false,
       "affects": []
-    },
-    "durationMs": {
-      "id": 126,
-      "owner": "Toast",
-      "type": "Int32",
-      "default": 4000,
-      "attached": false,
-      "inherits": false,
-      "bindable": true,
-      "animatable": false,
-      "affects": [
-        "semantics"
-      ],
-      "min": 0
     },
     "editable": {
       "id": 127,
@@ -1610,6 +1596,26 @@
         "nearest"
       ]
     },
+    "scrollBarStyle": {
+      "id": 150,
+      "owner": "ListView",
+      "type": "Enum",
+      "default": "auto",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ],
+      "values": [
+        "auto",
+        "classic",
+        "overlay"
+      ]
+    },
     "scrollBarVisibility": {
       "id": 96,
       "owner": "ListView",
@@ -1620,6 +1626,8 @@
       "bindable": true,
       "animatable": false,
       "affects": [
+        "measure",
+        "arrange",
         "render"
       ],
       "values": [
@@ -1732,26 +1740,6 @@
         "multiple"
       ]
     },
-    "severity": {
-      "id": 133,
-      "owner": "Toast",
-      "type": "Enum",
-      "default": "info",
-      "attached": false,
-      "inherits": false,
-      "bindable": true,
-      "animatable": false,
-      "affects": [
-        "render",
-        "semantics"
-      ],
-      "values": [
-        "info",
-        "success",
-        "warning",
-        "error"
-      ]
-    },
     "shortcutText": {
       "id": 108,
       "owner": "MenuItem",
@@ -1823,6 +1811,17 @@
       "affects": [
         "render"
       ]
+    },
+    "smoothScroll": {
+      "id": 149,
+      "owner": "ListView",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": []
     },
     "source": {
       "id": 67,

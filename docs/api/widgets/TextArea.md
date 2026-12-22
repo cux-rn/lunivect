@@ -20,6 +20,9 @@ Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME compo
 | `acceptTab` | `LNV_PROP_ACCEPT_TAB` | `Bool` | `false` | bindable | When true, Tab inserts a tab character instead of moving focus. |
 | `minLines` | `LNV_PROP_MIN_LINES` | `Int32` | `3` | bindable | Minimum visible lines for intrinsic height measurement. |
 | `maxVisibleLines` | `LNV_PROP_MAX_VISIBLE_LINES` | `Int32` | `0` | bindable | Maximum visible lines for intrinsic height measurement (0 = unconstrained). |
+| `scrollBarVisibility` | `LNV_PROP_SCROLL_BAR_VISIBILITY` | `Enum` | `"auto"` | bindable | Whether there is a scrollbar. auto: while there is something to scroll. |
+| `scrollBarStyle` | `LNV_PROP_SCROLL_BAR_STYLE` | `Enum` | `"auto"` | bindable | classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others. |
+| `smoothScroll` | `LNV_PROP_SMOOTH_SCROLL` | `Bool` | `false` | bindable | Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion. |
 
 ## Events
 
@@ -27,7 +30,7 @@ Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME compo
 |---|---|---|---|---|
 | `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | — | Raised when committed text changes. |
 | `onSelectionChange` | `LNV_UI_EVENT_SELECTION_CHANGE` | `bubble` | — | Raised when caret or selection changes. |
-| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | — | Raised when scroll offset changes. |
+| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | `LnvScrollEventArgs` | Raised when scroll offset changes via wheel, keyboard, drag-select, or scroll functions (not direct property writes). |
 
 ## States
 

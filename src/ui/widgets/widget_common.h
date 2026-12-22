@@ -87,4 +87,7 @@ void lnv_w_text_cache_draw_(const LnvUi *ui, LnvCanvas *canvas, const LnvUiTextC
 /* Crisp vector icon renderer (DPI-independent, uses inherited foreground). */
 void lnv_w_draw_icon_(LnvCanvas *canvas, const char *name, LnvRect box, LnvColor8 color);
 
+/* What a scrollbar takes of the width or height of the content, unless it is an overlay bar (ui_scrollbar.c). */
+#define LNV_W_SCROLLBAR_THICKNESS 8.0f
+
 #endif /* LUNIVECT_SRC_UI_WIDGET_COMMON_H */

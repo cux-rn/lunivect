@@ -254,7 +254,7 @@
 | T5-OPUS-B | 全平台系统媒体控制：Win SMTC、macOS/iOS Now Playing + 远程命令、Linux 异步 MPRIS（`dlopen` D-Bus）、Android `MediaSession` + 前台服务 + iOS 后台音频（`RFC-0031` Accepted） | RFC-0031 | in progress (Neon, 2026-12-22；Part 1：`core/event.h` `LNV_EVENT_MEDIA_CONTROL = 0x605u`、`include/lunivect/media_controls.h`、公共校验/节流/窗口失联与队列丢弃、共享 Linux 异步 D-Bus 线程 `dbus_linux_internal.{h,c}` + MPRIS2、Windows 动态加载 `combase.dll` WinRT SMTC；macOS/iOS/Android 留 Part 2 与 `T7-AND-01` 并如实返回 `LNV_ERR_UNSUPPORTED`) |
 | T5-OPUS-C | 单实例检测、内部本地 IPC 参数转发、前台激活与入站打开文件事件（含 macOS `openFile`、文件关联启动与 Android Intent）（`RFC-0032` Accepted） | RFC-0032 | in progress (Neon, 2026-12-22；PR #383：Win/Linux/macOS 单实例 IPC、`LNV_EVENT_OPEN_FILES`、`LnvAppDesc.single_instance`、`fuzz_single_instance_ipc`；macOS `openFile`/去重见 `KI-1097`，Linux 激活令牌见 `KI-1096`，Android Intent/`window_raise` 见 `KI-1098`，串行监听见 `KI-1099`) |
 | T5-OPUS-E | UI 子树离屏纹理源（像素尺寸、mipmap + 三线性采样器、live/manual 刷新、`hide_source`、借用纹理句柄；已并入 `RFC-0029` §3.7） | RFC-0029 | not started（随 `T6-FX-04` 推进） |
-| T5-OPUS-G | 列表增强：虚拟化网格视图（GridView）、弹簧平滑滚轮、精确触控板滚动标志与细滚动条样式（需先补 RFC 或并入后续修订） | T5-UI-06 | not started |
+| T5-OPUS-G | 滚动与封面网格（`RFC-0037`）：①滚轮单位与触控板标志 ②弹簧平滑滚动、`ScrollView` 滚动条、细滚动条样式、`contentInsets` ③`ListView` 网格 | T5-UI-06 | in-progress (Claude)，2026-12-23 开始 |
 | T5-OPUS-I | 异步图片提供器（自定义 URL scheme、私有惰性线程池、面积平均缩放、内存 LRU、失败缓存与失效，RFC-0034；WebP 另需 ADR） | RFC-0034（PR #407） | in progress（PR #410） |
 | T5-OPUS-M | 帧率上限（每窗口 120/60/30/跟随屏幕）与呈现回调（`RFC-0033` Accepted；管线缓存持久化已拆出，见 §6） | T5-PERF-07 | in progress (Neon, 2026-12-22；Part 1 每窗口帧率上限 PR #413；Part 2 呈现回调与交换链硬件反馈 DXGI/Metal PR #415，Vulkan/GLES3 第一版返回 `LNV_ERR_UNSUPPORTED`，Metal 有效时间戳数量待 macOS CI 日志核实) |
 | T5-OPUS-N | 文本属性补齐（`letterSpacing`/`fontFeatures`/缩字号适配）与运行时语言切换批量重算全部 `tr()` 绑定 | T5-UI-05 | not started |
@@ -286,7 +286,7 @@
 | T6-FX-03 | Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（`RFC-0029` §3.1–3.3） | T6-RFC-03, T6-FX-01 | in progress (Claude, 2026-12-22；第 1 部分：滤镜链、高斯模糊、投影/内阴影/发光、颜色矩阵、膨胀/腐蚀，`RFC-0029` §3.2.1；第 2 部分：调色表、描边、渐隐、噪点，§3.2.2；渐进模糊、方向与缩放模糊、置换、卷积、图层样式、复合蒙版待续) |
 | T6-FX-03b | `.cube` 调色文件解析器（1D 与 3D）+ `fuzz_cube_lut`，输出 `LNV_FILTER_COLOR_LUT` 的纹理布局（`RFC-0029` §3.2.2） | T6-FX-03 第 2 部分 | not started |
 | T6-FX-04 | Render2D 辉光 Bloom、帧反馈、网格扭曲、自定义滤镜模式与内置效果/光效预设 + GLES3 接线（`RFC-0029` §3.4–3.6） | T6-FX-03, T7-GPU-01 | not started |
-| T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | not started |
+| T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | in progress (Claude, 2026-12-22；第 1 部分：背景滤镜 `lnv_canvas_draw_backdrop` 与 Backdrop Root，§4.1、§4.2；第 2 部分：液态玻璃 `lnv_canvas_draw_glass`，§4.3；自适应着色、背景放大镜、静态背景复用待续) |
 | T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | not started |
 | T6-FX-07 | Text 装饰扩展、文字效果与逐字形动画（`RFC-0029` §5.5） | T6-FX-03 | not started |
 | T6-FX-08 | 2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（`RFC-0029` §6.1–6.2） | T6-FX-03, T6-R3D-02 | not started |

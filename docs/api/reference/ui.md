@@ -5045,7 +5045,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ITEM_EXTENT 93u /* Float · ListView, TreeView */
 #define LNV_PROP_LIVE_RESIZE 94u /* Bool · SplitView */
 #define LNV_PROP_OVERSCAN 95u /* Float · ListView */
-#define LNV_PROP_SCROLL_BAR_VISIBILITY 96u /* Enum · ListView, TableView, TreeView */
+#define LNV_PROP_SCROLL_BAR_VISIBILITY 96u /* Enum · ListView, PropertyGrid, TableView, TextArea, TreeView */
 #define LNV_PROP_SELECTION_MODE 97u /* Enum · ListView, TableView, TreeView */
 #define LNV_PROP_SPLITTER_HIT_THICKNESS 98u /* Float · SplitView */
 #define LNV_PROP_SPLITTER_THICKNESS 99u /* Float · DockSpace, SplitView */
@@ -5054,7 +5054,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TAB_VIEW_ICON_NAME 102u /* String · TabView */
 #define LNV_PROP_TAB_VIEW_TITLE 103u /* String · TabView */
 #define LNV_PROP_CHECKABLE 104u /* Bool · MenuItem */
-#define LNV_PROP_DISMISSIBLE 105u /* Bool · Dialog, Toast */
+#define LNV_PROP_DISMISSIBLE 105u /* Bool · Dialog */
 #define LNV_PROP_MODAL 106u /* Bool · Dialog */
 #define LNV_PROP_SELECTED_INDEX 107u /* Int32 · ComboBox, TabView */
 #define LNV_PROP_SHORTCUT_TEXT 108u /* String · MenuItem */
@@ -5075,14 +5075,14 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MIN_LINES 123u /* Int32 · TextArea */
 #define LNV_PROP_TAB_SIZE 124u /* Int32 · TextArea */
 #define LNV_PROP_WORD_WRAP 125u /* Bool · TextArea */
-#define LNV_PROP_DURATION_MS 126u /* Int32 · Toast */
+#define LNV_PROP_DURATION_MS 126u
 #define LNV_PROP_EDITABLE 127u /* Bool · ComboBox */
 #define LNV_PROP_FILTERABLE 128u /* Bool · ComboBox */
 #define LNV_PROP_MAX_DROPDOWN_HEIGHT 129u /* Length · ComboBox */
 #define LNV_PROP_MAX_VISIBLE 130u /* Int32 · Toast */
 #define LNV_PROP_OPEN 131u /* Bool · ComboBox */
 #define LNV_PROP_PLACEMENT 132u /* Enum · Toast */
-#define LNV_PROP_SEVERITY 133u /* Enum · Toast; values: LnvToastSeverity (ui_pro.h) */
+#define LNV_PROP_SEVERITY 133u
 #define LNV_PROP_DECIMALS 134u /* Int32 · SpinBox */
 #define LNV_PROP_HEADER_HEIGHT 135u /* Float · TableView */
 #define LNV_PROP_INDENT 136u /* Float · TreeView */
@@ -5094,6 +5094,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ALLOW_CLOSE 142u /* Bool · DockSpace */
 #define LNV_PROP_ALLOW_FLOATING 143u /* Bool · DockSpace */
 #define LNV_PROP_TAB_BAR_HEIGHT 144u /* Float · DockSpace */
+#define LNV_PROP_SMOOTH_SCROLL 149u /* Bool · ListView, Menu, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
+#define LNV_PROP_SCROLL_BAR_STYLE 150u /* Enum · ListView, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
 ```
 
 ### Built-in enum property values
@@ -5130,6 +5132,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_PLACEMENT_TOP_CENTER 1u
 #define LNV_PROP_PLACEMENT_BOTTOM_RIGHT 2u
 #define LNV_PROP_PLACEMENT_BOTTOM_CENTER 3u
+#define LNV_PROP_SCROLL_BAR_STYLE_AUTO 0u
+#define LNV_PROP_SCROLL_BAR_STYLE_CLASSIC 1u
+#define LNV_PROP_SCROLL_BAR_STYLE_OVERLAY 2u
 #define LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO 0u
 #define LNV_PROP_SCROLL_BAR_VISIBILITY_ALWAYS 1u
 #define LNV_PROP_SCROLL_BAR_VISIBILITY_NEVER 2u

@@ -12,7 +12,7 @@
   - [Module animation](#module-animation) (59 functions, 40 types)
   - [Module app](#module-app) (32 functions, 15 types)
   - [Module audio](#module-audio) (46 functions, 36 types)
-  - [Module core](#module-core) (297 functions, 142 types)
+  - [Module core](#module-core) (297 functions, 143 types)
   - [Module ext](#module-ext) (1 functions, 0 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
@@ -21,7 +21,7 @@
   - [Module layout](#module-layout) (15 functions, 11 types)
   - [Module media](#module-media) (66 functions, 57 types)
   - [Module platform](#module-platform) (104 functions, 52 types)
-  - [Module render2d](#module-render2d) (42 functions, 32 types)
+  - [Module render2d](#module-render2d) (46 functions, 36 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (30 functions, 35 types)
@@ -240,7 +240,9 @@ Source: `include/lunivect/core/base.h`
   - `gap` (`LNV_PROP_GAP`): `Float` default=`0.0` [min=0.0; flags=bindable] — Spacing between consecutive items in DIP.
   - `selectionMode` (`LNV_PROP_SELECTION_MODE`): `Enum` default=`"single"` [values=none/single/multiple; flags=bindable] — Item selection policy. On RESET with index_of_key, key-remapping preserves up to 4096 selected rows; larger selections degrade to preserving only the primary row (KI-049).
   - `scrollOffset` (`LNV_PROP_SCROLL_OFFSET`): `Point` default=`[0.0, 0.0]` [flags=bindable,animatable] — Current scroll offset in DIP (active axis is y for vertical, x for horizontal).
-  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Main-axis scrollbar display policy.
+  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Whether there is a scrollbar. auto: while there is something to scroll.
+  - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
+  - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
 - Events:
   - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when the selected index set changes.
   - `onItemActivate` (`LNV_UI_EVENT_ITEM_ACTIVATE`, routing=`bubble`): Raised when an item is activated by double-click or Enter.
@@ -250,6 +252,8 @@ Source: `include/lunivect/core/base.h`
 ### Menu (`LNV_WIDGET_MENU` = 28)
 - Base: `Control` | Category: `container` | Content: `multiple` | Focusable: `true` | Abstract: `false`
 - Summary: Overlay menu container aligning MenuItem columns with keyboard navigation and cascading submenus.
+- Own properties:
+  - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
 - States: `hover`, `focused`, `focusVisible`, `disabled`
 
 ### MenuItem (`LNV_WIDGET_MENU_ITEM` = 29)
@@ -289,6 +293,9 @@ Source: `include/lunivect/core/base.h`
   - `nameColumnRatio` (`LNV_PROP_NAME_COLUMN_RATIO`): `Float` default=`0.42` [min=0.15; max=0.85; flags=bindable] — Fraction of width allocated to the property name column.
   - `rowHeight` (`LNV_PROP_ROW_HEIGHT`): `Float` default=`28.0` [min=16.0; flags=bindable] — Fixed property row height in DIP.
   - `scrollOffset` (`LNV_PROP_SCROLL_OFFSET`): `Point` default=`[0.0, 0.0]` [flags=bindable,animatable] — Current scroll offset in DIP.
+  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Whether there is a scrollbar. auto: while there is something to scroll.
+  - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
+  - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
 - Events:
   - `onPropertyChange` (`LNV_UI_EVENT_PROPERTY_CHANGE`, routing=`bubble`): Raised when a property value is edited through the PropertyGrid.
 - States: `hover`, `focused`, `focusVisible`, `disabled`
@@ -333,8 +340,10 @@ Source: `include/lunivect/core/base.h`
   - `scrollX` (`LNV_PROP_SCROLL_X`): `Enum` default=`"none"` [values=none/auto/always; flags=bindable] — Horizontal scrolling policy.
   - `scrollY` (`LNV_PROP_SCROLL_Y`): `Enum` default=`"auto"` [values=none/auto/always; flags=bindable] — Vertical scrolling policy.
   - `scrollOffset` (`LNV_PROP_SCROLL_OFFSET`): `Point` default=`[0.0, 0.0]` [flags=bindable,animatable] — Current scroll offset in DIP.
+  - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
+  - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
 - Events:
-  - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scrollOffset changes.
+  - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scrollOffset changes via wheel or lnv_scroll_view_scroll_to (not direct property writes).
 
 ### Slider (`LNV_WIDGET_SLIDER` = 18)
 - Base: `Control` | Category: `input` | Content: `none` | Focusable: `true` | Abstract: `false`
@@ -378,7 +387,7 @@ Source: `include/lunivect/core/base.h`
   - `SplitView.collapsible` (`LNV_PROP_SPLIT_VIEW_COLLAPSIBLE`): `Bool` default=`false` [flags=attached,bindable] — Attached flag enabling collapse when dragged below half minSize or on splitter double-click.
   - `SplitView.collapsed` (`LNV_PROP_SPLIT_VIEW_COLLAPSED`): `Bool` default=`false` [flags=attached,bindable] — Attached collapsed state; collapsed panes occupy 0 DIP and are hidden.
 - Events:
-  - `onResize` (`LNV_UI_EVENT_RESIZE`, routing=`bubble`): Raised when a splitter drag or keyboard adjustment changes adjacent pane sizes.
+  - `onResize` (`LNV_UI_EVENT_RESIZE`, routing=`bubble`): Raised when a splitter drag, keyboard adjustment, or double-click collapse/reset changes adjacent pane sizes.
 - States: `hover`, `focused`, `focusVisible`, `disabled`
 
 ### Stack (`LNV_WIDGET_STACK` = 19)
@@ -421,11 +430,13 @@ Source: `include/lunivect/core/base.h`
   - `showHeader` (`LNV_PROP_SHOW_HEADER`): `Bool` default=`true` [flags=bindable] — Whether the sticky column header row is visible.
   - `selectionMode` (`LNV_PROP_SELECTION_MODE`): `Enum` default=`"single"` [values=none/single/multiple; flags=bindable] — Row selection policy.
   - `scrollOffset` (`LNV_PROP_SCROLL_OFFSET`): `Point` default=`[0.0, 0.0]` [flags=bindable,animatable] — Current scroll offset in DIP.
-  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Main-axis scrollbar display policy.
+  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Whether there is a scrollbar. auto: while there is something to scroll.
+  - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
+  - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
 - Events:
   - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when the selected row set changes.
   - `onItemActivate` (`LNV_UI_EVENT_ITEM_ACTIVATE`, routing=`bubble`): Raised when a row is activated by Enter.
-  - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scrollOffset changes.
+  - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scrollOffset changes via wheel, keyboard, scrollbar drag, or scroll functions (not direct property writes).
   - `onSortRequest` (`LNV_UI_EVENT_SORT_REQUEST`, routing=`bubble`): Raised when a sortable column header is clicked or sort is requested; sorting runs off the UI thread.
   - `onColumnStateChange` (`LNV_UI_EVENT_COLUMN_STATE_CHANGE`, routing=`bubble`): Raised after user changes column order, width, or visibility.
 - States: `hover`, `focused`, `focusVisible`, `disabled`
@@ -456,10 +467,13 @@ Source: `include/lunivect/core/base.h`
   - `acceptTab` (`LNV_PROP_ACCEPT_TAB`): `Bool` default=`false` [flags=bindable] — When true, Tab inserts a tab character instead of moving focus.
   - `minLines` (`LNV_PROP_MIN_LINES`): `Int32` default=`3` [min=1; flags=bindable] — Minimum visible lines for intrinsic height measurement.
   - `maxVisibleLines` (`LNV_PROP_MAX_VISIBLE_LINES`): `Int32` default=`0` [min=0; flags=bindable] — Maximum visible lines for intrinsic height measurement (0 = unconstrained).
+  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Whether there is a scrollbar. auto: while there is something to scroll.
+  - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
+  - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
 - Events:
   - `onChange` (`LNV_UI_EVENT_CHANGE`, routing=`bubble`): Raised when committed text changes.
   - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when caret or selection changes.
-  - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scroll offset changes.
+  - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scroll offset changes via wheel, keyboard, drag-select, or scroll functions (not direct property writes).
 - States: `hover`, `focused`, `focusVisible`, `disabled`, `invalid`
 
 ### TextField (`LNV_WIDGET_TEXT_FIELD` = 22)
@@ -480,9 +494,6 @@ Source: `include/lunivect/core/base.h`
 - Base: `Control` | Category: `display` | Content: `none` | Focusable: `false` | Abstract: `false`
 - Summary: Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements.
 - Own properties:
-  - `severity` (`LNV_PROP_SEVERITY`): `Enum` default=`"info"` [values=info/success/warning/error; flags=bindable] — Default severity for pushed toast notifications.
-  - `durationMs` (`LNV_PROP_DURATION_MS`): `Int32` default=`4000` [min=0; flags=bindable] — Default auto-dismiss duration in milliseconds (0 = persistent).
-  - `dismissible` (`LNV_PROP_DISMISSIBLE`): `Bool` default=`true` [flags=bindable] — Whether toasts show a dismiss button by default.
   - `placement` (`LNV_PROP_PLACEMENT`): `Enum` default=`"topRight"` [values=topRight/topCenter/bottomRight/bottomCenter; flags=bindable] — Anchor corner/edge for toast stack layout.
   - `maxVisible` (`LNV_PROP_MAX_VISIBLE`): `Int32` default=`5` [min=1; max=32; flags=bindable] — Maximum number of simultaneously visible toast items (1..32).
 - Events:
@@ -505,11 +516,13 @@ Source: `include/lunivect/core/base.h`
   - `indent` (`LNV_PROP_INDENT`): `Float` default=`18.0` [min=4.0; flags=bindable] — Horizontal indentation per tree depth level in DIP.
   - `selectionMode` (`LNV_PROP_SELECTION_MODE`): `Enum` default=`"single"` [values=none/single/multiple; flags=bindable] — Tree item selection policy.
   - `scrollOffset` (`LNV_PROP_SCROLL_OFFSET`): `Point` default=`[0.0, 0.0]` [flags=bindable,animatable] — Current scroll offset in DIP.
-  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Main-axis scrollbar display policy.
+  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Whether there is a scrollbar. auto: while there is something to scroll.
+  - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
+  - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
 - Events:
   - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when the selected tree item set changes. `primary_index` is the flattened visible row index (`LNV_LIST_NO_INDEX` when empty or not visible).
   - `onItemActivate` (`LNV_UI_EVENT_ITEM_ACTIVATE`, routing=`bubble`): Raised when a tree item is activated by Enter. `index` is the flattened visible row index and `key` is `node_id`.
-  - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scrollOffset changes.
+  - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scrollOffset changes via wheel, keyboard, scrollbar drag, or scroll functions (not direct property writes).
 - States: `hover`, `focused`, `focusVisible`, `disabled`
 
 ### VideoView (`LNV_WIDGET_VIDEO_VIEW` = 32)
@@ -820,7 +833,7 @@ LNV_API LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved
 
 Headers: `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/color_ops.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/path_ops.h`, `lunivect/core/settings.h`, `lunivect/core/shape_params.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/undo.h`
 
-Types: `LnvAllocator`, `LnvAllocStats`, `LnvTrackingHeader_`, `LnvTrackingAllocator`, `LnvLeakFn`, `LnvMemoryOrder`, `LnvAtomicU32`, `LnvAtomicU64`, `LnvAtomicPtr`, `LnvResult`, `LnvStr`, `LnvPanicHandler`, `LnvOklab`, `LnvOklch`, `LnvGradientSpace`, `LnvTonalPalette`, `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue`, `LnvContext`, `LnvContextDesc`, `LnvDiagCounter`, `LnvDiagKind`, `LnvDiagSample`, `LnvEventType`, `LnvKeyMods`, `LnvKey`, `LnvKeyEventData`, `LnvTextEventData`, `LnvTextEditingEventData`, `LnvTextReplaceEventData`, `LnvTextInputKind`, `LnvTextInputAction`, `LnvTextInputConfig`, `LnvPointerType`, `LnvPointerButton`, `LnvPointerEventData`, `LnvWindowEventData`, `LnvDropEventData`, `LnvDragAction`, `LnvDragOutEventData`, `LnvFileDialogEventData`, `LnvMemoryPressureLevel`, `LnvLowMemoryEventData`, `LnvBackPhase`, `LnvBackEdge`, `LnvBackEventData`, `LnvTrayEventData`, `LnvAppMenuRole`, `LnvAppMenuEventData`, `LnvMediaControls`, `LnvMediaPlaybackState`, `LnvMediaRepeatMode`, `LnvMediaControlCmd`, `LnvMediaControlReason`, `LnvMediaControlEventData`, `LnvOpenFilesEventData`, `LnvUserEventData`, `LnvEvent`, `LnvSystemCursor`, `LnvWindowHit`, `LnvFile`, `LnvFileSystem`, `LnvFileView`, `LnvJobPriority`, `LnvJobFn`, `LnvJobGroup`, `LnvJob`, `LnvJobExecutor`, `LnvJobPool`, `LnvJobPoolDesc`, `LnvJobRangeFn`, `LnvLogLevel`, `LnvLogRecord`, `LnvLogSink`, `LnvLogEvent`, `LnvLogRing`, `LnvVec2`, `LnvVec3`, `LnvVec4`, `LnvQuat`, `LnvRect`, `LnvInsets`, `LnvMat3`, `LnvMat4`, `LnvColor`, `LnvColor8`, `LnvArenaBlock_`, `LnvArena`, `LnvArenaMark`, `LnvPoolChunk_`, `LnvPool`, `LnvHandleTable`, `LnvNativeSurfaceKind`, `LnvNativeSurface`, `LnvPak`, `LnvPakBuilder`, `LnvPakOpenDesc`, `LnvPakEntryInfo`, `LnvPathVerb`, `LnvPathData`, `LnvFillRule`, `LnvStrokeAlign`, `LnvStrokeCap`, `LnvStrokeJoin`, `LnvPathBoolOp`, `LnvPathOwned`, `LnvPathStrokeDesc`, `LnvPathSample`, `LnvPathPolygonDesc`, `LnvPathStarDesc`, `LnvPathArcDesc`, `LnvPathMeasure`, `LnvSettings`, `LnvSettingsLayer`, `LnvSettingType`, `LnvSettingsListenerId`, `LnvSettingsLoadReport`, `LnvSettingsMigrateFn`, `LnvSettingsListenerFn`, `LnvSettingsDesc`, `LnvCornerShapeKind`, `LnvCornerShape`, `LnvStrBuf`, `LnvStrIntern`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvOnce`, `LnvThread`, `LnvThreadFn`, `LnvThreadPriority`, `LnvCpuInfo`, `LnvClockMap`, `LnvUndoStack`, `LnvUndoPushFlags`, `LnvUndoCommandVtbl`, `LnvUndoCommandDesc`, `LnvUndoStateSnapshot`, `LnvUndoListenerFn`, `LnvUndoStackDesc`
+Types: `LnvAllocator`, `LnvAllocStats`, `LnvTrackingHeader_`, `LnvTrackingAllocator`, `LnvLeakFn`, `LnvMemoryOrder`, `LnvAtomicU32`, `LnvAtomicU64`, `LnvAtomicPtr`, `LnvResult`, `LnvStr`, `LnvPanicHandler`, `LnvOklab`, `LnvOklch`, `LnvGradientSpace`, `LnvTonalPalette`, `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue`, `LnvContext`, `LnvContextDesc`, `LnvDiagCounter`, `LnvDiagKind`, `LnvDiagSample`, `LnvEventType`, `LnvKeyMods`, `LnvKey`, `LnvKeyEventData`, `LnvTextEventData`, `LnvTextEditingEventData`, `LnvTextReplaceEventData`, `LnvTextInputKind`, `LnvTextInputAction`, `LnvTextInputConfig`, `LnvPointerType`, `LnvPointerButton`, `LnvWheelFlags`, `LnvPointerEventData`, `LnvWindowEventData`, `LnvDropEventData`, `LnvDragAction`, `LnvDragOutEventData`, `LnvFileDialogEventData`, `LnvMemoryPressureLevel`, `LnvLowMemoryEventData`, `LnvBackPhase`, `LnvBackEdge`, `LnvBackEventData`, `LnvTrayEventData`, `LnvAppMenuRole`, `LnvAppMenuEventData`, `LnvMediaControls`, `LnvMediaPlaybackState`, `LnvMediaRepeatMode`, `LnvMediaControlCmd`, `LnvMediaControlReason`, `LnvMediaControlEventData`, `LnvOpenFilesEventData`, `LnvUserEventData`, `LnvEvent`, `LnvSystemCursor`, `LnvWindowHit`, `LnvFile`, `LnvFileSystem`, `LnvFileView`, `LnvJobPriority`, `LnvJobFn`, `LnvJobGroup`, `LnvJob`, `LnvJobExecutor`, `LnvJobPool`, `LnvJobPoolDesc`, `LnvJobRangeFn`, `LnvLogLevel`, `LnvLogRecord`, `LnvLogSink`, `LnvLogEvent`, `LnvLogRing`, `LnvVec2`, `LnvVec3`, `LnvVec4`, `LnvQuat`, `LnvRect`, `LnvInsets`, `LnvMat3`, `LnvMat4`, `LnvColor`, `LnvColor8`, `LnvArenaBlock_`, `LnvArena`, `LnvArenaMark`, `LnvPoolChunk_`, `LnvPool`, `LnvHandleTable`, `LnvNativeSurfaceKind`, `LnvNativeSurface`, `LnvPak`, `LnvPakBuilder`, `LnvPakOpenDesc`, `LnvPakEntryInfo`, `LnvPathVerb`, `LnvPathData`, `LnvFillRule`, `LnvStrokeAlign`, `LnvStrokeCap`, `LnvStrokeJoin`, `LnvPathBoolOp`, `LnvPathOwned`, `LnvPathStrokeDesc`, `LnvPathSample`, `LnvPathPolygonDesc`, `LnvPathStarDesc`, `LnvPathArcDesc`, `LnvPathMeasure`, `LnvSettings`, `LnvSettingsLayer`, `LnvSettingType`, `LnvSettingsListenerId`, `LnvSettingsLoadReport`, `LnvSettingsMigrateFn`, `LnvSettingsListenerFn`, `LnvSettingsDesc`, `LnvCornerShapeKind`, `LnvCornerShape`, `LnvStrBuf`, `LnvStrIntern`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvOnce`, `LnvThread`, `LnvThreadFn`, `LnvThreadPriority`, `LnvCpuInfo`, `LnvClockMap`, `LnvUndoStack`, `LnvUndoPushFlags`, `LnvUndoCommandVtbl`, `LnvUndoCommandDesc`, `LnvUndoStateSnapshot`, `LnvUndoListenerFn`, `LnvUndoStackDesc`
 
 ```c
 LNV_API const LnvAllocator *lnv_default_allocator(void);;
@@ -1594,7 +1607,7 @@ LNV_API LnvResult lnv_platform_android_entry_start(void *game_activity, const vo
 
 Headers: `lunivect/render2d.h`, `lunivect/render2d_text.h`
 
-Types: `LnvRender2D`, `LnvCanvas`, `LnvRender2DDesc`, `LnvRender2DTarget`, `LnvCanvasBlend`, `LnvCornerRadii`, `LnvFilterKind`, `LnvFilterTileMode`, `LnvFilterBlur`, `LnvFilterShadow`, `LnvFilterColorMatrix`, `LnvFilterMorphology`, `LnvFilterLutMode`, `LnvFilterLut`, `LnvFilterOutline`, `LnvFilterFade`, `LnvFilterNoise`, `LnvFilterOp`, `LnvCanvasLayer`, `LnvPaintKind`, `LnvGradientSpread`, `LnvGradientStop`, `LnvPaint`, `LnvStroke`, `LnvBoxShadow`, `LnvRender2DShader`, `LnvRender2DShaderDesc`, `LnvRender2DImage`, `LnvRender2DImageFormat`, `LnvRender2DImageDesc`, `LnvCanvasSampling`, `LnvRender2DStats`
+Types: `LnvRender2D`, `LnvCanvas`, `LnvRender2DDesc`, `LnvRender2DTarget`, `LnvCanvasBlend`, `LnvCornerRadii`, `LnvFilterKind`, `LnvFilterTileMode`, `LnvFilterBlur`, `LnvFilterShadow`, `LnvFilterColorMatrix`, `LnvFilterMorphology`, `LnvFilterLutMode`, `LnvFilterLut`, `LnvCubeLut`, `LnvFilterOutline`, `LnvFilterFade`, `LnvFilterNoise`, `LnvFilterOp`, `LnvCanvasLayer`, `LnvCanvasBackdrop`, `LnvGlassShape`, `LnvCanvasGlass`, `LnvPaintKind`, `LnvGradientSpread`, `LnvGradientStop`, `LnvPaint`, `LnvStroke`, `LnvBoxShadow`, `LnvRender2DShader`, `LnvRender2DShaderDesc`, `LnvRender2DImage`, `LnvRender2DImageFormat`, `LnvRender2DImageDesc`, `LnvCanvasSampling`, `LnvRender2DStats`
 
 ```c
 LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d);;
@@ -1610,8 +1623,12 @@ LNV_API void lnv_canvas_push_clip_rounded_rect(LnvCanvas *canvas, LnvRect rect, 
 LNV_API void lnv_canvas_push_opacity(LnvCanvas *canvas, float opacity);;
 LNV_API void lnv_canvas_push_blend(LnvCanvas *canvas, LnvCanvasBlend blend);;
 LNV_API void lnv_canvas_push_snapping(LnvCanvas *canvas, bool enabled);;
+LNV_API LnvResult lnv_cube_lut_parse(LnvContext *ctx, const LnvAllocator *alloc, const void *data, size_t data_size, LnvCubeLut *out_lut);;
+LNV_API void lnv_cube_lut_free(LnvCubeLut *lut);;
 LNV_API void lnv_canvas_push_clip_path(LnvCanvas *canvas, const LnvPathData *path, LnvFillRule rule);;
 LNV_API void lnv_canvas_push_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer);;
+LNV_API void lnv_canvas_draw_backdrop(LnvCanvas *canvas, const LnvCanvasBackdrop *backdrop);;
+LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, const LnvCanvasGlass *glass);;
 LNV_API void lnv_canvas_pop(LnvCanvas *canvas);;
 LNV_API void lnv_canvas_fill_rect(LnvCanvas *canvas, LnvRect rect, const LnvPaint *paint);;
 LNV_API void lnv_canvas_fill_rounded_rect(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii, const LnvPaint *paint);;

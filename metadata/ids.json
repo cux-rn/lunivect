@@ -186,7 +186,9 @@
     "showDescriptions": 141,
     "allowClose": 142,
     "allowFloating": 143,
-    "tabBarHeight": 144
+    "tabBarHeight": 144,
+    "smoothScroll": 149,
+    "scrollBarStyle": 150
   },
   "events": {
     "onChange": 256,

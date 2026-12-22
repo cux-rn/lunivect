@@ -60,6 +60,7 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
     LnvCornerRadii radii = lnv_corner_radii(0.0f);
     bool has_override;
     const LnvUiClassEntry_ *cls;
+    const LnvUiClassHooks_ *hooks;
 
     if (n == NULL || !n->layout.has_arranged) return;
     if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u && n->self_handle.id != ui->draw_active_root.id) return;
@@ -126,9 +127,10 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
         }
     }
 
-    /* 2. Clip to border box when `clip` is enabled or on ScrollView/ListView. */
-    if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u || n->widget_id == LNV_WIDGET_SCROLL_VIEW ||
-        n->widget_id == LNV_WIDGET_LIST_VIEW) {
+    /* 2. Clip to border box when `clip` is enabled or on a container that clips by itself. */
+    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    hooks = cls != NULL ? cls->hooks : NULL;
+    if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u || (hooks != NULL && hooks->clips_children)) {
         if (lnv_uidraw_radii_nonzero_(radii)) {
             lnv_canvas_push_clip_rounded_rect(canvas, local_r, radii);
         } else {
@@ -182,7 +184,6 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
     }
 
     /* 4. Widget class custom draw callback + optional Canvas draw callback (read-only: ui->in_draw == true). */
-    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls != NULL && cls->resolved_cb.draw != NULL) {
         LnvWidgetSelf self;
         self.ui = ui;
@@ -196,6 +197,11 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
 
     /* 5. Draw children in ascending (z_index, doc_order) with zero steady-state allocations. */
     if (n->child_count > 0u) {
+        LnvRect area = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+        bool pushed_child_clip = hooks != NULL && hooks->child_area != NULL && hooks->child_area(ui, n, &area);
+        if (pushed_child_clip) {
+            lnv_canvas_push_clip_rect(canvas, area);
+        }
         if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
             LnvNode ch = n->first_child;
             while (ch.id != 0u) {
@@ -248,11 +254,13 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
                 }
             }
         }
+        if (pushed_child_clip) {
+            lnv_canvas_pop(canvas);
+        }
     }
 
-    if (n->widget_id == LNV_WIDGET_SPLIT_VIEW) {
-        lnv_w_split_view_post_draw_(ui, n, canvas, local_r);
-    }
+    if (hooks != NULL && hooks->post_draw != NULL) hooks->post_draw(ui, n, canvas, local_r);
+    if (hooks != NULL && hooks->scroll_bars != NULL) lnv_uisb_draw_(ui, n, canvas);
 
     while (pushes > 0u) {
         lnv_canvas_pop(canvas);

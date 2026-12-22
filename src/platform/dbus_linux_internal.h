@@ -112,6 +112,7 @@ typedef struct LnvDBusApi_ {
     int (*msg_iter_open_container)(LnvDBusMessageIter_ *iter, int type, const char *contained_sig,
                                    LnvDBusMessageIter_ *sub);
     int (*msg_iter_close_container)(LnvDBusMessageIter_ *iter, LnvDBusMessageIter_ *sub);
+    void (*msg_iter_abandon_container_if_open)(LnvDBusMessageIter_ *iter, LnvDBusMessageIter_ *sub);
     int (*msg_iter_append_basic)(LnvDBusMessageIter_ *iter, int type, const void *value);
 } LnvDBusApi_;
 
