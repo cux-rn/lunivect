@@ -662,7 +662,7 @@ static void lnv_wtab_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
             size_t ilen = 0u;
             const char *iname = lnv_wtab_child_str_(ui, cn, LNV_PROP_TAB_VIEW_ICON_NAME, &ilen);
             LnvRect ib = lnv_rect(text_x, tr.y + (tr.h - LNV_WTAB_ICON_SZ) * 0.5f, LNV_WTAB_ICON_SZ, LNV_WTAB_ICON_SZ);
-            lnv_w_draw_icon_(canvas, iname, ib, tcol);
+            lnv_ui_icon_draw_(ui, canvas, iname, ib, tcol);
             text_x += LNV_WTAB_ICON_SZ + 6.0f;
         }
         if (sl->tc.valid) {
@@ -677,7 +677,7 @@ static void lnv_wtab_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
             if ((int32_t)i == st->hovered_close) {
                 lnv_canvas_fill_rounded_rect(canvas, cr, lnv_corner_radii(3.0f), &p_hover);
             }
-            lnv_w_draw_icon_(canvas, "close", ir, tcol);
+            lnv_ui_icon_draw_(ui, canvas, "close", ir, tcol);
         }
     }
     lnv_canvas_pop(canvas);
@@ -689,9 +689,9 @@ static void lnv_wtab_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
                                 st->arrow_next_rect.w, st->arrow_next_rect.h);
         lnv_canvas_fill_rect(canvas, pabs, &p_bar);
         lnv_canvas_fill_rect(canvas, nabs, &p_bar);
-        lnv_w_draw_icon_(canvas, st->vertical_bar ? "chevron-up" : "chevron-left",
+        lnv_ui_icon_draw_(ui, canvas, st->vertical_bar ? "chevron-up" : "chevron-left",
                          lnv_rect(pabs.x + 5.0f, pabs.y + 5.0f, pabs.w - 10.0f, pabs.h - 10.0f), fg);
-        lnv_w_draw_icon_(canvas, st->vertical_bar ? "chevron-down" : "chevron-right",
+        lnv_ui_icon_draw_(ui, canvas, st->vertical_bar ? "chevron-down" : "chevron-right",
                          lnv_rect(nabs.x + 5.0f, nabs.y + 5.0f, nabs.w - 10.0f, nabs.h - 10.0f), fg);
     }
 

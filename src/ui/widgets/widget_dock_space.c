@@ -949,7 +949,7 @@ static void lnv_wds_draw_rec_(const LnvWidgetSelf *self, const LnvUiNode_ *n, Ln
                 LnvRect cr = lnv_rect(bounds.x + p->close_rect.x, bounds.y + p->close_rect.y,
                                       p->close_rect.w, p->close_rect.h);
                 LnvColor8 ccol = ((int32_t)p_slot == st->hovered_close_slot) ? fg : muted;
-                lnv_w_draw_icon_(canvas, "close", cr, ccol);
+                lnv_ui_icon_draw_(ui, canvas, "close", cr, ccol);
             }
         }
         lnv_canvas_pop(canvas);

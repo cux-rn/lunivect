@@ -6,9 +6,11 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_internal.h"
+#include "lunivect/ui_workbench.h"
 
 #include <limits.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,14 +30,29 @@ typedef struct LnvUiSubEntry_ {
 
 typedef struct LnvUiCmdEntry_ {
     LnvCommand self_handle;
+    uint64_t reg_seq;
     char *name;
     char *label;
+    char *icon_name;
+    char *radio_group;
+    char *category;
     LnvShortcut shortcut;
+    LnvShortcut shortcut_second;
     LnvNode scope;
     LnvCommandFn execute;
     void *user;
     bool enabled;
+    bool checkable;
+    bool checked;
+    bool destroying;
 } LnvUiCmdEntry_;
+
+typedef struct LnvUiCmdListenerEntry_ {
+    LnvCommandListenerId id;
+    LnvCommandListenerFn fn;
+    void *user;
+    bool removed;
+} LnvUiCmdListenerEntry_;
 
 typedef struct LnvUiNamedHandlerSlot_ {
     char *name;
@@ -955,9 +972,9 @@ static void lnv_uiev_fallback_focus_from_(LnvUi *ui, LnvNode lost_node)
     lnv_uiev_fallback_focus_at_(ui, n != NULL ? n->parent : lnv_uiev_null_node_());
 }
 
-/* ==== Command & Shortcut Matching (RFC-0011 §7.4) ============================================ */
+/* ==== Command & Shortcut Matching (RFC-0011 §7.4, RFC-0028 §1/§4) =========================== */
 
-static LnvKeyMods lnv_uiev_normalize_mods_(LnvKeyMods mods)
+LnvKeyMods lnv_uiev_normalize_mods_(LnvKeyMods mods)
 {
     LnvKeyMods out = mods & (LNV_MOD_SHIFT | LNV_MOD_CTRL | LNV_MOD_ALT | LNV_MOD_SUPER);
     if ((mods & LNV_MOD_PRIMARY) != 0u) {
@@ -970,39 +987,133 @@ static LnvKeyMods lnv_uiev_normalize_mods_(LnvKeyMods mods)
     return out;
 }
 
-static bool lnv_uiev_try_execute_shortcut_(LnvUi *ui, LnvKey key, LnvKeyMods mods)
+static LnvResult lnv_uiev_validate_cmd_str_(const LnvUi *ui, const char *s, size_t min_len, size_t max_len,
+                                            const char *field)
 {
-    LnvKeyMods norm_mods = lnv_uiev_normalize_mods_(mods);
-    LnvNode scope_chain[LNV_UI_MAX_DEPTH + 3u];
-    uint32_t slen = 0u, s;
-    LnvNode cur_h = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
-
-    if (key == LNV_KEY_UNKNOWN) return false;
-    while (cur_h.id != 0u && slen < LNV_UI_MAX_DEPTH + 2u) {
-        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
-        if (cn == NULL) break;
-        scope_chain[slen++] = cur_h;
-        cur_h = cn->parent;
+    size_t len = 0u;
+    if (s == NULL) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "command: %s is NULL", field);
     }
-    /* Append {0} at the end for global commands (RFC-0011 §7.4: ancestor scopes first, then global). */
-    scope_chain[slen++].id = 0u;
-
-    for (s = 0u; s < slen; ++s) {
-        uint32_t cursor = 0u;
-        uint64_t raw = 0u;
-        void *payload = NULL;
-        while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
-            const LnvUiCmdEntry_ *ce = (const LnvUiCmdEntry_ *)payload;
-            if (!ce->enabled || ce->shortcut.key == LNV_KEY_UNKNOWN) continue;
-            if (ce->scope.id != scope_chain[s].id) continue;
-            if (ce->shortcut.key == key && lnv_uiev_normalize_mods_(ce->shortcut.mods) == norm_mods) {
-                LnvCommand h = ce->self_handle;
-                (void)lnv_ui_command_execute(ui, h);
-                return true;
-            }
+    while (s[len] != '\0') {
+        unsigned char c = (unsigned char)s[len];
+        if (c < 0x20u || c == 0x7Fu) {
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "command: %s contains control char", field);
+        }
+        len++;
+        if (len > max_len) {
+            return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "command: %s exceeds %u bytes", field, (unsigned)max_len);
         }
     }
-    return false;
+    if (len < min_len) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "command: %s is too short", field);
+    }
+    if (!lnv_uival_utf8_valid_(s, len)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "command: %s contains invalid UTF-8", field);
+    }
+    return LNV_OK;
+}
+
+bool lnv_uiev_clean_str_ok_(const char *s, size_t min_len, size_t max_len)
+{
+    size_t len = 0u;
+    if (s == NULL) return false;
+    while (s[len] != '\0') {
+        unsigned char c = (unsigned char)s[len];
+        if (c < 0x20u || c == 0x7Fu) return false;
+        len++;
+        if (len > max_len) return false;
+    }
+    if (len < min_len) return false;
+    return lnv_uival_utf8_valid_(s, len);
+}
+
+static void lnv_uiev_free_cmd_strings_(LnvUi *ui, LnvUiCmdEntry_ *ce)
+{
+    lnv_uival_strfree_(ui->alloc, ce->name);
+    lnv_uival_strfree_(ui->alloc, ce->label);
+    lnv_uival_strfree_(ui->alloc, ce->icon_name);
+    lnv_uival_strfree_(ui->alloc, ce->radio_group);
+    lnv_uival_strfree_(ui->alloc, ce->category);
+    ce->name = NULL;
+    ce->label = NULL;
+    ce->icon_name = NULL;
+    ce->radio_group = NULL;
+    ce->category = NULL;
+}
+
+static void lnv_uiev_compact_cmd_listeners_(LnvUi *ui)
+{
+    size_t rd = 0u, wr = 0u;
+    while (rd < ui->cmd_listeners.count) {
+        LnvUiCmdListenerEntry_ *e = LNV_VEC_AT(&ui->cmd_listeners, LnvUiCmdListenerEntry_, rd);
+        if (!e->removed) {
+            if (wr != rd) {
+                *LNV_VEC_AT(&ui->cmd_listeners, LnvUiCmdListenerEntry_, wr) = *e;
+            }
+            wr++;
+        }
+        rd++;
+    }
+    ui->cmd_listeners.count = wr;
+}
+
+void lnv_uiev_notify_cmd_change_(LnvUi *ui, LnvCommand cmd, uint32_t flags)
+{
+    LnvUiCmdListenerEntry_ snap[LNV_UI_MAX_COMMAND_LISTENERS];
+    uint32_t snap_cnt = 0u, i;
+    if (ui == NULL || cmd.id == 0u || ui->cmd_listeners.count == 0u) return;
+
+    for (i = 0u; i < (uint32_t)ui->cmd_listeners.count && snap_cnt < LNV_UI_MAX_COMMAND_LISTENERS; ++i) {
+        const LnvUiCmdListenerEntry_ *e = LNV_VEC_AT(&ui->cmd_listeners, LnvUiCmdListenerEntry_, i);
+        if (!e->removed && e->fn != NULL) {
+            snap[snap_cnt++] = *e;
+        }
+    }
+    if (snap_cnt == 0u) return;
+
+    ui->cmd_listener_dispatch_depth++;
+    for (i = 0u; i < snap_cnt; ++i) {
+        size_t j;
+        bool still_live = false;
+        for (j = 0u; j < ui->cmd_listeners.count; ++j) {
+            const LnvUiCmdListenerEntry_ *cur = LNV_VEC_AT(&ui->cmd_listeners, LnvUiCmdListenerEntry_, j);
+            if (cur->id == snap[i].id && !cur->removed) {
+                still_live = true;
+                break;
+            }
+        }
+        if (!still_live) continue;
+        ui->callback_depth++;
+        snap[i].fn(ui, cmd, flags, snap[i].user);
+        ui->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(ui);
+    }
+    ui->cmd_listener_dispatch_depth--;
+    if (ui->cmd_listener_dispatch_depth == 0u) {
+        lnv_uiev_compact_cmd_listeners_(ui);
+    }
+}
+
+LnvResult lnv_uiev_snapshot_commands_(const LnvUi *ui, LnvVec *out_snaps)
+{
+    uint32_t cursor = 0u;
+    uint64_t raw = 0u;
+    void *payload = NULL;
+    while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
+        const LnvUiCmdEntry_ *ce = (const LnvUiCmdEntry_ *)payload;
+        LnvUiCmdSnap_ sn;
+        LnvResult r;
+        if (ce->destroying || ce->name == NULL) continue;
+        sn.handle = ce->self_handle;
+        sn.scope = ce->scope;
+        sn.name = ce->name;
+        sn.default_first = ce->shortcut;
+        sn.default_second = ce->shortcut_second;
+        sn.enabled = ce->enabled;
+        r = lnv_vec_push(out_snaps, &sn);
+        if (r != LNV_OK) return r;
+    }
+    return LNV_OK;
 }
 
 /* ==== Wheel Scrolling on Nearest ScrollView ================================================== */
@@ -1150,6 +1261,9 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             LnvUiViewport_ *slot = lnv_ui_viewport_find_(ui, viewport);
             if (slot != NULL) slot->window_focused = false;
         }
+        ui->ime_composing = false;
+        ui->suppress_next_text_input = false;
+        lnv_ui_keymap_cancel_pending_(ui, LNV_KEY_CHORD_CANCEL_FOCUS);
         for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
             if (ui->pointers[i].active && ui->pointers[i].viewport == viewport) {
                 LnvNode cap = ui->pointers[i].capture_node;
@@ -1438,7 +1552,12 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
     case LNV_EVENT_KEY_DOWN: {
         LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
         bool handled;
+        ui->suppress_next_text_input = false;
         lnv_uiev_hide_tooltip_(ui);
+        /* While awaiting a second chord stroke, intercept before widgets/popups (RFC-0028 §4.1). */
+        if (ui->chord_pending && lnv_ui_keymap_on_key_down_(ui, ev, ui->cur_altgr_produces_text)) {
+            break;
+        }
         if (ev->u.key.key == LNV_KEY_ESCAPE && lnv_uipop_on_escape_(ui, ui->active_viewport)) {
             break;
         }
@@ -1450,7 +1569,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 (ev->u.key.mods & (LNV_MOD_CTRL | LNV_MOD_ALT | LNV_MOD_SUPER)) == 0u) {
                 (void)lnv_ui_move_focus(ui, (ev->u.key.mods & LNV_MOD_SHIFT) ? LNV_FOCUS_PREV : LNV_FOCUS_NEXT);
             } else {
-                (void)lnv_uiev_try_execute_shortcut_(ui, ev->u.key.key, ev->u.key.mods);
+                (void)lnv_ui_keymap_on_key_down_(ui, ev, ui->cur_altgr_produces_text);
             }
         }
         break;
@@ -1520,6 +1639,17 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             target.id == ui->main_ime_node.id) {
             break;
         }
+        if (ev->type == LNV_EVENT_TEXT_EDITING) {
+            if (ev->u.editing.text != NULL && ev->u.editing.text[0] != '\0') {
+                ui->ime_composing = true;
+                lnv_ui_keymap_cancel_pending_(ui, LNV_KEY_CHORD_CANCEL_IME);
+            } else {
+                ui->ime_composing = false;
+            }
+        } else if (ev->type == LNV_EVENT_TEXT_INPUT && ui->suppress_next_text_input) {
+            ui->suppress_next_text_input = false;
+            break;
+        }
         {
             LnvUiEventType ui_ev_type = (ev->type == LNV_EVENT_TEXT_INPUT)
                                             ? LNV_UI_EVENT_TEXT_INPUT
@@ -1563,6 +1693,30 @@ LnvResult lnv_uiev_init_(LnvUi *ui)
     lnv_vec_init(&ui->ev_prop_changes, ui->alloc, sizeof(LnvUiPropChange_), LNV_ALIGNOF(LnvUiPropChange_));
     lnv_vec_init(&ui->ev_prop_drain, ui->alloc, sizeof(LnvUiPropChange_), LNV_ALIGNOF(LnvUiPropChange_));
     lnv_vec_init(&ui->timers, ui->alloc, sizeof(LnvUiTimerEntry_), LNV_ALIGNOF(LnvUiTimerEntry_));
+    lnv_vec_init(&ui->cmd_listeners, ui->alloc, sizeof(LnvUiCmdListenerEntry_),
+                 LNV_ALIGNOF(LnvUiCmdListenerEntry_));
+    ui->next_cmd_listener_id = 1u;
+    ui->next_cmd_reg_seq = 1u;
+    ui->cmd_listener_dispatch_depth = 0u;
+    lnv_ui_icons_init_(ui);
+    r = lnv_ui_keymap_init_(ui);
+    if (r != LNV_OK) {
+        lnv_vec_destroy(&ui->cmd_listeners);
+        lnv_vec_destroy(&ui->ev_queue);
+        lnv_vec_destroy(&ui->ev_drain);
+        lnv_vec_destroy(&ui->ev_critical);
+        lnv_vec_destroy(&ui->ev_str_buf);
+        lnv_vec_destroy(&ui->ev_str_drain);
+        lnv_vec_destroy(&ui->ev_dispatch_scratch);
+        lnv_vec_destroy(&ui->ev_zorder_scratch);
+        lnv_vec_destroy(&ui->ev_focus_scratch);
+        lnv_vec_destroy(&ui->ev_prop_changes);
+        lnv_vec_destroy(&ui->ev_prop_drain);
+        lnv_vec_destroy(&ui->timers);
+        lnv_handle_table_destroy(&ui->commands);
+        lnv_handle_table_destroy(&ui->subs);
+        return r;
+    }
     (void)lnv_vec_reserve(&ui->ev_dispatch_scratch, 64u);
     ui->ev_dispatch_error = LNV_OK;
     for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
@@ -1579,9 +1733,11 @@ void lnv_uiev_destroy_(LnvUi *ui)
     void *payload = NULL;
     while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
         LnvUiCmdEntry_ *ce = (LnvUiCmdEntry_ *)payload;
-        lnv_uival_strfree_(ui->alloc, ce->name);
-        lnv_uival_strfree_(ui->alloc, ce->label);
+        lnv_uiev_free_cmd_strings_(ui, ce);
     }
+    lnv_ui_keymap_destroy_(ui);
+    lnv_ui_icons_destroy_(ui);
+    lnv_vec_destroy(&ui->cmd_listeners);
     lnv_handle_table_destroy(&ui->commands);
     lnv_handle_table_destroy(&ui->subs);
     lnv_vec_destroy(&ui->ev_queue);
@@ -1821,6 +1977,9 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
             ui->tooltip_target.id = 0u;
         }
     }
+
+    /* 4. Expire pending two-chord sequence on timeout (RFC-0028 §4.1). */
+    lnv_ui_keymap_flush_timeout_(ui, now_ns);
 }
 
 void lnv_uiev_process_queue_(LnvUi *ui)
@@ -1840,6 +1999,8 @@ void lnv_uiev_process_queue_(LnvUi *ui)
 
         for (i = 0u; i < ui->ev_drain.count; ++i) {
             LnvUiQueuedEvent_ qe = *LNV_VEC_AT(&ui->ev_drain, LnvUiQueuedEvent_, i);
+            bool prev_altgr = ui->cur_altgr_produces_text;
+            bool altgr_text = false;
             if (qe.has_str && qe.str_offset < ui->ev_str_drain.count) {
                 const char *s = LNV_VEC_AT(&ui->ev_str_drain, char, qe.str_offset);
                 if (qe.ev.type == LNV_EVENT_TEXT_INPUT) qe.ev.u.text.text = s;
@@ -1847,7 +2008,30 @@ void lnv_uiev_process_queue_(LnvUi *ui)
                 else if (qe.ev.type == LNV_EVENT_TEXT_REPLACE) qe.ev.u.text_replace.text = s;
                 else if (qe.ev.type == LNV_EVENT_DROP_FILE || qe.ev.type == LNV_EVENT_DROP_TEXT) qe.ev.u.drop.text = s;
             }
+            /* European Windows AltGr lookahead: Ctrl+Alt (without Super) producing non-empty TEXT_INPUT
+             * before the next KEY_DOWN/KEY_UP must not trigger Ctrl+Alt shortcuts (RFC-0028 §4.1). */
+            if (qe.ev.type == LNV_EVENT_KEY_DOWN) {
+                LnvKeyMods nm = lnv_uiev_normalize_mods_(qe.ev.u.key.mods);
+                if ((nm & (LNV_MOD_CTRL | LNV_MOD_ALT)) == (LNV_MOD_CTRL | LNV_MOD_ALT) &&
+                    (nm & LNV_MOD_SUPER) == 0u) {
+                    size_t j;
+                    for (j = i + 1u; j < ui->ev_drain.count; ++j) {
+                        const LnvUiQueuedEvent_ *nx = LNV_VEC_AT(&ui->ev_drain, LnvUiQueuedEvent_, j);
+                        if (nx->ev.type == LNV_EVENT_KEY_DOWN || nx->ev.type == LNV_EVENT_KEY_UP) break;
+                        if (nx->ev.type == LNV_EVENT_TEXT_INPUT && nx->has_str &&
+                            nx->str_offset < ui->ev_str_drain.count) {
+                            const char *ts = LNV_VEC_AT(&ui->ev_str_drain, char, nx->str_offset);
+                            if (ts != NULL && ts[0] != '\0') {
+                                altgr_text = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            ui->cur_altgr_produces_text = altgr_text;
             lnv_uiev_handle_platform_event_(ui, &qe);
+            ui->cur_altgr_produces_text = prev_altgr;
         }
         ui->ev_drain.count = 0u;
         ui->ev_str_drain.count = 0u;
@@ -2001,6 +2185,9 @@ bool lnv_uiev_needs_frame_(const LnvUi *ui, int64_t *out_deadline_ns)
     }
     if (!ui->tooltip_open && ui->tooltip_target.id != 0u && ui->tooltip_deadline_ns < earliest) {
         earliest = ui->tooltip_deadline_ns;
+    }
+    if (ui->chord_pending && ui->chord_deadline_ns < earliest) {
+        earliest = ui->chord_deadline_ns;
     }
     if (ui->has_frame && earliest <= ui->frame.time_ns) return true;
     if (out_deadline_ns != NULL && earliest < *out_deadline_ns) *out_deadline_ns = earliest;
@@ -2757,66 +2944,162 @@ bool lnv_ui_move_focus(LnvUi *ui, LnvFocusMove move)
     return false;
 }
 
+static int lnv_uiev_cmd_enum_cmp_(const void *a, const void *b)
+{
+    typedef struct { uint64_t seq; LnvCommand h; } Pair;
+    const Pair *pa = (const Pair *)a;
+    const Pair *pb = (const Pair *)b;
+    if (pa->seq != pb->seq) return pa->seq < pb->seq ? -1 : 1;
+    return 0;
+}
+
 LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, LnvCommand *out_command)
 {
-    uint32_t cursor = 0u;
+    uint32_t cursor = 0u, live_count = 0u;
     uint64_t raw = 0u;
     void *payload = NULL;
     LnvUiCmdEntry_ *ce = NULL;
+    LnvShortcut sc2;
+    const char *icon_s = NULL;
+    const char *radio_s = NULL;
+    const char *cat_s = NULL;
+    bool checkable = false;
+    bool checked = false;
     size_t nlen;
+    LnvVec radio_unchecked;
     LnvResult r;
 
     LNV_VERIFY_ARG(ui != NULL && desc != NULL && out_command != NULL);
     out_command->id = 0u;
+    sc2.key = LNV_KEY_UNKNOWN;
+    sc2.mods = 0u;
     r = lnv_ui_enter_(ui, "lnv_ui_command_create");
     if (r != LNV_OK) return r;
-    if (desc->size < sizeof(LnvCommandDesc) || desc->name == NULL || desc->name[0] == '\0' || desc->execute == NULL) {
+    if (desc->size < offsetof(LnvCommandDesc, shortcut_second) || desc->name == NULL || desc->name[0] == '\0' ||
+        desc->execute == NULL) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_command_create: invalid desc/name/execute");
     }
+    r = lnv_uiev_validate_cmd_str_(ui, desc->name, 1u, LNV_UI_MAX_COMMAND_STR_BYTES, "name");
+    if (r != LNV_OK) return r;
     nlen = strlen(desc->name);
-    if (!lnv_uival_utf8_valid_(desc->name, nlen)) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_command_create: invalid UTF-8 name");
+    if (desc->label != NULL) {
+        r = lnv_uiev_validate_cmd_str_(ui, desc->label, 0u, LNV_UI_MAX_COMMAND_STR_BYTES, "label");
+        if (r != LNV_OK) return r;
     }
-    if (desc->label != NULL && !lnv_uival_utf8_valid_(desc->label, strlen(desc->label))) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_command_create: invalid UTF-8 label");
+    if (LNV_DESC_HAS(desc, LnvCommandDesc, shortcut_second)) sc2 = desc->shortcut_second;
+    if (LNV_DESC_HAS(desc, LnvCommandDesc, icon_name)) icon_s = desc->icon_name;
+    if (LNV_DESC_HAS(desc, LnvCommandDesc, checkable)) checkable = desc->checkable;
+    if (LNV_DESC_HAS(desc, LnvCommandDesc, checked)) checked = desc->checked;
+    if (LNV_DESC_HAS(desc, LnvCommandDesc, radio_group)) radio_s = desc->radio_group;
+    if (LNV_DESC_HAS(desc, LnvCommandDesc, category)) cat_s = desc->category;
+    if (icon_s != NULL && icon_s[0] == '\0') icon_s = NULL;
+    if (radio_s != NULL && radio_s[0] == '\0') radio_s = NULL;
+    if (cat_s != NULL && cat_s[0] == '\0') cat_s = NULL;
+
+    if (sc2.key != LNV_KEY_UNKNOWN && desc->shortcut.key == LNV_KEY_UNKNOWN) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
+                            "lnv_ui_command_create: shortcut_second requires shortcut.key");
+    }
+    if (radio_s != NULL && !checkable) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
+                            "lnv_ui_command_create: radio_group requires checkable=true");
+    }
+    if (icon_s != NULL) {
+        r = lnv_uiev_validate_cmd_str_(ui, icon_s, 1u, 128u, "icon_name");
+        if (r != LNV_OK) return r;
+    }
+    if (radio_s != NULL) {
+        r = lnv_uiev_validate_cmd_str_(ui, radio_s, 1u, 128u, "radio_group");
+        if (r != LNV_OK) return r;
+    }
+    if (cat_s != NULL) {
+        r = lnv_uiev_validate_cmd_str_(ui, cat_s, 1u, 128u, "category");
+        if (r != LNV_OK) return r;
     }
     if (desc->scope.id != 0u && lnv_ui_get_node_(ui, desc->scope) == NULL) {
         return LNV_ERR_STALE_HANDLE;
     }
 
-    /* Name must be unique within its scope (RFC-0011 §7.4). */
+    /* Name must be unique within its scope (RFC-0011 §7.4) and total <= LNV_UI_MAX_COMMANDS (RFC-0028 §1.2). */
     while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
         const LnvUiCmdEntry_ *ex = (const LnvUiCmdEntry_ *)payload;
+        if (ex->destroying) continue;
+        live_count++;
         if (ex->scope.id == desc->scope.id && strcmp(ex->name, desc->name) == 0) {
             return lnv_ui_fail_(ui, LNV_ERR_ALREADY_EXISTS, "lnv_ui_command_create: command '%s' already exists in scope",
                                 desc->name);
         }
+    }
+    if (live_count >= LNV_UI_MAX_COMMANDS) {
+        return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_ui_command_create: max commands (%u) reached",
+                            (unsigned)LNV_UI_MAX_COMMANDS);
     }
 
     r = lnv_handle_table_create(&ui->commands, &raw, (void **)&ce);
     if (r != LNV_OK) return r;
     memset(ce, 0, sizeof(*ce));
     ce->name = lnv_uival_strdup_(ui->alloc, desc->name, nlen);
-    if (ce->name == NULL) {
-        (void)lnv_handle_table_release(&ui->commands, raw);
-        return LNV_ERR_OUT_OF_MEMORY;
-    }
+    if (ce->name == NULL) goto oom;
     if (desc->label != NULL) {
         ce->label = lnv_uival_strdup_(ui->alloc, desc->label, strlen(desc->label));
-        if (ce->label == NULL) {
-            lnv_uival_strfree_(ui->alloc, ce->name);
-            (void)lnv_handle_table_release(&ui->commands, raw);
-            return LNV_ERR_OUT_OF_MEMORY;
-        }
+        if (ce->label == NULL) goto oom;
+    }
+    if (icon_s != NULL) {
+        ce->icon_name = lnv_uival_strdup_(ui->alloc, icon_s, strlen(icon_s));
+        if (ce->icon_name == NULL) goto oom;
+    }
+    if (radio_s != NULL) {
+        ce->radio_group = lnv_uival_strdup_(ui->alloc, radio_s, strlen(radio_s));
+        if (ce->radio_group == NULL) goto oom;
+    }
+    if (cat_s != NULL) {
+        ce->category = lnv_uival_strdup_(ui->alloc, cat_s, strlen(cat_s));
+        if (ce->category == NULL) goto oom;
     }
     ce->self_handle.id = lnv_uiev_encode_cmd_(ui, raw);
+    ce->reg_seq = ui->next_cmd_reg_seq++;
     ce->shortcut = desc->shortcut;
+    ce->shortcut_second = sc2;
     ce->scope = desc->scope;
     ce->execute = desc->execute;
     ce->user = desc->user;
     ce->enabled = true;
+    ce->checkable = checkable;
+    ce->checked = checkable ? checked : false;
     *out_command = ce->self_handle;
+
+    lnv_vec_init(&radio_unchecked, ui->alloc, sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
+    if (ce->checkable && ce->checked && ce->radio_group != NULL) {
+        uint32_t rc = 0u;
+        uint64_t rraw = 0u;
+        void *rp = NULL;
+        while (lnv_handle_table_next(&ui->commands, &rc, &rraw, &rp)) {
+            LnvUiCmdEntry_ *sib = (LnvUiCmdEntry_ *)rp;
+            if (sib->destroying || sib->self_handle.id == ce->self_handle.id) continue;
+            if (sib->scope.id == ce->scope.id && sib->radio_group != NULL &&
+                strcmp(sib->radio_group, ce->radio_group) == 0 && sib->checked) {
+                sib->checked = false;
+                (void)lnv_vec_push(&radio_unchecked, &sib->self_handle);
+            }
+        }
+    }
+    lnv_ui_keymap_mark_dirty_(ui);
+    {
+        size_t ui_i;
+        LnvCommand new_h = ce->self_handle;
+        for (ui_i = 0u; ui_i < radio_unchecked.count; ++ui_i) {
+            lnv_uiev_notify_cmd_change_(ui, *LNV_VEC_AT(&radio_unchecked, LnvCommand, ui_i),
+                                        LNV_COMMAND_CHANGE_CHECKED);
+        }
+        lnv_vec_destroy(&radio_unchecked);
+        lnv_uiev_notify_cmd_change_(ui, new_h, LNV_COMMAND_CHANGE_CREATED);
+    }
     return LNV_OK;
+
+oom:
+    lnv_uiev_free_cmd_strings_(ui, ce);
+    (void)lnv_handle_table_release(&ui->commands, raw);
+    return LNV_ERR_OUT_OF_MEMORY;
 }
 
 void lnv_ui_command_destroy(LnvUi *ui, LnvCommand command)
@@ -2828,10 +3111,16 @@ void lnv_ui_command_destroy(LnvUi *ui, LnvCommand command)
     raw = lnv_uiev_decode_cmd_(ui, command.id);
     if (raw == 0u) return;
     ce = (LnvUiCmdEntry_ *)lnv_handle_table_get(&ui->commands, raw);
-    if (ce == NULL) return;
-    lnv_uival_strfree_(ui->alloc, ce->name);
-    lnv_uival_strfree_(ui->alloc, ce->label);
-    (void)lnv_handle_table_release(&ui->commands, raw);
+    if (ce == NULL || ce->destroying) return;
+    /* Emit DESTROYED while get_info can still read this entry (RFC-0028 §1.3). */
+    ce->destroying = true;
+    lnv_uiev_notify_cmd_change_(ui, command, LNV_COMMAND_CHANGE_DESTROYED);
+    ce = (LnvUiCmdEntry_ *)lnv_handle_table_get(&ui->commands, raw);
+    if (ce != NULL) {
+        lnv_uiev_free_cmd_strings_(ui, ce);
+        (void)lnv_handle_table_release(&ui->commands, raw);
+    }
+    lnv_ui_keymap_mark_dirty_(ui);
     lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
 }
 
@@ -2841,10 +3130,12 @@ void lnv_ui_command_set_enabled(LnvUi *ui, LnvCommand command, bool enabled)
     if (ui == NULL || command.id == 0u) return;
     if (lnv_context_check_thread(ui->ctx) != LNV_OK) return;
     ce = lnv_uiev_get_cmd_(ui, command);
-    if (ce == NULL || ce->enabled == enabled) return;
+    if (ce == NULL || ce->destroying || ce->enabled == enabled) return;
     ce->enabled = enabled;
+    lnv_ui_keymap_mark_dirty_(ui);
     /* Any control bound to this command must update LNV_STATE_DISABLED on next update (RFC-0011 §7.4). */
     lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    lnv_uiev_notify_cmd_change_(ui, command, LNV_COMMAND_CHANGE_ENABLED);
 }
 
 bool lnv_ui_command_is_enabled(const LnvUi *ui, LnvCommand command)
@@ -2853,7 +3144,239 @@ bool lnv_ui_command_is_enabled(const LnvUi *ui, LnvCommand command)
     if (ui == NULL || command.id == 0u) return false;
     if (lnv_context_check_thread(ui->ctx) != LNV_OK) return false;
     ce = lnv_uiev_get_cmd_(ui, command);
-    return ce != NULL && ce->enabled;
+    return ce != NULL && !ce->destroying && ce->enabled;
+}
+
+LnvResult lnv_ui_command_set_checked(LnvUi *ui, LnvCommand command, bool checked)
+{
+    LnvUiCmdEntry_ *ce;
+    LnvVec unchecked;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_command_set_checked");
+    if (r != LNV_OK) return r;
+    ce = lnv_uiev_get_cmd_(ui, command);
+    if (ce == NULL || ce->destroying) return LNV_ERR_STALE_HANDLE;
+    if (!ce->checkable) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_command_set_checked: command is not checkable");
+    }
+    if (ce->checked == checked) return LNV_OK;
+
+    lnv_vec_init(&unchecked, ui->alloc, sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
+    if (checked && ce->radio_group != NULL) {
+        uint32_t cursor = 0u;
+        uint64_t raw = 0u;
+        void *payload = NULL;
+        while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
+            LnvUiCmdEntry_ *sib = (LnvUiCmdEntry_ *)payload;
+            if (sib->destroying || sib->self_handle.id == command.id) continue;
+            if (sib->scope.id == ce->scope.id && sib->radio_group != NULL &&
+                strcmp(sib->radio_group, ce->radio_group) == 0 && sib->checked) {
+                sib->checked = false;
+                (void)lnv_vec_push(&unchecked, &sib->self_handle);
+            }
+        }
+    }
+    ce->checked = checked;
+    lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    {
+        size_t i;
+        for (i = 0u; i < unchecked.count; ++i) {
+            lnv_uiev_notify_cmd_change_(ui, *LNV_VEC_AT(&unchecked, LnvCommand, i), LNV_COMMAND_CHANGE_CHECKED);
+        }
+    }
+    lnv_vec_destroy(&unchecked);
+    lnv_uiev_notify_cmd_change_(ui, command, LNV_COMMAND_CHANGE_CHECKED);
+    return LNV_OK;
+}
+
+bool lnv_ui_command_is_checked(const LnvUi *ui, LnvCommand command)
+{
+    const LnvUiCmdEntry_ *ce;
+    if (ui == NULL || command.id == 0u) return false;
+    if (lnv_context_check_thread(ui->ctx) != LNV_OK) return false;
+    ce = lnv_uiev_get_cmd_(ui, command);
+    return ce != NULL && !ce->destroying && ce->checkable && ce->checked;
+}
+
+LnvResult lnv_ui_command_set_label(LnvUi *ui, LnvCommand command, const char *label_utf8)
+{
+    LnvUiCmdEntry_ *ce;
+    char *copy;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL && label_utf8 != NULL);
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_command_set_label");
+    if (r != LNV_OK) return r;
+    ce = lnv_uiev_get_cmd_(ui, command);
+    if (ce == NULL || ce->destroying) return LNV_ERR_STALE_HANDLE;
+    r = lnv_uiev_validate_cmd_str_(ui, label_utf8, 0u, LNV_UI_MAX_COMMAND_STR_BYTES, "label");
+    if (r != LNV_OK) return r;
+    copy = lnv_uival_strdup_(ui->alloc, label_utf8, strlen(label_utf8));
+    if (copy == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    lnv_uival_strfree_(ui->alloc, ce->label);
+    ce->label = copy;
+    lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    lnv_uiev_notify_cmd_change_(ui, command, LNV_COMMAND_CHANGE_LABEL);
+    return LNV_OK;
+}
+
+LnvResult lnv_ui_command_set_icon(LnvUi *ui, LnvCommand command, const char *icon_name)
+{
+    LnvUiCmdEntry_ *ce;
+    char *copy = NULL;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_command_set_icon");
+    if (r != LNV_OK) return r;
+    ce = lnv_uiev_get_cmd_(ui, command);
+    if (ce == NULL || ce->destroying) return LNV_ERR_STALE_HANDLE;
+    if (icon_name != NULL && icon_name[0] != '\0') {
+        r = lnv_uiev_validate_cmd_str_(ui, icon_name, 1u, 128u, "icon_name");
+        if (r != LNV_OK) return r;
+        copy = lnv_uival_strdup_(ui->alloc, icon_name, strlen(icon_name));
+        if (copy == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    }
+    lnv_uival_strfree_(ui->alloc, ce->icon_name);
+    ce->icon_name = copy;
+    lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    lnv_uiev_notify_cmd_change_(ui, command, LNV_COMMAND_CHANGE_ICON);
+    return LNV_OK;
+}
+
+LnvResult lnv_ui_command_get_info(const LnvUi *ui, LnvCommand command, LnvCommandInfo *out_info)
+{
+    const LnvUiCmdEntry_ *ce;
+    LnvCommandInfo tmp;
+    uint32_t out_sz;
+    size_t copy_sz;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL && out_info != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_command_get_info");
+    if (r != LNV_OK) return r;
+    if (out_info->size < sizeof(uint32_t)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_command_get_info: out_info->size too small");
+    }
+    ce = lnv_uiev_get_cmd_(ui, command);
+    if (ce == NULL) return LNV_ERR_STALE_HANDLE;
+    tmp = lnv_command_info_default();
+    tmp.handle = ce->self_handle;
+    tmp.name = ce->name;
+    tmp.label = ce->label != NULL ? ce->label : "";
+    tmp.icon_name = ce->icon_name;
+    tmp.radio_group = ce->radio_group;
+    tmp.category = ce->category;
+    tmp.scope = ce->scope;
+    tmp.default_first = ce->shortcut;
+    tmp.default_second = ce->shortcut_second;
+    tmp.enabled = ce->enabled;
+    tmp.checkable = ce->checkable;
+    tmp.checked = ce->checkable && ce->checked;
+    out_sz = out_info->size;
+    copy_sz = (size_t)out_sz < sizeof(tmp) ? (size_t)out_sz : sizeof(tmp);
+    memcpy(out_info, &tmp, copy_sz);
+    out_info->size = out_sz;
+    return LNV_OK;
+}
+
+uint32_t lnv_ui_command_count(const LnvUi *ui)
+{
+    uint32_t cursor = 0u, count = 0u;
+    uint64_t raw = 0u;
+    void *payload = NULL;
+    if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return 0u;
+    while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
+        const LnvUiCmdEntry_ *ce = (const LnvUiCmdEntry_ *)payload;
+        if (!ce->destroying) count++;
+    }
+    return count;
+}
+
+LnvResult lnv_ui_command_enumerate(const LnvUi *ui, LnvCommand *out_commands, uint32_t cap, uint32_t *out_total)
+{
+    typedef struct { uint64_t seq; LnvCommand h; } Pair;
+    LnvVec pairs;
+    uint32_t cursor = 0u;
+    uint64_t raw = 0u;
+    void *payload = NULL;
+    LnvResult r;
+
+    LNV_VERIFY_ARG(ui != NULL && out_total != NULL);
+    *out_total = 0u;
+    if (out_commands == NULL && cap > 0u) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_ui_enter_(ui, "lnv_ui_command_enumerate");
+    if (r != LNV_OK) return r;
+
+    lnv_vec_init(&pairs, ui->alloc, sizeof(Pair), LNV_ALIGNOF(Pair));
+    while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
+        const LnvUiCmdEntry_ *ce = (const LnvUiCmdEntry_ *)payload;
+        Pair p;
+        if (ce->destroying) continue;
+        p.seq = ce->reg_seq;
+        p.h = ce->self_handle;
+        r = lnv_vec_push(&pairs, &p);
+        if (r != LNV_OK) {
+            lnv_vec_destroy(&pairs);
+            return r;
+        }
+    }
+    if (pairs.count > 1u) {
+        qsort(pairs.data, pairs.count, sizeof(Pair), lnv_uiev_cmd_enum_cmp_);
+    }
+    *out_total = (uint32_t)pairs.count;
+    if (out_commands != NULL && cap > 0u) {
+        uint32_t take = (uint32_t)pairs.count < cap ? (uint32_t)pairs.count : cap;
+        uint32_t i;
+        for (i = 0u; i < take; ++i) {
+            out_commands[i] = LNV_VEC_AT(&pairs, Pair, i)->h;
+        }
+    }
+    lnv_vec_destroy(&pairs);
+    return LNV_OK;
+}
+
+LnvResult lnv_ui_command_add_listener(LnvUi *ui, LnvCommandListenerFn fn, void *user, LnvCommandListenerId *out_id)
+{
+    uint32_t live = 0u;
+    size_t i;
+    LnvUiCmdListenerEntry_ e;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL && fn != NULL && out_id != NULL);
+    *out_id = 0u;
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_command_add_listener");
+    if (r != LNV_OK) return r;
+    for (i = 0u; i < ui->cmd_listeners.count; ++i) {
+        if (!LNV_VEC_AT(&ui->cmd_listeners, LnvUiCmdListenerEntry_, i)->removed) live++;
+    }
+    if (live >= LNV_UI_MAX_COMMAND_LISTENERS) {
+        return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_ui_command_add_listener: max listeners (%u) reached",
+                            (unsigned)LNV_UI_MAX_COMMAND_LISTENERS);
+    }
+    e.id = ui->next_cmd_listener_id++;
+    if (e.id == 0u) e.id = ui->next_cmd_listener_id++;
+    e.fn = fn;
+    e.user = user;
+    e.removed = false;
+    r = lnv_vec_push(&ui->cmd_listeners, &e);
+    if (r != LNV_OK) return r;
+    *out_id = e.id;
+    return LNV_OK;
+}
+
+void lnv_ui_command_remove_listener(LnvUi *ui, LnvCommandListenerId id)
+{
+    size_t i;
+    if (ui == NULL || id == 0u) return;
+    if (lnv_context_check_thread(ui->ctx) != LNV_OK) return;
+    for (i = 0u; i < ui->cmd_listeners.count; ++i) {
+        LnvUiCmdListenerEntry_ *e = LNV_VEC_AT(&ui->cmd_listeners, LnvUiCmdListenerEntry_, i);
+        if (e->id == id && !e->removed) {
+            e->removed = true;
+            break;
+        }
+    }
+    if (ui->cmd_listener_dispatch_depth == 0u) {
+        lnv_uiev_compact_cmd_listeners_(ui);
+    }
 }
 
 LnvResult lnv_ui_command_execute(LnvUi *ui, LnvCommand command)
@@ -2866,7 +3389,7 @@ LnvResult lnv_ui_command_execute(LnvUi *ui, LnvCommand command)
     r = lnv_ui_check_mutable_(ui, "lnv_ui_command_execute");
     if (r != LNV_OK) return r;
     ce = lnv_uiev_get_cmd_(ui, command);
-    if (ce == NULL) return LNV_ERR_STALE_HANDLE;
+    if (ce == NULL || ce->destroying) return LNV_ERR_STALE_HANDLE;
     if (!ce->enabled) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_command_execute: command '%s' is disabled", ce->name);
     }
@@ -2920,7 +3443,7 @@ LnvResult lnv_ui_find_command(const LnvUi *ui, const char *name, LnvNode scope, 
     return LNV_ERR_NOT_FOUND;
 }
 
-static const char *lnv_uiev_key_name_(LnvKey key, char tmp[16])
+const char *lnv_uiev_key_name_(LnvKey key, char tmp[16])
 {
     switch (key) {
     case LNV_KEY_RETURN: return "Enter";

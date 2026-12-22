@@ -326,13 +326,13 @@ static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(g.inc_rect.x + 1.0f, g.mid_y,
                                                                fmaxf(0.0f, g.btn_w - 2.0f), 1.0f, sb_scale),
                                      &sp);
-                lnv_w_draw_icon_(
-                    canvas, "chevron-up",
+                lnv_ui_icon_draw_(
+                    self->ui, canvas, "chevron-up",
                     lnv_rect(g.inc_rect.x + (g.inc_rect.w - icon_sz) * 0.5f,
                              g.inc_rect.y + (g.inc_rect.h - icon_sz) * 0.5f, icon_sz, icon_sz),
                     ic_col);
-                lnv_w_draw_icon_(
-                    canvas, "chevron-down",
+                lnv_ui_icon_draw_(
+                    self->ui, canvas, "chevron-down",
                     lnv_rect(g.dec_rect.x + (g.dec_rect.w - icon_sz) * 0.5f,
                              g.dec_rect.y + (g.dec_rect.h - icon_sz) * 0.5f, icon_sz, icon_sz),
                     ic_col);

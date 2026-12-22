@@ -196,7 +196,7 @@ static void lnv_wb_icon_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
     if (s <= 0.5f) return;
     box = lnv_rect(cr.x + (cr.w - s) * 0.5f, cr.y + (cr.h - s) * 0.5f, s, s);
     fg = lnv_w_effective_fg_(self->ui, n);
-    lnv_w_draw_icon_(canvas, v.u.str.ptr, box, fg);
+    lnv_ui_icon_draw_(self->ui, canvas, v.u.str.ptr, box, fg);
 }
 
 static const LnvWidgetCallbacks lnv_cb_icon_ = {

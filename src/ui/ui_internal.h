@@ -640,6 +640,21 @@ struct LnvUi {
     LnvTextInputConfig main_ime_cfg; /* latest extended IME config (caret_dip in local DIP) */
     bool has_main_ime_cfg;
     bool main_ime_has_mirror;    /* true when active main session uses mirror/TEXT_REPLACE protocol */
+
+    /* RFC-0028 T5-WB-01: command listeners, custom icon registry, keymap & two-chord state */
+    LnvVec cmd_listeners;        /* LnvUiCmdListenerEntry_ (opaque in ui_events.c) */
+    uint64_t next_cmd_listener_id;
+    uint64_t next_cmd_reg_seq;
+    uint32_t cmd_listener_dispatch_depth;
+    void *icon_registry;         /* opaque LnvUiIconRegistry_ owned by ui_icons.c */
+    void *keymap_state;          /* opaque LnvUiKeymapState_ owned by ui_keymap.c */
+    uint32_t chord_timeout_ms;   /* [200, 10000], default 1500 */
+    bool chord_pending;
+    LnvShortcut chord_first;     /* active first stroke when chord_pending == true */
+    int64_t chord_deadline_ns;   /* INT64_MAX when idle */
+    bool ime_composing;
+    bool suppress_next_text_input;
+    bool cur_altgr_produces_text;
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
@@ -686,9 +701,6 @@ extern const LnvWidgetClassDesc lnv_meta_widget_dialog_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tab_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_video_view_;
 
-/* Cross-module internal helper from Lunivect::Render2D (same UI -> Render2D edge). */
-extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
-
 #ifndef LNV_META_BUILTIN_THEME_DEFINED_
 #define LNV_META_BUILTIN_THEME_DEFINED_
 typedef struct LnvMetaBuiltinTheme_ {
@@ -706,6 +718,9 @@ typedef struct LnvMetaBuiltinTheme_ {
 extern const LnvMetaBuiltinTheme_ lnv_meta_builtin_themes_[];
 extern const uint32_t lnv_meta_builtin_theme_count_;
 #endif
+
+/* Cross-module internal helper from Lunivect::Render2D (same UI -> Render2D edge). */
+extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
 
 /* ==== Internal Helpers Across src/ui/ ======================================================== */
 
@@ -868,6 +883,37 @@ bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node);
 bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, const void *args);
 bool lnv_ui_dispatch_named_handler_(LnvUi *ui, const char *name, LnvUiEvent *event);
+LnvKeyMods lnv_uiev_normalize_mods_(LnvKeyMods mods);
+const char *lnv_uiev_key_name_(LnvKey key, char tmp[16]);
+void lnv_uiev_notify_cmd_change_(LnvUi *ui, LnvCommand cmd, uint32_t flags);
+
+typedef struct LnvUiCmdSnap_ {
+    LnvCommand handle;
+    LnvNode scope;
+    const char *name;
+    LnvShortcut default_first;
+    LnvShortcut default_second;
+    bool enabled;
+} LnvUiCmdSnap_;
+
+/* Collect live commands for keymap index rebuild / conflict queries (ui_keymap.c). */
+LnvResult lnv_uiev_snapshot_commands_(const LnvUi *ui, LnvVec *out_snaps);
+/* Check if `name` is valid UTF-8, length in [min_len, max_len], and contains no ASCII control chars (<0x20, 0x7F). */
+bool lnv_uiev_clean_str_ok_(const char *s, size_t min_len, size_t max_len);
+
+/* ui_icons.c (RFC-0028 §1.4) */
+void lnv_ui_icons_init_(LnvUi *ui);
+void lnv_ui_icons_destroy_(LnvUi *ui);
+bool lnv_ui_icon_is_builtin_(const char *name);
+void lnv_ui_icon_draw_(LnvUi *ui, LnvCanvas *canvas, const char *name, LnvRect box, LnvColor8 color);
+
+/* ui_keymap.c (RFC-0028 §4) */
+LnvResult lnv_ui_keymap_init_(LnvUi *ui);
+void lnv_ui_keymap_destroy_(LnvUi *ui);
+void lnv_ui_keymap_mark_dirty_(LnvUi *ui);
+bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produces_text);
+void lnv_ui_keymap_cancel_pending_(LnvUi *ui, uint32_t reason);
+void lnv_ui_keymap_flush_timeout_(LnvUi *ui, int64_t now_ns);
 
 /* ui_binding.c */
 LnvResult lnv_uibind_init_(LnvUi *ui);

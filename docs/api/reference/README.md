@@ -17,7 +17,7 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [media](media.md) | `media.h`, `media_ui.h` | 66 |
 | [platform](platform.md) | `media_controls.h`, `platform.h`, `platform_android.h` | 104 |
 | [image](image.md) | `image.h` | 5 |
-| [ui](ui.md) | `ui.h`, `ui_pro.h`, `ui_widgets.h` | 250 |
+| [ui](ui.md) | `ui.h`, `ui_pro.h`, `ui_widgets.h`, `ui_workbench.h` | 270 |
 | [ext](ext.md) | `ext/ext.h` | 1 |
 | [layout](layout.md) | `layout.h` | 15 |
 | [app](app.md) | `app.h` | 29 |

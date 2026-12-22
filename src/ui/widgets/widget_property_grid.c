@@ -1048,7 +1048,7 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                     drew_row_focus = true;
                 }
             }
-            lnv_w_draw_icon_(canvas, icon_name, ibox, muted_c);
+            lnv_ui_icon_draw_(self->ui, canvas, icon_name, ibox, muted_c);
             memset(&tp, 0, sizeof(tp));
             tp.text = gname;
             tp.text_len = strlen(gname);

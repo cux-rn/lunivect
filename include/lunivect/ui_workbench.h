@@ -1,0 +1,384 @@
+/*
+ * Lunivect UI - Desktop workbench infrastructure (RFC-0028, T5-WB-01).
+ * SPDX-License-Identifier: MIT
+ *
+ * PR 1 scope: command registry extensions & listeners (§1.3), custom icon registration (§1.4),
+ * and multi-chord runtime keymap with conflict detection, AltGr/IME suppression & JSON I/O (§4.2).
+ * MenuModel/MenuBar, ToolBar/StatusBar, and CommandPalette follow in T5-WB-02..04.
+ *
+ * @stability experimental
+ */
+#ifndef LUNIVECT_UI_WORKBENCH_H
+#define LUNIVECT_UI_WORKBENCH_H
+
+#include "lunivect/ui.h"
+
+LNV_EXTERN_C_BEGIN
+
+/* ==== §1.3 Command state, query, enumeration & listeners ===================================== */
+
+typedef uint32_t LnvCommandChangeFlags;
+#define LNV_COMMAND_CHANGE_CREATED   0x01u
+#define LNV_COMMAND_CHANGE_DESTROYED 0x02u
+#define LNV_COMMAND_CHANGE_ENABLED   0x04u
+#define LNV_COMMAND_CHANGE_CHECKED   0x08u
+#define LNV_COMMAND_CHANGE_LABEL     0x10u
+#define LNV_COMMAND_CHANGE_ICON      0x20u
+#define LNV_COMMAND_CHANGE_SHORTCUT  0x40u /* emitted when keymap overrides change effective chords */
+
+typedef uint64_t LnvCommandListenerId;
+
+/** Snapshot of command metadata and current state. @stability experimental */
+typedef struct LnvCommandInfo {
+    uint32_t size;                    /* = sizeof(LnvCommandInfo) */
+    LnvCommand handle;
+    const char *name;                 /* borrowed until next command mutation or destroy on owner-thread */
+    const char *label;                /* borrowed; "" if unset */
+    const char *icon_name;            /* borrowed; NULL if unset */
+    const char *radio_group;          /* borrowed; NULL if unset */
+    const char *category;             /* borrowed; NULL if unset */
+    LnvNode scope;
+    LnvShortcut default_first;
+    LnvShortcut default_second;
+    bool enabled;
+    bool checkable;
+    bool checked;
+} LnvCommandInfo;
+
+LNV_INLINE LnvCommandInfo lnv_command_info_default(void)
+{
+    LnvCommandInfo info;
+    info.size = (uint32_t)sizeof(LnvCommandInfo);
+    info.handle.id = 0u;
+    info.name = NULL;
+    info.label = NULL;
+    info.icon_name = NULL;
+    info.radio_group = NULL;
+    info.category = NULL;
+    info.scope.id = 0u;
+    info.default_first.key = LNV_KEY_UNKNOWN;
+    info.default_first.mods = 0u;
+    info.default_second.key = LNV_KEY_UNKNOWN;
+    info.default_second.mods = 0u;
+    info.enabled = false;
+    info.checkable = false;
+    info.checked = false;
+    return info;
+}
+
+typedef void (*LnvCommandListenerFn)(LnvUi *ui, LnvCommand command,
+                                     LnvCommandChangeFlags changed, void *user);
+
+/**
+ * Set checked state of a checkable command. For radio-grouped commands, setting `checked == true`
+ * atomically unchecks siblings in the same `(scope, radio_group)` and notifies listeners.
+ * @thread owner-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (!checkable or
+ *         called during layout/draw), or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_command_set_checked(LnvUi *ui, LnvCommand command, bool checked);
+
+/**
+ * Query whether `command` is valid, checkable, and currently checked.
+ * @thread owner-thread
+ * @ownership Pure query.
+ * @return true if valid, checkable, and checked; false otherwise.
+ * @stability experimental
+ */
+LNV_API bool lnv_ui_command_is_checked(const LnvUi *ui, LnvCommand command);
+
+/**
+ * Update display label of `command` (UTF-8 <= 256B, deep-copied) and emit LNV_COMMAND_CHANGE_LABEL.
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `label_utf8`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_command_set_label(LnvUi *ui, LnvCommand command, const char *label_utf8);
+
+/**
+ * Update icon name of `command` (`NULL` clears; UTF-8 <= 128B, deep-copied) and emit LNV_COMMAND_CHANGE_ICON.
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `icon_name`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_command_set_icon(LnvUi *ui, LnvCommand command, const char *icon_name);
+
+/**
+ * Snapshot metadata and current state of `command` into `*out_info` (within `out_info->size`).
+ * @thread owner-thread
+ * @ownership Borrows `ui`; string pointers in `*out_info` are borrowed until next command mutation/destroy.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_command_get_info(const LnvUi *ui, LnvCommand command, LnvCommandInfo *out_info);
+
+/**
+ * Return the total number of live registered commands in `ui`.
+ * @thread owner-thread
+ * @ownership Pure query.
+ * @return Live command count (0 on NULL or wrong thread).
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_ui_command_count(const LnvUi *ui);
+
+/**
+ * Enumerate live command handles in stable registration order.
+ * Passing `out_commands == NULL && cap == 0` queries `*out_total` only.
+ * @thread owner-thread
+ * @ownership Borrows `ui`; writes up to `cap` handles into `out_commands` and total live count into `*out_total`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_command_enumerate(const LnvUi *ui, LnvCommand *out_commands,
+                                           uint32_t cap, uint32_t *out_total);
+
+/**
+ * Subscribe to command registry lifecycle and state changes (single source of truth fan-out).
+ * @thread owner-thread
+ * @ownership Borrows `ui`; caller keeps `user` valid until removed or `ui` destroyed.
+ *            Writes non-zero `*out_id` (0 on error).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (>64 listeners),
+ *         LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_command_add_listener(LnvUi *ui, LnvCommandListenerFn fn, void *user,
+                                              LnvCommandListenerId *out_id);
+
+/**
+ * Unsubscribe a command listener. Unknown/zero ID is a no-op; safe to call reentrantly from inside a listener.
+ * @thread owner-thread
+ * @ownership Borrows `ui`.
+ * @stability experimental
+ */
+LNV_API void lnv_ui_command_remove_listener(LnvUi *ui, LnvCommandListenerId id);
+
+/* ==== §1.4 Application custom icon registration ============================================== */
+
+#define LNV_UI_MAX_CUSTOM_ICONS        1024u
+#define LNV_UI_MAX_ICON_NAME_BYTES     128u
+#define LNV_UI_MAX_ICON_BITMAP_DIM     256u
+#define LNV_UI_MAX_ICON_PATH_COMMANDS  1024u
+#define LNV_UI_MAX_ICON_PATH_POINTS    4096u
+
+typedef uint32_t LnvIconKind;
+#define LNV_ICON_VECTOR 0u /* LnvPathData + viewbox; tinted with theme/foreground color */
+#define LNV_ICON_BITMAP 1u /* straight-alpha RGBA8 pixels; deep-copied, lazy GPU upload */
+
+typedef uint32_t LnvIconFlags;
+#define LNV_ICON_FLAG_STROKE   0x1u /* VECTOR only: stroke path instead of fill */
+#define LNV_ICON_FLAG_TINTABLE 0x2u /* BITMAP only: multiply RGB by foreground tint */
+
+/** Custom icon description (vector path or RGBA8 bitmap). @stability experimental */
+typedef struct LnvIconDesc {
+    uint32_t size;                    /* = sizeof(LnvIconDesc) */
+    LnvIconKind kind;
+    LnvIconFlags flags;
+    /* VECTOR fields (ignored when kind == LNV_ICON_BITMAP): */
+    const LnvPathData *path;          /* deep-copied commands & points; <= 1024 cmds / 4096 pts */
+    float viewbox_width;              /* finite > 0 */
+    float viewbox_height;             /* finite > 0 */
+    LnvFillRule fill_rule;            /* default LNV_FILL_NONZERO (when FLAG_STROKE is clear) */
+    float stroke_width;               /* finite > 0 in viewbox units (when FLAG_STROKE is set) */
+    /* BITMAP fields (ignored when kind == LNV_ICON_VECTOR): */
+    const uint8_t *rgba8_pixels;      /* straight-alpha RGBA8, deep-copied */
+    uint32_t width;                   /* 1..256 */
+    uint32_t height;                  /* 1..256 */
+    uint32_t stride_bytes;            /* 0 = width * 4; otherwise >= width * 4 */
+} LnvIconDesc;
+
+LNV_INLINE LnvIconDesc lnv_icon_desc_default(void)
+{
+    LnvIconDesc d;
+    d.size = (uint32_t)sizeof(LnvIconDesc);
+    d.kind = LNV_ICON_VECTOR;
+    d.flags = 0u;
+    d.path = NULL;
+    d.viewbox_width = 16.0f;
+    d.viewbox_height = 16.0f;
+    d.fill_rule = LNV_FILL_NONZERO;
+    d.stroke_width = 1.5f;
+    d.rgba8_pixels = NULL;
+    d.width = 0u;
+    d.height = 0u;
+    d.stride_bytes = 0u;
+    return d;
+}
+
+/**
+ * Register or replace a custom icon under `name` (1..128B valid UTF-8, no control chars) on `ui`.
+ * Vector paths and RGBA8 bitmaps are deep-copied before return; bitmap GPU textures are created
+ * lazily on draw and automatically recreated after GPU device loss.
+ * @thread owner-thread
+ * @ownership Borrows `ui`, `name`, and `desc` (all payloads deep-copied before return).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
+ *         LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_icon_register(LnvUi *ui, const char *name, const LnvIconDesc *desc);
+
+/**
+ * Unregister a custom icon by `name` (restoring any built-in icon of the same name). No-op if absent.
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `name`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_icon_unregister(LnvUi *ui, const char *name);
+
+/**
+ * Query whether `name` resolves to a registered custom or built-in icon on `ui`.
+ * @thread owner-thread
+ * @ownership Pure query.
+ * @return true if found, false otherwise.
+ * @stability experimental
+ */
+LNV_API bool lnv_ui_icon_exists(const LnvUi *ui, const char *name);
+
+/* ==== §4.2 Keymap, multi-chord bindings & two-chord state machine ============================ */
+
+#define LNV_KEYMAP_MAX_JSON_BYTES         (256u * 1024u)
+#define LNV_KEYMAP_MAX_BINDINGS           2048u
+#define LNV_KEYMAP_MAX_CHORDS_PER_COMMAND 4u
+#define LNV_KEYMAP_MAX_JSON_DEPTH         8u
+#define LNV_KEYMAP_MAX_KEY_STR_BYTES      64u
+
+/** One single-stroke or two-stroke shortcut binding. @stability experimental */
+typedef struct LnvKeyChord {
+    LnvShortcut first;                /* key == LNV_KEY_UNKNOWN means unbound */
+    LnvShortcut second;               /* key == LNV_KEY_UNKNOWN means single-stroke */
+} LnvKeyChord;
+
+typedef uint32_t LnvKeybindingOrigin;
+#define LNV_KEYBINDING_DEFAULT       0u
+#define LNV_KEYBINDING_USER_OVERRIDE 1u
+#define LNV_KEYBINDING_USER_UNBIND   2u
+
+typedef uint32_t LnvKeyConflictKind;
+#define LNV_KEY_CONFLICT_EXACT  1u    /* identical chord in overlapping scopes */
+#define LNV_KEY_CONFLICT_PREFIX 2u    /* single stroke collides with two-chord prefix in overlapping scopes */
+
+/** Reported conflict entry from lnv_ui_keymap_find_conflicts. @stability experimental */
+typedef struct LnvKeybindingConflict {
+    LnvKeyConflictKind kind;
+    LnvKeyChord existing_chord;
+    LnvNode existing_scope;           /* {0} = global */
+    char command_name[LNV_UI_MAX_COMMAND_STR_BYTES];
+} LnvKeybindingConflict;
+
+typedef uint32_t LnvKeyChordCancelReason;
+#define LNV_KEY_CHORD_CANCEL_NONE     0u /* used in LNV_UI_EVENT_KEY_CHORD_PENDING */
+#define LNV_KEY_CHORD_CANCEL_ESCAPE   1u
+#define LNV_KEY_CHORD_CANCEL_MISMATCH 2u
+#define LNV_KEY_CHORD_CANCEL_TIMEOUT  3u
+#define LNV_KEY_CHORD_CANCEL_FOCUS    4u
+#define LNV_KEY_CHORD_CANCEL_IME      5u
+
+/** Event payload for LNV_UI_EVENT_KEY_CHORD_PENDING / CANCELLED. @stability experimental */
+typedef struct LnvKeyChordEventArgs {
+    LnvKeyChord pending;              /* first filled, second empty */
+    LnvKeyChordCancelReason reason;   /* NONE for PENDING; cancel cause for CANCELLED */
+} LnvKeyChordEventArgs;
+
+/**
+ * Configure two-chord timeout in milliseconds (valid range [200, 10000]; default 1500).
+ * @thread owner-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_keymap_set_chord_timeout_ms(LnvUi *ui, uint32_t timeout_ms);
+
+/**
+ * Set user keymap overrides for `command_name` (up to 4 chords; `count == 0` explicitly unbinds
+ * the command's default shortcut). `chords[0]` is used for display text. Retains overrides even
+ * if `command_name` is not registered yet. Rebuilds key index and emits `LNV_COMMAND_CHANGE_SHORTCUT`.
+ * @thread owner-thread
+ * @ownership Borrows `ui`, `command_name`, and `chords[0..count-1]` (deep-copied).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (>4 chords or >2048 bindings),
+ *         LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_keymap_set_user(LnvUi *ui, const char *command_name,
+                                         const LnvKeyChord *chords, uint32_t count);
+
+/**
+ * Remove user overrides for `command_name` (`NULL` resets ALL user overrides back to defaults).
+ * Rebuilds key index and emits `LNV_COMMAND_CHANGE_SHORTCUT`.
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `command_name`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_keymap_reset_user(LnvUi *ui, const char *command_name);
+
+/**
+ * Query effective chords (`0..4`) for `command_name` (resolved against `scope`, `{0}` = global).
+ * Passing `out_chords == NULL && cap == 0` queries `*out_count` and `*out_origin` only.
+ * @thread owner-thread
+ * @ownership Borrows `ui`; writes up to `cap` chords into `out_chords`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_keymap_get_effective(const LnvUi *ui, const char *command_name, LnvNode scope,
+                                              LnvKeyChord *out_chords, uint32_t cap, uint32_t *out_count,
+                                              LnvKeybindingOrigin *out_origin);
+
+/**
+ * Find all exact and prefix conflicts for `chord` overlapping `scope` (`{0}` = global).
+ * Two bindings overlap iff scopes are equal, ancestor/descendant, or either is `{0}`.
+ * Passing `out == NULL && cap == 0` queries `*out_total` only.
+ * @thread owner-thread
+ * @ownership Borrows `ui`; writes up to `cap` entries into `out` and total count into `*out_total`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_keymap_find_conflicts(const LnvUi *ui, LnvKeyChord chord, LnvNode scope,
+                                               LnvKeybindingConflict *out, uint32_t cap,
+                                               uint32_t *out_total);
+
+/**
+ * Format `chord` into platform-idiomatic UTF-8 text (e.g. "Ctrl+K, Ctrl+C" or "Cmd+K, Cmd+C").
+ * `buf == NULL || cap == 0` queries required bytes (excluding NUL) in `*out_len`.
+ * @thread owner-thread
+ * @ownership Borrows `ui`; writes NUL-terminated UTF-8 into `buf`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_keymap_format_chord(const LnvUi *ui, LnvKeyChord chord,
+                                             char *buf, size_t cap, size_t *out_len);
+
+/**
+ * Serialize user keymap overrides (including entries for not-yet-registered commands) as versioned
+ * UTF-8 JSON: `{"version":1,"bindings":[{"command":"edit.redo","keys":["Primary+Y","Primary+Shift+Z"]},
+ * {"command":"file.save","keys":[]}]}` (empty `keys` array = explicit user unbind).
+ * Replaces `out_json` atomically on LNV_OK; leaves `out_json` untouched on failure.
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `out_json`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_keymap_save_json(const LnvUi *ui, LnvStrBuf *out_json);
+
+/**
+ * Parse and atomically replace user keymap overrides from untrusted UTF-8 JSON.
+ * Reuses `core_json_internal` with strict limits (`<= 256 KiB`, depth `<= 8`, bindings `<= 2048`,
+ * `<= 4` chords per command, duplicate object keys and duplicate command entries rejected,
+ * unknown `version != 1` rejected, malformed key strings rejected).
+ * On any failure, existing user bindings remain 100% unchanged.
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `json[0..len)`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_UI_WORKBENCH_H */

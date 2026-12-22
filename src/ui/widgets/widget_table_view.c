@@ -1055,7 +1055,7 @@ static void lnv_wtb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 if (is_sorted) {
                     float ix = is_rtl ? (cx + cell_pad) : (cx + cw - cell_pad - 10.0f);
                     LnvRect ibox = lnv_rect(ix, bounds.y + (hdr_h - 10.0f) * 0.5f, 10.0f, 10.0f);
-                    lnv_w_draw_icon_(canvas, (st->sort_dir == LNV_SORT_ASC) ? "chevron-up" : "chevron-down",
+                    lnv_ui_icon_draw_(self->ui, canvas, (st->sort_dir == LNV_SORT_ASC) ? "chevron-up" : "chevron-down",
                                      ibox, accent_c);
                 }
                 {

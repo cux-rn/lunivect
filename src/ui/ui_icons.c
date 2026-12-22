@@ -1,0 +1,378 @@
+/*
+ * Lunivect UI - Application custom icon registry (RFC-0028 §1.4, T5-WB-01).
+ * SPDX-License-Identifier: MIT
+ */
+#include "ui_internal.h"
+#include "widgets/widget_common.h"
+#include "lunivect/ui_workbench.h"
+
+#include <math.h>
+#include <string.h>
+
+typedef struct LnvUiIconEntry_ {
+    char *name;
+    size_t name_len;
+    uint64_t hash;
+    LnvIconKind kind;
+    LnvIconFlags flags;
+    /* VECTOR payload */
+    LnvPathVerb *verbs;
+    uint32_t verb_count;
+    LnvVec2 *points;
+    uint32_t point_count;
+    float viewbox_w;
+    float viewbox_h;
+    LnvFillRule fill_rule;
+    float stroke_width;
+    /* BITMAP payload */
+    uint8_t *rgba8;
+    uint32_t width;
+    uint32_t height;
+    /* Lazy GPU upload cache (recreated automatically after device loss) */
+    LnvRender2D *image_r2d;
+    LnvRender2DImage image;
+    uint64_t image_gen;
+} LnvUiIconEntry_;
+
+typedef struct LnvUiIconRegistry_ {
+    LnvVec entries; /* LnvUiIconEntry_ */
+} LnvUiIconRegistry_;
+
+static uint64_t lnv_icon_hash_(const char *s, size_t len)
+{
+    uint64_t h = 14695981039346656037ULL;
+    size_t i;
+    for (i = 0u; i < len; ++i) {
+        h ^= (uint64_t)(unsigned char)s[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static void lnv_icon_entry_free_(LnvUi *ui, LnvUiIconEntry_ *e)
+{
+    if (e->image.id != 0u && e->image_r2d != NULL) {
+        lnv_render2d_image_destroy(e->image_r2d, e->image);
+        e->image.id = 0u;
+        e->image_r2d = NULL;
+    }
+    if (e->name != NULL) lnv_uival_strfree_(ui->alloc, e->name);
+    if (e->verbs != NULL) {
+        lnv_free(ui->alloc, e->verbs, (size_t)e->verb_count * sizeof(LnvPathVerb), LNV_ALIGNOF(LnvPathVerb));
+    }
+    if (e->points != NULL) {
+        lnv_free(ui->alloc, e->points, (size_t)e->point_count * sizeof(LnvVec2), LNV_ALIGNOF(LnvVec2));
+    }
+    if (e->rgba8 != NULL) {
+        size_t bytes = (size_t)e->width * (size_t)e->height * 4u;
+        lnv_free(ui->alloc, e->rgba8, bytes, 1u);
+    }
+    memset(e, 0, sizeof(*e));
+}
+
+void lnv_ui_icons_init_(LnvUi *ui)
+{
+    ui->icon_registry = NULL;
+}
+
+void lnv_ui_icons_destroy_(LnvUi *ui)
+{
+    LnvUiIconRegistry_ *reg = (LnvUiIconRegistry_ *)ui->icon_registry;
+    size_t i;
+    if (reg == NULL) return;
+    for (i = 0u; i < reg->entries.count; ++i) {
+        lnv_icon_entry_free_(ui, LNV_VEC_AT(&reg->entries, LnvUiIconEntry_, i));
+    }
+    lnv_vec_destroy(&reg->entries);
+    lnv_free(ui->alloc, reg, sizeof(*reg), LNV_ALIGNOF(LnvUiIconRegistry_));
+    ui->icon_registry = NULL;
+}
+
+static LnvUiIconRegistry_ *lnv_icon_reg_ensure_(LnvUi *ui)
+{
+    LnvUiIconRegistry_ *reg = (LnvUiIconRegistry_ *)ui->icon_registry;
+    if (reg != NULL) return reg;
+    reg = (LnvUiIconRegistry_ *)lnv_alloc(ui->alloc, sizeof(*reg), LNV_ALIGNOF(LnvUiIconRegistry_));
+    if (reg == NULL) return NULL;
+    memset(reg, 0, sizeof(*reg));
+    lnv_vec_init(&reg->entries, ui->alloc, sizeof(LnvUiIconEntry_), LNV_ALIGNOF(LnvUiIconEntry_));
+    ui->icon_registry = reg;
+    return reg;
+}
+
+static LnvUiIconEntry_ *lnv_icon_find_(const LnvUi *ui, const char *name, size_t len, size_t *out_idx)
+{
+    const LnvUiIconRegistry_ *reg = (const LnvUiIconRegistry_ *)ui->icon_registry;
+    uint64_t h;
+    size_t i;
+    if (reg == NULL) return NULL;
+    h = lnv_icon_hash_(name, len);
+    for (i = 0u; i < reg->entries.count; ++i) {
+        LnvUiIconEntry_ *e = LNV_VEC_AT(&reg->entries, LnvUiIconEntry_, i);
+        if (e->hash == h && e->name_len == len && memcmp(e->name, name, len) == 0) {
+            if (out_idx != NULL) *out_idx = i;
+            return e;
+        }
+    }
+    return NULL;
+}
+
+bool lnv_ui_icon_is_builtin_(const char *name)
+{
+    static const char *const k_names[] = {
+        "close", "x", "minimize", "minus", "maximize", "restore", "plus", "add",
+        "check", "chevron-down", "chevron-up", "chevron-right", "chevron-left",
+        "search", "info", "warning", "error", "settings", "grid", "overview",
+        "buttons", "selection", "sliders", "input", "image", "type", "palette",
+        "list", "layers", "code"
+    };
+    size_t i;
+    if (name == NULL || name[0] == '\0') return false;
+    for (i = 0u; i < sizeof(k_names) / sizeof(k_names[0]); ++i) {
+        if (strcmp(name, k_names[i]) == 0) return true;
+    }
+    return false;
+}
+
+LnvResult lnv_ui_icon_register(LnvUi *ui, const char *name, const LnvIconDesc *desc)
+{
+    LnvUiIconRegistry_ *reg;
+    LnvUiIconEntry_ ne;
+    size_t nlen, idx = 0u;
+    LnvUiIconEntry_ *existing;
+    LnvResult r;
+
+    LNV_VERIFY_ARG(ui != NULL && name != NULL && desc != NULL);
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_icon_register");
+    if (r != LNV_OK) return r;
+    if (desc->size < sizeof(LnvIconDesc)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_icon_register: desc->size too small");
+    }
+    nlen = strlen(name);
+    if (nlen > LNV_UI_MAX_ICON_NAME_BYTES) {
+        return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_ui_icon_register: icon name exceeds %u bytes",
+                            (unsigned)LNV_UI_MAX_ICON_NAME_BYTES);
+    }
+    if (!lnv_uiev_clean_str_ok_(name, 1u, LNV_UI_MAX_ICON_NAME_BYTES)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_icon_register: invalid icon name");
+    }
+    if (desc->kind != LNV_ICON_VECTOR && desc->kind != LNV_ICON_BITMAP) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_icon_register: unknown icon kind %u",
+                            (unsigned)desc->kind);
+    }
+
+    memset(&ne, 0, sizeof(ne));
+    ne.kind = desc->kind;
+    ne.flags = desc->flags;
+    ne.hash = lnv_icon_hash_(name, nlen);
+    ne.name_len = nlen;
+
+    if (desc->kind == LNV_ICON_VECTOR) {
+        if ((desc->flags & ~LNV_ICON_FLAG_STROKE) != 0u) {
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_icon_register: invalid vector flags");
+        }
+        if (desc->path == NULL || !isfinite(desc->viewbox_width) || desc->viewbox_width <= 0.0f ||
+            !isfinite(desc->viewbox_height) || desc->viewbox_height <= 0.0f) {
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_icon_register: invalid vector path or viewbox");
+        }
+        if (desc->path->verb_count > LNV_UI_MAX_ICON_PATH_COMMANDS ||
+            desc->path->point_count > LNV_UI_MAX_ICON_PATH_POINTS) {
+            return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_ui_icon_register: vector path exceeds limits");
+        }
+        if (lnv_path_validate(desc->path) != LNV_OK) {
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_icon_register: invalid vector path data");
+        }
+        if ((desc->flags & LNV_ICON_FLAG_STROKE) != 0u) {
+            if (!isfinite(desc->stroke_width) || desc->stroke_width <= 0.0f) {
+                return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_icon_register: invalid stroke_width");
+            }
+        } else if (desc->fill_rule > LNV_FILL_EVEN_ODD) {
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_icon_register: invalid fill_rule");
+        }
+        ne.viewbox_w = desc->viewbox_width;
+        ne.viewbox_h = desc->viewbox_height;
+        ne.fill_rule = desc->fill_rule;
+        ne.stroke_width = desc->stroke_width;
+        ne.verb_count = desc->path->verb_count;
+        ne.point_count = desc->path->point_count;
+        if (ne.verb_count > 0u) {
+            size_t vb = (size_t)ne.verb_count * sizeof(LnvPathVerb);
+            ne.verbs = (LnvPathVerb *)lnv_alloc(ui->alloc, vb, LNV_ALIGNOF(LnvPathVerb));
+            if (ne.verbs == NULL) return LNV_ERR_OUT_OF_MEMORY;
+            memcpy(ne.verbs, desc->path->verbs, vb);
+        }
+        if (ne.point_count > 0u) {
+            size_t pb = (size_t)ne.point_count * sizeof(LnvVec2);
+            ne.points = (LnvVec2 *)lnv_alloc(ui->alloc, pb, LNV_ALIGNOF(LnvVec2));
+            if (ne.points == NULL) {
+                lnv_icon_entry_free_(ui, &ne);
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
+            memcpy(ne.points, desc->path->points, pb);
+        }
+    } else {
+        size_t row_bytes = 0u, total_bytes = 0u;
+        uint32_t src_stride, y;
+        if ((desc->flags & ~LNV_ICON_FLAG_TINTABLE) != 0u) {
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_icon_register: invalid bitmap flags");
+        }
+        if (desc->rgba8_pixels == NULL || desc->width == 0u || desc->height == 0u) {
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_icon_register: invalid bitmap desc");
+        }
+        if (desc->width > LNV_UI_MAX_ICON_BITMAP_DIM || desc->height > LNV_UI_MAX_ICON_BITMAP_DIM) {
+            return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_ui_icon_register: bitmap exceeds %u px",
+                                (unsigned)LNV_UI_MAX_ICON_BITMAP_DIM);
+        }
+        if (lnv_mul_overflow_size((size_t)desc->width, 4u, &row_bytes) ||
+            lnv_mul_overflow_size(row_bytes, (size_t)desc->height, &total_bytes)) {
+            return lnv_ui_fail_(ui, LNV_ERR_OVERFLOW, "lnv_ui_icon_register: bitmap size overflow");
+        }
+        src_stride = (desc->stride_bytes == 0u) ? (uint32_t)row_bytes : desc->stride_bytes;
+        if ((size_t)src_stride < row_bytes) {
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_icon_register: stride_bytes < width * 4");
+        }
+        ne.rgba8 = (uint8_t *)lnv_alloc(ui->alloc, total_bytes, 1u);
+        if (ne.rgba8 == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        for (y = 0u; y < desc->height; ++y) {
+            memcpy(ne.rgba8 + (size_t)y * row_bytes,
+                   desc->rgba8_pixels + (size_t)y * (size_t)src_stride, row_bytes);
+        }
+        ne.width = desc->width;
+        ne.height = desc->height;
+    }
+
+    existing = lnv_icon_find_(ui, name, nlen, &idx);
+    if (existing == NULL && ui->icon_registry != NULL &&
+        ((const LnvUiIconRegistry_ *)ui->icon_registry)->entries.count >= LNV_UI_MAX_CUSTOM_ICONS) {
+        lnv_icon_entry_free_(ui, &ne);
+        return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_ui_icon_register: max custom icons (%u) reached",
+                            (unsigned)LNV_UI_MAX_CUSTOM_ICONS);
+    }
+
+    ne.name = lnv_uival_strdup_(ui->alloc, name, nlen);
+    if (ne.name == NULL) {
+        lnv_icon_entry_free_(ui, &ne);
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    reg = lnv_icon_reg_ensure_(ui);
+    if (reg == NULL) {
+        lnv_icon_entry_free_(ui, &ne);
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    if (existing != NULL) {
+        lnv_icon_entry_free_(ui, existing);
+        *existing = ne;
+    } else {
+        r = lnv_vec_push(&reg->entries, &ne);
+        if (r != LNV_OK) {
+            lnv_icon_entry_free_(ui, &ne);
+            return r;
+        }
+    }
+    lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    return LNV_OK;
+}
+
+LnvResult lnv_ui_icon_unregister(LnvUi *ui, const char *name)
+{
+    LnvUiIconRegistry_ *reg;
+    size_t nlen, idx = 0u;
+    LnvUiIconEntry_ *e;
+    LnvResult r;
+
+    LNV_VERIFY_ARG(ui != NULL && name != NULL);
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_icon_unregister");
+    if (r != LNV_OK) return r;
+    nlen = strlen(name);
+    if (nlen == 0u || nlen > LNV_UI_MAX_ICON_NAME_BYTES) return LNV_OK;
+    e = lnv_icon_find_(ui, name, nlen, &idx);
+    if (e == NULL) return LNV_OK;
+    reg = (LnvUiIconRegistry_ *)ui->icon_registry;
+    lnv_icon_entry_free_(ui, e);
+    if (idx + 1u < reg->entries.count) {
+        *e = *LNV_VEC_AT(&reg->entries, LnvUiIconEntry_, reg->entries.count - 1u);
+    }
+    reg->entries.count--;
+    lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    return LNV_OK;
+}
+
+bool lnv_ui_icon_exists(const LnvUi *ui, const char *name)
+{
+    size_t nlen;
+    if (ui == NULL || name == NULL || name[0] == '\0') return false;
+    if (lnv_context_check_thread(ui->ctx) != LNV_OK) return false;
+    nlen = strlen(name);
+    if (nlen > LNV_UI_MAX_ICON_NAME_BYTES) return false;
+    if (lnv_icon_find_(ui, name, nlen, NULL) != NULL) return true;
+    return lnv_ui_icon_is_builtin_(name);
+}
+
+void lnv_ui_icon_draw_(LnvUi *ui, LnvCanvas *canvas, const char *name, LnvRect box, LnvColor8 color)
+{
+    LnvUiIconEntry_ *e;
+    if (canvas == NULL || name == NULL || name[0] == '\0' || color.a == 0u) return;
+    if (box.w <= 0.5f || box.h <= 0.5f) return;
+    e = (ui != NULL) ? lnv_icon_find_(ui, name, strlen(name), NULL) : NULL;
+    if (e == NULL) {
+        lnv_w_draw_icon_(canvas, name, box, color);
+        return;
+    }
+    if (e->kind == LNV_ICON_VECTOR) {
+        float sx = box.w / e->viewbox_w;
+        float sy = box.h / e->viewbox_h;
+        float sc = fminf(sx, sy);
+        float ox = box.x + (box.w - e->viewbox_w * sc) * 0.5f;
+        float oy = box.y + (box.h - e->viewbox_h * sc) * 0.5f;
+        LnvPathData pd;
+        LnvPaint paint = lnv_paint_solid(color);
+        LnvMat3 xf = lnv_mat3_mul(lnv_mat3_translate(ox, oy), lnv_mat3_scale(sc, sc));
+        if (e->verb_count == 0u) return;
+        pd.verbs = e->verbs;
+        pd.verb_count = e->verb_count;
+        pd.points = e->points;
+        pd.point_count = e->point_count;
+        lnv_canvas_push_transform(canvas, &xf);
+        if ((e->flags & LNV_ICON_FLAG_STROKE) != 0u) {
+            LnvStroke st;
+            memset(&st, 0, sizeof(st));
+            st.width = e->stroke_width;
+            st.align = LNV_STROKE_CENTER;
+            st.cap = LNV_STROKE_CAP_ROUND;
+            st.join = LNV_STROKE_JOIN_ROUND;
+            lnv_canvas_stroke_path(canvas, &pd, &st, &paint);
+        } else {
+            lnv_canvas_fill_path(canvas, &pd, e->fill_rule, &paint);
+        }
+        lnv_canvas_pop(canvas);
+    } else if (ui != NULL && ui->render2d != NULL) {
+        LnvGpuDevice *dev = lnv_r2d_device_(ui->render2d);
+        uint64_t gen = (dev != NULL) ? lnv_gpu_device_generation(dev) : 0u;
+        if (e->image.id == 0u || e->image_r2d != ui->render2d || e->image_gen != gen) {
+            LnvRender2DImageDesc idesc = lnv_render2d_image_desc_default();
+            if (e->image.id != 0u && e->image_r2d != NULL) {
+                lnv_render2d_image_destroy(e->image_r2d, e->image);
+                e->image.id = 0u;
+                e->image_r2d = NULL;
+            }
+            idesc.width = e->width;
+            idesc.height = e->height;
+            idesc.format = LNV_RENDER2D_IMAGE_RGBA8;
+            idesc.pixels = e->rgba8;
+            idesc.row_pitch = e->width * 4u;
+            if (lnv_render2d_image_create(ui->render2d, &idesc, &e->image) == LNV_OK) {
+                e->image_r2d = ui->render2d;
+                e->image_gen = gen;
+            } else {
+                e->image.id = 0u;
+                return;
+            }
+        }
+        {
+            LnvColor8 tint = ((e->flags & LNV_ICON_FLAG_TINTABLE) != 0u)
+                                 ? color
+                                 : lnv_color8(255u, 255u, 255u, color.a);
+            lnv_canvas_draw_image(canvas, e->image, NULL, box, tint, LNV_CANVAS_SAMPLING_LINEAR);
+        }
+    }
+}

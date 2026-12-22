@@ -924,6 +924,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_semantics_ex.c
         ui/test_ui_viewports.c
         ui/test_ui_reentrancy_matrix.c
+        ui/test_workbench_p1.c
         ui/widgets/test_widgets_basic.c
         ui/widgets/test_widgets_controls.c
         ui/widgets/test_widgets_media.c
@@ -958,6 +959,8 @@ if(TARGET Lunivect::UI)
     add_test(NAME ui.video_view COMMAND lnv_ui_tests ui.video_view)
     set_tests_properties(ui.video_view PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.pro COMMAND lnv_ui_tests ui.pro.)
+    add_test(NAME ui.workbench.p1 COMMAND lnv_ui_tests ui.workbench.)
+    set_tests_properties(ui.workbench.p1 PROPERTIES TIMEOUT 60 LABELS "unit")
     set_tests_properties(ui.pro PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.viewports COMMAND lnv_ui_tests ui.viewports.)
     set_tests_properties(ui.viewports PROPERTIES TIMEOUT 60 LABELS "unit")
@@ -1329,10 +1332,11 @@ if(TARGET Lunivect::Core)
     set(LNV_FUZZ_LIB_code_editor Lunivect::Core)
 endif()
 if(TARGET Lunivect::UI)
-    list(APPEND LNV_FUZZ_TARGETS text_field text_area dock_layout)   # T2-UI-02, T5-UI-05, T5-UI-07
+    list(APPEND LNV_FUZZ_TARGETS text_field text_area dock_layout keymap_json)   # T2-UI-02, T5-UI-05, T5-UI-07, T5-WB-01
     set(LNV_FUZZ_LIB_text_field Lunivect::UI)
     set(LNV_FUZZ_LIB_text_area Lunivect::UI)
     set(LNV_FUZZ_LIB_dock_layout Lunivect::UI)
+    set(LNV_FUZZ_LIB_keymap_json Lunivect::UI)
 endif()
 if(TARGET Lunivect::Media)
     # T3-MED-01 (ADR-0015 §3, RFC-0013) + T4-MED-02 (ADR-0008, RFC-0019): audio, metadata & video container fuzzers.

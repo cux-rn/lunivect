@@ -657,9 +657,9 @@ static void lnv_wmi_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         float iy = cr.y + (cr.h - 14.0f) * 0.5f;
         LnvRect ibox = lnv_rect(ix + (icon_w - 14.0f) * 0.5f, iy, 14.0f, 14.0f);
         if (is_checkable && is_checked) {
-            lnv_w_draw_icon_(canvas, "check", ibox, fg);
+            lnv_ui_icon_draw_(ui, canvas, "check", ibox, fg);
         } else if (ilen > 0u) {
-            lnv_w_draw_icon_(canvas, icon_name, ibox, fg);
+            lnv_ui_icon_draw_(ui, canvas, icon_name, ibox, fg);
         }
     }
 
@@ -692,7 +692,7 @@ static void lnv_wmi_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     if (has_sub) {
         float ax = is_rtl ? (cr.x + 1.0f) : (cr.x + cr.w - LNV_WMENU_ARROW_COL_W + 1.0f);
         float ay = cr.y + (cr.h - 12.0f) * 0.5f;
-        lnv_w_draw_icon_(canvas, is_rtl ? "chevron-left" : "chevron-right", lnv_rect(ax, ay, 12.0f, 12.0f), muted);
+        lnv_ui_icon_draw_(ui, canvas, is_rtl ? "chevron-left" : "chevron-right", lnv_rect(ax, ay, 12.0f, 12.0f), muted);
     }
 
     if ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u) {
