@@ -355,6 +355,12 @@ typedef struct LnvUiCommandPaletteState_ {
     uint32_t item_cap;
     int32_t selected_idx;
     int32_t hovered_idx;
+    int32_t pressed_idx;
+    uint64_t press_pointer_id;
+    LnvPointerType press_pointer_type;
+    LnvVec2 press_pos;
+    float press_scroll_y;
+    bool press_moved;
     float scroll_y;
     float list_rect_y;
     float list_rect_h;
@@ -956,6 +962,7 @@ static LnvResult lnv_wcp_init_(const LnvWidgetSelf *self)
     st->next_epoch = 1u;
     st->selected_idx = -1;
     st->hovered_idx = -1;
+    st->pressed_idx = -1;
     st->row_h = LNV_WCP_ROW_H;
     if (n != NULL && !lnv_w_has_local_or_binding_(n, LNV_PROP_ACCESSIBLE_NAME)) {
         (void)lnv_node_set_string(ui, self_h, LNV_PROP_ACCESSIBLE_NAME, "Command Palette");
@@ -1160,6 +1167,7 @@ static void lnv_wcp_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 tp.max_width = avail_w;
                 tp.max_lines = 1u;
                 tp.overflow = 1u;
+                tp.align = 3u; /* LNV_TEXT_ALIGN_LEFT: keep glyphs anchored left before RTL placement (rv430 B2). */
                 lm = lnv_w_text_cache_measure_(ui, n, &it->label_tc, &tp);
                 lo = lnv_vec2(is_rtl ? (x_end - lm.size.x) : x_cur,
                               rrect.y + (rrect.h - lm.size.y) * 0.5f);
@@ -1176,6 +1184,7 @@ static void lnv_wcp_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                         tp.max_width = rem;
                         tp.max_lines = 1u;
                         tp.overflow = 1u;
+                        tp.align = 3u; /* LNV_TEXT_ALIGN_LEFT (rv430 B2). */
                         dm = lnv_w_text_cache_measure_(ui, n, &it->detail_tc, &tp);
                         lnv_w_text_cache_draw_(ui, canvas, &it->detail_tc,
                                                lnv_vec2(is_rtl ? (lo.x - LNV_WCP_DETAIL_GAP - dm.size.x)
@@ -1226,7 +1235,17 @@ static bool lnv_wcp_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         return true;
     }
 
-    if (ev->type == LNV_UI_EVENT_POINTER_MOVE || ev->type == LNV_UI_EVENT_POINTER_DOWN) {
+    if (ev->type == LNV_UI_EVENT_POINTER_CANCEL) {
+        if (st->pressed_idx >= 0) {
+            st->pressed_idx = -1;
+            st->press_moved = false;
+            lnv_ui_mark_node_dirty_handle_(ui, self->node, LNV_UI_DIRTY_RENDER);
+        }
+        return false;
+    }
+
+    if (ev->type == LNV_UI_EVENT_POINTER_MOVE || ev->type == LNV_UI_EVENT_POINTER_DOWN ||
+        ev->type == LNV_UI_EVENT_POINTER_UP) {
         float ly = ev->position.y;
         int32_t hit_idx = -1;
         if (ly >= st->list_rect_y && ly < st->list_rect_y + st->list_rect_h && st->row_h > 0.0f) {
@@ -1237,15 +1256,57 @@ static bool lnv_wcp_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             }
         }
         if (ev->type == LNV_UI_EVENT_POINTER_MOVE) {
+            if (st->pressed_idx >= 0 && ev->input != NULL &&
+                ev->input->u.pointer.pointer_id == st->press_pointer_id &&
+                st->press_pointer_type == LNV_POINTER_TOUCH) {
+                float dx = ev->position.x - st->press_pos.x;
+                float dy = ev->position.y - st->press_pos.y;
+                if (!st->press_moved && (fabsf(dx) > 8.0f || fabsf(dy) > 8.0f)) {
+                    st->press_moved = true;
+                }
+                if (st->press_moved) {
+                    st->scroll_y = st->press_scroll_y - dy;
+                    lnv_wcp_clamp_scroll_(st);
+                    lnv_ui_mark_node_dirty_handle_(ui, self->node, LNV_UI_DIRTY_RENDER);
+                    return true;
+                }
+            }
             if (hit_idx != st->hovered_idx) {
                 st->hovered_idx = hit_idx;
                 lnv_ui_mark_node_dirty_handle_(ui, self->node, LNV_UI_DIRTY_RENDER);
             }
             return false;
         }
-        if (hit_idx >= 0) {
-            st->selected_idx = hit_idx;
-            lnv_wcp_execute_selected_(ui, self->node, st, hit_idx);
+        if (ev->type == LNV_UI_EVENT_POINTER_DOWN) {
+            if (ev->input == NULL || ev->input->u.pointer.button != LNV_BUTTON_LEFT) {
+                return false;
+            }
+            if (hit_idx >= 0) {
+                st->selected_idx = hit_idx;
+                st->pressed_idx = hit_idx;
+                st->press_pointer_id = ev->input->u.pointer.pointer_id;
+                st->press_pointer_type = ev->input->u.pointer.pointer_type;
+                st->press_pos = ev->position;
+                st->press_scroll_y = st->scroll_y;
+                st->press_moved = false;
+                (void)lnv_node_capture_pointer(ui, self->node, st->press_pointer_id);
+                lnv_ui_mark_node_dirty_handle_(ui, self->node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+                return true;
+            }
+            return false;
+        }
+        /* LNV_UI_EVENT_POINTER_UP: execute only on primary button release on the same row without drag. */
+        if (ev->input != NULL && ev->input->u.pointer.button == LNV_BUTTON_LEFT &&
+            st->pressed_idx >= 0 && ev->input->u.pointer.pointer_id == st->press_pointer_id) {
+            int32_t pi = st->pressed_idx;
+            bool moved = st->press_moved;
+            uint64_t cap_pid = st->press_pointer_id;
+            st->pressed_idx = -1;
+            st->press_moved = false;
+            lnv_ui_release_pointer(ui, cap_pid);
+            if (!moved && hit_idx == pi) {
+                lnv_wcp_execute_selected_(ui, self->node, st, pi);
+            }
             return true;
         }
     }
@@ -1319,7 +1380,7 @@ LnvResult lnv_command_palette_open(LnvUi *ui, LnvNode palette, LnvViewportId vie
     pd.content = palette;
     if (viewport != LNV_VIEWPORT_MAIN) pd.anchor = lnv_ui_viewport_root_(ui, viewport);
     pd.placement = LNV_POPUP_CENTER;
-    pd.offset = lnv_vec2(0.0f, -60.0f);
+    pd.offset = lnv_vec2(0.0f, 0.0f);
     pd.flags = LNV_POPUP_MODAL | LNV_POPUP_LIGHT_DISMISS | LNV_POPUP_SCRIM;
 
     st->previous_focus = prev_focus;
@@ -1334,6 +1395,7 @@ LnvResult lnv_command_palette_open(LnvUi *ui, LnvNode palette, LnvViewportId vie
     st->is_open = true;
     if (st->input_tf.id != 0u) {
         (void)lnv_node_set_string(ui, st->input_tf, LNV_PROP_TEXT, q);
+        lnv_wtf_move_caret_to_end_(ui, st->input_tf);
         (void)lnv_node_focus(ui, st->input_tf, LNV_FOCUS_PROGRAM);
     }
     st->in_open_setup = false;

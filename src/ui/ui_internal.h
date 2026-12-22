@@ -1010,6 +1010,7 @@ void lnv_uipop_close_with_reason_(LnvUi *ui, LnvNode content, LnvPopupCloseReaso
 void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
 void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
 void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node);
+void lnv_wtf_move_caret_to_end_(LnvUi *ui, LnvNode node);
 void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node);
 
 /* widgets/widget_media.c */

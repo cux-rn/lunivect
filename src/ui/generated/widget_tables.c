@@ -326,7 +326,7 @@ const LnvWidgetClassDesc lnv_meta_widget_command_palette_ = {
     NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_DIALOG,
-    true,
+    false,
     NULL, 0u, 0u
 };
 

@@ -1532,7 +1532,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 while (chk_h.id != 0u && cguard++ <= LNV_UI_MAX_DEPTH + 1u) {
                     const LnvUiNode_ *cn = lnv_ui_get_node_(ui, chk_h);
                     if (cn == NULL) break;
-                    if (cn->widget_id == LNV_WIDGET_TOOL_BAR || cn->widget_id == LNV_WIDGET_STATUS_BAR) {
+                    if (cn->widget_id == LNV_WIDGET_TOOL_BAR || cn->widget_id == LNV_WIDGET_STATUS_BAR ||
+                        cn->widget_id == LNV_WIDGET_COMMAND_PALETTE) {
                         keep_focus = true;
                         break;
                     }
