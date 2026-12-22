@@ -41,7 +41,7 @@ struct LnvPaletteQuery {
     char text[LNV_PALETTE_MAX_QUERY_BYTES + 1u];
 };
 
-static uint64_t g_wcp_next_instance_id_ = 1u;
+static LnvAtomicU64 g_wcp_next_instance_id_ = { 1u };
 
 static LnvPaletteQuery *lnv_wcp_query_create_(uint64_t palette_inst_id, LnvPaletteProviderId prov_id,
                                               uint64_t epoch, const char *text, size_t len,
@@ -517,16 +517,38 @@ static bool lnv_wcp_in_scope_chain_(const LnvNode *chain, uint32_t chain_len, Ln
     return false;
 }
 
+typedef struct LnvWcpShadowSlot_ {
+    uint64_t hash;
+    const char *name;
+    size_t name_len;
+    uint32_t min_depth;
+} LnvWcpShadowSlot_;
+
+static uint64_t lnv_wcp_hash_str_(const char *s, size_t len)
+{
+    uint64_t h = 14695981039346656037ULL;
+    size_t i;
+    for (i = 0u; i < len; ++i) {
+        h ^= (uint64_t)(unsigned char)s[i];
+        h *= 1099511628211ULL;
+    }
+    return (h == 0u) ? 1u : h;
+}
+
 static LnvResult lnv_wcp_run_builtin_query_(LnvUi *ui, LnvNode palette, LnvUiCommandPaletteState_ *st,
                                             const char *query, size_t query_len)
 {
     LnvNode scope_chain[LNV_UI_MAX_DEPTH + 3u];
-    uint32_t slen = 0u, total = 0u, i;
+    uint32_t slen = 0u, alloc_count = 0u, total = 0u, i;
     LnvCommand *cmds = NULL;
+    LnvWcpShadowSlot_ *shadow = NULL;
+    uint32_t shadow_mask = 0u;
+    size_t shadow_cap = 0u;
     LnvWcpBuiltinCand_ top[LNV_PALETTE_MAX_RESULTS];
     uint32_t top_count = 0u;
     LnvWcpItem_ *new_items = NULL;
     LnvNode cur_h = st->previous_focus;
+    LnvResult r;
 
     while (cur_h.id != 0u && slen < LNV_UI_MAX_DEPTH + 2u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
@@ -536,11 +558,62 @@ static LnvResult lnv_wcp_run_builtin_query_(LnvUi *ui, LnvNode palette, LnvUiCom
     }
     scope_chain[slen++].id = 0u;
 
-    (void)lnv_ui_command_enumerate(ui, NULL, 0u, &total);
-    if (total > 0u) {
-        cmds = (LnvCommand *)lnv_alloc(ui->alloc, (size_t)total * sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
+    r = lnv_ui_command_enumerate(ui, NULL, 0u, &alloc_count);
+    if (r != LNV_OK) return r;
+    if (alloc_count > 0u) {
+        cmds = (LnvCommand *)lnv_alloc(ui->alloc, (size_t)alloc_count * sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
         if (cmds == NULL) return LNV_ERR_OUT_OF_MEMORY;
-        (void)lnv_ui_command_enumerate(ui, cmds, total, &total);
+        r = lnv_ui_command_enumerate(ui, cmds, alloc_count, &total);
+        if (r != LNV_OK) {
+            lnv_free(ui->alloc, cmds, (size_t)alloc_count * sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
+            return r;
+        }
+        if (total > alloc_count) total = alloc_count;
+
+        /* B1: O(n) open-addressing map recording minimum scope depth per command name. */
+        shadow_cap = 16u;
+        while (shadow_cap < (size_t)total * 2u) {
+            if (shadow_cap > (SIZE_MAX >> 1)) {
+                lnv_free(ui->alloc, cmds, (size_t)alloc_count * sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
+                return LNV_ERR_OVERFLOW;
+            }
+            shadow_cap <<= 1;
+        }
+        shadow = (LnvWcpShadowSlot_ *)lnv_alloc(ui->alloc, shadow_cap * sizeof(LnvWcpShadowSlot_),
+                                                LNV_ALIGNOF(LnvWcpShadowSlot_));
+        if (shadow == NULL) {
+            lnv_free(ui->alloc, cmds, (size_t)alloc_count * sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        memset(shadow, 0, shadow_cap * sizeof(LnvWcpShadowSlot_));
+        shadow_mask = (uint32_t)(shadow_cap - 1u);
+
+        for (i = 0u; i < total; ++i) {
+            LnvCommandInfo info = lnv_command_info_default();
+            uint32_t depth = 0u, slot;
+            uint64_t h;
+            size_t nlen;
+            if (lnv_ui_command_get_info(ui, cmds[i], &info) != LNV_OK || info.name == NULL) continue;
+            if (!lnv_wcp_in_scope_chain_(scope_chain, slen, info.scope, &depth)) continue;
+            nlen = strlen(info.name);
+            h = lnv_wcp_hash_str_(info.name, nlen);
+            slot = (uint32_t)(h & shadow_mask);
+            for (;;) {
+                if (shadow[slot].hash == 0u) {
+                    shadow[slot].hash = h;
+                    shadow[slot].name = info.name;
+                    shadow[slot].name_len = nlen;
+                    shadow[slot].min_depth = depth;
+                    break;
+                }
+                if (shadow[slot].hash == h && shadow[slot].name_len == nlen &&
+                    memcmp(shadow[slot].name, info.name, nlen) == 0) {
+                    if (depth < shadow[slot].min_depth) shadow[slot].min_depth = depth;
+                    break;
+                }
+                slot = (slot + 1u) & shadow_mask;
+            }
+        }
     }
 
     for (i = 0u; i < total; ++i) {
@@ -551,22 +624,20 @@ static LnvResult lnv_wcp_run_builtin_query_(LnvUi *ui, LnvNode palette, LnvUiCom
         if (lnv_ui_command_get_info(ui, cmds[i], &info) != LNV_OK) continue;
         if (!lnv_wcp_in_scope_chain_(scope_chain, slen, info.scope, &depth)) continue;
 
-        /* Skip shadowed command names from outer scopes. */
-        {
-            uint32_t k;
+        /* Skip shadowed command names from outer scopes in O(1). */
+        if (info.name != NULL && shadow != NULL) {
+            size_t nlen = strlen(info.name);
+            uint64_t h = lnv_wcp_hash_str_(info.name, nlen);
+            uint32_t slot = (uint32_t)(h & shadow_mask);
             bool shadowed = false;
-            if (info.name != NULL) {
-                for (k = 0u; k < total; ++k) {
-                    LnvCommandInfo oinfo = lnv_command_info_default();
-                    uint32_t odepth = 0u;
-                    if (k == i) continue;
-                    if (lnv_ui_command_get_info(ui, cmds[k], &oinfo) != LNV_OK) continue;
-                    if (oinfo.name == NULL || strcmp(oinfo.name, info.name) != 0) continue;
-                    if (lnv_wcp_in_scope_chain_(scope_chain, slen, oinfo.scope, &odepth) && odepth < depth) {
-                        shadowed = true;
-                        break;
-                    }
+            for (;;) {
+                if (shadow[slot].hash == 0u) break;
+                if (shadow[slot].hash == h && shadow[slot].name_len == nlen &&
+                    memcmp(shadow[slot].name, info.name, nlen) == 0) {
+                    if (depth > shadow[slot].min_depth) shadowed = true;
+                    break;
                 }
+                slot = (slot + 1u) & shadow_mask;
             }
             if (shadowed) continue;
         }
@@ -590,8 +661,11 @@ static LnvResult lnv_wcp_run_builtin_query_(LnvUi *ui, LnvNode palette, LnvUiCom
         }
     }
 
+    if (shadow != NULL) {
+        lnv_free(ui->alloc, shadow, shadow_cap * sizeof(LnvWcpShadowSlot_), LNV_ALIGNOF(LnvWcpShadowSlot_));
+    }
     if (cmds != NULL) {
-        lnv_free(ui->alloc, cmds, (size_t)total * sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
+        lnv_free(ui->alloc, cmds, (size_t)alloc_count * sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
     }
 
     if (top_count > 0u) {
@@ -670,8 +744,8 @@ static LnvResult lnv_wcp_run_builtin_query_(LnvUi *ui, LnvNode palette, LnvUiCom
     return LNV_OK;
 }
 
-static void lnv_wcp_dispatch_query_(LnvUi *ui, LnvNode palette, LnvUiCommandPaletteState_ *st,
-                                    const char *raw_query)
+static LnvResult lnv_wcp_dispatch_query_(LnvUi *ui, LnvNode palette, LnvUiCommandPaletteState_ *st,
+                                         const char *raw_query)
 {
     const char *raw = (raw_query != NULL) ? raw_query : "";
     size_t raw_len = strlen(raw);
@@ -690,8 +764,7 @@ static void lnv_wcp_dispatch_query_(LnvUi *ui, LnvNode palette, LnvUiCommandPale
         if (st->input_tf.id != 0u) {
             (void)lnv_node_set_string(ui, st->input_tf, LNV_PROP_PLACEHOLDER, "Type a command...");
         }
-        (void)lnv_wcp_run_builtin_query_(ui, palette, st, st->last_query, raw_len);
-        return;
+        return lnv_wcp_run_builtin_query_(ui, palette, st, st->last_query, raw_len);
     }
 
     if (st->input_tf.id != 0u) {
@@ -705,7 +778,7 @@ static void lnv_wcp_dispatch_query_(LnvUi *ui, LnvNode palette, LnvUiCommandPale
         LnvPaletteQuery *q = lnv_wcp_query_create_(st->instance_id, prov->id, st->next_epoch,
                                                    st->last_query + strip_len, raw_len - strip_len,
                                                    LNV_PALETTE_MAX_RESULTS);
-        if (q == NULL) return;
+        if (q == NULL) return LNV_ERR_OUT_OF_MEMORY;
         st->active_query = q;
         lnv_wcp_clear_items_(ui, st);
         lnv_ui_mark_node_dirty_handle_(ui, palette,
@@ -713,6 +786,7 @@ static void lnv_wcp_dispatch_query_(LnvUi *ui, LnvNode palette, LnvUiCommandPale
                                        LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         prov->query(prov->user, q);
     }
+    return LNV_OK;
 }
 
 static void lnv_wcp_restore_focus_(LnvUi *ui, LnvUiCommandPaletteState_ *st)
@@ -862,7 +936,7 @@ static void lnv_wcp_tf_text_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
     if (st->in_open_setup || !st->is_open) return;
     memset(&v, 0, sizeof(v));
     if (lnv_node_get(ui, st->input_tf, LNV_PROP_TEXT, &v) == LNV_OK && v.type == LNV_VALUE_STRING) {
-        lnv_wcp_dispatch_query_(ui, palette, st, v.u.str.ptr != NULL ? v.u.str.ptr : "");
+        (void)lnv_wcp_dispatch_query_(ui, palette, st, v.u.str.ptr != NULL ? v.u.str.ptr : "");
     }
 }
 
@@ -877,7 +951,7 @@ static LnvResult lnv_wcp_init_(const LnvWidgetSelf *self)
     LnvResult r;
     memset(st, 0, sizeof(*st));
     st->self_handle = self_h;
-    st->instance_id = g_wcp_next_instance_id_++;
+    st->instance_id = lnv_atomic_fetch_add_u64(&g_wcp_next_instance_id_, 1u, LNV_ORDER_RELAXED);
     st->next_provider_id = 1u;
     st->next_epoch = 1u;
     st->selected_idx = -1;
@@ -1263,7 +1337,21 @@ LnvResult lnv_command_palette_open(LnvUi *ui, LnvNode palette, LnvViewportId vie
         (void)lnv_node_focus(ui, st->input_tf, LNV_FOCUS_PROGRAM);
     }
     st->in_open_setup = false;
-    lnv_wcp_dispatch_query_(ui, palette, st, q);
+    r = lnv_wcp_dispatch_query_(ui, palette, st, q);
+    if (r != LNV_OK) {
+        pn = lnv_ui_get_node_(ui, palette);
+        if (lnv_wcp_is_palette_(pn)) {
+            st = (LnvUiCommandPaletteState_ *)pn->widget_state;
+            lnv_wcp_cancel_active_query_(st);
+            st->is_open = false;
+        }
+        lnv_uipop_close_with_reason_(ui, palette, LNV_POPUP_CLOSE_PROGRAM);
+        pn = lnv_ui_get_node_(ui, palette);
+        if (lnv_wcp_is_palette_(pn)) {
+            lnv_wcp_restore_focus_(ui, (LnvUiCommandPaletteState_ *)pn->widget_state);
+        }
+        return r;
+    }
     return LNV_OK;
 }
 

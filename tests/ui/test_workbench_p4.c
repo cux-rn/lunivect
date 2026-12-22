@@ -626,11 +626,120 @@ static void test_cp_snapshots_and_pixels(void)
     wb4_env_destroy_(&e);
 }
 
+static void wb4_text_(LnvUi *ui, const char *utf8, int64_t ts_ns)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = ts_ns;
+    ev.u.text.text = utf8;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+static void wb4_noop_exec_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    LNV_UNUSED(user);
+}
+
+static void test_rv430_b1_4000_cmds_open_type_perf(void)
+{
+    Wb4Env_ e;
+    LnvNode pal = {0u};
+    LnvCommand c;
+    LnvCommandDesc cd;
+    char names[64][32];
+    char lbls[64][32];
+    uint32_t i;
+    int64_t t0, t1;
+    double elapsed_ms;
+
+    LNV_REQUIRE(wb4_env_init_(&e));
+    for (i = 0u; i < 4000u; ++i) {
+        char nm[40], lb[48];
+        (void)snprintf(nm, sizeof(nm), "perf.cmd.%u", (unsigned)i);
+        (void)snprintf(lb, sizeof(lb), "Command %u Save", (unsigned)i);
+        cd = lnv_command_desc_default();
+        cd.name = nm;
+        cd.label = lb;
+        cd.execute = wb4_noop_exec_;
+        LNV_REQUIRE(lnv_ui_command_create(e.ui, &cd, &c) == LNV_OK);
+    }
+    (void)names;
+    (void)lbls;
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    wb4_pump_(e.ui, 16 * LNV_NS_PER_MS);
+    t0 = lnv_time_now_ns();
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, ""));
+    wb4_pump_(e.ui, 32 * LNV_NS_PER_MS);
+    t1 = lnv_time_now_ns();
+    elapsed_ms = (double)(t1 - t0) / 1.0e6;
+    printf("    [rv430-b1] 4000 cmds open: %.2f ms\n", elapsed_ms);
+    LNV_CHECK(elapsed_ms < 150.0);
+
+    t0 = lnv_time_now_ns();
+    wb4_text_(e.ui, "s", 40 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 48 * LNV_NS_PER_MS);
+    t1 = lnv_time_now_ns();
+    elapsed_ms = (double)(t1 - t0) / 1.0e6;
+    printf("    [rv430-b1] 4000 cmds type 's': %.2f ms\n", elapsed_ms);
+    LNV_CHECK(elapsed_ms < 150.0);
+
+    LNV_CHECK_OK(lnv_command_palette_close(e.ui, pal));
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
+static void test_rv430_nb9_builtin_query_oom(void)
+{
+    Wb4Env_ e;
+    LnvNode pal = {0u};
+    LnvCommand c;
+    LnvCommandDesc cd;
+    uint32_t i, step;
+    bool saw_oom = false;
+
+    LNV_REQUIRE(wb4_env_init_(&e));
+    for (i = 0u; i < 8u; ++i) {
+        char nm[32], lb[32];
+        (void)snprintf(nm, sizeof(nm), "oom.cmd.%u", (unsigned)i);
+        (void)snprintf(lb, sizeof(lb), "Oom Item %u", (unsigned)i);
+        cd = lnv_command_desc_default();
+        cd.name = nm;
+        cd.label = lb;
+        cd.execute = wb4_noop_exec_;
+        LNV_REQUIRE(lnv_ui_command_create(e.ui, &cd, &c) == LNV_OK);
+    }
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    wb4_pump_(e.ui, 16 * LNV_NS_PER_MS);
+
+    for (step = 0u; step < 30u; ++step) {
+        LnvResult r;
+        lnv_tracking_allocator_fail_after(&e.tr, (int64_t)step);
+        r = lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, "");
+        lnv_tracking_allocator_fail_after(&e.tr, -1);
+        if (r == LNV_ERR_OUT_OF_MEMORY) {
+            saw_oom = true;
+            /* Ensure palette stays closed / consistent on OOM. */
+            LNV_CHECK_OK(lnv_command_palette_close(e.ui, pal));
+        } else {
+            LNV_CHECK_OK(r);
+            LNV_CHECK_OK(lnv_command_palette_close(e.ui, pal));
+        }
+    }
+    LNV_CHECK(saw_oom);
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
 LNV_TEST_SUITE(ui_workbench_p4) = {
     {"ui.workbench.cp_fuzzy_ranking", test_cp_fuzzy_ranking},
     {"ui.workbench.cp_focus_scope_keyboard_and_a11y", test_cp_focus_scope_keyboard_and_a11y},
     {"ui.workbench.cp_providers_and_async_tokens", test_cp_providers_and_async_tokens},
     {"ui.workbench.cp_scale_10k_perf", test_cp_scale_10k_perf},
     {"ui.workbench.cp_snapshots_and_pixels", test_cp_snapshots_and_pixels},
+    {"ui.workbench.rv430_b1_4000_cmds_open_type_perf", test_rv430_b1_4000_cmds_open_type_perf},
+    {"ui.workbench.rv430_nb9_builtin_query_oom", test_rv430_nb9_builtin_query_oom},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p4);
