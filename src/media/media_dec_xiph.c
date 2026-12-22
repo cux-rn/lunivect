@@ -405,6 +405,7 @@ typedef struct OpusDecImpl_ {
     uint64_t         raw_decoded_pos;  /* cumulative raw 48 kHz samples decoded since stream start */
     uint64_t         cur_frame;        /* post-trim output frame cursor */
     bool             eof;
+    bool             link_mismatch;    /* a chained link cannot be delivered in the output layout */
 
     /* Buffered decoded float samples (max 120 ms = 5760 frames * 8 ch). */
     float           *pcm_buf;
@@ -458,6 +459,27 @@ static void lnv_opus_convert_out_(const float *src, void *dst, uint32_t frames, 
     }
 }
 
+/* Every link of a chained stream has its own OpusHead (mapping, gain, pre-skip) and starts from a fresh
+ * decoder state (RFC 7845 section 4). The first link goes through here as well. */
+static LnvResult opus_dec_start_link_(OpusDecImpl_ *imp, const LnvMediaOpusHead_ *h)
+{
+    int err = OPUS_OK;
+    OpusMSDecoder *ms = opus_multistream_decoder_create(48000, (int)h->channels, (int)h->stream_count,
+                                                        (int)h->coupled_count, h->channel_mapping, &err);
+    if (ms == NULL || err != OPUS_OK) {
+        return err == OPUS_ALLOC_FAIL ? LNV_ERR_OUT_OF_MEMORY : LNV_ERR_INVALID_DATA;
+    }
+    /* RFC-0013 §3.3 / RFC 7845 §5.1: apply OpusHead.output_gain by default! */
+    opus_multistream_decoder_ctl(ms, OPUS_SET_GAIN((opus_int32)h->output_gain_q8));
+    if (imp->ms != NULL) opus_multistream_decoder_destroy(imp->ms);
+    imp->ms = ms;
+    imp->pre_skip = h->pre_skip;
+    imp->skip_remaining = h->pre_skip;
+    imp->raw_decoded_pos = 0u;
+    imp->headers_skipped = 0u;
+    return LNV_OK;
+}
+
 static LnvResult opus_dec_pump_packet_(LnvMediaAudioDecoder *dec, OpusDecImpl_ *imp)
 {
     ogg_page og;
@@ -499,7 +521,6 @@ static LnvResult opus_dec_pump_packet_(LnvMediaAudioDecoder *dec, OpusDecImpl_ *
                             avail = (uint32_t)(end_gran - prev_raw);
                             imp->raw_decoded_pos = end_gran;
                         }
-                        imp->eof = true;
                     }
                     /* Discard pre_skip / seek pre-roll samples. */
                     if (imp->skip_remaining > 0u) {
@@ -529,16 +550,25 @@ static LnvResult opus_dec_pump_packet_(LnvMediaAudioDecoder *dec, OpusDecImpl_ *
             int pr = ogg_sync_pageout(&imp->oy, &og);
             if (pr == 1) {
                 uint32_t ser = (uint32_t)ogg_page_serialno(&og);
+                if (imp->os_inited && ser != imp->serial) {
+                    LnvMediaOpusHead_ head;
+                    LnvResult lr;
+                    /* Only an OpusHead starts the next link; other streams in the file are not audio of ours. */
+                    if (!ogg_page_bos(&og) || og.body_len < 8 || memcmp(og.body, "OpusHead", 8) != 0) continue;
+                    if (!lnv_parse_opus_head_(og.body, (size_t)og.body_len, ser, &head)
+                        || (uint32_t)head.channels != imp->channels) {
+                        imp->link_mismatch = true;
+                        return LNV_ERR_INVALID_DATA;
+                    }
+                    lr = opus_dec_start_link_(imp, &head);
+                    if (lr != LNV_OK) return lr;
+                    ogg_stream_clear(&imp->os);
+                    imp->os_inited = false;
+                }
                 if (!imp->os_inited) {
                     if (ogg_stream_init(&imp->os, (int)ser) != 0) return LNV_ERR_OUT_OF_MEMORY;
                     imp->os_inited = true;
                     imp->serial = ser;
-                } else if (ser != imp->serial) {
-                    /* Chained Ogg: reset stream state for new logical bitstream. */
-                    ogg_stream_clear(&imp->os);
-                    if (ogg_stream_init(&imp->os, (int)ser) != 0) return LNV_ERR_OUT_OF_MEMORY;
-                    imp->serial = ser;
-                    imp->headers_skipped = 0u;
                 }
                 imp->cur_page_granule = (int64_t)ogg_page_granulepos(&og);
                 imp->cur_page_eos = (ogg_page_eos(&og) != 0);
@@ -572,6 +602,7 @@ static LnvResult opus_dec_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
     uint8_t *dst = (uint8_t *)out_pcm;
 
     *out_read = 0u;
+    if (imp->link_mismatch) return LNV_ERR_INVALID_DATA;
     while (written < max_frames) {
         if (imp->pcm_avail > 0u) {
             uint32_t take = max_frames - written;
@@ -588,6 +619,7 @@ static LnvResult opus_dec_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
         if (imp->eof) break;
         {
             LnvResult r = opus_dec_pump_packet_(dec, imp);
+            if (imp->link_mismatch && written > 0u) break; /* deliver these frames, report on the next read */
             if (r != LNV_OK) return r;
             if (imp->pcm_avail == 0u && imp->eof) break;
         }
@@ -621,6 +653,7 @@ static LnvResult opus_dec_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame
     imp->pcm_avail = 0u;
     imp->raw_decoded_pos = 0u;
     imp->eof = false;
+    imp->link_mismatch = false;
     imp->cur_page_granule = -1;
     imp->cur_page_eos = false;
     imp->skip_remaining = raw_target;
@@ -846,7 +879,7 @@ LnvResult lnv_media_xiph_create_(LnvMediaAudioDecoder *dec)
         return LNV_ERR_UNSUPPORTED;
 #else
         OpusDecImpl_ *imp;
-        int err = 0;
+        LnvResult lr;
         const LnvMediaOpusHead_ *h = &src->opus_head;
         if (!h->valid) return LNV_ERR_INVALID_DATA;
 
@@ -854,8 +887,6 @@ LnvResult lnv_media_xiph_create_(LnvMediaAudioDecoder *dec)
         if (imp == NULL) return LNV_ERR_OUT_OF_MEMORY;
         memset(imp, 0, sizeof(*imp));
         imp->channels = h->channels;
-        imp->pre_skip = h->pre_skip;
-        imp->skip_remaining = h->pre_skip;
         imp->pcm_cap_frames = 5760u;
         imp->cur_page_granule = -1;
 
@@ -865,15 +896,12 @@ LnvResult lnv_media_xiph_create_(LnvMediaAudioDecoder *dec)
             return LNV_ERR_OUT_OF_MEMORY;
         }
 
-        imp->ms = opus_multistream_decoder_create(48000, (int)h->channels, (int)h->stream_count,
-                                                  (int)h->coupled_count, h->channel_mapping, &err);
-        if (imp->ms == NULL || err != OPUS_OK) {
+        lr = opus_dec_start_link_(imp, h);
+        if (lr != LNV_OK) {
             lnv_free(dec->alloc, imp->pcm_buf, (size_t)imp->pcm_cap_frames * (size_t)imp->channels * sizeof(float), 16u);
             lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(OpusDecImpl_));
-            return LNV_ERR_INVALID_DATA;
+            return lr;
         }
-        /* RFC-0013 §3.3 / RFC 7845 §5.1: apply OpusHead.output_gain by default! */
-        opus_multistream_decoder_ctl(imp->ms, OPUS_SET_GAIN((opus_int32)h->output_gain_q8));
 
         ogg_sync_init(&imp->oy);
         if (src->reader.is_seekable) {

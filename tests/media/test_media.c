@@ -2526,6 +2526,17 @@ static OaDecoded_ oa_decode_f32_(LnvMediaAudioDecoder *dec, uint32_t ch)
     }
 }
 
+static double oa_rms_(const float *pcm, uint32_t ch, uint64_t first, uint64_t frames)
+{
+    double e = 0.0;
+    uint64_t i;
+    for (i = 0u; i < frames * ch; i++) {
+        double v = (double)pcm[(size_t)(first * ch + i)];
+        e += v * v;
+    }
+    return sqrt(e / (double)(frames * ch));
+}
+
 #if defined(LNV_TEST_MEDIA_OGG) && defined(LNV_TEST_MEDIA_OPUS)
 
 /* Repeat the audio pages of the first link of an Ogg Vorbis file, with granule positions that go on. */
@@ -2644,6 +2655,68 @@ static void test_media_long_ogg_vorbis_duration_smoke(void)
     lnv_context_destroy(ctx);
 }
 
+/* A recorded radio stream is a chain of Opus streams. All of them must be heard, each with the pre-skip and
+   gain of its own header, and a position in such a file cannot be looked up. */
+static void test_media_chained_opus_plays_every_link(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    const uint64_t n1 = 50u * 960u - 200u - 312u;
+    const uint64_t n2 = 100u * 960u - 700u - 1000u;
+    size_t sz1 = 0u, sz2 = 0u;
+    uint8_t *l1 = tmed_make_ogg_opus_(0x3001u, 312u, 0, 50u, 200u, NULL, &sz1);
+    uint8_t *l2 = tmed_make_ogg_opus_(0x3002u, 1000u, 1536, 100u, 700u, NULL, &sz2); /* +6 dB */
+    uint8_t *both = (uint8_t *)malloc(sz1 + sz2);
+    LnvMediaSource *src = NULL;
+    LnvMediaAudioDecoder *dec = NULL;
+    OaDecoded_ d;
+    int pass;
+
+    LNV_REQUIRE(both != NULL);
+    memcpy(both, l1, sz1);
+    memcpy(both + sz1, l2, sz2);
+
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, both, sz1 + sz2, NULL, &src) == LNV_OK);
+    LNV_REQUIRE(lnv_media_audio_decoder_create(src, NULL, &dec) == LNV_OK);
+    d = oa_decode_f32_(dec, 2u);
+    LNV_CHECK_EQ_INT(d.end, LNV_OK);
+    LNV_CHECK_EQ_U64(d.frames, n1 + n2);
+    if (d.frames == n1 + n2) {
+        double a = oa_rms_(d.pcm, 2u, 9600u, 24000u);
+        double b = oa_rms_(d.pcm, 2u, n1 + 9600u, 24000u);
+        LNV_CHECK(a > 0.1 && b / a > 1.9 && b / a < 2.1);
+    }
+    free(d.pcm);
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 60000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_ERR_UNSUPPORTED);
+    lnv_media_audio_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+
+    /* Pass 0: the second link is mono, which the stereo output cannot carry: its error comes after every
+       frame of the first link. Pass 1: a stream of another kind in the file is not audio and is passed over. */
+    for (pass = 0; pass < 2; pass++) {
+        uint8_t *head = both + sz1;
+        ogg_page og;
+        og.header = head;
+        og.header_len = 28;
+        og.body = head + 28;
+        og.body_len = 19;
+        if (pass == 0) og.body[9] = 1u;
+        else memcpy(og.body, "fishead\0", 8u);
+        ogg_page_checksum_set(&og);
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, both, sz1 + sz2, NULL, &src) == LNV_OK);
+        LNV_REQUIRE(lnv_media_audio_decoder_create(src, NULL, &dec) == LNV_OK);
+        d = oa_decode_f32_(dec, 2u);
+        LNV_CHECK_EQ_INT(d.end, pass == 0 ? LNV_ERR_INVALID_DATA : LNV_OK);
+        LNV_CHECK_EQ_U64(d.frames, n1);
+        free(d.pcm);
+        lnv_media_audio_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+    }
+    free(both);
+    free(l1);
+    free(l2);
+    lnv_context_destroy(ctx);
+}
+
 #endif /* LNV_TEST_MEDIA_OGG && LNV_TEST_MEDIA_OPUS */
 
 LNV_TEST_SUITE(media) = {
@@ -2652,6 +2725,7 @@ LNV_TEST_SUITE(media) = {
 #if defined(LNV_TEST_MEDIA_OGG) && defined(LNV_TEST_MEDIA_OPUS)
     { "media.decode.long_ogg_duration", test_media_long_ogg_duration },
     { "media.decode.long_ogg_vorbis_duration_smoke", test_media_long_ogg_vorbis_duration_smoke },
+    { "media.decode.chained_opus_plays_every_link", test_media_chained_opus_plays_every_link },
 #endif
     { "media.decode.qa_unseekable_prefix_free_size", test_media_qa_unseekable_prefix_free_size },
     { "media.decode.qa_unseekable_wav_forward_seek", test_media_qa_unseekable_wav_forward_seek },
