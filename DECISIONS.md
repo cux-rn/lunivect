@@ -360,5 +360,6 @@
 
 - 2026-12-22 · 负责人：到 2026-12-25 为止，Claude 与 Neon 同步写代码（Claude 做 `T5-PLAT-04` 与 `T6-FX-03`），之后恢复为 Claude 只做架构与审查。Claude 的 PR 由没有参与编写的子代理独立审查，CI 全绿后合并。
 - 2026-12-22 · Claude（架构）：RFC-0003 Rev 2 审定：Windows 上可以用 `lnv_platform_set_resize_ahead` 让实时调整回调在 `WM_SIZING` 时按即将采用的尺寸提前执行；默认关闭，`LnvApp` 只在 D3D11 和 D3D12 上开启。另增加窗口底色 `lnv_platform_window_set_background`。都是 `@stability experimental`。依据是真实鼠标输入拖动的逐帧测量（KI-300）。
+- 2026-12-22 · Claude（架构）：**RFC-0033 §2.3 交换链呈现反馈接口审定**（PR #415，`include/lunivect/gpu.h`，`@stability experimental`）：新增 `LnvGpuPresentFeedback`（数组元素，无 `size`，`LNV_GPU_PRESENT_FEEDBACK_DROPPED`）、`lnv_gpu_swapchain_present_count`（公共层 `src/gpu/common/swapchain.c` 维护，resize 不重置）、`lnv_gpu_swapchain_set_present_feedback`（默认关闭，无硬件显示时间时返回 `LNV_ERR_UNSUPPORTED`）和 `lnv_gpu_swapchain_poll_present_feedback`（非阻塞，按 `present` 升序返回个数）。规则：收到第 `N` 次呈现的结果即保证更早尚无结果的呈现不会再有结果，应用层立刻以 `-1` 补发。第一版范围：DXGI（D3D11 / D3D12 翻转模型，DirectComposition 按实测）与 Metal（引用计数 64 项队列）；Vulkan 第一版返回 `LNV_ERR_UNSUPPORTED`（扩展可用性记入 RFC-0033 §3.3）。
 
 > 2026-12-23 起的新决定见 [docs/decisions/](docs/decisions/)；本文件仅保留历史记录，不再追加新条目。

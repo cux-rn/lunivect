@@ -3464,6 +3464,8 @@ static const LnvGpuBackendInterface lnv_vk_iface_ = {
     lnv_vk_format_features,
     lnv_vk_compute_pipeline_create,
     lnv_vk_compute_pipeline_destroy,
+    NULL,   /* swapchain_set_present_feedback (RFC-0033 §3.3: v1 unsupported) */
+    NULL,   /* swapchain_poll_present_feedback */
 };
 
 /* Imported devices: the host reports completion and owns presentation. */
@@ -3507,6 +3509,8 @@ static const LnvGpuBackendInterface lnv_vk_iface_imported_ = {
     lnv_vk_format_features,
     lnv_vk_compute_pipeline_create,
     lnv_vk_compute_pipeline_destroy,
+    NULL,   /* swapchain_set_present_feedback */
+    NULL,   /* swapchain_poll_present_feedback */
 };
 
 /* ==== Instance and device creation ================================================================================= */

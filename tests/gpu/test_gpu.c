@@ -3733,6 +3733,108 @@ static void test_qa_low_audit_regressions(void)
     LNV_CHECK_EQ_U64(f.tb.premature_destroys + f.tb.use_after_free + f.tb.double_destroys, 0);
 }
 
+static void test_common_present_feedback(void)
+{
+    Fx f;
+    LnvGpuSwapchainDesc d;
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuTexture back = {0};
+    LnvGpuPresentFeedback out[4];
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    TestBackend tb;
+    LnvGpuDevice *bad_dev = NULL;
+
+    /* Paired SPI slot validation: exposing only one slot must fail device creation. */
+    {
+        LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        tb_init(&tb, false);
+        tb_enable_present_feedback(&tb);
+        tb.iface.swapchain_poll_present_feedback = NULL;
+        LNV_CHECK_EQ_INT(lnv_gpu_device_create_custom(ctx, &gdd, &tb.iface, &tb, &bad_dev), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(bad_dev == NULL);
+        tb_free(&tb);
+
+        tb_init(&tb, false);
+        tb_enable_present_feedback(&tb);
+        tb.iface.swapchain_set_present_feedback = NULL;
+        LNV_CHECK_EQ_INT(lnv_gpu_device_create_custom(ctx, &gdd, &tb.iface, &tb, &bad_dev), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(bad_dev == NULL);
+        tb_free(&tb);
+        lnv_context_destroy(ctx);
+    }
+
+    /* Backend without slots returns LNV_ERR_UNSUPPORTED on enable and LNV_OK on disable. */
+    LNV_REQUIRE(fx_init(&f));
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.width = 160;
+    d.height = 120;
+    d.surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    d.surface.window = (void *)(uintptr_t)0x2000;
+    d.present_mode = LNV_GPU_PRESENT_FIFO;
+    LNV_CHECK_OK(lnv_gpu_swapchain_create(f.dev, &d, &sc));
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_present_feedback(sc, true), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_gpu_swapchain_set_present_feedback(sc, false));
+    LNV_CHECK_EQ_U64(lnv_gpu_swapchain_poll_present_feedback(sc, out, 4u), 0u);
+    lnv_gpu_swapchain_destroy(sc);
+    fx_destroy(&f);
+
+    /* Full common-layer contract with feedback slots installed. */
+    LNV_REQUIRE(fx_init(&f));
+    tb_enable_present_feedback(&f.tb);
+    LNV_CHECK_OK(lnv_gpu_swapchain_create(f.dev, &d, &sc));
+    LNV_CHECK_EQ_U64(lnv_gpu_swapchain_present_count(sc), 0u);
+
+    /* Successful present increments present_count; failed present must NOT increment it. */
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+    clear_and_submit(&f, back);
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_EQ_U64(lnv_gpu_swapchain_present_count(sc), 1u);
+
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+    clear_and_submit(&f, back);
+    f.tb.next_present_result = LNV_ERR_BUSY;
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_present(sc), LNV_ERR_BUSY);
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_EQ_U64(lnv_gpu_swapchain_present_count(sc), 1u);
+
+    /* Enable is idempotent (does not call backend or drop queued results when already enabled). */
+    LNV_CHECK_OK(lnv_gpu_swapchain_set_present_feedback(sc, true));
+    LNV_CHECK_EQ_U64(f.tb.feedback_set_calls, 1u);
+    LNV_CHECK_EQ_U64(f.tb.feedback_last_present_count, 1u);
+    f.tb.feedback_queue[0].present = 1u;
+    f.tb.feedback_queue[0].display_ns = 123456;
+    f.tb.feedback_queue[0].flags = 0u;
+    f.tb.feedback_queue[0].reserved = 0u;
+    f.tb.feedback_queue_count = 1u;
+    LNV_CHECK_OK(lnv_gpu_swapchain_set_present_feedback(sc, true));
+    LNV_CHECK_EQ_U64(f.tb.feedback_set_calls, 1u);
+    LNV_CHECK_EQ_U64(lnv_gpu_swapchain_poll_present_feedback(sc, out, 4u), 1u);
+    LNV_CHECK_EQ_U64(out[0].present, 1u);
+    LNV_CHECK_EQ_U64((uint64_t)out[0].display_ns, 123456u);
+
+    /* Device recovery must re-enable feedback and pass the exact post-present count. */
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+    clear_and_submit(&f, back);
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_EQ_U64(lnv_gpu_swapchain_present_count(sc), 2u);
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    LNV_CHECK_EQ_U64(f.tb.feedback_set_calls, 2u);
+    LNV_CHECK_EQ_U64(f.tb.feedback_last_present_count, 2u);
+    LNV_CHECK(f.tb.feedback_enabled);
+
+    lnv_gpu_swapchain_destroy(sc);
+    fx_destroy(&f);
+}
+
 LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.deferred_destruction", test_deferred_destruction},
     {"gpu.frames.host_completion", test_host_completion},
@@ -3745,6 +3847,7 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.device_recovery", test_device_recovery},
     {"gpu.frames.leak_report", test_leak_report},
     {"gpu.frames.swapchain", test_swapchain},
+    {"gpu.common.present_feedback", test_common_present_feedback},
     {"gpu.frames.counters", test_counters_and_names},
     {"gpu.frames.timing", test_timing},
     {"gpu.frames.timing_steady_state_no_alloc", test_timing_steady_state_no_allocations},
