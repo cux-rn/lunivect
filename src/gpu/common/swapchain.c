@@ -331,5 +331,52 @@ LnvResult lnv_gpu_swapchain_present(LnvGpuSwapchain *swapchain)
     swapchain->acquired = false;
     img->native = 0;
     lnv_gpu_backend_begin_(dev);
-    return lnv_gpu_backend_result_(dev, dev->be->swapchain_present(dev->be_self, swapchain->native), fn);
+    r = lnv_gpu_backend_result_(dev, dev->be->swapchain_present(dev->be_self, swapchain->native), fn);
+    if (r == LNV_OK) swapchain->present_count++;
+    return r;
+}
+
+uint64_t lnv_gpu_swapchain_present_count(const LnvGpuSwapchain *swapchain)
+{
+    return swapchain != NULL ? swapchain->present_count : 0u;
+}
+
+LnvResult lnv_gpu_swapchain_set_present_feedback(LnvGpuSwapchain *swapchain, bool enabled)
+{
+    static const char fn[] = "lnv_gpu_swapchain_set_present_feedback";
+    LnvGpuDevice *dev;
+    LnvResult r;
+    LNV_VERIFY_ARG(swapchain != NULL);
+    dev = swapchain->device;
+    r = lnv_gpu_enter_(dev, fn);
+    if (r != LNV_OK) return r;
+    if (!LNV_DESC_HAS(dev->be, LnvGpuBackendInterface, swapchain_poll_present_feedback) ||
+        dev->be->swapchain_set_present_feedback == NULL || dev->be->swapchain_poll_present_feedback == NULL) {
+        if (!enabled && !swapchain->feedback_enabled) return LNV_OK;
+        return LNV_ERR_UNSUPPORTED;
+    }
+    if (swapchain->feedback_enabled == enabled) return LNV_OK;
+    lnv_gpu_backend_begin_(dev);
+    r = dev->be->swapchain_set_present_feedback(dev->be_self, swapchain->native, enabled, swapchain->present_count);
+    if (r == LNV_ERR_UNSUPPORTED) {
+        if (!enabled && !swapchain->feedback_enabled) return LNV_OK;
+        return LNV_ERR_UNSUPPORTED;
+    }
+    r = lnv_gpu_backend_result_(dev, r, fn);
+    if (r == LNV_OK) swapchain->feedback_enabled = enabled;
+    return r;
+}
+
+uint32_t lnv_gpu_swapchain_poll_present_feedback(LnvGpuSwapchain *swapchain,
+                                                 LnvGpuPresentFeedback *out, uint32_t capacity)
+{
+    LnvGpuDevice *dev;
+    if (swapchain == NULL || out == NULL || capacity == 0u || !swapchain->feedback_enabled) return 0u;
+    dev = swapchain->device;
+    if (lnv_context_check_thread(dev->ctx) != LNV_OK || dev->lost) return 0u;
+    if (!LNV_DESC_HAS(dev->be, LnvGpuBackendInterface, swapchain_poll_present_feedback) ||
+        dev->be->swapchain_poll_present_feedback == NULL) {
+        return 0u;
+    }
+    return dev->be->swapchain_poll_present_feedback(dev->be_self, swapchain->native, out, capacity);
 }

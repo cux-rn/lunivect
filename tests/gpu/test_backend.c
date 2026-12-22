@@ -497,9 +497,47 @@ static LnvResult tb_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNative *
 
 static LnvResult tb_swapchain_present(void *self, LnvGpuNative n)
 {
+    TestBackend *tb = tb_(self);
+    LnvResult r = tb->next_present_result;
     (void)n;
-    tb_(self)->presents++;
+    tb->next_present_result = LNV_OK;
+    if (r != LNV_OK) return r;
+    tb->presents++;
     return LNV_OK;
+}
+
+static LnvResult tb_swapchain_set_present_feedback(void *self, LnvGpuNative n, bool enabled,
+                                                   uint64_t present_count)
+{
+    TestBackend *tb = tb_(self);
+    (void)n;
+    tb->feedback_set_calls++;
+    tb->feedback_last_present_count = present_count;
+    if (enabled && tb->feedback_enable_result != LNV_OK) {
+        LnvResult r = tb->feedback_enable_result;
+        tb->feedback_enable_result = LNV_OK;
+        return r;
+    }
+    tb->feedback_enabled = enabled;
+    if (!enabled) tb->feedback_queue_count = 0u;
+    return LNV_OK;
+}
+
+static uint32_t tb_swapchain_poll_present_feedback(void *self, LnvGpuNative n,
+                                                   LnvGpuPresentFeedback *out, uint32_t capacity)
+{
+    TestBackend *tb = tb_(self);
+    uint32_t take;
+    (void)n;
+    if (!tb->feedback_enabled || out == NULL || capacity == 0u || tb->feedback_queue_count == 0u) return 0u;
+    take = (tb->feedback_queue_count < capacity) ? tb->feedback_queue_count : capacity;
+    memcpy(out, tb->feedback_queue, (size_t)take * sizeof(out[0]));
+    if (take < tb->feedback_queue_count) {
+        memmove(tb->feedback_queue, &tb->feedback_queue[take],
+                (size_t)(tb->feedback_queue_count - take) * sizeof(out[0]));
+    }
+    tb->feedback_queue_count -= take;
+    return take;
 }
 
 static LnvResult tb_swapchain_wait(void *self, LnvGpuNative n, int64_t timeout_ns)
@@ -749,6 +787,12 @@ void tb_disable_timing(TestBackend *tb)
     tb->iface.timing_end_frame = NULL;
     tb->iface.timing_read = NULL;
     tb->caps.timestamp_queries = false;
+}
+
+void tb_enable_present_feedback(TestBackend *tb)
+{
+    tb->iface.swapchain_set_present_feedback = tb_swapchain_set_present_feedback;
+    tb->iface.swapchain_poll_present_feedback = tb_swapchain_poll_present_feedback;
 }
 
 void tb_free(TestBackend *tb)
