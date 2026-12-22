@@ -265,7 +265,8 @@ typedef struct LnvAudioStreamRt_ {
     bool                rt_ended_notified;
     float               rt_sim_rate;
     uint64_t            rt_frames_played;
-    double              rt_content_ns_exact;
+    double              rt_content_ns_exact; /* content taken from the ring */
+    double              rt_audible_ns;       /* content that has left the DSPs: behind the above by their latency */
     uint64_t            rt_underrun_count;
     uint32_t            rt_generation;
 

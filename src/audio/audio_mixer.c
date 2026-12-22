@@ -304,6 +304,7 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
                 s->rt_state = LNV_AUDIO_STREAM_STOPPED;
                 s->rt_frames_played = 0u;
                 s->rt_content_ns_exact = 0.0;
+                s->rt_audible_ns = 0.0;
                 s->rt_ended_notified = false;
                 if (s->resampler != NULL) lnv_audio_resampler_reset_(s->resampler);
                 lnv_rt_reset_stream_dsps_(snap, s->handle_id);
@@ -320,6 +321,7 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
                     lnv_atomic_store_u64(&s->read_pos, flush_to, LNV_ORDER_RELEASE);
                 }
                 s->rt_content_ns_exact = (double)cmd.i64_arg;
+                s->rt_audible_ns = s->rt_content_ns_exact;
                 s->rt_generation = cmd.u32_arg;
                 s->rt_ended_notified = false;
                 if (s->rt_state == LNV_AUDIO_STREAM_DRAINING || s->rt_state == LNV_AUDIO_STREAM_ENDED) {
@@ -454,6 +456,22 @@ static void lnv_rt_publish_stream_clock_(LnvAudioStreamRt_ *s,
     lnv_atomic_store_u64(&s->snap_seq, sseq + 2u, LNV_ORDER_RELEASE);
 }
 
+/* Publish the clock of a block in which the content from `start_ns` on is heard at `rate`. The clock never goes
+ * back: when a DSP begins to hold more, or was just emptied by a seek, it waits until the sound has caught up. */
+static void lnv_rt_publish_audible_block_(LnvAudioStreamRt_ *s, uint64_t device_frame_start,
+                                          uint32_t frames, uint32_t device_rate, double start_ns, float rate)
+{
+    double block_ns = ((double)frames * 1e9) / (double)device_rate;
+    double end_ns = start_ns + block_ns * (double)rate;
+    if (start_ns < s->rt_audible_ns) {
+        start_ns = s->rt_audible_ns;
+        if (end_ns < start_ns) end_ns = start_ns;
+        rate = (float)((end_ns - start_ns) / block_ns);
+    }
+    s->rt_audible_ns = end_ns;
+    lnv_rt_publish_stream_clock_(s, device_frame_start, (int64_t)start_ns, rate, s->rt_generation);
+}
+
 /* ==== BITPERFECT Integer Pass-Through Block ================================================== */
 
 static void lnv_rt_render_bitperfect_chunk_(LnvAudioOutput *output,
@@ -471,8 +489,8 @@ static void lnv_rt_render_bitperfect_chunk_(LnvAudioOutput *output,
     if (s == NULL || (s->rt_state != LNV_AUDIO_STREAM_PLAYING && s->rt_state != LNV_AUDIO_STREAM_DRAINING)) {
         memset(dst_bytes, 0, (size_t)total_bytes);
         if (s != NULL) {
-            lnv_rt_publish_stream_clock_(s, device_frame_start, (int64_t)s->rt_content_ns_exact,
-                                         0.0f, s->rt_generation);
+            lnv_rt_publish_audible_block_(s, device_frame_start, chunk_frames, dev.sample_rate,
+                                          s->rt_audible_ns, 0.0f);
         }
     } else {
         uint64_t rp = lnv_atomic_load_u64(&s->read_pos, LNV_ORDER_RELAXED);
@@ -481,7 +499,7 @@ static void lnv_rt_render_bitperfect_chunk_(LnvAudioOutput *output,
         uint64_t limit = (eos_pos != UINT64_MAX && eos_pos < wp) ? eos_pos : wp;
         uint64_t avail = (limit > rp) ? (limit - rp) : 0u;
         uint32_t take = avail < (uint64_t)chunk_frames ? (uint32_t)avail : chunk_frames;
-        int64_t start_content_ns = (int64_t)s->rt_content_ns_exact;
+        double start_content_ns = s->rt_content_ns_exact;
         float eff_rate = 0.0f;
 
         if (eos_pos != UINT64_MAX && s->rt_state == LNV_AUDIO_STREAM_PLAYING) {
@@ -535,7 +553,8 @@ static void lnv_rt_render_bitperfect_chunk_(LnvAudioOutput *output,
             }
         }
 
-        lnv_rt_publish_stream_clock_(s, device_frame_start, start_content_ns, eff_rate, s->rt_generation);
+        lnv_rt_publish_audible_block_(s, device_frame_start, chunk_frames, dev.sample_rate,
+                                      start_content_ns, eff_rate);
     }
 
     /* Master-bus read-only analysis tap: copy AFTER integer output written, never mutates dst_bytes. */
@@ -679,7 +698,7 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
         uint32_t produced = 0u;
         uint32_t consumed_src_frames = 0u;
         bool reached_eos = false;
-        int64_t start_content_ns;
+        double start_content_ns;
         float eff_rate = 0.0f;
         double extra_dsp_lat_ns = 0.0;
 #if defined(LNV_AUDIO_HAS_STRETCH)
@@ -693,10 +712,11 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
         float pan_r = 1.0f;
 
         if (s == NULL) continue;
-        start_content_ns = (int64_t)s->rt_content_ns_exact;
+        start_content_ns = s->rt_content_ns_exact;
 
         if (s->rt_state != LNV_AUDIO_STREAM_PLAYING && s->rt_state != LNV_AUDIO_STREAM_DRAINING) {
-            lnv_rt_publish_stream_clock_(s, device_frame_start, start_content_ns, 0.0f, s->rt_generation);
+            lnv_rt_publish_audible_block_(s, device_frame_start, chunk_frames, dev.sample_rate,
+                                          s->rt_audible_ns, 0.0f);
             continue;
         }
 
@@ -908,7 +928,6 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
 
         /* Subtract resampler + stream DSP + downstream bus DSP latency from audible content_ns. */
         {
-            int64_t adj_content_ns = start_content_ns;
             double total_lat_ns = extra_dsp_lat_ns;
             uint32_t bus_lat_frames = lnv_rt_bus_chain_latency_frames_(snap, sb);
             if (s->resampler_latency_frames > 0u) {
@@ -918,9 +937,9 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
                 total_lat_ns += ((double)bus_lat_frames * 1e9 * (double)(eff_rate > 0.0f ? eff_rate : 1.0f))
                               / (double)dev.sample_rate;
             }
-            adj_content_ns -= (int64_t)total_lat_ns;
-            if (adj_content_ns < 0) adj_content_ns = 0;
-            lnv_rt_publish_stream_clock_(s, device_frame_start, adj_content_ns, eff_rate, s->rt_generation);
+            lnv_rt_publish_audible_block_(s, device_frame_start, chunk_frames, dev.sample_rate,
+                                          start_content_ns - total_lat_ns, eff_rate);
+            if (s->rt_state == LNV_AUDIO_STREAM_ENDED) s->rt_audible_ns = s->rt_content_ns_exact;
         }
     }
 

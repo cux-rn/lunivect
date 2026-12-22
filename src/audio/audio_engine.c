@@ -1746,7 +1746,8 @@ LnvResult lnv_audio_stream_position(const LnvAudioOutput *output, LnvAudioStream
 
     out_pos->generation = gen + output->clock_generation_offset + output->clock_map.generation;
 
-    if ((st == LNV_AUDIO_STREAM_PLAYING || st == LNV_AUDIO_STREAM_DRAINING) && output->clock_map_seeded) {
+    /* A paused or ended stream is still heard until the device has played what was rendered before. */
+    if (st != LNV_AUDIO_STREAM_STOPPED && output->clock_map_seeded) {
         uint32_t dev_rate = output->chain_info.device_spec.sample_rate;
         double d_rendered = lnv_clock_map_from_h(&output->clock_map, now_h);
         double lat_frames = ((double)output->last_device_latency_ns * (double)dev_rate) / 1e9;
@@ -1808,6 +1809,11 @@ LnvResult lnv_audio_stream_position(const LnvAudioOutput *output, LnvAudioStream
         } else {
             out_pos->content_ns = snap_content < 0 ? 0 : snap_content;
             out_pos->playback_rate = rate;
+        }
+        if (st != LNV_AUDIO_STREAM_PLAYING && st != LNV_AUDIO_STREAM_DRAINING) {
+            /* A lost device leaves its last block as if it were still playing. */
+            if (out_pos->content_ns > snap_content) out_pos->content_ns = snap_content < 0 ? 0 : snap_content;
+            out_pos->playback_rate = 0.0f;
         }
     } else {
         out_pos->content_ns = snap_content < 0 ? 0 : snap_content;

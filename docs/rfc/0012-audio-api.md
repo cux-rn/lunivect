@@ -268,6 +268,7 @@ LNV_INLINE int64_t lnv_audio_position_at(const LnvAudioPosition *pos, int64_t ta
      2. 在该流的历史环中定位包含 `audible_device_frame` 的相邻条目 `e_k`（`e_k.device_frame_start <= audible_device_frame < e_{k+1}.device_frame_start`）；
      3. 用该历史时刻的速率精确插值：`content_ns = e_k.source_content_ns + (int64_t)((double)(audible_device_frame - e_k.device_frame_start) / device_sample_rate * 1e9 * (double)e_k.playback_rate)`，并将 `out_pos->playback_rate` 设为 `e_k.playback_rate`。
    - 从而保证即使在 200 ms 蓝牙延迟下于 `0.5×–2.0×` 之间任意切换速率，`content_ns` 与实际听感输出误差始终 `< 10 ms`。
+   - **暂停与结束（T5-OPUS-A）**：`PAUSED` 与 `ENDED` 状态下同样按历史环推算，因为设备还要继续播出暂停前已渲染的声音；到达暂停点后停住，恢复后要等新的声音真正可听见才继续。暂停期间 DSP 不运行，历史条目写入的是“已离开 DSP 的内容时间”，不是已从环中取走的内容时间。同一 `generation` 内 `content_ns` 不倒退：DSP 延迟变大时时钟停下来等声音追上。
 2. **`generation` 语义**：发生以下任一事件时 `generation` 严格递增：
    - 调用 `lnv_audio_stream_seek_reset(output, stream, new_content_ns)`；
    - 输出设备热切换或重建；

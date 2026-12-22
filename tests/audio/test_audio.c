@@ -16,6 +16,7 @@
 #include "audio_internal.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1673,6 +1674,112 @@ static void test_clock_qa_device_switch_resampler_oom(void)
     LNV_CHECK(saw_oom > 0u);
 }
 
+/* ---- T5-OPUS-A regression tests ------------------------------------------------------------------- */
+
+typedef struct OaRig_ {
+    LnvContext     *ctx;
+    LnvAudioEngine *eng;
+    LnvAudioOutput *out;
+    LnvAudioStream  s;
+} OaRig_;
+
+static OaRig_ oa_open_(LnvAudioMode mode, uint32_t source_rate)
+{
+    OaRig_ r;
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+
+    memset(&r, 0, sizeof(r));
+    LNV_CHECK_EQ_INT(lnv_context_create(NULL, &r.ctx), LNV_OK);
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(r.ctx, &ed, &r.eng), LNV_OK);
+    od.mode = mode;
+    sd.source_spec.format = LNV_AUDIO_FMT_F32;
+    sd.source_spec.sample_rate = source_rate;
+    sd.source_spec.channels = 2u;
+    if (mode == LNV_AUDIO_MODE_BITPERFECT) {
+        sd.source_spec.format = LNV_AUDIO_FMT_S16;
+        sd.source_spec.valid_bits = 16u;
+        od.spec = sd.source_spec;
+    }
+    r.out = qa_open_offline_(r.eng, &od);
+    sd.ring_capacity_frames = 65536u;
+    LNV_CHECK_EQ_INT(lnv_audio_stream_create(r.out, &sd, &r.s), LNV_OK);
+    return r;
+}
+
+static void oa_close_(OaRig_ *r)
+{
+    lnv_audio_output_close(r->out);
+    lnv_audio_engine_destroy(r->eng);
+    lnv_context_destroy(r->ctx);
+}
+
+static LnvAudioPosition oa_pos_(const OaRig_ *r)
+{
+    LnvAudioPosition pos;
+    LNV_CHECK_EQ_INT(lnv_audio_stream_position(r->out, r->s, &pos), LNV_OK);
+    return pos;
+}
+
+/* Render `blocks` blocks of 10 ms. The position must never go back and never jump. */
+static void oa_run_clock_(OaRig_ *r, uint32_t blocks, int64_t *last_ns)
+{
+    float sink[480 * 2];
+    uint32_t i;
+    for (i = 0u; i < blocks; i++) {
+        int64_t ns;
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r->out, sink, 480u), LNV_OK);
+        ns = oa_pos_(r).content_ns;
+        if (ns < *last_ns || ns > *last_ns + 30 * LNV_NS_PER_MS) {
+            printf("  block %u: %.3f ms -> %.3f ms\n", (unsigned)i, (double)*last_ns / 1e6, (double)ns / 1e6);
+            LNV_CHECK(ns >= *last_ns && ns <= *last_ns + 30 * LNV_NS_PER_MS);
+        }
+        *last_ns = ns;
+    }
+}
+
+/* With a Bluetooth headset (200 ms) the sound goes on after a pause for as long as the device holds it, and
+   starts again as late after a resume. The position follows what is heard and does not jump. */
+static void test_clock_position_over_pause_and_end(void)
+{
+    static const float rates[3] = { 1.0f, 1.5f, 0.75f };
+    float *zeros = (float *)calloc(48000u * 2u, sizeof(float));
+    uint32_t i;
+    LNV_REQUIRE(zeros != NULL);
+    for (i = 0u; i < 3u; i++) {
+        OaRig_ r = oa_open_(LNV_AUDIO_MODE_STANDARD, 48000u);
+        const int64_t half = (int64_t)(500.0 * rates[i]) * LNV_NS_PER_MS;
+        int64_t ns = 0;
+        uint32_t written = 0u;
+
+        lnv_audio_offline_set_sim_latency_ns_(r.out, 200 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_INT(lnv_audio_offline_set_stream_rate_(r.out, r.s, rates[i]), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, zeros, 48000u, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(r.out, r.s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        oa_run_clock_(&r, 50u, &ns);
+        LNV_CHECK_NEAR(ns, half * 3 / 5, LNV_NS_PER_MS); /* 200 of 500 ms are still on their way */
+
+        LNV_CHECK_EQ_INT(lnv_audio_stream_pause(r.out, r.s), LNV_OK);
+        oa_run_clock_(&r, 5u, &ns);
+        LNV_CHECK_EQ_INT(oa_pos_(&r).state, LNV_AUDIO_STREAM_PAUSED);
+        LNV_CHECK_NEAR(ns, half * 7 / 10, LNV_NS_PER_MS);
+        oa_run_clock_(&r, 30u, &ns);
+        LNV_CHECK_NEAR(ns, half, LNV_NS_PER_MS);
+
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        oa_run_clock_(&r, 20u, &ns);
+        LNV_CHECK_NEAR(ns, half, LNV_NS_PER_MS);
+        oa_run_clock_(&r, 60u, &ns); /* past the end of the track */
+        LNV_CHECK_EQ_INT(oa_pos_(&r).state, LNV_AUDIO_STREAM_ENDED);
+        LNV_CHECK_NEAR(ns, half * 2, LNV_NS_PER_MS);
+        oa_close_(&r);
+    }
+    free(zeros);
+}
+
 LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.seek_gapless_and_eos", test_clock_seek_gapless_and_eos },
     { "audio.clock.high_latency_variable_rate", test_clock_high_latency_variable_rate },
@@ -1680,6 +1787,7 @@ LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.qa_self_stop_no_reopen_loop", test_clock_qa_self_stop_no_reopen_loop },
     { "audio.clock.qa_device_switch_keeps_dsp_spec", test_clock_qa_device_switch_keeps_dsp_spec },
     { "audio.clock.qa_device_switch_resampler_oom", test_clock_qa_device_switch_resampler_oom },
+    { "audio.clock.position_over_pause_and_end", test_clock_position_over_pause_and_end },
 };
 LNV_TEST_SUITE_COUNT(audio_clock);
 
