@@ -816,6 +816,7 @@ static size_t ed_find_(const uint8_t *d, size_t at, size_t end, const char *type
     return 0u;
 }
 
+#if defined(_WIN32) && defined(LNV_TEST_MEDIA_PLATFORM)
 /* A table of the picture track, or 0. The file has only that track. */
 static size_t ed_table_(const uint8_t *d, size_t size, const char *type)
 {
@@ -829,6 +830,7 @@ static size_t ed_table_(const uint8_t *d, size_t size, const char *type)
     }
     return ed_find_(d, at, end, type);
 }
+#endif
 
 /* The file with this edit list in its picture track. Its `moov` has to be the last box, so that no picture moves. */
 static uint8_t *ed_make_(const EditFile_ *f, const EditCase_ *c, size_t *out_size)
