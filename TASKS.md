@@ -196,7 +196,7 @@
 | T5-PERF-03 | SDL3 子系统裁剪（逐个核对未用到的 camera/haptic/sensor/SDL_gpu/SDL_render 等并关闭，给出前后数字对比；当前最小窗口 Win 2.05 MiB 中 SDL3 占约 1.2 MiB / 60%） | T5-PERF-02 | in progress（PR #403） |
 | T5-PERF-04 | Linux 体积归因改用链接器 map（`-Wl,-Map` 按目标文件归因，消除全功能 3.8 MiB 未归类），并同步报告 strip 后体积 | T5-PERF-02 | in progress（PR #404） |
 | T5-PERF-05 | 体积报告与 `main` 基线做差值比较（跑稳后定阈值），补 macOS 体积统计与“空闲 CPU/GPU 为零”“冷启动” CI 测量 | T5-PERF-02 | in progress（PR #404 完成 `main` 基线差值对比；macOS 统计与空闲/冷启动待后续） |
-| T5-PERF-06 | Linux 启用 `-ffunction-sections -fdata-sections` 与 `--gc-sections` 函数级裁剪，并评估 macOS `-dead_strip` 与 Android（Claude 实测最小窗口 strip 后：`#403` `3,464,800 B` → `3,214,240 B`；`#403` + `SDL_DYNAMIC_API=0` `2,991,440 B` → `2,537,344 B`） | T5-PERF-03, T5-PERF-04 | done (CI)（PR #408） |
+| T5-PERF-06 | Linux 启用 `-ffunction-sections -fdata-sections` 与 `--gc-sections` 函数级裁剪，并评估 macOS `-dead_strip` 与 Android（Claude 实测最小窗口 strip 后：`#403` `3,464,800 B` → `3,214,240 B`；`#403` + `SDL_DYNAMIC_API=0` `2,991,440 B` → `2,537,344 B`） | T5-PERF-03, T5-PERF-04 | done (CI)（PR #408）；Windows 的常量数据另行补上（Claude, 2026-12-22） |
 | T4S-TEST-01 | 未测路径补测与 `docs/status/feature-matrix.md` 全量收敛 | T4S-MAC-02 | done (CI)（PR #207） |
 | T4S-SDK-01 | SDK 打包、静态安装修复（`KI-024`）与合并发行版 `ui`/`full` 配置档 | T4S-ADR-01, T4S-ABI-01, T4S-MAC-02 | done (CI)（PR #196、#197、#206；CI 验证打包过程可复现，编译产物可复现已在本机 Windows MSVC 验证、未在 Linux/macOS 验证） |
 | T4S-DOC-01 | 1.0 完整文档包（API 参考、教程、`SKILL.md` `#152`、迁移指南 `0.x-to-1.0.md`） | T4S-API-01 | done (CI)（PR #205） |
@@ -283,7 +283,8 @@
 | T6-RFC-05 | 渲染线程 RFC（目标 1.0；先在 Windows D3D11 与 Adreno 650 GLES3 做原型测量收益与风险，须覆盖“渲染线程动画 + 逐帧回调混用”刷新率减半场景；`RFC-0029` OQ-6 #47） | T6-RFC-03 | not started |
 | T6-FX-01 | Core 平滑圆角、Oklab/OKLCH 色彩 API 与渐变色空间（`RFC-0029` §2.1–2.2） | T6-RFC-03 | in progress (Neon, 2026-12-22；`shape_params.h`/`color_ops.h` 与独立 CAM16/L* 13 阶调色板已实现，待 CI 与审查) |
 | T6-FX-02 | Core 路径运算 `core/path_ops.h`（布尔、偏移、描边转路径、化简、弧长采样；`RFC-0029` §2.3） | T6-RFC-03 | in progress (Neon, 2026-12-22；四组枚举下沉 `core/path.h`、纯 C17 路径运算/测量/插值/参数化形状、`fuzz_path_ops` 与 CI 接入已实现，待 CI 与审查) |
-| T6-FX-03 | Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（`RFC-0029` §3.1–3.3） | T6-RFC-03, T6-FX-01 | in progress (Claude, 2026-12-22；第 1 部分：滤镜链、高斯模糊、投影/内阴影/发光、颜色矩阵、膨胀/腐蚀，`RFC-0029` §3.2.1；其余滤镜、图层样式、复合蒙版、3D LUT 待续) |
+| T6-FX-03 | Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（`RFC-0029` §3.1–3.3） | T6-RFC-03, T6-FX-01 | in progress (Claude, 2026-12-22；第 1 部分：滤镜链、高斯模糊、投影/内阴影/发光、颜色矩阵、膨胀/腐蚀，`RFC-0029` §3.2.1；第 2 部分：调色表、描边、渐隐、噪点，§3.2.2；渐进模糊、方向与缩放模糊、置换、卷积、图层样式、复合蒙版待续) |
+| T6-FX-03b | `.cube` 调色文件解析器（1D 与 3D）+ `fuzz_cube_lut`，输出 `LNV_FILTER_COLOR_LUT` 的纹理布局（`RFC-0029` §3.2.2） | T6-FX-03 第 2 部分 | not started |
 | T6-FX-04 | Render2D 辉光 Bloom、帧反馈、网格扭曲、自定义滤镜模式与内置效果/光效预设 + GLES3 接线（`RFC-0029` §3.4–3.6） | T6-FX-03, T7-GPU-01 | not started |
 | T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | not started |
 | T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | not started |

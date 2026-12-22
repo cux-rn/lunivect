@@ -379,6 +379,19 @@ if(TARGET Lunivect::GPU)
 endif()
 
 # ---- Render2D (T2-R2D-01, RFC-0007) --------------------------------------------------------
+# One backend's tests as separate CTest entries: with a software Vulkan and ASan, all of them in one process would
+# come close to the time limit.
+function(lnv_add_render2d_tests target name suite labels)
+    set(_prefix render2d.${suite})
+    set(_entries ${name}_filters.${suite})
+    add_test(NAME ${name}_filters.${suite} COMMAND ${target} ${_prefix}.filter)
+    if(NOT suite STREQUAL "gles3")   # layer filters only; the rest of Render2D is covered by golden.gles3
+        add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter)
+        list(APPEND _entries ${name}.${suite})
+    endif()
+    set_tests_properties(${_entries} PROPERTIES TIMEOUT 300 LABELS "${labels}")
+endfunction()
+
 if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL))
     add_executable(lnv_render2d_tests
         render2d/render2d_main.c
@@ -416,14 +429,13 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_METAL=1)
         list(APPEND _lnv_r2d_suites metal)
     endif()
-    if(LNV_GPU_GLES3)   # layer filters only; the rest of Render2D is covered by golden.gles3
+    if(LNV_GPU_GLES3)
         target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_GLES3=1)
         list(APPEND _lnv_r2d_suites gles3)
     endif()
     lnv_apply_defaults(lnv_render2d_tests)
     foreach(suite ${_lnv_r2d_suites})
-        add_test(NAME render2d.${suite} COMMAND lnv_render2d_tests render2d.${suite}.)
-        set_tests_properties(render2d.${suite} PROPERTIES TIMEOUT 300 LABELS "unit")
+        lnv_add_render2d_tests(lnv_render2d_tests render2d ${suite} "unit")
     endforeach()
 endif()
 
