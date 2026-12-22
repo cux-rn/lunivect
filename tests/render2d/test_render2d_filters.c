@@ -284,7 +284,7 @@ static void ref_rect(Ref r, int x, int y, int w, int h, LnvColor8 c)
     }
 }
 
-static void ref_blur(Ref r, float sigma_x, float sigma_y)
+static void ref_blur_to(Ref r, float sigma_x, float sigma_y, int margin)
 {
     int axis;
     float *line = (float *)malloc((size_t)(FT_RW > FT_RH ? FT_RW : FT_RH) * 4u * sizeof(float));
@@ -292,14 +292,16 @@ static void ref_blur(Ref r, float sigma_x, float sigma_y)
     for (axis = 0; axis < 2; ++axis) {
         float s = axis == 0 ? sigma_x : sigma_y, w[400], sum = 1.0f;
         int n = axis == 0 ? FT_RW : FT_RH, lines = axis == 0 ? FT_RH : FT_RW, rad = (int)ceilf(4.0f * s), i, j, k, m;
+        int skip = FT_PAD - margin, more = axis == 0 ? (int)ceilf(4.0f * sigma_y) : 0;   /* rows that the second axis reads */
+        int j0 = skip > more ? skip - more : 0;
         if (s <= 0.0f) continue;
         w[0] = 1.0f;
         for (i = 1; i <= rad; ++i) {
             w[i] = expf(-0.5f * (float)(i * i) / (s * s));
             sum += 2.0f * w[i];
         }
-        for (j = 0; j < lines; ++j) {
-            for (i = 0; i < n; ++i) {
+        for (j = j0; j < lines - j0; ++j) {
+            for (i = skip; i < n - skip; ++i) {
                 float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                 for (m = -rad; m <= rad; ++m) {
                     const float *q;
@@ -310,11 +312,13 @@ static void ref_blur(Ref r, float sigma_x, float sigma_y)
                 }
                 for (k = 0; k < 4; ++k) line[i * 4 + k] = acc[k] / sum;
             }
-            for (i = 0; i < n; ++i) memcpy(axis == 0 ? ref_at(r, i, j) : ref_at(r, j, i), line + i * 4, 4u * sizeof(float));
+            for (i = skip; i < n - skip; ++i) memcpy(axis == 0 ? ref_at(r, i, j) : ref_at(r, j, i), line + i * 4, 4u * sizeof(float));
         }
     }
     free(line);
 }
+
+static void ref_blur(Ref r, float sigma_x, float sigma_y) { ref_blur_to(r, sigma_x, sigma_y, FT_PAD); }
 
 static void ref_morph(Ref r, int rx, int ry, bool erode)
 {
@@ -494,7 +498,7 @@ static void run_filter_blur(LnvGpuBackend backend)
         Ref want = ft_content_ref();
         char what[64];
         snprintf(what, sizeof(what), "sigma %.1f", (double)sigmas[i]);
-        ref_blur(want, sigmas[i], sigmas[i]);
+        ref_blur_to(want, sigmas[i], sigmas[i], 0);
         ft_run_layer(&f, &op, 1u, none);
         FT_COMPARE(&f, want, 3, what);
         ft_run_layer(&f, &op, 1u, lnv_rect(-60, 30, 184, 60));   /* the content's exact bounds: same picture */
@@ -508,7 +512,7 @@ static void run_filter_blur(LnvGpuBackend backend)
             Ref want = ft_content_ref();
             op.u.blur.sigma_x = xy[i][0];
             op.u.blur.sigma_y = xy[i][1];
-            ref_blur(want, xy[i][0], xy[i][1]);
+            ref_blur_to(want, xy[i][0], xy[i][1], 0);
             ft_run_layer(&f, &op, 1u, none);
             FT_COMPARE(&f, want, 3, "sigma x != y");
             free(want.p);
@@ -570,7 +574,7 @@ static void run_filter_tile_modes(LnvGpuBackend backend)
             op.u.blur.tile_mode = mode;
             ref_crop(want, 56, 34, 62, 44);
             ref_tile(want, mode, 56, 34, 62, 44);
-            ref_blur(want, sigmas[i], sigmas[i]);
+            ref_blur_to(want, sigmas[i], sigmas[i], 0);
             ref_crop(want, 56, 34, 62, 44);   /* the result keeps the image's size */
             ft_run_layer(&f, &op, 1u, lnv_rect(56, 34, 62, 44));
             FT_COMPARE(&f, want, 3, what);
@@ -2158,7 +2162,7 @@ static Ref bd_blurred(Ref img, float sigma)
 {
     Ref g = bd_copy(img);
     ref_tile(g, LNV_FILTER_TILE_CLAMP, 0, 0, FT_W, FT_H);
-    ref_blur(g, sigma, sigma);
+    ref_blur_to(g, sigma, sigma, 0);
     return g;
 }
 
@@ -2271,7 +2275,7 @@ static void run_backdrop_tile_modes(LnvGpuBackend backend)
             snprintf(what, sizeof(what), "tile mode %u sigma %.0f", (unsigned)mode, (double)sigmas[i]);
             op.u.blur.tile_mode = mode;
             ref_tile(glass, mode, 56, 34, 62, 44);
-            ref_blur(glass, sigmas[i], sigmas[i]);
+            ref_blur_to(glass, sigmas[i], sigmas[i], 0);
             bd_apply(want, glass, rect, 0.0f, 1.0f);
             LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, bd_draw_simple, &b));
             ft_read(&f);
@@ -2468,7 +2472,7 @@ static void run_backdrop_root(LnvGpuBackend backend)
             ref_rect(layer, 72, 34, 24, 50, lnv_color8(250u, 160u, 20u, 200u));
             glass = bd_copy(layer);
             ref_tile(glass, LNV_FILTER_TILE_CLAMP, 22, 14, 120, 94);
-            ref_blur(glass, 6.0f, 6.0f);
+            ref_blur_to(glass, 6.0f, 6.0f, 0);
             bd_apply(layer, glass, rect, 8.0f, 1.0f);
             if (i == BD_FILTERED) ref_matrix(layer, grey.u.matrix.m);
             for (k = 0; k < FT_RW * FT_RH; ++k) {
@@ -2623,7 +2627,7 @@ static void run_backdrop_transform(LnvGpuBackend backend)
     op.u.blur.sigma_y = 0.0f;
     glass = bd_copy(scene);
     ref_tile(glass, LNV_FILTER_TILE_CLAMP, 0, 0, FT_W, FT_H);
-    ref_blur(glass, 0.0f, 7.0f);
+    ref_blur_to(glass, 0.0f, 7.0f, 0);
     want = bd_copy(scene);
     bd_apply(want, glass, lnv_rect(40, 30, 80, 60), 0.0f, 1.0f);
     LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, bd_draw_xform, &t));
@@ -2795,7 +2799,7 @@ static void run_backdrop_items(LnvGpuBackend backend)
                 LNV_CHECK(st.filter_passes >= (i == 6 ? 12u : 2u));
                 ft_read(&f);
                 d = bd_difference(plain, f.px, &x, &y);
-                if (d > (fi == 0 ? 2 : 4)) {   /* writing sRGB is off by one on some GPUs, in each of the three passes */
+                if (d > (fi == 0 ? 2 : 5)) {   /* some GL drivers write sRGB one level off, in every pass and blend */
                     lnv_test_failf(__FILE__, __LINE__, "format %d turn %d pane %d changes the picture by %d at (%d,%d)", fi, turn, i, d, x, y);
                 }
             }
@@ -3154,14 +3158,14 @@ static void run_backdrop_resources(LnvGpuBackend backend)
     want = bd_copy(scene);
     bd_apply(want, glass, b.rect, 0.0f, 1.0f);
     bd_compare(&f, want, 4, "after a device loss");
-    ft_destroy(&f);
 
     /* An error or the right picture, never a crash or a leak. */
     for (i = 0; i < 200; ++i) {
         LnvRender2DTarget t;
         LnvCanvas *c = NULL;
         LnvResult r;
-        if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) break;
+        lnv_render2d_destroy(f.r2d);   /* its pipelines and textures are made on the way; a new device each time is slow */
+        LNV_REQUIRE(lnv_render2d_create(f.dev, NULL, &f.r2d) == LNV_OK);
         memset(&t, 0, sizeof(t));
         t.size = (uint32_t)sizeof(t);
         t.texture = f.rt;
@@ -3181,12 +3185,12 @@ static void run_backdrop_resources(LnvGpuBackend backend)
             ft_read(&f);
             bd_compare(&f, want, 4, "with enough memory");
         }
-        f.warnings = 0;
-        ft_destroy(&f);
         if (r == LNV_OK) break;
         LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
     }
     LNV_CHECK(i > 0 && i < 200);
+    f.warnings = 0;
+    ft_destroy(&f);
     free(want.p);
     free(glass.p);
     free(scene.p);

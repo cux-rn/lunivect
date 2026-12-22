@@ -1616,7 +1616,7 @@ static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, c
         uint32_t want_mode = (head->draw_kind == LNV_R2D_DRAW_PATH) ? 2u
                            : (head->draw_kind == LNV_R2D_DRAW_CUSTOM ? 3u
                            : (head->draw_kind == LNV_R2D_DRAW_YUV ? 4u : 1u));
-        uint32_t j = i + 1u;
+        uint32_t j = i + 1u, next = i + 1u;   /* draw [i, j), go on at `next`: what lies between is not visible */
         uint32_t batch_path_verts = (head->draw_kind == LNV_R2D_DRAW_PATH) ? head->path_vtx_count : 0u;
         uint32_t scissor[4];
 
@@ -1641,6 +1641,7 @@ static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, c
                 if (nx->draw_kind == LNV_R2D_DRAW_PATH) batch_path_verts += nx->path_vtx_count;
                 ++j;
             }
+            next = j;
             while (from != into && j > i + 1u && !r2d_replay_sees(r, &x->items[j - 1u], from, into)) {
                 --j;
                 if (head->draw_kind == LNV_R2D_DRAW_PATH) batch_path_verts -= x->items[j].path_vtx_count;
@@ -1650,7 +1651,7 @@ static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, c
         if (from == into) {
             memcpy(scissor, head->scissor, sizeof(scissor));
         } else if (!r2d_replay_scissor(into, from, head->scissor, scissor)) {
-            i = j;
+            i = next;
             continue;
         }
 
@@ -1829,7 +1830,7 @@ static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, c
             lnv_gpu_cmd_draw(x->cmd, 4u, 1u, 0u, x->gpu_off[i]);
         }
         x->stats->batches++;
-        i = j;
+        i = next;
     }
 }
 
