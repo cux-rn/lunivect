@@ -383,6 +383,12 @@ static LnvMeasureResult lnv_wtab_measure_(const LnvWidgetSelf *self, LnvConstrai
     res.baseline = 0.0f;
     if (n == NULL) return res;
 
+    lnv_ui_icon_mark_needed_(ui, "close");
+    lnv_ui_icon_mark_needed_(ui, "chevron-up");
+    lnv_ui_icon_mark_needed_(ui, "chevron-down");
+    lnv_ui_icon_mark_needed_(ui, "chevron-left");
+    lnv_ui_icon_mark_needed_(ui, "chevron-right");
+
     place = lnv_wtab_resolved_placement_(ui, n);
     vert = (place == 2u || place == 3u);
     st->vertical_bar = vert;

@@ -227,7 +227,8 @@ static void lnv_wsb_fini_(const LnvWidgetSelf *self)
 static LnvMeasureResult lnv_wsb_measure_(const LnvWidgetSelf *self, LnvConstraints c)
 {
     LnvMeasureResult m;
-    LNV_UNUSED(self);
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-up");
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-down");
     m.size.x = fmaxf(c.min_width, fminf(140.0f, c.max_width));
     m.size.y = fmaxf(c.min_height, fminf(34.0f, c.max_height));
     m.baseline = NAN;

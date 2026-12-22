@@ -2100,6 +2100,7 @@ static void test_wb_r75_menu_text_m5_m8_and_ime(void)
         wb_pump_frame_(env.ui, ts + 10 * LNV_NS_PER_MS);
         wb_push_key_(env.ui, (LnvKey)'s', LNV_MOD_CTRL, 0u, ts + 15 * LNV_NS_PER_MS);
         wb_pump_frame_(env.ui, ts + 15 * LNV_NS_PER_MS);
+        ts += 20 * LNV_NS_PER_MS;
         LNV_CHECK_EQ_U64(r_save.count, 1u);
     }
 
@@ -2143,6 +2144,474 @@ static void test_wb_r75_menu_text_m5_m8_and_ime(void)
     wb_env_destroy_(&env);
 }
 
+/* ==== Round 079 follow-ups (PR #421 3rd re-review #1-#7 + N5/N7/N9/N14/N16/P9/P10) ==== */
+
+typedef struct Wb79CancelCtx_ {
+    LnvNode move_to;
+    uint32_t cancel_count;
+} Wb79CancelCtx_;
+
+static void wb79_cancel_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    Wb79CancelCtx_ *c = (Wb79CancelCtx_ *)user;
+    LNV_UNUSED(ev);
+    c->cancel_count++;
+    if (c->move_to.id != 0u) {
+        (void)lnv_node_focus(ui, c->move_to, LNV_FOCUS_PROGRAM);
+    }
+}
+
+typedef struct Wb79LogCtx_ {
+    uint32_t error_count;
+} Wb79LogCtx_;
+
+static void wb79_log_sink_(void *user, const LnvLogRecord *rec)
+{
+    Wb79LogCtx_ *lc = (Wb79LogCtx_ *)user;
+    if (rec != NULL && rec->level >= LNV_LOG_ERROR) {
+        lc->error_count++;
+    }
+}
+
+static void test_wb_r79_followups(void)
+{
+    WbTestEnv_ env;
+    LnvNode tf1 = {0u}, tf2 = {0u}, btn = {0u};
+    LnvCommand c_cut = {0u}, c_save = {0u}, c_a = {0u}, c_b = {0u};
+    WbExecRec_ r_cut = {{0u}, 0u}, r_save = {{0u}, 0u};
+    LnvCommandDesc cd;
+    LnvKeyChord ch;
+    int64_t ts = 1000 * LNV_NS_PER_MS;
+
+    LNV_CHECK(wb_env_init_(&env, false));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(env.ui, LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    LNV_CHECK_OK(lnv_node_create(env.ui, LNV_WIDGET_TEXT_FIELD, &tf1));
+    LNV_CHECK_OK(lnv_node_create(env.ui, LNV_WIDGET_TEXT_FIELD, &tf2));
+    LNV_CHECK_OK(lnv_node_create(env.ui, LNV_WIDGET_BUTTON, &btn));
+    LNV_CHECK_OK(lnv_node_append(env.ui, lnv_ui_root(env.ui), tf1));
+    LNV_CHECK_OK(lnv_node_append(env.ui, lnv_ui_root(env.ui), tf2));
+    LNV_CHECK_OK(lnv_node_append(env.ui, lnv_ui_root(env.ui), btn));
+
+    cd = lnv_command_desc_default();
+    cd.name = "ed.cut"; cd.label = "Cut"; cd.execute = wb_rec_exec_; cd.user = &r_cut;
+    LNV_CHECK_OK(lnv_ui_command_create(env.ui, &cd, &c_cut));
+    cd.name = "file.sv"; cd.label = "Save"; cd.shortcut.key = (LnvKey)'s'; cd.shortcut.mods = LNV_MOD_CTRL;
+    cd.execute = wb_rec_exec_; cd.user = &r_save;
+    LNV_CHECK_OK(lnv_ui_command_create(env.ui, &cd, &c_save));
+
+    /* #1: Modifier press while holding chord second stroke must NOT clear repeat suppression. */
+    memset(&ch, 0, sizeof(ch));
+    ch.first.key = (LnvKey)'k'; ch.first.mods = LNV_MOD_CTRL;
+    ch.second.key = (LnvKey)'x'; ch.second.mods = LNV_MOD_CTRL;
+    LNV_CHECK_OK(lnv_ui_keymap_set_user(env.ui, "ed.cut", &ch, 1u));
+    wb_set_text_tf_(env.ui, tf1, "hello");
+    LNV_CHECK_OK(lnv_node_focus(env.ui, tf1, LNV_FOCUS_PROGRAM));
+    wb_pump_frame_(env.ui, ts);
+    wb_push_key_rep_(env.ui, (LnvKey)'k', LNV_MOD_CTRL, 0u, false, ts);
+    wb_push_key_rep_(env.ui, (LnvKey)'x', LNV_MOD_CTRL, 0u, false, ts + 5 * LNV_NS_PER_MS);
+    wb_push_key_rep_(env.ui, LNV_KEY_UNKNOWN, LNV_MOD_SHIFT, LNV_SCANCODE_LSHIFT, false, ts + 8 * LNV_NS_PER_MS);
+    wb_push_key_rep_(env.ui, (LnvKey)'x', 0u, 0u, true, ts + 12 * LNV_NS_PER_MS);
+    wb_push_text_(env.ui, "x", ts + 12 * LNV_NS_PER_MS);
+    wb_pump_frame_(env.ui, ts + 15 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(r_cut.count, 1u);
+    LNV_CHECK(strcmp(wb_get_text_(env.ui, tf1), "hello") == 0);
+
+    /* #2: Suppression MUST end on release + fresh press (so Backspace repeats normally afterwards). */
+    ts += 100 * LNV_NS_PER_MS;
+    memset(&ch, 0, sizeof(ch));
+    ch.first.key = (LnvKey)'k'; ch.first.mods = LNV_MOD_CTRL;
+    ch.second.key = LNV_KEY_BACKSPACE; ch.second.mods = 0u;
+    LNV_CHECK_OK(lnv_ui_keymap_set_user(env.ui, "ed.cut", &ch, 1u));
+    wb_set_text_tf_(env.ui, tf1, "ABCD");
+    wb_pump_frame_(env.ui, ts);
+    r_cut.count = 0u;
+    wb_push_key_rep_(env.ui, LNV_KEY_END, 0u, 0u, false, ts);
+    wb_push_key_rep_(env.ui, (LnvKey)'k', LNV_MOD_CTRL, 0u, false, ts + 2 * LNV_NS_PER_MS);
+    wb_push_key_rep_(env.ui, LNV_KEY_BACKSPACE, 0u, 0u, false, ts + 5 * LNV_NS_PER_MS);
+    wb_push_key_up_(env.ui, LNV_KEY_BACKSPACE, 0u, 0u, ts + 10 * LNV_NS_PER_MS);
+    wb_push_key_rep_(env.ui, LNV_KEY_BACKSPACE, 0u, 0u, false, ts + 15 * LNV_NS_PER_MS);
+    wb_push_key_rep_(env.ui, LNV_KEY_BACKSPACE, 0u, 0u, true, ts + 20 * LNV_NS_PER_MS);
+    wb_pump_frame_(env.ui, ts + 25 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(r_cut.count, 1u);
+    LNV_CHECK(strcmp(wb_get_text_(env.ui, tf1), "AB") == 0);
+
+    /* #3: Open popup Menu updates BOTH shortcut label AND measured width when keymap changes. */
+    {
+        LnvNode menu = {0u}, item = {0u};
+        LnvValue cv;
+        float w_short, w_long;
+        ts += 100 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_node_create(env.ui, LNV_WIDGET_MENU, &menu));
+        LNV_CHECK_OK(lnv_node_create(env.ui, LNV_WIDGET_MENU_ITEM, &item));
+        LNV_CHECK_OK(lnv_node_set_string(env.ui, item, LNV_PROP_TEXT, "Save"));
+        memset(&cv, 0, sizeof(cv));
+        cv.type = LNV_VALUE_COMMAND;
+        cv.u.command = c_save;
+        LNV_CHECK_OK(lnv_node_set(env.ui, item, LNV_PROP_COMMAND, &cv));
+        LNV_CHECK_OK(lnv_node_append(env.ui, menu, item));
+        LNV_CHECK_OK(lnv_menu_open(env.ui, menu, (LnvNode){0u}, 0u, lnv_vec2(10.0f, 10.0f)));
+        wb_pump_frame_(env.ui, ts);
+        w_short = lnv_node_window_bounds(env.ui, menu).w;
+        memset(&ch, 0, sizeof(ch));
+        ch.first.key = (LnvKey)'k'; ch.first.mods = LNV_MOD_CTRL | LNV_MOD_SHIFT | LNV_MOD_ALT;
+        ch.second.key = (LnvKey)'m'; ch.second.mods = LNV_MOD_CTRL | LNV_MOD_SHIFT | LNV_MOD_ALT;
+        LNV_CHECK_OK(lnv_ui_keymap_set_user(env.ui, "file.sv", &ch, 1u));
+        ts += 10 * LNV_NS_PER_MS;
+        wb_pump_frame_(env.ui, ts);
+        w_long = lnv_node_window_bounds(env.ui, menu).w;
+        LNV_CHECK(strcmp(lnv_wmenu_item_displayed_shortcut_(env.ui, item),
+                         "Ctrl+Alt+Shift+K, Ctrl+Alt+Shift+M") == 0);
+        LNV_CHECK(w_long > w_short + 20.0f);
+        lnv_menu_close(env.ui, menu);
+        lnv_node_destroy(env.ui, menu);
+        LNV_CHECK_OK(lnv_ui_keymap_reset_user(env.ui, "file.sv"));
+    }
+
+    /* #7: CANCELLED callback moving focus must route the triggering key to the NEW focused node. */
+    {
+        Wb79CancelCtx_ cc;
+        LnvSubscription csub = {0u};
+        memset(&cc, 0, sizeof(cc));
+        cc.move_to = tf2;
+        ts += 200 * LNV_NS_PER_MS;
+        wb_set_text_tf_(env.ui, tf1, "AB");
+        wb_set_text_tf_(env.ui, tf2, "XY");
+        LNV_CHECK_OK(lnv_node_focus(env.ui, tf2, LNV_FOCUS_PROGRAM));
+        wb_push_key_rep_(env.ui, LNV_KEY_END, 0u, 0u, false, ts);
+        wb_pump_frame_(env.ui, ts);
+        ts += 10 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_node_focus(env.ui, tf1, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_OK(lnv_ui_keymap_set_chord_timeout_ms(env.ui, 200u));
+        LNV_CHECK_OK(lnv_node_on(env.ui, lnv_ui_root(env.ui), LNV_UI_EVENT_KEY_CHORD_CANCELLED,
+                                 LNV_ROUTING_DIRECT, wb79_cancel_cb_, &cc, &csub));
+        wb_pump_frame_(env.ui, ts);
+        wb_push_key_rep_(env.ui, (LnvKey)'k', LNV_MOD_CTRL, 0u, false, ts);
+        wb_pump_frame_(env.ui, ts);
+        /* Advance past 200 ms deadline and push Backspace -> triggers CANCELLED which focuses tf2. */
+        ts += 250 * LNV_NS_PER_MS;
+        wb_push_key_rep_(env.ui, LNV_KEY_BACKSPACE, 0u, 0u, false, ts);
+        wb_pump_frame_(env.ui, ts);
+        LNV_CHECK_EQ_U64(cc.cancel_count, 1u);
+        LNV_CHECK(strcmp(wb_get_text_(env.ui, tf1), "AB") == 0);
+        LNV_CHECK(strcmp(wb_get_text_(env.ui, tf2), "X") == 0);
+        LNV_CHECK_OK(lnv_ui_keymap_set_chord_timeout_ms(env.ui, 1500u));
+        cc.move_to.id = 0u;
+    }
+
+    /* N5: IME composition node destroyed -> composing cleared, shortcut fires. */
+    {
+        LnvNode tmp_tf = {0u};
+        ts += 200 * LNV_NS_PER_MS;
+        r_save.count = 0u;
+        LNV_CHECK_OK(lnv_node_create(env.ui, LNV_WIDGET_TEXT_FIELD, &tmp_tf));
+        LNV_CHECK_OK(lnv_node_append(env.ui, lnv_ui_root(env.ui), tmp_tf));
+        LNV_CHECK_OK(lnv_node_focus(env.ui, tmp_tf, LNV_FOCUS_PROGRAM));
+        wb_pump_frame_(env.ui, ts);
+        wb_push_editing_(env.ui, "ni", ts);
+        wb_pump_frame_(env.ui, ts);
+        lnv_node_destroy(env.ui, tmp_tf);
+        LNV_CHECK_OK(lnv_node_focus(env.ui, btn, LNV_FOCUS_PROGRAM));
+        wb_pump_frame_(env.ui, ts + 10 * LNV_NS_PER_MS);
+        wb_push_key_(env.ui, (LnvKey)'s', LNV_MOD_CTRL, 0u, ts + 15 * LNV_NS_PER_MS);
+        wb_pump_frame_(env.ui, ts + 15 * LNV_NS_PER_MS);
+        ts += 20 * LNV_NS_PER_MS;
+        LNV_CHECK_EQ_U64(r_save.count, 1u);
+    }
+
+    /* N7: TEXT_INPUT arriving > 50 ms after suppressed chord MUST be delivered. */
+    {
+        ts += 200 * LNV_NS_PER_MS;
+        memset(&ch, 0, sizeof(ch));
+        ch.first.key = (LnvKey)'k'; ch.first.mods = LNV_MOD_CTRL;
+        ch.second.key = (LnvKey)'c'; ch.second.mods = LNV_MOD_CTRL;
+        LNV_CHECK_OK(lnv_ui_keymap_set_user(env.ui, "file.sv", &ch, 1u));
+        wb_set_text_tf_(env.ui, tf1, "");
+        LNV_CHECK_OK(lnv_node_focus(env.ui, tf1, LNV_FOCUS_PROGRAM));
+        wb_pump_frame_(env.ui, ts);
+        wb_push_key_rep_(env.ui, (LnvKey)'k', LNV_MOD_CTRL, 0u, false, ts);
+        wb_push_key_rep_(env.ui, (LnvKey)'c', LNV_MOD_CTRL, 0u, false, ts + 5 * LNV_NS_PER_MS);
+        wb_push_text_(env.ui, "Z", ts + 70 * LNV_NS_PER_MS);
+        wb_pump_frame_(env.ui, ts + 75 * LNV_NS_PER_MS);
+        LNV_CHECK(strcmp(wb_get_text_(env.ui, tf1), "Z") == 0);
+    }
+
+    /* N14: Blur / focus loss clears text suppression immediately. */
+    {
+        ts += 200 * LNV_NS_PER_MS;
+        wb_set_text_tf_(env.ui, tf2, "");
+        LNV_CHECK_OK(lnv_node_focus(env.ui, tf1, LNV_FOCUS_PROGRAM));
+        wb_pump_frame_(env.ui, ts);
+        wb_push_key_rep_(env.ui, (LnvKey)'k', LNV_MOD_CTRL, 0u, false, ts);
+        wb_push_key_rep_(env.ui, (LnvKey)'c', LNV_MOD_CTRL, 0u, false, ts + 2 * LNV_NS_PER_MS);
+        wb_pump_frame_(env.ui, ts + 3 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_focus(env.ui, tf2, LNV_FOCUS_PROGRAM));
+        wb_push_text_(env.ui, "Q", ts + 4 * LNV_NS_PER_MS);
+        wb_pump_frame_(env.ui, ts + 6 * LNV_NS_PER_MS);
+        LNV_CHECK(strcmp(wb_get_text_(env.ui, tf2), "Q") == 0);
+    }
+
+    /* N16: Same-length distinct command names compare full bytes (not just length). */
+    {
+        LnvKeyChord ca, cb, eff[4];
+        uint32_t cnt = 0u;
+        LnvKeybindingOrigin orig = LNV_KEYBINDING_DEFAULT;
+        cd = lnv_command_desc_default();
+        cd.name = "cmd.ab"; cd.label = "AB"; cd.execute = wb_noop_exec_;
+        LNV_CHECK_OK(lnv_ui_command_create(env.ui, &cd, &c_a));
+        cd.name = "cmd.cd"; cd.label = "CD"; cd.execute = wb_noop_exec_;
+        LNV_CHECK_OK(lnv_ui_command_create(env.ui, &cd, &c_b));
+        memset(&ca, 0, sizeof(ca)); memset(&cb, 0, sizeof(cb));
+        ca.first.key = (LnvKey)'1'; ca.first.mods = LNV_MOD_CTRL;
+        cb.first.key = (LnvKey)'2'; cb.first.mods = LNV_MOD_CTRL;
+        LNV_CHECK_OK(lnv_ui_keymap_set_user(env.ui, "cmd.ab", &ca, 1u));
+        LNV_CHECK_OK(lnv_ui_keymap_set_user(env.ui, "cmd.cd", &cb, 1u));
+        LNV_CHECK_OK(lnv_ui_keymap_get_effective(env.ui, "cmd.ab", (LnvNode){0u}, eff, 4u, &cnt, &orig));
+        LNV_CHECK_EQ_U64(cnt, 1u);
+        LNV_CHECK_EQ_U64(eff[0].first.key, (LnvKey)'1');
+        LNV_CHECK_OK(lnv_ui_keymap_get_effective(env.ui, "cmd.cd", (LnvNode){0u}, eff, 4u, &cnt, &orig));
+        LNV_CHECK_EQ_U64(cnt, 1u);
+        LNV_CHECK_EQ_U64(eff[0].first.key, (LnvKey)'2');
+    }
+
+    wb_env_destroy_(&env);
+
+    /* GPU tests for #4 (eviction), #5 (no log spam), #6 (vector->bitmap & builtin chevron), P9, P10, N9. */
+    {
+        Wb79LogCtx_ lctx;
+        LnvLogSink sink;
+        LnvContextDesc ctxd;
+        LnvContext *gctx = NULL;
+        LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+        LnvGpuDevice *dev = NULL;
+        LnvRender2DDesc rdesc = lnv_render2d_desc_default();
+        LnvRender2D *r2d = NULL;
+        LnvUiDesc ud;
+        LnvUi *ui = NULL;
+        LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
+        LnvGpuTexture rt = {0u};
+        LnvGpuBufferDesc bd = lnv_gpu_buffer_desc_default();
+        LnvGpuBuffer rb = {0u};
+        LnvNode ic = {0u}, cb_node = {0u};
+        uint8_t big_px[256u * 256u * 4u];
+        uint8_t small_px[4u * 4u * 4u];
+        uint8_t out_px[4];
+        LnvIconDesc id;
+        uint32_t i;
+
+        memset(&lctx, 0, sizeof(lctx));
+        memset(&sink, 0, sizeof(sink));
+        sink.size = (uint32_t)sizeof(sink);
+        sink.write = wb79_log_sink_;
+        sink.user = &lctx;
+        sink.min_level = LNV_LOG_ERROR;
+        ctxd = lnv_context_desc_default();
+        ctxd.log = &sink;
+        LNV_CHECK_OK(lnv_context_create(&ctxd, &gctx));
+#if defined(__APPLE__)
+        gdd.flags = 0u;
+#else
+        gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+        if (lnv_gpu_device_create(gctx, &gdd, &dev) != LNV_OK || dev == NULL) {
+            lnv_context_destroy(gctx);
+            return;
+        }
+        LNV_CHECK_OK(lnv_render2d_create(dev, &rdesc, &r2d));
+        ud = lnv_ui_desc_default();
+        ud.render2d = r2d;
+        LNV_CHECK_OK(lnv_ui_create(gctx, &ud, &ui));
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(
+            ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+        td.width = 64u; td.height = 64u;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_SRC;
+        LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &rt));
+        bd.byte_size = 256u * 64u;
+        bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_CHECK_OK(lnv_gpu_buffer_create(dev, &bd, NULL, &rb));
+
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ICON, &ic));
+        LNV_CHECK_OK(lnv_node_set_float(ui, ic, LNV_PROP_ICON_SIZE, 64.0f));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), ic));
+
+        for (i = 0u; i < 4u * 4u; ++i) {
+            small_px[i * 4u + 0u] = 20u; small_px[i * 4u + 1u] = 220u;
+            small_px[i * 4u + 2u] = 40u; small_px[i * 4u + 3u] = 255u;
+        }
+
+        /* #4: 28 distinct 256x256 icons cycled through one Icon widget must evict unused ones & succeed! */
+        for (i = 0u; i < 28u; ++i) {
+            char nm[32];
+            uint32_t p;
+            uint8_t cr = (uint8_t)(i == 27u ? 240u : 20u + (i * 7u) % 200u);
+            uint8_t cg = (uint8_t)(i == 27u ? 10u : 40u);
+            uint8_t cb_v = (uint8_t)(i == 27u ? 10u : 200u);
+            for (p = 0u; p < 256u * 256u; ++p) {
+                big_px[p * 4u + 0u] = cr; big_px[p * 4u + 1u] = cg;
+                big_px[p * 4u + 2u] = cb_v; big_px[p * 4u + 3u] = 255u;
+            }
+            (void)snprintf(nm, sizeof(nm), "big.%u", (unsigned)i);
+            id = lnv_icon_desc_default();
+            id.kind = LNV_ICON_BITMAP;
+            id.rgba8_pixels = big_px;
+            id.width = 256u; id.height = 256u;
+            LNV_CHECK_OK(lnv_ui_icon_register(ui, nm, &id));
+            LNV_CHECK_OK(lnv_node_set_string(ui, ic, LNV_PROP_ICON_NAME, nm));
+            wb_draw_one_frame_(dev, r2d, ui, rt, (int64_t)i * 16 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK(wb_read_px_(dev, rt, rb, 256u, 32u, 32u, out_px));
+        LNV_CHECK(out_px[0] > 200u && out_px[1] < 40u && out_px[2] < 40u);
+
+        /* #4b: App's own 256x256 image creation must succeed after stale icon eviction. */
+        {
+            LnvRender2DImage app_img = {0u};
+            LnvRender2DImageDesc ad = lnv_render2d_image_desc_default();
+            ad.width = 256u; ad.height = 256u;
+            ad.format = LNV_RENDER2D_IMAGE_RGBA8;
+            ad.pixels = big_px; ad.row_pitch = 256u * 4u;
+            LNV_CHECK_OK(lnv_render2d_image_create(r2d, &ad, &app_img));
+            lnv_render2d_image_destroy(r2d, app_img);
+        }
+
+        /* #5 + P9: Fill atlas so a giant icon fails, verify no per-frame log spam AND small icon still draws! */
+        {
+            LnvNode row = {0u}, ic_fail = {0u}, ic_ok = {0u};
+            LnvRender2DImage hold[28];
+            uint32_t hcnt = 0u, errs_after_first = 0u;
+            LnvRender2DImageDesc hd = lnv_render2d_image_desc_default();
+            hd.width = 256u; hd.height = 256u;
+            hd.format = LNV_RENDER2D_IMAGE_RGBA8;
+            hd.pixels = big_px; hd.row_pitch = 256u * 4u;
+            while (hcnt < 28u && lnv_render2d_image_create(r2d, &hd, &hold[hcnt]) == LNV_OK) {
+                hcnt++;
+            }
+            lnv_node_destroy(ui, ic);
+            LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ROW, &row));
+            LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ICON, &ic_fail));
+            LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ICON, &ic_ok));
+            LNV_CHECK_OK(lnv_node_set_float(ui, ic_fail, LNV_PROP_ICON_SIZE, 16.0f));
+            LNV_CHECK_OK(lnv_node_set_float(ui, ic_ok, LNV_PROP_ICON_SIZE, 48.0f));
+            id = lnv_icon_desc_default();
+            id.kind = LNV_ICON_BITMAP; id.rgba8_pixels = big_px; id.width = 256u; id.height = 256u;
+            LNV_CHECK_OK(lnv_ui_icon_register(ui, "fail.big", &id));
+            id.rgba8_pixels = small_px; id.width = 4u; id.height = 4u;
+            LNV_CHECK_OK(lnv_ui_icon_register(ui, "ok.small", &id));
+            LNV_CHECK_OK(lnv_node_set_string(ui, ic_fail, LNV_PROP_ICON_NAME, "fail.big"));
+            LNV_CHECK_OK(lnv_node_set_string(ui, ic_ok, LNV_PROP_ICON_NAME, "ok.small"));
+            LNV_CHECK_OK(lnv_node_append(ui, row, ic_fail));
+            LNV_CHECK_OK(lnv_node_append(ui, row, ic_ok));
+            LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), row));
+
+            wb_draw_one_frame_(dev, r2d, ui, rt, 600 * LNV_NS_PER_MS);
+            errs_after_first = lctx.error_count;
+            for (i = 0u; i < 8u; ++i) {
+                wb_draw_one_frame_(dev, r2d, ui, rt, (620 + (int64_t)i * 16) * LNV_NS_PER_MS);
+            }
+            /* #5: ZERO extra error logs across 8 subsequent frames while failed icon waits. */
+            LNV_CHECK_EQ_U64(lctx.error_count, errs_after_first);
+            /* P9: small icon still drew green! */
+            LNV_CHECK(wb_read_px_(dev, rt, rb, 256u, 36u, 24u, out_px));
+            LNV_CHECK(out_px[1] > 180u && out_px[0] < 60u);
+
+            while (hcnt > 0u) {
+                lnv_render2d_image_destroy(r2d, hold[--hcnt]);
+            }
+            lnv_node_destroy(ui, row);
+        }
+
+        /* #6a: Replacing an active VECTOR icon with a same-name BITMAP icon draws bitmap on FIRST frame! */
+        {
+            LnvPathVerb verbs[5] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+            LnvVec2 pts[4] = {{0.0f, 0.0f}, {16.0f, 0.0f}, {16.0f, 16.0f}, {0.0f, 16.0f}};
+            LnvPathData pd = {verbs, 5u, pts, 4u};
+            uint8_t mag_px[4u * 4u * 4u];
+            for (i = 0u; i < 16u; ++i) {
+                mag_px[i * 4u + 0u] = 240u; mag_px[i * 4u + 1u] = 10u;
+                mag_px[i * 4u + 2u] = 240u; mag_px[i * 4u + 3u] = 255u;
+            }
+            LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ICON, &ic));
+            LNV_CHECK_OK(lnv_node_set_float(ui, ic, LNV_PROP_ICON_SIZE, 64.0f));
+            LNV_CHECK_OK(lnv_node_set_string(ui, ic, LNV_PROP_ICON_NAME, "swap.vb"));
+            LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), ic));
+            id = lnv_icon_desc_default();
+            id.kind = LNV_ICON_VECTOR; id.path = &pd; id.viewbox_width = 16.0f; id.viewbox_height = 16.0f;
+            LNV_CHECK_OK(lnv_ui_icon_register(ui, "swap.vb", &id));
+            wb_draw_one_frame_(dev, r2d, ui, rt, 900 * LNV_NS_PER_MS);
+            /* Replace vector with magenta bitmap */
+            id = lnv_icon_desc_default();
+            id.kind = LNV_ICON_BITMAP; id.rgba8_pixels = mag_px; id.width = 4u; id.height = 4u;
+            LNV_CHECK_OK(lnv_ui_icon_register(ui, "swap.vb", &id));
+            wb_draw_one_frame_(dev, r2d, ui, rt, 916 * LNV_NS_PER_MS);
+            LNV_CHECK(wb_read_px_(dev, rt, rb, 256u, 32u, 32u, out_px));
+            LNV_CHECK(out_px[0] > 200u && out_px[2] > 200u && out_px[1] < 40u);
+        }
+
+        /* #6b: Built-in chevron-down overridden by bitmap on ComboBox is marked needed in measure! */
+        {
+            uint8_t cyan_px[4u * 4u * 4u];
+            for (i = 0u; i < 16u; ++i) {
+                cyan_px[i * 4u + 0u] = 10u; cyan_px[i * 4u + 1u] = 240u;
+                cyan_px[i * 4u + 2u] = 240u; cyan_px[i * 4u + 3u] = 255u;
+            }
+            lnv_node_destroy(ui, ic);
+            LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COMBO_BOX, &cb_node));
+            LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), cb_node));
+            id = lnv_icon_desc_default();
+            id.kind = LNV_ICON_BITMAP; id.rgba8_pixels = cyan_px; id.width = 4u; id.height = 4u;
+            LNV_CHECK_OK(lnv_ui_icon_register(ui, "chevron-down", &id));
+            /* Before draw, measure + prepare_render MUST have cleared DIRTY_RENDER fallback need. */
+            {
+                LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+                LnvRender2DTarget tgt;
+                LnvCanvas *canvas = NULL;
+                fi.width = 64.0f; fi.height = 64.0f; fi.content_scale = 1.0f; fi.time_ns = 950 * LNV_NS_PER_MS;
+                LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+                LNV_CHECK_OK(lnv_ui_update(ui));
+                memset(&tgt, 0, sizeof(tgt));
+                tgt.size = (uint32_t)sizeof(tgt); tgt.texture = rt; tgt.content_scale = 1.0f;
+                tgt.load = LNV_GPU_LOAD_CLEAR; tgt.clear_color = lnv_color8(0u, 0u, 0u, 255u);
+                LNV_CHECK_OK(lnv_gpu_begin_frame(dev, NULL));
+                LNV_CHECK_OK(lnv_render2d_begin(r2d, &tgt, &canvas));
+                LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+                LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+                LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+                LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+                /* Because chevron-down was pre-uploaded in prepare_render, draw() did NOT need fallback DIRTY_RENDER. */
+                LNV_CHECK((ui->tree_dirty & LNV_UI_DIRTY_RENDER) == 0u);
+            }
+            lnv_node_destroy(ui, cb_node);
+        }
+
+        /* N9 + P10: Direct fallback upload in lnv_ui_icon_draw_ sets LNV_UI_DIRTY_RENDER and marks needed_gpu. */
+        {
+            LnvRender2DTarget tgt;
+            LnvCanvas *canvas = NULL;
+            id = lnv_icon_desc_default();
+            id.kind = LNV_ICON_BITMAP; id.rgba8_pixels = small_px; id.width = 4u; id.height = 4u;
+            LNV_CHECK_OK(lnv_ui_icon_register(ui, "direct.fb", &id));
+            ui->tree_dirty &= ~LNV_UI_DIRTY_RENDER;
+            memset(&tgt, 0, sizeof(tgt));
+            tgt.size = (uint32_t)sizeof(tgt); tgt.texture = rt; tgt.content_scale = 1.0f;
+            tgt.load = LNV_GPU_LOAD_CLEAR; tgt.clear_color = lnv_color8(0u, 0u, 0u, 255u);
+            LNV_CHECK_OK(lnv_gpu_begin_frame(dev, NULL));
+            LNV_CHECK_OK(lnv_render2d_begin(r2d, &tgt, &canvas));
+            lnv_ui_icon_draw_(ui, canvas, "direct.fb", lnv_rect(0.0f, 0.0f, 16.0f, 16.0f), lnv_color8(255u, 255u, 255u, 255u));
+            LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+            LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+            LNV_CHECK((ui->tree_dirty & LNV_UI_DIRTY_RENDER) != 0u);
+        }
+
+        lnv_gpu_buffer_destroy(dev, rb);
+        lnv_gpu_texture_destroy(dev, rt);
+        lnv_ui_destroy(ui);
+        lnv_render2d_destroy(r2d);
+        lnv_gpu_device_destroy(dev);
+        lnv_context_destroy(gctx);
+    }
+}
+
 LNV_TEST_SUITE(ui_workbench_p1) = {
     {"ui.workbench.commands_and_radio", test_wb_commands_and_radio},
     {"ui.workbench.command_listeners_reentrant", test_wb_command_listeners_reentrant},
@@ -2158,5 +2627,6 @@ LNV_TEST_SUITE(ui_workbench_p1) = {
     {"ui.workbench.r75_repeat_widgets_and_nb1", test_wb_r75_repeat_widgets_and_nb1},
     {"ui.workbench.r75_icon_atlas_and_plus_chords", test_wb_r75_icon_atlas_and_plus_chords},
     {"ui.workbench.r75_menu_text_m5_m8_and_ime", test_wb_r75_menu_text_m5_m8_and_ime},
+    {"ui.workbench.r79_followups", test_wb_r79_followups},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p1);

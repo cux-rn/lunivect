@@ -597,6 +597,10 @@ static LnvMeasureResult lnv_wmi_measure_(const LnvWidgetSelf *self, LnvConstrain
     res.baseline = 0.0f;
     if (n == NULL) return res;
 
+    lnv_ui_icon_mark_needed_(ui, "check");
+    lnv_ui_icon_mark_needed_(ui, "chevron-left");
+    lnv_ui_icon_mark_needed_(ui, "chevron-right");
+
     lbl = lnv_wmenu_item_label_(ui, n, &llen);
     memset(&tp, 0, sizeof(tp));
     tp.text = lbl;

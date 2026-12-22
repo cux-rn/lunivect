@@ -1838,6 +1838,8 @@ static LnvMeasureResult lnv_wcb_measure_(const LnvWidgetSelf *self, LnvConstrain
 {
     LnvUiComboBoxState_ *st = (LnvUiComboBoxState_ *)self->state;
     LnvMeasureResult m;
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-up");
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-down");
     m.size.x = fmaxf(c.min_width, fminf(180.0f, c.max_width));
     m.size.y = fmaxf(c.min_height, fminf(34.0f, c.max_height));
     m.baseline = NAN;
