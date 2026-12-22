@@ -162,6 +162,7 @@ static void lnv_wstb_refresh_section_(const LnvUi *ui, LnvWsbSection_ *sec)
 {
     uint64_t scope_id = ui->focused_node.id;
     const char *raw_lbl = (sec->text != NULL) ? sec->text : "";
+    bool is_cmd_label = false;
 
     if (sec->cache_valid && sec->cache_cmd_ver == ui->cmd_version && sec->cache_scope_id == scope_id) {
         return;
@@ -193,16 +194,21 @@ static void lnv_wstb_refresh_section_(const LnvUi *ui, LnvWsbSection_ *sec)
                 if ((sec->text == NULL || sec->text[0] == '\0') &&
                     ci.label != NULL && ci.label[0] != '\0') {
                     raw_lbl = ci.label;
+                    is_cmd_label = true;
                 }
             }
         }
     }
 
     if (raw_lbl != NULL && raw_lbl[0] != '\0') {
-        (void)lnv_w_strip_mnemonic_(raw_lbl, strlen(raw_lbl), sec->display_label, sizeof(sec->display_label));
+        if (is_cmd_label) {
+            (void)lnv_w_strip_mnemonic_(raw_lbl, strlen(raw_lbl), sec->display_label, sizeof(sec->display_label));
+        } else {
+            (void)snprintf(sec->display_label, sizeof(sec->display_label), "%s", raw_lbl);
+        }
     }
     if (sec->tooltip != NULL && sec->tooltip[0] != '\0') {
-        (void)lnv_w_strip_mnemonic_(sec->tooltip, strlen(sec->tooltip), sec->tooltip_buf, sizeof(sec->tooltip_buf));
+        (void)snprintf(sec->tooltip_buf, sizeof(sec->tooltip_buf), "%s", sec->tooltip);
     }
 }
 

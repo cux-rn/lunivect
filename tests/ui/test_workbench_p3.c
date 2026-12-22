@@ -2447,6 +2447,313 @@ static void test_rv429b_set_items_focus_lost_reentrancy(void)
     }
 }
 
+static void test_rv429b_rtl_text_not_clipped(void)
+{
+    RvEnv_ e;
+    LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUi *ui = NULL;
+    LnvNode tb = {0u};
+    LnvCommand c_txt = {0u}, c_bel = {0u};
+    LnvCommandDesc cd;
+    LnvToolBarItemDesc items[2];
+    const uint32_t W = 260u, H = 80u;
+    const uint32_t PITCH = (W * 4u + 255u) & ~255u;
+    LnvGpuTextureDesc td;
+    LnvGpuTexture rt = {0u};
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer rb = {0u};
+    LnvRender2DTarget rtt;
+    LnvCanvas *canvas = NULL;
+    LnvGpuCommandBuffer *cb = NULL;
+    LnvGpuTextureRegion reg;
+    uint8_t *buf = NULL;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    int mode_i;
+
+    LNV_REQUIRE(rv_env_init_(&e));
+    gdd.backend = LNV_GPU_BACKEND_D3D11;
+    gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    if (lnv_gpu_device_create(e.ctx, &gdd, &dev) != LNV_OK) {
+        rv_env_done_(&e);
+        return;
+    }
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    ud.render2d = r2d;
+    ud.text = e.te;
+    ud.fonts = e.fc;
+    LNV_REQUIRE(lnv_ui_create(e.ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC |
+                                                    LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+
+    cd = lnv_command_desc_default();
+    cd.execute = wb3_exec_;
+    cd.name = "rtl.txt"; cd.label = "New"; cd.icon_name = NULL;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c_txt));
+    cd.name = "rtl.bel"; cd.label = "Save"; cd.icon_name = "check";
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c_bel));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), tb));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, 2u)); /* RTL */
+    memset(items, 0, sizeof(items));
+    items[0].kind = LNV_TOOLBAR_ITEM_COMMAND; items[0].command_name = "rtl.txt";
+    items[1].kind = LNV_TOOLBAR_ITEM_COMMAND; items[1].command_name = "rtl.bel";
+    LNV_CHECK_OK(lnv_tool_bar_set_items(ui, tb, items, 2u));
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td); td.width = W; td.height = H;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &rt) == LNV_OK);
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd); bd.byte_size = (uint64_t)PITCH * H;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST; bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+    buf = (uint8_t *)malloc((size_t)PITCH * H);
+    LNV_REQUIRE(buf != NULL);
+
+    for (mode_i = 0; mode_i < 2; ++mode_i) {
+        uint32_t mode = (mode_i == 0) ? (uint32_t)LNV_TOOLBAR_DISPLAY_TEXT_ONLY
+                                      : (uint32_t)LNV_TOOLBAR_DISPLAY_ICON_TEXT_BELOW;
+        const LnvUiNode_ *tbn;
+        uint32_t idx;
+        LnvRect br;
+        int32_t min_x = (int32_t)W, max_x = -1;
+        uint32_t x, y;
+        uint8_t bg[3];
+        LNV_CHECK_OK(lnv_node_set_enum(ui, tb, LNV_PROP_DISPLAY_MODE, mode));
+        fi.width = (float)W; fi.height = (float)H; fi.content_scale = 1.0f;
+        fi.time_ns = (int64_t)(mode_i + 1) * 16 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        memset(&rtt, 0, sizeof(rtt));
+        rtt.size = (uint32_t)sizeof(rtt); rtt.texture = rt;
+        rtt.load = LNV_GPU_LOAD_CLEAR; rtt.clear_color = lnv_color8(240u, 242u, 246u, 255u);
+        rtt.content_scale = 1.0f; rtt.time_ns = fi.time_ns;
+        LNV_REQUIRE(lnv_render2d_begin(r2d, &rtt, &canvas) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+        LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cb) == LNV_OK);
+        memset(&reg, 0, sizeof(reg)); reg.width = W; reg.height = H;
+        lnv_gpu_cmd_copy_texture_to_buffer(cb, rt, &reg, rb, 0u, PITCH);
+        LNV_REQUIRE(lnv_gpu_submit(dev, cb) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb, 0u, buf, (uint64_t)PITCH * H) == LNV_OK);
+
+        {
+            LnvSemanticId sids[8];
+            uint32_t scnt = lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(tb), sids, 8u);
+            LNV_REQUIRE(scnt == 2u);
+            for (idx = 0u; idx < scnt; ++idx) {
+                LnvSemanticInfo sinfo = lnv_semantic_info_init();
+                LNV_CHECK_OK(lnv_ui_semantic_info(ui, sids[idx], &sinfo));
+                br = sinfo.bounds_dip;
+                bg[0] = buf[((uint32_t)br.y + 2u) * PITCH + ((uint32_t)br.x + 2u) * 4u + 0u];
+                bg[1] = buf[((uint32_t)br.y + 2u) * PITCH + ((uint32_t)br.x + 2u) * 4u + 1u];
+                bg[2] = buf[((uint32_t)br.y + 2u) * PITCH + ((uint32_t)br.x + 2u) * 4u + 2u];
+                {
+                    uint32_t y0 = (uint32_t)br.y + (mode_i == 1 ? 22u : 4u);
+                    uint32_t y1 = (uint32_t)(br.y + br.h) - 2u;
+                    uint32_t x0 = (uint32_t)br.x + 1u;
+                    uint32_t x1 = (uint32_t)(br.x + br.w) - 1u;
+                    min_x = (int32_t)W; max_x = -1;
+                    for (y = y0; y < y1 && y < H; ++y) {
+                        for (x = x0; x < x1 && x < W; ++x) {
+                            const uint8_t *p = buf + (size_t)y * PITCH + (size_t)x * 4u;
+                            int diff = abs((int)p[0] - (int)bg[0]) + abs((int)p[1] - (int)bg[1]) +
+                                       abs((int)p[2] - (int)bg[2]);
+                            if (diff > 60) {
+                                if ((int32_t)x < min_x) min_x = (int32_t)x;
+                                if ((int32_t)x > max_x) max_x = (int32_t)x;
+                            }
+                        }
+                    }
+                    LNV_CHECK(max_x >= min_x);
+                    {
+                        float left_m = (float)min_x - br.x;
+                        float right_m = (br.x + br.w) - (float)(max_x + 1);
+                        LNV_CHECK(fabsf(left_m - right_m) <= 4.0f);
+                        LNV_CHECK(right_m >= 2.0f);
+                    }
+                }
+            }
+        }
+        (void)tbn;
+    }
+
+    free(buf);
+    lnv_gpu_buffer_destroy(dev, rb);
+    lnv_gpu_texture_destroy(dev, rt);
+    lnv_ui_destroy(ui);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    rv_env_done_(&e);
+}
+
+static void test_rv429b_plain_ampersand_preserved(void)
+{
+    Wb3Env_ e;
+    LnvNode col = {0u}, tb = {0u}, sb = {0u};
+    LnvCommand c_save = {0u};
+    LnvCommandDesc cd;
+    LnvToolBarItemDesc tbi[2];
+    LnvStatusSectionDesc sbs[3];
+    LnvSemanticId ids[8];
+    uint32_t n;
+    LnvSemanticInfo info;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+    LNV_REQUIRE(wb3_env_init_(&e));
+    cd = lnv_command_desc_default();
+    cd.execute = wb3_exec_;
+    cd.name = "amp.save";
+    cd.label = "&Save R&&D";
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c_save));
+
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), col));
+
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, tb));
+    memset(tbi, 0, sizeof(tbi));
+    tbi[0].kind = LNV_TOOLBAR_ITEM_COMMAND;
+    tbi[0].command_name = "amp.save";
+    tbi[0].tooltip_utf8 = "Open the R&D folder";
+    tbi[1].kind = LNV_TOOLBAR_ITEM_COMMAND;
+    tbi[1].command_name = "amp.missing";
+    tbi[1].tooltip_utf8 = "AT&T tool";
+    LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, tb, tbi, 2u));
+
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, sb));
+    memset(sbs, 0, sizeof(sbs));
+    sbs[0].section_id = "path";
+    sbs[0].kind = LNV_STATUS_SECTION_TEXT;
+    sbs[0].text_utf8 = "Saved C:/R&D/AT&T.txt";
+    sbs[0].tooltip_utf8 = "Save A&B";
+    sbs[0].visible = true;
+    sbs[1].section_id = "prog";
+    sbs[1].kind = LNV_STATUS_SECTION_PROGRESS;
+    sbs[1].text_utf8 = "Sync R&D";
+    sbs[1].visible = true;
+    sbs[2].section_id = "cmd";
+    sbs[2].kind = LNV_STATUS_SECTION_COMMAND;
+    sbs[2].command_name = "amp.save";
+    sbs[2].visible = true;
+    LNV_CHECK_OK(lnv_status_bar_set_sections(e.ui, sb, sbs, 3u));
+    LNV_CHECK_OK(lnv_status_bar_set_progress(e.ui, sb, "prog", 0.5f, false, true));
+
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, tb, LNV_PROP_DISPLAY_MODE, (uint32_t)LNV_TOOLBAR_DISPLAY_TEXT_ONLY));
+    fi.width = 640.0f; fi.height = 240.0f; fi.content_scale = 1.0f; fi.time_ns = 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+    /* Check ToolBar semantic labels & hover tooltips preserve '&' except ci.label. */
+    {
+        LnvSemanticId tids[8];
+        uint32_t tn = lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(tb), tids, 8u);
+        const char *tt;
+        LnvEvent mv;
+        LNV_REQUIRE(tn == 2u);
+        info = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, tids[0], &info));
+        LNV_CHECK(info.base.name != NULL && strcmp(info.base.name, "Save R&D") == 0);
+        memset(&mv, 0, sizeof(mv));
+        mv.type = LNV_EVENT_POINTER_MOVE;
+        mv.timestamp_ns = 20 * LNV_NS_PER_MS;
+        mv.u.pointer.x = info.bounds_dip.x + info.bounds_dip.w * 0.5f;
+        mv.u.pointer.y = info.bounds_dip.y + info.bounds_dip.h * 0.5f;
+        LNV_CHECK_OK(lnv_ui_push_event(e.ui, &mv));
+        fi.time_ns = 20 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(e.ui));
+        fi.time_ns = 700 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(e.ui));
+        tt = rv_active_tooltip_text_(e.ui);
+        LNV_CHECK(tt != NULL && strcmp(tt, "Open the R&D folder") == 0);
+
+        info = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, tids[1], &info));
+        LNV_CHECK(info.base.name != NULL && strcmp(info.base.name, "AT&T tool") == 0);
+    }
+
+    n = lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(sb), ids, 8u);
+    LNV_REQUIRE(n == 3u);
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, ids[0], &info));
+    LNV_CHECK(info.base.name != NULL && strcmp(info.base.name, "Saved C:/R&D/AT&T.txt") == 0);
+    {
+        const char *tt;
+        LnvEvent mv;
+        memset(&mv, 0, sizeof(mv));
+        mv.type = LNV_EVENT_POINTER_MOVE;
+        mv.timestamp_ns = 720 * LNV_NS_PER_MS;
+        mv.u.pointer.x = info.bounds_dip.x + info.bounds_dip.w * 0.5f;
+        mv.u.pointer.y = info.bounds_dip.y + info.bounds_dip.h * 0.5f;
+        LNV_CHECK_OK(lnv_ui_push_event(e.ui, &mv));
+        fi.time_ns = 720 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(e.ui));
+        fi.time_ns = 1400 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(e.ui));
+        tt = rv_active_tooltip_text_(e.ui);
+        LNV_CHECK(tt != NULL && strcmp(tt, "Save A&B") == 0);
+    }
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, ids[1], &info));
+    LNV_CHECK(info.base.name != NULL && strcmp(info.base.name, "Sync R&D") == 0);
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, ids[2], &info));
+    LNV_CHECK(info.base.name != NULL && strcmp(info.base.name, "Save R&D") == 0);
+
+    LNV_CHECK_OK(lnv_status_bar_set_text(e.ui, sb, "path", "Saved C:/Tom & Jerry/x"));
+    fi.time_ns = 1432 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, ids[0], &info));
+    LNV_CHECK(info.base.name != NULL && strcmp(info.base.name, "Saved C:/Tom & Jerry/x") == 0);
+
+    wb3_env_destroy_(&e);
+}
+
+static void test_rv429b_sb_reparented_custom_survives(void)
+{
+    Wb3Env_ e;
+    LnvNode sb = {0u}, child = {0u};
+    LnvStatusSectionDesc sd;
+
+    LNV_REQUIRE(wb3_env_init_(&e));
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TEXT, &child) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), sb));
+    memset(&sd, 0, sizeof(sd));
+    sd.section_id = "c0";
+    sd.kind = LNV_STATUS_SECTION_CUSTOM;
+    sd.custom_node = child;
+    sd.visible = true;
+    LNV_CHECK_OK(lnv_status_bar_set_sections(e.ui, sb, &sd, 1u));
+
+    /* App reparents custom node elsewhere; StatusBar MUST NOT destroy it on replace or destroy. */
+    LNV_CHECK_OK(lnv_node_detach(e.ui, child));
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), child));
+    LNV_CHECK_OK(lnv_status_bar_set_sections(e.ui, sb, NULL, 0u));
+    LNV_CHECK(lnv_ui_get_node_(e.ui, child) != NULL);
+
+    lnv_node_destroy(e.ui, sb);
+    LNV_CHECK(lnv_ui_get_node_(e.ui, child) != NULL);
+
+    wb3_env_destroy_(&e);
+}
+
 LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.toolbar_validation_and_atomicity", test_toolbar_validation_and_atomicity},
     {"ui.workbench.toolbar_modes_and_custom_items", test_toolbar_modes_and_custom_items},
@@ -2470,5 +2777,8 @@ LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.rv429_perf_4000_cmds", test_rv429_perf_4000_cmds},
     {"ui.workbench.rv429b_overflow_custom_stays_open", test_rv429b_overflow_custom_stays_open},
     {"ui.workbench.rv429b_set_items_focus_lost_reentrancy", test_rv429b_set_items_focus_lost_reentrancy},
+    {"ui.workbench.rv429b_rtl_text_not_clipped", test_rv429b_rtl_text_not_clipped},
+    {"ui.workbench.rv429b_plain_ampersand_preserved", test_rv429b_plain_ampersand_preserved},
+    {"ui.workbench.rv429b_sb_reparented_custom_survives", test_rv429b_sb_reparented_custom_survives},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p3);

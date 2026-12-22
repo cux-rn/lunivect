@@ -238,21 +238,24 @@ static void lnv_wtlb_refresh_item_(const LnvUi *ui, const LnvUiToolBarState_ *st
 
     if (cmd.id == 0u) {
         const char *fb = (it->tooltip != NULL && it->tooltip[0] != '\0') ? it->tooltip : it->command_name;
-        (void)lnv_w_strip_mnemonic_(fb, strlen(fb), it->cached_label, sizeof(it->cached_label));
+        (void)snprintf(it->cached_label, sizeof(it->cached_label), "%s", fb);
         (void)snprintf(it->tooltip_buf, sizeof(it->tooltip_buf), "%s", it->cached_label);
         return;
     }
 
     ci = lnv_command_info_default();
     if (lnv_ui_command_get_info(ui, cmd, &ci) != LNV_OK) {
-        (void)lnv_w_strip_mnemonic_(it->command_name, strlen(it->command_name),
-                                    it->cached_label, sizeof(it->cached_label));
+        (void)snprintf(it->cached_label, sizeof(it->cached_label), "%s", it->command_name);
         (void)snprintf(it->tooltip_buf, sizeof(it->tooltip_buf), "%s", it->cached_label);
         return;
     }
 
-    raw_lbl = (ci.label != NULL && ci.label[0] != '\0') ? ci.label : it->command_name;
-    (void)lnv_w_strip_mnemonic_(raw_lbl, strlen(raw_lbl), it->cached_label, sizeof(it->cached_label));
+    if (ci.label != NULL && ci.label[0] != '\0') {
+        raw_lbl = ci.label;
+        (void)lnv_w_strip_mnemonic_(raw_lbl, strlen(raw_lbl), it->cached_label, sizeof(it->cached_label));
+    } else {
+        (void)snprintf(it->cached_label, sizeof(it->cached_label), "%s", it->command_name);
+    }
     if (ci.icon_name != NULL && ci.icon_name[0] != '\0') {
         (void)snprintf(it->cached_icon, sizeof(it->cached_icon), "%s", ci.icon_name);
     }
@@ -269,7 +272,7 @@ static void lnv_wtlb_refresh_item_(const LnvUi *ui, const LnvUiToolBarState_ *st
     }
 
     if (it->tooltip != NULL && it->tooltip[0] != '\0') {
-        (void)lnv_w_strip_mnemonic_(it->tooltip, strlen(it->tooltip), it->tooltip_buf, sizeof(it->tooltip_buf));
+        (void)snprintf(it->tooltip_buf, sizeof(it->tooltip_buf), "%s", it->tooltip);
     } else {
         LnvKeyChord eff[1];
         uint32_t cnt = 0u;
@@ -1031,6 +1034,7 @@ static void lnv_wtlb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
                 tp.max_width = fmaxf(4.0f, r.w - 4.0f);
                 tp.max_lines = 1u;
                 tp.overflow = 1u;
+                tp.align = 3u; /* LNV_TEXT_ALIGN_LEFT: keep glyphs anchored left before manual centering (RTL safe). */
                 (void)lnv_w_text_cache_measure_(ui, n, &it->label_tc, &tp);
                 if (it->label_tc.valid) {
                     lnv_w_text_cache_draw_(ui, canvas, &it->label_tc,
@@ -1071,6 +1075,7 @@ static void lnv_wtlb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
                 tp.max_width = fmaxf(4.0f, r.w - 4.0f);
                 tp.max_lines = 1u;
                 tp.overflow = 1u;
+                tp.align = 3u; /* LNV_TEXT_ALIGN_LEFT: keep glyphs anchored left before manual centering (RTL safe). */
                 (void)lnv_w_text_cache_measure_(ui, n, &it->label_tc, &tp);
                 if (it->label_tc.valid) {
                     lnv_w_text_cache_draw_(ui, canvas, &it->label_tc,
