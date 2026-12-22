@@ -39,6 +39,12 @@ typedef int32_t LnvResult;          /* 0 = LNV_OK；负数为错误；正数保�
 #define LNV_ERR_DEVICE_LOST      -12
 #define LNV_ERR_TIMEOUT          -13
 #define LNV_ERR_BUSY             -14
+#define LNV_ERR_OVERFLOW         -15
+#define LNV_ERR_ACCESS_DENIED    -16
+#define LNV_ERR_ALREADY_EXISTS   -17
+#define LNV_ERR_INVALID_DATA     -18
+#define LNV_ERR_CANCELLED        -19
+/* 完整权威定义见 include/lunivect/core/base.h 的 LNV_RESULT_LIST */
 /* 各模块错误码区段：Core -1..-99, GPU -100..-199, Text -200.. 等 */
 
 LNV_API const char *lnv_result_name(LnvResult r);                  /* "LNV_ERR_STALE_HANDLE" */

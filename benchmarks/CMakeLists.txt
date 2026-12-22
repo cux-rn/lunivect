@@ -333,6 +333,18 @@ if(TARGET Lunivect::Ext AND NOT ANDROID)
     lnv_apply_defaults(bench-code-editor)
 endif()
 
+# T5-OPUS-I / RFC-0034 async image provider benchmark (1000 x 1024x1024 JPEG resized to 256).
+if(TARGET Lunivect::Image)
+    add_executable(bench-image-provider image/bench_image_provider.c)
+    target_link_libraries(bench-image-provider PRIVATE Lunivect::Image)
+    if(WIN32)
+        target_compile_definitions(bench-image-provider PRIVATE _CRT_SECURE_NO_WARNINGS)
+    elseif(NOT APPLE)
+        target_link_libraries(bench-image-provider PRIVATE m)
+    endif()
+    lnv_apply_defaults(bench-image-provider)
+endif()
+
 # T6-FX-02 / RFC-0029 §2.3 boolean union throughput benchmark (7,900-circle union target < 1s).
 if(TARGET Lunivect::Core AND NOT ANDROID)
     add_executable(bench-path-ops core/bench_path_ops.c)

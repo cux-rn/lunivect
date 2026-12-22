@@ -6,7 +6,7 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | Module | Headers | Functions |
 |---|---|---|
 | [core](core.md) | `config.h`, `core.h`, `core/alloc.h`, `core/atomic.h`, `core/base.h`, `core/color_ops.h`, `core/containers.h`, `core/context.h`, `core/diag.h`, `core/event.h`, `core/fs.h`, `core/job.h`, `core/log.h`, `core/math.h`, `core/memory.h`, `core/native.h`, `core/overflow.h`, `core/pak.h`, `core/path.h`, `core/path_ops.h`, `core/shape_params.h`, `core/text.h`, `core/thread.h`, `core/time.h`, `core/undo.h` | 274 |
-| [gpu](gpu.md) | `backend/gpu.h`, `gpu.h`, `gpu_d3d11.h`, `gpu_d3d12.h`, `gpu_gles3.h`, `gpu_metal.h`, `gpu_vulkan.h` | 106 |
+| [gpu](gpu.md) | `backend/gpu.h`, `gpu.h`, `gpu_d3d11.h`, `gpu_d3d12.h`, `gpu_gles3.h`, `gpu_metal.h`, `gpu_vulkan.h` | 109 |
 | [render2d](render2d.md) | `render2d.h`, `render2d_text.h` | 43 |
 | [render3d](render3d.md) | `render3d.h` | 30 |
 | [scene3d](scene3d.md) | `scene3d.h` | 32 |
@@ -16,9 +16,9 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [audio](audio.md) | `audio.h` | 46 |
 | [media](media.md) | `media.h`, `media_ui.h` | 66 |
 | [platform](platform.md) | `media_controls.h`, `platform.h`, `platform_android.h` | 104 |
-| [image](image.md) | `image.h` | 5 |
+| [image](image.md) | `image.h`, `image_provider.h` | 17 |
 | [ui](ui.md) | `ui.h`, `ui_pro.h`, `ui_widgets.h` | 250 |
 | [ext](ext.md) | `ext/ext.h` | 1 |
 | [layout](layout.md) | `layout.h` | 15 |
-| [app](app.md) | `app.h` | 29 |
+| [app](app.md) | `app.h` | 32 |
 | [game2d](game2d.md) | `game2d.h` | 81 |

@@ -2312,6 +2312,44 @@ static void test_vp_prC_node_destroy_wide_fanout_teardown(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-1116: secondary viewport dirty bits must be cleared after lnv_ui_update so an idle
+ * floating auxiliary window stops triggering lnv_ui_needs_frame on every loop iteration. */
+static void test_ki1116_viewport_dirty_cleared_after_update(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode vp_root = {0u}, child = {0u};
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp = LNV_VIEWPORT_MAIN;
+    int64_t dl = INT64_MAX;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &vp_root) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &child) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, vp_root, child) == LNV_OK);
+
+    m.width = 200.0f;
+    m.height = 120.0f;
+    m.content_scale = 1.0f;
+    LNV_REQUIRE(lnv_ui_viewport_create_(ui, vp_root, "KI1116", lnv_rect(0, 0, 200, 120), &m, &vp) == LNV_OK);
+    LNV_CHECK(lnv_ui_needs_frame(ui, &dl));
+
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 16 * LNV_NS_PER_MS);
+    LNV_CHECK(!lnv_ui_needs_frame(ui, &dl));
+
+    /* Dirtying a node inside the secondary viewport triggers a frame, then clears cleanly. */
+    LNV_CHECK_OK(lnv_node_set_length(ui, child, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+    LNV_CHECK(lnv_ui_needs_frame(ui, &dl));
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 32 * LNV_NS_PER_MS);
+    LNV_CHECK(!lnv_ui_needs_frame(ui, &dl));
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_viewports) = {
     {"ui.viewports.lifecycle_cap_and_node_destroy", test_vp_lifecycle_cap_and_node_destroy},
     {"ui.viewports.mixed_dpi_layout_and_exclusion", test_vp_mixed_dpi_layout_and_exclusion},
@@ -2332,5 +2370,6 @@ LNV_TEST_SUITE(ui_viewports) = {
     {"ui.viewports.prC_detach_finalize_ime_gen_and_hover", test_vp_prC_detach_finalize_ime_gen_and_hover},
     {"ui.viewports.prC_pointer_up_reentrancy", test_vp_prC_pointer_up_reentrancy},
     {"ui.viewports.prC_node_destroy_wide_fanout_teardown", test_vp_prC_node_destroy_wide_fanout_teardown},
+    {"ui.viewports.ki1116_viewport_dirty_cleared_after_update", test_ki1116_viewport_dirty_cleared_after_update},
 };
 LNV_TEST_SUITE_COUNT(ui_viewports);

@@ -29,6 +29,10 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/QuartzCore.h>
+#include "lunivect/core/time.h"
+#include <math.h>
+#include <pthread.h>
 
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
 /* Local protocols keep Lunivect::GPU free of any AppKit header or link dependency (ADR-0012). */
@@ -151,6 +155,90 @@ typedef struct LnvMtlGroup_ {
     uint32_t array_layer[LNV_GPU_MAX_BINDINGS_PER_GROUP];
 } LnvMtlGroup_;
 
+#define LNV_MTL_FB_CAP 64u
+
+/* Refcounted, mutex-guarded bounded queue so addPresentedHandler blocks never touch a freed swapchain. */
+@interface LnvMtlFeedbackBox_ : NSObject {
+@public
+    pthread_mutex_t lock;
+    LnvGpuPresentFeedback items[LNV_MTL_FB_CAP];
+    uint32_t count;
+    uint64_t last_taken;
+}
+- (void)pushPresent:(uint64_t)present displayNs:(int64_t)displayNs flags:(uint32_t)flags;
+- (uint32_t)drainTo:(LnvGpuPresentFeedback *)out capacity:(uint32_t)capacity;
+- (void)clear;
+@end
+
+@implementation LnvMtlFeedbackBox_
+- (instancetype)init
+{
+    self = [super init];
+    if (self != nil) {
+        pthread_mutex_init(&lock, NULL);
+        count = 0u;
+        last_taken = 0u;
+    }
+    return self;
+}
+- (void)dealloc
+{
+    pthread_mutex_destroy(&lock);
+    [super dealloc];
+}
+- (void)pushPresent:(uint64_t)present displayNs:(int64_t)displayNs flags:(uint32_t)flags
+{
+    LnvGpuPresentFeedback entry;
+    uint32_t pos;
+    memset(&entry, 0, sizeof(entry));
+    entry.present = present;
+    entry.display_ns = displayNs;
+    entry.flags = flags;
+    pthread_mutex_lock(&lock);
+    if (present <= last_taken) {
+        pthread_mutex_unlock(&lock);
+        return;
+    }
+    if (count >= LNV_MTL_FB_CAP) {
+        memmove(&items[0], &items[1], (size_t)(LNV_MTL_FB_CAP - 1u) * sizeof(items[0]));
+        count = LNV_MTL_FB_CAP - 1u;
+    }
+    pos = count;
+    while (pos > 0u && items[pos - 1u].present > present) {
+        items[pos] = items[pos - 1u];
+        pos--;
+    }
+    items[pos] = entry;
+    count++;
+    pthread_mutex_unlock(&lock);
+}
+- (uint32_t)drainTo:(LnvGpuPresentFeedback *)out capacity:(uint32_t)capacity
+{
+    uint32_t take;
+    if (out == NULL || capacity == 0u) return 0u;
+    pthread_mutex_lock(&lock);
+    take = (count < capacity) ? count : capacity;
+    if (take > 0u) {
+        memcpy(out, items, (size_t)take * sizeof(items[0]));
+        if (items[take - 1u].present > last_taken) {
+            last_taken = items[take - 1u].present;
+        }
+        if (take < count) {
+            memmove(&items[0], &items[take], (size_t)(count - take) * sizeof(items[0]));
+        }
+        count -= take;
+    }
+    pthread_mutex_unlock(&lock);
+    return take;
+}
+- (void)clear
+{
+    pthread_mutex_lock(&lock);
+    count = 0u;
+    pthread_mutex_unlock(&lock);
+}
+@end
+
 typedef struct LnvMtlSwapchain_ {
     CAMetalLayer *layer;
     id<CAMetalDrawable> drawable;   /* retained between acquire and present */
@@ -166,6 +254,10 @@ typedef struct LnvMtlSwapchain_ {
     id<MTLCommandBuffer> present_cb[LNV_MTL_MAX_SWAPCHAIN_INFLIGHT];
     uint32_t present_head, present_count, max_in_flight;
     bool slot_ready;
+    /* Presentation feedback (RFC-0033 §2.3): allocated only when enabled. */
+    LnvMtlFeedbackBox_ *feedback_box;
+    uint64_t next_feedback_present;
+    bool feedback_enabled;
 } LnvMtlSwapchain_;
 
 typedef struct LnvMtl_ {
@@ -2132,6 +2224,8 @@ static void lnv_mtl_swapchain_destroy(void *self, LnvGpuNative n)
         s->present_count = 0;
         s->back.texture = nil;
         LNV_MTL_RELEASE(s->drawable);
+        LNV_MTL_RELEASE(s->feedback_box);
+        s->feedback_enabled = false;
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
         if (s->owns_layer && s->attached_view != nil && [s->attached_view layer] == s->layer) {
             [s->attached_view setLayer:nil];
@@ -2261,6 +2355,44 @@ static LnvResult lnv_mtl_swapchain_present(void *self, LnvGpuNative n)
             LNV_MTL_RELEASE(s->drawable);
             return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: commandBuffer returned nil on present");
         }
+        if (s->feedback_enabled && s->feedback_box != nil) {
+            uint64_t present_id = s->next_feedback_present++;
+            /* Under MRC, Block_copy retains captured ObjC objects automatically and releases on block dealloc. */
+            LnvMtlFeedbackBox_ *box = s->feedback_box;
+            [s->drawable addPresentedHandler:^(id<MTLDrawable> presentedDrawable) {
+                CFTimeInterval pt = presentedDrawable.presentedTime;
+                int64_t display_ns = -1;
+                uint32_t flags = 0u;
+                if (pt <= 0.0) {
+                    flags = LNV_GPU_PRESENT_FEEDBACK_DROPPED;
+                } else {
+                    CFTimeInterval now_ca = 0.0;
+                    int64_t now_lnv = 0, best_span = INT64_MAX;
+                    double delta_ns;
+                    int attempt;
+                    for (attempt = 0; attempt < 4; ++attempt) {
+                        int64_t t0 = lnv_time_now_ns();
+                        CFTimeInterval ca = CACurrentMediaTime();
+                        int64_t t1 = lnv_time_now_ns();
+                        int64_t span = (t1 >= t0) ? (t1 - t0) : INT64_MAX;
+                        if (span < best_span) {
+                            best_span = span;
+                            now_ca = ca;
+                            now_lnv = t0 + (span / 2);
+                        }
+                        if (best_span <= 200000) break;
+                    }
+                    delta_ns = (pt - now_ca) * 1e9;
+                    if (isfinite(delta_ns) && fabs(delta_ns) < 60e9) {
+                        int64_t d_ns = (int64_t)llround(delta_ns);
+                        if (d_ns >= 0 || now_lnv >= -d_ns) {
+                            display_ns = now_lnv + d_ns;
+                        }
+                    }
+                }
+                [box pushPresent:present_id displayNs:display_ns flags:flags];
+            }];
+        }
         [cb presentDrawable:s->drawable];
         [cb commit];
         s->back.texture = nil;
@@ -2284,6 +2416,40 @@ static LnvResult lnv_mtl_swapchain_present(void *self, LnvGpuNative n)
         }
         return LNV_OK;
     }
+}
+
+static LnvResult lnv_mtl_swapchain_set_present_feedback(void *self, LnvGpuNative n, bool enabled,
+                                                        uint64_t present_count)
+{
+    LnvMtl_ *d = lnv_mtl_(self);
+    LnvMtlSwapchain_ *s = LNV_MTL_PTR(LnvMtlSwapchain_, n);
+    @autoreleasepool {
+        if (!enabled) {
+            s->feedback_enabled = false;
+            if (s->feedback_box != nil) [s->feedback_box clear];
+            return LNV_OK;
+        }
+        if (s->feedback_box == nil) {
+            s->feedback_box = [[LnvMtlFeedbackBox_ alloc] init];
+            if (s->feedback_box == nil) {
+                return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: feedback queue allocation failed");
+            }
+        } else {
+            [s->feedback_box clear];
+        }
+        s->next_feedback_present = present_count + 1u;
+        s->feedback_enabled = true;
+        return LNV_OK;
+    }
+}
+
+static uint32_t lnv_mtl_swapchain_poll_present_feedback(void *self, LnvGpuNative n,
+                                                        LnvGpuPresentFeedback *out, uint32_t capacity)
+{
+    LnvMtlSwapchain_ *s = LNV_MTL_PTR(LnvMtlSwapchain_, n);
+    LNV_UNUSED(self);
+    if (!s->feedback_enabled || s->feedback_box == nil || out == NULL || capacity == 0u) return 0u;
+    return [s->feedback_box drainTo:out capacity:capacity];
 }
 
 /* ==== Backend vtable & entry point =============================================================== */
@@ -2328,6 +2494,8 @@ static const LnvGpuBackendInterface lnv_mtl_iface_ = {
     lnv_mtl_format_features,
     lnv_mtl_compute_pipeline_create,
     lnv_mtl_compute_pipeline_destroy,
+    lnv_mtl_swapchain_set_present_feedback,
+    lnv_mtl_swapchain_poll_present_feedback,
 };
 
 static const LnvGpuBackendInterface lnv_mtl_iface_imported_ = {
@@ -2370,6 +2538,8 @@ static const LnvGpuBackendInterface lnv_mtl_iface_imported_ = {
     lnv_mtl_format_features,
     lnv_mtl_compute_pipeline_create,
     lnv_mtl_compute_pipeline_destroy,
+    NULL,   /* swapchain_set_present_feedback: host owns swapchains */
+    NULL,   /* swapchain_poll_present_feedback */
 };
 
 LnvResult lnv_gpu_metal_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,

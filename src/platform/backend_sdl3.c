@@ -95,6 +95,9 @@ typedef struct LnvSdl_ {
 #if defined(_WIN32)
     HANDLE win32_power_req;
     bool win32_sys_awake;
+    HANDLE wait_timer;                 /* lazy CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (KI-1112) */
+    HANDLE wake_event;                 /* manual-reset event signaled by lnv_sdl_wake */
+    bool wait_timer_init_failed;
     LnvPlatformWindow *presize_window; /* set while the live-resize callback draws ahead of WM_SIZING */
     int presize_w, presize_h;          /* the client size, in pixels, that window is about to take */
 #elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
@@ -122,6 +125,9 @@ typedef struct LnvSdlDialogResult_ {
 struct LnvSdlDialog_ {
     uint64_t request_id;
     Uint32 event_type;                 /* LnvSdl_::dialog_type, for the callback */
+#if defined(_WIN32)
+    DWORD owner_tid;                   /* main thread id for PostThreadMessageW wake */
+#endif
     int filter_count;
     SDL_DialogFileFilter *filters;     /* points into `strings` */
     char *strings;
@@ -782,6 +788,14 @@ static void lnv_sdl_destroy(LnvPlatform *p)
         CloseHandle(s->win32_power_req);
         s->win32_power_req = NULL;
     }
+    if (s->wait_timer != NULL) {
+        (void)CloseHandle(s->wait_timer);
+        s->wait_timer = NULL;
+    }
+    if (s->wake_event != NULL) {
+        (void)CloseHandle(s->wake_event);
+        s->wake_event = NULL;
+    }
 #endif
 #if !defined(_WIN32) && !defined(__APPLE__)
     LNV_ASSERT(s->active_clip_snap == NULL);
@@ -856,12 +870,81 @@ static bool lnv_sdl_drag_needs_short_wait_(const LnvPlatform *p)
     return false;
 }
 
+#if defined(_WIN32)
+#  ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#    define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002u
+#  endif
+
+static HANDLE lnv_sdl_win32_get_wait_timer_(LnvSdl_ *s)
+{
+    if (s->wait_timer != NULL) return s->wait_timer;
+    if (s->wait_timer_init_failed) return NULL;
+    s->wait_timer = CreateWaitableTimerExW(
+        NULL, NULL,
+        CREATE_WAITABLE_TIMER_MANUAL_RESET | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        TIMER_MODIFY_STATE | SYNCHRONIZE);
+    if (s->wait_timer == NULL) s->wait_timer_init_failed = true;
+    return s->wait_timer;
+}
+#endif
+
 static void lnv_sdl_pump(LnvPlatform *p, int64_t timeout_ns)
 {
     SDL_Event e;
     bool has_deadline = (timeout_ns > 0);
     int64_t deadline = has_deadline ? (lnv_time_now_ns() + timeout_ns) : 0;
     if (timeout_ns != 0 && lnv_platform_queue_empty_(p)) {
+#if defined(_WIN32)
+        LnvSdl_ *s = lnv_sdl_(p);
+        const char *drv = SDL_GetCurrentVideoDriver();
+        bool use_win32_timer = (drv != NULL && strcmp(drv, "windows") == 0);
+        HANDLE timer = (use_win32_timer && (has_deadline || lnv_sdl_drag_needs_short_wait_(p)))
+                           ? lnv_sdl_win32_get_wait_timer_(s)
+                           : NULL;
+        if (timer != NULL) {
+            for (;;) {
+                bool short_wait = lnv_sdl_drag_needs_short_wait_(p);
+                int64_t rem_ns;
+                LARGE_INTEGER due;
+                HANDLE handles[2];
+                DWORD n_handles = 1u;
+                DWORD wr;
+                if (s->wake_event != NULL) (void)ResetEvent(s->wake_event);
+                while (SDL_PollEvent(&e)) lnv_sdl_translate_(p, &e);
+                lnv_sdl_pump_drag_and_prefs_(p);
+                if (!lnv_platform_queue_empty_(p) || p->woken) break;
+                if (has_deadline) {
+                    rem_ns = deadline - lnv_time_now_ns();
+                    if (rem_ns <= 0) break;
+                } else {
+                    rem_ns = 20 * LNV_NS_PER_MS;
+                }
+                if (short_wait && rem_ns > 20 * LNV_NS_PER_MS) rem_ns = 20 * LNV_NS_PER_MS;
+                {
+                    int64_t ticks_100ns = (rem_ns > (INT64_MAX - 99)) ? (INT64_MAX / 100) : ((rem_ns + 99) / 100);
+                    if (ticks_100ns < 1) ticks_100ns = 1;
+                    due.QuadPart = -(LONGLONG)ticks_100ns;
+                }
+                if (!SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
+                    int64_t m = rem_ns / 1000000 + (rem_ns % 1000000 != 0);
+                    Sint32 ms = m > INT_MAX ? INT_MAX : (Sint32)m;
+                    if (SDL_WaitEventTimeout(&e, ms)) lnv_sdl_translate_(p, &e);
+                    while (SDL_PollEvent(&e)) lnv_sdl_translate_(p, &e);
+                    lnv_sdl_pump_drag_and_prefs_(p);
+                    break;
+                }
+                handles[0] = timer;
+                if (s->wake_event != NULL) handles[n_handles++] = s->wake_event;
+                wr = MsgWaitForMultipleObjectsEx(n_handles, handles, INFINITE, QS_ALLINPUT, 0u);
+                while (SDL_PollEvent(&e)) lnv_sdl_translate_(p, &e);
+                lnv_sdl_pump_drag_and_prefs_(p);
+                if (!lnv_platform_queue_empty_(p) || p->woken) break;
+                if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED) break;
+                if (!short_wait && (!has_deadline || lnv_time_now_ns() >= deadline)) break;
+            }
+            return;
+        }
+#endif
         for (;;) {
             Sint32 ms = -1;
             bool short_wait = lnv_sdl_drag_needs_short_wait_(p);
@@ -889,10 +972,14 @@ static void lnv_sdl_pump(LnvPlatform *p, int64_t timeout_ns)
 
 static void lnv_sdl_wake(LnvPlatform *p)
 {
+    LnvSdl_ *s = lnv_sdl_(p);
     SDL_Event e;
     SDL_zero(e);
-    e.type = lnv_sdl_(p)->wake_type;
+    e.type = s->wake_type;
     (void)SDL_PushEvent(&e);   /* thread-safe */
+#if defined(_WIN32)
+    if (s->wake_event != NULL) (void)SetEvent(s->wake_event);
+#endif
 }
 
 #if defined(_WIN32)
@@ -2110,6 +2197,9 @@ static LnvResult lnv_sdl_clipboard_clear(LnvPlatform *p)
 static void lnv_sdl_post_dialog_oom_(LnvSdlDialog_ *req, int filter)
 {
     SDL_Event e;
+#if defined(_WIN32)
+    DWORD owner_tid = req->owner_tid; /* copy before push: main thread may free req immediately */
+#endif
     SDL_zerop(&req->fallback_result);
     req->fallback_result.request = req;
     req->fallback_result.filter = filter;
@@ -2120,6 +2210,10 @@ static void lnv_sdl_post_dialog_oom_(LnvSdlDialog_ *req, int filter)
     if (!SDL_PushEvent(&e)) {
         SDL_free(req->strings);
         SDL_free(req);
+    } else {
+#if defined(_WIN32)
+        if (owner_tid != 0u) (void)PostThreadMessageW(owner_tid, WM_NULL, 0, 0);
+#endif
     }
 }
 
@@ -2166,13 +2260,22 @@ static void SDLCALL lnv_sdl_dialog_callback_(void *userdata, const char *const *
             dst += n;
         }
     }
-    SDL_zero(e);
-    e.user.type = req->event_type;
-    e.user.data1 = res;
-    if (!SDL_PushEvent(&e)) {
-        SDL_free(req->strings);
-        SDL_free(req);
-        SDL_free(res);
+    {
+#if defined(_WIN32)
+        DWORD owner_tid = req->owner_tid; /* copy before push: main thread may free req immediately */
+#endif
+        SDL_zero(e);
+        e.user.type = req->event_type;
+        e.user.data1 = res;
+        if (!SDL_PushEvent(&e)) {
+            SDL_free(req->strings);
+            SDL_free(req);
+            SDL_free(res);
+        } else {
+#if defined(_WIN32)
+            if (owner_tid != 0u) (void)PostThreadMessageW(owner_tid, WM_NULL, 0, 0);
+#endif
+        }
     }
 }
 
@@ -2196,6 +2299,9 @@ static LnvResult lnv_sdl_show_file_dialog(LnvPlatform *p, const LnvFileDialogDes
         return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_show_file_dialog: out of memory");
     }
     req->event_type = s->dialog_type;
+#if defined(_WIN32)
+    req->owner_tid = GetCurrentThreadId();
+#endif
     /* Layout of `strings` (SDL_malloc'ed, so suitably aligned): the filter array, then the strings. */
     req->filters = (SDL_DialogFileFilter *)(void *)req->strings;
     off += (size_t)desc->filter_count * sizeof(SDL_DialogFileFilter);
@@ -3516,6 +3622,14 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
     if (SDL_GetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER) == NULL) {
         (void)SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
     }
+    /*
+     * Disable SDL3's unconditional timeBeginPeriod(1) on Windows (KI-1112, T5-PERF-07) so idle
+     * apps never raise the OS timer tick / power draw; lnv_sdl_pump uses a high-resolution
+     * waitable timer with MsgWaitForMultipleObjectsEx for timed waits. Respect an app-set hint.
+     */
+    if (SDL_GetHint(SDL_HINT_TIMER_RESOLUTION) == NULL) {
+        (void)SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, "0");
+    }
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         LnvResult r = lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_Init(VIDEO) (is there a display?)");
         SDL_Quit();
@@ -3531,6 +3645,9 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
         return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_create: out of memory or SDL event types");
     }
     memset(s, 0, sizeof(*s));
+#if defined(_WIN32)
+    s->wake_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+#endif
     s->wake_type = first;
     s->dialog_type = first + 1u;
     s->clock_offset = lnv_time_now_ns() - (int64_t)SDL_GetTicksNS();
@@ -3635,3 +3752,24 @@ void *lnv_sdl_drag_state_for_test_(const LnvPlatform *p)
     return (p != NULL && p->kind == LNV_PLATFORM_BACKEND_SDL3) ? lnv_sdl_const_(p)->drag_state : NULL;
 }
 #endif
+
+void *lnv_sdl_dialog_make_req_for_test_(LnvPlatform *p, uint64_t request_id)
+{
+    LnvSdl_ *s = (p != NULL && p->kind == LNV_PLATFORM_BACKEND_SDL3) ? lnv_sdl_(p) : NULL;
+    LnvSdlDialog_ *req;
+    if (s == NULL) return NULL;
+    req = (LnvSdlDialog_ *)SDL_malloc(sizeof(LnvSdlDialog_));
+    if (req == NULL) return NULL;
+    SDL_zerop(req);
+    req->request_id = request_id;
+    req->event_type = s->dialog_type;
+#if defined(_WIN32)
+    req->owner_tid = GetCurrentThreadId();
+#endif
+    return req;
+}
+
+void lnv_sdl_dialog_fire_cb_for_test_(void *req, const char *const *filelist, int filter)
+{
+    if (req != NULL) lnv_sdl_dialog_callback_(req, filelist, filter);
+}
