@@ -32,8 +32,8 @@ typedef struct LnvWtbItem_ {
     uint64_t cache_cmd_ver;
     uint64_t cache_scope_id;
     LnvCommand cached_cmd;
-    char cached_label[128];
-    char cached_icon[64];
+    char cached_label[LNV_UI_MAX_COMMAND_STR_BYTES + 1u];
+    char cached_icon[LNV_UI_MAX_ICON_NAME_BYTES + 1u];
     char tooltip_buf[384];
     bool cached_enabled;
     bool cached_checkable;
@@ -44,6 +44,9 @@ typedef struct LnvWtbItem_ {
     LnvUiTextCache_ label_tc;
     float nat_main;
     float nat_cross;
+    bool has_saved_nat;
+    float saved_nat_main;
+    float saved_nat_cross;
 } LnvWtbItem_;
 
 typedef struct LnvUiToolBarState_ {
@@ -235,21 +238,24 @@ static void lnv_wtlb_refresh_item_(const LnvUi *ui, const LnvUiToolBarState_ *st
 
     if (cmd.id == 0u) {
         const char *fb = (it->tooltip != NULL && it->tooltip[0] != '\0') ? it->tooltip : it->command_name;
-        (void)lnv_w_strip_mnemonic_(fb, strlen(fb), it->cached_label, sizeof(it->cached_label));
+        (void)snprintf(it->cached_label, sizeof(it->cached_label), "%s", fb);
         (void)snprintf(it->tooltip_buf, sizeof(it->tooltip_buf), "%s", it->cached_label);
         return;
     }
 
     ci = lnv_command_info_default();
     if (lnv_ui_command_get_info(ui, cmd, &ci) != LNV_OK) {
-        (void)lnv_w_strip_mnemonic_(it->command_name, strlen(it->command_name),
-                                    it->cached_label, sizeof(it->cached_label));
+        (void)snprintf(it->cached_label, sizeof(it->cached_label), "%s", it->command_name);
         (void)snprintf(it->tooltip_buf, sizeof(it->tooltip_buf), "%s", it->cached_label);
         return;
     }
 
-    raw_lbl = (ci.label != NULL && ci.label[0] != '\0') ? ci.label : it->command_name;
-    (void)lnv_w_strip_mnemonic_(raw_lbl, strlen(raw_lbl), it->cached_label, sizeof(it->cached_label));
+    if (ci.label != NULL && ci.label[0] != '\0') {
+        raw_lbl = ci.label;
+        (void)lnv_w_strip_mnemonic_(raw_lbl, strlen(raw_lbl), it->cached_label, sizeof(it->cached_label));
+    } else {
+        (void)snprintf(it->cached_label, sizeof(it->cached_label), "%s", it->command_name);
+    }
     if (ci.icon_name != NULL && ci.icon_name[0] != '\0') {
         (void)snprintf(it->cached_icon, sizeof(it->cached_icon), "%s", ci.icon_name);
     }
@@ -266,7 +272,7 @@ static void lnv_wtlb_refresh_item_(const LnvUi *ui, const LnvUiToolBarState_ *st
     }
 
     if (it->tooltip != NULL && it->tooltip[0] != '\0') {
-        (void)lnv_w_strip_mnemonic_(it->tooltip, strlen(it->tooltip), it->tooltip_buf, sizeof(it->tooltip_buf));
+        (void)snprintf(it->tooltip_buf, sizeof(it->tooltip_buf), "%s", it->tooltip);
     } else {
         LnvKeyChord eff[1];
         uint32_t cnt = 0u;
@@ -406,11 +412,29 @@ static void lnv_wtlb_return_overflow_customs_(LnvUi *ui, LnvNode tb_node, LnvUiT
         if (it->custom_node.id != 0u) {
             LnvUiNode_ *cn = lnv_ui_get_node_(ui, it->custom_node);
             if (cn != NULL && cn->parent.id == st->overflow_menu.id && lnv_ui_get_node_(ui, tb_node) != NULL) {
+                LnvNode before_node;
+                uint32_t j;
+                before_node.id = 0u;
+                for (j = i + 1u; j < st->count; ++j) {
+                    if (st->items[j].kind == LNV_TOOLBAR_ITEM_CUSTOM && !st->items[j].in_overflow_menu &&
+                        st->items[j].custom_node.id != 0u) {
+                        const LnvUiNode_ *jn = lnv_ui_get_node_(ui, st->items[j].custom_node);
+                        if (jn != NULL && jn->parent.id == tb_node.id) {
+                            before_node = st->items[j].custom_node;
+                            break;
+                        }
+                    }
+                }
                 (void)lnv_node_detach(ui, it->custom_node);
-                if (lnv_node_append(ui, tb_node, it->custom_node) == LNV_OK) {
-                    cn = lnv_ui_get_node_(ui, it->custom_node);
-                    if (cn != NULL && it->overflowed) {
-                        cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+                {
+                    LnvResult ir = (before_node.id != 0u)
+                        ? lnv_node_insert_before(ui, tb_node, it->custom_node, before_node)
+                        : lnv_node_append(ui, tb_node, it->custom_node);
+                    if (ir == LNV_OK) {
+                        cn = lnv_ui_get_node_(ui, it->custom_node);
+                        if (cn != NULL && it->overflowed) {
+                            cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+                        }
                     }
                 }
             }
@@ -606,15 +630,49 @@ bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_p
 bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiToolBarState_ *st;
+    LnvNode scope;
     uint32_t i;
-    LNV_UNUSED(ui);
     if (n == NULL || n->widget_id != LNV_WIDGET_TOOL_BAR || n->widget_state == NULL) return false;
     st = (const LnvUiToolBarState_ *)n->widget_state;
     if (st->count == 0u) return false;
     if (st->has_overflow) return true;
+    /* Determine the scope this ToolBar would use if it gained focus (matches FOCUS_GAINED NB3). */
+    scope = lnv_wtlb_scope_node_(ui, st, n->self_handle);
+    if (ui->focused_node.id != 0u && ui->focused_node.id != n->self_handle.id) {
+        const LnvUiNode_ *cur = lnv_ui_get_node_(ui, ui->focused_node);
+        uint32_t guard = 0u;
+        while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+            if (cur->widget_id == LNV_WIDGET_TOOL_BAR && cur->widget_state != NULL) {
+                const LnvUiToolBarState_ *ost = (const LnvUiToolBarState_ *)cur->widget_state;
+                if (cur->self_handle.id == n->self_handle.id && st->has_previous_focus &&
+                    st->previous_focus.id != 0u && lnv_ui_get_node_(ui, st->previous_focus) != NULL) {
+                    scope = st->previous_focus;
+                } else if (ost->has_previous_focus && ost->previous_focus.id != 0u &&
+                           ost->previous_focus.id != n->self_handle.id &&
+                           lnv_ui_get_node_(ui, ost->previous_focus) != NULL) {
+                    scope = ost->previous_focus;
+                }
+                break;
+            }
+            if (cur->parent.id == 0u) break;
+            cur = lnv_ui_get_node_(ui, cur->parent);
+        }
+    }
     for (i = 0u; i < st->count; ++i) {
         if (!st->items[i].overflowed && st->items[i].kind == LNV_TOOLBAR_ITEM_COMMAND) {
-            return true;
+            if (st->items[i].cache_valid && st->items[i].cache_cmd_ver == ui->cmd_version &&
+                st->items[i].cache_scope_id == scope.id) {
+                if (st->items[i].cached_enabled) return true;
+            } else {
+                LnvCommand cmd;
+                cmd.id = 0u;
+                if (lnv_ui_find_command(ui, st->items[i].command_name, scope, &cmd) == LNV_OK && cmd.id != 0u) {
+                    LnvCommandInfo ci = lnv_command_info_default();
+                    if (lnv_ui_command_get_info(ui, cmd, &ci) == LNV_OK && ci.enabled) {
+                        return true;
+                    }
+                }
+            }
         }
     }
     return false;
@@ -625,13 +683,15 @@ bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n)
 static LnvResult lnv_wtlb_init_(const LnvWidgetSelf *self)
 {
     LnvUiToolBarState_ *st = (LnvUiToolBarState_ *)self->state;
+    LnvResult r;
     memset(st, 0, sizeof(*st));
     st->hovered_idx = -1;
     st->pressed_idx = -1;
     st->focused_idx = -1;
     /* NB8: internal listener does NOT consume any of the app's 64 listener slots. */
-    (void)lnv_uiev_add_internal_cmd_listener_(self->ui, lnv_wtlb_on_cmd_change_,
-                                              (void *)(uintptr_t)self->node.id, &st->cmd_listener);
+    r = lnv_uiev_add_internal_cmd_listener_(self->ui, lnv_wtlb_on_cmd_change_,
+                                            (void *)(uintptr_t)self->node.id, &st->cmd_listener);
+    if (r != LNV_OK) return r;
     return LNV_OK;
 }
 
@@ -672,25 +732,32 @@ static void lnv_wtlb_compute_item_natural_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         return;
     }
     if (it->kind == LNV_TOOLBAR_ITEM_CUSTOM) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, it->custom_node);
         if (it->in_overflow_menu) {
+            /* Keep the pre-overflow measured size while hosted in the overflow menu so overflow
+               membership never depends on where the node is currently parented (rv429b B1). */
+            if (cn != NULL && cn->parent.id == st->overflow_menu.id && it->has_saved_nat) {
+                it->nat_main = it->saved_nat_main;
+                it->nat_cross = it->saved_nat_cross;
+            }
             return;
         }
-        {
-            LnvUiNode_ *cn = lnv_ui_get_node_(ui, it->custom_node);
-            if (cn != NULL && cn->parent.id == n->self_handle.id) {
-                LnvConstraints cc;
-                LnvMeasureResult cm;
-                cc.min_width = 0.0f;
-                cc.min_height = 0.0f;
-                cc.max_width = INFINITY;
-                cc.max_height = INFINITY;
-                cm = lnv_uilay_measure_node_ext_(ui, cn, cc);
-                w = cm.size.x;
-                h = cm.size.y;
-            }
+        if (cn != NULL && cn->parent.id == n->self_handle.id) {
+            LnvConstraints cc;
+            LnvMeasureResult cm;
+            cc.min_width = 0.0f;
+            cc.min_height = 0.0f;
+            cc.max_width = INFINITY;
+            cc.max_height = INFINITY;
+            cm = lnv_uilay_measure_node_ext_(ui, cn, cc);
+            w = cm.size.x;
+            h = cm.size.y;
+            it->nat_main = vert ? h : w;
+            it->nat_cross = vert ? w : h;
+            it->saved_nat_main = it->nat_main;
+            it->saved_nat_cross = it->nat_cross;
+            it->has_saved_nat = true;
         }
-        it->nat_main = vert ? h : w;
-        it->nat_cross = vert ? w : h;
         return;
     }
 
@@ -1021,6 +1088,7 @@ static void lnv_wtlb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
                 tp.max_width = fmaxf(4.0f, r.w - 4.0f);
                 tp.max_lines = 1u;
                 tp.overflow = 1u;
+                tp.align = 3u; /* LNV_TEXT_ALIGN_LEFT: keep glyphs anchored left before manual centering (RTL safe). */
                 (void)lnv_w_text_cache_measure_(ui, n, &it->label_tc, &tp);
                 if (it->label_tc.valid) {
                     lnv_w_text_cache_draw_(ui, canvas, &it->label_tc,
@@ -1061,6 +1129,7 @@ static void lnv_wtlb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
                 tp.max_width = fmaxf(4.0f, r.w - 4.0f);
                 tp.max_lines = 1u;
                 tp.overflow = 1u;
+                tp.align = 3u; /* LNV_TEXT_ALIGN_LEFT: keep glyphs anchored left before manual centering (RTL safe). */
                 (void)lnv_w_text_cache_measure_(ui, n, &it->label_tc, &tp);
                 if (it->label_tc.valid) {
                     lnv_w_text_cache_draw_(ui, canvas, &it->label_tc,
@@ -1565,15 +1634,29 @@ LnvResult lnv_tool_bar_set_items(LnvUi *ui, LnvNode tool_bar,
         appended++;
     }
 
-    lnv_wtlb_close_overflow_menu_(ui, tool_bar, st);
-    lnv_wtlb_free_items_(ui, tool_bar, st->items, st->count, true);
-    st->items = staging;
-    st->count = count;
-    st->hovered_idx = -1;
-    st->pressed_idx = -1;
-    st->focused_idx = -1;
-    lnv_ui_mark_node_dirty_handle_(ui, tool_bar,
-                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
-                                   LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    {
+        LnvWtbItem_ *old_items;
+        uint32_t old_count;
+        lnv_wtlb_close_overflow_menu_(ui, tool_bar, st);
+        tn = lnv_ui_get_node_(ui, tool_bar);
+        if (tn == NULL || tn->widget_state == NULL) {
+            lnv_wtlb_free_items_(ui, tool_bar, staging, count, false);
+            return LNV_OK;
+        }
+        st = (LnvUiToolBarState_ *)tn->widget_state;
+        old_items = st->items;
+        old_count = st->count;
+        st->items = staging;
+        st->count = count;
+        st->hovered_idx = -1;
+        st->pressed_idx = -1;
+        st->focused_idx = -1;
+        lnv_wtlb_free_items_(ui, tool_bar, old_items, old_count, true);
+    }
+    if (lnv_ui_get_node_(ui, tool_bar) != NULL) {
+        lnv_ui_mark_node_dirty_handle_(ui, tool_bar,
+                                       LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                                       LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    }
     return LNV_OK;
 }
