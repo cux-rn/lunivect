@@ -1176,6 +1176,24 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_window_set_frame_rate_cap",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_window_set_frame_rate_cap(LnvWindow *window, LnvFrameRateCapMode mode, float fps);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_window_frame_rate_cap",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_window_frame_rate_cap(const LnvWindow *window, LnvFrameRateCapMode *out_mode, float *out_fps);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_window_set_present_callback",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_window_set_present_callback(LnvWindow *window, LnvPresentCallback callback, void *user);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_window_a11y_active",
           "header": "lunivect/app.h",
           "signature": "LNV_API bool lnv_window_a11y_active(const LnvWindow *window);",
@@ -1259,9 +1277,29 @@
           "stability": "stable"
         },
         {
+          "name": "LnvFrameRateCapMode",
+          "header": "lunivect/app.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvWindowDesc",
           "header": "lunivect/app.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvPresentInfoFlags",
+          "header": "lunivect/app.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPresentInfo",
+          "header": "lunivect/app.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPresentCallback",
+          "header": "lunivect/app.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvA11yWin32Bridge",
@@ -1316,6 +1354,36 @@
           "header": "lunivect/app.h",
           "value": "0x1u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_FRAME_RATE_CAP_NONE",
+          "header": "lunivect/app.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FRAME_RATE_CAP_FOLLOW_DISPLAY",
+          "header": "lunivect/app.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FRAME_RATE_CAP_FIXED",
+          "header": "lunivect/app.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PRESENT_INFO_DISPLAY_TIME_VALID",
+          "header": "lunivect/app.h",
+          "value": "(1u << 0)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PRESENT_INFO_DROPPED",
+          "header": "lunivect/app.h",
+          "value": "(1u << 1)",
+          "stability": "experimental"
         }
       ]
     },
@@ -2066,6 +2134,7 @@
         "lunivect/core/pak.h",
         "lunivect/core/path.h",
         "lunivect/core/path_ops.h",
+        "lunivect/core/settings.h",
         "lunivect/core/shape_params.h",
         "lunivect/core/text.h",
         "lunivect/core/thread.h",
@@ -3232,6 +3301,138 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_settings_create",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_create(LnvContext *ctx, const LnvSettingsDesc *desc, LnvSettings **out_settings);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_destroy",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API void lnv_settings_destroy(LnvSettings *settings);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_set_bool",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_set_bool(LnvSettings *s, LnvSettingsLayer layer, const char *key, bool v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_set_i64",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_set_i64(LnvSettings *s, LnvSettingsLayer layer, const char *key, int64_t v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_set_f64",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_set_f64(LnvSettings *s, LnvSettingsLayer layer, const char *key, double v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_set_string",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_set_string(LnvSettings *s, LnvSettingsLayer layer, const char *key, const char *utf8);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_set_string_array",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_set_string_array(LnvSettings *s, LnvSettingsLayer layer, const char *key, const char *const *items, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_unset",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_unset(LnvSettings *s, LnvSettingsLayer layer, const char *key);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_clear_layer",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_clear_layer(LnvSettings *s, LnvSettingsLayer layer);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_get_type",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvSettingType lnv_settings_get_type(const LnvSettings *s, const char *key, LnvSettingsLayer *out_origin);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_get_bool",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_get_bool(const LnvSettings *s, const char *key, bool *out_v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_get_i64",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_get_i64(const LnvSettings *s, const char *key, int64_t *out_v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_get_f64",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_get_f64(const LnvSettings *s, const char *key, double *out_v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_get_string",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_get_string(const LnvSettings *s, const char *key, char *out_buf, size_t cap, size_t *out_len);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_get_string_array_count",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_get_string_array_count(const LnvSettings *s, const char *key, uint32_t *out_count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_get_string_array_item",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_get_string_array_item(const LnvSettings *s, const char *key, uint32_t index, char *out_buf, size_t cap, size_t *out_len);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_load_json",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_load_json(LnvSettings *s, LnvSettingsLayer layer, const char *json, size_t len, LnvSettingsLoadReport *out_report);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_save_json",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_save_json(const LnvSettings *s, LnvSettingsLayer layer, LnvStrBuf *out_json);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_load_file",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer, const char *path_utf8, LnvSettingsLoadReport *out_report);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_save_file",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const char *path_utf8);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_add_listener",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API LnvResult lnv_settings_add_listener(LnvSettings *s, const char *key_prefix, LnvSettingsListenerFn fn, void *user, LnvSettingsListenerId *out_id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_settings_remove_listener",
+          "header": "lunivect/core/settings.h",
+          "signature": "LNV_API void lnv_settings_remove_listener(LnvSettings *s, LnvSettingsListenerId id);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_corner_smoothing_to_exponent",
           "header": "lunivect/core/shape_params.h",
           "signature": "LNV_API float lnv_corner_smoothing_to_exponent(float smoothing);",
@@ -4293,6 +4494,46 @@
         {
           "name": "LnvPathMeasure",
           "header": "lunivect/core/path_ops.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettings",
+          "header": "lunivect/core/settings.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettingsLayer",
+          "header": "lunivect/core/settings.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettingType",
+          "header": "lunivect/core/settings.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettingsListenerId",
+          "header": "lunivect/core/settings.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettingsLoadReport",
+          "header": "lunivect/core/settings.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettingsMigrateFn",
+          "header": "lunivect/core/settings.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettingsListenerFn",
+          "header": "lunivect/core/settings.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSettingsDesc",
+          "header": "lunivect/core/settings.h",
           "stability": "experimental"
         },
         {
@@ -6300,6 +6541,96 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_SETTINGS_LAYER_DEFAULT",
+          "header": "lunivect/core/settings.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_LAYER_USER",
+          "header": "lunivect/core/settings.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_LAYER_WORKSPACE",
+          "header": "lunivect/core/settings.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTING_NONE",
+          "header": "lunivect/core/settings.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTING_BOOL",
+          "header": "lunivect/core/settings.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTING_INT64",
+          "header": "lunivect/core/settings.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTING_DOUBLE",
+          "header": "lunivect/core/settings.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTING_STRING",
+          "header": "lunivect/core/settings.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTING_STRING_ARRAY",
+          "header": "lunivect/core/settings.h",
+          "value": "5u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_MAX_JSON_BYTES",
+          "header": "lunivect/core/settings.h",
+          "value": "(1024u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_MAX_KEYS",
+          "header": "lunivect/core/settings.h",
+          "value": "2048u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_MAX_KEY_BYTES",
+          "header": "lunivect/core/settings.h",
+          "value": "128u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_MAX_STRING_BYTES",
+          "header": "lunivect/core/settings.h",
+          "value": "(16u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_MAX_ARRAY_ITEMS",
+          "header": "lunivect/core/settings.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SETTINGS_MAX_LISTENERS",
+          "header": "lunivect/core/settings.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_CORNER_SHAPE_ROUND",
           "header": "lunivect/core/shape_params.h",
           "value": "0u",
@@ -7667,6 +7998,24 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_gpu_swapchain_present_count",
+          "header": "lunivect/gpu.h",
+          "signature": "LNV_API uint64_t lnv_gpu_swapchain_present_count(const LnvGpuSwapchain *swapchain);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_gpu_swapchain_set_present_feedback",
+          "header": "lunivect/gpu.h",
+          "signature": "LNV_API LnvResult lnv_gpu_swapchain_set_present_feedback(LnvGpuSwapchain *swapchain, bool enabled);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_gpu_swapchain_poll_present_feedback",
+          "header": "lunivect/gpu.h",
+          "signature": "LNV_API uint32_t lnv_gpu_swapchain_poll_present_feedback(LnvGpuSwapchain *swapchain, LnvGpuPresentFeedback *out, uint32_t capacity);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_gpu_acquire_command_buffer",
           "header": "lunivect/gpu.h",
           "signature": "LNV_API LnvResult lnv_gpu_acquire_command_buffer(LnvGpuDevice *device, LnvGpuCommandBuffer **out_cmd);",
@@ -8377,6 +8726,11 @@
           "name": "LnvGpuSwapchainDesc",
           "header": "lunivect/gpu.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvGpuPresentFeedback",
+          "header": "lunivect/gpu.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvGpuLoadOp",
@@ -9940,6 +10294,12 @@
           "header": "lunivect/gpu.h",
           "value": "1u",
           "stability": "experimental"
+        },
+        {
+          "name": "LNV_GPU_PRESENT_FEEDBACK_DROPPED",
+          "header": "lunivect/gpu.h",
+          "value": "(1u << 0)",
+          "stability": "stable"
         },
         {
           "name": "LNV_GPU_LOAD_CLEAR",
@@ -13918,6 +14278,66 @@
           "stability": "stable"
         },
         {
+          "name": "LnvFilterKind",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterTileMode",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterBlur",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterShadow",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterColorMatrix",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterMorphology",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterLutMode",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterLut",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterOutline",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterFade",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterNoise",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterOp",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvCanvasLayer",
           "header": "lunivect/render2d.h",
           "stability": "stable"
@@ -14035,6 +14455,144 @@
           "name": "LNV_CANVAS_MAX_LAYER_DEPTH",
           "header": "lunivect/render2d.h",
           "value": "8u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_MAX_LAYER_FILTERS",
+          "header": "lunivect/render2d.h",
+          "value": "16u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_FILTER_MAX_SIGMA_PX",
+          "header": "lunivect/render2d.h",
+          "value": "256.0f",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_FILTER_MAX_RADIUS_PX",
+          "header": "lunivect/render2d.h",
+          "value": "64.0f",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_FILTER_NONE",
+          "header": "lunivect/render2d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_GAUSSIAN_BLUR",
+          "header": "lunivect/render2d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_DROP_SHADOW",
+          "header": "lunivect/render2d.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_INNER_SHADOW",
+          "header": "lunivect/render2d.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_COLOR_MATRIX",
+          "header": "lunivect/render2d.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_MORPHOLOGY",
+          "header": "lunivect/render2d.h",
+          "value": "5u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_COLOR_LUT",
+          "header": "lunivect/render2d.h",
+          "value": "6u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_OUTLINE",
+          "header": "lunivect/render2d.h",
+          "value": "7u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_FADE",
+          "header": "lunivect/render2d.h",
+          "value": "8u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_NOISE",
+          "header": "lunivect/render2d.h",
+          "value": "9u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_TILE_DECAL",
+          "header": "lunivect/render2d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_TILE_CLAMP",
+          "header": "lunivect/render2d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_TILE_MIRROR",
+          "header": "lunivect/render2d.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_TILE_REPEAT",
+          "header": "lunivect/render2d.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_SHADOW_ONLY",
+          "header": "lunivect/render2d.h",
+          "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_FILTER_LUT_CURVES",
+          "header": "lunivect/render2d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_LUT_GRADIENT",
+          "header": "lunivect/render2d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_LUT_CUBE",
+          "header": "lunivect/render2d.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_OUTLINE_ONLY",
+          "header": "lunivect/render2d.h",
+          "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_FILTER_NOISE_COLOR",
+          "header": "lunivect/render2d.h",
+          "value": "0x1u",
           "stability": "stable"
         },
         {
@@ -15774,7 +16332,7 @@
         {
           "name": "LNV_GLYPH_RASTER_COLOR",
           "header": "lunivect/text.h",
-          "value": "1u    /* the glyph's color data (COLRv1, else COLRv0, else CBDT/sbix) as",
+          "value": "1u",
           "stability": "stable"
         },
         {

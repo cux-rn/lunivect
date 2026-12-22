@@ -378,6 +378,7 @@ LNV_API LnvResult lnv_ui_keymap_set_chord_timeout_ms(LnvUi *ui, uint32_t timeout
  * Set user keymap overrides for `command_name` (up to 4 chords; `count == 0` explicitly unbinds
  * the command's default shortcut). `chords[0]` is used for display text. Retains overrides even
  * if `command_name` is not registered yet. Rebuilds key index and emits `LNV_COMMAND_CHANGE_SHORTCUT`.
+ * Each call walks the UI tree once to refresh menu shortcuts; use `lnv_ui_keymap_load_json` for bulk updates.
  * @thread owner-thread
  * @ownership Borrows `ui`, `command_name`, and `chords[0..count-1]` (deep-copied).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (>4 chords or >2048 bindings),

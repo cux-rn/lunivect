@@ -1,0 +1,23 @@
+{
+  "source": "render2d_filter.hlsl",
+  "entries": [
+    { "stage": "vertex", "entry": "vs_filter" },
+    { "stage": "fragment", "entry": "ps_filter_sample" },
+    { "stage": "fragment", "entry": "ps_filter_blur" },
+    { "stage": "fragment", "entry": "ps_filter_morph" },
+    { "stage": "fragment", "entry": "ps_filter_shadow" },
+    { "stage": "fragment", "entry": "ps_filter_matrix" },
+    { "stage": "fragment", "entry": "ps_filter_tile" },
+    { "stage": "fragment", "entry": "ps_filter_lut" },
+    { "stage": "fragment", "entry": "ps_filter_fade" },
+    { "stage": "fragment", "entry": "ps_filter_noise" },
+    { "stage": "fragment", "entry": "ps_filter_edge" },
+    { "stage": "fragment", "entry": "ps_filter_outline" }
+  ],
+  "bindings": {
+    "FilterParams": { "group": 0, "binding": 0 },
+    "tex0": { "group": 1, "binding": 0 },
+    "tex1": { "group": 1, "binding": 1 },
+    "smp_linear": { "group": 1, "binding": 2 }
+  }
+}

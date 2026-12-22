@@ -1088,6 +1088,51 @@ LNV_API LnvResult lnv_gpu_swapchain_acquire(LnvGpuSwapchain *swapchain, LnvGpuTe
 /** Present the acquired image after the commands rendering to it were submitted. @thread owner thread @ownership Borrows `swapchain`. @return LNV_OK, LNV_ERR_PRECONDITION, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD. */
 LNV_API LnvResult lnv_gpu_swapchain_present(LnvGpuSwapchain *swapchain);
 
+/* ==== Swapchain presentation feedback (RFC-0033 §2.3) ========================================== */
+
+#define LNV_GPU_PRESENT_FEEDBACK_DROPPED (1u << 0)
+
+/**
+ * When a presented image appeared on the display. Array element, no `size`.
+ * @stability experimental
+ */
+typedef struct LnvGpuPresentFeedback {
+    uint64_t present;      /* lnv_gpu_swapchain_present_count right after that present */
+    int64_t display_ns;    /* lnv_time_now_ns domain; -1 = not known */
+    uint32_t flags;        /* LNV_GPU_PRESENT_FEEDBACK_DROPPED */
+    uint32_t reserved;     /* 0 */
+} LnvGpuPresentFeedback;
+
+/**
+ * Successful presents since `swapchain` was created; resizing does not reset it.
+ * @thread owner thread
+ * @ownership Borrows `swapchain`.
+ * @return Monotonic count starting at 0 (0 if `swapchain` is NULL).
+ * @stability experimental
+ */
+LNV_API uint64_t lnv_gpu_swapchain_present_count(const LnvGpuSwapchain *swapchain);
+
+/**
+ * Enable or disable display-time feedback collection on `swapchain`. Off by default.
+ * @thread owner thread
+ * @ownership Borrows `swapchain`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL), LNV_ERR_UNSUPPORTED (backend or swapchain has no display times),
+ *         LNV_ERR_DEVICE_LOST, LNV_ERR_WRONG_THREAD, or backend error.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_gpu_swapchain_set_present_feedback(LnvGpuSwapchain *swapchain, bool enabled);
+
+/**
+ * Take up to `capacity` presentation feedback records in ascending `present` order. Never blocks.
+ * Receiving feedback for present `N` guarantees earlier pending presents `< N` will not receive feedback.
+ * @thread owner thread
+ * @ownership Borrows `swapchain`; writes caller-owned `out[0..return-1]`.
+ * @return Number of records written (0 if none, disabled, or `swapchain`/`out` is NULL or `capacity == 0`).
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_gpu_swapchain_poll_present_feedback(LnvGpuSwapchain *swapchain,
+                                                         LnvGpuPresentFeedback *out, uint32_t capacity);
+
 /* ==== Command recording ======================================================================= */
 
 typedef uint32_t LnvGpuLoadOp;

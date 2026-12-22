@@ -1,0 +1,2228 @@
+/*
+ * Lunivect Render2D tests - layer filter chains (T6-FX-03, RFC-0029 §3.2).
+ * SPDX-License-Identifier: MIT
+ *
+ * Results are compared pixel by pixel with a slow reference computed here in floating point: a full
+ * Gaussian convolution, a direct maximum over the structuring element, and so on. The reference knows
+ * nothing about grids, regions or texture reuse, which is where the GPU implementation can go wrong.
+ */
+#include "lnv_test.h"
+#include "lunivect/core.h"
+#include "lunivect/gpu.h"
+#include "lunivect/render2d.h"
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+#  include "render2d_internal.h"
+#endif
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define FT_W 160
+#define FT_H 120
+#define FT_PITCH 768u     /* 160 * 4 rounded up to LNV_GPU_COPY_PITCH_ALIGNMENT (256) */
+#define FT_PAD 180        /* reference border: the reach of the largest sigma tested, plus offsets */
+#define FT_RW (FT_W + 2 * FT_PAD)
+#define FT_RH (FT_H + 2 * FT_PAD)
+
+typedef struct FtFx {
+    LnvTrackingAllocator tracker;
+    LnvContext *ctx;
+    LnvLogSink sink;
+    int warnings;
+    char last[256];
+    LnvGpuDevice *dev;
+    LnvRender2D *r2d;
+    LnvGpuTexture rt;
+    LnvGpuBuffer rb;
+    unsigned char *px;    /* FT_PITCH * FT_H, the last read-back */
+} FtFx;
+
+static void ft_log(void *user, const LnvLogRecord *rec)
+{
+    FtFx *f = (FtFx *)user;
+    if (rec->message == NULL || strncmp(rec->message, "LNV_ERR_", 8) == 0 || rec->level < LNV_LOG_WARN) return;
+    f->warnings++;
+    snprintf(f->last, sizeof(f->last), "%s", rec->message);
+}
+
+static bool ft_env(const char *name)
+{
+    const char *v = getenv(name);
+    return v != NULL && v[0] != '\0' && strcmp(v, "0") != 0;
+}
+
+static uint32_t ft_flags(LnvGpuBackend b)
+{
+    uint32_t f = LNV_GPU_DEVICE_DEBUG;
+    if (b == LNV_GPU_BACKEND_D3D11 && !ft_env("LNV_TEST_D3D11_HARDWARE")) f |= LNV_GPU_DEVICE_SOFTWARE;
+    if (b == LNV_GPU_BACKEND_D3D12 && !ft_env("LNV_TEST_D3D12_HARDWARE")) f |= LNV_GPU_DEVICE_SOFTWARE;
+    if (b == LNV_GPU_BACKEND_VULKAN) {
+        if (!ft_env("LNV_TEST_VK_HARDWARE")) f |= LNV_GPU_DEVICE_SOFTWARE;
+        if (!ft_env("LNV_TEST_VK_VALIDATION")) f &= ~LNV_GPU_DEVICE_DEBUG;
+    }
+    return f;
+}
+
+static void ft_destroy(FtFx *f)
+{
+    if (f->dev != NULL) {
+        (void)lnv_gpu_wait_idle(f->dev);
+        if (f->rb.id != 0u) lnv_gpu_buffer_destroy(f->dev, f->rb);
+        if (f->rt.id != 0u) lnv_gpu_texture_destroy(f->dev, f->rt);
+        if (f->r2d != NULL) lnv_render2d_destroy(f->r2d);
+        lnv_gpu_device_destroy(f->dev);
+    }
+    if (f->warnings != 0) lnv_test_failf(__FILE__, __LINE__, "%d unexpected warnings (last: %s)", f->warnings, f->last);
+    if (f->ctx != NULL) {
+        LnvAllocStats st;
+        lnv_context_destroy(f->ctx);
+        lnv_tracking_allocator_stats(&f->tracker, &st);
+        LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+        lnv_tracking_allocator_destroy(&f->tracker);
+    }
+    free(f->px);
+    memset(f, 0, sizeof(*f));
+}
+
+static bool ft_init(FtFx *f, LnvGpuBackend backend, LnvGpuFormat fmt)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuTextureDesc td;
+    LnvGpuBufferDesc bd;
+    LnvResult r;
+    memset(f, 0, sizeof(*f));
+    f->px = (unsigned char *)calloc(FT_PITCH, FT_H);
+    if (f->px == NULL) return false;
+    f->sink = lnv_log_sink_init();
+    f->sink.write = ft_log;
+    f->sink.user = f;
+    f->sink.min_level = LNV_LOG_WARN;
+    lnv_tracking_allocator_init(&f->tracker, lnv_default_allocator());
+    cd.log = &f->sink;
+    cd.allocator = &f->tracker.iface;
+    if (lnv_context_create(&cd, &f->ctx) != LNV_OK) return false;
+    dd.backend = backend;
+    dd.flags = ft_flags(backend);
+    r = lnv_gpu_device_create(f->ctx, &dd, &f->dev);
+    if (r != LNV_OK) {
+        if (backend == LNV_GPU_BACKEND_VULKAN && ft_env("LNV_TEST_VK_OPTIONAL")) {
+            printf("  SKIP render2d.vulkan filters: %s\n", lnv_context_last_error(f->ctx));
+        } else if (backend == LNV_GPU_BACKEND_GLES3 && r == LNV_ERR_UNSUPPORTED && !ft_env("LNV_TEST_GLES3_REQUIRED")) {
+            printf("  SKIP render2d.gles3 filters (GL 3.3 unavailable; LNV_TEST_GLES3_REQUIRED=1 makes this fail): %s\n",
+                   lnv_context_last_error(f->ctx));
+        } else {
+            lnv_test_failf(__FILE__, __LINE__, "device: %s", lnv_context_last_error(f->ctx));
+        }
+        ft_destroy(f);
+        return false;
+    }
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = fmt;
+    td.width = FT_W;
+    td.height = FT_H;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    td.debug_name = "test.filters.rt";
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)FT_PITCH * FT_H;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    bd.debug_name = "test.filters.rb";
+    if (lnv_render2d_create(f->dev, NULL, &f->r2d) != LNV_OK || lnv_gpu_texture_create(f->dev, &td, NULL, &f->rt) != LNV_OK ||
+        lnv_gpu_buffer_create(f->dev, &bd, NULL, &f->rb) != LNV_OK) {
+        lnv_test_failf(__FILE__, __LINE__, "setup: %s", lnv_context_last_error(f->ctx));
+        ft_destroy(f);
+        return false;
+    }
+    return true;
+}
+
+typedef void (*FtDraw)(LnvCanvas *c, void *user);
+
+static LnvResult ft_render(FtFx *f, float scale, LnvColor8 clear, FtDraw draw, void *user)
+{
+    LnvRender2DTarget t;
+    LnvCanvas *c = NULL;
+    LnvResult r;
+    memset(&t, 0, sizeof(t));
+    t.size = (uint32_t)sizeof(t);
+    t.texture = f->rt;
+    t.load = LNV_GPU_LOAD_CLEAR;
+    t.clear_color = clear;
+    t.content_scale = scale;
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f->dev, NULL));
+    LNV_CHECK_OK(lnv_render2d_begin(f->r2d, &t, &c));
+    draw(c, user);
+    r = lnv_render2d_end(f->r2d, c, NULL);
+    LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+    return r;
+}
+
+#if defined(LNV_RENDER2D_HAS_FILTERS) && !LNV_RENDER2D_HAS_FILTERS
+
+/* ---- Built with LNV_RENDER2D_FILTERS=OFF ------------------------------------------------------------ */
+
+typedef struct FtDisabled {
+    LnvContext *ctx;
+    uint32_t count;
+} FtDisabled;
+
+static void ft_draw_disabled(LnvCanvas *c, void *user)
+{
+    const FtDisabled *d = (const FtDisabled *)user;
+    LnvPaint ink = lnv_paint_solid(lnv_color8(200u, 40u, 30u, 255u));
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvFilterOp op = lnv_filter_blur(4.0f);
+    l.filters = &op;
+    l.filter_count = d->count;
+    lnv_canvas_push_layer(c, &l);
+    if (lnv_canvas_error(c) != LNV_OK) {   /* the message says which option to turn on */
+        LNV_CHECK(strstr(lnv_context_last_error(d->ctx), "LNV_RENDER2D_FILTERS") != NULL);
+        return;
+    }
+    lnv_canvas_fill_rect(c, lnv_rect(20, 20, 40, 40), &ink);
+    lnv_canvas_pop(c);
+}
+
+/* A filter is refused, never ignored; layers without filters keep working. */
+static void run_filter_disabled(LnvGpuBackend backend)
+{
+    FtFx f;
+    FtDisabled d;
+    LnvColor8 clear = {255u, 255u, 255u, 255u};
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    d.ctx = f.ctx;
+    d.count = 1u;
+    LNV_CHECK(ft_render(&f, 1.0f, clear, ft_draw_disabled, &d) == LNV_ERR_UNSUPPORTED);
+    d.count = 0u;
+    LNV_CHECK_OK(ft_render(&f, 1.0f, clear, ft_draw_disabled, &d));
+    ft_destroy(&f);
+}
+
+#define DEFINE_FILTER_SUITE(name, backend_enum)                                                      \
+    static void ft_##name##_disabled(void) { run_filter_disabled(backend_enum); }                    \
+    LNV_TEST_SUITE(render2d_filters_##name) = {                                                      \
+        {"render2d." #name ".filter_disabled", ft_##name##_disabled},                                \
+    };                                                                                               \
+    LNV_TEST_SUITE_COUNT(render2d_filters_##name);
+
+#else
+
+static void ft_read(FtFx *f)
+{
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f->dev, NULL));
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f->dev, &cmd) == LNV_OK);
+    memset(&reg, 0, sizeof(reg));
+    reg.width = FT_W;
+    reg.height = FT_H;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, f->rt, &reg, f->rb, 0u, FT_PITCH);
+    LNV_CHECK_OK(lnv_gpu_submit(f->dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+    LNV_CHECK_OK(lnv_gpu_wait_idle(f->dev));
+    LNV_CHECK_OK(lnv_gpu_buffer_read(f->dev, f->rb, 0u, f->px, (uint64_t)FT_PITCH * FT_H));
+}
+
+/* ---- Reference images: premultiplied floats, pixel (0, 0) of the target at (FT_PAD, FT_PAD) ------- */
+
+typedef struct Ref {
+    float *p;   /* FT_RW * FT_RH * 4 */
+} Ref;
+
+static Ref ref_new(void)
+{
+    Ref r;
+    r.p = (float *)calloc((size_t)FT_RW * FT_RH * 4u, sizeof(float));
+    if (r.p == NULL) {
+        fprintf(stderr, "out of memory for a reference image\n");
+        exit(2);
+    }
+    return r;
+}
+
+static float *ref_at(Ref r, int x, int y) { return r.p + ((size_t)y * FT_RW + (size_t)x) * 4u; }
+
+/* Source-over a solid rectangle given in target pixels; it may reach outside the target. */
+static void ref_rect(Ref r, int x, int y, int w, int h, LnvColor8 c)
+{
+    int i, j, k;
+    float a = (float)c.a / 255.0f, s[4];
+    s[0] = (float)c.r / 255.0f * a;
+    s[1] = (float)c.g / 255.0f * a;
+    s[2] = (float)c.b / 255.0f * a;
+    s[3] = a;
+    for (j = y; j < y + h; ++j) {
+        for (i = x; i < x + w; ++i) {
+            float *d;
+            if (i < -FT_PAD || j < -FT_PAD || i >= FT_W + FT_PAD || j >= FT_H + FT_PAD) continue;
+            d = ref_at(r, i + FT_PAD, j + FT_PAD);
+            for (k = 0; k < 4; ++k) d[k] = s[k] + d[k] * (1.0f - a);
+        }
+    }
+}
+
+static void ref_blur(Ref r, float sigma_x, float sigma_y)
+{
+    int axis;
+    float *line = (float *)malloc((size_t)(FT_RW > FT_RH ? FT_RW : FT_RH) * 4u * sizeof(float));
+    LNV_REQUIRE(line != NULL);
+    for (axis = 0; axis < 2; ++axis) {
+        float s = axis == 0 ? sigma_x : sigma_y, w[400], sum = 1.0f;
+        int n = axis == 0 ? FT_RW : FT_RH, lines = axis == 0 ? FT_RH : FT_RW, rad = (int)ceilf(4.0f * s), i, j, k, m;
+        if (s <= 0.0f) continue;
+        w[0] = 1.0f;
+        for (i = 1; i <= rad; ++i) {
+            w[i] = expf(-0.5f * (float)(i * i) / (s * s));
+            sum += 2.0f * w[i];
+        }
+        for (j = 0; j < lines; ++j) {
+            for (i = 0; i < n; ++i) {
+                float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                for (m = -rad; m <= rad; ++m) {
+                    const float *q;
+                    if (i + m < 0 || i + m >= n) continue;
+                    q = axis == 0 ? ref_at(r, i + m, j) : ref_at(r, j, i + m);
+                    if (q[3] == 0.0f) continue;
+                    for (k = 0; k < 4; ++k) acc[k] += q[k] * w[m < 0 ? -m : m];
+                }
+                for (k = 0; k < 4; ++k) line[i * 4 + k] = acc[k] / sum;
+            }
+            for (i = 0; i < n; ++i) memcpy(axis == 0 ? ref_at(r, i, j) : ref_at(r, j, i), line + i * 4, 4u * sizeof(float));
+        }
+    }
+    free(line);
+}
+
+static void ref_morph(Ref r, int rx, int ry, bool erode)
+{
+    Ref src = ref_new();
+    int x, y, i, j, k;
+    memcpy(src.p, r.p, (size_t)FT_RW * FT_RH * 4u * sizeof(float));
+    for (y = ry; y < FT_RH - ry; ++y) {
+        for (x = rx; x < FT_RW - rx; ++x) {
+            float *d = ref_at(r, x, y);
+            for (j = -ry; j <= ry; ++j) {
+                for (i = -rx; i <= rx; ++i) {
+                    const float *q = ref_at(src, x + i, y + j);
+                    for (k = 0; k < 4; ++k) {
+                        if (erode ? q[k] < d[k] : q[k] > d[k]) d[k] = q[k];
+                    }
+                }
+            }
+        }
+    }
+    free(src.p);
+}
+
+/* Shadow of `img`, combined with it as filter `kind` does. */
+static void ref_shadow(Ref img, LnvFilterKind kind, int dx, int dy, float sigma, int spread, LnvColor8 col, bool only)
+{
+    Ref cov = ref_new();
+    bool inner = kind == LNV_FILTER_INNER_SHADOW;
+    float a = (float)col.a / 255.0f, rgb[3];
+    int x, y, k;
+    rgb[0] = (float)col.r / 255.0f;
+    rgb[1] = (float)col.g / 255.0f;
+    rgb[2] = (float)col.b / 255.0f;
+    for (y = 0; y < FT_RH; ++y) {
+        for (x = 0; x < FT_RW; ++x) {
+            int sx = x - dx, sy = y - dy;
+            if (sx >= 0 && sy >= 0 && sx < FT_RW && sy < FT_RH) ref_at(cov, x, y)[3] = ref_at(img, sx, sy)[3];
+        }
+    }
+    if (spread != 0) ref_morph(cov, abs(spread), abs(spread), (spread < 0) != inner);
+    ref_blur(cov, sigma, sigma);
+    for (y = 0; y < FT_RH; ++y) {
+        for (x = 0; x < FT_RW; ++x) {
+            float *d = ref_at(img, x, y), c = ref_at(cov, x, y)[3];
+            float sa = a * (inner ? 1.0f - c : c);
+            if (inner) {
+                for (k = 0; k < 3; ++k) d[k] = d[k] * (1.0f - sa) + rgb[k] * sa * d[3];
+            } else {
+                float keep = only ? 0.0f : 1.0f, under = only ? 1.0f : 1.0f - d[3];
+                for (k = 0; k < 3; ++k) d[k] = d[k] * keep + rgb[k] * sa * under;
+                d[3] = d[3] * keep + sa * under;
+            }
+        }
+    }
+    free(cov.p);
+}
+
+/* Largest channel difference between the read-back and `img` over an opaque background. */
+static int ref_compare(const FtFx *f, Ref img, LnvColor8 bg, int x0, int y0, int x1, int y1, int *out_x, int *out_y)
+{
+    int x, y, k, worst = 0;
+    float b[3];
+    b[0] = (float)bg.r / 255.0f;
+    b[1] = (float)bg.g / 255.0f;
+    b[2] = (float)bg.b / 255.0f;
+    for (y = y0; y < y1; ++y) {
+        for (x = x0; x < x1; ++x) {
+            const unsigned char *g = f->px + (size_t)y * FT_PITCH + (size_t)x * 4u;
+            const float *s = ref_at(img, x + FT_PAD, y + FT_PAD);
+            for (k = 0; k < 3; ++k) {
+                float v = s[k] + b[k] * (1.0f - s[3]);
+                int d = abs((int)g[k] - (int)(255.0f * (v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v)) + 0.5f));
+                if (d > worst) {
+                    worst = d;
+                    *out_x = x;
+                    *out_y = y;
+                }
+            }
+        }
+    }
+    return worst;
+}
+
+#define FT_COMPARE(f, img, tol, what)                                                                                \
+    do {                                                                                                             \
+        int ex_ = 0, ey_ = 0, e_ = ref_compare((f), (img), ft_bg, 0, 0, FT_W, FT_H, &ex_, &ey_);                      \
+        if (e_ > (tol)) {                                                                                            \
+            const unsigned char *g_ = (f)->px + (size_t)ey_ * FT_PITCH + (size_t)ex_ * 4u;                            \
+            const float *s_ = ref_at((img), ex_ + FT_PAD, ey_ + FT_PAD);                                             \
+            lnv_test_failf(__FILE__, __LINE__, "%s: off by %d at (%d,%d): got (%d,%d,%d), layer (%.3f,%.3f,%.3f,%.3f)", \
+                           (what), e_, ex_, ey_, g_[0], g_[1], g_[2], (double)s_[0], (double)s_[1], (double)s_[2],     \
+                           (double)s_[3]);                                                                           \
+        }                                                                                                            \
+    } while (0)
+
+/* ---- Scenes ---------------------------------------------------------------------------------------- */
+
+static const LnvColor8 ft_bg = {230u, 236u, 240u, 255u};
+
+/* Three overlapping rectangles: one opaque, one translucent, one reaching out of the target on the left. */
+static void ft_content(LnvCanvas *c, void *user)
+{
+    LnvPaint a = lnv_paint_solid(lnv_color8(200u, 40u, 30u, 255u));
+    LnvPaint b = lnv_paint_solid(lnv_color8(20u, 90u, 210u, 160u));
+    LnvPaint d = lnv_paint_solid(lnv_color8(10u, 150u, 60u, 255u));
+    LNV_UNUSED(user);
+    lnv_canvas_fill_rect(c, lnv_rect(50, 30, 50, 40), &a);
+    lnv_canvas_fill_rect(c, lnv_rect(80, 50, 44, 34), &b);
+    lnv_canvas_fill_rect(c, lnv_rect(-60, 40, 72, 50), &d);
+}
+
+static Ref ft_content_ref(void)
+{
+    Ref r = ref_new();
+    ref_rect(r, 50, 30, 50, 40, lnv_color8(200u, 40u, 30u, 255u));
+    ref_rect(r, 80, 50, 44, 34, lnv_color8(20u, 90u, 210u, 160u));
+    ref_rect(r, -60, 40, 72, 50, lnv_color8(10u, 150u, 60u, 255u));
+    return r;
+}
+
+typedef struct FtLayer {
+    const LnvFilterOp *ops;
+    uint32_t count;
+    LnvRect bounds;
+    float opacity;
+    float parent_opacity;     /* 0 = none pushed */
+    LnvCanvasBlend blend;
+    LnvRect clip;             /* w = 0: none pushed */
+} FtLayer;
+
+static void ft_draw_layer(LnvCanvas *c, void *user)
+{
+    const FtLayer *l = (const FtLayer *)user;
+    LnvCanvasLayer d = lnv_canvas_layer_default();
+    d.bounds = l->bounds;
+    d.opacity = l->opacity;
+    d.filters = l->ops;
+    d.filter_count = l->count;
+    d.blend = l->blend;
+    if (l->clip.w > 0.0f) lnv_canvas_push_clip_rect(c, l->clip);
+    if (l->parent_opacity > 0.0f) lnv_canvas_push_opacity(c, l->parent_opacity);
+    lnv_canvas_push_layer(c, &d);
+    ft_content(c, NULL);
+    lnv_canvas_pop(c);
+    if (l->clip.w > 0.0f) lnv_canvas_pop(c);
+    if (l->parent_opacity > 0.0f) lnv_canvas_pop(c);
+}
+
+static void ft_run_layer(FtFx *f, const LnvFilterOp *ops, uint32_t count, LnvRect bounds)
+{
+    FtLayer l;
+    memset(&l, 0, sizeof(l));
+    l.ops = ops;
+    l.count = count;
+    l.bounds = bounds;
+    l.opacity = 1.0f;
+    LNV_CHECK_OK(ft_render(f, 1.0f, ft_bg, ft_draw_layer, &l));
+    ft_read(f);
+}
+
+/* ---- Tests ----------------------------------------------------------------------------------------- */
+
+static void run_filter_blur(LnvGpuBackend backend)
+{
+    /* On both sides of every change of grid (5, 10, 20, 40), where a coarser one starts. */
+    static const float sigmas[] = {0.3f, 0.5f, 1.0f, 2.0f, 3.0f, 5.0f, 5.1f, 7.0f, 10.0f, 10.1f, 14.0f, 20.0f, 20.1f, 40.0f, 40.1f};
+    FtFx f;
+    uint32_t i;
+    LnvRect none = lnv_rect(0, 0, 0, 0);
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    for (i = 0u; i < sizeof(sigmas) / sizeof(sigmas[0]); ++i) {
+        LnvFilterOp op = lnv_filter_blur(sigmas[i]);
+        Ref want = ft_content_ref();
+        char what[64];
+        snprintf(what, sizeof(what), "sigma %.1f", (double)sigmas[i]);
+        ref_blur(want, sigmas[i], sigmas[i]);
+        ft_run_layer(&f, &op, 1u, none);
+        FT_COMPARE(&f, want, 3, what);
+        ft_run_layer(&f, &op, 1u, lnv_rect(-60, 30, 184, 60));   /* the content's exact bounds: same picture */
+        FT_COMPARE(&f, want, 3, what);
+        free(want.p);
+    }
+    {   /* different and one-sided sigmas */
+        static const float xy[4][2] = {{5.0f, 0.0f}, {0.0f, 9.0f}, {14.0f, 2.0f}, {1.5f, 30.0f}};
+        for (i = 0u; i < 4u; ++i) {
+            LnvFilterOp op = lnv_filter_blur(0.0f);
+            Ref want = ft_content_ref();
+            op.u.blur.sigma_x = xy[i][0];
+            op.u.blur.sigma_y = xy[i][1];
+            ref_blur(want, xy[i][0], xy[i][1]);
+            ft_run_layer(&f, &op, 1u, none);
+            FT_COMPARE(&f, want, 3, "sigma x != y");
+            free(want.p);
+        }
+    }
+    ft_destroy(&f);
+}
+
+/* Fill the border around the image (x, y, w, h) as tile mode `mode` continues it. */
+static void ref_tile(Ref r, LnvFilterTileMode mode, int x, int y, int w, int h)
+{
+    int i, j;
+    for (j = 0; j < FT_RH; ++j) {
+        for (i = 0; i < FT_RW; ++i) {
+            int u = i - FT_PAD - x, v = j - FT_PAD - y;
+            if (mode == LNV_FILTER_TILE_CLAMP) {
+                u = u < 0 ? 0 : (u >= w ? w - 1 : u);
+                v = v < 0 ? 0 : (v >= h ? h - 1 : v);
+            } else if (mode == LNV_FILTER_TILE_REPEAT) {
+                u = ((u % w) + w) % w;
+                v = ((v % h) + h) % h;
+            } else {
+                u = ((u % (2 * w)) + 2 * w) % (2 * w);
+                v = ((v % (2 * h)) + 2 * h) % (2 * h);
+                if (u >= w) u = 2 * w - 1 - u;
+                if (v >= h) v = 2 * h - 1 - v;
+            }
+            if (u == i - FT_PAD - x && v == j - FT_PAD - y) continue;
+            memcpy(ref_at(r, i, j), ref_at(r, u + x + FT_PAD, v + y + FT_PAD), 4u * sizeof(float));
+        }
+    }
+}
+
+/* Set everything outside (x, y, w, h) to transparent. */
+static void ref_crop(Ref r, int x, int y, int w, int h)
+{
+    int i, j;
+    for (j = 0; j < FT_RH; ++j) {
+        for (i = 0; i < FT_RW; ++i) {
+            int u = i - FT_PAD, v = j - FT_PAD;
+            if (u < x || v < y || u >= x + w || v >= y + h) memset(ref_at(r, i, j), 0, 4u * sizeof(float));
+        }
+    }
+}
+
+static void run_filter_tile_modes(LnvGpuBackend backend)
+{
+    static const float sigmas[] = {2.0f, 7.0f, 16.0f};
+    FtFx f;
+    LnvFilterTileMode mode;
+    uint32_t i;
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    for (mode = LNV_FILTER_TILE_CLAMP; mode <= LNV_FILTER_TILE_REPEAT; ++mode) {
+        for (i = 0u; i < 3u; ++i) {
+            LnvFilterOp op = lnv_filter_blur(sigmas[i]);
+            Ref want = ft_content_ref();
+            char what[64];
+            snprintf(what, sizeof(what), "tile mode %u sigma %.0f", (unsigned)mode, (double)sigmas[i]);
+            op.u.blur.tile_mode = mode;
+            ref_crop(want, 56, 34, 62, 44);
+            ref_tile(want, mode, 56, 34, 62, 44);
+            ref_blur(want, sigmas[i], sigmas[i]);
+            ref_crop(want, 56, 34, 62, 44);   /* the result keeps the image's size */
+            ft_run_layer(&f, &op, 1u, lnv_rect(56, 34, 62, 44));
+            FT_COMPARE(&f, want, 3, what);
+            {   /* Only the left edge is visible: REPEAT still needs the pixels at the right one. */
+                FtLayer l;
+                memset(&l, 0, sizeof(l));
+                l.ops = &op;
+                l.count = 1u;
+                l.bounds = lnv_rect(56, 34, 62, 44);
+                l.clip = lnv_rect(56, 34, 6, 44);
+                l.opacity = 1.0f;
+                LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_layer, &l));
+                ft_read(&f);
+                ref_crop(want, 56, 34, 6, 44);
+                FT_COMPARE(&f, want, 3, what);
+            }
+            free(want.p);
+        }
+    }
+    ft_destroy(&f);
+}
+
+static void run_filter_shadows(LnvGpuBackend backend)
+{
+    static const struct {
+        LnvFilterKind kind;
+        int dx, dy, spread;
+        float sigma;
+        bool only;
+    } cases[] = {
+        {LNV_FILTER_DROP_SHADOW, 6, 9, 0, 0.0f, false},     {LNV_FILTER_DROP_SHADOW, 0, 0, 0, 4.0f, false},
+        {LNV_FILTER_DROP_SHADOW, -7, 12, 0, 10.0f, false},  {LNV_FILTER_DROP_SHADOW, 40, -20, 0, 20.0f, false},
+        {LNV_FILTER_DROP_SHADOW, 5, 5, 6, 3.0f, false},     {LNV_FILTER_DROP_SHADOW, 0, 0, 20, 8.0f, false},
+        {LNV_FILTER_DROP_SHADOW, 3, 4, -5, 2.0f, false},    {LNV_FILTER_DROP_SHADOW, 4, 4, 0, 3.0f, true},
+        {LNV_FILTER_INNER_SHADOW, 0, 0, 0, 4.0f, false},    {LNV_FILTER_INNER_SHADOW, 5, 3, 0, 0.0f, false},
+        {LNV_FILTER_INNER_SHADOW, -4, 6, 0, 9.0f, false},   {LNV_FILTER_INNER_SHADOW, 2, 2, 5, 3.0f, false},
+    };
+    FtFx f;
+    uint32_t i;
+    LnvColor8 col = lnv_color8(20u, 10u, 60u, 200u);
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        LnvFilterOp op = lnv_filter_drop_shadow(lnv_vec2((float)cases[i].dx, (float)cases[i].dy), cases[i].sigma, col);
+        Ref want = ft_content_ref();
+        char what[48];
+        snprintf(what, sizeof(what), "shadow case %u", (unsigned)i);
+        op.kind = cases[i].kind;
+        op.u.shadow.spread = (float)cases[i].spread;
+        op.u.shadow.flags = cases[i].only ? LNV_FILTER_SHADOW_ONLY : 0u;
+        ref_shadow(want, cases[i].kind, cases[i].dx, cases[i].dy, cases[i].sigma, cases[i].spread, col, cases[i].only);
+        ft_run_layer(&f, &op, 1u, lnv_rect(0, 0, 0, 0));
+        FT_COMPARE(&f, want, 3, what);
+        free(want.p);
+    }
+    {   /* intensity brightens the colour without making the shadow more opaque */
+        LnvFilterOp op = lnv_filter_drop_shadow(lnv_vec2(0, 0), 0.0f, lnv_color8(100u, 60u, 20u, 128u));
+        const unsigned char *g;
+        op.u.shadow.offset = lnv_vec2(0.0f, 50.0f);
+        op.u.shadow.intensity = 1.5f;
+        ft_run_layer(&f, &op, 1u, lnv_rect(50, 30, 28, 18));
+        g = f.px + 85u * FT_PITCH + 60u * 4u;   /* shadow only: 1.5 * colour * a + background * (1 - a) */
+        LNV_CHECK(abs((int)g[0] - 190) <= 2 && abs((int)g[1] - 163) <= 2 && abs((int)g[2] - 135) <= 2);
+    }
+    ft_destroy(&f);
+}
+
+static void run_filter_morphology(LnvGpuBackend backend)
+{
+    static const int cases[][2] = {{3, 3}, {0, 6}, {20, 4}, {-3, -3}, {-7, 0}, {-18, -2}};
+    FtFx f;
+    uint32_t i;
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        LnvFilterOp op = lnv_filter_blur(0.0f);
+        Ref want = ft_content_ref();
+        char what[48];
+        snprintf(what, sizeof(what), "morphology %d,%d", cases[i][0], cases[i][1]);
+        op.kind = LNV_FILTER_MORPHOLOGY;
+        op.u.morphology.radius_x = (float)cases[i][0];
+        op.u.morphology.radius_y = (float)cases[i][1];
+        ref_morph(want, abs(cases[i][0]), abs(cases[i][1]), cases[i][0] < 0 || cases[i][1] < 0);
+        ft_run_layer(&f, &op, 1u, lnv_rect(0, 0, 0, 0));
+        FT_COMPARE(&f, want, 2, what);
+        free(want.p);
+    }
+    {   /* a fractional radius lies between its neighbours */
+        LnvFilterOp op = lnv_filter_blur(0.0f);
+        int v[3], k;
+        op.kind = LNV_FILTER_MORPHOLOGY;
+        for (k = 0; k < 3; ++k) {
+            op.u.morphology.radius_x = 2.0f + 0.5f * (float)k;
+            ft_run_layer(&f, &op, 1u, lnv_rect(50, 30, 50, 40));
+            v[k] = f.px[40u * FT_PITCH + 47u * 4u + 1u];   /* green, 3 px left of the red rectangle */
+        }
+        LNV_CHECK(v[0] == ft_bg.g && v[2] < 60 && abs(v[1] - (v[0] + v[2]) / 2) <= 3);
+    }
+    ft_destroy(&f);
+}
+
+static void ref_matrix(Ref r, const float m[20])
+{
+    int i, k, j;
+    for (i = 0; i < FT_RW * FT_RH; ++i) {
+        float *d = r.p + (size_t)i * 4u, v[4], o[4];
+        if (d[3] <= 0.0f) continue;   /* an empty pixel stays empty only without offsets: not used in this test */
+        for (k = 0; k < 3; ++k) v[k] = d[k] / d[3];
+        v[3] = d[3];
+        for (k = 0; k < 4; ++k) {
+            o[k] = m[k * 5 + 4];
+            for (j = 0; j < 4; ++j) o[k] += m[k * 5 + j] * v[j];
+            o[k] = o[k] < 0.0f ? 0.0f : (o[k] > 1.0f ? 1.0f : o[k]);
+        }
+        for (k = 0; k < 3; ++k) d[k] = o[k] * o[3];
+        d[3] = o[3];
+    }
+}
+
+static void run_filter_color(LnvGpuBackend backend)
+{
+    static const float swap[20] = {0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0.5f, 0};
+    FtFx f;
+    LnvFilterOp ops[6];
+    uint32_t i, n = 0u;
+    ops[n++] = lnv_filter_color_matrix(swap);
+    ops[n++] = lnv_filter_saturate(0.0f);
+    ops[n++] = lnv_filter_saturate(1.8f);
+    ops[n++] = lnv_filter_gain_offset(-1.0f, 1.0f);
+    ops[n++] = lnv_filter_gain_offset(1.6f, -0.3f);
+    ops[n++] = lnv_filter_gain_offset(0.4f, 0.1f);
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    for (i = 0u; i < n; ++i) {
+        Ref want = ft_content_ref();
+        char what[32];
+        snprintf(what, sizeof(what), "matrix %u", (unsigned)i);
+        ref_matrix(want, ops[i].u.matrix.m);
+        ft_run_layer(&f, &ops[i], 1u, lnv_rect(0, 0, 0, 0));
+        FT_COMPARE(&f, want, 2, what);
+        free(want.p);
+    }
+    ft_destroy(&f);
+}
+
+/* ---- Colour tables, outline, fade, noise -------------------------------------------------------------- */
+
+static float ft_unit(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+
+/* Entry of an 8-bit RGBA table, interpolated between texels; `v` in 0..1 spans the w texels from `x0`. */
+static float ft_table(const unsigned char *t, int x0, int w, float v, int channel)
+{
+    float x = ft_unit(v) * (float)(w - 1);
+    int i = (int)x;
+    float a, b;
+    if (i > w - 2) i = w - 2;
+    a = (float)t[(x0 + i) * 4 + channel] / 255.0f;
+    b = (float)t[(x0 + i + 1) * 4 + channel] / 255.0f;
+    return a + (b - a) * (x - (float)i);
+}
+
+static LnvGpuTexture ft_table_texture(FtFx *f, const unsigned char *texels, uint32_t w, uint32_t h)
+{
+    LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
+    LnvGpuTextureData init;
+    LnvGpuTexture tex = {0u};
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = w;
+    td.height = h;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED;
+    init.data = texels;
+    init.row_pitch = w * 4u;
+    LNV_CHECK_OK(lnv_gpu_texture_create(f->dev, &td, &init, &tex));
+    return tex;
+}
+
+#define FT_CUBE 17
+
+/* The colour a cube entry holds: not separable by channel, so a mix-up of axes or slices shows. */
+static void ft_cube_color(float r, float g, float b, float out[3])
+{
+    out[0] = ft_unit(0.7f * b + 0.3f * r * g);
+    out[1] = ft_unit(1.0f - r * 0.8f);
+    out[2] = ft_unit(g * g);
+}
+
+static void ref_lut(Ref r, const unsigned char *t, int w, LnvFilterLutMode mode, float amount)
+{
+    int i, k;
+    for (i = 0; i < FT_RW * FT_RH; ++i) {
+        float *d = r.p + (size_t)i * 4u, v[4], o[4];
+        if (d[3] <= 0.0f) continue;
+        for (k = 0; k < 3; ++k) v[k] = o[k] = d[k] / d[3];
+        v[3] = o[3] = d[3];
+        if (mode == LNV_FILTER_LUT_CURVES) {
+            for (k = 0; k < 4; ++k) o[k] = ft_table(t, 0, w, v[k], k);
+        } else if (mode == LNV_FILTER_LUT_GRADIENT) {
+            float l = 0.213f * v[0] + 0.715f * v[1] + 0.072f * v[2];
+            for (k = 0; k < 3; ++k) o[k] = ft_table(t, 0, w, l, k);
+        } else {
+            float c[8][3], p[3];
+            int q[3], j, n;
+            for (k = 0; k < 3; ++k) {
+                p[k] = v[k] * (float)(FT_CUBE - 1);
+                q[k] = (int)p[k] > FT_CUBE - 2 ? FT_CUBE - 2 : (int)p[k];
+                p[k] -= (float)q[k];
+            }
+            for (j = 0; j < 8; ++j) {
+                int cr = q[0] + (j & 1), cg = q[1] + ((j >> 1) & 1), cb = q[2] + ((j >> 2) & 1);
+                for (n = 0; n < 3; ++n) c[j][n] = (float)t[(cg * FT_CUBE * FT_CUBE + cb * FT_CUBE + cr) * 4 + n] / 255.0f;
+            }
+            for (n = 0; n < 3; ++n) {
+                o[n] = 0.0f;
+                for (j = 0; j < 8; ++j) {
+                    o[n] += c[j][n] * ((j & 1) != 0 ? p[0] : 1.0f - p[0]) * ((j & 2) != 0 ? p[1] : 1.0f - p[1]) *
+                            ((j & 4) != 0 ? p[2] : 1.0f - p[2]);
+                }
+            }
+        }
+        for (k = 0; k < 4; ++k) o[k] = v[k] + (o[k] - v[k]) * amount;
+        for (k = 0; k < 3; ++k) d[k] = o[k] * o[3];
+        d[3] = o[3];
+    }
+}
+
+static void run_filter_lut(LnvGpuBackend backend)
+{
+    static unsigned char curves[256 * 4], ramp[64 * 4], cube[FT_CUBE * FT_CUBE * FT_CUBE * 4];
+    static const unsigned char few[3 * 4] = {250u, 10u, 0u, 0u, 20u, 200u, 90u, 60u, 180u, 40u, 255u, 255u};
+    FtFx f;
+    LnvGpuTexture tex[3];
+    int i, g, s;
+    for (i = 0; i < 256; ++i) {
+        curves[i * 4 + 0] = (unsigned char)(255 - i);
+        curves[i * 4 + 1] = (unsigned char)(255.0f * powf((float)i / 255.0f, 0.5f) + 0.5f);
+        curves[i * 4 + 2] = (unsigned char)(i / 64 * 85);
+        curves[i * 4 + 3] = (unsigned char)(i / 2);
+    }
+    for (i = 0; i < 64; ++i) {
+        ramp[i * 4 + 0] = (unsigned char)(i < 32 ? i * 8 : 255);
+        ramp[i * 4 + 1] = (unsigned char)(i < 32 ? 20 : (i - 32) * 8);
+        ramp[i * 4 + 2] = (unsigned char)(200 - i * 3);
+        ramp[i * 4 + 3] = 255u;
+    }
+    for (s = 0; s < FT_CUBE; ++s) {
+        for (g = 0; g < FT_CUBE; ++g) {
+            for (i = 0; i < FT_CUBE; ++i) {
+                unsigned char *d = &cube[(g * FT_CUBE * FT_CUBE + s * FT_CUBE + i) * 4];
+                float o[3], n = (float)(FT_CUBE - 1);
+                ft_cube_color((float)i / n, (float)g / n, (float)s / n, o);
+                d[0] = (unsigned char)(o[0] * 255.0f + 0.5f);
+                d[1] = (unsigned char)(o[1] * 255.0f + 0.5f);
+                d[2] = (unsigned char)(o[2] * 255.0f + 0.5f);
+                d[3] = 255u;
+            }
+        }
+    }
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    tex[LNV_FILTER_LUT_CURVES] = ft_table_texture(&f, curves, 256u, 1u);
+    tex[LNV_FILTER_LUT_GRADIENT] = ft_table_texture(&f, ramp, 64u, 1u);
+    tex[LNV_FILTER_LUT_CUBE] = ft_table_texture(&f, cube, FT_CUBE * FT_CUBE, FT_CUBE);
+    for (i = 0; i < 6; ++i) {
+        LnvFilterLutMode mode = (LnvFilterLutMode)(i / 2);
+        LnvFilterOp op = lnv_filter_color_lut(tex[mode], mode);
+        Ref want = ft_content_ref();
+        char what[32];
+        if ((i & 1) != 0) op.u.lut.amount = i == 5 ? 1.5f : 0.35f;   /* 1.5 counts as 1 */
+        snprintf(what, sizeof(what), "table %u amount %.2f", (unsigned)mode, (double)op.u.lut.amount);
+        ref_lut(want, mode == LNV_FILTER_LUT_CURVES ? curves : (mode == LNV_FILTER_LUT_GRADIENT ? ramp : cube),
+                mode == LNV_FILTER_LUT_CURVES ? 256 : 64, mode, ft_unit(op.u.lut.amount));
+        ft_run_layer(&f, &op, 1u, lnv_rect(0, 0, 0, 0));
+        FT_COMPARE(&f, want, 3, what);
+        free(want.p);
+    }
+    for (i = 0; i < 2; ++i) {   /* with few entries, half a texel matters */
+        LnvFilterLutMode mode = i == 0 ? LNV_FILTER_LUT_CURVES : LNV_FILTER_LUT_GRADIENT;
+        LnvGpuTexture small = ft_table_texture(&f, few, 3u, 1u);
+        LnvFilterOp op = lnv_filter_color_lut(small, mode);
+        Ref want = ft_content_ref();
+        ref_lut(want, few, 3, mode, 1.0f);
+        ft_run_layer(&f, &op, 1u, lnv_rect(0, 0, 0, 0));
+        FT_COMPARE(&f, want, 3, i == 0 ? "curves of 3 entries" : "gradient of 3 entries");
+        free(want.p);
+        lnv_gpu_texture_destroy(f.dev, small);
+    }
+    {   /* a duotone is a two-entry gradient, computed without a texture */
+        static const unsigned char two[8] = {40u, 10u, 90u, 255u, 250u, 230u, 120u, 255u};
+        LnvFilterOp op = lnv_filter_duotone(lnv_color8(40u, 10u, 90u, 255u), lnv_color8(250u, 230u, 120u, 255u));
+        Ref want = ft_content_ref();
+        ref_lut(want, two, 2, LNV_FILTER_LUT_GRADIENT, 1.0f);
+        ft_run_layer(&f, &op, 1u, lnv_rect(0, 0, 0, 0));
+        FT_COMPARE(&f, want, 2, "duotone");
+        free(want.p);
+    }
+    for (i = 0; i < 3; ++i) lnv_gpu_texture_destroy(f.dev, tex[i]);
+    ft_destroy(&f);
+}
+
+/*
+ * The definition of the outline, by looking at every pixel in reach: distance to the pixel `d` away that has
+ * coverage a is |d| + (1 - 2a) h with h = 0.5 along an axis and up to 0.6 along a diagonal, the edge is at the
+ * least of them, and a line of width w covers w + 0.5 minus that.
+ */
+static void ref_outline(Ref r, float outer, float inner, LnvColor8 col, bool only)
+{
+    Ref src = ref_new();
+    float ca = (float)col.a / 255.0f, c[4];
+    int reach = (int)ceilf(outer > inner ? outer : inner), x, y, i, j, k;
+    memcpy(src.p, r.p, (size_t)FT_RW * FT_RH * 4u * sizeof(float));
+    c[0] = (float)col.r / 255.0f * ca;
+    c[1] = (float)col.g / 255.0f * ca;
+    c[2] = (float)col.b / 255.0f * ca;
+    c[3] = ca;
+    for (y = FT_PAD; y < FT_PAD + FT_H; ++y) {   /* the visible part is enough: nothing reads the rest */
+        for (x = FT_PAD; x < FT_PAD + FT_W; ++x) {
+            float out_d = 1000.0f, in_d = 1000.0f, a = ref_at(src, x, y)[3], out_cov, in_cov;
+            float *d = ref_at(r, x, y);
+            for (j = -reach; j <= reach; ++j) {
+                for (i = -reach; i <= reach; ++i) {
+                    float q = ref_at(src, x + i, y + j)[3], len = sqrtf((float)(i * i + j * j));
+                    float h = len > 0.0f ? 0.25f + 0.25f * (float)(abs(i) + abs(j)) / len : 0.5f;
+                    float dq = len + (1.0f - 2.0f * q) * h - 0.5f, di = len + (2.0f * q - 1.0f) * h - 0.5f;
+                    if (q > 0.0f && dq < out_d) out_d = dq;
+                    if (q < 1.0f && di < in_d) in_d = di;
+                }
+            }
+            out_cov = outer > 0.0f ? ft_unit(outer - out_d) - a : 0.0f;
+            in_cov = inner > 0.0f ? a + ft_unit(inner - in_d) - 1.0f : 0.0f;
+            if (out_cov < 0.0f) out_cov = 0.0f;
+            if (in_cov < 0.0f) in_cov = 0.0f;
+            for (k = 0; k < 4; ++k) {
+                float image = only ? 0.0f : d[k] * (1.0f - (a > 0.0f ? ca * in_cov / a : 0.0f));
+                d[k] = image + c[k] * (out_cov + in_cov);
+            }
+        }
+    }
+    free(src.p);
+}
+
+typedef struct FtShapes {
+    LnvFilterOp op;
+    LnvRect bounds;       /* of the layer */
+    unsigned char alpha;  /* of the shapes */
+} FtShapes;
+
+static void ft_draw_shapes(LnvCanvas *c, void *user)
+{
+    const FtShapes *k = (const FtShapes *)user;
+    LnvCanvasLayer d = lnv_canvas_layer_default();
+    LnvPaint a = lnv_paint_solid(lnv_color8(200u, 40u, 30u, k->alpha));
+    d.bounds = k->bounds;
+    d.filters = &k->op;
+    d.filter_count = 1u;
+    lnv_canvas_push_layer(c, &d);
+    lnv_canvas_fill_rect(c, lnv_rect(50, 30, 50, 40), &a);
+    lnv_canvas_fill_rect(c, lnv_rect(120, 20, 1, 60), &a);
+    lnv_canvas_fill_rect(c, lnv_rect(60, 90, 1, 1), &a);
+    lnv_canvas_pop(c);
+}
+
+/* Images whose alpha varies: a gradient, the grain of a photo, opaque things on a pale card. */
+typedef struct FtVaried {
+    float inner;
+    int kind;
+    unsigned char from, to;
+} FtVaried;
+
+static void ft_draw_varied(LnvCanvas *c, void *user)
+{
+    const FtVaried *k = (const FtVaried *)user;
+    LnvCanvasLayer d = lnv_canvas_layer_default();
+    LnvFilterOp op = lnv_filter_outline(0.0f, lnv_color8(20u, 60u, 220u, 255u));
+    LnvPaint a;
+    int i;
+    op.u.outline.inner = k->inner;
+    d.filters = &op;
+    d.filter_count = k->inner > 0.0f ? 1u : 0u;
+    lnv_canvas_push_layer(c, &d);
+    for (i = 0; i < 140; ++i) {   /* columns: every alpha is known exactly */
+        int v = k->kind == 0 ? k->from + (k->to - k->from) * i / 139 : k->from + ((i * 7) % 5 - 2) * k->to;
+        a = lnv_paint_solid(lnv_color8(200u, 40u, 30u, (unsigned char)(k->kind == 2 ? k->from : v)));
+        lnv_canvas_fill_rect(c, lnv_rect((float)(10 + i), 10, 1, 100), &a);
+    }
+    if (k->kind == 2) {
+        a = lnv_paint_solid(lnv_color8(30u, 40u, 50u, 255u));
+        lnv_canvas_fill_rect(c, lnv_rect(40, 30, 30, 40), &a);
+        lnv_canvas_fill_ellipse(c, lnv_rect(90.3f, 40.6f, 41, 33), &a);
+    }
+    lnv_canvas_pop(c);
+}
+
+/* An inner outline runs along the edge of the image, not along changes of its alpha. */
+static void outline_varied(FtFx *f)
+{
+    static const FtVaried cases[] = {{2, 0, 77u, 26u}, {2, 0, 128u, 64u}, {5, 0, 255u, 12u}, {1, 1, 128u, 1u}, {3, 1, 77u, 2u},
+                                     {2, 1, 230u, 2u}, {2, 2, 128u, 0u}, {1, 2, 26u, 0u}, {2, 2, 13u, 0u}};
+    unsigned char *plain = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
+    uint32_t i;
+    LNV_REQUIRE(plain != NULL);
+    for (i = 0u; i < (uint32_t)(sizeof(cases) / sizeof(cases[0])); ++i) {
+        FtVaried k = cases[i];
+        int x, y, n, w = (int)k.inner, inside = 0, missing = 0;
+        k.inner = 0.0f;
+        LNV_CHECK_OK(ft_render(f, 1.0f, ft_bg, ft_draw_varied, &k));
+        ft_read(f);
+        memcpy(plain, f->px, (size_t)FT_PITCH * FT_H);
+        k.inner = cases[i].inner;
+        LNV_CHECK_OK(ft_render(f, 1.0f, ft_bg, ft_draw_varied, &k));
+        ft_read(f);
+        for (y = 10; y < 110; ++y) {
+            for (x = 10; x < 150; ++x) {
+                size_t o = (size_t)y * FT_PITCH + (size_t)x * 4u;
+                int in = x - 10, d = 0;   /* pixels to the nearest edge */
+                if (149 - x < in) in = 149 - x;
+                if (y - 10 < in) in = y - 10;
+                if (109 - y < in) in = 109 - y;
+                for (n = 0; n < 3; ++n) {
+                    int e = abs((int)f->px[o + (size_t)n] - (int)plain[o + (size_t)n]);
+                    if (e > d) d = e;
+                }
+                if (in < w && d < 4) missing++;
+                /* Grain or a slope at the edge looks like a pixel that is not quite covered: there the line may reach a
+                 * fraction of a pixel further. */
+                if (in >= w && d > (in > w ? 1 : (k.kind == 1 ? 10 : 2))) inside++;
+            }
+        }
+        if (inside != 0 || missing != 0) {
+            lnv_test_failf(__FILE__, __LINE__, "varied image %d: the inner line covers %d pixels inside and misses %d of the edge", (int)i, inside, missing);
+        }
+    }
+    free(plain);
+}
+
+typedef struct FtDisc {
+    float radius, outline;
+} FtDisc;
+
+static void ft_draw_disc(LnvCanvas *c, void *user)
+{
+    const FtDisc *k = (const FtDisc *)user;
+    LnvCanvasLayer d = lnv_canvas_layer_default();
+    LnvPaint a = lnv_paint_solid(lnv_color8(10u, 10u, 10u, 255u));
+    LnvFilterOp op = lnv_filter_outline(k->outline, lnv_color8(10u, 10u, 10u, 255u));
+    d.filters = &op;
+    d.filter_count = 1u;
+    lnv_canvas_push_layer(c, &d);
+    lnv_canvas_fill_ellipse(c, lnv_rect(80.3f - k->radius, 60.6f - k->radius, 2.0f * k->radius, 2.0f * k->radius), &a);
+    lnv_canvas_pop(c);
+}
+
+typedef struct FtXformed {
+    LnvMat3 m;
+    LnvFilterOp op;
+    LnvRect rect;
+    LnvColor8 color;
+} FtXformed;
+
+static void ft_draw_xformed(LnvCanvas *c, void *user)
+{
+    const FtXformed *k = (const FtXformed *)user;
+    LnvCanvasLayer d = lnv_canvas_layer_default();
+    LnvPaint p = lnv_paint_solid(k->color);
+    d.filters = &k->op;
+    d.filter_count = 1u;
+    lnv_canvas_push_transform(c, &k->m);
+    lnv_canvas_push_layer(c, &d);
+    lnv_canvas_fill_rect(c, k->rect, &p);
+    lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+}
+
+static const LnvVec2 ft_corners[3] = {{80.0f, 25.0f}, {104.0f, 85.0f}, {48.0f, 85.0f}};
+
+static void ft_draw_triangle(LnvCanvas *c, void *user)
+{
+    static const LnvPathVerb verbs[4] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+    LnvCanvasLayer d = lnv_canvas_layer_default();
+    LnvPaint a = lnv_paint_solid(lnv_color8(10u, 10u, 10u, 255u));
+    LnvPathData path;
+    memset(&path, 0, sizeof(path));
+    path.verbs = verbs;
+    path.verb_count = 4u;
+    path.points = ft_corners;
+    path.point_count = 3u;
+    d.filters = (const LnvFilterOp *)user;
+    d.filter_count = 1u;
+    lnv_canvas_push_layer(c, &d);
+    lnv_canvas_fill_path(c, &path, LNV_FILL_NONZERO, &a);
+    lnv_canvas_pop(c);
+}
+
+/* Distance from the triangle, negative inside. */
+static float ft_triangle_distance(float x, float y)
+{
+    float best = 1.0e9f;
+    bool in = true;
+    int i;
+    for (i = 0; i < 3; ++i) {
+        LnvVec2 a = ft_corners[i], b = ft_corners[(i + 1) % 3];
+        float ex = b.x - a.x, ey = b.y - a.y, px = x - a.x, py = y - a.y, d;
+        float t = ft_unit((px * ex + py * ey) / (ex * ex + ey * ey));
+        d = sqrtf((px - t * ex) * (px - t * ex) + (py - t * ey) * (py - t * ey));
+        if (d < best) best = d;
+        if (ex * py - ey * px < 0.0f) in = false;
+    }
+    return in ? -best : best;
+}
+
+static void run_filter_outline(LnvGpuBackend backend)
+{
+    static const float widths[][2] = {{1, 0}, {2.5f, 0}, {7, 0}, {0, 1}, {0, 4.5f}, {3, 2}, {19, 6}};
+    const LnvColor8 col = lnv_color8(20u, 60u, 220u, 200u);
+    unsigned char *disc = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
+    FtFx f;
+    uint32_t i;
+    int only, x, y;
+    LNV_REQUIRE(disc != NULL);
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        free(disc);
+        return;
+    }
+    for (i = 0u; i < (uint32_t)(sizeof(widths) / sizeof(widths[0])); ++i) {
+        for (only = 0; only < 2; ++only) {
+            FtShapes k;
+            Ref want = ref_new();
+            char what[64];
+            k.op = lnv_filter_outline(widths[i][0], col);
+            k.op.u.outline.inner = widths[i][1];
+            k.op.u.outline.flags = only != 0 ? LNV_FILTER_OUTLINE_ONLY : 0u;
+            k.bounds = lnv_rect(0, 0, 0, 0);
+            k.alpha = 255u;
+            snprintf(what, sizeof(what), "outline %.1f / %.1f%s", (double)widths[i][0], (double)widths[i][1], only != 0 ? " only" : "");
+            ref_rect(want, 50, 30, 50, 40, lnv_color8(200u, 40u, 30u, 255u));
+            ref_rect(want, 120, 20, 1, 60, lnv_color8(200u, 40u, 30u, 255u));
+            ref_rect(want, 60, 90, 1, 1, lnv_color8(200u, 40u, 30u, 255u));
+            ref_outline(want, widths[i][0], widths[i][1], col, only != 0);
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_shapes, &k));
+            ft_read(&f);
+            FT_COMPARE(&f, want, 3, what);
+            if (widths[i][0] <= 0.0f) {   /* an evenly translucent image has the same edges: all of it gets paler */
+                static const unsigned char alphas[3] = {251u, 128u, 26u};
+                int a, n;
+                for (a = 0; a < 3; ++a) {
+                    Ref pale = ref_new();
+                    k.alpha = alphas[a];
+                    for (n = 0; n < FT_RW * FT_RH * 4; ++n) pale.p[n] = want.p[n] * (float)alphas[a] / 255.0f;
+                    snprintf(what, sizeof(what), "outline inside %.1f%s, alpha %d", (double)widths[i][1], only != 0 ? " only" : "", (int)alphas[a]);
+                    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_shapes, &k));
+                    ft_read(&f);
+                    FT_COMPARE(&f, pale, 3, what);
+                    free(pale.p);
+                }
+            }
+            free(want.p);
+        }
+    }
+    outline_varied(&f);
+    /* Sharp corners and slopes: the outer edge of the line is off by up to 0.63 pixels (0.22 on average), most at corners. */
+    for (i = 0u; i < 3u; ++i) {
+        static const float grow[3] = {1.0f, 4.0f, 11.5f};
+        LnvFilterOp op = lnv_filter_outline(grow[i], lnv_color8(10u, 10u, 10u, 255u));
+        float worst = 0.0f;
+        double sum = 0.0;
+        int edge = 0;
+        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_triangle, &op));
+        ft_read(&f);
+        for (y = 0; y < FT_H; ++y) {
+            for (x = 0; x < FT_W; ++x) {
+                float want = ft_unit(grow[i] - ft_triangle_distance((float)x + 0.5f, (float)y + 0.5f) + 0.5f);
+                float got = (230.0f - (float)f.px[(size_t)y * FT_PITCH + (size_t)x * 4u]) / 220.0f, d = fabsf(want - got);
+                if (d > worst) worst = d;
+                if (want > 0.0f && want < 1.0f) {
+                    edge++;
+                    sum += (double)d * d;
+                }
+            }
+        }
+        sum = edge > 0 ? sqrt(sum / edge) : 1.0;
+        if (worst > 0.7f || sum > 0.25) {
+            lnv_test_failf(__FILE__, __LINE__, "triangle outlined by %.1f is off by %.2f pixels, %.2f on average", (double)grow[i], (double)worst, sum);
+        }
+    }
+    {   /* the line lies outside of bounds that fit the content; widths are DIP */
+        FtShapes k;
+        Ref want = ref_new();
+        FtXformed z;
+        k.op = lnv_filter_outline(3.0f, col);
+        k.op.u.outline.inner = 1.0f;
+        k.bounds = lnv_rect(50, 30, 50, 40);
+        k.alpha = 255u;
+        ref_rect(want, 50, 30, 50, 40, lnv_color8(200u, 40u, 30u, 255u));
+        ref_outline(want, 3.0f, 1.0f, col, false);
+        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_shapes, &k));
+        ft_read(&f);
+        FT_COMPARE(&f, want, 3, "outline outside of the bounds");
+        free(want.p);
+
+        want = ref_new();
+        z.m = lnv_mat3_identity();
+        z.op = lnv_filter_outline(2.5f, col);
+        z.op.u.outline.inner = 1.5f;
+        z.rect = lnv_rect(25, 15, 25, 20);
+        z.color = lnv_color8(200u, 40u, 30u, 255u);
+        ref_rect(want, 50, 30, 50, 40, z.color);
+        ref_outline(want, 5.0f, 3.0f, col, false);
+        LNV_CHECK_OK(ft_render(&f, 2.0f, ft_bg, ft_draw_xformed, &z));
+        ft_read(&f);
+        FT_COMPARE(&f, want, 3, "outline at 200%");
+        free(want.p);
+
+        z.op = lnv_filter_outline(200.0f, col);   /* counts as LNV_FILTER_MAX_RADIUS_PX */
+        z.rect = lnv_rect(10, 50, 10, 10);
+        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_xformed, &z));
+        ft_read(&f);
+        LNV_CHECK(abs((int)f.px[55u * FT_PITCH + 83u * 4u] - 65) <= 2);
+        LNV_CHECK(memcmp(f.px + 55u * FT_PITCH + 84u * 4u, &ft_bg, 3u) == 0);
+    }
+    /* Against geometry, also at slopes and with partly covered edges: a disc grown by its outline is a larger disc. */
+    for (i = 0u; i < 4u; ++i) {
+        static const float grow[4] = {0.5f, 1.0f, 3.3f, 12.0f};
+        FtDisc k;
+        int worst = 0, edge = 0;
+        double sum = 0.0;
+        k.radius = 20.0f + grow[i];
+        k.outline = 0.0f;
+        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_disc, &k));
+        ft_read(&f);
+        memcpy(disc, f.px, (size_t)FT_PITCH * FT_H);
+        k.radius = 20.0f;
+        k.outline = grow[i];
+        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_disc, &k));
+        ft_read(&f);
+        for (y = 0; y < FT_H; ++y) {
+            for (x = 0; x < FT_W; ++x) {
+                size_t o = (size_t)y * FT_PITCH + (size_t)x * 4u;
+                int d = abs((int)disc[o] - (int)f.px[o]);
+                if (d > worst) worst = d;
+                if (d > 0) {
+                    edge++;
+                    sum += (double)d * d;
+                }
+            }
+        }
+        /* 220 levels between disc and background: the edge is within 0.3 pixels of the true circle everywhere and
+         * within 0.1 on average. Coverage alone does not say where in a pixel the edge runs, so 0 is out of reach. */
+        sum = edge > 0 ? sqrt(sum / edge) : 0.0;
+        if (worst > 66 || sum > 22.0) {
+            lnv_test_failf(__FILE__, __LINE__, "disc outlined by %.1f is off by %d, %.1f on average", (double)grow[i], worst, sum);
+        }
+    }
+    free(disc);
+    ft_destroy(&f);
+}
+
+static void run_filter_fade(LnvGpuBackend backend)
+{
+    FtFx f;
+    FtXformed k;
+    Ref want;
+    int pass, x, y, n;
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    for (pass = 0; pass < 4; ++pass) {
+        LnvVec2 from = lnv_vec2(30, 10), to = lnv_vec2(90, 40);
+        float lo = pass == 2 ? 1.0f : 0.1f, hi = pass == 2 ? 0.0f : 0.9f, det;
+        k.m = lnv_mat3_identity();
+        if (pass == 1) {   /* sheared and scaled unevenly: lines of equal opacity follow the transform */
+            k.m.m[0] = 1.3f;
+            k.m.m[1] = 0.4f;
+            k.m.m[3] = -0.3f;
+            k.m.m[4] = 0.8f;
+            k.m.m[6] = 12.0f;
+            k.m.m[7] = -7.0f;
+        }
+        if (pass == 3) to = from;
+        k.op = lnv_filter_fade(from, to);
+        k.op.u.fade.from_opacity = pass == 2 ? 1.7f : lo;   /* beyond 0..1 counts as the end of that range */
+        k.op.u.fade.to_opacity = pass == 2 ? -0.5f : hi;
+        k.rect = lnv_rect(-900, -900, 1800, 1800);
+        k.color = lnv_color8(200u, 40u, 30u, 255u);
+        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_xformed, &k));
+        ft_read(&f);
+        want = ref_new();
+        ref_rect(want, 0, 0, FT_W, FT_H, k.color);
+        det = k.m.m[0] * k.m.m[4] - k.m.m[3] * k.m.m[1];
+        for (y = 0; y < FT_H; ++y) {
+            for (x = 0; x < FT_W; ++x) {
+                float px = (float)x + 0.5f - k.m.m[6], py = (float)y + 0.5f - k.m.m[7];
+                float lx = (k.m.m[4] * px - k.m.m[3] * py) / det, ly = (k.m.m[0] * py - k.m.m[1] * px) / det;
+                float dx = to.x - from.x, dy = to.y - from.y, len2 = dx * dx + dy * dy;
+                float t = len2 > 0.0f ? ft_unit(((lx - from.x) * dx + (ly - from.y) * dy) / len2) : 1.0f;
+                for (n = 0; n < 4; ++n) ref_at(want, x + FT_PAD, y + FT_PAD)[n] *= lo + (hi - lo) * t;
+            }
+        }
+        FT_COMPARE(&f, want, 2, pass == 0 ? "fade" : (pass == 1 ? "fade, sheared" : (pass == 2 ? "fade out" : "fade, one point")));
+        free(want.p);
+    }
+    ft_destroy(&f);
+}
+
+static void ft_noise_hash(uint32_t v[3])
+{
+    int i;
+    for (i = 0; i < 3; ++i) v[i] = v[i] * 1664525u + 1013904223u;
+    v[0] += v[1] * v[2];
+    v[1] += v[2] * v[0];
+    v[2] += v[0] * v[1];
+    for (i = 0; i < 3; ++i) v[i] ^= v[i] >> 16;
+    v[0] += v[1] * v[2];
+    v[1] += v[2] * v[0];
+    v[2] += v[0] * v[1];
+}
+
+typedef struct FtNoise {
+    LnvVec2 origin;   /* of the transform, DIP */
+    LnvRect clip;     /* DIP */
+    LnvFilterOp op;
+} FtNoise;
+
+static void ft_draw_noise(LnvCanvas *c, void *user)
+{
+    const FtNoise *k = (const FtNoise *)user;
+    LnvCanvasLayer d = lnv_canvas_layer_default();
+    LnvPaint p = lnv_paint_solid(lnv_color8(128u, 128u, 128u, 255u));
+    LnvMat3 m = lnv_mat3_identity();
+    m.m[6] = k->origin.x;
+    m.m[7] = k->origin.y;
+    d.filters = &k->op;
+    d.filter_count = 1u;
+    lnv_canvas_push_clip_rect(c, k->clip);
+    lnv_canvas_push_transform(c, &m);
+    lnv_canvas_push_layer(c, &d);
+    lnv_canvas_fill_rect(c, lnv_rect(-900, -900, 1800, 1800), &p);
+    lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+}
+
+/*
+ * Grains are 1.25, 1.5 or 1.75 pixels wide at common scale factors, so their borders often fall exactly on the
+ * centre of a pixel. Which side it belongs to must not depend on the region being drawn: a list that scrolls by
+ * whole pixels would flicker, and so would a layer whose clip changes.
+ */
+static void ft_noise_scrolled(FtFx *f)
+{
+    static const float scales[3] = {1.25f, 1.5f, 1.75f};
+    int s, step, x, y;
+    for (s = 0; s < 3; ++s) {
+        for (step = 0; step < 6; ++step) {
+            FtNoise k;
+            int ox = 37 * step, oy = -53 * step, x0 = 4 + 2 * step, y0 = 3 + step, bad = 0;
+            k.origin = lnv_vec2((float)ox / scales[s], (float)oy / scales[s]);
+            k.clip = lnv_rect((float)x0 / scales[s], (float)y0 / scales[s], 900.0f, 900.0f);
+            k.op = lnv_filter_noise(1.0f);
+            LNV_CHECK_OK(ft_render(f, scales[s], ft_bg, ft_draw_noise, &k));
+            ft_read(f);
+            for (y = y0; y < FT_H; ++y) {
+                for (x = x0; x < FT_W; ++x) {
+                    uint32_t h[3];
+                    float v;
+                    h[0] = (uint32_t)(int32_t)floor(((double)(x - ox) + 0.5) / (double)scales[s] + 1.0e-3);
+                    h[1] = (uint32_t)(int32_t)floor(((double)(y - oy) + 0.5) / (double)scales[s] + 1.0e-3);
+                    h[2] = 0u;
+                    ft_noise_hash(h);
+                    v = ft_unit(128.0f / 255.0f + ((float)(h[0] >> 16) / 65535.0f - 0.5f)) * 255.0f;
+                    if (fabsf(v - (float)f->px[(size_t)y * FT_PITCH + (size_t)x * 4u]) > 2.0f) bad++;
+                }
+            }
+            if (bad != 0) {
+                lnv_test_failf(__FILE__, __LINE__, "noise at %.0f%% scrolled by (%d,%d): %d pixels belong to another grain",
+                               (double)scales[s] * 100.0, ox, oy, bad);
+            }
+        }
+    }
+}
+
+static void run_filter_noise(LnvGpuBackend backend)
+{
+    FtFx f;
+    int pass, x, y, n;
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    ft_noise_scrolled(&f);
+    for (pass = 0; pass < 3; ++pass) {
+        float cell = pass == 1 ? 3.0f : 1.0f, amount = pass == 2 ? 1.0f : 0.25f, ox = pass == 0 ? 0.0f : 21.0f, oy = pass == 0 ? 0.0f : 34.0f;
+        FtXformed k;
+        Ref want = ref_new();
+        k.m = lnv_mat3_identity();
+        k.m.m[6] = ox;
+        k.m.m[7] = oy;
+        k.op = lnv_filter_noise(pass == 2 ? 4.0f : amount);   /* 4 counts as 1 */
+        k.op.u.noise.size = cell;
+        k.op.u.noise.seed = pass == 0 ? 0u : 0x89ABCDEFu;
+        k.op.u.noise.flags = pass == 0 ? 0u : LNV_FILTER_NOISE_COLOR;
+        k.rect = lnv_rect(-900, -900, 1800, 1800);
+        k.color = lnv_color8(120u, 100u, 200u, 180u);
+        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_xformed, &k));
+        ft_read(&f);
+        for (y = 0; y < FT_H; ++y) {
+            for (x = 0; x < FT_W; ++x) {
+                float *d = ref_at(want, x + FT_PAD, y + FT_PAD), base[3];
+                uint32_t h[3];
+                h[0] = (uint32_t)(int32_t)floorf(((float)x + 0.5f - ox) / cell);
+                h[1] = (uint32_t)(int32_t)floorf(((float)y + 0.5f - oy) / cell);
+                h[2] = k.op.u.noise.seed;
+                ft_noise_hash(h);
+                base[0] = 120.0f / 255.0f;
+                base[1] = 100.0f / 255.0f;
+                base[2] = 200.0f / 255.0f;
+                d[3] = 180.0f / 255.0f;
+                for (n = 0; n < 3; ++n) {
+                    uint32_t bits = h[pass == 0 ? 0 : n] >> 16;
+                    d[n] = ft_unit(base[n] + ((float)bits / 65535.0f - 0.5f) * amount) * d[3];
+                }
+            }
+        }
+        FT_COMPARE(&f, want, 2, pass == 0 ? "grey noise" : (pass == 1 ? "coarse colour noise" : "full noise"));
+        free(want.p);
+    }
+    ft_destroy(&f);
+}
+
+/* Colour filters mean the same whether the target stores sRGB values or linear light. */
+static void run_filter_linear_target(LnvGpuBackend backend)
+{
+    static const unsigned char two[8] = {255u, 20u, 0u, 0u, 0u, 200u, 90u, 255u};
+    unsigned char *enc = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
+    LnvFilterOp ops[5];
+    FtFx f;
+    int pass, k;
+    LNV_REQUIRE(enc != NULL);
+    for (pass = 0; pass < 2; ++pass) {
+        LnvGpuTexture tex;
+        if (!ft_init(&f, backend, pass == 0 ? LNV_GPU_FORMAT_RGBA8_UNORM : LNV_GPU_FORMAT_RGBA8_UNORM_SRGB)) break;
+        tex = ft_table_texture(&f, two, 2u, 1u);
+        ops[0] = lnv_filter_gain_offset(0.5f, 0.2f);
+        ops[1] = lnv_filter_color_lut(tex, LNV_FILTER_LUT_CURVES);
+        ops[2] = lnv_filter_noise(0.1f);
+        ops[3] = lnv_filter_drop_shadow(lnv_vec2(0, 45), 0.0f, lnv_color8(130u, 60u, 190u, 255u));   /* a mid tone */
+        ops[4] = lnv_filter_outline(8.0f, lnv_color8(30u, 180u, 90u, 255u));
+        ft_run_layer(&f, ops, 5u, lnv_rect(0, 0, 0, 0));
+        lnv_gpu_texture_destroy(f.dev, tex);
+        if (pass == 0) {
+            memcpy(enc, f.px, (size_t)FT_PITCH * FT_H);
+        } else {
+            static const size_t at[4] = {35u * FT_PITCH + 60u * 4u, 60u * FT_PITCH + 5u * 4u, 100u * FT_PITCH + 60u * 4u,
+                                         26u * FT_PITCH + 60u * 4u};
+            /* Inside the opaque rectangles, the shadow and the outline; blending elsewhere differs by design. The passes round to
+             * 8 bits here, and the GL driver of an Adreno 750 is one level off in an sRGB target even without filters. */
+            for (k = 0; k < 12; ++k) {
+                int e = (int)enc[at[k / 3] + (size_t)(k % 3)], g = (int)f.px[at[k / 3] + (size_t)(k % 3)];
+                if (abs(e - g) > 3) lnv_test_failf(__FILE__, __LINE__, "pixel %d channel %d: %d, linear target %d", k / 3, k % 3, e, g);
+            }
+        }
+        ft_destroy(&f);
+    }
+    free(enc);
+}
+
+static void run_filter_chain(LnvGpuBackend backend)
+{
+    FtFx f;
+    LnvFilterOp ops[4];
+    Ref want;
+    LnvColor8 dark = lnv_color8(0u, 0u, 0u, 140u), glow = lnv_color8(250u, 180u, 20u, 255u);
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    /* Every step works on the result of the one before: the second shadow also falls from the first. */
+    ops[0] = lnv_filter_saturate(0.3f);
+    ops[1] = lnv_filter_blur(1.5f);
+    ops[2] = lnv_filter_drop_shadow(lnv_vec2(4, 6), 5.0f, dark);
+    ops[3] = lnv_filter_drop_shadow(lnv_vec2(0, 0), 7.0f, glow);
+    want = ft_content_ref();
+    ref_matrix(want, ops[0].u.matrix.m);
+    ref_blur(want, 1.5f, 1.5f);
+    ref_shadow(want, LNV_FILTER_DROP_SHADOW, 4, 6, 5.0f, 0, dark, false);
+    ref_shadow(want, LNV_FILTER_DROP_SHADOW, 0, 0, 7.0f, 0, glow, false);
+    ft_run_layer(&f, ops, 4u, lnv_rect(0, 0, 0, 0));
+    FT_COMPARE(&f, want, 4, "chain of four");
+    free(want.p);
+    /* Steps that change nothing are dropped; a chain of them is an ordinary layer. */
+    {
+        LnvRender2DStats st = lnv_render2d_stats_init();
+        LnvFilterOp idle[4];
+        idle[0] = lnv_filter_blur(0.0f);
+        idle[1] = lnv_filter_saturate(1.0f);
+        idle[2] = lnv_filter_drop_shadow(lnv_vec2(3, 3), 2.0f, lnv_color8(0u, 0u, 0u, 0u));
+        idle[3] = lnv_filter_blur(0.0f);
+        idle[3].kind = LNV_FILTER_NONE;
+        want = ft_content_ref();
+        ft_run_layer(&f, idle, 4u, lnv_rect(0, 0, 0, 0));
+        FT_COMPARE(&f, want, 2, "idle chain");
+        lnv_render2d_stats(f.r2d, &st);
+        LNV_CHECK_EQ_U64(st.filter_passes, 0u);
+        LNV_CHECK_EQ_U64(st.layers, 1u);
+        free(want.p);
+    }
+    ft_destroy(&f);
+}
+
+typedef struct FtClip {
+    const LnvFilterOp *ops;
+    uint32_t count;
+    int mode;   /* 0 = no clip, 1 = rectangle, 2 = rounded rectangle, 3 = inside a plain layer */
+} FtClip;
+
+static void ft_draw_clipped(LnvCanvas *c, void *user)
+{
+    const FtClip *k = (const FtClip *)user;
+    LnvCanvasLayer outer = lnv_canvas_layer_default();
+    FtLayer l;
+    memset(&l, 0, sizeof(l));
+    l.ops = k->ops;
+    l.count = k->count;
+    l.bounds = lnv_rect(0, 0, 0, 0);
+    l.opacity = 1.0f;
+    outer.bounds = lnv_rect(44, 26, 50, 38);
+    if (k->mode == 1) lnv_canvas_push_clip_rect(c, lnv_rect(44, 26, 50, 38));
+    if (k->mode == 2) lnv_canvas_push_clip_rounded_rect(c, lnv_rect(44, 26, 50, 38), lnv_corner_radii(6.0f));
+    if (k->mode == 3) lnv_canvas_push_layer(c, &outer);
+    ft_draw_layer(c, &l);
+    if (k->mode != 0) lnv_canvas_pop(c);
+}
+
+/* What lies outside the clip still contributes inside of it: clipping must not change visible pixels. */
+static void run_filter_clip(LnvGpuBackend backend)
+{
+    unsigned char *open = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
+    LnvFilterOp sets[7][2];
+    FtFx f;
+    int s, mode, x, y, k;
+    LNV_REQUIRE(open != NULL);
+    sets[0][0] = lnv_filter_blur(5.0f);
+    sets[0][1] = lnv_filter_saturate(0.5f);
+    sets[1][0] = lnv_filter_blur(14.0f);
+    sets[1][1] = lnv_filter_drop_shadow(lnv_vec2(8, 8), 3.0f, lnv_color8(0u, 0u, 0u, 200u));
+    sets[2][0] = lnv_filter_drop_shadow(lnv_vec2(-30, 25), 6.0f, lnv_color8(0u, 0u, 0u, 200u));
+    sets[2][0].u.shadow.spread = 4.0f;
+    sets[2][1] = lnv_filter_inner_shadow(lnv_vec2(3, 3), 4.0f, lnv_color8(255u, 255u, 255u, 180u));
+    sets[3][0] = lnv_filter_blur(0.0f);
+    sets[3][0].kind = LNV_FILTER_MORPHOLOGY;
+    sets[3][0].u.morphology.radius_x = 18.0f;
+    sets[3][0].u.morphology.radius_y = 5.0f;
+    sets[3][1] = lnv_filter_blur(8.0f);
+    sets[4][0] = lnv_filter_outline(9.0f, lnv_color8(20u, 200u, 220u, 255u));
+    sets[4][0].u.outline.inner = 3.0f;
+    sets[4][1] = lnv_filter_drop_shadow(lnv_vec2(6, 9), 4.0f, lnv_color8(0u, 0u, 0u, 200u));
+    sets[5][0] = lnv_filter_fade(lnv_vec2(40, 20), lnv_vec2(100, 80));
+    sets[5][1] = lnv_filter_noise(0.4f);
+    sets[6][0] = lnv_filter_outline(1.0f, lnv_color8(20u, 200u, 220u, 255u));
+    sets[6][0].u.outline.inner = 7.0f;   /* the last visible column needs exactly the first one outside of the shape */
+    sets[6][1] = lnv_filter_saturate(0.5f);
+    if (ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        for (s = 0; s < 7; ++s) {
+            FtClip c;
+            c.ops = sets[s];
+            c.count = 2u;
+            for (mode = 0; mode <= 3; ++mode) {
+                int worst = 0;
+                c.mode = mode;
+                LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_clipped, &c));
+                ft_read(&f);
+                if (mode == 0) {
+                    memcpy(open, f.px, (size_t)FT_PITCH * FT_H);
+                    continue;
+                }
+                for (y = 26; y < 64; ++y) {
+                    for (x = 44; x < 94; ++x) {
+                        if (mode == 2 && (x < 51 || x > 86) && (y < 33 || y > 56)) continue;   /* rounded corners */
+                        for (k = 0; k < 3; ++k) {
+                            size_t o = (size_t)y * FT_PITCH + (size_t)x * 4u + (size_t)k;
+                            int d = abs((int)open[o] - (int)f.px[o]);
+                            if (d > worst) worst = d;
+                        }
+                    }
+                }
+                /* WARP samples with 8 bits between texels: over the three passes of set 6 that adds up to 3 levels. */
+                if (worst > (s == 6 ? 3 : 2)) lnv_test_failf(__FILE__, __LINE__, "set %d clip mode %d changes visible pixels by %d", s, mode, worst);
+                LNV_CHECK(memcmp(f.px + 90u * FT_PITCH + 60u * 4u, &ft_bg, 3u) == 0);   /* nothing outside the clip */
+            }
+        }
+        ft_destroy(&f);
+    }
+    free(open);
+}
+
+/* A row of cards; `filtered` uses one filtered layer per card and, inside every second one, another. */
+static void ft_draw_cards(LnvCanvas *c, void *user)
+{
+    int which = *(const int *)user, i;
+    LnvFilterOp glow = lnv_filter_drop_shadow(lnv_vec2(1, 2), 2.0f, lnv_color8(0u, 0u, 0u, 220u));
+    LnvFilterOp blur = lnv_filter_blur(1.5f);
+    for (i = 0; i < 24; ++i) {
+        float x = 6.0f + 25.0f * (float)(i % 6), y = 6.0f + 28.0f * (float)(i / 6);
+        LnvPaint card = lnv_paint_solid(lnv_color8((uint8_t)(40 + i * 8), 120u, (uint8_t)(230 - i * 8), 255u));
+        LnvPaint dot = lnv_paint_solid(lnv_color8(255u, 255u, 255u, 255u));
+        LnvCanvasLayer l = lnv_canvas_layer_default();
+        if (which >= 0 && which != i) continue;
+        l.bounds = lnv_rect(x, y, 16, 18);
+        l.filters = &glow;
+        l.filter_count = 1u;
+        lnv_canvas_push_layer(c, &l);
+        lnv_canvas_fill_rect(c, lnv_rect(x, y, 16, 18), &card);
+        if (i % 2 == 1) {
+            LnvCanvasLayer in = lnv_canvas_layer_default();
+            in.bounds = lnv_rect(x + 5, y + 6, 6, 6);
+            in.filters = &blur;
+            in.filter_count = 1u;
+            lnv_canvas_push_layer(c, &in);
+            lnv_canvas_fill_rect(c, lnv_rect(x + 5, y + 6, 6, 6), &dot);
+            lnv_canvas_pop(c);
+        }
+        lnv_canvas_pop(c);
+    }
+}
+
+/* Passes share pooled textures within a frame. Nested layers run before their siblings' filters although
+ * they are recorded later: a texture taken in the wrong order would show another card's pixels. */
+static void run_filter_texture_reuse(LnvGpuBackend backend)
+{
+    unsigned char *all = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
+    FtFx f;
+    int which, x, y, k;
+    LNV_REQUIRE(all != NULL);
+    if (ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        which = -1;
+        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_cards, &which));
+        ft_read(&f);
+        memcpy(all, f.px, (size_t)FT_PITCH * FT_H);
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+        /* The 24 results wait for the main pass and the 12 inner ones for their card; everything in between
+         * (about 140 more passes) shares a few textures. */
+        if (f.r2d->layer_pool_count > 42u) {
+            lnv_test_failf(__FILE__, __LINE__, "24 cards need %u pooled textures", (unsigned)f.r2d->layer_pool_count);
+        }
+#endif
+        for (which = 0; which < 24; ++which) {   /* each card alone, compared inside its own cell */
+            int cx = 6 + 25 * (which % 6), cy = 6 + 28 * (which / 6), worst = 0;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_cards, &which));
+            ft_read(&f);
+            for (y = cy; y < cy + 18; ++y) {
+                for (x = cx; x < cx + 16; ++x) {
+                    for (k = 0; k < 3; ++k) {
+                        size_t o = (size_t)y * FT_PITCH + (size_t)x * 4u + (size_t)k;
+                        int d = abs((int)all[o] - (int)f.px[o]);
+                        if (d > worst) worst = d;
+                    }
+                }
+            }
+            if (worst > 1) lnv_test_failf(__FILE__, __LINE__, "card %d differs by %d when drawn with the others", which, worst);
+        }
+        ft_destroy(&f);
+    }
+    free(all);
+}
+
+/* A filtered square, then a layer inside a layer with a square of the same size. `which`: -1 = both.
+ * The inner layer is recorded after the first square released its texture, but runs before it: if it took
+ * that texture, the first square would paint over it before it is shown. */
+static void ft_draw_deeper(LnvCanvas *c, void *user)
+{
+    int which = *(const int *)user;
+    LnvFilterOp op = lnv_filter_saturate(0.5f);
+    LnvPaint red = lnv_paint_solid(lnv_color8(220u, 40u, 30u, 255u)), blue = lnv_paint_solid(lnv_color8(20u, 60u, 220u, 255u));
+    LnvCanvasLayer l = lnv_canvas_layer_default(), outer = lnv_canvas_layer_default();
+    if (which != 1) {
+        l.filters = &op;
+        l.filter_count = 1u;
+        l.bounds = lnv_rect(10, 20, 40, 40);
+        lnv_canvas_push_layer(c, &l);
+        lnv_canvas_fill_rect(c, l.bounds, &red);
+        lnv_canvas_pop(c);
+        l.filter_count = 0u;   /* takes the texture just released, stays empty and gives it back */
+        lnv_canvas_push_layer(c, &l);
+        lnv_canvas_pop(c);
+    }
+    if (which != 0) {
+        outer.bounds = lnv_rect(80, 10, 70, 70);
+        l.bounds = lnv_rect(90, 20, 40, 40);
+        l.filter_count = 0u;
+        lnv_canvas_push_layer(c, &outer);
+        lnv_canvas_push_layer(c, &l);
+        lnv_canvas_fill_rect(c, l.bounds, &blue);
+        lnv_canvas_pop(c);
+        lnv_canvas_pop(c);
+    }
+}
+
+/* A filtered square, then `user` filtered layers of the same size without content. */
+static void ft_draw_many_empty(LnvCanvas *c, void *user)
+{
+    LnvFilterOp op = lnv_filter_saturate(0.5f);
+    LnvPaint red = lnv_paint_solid(lnv_color8(220u, 40u, 30u, 255u));
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    int i;
+    l.bounds = lnv_rect(10, 20, 40, 40);
+    l.filters = &op;
+    l.filter_count = 1u;
+    for (i = 0; i < *(const int *)user; ++i) {   /* these share one texture, which the square then takes */
+        lnv_canvas_push_layer(c, &l);
+        lnv_canvas_pop(c);
+    }
+    lnv_canvas_push_layer(c, &l);
+    lnv_canvas_fill_rect(c, l.bounds, &red);
+    lnv_canvas_pop(c);
+    for (i = 0; i < *(const int *)user; ++i) {
+        lnv_canvas_push_layer(c, &l);
+        lnv_canvas_pop(c);
+    }
+}
+
+static void run_filter_texture_order(LnvGpuBackend backend)
+{
+    unsigned char *both = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
+    FtFx f;
+    int which = -1, x, y, k;
+    LNV_REQUIRE(both != NULL);
+    if (ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_deeper, &which));
+        ft_read(&f);
+        memcpy(both, f.px, (size_t)FT_PITCH * FT_H);
+        for (which = 0; which < 2; ++which) {
+            int worst = 0;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_deeper, &which));
+            ft_read(&f);
+            for (y = 0; y < FT_H; ++y) {
+                for (x = which * 80; x < which * 80 + 80; ++x) {
+                    for (k = 0; k < 3; ++k) {
+                        size_t o = (size_t)y * FT_PITCH + (size_t)x * 4u + (size_t)k;
+                        int d = abs((int)both[o] - (int)f.px[o]);
+                        if (d > worst) worst = d;
+                    }
+                }
+            }
+            if (worst > 0) lnv_test_failf(__FILE__, __LINE__, "square %d differs by %d when drawn with the other", which, worst);
+        }
+        ft_destroy(&f);
+    }
+    free(both);
+    {   /* A layer in which nothing was drawn gives its texture back at once. These take the one the square has
+         * released, one after the other: no more textures than for the square alone. */
+        uint32_t pool[2] = {0u, 0u};
+        for (which = 0; which < 2; ++which) {
+            int empty = which * 32;
+            if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;   /* each with an empty pool */
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_many_empty, &empty));
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+            pool[which] = f.r2d->layer_pool_count;
+            LNV_CHECK(pool[which] > 0u);
+#endif
+            ft_destroy(&f);
+        }
+        LNV_CHECK(pool[0] == pool[1]);
+    }
+}
+
+#define FT_PITCH16 1280u   /* 160 * 8 */
+
+static void ft_draw_float(LnvCanvas *c, void *user)
+{
+    LnvFilterOp ops[2];
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LNV_UNUSED(user);
+    ops[0] = lnv_filter_blur(6.0f);
+    ops[1] = lnv_filter_drop_shadow(lnv_vec2(0, 4), 3.0f, lnv_color8(0u, 0u, 0u, 200u));
+    l.bounds = lnv_rect(34, 26, 60, 44);
+    l.filters = ops;
+    l.filter_count = 2u;
+    lnv_canvas_push_layer(c, &l);
+    ft_content(c, NULL);
+    lnv_canvas_pop(c);
+    ops[0] = lnv_filter_outline(3.0f, lnv_color8(20u, 60u, 220u, 200u));
+    ops[0].u.outline.inner = 2.0f;
+    ops[1] = lnv_filter_noise(0.2f);
+    l.bounds = lnv_rect(50, 60, 90, 50);
+    lnv_canvas_push_layer(c, &l);
+    ft_content(c, NULL);
+    lnv_canvas_pop(c);
+}
+
+/* Half floats: recycled texture memory may hold NaN. None of it may reach the picture, although bilinear
+ * samples at the edge of a region read the texels next to it (with weight 0). */
+static void run_filter_float_target(LnvGpuBackend backend)
+{
+    const LnvGpuFormatFeatures want = LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_BLENDABLE |
+                                      LNV_GPU_FORMAT_FEATURE_FILTERABLE | LNV_GPU_FORMAT_FEATURE_SAMPLED;
+    const size_t bytes = (size_t)FT_PITCH16 * FT_H;
+    uint16_t *img[2];
+    LnvGpuTextureDesc td;
+    LnvGpuBufferDesc bd;
+    LnvGpuTexture rt8, rt16;
+    LnvGpuBuffer rb16;
+    FtFx f;
+    int pass;
+    size_t i;
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    if ((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_RGBA16_FLOAT) & want) != want) {
+        printf("  SKIP: this device cannot blend into RGBA16_FLOAT\n");
+        ft_destroy(&f);
+        return;
+    }
+    img[0] = (uint16_t *)malloc(bytes);
+    img[1] = (uint16_t *)malloc(bytes);
+    LNV_REQUIRE(img[0] != NULL && img[1] != NULL);
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA16_FLOAT;
+    td.width = FT_W;
+    td.height = FT_H;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)bytes;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &rt16) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &rb16) == LNV_OK);
+    rt8 = f.rt;
+    f.rt = rt16;
+    for (pass = 0; pass < 2; ++pass) {
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuTextureRegion reg;
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+        if (pass == 1) {   /* the same textures again, but full of NaN */
+            uint32_t k;
+            LNV_CHECK(f.r2d->layer_pool_count > 0u);
+            for (k = 0u; k < f.r2d->layer_pool_count; ++k) {
+                LnvR2dLayerTex_ *lt = &f.r2d->layer_pool[k];
+                LnvGpuTextureData init;
+                size_t n = (size_t)lt->width * lt->height * 8u;
+                void *nan;
+                if (lt->format != LNV_GPU_FORMAT_RGBA16_FLOAT) continue;
+                nan = malloc(n);
+                LNV_REQUIRE(nan != NULL);
+                memset(nan, 0xFF, n);
+                init.data = nan;
+                init.row_pitch = lt->width * 8u;
+                td.width = lt->width;
+                td.height = lt->height;
+                td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED;
+                lnv_gpu_texture_destroy(f.dev, lt->tex);
+                LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, &init, &lt->tex) == LNV_OK);
+                free(nan);
+            }
+        }
+#endif
+        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_float, NULL));
+        LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        memset(&reg, 0, sizeof(reg));
+        reg.width = FT_W;
+        reg.height = FT_H;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt16, &reg, rb16, 0u, FT_PITCH16);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb16, 0u, img[pass], (uint64_t)bytes));
+    }
+    {
+        size_t bad = 0u, differ = 0u;
+        for (i = 0u; i < bytes / 2u; ++i) {
+            if ((img[1][i] & 0x7C00u) == 0x7C00u) bad++;
+            if (img[0][i] != img[1][i]) differ++;
+        }
+        if (bad != 0u || differ != 0u) {
+            lnv_test_failf(__FILE__, __LINE__, "%u components are NaN or infinite, %u differ from the first picture", (unsigned)bad,
+                           (unsigned)differ);
+        }
+    }
+    f.rt = rt8;
+    lnv_gpu_texture_destroy(f.dev, rt16);
+    lnv_gpu_buffer_destroy(f.dev, rb16);
+    free(img[0]);
+    free(img[1]);
+    ft_destroy(&f);
+}
+
+/* Pooled textures and pipelines are made again after a device loss. */
+static void run_filter_device_loss(LnvGpuBackend backend)
+{
+    unsigned char *before = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
+    LnvFilterOp ops[6];
+    FtFx f;
+    size_t y, rows = 0u;
+    LNV_REQUIRE(before != NULL);
+    ops[0] = lnv_filter_blur(3.0f);
+    ops[1] = lnv_filter_saturate(0.4f);
+    ops[2] = lnv_filter_drop_shadow(lnv_vec2(4, 6), 5.0f, lnv_color8(0u, 0u, 0u, 160u));
+    ops[3] = lnv_filter_outline(3.0f, lnv_color8(20u, 60u, 220u, 200u));
+    ops[3].u.outline.inner = 2.0f;
+    ops[4] = lnv_filter_fade(lnv_vec2(40, 20), lnv_vec2(100, 80));
+    ops[5] = lnv_filter_noise(0.2f);
+    if (ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        ft_run_layer(&f, ops, 6u, lnv_rect(0, 0, 0, 0));
+        memcpy(before, f.px, (size_t)FT_PITCH * FT_H);
+        LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+        LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+        ft_run_layer(&f, ops, 6u, lnv_rect(0, 0, 0, 0));
+        for (y = 0u; y < FT_H; ++y) {   /* not the padding between rows */
+            if (memcmp(before + y * FT_PITCH, f.px + y * FT_PITCH, FT_W * 4u) != 0) rows++;
+        }
+        LNV_CHECK_EQ_U64(rows, 0u);
+        ft_destroy(&f);
+    }
+    free(before);
+}
+
+typedef struct FtXform {
+    LnvMat3 m;
+    LnvFilterOp op;
+} FtXform;
+
+static void ft_draw_xform(LnvCanvas *c, void *user)
+{
+    const FtXform *t = (const FtXform *)user;
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvPaint p = lnv_paint_solid(lnv_color8(30u, 60u, 160u, 255u));
+    l.filters = &t->op;
+    l.filter_count = 1u;
+    lnv_canvas_push_transform(c, &t->m);
+    lnv_canvas_push_layer(c, &l);
+    lnv_canvas_fill_rect(c, lnv_rect(-10, -8, 20, 16), &p);
+    lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+}
+
+static void ft_draw_overflow(LnvCanvas *c, void *user)
+{
+    LnvMat3 huge = lnv_mat3_scale(1e30f, 1e30f);
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvPaint p = lnv_paint_solid(lnv_color8(30u, 60u, 160u, 255u));
+    int i;
+    l.filters = (const LnvFilterOp *)user;
+    l.filter_count = 1u;
+    lnv_canvas_push_transform(c, &huge);
+    lnv_canvas_push_transform(c, &huge);
+    for (i = 0; i < 2; ++i) {   /* without bounds, then with */
+        lnv_canvas_push_layer(c, &l);
+        lnv_canvas_fill_rect(c, lnv_rect(-1, -1, 2, 2), &p);
+        lnv_canvas_pop(c);
+        l.bounds = lnv_rect(-1, -1, 2, 2);
+    }
+    lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+}
+
+/* Lengths and offsets follow the transform and the content scale. */
+static void run_filter_transform(LnvGpuBackend backend)
+{
+    FtFx f;
+    FtXform t;
+    Ref want;
+    LnvColor8 blue = lnv_color8(30u, 60u, 160u, 255u), dark = lnv_color8(0u, 0u, 0u, 255u);
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    /* scale 2 x 3 */
+    t.m = lnv_mat3_mul(lnv_mat3_translate(80, 60), lnv_mat3_scale(2.0f, 3.0f));
+    t.op = lnv_filter_blur(2.5f);
+    want = ref_new();
+    ref_rect(want, 60, 36, 40, 48, blue);
+    ref_blur(want, 5.0f, 7.5f);
+    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_xform, &t));
+    ft_read(&f);
+    FT_COMPARE(&f, want, 3, "scaled");
+    free(want.p);
+    /* quarter turn: the offset turns with the content, unequal sigmas swap */
+    t.m = lnv_mat3_mul(lnv_mat3_translate(80, 60), lnv_mat3_rotate(1.57079632679f));
+    t.op = lnv_filter_drop_shadow(lnv_vec2(12, 0), 0.0f, dark);
+    want = ref_new();
+    ref_rect(want, 72, 50, 16, 20, blue);
+    ref_shadow(want, LNV_FILTER_DROP_SHADOW, 0, 12, 0.0f, 0, dark, false);
+    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_xform, &t));
+    ft_read(&f);
+    FT_COMPARE(&f, want, 3, "rotated shadow");
+    free(want.p);
+    t.op = lnv_filter_blur(0.0f);
+    t.op.u.blur.sigma_x = 6.0f;
+    want = ref_new();
+    ref_rect(want, 72, 50, 16, 20, blue);
+    ref_blur(want, 0.0f, 6.0f);
+    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_xform, &t));
+    ft_read(&f);
+    FT_COMPARE(&f, want, 3, "rotated blur");
+    free(want.p);
+    /* content scale 2 */
+    t.m = lnv_mat3_translate(40, 30);
+    t.op = lnv_filter_drop_shadow(lnv_vec2(2, 3), 2.0f, dark);
+    want = ref_new();
+    ref_rect(want, 60, 44, 40, 32, blue);
+    ref_shadow(want, LNV_FILTER_DROP_SHADOW, 4, 6, 4.0f, 0, dark, false);
+    LNV_CHECK_OK(ft_render(&f, 2.0f, ft_bg, ft_draw_xform, &t));
+    ft_read(&f);
+    FT_COMPARE(&f, want, 3, "content scale 2");
+    free(want.p);
+    t.m = lnv_mat3_translate(38, 32);
+    t.op = lnv_filter_drop_shadow(lnv_vec2(4, 8), 4.0f, dark);
+    want = ref_new();
+    ref_rect(want, 35, 30, 25, 20, blue);
+    ref_shadow(want, LNV_FILTER_DROP_SHADOW, 5, 10, 5.0f, 0, dark, false);
+    LNV_CHECK_OK(ft_render(&f, 1.25f, ft_bg, ft_draw_xform, &t));
+    ft_read(&f);
+    FT_COMPARE(&f, want, 3, "content scale 1.25");
+    free(want.p);
+    /* An offset larger than any texture loses the shadow, which is far outside, but not the content. */
+    t.m = lnv_mat3_translate(80, 60);
+    want = ref_new();
+    ref_rect(want, 70, 52, 20, 16, blue);
+    {
+        static const float away[4][2] = {{60000.0f, 0.0f}, {-60000.0f, 0.0f}, {0.0f, 60000.0f}, {0.0f, -60000.0f}};
+        int i;
+        for (i = 0; i < 4; ++i) {
+            t.op = lnv_filter_drop_shadow(lnv_vec2(away[i][0], away[i][1]), 0.0f, dark);
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_xform, &t));
+            ft_read(&f);
+            FT_COMPARE(&f, want, 3, "far shadow");
+        }
+    }
+    free(want.p);
+    /* Two scales that overflow together: nothing is visible, and the frame is not lost. */
+    want = ref_new();
+    {
+        LnvFilterOp ops[3];
+        int i;
+        ops[0] = lnv_filter_drop_shadow(lnv_vec2(0, 4), 2.0f, dark);   /* infinity * 0 is NaN */
+        ops[1] = lnv_filter_inner_shadow(lnv_vec2(0, 4), 2.0f, dark);
+        ops[2] = lnv_filter_blur(2.0f);
+        for (i = 0; i < 3; ++i) {
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_overflow, &ops[i]));
+            ft_read(&f);
+            FT_COMPARE(&f, want, 0, "overflowing transform");
+        }
+    }
+    free(want.p);
+    ft_destroy(&f);
+}
+
+static void ft_draw_one(LnvCanvas *c, void *user) { lnv_canvas_push_layer(c, (const LnvCanvasLayer *)user); if (lnv_canvas_error(c) == LNV_OK) { ft_content(c, NULL); lnv_canvas_pop(c); } }
+
+static void ft_draw_empty(LnvCanvas *c, void *user)
+{
+    lnv_canvas_push_layer(c, (const LnvCanvasLayer *)user);
+    lnv_canvas_pop(c);
+}
+
+static void run_filter_validation(LnvGpuBackend backend)
+{
+    FtFx f;
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvFilterOp ops[LNV_CANVAS_MAX_LAYER_FILTERS + 1u];
+    LnvRender2DStats st = lnv_render2d_stats_init();
+    LnvAllocStats a0, a1;
+    LnvFilterOp good = lnv_filter_blur(3.0f);
+    static const unsigned char texels[8 * 4] = {0u};
+    LnvGpuTexture row, block, dot, tall, none = {0u};
+    float nan_v = strtof("NAN", NULL), inf_v = strtof("INF", NULL);
+    uint32_t i;
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    lnv_tracking_allocator_stats(&f.tracker, &a0);
+
+    /* Nothing is created for applications that use no filters. */
+    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_content, NULL));
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+    LNV_CHECK_EQ_U64(f.r2d->filter_vs.id, 0u);
+#endif
+    l.filters = &ops[0];
+    l.filter_count = 1u;
+#define FT_BAD(stmt)                                                                            \
+    do {                                                                                        \
+        ops[0] = good;                                                                          \
+        stmt;                                                                                   \
+        LNV_CHECK_EQ_INT(ft_render(&f, 1.0f, ft_bg, ft_draw_one, &l), LNV_ERR_INVALID_ARGUMENT); \
+    } while (0)
+    FT_BAD(ops[0].kind = 10u);
+    FT_BAD(ops[0].flags = 1u);
+    FT_BAD(ops[0].u.blur.sigma_x = -1.0f);
+    FT_BAD(ops[0].u.blur.sigma_y = nan_v);
+    FT_BAD(ops[0].u.blur.tile_mode = 4u);
+    FT_BAD(ops[0] = lnv_filter_drop_shadow(lnv_vec2(inf_v, 0), 1.0f, ft_bg));
+    FT_BAD(ops[0] = lnv_filter_drop_shadow(lnv_vec2(0, 0), -1.0f, ft_bg));
+    FT_BAD(ops[0] = lnv_filter_drop_shadow(lnv_vec2(0, 0), 1.0f, ft_bg); ops[0].u.shadow.flags = 2u);
+    FT_BAD(ops[0] = lnv_filter_drop_shadow(lnv_vec2(0, 0), 1.0f, ft_bg); ops[0].u.shadow.intensity = -0.1f);
+    FT_BAD(ops[0] = lnv_filter_inner_shadow(lnv_vec2(0, 0), 1.0f, ft_bg); ops[0].u.shadow.flags = LNV_FILTER_SHADOW_ONLY);
+    FT_BAD(ops[0] = lnv_filter_saturate(nan_v));
+    FT_BAD(ops[0].kind = LNV_FILTER_MORPHOLOGY; ops[0].u.morphology.radius_x = 1.0f; ops[0].u.morphology.radius_y = -1.0f);
+    row = ft_table_texture(&f, texels, 8u, 1u);
+    block = ft_table_texture(&f, texels, 4u, 2u);
+    FT_BAD(ops[0] = lnv_filter_color_lut(none, LNV_FILTER_LUT_CURVES));
+    FT_BAD(ops[0] = lnv_filter_color_lut(row, 3u));
+    FT_BAD(ops[0] = lnv_filter_color_lut(row, LNV_FILTER_LUT_CUBE));
+    FT_BAD(ops[0] = lnv_filter_color_lut(row, LNV_FILTER_LUT_CURVES); ops[0].u.lut.amount = nan_v);
+    FT_BAD(ops[0] = lnv_filter_color_lut(f.rt, LNV_FILTER_LUT_CURVES));   /* not SAMPLED */
+    dot = ft_table_texture(&f, texels, 1u, 1u);
+    FT_BAD(ops[0] = lnv_filter_color_lut(dot, LNV_FILTER_LUT_CURVES));
+    FT_BAD(ops[0] = lnv_filter_color_lut(block, LNV_FILTER_LUT_CURVES));   /* two rows */
+    FT_BAD(ops[0] = lnv_filter_color_lut(block, LNV_FILTER_LUT_GRADIENT));
+    lnv_gpu_texture_destroy(f.dev, dot);
+    for (i = 0u; i < 3u; ++i) {
+        /* sRGB would be decoded on the way in, integers cannot be interpolated, and 66 is one more than a cube may have. */
+        static const LnvGpuFormat formats[3] = {LNV_GPU_FORMAT_RGBA8_UNORM_SRGB, LNV_GPU_FORMAT_R32_UINT, LNV_GPU_FORMAT_R8_UNORM};
+        LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
+        LnvGpuTextureData init;
+        td.format = formats[i];
+        td.width = i == 2u ? 66u * 66u : 8u;
+        td.height = i == 2u ? 66u : 1u;
+        td.usage = LNV_GPU_TEXTURE_SAMPLED;
+        init.data = texels;
+        init.row_pitch = i == 2u ? 66u * 66u : 32u;
+        if (i == 2u) {
+            unsigned char *zeros = (unsigned char *)calloc(66u * 66u, 66u);
+            LNV_REQUIRE(zeros != NULL);
+            init.data = zeros;
+            LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &td, &init, &tall));
+            free(zeros);
+        } else {
+            LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &td, &init, &tall));
+        }
+        FT_BAD(ops[0] = lnv_filter_color_lut(tall, i == 2u ? LNV_FILTER_LUT_CUBE : LNV_FILTER_LUT_CURVES));
+        lnv_gpu_texture_destroy(f.dev, tall);
+    }
+    FT_BAD(ops[0] = lnv_filter_outline(-1.0f, ft_bg));
+    FT_BAD(ops[0] = lnv_filter_outline(1.0f, ft_bg); ops[0].u.outline.inner = inf_v);
+    FT_BAD(ops[0] = lnv_filter_outline(1.0f, ft_bg); ops[0].u.outline.flags = 2u);
+    FT_BAD(ops[0] = lnv_filter_fade(lnv_vec2(0, nan_v), lnv_vec2(1, 1)));
+    FT_BAD(ops[0] = lnv_filter_fade(lnv_vec2(0, 0), lnv_vec2(1, 1)); ops[0].u.fade.to_opacity = inf_v);
+    FT_BAD(ops[0] = lnv_filter_noise(nan_v));
+    FT_BAD(ops[0] = lnv_filter_noise(0.5f); ops[0].u.noise.size = -1.0f);
+    FT_BAD(ops[0] = lnv_filter_noise(0.5f); ops[0].u.noise.flags = 2u);
+#undef FT_BAD
+    ops[0] = lnv_filter_color_lut(block, LNV_FILTER_LUT_CUBE);
+    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_one, &l));
+    lnv_gpu_texture_destroy(f.dev, block);
+    LNV_CHECK_EQ_INT(ft_render(&f, 1.0f, ft_bg, ft_draw_one, &l), LNV_ERR_STALE_HANDLE);
+    lnv_gpu_texture_destroy(f.dev, row);
+    l.filters = NULL;
+    LNV_CHECK_EQ_INT(ft_render(&f, 1.0f, ft_bg, ft_draw_one, &l), LNV_ERR_INVALID_ARGUMENT);
+    for (i = 0u; i <= LNV_CANVAS_MAX_LAYER_FILTERS; ++i) ops[i] = lnv_filter_gain_offset(0.99f, 0.0f);
+    l.filters = ops;
+    l.filter_count = LNV_CANVAS_MAX_LAYER_FILTERS + 1u;
+    LNV_CHECK_EQ_INT(ft_render(&f, 1.0f, ft_bg, ft_draw_one, &l), LNV_ERR_LIMIT_EXCEEDED);
+    l.filter_count = LNV_CANVAS_MAX_LAYER_FILTERS;
+    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_one, &l));
+    lnv_render2d_stats(f.r2d, &st);
+    LNV_CHECK_EQ_U64(st.filter_passes, LNV_CANVAS_MAX_LAYER_FILTERS);
+
+    /* Extreme lengths are clamped, not an error, and leave no gaps in the frame. */
+    ops[0] = lnv_filter_blur(1.0e30f);
+    ops[1] = lnv_filter_drop_shadow(lnv_vec2(1.0e30f, -1.0e30f), 1.0e30f, ft_bg);
+    ops[1].u.shadow.spread = 1.0e30f;
+    l.filter_count = 2u;
+    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_one, &l));
+
+    /* A caller built against the older, shorter struct gets a plain layer; its garbage is not read. */
+    l.size = (uint32_t)offsetof(LnvCanvasLayer, filters);
+    l.filters = (const LnvFilterOp *)(uintptr_t)1u;
+    l.filter_count = 99u;
+    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_one, &l));
+    lnv_render2d_stats(f.r2d, &st);
+    LNV_CHECK_EQ_U64(st.filter_passes, 0u);
+
+    /* An empty layer costs nothing. */
+    l = lnv_canvas_layer_default();
+    l.filters = &good;
+    l.filter_count = 1u;
+    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_empty, &l));
+    lnv_render2d_stats(f.r2d, &st);
+    LNV_CHECK_EQ_U64(st.filter_passes + st.layers, 0u);
+
+    /* After the first frames, filters allocate nothing. Waiting makes the pool see every frame finished:
+     * how many textures it needs otherwise depends on how far the GPU lags behind. */
+    for (i = 0u; i < 12u; ++i) {
+        if (i == 6u) lnv_tracking_allocator_stats(&f.tracker, &a0);
+        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_one, &l));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+    }
+    lnv_tracking_allocator_stats(&f.tracker, &a1);
+    LNV_CHECK_EQ_U64(a1.total_count, a0.total_count);
+    ft_destroy(&f);
+}
+
+/* Opacity (the layer's and its parent's) and blend mode apply to the filtered result; bounds snap to pixels
+ * like those of a layer without filters. */
+static void run_filter_composite(LnvGpuBackend backend)
+{
+    FtFx f;
+    LnvFilterOp op = lnv_filter_drop_shadow(lnv_vec2(5, 5), 3.0f, lnv_color8(0u, 0u, 0u, 255u));
+    FtLayer l;
+    Ref want;
+    int i;
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    memset(&l, 0, sizeof(l));
+    l.ops = &op;
+    l.count = 1u;
+    l.bounds = lnv_rect(0, 0, 0, 0);
+    l.opacity = 0.4f;
+    want = ft_content_ref();
+    ref_shadow(want, LNV_FILTER_DROP_SHADOW, 5, 5, 3.0f, 0, lnv_color8(0u, 0u, 0u, 255u), false);
+    for (i = 0; i < FT_RW * FT_RH * 4; ++i) want.p[i] *= 0.4f;
+    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_layer, &l));
+    ft_read(&f);
+    FT_COMPARE(&f, want, 3, "opacity");
+    l.opacity = 0.5f;
+    l.parent_opacity = 0.8f;
+    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_layer, &l));
+    ft_read(&f);
+    FT_COMPARE(&f, want, 3, "opacity inside a parent's");
+    for (i = 0; i < FT_RW * FT_RH; ++i) want.p[i * 4 + 3] = 0.0f;   /* src + dst instead of src + dst * (1 - a) */
+    l.blend = LNV_CANVAS_BLEND_ADD;
+    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_layer, &l));
+    ft_read(&f);
+    FT_COMPARE(&f, want, 3, "add");
+    free(want.p);
+    op = lnv_filter_drop_shadow(lnv_vec2(5, 5), 0.0f, lnv_color8(0u, 0u, 0u, 255u));
+    want = ft_content_ref();
+    ref_crop(want, 60, 40, 40, 33);
+    ref_shadow(want, LNV_FILTER_DROP_SHADOW, 5, 5, 0.0f, 0, lnv_color8(0u, 0u, 0u, 255u), false);
+    ft_run_layer(&f, &op, 1u, lnv_rect(60.3f, 39.6f, 39.9f, 33.2f));   /* x 60.3..100.2, y 39.6..72.8 */
+    FT_COMPARE(&f, want, 3, "snapped bounds");
+    free(want.p);
+    ft_destroy(&f);
+}
+
+#define DEFINE_FILTER_SUITE(name, backend_enum)                                                      \
+    static void ft_##name##_blur(void) { run_filter_blur(backend_enum); }                            \
+    static void ft_##name##_tile(void) { run_filter_tile_modes(backend_enum); }                      \
+    static void ft_##name##_shadows(void) { run_filter_shadows(backend_enum); }                      \
+    static void ft_##name##_morph(void) { run_filter_morphology(backend_enum); }                     \
+    static void ft_##name##_color(void) { run_filter_color(backend_enum); }                          \
+    static void ft_##name##_lut(void) { run_filter_lut(backend_enum); }                              \
+    static void ft_##name##_outline(void) { run_filter_outline(backend_enum); }                      \
+    static void ft_##name##_fade(void) { run_filter_fade(backend_enum); }                            \
+    static void ft_##name##_noise(void) { run_filter_noise(backend_enum); }                          \
+    static void ft_##name##_linear(void) { run_filter_linear_target(backend_enum); }                 \
+    static void ft_##name##_chain(void) { run_filter_chain(backend_enum); }                          \
+    static void ft_##name##_clip(void) { run_filter_clip(backend_enum); }                            \
+    static void ft_##name##_reuse(void) { run_filter_texture_reuse(backend_enum); }                  \
+    static void ft_##name##_order(void) { run_filter_texture_order(backend_enum); }                  \
+    static void ft_##name##_float(void) { run_filter_float_target(backend_enum); }                   \
+    static void ft_##name##_loss(void) { run_filter_device_loss(backend_enum); }                     \
+    static void ft_##name##_xform(void) { run_filter_transform(backend_enum); }                      \
+    static void ft_##name##_valid(void) { run_filter_validation(backend_enum); }                     \
+    static void ft_##name##_composite(void) { run_filter_composite(backend_enum); }                  \
+    LNV_TEST_SUITE(render2d_filters_##name) = {                                                      \
+        {"render2d." #name ".filter_blur", ft_##name##_blur},                                        \
+        {"render2d." #name ".filter_tile_modes", ft_##name##_tile},                                  \
+        {"render2d." #name ".filter_shadows", ft_##name##_shadows},                                  \
+        {"render2d." #name ".filter_morphology", ft_##name##_morph},                                 \
+        {"render2d." #name ".filter_color", ft_##name##_color},                                      \
+        {"render2d." #name ".filter_lut", ft_##name##_lut},                                          \
+        {"render2d." #name ".filter_outline", ft_##name##_outline},                                  \
+        {"render2d." #name ".filter_fade", ft_##name##_fade},                                        \
+        {"render2d." #name ".filter_noise", ft_##name##_noise},                                      \
+        {"render2d." #name ".filter_linear_target", ft_##name##_linear},                             \
+        {"render2d." #name ".filter_chain", ft_##name##_chain},                                      \
+        {"render2d." #name ".filter_clip", ft_##name##_clip},                                        \
+        {"render2d." #name ".filter_texture_reuse", ft_##name##_reuse},                              \
+        {"render2d." #name ".filter_texture_order", ft_##name##_order},                              \
+        {"render2d." #name ".filter_float_target", ft_##name##_float},                               \
+        {"render2d." #name ".filter_device_loss", ft_##name##_loss},                                 \
+        {"render2d." #name ".filter_transform", ft_##name##_xform},                                  \
+        {"render2d." #name ".filter_validation", ft_##name##_valid},                                 \
+        {"render2d." #name ".filter_composite", ft_##name##_composite},                              \
+    };                                                                                               \
+    LNV_TEST_SUITE_COUNT(render2d_filters_##name);
+
+#endif /* LNV_RENDER2D_HAS_FILTERS */
+
+#if defined(LNV_TEST_D3D11)
+DEFINE_FILTER_SUITE(d3d11, LNV_GPU_BACKEND_D3D11)
+#endif
+#if defined(LNV_TEST_D3D12)
+DEFINE_FILTER_SUITE(d3d12, LNV_GPU_BACKEND_D3D12)
+#endif
+#if defined(LNV_TEST_VULKAN)
+DEFINE_FILTER_SUITE(vulkan, LNV_GPU_BACKEND_VULKAN)
+#endif
+#if defined(LNV_TEST_METAL)
+DEFINE_FILTER_SUITE(metal, LNV_GPU_BACKEND_METAL)
+#endif
+#if defined(LNV_TEST_GLES3)
+DEFINE_FILTER_SUITE(gles3, LNV_GPU_BACKEND_GLES3)
+#endif

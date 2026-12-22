@@ -4051,7 +4051,8 @@ static const LnvGpuBackendInterface g_gles3_iface = {
     NULL,                         /* swapchain_wait */
     NULL, NULL, NULL, NULL, NULL, /* timing */
     gles3_format_features_,
-    NULL, NULL                    /* compute: intentionally unsupported in 1.0 GLES3 */
+    NULL, NULL,                   /* compute: intentionally unsupported in 1.0 GLES3 */
+    NULL, NULL                    /* swapchain present feedback: unsupported in v1 */
 };
 
 LnvResult lnv_gpu_gles3_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,

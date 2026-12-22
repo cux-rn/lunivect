@@ -245,6 +245,13 @@ typedef struct LnvGpuBackendInterface {
     LnvResult (*compute_pipeline_create)(void *self, const LnvGpuComputePipelineDesc *desc,
                                          LnvGpuNative compute_shader, LnvGpuNative *out);
     void (*compute_pipeline_destroy)(void *self, LnvGpuNative pipeline);
+
+    /* Optional group (RFC-0033 §2.3): swapchain presentation feedback. Both NULL = unsupported.
+     * `present_count` is the swapchain's monotonic present count at the moment feedback is toggled. */
+    LnvResult (*swapchain_set_present_feedback)(void *self, LnvGpuNative swapchain, bool enabled,
+                                                uint64_t present_count);
+    uint32_t (*swapchain_poll_present_feedback)(void *self, LnvGpuNative swapchain,
+                                                LnvGpuPresentFeedback *out, uint32_t capacity);
 } LnvGpuBackendInterface;
 
 /**

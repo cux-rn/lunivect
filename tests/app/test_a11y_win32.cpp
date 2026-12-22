@@ -60,6 +60,7 @@ extern "C" {
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
 #include "lunivect/ui.h"
+#include "lunivect/ui_workbench.h"
 
 namespace {
 
@@ -3175,6 +3176,230 @@ static void test_a11y_prI_2000_children_traverse_and_destroy(void)
     OleUninitialize();
 }
 
+static void wb_a11y_exec_cb(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    uint32_t *cnt = static_cast<uint32_t *>(user);
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    if (cnt != nullptr) (*cnt)++;
+}
+
+static IRawElementProviderFragment *wb_find_child_by_type(IRawElementProviderFragment *parent, long want_type)
+{
+    IRawElementProviderFragment *cur = nullptr;
+    if (FAILED(parent->Navigate(NavigateDirection_FirstChild, &cur))) return nullptr;
+    while (cur != nullptr) {
+        IRawElementProviderSimple *s = nullptr;
+        bool match = false;
+        if (SUCCEEDED(cur->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&s)))) {
+            VARIANT v;
+            VariantInit(&v);
+            if (SUCCEEDED(s->GetPropertyValue(UIA_ControlTypePropertyId, &v)) &&
+                v.vt == VT_I4 && v.lVal == want_type) {
+                match = true;
+            }
+            VariantClear(&v);
+            s->Release();
+        }
+        if (match) return cur;
+        IRawElementProviderFragment *sub = wb_find_child_by_type(cur, want_type);
+        if (sub != nullptr) {
+            cur->Release();
+            return sub;
+        }
+        IRawElementProviderFragment *nxt = nullptr;
+        if (FAILED(cur->Navigate(NavigateDirection_NextSibling, &nxt))) nxt = nullptr;
+        cur->Release();
+        cur = nxt;
+    }
+    return nullptr;
+}
+
+static void test_a11y_workbench_toolbar_statusbar(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+    HWND hwnd = create_test_hwnd(20, 20, 480, 240, false);
+    LNV_REQUIRE(hwnd != nullptr);
+
+    uint32_t invokes = 0u;
+    LnvCommand c_save = {0u}, c_chk = {0u};
+    LnvCommandDesc cd = lnv_command_desc_default();
+    cd.execute = wb_a11y_exec_cb;
+    cd.user = &invokes;
+    cd.name = "a11y.save";
+    cd.label = "&Save";
+    cd.icon_name = "save";
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c_save));
+    cd.name = "a11y.wrap";
+    cd.label = "Word Wrap";
+    cd.icon_name = "check";
+    cd.checkable = true;
+    cd.checked = true;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c_chk));
+
+    LnvNode root = lnv_ui_root(ui);
+    LnvNode col = {0u}, tb = {0u}, sb = {0u};
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, col, tb));
+    LNV_CHECK_OK(lnv_node_append(ui, col, sb));
+    LNV_CHECK_OK(lnv_node_append(ui, root, col));
+
+    LnvToolBarItemDesc tbi[2];
+    memset(tbi, 0, sizeof(tbi));
+    tbi[0].kind = LNV_TOOLBAR_ITEM_COMMAND; tbi[0].command_name = "a11y.save";
+    tbi[0].tooltip_utf8 = "Save active document";
+    tbi[1].kind = LNV_TOOLBAR_ITEM_COMMAND; tbi[1].command_name = "a11y.wrap";
+    LNV_CHECK_OK(lnv_tool_bar_set_items(ui, tb, tbi, 2u));
+
+    LnvStatusSectionDesc sbs[3];
+    memset(sbs, 0, sizeof(sbs));
+    sbs[0].section_id = "msg"; sbs[0].kind = LNV_STATUS_SECTION_TEXT;
+    sbs[0].text_utf8 = "Ready"; sbs[0].visible = true; sbs[0].live_region = false;
+    sbs[1].section_id = "live"; sbs[1].kind = LNV_STATUS_SECTION_TEXT;
+    sbs[1].text_utf8 = "Synced"; sbs[1].visible = true; sbs[1].live_region = true;
+    sbs[2].section_id = "prog"; sbs[2].kind = LNV_STATUS_SECTION_PROGRESS;
+    sbs[2].text_utf8 = "Build"; sbs[2].visible = true;
+    LNV_CHECK_OK(lnv_status_bar_set_sections(ui, sb, sbs, 3u));
+    LNV_CHECK_OK(lnv_status_bar_set_progress(ui, sb, "prog", 0.6f, false, true));
+    prI_step_frame(ui, 480.0f, 240.0f, 16000000LL);
+
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_CHECK_OK(lnv_a11y_win32_create(ui, hwnd, &bridge));
+    IRawElementProviderFragmentRoot *root_p = nullptr;
+    LNV_REQUIRE(SUCCEEDED(lnv_a11y_win32_get_root_provider_for_test_(bridge, &root_p)));
+    IRawElementProviderFragment *root_f = nullptr;
+    LNV_REQUIRE(SUCCEEDED(root_p->QueryInterface(IID_IRawElementProviderFragment, reinterpret_cast<void **>(&root_f))));
+
+    /* ToolBar + buttons */
+    IRawElementProviderFragment *tb_f = wb_find_child_by_type(root_f, UIA_ToolBarControlTypeId);
+    IRawElementProviderFragment *sb_f = wb_find_child_by_type(root_f, UIA_StatusBarControlTypeId);
+    LNV_REQUIRE(tb_f != nullptr);
+    LNV_REQUIRE(sb_f != nullptr);
+
+    /* Verify ToolBar buttons: stripped name, tooltip description, InvokePattern, TogglePattern on checked. */
+    IRawElementProviderFragment *b_save = prI_find_child_by_name(tb_f, L"Save");
+    LNV_REQUIRE(b_save != nullptr);
+    {
+        IRawElementProviderSimple *s = nullptr;
+        LNV_REQUIRE(SUCCEEDED(b_save->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&s))));
+        VARIANT v;
+        VariantInit(&v);
+        LNV_CHECK(SUCCEEDED(s->GetPropertyValue(UIA_ControlTypePropertyId, &v)) &&
+                  v.vt == VT_I4 && v.lVal == UIA_ButtonControlTypeId);
+        VariantClear(&v);
+        IUnknown *inv_unk = nullptr;
+        LNV_CHECK(SUCCEEDED(s->GetPatternProvider(UIA_InvokePatternId, &inv_unk)) && inv_unk != nullptr);
+        if (inv_unk != nullptr) {
+            IInvokeProvider *inv = nullptr;
+            LNV_CHECK(SUCCEEDED(inv_unk->QueryInterface(IID_IInvokeProvider, reinterpret_cast<void **>(&inv))));
+            if (inv != nullptr) {
+                LNV_CHECK(SUCCEEDED(inv->Invoke()));
+                inv->Release();
+            }
+            inv_unk->Release();
+        }
+        s->Release();
+    }
+    LNV_CHECK_EQ_U64(invokes, 1u);
+    b_save->Release();
+
+    IRawElementProviderFragment *b_wrap = prI_find_child_by_name(tb_f, L"Word Wrap");
+    LNV_REQUIRE(b_wrap != nullptr);
+    {
+        IRawElementProviderSimple *s = nullptr;
+        LNV_REQUIRE(SUCCEEDED(b_wrap->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&s))));
+        IUnknown *tog_unk = nullptr;
+        LNV_CHECK(SUCCEEDED(s->GetPatternProvider(UIA_TogglePatternId, &tog_unk)) && tog_unk != nullptr);
+        if (tog_unk != nullptr) {
+            IToggleProvider *tog = nullptr;
+            LNV_CHECK(SUCCEEDED(tog_unk->QueryInterface(IID_IToggleProvider, reinterpret_cast<void **>(&tog))));
+            if (tog != nullptr) {
+                ToggleState ts = ToggleState_Off;
+                LNV_CHECK(SUCCEEDED(tog->get_ToggleState(&ts)));
+                LNV_CHECK(ts == ToggleState_On);
+                tog->Release();
+            }
+            tog_unk->Release();
+        }
+        s->Release();
+    }
+    b_wrap->Release();
+
+    /* Verify StatusBar: default LiveSetting Off, live_region Polite, progress RangeValue 0.6. */
+    IRawElementProviderFragment *s_msg = prI_find_child_by_name(sb_f, L"Ready");
+    LNV_REQUIRE(s_msg != nullptr);
+    {
+        IRawElementProviderSimple *s = nullptr;
+        LNV_REQUIRE(SUCCEEDED(s_msg->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&s))));
+        VARIANT v;
+        VariantInit(&v);
+        LNV_CHECK(SUCCEEDED(s->GetPropertyValue(UIA_LiveSettingPropertyId, &v)) &&
+                  v.vt == VT_I4 && v.lVal == 0 /* Off */);
+        VariantClear(&v);
+        s->Release();
+    }
+    s_msg->Release();
+
+    IRawElementProviderFragment *s_live = prI_find_child_by_name(sb_f, L"Synced");
+    LNV_REQUIRE(s_live != nullptr);
+    {
+        IRawElementProviderSimple *s = nullptr;
+        LNV_REQUIRE(SUCCEEDED(s_live->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&s))));
+        VARIANT v;
+        VariantInit(&v);
+        LNV_CHECK(SUCCEEDED(s->GetPropertyValue(UIA_LiveSettingPropertyId, &v)) &&
+                  v.vt == VT_I4 && v.lVal == 1 /* Polite */);
+        VariantClear(&v);
+        s->Release();
+    }
+    s_live->Release();
+
+    IRawElementProviderFragment *s_prog = prI_find_child_by_name(sb_f, L"Build");
+    LNV_REQUIRE(s_prog != nullptr);
+    {
+        IRawElementProviderSimple *s = nullptr;
+        LNV_REQUIRE(SUCCEEDED(s_prog->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&s))));
+        VARIANT v;
+        VariantInit(&v);
+        LNV_CHECK(SUCCEEDED(s->GetPropertyValue(UIA_ControlTypePropertyId, &v)) &&
+                  v.vt == VT_I4 && v.lVal == UIA_ProgressBarControlTypeId);
+        VariantClear(&v);
+        IUnknown *rv_unk = nullptr;
+        LNV_CHECK(SUCCEEDED(s->GetPatternProvider(UIA_RangeValuePatternId, &rv_unk)) && rv_unk != nullptr);
+        if (rv_unk != nullptr) {
+            IRangeValueProvider *rv = nullptr;
+            LNV_CHECK(SUCCEEDED(rv_unk->QueryInterface(IID_IRangeValueProvider, reinterpret_cast<void **>(&rv))));
+            if (rv != nullptr) {
+                double val = 0.0;
+                LNV_CHECK(SUCCEEDED(rv->get_Value(&val)));
+                LNV_CHECK(fabs(val - 0.6) < 0.02);
+                rv->Release();
+            }
+            rv_unk->Release();
+        }
+        s->Release();
+    }
+    s_prog->Release();
+
+    sb_f->Release();
+    tb_f->Release();
+    root_f->Release();
+    root_p->Release();
+    lnv_a11y_win32_destroy(bridge);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+    OleUninitialize();
+}
+
 } /* anonymous namespace */
 
 extern "C" {
@@ -3193,6 +3418,7 @@ LNV_TEST_SUITE(a11y_win32) = {
     {"a11y.win32.password_live_region_suppressed", test_a11y_password_live_region_suppressed},
     {"a11y.win32.prI_fixes", test_a11y_prI_fixes},
     {"a11y.win32.prI_2000_children_traverse_and_destroy", test_a11y_prI_2000_children_traverse_and_destroy},
+    {"a11y.win32.workbench_toolbar_statusbar", test_a11y_workbench_toolbar_statusbar},
 };
 LNV_TEST_SUITE_COUNT(a11y_win32);
 
