@@ -1713,15 +1713,15 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.seek_completed_only_for_seeks", test_seek_completed_only_for_seeks},
     {"media.player.stop_of_an_unseekable_stream", test_stop_of_an_unseekable_stream},
     {"media.player.position_right_after_seek", test_position_right_after_seek},
-#endif
-    {"media.player.video_loop_shows_every_frame", test_video_loop_shows_every_frame},
-    {"media.player.video_nobody_fetches_still_ends", test_video_nobody_fetches_still_ends},
-    {"media.player.video_with_a_slow_timer", test_video_with_a_slow_timer},
     {"media.player.position_over_a_long_pause", test_position_over_a_long_pause},
     {"media.player.stop_while_the_sound_catches_up", test_stop_while_the_sound_catches_up},
     {"media.player.position_after_an_unattended_seek", test_position_after_an_unattended_seek},
     {"media.player.seek_near_the_end_after_the_end", test_seek_near_the_end_after_the_end},
     {"media.player.open_forgets_the_old_error", test_open_forgets_the_old_error},
     {"media.player.device_lost_during_a_seek", test_device_lost_during_a_seek},
+#endif
+    {"media.player.video_loop_shows_every_frame", test_video_loop_shows_every_frame},
+    {"media.player.video_nobody_fetches_still_ends", test_video_nobody_fetches_still_ends},
+    {"media.player.video_with_a_slow_timer", test_video_with_a_slow_timer},
 };
 LNV_TEST_SUITE_COUNT(media_player_transport);
