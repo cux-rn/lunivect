@@ -1712,7 +1712,7 @@ static bool lnv_wcp_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
     }
 
     if (ev->type == LNV_UI_EVENT_POINTER_WHEEL && ev->input != NULL) {
-        st->scroll_y -= ev->input->u.pointer.wheel_y * st->row_h * 2.0f;
+        st->scroll_y += lnv_uiev_wheel_delta_(ev->input, lnv_vec2(0.0f, st->list_rect_h)).y;
         lnv_wcp_clamp_scroll_(st);
         lnv_ui_mark_node_dirty_handle_(ui, self->node, LNV_UI_DIRTY_RENDER);
         return true;
