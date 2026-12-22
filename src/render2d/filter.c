@@ -753,12 +753,6 @@ static LnvR2dFilterImage_ r2d_flt_shadow(LnvR2dFilterBuilder_ *b, LnvR2dFilterIm
     bool spread = s->radius_x > 0.0f || s->radius_y > 0.0f, blur = s->sigma_x > 0.0f || s->sigma_y > 0.0f;
     LnvR2dFilterImage_ cov = image, next;
     LnvR2dFilterRows_ rows;
-    /* KI-308: when a huge offset pushed the shadow source far away, drop shadow skips expanding `need`
-     * and returns the unmodified image directly. */
-    if (s->mode == 0u && s->kind == LNV_FILTER_DROP_SHADOW &&
-        r2d_flt_shadow_too_far(out, r2d_flt_shadow_input(s, out))) {
-        return image;
-    }
     /* The combining pass below reads `image` again, so its texture must not be reused before that. */
     lnv_r2d_pass_retain_(b->r, image.pass);
     if (spread) {
