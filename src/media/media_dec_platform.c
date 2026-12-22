@@ -790,6 +790,20 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
         jumps = start >= LNV_MF_FROM_START_FRAMES;
     }
     if (jumps) {
+        /* Windows Server 2022 measures the length without what the edit list leaves out, but not the times of the
+         * samples, and refuses a position behind that length. The nearest one is good enough: what lies between is
+         * read and dropped. */
+        PropVariantInit(&var);
+        hr = IMFSourceReader_GetPresentationAttribute(imp->reader, (DWORD)MF_SOURCE_READER_MEDIASOURCE, &MF_PD_DURATION, &var);
+        if (SUCCEEDED(hr) && var.vt == VT_UI8) {
+            uint64_t length = win_mf_time_to_frames_(dec, (LONGLONG)var.uhVal.QuadPart);
+            length = length > LNV_MF_AAC_PREROLL_FRAMES ? length - LNV_MF_AAC_PREROLL_FRAMES : 0u;
+            if (start > length) start = length;
+        }
+        PropVariantClear(&var);
+        jumps = start >= LNV_MF_FROM_START_FRAMES;
+    }
+    if (jumps) {
         if (!lnv_media_mul_div_u64_(start, 10000000ULL, sr, &hns) || hns > (uint64_t)INT64_MAX) hns = (uint64_t)INT64_MAX;
         PropVariantInit(&var);
         var.vt = VT_I8;
