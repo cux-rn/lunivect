@@ -296,6 +296,79 @@ typedef struct LnvFilterLut {
     float amount;                          /* 0 = unchanged .. 1 = the table's colour; clamped */
 } LnvFilterLut;
 
+/* ---- .cube LUT parser (RFC-0029 §3.2.3, T6-FX-03b; @stability experimental) ------------------ */
+
+#define LNV_CUBE_LUT_MAX_FILE_BYTES (16u * 1024u * 1024u) /* 16 MiB */
+#define LNV_CUBE_LUT_MAX_1D_SIZE    4096u                 /* larger 1D tables resampled to 4096 */
+#define LNV_CUBE_LUT_MIN_3D_SIZE    2u
+#define LNV_CUBE_LUT_MAX_3D_SIZE    65u                   /* matches LNV_FILTER_LUT_CUBE limit */
+#define LNV_CUBE_LUT_TITLE_MAX      256u                  /* UTF-8 bytes including NUL */
+
+/**
+ * Parsed .cube look-up table ready to upload as RGBA16_FLOAT for LNV_FILTER_COLOR_LUT.
+ * Pure CPU output; free with lnv_cube_lut_free.
+ * @stability experimental
+ */
+typedef struct LnvCubeLut {
+    uint32_t size;                 /* = sizeof(LnvCubeLut) */
+    const LnvAllocator *alloc;     /* borrowed; used by lnv_cube_lut_free */
+    uint16_t *pixels;              /* RGBA16_FLOAT (4 x IEEE 754 binary16 per texel), width * height * 8 bytes */
+    size_t byte_size;              /* = (size_t)width * height * 8u */
+    uint32_t width;                /* 1D: 2..4096; 3D: N*N */
+    uint32_t height;               /* 1D: 1;       3D: N (2..65) */
+    LnvFilterLutMode mode;         /* LNV_FILTER_LUT_CURVES (1D) or LNV_FILTER_LUT_CUBE (3D) */
+    LnvGpuFormat format;           /* always LNV_GPU_FORMAT_RGBA16_FLOAT */
+    char title[LNV_CUBE_LUT_TITLE_MAX]; /* optional TITLE string (empty if absent), NUL-terminated */
+} LnvCubeLut;
+
+LNV_INLINE LnvCubeLut lnv_cube_lut_default(void)
+{
+    LnvCubeLut l;
+    l.size = (uint32_t)sizeof(LnvCubeLut);
+    l.alloc = NULL;
+    l.pixels = NULL;
+    l.byte_size = 0u;
+    l.width = 0u;
+    l.height = 0u;
+    l.mode = LNV_FILTER_LUT_CURVES;
+    l.format = LNV_GPU_FORMAT_RGBA16_FLOAT;
+    l.title[0] = '\0';
+    return l;
+}
+
+/**
+ * Parse an Adobe/Resolve .cube LUT from memory without touching the GPU (RFC-0029 §3.2.3).
+ * Supports TITLE, LUT_1D_SIZE, LUT_3D_SIZE, DOMAIN_MIN/MAX, LUT_1D_INPUT_RANGE,
+ * LUT_3D_INPUT_RANGE, comments ('#'), blank lines, LF/CRLF/CR endings, and leading UTF-8 BOM.
+ * Float parsing is ASCII-only and independent of the process locale. Non-[0,1] domains are
+ * resampled into [0,1]; 1D tables larger than 4096 entries are resampled down to 4096.
+ * 1D tables write an identity alpha ramp so LNV_FILTER_LUT_CURVES preserves alpha.
+ * Errors record the 1-based line number in lnv_context_last_error(ctx).
+ * @param ctx Context receiving error messages (required).
+ * @param alloc Allocator for output pixels and scratch buffers (NULL uses ctx's allocator).
+ * @param data Borrowed input bytes.
+ * @param data_size Length in bytes (1..LNV_CUBE_LUT_MAX_FILE_BYTES).
+ * @param out_lut Output struct; reset to empty on failure.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_UNSUPPORTED (both 1D and 3D present), or LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Caller owns `*out_lut`; release with lnv_cube_lut_free. `alloc` must outlive `*out_lut`.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_cube_lut_parse(LnvContext *ctx,
+                                     const LnvAllocator *alloc,
+                                     const void *data,
+                                     size_t data_size,
+                                     LnvCubeLut *out_lut);
+
+/**
+ * Free pixels owned by `lut` and reset it to empty. Safe on NULL or zeroed/empty structs.
+ * @ownership Releases `lut->pixels` using `lut->alloc`.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API void lnv_cube_lut_free(LnvCubeLut *lut);
+
 #define LNV_FILTER_OUTLINE_ONLY 0x1u       /* draw the line without the image */
 
 /**

@@ -381,6 +381,7 @@ endif()
 if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL))
     add_executable(lnv_render2d_tests
         render2d/render2d_main.c
+        render2d/test_cube_lut.c
         render2d/test_render2d.c
         render2d/test_render2d_filters.c
         unit/lnv_test_runner.c)
@@ -420,6 +421,8 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         list(APPEND _lnv_r2d_suites gles3)
     endif()
     lnv_apply_defaults(lnv_render2d_tests)
+    add_test(NAME render2d.cube_lut COMMAND lnv_render2d_tests render2d.cube_lut.)
+    set_tests_properties(render2d.cube_lut PROPERTIES TIMEOUT 60 LABELS "unit")
     foreach(suite ${_lnv_r2d_suites})
         add_test(NAME render2d.${suite} COMMAND lnv_render2d_tests render2d.${suite}.)
         set_tests_properties(render2d.${suite} PROPERTIES TIMEOUT 300 LABELS "unit")
@@ -1323,8 +1326,9 @@ if(TARGET Lunivect::Platform)
     set(LNV_FUZZ_LIB_single_instance_ipc Lunivect::Platform)
 endif()
 if(TARGET Lunivect::Render2D)
-    list(APPEND LNV_FUZZ_TARGETS r2d_path)               # T2-R2D-02
+    list(APPEND LNV_FUZZ_TARGETS r2d_path cube_lut)      # T2-R2D-02, T6-FX-03b
     set(LNV_FUZZ_LIB_r2d_path Lunivect::Render2D)
+    set(LNV_FUZZ_LIB_cube_lut Lunivect::Render2D)
 endif()
 if(TARGET Lunivect::Text)
     list(APPEND LNV_FUZZ_TARGETS font text_layout android_fonts_xml)       # T2-TEXT-01, T7-AND-01

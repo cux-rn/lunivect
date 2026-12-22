@@ -13502,6 +13502,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_cube_lut_parse",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API LnvResult lnv_cube_lut_parse(LnvContext *ctx, const LnvAllocator *alloc, const void *data, size_t data_size, LnvCubeLut *out_lut);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_cube_lut_free",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_cube_lut_free(LnvCubeLut *lut);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_canvas_push_clip_path",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_push_clip_path(LnvCanvas *canvas, const LnvPathData *path, LnvFillRule rule);",
@@ -13744,6 +13756,11 @@
         },
         {
           "name": "LnvFilterLut",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCubeLut",
           "header": "lunivect/render2d.h",
           "stability": "experimental"
         },
@@ -14012,6 +14029,36 @@
           "header": "lunivect/render2d.h",
           "value": "2u             /* N*N x N, N <= 65: N slices side by side; red grows to the right within",
           "stability": "experimental"
+        },
+        {
+          "name": "LNV_CUBE_LUT_MAX_FILE_BYTES",
+          "header": "lunivect/render2d.h",
+          "value": "(16u * 1024u * 1024u)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CUBE_LUT_MAX_1D_SIZE",
+          "header": "lunivect/render2d.h",
+          "value": "4096u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CUBE_LUT_MIN_3D_SIZE",
+          "header": "lunivect/render2d.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CUBE_LUT_MAX_3D_SIZE",
+          "header": "lunivect/render2d.h",
+          "value": "65u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CUBE_LUT_TITLE_MAX",
+          "header": "lunivect/render2d.h",
+          "value": "256u",
+          "stability": "stable"
         },
         {
           "name": "LNV_FILTER_OUTLINE_ONLY",
