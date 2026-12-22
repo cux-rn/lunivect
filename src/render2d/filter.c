@@ -62,10 +62,17 @@ LnvResult lnv_r2d_filter_validate_(LnvRender2D *r, const LnvFilterOp *ops, uint3
                 }
                 if (td.dimension != LNV_GPU_TEXTURE_DIMENSION_2D || (td.usage & LNV_GPU_TEXTURE_SAMPLED) == 0u ||
                     td.width < 2u ||
-                    (op->u.lut.mode == LNV_FILTER_LUT_CUBE &&
-                     (td.height < 2u || td.height > 65u || td.width != td.height * td.height))) {
+                    (op->u.lut.mode == LNV_FILTER_LUT_CUBE
+                         ? td.height < 2u || td.height > 65u || td.width != td.height * td.height
+                         : td.height != 1u)) {
                     return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT,
                                          "%s: filter %u: a look-up texture is 2D, SAMPLED and W x 1, or N*N x N with N <= 65 for a cube",
+                                         fn, (unsigned)i);
+                }
+                if (td.format == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB || td.format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ||
+                    (lnv_gpu_device_format_features(r->device, td.format) & LNV_GPU_FORMAT_FEATURE_FILTERABLE) == 0u) {
+                    return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT,
+                                         "%s: filter %u: a look-up texture needs a format that can be filtered and is not _SRGB",
                                          fn, (unsigned)i);
                 }
             }
@@ -358,7 +365,9 @@ static LnvR2dBox_ r2d_flt_step_need(const LnvR2dFilterStep_ *s, LnvR2dBox_ out, 
     case LNV_FILTER_MORPHOLOGY:
         return r2d_flt_box_grow(out, mx, my);
     case LNV_FILTER_OUTLINE:
-        mx = (int32_t)ceilf(s->p.outline.outer > s->p.outline.inner ? s->p.outline.outer : s->p.outline.inner);
+        mx = (int32_t)ceilf(s->p.outline.outer);
+        my = s->p.outline.inner > 0.0f ? (int32_t)ceilf(s->p.outline.inner) + 1 : 0;   /* and its neighbours */
+        if (my > mx) mx = my;
         return r2d_flt_box_grow(out, mx, mx);
     default:
         return out;
@@ -777,8 +786,8 @@ static LnvR2dFilterShader_ r2d_flt_pixel_rows(const LnvR2dFilterStep_ *s, LnvR2d
         rows->v[0][1] = 1.0f / s->p.noise.cell;
         rows->v[0][2] = s->mode != 0u ? 1.0f : 0.0f;
         rows->v[0][3] = linear ? 1.0f : 0.0f;
-        rows->v[1][0] = ((float)out.x0 - s->p.noise.origin_x) / s->p.noise.cell;
-        rows->v[1][1] = ((float)out.y0 - s->p.noise.origin_y) / s->p.noise.cell;
+        rows->v[1][0] = (float)out.x0 + 0.5f - s->p.noise.origin_x;
+        rows->v[1][1] = (float)out.y0 + 0.5f - s->p.noise.origin_y;
         rows->v[1][2] = (float)(s->p.noise.seed & 0xFFFFu);
         rows->v[1][3] = (float)(s->p.noise.seed >> 16);
         return LNV_R2D_FILTER_PS_NOISE;
