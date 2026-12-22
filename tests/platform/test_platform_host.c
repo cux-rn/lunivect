@@ -6435,6 +6435,9 @@ static void test_host_single_instance_and_open_files(void)
      *     acquire returns LNV_ERR_TIMEOUT within forward_timeout_ms instead of hanging forever. */
     {
         char app_id[64], dir[96], sock_path[128], lock_path[128];
+#if !defined(__APPLE__)
+        char runtime_dir[] = "/tmp/lnv-si-XXXXXX"; /* not the user's own */
+#endif
         int lfd, sfd, fill[5], k;
         struct sockaddr_un addr;
         size_t sl;
@@ -6446,14 +6449,8 @@ static void test_host_single_instance_and_open_files(void)
 
         snprintf(app_id, sizeof(app_id), "lnv.si.hang.%llu", (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull));
 #if !defined(__APPLE__)
-        {
-            const char *xdg = getenv("XDG_RUNTIME_DIR");
-            if (xdg != NULL && xdg[0] == '/') {
-                (void)snprintf(dir, sizeof(dir), "%s/lunivect", xdg);
-            } else {
-                (void)snprintf(dir, sizeof(dir), "/tmp/lnv-%u", (unsigned)uid);
-            }
-        }
+        LNV_REQUIRE(mkdtemp(runtime_dir) != NULL);
+        (void)snprintf(dir, sizeof(dir), "%s/lunivect", runtime_dir);
 #else
         (void)snprintf(dir, sizeof(dir), "/tmp/lnv-%u", (unsigned)uid);
 #endif
@@ -6492,6 +6489,9 @@ static void test_host_single_instance_and_open_files(void)
             LnvSingleInstance *ch = NULL;
             bool cp = false;
             LnvResult cr;
+#if !defined(__APPLE__)
+            if (setenv("XDG_RUNTIME_DIR", runtime_dir, 1) != 0) _exit(4);
+#endif
             if (lnv_context_create(&ccd, &cctx) != LNV_OK) _exit(2);
             csd.app_id = app_id;
             csd.forward_timeout_ms = 100u;
@@ -6515,6 +6515,10 @@ static void test_host_single_instance_and_open_files(void)
         (void)unlink(sock_path);
         close(lfd);
         (void)unlink(lock_path);
+#if !defined(__APPLE__)
+        (void)rmdir(dir);
+        (void)rmdir(runtime_dir);
+#endif
         LNV_CHECK(exited && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
 #endif
