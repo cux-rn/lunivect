@@ -428,8 +428,9 @@ LNV_API LnvResult lnv_platform_set_resize_ahead(LnvPlatform *platform, bool enab
 
 Call the live-resize callback also right before a dragged border moves (RFC-0003 Rev 2; off by
 default). Events and lnv_platform_window_size / _pixel_size then report the size the window is about
-to take while the window still has the old one, so a frame presented inside the callback appears
-together with the new border instead of one or more frames after it. Turn it on only if the swapchain
+to take while the window still has the old one, so a frame presented inside the callback usually
+appears together with the new border instead of one or more frames after it (KI-300 has measurements).
+The drag itself gets slower where presenting waits for vertical sync. Turn it on only if the swapchain
 takes a size that differs from the window's, as D3D11 and D3D12 do; Vulkan and OpenGL ES surfaces
 follow the window. LnvApp does this by itself. Nothing is called early while the system draws only an
 outline (the "show window contents while dragging" setting is off).
@@ -1070,8 +1071,9 @@ LNV_API LnvResult lnv_platform_window_set_background(LnvPlatformWindow *window, 
 
 Set the colour the system shows inside `window` where nothing has been drawn yet: before the first
 frame, and along the edges when a frame arrives later than an enlarged border (RFC-0003 Rev 2).
-Without it those areas are black. Pass the colour the application clears its frames with. Setting it
-on a visible window repaints the undrawn areas and causes one LNV_EVENT_WINDOW_EXPOSED.
+Without it those areas are black. Pass the colour the application clears its frames with. It applies
+from the next time the system erases part of the window: to cover the time before the first frame,
+use LnvPlatformWindowDesc::background or call this before showing the window.
 `color.a == 0` removes the colour; any other alpha is treated as opaque. It has no effect on
 LNV_PLATFORM_WINDOW_TRANSPARENT windows, where such areas show what is behind the window.
 @thread platform-thread

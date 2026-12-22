@@ -210,6 +210,8 @@ typedef struct AppFx {
     bool veto_close;
     bool (*event_hook)(void *user, LnvApp *app, const LnvEvent *ev);
     void *event_hook_user;
+    LnvLogSink sink;
+    uint32_t error_logs;         /* ERROR records so far, wanted or not */
 } AppFx;
 
 static bool fx_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
@@ -276,6 +278,15 @@ static bool fx_event(void *user, LnvApp *app, const LnvEvent *e)
     return false;
 }
 
+static void fx_log(void *user, const LnvLogRecord *rec)
+{
+    AppFx *f = (AppFx *)user;
+    if (rec->level >= LNV_LOG_ERROR) f->error_logs++;
+    if (rec->level >= lnv_log_default_sink()->min_level) {
+        lnv_log_default_sink()->write(lnv_log_default_sink()->user, rec);
+    }
+}
+
 static LnvGpuBackend g_fx_backend;   /* set by a test that needs one; LNV_GPU_BACKEND_AUTO otherwise */
 
 /* allocator: NULL = default; otherwise borrowed for the context (out-of-memory tests). */
@@ -288,6 +299,11 @@ static bool fx_init_alloc(AppFx *f, bool *skipped, const LnvAllocator *allocator
     *skipped = false;
     memset(f, 0, sizeof(*f));
     cd.allocator = allocator;
+    f->sink = lnv_log_sink_init();
+    f->sink.write = fx_log;
+    f->sink.user = f;
+    f->sink.min_level = LNV_LOG_WARN;
+    cd.log = &f->sink;
     if (lnv_context_create(&cd, &f->ctx) != LNV_OK) return false;
 #if defined(__APPLE__)
     gd.flags = LNV_GPU_DEVICE_DEBUG;   /* Metal has no software device (RFC-0006) */
@@ -787,17 +803,20 @@ static void test_live_resize(void)
     {   /* RFC-0003 Rev 2: WM_SIZING presents a frame of the size the window is about to take */
         LnvNativeSurface surf;
         RECT wr, cr, now;
+        BOOL full_windows = TRUE;
+        bool ahead = s.backend == LNV_GPU_BACKEND_D3D11 || s.backend == LNV_GPU_BACKEND_D3D12;
         wd_step_("WM_SIZING");
+        if (SystemParametersInfoW(SPI_GETDRAGFULLWINDOWS, 0, &full_windows, 0) && !full_windows) ahead = false;
         LNV_REQUIRE(lnv_platform_window_native_surface(lnv_window_platform(w), &surf) == LNV_OK);
         LNV_REQUIRE(GetWindowRect((HWND)surf.window, &wr) && GetClientRect((HWND)surf.window, &cr));
         wr.right += 50;
         wr.bottom += 30;
         (void)SendMessageW((HWND)surf.window, WM_SIZING, WMSZ_BOTTOMRIGHT, (LPARAM)&wr);
-        if (s.backend == LNV_GPU_BACKEND_D3D11 || s.backend == LNV_GPU_BACKEND_D3D12) {
+        if (ahead) {
             LNV_CHECK_EQ_U64(s.live_frames, 2);
             LNV_CHECK_EQ_INT((int32_t)s.width, cr.right + 50);
             LNV_CHECK_EQ_INT((int32_t)s.height, cr.bottom + 30);
-        } else {   /* the swapchain follows the window: nothing is drawn ahead */
+        } else {   /* the swapchain follows the window, or the system drags outlines only */
             LNV_CHECK_EQ_U64(s.live_frames, 1);
         }
         LNV_CHECK_EQ_U64(s.size_mismatches, 0);
@@ -1440,6 +1459,7 @@ static void test_window_background(void)
     LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
     LnvWindow *w, *own;
     LnvColor8 bg, want;
+    uint32_t errors;
     memset(&s, 0, sizeof(s));
     wd_begin_("conformance.app.window_background");
     FX_INIT(&f);
@@ -1450,6 +1470,7 @@ static void test_window_background(void)
     LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_DARK, NULL, &dark) == LNV_OK);
     LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &light) == LNV_OK);
     LNV_CHECK_OK(lnv_app_set_theme(f.app, dark));
+    errors = f.error_logs;
     w = mk_ui_window_(&f, &s, LNV_FRAME_ON_DEMAND);
     LNV_REQUIRE(w != NULL);
     bg = platform_bg_(w);
@@ -1462,7 +1483,7 @@ static void test_window_background(void)
         want = theme_bg_(light);
         LNV_CHECK(bg.r == want.r && bg.g == want.g && bg.b == want.b && bg.a == 255u);
     }
-    LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "set_background") == NULL);
+    LNV_CHECK_EQ_U64(f.error_logs, errors);
     own = mk_window(&f, &s, LNV_FRAME_ON_DEMAND, 200, 150, LNV_PLATFORM_WINDOW_RESIZABLE);
     LNV_REQUIRE(own != NULL);
     settle_app_frames(&f);

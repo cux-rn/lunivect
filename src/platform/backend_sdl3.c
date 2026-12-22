@@ -988,6 +988,8 @@ static LRESULT CALLBACK lnv_sdl_win32_subclass_proc_(HWND hwnd, UINT msg, WPARAM
     if (sw != NULL && msg == WM_EXITSIZEMOVE) {
         /* A size announced by WM_SIZING may never have been taken (Esc): report the real one. */
         LRESULT lr = DefSubclassProc(hwnd, msg, wParam, lParam);
+        SDL_Event q;   /* earlier events first */
+        while (SDL_PeepEvents(&q, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1) lnv_sdl_translate_(w->platform, &q);
         lnv_sdl_report_size_(w->platform, w, 0);
         return lr;
     }
@@ -2470,13 +2472,11 @@ static LnvResult lnv_sdl_window_set_click_through(LnvPlatform *p, LnvPlatformWin
 static LnvResult lnv_sdl_window_set_background(LnvPlatform *p, LnvPlatformWindow *w, LnvColor8 color)
 {
 #if defined(_WIN32)
-    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
-    if (!sw->win32_subclass) {
+    LNV_UNUSED(color);   /* stored by the caller; WM_ERASEBKGND reads it */
+    if (!lnv_sdl_win_(w)->win32_subclass) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_window_set_background: unsupported on this SDL3 video driver");
     }
-    w->background = color;   /* WM_ERASEBKGND reads it */
-    if (!sw->is_transparent) (void)InvalidateRect(sw->hwnd, NULL, TRUE);
     return LNV_OK;
 #else
     LNV_UNUSED(w);

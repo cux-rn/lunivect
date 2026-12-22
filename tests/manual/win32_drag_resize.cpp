@@ -330,9 +330,9 @@ void release_button()
         INPUT in = {};
         in.type = INPUT_MOUSE;
         in.mi.dwFlags = swapped ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP;
-        SendInput(1, &in, sizeof(in));
+        bool sent = SendInput(1, &in, sizeof(in)) == 1;   /* fails while another desktop is active */
         Sleep(20);
-        if ((GetAsyncKeyState(swapped ? VK_RBUTTON : VK_LBUTTON) & 0x8000) == 0) g_pressed = false;
+        if (sent && (GetAsyncKeyState(swapped ? VK_RBUTTON : VK_LBUTTON) & 0x8000) == 0) g_pressed = false;
     }
 }
 
