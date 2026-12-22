@@ -2188,6 +2188,146 @@ static void test_rv429_perf_4000_cmds(void)
     rv_env_done_(&e);
 }
 
+/* ==== Round 087 (PR #429 second review: rv429b) regressions ================================== */
+
+static void test_rv429b_overflow_custom_stays_open(void)
+{
+    int layout_kind;
+    for (layout_kind = 0; layout_kind < 2; ++layout_kind) {
+        float min_w = (layout_kind == 0) ? 100.0f : 60.0f;
+        float max_w = (layout_kind == 0) ? 160.0f : 400.0f;
+        float w;
+        for (w = min_w; w <= max_w + 0.1f; w += 10.0f) {
+            LnvContext *ctx = NULL;
+            LnvUi *ui = NULL;
+            LnvNode col = {0u}, tb = {0u}, search = {0u};
+            LnvCommand c[3];
+            LnvToolBarItemDesc items[4];
+            LnvCommandDesc cd;
+            uint32_t i, n_items, f;
+            int64_t t_ms = 16;
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+            LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC |
+                                                            LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+
+            for (i = 0u; i < 3u; ++i) {
+                static const char *const k_n[3] = {"b1.a", "b1.b", "b1.c"};
+                static const char *const k_l[3] = {"Alpha", "Beta", "Gamma"};
+                cd = lnv_command_desc_default();
+                cd.name = k_n[i];
+                cd.label = k_l[i];
+                cd.icon_name = "plus";
+                cd.execute = wb3_exec_;
+                LNV_REQUIRE(lnv_ui_command_create(ui, &cd, &c[i]) == LNV_OK);
+            }
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_enum(ui, tb, LNV_PROP_DISPLAY_MODE, LNV_TOOLBAR_DISPLAY_ICON_ONLY));
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &search) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_length(ui, search, LNV_PROP_WIDTH, lnv_length_dp(150.0f)));
+            LNV_CHECK_OK(lnv_node_append(ui, col, tb));
+            LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), col));
+
+            memset(items, 0, sizeof(items));
+            if (layout_kind == 0) {
+                items[0].kind = LNV_TOOLBAR_ITEM_COMMAND; items[0].command_name = "b1.a";
+                items[1].kind = LNV_TOOLBAR_ITEM_CUSTOM; items[1].custom_node = search;
+                items[1].hide_in_overflow = false;
+                n_items = 2u;
+            } else {
+                items[0].kind = LNV_TOOLBAR_ITEM_COMMAND; items[0].command_name = "b1.a";
+                items[1].kind = LNV_TOOLBAR_ITEM_CUSTOM; items[1].custom_node = search;
+                items[1].hide_in_overflow = false;
+                items[2].kind = LNV_TOOLBAR_ITEM_COMMAND; items[2].command_name = "b1.b";
+                items[3].kind = LNV_TOOLBAR_ITEM_COMMAND; items[3].command_name = "b1.c";
+                n_items = 4u;
+            }
+            LNV_CHECK_OK(lnv_tool_bar_set_items(ui, tb, items, n_items));
+
+            fi.width = w; fi.height = 240.0f; fi.content_scale = 1.0f; fi.time_ns = t_ms * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            t_ms += 16;
+
+            {
+                const LnvUiNode_ *tbn = lnv_ui_get_node_(ui, tb);
+                uint32_t sem_cnt = lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(tb), NULL, 0u);
+                bool has_ov = false;
+                LnvSemanticId ids[8];
+                if (sem_cnt > 8u) sem_cnt = 8u;
+                (void)lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(tb), ids, sem_cnt);
+                for (i = 0u; i < sem_cnt; ++i) {
+                    if (ids[i].sub_id == LNV_TOOLBAR_MAX_ITEMS + 1u) has_ov = true;
+                }
+                if (has_ov) {
+                    LnvRect wb = lnv_node_window_bounds(ui, tb);
+                    LnvSemanticInfo ov_info = lnv_semantic_info_init();
+                    LnvEvent ev;
+                    LNV_CHECK_OK(lnv_ui_semantic_info(ui, ids[sem_cnt - 1u], &ov_info));
+                    memset(&ev, 0, sizeof(ev));
+                    ev.type = LNV_EVENT_POINTER_DOWN;
+                    ev.timestamp_ns = t_ms * LNV_NS_PER_MS;
+                    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+                    ev.u.pointer.button = LNV_BUTTON_LEFT;
+                    ev.u.pointer.clicks = 1u;
+                    ev.u.pointer.x = ov_info.bounds_dip.x + ov_info.bounds_dip.w * 0.5f;
+                    ev.u.pointer.y = ov_info.bounds_dip.y + ov_info.bounds_dip.h * 0.5f;
+                    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+                    ev.type = LNV_EVENT_POINTER_UP;
+                    ev.timestamp_ns = (t_ms + 4) * LNV_NS_PER_MS;
+                    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+                    LNV_UNUSED(wb);
+                    LNV_UNUSED(tbn);
+
+                    for (f = 0u; f < 10u; ++f) {
+                        t_ms += 16;
+                        fi.time_ns = t_ms * LNV_NS_PER_MS;
+                        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+                        LNV_CHECK_OK(lnv_ui_update(ui));
+                    }
+                    /* Menu must STILL be open after 10 frames! */
+                    LNV_CHECK(ui->popups.count >= 1u);
+                    if (ui->popups.count >= 1u) {
+                        LnvNode menu = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, 0u)->content;
+                        /* No command label may appear in both the visible ToolBar and the open overflow Menu. */
+                        LnvSemanticId bar_ids[8];
+                        uint32_t bar_n = lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(tb), bar_ids, 8u);
+                        const LnvUiNode_ *mn = lnv_ui_get_node_(ui, menu);
+                        if (mn != NULL) {
+                            LnvNode ch = mn->first_child;
+                            while (ch.id != 0u) {
+                                const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+                                if (cn == NULL) break;
+                                if (cn->widget_id == LNV_WIDGET_MENU_ITEM) {
+                                    const char *mt = lnv_node_get_string(ui, ch, LNV_PROP_TEXT, NULL);
+                                    if (mt != NULL && mt[0] != '\0') {
+                                        for (i = 0u; i < bar_n; ++i) {
+                                            LnvSemanticInfo bi = lnv_semantic_info_init();
+                                            if (bar_ids[i].sub_id == LNV_TOOLBAR_MAX_ITEMS + 1u) continue;
+                                            if (lnv_ui_semantic_info(ui, bar_ids[i], &bi) == LNV_OK &&
+                                                bi.base.name != NULL) {
+                                                LNV_CHECK(strcmp(bi.base.name, mt) != 0);
+                                            }
+                                        }
+                                    }
+                                }
+                                ch = cn->next_sibling;
+                            }
+                        }
+                    }
+                }
+            }
+
+            lnv_ui_destroy(ui);
+            LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+            lnv_context_destroy(ctx);
+        }
+    }
+}
+
 LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.toolbar_validation_and_atomicity", test_toolbar_validation_and_atomicity},
     {"ui.workbench.toolbar_modes_and_custom_items", test_toolbar_modes_and_custom_items},
@@ -2209,5 +2349,6 @@ LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.rv429_mutations_and_internal_listeners", test_rv429_mutations_and_internal_listeners},
     {"ui.workbench.rv429_visual_pixels_and_no_icon", test_rv429_visual_pixels_and_no_icon},
     {"ui.workbench.rv429_perf_4000_cmds", test_rv429_perf_4000_cmds},
+    {"ui.workbench.rv429b_overflow_custom_stays_open", test_rv429b_overflow_custom_stays_open},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p3);

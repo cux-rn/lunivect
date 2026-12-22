@@ -44,6 +44,9 @@ typedef struct LnvWtbItem_ {
     LnvUiTextCache_ label_tc;
     float nat_main;
     float nat_cross;
+    bool has_saved_nat;
+    float saved_nat_main;
+    float saved_nat_cross;
 } LnvWtbItem_;
 
 typedef struct LnvUiToolBarState_ {
@@ -672,25 +675,32 @@ static void lnv_wtlb_compute_item_natural_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         return;
     }
     if (it->kind == LNV_TOOLBAR_ITEM_CUSTOM) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, it->custom_node);
         if (it->in_overflow_menu) {
+            /* Keep the pre-overflow measured size while hosted in the overflow menu so overflow
+               membership never depends on where the node is currently parented (rv429b B1). */
+            if (cn != NULL && cn->parent.id == st->overflow_menu.id && it->has_saved_nat) {
+                it->nat_main = it->saved_nat_main;
+                it->nat_cross = it->saved_nat_cross;
+            }
             return;
         }
-        {
-            LnvUiNode_ *cn = lnv_ui_get_node_(ui, it->custom_node);
-            if (cn != NULL && cn->parent.id == n->self_handle.id) {
-                LnvConstraints cc;
-                LnvMeasureResult cm;
-                cc.min_width = 0.0f;
-                cc.min_height = 0.0f;
-                cc.max_width = INFINITY;
-                cc.max_height = INFINITY;
-                cm = lnv_uilay_measure_node_ext_(ui, cn, cc);
-                w = cm.size.x;
-                h = cm.size.y;
-            }
+        if (cn != NULL && cn->parent.id == n->self_handle.id) {
+            LnvConstraints cc;
+            LnvMeasureResult cm;
+            cc.min_width = 0.0f;
+            cc.min_height = 0.0f;
+            cc.max_width = INFINITY;
+            cc.max_height = INFINITY;
+            cm = lnv_uilay_measure_node_ext_(ui, cn, cc);
+            w = cm.size.x;
+            h = cm.size.y;
+            it->nat_main = vert ? h : w;
+            it->nat_cross = vert ? w : h;
+            it->saved_nat_main = it->nat_main;
+            it->saved_nat_cross = it->nat_cross;
+            it->has_saved_nat = true;
         }
-        it->nat_main = vert ? h : w;
-        it->nat_cross = vert ? w : h;
         return;
     }
 
