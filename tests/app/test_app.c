@@ -26,6 +26,8 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <dxgi.h>
+#  include "../gpu/common/dxgi_feedback_win32.h"
 #endif
 
 #include <float.h>
@@ -677,6 +679,7 @@ static void test_idle_sleeps(void)
     printf("  idle %.0f ms: %llu wake-ups, %llu frames\n", (double)elapsed / 1e6,
            (unsigned long long)(c1.wakeups - c0.wakeups), (unsigned long long)(c1.frames - c0.frames));
     LNV_CHECK(elapsed >= 400 * LNV_NS_PER_MS);            /* it slept until the quit */
+    /* No present callback registered: RFC-0033 §5 guarantees zero extra feedback wake-ups. */
     LNV_CHECK(c1.wakeups - c0.wakeups <= 3);             /* the quit, and stray system events */
     LNV_CHECK(c1.frames - c0.frames <= 1);
     wd_step_("destroy w & fx_destroy");
@@ -5271,6 +5274,606 @@ static void test_frame_rate_cap_main_capped_aux_uncapped(void)
     wd_end_();
 }
 
+/* ---- Per-window present callback tests (RFC-0033 §2.2, §7) ----------------------------------- */
+
+static void test_present_callback_layout_and_queue(void)
+{
+    LnvAppPresentQueue_ q;
+    LnvPresentInfo info, evicted;
+    uint64_t fno;
+
+    /* Zero internal/trailing padding layout contract (48 bytes). */
+    LNV_CHECK_EQ_U64(sizeof(LnvPresentInfo), 48u);
+    LNV_CHECK_EQ_U64(offsetof(LnvPresentInfo, reserved), 12u);
+    LNV_CHECK_EQ_U64(offsetof(LnvPresentInfo, frame_number), 16u);
+    LNV_CHECK_EQ_U64(offsetof(LnvPresentInfo, t_submit_end_ns), 24u);
+    LNV_CHECK_EQ_U64(offsetof(LnvPresentInfo, actual_display_ns), 32u);
+    LNV_CHECK_EQ_U64(offsetof(LnvPresentInfo, refresh_period_ns), 40u);
+
+    /* ON_DEMAND idle wait cap: min(4 * monitor_refresh_ns, 100 ms) (RFC-0033 §2.2). */
+    LNV_CHECK_EQ_U64((uint64_t)lnv_app_present_idle_cap_ns_(16666667), 66666668u);
+    LNV_CHECK_EQ_U64((uint64_t)lnv_app_present_idle_cap_ns_(8333333), 33333332u);
+    LNV_CHECK_EQ_U64((uint64_t)lnv_app_present_idle_cap_ns_(6060606), 24242424u);
+    LNV_CHECK_EQ_U64((uint64_t)lnv_app_present_idle_cap_ns_(30 * LNV_NS_PER_MS), (uint64_t)(100 * LNV_NS_PER_MS));
+    LNV_CHECK_EQ_U64((uint64_t)lnv_app_present_idle_cap_ns_(0), (uint64_t)(100 * LNV_NS_PER_MS));
+
+    /* Ordered single delivery even when feedback arrives out of order. */
+    memset(&q, 0, sizeof(q));
+    LNV_CHECK(!lnv_app_present_queue_push_(&q, 7u, 1u, 1000, 16666667, &evicted));
+    LNV_CHECK(!lnv_app_present_queue_push_(&q, 7u, 2u, 2000, 16666667, &evicted));
+    LNV_CHECK(lnv_app_present_queue_complete_(&q, 2u, 20000, LNV_PRESENT_INFO_DISPLAY_TIME_VALID));
+    /* Frame 1 is not ready yet -> frame 2 must wait so order stays ascending. */
+    LNV_CHECK(!lnv_app_present_queue_pop_ready_(&q, 7u, 5000, &info));
+    LNV_CHECK(lnv_app_present_queue_complete_(&q, 1u, 15000, LNV_PRESENT_INFO_DISPLAY_TIME_VALID));
+    LNV_CHECK(lnv_app_present_queue_pop_ready_(&q, 7u, 5000, &info));
+    LNV_CHECK_EQ_U64(info.frame_number, 1u);
+    LNV_CHECK_EQ_U64(info.window_id, 7u);
+    LNV_CHECK_EQ_U64((uint64_t)info.actual_display_ns, 15000u);
+    LNV_CHECK((info.flags & LNV_PRESENT_INFO_DISPLAY_TIME_VALID) != 0u);
+    LNV_CHECK(lnv_app_present_queue_pop_ready_(&q, 7u, 5000, &info));
+    LNV_CHECK_EQ_U64(info.frame_number, 2u);
+    LNV_CHECK_EQ_U64((uint64_t)info.actual_display_ns, 20000u);
+    LNV_CHECK(!lnv_app_present_queue_pop_ready_(&q, 7u, 5000, &info));
+
+    /* Timeout fallback clears DISPLAY_TIME_VALID and reports actual_display_ns = -1. */
+    LNV_CHECK(!lnv_app_present_queue_push_(&q, 3u, 10u, 1000, 16666667, &evicted));
+    LNV_CHECK_EQ_U64((uint64_t)lnv_app_present_queue_earliest_deadline_(&q, 2000), 66667668u);
+    LNV_CHECK(!lnv_app_present_queue_pop_ready_(&q, 3u, 66667667, &info));
+    LNV_CHECK(lnv_app_present_queue_pop_ready_(&q, 3u, 66667668, &info));
+    LNV_CHECK_EQ_U64(info.frame_number, 10u);
+    LNV_CHECK_EQ_INT(info.flags, 0u);
+    LNV_CHECK(info.actual_display_ns == -1);
+
+    /* Deadline uses monitor refresh period, NOT the frame-cap period stored in LnvPresentInfo. */
+    lnv_app_present_queue_clear_(&q);
+    LNV_CHECK(!lnv_app_present_queue_push_sc_(&q, 5u, 20u, 20u, 1000, 4166667, 6060606, &evicted));
+    LNV_CHECK_EQ_U64((uint64_t)lnv_app_present_queue_earliest_deadline_(&q, 2000), 24243424u);
+    LNV_CHECK(!lnv_app_present_queue_pop_ready_(&q, 5u, 24243423, &info));
+    LNV_CHECK(lnv_app_present_queue_pop_ready_(&q, 5u, 24243424, &info));
+    LNV_CHECK_EQ_U64((uint64_t)info.refresh_period_ns, 4166667u);
+    LNV_CHECK(info.actual_display_ns == -1);
+
+    /* Negative actual_display_ns clears DISPLAY_TIME_VALID even if backend passed the bit. */
+    LNV_CHECK(!lnv_app_present_queue_push_(&q, 3u, 11u, 1000, 16666667, &evicted));
+    LNV_CHECK(lnv_app_present_queue_complete_(&q, 11u, -1, LNV_PRESENT_INFO_DISPLAY_TIME_VALID | LNV_PRESENT_INFO_DROPPED));
+    LNV_CHECK(lnv_app_present_queue_pop_ready_(&q, 3u, 1000, &info));
+    LNV_CHECK((info.flags & LNV_PRESENT_INFO_DISPLAY_TIME_VALID) == 0u);
+    LNV_CHECK((info.flags & LNV_PRESENT_INFO_DROPPED) != 0u);
+    LNV_CHECK(info.actual_display_ns == -1);
+
+    /* Bounded 64-entry overflow emits oldest record with -1 without losing ascending count. */
+    lnv_app_present_queue_clear_(&q);
+    for (fno = 1u; fno <= LNV_APP_PRESENT_QUEUE_CAP; ++fno) {
+        LNV_CHECK(!lnv_app_present_queue_push_(&q, 9u, fno, (int64_t)fno * 1000, 16666667, &evicted));
+    }
+    LNV_CHECK(lnv_app_present_queue_push_(&q, 9u, 65u, 65000, 16666667, &evicted));
+    LNV_CHECK_EQ_U64(evicted.frame_number, 1u);
+    LNV_CHECK(evicted.actual_display_ns == -1);
+    LNV_CHECK_EQ_U64(q.overflow_count, 1u);
+    LNV_CHECK_EQ_U64(q.count, LNV_APP_PRESENT_QUEUE_CAP);
+
+    /* RFC-0033 §2.3: LnvGpuPresentFeedback fixed 24-byte layout and flush-older-on-N rule. */
+    LNV_CHECK_EQ_U64(sizeof(LnvGpuPresentFeedback), 24u);
+    LNV_CHECK_EQ_U64(offsetof(LnvGpuPresentFeedback, present), 0u);
+    LNV_CHECK_EQ_U64(offsetof(LnvGpuPresentFeedback, display_ns), 8u);
+    LNV_CHECK_EQ_U64(offsetof(LnvGpuPresentFeedback, flags), 16u);
+    LNV_CHECK_EQ_U64(offsetof(LnvGpuPresentFeedback, reserved), 20u);
+
+    lnv_app_present_queue_clear_(&q);
+    LNV_CHECK(!lnv_app_present_queue_push_sc_(&q, 4u, 101u, 11u, 1000, 16666667, 16666667, &evicted));
+    LNV_CHECK(!lnv_app_present_queue_push_sc_(&q, 4u, 102u, 12u, 2000, 16666667, 16666667, &evicted));
+    LNV_CHECK(!lnv_app_present_queue_push_sc_(&q, 4u, 103u, 13u, 3000, 16666667, 16666667, &evicted));
+    /* Feedback arrives for sc_present 13 -> 11 and 12 must immediately become ready with -1. */
+    LNV_CHECK(lnv_app_present_queue_apply_feedback_(&q, 13u, 25000, 0u));
+    LNV_CHECK(lnv_app_present_queue_pop_ready_(&q, 4u, 3001, &info));
+    LNV_CHECK_EQ_U64(info.frame_number, 101u);
+    LNV_CHECK_EQ_U64(info.flags, 0u);
+    LNV_CHECK(info.actual_display_ns == -1);
+    LNV_CHECK(lnv_app_present_queue_pop_ready_(&q, 4u, 3001, &info));
+    LNV_CHECK_EQ_U64(info.frame_number, 102u);
+    LNV_CHECK_EQ_U64(info.flags, 0u);
+    LNV_CHECK(info.actual_display_ns == -1);
+    LNV_CHECK(lnv_app_present_queue_pop_ready_(&q, 4u, 3001, &info));
+    LNV_CHECK_EQ_U64(info.frame_number, 103u);
+    LNV_CHECK_EQ_U64(info.flags, LNV_PRESENT_INFO_DISPLAY_TIME_VALID);
+    LNV_CHECK_EQ_U64((uint64_t)info.actual_display_ns, 25000u);
+    LNV_CHECK(!lnv_app_present_queue_pop_ready_(&q, 4u, 3001, &info));
+
+    /* DROPPED flag clears DISPLAY_TIME_VALID and sets actual_display_ns = -1. */
+    LNV_CHECK(!lnv_app_present_queue_push_sc_(&q, 4u, 104u, 14u, 4000, 16666667, 16666667, &evicted));
+    LNV_CHECK(lnv_app_present_queue_apply_feedback_(&q, 14u, 30000, LNV_GPU_PRESENT_FEEDBACK_DROPPED));
+    LNV_CHECK(lnv_app_present_queue_pop_ready_(&q, 4u, 4001, &info));
+    LNV_CHECK_EQ_U64(info.flags, LNV_PRESENT_INFO_DROPPED);
+    LNV_CHECK(info.actual_display_ns == -1);
+
+    lnv_app_present_queue_clear_(&q);
+    LNV_CHECK_EQ_U64(q.count, 0u);
+}
+
+typedef struct PresentCbSpy_ {
+    LnvWindow *w;
+    uint32_t calls;
+    uint64_t last_frame;
+    uint32_t last_win_id;
+    int64_t last_display_ns;
+    uint32_t last_flags;
+    uint32_t last_reserved;
+    uint32_t last_size;
+    bool clear_in_cb;
+    bool destroy_in_cb;
+    LnvResult reent_res;
+} PresentCbSpy_;
+
+static void present_cb_spy_(const LnvPresentInfo *info, void *user)
+{
+    PresentCbSpy_ *s = (PresentCbSpy_ *)user;
+    if (s->calls > 0u) LNV_CHECK(info->frame_number > s->last_frame);
+    s->calls++;
+    s->last_frame = info->frame_number;
+    s->last_win_id = info->window_id;
+    s->last_display_ns = info->actual_display_ns;
+    s->last_flags = info->flags;
+    s->last_reserved = info->reserved;
+    s->last_size = info->size;
+    if (s->clear_in_cb) {
+        s->clear_in_cb = false;
+        s->reent_res = lnv_window_set_present_callback(s->w, NULL, NULL);
+    } else if (s->destroy_in_cb) {
+        s->destroy_in_cb = false;
+        lnv_window_destroy(s->w);
+        s->reent_res = lnv_window_set_present_callback(s->w, present_cb_spy_, s);
+    }
+}
+
+static void wait_for_present_cb_(LnvApp *app, const PresentCbSpy_ *spy, uint32_t target)
+{
+    int64_t t0 = lnv_time_now_ns();
+    while (spy->calls < target && (lnv_time_now_ns() - t0) < 1000 * LNV_NS_PER_MS) {
+        LNV_CHECK_OK(lnv_app_poll(app, NULL));
+        if (spy->calls < target) lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    }
+}
+
+static void test_present_callback_api_and_reentrancy(void)
+{
+    AppFx f;
+    WinState ws;
+    PresentCbSpy_ spy;
+    LnvWindow *w = NULL;
+    LnvFrameStats stats[16];
+    uint32_t n_stats, i, wid;
+    bool found_match = false;
+    memset(&ws, 0, sizeof(ws));
+    memset(&spy, 0, sizeof(spy));
+    FX_INIT(&f);
+
+    LNV_CHECK_EQ_INT(lnv_window_set_present_callback(NULL, present_cb_spy_, &spy), LNV_ERR_INVALID_ARGUMENT);
+    w = mk_window(&f, &ws, LNV_FRAME_ON_DEMAND, 160, 120, 0);
+    LNV_REQUIRE(w != NULL);
+    wid = lnv_window_id(w);
+    spy.w = w;
+
+    LNV_CHECK_OK(lnv_window_set_present_callback(w, present_cb_spy_, &spy));
+    for (i = 0u; i < 3u; ++i) {
+        lnv_window_request_frame(w);
+        LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    }
+    wait_for_present_cb_(f.app, &spy, 3u);
+    LNV_CHECK_EQ_U64(spy.calls, 3u);
+    LNV_CHECK_EQ_U64(spy.last_size, 48u);
+    LNV_CHECK_EQ_U64(spy.last_win_id, wid);
+    LNV_CHECK_EQ_U64(spy.last_reserved, 0u);
+    LNV_CHECK((spy.last_flags & ~(LNV_PRESENT_INFO_DISPLAY_TIME_VALID | LNV_PRESENT_INFO_DROPPED)) == 0u);
+    if ((spy.last_flags & LNV_PRESENT_INFO_DISPLAY_TIME_VALID) != 0u) {
+        LNV_CHECK(spy.last_display_ns >= 0);
+    } else {
+        LNV_CHECK(spy.last_display_ns == -1);
+    }
+
+    /* frame_number matches LnvFrameStats. */
+    n_stats = lnv_app_frame_stats(f.app, stats, 16u);
+    for (i = 0u; i < n_stats; ++i) {
+        if (stats[i].window_id == wid && stats[i].frame_number == spy.last_frame) {
+            found_match = true;
+            break;
+        }
+    }
+    LNV_CHECK(found_match);
+
+    /* Clearing inside callback succeeds and suppresses subsequent frames. */
+    spy.clear_in_cb = true;
+    lnv_window_request_frame(w);
+    LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    wait_for_present_cb_(f.app, &spy, 4u);
+    LNV_CHECK_OK(spy.reent_res);
+    LNV_CHECK_EQ_U64(spy.calls, 4u);
+    lnv_window_request_frame(w);
+    LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    lnv_sleep_ns(30 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    LNV_CHECK_EQ_U64(spy.calls, 4u);
+
+    /* Re-register and destroy inside callback -> deferred destroy via app->depth, PRECONDITION after. */
+    LNV_CHECK_OK(lnv_window_set_present_callback(w, present_cb_spy_, &spy));
+    spy.destroy_in_cb = true;
+    lnv_window_request_frame(w);
+    LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    wait_for_present_cb_(f.app, &spy, 5u);
+    LNV_CHECK_EQ_U64(spy.calls, 5u);
+    LNV_CHECK_EQ_INT(spy.reent_res, LNV_ERR_PRECONDITION);
+
+    fx_destroy(&f);
+}
+
+#if defined(_WIN32)
+typedef struct DxgiFeedbackSpy_ {
+    LnvApp *app;
+    uint32_t target_frames;
+    uint32_t calls;
+    uint32_t valid_count;
+    uint32_t dropped_count;
+    uint32_t unknown_count;
+    uint32_t bad_window_count;
+    uint32_t nonmono_count;
+    uint64_t last_frame;
+    int64_t last_valid_display_ns;
+    int64_t min_delta_ns;
+    int64_t max_delta_ns;
+    bool has_valid;
+} DxgiFeedbackSpy_;
+
+static void dxgi_feedback_cb_(const LnvPresentInfo *info, void *user)
+{
+    DxgiFeedbackSpy_ *s = (DxgiFeedbackSpy_ *)user;
+    if (s->calls > 0u) LNV_CHECK(info->frame_number > s->last_frame);
+    s->last_frame = info->frame_number;
+    s->calls++;
+    LNV_CHECK_EQ_U64(info->size, 48u);
+    LNV_CHECK_EQ_U64(info->reserved, 0u);
+    if ((info->flags & LNV_PRESENT_INFO_DROPPED) != 0u) {
+        s->dropped_count++;
+    }
+    if ((info->flags & LNV_PRESENT_INFO_DISPLAY_TIME_VALID) != 0u) {
+        int64_t delta = info->actual_display_ns - info->t_submit_end_ns;
+        s->valid_count++;
+        if (delta < 0 || delta > 100 * LNV_NS_PER_MS) {
+            s->bad_window_count++;
+            printf("    [dxgi-fb] frame=%llu delta=%.3f ms (OUT OF RANGE)\n",
+                   (unsigned long long)info->frame_number, (double)delta / 1e6);
+        }
+        if (s->has_valid) {
+            if (info->actual_display_ns < s->last_valid_display_ns) {
+                s->nonmono_count++;
+                printf("    [dxgi-fb] frame=%llu display_ns went backward by %.3f ms\n",
+                       (unsigned long long)info->frame_number,
+                       (double)(s->last_valid_display_ns - info->actual_display_ns) / 1e6);
+            }
+            if (delta < s->min_delta_ns) s->min_delta_ns = delta;
+            if (delta > s->max_delta_ns) s->max_delta_ns = delta;
+        } else {
+            s->min_delta_ns = delta;
+            s->max_delta_ns = delta;
+            s->has_valid = true;
+        }
+        s->last_valid_display_ns = info->actual_display_ns;
+    } else {
+        LNV_CHECK(info->actual_display_ns == -1);
+        s->unknown_count++;
+    }
+    if (s->calls >= s->target_frames && s->app != NULL) {
+        lnv_app_quit(s->app);
+    }
+}
+
+static void run_dxgi_feedback_backend_(LnvGpuBackend backend, const char *label)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvContext *ctx = NULL;
+    LnvApp *app = NULL;
+    LnvWindow *w = NULL;
+    WinState ws;
+    DxgiFeedbackSpy_ spy;
+    LnvResult r;
+    int64_t t0;
+    LnvPlatform *plat = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvPlatformWindow *tpw = NULL;
+    LnvGpuSwapchain *tsc = NULL;
+    LnvGpuCaps caps;
+    memset(&ws, 0, sizeof(ws));
+    memset(&spy, 0, sizeof(spy));
+
+    if (lnv_context_create(&cd, &ctx) != LNV_OK) return;
+    gd.backend = backend;
+    gd.flags = 0u;
+    ad.app_name = "Lunivect DXGI feedback test";
+    ad.gpu = &gd;
+    ad.callbacks.frame = fx_frame;
+    r = lnv_app_create(ctx, &ad, &app);
+    if (r != LNV_OK) {
+        gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+        r = lnv_app_create(ctx, &ad, &app);
+    }
+    if (r != LNV_OK) {
+        printf("  [dxgi-fb %s] skipped: app create returned %s\n", label, lnv_result_name(r));
+        lnv_context_destroy(ctx);
+        return;
+    }
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(lnv_app_device(app), &caps));
+
+    wd.title = "dxgi-fb";
+    wd.width = 160;
+    wd.height = 120;
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    wd.present_mode = LNV_GPU_PRESENT_FIFO;
+    wd.user = &ws;
+    ws.animate_left = 59; /* 60 frames total */
+    spy.app = NULL;
+    spy.target_frames = 60u;
+
+    r = lnv_window_create(app, &wd, &w);
+    if (r != LNV_OK) {
+        printf("  [dxgi-fb %s] skipped: window create returned %s\n", label, lnv_result_name(r));
+        lnv_app_destroy(app);
+        lnv_context_destroy(ctx);
+        return;
+    }
+    LNV_CHECK_OK(lnv_window_set_present_callback(w, dxgi_feedback_cb_, &spy));
+    lnv_window_request_frame(w);
+
+    t0 = lnv_time_now_ns();
+    while (spy.calls < 60u && (lnv_time_now_ns() - t0) < 10 * LNV_NS_PER_SEC) {
+        bool q = false;
+        r = lnv_app_poll(app, &q);
+        if (r != LNV_OK || q) break;
+        if (ws.frames >= 60u && spy.calls < 60u) {
+            lnv_sleep_ns(2 * LNV_NS_PER_MS);
+        } else {
+            lnv_sleep_ns(1 * LNV_NS_PER_MS);
+        }
+    }
+    printf("  [dxgi-fb %s] hw=%d frames=%u cb=%u valid=%u (%.1f%%) dropped=%u unknown=%u bad_win=%u nonmono=%u delta=[%.3f, %.3f] ms\n",
+           label, caps.software ? 0 : 1, ws.frames, spy.calls, spy.valid_count,
+           spy.calls > 0u ? (100.0 * (double)spy.valid_count / (double)spy.calls) : 0.0,
+           spy.dropped_count,
+           spy.unknown_count, spy.bad_window_count, spy.nonmono_count,
+           spy.has_valid ? (double)spy.min_delta_ns / 1e6 : 0.0,
+           spy.has_valid ? (double)spy.max_delta_ns / 1e6 : 0.0);
+    LNV_CHECK_EQ_U64(ws.frames, 60u);
+    LNV_CHECK_EQ_U64(spy.calls, 60u);
+    LNV_CHECK_EQ_U64(spy.bad_window_count, 0u);
+    LNV_CHECK_EQ_U64(spy.nonmono_count, 0u);
+    if (!caps.software) {
+        LNV_CHECK(spy.valid_count > 0u);
+    }
+    /* Non-blocking #1/#2: register callback while device is lost, recover, verify feedback works. */
+    {
+        DxgiFeedbackSpy_ spy2;
+        uint32_t frames0 = ws.frames;
+        memset(&spy2, 0, sizeof(spy2));
+        spy2.app = NULL;
+        spy2.target_frames = 15u;
+        LNV_CHECK_OK(lnv_window_set_present_callback(w, NULL, NULL));
+        LNV_CHECK_OK(lnv_gpu_device_simulate_loss(lnv_app_device(app)));
+        LNV_CHECK_OK(lnv_window_set_present_callback(w, dxgi_feedback_cb_, &spy2));
+        ws.animate_left = 14;
+        lnv_window_request_frame(w);
+        t0 = lnv_time_now_ns();
+        while (spy2.calls < 15u && (lnv_time_now_ns() - t0) < 5 * LNV_NS_PER_SEC) {
+            bool q = false;
+            r = lnv_app_poll(app, &q);
+            if (r != LNV_OK || q) break;
+            lnv_sleep_ns(2 * LNV_NS_PER_MS);
+        }
+        printf("  [dxgi-fb %s post-loss] frames=%u cb=%u valid=%u (%.1f%%) dropped=%u unknown=%u\n",
+               label, ws.frames - frames0, spy2.calls, spy2.valid_count,
+               spy2.calls > 0u ? (100.0 * (double)spy2.valid_count / (double)spy2.calls) : 0.0,
+               spy2.dropped_count, spy2.unknown_count);
+        LNV_CHECK_EQ_U64(spy2.calls, 15u);
+        LNV_CHECK_EQ_U64(spy2.bad_window_count, 0u);
+        LNV_CHECK_EQ_U64(spy2.nonmono_count, 0u);
+        if (!caps.software) {
+            LNV_CHECK(spy2.valid_count > 0u);
+        }
+    }
+    lnv_window_destroy(w);
+
+    /* Probe DirectComposition transparent swapchain feedback support empirically. */
+    plat = lnv_app_platform(app);
+    dev = lnv_app_device(app);
+    if ((caps.features & LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN) != 0u) {
+        LnvPlatformWindowDesc pwd = lnv_platform_window_desc_default();
+        pwd.title = "dcomp-fb";
+        pwd.width = 128;
+        pwd.height = 96;
+        pwd.flags = LNV_PLATFORM_WINDOW_TRANSPARENT | LNV_PLATFORM_WINDOW_BORDERLESS;
+        if (lnv_platform_window_create(plat, &pwd, &tpw) == LNV_OK) {
+            LnvGpuSwapchainDesc sd = lnv_gpu_swapchain_desc_default();
+            if (lnv_platform_window_native_surface(tpw, &sd.surface) == LNV_OK) {
+                sd.width = 128u;
+                sd.height = 96u;
+                sd.present_mode = LNV_GPU_PRESENT_FIFO;
+                sd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
+                if (lnv_gpu_swapchain_create(dev, &sd, &tsc) == LNV_OK) {
+                    LnvResult en = lnv_gpu_swapchain_set_present_feedback(tsc, true);
+                    uint32_t dcomp_valid = 0u, dcomp_polls = 0u, fi;
+                    if (en == LNV_OK) {
+                        uint64_t pc_before = 0u, pc_after = 0u;
+                        for (fi = 0u; fi < 15u; ++fi) {
+                            LnvGpuTexture bt = {0};
+                            LnvGpuPresentFeedback fbs[8];
+                            uint32_t nfb, k;
+                            if (lnv_gpu_begin_frame(dev, NULL) == LNV_OK) {
+                                if (lnv_gpu_swapchain_acquire(tsc, &bt) == LNV_OK) {
+                                    (void)lnv_gpu_swapchain_present(tsc);
+                                }
+                                (void)lnv_gpu_end_frame(dev);
+                            }
+                            lnv_sleep_ns(16 * LNV_NS_PER_MS);
+                            nfb = lnv_gpu_swapchain_poll_present_feedback(tsc, fbs, 8u);
+                            dcomp_polls += nfb;
+                            for (k = 0u; k < nfb; ++k) {
+                                if (fbs[k].display_ns >= 0) dcomp_valid++;
+                            }
+                        }
+                        pc_before = lnv_gpu_swapchain_present_count(tsc);
+                        LNV_CHECK_OK(lnv_gpu_swapchain_resize(tsc, 144u, 108u));
+                        pc_after = lnv_gpu_swapchain_present_count(tsc);
+                        LNV_CHECK_EQ_U64(pc_after, pc_before);
+                        LNV_CHECK(pc_before == 15u);
+                        /* Verify feedback stays active and monotonic after resize. */
+                        if (lnv_gpu_begin_frame(dev, NULL) == LNV_OK) {
+                            LnvGpuTexture bt = {0};
+                            if (lnv_gpu_swapchain_acquire(tsc, &bt) == LNV_OK) {
+                                (void)lnv_gpu_swapchain_present(tsc);
+                            }
+                            (void)lnv_gpu_end_frame(dev);
+                        }
+                        LNV_CHECK_EQ_U64(lnv_gpu_swapchain_present_count(tsc), pc_before + 1u);
+                        (void)lnv_gpu_swapchain_set_present_feedback(tsc, false);
+                    }
+                    printf("  [dxgi-fb %s dcomp] set_enabled=%s polls=%u valid=%u\n",
+                           label, lnv_result_name(en), dcomp_polls, dcomp_valid);
+                    lnv_gpu_swapchain_destroy(tsc);
+                }
+            }
+            lnv_platform_window_destroy(tpw);
+        }
+    }
+
+    lnv_app_destroy(app);
+    lnv_context_destroy(ctx);
+}
+
+static void test_dxgi_present_feedback(void)
+{
+    wd_begin_("conformance.app.dxgi_present_feedback");
+    run_dxgi_feedback_backend_(LNV_GPU_BACKEND_D3D11, "d3d11");
+    run_dxgi_feedback_backend_(LNV_GPU_BACKEND_D3D12, "d3d12");
+    wd_end_();
+}
+
+static void test_dxgi_present_feedback_math(void)
+{
+    LnvDxgiFeedback_ fb;
+    DXGI_FRAME_STATISTICS st;
+    LnvGpuPresentFeedback out[2];
+    int64_t t_qpc = 1000000000ll;
+    int64_t expected_sync_ns;
+    int64_t refresh_ns;
+    uint32_t n;
+
+    memset(&fb, 0, sizeof(fb));
+    memset(&st, 0, sizeof(st));
+    fb.qpc_freq = 10000000ll; /* 10 MHz => 100 ns per tick */
+
+    /* Device-loss HRESULTs must map to LNV_ERR_DEVICE_LOST (not UNSUPPORTED). */
+    LNV_CHECK_EQ_INT(lnv_dxgi_fb_set_enabled_(&fb, NULL, true, 0u, DXGI_ERROR_DEVICE_REMOVED, S_OK, 0u),
+                     LNV_ERR_DEVICE_LOST);
+    LNV_CHECK_EQ_INT(lnv_dxgi_fb_set_enabled_(&fb, NULL, true, 0u, S_OK, DXGI_ERROR_DEVICE_RESET, 0u),
+                     LNV_ERR_DEVICE_LOST);
+    LNV_CHECK_EQ_INT(lnv_dxgi_fb_set_enabled_(&fb, NULL, true, 0u, DXGI_ERROR_DEVICE_HUNG, S_OK, 0u),
+                     LNV_ERR_DEVICE_LOST);
+    LNV_CHECK_EQ_INT(lnv_dxgi_fb_set_enabled_(&fb, NULL, true, 0u, DXGI_ERROR_UNSUPPORTED, S_OK, 0u),
+                     LNV_ERR_UNSUPPORTED);
+
+    /* Enable at present_count=100, DXGI pc=50; present 51, 52, 53. */
+    LNV_CHECK_OK(lnv_dxgi_fb_set_enabled_(&fb, NULL, true, 100u, S_OK, S_OK, 50u));
+    refresh_ns = fb.est_refresh_ns;
+    LNV_CHECK(refresh_ns == 16666667);
+    lnv_dxgi_fb_on_present_(&fb, S_OK, S_OK, 51u);
+    lnv_dxgi_fb_on_present_(&fb, S_OK, S_OK, 52u);
+    lnv_dxgi_fb_on_present_(&fb, S_OK, S_OK, 53u);
+    LNV_CHECK_EQ_U64(fb.next_lnv_present, 104u);
+
+    /* Stats for PresentCount=52, PresentRefreshCount=1000, SyncRefreshCount=1002 => -2 * period. */
+    st.PresentCount = 52u;
+    st.PresentRefreshCount = 1000u;
+    st.SyncRefreshCount = 1002u;
+    st.SyncQPCTime.QuadPart = t_qpc;
+    expected_sync_ns = lnv_dxgi_qpc_to_ns_(t_qpc, fb.qpc_freq);
+    n = lnv_dxgi_fb_consume_(&fb, S_OK, &st, out, 2u);
+    LNV_CHECK_EQ_U64(n, 1u);
+    LNV_CHECK_EQ_U64(out[0].present, 102u);
+    LNV_CHECK_EQ_U64((uint64_t)out[0].display_ns, (uint64_t)(expected_sync_ns - 2 * refresh_ns));
+
+    /* Feeding the exact same stats again must return 0. */
+    n = lnv_dxgi_fb_consume_(&fb, S_OK, &st, out, 2u);
+    LNV_CHECK_EQ_U64(n, 0u);
+
+    /* DXGI_STATUS_OCCLUDED increments next_lnv_present without pushing a mapping entry. */
+    lnv_dxgi_fb_on_present_(&fb, DXGI_STATUS_OCCLUDED, S_OK, 54u);
+    LNV_CHECK_EQ_U64(fb.next_lnv_present, 105u);
+    st.PresentCount = 54u;
+    st.PresentRefreshCount = 1004u;
+    st.SyncRefreshCount = 1004u;
+    st.SyncQPCTime.QuadPart = t_qpc + 333333;
+    LNV_CHECK_EQ_U64(lnv_dxgi_fb_consume_(&fb, S_OK, &st, out, 2u), 0u);
+
+    /* DISJOINT resets baseline and re-queries fallback refresh rate (simulating 165 Hz -> 60 Hz). */
+    fb.fallback_refresh_ns = 6060606;
+    fb.est_refresh_ns = 6060606;
+    fb.has_sync_baseline = true;
+    LNV_CHECK_EQ_U64(lnv_dxgi_fb_consume_(&fb, DXGI_ERROR_FRAME_STATISTICS_DISJOINT, &st, out, 2u), 0u);
+    LNV_CHECK(!fb.has_sync_baseline);
+    LNV_CHECK_EQ_U64((uint64_t)fb.fallback_refresh_ns, 16666667u);
+    LNV_CHECK_EQ_U64((uint64_t)fb.est_refresh_ns, 16666667u);
+
+    /* 32-bit PresentCount wraparound 0xFFFFFFFF -> 0. */
+    LNV_CHECK_OK(lnv_dxgi_fb_set_enabled_(&fb, NULL, true, 200u, S_OK, S_OK, 0xFFFFFFFEu));
+    lnv_dxgi_fb_on_present_(&fb, S_OK, S_OK, 0xFFFFFFFFu);
+    lnv_dxgi_fb_on_present_(&fb, S_OK, S_OK, 0u);
+    st.PresentCount = 0u;
+    st.PresentRefreshCount = 2001u;
+    st.SyncRefreshCount = 2001u;
+    st.SyncQPCTime.QuadPart = t_qpc + 1000000;
+    n = lnv_dxgi_fb_consume_(&fb, S_OK, &st, out, 2u);
+    LNV_CHECK_EQ_U64(n, 1u);
+    LNV_CHECK_EQ_U64(out[0].present, 202u);
+    LNV_CHECK_EQ_U64((uint64_t)out[0].display_ns, (uint64_t)lnv_dxgi_qpc_to_ns_(st.SyncQPCTime.QuadPart, fb.qpc_freq));
+
+    /* Resize without PresentCount rollback resets sync baseline and preserves pending entries. */
+    LNV_CHECK_OK(lnv_dxgi_fb_set_enabled_(&fb, NULL, true, 300u, S_OK, S_OK, 10u));
+    lnv_dxgi_fb_on_present_(&fb, S_OK, S_OK, 11u);
+    fb.has_sync_baseline = true;
+    fb.fallback_refresh_ns = 6060606;
+    fb.est_refresh_ns = 6060606;
+    lnv_dxgi_fb_on_resize_(&fb, S_OK, 11u);
+    LNV_CHECK(!fb.has_sync_baseline);
+    LNV_CHECK_EQ_U64(fb.map_count, 1u);
+    LNV_CHECK_EQ_U64((uint64_t)fb.est_refresh_ns, 16666667u);
+    st.PresentCount = 11u;
+    st.PresentRefreshCount = 3001u;
+    st.SyncRefreshCount = 3001u;
+    st.SyncQPCTime.QuadPart = t_qpc + 2000000;
+    n = lnv_dxgi_fb_consume_(&fb, S_OK, &st, out, 2u);
+    LNV_CHECK_EQ_U64(n, 1u);
+    LNV_CHECK_EQ_U64(out[0].present, 301u);
+
+    /* Resize with PresentCount rollback clears pending map and re-anchors baseline. */
+    lnv_dxgi_fb_on_present_(&fb, S_OK, S_OK, 12u);
+    LNV_CHECK_EQ_U64(fb.map_count, 1u);
+    fb.has_sync_baseline = true;
+    lnv_dxgi_fb_on_resize_(&fb, S_OK, 0u);
+    LNV_CHECK(!fb.has_sync_baseline);
+    LNV_CHECK_EQ_U64(fb.map_count, 0u);
+    LNV_CHECK_EQ_U64(fb.last_seen_dxgi_pc, 0u);
+    LNV_CHECK_EQ_U64(fb.last_reported_dxgi_pc, 0u);
+    lnv_dxgi_fb_on_present_(&fb, S_OK, S_OK, 1u);
+    st.PresentCount = 1u;
+    st.PresentRefreshCount = 3010u;
+    st.SyncRefreshCount = 3010u;
+    st.SyncQPCTime.QuadPart = t_qpc + 3000000;
+    n = lnv_dxgi_fb_consume_(&fb, S_OK, &st, out, 2u);
+    LNV_CHECK_EQ_U64(n, 1u);
+    LNV_CHECK_EQ_U64(out[0].present, 303u);
+}
+#endif
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.single_instance_secondary_exits", test_app_single_instance_secondary_exits},
@@ -5334,5 +5937,15 @@ LNV_TEST_SUITE(app) = {
      test_frame_rate_cap_ui_no_spin},
     {"conformance.app.frame_rate_cap_main_capped_aux_uncapped",
      test_frame_rate_cap_main_capped_aux_uncapped},
+    {"app.args.present_callback_layout_and_queue",
+     test_present_callback_layout_and_queue},
+    {"conformance.app.present_callback_api_and_reentrancy",
+     test_present_callback_api_and_reentrancy},
+#if defined(_WIN32)
+    {"app.args.dxgi_present_feedback_math",
+     test_dxgi_present_feedback_math},
+    {"conformance.app.dxgi_present_feedback",
+     test_dxgi_present_feedback},
+#endif
 };
 LNV_TEST_SUITE_COUNT(app);

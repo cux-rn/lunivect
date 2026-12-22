@@ -827,6 +827,10 @@ static LnvResult lnv_gpu_check_backend_(LnvContext *ctx, const LnvGpuBackendInte
     if (missing != NULL) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend interface: required member %s is NULL", missing);
     }
+    if ((be->swapchain_set_present_feedback == NULL) != (be->swapchain_poll_present_feedback == NULL)) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "backend interface: swapchain_set_present_feedback and swapchain_poll_present_feedback go together");
+    }
     if ((be->completed_frame == NULL) != (be->wait_frame == NULL)) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend interface: completed_frame and wait_frame go together");
     }

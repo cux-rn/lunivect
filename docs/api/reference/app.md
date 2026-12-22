@@ -499,6 +499,72 @@ Query the current frame rate cap configured on `window` (RFC-0033 §2.1).
 @thread app thread
 @stability experimental
 
+#### `LnvPresentInfoFlags`
+
+```c
+typedef uint32_t LnvPresentInfoFlags;
+```
+
+Flags describing an `LnvPresentInfo` presentation feedback record (RFC-0033 §2.2).
+@stability experimental
+
+```c
+#define LNV_PRESENT_INFO_DISPLAY_TIME_VALID (1u << 0) /* actual_display_ns comes from hardware/OS timing */
+#define LNV_PRESENT_INFO_DROPPED            (1u << 1) /* backend reported frame dropped or superseded */
+```
+
+#### `LnvPresentInfo`
+
+```c
+typedef struct LnvPresentInfo {
+    uint32_t size;                 /* = sizeof(LnvPresentInfo) */
+    uint32_t window_id;
+    uint32_t flags;                /* LnvPresentInfoFlags */
+    uint32_t reserved;             /* must be 0; eliminates trailing padding */
+    uint64_t frame_number;         /* matches LnvFrameStats::frame_number (monotonic per window) */
+    int64_t t_submit_end_ns;       /* lnv_gpu_swapchain_present return time (lnv_time_now_ns domain) */
+    int64_t actual_display_ns;     /* valid only when flags & DISPLAY_TIME_VALID; otherwise -1 */
+    int64_t refresh_period_ns;     /* target or display refresh period; 0 if unknown */
+} LnvPresentInfo;
+```
+
+Per-frame presentation notification payload delivered by `LnvPresentCallback` (RFC-0033 §2.2).
+Naturally aligned, zero internal or trailing padding (48 bytes).
+@stability experimental
+
+#### `LnvPresentCallback`
+
+```c
+typedef void (*LnvPresentCallback)(const LnvPresentInfo *info, void *user);
+```
+
+Callback invoked on the app thread once per presented frame in ascending `frame_number` order (RFC-0033 §2.2).
+`info` is valid only for the duration of the call.
+@stability experimental
+
+#### `lnv_window_set_present_callback`
+
+```c
+LNV_API LnvResult lnv_window_set_present_callback(LnvWindow *window,
+                                                  LnvPresentCallback callback,
+                                                  void *user);
+```
+
+Register or clear (`callback == NULL`) the per-window present notification callback (RFC-0033 §2.2).
+Invoked on the app thread strictly once per presented frame, in ascending `frame_number` order.
+Backends without deferred timestamps invoke right after `lnv_gpu_swapchain_present` returns (outside
+the GPU frame) with `actual_display_ns = -1` and `LNV_PRESENT_INFO_DISPLAY_TIME_VALID` clear.
+Backends with deferred timestamps (D3D11, D3D12, Metal) invoke when feedback arrives, or with
+`actual_display_ns = -1` once the `min(4 * monitor_refresh_ns, 100 ms)` deadline expires (or when an
+ordered later frame arrives first). Vulkan and GLES3 currently report no deferred timestamps.
+Re-entrancy: calling `lnv_window_destroy` / `lnv_window_set_present_callback` inside the callback
+follows `LnvApp`'s existing `app->depth` deferred-destroy rules.
+@ownership Borrows `window` and `user`; `info` is valid only for the duration of the call.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL `window`),
+        LNV_ERR_PRECONDITION (`window` already destroyed), or LNV_ERR_WRONG_THREAD.
+@thread app thread
+@stability experimental
+
 #### `lnv_window_a11y_active`
 
 ```c
