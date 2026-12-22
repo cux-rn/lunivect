@@ -650,11 +650,7 @@ static void test_a11y_uia_client_probe(void)
     gd.flags = LNV_GPU_DEVICE_SOFTWARE;
     ad.gpu = &gd;
     LnvResult r = lnv_app_create(ctx, &ad, &app);
-    if (r != LNV_OK) {
-        printf("[UIA-CI-PROBE] SKIP: lnv_app_create failed (%s)\n", lnv_result_name(r));
-        lnv_context_destroy(ctx);
-        return;
-    }
+    LNV_REQUIRE(r == LNV_OK);
 
     /* Verify LNV_PLATFORM_WINDOW_NO_A11Y disables the bridge */
     wd.title = "No A11y Window";

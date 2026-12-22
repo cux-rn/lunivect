@@ -1295,10 +1295,7 @@ static void test_media_video_win_mf_d3d11_stress(void)
 
     LNV_REQUIRE(GetTempPathW(MAX_PATH, tmp_dir) > 0u);
     swprintf(wpath, MAX_PATH, L"%slnv_t4_med02_h264_%lu.mp4", tmp_dir, (unsigned long)GetCurrentProcessId());
-    if (!synth_win_h264_mp4_(wpath)) {
-        printf("  SKIP media.video.win_mf_d3d11_stress: IMFSinkWriter H.264 encoder unavailable\n");
-        return;
-    }
+    LNV_REQUIRE(synth_win_h264_mp4_(wpath));
     LNV_REQUIRE(WideCharToMultiByte(CP_UTF8, 0, wpath, -1, utf8_path, (int)sizeof(utf8_path), NULL, NULL) > 0);
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
 

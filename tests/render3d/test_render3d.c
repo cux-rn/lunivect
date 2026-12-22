@@ -133,13 +133,14 @@ static bool r3d_fx_init_(R3dFx_ *f, LnvGpuBackend backend, const LnvR3dDesc *r3d
         if (cr != LNV_OK) {
             const char *req_gles3 = getenv("LNV_TEST_GLES3_REQUIRED");
             bool gles3_req = (req_gles3 != NULL && req_gles3[0] != '\0' && strcmp(req_gles3, "0") != 0);
-            if (backend == LNV_GPU_BACKEND_VULKAN) {
-                printf("  render3d: skipping Vulkan (%s)\n", lnv_context_last_error(f->ctx));
+            if (backend == LNV_GPU_BACKEND_VULKAN && cr == LNV_ERR_UNSUPPORTED) {
+                printf("  SKIP render3d: Vulkan unavailable (%s)\n", lnv_context_last_error(f->ctx));
             } else if (backend == LNV_GPU_BACKEND_GLES3 && cr == LNV_ERR_UNSUPPORTED && !gles3_req) {
-                printf("  render3d: skipping GLES3 (%s)\n", lnv_context_last_error(f->ctx));
+                printf("  SKIP render3d: GLES3 unavailable (%s)\n", lnv_context_last_error(f->ctx));
             } else {
-                printf("  render3d: device create failed on %s: %s\n", lnv_gpu_backend_name(backend),
-                       lnv_context_last_error(f->ctx));
+                lnv_test_failf(__FILE__, __LINE__, "render3d: device create failed on %s (%s): %s",
+                               lnv_gpu_backend_name(backend), lnv_result_name(cr),
+                               lnv_context_last_error(f->ctx));
             }
             lnv_context_destroy(f->ctx);
             f->ctx = NULL;
@@ -147,8 +148,8 @@ static bool r3d_fx_init_(R3dFx_ *f, LnvGpuBackend backend, const LnvR3dDesc *r3d
         }
     }
     if (lnv_r3d_create(f->dev, r3d_desc, &f->r3d) != LNV_OK) {
-        printf("  render3d: lnv_r3d_create failed on %s: %s\n", lnv_gpu_backend_name(backend),
-               lnv_context_last_error(f->ctx));
+        lnv_test_failf(__FILE__, __LINE__, "render3d: lnv_r3d_create failed on %s: %s",
+                       lnv_gpu_backend_name(backend), lnv_context_last_error(f->ctx));
         lnv_gpu_device_destroy(f->dev);
         lnv_context_destroy(f->ctx);
         f->dev = NULL;
