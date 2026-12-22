@@ -627,26 +627,30 @@ static int run_suite_mime_(void)
     ISO_CHECK(!lnv_platform_clipboard_has_format(p, "application/x-external-owner"));
     ISO_CHECK(lnv_platform_clipboard_get_data(p, "application/x-external-owner", &got, &got_sz) == LNV_ERR_NOT_FOUND);
 
-    /* 6. Probing unknown MIME formats must NOT register new Win32 clipboard format atoms (35#5). */
+    /* 6. Probing unknown MIME formats must NOT register new Win32 clipboard format atoms (35#5, KI-1113). */
     {
         char fbuf[128];
+        char probe_prefix[64];
+        size_t prefix_len;
         UINT fmt_id;
-        uint32_t before_cnt = 0u, after_cnt = 0u, k;
+        uint32_t probe_cnt = 0u, k;
+        DWORD pid = GetCurrentProcessId();
         DWORD seq_probe = GetClipboardSequenceNumber();
-        for (fmt_id = 0xC000u; fmt_id <= 0xFFFFu; ++fmt_id) {
-            if (GetClipboardFormatNameA(fmt_id, fbuf, (int)sizeof(fbuf)) > 0) ++before_cnt;
-        }
+        snprintf(probe_prefix, sizeof(probe_prefix), "application/x-lnv-unreg-probe-%lu-", (unsigned long)pid);
+        prefix_len = strlen(probe_prefix);
         for (k = 0u; k < 64u; ++k) {
             char unknown_mime[96];
-            snprintf(unknown_mime, sizeof(unknown_mime), "application/x-lnv-unreg-probe-%u-%lu",
-                     (unsigned)k, (unsigned long)GetCurrentProcessId());
+            snprintf(unknown_mime, sizeof(unknown_mime), "%s%u", probe_prefix, (unsigned)k);
             ISO_CHECK(!lnv_platform_clipboard_has_format(p, unknown_mime));
             ISO_CHECK(lnv_platform_clipboard_get_data(p, unknown_mime, &got, &got_sz) == LNV_ERR_NOT_FOUND);
         }
         for (fmt_id = 0xC000u; fmt_id <= 0xFFFFu; ++fmt_id) {
-            if (GetClipboardFormatNameA(fmt_id, fbuf, (int)sizeof(fbuf)) > 0) ++after_cnt;
+            if (GetClipboardFormatNameA(fmt_id, fbuf, (int)sizeof(fbuf)) > 0
+                && strncmp(fbuf, probe_prefix, prefix_len) == 0) {
+                ++probe_cnt;
+            }
         }
-        ISO_CHECK(before_cnt == after_cnt);
+        ISO_CHECK(probe_cnt == 0u);
         ISO_CHECK(GetClipboardSequenceNumber() == seq_probe);
     }
 

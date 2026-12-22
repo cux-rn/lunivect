@@ -1402,6 +1402,9 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
     add_test(NAME app.gallery.pro_widgets_hidpi_keyboard_focus_and_interaction
              COMMAND lnv_gallery_tests app.gallery.pro_widgets_hidpi_keyboard_focus_and_interaction)
     set_tests_properties(app.gallery.pro_widgets_hidpi_keyboard_focus_and_interaction PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.gallery.pro_widgets_rtl_text_alignment
+             COMMAND lnv_gallery_tests app.gallery.pro_widgets_rtl_text_alignment)
+    set_tests_properties(app.gallery.pro_widgets_rtl_text_alignment PROPERTIES TIMEOUT 120 LABELS "golden")
     add_test(NAME app.gallery.header_nav_and_accent_polish
              COMMAND lnv_gallery_tests app.gallery.header_nav_and_accent_polish)
     set_tests_properties(app.gallery.header_nav_and_accent_polish PROPERTIES TIMEOUT 120 LABELS "unit")
