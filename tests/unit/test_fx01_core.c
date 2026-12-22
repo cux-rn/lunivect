@@ -381,6 +381,14 @@ static void test_mix_adjust_contrast_and_gradient_enum(void)
     m_short = lnv_color_mix_oklch(red, blue, 0.5f, true);
     m_long = lnv_color_mix_oklch(red, blue, 0.5f, false);
     LNV_CHECK(m_short.r != m_long.r || m_short.g != m_long.g || m_short.b != m_long.b);
+    /* Report 54 #8: identical hues with shorter_hue = false do not wrap 360 deg. */
+    {
+        LnvColor8 m_same = lnv_color_mix_oklch(red, red, 0.5f, false);
+        LNV_CHECK_EQ_U64(m_same.r, red.r);
+        LNV_CHECK_EQ_U64(m_same.g, red.g);
+        LNV_CHECK_EQ_U64(m_same.b, red.b);
+        LNV_CHECK_EQ_U64(m_same.a, red.a);
+    }
     /* NaN -> 0 on OKLCH mix too. */
     m_nan = lnv_color_mix_oklch(red, blue, nan_v, true);
     LNV_CHECK(abs((int)m_nan.r - (int)red.r) <= 1);

@@ -125,6 +125,7 @@ LNV_API LnvColor8 lnv_color_mix_oklab(LnvColor8 a, LnvColor8 b, float t);
 
 /**
  * Perceptual mix in OKLCH; t clamped to [0, 1], NaN -> 0; shorter_hue picks <= 180 deg arc.
+ * When `shorter_hue` is false and both hues are identical, no full-circle wrap occurs (stays at that hue).
  * @thread any-thread
  * @ownership Pure value.
  * @return Mixed sRGB8.
