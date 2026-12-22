@@ -15,7 +15,7 @@
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "cl", "CMAKE_CXX_COMPILER": "cl",
-        "LNV_GPU_GLES3": "ON"
+        "LNV_GPU_GLES3": "ON", "LNV_BUILD_MANUAL_TESTS": "ON"
       }
     },
     {
@@ -41,7 +41,7 @@
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "clang-cl", "CMAKE_CXX_COMPILER": "clang-cl",
-        "LNV_GPU_GLES3": "ON"
+        "LNV_GPU_GLES3": "ON", "LNV_BUILD_MANUAL_TESTS": "ON"
       }
     },
     {

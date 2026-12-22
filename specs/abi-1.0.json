@@ -3718,11 +3718,11 @@
       "value": "1u"
     },
     "LNV_FILL_EVEN_ODD": {
-      "header": "lunivect/render2d.h",
+      "header": "lunivect/core/path.h",
       "value": "1u"
     },
     "LNV_FILL_NONZERO": {
-      "header": "lunivect/render2d.h",
+      "header": "lunivect/core/path.h",
       "value": "0u"
     },
     "LNV_FOCUS_ARROW": {
@@ -6474,39 +6474,39 @@
       "value": "1u"
     },
     "LNV_STROKE_CAP_BUTT": {
-      "header": "lunivect/render2d.h",
+      "header": "lunivect/core/path.h",
       "value": "0u"
     },
     "LNV_STROKE_CAP_ROUND": {
-      "header": "lunivect/render2d.h",
+      "header": "lunivect/core/path.h",
       "value": "1u"
     },
     "LNV_STROKE_CAP_SQUARE": {
-      "header": "lunivect/render2d.h",
+      "header": "lunivect/core/path.h",
       "value": "2u"
     },
     "LNV_STROKE_CENTER": {
-      "header": "lunivect/render2d.h",
+      "header": "lunivect/core/path.h",
       "value": "0u"
     },
     "LNV_STROKE_INSIDE": {
-      "header": "lunivect/render2d.h",
+      "header": "lunivect/core/path.h",
       "value": "1u"
     },
     "LNV_STROKE_JOIN_BEVEL": {
-      "header": "lunivect/render2d.h",
+      "header": "lunivect/core/path.h",
       "value": "2u"
     },
     "LNV_STROKE_JOIN_MITER": {
-      "header": "lunivect/render2d.h",
+      "header": "lunivect/core/path.h",
       "value": "1u"
     },
     "LNV_STROKE_JOIN_ROUND": {
-      "header": "lunivect/render2d.h",
+      "header": "lunivect/core/path.h",
       "value": "0u"
     },
     "LNV_STROKE_OUTSIDE": {
-      "header": "lunivect/render2d.h",
+      "header": "lunivect/core/path.h",
       "value": "2u"
     },
     "LNV_TEXT_AFFINITY_DOWNSTREAM": {

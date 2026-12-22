@@ -60,6 +60,10 @@ void lnv_app_apply_floating_geometry_(const LnvAppFloatingApplyOps_ *ops, void *
                                       int32_t created_w_dip, int32_t created_h_dip,
                                       float created_scale, float target_scale);
 
+void lnv_app_set_ack_sync_observer_for_test_(void (*fn)(uint32_t event_type, bool any_sc_alive));
+bool lnv_app_swapchain_alive_for_test_(const LnvApp *app, uint32_t window_id);
+void lnv_app_dispatch_event_for_test_(LnvApp *app, const LnvEvent *ev);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_SRC_APP_INTERNAL_H */

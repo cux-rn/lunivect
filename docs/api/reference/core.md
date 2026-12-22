@@ -4112,6 +4112,63 @@ typedef struct LnvPathData {     /* borrowed for the call */
 } LnvPathData;
 ```
 
+### Fill rule and stroke enumerations (moved from render2d.h, FX02-OQ-1 B)
+
+#### `LnvFillRule`
+
+```c
+typedef uint32_t LnvFillRule;
+```
+
+Winding fill rule for vector paths and clip masks. @stability stable
+
+```c
+#define LNV_FILL_NONZERO 0u
+#define LNV_FILL_EVEN_ODD 1u
+```
+
+#### `LnvStrokeAlign`
+
+```c
+typedef uint32_t LnvStrokeAlign;     /* closed shapes: rects, rounded rects, ellipses */
+```
+
+Stroke alignment for closed shapes (rects, rounded rects, ellipses, paths). @stability stable
+
+```c
+#define LNV_STROKE_CENTER 0u         /* with pixel snapping on, odd physical widths shift 0.5 px inward so both edges align */
+#define LNV_STROKE_INSIDE 1u         /* CSS borders */
+#define LNV_STROKE_OUTSIDE 2u
+```
+
+#### `LnvStrokeCap`
+
+```c
+typedef uint32_t LnvStrokeCap;       /* open shapes: lines, polylines, arcs */
+```
+
+Stroke end-cap style for open shapes. @stability stable
+
+```c
+#define LNV_STROKE_CAP_BUTT 0u
+#define LNV_STROKE_CAP_ROUND 1u
+#define LNV_STROKE_CAP_SQUARE 2u
+```
+
+#### `LnvStrokeJoin`
+
+```c
+typedef uint32_t LnvStrokeJoin;      /* polylines and paths */
+```
+
+Stroke corner-join style for polylines and paths. @stability stable
+
+```c
+#define LNV_STROKE_JOIN_ROUND 0u
+#define LNV_STROKE_JOIN_MITER 1u
+#define LNV_STROKE_JOIN_BEVEL 2u
+```
+
 #### `lnv_path_validate`
 
 ```c
@@ -4124,6 +4181,423 @@ points consumed by `verbs` (without overflow), and every coordinate is finite.
 @ownership Borrows `path` and its arrays for the call.
 @thread any
 @stability stable
+
+## `lunivect/core/path_ops.h`
+
+Lunivect Core - 2D vector path operations, measurement, interpolation, and parametric shapes
+(T6-FX-02, RFC-0029 §2.3).
+SPDX-License-Identifier: MIT
+@stability experimental
+
+```c
+#define LNV_PATH_OPS_MAX_VERBS          65536u
+#define LNV_PATH_OPS_MAX_POINTS         262144u
+#define LNV_PATH_OPS_MAX_OUTPUT_POINTS  524288u /* limits output point_count */
+#define LNV_PATH_OPS_MAX_DASHES         64u     /* shared with Render2D §5.2 LnvStrokeExt */
+#define LNV_PATH_OPS_MAX_POLY_SIDES     1024u
+#define LNV_PATH_OPS_COORD_LIMIT        1048576.0f /* |x|, |y| <= 2^20; quantized at 1/1024 */
+#define LNV_PATH_OPS_DEFAULT_TOLERANCE  0.25f
+```
+
+#### `LnvPathBoolOp`
+
+```c
+typedef uint32_t LnvPathBoolOp;
+```
+
+Boolean set operation on two closed vector paths. @stability experimental
+
+```c
+#define LNV_PATH_BOOL_UNION     0u
+#define LNV_PATH_BOOL_DIFF      1u /* a \ b */
+#define LNV_PATH_BOOL_INTERSECT 2u
+#define LNV_PATH_BOOL_XOR       3u
+```
+
+#### `LnvPathOwned`
+
+```c
+typedef struct LnvPathOwned {
+    uint32_t size;                /* = sizeof(LnvPathOwned) */
+    const LnvAllocator *alloc;    /* borrowed; must outlive this value */
+    LnvPathVerb *verbs;
+    uint32_t verb_count;
+    uint32_t verb_cap;            /* read-only for callers; do NOT modify */
+    LnvVec2 *points;
+    uint32_t point_count;
+    uint32_t point_cap;           /* read-only for callers; do NOT modify */
+    LnvFillRule fill_rule;
+} LnvPathOwned;
+```
+
+Owned vector path output allocated with `alloc`; release with `lnv_path_owned_free`.
+On entry to any path_ops function producing `*out_path`, it MUST either be empty
+(`lnv_path_owned_default()` / zeroed) or have been produced earlier by this module using the
+same `alloc` (existing capacity is reused without allocating when large enough).
+Passing `out_path->alloc != NULL && out_path->alloc != alloc` returns LNV_ERR_INVALID_ARGUMENT.
+On failure (after allocator verification), existing buffers are freed and `*out_path` is reset to empty.
+@stability experimental
+
+#### `LnvPathStrokeDesc`
+
+```c
+typedef struct LnvPathStrokeDesc {
+    uint32_t size;                /* = sizeof(LnvPathStrokeDesc) */
+    float width;                  /* > 0, finite */
+    LnvStrokeAlign align;
+    LnvStrokeCap cap;
+    LnvStrokeJoin join;
+    float miter_limit;            /* 0 -> default 4.0f; finite >= 0 */
+    const float *dashes;          /* optional; borrowed for call */
+    uint32_t dash_count;          /* <= LNV_PATH_OPS_MAX_DASHES */
+    float dash_offset;            /* finite */
+    float tolerance;              /* path units; 0 -> 0.25f; negative or non-finite -> INVALID_ARGUMENT */
+} LnvPathStrokeDesc;
+```
+
+Stroke expansion parameters for `lnv_path_stroke_to_outline`. @stability experimental
+
+#### `LnvPathSample`
+
+```c
+typedef struct LnvPathSample {
+    LnvVec2 position;
+    LnvVec2 tangent;              /* unit tangent; (1,0) for degenerate zero-length path */
+} LnvPathSample;
+```
+
+Arc-length sample returned by `lnv_path_measure_sample`. @stability experimental
+
+#### `LnvPathPolygonDesc`
+
+```c
+typedef struct LnvPathPolygonDesc {
+    uint32_t size;                /* = sizeof(LnvPathPolygonDesc) */
+    LnvVec2 center;               /* finite */
+    float radius;                 /* > 0, finite */
+    uint32_t sides;               /* 3..LNV_PATH_OPS_MAX_POLY_SIDES */
+    float rotation_rad;           /* finite; y-down, 0 = +x, increasing clockwise on screen */
+    float corner_radius;          /* >= 0, finite; clamped to max supported by adjacent edges */
+} LnvPathPolygonDesc;
+```
+
+Regular N-gon parameters for `lnv_path_make_polygon`. @stability experimental
+
+#### `LnvPathStarDesc`
+
+```c
+typedef struct LnvPathStarDesc {
+    uint32_t size;                /* = sizeof(LnvPathStarDesc) */
+    LnvVec2 center;               /* finite */
+    float outer_radius;           /* > 0, finite */
+    float inner_radius;           /* >= 0 and <= outer_radius, finite */
+    uint32_t points;              /* 3..LNV_PATH_OPS_MAX_POLY_SIDES */
+    float rotation_rad;           /* finite; y-down, first outer vertex at rotation_rad */
+    float corner_radius;          /* >= 0, finite; clamped to max supported by adjacent edges */
+} LnvPathStarDesc;
+```
+
+Star polygon parameters for `lnv_path_make_star`. @stability experimental
+
+#### `LnvPathArcDesc`
+
+```c
+typedef struct LnvPathArcDesc {
+    uint32_t size;                /* = sizeof(LnvPathArcDesc) */
+    LnvVec2 center;               /* finite */
+    float radius;                 /* > 0, finite */
+    float inner_radius;           /* >= 0 and < radius, finite; must be 0 when !closed_sector */
+    float start_angle_rad;        /* finite; y-down, 0 = +x, increasing clockwise */
+    float sweep_angle_rad;        /* finite; clamped to [-2*pi, 2*pi] */
+    bool closed_sector;           /* true = pie/donut wedge (or full circle/annulus at +/-2*pi);
+                                   * false = single open arc (inner_radius must be 0) */
+} LnvPathArcDesc;
+```
+
+Arc / sector / annulus parameters for `lnv_path_make_arc`. @stability experimental
+
+#### `LnvPathMeasure`
+
+```c
+typedef struct LnvPathMeasure LnvPathMeasure;
+```
+
+Opaque reusable path measurement cache; immutable after creation. @stability experimental
+
+#### `lnv_path_owned_default`
+
+```c
+LNV_INLINE LnvPathOwned lnv_path_owned_default(void)
+;
+```
+
+Return an empty LnvPathOwned. @stability experimental
+
+#### `lnv_path_stroke_desc_default`
+
+```c
+LNV_INLINE LnvPathStrokeDesc lnv_path_stroke_desc_default(void)
+;
+```
+
+Return default-initialized LnvPathStrokeDesc. @stability experimental
+
+#### `lnv_path_polygon_desc_default`
+
+```c
+LNV_INLINE LnvPathPolygonDesc lnv_path_polygon_desc_default(void)
+;
+```
+
+Return default-initialized LnvPathPolygonDesc. @stability experimental
+
+#### `lnv_path_star_desc_default`
+
+```c
+LNV_INLINE LnvPathStarDesc lnv_path_star_desc_default(void)
+;
+```
+
+Return default-initialized LnvPathStarDesc. @stability experimental
+
+#### `lnv_path_arc_desc_default`
+
+```c
+LNV_INLINE LnvPathArcDesc lnv_path_arc_desc_default(void)
+;
+```
+
+Return default-initialized LnvPathArcDesc. @stability experimental
+
+#### `lnv_path_owned_data`
+
+```c
+LNV_INLINE LnvPathData lnv_path_owned_data(const LnvPathOwned *owned)
+;
+```
+
+Return a non-owning LnvPathData view over `owned` (valid until mutated or freed).
+@thread any-thread @ownership Borrows `owned`. @return LnvPathData value. @stability experimental
+
+#### `lnv_path_owned_free`
+
+```c
+LNV_API void lnv_path_owned_free(LnvPathOwned *owned);
+```
+
+Release arrays inside `owned` and reset fields to empty. Safe on zeroed/empty structs.
+@thread any-thread @ownership Releases buffers allocated with `owned->alloc`. @return None.
+@stability experimental
+
+#### `lnv_path_boolean`
+
+```c
+LNV_API LnvResult lnv_path_boolean(const LnvAllocator *alloc,
+                                   const LnvPathData *a,
+                                   LnvFillRule a_rule,
+                                   const LnvPathData *b,
+                                   LnvFillRule b_rule,
+                                   LnvPathBoolOp op,
+                                   float tolerance,
+                                   LnvPathOwned *out_path);
+```
+
+Boolean op (UNION / DIFF / INTERSECT / XOR) using self-authored fixed-point winding
+arrangement (`|coord| <= 2^20`, step `1/1024`) on segments flattened within `tolerance` (path
+units; 0 -> 0.25f; negative or non-finite -> LNV_ERR_INVALID_ARGUMENT).
+Output contains MOVE/LINE/CLOSE only, non-self-intersecting in fixed-point grid space
+(1/1024 step; note that for `|coord| >= 2^14`, single-precision float ulp exceeds 1/1024),
+with fixed y-down winding (outer CW / positive signed area, holes CCW / negative signed area)
+and fill_rule = LNV_FILL_NONZERO (identical coverage under LNV_FILL_EVEN_ODD).
+`LNV_ERR_LIMIT_EXCEEDED` is also returned if snap-rounding does not converge or chaining detects
+an unclosed ring (no geometry is silently dropped).
+@thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_path_offset`
+
+```c
+LNV_API LnvResult lnv_path_offset(const LnvAllocator *alloc,
+                                  const LnvPathData *path,
+                                  LnvFillRule fill_rule,
+                                  float distance,
+                                  LnvStrokeJoin join,
+                                  float miter_limit,
+                                  float tolerance,
+                                  LnvPathOwned *out_path);
+```
+
+Isotropic inward/outward path offset (`distance > 0` expands, `< 0` shrinks).
+Output geometry, fixed-point range, winding, and `fill_rule` match `lnv_path_boolean`.
+With `LNV_STROKE_JOIN_ROUND`, the effective input budget is roughly ~50k segments due to arc expansion.
+@thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_path_stroke_to_outline`
+
+```c
+LNV_API LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc,
+                                             const LnvPathData *path,
+                                             const LnvPathStrokeDesc *desc,
+                                             LnvPathOwned *out_path);
+```
+
+Convert a stroked path (align/cap/join/dash) into a filled outline path.
+Output geometry, fixed-point range, winding, and `fill_rule` match `lnv_path_boolean`.
+With `LNV_STROKE_JOIN_ROUND`, the effective input budget is roughly ~50k segments due to arc expansion.
+@thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_path_simplify`
+
+```c
+LNV_API LnvResult lnv_path_simplify(const LnvAllocator *alloc,
+                                    const LnvPathData *path,
+                                    float epsilon,
+                                    LnvPathOwned *out_path);
+```
+
+Simplify per contour via Ramer-Douglas-Peucker (`epsilon >= 0`, finite).
+Input curves are flattened at tolerance `epsilon / 4` (or `0.25f` when `epsilon == 0`); output
+is a polyline (MOVE/LINE/CLOSE) keeping closed contours closed. `epsilon == 0` removes only
+duplicate and collinear vertices.
+@thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_path_measure_create`
+
+```c
+LNV_API LnvResult lnv_path_measure_create(const LnvAllocator *alloc,
+                                          const LnvPathData *path,
+                                          float tolerance,
+                                          LnvPathMeasure **out_measure);
+```
+
+Copy `path`, flatten it once within `tolerance` (0 -> 0.25f; negative/non-finite -> INVALID_ARGUMENT),
+and cache cumulative arc lengths (plus original curve segments for exact de Casteljau splitting).
+`*out_measure = NULL` on failure.
+@thread any-thread (immutable after creation; concurrent reads across threads are safe).
+@ownership Caller owns `*out_measure`; free with `lnv_path_measure_destroy`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_path_measure_destroy`
+
+```c
+LNV_API void lnv_path_measure_destroy(LnvPathMeasure *measure);
+```
+
+Destroy `measure` (NULL is a no-op).
+@thread any-thread (after all concurrent reads stop). @ownership Consumes `measure`. @return None.
+@stability experimental
+
+#### `lnv_path_measure_length`
+
+```c
+LNV_API float lnv_path_measure_length(const LnvPathMeasure *measure);
+```
+
+Return total arc length over all contours (0.0f for NULL or empty measure).
+@thread any-thread (immutable). @ownership Borrows `measure`. @return Total arc length.
+@stability experimental
+
+#### `lnv_path_measure_sample`
+
+```c
+LNV_API LnvResult lnv_path_measure_sample(const LnvPathMeasure *measure,
+                                          float distance,
+                                          LnvPathSample *out_sample);
+```
+
+Sample position and unit tangent at arc-length `distance` in O(log n).
+Finite `distance` is clamped to `[0, length]`; non-finite `distance` returns LNV_ERR_INVALID_ARGUMENT.
+@thread any-thread (immutable). @ownership Borrows `measure`, writes `*out_sample`.
+@return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
+@stability experimental
+
+#### `lnv_path_measure_segment`
+
+```c
+LNV_API LnvResult lnv_path_measure_segment(const LnvPathMeasure *measure,
+                                           float start_distance,
+                                           float end_distance,
+                                           bool append,
+                                           LnvPathOwned *out_path);
+```
+
+Extract sub-path over `[start_distance, end_distance]` by splitting the ORIGINAL curves
+(de Casteljau), NOT the flattened polyline. Non-finite distances return LNV_ERR_INVALID_ARGUMENT;
+finite `start_distance >= end_distance` yields an empty result (or no-op when `append == true`).
+When a segment spans multiple contours, each contour starts with MOVE_TO; output contains no
+CLOSE verbs (a closed contour's closing edge is emitted as LINE_TO).
+Regardless of `append`, `out_path->alloc` MUST be NULL or equal to `measure`'s allocator;
+otherwise returns LNV_ERR_INVALID_ARGUMENT.
+@thread any-thread (immutable). @ownership Caller owns `*out_path`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_path_interpolate`
+
+```c
+LNV_API LnvResult lnv_path_interpolate(const LnvAllocator *alloc,
+                                       const LnvPathData *a,
+                                       const LnvPathData *b,
+                                       float t,
+                                       LnvPathOwned *out_path);
+```
+
+Linearly interpolate (or extrapolate) two paths with identical verb topology.
+Accepts ANY finite `t` (supports overshoot springs/back-easing); non-finite `t` or mismatched
+verb sequence returns LNV_ERR_INVALID_ARGUMENT (and resets `*out_path` to empty per contract).
+Aliasing `a` or `b` with `out_path` (when existing capacity suffices) is safe via `memmove`.
+@thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_path_make_polygon`
+
+```c
+LNV_API LnvResult lnv_path_make_polygon(const LnvAllocator *alloc,
+                                        const LnvPathPolygonDesc *desc,
+                                        LnvPathOwned *out_path);
+```
+
+Construct regular N-gon path (y-down, first vertex at `rotation_rad`; `corner_radius` clamped).
+@thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_path_make_star`
+
+```c
+LNV_API LnvResult lnv_path_make_star(const LnvAllocator *alloc,
+                                     const LnvPathStarDesc *desc,
+                                     LnvPathOwned *out_path);
+```
+
+Construct star polygon path (y-down, first outer vertex at `rotation_rad`; `corner_radius` clamped).
+@thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_path_make_arc`
+
+```c
+LNV_API LnvResult lnv_path_make_arc(const LnvAllocator *alloc,
+                                    const LnvPathArcDesc *desc,
+                                    LnvPathOwned *out_path);
+```
+
+Construct open arc, pie sector, or annular donut sector (cubic Bezier arcs <= 90 deg).
+`inner_radius >= radius` or (`!closed_sector && inner_radius > 0`) returns LNV_ERR_INVALID_ARGUMENT.
+Closed sector with `|sweep_angle_rad| >= 2*pi` produces a full circle or annulus (opposite winding).
+@thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
 
 ## `lunivect/core/shape_params.h`
 
@@ -4225,7 +4699,7 @@ Matches the 45-degree midpoint when paired with effective corner reach L_eff = (
   n(s) = -1 / log2(1 - (1 - 1/sqrt(2)) / (1 + s))
   (s = 0 -> n = 2.0, s = 0.6 -> n ~= 3.428, s = 1.0 -> n ~= 4.377).
 Measured symmetric Hausdorff deviation vs exact Figma cubic Bezier corner:
-  - with L_eff = (1 + s) * R: <= 3.1% of R at s = 0.6, <= 9.0% of R over s in [0, 1].
+  - with L_eff = (1 + s) * R: <= 1.65% of R at s = 0.6, <= 1.81% of R over s in [0, 1].
   - WARNING: using n with unscaled L = R deviates up to 23.1% of R at s = 1.0.
 Non-finite inputs clamp to s = 0 (n = 2.0f).
 @thread any-thread
