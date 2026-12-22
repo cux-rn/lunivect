@@ -1,0 +1,16 @@
+{
+  "source": "render2d_glass.hlsl",
+  "entries": [
+    { "stage": "fragment", "entry": "ps_glass" }
+  ],
+  "bindings": {
+    "FrameParams": { "group": 0, "binding": 0 },
+    "ClipTable": { "group": 0, "binding": 1 },
+    "lnv_tex0": { "group": 1, "binding": 0 },
+    "lnv_tex1": { "group": 1, "binding": 1 },
+    "lnv_mask_tex_": { "group": 1, "binding": 2 },
+    "lnv_sampler": { "group": 1, "binding": 3 },
+    "lnv_mask_sampler_": { "group": 1, "binding": 4 },
+    "LnvCustomUniforms": { "group": 2, "binding": 0 }
+  }
+}

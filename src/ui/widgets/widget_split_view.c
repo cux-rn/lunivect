@@ -1313,7 +1313,8 @@ static const LnvWidgetCallbacks lnv_cb_split_view_ = {
     lnv_wsv_sem_hit_test_sub_id_, NULL, NULL, NULL
 };
 
-static const LnvUiClassHooks_ lnv_hooks_split_view_ = {false, NULL, lnv_wsv_post_draw_, lnv_wsv_cursor_, NULL, NULL};
+static const LnvUiClassHooks_ lnv_hooks_split_view_ = {false, NULL, lnv_wsv_post_draw_, lnv_wsv_cursor_, NULL, NULL, NULL,
+                                                       NULL};
 
 LnvResult lnv_ui_register_widget_split_view(LnvUi *ui)
 {

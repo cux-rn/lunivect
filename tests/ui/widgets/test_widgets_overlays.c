@@ -1060,6 +1060,18 @@ static void test_menu_scroll_long_menu_wheel_kb_hover_and_submenu(void)
     y_after = lnv_node_window_bounds(ui, items[0]).y;
     LNV_CHECK(fabsf(y_before - y_after - 96.0f) < 0.5f);
 
+    /* Closed and opened again, it begins at the top. */
+    lnv_menu_close(ui, menu);
+    wo_step(ui, 640.0f, 480.0f, t_ns);
+    t_ns += 16000000LL;
+    LNV_CHECK_OK(lnv_menu_open_context(ui, menu, btn, lnv_vec2(100.0f, 100.0f)));
+    wo_step(ui, 640.0f, 480.0f, t_ns);
+    t_ns += 16000000LL;
+    LNV_CHECK(fabsf(lnv_node_window_bounds(ui, items[0]).y - y_before) < 0.5f);
+    ev.timestamp_ns = t_ns;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    for (i = 0; i < 40; ++i, t_ns += 16000000LL) wo_step(ui, 640.0f, 480.0f, t_ns);
+
     /* Wheel back to top resets position cleanly. */
     ev.u.pointer.wheel_y = 10.0f;
     ev.timestamp_ns = t_ns;
