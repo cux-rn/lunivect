@@ -59,6 +59,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_DOCK_SPACE 41u
 #define LNV_WIDGET_STATUS_BAR 42u
 #define LNV_WIDGET_TOOL_BAR 43u
+#define LNV_WIDGET_COMMAND_PALETTE 44u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -361,6 +362,14 @@ LNV_API LnvResult lnv_ui_register_widget_column(LnvUi *ui);
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_register_widget_combo_box(LnvUi *ui);
+/**
+ * Register the built-in `CommandPalette` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_command_palette(LnvUi *ui);
 /**
  * Register the built-in `Dialog` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

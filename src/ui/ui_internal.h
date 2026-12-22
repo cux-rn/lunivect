@@ -750,6 +750,26 @@ extern const LnvWidgetClassDesc lnv_meta_widget_table_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_property_grid_;
 extern const LnvWidgetClassDesc lnv_meta_widget_dock_space_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tool_bar_;
+extern const LnvWidgetClassDesc lnv_meta_widget_command_palette_;
+
+/* Internal fuzzy matcher hook for unit tests (T5-WB-04, RFC-0028 §5.1). */
+typedef struct LnvWcpSpan_ {
+    uint32_t start;
+    uint32_t len;
+} LnvWcpSpan_;
+typedef struct LnvWcpMatchResult_ {
+    bool matched;
+    bool label_tier;
+    int32_t score;
+    uint32_t contig_hits;
+    uint32_t boundary_hits;
+    uint32_t first_pos;
+    uint32_t span_count;
+    LnvWcpSpan_ spans[32];
+} LnvWcpMatchResult_;
+void lnv_wcp_fuzzy_match_cmd_(const char *query, size_t query_len,
+                              const char *label, const char *name, const char *category,
+                              LnvWcpMatchResult_ *out);
 extern const LnvWidgetClassDesc lnv_meta_widget_status_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_list_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_split_view_;
@@ -978,6 +998,7 @@ bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *o
 bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                              uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
 bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n);
+LnvNode lnv_w_tool_bar_effective_scope_(const LnvUi *ui, LnvNode start_focus);
 bool lnv_w_status_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                                uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
 
@@ -1051,6 +1072,7 @@ void lnv_uipop_close_with_reason_(LnvUi *ui, LnvNode content, LnvPopupCloseReaso
 void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
 void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
 void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node);
+void lnv_wtf_move_caret_to_end_(LnvUi *ui, LnvNode node);
 void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node);
 
 /* widgets/widget_media.c */
