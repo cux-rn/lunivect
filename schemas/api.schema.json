@@ -11789,6 +11789,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_platform_set_resize_ahead",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_set_resize_ahead(LnvPlatform *platform, bool enabled);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_window_create",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWindowDesc *desc, LnvPlatformWindow **out_window);",
@@ -11996,6 +12002,12 @@
           "name": "lnv_platform_window_set_modal",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_window_set_modal(LnvPlatformWindow *window, bool modal);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_set_background",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_background(LnvPlatformWindow *window, LnvColor8 color);",
           "stability": "experimental"
         },
         {
