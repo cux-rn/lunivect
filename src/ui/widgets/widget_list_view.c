@@ -1580,9 +1580,13 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
                 st->goal_tries = 0u;
             }
         }
-        /* Rows that are smaller than expected leave a gap at the end: more of them with the next frame. */
-        if (fixed_ext == 0.0 && last_idx + 1u < count && last_idx - first_idx < 2048u &&
-            lnv_wlv_offset_of_(st, fixed_ext, est, gap, last_idx + 1u) < st->scroll_pos_d + vp_main) {
+        /* Rows that are smaller than expected leave a gap: at the end of the view, at its start, or because the whole
+         * list has become shorter. The next frame lays out more of them, or scrolls back. */
+        if (fixed_ext == 0.0 && last_idx - first_idx < 2048u &&
+            ((last_idx + 1u < count &&
+              lnv_wlv_offset_of_(st, fixed_ext, est, gap, last_idx + 1u) < st->scroll_pos_d + vp_main) ||
+             (first_idx > 0u && lnv_wlv_offset_of_(st, fixed_ext, est, gap, first_idx) > st->scroll_pos_d) ||
+             st->scroll_pos_d > 0.5 + fmax(0.0, lnv_wlv_total_extent_(st, count, fixed_ext, est, gap) - vp_main))) {
             st->pending_work = true;
         }
     }

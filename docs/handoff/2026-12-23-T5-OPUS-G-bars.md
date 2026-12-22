@@ -15,6 +15,11 @@
 - 在滚动条上按下不移动焦点。
 - 两条滚动条之间的角落不属于任何一条，点它没有反应，也不会点到下面的内容。
 
+## 顺带改的（#437 复审的意见）
+
+- `ListView` 滚到末尾时，行比估计的矮，底部会留空白（估计 32、实际 28 时约 100 DIP）。测试 `ui.scroll.list_has_no_gap`。
+- 补了两条测试：视口放得下的行超过 2048 时窗口能停下来（`ui.scroll.list_of_tiny_rows_rests`）；用鼠标再次打开长子菜单，从第一项开始（`ui.widgets.overlays.menu_scroll_long_menu_wheel_kb_hover_and_submenu`）。
+
 ## 状态
 
 - 测试：`ui.scroll.bar_*`（最小滑块、右键、按住翻页、滚轮途中抓住滑块、控件被销毁等）、`ui.pro.every_scrollbar_drags`（六种控件 × 两种样式 × 两种书写方向）、`ui.pro.scrollbar_room`、`ui.pro.overlay_bar_always`、`ui.pro.table_scrollbar_at_the_bottom`、`ui.pro.text_area_bar_corner`；参考图 `ui_scrollbars_light`、`ui_scrollbars_dark_rtl`。

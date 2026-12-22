@@ -792,8 +792,38 @@ static void test_list_has_no_gap(void)
         LNV_CHECK(sc_settle_(&l.g, SC_FRAME_60) < 20);
         for (row = 0u; row < 1000u; ++row) end = fmaxf(end, sc_row_top_(&l.g, l.list, row) + k[c].h);
         LNV_CHECK(end >= 300.0f && end < 5000.0f);
+
+        /* As far as it goes: the last row is at the bottom, inside the border. */
+        LNV_CHECK_OK(sc_offset_(&l.g, l.list, 0.0f, 1e6f));
+        LNV_CHECK(sc_settle_(&l.g, SC_FRAME_60) < 20);
+        LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 999u) + k[c].h, 299.0f, 1.1f);
+
+        /* Back by leaps, over rows that have not been measured; the view is full at its start, too. */
+        for (row = 0u; row < 12u; ++row) {
+            uint32_t i;
+            float top = 1e9f;
+            LNV_CHECK_OK(sc_offset_(&l.g, l.list, 0.0f, sc_at_(&l.g, l.list) - 777.0f));
+            LNV_CHECK(sc_settle_(&l.g, SC_FRAME_60) < 20);
+            for (i = 0u; i < 1000u; ++i) {
+                float t = sc_row_top_(&l.g, l.list, i);
+                if (t + k[c].h > 1.5f && t < top) top = t;
+            }
+            LNV_CHECK(top <= 1.5f);
+        }
         sc_list_close_(&l);
     }
+}
+
+/* More rows fit than are laid out at a time. The rest stays empty, but the window comes to rest. */
+static void test_list_of_tiny_rows_rests(void)
+{
+    ScListRig_ l;
+    LNV_REQUIRE(sc_list_open_(&l, 9000u, 32.0f, 1.0f));
+    LNV_CHECK_OK(lnv_node_set_length(l.g.ui, l.list, LNV_PROP_HEIGHT, lnv_length_dp(3000.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(l.g.ui, l.list, LNV_PROP_MIN_HEIGHT, lnv_length_dp(3000.0f)));
+    LNV_CHECK(sc_settle_(&l.g, SC_FRAME_60) < 200);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(l.g.ui, l.list).h, 3000.0f, 0.0f);
+    sc_list_close_(&l);
 }
 
 /* Other data, and the wheel has not come to rest: the new rows are shown from where the list is told to be. */
@@ -1351,6 +1381,7 @@ LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.list_arrives_at_smaller_rows", test_list_arrives_at_smaller_rows},
     {"ui.scroll.list_handler_at_the_end", test_list_handler_at_the_end},
     {"ui.scroll.list_has_no_gap", test_list_has_no_gap},
+    {"ui.scroll.list_of_tiny_rows_rests", test_list_of_tiny_rows_rests},
     {"ui.scroll.new_model_stops_the_motion", test_new_model_stops_the_motion},
     {"ui.scroll.diagonal_wheel", test_diagonal_wheel},
     {"ui.scroll.horizontal_list_page", test_horizontal_list_page},
