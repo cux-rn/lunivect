@@ -1014,7 +1014,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | Module | Headers | Functions | Types |
 |---|---|---|---|
 | `animation` | `lunivect/animation.h` | 59 | 40 |
-| `app` | `lunivect/app.h` | 29 | 11 |
+| `app` | `lunivect/app.h` | 31 | 12 |
 | `audio` | `lunivect/audio.h` | 46 | 36 |
 | `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/color_ops.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/path_ops.h`, `lunivect/core/shape_params.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/undo.h` | 275 | 134 |
 | `ext` | `lunivect/ext/ext.h` | 1 | 0 |
