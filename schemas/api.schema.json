@@ -3970,6 +3970,36 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvMediaControls",
+          "header": "lunivect/core/event.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvMediaPlaybackState",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMediaRepeatMode",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMediaControlCmd",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMediaControlReason",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMediaControlEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvOpenFilesEventData",
           "header": "lunivect/core/event.h",
           "stability": "experimental"
@@ -4927,6 +4957,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_EVENT_MEDIA_CONTROL",
+          "header": "lunivect/core/event.h",
+          "value": "0x605u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_EVENT_OPEN_FILES",
           "header": "lunivect/core/event.h",
           "value": "0x606u",
@@ -5602,6 +5638,126 @@
           "name": "LNV_APP_MENU_ROLE_TOGGLE_FULLSCREEN",
           "header": "lunivect/core/event.h",
           "value": "19u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_PLAYBACK_STOPPED",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_PLAYBACK_PAUSED",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_PLAYBACK_PLAYING",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_REPEAT_OFF",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_REPEAT_TRACK",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_REPEAT_ALL",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CMD_PLAY",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CMD_PAUSE",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CMD_TOGGLE",
+          "header": "lunivect/core/event.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CMD_STOP",
+          "header": "lunivect/core/event.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CMD_NEXT",
+          "header": "lunivect/core/event.h",
+          "value": "5u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CMD_PREVIOUS",
+          "header": "lunivect/core/event.h",
+          "value": "6u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CMD_SEEK_TO",
+          "header": "lunivect/core/event.h",
+          "value": "7u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CMD_SEEK_REL",
+          "header": "lunivect/core/event.h",
+          "value": "8u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CMD_SET_RATE",
+          "header": "lunivect/core/event.h",
+          "value": "9u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CMD_SET_SHUFFLE",
+          "header": "lunivect/core/event.h",
+          "value": "10u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CMD_SET_REPEAT",
+          "header": "lunivect/core/event.h",
+          "value": "11u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_REASON_USER",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_REASON_INTERRUPTION",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_REASON_OUTPUT_LOST",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
           "stability": "experimental"
         },
         {
@@ -11929,10 +12085,47 @@
     },
     "platform": {
       "headers": [
+        "lunivect/media_controls.h",
         "lunivect/platform.h",
         "lunivect/platform_android.h"
       ],
       "functions": [
+        {
+          "name": "lnv_media_controls_create",
+          "header": "lunivect/media_controls.h",
+          "signature": "LNV_API LnvResult lnv_media_controls_create(LnvPlatform *platform, LnvPlatformWindow *window, const LnvMediaControlsDesc *desc, LnvMediaControls **out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_media_controls_destroy",
+          "header": "lunivect/media_controls.h",
+          "signature": "LNV_API void lnv_media_controls_destroy(LnvMediaControls *mc);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_media_controls_set_state",
+          "header": "lunivect/media_controls.h",
+          "signature": "LNV_API LnvResult lnv_media_controls_set_state(LnvMediaControls *mc, LnvMediaPlaybackState state, LnvMediaControlCaps caps);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_media_controls_set_shuffle_repeat",
+          "header": "lunivect/media_controls.h",
+          "signature": "LNV_API LnvResult lnv_media_controls_set_shuffle_repeat(LnvMediaControls *mc, bool shuffle, LnvMediaRepeatMode repeat);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_media_controls_set_metadata",
+          "header": "lunivect/media_controls.h",
+          "signature": "LNV_API LnvResult lnv_media_controls_set_metadata(LnvMediaControls *mc, const LnvMediaMetadata *meta);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_media_controls_set_timeline",
+          "header": "lunivect/media_controls.h",
+          "signature": "LNV_API LnvResult lnv_media_controls_set_timeline(LnvMediaControls *mc, const LnvMediaTimeline *timeline);",
+          "stability": "experimental"
+        },
         {
           "name": "lnv_platform_create",
           "header": "lunivect/platform.h",
@@ -12524,6 +12717,31 @@
       ],
       "types": [
         {
+          "name": "LnvMediaControlCaps",
+          "header": "lunivect/media_controls.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMediaControlsFlags",
+          "header": "lunivect/media_controls.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMediaControlsDesc",
+          "header": "lunivect/media_controls.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMediaMetadata",
+          "header": "lunivect/media_controls.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMediaTimeline",
+          "header": "lunivect/media_controls.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvPlatform",
           "header": "lunivect/platform.h",
           "stability": "stable"
@@ -12760,6 +12978,66 @@
         }
       ],
       "constants": [
+        {
+          "name": "LNV_MEDIA_CAP_PLAY",
+          "header": "lunivect/media_controls.h",
+          "value": "(1u << 0)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CAP_PAUSE",
+          "header": "lunivect/media_controls.h",
+          "value": "(1u << 1)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CAP_STOP",
+          "header": "lunivect/media_controls.h",
+          "value": "(1u << 2)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CAP_NEXT",
+          "header": "lunivect/media_controls.h",
+          "value": "(1u << 3)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CAP_PREVIOUS",
+          "header": "lunivect/media_controls.h",
+          "value": "(1u << 4)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CAP_SEEK",
+          "header": "lunivect/media_controls.h",
+          "value": "(1u << 5)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CAP_SET_RATE",
+          "header": "lunivect/media_controls.h",
+          "value": "(1u << 6)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CAP_SET_SHUFFLE",
+          "header": "lunivect/media_controls.h",
+          "value": "(1u << 7)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CAP_SET_REPEAT",
+          "header": "lunivect/media_controls.h",
+          "value": "(1u << 8)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_CONTROLS_AUTO_AUDIO_FOCUS",
+          "header": "lunivect/media_controls.h",
+          "value": "(1u << 0)",
+          "stability": "experimental"
+        },
         {
           "name": "LNV_CLIPBOARD_MAX_MIME_TYPES",
           "header": "lunivect/platform.h",
