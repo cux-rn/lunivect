@@ -1952,7 +1952,8 @@ static void ft_draw_bright(LnvCanvas *c, void *user)
     lnv_canvas_pop(c);
 }
 
-/* A shadow behind something whose alpha exceeds 1 is hidden, not taken away; the intensity stops at 1000. */
+/* A shadow behind something whose alpha exceeds 1 is hidden, not taken away; compositing clamps
+ * the resulting alpha to 1 (KI-309) while preserving the RGB value; the intensity stops at 1000. */
 static void run_filter_float_alpha(LnvGpuBackend backend)
 {
     const LnvGpuFormatFeatures want = LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_BLENDABLE |
@@ -2010,8 +2011,8 @@ static void run_filter_float_alpha(LnvGpuBackend backend)
             if (!(ft_half(img[n]) >= 0.0f) || ft_half(img[n]) > limit) bad++;
         }
         LNV_CHECK_EQ_U64((uint64_t)bad, 0u);
-        if (i < 4 && (fabsf(ft_half(mid[0]) - 1.006f) > 0.01f || fabsf(ft_half(mid[3]) - 2.0f) > 0.01f)) {
-            lnv_test_failf(__FILE__, __LINE__, "shadow %d: the image is (%.3f, alpha %.3f), not (1.006, alpha 2)", i, (double)ft_half(mid[0]),
+        if (i < 4 && (fabsf(ft_half(mid[0]) - 1.006f) > 0.01f || fabsf(ft_half(mid[3]) - 1.0f) > 0.01f)) {
+            lnv_test_failf(__FILE__, __LINE__, "shadow %d: the image is (%.3f, alpha %.3f), not (1.006, alpha 1)", i, (double)ft_half(mid[0]),
                            (double)ft_half(mid[3]));
         }
         if (i == 0 && fabsf(ft_half(below[0]) - 1.0f) > 0.01f) {   /* and the shadow is as bright as its colour, not twice */
