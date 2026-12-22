@@ -153,7 +153,7 @@ jobs:
         if: matrix.preset == 'win-msvc-debug' || matrix.preset == 'win-clang-debug'
         env:
           LNV_TEST_REQUIRE_OVERLAY: "1"
-        run: ctest --preset ${{ matrix.preset }} -R '^(conformance\.platform|conformance\.app\.dxgi_present_feedback|gpu\.d3d11|gpu\.d3d12)$' -V
+        run: ctest --preset ${{ matrix.preset }} -R '^(conformance\.platform|conformance\.app|gpu\.d3d11|gpu\.d3d12)$' -V
       - name: Windows UIA client probe log (RFC-0017 / T4-A11Y-01)
         if: matrix.preset == 'win-clang-debug'
         run: ctest --preset win-clang-debug -R '^a11y\.win32$' -V
@@ -453,7 +453,7 @@ jobs:
         env:
           MTL_DEBUG_LAYER: "1"
           LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
-        run: ctest --preset macos-clang-debug -R '^gpu\.metal\.swapchain$' -V
+        run: ctest --preset macos-clang-debug -R '^gpu\.metal$' -V
       - name: Verify Media, Game2D & Render3D zero-link on macOS (ADR-0015 §4, ADR-0008 §5, RFC-0020, RFC-0024; OFF + ON counter-proof)
         run: |
           python3 tools/checks/check_media_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
