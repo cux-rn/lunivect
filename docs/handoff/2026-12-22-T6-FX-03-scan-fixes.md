@@ -1,6 +1,6 @@
 # T6-FX-03：Gemini 第五批扫描的滤镜问题
 
-- 状态：in progress（PR 待开）
+- 状态：in progress（并入 PR #425）
 - 作者：Claude
 
 扫描报告 8 条，核实结果：
