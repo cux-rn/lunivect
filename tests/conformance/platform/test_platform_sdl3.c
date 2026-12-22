@@ -5304,20 +5304,82 @@ static void test_overlay_window_sdl3(void)
 }
 
 #if defined(__linux__) && !defined(__ANDROID__)
-static bool run_cmd_capture_(const char *cmd, char *out_buf, size_t out_cap)
+static bool has_exe_in_path_(const char *name)
 {
-    FILE *fp = popen(cmd, "r");
+    const char *path_env = getenv("PATH");
+    const char *p;
+    char cand[1024];
+    if (name == NULL || name[0] == '\0' || path_env == NULL) return false;
+    p = path_env;
+    for (;;) {
+        const char *sep = strchr(p, ':');
+        size_t dlen = (sep != NULL) ? (size_t)(sep - p) : strlen(p);
+        if (dlen > 0u && dlen + 1u + strlen(name) + 1u <= sizeof(cand)) {
+            memcpy(cand, p, dlen);
+            cand[dlen] = '/';
+            (void)snprintf(cand + dlen + 1u, sizeof(cand) - dlen - 1u, "%s", name);
+            if (access(cand, X_OK) == 0) return true;
+        }
+        if (sep == NULL) break;
+        p = sep + 1;
+    }
+    return false;
+}
+
+static bool run_argv_capture_(const char *const argv[], char *out_buf, size_t out_cap)
+{
+    int pfd[2];
+    pid_t pid;
     size_t n = 0u;
-    int rc;
-    if (fp == NULL) return false;
+    int status = 0;
+    if (out_buf != NULL && out_cap > 0u) out_buf[0] = '\0';
+    if (argv == NULL || argv[0] == NULL) return false;
+    if (pipe(pfd) != 0) return false;
+    pid = fork();
+    if (pid < 0) {
+        (void)close(pfd[0]);
+        (void)close(pfd[1]);
+        return false;
+    }
+    if (pid == 0) {
+        (void)close(pfd[0]);
+        if (out_buf != NULL) {
+            (void)dup2(pfd[1], STDOUT_FILENO);
+            (void)dup2(pfd[1], STDERR_FILENO);
+        } else {
+            int dn = open("/dev/null", O_WRONLY);
+            if (dn >= 0) {
+                (void)dup2(dn, STDOUT_FILENO);
+                (void)dup2(dn, STDERR_FILENO);
+                (void)close(dn);
+            }
+        }
+        if (pfd[1] != STDOUT_FILENO && pfd[1] != STDERR_FILENO) (void)close(pfd[1]);
+        execvp(argv[0], (char *const *)(uintptr_t)argv);
+        _exit(127);
+    }
+    (void)close(pfd[1]);
     while (out_buf != NULL && n + 1u < out_cap) {
-        size_t got = fread(out_buf + n, 1u, out_cap - 1u - n, fp);
-        if (got == 0u) break;
-        n += got;
+        ssize_t got = read(pfd[0], out_buf + n, out_cap - 1u - n);
+        if (got > 0) {
+            n += (size_t)got;
+        } else if (got < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
     }
     if (out_buf != NULL && out_cap > 0u) out_buf[n] = '\0';
-    rc = pclose(fp);
-    return rc == 0;
+    /* Drain remaining pipe bytes so child never blocks on stdout. */
+    {
+        char sink[256];
+        while (read(pfd[0], sink, sizeof(sink)) > 0) {
+        }
+    }
+    (void)close(pfd[0]);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
 static void pump_until_media_cmd_(LnvPlatform *p, uint32_t want_cmd, LnvEvent *out_ev, bool *out_found)
@@ -5636,31 +5698,52 @@ static void test_media_controls_sdl3(void)
                     stl->lpVtbl->base.Release(stl);
                     stl = NULL;
                 }
-                /* 2. Title, Artist, Album, Thumbnail readback. */
-                if (SUCCEEDED(sess->lpVtbl->TryGetMediaPropertiesAsync(sess, &mop)) && win_test_wait_op_(mop) &&
-                    SUCCEEDED(mop->lpVtbl->GetResults(mop, (void **)&mp)) && mp != NULL) {
-                    LnvTestHStr_ s_val = NULL;
-                    void *thumb = NULL;
-                    if (SUCCEEDED(mp->lpVtbl->get_Title(mp, &s_val)) && s_val != NULL) {
-                        UINT32 ln = 0u;
-                        LNV_CHECK(wcscmp(cb.str_raw(s_val, &ln), L"WinRT SMTC Track") == 0);
-                        (void)cb.str_del(s_val);
+                /* 2. Title, Artist, Album, Thumbnail readback (poll briefly: broker delivers properties async). */
+                {
+                    bool got_title = false, got_artist = false, got_album = false, got_thumb = false;
+                    HRESULT thumb_hr = E_FAIL;
+                    int mtries;
+                    for (mtries = 0; mtries < 50; ++mtries) {
+                        got_title = got_artist = got_album = got_thumb = false;
+                        if (SUCCEEDED(sess->lpVtbl->TryGetMediaPropertiesAsync(sess, &mop)) && win_test_wait_op_(mop) &&
+                            SUCCEEDED(mop->lpVtbl->GetResults(mop, (void **)&mp)) && mp != NULL) {
+                            LnvTestHStr_ s_val = NULL;
+                            void *thumb = NULL;
+                            if (SUCCEEDED(mp->lpVtbl->get_Title(mp, &s_val)) && s_val != NULL) {
+                                UINT32 ln = 0u;
+                                got_title = (wcscmp(cb.str_raw(s_val, &ln), L"WinRT SMTC Track") == 0);
+                                (void)cb.str_del(s_val);
+                            }
+                            if (SUCCEEDED(mp->lpVtbl->get_Artist(mp, &s_val)) && s_val != NULL) {
+                                UINT32 ln = 0u;
+                                got_artist = (wcscmp(cb.str_raw(s_val, &ln), L"Lunivect") == 0);
+                                (void)cb.str_del(s_val);
+                            }
+                            if (SUCCEEDED(mp->lpVtbl->get_AlbumTitle(mp, &s_val)) && s_val != NULL) {
+                                UINT32 ln = 0u;
+                                got_album = (wcscmp(cb.str_raw(s_val, &ln), L"Conformance") == 0);
+                                (void)cb.str_del(s_val);
+                            }
+                            thumb_hr = mp->lpVtbl->get_Thumbnail(mp, &thumb);
+                            if (SUCCEEDED(thumb_hr) && thumb != NULL) {
+                                got_thumb = true;
+                                ((LnvTestIInsp_ *)thumb)->lpVtbl->Release(thumb);
+                            }
+                            mp->lpVtbl->base.Release(mp);
+                        }
+                        if (mop != NULL) { mop->lpVtbl->base.Release(mop); mop = NULL; }
+                        if (got_title && got_artist && got_album && got_thumb) break;
+                        Sleep(20);
                     }
-                    if (SUCCEEDED(mp->lpVtbl->get_Artist(mp, &s_val)) && s_val != NULL) {
-                        UINT32 ln = 0u;
-                        LNV_CHECK(wcscmp(cb.str_raw(s_val, &ln), L"Lunivect") == 0);
-                        (void)cb.str_del(s_val);
+                    LNV_CHECK(got_title);
+                    LNV_CHECK(got_artist);
+                    LNV_CHECK(got_album);
+                    if (!got_thumb) {
+                        fprintf(stderr, "conformance.platform.media_controls: Win32 get_Thumbnail hr=0x%08lx got_title=%d\n",
+                                (unsigned long)thumb_hr, (int)got_title);
                     }
-                    if (SUCCEEDED(mp->lpVtbl->get_AlbumTitle(mp, &s_val)) && s_val != NULL) {
-                        UINT32 ln = 0u;
-                        LNV_CHECK(wcscmp(cb.str_raw(s_val, &ln), L"Conformance") == 0);
-                        (void)cb.str_del(s_val);
-                    }
-                    LNV_CHECK(SUCCEEDED(mp->lpVtbl->get_Thumbnail(mp, &thumb)) && thumb != NULL);
-                    if (thumb != NULL) ((LnvTestIInsp_ *)thumb)->lpVtbl->Release(thumb);
-                    mp->lpVtbl->base.Release(mp);
+                    LNV_CHECK(got_thumb);
                 }
-                if (mop != NULL) { mop->lpVtbl->base.Release(mop); mop = NULL; }
 
                 /* 3. Unset caps disable SMTC2 handlers (PR #398 item 4). */
                 if (SUCCEEDED(sess->lpVtbl->GetPlaybackInfo(sess, &pbi)) && pbi != NULL) {
@@ -5753,7 +5836,8 @@ static void test_media_controls_sdl3(void)
             printf("[SKIP] conformance.platform.media_controls: DBUS_SESSION_BUS_ADDRESS unset (verified UNSUPPORTED)\n");
         } else {
             char bus_name[280];
-            char cmd[1024];
+            char dest_arg[300];
+            char obj_arg[160];
             char out[8192];
             LnvResult rc;
             /* Test digit-leading segment sanitization (PR #398 item 3d). */
@@ -5785,14 +5869,21 @@ static void test_media_controls_sdl3(void)
                 meta = lnv_media_metadata_default();
                 meta.title = "AutoPath Track";
                 LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
-                if (run_cmd_capture_("command -v dbus-send >/dev/null 2>&1", out, sizeof(out))) {
+                if (has_exe_in_path_("dbus-send")) {
                     bool got_auto = false;
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.freedesktop.DBus.Properties.Get string:org.mpris.MediaPlayer2.Player string:Metadata 2>&1",
-                                   bus_name);
+                    const char *argv_auto[9];
+                    (void)snprintf(dest_arg, sizeof(dest_arg), "--dest=%s", bus_name);
+                    argv_auto[0] = "dbus-send";
+                    argv_auto[1] = "--session";
+                    argv_auto[2] = "--print-reply";
+                    argv_auto[3] = dest_arg;
+                    argv_auto[4] = "/org/mpris/MediaPlayer2";
+                    argv_auto[5] = "org.freedesktop.DBus.Properties.Get";
+                    argv_auto[6] = "string:org.mpris.MediaPlayer2.Player";
+                    argv_auto[7] = "string:Metadata";
+                    argv_auto[8] = NULL;
                     for (tries = 0; tries < 50; ++tries) {
-                        if (run_cmd_capture_(cmd, out, sizeof(out)) &&
+                        if (run_argv_capture_(argv_auto, out, sizeof(out)) &&
                             strstr(out, "/org/lunivect/MediaPlayer2/Track/auto_") != NULL) {
                             got_auto = true;
                             break;
@@ -5832,17 +5923,23 @@ static void test_media_controls_sdl3(void)
                     LNV_CHECK_EQ_U64(tid_sp, tid_mc);
                 }
 
-                if (run_cmd_capture_("command -v dbus-send >/dev/null 2>&1", out, sizeof(out))) {
+                if (has_exe_in_path_("dbus-send")) {
                     char art_path[256] = "";
                     char art_dir[256] = "";
                     char track_path[128] = "";
                     bool got_props = false;
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.freedesktop.DBus.Properties.GetAll string:org.mpris.MediaPlayer2.Player 2>&1",
-                                   bus_name);
+                    const char *argv_getall[8];
+                    (void)snprintf(dest_arg, sizeof(dest_arg), "--dest=%s", bus_name);
+                    argv_getall[0] = "dbus-send";
+                    argv_getall[1] = "--session";
+                    argv_getall[2] = "--print-reply";
+                    argv_getall[3] = dest_arg;
+                    argv_getall[4] = "/org/mpris/MediaPlayer2";
+                    argv_getall[5] = "org.freedesktop.DBus.Properties.GetAll";
+                    argv_getall[6] = "string:org.mpris.MediaPlayer2.Player";
+                    argv_getall[7] = NULL;
                     for (tries = 0; tries < 50; ++tries) {
-                        if (run_cmd_capture_(cmd, out, sizeof(out)) &&
+                        if (run_argv_capture_(argv_getall, out, sizeof(out)) &&
                             strstr(out, "MPRIS Test Track") != NULL &&
                             strstr(out, "Playing") != NULL) {
                             got_props = true;
@@ -5889,110 +5986,72 @@ static void test_media_controls_sdl3(void)
                     }
 
                     /* Protocol checks: Peer.Ping replies; OpenUri/unknown path/Volume/CanPlay/Rate 1e300 fail cleanly. */
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --reply-timeout=1000 --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1", bus_name);
-                    LNV_CHECK(run_cmd_capture_(cmd, out, sizeof(out)));
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --reply-timeout=1000 --dest=%s /wrong/path "
-                                   "org.freedesktop.DBus.Peer.Ping 2>&1", bus_name);
-                    LNV_CHECK(!run_cmd_capture_(cmd, out, sizeof(out)));
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --reply-timeout=1000 --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.mpris.MediaPlayer2.Player.OpenUri string:https://example.com 2>&1", bus_name);
-                    LNV_CHECK(!run_cmd_capture_(cmd, out, sizeof(out)));
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --reply-timeout=1000 --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.freedesktop.DBus.Properties.Set string:org.mpris.MediaPlayer2.Player "
-                                   "string:Volume variant:double:0.5 2>&1", bus_name);
-                    LNV_CHECK(!run_cmd_capture_(cmd, out, sizeof(out)));
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --reply-timeout=1000 --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.freedesktop.DBus.Properties.Set string:org.mpris.MediaPlayer2.Player "
-                                   "string:CanPlay variant:boolean:false 2>&1", bus_name);
-                    LNV_CHECK(!run_cmd_capture_(cmd, out, sizeof(out)));
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --reply-timeout=1000 --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.freedesktop.DBus.Properties.Set string:org.mpris.MediaPlayer2.Player "
-                                   "string:Rate variant:double:1e300 2>&1", bus_name);
-                    LNV_CHECK(!run_cmd_capture_(cmd, out, sizeof(out)));
+                    {
+                        const char *a_ping[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Peer.Ping", NULL};
+                        const char *a_badpath[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/wrong/path", "org.freedesktop.DBus.Peer.Ping", NULL};
+                        const char *a_openuri[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.OpenUri", "string:https://example.com", NULL};
+                        const char *a_vol[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:Volume", "variant:double:0.5", NULL};
+                        const char *a_canplay[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:CanPlay", "variant:boolean:false", NULL};
+                        const char *a_rate_big[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:Rate", "variant:double:1e300", NULL};
+                        const char *a_setpos_badtrk[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", "objpath:/wrong/track", "int64:15000000", NULL};
+                        const char *a_setpos_oob[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", obj_arg, "int64:999000000", NULL};
+                        const char *a_setpos_ok[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.SetPosition", obj_arg, "int64:25000000", NULL};
+                        const char *a_pause[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Pause", NULL};
+                        const char *a_play[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Play", NULL};
+                        const char *a_seek[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Seek", "int64:5000000", NULL};
+                        const char *a_shuf[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:Shuffle", "variant:boolean:false", NULL};
+                        const char *a_loop[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:LoopStatus", "variant:string:Playlist", NULL};
+                        const char *a_rate_dis[] = {"dbus-send", "--session", "--print-reply", "--reply-timeout=1000", dest_arg, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Set", "string:org.mpris.MediaPlayer2.Player", "string:Rate", "variant:double:1.0", NULL};
+                        const char *a_next[] = {"dbus-send", "--session", "--print-reply", dest_arg, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Next", NULL};
+                        (void)snprintf(obj_arg, sizeof(obj_arg), "objpath:%s", track_path);
+                        LNV_CHECK(run_argv_capture_(a_ping, NULL, 0u));
+                        LNV_CHECK(!run_argv_capture_(a_badpath, out, sizeof(out)));
+                        LNV_CHECK(!run_argv_capture_(a_openuri, out, sizeof(out)));
+                        LNV_CHECK(!run_argv_capture_(a_vol, out, sizeof(out)));
+                        LNV_CHECK(!run_argv_capture_(a_canplay, out, sizeof(out)));
+                        LNV_CHECK(!run_argv_capture_(a_rate_big, out, sizeof(out)));
 
-                    /* SetPosition: wrong track & out-of-range ignored; matching track in-range delivered. */
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.mpris.MediaPlayer2.Player.SetPosition objpath:/wrong/track int64:15000000 >/dev/null 2>&1",
-                                   bus_name);
-                    LNV_CHECK(run_cmd_capture_(cmd, out, sizeof(out)));
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.mpris.MediaPlayer2.Player.SetPosition objpath:%s int64:999000000 >/dev/null 2>&1",
-                                   bus_name, track_path);
-                    LNV_CHECK(run_cmd_capture_(cmd, out, sizeof(out)));
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.mpris.MediaPlayer2.Player.SetPosition objpath:%s int64:25000000 >/dev/null 2>&1",
-                                   bus_name, track_path);
-                    LNV_CHECK(run_cmd_capture_(cmd, out, sizeof(out)));
-                    pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SEEK_TO, &ev, &found);
-                    LNV_CHECK(found);
-                    if (found) LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.position_ns, 25000000000ull);
+                        /* SetPosition: wrong track & out-of-range ignored; matching track in-range delivered. */
+                        LNV_CHECK(run_argv_capture_(a_setpos_badtrk, NULL, 0u));
+                        LNV_CHECK(run_argv_capture_(a_setpos_oob, NULL, 0u));
+                        LNV_CHECK(run_argv_capture_(a_setpos_ok, NULL, 0u));
+                        pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SEEK_TO, &ev, &found);
+                        LNV_CHECK(found);
+                        if (found) LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.position_ns, 25000000000ull);
 
-                    /* Inbound D-Bus calls: Pause, Play, Seek, Set(Shuffle), Set(LoopStatus). */
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.mpris.MediaPlayer2.Player.Pause >/dev/null 2>&1", bus_name);
-                    LNV_CHECK(run_cmd_capture_(cmd, out, sizeof(out)));
-                    pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_PAUSE, &ev, &found);
-                    LNV_CHECK(found);
+                        /* Inbound D-Bus calls: Pause, Play, Seek, Set(Shuffle), Set(LoopStatus). */
+                        LNV_CHECK(run_argv_capture_(a_pause, NULL, 0u));
+                        pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_PAUSE, &ev, &found);
+                        LNV_CHECK(found);
 
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.mpris.MediaPlayer2.Player.Play >/dev/null 2>&1", bus_name);
-                    LNV_CHECK(run_cmd_capture_(cmd, out, sizeof(out)));
-                    pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_PLAY, &ev, &found);
-                    LNV_CHECK(found);
+                        LNV_CHECK(run_argv_capture_(a_play, NULL, 0u));
+                        pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_PLAY, &ev, &found);
+                        LNV_CHECK(found);
 
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.mpris.MediaPlayer2.Player.Seek int64:5000000 >/dev/null 2>&1", bus_name);
-                    LNV_CHECK(run_cmd_capture_(cmd, out, sizeof(out)));
-                    pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SEEK_REL, &ev, &found);
-                    LNV_CHECK(found);
-                    if (found) LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.delta_ns, 5000000000ull);
+                        LNV_CHECK(run_argv_capture_(a_seek, NULL, 0u));
+                        pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SEEK_REL, &ev, &found);
+                        LNV_CHECK(found);
+                        if (found) LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.delta_ns, 5000000000ull);
 
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.freedesktop.DBus.Properties.Set string:org.mpris.MediaPlayer2.Player "
-                                   "string:Shuffle variant:boolean:false >/dev/null 2>&1", bus_name);
-                    LNV_CHECK(run_cmd_capture_(cmd, out, sizeof(out)));
-                    pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SET_SHUFFLE, &ev, &found);
-                    LNV_CHECK(found);
-                    if (found) LNV_CHECK(!ev.u.media_control.shuffle);
+                        LNV_CHECK(run_argv_capture_(a_shuf, NULL, 0u));
+                        pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SET_SHUFFLE, &ev, &found);
+                        LNV_CHECK(found);
+                        if (found) LNV_CHECK(!ev.u.media_control.shuffle);
 
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.freedesktop.DBus.Properties.Set string:org.mpris.MediaPlayer2.Player "
-                                   "string:LoopStatus variant:string:Playlist >/dev/null 2>&1", bus_name);
-                    LNV_CHECK(run_cmd_capture_(cmd, out, sizeof(out)));
-                    pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SET_REPEAT, &ev, &found);
-                    LNV_CHECK(found);
-                    if (found) LNV_CHECK_EQ_U64(ev.u.media_control.repeat, LNV_MEDIA_REPEAT_ALL);
+                        LNV_CHECK(run_argv_capture_(a_loop, NULL, 0u));
+                        pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SET_REPEAT, &ev, &found);
+                        LNV_CHECK(found);
+                        if (found) LNV_CHECK_EQ_U64(ev.u.media_control.repeat, LNV_MEDIA_REPEAT_ALL);
 
-                    /* Clearing SET_RATE / NEXT makes Rate read-only and drops disabled inbound commands. */
-                    LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PAUSED, LNV_MEDIA_CAP_PLAY));
-                    lnv_sleep_ns(80 * LNV_NS_PER_MS);
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --reply-timeout=1000 --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.freedesktop.DBus.Properties.Set string:org.mpris.MediaPlayer2.Player "
-                                   "string:Rate variant:double:1.0 2>&1", bus_name);
-                    LNV_CHECK(!run_cmd_capture_(cmd, out, sizeof(out)));
-                    (void)snprintf(cmd, sizeof(cmd),
-                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
-                                   "org.mpris.MediaPlayer2.Player.Next >/dev/null 2>&1", bus_name);
-                    LNV_CHECK(run_cmd_capture_(cmd, out, sizeof(out)));
-                    lnv_sleep_ns(50 * LNV_NS_PER_MS);
-                    while (lnv_platform_poll_event(f.p, &ev)) {
-                        LNV_CHECK(!(ev.type == LNV_EVENT_MEDIA_CONTROL && ev.u.media_control.cmd == LNV_MEDIA_CMD_NEXT));
+                        /* Clearing SET_RATE / NEXT makes Rate read-only and drops disabled inbound commands. */
+                        LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PAUSED, LNV_MEDIA_CAP_PLAY));
+                        lnv_sleep_ns(80 * LNV_NS_PER_MS);
+                        LNV_CHECK(!run_argv_capture_(a_rate_dis, out, sizeof(out)));
+                        LNV_CHECK(run_argv_capture_(a_next, NULL, 0u));
+                        lnv_sleep_ns(50 * LNV_NS_PER_MS);
+                        while (lnv_platform_poll_event(f.p, &ev)) {
+                            LNV_CHECK(!(ev.type == LNV_EVENT_MEDIA_CONTROL && ev.u.media_control.cmd == LNV_MEDIA_CMD_NEXT));
+                        }
                     }
 
                     /* Clearing metadata + destroying mc cleans up temp artwork file and 0700 dir. */
