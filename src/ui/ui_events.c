@@ -1559,9 +1559,23 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
     case LNV_EVENT_KEY_DOWN: {
         LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
         bool handled;
+        /* Blocker #1: swallow held auto-repeats of a consumed chord second stroke (or Escape
+         * cancelling a pending chord) BEFORE popups or widgets can act on them. */
+        if (ev->u.key.repeat && ui->suppress_repeat_key_active &&
+            ev->u.key.key == ui->suppress_repeat_key) {
+            ui->suppress_text_active = true;
+            ui->suppress_text_key = ev->u.key.key;
+            ui->suppress_text_time_ns = ev->timestamp_ns;
+            break;
+        }
         if (!ev->u.key.repeat || ev->u.key.key != ui->suppress_repeat_key) {
             ui->suppress_text_active = false;
             ui->suppress_repeat_key_active = false;
+        }
+        /* NB#1: cancel an expired pending chord using event timestamp BEFORE widget dispatch
+         * so a delayed next key (e.g. Ctrl+A after a stall) routes normally to focused widgets. */
+        if (ui->chord_pending && ev->timestamp_ns > 0 && ui->chord_deadline_ns <= ev->timestamp_ns) {
+            lnv_ui_keymap_cancel_pending_(ui, LNV_KEY_CHORD_CANCEL_TIMEOUT);
         }
         lnv_uiev_hide_tooltip_(ui);
         /* While awaiting a second chord stroke, intercept before widgets/popups (RFC-0028 §4.1). */
@@ -2222,28 +2236,11 @@ bool lnv_uiev_is_command_disabled_(const LnvUi *ui, LnvCommand cmd)
     return ce != NULL && !ce->enabled;
 }
 
-bool lnv_uiev_command_info_(const LnvUi *ui, LnvCommand cmd, const char **out_label, LnvShortcut *out_shortcut,
-                            bool *out_enabled)
+bool lnv_uiev_command_info_(const LnvUi *ui, LnvCommand cmd, const char **out_label, bool *out_enabled)
 {
     const LnvUiCmdEntry_ *ce = lnv_uiev_get_cmd_(ui, cmd);
     if (ce == NULL) return false;
     if (out_label != NULL) *out_label = ce->label;
-    if (out_shortcut != NULL) {
-        LnvKeyChord eff[1];
-        uint32_t cnt = 0u;
-        LnvKeybindingOrigin orig = LNV_KEYBINDING_DEFAULT;
-        memset(eff, 0, sizeof(eff));
-        if (ce->name != NULL &&
-            lnv_ui_keymap_get_effective(ui, ce->name, ce->scope, eff, 1u, &cnt, &orig) == LNV_OK) {
-            if (cnt > 0u) {
-                *out_shortcut = eff[0].first;
-            } else {
-                memset(out_shortcut, 0, sizeof(*out_shortcut));
-            }
-        } else {
-            *out_shortcut = ce->shortcut;
-        }
-    }
     if (out_enabled != NULL) *out_enabled = ce->enabled;
     return true;
 }
@@ -3289,7 +3286,7 @@ LnvResult lnv_ui_command_get_info(const LnvUi *ui, LnvCommand command, LnvComman
     LNV_VERIFY_ARG(ui != NULL && out_info != NULL);
     r = lnv_ui_enter_(ui, "lnv_ui_command_get_info");
     if (r != LNV_OK) return r;
-    if (out_info->size < (uint32_t)sizeof(LnvCommandInfo)) {
+    if (out_info->size < (uint32_t)sizeof(uint32_t)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_command_get_info: out_info->size too small");
     }
     ce = lnv_uiev_get_cmd_(ui, command);

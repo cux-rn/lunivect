@@ -500,6 +500,8 @@ bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produc
 
     if (ui->chord_pending) {
         if (key == LNV_KEY_ESCAPE && norm_mods == 0u) {
+            ui->suppress_repeat_key_active = true;
+            ui->suppress_repeat_key = key;
             lnv_ui_keymap_cancel_pending_(ui, LNV_KEY_CHORD_CANCEL_ESCAPE);
             return true;
         }
@@ -576,13 +578,31 @@ static bool km_scopes_overlap_(const LnvUi *ui, LnvNode a, LnvNode b)
     return lnv_uiev_is_ancestor_ext_(ui, a, b) || lnv_uiev_is_ancestor_ext_(ui, b, a);
 }
 
+static void km_mark_menus_dirty_(LnvUi *ui, LnvNode node)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvNode child;
+    if (n == NULL) return;
+    if (n->widget_id == LNV_WIDGET_MENU || n->widget_id == LNV_WIDGET_MENU_ITEM) {
+        lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
+    }
+    child = n->first_child;
+    while (child.id != 0u) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
+        if (cn == NULL) break;
+        km_mark_menus_dirty_(ui, child);
+        child = cn->next_sibling;
+    }
+}
+
 static void km_notify_all_named_(LnvUi *ui, const char *name)
 {
     LnvVec snaps;
     LnvVec handles;
     size_t i;
-    /* Mark layout/style dirty so menus re-measure updated shortcut labels. */
+    /* Mark style and Menu measure dirty so open/mounted menus update shortcut labels & width. */
     lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    km_mark_menus_dirty_(ui, ui->root);
     if (ui->cmd_listeners.count == 0u) return;
     lnv_vec_init(&snaps, ui->alloc, sizeof(LnvUiCmdSnap_), LNV_ALIGNOF(LnvUiCmdSnap_));
     lnv_vec_init(&handles, ui->alloc, sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
@@ -608,6 +628,7 @@ static void km_notify_changed_overrides_(LnvUi *ui, const LnvVec *old_ovs, const
     LnvVec handles;
     size_t i, j;
     lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    km_mark_menus_dirty_(ui, ui->root);
     if (ui->cmd_listeners.count == 0u) return;
     lnv_vec_init(&snaps, ui->alloc, sizeof(LnvUiCmdSnap_), LNV_ALIGNOF(LnvUiCmdSnap_));
     lnv_vec_init(&handles, ui->alloc, sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
@@ -1080,12 +1101,30 @@ static bool km_parse_chord_str_(const char *s, size_t len, LnvKeyChord *out)
     memset(out, 0, sizeof(*out));
     if (len == 0u || len > LNV_KEYMAP_MAX_KEY_STR_BYTES) return false;
     if (memchr(s, '\0', len) != NULL) return false;
-    /* Find a chord-separating comma (a comma NOT directly used as the literal key after '+'). */
+    /* Find a chord-separating comma:
+     * - A comma directly after a modifier '+' (e.g. "Ctrl+,") is a literal comma key.
+     * - When the preceding '+' is itself the literal key (at segment start or after another '+',
+     *   e.g. "Ctrl++, A" or "+, A"), the comma IS the chord separator.
+     * - A bare trailing comma as the entire second segment (e.g. "Ctrl+K, ,") is a literal comma. */
     for (i = 0u; i < len; ++i) {
         if (s[i] == ',') {
-            bool is_literal_key = (i > 0u && s[i - 1u] == '+') || (sep != NULL && i + 1u == len);
+            bool is_literal_key = false;
+            if (i > 0u && s[i - 1u] == '+') {
+                size_t seg_start = (sep != NULL) ? (size_t)(sep + 1 - s) : 0u;
+                size_t p = i - 1u;
+                bool plus_is_key = (p == seg_start) || (p > seg_start && s[p - 1u] == '+');
+                if (!plus_is_key) {
+                    is_literal_key = true;
+                }
+            } else if (sep != NULL && i + 1u == len) {
+                size_t k = (size_t)(sep + 1 - s);
+                while (k < i && (s[k] == ' ' || s[k] == '\t')) k++;
+                if (k == i) {
+                    is_literal_key = true;
+                }
+            }
             if (is_literal_key) continue;
-            if (sep != NULL) return false; /* Reject a third segment. */
+            if (sep != NULL) return false; /* Reject a third segment or trailing comma. */
             sep = s + i;
         }
     }

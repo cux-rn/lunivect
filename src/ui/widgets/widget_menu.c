@@ -128,7 +128,7 @@ static const char *lnv_wmenu_item_label_(const LnvUi *ui, const LnvUiNode_ *n, s
     {
         LnvCommand cmd = lnv_wmenu_cmd_prop_(ui, n);
         const char *lbl = NULL;
-        if (cmd.id != 0u && lnv_uiev_command_info_(ui, cmd, &lbl, NULL, NULL) && lbl != NULL && lbl[0] != '\0') {
+        if (cmd.id != 0u && lnv_uiev_command_info_(ui, cmd, &lbl, NULL) && lbl != NULL && lbl[0] != '\0') {
             if (out_len != NULL) *out_len = strlen(lbl);
             return lbl;
         }
@@ -158,6 +158,7 @@ static const char *lnv_wmenu_item_shortcut_(const LnvUi *ui, const LnvUiNode_ *n
                         return st->shortcut_buf;
                     }
                 } else {
+                    st->shortcut_buf[0] = '\0';
                     if (out_len != NULL) *out_len = 0u;
                     return "";
                 }
@@ -380,9 +381,12 @@ static LnvMeasureResult lnv_wmenu_measure_(const LnvWidgetSelf *self, LnvConstra
             size_t llen = 0u, ilen = 0u, slen = 0u;
             const char *lbl = lnv_wmenu_item_label_(ui, cn, &llen);
             const char *sc = ist != NULL ? lnv_wmenu_item_shortcut_(ui, cn, ist, &slen) : "";
-            (void)lnv_wmenu_str_prop_(ui, cn, LNV_PROP_ICON_NAME, &ilen);
+            const char *iname = lnv_wmenu_str_prop_(ui, cn, LNV_PROP_ICON_NAME, &ilen);
             if (ilen > 0u || lnv_wmenu_bool_prop_(ui, cn, LNV_PROP_CHECKABLE, false)) {
                 max_icon = LNV_WMENU_ICON_COL_W;
+            }
+            if (ilen > 0u) {
+                lnv_ui_icon_mark_needed_(ui, iname);
             }
             if (lnv_wmenu_submenu_prop_(ui, cn).id != 0u) {
                 any_sub = true;
@@ -1019,4 +1023,13 @@ void lnv_menu_close(LnvUi *ui, LnvNode menu)
     if (lnv_uipop_is_open_(ui, menu)) {
         lnv_ui_close_popup(ui, menu);
     }
+}
+
+const char *lnv_wmenu_item_displayed_shortcut_(const LnvUi *ui, LnvNode item)
+{
+    const LnvUiNode_ *n = (ui != NULL) ? lnv_ui_get_node_(ui, item) : NULL;
+    const LnvUiMenuItemState_ *st;
+    if (n == NULL || !lnv_wmenu_is_item_(ui, n) || n->widget_state == NULL) return "";
+    st = (const LnvUiMenuItemState_ *)n->widget_state;
+    return st->shortcut_buf;
 }

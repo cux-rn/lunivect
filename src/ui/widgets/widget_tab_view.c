@@ -407,8 +407,11 @@ static LnvMeasureResult lnv_wtab_measure_(const LnvWidgetSelf *self, LnvConstrai
         float w;
         if (cn == NULL) break;
         title = lnv_wtab_child_str_(ui, cn, LNV_PROP_TAB_VIEW_TITLE, &tlen);
-        (void)lnv_wtab_child_str_(ui, cn, LNV_PROP_TAB_VIEW_ICON_NAME, &ilen);
+        const char *iname = lnv_wtab_child_str_(ui, cn, LNV_PROP_TAB_VIEW_ICON_NAME, &ilen);
         sl->has_icon = (ilen > 0u);
+        if (ilen > 0u) {
+            lnv_ui_icon_mark_needed_(ui, iname);
+        }
         sl->closable = lnv_wtab_child_bool_(ui, cn, LNV_PROP_TAB_VIEW_CLOSABLE, false);
         sl->disabled = lnv_wtab_child_bool_(ui, cn, LNV_PROP_TAB_VIEW_DISABLED, false);
 

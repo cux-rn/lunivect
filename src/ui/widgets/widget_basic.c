@@ -170,6 +170,16 @@ static LnvMeasureResult lnv_wb_icon_measure_(const LnvWidgetSelf *self, LnvConst
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     float s = n != NULL ? lnv_wb_icon_size_(self->ui, n) : 16.0f;
     LnvMeasureResult m;
+    if (n != NULL) {
+        const LnvUiPropEntry_ *pn = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_ICON_NAME);
+        if (pn != NULL) {
+            LnvValue v;
+            (void)lnv_uiprop_eval_(self->ui, n, pn, &v);
+            if (v.type == LNV_VALUE_STRING && v.u.str.ptr != NULL && v.u.str.len > 0u) {
+                lnv_ui_icon_mark_needed_(self->ui, v.u.str.ptr);
+            }
+        }
+    }
     m.size.x = fmaxf(constraints.min_width, fminf(s, constraints.max_width));
     m.size.y = fmaxf(constraints.min_height, fminf(s, constraints.max_height));
     m.baseline = m.size.y * 0.85f;

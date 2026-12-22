@@ -117,3 +117,73 @@
   - `tools/checks/check_repo.py`（带 `LNV_DXC` 与 `LNV_SPIRV_CROSS`）：`Repository checks passed.`，exit 0；
   - `tools/amalgamate/amalgamate.py --profile full --check-reproducible`：`two runs are identical (2519 files)`，exit 0。
 - **未在本机验证**：macOS、iOS、Android、Metal、GLES3、TSan、共享库导出（交由 CI 覆盖）。
+
+## PR #421 第 075 轮复审修订（2026-12-22，第 3 次修订）
+
+全部 5 项阻塞与非阻塞 #1 均已先写失败测试（`D:/LnvBuild/neon/logs/wb01_r75_fail_before.txt`）、最小修复并完成 12/12 定向变异检查：
+
+1. **阻塞 1（按住第二段重复键仍作用到控件）**：
+   - `src/ui/ui_events.c`：在 `LNV_EVENT_KEY_DOWN` 派发给弹层与控件**之前**拦截 `ev->u.key.repeat && ui->suppress_repeat_key_active && ev->u.key.key == ui->suppress_repeat_key`，同步刷新文字抑制并 `break`；
+   - `src/ui/ui_keymap.c`：`Esc` 取消 `PENDING` 连按时也登记 `suppress_repeat_key`。
+2. **阻塞 2（预上传全部位图图标占满图集）**：
+   - `src/ui/ui_icons.c` / `src/ui/ui_internal.h`：为 `LnvUiIconEntry_` 增加 `needed_gpu` 与 `upload_failed_logged`，仅预上传真正被控件测量/排布/树扫描用到的位图（替换时保留 `needed_gpu`）；在 `widget_basic.c`、`widget_menu.c`、`widget_tab_view.c` 的 `measure` 中调用 `lnv_ui_icon_mark_needed_`；新注册位图触发单次树扫描（`icons_need_rescan`）；单个图标上传失败时**只记一次错误日志并继续处理其余图标**（不再提前 `return`）。
+3. **阻塞 3（`"Ctrl++, A"` 等首段为 `+` 的两段键位往返失败）**：
+   - `src/ui/ui_keymap.c`：`km_parse_chord_str_` 判定逗号前 `+` 是否本身为字面量键（位于段首或前接 `+`），若是则将逗号作为段分隔符；同时保留 `"Ctrl+,"` 与 `"Ctrl+K, ,"` 兼容并拒绝非法尾逗号（如 `"Ctrl+K, A,"`）。
+4. **阻塞 4（`lnv_ui_command_get_info` 拒绝较小 `size`）**：
+   - `src/ui/ui_events.c`：恢复 RFC-0021 §4.2 第 ② 类规则，仅拒绝 `out_info->size < sizeof(uint32_t)`，按 `min(out_info->size, sizeof(tmp))` 拷贝并保留调用方 `size`；
+   - `tests/ui/test_workbench_p1.c`：改为验证 `size = 3u` 返回 `INVALID_ARGUMENT`、`size = offsetof(LnvCommandInfo, default_second)` 返回 `LNV_OK` 且前导字段正确、尾部 `0xA5` 哨兵未被改写。
+5. **阻塞 5（弱测试与未用输出）**：
+   - 删除 `lnv_uiev_command_info_` 未使用的 `out_shortcut` 参数（`ui_events.c`、`ui_internal.h`、`widget_menu.c`）；
+   - 增加只读内部访问器 `lnv_wmenu_item_displayed_shortcut_`，测试真实 `MenuItem` 显示文字（默认 `"Ctrl+S"` / 改键 `"Ctrl+D"` / 解绑 `""` / 两段 `"Ctrl+K, Ctrl+C"`）；并在 `widget_menu.c` 解绑时清零 `st->shortcut_buf`、在 `ui_keymap.c` 键位变更时调用 `km_mark_menus_dirty_` 标记 `Menu` / `MenuItem` 的 `MEASURE | RENDER` 脏位（同步修复非阻塞 #4）；
+   - 补齐测试：IME 组合期间拦截快捷键、`M5`（`ime_composing_gen` 会话代数比较：移焦按钮再回同输入框 `Ctrl+S` 必须执行）、`M8`（`timestamp_ns == 0` 时 `KEY_UP` 清除文字抑制）、第二段在控件之前拦截（`TextField` 上 `Ctrl+K Backspace`）。
+6. **非阻塞 #1（超时与下一按键同帧）**：
+   - `src/ui/ui_events.c`：在 `LNV_EVENT_KEY_DOWN` 派发给控件之前用 `ev->timestamp_ns` 取消已过期的 `PENDING` 连按，确保延迟后的 `Ctrl+A` 正常进入聚焦 `TextField` 而不是被全局命令抢占。
+7. **非阻塞 #2–#11**：已登记至 `TECH_DEBT.md` `TD-031`。
+
+### 第 075 轮修复前失败输出摘要（`D:/LnvBuild/neon/logs/wb01_r75_fail_before.txt`）
+
+```text
+  FAIL ui.workbench.r73_menu_destroy_order_and_nb (tests/ui/test_workbench_p1.c:1567): lnv_ui_command_get_info(env.ui, c1, &small_ci) returned -1
+  FAIL ui.workbench.r75_repeat_widgets_and_nb1 (tests/ui/test_workbench_p1.c:1757): strcmp(wb_get_text_(env.ui, tf), "important") == 0
+  FAIL ui.workbench.r75_repeat_widgets_and_nb1 (tests/ui/test_workbench_p1.c:1775): strcmp(wb_get_text_(env.ui, tf), "important") == 0
+  FAIL ui.workbench.r75_repeat_widgets_and_nb1 (tests/ui/test_workbench_p1.c:1823): btn_clicks == 0u (5 vs 0)
+  FAIL ui.workbench.r75_repeat_widgets_and_nb1 (tests/ui/test_workbench_p1.c:1840): lnv_uipop_is_open_(env.ui, menu)
+  FAIL ui.workbench.r75_repeat_widgets_and_nb1 (tests/ui/test_workbench_p1.c:1859): r_all.count == 0u (1 vs 0)
+  FAIL ui.workbench.r75_repeat_widgets_and_nb1 (tests/ui/test_workbench_p1.c:1860): strcmp(wb_get_text_(env.ui, tf), "Z") == 0
+  FAIL ui.workbench.r75_icon_atlas_and_plus_chords (tests/ui/test_workbench_p1.c:1909): lnv_ui_keymap_load_json(env.ui, sb.data, sb.len) returned -18  (x16)
+  FAIL ui.workbench.r75_icon_atlas_and_plus_chords (tests/ui/test_workbench_p1.c:1922): lnv_ui_keymap_load_json(env.ui, k_legacy_plus, ...) returned -18
+  FAIL ui.workbench.r75_icon_atlas_and_plus_chords (tests/ui/test_workbench_p1.c:1928): lnv_ui_keymap_load_json(env.ui, k_bare_plus, ...) returned -18
+  [error] core: LNV_ERR_LIMIT_EXCEEDED: lnv_render2d_image_create: atlas full for 256x256 image  (x2)
+  FAIL ui.workbench.r75_menu_text_m5_m8_and_ime (tests/ui/test_workbench_p1.c:2063): strcmp(lnv_wmenu_item_displayed_shortcut_(env.ui, item), "Ctrl+D") == 0
+  FAIL ui.workbench.r75_menu_text_m5_m8_and_ime (tests/ui/test_workbench_p1.c:2068): strcmp(lnv_wmenu_item_displayed_shortcut_(env.ui, item), "") == 0
+  FAIL ui.workbench.r75_menu_text_m5_m8_and_ime (tests/ui/test_workbench_p1.c:2076): strcmp(lnv_wmenu_item_displayed_shortcut_(env.ui, item), "Ctrl+K, Ctrl+C") == 0
+```
+
+（注：`r75_menu_text_m5_m8_and_ime` 原测试第 2140 行因 bubble 监听器位于 `TextField` 消费之后而报错，已修正为断言 `wb_get_text_(env.ui, tf)`。）
+
+### 第 075 轮定向变异检查（`PRE_CLEAN: PASS` / `CLEAN: PASS`，12/12 捕获）
+
+| 变异项 | 结果 | 捕获测试 |
+| :--- | :--- | :--- |
+| `R75-B1-repeat-before-dispatch` | CAUGHT | `ui.workbench.r75_repeat_widgets_and_nb1` (4 checks) |
+| `R75-B1-esc-suppress-repeat` | CAUGHT | `ui.workbench.r75_repeat_widgets_and_nb1` (1 check) |
+| `R75-B2-skip-unused-bitmaps` | CAUGHT | `ui.workbench.r75_icon_atlas_and_plus_chords` (1 check) |
+| `R75-B3-plus-comma-sep` | CAUGHT | `ui.workbench.r75_icon_atlas_and_plus_chords` (21 checks) |
+| `R75-B4-get-info-size` | CAUGHT | `ui.workbench.r73_menu_destroy_order_and_nb` (`line 1570: returned -1`) |
+| `R75-B5-menu-uses-effective` | CAUGHT | `ui.workbench.r75_menu_text_m5_m8_and_ime` (3 checks) |
+| `R75-B5-menu-two-chord-full` | CAUGHT | `ui.workbench.r75_menu_text_m5_m8_and_ime` (1 check) |
+| `R75-B5-ime-composing-blocks` | CAUGHT | `ui.workbench.r75_menu_text_m5_m8_and_ime` (2 checks) |
+| `R75-B5-second-chord-before-widget` | CAUGHT | `ui.workbench.r75_repeat_widgets_and_nb1` (8 checks) |
+| `R75-M5-ime-session-gen` | CAUGHT | `ui.workbench.r75_menu_text_m5_m8_and_ime` (2 checks) |
+| `R75-M8-keyup-clears-suppress` | CAUGHT | `ui.workbench.r75_menu_text_m5_m8_and_ime` (1 check) |
+| `R75-NB1-timeout-before-widget` | CAUGHT | `ui.workbench.r75_repeat_widgets_and_nb1` (1 check) |
+
+### 第 075 轮本机验证（Windows Clang 21）
+
+- `lnv_ui_tests ui.workbench. ui.events ui.core ui.widgets. ui.pro.`：`162 tests, 0 failed`（`4096` 命令 500 次按键派发 `1.17 ms`）；
+- `lnv_fuzz_keymap_json_replay tests/fuzz/corpus/keymap_json`：`replayed 4 inputs`，exit 0；
+- `lnv_header_cpp`、`lnv_all_cpp_unity`：构建通过；
+- `tools/checks/check_abi.py --check`：`719 baseline functions, 1071 baseline constants, 319 experimental types`，exit 0；
+- `tools/checks/check_repo.py`（带 `LNV_DXC` 与 `LNV_SPIRV_CROSS`）：`Repository checks passed.`，exit 0；
+- `tools/amalgamate/amalgamate.py --profile full --check-reproducible`：`two runs are identical (2519 files)`，exit 0。
+- 未在本机验证：macOS、iOS、Android、Metal、GLES3、TSan、共享库导出（交由 CI 覆盖）。

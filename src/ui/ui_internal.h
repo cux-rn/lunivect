@@ -661,6 +661,7 @@ struct LnvUi {
     bool suppress_repeat_key_active;
     LnvKey suppress_repeat_key;
     bool icons_dirty_gpu;
+    bool icons_need_rescan;
     uint64_t icons_last_dev_gen;
     bool cur_altgr_produces_text;
 };
@@ -881,8 +882,8 @@ void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, co
 void lnv_uiev_flush_prop_changes_(LnvUi *ui);
 bool lnv_uiev_needs_frame_(const LnvUi *ui, int64_t *out_deadline_ns);
 bool lnv_uiev_is_command_disabled_(const LnvUi *ui, LnvCommand cmd);
-bool lnv_uiev_command_info_(const LnvUi *ui, LnvCommand cmd, const char **out_label, LnvShortcut *out_shortcut,
-                            bool *out_enabled);
+bool lnv_uiev_command_info_(const LnvUi *ui, LnvCommand cmd, const char **out_label, bool *out_enabled);
+const char *lnv_wmenu_item_displayed_shortcut_(const LnvUi *ui, LnvNode item);
 LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source);
 LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt);
 LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 point);
@@ -913,6 +914,7 @@ bool lnv_uiev_clean_str_ok_(const char *s, size_t min_len, size_t max_len);
 void lnv_ui_icons_init_(LnvUi *ui);
 void lnv_ui_icons_destroy_(LnvUi *ui);
 bool lnv_ui_icon_is_builtin_(const char *name);
+void lnv_ui_icon_mark_needed_(LnvUi *ui, const char *name);
 void lnv_ui_icons_prepare_render_(LnvUi *ui);
 void lnv_ui_icon_draw_(LnvUi *ui, LnvCanvas *canvas, const char *name, LnvRect box, LnvColor8 color);
 
