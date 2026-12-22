@@ -1396,8 +1396,10 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 lnv_ui_node_viewport_(ui, hit) != viewport) {
                 break;
             }
-            /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3, RFC-0023 §2.7.1). */
-            {
+            /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3, RFC-0023 §2.7.1), but not for
+             * a scrollbar: a text field keeps the focus while the form around it is scrolled (RFC-0037 §4). */
+            if (!lnv_uisb_hit_(ui, lnv_ui_get_node_(ui, hit),
+                               lnv_uiev_vp_to_local_(ui, lnv_ui_get_node_(ui, hit), pt))) {
                 LnvNode fh = hit;
                 uint32_t guard = 0u;
                 bool focused_any = false;

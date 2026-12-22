@@ -419,6 +419,15 @@ static uint32_t lnv_wta_tab_size_(const LnvUi *ui, const LnvUiNode_ *n)
     return (uint32_t)ts;
 }
 
+static LnvCornerRadii lnv_wta_radii_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    LnvCornerRadii r = lnv_w_node_radii_(ui, n);
+    if (r.top_left == 0.0f && r.top_right == 0.0f && r.bottom_right == 0.0f && r.bottom_left == 0.0f) {
+        r = lnv_w_theme_radii_(ui, n, "radius.sm", 5.0f);
+    }
+    return r;
+}
+
 static LnvRect lnv_wta_inner_rect_(const LnvUiNode_ *n, LnvRect bounds)
 {
     LnvRect cr = lnv_w_content_rect_(n, bounds);
@@ -2067,10 +2076,7 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     fg = disabled ? lnv_w_theme_color_(self->ui, n, "color.textDisabled", lnv_color8(154u, 164u, 178u, 255u))
                   : lnv_w_effective_fg_(self->ui, n);
     muted_c = lnv_w_theme_color_(self->ui, n, "color.textMuted", lnv_w_color_with_alpha_(fg, 0.55f));
-    rad = lnv_w_node_radii_(self->ui, n);
-    if (rad.top_left == 0.0f && rad.top_right == 0.0f && rad.bottom_right == 0.0f && rad.bottom_left == 0.0f) {
-        rad = lnv_w_theme_radii_(self->ui, n, "radius.sm", 5.0f);
-    }
+    rad = lnv_wta_radii_(self->ui, n);
     {
         LnvPaint bg_p = lnv_paint_solid(bg);
         LnvPaint border_p = lnv_paint_solid(border);
@@ -3372,6 +3378,7 @@ static void lnv_wta_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
     memset(&range, 0, sizeof(range));
     lnv_wta_scroll_range_(ui, n, &range);
     out->overlay = lnv_uisb_overlay_(ui, n, true);
+    out->outline = lnv_wta_radii_(ui, n);
     out->area[0] = box;
     out->area[1] = box;
     out->area[0].w -= st->bar_space[1];

@@ -2581,11 +2581,11 @@ static const LnvWidgetCallbacks lnv_cb_property_grid_ = {
 static void lnv_wpg_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollBars_ *out)
 {
     const LnvUiPropertyGridState_ *st = (const LnvUiPropertyGridState_ *)n->widget_state;
-    LNV_UNUSED(ui);
     out->area[1] = lnv_rect(1.0f, 1.0f, fmaxf(0.0f, n->layout.bounds.w - 2.0f), fmaxf(0.0f, st->last_list_h - 2.0f));
     out->view[1] = (double)st->last_list_h;
     out->shown[1] = st->bar;
     out->overlay = st->bar_space == 0.0f;
+    out->outline = lnv_w_theme_radii_(ui, n, "radius.sm", 5.0f);
 }
 
 /* An open editor scrolls with its row, but not over the description or out of the grid. */

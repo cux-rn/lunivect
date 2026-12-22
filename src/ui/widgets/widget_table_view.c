@@ -1210,6 +1210,7 @@ static void lnv_wtb_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
                        &out->shown[0], &out->area[1], &out->area[0], NULL, NULL, &out->view[0], &out->view[1]);
     out->from_end[0] = n->layout_cache.direction == 2u;
     out->overlay = st->bar_space == 0.0f;
+    out->outline = lnv_w_theme_radii_(ui, n, "radius.sm", 5.0f);
 }
 
 uint8_t lnv_wtb_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node)

@@ -14546,6 +14546,253 @@ static bool ts_readback_rgba_(LnvGpuDevice *dev, LnvGpuTexture tex, uint32_t w, 
     return r == LNV_OK;
 }
 
+/* ==== The scrollbars that all widgets share (RFC-0037 §4) ==================================== */
+
+typedef struct SbAll_ {
+    ProFx_ f;
+    LnvNode node, field;
+    ScanListModel_ lm;
+    ScanTreeModel_ tm;
+    ScanPropSource_ ps;
+    TsScrollLog_ scrolled;
+    TsScrollLog_ selected; /* only the count */
+    float top;             /* of the bar */
+    int64_t t;
+} SbAll_;
+
+static void sb_frame_(SbAll_ *g, int64_t dt)
+{
+    g->t += dt;
+    pro_step_frame_(g->f.ui, 600.0f, 500.0f, g->t);
+}
+
+static void sb_send_(SbAll_ *g, LnvEventType type, float x, float y)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.timestamp_ns = g->t;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? LNV_BUTTON_NONE : LNV_BUTTON_LEFT;
+    ev.u.pointer.clicks = 1u;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    if (type == LNV_EVENT_POINTER_WHEEL) {
+        ev.u.pointer.button = LNV_BUTTON_NONE;
+        ev.u.pointer.wheel_y = y > 0.0f ? 200.0f : -200.0f;
+        ev.u.pointer.wheel_unit_dip = 48.0f;
+        ev.u.pointer.x = 50.0f;
+        ev.u.pointer.y = 60.0f;
+    }
+    LNV_CHECK_OK(lnv_ui_push_event(g->f.ui, &ev));
+}
+
+static void sb_open_(SbAll_ *g, LnvWidgetClassId widget, uint32_t style, bool rtl)
+{
+    LnvUi *ui;
+    LnvNode n = {0};
+    memset(g, 0, sizeof(*g));
+    LNV_REQUIRE(pro_fx_init_(&g->f));
+    ui = g->f.ui;
+    g->t = 1000000000LL;
+    if (rtl) LNV_CHECK_OK(lnv_node_set_enum(ui, g->f.root, LNV_PROP_DIRECTION, 2u));
+    LNV_CHECK_OK(lnv_node_create(ui, widget, &n));
+    g->node = n;
+    LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_HEIGHT, lnv_length_dp(150.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, n, LNV_PROP_SCROLL_BAR_STYLE, style));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, n, LNV_PROP_SMOOTH_SCROLL, false));
+    if (widget == LNV_WIDGET_LIST_VIEW) {
+        LnvListViewDelegate d = lnv_list_view_delegate_default();
+        g->lm.base.vtbl = &g_scan_list_vtbl_;
+        g->lm.count = 40u;
+        d.create_item = scan_create_text_item_;
+        d.bind_item = scan_bind_list_item_;
+        LNV_CHECK_OK(lnv_node_set_float(ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
+        LNV_CHECK_OK(lnv_list_view_set_delegate(ui, n, &d));
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, n, &g->lm.base));
+    } else if (widget == LNV_WIDGET_TREE_VIEW) {
+        LnvTreeViewDelegate d = lnv_tree_view_delegate_default();
+        g->tm.base.vtbl = &g_scan_tree_vtbl_;
+        g->tm.root_count = 40u;
+        d.create_item = scan_create_text_item_;
+        d.bind_item = scan_bind_tree_item_;
+        LNV_CHECK_OK(lnv_tree_view_set_delegate(ui, n, &d));
+        LNV_CHECK_OK(lnv_tree_view_set_model(ui, n, &g->tm.base));
+    } else if (widget == LNV_WIDGET_TABLE_VIEW) {
+        LnvTableCellDelegate d = lnv_table_cell_delegate_default();
+        LnvTableColumnDesc cols[2];
+        uint32_t i;
+        for (i = 0u; i < 2u; ++i) {
+            cols[i] = lnv_table_column_desc_default();
+            cols[i].column_id = i + 1u;
+            cols[i].title_utf8 = "Column";
+            cols[i].width_dip = 200.0f;
+        }
+        g->lm.base.vtbl = &g_scan_list_vtbl_;
+        g->lm.count = 40u;
+        d.create_cell = scan_create_tbl_cell_;
+        d.bind_cell = scan_bind_tbl_cell_;
+        LNV_CHECK_OK(lnv_table_view_set_columns(ui, n, cols, 2u));
+        LNV_CHECK_OK(lnv_table_view_set_delegate(ui, n, &d));
+        LNV_CHECK_OK(lnv_table_view_set_model(ui, n, &g->lm.base));
+        g->top = 32.0f; /* below the header */
+    } else if (widget == LNV_WIDGET_PROPERTY_GRID) {
+        g->ps.base.vtbl = &g_scan_pg_vtbl_;
+        g->ps.count = 3u;
+        LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_HEIGHT, lnv_length_dp(80.0f)));
+        LNV_CHECK_OK(lnv_node_set_bool(ui, n, LNV_PROP_SHOW_DESCRIPTIONS, false));
+        LNV_CHECK_OK(lnv_property_grid_set_source(ui, n, &g->ps.base));
+    } else if (widget == LNV_WIDGET_TEXT_AREA) {
+        char text[400];
+        size_t i;
+        for (i = 0u; i + 1u < sizeof(text); ++i) text[i] = i % 8u == 7u ? '\n' : 'x';
+        text[i] = '\0';
+        LNV_CHECK_OK(lnv_node_set_string(ui, n, LNV_PROP_TEXT, text));
+    } else {
+        LnvNode c = {0};
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COLUMN, &c));
+        LNV_CHECK_OK(lnv_node_set_length(ui, c, LNV_PROP_HEIGHT, lnv_length_dp(900.0f)));
+        LNV_CHECK_OK(lnv_node_append(ui, n, c));
+    }
+    LNV_CHECK_OK(lnv_node_on(ui, n, LNV_UI_EVENT_SCROLL, 0u, ts_on_scroll_, &g->scrolled, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, n, LNV_UI_EVENT_SELECTION_CHANGE, 0u, ts_on_scroll_, &g->selected, NULL));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &g->field));
+    LNV_CHECK_OK(lnv_node_append(ui, g->f.root, g->field)); /* below the widget */
+    LNV_CHECK_OK(lnv_node_append(ui, g->f.root, n));
+    sb_frame_(g, 0);
+    LNV_CHECK_OK(lnv_node_focus(ui, g->field, LNV_FOCUS_PROGRAM));
+    sb_frame_(g, 16000000LL);
+}
+
+static void sb_close_(SbAll_ *g, LnvWidgetClassId widget)
+{
+    LnvUi *ui = g->f.ui;
+    if (widget == LNV_WIDGET_LIST_VIEW) LNV_CHECK_OK(lnv_list_view_set_model(ui, g->node, NULL));
+    if (widget == LNV_WIDGET_TREE_VIEW) LNV_CHECK_OK(lnv_tree_view_set_model(ui, g->node, NULL));
+    if (widget == LNV_WIDGET_TABLE_VIEW) LNV_CHECK_OK(lnv_table_view_set_model(ui, g->node, NULL));
+    if (widget == LNV_WIDGET_PROPERTY_GRID) LNV_CHECK_OK(lnv_property_grid_set_source(ui, g->node, NULL));
+    pro_fx_destroy_(&g->f);
+}
+
+/* PropertyGrid has no onScroll, and TextArea keeps its position to itself. */
+static float sb_at_(const SbAll_ *g)
+{
+    return g->ps.count != 0u ? scan_get_scroll_(g->f.ui, g->node).y : g->scrolled.last_offset.y;
+}
+
+/* In each widget the bar goes to both ends and back, and what is under it notices nothing. */
+static void test_every_scrollbar_drags(void)
+{
+    static const struct { LnvWidgetClassId id; const char *name; } all[] = {
+        {LNV_WIDGET_SCROLL_VIEW, "ScrollView"},     {LNV_WIDGET_LIST_VIEW, "ListView"},
+        {LNV_WIDGET_TREE_VIEW, "TreeView"},         {LNV_WIDGET_TABLE_VIEW, "TableView"},
+        {LNV_WIDGET_PROPERTY_GRID, "PropertyGrid"}, {LNV_WIDGET_TEXT_AREA, "TextArea"},
+    };
+    uint32_t i, style, rtl;
+    for (i = 0u; i < sizeof(all) / sizeof(all[0]); ++i) {
+        for (style = 1u; style <= 2u; ++style) {
+            for (rtl = 0u; rtl < 2u; ++rtl) {
+                SbAll_ g;
+                LnvRect b;
+                float x, top, end;
+                int n;
+                int failed = lnv_test_current_failed();
+                sb_open_(&g, all[i].id, style, rtl != 0u);
+                b = lnv_node_window_bounds(g.f.ui, g.node);
+                x = b.x + b.w - 5.0f;
+                top = b.y + g.top + 6.0f;
+
+                for (n = 0; n < 12; ++n) sb_send_(&g, LNV_EVENT_POINTER_WHEEL, 0.0f, -1.0f); /* a page at a time */
+                sb_frame_(&g, 16000000LL);
+                end = sb_at_(&g);
+                LNV_CHECK(end > 20.0f);
+                for (n = 0; n < 12; ++n) sb_send_(&g, LNV_EVENT_POINTER_WHEEL, 0.0f, 1.0f);
+                sb_frame_(&g, 16000000LL);
+                LNV_CHECK_NEAR(sb_at_(&g), 0.0f, 0.0f);
+
+                /* The pointer comes in from the content, which shows an overlay bar. */
+                sb_send_(&g, LNV_EVENT_POINTER_MOVE, b.x + 40.0f, top);
+                sb_frame_(&g, 16000000LL);
+                sb_frame_(&g, 16000000LL);
+                sb_send_(&g, LNV_EVENT_POINTER_DOWN, x, top);
+                sb_frame_(&g, 16000000LL);
+                LNV_CHECK_NEAR(sb_at_(&g), 0.0f, 0.0f); /* the thumb is there: nothing moves */
+                sb_send_(&g, LNV_EVENT_POINTER_MOVE, x, b.y + b.h + 100.0f);
+                sb_frame_(&g, 16000000LL);
+                LNV_CHECK_NEAR(sb_at_(&g), end, 0.01f);
+                sb_send_(&g, LNV_EVENT_POINTER_MOVE, x, top);
+                sb_frame_(&g, 16000000LL);
+                LNV_CHECK_NEAR(sb_at_(&g), 0.0f, 0.01f);
+                sb_send_(&g, LNV_EVENT_POINTER_UP, x, top);
+                sb_frame_(&g, 16000000LL);
+
+                /* A click on the track below the thumb goes on by a page; the button up ends it. */
+                sb_send_(&g, LNV_EVENT_POINTER_DOWN, x, b.y + b.h - 8.0f);
+                sb_send_(&g, LNV_EVENT_POINTER_UP, x, b.y + b.h - 8.0f);
+                sb_frame_(&g, 16000000LL);
+                LNV_CHECK(sb_at_(&g) > 10.0f);
+                LNV_CHECK_EQ_U64(g.selected.count, 0u);
+                LNV_CHECK_EQ_U64(lnv_ui_focused(g.f.ui).id, g.field.id); /* a text field keeps the focus */
+                sb_close_(&g, all[i].id);
+                if (lnv_test_current_failed() != failed) {
+                    (void)printf("  in %s, style %u, %s\n", all[i].name, style, rtl != 0u ? "right to left" : "left to right");
+                }
+            }
+        }
+    }
+}
+
+/* A classic bar takes 8 DIP from what is beside it; an overlay bar and none take nothing. */
+static void test_scrollbar_room(void)
+{
+    static const LnvWidgetClassId all[] = {LNV_WIDGET_SCROLL_VIEW, LNV_WIDGET_LIST_VIEW};
+    uint32_t i, style;
+    for (i = 0u; i < 2u; ++i) {
+        for (style = 0u; style <= 2u; ++style) {
+            SbAll_ g;
+            LnvNode kid;
+            bool list = all[i] == LNV_WIDGET_LIST_VIEW, classic = style == 1u || (style == 0u && list);
+            float full = list ? 298.0f : 300.0f; /* a list has a border */
+            sb_open_(&g, all[i], style, false);
+            kid = lnv_node_first_child(g.f.ui, g.node);
+            LNV_CHECK_NEAR(lnv_node_window_bounds(g.f.ui, kid).w, classic ? full - 8.0f : full, 0.0f);
+            if (list) {
+                LNV_CHECK_OK(lnv_node_set_enum(g.f.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, 2u)); /* never */
+                sb_frame_(&g, 16000000LL);
+                LNV_CHECK_NEAR(lnv_node_window_bounds(g.f.ui, kid).w, full, 0.0f);
+            }
+            sb_close_(&g, all[i]);
+        }
+    }
+}
+
+/* The thumb of the bar at the bottom is where the content is seen, also when columns begin at the right. */
+static void test_table_scrollbar_at_the_bottom(void)
+{
+    uint32_t rtl;
+    for (rtl = 0u; rtl < 2u; ++rtl) {
+        SbAll_ g;
+        LnvRect b;
+        float y, near_x, far_x;
+        sb_open_(&g, LNV_WIDGET_TABLE_VIEW, 1u, rtl != 0u);
+        b = lnv_node_window_bounds(g.f.ui, g.node);
+        y = b.y + b.h - 5.0f;
+        near_x = rtl != 0u ? b.x + b.w - 40.0f : b.x + 30.0f; /* where the first column is */
+        far_x = rtl != 0u ? b.x - 50.0f : b.x + b.w + 50.0f;
+        sb_send_(&g, LNV_EVENT_POINTER_DOWN, near_x, y);
+        sb_send_(&g, LNV_EVENT_POINTER_MOVE, far_x, y);
+        sb_frame_(&g, 16000000LL);
+        LNV_CHECK_NEAR(g.scrolled.last_offset.x, 108.0f, 3.0f); /* 400 wide in 300 less the other bar */
+        sb_send_(&g, LNV_EVENT_POINTER_MOVE, near_x, y);
+        sb_send_(&g, LNV_EVENT_POINTER_UP, near_x, y);
+        sb_frame_(&g, 16000000LL);
+        LNV_CHECK_NEAR(g.scrolled.last_offset.x, 0.0f, 0.01f);
+        LNV_CHECK_NEAR(g.scrolled.last_offset.y, 0.0f, 0.0f);
+        sb_close_(&g, LNV_WIDGET_TABLE_VIEW);
+    }
+}
+
 static void test_scan_ts_tab_rtl_offscreen(void)
 {
     LnvContext *ctx = NULL;
@@ -14782,6 +15029,9 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.scan_ts_text_area_scroll_and_semantics", test_scan_ts_text_area_scroll_and_semantics},
     {"ui.pro.scan_ts_split_view_collapse_and_dblclick", test_scan_ts_split_view_collapse_and_dblclick},
     {"ui.pro.scan_ts_actions_scrollto_and_toast", test_scan_ts_actions_scrollto_and_toast},
+    {"ui.pro.every_scrollbar_drags", test_every_scrollbar_drags},
+    {"ui.pro.scrollbar_room", test_scrollbar_room},
+    {"ui.pro.table_scrollbar_at_the_bottom", test_table_scrollbar_at_the_bottom},
     {"ui.pro.scan_ts_tab_rtl_offscreen", test_scan_ts_tab_rtl_offscreen},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

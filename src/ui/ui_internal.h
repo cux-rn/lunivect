@@ -152,6 +152,7 @@ typedef struct LnvUiScrollBars_ {
     bool    from_end[2];        /* the thumb is at the far end while nothing is scrolled (right to left) */
     bool    overlay;            /* over the content, only while it is used; else in room that the widget leaves */
     bool    always;             /* an overlay bar that does not go away */
+    LnvCornerRadii outline;     /* of the widget: a track that reaches a corner is as round as that */
 } LnvUiScrollBars_;
 
 /* A scrollbar that the pointer holds. */

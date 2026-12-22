@@ -151,9 +151,11 @@ static int lnv_uisb_at_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassHo
         if (f == NULL || !(f->shown > 0.0f)) return -1; /* what cannot be seen does not stand in the way */
     }
     for (a = 1; a >= 0; --a) {
+        /* The corner between two bars belongs to the one at the right, or a click there would reach the content. */
+        float corner = a == 0 || !bars.shown[0] ? 0.0f : bars.overlay ? LNV_UISB_STRIP_ + LNV_UISB_EDGE_ : LNV_W_SCROLLBAR_THICKNESS;
         if (lnv_uisb_place_(ui, n, hooks, &bars, a, 1.0f, &bar) && (!bars.overlay || bar.max > 0.0) &&
             pt.x >= bar.track.x && pt.x <= bar.track.x + bar.track.w && pt.y >= bar.track.y &&
-            pt.y <= bar.track.y + bar.track.h) {
+            pt.y <= bar.track.y + bar.track.h + corner) {
             return a;
         }
     }
@@ -338,6 +340,12 @@ static LnvColor8 lnv_uisb_fade_color_(LnvColor8 c, float opacity)
     return c;
 }
 
+/* How round a corner of a track is that is `dx` and `dy` away from a corner of the widget. */
+static float lnv_uisb_corner_(float radius, float dx, float dy)
+{
+    return dx < 1.5f && dy < 1.5f ? fmaxf(0.0f, radius - fmaxf(dx, dy)) : 0.0f;
+}
+
 void lnv_uisb_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas)
 {
     const LnvUiClassHooks_ *hooks = lnv_uisb_hooks_(ui, n);
@@ -364,8 +372,14 @@ void lnv_uisb_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas)
         LnvPaint paint;
         if (!lnv_uisb_place_(ui, n, hooks, &bars, a, wide, &bar) || (bars.overlay && !(bar.max > 0.0))) continue;
         if (!bars.overlay) {
+            LnvCornerRadii r = lnv_corner_radii(0.0f);
+            float left = bar.track.x, top = bar.track.y;
+            float right = n->layout.bounds.w - (left + bar.track.w), below = n->layout.bounds.h - (top + bar.track.h);
+            r.top_right = lnv_uisb_corner_(bars.outline.top_right, right, top);
+            r.bottom_right = lnv_uisb_corner_(bars.outline.bottom_right, right, below);
+            r.bottom_left = lnv_uisb_corner_(bars.outline.bottom_left, left, below);
             paint = lnv_paint_solid(c_track);
-            lnv_canvas_fill_rect(canvas, bar.track, &paint);
+            lnv_canvas_fill_rounded_rect(canvas, bar.track, r, &paint);
         } else if (wide > 0.0f) {
             paint = lnv_paint_solid(lnv_uisb_fade_color_(c_track, 0.6f * wide * opacity));
             lnv_canvas_fill_rounded_rect(canvas, bar.track, lnv_corner_radii(LNV_UISB_STRIP_ * 0.5f), &paint);

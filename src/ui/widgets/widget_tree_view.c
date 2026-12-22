@@ -654,6 +654,12 @@ static LnvNode lnv_wtv_acquire_slot_(LnvUi *ui, LnvUiTreeViewState_ *st, uint32_
     return created;
 }
 
+/* What the scrollbar takes from the rows. */
+static float lnv_wtv_bar_space_(const LnvUiTreeViewState_ *st)
+{
+    return st->sb_visible && !st->sb_overlay ? LNV_W_SCROLLBAR_THICKNESS : 0.0f;
+}
+
 static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
 {
     LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)self->state;
@@ -726,7 +732,7 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
             float lead_off = 6.0f + (float)rw.depth * indent + disc_gutter;
             float x_off = is_rtl ? content_rect.x : (content_rect.x + lead_off);
             float y_off = content_rect.y + (float)i * item_ext - scroll_y;
-            float w = fmaxf(0.0f, content_rect.w - lead_off - (st->sb_visible && !st->sb_overlay ? LNV_W_SCROLLBAR_THICKNESS : 0.0f));
+            float w = fmaxf(0.0f, content_rect.w - lead_off - lnv_wtv_bar_space_(st));
             if (in != NULL && st->delegate.bind_item != NULL) {
                 uint32_t saved_lay = self->ui->in_layout_depth;
                 self->ui->in_layout_depth = 0u;
@@ -813,12 +819,15 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         bool drew_row_focus = false;
         float indent = lnv_wtv_float_prop_(self->ui, n, LNV_PROP_INDENT, 18.0f);
         LnvColor8 icon_col = lnv_w_color_with_alpha_(lnv_w_effective_fg_(self->ui, n), 0.72f);
+        /* Rows that begin at the right begin beside the scrollbar. */
+        float bar_w = is_rtl ? lnv_wtv_bar_space_(st) : 0.0f;
+        float right = cr.x + cr.w - bar_w;
         (void)focus_c;
         lnv_canvas_push_clip_rect(canvas, cr);
         for (i = first_row; i < last_row; ++i) {
             const LnvWtvRow_ *rw = &st->rows[i];
             float ry = cr.y + (float)i * item_ext - scroll_y;
-            LnvRect rr = lnv_rect(cr.x + 2.0f, ry + 1.0f, fmaxf(0.0f, cr.w - 4.0f), fmaxf(0.0f, item_ext - 2.0f));
+            LnvRect rr = lnv_rect(cr.x + 2.0f, ry + 1.0f, fmaxf(0.0f, cr.w - 4.0f - bar_w), fmaxf(0.0f, item_ext - 2.0f));
             uint64_t dummy = 0ull;
             bool is_sel = lnv_hashmap_u64_get(&st->selected_set, rw->node_id, &dummy);
             uint32_t d;
@@ -840,14 +849,14 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
             /* Subtle vertical indent guides for ancestor depth levels (IDE hierarchy clarity). */
             for (d = 0u; d < rw->depth && d < 16u; ++d) {
-                float gx = is_rtl ? (cr.x + cr.w - 12.0f - (float)d * indent) : (cr.x + 12.0f + (float)d * indent);
+                float gx = is_rtl ? (right - 12.0f - (float)d * indent) : (cr.x + 12.0f + (float)d * indent);
                 lnv_canvas_fill_rect(canvas, lnv_w_snap_vrule_(gx, ry, 1.0f, item_ext,
                                                                lnv_ui_effective_content_scale_(self->ui, n->self_handle)), &gp);
             }
 
             if (rw->has_children) {
                 const char *iname = rw->expanded ? "chevron-down" : (is_rtl ? "chevron-left" : "chevron-right");
-                float ix = is_rtl ? (cr.x + cr.w - 6.0f - (float)rw->depth * indent - 16.0f)
+                float ix = is_rtl ? (right - 6.0f - (float)rw->depth * indent - 16.0f)
                                   : (cr.x + 8.0f + (float)rw->depth * indent);
                 LnvRect ibox = lnv_rect(ix, ry + (item_ext - 12.0f) * 0.5f, 12.0f, 12.0f);
                 lnv_ui_icon_draw_(self->ui, canvas, iname, ibox, is_sel ? accent_c : icon_col);
@@ -871,12 +880,12 @@ static void lnv_wtv_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
 {
     const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)n->widget_state;
     LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
-    LNV_UNUSED(ui);
     if (cr.w > 2.0f && cr.h > 2.0f) cr = lnv_rect(cr.x + 1.0f, cr.y + 1.0f, cr.w - 2.0f, cr.h - 2.0f); /* the border */
     out->area[1] = cr;
     out->view[1] = (double)cr.h;
     out->shown[1] = st->sb_visible;
     out->overlay = st->sb_overlay;
+    out->outline = lnv_w_theme_radii_(ui, n, "radius.sm", 5.0f);
 }
 
 uint8_t lnv_wtv_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node)
@@ -970,7 +979,7 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             uint64_t orig_model_gen = st->model_gen;
             bool is_rtl = (n->layout_cache.direction == 2u);
             float ptx = event->position.x;
-            float gx0 = is_rtl ? (cr.x + cr.w - 6.0f - (float)rw->depth * indent - 20.0f)
+            float gx0 = is_rtl ? (cr.x + cr.w - lnv_wtv_bar_space_(st) - 6.0f - (float)rw->depth * indent - 20.0f)
                                : (cr.x + 6.0f + (float)rw->depth * indent);
             bool want_toggle = rw->has_children && (ptx >= gx0 && ptx < gx0 + 20.0f);
             bool was_expanded = rw->expanded;
