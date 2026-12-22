@@ -906,6 +906,9 @@ static void ft_draw_deeper(LnvCanvas *c, void *user)
         lnv_canvas_push_layer(c, &l);
         lnv_canvas_fill_rect(c, l.bounds, &red);
         lnv_canvas_pop(c);
+        l.filter_count = 0u;   /* takes the texture just released, stays empty and gives it back */
+        lnv_canvas_push_layer(c, &l);
+        lnv_canvas_pop(c);
     }
     if (which != 0) {
         outer.bounds = lnv_rect(80, 10, 70, 70);
@@ -929,6 +932,10 @@ static void ft_draw_many_empty(LnvCanvas *c, void *user)
     l.bounds = lnv_rect(10, 20, 40, 40);
     l.filters = &op;
     l.filter_count = 1u;
+    for (i = 0; i < *(const int *)user; ++i) {   /* these share one texture, which the square then takes */
+        lnv_canvas_push_layer(c, &l);
+        lnv_canvas_pop(c);
+    }
     lnv_canvas_push_layer(c, &l);
     lnv_canvas_fill_rect(c, l.bounds, &red);
     lnv_canvas_pop(c);
