@@ -72,7 +72,8 @@ endfunction()
 # Audit: src/** defines zero constructors, destructors, or custom sections; third_party/** only
 # defines SDL3's optional .note.dlopen metadata (marked `used`, and SDL_DLOPEN_NOTES is OFF).
 # Android NDK r30 (flags.cmake:29-30,88-89; android-legacy.toolchain.cmake:463-464,518-520)
-# already enables these flags in non-Debug builds. MSVC enables /Gy and /OPT:REF,ICF in Release.
+# already enables these flags in non-Debug builds. MSVC enables /Gy and /OPT:REF,ICF in Release;
+# lnv_apply_defaults adds /Gw for our own code, without which unused constant data stays in.
 function(lnv_configure_section_gc)
     if(NOT LNV_DEAD_STRIP)
         return()
@@ -103,6 +104,9 @@ function(lnv_apply_defaults target)
         OBJC_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON)
 
+    if(MSVC AND LNV_DEAD_STRIP)
+        target_compile_options(${target} PRIVATE "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:/Gw>")
+    endif()
     if(MSVC AND NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
         target_compile_options(${target} PRIVATE
             /W4 /utf-8 /permissive- /Zc:preprocessor
