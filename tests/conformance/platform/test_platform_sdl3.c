@@ -16,6 +16,7 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/platform.h"
+#include "lunivect/media_controls.h"
 #include "platform_internal.h"
 #if defined(LNV_TEST_PLATFORM_GPU)
 #  include "lunivect/gpu.h"
@@ -5302,6 +5303,270 @@ static void test_overlay_window_sdl3(void)
     sfx_destroy(&f);
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+static bool run_cmd_capture_(const char *cmd, char *out_buf, size_t out_cap)
+{
+    FILE *fp = popen(cmd, "r");
+    size_t n = 0u;
+    int rc;
+    if (fp == NULL) return false;
+    while (out_buf != NULL && n + 1u < out_cap) {
+        size_t got = fread(out_buf + n, 1u, out_cap - 1u - n, fp);
+        if (got == 0u) break;
+        n += got;
+    }
+    if (out_buf != NULL && out_cap > 0u) out_buf[n] = '\0';
+    rc = pclose(fp);
+    return rc == 0;
+}
+
+static void pump_until_media_cmd_(LnvPlatform *p, uint32_t want_cmd, LnvEvent *out_ev, bool *out_found)
+{
+    int i;
+    *out_found = false;
+    for (i = 0; i < 100; ++i) {
+        LnvEvent ev;
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_MEDIA_CONTROL && ev.u.media_control.cmd == want_cmd) {
+                *out_ev = ev;
+                *out_found = true;
+                return;
+            }
+        }
+        lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    }
+}
+#endif
+
+static void test_media_controls_sdl3(void)
+{
+    SdlFx f;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvPlatformWindow *w = NULL;
+    LnvMediaControlsDesc md = lnv_media_controls_desc_default();
+    LnvMediaControls *mc = NULL;
+    LnvMediaMetadata meta;
+    LnvMediaTimeline tl;
+    bool skipped = false;
+    uint8_t px4[16] = {
+        255u, 0u, 0u, 255u, 0u, 255u, 0u, 255u,
+        0u, 0u, 255u, 255u, 255u, 255u, 0u, 255u
+    };
+
+    if (!sfx_init(&f, &skipped)) return;
+    LNV_UNUSED(wd);
+    LNV_UNUSED(w);
+    md.app_id = "com.lunivect.conformance";
+    md.display_name = "Lunivect Media Test";
+
+#if defined(_WIN32)
+    /* Windows desktop SMTC requires a non-NULL window (RFC-0031 §2.2). */
+    LNV_CHECK_EQ_INT(lnv_media_controls_create(f.p, NULL, &md, &mc), LNV_ERR_PRECONDITION);
+    wd.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+    wd.width = 160;
+    wd.height = 120;
+    LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_media_controls_create(f.p, w, &md, &mc));
+    LNV_REQUIRE(mc != NULL);
+    LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PLAYING,
+                                              LNV_MEDIA_CAP_PLAY | LNV_MEDIA_CAP_PAUSE |
+                                              LNV_MEDIA_CAP_NEXT | LNV_MEDIA_CAP_PREVIOUS |
+                                              LNV_MEDIA_CAP_SEEK));
+    LNV_CHECK_OK(lnv_media_controls_set_shuffle_repeat(mc, true, LNV_MEDIA_REPEAT_TRACK));
+    meta = lnv_media_metadata_default();
+    meta.title = "WinRT SMTC Track";
+    meta.artist = "Lunivect";
+    meta.album = "Conformance";
+    meta.track_id = "win-trk-1";
+    meta.duration_ns = 180000000000ll;
+    meta.artwork_rgba = px4;
+    meta.artwork_width = 2u;
+    meta.artwork_height = 2u;
+    LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
+    tl = lnv_media_timeline_default();
+    tl.position_ns = 5000000000ll;
+    tl.duration_ns = 180000000000ll;
+    tl.playback_rate = 1.0;
+    tl.sampled_mono_ns = lnv_time_now_ns();
+    LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
+    {
+        LnvEvent ev;
+        while (lnv_platform_poll_event(f.p, &ev)) {
+        }
+    }
+    /* Destroying bound window detaches SMTC and returns PRECONDITION on updates (OQ-2). */
+    lnv_platform_window_destroy(w);
+    w = NULL;
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PAUSED, 0u), LNV_ERR_PRECONDITION);
+    lnv_media_controls_destroy(mc);
+    mc = NULL;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    {
+        const char *bus_addr = getenv("DBUS_SESSION_BUS_ADDRESS");
+        if (bus_addr == NULL || bus_addr[0] == '\0') {
+            LNV_CHECK_EQ_INT(lnv_media_controls_create(f.p, NULL, &md, &mc), LNV_ERR_UNSUPPORTED);
+            printf("[SKIP] conformance.platform.media_controls: DBUS_SESSION_BUS_ADDRESS unset (verified UNSUPPORTED)\n");
+        } else {
+            char bus_name[256];
+            char cmd[1024];
+            char out[4096];
+            LnvResult rc = lnv_media_controls_create(f.p, NULL, &md, &mc);
+            if (rc == LNV_ERR_UNSUPPORTED) {
+                printf("[SKIP] conformance.platform.media_controls: libdbus/session bus unavailable\n");
+            } else {
+                uint64_t tid_mc, tid_sp;
+                bool found = false;
+                LnvEvent ev;
+                int tries;
+                memset(&ev, 0, sizeof(ev));
+                LNV_REQUIRE(rc == LNV_OK);
+                LNV_REQUIRE(lnv_linux_media_controls_bus_name_for_test_(mc, bus_name, sizeof(bus_name)));
+                LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PLAYING,
+                                                          LNV_MEDIA_CAP_PLAY | LNV_MEDIA_CAP_PAUSE |
+                                                          LNV_MEDIA_CAP_SEEK | LNV_MEDIA_CAP_NEXT));
+                LNV_CHECK_OK(lnv_media_controls_set_shuffle_repeat(mc, true, LNV_MEDIA_REPEAT_TRACK));
+                meta = lnv_media_metadata_default();
+                meta.title = "MPRIS Test Track";
+                meta.artist = "Lunivect";
+                meta.album = "RFC-0031";
+                meta.track_id = "lnx-trk-1";
+                meta.duration_ns = 90000000000ll;
+                meta.artwork_rgba = px4;
+                meta.artwork_width = 2u;
+                meta.artwork_height = 2u;
+                LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
+                tl = lnv_media_timeline_default();
+                tl.position_ns = 12000000000ll;
+                tl.duration_ns = 90000000000ll;
+                tl.playback_rate = 1.0;
+                tl.sampled_mono_ns = lnv_time_now_ns();
+                LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
+
+                /* Shared D-Bus worker thread check when system_prefs is also active. */
+                tid_mc = lnv_linux_media_controls_dbus_tid_for_test_(f.p);
+                for (tries = 0; tries < 50 && tid_mc == 0ull; ++tries) {
+                    lnv_sleep_ns(10 * LNV_NS_PER_MS);
+                    tid_mc = lnv_linux_media_controls_dbus_tid_for_test_(f.p);
+                }
+                LNV_CHECK(tid_mc != 0ull);
+                if (lnv_linux_sdl_sys_prefs_state_for_test_(f.p) != NULL) {
+                    tid_sp = lnv_linux_system_prefs_dbus_tid_for_test_(lnv_linux_sdl_sys_prefs_state_for_test_(f.p));
+                    LNV_CHECK_EQ_U64(tid_sp, tid_mc);
+                }
+
+                if (run_cmd_capture_("command -v dbus-send >/dev/null 2>&1", out, sizeof(out))) {
+                    char art_path[256] = "";
+                    char art_dir[256] = "";
+                    bool got_props = false;
+                    (void)snprintf(cmd, sizeof(cmd),
+                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
+                                   "org.freedesktop.DBus.Properties.GetAll string:org.mpris.MediaPlayer2.Player 2>&1",
+                                   bus_name);
+                    for (tries = 0; tries < 50; ++tries) {
+                        if (run_cmd_capture_(cmd, out, sizeof(out)) &&
+                            strstr(out, "MPRIS Test Track") != NULL &&
+                            strstr(out, "Playing") != NULL) {
+                            got_props = true;
+                            break;
+                        }
+                        lnv_sleep_ns(20 * LNV_NS_PER_MS);
+                    }
+                    LNV_CHECK(got_props);
+                    LNV_CHECK(strstr(out, "boolean true") != NULL); /* Shuffle = true */
+                    LNV_CHECK(strstr(out, "\"Track\"") != NULL);      /* LoopStatus = Track */
+                    LNV_CHECK(strstr(out, "file:///tmp/lnv-mpris-") != NULL);
+                    {
+                        const char *u = strstr(out, "file:///tmp/lnv-mpris-");
+                        if (u != NULL) {
+                            const char *s = u + 7;
+                            size_t len = 0u;
+                            while (s[len] != '\0' && s[len] != '"' && len + 1u < sizeof(art_path)) {
+                                art_path[len] = s[len];
+                                ++len;
+                            }
+                            art_path[len] = '\0';
+                            {
+                                char *sl = strrchr(art_path, '/');
+                                if (sl != NULL) {
+                                    size_t dl = (size_t)(sl - art_path);
+                                    memcpy(art_dir, art_path, dl);
+                                    art_dir[dl] = '\0';
+                                }
+                            }
+                            LNV_CHECK(access(art_path, F_OK) == 0);
+                        }
+                    }
+
+                    /* Inbound D-Bus calls: Play, Pause, Seek, SetPosition, Set(Shuffle), Set(LoopStatus). */
+                    (void)snprintf(cmd, sizeof(cmd),
+                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
+                                   "org.mpris.MediaPlayer2.Player.Pause >/dev/null 2>&1", bus_name);
+                    LNV_CHECK(run_cmd_capture_(cmd, out, sizeof(out)));
+                    pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_PAUSE, &ev, &found);
+                    LNV_CHECK(found);
+
+                    (void)snprintf(cmd, sizeof(cmd),
+                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
+                                   "org.mpris.MediaPlayer2.Player.Play >/dev/null 2>&1", bus_name);
+                    LNV_CHECK(run_cmd_capture_(cmd, out, sizeof(out)));
+                    pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_PLAY, &ev, &found);
+                    LNV_CHECK(found);
+
+                    (void)snprintf(cmd, sizeof(cmd),
+                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
+                                   "org.mpris.MediaPlayer2.Player.Seek int64:5000000 >/dev/null 2>&1", bus_name);
+                    LNV_CHECK(run_cmd_capture_(cmd, out, sizeof(out)));
+                    pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SEEK_REL, &ev, &found);
+                    LNV_CHECK(found);
+                    LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.delta_ns, 5000000000ull);
+
+                    (void)snprintf(cmd, sizeof(cmd),
+                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
+                                   "org.freedesktop.DBus.Properties.Set string:org.mpris.MediaPlayer2.Player "
+                                   "string:Shuffle variant:boolean:false >/dev/null 2>&1", bus_name);
+                    LNV_CHECK(run_cmd_capture_(cmd, out, sizeof(out)));
+                    pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SET_SHUFFLE, &ev, &found);
+                    LNV_CHECK(found);
+                    LNV_CHECK(!ev.u.media_control.shuffle);
+
+                    (void)snprintf(cmd, sizeof(cmd),
+                                   "dbus-send --session --print-reply --dest=%s /org/mpris/MediaPlayer2 "
+                                   "org.freedesktop.DBus.Properties.Set string:org.mpris.MediaPlayer2.Player "
+                                   "string:LoopStatus variant:string:Playlist >/dev/null 2>&1", bus_name);
+                    LNV_CHECK(run_cmd_capture_(cmd, out, sizeof(out)));
+                    pump_until_media_cmd_(f.p, LNV_MEDIA_CMD_SET_REPEAT, &ev, &found);
+                    LNV_CHECK(found);
+                    LNV_CHECK_EQ_U64(ev.u.media_control.repeat, LNV_MEDIA_REPEAT_ALL);
+
+                    /* Clearing metadata + destroying mc cleans up temp artwork file and 0700 dir. */
+                    lnv_media_controls_destroy(mc);
+                    mc = NULL;
+                    if (art_path[0] != '\0') {
+                        bool gone = false;
+                        for (tries = 0; tries < 50; ++tries) {
+                            if (access(art_path, F_OK) != 0 &&
+                                (art_dir[0] == '\0' || access(art_dir, F_OK) != 0)) {
+                                gone = true;
+                                break;
+                            }
+                            lnv_sleep_ns(10 * LNV_NS_PER_MS);
+                        }
+                        LNV_CHECK(gone);
+                    }
+                } else {
+                    lnv_media_controls_destroy(mc);
+                    mc = NULL;
+                }
+            }
+        }
+    }
+#else
+    LNV_CHECK_EQ_INT(lnv_media_controls_create(f.p, NULL, &md, &mc), LNV_ERR_UNSUPPORTED);
+#endif
+    lnv_media_controls_destroy(mc);
+    sfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -5333,6 +5598,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.keep_awake_and_raise_sdl3", test_keep_awake_and_raise_sdl3},
     {"conformance.platform.screensaver_allowed_by_default", test_screensaver_allowed_by_default},
     {"conformance.platform.overlay_window_sdl3", test_overlay_window_sdl3},
+    {"conformance.platform.media_controls", test_media_controls_sdl3},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif

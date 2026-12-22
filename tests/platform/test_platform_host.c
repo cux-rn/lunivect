@@ -7,6 +7,7 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/platform.h"
+#include "lunivect/media_controls.h"
 #include "lunivect/platform_android.h"
 #include "platform_internal.h"
 
@@ -6845,6 +6846,377 @@ static void test_host_overlay_window_and_caps_ex(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct McFakeCtx_ {
+    uint32_t state_calls;
+    uint32_t last_state;
+    uint32_t last_caps;
+    uint32_t mode_calls;
+    bool last_shuffle;
+    uint32_t last_repeat;
+    uint32_t meta_calls;
+    size_t last_enc_len;
+    uint32_t last_w, last_h;
+    bool last_meta_cleared;
+    uint32_t tl_calls;
+    int64_t last_pos_ns;
+    int64_t last_dur_ns;
+    double last_rate;
+    uint32_t win_lost_calls;
+    uint32_t destroy_calls;
+} McFakeCtx_;
+
+static void mc_fake_on_destroy_(void *user, LnvMediaControls *mc)
+{
+    McFakeCtx_ *c = (McFakeCtx_ *)user;
+    LNV_UNUSED(mc);
+    c->destroy_calls++;
+}
+
+static void mc_fake_on_win_lost_(void *user, LnvMediaControls *mc)
+{
+    McFakeCtx_ *c = (McFakeCtx_ *)user;
+    LNV_UNUSED(mc);
+    c->win_lost_calls++;
+}
+
+static LnvResult mc_fake_on_state_(void *user, uint32_t st, uint32_t caps)
+{
+    McFakeCtx_ *c = (McFakeCtx_ *)user;
+    c->state_calls++;
+    c->last_state = st;
+    c->last_caps = caps;
+    return LNV_OK;
+}
+
+static LnvResult mc_fake_on_mode_(void *user, bool shuffle, uint32_t repeat)
+{
+    McFakeCtx_ *c = (McFakeCtx_ *)user;
+    c->mode_calls++;
+    c->last_shuffle = shuffle;
+    c->last_repeat = repeat;
+    return LNV_OK;
+}
+
+static LnvResult mc_fake_on_meta_(void *user, const char *title, const char *artist,
+                                  const char *album, const char *track_id, int64_t dur_ns,
+                                  size_t enc_len, uint32_t w, uint32_t h)
+{
+    McFakeCtx_ *c = (McFakeCtx_ *)user;
+    LNV_UNUSED(dur_ns);
+    c->meta_calls++;
+    c->last_enc_len = enc_len;
+    c->last_w = w;
+    c->last_h = h;
+    c->last_meta_cleared = (title == NULL && artist == NULL && album == NULL &&
+                            track_id == NULL && enc_len == 0u && w == 0u && h == 0u);
+    return LNV_OK;
+}
+
+static LnvResult mc_fake_on_tl_(void *user, int64_t pos_ns, int64_t dur_ns,
+                                double rate, int64_t mono_ns, uint32_t state)
+{
+    McFakeCtx_ *c = (McFakeCtx_ *)user;
+    LNV_UNUSED(mono_ns);
+    LNV_UNUSED(state);
+    c->tl_calls++;
+    c->last_pos_ns = pos_ns;
+    c->last_dur_ns = dur_ns;
+    c->last_rate = rate;
+    return LNV_OK;
+}
+
+static void test_host_media_controls(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvPlatformWindow *w = NULL;
+    LnvMediaControlsDesc md = lnv_media_controls_desc_default();
+    LnvMediaControls *mc = NULL, *mc2 = NULL;
+    McFakeCtx_ fc, fc2;
+    LnvMcFakeOps_ ops, ops2;
+    LnvMediaMetadata meta;
+    LnvMediaTimeline tl;
+    LnvEvent ev;
+    char long_app[LNV_MEDIA_MAX_APP_ID_BYTES + 4u];
+    char long_txt[LNV_MEDIA_MAX_TEXT_BYTES + 4u];
+    char long_tid[LNV_MEDIA_MAX_TRACK_ID_BYTES + 4u];
+    uint8_t px4[16];
+    uint8_t enc4[4] = {0x89u, 0x50u, 0x4Eu, 0x47u};
+    uint8_t *bmp = NULL;
+    size_t bmp_sz = 0u;
+    int64_t base_ns = 10000000000ll;
+    double nan_v = strtod("NAN", NULL);
+    double inf_v = strtod("INF", NULL);
+
+    LNV_CHECK_EQ_U64(sizeof(LnvEvent), 72u);
+    LNV_CHECK(strcmp(lnv_event_type_name(LNV_EVENT_MEDIA_CONTROL), "MEDIA_CONTROL") == 0);
+    LNV_CHECK_EQ_U64(LNV_EVENT_MEDIA_CONTROL, 0x605u);
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)(uintptr_t)0x1234u;
+    wd.width = 640;
+    wd.height = 480;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+
+    /* Public host backend must honestly report UNSUPPORTED. */
+    md.app_id = "com.lunivect.test";
+    md.display_name = "Lunivect Test";
+    LNV_CHECK_EQ_INT(lnv_media_controls_create(p, w, &md, &mc), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(mc == NULL);
+
+    /* push_event enforces window_id == 0 for LNV_EVENT_MEDIA_CONTROL. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_MEDIA_CONTROL;
+    ev.window_id = w->id;
+    ev.u.media_control = lnv_media_control_event_data_default();
+    LNV_CHECK_EQ_INT(lnv_platform_push_event(p, &ev), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Common-layer validation via internal test-only fake backend. */
+    memset(&fc, 0, sizeof(fc));
+    memset(&ops, 0, sizeof(ops));
+    ops.user = &fc;
+    ops.on_destroy = mc_fake_on_destroy_;
+    ops.on_window_lost = mc_fake_on_win_lost_;
+    ops.on_state = mc_fake_on_state_;
+    ops.on_shuffle_repeat = mc_fake_on_mode_;
+    ops.on_metadata = mc_fake_on_meta_;
+    ops.on_timeline = mc_fake_on_tl_;
+
+    memset(long_app, 'a', sizeof(long_app) - 1u);
+    long_app[sizeof(long_app) - 1u] = '\0';
+    LNV_CHECK_EQ_INT(lnv_media_controls_create_fake_for_test_(p, w, NULL, NULL, &ops, &mc), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_controls_create_fake_for_test_(p, w, "", NULL, &ops, &mc), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_controls_create_fake_for_test_(p, w, ".bad", NULL, &ops, &mc), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_controls_create_fake_for_test_(p, w, "bad.", NULL, &ops, &mc), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_controls_create_fake_for_test_(p, w, "a..b", NULL, &ops, &mc), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_controls_create_fake_for_test_(p, w, "bad name", NULL, &ops, &mc), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_controls_create_fake_for_test_(p, w, long_app, NULL, &ops, &mc), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_controls_create_fake_for_test_(p, w, "com.ok.app", "bad\nname", &ops, &mc),
+                     LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_controls_create_fake_for_test_(p, w, "com.ok.app", "\xFF\xFE", &ops, &mc),
+                     LNV_ERR_INVALID_ARGUMENT);
+
+    LNV_REQUIRE(lnv_media_controls_create_fake_for_test_(p, w, "com.ok.app", "Demo Player", &ops, &mc) == LNV_OK);
+
+    /* Forward-compat truncated desc->size check. */
+    {
+        struct { uint32_t size; } tiny = { 2u };
+        LnvMediaControls *tmp = NULL;
+        LNV_CHECK_EQ_INT(lnv_media_controls_create(p, w, (const LnvMediaControlsDesc *)&tiny, &tmp),
+                         LNV_ERR_INVALID_ARGUMENT);
+        tiny.size = (uint32_t)sizeof(uint32_t);
+        LNV_CHECK_EQ_INT(lnv_media_controls_create(p, w, (const LnvMediaControlsDesc *)&tiny, &tmp),
+                         LNV_ERR_INVALID_ARGUMENT);
+    }
+
+    /* State & caps + shuffle/repeat. */
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_state(mc, 99u, 0u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PLAYING, 1u << 30), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PLAYING,
+                                              LNV_MEDIA_CAP_PLAY | LNV_MEDIA_CAP_PAUSE | LNV_MEDIA_CAP_SEEK));
+    LNV_CHECK_EQ_U64(fc.state_calls, 1u);
+    LNV_CHECK_EQ_U64(fc.last_state, LNV_MEDIA_PLAYBACK_PLAYING);
+
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_shuffle_repeat(mc, true, 99u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_media_controls_set_shuffle_repeat(mc, true, LNV_MEDIA_REPEAT_TRACK));
+    LNV_CHECK(fc.last_shuffle);
+    LNV_CHECK_EQ_U64(fc.last_repeat, LNV_MEDIA_REPEAT_TRACK);
+    LNV_CHECK_OK(lnv_media_controls_set_shuffle_repeat(mc, false, LNV_MEDIA_REPEAT_ALL));
+    LNV_CHECK(!fc.last_shuffle);
+    LNV_CHECK_EQ_U64(fc.last_repeat, LNV_MEDIA_REPEAT_ALL);
+
+    /* Metadata caps, UTF-8, XOR artwork, overflow, and BMP32 helper. */
+    memset(long_txt, 'x', sizeof(long_txt) - 1u);
+    long_txt[sizeof(long_txt) - 1u] = '\0';
+    memset(long_tid, 't', sizeof(long_tid) - 1u);
+    long_tid[sizeof(long_tid) - 1u] = '\0';
+    memset(px4, 0, sizeof(px4));
+    px4[0] = 255u; px4[1] = 10u; px4[2] = 20u; px4[3] = 255u; /* top-left red pixel */
+
+    meta = lnv_media_metadata_default();
+    meta.title = long_txt;
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_metadata(mc, &meta), LNV_ERR_LIMIT_EXCEEDED);
+    meta = lnv_media_metadata_default();
+    meta.artist = "\xC3\x28";
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_metadata(mc, &meta), LNV_ERR_INVALID_ARGUMENT);
+    meta = lnv_media_metadata_default();
+    meta.track_id = long_tid;
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_metadata(mc, &meta), LNV_ERR_LIMIT_EXCEEDED);
+    meta = lnv_media_metadata_default();
+    meta.artwork_encoded = enc4;
+    meta.artwork_encoded_len = (size_t)LNV_MEDIA_MAX_ARTWORK_ENCODED_BYTES + 1u;
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_metadata(mc, &meta), LNV_ERR_LIMIT_EXCEEDED);
+    meta = lnv_media_metadata_default();
+    meta.artwork_encoded = enc4;
+    meta.artwork_encoded_len = sizeof(enc4);
+    meta.artwork_rgba = px4;
+    meta.artwork_width = 2u;
+    meta.artwork_height = 2u;
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_metadata(mc, &meta), LNV_ERR_INVALID_ARGUMENT);
+    meta = lnv_media_metadata_default();
+    meta.artwork_rgba = px4;
+    meta.artwork_width = 0xFFFFFFFFu;
+    meta.artwork_height = 0xFFFFFFFFu;
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_metadata(mc, &meta), LNV_ERR_OVERFLOW);
+    meta = lnv_media_metadata_default();
+    meta.artwork_rgba = px4;
+    meta.artwork_width = LNV_MEDIA_MAX_ARTWORK_DIM + 1u;
+    meta.artwork_height = 1u;
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_metadata(mc, &meta), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* Forward-compatible truncated metadata struct (size = 4 B -> treated as empty clear). */
+    {
+        uint32_t small_sz = 4u;
+        LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, (const LnvMediaMetadata *)&small_sz));
+        LNV_CHECK(fc.last_meta_cleared);
+    }
+    meta = lnv_media_metadata_default();
+    meta.title = "Song";
+    meta.artist = "Artist";
+    meta.album = "Album";
+    meta.track_id = "trk-1";
+    meta.duration_ns = 120000000000ll;
+    meta.artwork_rgba = px4;
+    meta.artwork_width = 2u;
+    meta.artwork_height = 2u;
+    LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
+    LNV_CHECK(!fc.last_meta_cleared);
+    LNV_CHECK_EQ_U64(fc.last_w, 2u);
+    LNV_CHECK_EQ_U64(fc.last_h, 2u);
+    LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, NULL));
+    LNV_CHECK(fc.last_meta_cleared);
+
+    /* Verify in-memory BMP32 helper produces valid bottom-up BGRA V5 BMP. */
+    LNV_CHECK_OK(lnv_media_controls_encode_bmp32_(p->allocator, px4, 2u, 2u, &bmp, &bmp_sz));
+    LNV_REQUIRE(bmp != NULL);
+    LNV_CHECK_EQ_U64(bmp_sz, 14u + 124u + 16u);
+    LNV_CHECK(bmp[0] == 'B' && bmp[1] == 'M');
+    /* Top-left source pixel (row 0, col 0) lands in bottom row (row 1 of bottom-up BMP = offset + 8). */
+    LNV_CHECK_EQ_U64(bmp[14u + 124u + 8u + 0u], 20u);  /* B */
+    LNV_CHECK_EQ_U64(bmp[14u + 124u + 8u + 1u], 10u);  /* G */
+    LNV_CHECK_EQ_U64(bmp[14u + 124u + 8u + 2u], 255u); /* R */
+    LNV_CHECK_EQ_U64(bmp[14u + 124u + 8u + 3u], 255u); /* A */
+    lnv_free(p->allocator, bmp, bmp_sz, 1u);
+
+    /* Timeline validation and 1 Hz / 250 ms drift throttling. */
+    tl = lnv_media_timeline_default();
+    tl.position_ns = -1;
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_timeline(mc, &tl), LNV_ERR_INVALID_ARGUMENT);
+    tl = lnv_media_timeline_default();
+    tl.playback_rate = nan_v;
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_timeline(mc, &tl), LNV_ERR_INVALID_ARGUMENT);
+    tl.playback_rate = inf_v;
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_timeline(mc, &tl), LNV_ERR_INVALID_ARGUMENT);
+    tl.playback_rate = 0.0; /* invalid while PLAYING */
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_timeline(mc, &tl), LNV_ERR_INVALID_ARGUMENT);
+
+    tl = lnv_media_timeline_default();
+    tl.position_ns = 1000000000ll;
+    tl.duration_ns = 120000000000ll;
+    tl.playback_rate = 1.0;
+    tl.sampled_mono_ns = base_ns;
+    LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
+    LNV_CHECK_EQ_U64(fc.tl_calls, 1u);
+
+    /* Within 1 s and matching extrapolation -> throttled (no backend call). */
+    tl.position_ns = 1500000000ll;
+    tl.sampled_mono_ns = base_ns + 500000000ll;
+    LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
+    LNV_CHECK_EQ_U64(fc.tl_calls, 1u);
+
+    /* Extrapolated drift > 250 ms -> immediate flush. */
+    tl.position_ns = 2000000000ll;
+    tl.sampled_mono_ns = base_ns + 600000000ll;
+    LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
+    LNV_CHECK_EQ_U64(fc.tl_calls, 2u);
+
+    /* Steady progression >= 1 s -> flush. */
+    tl.position_ns = 3000000000ll;
+    tl.sampled_mono_ns = base_ns + 1600000000ll;
+    LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
+    LNV_CHECK_EQ_U64(fc.tl_calls, 3u);
+
+    /* Playback rate change -> immediate flush even within 1 s. */
+    tl.position_ns = 3100000000ll;
+    tl.sampled_mono_ns = base_ns + 1700000000ll;
+    tl.playback_rate = 1.5;
+    LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
+    LNV_CHECK_EQ_U64(fc.tl_calls, 4u);
+
+    /* Inbound event fields & destroy(mc) dropping only mc's queued events. */
+    memset(&fc2, 0, sizeof(fc2));
+    memset(&ops2, 0, sizeof(ops2));
+    ops2.user = &fc2;
+    ops2.on_destroy = mc_fake_on_destroy_;
+    LNV_REQUIRE(lnv_media_controls_create_fake_for_test_(p, NULL, "com.ok.app2", NULL, &ops2, &mc2) == LNV_OK);
+    {
+        LnvMediaControlEventData d1 = lnv_media_control_event_data_default();
+        LnvMediaControlEventData d2 = lnv_media_control_event_data_default();
+        d1.cmd = LNV_MEDIA_CMD_PAUSE;
+        d1.reason = LNV_MEDIA_REASON_INTERRUPTION;
+        d1.can_resume = true;
+        LNV_CHECK_OK(lnv_media_controls_emit_event_for_test_(mc, &d1));
+        d2.cmd = LNV_MEDIA_CMD_SET_REPEAT;
+        d2.reason = LNV_MEDIA_REASON_USER;
+        d2.repeat = LNV_MEDIA_REPEAT_ALL;
+        d2.shuffle = true;
+        d2.position_ns = 42000000000ll;
+        d2.delta_ns = -5000000000ll;
+        d2.playback_rate = 1.25;
+        LNV_CHECK_OK(lnv_media_controls_emit_event_for_test_(mc2, &d2));
+    }
+    lnv_media_controls_destroy(mc);
+    mc = NULL;
+    LNV_CHECK_EQ_U64(fc.destroy_calls, 1u);
+
+    LNV_REQUIRE(lnv_platform_poll_event(p, &ev));
+    LNV_CHECK_EQ_U64(ev.type, LNV_EVENT_MEDIA_CONTROL);
+    LNV_CHECK(ev.u.media_control.controls == mc2);
+    LNV_CHECK_EQ_U64(ev.u.media_control.cmd, LNV_MEDIA_CMD_SET_REPEAT);
+    LNV_CHECK_EQ_U64(ev.u.media_control.repeat, LNV_MEDIA_REPEAT_ALL);
+    LNV_CHECK(ev.u.media_control.shuffle);
+    LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.position_ns, 42000000000ull);
+    LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.delta_ns, (uint64_t)(-5000000000ll));
+    LNV_CHECK(ev.u.media_control.playback_rate == 1.25);
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+
+    /* Emit reason=INTERRUPTION event for live mc2 and verify delivery. */
+    {
+        LnvMediaControlEventData d3 = lnv_media_control_event_data_default();
+        d3.cmd = LNV_MEDIA_CMD_PAUSE;
+        d3.reason = LNV_MEDIA_REASON_INTERRUPTION;
+        d3.can_resume = true;
+        LNV_CHECK_OK(lnv_media_controls_emit_event_for_test_(mc2, &d3));
+        LNV_REQUIRE(lnv_platform_poll_event(p, &ev));
+        LNV_CHECK_EQ_U64(ev.u.media_control.reason, LNV_MEDIA_REASON_INTERRUPTION);
+        LNV_CHECK(ev.u.media_control.can_resume);
+    }
+    lnv_media_controls_destroy(mc2);
+    mc2 = NULL;
+
+    /* OQ-2: destroying the bound window detaches mc and subsequent updates return PRECONDITION. */
+    memset(&fc, 0, sizeof(fc));
+    LNV_REQUIRE(lnv_media_controls_create_fake_for_test_(p, w, "com.ok.app3", NULL, &ops, &mc) == LNV_OK);
+    lnv_platform_window_destroy(w);
+    w = NULL;
+    LNV_CHECK_EQ_U64(fc.win_lost_calls, 1u);
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PAUSED, 0u), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_shuffle_repeat(mc, false, LNV_MEDIA_REPEAT_OFF), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_metadata(mc, NULL), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_timeline(mc, &tl), LNV_ERR_PRECONDITION);
+    lnv_media_controls_destroy(mc);
+    lnv_media_controls_destroy(NULL);
+
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -6887,6 +7259,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.single_instance_and_open_files", test_host_single_instance_and_open_files},
     {"platform.host.b4_platform_fixes", test_host_b4_platform_fixes},
     {"platform.host.overlay_window_and_caps_ex", test_host_overlay_window_and_caps_ex},
+    {"platform.host.media_controls", test_host_media_controls},
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
     {"platform.host.linux_fake_dbus_sysprefs", test_host_linux_fake_dbus_sysprefs},
 #endif

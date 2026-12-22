@@ -193,6 +193,27 @@ typedef struct LnvPlatformBackendIface {
     /* Optional additions (RFC-0030 §3.3): click-through & whole-window opacity. */
     LnvResult (*window_set_click_through)(LnvPlatform *p, LnvPlatformWindow *w, bool enabled);
     LnvResult (*window_set_opacity)(LnvPlatform *p, LnvPlatformWindow *w, float opacity);
+    /* Optional additions (RFC-0031): system media controls (SMTC / MPRIS2 / Now Playing / MediaSession). */
+    LnvResult (*media_controls_create)(LnvPlatform *p, LnvMediaControls *mc, LnvPlatformWindow *w,
+                                       const char *app_id, const char *display_name,
+                                       uint32_t flags, bool enable_bg_audio);
+    void (*media_controls_destroy)(LnvPlatform *p, LnvMediaControls *mc);
+    void (*media_controls_window_lost)(LnvPlatform *p, LnvMediaControls *mc);
+    LnvResult (*media_controls_set_state)(LnvPlatform *p, LnvMediaControls *mc,
+                                          LnvMediaPlaybackState state, uint32_t caps);
+    LnvResult (*media_controls_set_shuffle_repeat)(LnvPlatform *p, LnvMediaControls *mc,
+                                                   bool shuffle, LnvMediaRepeatMode repeat);
+    LnvResult (*media_controls_set_metadata)(LnvPlatform *p, LnvMediaControls *mc,
+                                             const char *title, const char *artist,
+                                             const char *album, const char *track_id,
+                                             int64_t duration_ns,
+                                             const uint8_t *artwork_encoded, size_t artwork_encoded_len,
+                                             const uint8_t *artwork_rgba, uint32_t artwork_w, uint32_t artwork_h);
+    LnvResult (*media_controls_set_timeline)(LnvPlatform *p, LnvMediaControls *mc,
+                                             int64_t position_ns, int64_t duration_ns,
+                                             double playback_rate, int64_t sampled_mono_ns,
+                                             LnvMediaPlaybackState state);
+    void (*media_controls_pump)(LnvPlatform *p);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -340,6 +361,8 @@ struct LnvPlatform {
     /* RFC-0032 single-instance attachment (protected by inst->mu on wake) & keep-awake state. */
     LnvSingleInstance *attached_si;
     LnvKeepAwake keep_awake;
+    /* RFC-0031 system media controls registrations owned by this platform. */
+    LnvMediaControls *media_controls;
 #if defined(_WIN32)
     void *win32_clip_hwnd;             /* lazy HWND_MESSAGE owner for native Win32 clipboard */
     uint32_t win32_clip_fail_at_for_test; /* 1-based SetClipboardData index to inject failure */
@@ -356,6 +379,33 @@ LnvPlatformWindow *lnv_platform_find_window_(const LnvPlatform *p, uint32_t id);
 void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id);
 void lnv_platform_drop_tray_events_(LnvPlatform *p, uint32_t tray_id);
 void lnv_platform_destroy_all_trays_(LnvPlatform *p);
+void lnv_platform_drop_media_controls_events_(LnvPlatform *p, LnvMediaControls *mc);
+void lnv_platform_media_controls_on_window_destroy_(LnvPlatform *p, const LnvPlatformWindow *window);
+void lnv_platform_destroy_all_media_controls_(LnvPlatform *p);
+LnvResult lnv_media_controls_encode_bmp32_(const LnvAllocator *a, const uint8_t *rgba8,
+                                           uint32_t width, uint32_t height,
+                                           uint8_t **out_buf, size_t *out_size);
+void *lnv_media_controls_get_backend_(const LnvMediaControls *mc);
+void lnv_media_controls_set_backend_(LnvMediaControls *mc, void *backend);
+LnvMediaControls *lnv_media_controls_next_(const LnvMediaControls *mc);
+/* Shared test-only fake backend hooks for RFC-0031 common-layer unit tests (not public ABI). */
+typedef struct LnvMcFakeOps_ {
+    void *user;
+    void (*on_destroy)(void *user, LnvMediaControls *mc);
+    void (*on_window_lost)(void *user, LnvMediaControls *mc);
+    LnvResult (*on_state)(void *user, uint32_t state, uint32_t caps);
+    LnvResult (*on_shuffle_repeat)(void *user, bool shuffle, uint32_t repeat);
+    LnvResult (*on_metadata)(void *user, const char *title, const char *artist,
+                             const char *album, const char *track_id, int64_t duration_ns,
+                             size_t enc_len, uint32_t rgba_w, uint32_t rgba_h);
+    LnvResult (*on_timeline)(void *user, int64_t position_ns, int64_t duration_ns,
+                             double playback_rate, int64_t sampled_mono_ns, uint32_t state);
+} LnvMcFakeOps_;
+LnvResult lnv_media_controls_create_fake_for_test_(LnvPlatform *p, LnvPlatformWindow *window,
+                                                   const char *app_id, const char *display_name,
+                                                   const LnvMcFakeOps_ *ops, LnvMediaControls **out);
+LnvResult lnv_media_controls_emit_event_for_test_(LnvMediaControls *mc,
+                                                  const LnvMediaControlEventData *ev);
 void lnv_platform_app_menu_free_(LnvPlatform *p);
 bool lnv_platform_app_menu_accept_event_(const LnvPlatform *p, const LnvEvent *ev);
 uint32_t lnv_platform_focused_window_id_(const LnvPlatform *p);
@@ -563,8 +613,63 @@ void lnv_cocoa_system_prefs_destroy_(LnvPlatform *p, void *state);
 bool lnv_cocoa_system_prefs_take_dirty_(void *state);
 LnvResult lnv_cocoa_system_prefs_query_(LnvSystemPrefs *out);
 #endif
+#if defined(_WIN32)
+LnvResult lnv_win32_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc, LnvPlatformWindow *w,
+                                           const char *app_id, const char *display_name,
+                                           uint32_t flags, bool enable_bg_audio);
+void lnv_win32_media_controls_destroy_(LnvPlatform *p, LnvMediaControls *mc);
+void lnv_win32_media_controls_window_lost_(LnvPlatform *p, LnvMediaControls *mc);
+LnvResult lnv_win32_media_controls_set_state_(LnvPlatform *p, LnvMediaControls *mc,
+                                              LnvMediaPlaybackState state, uint32_t caps);
+LnvResult lnv_win32_media_controls_set_shuffle_repeat_(LnvPlatform *p, LnvMediaControls *mc,
+                                                       bool shuffle, LnvMediaRepeatMode repeat);
+LnvResult lnv_win32_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControls *mc,
+                                                 const char *title, const char *artist,
+                                                 const char *album, const char *track_id,
+                                                 int64_t duration_ns,
+                                                 const uint8_t *artwork_encoded, size_t artwork_encoded_len,
+                                                 const uint8_t *artwork_rgba, uint32_t artwork_w, uint32_t artwork_h);
+LnvResult lnv_win32_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControls *mc,
+                                                 int64_t position_ns, int64_t duration_ns,
+                                                 double playback_rate, int64_t sampled_mono_ns,
+                                                 LnvMediaPlaybackState state);
+void lnv_win32_media_controls_pump_(LnvPlatform *p);
+#endif
 #if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__)
+typedef struct LnvLinuxDBus_ LnvLinuxDBus_;
+LnvLinuxDBus_ *lnv_linux_dbus_create_(LnvPlatform *p, uint32_t wake_type);
+void lnv_linux_dbus_destroy_(LnvPlatform *p, LnvLinuxDBus_ *bus);
+uint64_t lnv_linux_dbus_worker_tid_(const LnvLinuxDBus_ *bus);
+LnvResult lnv_linux_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc, LnvPlatformWindow *w,
+                                           const char *app_id, const char *display_name,
+                                           uint32_t flags, bool enable_bg_audio);
+void lnv_linux_media_controls_destroy_(LnvPlatform *p, LnvMediaControls *mc);
+void lnv_linux_media_controls_window_lost_(LnvPlatform *p, LnvMediaControls *mc);
+LnvResult lnv_linux_media_controls_set_state_(LnvPlatform *p, LnvMediaControls *mc,
+                                              LnvMediaPlaybackState state, uint32_t caps);
+LnvResult lnv_linux_media_controls_set_shuffle_repeat_(LnvPlatform *p, LnvMediaControls *mc,
+                                                       bool shuffle, LnvMediaRepeatMode repeat);
+LnvResult lnv_linux_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControls *mc,
+                                                 const char *title, const char *artist,
+                                                 const char *album, const char *track_id,
+                                                 int64_t duration_ns,
+                                                 const uint8_t *artwork_encoded, size_t artwork_encoded_len,
+                                                 const uint8_t *artwork_rgba, uint32_t artwork_w, uint32_t artwork_h);
+LnvResult lnv_linux_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControls *mc,
+                                                 int64_t position_ns, int64_t duration_ns,
+                                                 double playback_rate, int64_t sampled_mono_ns,
+                                                 LnvMediaPlaybackState state);
+void lnv_linux_media_controls_pump_(LnvPlatform *p);
+void lnv_linux_media_controls_shutdown_platform_(LnvPlatform *p);
+bool lnv_linux_media_controls_bus_name_for_test_(const LnvMediaControls *mc, char *out_buf, size_t out_cap);
+uint64_t lnv_linux_media_controls_dbus_tid_for_test_(LnvPlatform *p);
+uint64_t lnv_linux_system_prefs_dbus_tid_for_test_(const void *sys_prefs_state);
+void *lnv_linux_sdl_ensure_dbus_(LnvPlatform *p, uint32_t wake_type);
+void *lnv_linux_sdl_sys_prefs_state_for_test_(const LnvPlatform *p);
+#endif
 void *lnv_linux_system_prefs_init_(LnvPlatform *p, uint32_t wake_type);
+void *lnv_linux_system_prefs_init_shared_(LnvPlatform *p, void *shared_dbus, uint32_t wake_type);
 void lnv_linux_system_prefs_destroy_(LnvPlatform *p, void *state);
 bool lnv_linux_system_prefs_take_dirty_(void *state);
 LnvResult lnv_linux_system_prefs_query_(void *state, LnvSystemPrefs *out);

@@ -584,6 +584,14 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     NULL,   /* set_keep_awake */
     NULL,   /* window_set_click_through */
     NULL,   /* window_set_opacity */
+    NULL,   /* media_controls_create */
+    NULL,   /* media_controls_destroy */
+    NULL,   /* media_controls_window_lost */
+    NULL,   /* media_controls_set_state */
+    NULL,   /* media_controls_set_shuffle_repeat */
+    NULL,   /* media_controls_set_metadata */
+    NULL,   /* media_controls_set_timeline */
+    NULL,   /* media_controls_pump */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

@@ -184,6 +184,7 @@ static void lnv_platform_window_free_now_(LnvPlatform *p, LnvPlatformWindow *win
         }
     }
     lnv_platform_drop_window_events_(p, window->id);
+    lnv_platform_media_controls_on_window_destroy_(p, window);
     p->be->window_destroy(p, window);
     lnv_free(p->allocator, window, sizeof(LnvPlatformWindow), LNV_ALIGNOF(LnvPlatformWindow));
 }
@@ -838,6 +839,7 @@ void lnv_platform_destroy(LnvPlatform *platform)
     lnv_platform_drag_on_destroy_(platform);
     lnv_platform_raw_input_disable(platform);
     lnv_platform_destroy_all_trays_(platform);
+    lnv_platform_destroy_all_media_controls_(platform);
     lnv_platform_app_menu_free_(platform);
     while (platform->windows != NULL) {
         LNV_LOG_ERRORF(ctx, "platform", "leak: window %u '%s' was not destroyed before its platform", (unsigned)platform->windows->id,
@@ -908,9 +910,15 @@ bool lnv_platform_poll_event(LnvPlatform *platform, LnvEvent *out)
     if (platform->attached_si != NULL) {
         lnv_si_drain_to_platform_(platform->attached_si, platform);
     }
+    if (platform->be->media_controls_pump != NULL) {
+        platform->be->media_controls_pump(platform);
+    }
     if (lnv_platform_pop_(platform, out)) return true;
     if (platform->in_live || platform->in_drag_modal) return false;   /* inside a modal loop: no nested pump */
     platform->be->pump(platform, 0);
+    if (platform->be->media_controls_pump != NULL) {
+        platform->be->media_controls_pump(platform);
+    }
     platform->woken = false;
     return lnv_platform_pop_(platform, out);
 }
@@ -940,6 +948,9 @@ bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent
             if (left < 0) left = 0;
         }
         platform->be->pump(platform, left);
+        if (platform->be->media_controls_pump != NULL) {
+            platform->be->media_controls_pump(platform);
+        }
         if (platform->attached_si != NULL) {
             lnv_si_drain_to_platform_(platform->attached_si, platform);
         }
@@ -1036,6 +1047,10 @@ LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event)
     if (event->type == LNV_EVENT_APP_MENU_ACTIVATED && event->window_id != 0u) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
                                   "%s: APP_MENU_ACTIVATED must have window_id == 0", fn);
+    }
+    if (event->type == LNV_EVENT_MEDIA_CONTROL && event->window_id != 0u) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: MEDIA_CONTROL must have window_id == 0", fn);
     }
     if (event->type == LNV_EVENT_OPEN_FILES) {
         const char *of_strings[LNV_SINGLE_INSTANCE_MAX_ARGC + 2u];
@@ -1211,6 +1226,7 @@ void lnv_platform_window_destroy(LnvPlatformWindow *window)
             p->active_text_input_window_id = 0u;
         }
         lnv_platform_drop_window_events_(p, wid);
+        lnv_platform_media_controls_on_window_destroy_(p, window);
         return;
     }
     /* Close active IME on this window before destroying it (RFC-0026 §2.3 #5). */
