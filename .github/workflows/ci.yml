@@ -283,6 +283,8 @@ jobs:
           EXTRA=""
           if [ "${{ matrix.preset }}" = "linux-gcc-release" ]; then
             EXTRA="-DLNV_ENABLE_EXT=ON -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-Map=lunivect.map"
+          elif [ "${{ matrix.preset }}" = "linux-clang-asan" ]; then
+            EXTRA="-DLNV_ENABLE_EXT=ON"
           fi
           cmake --preset ${{ matrix.preset }} -DLNV_WARNINGS_AS_ERRORS=ON $EXTRA
       - name: Build
@@ -520,7 +522,7 @@ jobs:
           SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
           i=0
-          for t in utf8 path lnvpak image_png image_jpeg clipboard_bmp locale_tag single_instance_ipc r2d_path font text_layout android_fonts_xml text_field text_area code_editor dock_layout layout_syntax layout_bind layout_sema_inc layout_binary lnvl_lsp media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4 media_video_container media_subtitle rhythm_chart osu_parser gltf obj; do
+          for t in utf8 path path_ops lnvpak image_png image_jpeg clipboard_bmp locale_tag single_instance_ipc r2d_path font text_layout android_fonts_xml text_field text_area code_editor dock_layout layout_syntax layout_bind layout_sema_inc layout_binary lnvl_lsp media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4 media_video_container media_subtitle rhythm_chart osu_parser gltf obj; do
             i=$((i + 1))
             [ $(( (i - 1) % SHARD_TOTAL )) -eq "$SHARD_INDEX" ] || continue
             echo "::group::fuzz $t (shard $((SHARD_INDEX + 1))/$SHARD_TOTAL)"

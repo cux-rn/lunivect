@@ -40,6 +40,7 @@ bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t
 bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
+void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
 LNV_EXTERN_C_END
 
 #if defined(_WIN32)
@@ -85,6 +86,8 @@ struct LnvWindow {
     bool visible;
     bool minimized;
     bool surface_lost;   /* Android/iOS: native surface detached while GPU device stays alive (RFC-0025 §3.2) */
+    bool sc_retire_pending;   /* SURFACE_DESTROYED arrived during an open GPU frame */
+    bool pending_surface_ack; /* defer SURFACE_DESTROYED ack until w->sc is destroyed */
     bool blocked;        /* the swapchain could not present (0 x 0): wait for a window event */
     bool dead;           /* destroyed inside a callback: freed at the end of the iteration */
     bool slot_ready;     /* swapchain_wait already succeeded in step 1 of this iteration */
@@ -115,6 +118,7 @@ struct LnvApp {
     LnvAtomicU32 quit;
     bool lost;                    /* the device is lost; recovery pending */
     bool backgrounded;            /* mobile onStop/didEnterBackground: pause GPU submission (RFC-0025 §3.2) */
+    bool pending_bg_ack;          /* defer DID_ENTER_BACKGROUND ack until pending swapchains retire */
     bool has_back_stack;          /* app internal navigation stack declared via lnv_app_set_has_back_stack */
     bool back_intercept_applied;  /* last state pushed to lnv_platform_window_set_back_intercept */
     uint8_t back_owner;           /* gesture ownership lock (RFC-0025 §6): 0=none, 1=UI, 2=app */
@@ -154,6 +158,16 @@ static LnvWindow *lnv_app_find_(const LnvApp *app, uint32_t id)
     if (id == 0) return NULL;
     for (w = app->windows; w != NULL; w = w->next) {
         if (w->id == id && !w->dead) return w;
+    }
+    return NULL;
+}
+
+static LnvWindow *lnv_app_find_any_(const LnvApp *app, uint32_t id)
+{
+    LnvWindow *w;
+    if (id == 0) return NULL;
+    for (w = app->windows; w != NULL; w = w->next) {
+        if (w->id == id) return w;
     }
     return NULL;
 }
@@ -484,17 +498,104 @@ static void lnv_app_sync_back_intercept_(LnvApp *app)
 static void lnv_window_free_(LnvWindow *w);
 static void lnv_app_collect_gpu_times_(LnvApp *app);
 
+static void (*g_lnv_app_ack_sync_observer_)(uint32_t event_type, bool any_sc_alive) = NULL;
+
+void lnv_app_set_ack_sync_observer_for_test_(void (*fn)(uint32_t event_type, bool any_sc_alive))
+{
+    g_lnv_app_ack_sync_observer_ = fn;
+}
+
+static bool lnv_app_any_swapchain_alive_(const LnvApp *app)
+{
+    const LnvWindow *it;
+    for (it = app->windows; it != NULL; it = it->next) {
+        if (it->sc != NULL) return true;
+    }
+    return false;
+}
+
+static void lnv_app_ack_sync_(LnvApp *app, uint32_t event_type)
+{
+    if (g_lnv_app_ack_sync_observer_ != NULL) {
+        g_lnv_app_ack_sync_observer_(event_type, lnv_app_any_swapchain_alive_(app));
+    }
+    lnv_platform_android_ack_sync_(app->platform, event_type);
+}
+
+static void lnv_app_maybe_ack_sync_(LnvApp *app, uint32_t window_id, uint32_t event_type)
+{
+    if (event_type == LNV_EVENT_SURFACE_DESTROYED) {
+        LnvWindow *w = lnv_app_find_any_(app, window_id);
+        if (w != NULL && w->sc != NULL) {
+            w->sc_retire_pending = true;
+            w->pending_surface_ack = true;
+            return;
+        }
+        lnv_app_ack_sync_(app, event_type);
+    } else if (event_type == LNV_EVENT_DID_ENTER_BACKGROUND) {
+        LnvWindow *it;
+        bool any_pending = app->in_frame;
+        for (it = app->windows; it != NULL; it = it->next) {
+            if (it->sc_retire_pending) {
+                any_pending = true;
+                break;
+            }
+        }
+        if (any_pending) {
+            app->pending_bg_ack = true;
+            return;
+        }
+        if (app->device != NULL && !lnv_gpu_device_is_lost(app->device)) {
+            (void)lnv_gpu_wait_idle(app->device);
+        }
+        lnv_app_ack_sync_(app, event_type);
+    }
+}
+
 static void lnv_app_retire_swapchain_(LnvApp *app, LnvWindow *w)
 {
-    if (app == NULL || w == NULL || w->sc == NULL || app->in_frame) return;
+    if (app == NULL || w == NULL || w->sc == NULL) return;
+    if (app->in_frame) {
+        w->sc_retire_pending = true;
+        return;
+    }
     lnv_gpu_swapchain_destroy(w->sc);
     w->sc = NULL;
+    w->sc_retire_pending = false;
     /* Retire the native swapchain before unmapping/destroying its window so Wayland wl_surface
      * never unmaps while a FIFO Vulkan swapchain is still attached (KI-056). */
     if (!lnv_gpu_device_is_lost(app->device) && lnv_gpu_wait_idle(app->device) == LNV_OK &&
         lnv_gpu_begin_frame(app->device, NULL) == LNV_OK) {
         lnv_app_collect_gpu_times_(app);
         (void)lnv_gpu_end_frame(app->device);
+    }
+}
+
+static void lnv_app_flush_deferred_retires_(LnvApp *app)
+{
+    LnvWindow *it;
+    bool any_sc_pending = false;
+    if (app == NULL || app->in_frame) return;
+    for (it = app->windows; it != NULL; it = it->next) {
+        if (it->sc_retire_pending) {
+            lnv_app_retire_swapchain_(app, it);
+            if (it->sc == NULL) {
+                it->sc_retire_pending = false;
+                if (it->pending_surface_ack) {
+                    it->pending_surface_ack = false;
+                    lnv_app_ack_sync_(app, LNV_EVENT_SURFACE_DESTROYED);
+                }
+            } else {
+                any_sc_pending = true;
+            }
+        }
+    }
+    if (app->pending_bg_ack && !any_sc_pending) {
+        app->pending_bg_ack = false;
+        if (app->device != NULL && !lnv_gpu_device_is_lost(app->device)) {
+            (void)lnv_gpu_wait_idle(app->device);
+        }
+        lnv_app_ack_sync_(app, LNV_EVENT_DID_ENTER_BACKGROUND);
     }
 }
 
@@ -1258,6 +1359,15 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             break;
         default: break;
         }
+    } else if (ev->type == LNV_EVENT_SURFACE_DESTROYED) {
+        /* Window may already be marked dead inside a callback while its swapchain awaits reap. */
+        LnvWindow *dead_w = lnv_app_find_any_(app, ev->window_id);
+        if (dead_w != NULL) {
+            lnv_app_retire_swapchain_(app, dead_w);
+            dead_w->surface_lost = true;
+            dead_w->blocked = true;
+            dead_w->dirty = false;
+        }
     }
     if (ev->type == LNV_EVENT_BACK_REQUESTED) {
         LnvWindow *bw = (ev->window_id != 0u) ? lnv_app_find_(app, ev->window_id) : NULL;
@@ -1364,9 +1474,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         app->depth--;
     }
     if (handled) {
-        if (ev->type == LNV_EVENT_SURFACE_DESTROYED || ev->type == LNV_EVENT_DID_ENTER_BACKGROUND) {
-            lnv_platform_android_ack_sync_(app->platform, ev->type);
-        }
+        lnv_app_maybe_ack_sync_(app, ev->window_id, ev->type);
         return;
     }
     if (ev->type == LNV_EVENT_APP_MENU_ACTIVATED) {
@@ -1424,9 +1532,12 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         }
         if (!any) lnv_app_set_quit_(app);
     }
-    if (ev->type == LNV_EVENT_SURFACE_DESTROYED || ev->type == LNV_EVENT_DID_ENTER_BACKGROUND) {
-        lnv_platform_android_ack_sync_(app->platform, ev->type);
-    }
+    lnv_app_maybe_ack_sync_(app, ev->window_id, ev->type);
+}
+
+void lnv_app_dispatch_event_for_test_(LnvApp *app, const LnvEvent *ev)
+{
+    lnv_app_handle_event_(app, ev);
 }
 
 /* App's own events (device loss) go to the event callback only. */
@@ -1443,6 +1554,7 @@ static void lnv_app_drain_events_(LnvApp *app)
 {
     LnvEvent ev;
     while (lnv_platform_poll_event(app->platform, &ev)) lnv_app_handle_event_(app, &ev);
+    lnv_app_flush_deferred_retires_(app);
 }
 
 /* ==== Device loss (RFC-0001) ===================================================================== */
@@ -1720,6 +1832,7 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
     r2 = lnv_gpu_end_frame(app->device);
     if (r == LNV_OK || r2 == LNV_ERR_DEVICE_LOST) r = r2;
     app->in_frame = false;
+    lnv_app_flush_deferred_retires_(app);
     if (r == LNV_ERR_BUSY) {   /* not presentable now (e.g. minimized): wait for a window event */
         w->blocked = true;
         return LNV_OK;
@@ -1786,9 +1899,27 @@ static void lnv_window_free_(LnvWindow *w)
         }
     }
     lnv_app_retire_swapchain_(app, w);
+    if (w->pending_surface_ack && w->sc == NULL) {
+        w->pending_surface_ack = false;
+        lnv_app_ack_sync_(app, LNV_EVENT_SURFACE_DESTROYED);
+    }
     lnv_platform_window_destroy(w->pw);
     lnv_free(app->allocator, w, sizeof(LnvWindow), LNV_ALIGNOF(LnvWindow));
     lnv_context_object_destroyed(app->ctx);
+    if (app->pending_bg_ack && !app->in_frame) {
+        LnvWindow *it;
+        bool any_pending = false;
+        for (it = app->windows; it != NULL; it = it->next) {
+            if (it->sc_retire_pending) {
+                any_pending = true;
+                break;
+            }
+        }
+        if (!any_pending) {
+            app->pending_bg_ack = false;
+            lnv_app_ack_sync_(app, LNV_EVENT_DID_ENTER_BACKGROUND);
+        }
+    }
 }
 
 static bool lnv_app_any_ui_busy_(const LnvApp *app)
@@ -2086,6 +2217,9 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
 #endif
     pd.app_name = desc->app_name;
     r = lnv_platform_create(ctx, &pd, &app->platform);
+    if (r == LNV_OK) {
+        lnv_platform_android_set_app_owns_acks_(app->platform, true);
+    }
     if (r == LNV_OK && app->single_instance != NULL) {
         r = lnv_single_instance_attach_platform(app->single_instance, app->platform);
     }

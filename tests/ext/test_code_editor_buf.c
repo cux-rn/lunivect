@@ -22,6 +22,8 @@ typedef struct FailAlloc_ {
     const LnvAllocator *base;
     bool fail_next;
     int countdown;
+    uint32_t fail_realloc_count;
+    size_t last_fail_bytes;
 } FailAlloc_;
 
 static void *fa_alloc_(void *u, size_t sz, size_t al)
@@ -29,10 +31,12 @@ static void *fa_alloc_(void *u, size_t sz, size_t al)
     FailAlloc_ *f = (FailAlloc_ *)u;
     if (f->fail_next) {
         f->fail_next = false;
+        f->last_fail_bytes = sz;
         return NULL;
     }
     if (f->countdown == 0) {
         f->countdown = -1;
+        f->last_fail_bytes = sz;
         return NULL;
     }
     if (f->countdown > 0) f->countdown -= 1;
@@ -44,10 +48,14 @@ static void *fa_realloc_(void *u, void *p, size_t osz, size_t nsz, size_t al)
     FailAlloc_ *f = (FailAlloc_ *)u;
     if (f->fail_next) {
         f->fail_next = false;
+        f->fail_realloc_count += 1u;
+        f->last_fail_bytes = nsz;
         return NULL;
     }
     if (f->countdown == 0) {
         f->countdown = -1;
+        f->fail_realloc_count += 1u;
+        f->last_fail_bytes = nsz;
         return NULL;
     }
     if (f->countdown > 0) f->countdown -= 1;
@@ -263,8 +271,8 @@ static void test_code_buf_oom_find_decor_and_highlight_cache(void)
     uint32_t count;
     LnvCodeHighlightCache hlc;
 
+    memset(&fa_state, 0, sizeof(fa_state));
     fa_state.base = lnv_default_allocator();
-    fa_state.fail_next = false;
     fa_state.countdown = -1;
     fa = lnv_allocator_init();
     fa.alloc = fa_alloc_;
@@ -386,8 +394,8 @@ static void test_code_buf_large_insert_compaction_oom_and_find_limits(void)
     big[4096] = (char)0xB8u;
     big[4097] = (char)0xADu;
 
+    memset(&fa_state, 0, sizeof(fa_state));
     fa_state.base = lnv_default_allocator();
-    fa_state.fail_next = false;
     fa_state.countdown = -1;
     fa = lnv_allocator_init();
     fa.alloc = fa_alloc_;
@@ -410,19 +418,58 @@ static void test_code_buf_large_insert_compaction_oom_and_find_limits(void)
     LNV_CHECK_EQ_U64(fs, 6u + 4095u);
     LNV_CHECK_EQ_U64(fe, 6u + 4098u);
 
-    /* 2) replace_range OOM rollback (fail on add_buf/node allocation). */
-    fa_state.countdown = 0;
-    LNV_CHECK_EQ_INT(lnv_code_buf_replace_range(&buf, 0u, 5u, big, 8192u), LNV_ERR_OUT_OF_MEMORY);
-    fa_state.countdown = -1;
-    LNV_CHECK_OK(lnv_code_buf_verify(&buf));
-    LNV_CHECK_EQ_U64(lnv_code_buf_byte_length(&buf), 9u + big_len);
-    /* Fail on second alloc (nodes realloc after add_buf succeeds). */
-    fa_state.countdown = 1;
+    /* 2) replace_range OOM rollback: fail on add_buf, then deterministically fail on node-pool growth. */
     {
-        LnvResult rr = lnv_code_buf_replace_range(&buf, 50u, 50u, big, big_len);
+        uint64_t pre_len = lnv_code_buf_byte_length(&buf);
+        char *snap_before = (char *)malloc((size_t)pre_len + 1u);
+        size_t snap_got = 0u;
+        uint32_t old_node_cap;
+        uint32_t split_guard;
+
+        LNV_REQUIRE(snap_before != NULL);
+        LNV_CHECK_OK(lnv_code_buf_get_range(&buf, 0u, pre_len, snap_before, (size_t)pre_len + 1u, &snap_got));
+        LNV_CHECK_EQ_U64((uint64_t)snap_got, pre_len);
+
+        /* 2a) Fail on add_buf growth -> exact text unchanged. */
+        fa_state.countdown = 0;
+        LNV_CHECK_EQ_INT(lnv_code_buf_replace_range(&buf, 0u, 5u, big, 8192u), LNV_ERR_OUT_OF_MEMORY);
         fa_state.countdown = -1;
-        LNV_CHECK(rr == LNV_ERR_OUT_OF_MEMORY || rr == LNV_OK);
-        LNV_CHECK_OK(lnv_code_buf_verify(&buf));
+        check_oracle_eq_(&buf, snap_before, (size_t)pre_len);
+        free(snap_before);
+
+        /* 2b) Fill node pool cleanly so free_head == 0 and tail_free < 5 (1-byte insert reserves chunks + 4 = 5 nodes)
+         *     with add_buf headroom so add_buf does not reallocate. */
+        for (split_guard = 0u; split_guard < 512u; ++split_guard) {
+            uint64_t tail_free = (buf.node_cap > buf.node_used) ? (buf.node_cap - buf.node_used) : 0u;
+            if (buf.free_head == 0u && tail_free < 5u && (buf.add_cap - buf.add_len) >= 4u) {
+                break;
+            }
+            /* Split inside the large ASCII segment (offset grows cleanly away from UTF-8 bytes at 4095). */
+            LNV_CHECK_OK(lnv_code_buf_replace_range(&buf, 10u + (uint64_t)(split_guard * 2u),
+                                                    10u + (uint64_t)(split_guard * 2u), "Z", 1u));
+        }
+        LNV_REQUIRE(buf.free_head == 0u);
+        LNV_REQUIRE(buf.node_cap > buf.node_used && (buf.node_cap - buf.node_used) < 5u);
+        LNV_REQUIRE((buf.add_cap - buf.add_len) >= 4u);
+
+        old_node_cap = buf.node_cap;
+        pre_len = lnv_code_buf_byte_length(&buf);
+        snap_before = (char *)malloc((size_t)pre_len + 1u);
+        LNV_REQUIRE(snap_before != NULL);
+        LNV_CHECK_OK(lnv_code_buf_get_range(&buf, 0u, pre_len, snap_before, (size_t)pre_len + 1u, &snap_got));
+        LNV_CHECK_EQ_U64((uint64_t)snap_got, pre_len);
+
+        /* Next 1-byte mid-piece insert reserves 5 nodes (no add_buf growth) -> MUST fail node-pool realloc. */
+        fa_state.fail_realloc_count = 0u;
+        fa_state.last_fail_bytes = 0u;
+        fa_state.fail_next = true;
+        LNV_CHECK_EQ_INT(lnv_code_buf_replace_range(&buf, 2000u, 2000u, "Q", 1u), LNV_ERR_OUT_OF_MEMORY);
+        fa_state.fail_next = false;
+        LNV_CHECK_EQ_U64(fa_state.fail_realloc_count, 1u);
+        LNV_CHECK_EQ_U64(fa_state.last_fail_bytes, (size_t)(old_node_cap * 2u) * sizeof(LnvCodeBufNode_));
+        LNV_CHECK_EQ_U64(buf.node_cap, old_node_cap);
+        check_oracle_eq_(&buf, snap_before, (size_t)pre_len);
+        free(snap_before);
     }
 
     /* 3) Oversized invalid UTF-8 checks size limit BEFORE UTF-8 validation. */
