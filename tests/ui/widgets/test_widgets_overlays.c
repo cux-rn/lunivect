@@ -4,12 +4,15 @@
  */
 #include "lnv_test.h"
 #include "lunivect/core.h"
+#include "lunivect/gpu.h"
+#include "lunivect/render2d.h"
 #include "lunivect/text.h"
 #include "lunivect/ui.h"
 #include "lunivect/ui_widgets.h"
 #include "../unit/test_synth_font.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -946,9 +949,545 @@ static void test_tab_view_destroyed_by_selected_index_write_back(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_menu_scroll_long_menu_wheel_kb_hover_and_submenu(void)
+{
+    WoCountAlloc ca;
+    LnvAllocator al;
+    LnvContextDesc cd;
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvNode root, btn, menu, sub_menu;
+    LnvNode items[40];
+    LnvNode sub_items[40];
+    LnvEvent ev;
+    LnvRect mb, first_b, last_b, smb, sub_last_b;
+    LnvNode hit;
+    float y_before, y_after, sub_y0;
+    int64_t t_ns = 10000000LL;
+    char label[32];
+    int i;
+
+    memset(&ca, 0, sizeof(ca));
+    memset(&al, 0, sizeof(al));
+    al.size = (uint32_t)sizeof(al);
+    al.alloc = wo_alloc;
+    al.realloc = wo_realloc;
+    al.free = wo_free;
+    al.user = &ca;
+    cd = lnv_context_desc_default();
+    cd.allocator = &al;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) ==
+                LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn));
+    LNV_CHECK_OK(lnv_node_set_string(ui, btn, LNV_PROP_TEXT, "Open Long Menu"));
+    LNV_CHECK_OK(lnv_node_append(ui, root, btn));
+
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_MENU, &menu));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_MENU, &sub_menu));
+    for (i = 0; i < 40; ++i) {
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &sub_items[i]));
+        (void)snprintf(label, sizeof(label), "Sub %02d", i);
+        LNV_CHECK_OK(lnv_node_set_string(ui, sub_items[i], LNV_PROP_TEXT, label));
+        LNV_CHECK_OK(lnv_node_append(ui, sub_menu, sub_items[i]));
+    }
+    for (i = 0; i < 40; ++i) {
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &items[i]));
+        (void)snprintf(label, sizeof(label), "Item %02d", i);
+        LNV_CHECK_OK(lnv_node_set_string(ui, items[i], LNV_PROP_TEXT, label));
+        if (i == 0) {
+            LnvValue nv;
+            memset(&nv, 0, sizeof(nv));
+            nv.type = LNV_VALUE_NODE;
+            nv.u.node = sub_menu;
+            LNV_CHECK_OK(lnv_node_set(ui, items[i], LNV_PROP_SUBMENU, &nv));
+        }
+        LNV_CHECK_OK(lnv_node_append(ui, menu, items[i]));
+    }
+
+    wo_step(ui, 640.0f, 480.0f, t_ns);
+    t_ns += 16000000LL;
+
+    LNV_CHECK_OK(lnv_menu_open_context(ui, menu, btn, lnv_vec2(100.0f, 100.0f)));
+    wo_step(ui, 640.0f, 480.0f, t_ns);
+    t_ns += 16000000LL;
+
+    mb = lnv_node_window_bounds(ui, menu);
+    first_b = lnv_node_window_bounds(ui, items[0]);
+    last_b = lnv_node_window_bounds(ui, items[39]);
+    LNV_CHECK(mb.y >= 0.0f);
+    LNV_CHECK(mb.y + mb.h <= 480.5f);
+    LNV_CHECK(last_b.y + last_b.h > mb.y + mb.h); /* must overflow when unopened */
+
+    /* End moves focus to last item and scrolls it inside window bounds. */
+    ev = wo_key_ev(LNV_KEY_END, 0u, t_ns);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, 640.0f, 480.0f, t_ns);
+    t_ns += 16000000LL;
+    LNV_CHECK(lnv_node_eq(lnv_ui_focused(ui), items[39]));
+    last_b = lnv_node_window_bounds(ui, items[39]);
+    LNV_CHECK(last_b.y >= mb.y && last_b.y + last_b.h <= mb.y + mb.h + 0.5f);
+    LNV_CHECK(last_b.y + last_b.h <= 480.5f);
+
+    /* Home returns to first item at top. */
+    ev = wo_key_ev(LNV_KEY_HOME, 0u, t_ns);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, 640.0f, 480.0f, t_ns);
+    t_ns += 16000000LL;
+    LNV_CHECK(lnv_node_eq(lnv_ui_focused(ui), items[0]));
+    first_b = lnv_node_window_bounds(ui, items[0]);
+    LNV_CHECK(first_b.y >= mb.y && first_b.y + first_b.h <= mb.y + mb.h + 0.5f);
+
+    /* Wheel scroll down moves items upward; check top stays inside menu. */
+    y_before = first_b.y;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_WHEEL;
+    ev.timestamp_ns = t_ns;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.x = mb.x + mb.w * 0.5f;
+    ev.u.pointer.y = mb.y + mb.h * 0.5f;
+    ev.u.pointer.wheel_y = -2.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, 640.0f, 480.0f, t_ns);
+    t_ns += 16000000LL;
+    y_after = lnv_node_window_bounds(ui, items[0]).y;
+    LNV_CHECK(y_after < y_before - 1.0f);
+
+    /* Wheel back to top resets position cleanly. */
+    ev.u.pointer.wheel_y = 10.0f;
+    ev.timestamp_ns = t_ns;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, 640.0f, 480.0f, t_ns);
+    t_ns += 16000000LL;
+    LNV_CHECK(fabsf(lnv_node_window_bounds(ui, items[0]).y - y_before) < 0.5f);
+
+    /* Bottom arrow band hit-test returns menu itself, and hover-scroll advances with zero heap allocations. */
+    hit = lnv_ui_hit_test(ui, lnv_vec2(mb.x + mb.w * 0.5f, mb.y + mb.h - 10.0f));
+    LNV_CHECK(lnv_node_eq(hit, menu));
+    ev = wo_ptr_ev(LNV_EVENT_POINTER_MOVE, 0u, mb.x + mb.w * 0.5f, mb.y + mb.h - 10.0f, t_ns);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, 640.0f, 480.0f, t_ns);
+    t_ns += 35000000LL;
+    y_before = lnv_node_window_bounds(ui, items[0]).y;
+    ca.alloc_count = 0u;
+    ca.realloc_count = 0u;
+    for (i = 0; i < 10; ++i) {
+        wo_step(ui, 640.0f, 480.0f, t_ns);
+        t_ns += 35000000LL;
+    }
+    y_after = lnv_node_window_bounds(ui, items[0]).y;
+    LNV_CHECK(y_after < y_before - 10.0f);
+    LNV_CHECK_EQ_U64(ca.alloc_count, 0u);
+    LNV_CHECK_EQ_U64(ca.realloc_count, 0u);
+
+    /* Top arrow band scrolls back up with zero allocations. */
+    y_before = y_after;
+    ev = wo_ptr_ev(LNV_EVENT_POINTER_MOVE, 0u, mb.x + mb.w * 0.5f, mb.y + 10.0f, t_ns);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, 640.0f, 480.0f, t_ns);
+    t_ns += 35000000LL;
+    ca.alloc_count = 0u;
+    ca.realloc_count = 0u;
+    for (i = 0; i < 10; ++i) {
+        wo_step(ui, 640.0f, 480.0f, t_ns);
+        t_ns += 35000000LL;
+    }
+    y_after = lnv_node_window_bounds(ui, items[0]).y;
+    LNV_CHECK(y_after > y_before + 10.0f);
+    LNV_CHECK_EQ_U64(ca.alloc_count, 0u);
+    LNV_CHECK_EQ_U64(ca.realloc_count, 0u);
+
+    /* Leave arrow band and reset to top; open overflowing submenu via Right on item 0. */
+    ev = wo_key_ev(LNV_KEY_HOME, 0u, t_ns);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, 640.0f, 480.0f, t_ns);
+    t_ns += 16000000LL;
+    ev = wo_key_ev(LNV_KEY_RIGHT, 0u, t_ns);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, 640.0f, 480.0f, t_ns);
+    t_ns += 16000000LL;
+    smb = lnv_node_window_bounds(ui, sub_menu);
+    sub_y0 = lnv_node_window_bounds(ui, sub_items[0]).y;
+    LNV_CHECK(smb.y >= 0.0f && smb.y + smb.h <= 480.5f);
+    ev = wo_key_ev(LNV_KEY_END, 0u, t_ns);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, 640.0f, 480.0f, t_ns);
+    t_ns += 16000000LL;
+    sub_last_b = lnv_node_window_bounds(ui, sub_items[39]);
+    LNV_CHECK(sub_last_b.y >= smb.y && sub_last_b.y + sub_last_b.h <= smb.y + smb.h + 0.5f);
+    LNV_CHECK(lnv_node_window_bounds(ui, sub_items[0]).y < sub_y0 - 1.0f);
+
+    /* Repeated Down arrow steps past viewport bottom keep focused item visible inside menu bounds. */
+    for (i = 0; i < 30; ++i) {
+        LnvRect fb;
+        ev = wo_key_ev(LNV_KEY_DOWN, 0u, t_ns);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        wo_step(ui, 640.0f, 480.0f, t_ns);
+        t_ns += 16000000LL;
+        fb = lnv_node_window_bounds(ui, lnv_ui_focused(ui));
+        LNV_CHECK(fb.y >= mb.y && fb.y + fb.h <= mb.y + mb.h + 0.5f);
+    }
+
+    /* Repeated Up arrow steps back toward top keep focused item visible inside menu bounds. */
+    for (i = 0; i < 30; ++i) {
+        LnvRect fb;
+        ev = wo_key_ev(LNV_KEY_UP, 0u, t_ns);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        wo_step(ui, 640.0f, 480.0f, t_ns);
+        t_ns += 16000000LL;
+        fb = lnv_node_window_bounds(ui, lnv_ui_focused(ui));
+        LNV_CHECK(fb.y >= mb.y && fb.y + fb.h <= mb.y + mb.h + 0.5f);
+    }
+
+    /* Close and reopen resets scroll offset to 0. */
+    lnv_menu_close(ui, menu);
+    wo_step(ui, 640.0f, 480.0f, t_ns);
+    t_ns += 16000000LL;
+    LNV_CHECK_OK(lnv_menu_open_context(ui, menu, btn, lnv_vec2(100.0f, 100.0f)));
+    wo_step(ui, 640.0f, 480.0f, t_ns);
+    t_ns += 16000000LL;
+    mb = lnv_node_window_bounds(ui, menu);
+    first_b = lnv_node_window_bounds(ui, items[0]);
+    LNV_CHECK(first_b.y >= mb.y && first_b.y + first_b.h <= mb.y + mb.h + 0.5f);
+    LNV_CHECK(lnv_node_window_bounds(ui, items[39]).y + lnv_node_window_bounds(ui, items[39]).h > mb.y + mb.h);
+
+    lnv_node_destroy(ui, menu);
+    lnv_node_destroy(ui, sub_menu);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void wo_read_rgba_(LnvGpuDevice *dev, LnvGpuTexture tex, uint32_t w, uint32_t h, unsigned char *out_rgba)
+{
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer rb = {0u};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    uint32_t pitch = (w * 4u + 255u) & ~255u;
+    unsigned char *raw = (unsigned char *)malloc((size_t)pitch * (size_t)h);
+    uint32_t y;
+    LNV_REQUIRE(raw != NULL);
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)pitch * (uint64_t)h;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    memset(&reg, 0, sizeof(reg));
+    reg.width = w;
+    reg.height = h;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &reg, rb, 0u, pitch);
+    LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb, 0u, raw, (uint64_t)pitch * (uint64_t)h) == LNV_OK);
+    for (y = 0u; y < h; ++y) {
+        memcpy(out_rgba + (size_t)y * (size_t)w * 4u, raw + (size_t)y * (size_t)pitch, (size_t)w * 4u);
+    }
+    lnv_gpu_buffer_destroy(dev, rb);
+    free(raw);
+}
+
+static void wo_save_ppm_env_(const char *name, const unsigned char *rgba, uint32_t w, uint32_t h)
+{
+    char *dir = NULL;
+    char path[512];
+    FILE *fp = NULL;
+    uint32_t i;
+#ifdef _MSC_VER
+    size_t dlen = 0u;
+    if (_dupenv_s(&dir, &dlen, "LNV_SCAN_SHOT_DIR") != 0 || dir == NULL || dir[0] == '\0') {
+        free(dir);
+        return;
+    }
+#else
+    dir = getenv("LNV_SCAN_SHOT_DIR");
+    if (dir == NULL || dir[0] == '\0') return;
+#endif
+    (void)snprintf(path, sizeof(path), "%s/%s.ppm", dir, name);
+#ifdef _MSC_VER
+    if (fopen_s(&fp, path, "wb") != 0) fp = NULL;
+    free(dir);
+#else
+    fp = fopen(path, "wb");
+#endif
+    if (fp == NULL) return;
+    (void)fprintf(fp, "P6\n%u %u\n255\n", w, h);
+    for (i = 0u; i < w * h; ++i) {
+        (void)fwrite(rgba + (size_t)i * 4u, 1u, 3u, fp);
+    }
+    (void)fclose(fp);
+}
+
+static void test_menu_scroll_offscreen_pixels(void)
+{
+    struct ModeSpec {
+        const char *name;
+        bool dark;
+        float scale;
+        bool rtl;
+    };
+    static const struct ModeSpec k_modes[4] = {
+        {"menu_light", false, 1.0f, false},
+        {"menu_dark", true, 1.0f, false},
+        {"menu_150", false, 1.5f, false},
+        {"menu_rtl", false, 1.0f, true},
+    };
+    LnvContext *ctx = NULL;
+    LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvTextEngine *te = NULL;
+    LnvFontCollection *fc = NULL;
+    uint8_t *ttf = NULL;
+    size_t ttf_size = 0u;
+    LnvFontSource fsrc;
+    LnvFontCollectionDesc fcd;
+    size_t mi;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    gdd.backend = LNV_GPU_BACKEND_AUTO;
+#if !defined(__APPLE__) && !defined(__ANDROID__)
+    gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    if (lnv_gpu_device_create(ctx, &gdd, &dev) != LNV_OK) {
+        gdd.flags = 0u;
+        if (lnv_gpu_device_create(ctx, &gdd, &dev) != LNV_OK) {
+            lnv_context_destroy(ctx);
+            return;
+        }
+    }
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ttf = lnv_build_synth_multiscript_ttf("LnvTestSans", &ttf_size);
+    LNV_REQUIRE(ttf != NULL && ttf_size > 0u);
+    memset(&fsrc, 0, sizeof(fsrc));
+    memset(&fcd, 0, sizeof(fcd));
+    fsrc.data = ttf;
+    fsrc.data_size = ttf_size;
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &fsrc;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(te, &fcd, &fc) == LNV_OK);
+
+    for (mi = 0u; mi < 4u; ++mi) {
+        const struct ModeSpec *mspec = &k_modes[mi];
+        const float lw = 360.0f;
+        const float lh = 260.0f;
+        const uint32_t pw = (uint32_t)ceilf(lw * mspec->scale);
+        const uint32_t ph = (uint32_t)ceilf(lh * mspec->scale);
+        LnvUiDesc ud = lnv_ui_desc_default();
+        LnvUi *ui = NULL;
+        LnvTheme *th = NULL;
+        LnvNode root, anchor, menu, sub_dummy;
+        LnvNode items[28];
+        LnvEvent ev;
+        LnvGpuTextureDesc td;
+        LnvGpuTexture tex = {0u};
+        LnvRender2DTarget rt;
+        LnvCanvas *canvas = NULL;
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        unsigned char *px = (unsigned char *)malloc((size_t)pw * (size_t)ph * 4u);
+        LnvRect mb;
+        uint32_t x, y;
+        uint32_t red_outside = 0u, red_top_band = 0u, red_bot_band = 0u;
+        uint32_t top_arrow_ink = 0u, bot_arrow_ink = 0u;
+        unsigned char bg_r, bg_g, bg_b;
+        int64_t t_ns = 10000000LL;
+        char label[32];
+        int i;
+
+        LNV_REQUIRE(px != NULL);
+        ud.render2d = r2d;
+        ud.text = te;
+        ud.fonts = fc;
+        LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) ==
+                    LNV_OK);
+        if (mspec->dark) {
+            LNV_REQUIRE(lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, NULL, &th) == LNV_OK);
+            LNV_CHECK_OK(lnv_ui_set_theme(ui, th));
+        }
+        root = lnv_ui_root(ui);
+        if (mspec->rtl) {
+            LNV_CHECK_OK(lnv_node_set_enum(ui, root, LNV_PROP_DIRECTION, 2u /* rtl */));
+        }
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_BUTTON, &anchor));
+        LNV_CHECK_OK(lnv_node_set_string(ui, anchor, LNV_PROP_TEXT, "Menu"));
+        LNV_CHECK_OK(lnv_node_append(ui, root, anchor));
+
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_MENU, &sub_dummy));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_MENU, &menu));
+        for (i = 0; i < 28; ++i) {
+            LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &items[i]));
+            (void)snprintf(label, sizeof(label), "Menu Item %02d", i);
+            LNV_CHECK_OK(lnv_node_set_string(ui, items[i], LNV_PROP_TEXT, label));
+            if (i == 0 || i == 27) {
+                LnvValue cv;
+                memset(&cv, 0, sizeof(cv));
+                cv.type = LNV_VALUE_BRUSH;
+                cv.u.brush = lnv_paint_solid(lnv_color8(255u, 0u, 0u, 255u));
+                LNV_CHECK_OK(lnv_node_set(ui, items[i], LNV_PROP_BACKGROUND, &cv));
+            }
+            if (i == 2) {
+                LNV_CHECK_OK(lnv_node_set_bool(ui, items[i], LNV_PROP_CHECKABLE, true));
+                LNV_CHECK_OK(lnv_node_set_bool(ui, items[i], LNV_PROP_CHECKED, true));
+                LNV_CHECK_OK(lnv_node_set_string(ui, items[i], LNV_PROP_SHORTCUT_TEXT, "Ctrl+S"));
+            }
+            if (i == 3) {
+                LnvValue nv;
+                memset(&nv, 0, sizeof(nv));
+                nv.type = LNV_VALUE_NODE;
+                nv.u.node = sub_dummy;
+                LNV_CHECK_OK(lnv_node_set(ui, items[i], LNV_PROP_SUBMENU, &nv));
+            }
+            LNV_CHECK_OK(lnv_node_append(ui, menu, items[i]));
+        }
+
+        fi.width = lw;
+        fi.height = lh;
+        fi.content_scale = mspec->scale;
+        fi.time_ns = t_ns;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        t_ns += 16000000LL;
+
+        LNV_CHECK_OK(lnv_menu_open_context(ui, menu, anchor, lnv_vec2(mspec->rtl ? 260.0f : 80.0f, 10.0f)));
+        fi.time_ns = t_ns;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        t_ns += 16000000LL;
+
+        mb = lnv_node_window_bounds(ui, menu);
+        /* Scroll partway down so item 0 (red) is clipped above top band and item 27 (red) is below bottom band. */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_WHEEL;
+        ev.timestamp_ns = t_ns;
+        ev.u.pointer.pointer_id = 1u;
+        ev.u.pointer.x = mb.x + mb.w * 0.5f;
+        ev.u.pointer.y = mb.y + mb.h * 0.5f;
+        ev.u.pointer.wheel_y = -2.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        fi.time_ns = t_ns;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        mb = lnv_node_window_bounds(ui, menu);
+
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.width = pw;
+        td.height = ph;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        memset(&rt, 0, sizeof(rt));
+        rt.size = (uint32_t)sizeof(rt);
+        rt.texture = tex;
+        rt.load = LNV_GPU_LOAD_CLEAR;
+        rt.clear_color = lnv_color8(240u, 242u, 246u, 255u);
+        rt.content_scale = mspec->scale;
+        rt.time_ns = fi.time_ns;
+        LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+        LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+        wo_read_rgba_(dev, tex, pw, ph, px);
+        wo_save_ppm_env_(mspec->name, px, pw, ph);
+
+        /* Sample menu surface background color inside the top arrow band left corner. */
+        {
+            uint32_t sx = (uint32_t)((mb.x + 12.0f) * mspec->scale);
+            uint32_t sy = (uint32_t)((mb.y + 12.0f) * mspec->scale);
+            const unsigned char *bp = px + ((size_t)sy * (size_t)pw + sx) * 4u;
+            bg_r = bp[0];
+            bg_g = bp[1];
+            bg_b = bp[2];
+        }
+
+        /* Assert zero red bleed outside menu bounds and inside both arrow bands. */
+        {
+            uint32_t mx0 = (uint32_t)floorf(fmaxf(0.0f, mb.x * mspec->scale));
+            uint32_t my0 = (uint32_t)floorf(fmaxf(0.0f, mb.y * mspec->scale));
+            uint32_t mx1 = (uint32_t)ceilf(fminf((float)pw, (mb.x + mb.w) * mspec->scale));
+            uint32_t my1 = (uint32_t)ceilf(fminf((float)ph, (mb.y + mb.h) * mspec->scale));
+            uint32_t top_end = (uint32_t)floorf((mb.y + 20.0f) * mspec->scale);
+            uint32_t bot_start = (uint32_t)ceilf((mb.y + mb.h - 20.0f) * mspec->scale);
+            for (y = 0u; y < ph; ++y) {
+                for (x = 0u; x < pw; ++x) {
+                    const unsigned char *p = px + ((size_t)y * (size_t)pw + x) * 4u;
+                    bool is_red = (p[0] > 200u && p[1] < 45u && p[2] < 45u);
+                    if (x < mx0 || x >= mx1 || y < my0 || y >= my1) {
+                        if (is_red) red_outside++;
+                    } else if (y < top_end) {
+                        if (is_red) red_top_band++;
+                    } else if (y >= bot_start) {
+                        if (is_red) red_bot_band++;
+                    }
+                }
+            }
+            /* Assert chevron arrow ink pixels present near center of both top and bottom arrow bands. */
+            {
+                uint32_t cx0 = (uint32_t)floorf((mb.x + mb.w * 0.5f - 10.0f) * mspec->scale);
+                uint32_t cx1 = (uint32_t)ceilf((mb.x + mb.w * 0.5f + 10.0f) * mspec->scale);
+                uint32_t ty0 = (uint32_t)floorf((mb.y + 5.0f) * mspec->scale);
+                uint32_t ty1 = (uint32_t)ceilf((mb.y + 22.0f) * mspec->scale);
+                uint32_t by0 = (uint32_t)floorf((mb.y + mb.h - 22.0f) * mspec->scale);
+                uint32_t by1 = (uint32_t)ceilf((mb.y + mb.h - 5.0f) * mspec->scale);
+                for (y = ty0; y < ty1 && y < ph; ++y) {
+                    for (x = cx0; x < cx1 && x < pw; ++x) {
+                        const unsigned char *p = px + ((size_t)y * (size_t)pw + x) * 4u;
+                        int diff = abs((int)p[0] - (int)bg_r) + abs((int)p[1] - (int)bg_g) + abs((int)p[2] - (int)bg_b);
+                        if (diff > 32) top_arrow_ink++;
+                    }
+                }
+                for (y = by0; y < by1 && y < ph; ++y) {
+                    for (x = cx0; x < cx1 && x < pw; ++x) {
+                        const unsigned char *p = px + ((size_t)y * (size_t)pw + x) * 4u;
+                        int diff = abs((int)p[0] - (int)bg_r) + abs((int)p[1] - (int)bg_g) + abs((int)p[2] - (int)bg_b);
+                        if (diff > 32) bot_arrow_ink++;
+                    }
+                }
+            }
+        }
+        LNV_CHECK_EQ_U64(red_outside, 0u);
+        LNV_CHECK_EQ_U64(red_top_band, 0u);
+        LNV_CHECK_EQ_U64(red_bot_band, 0u);
+        LNV_CHECK(top_arrow_ink > 4u);
+        LNV_CHECK(bot_arrow_ink > 4u);
+
+        lnv_gpu_texture_destroy(dev, tex);
+        free(px);
+        lnv_node_destroy(ui, menu);
+        lnv_node_destroy(ui, sub_dummy);
+        if (th != NULL) lnv_theme_release(th);
+        lnv_ui_destroy(ui);
+    }
+
+    lnv_font_collection_release(fc);
+    free(ttf);
+    lnv_text_engine_destroy(te);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_widgets_overlays) = {
     {"ui.widgets.overlays.menu_cascade_hover_cycle_command_and_semantics",
      test_menu_cascade_hover_cycle_command_and_semantics},
+    {"ui.widgets.overlays.menu_scroll_long_menu_wheel_kb_hover_and_submenu",
+     test_menu_scroll_long_menu_wheel_kb_hover_and_submenu},
+    {"ui.widgets.overlays.menu_scroll_offscreen_pixels", test_menu_scroll_offscreen_pixels},
     {"ui.widgets.overlays.dialog_modal_dismissible_close_nested_and_inheritance",
      test_dialog_modal_dismissible_close_nested_and_inheritance},
     {"ui.widgets.overlays.tab_view_state_visibility_close_semantics_and_overflow",
