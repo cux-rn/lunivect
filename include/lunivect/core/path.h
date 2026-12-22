@@ -28,6 +28,31 @@ typedef struct LnvPathData {     /* borrowed for the call */
     uint32_t point_count;        /* must equal the points the verbs consume */
 } LnvPathData;
 
+/* ==== Fill rule and stroke enumerations (moved from render2d.h, FX02-OQ-1 B) =================== */
+
+/** Winding fill rule for vector paths and clip masks. @stability stable */
+typedef uint32_t LnvFillRule;
+#define LNV_FILL_NONZERO 0u
+#define LNV_FILL_EVEN_ODD 1u
+
+/** Stroke alignment for closed shapes (rects, rounded rects, ellipses, paths). @stability stable */
+typedef uint32_t LnvStrokeAlign;     /* closed shapes: rects, rounded rects, ellipses */
+#define LNV_STROKE_CENTER 0u         /* with pixel snapping on, odd physical widths shift 0.5 px inward so both edges align */
+#define LNV_STROKE_INSIDE 1u         /* CSS borders */
+#define LNV_STROKE_OUTSIDE 2u
+
+/** Stroke end-cap style for open shapes. @stability stable */
+typedef uint32_t LnvStrokeCap;       /* open shapes: lines, polylines, arcs */
+#define LNV_STROKE_CAP_BUTT 0u
+#define LNV_STROKE_CAP_ROUND 1u
+#define LNV_STROKE_CAP_SQUARE 2u
+
+/** Stroke corner-join style for polylines and paths. @stability stable */
+typedef uint32_t LnvStrokeJoin;      /* polylines and paths */
+#define LNV_STROKE_JOIN_ROUND 0u
+#define LNV_STROKE_JOIN_MITER 1u
+#define LNV_STROKE_JOIN_BEVEL 2u
+
 /**
  * Check that `path` is well-formed: every verb is known, `point_count` equals the exact number of
  * points consumed by `verbs` (without overflow), and every coordinate is finite.

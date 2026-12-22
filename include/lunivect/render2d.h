@@ -233,10 +233,6 @@ typedef struct LnvCanvasLayer {
 
 #define LNV_CANVAS_MAX_PATH_POINTS 65536u
 
-typedef uint32_t LnvFillRule;
-#define LNV_FILL_NONZERO 0u
-#define LNV_FILL_EVEN_ODD 1u
-
 /**
  * Intersect the active clip region with an arbitrary vector path rasterized into a pooled R8 mask
  * texture (RFC-0007 §3, §7). Supports nesting with scissor, analytical SDF clips, and other path
@@ -321,21 +317,6 @@ LNV_INLINE LnvPaint lnv_paint_solid(LnvColor8 color)
     p.spread = LNV_GRADIENT_PAD;
     return p;
 }
-
-typedef uint32_t LnvStrokeAlign;     /* closed shapes: rects, rounded rects, ellipses */
-#define LNV_STROKE_CENTER 0u         /* with pixel snapping on, odd physical widths shift 0.5 px inward so both edges align */
-#define LNV_STROKE_INSIDE 1u         /* CSS borders */
-#define LNV_STROKE_OUTSIDE 2u
-
-typedef uint32_t LnvStrokeCap;       /* open shapes: lines, polylines, arcs */
-#define LNV_STROKE_CAP_BUTT 0u
-#define LNV_STROKE_CAP_ROUND 1u
-#define LNV_STROKE_CAP_SQUARE 2u
-
-typedef uint32_t LnvStrokeJoin;      /* polylines and paths */
-#define LNV_STROKE_JOIN_ROUND 0u
-#define LNV_STROKE_JOIN_MITER 1u
-#define LNV_STROKE_JOIN_BEVEL 2u
 
 typedef struct LnvStroke {
     float width;                     /* DIP, > 0 */

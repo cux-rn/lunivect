@@ -136,7 +136,7 @@ LNV_INLINE LnvCornerShape lnv_corner_shape_from_css_superellipse(float r, float 
  *   n(s) = -1 / log2(1 - (1 - 1/sqrt(2)) / (1 + s))
  *   (s = 0 -> n = 2.0, s = 0.6 -> n ~= 3.428, s = 1.0 -> n ~= 4.377).
  * Measured symmetric Hausdorff deviation vs exact Figma cubic Bezier corner:
- *   - with L_eff = (1 + s) * R: <= 3.1% of R at s = 0.6, <= 9.0% of R over s in [0, 1].
+ *   - with L_eff = (1 + s) * R: <= 1.65% of R at s = 0.6, <= 1.81% of R over s in [0, 1].
  *   - WARNING: using n with unscaled L = R deviates up to 23.1% of R at s = 1.0.
  * Non-finite inputs clamp to s = 0 (n = 2.0f).
  * @thread any-thread

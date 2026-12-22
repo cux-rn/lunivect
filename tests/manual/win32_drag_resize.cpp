@@ -167,7 +167,7 @@ IDXGIOutputDuplication *open_duplication(ID3D11Device **dev, ID3D11DeviceContext
     IDXGIFactory1 *factory = nullptr;
     IDXGIAdapter1 *adapter = nullptr;
     HMONITOR mon = MonitorFromWindow(g_back, MONITOR_DEFAULTTOPRIMARY);
-    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory))) return nullptr;
+    if (FAILED(CreateDXGIFactory1(IID_IDXGIFactory1, (void **)&factory))) return nullptr;
     for (UINT i = 0; factory->EnumAdapters1(i, &adapter) == S_OK; ++i) {
         IDXGIOutput *output = nullptr;
         for (UINT j = 0; adapter->EnumOutputs(j, &output) == S_OK; ++j) {
