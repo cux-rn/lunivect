@@ -49,6 +49,20 @@ ffmpeg -f lavfi -i "$SWEEP" -c:a aac -b:a 96k -fflags +bitexact -flags:a +bitexa
 ffmpeg -f lavfi -i "$SWEEP" -c:a alac -sample_fmt s16p -fflags +bitexact -flags:a +bitexact -map_metadata -1 chirp_alac_44100.m4a
 ```
 
+## Picture and Sound (`T5-OPUS-P`)
+
+For tests that read both tracks at a time. Picture `n` is a flat gray of luma `16 + 4 n`, the sound is the sweep above for 2 s. Encoded with FFmpeg 7.1 (gyan.dev essentials build, `libaom-av1` and `aac`).
+
+| File | Container / Codec | Specs | Size | SHA-256 |
+|---|---|---|---:|---|
+| `av1_aac_numbered.mp4` | MP4 / AV1 + AAC-LC | 64×64, 25 fps, 50 frames, GOP=15; 44.1 kHz mono, 2 s | 20,218 B | `5057f245f5f287afc00ab1f0665f60414d66140fae5d59c784b3c0e5a190a07f` |
+
+```bash
+ffmpeg -f lavfi -i "color=c=black:s=64x64:r=25:d=2,geq=lum='16+4*N':cb=128:cr=128" -f lavfi -i "aevalsrc=0.4*sin(2*PI*(200*t+900*t*t)):s=44100:d=2" \\
+  -c:v libaom-av1 -crf 4 -b:v 0 -cpu-used 6 -g 15 -keyint_min 15 -lag-in-frames 0 -pix_fmt yuv420p -c:a aac -b:a 64k \\
+  -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -map_metadata -1 av1_aac_numbered.mp4
+```
+
 ## MP3 Fixture (`T5-OPUS-A`)
 
 The same sweep. The first frame (182 bytes) holds only the Xing/LAME tag; the 40 frames after it use the bit reservoir, so decoding a frame needs data of up to four frames before it. The first of them needs none, so a test can repeat the 40 frames to get a long file.

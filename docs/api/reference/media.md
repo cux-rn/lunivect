@@ -325,7 +325,8 @@ typedef struct LnvMediaReader {
 ```
 
 Custom stream reader callbacks. `read`/`seek`/`tell`/`total_size`/`get_fd`/`close` are called
-on whichever thread currently uses the LnvMediaSource (the feeder thread once attached).
+on whichever thread currently uses the LnvMediaSource (the feeder thread once attached; for a file with picture and
+sound also threads of the system's decoders), but never by two threads at a time.
 `cancel` (optional) must be thread-safe and idempotent; invoked from [owner-thread] during
 `lnv_media_audio_feeder_destroy` to unblock a slow `read`.
 
@@ -884,7 +885,8 @@ Writes actual landed frame index to `*out_actual_frame` if non-NULL.
 
 @thread any-thread (not concurrent on same instance)
 @ownership Mutates decoder stream position.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, or LNV_ERR_INVALID_DATA.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, LNV_ERR_INVALID_DATA, or
+        LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
 
 ### Pull-Based Video Decoder & Video Frames (RFC-0019 §3.4)

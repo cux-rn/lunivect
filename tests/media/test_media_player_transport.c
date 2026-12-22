@@ -1673,6 +1673,96 @@ static void test_video_with_a_slow_timer(void)
 #endif
 }
 
+/* A fast forward that cannot keep up shows key frames only. An owner that looks seldom must not make the worker decode
+ * the same one again and again until then. */
+#if defined(LNV_TEST_MEDIA_DAV1D)
+typedef struct CountedReader_ {
+    uint8_t  data[8192];
+    size_t   size;
+    size_t   pos;
+    uint32_t reads;
+} CountedReader_;
+
+static int64_t cr_read_(void *user, void *out_buf, size_t bytes)
+{
+    CountedReader_ *c = (CountedReader_ *)user;
+    size_t left = c->pos < c->size ? c->size - c->pos : 0u;
+    size_t n = bytes < left ? bytes : left;
+    if (n > 0u) memcpy(out_buf, c->data + c->pos, n);
+    c->pos += n;
+    c->reads++;
+    return (int64_t)n;
+}
+
+static int64_t cr_seek_(void *user, int64_t offset, LnvMediaSeekOrigin origin)
+{
+    CountedReader_ *c = (CountedReader_ *)user;
+    int64_t to = offset + (origin == LNV_MEDIA_SEEK_CUR ? (int64_t)c->pos : origin == LNV_MEDIA_SEEK_END ? (int64_t)c->size : 0);
+    if (to < 0) return -1;
+    c->pos = (size_t)to;
+    return to;
+}
+
+static int64_t cr_size_(void *user) { return (int64_t)((CountedReader_ *)user)->size; }
+#endif
+
+static void test_key_frames_for_a_slow_owner(void)
+{
+#if !defined(LNV_TEST_MEDIA_DAV1D)
+    printf("  SKIP media.player.key_frames_for_a_slow_owner: LNV_MEDIA_CODEC_AV1=OFF\n");
+#else
+    static CountedReader_ c;
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaPlayer *player = NULL;
+    LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
+    LnvMediaPresentedFrame pf;
+    LnvMediaPlayerEvent ev;
+    LnvMediaPosition pos;
+    LnvMediaReader reader;
+    char path[512];
+    bool key_frames = false;
+    FILE *fp;
+
+    snprintf(path, sizeof(path), "%s/%s", LNV_MEDIA_FIXTURES_DIR, "av1_bt709_8bit_gop15.ivf");
+    fp = fopen(path, "rb");
+    LNV_REQUIRE(fp != NULL);
+    memset(&c, 0, sizeof(c));
+    c.size = fread(c.data, 1u, sizeof(c.data), fp);
+    (void)fclose(fp);
+    LNV_REQUIRE(c.size > 0u && c.size < sizeof(c.data));
+    memset(&reader, 0, sizeof(reader));
+    reader.size = (uint32_t)sizeof(reader);
+    reader.user = &c;
+    reader.read = cr_read_;
+    reader.seek = cr_seek_;
+    reader.total_size = cr_size_;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_open_reader(ctx, &reader, NULL, &src) == LNV_OK);
+    pd.flags = LNV_MEDIA_PLAYER_MANUAL | LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO;
+    LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+    LNV_CHECK_OK(lnv_media_player_set_rate(player, 4.0f));
+    LNV_CHECK_OK(lnv_media_player_play(player));
+    LNV_CHECK_OK(lnv_media_player_position(player, &pos));
+    LNV_CHECK_OK(lnv_media_player_step_manual(player, 1u, 0u));
+    LNV_CHECK_OK(lnv_media_player_acquire_frame(player, pos.host_time_ns + 100000000LL, &pf));
+    LNV_CHECK_OK(lnv_media_player_step_manual(player, 1u, 0u));
+    LNV_CHECK_OK(lnv_media_player_acquire_frame(player, pos.host_time_ns + 120000000LL, &pf));
+    while (lnv_media_player_poll_event(player, &ev)) {
+        if (ev.type == LNV_MEDIA_EVENT_KEYFRAME_FALLBACK) key_frames = ev.active;
+    }
+    LNV_CHECK(key_frames);
+    LNV_CHECK_OK(lnv_media_player_position(player, &pos));
+    c.reads = 0u;
+    LNV_CHECK_OK(lnv_media_player_step_manual(player, 100u, 0u));
+    LNV_CHECK(c.reads > 0u && c.reads <= 16u);
+    lnv_media_player_destroy(player);
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+#endif
+}
+
 LNV_TEST_SUITE(media_player_transport) = {
 #if defined(LNV_HAS_AUDIO)
     {"media.player.ended_reaches_a_player_without_video", test_ended_reaches_a_player_without_video},
@@ -1723,5 +1813,6 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.video_loop_shows_every_frame", test_video_loop_shows_every_frame},
     {"media.player.video_nobody_fetches_still_ends", test_video_nobody_fetches_still_ends},
     {"media.player.video_with_a_slow_timer", test_video_with_a_slow_timer},
+    {"media.player.key_frames_for_a_slow_owner", test_key_frames_for_a_slow_owner},
 };
 LNV_TEST_SUITE_COUNT(media_player_transport);

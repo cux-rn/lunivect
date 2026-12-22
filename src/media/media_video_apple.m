@@ -685,12 +685,12 @@ static bool mac_vt_materialize_url_(LnvMediaSource *src, MacVtDecImpl_ *im, char
             return false;
         }
         im->owns_temp_file = true;
-        if (lnv_mr_seek_(&src->reader, 0, LNV_MEDIA_SEEK_SET) < 0) {
+        if (!src->reader.is_seekable) {
             close(fd);
             return false;
         }
         for (;;) {
-            int64_t got = lnv_mr_read_(&src->reader, buf, sizeof(buf));
+            int64_t got = lnv_mr_read_at_(&src->reader, (int64_t)copied, buf, sizeof(buf));
             if (got < 0) { close(fd); return false; }
             if (got == 0) break;
             if (copied + (uint64_t)got > LNV_APPLE_MAX_TEMP_BYTES) { close(fd); return false; }

@@ -6,6 +6,7 @@
 #define LUNIVECT_MEDIA_INTERNAL_H
 
 #include "lunivect/media.h"
+#include "lunivect/core/thread.h"
 #include "lunivect/core/time.h"
 
 #include <math.h>
@@ -208,10 +209,22 @@ typedef struct LnvMediaReader_ {
     size_t              prefix_len;
     size_t              prefix_pos;
     bool                use_prefix;
+
+    /* Picture and sound of one file are read by different threads, also by some that belong to the system's decoders. */
+    LnvMutex            at_mutex;
+    bool                has_at_mutex;
 } LnvMediaReader_;
 
 int64_t lnv_mr_read_(LnvMediaReader_ *r, void *out_buf, size_t bytes);
 bool    lnv_mr_read_exact_(LnvMediaReader_ *r, void *out_buf, size_t bytes);
+/* Read from a position, for decoders: any number of threads may do so at a time. The two above share one position and
+ * are for one thread, when a source is opened. A stream that cannot seek ignores `offset` and goes on where it is. */
+int64_t lnv_mr_read_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes);
+bool    lnv_mr_read_exact_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes);
+#if defined(_WIN32)
+/* The position of a Media Foundation byte stream after a seek, or -1. */
+int64_t lnv_mf_stream_seek_(LnvMediaReader_ *r, uint64_t pos, int64_t offset, bool relative);
+#endif
 int64_t lnv_mr_seek_(LnvMediaReader_ *r, int64_t offset, LnvMediaSeekOrigin origin);
 int64_t lnv_mr_tell_(LnvMediaReader_ *r);
 int64_t lnv_mr_size_(LnvMediaReader_ *r);
