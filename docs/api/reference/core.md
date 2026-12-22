@@ -4771,6 +4771,7 @@ typedef struct LnvSettingsLoadReport {
     bool fell_back_to_defaults;       /* true when layer was cleared in memory */
     char backup_path[512];            /* preserved .corrupt.* path when corrupt == true and writable */
     char diagnostic[256];             /* short UTF-8 error summary */
+    uint32_t skipped_keys;            /* reserved for Decision E single-key tolerance */
 } LnvSettingsLoadReport;
 ```
 
@@ -4919,10 +4920,12 @@ Removes `key` from `layer`, recording an unset tombstone for merge and revealing
 LNV_API LnvResult lnv_settings_clear_layer(LnvSettings *s, LnvSettingsLayer layer);
 ```
 
-Clears all keys, dirty tracking, and any read-only lock on `layer`.
+Clears all keys, dirty tracking, and any in-memory read-only lock on `layer`.
+Marks `layer` for full replacement on the next `lnv_settings_save_file`.
+Note (Decision D): does NOT allow overwriting an on-disk future-version file at its original path.
 @thread owner-thread
 @ownership None.
-@return LNV_OK, or LNV_ERR_INVALID_ARGUMENT on invalid `s`/`layer`.
+@return LNV_OK, LNV_ERR_WRONG_THREAD, or LNV_ERR_INVALID_ARGUMENT on invalid `s`/`layer`.
 
 #### `lnv_settings_get_type`
 
@@ -5016,11 +5019,12 @@ LNV_API LnvResult lnv_settings_load_json(LnvSettings *s, LnvSettingsLayer layer,
 ```
 
 Loads a versioned JSON document into `layer` (USER or WORKSPACE only).
-Format version > 1 clears `layer`, marks it read-only, and returns LNV_ERR_UNSUPPORTED.
-Corrupt JSON/limits/duplicate keys clear `layer` and return LNV_ERR_INVALID_DATA.
+Skips an optional leading UTF-8 BOM. Format version > 1 clears `layer`, marks it read-only,
+and returns LNV_ERR_UNSUPPORTED. Corrupt JSON/limits/duplicate keys clear `layer` and return
+LNV_ERR_INVALID_DATA. Marks `layer` for full replacement on the next `lnv_settings_save_file`.
 @thread owner-thread
-@ownership Borrows `json` and optional `out_report`.
-@return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+@ownership Borrows `json` and optional `out_report` (honors `out_report->size`).
+@return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA, LNV_ERR_WRONG_THREAD, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
 
 #### `lnv_settings_save_json`
 
@@ -5031,9 +5035,10 @@ LNV_API LnvResult lnv_settings_save_json(const LnvSettings *s, LnvSettingsLayer 
 
 Serializes `layer` (USER or WORKSPACE only) as versioned JSON into `out_json`,
 preserving unknown keys, `max(loaded_schema_version, app_schema_version)`, and decimal points on doubles.
+Rejects serialized output exceeding `LNV_SETTINGS_MAX_JSON_BYTES` with LNV_ERR_LIMIT_EXCEEDED.
 @thread owner-thread
 @ownership Appends to caller-owned `out_json`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+@return LNV_OK, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
 
 #### `lnv_settings_load_file`
 
@@ -5045,10 +5050,11 @@ LNV_API LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer,
 Loads a versioned JSON settings file into `layer` (USER or WORKSPACE only).
 Missing files return LNV_OK with `file_missing = true`.
 Format version > 1 never modifies or renames the file and marks `layer` read-only.
-Corrupt files are preserved via best-effort rename to `<real_path>.corrupt.<epoch_sec>`.
+Corrupt non-symlink files are preserved via best-effort rename to `<real_path>.corrupt.<epoch_sec>`.
+Corrupt symlink targets (Decision A) are never renamed or overwritten; `read_only = true`.
 @thread owner-thread
-@ownership Borrows `path_utf8` and optional `out_report`.
-@return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+@ownership Borrows `path_utf8` and optional `out_report` (honors `out_report->size`).
+@return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
 
 #### `lnv_settings_save_file`
 
@@ -5057,13 +5063,16 @@ LNV_API LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer,
                                          const char *path_utf8);
 ```
 
-Re-reads the current on-disk file, merges this instance's dirty keys (including unset tombstones),
-resolves symlinks (max 32 hops), preserves POSIX mode bits, writes a sibling temp file, flushes, and
-atomically replaces the resolved target without destroying symlinks.
-Returns LNV_ERR_PRECONDITION if `layer` is read-only due to a newer on-disk format version.
+Persists `layer` atomically to `path_utf8`.
+When saving to the same path after normal edits, re-reads the current on-disk file and merges
+this instance's dirty keys (including unset tombstones). After `clear_layer`, `load_json`, or
+when saving to a different path, writes the full layer (Decision B). Corrupt non-symlink disk
+files are backed up before writing the full layer (Decision C). Rejects > 1 MiB output with
+LNV_ERR_LIMIT_EXCEEDED without modifying disk or dirty tracking. Never overwrites on-disk
+future-version files (Decision D) or symlinked corrupt/WORKSPACE-dangling targets (Decision A).
 @thread owner-thread
 @ownership Borrows `path_utf8`.
-@return LNV_OK, LNV_ERR_PRECONDITION, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+@return LNV_OK, LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
 
 #### `lnv_settings_add_listener`
 

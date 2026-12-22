@@ -1010,20 +1010,28 @@ LNV_API LnvResult lnv_undo_stack_set_listener(LnvUndoStack *stack, LnvUndoListen
 1. **三层优先级（由高到低）**：`WORKSPACE -> USER -> DEFAULT`。`unset` 某层键后自动显露下一层值。
 2. **高版本文件只读保护（绝不当损坏文件改名）**：
    - 文件格式：`{"version":1,"schema_version":<uint32>,"values":{...}}`；
-   - **格式 `version > 1`（未来高版本）**：**绝不改名、绝不备份、绝不修改磁盘文件**！加载时清空该层内存（回退下层默认值），将目标层标记为**只读**，在 `LnvSettingsLoadReport` 置 `newer_version = true`、`corrupt = false`、`fell_back_to_defaults = true`、`read_only = true`，并返回 `LNV_ERR_UNSUPPORTED`；之后该层调用 `lnv_settings_save_file` 返回 `LNV_ERR_PRECONDITION`（直至显式 `clear_layer` 或用户另行确认）；
-   - **`version == 1` 但 `schema_version > app_schema_version`**：照常加载全部合法键值，内存与写盘时**原样保留未知键**，且保存时写出 `max(loaded_schema_version, app_schema_version)`，**绝不降低版本号**；
-   - **`version == 1` 且 `schema_version < app_schema_version`**：调用可选 `migrate` 回调升级内存数据；
-   - **真正损坏的文件**（`version == 0`、非正整数、JSON 语法错、重复键、非法 UTF-8/NaN/Inf 或超硬上限）：清空目标层内存回退默认值，**保留损坏磁盘文件**（尝试重命名至同目录 `<real_path>.corrupt.<epoch_sec>`，无写权限则保持原文件不动绝不截断），填写 `report.corrupt = true` / `backup_path` 并返回 `LNV_ERR_INVALID_DATA`；文件不存在返回 `LNV_OK` 且 `report.file_missing = true`。
+   - **格式 `version > 1`（未来高版本）**：**绝不改名、绝不备份、绝不修改磁盘文件**！解析器先用宽松上限只探测根对象的 `version`（含超深、超 1 MiB、小数或超大整数），判定为未来高版本即按此分支处理。加载时清空该层内存（回退下层默认值），将目标层标记为**只读**，在 `LnvSettingsLoadReport` 置 `newer_version = true`、`corrupt = false`、`fell_back_to_defaults = true`、`read_only = true`，并返回 `LNV_ERR_UNSUPPORTED`；高版本的文件永远不会被低版本改写。`clear_layer` 只解锁内存里的这一层，之后可以存到别的路径；存到原来的路径仍然返回 `LNV_ERR_PRECONDITION`（想重新开始，由用户删除那个文件）；
+   - **`version == 1` 但 `schema_version > app_schema_version`**：照常加载全部合法键值，内存与写盘时**原样保留未知键**，且保存时写出 `max(loaded_schema_version, app_schema_version)`，**绝不降低版本号**；缺少 `schema_version` 按 `1` 处理（后续 PR 落地完整单键容错，详见定案 E）；
+   - **`version == 1` 且 `schema_version < app_schema_version`**：调用可选 `migrate` 回调升级内存数据；迁移失败时置目标层只读并保留旧 `schema_version`，加载引起的监听器通知在迁移之后触发；
+   - **真正损坏的文件**（`version == 0`、非正整数、JSON 语法错、重复键、非法 UTF-8/NaN/Inf、根结构不对或整体超硬上限；前导 UTF-8 BOM 自动跳过）：清空目标层内存回退默认值，**保留损坏磁盘文件**（非符号链接路径尝试重命名至同目录 `<real_path>.corrupt.<epoch_sec>`，无写权限则保持原文件不动绝不截断），填写 `report.corrupt = true` / `backup_path` 并返回 `LNV_ERR_INVALID_DATA`；文件不存在返回 `LNV_OK` 且 `report.file_missing = true`。
+   - **单键容错（定案 E，完整行为随下一 PR 落地）**：值类型不支持、单值超上限或键名过长时只跳过该键，保留原 JSON 并在 `report.skipped_keys` 计数；本版先在 `LnvSettingsLoadReport` 尾部预留 `skipped_keys` 字段。
 3. **数值类型往返保证**：
    - 序列化 `LNV_SETTING_DOUBLE` 时**必须保留小数点**（例如 `4.0` 写出为 `4.0` 而非 `4`），确保重新读取时仍识别为 `LNV_SETTING_DOUBLE`；
    - 同时允许 `lnv_settings_get_f64` 透明读取 `LNV_SETTING_INT64` 类型的键（手写 JSON 中的 `"zoom": 2` 也能被 `get_f64` 正常读作 `2.0`，不报类型错）。
 4. **多开实例增量合并与已知竞争窗口**：
    - 每个层内部追踪自上次加载/保存以来**本实例实际修改过的键集合（dirty set，含新增/改值与显式 `unset` 墓碑）**；
-   - `lnv_settings_save_file` 写盘前先重读磁盘上当前已存在的合法 `version == 1` 文件，仅将本实例 dirty set 中的变更叠加其上（未改动的键保留其他实例写入的最新值，且保留较高 `schema_version` 与未知键），随后落盘并清空本实例 dirty set；
+   - `lnv_settings_save_file` 写盘前先重读磁盘上当前已存在的合法 `version == 1` 文件，仅将本实例 dirty set 中的变更叠加其上（未改动的键保留其他实例写入的最新值，且保留较高 `schema_version` 与未知键），随后落盘并清空本实例 dirty set；`clear_layer` 和 `load_json` 会给该层打上“整层替换”标记，下一次 `save_file` 写出整层（不与磁盘合并，仍拒绝高版本文件），成功后清除标记；dirty set 仅对上次加载/保存的路径有效，存到别的路径时写出整层；
+   - 若磁盘文件在保存时已损坏（定案 C），先按加载时的办法备份为 `.corrupt.*`，成功后写出整层；备份失败则返回错误、不覆盖。读错误和内存不足原样返回；
+   - 序列化结果超过 `LNV_SETTINGS_MAX_JSON_BYTES`（1 MiB）时，`save_json` 与 `save_file` 均返回 `LNV_ERR_LIMIT_EXCEEDED`，不动磁盘文件、保留 dirty 集；
    - **文档化的残留竞争窗口**：1.0 不跨平台加进程级文件锁，若两个实例在同一毫秒并发执行“重读 → 写临时文件 → 替换”，仍存在极窄的 TOCTOU 窗口（后替换者胜出），文件本身始终保持原子完整不损坏。
-5. **符号链接解析与权限保留（dotfiles 友好）**：
-   - `lnv_settings_save_file` 落盘前先解析目标路径的符号链接链（POSIX `realpath`/逐跳 `readlink` 上限 32 跳、环检测返回 `LNV_ERR_IO`；Windows 解析重解析点至最终目标路径），在**真实目标文件所在目录**创建临时文件（`<real_path>.tmp.<pid>.<counter>`）；
-   - POSIX 上读取原目标文件的 `st_mode` 权限位（若已存在），写入临时文件后 `fchmod` 保留原权限、`fsync` 文件与父目录，最后 `rename()` 替换**真实目标文件**（Windows 使用 `FlushFileBuffers` + `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`），保证符号链接本身永不被替换成普通文件！
+5. **符号链接解析、安全限制与权限保留（dotfiles 友好，定案 A）**：
+   - 只看路径最后一段是否为符号链接：
+     - 经链接到达的文件存在但不是合法的设置文件：不改名、不备份、不覆盖；加载返回 `LNV_ERR_INVALID_DATA`（`corrupt = true`、`read_only = true`、`backup_path` 为空），保存返回 `LNV_ERR_PRECONDITION`（`clear_layer` 之后亦然）；
+     - `WORKSPACE` 层经链接到达且目标不存在（悬空链接）：加载按文件不存在处理（`LNV_OK`、`file_missing = true`），保存返回 `LNV_ERR_PRECONDITION`（避免不可信项目决定新建文件位置）；
+     - `USER` 层的悬空链接照旧允许新建（支持 dotfiles 管理器）；
+     - 目标是合法设置文件：照旧替换真实文件，符号链接保持不变。
+   - `lnv_settings_save_file` 落盘前先解析目标路径的符号链接链（POSIX `realpath`/逐跳 `readlink` 上限 32 跳、环检测返回 `LNV_ERR_IO`；Windows 解析重解析点至最终目标路径），在**真实目标文件所在目录**创建临时文件（`<real_path>.tmp.<pid>.<counter>`，冲突自动递增重试）；
+   - POSIX 上读取原目标文件的 `st_mode` 权限位（若已存在），写入临时文件后 `fchmod` 保留原权限、`fsync` 文件与父目录，最后 `rename()` 替换**真实目标文件**（Windows 使用 `FlushFileBuffers` + `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`，遇到共享冲突/拒绝访问短暂重试），保证符号链接本身永不被替换成普通文件！
 6. **不可信输入上限与 Fuzz**：
    - 复用 `core_json_internal.{h,c}`；硬上限 `1 MiB` / 深度 `8` / `2048` 键 / 键 `128B` / 字符串 `16 KiB` / 数组 `256` 项；新增 `tests/fuzz/fuzz_settings_json.c` 纳入 `ci.yml` 与 G-07。
 
@@ -1065,6 +1073,7 @@ typedef struct LnvSettingsLoadReport {
     bool fell_back_to_defaults;       /* true when layer was cleared in memory */
     char backup_path[512];            /* preserved .corrupt.* path when corrupt == true and writable */
     char diagnostic[256];             /* short UTF-8 error summary */
+    uint32_t skipped_keys;            /* reserved for Decision E single-key tolerance */
 } LnvSettingsLoadReport;
 
 typedef LnvResult (*LnvSettingsMigrateFn)(uint32_t from_schema_version, LnvSettingsLayer layer,

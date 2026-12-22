@@ -78,8 +78,12 @@ typedef struct StLayer_ {
     StDirty_ *dirty;
     uint32_t dirty_count;
     uint32_t dirty_cap;
+    char *bound_path;
+    size_t bound_path_len;
     uint32_t loaded_schema_version;
     bool read_only;
+    bool replace_on_save;
+    bool migrate_failed;
 } StLayer_;
 
 typedef struct StListener_ {
@@ -99,6 +103,12 @@ struct LnvSettings {
     StLayer_ layers[ST_LAYER_COUNT_];
     StListener_ listeners[LNV_SETTINGS_MAX_LISTENERS];
     uint64_t next_listener_id;
+    uint32_t dispatch_depth;
+    bool destroy_pending;
+    bool in_load_migrate;
+    char *const *migrate_keys;
+    const size_t *migrate_lens;
+    uint32_t migrate_key_count;
 };
 
 /* ==== Small helpers ================================================================= */
@@ -115,6 +125,22 @@ static void st_copy_cstr_trunc_(char *dst, size_t cap, const char *src)
     if (n >= cap) n = cap - 1u;
     if (n > 0u) memcpy(dst, src, n);
     dst[n] = '\0';
+}
+
+static void st_write_report_(LnvSettingsLoadReport *dst, const LnvSettingsLoadReport *src)
+{
+    uint32_t dsz;
+    size_t copy_n;
+    if (dst == NULL || src == NULL) return;
+    dsz = dst->size;
+    if (dsz < (uint32_t)sizeof(uint32_t)) return;
+    copy_n = (dsz < (uint32_t)sizeof(*src)) ? (size_t)dsz : sizeof(*src);
+    if (copy_n > sizeof(uint32_t)) {
+        memcpy((unsigned char *)dst + sizeof(uint32_t),
+               (const unsigned char *)src + sizeof(uint32_t),
+               copy_n - sizeof(uint32_t));
+    }
+    dst->size = dsz;
 }
 
 static char *st_dup_bytes_(const LnvAllocator *alloc, const char *src, size_t len)
@@ -386,21 +412,39 @@ static void st_layer_clear_entries_(const LnvAllocator *alloc, StLayer_ *L)
     L->cap = 0u;
 }
 
+static void st_layer_set_bound_path_(const LnvAllocator *alloc, StLayer_ *L, const char *path)
+{
+    size_t len = (path != NULL) ? strlen(path) : 0u;
+    char *copy = NULL;
+    if (len > 0u) {
+        copy = st_dup_bytes_(alloc, path, len);
+        if (copy == NULL) return;
+    }
+    st_free_bytes_(alloc, L->bound_path, L->bound_path_len);
+    L->bound_path = copy;
+    L->bound_path_len = (copy != NULL) ? len : 0u;
+}
+
 static void st_layer_destroy_(const LnvAllocator *alloc, StLayer_ *L)
 {
     st_layer_clear_entries_(alloc, L);
     st_layer_clear_dirty_(alloc, L);
+    st_free_bytes_(alloc, L->bound_path, L->bound_path_len);
+    L->bound_path = NULL;
+    L->bound_path_len = 0u;
     L->loaded_schema_version = 0u;
     L->read_only = false;
+    L->replace_on_save = false;
+    L->migrate_failed = false;
 }
 
-static LnvResult st_layer_mark_dirty_(const LnvAllocator *alloc, StLayer_ *L,
-                                      const char *key, size_t key_len, bool tombstone)
+static LnvResult st_layer_prepare_dirty_(const LnvAllocator *alloc, StLayer_ *L,
+                                         const char *key, size_t key_len, uint32_t *out_idx)
 {
     uint32_t i;
     for (i = 0u; i < L->dirty_count; ++i) {
         if (L->dirty[i].key_len == key_len && memcmp(L->dirty[i].key, key, key_len) == 0) {
-            L->dirty[i].tombstone = tombstone;
+            *out_idx = i;
             return LNV_OK;
         }
     }
@@ -424,9 +468,26 @@ static LnvResult st_layer_mark_dirty_(const LnvAllocator *alloc, StLayer_ *L,
     L->dirty[L->dirty_count].key = st_dup_bytes_(alloc, key, key_len);
     if (L->dirty[L->dirty_count].key == NULL) return LNV_ERR_OUT_OF_MEMORY;
     L->dirty[L->dirty_count].key_len = key_len;
-    L->dirty[L->dirty_count].tombstone = tombstone;
-    L->dirty_count++;
+    L->dirty[L->dirty_count].tombstone = false;
+    *out_idx = L->dirty_count;
     return LNV_OK;
+}
+
+static void st_layer_commit_dirty_(StLayer_ *L, uint32_t idx, bool tombstone)
+{
+    L->dirty[idx].tombstone = tombstone;
+    if (idx == L->dirty_count) {
+        L->dirty_count++;
+    }
+}
+
+static void st_layer_abort_dirty_(const LnvAllocator *alloc, StLayer_ *L, uint32_t idx)
+{
+    if (idx == L->dirty_count) {
+        st_free_bytes_(alloc, L->dirty[idx].key, L->dirty[idx].key_len);
+        L->dirty[idx].key = NULL;
+        L->dirty[idx].key_len = 0u;
+    }
 }
 
 static LnvResult st_layer_upsert_raw_(const LnvAllocator *alloc, StLayer_ *L,
@@ -504,12 +565,42 @@ static bool st_listener_still_active_(const LnvSettings *s, LnvSettingsListenerI
     return false;
 }
 
+static void st_settings_free_now_(LnvSettings *settings)
+{
+    uint32_t i;
+    LnvContext *ctx = settings->ctx;
+    const LnvAllocator *alloc = settings->alloc;
+    for (i = 0u; i < ST_LAYER_COUNT_; ++i) {
+        st_layer_destroy_(alloc, &settings->layers[i]);
+    }
+    for (i = 0u; i < LNV_SETTINGS_MAX_LISTENERS; ++i) {
+        st_free_bytes_(alloc, settings->listeners[i].prefix, settings->listeners[i].prefix_len);
+        settings->listeners[i].prefix = NULL;
+        settings->listeners[i].prefix_len = 0u;
+    }
+    lnv_free(alloc, settings, sizeof(*settings), LNV_ALIGNOF(LnvSettings));
+    lnv_context_object_destroyed(ctx);
+}
+
+static bool st_key_in_migrate_list_(const LnvSettings *s, const char *key, size_t key_len)
+{
+    uint32_t i;
+    for (i = 0u; i < s->migrate_key_count; ++i) {
+        if (s->migrate_lens[i] == key_len &&
+            memcmp(s->migrate_keys[i], key, key_len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void st_notify_key_(LnvSettings *s, const char *key, size_t key_len,
                            LnvSettingsLayer effective_layer)
 {
     StListenerSnap_ snap[LNV_SETTINGS_MAX_LISTENERS];
     uint32_t snap_count = 0u;
     uint32_t i;
+    if (s->destroy_pending) return;
     for (i = 0u; i < LNV_SETTINGS_MAX_LISTENERS; ++i) {
         const StListener_ *ln = &s->listeners[i];
         if (ln->id == 0u || ln->fn == NULL) continue;
@@ -523,9 +614,15 @@ static void st_notify_key_(LnvSettings *s, const char *key, size_t key_len,
         snap[snap_count].user = ln->user;
         snap_count++;
     }
+    s->dispatch_depth++;
     for (i = 0u; i < snap_count; ++i) {
+        if (s->destroy_pending) break;
         if (!st_listener_still_active_(s, snap[i].id)) continue;
         snap[i].fn(s, key, effective_layer, snap[i].user);
+    }
+    s->dispatch_depth--;
+    if (s->dispatch_depth == 0u && s->destroy_pending) {
+        st_settings_free_now_(s);
     }
 }
 
@@ -546,27 +643,41 @@ static LnvResult st_set_entry_(LnvSettings *s, LnvSettingsLayer layer, const cha
                                const StEntry_ *val_src)
 {
     size_t key_len = 0u;
-    bool notify = false;
-    LnvSettingsLayer old_origin = LNV_SETTINGS_LAYER_DEFAULT;
-    const StEntry_ *old_eff;
+    int32_t cur_idx;
     bool changed = true;
+    uint32_t dirty_idx = 0u;
+    bool track_dirty;
     LnvResult r;
 
     if (s == NULL || layer >= ST_LAYER_COUNT_ || !st_validate_key_(key, &key_len)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    old_eff = st_effective_find_(s, key, key_len, &old_origin);
-    if (old_eff != NULL && old_origin == layer && st_entry_values_equal_(old_eff, val_src)) {
-        changed = false;
-    } else if (!st_effective_changed_at_(s, layer, key, key_len)) {
-        changed = false;
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
+    if (s->destroy_pending) return LNV_ERR_STALE_HANDLE;
+
+    /* NB#6: setting an identical value in the same layer is a no-op (not dirty, no notify). */
+    cur_idx = st_layer_find_idx_(&s->layers[layer], key, key_len);
+    if (cur_idx >= 0 && st_entry_values_equal_(&s->layers[layer].entries[cur_idx], val_src)) {
+        return LNV_OK;
+    }
+    changed = st_effective_changed_at_(s, layer, key, key_len);
+
+    /* Blocker #6: pre-reserve dirty slot before mutating entries; DEFAULT never tracks dirty. */
+    track_dirty = (layer != LNV_SETTINGS_LAYER_DEFAULT);
+    if (track_dirty) {
+        r = st_layer_prepare_dirty_(s->alloc, &s->layers[layer], key, key_len, &dirty_idx);
+        if (r != LNV_OK) return r;
     }
     r = st_layer_upsert_raw_(s->alloc, &s->layers[layer], key, key_len, val_src);
-    if (r != LNV_OK) return r;
-    r = st_layer_mark_dirty_(s->alloc, &s->layers[layer], key, key_len, false);
-    if (r != LNV_OK) return r;
-    notify = changed;
-    if (notify) {
+    if (r != LNV_OK) {
+        if (track_dirty) st_layer_abort_dirty_(s->alloc, &s->layers[layer], dirty_idx);
+        return r;
+    }
+    if (track_dirty) {
+        st_layer_commit_dirty_(&s->layers[layer], dirty_idx, false);
+    }
+    if (changed && !(s->in_load_migrate && st_key_in_migrate_list_(s, key, key_len))) {
         LnvSettingsLayer eff_layer = layer;
         (void)st_effective_find_(s, key, key_len, &eff_layer);
         st_notify_key_(s, key, key_len, eff_layer);
@@ -602,32 +713,35 @@ static LnvResult st_write_f64_(LnvStrBuf *buf, double v)
 
 static LnvResult st_serialize_layer_(const StLayer_ *L, uint32_t app_schema_version, LnvStrBuf *out_json)
 {
-    uint32_t out_sv = (L->loaded_schema_version > app_schema_version)
+    uint32_t out_sv = L->migrate_failed
                           ? L->loaded_schema_version
-                          : app_schema_version;
+                          : ((L->loaded_schema_version > app_schema_version)
+                                 ? L->loaded_schema_version
+                                 : app_schema_version);
+    size_t start_len = out_json->len;
     uint32_t i;
     LnvResult r;
     if (out_sv == 0u) out_sv = 1u;
     r = lnv_strbuf_append_cstr(out_json, "{\"version\":");
-    if (r != LNV_OK) return r;
+    if (r != LNV_OK) goto fail;
     r = lnv_json_write_u64(out_json, ST_FORMAT_VERSION_);
-    if (r != LNV_OK) return r;
+    if (r != LNV_OK) goto fail;
     r = lnv_strbuf_append_cstr(out_json, ",\"schema_version\":");
-    if (r != LNV_OK) return r;
+    if (r != LNV_OK) goto fail;
     r = lnv_json_write_u64(out_json, out_sv);
-    if (r != LNV_OK) return r;
+    if (r != LNV_OK) goto fail;
     r = lnv_strbuf_append_cstr(out_json, ",\"values\":{");
-    if (r != LNV_OK) return r;
+    if (r != LNV_OK) goto fail;
     for (i = 0u; i < L->count; ++i) {
         const StEntry_ *e = &L->entries[i];
         if (i > 0u) {
             r = lnv_strbuf_append_cstr(out_json, ",");
-            if (r != LNV_OK) return r;
+            if (r != LNV_OK) goto fail;
         }
         r = lnv_json_write_str(out_json, e->key, e->key_len);
-        if (r != LNV_OK) return r;
+        if (r != LNV_OK) goto fail;
         r = lnv_strbuf_append_cstr(out_json, ":");
-        if (r != LNV_OK) return r;
+        if (r != LNV_OK) goto fail;
         switch (e->type) {
         case LNV_SETTING_BOOL:
             r = lnv_strbuf_append_cstr(out_json, e->v.b ? "true" : "false");
@@ -644,24 +758,42 @@ static LnvResult st_serialize_layer_(const StLayer_ *L, uint32_t app_schema_vers
         case LNV_SETTING_STRING_ARRAY: {
             uint32_t j;
             r = lnv_strbuf_append_cstr(out_json, "[");
-            if (r != LNV_OK) return r;
+            if (r != LNV_OK) goto fail;
             for (j = 0u; j < e->v.arr.count; ++j) {
                 if (j > 0u) {
                     r = lnv_strbuf_append_cstr(out_json, ",");
-                    if (r != LNV_OK) return r;
+                    if (r != LNV_OK) goto fail;
                 }
                 r = lnv_json_write_str(out_json, e->v.arr.items[j].data, e->v.arr.items[j].len);
-                if (r != LNV_OK) return r;
+                if (r != LNV_OK) goto fail;
             }
             r = lnv_strbuf_append_cstr(out_json, "]");
             break;
         }
         default:
-            return LNV_ERR_INVALID_DATA;
+            r = LNV_ERR_INVALID_DATA;
+            goto fail;
         }
-        if (r != LNV_OK) return r;
+        if (r != LNV_OK) goto fail;
+        if (out_json->len - start_len > LNV_SETTINGS_MAX_JSON_BYTES) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            goto fail;
+        }
     }
-    return lnv_strbuf_append_cstr(out_json, "}}\n");
+    r = lnv_strbuf_append_cstr(out_json, "}}\n");
+    if (r != LNV_OK) goto fail;
+    if (out_json->len - start_len > LNV_SETTINGS_MAX_JSON_BYTES) {
+        r = LNV_ERR_LIMIT_EXCEEDED;
+        goto fail;
+    }
+    return LNV_OK;
+
+fail:
+    if (out_json->data != NULL && start_len < out_json->capacity) {
+        out_json->len = start_len;
+        out_json->data[start_len] = '\0';
+    }
+    return r;
 }
 
 typedef struct StKeySlot_ {
@@ -715,12 +847,274 @@ static LnvResult st_obj_has_dup_keys_fast_(const LnvAllocator *alloc, const LnvJ
     return LNV_OK;
 }
 
+static void st_skip_utf8_bom_(const char **p_json, size_t *p_len)
+{
+    if (*p_json != NULL && *p_len >= 3u &&
+        (unsigned char)(*p_json)[0] == 0xEFu &&
+        (unsigned char)(*p_json)[1] == 0xBBu &&
+        (unsigned char)(*p_json)[2] == 0xBFu) {
+        *p_json += 3u;
+        *p_len -= 3u;
+    }
+}
+
+/* Streaming zero-allocation probe for top-level `"version"` > 1 (handles >1 MiB, deep nesting,
+ * fractional versions like 2.5, and huge integers like 99999999999999999999). */
+typedef enum StVpState_ {
+    ST_VP_ROOT_START_ = 0,
+    ST_VP_OBJ_EXPECT_KEY_,
+    ST_VP_KEY_STR_,
+    ST_VP_EXPECT_COLON_,
+    ST_VP_VAL_START_,
+    ST_VP_VER_NUM_,
+    ST_VP_VER_FRAC_,
+    ST_VP_SKIP_STR_,
+    ST_VP_SKIP_VAL_,
+    ST_VP_DONE_,
+    ST_VP_STOP_
+} StVpState_;
+
+typedef struct StVerProbe_ {
+    StVpState_ st;
+    uint32_t bom_pos;
+    bool bom_active;
+    uint32_t depth;
+    bool in_str;
+    bool esc;
+    bool key_is_ver;
+    char key_buf[16];
+    uint32_t key_len;
+    bool key_overflow;
+    bool ver_neg;
+    bool ver_overflow;
+    bool ver_has_digit;
+    bool ver_frac_nonzero;
+    uint64_t ver_int;
+    bool is_future;
+    uint32_t future_ver;
+} StVerProbe_;
+
+static void st_vp_init_(StVerProbe_ *vp)
+{
+    memset(vp, 0, sizeof(*vp));
+    vp->st = ST_VP_ROOT_START_;
+    vp->bom_active = true;
+}
+
+static bool st_vp_ws_(unsigned char c)
+{
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static void st_vp_finish_ver_(StVerProbe_ *vp)
+{
+    if (!vp->ver_neg && vp->ver_has_digit) {
+        if (vp->ver_overflow || vp->ver_int > (uint64_t)ST_FORMAT_VERSION_ ||
+            (vp->ver_int == (uint64_t)ST_FORMAT_VERSION_ && vp->ver_frac_nonzero)) {
+            vp->is_future = true;
+            vp->future_ver = (vp->ver_overflow || vp->ver_int > (uint64_t)UINT32_MAX)
+                                 ? UINT32_MAX
+                                 : (uint32_t)vp->ver_int;
+            vp->st = ST_VP_DONE_;
+            return;
+        }
+    }
+    vp->st = (vp->depth == 1u) ? ST_VP_OBJ_EXPECT_KEY_ : ST_VP_SKIP_VAL_;
+}
+
+static void st_vp_feed_(StVerProbe_ *vp, const char *data, size_t len)
+{
+    size_t i;
+    for (i = 0u; i < len && vp->st != ST_VP_DONE_ && vp->st != ST_VP_STOP_; ++i) {
+        unsigned char c = (unsigned char)data[i];
+        if (vp->bom_active) {
+            static const unsigned char k_bom[3] = {0xEFu, 0xBBu, 0xBFu};
+            if (vp->bom_pos < 3u && c == k_bom[vp->bom_pos]) {
+                vp->bom_pos++;
+                if (vp->bom_pos == 3u) vp->bom_active = false;
+                continue;
+            }
+            vp->bom_active = false;
+            if (vp->bom_pos > 0u) {
+                vp->st = ST_VP_STOP_;
+                return;
+            }
+        }
+        switch (vp->st) {
+        case ST_VP_ROOT_START_:
+            if (st_vp_ws_(c)) break;
+            if (c == '{') {
+                vp->depth = 1u;
+                vp->st = ST_VP_OBJ_EXPECT_KEY_;
+            } else {
+                vp->st = ST_VP_STOP_;
+            }
+            break;
+        case ST_VP_OBJ_EXPECT_KEY_:
+            if (st_vp_ws_(c) || c == ',') break;
+            if (c == '}') {
+                vp->st = ST_VP_DONE_;
+            } else if (c == '"') {
+                vp->key_len = 0u;
+                vp->key_overflow = false;
+                vp->esc = false;
+                vp->st = ST_VP_KEY_STR_;
+            } else {
+                vp->st = ST_VP_STOP_;
+            }
+            break;
+        case ST_VP_KEY_STR_:
+            if (vp->esc) {
+                vp->esc = false;
+                vp->key_overflow = true; /* escaped key won't match plain check; keep simple */
+                break;
+            }
+            if (c == '\\') {
+                vp->esc = true;
+                break;
+            }
+            if (c == '"') {
+                vp->key_is_ver = (!vp->key_overflow && vp->key_len == 7u &&
+                                  memcmp(vp->key_buf, "version", 7u) == 0);
+                vp->st = ST_VP_EXPECT_COLON_;
+                break;
+            }
+            if (vp->key_len < sizeof(vp->key_buf)) {
+                vp->key_buf[vp->key_len++] = (char)c;
+            } else {
+                vp->key_overflow = true;
+            }
+            break;
+        case ST_VP_EXPECT_COLON_:
+            if (st_vp_ws_(c)) break;
+            if (c == ':') {
+                vp->st = ST_VP_VAL_START_;
+            } else {
+                vp->st = ST_VP_STOP_;
+            }
+            break;
+        case ST_VP_VAL_START_:
+            if (st_vp_ws_(c)) break;
+            if (vp->key_is_ver) {
+                vp->ver_neg = false;
+                vp->ver_overflow = false;
+                vp->ver_has_digit = false;
+                vp->ver_frac_nonzero = false;
+                vp->ver_int = 0u;
+                if (c == '-') {
+                    vp->ver_neg = true;
+                    vp->st = ST_VP_VER_NUM_;
+                    break;
+                }
+                if (c >= '0' && c <= '9') {
+                    vp->ver_has_digit = true;
+                    vp->ver_int = (uint64_t)(c - '0');
+                    vp->st = ST_VP_VER_NUM_;
+                    break;
+                }
+                vp->key_is_ver = false;
+            }
+            if (c == '"') {
+                vp->esc = false;
+                vp->st = ST_VP_SKIP_STR_;
+            } else if (c == '{' || c == '[') {
+                vp->depth++;
+                vp->st = ST_VP_SKIP_VAL_;
+            } else if (c == ',' || c == '}') {
+                if (c == '}') vp->st = ST_VP_DONE_;
+                else vp->st = ST_VP_OBJ_EXPECT_KEY_;
+            } else {
+                vp->st = ST_VP_SKIP_VAL_;
+            }
+            break;
+        case ST_VP_VER_NUM_:
+            if (c >= '0' && c <= '9') {
+                uint64_t d = (uint64_t)(c - '0');
+                vp->ver_has_digit = true;
+                if (!vp->ver_overflow) {
+                    if (vp->ver_int > (UINT64_MAX - d) / 10u) {
+                        vp->ver_overflow = true;
+                    } else {
+                        vp->ver_int = vp->ver_int * 10u + d;
+                    }
+                }
+            } else if (c == '.' || c == 'e' || c == 'E') {
+                vp->st = ST_VP_VER_FRAC_;
+            } else if (st_vp_ws_(c) || c == ',' || c == '}') {
+                st_vp_finish_ver_(vp);
+                if (vp->st == ST_VP_OBJ_EXPECT_KEY_ && c == '}') vp->st = ST_VP_DONE_;
+            } else {
+                vp->ver_has_digit = false;
+                vp->st = ST_VP_STOP_;
+            }
+            break;
+        case ST_VP_VER_FRAC_:
+            if (c >= '1' && c <= '9') {
+                vp->ver_frac_nonzero = true;
+            } else if (c == '0' || c == '+' || c == '-' || c == 'e' || c == 'E' || c == '.') {
+                /* continue scanning exponent/fraction digits */
+            } else if (st_vp_ws_(c) || c == ',' || c == '}') {
+                st_vp_finish_ver_(vp);
+                if (vp->st == ST_VP_OBJ_EXPECT_KEY_ && c == '}') vp->st = ST_VP_DONE_;
+            } else {
+                vp->st = ST_VP_STOP_;
+            }
+            break;
+        case ST_VP_SKIP_STR_:
+            if (vp->esc) {
+                vp->esc = false;
+            } else if (c == '\\') {
+                vp->esc = true;
+            } else if (c == '"') {
+                vp->st = (vp->depth == 1u) ? ST_VP_OBJ_EXPECT_KEY_ : ST_VP_SKIP_VAL_;
+            }
+            break;
+        case ST_VP_SKIP_VAL_:
+            if (c == '"') {
+                vp->esc = false;
+                vp->st = ST_VP_SKIP_STR_;
+            } else if (c == '{' || c == '[') {
+                vp->depth++;
+            } else if (c == '}' || c == ']') {
+                if (vp->depth <= 1u) {
+                    vp->st = ST_VP_DONE_;
+                } else {
+                    vp->depth--;
+                    if (vp->depth == 1u) vp->st = ST_VP_OBJ_EXPECT_KEY_;
+                }
+            } else if (c == ',' && vp->depth == 1u) {
+                vp->st = ST_VP_OBJ_EXPECT_KEY_;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+static bool st_probe_future_version_(const char *json, size_t len, uint32_t *out_ver)
+{
+    StVerProbe_ vp;
+    if (json == NULL || len == 0u) return false;
+    st_vp_init_(&vp);
+    st_vp_feed_(&vp, json, len);
+    if (vp.st == ST_VP_VER_NUM_ || vp.st == ST_VP_VER_FRAC_) {
+        st_vp_finish_ver_(&vp);
+    }
+    if (vp.is_future) {
+        if (out_ver != NULL) *out_ver = vp.future_ver;
+        return true;
+    }
+    return false;
+}
+
 static LnvResult st_parse_json_to_layer_(const LnvAllocator *alloc, const char *json, size_t len,
                                          StLayer_ *out_layer, LnvSettingsLoadReport *report)
 {
     LnvJsonLimits lim;
     LnvJsonDoc doc;
     const LnvJsonVal *ver_v, *sv_v, *vals_v;
+    uint32_t future_ver = 0u;
     bool dup = false;
     uint32_t i;
     LnvResult r;
@@ -732,10 +1126,21 @@ static LnvResult st_parse_json_to_layer_(const LnvAllocator *alloc, const char *
         st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "null JSON buffer");
         return LNV_ERR_INVALID_DATA;
     }
+    st_skip_utf8_bom_(&json, &len);
     if (len == 0u) {
         report->corrupt = true;
         st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "empty JSON document");
         return LNV_ERR_INVALID_DATA;
+    }
+    /* Blocker #4: probe future format version BEFORE enforcing v1 size/depth/number limits. */
+    if (st_probe_future_version_(json, len, &future_ver)) {
+        report->loaded_format_version = future_ver;
+        report->newer_version = true;
+        report->read_only = true;
+        report->corrupt = false;
+        report->fell_back_to_defaults = true;
+        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "newer settings format version");
+        return LNV_ERR_UNSUPPORTED;
     }
     if (len > LNV_SETTINGS_MAX_JSON_BYTES) {
         report->corrupt = true;
@@ -948,34 +1353,49 @@ static LnvResult st_parse_json_to_layer_(const LnvAllocator *alloc, const char *
 
 static LnvResult st_collect_and_swap_layer_(LnvSettings *s, LnvSettingsLayer layer,
                                             StLayer_ *replacement, bool new_read_only,
-                                            bool run_migrate)
+                                            bool run_migrate, bool replace_on_save,
+                                            const char *bound_path)
 {
     uint32_t i;
     char **notify_keys = NULL;
     size_t *notify_lens = NULL;
     uint32_t notify_count = 0u;
     uint32_t notify_cap = s->layers[layer].count + replacement->count;
-    bool alloc_failed = false;
+    char *new_bound = NULL;
+    size_t new_bound_len = 0u;
+    LnvResult mig_res = LNV_OK;
 
+    if (bound_path != NULL && bound_path[0] != '\0') {
+        new_bound_len = strlen(bound_path);
+        new_bound = st_dup_bytes_(s->alloc, bound_path, new_bound_len);
+        if (new_bound == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    }
+
+    /* Blocker #11: pre-allocate entire notification list BEFORE swapping layers so OOM
+     * returns LNV_ERR_OUT_OF_MEMORY cleanly with the old layer completely intact. */
     if (notify_cap > 0u) {
         notify_keys = (char **)lnv_alloc(s->alloc, (size_t)notify_cap * sizeof(char *), LNV_ALIGNOF(char *));
         notify_lens = (size_t *)lnv_alloc(s->alloc, (size_t)notify_cap * sizeof(size_t), LNV_ALIGNOF(size_t));
         if (notify_keys == NULL || notify_lens == NULL) {
-            alloc_failed = true;
+            if (notify_keys != NULL) {
+                lnv_free(s->alloc, notify_keys, (size_t)notify_cap * sizeof(char *), LNV_ALIGNOF(char *));
+            }
+            if (notify_lens != NULL) {
+                lnv_free(s->alloc, notify_lens, (size_t)notify_cap * sizeof(size_t), LNV_ALIGNOF(size_t));
+            }
+            st_free_bytes_(s->alloc, new_bound, new_bound_len);
+            return LNV_ERR_OUT_OF_MEMORY;
         }
-    }
-    if (!alloc_failed) {
         for (i = 0u; i < s->layers[layer].count; ++i) {
             const StEntry_ *old_e = &s->layers[layer].entries[i];
             int32_t new_idx = st_layer_find_idx_(replacement, old_e->key, old_e->key_len);
             bool eq = (new_idx >= 0) && st_entry_values_equal_(old_e, &replacement->entries[new_idx]);
             if (!eq && st_effective_changed_at_(s, layer, old_e->key, old_e->key_len)) {
                 char *k = st_dup_bytes_(s->alloc, old_e->key, old_e->key_len);
-                if (k != NULL) {
-                    notify_keys[notify_count] = k;
-                    notify_lens[notify_count] = old_e->key_len;
-                    notify_count++;
-                }
+                if (k == NULL) goto oom_notify;
+                notify_keys[notify_count] = k;
+                notify_lens[notify_count] = old_e->key_len;
+                notify_count++;
             }
         }
         for (i = 0u; i < replacement->count; ++i) {
@@ -983,11 +1403,10 @@ static LnvResult st_collect_and_swap_layer_(LnvSettings *s, LnvSettingsLayer lay
             if (st_layer_find_idx_(&s->layers[layer], new_e->key, new_e->key_len) < 0 &&
                 st_effective_changed_at_(s, layer, new_e->key, new_e->key_len)) {
                 char *k = st_dup_bytes_(s->alloc, new_e->key, new_e->key_len);
-                if (k != NULL) {
-                    notify_keys[notify_count] = k;
-                    notify_lens[notify_count] = new_e->key_len;
-                    notify_count++;
-                }
+                if (k == NULL) goto oom_notify;
+                notify_keys[notify_count] = k;
+                notify_lens[notify_count] = new_e->key_len;
+                notify_count++;
             }
         }
     }
@@ -995,12 +1414,59 @@ static LnvResult st_collect_and_swap_layer_(LnvSettings *s, LnvSettingsLayer lay
     st_layer_destroy_(s->alloc, &s->layers[layer]);
     s->layers[layer] = *replacement;
     s->layers[layer].read_only = new_read_only;
+    s->layers[layer].replace_on_save = replace_on_save;
+    s->layers[layer].migrate_failed = false;
+    s->layers[layer].bound_path = new_bound;
+    s->layers[layer].bound_path_len = new_bound_len;
     memset(replacement, 0, sizeof(*replacement));
 
+    /* Blocker #7: run migration BEFORE firing load notifications so listeners observe final
+     * migrated values once; if migrate fails, lock layer read-only and keep old schema_version. */
+    if (run_migrate && s->migrate != NULL &&
+        s->layers[layer].loaded_schema_version > 0u &&
+        s->layers[layer].loaded_schema_version < s->schema_version) {
+        s->in_load_migrate = true;
+        s->migrate_keys = notify_keys;
+        s->migrate_lens = notify_lens;
+        s->migrate_key_count = notify_count;
+        s->dispatch_depth++;
+        mig_res = s->migrate(s->layers[layer].loaded_schema_version, layer, s, s->migrate_user);
+        s->dispatch_depth--;
+        s->in_load_migrate = false;
+        s->migrate_keys = NULL;
+        s->migrate_lens = NULL;
+        s->migrate_key_count = 0u;
+        if (s->dispatch_depth == 0u && s->destroy_pending) {
+            for (i = 0u; i < notify_count; ++i) {
+                st_free_bytes_(s->alloc, notify_keys[i], notify_lens[i]);
+            }
+            if (notify_keys != NULL) {
+                lnv_free(s->alloc, notify_keys, (size_t)notify_cap * sizeof(char *), LNV_ALIGNOF(char *));
+            }
+            if (notify_lens != NULL) {
+                lnv_free(s->alloc, notify_lens, (size_t)notify_cap * sizeof(size_t), LNV_ALIGNOF(size_t));
+            }
+            st_settings_free_now_(s);
+            return mig_res;
+        }
+        if (mig_res != LNV_OK) {
+            s->layers[layer].read_only = true;
+            s->layers[layer].migrate_failed = true;
+        }
+    }
+
+    s->dispatch_depth++;
     for (i = 0u; i < notify_count; ++i) {
-        LnvSettingsLayer eff_layer = layer;
-        (void)st_effective_find_(s, notify_keys[i], notify_lens[i], &eff_layer);
-        st_notify_key_(s, notify_keys[i], notify_lens[i], eff_layer);
+        if (s->destroy_pending) break;
+        if (mig_res == LNV_OK) {
+            LnvSettingsLayer eff_layer = layer;
+            (void)st_effective_find_(s, notify_keys[i], notify_lens[i], &eff_layer);
+            st_notify_key_(s, notify_keys[i], notify_lens[i], eff_layer);
+        }
+    }
+    s->dispatch_depth--;
+
+    for (i = 0u; i < notify_count; ++i) {
         st_free_bytes_(s->alloc, notify_keys[i], notify_lens[i]);
     }
     if (notify_keys != NULL) {
@@ -1009,13 +1475,19 @@ static LnvResult st_collect_and_swap_layer_(LnvSettings *s, LnvSettingsLayer lay
     if (notify_lens != NULL) {
         lnv_free(s->alloc, notify_lens, (size_t)notify_cap * sizeof(size_t), LNV_ALIGNOF(size_t));
     }
-
-    if (run_migrate && s->migrate != NULL &&
-        s->layers[layer].loaded_schema_version > 0u &&
-        s->layers[layer].loaded_schema_version < s->schema_version) {
-        return s->migrate(s->layers[layer].loaded_schema_version, layer, s, s->migrate_user);
+    if (s->dispatch_depth == 0u && s->destroy_pending) {
+        st_settings_free_now_(s);
     }
-    return LNV_OK;
+    return mig_res;
+
+oom_notify:
+    for (i = 0u; i < notify_count; ++i) {
+        st_free_bytes_(s->alloc, notify_keys[i], notify_lens[i]);
+    }
+    lnv_free(s->alloc, notify_keys, (size_t)notify_cap * sizeof(char *), LNV_ALIGNOF(char *));
+    lnv_free(s->alloc, notify_lens, (size_t)notify_cap * sizeof(size_t), LNV_ALIGNOF(size_t));
+    st_free_bytes_(s->alloc, new_bound, new_bound_len);
+    return LNV_ERR_OUT_OF_MEMORY;
 }
 
 /* ==== Filesystem, symlink resolution & atomic write ================================= */
@@ -1283,8 +1755,69 @@ static LnvResult st_resolve_real_path_(const LnvAllocator *alloc, const char *pa
     return LNV_ERR_IO;
 }
 
+static bool st_is_last_component_symlink_(const LnvAllocator *alloc, const char *path_utf8)
+{
+    wchar_t *wpath = NULL;
+    size_t wlen = 0u;
+    DWORD attr;
+    bool is_sym = false;
+    if (st_utf8_to_wide_(alloc, path_utf8, &wpath, &wlen) != LNV_OK) return false;
+    attr = GetFileAttributesW(wpath);
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+        HANDLE hl = CreateFileW(wpath, 0u,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                NULL, OPEN_EXISTING,
+                                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (hl != INVALID_HANDLE_VALUE) {
+            unsigned char rbuf[MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
+            DWORD got = 0u;
+            if (DeviceIoControl(hl, FSCTL_GET_REPARSE_POINT, NULL, 0u,
+                                rbuf, sizeof(rbuf), &got, NULL) &&
+                got >= sizeof(ULONG)) {
+                ULONG tag = 0u;
+                memcpy(&tag, rbuf, sizeof(tag));
+                if (tag == IO_REPARSE_TAG_SYMLINK) is_sym = true;
+            }
+            CloseHandle(hl);
+        }
+    }
+    lnv_free(alloc, wpath, (wlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
+    return is_sym;
+}
+
+static bool st_probe_future_version_file_(const LnvAllocator *alloc, const char *path_utf8,
+                                          uint32_t *out_ver)
+{
+    wchar_t *wpath = NULL;
+    size_t wlen = 0u;
+    HANDLE h;
+    char buf[4096];
+    StVerProbe_ vp;
+    if (st_utf8_to_wide_(alloc, path_utf8, &wpath, &wlen) != LNV_OK) return false;
+    h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    lnv_free(alloc, wpath, (wlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
+    if (h == INVALID_HANDLE_VALUE) return false;
+    st_vp_init_(&vp);
+    while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_) {
+        DWORD rd = 0u;
+        if (!ReadFile(h, buf, (DWORD)sizeof(buf), &rd, NULL) || rd == 0u) break;
+        st_vp_feed_(&vp, buf, (size_t)rd);
+    }
+    CloseHandle(h);
+    if (vp.st == ST_VP_VER_NUM_ || vp.st == ST_VP_VER_FRAC_) {
+        st_vp_finish_ver_(&vp);
+    }
+    if (vp.is_future) {
+        if (out_ver != NULL) *out_ver = vp.future_ver;
+        return true;
+    }
+    return false;
+}
+
 static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *path_utf8,
-                                       char **out_data, size_t *out_len, bool *out_missing)
+                                       char **out_data, size_t *out_len, size_t *out_alloc_len,
+                                       bool *out_missing)
 {
     wchar_t *wpath = NULL;
     size_t wlen = 0u;
@@ -1296,6 +1829,7 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
 
     *out_data = NULL;
     *out_len = 0u;
+    *out_alloc_len = 0u;
     *out_missing = false;
     r = st_utf8_to_wide_(alloc, path_utf8, &wpath, &wlen);
     if (r != LNV_OK) return r;
@@ -1341,6 +1875,7 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
         buf[got] = '\0';
         *out_data = buf;
         *out_len = got;
+        *out_alloc_len = total;
         return LNV_OK;
     }
 }
@@ -1377,27 +1912,45 @@ static LnvResult st_atomic_write_file_(const LnvAllocator *alloc, const char *re
                                        const char *data, size_t len)
 {
     char tmp_path[ST_MAX_PATH_BYTES_];
-    uint64_t ctr = lnv_atomic_fetch_add_u64(&g_st_tmp_counter_, 1u, LNV_ORDER_RELAXED) + 1u;
     DWORD pid = GetCurrentProcessId();
-    int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%lu.%llu",
-                     real_path, (unsigned long)pid, (unsigned long long)ctr);
     wchar_t *wtmp = NULL, *wdst = NULL;
     size_t wtlen = 0u, wdlen = 0u;
-    HANDLE h;
+    HANDLE h = INVALID_HANDLE_VALUE;
     size_t written = 0u;
+    uint32_t attempt;
     LnvResult r;
 
-    if (n <= 0 || (size_t)n >= sizeof(tmp_path)) return LNV_ERR_IO;
-    r = st_utf8_to_wide_(alloc, tmp_path, &wtmp, &wtlen);
-    if (r != LNV_OK) return r;
     r = st_utf8_to_wide_(alloc, real_path, &wdst, &wdlen);
-    if (r != LNV_OK) {
-        lnv_free(alloc, wtmp, (wtlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-        return r;
+    if (r != LNV_OK) return r;
+
+    /* NB#1: retry temp filename collision up to 64 times. */
+    for (attempt = 0u; attempt < 64u; ++attempt) {
+        uint64_t ctr = lnv_atomic_fetch_add_u64(&g_st_tmp_counter_, 1u, LNV_ORDER_RELAXED) + 1u;
+        int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%lu.%llu",
+                         real_path, (unsigned long)pid, (unsigned long long)ctr);
+        if (n <= 0 || (size_t)n >= sizeof(tmp_path)) {
+            lnv_free(alloc, wdst, (wdlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
+            return LNV_ERR_IO;
+        }
+        r = st_utf8_to_wide_(alloc, tmp_path, &wtmp, &wtlen);
+        if (r != LNV_OK) {
+            lnv_free(alloc, wdst, (wdlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
+            return r;
+        }
+        h = CreateFileW(wtmp, GENERIC_WRITE, 0u, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) break;
+        {
+            DWORD err = GetLastError();
+            lnv_free(alloc, wtmp, (wtlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
+            wtmp = NULL;
+            wtlen = 0u;
+            if (err != ERROR_FILE_EXISTS && err != ERROR_ALREADY_EXISTS) {
+                lnv_free(alloc, wdst, (wdlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
+                return LNV_ERR_IO;
+            }
+        }
     }
-    h = CreateFileW(wtmp, GENERIC_WRITE, 0u, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
-        lnv_free(alloc, wtmp, (wtlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
         lnv_free(alloc, wdst, (wdlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
         return LNV_ERR_IO;
     }
@@ -1421,11 +1974,26 @@ static LnvResult st_atomic_write_file_(const LnvAllocator *alloc, const char *re
         return LNV_ERR_IO;
     }
     CloseHandle(h);
-    if (!MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(wtmp);
-        lnv_free(alloc, wtmp, (wtlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-        lnv_free(alloc, wdst, (wdlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-        return LNV_ERR_IO;
+    /* NB#2: retry briefly when another reader transiently holds the file open. */
+    {
+        BOOL moved = FALSE;
+        for (attempt = 0u; attempt < 16u; ++attempt) {
+            if (MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                moved = TRUE;
+                break;
+            }
+            {
+                DWORD err = GetLastError();
+                if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) break;
+                Sleep(5u);
+            }
+        }
+        if (!moved) {
+            DeleteFileW(wtmp);
+            lnv_free(alloc, wtmp, (wtlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
+            lnv_free(alloc, wdst, (wdlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
+            return LNV_ERR_IO;
+        }
     }
     lnv_free(alloc, wtmp, (wtlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
     lnv_free(alloc, wdst, (wdlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
@@ -1558,18 +2126,58 @@ cleanup:
     return res;
 }
 
+static bool st_is_last_component_symlink_(const LnvAllocator *alloc, const char *path_utf8)
+{
+    struct stat lst;
+    LNV_UNUSED(alloc);
+    return lstat(path_utf8, &lst) == 0 && S_ISLNK(lst.st_mode);
+}
+
+static bool st_probe_future_version_file_(const LnvAllocator *alloc, const char *path_utf8,
+                                          uint32_t *out_ver)
+{
+    int fd;
+    char buf[4096];
+    StVerProbe_ vp;
+    LNV_UNUSED(alloc);
+    fd = open(path_utf8, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    st_vp_init_(&vp);
+    while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_) {
+        ssize_t rd = read(fd, buf, sizeof(buf));
+        if (rd < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (rd == 0) break;
+        st_vp_feed_(&vp, buf, (size_t)rd);
+    }
+    close(fd);
+    if (vp.st == ST_VP_VER_NUM_ || vp.st == ST_VP_VER_FRAC_) {
+        st_vp_finish_ver_(&vp);
+    }
+    if (vp.is_future) {
+        if (out_ver != NULL) *out_ver = vp.future_ver;
+        return true;
+    }
+    return false;
+}
+
 static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *path_utf8,
-                                       char **out_data, size_t *out_len, bool *out_missing)
+                                       char **out_data, size_t *out_len, size_t *out_alloc_len,
+                                       bool *out_missing)
 {
     int fd;
     struct stat st;
     char *buf;
     size_t got = 0u;
+    size_t alloc_sz;
 
     *out_data = NULL;
     *out_len = 0u;
+    *out_alloc_len = 0u;
     *out_missing = false;
-    fd = open(path_utf8, O_RDONLY);
+    fd = open(path_utf8, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         if (errno == ENOENT) {
             *out_missing = true;
@@ -1585,16 +2193,17 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
         close(fd);
         return LNV_ERR_LIMIT_EXCEEDED;
     }
-    buf = (char *)lnv_alloc(alloc, (size_t)st.st_size + 1u, 1u);
+    alloc_sz = (size_t)st.st_size;
+    buf = (char *)lnv_alloc(alloc, alloc_sz + 1u, 1u);
     if (buf == NULL) {
         close(fd);
         return LNV_ERR_OUT_OF_MEMORY;
     }
-    while (got < (size_t)st.st_size) {
-        ssize_t rd = read(fd, buf + got, (size_t)st.st_size - got);
+    while (got < alloc_sz) {
+        ssize_t rd = read(fd, buf + got, alloc_sz - got);
         if (rd < 0) {
             if (errno == EINTR) continue;
-            st_free_bytes_(alloc, buf, (size_t)st.st_size);
+            st_free_bytes_(alloc, buf, alloc_sz);
             close(fd);
             return LNV_ERR_IO;
         }
@@ -1605,6 +2214,7 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
     buf[got] = '\0';
     *out_data = buf;
     *out_len = got;
+    *out_alloc_len = alloc_sz;
     return LNV_OK;
 }
 
@@ -1631,15 +2241,15 @@ static void st_fsync_parent_dir_(const char *real_path)
     char dir_buf[ST_MAX_PATH_BYTES_];
     int dfd;
     if (slash == NULL) {
-        dfd = open(".", O_RDONLY);
+        dfd = open(".", O_RDONLY | O_CLOEXEC);
     } else if (slash == real_path) {
-        dfd = open("/", O_RDONLY);
+        dfd = open("/", O_RDONLY | O_CLOEXEC);
     } else {
         size_t dlen = (size_t)(slash - real_path);
         if (dlen >= sizeof(dir_buf)) return;
         memcpy(dir_buf, real_path, dlen);
         dir_buf[dlen] = '\0';
-        dfd = open(dir_buf, O_RDONLY);
+        dfd = open(dir_buf, O_RDONLY | O_CLOEXEC);
     }
     if (dfd >= 0) {
         (void)fsync(dfd);
@@ -1651,22 +2261,28 @@ static LnvResult st_atomic_write_file_(const LnvAllocator *alloc, const char *re
                                        const char *data, size_t len)
 {
     char tmp_path[ST_MAX_PATH_BYTES_];
-    uint64_t ctr = lnv_atomic_fetch_add_u64(&g_st_tmp_counter_, 1u, LNV_ORDER_RELAXED) + 1u;
-    int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld.%llu",
-                     real_path, (long)getpid(), (unsigned long long)ctr);
     struct stat orig_st;
     bool has_mode = false;
     mode_t mode = 0644;
-    int fd;
+    int fd = -1;
     size_t written = 0u;
+    uint32_t attempt;
     LNV_UNUSED(alloc);
 
-    if (n <= 0 || (size_t)n >= sizeof(tmp_path)) return LNV_ERR_IO;
     if (stat(real_path, &orig_st) == 0) {
         has_mode = true;
         mode = orig_st.st_mode & 07777;
     }
-    fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL, has_mode ? mode : 0644);
+    /* NB#1: retry temp filename collision up to 64 times. */
+    for (attempt = 0u; attempt < 64u; ++attempt) {
+        uint64_t ctr = lnv_atomic_fetch_add_u64(&g_st_tmp_counter_, 1u, LNV_ORDER_RELAXED) + 1u;
+        int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld.%llu",
+                         real_path, (long)getpid(), (unsigned long long)ctr);
+        if (n <= 0 || (size_t)n >= sizeof(tmp_path)) return LNV_ERR_IO;
+        fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, has_mode ? mode : 0644);
+        if (fd >= 0) break;
+        if (errno != EEXIST) return LNV_ERR_IO;
+    }
     if (fd < 0) return LNV_ERR_IO;
     if (has_mode) {
         (void)fchmod(fd, mode);
@@ -1707,11 +2323,16 @@ LnvResult lnv_settings_create(LnvContext *ctx, const LnvSettingsDesc *desc,
     const LnvAllocator *alloc;
     LnvSettings *s;
     uint32_t sv = 1u;
+    LnvResult r;
 
     if (out_settings != NULL) *out_settings = NULL;
     if (ctx == NULL || out_settings == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_context_check_thread(ctx);
+    if (r != LNV_OK) return r;
     if (desc != NULL) {
-        if (desc->size != (uint32_t)sizeof(*desc)) return LNV_ERR_INVALID_ARGUMENT;
+        if (desc->size < (uint32_t)LNV_SIZE_THROUGH(LnvSettingsDesc, schema_version)) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
         sv = (desc->schema_version == 0u) ? 1u : desc->schema_version;
     }
     alloc = lnv_context_allocator(ctx);
@@ -1722,28 +2343,26 @@ LnvResult lnv_settings_create(LnvContext *ctx, const LnvSettingsDesc *desc,
     s->alloc = alloc;
     s->schema_version = sv;
     if (desc != NULL) {
-        s->migrate = desc->migrate;
-        s->migrate_user = desc->migrate_user;
+        if (LNV_DESC_HAS(desc, LnvSettingsDesc, migrate)) s->migrate = desc->migrate;
+        if (LNV_DESC_HAS(desc, LnvSettingsDesc, migrate_user)) s->migrate_user = desc->migrate_user;
     }
+    lnv_context_object_created(ctx);
     *out_settings = s;
     return LNV_OK;
 }
 
 void lnv_settings_destroy(LnvSettings *settings)
 {
-    uint32_t i;
-    const LnvAllocator *alloc;
     if (settings == NULL) return;
-    alloc = settings->alloc;
-    for (i = 0u; i < ST_LAYER_COUNT_; ++i) {
-        st_layer_destroy_(alloc, &settings->layers[i]);
+    if (lnv_context_check_thread(settings->ctx) != LNV_OK) {
+        LNV_ASSERT(false);
+        return;
     }
-    for (i = 0u; i < LNV_SETTINGS_MAX_LISTENERS; ++i) {
-        st_free_bytes_(alloc, settings->listeners[i].prefix, settings->listeners[i].prefix_len);
-        settings->listeners[i].prefix = NULL;
-        settings->listeners[i].prefix_len = 0u;
+    if (settings->dispatch_depth > 0u) {
+        settings->destroy_pending = true;
+        return;
     }
-    lnv_free(alloc, settings, sizeof(*settings), LNV_ALIGNOF(LnvSettings));
+    st_settings_free_now_(settings);
 }
 
 LnvResult lnv_settings_set_bool(LnvSettings *s, LnvSettingsLayer layer, const char *key, bool v)
@@ -1841,15 +2460,27 @@ LnvResult lnv_settings_unset(LnvSettings *s, LnvSettingsLayer layer, const char 
     size_t key_len = 0u;
     bool removed;
     bool notify;
+    bool track_dirty;
+    uint32_t dirty_idx = 0u;
     LnvResult r;
     if (s == NULL || layer >= ST_LAYER_COUNT_ || !st_validate_key_(key, &key_len)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
+    if (s->destroy_pending) return LNV_ERR_STALE_HANDLE;
+
+    track_dirty = (layer != LNV_SETTINGS_LAYER_DEFAULT);
+    if (track_dirty) {
+        r = st_layer_prepare_dirty_(s->alloc, &s->layers[layer], key, key_len, &dirty_idx);
+        if (r != LNV_OK) return r;
+    }
     notify = st_effective_changed_at_(s, layer, key, key_len);
     removed = st_layer_remove_(s->alloc, &s->layers[layer], key, key_len);
-    r = st_layer_mark_dirty_(s->alloc, &s->layers[layer], key, key_len, true);
-    if (r != LNV_OK) return r;
-    if (removed && notify) {
+    if (track_dirty) {
+        st_layer_commit_dirty_(&s->layers[layer], dirty_idx, true);
+    }
+    if (removed && notify && !(s->in_load_migrate && st_key_in_migrate_list_(s, key, key_len))) {
         LnvSettingsLayer eff_layer = LNV_SETTINGS_LAYER_DEFAULT;
         (void)st_effective_find_(s, key, key_len, &eff_layer);
         st_notify_key_(s, key, key_len, eff_layer);
@@ -1860,9 +2491,15 @@ LnvResult lnv_settings_unset(LnvSettings *s, LnvSettingsLayer layer, const char 
 LnvResult lnv_settings_clear_layer(LnvSettings *s, LnvSettingsLayer layer)
 {
     StLayer_ empty;
+    LnvResult r;
     if (s == NULL || layer >= ST_LAYER_COUNT_) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
+    if (s->destroy_pending) return LNV_ERR_STALE_HANDLE;
     memset(&empty, 0, sizeof(empty));
-    return st_collect_and_swap_layer_(s, layer, &empty, false, false);
+    /* Decision B: clear_layer marks layer for full replacement on next save_file.
+     * Decision D: only lifts in-memory read_only; saving over on-disk v2 is still rejected. */
+    return st_collect_and_swap_layer_(s, layer, &empty, false, false, true, NULL);
 }
 
 LnvSettingType lnv_settings_get_type(const LnvSettings *s, const char *key,
@@ -1870,7 +2507,9 @@ LnvSettingType lnv_settings_get_type(const LnvSettings *s, const char *key,
 {
     size_t key_len = 0u;
     const StEntry_ *e;
-    if (s == NULL || !st_validate_key_(key, &key_len)) return LNV_SETTING_NONE;
+    if (s == NULL || lnv_context_check_thread(s->ctx) != LNV_OK || !st_validate_key_(key, &key_len)) {
+        return LNV_SETTING_NONE;
+    }
     e = st_effective_find_(s, key, key_len, out_origin);
     return (e != NULL) ? e->type : LNV_SETTING_NONE;
 }
@@ -1879,7 +2518,10 @@ LnvResult lnv_settings_get_bool(const LnvSettings *s, const char *key, bool *out
 {
     size_t key_len = 0u;
     const StEntry_ *e;
+    LnvResult r;
     if (s == NULL || out_v == NULL || !st_validate_key_(key, &key_len)) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
     e = st_effective_find_(s, key, key_len, NULL);
     if (e == NULL) return LNV_ERR_NOT_FOUND;
     if (e->type != LNV_SETTING_BOOL) return LNV_ERR_INVALID_DATA;
@@ -1891,7 +2533,10 @@ LnvResult lnv_settings_get_i64(const LnvSettings *s, const char *key, int64_t *o
 {
     size_t key_len = 0u;
     const StEntry_ *e;
+    LnvResult r;
     if (s == NULL || out_v == NULL || !st_validate_key_(key, &key_len)) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
     e = st_effective_find_(s, key, key_len, NULL);
     if (e == NULL) return LNV_ERR_NOT_FOUND;
     if (e->type != LNV_SETTING_INT64) return LNV_ERR_INVALID_DATA;
@@ -1903,7 +2548,10 @@ LnvResult lnv_settings_get_f64(const LnvSettings *s, const char *key, double *ou
 {
     size_t key_len = 0u;
     const StEntry_ *e;
+    LnvResult r;
     if (s == NULL || out_v == NULL || !st_validate_key_(key, &key_len)) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
     e = st_effective_find_(s, key, key_len, NULL);
     if (e == NULL) return LNV_ERR_NOT_FOUND;
     if (e->type == LNV_SETTING_DOUBLE) {
@@ -1922,9 +2570,12 @@ LnvResult lnv_settings_get_string(const LnvSettings *s, const char *key,
 {
     size_t key_len = 0u;
     const StEntry_ *e;
+    LnvResult r;
     if (out_len != NULL) *out_len = 0u;
     if (out_buf != NULL && cap > 0u) out_buf[0] = '\0';
     if (s == NULL || !st_validate_key_(key, &key_len)) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
     e = st_effective_find_(s, key, key_len, NULL);
     if (e == NULL) return LNV_ERR_NOT_FOUND;
     if (e->type != LNV_SETTING_STRING) return LNV_ERR_INVALID_DATA;
@@ -1936,7 +2587,10 @@ LnvResult lnv_settings_get_string_array_count(const LnvSettings *s, const char *
 {
     size_t key_len = 0u;
     const StEntry_ *e;
+    LnvResult r;
     if (s == NULL || out_count == NULL || !st_validate_key_(key, &key_len)) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
     e = st_effective_find_(s, key, key_len, NULL);
     if (e == NULL) return LNV_ERR_NOT_FOUND;
     if (e->type != LNV_SETTING_STRING_ARRAY) return LNV_ERR_INVALID_DATA;
@@ -1949,9 +2603,12 @@ LnvResult lnv_settings_get_string_array_item(const LnvSettings *s, const char *k
 {
     size_t key_len = 0u;
     const StEntry_ *e;
+    LnvResult r;
     if (out_len != NULL) *out_len = 0u;
     if (out_buf != NULL && cap > 0u) out_buf[0] = '\0';
     if (s == NULL || !st_validate_key_(key, &key_len)) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
     e = st_effective_find_(s, key, key_len, NULL);
     if (e == NULL) return LNV_ERR_NOT_FOUND;
     if (e->type != LNV_SETTING_STRING_ARRAY) return LNV_ERR_INVALID_DATA;
@@ -1965,42 +2622,54 @@ LnvResult lnv_settings_load_json(LnvSettings *s, LnvSettingsLayer layer,
 {
     LnvSettingsLoadReport rep = lnv_settings_load_report_default();
     StLayer_ parsed;
-    LnvResult r;
+    LnvResult r, sr;
 
-    if (out_report != NULL) *out_report = rep;
+    st_write_report_(out_report, &rep);
     if (s == NULL || (layer != LNV_SETTINGS_LAYER_USER && layer != LNV_SETTINGS_LAYER_WORKSPACE)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
+    if (s->destroy_pending) return LNV_ERR_STALE_HANDLE;
+
     r = st_parse_json_to_layer_(s->alloc, json, len, &parsed, &rep);
     if (r == LNV_ERR_UNSUPPORTED) {
         StLayer_ empty;
         memset(&empty, 0, sizeof(empty));
-        (void)st_collect_and_swap_layer_(s, layer, &empty, true, false);
-        if (out_report != NULL) *out_report = rep;
+        (void)st_collect_and_swap_layer_(s, layer, &empty, true, false, false, NULL);
+        st_write_report_(out_report, &rep);
         return LNV_ERR_UNSUPPORTED;
     }
     if (r == LNV_ERR_INVALID_DATA) {
         StLayer_ empty;
         memset(&empty, 0, sizeof(empty));
         rep.fell_back_to_defaults = true;
-        (void)st_collect_and_swap_layer_(s, layer, &empty, false, false);
-        if (out_report != NULL) *out_report = rep;
+        (void)st_collect_and_swap_layer_(s, layer, &empty, false, false, true, NULL);
+        st_write_report_(out_report, &rep);
         return LNV_ERR_INVALID_DATA;
     }
     if (r != LNV_OK) {
-        if (out_report != NULL) *out_report = rep;
+        st_write_report_(out_report, &rep);
         return r;
     }
-    if (out_report != NULL) *out_report = rep;
-    return st_collect_and_swap_layer_(s, layer, &parsed, false, true);
+    /* Decision B: load_json marks layer for full replacement on next save_file. */
+    sr = st_collect_and_swap_layer_(s, layer, &parsed, false, true, true, NULL);
+    if (sr == LNV_ERR_OUT_OF_MEMORY) {
+        st_layer_destroy_(s->alloc, &parsed);
+    }
+    st_write_report_(out_report, &rep);
+    return sr;
 }
 
 LnvResult lnv_settings_save_json(const LnvSettings *s, LnvSettingsLayer layer, LnvStrBuf *out_json)
 {
+    LnvResult r;
     if (s == NULL || out_json == NULL ||
         (layer != LNV_SETTINGS_LAYER_USER && layer != LNV_SETTINGS_LAYER_WORKSPACE)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
     return st_serialize_layer_(&s->layers[layer], s->schema_version, out_json);
 }
 
@@ -2010,30 +2679,58 @@ LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer,
     LnvSettingsLoadReport rep = lnv_settings_load_report_default();
     char *real_path = NULL;
     bool exists = false;
+    bool is_symlink = false;
     char *data = NULL;
     size_t data_len = 0u;
+    size_t data_alloc_len = 0u;
     bool missing = false;
     StLayer_ parsed;
-    LnvResult r;
+    LnvResult r, sr;
 
-    if (out_report != NULL) *out_report = rep;
+    st_write_report_(out_report, &rep);
     if (s == NULL || path_utf8 == NULL || path_utf8[0] == '\0' ||
         (layer != LNV_SETTINGS_LAYER_USER && layer != LNV_SETTINGS_LAYER_WORKSPACE)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
+    if (s->destroy_pending) return LNV_ERR_STALE_HANDLE;
+
+    is_symlink = st_is_last_component_symlink_(s->alloc, path_utf8);
     r = st_resolve_real_path_(s->alloc, path_utf8, &real_path, &exists);
     if (r != LNV_OK) return r;
-    r = st_read_file_bounded_(s->alloc, real_path, &data, &data_len, &missing);
+    r = st_read_file_bounded_(s->alloc, real_path, &data, &data_len, &data_alloc_len, &missing);
     if (r == LNV_ERR_LIMIT_EXCEEDED) {
+        uint32_t future_ver = 0u;
         StLayer_ empty;
         memset(&empty, 0, sizeof(empty));
+        /* Blocker #4: probe >1 MiB files before treating them as corrupt. */
+        if (st_probe_future_version_file_(s->alloc, real_path, &future_ver)) {
+            rep.loaded_format_version = future_ver;
+            rep.newer_version = true;
+            rep.read_only = true;
+            rep.corrupt = false;
+            rep.fell_back_to_defaults = true;
+            st_copy_cstr_trunc_(rep.diagnostic, sizeof(rep.diagnostic), "newer settings format version");
+            (void)st_collect_and_swap_layer_(s, layer, &empty, true, false, false, real_path);
+            st_free_bytes_(s->alloc, real_path, strlen(real_path));
+            st_write_report_(out_report, &rep);
+            return LNV_ERR_UNSUPPORTED;
+        }
         rep.corrupt = true;
         rep.fell_back_to_defaults = true;
         st_copy_cstr_trunc_(rep.diagnostic, sizeof(rep.diagnostic), "file exceeds 1 MiB limit");
-        (void)st_rename_corrupt_file_(s->alloc, real_path, rep.backup_path, sizeof(rep.backup_path));
-        (void)st_collect_and_swap_layer_(s, layer, &empty, false, false);
+        if (is_symlink) {
+            /* Decision A: corrupt symlink target is never renamed or overwritten. */
+            rep.read_only = true;
+            rep.backup_path[0] = '\0';
+            (void)st_collect_and_swap_layer_(s, layer, &empty, true, false, false, real_path);
+        } else {
+            (void)st_rename_corrupt_file_(s->alloc, real_path, rep.backup_path, sizeof(rep.backup_path));
+            (void)st_collect_and_swap_layer_(s, layer, &empty, false, false, true, real_path);
+        }
         st_free_bytes_(s->alloc, real_path, strlen(real_path));
-        if (out_report != NULL) *out_report = rep;
+        st_write_report_(out_report, &rep);
         return LNV_ERR_INVALID_DATA;
     }
     if (r != LNV_OK) {
@@ -2044,47 +2741,61 @@ LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer,
         StLayer_ empty;
         memset(&empty, 0, sizeof(empty));
         rep.file_missing = true;
-        (void)st_collect_and_swap_layer_(s, layer, &empty, false, false);
+        (void)st_collect_and_swap_layer_(s, layer, &empty, false, false, false, real_path);
         st_free_bytes_(s->alloc, real_path, strlen(real_path));
-        if (out_report != NULL) *out_report = rep;
+        st_write_report_(out_report, &rep);
         return LNV_OK;
     }
     r = st_parse_json_to_layer_(s->alloc, data, data_len, &parsed, &rep);
-    st_free_bytes_(s->alloc, data, data_len);
+    st_free_bytes_(s->alloc, data, data_alloc_len);
     if (r == LNV_ERR_UNSUPPORTED) {
         /* Future format version: NEVER rename/backup/touch disk file! */
         StLayer_ empty;
         memset(&empty, 0, sizeof(empty));
-        (void)st_collect_and_swap_layer_(s, layer, &empty, true, false);
+        (void)st_collect_and_swap_layer_(s, layer, &empty, true, false, false, real_path);
         st_free_bytes_(s->alloc, real_path, strlen(real_path));
-        if (out_report != NULL) *out_report = rep;
+        st_write_report_(out_report, &rep);
         return LNV_ERR_UNSUPPORTED;
     }
     if (r == LNV_ERR_INVALID_DATA) {
         StLayer_ empty;
         memset(&empty, 0, sizeof(empty));
         rep.fell_back_to_defaults = true;
-        (void)st_rename_corrupt_file_(s->alloc, real_path, rep.backup_path, sizeof(rep.backup_path));
-        (void)st_collect_and_swap_layer_(s, layer, &empty, false, false);
+        if (is_symlink) {
+            /* Decision A: corrupt symlink target is never renamed or overwritten. */
+            rep.read_only = true;
+            rep.backup_path[0] = '\0';
+            (void)st_collect_and_swap_layer_(s, layer, &empty, true, false, false, real_path);
+        } else {
+            (void)st_rename_corrupt_file_(s->alloc, real_path, rep.backup_path, sizeof(rep.backup_path));
+            (void)st_collect_and_swap_layer_(s, layer, &empty, false, false, true, real_path);
+        }
         st_free_bytes_(s->alloc, real_path, strlen(real_path));
-        if (out_report != NULL) *out_report = rep;
+        st_write_report_(out_report, &rep);
         return LNV_ERR_INVALID_DATA;
     }
-    st_free_bytes_(s->alloc, real_path, strlen(real_path));
     if (r != LNV_OK) {
-        if (out_report != NULL) *out_report = rep;
+        st_free_bytes_(s->alloc, real_path, strlen(real_path));
+        st_write_report_(out_report, &rep);
         return r;
     }
-    if (out_report != NULL) *out_report = rep;
-    return st_collect_and_swap_layer_(s, layer, &parsed, false, true);
+    sr = st_collect_and_swap_layer_(s, layer, &parsed, false, true, false, real_path);
+    if (sr == LNV_ERR_OUT_OF_MEMORY) {
+        st_layer_destroy_(s->alloc, &parsed);
+    }
+    st_free_bytes_(s->alloc, real_path, strlen(real_path));
+    st_write_report_(out_report, &rep);
+    return sr;
 }
 
 LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const char *path_utf8)
 {
     char *real_path = NULL;
     bool exists = false;
+    bool is_symlink = false;
     char *disk_data = NULL;
     size_t disk_len = 0u;
+    size_t disk_alloc_len = 0u;
     bool missing = false;
     StLayer_ merged;
     LnvSettingsLoadReport disk_rep = lnv_settings_load_report_default();
@@ -2092,36 +2803,92 @@ LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const c
     uint32_t i;
     LnvResult r;
     bool merged_active = false;
+    bool write_full = false;
+    bool need_corrupt_backup = false;
 
     if (s == NULL || path_utf8 == NULL || path_utf8[0] == '\0' ||
         (layer != LNV_SETTINGS_LAYER_USER && layer != LNV_SETTINGS_LAYER_WORKSPACE)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
+    if (s->destroy_pending) return LNV_ERR_STALE_HANDLE;
     if (s->layers[layer].read_only) {
         return LNV_ERR_PRECONDITION;
     }
+    is_symlink = st_is_last_component_symlink_(s->alloc, path_utf8);
     r = st_resolve_real_path_(s->alloc, path_utf8, &real_path, &exists);
     if (r != LNV_OK) return r;
 
+    write_full = s->layers[layer].replace_on_save ||
+                 s->layers[layer].bound_path == NULL ||
+                 strcmp(s->layers[layer].bound_path, real_path) != 0;
+
     memset(&merged, 0, sizeof(merged));
-    r = st_read_file_bounded_(s->alloc, real_path, &disk_data, &disk_len, &missing);
-    if (r == LNV_OK && !missing) {
-        LnvResult pr = st_parse_json_to_layer_(s->alloc, disk_data, disk_len, &merged, &disk_rep);
-        st_free_bytes_(s->alloc, disk_data, disk_len);
-        disk_data = NULL;
-        if (pr == LNV_ERR_UNSUPPORTED) {
-            /* On-disk file upgraded to a future format version by another instance. */
+    r = st_read_file_bounded_(s->alloc, real_path, &disk_data, &disk_len, &disk_alloc_len, &missing);
+    if (r == LNV_ERR_LIMIT_EXCEEDED) {
+        /* Blocker #4: never overwrite >1 MiB future-version file. */
+        if (st_probe_future_version_file_(s->alloc, real_path, NULL)) {
             s->layers[layer].read_only = true;
             st_free_bytes_(s->alloc, real_path, strlen(real_path));
             return LNV_ERR_PRECONDITION;
         }
-        if (pr == LNV_OK) {
-            merged_active = true;
+        /* Decision A: corrupt symlink target is never renamed or overwritten. */
+        if (is_symlink) {
+            st_free_bytes_(s->alloc, real_path, strlen(real_path));
+            return LNV_ERR_PRECONDITION;
+        }
+        need_corrupt_backup = true;
+        write_full = true;
+        r = LNV_OK;
+    } else if (r != LNV_OK) {
+        /* Blocker #1 / Decision C: propagate IO/OOM errors verbatim! */
+        st_free_bytes_(s->alloc, real_path, strlen(real_path));
+        return r;
+    } else if (missing) {
+        /* Decision A: WORKSPACE dangling symlink cannot create a new file. */
+        if (is_symlink && layer == LNV_SETTINGS_LAYER_WORKSPACE) {
+            st_free_bytes_(s->alloc, real_path, strlen(real_path));
+            return LNV_ERR_PRECONDITION;
+        }
+        write_full = true;
+    } else {
+        LnvResult pr = st_parse_json_to_layer_(s->alloc, disk_data, disk_len, &merged, &disk_rep);
+        st_free_bytes_(s->alloc, disk_data, disk_alloc_len);
+        disk_data = NULL;
+        disk_alloc_len = 0u;
+        if (pr == LNV_ERR_UNSUPPORTED) {
+            /* Decision D: never overwrite an on-disk future-version file (even after clear_layer). */
+            s->layers[layer].read_only = true;
+            st_free_bytes_(s->alloc, real_path, strlen(real_path));
+            return LNV_ERR_PRECONDITION;
+        }
+        if (pr == LNV_ERR_OUT_OF_MEMORY) {
+            /* Blocker #1 / Decision C: propagate OOM verbatim! */
+            st_layer_destroy_(s->alloc, &merged);
+            st_free_bytes_(s->alloc, real_path, strlen(real_path));
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        if (pr == LNV_ERR_INVALID_DATA) {
+            st_layer_destroy_(s->alloc, &merged);
+            /* Decision A: corrupt symlink target is never renamed or overwritten. */
+            if (is_symlink) {
+                st_free_bytes_(s->alloc, real_path, strlen(real_path));
+                return LNV_ERR_PRECONDITION;
+            }
+            need_corrupt_backup = true;
+            write_full = true;
+        } else if (pr == LNV_OK) {
+            if (!write_full) {
+                merged_active = true;
+            } else {
+                st_layer_destroy_(s->alloc, &merged);
+            }
         } else {
             st_layer_destroy_(s->alloc, &merged);
+            st_free_bytes_(s->alloc, real_path, strlen(real_path));
+            return pr;
         }
-    } else if (disk_data != NULL) {
-        st_free_bytes_(s->alloc, disk_data, disk_len);
     }
 
     if (merged_active) {
@@ -2151,22 +2918,37 @@ LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const c
     lnv_strbuf_init(&sb, s->alloc);
     r = st_serialize_layer_(merged_active ? &merged : &s->layers[layer], s->schema_version, &sb);
     if (merged_active) {
-        if (merged.loaded_schema_version > s->layers[layer].loaded_schema_version) {
+        if (r == LNV_OK && merged.loaded_schema_version > s->layers[layer].loaded_schema_version) {
             s->layers[layer].loaded_schema_version = merged.loaded_schema_version;
         }
         st_layer_destroy_(s->alloc, &merged);
     }
     if (r != LNV_OK) {
+        /* Blocker #2: preserve dirty set & disk file on LNV_ERR_LIMIT_EXCEEDED / OOM. */
         lnv_strbuf_destroy(&sb);
         st_free_bytes_(s->alloc, real_path, strlen(real_path));
         return r;
     }
+
+    /* Decision C: back up corrupt on-disk file BEFORE replacing; abort if backup fails. */
+    if (need_corrupt_backup) {
+        char bak_path[512];
+        bak_path[0] = '\0';
+        if (!st_rename_corrupt_file_(s->alloc, real_path, bak_path, sizeof(bak_path))) {
+            lnv_strbuf_destroy(&sb);
+            st_free_bytes_(s->alloc, real_path, strlen(real_path));
+            return LNV_ERR_IO;
+        }
+    }
+
     r = st_atomic_write_file_(s->alloc, real_path, lnv_strbuf_cstr(&sb), sb.len);
     lnv_strbuf_destroy(&sb);
-    st_free_bytes_(s->alloc, real_path, strlen(real_path));
     if (r == LNV_OK) {
         st_layer_clear_dirty_(s->alloc, &s->layers[layer]);
+        s->layers[layer].replace_on_save = false;
+        st_layer_set_bound_path_(s->alloc, &s->layers[layer], real_path);
     }
+    st_free_bytes_(s->alloc, real_path, strlen(real_path));
     return r;
 }
 
@@ -2176,8 +2958,12 @@ LnvResult lnv_settings_add_listener(LnvSettings *s, const char *key_prefix,
 {
     size_t plen = 0u;
     uint32_t i;
+    LnvResult r;
     if (out_id != NULL) *out_id = 0u;
     if (s == NULL || fn == NULL || out_id == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
+    if (s->destroy_pending) return LNV_ERR_STALE_HANDLE;
     if (key_prefix != NULL && key_prefix[0] != '\0') {
         if (!st_validate_key_(key_prefix, &plen)) return LNV_ERR_INVALID_ARGUMENT;
     }
@@ -2205,6 +2991,7 @@ void lnv_settings_remove_listener(LnvSettings *s, LnvSettingsListenerId id)
 {
     uint32_t i;
     if (s == NULL || id == 0u) return;
+    if (lnv_context_check_thread(s->ctx) != LNV_OK) return;
     for (i = 0u; i < LNV_SETTINGS_MAX_LISTENERS; ++i) {
         if (s->listeners[i].id == id) {
             st_free_bytes_(s->alloc, s->listeners[i].prefix,

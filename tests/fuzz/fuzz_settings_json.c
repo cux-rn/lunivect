@@ -89,15 +89,24 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         rep = lnv_settings_load_report_default();
         r = lnv_settings_load_json(s, LNV_SETTINGS_LAYER_USER, (const char *)data, size, &rep);
         if (r == LNV_OK) {
-            LnvStrBuf sb;
+            LnvStrBuf sb, sb2;
             LnvSettingsLoadReport rep2 = lnv_settings_load_report_default();
             lnv_strbuf_init(&sb, &tr.iface);
+            lnv_strbuf_init(&sb2, &tr.iface);
             if (lnv_settings_save_json(s, LNV_SETTINGS_LAYER_USER, &sb) == LNV_OK) {
                 if (lnv_settings_load_json(s, LNV_SETTINGS_LAYER_WORKSPACE,
                                            lnv_strbuf_cstr(&sb), sb.len, &rep2) != LNV_OK) {
                     abort();
                 }
+                /* Re-saving reloaded JSON must be byte-for-byte identical. */
+                if (lnv_settings_save_json(s, LNV_SETTINGS_LAYER_WORKSPACE, &sb2) == LNV_OK) {
+                    if (sb.len != sb2.len ||
+                        (sb.len > 0u && memcmp(lnv_strbuf_cstr(&sb), lnv_strbuf_cstr(&sb2), sb.len) != 0)) {
+                        abort();
+                    }
+                }
             }
+            lnv_strbuf_destroy(&sb2);
             lnv_strbuf_destroy(&sb);
         } else if (r == LNV_ERR_UNSUPPORTED) {
             if (!rep.newer_version || !rep.read_only || rep.corrupt) abort();
