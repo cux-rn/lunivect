@@ -483,7 +483,7 @@ endif()
 # conformance.platform: the SDL3 backend; needs a display (CI: Windows, Linux under Xvfb and weston),
 # so it carries the "conformance" label for CI to run it where one exists.
 if(TARGET Lunivect::Platform)
-    add_executable(lnv_platform_tests platform/platform_main.c platform/test_platform_host.c unit/lnv_test_runner.c)
+    add_executable(lnv_platform_tests platform/platform_main.c platform/test_platform_host.c platform/test_fs_watch.c unit/lnv_test_runner.c)
     target_include_directories(lnv_platform_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/platform)
     target_link_libraries(lnv_platform_tests PRIVATE Lunivect::Platform)
     if(TARGET SDL3::SDL3-static)
@@ -512,6 +512,8 @@ if(TARGET Lunivect::Platform)
     endif()
     add_test(NAME platform.host COMMAND lnv_platform_tests platform.host.)
     set_tests_properties(platform.host PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME platform.fswatch COMMAND lnv_platform_tests platform.fswatch.)
+    set_tests_properties(platform.fswatch PROPERTIES TIMEOUT 180 LABELS "unit")
     if(TARGET SDL3::SDL3-static)
         add_test(NAME conformance.platform COMMAND lnv_platform_tests conformance.platform.)
         set_tests_properties(conformance.platform PROPERTIES TIMEOUT 300 LABELS "conformance")
@@ -1275,7 +1277,8 @@ if(LNV_BUILD_SHARED)
     if(LNV_ENABLE_PLATFORM)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/platform.h"
                                      "${PROJECT_SOURCE_DIR}/include/lunivect/platform_android.h"
-                                     "${PROJECT_SOURCE_DIR}/include/lunivect/media_controls.h")
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/media_controls.h"
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/fs_watch.h")
     endif()
     if(LNV_ENABLE_IMAGE)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/image.h")
