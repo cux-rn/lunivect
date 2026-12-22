@@ -6,9 +6,11 @@
 #include "lnv_test.h"
 
 LNV_DECLARE_SUITE(app)
+LNV_DECLARE_SUITE(app_menu)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(app),
+    LNV_SUITE_REF(app_menu),
 };
 
 int main(int argc, char **argv)

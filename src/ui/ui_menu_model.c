@@ -399,6 +399,44 @@ const LnvMenuModelNode_ *lnv_menu_model_top_menus_(const LnvMenuModel *model, ui
     return model->top_menus;
 }
 
+const LnvMenuModelNode_ *lnv_menu_model_node_at_(const LnvMenuModelNode_ *nodes, uint32_t idx)
+{
+    return (nodes != NULL) ? &nodes[idx] : NULL;
+}
+
+const LnvMenuModelNode_ *lnv_menu_model_node_children_(const LnvMenuModelNode_ *node, uint32_t *out_count)
+{
+    if (out_count != NULL) *out_count = (node != NULL) ? node->child_count : 0u;
+    return (node != NULL) ? node->children : NULL;
+}
+
+LnvMenuModelItemKind lnv_menu_model_node_kind_(const LnvMenuModelNode_ *node)
+{
+    return (node != NULL) ? node->kind : LNV_MENU_MODEL_SEPARATOR;
+}
+
+const char *lnv_menu_model_node_command_(const LnvMenuModelNode_ *node, size_t *out_len)
+{
+    if (out_len != NULL) *out_len = (node != NULL) ? node->command_name_len : 0u;
+    return (node != NULL) ? node->command_name : NULL;
+}
+
+const char *lnv_menu_model_node_label_(const LnvMenuModelNode_ *node, size_t *out_len)
+{
+    if (out_len != NULL) *out_len = (node != NULL) ? node->label_len : 0u;
+    return (node != NULL) ? node->label_utf8 : NULL;
+}
+
+uint32_t lnv_menu_model_node_role_(const LnvMenuModelNode_ *node)
+{
+    return (node != NULL) ? node->role : 0u;
+}
+
+LnvMenuPlatformMask lnv_menu_model_node_platform_mask_(const LnvMenuModelNode_ *node)
+{
+    return (node != NULL) ? node->platform_mask : 0u;
+}
+
 uint64_t lnv_menu_model_version_(const LnvMenuModel *model)
 {
     return (model != NULL) ? model->version : 0u;

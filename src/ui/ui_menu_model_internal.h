@@ -26,6 +26,13 @@ typedef uint64_t LnvMenuModelObsId_;
 typedef void (*LnvMenuModelObserverFn_)(const LnvMenuModel *model, bool destroyed, void *user);
 
 const LnvMenuModelNode_ *lnv_menu_model_top_menus_(const LnvMenuModel *model, uint32_t *out_count);
+const LnvMenuModelNode_ *lnv_menu_model_node_at_(const LnvMenuModelNode_ *nodes, uint32_t idx);
+const LnvMenuModelNode_ *lnv_menu_model_node_children_(const LnvMenuModelNode_ *node, uint32_t *out_count);
+LnvMenuModelItemKind lnv_menu_model_node_kind_(const LnvMenuModelNode_ *node);
+const char *lnv_menu_model_node_command_(const LnvMenuModelNode_ *node, size_t *out_len);
+const char *lnv_menu_model_node_label_(const LnvMenuModelNode_ *node, size_t *out_len);
+uint32_t lnv_menu_model_node_role_(const LnvMenuModelNode_ *node);
+LnvMenuPlatformMask lnv_menu_model_node_platform_mask_(const LnvMenuModelNode_ *node);
 uint64_t lnv_menu_model_version_(const LnvMenuModel *model);
 LnvResult lnv_menu_model_subscribe_(const LnvMenuModel *model, LnvMenuModelObserverFn_ fn,
                                     void *user, LnvMenuModelObsId_ *out_id);

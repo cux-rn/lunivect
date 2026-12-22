@@ -134,6 +134,9 @@ struct LnvApp {
     bool timing_enabled;
     bool ole_initialized;         /* Windows: paired OleUninitialize on destroy */
     bool com_is_sta;              /* Windows: UI thread is COM STA (required for UIA, RFC-0017 §4.2) */
+    char *app_name;               /* copied from LnvAppDesc::app_name (optional, for auto macOS app menu) */
+    size_t app_name_len;
+    LnvAppMenuBridge_ *menu_bridge; /* RFC-0028 §2, NULL until lnv_app_set_menu_model is called */
 };
 
 static LnvResult lnv_app_enter_(const LnvApp *app, const char *fn)
@@ -1250,7 +1253,10 @@ static void lnv_app_route_app_menu_(LnvApp *app, const LnvEvent *ev)
         lnv_app_set_quit_(app);
         return;
     }
-    if (!lnv_app_menu_role_is_focus_scoped_(role)) return;
+    if (!lnv_app_menu_role_is_focus_scoped_(role)) {
+        lnv_app_menu_bridge_on_activated_(app, ev);
+        return;
+    }
     if (target_wid == 0u || app->focused_window_id != target_wid) return;
     tw = lnv_app_find_(app, target_wid);
     if (tw == NULL || tw->pw == NULL) return;
@@ -1359,6 +1365,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             app->focused_window_id = w->id;
             w->focus_edit_version++;
             if (w->pw != NULL) lnv_platform_window_bump_focus_edit_gen_(w->pw);
+            lnv_app_menu_bridge_on_window_focus_(app, w);
             break;
         case LNV_EVENT_WINDOW_FOCUS_LOST:
             if (app->focused_window_id == w->id) app->focused_window_id = 0u;
@@ -1910,6 +1917,8 @@ static void lnv_window_free_(LnvWindow *w)
         w->has_hit_test = false;
     }
     if (w->ui != NULL) {
+        /* Unsubscribe menu bridge command listener before destroying UI. */
+        lnv_app_menu_bridge_on_window_destroyed_(app, w);
         /* Destroy window UI before swapchain and platform window (RFC-0011 §15.1).
          * lnv_ui_destroy notifies host.destroy_floating_window for all secondary viewports. */
         lnv_ui_destroy(w->ui);
@@ -2206,6 +2215,16 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     if (LNV_DESC_HAS(desc, LnvAppDesc, prefs_flags)) {
         app->prefs_flags = desc->prefs_flags;
     }
+    if (desc->app_name != NULL && desc->app_name[0] != '\0') {
+        size_t nlen = strlen(desc->app_name);
+        if (nlen > 256u) nlen = 256u;
+        app->app_name = (char *)lnv_alloc(app->allocator, nlen + 1u, 1u);
+        if (app->app_name != NULL) {
+            memcpy(app->app_name, desc->app_name, nlen);
+            app->app_name[nlen] = '\0';
+            app->app_name_len = nlen;
+        }
+    }
     app->stats_cap = desc->frame_stats_capacity != 0 ? desc->frame_stats_capacity : LNV_APP_STATS_DEFAULT;
     app->stats = (LnvFrameStats *)lnv_alloc_array(app->allocator, app->stats_cap, sizeof(LnvFrameStats),
                                                   LNV_ALIGNOF(LnvFrameStats));
@@ -2217,6 +2236,9 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
         }
         if (app->stats != NULL) {
             lnv_free(app->allocator, app->stats, (size_t)app->stats_cap * sizeof(LnvFrameStats), LNV_ALIGNOF(LnvFrameStats));
+        }
+        if (app->app_name != NULL) {
+            lnv_free(app->allocator, app->app_name, app->app_name_len + 1u, 1u);
         }
         lnv_theme_release(app->user_theme);
         lnv_single_instance_destroy(app->single_instance);
@@ -2340,6 +2362,7 @@ void lnv_app_destroy(LnvApp *app)
         return;
     }
     (void)lnv_platform_set_live_resize_callback(app->platform, NULL, NULL);
+    lnv_app_menu_bridge_destroy_(app);
     lnv_app_reap_(app);
     while (app->windows != NULL) {
         if (!app->windows->dead && !app->windows->is_floating_aux) {
@@ -2361,6 +2384,9 @@ void lnv_app_destroy(LnvApp *app)
 #if defined(_WIN32)
     if (app->ole_initialized) OleUninitialize();
 #endif
+    if (app->app_name != NULL) {
+        lnv_free(app->allocator, app->app_name, app->app_name_len + 1u, 1u);
+    }
     lnv_free(app->allocator, app->stats_gpu_frame, (size_t)app->stats_cap * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
     lnv_free(app->allocator, app->stats, (size_t)app->stats_cap * sizeof(LnvFrameStats), LNV_ALIGNOF(LnvFrameStats));
     lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
@@ -2747,3 +2773,20 @@ LnvResult lnv_app_set_has_back_stack(LnvApp *app, bool has_back_stack)
     lnv_app_sync_back_intercept_(app);
     return LNV_OK;
 }
+
+/* ==== Internal accessors for app_menu_bridge.c =============================================== */
+
+LnvContext *lnv_app_get_ctx_internal_(const LnvApp *app) { return app->ctx; }
+LnvPlatform *lnv_app_get_platform_internal_(const LnvApp *app) { return app->platform; }
+const LnvAllocator *lnv_app_get_alloc_internal_(const LnvApp *app) { return app->allocator; }
+const char *lnv_app_get_name_internal_(const LnvApp *app) { return app->app_name; }
+LnvWindow *lnv_app_first_window_internal_(const LnvApp *app) { return app->windows; }
+LnvWindow *lnv_app_next_window_internal_(const LnvWindow *w) { return w->next; }
+LnvWindow *lnv_app_find_window_internal_(const LnvApp *app, uint32_t window_id) { return lnv_app_find_(app, window_id); }
+uint32_t lnv_app_window_id_internal_(const LnvWindow *w) { return w->id; }
+LnvUi *lnv_app_window_ui_internal_(const LnvWindow *w) { return w->ui; }
+bool lnv_app_window_is_aux_or_dead_internal_(const LnvWindow *w) { return w->dead || w->is_floating_aux; }
+uint32_t lnv_app_focused_window_id_internal_(const LnvApp *app) { return app->focused_window_id; }
+LnvAppMenuBridge_ **lnv_app_menu_bridge_slot_(LnvApp *app) { return &app->menu_bridge; }
+LnvResult lnv_app_enter_for_bridge_(const LnvApp *app, const char *fn) { return lnv_app_enter_(app, fn); }
+bool lnv_app_busy_for_bridge_(const LnvApp *app) { return lnv_app_busy_(app); }
