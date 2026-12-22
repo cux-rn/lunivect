@@ -1902,19 +1902,33 @@ typedef uint32_t LnvPointerButton;
 #define LNV_BUTTON_X2 5u
 ```
 
+#### `LnvWheelFlags`
+
+```c
+typedef uint32_t LnvWheelFlags;
+```
+
+```c
+#define LNV_WHEEL_PRECISE 0x1u    /* a touchpad, or a wheel without notches: follow it directly, do not animate */
+```
+
 #### `LnvPointerEventData`
 
 ```c
 typedef struct LnvPointerEventData {
     LnvPointerType pointer_type;
+    LnvWheelFlags wheel_flags;    /* WHEEL */
     uint64_t pointer_id;          /* touch finger / pen id; 0 for the mouse */
     float x, y;                   /* position in the window, DIP */
     LnvPointerButton button;      /* DOWN/UP: the button that changed */
     uint32_t buttons;             /* buttons held after the event (LNV_BUTTON_MASK bits) */
     uint32_t clicks;              /* DOWN/UP: 1 single, 2 double, ... */
-    float wheel_x, wheel_y;       /* WHEEL: scroll amount, positive = right / away from the user */
+    float wheel_x, wheel_y;       /* WHEEL: in notches, positive = right / away from the user; as the system sends
+                                   * it, so "natural scrolling" is in it already */
     float pressure;               /* 0..1; 1 for buttons without pressure */
     LnvKeyMods mods;
+    float wheel_unit_dip;         /* WHEEL: what 1.0 of wheel_x or wheel_y is in DIP, at the speed the user has set in
+                                   * the system; 0 = unknown, count 48 */
 } LnvPointerEventData;
 ```
 
