@@ -264,6 +264,7 @@ Source: `include/lunivect/core/base.h`
 - Base: `Control` | Category: `container` | Content: `none` | Focusable: `true` | Abstract: `false`
 - Summary: In-window menu bar bound to LnvMenuModel with mnemonics, AltGr safety, RTL mirroring, and submenu navigation.
 - Own properties:
+  - `tabIndex` (`LNV_PROP_TAB_INDEX`): `Int32` default=`-1` [flags=bindable] — Tab navigation order. A menu bar is not a Tab stop: the left Alt key or F10 enters it.
   - `autoHideOnNativeAppMenu` (`LNV_PROP_AUTO_HIDE_ON_NATIVE_APP_MENU`): `Bool` default=`true` [flags=bindable] — Hide in-window menu bar when LnvApp uses a native global app menu (macOS).
   - `showMnemonics` (`LNV_PROP_SHOW_MNEMONICS`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — When to underline '&' mnemonic access keys.
 - States: `hover`, `pressed`, `focused`, `focusVisible`, `disabled`

@@ -967,6 +967,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_event_invariants.c
         ui/test_workbench_p1.c
         ui/test_workbench_p2.c
+        ui/test_menu_bar.c
         ui/test_workbench_p3.c
         ui/test_workbench_p4.c
         ui/widgets/test_widgets_basic.c

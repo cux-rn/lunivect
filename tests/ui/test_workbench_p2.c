@@ -374,7 +374,9 @@ static void test_mb_focus_altgr_mnemonics_and_a11y(void)
         etop.child_count = 1u;
         LNV_CHECK_OK(lnv_menu_model_create(e.ctx, &etop, 1u, &em));
         LNV_CHECK_OK(lnv_menu_bar_set_model(e.ui, mb, em));
+        LNV_CHECK_OK(lnv_node_set_string(e.ui, tf, LNV_PROP_TEXT, "hello"));
         LNV_CHECK_OK(lnv_node_focus(e.ui, tf, LNV_FOCUS_PROGRAM));
+        wb2_key_ev_(e.ui, LNV_EVENT_KEY_DOWN, (LnvKey)'a', LNV_MOD_PRIMARY, 0u, ts + 89 * LNV_NS_PER_MS);
         wb2_pump_(e.ui, ts + 90 * LNV_NS_PER_MS);
         LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(mb), ekids, 2u), 1u);
         LNV_CHECK_OK(lnv_ui_semantic_action_ex(e.ui, ekids[0], LNV_SEM_ACTION_EXPAND, NULL));
@@ -472,21 +474,6 @@ static void test_mb_randomized_invariants(void)
 
 /* ==== 4. Font-loaded MenuBar snapshots & pixel assertions (MB-13) ============================ */
 
-static void wb2_save_ppm_(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
-{
-    FILE *fp = NULL;
-    uint32_t i;
-#if defined(_MSC_VER)
-    if (fopen_s(&fp, path, "wb") != 0 || fp == NULL) return;
-#else
-    fp = fopen(path, "wb");
-    if (fp == NULL) return;
-#endif
-    (void)fprintf(fp, "P6\n%u %u\n255\n", (unsigned)w, (unsigned)h);
-    for (i = 0u; i < w * h; ++i) (void)fwrite(&rgba[i * 4u], 1u, 3u, fp);
-    (void)fclose(fp);
-}
-
 static void test_mb_snapshots_and_pixels(void)
 {
     Wb2Env_ e;
@@ -507,15 +494,14 @@ static void test_mb_snapshots_and_pixels(void)
     LnvCommandDesc cd;
     uint32_t hits = 0u;
     static const struct {
-        const char *tag;
         LnvBuiltinTheme theme;
         uint32_t dir;
         float scale;
         bool open_drop;
     } k_cases[] = {
-        {"dark_100", LNV_BUILTIN_THEME_DARK, 1u, 1.0f, true},
-        {"light_200", LNV_BUILTIN_THEME_LIGHT, 1u, 2.0f, false},
-        {"rtl_100", LNV_BUILTIN_THEME_DARK, 2u, 1.0f, false},
+        {LNV_BUILTIN_THEME_DARK, 1u, 1.0f, true},
+        {LNV_BUILTIN_THEME_LIGHT, 1u, 2.0f, false},
+        {LNV_BUILTIN_THEME_DARK, 2u, 1.0f, false},
     };
     size_t ci;
 
@@ -589,7 +575,6 @@ static void test_mb_snapshots_and_pixels(void)
         LnvColor8 clear_c = lnv_color8(128u, 0u, 128u, 255u);
         uint8_t *raw_buf, *rgba;
         uint32_t y, i, diff = 0u;
-        char path[128];
 
         LNV_CHECK_OK(lnv_theme_create_builtin(e.ctx, k_cases[ci].theme, NULL, &th));
         LNV_CHECK_OK(lnv_ui_set_theme(ui, th));
@@ -655,8 +640,6 @@ static void test_mb_snapshots_and_pixels(void)
             }
         }
         LNV_CHECK(diff > (pw * (uint32_t)(24.0f * k_cases[ci].scale)));
-        (void)snprintf(path, sizeof(path), "D:/LnvBuild/neon/wb02_%s.ppm", k_cases[ci].tag);
-        wb2_save_ppm_(path, rgba, pw, ph);
         free(rgba);
         lnv_gpu_buffer_destroy(dev, rb);
         lnv_gpu_texture_destroy(dev, rt);

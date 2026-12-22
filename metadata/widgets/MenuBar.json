@@ -9,6 +9,7 @@
   "focusable": true,
   "semantics": { "role": "menu_bar" },
   "properties": [
+    { "name": "tabIndex", "type": "Int32", "default": -1, "affects": ["semantics"], "bindable": true, "doc": "Tab navigation order. A menu bar is not a Tab stop: the left Alt key or F10 enters it." },
     { "name": "autoHideOnNativeAppMenu", "type": "Bool", "default": true, "affects": ["measure", "arrange", "render", "semantics"], "bindable": true, "doc": "Hide in-window menu bar when LnvApp uses a native global app menu (macOS)." },
     { "name": "showMnemonics", "type": "Enum", "default": "auto", "values": ["auto", "always", "never"], "affects": ["render"], "bindable": true, "doc": "When to underline '&' mnemonic access keys." }
   ],

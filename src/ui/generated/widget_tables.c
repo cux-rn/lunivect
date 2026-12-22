@@ -505,6 +505,7 @@ const LnvWidgetClassDesc lnv_meta_widget_menu_ = {
 
 static const char *const lnv_meta_menu_bar_show_mnemonics_vals_[] = { "auto", "always", "never" };
 static const LnvPropertyDesc lnv_meta_menu_bar_props_[] = {
+    { "tabIndex", LNV_VALUE_INT32, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_INT32_(-1), NULL, 0u, -INFINITY, INFINITY },
     { "autoHideOnNativeAppMenu", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
     { "showMnemonics", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_menu_bar_show_mnemonics_vals_, 3u, -INFINITY, INFINITY },
 };
@@ -513,7 +514,7 @@ const LnvWidgetClassDesc lnv_meta_widget_menu_bar_ = {
     "MenuBar",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_menu_bar_props_, 2u,
+    lnv_meta_menu_bar_props_, 3u,
     NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_MENU_BAR,

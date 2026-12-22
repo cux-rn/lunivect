@@ -2041,9 +2041,9 @@
     },
     "tabIndex": {
       "id": 69,
-      "owner": "Node",
+      "owner": "MenuBar",
       "type": "Int32",
-      "default": 0,
+      "default": -1,
       "attached": false,
       "inherits": false,
       "bindable": true,

@@ -1357,6 +1357,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
     case LNV_EVENT_WINDOW_FOCUS_LOST: {
         uint32_t i;
         bool vp_ime_active = false;
+        lnv_w_menu_bar_window_blurred_(ui, viewport);   /* first: the focus may go back to a text control */
         ui->ime_session_gen++;
         ui->focus_edit_version++;
         if (viewport == LNV_VIEWPORT_MAIN) {
@@ -1509,7 +1510,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                     break;
                 }
                 /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3, RFC-0023 §2.7.1).
-                 * RFC-0028 §3.1/§3.2/§5: clicks directly on ToolBar/StatusBar/CommandPalette OR on
+                 * RFC-0028 §2.2/§3.1/§3.2/§5: clicks directly on MenuBar/ToolBar/StatusBar/CommandPalette OR on
                  * non-focusable CUSTOM children inside them MUST NOT steal or clear keyboard focus;
                  * focusable CUSTOM children (e.g. search TextField) still receive focus normally. */
                 {
@@ -1520,7 +1521,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, chk_h);
                         if (cn == NULL) break;
                         if (cn->widget_id == LNV_WIDGET_TOOL_BAR || cn->widget_id == LNV_WIDGET_STATUS_BAR ||
-                            cn->widget_id == LNV_WIDGET_COMMAND_PALETTE) {
+                            cn->widget_id == LNV_WIDGET_COMMAND_PALETTE || cn->widget_id == LNV_WIDGET_MENU_BAR) {
                             keep_focus = true;
                             break;
                         }

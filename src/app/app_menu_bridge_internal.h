@@ -28,6 +28,8 @@ LnvResult lnv_menu_model_subscribe_(const LnvMenuModel *model, LnvMenuModelObser
                                     void *user, LnvMenuModelObsId_ *out_id);
 void lnv_menu_model_unsubscribe_(const LnvMenuModel *model, LnvMenuModelObsId_ id);
 void lnv_menu_bar_set_native_hidden_(LnvUi *ui, LnvNode menu_bar, bool hidden);
+uint32_t lnv_menu_bar_seq_(const LnvUi *ui);   /* changes when a MenuBar is created */
+const LnvMenuModel *lnv_menu_bar_model_(const LnvUi *ui, LnvNode menu_bar);
 
 LNV_EXTERN_C_END
 
