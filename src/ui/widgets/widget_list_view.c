@@ -10,7 +10,6 @@
 
 #define LNV_WLV_PENDING_CAP 256u
 #define LNV_WLV_KEY_CACHE_CAP 4096u
-#define LNV_WLV_WHEEL_STEP 48.0
 
 typedef struct LnvUiListRange_ {
     uint32_t start; /* inclusive */
@@ -1741,12 +1740,11 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     horiz = lnv_wlv_is_horizontal_(ui, n);
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL) {
-        double delta = horiz ? ((event->input->u.pointer.wheel_x != 0.0f) ? (double)event->input->u.pointer.wheel_x
-                                                                          : -(double)event->input->u.pointer.wheel_y)
-                             : -(double)event->input->u.pointer.wheel_y;
-        if (isfinite(delta) && delta != 0.0) {
+        LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input, lnv_vec2(n->layout.bounds.w, n->layout.bounds.h));
+        double delta = (double)(horiz && wheel.x != 0.0f ? wheel.x : wheel.y);
+        if (delta != 0.0) {
             double prev = st->scroll_pos_d;
-            lnv_wlv_set_scroll_d_(ui, n, st, prev + delta * LNV_WLV_WHEEL_STEP, true);
+            lnv_wlv_set_scroll_d_(ui, n, st, prev + delta, true);
             if (fabs(st->scroll_pos_d - prev) > 1e-4) {
                 event->handled = true;
                 return true;

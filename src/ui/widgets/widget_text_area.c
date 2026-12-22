@@ -2712,11 +2712,13 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     }
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL) {
-        float wy = event->input->u.pointer.wheel_y;
-        float lh = lnv_wta_line_height_px_(self->ui, n);
-        if (!isfinite(wy) || wy == 0.0f) return false;
-        return lnv_wta_scroll_to_(self->ui, self->node, n, st, st->scroll_x,
-                                  st->scroll_y - (double)wy * (double)lh * 3.0, true);
+        LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input, lnv_vec2(n->layout.bounds.w, n->layout.bounds.h));
+        /* Lines mean lines here, whatever their height. */
+        float line = (event->input->u.pointer.wheel_flags & LNV_WHEEL_PRECISE) != 0u ? 1.0f :
+                     lnv_wta_line_height_px_(self->ui, n) / 16.0f;
+        if (wheel.x == 0.0f && wheel.y == 0.0f) return false;
+        return lnv_wta_scroll_to_(self->ui, self->node, n, st, st->scroll_x + wheel.x,
+                                  st->scroll_y + (double)wheel.y * (double)line, true);
     }
 
     return false;

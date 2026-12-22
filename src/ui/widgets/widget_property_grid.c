@@ -1869,8 +1869,8 @@ static bool lnv_wpg_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL && st->row_count > 0u) {
-        float wy = event->input->u.pointer.wheel_y;
-        if (isfinite(wy) && wy != 0.0f) {
+        float dy = lnv_uiev_wheel_delta_(event->input, lnv_vec2(n->layout.bounds.w, st->last_list_h)).y;
+        if (dy != 0.0f) {
             float row_h = fmaxf(16.0f, lnv_wpg_float_prop_(self->ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
             float desc_h = lnv_wpg_bool_prop_(self->ui, n, LNV_PROP_SHOW_DESCRIPTIONS, true) ? LNV_WPG_DESC_H : 0.0f;
             float list_h;
@@ -1881,7 +1881,7 @@ static bool lnv_wpg_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             max_y = (total_h > (double)list_h) ? (total_h - (double)list_h) : 0.0;
             cur_y = (double)lnv_wpg_scroll_offset_(self->ui, n).y;
             clamped = (cur_y < 0.0) ? 0.0 : (cur_y > max_y ? max_y : cur_y);
-            next_y = clamped - (double)wy * 48.0;
+            next_y = clamped + (double)dy;
             if (next_y < 0.0) next_y = 0.0;
             if (next_y > max_y) next_y = max_y;
             if (fabs(next_y - clamped) > 0.25 &&

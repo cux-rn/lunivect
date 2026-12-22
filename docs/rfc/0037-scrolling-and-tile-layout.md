@@ -1,6 +1,6 @@
 # RFC-0037 · 滚动：平滑滚轮、触控板、滚动条样式，以及 `ListView` 的网格排列
 
-- **状态**：Draft（2026-12-23，Claude）
+- **状态**：Accepted（2026-12-23，Claude，负责人授权决定技术方向）
 - **任务**：`T5-OPUS-G`；§3 同时是 `T7-TOUCH-01` 中触控惯性滑行的基础
 - **关联文档**：`RFC-0011`（UI 核心）、`RFC-0014` §三（`ListView`）、`RFC-0025` §8.3（触控惯性）、`KI-311`、`KI-312`
 
@@ -22,23 +22,29 @@
 
 ```c
 typedef uint32_t LnvWheelFlags;
-#define LNV_WHEEL_PRECISE 0x1u /* a touchpad or a wheel without notches: follow `wheel_dip` directly */
+#define LNV_WHEEL_PRECISE 0x1u /* a touchpad, or a wheel without notches: follow it directly, do not animate */
 
     /* LnvPointerEventData, WHEEL only: */
-    float         wheel_x, wheel_y;  /* notches; positive = the content moves left / down */
-    LnvVec2       wheel_dip;         /* the same distance in DIP, with the speed the user chose in the system */
     LnvWheelFlags wheel_flags;
+    float         wheel_x, wheel_y;  /* notches, positive = right / away from the user */
+    float         wheel_unit_dip;    /* what 1.0 of wheel_x or wheel_y is in DIP, at the speed the user has set */
 ```
 
+两个新字段放在原来的填充字节里，`LnvEvent` 仍是 72 字节，其他字段的位置不变。
+
 - **方向以系统送来的为准**。用户打开“自然滚动”时系统已经换过方向，框架不再翻转。删掉 `backend_sdl3.c` 里按 `SDL_MOUSEWHEEL_FLIPPED` 取反的代码。
-- **`wheel_dip`**：
-  - 滚轮：格数 × 系统行数 × 16 DIP。Windows 读 `SPI_GETWHEELSCROLLLINES` 和 `SPI_GETWHEELSCROLLCHARS`，设置改变时更新；其他系统按 3 行。默认仍是 48 DIP。
-  - Windows 选“一次滚动一个屏幕”时，值为窗口高度；控件把单次滚动限制在自己可见高度的 90%。
+- **`wheel_unit_dip`**：
+  - 滚轮：格数 × 系统行数 × 16 DIP。Windows 每次读 `SPI_GETWHEELSCROLLLINES` 和 `SPI_GETWHEELSCROLLCHARS`（几乎没有开销，所以不必监听设置改变）；其他系统按 3 行。默认仍是 48 DIP。
+  - Windows 选“一次滚动一个屏幕”时，值为窗口高度；控件把滚轮的单次滚动限制在自己可见大小的 90%，触控板不限制。
   - 触控板：手指移动的距离。macOS 用 `scrollingDeltaX/Y` 的原值（SDL 乘过 0.1，要乘回来）。
-- **判定 `PRECISE`**：macOS 用 `hasPreciseScrollingDeltas`；Windows 上增量不是 120 的整数倍即是；Linux 上增量不是整数即是。Wayland 的 `axis_source` SDL 不提供，用同一条规则。
+- **判定 `PRECISE`**：增量不是整数就是。SDL 不提供设备种类，但滚轮只发整格。触控板偶尔也会凑成整数，所以之后 0.5 s 内的整数增量仍按触控板处理；macOS 和 Wayland 上两者的换算不同，不这样会突然跳一大步。
 - 系统自己发送的惯性滚动按普通的 `PRECISE` 事件处理，框架不再加惯性。
 
-所有控件改用 `wheel_dip`，删掉各处自己写的 48。
+- **`Shift` + 滚轮**横向滚动，与浏览器一致。macOS 由系统转换。
+- **`TextArea`** 按行滚动：系统的一行就是文字的一行，不论行高。
+- **`SpinBox`** 把触控板的小增量攒满一格才走一步。
+
+所有控件改用同一个换算函数，删掉各处自己写的 48。程序自己构造的事件可以只填 `wheel_x/y`，一格按 48 DIP 计。
 
 ## 3. 统一的滚动运动
 
@@ -46,7 +52,7 @@ typedef uint32_t LnvWheelFlags;
 
 | 输入 | 运动 |
 |---|---|
-| 滚轮一格 | 目标位置加上 `wheel_dip`，画面沿弹簧追上去；连续滚动时速度不中断 |
+| 滚轮一格 | 目标位置加上滚动距离，画面沿弹簧追上去；连续滚动时速度不中断 |
 | `PRECISE` | 直接移动，不加任何过渡 |
 | 拖动滚动条、键盘、`scroll_to(animate = false)` | 直接到位，并停止正在进行的运动 |
 | `scroll_to(animate = true)`、`scroll_into_view(animate = true)` | 同一条弹簧，速度连续 |
@@ -111,7 +117,7 @@ typedef uint32_t LnvWheelFlags;
 
 ## 9. 测试
 
-1. 事件：伪造 SDL 滚轮事件，检查三个系统的方向、`wheel_dip`、`PRECISE`；Windows 行数取 1、3、10 和整屏。
+1. 事件：伪造 SDL 滚轮事件，检查三个系统的方向、`wheel_unit_dip`、`PRECISE`；Windows 行数取 1、3、10 和整屏。
 2. 弹簧：60、144 Hz 和不均匀的帧时间下，同一时刻的位置误差小于 0.1 DIP；连续 5 格时速度没有断点；不越界。
 3. 传递：内层到头后外层开始滚动；内层画面还在动时外层不动。
 4. 滚动条：两种样式的 Golden 图（浅色、深色、从右往左、150%）；拖动、翻页、淡出时刻。停稳后 `lnv_ui_needs_frame` 为假。
@@ -121,7 +127,7 @@ typedef uint32_t LnvWheelFlags;
 
 ## 10. 实现顺序
 
-1. 修 `KI-311`、`KI-312`，加 `wheel_dip` 和 `PRECISE`。
+1. 修 `KI-311`、`KI-312`，加 `wheel_unit_dip` 和 `PRECISE`。
 2. `ui_scroll.c`、`smoothScroll`、`ScrollView` 的滚动条、`overlay` 样式、`contentInsets`。
 3. 网格。
 

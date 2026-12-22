@@ -7407,6 +7407,51 @@ static void test_host_media_controls(void)
     lnv_context_destroy(ctx);
 }
 
+static LnvPointerEventData wheel_measure_(float x, float y, int64_t t_ns, float notch, float precise, int64_t *last)
+{
+    LnvWheelUnits_ u;
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_WHEEL;
+    ev.timestamp_ns = t_ns;
+    ev.u.pointer.wheel_x = x;
+    ev.u.pointer.wheel_y = y;
+    u.notch_x = notch;
+    u.notch_y = notch;
+    u.precise = precise;
+    lnv_platform_measure_wheel_(&ev, &u, last);
+    return ev.u.pointer;
+}
+
+/* Which device it is, and how far it scrolls. */
+static void test_host_wheel_units(void)
+{
+    const int64_t MS = LNV_NS_PER_MS;
+    int64_t last = 0;
+    LnvPointerEventData pe;
+
+    pe = wheel_measure_(0.0f, -2.0f, 10 * MS, 48.0f, 0.0f, &last); /* a mouse, 3 lines */
+    LNV_CHECK_EQ_INT(pe.wheel_flags, 0);
+    LNV_CHECK_NEAR(pe.wheel_y * pe.wheel_unit_dip, -96.0f, 0.0f);
+    pe = wheel_measure_(1.0f, 0.0f, 20 * MS, 160.0f, 10.0f, &last); /* 10 lines */
+    LNV_CHECK_NEAR(pe.wheel_x * pe.wheel_unit_dip, 160.0f, 0.0f);
+
+    pe = wheel_measure_(0.0f, 0.25f, 1000 * MS, 48.0f, 0.0f, &last); /* a touchpad on Windows */
+    LNV_CHECK_EQ_INT(pe.wheel_flags, LNV_WHEEL_PRECISE);
+    LNV_CHECK_NEAR(pe.wheel_y * pe.wheel_unit_dip, 12.0f, 1e-5f);
+    pe = wheel_measure_(-1.3f, 0.0f, 1010 * MS, 48.0f, 10.0f, &last); /* on macOS: 13 points */
+    LNV_CHECK_NEAR(pe.wheel_x * pe.wheel_unit_dip, -13.0f, 1e-5f);
+    pe = wheel_measure_(0.0f, 2.0f, 1020 * MS, 48.0f, 10.0f, &last); /* 20 points: not a notch */
+    LNV_CHECK_EQ_INT(pe.wheel_flags, LNV_WHEEL_PRECISE);
+    LNV_CHECK_NEAR(pe.wheel_y * pe.wheel_unit_dip, 20.0f, 1e-5f);
+    pe = wheel_measure_(0.0f, 2.0f, 1520 * MS, 48.0f, 10.0f, &last); /* later the mouse again */
+    LNV_CHECK_EQ_INT(pe.wheel_flags, 0);
+    LNV_CHECK_NEAR(pe.wheel_y * pe.wheel_unit_dip, 96.0f, 0.0f);
+
+    pe = wheel_measure_(NAN, 1.0f, 3000 * MS, 48.0f, 0.0f, &last);
+    LNV_CHECK(pe.wheel_x == 0.0f && pe.wheel_y == 0.0f);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -7450,6 +7495,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.b4_platform_fixes", test_host_b4_platform_fixes},
     {"platform.host.overlay_window_and_caps_ex", test_host_overlay_window_and_caps_ex},
     {"platform.host.media_controls", test_host_media_controls},
+    {"platform.host.wheel_units", test_host_wheel_units},
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
     {"platform.host.linux_fake_dbus_sysprefs", test_host_linux_fake_dbus_sysprefs},
     {"platform.host.linux_dbus_disconnect_and_name", test_host_linux_dbus_disconnect_and_name},

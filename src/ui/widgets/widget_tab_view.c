@@ -14,7 +14,7 @@
 #define LNV_WTAB_CLOSE_SZ        16.0f
 #define LNV_WTAB_ARROW_SZ        24.0f
 #define LNV_WTAB_MIN_SHRINK_W    44.0f
-#define LNV_WTAB_WHEEL_STEP      48.0f
+#define LNV_WTAB_ARROW_STEP      48.0f
 
 typedef struct LnvUiTabSlot_ {
     LnvUiTextCache_ tc;
@@ -779,12 +779,12 @@ static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (pe->button == LNV_BUTTON_LEFT && st->has_arrows) {
             float max_s = fmaxf(0.0f, st->bar_content_extent - st->bar_viewport_extent);
             if (lnv_wtab_pt_in_(pt, st->arrow_prev_rect)) {
-                st->bar_scroll = fmaxf(0.0f, st->bar_scroll - LNV_WTAB_WHEEL_STEP);
+                st->bar_scroll = fmaxf(0.0f, st->bar_scroll - LNV_WTAB_ARROW_STEP);
                 lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
                 return true;
             }
             if (lnv_wtab_pt_in_(pt, st->arrow_next_rect)) {
-                st->bar_scroll = fminf(max_s, st->bar_scroll + LNV_WTAB_WHEEL_STEP);
+                st->bar_scroll = fminf(max_s, st->bar_scroll + LNV_WTAB_ARROW_STEP);
                 lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
                 return true;
             }
@@ -830,13 +830,13 @@ static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     }
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL && event->target.id == self->node.id) {
-        const LnvPointerEventData *pe = &event->input->u.pointer;
         if (lnv_wtab_pt_in_(event->position, st->bar_rect) &&
             lnv_wtab_enum_prop_(ui, n, LNV_PROP_TAB_OVERFLOW, 0u) == 0u) {
             float max_s = fmaxf(0.0f, st->bar_content_extent - st->bar_viewport_extent);
             if (max_s > 0.0f) {
-                float delta = (fabsf(pe->wheel_x) > fabsf(pe->wheel_y)) ? pe->wheel_x : -pe->wheel_y;
-                float ns = st->bar_scroll + delta * LNV_WTAB_WHEEL_STEP;
+                LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input, lnv_vec2(st->bar_viewport_extent,
+                                                                             st->bar_viewport_extent));
+                float ns = st->bar_scroll + (fabsf(wheel.x) > fabsf(wheel.y) ? wheel.x : wheel.y);
                 if (ns < 0.0f) ns = 0.0f;
                 if (ns > max_s) ns = max_s;
                 if (ns != st->bar_scroll) {

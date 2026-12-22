@@ -882,15 +882,15 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL && st->row_count > 0u) {
-        float wy = event->input->u.pointer.wheel_y;
-        if (isfinite(wy) && wy != 0.0f) {
+        float dy = lnv_uiev_wheel_delta_(event->input, lnv_vec2(n->layout.bounds.w, n->layout.bounds.h)).y;
+        if (dy != 0.0f) {
             float item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
             float vp_h = (st->last_viewport_h > 0.0f) ? st->last_viewport_h : n->layout.bounds.h;
             double total_h = (double)st->row_count * (double)item_ext;
             double max_y = (total_h > (double)vp_h) ? (total_h - (double)vp_h) : 0.0;
             double cur_y = (double)lnv_wtv_scroll_y_(self->ui, n);
             double clamped = (cur_y < 0.0) ? 0.0 : (cur_y > max_y ? max_y : cur_y);
-            double next_y = clamped - (double)wy * 48.0;
+            double next_y = clamped + (double)dy;
             if (next_y < 0.0) next_y = 0.0;
             if (next_y > max_y) next_y = max_y;
             if (fabs(next_y - clamped) > 0.25 &&

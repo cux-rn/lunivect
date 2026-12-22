@@ -1348,8 +1348,7 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     }
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL) {
-        float wx = event->input->u.pointer.wheel_x;
-        float wy = event->input->u.pointer.wheel_y;
+        LnvVec2 wheel;
         double total_w = 0.0, total_h = 0.0, vp_w = 0.0, vp_h = 0.0;
         double max_x, max_y, cx, cy, next_x, next_y;
         LnvVec2 scroll = lnv_wtb_scroll_offset_(self->ui, n);
@@ -1360,10 +1359,9 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         max_y = (total_h > vp_h) ? (total_h - vp_h) : 0.0;
         cx = ((double)scroll.x < 0.0) ? 0.0 : ((double)scroll.x > max_x ? max_x : (double)scroll.x);
         cy = ((double)scroll.y < 0.0) ? 0.0 : ((double)scroll.y > max_y ? max_y : (double)scroll.y);
-        next_x = cx;
-        next_y = cy;
-        if (isfinite(wx) && wx != 0.0f) next_x += (n->layout_cache.direction == 2u ? -(double)wx : (double)wx) * 48.0;
-        if (isfinite(wy) && wy != 0.0f) next_y -= (double)wy * 48.0;
+        wheel = lnv_uiev_wheel_delta_(event->input, lnv_vec2((float)vp_w, (float)vp_h));
+        next_x = cx + (n->layout_cache.direction == 2u ? -(double)wheel.x : (double)wheel.x);
+        next_y = cy + (double)wheel.y;
         if (next_x < 0.0) next_x = 0.0;
         if (next_x > max_x) next_x = max_x;
         if (next_y < 0.0) next_y = 0.0;

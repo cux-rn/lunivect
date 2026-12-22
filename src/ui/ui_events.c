@@ -16,7 +16,6 @@
 #include <string.h>
 
 #define LNV_UI_LONG_PRESS_NS 500000000LL /* 500 ms (RFC-0011 §7.5) */
-#define LNV_UI_WHEEL_STEP_DIP 48.0f
 
 typedef struct LnvUiSubEntry_ {
     LnvSubscription self_handle;
@@ -1127,7 +1126,23 @@ LnvResult lnv_uiev_snapshot_commands_(const LnvUi *ui, LnvVec *out_snaps)
 
 /* ==== Wheel Scrolling on Nearest ScrollView ================================================== */
 
-static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, float wheel_x, float wheel_y)
+LnvVec2 lnv_uiev_wheel_delta_(const LnvEvent *ev, LnvVec2 viewport)
+{
+    const LnvPointerEventData *pe = &ev->u.pointer;
+    float unit = pe->wheel_unit_dip > 0.0f ? pe->wheel_unit_dip : 48.0f;
+    LnvVec2 d = lnv_vec2(pe->wheel_x * unit, -pe->wheel_y * unit);
+    if (!isfinite(d.x) || !isfinite(d.y)) return lnv_vec2(0.0f, 0.0f);
+    if ((pe->mods & LNV_MOD_SHIFT) != 0u && d.x == 0.0f) d = lnv_vec2(d.y, 0.0f);
+    if ((pe->wheel_flags & LNV_WHEEL_PRECISE) == 0u) {
+        /* The system may be set to a page for each notch: keep a little of the old page in sight. */
+        float mx = viewport.x * 0.9f, my = viewport.y * 0.9f;
+        if (mx > 0.0f && fabsf(d.x) > mx) d.x = d.x > 0.0f ? mx : -mx;
+        if (my > 0.0f && fabsf(d.y) > my) d.y = d.y > 0.0f ? my : -my;
+    }
+    return d;
+}
+
+static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, const LnvEvent *ev)
 {
     LnvNode cur_h = start_h;
     uint32_t guard = 0u;
@@ -1139,7 +1154,7 @@ static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, float wheel_x
             const LnvUiPropEntry_ *psx = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_X);
             const LnvUiPropEntry_ *psy = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_Y);
             LnvValue v_off, v_sx, v_sy;
-            LnvVec2 old_off = lnv_vec2(0.0f, 0.0f), req_off, new_off;
+            LnvVec2 old_off = lnv_vec2(0.0f, 0.0f), req_off, new_off, wheel;
             bool allow_x = false, allow_y = true;
             if (po != NULL) {
                 (void)lnv_uiprop_eval_(ui, cn, po, &v_off);
@@ -1154,8 +1169,9 @@ static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, float wheel_x
                 if (v_sy.type == LNV_VALUE_ENUM) allow_y = (v_sy.u.bits != 0u);
             }
             req_off = old_off;
-            if (allow_x) req_off.x += wheel_x * LNV_UI_WHEEL_STEP_DIP;
-            if (allow_y) req_off.y -= wheel_y * LNV_UI_WHEEL_STEP_DIP;
+            wheel = lnv_uiev_wheel_delta_(ev, lnv_vec2(cn->layout.bounds.w, cn->layout.bounds.h));
+            if (allow_x) req_off.x += wheel.x;
+            if (allow_y) req_off.y += wheel.y;
             if (req_off.x != old_off.x || req_off.y != old_off.y) {
                 if (lnv_scroll_view_scroll_to(ui, cur_h, req_off, false) == LNV_OK && po != NULL) {
                     (void)lnv_uiprop_eval_(ui, cn, po, &v_off);
@@ -1548,7 +1564,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             bool handled = lnv_uiev_dispatch_internal_(ui, hit, LNV_UI_EVENT_POINTER_WHEEL, LNV_ROUTING_TUNNEL_BUBBLE,
                                                        ev->timestamp_ns, true, pt, ev, NULL);
             if (!handled) {
-                lnv_uiev_try_wheel_scroll_(ui, hit, ev->u.pointer.wheel_x, ev->u.pointer.wheel_y);
+                lnv_uiev_try_wheel_scroll_(ui, hit, ev);
             }
         }
         break;

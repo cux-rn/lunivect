@@ -25,6 +25,7 @@ typedef struct LnvUiSpinBoxState_ {
     bool editing;
     bool internal_prop_write;
     uint8_t hovered_part; /* 0=none, 1=inc, 2=dec */
+    float wheel_rest;     /* part of a notch that has not made a step yet */
     LnvUiTextCache_ tc;
 } LnvUiSpinBoxState_;
 
@@ -505,6 +506,11 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         float wy = event->input->u.pointer.wheel_y;
         double delta;
         if (!isfinite(wy) || wy == 0.0f) return false;
+        /* A touchpad sends many small parts: one step for each whole notch. */
+        if ((wy > 0.0f) != (st->wheel_rest > 0.0f)) st->wheel_rest = 0.0f;
+        st->wheel_rest += wy;
+        if (fabsf(st->wheel_rest) < 0.999f) return true;
+        st->wheel_rest = 0.0f;
         delta = (wy > 0.0f) ? st->step : -st->step;
         st->editing = false;
         lnv_wsb_user_apply_(self->ui, self->node, st,

@@ -643,6 +643,71 @@ static void test_capture_gestures_and_wheel_scroll(void)
     lnv_context_destroy(ctx);
 }
 
+static LnvVec2 wheel_scroll_(LnvUi *ui, LnvNode sv, float dip_x, float dip_y, LnvWheelFlags flags, LnvKeyMods mods)
+{
+    static int64_t t_ns = 1000 * LNV_NS_PER_MS;
+    LnvValue v;
+    LnvEvent ev;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_POINT;
+    LNV_CHECK_OK(lnv_node_set(ui, sv, LNV_PROP_SCROLL_OFFSET, &v));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_WHEEL;
+    ev.timestamp_ns = (t_ns += 16 * LNV_NS_PER_MS);
+    ev.u.pointer.x = 50.0f;
+    ev.u.pointer.y = 50.0f;
+    ev.u.pointer.wheel_x = dip_x / 20.0f;
+    ev.u.pointer.wheel_y = dip_y / 20.0f;
+    ev.u.pointer.wheel_unit_dip = 20.0f;
+    ev.u.pointer.wheel_flags = flags;
+    ev.u.pointer.mods = mods;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 800.0f, 600.0f, t_ns);
+    LNV_CHECK_OK(lnv_node_get(ui, sv, LNV_PROP_SCROLL_OFFSET, &v));
+    return v.u.vec2;
+}
+
+/* The content moves as far as the event says: that has the system's settings in it. */
+static void test_wheel_distance(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode sv, content;
+    LnvValue scroll_x = lnv_value_enum(1u);
+    LnvVec2 at;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &sv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &content) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), sv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, sv, content) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, sv, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, sv, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set(ui, sv, LNV_PROP_SCROLL_X, &scroll_x));
+    LNV_CHECK_OK(lnv_node_set_length(ui, content, LNV_PROP_WIDTH, lnv_length_dp(3000.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, content, LNV_PROP_HEIGHT, lnv_length_dp(3000.0f)));
+    step_frame(ui, 800.0f, 600.0f, 16 * LNV_NS_PER_MS);
+
+    at = wheel_scroll_(ui, sv, 0.0f, -30.0f, 0u, 0u);
+    LNV_CHECK_NEAR(at.y, 30.0f, 1e-3f);
+    at = wheel_scroll_(ui, sv, 25.0f, 0.0f, 0u, 0u);
+    LNV_CHECK_NEAR(at.x, 25.0f, 1e-3f);
+    /* A page for each notch: the event has the window's height, the view moves by less than its own. */
+    at = wheel_scroll_(ui, sv, 0.0f, -600.0f, 0u, 0u);
+    LNV_CHECK_NEAR(at.y, 180.0f, 1e-3f);
+    /* Fingers on a touchpad are followed however far they go. */
+    at = wheel_scroll_(ui, sv, 0.0f, -600.0f, LNV_WHEEL_PRECISE, 0u);
+    LNV_CHECK_NEAR(at.y, 600.0f, 1e-3f);
+    at = wheel_scroll_(ui, sv, 0.0f, -40.0f, 0u, LNV_MOD_SHIFT);
+    LNV_CHECK_NEAR(at.x, 40.0f, 1e-3f);
+    LNV_CHECK_NEAR(at.y, 0.0f, 1e-3f);
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 /* ==== 4. Focus (Tab Order, Scope, Arrow Nav, Fallback), IME Caret & Widget Timers ============ */
 
 typedef struct FocusWidgetState {
@@ -2097,6 +2162,7 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.routing_handled_and_reentrancy", test_routing_handled_and_reentrancy},
     {"ui.events.hit_test_zindex_transform_clip_hover_cursor", test_hit_test_zindex_transform_clip_hover_cursor},
     {"ui.events.capture_gestures_and_wheel_scroll", test_capture_gestures_and_wheel_scroll},
+    {"ui.events.wheel_distance", test_wheel_distance},
     {"ui.events.focus_tab_scope_arrow_ime_and_timers", test_focus_tab_scope_arrow_ime_and_timers},
     {"ui.events.timer_rerequested_when_due_waits_for_next_frame", test_timer_rerequested_when_due_waits_for_next_frame},
     {"ui.events.commands_shortcuts_queue_overflow_and_zero_alloc", test_commands_shortcuts_queue_overflow_and_zero_alloc},

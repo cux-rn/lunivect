@@ -893,6 +893,9 @@ void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent);
 void lnv_uiev_fire_timers_(LnvUi *ui);
 void lnv_uiev_process_queue_(LnvUi *ui);
+/* How far a wheel event moves the content, in DIP; positive = towards the end. `viewport` (0 = unknown) limits what one
+ * event of a notched wheel can do. */
+LnvVec2 lnv_uiev_wheel_delta_(const LnvEvent *ev, LnvVec2 viewport);
 void lnv_uiev_validate_focus_after_reconcile_(LnvUi *ui);
 void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *old_val);
 void lnv_uiev_flush_prop_changes_(LnvUi *ui);

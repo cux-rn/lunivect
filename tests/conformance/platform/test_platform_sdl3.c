@@ -397,7 +397,9 @@ static void test_event_translation(void)
     x = e.u.pointer.x;   /* window coordinates / (coordinates per DIP): at most the raw value */
     LNV_CHECK(x > 0.0f && x <= 30.0f && e.u.pointer.y > 0.0f && e.u.pointer.y <= 40.0f);
     LNV_REQUIRE(wait_for(&f, LNV_EVENT_POINTER_WHEEL, 1000, &e));
-    LNV_CHECK(e.u.pointer.wheel_y == -1.0f);   /* flipped direction normalized */
+    LNV_CHECK(e.u.pointer.wheel_y == 1.0f);    /* FLIPPED tells of a setting; the value has it already (KI-311) */
+    LNV_CHECK(e.u.pointer.wheel_unit_dip > 0.0f);
+    LNV_CHECK_EQ_INT(e.u.pointer.wheel_flags, 0);
     LNV_REQUIRE(wait_for(&f, LNV_EVENT_DROP_FILE, 1000, &e));
     LNV_CHECK(strcmp(e.u.drop.text, path) == 0 && e.u.drop.x > 0.0f && e.u.drop.x <= 12.0f);
     LNV_REQUIRE(wait_for(&f, LNV_EVENT_WINDOW_CLOSE_REQUESTED, 1000, &e));

@@ -613,6 +613,30 @@ static void test_pro_spin_box_double_precision_and_validation(void)
     LNV_CHECK(fabs(val - 0.3) < 1e-12);
     LNV_CHECK(changes == 3u);
 
+    /* A touchpad sends a notch in small parts: one step for the whole, not one for each. */
+    {
+        LnvEvent wev;
+        LnvRect sb_box = lnv_node_window_bounds(f.ui, sb);
+        memset(&wev, 0, sizeof(wev));
+        wev.type = LNV_EVENT_POINTER_WHEEL;
+        wev.u.pointer.x = sb_box.x + 4.0f;
+        wev.u.pointer.y = sb_box.y + 4.0f;
+        wev.u.pointer.wheel_y = 0.125f;
+        wev.u.pointer.wheel_flags = LNV_WHEEL_PRECISE;
+        for (int i = 0; i < 20; ++i) {
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &wev));
+            pro_step_frame_(f.ui, 800.0f, 600.0f, 10000000LL + (int64_t)i * 1000000LL);
+        }
+        LNV_CHECK_OK(lnv_spin_box_get_value(f.ui, sb, &val));
+        LNV_CHECK(fabs(val - 0.5) < 1e-12);
+        LNV_CHECK(changes == 5u);
+        wev.u.pointer.wheel_y = -1.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &wev));
+        pro_step_frame_(f.ui, 800.0f, 600.0f, 40000000LL);
+        LNV_CHECK_OK(lnv_spin_box_get_value(f.ui, sb, &val));
+        LNV_CHECK(fabs(val - 0.4) < 1e-12);
+    }
+
     pro_fx_destroy_(&f);
     LNV_CHECK(f.stats.live_allocs == 0);
 }

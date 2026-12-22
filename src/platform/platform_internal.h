@@ -359,6 +359,15 @@ struct LnvPlatform {
 /* ---- Common helpers for backends (platform.c) ------------------------------------------------ */
 LnvResult lnv_platform_fail_(const LnvPlatform *p, LnvResult r, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 /* Queue an event; `strings` (count of them, may be NULL entries = "") are copied. */
+/* DIP for one unit of wheel_x and wheel_y. */
+typedef struct LnvWheelUnits_ {
+    float notch_x, notch_y;
+    float precise;                     /* of a precise device; 0 = like a notch */
+} LnvWheelUnits_;
+#define LNV_WHEEL_LINE_DIP 16.0f
+/* Fill in wheel_unit_dip and wheel_flags from wheel_x, wheel_y and the event's time. `last_precise_ns` is the caller's,
+ * 0 at first. */
+void lnv_platform_measure_wheel_(LnvEvent *ev, const LnvWheelUnits_ *units, int64_t *last_precise_ns);
 LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const char *const *strings, uint32_t count);
 bool lnv_platform_queue_empty_(const LnvPlatform *p);
 LnvPlatformWindow *lnv_platform_find_window_(const LnvPlatform *p, uint32_t id);

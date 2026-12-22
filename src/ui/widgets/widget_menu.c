@@ -11,7 +11,7 @@
 #define LNV_WMENU_HOVER_OPEN_NS 150000000LL /* 150 ms cascading submenu hover delay (RFC-0014 §5.4) */
 #define LNV_WMENU_SCROLL_TICK_NS 30000000LL /* 30 ms continuous hover-scroll step (RFC-0014 §5.5) */
 #define LNV_WMENU_ARROW_BTN_H   18.0f
-#define LNV_WMENU_WHEEL_STEP    48.0f
+#define LNV_WMENU_ARROW_STEP    24.0f /* for each tick while the pointer rests on an arrow */
 #define LNV_WMENU_SCROLL_TICK_PX 8.0f
 #define LNV_WMENU_MIN_WIDTH     140.0f
 #define LNV_WMENU_ICON_COL_W    20.0f
@@ -730,9 +730,10 @@ static bool lnv_wmenu_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     }
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL) {
-        float wy = event->input->u.pointer.wheel_y;
-        if (ms->overflowing && fabsf(wy) > 1e-4f) {
-            return lnv_wmenu_set_scroll_(ui, self->node, ms->scroll_y - wy * LNV_WMENU_WHEEL_STEP);
+        LnvRect box = lnv_node_bounds(ui, self->node);
+        float dy = lnv_uiev_wheel_delta_(event->input, lnv_vec2(box.w, box.h)).y;
+        if (ms->overflowing && dy != 0.0f) {
+            return lnv_wmenu_set_scroll_(ui, self->node, ms->scroll_y + dy);
         }
         return false;
     }
@@ -773,7 +774,7 @@ static bool lnv_wmenu_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL) {
         int8_t dir = lnv_wmenu_arrow_dir_at_(ui, mn, ms, lnv_vec2(event->input->u.pointer.x, event->input->u.pointer.y));
         if (dir != 0) {
-            (void)lnv_wmenu_set_scroll_(ui, self->node, ms->scroll_y + (float)dir * (LNV_WMENU_WHEEL_STEP * 0.5f));
+            (void)lnv_wmenu_set_scroll_(ui, self->node, ms->scroll_y + (float)dir * LNV_WMENU_ARROW_STEP);
             return true;
         }
         return false;
