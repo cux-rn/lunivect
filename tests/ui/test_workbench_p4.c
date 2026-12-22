@@ -1908,7 +1908,15 @@ static void test_rv430_b12_interactions_and_edge_cases(void)
     wb4_pump_(e.ui, 72 * LNV_NS_PER_MS);
     si1 = lnv_semantic_info_init();
     LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si1));
-    LNV_CHECK(si1.bounds_dip.y < si0.bounds_dip.y - 10.0f);
+    LNV_CHECK_NEAR(si1.bounds_dip.y, si0.bounds_dip.y - 96.0f, 0.5f); /* RFC-0037: 48 for a notch */
+    wev.u.pointer.wheel_y = -7.0f; /* a touchpad: as far as the fingers */
+    wev.u.pointer.wheel_unit_dip = 1.0f;
+    wev.u.pointer.wheel_flags = LNV_WHEEL_PRECISE;
+    LNV_CHECK_OK(lnv_ui_push_event(e.ui, &wev));
+    wb4_pump_(e.ui, 74 * LNV_NS_PER_MS);
+    si1 = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si1));
+    LNV_CHECK_NEAR(si1.bounds_dip.y, si0.bounds_dip.y - 103.0f, 0.5f);
 
     /* 5. IME composing lets Down/Enter pass through without moving selection or executing. */
     wb4_key_(e.ui, LNV_KEY_HOME, LNV_MOD_CTRL, 76 * LNV_NS_PER_MS);
