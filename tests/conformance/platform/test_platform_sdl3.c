@@ -6203,6 +6203,9 @@ static void test_media_controls_sdl3(void)
             }
             mgr->lpVtbl->base.Release(mgr);
         }
+        if (!req_smtc && !got_sess) {
+            printf("  SKIP: no SMTC session\n");
+        }
         LNV_REQUIRE(!req_smtc || got_sess);
         if (op != NULL) op->lpVtbl->base.Release(op);
         if (stat != NULL) stat->lpVtbl->base.Release(stat);
@@ -6255,15 +6258,19 @@ static void test_media_controls_sdl3(void)
                                                           LNV_MEDIA_CAP_SET_RATE | LNV_MEDIA_CAP_SET_SHUFFLE |
                                                           LNV_MEDIA_CAP_SET_REPEAT));
                 LNV_CHECK_OK(lnv_media_controls_set_shuffle_repeat(mc, true, LNV_MEDIA_REPEAT_TRACK));
-                /* First metadata without track_id must NOT use TrackList/NoTrack, and updating it
-                 * without track_id must keep the SAME auto_N path (PR #398 follow-up #8). */
+                /* First metadata without track_id must NOT use TrackList/NoTrack:
+                 * - updating only duration/artwork (same title/artist/album) keeps the SAME auto_N path;
+                 * - changing title MUST advance to a new auto_N path;
+                 * - SetPosition referencing the previous track's auto_N must be ignored (PR #398 follow-up #8). */
                 meta = lnv_media_metadata_default();
                 meta.title = "AutoPath Track";
+                meta.duration_ns = 60000000000ll;
                 LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
                 if (has_exe_in_path_("dbus-send")) {
                     bool got_auto = false;
                     char auto_path1[128] = "";
                     char auto_path2[128] = "";
+                    char auto_path3[128] = "";
                     const char *argv_auto[9];
                     (void)snprintf(dest_arg, sizeof(dest_arg), "--dest=%s", bus_name);
                     argv_auto[0] = "dbus-send";
@@ -6293,12 +6300,13 @@ static void test_media_controls_sdl3(void)
                     LNV_CHECK(got_auto);
                     LNV_CHECK(strstr(out, "NoTrack") == NULL);
 
-                    meta.title = "AutoPath Track Cover Loaded";
+                    /* Same title/artist/album with late duration update keeps auto_path1. */
+                    meta.duration_ns = 90000000000ll;
                     LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
                     got_auto = false;
                     for (tries = 0; tries < 50; ++tries) {
                         if (run_argv_capture_(argv_auto, out, sizeof(out)) &&
-                            strstr(out, "AutoPath Track Cover Loaded") != NULL) {
+                            strstr(out, "90000000") != NULL) {
                             const char *ap = strstr(out, "/org/lunivect/MediaPlayer2/Track/auto_");
                             if (ap != NULL) {
                                 size_t al = 0u;
@@ -6315,6 +6323,53 @@ static void test_media_controls_sdl3(void)
                     }
                     LNV_CHECK(got_auto);
                     LNV_CHECK(auto_path1[0] != '\0' && strcmp(auto_path1, auto_path2) == 0);
+
+                    /* Changing title advances auto_N so stale SetPosition for track 1 is rejected. */
+                    meta.title = "AutoPath Next Song";
+                    LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
+                    got_auto = false;
+                    for (tries = 0; tries < 50; ++tries) {
+                        if (run_argv_capture_(argv_auto, out, sizeof(out)) &&
+                            strstr(out, "AutoPath Next Song") != NULL) {
+                            const char *ap = strstr(out, "/org/lunivect/MediaPlayer2/Track/auto_");
+                            if (ap != NULL) {
+                                size_t al = 0u;
+                                while (ap[al] != '\0' && ap[al] != '"' && al + 1u < sizeof(auto_path3)) {
+                                    auto_path3[al] = ap[al];
+                                    ++al;
+                                }
+                                auto_path3[al] = '\0';
+                            }
+                            got_auto = true;
+                            break;
+                        }
+                        lnv_sleep_ns(20 * LNV_NS_PER_MS);
+                    }
+                    LNV_CHECK(got_auto);
+                    LNV_CHECK(auto_path3[0] != '\0' && strcmp(auto_path1, auto_path3) != 0);
+                    {
+                        char stale_obj[160];
+                        const char *a_stale[] = {"dbus-send", "--session", "--print-reply", dest_arg,
+                                                 "/org/mpris/MediaPlayer2",
+                                                 "org.mpris.MediaPlayer2.Player.SetPosition",
+                                                 stale_obj, "int64:15000000", NULL};
+                        bool got_stale_seek = false;
+                        int64_t t_wait0;
+                        (void)snprintf(stale_obj, sizeof(stale_obj), "objpath:%s", auto_path1);
+                        LNV_CHECK(run_argv_capture_(a_stale, NULL, 0u));
+                        t_wait0 = lnv_time_now_ns();
+                        while ((lnv_time_now_ns() - t_wait0) < 150 * LNV_NS_PER_MS) {
+                            LnvEvent sev;
+                            while (lnv_platform_poll_event(f.p, &sev)) {
+                                if (sev.type == LNV_EVENT_MEDIA_CONTROL &&
+                                    sev.u.media_control.cmd == LNV_MEDIA_CMD_SEEK_TO) {
+                                    got_stale_seek = true;
+                                }
+                            }
+                            lnv_sleep_ns(10 * LNV_NS_PER_MS);
+                        }
+                        LNV_CHECK(!got_stale_seek);
+                    }
                 }
 
                 meta = lnv_media_metadata_default();

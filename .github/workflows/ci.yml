@@ -148,11 +148,13 @@ jobs:
       - name: Test
         env:
           LNV_TEST_REQUIRE_OVERLAY: "1"
+          LNV_TEST_REQUIRE_SMTC: "1"
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
       - name: Overlay and transparent swapchain verbose log (RFC-0030 / T5-OPUS-A)
         if: matrix.preset == 'win-msvc-debug' || matrix.preset == 'win-clang-debug'
         env:
           LNV_TEST_REQUIRE_OVERLAY: "1"
+          LNV_TEST_REQUIRE_SMTC: "1"
         run: ctest --preset ${{ matrix.preset }} -R '^(conformance\.platform|gpu\.d3d11|gpu\.d3d12)$' -V
       - name: Windows UIA client probe log (RFC-0017 / T4-A11Y-01)
         if: matrix.preset == 'win-clang-debug'

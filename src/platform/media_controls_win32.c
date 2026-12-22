@@ -1104,35 +1104,57 @@ LnvResult lnv_win32_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControl
     if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
     hr = st->updater->lpVtbl->put_Type(st->updater, LNV_SMTC_TYPE_MUSIC_);
     if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
-    if (track_id != NULL && SUCCEEDED(lnv_utf8_to_hstring_(track_id, &hs)) && hs != NULL) {
-        hr = st->updater->lpVtbl->put_AppMediaId(st->updater, hs);
-        if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
-        (void)lnv_combase_.str_delete(hs);
-        hs = NULL;
+    if (track_id != NULL) {
+        hr = lnv_utf8_to_hstring_(track_id, &hs);
+        if (SUCCEEDED(hr) && hs != NULL) {
+            hr = st->updater->lpVtbl->put_AppMediaId(st->updater, hs);
+            if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+            (void)lnv_combase_.str_delete(hs);
+            hs = NULL;
+        } else if (SUCCEEDED(first_err)) {
+            first_err = FAILED(hr) ? hr : E_FAIL;
+        }
     }
     hr = st->updater->lpVtbl->get_MusicProperties(st->updater, &mp);
     if (SUCCEEDED(hr) && mp != NULL) {
-        if (title != NULL && SUCCEEDED(lnv_utf8_to_hstring_(title, &hs)) && hs != NULL) {
-            hr = mp->lpVtbl->put_Title(mp, hs);
-            if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
-            (void)lnv_combase_.str_delete(hs);
-            hs = NULL;
-        }
-        if (artist != NULL && SUCCEEDED(lnv_utf8_to_hstring_(artist, &hs)) && hs != NULL) {
-            hr = mp->lpVtbl->put_Artist(mp, hs);
-            if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
-            (void)lnv_combase_.str_delete(hs);
-            hs = NULL;
-        }
-        if (album != NULL &&
-            SUCCEEDED(mp->lpVtbl->QueryInterface(mp, &LNV_IID_MUSIC_PROPS2_, (void **)&mp2)) && mp2 != NULL) {
-            if (SUCCEEDED(lnv_utf8_to_hstring_(album, &hs)) && hs != NULL) {
-                hr = mp2->lpVtbl->put_AlbumTitle(mp2, hs);
+        if (title != NULL) {
+            hr = lnv_utf8_to_hstring_(title, &hs);
+            if (SUCCEEDED(hr) && hs != NULL) {
+                hr = mp->lpVtbl->put_Title(mp, hs);
                 if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
                 (void)lnv_combase_.str_delete(hs);
                 hs = NULL;
+            } else if (SUCCEEDED(first_err)) {
+                first_err = FAILED(hr) ? hr : E_FAIL;
             }
-            mp2->lpVtbl->Release(mp2);
+        }
+        if (artist != NULL) {
+            hr = lnv_utf8_to_hstring_(artist, &hs);
+            if (SUCCEEDED(hr) && hs != NULL) {
+                hr = mp->lpVtbl->put_Artist(mp, hs);
+                if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+                (void)lnv_combase_.str_delete(hs);
+                hs = NULL;
+            } else if (SUCCEEDED(first_err)) {
+                first_err = FAILED(hr) ? hr : E_FAIL;
+            }
+        }
+        if (album != NULL) {
+            hr = mp->lpVtbl->QueryInterface(mp, &LNV_IID_MUSIC_PROPS2_, (void **)&mp2);
+            if (SUCCEEDED(hr) && mp2 != NULL) {
+                hr = lnv_utf8_to_hstring_(album, &hs);
+                if (SUCCEEDED(hr) && hs != NULL) {
+                    hr = mp2->lpVtbl->put_AlbumTitle(mp2, hs);
+                    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
+                    (void)lnv_combase_.str_delete(hs);
+                    hs = NULL;
+                } else if (SUCCEEDED(first_err)) {
+                    first_err = FAILED(hr) ? hr : E_FAIL;
+                }
+                mp2->lpVtbl->Release(mp2);
+            } else if (SUCCEEDED(first_err)) {
+                first_err = FAILED(hr) ? hr : E_FAIL;
+            }
         }
         mp->lpVtbl->Release(mp);
     } else if (SUCCEEDED(first_err)) {

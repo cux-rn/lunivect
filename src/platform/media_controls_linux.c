@@ -199,7 +199,7 @@ static void lnv_mpris_build_bus_name_(const char *app_id, char *out, size_t cap)
                    san, (unsigned long)getpid(), (unsigned)seq);
 }
 
-static void lnv_mpris_make_track_path_(const char *track_id, bool has_meta,
+static void lnv_mpris_make_track_path_(const char *track_id, bool has_meta, bool keep_auto,
                                        uint32_t *auto_seq, bool *using_auto,
                                        char *out, size_t cap)
 {
@@ -212,10 +212,10 @@ static void lnv_mpris_make_track_path_(const char *track_id, bool has_meta,
     }
     if (track_id == NULL || track_id[0] == '\0') {
         uint32_t id;
-        if (using_auto != NULL && !*using_auto) {
+        if (!keep_auto) {
             if (auto_seq != NULL) ++(*auto_seq);
-            *using_auto = true;
         }
+        if (using_auto != NULL) *using_auto = true;
         id = (auto_seq != NULL && *auto_seq != 0u) ? *auto_seq : 1u;
         (void)snprintf(out, cap, "/org/lunivect/MediaPlayer2/Track/auto_%u", (unsigned)id);
         return;
@@ -978,11 +978,15 @@ static void lnv_mpris_task_meta_(LnvLinuxDBus_ *bus, void *ctx)
     LnvMprisMetaTask_ *t = (LnvMprisMetaTask_ *)ctx;
     LnvMprisRec_ *rec = t->rec;
 
+    bool keep_auto = rec->using_auto_track && t->has_meta && t->track_id[0] == '\0' &&
+                     strcmp(rec->title, t->title) == 0 &&
+                     strcmp(rec->artist, t->artist) == 0 &&
+                     strcmp(rec->album, t->album) == 0;
     memcpy(rec->title, t->title, sizeof(rec->title));
     memcpy(rec->artist, t->artist, sizeof(rec->artist));
     memcpy(rec->album, t->album, sizeof(rec->album));
-    lnv_mpris_make_track_path_(t->track_id, t->has_meta, &rec->auto_track_seq, &rec->using_auto_track,
-                               rec->track_path, sizeof(rec->track_path));
+    lnv_mpris_make_track_path_(t->track_id, t->has_meta, keep_auto, &rec->auto_track_seq,
+                               &rec->using_auto_track, rec->track_path, sizeof(rec->track_path));
     rec->dur_ns = t->duration_ns;
 
     lnv_mpris_cleanup_art_(rec);
@@ -1127,7 +1131,7 @@ LnvResult lnv_linux_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
         (void)snprintf(rec->display_name, sizeof(rec->display_name), "%s", display_name);
     }
     lnv_mpris_build_bus_name_(app_id, rec->bus_name, sizeof(rec->bus_name));
-    lnv_mpris_make_track_path_(NULL, false, &rec->auto_track_seq, &rec->using_auto_track,
+    lnv_mpris_make_track_path_(NULL, false, false, &rec->auto_track_seq, &rec->using_auto_track,
                                rec->track_path, sizeof(rec->track_path));
 
     memset(&hooks, 0, sizeof(hooks));
