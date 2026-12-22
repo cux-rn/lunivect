@@ -309,6 +309,24 @@ static void lnv_uipop_close_idx_(LnvUi *ui, size_t idx, LnvPopupCloseReason reas
     }
 }
 
+void lnv_uipop_close_light_dismiss_for_viewport_(LnvUi *ui, LnvViewportId viewport)
+{
+    size_t i = ui->popups.count;
+    while (i > 0u) {
+        const LnvUiPopupEntry_ *pe;
+        i--;
+        if (i >= ui->popups.count) {
+            i = ui->popups.count;
+            continue;
+        }
+        pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        if (pe->viewport == viewport && (pe->flags & LNV_POPUP_MODAL) == 0u &&
+            (pe->flags & LNV_POPUP_LIGHT_DISMISS) != 0u) {
+            lnv_uipop_close_idx_(ui, i, LNV_POPUP_CLOSE_OUTSIDE);
+        }
+    }
+}
+
 bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvViewportId viewport, LnvVec2 pt)
 {
     bool consumed = false;

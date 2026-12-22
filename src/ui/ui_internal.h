@@ -891,6 +891,9 @@ const char *lnv_wmenu_item_displayed_shortcut_(const LnvUi *ui, LnvNode item);
 LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source);
 LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt);
 LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 point);
+const LnvUiNode_ *lnv_uiev_next_zchild_(const LnvUi *ui, const LnvUiNode_ *parent, bool descending,
+                                        bool has_prev, int32_t prev_z, uint32_t prev_doc,
+                                        int32_t *out_z, uint32_t *out_doc);
 LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node);
@@ -950,6 +953,7 @@ void lnv_uipop_destroy_(LnvUi *ui);
 LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root);
 void lnv_uipop_mark_children_dirty_(LnvUi *ui, LnvNode inherit_parent);
 void lnv_uipop_layout_all_(LnvUi *ui);
+void lnv_uipop_close_light_dismiss_for_viewport_(LnvUi *ui, LnvViewportId viewport);
 LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 pt, bool *out_blocked_below);
 LnvNode lnv_uipop_top_modal_(const LnvUi *ui, LnvViewportId viewport);
 bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvViewportId viewport, LnvVec2 pt);

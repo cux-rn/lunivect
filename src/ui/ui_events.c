@@ -293,6 +293,51 @@ static int lnv_uiev_zchild_desc_cmp_(const void *a, const void *b)
     return 0;
 }
 
+const LnvUiNode_ *lnv_uiev_next_zchild_(const LnvUi *ui, const LnvUiNode_ *parent, bool descending,
+                                        bool has_prev, int32_t prev_z, uint32_t prev_doc,
+                                        int32_t *out_z, uint32_t *out_doc)
+{
+    const LnvUiNode_ *best = NULL;
+    int32_t best_z = 0;
+    uint32_t best_doc = 0u, doc = 0u;
+    LnvNode ch = parent->first_child;
+    while (ch.id != 0u && doc < parent->child_count) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        int32_t cz;
+        bool after_prev, better;
+        if (cn == NULL) break;
+        cz = cn->layout_cache.z_index;
+        if (!has_prev) {
+            after_prev = true;
+        } else if (descending) {
+            after_prev = (cz < prev_z) || (cz == prev_z && doc < prev_doc);
+        } else {
+            after_prev = (cz > prev_z) || (cz == prev_z && doc > prev_doc);
+        }
+        if (after_prev) {
+            if (best == NULL) {
+                better = true;
+            } else if (descending) {
+                better = (cz > best_z) || (cz == best_z && doc > best_doc);
+            } else {
+                better = (cz < best_z) || (cz == best_z && doc < best_doc);
+            }
+            if (better) {
+                best = cn;
+                best_z = cz;
+                best_doc = doc;
+            }
+        }
+        doc++;
+        ch = cn->next_sibling;
+    }
+    if (best != NULL) {
+        *out_z = best_z;
+        *out_doc = best_doc;
+    }
+    return best;
+}
+
 static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt)
 {
     LnvNode none = {0u};
@@ -367,6 +412,21 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
                     }
                 }
                 zvec->count = mark;
+            } else {
+                /* OOM fallback: zero-allocation scan in descending (z_index, doc_order) (finding 19). */
+                bool has_prev = false;
+                int32_t prev_z = 0, cur_z = 0;
+                uint32_t prev_doc = 0u, cur_doc = 0u;
+                const LnvUiNode_ *cn;
+                while ((cn = lnv_uiev_next_zchild_(ui, n, true, has_prev, prev_z, prev_doc, &cur_z, &cur_doc)) != NULL) {
+                    has_prev = true;
+                    prev_z = cur_z;
+                    prev_doc = cur_doc;
+                    if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) {
+                        LnvNode hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt);
+                        if (hit.id != 0u) return hit;
+                    }
+                }
             }
         }
     }
@@ -1298,6 +1358,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         if (ui->hovered_node.id != 0u && lnv_ui_node_viewport_(ui, ui->hovered_node) == viewport) {
             lnv_uiev_update_hover_(ui, lnv_uiev_null_node_(), ev->timestamp_ns, lnv_vec2(0.0f, 0.0f), ev);
         }
+        lnv_uipop_close_light_dismiss_for_viewport_(ui, viewport);
         /* Clear any uncommitted IME preedit on the focused node in this viewport while keeping
          * logical focus and ime_wanted so regaining window focus restores IME cleanly (KI-182). */
         if (ui->focused_node.id != 0u && lnv_ui_node_viewport_(ui, ui->focused_node) == viewport) {
@@ -2107,10 +2168,52 @@ void lnv_uiev_process_queue_(LnvUi *ui)
 
 void lnv_uiev_validate_focus_after_reconcile_(LnvUi *ui)
 {
+    uint32_t i;
     if (ui->focused_node.id != 0u) {
         const LnvUiNode_ *fn = lnv_ui_get_node_(ui, ui->focused_node);
         if (fn == NULL || !lnv_uiev_node_is_focusable_(ui, fn)) {
             lnv_uiev_fallback_focus_from_(ui, ui->focused_node);
+        }
+    }
+    /* Cancel capture/press and emit POINTER_CANCEL (+ DRAG_END if dragging) when the target becomes
+       disabled or hidden/collapsed (finding 14). */
+    for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
+        LnvUiPointerTrack_ *pt = &ui->pointers[i];
+        LnvNode target;
+        const LnvUiNode_ *tn;
+        if (!pt->active) continue;
+        target = pt->capture_node.id != 0u ? pt->capture_node : (pt->pressed ? pt->pressed_node : lnv_uiev_null_node_());
+        if (target.id == 0u) continue;
+        tn = lnv_ui_get_node_(ui, target);
+        if (tn == NULL || !lnv_uiev_node_is_interactable_(ui, tn)) {
+            bool was_drag = pt->dragging;
+            LnvDragEventArgs da;
+            da.start = pt->down_pos;
+            da.current = pt->last_pos;
+            da.delta = lnv_vec2(da.current.x - da.start.x, da.current.y - da.start.y);
+            da.pointer_type = pt->pointer_type;
+            da.pointer_id = pt->pointer_id;
+            lnv_uiev_clear_pointer_(ui, pt);
+            if (tn != NULL) {
+                int64_t ts = ui->has_frame ? ui->frame.time_ns : 0;
+                (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_POINTER_CANCEL, LNV_ROUTING_TUNNEL_BUBBLE,
+                                                  ts, true, da.current, NULL, NULL);
+                if (was_drag) {
+                    (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_DRAG_END, LNV_ROUTING_BUBBLE,
+                                                      ts, true, da.current, NULL, &da);
+                }
+            }
+        }
+    }
+    if (ui->hovered_node.id != 0u) {
+        const LnvUiNode_ *hn = lnv_ui_get_node_(ui, ui->hovered_node);
+        if (hn == NULL || !lnv_uiev_node_is_interactable_(ui, hn)) {
+            LnvViewportId hvp = hn != NULL ? lnv_ui_node_viewport_(ui, ui->hovered_node) : LNV_VIEWPORT_MAIN;
+            LnvNode new_hit = (hn != NULL && ui->has_last_pointer_pos)
+                                  ? lnv_uiev_hit_test_viewport_(ui, hvp, ui->last_pointer_pos)
+                                  : lnv_uiev_null_node_();
+            int64_t ts = ui->has_frame ? ui->frame.time_ns : 0;
+            lnv_uiev_update_hover_(ui, new_hit, ts, ui->last_pointer_pos, NULL);
         }
     }
 }

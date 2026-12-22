@@ -1236,6 +1236,7 @@ LNV_API void *lnv_node_user(const LnvUi *ui, LnvNode node);
 /**
  * Register a custom (or built-in) widget class on `ui` (RFC-0011 §6).
  * Base class must already be registered; same-name properties must have matching types.
+ * Allowed inside layout (`measure`/`arrange`) and `draw` callbacks (entry pointers stay stable across growth).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Copies metadata; borrows `desc->callbacks` which must outlive `ui`.
  * @thread owner-thread
@@ -1263,6 +1264,7 @@ LNV_API LnvResult lnv_ui_find_event(const LnvUi *ui, const char *name, LnvUiEven
 
 /**
  * Register a custom UI event type on `ui` (RFC-0011 §7.1).
+ * Allowed inside layout (`measure`/`arrange`) and `draw` callbacks.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Copies `name`.
  * @thread owner-thread
