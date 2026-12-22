@@ -317,12 +317,20 @@ typedef struct LnvMediaVideoSampleTable_ {
     bool                  is_ivf;
     uint8_t              *extradata;      /* MP4 avcC/hvcC codec config bytes (owned by source->alloc) */
     uint32_t              extradata_size;
-    /* The part of the track that is shown (MP4 edit list). Samples before it have negative times: they are decoded,
-     * because later ones refer to them, and left out by the common part of the decoder. */
-    int64_t               first_pts_ns;   /* the smallest time of all samples */
-    int64_t               last_pts_ns;    /* the time of the last picture that is shown */
-    int64_t               end_ns;         /* nothing is shown from here on; 0: no such limit */
+    /* The times of the samples are those of the file: an MP4 edit list has been applied. Pictures before 0 and from
+     * `end_ns` on are decoded, as others may refer to them, and left out by the common part of the decoder. */
+    int64_t               earliest_ns;    /* the smallest time of all samples */
+    int64_t               first_pts_ns;   /* of the first picture that is shown; below 0 if the edit starts within it */
+    int64_t               last_pts_ns;    /* of the last one */
+    int64_t               end_ns;         /* 0: no such limit */
+    int64_t               edts_at;        /* where the type of the edit list's box is in the file; 0: none */
 } LnvMediaVideoSampleTable_;
+
+/* A picture that begins before 0 and is on show then. Up to 1 ms is rounding, as edits are often in ms. */
+LNV_INLINE bool lnv_vid_shown_at_zero_(int64_t pts_ns, int64_t duration_ns)
+{
+    return pts_ns < 0 && (duration_ns > -pts_ns || pts_ns > -1000000LL);
+}
 
 typedef void (*LnvMediaVideoFrameReleaseFn_)(LnvMediaVideoFrame *frame);
 
@@ -353,6 +361,7 @@ struct LnvMediaVideoDecoder {
     LnvMediaVideoDecodeInfo           decode_info;
     const LnvMediaVideoDecoderVtbl_  *vtbl;
     void                             *impl;
+    uint32_t                         duration_hint; /* where to look first for how long a picture is shown */
 };
 
 typedef struct LnvMediaAudioDecoderVtbl_ {

@@ -537,6 +537,22 @@ LnvResult lnv_media_video_decoder_info(const LnvMediaVideoDecoder *decoder,
     return LNV_OK;
 }
 
+/* Not every decoder says how long a picture is shown. The samples are in the order of decoding, so the one that is
+ * looked for is near the last one. */
+static int64_t lnv_vid_duration_(LnvMediaVideoDecoder *decoder, const LnvMediaVideoSampleTable_ *tbl, int64_t pts_ns)
+{
+    uint32_t n;
+    for (n = 0u; n < tbl->count; ++n) {
+        uint32_t i = (decoder->duration_hint + n) % tbl->count;
+        int64_t d = tbl->samples[i].pts_ns - pts_ns;
+        if (d >= -1000 && d <= 1000) { /* the times of some are in us */
+            decoder->duration_hint = i > 32u ? i - 32u : 0u;
+            return tbl->samples[i].duration_ns;
+        }
+    }
+    return 0;
+}
+
 /* The next picture that is shown: those before and behind the edit of an MP4 track are decoded, but left out. */
 static LnvResult lnv_vid_read_shown_(LnvMediaVideoDecoder *decoder, LnvMediaVideoFrame **out_frame)
 {
@@ -546,14 +562,14 @@ static LnvResult lnv_vid_read_shown_(LnvMediaVideoDecoder *decoder, LnvMediaVide
         LnvMediaVideoFrameInfo *fi;
         if (r != LNV_OK || *out_frame == NULL) return r;
         fi = &(*out_frame)->info;
+        if (fi->duration_ns <= 0) fi->duration_ns = lnv_vid_duration_(decoder, tbl, fi->pts_ns);
         if (tbl->end_ns > 0 && fi->pts_ns >= tbl->end_ns) {
             lnv_media_video_frame_release(*out_frame);
             *out_frame = NULL;
             return LNV_OK;
         }
         if (fi->pts_ns >= 0) return LNV_OK;
-        /* The edit may start within a picture; and up to 1 ms is rounding, as edits are often in ms. */
-        if (fi->duration_ns > -fi->pts_ns || fi->pts_ns > -1000000LL) {
+        if (lnv_vid_shown_at_zero_(fi->pts_ns, fi->duration_ns)) {
             if (fi->duration_ns > 0) fi->duration_ns += fi->pts_ns;
             if (fi->duration_ns < 0) fi->duration_ns = 0;
             fi->pts_ns = 0;
@@ -570,8 +586,8 @@ static LnvResult lnv_vid_seek_shown_(LnvMediaVideoDecoder *decoder, int64_t targ
     const LnvMediaVideoSampleTable_ *tbl = &decoder->source->video_tables[decoder->track_index];
     LnvResult r;
     /* Behind the end: the last picture that is shown. The 1 us is for decoders whose times are less exact. */
-    if (tbl->end_ns > 0 && target_ns > tbl->last_pts_ns - 1000) target_ns = tbl->last_pts_ns - 1000;
-    if (target_ns < 0) target_ns = 0;
+    if (tbl->count > 0u && target_ns > tbl->last_pts_ns - 1000) target_ns = tbl->last_pts_ns - 1000;
+    if (target_ns <= 0) target_ns = tbl->count > 0u && tbl->first_pts_ns < 0 ? tbl->first_pts_ns : 0;
     r = decoder->vtbl->seek(decoder, target_ns, mode, out_actual_ns);
     if (r == LNV_OK && out_actual_ns != NULL && *out_actual_ns < 0) *out_actual_ns = 0;
     return r;

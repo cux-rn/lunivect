@@ -40,17 +40,19 @@ static int64_t lnv_muldiv_i64_(int64_t val, int64_t num, int64_t den)
 static void lnv_vid_set_shown_range_(LnvMediaVideoSampleTable_ *tbl, int64_t end_ns)
 {
     uint32_t i;
-    int64_t last = INT64_MIN;
-    tbl->first_pts_ns = INT64_MAX;
+    int64_t last = INT64_MIN, first = INT64_MAX;
+    tbl->earliest_ns = INT64_MAX;
     for (i = 0u; i < tbl->count; ++i) {
         int64_t t = tbl->samples[i].pts_ns;
-        if (t < tbl->first_pts_ns) tbl->first_pts_ns = t;
+        if (t < tbl->earliest_ns) tbl->earliest_ns = t;
+        if (t < first && (t >= 0 || lnv_vid_shown_at_zero_(t, tbl->samples[i].duration_ns))) first = t;
         if (t > last && (end_ns <= 0 || t < end_ns)) last = t;
     }
     if (last == INT64_MIN) { /* an end before all pictures is damaged */
         lnv_vid_set_shown_range_(tbl, 0);
         return;
     }
+    tbl->first_pts_ns = first == INT64_MAX ? 0 : first;
     tbl->last_pts_ns = last;
     tbl->end_ns = end_ns > 0 ? end_ns : 0;
 }
@@ -426,6 +428,7 @@ typedef struct Mp4TrackBuild_ {
     uint64_t edit_empty;
     uint64_t edit_length; /* 0: to the end */
     int64_t  edit_start;  /* in units of the track */
+    int64_t  edts_at;     /* where the box's type is */
 
     /* Video stsd fields */
     LnvMediaCodec     video_codec;
@@ -926,6 +929,7 @@ static LnvResult mp4_build_video_samples_(LnvContext *ctx, const LnvAllocator *a
     }
     if (out_tbl->count == 0u) return LNV_ERR_INVALID_DATA;
     lnv_vid_set_shown_range_(out_tbl, end_ns);
+    out_tbl->edts_at = tb->edts_at;
     *io_total_samples += out_tbl->count;
     *io_total_sample_bytes += track_bytes;
     return LNV_OK;
@@ -973,6 +977,7 @@ static LnvResult mp4_parse_trak_(LnvContext *ctx, const LnvAllocator *alloc, Lnv
         (*box_count)++;
         if (!mp4_read_box_hdr_(r, pos, end, &fcc, &pay, &next)) break;
 
+        if (fcc == MP4_FCC('e','d','t','s') && tb->edts_at == 0) tb->edts_at = pos + 4;
         if (fcc == MP4_FCC('m','d','i','a') || fcc == MP4_FCC('m','i','n','f') || fcc == MP4_FCC('e','d','t','s')) {
             LnvResult res = mp4_parse_trak_(ctx, alloc, r, pay, next, tb, box_count, depth + 1u);
             if (res != LNV_OK) return res;

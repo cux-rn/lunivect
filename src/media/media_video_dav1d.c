@@ -235,7 +235,6 @@ static LnvResult lnv_dav1d_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, L
     uint32_t kf_idx = 0u;
     uint32_t i;
 
-    if (target_ns < 0) target_ns = 0;
     if (im->pending_frame != NULL) {
         lnv_media_video_frame_release(im->pending_frame);
         im->pending_frame = NULL;
