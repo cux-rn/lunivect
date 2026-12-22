@@ -1817,6 +1817,23 @@ static void ft_draw_float(LnvCanvas *c, void *user)
     lnv_canvas_pop(c);
 }
 
+/* Copy the half-float render target of `f` to `out` (FT_PITCH16 * FT_H bytes) through `rb`. */
+static void ft_read16(FtFx *f, LnvGpuBuffer rb, uint16_t *out)
+{
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f->dev, NULL));
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f->dev, &cmd) == LNV_OK);
+    memset(&reg, 0, sizeof(reg));
+    reg.width = FT_W;
+    reg.height = FT_H;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, f->rt, &reg, rb, 0u, FT_PITCH16);
+    LNV_CHECK_OK(lnv_gpu_submit(f->dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+    LNV_CHECK_OK(lnv_gpu_wait_idle(f->dev));
+    LNV_CHECK_OK(lnv_gpu_buffer_read(f->dev, rb, 0u, out, (uint64_t)FT_PITCH16 * FT_H));
+}
+
 /* Half floats: recycled texture memory may hold NaN. None of it may reach the picture, although bilinear
  * samples at the edge of a region read the texels next to it (with weight 0). */
 static void run_filter_float_target(LnvGpuBackend backend)
@@ -1859,8 +1876,6 @@ static void run_filter_float_target(LnvGpuBackend backend)
     rt8 = f.rt;
     f.rt = rt16;
     for (pass = 0; pass < 2; ++pass) {
-        LnvGpuCommandBuffer *cmd = NULL;
-        LnvGpuTextureRegion reg;
 #if defined(LNV_TEST_RENDER2D_INTERNAL)
         if (pass == 1) {   /* the same textures again, but full of NaN */
             uint32_t k;
@@ -1886,16 +1901,7 @@ static void run_filter_float_target(LnvGpuBackend backend)
         }
 #endif
         LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_float, NULL));
-        LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
-        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
-        memset(&reg, 0, sizeof(reg));
-        reg.width = FT_W;
-        reg.height = FT_H;
-        lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt16, &reg, rb16, 0u, FT_PITCH16);
-        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
-        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
-        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
-        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb16, 0u, img[pass], (uint64_t)bytes));
+        ft_read16(&f, rb16, img[pass]);
     }
     {
         size_t bad = 0u, differ = 0u;
@@ -1917,6 +1923,110 @@ static void run_filter_float_target(LnvGpuBackend backend)
 }
 
 /* Pooled textures and pipelines are made again after a device loss. */
+static float ft_half(uint16_t h)
+{
+    int e = (h >> 10) & 31, m = h & 1023;
+    float v = e == 0 ? ldexpf((float)m, -24) : (e == 31 ? 1.0e30f : ldexpf((float)(m + 1024), e - 25));
+    return (h & 0x8000u) != 0u ? -v : v;
+}
+
+typedef struct FtBright {
+    const LnvFilterOp *ops;
+    uint32_t count;
+} FtBright;
+
+/* Two opaque rectangles added up: alpha 2 in a float target. */
+static void ft_draw_bright(LnvCanvas *c, void *user)
+{
+    const FtBright *k = (const FtBright *)user;
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvPaint p = lnv_paint_solid(lnv_color8(188u, 188u, 188u, 255u));   /* 0.503 in linear light */
+    int i;
+    l.bounds = lnv_rect(40, 30, 60, 50);
+    l.filters = k->ops;
+    l.filter_count = k->count;
+    lnv_canvas_push_layer(c, &l);
+    lnv_canvas_push_blend(c, LNV_CANVAS_BLEND_ADD);
+    for (i = 0; i < 2; ++i) lnv_canvas_fill_rect(c, l.bounds, &p);
+    lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+}
+
+/* A shadow behind something whose alpha exceeds 1 is hidden, not taken away; no intensity overflows a half float. */
+static void run_filter_float_alpha(LnvGpuBackend backend)
+{
+    const LnvGpuFormatFeatures want = LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_BLENDABLE |
+                                      LNV_GPU_FORMAT_FEATURE_FILTERABLE | LNV_GPU_FORMAT_FEATURE_SAMPLED;
+    const LnvColor8 white = lnv_color8(255u, 255u, 255u, 255u), black = lnv_color8(0u, 0u, 0u, 255u);
+    uint16_t *img = (uint16_t *)malloc((size_t)FT_PITCH16 * FT_H);
+    LnvGpuTextureDesc td;
+    LnvGpuBufferDesc bd;
+    LnvGpuTexture rt8;
+    LnvGpuBuffer rb;
+    FtFx f;
+    int i;
+    LNV_REQUIRE(img != NULL);
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        free(img);
+        return;
+    }
+    if ((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_RGBA16_FLOAT) & want) != want) {
+        printf("  SKIP: this device cannot blend into RGBA16_FLOAT\n");
+        ft_destroy(&f);
+        free(img);
+        return;
+    }
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA16_FLOAT;
+    td.width = FT_W;
+    td.height = FT_H;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)FT_PITCH16 * FT_H;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    rt8 = f.rt;
+    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &f.rt) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &rb) == LNV_OK);
+    for (i = 0; i < 5; ++i) {
+        LnvFilterOp ops[2];
+        FtBright k;
+        const uint16_t *mid = img + (55 * FT_W + 70) * 4, *beside = img + (55 * FT_W + 43) * 4, *below = img + (84 * FT_W + 70) * 4;
+        int n, bad = 0;
+        ops[0] = lnv_filter_drop_shadow(lnv_vec2(0, 8), i == 1 ? 3.0f : 0.0f, white);
+        ops[1] = lnv_filter_blur(4.0f);
+        if (i == 2 || i == 3) ops[0] = lnv_filter_inner_shadow(lnv_vec2(8, 0), i == 3 ? 1.0f : 0.0f, black);
+        if (i == 4) ops[0].u.shadow.intensity = 1.0e30f;
+        k.ops = ops;
+        k.count = i == 4 ? 2u : 1u;
+        LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), ft_draw_bright, &k));
+        ft_read16(&f, rb, img);
+        for (n = 0; n < FT_W * FT_H * 4; ++n) {   /* neither negative nor infinite nor NaN */
+            if (!(ft_half(img[n]) >= 0.0f) || ft_half(img[n]) > 65504.0f) bad++;
+        }
+        LNV_CHECK_EQ_U64((uint64_t)bad, 0u);
+        if (i < 4 && (fabsf(ft_half(mid[0]) - 1.006f) > 0.01f || fabsf(ft_half(mid[3]) - 2.0f) > 0.01f)) {
+            lnv_test_failf(__FILE__, __LINE__, "shadow %d: the image is (%.3f, alpha %.3f), not (1.006, alpha 2)", i, (double)ft_half(mid[0]),
+                           (double)ft_half(mid[3]));
+        }
+        if (i == 0 && fabsf(ft_half(below[0]) - 1.0f) > 0.01f) {   /* and the shadow is as bright as its colour, not twice */
+            lnv_test_failf(__FILE__, __LINE__, "the shadow is %.3f, not 1", (double)ft_half(below[0]));
+        }
+        if (i == 2 && ft_half(beside[0]) > 0.01f) {
+            lnv_test_failf(__FILE__, __LINE__, "the inner shadow is %.3f, not black", (double)ft_half(beside[0]));
+        }
+    }
+    lnv_gpu_buffer_destroy(f.dev, rb);
+    lnv_gpu_texture_destroy(f.dev, f.rt);
+    f.rt = rt8;
+    ft_destroy(&f);
+    free(img);
+}
+
 static void run_filter_device_loss(LnvGpuBackend backend)
 {
     unsigned char *before = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
@@ -2182,6 +2292,15 @@ static void run_filter_validation(LnvGpuBackend backend)
     LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_one, &l));
     lnv_render2d_stats(f.r2d, &st);
     LNV_CHECK_EQ_U64(st.filter_passes, LNV_CANVAS_MAX_LAYER_FILTERS);
+
+    /* A shadow far outside of the canvas costs the pass that keeps the image, but no blur. */
+    ops[0] = lnv_filter_drop_shadow(lnv_vec2(2000, 0), 20.0f, ft_bg);
+    l.bounds = lnv_rect(20, 20, 60, 60);
+    l.filter_count = 1u;
+    LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, ft_draw_one, &l));
+    lnv_render2d_stats(f.r2d, &st);
+    LNV_CHECK_EQ_U64(st.filter_passes, 1u);
+    l.bounds = lnv_rect(0, 0, 0, 0);
 
     /* Extreme lengths are clamped, not an error, and leave no gaps in the frame. */
     ops[0] = lnv_filter_blur(1.0e30f);
@@ -4077,6 +4196,7 @@ static void run_glass_validation(LnvGpuBackend backend)
     static void ft_##name##_reuse(void) { run_filter_texture_reuse(backend_enum); }                  \
     static void ft_##name##_order(void) { run_filter_texture_order(backend_enum); }                  \
     static void ft_##name##_float(void) { run_filter_float_target(backend_enum); }                   \
+    static void ft_##name##_falpha(void) { run_filter_float_alpha(backend_enum); }                   \
     static void ft_##name##_loss(void) { run_filter_device_loss(backend_enum); }                     \
     static void ft_##name##_xform(void) { run_filter_transform(backend_enum); }                      \
     static void ft_##name##_valid(void) { run_filter_validation(backend_enum); }                     \
@@ -4117,6 +4237,7 @@ static void run_glass_validation(LnvGpuBackend backend)
         {"render2d." #name ".filter_texture_reuse", ft_##name##_reuse},                              \
         {"render2d." #name ".filter_texture_order", ft_##name##_order},                              \
         {"render2d." #name ".filter_float_target", ft_##name##_float},                               \
+        {"render2d." #name ".filter_float_alpha", ft_##name##_falpha},                               \
         {"render2d." #name ".filter_device_loss", ft_##name##_loss},                                 \
         {"render2d." #name ".filter_transform", ft_##name##_xform},                                  \
         {"render2d." #name ".filter_validation", ft_##name##_valid},                                 \

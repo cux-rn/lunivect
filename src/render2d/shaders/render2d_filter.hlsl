@@ -119,19 +119,19 @@ float4 ps_filter_morph(FilterVSOut i) : SV_Target0
 float4 ps_filter_shadow(FilterVSOut i) : SV_Target0
 {
     float4 cov4 = sample1(uv1_of(i.px));
-    float cov = f_p[1].y > 0.5 ? cov4.a : cov4.r;
+    float cov = min(f_p[1].y > 0.5 ? cov4.a : cov4.r, 1.0);   // alpha may be more, see filter_decode
     float4 src = float4(0.0, 0.0, 0.0, 0.0);
     float4 res;
     if (f_p[1].x < 0.5 || f_p[1].x > 1.5) src = sample0(uv0_of(i.px));
     if (f_p[1].x > 1.5)
     {
         float4 s = f_p[0] * (1.0 - cov);
-        res = float4(src.rgb * (1.0 - s.a) + s.rgb * src.a, src.a);
+        res = float4(src.rgb * (1.0 - s.a) + s.rgb * min(src.a, 1.0), src.a);
     }
     else
     {
         float4 s = f_p[0] * cov;
-        res = src + s * (1.0 - src.a);
+        res = src + s * max(1.0 - src.a, 0.0);
     }
     return res;
 }

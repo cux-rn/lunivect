@@ -1375,6 +1375,8 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
      * Commit r->device_gen only after atlas recovery succeeds so OOM retries cleanly (08#3 / 28#22). */
     gen = lnv_gpu_device_generation(r->device);
     if (gen != r->device_gen) {
+        res = lnv_gpu_device_caps(r->device, &r->caps);   /* it may be another adapter now */
+        if (res != LNV_OK) return res;
         r2d_clear_caches_on_recovery(r);
         res = lnv_r2d_atlas_on_recovery_(r, gen);
         if (res != LNV_OK) return res;

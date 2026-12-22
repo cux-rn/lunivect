@@ -356,7 +356,7 @@ typedef struct LnvFilterShadow {
     float sigma;                           /* DIP, >= 0; half of a CSS or Figma "blur" value */
     float spread;                          /* DIP; grows (or, if negative, shrinks) the shadow's shape */
     LnvColor8 color;
-    float intensity;                       /* >= 0; scales the colour, not its alpha: > 1 glows */
+    float intensity;                       /* 0..1000 (more counts as 1000); scales the colour, not its alpha: > 1 glows */
     uint32_t flags;                        /* LNV_FILTER_SHADOW_ONLY (drop shadow only) */
 } LnvFilterShadow;
 ```
