@@ -30,6 +30,10 @@
 #define LNV_MPRIS_IFACE_PLAYER_ "org.mpris.MediaPlayer2.Player"
 #define LNV_MPRIS_IFACE_PROPS_ "org.freedesktop.DBus.Properties"
 #define LNV_MPRIS_IFACE_INTRO_ "org.freedesktop.DBus.Introspectable"
+#define LNV_MPRIS_IFACE_PEER_  "org.freedesktop.DBus.Peer"
+#define LNV_MPRIS_MIN_RATE_    0.25
+#define LNV_MPRIS_MAX_RATE_    4.0
+#define LNV_MPRIS_NO_TRACK_    "/org/mpris/MediaPlayer2/TrackList/NoTrack"
 #define LNV_MPRIS_MAX_INBOUND_ 64u
 #define LNV_MPRIS_ART_DIR_CAP_ 64u
 #define LNV_MPRIS_ART_PATH_CAP_ 128u
@@ -40,6 +44,9 @@ static const char lnv_mpris_introspect_xml_[] =
     "<node>\n"
     "  <interface name=\"org.freedesktop.DBus.Introspectable\">\n"
     "    <method name=\"Introspect\"><arg name=\"xml_data\" type=\"s\" direction=\"out\"/></method>\n"
+    "  </interface>\n"
+    "  <interface name=\"org.freedesktop.DBus.Peer\">\n"
+    "    <method name=\"Ping\"/>\n"
     "  </interface>\n"
     "  <interface name=\"org.freedesktop.DBus.Properties\">\n"
     "    <method name=\"Get\"><arg name=\"interface_name\" type=\"s\" direction=\"in\"/><arg name=\"property_name\" type=\"s\" direction=\"in\"/><arg name=\"value\" type=\"v\" direction=\"out\"/></method>\n"
@@ -73,7 +80,7 @@ static const char lnv_mpris_introspect_xml_[] =
     "    <property name=\"Rate\" type=\"d\" access=\"readwrite\"/>\n"
     "    <property name=\"Shuffle\" type=\"b\" access=\"readwrite\"/>\n"
     "    <property name=\"Metadata\" type=\"a{sv}\" access=\"read\"/>\n"
-    "    <property name=\"Volume\" type=\"d\" access=\"readwrite\"/>\n"
+    "    <property name=\"Volume\" type=\"d\" access=\"read\"/>\n"
     "    <property name=\"Position\" type=\"x\" access=\"read\"/>\n"
     "    <property name=\"MinimumRate\" type=\"d\" access=\"read\"/>\n"
     "    <property name=\"MaximumRate\" type=\"d\" access=\"read\"/>\n"
@@ -120,6 +127,7 @@ typedef struct LnvMprisRec_ {
     char art_file[LNV_MPRIS_ART_PATH_CAP_];
     char art_url[LNV_MPRIS_ART_PATH_CAP_ + 16u];
     uint32_t art_seq;
+    uint32_t auto_track_seq;
 
     /* Inbound commands posted by worker, drained on owner thread. */
     LnvMediaControlEventData inbound[LNV_MPRIS_MAX_INBOUND_];
@@ -190,12 +198,18 @@ static void lnv_mpris_build_bus_name_(const char *app_id, char *out, size_t cap)
                    san, (unsigned long)getpid(), (unsigned)seq);
 }
 
-static void lnv_mpris_make_track_path_(const char *track_id, char *out, size_t cap)
+static void lnv_mpris_make_track_path_(const char *track_id, bool has_meta, uint32_t *auto_seq,
+                                       char *out, size_t cap)
 {
     uint64_t h = 14695981039346656037ull;
     const unsigned char *s;
+    if (!has_meta) {
+        (void)snprintf(out, cap, "%s", LNV_MPRIS_NO_TRACK_);
+        return;
+    }
     if (track_id == NULL || track_id[0] == '\0') {
-        (void)snprintf(out, cap, "/org/mpris/MediaPlayer2/TrackList/NoTrack");
+        uint32_t id = (auto_seq != NULL) ? ++(*auto_seq) : 1u;
+        (void)snprintf(out, cap, "/org/lunivect/MediaPlayer2/Track/auto_%u", (unsigned)id);
         return;
     }
     for (s = (const unsigned char *)track_id; *s != '\0'; ++s) {
@@ -351,8 +365,8 @@ static void lnv_mpris_append_prop_val_(const LnvDBusApi_ *api, const LnvMprisRec
             strcmp(prop, "MinimumRate") == 0 || strcmp(prop, "MaximumRate") == 0) {
             double d = 1.0;
             if (strcmp(prop, "Rate") == 0) d = rec->rate > 0.0 ? rec->rate : 1.0;
-            else if (strcmp(prop, "MinimumRate") == 0) d = 0.25;
-            else if (strcmp(prop, "MaximumRate") == 0) d = 4.0;
+            else if (strcmp(prop, "MinimumRate") == 0) d = (rec->caps & LNV_MEDIA_CAP_SET_RATE) ? LNV_MPRIS_MIN_RATE_ : 1.0;
+            else if (strcmp(prop, "MaximumRate") == 0) d = (rec->caps & LNV_MEDIA_CAP_SET_RATE) ? LNV_MPRIS_MAX_RATE_ : 1.0;
             (void)api->msg_iter_open_container(parent, LNV_DBUS_TYPE_VARIANT_, "d", &var);
             (void)api->msg_iter_append_basic(&var, LNV_DBUS_TYPE_DOUBLE_, &d);
             (void)api->msg_iter_close_container(parent, &var);
@@ -487,10 +501,20 @@ static void lnv_mpris_on_message_(LnvLinuxDBus_ *bus, void *ctx, LnvDBusMessage_
 
     if (conn == NULL || api->msg_get_type(msg) != LNV_DBUS_MESSAGE_TYPE_METHOD_CALL_) return;
     path = api->msg_get_path(msg);
-    if (path == NULL || strcmp(path, LNV_MPRIS_PATH_) != 0) return;
+    if (path == NULL || strcmp(path, LNV_MPRIS_PATH_) != 0) {
+        lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.UnknownObject", "unknown object path");
+        return;
+    }
     rec = lnv_mpris_hub_.active;
-    if (rec == NULL || !rec->registered) return;
+    if (rec == NULL || !rec->registered) {
+        lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.UnknownObject", "no active player");
+        return;
+    }
 
+    if (api->msg_is_method_call(msg, LNV_MPRIS_IFACE_PEER_, "Ping")) {
+        lnv_mpris_send_reply_empty_(api, conn, msg);
+        return;
+    }
     if (api->msg_is_method_call(msg, LNV_MPRIS_IFACE_INTRO_, "Introspect")) {
         LnvDBusMessage_ *rep = api->msg_new_method_return(msg);
         if (rep != NULL) {
@@ -597,33 +621,87 @@ static void lnv_mpris_on_message_(LnvLinuxDBus_ *bus, void *ctx, LnvDBusMessage_
             return;
         }
         api->msg_iter_recurse(&it, &var);
-        if (strcmp(iface, LNV_MPRIS_IFACE_PLAYER_) == 0 && strcmp(prop, "Shuffle") == 0 &&
-            api->msg_iter_get_arg_type(&var) == LNV_DBUS_TYPE_BOOLEAN_) {
+        if (strcmp(iface, LNV_MPRIS_IFACE_ROOT_) == 0) {
+            if (strcmp(prop, "CanQuit") == 0 || strcmp(prop, "CanRaise") == 0 ||
+                strcmp(prop, "HasTrackList") == 0 || strcmp(prop, "Identity") == 0 ||
+                strcmp(prop, "DesktopEntry") == 0 || strcmp(prop, "SupportedUriSchemes") == 0 ||
+                strcmp(prop, "SupportedMimeTypes") == 0) {
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.PropertyReadOnly",
+                                      "property is read-only");
+            } else {
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.UnknownProperty",
+                                      "unknown property");
+            }
+            return;
+        }
+        if (strcmp(iface, LNV_MPRIS_IFACE_PLAYER_) != 0) {
+            lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.UnknownProperty",
+                                  "unknown interface");
+            return;
+        }
+        if (strcmp(prop, "Shuffle") == 0) {
             uint32_t bv = 0u;
+            if (api->msg_iter_get_arg_type(&var) != LNV_DBUS_TYPE_BOOLEAN_) {
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.InvalidArgs", "expected boolean");
+                return;
+            }
             api->msg_iter_get_basic(&var, &bv);
             ev.cmd = LNV_MEDIA_CMD_SET_SHUFFLE;
             ev.shuffle = (bv != 0u);
             lnv_mpris_enqueue_inbound_(rec, &ev);
-        } else if (strcmp(iface, LNV_MPRIS_IFACE_PLAYER_) == 0 && strcmp(prop, "LoopStatus") == 0 &&
-                   api->msg_iter_get_arg_type(&var) == LNV_DBUS_TYPE_STRING_) {
+        } else if (strcmp(prop, "LoopStatus") == 0) {
             const char *sv = NULL;
+            if (api->msg_iter_get_arg_type(&var) != LNV_DBUS_TYPE_STRING_) {
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.InvalidArgs", "expected string");
+                return;
+            }
             api->msg_iter_get_basic(&var, &sv);
-            if (sv != NULL) {
-                ev.cmd = LNV_MEDIA_CMD_SET_REPEAT;
-                if (strcmp(sv, "Track") == 0) ev.repeat = LNV_MEDIA_REPEAT_TRACK;
-                else if (strcmp(sv, "Playlist") == 0) ev.repeat = LNV_MEDIA_REPEAT_ALL;
-                else ev.repeat = LNV_MEDIA_REPEAT_OFF;
-                lnv_mpris_enqueue_inbound_(rec, &ev);
+            if (sv == NULL) {
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.InvalidArgs", "invalid LoopStatus");
+                return;
             }
-        } else if (strcmp(iface, LNV_MPRIS_IFACE_PLAYER_) == 0 && strcmp(prop, "Rate") == 0 &&
-                   api->msg_iter_get_arg_type(&var) == LNV_DBUS_TYPE_DOUBLE_) {
+            ev.cmd = LNV_MEDIA_CMD_SET_REPEAT;
+            if (strcmp(sv, "Track") == 0) ev.repeat = LNV_MEDIA_REPEAT_TRACK;
+            else if (strcmp(sv, "Playlist") == 0) ev.repeat = LNV_MEDIA_REPEAT_ALL;
+            else if (strcmp(sv, "None") == 0) ev.repeat = LNV_MEDIA_REPEAT_OFF;
+            else {
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.InvalidArgs", "invalid LoopStatus");
+                return;
+            }
+            lnv_mpris_enqueue_inbound_(rec, &ev);
+        } else if (strcmp(prop, "Rate") == 0) {
             double dv = 1.0;
-            api->msg_iter_get_basic(&var, &dv);
-            if (isfinite(dv) && dv > 0.0) {
-                ev.cmd = LNV_MEDIA_CMD_SET_RATE;
-                ev.playback_rate = dv;
-                lnv_mpris_enqueue_inbound_(rec, &ev);
+            if ((rec->caps & LNV_MEDIA_CAP_SET_RATE) == 0u) {
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.PropertyReadOnly",
+                                      "Rate is read-only without SET_RATE capability");
+                return;
             }
+            if (api->msg_iter_get_arg_type(&var) != LNV_DBUS_TYPE_DOUBLE_) {
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.InvalidArgs", "expected double");
+                return;
+            }
+            api->msg_iter_get_basic(&var, &dv);
+            if (!isfinite(dv) || dv < LNV_MPRIS_MIN_RATE_ || dv > LNV_MPRIS_MAX_RATE_) {
+                lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.InvalidArgs",
+                                      "Rate outside [MinimumRate, MaximumRate]");
+                return;
+            }
+            ev.cmd = LNV_MEDIA_CMD_SET_RATE;
+            ev.playback_rate = dv;
+            lnv_mpris_enqueue_inbound_(rec, &ev);
+        } else if (strcmp(prop, "PlaybackStatus") == 0 || strcmp(prop, "Metadata") == 0 ||
+                   strcmp(prop, "Volume") == 0 || strcmp(prop, "Position") == 0 ||
+                   strcmp(prop, "MinimumRate") == 0 || strcmp(prop, "MaximumRate") == 0 ||
+                   strcmp(prop, "CanGoNext") == 0 || strcmp(prop, "CanGoPrevious") == 0 ||
+                   strcmp(prop, "CanPlay") == 0 || strcmp(prop, "CanPause") == 0 ||
+                   strcmp(prop, "CanSeek") == 0 || strcmp(prop, "CanControl") == 0) {
+            lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.PropertyReadOnly",
+                                  "property is read-only");
+            return;
+        } else {
+            lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.UnknownProperty",
+                                  "unknown property");
+            return;
         }
         lnv_mpris_send_reply_empty_(api, conn, msg);
         return;
@@ -636,7 +714,10 @@ static void lnv_mpris_on_message_(LnvLinuxDBus_ *bus, void *ctx, LnvDBusMessage_
     if (strcmp(api->msg_get_interface(msg) != NULL ? api->msg_get_interface(msg) : "", LNV_MPRIS_IFACE_PLAYER_) == 0) {
         LnvMediaControlEventData ev = lnv_media_control_event_data_default();
         const char *member = api->msg_get_member(msg);
-        if (member == NULL) return;
+        if (member == NULL) {
+            lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.UnknownMethod", "unknown method");
+            return;
+        }
         if (strcmp(member, "Play") == 0) ev.cmd = LNV_MEDIA_CMD_PLAY;
         else if (strcmp(member, "Pause") == 0) ev.cmd = LNV_MEDIA_CMD_PAUSE;
         else if (strcmp(member, "PlayPause") == 0) ev.cmd = LNV_MEDIA_CMD_TOGGLE;
@@ -655,20 +736,31 @@ static void lnv_mpris_on_message_(LnvLinuxDBus_ *bus, void *ctx, LnvDBusMessage_
             }
         } else if (strcmp(member, "SetPosition") == 0) {
             LnvDBusMessageIter_ it;
+            const char *tid = NULL;
             int64_t pos_us = 0;
-            if (api->msg_iter_init(msg, &it) && api->msg_iter_get_arg_type(&it) == LNV_DBUS_TYPE_OBJECT_PATH_ &&
-                api->msg_iter_next(&it) && api->msg_iter_get_arg_type(&it) == LNV_DBUS_TYPE_INT64_) {
-                api->msg_iter_get_basic(&it, &pos_us);
-                if (pos_us < 0) pos_us = 0;
-                ev.cmd = LNV_MEDIA_CMD_SEEK_TO;
-                ev.position_ns = (pos_us > INT64_MAX / 1000ll) ? INT64_MAX : (pos_us * 1000ll);
+            if (api->msg_iter_init(msg, &it) && api->msg_iter_get_arg_type(&it) == LNV_DBUS_TYPE_OBJECT_PATH_) {
+                api->msg_iter_get_basic(&it, &tid);
+                if (api->msg_iter_next(&it) && api->msg_iter_get_arg_type(&it) == LNV_DBUS_TYPE_INT64_) {
+                    api->msg_iter_get_basic(&it, &pos_us);
+                    if (tid != NULL && strcmp(tid, LNV_MPRIS_NO_TRACK_) != 0 &&
+                        strcmp(tid, rec->track_path) == 0 && pos_us >= 0 &&
+                        (rec->dur_ns <= 0 || pos_us <= rec->dur_ns / 1000ll)) {
+                        ev.cmd = LNV_MEDIA_CMD_SEEK_TO;
+                        ev.position_ns = (pos_us > INT64_MAX / 1000ll) ? INT64_MAX : (pos_us * 1000ll);
+                    }
+                }
             }
+        } else {
+            lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.UnknownMethod", "unknown method");
+            return;
         }
         if (ev.cmd != 0u) {
             lnv_mpris_enqueue_inbound_(rec, &ev);
         }
         lnv_mpris_send_reply_empty_(api, conn, msg);
+        return;
     }
+    lnv_mpris_send_error_(api, conn, msg, "org.freedesktop.DBus.Error.UnknownMethod", "unknown interface or method");
 }
 
 static void lnv_mpris_worker_release_name_(LnvLinuxDBus_ *bus, LnvMprisRec_ *rec)
@@ -806,12 +898,23 @@ static void lnv_mpris_task_state_free_(const LnvAllocator *a, void *ctx)
 static void lnv_mpris_task_state_(LnvLinuxDBus_ *bus, void *ctx)
 {
     static const char *const k_props[] = {
-        "PlaybackStatus", "CanPlay", "CanPause", "CanGoNext", "CanGoPrevious", "CanSeek"
+        "PlaybackStatus", "CanPlay", "CanPause", "CanGoNext", "CanGoPrevious", "CanSeek",
+        "MinimumRate", "MaximumRate"
     };
     LnvMprisStateTask_ *t = (LnvMprisStateTask_ *)ctx;
-    t->rec->state = t->state;
-    t->rec->caps = t->caps;
-    lnv_mpris_emit_props_changed_(bus, t->rec, k_props, (uint32_t)(sizeof(k_props) / sizeof(k_props[0])));
+    LnvMprisRec_ *rec = t->rec;
+    if (rec->state != t->state && rec->sampled_mono_ns > 0) {
+        int64_t now_ns = lnv_time_now_ns();
+        if (rec->state == LNV_MEDIA_PLAYBACK_PLAYING && rec->rate > 0.0 && now_ns > rec->sampled_mono_ns) {
+            double adv = (double)(now_ns - rec->sampled_mono_ns) * rec->rate;
+            if (adv < (double)(INT64_MAX - rec->pos_ns)) rec->pos_ns += (int64_t)adv;
+            if (rec->dur_ns > 0 && rec->pos_ns > rec->dur_ns) rec->pos_ns = rec->dur_ns;
+        }
+        rec->sampled_mono_ns = now_ns;
+    }
+    rec->state = t->state;
+    rec->caps = t->caps;
+    lnv_mpris_emit_props_changed_(bus, rec, k_props, (uint32_t)(sizeof(k_props) / sizeof(k_props[0])));
 }
 
 typedef struct LnvMprisModeTask_ {
@@ -842,6 +945,7 @@ typedef struct LnvMprisMetaTask_ {
     char artist[LNV_MEDIA_MAX_TEXT_BYTES + 1u];
     char album[LNV_MEDIA_MAX_TEXT_BYTES + 1u];
     char track_id[LNV_MEDIA_MAX_TRACK_ID_BYTES + 1u];
+    bool has_meta;
     int64_t duration_ns;
     uint8_t *art_bytes;
     size_t art_len;
@@ -865,7 +969,8 @@ static void lnv_mpris_task_meta_(LnvLinuxDBus_ *bus, void *ctx)
     memcpy(rec->title, t->title, sizeof(rec->title));
     memcpy(rec->artist, t->artist, sizeof(rec->artist));
     memcpy(rec->album, t->album, sizeof(rec->album));
-    lnv_mpris_make_track_path_(t->track_id, rec->track_path, sizeof(rec->track_path));
+    lnv_mpris_make_track_path_(t->track_id, t->has_meta, &rec->auto_track_seq,
+                               rec->track_path, sizeof(rec->track_path));
     rec->dur_ns = t->duration_ns;
 
     lnv_mpris_cleanup_art_(rec);
@@ -919,6 +1024,7 @@ typedef struct LnvMprisTimelineTask_ {
     double rate;
     int64_t sampled_mono_ns;
     LnvMediaPlaybackState state;
+    bool jumped;
 } LnvMprisTimelineTask_;
 
 static void lnv_mpris_task_tl_free_(const LnvAllocator *a, void *ctx)
@@ -933,16 +1039,22 @@ static void lnv_mpris_task_tl_(LnvLinuxDBus_ *bus, void *ctx)
     LnvMprisTimelineTask_ *t = (LnvMprisTimelineTask_ *)ctx;
     LnvMprisRec_ *rec = t->rec;
     bool rate_changed = fabs(rec->rate - t->rate) > 1e-6;
+    bool dur_changed = (rec->dur_ns != t->dur_ns);
     rec->pos_ns = t->pos_ns;
     rec->dur_ns = t->dur_ns;
     rec->rate = t->rate;
     rec->sampled_mono_ns = t->sampled_mono_ns;
     rec->state = t->state;
-    if (rate_changed) {
-        static const char *const k_r[] = { "Rate" };
-        lnv_mpris_emit_props_changed_(bus, rec, k_r, 1u);
+    if (rate_changed || dur_changed) {
+        const char *props[2];
+        uint32_t np = 0u;
+        if (rate_changed) props[np++] = "Rate";
+        if (dur_changed) props[np++] = "Metadata";
+        lnv_mpris_emit_props_changed_(bus, rec, props, np);
     }
-    lnv_mpris_emit_seeked_(bus, rec, t->pos_ns / 1000ll);
+    if (t->jumped) {
+        lnv_mpris_emit_seeked_(bus, rec, t->pos_ns / 1000ll);
+    }
 }
 
 static LnvResult lnv_linux_mc_check_bus_(LnvPlatform *p, LnvMprisRec_ *rec, const char *fn)
@@ -1003,7 +1115,7 @@ LnvResult lnv_linux_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
         (void)snprintf(rec->display_name, sizeof(rec->display_name), "%s", display_name);
     }
     lnv_mpris_build_bus_name_(app_id, rec->bus_name, sizeof(rec->bus_name));
-    lnv_mpris_make_track_path_(NULL, rec->track_path, sizeof(rec->track_path));
+    lnv_mpris_make_track_path_(NULL, false, &rec->auto_track_seq, rec->track_path, sizeof(rec->track_path));
 
     memset(&hooks, 0, sizeof(hooks));
     hooks.ctx = &lnv_mpris_hub_;
@@ -1124,6 +1236,8 @@ LnvResult lnv_linux_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControl
     if (artist != NULL) (void)snprintf(t->artist, sizeof(t->artist), "%s", artist);
     if (album != NULL) (void)snprintf(t->album, sizeof(t->album), "%s", album);
     if (track_id != NULL) (void)snprintf(t->track_id, sizeof(t->track_id), "%s", track_id);
+    t->has_meta = (title != NULL || artist != NULL || album != NULL || track_id != NULL ||
+                   artwork_encoded != NULL || artwork_rgba != NULL);
     t->duration_ns = duration_ns;
 
     if (artwork_encoded != NULL && artwork_encoded_len > 0u) {
@@ -1162,7 +1276,7 @@ LnvResult lnv_linux_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControl
 LnvResult lnv_linux_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControls *mc,
                                                  int64_t position_ns, int64_t duration_ns,
                                                  double playback_rate, int64_t sampled_mono_ns,
-                                                 LnvMediaPlaybackState state)
+                                                 LnvMediaPlaybackState state, bool jumped)
 {
     LnvMprisRec_ *rec = (LnvMprisRec_ *)lnv_media_controls_get_backend_(mc);
     LnvMprisTimelineTask_ *t;
@@ -1177,6 +1291,7 @@ LnvResult lnv_linux_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControl
     t->rate = playback_rate;
     t->sampled_mono_ns = sampled_mono_ns;
     t->state = state;
+    t->jumped = jumped;
     r = lnv_linux_dbus_post_task_(rec->bus, lnv_mpris_task_tl_, lnv_mpris_task_tl_free_, t);
     if (r == LNV_ERR_IO && !rec->logged_io_err) {
         rec->logged_io_err = true;
@@ -1204,6 +1319,7 @@ void lnv_linux_media_controls_pump_(LnvPlatform *p)
             }
             lnv_mutex_unlock(&rec->mu);
             if (!got) break;
+            if (!lnv_media_controls_accept_cmd_(mc, item.cmd)) continue;
             {
                 LnvEvent ev;
                 memset(&ev, 0, sizeof(ev));

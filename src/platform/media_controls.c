@@ -28,6 +28,7 @@ struct LnvMediaControls {
     bool shuffle;
     LnvMediaRepeatMode repeat;
     bool has_timeline;
+    int64_t meta_duration_ns;
     int64_t last_tl_pos_ns;
     int64_t last_tl_dur_ns;
     double last_tl_rate;
@@ -240,6 +241,27 @@ static void lnv_mc_be_destroy_(LnvPlatform *p, LnvMediaControls *mc)
 #endif
 }
 
+bool lnv_media_controls_accept_cmd_(const LnvMediaControls *mc, uint32_t cmd)
+{
+    uint32_t caps;
+    if (mc == NULL) return false;
+    caps = mc->caps;
+    switch (cmd) {
+    case LNV_MEDIA_CMD_PLAY:        return (caps & LNV_MEDIA_CAP_PLAY) != 0u;
+    case LNV_MEDIA_CMD_PAUSE:       return (caps & LNV_MEDIA_CAP_PAUSE) != 0u;
+    case LNV_MEDIA_CMD_TOGGLE:      return (caps & (LNV_MEDIA_CAP_PLAY | LNV_MEDIA_CAP_PAUSE)) != 0u;
+    case LNV_MEDIA_CMD_STOP:        return (caps & LNV_MEDIA_CAP_STOP) != 0u;
+    case LNV_MEDIA_CMD_NEXT:        return (caps & LNV_MEDIA_CAP_NEXT) != 0u;
+    case LNV_MEDIA_CMD_PREVIOUS:    return (caps & LNV_MEDIA_CAP_PREVIOUS) != 0u;
+    case LNV_MEDIA_CMD_SEEK_TO:
+    case LNV_MEDIA_CMD_SEEK_REL:    return (caps & LNV_MEDIA_CAP_SEEK) != 0u;
+    case LNV_MEDIA_CMD_SET_RATE:    return (caps & LNV_MEDIA_CAP_SET_RATE) != 0u;
+    case LNV_MEDIA_CMD_SET_SHUFFLE: return (caps & LNV_MEDIA_CAP_SET_SHUFFLE) != 0u;
+    case LNV_MEDIA_CMD_SET_REPEAT:  return (caps & LNV_MEDIA_CAP_SET_REPEAT) != 0u;
+    default:                        return false;
+    }
+}
+
 void lnv_platform_media_controls_on_window_destroy_(LnvPlatform *p, const LnvPlatformWindow *window)
 {
     LnvMediaControls *mc;
@@ -357,6 +379,10 @@ LnvResult lnv_media_controls_create(LnvPlatform *platform, LnvPlatformWindow *wi
     }
     r = lnv_mc_validate_desc_(platform, desc, &d, fn);
     if (r != LNV_OK) return r;
+    if (platform->media_controls != NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_BUSY,
+                                  "%s: a media controls registration already exists on this platform", fn);
+    }
 
     mc = (LnvMediaControls *)lnv_alloc(platform->allocator, sizeof(*mc), LNV_ALIGNOF(LnvMediaControls));
     if (mc == NULL) return lnv_platform_fail_(platform, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
@@ -420,6 +446,20 @@ LnvResult lnv_media_controls_set_state(LnvMediaControls *mc,
         r = LNV_ERR_UNSUPPORTED;
     }
     if (r == LNV_OK) {
+        if (mc->has_timeline && mc->state != state) {
+            int64_t now_ns = lnv_time_now_ns();
+            if (mc->last_tl_state == LNV_MEDIA_PLAYBACK_PLAYING &&
+                mc->last_tl_mono_ns > 0 && now_ns > mc->last_tl_mono_ns && mc->last_tl_rate > 0.0) {
+                double adv = (double)(now_ns - mc->last_tl_mono_ns) * mc->last_tl_rate;
+                if (adv < (double)(INT64_MAX - mc->last_tl_pos_ns)) mc->last_tl_pos_ns += (int64_t)adv;
+                if (mc->last_tl_dur_ns > 0 && mc->last_tl_pos_ns > mc->last_tl_dur_ns) {
+                    mc->last_tl_pos_ns = mc->last_tl_dur_ns;
+                }
+            }
+            mc->last_tl_mono_ns = now_ns;
+            mc->last_tl_state = state;
+            mc->last_tl_commit_ns = now_ns;
+        }
         mc->has_state = true;
         mc->state = state;
         mc->caps = caps;
@@ -563,6 +603,9 @@ LnvResult lnv_media_controls_set_metadata(LnvMediaControls *mc,
     } else {
         r = LNV_ERR_UNSUPPORTED;
     }
+    if (r == LNV_OK) {
+        mc->meta_duration_ns = m.duration_ns > 0 ? m.duration_ns : 0;
+    }
     return r;
 }
 
@@ -572,8 +615,9 @@ LnvResult lnv_media_controls_set_timeline(LnvMediaControls *mc,
     static const char fn[] = "lnv_media_controls_set_timeline";
     LnvMediaTimeline t;
     LnvResult r = lnv_mc_check_live_(mc, fn);
-    int64_t now_ns;
+    int64_t now_ns, eff_dur_ns;
     bool flush = false;
+    bool jumped = false;
     if (r != LNV_OK) return r;
     if (timeline == NULL) {
         return lnv_platform_fail_(mc->platform, LNV_ERR_INVALID_ARGUMENT, "%s: timeline is NULL", fn);
@@ -601,15 +645,10 @@ LnvResult lnv_media_controls_set_timeline(LnvMediaControls *mc,
     }
     now_ns = t.sampled_mono_ns > 0 ? t.sampled_mono_ns : lnv_time_now_ns();
     if (t.sampled_mono_ns <= 0) t.sampled_mono_ns = now_ns;
+    eff_dur_ns = t.duration_ns > 0 ? t.duration_ns : mc->meta_duration_ns;
 
     /* RFC-0031 §2.2 / §4: throttle <= 1 Hz unless first commit, state/rate/duration changed, or drift > 250 ms. */
     if (!mc->has_timeline) {
-        flush = true;
-    } else if (mc->last_tl_state != mc->state ||
-               mc->last_tl_dur_ns != t.duration_ns ||
-               fabs(mc->last_tl_rate - t.playback_rate) > 1e-6) {
-        flush = true;
-    } else if (now_ns - mc->last_tl_commit_ns >= LNV_MEDIA_TIMELINE_INTERVAL_NS_) {
         flush = true;
     } else {
         double dt_ns = (double)(now_ns - mc->last_tl_mono_ns);
@@ -621,22 +660,28 @@ LnvResult lnv_media_controls_set_timeline(LnvMediaControls *mc,
         drift = fabs((double)t.position_ns - expected);
         if (drift > (double)LNV_MEDIA_TIMELINE_DRIFT_NS_) {
             flush = true;
+            jumped = true;
+        } else if (mc->last_tl_state != mc->state ||
+                   mc->last_tl_dur_ns != eff_dur_ns ||
+                   fabs(mc->last_tl_rate - t.playback_rate) > 1e-6 ||
+                   now_ns - mc->last_tl_commit_ns >= LNV_MEDIA_TIMELINE_INTERVAL_NS_) {
+            flush = true;
         }
     }
     if (!flush) return LNV_OK;
 
     if (mc->is_fake) {
         if (mc->fake_ops.on_timeline != NULL) {
-            r = mc->fake_ops.on_timeline(mc->fake_ops.user, t.position_ns, t.duration_ns,
+            r = mc->fake_ops.on_timeline(mc->fake_ops.user, t.position_ns, eff_dur_ns,
                                          t.playback_rate, t.sampled_mono_ns, mc->state);
         }
     } else if (mc->platform->kind == LNV_PLATFORM_BACKEND_SDL3) {
 #if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
-        r = lnv_win32_media_controls_set_timeline_(mc->platform, mc, t.position_ns, t.duration_ns,
-                                                   t.playback_rate, t.sampled_mono_ns, mc->state);
+        r = lnv_win32_media_controls_set_timeline_(mc->platform, mc, t.position_ns, eff_dur_ns,
+                                                   t.playback_rate, t.sampled_mono_ns, mc->state, jumped);
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
-        r = lnv_linux_media_controls_set_timeline_(mc->platform, mc, t.position_ns, t.duration_ns,
-                                                   t.playback_rate, t.sampled_mono_ns, mc->state);
+        r = lnv_linux_media_controls_set_timeline_(mc->platform, mc, t.position_ns, eff_dur_ns,
+                                                   t.playback_rate, t.sampled_mono_ns, mc->state, jumped);
 #else
         r = LNV_ERR_UNSUPPORTED;
 #endif
@@ -646,7 +691,7 @@ LnvResult lnv_media_controls_set_timeline(LnvMediaControls *mc,
     if (r == LNV_OK) {
         mc->has_timeline = true;
         mc->last_tl_pos_ns = t.position_ns;
-        mc->last_tl_dur_ns = t.duration_ns;
+        mc->last_tl_dur_ns = eff_dur_ns;
         mc->last_tl_rate = t.playback_rate;
         mc->last_tl_mono_ns = t.sampled_mono_ns;
         mc->last_tl_state = mc->state;

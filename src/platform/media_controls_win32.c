@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Dynamically loads combase.dll via LoadLibraryExW + GetProcAddress at runtime so lunivect.dll
- * gains ZERO hard WinRT import dependencies (verified by test_media_controls_win32).
+ * gains ZERO hard WinRT import dependencies (checked by PE import scan in CI).
  * All WinRT interface GUIDs and C vtables match Windows SDK 10.0.26100.0 (verified via guid_of).
  */
 #if defined(_WIN32)
@@ -598,6 +598,11 @@ typedef struct LnvWin32Smtc_ {
     bool has_tok_rate;
     bool has_tok_shuffle;
     bool has_tok_repeat;
+    int64_t pos_ns;
+    int64_t dur_ns;
+    double rate;
+    int64_t sampled_mono_ns;
+    LnvMediaPlaybackState state;
     char app_id[LNV_MEDIA_MAX_APP_ID_BYTES + 1u];
 } LnvWin32Smtc_;
 
@@ -676,13 +681,19 @@ static bool lnv_win32_make_thumb_ref_(const uint8_t *bytes, size_t len, void **o
     if (SUCCEEDED(((LnvIInspectable_ *)op)->lpVtbl->QueryInterface((LnvIInspectable_ *)op,
                                                                    &LNV_IID_IASYNC_INFO_, (void **)&ainfo))) {
         int i;
+        LnvWinrtAsyncStatus_ st = LNV_ASYNC_STARTED_;
+        bool completed = false;
         for (i = 0; i < 250; ++i) {
-            LnvWinrtAsyncStatus_ st = LNV_ASYNC_STARTED_;
+            st = LNV_ASYNC_STARTED_;
             if (FAILED(ainfo->lpVtbl->get_Status(ainfo, &st)) || st != LNV_ASYNC_STARTED_) break;
             Sleep(1);
         }
+        completed = (st == LNV_ASYNC_COMPLETED_);
         ainfo->lpVtbl->Close(ainfo);
         ainfo->lpVtbl->Release(ainfo);
+        if (!completed) goto cleanup;
+    } else {
+        goto cleanup;
     }
     ((LnvIInspectable_ *)op)->lpVtbl->Release((LnvIInspectable_ *)op);
     op = NULL;
@@ -710,6 +721,118 @@ cleanup:
     return ok;
 }
 
+static void lnv_win32_sync_cap_handlers_(LnvWin32Smtc_ *st, uint32_t caps)
+{
+    bool want_pos, want_rate, want_shuf, want_rep;
+    if (st->smtc2 == NULL) return;
+    want_pos = (caps & LNV_MEDIA_CAP_SEEK) != 0u;
+    want_rate = (caps & LNV_MEDIA_CAP_SET_RATE) != 0u;
+    want_shuf = (caps & LNV_MEDIA_CAP_SET_SHUFFLE) != 0u;
+    want_rep = (caps & LNV_MEDIA_CAP_SET_REPEAT) != 0u;
+
+    if (want_pos && !st->has_tok_pos) {
+        LnvWin32Handler_ *h = lnv_wh_create_(LNV_H_POS_, &LNV_IID_TH_POS_, st->shared);
+        if (h != NULL) {
+            if (SUCCEEDED(st->smtc2->lpVtbl->add_PlaybackPositionChangeRequested(st->smtc2, h, &st->tok_pos))) {
+                st->has_tok_pos = true;
+            }
+            h->lpVtbl->Release(h);
+        }
+    } else if (!want_pos && st->has_tok_pos) {
+        (void)st->smtc2->lpVtbl->remove_PlaybackPositionChangeRequested(st->smtc2, st->tok_pos);
+        st->has_tok_pos = false;
+    }
+
+    if (want_rate && !st->has_tok_rate) {
+        LnvWin32Handler_ *h = lnv_wh_create_(LNV_H_RATE_, &LNV_IID_TH_RATE_, st->shared);
+        if (h != NULL) {
+            if (SUCCEEDED(st->smtc2->lpVtbl->add_PlaybackRateChangeRequested(st->smtc2, h, &st->tok_rate))) {
+                st->has_tok_rate = true;
+            }
+            h->lpVtbl->Release(h);
+        }
+    } else if (!want_rate && st->has_tok_rate) {
+        (void)st->smtc2->lpVtbl->remove_PlaybackRateChangeRequested(st->smtc2, st->tok_rate);
+        st->has_tok_rate = false;
+    }
+
+    if (want_shuf && !st->has_tok_shuffle) {
+        LnvWin32Handler_ *h = lnv_wh_create_(LNV_H_SHUFFLE_, &LNV_IID_TH_SHUFFLE_, st->shared);
+        if (h != NULL) {
+            if (SUCCEEDED(st->smtc2->lpVtbl->add_ShuffleEnabledChangeRequested(st->smtc2, h, &st->tok_shuffle))) {
+                st->has_tok_shuffle = true;
+            }
+            h->lpVtbl->Release(h);
+        }
+    } else if (!want_shuf && st->has_tok_shuffle) {
+        (void)st->smtc2->lpVtbl->remove_ShuffleEnabledChangeRequested(st->smtc2, st->tok_shuffle);
+        st->has_tok_shuffle = false;
+    }
+
+    if (want_rep && !st->has_tok_repeat) {
+        LnvWin32Handler_ *h = lnv_wh_create_(LNV_H_REPEAT_, &LNV_IID_TH_REPEAT_, st->shared);
+        if (h != NULL) {
+            if (SUCCEEDED(st->smtc2->lpVtbl->add_AutoRepeatModeChangeRequested(st->smtc2, h, &st->tok_repeat))) {
+                st->has_tok_repeat = true;
+            }
+            h->lpVtbl->Release(h);
+        }
+    } else if (!want_rep && st->has_tok_repeat) {
+        (void)st->smtc2->lpVtbl->remove_AutoRepeatModeChangeRequested(st->smtc2, st->tok_repeat);
+        st->has_tok_repeat = false;
+    }
+}
+
+static int64_t lnv_win32_extrapolate_pos_ns_(int64_t pos_ns, int64_t dur_ns, double rate,
+                                             int64_t sampled_mono_ns, LnvMediaPlaybackState state)
+{
+    int64_t out = pos_ns > 0 ? pos_ns : 0;
+    if (state == LNV_MEDIA_PLAYBACK_PLAYING && sampled_mono_ns > 0 && rate > 0.0) {
+        int64_t dt = lnv_time_now_ns() - sampled_mono_ns;
+        if (dt > 0) {
+            double adv = (double)dt * rate;
+            if (adv < (double)(INT64_MAX - out)) out += (int64_t)adv;
+        }
+    }
+    if (dur_ns > 0 && out > dur_ns) out = dur_ns;
+    return out;
+}
+
+static void lnv_win32_push_timeline_(LnvWin32Smtc_ *st, int64_t pos_ns, int64_t dur_ns,
+                                     double rate, int64_t sampled_mono_ns,
+                                     LnvMediaPlaybackState state)
+{
+    static const WCHAR k_tl[] = L"Windows.Media.SystemMediaTransportControlsTimelineProperties";
+    LnvHStringHeader_ hdr;
+    LnvHString_ hs = NULL;
+    LnvIInspectable_ *ins = NULL;
+    LnvITimelineProps_ *tl = NULL;
+    LnvTimeSpan_ zero = {0}, end = {0}, pos = {0};
+    int64_t eff_pos;
+    if (st->smtc2 == NULL) return;
+    if (rate > 0.0) {
+        (void)st->smtc2->lpVtbl->put_PlaybackRate(st->smtc2, rate);
+    }
+    if (FAILED(lnv_combase_.str_ref(k_tl, (UINT32)(sizeof(k_tl) / sizeof(WCHAR) - 1u), &hdr, &hs))) {
+        return;
+    }
+    eff_pos = lnv_win32_extrapolate_pos_ns_(pos_ns, dur_ns, rate, sampled_mono_ns, state);
+    if (SUCCEEDED(lnv_combase_.activate(hs, &ins)) && ins != NULL) {
+        if (SUCCEEDED(ins->lpVtbl->QueryInterface(ins, &LNV_IID_TIMELINE_PROPS_, (void **)&tl)) && tl != NULL) {
+            pos.duration = eff_pos / 100ll;
+            end.duration = dur_ns > 0 ? dur_ns / 100ll : 0ll;
+            (void)tl->lpVtbl->put_StartTime(tl, zero);
+            (void)tl->lpVtbl->put_MinSeekTime(tl, zero);
+            (void)tl->lpVtbl->put_EndTime(tl, end);
+            (void)tl->lpVtbl->put_MaxSeekTime(tl, end);
+            (void)tl->lpVtbl->put_Position(tl, pos);
+            (void)st->smtc2->lpVtbl->UpdateTimelineProperties(st->smtc2, tl);
+            tl->lpVtbl->Release(tl);
+        }
+        ins->lpVtbl->Release(ins);
+    }
+}
+
 /* ---- Platform backend hooks ------------------------------------------------------------------ */
 LnvResult lnv_win32_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc, LnvPlatformWindow *w,
                                            const char *app_id, const char *display_name,
@@ -721,7 +844,7 @@ LnvResult lnv_win32_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
     LnvHString_ hs = NULL;
     LnvISmtcInterop_ *interop = NULL;
     LnvWin32Smtc_ *st;
-    LnvWin32Handler_ *hb = NULL, *hp = NULL, *hrh = NULL, *hsh = NULL, *hrp = NULL;
+    LnvWin32Handler_ *hb = NULL;
     HRESULT hr;
     LNV_UNUSED(display_name);
     LNV_UNUSED(flags);
@@ -743,6 +866,8 @@ LnvResult lnv_win32_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
     st = (LnvWin32Smtc_ *)lnv_alloc(p->allocator, sizeof(*st), LNV_ALIGNOF(LnvWin32Smtc_));
     if (st == NULL) return LNV_ERR_OUT_OF_MEMORY;
     memset(st, 0, sizeof(*st));
+    st->rate = 1.0;
+    st->state = LNV_MEDIA_PLAYBACK_STOPPED;
     st->shared = (LnvWin32SmtcShared_ *)calloc(1u, sizeof(LnvWin32SmtcShared_));
     if (st->shared == NULL) {
         lnv_free(p->allocator, st, sizeof(*st), LNV_ALIGNOF(LnvWin32Smtc_));
@@ -777,40 +902,11 @@ LnvResult lnv_win32_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
     (void)st->smtc->lpVtbl->QueryInterface(st->smtc, &LNV_IID_SMTC2_, (void **)&st->smtc2);
     (void)st->smtc->lpVtbl->put_IsEnabled(st->smtc, 1u);
 
+    /* Register only ButtonPressed unconditionally; SMTC2 handlers follow caps in set_state (PR #398 item 4). */
     hb = lnv_wh_create_(LNV_H_BTN_, &LNV_IID_TH_BTN_, st->shared);
     if (hb != NULL) {
         if (SUCCEEDED(st->smtc->lpVtbl->add_ButtonPressed(st->smtc, hb, &st->tok_btn))) st->has_tok_btn = true;
         hb->lpVtbl->Release(hb);
-    }
-    if (st->smtc2 != NULL) {
-        hp = lnv_wh_create_(LNV_H_POS_, &LNV_IID_TH_POS_, st->shared);
-        if (hp != NULL) {
-            if (SUCCEEDED(st->smtc2->lpVtbl->add_PlaybackPositionChangeRequested(st->smtc2, hp, &st->tok_pos))) {
-                st->has_tok_pos = true;
-            }
-            hp->lpVtbl->Release(hp);
-        }
-        hrh = lnv_wh_create_(LNV_H_RATE_, &LNV_IID_TH_RATE_, st->shared);
-        if (hrh != NULL) {
-            if (SUCCEEDED(st->smtc2->lpVtbl->add_PlaybackRateChangeRequested(st->smtc2, hrh, &st->tok_rate))) {
-                st->has_tok_rate = true;
-            }
-            hrh->lpVtbl->Release(hrh);
-        }
-        hsh = lnv_wh_create_(LNV_H_SHUFFLE_, &LNV_IID_TH_SHUFFLE_, st->shared);
-        if (hsh != NULL) {
-            if (SUCCEEDED(st->smtc2->lpVtbl->add_ShuffleEnabledChangeRequested(st->smtc2, hsh, &st->tok_shuffle))) {
-                st->has_tok_shuffle = true;
-            }
-            hsh->lpVtbl->Release(hsh);
-        }
-        hrp = lnv_wh_create_(LNV_H_REPEAT_, &LNV_IID_TH_REPEAT_, st->shared);
-        if (hrp != NULL) {
-            if (SUCCEEDED(st->smtc2->lpVtbl->add_AutoRepeatModeChangeRequested(st->smtc2, hrp, &st->tok_repeat))) {
-                st->has_tok_repeat = true;
-            }
-            hrp->lpVtbl->Release(hrp);
-        }
     }
     lnv_media_controls_set_backend_(mc, st);
     return LNV_OK;
@@ -841,6 +937,16 @@ LnvResult lnv_win32_media_controls_set_state_(LnvPlatform *p, LnvMediaControls *
     enum LnvSmtcStatus_ s = LNV_SMTC_STATUS_STOPPED_;
     LNV_UNUSED(p);
     if (st == NULL || st->smtc == NULL) return LNV_ERR_PRECONDITION;
+    if (st->state != state && st->sampled_mono_ns > 0) {
+        int64_t now_ns = lnv_time_now_ns();
+        st->pos_ns = lnv_win32_extrapolate_pos_ns_(st->pos_ns, st->dur_ns, st->rate,
+                                                   st->sampled_mono_ns, st->state);
+        st->sampled_mono_ns = now_ns;
+        st->state = state;
+        lnv_win32_push_timeline_(st, st->pos_ns, st->dur_ns, st->rate, st->sampled_mono_ns, st->state);
+    } else {
+        st->state = state;
+    }
     if (state == LNV_MEDIA_PLAYBACK_PLAYING) s = LNV_SMTC_STATUS_PLAYING_;
     else if (state == LNV_MEDIA_PLAYBACK_PAUSED) s = LNV_SMTC_STATUS_PAUSED_;
     (void)st->smtc->lpVtbl->put_PlaybackStatus(st->smtc, s);
@@ -851,6 +957,7 @@ LnvResult lnv_win32_media_controls_set_state_(LnvPlatform *p, LnvMediaControls *
     (void)st->smtc->lpVtbl->put_IsPreviousEnabled(st->smtc, (caps & LNV_MEDIA_CAP_PREVIOUS) ? 1u : 0u);
     (void)st->smtc->lpVtbl->put_IsFastForwardEnabled(st->smtc, (caps & LNV_MEDIA_CAP_SEEK) ? 1u : 0u);
     (void)st->smtc->lpVtbl->put_IsRewindEnabled(st->smtc, (caps & LNV_MEDIA_CAP_SEEK) ? 1u : 0u);
+    lnv_win32_sync_cap_handlers_(st, caps);
     return LNV_OK;
 }
 
@@ -880,12 +987,13 @@ LnvResult lnv_win32_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControl
     LnvIMusicProps_ *mp = NULL;
     LnvIMusicProps2_ *mp2 = NULL;
     LnvHString_ hs = NULL;
-    LNV_UNUSED(duration_ns);
     if (st == NULL || st->updater == NULL) return LNV_ERR_PRECONDITION;
     if (title == NULL && artist == NULL && album == NULL && track_id == NULL &&
         artwork_encoded == NULL && artwork_rgba == NULL) {
+        st->dur_ns = 0;
         (void)st->updater->lpVtbl->ClearAll(st->updater);
         (void)st->updater->lpVtbl->Update(st->updater);
+        lnv_win32_push_timeline_(st, st->pos_ns, 0, st->rate, st->sampled_mono_ns, st->state);
         return LNV_OK;
     }
     (void)st->updater->lpVtbl->ClearAll(st->updater);
@@ -937,46 +1045,28 @@ LnvResult lnv_win32_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControl
         }
     }
     (void)st->updater->lpVtbl->Update(st->updater);
+    st->dur_ns = duration_ns > 0 ? duration_ns : 0;
+    if (st->dur_ns > 0) {
+        lnv_win32_push_timeline_(st, st->pos_ns, st->dur_ns, st->rate, st->sampled_mono_ns, st->state);
+    }
     return LNV_OK;
 }
 
 LnvResult lnv_win32_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControls *mc,
                                                  int64_t position_ns, int64_t duration_ns,
                                                  double playback_rate, int64_t sampled_mono_ns,
-                                                 LnvMediaPlaybackState state)
+                                                 LnvMediaPlaybackState state, bool jumped)
 {
-    static const WCHAR k_tl[] = L"Windows.Media.SystemMediaTransportControlsTimelineProperties";
     LnvWin32Smtc_ *st = (LnvWin32Smtc_ *)lnv_media_controls_get_backend_(mc);
-    LnvHStringHeader_ hdr;
-    LnvHString_ hs = NULL;
-    LnvIInspectable_ *ins = NULL;
-    LnvITimelineProps_ *tl = NULL;
-    LnvTimeSpan_ zero = {0}, end = {0}, pos = {0};
     LNV_UNUSED(p);
-    LNV_UNUSED(sampled_mono_ns);
-    LNV_UNUSED(state);
+    LNV_UNUSED(jumped);
     if (st == NULL || st->smtc == NULL) return LNV_ERR_PRECONDITION;
-    if (st->smtc2 == NULL) return LNV_OK;
-    if (playback_rate > 0.0) {
-        (void)st->smtc2->lpVtbl->put_PlaybackRate(st->smtc2, playback_rate);
-    }
-    if (FAILED(lnv_combase_.str_ref(k_tl, (UINT32)(sizeof(k_tl) / sizeof(WCHAR) - 1u), &hdr, &hs))) {
-        return LNV_OK;
-    }
-    if (SUCCEEDED(lnv_combase_.activate(hs, &ins)) && ins != NULL) {
-        if (SUCCEEDED(ins->lpVtbl->QueryInterface(ins, &LNV_IID_TIMELINE_PROPS_, (void **)&tl)) && tl != NULL) {
-            pos.duration = position_ns / 100ll;
-            end.duration = duration_ns > 0 ? duration_ns / 100ll : 0ll;
-            (void)tl->lpVtbl->put_StartTime(tl, zero);
-            (void)tl->lpVtbl->put_MinSeekTime(tl, zero);
-            (void)tl->lpVtbl->put_EndTime(tl, end);
-            (void)tl->lpVtbl->put_MaxSeekTime(tl, end);
-            (void)tl->lpVtbl->put_Position(tl, pos);
-            (void)st->smtc2->lpVtbl->UpdateTimelineProperties(st->smtc2, tl);
-            tl->lpVtbl->Release(tl);
-        }
-        ins->lpVtbl->Release(ins);
-    }
+    st->pos_ns = position_ns;
+    st->dur_ns = duration_ns > 0 ? duration_ns : 0;
+    st->rate = playback_rate > 0.0 ? playback_rate : 1.0;
+    st->sampled_mono_ns = sampled_mono_ns;
+    st->state = state;
+    lnv_win32_push_timeline_(st, st->pos_ns, st->dur_ns, st->rate, st->sampled_mono_ns, st->state);
     return LNV_OK;
 }
 
@@ -999,6 +1089,7 @@ void lnv_win32_media_controls_pump_(LnvPlatform *p)
             }
             ReleaseSRWLockExclusive(&st->shared->lock);
             if (!got) break;
+            if (!lnv_media_controls_accept_cmd_(mc, item.cmd)) continue;
             {
                 LnvEvent ev;
                 memset(&ev, 0, sizeof(ev));

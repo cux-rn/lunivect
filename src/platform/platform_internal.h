@@ -361,9 +361,18 @@ LnvPlatformWindow *lnv_platform_find_window_(const LnvPlatform *p, uint32_t id);
 void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id);
 void lnv_platform_drop_tray_events_(LnvPlatform *p, uint32_t tray_id);
 void lnv_platform_destroy_all_trays_(LnvPlatform *p);
+/* Internal RFC-0031 byte/artwork bounds (moved out of public media_controls.h; PR #398 item 9). */
+#define LNV_MEDIA_MAX_APP_ID_BYTES          128u
+#define LNV_MEDIA_MAX_DISPLAY_NAME_BYTES    128u
+#define LNV_MEDIA_MAX_TEXT_BYTES            512u
+#define LNV_MEDIA_MAX_TRACK_ID_BYTES        256u
+#define LNV_MEDIA_MAX_ARTWORK_ENCODED_BYTES (4u * 1024u * 1024u)
+#define LNV_MEDIA_MAX_ARTWORK_DIM           1024u
+
 void lnv_platform_drop_media_controls_events_(LnvPlatform *p, LnvMediaControls *mc);
 void lnv_platform_media_controls_on_window_destroy_(LnvPlatform *p, const LnvPlatformWindow *window);
 void lnv_platform_destroy_all_media_controls_(LnvPlatform *p);
+bool lnv_media_controls_accept_cmd_(const LnvMediaControls *mc, uint32_t cmd);
 LnvResult lnv_media_controls_encode_bmp32_(const LnvAllocator *a, const uint8_t *rgba8,
                                            uint32_t width, uint32_t height,
                                            uint8_t **out_buf, size_t *out_size);
@@ -614,7 +623,7 @@ LnvResult lnv_win32_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControl
 LnvResult lnv_win32_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControls *mc,
                                                  int64_t position_ns, int64_t duration_ns,
                                                  double playback_rate, int64_t sampled_mono_ns,
-                                                 LnvMediaPlaybackState state);
+                                                 LnvMediaPlaybackState state, bool jumped);
 void lnv_win32_media_controls_pump_(LnvPlatform *p);
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -641,7 +650,7 @@ LnvResult lnv_linux_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControl
 LnvResult lnv_linux_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControls *mc,
                                                  int64_t position_ns, int64_t duration_ns,
                                                  double playback_rate, int64_t sampled_mono_ns,
-                                                 LnvMediaPlaybackState state);
+                                                 LnvMediaPlaybackState state, bool jumped);
 void lnv_linux_media_controls_pump_(LnvPlatform *p);
 void lnv_linux_media_controls_shutdown_platform_(LnvPlatform *p);
 bool lnv_linux_media_controls_bus_name_for_test_(const LnvMediaControls *mc, char *out_buf, size_t out_cap);

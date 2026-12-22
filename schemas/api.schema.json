@@ -12491,42 +12491,6 @@
       ],
       "constants": [
         {
-          "name": "LNV_MEDIA_MAX_APP_ID_BYTES",
-          "header": "lunivect/media_controls.h",
-          "value": "128u",
-          "stability": "experimental"
-        },
-        {
-          "name": "LNV_MEDIA_MAX_DISPLAY_NAME_BYTES",
-          "header": "lunivect/media_controls.h",
-          "value": "128u",
-          "stability": "experimental"
-        },
-        {
-          "name": "LNV_MEDIA_MAX_TEXT_BYTES",
-          "header": "lunivect/media_controls.h",
-          "value": "512u",
-          "stability": "experimental"
-        },
-        {
-          "name": "LNV_MEDIA_MAX_TRACK_ID_BYTES",
-          "header": "lunivect/media_controls.h",
-          "value": "256u",
-          "stability": "experimental"
-        },
-        {
-          "name": "LNV_MEDIA_MAX_ARTWORK_ENCODED_BYTES",
-          "header": "lunivect/media_controls.h",
-          "value": "(4u * 1024u * 1024u)",
-          "stability": "experimental"
-        },
-        {
-          "name": "LNV_MEDIA_MAX_ARTWORK_DIM",
-          "header": "lunivect/media_controls.h",
-          "value": "1024u",
-          "stability": "experimental"
-        },
-        {
           "name": "LNV_MEDIA_CAP_PLAY",
           "header": "lunivect/media_controls.h",
           "value": "(1u << 0)",

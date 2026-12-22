@@ -7168,8 +7168,16 @@ static void test_host_media_controls(void)
     /* State & caps + shuffle/repeat. */
     LNV_CHECK_EQ_INT(lnv_media_controls_set_state(mc, 99u, 0u), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PLAYING, 1u << 30), LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PLAYING,
-                                              LNV_MEDIA_CAP_PLAY | LNV_MEDIA_CAP_PAUSE | LNV_MEDIA_CAP_SEEK));
+    LNV_CHECK_EQ_INT(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PLAYING,
+                                              LNV_MEDIA_CAP_PLAY | LNV_MEDIA_CAP_PAUSE | LNV_MEDIA_CAP_SEEK),
+                     LNV_OK);
+    LNV_CHECK(lnv_media_controls_accept_cmd_(mc, LNV_MEDIA_CMD_PLAY));
+    LNV_CHECK(lnv_media_controls_accept_cmd_(mc, LNV_MEDIA_CMD_TOGGLE));
+    LNV_CHECK(lnv_media_controls_accept_cmd_(mc, LNV_MEDIA_CMD_SEEK_TO));
+    LNV_CHECK(!lnv_media_controls_accept_cmd_(mc, LNV_MEDIA_CMD_NEXT));
+    LNV_CHECK(!lnv_media_controls_accept_cmd_(mc, LNV_MEDIA_CMD_SET_RATE));
+    LNV_CHECK(!lnv_media_controls_accept_cmd_(mc, LNV_MEDIA_CMD_SET_SHUFFLE));
+    LNV_CHECK(!lnv_media_controls_accept_cmd_(mc, LNV_MEDIA_CMD_SET_REPEAT));
     LNV_CHECK_EQ_U64(fc.state_calls, 1u);
     LNV_CHECK_EQ_U64(fc.last_state, LNV_MEDIA_PLAYBACK_PLAYING);
 

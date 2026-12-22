@@ -13,17 +13,6 @@ Inbound OS commands are delivered strictly through LNV_EVENT_MEDIA_CONTROL on th
 LnvPlatform event queue (no standalone callbacks).
 @stability experimental
 
-```c
-#define LNV_MEDIA_MAX_APP_ID_BYTES          128u
-#define LNV_MEDIA_MAX_DISPLAY_NAME_BYTES    128u
-#define LNV_MEDIA_MAX_TEXT_BYTES            512u
-#define LNV_MEDIA_MAX_TRACK_ID_BYTES        256u
-#define LNV_MEDIA_MAX_ARTWORK_ENCODED_BYTES (4u * 1024u * 1024u)
-#define LNV_MEDIA_MAX_ARTWORK_DIM           1024u
-```
-
-Maximum byte lengths and artwork bounds (RFC-0031 §4). @stability experimental
-
 #### `LnvMediaControlCaps`
 
 ```c
@@ -61,8 +50,8 @@ Behavior flags for LnvMediaControlsDesc (RFC-0031 §2.1). @stability experimenta
 ```c
 typedef struct LnvMediaControlsDesc {
     uint32_t size;                /* = sizeof(LnvMediaControlsDesc) */
-    const char *app_id;           /* reverse-DNS or desktop bus suffix (required, <= 128 B) */
-    const char *display_name;     /* UTF-8 identity shown by OS (nullable, <= 128 B) */
+    const char *app_id;           /* reverse-DNS or desktop bus suffix (required, <= 128 B; unused for display identity on Win32 SMTC) */
+    const char *display_name;     /* UTF-8 identity shown by OS (nullable, <= 128 B; unused for display identity on Win32 SMTC) */
     uint32_t flags;               /* LnvMediaControlsFlags */
     bool enable_bg_audio;         /* hint for Android foreground service / iOS AVAudioSession */
 } LnvMediaControlsDesc;
@@ -140,11 +129,15 @@ LNV_API LnvResult lnv_media_controls_create(LnvPlatform *platform, LnvPlatformWi
 ```
 
 Create a system media controls registration bound to `platform` (and optionally `window`).
-On Windows desktop SMTC, `window == NULL` returns LNV_ERR_PRECONDITION.
-When the OS service or D-Bus session bus is unavailable, returns LNV_ERR_UNSUPPORTED.
+On Windows desktop SMTC, `window == NULL` returns LNV_ERR_PRECONDITION, and the OS displays the
+executable/AUMID identity rather than `app_id` / `display_name`.
+Only one live registration per `platform` is allowed (a second returns LNV_ERR_BUSY).
+On Linux, create never blocks the owner thread: missing bus address or an already-failed
+connection returns LNV_ERR_UNSUPPORTED; while still connecting, create returns LNV_OK and
+subsequent updates return LNV_ERR_IO (logged once) if the connection later fails.
 @thread owner thread
 @ownership Caller owns `*out` and must destroy it with lnv_media_controls_destroy before `platform`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `lnv_media_controls_destroy`
@@ -171,7 +164,7 @@ Publish playback state and enabled transport capability bits.
 Returns LNV_ERR_PRECONDITION if the bound window was already destroyed.
 @thread owner thread
 @ownership Borrows `mc`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_IO, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `lnv_media_controls_set_shuffle_repeat`
@@ -186,7 +179,7 @@ Publish shuffle toggle and repeat mode (OFF / TRACK / ALL).
 Returns LNV_ERR_PRECONDITION if the bound window was already destroyed.
 @thread owner thread
 @ownership Borrows `mc`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_IO, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `lnv_media_controls_set_metadata`
@@ -217,7 +210,7 @@ extrapolated drift exceeds 250 ms. `sampled_mono_ns` uses lnv_time_now_ns() doma
 Returns LNV_ERR_PRECONDITION if the bound window was already destroyed.
 @thread owner thread
 @ownership Borrows `mc` and `timeline`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_IO, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 ## `lunivect/platform.h`
