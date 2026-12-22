@@ -30,7 +30,8 @@ add_executable(lnv_unit_tests
     unit/test_pak.c
     unit/test_jobs.c
     unit/test_undo.c
-    unit/test_fx01_core.c)
+    unit/test_fx01_core.c
+    unit/test_path_ops.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
 if(WIN32)
@@ -39,7 +40,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo fx01)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo fx01 path_ops)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
@@ -1297,9 +1298,10 @@ endif()
 
 # ---- Fuzz targets ---------------------------------------------------------------------
 # Each target links the module it exercises (LNV_FUZZ_LIB_<target>).
-set(LNV_FUZZ_TARGETS utf8 path lnvpak)
+set(LNV_FUZZ_TARGETS utf8 path path_ops lnvpak)
 set(LNV_FUZZ_LIB_utf8 Lunivect::Core)
 set(LNV_FUZZ_LIB_path Lunivect::Core)
+set(LNV_FUZZ_LIB_path_ops Lunivect::Core)
 set(LNV_FUZZ_LIB_lnvpak Lunivect::Core)
 if(TARGET Lunivect::Image)
     list(APPEND LNV_FUZZ_TARGETS image_png image_jpeg)   # T1-IMG-01

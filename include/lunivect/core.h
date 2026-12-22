@@ -17,6 +17,7 @@
 #include "lunivect/core/shape_params.h"
 #include "lunivect/core/color_ops.h"
 #include "lunivect/core/path.h"
+#include "lunivect/core/path_ops.h"
 #include "lunivect/core/log.h"
 #include "lunivect/core/thread.h"
 #include "lunivect/core/time.h"

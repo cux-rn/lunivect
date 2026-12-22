@@ -306,17 +306,6 @@ typedef struct LnvCanvasLayer {
 #define LNV_CANVAS_MAX_PATH_POINTS 65536u
 ```
 
-#### `LnvFillRule`
-
-```c
-typedef uint32_t LnvFillRule;
-```
-
-```c
-#define LNV_FILL_NONZERO 0u
-#define LNV_FILL_EVEN_ODD 1u
-```
-
 #### `lnv_canvas_push_clip_path`
 
 ```c
@@ -423,42 +412,6 @@ typedef struct LnvPaint {
 ```c
 LNV_INLINE LnvPaint lnv_paint_solid(LnvColor8 color)
 ;
-```
-
-#### `LnvStrokeAlign`
-
-```c
-typedef uint32_t LnvStrokeAlign;     /* closed shapes: rects, rounded rects, ellipses */
-```
-
-```c
-#define LNV_STROKE_CENTER 0u         /* with pixel snapping on, odd physical widths shift 0.5 px inward so both edges align */
-#define LNV_STROKE_INSIDE 1u         /* CSS borders */
-#define LNV_STROKE_OUTSIDE 2u
-```
-
-#### `LnvStrokeCap`
-
-```c
-typedef uint32_t LnvStrokeCap;       /* open shapes: lines, polylines, arcs */
-```
-
-```c
-#define LNV_STROKE_CAP_BUTT 0u
-#define LNV_STROKE_CAP_ROUND 1u
-#define LNV_STROKE_CAP_SQUARE 2u
-```
-
-#### `LnvStrokeJoin`
-
-```c
-typedef uint32_t LnvStrokeJoin;      /* polylines and paths */
-```
-
-```c
-#define LNV_STROKE_JOIN_ROUND 0u
-#define LNV_STROKE_JOIN_MITER 1u
-#define LNV_STROKE_JOIN_BEVEL 2u
 ```
 
 #### `LnvStroke`

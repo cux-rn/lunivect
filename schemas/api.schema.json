@@ -2054,6 +2054,7 @@
         "lunivect/core/overflow.h",
         "lunivect/core/pak.h",
         "lunivect/core/path.h",
+        "lunivect/core/path_ops.h",
         "lunivect/core/shape_params.h",
         "lunivect/core/text.h",
         "lunivect/core/thread.h",
@@ -3136,6 +3137,90 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_path_owned_free",
+          "header": "lunivect/core/path_ops.h",
+          "signature": "LNV_API void lnv_path_owned_free(LnvPathOwned *owned);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_path_boolean",
+          "header": "lunivect/core/path_ops.h",
+          "signature": "LNV_API LnvResult lnv_path_boolean(const LnvAllocator *alloc, const LnvPathData *a, LnvFillRule a_rule, const LnvPathData *b, LnvFillRule b_rule, LnvPathBoolOp op, float tolerance, LnvPathOwned *out_path);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_path_offset",
+          "header": "lunivect/core/path_ops.h",
+          "signature": "LNV_API LnvResult lnv_path_offset(const LnvAllocator *alloc, const LnvPathData *path, LnvFillRule fill_rule, float distance, LnvStrokeJoin join, float miter_limit, float tolerance, LnvPathOwned *out_path);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_path_stroke_to_outline",
+          "header": "lunivect/core/path_ops.h",
+          "signature": "LNV_API LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc, const LnvPathData *path, const LnvPathStrokeDesc *desc, LnvPathOwned *out_path);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_path_simplify",
+          "header": "lunivect/core/path_ops.h",
+          "signature": "LNV_API LnvResult lnv_path_simplify(const LnvAllocator *alloc, const LnvPathData *path, float epsilon, LnvPathOwned *out_path);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_path_measure_create",
+          "header": "lunivect/core/path_ops.h",
+          "signature": "LNV_API LnvResult lnv_path_measure_create(const LnvAllocator *alloc, const LnvPathData *path, float tolerance, LnvPathMeasure **out_measure);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_path_measure_destroy",
+          "header": "lunivect/core/path_ops.h",
+          "signature": "LNV_API void lnv_path_measure_destroy(LnvPathMeasure *measure);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_path_measure_length",
+          "header": "lunivect/core/path_ops.h",
+          "signature": "LNV_API float lnv_path_measure_length(const LnvPathMeasure *measure);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_path_measure_sample",
+          "header": "lunivect/core/path_ops.h",
+          "signature": "LNV_API LnvResult lnv_path_measure_sample(const LnvPathMeasure *measure, float distance, LnvPathSample *out_sample);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_path_measure_segment",
+          "header": "lunivect/core/path_ops.h",
+          "signature": "LNV_API LnvResult lnv_path_measure_segment(const LnvPathMeasure *measure, float start_distance, float end_distance, bool append, LnvPathOwned *out_path);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_path_interpolate",
+          "header": "lunivect/core/path_ops.h",
+          "signature": "LNV_API LnvResult lnv_path_interpolate(const LnvAllocator *alloc, const LnvPathData *a, const LnvPathData *b, float t, LnvPathOwned *out_path);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_path_make_polygon",
+          "header": "lunivect/core/path_ops.h",
+          "signature": "LNV_API LnvResult lnv_path_make_polygon(const LnvAllocator *alloc, const LnvPathPolygonDesc *desc, LnvPathOwned *out_path);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_path_make_star",
+          "header": "lunivect/core/path_ops.h",
+          "signature": "LNV_API LnvResult lnv_path_make_star(const LnvAllocator *alloc, const LnvPathStarDesc *desc, LnvPathOwned *out_path);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_path_make_arc",
+          "header": "lunivect/core/path_ops.h",
+          "signature": "LNV_API LnvResult lnv_path_make_arc(const LnvAllocator *alloc, const LnvPathArcDesc *desc, LnvPathOwned *out_path);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_corner_smoothing_to_exponent",
           "header": "lunivect/core/shape_params.h",
           "signature": "LNV_API float lnv_corner_smoothing_to_exponent(float smoothing);",
@@ -4138,6 +4223,66 @@
           "name": "LnvPathData",
           "header": "lunivect/core/path.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvFillRule",
+          "header": "lunivect/core/path.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvStrokeAlign",
+          "header": "lunivect/core/path.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvStrokeCap",
+          "header": "lunivect/core/path.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvStrokeJoin",
+          "header": "lunivect/core/path.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvPathBoolOp",
+          "header": "lunivect/core/path_ops.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPathOwned",
+          "header": "lunivect/core/path_ops.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPathStrokeDesc",
+          "header": "lunivect/core/path_ops.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPathSample",
+          "header": "lunivect/core/path_ops.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPathPolygonDesc",
+          "header": "lunivect/core/path_ops.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPathStarDesc",
+          "header": "lunivect/core/path_ops.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPathArcDesc",
+          "header": "lunivect/core/path_ops.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPathMeasure",
+          "header": "lunivect/core/path_ops.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvCornerShapeKind",
@@ -6004,6 +6149,138 @@
           "header": "lunivect/core/path.h",
           "value": "4u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_FILL_NONZERO",
+          "header": "lunivect/core/path.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_FILL_EVEN_ODD",
+          "header": "lunivect/core/path.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_STROKE_CENTER",
+          "header": "lunivect/core/path.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_STROKE_INSIDE",
+          "header": "lunivect/core/path.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_STROKE_OUTSIDE",
+          "header": "lunivect/core/path.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_STROKE_CAP_BUTT",
+          "header": "lunivect/core/path.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_STROKE_CAP_ROUND",
+          "header": "lunivect/core/path.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_STROKE_CAP_SQUARE",
+          "header": "lunivect/core/path.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_STROKE_JOIN_ROUND",
+          "header": "lunivect/core/path.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_STROKE_JOIN_MITER",
+          "header": "lunivect/core/path.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_STROKE_JOIN_BEVEL",
+          "header": "lunivect/core/path.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PATH_OPS_MAX_VERBS",
+          "header": "lunivect/core/path_ops.h",
+          "value": "65536u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PATH_OPS_MAX_POINTS",
+          "header": "lunivect/core/path_ops.h",
+          "value": "262144u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PATH_OPS_MAX_OUTPUT_POINTS",
+          "header": "lunivect/core/path_ops.h",
+          "value": "524288u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PATH_OPS_MAX_DASHES",
+          "header": "lunivect/core/path_ops.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PATH_OPS_MAX_POLY_SIDES",
+          "header": "lunivect/core/path_ops.h",
+          "value": "1024u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PATH_OPS_COORD_LIMIT",
+          "header": "lunivect/core/path_ops.h",
+          "value": "1048576.0f",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PATH_OPS_DEFAULT_TOLERANCE",
+          "header": "lunivect/core/path_ops.h",
+          "value": "0.25f",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PATH_BOOL_UNION",
+          "header": "lunivect/core/path_ops.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PATH_BOOL_DIFF",
+          "header": "lunivect/core/path_ops.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PATH_BOOL_INTERSECT",
+          "header": "lunivect/core/path_ops.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PATH_BOOL_XOR",
+          "header": "lunivect/core/path_ops.h",
+          "value": "3u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_CORNER_SHAPE_ROUND",
@@ -13424,11 +13701,6 @@
           "stability": "stable"
         },
         {
-          "name": "LnvFillRule",
-          "header": "lunivect/render2d.h",
-          "stability": "stable"
-        },
-        {
           "name": "LnvPaintKind",
           "header": "lunivect/render2d.h",
           "stability": "stable"
@@ -13445,21 +13717,6 @@
         },
         {
           "name": "LnvPaint",
-          "header": "lunivect/render2d.h",
-          "stability": "stable"
-        },
-        {
-          "name": "LnvStrokeAlign",
-          "header": "lunivect/render2d.h",
-          "stability": "stable"
-        },
-        {
-          "name": "LnvStrokeCap",
-          "header": "lunivect/render2d.h",
-          "stability": "stable"
-        },
-        {
-          "name": "LnvStrokeJoin",
           "header": "lunivect/render2d.h",
           "stability": "stable"
         },
@@ -13565,18 +13822,6 @@
           "stability": "stable"
         },
         {
-          "name": "LNV_FILL_NONZERO",
-          "header": "lunivect/render2d.h",
-          "value": "0u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_FILL_EVEN_ODD",
-          "header": "lunivect/render2d.h",
-          "value": "1u",
-          "stability": "stable"
-        },
-        {
           "name": "LNV_PAINT_SOLID",
           "header": "lunivect/render2d.h",
           "value": "0u",
@@ -13622,60 +13867,6 @@
           "name": "LNV_CANVAS_MAX_GRADIENT_STOPS",
           "header": "lunivect/render2d.h",
           "value": "16u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_STROKE_CENTER",
-          "header": "lunivect/render2d.h",
-          "value": "0u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_STROKE_INSIDE",
-          "header": "lunivect/render2d.h",
-          "value": "1u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_STROKE_OUTSIDE",
-          "header": "lunivect/render2d.h",
-          "value": "2u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_STROKE_CAP_BUTT",
-          "header": "lunivect/render2d.h",
-          "value": "0u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_STROKE_CAP_ROUND",
-          "header": "lunivect/render2d.h",
-          "value": "1u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_STROKE_CAP_SQUARE",
-          "header": "lunivect/render2d.h",
-          "value": "2u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_STROKE_JOIN_ROUND",
-          "header": "lunivect/render2d.h",
-          "value": "0u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_STROKE_JOIN_MITER",
-          "header": "lunivect/render2d.h",
-          "value": "1u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_STROKE_JOIN_BEVEL",
-          "header": "lunivect/render2d.h",
-          "value": "2u",
           "stability": "stable"
         },
         {
