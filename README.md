@@ -69,7 +69,7 @@ Lunivect 是跨平台原生图形、界面、3D 与多媒体开发框架：C17 �
 | Upgrade from 0.x to 1.0 | [docs/migration/0.x-to-1.0.md](docs/migration/0.x-to-1.0.md) |
 | Use Lunivect with an AI coding assistant | [SKILL.md](SKILL.md) · [llms.txt](llms.txt) · [llms-full.txt](llms-full.txt) |
 | Understand the architecture & 1.0 stable scope | [ARCHITECTURE.md](ARCHITECTURE.md) · [specs/1.0-stable-scope.md](specs/1.0-stable-scope.md) |
-| See all design docs, ADRs, and RFCs | [docs/README.md](docs/README.md) · [DECISIONS.md](DECISIONS.md) |
+| See all design docs, ADRs, RFCs, and decisions | [docs/README.md](docs/README.md) · [docs/decisions/](docs/decisions/README.md) · [DECISIONS.md](DECISIONS.md) |
 | See roadmap & task status | [ROADMAP.md](ROADMAP.md) · [TASKS.md](TASKS.md) · [KNOWN_ISSUES.md](KNOWN_ISSUES.md) |
 | Contribute (humans or AI agents) | [AGENTS.md](AGENTS.md) · [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Use the brand & trademark | [assets/branding/BRAND.md](assets/branding/BRAND.md) · [TRADEMARK.md](TRADEMARK.md) |

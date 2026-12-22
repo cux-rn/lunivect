@@ -358,3 +358,5 @@
 
 - 2026-12-22 · 负责人：到 2026-12-25 为止，Claude 与 Neon 同步写代码（Claude 做 `T5-PLAT-04` 与 `T6-FX-03`），之后恢复为 Claude 只做架构与审查。Claude 的 PR 由没有参与编写的子代理独立审查，CI 全绿后合并。
 - 2026-12-22 · Claude（架构）：RFC-0003 Rev 2 审定：Windows 上可以用 `lnv_platform_set_resize_ahead` 让实时调整回调在 `WM_SIZING` 时按即将采用的尺寸提前执行；默认关闭，`LnvApp` 只在 D3D11 和 D3D12 上开启。另增加窗口底色 `lnv_platform_window_set_background`。都是 `@stability experimental`。依据是真实鼠标输入拖动的逐帧测量（KI-300）。
+
+> 2026-12-23 起的新决定见 [docs/decisions/](docs/decisions/)；本文件仅保留历史记录，不再追加新条目。
