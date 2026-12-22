@@ -50,8 +50,10 @@ float4 sample1(float2 uv)
     return tex1.SampleLevel(smp_linear, clamp(uv, texel * 0.5, f_lim1.xy - texel * 0.5), 0.0) * (cov.x * cov.y);
 }
 
-float2 uv0_of(float2 px) { return px * f_uv0.xy + f_uv0.zw; }
-float2 uv1_of(float2 px) { return px * f_uv1.xy + f_uv1.zw; }
+// px is the centre of a pixel. Interpolation is a little off on some GPUs, and with bilinear weights of 8 bits
+// that lets 1/256 of the next texel in: visible beside dark pixels of an sRGB texture.
+float2 uv0_of(float2 px) { return (floor(px) + 0.5) * f_uv0.xy + f_uv0.zw; }
+float2 uv1_of(float2 px) { return (floor(px) + 0.5) * f_uv1.xy + f_uv1.zw; }
 
 // Colour textures carry coverage in alpha, coverage textures (R8) in red.
 float4 pick(float4 c, float alpha_only) { return alpha_only > 0.5 ? c.aaaa : c; }
@@ -140,6 +142,7 @@ float filter_to_linear(float c) { return c <= 0.04045 ? c / 12.92 : pow(max((c +
 // Unpremultiplied, sRGB-encoded components of a stored colour, and back.
 float4 filter_decode(float4 c, bool linear_target)
 {
+    c.a = min(c.a, 1.0);   // more after LNV_CANVAS_BLEND_ADD in a float target
     float3 rgb = c.a > 1e-5 ? saturate(c.rgb / c.a) : float3(0.0, 0.0, 0.0);
     if (linear_target) rgb = float3(filter_to_srgb(rgb.r), filter_to_srgb(rgb.g), filter_to_srgb(rgb.b));
     return float4(rgb, c.a);
