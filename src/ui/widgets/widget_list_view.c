@@ -1707,12 +1707,10 @@ static void lnv_wlv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
     const LnvUiListViewState_ *st = (const LnvUiListViewState_ *)self->state;
-    LnvRect content;
     LnvColor8 c_sel;
     size_t i;
 
     if (n == NULL) return;
-    content = lnv_w_content_rect_(n, bounds);
 
     /* Draw subtle selection highlight behind selected realized rows. */
     c_sel = lnv_w_theme_color_(ui, n, "color.list.selected", lnv_color8(219u, 234u, 254u, 255u));
