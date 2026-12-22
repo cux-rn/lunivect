@@ -204,6 +204,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ALLOW_CLOSE 142u /* Bool · DockSpace */
 #define LNV_PROP_ALLOW_FLOATING 143u /* Bool · DockSpace */
 #define LNV_PROP_TAB_BAR_HEIGHT 144u /* Float · DockSpace */
+#define LNV_PROP_SMOOTH_SCROLL 149u /* Bool · ListView, Menu, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */

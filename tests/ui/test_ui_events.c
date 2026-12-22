@@ -544,6 +544,7 @@ static void test_capture_gestures_and_wheel_scroll(void)
     LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
     LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
     LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(ui), true); /* the wheel moves at once */
 
     memset(&wd, 0, sizeof(wd));
     wd.size = (uint32_t)sizeof(wd);
@@ -679,6 +680,7 @@ static void test_wheel_distance(void)
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
     LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
     LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(ui), true); /* the wheel moves at once */
     LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &sv) == LNV_OK);
     LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &content) == LNV_OK);
     LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), sv) == LNV_OK);

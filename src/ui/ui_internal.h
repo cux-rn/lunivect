@@ -143,6 +143,16 @@ typedef struct LnvUiClassPropDefault_ {
  * is registered, so the core does not name the widget and a program without it need not link it (KI-268). Holds for
  * exactly this class, not for classes derived from it. Every function may be NULL. */
 struct LnvUiNode_;
+
+/* How far the content of a scrolling widget can still go: DIP, x and y, never negative. */
+typedef struct LnvUiScrollRange_ {
+    double back[2];             /* towards the start */
+    double forward[2];          /* towards the end */
+    bool   wants_goal;          /* in: the motion is for the row that the widget was last asked to show */
+    bool   has_goal;            /* out: `goal` is how far that is now; positive = towards the end */
+    double goal[2];
+} LnvUiScrollRange_;
+
 typedef struct LnvUiClassHooks_ {
     bool clips_children;         /* children are drawn and hit inside the border box only */
     /* The part of the box that children are drawn and hit in, node-local; false: all of it. */
@@ -151,6 +161,10 @@ typedef struct LnvUiClassHooks_ {
     void (*post_draw)(LnvUi *ui, const struct LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
     /* The cursor over the widget's own parts; LNV_CURSOR_DEFAULT: use the `cursor` property. */
     LnvSystemCursor (*cursor)(const LnvUi *ui, const struct LnvUiNode_ *n);
+    /* Both or neither: a widget that ui_scroll.c can move. */
+    void (*scroll_range)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvUiScrollRange_ *io_range);
+    /* Move the content by this much now and raise onScroll. Call lnv_uiscroll_moved_ before the handlers run. */
+    void (*scroll_by)(LnvUi *ui, LnvNode node, LnvVec2 delta);
 } LnvUiClassHooks_;
 
 typedef struct LnvUiClassEntry_ {
@@ -564,6 +578,12 @@ struct LnvUi {
     LnvVec anim_slots;           /* LnvUiAnimSlot_ */
     uint32_t active_anim_count;
 
+    /* Scrolling on its way (ui_scroll.c) */
+    LnvVec scroll_motions;       /* LnvUiScrollMotion_ */
+    LnvNode scroll_mover;        /* the widget that the step is moving, until it has moved */
+    uint32_t scroll_write_depth; /* > 0: scrollOffset is written by the widget itself */
+    bool scroll_in_step;
+
     /* Events, subscriptions, commands, timers, focus & gestures (RFC-0011 §7) */
     LnvHandleTable subs;         /* payload: LnvUiSubEntry_, tag: LNV_HANDLE_TAG_UI_SUBSCRIPTION */
     LnvHandleTable commands;     /* payload: LnvUiCmdEntry_, tag: LNV_HANDLE_TAG_UI_COMMAND */
@@ -612,6 +632,7 @@ struct LnvUi {
 
     /* Phase 3 extended widget trackers & monotonic scratch (RFC-0014) */
     LnvVec list_views;           /* LnvNode (live ListView instances for model-change flush) */
+    LnvNode split_resized;       /* SplitView that owes a RESIZE event after the next layout */
     LnvVec split_scratch;        /* monotonic scratch stack for SplitView layout & drag */
 
     /* Named declarative event handler table (RFC-0015 §5.2) */
@@ -886,6 +907,25 @@ void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, Ln
 void lnv_ui_apply_ime_avoidance_(LnvUi *ui);
 LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
 
+/* ui_scroll.c (RFC-0037 §3) */
+void lnv_uiscroll_init_(LnvUi *ui);
+void lnv_uiscroll_destroy_(LnvUi *ui);
+/* The wheel event `wheel` moves the content by `delta` DIP (positive = towards the end), with the next step. False if it
+ * is going to the end of its range already: then the event is for the view around it. */
+bool lnv_uiscroll_add_(LnvUi *ui, LnvNode node, LnvVec2 delta, const LnvEvent *wheel);
+/* Send the content `delta` DIP from where it is, smoothly. False if that is not possible: move it at once.
+ * `has_goal`: LnvUiScrollRange_.goal says in each step how far there is still to go. */
+bool lnv_uiscroll_to_(LnvUi *ui, LnvNode node, LnvVec2 delta, bool has_goal);
+void lnv_uiscroll_stop_(LnvUi *ui, LnvNode node);
+/* A widget has moved its content, and not just to correct it: ends the motion unless it was the motion that did it. */
+void lnv_uiscroll_moved_(LnvUi *ui, LnvNode node);
+/* How a widget writes its own scrollOffset, also during layout. False if that failed: nothing has moved. */
+bool lnv_uiscroll_write_(LnvUi *ui, LnvNode node, LnvVec2 offset);
+/* scrollOffset is about to be set: from outside, that ends the motion. */
+void lnv_uiscroll_on_set_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *pe, const LnvValue *val);
+void lnv_uiscroll_step_(LnvUi *ui);
+bool lnv_uiscroll_needs_frame_(const LnvUi *ui);
+
 /* ui_events.c */
 LnvResult lnv_uiev_init_(LnvUi *ui);
 void lnv_uiev_destroy_(LnvUi *ui);
@@ -992,6 +1032,7 @@ void lnv_wm_canvas_on_node_destroy_(LnvUi *ui, LnvNode handle);
 
 /* widgets/widget_list_view.c (RFC-0014 §3) */
 void lnv_w_list_view_flush_models_(LnvUi *ui);
+void lnv_w_split_view_flush_resize_(LnvUi *ui);
 bool lnv_w_list_view_needs_frame_(const LnvUi *ui);
 bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_node, LnvNode row_node,
                                         LnvSemanticInfo *io_info);

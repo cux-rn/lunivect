@@ -323,19 +323,40 @@
         { "property": "background", "token": "color.surface" },
         { "property": "borderBrush", "token": "color.border" },
         { "property": "borderThickness", "token": "border.thin" },
-        { "property": "cornerRadius", "token": "radius.sm" }
+        { "property": "cornerRadius", "token": "radius.sm" },
+        { "property": "smoothScroll", "value": true }
       ]
     },
     {
       "widget": "TreeView",
       "setters": [
-        { "property": "clip", "value": true }
+        { "property": "clip", "value": true },
+        { "property": "smoothScroll", "value": true }
       ]
     },
     {
       "widget": "TableView",
       "setters": [
-        { "property": "clip", "value": true }
+        { "property": "clip", "value": true },
+        { "property": "smoothScroll", "value": true }
+      ]
+    },
+    {
+      "widget": "ScrollView",
+      "setters": [
+        { "property": "smoothScroll", "value": true }
+      ]
+    },
+    {
+      "widget": "PropertyGrid",
+      "setters": [
+        { "property": "smoothScroll", "value": true }
+      ]
+    },
+    {
+      "widget": "TextArea",
+      "setters": [
+        { "property": "smoothScroll", "value": true }
       ]
     },
     {
@@ -352,7 +373,8 @@
         { "property": "borderThickness", "token": "border.thin" },
         { "property": "cornerRadius", "token": "radius.md" },
         { "property": "padding", "value": [4, 4, 4, 4] },
-        { "property": "focusScope", "value": true }
+        { "property": "focusScope", "value": true },
+        { "property": "smoothScroll", "value": true }
       ]
     },
     {

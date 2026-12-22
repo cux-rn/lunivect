@@ -114,6 +114,7 @@
     "showDescriptions",
     "showHeader",
     "showSubtitles",
+    "smoothScroll",
     "source",
     "splitterHitThickness",
     "splitterThickness",
@@ -1787,6 +1788,17 @@
       "affects": [
         "render"
       ]
+    },
+    "smoothScroll": {
+      "id": 149,
+      "owner": "ListView",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": []
     },
     "source": {
       "id": 67,

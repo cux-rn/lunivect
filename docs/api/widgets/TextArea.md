@@ -20,6 +20,7 @@ Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME compo
 | `acceptTab` | `LNV_PROP_ACCEPT_TAB` | `Bool` | `false` | bindable | When true, Tab inserts a tab character instead of moving focus. |
 | `minLines` | `LNV_PROP_MIN_LINES` | `Int32` | `3` | bindable | Minimum visible lines for intrinsic height measurement. |
 | `maxVisibleLines` | `LNV_PROP_MAX_VISIBLE_LINES` | `Int32` | `0` | bindable | Maximum visible lines for intrinsic height measurement (0 = unconstrained). |
+| `smoothScroll` | `LNV_PROP_SMOOTH_SCROLL` | `Bool` | `false` | bindable | Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion. |
 
 ## Events
 

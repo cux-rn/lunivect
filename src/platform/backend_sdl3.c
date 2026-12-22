@@ -452,6 +452,7 @@ static float lnv_win32_wheel_notch_dip_(UINT which, int32_t page)
     UINT lines = 3u;
     if (!SystemParametersInfoW(which, 0u, &lines, 0u)) lines = 3u;
     if (lines == WHEEL_PAGESCROLL) return (float)page;
+    if (lines == 0u) return 1e-6f; /* the wheel must not scroll; 0 would mean that the distance is not known */
     return (float)(lines < 1000u ? lines : 1000u) * LNV_WHEEL_LINE_DIP;
 }
 #endif

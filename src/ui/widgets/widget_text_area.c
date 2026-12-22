@@ -81,6 +81,7 @@ typedef struct LnvUiTextAreaState_ {
     LnvTextAffinity affinity;
     double scroll_y;
     float scroll_x;
+    float widest;                   /* of the lines that have been laid out without wrapping */
     float preferred_x;
     bool has_preferred_x;
     bool caret_visible;
@@ -447,6 +448,7 @@ static void lnv_wta_heights_clear_(LnvUiTextAreaState_ *st)
 {
     st->height_count = 0u;
     st->h_valid = false;
+    st->widest = 0.0f;
 }
 
 static void lnv_wta_heights_drop_from_(LnvUiTextAreaState_ *st, uint32_t min_line, bool exact_only)
@@ -677,11 +679,17 @@ static void lnv_wta_height_record_(const LnvAllocator *alloc, LnvUiTextAreaState
     st->height_count++;
 }
 
-static void lnv_wta_clamp_scroll_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st)
+/* The last line stops at the bottom of the view. */
+static double lnv_wta_max_scroll_y_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiTextAreaState_ *st)
 {
     float est_lh = lnv_wta_line_height_px_(ui, n);
-    double max_sy = lnv_wta_total_height_(st, est_lh) - (double)est_lh;
-    if (max_sy < 0.0) max_sy = 0.0;
+    float view_h = lnv_wta_inner_rect_(n, n->layout.bounds).h;
+    return fmax(0.0, lnv_wta_total_height_(st, est_lh) - (double)fmaxf(view_h, est_lh));
+}
+
+static void lnv_wta_clamp_scroll_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st)
+{
+    double max_sy = lnv_wta_max_scroll_y_(ui, n, st);
     if (!isfinite(st->scroll_y) || st->scroll_y < 0.0) st->scroll_y = 0.0;
     if (st->scroll_y > max_sy) st->scroll_y = max_sy;
     if (!isfinite(st->scroll_x) || st->scroll_x < 0.0f) st->scroll_x = 0.0f;
@@ -693,6 +701,7 @@ static bool lnv_wta_scroll_to_(LnvUi *ui, LnvNode node, const LnvUiNode_ *n, Lnv
     float prev_x = st->scroll_x;
     double prev_y = st->scroll_y;
     bool changed;
+    lnv_uiscroll_moved_(ui, node);
     st->scroll_x = isfinite(next_x) ? next_x : prev_x;
     st->scroll_y = isfinite(next_y) ? next_y : prev_y;
     lnv_wta_clamp_scroll_(ui, n, st);
@@ -707,6 +716,29 @@ static bool lnv_wta_scroll_to_(LnvUi *ui, LnvNode node, const LnvUiNode_ *n, Lnv
         }
     }
     return changed;
+}
+
+static void lnv_wta_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollRange_ *io_range)
+{
+    const LnvUiTextAreaState_ *st = (const LnvUiTextAreaState_ *)n->widget_state;
+    double max_y = lnv_wta_max_scroll_y_(ui, n, st);
+    double cur_y = fmin(fmax(0.0, st->scroll_y), max_y);
+    /* As far as the caret at the end of the longest line would scroll it. Wrapped lines all fit. */
+    float max_x = lnv_te_prop_bool_(ui, n, LNV_PROP_WORD_WRAP)
+                      ? 0.0f
+                      : st->widest - (lnv_wta_inner_rect_(n, n->layout.bounds).w - 4.0f);
+    io_range->back[1] = cur_y;
+    io_range->forward[1] = max_y - cur_y;
+    io_range->back[0] = (double)st->scroll_x;
+    io_range->forward[0] = (double)fmaxf(0.0f, max_x - st->scroll_x);
+}
+
+static void lnv_wta_scroll_by_(LnvUi *ui, LnvNode node, LnvVec2 delta)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvUiTextAreaState_ *st = n != NULL ? (LnvUiTextAreaState_ *)n->widget_state : NULL;
+    if (st == NULL) return;
+    (void)lnv_wta_scroll_to_(ui, node, n, st, st->scroll_x + delta.x, st->scroll_y + (double)delta.y, true);
 }
 
 /* ==== Unified Line Layout Acquisition (Draw / Hit-Test / Nav / A11y) ========================= */
@@ -899,6 +931,7 @@ static const LnvWtaVisLine_ *lnv_wta_acquire_layout_(LnvUi *ui, const LnvUiNode_
                 lnv_text_layout_metrics(layout, &tm);
                 dst->layout = layout;
                 actual_h = (isfinite(tm.height) && tm.height > est_lh) ? tm.height : est_lh;
+                if (wrap == 0u && isfinite(tm.width) && tm.width > st->widest) st->widest = tm.width;
             }
         } else if (ui->text == NULL && wrap != 0u && norm_w > 1.0f && text_len > 0u) {
             uint32_t cps = lnv_te_count_cps_(text_ptr, text_len);
@@ -2712,13 +2745,11 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     }
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL) {
-        LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input, lnv_vec2(n->layout.bounds.w, n->layout.bounds.h));
         /* Lines mean lines here, whatever their height. */
         float line = (event->input->u.pointer.wheel_flags & LNV_WHEEL_PRECISE) != 0u ? 1.0f :
                      lnv_wta_line_height_px_(self->ui, n) / 16.0f;
-        if (wheel.x == 0.0f && wheel.y == 0.0f) return false;
-        return lnv_wta_scroll_to_(self->ui, self->node, n, st, st->scroll_x + wheel.x,
-                                  st->scroll_y + (double)wheel.y * (double)line, true);
+        LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input, lnv_vec2(n->layout.bounds.w, n->layout.bounds.h / line));
+        return lnv_uiscroll_add_(self->ui, self->node, lnv_vec2(wheel.x, wheel.y * line), event->input);
     }
 
     return false;
@@ -3007,6 +3038,7 @@ LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *utf8, size
         st->prop_sync_over_limit_warned = false;
         st->scroll_y = 0.0;
         st->scroll_x = 0.0f;
+        st->widest = 0.0f;
         if (ui->focused_node.id == node.id) {
             ui->focus_edit_version++;
         }
@@ -3268,7 +3300,7 @@ static LnvResult lnv_wta_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     {
         float est_lh = lnv_wta_line_height_px_(self->ui, n);
         double total_h = lnv_wta_total_height_(st, est_lh);
-        double max_sy = total_h - (double)est_lh;
+        double max_sy = lnv_wta_max_scroll_y_(self->ui, n, st);
         double vp_h = (double)lnv_wta_inner_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h)).h;
         if (max_sy > 0.0) {
             double pct = (st->scroll_y / max_sy) * 100.0;
@@ -3302,14 +3334,11 @@ static LnvResult lnv_wta_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
         return lnv_text_area_set_text(self->ui, self->node, arg->u.str.ptr != NULL ? arg->u.str.ptr : "", arg->u.str.len);
     }
     if (action == LNV_SEM_ACTION_SCROLL) {
-        float est_lh;
         double max_sy, pct;
         if (arg == NULL || arg->type != LNV_VALUE_POINT || !isfinite(arg->u.vec2.y)) return LNV_ERR_INVALID_ARGUMENT;
         if (arg->u.vec2.y < 0.0f) return LNV_OK;
         pct = arg->u.vec2.y > 100.0f ? 100.0 : (double)arg->u.vec2.y;
-        est_lh = lnv_wta_line_height_px_(self->ui, n);
-        max_sy = lnv_wta_total_height_(st, est_lh) - (double)est_lh;
-        if (max_sy < 0.0) max_sy = 0.0;
+        max_sy = lnv_wta_max_scroll_y_(self->ui, n, st);
         (void)lnv_wta_scroll_to_(self->ui, self->node, n, st, st->scroll_x, (pct * 0.01) * max_sy, true);
         return LNV_OK;
     }
@@ -3324,12 +3353,16 @@ static const LnvWidgetCallbacks lnv_cb_text_area_ = {
     lnv_wta_sem_unit_range_, lnv_wta_sem_rects_, lnv_wta_sem_hit_test_,
 };
 
+static const LnvUiClassHooks_ lnv_hooks_text_area_ = {false, NULL, NULL, NULL,
+                                                       lnv_wta_scroll_range_, lnv_wta_scroll_by_};
+
 LnvResult lnv_ui_register_widget_text_area(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_text_area_, &lnv_cb_text_area_,
                                                     sizeof(LnvUiTextAreaState_),
                                                     LNV_ALIGNOF(LnvUiTextAreaState_));
     if (r == LNV_OK && ui != NULL) {
+        lnv_uireg_set_hooks_(ui, LNV_WIDGET_TEXT_AREA, &lnv_hooks_text_area_);
         ui->text_area_read_prop_text = lnv_wta_read_prop_text_;
         ui->text_area_prop_text_stale = lnv_wta_prop_text_stale_;
     }

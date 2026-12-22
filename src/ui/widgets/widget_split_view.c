@@ -52,6 +52,7 @@ typedef struct LnvUiSplitViewState_ {
     float drag_px_per_fill;
     bool pending_dblclick_resize;
     uint32_t pending_dblclick_splitter;
+    float pending_dblclick_size;    /* of the pane before, at the time of the click */
     LnvNode pending_dblclick_before;
     LnvNode pending_dblclick_after;
 } LnvUiSplitViewState_;
@@ -511,20 +512,34 @@ static void lnv_wsv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     }
 
     ui->split_scratch.count = mark;
+}
 
-    if (st->pending_dblclick_resize) {
-        LnvSplitResizeEventArgs args;
-        const LnvUiNode_ *bn = lnv_ui_get_node_(ui, st->pending_dblclick_before);
-        const LnvUiNode_ *an = lnv_ui_get_node_(ui, st->pending_dblclick_after);
-        st->pending_dblclick_resize = false;
-        if (bn != NULL && an != NULL) {
-            args.splitter_index = st->pending_dblclick_splitter;
-            args.before_size = vertical ? bn->layout.bounds.h : bn->layout.bounds.w;
-            args.after_size = vertical ? an->layout.bounds.h : an->layout.bounds.w;
-            (void)lnv_uiev_dispatch_ext_(ui, self->node, LNV_UI_EVENT_RESIZE, LNV_ROUTING_BUBBLE, &args);
-            lnv_uisem_notify_value_(ui, lnv_semantic_id_virtual(self->node, args.splitter_index + 1u));
-        }
-    }
+/* A double click changes the panes by properties, so their sizes are known only after the layout. The event must not
+ * be sent from within it: handlers may change or destroy nodes. */
+void lnv_w_split_view_flush_resize_(LnvUi *ui)
+{
+    LnvNode split_node = ui->split_resized;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, split_node);
+    LnvUiSplitViewState_ *st;
+    const LnvUiNode_ *bn;
+    const LnvUiNode_ *an;
+    LnvSplitResizeEventArgs args;
+    bool vertical;
+    ui->split_resized.id = 0u;
+    if (n == NULL || n->widget_id != LNV_WIDGET_SPLIT_VIEW || n->widget_state == NULL) return;
+    st = (LnvUiSplitViewState_ *)n->widget_state;
+    if (!st->pending_dblclick_resize) return;
+    st->pending_dblclick_resize = false;
+    vertical = lnv_wsv_is_vertical_(ui, n);
+    bn = lnv_ui_get_node_(ui, st->pending_dblclick_before);
+    an = lnv_ui_get_node_(ui, st->pending_dblclick_after);
+    if (bn == NULL || an == NULL) return;
+    args.splitter_index = st->pending_dblclick_splitter;
+    args.before_size = vertical ? bn->layout.bounds.h : bn->layout.bounds.w;
+    args.after_size = vertical ? an->layout.bounds.h : an->layout.bounds.w;
+    if (args.before_size == st->pending_dblclick_size) return; /* the panes were like this already */
+    (void)lnv_uiev_dispatch_ext_(ui, split_node, LNV_UI_EVENT_RESIZE, LNV_ROUTING_BUBBLE, &args);
+    lnv_uisem_notify_value_(ui, lnv_semantic_id_virtual(split_node, args.splitter_index + 1u));
 }
 
 /* Locate splitter index between visible non-collapsed (or collapsed-collapsible) panes at local point `pt`. */
@@ -814,8 +829,10 @@ static bool lnv_wsv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 }
                 st->pending_dblclick_resize = true;
                 st->pending_dblclick_splitter = (uint32_t)hit;
+                st->pending_dblclick_size = lnv_wsv_is_vertical_(ui, n) ? bn->layout.bounds.h : bn->layout.bounds.w;
                 st->pending_dblclick_before = geom.before;
                 st->pending_dblclick_after = geom.after;
+                ui->split_resized = self->node;
                 event->handled = true;
                 return true;
             }
@@ -1296,7 +1313,7 @@ static const LnvWidgetCallbacks lnv_cb_split_view_ = {
     lnv_wsv_sem_hit_test_sub_id_, NULL, NULL, NULL
 };
 
-static const LnvUiClassHooks_ lnv_hooks_split_view_ = {false, NULL, lnv_wsv_post_draw_, lnv_wsv_cursor_};
+static const LnvUiClassHooks_ lnv_hooks_split_view_ = {false, NULL, lnv_wsv_post_draw_, lnv_wsv_cursor_, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_split_view(LnvUi *ui)
 {

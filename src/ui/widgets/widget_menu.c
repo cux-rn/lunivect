@@ -212,6 +212,7 @@ static bool lnv_wmenu_set_scroll_(LnvUi *ui, LnvNode menu, float next_y)
     LnvUiNode_ *mn = lnv_ui_get_node_(ui, menu);
     LnvUiMenuState_ *ms = mn != NULL && lnv_wmenu_is_menu_(ui, mn) ? (LnvUiMenuState_ *)mn->widget_state : NULL;
     float clamped;
+    lnv_uiscroll_moved_(ui, menu);
     if (ms == NULL || !ms->overflowing) return false;
     clamped = next_y;
     if (!isfinite(clamped)) return false;
@@ -221,6 +222,21 @@ static bool lnv_wmenu_set_scroll_(LnvUi *ui, LnvNode menu, float next_y)
     ms->scroll_y = clamped;
     lnv_ui_mark_node_dirty_(ui, mn, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     return true;
+}
+
+static void lnv_wmenu_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollRange_ *io_range)
+{
+    const LnvUiMenuState_ *ms = (const LnvUiMenuState_ *)n->widget_state;
+    LNV_UNUSED(ui);
+    if (!ms->overflowing) return;
+    io_range->back[1] = fmax(0.0, (double)ms->scroll_y);
+    io_range->forward[1] = fmax(0.0, (double)ms->max_scroll - (double)ms->scroll_y);
+}
+
+static void lnv_wmenu_scroll_by_(LnvUi *ui, LnvNode menu, LnvVec2 delta)
+{
+    const LnvUiNode_ *mn = lnv_ui_get_node_(ui, menu);
+    if (mn != NULL) (void)lnv_wmenu_set_scroll_(ui, menu, ((const LnvUiMenuState_ *)mn->widget_state)->scroll_y + delta.y);
 }
 
 static void lnv_wmenu_reset_scroll_(LnvUiMenuState_ *ms)
@@ -731,11 +747,8 @@ static bool lnv_wmenu_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL) {
         LnvRect box = lnv_node_bounds(ui, self->node);
-        float dy = lnv_uiev_wheel_delta_(event->input, lnv_vec2(box.w, box.h)).y;
-        if (ms->overflowing && dy != 0.0f) {
-            return lnv_wmenu_set_scroll_(ui, self->node, ms->scroll_y + dy);
-        }
-        return false;
+        LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input, lnv_vec2(box.w, box.h));
+        return lnv_uiscroll_add_(ui, self->node, lnv_vec2(0.0f, wheel.y), event->input);
     }
 
     if ((event->type == LNV_UI_EVENT_POINTER_MOVE || event->type == LNV_UI_EVENT_POINTER_ENTER) &&
@@ -1213,7 +1226,8 @@ static const LnvWidgetCallbacks lnv_cb_menu_separator_ = {
     NULL, NULL, NULL, NULL
 };
 
-static const LnvUiClassHooks_ lnv_hooks_menu_ = {true, lnv_wmenu_child_area_, lnv_wmenu_post_draw_, NULL};
+static const LnvUiClassHooks_ lnv_hooks_menu_ = {true, lnv_wmenu_child_area_, lnv_wmenu_post_draw_, NULL,
+                                                  lnv_wmenu_scroll_range_, lnv_wmenu_scroll_by_};
 
 LnvResult lnv_ui_register_widget_menu(LnvUi *ui)
 {

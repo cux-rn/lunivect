@@ -1150,37 +1150,8 @@ static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, const LnvEven
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
         if (cn == NULL) break;
         if (cn->widget_id == LNV_WIDGET_SCROLL_VIEW) {
-            const LnvUiPropEntry_ *po = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_OFFSET);
-            const LnvUiPropEntry_ *psx = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_X);
-            const LnvUiPropEntry_ *psy = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_Y);
-            LnvValue v_off, v_sx, v_sy;
-            LnvVec2 old_off = lnv_vec2(0.0f, 0.0f), req_off, new_off, wheel;
-            bool allow_x = false, allow_y = true;
-            if (po != NULL) {
-                (void)lnv_uiprop_eval_(ui, cn, po, &v_off);
-                if (v_off.type == LNV_VALUE_POINT) old_off = v_off.u.vec2;
-            }
-            if (psx != NULL) {
-                (void)lnv_uiprop_eval_(ui, cn, psx, &v_sx);
-                if (v_sx.type == LNV_VALUE_ENUM) allow_x = (v_sx.u.bits != 0u);
-            }
-            if (psy != NULL) {
-                (void)lnv_uiprop_eval_(ui, cn, psy, &v_sy);
-                if (v_sy.type == LNV_VALUE_ENUM) allow_y = (v_sy.u.bits != 0u);
-            }
-            req_off = old_off;
-            wheel = lnv_uiev_wheel_delta_(ev, lnv_vec2(cn->layout.bounds.w, cn->layout.bounds.h));
-            if (allow_x) req_off.x += wheel.x;
-            if (allow_y) req_off.y += wheel.y;
-            if (req_off.x != old_off.x || req_off.y != old_off.y) {
-                if (lnv_scroll_view_scroll_to(ui, cur_h, req_off, false) == LNV_OK && po != NULL) {
-                    (void)lnv_uiprop_eval_(ui, cn, po, &v_off);
-                    new_off = v_off.type == LNV_VALUE_POINT ? v_off.u.vec2 : old_off;
-                    if (new_off.x != old_off.x || new_off.y != old_off.y) {
-                        return;
-                    }
-                }
-            }
+            LnvVec2 wheel = lnv_uiev_wheel_delta_(ev, lnv_vec2(cn->layout.bounds.w, cn->layout.bounds.h));
+            if (lnv_uiscroll_add_(ui, cur_h, wheel, ev)) return;
         }
         cur_h = cn->parent;
     }

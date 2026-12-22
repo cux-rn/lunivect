@@ -68,6 +68,9 @@ typedef struct LnvUiListViewState_ {
     /* Scroll state (double-precision main-axis offset for exact 1M-row positioning). */
     double scroll_pos_d;
     bool syncing_scroll_prop;
+    uint32_t goal_index;            /* the row that the list was last asked to show */
+    LnvListScrollAlign goal_align;
+    uint32_t goal_tries;            /* > 0: look again after measuring whether it is where it should be */
     LnvRect last_content;
     float last_viewport_main;
     float last_viewport_cross;
@@ -598,34 +601,89 @@ static void lnv_wlv_set_scroll_d_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ 
     double total = lnv_wlv_total_extent_(st, st->cached_count, fixed_ext, est, gap);
     double max_s = total > (double)st->last_viewport_main ? (total - (double)st->last_viewport_main) : 0.0;
     double prev = st->scroll_pos_d;
-    LnvValue v;
+    LnvVec2 offset;
 
+    if (emit_event) {
+        lnv_uiscroll_moved_(ui, st->self_node);
+        st->goal_tries = 0u;
+    }
     if (!isfinite(pos) || pos < 0.0) pos = 0.0;
     if (pos > max_s) pos = max_s;
     st->scroll_pos_d = pos;
 
     /* Update LNV_PROP_SCROLL_OFFSET without re-triggering property_changed loop (0 allocs when slot exists). */
-    v.type = LNV_VALUE_POINT;
-    v.u.vec2 = horiz ? lnv_vec2((float)pos, 0.0f) : lnv_vec2(0.0f, (float)pos);
-    {
-        uint32_t saved_lay = ui->in_layout_depth;
-        ui->in_layout_depth = 0u;
-        st->syncing_scroll_prop = true;
-        (void)lnv_node_set(ui, st->self_node, LNV_PROP_SCROLL_OFFSET, &v);
-        st->syncing_scroll_prop = false;
-        ui->in_layout_depth = saved_lay;
-    }
+    offset = horiz ? lnv_vec2((float)pos, 0.0f) : lnv_vec2(0.0f, (float)pos);
+    st->syncing_scroll_prop = true;
+    (void)lnv_uiscroll_write_(ui, st->self_node, offset); /* the position in double precision is what counts */
+    st->syncing_scroll_prop = false;
 
     if (fabs(pos - prev) > 1e-4) {
         LnvNode lv_h = st->self_node;
         lnv_ui_mark_node_dirty_handle_(ui, lv_h, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
         if (emit_event) {
             LnvScrollEventArgs sa;
-            sa.offset = v.u.vec2;
+            sa.offset = offset;
             sa.delta = horiz ? lnv_vec2((float)(pos - prev), 0.0f) : lnv_vec2(0.0f, (float)(pos - prev));
             (void)lnv_uiev_dispatch_ext_(ui, lv_h, LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE, &sa);
         }
     }
+}
+
+static double lnv_wlv_max_scroll_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiListViewState_ *st)
+{
+    double total = lnv_wlv_total_extent_(st, st->cached_count, lnv_wlv_item_extent_(ui, n), lnv_wlv_est_extent_(ui, n),
+                                         lnv_wlv_gap_(ui, n));
+    double vp = (double)st->last_viewport_main;
+    return total > vp ? (total - vp) : 0.0;
+}
+
+/* Where the list has to be for row `idx` to be shown at `align`. */
+static double lnv_wlv_pos_for_row_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiListViewState_ *st, uint32_t idx,
+                                   LnvListScrollAlign align)
+{
+    double fixed_ext = lnv_wlv_item_extent_(ui, n);
+    double est = lnv_wlv_est_extent_(ui, n);
+    double row_top = lnv_wlv_offset_of_(st, fixed_ext, est, lnv_wlv_gap_(ui, n), idx);
+    double row_ext = lnv_wlv_row_extent_(st, fixed_ext, est, idx);
+    double vp = (double)st->last_viewport_main;
+    double target = st->scroll_pos_d;
+
+    if (align == LNV_LIST_SCROLL_START) {
+        target = row_top;
+    } else if (align == LNV_LIST_SCROLL_CENTER) {
+        target = row_top - 0.5 * (vp - row_ext);
+    } else if (align == LNV_LIST_SCROLL_END) {
+        target = row_top + row_ext - vp;
+    } else if (row_top < st->scroll_pos_d) {
+        target = row_top;
+    } else if (row_top + row_ext > st->scroll_pos_d + vp) {
+        target = row_top + row_ext - vp;
+    }
+    return fmin(fmax(0.0, target), lnv_wlv_max_scroll_(ui, n, st));
+}
+
+static void lnv_wlv_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollRange_ *io_range)
+{
+    const LnvUiListViewState_ *st = (const LnvUiListViewState_ *)n->widget_state;
+    int axis = lnv_wlv_is_horizontal_(ui, n) ? 0 : 1;
+    double max_s = lnv_wlv_max_scroll_(ui, n, st);
+    double pos = fmin(st->scroll_pos_d, max_s);
+    io_range->back[axis] = pos;
+    io_range->forward[axis] = max_s - pos;
+    if (io_range->wants_goal && st->goal_index < st->cached_count) {
+        /* The rows on the way there are measured only now, so the row is not where it was thought to be. */
+        io_range->has_goal = true;
+        io_range->goal[axis] = lnv_wlv_pos_for_row_(ui, n, st, st->goal_index, st->goal_align) - pos;
+    }
+}
+
+static void lnv_wlv_scroll_by_(LnvUi *ui, LnvNode list_view, LnvVec2 delta)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, list_view);
+    LnvUiListViewState_ *st = n != NULL ? (LnvUiListViewState_ *)n->widget_state : NULL;
+    if (st == NULL) return;
+    lnv_wlv_set_scroll_d_(ui, n, st, fmin(st->scroll_pos_d, lnv_wlv_max_scroll_(ui, n, st)) +
+                          (double)(lnv_wlv_is_horizontal_(ui, n) ? delta.x : delta.y), true);
 }
 
 static void lnv_wlv_capture_anchor_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiListViewState_ *st)
@@ -706,6 +764,7 @@ static void lnv_wlv_apply_reset_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSt
     double est = lnv_wlv_est_extent_(ui, n);
     double gap = lnv_wlv_gap_(ui, n);
     size_t i;
+    st->goal_index = LNV_LIST_NO_INDEX;
 
     /* Reset Fenwick deltas (rows have changed identity/order). */
     if (st->fenwick_delta != NULL) {
@@ -781,6 +840,7 @@ static void lnv_wlv_apply_reset_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSt
         st->focused_index = LNV_LIST_NO_INDEX;
         st->focused_key = 0u;
         st->has_anchor = false;
+        lnv_uiscroll_stop_(ui, st->self_node);
         lnv_wlv_set_scroll_d_(ui, n, st, 0.0, false);
         if (old_sel_count > 0u) {
             st->pending_sel_event = true;
@@ -807,6 +867,7 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         }
         return;
     }
+    st->goal_index = LNV_LIST_NO_INDEX; /* rows have other numbers now; what is left of the way stays right */
 
     if (c->kind == LNV_LIST_CHANGE_INSERT) {
         uint32_t idx = c->index;
@@ -1517,6 +1578,16 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
                 lnv_wlv_set_scroll_d_(ui, n, st, st->scroll_pos_d + delta, false);
             }
         }
+        if (st->goal_tries > 0u && st->goal_index < count) {
+            double pos = lnv_wlv_pos_for_row_(ui, n, st, st->goal_index, st->goal_align);
+            st->goal_tries--;
+            if (fabs(pos - st->scroll_pos_d) > 0.5) {
+                lnv_wlv_set_scroll_d_(ui, n, st, pos, false);
+                st->pending_work = true; /* other rows may be in view now: lay them out with the next frame */
+            } else {
+                st->goal_tries = 0u;
+            }
+        }
     }
 
     for (i = 0u; i < st->active.count; ++i) {
@@ -1545,6 +1616,7 @@ static LnvResult lnv_wlv_init_(const LnvWidgetSelf *self)
     st->self_node = self->node;
     st->primary_index = LNV_LIST_NO_INDEX;
     st->focused_index = LNV_LIST_NO_INDEX;
+    st->goal_index = LNV_LIST_NO_INDEX;
     st->sel_keys_complete = true;
     lnv_vec_init(&st->active, ui->alloc, sizeof(LnvUiListActive_), LNV_ALIGNOF(LnvUiListActive_));
     lnv_vec_init(&st->active_tmp, ui->alloc, sizeof(LnvUiListActive_), LNV_ALIGNOF(LnvUiListActive_));
@@ -1706,28 +1778,14 @@ static uint32_t lnv_wlv_row_for_target_(const LnvUi *ui, const LnvUiListViewStat
 static void lnv_wlv_ensure_visible_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ *st, uint32_t idx,
                                     LnvListScrollAlign align)
 {
-    double fixed_ext = lnv_wlv_item_extent_(ui, n);
-    double est = lnv_wlv_est_extent_(ui, n);
-    double gap = lnv_wlv_gap_(ui, n);
-    double row_top = lnv_wlv_offset_of_(st, fixed_ext, est, gap, idx);
-    double row_ext = lnv_wlv_row_extent_(st, fixed_ext, est, idx);
-    double vp = (double)st->last_viewport_main;
-    double target = st->scroll_pos_d;
-
-    if (align == LNV_LIST_SCROLL_START) {
-        target = row_top;
-    } else if (align == LNV_LIST_SCROLL_CENTER) {
-        target = row_top - 0.5 * (vp - row_ext);
-    } else if (align == LNV_LIST_SCROLL_END) {
-        target = row_top + row_ext - vp;
-    } else {
-        if (row_top < st->scroll_pos_d) {
-            target = row_top;
-        } else if (row_top + row_ext > st->scroll_pos_d + vp) {
-            target = row_top + row_ext - vp;
-        }
-    }
-    lnv_wlv_set_scroll_d_(ui, n, st, target, true);
+    LnvNode list_view = n->self_handle;
+    double pos = lnv_wlv_pos_for_row_(ui, n, st, idx, align);
+    lnv_wlv_set_scroll_d_(ui, n, st, pos, true);
+    n = lnv_ui_get_node_(ui, list_view); /* onScroll handlers have run */
+    if (n == NULL || n->widget_state == NULL || st->scroll_pos_d != pos) return;
+    st->goal_index = idx;
+    st->goal_align = align;
+    st->goal_tries = lnv_wlv_item_extent_(ui, n) > 0.0 ? 0u : 4u;
 }
 
 static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
@@ -1740,17 +1798,14 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     horiz = lnv_wlv_is_horizontal_(ui, n);
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL) {
-        LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input, lnv_vec2(n->layout.bounds.w, n->layout.bounds.h));
-        double delta = (double)(horiz && wheel.x != 0.0f ? wheel.x : wheel.y);
-        if (delta != 0.0) {
-            double prev = st->scroll_pos_d;
-            lnv_wlv_set_scroll_d_(ui, n, st, prev + delta, true);
-            if (fabs(st->scroll_pos_d - prev) > 1e-4) {
-                event->handled = true;
-                return true;
-            }
-        }
-        return false;
+        /* Either wheel moves a horizontal list, by a part of its width. */
+        LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input,
+                                              lnv_vec2(n->layout.bounds.w, horiz ? n->layout.bounds.w : n->layout.bounds.h));
+        if (horiz) wheel = lnv_vec2(wheel.x != 0.0f ? wheel.x : wheel.y, 0.0f);
+        else wheel.x = 0.0f;
+        if (!lnv_uiscroll_add_(ui, self->node, wheel, event->input)) return false;
+        event->handled = true;
+        return true;
     }
 
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
@@ -2054,8 +2109,7 @@ static LnvResult lnv_wlv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
     LnvUiListViewState_ *st = (LnvUiListViewState_ *)self->state;
     bool horiz;
-    double total_ext, vp, max_scroll, req_pct, new_pos;
-    LnvValue pv;
+    double req_pct;
 
     if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
     if (action != LNV_SEM_ACTION_SCROLL) return LNV_ERR_UNSUPPORTED;
@@ -2070,20 +2124,7 @@ static LnvResult lnv_wlv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     if (req_pct < 0.0) return LNV_OK; /* axis unchanged */
     if (req_pct > 100.0) req_pct = 100.0;
 
-    total_ext = lnv_wlv_total_extent_(st, st->cached_count, lnv_wlv_item_extent_(ui, n),
-                                      lnv_wlv_est_extent_(ui, n), lnv_wlv_gap_(ui, n));
-    vp = (double)st->last_viewport_main;
-    max_scroll = total_ext - vp;
-    if (max_scroll < 0.0) max_scroll = 0.0;
-    new_pos = (req_pct * 0.01) * max_scroll;
-    st->scroll_pos_d = new_pos;
-
-    memset(&pv, 0, sizeof(pv));
-    pv.type = LNV_VALUE_POINT;
-    pv.u.vec2 = horiz ? lnv_vec2((float)new_pos, 0.0f) : lnv_vec2(0.0f, (float)new_pos);
-    st->syncing_scroll_prop = true;
-    (void)lnv_node_set(ui, self->node, LNV_PROP_SCROLL_OFFSET, &pv);
-    st->syncing_scroll_prop = false;
+    lnv_wlv_set_scroll_d_(ui, n, st, (req_pct * 0.01) * lnv_wlv_max_scroll_(ui, n, st), true);
     lnv_ui_mark_node_dirty_handle_(ui, self->node, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     lnv_uisem_notify_value_(ui, lnv_semantic_id_node(self->node));
     return LNV_OK;
@@ -2203,7 +2244,7 @@ static const LnvWidgetCallbacks lnv_cb_list_view_ = {
     NULL, NULL, NULL, NULL
 };
 
-static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, NULL, NULL};
+static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, NULL, NULL, lnv_wlv_scroll_range_, lnv_wlv_scroll_by_};
 
 LnvResult lnv_ui_register_widget_list_view(LnvUi *ui)
 {
@@ -2304,6 +2345,7 @@ LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *mo
         st->cached_count = lnv_wlv_model_count_(st);
     }
     st->needs_rebind_all = true;
+    lnv_uiscroll_stop_(ui, list_view);
     lnv_wlv_set_scroll_d_(ui, n, st, 0.0, false);
     lnv_ui_mark_node_dirty_handle_(ui, list_view,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
@@ -2352,7 +2394,6 @@ LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, uint32_t i
     LnvUiNode_ *n = NULL;
     LnvUiListViewState_ *st = NULL;
     LnvResult r;
-    double fixed_ext, est, gap, row_top, row_ext, vp, target, total, max_s;
 
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_scroll_to_index");
@@ -2363,40 +2404,15 @@ LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, uint32_t i
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_list_view_scroll_to_index: invalid index or align");
     }
 
-    fixed_ext = lnv_wlv_item_extent_(ui, n);
-    est = lnv_wlv_est_extent_(ui, n);
-    gap = lnv_wlv_gap_(ui, n);
-    row_top = lnv_wlv_offset_of_(st, fixed_ext, est, gap, index);
-    row_ext = lnv_wlv_row_extent_(st, fixed_ext, est, index);
-    vp = (double)st->last_viewport_main;
-    total = lnv_wlv_total_extent_(st, st->cached_count, fixed_ext, est, gap);
-    max_s = total > vp ? (total - vp) : 0.0;
-
-    target = st->scroll_pos_d;
-    if (align == LNV_LIST_SCROLL_START) {
-        target = row_top;
-    } else if (align == LNV_LIST_SCROLL_CENTER) {
-        target = row_top - 0.5 * (vp - row_ext);
-    } else if (align == LNV_LIST_SCROLL_END) {
-        target = row_top + row_ext - vp;
-    } else {
-        if (row_top < st->scroll_pos_d) target = row_top;
-        else if (row_top + row_ext > st->scroll_pos_d + vp) target = row_top + row_ext - vp;
+    if (animate) {
+        float d = (float)(lnv_wlv_pos_for_row_(ui, n, st, index, align) - st->scroll_pos_d);
+        st->goal_index = index;
+        st->goal_align = align;
+        if (lnv_uiscroll_to_(ui, list_view, lnv_wlv_is_horizontal_(ui, n) ? lnv_vec2(d, 0.0f) : lnv_vec2(0.0f, d), true)) {
+            return LNV_OK;
+        }
     }
-    if (target < 0.0) target = 0.0;
-    if (target > max_s) target = max_s;
-
-    if (animate && ui->anim_driver != NULL && !lnv_anim_driver_reduced_motion(ui->anim_driver)) {
-        LnvValue to_v;
-        bool horiz = lnv_wlv_is_horizontal_(ui, n);
-        to_v.type = LNV_VALUE_POINT;
-        to_v.u.vec2 = horiz ? lnv_vec2((float)target, 0.0f) : lnv_vec2(0.0f, (float)target);
-        st->scroll_pos_d = target;
-        return lnv_node_animate_to(ui, list_view, LNV_PROP_SCROLL_OFFSET, &to_v, 180000000LL,
-                                   lnv_easing_preset(LNV_EASE_STANDARD), NULL);
-    }
-
-    lnv_wlv_set_scroll_d_(ui, n, st, target, true);
+    lnv_wlv_ensure_visible_(ui, n, st, index, align);
     return LNV_OK;
 }
 

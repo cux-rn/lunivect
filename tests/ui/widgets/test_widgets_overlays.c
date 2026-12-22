@@ -1055,14 +1055,16 @@ static void test_menu_scroll_long_menu_wheel_kb_hover_and_submenu(void)
     wo_step(ui, 640.0f, 480.0f, t_ns);
     t_ns += 16000000LL;
     y_after = lnv_node_window_bounds(ui, items[0]).y;
-    LNV_CHECK(y_after < y_before - 1.0f);
+    LNV_CHECK(y_after < y_before - 1.0f && y_after > y_before - 48.0f); /* on its way */
+    for (i = 0; i < 40; ++i, t_ns += 16000000LL) wo_step(ui, 640.0f, 480.0f, t_ns);
+    y_after = lnv_node_window_bounds(ui, items[0]).y;
+    LNV_CHECK(fabsf(y_before - y_after - 96.0f) < 0.5f);
 
     /* Wheel back to top resets position cleanly. */
     ev.u.pointer.wheel_y = 10.0f;
     ev.timestamp_ns = t_ns;
     LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
-    wo_step(ui, 640.0f, 480.0f, t_ns);
-    t_ns += 16000000LL;
+    for (i = 0; i < 40; ++i, t_ns += 16000000LL) wo_step(ui, 640.0f, 480.0f, t_ns);
     LNV_CHECK(fabsf(lnv_node_window_bounds(ui, items[0]).y - y_before) < 0.5f);
 
     /* Bottom arrow band hit-test returns menu itself, and hover-scroll advances with zero heap allocations. */

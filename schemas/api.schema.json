@@ -21581,6 +21581,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_SMOOTH_SCROLL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "149u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",

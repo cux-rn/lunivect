@@ -420,6 +420,7 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     }
 
     if (event->type == LNV_UI_EVENT_FOCUS_LOST) {
+        st->wheel_rest = 0.0f;
         lnv_wsb_commit_edit_buf_(self->ui, self->node, st);
         return false;
     }
@@ -504,14 +505,16 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL &&
         (n->states & LNV_STATE_FOCUSED) != 0u) {
         float wy = event->input->u.pointer.wheel_y;
+        float notches;
         double delta;
         if (!isfinite(wy) || wy == 0.0f) return false;
         /* A touchpad sends many small parts: one step for each whole notch. */
         if ((wy > 0.0f) != (st->wheel_rest > 0.0f)) st->wheel_rest = 0.0f;
-        st->wheel_rest += wy;
-        if (fabsf(st->wheel_rest) < 0.999f) return true;
-        st->wheel_rest = 0.0f;
-        delta = (wy > 0.0f) ? st->step : -st->step;
+        st->wheel_rest = fmaxf(-100.0f, fminf(st->wheel_rest + wy, 100.0f));
+        notches = truncf(st->wheel_rest * 1.001f);
+        if (notches == 0.0f) return true;
+        st->wheel_rest -= notches;
+        delta = (double)notches * st->step;
         st->editing = false;
         lnv_wsb_user_apply_(self->ui, self->node, st,
                             lnv_wsb_step_target_(st->value, delta, st->min_val, st->max_val, st->decimals));

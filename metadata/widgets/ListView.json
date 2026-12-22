@@ -16,7 +16,8 @@
     { "name": "gap", "type": "Float", "default": 0.0, "min": 0.0, "affects": ["measure", "arrange"], "bindable": true, "doc": "Spacing between consecutive items in DIP." },
     { "name": "selectionMode", "type": "Enum", "default": "single", "values": ["none", "single", "multiple"], "affects": ["semantics"], "bindable": true, "doc": "Item selection policy. On RESET with index_of_key, key-remapping preserves up to 4096 selected rows; larger selections degrade to preserving only the primary row (KI-049)." },
     { "name": "scrollOffset", "type": "Point", "default": [0.0, 0.0], "affects": ["arrange", "render"], "bindable": true, "animatable": true, "doc": "Current scroll offset in DIP (active axis is y for vertical, x for horizontal)." },
-    { "name": "scrollBarVisibility", "type": "Enum", "default": "auto", "values": ["auto", "always", "never"], "affects": ["render"], "bindable": true, "doc": "Main-axis scrollbar display policy." }
+    { "name": "scrollBarVisibility", "type": "Enum", "default": "auto", "values": ["auto", "always", "never"], "affects": ["render"], "bindable": true, "doc": "Main-axis scrollbar display policy." },
+    { "name": "smoothScroll", "type": "Bool", "default": false, "bindable": true, "doc": "Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion." }
   ],
   "events": [
     { "name": "onSelectionChange", "args": "LnvListSelectionEventArgs", "routing": "bubble", "doc": "Raised when the selected index set changes." },

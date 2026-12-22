@@ -18,7 +18,8 @@
     { "name": "tabSize", "type": "Int32", "default": 4, "min": 1, "max": 16, "affects": ["measure", "render"], "bindable": true, "doc": "Tab stop width in spaces (1..16)." },
     { "name": "acceptTab", "type": "Bool", "default": false, "affects": ["semantics"], "bindable": true, "doc": "When true, Tab inserts a tab character instead of moving focus." },
     { "name": "minLines", "type": "Int32", "default": 3, "min": 1, "affects": ["measure"], "bindable": true, "doc": "Minimum visible lines for intrinsic height measurement." },
-    { "name": "maxVisibleLines", "type": "Int32", "default": 0, "min": 0, "affects": ["measure"], "bindable": true, "doc": "Maximum visible lines for intrinsic height measurement (0 = unconstrained)." }
+    { "name": "maxVisibleLines", "type": "Int32", "default": 0, "min": 0, "affects": ["measure"], "bindable": true, "doc": "Maximum visible lines for intrinsic height measurement (0 = unconstrained)." },
+    { "name": "smoothScroll", "type": "Bool", "default": false, "bindable": true, "doc": "Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion." }
   ],
   "events": [
     { "name": "onChange", "args": null, "routing": "bubble", "doc": "Raised when committed text changes." },
