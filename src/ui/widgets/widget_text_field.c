@@ -441,7 +441,7 @@ static void lnv_wtf_emit_text_change_(LnvUi *ui, LnvNode node, const char *old_s
 
 static bool lnv_wtf_replace_range_ex_(const LnvWidgetSelf *self, size_t start, size_t end, const char *ins,
                                       size_t ins_len, bool record_undo, LnvTeEditKind_ edit_kind,
-                                      size_t *out_clean_len)
+                                      size_t *out_clean_len, bool *out_noop_clamped)
 {
     LnvUiTextFieldState_ *st = (LnvUiTextFieldState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
@@ -459,6 +459,7 @@ static bool lnv_wtf_replace_range_ex_(const LnvWidgetSelf *self, size_t start, s
     bool read_only;
     LnvResult sr;
 
+    if (out_noop_clamped != NULL) *out_noop_clamped = false;
     if (st == NULL || n == NULL || lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY)) return false;
     cur = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &cur_len);
     start = lnv_te_clamp_utf8_boundary_(cur, cur_len, start);
@@ -485,6 +486,8 @@ static bool lnv_wtf_replace_range_ex_(const LnvWidgetSelf *self, size_t start, s
 
     if (start == end && clean_len == 0u) {
         if (clean != NULL) lnv_free(self->ui->alloc, clean, clean_len + 1u, 1u);
+        if (out_noop_clamped != NULL) *out_noop_clamped = true;
+        if (out_clean_len != NULL) *out_clean_len = 0u;
         return false;
     }
 
@@ -594,7 +597,7 @@ static bool lnv_wtf_replace_range_ex_(const LnvWidgetSelf *self, size_t start, s
 static bool lnv_wtf_replace_range_(const LnvWidgetSelf *self, size_t start, size_t end, const char *ins, size_t ins_len,
                                    bool record_undo, LnvTeEditKind_ edit_kind)
 {
-    return lnv_wtf_replace_range_ex_(self, start, end, ins, ins_len, record_undo, edit_kind, NULL);
+    return lnv_wtf_replace_range_ex_(self, start, end, ins, ins_len, record_undo, edit_kind, NULL, NULL);
 }
 
 static void lnv_wtf_menu_action_(LnvUi *ui, LnvNode owner, LnvTeMenuAction_ action)
@@ -1160,14 +1163,16 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
                     size_t saved_c = e->before_caret;
                     size_t saved_a = e->before_anchor;
                     size_t actual_ins = 0u;
+                    bool noop_clamped = false;
                     if (pos <= tlen && new_len <= tlen - pos) {
                         if (lnv_wtf_replace_range_ex_(self, pos, pos + new_len, e->old_text, e->old_len, false,
-                                                      LNV_TE_EDIT_OTHER, &actual_ins)) {
+                                                      LNV_TE_EDIT_OTHER, &actual_ins, &noop_clamped) ||
+                            noop_clamped) {
                             const LnvUiNode_ *n2 = lnv_ui_get_node_(self->ui, self->node);
                             if (n2 != NULL && n2->widget_state != NULL) {
                                 LnvUiTextFieldState_ *st2 = (LnvUiTextFieldState_ *)n2->widget_state;
                                 if (st2->undo_gen == gen_before && st2->undo_pos == saved_pos && saved_pos > 0u) {
-                                    /* Track clamped length if maxLength truncated the undone text (43#16). */
+                                    /* Track clamped length if maxLength truncated or suppressed the undone text (43#16, KI-1102). */
                                     st2->undo[saved_pos - 1u].old_len = actual_ins;
                                     st2->undo_pos = saved_pos - 1u;
                                 }
@@ -1197,9 +1202,11 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
                     size_t saved_c = e->after_caret;
                     size_t saved_a = e->after_anchor;
                     size_t actual_ins = 0u;
+                    bool noop_clamped = false;
                     if (pos <= tlen && old_len <= tlen - pos) {
                         if (lnv_wtf_replace_range_ex_(self, pos, pos + old_len, e->new_text, e->new_len, false,
-                                                      LNV_TE_EDIT_OTHER, &actual_ins)) {
+                                                      LNV_TE_EDIT_OTHER, &actual_ins, &noop_clamped) ||
+                            noop_clamped) {
                             const LnvUiNode_ *n2 = lnv_ui_get_node_(self->ui, self->node);
                             if (n2 != NULL && n2->widget_state != NULL) {
                                 LnvUiTextFieldState_ *st2 = (LnvUiTextFieldState_ *)n2->widget_state;

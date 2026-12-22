@@ -7778,6 +7778,181 @@ static void test_host_wheel_units(void)
     LNV_CHECK(pe.wheel_x == 0.0f && pe.wheel_y == 0.0f);
 }
 
+/* KI-1111: lnv_si_enqueue_msg_ must not hold inst->mu across lnv_platform_wake, otherwise a
+ * live-resize EventWatch callback calling lnv_si_drain_to_platform_ forms an AB-BA deadlock;
+ * and lnv_si_clear_attached_platform_ must wait until any in-flight wake returns. */
+typedef struct Ki1111State_ {
+    LnvMutex mu;
+    LnvCondVar cv;
+    bool mode_sleep;
+    bool entered_wake;
+    bool main_drained;
+    bool wake_saw_drain;
+    bool wake_exited;
+    const LnvPlatformBackendIface *orig_be;
+} Ki1111State_;
+
+static Ki1111State_ *g_ki1111_state_ = NULL;
+
+static void ki1111_fake_wake_(LnvPlatform *p)
+{
+    Ki1111State_ *s = g_ki1111_state_;
+    if (s != NULL) {
+        if (s->mode_sleep) {
+            lnv_mutex_lock(&s->mu);
+            s->entered_wake = true;
+            lnv_cond_broadcast(&s->cv);
+            lnv_mutex_unlock(&s->mu);
+            lnv_sleep_ns(80LL * LNV_NS_PER_MS);
+            lnv_mutex_lock(&s->mu);
+            s->wake_exited = true;
+            lnv_cond_broadcast(&s->cv);
+            lnv_mutex_unlock(&s->mu);
+        } else {
+            lnv_mutex_lock(&s->mu);
+            s->entered_wake = true;
+            lnv_cond_broadcast(&s->cv);
+            if (!s->main_drained) {
+                (void)lnv_cond_wait_timeout(&s->cv, &s->mu, 1500LL * LNV_NS_PER_MS);
+            }
+            s->wake_saw_drain = s->main_drained;
+            lnv_mutex_unlock(&s->mu);
+        }
+    }
+    if (s != NULL && s->orig_be != NULL && s->orig_be->wake != NULL) {
+        s->orig_be->wake(p);
+    }
+}
+
+typedef struct Ki1111Sender_ {
+    char app_id[64];
+    const char *arg;
+    LnvResult res;
+    bool is_primary;
+} Ki1111Sender_;
+
+static void ki1111_sender_entry_(void *user)
+{
+    Ki1111Sender_ *snd = (Ki1111Sender_ *)user;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *sctx = NULL;
+    LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+    LnvSingleInstance *sec = NULL;
+    const char *av[2];
+    if (lnv_context_create(&cd, &sctx) != LNV_OK) {
+        snd->res = LNV_ERR_OUT_OF_MEMORY;
+        return;
+    }
+    av[0] = "ignored.exe";
+    av[1] = snd->arg;
+    sd.app_id = snd->app_id;
+    sd.argc = 2;
+    sd.argv = av;
+    sd.forward_timeout_ms = 3000u;
+    snd->res = lnv_single_instance_acquire(sctx, &sd, &sec, &snd->is_primary);
+    if (sec != NULL) lnv_single_instance_destroy(sec);
+    lnv_context_destroy(sctx);
+}
+
+static void test_host_ki1111_si_wake_outside_lock(void)
+{
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_OSX)
+    HostFx f;
+    Ki1111State_ s;
+    LnvPlatformBackendIface fake_be;
+    LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+    LnvSingleInstance *primary = NULL;
+    bool is_primary = false;
+    char app_id[64];
+    Ki1111Sender_ snd;
+    LnvThread *th = NULL;
+    bool saw_exited = false;
+
+    LNV_REQUIRE(hfx_init(&f, true));
+    memset(&s, 0, sizeof(s));
+    LNV_REQUIRE(lnv_mutex_init(&s.mu) == LNV_OK);
+    LNV_REQUIRE(lnv_cond_init(&s.cv) == LNV_OK);
+    s.orig_be = f.p->be;
+    fake_be = *f.p->be;
+    fake_be.wake = ki1111_fake_wake_;
+    g_ki1111_state_ = &s;
+    f.p->be = &fake_be;
+
+    snprintf(app_id, sizeof(app_id), "lnv.ki1111.%llu.%lu",
+             (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull),
+             (unsigned long)(uintptr_t)&sd);
+    sd.app_id = app_id;
+    sd.forward_timeout_ms = 3000u;
+    LNV_REQUIRE(lnv_single_instance_acquire(f.ctx, &sd, &primary, &is_primary) == LNV_OK);
+    LNV_REQUIRE(is_primary && primary != NULL);
+    LNV_REQUIRE(lnv_single_instance_attach_platform(primary, f.p) == LNV_OK);
+
+    /* Part 1: drain must not block waiting for inst->mu while listener is inside wake. */
+    memset(&snd, 0, sizeof(snd));
+    memcpy(snd.app_id, app_id, sizeof(app_id));
+    snd.arg = "first.txt";
+    snd.is_primary = true;
+    LNV_REQUIRE(lnv_thread_create(lnv_default_allocator(), ki1111_sender_entry_, &snd, "ki1111-s1", &th) == LNV_OK);
+
+    lnv_mutex_lock(&s.mu);
+    if (!s.entered_wake) {
+        (void)lnv_cond_wait_timeout(&s.cv, &s.mu, 3000LL * LNV_NS_PER_MS);
+    }
+    LNV_CHECK(s.entered_wake);
+    lnv_mutex_unlock(&s.mu);
+
+    /* On old code, this blocks on inst->mu until ki1111_fake_wake_ times out after 1500 ms. */
+    lnv_si_drain_to_platform_(primary, f.p);
+    lnv_mutex_lock(&s.mu);
+    s.main_drained = true;
+    lnv_cond_broadcast(&s.cv);
+    lnv_mutex_unlock(&s.mu);
+
+    lnv_thread_join(th);
+    th = NULL;
+    LNV_CHECK_OK(snd.res);
+    LNV_CHECK(!snd.is_primary);
+    LNV_CHECK(s.wake_saw_drain);
+
+    /* Part 2: clear_attached_platform_ must wait until an in-flight wake has returned. */
+    lnv_mutex_lock(&s.mu);
+    s.mode_sleep = true;
+    s.entered_wake = false;
+    s.wake_exited = false;
+    lnv_mutex_unlock(&s.mu);
+
+    memset(&snd, 0, sizeof(snd));
+    memcpy(snd.app_id, app_id, sizeof(app_id));
+    snd.arg = "second.txt";
+    snd.is_primary = true;
+    LNV_REQUIRE(lnv_thread_create(lnv_default_allocator(), ki1111_sender_entry_, &snd, "ki1111-s2", &th) == LNV_OK);
+
+    lnv_mutex_lock(&s.mu);
+    if (!s.entered_wake) {
+        (void)lnv_cond_wait_timeout(&s.cv, &s.mu, 3000LL * LNV_NS_PER_MS);
+    }
+    LNV_CHECK(s.entered_wake);
+    lnv_mutex_unlock(&s.mu);
+
+    lnv_si_clear_attached_platform_(primary, f.p);
+    lnv_mutex_lock(&s.mu);
+    saw_exited = s.wake_exited;
+    lnv_mutex_unlock(&s.mu);
+    LNV_CHECK(saw_exited);
+
+    lnv_thread_join(th);
+    th = NULL;
+    LNV_CHECK_OK(snd.res);
+
+    lnv_single_instance_destroy(primary);
+    f.p->be = s.orig_be;
+    g_ki1111_state_ = NULL;
+    lnv_cond_destroy(&s.cv);
+    lnv_mutex_destroy(&s.mu);
+    hfx_destroy(&f);
+#endif
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -7823,6 +7998,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.overlay_window_and_caps_ex", test_host_overlay_window_and_caps_ex},
     {"platform.host.media_controls", test_host_media_controls},
     {"platform.host.wheel_units", test_host_wheel_units},
+    {"platform.host.ki1111_si_wake_outside_lock", test_host_ki1111_si_wake_outside_lock},
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
     {"platform.host.linux_fake_dbus_sysprefs", test_host_linux_fake_dbus_sysprefs},
     {"platform.host.linux_dbus_disconnect_and_name", test_host_linux_dbus_disconnect_and_name},
