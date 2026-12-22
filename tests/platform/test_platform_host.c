@@ -374,6 +374,7 @@ static void wrong_thread_calls(void *user)
     LNV_CHECK_EQ_INT(lnv_platform_push_event(a->p, &e), LNV_ERR_WRONG_THREAD);
     LNV_CHECK(!lnv_platform_poll_event(a->p, &e));
     LNV_CHECK_EQ_INT(lnv_platform_set_live_resize_callback(a->p, NULL, NULL), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_INT(lnv_platform_set_resize_ahead(a->p, false), LNV_ERR_WRONG_THREAD);
 }
 
 static void test_host_wait_and_threads(void)

@@ -257,6 +257,9 @@ typedef struct LnvPlatformCapsEx {
     bool window_click_through;        /* lnv_platform_window_set_click_through supported */
     bool window_opacity;              /* lnv_platform_window_set_opacity supported */
     bool window_no_activate;          /* LNV_PLATFORM_WINDOW_NO_ACTIVATE supported */
+    /* Tail additions (RFC-0003 Rev 2; @stability experimental). */
+    bool window_background;           /* lnv_platform_window_set_background and the descriptor field work */
+    bool resize_ahead;                /* lnv_platform_set_resize_ahead supported */
 } LnvPlatformCapsEx;
 
 /**
@@ -286,6 +289,8 @@ LNV_INLINE LnvPlatformCapsEx lnv_platform_caps_ex_default(void)
     c.window_click_through = false;
     c.window_opacity = false;
     c.window_no_activate = false;
+    c.window_background = false;
+    c.resize_ahead = false;
     return c;
 }
 
@@ -337,9 +342,7 @@ LNV_API LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent 
  * new size among them) without asking the system for more, and lnv_platform_wait_event does not
  * wait. While a callback is set, the expose events of the modal loop are not queued. Backends
  * without modal loops (X11, Wayland, host) never call it.
- * On Windows `fn` is also called right before a dragged border moves (RFC-0003 Rev 2). The events
- * and lnv_platform_window_size / _pixel_size then already report the size the window is about to
- * take, so a frame presented inside `fn` appears together with the new border instead of after it.
+ * See lnv_platform_set_resize_ahead for calls that come before the border moves.
  * @param fn NULL turns it off.
  * @ownership Borrows `platform` and `user` until cleared or platform destroy.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
@@ -348,6 +351,22 @@ LNV_API LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent 
 typedef void (*LnvPlatformLiveResizeFn)(void *user, LnvPlatform *platform, uint32_t window_id);
 /** Register or clear the live-resize redraw callback. @thread platform thread @ownership Borrows `platform` and `user` until cleared or platform destroy. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD. */
 LNV_API LnvResult lnv_platform_set_live_resize_callback(LnvPlatform *platform, LnvPlatformLiveResizeFn fn, void *user);
+
+/**
+ * Call the live-resize callback also right before a dragged border moves (RFC-0003 Rev 2; off by
+ * default). Events and lnv_platform_window_size / _pixel_size then report the size the window is about
+ * to take while the window still has the old one, so a frame presented inside the callback appears
+ * together with the new border instead of one or more frames after it. Turn it on only if the swapchain
+ * takes a size that differs from the window's, as D3D11 and D3D12 do; Vulkan and OpenGL ES surfaces
+ * follow the window. LnvApp does this by itself. Nothing is called early while the system draws only an
+ * outline (the "show window contents while dragging" setting is off).
+ * @thread platform thread
+ * @ownership Borrows `platform`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED (only with
+ *         `enabled`; see LnvPlatformCapsEx::resize_ahead).
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_set_resize_ahead(LnvPlatform *platform, bool enabled);
 
 /* ==== Windows ================================================================================= */
 
@@ -386,7 +405,9 @@ typedef struct LnvPlatformWindowDesc {
     int32_t max_width;                /* default 0 (DIP; 0 = unlimited) */
     int32_t max_height;               /* default 0 (DIP; 0 = unlimited) */
     /* Tail extension (RFC-0003 Rev 2; @stability experimental). */
-    LnvColor8 background;             /* see lnv_platform_window_set_background; default a = 0 (none) */
+    LnvColor8 background;             /* see lnv_platform_window_set_background; default a = 0 (none).
+                                       * On 64-bit targets 4 padding bytes follow: the next tail field must
+                                       * need more than 4 bytes or check for an older caller's garbage. */
 } LnvPlatformWindowDesc;
 
 /**
@@ -776,13 +797,14 @@ LNV_API LnvResult lnv_platform_window_set_modal(LnvPlatformWindow *window, bool 
 /**
  * Set the colour the system shows inside `window` where nothing has been drawn yet: before the first
  * frame, and along the edges when a frame arrives later than an enlarged border (RFC-0003 Rev 2).
- * Without it those areas are black. Pass the colour the application clears its frames with.
+ * Without it those areas are black. Pass the colour the application clears its frames with. Setting it
+ * on a visible window repaints the undrawn areas and causes one LNV_EVENT_WINDOW_EXPOSED.
  * `color.a == 0` removes the colour; any other alpha is treated as opaque. It has no effect on
  * LNV_PLATFORM_WINDOW_TRANSPARENT windows, where such areas show what is behind the window.
  * @thread platform-thread
  * @ownership Borrows `window`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED (only
- *         Windows implements it; LnvPlatformWindowDesc::background is then ignored as well).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED (see
+ *         LnvPlatformCapsEx::window_background; LnvPlatformWindowDesc::background is then ignored).
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_window_set_background(LnvPlatformWindow *window, LnvColor8 color);

@@ -197,6 +197,8 @@ typedef struct WinState {
     uint32_t animate_left;       /* frames to ask for after this one */
     bool destroy_in_frame;       /* the frame callback destroys its own window */
     bool bad_timing;             /* present time or refresh interval not set */
+    LnvGpuBackend backend;
+    uint32_t size_mismatches;    /* frames whose target was not width x height */
     void (*frame_hook)(struct WinState *ws, LnvApp *app);   /* optional: runs inside the frame callback */
     void *hook_user;
 } WinState;
@@ -234,6 +236,15 @@ static bool fx_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
     if (fr->live_resize) ws->live_frames++;
     ws->width = fr->width;
     ws->height = fr->height;
+    {
+        LnvGpuTextureDesc td;
+        LnvGpuCaps caps = lnv_gpu_caps_init();
+        memset(&td, 0, sizeof(td));
+        if (lnv_gpu_device_caps(fr->device, &caps) == LNV_OK) ws->backend = caps.backend;
+        if (lnv_gpu_texture_desc(fr->device, fr->target, &td) != LNV_OK || td.width != fr->width || td.height != fr->height) {
+            ws->size_mismatches++;
+        }
+    }
     if (fr->present_time_ns <= 0 || fr->refresh_interval_ns <= 0 || fr->frame_number == 0) ws->bad_timing = true;
     if (ws->destroy_in_frame) {
         ws->destroy_in_frame = false;
@@ -265,6 +276,8 @@ static bool fx_event(void *user, LnvApp *app, const LnvEvent *e)
     return false;
 }
 
+static LnvGpuBackend g_fx_backend;   /* set by a test that needs one; LNV_GPU_BACKEND_AUTO otherwise */
+
 /* allocator: NULL = default; otherwise borrowed for the context (out-of-memory tests). */
 static bool fx_init_alloc(AppFx *f, bool *skipped, const LnvAllocator *allocator)
 {
@@ -281,6 +294,7 @@ static bool fx_init_alloc(AppFx *f, bool *skipped, const LnvAllocator *allocator
 #else
     gd.flags = LNV_GPU_DEVICE_SOFTWARE;
 #endif
+    gd.backend = g_fx_backend;
     d.app_name = "Lunivect app tests";
     d.gpu = &gd;
     d.callbacks.user = f;
@@ -779,9 +793,14 @@ static void test_live_resize(void)
         wr.right += 50;
         wr.bottom += 30;
         (void)SendMessageW((HWND)surf.window, WM_SIZING, WMSZ_BOTTOMRIGHT, (LPARAM)&wr);
-        LNV_CHECK_EQ_U64(s.live_frames, 2);
-        LNV_CHECK_EQ_INT((int32_t)s.width, cr.right + 50);
-        LNV_CHECK_EQ_INT((int32_t)s.height, cr.bottom + 30);
+        if (s.backend == LNV_GPU_BACKEND_D3D11 || s.backend == LNV_GPU_BACKEND_D3D12) {
+            LNV_CHECK_EQ_U64(s.live_frames, 2);
+            LNV_CHECK_EQ_INT((int32_t)s.width, cr.right + 50);
+            LNV_CHECK_EQ_INT((int32_t)s.height, cr.bottom + 30);
+        } else {   /* the swapchain follows the window: nothing is drawn ahead */
+            LNV_CHECK_EQ_U64(s.live_frames, 1);
+        }
+        LNV_CHECK_EQ_U64(s.size_mismatches, 0);
         LNV_CHECK(GetClientRect((HWND)surf.window, &now) && now.right == cr.right && now.bottom == cr.bottom);
     }
 #  endif
@@ -789,6 +808,33 @@ static void test_live_resize(void)
     lnv_window_destroy(w);
     fx_destroy(&f);
     wd_end_();
+}
+
+/* A Vulkan swapchain on Windows follows the window, so App must not draw ahead of a border there: the
+ * frame would claim a size its target does not have. */
+static void test_live_resize_vulkan(void)
+{
+#  if defined(_WIN32)
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    bool usable;
+    gd.backend = LNV_GPU_BACKEND_VULKAN;
+    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    usable = lnv_gpu_device_create(ctx, &gd, &dev) == LNV_OK;
+    lnv_gpu_device_destroy(dev);
+    lnv_context_destroy(ctx);
+    if (!usable) {
+        printf("  skip (T5-PLAT-04): no software Vulkan device here (CI installs lavapipe)\n");
+        return;
+    }
+    g_fx_backend = LNV_GPU_BACKEND_VULKAN;
+    test_live_resize();
+    g_fx_backend = LNV_GPU_BACKEND_AUTO;
+#  else
+    printf("  skip (T5-PLAT-04): WM_SIZING exists on Windows only\n");
+#  endif
 }
 #endif
 
@@ -1369,7 +1415,7 @@ static LnvWindow *mk_ui_window_(AppFx *f, WinState *ws, LnvFrameMode mode)
     return win;
 }
 
-#if defined(_WIN32)
+#if defined(LNV_TEST_APP_SDL3)
 static LnvColor8 platform_bg_(const LnvWindow *w)
 {
     return lnv_window_platform(w)->background;
@@ -1382,21 +1428,25 @@ static LnvColor8 theme_bg_(LnvTheme *t)
     lnv_test_failf(__FILE__, __LINE__, "theme has no window.background colour");
     return lnv_color8(0u, 0u, 0u, 0u);
 }
-#endif
 
 /* RFC-0003 Rev 2: a UI window's undrawn areas have the theme's colour, from creation on and after a
- * theme change; the colour of a window the application draws itself is unknown, so none is set. */
+ * theme change; the colour of a window the application draws itself is unknown, so none is set. Where
+ * the platform has no such colour (KI-301), App does not try, and theme changes log no errors. */
 static void test_window_background(void)
 {
-#if defined(_WIN32)
     AppFx f;
     WinState s;
     LnvTheme *dark = NULL, *light = NULL;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
     LnvWindow *w, *own;
     LnvColor8 bg, want;
     memset(&s, 0, sizeof(s));
     wd_begin_("conformance.app.window_background");
     FX_INIT(&f);
+    LNV_CHECK_OK(lnv_platform_caps_ex(lnv_app_platform(f.app), &cx));
+#if defined(_WIN32)
+    LNV_CHECK(cx.window_background);
+#endif
     LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_DARK, NULL, &dark) == LNV_OK);
     LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &light) == LNV_OK);
     LNV_CHECK_OK(lnv_app_set_theme(f.app, dark));
@@ -1407,9 +1457,12 @@ static void test_window_background(void)
     LNV_CHECK(bg.r == want.r && bg.g == want.g && bg.b == want.b && bg.a == 255u);
     LNV_CHECK_OK(lnv_app_set_theme(f.app, light));
     settle_app_frames(&f);
-    bg = platform_bg_(w);
-    want = theme_bg_(light);
-    LNV_CHECK(bg.r == want.r && bg.g == want.g && bg.b == want.b && bg.a == 255u);
+    if (cx.window_background) {
+        bg = platform_bg_(w);
+        want = theme_bg_(light);
+        LNV_CHECK(bg.r == want.r && bg.g == want.g && bg.b == want.b && bg.a == 255u);
+    }
+    LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "set_background") == NULL);
     own = mk_window(&f, &s, LNV_FRAME_ON_DEMAND, 200, 150, LNV_PLATFORM_WINDOW_RESIZABLE);
     LNV_REQUIRE(own != NULL);
     settle_app_frames(&f);
@@ -1420,10 +1473,8 @@ static void test_window_background(void)
     lnv_theme_release(dark);
     fx_destroy(&f);
     wd_end_();
-#else
-    printf("  skip (KI-301): lnv_platform_window_set_background is implemented on Windows only\n");
-#endif
 }
+#endif
 
 /* Allocations made by one successful lnv_window_create, or 0 when it fails. */
 static int64_t count_window_allocations_(AppFx *f, LnvTrackingAllocator *tr, bool ui)
@@ -4357,6 +4408,7 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.frame_stats", test_frame_stats},
 #if defined(LNV_TEST_APP_SDL3)
     {"conformance.app.live_resize", test_live_resize},
+    {"conformance.app.live_resize_vulkan", test_live_resize_vulkan},
     {"conformance.app.window_background", test_window_background},
 #endif
     {"conformance.app.device_loss", test_device_loss},

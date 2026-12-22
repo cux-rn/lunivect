@@ -972,6 +972,26 @@ LnvResult lnv_platform_set_live_resize_callback(LnvPlatform *platform, LnvPlatfo
     return LNV_OK;
 }
 
+LnvResult lnv_platform_set_resize_ahead(LnvPlatform *platform, bool enabled)
+{
+    static const char fn[] = "lnv_platform_set_resize_ahead";
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (enabled) {
+        r = lnv_platform_caps_ex(platform, &cx);
+        if (r != LNV_OK) return r;
+        if (!cx.resize_ahead) {
+            return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,
+                                      platform->be->name);
+        }
+    }
+    platform->resize_ahead = enabled;
+    return LNV_OK;
+}
+
 void lnv_platform_live_resize_(LnvPlatform *p, LnvPlatformWindow *w)
 {
     if (p->live_fn == NULL || p->in_live || w == NULL) return;

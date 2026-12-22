@@ -8,7 +8,10 @@
  * drags only its own window (verified with WindowFromPoint and WM_NCHITTEST), and lets go as soon as
  * the user moves the mouse. A blue backdrop covers the captured area; nothing else is recorded.
  *
- *   lnv_manual_drag_resize [d3d11|d3d12] [transparent] [chrome] [left] [nobg] [idle=SECONDS] [out=PREFIX]
+ *   lnv_manual_drag_resize [d3d11|d3d12] [transparent] [chrome] [left] [old] [idle=SECONDS] [out=PREFIX]
+ *
+ * "old" turns off what RFC-0003 Rev 2 added (drawing ahead of the border, the window background), to
+ * measure what it is worth.
  *
  * SendInput enters the system's modal sizing loop exactly like a hand on the mouse (checked with
  * GUI_INMOVESIZE); SetWindowPos would not. Desktop Duplication delivers each composed frame.
@@ -16,7 +19,8 @@
  * Three single black frames are drawn before the drag; a run counts only if all three are detected.
  *
  * Exit code: 0 passed (no black frame), 1 setup failed, 2 aborted or not conclusive, 3 black frames.
- * It does not cover: other monitors or DPI changes, variable refresh rate, title-bar moves.
+ * It does not cover: Vulkan and OpenGL ES, other monitors or DPI changes, variable refresh rate,
+ * title-bar moves. A crash or a killed process during the drag can leave the button pressed: click once.
  */
 #ifndef NOMINMAX
 #  define NOMINMAX
@@ -50,7 +54,7 @@ enum Abort { kNone, kNotReady, kUserMoved, kNeverIdle, kTimeout };
 
 struct Options {
     LnvGpuBackend backend = LNV_GPU_BACKEND_D3D11;
-    bool transparent = false, chrome = false, left = false, background = true;
+    bool transparent = false, chrome = false, left = false, old = false;
     int idle_s = 20;
     std::string out;
 };
@@ -316,6 +320,35 @@ void mouse(int x, int y, DWORD flags)
     g_expected.y = y;
 }
 
+std::atomic<bool> g_pressed{false};
+
+/* Let go of the button, and make sure the system has taken it (a UAC prompt can swallow input). */
+void release_button()
+{
+    bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+    for (int i = 0; i < 100 && g_pressed; ++i) {
+        INPUT in = {};
+        in.type = INPUT_MOUSE;
+        in.mi.dwFlags = swapped ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP;
+        SendInput(1, &in, sizeof(in));
+        Sleep(20);
+        if ((GetAsyncKeyState(swapped ? VK_RBUTTON : VK_LBUTTON) & 0x8000) == 0) g_pressed = false;
+    }
+}
+
+BOOL WINAPI on_console_event(DWORD)
+{
+    release_button();   /* Ctrl+C or a closed console must not leave the button down */
+    return FALSE;
+}
+
+bool over_border(POINT grab, int want_hit)
+{
+    DWORD_PTR hit = 0;
+    SendMessageTimeoutW(g_hwnd, WM_NCHITTEST, 0, MAKELPARAM(grab.x, grab.y), SMTO_ABORTIFHUNG, 500, &hit);
+    return GetAncestor(WindowFromPoint(grab), GA_ROOT) == g_hwnd && (int)hit == want_hit;
+}
+
 DWORD idle_ms()
 {
     LASTINPUTINFO li = {sizeof(li), 0};
@@ -329,7 +362,6 @@ void drive()
     double t0 = now_ms();
     POINT saved, grab;
     RECT r;
-    DWORD_PTR hit = 0;
     HWND foreground;
     int want_hit = g_opt.left ? HTBOTTOMLEFT : HTBOTTOMRIGHT;
     bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
@@ -352,14 +384,20 @@ void drive()
     GetWindowRect(g_hwnd, &r);
     grab.x = g_opt.left ? r.left + 3 : r.right - 4;
     grab.y = r.bottom - 4;
-    SendMessageTimeoutW(g_hwnd, WM_NCHITTEST, 0, MAKELPARAM(grab.x, grab.y), SMTO_ABORTIFHUNG, 500, &hit);
-    if (GetAncestor(WindowFromPoint(grab), GA_ROOT) != g_hwnd || (int)hit != want_hit || idle_ms() < 1000u) {
+    if (!over_border(grab, want_hit) || idle_ms() < 1000u) {
         g_abort = kNotReady;   /* something covers the border, or the user is back */
         g_phase = kQuit;
         return;
     }
     mouse(grab.x, grab.y, 0);
     Sleep(80);
+    if (!over_border(grab, want_hit)) {   /* a notification may have come up meanwhile */
+        SetCursorPos(saved.x, saved.y);
+        g_abort = kNotReady;
+        g_phase = kQuit;
+        return;
+    }
+    g_pressed = true;
     mouse(grab.x, grab.y, swapped ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN);
     Sleep(60);
     g_phase = kDrag;
@@ -369,24 +407,18 @@ void drive()
         double grow = 0.5 - 0.5 * std::cos(u * 2.0 * pi * 3.0), jitter = 18.0 * std::sin(u * 2.0 * pi * 40.0);
         int dx = (int)(620.0 * grow + jitter), dy = (int)(330.0 * grow + 0.6 * jitter);
         GUITHREADINFO gi = {};
-        POINT p;
+        POINT p = g_expected;
         gi.cbSize = sizeof(gi);
         mouse(grab.x + (g_opt.left ? -dx : dx), grab.y + dy, 0);
         g_steps++;
         while (now_ms() < t0 + (i + 1) * 8.0) Sleep(1);
         if (GetGUIThreadInfo(g_main_tid, &gi) && (gi.flags & GUI_INMOVESIZE) != 0) g_modal_steps++;
-        GetCursorPos(&p);
-        if (std::abs(p.x - g_expected.x) > 4 || std::abs(p.y - g_expected.y) > 4) {
+        if (!GetCursorPos(&p) || std::abs(p.x - g_expected.x) > 4 || std::abs(p.y - g_expected.y) > 4) {
             g_abort = kUserMoved;
             break;
         }
     }
-    {
-        INPUT in = {};
-        in.type = INPUT_MOUSE;
-        in.mi.dwFlags = swapped ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP;
-        SendInput(1, &in, sizeof(in));
-    }
+    release_button();
     g_phase = kSettle;
     Sleep(400);
     if (g_abort != kUserMoved) SetCursorPos(saved.x, saved.y);
@@ -403,7 +435,7 @@ bool parse(int argc, char **argv)
         else if (a == "transparent") g_opt.transparent = true;
         else if (a == "chrome") g_opt.chrome = true;
         else if (a == "left") g_opt.left = true;
-        else if (a == "nobg") g_opt.background = false;
+        else if (a == "old") g_opt.old = true;
         else if (a.rfind("idle=", 0) == 0) g_opt.idle_s = std::max(2, std::atoi(a.c_str() + 5));
         else if (a.rfind("out=", 0) == 0) g_opt.out = a.substr(4);
         else return false;
@@ -478,7 +510,7 @@ int main(int argc, char **argv)
     bool shown = false;
     double shown_at = 0.0;
     if (!parse(argc, argv)) {
-        std::printf("usage: %s [d3d11|d3d12] [transparent] [chrome] [left] [nobg] [idle=SECONDS] [out=PREFIX]\n", argv[0]);
+        std::printf("usage: %s [d3d11|d3d12] [transparent] [chrome] [left] [old] [idle=SECONDS] [out=PREFIX]\n", argv[0]);
         return 1;
     }
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -506,7 +538,7 @@ int main(int argc, char **argv)
     wd.flags = LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_HIDDEN | LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP;
     if (g_opt.transparent) wd.flags |= LNV_PLATFORM_WINDOW_TRANSPARENT | LNV_PLATFORM_WINDOW_NO_ACTIVATE;
     if (g_opt.chrome) wd.flags |= LNV_PLATFORM_WINDOW_CUSTOM_CHROME;
-    if (g_opt.background) wd.background = lnv_color8(0u, 60u, 60u, 255u);   /* neither black nor the content */
+    if (!g_opt.old) wd.background = lnv_color8(0u, 60u, 60u, 255u);   /* neither black nor the content */
     if (lnv_platform_window_create(g_platform, &wd, &g_window) != LNV_OK) return fail("window");
     (void)lnv_platform_window_native_surface(g_window, &surface);
     g_hwnd = (HWND)surface.window;
@@ -524,11 +556,18 @@ int main(int argc, char **argv)
     if (g_opt.transparent) sd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
     if (lnv_gpu_swapchain_create(g_device, &sd, &g_swapchain) != LNV_OK) return fail("swapchain");
     (void)lnv_platform_set_live_resize_callback(g_platform, on_live_resize, nullptr);
+    if (!g_opt.old && lnv_platform_set_resize_ahead(g_platform, true) != LNV_OK) return fail("resize ahead");
     HWINEVENTHOOK hook = SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, nullptr, on_win_event,
                                          GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
     render();
     std::thread capture_thread(capture);
     while (!g_capture_ready && !g_capture_failed) Sleep(10);
+    if (g_capture_failed) {
+        capture_thread.join();
+        std::printf("cannot capture the screen (a remote session, or another program duplicates it)\n");
+        return 1;
+    }
+    SetConsoleCtrlHandler(on_console_event, TRUE);
     std::printf("waiting until keyboard and mouse have been idle for %d s ...\n", g_opt.idle_s);
     std::thread drive_thread(drive);
     while (g_phase != kQuit) {
@@ -544,7 +583,7 @@ int main(int argc, char **argv)
         else Sleep(20);
         if (g_capture_failed || (shown && now_ms() - shown_at > 30000.0)) {
             g_abort = kTimeout;
-            g_phase = kQuit;   /* drive() still releases the button: it checks nothing after the loop */
+            g_phase = kQuit;   /* drive() still finishes its steps and releases the button */
         }
     }
     drive_thread.join();

@@ -1303,6 +1303,10 @@ static void presize_case(SdlFx *f, LnvPlatformWindowFlags extra)
     (void)SendMessageW(hwnd, WM_SIZING, WMSZ_BOTTOMRIGHT, (LPARAM)&wr);   /* no callback set: nothing happens */
     LNV_CHECK_EQ_U64(px.calls, 0);
     LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f->p, presize_cb, &px));
+    LNV_CHECK_OK(lnv_platform_set_resize_ahead(f->p, false));
+    (void)SendMessageW(hwnd, WM_SIZING, WMSZ_BOTTOMRIGHT, (LPARAM)&wr);   /* not asked for: nothing happens */
+    LNV_CHECK_EQ_U64(px.calls, 0);
+    LNV_CHECK_OK(lnv_platform_set_resize_ahead(f->p, true));
     (void)SendMessageW(hwnd, WM_SIZING, WMSZ_BOTTOMRIGHT, (LPARAM)&wr);
     LNV_CHECK_EQ_U64(px.calls, 1);
     LNV_CHECK_EQ_U64(px.resized, 1);
@@ -1335,10 +1339,21 @@ static void presize_case(SdlFx *f, LnvPlatformWindowFlags extra)
     LNV_CHECK_EQ_U64(px.calls, 3);
     LNV_CHECK_EQ_INT(px.pw, cr.right + 90);
 
+    /* The same without any later timer tick: the end of the drag reports the real size. */
+    wr.right += 20;
+    (void)SendMessageW(hwnd, WM_SIZING, WMSZ_RIGHT, (LPARAM)&wr);
+    LNV_CHECK_EQ_U64(px.calls, 4);
+    LNV_CHECK_EQ_INT(px.pw, cr.right + 150);
+    (void)SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
+    while (lnv_platform_poll_event(f->p, &e)) {
+    }
+    lnv_platform_window_pixel_size(px.w, &px.pw, &px.ph);
+    LNV_CHECK_EQ_INT(px.pw, cr.right + 90);
+
     px.destroy = true;
     wr.right += 10;
     (void)SendMessageW(hwnd, WM_SIZING, WMSZ_RIGHT, (LPARAM)&wr);
-    LNV_CHECK_EQ_U64(px.calls, 4);
+    LNV_CHECK_EQ_U64(px.calls, 5);
     LNV_CHECK(px.w == NULL && !IsWindow(hwnd));
     LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f->p, NULL, NULL));
 }
@@ -1348,7 +1363,13 @@ static void test_live_presize(void)
 {
 #if defined(_WIN32)
     SdlFx f;
+    BOOL full_windows = TRUE;
     SFX_INIT(&f);
+    if (SystemParametersInfoW(SPI_GETDRAGFULLWINDOWS, 0, &full_windows, 0) && !full_windows) {
+        printf("  skip (T5-PLAT-04): this session drags outlines only, so nothing is drawn ahead\n");
+        sfx_destroy(&f);
+        return;
+    }
     presize_case(&f, 0u);
     presize_case(&f, LNV_PLATFORM_WINDOW_CUSTOM_CHROME);
     presize_case(&f, LNV_PLATFORM_WINDOW_TRANSPARENT);
@@ -1423,6 +1444,8 @@ static void test_window_background(void)
         lnv_platform_window_destroy(w);
     }
 #else
+    LNV_CHECK_EQ_INT(lnv_platform_set_resize_ahead(f.p, true), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_platform_set_resize_ahead(f.p, false));
     w = mk_window(&f, 200, 150, LNV_PLATFORM_WINDOW_HIDDEN);
     LNV_REQUIRE(w != NULL);
     LNV_CHECK_EQ_INT(lnv_platform_window_set_background(w, teal), LNV_ERR_UNSUPPORTED);   /* KI-301 */

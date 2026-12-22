@@ -171,7 +171,7 @@ LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
 
 ### 实现阶段补充记录（Part 1：API + Host + Win32 / D3D11 / D3D12）
 
-- **真实拖动缩放闪烁门禁（2026-12-22 在 Win11 单显示器上通过，见 `KI-1106`）**：`tests/manual/win32_drag_resize.cpp` 用 `SendInput` 进入模态循环、逐帧读取合成画面，四组共 2953 帧无黑帧；内容落后于边框的问题由 RFC-0003 Rev 2 修复（`KI-300`）。历史记录：此前仓库外使用 `SetWindowPos` 驱动的探针没有进入用户拖动边框时的模态消息循环（`WM_ENTERSIZEMOVE` / `WM_SIZING`），且代码不在仓库内，**不能作为本门禁的验收证据**。
+- **真实拖动缩放闪烁门禁（2026-12-22 在 Win11 单显示器上通过，见 `KI-1106`）**：`tests/manual/win32_drag_resize.cpp` 用 `SendInput` 进入模态循环、逐帧读取合成画面，透明窗口四组共 3834 帧无黑帧（Debug 构建）。内容落后于边框的问题由 RFC-0003 Rev 2 修复（`KI-300`）。更早的一次测量使用 `SetWindowPos` 驱动的仓库外探针，没有进入 `WM_ENTERSIZEMOVE` / `WM_SIZING`，不作为证据。
 - **SDL3 3.4.22 包装外部 `HWND` 实现踩坑（已修复）**：
   1. `lnv_sdl_show` 不能绕过 `SDL_ShowWindow` 直接调 `ShowWindow(SW_SHOWNOACTIVATE)`：否则 SDL 内部 `showing_window` 仍为 `false`，`WM_SHOWWINDOW` → `SDL_OnWindowShown` → `WIN_RestoreWindow` 会调用 `ShowWindow(SW_RESTORE)` 反而抢占前台焦点。统一走 `SDL_ShowWindow`（`WIN_ShowWindow` 原生识别 `WS_EX_NOACTIVATE` 并走 `SetWindowPos(SWP_SHOWWINDOW | SWP_NOACTIVATE)`）并设 `SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN = false`。
   2. 传入 `SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER` 时，须同步传入 `ALWAYS_ON_TOP` / `BORDERLESS` / `RESIZABLE` 属性；否则 `SetupWindowData` 会把已设的 `WS_EX_TOPMOST` 清掉。

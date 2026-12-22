@@ -107,6 +107,7 @@ struct LnvApp {
     LnvAppPrefsFlags prefs_flags;
     LnvSystemPrefs sys_prefs;
     bool has_sys_prefs;
+    bool platform_has_bg;        /* LnvPlatformCapsEx::window_background */
     LnvAppCallbacks cb;
     LnvWindow *windows;
     uint32_t focused_window_id;  /* last known focused window ID (0 = none; RFC-0026 §7.1) */
@@ -270,9 +271,10 @@ static LnvColor8 lnv_app_window_bg_(const LnvApp *app)
 static void lnv_app_sync_platform_bg_(LnvApp *app, LnvWindow *w)
 {
     LnvColor8 bg = lnv_app_window_bg_(app);
+    if (!app->platform_has_bg) return;
     if (bg.r == w->platform_bg.r && bg.g == w->platform_bg.g && bg.b == w->platform_bg.b && bg.a == w->platform_bg.a) return;
-    w->platform_bg = bg;   /* not retried: a platform without support never gains it */
-    (void)lnv_platform_window_set_background(w->pw, bg);
+    w->platform_bg = bg;
+    (void)lnv_platform_window_set_background(w->pw, bg);   /* cosmetic: a failure is logged, the frame goes on */
 }
 
 static void lnv_app_refresh_sys_prefs_(LnvApp *app)
@@ -2144,6 +2146,17 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
         }
     }
     if (r == LNV_OK) r = lnv_platform_set_live_resize_callback(app->platform, lnv_app_live_resize_, app);
+    if (r == LNV_OK) {
+        LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+        LnvGpuCaps gc = lnv_gpu_caps_init();
+        (void)lnv_platform_caps_ex(app->platform, &cx);
+        app->platform_has_bg = cx.window_background;
+        /* Only DXGI swapchains can be larger than their window; the others follow its real size. */
+        if (cx.resize_ahead && lnv_gpu_device_caps(app->device, &gc) == LNV_OK &&
+            (gc.backend == LNV_GPU_BACKEND_D3D11 || gc.backend == LNV_GPU_BACKEND_D3D12)) {
+            r = lnv_platform_set_resize_ahead(app->platform, true);
+        }
+    }
     if (r != LNV_OK) {
         lnv_theme_release(app->user_theme);
         lnv_theme_release(app->sys_theme);

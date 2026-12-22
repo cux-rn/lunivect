@@ -320,6 +320,7 @@ struct LnvPlatform {
     /* live resize (lnv_platform_set_live_resize_callback) */
     LnvPlatformLiveResizeFn live_fn;
     void *live_user;
+    bool resize_ahead;                 /* RFC-0003 Rev 2: call live_fn before the border moves */
     bool in_live;                      /* inside live_fn: poll/wait do not pump */
     /* outgoing OS drag-and-drop state (RFC-0026 §4.2) */
     uint64_t next_drag_id;

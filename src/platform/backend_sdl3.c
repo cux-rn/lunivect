@@ -929,7 +929,8 @@ static void lnv_sdl_win32_emit_nc_pointer_(LnvPlatformWindow *w, HWND hwnd, UINT
 /*
  * WM_SIZING arrives before the window takes the size in `outer`. Drawing the frame for that size now
  * lets the compositor show the new content and the new border together. Drawing after the window has
- * grown is one frame late, and the uncovered edge flickers (KI-300).
+ * grown is one frame late, and the uncovered edge flickers (KI-300). With "show window contents while
+ * dragging" off the window keeps its size until the button is released, so nothing is drawn ahead.
  */
 static void lnv_sdl_win32_presize_(LnvPlatformWindow *w, HWND hwnd, const RECT *outer)
 {
@@ -937,8 +938,10 @@ static void lnv_sdl_win32_presize_(LnvPlatformWindow *w, HWND hwnd, const RECT *
     LnvSdl_ *s = lnv_sdl_(p);
     RECT wr, cr;
     SDL_Event q;
+    BOOL full_windows = TRUE;
     int cw, ch;
-    if (p->live_fn == NULL || p->in_live || outer == NULL) return;
+    if (!p->resize_ahead || p->live_fn == NULL || p->in_live || outer == NULL) return;
+    if (SystemParametersInfoW(SPI_GETDRAGFULLWINDOWS, 0, &full_windows, 0) && !full_windows) return;
     if (!GetWindowRect(hwnd, &wr) || !GetClientRect(hwnd, &cr)) return;
     cw = (outer->right - outer->left) - ((wr.right - wr.left) - cr.right);
     ch = (outer->bottom - outer->top) - ((wr.bottom - wr.top) - cr.bottom);
@@ -980,6 +983,12 @@ static LRESULT CALLBACK lnv_sdl_win32_subclass_proc_(HWND hwnd, UINT msg, WPARAM
     if (sw != NULL && msg == WM_SIZING) {
         LRESULT lr = DefSubclassProc(hwnd, msg, wParam, lParam);   /* SDL may adjust the rectangle */
         lnv_sdl_win32_presize_(w, hwnd, (const RECT *)lParam);
+        return lr;
+    }
+    if (sw != NULL && msg == WM_EXITSIZEMOVE) {
+        /* A size announced by WM_SIZING may never have been taken (Esc): report the real one. */
+        LRESULT lr = DefSubclassProc(hwnd, msg, wParam, lParam);
+        lnv_sdl_report_size_(w->platform, w, 0);
         return lr;
     }
     if (sw != NULL && sw->custom_chrome) {
@@ -1600,8 +1609,7 @@ static LnvResult lnv_sdl_set_size(LnvPlatform *p, LnvPlatformWindow *w, int32_t 
     SDL_Window *win = sw->win;
     float f = lnv_sdl_coords_per_dip_(win);
 #if defined(_WIN32)
-    /* Only custom chrome has no frame, so only there is the outer size the client size. The window
-     * may be subclassed for the UIA hook alone (win32_subclass); that changes nothing here. */
+    /* Only custom chrome has no frame, so only there is the outer size the client size. */
     if (sw->custom_chrome && sw->hwnd != NULL &&
         !(SDL_GetWindowFlags(win) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))) {
         int pw = (int)((float)width * f + 0.5f);
@@ -2408,6 +2416,8 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
         out->window_click_through = win_drv;
         out->window_opacity = win_drv;
         out->window_no_activate = win_drv;
+        out->window_background = win_drv;
+        out->resize_ahead = win_drv;
     }
 #endif
 }
@@ -2460,11 +2470,13 @@ static LnvResult lnv_sdl_window_set_click_through(LnvPlatform *p, LnvPlatformWin
 static LnvResult lnv_sdl_window_set_background(LnvPlatform *p, LnvPlatformWindow *w, LnvColor8 color)
 {
 #if defined(_WIN32)
-    LNV_UNUSED(color);   /* stored by the caller; WM_ERASEBKGND reads it */
-    if (!lnv_sdl_win_(w)->win32_subclass) {
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    if (!sw->win32_subclass) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_window_set_background: unsupported on this SDL3 video driver");
     }
+    w->background = color;   /* WM_ERASEBKGND reads it */
+    if (!sw->is_transparent) (void)InvalidateRect(sw->hwnd, NULL, TRUE);
     return LNV_OK;
 #else
     LNV_UNUSED(w);
