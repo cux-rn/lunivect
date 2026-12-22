@@ -1280,6 +1280,36 @@ static void presize_cb(void *user, LnvPlatform *p, uint32_t window_id)
     }
 }
 
+static LnvPlatform *g_drag_end_platform;
+
+static void CALLBACK drag_end_timer(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
+{
+    LNV_UNUSED(msg);
+    LNV_UNUSED(time);
+    (void)KillTimer(hwnd, id);
+    lnv_platform_wake(g_drag_end_platform);
+    (void)SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
+}
+
+/* The end of a drag takes the events queued so far; a wait it interrupts must still return for them. */
+static void drag_end_wake_case(SdlFx *f)
+{
+    LnvPlatformWindow *w = mk_window(f, 200, 150, LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_HIDDEN);
+    LnvNativeSurface surf;
+    LnvEvent e;
+    int64_t t0;
+    LNV_REQUIRE(w != NULL);
+    drain(f);
+    LNV_REQUIRE(lnv_platform_window_native_surface(w, &surf) == LNV_OK);
+    g_drag_end_platform = f->p;
+    LNV_REQUIRE(SetTimer((HWND)surf.window, 0x4C4Eu, 20u, drag_end_timer) != 0);
+    t0 = lnv_time_now_ns();
+    while (lnv_platform_wait_event(f->p, INT64_C(5000000000), &e)) {   /* ends without an event when woken */
+    }
+    LNV_CHECK(lnv_time_now_ns() - t0 < INT64_C(2500000000));
+    lnv_platform_window_destroy(w);
+}
+
 /* RFC-0003 Rev 2: WM_SIZING draws for the size the window is about to take, before it takes it. */
 static void presize_case(SdlFx *f, LnvPlatformWindowFlags extra)
 {
@@ -1370,6 +1400,7 @@ static void test_live_presize(void)
         sfx_destroy(&f);
         return;
     }
+    drag_end_wake_case(&f);
     presize_case(&f, 0u);
     presize_case(&f, LNV_PLATFORM_WINDOW_CUSTOM_CHROME);
     presize_case(&f, LNV_PLATFORM_WINDOW_TRANSPARENT);

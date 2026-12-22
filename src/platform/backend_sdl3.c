@@ -988,9 +988,12 @@ static LRESULT CALLBACK lnv_sdl_win32_subclass_proc_(HWND hwnd, UINT msg, WPARAM
     if (sw != NULL && msg == WM_EXITSIZEMOVE) {
         /* A size announced by WM_SIZING may never have been taken (Esc): report the real one. */
         LRESULT lr = DefSubclassProc(hwnd, msg, wParam, lParam);
+        LnvPlatform *p = w->platform;
         SDL_Event q;   /* earlier events first */
-        while (SDL_PeepEvents(&q, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1) lnv_sdl_translate_(w->platform, &q);
-        lnv_sdl_report_size_(w->platform, w, 0);
+        while (SDL_PeepEvents(&q, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1) lnv_sdl_translate_(p, &q);
+        lnv_sdl_report_size_(p, w, 0);
+        /* This runs inside SDL's own wait, which would go back to sleep over the queue just emptied. */
+        if (p->woken || !lnv_platform_queue_empty_(p)) lnv_sdl_wake(p);
         return lr;
     }
     if (sw != NULL && sw->custom_chrome) {
