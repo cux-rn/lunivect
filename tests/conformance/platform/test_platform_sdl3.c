@@ -6197,6 +6197,35 @@ static void test_media_controls_sdl3(void)
                 win_test_pump_media_cmd_(f.p, LNV_MEDIA_CMD_SEEK_TO, &ev, &found);
                 LNV_CHECK(found);
                 if (found) LNV_CHECK_EQ_U64((uint64_t)ev.u.media_control.position_ns, 42000000000ull);
+
+                /* 5. Empty artist/album strings (WinRT represents "" as S_OK + NULL HSTRING) must return LNV_OK. */
+                {
+                    LnvMediaMetadata em = lnv_media_metadata_default();
+                    bool got_empty_title = false;
+                    int etries;
+                    em.title = "Empty Tags Track";
+                    em.artist = "";
+                    em.album = "";
+                    em.track_id = "empty-tags-1";
+                    LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &em));
+                    for (etries = 0; etries < 50; ++etries) {
+                        got_empty_title = false;
+                        if (SUCCEEDED(sess->lpVtbl->TryGetMediaPropertiesAsync(sess, &mop)) && win_test_wait_op_(mop) &&
+                            SUCCEEDED(mop->lpVtbl->GetResults(mop, (void **)&mp)) && mp != NULL) {
+                            LnvTestHStr_ s_val = NULL;
+                            if (SUCCEEDED(mp->lpVtbl->get_Title(mp, &s_val)) && s_val != NULL) {
+                                UINT32 ln = 0u;
+                                got_empty_title = (wcscmp(cb.str_raw(s_val, &ln), L"Empty Tags Track") == 0);
+                                (void)cb.str_del(s_val);
+                            }
+                            mp->lpVtbl->base.Release(mp);
+                        }
+                        if (mop != NULL) { mop->lpVtbl->base.Release(mop); mop = NULL; }
+                        if (got_empty_title) break;
+                        Sleep(20);
+                    }
+                    LNV_CHECK(got_empty_title);
+                }
                 sess->lpVtbl->base.Release(sess);
             } else {
                 printf("  [INFO] WinRT SMTC session list did not expose own test session (headless session?)\n");

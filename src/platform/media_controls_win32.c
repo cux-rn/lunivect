@@ -1071,6 +1071,18 @@ LnvResult lnv_win32_media_controls_set_shuffle_repeat_(LnvPlatform *p, LnvMediaC
     return LNV_OK;
 }
 
+/* WinRT represents an empty string as a NULL HSTRING (S_OK + NULL); check only SUCCEEDED(hr). */
+#define LNV_WIN32_PUT_TEXT_(iface, method, utf8, first_err)                    \
+    do {                                                                       \
+        LnvHString_ lnv_hs_ = NULL;                                            \
+        HRESULT lnv_hr_ = lnv_utf8_to_hstring_((utf8), &lnv_hs_);              \
+        if (SUCCEEDED(lnv_hr_)) {                                              \
+            lnv_hr_ = (iface)->lpVtbl->method((iface), lnv_hs_);               \
+            if (lnv_hs_ != NULL) (void)lnv_combase_.str_delete(lnv_hs_);       \
+        }                                                                      \
+        if (FAILED(lnv_hr_) && SUCCEEDED(first_err)) (first_err) = lnv_hr_;    \
+    } while (0)
+
 LnvResult lnv_win32_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControls *mc,
                                                  const char *title, const char *artist,
                                                  const char *album, const char *track_id,
@@ -1081,7 +1093,6 @@ LnvResult lnv_win32_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControl
     LnvWin32Smtc_ *st = (LnvWin32Smtc_ *)lnv_media_controls_get_backend_(mc);
     LnvIMusicProps_ *mp = NULL;
     LnvIMusicProps2_ *mp2 = NULL;
-    LnvHString_ hs = NULL;
     HRESULT hr, first_err = S_OK;
     if (st == NULL || st->updater == NULL) return LNV_ERR_PRECONDITION;
     if (title == NULL && artist == NULL && album == NULL && track_id == NULL &&
@@ -1105,52 +1116,20 @@ LnvResult lnv_win32_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControl
     hr = st->updater->lpVtbl->put_Type(st->updater, LNV_SMTC_TYPE_MUSIC_);
     if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
     if (track_id != NULL) {
-        hr = lnv_utf8_to_hstring_(track_id, &hs);
-        if (SUCCEEDED(hr) && hs != NULL) {
-            hr = st->updater->lpVtbl->put_AppMediaId(st->updater, hs);
-            if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
-            (void)lnv_combase_.str_delete(hs);
-            hs = NULL;
-        } else if (SUCCEEDED(first_err)) {
-            first_err = FAILED(hr) ? hr : E_FAIL;
-        }
+        LNV_WIN32_PUT_TEXT_(st->updater, put_AppMediaId, track_id, first_err);
     }
     hr = st->updater->lpVtbl->get_MusicProperties(st->updater, &mp);
     if (SUCCEEDED(hr) && mp != NULL) {
         if (title != NULL) {
-            hr = lnv_utf8_to_hstring_(title, &hs);
-            if (SUCCEEDED(hr) && hs != NULL) {
-                hr = mp->lpVtbl->put_Title(mp, hs);
-                if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
-                (void)lnv_combase_.str_delete(hs);
-                hs = NULL;
-            } else if (SUCCEEDED(first_err)) {
-                first_err = FAILED(hr) ? hr : E_FAIL;
-            }
+            LNV_WIN32_PUT_TEXT_(mp, put_Title, title, first_err);
         }
         if (artist != NULL) {
-            hr = lnv_utf8_to_hstring_(artist, &hs);
-            if (SUCCEEDED(hr) && hs != NULL) {
-                hr = mp->lpVtbl->put_Artist(mp, hs);
-                if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
-                (void)lnv_combase_.str_delete(hs);
-                hs = NULL;
-            } else if (SUCCEEDED(first_err)) {
-                first_err = FAILED(hr) ? hr : E_FAIL;
-            }
+            LNV_WIN32_PUT_TEXT_(mp, put_Artist, artist, first_err);
         }
         if (album != NULL) {
             hr = mp->lpVtbl->QueryInterface(mp, &LNV_IID_MUSIC_PROPS2_, (void **)&mp2);
             if (SUCCEEDED(hr) && mp2 != NULL) {
-                hr = lnv_utf8_to_hstring_(album, &hs);
-                if (SUCCEEDED(hr) && hs != NULL) {
-                    hr = mp2->lpVtbl->put_AlbumTitle(mp2, hs);
-                    if (FAILED(hr) && SUCCEEDED(first_err)) first_err = hr;
-                    (void)lnv_combase_.str_delete(hs);
-                    hs = NULL;
-                } else if (SUCCEEDED(first_err)) {
-                    first_err = FAILED(hr) ? hr : E_FAIL;
-                }
+                LNV_WIN32_PUT_TEXT_(mp2, put_AlbumTitle, album, first_err);
                 mp2->lpVtbl->Release(mp2);
             } else if (SUCCEEDED(first_err)) {
                 first_err = FAILED(hr) ? hr : E_FAIL;
