@@ -9,6 +9,7 @@
 #include "lnv_test.h"
 #include "media_internal.h"
 #include "lunivect/media.h"
+#include "lunivect/core/atomic.h"
 #include "lunivect/core/thread.h"
 #include "lunivect/core/time.h"
 
@@ -37,6 +38,7 @@ typedef struct TpMem_ {
     const uint8_t *data;
     size_t         size;
     size_t         pos;
+    LnvAtomicU32   reached;   /* `pos` after the last read, for the other thread */
     int64_t        last_read_ns;
     uint32_t       slow_gaps; /* reads that came 8 ms or more after the one before */
     uint32_t       cancels;
@@ -80,6 +82,7 @@ static int64_t tp_mem_read_(void *user, void *buf, size_t bytes)
     if (bytes > left) bytes = left;
     memcpy(buf, m->data + m->pos, bytes);
     m->pos += bytes;
+    lnv_atomic_store_u32(&m->reached, (uint32_t)m->pos, LNV_ORDER_RELEASE);
     return (int64_t)bytes;
 }
 
@@ -302,31 +305,31 @@ static void test_ended_reaches_a_player_without_video(void)
 /* Without an output nothing is decoded; time alone runs to the end. */
 static void test_ended_without_output(void)
 {
-    TpMem_ m;
     LnvContext *ctx = NULL;
     LnvMediaSource *src = NULL;
     LnvMediaPlayer *player = NULL;
     LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
     LnvMediaPlayerEvent ev;
     bool ended = false;
+    int64_t start_ns;
     int i;
     size_t size = 0u;
     uint8_t *wav = tp_make_wav_(48000u, 960u, 1u, &size); /* 20 ms */
 
-    memset(&m, 0, sizeof(m));
     LNV_REQUIRE(wav != NULL);
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
     LNV_REQUIRE(lnv_media_source_open_memory(ctx, wav, size, NULL, &src) == LNV_OK);
     pd.flags = LNV_MEDIA_PLAYER_MANUAL;
     LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
     LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+    start_ns = lnv_time_now_ns();
     LNV_CHECK_OK(lnv_media_player_play(player));
     for (i = 0; i < 2000 && !ended; ++i) {
         while (lnv_media_player_poll_event(player, &ev)) ended = ended || ev.type == LNV_MEDIA_EVENT_ENDED;
         lnv_sleep_ns(1000000ULL);
     }
     LNV_CHECK(ended);
-    LNV_CHECK(i >= 5); /* not before its time: 20 ms take several 1 ms sleeps */
+    LNV_CHECK(lnv_time_now_ns() - start_ns >= TP_MS(20)); /* not before its time */
     lnv_media_player_destroy(player);
     lnv_media_source_destroy(src);
     lnv_context_destroy(ctx);
@@ -568,10 +571,13 @@ static void test_worker_fills_the_buffer_in_one_turn(void)
     d.div = 16u;
     LNV_REQUIRE(tp_open_(&g, &d));
     /* The decoder has read ahead by the 65536-frame buffer when more than that has left the reader. */
-    for (i = 0; i < 5000 && g.mem.pos < 65536u * 4u; ++i) lnv_sleep_ns(1000000ULL);
+    for (i = 0; i < 5000 && lnv_atomic_load_u32(&g.mem.reached, LNV_ORDER_ACQUIRE) < 65536u * 4u; ++i) {
+        lnv_sleep_ns(1000000ULL);
+    }
     lnv_media_player_close(g.player); /* joins the worker; the counters are ours again */
     LNV_CHECK(g.mem.pos >= 65536u * 4u);
-    LNV_CHECK(g.mem.slow_gaps < 12u);
+    /* A wait of 10 ms after every 2048 frames makes 31. */
+    LNV_CHECK(g.mem.slow_gaps < 20u);
     tp_close_(&g);
 }
 
