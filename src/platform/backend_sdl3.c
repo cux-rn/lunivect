@@ -122,6 +122,9 @@ typedef struct LnvSdlDialogResult_ {
 struct LnvSdlDialog_ {
     uint64_t request_id;
     Uint32 event_type;                 /* LnvSdl_::dialog_type, for the callback */
+#if defined(_WIN32)
+    DWORD owner_tid;                   /* main thread id for PostThreadMessageW wake */
+#endif
     int filter_count;
     SDL_DialogFileFilter *filters;     /* points into `strings` */
     char *strings;
@@ -2182,6 +2185,9 @@ static LnvResult lnv_sdl_clipboard_clear(LnvPlatform *p)
 static void lnv_sdl_post_dialog_oom_(LnvSdlDialog_ *req, int filter)
 {
     SDL_Event e;
+#if defined(_WIN32)
+    DWORD owner_tid = req->owner_tid; /* copy before push: main thread may free req immediately */
+#endif
     SDL_zerop(&req->fallback_result);
     req->fallback_result.request = req;
     req->fallback_result.filter = filter;
@@ -2192,6 +2198,10 @@ static void lnv_sdl_post_dialog_oom_(LnvSdlDialog_ *req, int filter)
     if (!SDL_PushEvent(&e)) {
         SDL_free(req->strings);
         SDL_free(req);
+    } else {
+#if defined(_WIN32)
+        if (owner_tid != 0u) (void)PostThreadMessageW(owner_tid, WM_NULL, 0, 0);
+#endif
     }
 }
 
@@ -2238,13 +2248,22 @@ static void SDLCALL lnv_sdl_dialog_callback_(void *userdata, const char *const *
             dst += n;
         }
     }
-    SDL_zero(e);
-    e.user.type = req->event_type;
-    e.user.data1 = res;
-    if (!SDL_PushEvent(&e)) {
-        SDL_free(req->strings);
-        SDL_free(req);
-        SDL_free(res);
+    {
+#if defined(_WIN32)
+        DWORD owner_tid = req->owner_tid; /* copy before push: main thread may free req immediately */
+#endif
+        SDL_zero(e);
+        e.user.type = req->event_type;
+        e.user.data1 = res;
+        if (!SDL_PushEvent(&e)) {
+            SDL_free(req->strings);
+            SDL_free(req);
+            SDL_free(res);
+        } else {
+#if defined(_WIN32)
+            if (owner_tid != 0u) (void)PostThreadMessageW(owner_tid, WM_NULL, 0, 0);
+#endif
+        }
     }
 }
 
@@ -2268,6 +2287,9 @@ static LnvResult lnv_sdl_show_file_dialog(LnvPlatform *p, const LnvFileDialogDes
         return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_show_file_dialog: out of memory");
     }
     req->event_type = s->dialog_type;
+#if defined(_WIN32)
+    req->owner_tid = GetCurrentThreadId();
+#endif
     /* Layout of `strings` (SDL_malloc'ed, so suitably aligned): the filter array, then the strings. */
     req->filters = (SDL_DialogFileFilter *)(void *)req->strings;
     off += (size_t)desc->filter_count * sizeof(SDL_DialogFileFilter);
@@ -3695,3 +3717,24 @@ void *lnv_sdl_drag_state_for_test_(const LnvPlatform *p)
     return (p != NULL && p->kind == LNV_PLATFORM_BACKEND_SDL3) ? lnv_sdl_const_(p)->drag_state : NULL;
 }
 #endif
+
+void *lnv_sdl_dialog_make_req_for_test_(LnvPlatform *p, uint64_t request_id)
+{
+    LnvSdl_ *s = (p != NULL && p->kind == LNV_PLATFORM_BACKEND_SDL3) ? lnv_sdl_(p) : NULL;
+    LnvSdlDialog_ *req;
+    if (s == NULL) return NULL;
+    req = (LnvSdlDialog_ *)SDL_malloc(sizeof(LnvSdlDialog_));
+    if (req == NULL) return NULL;
+    SDL_zerop(req);
+    req->request_id = request_id;
+    req->event_type = s->dialog_type;
+#if defined(_WIN32)
+    req->owner_tid = GetCurrentThreadId();
+#endif
+    return req;
+}
+
+void lnv_sdl_dialog_fire_cb_for_test_(void *req, const char *const *filelist, int filter)
+{
+    if (req != NULL) lnv_sdl_dialog_callback_(req, filelist, filter);
+}

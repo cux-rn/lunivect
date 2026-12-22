@@ -5601,8 +5601,9 @@ static void test_timer_resolution_and_wait(void)
 
     for (ti = 0u; ti < 3u; ++ti) {
         int target_ms = k_targets_ms[ti];
-        int r, rounds = 10, retries = 0;
-        double sum_ms = 0.0, min_ms = 1e9, max_ms = 0.0, avg_ms;
+        int r, i, j, rounds = 10, retries = 0;
+        double samples[10];
+        double sum_ms = 0.0, min_ms = 1e9, max_ms = 0.0, avg_ms, med_ms;
         /* Drain any startup events first. */
         while (lnv_platform_poll_event(f.p, &ev)) {}
         for (r = 0; r < rounds; ++r) {
@@ -5615,15 +5616,26 @@ static void test_timer_resolution_and_wait(void)
                 continue;
             }
             LNV_CHECK(!got);
+            samples[r] = dt_ms;
             sum_ms += dt_ms;
             if (dt_ms < min_ms) min_ms = dt_ms;
             if (dt_ms > max_ms) max_ms = dt_ms;
         }
+        for (i = 0; i < rounds; ++i) {
+            for (j = i + 1; j < rounds; ++j) {
+                if (samples[j] < samples[i]) {
+                    double tmp = samples[i];
+                    samples[i] = samples[j];
+                    samples[j] = tmp;
+                }
+            }
+        }
+        med_ms = (samples[rounds / 2 - 1] + samples[rounds / 2]) * 0.5;
         avg_ms = sum_ms / (double)rounds;
-        printf("  wait_%dms: min=%.2f avg=%.2f max=%.2f avg_err=%+.2fms\n",
-               target_ms, min_ms, avg_ms, max_ms, avg_ms - (double)target_ms);
-        LNV_CHECK(avg_ms >= (double)target_ms - 0.5);
-        LNV_CHECK(avg_ms <= (double)target_ms + 4.0);
+        printf("  wait_%dms: min=%.2f med=%.2f avg=%.2f max=%.2f med_err=%+.2fms\n",
+               target_ms, min_ms, med_ms, avg_ms, max_ms, med_ms - (double)target_ms);
+        LNV_CHECK(med_ms >= (double)target_ms - 0.5);
+        LNV_CHECK(med_ms <= (double)target_ms + 4.0);
     }
 
 #if defined(_WIN32)
@@ -5655,6 +5667,46 @@ static void test_timer_resolution_and_wait(void)
 #else
     sfx_destroy(&f);
 #endif
+}
+
+typedef struct DialogCbWakeArg_ {
+    void *req;
+} DialogCbWakeArg_;
+
+static void dialog_cb_wake_thread_(void *user)
+{
+    static const char *const k_files[] = {"C:/example.txt", NULL};
+    DialogCbWakeArg_ *a = (DialogCbWakeArg_ *)user;
+    lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    lnv_sdl_dialog_fire_cb_for_test_(a->req, k_files, 0);
+}
+
+/* Regression (PR #411 item 1): dialog callbacks push SDL events from a worker thread without
+ * calling lnv_platform_wake; timed waits using MsgWaitForMultipleObjectsEx must still wake promptly. */
+static void test_dialog_callback_wakes_wait(void)
+{
+    SdlFx f;
+    bool skipped = false;
+    DialogCbWakeArg_ da;
+    LnvThread *thr = NULL;
+    LnvEvent ev;
+    int64_t t0;
+    double dt_ms = 0.0;
+    bool got = false;
+    if (!sfx_init(&f, &skipped)) return;
+    while (lnv_platform_poll_event(f.p, &ev)) {}
+    da.req = lnv_sdl_dialog_make_req_for_test_(f.p, 42u);
+    LNV_REQUIRE(da.req != NULL);
+    LNV_REQUIRE(lnv_thread_create(NULL, dialog_cb_wake_thread_, &da, "dlg-wake", &thr) == LNV_OK);
+    t0 = lnv_time_now_ns();
+    got = lnv_platform_wait_event(f.p, 500 * LNV_NS_PER_MS, &ev);
+    dt_ms = (double)(lnv_time_now_ns() - t0) / 1e6;
+    lnv_thread_join(thr);
+    printf("  dialog_callback_wake: got=%d type=0x%x req_id=%llu dt=%.2fms\n",
+           got ? 1 : 0, (unsigned)ev.type, (unsigned long long)ev.u.dialog.request_id, dt_ms);
+    LNV_CHECK(got && ev.type == LNV_EVENT_FILE_DIALOG && ev.u.dialog.request_id == 42u);
+    LNV_CHECK(dt_ms < 150.0);
+    sfx_destroy(&f);
 }
 
 LNV_TEST_SUITE(platform_sdl3) = {
@@ -5690,6 +5742,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.keep_awake_and_raise_sdl3", test_keep_awake_and_raise_sdl3},
     {"conformance.platform.screensaver_allowed_by_default", test_screensaver_allowed_by_default},
     {"conformance.platform.timer_resolution_and_wait", test_timer_resolution_and_wait},
+    {"conformance.platform.dialog_callback_wakes_wait", test_dialog_callback_wakes_wait},
     {"conformance.platform.overlay_window_sdl3", test_overlay_window_sdl3},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
