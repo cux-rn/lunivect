@@ -6410,25 +6410,35 @@ static void test_media_controls_sdl3(void)
                 tl.playback_rate = 1.0;
                 tl.sampled_mono_ns = lnv_time_now_ns() - 10000000000ll; /* 10s ago -> extrapolated >= 39s */
                 LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
-                Sleep(100);
-                if (SUCCEEDED(sess->lpVtbl->GetTimelineProperties(sess, &stl)) && stl != NULL) {
-                    LnvTestTS_ p_ts = {0};
-                    if (SUCCEEDED(stl->lpVtbl->get_Position(stl, &p_ts))) {
-                        LNV_CHECK(p_ts.duration >= 390000000ll);
+                /* The broker passes changes on asynchronously: ask until they have arrived. */
+                {
+                    int64_t pos = 0;
+                    int tries;
+                    for (tries = 0; tries < 100; ++tries) {
+                        Sleep(30);
+                        if (SUCCEEDED(sess->lpVtbl->GetTimelineProperties(sess, &stl)) && stl != NULL) {
+                            LnvTestTS_ p_ts = {0};
+                            if (SUCCEEDED(stl->lpVtbl->get_Position(stl, &p_ts))) pos = p_ts.duration;
+                            stl->lpVtbl->base.Release(stl);
+                            stl = NULL;
+                        }
+                        b_pos = b_rate = b_shuf = b_rep = 0u;
+                        if (SUCCEEDED(sess->lpVtbl->GetPlaybackInfo(sess, &pbi)) && pbi != NULL) {
+                            if (SUCCEEDED(pbi->lpVtbl->get_Controls(pbi, &ctrl)) && ctrl != NULL) {
+                                (void)ctrl->lpVtbl->get_IsPlaybackPositionEnabled(ctrl, &b_pos);
+                                (void)ctrl->lpVtbl->get_IsPlaybackRateEnabled(ctrl, &b_rate);
+                                (void)ctrl->lpVtbl->get_IsShuffleEnabled(ctrl, &b_shuf);
+                                (void)ctrl->lpVtbl->get_IsRepeatEnabled(ctrl, &b_rep);
+                                ctrl->lpVtbl->base.Release(ctrl);
+                                ctrl = NULL;
+                            }
+                            pbi->lpVtbl->base.Release(pbi);
+                            pbi = NULL;
+                        }
+                        if (pos >= 390000000ll && b_pos != 0u && b_rate != 0u && b_shuf != 0u && b_rep != 0u) break;
                     }
-                    stl->lpVtbl->base.Release(stl);
-                    stl = NULL;
-                }
-                if (SUCCEEDED(sess->lpVtbl->GetPlaybackInfo(sess, &pbi)) && pbi != NULL) {
-                    if (SUCCEEDED(pbi->lpVtbl->get_Controls(pbi, &ctrl)) && ctrl != NULL) {
-                        (void)ctrl->lpVtbl->get_IsPlaybackPositionEnabled(ctrl, &b_pos);
-                        (void)ctrl->lpVtbl->get_IsPlaybackRateEnabled(ctrl, &b_rate);
-                        (void)ctrl->lpVtbl->get_IsShuffleEnabled(ctrl, &b_shuf);
-                        (void)ctrl->lpVtbl->get_IsRepeatEnabled(ctrl, &b_rep);
-                        LNV_CHECK(b_pos != 0u && b_rate != 0u && b_shuf != 0u && b_rep != 0u);
-                        ctrl->lpVtbl->base.Release(ctrl);
-                    }
-                    pbi->lpVtbl->base.Release(pbi);
+                    LNV_CHECK(pos >= 390000000ll);
+                    LNV_CHECK(b_pos != 0u && b_rate != 0u && b_shuf != 0u && b_rep != 0u);
                 }
                 /* Inbound Pause & SetPosition. */
                 if (SUCCEEDED(sess->lpVtbl->TryPauseAsync(sess, &mop)) && mop != NULL) {

@@ -9,9 +9,22 @@
 
 #include <locale.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Append formatted text; the test fails when it does not fit. */
+static void append_(char *buf, size_t cap, size_t *off, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+    va_start(ap, fmt);
+    n = vsnprintf(buf + *off, cap - *off, fmt, ap);
+    va_end(ap);
+    LNV_REQUIRE(n >= 0 && (size_t)n < cap - *off);
+    *off += (size_t)n;
+}
 
 static float f16_to_f32_(uint16_t h)
 {
@@ -286,10 +299,10 @@ static void test_cube_lut_1d_resample_4096_and_large_domain(void)
 
     buf = (char *)malloc(cap);
     LNV_REQUIRE(buf != NULL);
-    off += (size_t)snprintf(buf + off, cap - off, "LUT_1D_SIZE 5000\nDOMAIN_MIN 0.25 0.0 0.0\nDOMAIN_MAX 0.75 1.0 1.0\n");
+    append_(buf, cap, &off, "LUT_1D_SIZE 5000\nDOMAIN_MIN 0.25 0.0 0.0\nDOMAIN_MAX 0.75 1.0 1.0\n");
     for (i = 0u; i < 5000u; ++i) {
         double v = (double)i / 4999.0;
-        off += (size_t)snprintf(buf + off, cap - off, "%.6f %.6f %.6f\n", v, v, v);
+        append_(buf, cap, &off, "%.6f %.6f %.6f\n", v, v, v);
     }
     LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
     LNV_CHECK_OK(lnv_cube_lut_parse(ctx, NULL, buf, off, &lut));
