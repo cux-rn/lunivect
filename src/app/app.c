@@ -78,6 +78,10 @@ struct LnvWindow {
     float cap_fps;                /* used only when cap_mode == LNV_FRAME_RATE_CAP_FIXED */
     LnvAppFrameCapState_ cap;     /* zero overhead when cap_mode == NONE (period_ns == 0) */
     int64_t cap_wake_ns;          /* earliest due time while deferred in current iteration */
+    LnvPresentCallback present_cb; /* RFC-0033 §2.2; NULL = zero overhead */
+    void *present_cb_user;
+    LnvAppPresentQueue_ present_q; /* only touched when present_cb != NULL */
+    bool present_feedback_active;  /* true while swapchain feedback is enabled on w->sc */
     LnvColor8 platform_bg;       /* last colour given to the platform window (RFC-0003 Rev 2) */
     void *user;
     uint64_t frame_number;
@@ -619,6 +623,23 @@ static void lnv_app_maybe_ack_sync_(LnvApp *app, uint32_t window_id, uint32_t ev
     }
 }
 
+static void lnv_app_poll_present_feedback_(LnvApp *app, LnvWindow *w, int64_t now_ns, bool flush_all);
+
+static void lnv_app_sync_present_feedback_(LnvWindow *w)
+{
+    if (w == NULL) return;
+    if (w->present_cb != NULL && w->sc != NULL) {
+        if (!w->present_feedback_active) {
+            if (lnv_gpu_swapchain_set_present_feedback(w->sc, true) == LNV_OK) {
+                w->present_feedback_active = true;
+            }
+        }
+    } else if (w->sc != NULL && w->present_feedback_active) {
+        (void)lnv_gpu_swapchain_set_present_feedback(w->sc, false);
+        w->present_feedback_active = false;
+    }
+}
+
 static void lnv_app_retire_swapchain_(LnvApp *app, LnvWindow *w)
 {
     if (app == NULL || w == NULL || w->sc == NULL) return;
@@ -626,6 +647,11 @@ static void lnv_app_retire_swapchain_(LnvApp *app, LnvWindow *w)
         w->sc_retire_pending = true;
         return;
     }
+    if (w->present_cb != NULL && w->present_q.count > 0u) {
+        lnv_app_poll_present_feedback_(app, w, lnv_time_now_ns(), true);
+    }
+    w->present_feedback_active = false;
+    if (w->sc == NULL) return;
     lnv_gpu_swapchain_destroy(w->sc);
     w->sc = NULL;
     w->sc_retire_pending = false;
@@ -679,7 +705,11 @@ static LnvResult lnv_app_ensure_swapchain_(LnvApp *app, LnvWindow *w, int32_t pw
     sd.present_mode = w->present_mode;
     sd.debug_name = w->is_floating_aux ? "Floating" : "Window";
     r = lnv_gpu_swapchain_create(app->device, &sd, &w->sc);
-    if (r == LNV_OK) w->format = lnv_gpu_swapchain_format(w->sc);
+    if (r == LNV_OK) {
+        w->format = lnv_gpu_swapchain_format(w->sc);
+        w->present_feedback_active = false;
+        lnv_app_sync_present_feedback_(w);
+    }
     return r;
 }
 
@@ -1378,6 +1408,223 @@ static void lnv_app_refresh_window_cap_(LnvApp *app, LnvWindow *w)
     }
 }
 
+/* ==== Bounded ordered present feedback queue (RFC-0033 §2.2) ================================== */
+
+void lnv_app_present_queue_clear_(LnvAppPresentQueue_ *q)
+{
+    if (q == NULL) return;
+    q->head = 0u;
+    q->count = 0u;
+}
+
+int64_t lnv_app_present_idle_cap_ns_(int64_t refresh_period_ns)
+{
+    int64_t four_r;
+    if (refresh_period_ns <= 0) return LNV_APP_PRESENT_MAX_WAIT_NS;
+    if (refresh_period_ns > LNV_APP_PRESENT_MAX_WAIT_NS / 4) return LNV_APP_PRESENT_MAX_WAIT_NS;
+    four_r = refresh_period_ns * 4;
+    return (four_r < LNV_APP_PRESENT_MAX_WAIT_NS) ? four_r : LNV_APP_PRESENT_MAX_WAIT_NS;
+}
+
+static void lnv_app_present_fill_info_(const LnvAppPendingPresent_ *e, uint32_t window_id,
+                                       bool use_feedback, LnvPresentInfo *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->size = (uint32_t)sizeof(*out);
+    out->window_id = window_id;
+    out->frame_number = e->frame_number;
+    out->t_submit_end_ns = e->t_submit_end_ns;
+    out->refresh_period_ns = e->refresh_period_ns;
+    if (use_feedback && e->feedback_ready) {
+        out->flags = e->flags;
+        out->actual_display_ns = e->actual_display_ns;
+        if ((out->flags & LNV_PRESENT_INFO_DISPLAY_TIME_VALID) == 0u || out->actual_display_ns < 0) {
+            out->flags &= ~LNV_PRESENT_INFO_DISPLAY_TIME_VALID;
+            out->actual_display_ns = -1;
+        }
+    } else {
+        out->flags = 0u;
+        out->actual_display_ns = -1;
+    }
+}
+
+bool lnv_app_present_queue_push_sc_(LnvAppPresentQueue_ *q, uint32_t window_id,
+                                    uint64_t frame_number, uint64_t sc_present,
+                                    int64_t t_submit_end_ns, int64_t refresh_period_ns,
+                                    int64_t wait_refresh_ns, LnvPresentInfo *out_evicted)
+{
+    bool evicted = false;
+    uint32_t tail;
+    int64_t wait_cap;
+    LnvAppPendingPresent_ *e;
+    if (q == NULL) return false;
+    if (q->count >= LNV_APP_PRESENT_QUEUE_CAP) {
+        /* Drop oldest pending hardware timestamp while emitting an ordered -1 record so
+         * the "strictly once per frame in ascending frame_number order" contract holds. */
+        if (out_evicted != NULL) {
+            lnv_app_present_fill_info_(&q->items[q->head], window_id, false, out_evicted);
+        }
+        q->head = (q->head + 1u) % LNV_APP_PRESENT_QUEUE_CAP;
+        q->count--;
+        q->overflow_count++;
+        evicted = true;
+    }
+    tail = (q->head + q->count) % LNV_APP_PRESENT_QUEUE_CAP;
+    e = &q->items[tail];
+    e->frame_number = frame_number;
+    e->sc_present = sc_present;
+    e->t_submit_end_ns = t_submit_end_ns;
+    e->refresh_period_ns = (refresh_period_ns > 0) ? refresh_period_ns : 0;
+    wait_cap = lnv_app_present_idle_cap_ns_((wait_refresh_ns > 0) ? wait_refresh_ns : e->refresh_period_ns);
+    e->deadline_ns = (t_submit_end_ns <= INT64_MAX - wait_cap) ? (t_submit_end_ns + wait_cap) : INT64_MAX;
+    e->actual_display_ns = -1;
+    e->flags = 0u;
+    e->feedback_ready = false;
+    q->count++;
+    return evicted;
+}
+
+bool lnv_app_present_queue_push_(LnvAppPresentQueue_ *q, uint32_t window_id,
+                                 uint64_t frame_number, int64_t t_submit_end_ns,
+                                 int64_t refresh_period_ns, LnvPresentInfo *out_evicted)
+{
+    return lnv_app_present_queue_push_sc_(q, window_id, frame_number, frame_number,
+                                          t_submit_end_ns, refresh_period_ns,
+                                          refresh_period_ns, out_evicted);
+}
+
+bool lnv_app_present_queue_complete_(LnvAppPresentQueue_ *q, uint64_t frame_number,
+                                     int64_t actual_display_ns, uint32_t flags)
+{
+    uint32_t i;
+    if (q == NULL) return false;
+    for (i = 0u; i < q->count; ++i) {
+        LnvAppPendingPresent_ *e = &q->items[(q->head + i) % LNV_APP_PRESENT_QUEUE_CAP];
+        if (e->frame_number == frame_number) {
+            e->feedback_ready = true;
+            e->flags = flags & (LNV_PRESENT_INFO_DISPLAY_TIME_VALID | LNV_PRESENT_INFO_DROPPED);
+            if ((e->flags & LNV_PRESENT_INFO_DISPLAY_TIME_VALID) != 0u && actual_display_ns >= 0) {
+                e->actual_display_ns = actual_display_ns;
+            } else {
+                e->flags &= ~LNV_PRESENT_INFO_DISPLAY_TIME_VALID;
+                e->actual_display_ns = -1;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool lnv_app_present_queue_apply_feedback_(LnvAppPresentQueue_ *q, uint64_t sc_present,
+                                           int64_t display_ns, uint32_t gpu_flags)
+{
+    uint32_t i;
+    bool matched = false;
+    if (q == NULL || q->count == 0u || sc_present == 0u) return false;
+    for (i = 0u; i < q->count; ++i) {
+        LnvAppPendingPresent_ *e = &q->items[(q->head + i) % LNV_APP_PRESENT_QUEUE_CAP];
+        if (e->sc_present < sc_present) {
+            /* RFC-0033 §2.3 rule: feedback for present N guarantees earlier pending presents < N
+             * will never receive hardware feedback, so flush them immediately with -1. */
+            if (!e->feedback_ready) {
+                e->feedback_ready = true;
+                e->flags = 0u;
+                e->actual_display_ns = -1;
+            }
+            continue;
+        }
+        if (e->sc_present == sc_present) {
+            uint32_t pf = 0u;
+            if ((gpu_flags & LNV_GPU_PRESENT_FEEDBACK_DROPPED) != 0u) {
+                pf |= LNV_PRESENT_INFO_DROPPED;
+            }
+            if ((pf & LNV_PRESENT_INFO_DROPPED) == 0u && display_ns >= 0) {
+                pf |= LNV_PRESENT_INFO_DISPLAY_TIME_VALID;
+                e->actual_display_ns = display_ns;
+            } else {
+                e->actual_display_ns = -1;
+            }
+            e->flags = pf;
+            e->feedback_ready = true;
+            matched = true;
+            break;
+        }
+        break;
+    }
+    return matched;
+}
+
+bool lnv_app_present_queue_pop_ready_(LnvAppPresentQueue_ *q, uint32_t window_id,
+                                      int64_t now_ns, LnvPresentInfo *out_info)
+{
+    LnvAppPendingPresent_ *e;
+    if (q == NULL || q->count == 0u) return false;
+    e = &q->items[q->head];
+    if (!e->feedback_ready && now_ns < e->deadline_ns) return false;
+    if (out_info != NULL) {
+        lnv_app_present_fill_info_(e, window_id, e->feedback_ready, out_info);
+    }
+    q->head = (q->head + 1u) % LNV_APP_PRESENT_QUEUE_CAP;
+    q->count--;
+    return true;
+}
+
+bool lnv_app_present_queue_pop_force_(LnvAppPresentQueue_ *q, uint32_t window_id,
+                                      LnvPresentInfo *out_info)
+{
+    LnvAppPendingPresent_ *e;
+    if (q == NULL || q->count == 0u) return false;
+    e = &q->items[q->head];
+    if (out_info != NULL) {
+        lnv_app_present_fill_info_(e, window_id, e->feedback_ready, out_info);
+    }
+    q->head = (q->head + 1u) % LNV_APP_PRESENT_QUEUE_CAP;
+    q->count--;
+    return true;
+}
+
+int64_t lnv_app_present_queue_earliest_deadline_(const LnvAppPresentQueue_ *q, int64_t now_ns)
+{
+    const LnvAppPendingPresent_ *e;
+    if (q == NULL || q->count == 0u) return INT64_MAX;
+    e = &q->items[q->head];
+    if (e->feedback_ready) return now_ns;
+    return e->deadline_ns;
+}
+
+static void lnv_app_deliver_present_info_(LnvApp *app, LnvWindow *w, const LnvPresentInfo *info)
+{
+    LnvPresentCallback cb;
+    void *cb_user;
+    if (app == NULL || w == NULL || w->dead || w->present_cb == NULL || info == NULL) return;
+    cb = w->present_cb;
+    cb_user = w->present_cb_user;
+    app->depth++;
+    cb(info, cb_user);
+    app->depth--;
+}
+
+static void lnv_app_poll_present_feedback_(LnvApp *app, LnvWindow *w, int64_t now_ns, bool flush_all)
+{
+    LnvPresentInfo info;
+    if (app == NULL || w == NULL || w->dead || w->present_cb == NULL) return;
+    if (w->present_q.count == 0u) return;
+    if (w->present_feedback_active && w->sc != NULL) {
+        LnvGpuPresentFeedback fb[64];
+        uint32_t i, n = lnv_gpu_swapchain_poll_present_feedback(w->sc, fb, 64u);
+        for (i = 0u; i < n; ++i) {
+            (void)lnv_app_present_queue_apply_feedback_(&w->present_q, fb[i].present,
+                                                        fb[i].display_ns, fb[i].flags);
+        }
+    }
+    while (!w->dead && w->present_cb != NULL) {
+        bool ok = flush_all ? lnv_app_present_queue_pop_force_(&w->present_q, w->id, &info)
+                            : lnv_app_present_queue_pop_ready_(&w->present_q, w->id, now_ns, &info);
+        if (!ok) break;
+        lnv_app_deliver_present_info_(app, w, &info);
+    }
+}
+
 /* The refresh period of the main display (09 §4 needs a period). 60 Hz when unknown. */
 static void lnv_app_update_refresh_(LnvApp *app)
 {
@@ -1791,7 +2038,13 @@ static void lnv_app_recover_(LnvApp *app)
         for (w = app->windows; w != NULL; w = w->next) {
             w->dirty = true;
             w->blocked = false;
-            if (!w->dead && w->ui != NULL) lnv_ui_invalidate(w->ui);
+            if (!w->dead) {
+                if (w->ui != NULL) lnv_ui_invalidate(w->ui);
+                /* Sync feedback state after recovery: covers callbacks registered during device loss
+                 * and recovery-time re-enable failures where recovery.c cleared sc->feedback_enabled. */
+                w->present_feedback_active = false;
+                lnv_app_sync_present_feedback_(w);
+            }
         }
         LNV_LOG_INFOF(app->ctx, "app", "GPU device recovered (generation %llu)",
                       (unsigned long long)lnv_gpu_device_generation(app->device));
@@ -2059,6 +2312,35 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
             app->counters.frames++;
             if (live) app->counters.live_resize_frames++;
             lnv_app_record_stats_(app, &st, finfo.frame);
+            if (w->present_cb != NULL) {
+                /* RFC-0033 §2.2 / §2.3: deliver strictly once per presented frame after end_frame. */
+                int64_t refresh_ns = (w->cap_mode != LNV_FRAME_RATE_CAP_NONE && w->cap.period_ns > 0)
+                                         ? w->cap.period_ns
+                                         : ((w->cap.refresh_ns > 0) ? w->cap.refresh_ns : app->refresh_ns);
+                int64_t wait_refresh_ns = (w->cap.refresh_ns > 0) ? w->cap.refresh_ns : app->refresh_ns;
+                if (w->present_feedback_active && w->sc != NULL) {
+                    LnvPresentInfo evicted;
+                    uint64_t sc_present = lnv_gpu_swapchain_present_count(w->sc);
+                    if (lnv_app_present_queue_push_sc_(&w->present_q, w->id, w->frame_number,
+                                                       sc_present, st.t_present_end_ns,
+                                                       refresh_ns, wait_refresh_ns, &evicted)) {
+                        lnv_app_deliver_present_info_(app, w, &evicted);
+                    }
+                    lnv_app_poll_present_feedback_(app, w, st.t_present_end_ns, false);
+                } else {
+                    LnvPresentInfo info;
+                    memset(&info, 0, sizeof(info));
+                    info.size = (uint32_t)sizeof(info);
+                    info.window_id = w->id;
+                    info.flags = 0u;
+                    info.reserved = 0u;
+                    info.frame_number = w->frame_number;
+                    info.t_submit_end_ns = st.t_present_end_ns;
+                    info.actual_display_ns = -1;
+                    info.refresh_period_ns = refresh_ns;
+                    lnv_app_deliver_present_info_(app, w, &info);
+                }
+            }
         }
     }
     return r;
@@ -2077,6 +2359,10 @@ static void lnv_window_free_(LnvWindow *w)
     LnvApp *app = w->app;
     LnvWindow **link;
     if (app->focused_window_id == w->id) app->focused_window_id = 0u;
+    w->present_cb = NULL;
+    w->present_cb_user = NULL;
+    lnv_app_present_queue_clear_(&w->present_q);
+    w->present_feedback_active = false;
     for (link = &app->windows; *link != NULL; link = &(*link)->next) {
         if (*link == w) {
             *link = w->next;
@@ -2258,10 +2544,23 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
             if (timeout < 0) timeout = 0;
         }
         for (w = app->windows; w != NULL; w = w->next) {
+            if (w->dead) continue;
+            if (w->present_cb != NULL && w->present_q.count > 0u) {
+                lnv_app_poll_present_feedback_(app, w, t_wait_end, false);
+                if (w->dead) continue;
+            }
             if (w->cap_deferred && w->cap_wake_ns > 0) {
                 int64_t cap_t = w->cap_wake_ns - t_wait_end;
                 if (cap_t < 0) cap_t = 0;
                 if (timeout < 0 || cap_t < timeout) timeout = cap_t;
+            }
+            if (w->present_cb != NULL && w->present_q.count > 0u) {
+                int64_t p_dl = lnv_app_present_queue_earliest_deadline_(&w->present_q, t_wait_end);
+                if (p_dl < INT64_MAX) {
+                    int64_t p_t = p_dl - t_wait_end;
+                    if (p_t < 0) p_t = 0;
+                    if (timeout < 0 || p_t < timeout) timeout = p_t;
+                }
             }
         }
         if (app->lost) {
@@ -2276,6 +2575,13 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     /* 2. sample input */
     lnv_app_drain_events_(app);
     t_input = lnv_time_now_ns();
+    if (!app->lost && app->fatal == LNV_OK) {
+        for (w = app->windows; w != NULL; w = w->next) {
+            if (!w->dead && w->present_cb != NULL && w->present_q.count > 0u) {
+                lnv_app_poll_present_feedback_(app, w, t_input, false);
+            }
+        }
+    }
     /* Clear deferral for any window whose cap deadline arrived during wait_event. */
     for (w = app->windows; w != NULL; w = w->next) {
         if (w->cap_deferred && w->cap_mode != LNV_FRAME_RATE_CAP_NONE && t_input >= w->cap_wake_ns) {
@@ -3038,6 +3344,25 @@ LnvResult lnv_window_frame_rate_cap(const LnvWindow *window, LnvFrameRateCapMode
     }
     if (out_mode != NULL) *out_mode = window->cap_mode;
     if (out_fps != NULL) *out_fps = window->cap_fps;
+    return LNV_OK;
+}
+
+LnvResult lnv_window_set_present_callback(LnvWindow *window, LnvPresentCallback callback, void *user)
+{
+    LnvResult r;
+    if (window == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_app_enter_(window->app, "lnv_window_set_present_callback");
+    if (r != LNV_OK) return r;
+    if (window->dead) {
+        return lnv_context_fail(window->app->ctx, LNV_ERR_PRECONDITION,
+                                "lnv_window_set_present_callback: window already destroyed");
+    }
+    window->present_cb = callback;
+    window->present_cb_user = (callback != NULL) ? user : NULL;
+    if (callback == NULL) {
+        lnv_app_present_queue_clear_(&window->present_q);
+    }
+    lnv_app_sync_present_feedback_(window);
     return LNV_OK;
 }
 

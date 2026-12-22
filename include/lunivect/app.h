@@ -352,6 +352,67 @@ LNV_API LnvResult lnv_window_frame_rate_cap(const LnvWindow *window,
                                             float *out_fps);
 
 /**
+ * Flags describing an `LnvPresentInfo` presentation feedback record (RFC-0033 §2.2).
+ * @stability experimental
+ */
+typedef uint32_t LnvPresentInfoFlags;
+#define LNV_PRESENT_INFO_DISPLAY_TIME_VALID (1u << 0) /* actual_display_ns comes from hardware/OS timing */
+#define LNV_PRESENT_INFO_DROPPED            (1u << 1) /* backend reported frame dropped or superseded */
+
+/**
+ * Per-frame presentation notification payload delivered by `LnvPresentCallback` (RFC-0033 §2.2).
+ * Naturally aligned, zero internal or trailing padding (48 bytes).
+ * @stability experimental
+ */
+typedef struct LnvPresentInfo {
+    uint32_t size;                 /* = sizeof(LnvPresentInfo) */
+    uint32_t window_id;
+    uint32_t flags;                /* LnvPresentInfoFlags */
+    uint32_t reserved;             /* must be 0; eliminates trailing padding */
+    uint64_t frame_number;         /* matches LnvFrameStats::frame_number (monotonic per window) */
+    int64_t t_submit_end_ns;       /* lnv_gpu_swapchain_present return time (lnv_time_now_ns domain) */
+    int64_t actual_display_ns;     /* valid only when flags & DISPLAY_TIME_VALID; otherwise -1 */
+    int64_t refresh_period_ns;     /* target or display refresh period; 0 if unknown */
+} LnvPresentInfo;
+
+LNV_STATIC_ASSERT(sizeof(LnvPresentInfo) == 48u, "LnvPresentInfo must be 48 bytes with zero padding");
+LNV_STATIC_ASSERT(offsetof(LnvPresentInfo, size) == 0u, "LnvPresentInfo.size offset");
+LNV_STATIC_ASSERT(offsetof(LnvPresentInfo, window_id) == 4u, "LnvPresentInfo.window_id offset");
+LNV_STATIC_ASSERT(offsetof(LnvPresentInfo, flags) == 8u, "LnvPresentInfo.flags offset");
+LNV_STATIC_ASSERT(offsetof(LnvPresentInfo, reserved) == 12u, "LnvPresentInfo.reserved offset");
+LNV_STATIC_ASSERT(offsetof(LnvPresentInfo, frame_number) == 16u, "LnvPresentInfo.frame_number offset");
+LNV_STATIC_ASSERT(offsetof(LnvPresentInfo, t_submit_end_ns) == 24u, "LnvPresentInfo.t_submit_end_ns offset");
+LNV_STATIC_ASSERT(offsetof(LnvPresentInfo, actual_display_ns) == 32u, "LnvPresentInfo.actual_display_ns offset");
+LNV_STATIC_ASSERT(offsetof(LnvPresentInfo, refresh_period_ns) == 40u, "LnvPresentInfo.refresh_period_ns offset");
+
+/**
+ * Callback invoked on the app thread once per presented frame in ascending `frame_number` order (RFC-0033 §2.2).
+ * `info` is valid only for the duration of the call.
+ * @stability experimental
+ */
+typedef void (*LnvPresentCallback)(const LnvPresentInfo *info, void *user);
+
+/**
+ * Register or clear (`callback == NULL`) the per-window present notification callback (RFC-0033 §2.2).
+ * Invoked on the app thread strictly once per presented frame, in ascending `frame_number` order.
+ * Backends without deferred timestamps invoke right after `lnv_gpu_swapchain_present` returns (outside
+ * the GPU frame) with `actual_display_ns = -1` and `LNV_PRESENT_INFO_DISPLAY_TIME_VALID` clear.
+ * Backends with deferred timestamps (D3D11, D3D12, Metal) invoke when feedback arrives, or with
+ * `actual_display_ns = -1` once the `min(4 * monitor_refresh_ns, 100 ms)` deadline expires (or when an
+ * ordered later frame arrives first). Vulkan and GLES3 currently report no deferred timestamps.
+ * Re-entrancy: calling `lnv_window_destroy` / `lnv_window_set_present_callback` inside the callback
+ * follows `LnvApp`'s existing `app->depth` deferred-destroy rules.
+ * @ownership Borrows `window` and `user`; `info` is valid only for the duration of the call.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL `window`),
+ *         LNV_ERR_PRECONDITION (`window` already destroyed), or LNV_ERR_WRONG_THREAD.
+ * @thread app thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_window_set_present_callback(LnvWindow *window,
+                                                  LnvPresentCallback callback,
+                                                  void *user);
+
+/**
  * Return whether the OS accessibility bridge (Windows UIA) is currently active on `window` (RFC-0017 §4.1).
  * Returns false on platforms without a bridge, when LNV_PLATFORM_WINDOW_NO_A11Y is set, when
  * UIAutomationCore.dll is unavailable, or when the UI thread was already initialized as MTA
