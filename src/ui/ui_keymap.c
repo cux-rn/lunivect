@@ -88,11 +88,20 @@ static bool km_chord_valid_(LnvKeyChord c)
 
 static bool km_is_pure_modifier_(LnvKey key, uint32_t scancode)
 {
-    LNV_UNUSED(key);
-    return scancode == LNV_SCANCODE_LCTRL || scancode == LNV_SCANCODE_RCTRL ||
-           scancode == LNV_SCANCODE_LSHIFT || scancode == LNV_SCANCODE_RSHIFT ||
-           scancode == LNV_SCANCODE_LALT || scancode == LNV_SCANCODE_RALT ||
-           scancode == LNV_SCANCODE_LSUPER || scancode == LNV_SCANCODE_RSUPER;
+    uint32_t sc = scancode;
+    if (sc == 0u && (key & LNV_KEY_SCANCODE_MASK) != 0u) {
+        sc = key & ~LNV_KEY_SCANCODE_MASK;
+    }
+    return sc == LNV_SCANCODE_LCTRL || sc == LNV_SCANCODE_RCTRL ||
+           sc == LNV_SCANCODE_LSHIFT || sc == LNV_SCANCODE_RSHIFT ||
+           sc == LNV_SCANCODE_LALT || sc == LNV_SCANCODE_RALT ||
+           sc == LNV_SCANCODE_LSUPER || sc == LNV_SCANCODE_RSUPER ||
+           sc == 57u /* CapsLock */ || sc == 71u /* ScrollLock */ || sc == 83u /* NumLock */;
+}
+
+bool lnv_ui_keymap_is_pure_modifier_(LnvKey key, uint32_t scancode)
+{
+    return km_is_pure_modifier_(key, scancode);
 }
 
 static void km_free_overrides_(LnvUi *ui, LnvVec *vec)
@@ -595,14 +604,27 @@ static void km_mark_menus_dirty_(LnvUi *ui, LnvNode node)
     }
 }
 
+static void km_mark_all_menus_dirty_(LnvUi *ui)
+{
+    size_t i;
+    lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    km_mark_menus_dirty_(ui, ui->root);
+    for (i = 0u; i < ui->popups.count; ++i) {
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        if (pe->content.id != 0u) {
+            lnv_uistyle_mark_subtree_dirty_(ui, pe->content);
+            km_mark_menus_dirty_(ui, pe->content);
+        }
+    }
+}
+
 static void km_notify_all_named_(LnvUi *ui, const char *name)
 {
     LnvVec snaps;
     LnvVec handles;
     size_t i;
-    /* Mark style and Menu measure dirty so open/mounted menus update shortcut labels & width. */
-    lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
-    km_mark_menus_dirty_(ui, ui->root);
+    /* Mark style and Menu measure dirty (including open popups) so shortcut labels & widths update. */
+    km_mark_all_menus_dirty_(ui);
     if (ui->cmd_listeners.count == 0u) return;
     lnv_vec_init(&snaps, ui->alloc, sizeof(LnvUiCmdSnap_), LNV_ALIGNOF(LnvUiCmdSnap_));
     lnv_vec_init(&handles, ui->alloc, sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
@@ -627,8 +649,7 @@ static void km_notify_changed_overrides_(LnvUi *ui, const LnvVec *old_ovs, const
     LnvVec snaps;
     LnvVec handles;
     size_t i, j;
-    lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
-    km_mark_menus_dirty_(ui, ui->root);
+    km_mark_all_menus_dirty_(ui);
     if (ui->cmd_listeners.count == 0u) return;
     lnv_vec_init(&snaps, ui->alloc, sizeof(LnvUiCmdSnap_), LNV_ALIGNOF(LnvUiCmdSnap_));
     lnv_vec_init(&handles, ui->alloc, sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));

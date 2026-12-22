@@ -1578,7 +1578,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             ui->suppress_text_time_ns = ev->timestamp_ns;
             break;
         }
-        if (!ev->u.key.repeat || ev->u.key.key != ui->suppress_repeat_key) {
+        if (!lnv_ui_keymap_is_pure_modifier_(ev->u.key.key, ev->u.key.scancode) &&
+            (!ev->u.key.repeat || ev->u.key.key != ui->suppress_repeat_key)) {
             ui->suppress_text_active = false;
             ui->suppress_repeat_key_active = false;
         }
@@ -1586,11 +1587,16 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
          * so a delayed next key (e.g. Ctrl+A after a stall) routes normally to focused widgets. */
         if (ui->chord_pending && ev->timestamp_ns > 0 && ui->chord_deadline_ns <= ev->timestamp_ns) {
             lnv_ui_keymap_cancel_pending_(ui, LNV_KEY_CHORD_CANCEL_TIMEOUT);
+            /* Re-fetch target in case a CANCELLED listener moved focus to another widget. */
+            target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
         }
         lnv_uiev_hide_tooltip_(ui);
         /* While awaiting a second chord stroke, intercept before widgets/popups (RFC-0028 §4.1). */
-        if (ui->chord_pending && lnv_ui_keymap_on_key_down_(ui, ev, ui->cur_altgr_produces_text)) {
-            break;
+        if (ui->chord_pending) {
+            if (lnv_ui_keymap_on_key_down_(ui, ev, ui->cur_altgr_produces_text)) {
+                break;
+            }
+            target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
         }
         if (ev->u.key.key == LNV_KEY_ESCAPE && lnv_uipop_on_escape_(ui, ui->active_viewport)) {
             break;

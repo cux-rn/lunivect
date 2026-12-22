@@ -930,6 +930,7 @@ bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produc
 void lnv_ui_keymap_on_key_up_(LnvUi *ui, LnvKey key);
 void lnv_ui_keymap_cancel_pending_(LnvUi *ui, uint32_t reason);
 void lnv_ui_keymap_flush_timeout_(LnvUi *ui, int64_t now_ns);
+bool lnv_ui_keymap_is_pure_modifier_(LnvKey key, uint32_t scancode);
 
 /* ui_binding.c */
 LnvResult lnv_uibind_init_(LnvUi *ui);

@@ -222,7 +222,9 @@ struct LnvGpuSwapchain {
     LnvAtomicU32 format;
     bool acquired;
     bool needs_resize;            /* true after backend swapchain_resize failure until a resize succeeds */
+    bool feedback_enabled;        /* RFC-0033 §2.3 presentation feedback collection enabled */
     uint64_t acquired_frame;
+    uint64_t present_count;       /* monotonic successful presents since creation (never reset on resize) */
     char name[LNV_GPU_DEBUG_NAME_MAX];
 };
 

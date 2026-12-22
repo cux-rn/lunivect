@@ -531,6 +531,9 @@ static LnvMeasureResult lnv_wtv_measure_(const LnvWidgetSelf *self, LnvConstrain
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     float item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
     LnvMeasureResult m;
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-down");
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-left");
+    lnv_ui_icon_mark_needed_(self->ui, "chevron-right");
     if (st != NULL && st->tree_dirty) {
         (void)lnv_wtv_rebuild_all_(self->ui, st);
     }

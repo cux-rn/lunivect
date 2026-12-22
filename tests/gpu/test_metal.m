@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "render_fx.h"
+#include "lunivect/core/time.h"
 #include "lunivect/gpu_metal.h"
 
 #import <AppKit/AppKit.h>
@@ -213,8 +214,31 @@ static void test_metal_swapchain(void)
         LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
         LNV_CHECK([view.layer isKindOfClass:[CAMetalLayer class]]);
         LNV_CHECK(((CAMetalLayer *)view.layer).contentsScale == want_scale);
-        for (i = 0; i < 4; ++i) {
-            mtl_draw_present_frame(f.dev, sc, 0.2f * (float)i, 0.4f, 0.6f);
+        {
+            uint32_t fb_polls = 0u, fb_valid = 0u, fb_dropped = 0u, k;
+            LnvGpuPresentFeedback fbs[16];
+            uint32_t nfb;
+            LNV_CHECK_OK(lnv_gpu_swapchain_set_present_feedback(sc, true));
+            for (i = 0; i < 6; ++i) {
+                mtl_draw_present_frame(f.dev, sc, 0.15f * (float)i, 0.4f, 0.6f);
+                lnv_sleep_ns(20 * LNV_NS_PER_MS);
+                nfb = lnv_gpu_swapchain_poll_present_feedback(sc, fbs, 16u);
+                fb_polls += nfb;
+                for (k = 0u; k < nfb; ++k) {
+                    if ((fbs[k].flags & LNV_GPU_PRESENT_FEEDBACK_DROPPED) != 0u) fb_dropped++;
+                    else if (fbs[k].display_ns >= 0) fb_valid++;
+                }
+            }
+            lnv_sleep_ns(60 * LNV_NS_PER_MS);
+            nfb = lnv_gpu_swapchain_poll_present_feedback(sc, fbs, 16u);
+            fb_polls += nfb;
+            for (k = 0u; k < nfb; ++k) {
+                if ((fbs[k].flags & LNV_GPU_PRESENT_FEEDBACK_DROPPED) != 0u) fb_dropped++;
+                else if (fbs[k].display_ns >= 0) fb_valid++;
+            }
+            printf("  [metal-fb] present_count=%llu polls=%u valid=%u dropped=%u\n",
+                   (unsigned long long)lnv_gpu_swapchain_present_count(sc), fb_polls, fb_valid, fb_dropped);
+            LNV_CHECK_OK(lnv_gpu_swapchain_set_present_feedback(sc, false));
         }
 
         /* Resize refreshes contentsScale on self-created layer; 0x0 minimized (acquire -> BUSY, wait -> OK). */
