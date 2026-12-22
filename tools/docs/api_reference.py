@@ -32,8 +32,16 @@ def load_declared_modules():
     return set(json.loads(path.read_text(encoding="utf-8")).get("modules", {}))
 
 
+HEADER_MODULE_OVERRIDES = {
+    "media_controls": "platform",  # RFC-0031: lives in Lunivect::Platform, not Lunivect::Media
+}
+
+
 def module_of(rel, declared=None):
     """lunivect/core/x.h, config.h -> core; gpu.h, gpu_d3d11.h, backend/gpu.h -> gpu; ext/x.h -> ext_x or ext."""
+    stem = rel[:-2] if rel.endswith(".h") else rel
+    if stem in HEADER_MODULE_OVERRIDES:
+        return HEADER_MODULE_OVERRIDES[stem]
     parts = rel.split("/")
     if parts[0] == "core" or rel == "config.h":
         return "core"

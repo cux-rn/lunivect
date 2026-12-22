@@ -85,6 +85,9 @@ typedef struct LnvSdl_ {
     float pen_pressure;
     uint32_t detach_fail_mask_for_test;
     void *sys_prefs_state;
+#if defined(__linux__) && !defined(__ANDROID__)
+    void *dbus_state;                  /* shared LnvLinuxDBus_ for system_prefs + MPRIS2 */
+#endif
     void *drag_state;                  /* Cocoa / X11 / Wayland outgoing drag state */
     void *app_menu_state;
     LnvSystemPrefs last_sys_prefs;
@@ -757,6 +760,13 @@ static void lnv_sdl_destroy(LnvPlatform *p)
         }
         s->drag_state = NULL;
     }
+    /* Stop and join the shared D-Bus worker BEFORE freeing sys_prefs_state so no in-flight
+     * callback can dereference freed state (PR #398 item 1). */
+    if (s->dbus_state != NULL) {
+        lnv_linux_dbus_destroy_(p, (LnvLinuxDBus_ *)s->dbus_state);
+        s->dbus_state = NULL;
+    }
+    lnv_linux_system_prefs_detach_bus_(s->sys_prefs_state);
     lnv_linux_system_prefs_destroy_(p, s->sys_prefs_state);
     s->sys_prefs_state = NULL;
 #endif
@@ -824,6 +834,7 @@ static void lnv_sdl_pump_drag_and_prefs_(LnvPlatform *p)
     bool dirty = false;
 #if defined(_WIN32)
     dirty = lnv_win32_system_prefs_take_dirty_(s->sys_prefs_state);
+    if (p->mc_pump != NULL) p->mc_pump(p);
 #elif defined(__APPLE__)
     lnv_cocoa_app_menu_end_pump_(s->app_menu_state);
     lnv_cocoa_drag_pump_(p, s->drag_state);
@@ -838,6 +849,7 @@ static void lnv_sdl_pump_drag_and_prefs_(LnvPlatform *p)
         }
     }
     dirty = lnv_linux_system_prefs_take_dirty_(s->sys_prefs_state);
+    if (p->mc_pump != NULL) p->mc_pump(p);
 #endif
     if (dirty) {
         lnv_sdl_check_system_prefs_changed_(p);
@@ -3657,7 +3669,12 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
 #  endif
         s->app_menu_state = lnv_cocoa_app_menu_init_(p);
 #elif defined(__linux__) && !defined(__ANDROID__)
-        s->sys_prefs_state = lnv_linux_system_prefs_init_(p, first);
+        if (s->dbus_state == NULL) {
+            s->dbus_state = lnv_linux_sdl_ensure_dbus_(p, first);
+        }
+        if (s->dbus_state != NULL) {
+            s->sys_prefs_state = lnv_linux_system_prefs_init_shared_(p, s->dbus_state, first);
+        }
         {
             const char *drv = SDL_GetCurrentVideoDriver();
             if (drv != NULL && strcmp(drv, "x11") == 0) {
@@ -3712,6 +3729,24 @@ void lnv_sdl_get_keep_awake_state_for_test_(const LnvPlatform *p, bool *out_ss_d
 }
 
 #if defined(__linux__) && !defined(__ANDROID__)
+void *lnv_linux_sdl_ensure_dbus_(LnvPlatform *p, uint32_t wake_type)
+{
+    LnvSdl_ *s;
+    if (p == NULL || p->kind != LNV_PLATFORM_BACKEND_SDL3) return NULL;
+    s = lnv_sdl_(p);
+    if (s->dbus_state == NULL) {
+        uint32_t wt = wake_type != 0u ? wake_type : s->wake_type;
+        s->dbus_state = lnv_linux_dbus_create_(p, wt);
+    }
+    return s->dbus_state;
+}
+
+void *lnv_linux_sdl_sys_prefs_state_for_test_(const LnvPlatform *p)
+{
+    if (p == NULL || p->kind != LNV_PLATFORM_BACKEND_SDL3) return NULL;
+    return lnv_sdl_const_(p)->sys_prefs_state;
+}
+
 void *lnv_sdl_drag_state_for_test_(const LnvPlatform *p)
 {
     return (p != NULL && p->kind == LNV_PLATFORM_BACKEND_SDL3) ? lnv_sdl_const_(p)->drag_state : NULL;

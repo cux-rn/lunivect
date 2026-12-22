@@ -107,6 +107,7 @@ bool lnv_app_present_queue_pop_ready_(LnvAppPresentQueue_ *q, uint32_t window_id
 int64_t lnv_app_present_queue_earliest_deadline_(const LnvAppPresentQueue_ *q, int64_t now_ns);
 
 void lnv_app_set_ack_sync_observer_for_test_(void (*fn)(uint32_t event_type, bool any_sc_alive));
+bool lnv_app_swapchain_alive_for_test_(const LnvApp *app, uint32_t window_id);
 void lnv_app_dispatch_event_for_test_(LnvApp *app, const LnvEvent *ev);
 
 LNV_EXTERN_C_END

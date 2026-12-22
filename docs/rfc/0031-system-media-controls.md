@@ -134,12 +134,14 @@ LNV_INLINE LnvMediaTimeline lnv_media_timeline_default(void)
 
 typedef struct LnvMediaControlEventData {
     uint32_t size;                /* = sizeof(LnvMediaControlEventData) */
-    LnvMediaControls *controls;   /* handle that emitted this event (never dereference if destroyed) */
     LnvMediaControlCmd cmd;
+    LnvMediaControls *controls;   /* handle that emitted this event (never dereference if destroyed) */
     LnvMediaControlReason reason;
     bool can_resume;              /* valid when reason == INTERRUPTION (transient loss / interruption ended) */
     bool shuffle;                 /* for SET_SHUFFLE */
+    uint8_t _pad[2];
     LnvMediaRepeatMode repeat;    /* for SET_REPEAT */
+    uint32_t _pad2;
     int64_t position_ns;          /* for SEEK_TO */
     int64_t delta_ns;             /* for SEEK_REL */
     double  playback_rate;        /* for SET_RATE */
@@ -157,8 +159,9 @@ LNV_INLINE LnvMediaControlEventData lnv_media_control_event_data_default(void)
 ### 2.2 控制函数（全部 `@thread owner thread`）
 
 - `lnv_media_controls_create(LnvPlatform *platform, LnvPlatformWindow *window, const LnvMediaControlsDesc *desc, LnvMediaControls **out)`
-  - `window` 在支持无窗会话的平台可为 `NULL`（Windows 桌面 SMTC 依赖 `HWND` 时若 `window == NULL` 返回 `LNV_ERR_PRECONDITION`）。
-  - 平台或 D-Bus 服务不可用时返回 `LNV_ERR_UNSUPPORTED`（应用静默降级）。
+  - `window` 在支持无窗会话的平台可为 `NULL`（Windows 桌面 SMTC 依赖 `HWND` 时若 `window == NULL` 返回 `LNV_ERR_PRECONDITION`，且操作系统显示的是可执行文件 / AUMID 身份，`app_id` / `display_name` 不覆盖该显示名称）。
+  - 同一 `platform` 仅允许同时存在一个活跃 `LnvMediaControls`，创建第二个返回 `LNV_ERR_BUSY`（勘误：2026-12-22，Claude，PR #398）。
+  - Linux 上 `create` **绝不阻塞 owner 线程**（勘误：2026-12-22，Claude，PR #398）：无总线地址或已知连接失败时返回 `LNV_ERR_UNSUPPORTED`；仍在连接时返回 `LNV_OK`，此后若连接或 `RequestName` 失败，后续 `set_*` 返回 `LNV_ERR_IO` 并只写一次日志。
 - `lnv_media_controls_destroy(LnvMediaControls *mc)`（接受 `NULL`；**同时丢弃平台事件队列中属于该 `mc` 的未派发 `LNV_EVENT_MEDIA_CONTROL` 事件**，与 `lnv_platform_tray_destroy` 一致）。
 - `lnv_media_controls_set_state(LnvMediaControls *mc, LnvMediaPlaybackState state, LnvMediaControlCaps caps)`（开启 `LNV_MEDIA_CONTROLS_AUTO_AUDIO_FOCUS` 时，Android 切到 `PLAYING` 自动申请音频焦点）。
 - `lnv_media_controls_set_shuffle_repeat(LnvMediaControls *mc, bool shuffle, LnvMediaRepeatMode repeat)`（同步 SMTC / MPRIS `Shuffle` 与 `LoopStatus` / `MPRemoteCommandCenter` / `MediaSession`）。
