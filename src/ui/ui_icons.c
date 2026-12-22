@@ -124,6 +124,7 @@ bool lnv_ui_icon_is_builtin_(const char *name)
     static const char *const k_names[] = {
         "close", "x", "minimize", "minus", "maximize", "restore", "plus", "add",
         "check", "chevron-down", "chevron-up", "chevron-right", "chevron-left",
+        "more-horizontal",
         "search", "info", "warning", "error", "settings", "grid", "overview",
         "buttons", "selection", "sliders", "input", "image", "type", "palette",
         "list", "layers", "code"

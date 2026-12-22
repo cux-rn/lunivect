@@ -11,6 +11,7 @@
 
 #define LNV_WTB_PAD_X        6.0f
 #define LNV_WTB_PAD_Y        4.0f
+#define LNV_WTB_CROSS_MARGIN 2.5f
 #define LNV_WTB_GAP          4.0f
 #define LNV_WTB_SEP_EXTENT   9.0f
 #define LNV_WTB_OVERFLOW_EXT 26.0f
@@ -475,12 +476,14 @@ static LnvMeasureResult lnv_wtb_measure_(const LnvWidgetSelf *self, LnvConstrain
     pad_cross = vert ? (n->layout_cache.inset.left + n->layout_cache.inset.right)
                      : (n->layout_cache.inset.top + n->layout_cache.inset.bottom);
 
-    max_cross = icon_sz + LNV_WTB_PAD_Y * 2.0f;
+    max_cross = icon_sz + LNV_WTB_PAD_Y * 2.0f + LNV_WTB_CROSS_MARGIN * 2.0f;
     for (i = 0u; i < st->count; ++i) {
         lnv_wtb_compute_item_natural_(ui, n, st, i, mode, icon_sz, vert);
         if (i > 0u) sum_main += LNV_WTB_GAP;
         sum_main += st->items[i].nat_main;
-        if (st->items[i].nat_cross > max_cross) max_cross = st->items[i].nat_cross;
+        if (st->items[i].nat_cross + LNV_WTB_CROSS_MARGIN * 2.0f > max_cross) {
+            max_cross = st->items[i].nat_cross + LNV_WTB_CROSS_MARGIN * 2.0f;
+        }
     }
     sum_main += pad_main;
     max_cross += pad_cross;
@@ -659,6 +662,10 @@ static void lnv_wtb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         {
             LnvWtbResolved_ rs;
             LnvColor8 c_fg;
+            float cm = vert ? fminf(LNV_WTB_CROSS_MARGIN, fmaxf(0.0f, (r.w - 4.0f) * 0.5f))
+                            : fminf(LNV_WTB_CROSS_MARGIN, fmaxf(0.0f, (r.h - 4.0f) * 0.5f));
+            LnvRect btn_r = vert ? lnv_rect(r.x + cm, r.y, fmaxf(0.0f, r.w - cm * 2.0f), r.h)
+                                 : lnv_rect(r.x, r.y + cm, r.w, fmaxf(0.0f, r.h - cm * 2.0f));
             bool is_hov = ((int32_t)i == st->hovered_idx);
             bool is_prs = ((int32_t)i == st->pressed_idx);
             bool is_foc = (focus_vis && (int32_t)i == st->focused_idx);
@@ -668,15 +675,15 @@ static void lnv_wtb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
             if (rs.checked) {
                 LnvStroke bs;
-                lnv_canvas_fill_rounded_rect(canvas, r, rad, &p_accent_bg);
+                lnv_canvas_fill_rounded_rect(canvas, btn_r, rad, &p_accent_bg);
                 memset(&bs, 0, sizeof(bs));
                 bs.width = 1.0f;
                 bs.align = LNV_STROKE_INSIDE;
-                lnv_canvas_stroke_rounded_rect(canvas, r, rad, &bs, &p_accent);
+                lnv_canvas_stroke_rounded_rect(canvas, btn_r, rad, &bs, &p_accent);
             } else if (rs.enabled && is_prs) {
-                lnv_canvas_fill_rounded_rect(canvas, r, rad, &p_press);
+                lnv_canvas_fill_rounded_rect(canvas, btn_r, rad, &p_press);
             } else if (rs.enabled && is_hov) {
-                lnv_canvas_fill_rounded_rect(canvas, r, rad, &p_hover);
+                lnv_canvas_fill_rounded_rect(canvas, btn_r, rad, &p_hover);
             }
 
             if (mode == LNV_TOOLBAR_DISPLAY_ICON_ONLY) {
@@ -737,23 +744,27 @@ static void lnv_wtb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             }
 
             if (is_foc) {
-                lnv_w_draw_row_focus_ring_(ui, n, canvas, r, rad);
+                lnv_w_draw_row_focus_ring_(ui, n, canvas, btn_r, rad);
             }
         }
     }
 
     if (st->has_overflow && st->overflow_rect.w > 0.5f && st->overflow_rect.h > 0.5f) {
         LnvRect ovr = st->overflow_rect;
+        float cm = vert ? fminf(LNV_WTB_CROSS_MARGIN, fmaxf(0.0f, (ovr.w - 4.0f) * 0.5f))
+                        : fminf(LNV_WTB_CROSS_MARGIN, fmaxf(0.0f, (ovr.h - 4.0f) * 0.5f));
+        LnvRect ov_btn = vert ? lnv_rect(ovr.x + cm, ovr.y, fmaxf(0.0f, ovr.w - cm * 2.0f), ovr.h)
+                              : lnv_rect(ovr.x, ovr.y + cm, ovr.w, fmaxf(0.0f, ovr.h - cm * 2.0f));
         if (st->pressed_idx == -2) {
-            lnv_canvas_fill_rounded_rect(canvas, ovr, rad, &p_press);
+            lnv_canvas_fill_rounded_rect(canvas, ov_btn, rad, &p_press);
         } else if (st->hovered_idx == -2) {
-            lnv_canvas_fill_rounded_rect(canvas, ovr, rad, &p_hover);
+            lnv_canvas_fill_rounded_rect(canvas, ov_btn, rad, &p_hover);
         }
-        lnv_ui_icon_draw_(ui, canvas, "chevron-right",
-                          lnv_rect(ovr.x + (ovr.w - 12.0f) * 0.5f, ovr.y + (ovr.h - 12.0f) * 0.5f, 12.0f, 12.0f),
+        lnv_ui_icon_draw_(ui, canvas, "more-horizontal",
+                          lnv_rect(ov_btn.x + (ov_btn.w - 14.0f) * 0.5f, ov_btn.y + (ov_btn.h - 14.0f) * 0.5f, 14.0f, 14.0f),
                           fg);
         if (focus_vis && st->focused_idx == -2) {
-            lnv_w_draw_row_focus_ring_(ui, n, canvas, ovr, rad);
+            lnv_w_draw_row_focus_ring_(ui, n, canvas, ov_btn, rad);
         }
     }
 }
@@ -928,7 +939,7 @@ static LnvResult lnv_wtb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
         LnvRect wb = lnv_node_window_bounds(ui, self->node);
         if (!st->has_overflow) return LNV_ERR_NOT_FOUND;
         io_info->base.role = LNV_ROLE_BUTTON;
-        io_info->base.name = "More";
+        io_info->base.name = "More toolbar items";
         io_info->bounds_dip = lnv_rect(wb.x + st->overflow_rect.x,
                                        wb.y + st->overflow_rect.y,
                                        st->overflow_rect.w, st->overflow_rect.h);

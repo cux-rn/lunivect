@@ -585,6 +585,12 @@ void lnv_w_draw_icon_(LnvCanvas *canvas, const char *name, LnvRect box, LnvColor
         LnvVec2 p2 = lnv_vec2(x + s * 0.64f, y + s * 0.78f);
         lnv_canvas_stroke_line(canvas, p0, p1, &st, &paint);
         lnv_canvas_stroke_line(canvas, p1, p2, &st, &paint);
+    } else if (strcmp(name, "more-horizontal") == 0) {
+        float d = fmaxf(1.8f, s * 0.16f);
+        float cy = y + s * 0.5f;
+        lnv_canvas_fill_ellipse(canvas, lnv_rect(x + s * 0.20f - d * 0.5f, cy - d * 0.5f, d, d), &paint);
+        lnv_canvas_fill_ellipse(canvas, lnv_rect(x + s * 0.50f - d * 0.5f, cy - d * 0.5f, d, d), &paint);
+        lnv_canvas_fill_ellipse(canvas, lnv_rect(x + s * 0.80f - d * 0.5f, cy - d * 0.5f, d, d), &paint);
     } else if (strcmp(name, "search") == 0) {
         float r = s * 0.28f;
         float cx = x + s * 0.44f;

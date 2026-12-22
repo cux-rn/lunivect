@@ -10,11 +10,13 @@
  * saved under D:/LnvBuild/neon/ (never inside the repository).
  */
 #include "lnv_test.h"
+#include "../unit/test_synth_font.h"
 #include "lunivect/ui_workbench.h"
 #include "ui_internal.h"
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct Wb3Env_ {
@@ -437,7 +439,7 @@ static void test_toolbar_overflow_and_keyboard(void)
 
     more_si = wb3_sem_info_init_();
     LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, kids[total - 1u], &more_si));
-    LNV_CHECK(more_si.base.name != NULL && strcmp(more_si.base.name, "More") == 0);
+    LNV_CHECK(more_si.base.name != NULL && strcmp(more_si.base.name, "More toolbar items") == 0);
 
     /* Real mouse click on "More" opens overflow Menu popup. */
     wb3_click_pt_(e.ui, more_si.bounds_dip.x + more_si.bounds_dip.w * 0.5f,
@@ -696,7 +698,25 @@ static void test_statusbar_semantics_and_live_region(void)
     wb3_env_destroy_(&e);
 }
 
-/* VIS-01: Render Light / Dark / High Contrast / RTL / Overflow snapshots to D:/LnvBuild/neon/ */
+/* VIS-01: Render Light / Dark / High Contrast / RTL / Overflow snapshots at 1x & 2x with a real test font. */
+static uint32_t wb3_count_diff_px_(const uint8_t *buf, uint32_t pitch,
+                                   uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1,
+                                   uint8_t br, uint8_t bg, uint8_t bb)
+{
+    uint32_t y, x, cnt = 0u;
+    for (y = y0; y < y1; ++y) {
+        const uint8_t *row = buf + (size_t)y * pitch;
+        for (x = x0; x < x1; ++x) {
+            const uint8_t *p = row + (size_t)x * 4u;
+            int dr = abs((int)p[0] - (int)br);
+            int dg = abs((int)p[1] - (int)bg);
+            int db = abs((int)p[2] - (int)bb);
+            if (dr + dg + db > 24) cnt++;
+        }
+    }
+    return cnt;
+}
+
 static void test_toolbar_statusbar_snapshots(void)
 {
     Wb3Env_ e;
@@ -704,24 +724,29 @@ static void test_toolbar_statusbar_snapshots(void)
     LnvGpuDevice *dev = NULL;
     LnvRender2DDesc rdesc = lnv_render2d_desc_default();
     LnvRender2D *r2d = NULL;
+    LnvTextEngine *te = NULL;
+    LnvFontCollection *fc = NULL;
+    uint8_t *ttf = NULL;
+    size_t ttf_size = 0u;
     LnvUiDesc ud;
     LnvUi *ui = NULL;
-    LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
-    LnvGpuTexture rt = {0u};
-    LnvGpuBufferDesc bd = lnv_gpu_buffer_desc_default();
-    LnvGpuBuffer rb = {0u};
-    const uint32_t W = 480u, H = 96u, PITCH = 2048u;
     LnvNode col = {0u}, tb = {0u}, sb = {0u};
     LnvToolBarItemDesc titems[4];
     LnvStatusSectionDesc ssecs[3];
-    static const struct { const char *file; LnvBuiltinTheme theme; uint32_t dir; uint32_t w; } k_cases[] = {
-        {"D:/LnvBuild/neon/wb03_light.ppm", LNV_BUILTIN_THEME_LIGHT, 1u, 480u},
-        {"D:/LnvBuild/neon/wb03_dark.ppm", LNV_BUILTIN_THEME_DARK, 1u, 480u},
-        {"D:/LnvBuild/neon/wb03_hc.ppm", LNV_BUILTIN_THEME_HIGH_CONTRAST, 1u, 480u},
-        {"D:/LnvBuild/neon/wb03_rtl.ppm", LNV_BUILTIN_THEME_DARK, 2u, 480u},
-        {"D:/LnvBuild/neon/wb03_overflow.ppm", LNV_BUILTIN_THEME_LIGHT, 1u, 150u},
+    static const struct {
+        const char *tag;
+        LnvBuiltinTheme theme;
+        uint32_t dir;
+        uint32_t w;
+    } k_cases[] = {
+        {"light", LNV_BUILTIN_THEME_LIGHT, 1u, 480u},
+        {"dark", LNV_BUILTIN_THEME_DARK, 1u, 480u},
+        {"hc", LNV_BUILTIN_THEME_HIGH_CONTRAST, 1u, 480u},
+        {"rtl", LNV_BUILTIN_THEME_DARK, 2u, 480u},
+        {"overflow", LNV_BUILTIN_THEME_LIGHT, 1u, 150u},
     };
-    size_t ci;
+    static const float k_scales[] = {1.0f, 2.0f};
+    size_t ci, si;
 
     LNV_CHECK(wb3_env_init_(&e));
 #if defined(__APPLE__)
@@ -734,19 +759,30 @@ static void test_toolbar_statusbar_snapshots(void)
         return;
     }
     LNV_CHECK_OK(lnv_render2d_create(dev, &rdesc, &r2d));
+    LNV_CHECK_OK(lnv_text_engine_create(e.ctx, NULL, &te));
+    ttf = lnv_build_synth_multiscript_ttf("LnvTestSans", &ttf_size);
+    LNV_CHECK(ttf != NULL && ttf_size > 0u);
+    {
+        LnvFontSource src;
+        LnvFontCollectionDesc fcd;
+        memset(&src, 0, sizeof(src));
+        memset(&fcd, 0, sizeof(fcd));
+        src.data = ttf;
+        src.data_size = ttf_size;
+        fcd.size = (uint32_t)sizeof(fcd);
+        fcd.sources = &src;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_CHECK_OK(lnv_font_collection_create(te, &fcd, &fc));
+    }
+
     ud = lnv_ui_desc_default();
     ud.render2d = r2d;
+    ud.text = te;
+    ud.fonts = fc;
     LNV_CHECK_OK(lnv_ui_create(e.ctx, &ud, &ui));
     LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC |
                                                      LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
-    td.width = W; td.height = H;
-    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
-    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_SRC;
-    LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &rt));
-    bd.byte_size = (uint64_t)PITCH * H;
-    bd.usage = LNV_GPU_BUFFER_COPY_DST;
-    bd.memory = LNV_GPU_MEMORY_READBACK;
-    LNV_CHECK_OK(lnv_gpu_buffer_create(dev, &bd, NULL, &rb));
 
     {
         LnvCommand c = {0u};
@@ -784,42 +820,95 @@ static void test_toolbar_statusbar_snapshots(void)
     LNV_CHECK_OK(lnv_status_bar_set_sections(ui, sb, ssecs, 3u));
     LNV_CHECK_OK(lnv_status_bar_set_progress(ui, sb, "prog", 0.5f, false, true));
 
-    for (ci = 0u; ci < sizeof(k_cases) / sizeof(k_cases[0]); ++ci) {
-        LnvTheme *th = NULL;
-        LnvRender2DTarget tgt;
-        LnvCanvas *canvas = NULL;
-        LnvGpuCommandBuffer *cmd = NULL;
-        LnvGpuTextureRegion reg;
-        LNV_CHECK_OK(lnv_theme_create_builtin(e.ctx, k_cases[ci].theme, NULL, &th));
-        LNV_CHECK_OK(lnv_ui_set_theme(ui, th));
-        lnv_theme_release(th);
-        LNV_CHECK_OK(lnv_node_set_enum(ui, col, LNV_PROP_DIRECTION, k_cases[ci].dir));
-        wb3_pump_(ui, (float)k_cases[ci].w, (float)H, (int64_t)(ci + 1u) * 16000000LL);
-        memset(&tgt, 0, sizeof(tgt));
-        tgt.size = (uint32_t)sizeof(tgt);
-        tgt.texture = rt;
-        tgt.content_scale = 1.0f;
-        tgt.load = LNV_GPU_LOAD_CLEAR;
-        tgt.clear_color = lnv_color8(20u, 20u, 24u, 255u);
-        LNV_CHECK_OK(lnv_gpu_begin_frame(dev, NULL));
-        LNV_CHECK_OK(lnv_render2d_begin(r2d, &tgt, &canvas));
-        LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
-        LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
-        LNV_CHECK_OK(lnv_gpu_end_frame(dev));
-        memset(&reg, 0, sizeof(reg));
-        reg.width = W; reg.height = H;
-        LNV_CHECK_OK(lnv_gpu_begin_frame(dev, NULL));
-        LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(dev, &cmd));
-        lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, PITCH);
-        LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
-        LNV_CHECK_OK(lnv_gpu_end_frame(dev));
-        LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+    for (si = 0u; si < sizeof(k_scales) / sizeof(k_scales[0]); ++si) {
+        float sc = k_scales[si];
+        uint32_t W = (uint32_t)(480.0f * sc);
+        uint32_t H = (uint32_t)(96.0f * sc);
+        uint32_t PITCH = ((W * 4u) + 255u) & ~255u;
+        LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
+        LnvGpuTexture rt = {0u};
+        LnvGpuBufferDesc bd = lnv_gpu_buffer_desc_default();
+        LnvGpuBuffer rb = {0u};
+        uint8_t *buf = NULL;
+
+        td.width = W; td.height = H;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_SRC;
+        LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &rt));
+        bd.byte_size = (uint64_t)PITCH * H;
+        bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_CHECK_OK(lnv_gpu_buffer_create(dev, &bd, NULL, &rb));
+        buf = (uint8_t *)lnv_alloc(lnv_context_allocator(e.ctx), (size_t)PITCH * H, 1u);
+        LNV_CHECK(buf != NULL);
+
+        for (ci = 0u; ci < sizeof(k_cases) / sizeof(k_cases[0]); ++ci) {
+            LnvTheme *th = NULL;
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+            LnvRender2DTarget tgt;
+            LnvCanvas *canvas = NULL;
+            LnvGpuCommandBuffer *cmd = NULL;
+            LnvGpuTextureRegion reg;
+            LnvRect tb_b, sb_b;
+            char fname[128];
+
+            LNV_CHECK_OK(lnv_theme_create_builtin(e.ctx, k_cases[ci].theme, NULL, &th));
+            LNV_CHECK_OK(lnv_ui_set_theme(ui, th));
+            lnv_theme_release(th);
+            LNV_CHECK_OK(lnv_node_set_enum(ui, col, LNV_PROP_DIRECTION, k_cases[ci].dir));
+            fi.width = (float)k_cases[ci].w;
+            fi.height = 96.0f;
+            fi.content_scale = sc;
+            fi.time_ns = (int64_t)(si * 10u + ci + 1u) * 16000000LL;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+
+            memset(&tgt, 0, sizeof(tgt));
+            tgt.size = (uint32_t)sizeof(tgt);
+            tgt.texture = rt;
+            tgt.content_scale = sc;
+            tgt.load = LNV_GPU_LOAD_CLEAR;
+            tgt.clear_color = lnv_color8(20u, 20u, 24u, 255u);
+            LNV_CHECK_OK(lnv_gpu_begin_frame(dev, NULL));
+            LNV_CHECK_OK(lnv_render2d_begin(r2d, &tgt, &canvas));
+            LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+            LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+            memset(&reg, 0, sizeof(reg));
+            reg.width = W; reg.height = H;
+            LNV_CHECK_OK(lnv_gpu_begin_frame(dev, NULL));
+            LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(dev, &cmd));
+            lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, PITCH);
+            LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+            LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+            LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+
+            tb_b = lnv_node_window_bounds(ui, tb);
+            sb_b = lnv_node_window_bounds(ui, sb);
+            LNV_CHECK(lnv_gpu_buffer_read(dev, rb, 0u, buf, (size_t)PITCH * H) == LNV_OK);
+
+            /* Verify real text glyphs rendered in both ToolBar label area and StatusBar text area. */
+            if (k_cases[ci].w == 480u && k_cases[ci].dir == 1u) {
+                const uint8_t *tbg = buf + (size_t)1u * PITCH + (size_t)(470.0f * sc) * 4u;
+                const uint8_t *sbg = buf + (size_t)((sb_b.y + 1.0f) * sc) * PITCH + (size_t)(240.0f * sc) * 4u;
+                uint32_t tb_text_px = wb3_count_diff_px_(buf, PITCH,
+                                                         (uint32_t)(26.0f * sc), (uint32_t)((tb_b.y + 4.0f) * sc),
+                                                         (uint32_t)(80.0f * sc), (uint32_t)((tb_b.y + tb_b.h - 4.0f) * sc),
+                                                         tbg[0], tbg[1], tbg[2]);
+                uint32_t sb_text_px = wb3_count_diff_px_(buf, PITCH,
+                                                         (uint32_t)(6.0f * sc), (uint32_t)((sb_b.y + 2.0f) * sc),
+                                                         (uint32_t)(72.0f * sc), (uint32_t)((sb_b.y + sb_b.h - 2.0f) * sc),
+                                                         sbg[0], sbg[1], sbg[2]);
+                LNV_CHECK(tb_text_px > 4u);
+                LNV_CHECK(sb_text_px > 4u);
+            }
+
 #if defined(_WIN32)
-        {
-            uint8_t *buf = (uint8_t *)lnv_alloc(lnv_context_allocator(e.ctx), (size_t)PITCH * H, 1u);
-            if (buf != NULL && lnv_gpu_buffer_read(dev, rb, 0u, buf, (size_t)PITCH * H) == LNV_OK) {
+            {
                 FILE *fp = NULL;
-                if (fopen_s(&fp, k_cases[ci].file, "wb") == 0 && fp != NULL) {
+                (void)snprintf(fname, sizeof(fname), "D:/LnvBuild/neon/wb03_%s_%u.ppm",
+                               k_cases[ci].tag, (unsigned)(sc * 100.0f + 0.5f));
+                if (fopen_s(&fp, fname, "wb") == 0 && fp != NULL) {
                     (void)fprintf(fp, "P6\n%u %u\n255\n", (unsigned)W, (unsigned)H);
                     for (uint32_t y = 0u; y < H; ++y) {
                         const uint8_t *row = buf + (size_t)y * PITCH;
@@ -830,14 +919,20 @@ static void test_toolbar_statusbar_snapshots(void)
                     (void)fclose(fp);
                 }
             }
-            if (buf != NULL) lnv_free(lnv_context_allocator(e.ctx), buf, (size_t)PITCH * H, 1u);
-        }
+#else
+            LNV_UNUSED(fname);
 #endif
+        }
+
+        if (buf != NULL) lnv_free(lnv_context_allocator(e.ctx), buf, (size_t)PITCH * H, 1u);
+        lnv_gpu_buffer_destroy(dev, rb);
+        lnv_gpu_texture_destroy(dev, rt);
     }
 
-    lnv_gpu_buffer_destroy(dev, rb);
-    lnv_gpu_texture_destroy(dev, rt);
     lnv_ui_destroy(ui);
+    lnv_font_collection_release(fc);
+    lnv_text_engine_destroy(te);
+    free(ttf);
     lnv_render2d_destroy(r2d);
     lnv_gpu_device_destroy(dev);
     wb3_env_destroy_(&e);
