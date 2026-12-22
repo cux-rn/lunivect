@@ -1231,7 +1231,8 @@ if(LNV_BUILD_SHARED)
     endif()
     if(LNV_ENABLE_PLATFORM)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/platform.h"
-                                     "${PROJECT_SOURCE_DIR}/include/lunivect/platform_android.h")
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/platform_android.h"
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/media_controls.h")
     endif()
     if(LNV_ENABLE_IMAGE)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/image.h")

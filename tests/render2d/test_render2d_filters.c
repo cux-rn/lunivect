@@ -1364,6 +1364,10 @@ static void ft_draw_many_empty(LnvCanvas *c, void *user)
     l.bounds = lnv_rect(10, 20, 40, 40);
     l.filters = &op;
     l.filter_count = 1u;
+    for (i = 0; i < *(const int *)user; ++i) {   /* these share one texture, which the square then takes */
+        lnv_canvas_push_layer(c, &l);
+        lnv_canvas_pop(c);
+    }
     lnv_canvas_push_layer(c, &l);
     lnv_canvas_fill_rect(c, l.bounds, &red);
     lnv_canvas_pop(c);
