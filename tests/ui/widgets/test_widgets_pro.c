@@ -13269,26 +13269,6 @@ static bool scan_readback_rgba_(LnvGpuDevice *dev, LnvGpuTexture tex, uint32_t w
     return r == LNV_OK;
 }
 
-static void scan_write_ppm_(const char *path, const unsigned char *rgba, uint32_t w, uint32_t h, uint32_t pitch)
-{
-    FILE *fp = NULL;
-    uint32_t y, x;
-#if defined(_MSC_VER)
-    if (fopen_s(&fp, path, "wb") != 0 || fp == NULL) return;
-#else
-    fp = fopen(path, "wb");
-    if (fp == NULL) return;
-#endif
-    (void)fprintf(fp, "P6\n%u %u\n255\n", w, h);
-    for (y = 0u; y < h; ++y) {
-        const unsigned char *row = rgba + (size_t)y * (size_t)pitch;
-        for (x = 0u; x < w; ++x) {
-            (void)fwrite(row + (size_t)x * 4u, 1u, 3u, fp);
-        }
-    }
-    (void)fclose(fp);
-}
-
 static LnvResult scan_create_red_panel_(LnvUi *ui, uint32_t vt, void *user, LnvNode *out_node)
 {
     LnvValue bg;
@@ -13323,13 +13303,10 @@ static void scan_noop_bind_cell_(LnvUi *ui, LnvNode cell, const LnvListModel *m,
     LNV_UNUSED(ui); LNV_UNUSED(cell); LNV_UNUSED(m); LNV_UNUSED(row); LNV_UNUSED(col_id); LNV_UNUSED(user);
 }
 
-static void scan_render_tt_variant_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvTextEngine *te, LnvFontCollection *fc,
-                                    const char *shot_dir, const char *tag, bool dark, float scale, bool rtl,
-                                    bool red_rows_assert)
+/* Red rows in a tree and a table that are scrolled: no red outside of the two, on the header or on the scrollbar. */
+static void scan_render_red_rows_(LnvGpuDevice *dev, LnvRender2D *r2d)
 {
-    const uint32_t dip_w = 600u, dip_h = 380u;
-    const uint32_t px_w = (uint32_t)ceilf((float)dip_w * scale);
-    const uint32_t px_h = (uint32_t)ceilf((float)dip_h * scale);
+    const uint32_t px_w = 600u, px_h = 380u;
     const uint32_t pitch = ((px_w * 4u) + 255u) & ~255u;
     LnvGpuTextureDesc td;
     LnvGpuTexture tex = {0};
@@ -13346,8 +13323,6 @@ static void scan_render_tt_variant_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvText
     LnvRender2DTarget rt;
     LnvCanvas *canvas = NULL;
     unsigned char *rgba = NULL;
-    LnvColor8 clear_c = red_rows_assert ? lnv_color8(255u, 0u, 255u, 255u)
-                                        : (dark ? lnv_color8(20u, 22u, 28u, 255u) : lnv_color8(245u, 247u, 250u, 255u));
     uint32_t i;
 
     memset(&td, 0, sizeof(td));
@@ -13359,20 +13334,8 @@ static void scan_render_tt_variant_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvText
     LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
 
     ud.render2d = r2d;
-    ud.text = te;
-    ud.fonts = fc;
     LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
     LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
-    if (dark) {
-        LnvTheme *dt = NULL;
-        if (lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, NULL, &dt) == LNV_OK && dt != NULL) {
-            LNV_CHECK_OK(lnv_ui_set_theme(ui, dt));
-            lnv_theme_release(dt);
-        }
-    }
-    if (rtl) {
-        LNV_CHECK_OK(lnv_node_set_enum(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, 2u));
-    }
 
     LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &abs));
     LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), abs));
@@ -13380,13 +13343,8 @@ static void scan_render_tt_variant_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvText
     tm.base.vtbl = &g_scan_tree_vtbl_;
     tm.root_count = 30u;
     tdel = lnv_tree_view_delegate_default();
-    if (red_rows_assert) {
-        tdel.create_item = scan_create_red_panel_;
-        tdel.bind_item = scan_noop_bind_tree_;
-    } else {
-        tdel.create_item = scan_create_text_item_;
-        tdel.bind_item = scan_bind_tree_item_;
-    }
+    tdel.create_item = scan_create_red_panel_;
+    tdel.bind_item = scan_noop_bind_tree_;
     LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TREE_VIEW, &tv));
     LNV_CHECK_OK(lnv_node_set_length(ui, tv, LNV_PROP_ABSOLUTE_LEFT, lnv_length(20.0f, LNV_UNIT_DP)));
     LNV_CHECK_OK(lnv_node_set_length(ui, tv, LNV_PROP_ABSOLUTE_TOP, lnv_length(50.0f, LNV_UNIT_DP)));
@@ -13406,13 +13364,8 @@ static void scan_render_tt_variant_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvText
         cols[i].width_dip = 160.0f;
     }
     cdel = lnv_table_cell_delegate_default();
-    if (red_rows_assert) {
-        cdel.create_cell = scan_create_red_cell_;
-        cdel.bind_cell = scan_noop_bind_cell_;
-    } else {
-        cdel.create_cell = scan_create_tbl_cell_;
-        cdel.bind_cell = scan_bind_tbl_cell_;
-    }
+    cdel.create_cell = scan_create_red_cell_;
+    cdel.bind_cell = scan_noop_bind_cell_;
     LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TABLE_VIEW, &tbl));
     LNV_CHECK_OK(lnv_node_set_length(ui, tbl, LNV_PROP_ABSOLUTE_LEFT, lnv_length(260.0f, LNV_UNIT_DP)));
     LNV_CHECK_OK(lnv_node_set_length(ui, tbl, LNV_PROP_ABSOLUTE_TOP, lnv_length(50.0f, LNV_UNIT_DP)));
@@ -13444,9 +13397,9 @@ static void scan_render_tt_variant_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvText
     scan_set_scroll_(ui, tbl, 0.0f, 20.0f);
     {
         LnvUiFrameInfo fi = lnv_ui_frame_info_default();
-        fi.width = (float)dip_w;
-        fi.height = (float)dip_h;
-        fi.content_scale = scale;
+        fi.width = (float)px_w;
+        fi.height = (float)px_h;
+        fi.content_scale = 1.0f;
         fi.time_ns = 1000000LL;
         LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
         LNV_CHECK_OK(lnv_ui_update(ui));
@@ -13455,9 +13408,9 @@ static void scan_render_tt_variant_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvText
     memset(&rt, 0, sizeof(rt));
     rt.size = (uint32_t)sizeof(rt);
     rt.texture = tex;
-    rt.content_scale = scale;
+    rt.content_scale = 1.0f;
     rt.load = LNV_GPU_LOAD_CLEAR;
-    rt.clear_color = clear_c;
+    rt.clear_color = lnv_color8(255u, 0u, 255u, 255u);
     LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
     LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
     LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
@@ -13468,7 +13421,7 @@ static void scan_render_tt_variant_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvText
     LNV_REQUIRE(rgba != NULL);
     LNV_REQUIRE(scan_readback_rgba_(dev, tex, px_w, px_h, pitch, rgba));
 
-    if (red_rows_assert) {
+    {
         uint32_t x, y;
         uint32_t leak_outside = 0u, leak_header = 0u, sb_non_red = 0u;
         for (y = 38u; y < 48u; ++y) {
@@ -13510,12 +13463,6 @@ static void scan_render_tt_variant_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvText
         LNV_CHECK(sb_non_red >= 90u);
     }
 
-    if (shot_dir != NULL && shot_dir[0] != '\0' && tag != NULL) {
-        char path[512];
-        (void)snprintf(path, sizeof(path), "%s/tt_%s.ppm", shot_dir, tag);
-        scan_write_ppm_(path, rgba, px_w, px_h, pitch);
-    }
-
     free(rgba);
     LNV_CHECK_OK(lnv_tree_view_set_model(ui, tv, NULL));
     LNV_CHECK_OK(lnv_table_view_set_model(ui, tbl, NULL));
@@ -13529,67 +13476,17 @@ static void test_scan_n1_n4_offscreen_pixels(void)
     LnvContext *ctx = NULL;
     LnvGpuDevice *dev = NULL;
     LnvRender2D *r2d = NULL;
-    LnvTextEngine *te = NULL;
-    LnvFontCollection *fc = NULL;
-    uint8_t *ttf = NULL;
-    size_t ttf_size = 0u;
     LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
-    char shot_dir_buf[512];
-    const char *shot_dir = NULL;
-    shot_dir_buf[0] = '\0';
-#if defined(_MSC_VER)
-    {
-        char *env_p = NULL;
-        size_t env_len = 0u;
-        if (_dupenv_s(&env_p, &env_len, "LNV_SCAN_SHOT_DIR") == 0 && env_p != NULL) {
-            (void)snprintf(shot_dir_buf, sizeof(shot_dir_buf), "%s", env_p);
-            free(env_p);
-            shot_dir = shot_dir_buf;
-        }
-    }
-#else
-    shot_dir = getenv("LNV_SCAN_SHOT_DIR");
-#endif
 
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
     gd.backend = LNV_GPU_BACKEND_AUTO;
     if (lnv_gpu_device_create(ctx, &gd, &dev) != LNV_OK || lnv_render2d_create(dev, NULL, &r2d) != LNV_OK) {
-        if (r2d != NULL) lnv_render2d_destroy(r2d);
-        if (dev != NULL) lnv_gpu_device_destroy(dev);
-        lnv_context_destroy(ctx);
-        return;
+        printf("  SKIP: no GPU device on this machine\n");
+    } else {
+        scan_render_red_rows_(dev, r2d);
     }
-
-    if (lnv_text_engine_create(ctx, NULL, &te) == LNV_OK) {
-        ttf = lnv_build_synth_multiscript_ttf("LnvTestSans", &ttf_size);
-        if (ttf != NULL && ttf_size > 0u) {
-            LnvFontSource src;
-            LnvFontCollectionDesc fcd;
-            memset(&src, 0, sizeof(src));
-            src.data = ttf;
-            src.data_size = ttf_size;
-            memset(&fcd, 0, sizeof(fcd));
-            fcd.size = (uint32_t)sizeof(fcd);
-            fcd.sources = &src;
-            fcd.source_count = 1u;
-            (void)lnv_font_collection_create(te, &fcd, &fc);
-        }
-    }
-
-    scan_render_tt_variant_(dev, r2d, NULL, NULL, NULL, NULL, false, 1.0f, false, true);
-
-    if (shot_dir != NULL && shot_dir[0] != '\0' && fc != NULL) {
-        scan_render_tt_variant_(dev, r2d, te, fc, shot_dir, "light", false, 1.0f, false, false);
-        scan_render_tt_variant_(dev, r2d, te, fc, shot_dir, "dark", true, 1.0f, false, false);
-        scan_render_tt_variant_(dev, r2d, te, fc, shot_dir, "150", false, 1.5f, false, false);
-        scan_render_tt_variant_(dev, r2d, te, fc, shot_dir, "rtl", false, 1.0f, true, false);
-    }
-
-    if (fc != NULL) lnv_font_collection_release(fc);
-    if (ttf != NULL) free(ttf);
-    if (te != NULL) lnv_text_engine_destroy(te);
-    lnv_render2d_destroy(r2d);
-    lnv_gpu_device_destroy(dev);
+    if (r2d != NULL) lnv_render2d_destroy(r2d);
+    if (dev != NULL) lnv_gpu_device_destroy(dev);
     lnv_context_destroy(ctx);
 }
 
@@ -14747,36 +14644,6 @@ static void test_scan_ts_actions_scrollto_and_toast(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
-static bool ts_readback_rgba_(LnvGpuDevice *dev, LnvGpuTexture tex, uint32_t w, uint32_t h,
-                              uint32_t pitch, unsigned char *out_rgba)
-{
-    LnvGpuBufferDesc bd;
-    LnvGpuBuffer rb = {0};
-    LnvGpuCommandBuffer *cmd = NULL;
-    LnvGpuTextureRegion reg;
-    LnvResult r;
-    memset(&bd, 0, sizeof(bd));
-    bd.size = (uint32_t)sizeof(bd);
-    bd.byte_size = (uint64_t)pitch * (uint64_t)h;
-    bd.usage = LNV_GPU_BUFFER_COPY_DST;
-    bd.memory = LNV_GPU_MEMORY_READBACK;
-    if (lnv_gpu_buffer_create(dev, &bd, NULL, &rb) != LNV_OK) return false;
-    r = lnv_gpu_begin_frame(dev, NULL);
-    if (r == LNV_OK) r = lnv_gpu_acquire_command_buffer(dev, &cmd);
-    if (r == LNV_OK) {
-        memset(&reg, 0, sizeof(reg));
-        reg.width = w;
-        reg.height = h;
-        lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &reg, rb, 0u, pitch);
-        r = lnv_gpu_submit(dev, cmd);
-    }
-    if (r == LNV_OK) r = lnv_gpu_end_frame(dev);
-    if (r == LNV_OK) r = lnv_gpu_wait_idle(dev);
-    if (r == LNV_OK) r = lnv_gpu_buffer_read(dev, rb, 0u, out_rgba, (uint64_t)pitch * (uint64_t)h);
-    lnv_gpu_buffer_destroy(dev, rb);
-    return r == LNV_OK;
-}
-
 /* ==== The scrollbars that all widgets share (RFC-0037 §4) ==================================== */
 
 typedef struct SbAll_ {
@@ -15056,139 +14923,6 @@ static void test_table_scrollbar_at_the_bottom(void)
     }
 }
 
-static void test_scan_ts_tab_rtl_offscreen(void)
-{
-    LnvContext *ctx = NULL;
-    LnvGpuDevice *dev = NULL;
-    LnvRender2D *r2d = NULL;
-    LnvTextEngine *te = NULL;
-    LnvFontCollection *fc = NULL;
-    uint8_t *ttf = NULL;
-    size_t ttf_size = 0u;
-    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
-    LnvGpuTextureDesc td;
-    LnvGpuTexture tex = {0};
-    LnvUiDesc ud = lnv_ui_desc_default();
-    LnvUi *ui = NULL;
-    LnvNode tab = {0}, pg1 = {0}, pg2 = {0};
-    LnvRender2DTarget rt;
-    LnvCanvas *canvas = NULL;
-    const uint32_t w = 360u, h = 90u;
-    const uint32_t pitch = ((w * 4u) + 255u) & ~255u;
-    unsigned char *rgba = NULL;
-    char shot_dir_buf[512];
-    const char *shot_dir = NULL;
-    shot_dir_buf[0] = '\0';
-#if defined(_MSC_VER)
-    {
-        char *env_p = NULL;
-        size_t env_len = 0u;
-        if (_dupenv_s(&env_p, &env_len, "LNV_SCAN_SHOT_DIR") == 0 && env_p != NULL) {
-            (void)snprintf(shot_dir_buf, sizeof(shot_dir_buf), "%s", env_p);
-            free(env_p);
-            shot_dir = shot_dir_buf;
-        }
-    }
-#else
-    shot_dir = getenv("LNV_SCAN_SHOT_DIR");
-#endif
-    if (shot_dir == NULL || shot_dir[0] == '\0') return;
-    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
-    gd.backend = LNV_GPU_BACKEND_AUTO;
-    if (lnv_gpu_device_create(ctx, &gd, &dev) != LNV_OK || lnv_render2d_create(dev, NULL, &r2d) != LNV_OK) {
-        if (r2d != NULL) lnv_render2d_destroy(r2d);
-        if (dev != NULL) lnv_gpu_device_destroy(dev);
-        lnv_context_destroy(ctx);
-        return;
-    }
-    if (lnv_text_engine_create(ctx, NULL, &te) == LNV_OK) {
-        ttf = lnv_build_synth_multiscript_ttf("LnvTestSans", &ttf_size);
-        if (ttf != NULL && ttf_size > 0u) {
-            LnvFontSource src;
-            LnvFontCollectionDesc fcd;
-            memset(&src, 0, sizeof(src));
-            src.data = ttf;
-            src.data_size = ttf_size;
-            memset(&fcd, 0, sizeof(fcd));
-            fcd.size = (uint32_t)sizeof(fcd);
-            fcd.sources = &src;
-            fcd.source_count = 1u;
-            (void)lnv_font_collection_create(te, &fcd, &fc);
-        }
-    }
-    memset(&td, 0, sizeof(td));
-    td.size = (uint32_t)sizeof(td);
-    td.width = w;
-    td.height = h;
-    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
-    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
-    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
-    ud.render2d = r2d;
-    ud.text = te;
-    ud.fonts = fc;
-    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
-    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
-    LNV_REQUIRE(lnv_ui_register_widget_tab_view(ui) == LNV_OK);
-    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TAB_VIEW, &tab));
-    LNV_CHECK_OK(lnv_node_set_enum(ui, tab, LNV_PROP_DIRECTION, 2u));
-    LNV_CHECK_OK(lnv_node_set_length(ui, tab, LNV_PROP_WIDTH, lnv_length_dp((float)w)));
-    LNV_CHECK_OK(lnv_node_set_length(ui, tab, LNV_PROP_HEIGHT, lnv_length_dp((float)h)));
-    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &pg1));
-    LNV_CHECK_OK(lnv_node_set_string(ui, pg1, LNV_PROP_TAB_VIEW_TITLE, "Settings"));
-    LNV_CHECK_OK(lnv_node_set_string(ui, pg1, LNV_PROP_TAB_VIEW_ICON_NAME, "settings"));
-    LNV_CHECK_OK(lnv_node_set_bool(ui, pg1, LNV_PROP_TAB_VIEW_CLOSABLE, true));
-    LNV_CHECK_OK(lnv_node_append(ui, tab, pg1));
-    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &pg2));
-    LNV_CHECK_OK(lnv_node_set_string(ui, pg2, LNV_PROP_TAB_VIEW_TITLE, "General"));
-    LNV_CHECK_OK(lnv_node_set_string(ui, pg2, LNV_PROP_TAB_VIEW_ICON_NAME, "grid"));
-    LNV_CHECK_OK(lnv_node_set_bool(ui, pg2, LNV_PROP_TAB_VIEW_CLOSABLE, true));
-    LNV_CHECK_OK(lnv_node_append(ui, tab, pg2));
-    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), tab));
-    pro_step_frame_(ui, (float)w, (float)h, 1000000LL);
-    memset(&rt, 0, sizeof(rt));
-    rt.size = (uint32_t)sizeof(rt);
-    rt.texture = tex;
-    rt.content_scale = 1.0f;
-    rt.load = LNV_GPU_LOAD_CLEAR;
-    rt.clear_color = lnv_color8(245u, 247u, 250u, 255u);
-    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
-    LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
-    LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
-    LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
-    LNV_CHECK_OK(lnv_gpu_end_frame(dev));
-    rgba = (unsigned char *)malloc((size_t)pitch * (size_t)h);
-    LNV_REQUIRE(rgba != NULL);
-    LNV_REQUIRE(ts_readback_rgba_(dev, tex, w, h, pitch, rgba));
-    {
-        char path[512];
-        FILE *fp = NULL;
-        uint32_t y, x;
-        (void)snprintf(path, sizeof(path), "%s/tab_rtl.ppm", shot_dir);
-#if defined(_MSC_VER)
-        if (fopen_s(&fp, path, "wb") == 0 && fp != NULL) {
-#else
-        fp = fopen(path, "wb");
-        if (fp != NULL) {
-#endif
-            (void)fprintf(fp, "P6\n%u %u\n255\n", w, h);
-            for (y = 0u; y < h; ++y) {
-                const unsigned char *row = rgba + (size_t)y * (size_t)pitch;
-                for (x = 0u; x < w; ++x) (void)fwrite(row + (size_t)x * 4u, 1u, 3u, fp);
-            }
-            (void)fclose(fp);
-        }
-    }
-    free(rgba);
-    lnv_ui_destroy(ui);
-    lnv_gpu_texture_destroy(dev, tex);
-    if (fc != NULL) lnv_font_collection_release(fc);
-    if (ttf != NULL) free(ttf);
-    if (te != NULL) lnv_text_engine_destroy(te);
-    lnv_render2d_destroy(r2d);
-    lnv_gpu_device_destroy(dev);
-    lnv_context_destroy(ctx);
-}
-
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -15300,6 +15034,5 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.scrollbar_room", test_scrollbar_room},
     {"ui.pro.table_scrollbar_at_the_bottom", test_table_scrollbar_at_the_bottom},
     {"ui.pro.overlay_bar_always", test_overlay_bar_always},
-    {"ui.pro.scan_ts_tab_rtl_offscreen", test_scan_ts_tab_rtl_offscreen},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

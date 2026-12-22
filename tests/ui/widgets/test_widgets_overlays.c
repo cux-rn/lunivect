@@ -1209,50 +1209,18 @@ static void wo_read_rgba_(LnvGpuDevice *dev, LnvGpuTexture tex, uint32_t w, uint
     free(raw);
 }
 
-static void wo_save_ppm_env_(const char *name, const unsigned char *rgba, uint32_t w, uint32_t h)
-{
-    char *dir = NULL;
-    char path[512];
-    FILE *fp = NULL;
-    uint32_t i;
-#ifdef _MSC_VER
-    size_t dlen = 0u;
-    if (_dupenv_s(&dir, &dlen, "LNV_SCAN_SHOT_DIR") != 0 || dir == NULL || dir[0] == '\0') {
-        free(dir);
-        return;
-    }
-#else
-    dir = getenv("LNV_SCAN_SHOT_DIR");
-    if (dir == NULL || dir[0] == '\0') return;
-#endif
-    (void)snprintf(path, sizeof(path), "%s/%s.ppm", dir, name);
-#ifdef _MSC_VER
-    if (fopen_s(&fp, path, "wb") != 0) fp = NULL;
-    free(dir);
-#else
-    fp = fopen(path, "wb");
-#endif
-    if (fp == NULL) return;
-    (void)fprintf(fp, "P6\n%u %u\n255\n", w, h);
-    for (i = 0u; i < w * h; ++i) {
-        (void)fwrite(rgba + (size_t)i * 4u, 1u, 3u, fp);
-    }
-    (void)fclose(fp);
-}
-
 static void test_menu_scroll_offscreen_pixels(void)
 {
     struct ModeSpec {
-        const char *name;
         bool dark;
         float scale;
         bool rtl;
     };
     static const struct ModeSpec k_modes[4] = {
-        {"menu_light", false, 1.0f, false},
-        {"menu_dark", true, 1.0f, false},
-        {"menu_150", false, 1.5f, false},
-        {"menu_rtl", false, 1.0f, true},
+        {false, 1.0f, false},
+        {true, 1.0f, false},
+        {false, 1.5f, false},
+        {false, 1.0f, true},
     };
     LnvContext *ctx = NULL;
     LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
@@ -1416,7 +1384,6 @@ static void test_menu_scroll_offscreen_pixels(void)
         LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
         LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
         wo_read_rgba_(dev, tex, pw, ph, px);
-        wo_save_ppm_env_(mspec->name, px, pw, ph);
 
         /* Sample menu surface background color inside the top arrow band left corner. */
         {
