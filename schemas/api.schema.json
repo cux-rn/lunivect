@@ -14034,6 +14034,31 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvFilterLutMode",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterLut",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterOutline",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterFade",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterNoise",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvFilterOp",
           "header": "lunivect/render2d.h",
           "stability": "experimental"
@@ -14213,6 +14238,30 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_FILTER_COLOR_LUT",
+          "header": "lunivect/render2d.h",
+          "value": "6u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_OUTLINE",
+          "header": "lunivect/render2d.h",
+          "value": "7u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_FADE",
+          "header": "lunivect/render2d.h",
+          "value": "8u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_NOISE",
+          "header": "lunivect/render2d.h",
+          "value": "9u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_FILTER_TILE_DECAL",
           "header": "lunivect/render2d.h",
           "value": "0u",
@@ -14238,6 +14287,36 @@
         },
         {
           "name": "LNV_FILTER_SHADOW_ONLY",
+          "header": "lunivect/render2d.h",
+          "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_FILTER_LUT_CURVES",
+          "header": "lunivect/render2d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_LUT_GRADIENT",
+          "header": "lunivect/render2d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_LUT_CUBE",
+          "header": "lunivect/render2d.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILTER_OUTLINE_ONLY",
+          "header": "lunivect/render2d.h",
+          "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_FILTER_NOISE_COLOR",
           "header": "lunivect/render2d.h",
           "value": "0x1u",
           "stability": "stable"
