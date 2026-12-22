@@ -1176,6 +1176,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_window_set_frame_rate_cap",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_window_set_frame_rate_cap(LnvWindow *window, LnvFrameRateCapMode mode, float fps);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_window_frame_rate_cap",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_window_frame_rate_cap(const LnvWindow *window, LnvFrameRateCapMode *out_mode, float *out_fps);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_window_a11y_active",
           "header": "lunivect/app.h",
           "signature": "LNV_API bool lnv_window_a11y_active(const LnvWindow *window);",
@@ -1253,6 +1265,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvFrameRateCapMode",
+          "header": "lunivect/app.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvWindowDesc",
           "header": "lunivect/app.h",
           "stability": "stable"
@@ -1305,6 +1322,24 @@
           "header": "lunivect/app.h",
           "value": "0x1u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_FRAME_RATE_CAP_NONE",
+          "header": "lunivect/app.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FRAME_RATE_CAP_FOLLOW_DISPLAY",
+          "header": "lunivect/app.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FRAME_RATE_CAP_FIXED",
+          "header": "lunivect/app.h",
+          "value": "2u",
+          "stability": "experimental"
         }
       ]
     },

@@ -20,5 +20,5 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [ui](ui.md) | `ui.h`, `ui_pro.h`, `ui_widgets.h` | 250 |
 | [ext](ext.md) | `ext/ext.h` | 1 |
 | [layout](layout.md) | `layout.h` | 15 |
-| [app](app.md) | `app.h` | 29 |
+| [app](app.md) | `app.h` | 31 |
 | [game2d](game2d.md) | `game2d.h` | 81 |

@@ -60,6 +60,20 @@ void lnv_app_apply_floating_geometry_(const LnvAppFloatingApplyOps_ *ops, void *
                                       int32_t created_w_dip, int32_t created_h_dip,
                                       float created_scale, float target_scale);
 
+/* Pure virtual-clock frame rate cap scheduler state (RFC-0033 §3.1). */
+typedef struct LnvAppFrameCapState_ {
+    int64_t period_ns;      /* target frame interval; <= 0 disables cap */
+    int64_t refresh_ns;     /* display refresh interval; <= 0 falls back to period_ns */
+    int64_t next_target_ns; /* target presentation time; <= 0 means uninitialized */
+} LnvAppFrameCapState_;
+
+int64_t lnv_app_frame_cap_period_ns_(float hz);
+bool lnv_app_frame_cap_validate_(LnvFrameRateCapMode mode, float fps);
+bool lnv_app_frame_cap_check_(const LnvAppFrameCapState_ *st, bool fifo_snap, int64_t now_ns,
+                              int64_t *out_wake_ns, int64_t *out_present_time_ns);
+int64_t lnv_app_frame_cap_commit_(LnvAppFrameCapState_ *st, bool fifo_snap, int64_t now_ns);
+int64_t lnv_app_clamp_ui_time_ns_(int64_t *last_ns, int64_t candidate_ns);
+
 void lnv_app_set_ack_sync_observer_for_test_(void (*fn)(uint32_t event_type, bool any_sc_alive));
 bool lnv_app_swapchain_alive_for_test_(const LnvApp *app, uint32_t window_id);
 void lnv_app_dispatch_event_for_test_(LnvApp *app, const LnvEvent *ev);
