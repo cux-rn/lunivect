@@ -653,7 +653,15 @@ struct LnvUi {
     LnvShortcut chord_first;     /* active first stroke when chord_pending == true */
     int64_t chord_deadline_ns;   /* INT64_MAX when idle */
     bool ime_composing;
-    bool suppress_next_text_input;
+    uint64_t ime_composing_gen;
+    LnvNode ime_composing_node;
+    bool suppress_text_active;
+    LnvKey suppress_text_key;
+    int64_t suppress_text_time_ns;
+    bool suppress_repeat_key_active;
+    LnvKey suppress_repeat_key;
+    bool icons_dirty_gpu;
+    uint64_t icons_last_dev_gen;
     bool cur_altgr_produces_text;
 };
 
@@ -905,13 +913,16 @@ bool lnv_uiev_clean_str_ok_(const char *s, size_t min_len, size_t max_len);
 void lnv_ui_icons_init_(LnvUi *ui);
 void lnv_ui_icons_destroy_(LnvUi *ui);
 bool lnv_ui_icon_is_builtin_(const char *name);
+void lnv_ui_icons_prepare_render_(LnvUi *ui);
 void lnv_ui_icon_draw_(LnvUi *ui, LnvCanvas *canvas, const char *name, LnvRect box, LnvColor8 color);
 
 /* ui_keymap.c (RFC-0028 §4) */
 LnvResult lnv_ui_keymap_init_(LnvUi *ui);
 void lnv_ui_keymap_destroy_(LnvUi *ui);
 void lnv_ui_keymap_mark_dirty_(LnvUi *ui);
+bool lnv_ui_keymap_is_dirty_(const LnvUi *ui);
 bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produces_text);
+void lnv_ui_keymap_on_key_up_(LnvUi *ui, LnvKey key);
 void lnv_ui_keymap_cancel_pending_(LnvUi *ui, uint32_t reason);
 void lnv_ui_keymap_flush_timeout_(LnvUi *ui, int64_t now_ns);
 

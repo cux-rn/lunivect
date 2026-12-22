@@ -21,7 +21,6 @@ typedef struct LnvKmIndexEntry_ {
     LnvCommand cmd;
     LnvNode scope;
     LnvKeyChord chord;
-    bool enabled;
 } LnvKmIndexEntry_;
 
 typedef struct LnvKmBucket_ {
@@ -60,9 +59,30 @@ static bool km_chord_eq_(LnvKeyChord a, LnvKeyChord b)
     return km_shortcut_eq_(a.first, b.first) && km_shortcut_eq_(a.second, b.second);
 }
 
+static bool km_is_named_ctrl_key_(LnvKey key)
+{
+    return key == LNV_KEY_RETURN || key == LNV_KEY_ESCAPE || key == LNV_KEY_BACKSPACE ||
+           key == LNV_KEY_TAB || key == LNV_KEY_SPACE || key == LNV_KEY_DELETE;
+}
+
+static bool km_shortcut_valid_(LnvShortcut sc)
+{
+    if (sc.key == LNV_KEY_UNKNOWN) return false;
+    if ((sc.key & LNV_KEY_SCANCODE_MASK) != 0u) {
+        return (sc.key & ~LNV_KEY_SCANCODE_MASK) <= 512u;
+    }
+    if (km_is_named_ctrl_key_(sc.key)) return true;
+    if (sc.key >= 0x21u && sc.key <= 0x7Eu) return true;
+    if (sc.key >= 0x80u && sc.key <= 0x10FFFFu && !(sc.key >= 0xD800u && sc.key <= 0xDFFFu)) {
+        return true;
+    }
+    return false;
+}
+
 static bool km_chord_valid_(LnvKeyChord c)
 {
-    if (c.first.key == LNV_KEY_UNKNOWN) return false;
+    if (!km_shortcut_valid_(c.first)) return false;
+    if (c.second.key != LNV_KEY_UNKNOWN && !km_shortcut_valid_(c.second)) return false;
     return true;
 }
 
@@ -110,7 +130,13 @@ LnvResult lnv_ui_keymap_init_(LnvUi *ui)
     ui->chord_first.mods = 0u;
     ui->chord_deadline_ns = INT64_MAX;
     ui->ime_composing = false;
-    ui->suppress_next_text_input = false;
+    ui->ime_composing_gen = 0u;
+    ui->ime_composing_node.id = 0u;
+    ui->suppress_text_active = false;
+    ui->suppress_text_key = LNV_KEY_UNKNOWN;
+    ui->suppress_text_time_ns = 0;
+    ui->suppress_repeat_key_active = false;
+    ui->suppress_repeat_key = LNV_KEY_UNKNOWN;
     ui->cur_altgr_produces_text = false;
     return LNV_OK;
 }
@@ -133,6 +159,12 @@ void lnv_ui_keymap_mark_dirty_(LnvUi *ui)
     if (st != NULL) st->index_dirty = true;
 }
 
+bool lnv_ui_keymap_is_dirty_(const LnvUi *ui)
+{
+    const LnvUiKeymapState_ *st = (const LnvUiKeymapState_ *)ui->keymap_state;
+    return st != NULL && st->index_dirty;
+}
+
 static LnvKmOverride_ *km_find_override_(const LnvUiKeymapState_ *st, const char *name, size_t len, size_t *out_idx)
 {
     size_t i;
@@ -147,11 +179,41 @@ static LnvKmOverride_ *km_find_override_(const LnvUiKeymapState_ *st, const char
     return NULL;
 }
 
-static uint32_t km_effective_for_snap_(const LnvUiKeymapState_ *st, const LnvUiCmdSnap_ *sn,
-                                       LnvKeyChord out[LNV_KEYMAP_MAX_CHORDS_PER_COMMAND],
-                                       LnvKeybindingOrigin *out_origin)
+static uint64_t km_hash_name_(const char *s, size_t len)
 {
-    const LnvKmOverride_ *ov = km_find_override_(st, sn->name, strlen(sn->name), NULL);
+    uint64_t h = 14695981039346656037ULL;
+    size_t i;
+    for (i = 0u; i < len; ++i) {
+        h ^= (uint64_t)(unsigned char)s[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+typedef struct LnvKmOvSlot_ {
+    const LnvKmOverride_ *ov;
+    bool used;
+} LnvKmOvSlot_;
+
+static const LnvKmOverride_ *km_ov_map_get_(const LnvKmOvSlot_ *slots, uint32_t cap,
+                                            const char *name, size_t len)
+{
+    uint32_t idx;
+    if (slots == NULL || cap == 0u) return NULL;
+    idx = (uint32_t)km_hash_name_(name, len) & (cap - 1u);
+    while (slots[idx].used) {
+        if (slots[idx].ov->name_len == len && memcmp(slots[idx].ov->command_name, name, len) == 0) {
+            return slots[idx].ov;
+        }
+        idx = (idx + 1u) & (cap - 1u);
+    }
+    return NULL;
+}
+
+static uint32_t km_effective_with_ov_(const LnvKmOverride_ *ov, const LnvUiCmdSnap_ *sn,
+                                      LnvKeyChord out[LNV_KEYMAP_MAX_CHORDS_PER_COMMAND],
+                                      LnvKeybindingOrigin *out_origin)
+{
     if (ov != NULL) {
         if (ov->chord_count == 0u) {
             if (out_origin != NULL) *out_origin = LNV_KEYBINDING_USER_UNBIND;
@@ -168,26 +230,63 @@ static uint32_t km_effective_for_snap_(const LnvUiKeymapState_ *st, const LnvUiC
     return 1u;
 }
 
+static uint32_t km_effective_for_snap_(const LnvUiKeymapState_ *st, const LnvUiCmdSnap_ *sn,
+                                       LnvKeyChord out[LNV_KEYMAP_MAX_CHORDS_PER_COMMAND],
+                                       LnvKeybindingOrigin *out_origin)
+{
+    return km_effective_with_ov_(km_find_override_(st, sn->name, strlen(sn->name), NULL),
+                                 sn, out, out_origin);
+}
+
+static bool km_chord_lists_eq_(const LnvKeyChord *a, uint32_t na, const LnvKeyChord *b, uint32_t nb)
+{
+    uint32_t i;
+    if (na != nb) return false;
+    for (i = 0u; i < na; ++i) {
+        if (!km_chord_eq_(a[i], b[i])) return false;
+    }
+    return true;
+}
+
 static void km_rebuild_index_(LnvUi *ui, LnvUiKeymapState_ *st)
 {
     LnvVec snaps;
     LnvVec temp_entries;
+    LnvVec new_entries;
+    LnvKmOvSlot_ *ov_map = NULL;
+    uint32_t ov_cap = 0u;
     uint32_t cap = 64u;
-    size_t i, j, unique = 0u;
+    size_t i, j;
     LnvKmBucket_ *nb = NULL;
-
-    st->index_entries.count = 0u;
-    km_free_buckets_(ui, st);
-    st->index_dirty = false;
+    bool ok = false;
 
     lnv_vec_init(&snaps, ui->alloc, sizeof(LnvUiCmdSnap_), LNV_ALIGNOF(LnvUiCmdSnap_));
     lnv_vec_init(&temp_entries, ui->alloc, sizeof(LnvKmIndexEntry_), LNV_ALIGNOF(LnvKmIndexEntry_));
+    lnv_vec_init(&new_entries, ui->alloc, sizeof(LnvKmIndexEntry_), LNV_ALIGNOF(LnvKmIndexEntry_));
     if (lnv_uiev_snapshot_commands_(ui, &snaps) != LNV_OK) goto out;
+
+    /* Build O(1) override lookup table to avoid O(commands * overrides). */
+    if (st->overrides.count > 0u) {
+        ov_cap = 16u;
+        while (ov_cap < st->overrides.count * 2u + 8u && ov_cap < (1u << 20)) ov_cap <<= 1;
+        ov_map = (LnvKmOvSlot_ *)lnv_alloc(ui->alloc, (size_t)ov_cap * sizeof(LnvKmOvSlot_),
+                                           LNV_ALIGNOF(LnvKmOvSlot_));
+        if (ov_map == NULL) goto out;
+        memset(ov_map, 0, (size_t)ov_cap * sizeof(LnvKmOvSlot_));
+        for (i = 0u; i < st->overrides.count; ++i) {
+            const LnvKmOverride_ *ov = LNV_VEC_AT(&st->overrides, LnvKmOverride_, i);
+            uint32_t slot = (uint32_t)km_hash_name_(ov->command_name, ov->name_len) & (ov_cap - 1u);
+            while (ov_map[slot].used) slot = (slot + 1u) & (ov_cap - 1u);
+            ov_map[slot].used = true;
+            ov_map[slot].ov = ov;
+        }
+    }
 
     for (i = 0u; i < snaps.count; ++i) {
         const LnvUiCmdSnap_ *sn = LNV_VEC_AT(&snaps, LnvUiCmdSnap_, i);
+        const LnvKmOverride_ *ov = km_ov_map_get_(ov_map, ov_cap, sn->name, strlen(sn->name));
         LnvKeyChord chords[LNV_KEYMAP_MAX_CHORDS_PER_COMMAND];
-        uint32_t n = km_effective_for_snap_(st, sn, chords, NULL);
+        uint32_t n = km_effective_with_ov_(ov, sn, chords, NULL);
         for (j = 0u; j < n; ++j) {
             LnvKmIndexEntry_ ie;
             ie.cmd = sn->handle;
@@ -199,19 +298,19 @@ static void km_rebuild_index_(LnvUi *ui, LnvUiKeymapState_ *st)
             } else {
                 ie.chord.second.mods = 0u;
             }
-            ie.enabled = sn->enabled;
-            (void)lnv_vec_push(&temp_entries, &ie);
+            if (lnv_vec_push(&temp_entries, &ie) != LNV_OK) goto out;
         }
     }
-    if (temp_entries.count == 0u) goto out;
+    if (temp_entries.count == 0u) {
+        ok = true;
+        goto out;
+    }
 
-    /* Count distinct first strokes to size the open-addressing table at <= 50% load. */
     while (cap < temp_entries.count * 2u + 16u && cap < (1u << 20)) cap <<= 1;
     nb = (LnvKmBucket_ *)lnv_alloc(ui->alloc, (size_t)cap * sizeof(LnvKmBucket_), LNV_ALIGNOF(LnvKmBucket_));
     if (nb == NULL) goto out;
     memset(nb, 0, (size_t)cap * sizeof(LnvKmBucket_));
 
-    /* First pass: count entries per distinct (key, mods). */
     for (i = 0u; i < temp_entries.count; ++i) {
         const LnvKmIndexEntry_ *ie = LNV_VEC_AT(&temp_entries, LnvKmIndexEntry_, i);
         uint32_t slot = (uint32_t)km_hash_stroke_(ie->chord.first.key, ie->chord.first.mods) & (cap - 1u);
@@ -223,16 +322,12 @@ static void km_rebuild_index_(LnvUi *ui, LnvUiKeymapState_ *st)
             nb[slot].key = ie->chord.first.key;
             nb[slot].mods = ie->chord.first.mods;
             nb[slot].count = 1u;
-            unique++;
         } else {
             nb[slot].count++;
         }
     }
-    LNV_UNUSED(unique);
-    /* Prefix-sum starts. */
     {
-        uint32_t off = 0u;
-        uint32_t bi;
+        uint32_t off = 0u, bi;
         for (bi = 0u; bi < cap; ++bi) {
             if (nb[bi].used) {
                 nb[bi].start = off;
@@ -240,26 +335,34 @@ static void km_rebuild_index_(LnvUi *ui, LnvUiKeymapState_ *st)
                 nb[bi].count = 0u;
             }
         }
-        if (lnv_vec_reserve(&st->index_entries, off) != LNV_OK) {
-            lnv_free(ui->alloc, nb, (size_t)cap * sizeof(LnvKmBucket_), LNV_ALIGNOF(LnvKmBucket_));
-            goto out;
-        }
-        st->index_entries.count = off;
+        if (lnv_vec_reserve(&new_entries, off) != LNV_OK) goto out;
+        new_entries.count = off;
     }
-    /* Second pass: scatter into contiguous bucket slices. */
     for (i = 0u; i < temp_entries.count; ++i) {
         const LnvKmIndexEntry_ *ie = LNV_VEC_AT(&temp_entries, LnvKmIndexEntry_, i);
         uint32_t slot = (uint32_t)km_hash_stroke_(ie->chord.first.key, ie->chord.first.mods) & (cap - 1u);
         while (!(nb[slot].key == ie->chord.first.key && nb[slot].mods == ie->chord.first.mods)) {
             slot = (slot + 1u) & (cap - 1u);
         }
-        *LNV_VEC_AT(&st->index_entries, LnvKmIndexEntry_, nb[slot].start + nb[slot].count) = *ie;
+        *LNV_VEC_AT(&new_entries, LnvKmIndexEntry_, nb[slot].start + nb[slot].count) = *ie;
         nb[slot].count++;
     }
-    st->buckets = nb;
-    st->bucket_cap = cap;
+    ok = true;
 
 out:
+    if (ok) {
+        km_free_buckets_(ui, st);
+        lnv_vec_destroy(&st->index_entries);
+        st->index_entries = new_entries;
+        st->buckets = nb;
+        st->bucket_cap = (nb != NULL) ? cap : 0u;
+        st->index_dirty = false;
+    } else {
+        /* Preserve index_dirty and existing index so shortcuts recover after OOM. */
+        if (nb != NULL) lnv_free(ui->alloc, nb, (size_t)cap * sizeof(LnvKmBucket_), LNV_ALIGNOF(LnvKmBucket_));
+        lnv_vec_destroy(&new_entries);
+    }
+    if (ov_map != NULL) lnv_free(ui->alloc, ov_map, (size_t)ov_cap * sizeof(LnvKmOvSlot_), LNV_ALIGNOF(LnvKmOvSlot_));
     lnv_vec_destroy(&temp_entries);
     lnv_vec_destroy(&snaps);
 }
@@ -309,6 +412,20 @@ void lnv_ui_keymap_flush_timeout_(LnvUi *ui, int64_t now_ns)
     }
 }
 
+void lnv_ui_keymap_on_key_up_(LnvUi *ui, LnvKey key)
+{
+    if (ui == NULL) return;
+    if (ui->suppress_repeat_key_active && key == ui->suppress_repeat_key) {
+        ui->suppress_repeat_key_active = false;
+        ui->suppress_repeat_key = LNV_KEY_UNKNOWN;
+    }
+    if (ui->suppress_text_active && key == ui->suppress_text_key) {
+        ui->suppress_text_active = false;
+        ui->suppress_text_key = LNV_KEY_UNKNOWN;
+        ui->suppress_text_time_ns = 0;
+    }
+}
+
 bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produces_text)
 {
     LnvUiKeymapState_ *st = (LnvUiKeymapState_ *)ui->keymap_state;
@@ -321,16 +438,46 @@ bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produc
 
     if (st == NULL || key == LNV_KEY_UNKNOWN) return false;
 
-    /* IME composition suppresses all single-stroke and two-chord shortcuts (RFC-0028 §4.1). */
+    /* Validate IME composition state against session gen & focused node so abandoned
+     * compositions (focus change / node destroy) never permanently disable shortcuts. */
     if (ui->ime_composing) {
-        if (ui->chord_pending) {
-            lnv_ui_keymap_cancel_pending_(ui, LNV_KEY_CHORD_CANCEL_IME);
+        if (ui->ime_composing_gen != ui->ime_session_gen ||
+            ui->ime_composing_node.id == 0u ||
+            ui->ime_composing_node.id != ui->focused_node.id ||
+            lnv_ui_get_node_(ui, ui->ime_composing_node) == NULL) {
+            ui->ime_composing = false;
+            ui->ime_composing_gen = 0u;
+            ui->ime_composing_node.id = 0u;
+        } else {
+            if (ui->chord_pending) {
+                lnv_ui_keymap_cancel_pending_(ui, LNV_KEY_CHORD_CANCEL_IME);
+            }
+            return false;
         }
-        return false;
     }
 
-    /* AltGr (synthesized Ctrl+Alt producing text on European Windows layouts) never triggers shortcuts. */
-    if (altgr_produces_text &&
+    /* Check chord timeout using event timestamp (beats late frame pump timestamps). */
+    if (ui->chord_pending && ev->timestamp_ns > 0 && ui->chord_deadline_ns <= ev->timestamp_ns) {
+        lnv_ui_keymap_cancel_pending_(ui, LNV_KEY_CHORD_CANCEL_TIMEOUT);
+    }
+
+    /* Handle key auto-repeat for chord sequences and consumed second strokes. */
+    if (ev->u.key.repeat) {
+        if (ui->chord_pending) {
+            /* Swallow held repeats of the first stroke (or any key) while pending. */
+            return true;
+        }
+        if (ui->suppress_repeat_key_active && key == ui->suppress_repeat_key) {
+            ui->suppress_text_active = true;
+            ui->suppress_text_key = key;
+            ui->suppress_text_time_ns = ev->timestamp_ns;
+            return true;
+        }
+    }
+
+    /* AltGr (synthesized Ctrl+Alt producing text) is bypassed ONLY when IDLE;
+     * when awaiting a second chord stroke, RFC-0028 §4.1 requires cancelling & consuming it. */
+    if (!ui->chord_pending && altgr_produces_text &&
         (norm_mods & (LNV_MOD_CTRL | LNV_MOD_ALT)) == (LNV_MOD_CTRL | LNV_MOD_ALT) &&
         (norm_mods & LNV_MOD_SUPER) == 0u) {
         return false;
@@ -361,22 +508,30 @@ bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produc
             for (s = 0u; s < slen; ++s) {
                 for (bi = 0u; bi < bk->count; ++bi) {
                     const LnvKmIndexEntry_ *ie = LNV_VEC_AT(&st->index_entries, LnvKmIndexEntry_, bk->start + bi);
-                    if (!ie->enabled || ie->scope.id != scope_chain[s].id) continue;
+                    if (ie->scope.id != scope_chain[s].id || !lnv_ui_command_is_enabled(ui, ie->cmd)) continue;
                     if (ie->chord.second.key == key && ie->chord.second.mods == norm_mods) {
                         LnvCommand h = ie->cmd;
                         ui->chord_pending = false;
                         ui->chord_first.key = LNV_KEY_UNKNOWN;
                         ui->chord_first.mods = 0u;
                         ui->chord_deadline_ns = INT64_MAX;
-                        ui->suppress_next_text_input = true;
+                        ui->suppress_text_active = true;
+                        ui->suppress_text_key = key;
+                        ui->suppress_text_time_ns = ev->timestamp_ns;
+                        ui->suppress_repeat_key_active = true;
+                        ui->suppress_repeat_key = key;
                         (void)lnv_ui_command_execute(ui, h);
                         return true;
                     }
                 }
             }
         }
-        /* Non-modifier mismatch: cancel pending chord and suppress trailing TEXT_INPUT. */
-        ui->suppress_next_text_input = true;
+        /* Non-modifier mismatch (including AltGr chars): cancel pending chord and suppress key/text. */
+        ui->suppress_text_active = true;
+        ui->suppress_text_key = key;
+        ui->suppress_text_time_ns = ev->timestamp_ns;
+        ui->suppress_repeat_key_active = true;
+        ui->suppress_repeat_key = key;
         lnv_ui_keymap_cancel_pending_(ui, LNV_KEY_CHORD_CANCEL_MISMATCH);
         return true;
     }
@@ -389,14 +544,13 @@ bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produc
         LnvCommand single_cmd = {0u};
         for (bi = 0u; bi < bk->count; ++bi) {
             const LnvKmIndexEntry_ *ie = LNV_VEC_AT(&st->index_entries, LnvKmIndexEntry_, bk->start + bi);
-            if (!ie->enabled || ie->scope.id != scope_chain[s].id) continue;
+            if (ie->scope.id != scope_chain[s].id || !lnv_ui_command_is_enabled(ui, ie->cmd)) continue;
             if (ie->chord.second.key != LNV_KEY_UNKNOWN) {
                 has_prefix = true;
             } else if (single_cmd.id == 0u) {
                 single_cmd = ie->cmd;
             }
         }
-        /* Same-scope coexistence rule: prefix enters PENDING_CHORD instead of firing single-stroke. */
         if (has_prefix) {
             int64_t now_ns = (ev->timestamp_ns > 0) ? ev->timestamp_ns
                              : (ui->has_frame ? ui->frame.time_ns : lnv_time_now_ns());
@@ -427,13 +581,59 @@ static void km_notify_all_named_(LnvUi *ui, const char *name)
     LnvVec snaps;
     LnvVec handles;
     size_t i;
+    /* Mark layout/style dirty so menus re-measure updated shortcut labels. */
+    lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    if (ui->cmd_listeners.count == 0u) return;
     lnv_vec_init(&snaps, ui->alloc, sizeof(LnvUiCmdSnap_), LNV_ALIGNOF(LnvUiCmdSnap_));
     lnv_vec_init(&handles, ui->alloc, sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
     if (lnv_uiev_snapshot_commands_(ui, &snaps) == LNV_OK) {
-        /* Copy matching handles before invoking listeners so no borrowed sn->name crosses a callback. */
         for (i = 0u; i < snaps.count; ++i) {
             const LnvUiCmdSnap_ *sn = LNV_VEC_AT(&snaps, LnvUiCmdSnap_, i);
             if (name == NULL || strcmp(sn->name, name) == 0) {
+                (void)lnv_vec_push(&handles, &sn->handle);
+            }
+        }
+    }
+    lnv_vec_destroy(&snaps);
+    for (i = 0u; i < handles.count; ++i) {
+        LnvCommand h = *LNV_VEC_AT(&handles, LnvCommand, i);
+        lnv_uiev_notify_cmd_change_(ui, h, LNV_COMMAND_CHANGE_SHORTCUT);
+    }
+    lnv_vec_destroy(&handles);
+}
+
+static void km_notify_changed_overrides_(LnvUi *ui, const LnvVec *old_ovs, const LnvVec *new_ovs)
+{
+    LnvVec snaps;
+    LnvVec handles;
+    size_t i, j;
+    lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    if (ui->cmd_listeners.count == 0u) return;
+    lnv_vec_init(&snaps, ui->alloc, sizeof(LnvUiCmdSnap_), LNV_ALIGNOF(LnvUiCmdSnap_));
+    lnv_vec_init(&handles, ui->alloc, sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
+    if (lnv_uiev_snapshot_commands_(ui, &snaps) == LNV_OK) {
+        for (i = 0u; i < snaps.count; ++i) {
+            const LnvUiCmdSnap_ *sn = LNV_VEC_AT(&snaps, LnvUiCmdSnap_, i);
+            size_t nlen = strlen(sn->name);
+            const LnvKmOverride_ *old_ov = NULL, *new_ov = NULL;
+            LnvKeyChord old_ch[LNV_KEYMAP_MAX_CHORDS_PER_COMMAND];
+            LnvKeyChord new_ch[LNV_KEYMAP_MAX_CHORDS_PER_COMMAND];
+            uint32_t old_n, new_n;
+            for (j = 0u; j < old_ovs->count; ++j) {
+                const LnvKmOverride_ *o = LNV_VEC_AT(old_ovs, LnvKmOverride_, j);
+                if (o->name_len == nlen && memcmp(o->command_name, sn->name, nlen) == 0) {
+                    old_ov = o; break;
+                }
+            }
+            for (j = 0u; j < new_ovs->count; ++j) {
+                const LnvKmOverride_ *o = LNV_VEC_AT(new_ovs, LnvKmOverride_, j);
+                if (o->name_len == nlen && memcmp(o->command_name, sn->name, nlen) == 0) {
+                    new_ov = o; break;
+                }
+            }
+            old_n = km_effective_with_ov_(old_ov, sn, old_ch, NULL);
+            new_n = km_effective_with_ov_(new_ov, sn, new_ch, NULL);
+            if (!km_chord_lists_eq_(old_ch, old_n, new_ch, new_n)) {
                 (void)lnv_vec_push(&handles, &sn->handle);
             }
         }
@@ -697,10 +897,28 @@ static bool km_format_shortcut_portable_(LnvShortcut sc, bool portable_primary, 
 #endif
         if (n > 0) pos += (size_t)n;
     }
+    if (portable_primary && sc.key == (LnvKey)',') {
+        (void)snprintf(out + pos, 64u - pos, "Comma");
+        return true;
+    }
     kname = lnv_uiev_key_name_(sc.key, tmp);
-    if (kname == NULL) return false;
-    (void)snprintf(out + pos, 64u - pos, "%s", kname);
-    return true;
+    if (kname != NULL) {
+        (void)snprintf(out + pos, 64u - pos, "%s", kname);
+        return true;
+    }
+    if ((sc.key & LNV_KEY_SCANCODE_MASK) != 0u) {
+        uint32_t sc_num = (uint32_t)(sc.key & ~LNV_KEY_SCANCODE_MASK);
+        if (sc_num <= 512u) {
+            (void)snprintf(out + pos, 64u - pos, "Sc%u", (unsigned)sc_num);
+            return true;
+        }
+        return false;
+    }
+    if (sc.key >= 0x80u && sc.key <= 0x10FFFFu && !(sc.key >= 0xD800u && sc.key <= 0xDFFFu)) {
+        (void)snprintf(out + pos, 64u - pos, "U%04X", (unsigned)sc.key);
+        return true;
+    }
+    return false;
 }
 
 LnvResult lnv_ui_keymap_format_chord(const LnvUi *ui, LnvKeyChord chord,
@@ -768,6 +986,35 @@ static bool km_parse_key_token_(const char *tok, size_t len, LnvKey *out_key)
     if (strcmp(low, "right") == 0) { *out_key = LNV_KEY_RIGHT; return true; }
     if (strcmp(low, "up") == 0) { *out_key = LNV_KEY_UP; return true; }
     if (strcmp(low, "down") == 0) { *out_key = LNV_KEY_DOWN; return true; }
+    if (strcmp(low, "comma") == 0) { *out_key = (LnvKey)','; return true; }
+    if (low[0] == 's' && low[1] == 'c' && len >= 3u && len <= 6u) {
+        uint32_t sc_num = 0u;
+        for (i = 2u; i < len; ++i) {
+            if (low[i] < '0' || low[i] > '9') return false;
+            sc_num = sc_num * 10u + (uint32_t)(low[i] - '0');
+        }
+        if (sc_num > 0u && sc_num <= 512u) {
+            *out_key = LNV_KEY_FROM_SCANCODE(sc_num);
+            return true;
+        }
+        return false;
+    }
+    if (low[0] == 'u' && len >= 5u && len <= 7u) {
+        uint32_t cp = 0u;
+        bool all_hex = true;
+        for (i = 1u; i < len; ++i) {
+            char c = low[i];
+            uint32_t d;
+            if (c >= '0' && c <= '9') d = (uint32_t)(c - '0');
+            else if (c >= 'a' && c <= 'f') d = (uint32_t)(c - 'a' + 10);
+            else { all_hex = false; break; }
+            cp = (cp << 4) | d;
+        }
+        if (all_hex && cp >= 0x80u && cp <= 0x10FFFFu && !(cp >= 0xD800u && cp <= 0xDFFFu)) {
+            *out_key = (LnvKey)cp;
+            return true;
+        }
+    }
     if (low[0] == 'f' && (len == 2u || len == 3u)) {
         uint32_t num = 0u;
         for (i = 1u; i < len; ++i) {
@@ -828,17 +1075,25 @@ static bool km_parse_shortcut_str_(const char *s, size_t len, LnvShortcut *out)
 
 static bool km_parse_chord_str_(const char *s, size_t len, LnvKeyChord *out)
 {
-    const char *comma;
+    const char *sep = NULL;
+    size_t i;
     memset(out, 0, sizeof(*out));
     if (len == 0u || len > LNV_KEYMAP_MAX_KEY_STR_BYTES) return false;
-    comma = (const char *)memchr(s, ',', len);
-    if (comma == NULL) {
+    if (memchr(s, '\0', len) != NULL) return false;
+    /* Find a chord-separating comma (a comma NOT directly used as the literal key after '+'). */
+    for (i = 0u; i < len; ++i) {
+        if (s[i] == ',') {
+            bool is_literal_key = (i > 0u && s[i - 1u] == '+') || (sep != NULL && i + 1u == len);
+            if (is_literal_key) continue;
+            if (sep != NULL) return false; /* Reject a third segment. */
+            sep = s + i;
+        }
+    }
+    if (sep == NULL) {
         return km_parse_shortcut_str_(s, len, &out->first);
     }
-    /* Reject a third segment. */
-    if (memchr(comma + 1, ',', len - (size_t)(comma + 1 - s)) != NULL) return false;
-    if (!km_parse_shortcut_str_(s, (size_t)(comma - s), &out->first)) return false;
-    return km_parse_shortcut_str_(comma + 1, len - (size_t)(comma + 1 - s), &out->second);
+    if (!km_parse_shortcut_str_(s, (size_t)(sep - s), &out->first)) return false;
+    return km_parse_shortcut_str_(sep + 1, len - (size_t)(sep + 1 - s), &out->second);
 }
 
 LnvResult lnv_ui_keymap_save_json(const LnvUi *ui, LnvStrBuf *out_json)
@@ -921,8 +1176,9 @@ LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len)
     lim = lnv_json_limits_default();
     lim.max_bytes = LNV_KEYMAP_MAX_JSON_BYTES;
     lim.max_depth = LNV_KEYMAP_MAX_JSON_DEPTH;
-    lim.max_nodes = 16384u;
-    lim.max_arena = 2u * 1024u * 1024u;
+    /* 2048 bindings * (obj + 2 keys + command + keys_arr + 4 chords) + 3 root = 18,435 nodes. */
+    lim.max_nodes = 32768u;
+    lim.max_arena = 4u * 1024u * 1024u;
     r = lnv_json_parse_ex(ui->alloc, json, len, &lim, &doc);
     if (r != LNV_OK) return r;
 
@@ -974,6 +1230,9 @@ LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len)
         cmd_v = lnv_json_obj_get(entry, "command");
         keys_v = lnv_json_obj_get(entry, "keys");
         if (!lnv_json_get_str(cmd_v, &cmd_s, &cmd_len) ||
+            cmd_len == 0u || cmd_len > LNV_UI_MAX_COMMAND_STR_BYTES ||
+            memchr(cmd_s, '\0', cmd_len) != NULL ||
+            strlen(cmd_s) != cmd_len ||
             !lnv_uiev_clean_str_ok_(cmd_s, 1u, LNV_UI_MAX_COMMAND_STR_BYTES)) {
             r = lnv_ui_fail_(ui, LNV_ERR_INVALID_DATA, "lnv_ui_keymap_load_json: invalid command name");
             goto fail;
@@ -998,6 +1257,7 @@ LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len)
             const char *ks = NULL;
             uint32_t klen = 0u;
             if (!lnv_json_get_str(keys_v->u.arr.items[j], &ks, &klen) ||
+                klen == 0u || memchr(ks, '\0', klen) != NULL || strlen(ks) != klen ||
                 !km_parse_chord_str_(ks, klen, &ov.chords[j])) {
                 r = lnv_ui_fail_(ui, LNV_ERR_INVALID_DATA, "lnv_ui_keymap_load_json: malformed key string");
                 goto fail;
@@ -1018,12 +1278,15 @@ LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len)
     }
 
     st = (LnvUiKeymapState_ *)ui->keymap_state;
-    km_free_overrides_(ui, &st->overrides);
-    lnv_vec_destroy(&st->overrides);
-    st->overrides = next_overrides;
-    st->index_dirty = true;
-    lnv_json_doc_destroy(&doc);
-    km_notify_all_named_(ui, NULL);
+    {
+        LnvVec old_ovs = st->overrides;
+        st->overrides = next_overrides;
+        st->index_dirty = true;
+        lnv_json_doc_destroy(&doc);
+        km_notify_changed_overrides_(ui, &old_ovs, &st->overrides);
+        km_free_overrides_(ui, &old_ovs);
+        lnv_vec_destroy(&old_ovs);
+    }
     return LNV_OK;
 
 fail:

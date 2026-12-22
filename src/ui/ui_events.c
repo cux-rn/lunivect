@@ -1075,6 +1075,10 @@ void lnv_uiev_notify_cmd_change_(LnvUi *ui, LnvCommand cmd, uint32_t flags)
     for (i = 0u; i < snap_cnt; ++i) {
         size_t j;
         bool still_live = false;
+        if (flags != LNV_COMMAND_CHANGE_DESTROYED) {
+            const LnvUiCmdEntry_ *ce = lnv_uiev_get_cmd_(ui, cmd);
+            if (ce == NULL || ce->destroying) break;
+        }
         for (j = 0u; j < ui->cmd_listeners.count; ++j) {
             const LnvUiCmdListenerEntry_ *cur = LNV_VEC_AT(&ui->cmd_listeners, LnvUiCmdListenerEntry_, j);
             if (cur->id == snap[i].id && !cur->removed) {
@@ -1262,7 +1266,10 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             if (slot != NULL) slot->window_focused = false;
         }
         ui->ime_composing = false;
-        ui->suppress_next_text_input = false;
+        ui->ime_composing_gen = 0u;
+        ui->ime_composing_node.id = 0u;
+        ui->suppress_text_active = false;
+        ui->suppress_repeat_key_active = false;
         lnv_ui_keymap_cancel_pending_(ui, LNV_KEY_CHORD_CANCEL_FOCUS);
         for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
             if (ui->pointers[i].active && ui->pointers[i].viewport == viewport) {
@@ -1552,7 +1559,10 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
     case LNV_EVENT_KEY_DOWN: {
         LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
         bool handled;
-        ui->suppress_next_text_input = false;
+        if (!ev->u.key.repeat || ev->u.key.key != ui->suppress_repeat_key) {
+            ui->suppress_text_active = false;
+            ui->suppress_repeat_key_active = false;
+        }
         lnv_uiev_hide_tooltip_(ui);
         /* While awaiting a second chord stroke, intercept before widgets/popups (RFC-0028 §4.1). */
         if (ui->chord_pending && lnv_ui_keymap_on_key_down_(ui, ev, ui->cur_altgr_produces_text)) {
@@ -1577,6 +1587,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
 
     case LNV_EVENT_KEY_UP: {
         LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
+        lnv_ui_keymap_on_key_up_(ui, ev->u.key.key);
         (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_KEY_UP, LNV_ROUTING_TUNNEL_BUBBLE, ev->timestamp_ns,
                                           false, lnv_vec2(0.0f, 0.0f), ev, NULL);
         break;
@@ -1642,13 +1653,24 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         if (ev->type == LNV_EVENT_TEXT_EDITING) {
             if (ev->u.editing.text != NULL && ev->u.editing.text[0] != '\0') {
                 ui->ime_composing = true;
+                ui->ime_composing_gen = ui->ime_session_gen;
+                ui->ime_composing_node = target;
                 lnv_ui_keymap_cancel_pending_(ui, LNV_KEY_CHORD_CANCEL_IME);
             } else {
                 ui->ime_composing = false;
+                ui->ime_composing_gen = 0u;
+                ui->ime_composing_node.id = 0u;
             }
-        } else if (ev->type == LNV_EVENT_TEXT_INPUT && ui->suppress_next_text_input) {
-            ui->suppress_next_text_input = false;
-            break;
+        } else if (ev->type == LNV_EVENT_TEXT_INPUT && ui->suppress_text_active) {
+            bool within_window = true;
+            if (ev->timestamp_ns > 0 && ui->suppress_text_time_ns > 0 &&
+                ev->timestamp_ns - ui->suppress_text_time_ns > 50 * LNV_NS_PER_MS) {
+                within_window = false;
+            }
+            ui->suppress_text_active = false;
+            if (within_window) {
+                break;
+            }
         }
         {
             LnvUiEventType ui_ev_type = (ev->type == LNV_EVENT_TEXT_INPUT)
@@ -1978,8 +2000,8 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
         }
     }
 
-    /* 4. Expire pending two-chord sequence on timeout (RFC-0028 §4.1). */
-    lnv_ui_keymap_flush_timeout_(ui, now_ns);
+    /* 4. Expire pending two-chord sequence on timeout (now handled after event queue in lnv_ui_update). */
+    LNV_UNUSED(now_ns);
 }
 
 void lnv_uiev_process_queue_(LnvUi *ui)
@@ -2206,7 +2228,22 @@ bool lnv_uiev_command_info_(const LnvUi *ui, LnvCommand cmd, const char **out_la
     const LnvUiCmdEntry_ *ce = lnv_uiev_get_cmd_(ui, cmd);
     if (ce == NULL) return false;
     if (out_label != NULL) *out_label = ce->label;
-    if (out_shortcut != NULL) *out_shortcut = ce->shortcut;
+    if (out_shortcut != NULL) {
+        LnvKeyChord eff[1];
+        uint32_t cnt = 0u;
+        LnvKeybindingOrigin orig = LNV_KEYBINDING_DEFAULT;
+        memset(eff, 0, sizeof(eff));
+        if (ce->name != NULL &&
+            lnv_ui_keymap_get_effective(ui, ce->name, ce->scope, eff, 1u, &cnt, &orig) == LNV_OK) {
+            if (cnt > 0u) {
+                *out_shortcut = eff[0].first;
+            } else {
+                memset(out_shortcut, 0, sizeof(*out_shortcut));
+            }
+        } else {
+            *out_shortcut = ce->shortcut;
+        }
+    }
     if (out_enabled != NULL) *out_enabled = ce->enabled;
     return true;
 }
@@ -3132,7 +3169,6 @@ void lnv_ui_command_set_enabled(LnvUi *ui, LnvCommand command, bool enabled)
     ce = lnv_uiev_get_cmd_(ui, command);
     if (ce == NULL || ce->destroying || ce->enabled == enabled) return;
     ce->enabled = enabled;
-    lnv_ui_keymap_mark_dirty_(ui);
     /* Any control bound to this command must update LNV_STATE_DISABLED on next update (RFC-0011 §7.4). */
     lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
     lnv_uiev_notify_cmd_change_(ui, command, LNV_COMMAND_CHANGE_ENABLED);
@@ -3253,7 +3289,7 @@ LnvResult lnv_ui_command_get_info(const LnvUi *ui, LnvCommand command, LnvComman
     LNV_VERIFY_ARG(ui != NULL && out_info != NULL);
     r = lnv_ui_enter_(ui, "lnv_ui_command_get_info");
     if (r != LNV_OK) return r;
-    if (out_info->size < sizeof(uint32_t)) {
+    if (out_info->size < (uint32_t)sizeof(LnvCommandInfo)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_command_get_info: out_info->size too small");
     }
     ce = lnv_uiev_get_cmd_(ui, command);

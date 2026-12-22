@@ -11,6 +11,7 @@
 #include "lnv_test.h"
 #include "lunivect/ui_workbench.h"
 #include "lunivect/core/time.h"
+#include "ui_internal.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -870,6 +871,767 @@ static void test_wb_keymap_json_and_scale(void)
     wb_env_destroy_(&env);
 }
 
+/* ---- Round 073 regressions: Blockers #2-#10, Non-blockers #1-#4 & missed mutations ---------- */
+
+static void wb_push_key_rep_(LnvUi *ui, LnvKey key, LnvKeyMods mods, uint32_t scancode,
+                             bool repeat, int64_t ts_ns)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = ts_ns;
+    ev.u.key.key = key;
+    ev.u.key.mods = mods;
+    ev.u.key.scancode = scancode;
+    ev.u.key.repeat = repeat;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+static void wb_push_key_up_(LnvUi *ui, LnvKey key, LnvKeyMods mods, uint32_t scancode, int64_t ts_ns)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_UP;
+    ev.timestamp_ns = ts_ns;
+    ev.u.key.key = key;
+    ev.u.key.mods = mods;
+    ev.u.key.scancode = scancode;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+static void test_wb_r73_ime_abandon(void)
+{
+    WbTestEnv_ env;
+    LnvNode tf = {0u}, btn = {0u};
+    LnvCommandDesc d;
+    LnvCommand c_save = {0u};
+    WbExecRec_ rec;
+    int64_t ts = 10 * LNV_NS_PER_MS;
+    int k;
+
+    LNV_CHECK(wb_env_init_(&env, false));
+    wb_focus_window_(env.ui, true, ts);
+    wb_pump_frame_(env.ui, ts);
+
+    memset(&rec, 0, sizeof(rec));
+    d = lnv_command_desc_default();
+    d.name = "file.save";
+    d.shortcut.key = (LnvKey)'s';
+    d.shortcut.mods = LNV_MOD_CTRL;
+    d.execute = wb_rec_exec_;
+    d.user = &rec;
+    LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &c_save));
+
+    LNV_CHECK_OK(lnv_node_create(env.ui, LNV_WIDGET_BUTTON, &btn));
+    LNV_CHECK_OK(lnv_node_append(env.ui, lnv_ui_root(env.ui), btn));
+
+    /* Case A: composing in TextField, move focus to button (stale empty TEXT_EDITING dropped). */
+    LNV_CHECK_OK(lnv_node_create(env.ui, LNV_WIDGET_TEXT_FIELD, &tf));
+    LNV_CHECK_OK(lnv_node_append(env.ui, lnv_ui_root(env.ui), tf));
+    LNV_CHECK_OK(lnv_node_focus(env.ui, tf, LNV_FOCUS_PROGRAM));
+    ts += 10 * LNV_NS_PER_MS;
+    wb_pump_frame_(env.ui, ts);
+    {
+        LnvEvent ed;
+        memset(&ed, 0, sizeof(ed));
+        ed.type = LNV_EVENT_TEXT_EDITING;
+        ed.timestamp_ns = ts;
+        ed.u.editing.text = "ni";
+        LNV_CHECK_OK(lnv_ui_push_native_event_viewport_for_app_(env.ui, LNV_VIEWPORT_MAIN, &ed));
+    }
+    ts += 10 * LNV_NS_PER_MS;
+    wb_pump_frame_(env.ui, ts);
+    LNV_CHECK_OK(lnv_node_focus(env.ui, btn, LNV_FOCUS_PROGRAM));
+    for (k = 0; k < 3; ++k) {
+        ts += 10 * LNV_NS_PER_MS;
+        wb_push_key_(env.ui, (LnvKey)'s', LNV_MOD_CTRL, 0u, ts);
+        wb_pump_frame_(env.ui, ts);
+    }
+    LNV_CHECK_EQ_U64(rec.count, 3u);
+
+    /* Case B: destroy TextField while composing. */
+    rec.count = 0u;
+    LNV_CHECK_OK(lnv_node_focus(env.ui, tf, LNV_FOCUS_PROGRAM));
+    ts += 10 * LNV_NS_PER_MS;
+    wb_pump_frame_(env.ui, ts);
+    {
+        LnvEvent ed;
+        memset(&ed, 0, sizeof(ed));
+        ed.type = LNV_EVENT_TEXT_EDITING;
+        ed.timestamp_ns = ts;
+        ed.u.editing.text = "hao";
+        LNV_CHECK_OK(lnv_ui_push_native_event_viewport_for_app_(env.ui, LNV_VIEWPORT_MAIN, &ed));
+    }
+    ts += 10 * LNV_NS_PER_MS;
+    wb_pump_frame_(env.ui, ts);
+    lnv_node_destroy(env.ui, tf);
+    for (k = 0; k < 3; ++k) {
+        ts += 10 * LNV_NS_PER_MS;
+        wb_push_key_(env.ui, (LnvKey)'s', LNV_MOD_CTRL, 0u, ts);
+        wb_pump_frame_(env.ui, ts);
+    }
+    LNV_CHECK_EQ_U64(rec.count, 3u);
+
+    wb_env_destroy_(&env);
+}
+
+static bool wb_read_px_(LnvGpuDevice *dev, LnvGpuTexture rt, LnvGpuBuffer rb, uint32_t pitch,
+                        uint32_t x, uint32_t y, uint8_t out_rgba[4])
+{
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    uint8_t row[256];
+    memset(&reg, 0, sizeof(reg));
+    reg.width = 64u;
+    reg.height = 64u;
+    if (lnv_gpu_begin_frame(dev, NULL) != LNV_OK) return false;
+    if (lnv_gpu_acquire_command_buffer(dev, &cmd) != LNV_OK) { (void)lnv_gpu_end_frame(dev); return false; }
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, pitch);
+    if (lnv_gpu_submit(dev, cmd) != LNV_OK) { (void)lnv_gpu_end_frame(dev); return false; }
+    if (lnv_gpu_end_frame(dev) != LNV_OK) return false;
+    if (lnv_gpu_wait_idle(dev) != LNV_OK) return false;
+    if (lnv_gpu_buffer_read(dev, rb, (uint64_t)y * pitch, row, sizeof(row)) != LNV_OK) return false;
+    memcpy(out_rgba, row + x * 4u, 4u);
+    return true;
+}
+
+static void wb_draw_one_frame_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvUi *ui,
+                               LnvGpuTexture rt, int64_t time_ns)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvRender2DTarget tgt;
+    LnvCanvas *canvas = NULL;
+    fi.time_ns = time_ns;
+    fi.width = 64.0f;
+    fi.height = 64.0f;
+    fi.content_scale = 1.0f;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    memset(&tgt, 0, sizeof(tgt));
+    tgt.size = (uint32_t)sizeof(tgt);
+    tgt.texture = rt;
+    tgt.content_scale = 1.0f;
+    tgt.load = LNV_GPU_LOAD_CLEAR;
+    tgt.clear_color = lnv_color8(0u, 0u, 0u, 255u);
+    LNV_CHECK_OK(lnv_gpu_begin_frame(dev, NULL));
+    LNV_CHECK_OK(lnv_render2d_begin(r2d, &tgt, &canvas));
+    LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+    LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+    LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+}
+
+static void test_wb_r73_icon_pixels(void)
+{
+    WbTestEnv_ env;
+    LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *dev = NULL;
+    LnvRender2DDesc rdesc = lnv_render2d_desc_default();
+    LnvRender2D *r2d = NULL;
+    LnvUiDesc ud2;
+    LnvUi *ui2 = NULL;
+    LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
+    LnvGpuTexture rt = {0u};
+    LnvGpuBufferDesc bd_rb = lnv_gpu_buffer_desc_default();
+    LnvGpuBuffer rb = {0u};
+    uint8_t red_px[4 * 4 * 4], blue_px[4 * 4 * 4], white_px[4 * 4 * 4], px[4];
+    uint32_t i;
+    LnvNode ic = {0u};
+    LnvIconDesc id;
+
+    LNV_CHECK(wb_env_init_(&env, false));
+    for (i = 0u; i < 16u; ++i) {
+        red_px[i * 4u + 0u] = 255u; red_px[i * 4u + 1u] = 0u;   red_px[i * 4u + 2u] = 0u;   red_px[i * 4u + 3u] = 255u;
+        blue_px[i * 4u + 0u] = 0u;  blue_px[i * 4u + 1u] = 0u;  blue_px[i * 4u + 2u] = 255u; blue_px[i * 4u + 3u] = 255u;
+        white_px[i * 4u + 0u] = 255u; white_px[i * 4u + 1u] = 255u; white_px[i * 4u + 2u] = 255u; white_px[i * 4u + 3u] = 255u;
+    }
+
+    /* Limit test: 1,024 custom icons allowed, 1,025th rejected. */
+    {
+        char nm[32];
+        id = lnv_icon_desc_default();
+        id.kind = LNV_ICON_BITMAP;
+        id.rgba8_pixels = red_px;
+        id.width = 4u;
+        id.height = 4u;
+        for (i = 0u; i < LNV_UI_MAX_CUSTOM_ICONS; ++i) {
+            (void)snprintf(nm, sizeof(nm), "lim.%u", (unsigned)i);
+            LNV_CHECK_OK(lnv_ui_icon_register(env.ui, nm, &id));
+        }
+        LNV_CHECK_EQ_INT(lnv_ui_icon_register(env.ui, "lim.over", &id), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_OK(lnv_ui_icon_unregister(env.ui, "lim.0"));
+        LNV_CHECK(!lnv_ui_icon_exists(env.ui, "lim.0"));
+    }
+
+#if defined(__APPLE__)
+    gdd.flags = 0u;
+#else
+    gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    if (lnv_gpu_device_create(env.ctx, &gdd, &dev) != LNV_OK || dev == NULL) {
+        wb_env_destroy_(&env);
+        return;
+    }
+    LNV_CHECK_OK(lnv_render2d_create(dev, &rdesc, &r2d));
+    ud2 = lnv_ui_desc_default();
+    ud2.render2d = r2d;
+    LNV_CHECK_OK(lnv_ui_create(env.ctx, &ud2, &ui2));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui2, LNV_WIDGETS_BASIC));
+    td.width = 64u; td.height = 64u;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &rt));
+    bd_rb.byte_size = 256u * 64u;
+    bd_rb.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd_rb.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_CHECK_OK(lnv_gpu_buffer_create(dev, &bd_rb, NULL, &rb));
+
+    LNV_CHECK_OK(lnv_node_create(ui2, LNV_WIDGET_ICON, &ic));
+    LNV_CHECK_OK(lnv_node_set_float(ui2, ic, LNV_PROP_ICON_SIZE, 64.0f));
+    LNV_CHECK_OK(lnv_node_set_string(ui2, ic, LNV_PROP_ICON_NAME, "px.icon"));
+    LNV_CHECK_OK(lnv_node_append(ui2, lnv_ui_root(ui2), ic));
+
+    /* 1. Red bitmap: FIRST FRAME ONLY must draw red! */
+    id = lnv_icon_desc_default();
+    id.kind = LNV_ICON_BITMAP;
+    id.rgba8_pixels = red_px;
+    id.width = 4u;
+    id.height = 4u;
+    LNV_CHECK_OK(lnv_ui_icon_register(ui2, "px.icon", &id));
+    wb_draw_one_frame_(dev, r2d, ui2, rt, 0LL);
+    LNV_CHECK(wb_read_px_(dev, rt, rb, 256u, 32u, 32u, px));
+    LNV_CHECK(px[0] > 200u && px[1] < 40u && px[2] < 40u);
+
+    /* 2. Replace with blue bitmap: FIRST FRAME ONLY must draw blue! */
+    id.rgba8_pixels = blue_px;
+    LNV_CHECK_OK(lnv_ui_icon_register(ui2, "px.icon", &id));
+    wb_draw_one_frame_(dev, r2d, ui2, rt, 16 * LNV_NS_PER_MS);
+    LNV_CHECK(wb_read_px_(dev, rt, rb, 256u, 32u, 32u, px));
+    LNV_CHECK(px[2] > 200u && px[0] < 40u && px[1] < 40u);
+
+    /* 3. Device loss + recover: FIRST FRAME ONLY must draw blue! */
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(dev));
+    LNV_CHECK_OK(lnv_gpu_device_recover(dev));
+    wb_draw_one_frame_(dev, r2d, ui2, rt, 32 * LNV_NS_PER_MS);
+    LNV_CHECK(wb_read_px_(dev, rt, rb, 256u, 32u, 32u, px));
+    LNV_CHECK(px[2] > 200u && px[0] < 40u && px[1] < 40u);
+
+    /* 4. Tintable vs non-tintable bitmap check. */
+    id.rgba8_pixels = white_px;
+    id.flags = LNV_ICON_FLAG_TINTABLE;
+    LNV_CHECK_OK(lnv_ui_icon_register(ui2, "px.icon", &id));
+    LNV_CHECK_OK(lnv_node_set_color(ui2, ic, LNV_PROP_FOREGROUND, lnv_color8(0u, 255u, 0u, 255u)));
+    wb_draw_one_frame_(dev, r2d, ui2, rt, 48 * LNV_NS_PER_MS);
+    LNV_CHECK(wb_read_px_(dev, rt, rb, 256u, 32u, 32u, px));
+    LNV_CHECK(px[1] > 200u && px[0] < 40u && px[2] < 40u);
+
+    id.rgba8_pixels = red_px;
+    id.flags = 0u;
+    LNV_CHECK_OK(lnv_ui_icon_register(ui2, "px.icon", &id));
+    wb_draw_one_frame_(dev, r2d, ui2, rt, 64 * LNV_NS_PER_MS);
+    LNV_CHECK(wb_read_px_(dev, rt, rb, 256u, 32u, 32u, px));
+    LNV_CHECK(px[0] > 200u && px[1] < 40u && px[2] < 40u);
+
+    /* 5. Vector icon pixel draw check. */
+    {
+        LnvPathVerb verbs[5] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+        LnvVec2 pts[4] = {{0.0f, 0.0f}, {16.0f, 0.0f}, {16.0f, 16.0f}, {0.0f, 16.0f}};
+        LnvPathData pd;
+        pd.verbs = verbs; pd.verb_count = 5u; pd.points = pts; pd.point_count = 4u;
+        id = lnv_icon_desc_default();
+        id.kind = LNV_ICON_VECTOR;
+        id.path = &pd;
+        id.viewbox_width = 16.0f;
+        id.viewbox_height = 16.0f;
+        LNV_CHECK_OK(lnv_ui_icon_register(ui2, "px.icon", &id));
+        LNV_CHECK_OK(lnv_node_set_color(ui2, ic, LNV_PROP_FOREGROUND, lnv_color8(0u, 220u, 255u, 255u)));
+        wb_draw_one_frame_(dev, r2d, ui2, rt, 80 * LNV_NS_PER_MS);
+        LNV_CHECK(wb_read_px_(dev, rt, rb, 256u, 32u, 32u, px));
+        LNV_CHECK(px[1] > 180u && px[2] > 200u && px[0] < 40u);
+    }
+
+    lnv_gpu_buffer_destroy(dev, rb);
+    lnv_gpu_texture_destroy(dev, rt);
+    lnv_ui_destroy(ui2);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    wb_env_destroy_(&env);
+}
+
+static void test_wb_r73_keymap_roundtrip_and_nul(void)
+{
+    WbTestEnv_ env;
+    LnvKeyChord ch[4];
+    LnvKeyChord eff[4];
+    uint32_t cnt = 0u, i;
+    LnvKeybindingOrigin orig = LNV_KEYBINDING_DEFAULT;
+    LnvStrBuf sb;
+    static const LnvKey k_named[] = {
+        LNV_KEY_RETURN, LNV_KEY_ESCAPE, LNV_KEY_BACKSPACE, LNV_KEY_TAB, LNV_KEY_SPACE, LNV_KEY_DELETE,
+        LNV_KEY_INSERT, LNV_KEY_HOME, LNV_KEY_END, LNV_KEY_PAGEUP, LNV_KEY_PAGEDOWN,
+        LNV_KEY_RIGHT, LNV_KEY_LEFT, LNV_KEY_DOWN, LNV_KEY_UP,
+        LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F1), LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F12),
+        LNV_KEY_FROM_SCANCODE(104u), /* F13 */
+        LNV_KEY_FROM_SCANCODE(88u),  /* KP_ENTER */
+        (LnvKey)0x00F6u,             /* non-ASCII Ö/ö */
+    };
+
+    LNV_CHECK(wb_env_init_(&env, false));
+    lnv_strbuf_init(&sb, lnv_context_allocator(env.ctx));
+
+    /* Comma single & two-chord round-trip. */
+    memset(ch, 0, sizeof(ch));
+    ch[0].first.key = (LnvKey)','; ch[0].first.mods = LNV_MOD_PRIMARY;
+    ch[1].first.key = (LnvKey)'k'; ch[1].first.mods = LNV_MOD_PRIMARY;
+    ch[1].second.key = (LnvKey)','; ch[1].second.mods = 0u;
+    LNV_CHECK_OK(lnv_ui_keymap_set_user(env.ui, "app.settings", ch, 2u));
+    LNV_CHECK_OK(lnv_ui_keymap_save_json(env.ui, &sb));
+    LNV_CHECK_OK(lnv_ui_keymap_load_json(env.ui, sb.data, sb.len));
+    LNV_CHECK_OK(lnv_ui_keymap_get_effective(env.ui, "app.settings", (LnvNode){0u}, eff, 4u, &cnt, &orig));
+    LNV_CHECK_EQ_U64(cnt, 2u);
+    LNV_CHECK_EQ_U64(eff[0].first.key, (LnvKey)',');
+    LNV_CHECK_EQ_U64(eff[1].second.key, (LnvKey)',');
+
+    /* Named, printable ASCII, F13, KP_ENTER, non-ASCII round-trip. */
+    for (i = 0u; i < (uint32_t)(sizeof(k_named) / sizeof(k_named[0])); ++i) {
+        LnvKeyChord one;
+        memset(&one, 0, sizeof(one));
+        one.first.key = k_named[i];
+        one.first.mods = LNV_MOD_CTRL;
+        LNV_CHECK_OK(lnv_ui_keymap_set_user(env.ui, "k.rt", &one, 1u));
+        lnv_strbuf_clear(&sb);
+        LNV_CHECK_OK(lnv_ui_keymap_save_json(env.ui, &sb));
+        LNV_CHECK_OK(lnv_ui_keymap_load_json(env.ui, sb.data, sb.len));
+        LNV_CHECK_OK(lnv_ui_keymap_get_effective(env.ui, "k.rt", (LnvNode){0u}, eff, 4u, &cnt, &orig));
+        LNV_CHECK_EQ_U64(cnt, 1u);
+        LNV_CHECK_EQ_U64(eff[0].first.key, k_named[i]);
+    }
+    for (i = 0x21u; i <= 0x7Eu; ++i) {
+        LnvKeyChord one;
+        LnvKey expected = (i >= 'A' && i <= 'Z') ? (LnvKey)(i + ('a' - 'A')) : (LnvKey)i;
+        memset(&one, 0, sizeof(one));
+        one.first.key = expected;
+        one.first.mods = LNV_MOD_CTRL;
+        LNV_CHECK_OK(lnv_ui_keymap_set_user(env.ui, "k.rt", &one, 1u));
+        lnv_strbuf_clear(&sb);
+        LNV_CHECK_OK(lnv_ui_keymap_save_json(env.ui, &sb));
+        LNV_CHECK_OK(lnv_ui_keymap_load_json(env.ui, sb.data, sb.len));
+        LNV_CHECK_OK(lnv_ui_keymap_get_effective(env.ui, "k.rt", (LnvNode){0u}, eff, 4u, &cnt, &orig));
+        LNV_CHECK_EQ_U64(cnt, 1u);
+        LNV_CHECK_EQ_U64(eff[0].first.key, expected);
+    }
+
+    /* Reset single user binding actually resets it. */
+    LNV_CHECK_OK(lnv_ui_keymap_reset_user(env.ui, "k.rt"));
+    LNV_CHECK_OK(lnv_ui_keymap_get_effective(env.ui, "k.rt", (LnvNode){0u}, eff, 4u, &cnt, &orig));
+    LNV_CHECK_EQ_U64(cnt, 0u);
+    LNV_CHECK_EQ_U64(orig, LNV_KEYBINDING_DEFAULT);
+
+    /* Embedded \u0000 in command name and key string must be rejected cleanly. */
+    {
+        static const char k_nul_cmd[] = "{\"version\":1,\"bindings\":[{\"command\":\"a\\u0000b\",\"keys\":[\"Ctrl+A\"]}]}";
+        static const char k_nul_key[] = "{\"version\":1,\"bindings\":[{\"command\":\"ok\",\"keys\":[\"Ctrl+\\u0000\"]}]}";
+        static const char k_unk[] = "{\"version\":1,\"bindings\":[{\"command\":\"ok\",\"keys\":[],\"extra\":1}]}";
+        static const char k_5[] = "{\"version\":1,\"bindings\":[{\"command\":\"ok\",\"keys\":[\"Ctrl+A\",\"Ctrl+B\",\"Ctrl+C\",\"Ctrl+D\",\"Ctrl+E\"]}]}";
+        LNV_CHECK_EQ_INT(lnv_ui_keymap_load_json(env.ui, k_nul_cmd, sizeof(k_nul_cmd) - 1u), LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_INT(lnv_ui_keymap_load_json(env.ui, k_nul_key, sizeof(k_nul_key) - 1u), LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_INT(lnv_ui_keymap_load_json(env.ui, k_unk, sizeof(k_unk) - 1u), LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_INT(lnv_ui_keymap_load_json(env.ui, k_5, sizeof(k_5) - 1u), LNV_ERR_LIMIT_EXCEEDED);
+    }
+
+    /* 2,048 commands x 4 chords round-trip must succeed! */
+    LNV_CHECK_OK(lnv_ui_keymap_reset_user(env.ui, NULL));
+    memset(ch, 0, sizeof(ch));
+    ch[0].first.key = (LnvKey)'a'; ch[0].first.mods = LNV_MOD_CTRL;
+    ch[1].first.key = (LnvKey)'b'; ch[1].first.mods = LNV_MOD_CTRL;
+    ch[2].first.key = (LnvKey)'c'; ch[2].first.mods = LNV_MOD_CTRL;
+    ch[3].first.key = (LnvKey)'d'; ch[3].first.mods = LNV_MOD_CTRL;
+    for (i = 0u; i < LNV_KEYMAP_MAX_BINDINGS; ++i) {
+        char nm[32];
+        (void)snprintf(nm, sizeof(nm), "c%u", (unsigned)i);
+        LNV_CHECK_OK(lnv_ui_keymap_set_user(env.ui, nm, ch, 4u));
+    }
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_ui_keymap_save_json(env.ui, &sb));
+    LNV_CHECK_OK(lnv_ui_keymap_load_json(env.ui, sb.data, sb.len));
+
+    /* Format chord separator check. */
+    {
+        LnvKeyChord fc;
+        char fbuf[64];
+        size_t flen = 0u;
+        memset(&fc, 0, sizeof(fc));
+        fc.first.key = (LnvKey)'k'; fc.first.mods = LNV_MOD_CTRL;
+        fc.second.key = (LnvKey)'c'; fc.second.mods = LNV_MOD_CTRL;
+        LNV_CHECK_OK(lnv_ui_keymap_format_chord(env.ui, fc, fbuf, sizeof(fbuf), &flen));
+        LNV_CHECK(strcmp(fbuf, "Ctrl+K, Ctrl+C") == 0);
+    }
+
+    lnv_strbuf_destroy(&sb);
+    wb_env_destroy_(&env);
+}
+
+static void test_wb_r73_repeat_text_altgr_pending(void)
+{
+    WbTestEnv_ env;
+    LnvCommandDesc d;
+    LnvCommand c_kc = {0u}, c_kk = {0u}, c_kcc = {0u}, c_cut = {0u};
+    WbExecRec_ r_kc, r_kk, r_kcc, r_cut;
+    WbTextLog_ tlog;
+    WbChordLog_ clog;
+    LnvNode box = {0u};
+    int64_t ts = 10 * LNV_NS_PER_MS;
+    int i;
+
+    LNV_CHECK(wb_env_init_(&env, false));
+    wb_focus_window_(env.ui, true, ts);
+    LNV_CHECK_OK(lnv_node_create(env.ui, LNV_WIDGET_BUTTON, &box));
+    LNV_CHECK_OK(lnv_node_set_bool(env.ui, box, LNV_PROP_FOCUSABLE, true));
+    LNV_CHECK_OK(lnv_node_append(env.ui, lnv_ui_root(env.ui), box));
+    LNV_CHECK_OK(lnv_node_focus(env.ui, box, LNV_FOCUS_PROGRAM));
+
+    memset(&r_kc, 0, sizeof(r_kc));
+    memset(&r_kk, 0, sizeof(r_kk));
+    memset(&r_kcc, 0, sizeof(r_kcc));
+    memset(&r_cut, 0, sizeof(r_cut));
+    memset(&tlog, 0, sizeof(tlog));
+    memset(&clog, 0, sizeof(clog));
+    LNV_CHECK_OK(lnv_node_on(env.ui, box, LNV_UI_EVENT_TEXT_INPUT, 0u, wb_on_text_input_, &tlog, NULL));
+    LNV_CHECK_OK(lnv_node_on(env.ui, lnv_ui_root(env.ui), LNV_UI_EVENT_KEY_CHORD_PENDING, 0u, wb_on_chord_pending_, &clog, NULL));
+    LNV_CHECK_OK(lnv_node_on(env.ui, lnv_ui_root(env.ui), LNV_UI_EVENT_KEY_CHORD_CANCELLED, 0u, wb_on_chord_cancelled_, &clog, NULL));
+
+    d = lnv_command_desc_default();
+    d.name = "chord.kc"; d.execute = wb_rec_exec_; d.user = &r_kc;
+    d.shortcut.key = (LnvKey)'k'; d.shortcut.mods = LNV_MOD_CTRL;
+    d.shortcut_second.key = (LnvKey)'c'; d.shortcut_second.mods = 0u;
+    LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &c_kc));
+
+    d.name = "chord.kcc"; d.user = &r_kcc;
+    d.shortcut_second.key = (LnvKey)'c'; d.shortcut_second.mods = LNV_MOD_CTRL;
+    LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &c_kcc));
+
+    d.name = "chord.kk"; d.user = &r_kk;
+    d.shortcut.key = (LnvKey)'j'; d.shortcut.mods = LNV_MOD_CTRL;
+    d.shortcut_second.key = (LnvKey)'j'; d.shortcut_second.mods = LNV_MOD_CTRL;
+    LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &c_kk));
+
+    d.name = "edit.cut"; d.user = &r_cut;
+    d.shortcut.key = (LnvKey)'x'; d.shortcut.mods = LNV_MOD_CTRL;
+    d.shortcut_second.key = LNV_KEY_UNKNOWN; d.shortcut_second.mods = 0u;
+    LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &c_cut));
+
+    /* 1. Held Ctrl+K repeats do NOT cancel; subsequent C fires chord.kc. */
+    ts += 10 * LNV_NS_PER_MS;
+    wb_push_key_rep_(env.ui, (LnvKey)'k', LNV_MOD_CTRL, 0u, false, ts);
+    for (i = 0; i < 5; ++i) {
+        ts += 30 * LNV_NS_PER_MS;
+        wb_push_key_rep_(env.ui, (LnvKey)'k', LNV_MOD_CTRL, 0u, true, ts);
+    }
+    ts += 30 * LNV_NS_PER_MS;
+    wb_push_key_rep_(env.ui, (LnvKey)'c', 0u, 0u, false, ts);
+    wb_push_text_(env.ui, "c", ts);
+    for (i = 0; i < 4; ++i) {
+        ts += 30 * LNV_NS_PER_MS;
+        wb_push_key_rep_(env.ui, (LnvKey)'c', 0u, 0u, true, ts);
+        wb_push_text_(env.ui, "c", ts);
+    }
+    wb_push_key_up_(env.ui, (LnvKey)'c', 0u, 0u, ts + 5 * LNV_NS_PER_MS);
+    wb_pump_frame_(env.ui, ts + 10 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(clog.pending_cnt, 1u);
+    LNV_CHECK_EQ_U64(clog.cancel_cnt, 0u);
+    LNV_CHECK_EQ_U64(r_kc.count, 1u);
+    LNV_CHECK_EQ_U64(tlog.count, 0u);
+
+    /* 2. Ctrl+J, Ctrl+J held down fires 0 times until released & pressed again. */
+    ts += 50 * LNV_NS_PER_MS;
+    wb_push_key_rep_(env.ui, (LnvKey)'j', LNV_MOD_CTRL, 0u, false, ts);
+    for (i = 0; i < 3; ++i) {
+        ts += 30 * LNV_NS_PER_MS;
+        wb_push_key_rep_(env.ui, (LnvKey)'j', LNV_MOD_CTRL, 0u, true, ts);
+    }
+    wb_pump_frame_(env.ui, ts);
+    LNV_CHECK_EQ_U64(r_kk.count, 0u);
+    wb_push_key_up_(env.ui, (LnvKey)'j', LNV_MOD_CTRL, 0u, ts + 10 * LNV_NS_PER_MS);
+    wb_push_key_rep_(env.ui, (LnvKey)'j', LNV_MOD_CTRL, 0u, false, ts + 20 * LNV_NS_PER_MS);
+    wb_pump_frame_(env.ui, ts + 20 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(r_kk.count, 1u);
+
+    /* 3. Emoji TEXT_INPUT 5s after Ctrl+K, Ctrl+C (no KEY_DOWN) must NOT be eaten. */
+    ts += 50 * LNV_NS_PER_MS;
+    wb_push_key_rep_(env.ui, (LnvKey)'k', LNV_MOD_CTRL, 0u, false, ts);
+    wb_push_key_rep_(env.ui, (LnvKey)'c', LNV_MOD_CTRL, 0u, false, ts + 20 * LNV_NS_PER_MS);
+    wb_push_key_up_(env.ui, (LnvKey)'c', LNV_MOD_CTRL, 0u, ts + 40 * LNV_NS_PER_MS);
+    wb_pump_frame_(env.ui, ts + 50 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(r_kcc.count, 1u);
+    wb_push_text_(env.ui, "X", ts + 5000 * LNV_NS_PER_MS);
+    wb_pump_frame_(env.ui, ts + 5010 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(tlog.count, 1u);
+    LNV_CHECK(strcmp(tlog.buf, "X") == 0);
+
+    /* 4. Pending Ctrl+K followed by AltGr+@ cancels chord and eats '@'. */
+    tlog.count = 0u; tlog.len = 0u; tlog.buf[0] = '\0';
+    clog.cancel_cnt = 0u; r_kc.count = 0u;
+    ts += 6000 * LNV_NS_PER_MS;
+    wb_push_key_rep_(env.ui, (LnvKey)'k', LNV_MOD_CTRL, 0u, false, ts);
+    wb_pump_frame_(env.ui, ts);
+    {
+        LnvEvent ag;
+        memset(&ag, 0, sizeof(ag));
+        ag.type = LNV_EVENT_KEY_DOWN;
+        ag.timestamp_ns = ts + 20 * LNV_NS_PER_MS;
+        ag.u.key.key = (LnvKey)'q';
+        ag.u.key.mods = LNV_MOD_CTRL | LNV_MOD_ALT;
+        LNV_CHECK_OK(lnv_ui_push_event(env.ui, &ag));
+        wb_push_text_(env.ui, "@", ts + 20 * LNV_NS_PER_MS);
+        wb_push_key_up_(env.ui, (LnvKey)'q', LNV_MOD_CTRL | LNV_MOD_ALT, 0u, ts + 40 * LNV_NS_PER_MS);
+        wb_push_key_rep_(env.ui, (LnvKey)'c', 0u, 0u, false, ts + 60 * LNV_NS_PER_MS);
+    }
+    wb_pump_frame_(env.ui, ts + 70 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(clog.cancel_cnt, 1u);
+    LNV_CHECK_EQ_U64(clog.last_reason, LNV_KEY_CHORD_CANCEL_MISMATCH);
+    LNV_CHECK_EQ_U64(tlog.count, 0u);
+    LNV_CHECK_EQ_U64(r_kc.count, 0u);
+
+    /* 5. Pure Shift while pending does NOT cancel; default timeout is 1500 ms; needs_frame reports it. */
+    clog.cancel_cnt = 0u;
+    ts += 200 * LNV_NS_PER_MS;
+    wb_push_key_rep_(env.ui, (LnvKey)'k', LNV_MOD_CTRL, 0u, false, ts);
+    wb_pump_frame_(env.ui, ts);
+    wb_push_key_rep_(env.ui, LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_LSHIFT), LNV_MOD_SHIFT, LNV_SCANCODE_LSHIFT, false, ts + 10 * LNV_NS_PER_MS);
+    wb_pump_frame_(env.ui, ts + 20 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(clog.cancel_cnt, 0u);
+    {
+        int64_t dl = INT64_MAX;
+        (void)lnv_ui_needs_frame(env.ui, &dl);
+        LNV_CHECK(dl == ts + 1500 * LNV_NS_PER_MS);
+    }
+
+    /* 6. NB#1: chord pressed at t, second key at t+200ms, frame pumped at t+1800ms -> MUST match! */
+    r_kc.count = 0u;
+    ts += 3000 * LNV_NS_PER_MS;
+    wb_push_key_rep_(env.ui, (LnvKey)'k', LNV_MOD_CTRL, 0u, false, ts);
+    wb_pump_frame_(env.ui, ts);
+    wb_push_key_rep_(env.ui, (LnvKey)'c', 0u, 0u, false, ts + 200 * LNV_NS_PER_MS);
+    wb_pump_frame_(env.ui, ts + 1800 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(r_kc.count, 1u);
+
+    wb_env_destroy_(&env);
+}
+
+typedef struct WbDestroyOrderLog_ {
+    bool destroy_on_created;
+    bool destroy_on_checked;
+    uint32_t seq_count;
+    LnvCommandChangeFlags seq[8];
+} WbDestroyOrderLog_;
+
+static void wb_destroy_order_a_(LnvUi *ui, LnvCommand cmd, LnvCommandChangeFlags flags, void *user)
+{
+    WbDestroyOrderLog_ *l = (WbDestroyOrderLog_ *)user;
+    if (l->destroy_on_created && (flags & LNV_COMMAND_CHANGE_CREATED) != 0u) {
+        l->destroy_on_created = false;
+        lnv_ui_command_destroy(ui, cmd);
+    } else if (l->destroy_on_checked && (flags & LNV_COMMAND_CHANGE_CHECKED) != 0u) {
+        l->destroy_on_checked = false;
+        lnv_ui_command_destroy(ui, cmd);
+    }
+}
+
+static void wb_destroy_order_b_(LnvUi *ui, LnvCommand cmd, LnvCommandChangeFlags flags, void *user)
+{
+    WbDestroyOrderLog_ *l = (WbDestroyOrderLog_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    if (l->seq_count < 8u) l->seq[l->seq_count++] = flags;
+}
+
+typedef struct WbShortcutCount_ {
+    uint32_t count;
+    LnvCommand last_cmd;
+} WbShortcutCount_;
+
+static void wb_shortcut_only_(LnvUi *ui, LnvCommand cmd, LnvCommandChangeFlags flags, void *user)
+{
+    WbShortcutCount_ *sc = (WbShortcutCount_ *)user;
+    LNV_UNUSED(ui);
+    if ((flags & LNV_COMMAND_CHANGE_SHORTCUT) != 0u) {
+        sc->count++;
+        sc->last_cmd = cmd;
+    }
+}
+
+static void test_wb_r73_menu_destroy_order_and_nb(void)
+{
+    WbTestEnv_ env;
+    LnvCommandDesc d;
+    LnvCommand c1 = {0u}, c2 = {0u}, c3 = {0u};
+    WbDestroyOrderLog_ dlog;
+    LnvCommandListenerId la = 0u, lb = 0u;
+    WbShortcutCount_ scc;
+    LnvNode menu = {0u}, item = {0u};
+    LnvShortcut out_sc;
+    LnvKeyChord ch;
+
+    LNV_CHECK(wb_env_init_(&env, false));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(env.ui, LNV_WIDGETS_EXTENDED));
+
+    /* Blocker #9: menu shortcut reflects rebind, unbind, and two-chord. */
+    d = lnv_command_desc_default();
+    d.name = "file.save";
+    d.label = "Save";
+    d.shortcut.key = (LnvKey)'s';
+    d.shortcut.mods = LNV_MOD_CTRL;
+    d.execute = wb_noop_exec_;
+    LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &c1));
+    LNV_CHECK_OK(lnv_node_create(env.ui, LNV_WIDGET_MENU, &menu));
+    LNV_CHECK_OK(lnv_node_create(env.ui, LNV_WIDGET_MENU_ITEM, &item));
+    {
+        LnvValue cv;
+        memset(&cv, 0, sizeof(cv));
+        cv.type = LNV_VALUE_COMMAND;
+        cv.u.command = c1;
+        LNV_CHECK_OK(lnv_node_set(env.ui, item, LNV_PROP_COMMAND, &cv));
+    }
+    LNV_CHECK_OK(lnv_node_append(env.ui, menu, item));
+    LNV_CHECK_OK(lnv_node_append(env.ui, lnv_ui_root(env.ui), menu));
+
+    memset(&ch, 0, sizeof(ch));
+    ch.first.key = (LnvKey)'d'; ch.first.mods = LNV_MOD_CTRL;
+    LNV_CHECK_OK(lnv_ui_keymap_set_user(env.ui, "file.save", &ch, 1u));
+    memset(&out_sc, 0, sizeof(out_sc));
+    LNV_CHECK(lnv_uiev_command_info_(env.ui, c1, NULL, &out_sc, NULL));
+    LNV_CHECK_EQ_U64(out_sc.key, (LnvKey)'d');
+    LNV_CHECK_OK(lnv_ui_keymap_set_user(env.ui, "file.save", NULL, 0u));
+    LNV_CHECK(lnv_uiev_command_info_(env.ui, c1, NULL, &out_sc, NULL));
+    LNV_CHECK_EQ_U64(out_sc.key, LNV_KEY_UNKNOWN);
+
+    /* Blocker #10: listener A destroys command inside CREATED -> B must NOT see CREATED after DESTROYED. */
+    memset(&dlog, 0, sizeof(dlog));
+    dlog.destroy_on_created = true;
+    LNV_CHECK_OK(lnv_ui_command_add_listener(env.ui, wb_destroy_order_a_, &dlog, &la));
+    LNV_CHECK_OK(lnv_ui_command_add_listener(env.ui, wb_destroy_order_b_, &dlog, &lb));
+    d = lnv_command_desc_default();
+    d.name = "kill.on.create";
+    d.execute = wb_noop_exec_;
+    LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &c2));
+    LNV_CHECK_EQ_U64(dlog.seq_count, 1u);
+    LNV_CHECK_EQ_U64(dlog.seq[0], LNV_COMMAND_CHANGE_DESTROYED);
+
+    /* Blocker #10b: listener A destroys checkable command inside CHECKED -> B must NOT see CHECKED after DESTROYED. */
+    d = lnv_command_desc_default();
+    d.name = "kill.on.check";
+    d.checkable = true;
+    d.execute = wb_noop_exec_;
+    LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &c3));
+    dlog.seq_count = 0u;
+    dlog.destroy_on_checked = true;
+    LNV_CHECK_OK(lnv_ui_command_set_checked(env.ui, c3, true));
+    LNV_CHECK_EQ_U64(dlog.seq_count, 1u);
+    LNV_CHECK_EQ_U64(dlog.seq[0], LNV_COMMAND_CHANGE_DESTROYED);
+    lnv_ui_command_remove_listener(env.ui, la);
+    lnv_ui_command_remove_listener(env.ui, lb);
+
+    /* NB#4: load_json changing 1 of 3 commands emits SHORTCUT only once. */
+    {
+        LnvCommand ca = {0u}, cb = {0u}, cc = {0u};
+        LnvCommandListenerId ls = 0u;
+        static const char k_one[] = "{\"version\":1,\"bindings\":[{\"command\":\"nb.b\",\"keys\":[\"Ctrl+B\"]}]}";
+        d = lnv_command_desc_default(); d.execute = wb_noop_exec_;
+        d.name = "nb.a"; d.shortcut.key = (LnvKey)'a'; d.shortcut.mods = LNV_MOD_CTRL;
+        LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &ca));
+        d.name = "nb.b"; d.shortcut.key = (LnvKey)'z'; d.shortcut.mods = LNV_MOD_CTRL;
+        LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &cb));
+        d.name = "nb.c"; d.shortcut.key = (LnvKey)'q'; d.shortcut.mods = LNV_MOD_CTRL;
+        LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &cc));
+        LNV_CHECK_OK(lnv_ui_keymap_reset_user(env.ui, NULL));
+        memset(&scc, 0, sizeof(scc));
+        LNV_CHECK_OK(lnv_ui_command_add_listener(env.ui, wb_shortcut_only_, &scc, &ls));
+        LNV_CHECK_OK(lnv_ui_keymap_load_json(env.ui, k_one, sizeof(k_one) - 1u));
+        LNV_CHECK_EQ_U64(scc.count, 1u);
+        LNV_CHECK_EQ_U64(scc.last_cmd.id, cb.id);
+        lnv_ui_command_remove_listener(env.ui, ls);
+    }
+
+    /* Missed mutations: get_info rejects small size; set_label emits LABEL; radio scope isolation. */
+    {
+        LnvCommandInfo small_ci;
+        LnvNode sc1 = {0u}, sc2 = {0u};
+        LnvCommand ra = {0u}, rb = {0u};
+        memset(&small_ci, 0, sizeof(small_ci));
+        small_ci.size = 4u;
+        LNV_CHECK_EQ_INT(lnv_ui_command_get_info(env.ui, c1, &small_ci), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_OK(lnv_node_create(env.ui, LNV_WIDGET_BUTTON, &sc1));
+        LNV_CHECK_OK(lnv_node_create(env.ui, LNV_WIDGET_BUTTON, &sc2));
+        LNV_CHECK_OK(lnv_node_append(env.ui, lnv_ui_root(env.ui), sc1));
+        LNV_CHECK_OK(lnv_node_append(env.ui, lnv_ui_root(env.ui), sc2));
+        d = lnv_command_desc_default();
+        d.name = "rad.x"; d.checkable = true; d.checked = true; d.radio_group = "g"; d.execute = wb_noop_exec_;
+        d.scope = sc1; LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &ra));
+        d.scope = sc2; LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &rb));
+        LNV_CHECK(lnv_ui_command_is_checked(env.ui, ra));
+        LNV_CHECK(lnv_ui_command_is_checked(env.ui, rb));
+        LNV_CHECK_OK(lnv_ui_command_set_checked(env.ui, rb, false));
+        LNV_CHECK_OK(lnv_ui_command_set_checked(env.ui, rb, true));
+        LNV_CHECK(lnv_ui_command_is_checked(env.ui, ra));
+        LNV_CHECK(lnv_ui_command_is_checked(env.ui, rb));
+    }
+
+    /* NB#2: set_enabled does NOT dirty keymap index and takes effect immediately at match time. */
+    {
+        WbExecRec_ en_rec;
+        LnvCommand c_en = {0u};
+        
+        memset(&en_rec, 0, sizeof(en_rec));
+        d = lnv_command_desc_default();
+        d.name = "nb2.toggle";
+        d.shortcut.key = (LnvKey)'g';
+        d.shortcut.mods = LNV_MOD_CTRL;
+        d.execute = wb_rec_exec_;
+        d.user = &en_rec;
+        LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &c_en));
+        wb_push_key_(env.ui, (LnvKey)'g', LNV_MOD_CTRL, 0u, 100 * LNV_NS_PER_MS);
+        wb_pump_frame_(env.ui, 100 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(en_rec.count, 1u);
+        LNV_CHECK(!lnv_ui_keymap_is_dirty_(env.ui));
+        lnv_ui_command_set_enabled(env.ui, c_en, false);
+        LNV_CHECK(!lnv_ui_keymap_is_dirty_(env.ui)); /* must NOT trigger index rebuild! */
+        wb_push_key_(env.ui, (LnvKey)'g', LNV_MOD_CTRL, 0u, 110 * LNV_NS_PER_MS);
+        wb_pump_frame_(env.ui, 110 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(en_rec.count, 1u);
+        lnv_ui_command_set_enabled(env.ui, c_en, true);
+        LNV_CHECK(!lnv_ui_keymap_is_dirty_(env.ui));
+        wb_push_key_(env.ui, (LnvKey)'g', LNV_MOD_CTRL, 0u, 120 * LNV_NS_PER_MS);
+        wb_pump_frame_(env.ui, 120 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(en_rec.count, 2u);
+    }
+
+    /* NB#3: OOM during km_rebuild_index_ preserves index_dirty and recovers on next key. */
+    {
+        WbExecRec_ oom_rec;
+        LnvCommand c_oom = {0u};
+        
+        memset(&oom_rec, 0, sizeof(oom_rec));
+        d = lnv_command_desc_default();
+        d.name = "nb3.oom";
+        d.shortcut.key = (LnvKey)'h';
+        d.shortcut.mods = LNV_MOD_CTRL;
+        d.execute = wb_rec_exec_;
+        d.user = &oom_rec;
+        LNV_CHECK_OK(lnv_ui_command_create(env.ui, &d, &c_oom));
+        LNV_CHECK(lnv_ui_keymap_is_dirty_(env.ui));
+        lnv_tracking_allocator_fail_after(&env.tr, 0);
+        wb_push_key_(env.ui, (LnvKey)'h', LNV_MOD_CTRL, 0u, 200 * LNV_NS_PER_MS);
+        wb_pump_frame_(env.ui, 200 * LNV_NS_PER_MS);
+        LNV_CHECK(lnv_ui_keymap_is_dirty_(env.ui)); /* must STAY dirty after OOM */
+        lnv_tracking_allocator_fail_after(&env.tr, -1);
+        wb_push_key_(env.ui, (LnvKey)'h', LNV_MOD_CTRL, 0u, 210 * LNV_NS_PER_MS);
+        wb_pump_frame_(env.ui, 210 * LNV_NS_PER_MS);
+        LNV_CHECK(!lnv_ui_keymap_is_dirty_(env.ui));
+        LNV_CHECK_EQ_U64(oom_rec.count, 1u);
+    }
+
+    wb_env_destroy_(&env);
+}
+
 LNV_TEST_SUITE(ui_workbench_p1) = {
     {"ui.workbench.commands_and_radio", test_wb_commands_and_radio},
     {"ui.workbench.command_listeners_reentrant", test_wb_command_listeners_reentrant},
@@ -877,5 +1639,10 @@ LNV_TEST_SUITE(ui_workbench_p1) = {
     {"ui.workbench.keymap_chords_scopes_conflicts", test_wb_keymap_chords_scopes_conflicts},
     {"ui.workbench.keymap_two_chord_altgr_ime", test_wb_keymap_two_chord_altgr_ime},
     {"ui.workbench.keymap_json_and_scale", test_wb_keymap_json_and_scale},
+    {"ui.workbench.r73_ime_abandon", test_wb_r73_ime_abandon},
+    {"ui.workbench.r73_icon_pixels", test_wb_r73_icon_pixels},
+    {"ui.workbench.r73_keymap_roundtrip_and_nul", test_wb_r73_keymap_roundtrip_and_nul},
+    {"ui.workbench.r73_repeat_text_altgr_pending", test_wb_r73_repeat_text_altgr_pending},
+    {"ui.workbench.r73_menu_destroy_order_and_nb", test_wb_r73_menu_destroy_order_and_nb},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p1);

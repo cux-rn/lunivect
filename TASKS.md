@@ -236,7 +236,7 @@
 | T5-UI-07 | 工作区停靠系统：`DockSpace`（多面板、浮动窗、布局序列化与 `fuzz_dock_layout`） | T5-UI-06 | in progress (Neon, 2026-12-20；RFC-0023 Rev4 PR #303、前置 JSON PR #305、Step 1 PR #307、Step 2 布局 JSON 与 fuzz PR #309、Step 3 Part 1 单 UI 多视口 PR #311、Step 3 Part 2 原生浮窗宿主 PR #315、Step 3 Part 3 `load_layout` 浮动窗恢复 PR #318（`KI-403`）已合入；DockSpace/多视口审查修复随 `T5-QA-02` PR C #336；剩余指针拖出成窗、跨窗停靠引导与拖回、次级浮动窗口 UIA；真机多屏混合缩放拖动与重启恢复归 `TR-VAL-01`) |
 | T5-UI-08 | 默认主题（Dark/Light）与专业控件高颜值视觉升级（Part 1 矢量图标与 `KI-400`；Part 2 主题层级与状态打磨；Part 3 专业控件与 Gallery 视觉升级；Part 4 多 DPI/RTL/焦点验收；纯内部不破 ABI） | T5-UI-06 | done (CI)（Neon, 2026-12-20；Part 1 PR #306、Part 2 PR #310、Part 3 PR #313、Part 4 125%/200% 多 DPI/RTL/Dark/Light Golden 与完整可见性验收 PR #317 均已合入；macOS conformance 偶发超时登记为 KI-402） |
 | T5-UI-08-P5 | `T5-UI-08` Part 5：默认外观再提一档（侧边栏左对齐矢量图标、强调色节制、1–2 px 单层行级焦点框且保留高对比度强度、`PropertyGrid` 按内容自适应列宽与拖动记忆、代码/数值等宽字体、标题栏基线对齐；纯内部不改公共 API） | T5-UI-08 | done (CI)（Neon, 2026-12-20；PR #323 已合入；`#323` 审查遗留的分隔线/边框物理像素对齐 PR #345 已合入） |
-| T5-WB-01 | 命令扩展（`shortcut_second`、勾选/单选/标签/图标、枚举与监听）+ `lnv_ui_icon_register` + `LnvKeymap`（两段连按、AltGr/IME 抑制、`fuzz_keymap_json`）（`RFC-0028` §11 PR 1） | T5-RFC-03 | not started |
+| T5-WB-01 | 命令扩展（`shortcut_second`、勾选/单选/标签/图标、枚举与监听）+ `lnv_ui_icon_register` + `LnvKeymap`（两段连按、AltGr/IME 抑制、`fuzz_keymap_json`）（`RFC-0028` §11 PR 1） | T5-RFC-03 | in progress (Neon, 2026-12-22; PR #421 审查修订中) |
 | T5-WB-02 | `LnvMenuModel` + 窗口内 `MenuBar` + `LnvApp` 绑定与 macOS `NSMenu` 自动归位桥接（`RFC-0028` §11 PR 2） | T5-WB-01, T5-PLAT-01 | not started |
 | T5-WB-03 | `ToolBar` + `StatusBar`（`RFC-0028` §11 PR 3） | T5-WB-01 | not started |
 | T5-WB-04 | `CommandPalette`（模糊匹配、`LnvPaletteQuery *` 引用计数取消令牌，`RFC-0028` §11 PR 4） | T5-WB-01 | not started |

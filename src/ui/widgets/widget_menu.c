@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "widget_common.h"
+#include "lunivect/ui_workbench.h"
 
 #include <math.h>
 #include <string.h>
@@ -141,14 +142,25 @@ static const char *lnv_wmenu_item_shortcut_(const LnvUi *ui, const LnvUiNode_ *n
 {
     LnvCommand cmd = lnv_wmenu_cmd_prop_(ui, n);
     if (cmd.id != 0u) {
-        LnvShortcut sc;
-        memset(&sc, 0, sizeof(sc));
-        if (lnv_uiev_command_info_(ui, cmd, NULL, &sc, NULL) && sc.key != 0u) {
-            size_t slen = 0u;
-            if (lnv_ui_shortcut_text(ui, sc, st->shortcut_buf, sizeof(st->shortcut_buf), &slen) == LNV_OK &&
-                slen > 0u) {
-                if (out_len != NULL) *out_len = slen;
-                return st->shortcut_buf;
+        LnvCommandInfo ci = lnv_command_info_default();
+        if (lnv_ui_command_get_info(ui, cmd, &ci) == LNV_OK && ci.name != NULL) {
+            LnvKeyChord eff[1];
+            uint32_t cnt = 0u;
+            LnvKeybindingOrigin orig = LNV_KEYBINDING_DEFAULT;
+            memset(eff, 0, sizeof(eff));
+            if (lnv_ui_keymap_get_effective(ui, ci.name, ci.scope, eff, 1u, &cnt, &orig) == LNV_OK) {
+                if (cnt > 0u && eff[0].first.key != LNV_KEY_UNKNOWN) {
+                    size_t slen = 0u;
+                    if (lnv_ui_keymap_format_chord(ui, eff[0], st->shortcut_buf,
+                                                   sizeof(st->shortcut_buf), &slen) == LNV_OK &&
+                        slen > 0u) {
+                        if (out_len != NULL) *out_len = slen;
+                        return st->shortcut_buf;
+                    }
+                } else {
+                    if (out_len != NULL) *out_len = 0u;
+                    return "";
+                }
             }
         }
     }
