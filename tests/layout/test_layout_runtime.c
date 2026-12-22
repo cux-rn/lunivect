@@ -5153,6 +5153,100 @@ static void test_b4_w_bytes_huge_and_enc_limit(void)
     lnv_context_destroy(ctx);
 }
 
+static uint32_t g_ki1104_tr_calls_ = 0u;
+
+static LnvResult ki1104_count_tr_cb_(void *user, const char *key,
+                                       const LnvValue *args, uint32_t argc,
+                                       LnvStrBuf *out_utf8)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(args);
+    LNV_UNUSED(argc);
+    g_ki1104_tr_calls_++;
+    return lnv_strbuf_append_cstr(out_utf8, key != NULL ? key : "");
+}
+
+static void ki1104_eval_err_cb_(void *user, LnvNode node, LnvPropId prop,
+                                LnvResult error, const char *message)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(node);
+    LNV_UNUSED(prop);
+    fprintf(stderr, "ki1104 eval err: code=%d msg=%s\n", (int)error, message != NULL ? message : "");
+}
+
+/* KI-1104: (1) chained LNVL_OP_CONCAT must not blow up vm->str_scratch with O(N^2) copies;
+ * (2) static tr() in inst_apply_widget_attrs_ must invoke resolve_tr only once (not in both Phase 1 and Phase 2). */
+static void test_ki1104_concat_scratch_and_single_tr_call(void)
+{
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvStore *store = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+    LnvStrBuf src;
+    char chunk[1001];
+    LnvNode n_cat, n_tr;
+    const char *got;
+    uint32_t i;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    memset(chunk, 'x', 1000u);
+    chunk[1000] = '\0';
+    {
+        LnvValue vc = mk_str_(chunk);
+        LNV_CHECK_OK(lnv_store_set(store, "chunk", &vc));
+    }
+
+    /* Build bind expr chaining 50 x 1000-byte chunks (final length = 50,000 < 64 KiB;
+     * old code re-copied both sides on every concat: ~1.275 MiB > 1 MiB scratch limit). */
+    lnv_strbuf_init(&src, lnv_default_allocator());
+    LNV_REQUIRE(lnv_strbuf_append_cstr(&src, "--! lnvl 1\n{ Column;\n    { Text; id = \"cat\"; text = bind \"chunk") == LNV_OK);
+    for (i = 1u; i < 50u; ++i) {
+        LNV_REQUIRE(lnv_strbuf_append_cstr(&src, " .. chunk") == LNV_OK);
+    }
+    LNV_REQUIRE(lnv_strbuf_append_cstr(&src, "\"; };\n    { Text; id = \"lbl\"; text = tr(\"hello\"); };\n}\n") == LNV_OK);
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, lnv_strbuf_cstr(&src), src.len, NULL, &doc, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+    lnv_strbuf_destroy(&src);
+
+    g_ki1104_tr_calls_ = 0u;
+    hooks.resolve_tr = ki1104_count_tr_cb_;
+    idesc.model = lnv_store_model(store);
+    idesc.hooks = &hooks;
+    idesc.on_eval_error = ki1104_eval_err_cb_;
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+    step_ui_(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+
+    n_cat = lnv_ui_find(ui, lnv_ui_root(ui), "cat");
+    LNV_REQUIRE(n_cat.id != 0u);
+    got = lnv_node_get_string(ui, n_cat, LNV_PROP_TEXT, NULL);
+    LNV_REQUIRE(got != NULL);
+    LNV_CHECK_EQ_U64(strlen(got), 50000u);
+
+    n_tr = lnv_ui_find(ui, lnv_ui_root(ui), "lbl");
+    LNV_REQUIRE(n_tr.id != 0u);
+    got = lnv_node_get_string(ui, n_tr, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(got != NULL && strcmp(got, "hello") == 0);
+    LNV_CHECK_EQ_U64(g_ki1104_tr_calls_, 1u);
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(store);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -5201,5 +5295,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.b4_v_theme_unknown_enum_fails", test_b4_v_theme_unknown_enum_fails },
     { "layout.runtime.b4_w_bytes_huge_and_enc_limit", test_b4_w_bytes_huge_and_enc_limit },
     { "layout.runtime.pr388_review_fixes", test_pr388_review_fixes },
+    { "layout.runtime.ki1104_concat_scratch_and_single_tr_call", test_ki1104_concat_scratch_and_single_tr_call },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);
