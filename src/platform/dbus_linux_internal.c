@@ -287,7 +287,7 @@ static void lnv_dbus_worker_thread_(void *arg)
         lnv_dbus_run_tasks_(bus);
         if (lnv_linux_dbus_stopping_(bus)) break;
 
-        while ((m = lnv_dbus_pop_pending_msg_(bus)) != NULL && !lnv_linux_dbus_stopping_(bus)) {
+        while (!lnv_linux_dbus_stopping_(bus) && (m = lnv_dbus_pop_pending_msg_(bus)) != NULL) {
             lnv_dbus_dispatch_msg_(bus, m);
         }
         if (lnv_linux_dbus_stopping_(bus)) break;
@@ -296,7 +296,7 @@ static void lnv_dbus_worker_thread_(void *arg)
             bus->conn_broken = true;
             break;
         }
-        while ((m = bus->api.conn_pop_message(bus->conn)) != NULL && !lnv_linux_dbus_stopping_(bus)) {
+        while (!lnv_linux_dbus_stopping_(bus) && (m = bus->api.conn_pop_message(bus->conn)) != NULL) {
             lnv_dbus_dispatch_msg_(bus, m);
         }
         if (lnv_linux_dbus_stopping_(bus)) break;

@@ -5605,6 +5605,158 @@ static void win_test_pump_media_cmd_(LnvPlatform *p, uint32_t want_cmd, LnvEvent
 }
 #endif
 
+#if defined(_WIN32)
+typedef struct McWakeTestCtx_ {
+    HANDLE entered_evt;
+    HANDLE done_evt;
+    DWORD sleep_ms;
+    LnvMediaControls *mc;
+} McWakeTestCtx_;
+
+typedef struct McLiveDrainCtx_ {
+    LnvPlatform *p;
+    bool saw_media;
+} McLiveDrainCtx_;
+
+static void mc_wake_hook_fn_(void *user)
+{
+    McWakeTestCtx_ *c = (McWakeTestCtx_ *)user;
+    SetEvent(c->entered_evt);
+    if (c->sleep_ms > 0u) Sleep(c->sleep_ms);
+}
+
+static DWORD WINAPI mc_wake_push_thread_(LPVOID arg)
+{
+    McWakeTestCtx_ *c = (McWakeTestCtx_ *)arg;
+    LnvMediaControlEventData d = lnv_media_control_event_data_default();
+    d.cmd = LNV_MEDIA_CMD_PAUSE;
+    lnv_win32_media_controls_push_for_test_(c->mc, &d);
+    return 0u;
+}
+
+static DWORD WINAPI mc_wake_watchdog_thread_(LPVOID arg)
+{
+    HANDLE done = (HANDLE)arg;
+    if (WaitForSingleObject(done, 2000u) == WAIT_TIMEOUT) {
+        fprintf(stderr, "DEADLOCK: media controls wake timed out after 2000ms\n");
+        fflush(stderr);
+        ExitProcess(99u);
+    }
+    return 0u;
+}
+
+static void mc_wake_live_cb_(void *user, LnvPlatform *p, uint32_t window_id)
+{
+    McLiveDrainCtx_ *dc = (McLiveDrainCtx_ *)user;
+    LnvEvent ev;
+    LNV_UNUSED(window_id);
+    while (lnv_platform_poll_event(p, &ev)) {
+        if (ev.type == LNV_EVENT_MEDIA_CONTROL && ev.u.media_control.cmd == LNV_MEDIA_CMD_PAUSE) {
+            dc->saw_media = true;
+        }
+    }
+}
+
+static void test_media_controls_wake_no_deadlock(void)
+{
+    /* (a) Callback paused right before wake while UI thread destroys mc and platform. */
+    {
+        SdlFx f;
+        LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+        LnvPlatformWindow *w = NULL;
+        LnvMediaControlsDesc md = lnv_media_controls_desc_default();
+        LnvMediaControls *mc = NULL;
+        McWakeTestCtx_ wc;
+        HANDLE th, wd_th;
+        bool skipped = false;
+        if (!sfx_init(&f, &skipped)) return;
+        wd.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+        wd.width = 160;
+        wd.height = 120;
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+        md.app_id = "com.lunivect.waketest.destroy";
+        LNV_REQUIRE(lnv_media_controls_create(f.p, w, &md, &mc) == LNV_OK);
+        LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PLAYING, LNV_MEDIA_CAP_PAUSE));
+        memset(&wc, 0, sizeof(wc));
+        wc.entered_evt = CreateEventW(NULL, TRUE, FALSE, NULL);
+        wc.done_evt = CreateEventW(NULL, TRUE, FALSE, NULL);
+        wc.sleep_ms = 80u;
+        wc.mc = mc;
+        LNV_REQUIRE(wc.entered_evt != NULL && wc.done_evt != NULL);
+        lnv_win32_media_controls_set_wake_hook_for_test_(mc_wake_hook_fn_, &wc);
+        wd_th = CreateThread(NULL, 0u, mc_wake_watchdog_thread_, wc.done_evt, 0u, NULL);
+        th = CreateThread(NULL, 0u, mc_wake_push_thread_, &wc, 0u, NULL);
+        LNV_REQUIRE(wd_th != NULL && th != NULL);
+        LNV_CHECK_EQ_U64(WaitForSingleObject(wc.entered_evt, 1000u), WAIT_OBJECT_0);
+        lnv_media_controls_destroy(mc);
+        lnv_platform_window_destroy(w);
+        sfx_destroy(&f);
+        LNV_CHECK_EQ_U64(WaitForSingleObject(th, 1500u), WAIT_OBJECT_0);
+        SetEvent(wc.done_evt);
+        WaitForSingleObject(wd_th, 1000u);
+        lnv_win32_media_controls_set_wake_hook_for_test_(NULL, NULL);
+        CloseHandle(th);
+        CloseHandle(wd_th);
+        CloseHandle(wc.entered_evt);
+        CloseHandle(wc.done_evt);
+    }
+
+    /* (b) Callback paused right before wake while UI thread handles SDL live-resize callback and polls. */
+    {
+        SdlFx f;
+        LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+        LnvPlatformWindow *w = NULL;
+        LnvMediaControlsDesc md = lnv_media_controls_desc_default();
+        LnvMediaControls *mc = NULL;
+        McWakeTestCtx_ wc;
+        McLiveDrainCtx_ dc;
+        SDL_Event se;
+        HANDLE th, wd_th;
+        bool skipped = false;
+        if (!sfx_init(&f, &skipped)) return;
+        wd.flags = LNV_PLATFORM_WINDOW_HIDDEN | LNV_PLATFORM_WINDOW_RESIZABLE;
+        wd.width = 160;
+        wd.height = 120;
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+        md.app_id = "com.lunivect.waketest.liveresize";
+        LNV_REQUIRE(lnv_media_controls_create(f.p, w, &md, &mc) == LNV_OK);
+        LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PLAYING, LNV_MEDIA_CAP_PAUSE));
+        memset(&dc, 0, sizeof(dc));
+        dc.p = f.p;
+        LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f.p, mc_wake_live_cb_, &dc));
+        memset(&wc, 0, sizeof(wc));
+        wc.entered_evt = CreateEventW(NULL, TRUE, FALSE, NULL);
+        wc.done_evt = CreateEventW(NULL, TRUE, FALSE, NULL);
+        wc.sleep_ms = 80u;
+        wc.mc = mc;
+        LNV_REQUIRE(wc.entered_evt != NULL && wc.done_evt != NULL);
+        lnv_win32_media_controls_set_wake_hook_for_test_(mc_wake_hook_fn_, &wc);
+        wd_th = CreateThread(NULL, 0u, mc_wake_watchdog_thread_, wc.done_evt, 0u, NULL);
+        th = CreateThread(NULL, 0u, mc_wake_push_thread_, &wc, 0u, NULL);
+        LNV_REQUIRE(wd_th != NULL && th != NULL);
+        LNV_CHECK_EQ_U64(WaitForSingleObject(wc.entered_evt, 1000u), WAIT_OBJECT_0);
+        memset(&se, 0, sizeof(se));
+        se.type = SDL_EVENT_WINDOW_EXPOSED;
+        se.window.windowID = only_sdl_window();
+        se.window.data1 = 1;
+        LNV_CHECK(SDL_PushEvent(&se));
+        LNV_CHECK_EQ_U64(WaitForSingleObject(th, 1500u), WAIT_OBJECT_0);
+        SetEvent(wc.done_evt);
+        WaitForSingleObject(wd_th, 1000u);
+        lnv_win32_media_controls_set_wake_hook_for_test_(NULL, NULL);
+        CloseHandle(th);
+        CloseHandle(wd_th);
+        CloseHandle(wc.entered_evt);
+        CloseHandle(wc.done_evt);
+        LNV_CHECK(dc.saw_media);
+        LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f.p, NULL, NULL));
+        lnv_media_controls_destroy(mc);
+        lnv_platform_window_destroy(w);
+        sfx_destroy(&f);
+    }
+}
+#endif
+
 static void test_media_controls_sdl3(void)
 {
     SdlFx f;
@@ -6116,6 +6268,9 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.screensaver_allowed_by_default", test_screensaver_allowed_by_default},
     {"conformance.platform.overlay_window_sdl3", test_overlay_window_sdl3},
     {"conformance.platform.media_controls", test_media_controls_sdl3},
+#if defined(_WIN32)
+    {"conformance.platform.media_controls_wake_no_deadlock", test_media_controls_wake_no_deadlock},
+#endif
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif

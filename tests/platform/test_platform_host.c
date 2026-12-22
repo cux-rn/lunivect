@@ -6572,6 +6572,7 @@ static LnvLinuxPortalFakeKind_ fake_portal_on_read_(void *user, const char *ns, 
     if (fc->mode == 4) {
         lnv_atomic_store_u32(&fc->entered, 1u, LNV_ORDER_RELEASE);
         lnv_sleep_ns(40 * LNV_NS_PER_MS);
+        lnv_atomic_store_u32(&fc->entered, 2u, LNV_ORDER_RELEASE);
         return LNV_PORTAL_FAKE_ERROR_;
     }
     if (fc->mode == 3) {
@@ -6721,6 +6722,7 @@ static void test_host_linux_fake_dbus_sysprefs(void)
         }
         LNV_CHECK(lnv_atomic_load_u32(&fc.entered, LNV_ORDER_ACQUIRE) == 1u);
         lnv_linux_system_prefs_destroy_(f.p, st);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&fc.entered, LNV_ORDER_ACQUIRE), 2u);
         lnv_linux_dbus_destroy_(f.p, bus);
         lnv_linux_system_prefs_free_fake_conn_for_test_(f.p, fake_conn);
     }
@@ -7004,6 +7006,7 @@ typedef struct McFakeCtx_ {
     bool last_shuffle;
     uint32_t last_repeat;
     uint32_t meta_calls;
+    int64_t last_meta_dur_ns;
     size_t last_enc_len;
     uint32_t last_w, last_h;
     bool last_meta_cleared;
@@ -7052,8 +7055,8 @@ static LnvResult mc_fake_on_meta_(void *user, const char *title, const char *art
                                   size_t enc_len, uint32_t w, uint32_t h)
 {
     McFakeCtx_ *c = (McFakeCtx_ *)user;
-    LNV_UNUSED(dur_ns);
     c->meta_calls++;
+    c->last_meta_dur_ns = dur_ns;
     c->last_enc_len = enc_len;
     c->last_w = w;
     c->last_h = h;
@@ -7306,6 +7309,31 @@ static void test_host_media_controls(void)
     tl.playback_rate = 1.5;
     LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
     LNV_CHECK_EQ_U64(fc.tl_calls, 4u);
+
+    /* PR #398 item 4: refreshing metadata for the same track_id preserves timeline-only duration_ns;
+     * switching track_id or clearing metadata resets it to 0. */
+    meta = lnv_media_metadata_default();
+    meta.title = "Track One";
+    meta.track_id = "trk-one";
+    meta.duration_ns = 0;
+    LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
+    tl = lnv_media_timeline_default();
+    tl.position_ns = 0;
+    tl.duration_ns = 200000000000ll;
+    tl.playback_rate = 1.0;
+    tl.sampled_mono_ns = base_ns + 3000000000ll;
+    LNV_CHECK_OK(lnv_media_controls_set_timeline(mc, &tl));
+    LNV_CHECK_EQ_U64((uint64_t)fc.last_dur_ns, 200000000000ull);
+    meta.title = "Track One (art)";
+    meta.track_id = "trk-one";
+    meta.duration_ns = 0;
+    LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
+    LNV_CHECK_EQ_U64((uint64_t)fc.last_meta_dur_ns, 200000000000ull);
+    meta.title = "Track Two";
+    meta.track_id = "trk-two";
+    meta.duration_ns = 0;
+    LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
+    LNV_CHECK_EQ_U64((uint64_t)fc.last_meta_dur_ns, 0ull);
 
     /* Inbound event fields & destroy(mc) dropping only mc's queued events. */
     memset(&fc2, 0, sizeof(fc2));

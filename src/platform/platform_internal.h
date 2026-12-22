@@ -625,6 +625,8 @@ LnvResult lnv_win32_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControl
                                                  double playback_rate, int64_t sampled_mono_ns,
                                                  LnvMediaPlaybackState state, bool jumped);
 void lnv_win32_media_controls_pump_(LnvPlatform *p);
+void lnv_win32_media_controls_set_wake_hook_for_test_(void (*hook)(void *user), void *user);
+void lnv_win32_media_controls_push_for_test_(LnvMediaControls *mc, const LnvMediaControlEventData *ev);
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
 #if defined(__linux__) && !defined(__ANDROID__)

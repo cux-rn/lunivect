@@ -28,7 +28,10 @@ struct LnvMediaControls {
     bool shuffle;
     LnvMediaRepeatMode repeat;
     bool has_timeline;
+    bool has_track_id;
+    char last_track_id[LNV_MEDIA_MAX_TRACK_ID_BYTES + 1u];
     int64_t meta_duration_ns;
+    int64_t tl_duration_ns;
     int64_t last_tl_pos_ns;
     int64_t last_tl_dur_ns;
     double last_tl_rate;
@@ -508,6 +511,8 @@ LnvResult lnv_media_controls_set_metadata(LnvMediaControls *mc,
     LnvResult r = lnv_mc_check_live_(mc, fn);
     bool too_long = false;
     bool has_enc, has_rgba;
+    bool same_track = false;
+    int64_t eff_meta_dur_ns = 0;
     if (r != LNV_OK) return r;
 
     m = lnv_media_metadata_default();
@@ -580,21 +585,25 @@ LnvResult lnv_media_controls_set_metadata(LnvMediaControls *mc,
         }
     }
 
+    same_track = (meta != NULL && m.track_id != NULL && mc->has_track_id &&
+                  strcmp(mc->last_track_id, m.track_id) == 0);
+    eff_meta_dur_ns = m.duration_ns > 0 ? m.duration_ns : (same_track ? mc->tl_duration_ns : 0);
+
     if (mc->is_fake) {
         if (mc->fake_ops.on_metadata != NULL) {
             r = mc->fake_ops.on_metadata(mc->fake_ops.user, m.title, m.artist, m.album, m.track_id,
-                                         m.duration_ns, m.artwork_encoded_len,
+                                         eff_meta_dur_ns, m.artwork_encoded_len,
                                          m.artwork_width, m.artwork_height);
         }
     } else if (mc->platform->kind == LNV_PLATFORM_BACKEND_SDL3) {
 #if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
         r = lnv_win32_media_controls_set_metadata_(mc->platform, mc, m.title, m.artist, m.album,
-                                                   m.track_id, m.duration_ns,
+                                                   m.track_id, eff_meta_dur_ns,
                                                    m.artwork_encoded, m.artwork_encoded_len,
                                                    m.artwork_rgba, m.artwork_width, m.artwork_height);
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
         r = lnv_linux_media_controls_set_metadata_(mc->platform, mc, m.title, m.artist, m.album,
-                                                   m.track_id, m.duration_ns,
+                                                   m.track_id, eff_meta_dur_ns,
                                                    m.artwork_encoded, m.artwork_encoded_len,
                                                    m.artwork_rgba, m.artwork_width, m.artwork_height);
 #else
@@ -605,6 +614,15 @@ LnvResult lnv_media_controls_set_metadata(LnvMediaControls *mc,
     }
     if (r == LNV_OK) {
         mc->meta_duration_ns = m.duration_ns > 0 ? m.duration_ns : 0;
+        if (!same_track) mc->tl_duration_ns = 0;
+        if (meta != NULL && m.track_id != NULL) {
+            size_t tlen = strlen(m.track_id);
+            memcpy(mc->last_track_id, m.track_id, tlen + 1u);
+            mc->has_track_id = true;
+        } else {
+            mc->has_track_id = false;
+            mc->last_track_id[0] = '\0';
+        }
     }
     return r;
 }
@@ -683,6 +701,7 @@ LnvResult lnv_media_controls_set_timeline(LnvMediaControls *mc,
         r = lnv_linux_media_controls_set_timeline_(mc->platform, mc, t.position_ns, eff_dur_ns,
                                                    t.playback_rate, t.sampled_mono_ns, mc->state, jumped);
 #else
+        LNV_UNUSED(jumped);
         r = LNV_ERR_UNSUPPORTED;
 #endif
     } else {
@@ -690,6 +709,7 @@ LnvResult lnv_media_controls_set_timeline(LnvMediaControls *mc,
     }
     if (r == LNV_OK) {
         mc->has_timeline = true;
+        mc->tl_duration_ns = t.duration_ns > 0 ? t.duration_ns : 0;
         mc->last_tl_pos_ns = t.position_ns;
         mc->last_tl_dur_ns = eff_dur_ns;
         mc->last_tl_rate = t.playback_rate;

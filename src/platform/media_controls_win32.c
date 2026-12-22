@@ -417,16 +417,52 @@ static HRESULT lnv_utf8_to_hstring_(const char *utf8, LnvHString_ *out)
 /* ---- Refcounted agile event handler + shared queue ------------------------------------------- */
 #define LNV_WIN32_MC_MAX_INBOUND_ 64u
 
+#define LNV_WIN32_MC_WAKE_MSG_ (WM_APP + 0x41u)
+
 typedef struct LnvWin32SmtcShared_ {
     SRWLOCK lock;
     LONG refs;
     bool alive;
-    LnvPlatform *platform;
+    HWND wake_hwnd;
     LnvMediaControls *owner_mc;
     LnvMediaControlEventData queue[LNV_WIN32_MC_MAX_INBOUND_];
     uint32_t head;
     uint32_t count;
 } LnvWin32SmtcShared_;
+
+static LRESULT CALLBACK lnv_win32_mc_wndproc_(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == LNV_WIN32_MC_WAKE_MSG_) {
+        LnvPlatform *p = (LnvPlatform *)(uintptr_t)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if (p != NULL) lnv_platform_wake(p);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static HWND lnv_win32_mc_create_wake_hwnd_(LnvPlatform *p)
+{
+    static const WCHAR k_cls[] = L"LunivectMediaControlsWake";
+    HMODULE hmod = NULL;
+    WNDCLASSEXW wc;
+    HWND hwnd;
+    (void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                             (LPCWSTR)(uintptr_t)lnv_win32_mc_wndproc_, &hmod);
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = (UINT)sizeof(wc);
+    wc.lpfnWndProc = lnv_win32_mc_wndproc_;
+    wc.hInstance = hmod;
+    wc.lpszClassName = k_cls;
+    if (RegisterClassExW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        return NULL;
+    }
+    hwnd = CreateWindowExW(0, k_cls, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, hmod, NULL);
+    if (hwnd != NULL) {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)(uintptr_t)p);
+    }
+    return hwnd;
+}
 
 static void lnv_win32_shared_retain_(LnvWin32SmtcShared_ *sh)
 {
@@ -441,10 +477,15 @@ static void lnv_win32_shared_release_(LnvWin32SmtcShared_ *sh)
     }
 }
 
+static void (*lnv_win32_wake_hook_for_test_)(void *user) = NULL;
+static void *lnv_win32_wake_hook_user_for_test_ = NULL;
+
 static void lnv_win32_shared_push_(LnvWin32SmtcShared_ *sh, const LnvMediaControlEventData *ev)
 {
+    void (*hook)(void *) = lnv_win32_wake_hook_for_test_;
+    void *hook_user = lnv_win32_wake_hook_user_for_test_;
     AcquireSRWLockExclusive(&sh->lock);
-    if (sh->alive && sh->owner_mc != NULL && sh->platform != NULL) {
+    if (sh->alive && sh->owner_mc != NULL && sh->wake_hwnd != NULL) {
         uint32_t idx;
         if (sh->count == LNV_WIN32_MC_MAX_INBOUND_) {
             sh->head = (sh->head + 1u) % LNV_WIN32_MC_MAX_INBOUND_;
@@ -455,11 +496,18 @@ static void lnv_win32_shared_push_(LnvWin32SmtcShared_ *sh, const LnvMediaContro
         sh->queue[idx].size = (uint32_t)sizeof(*ev);
         sh->queue[idx].controls = sh->owner_mc;
         sh->count++;
-        /* Call lnv_platform_wake under sh->lock so owner teardown cannot free platform first
-         * (matches single_instance.c; PR #398 item 2). */
-        lnv_platform_wake(sh->platform);
+        if (hook != NULL) hook(hook_user);
+        /* PostMessageW does not touch LnvPlatform or acquire SDL's event-watch lock,
+         * avoiding AB-BA deadlock with live-resize callbacks (PR #398 Blocker 2). */
+        (void)PostMessageW(sh->wake_hwnd, LNV_WIN32_MC_WAKE_MSG_, 0, 0);
     }
     ReleaseSRWLockExclusive(&sh->lock);
+}
+
+void lnv_win32_media_controls_set_wake_hook_for_test_(void (*hook)(void *user), void *user)
+{
+    lnv_win32_wake_hook_for_test_ = hook;
+    lnv_win32_wake_hook_user_for_test_ = user;
 }
 
 typedef enum LnvWin32HandlerKind_ {
@@ -631,13 +679,19 @@ static void lnv_win32_smtc_release_com_(LnvWin32Smtc_ *st)
         st->smtc = NULL;
     }
     if (st->shared != NULL) {
+        HWND wh = NULL;
         AcquireSRWLockExclusive(&st->shared->lock);
         st->shared->alive = false;
         st->shared->owner_mc = NULL;
-        st->shared->platform = NULL;
+        wh = st->shared->wake_hwnd;
+        st->shared->wake_hwnd = NULL;
         st->shared->head = 0u;
         st->shared->count = 0u;
         ReleaseSRWLockExclusive(&st->shared->lock);
+        if (wh != NULL) {
+            SetWindowLongPtrW(wh, GWLP_USERDATA, 0);
+            DestroyWindow(wh);
+        }
     }
 }
 
@@ -876,7 +930,6 @@ LnvResult lnv_win32_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
     InitializeSRWLock(&st->shared->lock);
     st->shared->refs = 1;
     st->shared->alive = true;
-    st->shared->platform = p;
     st->shared->owner_mc = mc;
     (void)strncpy_s(st->app_id, sizeof(st->app_id), app_id, _TRUNCATE);
 
@@ -897,6 +950,17 @@ LnvResult lnv_win32_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
         lnv_free(p->allocator, st, sizeof(*st), LNV_ALIGNOF(LnvWin32Smtc_));
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_media_controls_create: GetForWindow failed (0x%08lx)", (unsigned long)hr);
+    }
+    st->shared->wake_hwnd = lnv_win32_mc_create_wake_hwnd_(p);
+    if (st->shared->wake_hwnd == NULL) {
+        DWORD err = GetLastError();
+        st->smtc->lpVtbl->Release(st->smtc);
+        st->smtc = NULL;
+        lnv_win32_shared_release_(st->shared);
+        lnv_free(p->allocator, st, sizeof(*st), LNV_ALIGNOF(LnvWin32Smtc_));
+        return lnv_platform_fail_(p, LNV_ERR_IO,
+                                  "lnv_media_controls_create: CreateWindowExW(HWND_MESSAGE) failed (err=%lu)",
+                                  (unsigned long)err);
     }
     (void)st->smtc->lpVtbl->get_DisplayUpdater(st->smtc, &st->updater);
     (void)st->smtc->lpVtbl->QueryInterface(st->smtc, &LNV_IID_SMTC2_, (void **)&st->smtc2);
@@ -1099,6 +1163,14 @@ void lnv_win32_media_controls_pump_(LnvPlatform *p)
                 (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
             }
         }
+    }
+}
+
+void lnv_win32_media_controls_push_for_test_(LnvMediaControls *mc, const LnvMediaControlEventData *ev)
+{
+    LnvWin32Smtc_ *st = (LnvWin32Smtc_ *)lnv_media_controls_get_backend_(mc);
+    if (st != NULL && st->shared != NULL && ev != NULL) {
+        lnv_win32_shared_push_(st->shared, ev);
     }
 }
 
