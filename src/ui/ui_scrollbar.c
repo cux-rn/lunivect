@@ -373,8 +373,10 @@ void lnv_uisb_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas)
         if (!lnv_uisb_place_(ui, n, hooks, &bars, a, wide, &bar) || (bars.overlay && !(bar.max > 0.0))) continue;
         if (!bars.overlay) {
             LnvCornerRadii r = lnv_corner_radii(0.0f);
-            float left = bar.track.x, top = bar.track.y;
-            float right = n->layout.bounds.w - (left + bar.track.w), below = n->layout.bounds.h - (top + bar.track.h);
+            float left = bar.track.x, top = bar.track.y, right, below;
+            if (a == 1 && bars.shown[0]) bar.track.h += LNV_W_SCROLLBAR_THICKNESS; /* the corner between the two */
+            right = n->layout.bounds.w - (left + bar.track.w);
+            below = n->layout.bounds.h - (top + bar.track.h);
             r.top_right = lnv_uisb_corner_(bars.outline.top_right, right, top);
             r.bottom_right = lnv_uisb_corner_(bars.outline.bottom_right, right, below);
             r.bottom_left = lnv_uisb_corner_(bars.outline.bottom_left, left, below);
