@@ -664,7 +664,7 @@ static void lnv_wmenu_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canv
             LnvPaint hp = lnv_paint_solid(hover_col);
             lnv_canvas_fill_rounded_rect(canvas, band, lnv_w_theme_radii_(ui, n, "radius.sm", 4.0f), &hp);
         }
-        lnv_w_draw_icon_(canvas, "chevron-up", ibox, can_up ? active_col : dis_col);
+        lnv_ui_icon_draw_(ui, canvas, "chevron-up", ibox, can_up ? active_col : dis_col);
         if (can_up) {
             lnv_canvas_fill_rect(canvas, lnv_rect(band.x + 2.0f, floorf(band.y + band.h) - 1.0f, fmaxf(0.0f, band.w - 4.0f), 1.0f),
                                  &bp);
@@ -680,7 +680,7 @@ static void lnv_wmenu_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canv
             LnvPaint hp = lnv_paint_solid(hover_col);
             lnv_canvas_fill_rounded_rect(canvas, band, lnv_w_theme_radii_(ui, n, "radius.sm", 4.0f), &hp);
         }
-        lnv_w_draw_icon_(canvas, "chevron-down", ibox, can_down ? active_col : dis_col);
+        lnv_ui_icon_draw_(ui, canvas, "chevron-down", ibox, can_down ? active_col : dis_col);
         if (can_down) {
             lnv_canvas_fill_rect(canvas, lnv_rect(band.x + 2.0f, floorf(band.y), fmaxf(0.0f, band.w - 4.0f), 1.0f), &bp);
         }

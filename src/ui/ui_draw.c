@@ -197,7 +197,7 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
 
     /* 5. Draw children in ascending (z_index, doc_order) with zero steady-state allocations. */
     if (n->child_count > 0u) {
-        LnvRect area;
+        LnvRect area = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
         bool pushed_child_clip = hooks != NULL && hooks->child_area != NULL && hooks->child_area(ui, n, &area);
         if (pushed_child_clip) {
             lnv_canvas_push_clip_rect(canvas, area);

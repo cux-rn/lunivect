@@ -12810,6 +12810,146 @@ static void test_scan_n4_tree_table_scrollbars(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+static LnvNode scan_find_cell_(const LnvUi *ui, LnvNode table, const char *text)
+{
+    LnvNode ch = lnv_node_first_child(ui, table);
+    while (ch.id != 0u) {
+        LnvValue v;
+        memset(&v, 0, sizeof(v));
+        if (lnv_node_get(ui, ch, LNV_PROP_TEXT, &v) == LNV_OK && v.type == LNV_VALUE_STRING && v.u.str.ptr != NULL &&
+            v.u.str.len == strlen(text) && memcmp(v.u.str.ptr, text, v.u.str.len) == 0) {
+            return ch;
+        }
+        ch = lnv_node_next_sibling(ui, ch);
+    }
+    return ch;
+}
+
+/* The scrollbars leave room for the columns: in both directions the first column starts beside the vertical one, a
+ * column reached with the keyboard is not hidden by it, and in a right-to-left table the horizontal thumb and the wheel
+ * go the way the content goes. */
+static void test_scan_table_scrollbars_and_columns(void)
+{
+    ProFx_ f;
+    LnvNode abs = {0}, tbl = {0}, cell;
+    ScanListModel_ lm;
+    LnvTableCellDelegate cdel;
+    LnvTableColumnDesc cols[3];
+    LnvRect b;
+    float at_end;
+    uint32_t i;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_ABSOLUTE, &abs));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, abs));
+    lm.base.vtbl = &g_scan_list_vtbl_;
+    lm.count = 40u;
+    for (i = 0u; i < 3u; ++i) {
+        cols[i] = lnv_table_column_desc_default();
+        cols[i].column_id = i + 1u;
+        cols[i].title_utf8 = "Col";
+        cols[i].width_dip = 200.0f;
+    }
+    cdel = lnv_table_cell_delegate_default();
+    cdel.create_cell = scan_create_tbl_cell_;
+    cdel.bind_cell = scan_bind_tbl_cell_;
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TABLE_VIEW, &tbl));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_ABSOLUTE_LEFT, lnv_length(270.0f, LNV_UNIT_DP)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_ABSOLUTE_TOP, lnv_length(10.0f, LNV_UNIT_DP)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_WIDTH, lnv_length(240.0f, LNV_UNIT_DP)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_HEIGHT, lnv_length(170.0f, LNV_UNIT_DP)));
+    LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, tbl, cols, 3u));
+    LNV_CHECK_OK(lnv_table_view_set_delegate(f.ui, tbl, &cdel));
+    LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tbl, &lm.base));
+    LNV_CHECK_OK(lnv_node_append(f.ui, abs, tbl));
+    pro_step_frame_(f.ui, 600.0f, 500.0f, 1000000LL);
+
+    /* Left to right: 240 wide less 8 for the bar shows [168, 400) when the second column ends at the right edge. */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tbl, LNV_FOCUS_TAB));
+    scan_push_key_(f.ui, LNV_KEY_RIGHT, 0u, 1100000LL);
+    LNV_CHECK(fabsf(scan_get_scroll_(f.ui, tbl).x - 168.0f) < 0.5f);
+
+    /* Right to left. */
+    scan_set_scroll_(f.ui, tbl, 0.0f, 0.0f);
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, tbl, LNV_PROP_DIRECTION, (uint32_t)LNV_TEXT_DIRECTION_RTL));
+    pro_step_frame_(f.ui, 600.0f, 500.0f, 2000000LL);
+    cell = scan_find_cell_(f.ui, tbl, "R0C1");
+    LNV_REQUIRE(cell.id != 0u);
+    b = lnv_node_window_bounds(f.ui, cell);
+    LNV_CHECK(b.x + b.w <= 502.0f + 0.01f && b.x >= 302.0f - 0.01f);
+
+    /* The thumb starts on the right; dragging it to the left edge shows the last column. */
+    scan_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, 480.0f, 176.0f, 2100000LL);
+    scan_push_ptr_(f.ui, LNV_EVENT_POINTER_MOVE, 440.0f, 176.0f, 2200000LL);
+    LNV_CHECK(scan_get_scroll_(f.ui, tbl).x > 60.0f && scan_get_scroll_(f.ui, tbl).x < 200.0f);
+    scan_push_ptr_(f.ui, LNV_EVENT_POINTER_MOVE, 200.0f, 176.0f, 2300000LL);
+    scan_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, 200.0f, 176.0f, 2400000LL);
+    at_end = scan_get_scroll_(f.ui, tbl).x;
+    LNV_CHECK(fabsf(at_end - 368.0f) < 0.5f);
+    pro_step_frame_(f.ui, 600.0f, 500.0f, 2500000LL);
+
+    /* The wheel to the right moves back towards the first column. */
+    scan_push_wheel_(f.ui, 380.0f, 100.0f, 1.0f, 0.0f, 2600000LL);
+    LNV_CHECK(fabsf(scan_get_scroll_(f.ui, tbl).x - (at_end - 48.0f)) < 0.5f);
+    scan_push_wheel_(f.ui, 380.0f, 100.0f, -1.0f, 0.0f, 2700000LL);
+    LNV_CHECK(fabsf(scan_get_scroll_(f.ui, tbl).x - at_end) < 0.5f);
+
+    LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tbl, NULL));
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static LnvUi *g_scan_reload_ui_;
+static LnvNode g_scan_reload_pg_;
+
+static LnvResult scan_pg_get_and_reload_(const LnvPropertySource *s, uint32_t id, LnvValue *out)
+{
+    if (g_scan_reload_ui_ != NULL) {
+        LnvUi *ui = g_scan_reload_ui_;
+        g_scan_reload_ui_ = NULL;
+        LNV_CHECK_OK(lnv_property_grid_refresh(ui, g_scan_reload_pg_));
+    }
+    return scan_pg_get_(s, id, out);
+}
+
+static const LnvPropertySourceVtbl g_scan_pg_reload_vtbl_ = {
+    (uint32_t)sizeof(LnvPropertySourceVtbl),
+    scan_pg_count_, scan_pg_describe_, scan_pg_get_and_reload_, scan_pg_set_,
+};
+
+/* A source that reloads the grid while a screen reader asks for a row: the row is gone, and so is its name. */
+static void test_scan_property_grid_reload_in_semantics(void)
+{
+    ProFx_ f;
+    LnvNode pg = {0};
+    ScanPropSource_ ps;
+    LnvSemanticId kids[16];
+    LnvSemanticInfo si;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    memset(&ps, 0, sizeof(ps));
+    ps.base.vtbl = &g_scan_pg_reload_vtbl_;
+    ps.count = 3u;
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PROPERTY_GRID, &pg));
+    LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, &ps.base));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, pg));
+    pro_step_frame_(f.ui, 600.0f, 500.0f, 1000000LL);
+    LNV_REQUIRE(lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(pg), kids, 16u) >= 2u);
+
+    g_scan_reload_ui_ = f.ui;
+    g_scan_reload_pg_ = pg;
+    si = lnv_semantic_info_init();
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_info(f.ui, kids[1], &si), LNV_ERR_NOT_FOUND);
+    LNV_CHECK(g_scan_reload_ui_ == NULL);
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, kids[1], &si));
+    LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "enabled") == 0);
+
+    LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, NULL));
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 /* #11, #5, #13, #14: scroll events & semantics, commit_sort(NONE), TreeItem CLICK/SCROLL_INTO_VIEW, TableView focus/hit. */
 static void test_scan_tree_table_scroll_events_and_semantics(void)
 {
@@ -13925,6 +14065,8 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.scan_n1_tree_table_clip_and_header_hit", test_scan_n1_tree_table_clip_and_header_hit},
     {"ui.pro.scan_wheel_dir_and_passthrough", test_scan_wheel_dir_and_passthrough},
     {"ui.pro.scan_n4_tree_table_scrollbars", test_scan_n4_tree_table_scrollbars},
+    {"ui.pro.scan_table_scrollbars_and_columns", test_scan_table_scrollbars_and_columns},
+    {"ui.pro.scan_property_grid_reload_in_semantics", test_scan_property_grid_reload_in_semantics},
     {"ui.pro.scan_tree_table_scroll_events_and_semantics", test_scan_tree_table_scroll_events_and_semantics},
     {"ui.pro.scan_property_grid_semantics_and_desc_h", test_scan_property_grid_semantics_and_desc_h},
     {"ui.pro.scan_n1_n4_offscreen_pixels", test_scan_n1_n4_offscreen_pixels},

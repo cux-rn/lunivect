@@ -568,6 +568,21 @@ static void lnv_wtb_on_model_changed_(void *user, const LnvListChange *change)
 
 static float lnv_wtb_total_col_width_(const LnvUiTableViewState_ *st);
 
+/* The x at which the first column starts, from the leading edge of a table `w` wide. The vertical scrollbar is always
+ * on the right, so a right-to-left table begins beside it. */
+static float lnv_wtb_first_col_x_(const LnvUiTableViewState_ *st, float w, float scroll_x, bool is_rtl)
+{
+    if (!is_rtl) return -scroll_x;
+    return w - (st->sb_v_visible ? LNV_W_SCROLLBAR_THICKNESS : 0.0f) + scroll_x;
+}
+
+/* Between the scroll offset, counted from the first column, and the position of the horizontal thumb, counted from the
+ * left. */
+static double lnv_wtb_thumb_x_(double x, double max_x, bool is_rtl)
+{
+    return is_rtl ? (max_x - x) : x;
+}
+
 static void lnv_wtb_sb_layout_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiTableViewState_ *st,
                                LnvRect bounds, bool *out_v_vis, bool *out_h_vis,
                                LnvRect *out_v_content, LnvRect *out_h_content,
@@ -665,7 +680,7 @@ static void lnv_wtb_ensure_col_visible_(LnvUi *ui, LnvNode table_view, const Lnv
                                         const LnvUiNode_ *n, uint32_t col_idx)
 {
     float total_w = 0.0f, col_left = 0.0f, col_w = 0.0f;
-    float vw = n->layout.bounds.w;
+    float vw = n->layout.bounds.w - (st->sb_v_visible ? LNV_W_SCROLLBAR_THICKNESS : 0.0f);
     LnvVec2 scroll;
     float cur_x, next_x;
     uint32_t i;
@@ -878,7 +893,7 @@ static void lnv_wtb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
             return;
         }
         is_rtl = (n->layout_cache.direction == 2u);
-        col_x = is_rtl ? (content_rect.x + content_rect.w + scroll.x) : (content_rect.x - scroll.x);
+        col_x = content_rect.x + lnv_wtb_first_col_x_(st, content_rect.w, scroll.x, is_rtl);
         row_y = body_y + (float)r * row_h - scroll.y;
         for (c = 0u; c < st->col_count; ++c) {
             float cw, cx;
@@ -1059,7 +1074,7 @@ static void lnv_wtb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
         /* Draw sticky header row last so it stays above scrolled data rows. */
         if (hdr_h > 0.0f) {
-            float col_x = is_rtl ? (bounds.x + bounds.w + scroll.x) : (bounds.x - scroll.x);
+            float col_x = bounds.x + lnv_wtb_first_col_x_(st, bounds.w, scroll.x, is_rtl);
             LnvRect hr = lnv_rect(bounds.x + 1.0f, bounds.y + 1.0f, fmaxf(0.0f, bounds.w - 2.0f), fmaxf(0.0f, hdr_h - 1.0f));
             lnv_canvas_push_clip_rect(canvas, hr);
             lnv_canvas_fill_rect(canvas, hr, &p_hdr);
@@ -1183,7 +1198,8 @@ static void lnv_wtb_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas
     }
     if (h_vis) {
         lnv_w_sb_draw_(ui, n, canvas, h_cr, true, true, st->sb_h_drag.active,
-                       (double)scroll.x, total_w, vp_w);
+                       lnv_wtb_thumb_x_((double)scroll.x, fmax(0.0, total_w - vp_w), n->layout_cache.direction == 2u),
+                       total_w, vp_w);
     }
 }
 
@@ -1302,7 +1318,7 @@ static uint32_t lnv_wtb_hit_col_at_x_(const LnvUiTableViewState_ *st, const LnvU
                                       LnvVec2 scroll, float ptx, uint32_t fallback)
 {
     bool is_rtl = (n->layout_cache.direction == 2u);
-    float col_x = is_rtl ? (n->layout.bounds.w + scroll.x) : -scroll.x;
+    float col_x = lnv_wtb_first_col_x_(st, n->layout.bounds.w, scroll.x, is_rtl);
     uint32_t c, last_vis = fallback;
     for (c = 0u; c < st->col_count; ++c) {
         float cw, cx;
@@ -1346,7 +1362,7 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         cy = ((double)scroll.y < 0.0) ? 0.0 : ((double)scroll.y > max_y ? max_y : (double)scroll.y);
         next_x = cx;
         next_y = cy;
-        if (isfinite(wx) && wx != 0.0f) next_x += (double)wx * 48.0;
+        if (isfinite(wx) && wx != 0.0f) next_x += (n->layout_cache.direction == 2u ? -(double)wx : (double)wx) * 48.0;
         if (isfinite(wy) && wy != 0.0f) next_y -= (double)wy * 48.0;
         if (next_x < 0.0) next_x = 0.0;
         if (next_x > max_x) next_x = max_x;
@@ -1384,11 +1400,13 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         double total_w = 0.0, total_h = 0.0, vp_w = 0.0, vp_h = 0.0;
         LnvVec2 scroll = lnv_wtb_scroll_offset_(self->ui, n);
         double max_x, next_x;
+        bool is_rtl = (n->layout_cache.direction == 2u);
         lnv_wtb_sb_layout_(self->ui, n, st, bounds, NULL, NULL, NULL, &h_cr,
                            &total_w, &total_h, &vp_w, &vp_h);
         max_x = total_w > vp_w ? (total_w - vp_w) : 0.0;
-        lnv_w_sb_rects_(h_cr, true, (double)scroll.x, total_w, vp_w, &track, &thumb);
+        lnv_w_sb_rects_(h_cr, true, lnv_wtb_thumb_x_((double)scroll.x, max_x, is_rtl), total_w, vp_w, &track, &thumb);
         next_x = lnv_w_sb_drag_scroll_(track, thumb, true, event->position.x, &st->sb_h_drag, max_x);
+        next_x = lnv_wtb_thumb_x_(next_x, max_x, is_rtl);
         (void)lnv_wtb_set_scroll_(self->ui, self->node, st, n, next_x, (double)scroll.y, true);
         event->handled = true;
         return true;
@@ -1429,7 +1447,7 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (isfinite(ptx) && isfinite(pty) && ptx >= 0.0f && ptx < n->layout.bounds.w && pty >= 0.0f &&
             pty < n->layout.bounds.h) {
             if (hdr_h > 0.0f && pty < hdr_h) {
-                float col_x = is_rtl ? (n->layout.bounds.w + scroll.x) : -scroll.x;
+                float col_x = lnv_wtb_first_col_x_(st, n->layout.bounds.w, scroll.x, is_rtl);
                 uint32_t c;
                 for (c = 0u; c < st->col_count; ++c) {
                     float cw, cx;
@@ -1496,12 +1514,13 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 }
             }
             if (h_vis) {
-                lnv_w_sb_rects_(h_cr, true, (double)scroll.x, total_w, vp_w, &track, &thumb);
+                double thumb_x = lnv_wtb_thumb_x_((double)scroll.x, fmax(0.0, total_w - vp_w), is_rtl);
+                lnv_w_sb_rects_(h_cr, true, thumb_x, total_w, vp_w, &track, &thumb);
                 if (lnv_w_sb_hit_(track, event->position)) {
                     st->sb_h_drag.active = true;
                     st->sb_h_drag.pointer_id = ptr_id;
                     st->sb_h_drag.start_pt = ptx;
-                    st->sb_h_drag.start_scroll = (double)scroll.x;
+                    st->sb_h_drag.start_scroll = thumb_x;
                     (void)lnv_node_capture_pointer(self->ui, self->node, ptr_id);
                     lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
                     event->handled = true;
@@ -1519,7 +1538,7 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 return true;
             }
             if (btn == LNV_BUTTON_LEFT) {
-                float col_x = is_rtl ? (n->layout.bounds.w + scroll.x) : -scroll.x;
+                float col_x = lnv_wtb_first_col_x_(st, n->layout.bounds.w, scroll.x, is_rtl);
                 uint32_t c;
                 for (c = 0u; c < st->col_count; ++c) {
                     float cw, cx, edge_x;
@@ -2529,7 +2548,6 @@ static LnvResult lnv_wtb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     LnvUiTableViewState_ *st = (LnvUiTableViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     uint32_t row_idx, sel_mode;
-    LNV_UNUSED(arg);
     if (st == NULL || n == NULL) return LNV_ERR_STALE_HANDLE;
     if ((n->states & LNV_STATE_DISABLED) != 0u) return LNV_ERR_PRECONDITION;
     if (sub_id == 0u) {

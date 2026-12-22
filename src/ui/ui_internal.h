@@ -142,14 +142,15 @@ typedef struct LnvUiClassPropDefault_ {
 /* What the core needs to know about a built-in container beyond its public callbacks. The widget hands it over when it
  * is registered, so the core does not name the widget and a program without it need not link it (KI-268). Holds for
  * exactly this class, not for classes derived from it. Every function may be NULL. */
+struct LnvUiNode_;
 typedef struct LnvUiClassHooks_ {
     bool clips_children;         /* children are drawn and hit inside the border box only */
     /* The part of the box that children are drawn and hit in, node-local; false: all of it. */
-    bool (*child_area)(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *out_area);
+    bool (*child_area)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvRect *out_area);
     /* Drawn over the children, inside the clip of the box. */
-    void (*post_draw)(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
+    void (*post_draw)(LnvUi *ui, const struct LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
     /* The cursor over the widget's own parts; LNV_CURSOR_DEFAULT: use the `cursor` property. */
-    LnvSystemCursor (*cursor)(const LnvUi *ui, const LnvUiNode_ *n);
+    LnvSystemCursor (*cursor)(const LnvUi *ui, const struct LnvUiNode_ *n);
 } LnvUiClassHooks_;
 
 typedef struct LnvUiClassEntry_ {

@@ -2462,7 +2462,9 @@ static LnvResult lnv_wpg_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
                 self->ui->callback_depth--;
                 lnv_ui_flush_deferred_destroys_(self->ui);
                 if (lnv_wpg_resolve_(self->ui, self->node, &st, &n) != LNV_OK) return LNV_ERR_STALE_HANDLE;
-                if (gr == LNV_OK && st->reload_gen == gen_before) {
+                /* The source reloaded in its callback: this row, and the name set above, are gone. */
+                if (st->reload_gen != gen_before) return LNV_ERR_NOT_FOUND;
+                if (gr == LNV_OK) {
                     lnv_wpg_format_value_(&e_copy, &val, st->sem_val_buf, sizeof(st->sem_val_buf));
                     io_info->base.value_text = st->sem_val_buf;
                 }

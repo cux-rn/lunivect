@@ -297,7 +297,7 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
 {
     LnvNode none = {0u};
     LnvVec2 local_pt;
-    LnvRect area;
+    LnvRect area = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
     bool in_box;
     const LnvUiClassEntry_ *cls;
     const LnvUiClassHooks_ *hooks;
