@@ -4195,6 +4195,635 @@ static void run_glass_validation(LnvGpuBackend backend)
     ft_destroy(&f);
 }
 
+/* ---- rv425 & rv418b missing regression coverage ----------------------------------------------------- */
+
+static float rv_srgb_to_lin_(float s)
+{
+    return (s <= 0.04045f) ? (s / 12.92f) : powf((s + 0.055f) / 1.055f, 2.4f);
+}
+
+static float rv_lin_to_srgb_(float l)
+{
+    float c = l < 0.0f ? 0.0f : (l > 1.0f ? 1.0f : l);
+    return (c <= 0.0031308f) ? (12.92f * c) : (1.055f * powf(c, 1.0f / 2.4f) - 0.055f);
+}
+
+typedef struct Rv425ClipCtx_ {
+    LnvCanvasGlass glass;
+    int mode; /* 0 = none, 1 = rounded rect clip, 2 = path clip, 3 = smaller rect clip */
+    bool push_opacity;
+    float pushed_opacity;
+    bool push_add_blend;
+} Rv425ClipCtx_;
+
+static void rv425_draw_ctx_(LnvCanvas *c, void *user)
+{
+    const Rv425ClipCtx_ *k = (const Rv425ClipCtx_ *)user;
+    LnvPathData diamond;
+    LnvPathVerb verbs[5];
+    LnvVec2 pts[4];
+    ft_content(c, NULL);
+    if (k->mode == 1) {
+        lnv_canvas_push_clip_rounded_rect(c, lnv_rect(36.0f, 26.0f, 64.0f, 54.0f), lnv_corner_radii(18.0f));
+    } else if (k->mode == 2) {
+        pts[0] = lnv_vec2(68.0f, 16.0f);
+        pts[1] = lnv_vec2(114.0f, 52.0f);
+        pts[2] = lnv_vec2(68.0f, 88.0f);
+        pts[3] = lnv_vec2(22.0f, 52.0f);
+        verbs[0] = LNV_PATH_MOVE_TO;
+        verbs[1] = LNV_PATH_LINE_TO;
+        verbs[2] = LNV_PATH_LINE_TO;
+        verbs[3] = LNV_PATH_LINE_TO;
+        verbs[4] = LNV_PATH_CLOSE;
+        memset(&diamond, 0, sizeof(diamond));
+        diamond.verbs = verbs;
+        diamond.verb_count = 5u;
+        diamond.points = pts;
+        diamond.point_count = 4u;
+        lnv_canvas_push_clip_path(c, &diamond, LNV_FILL_NONZERO);
+    } else if (k->mode == 3) {
+        lnv_canvas_push_clip_rect(c, lnv_rect(26.0f, 24.0f, 34.0f, 48.0f));
+    }
+    if (k->push_opacity) lnv_canvas_push_opacity(c, k->pushed_opacity);
+    if (k->push_add_blend) lnv_canvas_push_blend(c, LNV_CANVAS_BLEND_ADD);
+    lnv_canvas_draw_glass(c, &k->glass);
+    if (k->push_add_blend) lnv_canvas_pop(c);
+    if (k->push_opacity) lnv_canvas_pop(c);
+    if (k->mode != 0) lnv_canvas_pop(c);
+}
+
+static void rv425_draw_srgb_lit_(LnvCanvas *c, void *user)
+{
+    const LnvCanvasGlass *g = (const LnvCanvasGlass *)user;
+    LnvPaint bg = lnv_paint_solid(lnv_color8(40u, 80u, 120u, 255u));
+    lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, (float)FT_W, (float)FT_H), &bg);
+    lnv_canvas_draw_glass(c, g);
+}
+
+/* Covers all 8 gaps from rv425-agent.md ("没有测试的行为"). */
+static void run_glass_rv425(LnvGpuBackend backend)
+{
+    LnvGlassShape s[3];
+    LnvCanvasGlass g;
+    Rv425ClipCtx_ k;
+    GlPlace at;
+    unsigned char *ref_px = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
+    FtFx f;
+    int x, y, d, bx = 0, by = 0;
+
+    LNV_REQUIRE(ref_px != NULL);
+    memset(&at, 0, sizeof(at));
+    at.scale = 1.0f;
+    at.snapped = true;
+
+    if (ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        /* 1. Rounded-rect clip and path clip applied in shader (compare against masked unclipped glass). */
+        {
+            Ref scene = bd_scene(), behind = bd_copy(scene), full = bd_copy(scene), want;
+            LnvGlassShape cs = gl_piece(20.0f, 20.0f, 100.0f, 70.0f, 10.0f);
+            memset(&k, 0, sizeof(k));
+            k.glass = lnv_canvas_glass_default();
+            k.glass.shapes = &cs;
+            k.glass.shape_count = 1u;
+            k.glass.shadow = lnv_color8(80u, 0u, 40u, 200u);
+            k.glass.shadow_sigma = 4.0f;
+            k.glass.shadow_offset = lnv_vec2(8.0f, 6.0f);
+            gl_apply(full, behind, &k.glass, &at);
+
+            /* 1a: rounded-rect clip (36,26,64,54,r=18). */
+            want = bd_copy(scene);
+            bd_apply(want, full, lnv_rect(36.0f, 26.0f, 64.0f, 54.0f), 18.0f, 1.0f);
+            k.mode = 1;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, rv425_draw_ctx_, &k));
+            ft_read(&f);
+            bd_compare(&f, want, 5, "rv425 rounded-rect clip");
+            free(want.p);
+
+            /* 1b: diamond path clip (68,16)-(114,52)-(68,88)-(22,52). */
+            k.mode = 2;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, rv425_draw_ctx_, &k));
+            ft_read(&f);
+            for (y = 0; y < FT_H; ++y) {
+                for (x = 0; x < FT_W; ++x) {
+                    float dx = fabsf(((float)x + 0.5f) - 68.0f) / 46.0f;
+                    float dy = fabsf(((float)y + 0.5f) - 52.0f) / 36.0f;
+                    float dist = dx + dy;
+                    if (dist < 0.90f || dist > 1.10f) {
+                        const float *exp_p = (dist < 1.0f) ? ref_at(full, x + FT_PAD, y + FT_PAD)
+                                                           : ref_at(scene, x + FT_PAD, y + FT_PAD);
+                        const unsigned char *got_p = f.px + (size_t)y * FT_PITCH + (size_t)x * 4u;
+                        int c;
+                        for (c = 0; c < 4; ++c) {
+                            int e = (int)floorf(exp_p[c] * 255.0f + 0.5f);
+                            int diff = abs((int)got_p[c] - e);
+                            if (diff > 5) {
+                                lnv_test_failf(__FILE__, __LINE__, "rv425 path clip off by %d at (%d,%d) ch %d", diff, x, y, c);
+                            }
+                        }
+                    }
+                }
+            }
+            free(full.p);
+            free(behind.p);
+            free(scene.p);
+        }
+
+        /* 2. Smaller rect clip still samples backdrop outside clip (refraction matches unclipped inside clip). */
+        {
+            LnvGlassShape cs = gl_piece(20.0f, 16.0f, 100.0f, 70.0f, 16.0f);
+            memset(&k, 0, sizeof(k));
+            k.glass = lnv_canvas_glass_default();
+            k.glass.shapes = &cs;
+            k.glass.shape_count = 1u;
+            k.glass.refraction = 2.2f;
+            k.glass.bevel = 20.0f;
+            k.glass.depth = 20.0f;
+            k.mode = 0;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, rv425_draw_ctx_, &k));
+            ft_read(&f);
+            memcpy(ref_px, f.px, (size_t)FT_PITCH * FT_H);
+            k.mode = 3;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, rv425_draw_ctx_, &k));
+            ft_read(&f);
+            for (y = 26; y < 70; ++y) {
+                for (x = 28; x < 58; ++x) {
+                    const unsigned char *a = ref_px + (size_t)y * FT_PITCH + (size_t)x * 4u;
+                    const unsigned char *b = f.px + (size_t)y * FT_PITCH + (size_t)x * 4u;
+                    int c;
+                    for (c = 0; c < 4; ++c) {
+                        if (abs((int)a[c] - (int)b[c]) > 1) {
+                            lnv_test_failf(__FILE__, __LINE__, "rv425 clip-backdrop mismatch at (%d,%d) ch %d (%u vs %u)",
+                                           x, y, c, (unsigned)a[c], (unsigned)b[c]);
+                        }
+                    }
+                }
+            }
+        }
+
+        /* 3. lnv_canvas_push_opacity matches glass.opacity. */
+        {
+            LnvGlassShape cs = gl_piece(30.0f, 20.0f, 90.0f, 60.0f, 18.0f);
+            memset(&k, 0, sizeof(k));
+            k.glass = lnv_canvas_glass_default();
+            k.glass.shapes = &cs;
+            k.glass.shape_count = 1u;
+            k.glass.tint = lnv_color8(20u, 80u, 220u, 180u);
+            k.glass.opacity = 0.55f;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, rv425_draw_ctx_, &k));
+            ft_read(&f);
+            memcpy(ref_px, f.px, (size_t)FT_PITCH * FT_H);
+            k.glass.opacity = 1.0f;
+            k.push_opacity = true;
+            k.pushed_opacity = 0.55f;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, rv425_draw_ctx_, &k));
+            ft_read(&f);
+            d = bd_difference(f.px, ref_px, &bx, &by);
+            if (d > 1) lnv_test_failf(__FILE__, __LINE__, "rv425 push_opacity off by %d at (%d,%d)", d, bx, by);
+        }
+
+        /* 5. Empty shape in the middle does not shift count/indexing. */
+        {
+            LnvGlassShape s2[2], s3[3];
+            s2[0] = gl_piece(18.0f, 26.0f, 52.0f, 44.0f, 14.0f);
+            s2[1] = gl_piece(80.0f, 34.0f, 48.0f, 42.0f, 14.0f);
+            s3[0] = s2[0];
+            s3[1] = gl_piece(50.0f, 30.0f, 0.0f, 24.0f, 5.0f);
+            s3[2] = s2[1];
+            memset(&k, 0, sizeof(k));
+            k.glass = lnv_canvas_glass_default();
+            k.glass.shapes = s2;
+            k.glass.shape_count = 2u;
+            k.glass.merge = 10.0f;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, rv425_draw_ctx_, &k));
+            ft_read(&f);
+            memcpy(ref_px, f.px, (size_t)FT_PITCH * FT_H);
+            k.glass.shapes = s3;
+            k.glass.shape_count = 3u;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, rv425_draw_ctx_, &k));
+            ft_read(&f);
+            d = bd_difference(f.px, ref_px, &bx, &by);
+            if (d > 0) lnv_test_failf(__FILE__, __LINE__, "rv425 empty-middle shape off by %d at (%d,%d)", d, bx, by);
+        }
+
+        /* 6. Non-zero horizontal shadow offset scales with content scale. */
+        {
+            GlDraw t;
+            s[0] = gl_piece(12.0f, 10.0f, 44.0f, 30.0f, 10.0f);
+            t = gl_default(s, 1u);
+            t.at.scale = 2.0f;
+            t.glass.shadow = lnv_color8(120u, 0u, 40u, 220u);
+            t.glass.shadow_sigma = 2.0f;
+            t.glass.shadow_offset = lnv_vec2(12.0f, 0.0f);
+            gl_check(&f, &t, ft_bg, 0.0f, "rv425 scaled horizontal shadow offset");
+        }
+
+        /* 7. Struct size short of the last field (`opacity`) is rejected. (sizeof=88 includes 4B tail pad.) */
+        {
+            s[0] = gl_piece(30.0f, 20.0f, 90.0f, 60.0f, 20.0f);
+            g = lnv_canvas_glass_default();
+            g.shapes = s;
+            g.shape_count = 1u;
+            g.size = (uint32_t)offsetof(LnvCanvasGlass, opacity);
+            LNV_CHECK_EQ_INT(ft_render(&f, 1.0f, ft_bg, gl_draw_plain, &g), LNV_ERR_INVALID_ARGUMENT);
+            g.size = (uint32_t)offsetof(LnvCanvasGlass, opacity) + (uint32_t)sizeof(g.opacity) - 1u;
+            LNV_CHECK_EQ_INT(ft_render(&f, 1.0f, ft_bg, gl_draw_plain, &g), LNV_ERR_INVALID_ARGUMENT);
+        }
+
+        /* 8. Glass ignores canvas blend mode (ADD matches NORMAL). */
+        {
+            LnvGlassShape cs = gl_piece(30.0f, 20.0f, 90.0f, 60.0f, 18.0f);
+            memset(&k, 0, sizeof(k));
+            k.glass = lnv_canvas_glass_default();
+            k.glass.shapes = &cs;
+            k.glass.shape_count = 1u;
+            k.glass.tint = lnv_color8(180u, 60u, 30u, 150u);
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, rv425_draw_ctx_, &k));
+            ft_read(&f);
+            memcpy(ref_px, f.px, (size_t)FT_PITCH * FT_H);
+            k.push_add_blend = true;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, rv425_draw_ctx_, &k));
+            ft_read(&f);
+            d = bd_difference(f.px, ref_px, &bx, &by);
+            if (d > 0) lnv_test_failf(__FILE__, __LINE__, "rv425 canvas blend mode leaked by %d at (%d,%d)", d, bx, by);
+        }
+        ft_destroy(&f);
+    }
+
+    /* 4. sRGB target converts highlight AND shadow colors to linear light (two separate shader paths). */
+    if (ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM_SRGB)) {
+        LnvGlassShape cs = gl_piece(30.0f, 20.0f, 80.0f, 60.0f, 16.0f);
+        LnvCanvasGlass sg = lnv_canvas_glass_default();
+        const unsigned char *sp, *hp;
+        float bg_r = rv_srgb_to_lin_(40.0f / 255.0f), bg_g = rv_srgb_to_lin_(80.0f / 255.0f), bg_b = rv_srgb_to_lin_(120.0f / 255.0f);
+        float sh_a = 180.0f / 255.0f;
+        float exp_sh_r = rv_lin_to_srgb_(rv_srgb_to_lin_(200.0f / 255.0f) * sh_a + bg_r * (1.0f - sh_a)) * 255.0f;
+        float exp_sh_g = rv_lin_to_srgb_(rv_srgb_to_lin_(100.0f / 255.0f) * sh_a + bg_g * (1.0f - sh_a)) * 255.0f;
+        float exp_sh_b = rv_lin_to_srgb_(rv_srgb_to_lin_(40.0f / 255.0f) * sh_a + bg_b * (1.0f - sh_a)) * 255.0f;
+        int best_hi_diff = 999;
+
+        sg.shapes = &cs;
+        sg.shape_count = 1u;
+        sg.refraction = 1.0f;
+        sg.bevel = 0.0f;
+        sg.tint = lnv_color8(0u, 0u, 0u, 0u);
+        sg.light = lnv_vec2(0.0f, -1.0f);
+        sg.highlight = lnv_color8(255u, 140u, 40u, 180u);
+        sg.shadow = lnv_color8(200u, 100u, 40u, 180u);
+        sg.shadow_sigma = 1.0f;
+        sg.shadow_offset = lnv_vec2(0.0f, 16.0f);
+        LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(40u, 80u, 120u, 255u), rv425_draw_srgb_lit_, &sg));
+        ft_read(&f);
+
+        /* Pure shadow interior below glass (x=70, y=88): solidly inside shifted shadow, outside glass. */
+        sp = f.px + (size_t)88 * FT_PITCH + (size_t)70 * 4u;
+        if (fabsf((float)sp[0] - exp_sh_r) > 4.0f || fabsf((float)sp[1] - exp_sh_g) > 4.0f ||
+            fabsf((float)sp[2] - exp_sh_b) > 4.0f) {
+            lnv_test_failf(__FILE__, __LINE__, "rv425 sRGB shadow got (%u,%u,%u), want (%.0f,%.0f,%.0f)",
+                           (unsigned)sp[0], (unsigned)sp[1], (unsigned)sp[2],
+                           (double)exp_sh_r, (double)exp_sh_g, (double)exp_sh_b);
+        }
+
+        /* Top rim highlight (x=70, y=20..22): exact gleam on top edge uses sRGB->linear highlight color. */
+        for (y = 20; y <= 22; ++y) {
+            float d_in = ((float)y + 0.5f) - 20.0f;
+            float lp = d_in / 0.9f;
+            float gl = expf(-0.5f * lp * lp) * (180.0f / 255.0f);
+            float er = rv_lin_to_srgb_(rv_srgb_to_lin_(1.0f) * gl + bg_r * (1.0f - gl)) * 255.0f;
+            float eg = rv_lin_to_srgb_(rv_srgb_to_lin_(140.0f / 255.0f) * gl + bg_g * (1.0f - gl)) * 255.0f;
+            float eb = rv_lin_to_srgb_(rv_srgb_to_lin_(40.0f / 255.0f) * gl + bg_b * (1.0f - gl)) * 255.0f;
+            int mx;
+            hp = f.px + (size_t)y * FT_PITCH + (size_t)70 * 4u;
+            mx = (int)fmaxf(fmaxf(fabsf((float)hp[0] - er), fabsf((float)hp[1] - eg)), fabsf((float)hp[2] - eb));
+            if (y == 20 && mx > 6) {
+                lnv_test_failf(__FILE__, __LINE__, "rv425 sRGB highlight got (%u,%u,%u), want (%.0f,%.0f,%.0f)",
+                               (unsigned)hp[0], (unsigned)hp[1], (unsigned)hp[2],
+                               (double)er, (double)eg, (double)eb);
+            }
+            if (mx < best_hi_diff) best_hi_diff = mx;
+        }
+        LNV_CHECK(best_hi_diff <= 6);
+        ft_destroy(&f);
+    }
+    free(ref_px);
+}
+
+typedef struct Rv418bCtx_ {
+    LnvFilterOp blur;
+    LnvRender2DShader shader;
+    LnvGpuTexture tex;
+    LnvGpuYuvFrame yuv;
+    int kind;
+} Rv418bCtx_;
+
+static void rv418b_draw_linear_replay_(LnvCanvas *c, void *user)
+{
+    const Rv418bCtx_ *k = (const Rv418bCtx_ *)user;
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvPaint r1 = lnv_paint_solid(lnv_color8(200u, 120u, 60u, 255u));
+    LnvPaint r2 = lnv_paint_solid(lnv_color8(128u, 180u, 220u, 180u));
+    LnvCanvasBackdrop b = bd_glass(lnv_rect(20.0f, 20.0f, 80.0f, 60.0f), &k->blur, 1u);
+    l.bounds = lnv_rect(10.0f, 10.0f, 120.0f, 90.0f);
+    lnv_canvas_push_layer(c, &l);
+    lnv_canvas_fill_rect(c, lnv_rect(10.0f, 10.0f, 120.0f, 90.0f), &r1);
+    /* Force p->blends = true so outer backdrop replays inner layer separately and composites via r2d_replay_composite. */
+    lnv_canvas_push_blend(c, LNV_CANVAS_BLEND_MULTIPLY);
+    lnv_canvas_fill_rect(c, lnv_rect(10.0f, 10.0f, 120.0f, 90.0f), &r2);
+    lnv_canvas_pop(c);
+    if (k->kind == 1) lnv_canvas_draw_backdrop(c, &b);
+    lnv_canvas_pop(c);
+}
+
+static void rv418b_draw_two_glass_layer_(LnvCanvas *c, void *user)
+{
+    const Rv418bCtx_ *k = (const Rv418bCtx_ *)user;
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvCanvasBackdrop b1 = bd_glass(lnv_rect(20.0f, 20.0f, 90.0f, 60.0f), &k->blur, 1u);
+    LnvCanvasBackdrop b2 = bd_glass(lnv_rect(45.0f, 20.0f, 90.0f, 60.0f), &k->blur, 1u);
+    LnvCanvasBackdrop b3 = bd_glass(lnv_rect(70.0f, 20.0f, 70.0f, 60.0f), &k->blur, 1u);
+    l.bounds = lnv_rect(10.0f, 10.0f, 140.0f, 80.0f);
+    lnv_canvas_push_layer(c, &l);
+    lnv_canvas_draw_backdrop(c, &b1);
+    lnv_canvas_draw_backdrop(c, &b2);
+    lnv_canvas_draw_backdrop(c, &b3);
+    lnv_canvas_pop(c);
+}
+
+static void rv418b_draw_skip_case_(LnvCanvas *c, void *user)
+{
+    const Rv418bCtx_ *k = (const Rv418bCtx_ *)user;
+    LnvPaint red = lnv_paint_solid(lnv_color8(240u, 30u, 30u, 255u));
+    LnvCanvasBackdrop b = bd_glass(lnv_rect(0.0f, 0.0f, 20.0f, 20.0f), &k->blur, 1u);
+    LnvMat3 m;
+    float params[4] = {0.0f, 1.0f, 0.0f, 1.0f};
+    if (k->kind == 0) {
+        /* YUV video frame at (40,40,30,30) (right edge x=70, center x=55); glass overlaps only the right rim (x=66..84). */
+        lnv_canvas_draw_yuv(c, &k->yuv, lnv_rect(40.0f, 40.0f, 30.0f, 30.0f),
+                            lnv_color8(255u, 255u, 255u, 255u), LNV_CANVAS_SAMPLING_NEAREST);
+        b.rect = lnv_rect(66.0f, 46.0f, 18.0f, 18.0f);
+    } else if (k->kind == 1) {
+        /* Thin horizontal bar rotated 45 deg around (80,60): unrotated y in [56,64], rotated corner reaches (112,92). */
+        m = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_rotate(0.785398f));
+        lnv_canvas_push_transform(c, &m);
+        lnv_canvas_fill_rect(c, lnv_rect(-50.0f, -4.0f, 100.0f, 8.0f), &red);
+        lnv_canvas_pop(c);
+        b.rect = lnv_rect(100.0f, 80.0f, 24.0f, 24.0f);
+    } else {
+        /* Custom shader with big stroke/AA margin placed just beside glass. */
+        m = lnv_mat3_translate(0.0f, 0.0f);
+        lnv_canvas_push_transform(c, &m);
+        lnv_canvas_draw_custom(c, lnv_rect(38.0f, 38.0f, 32.0f, 32.0f), k->shader, params, k->tex, k->tex);
+        lnv_canvas_pop(c);
+        b.rect = lnv_rect(39.0f, 39.0f, 12.0f, 12.0f);
+    }
+    lnv_canvas_draw_backdrop(c, &b);
+}
+
+static void rv418b_draw_snap_(LnvCanvas *c, void *user)
+{
+    const Rv418bCtx_ *k = (const Rv418bCtx_ *)user;
+    LnvFilterOp lift = lnv_filter_gain_offset(1.0f, 0.5f);
+    LnvCanvasBackdrop b = bd_glass(lnv_rect(30.3f, 20.4f, 50.2f, 40.2f), &lift, 1u);
+    (void)k;
+    lnv_canvas_draw_backdrop(c, &b);
+}
+
+static void rv418b_draw_rot_and_edge_(LnvCanvas *c, void *user)
+{
+    const Rv418bCtx_ *k = (const Rv418bCtx_ *)user;
+    LnvFilterOp lift = lnv_filter_gain_offset(1.0f, 0.6f);
+    LnvCanvasBackdrop b = bd_glass(lnv_rect(-40.0f, -2.0f, 80.0f, 4.0f), &lift, 1u);
+    LnvMat3 m;
+    if (k->kind == 0) {
+        m = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_rotate(0.6f));
+        lnv_canvas_push_transform(c, &m);
+        lnv_canvas_draw_backdrop(c, &b);
+        lnv_canvas_pop(c);
+    } else {
+        /* Solid white canvas + thick refracting glass whose LEFT rim is inside the canvas at x=FT_W-14..FT_W,
+         * so its surface normal points -X and Snell bends rays +X past the right edge of the result texture. */
+        LnvPaint white = lnv_paint_solid(lnv_color8(255u, 255u, 255u, 255u));
+        LnvGlassShape es = gl_piece((float)FT_W - 14.0f, 36.0f, 44.0f, 48.0f, 12.0f);
+        LnvCanvasGlass eg = lnv_canvas_glass_default();
+        eg.shapes = &es;
+        eg.shape_count = 1u;
+        eg.refraction = 2.6f;
+        eg.depth = 30.0f;
+        eg.bevel = 20.0f;
+        eg.light = lnv_vec2(0.0f, 0.0f);
+        eg.tint = lnv_color8(0u, 0u, 0u, 0u);
+        eg.shadow.a = 0u;
+        lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, (float)FT_W, (float)FT_H), &white);
+        lnv_canvas_draw_glass(c, &eg);
+    }
+}
+
+/* Covers all 5 gaps from rv418b-agent.md section "不阻塞" #4. */
+static void run_backdrop_rv418b(LnvGpuBackend backend)
+{
+    FtFx f;
+    Rv418bCtx_ k;
+    unsigned char *ref_px = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
+    unsigned char texels[8 * 8 * 4];
+    int i, bx = 0, by = 0, d;
+
+    LNV_REQUIRE(ref_px != NULL);
+    memset(&k, 0, sizeof(k));
+    k.blur = lnv_filter_gain_offset(1.0f, 0.0002f);
+    for (i = 0; i < 64; ++i) {
+        texels[i * 4 + 0] = 20u;
+        texels[i * 4 + 1] = 230u;
+        texels[i * 4 + 2] = 40u;
+        texels[i * 4 + 3] = 255u;
+    }
+
+    /* 4.1a: sRGB target replay composite keeps linear flag (no double-gamma). */
+    if (ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM_SRGB)) {
+        k.kind = 0;
+        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, rv418b_draw_linear_replay_, &k));
+        ft_read(&f);
+        memcpy(ref_px, f.px, (size_t)FT_PITCH * FT_H);
+        k.kind = 1;
+        LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, rv418b_draw_linear_replay_, &k));
+        ft_read(&f);
+        d = bd_difference(f.px, ref_px, &bx, &by);
+        if (d > 4) lnv_test_failf(__FILE__, __LINE__, "rv418b sRGB replay linear flag off by %d at (%d,%d)", d, bx, by);
+        ft_destroy(&f);
+    }
+
+    /* 4.1b: RGBA16_FLOAT target replay composite keeps linear flag. */
+    if (ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        LnvGpuFormatFeatures need = LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_BLENDABLE |
+                                    LNV_GPU_FORMAT_FEATURE_SAMPLED;
+        if ((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_RGBA16_FLOAT) & need) == need) {
+            LnvGpuTextureDesc td;
+            LnvGpuTexture rt8 = f.rt, rt16;
+            LnvGpuBufferDesc bd;
+            LnvGpuBuffer rb16 = {0u};
+            LnvGpuCommandBuffer *cmd = NULL;
+            LnvGpuTextureRegion reg;
+            uint16_t *p0 = (uint16_t *)malloc((size_t)FT_PITCH16 * FT_H);
+            uint16_t *p1 = (uint16_t *)malloc((size_t)FT_PITCH16 * FT_H);
+            int x, y;
+            LNV_REQUIRE(p0 != NULL && p1 != NULL);
+            memset(&td, 0, sizeof(td));
+            td.size = (uint32_t)sizeof(td);
+            td.format = LNV_GPU_FORMAT_RGBA16_FLOAT;
+            td.width = FT_W;
+            td.height = FT_H;
+            td.mip_levels = 1u;
+            td.sample_count = 1u;
+            td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_SRC;
+            LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &rt16) == LNV_OK);
+            memset(&bd, 0, sizeof(bd));
+            bd.size = (uint32_t)sizeof(bd);
+            bd.byte_size = (uint64_t)FT_PITCH16 * FT_H;
+            bd.usage = LNV_GPU_BUFFER_COPY_DST;
+            bd.memory = LNV_GPU_MEMORY_READBACK;
+            LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &rb16) == LNV_OK);
+            f.rt = rt16;
+            k.kind = 0;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, rv418b_draw_linear_replay_, &k));
+            LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+            LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+            memset(&reg, 0, sizeof(reg)); reg.width = FT_W; reg.height = FT_H;
+            lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt16, &reg, rb16, 0u, FT_PITCH16);
+            LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+            LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb16, 0u, p0, (uint64_t)FT_PITCH16 * FT_H));
+
+            k.kind = 1;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, ft_bg, rv418b_draw_linear_replay_, &k));
+            LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+            LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+            lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt16, &reg, rb16, 0u, FT_PITCH16);
+            LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+            LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb16, 0u, p1, (uint64_t)FT_PITCH16 * FT_H));
+            for (y = 25; y < 75; ++y) {
+                for (x = 25; x < 95; ++x) {
+                    const uint16_t *a = (const uint16_t *)((const unsigned char *)p0 + (size_t)y * FT_PITCH16 + (size_t)x * 8u);
+                    const uint16_t *b = (const uint16_t *)((const unsigned char *)p1 + (size_t)y * FT_PITCH16 + (size_t)x * 8u);
+                    int c;
+                    for (c = 0; c < 4; ++c) {
+                        float diff = fabsf(ft_half(a[c]) - ft_half(b[c]));
+                        if (diff > 0.02f) {
+                            lnv_test_failf(__FILE__, __LINE__, "rv418b float replay linear flag off by %.4f at (%d,%d) ch %d",
+                                           (double)diff, x, y, c);
+                        }
+                    }
+                }
+            }
+            free(p0);
+            free(p1);
+            lnv_gpu_buffer_destroy(f.dev, rb16);
+            lnv_gpu_texture_destroy(f.dev, rt16);
+            f.rt = rt8;
+        }
+
+        /* 4.2: Three overlapping backdrops inside a plain layer over alpha=128 canvas (erase != blend).
+         * Expect canvas=128, 1 glass=192, 2 overlapping=224, 3 overlapping=240 (per rv418b-agent.md #4). */
+        {
+            unsigned char a_bg, a_b1, a_b2, a_b3;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(200u, 100u, 50u, 128u), rv418b_draw_two_glass_layer_, &k));
+            ft_read(&f);
+            a_bg = f.px[(size_t)5 * FT_PITCH + (size_t)5 * 4u + 3u];
+            a_b1 = f.px[(size_t)50 * FT_PITCH + (size_t)30 * 4u + 3u];
+            a_b2 = f.px[(size_t)50 * FT_PITCH + (size_t)55 * 4u + 3u];
+            a_b3 = f.px[(size_t)50 * FT_PITCH + (size_t)90 * 4u + 3u];
+            LNV_CHECK_EQ_U64(a_bg, 128u);
+            LNV_CHECK(a_b1 >= 190u && a_b1 <= 194u);
+            LNV_CHECK(a_b2 >= 222u && a_b2 <= 226u);
+            LNV_CHECK(a_b3 >= 238u && a_b3 <= 242u);
+        }
+
+        /* 4.3: Replay culling handles YUV fields, rotated rects, and custom shader margins. */
+        {
+            LnvGpuShaderDesc frags[LNV_SHADERC_MAX_FORMATS];
+            LnvRender2DShaderDesc sd;
+            LnvColor8 blue = lnv_color8(20u, 30u, 220u, 255u);
+            lnv_r2d_custom_shader_r2d_test_custom(frags, &sd);
+            LNV_CHECK_OK(lnv_render2d_shader_create(f.r2d, &sd, &k.shader));
+            k.tex = ft_table_texture(&f, texels, 8u, 8u);
+            k.yuv.size = (uint32_t)sizeof(k.yuv);
+            k.yuv.planes[0] = k.tex;
+            k.yuv.plane_count = 1u;
+            k.yuv.layout = LNV_YUV_LAYOUT_RGBA8;
+            k.yuv.width = 8u;
+            k.yuv.height = 8u;
+            for (i = 0; i < 3; ++i) {
+                const unsigned char *p;
+                k.kind = i;
+                LNV_CHECK_OK(ft_render(&f, 1.0f, blue, rv418b_draw_skip_case_, &k));
+                ft_read(&f);
+                if (i == 0) {
+                    p = f.px + (size_t)55 * FT_PITCH + (size_t)68 * 4u;
+                    LNV_CHECK(p[1] > 180u && p[2] < 80u); /* green YUV right edge sampled, not skipped to blue */
+                } else if (i == 1) {
+                    p = f.px + (size_t)92 * FT_PITCH + (size_t)112 * 4u;
+                    LNV_CHECK(p[0] > 180u && p[2] < 80u); /* rotated red bar sampled, not skipped to blue */
+                } else {
+                    p = f.px + (size_t)44 * FT_PITCH + (size_t)44 * 4u;
+                    LNV_CHECK(p[1] > 100u || p[0] > 100u); /* custom shader visible, not skipped to blue */
+                }
+            }
+            lnv_gpu_texture_destroy(f.dev, k.tex);
+            lnv_render2d_shader_destroy(f.r2d, k.shader);
+        }
+
+        /* 4.4: Snapped glass edges align exactly to integer pixels (30.3 -> 30, 20.4 -> 20, 80.5 -> 81). */
+        {
+            LnvColor8 dark = lnv_color8(10u, 10u, 20u, 255u);
+            const unsigned char *p_in, *p_out;
+            k.kind = 1;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, dark, rv418b_draw_snap_, &k));
+            ft_read(&f);
+            p_in = f.px + (size_t)40 * FT_PITCH + (size_t)30 * 4u;
+            p_out = f.px + (size_t)40 * FT_PITCH + (size_t)29 * 4u;
+            /* Pixel x=30 must be fully inside (bright lifted), pixel x=29 fully outside (exact dark bg). */
+            LNV_CHECK(p_in[0] > 120u);
+            LNV_CHECK(p_out[0] == 10u);
+        }
+
+        /* 4.5: Rotated glass AA margin and result-texture edge clamping. */
+        {
+            LnvColor8 dark = lnv_color8(10u, 10u, 20u, 255u);
+            int rx, ry, aa_lit = 0;
+            k.kind = 0;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, dark, rv418b_draw_rot_and_edge_, &k));
+            ft_read(&f);
+            /* Every pixel just outside the rotated 80x4 rect (in [0.05, 0.45] px outside its long side)
+             * gets anti-aliased coverage ONLY if r2d_aa_margin expanded the quad beyond exact rect edges. */
+            for (ry = 40; ry <= 86; ++ry) {
+                for (rx = 44; rx <= 116; ++rx) {
+                    float dx = ((float)rx + 0.5f) - 80.0f;
+                    float dy = ((float)ry + 0.5f) - 60.0f;
+                    float c = cosf(-0.6f), s = sinf(-0.6f);
+                    float lx = fabsf(dx * c - dy * s) - 40.0f;
+                    float ly = fabsf(dx * s + dy * c) - 2.0f;
+                    if (lx < 0.0f && ly > 0.05f && ly < 0.45f) {
+                        if (f.px[(size_t)ry * FT_PITCH + (size_t)rx * 4u + 0u] > 12u) aa_lit++;
+                    }
+                }
+            }
+            LNV_CHECK(aa_lit > 10);
+
+            k.kind = 1;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, dark, rv418b_draw_rot_and_edge_, &k));
+            ft_read(&f);
+            /* Rays bending +X off the right edge of the canvas must clamp to white, never read texture padding. */
+            for (ry = 52; ry <= 68; ++ry) {
+                const unsigned char *p = f.px + (size_t)ry * FT_PITCH + (size_t)(FT_W - 2) * 4u;
+                LNV_CHECK(p[0] >= 250u && p[1] >= 250u && p[2] >= 250u && p[3] == 255u);
+            }
+        }
+
+        ft_destroy(&f);
+    }
+    free(ref_px);
+}
+
 #define DEFINE_FILTER_SUITE(name, backend_enum)                                                      \
     static void ft_##name##_blur(void) { run_filter_blur(backend_enum); }                            \
     static void ft_##name##_tile(void) { run_filter_tile_modes(backend_enum); }                      \
@@ -4236,6 +4865,8 @@ static void run_glass_validation(LnvGpuBackend backend)
     static void ft_##name##_gl_stacked(void) { run_glass_stacked(backend_enum); }                    \
     static void ft_##name##_gl_res(void) { run_glass_resources(backend_enum); }                      \
     static void ft_##name##_gl_valid(void) { run_glass_validation(backend_enum); }                   \
+    static void ft_##name##_gl_rv425(void) { run_glass_rv425(backend_enum); }                        \
+    static void ft_##name##_bd_rv418b(void) { run_backdrop_rv418b(backend_enum); }                   \
     LNV_TEST_SUITE(render2d_filters_##name) = {                                                      \
         {"render2d." #name ".filter_blur", ft_##name##_blur},                                        \
         {"render2d." #name ".filter_tile_modes", ft_##name##_tile},                                  \
@@ -4277,6 +4908,8 @@ static void run_glass_validation(LnvGpuBackend backend)
         {"render2d." #name ".glass_stacked", ft_##name##_gl_stacked},                                \
         {"render2d." #name ".glass_resources", ft_##name##_gl_res},                                  \
         {"render2d." #name ".glass_validation", ft_##name##_gl_valid},                               \
+        {"render2d." #name ".glass_rv425", ft_##name##_gl_rv425},                                    \
+        {"render2d." #name ".backdrop_rv418b", ft_##name##_bd_rv418b},                               \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_filters_##name);
 
