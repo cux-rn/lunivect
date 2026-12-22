@@ -1702,11 +1702,3 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
-==============================================================================
-PATCHES APPLIED AT BUILD TIME
-
-- patches/sdl3-disable-dynapi.patch (applies to third_party/SDL3/src/dynapi/SDL_dynapi.h)
-  SHA-256: 56507317512ff2485e39b31e4bdd1e1e87017ab6ff4307f48653eb37ac23d1fa
-  Reason: Disable SDL_DYNAMIC_API jump table/wrappers when SDL3 is statically linked into Lunivect (T5-PERF-03); third_party/SDL3/ stays unmodified and the patch is applied to a build-directory copy via tools/deps/apply_patch.py.
-  Notice: Altered source version of SDL3 src/dynapi/SDL_dynapi.h (zlib license clause 2): sets SDL_DYNAMIC_API to 0 and adds an inline modification comment; not the unmodified upstream file.
-
