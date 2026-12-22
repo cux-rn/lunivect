@@ -29,7 +29,17 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 | `LNV_SANITIZE` | 空 | `address;undefined` / `thread` |
 | `LNV_FUZZ` | OFF | 构建 libFuzzer 目标（clang） |
 | `LNV_LTO` | Release ON | IPO/LTO |
+| `LNV_DEAD_STRIP` | ON | 非 Debug 构建启用按节裁剪（`T5-PERF-06`）：Linux（GNU ld/lld）对 `src/**` 与全部 `third_party/**` 加 `-ffunction-sections -fdata-sections` 并链接 `-Wl,--gc-sections`；macOS/iOS 链接 `-Wl,-dead_strip`；Android NDK r30 在非 Debug 构建默认已开启（`flags.cmake:29-30,88-89`、`android-legacy.toolchain.cmake:463-464,518-520`）；MSVC Release 默认 `/Gy` + `/OPT:REF,ICF`。核对结论：`src/**` 无构造函数/析构函数或自定义段，`third_party/**` 仅 SDL3 含标记 `used` 的 `.note.dlopen`（且当前 `SDL_DLOPEN_NOTES=OFF`） |
 | `LNV_DEPS_PROVIDER` | `vendored` | `vendored`（third_party 源码）/ `system` / `vcpkg` |
+
+#### 静态库消费者如何获得裁剪收益（`T5-PERF-06`）
+
+`Lunivect::*` 及其静态第三方依赖（`SDL3`、`HarfBuzz`、`FreeType`、`dav1d` 等）在非 Debug 下已按独立节/原子编译，但**最终裁剪发生在链接最终可执行文件或共享库时**。消费者使用静态库时，需在**自己的最终链接目标**打开对应链接选项（若链接的是 `LNV_BUILD_SHARED=ON` 的 `liblunivect.so`，导出符号均为 GC 根，裁剪收益已内置在共享库内）：
+
+- **Linux（GNU ld / lld）**：`target_link_options(MyApp PRIVATE -Wl,--gc-sections)`（同时建议给应用自身源文件加 `-ffunction-sections -fdata-sections`）；
+- **macOS / iOS（ld64 / ld-prime）**：`target_link_options(MyApp PRIVATE -Wl,-dead_strip)`（Mach-O 原生支持 subsections-via-symbols）；
+- **Android（NDK r30）**：Release / RelWithDebInfo / MinSizeRel 默认已启用；
+- **Windows（MSVC）**：Release 默认启用 `/OPT:REF,ICF`。
 
 ### 1.2 第三方依赖管理
 
