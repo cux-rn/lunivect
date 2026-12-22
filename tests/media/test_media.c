@@ -3383,6 +3383,34 @@ static void test_media_m4a_seek_is_exact(void)
 }
 
 /* "10 seconds ahead" near the end of a song goes to its end, as with every other format. */
+/* The source reader of Windows can lose a request after a jump and then waits for ever (KI-315). It took between 50
+ * and 900 jumps to happen, so this test does not fail, it hangs. */
+static void test_media_m4a_many_seeks(void)
+{
+#if defined(_WIN32)
+    LnvContext *ctx = tmed_ctx_create_();
+    size_t sz = 0u;
+    uint8_t *file = oa_load_fixture_("chirp_aac_44100.m4a", &sz);
+    LnvMediaSource *src = NULL;
+    if (oa_open_m4a_(ctx, file, sz, &src)) {
+        LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+        uint32_t i;
+        for (i = 0u; i < 400u; i++) {
+            float pcm[4096];
+            uint64_t target = (uint64_t)(i * 7919u) % 30000u, actual = 0u;
+            uint32_t got = 0u;
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, target, LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 1024u << (i % 3u), &got), LNV_OK);
+            LNV_CHECK_EQ_INT(got, 1024u << (i % 3u));
+        }
+        lnv_media_audio_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+    }
+    free(file);
+    lnv_context_destroy(ctx);
+#endif
+}
+
 static void test_media_m4a_seek_past_end(void)
 {
     static const char *const names[2] = { "chirp_alac_44100.m4a", "chirp_aac_44100.m4a" };
@@ -3938,6 +3966,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
     { "media.decode.m4a_seek_is_exact", test_media_m4a_seek_is_exact },
+    { "media.decode.m4a_many_seeks", test_media_m4a_many_seeks },
     { "media.decode.m4a_seek_past_end", test_media_m4a_seek_past_end },
     { "media.decode.m4a_edit_list_range", test_media_m4a_edit_list_range },
     { "media.decode.m4a_high_sample_rate", test_media_m4a_high_sample_rate },
