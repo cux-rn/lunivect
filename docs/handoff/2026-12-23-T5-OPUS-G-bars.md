@@ -13,11 +13,12 @@
 
 - 多了 `auto`，作为默认值。这样以前有滚动条的控件样子不变，以前没有的也不会挤占内容。
 - 在滚动条上按下不移动焦点。
-- 两条滚动条之间的角落归竖的那条，点它不会点到下面的内容。
+- 两条滚动条之间的角落不属于任何一条，点它没有反应，也不会点到下面的内容。
 
 ## 状态
 
-- 测试：`ui.scroll.bar_*`（3 项）、`ui.pro.every_scrollbar_drags`（六种控件 × 两种样式 × 两种书写方向）、`ui.pro.scrollbar_room`、`ui.pro.table_scrollbar_at_the_bottom`；参考图 `ui_scrollbars_light`、`ui_scrollbars_dark_rtl`。
+- 测试：`ui.scroll.bar_*`（最小滑块、右键、按住翻页、滚轮途中抓住滑块、控件被销毁等）、`ui.pro.every_scrollbar_drags`（六种控件 × 两种样式 × 两种书写方向）、`ui.pro.scrollbar_room`、`ui.pro.overlay_bar_always`、`ui.pro.table_scrollbar_at_the_bottom`、`ui.pro.text_area_bar_corner`；参考图 `ui_scrollbars_light`、`ui_scrollbars_dark_rtl`。
+- 改坏过 22 处，都有测试能发现。
 - 未在 macOS、Wayland 和触屏上测试。Metal 的参考图还没有，等 macOS 的运行结果。
 
 ## 没有做的
