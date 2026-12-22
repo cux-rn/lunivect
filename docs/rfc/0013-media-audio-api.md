@@ -536,6 +536,6 @@ LNV_API LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder
 
 ## 审定记录（2026-12-09，Claude）
 
-1. **未决问题 1（Feeder 线程模型与等待机制）**：采纳每活跃 feeder 一条独立轻线程（不占 `LnvJobExecutor`）+ `LNV_MEDIA_FEEDER_MANUAL`；因音频实时线程禁用同步原语，环满时 feeder 线程采用**定时等待**（`clamp(buffered_ms / 2, 2 ms, 20 ms)`），仅属主线程在 `seek`/`queue_next`/`destroy` 时通过条件变量主动唤醒，音频线程永远不发信号（已登记 `DECISIONS.md`）。
+1. **未决问题 1（Feeder 线程模型与等待机制）**：采纳每活跃 feeder 一条独立轻线程（不占 `LnvJobExecutor`）+ `LNV_MEDIA_FEEDER_MANUAL`；因音频实时线程禁用同步原语，环满时 feeder 线程采用**定时等待**（原定 `clamp(buffered_ms / 2, 2 ms, 20 ms)`；**2026-12-22 PR #411 勘误**：为防止 40 ms `LOW_LATENCY` 缓冲欠载，改为 `clamp(min(ring_ms / 4, chunk_ms / 2), 2 ms, 20 ms)`，Windows 下并改用高精度可等待定时器避免 `SleepConditionVariableSRW` 约 15.6 ms 多睡），仅属主线程在 `seek`/`queue_next`/`destroy` 时通过条件变量/事件主动唤醒，音频线程永远不发信号（已登记 `DECISIONS.md`）。
 2. **未决问题 2（无缝切换旧解码器交接与边界回报）**：采纳 `lnv_media_audio_feeder_take_finished(feeder, &out_decoder, &out_boundary_frame, &out_boundary_ns)`，同时从 `queue_next` 删去边界输出参数，改为在真实切换时刻按流 content 时间记录并通过 `take_finished` 返回，旧解码器及源由应用销毁（已登记 `DECISIONS.md`）。
 3. **其余 10 项审查修订**：异步零 IO `feeder_seek`（仅 `EXACT`）、`LnvMediaReader`/`LnvFileSystem`/挂载独占线程规则、后台解码错误转 `mark_eos` + `reader->cancel` 取消钩子、MP3（`dr_mp3` 源码实核）/AAC（`iTunSMPB`/`elst`）/Opus（`pre_skip` + 末页 `granulepos`）无缝裁剪、Windows COM/MF STA 容忍与 `MFStartup` 引用计数、Opus `output_gain` 默认生效与 `R128_*` 基准、禁止整数变窄（返回 `INVALID_ARGUMENT`）、`audio_feeder.c` 独立 TU 支持 `MEDIA=ON` + `AUDIO=OFF`、多值字段进 `extra_tags` 与 21 种封面类型原样透传。
