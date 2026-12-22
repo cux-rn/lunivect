@@ -1589,6 +1589,24 @@ void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node)
     lnv_wtf_update_ime_rect_(&self);
 }
 
+void lnv_wtf_move_caret_to_end_(LnvUi *ui, LnvNode node)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvUiTextFieldState_ *st;
+    LnvValue v;
+    size_t tlen = 0u;
+    if (n == NULL || n->widget_id != LNV_WIDGET_TEXT_FIELD || n->widget_state == NULL) return;
+    st = (LnvUiTextFieldState_ *)n->widget_state;
+    memset(&v, 0, sizeof(v));
+    if (lnv_node_get(ui, node, LNV_PROP_TEXT, &v) == LNV_OK && v.type == LNV_VALUE_STRING && v.u.str.ptr != NULL) {
+        tlen = strlen(v.u.str.ptr);
+    }
+    st->caret = tlen;
+    st->anchor = tlen;
+    st->scroll_x = 0.0f;
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+}
+
 size_t lnv_text_field_preedit_for_test_(const LnvUi *ui, LnvNode node, char *buf, size_t cap, int32_t *out_cursor)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
