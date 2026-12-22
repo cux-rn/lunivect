@@ -95,11 +95,13 @@ typedef struct LnvMprisRec_ {
     bool has_mu;
     bool alive;
     bool registered;            /* worker thread only */
+    LnvAtomicU32 reg_failed;    /* set by worker when RequestName fails */
+    bool logged_io_err;         /* owner thread only */
     struct LnvMprisRec_ *next;  /* worker thread list only */
 
     char app_id[LNV_MEDIA_MAX_APP_ID_BYTES + 1u];
     char display_name[LNV_MEDIA_MAX_DISPLAY_NAME_BYTES + 1u];
-    char bus_name[256];
+    char bus_name[264];
 
     /* Worker-owned MPRIS state snapshot (updated exclusively by worker tasks). */
     LnvMediaPlaybackState state;
@@ -168,16 +170,22 @@ static void lnv_mpris_release_(LnvMprisRec_ *rec)
 
 static void lnv_mpris_build_bus_name_(const char *app_id, char *out, size_t cap)
 {
-    char san[LNV_MEDIA_MAX_APP_ID_BYTES + 1u];
-    size_t i, n = strlen(app_id);
+    char san[LNV_MEDIA_MAX_APP_ID_BYTES * 2u + 1u];
+    size_t i, j = 0u, n = strlen(app_id);
+    bool at_seg_start = true;
     uint32_t seq = lnv_atomic_fetch_add_u32(&lnv_mpris_seq_, 1u, LNV_ORDER_RELAXED) + 1u;
     if (n > LNV_MEDIA_MAX_APP_ID_BYTES) n = LNV_MEDIA_MAX_APP_ID_BYTES;
-    for (i = 0u; i < n; ++i) {
+    for (i = 0u; i < n && j + 2u < sizeof(san); ++i) {
         char c = app_id[i];
-        san[i] = (c == '-') ? '_' : c;
+        if (c == '-') c = '_';
+        if (at_seg_start && c >= '0' && c <= '9') {
+            /* D-Bus well-known bus name elements must not start with a digit. */
+            san[j++] = '_';
+        }
+        san[j++] = c;
+        at_seg_start = (c == '.');
     }
-    san[n] = '\0';
-    if (san[0] >= '0' && san[0] <= '9') san[0] = 'a';
+    san[j] = '\0';
     (void)snprintf(out, cap, "org.mpris.MediaPlayer2.%s.instance%lu_%u",
                    san, (unsigned long)getpid(), (unsigned)seq);
 }
@@ -728,15 +736,24 @@ static void lnv_mpris_task_register_(LnvLinuxDBus_ *bus, void *ctx)
 
     msg = api->msg_new_method_call("org.freedesktop.DBus", "/org/freedesktop/DBus",
                                    "org.freedesktop.DBus", "RequestName");
-    if (msg == NULL) return;
+    if (msg == NULL) {
+        lnv_atomic_store_u32(&rec->reg_failed, 1u, LNV_ORDER_RELEASE);
+        return;
+    }
     if (!api->msg_append_args(msg, LNV_DBUS_TYPE_STRING_, &bn,
                               LNV_DBUS_TYPE_UINT32_, &flags, LNV_DBUS_TYPE_INVALID_)) {
         api->msg_unref(msg);
+        lnv_atomic_store_u32(&rec->reg_failed, 1u, LNV_ORDER_RELEASE);
         return;
     }
     rep = lnv_linux_dbus_call_(bus, msg, LNV_DBUS_TIMEOUT_MS_, &aborted);
     api->msg_unref(msg);
-    if (rep == NULL) return;
+    if (rep == NULL) {
+        if (!lnv_linux_dbus_stopping_(bus)) {
+            lnv_atomic_store_u32(&rec->reg_failed, 1u, LNV_ORDER_RELEASE);
+        }
+        return;
+    }
     if (api->msg_get_type(rep) == LNV_DBUS_MESSAGE_TYPE_METHOD_RETURN_) {
         LnvDBusMessageIter_ it;
         uint32_t rv = 0u;
@@ -753,6 +770,9 @@ static void lnv_mpris_task_register_(LnvLinuxDBus_ *bus, void *ctx)
                 lnv_mpris_hub_.active = rec;
             }
         }
+    }
+    if (!rec->registered) {
+        lnv_atomic_store_u32(&rec->reg_failed, 1u, LNV_ORDER_RELEASE);
     }
     api->msg_unref(rep);
 }
@@ -925,6 +945,26 @@ static void lnv_mpris_task_tl_(LnvLinuxDBus_ *bus, void *ctx)
     lnv_mpris_emit_seeked_(bus, rec, t->pos_ns / 1000ll);
 }
 
+static LnvResult lnv_linux_mc_check_bus_(LnvPlatform *p, LnvMprisRec_ *rec, const char *fn)
+{
+    if (rec == NULL) return LNV_ERR_UNSUPPORTED;
+    if (lnv_linux_dbus_state_(rec->bus) == LNV_DBUS_STATE_FAILED_) {
+        if (!rec->logged_io_err) {
+            rec->logged_io_err = true;
+            return lnv_platform_fail_(p, LNV_ERR_IO, "%s: D-Bus session bus disconnected or unavailable", fn);
+        }
+        return LNV_ERR_IO;
+    }
+    if (lnv_atomic_load_u32(&rec->reg_failed, LNV_ORDER_ACQUIRE) != 0u) {
+        if (!rec->logged_io_err) {
+            rec->logged_io_err = true;
+            return lnv_platform_fail_(p, LNV_ERR_IO, "%s: MPRIS2 RequestName failed for '%s'", fn, rec->bus_name);
+        }
+        return LNV_ERR_IO;
+    }
+    return LNV_OK;
+}
+
 /* ---- Platform-facing hooks ------------------------------------------------------------------- */
 LnvResult lnv_linux_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc, LnvPlatformWindow *w,
                                            const char *app_id, const char *display_name,
@@ -934,16 +974,18 @@ LnvResult lnv_linux_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
     LnvMprisRec_ *rec;
     LnvMprisTaskRec_ *task;
     LnvDBusClientHooks_ hooks;
+    LnvResult pr;
     LNV_UNUSED(w);
     LNV_UNUSED(flags);
     LNV_UNUSED(enable_bg_audio);
 
     bus = (LnvLinuxDBus_ *)lnv_linux_sdl_ensure_dbus_(p, 0u);
     if (bus == NULL || lnv_linux_dbus_state_(bus) == LNV_DBUS_STATE_FAILED_) {
-        return LNV_ERR_UNSUPPORTED;
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_media_controls_create: D-Bus session bus unavailable");
     }
     rec = (LnvMprisRec_ *)lnv_alloc(p->allocator, sizeof(*rec), LNV_ALIGNOF(LnvMprisRec_));
-    if (rec == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    if (rec == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_media_controls_create: out of memory");
     memset(rec, 0, sizeof(*rec));
     rec->allocator = p->allocator;
     rec->bus = bus;
@@ -953,7 +995,7 @@ LnvResult lnv_linux_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
     rec->rate = 1.0;
     if (lnv_mutex_init(&rec->mu) != LNV_OK) {
         lnv_free(p->allocator, rec, sizeof(*rec), LNV_ALIGNOF(LnvMprisRec_));
-        return LNV_ERR_OUT_OF_MEMORY;
+        return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_media_controls_create: mutex init failed");
     }
     rec->has_mu = true;
     (void)snprintf(rec->app_id, sizeof(rec->app_id), "%s", app_id);
@@ -972,13 +1014,17 @@ LnvResult lnv_linux_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
     task = (LnvMprisTaskRec_ *)lnv_alloc(p->allocator, sizeof(*task), LNV_ALIGNOF(LnvMprisTaskRec_));
     if (task == NULL) {
         lnv_mpris_release_(rec);
-        return LNV_ERR_OUT_OF_MEMORY;
+        return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_media_controls_create: out of memory");
     }
     lnv_mpris_retain_(rec);
     task->rec = rec;
-    if (lnv_linux_dbus_post_task_(bus, lnv_mpris_task_register_, lnv_mpris_task_rec_free_, task) != LNV_OK) {
+    pr = lnv_linux_dbus_post_task_(bus, lnv_mpris_task_register_, lnv_mpris_task_rec_free_, task);
+    if (pr != LNV_OK) {
         lnv_mpris_release_(rec);
-        return LNV_ERR_OUT_OF_MEMORY;
+        return (pr == LNV_ERR_IO)
+                   ? lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                        "lnv_media_controls_create: D-Bus session bus failed")
+                   : lnv_platform_fail_(p, pr, "lnv_media_controls_create: failed to enqueue register task");
     }
     lnv_media_controls_set_backend_(mc, rec);
     return LNV_OK;
@@ -1021,14 +1067,20 @@ LnvResult lnv_linux_media_controls_set_state_(LnvPlatform *p, LnvMediaControls *
 {
     LnvMprisRec_ *rec = (LnvMprisRec_ *)lnv_media_controls_get_backend_(mc);
     LnvMprisStateTask_ *t;
-    if (rec == NULL) return LNV_ERR_UNSUPPORTED;
+    LnvResult r = lnv_linux_mc_check_bus_(p, rec, "lnv_media_controls_set_state");
+    if (r != LNV_OK) return r;
     t = (LnvMprisStateTask_ *)lnv_alloc(p->allocator, sizeof(*t), LNV_ALIGNOF(LnvMprisStateTask_));
     if (t == NULL) return LNV_ERR_OUT_OF_MEMORY;
     lnv_mpris_retain_(rec);
     t->rec = rec;
     t->state = state;
     t->caps = caps;
-    return lnv_linux_dbus_post_task_(rec->bus, lnv_mpris_task_state_, lnv_mpris_task_state_free_, t);
+    r = lnv_linux_dbus_post_task_(rec->bus, lnv_mpris_task_state_, lnv_mpris_task_state_free_, t);
+    if (r == LNV_ERR_IO && !rec->logged_io_err) {
+        rec->logged_io_err = true;
+        return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_media_controls_set_state: D-Bus session bus disconnected");
+    }
+    return r;
 }
 
 LnvResult lnv_linux_media_controls_set_shuffle_repeat_(LnvPlatform *p, LnvMediaControls *mc,
@@ -1036,14 +1088,20 @@ LnvResult lnv_linux_media_controls_set_shuffle_repeat_(LnvPlatform *p, LnvMediaC
 {
     LnvMprisRec_ *rec = (LnvMprisRec_ *)lnv_media_controls_get_backend_(mc);
     LnvMprisModeTask_ *t;
-    if (rec == NULL) return LNV_ERR_UNSUPPORTED;
+    LnvResult r = lnv_linux_mc_check_bus_(p, rec, "lnv_media_controls_set_shuffle_repeat");
+    if (r != LNV_OK) return r;
     t = (LnvMprisModeTask_ *)lnv_alloc(p->allocator, sizeof(*t), LNV_ALIGNOF(LnvMprisModeTask_));
     if (t == NULL) return LNV_ERR_OUT_OF_MEMORY;
     lnv_mpris_retain_(rec);
     t->rec = rec;
     t->shuffle = shuffle;
     t->repeat = repeat;
-    return lnv_linux_dbus_post_task_(rec->bus, lnv_mpris_task_mode_, lnv_mpris_task_mode_free_, t);
+    r = lnv_linux_dbus_post_task_(rec->bus, lnv_mpris_task_mode_, lnv_mpris_task_mode_free_, t);
+    if (r == LNV_ERR_IO && !rec->logged_io_err) {
+        rec->logged_io_err = true;
+        return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_media_controls_set_shuffle_repeat: D-Bus session bus disconnected");
+    }
+    return r;
 }
 
 LnvResult lnv_linux_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControls *mc,
@@ -1055,7 +1113,8 @@ LnvResult lnv_linux_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControl
 {
     LnvMprisRec_ *rec = (LnvMprisRec_ *)lnv_media_controls_get_backend_(mc);
     LnvMprisMetaTask_ *t;
-    if (rec == NULL) return LNV_ERR_UNSUPPORTED;
+    LnvResult r = lnv_linux_mc_check_bus_(p, rec, "lnv_media_controls_set_metadata");
+    if (r != LNV_OK) return r;
     t = (LnvMprisMetaTask_ *)lnv_alloc(p->allocator, sizeof(*t), LNV_ALIGNOF(LnvMprisMetaTask_));
     if (t == NULL) return LNV_ERR_OUT_OF_MEMORY;
     memset(t, 0, sizeof(*t));
@@ -1084,15 +1143,20 @@ LnvResult lnv_linux_media_controls_set_metadata_(LnvPlatform *p, LnvMediaControl
             memcpy(t->art_ext, "img", 4u);
         }
     } else if (artwork_rgba != NULL && artwork_w > 0u && artwork_h > 0u) {
-        LnvResult r = lnv_media_controls_encode_bmp32_(p->allocator, artwork_rgba, artwork_w, artwork_h,
-                                                       &t->art_bytes, &t->art_len);
+        r = lnv_media_controls_encode_bmp32_(p->allocator, artwork_rgba, artwork_w, artwork_h,
+                                             &t->art_bytes, &t->art_len);
         if (r != LNV_OK) {
             lnv_mpris_task_meta_free_(p->allocator, t);
             return r;
         }
         memcpy(t->art_ext, "bmp", 4u);
     }
-    return lnv_linux_dbus_post_task_(rec->bus, lnv_mpris_task_meta_, lnv_mpris_task_meta_free_, t);
+    r = lnv_linux_dbus_post_task_(rec->bus, lnv_mpris_task_meta_, lnv_mpris_task_meta_free_, t);
+    if (r == LNV_ERR_IO && !rec->logged_io_err) {
+        rec->logged_io_err = true;
+        return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_media_controls_set_metadata: D-Bus session bus disconnected");
+    }
+    return r;
 }
 
 LnvResult lnv_linux_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControls *mc,
@@ -1102,7 +1166,8 @@ LnvResult lnv_linux_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControl
 {
     LnvMprisRec_ *rec = (LnvMprisRec_ *)lnv_media_controls_get_backend_(mc);
     LnvMprisTimelineTask_ *t;
-    if (rec == NULL) return LNV_ERR_UNSUPPORTED;
+    LnvResult r = lnv_linux_mc_check_bus_(p, rec, "lnv_media_controls_set_timeline");
+    if (r != LNV_OK) return r;
     t = (LnvMprisTimelineTask_ *)lnv_alloc(p->allocator, sizeof(*t), LNV_ALIGNOF(LnvMprisTimelineTask_));
     if (t == NULL) return LNV_ERR_OUT_OF_MEMORY;
     lnv_mpris_retain_(rec);
@@ -1112,7 +1177,12 @@ LnvResult lnv_linux_media_controls_set_timeline_(LnvPlatform *p, LnvMediaControl
     t->rate = playback_rate;
     t->sampled_mono_ns = sampled_mono_ns;
     t->state = state;
-    return lnv_linux_dbus_post_task_(rec->bus, lnv_mpris_task_tl_, lnv_mpris_task_tl_free_, t);
+    r = lnv_linux_dbus_post_task_(rec->bus, lnv_mpris_task_tl_, lnv_mpris_task_tl_free_, t);
+    if (r == LNV_ERR_IO && !rec->logged_io_err) {
+        rec->logged_io_err = true;
+        return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_media_controls_set_timeline: D-Bus session bus disconnected");
+    }
+    return r;
 }
 
 void lnv_linux_media_controls_pump_(LnvPlatform *p)
@@ -1157,6 +1227,12 @@ bool lnv_linux_media_controls_bus_name_for_test_(const LnvMediaControls *mc, cha
     if (rec == NULL || out_buf == NULL || out_cap == 0u) return false;
     (void)snprintf(out_buf, out_cap, "%s", rec->bus_name);
     return true;
+}
+
+void lnv_linux_media_controls_build_bus_name_for_test_(const char *app_id, char *out_buf, size_t out_cap)
+{
+    if (app_id == NULL || out_buf == NULL || out_cap == 0u) return;
+    lnv_mpris_build_bus_name_(app_id, out_buf, out_cap);
 }
 
 uint64_t lnv_linux_media_controls_dbus_tid_for_test_(LnvPlatform *p)

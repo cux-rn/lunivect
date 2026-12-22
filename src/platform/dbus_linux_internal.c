@@ -292,7 +292,10 @@ static void lnv_dbus_worker_thread_(void *arg)
         }
         if (lnv_linux_dbus_stopping_(bus)) break;
 
-        (void)bus->api.conn_read_write(bus->conn, 0);
+        if (!bus->api.conn_read_write(bus->conn, 0)) {
+            bus->conn_broken = true;
+            break;
+        }
         while ((m = bus->api.conn_pop_message(bus->conn)) != NULL && !lnv_linux_dbus_stopping_(bus)) {
             lnv_dbus_dispatch_msg_(bus, m);
         }
@@ -327,13 +330,18 @@ static void lnv_dbus_worker_thread_(void *arg)
         prc = poll(fds, (nfds_t)nfd, wait_ms);
         if (lnv_linux_dbus_stopping_(bus)) break;
         if (prc < 0) continue;
+        /* Check peer disconnect / POLLNVAL BEFORE wake pipe so simultaneous wake cannot mask death. */
+        if (dbus_fd >= 0 && (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
+            bus->conn_broken = true;
+            break;
+        }
+        if ((fds[0].revents & POLLNVAL) != 0) {
+            bus->conn_broken = true;
+            break;
+        }
         if ((fds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
             lnv_dbus_drain_wake_pipe_(bus);
             continue;
-        }
-        if (dbus_fd >= 0 && (fds[1].revents & (POLLHUP | POLLERR)) != 0) {
-            bus->conn_broken = true;
-            break;
         }
         if (prc == 0) {
             for (i = 0u; i < 2u && !lnv_linux_dbus_stopping_(bus); ++i) {
@@ -347,8 +355,16 @@ static void lnv_dbus_worker_thread_(void *arg)
     }
 
 done:
-    /* Run queued cleanup tasks (e.g. async MPRIS unregister/rmdir) before closing connection. */
-    lnv_dbus_run_tasks_(bus);
+    /* Mark FAILED under bus->mu so post_task_ atomically rejects and frees new tasks. */
+    lnv_mutex_lock(&bus->mu);
+    lnv_atomic_store_u32(&bus->state, (uint32_t)LNV_DBUS_STATE_FAILED_, LNV_ORDER_RELEASE);
+    lnv_mutex_unlock(&bus->mu);
+    if (bus->conn_broken || bus->conn == NULL) {
+        lnv_dbus_free_tasks_(bus);
+    } else {
+        /* Run queued cleanup tasks (e.g. async MPRIS unregister/rmdir) before closing connection. */
+        lnv_dbus_run_tasks_(bus);
+    }
     for (i = 0u; i < 2u; ++i) {
         LnvDBusClientHooks_ h;
         if (lnv_dbus_enter_slot_(bus, i, &h, NULL)) {
@@ -356,6 +372,7 @@ done:
             lnv_dbus_leave_slot_(bus, i);
         }
     }
+    lnv_dbus_free_tasks_(bus);
     lnv_dbus_free_pending_msgs_(bus);
     if (!bus->external_conn && bus->conn != NULL) {
         bus->api.conn_close(bus->conn);
@@ -504,6 +521,12 @@ LnvResult lnv_linux_dbus_post_task_(LnvLinuxDBus_ *bus, LnvDBusTaskFn_ fn,
     n->ctx = ctx;
     n->next = NULL;
     lnv_mutex_lock(&bus->mu);
+    if (lnv_atomic_load_u32(&bus->state, LNV_ORDER_ACQUIRE) == (uint32_t)LNV_DBUS_STATE_FAILED_) {
+        lnv_mutex_unlock(&bus->mu);
+        if (free_fn != NULL) free_fn(bus->allocator, ctx);
+        lnv_free(bus->allocator, n, sizeof(*n), LNV_ALIGNOF(LnvDBusTaskNode_));
+        return LNV_ERR_IO;
+    }
     if (bus->task_tail != NULL) bus->task_tail->next = n;
     else bus->task_head = n;
     bus->task_tail = n;
@@ -577,7 +600,11 @@ LnvDBusMessage_ *lnv_linux_dbus_call_(LnvLinuxDBus_ *bus, LnvDBusMessage_ *msg,
             if (out_aborted != NULL) *out_aborted = true;
             return NULL;
         }
-        (void)bus->api.conn_read_write(bus->conn, 0);
+        if (!bus->api.conn_read_write(bus->conn, 0)) {
+            bus->conn_broken = true;
+            if (out_aborted != NULL) *out_aborted = true;
+            return NULL;
+        }
         while ((m = bus->api.conn_pop_message(bus->conn)) != NULL) {
             if (bus->api.msg_get_reply_serial(m) == serial) {
                 return m;
@@ -617,6 +644,16 @@ LnvDBusMessage_ *lnv_linux_dbus_call_(LnvLinuxDBus_ *bus, LnvDBusMessage_ *msg,
             return NULL;
         }
         if (prc < 0) continue;
+        if (dbus_fd >= 0 && (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
+            bus->conn_broken = true;
+            if (out_aborted != NULL) *out_aborted = true;
+            return NULL;
+        }
+        if ((fds[0].revents & POLLNVAL) != 0) {
+            bus->conn_broken = true;
+            if (out_aborted != NULL) *out_aborted = true;
+            return NULL;
+        }
         if ((fds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
             /* Do NOT abort portal read on an unrelated MPRIS wake command; re-check stop flag! */
             lnv_dbus_drain_wake_pipe_(bus);
@@ -625,11 +662,6 @@ LnvDBusMessage_ *lnv_linux_dbus_call_(LnvLinuxDBus_ *bus, LnvDBusMessage_ *msg,
                 return NULL;
             }
             continue;
-        }
-        if (dbus_fd >= 0 && (fds[1].revents & (POLLHUP | POLLERR)) != 0) {
-            bus->conn_broken = true;
-            if (out_aborted != NULL) *out_aborted = true;
-            return NULL;
         }
     }
 }

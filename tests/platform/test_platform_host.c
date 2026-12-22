@@ -6550,6 +6550,8 @@ static void test_host_b4_platform_fixes(void)
 }
 
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
+#  include "dbus_linux_internal.h"
+#  include <unistd.h>
 typedef struct FakePortalCase_ {
     int mode; /* 0=std reduced-motion, 1=gnome fallback reduce, 2=gnome fallback enabled, 3=hang, 4=sleep */
     bool emit_change_on_first;
@@ -6721,6 +6723,123 @@ static void test_host_linux_fake_dbus_sysprefs(void)
         lnv_linux_system_prefs_destroy_(f.p, st);
         lnv_linux_dbus_destroy_(f.p, bus);
         lnv_linux_system_prefs_free_fake_conn_for_test_(f.p, fake_conn);
+    }
+
+    lnv_platform_destroy(f.p);
+    lnv_context_destroy(f.ctx);
+}
+
+typedef struct DiscFakeConn_ {
+    LnvAtomicU32 rw_calls;
+    LnvAtomicU32 fail_rw;
+    int fake_fd;
+    LnvAtomicU64 bus_ptr;
+    bool wake_on_rw;
+} DiscFakeConn_;
+
+static int disc_rw_(LnvDBusConnection_ *conn, int timeout_ms)
+{
+    DiscFakeConn_ *c = (DiscFakeConn_ *)conn;
+    uint32_t n = lnv_atomic_fetch_add_u32(&c->rw_calls, 1u, LNV_ORDER_ACQ_REL) + 1u;
+    LNV_UNUSED(timeout_ms);
+    if (lnv_atomic_load_u32(&c->fail_rw, LNV_ORDER_ACQUIRE) != 0u) return 0;
+    if (c->wake_on_rw && n == 1u) {
+        LnvLinuxDBus_ *b = (LnvLinuxDBus_ *)(uintptr_t)lnv_atomic_load_u64(&c->bus_ptr, LNV_ORDER_ACQUIRE);
+        if (b != NULL) lnv_linux_dbus_wake_(b);
+    }
+    return 1;
+}
+
+static LnvDBusMessage_ *disc_pop_(LnvDBusConnection_ *conn)
+{
+    LNV_UNUSED(conn);
+    return NULL;
+}
+
+static int disc_get_fd_(LnvDBusConnection_ *conn, int *fd)
+{
+    DiscFakeConn_ *c = (DiscFakeConn_ *)conn;
+    if (fd != NULL) *fd = c->fake_fd;
+    return c->fake_fd >= 0 ? 1 : 0;
+}
+
+static void disc_task_noop_(LnvLinuxDBus_ *bus, void *ctx)
+{
+    LNV_UNUSED(bus);
+    LNV_UNUSED(ctx);
+}
+
+static void disc_task_free_(const LnvAllocator *a, void *ctx)
+{
+    LnvAtomicU32 *freed = (LnvAtomicU32 *)ctx;
+    LNV_UNUSED(a);
+    lnv_atomic_fetch_add_u32(freed, 1u, LNV_ORDER_ACQ_REL);
+}
+
+static void test_host_linux_dbus_disconnect_and_name(void)
+{
+    HostFx f;
+    LnvDBusApi_ api;
+    DiscFakeConn_ dc;
+    LnvLinuxDBus_ *bus;
+    LnvAtomicU32 freed;
+    int tries;
+    char bname[280];
+
+    LNV_REQUIRE(hfx_init(&f, false));
+    memset(&api, 0, sizeof(api));
+    api.conn_read_write = disc_rw_;
+    api.conn_pop_message = disc_pop_;
+    api.conn_get_unix_fd = disc_get_fd_;
+
+    /* A. conn_read_write == 0 marks bus FAILED and rejects/frees subsequent tasks immediately. */
+    memset(&dc, 0, sizeof(dc));
+    dc.fake_fd = -1;
+    lnv_atomic_store_u32(&dc.fail_rw, 1u, LNV_ORDER_RELEASE);
+    bus = lnv_linux_dbus_create_fake_for_test_(f.p, &api, (LnvDBusConnection_ *)&dc, 200, true);
+    LNV_REQUIRE(bus != NULL);
+    for (tries = 0; tries < 50 && lnv_linux_dbus_state_(bus) != LNV_DBUS_STATE_FAILED_; ++tries) {
+        lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    }
+    LNV_CHECK_EQ_INT((int)lnv_linux_dbus_state_(bus), (int)LNV_DBUS_STATE_FAILED_);
+    lnv_atomic_store_u32(&freed, 0u, LNV_ORDER_RELEASE);
+    LNV_CHECK_EQ_INT(lnv_linux_dbus_post_task_(bus, disc_task_noop_, disc_task_free_, &freed), LNV_ERR_IO);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&freed, LNV_ORDER_ACQUIRE), 1u);
+    lnv_linux_dbus_destroy_(f.p, bus);
+
+    /* B. POLLNVAL on dbus_fd alongside simultaneous wake pipe must exit immediately (no spin). */
+    {
+        memset(&dc, 0, sizeof(dc));
+        dc.fake_fd = 99999; /* guaranteed unallocated fd -> POLLNVAL on poll() */
+        dc.wake_on_rw = true;
+        bus = lnv_linux_dbus_create_fake_for_test_(f.p, &api, (LnvDBusConnection_ *)&dc, 200, true);
+        LNV_REQUIRE(bus != NULL);
+        lnv_atomic_store_u64(&dc.bus_ptr, (uint64_t)(uintptr_t)bus, LNV_ORDER_RELEASE);
+        lnv_linux_dbus_wake_(bus);
+        for (tries = 0; tries < 50 && lnv_linux_dbus_state_(bus) != LNV_DBUS_STATE_FAILED_; ++tries) {
+            lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK_EQ_INT((int)lnv_linux_dbus_state_(bus), (int)LNV_DBUS_STATE_FAILED_);
+        LNV_CHECK(lnv_atomic_load_u32(&dc.rw_calls, LNV_ORDER_ACQUIRE) < 20u);
+        lnv_linux_dbus_destroy_(f.p, bus);
+    }
+
+    /* C. Every dot-separated segment of MPRIS bus name must not start with a digit (PR #398 item 3d). */
+    memset(bname, 0, sizeof(bname));
+    lnv_linux_media_controls_build_bus_name_for_test_("com.3dmusic.9player", bname, sizeof(bname));
+    {
+        const char *seg = bname;
+        bool bad_seg = false;
+        while (*seg != '\0') {
+            if (*seg >= '0' && *seg <= '9') {
+                bad_seg = true;
+                break;
+            }
+            seg = strchr(seg, '.');
+            if (seg == NULL) break;
+            seg++;
+        }
+        LNV_CHECK(!bad_seg);
     }
 
     lnv_platform_destroy(f.p);
@@ -7293,6 +7412,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.media_controls", test_host_media_controls},
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
     {"platform.host.linux_fake_dbus_sysprefs", test_host_linux_fake_dbus_sysprefs},
+    {"platform.host.linux_dbus_disconnect_and_name", test_host_linux_dbus_disconnect_and_name},
 #endif
 };
 LNV_TEST_SUITE_COUNT(platform_host);
