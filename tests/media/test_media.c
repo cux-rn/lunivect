@@ -3332,55 +3332,6 @@ static LnvMediaAudioDecoder *oa_f32_decoder_(LnvMediaSource *src)
     return dec;
 }
 
-/* After a seek the sound must be what the position says, or lyrics and pictures run ahead of it. */
-static void test_media_m4a_seek_is_exact(void)
-{
-#if defined(_WIN32)
-    static const char *const names[2] = { "chirp_alac_44100.m4a", "chirp_aac_44100.m4a" };
-    static const uint32_t targets[6] = { 20000u, 4096u, 1u, 33333u, 43000u, 0u };
-    LnvContext *ctx = tmed_ctx_create_();
-    uint32_t n, i;
-    for (n = 0u; n < 2u; n++) {
-        size_t sz = 0u;
-        uint8_t *file = oa_load_fixture_(names[n], &sz);
-        LnvMediaSource *src = NULL;
-        if (oa_open_m4a_(ctx, file, sz, &src)) {
-            LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
-            OaDecoded_ all = oa_decode_f32_(dec, 1u);
-            const float tolerance = n == 0u ? 1.0e-4f : 0.02f; /* AAC is lossy */
-            LNV_CHECK_EQ_INT(all.end, LNV_OK);
-            LNV_CHECK_EQ_U64(all.frames, OA_M4A_FRAMES);
-            for (i = 2048u; i < OA_M4A_FRAMES - 2048u && i < all.frames; i++) {
-                if (fabsf(all.pcm[i] - oa_sweep_(i)) > tolerance) {
-                    LNV_CHECK_NEAR(all.pcm[i], oa_sweep_(i), tolerance);
-                    break;
-                }
-            }
-            for (i = 0u; i < 6u; i++) {
-                float got_pcm[1000];
-                uint64_t actual = 0u;
-                uint32_t got = 0u, k;
-                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, targets[i], LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
-                LNV_CHECK_EQ_U64(actual, targets[i]);
-                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, got_pcm, 1000u, &got), LNV_OK);
-                LNV_CHECK_EQ_INT(got, 1000u);
-                for (k = 0u; k < got && targets[i] + k < all.frames; k++) {
-                    if (fabsf(got_pcm[k] - all.pcm[targets[i] + k]) > 1.0e-4f) {
-                        printf("  %s, seek to %u, frame +%u\n", names[n], (unsigned)targets[i], (unsigned)k);
-                        LNV_CHECK_NEAR(got_pcm[k], all.pcm[targets[i] + k], 1.0e-4);
-                        break;
-                    }
-                }
-            }
-            free(all.pcm);
-            lnv_media_audio_decoder_destroy(dec);
-            lnv_media_source_destroy(src);
-        }
-        free(file);
-    }
-    lnv_context_destroy(ctx);
-#endif
-}
 
 /* "10 seconds ahead" near the end of a song goes to its end, as with every other format. */
 /* The source reader of Windows can lose a request after a jump and then waits for ever (KI-315). It took between 50
@@ -3502,6 +3453,68 @@ static size_t oa_mp4_set_edit_(uint8_t *f, size_t size, uint8_t version, uint64_
     }
     f[b.elst + 8u] = version;
     return size + grow;
+}
+
+/* After a seek the sound must be what the position says, or lyrics and pictures run ahead of it. Versions of
+   Windows disagree on what an edit list does to the times of the samples; here it leaves out `cut` frames. */
+static void test_media_m4a_seek_is_exact(void)
+{
+#if defined(_WIN32)
+    static const struct { const char *name; uint32_t cut, frames, fixture_cut; float tolerance; } k[6] = {
+        { "chirp_alac_44100.m4a", 0u, OA_M4A_FRAMES, 0u, 1.0e-4f },
+        { "chirp_aac_44100.m4a", 1024u, OA_M4A_FRAMES, 1024u, 0.02f }, /* AAC is lossy */
+        { "chirp_aac_44100.m4a", 0u, OA_M4A_FRAMES, 1024u, 0.02f },
+        { "chirp_aac_44100.m4a", 2112u, 40000u, 1024u, 0.02f },
+        { "chirp_aac_44100.m4a", 20000u, 22000u, 1024u, 0.02f },
+        { "chirp_alac_44100.m4a", 10000u, 30000u, 0u, 1.0e-4f }
+    };
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t n, i;
+    for (n = 0u; n < 6u; n++) {
+        const uint32_t targets[8] = { 20000u, 4096u, 1u, k[n].frames - 10767u, k[n].frames - 1100u, 0u, 9000u, 7000u };
+        size_t sz = 0u;
+        uint8_t *file = oa_load_fixture_(k[n].name, &sz);
+        LnvMediaSource *src = NULL;
+        if (k[n].cut != k[n].fixture_cut) sz = oa_mp4_set_edit_(file, sz, 0u, k[n].frames, k[n].cut);
+        if (oa_open_m4a_(ctx, file, sz, &src)) {
+            LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+            OaDecoded_ all = oa_decode_f32_(dec, 1u);
+            const uint64_t ahead = (uint64_t)k[n].cut; /* the sweep begins at fixture_cut */
+            int failed = lnv_test_current_failed();
+            LNV_CHECK_EQ_INT(all.end, LNV_OK);
+            LNV_CHECK_EQ_U64(all.frames, k[n].frames);
+            for (i = 2048u; i < k[n].frames - 2048u && i < all.frames; i++) {
+                float want = oa_sweep_((uint64_t)i + ahead - k[n].fixture_cut);
+                if (fabsf(all.pcm[i] - want) > k[n].tolerance) {
+                    LNV_CHECK_NEAR(all.pcm[i], want, k[n].tolerance);
+                    break;
+                }
+            }
+            for (i = 0u; i < 8u; i++) {
+                float got_pcm[1000];
+                uint64_t actual = 0u;
+                uint32_t got = 0u, m;
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, targets[i], LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+                LNV_CHECK_EQ_U64(actual, targets[i]);
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, got_pcm, 1000u, &got), LNV_OK);
+                LNV_CHECK_EQ_INT(got, 1000u);
+                for (m = 0u; m < got && targets[i] + m < all.frames; m++) {
+                    if (fabsf(got_pcm[m] - all.pcm[targets[i] + m]) > 1.0e-4f) {
+                        printf("  seek to %u, frame +%u\n", (unsigned)targets[i], (unsigned)m);
+                        LNV_CHECK_NEAR(got_pcm[m], all.pcm[targets[i] + m], 1.0e-4);
+                        break;
+                    }
+                }
+            }
+            if (lnv_test_current_failed() != failed) printf("  in %s without %u frames\n", k[n].name, (unsigned)k[n].cut);
+            free(all.pcm);
+            lnv_media_audio_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+        }
+        free(file);
+    }
+    lnv_context_destroy(ctx);
+#endif
 }
 
 /* An edit list can cut a second off the start of a song, in both versions of the box. One that points
