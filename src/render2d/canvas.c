@@ -2898,3 +2898,194 @@ void lnv_r2d_canvas_emit_glyph_mesh_(LnvCanvas *c, const LnvR2dTessMesh_ *mesh,
         return;
     }
 }
+
+/* ---- Backdrops (RFC-0029 §4) ----------------------------------------------------------------- */
+
+#if LNV_RENDER2D_HAS_FILTERS
+
+/* The passes that, one over the other, show what is on the canvas at this point, innermost first: from the
+ * current pass outwards to one that is changed as a whole when it is composited, or to the main target. */
+static uint32_t r2d_backdrop_passes(const LnvCanvas *c, uint32_t passes[LNV_CANVAS_MAX_LAYER_DEPTH + 1u])
+{
+    uint32_t n = 1u, d = c->stack_depth;
+    passes[0] = c->current_pass;
+    while (d > 0u && n <= LNV_CANVAS_MAX_LAYER_DEPTH) {
+        const LnvR2dStackEntry_ *e = &c->stack[--d];
+        if (e->kind != LNV_R2D_STACK_LAYER && e->kind != LNV_R2D_STACK_CLIP_MASK) continue;
+        if (e->u.layer.composite_opacity < 1.0f || e->u.layer.composite_blend != LNV_CANVAS_BLEND_NORMAL ||
+            e->u.layer.filters != NULL) {
+            break;
+        }
+        passes[n++] = e->u.layer.prev_pass;
+    }
+    return n;
+}
+
+static void r2d_draw_backdrop(LnvCanvas *c, const LnvCanvasBackdrop *b)
+{
+    static const char fn[] = "lnv_canvas_draw_backdrop";
+    LnvRender2D *r = c->r2d;
+    LnvMat3 mp = r2d_phys_transform(c);
+    LnvCornerRadii radii = r2d_clamp_radii(b->radii, b->rect.w, b->rect.h);
+    uint32_t passes[LNV_CANVAS_MAX_LAYER_DEPTH + 1u], pass_count, pass = 0u, x0, y0, x1, y1;
+    float bx0, by0, bx1, by1, opacity = b->opacity * c->opacity;
+    LnvR2dBox_ clip, root, bounds, area;
+    LnvR2dBackdropParams_ *params;
+    LnvR2dFilterChain_ *chain = NULL;
+    LnvR2dFilterOut_ out;
+    LnvR2dDrawItem_ item;
+    const LnvR2dPass_ *p;
+    bool erase, main_root;
+    LnvResult res;
+
+    if (b->rect.w <= 0.0f || b->rect.h <= 0.0f || c->scissor_empty || opacity <= 0.0f || !r2d_mat3_is_finite(&mp)) return;
+
+    /* The shape: like lnv_canvas_fill_rounded_rect, which often draws a tint over it. */
+    memset(&item, 0, sizeof(item));
+    memset(&out, 0, sizeof(out));
+    r2d_phys_bounds(&mp, b->rect, &bx0, &by0, &bx1, &by1);
+    if (c->snapping && r2d_is_axis_aligned_positive(&c->transform)) {
+        float scale = mp.m[0] < mp.m[4] ? mp.m[0] : mp.m[4];
+        bx0 = floorf(bx0 + 0.5f);
+        by0 = floorf(by0 + 0.5f);
+        bx1 = floorf(bx1 + 0.5f);
+        by1 = floorf(by1 + 0.5f);
+        if (bx1 <= bx0 || by1 <= by0) return;
+        radii.top_left *= scale;
+        radii.top_right *= scale;
+        radii.bottom_right *= scale;
+        radii.bottom_left *= scale;
+        radii = r2d_clamp_radii(radii, bx1 - bx0, by1 - by0);
+        item.custom_inst.xform_m[0] = 1.0f;
+        item.custom_inst.xform_m[3] = 1.0f;
+        item.custom_inst.xform_t_size[0] = 0.5f * (bx0 + bx1);
+        item.custom_inst.xform_t_size[1] = 0.5f * (by0 + by1);
+        item.custom_inst.xform_t_size[2] = 0.5f * (bx1 - bx0);
+        item.custom_inst.xform_t_size[3] = 0.5f * (by1 - by0);
+        item.custom_inst.quad_pad[0] = 1.5f;
+        item.custom_inst.quad_pad[1] = 1.5f;
+    } else {
+        LnvVec2 center = lnv_mat3_transform_point(mp, lnv_vec2(b->rect.x + b->rect.w * 0.5f, b->rect.y + b->rect.h * 0.5f));
+        item.custom_inst.xform_m[0] = mp.m[0];
+        item.custom_inst.xform_m[1] = mp.m[1];
+        item.custom_inst.xform_m[2] = mp.m[3];
+        item.custom_inst.xform_m[3] = mp.m[4];
+        item.custom_inst.xform_t_size[0] = center.x;
+        item.custom_inst.xform_t_size[1] = center.y;
+        item.custom_inst.xform_t_size[2] = b->rect.w * 0.5f;
+        item.custom_inst.xform_t_size[3] = b->rect.h * 0.5f;
+        r2d_aa_margin(item.custom_inst.xform_m, 1.5f, &item.custom_inst.quad_pad[0], &item.custom_inst.quad_pad[1]);
+    }
+    item.custom_inst.quad_pad[0] += item.custom_inst.xform_t_size[2];
+    item.custom_inst.quad_pad[1] += item.custom_inst.xform_t_size[3];
+    item.custom_inst.quad_pad[2] = opacity;
+    item.custom_inst.quad_pad[3] = (float)c->clip_index;
+    item.custom_inst.extra[1] = r2d_is_axis_aligned_any(&c->transform) ? 1.0f : 0.0f;
+    if (!r2d_intersect_box_with_scissor(c, bx0 - 1.0f, by0 - 1.0f, bx1 + 1.0f, by1 + 1.0f, &x0, &y0, &x1, &y1)) return;
+    clip.x0 = c->pass_origin_x + (int32_t)x0;
+    clip.y0 = c->pass_origin_y + (int32_t)y0;
+    clip.x1 = c->pass_origin_x + (int32_t)x1;
+    clip.y1 = c->pass_origin_y + (int32_t)y1;
+
+    pass_count = r2d_backdrop_passes(c, passes);
+    main_root = passes[pass_count - 1u] == 0u;
+    p = &r->passes[passes[pass_count - 1u]];
+    root.x0 = p->origin_x;
+    root.y0 = p->origin_y;
+    root.x1 = p->origin_x + (int32_t)p->width;
+    root.y1 = p->origin_y + (int32_t)p->height;
+    bounds = r2d_box_from_phys(c, bx0, by0, bx1, by1);
+    if (bounds.x0 < root.x0) bounds.x0 = root.x0;
+    if (bounds.y0 < root.y0) bounds.y0 = root.y0;
+    if (bounds.x1 > root.x1) bounds.x1 = root.x1;
+    if (bounds.y1 > root.y1) bounds.y1 = root.y1;
+    if (bounds.x1 <= bounds.x0 || bounds.y1 <= bounds.y0) return;
+
+    res = lnv_r2d_backdrop_resolve_(c, b->filters, b->filter_count, &mp, root, bounds, clip, &chain, &area);
+    if (res == LNV_OK && (chain == NULL || area.x1 <= area.x0 || area.y1 <= area.y0)) return;   /* it stays as it is */
+    if (res == LNV_OK) res = lnv_r2d_backdrop_shader_(r, &item.custom_shader);
+    if (res == LNV_OK) res = lnv_r2d_backdrop_replay_(c, passes, pass_count, area, &pass);
+    if (res == LNV_OK) res = lnv_r2d_filter_emit_(c, chain, pass, &out);
+    if (res != LNV_OK) {
+        lnv_r2d_canvas_fail_(c, res, "%s: failed to record the filters", fn);
+        return;
+    }
+    if (out.pass == UINT32_MAX) return;
+
+    params = (LnvR2dBackdropParams_ *)lnv_arena_alloc(&r->frame_arena, 2u * sizeof(*params), 16u);
+    if (params == NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+        return;
+    }
+    p = &r->passes[out.pass];
+    memset(params, 0, 2u * sizeof(*params));
+    params[0].map[0] = (out.uv[2] - out.uv[0]) / (float)(out.box.x1 - out.box.x0);
+    params[0].map[1] = (out.uv[3] - out.uv[1]) / (float)(out.box.y1 - out.box.y0);
+    params[0].map[2] = out.uv[0] + (float)(c->pass_origin_x - out.box.x0) * params[0].map[0];
+    params[0].map[3] = out.uv[1] + (float)(c->pass_origin_y - out.box.y0) * params[0].map[1];
+    params[0].lim[0] = 0.5f / (float)p->tex_w;
+    params[0].lim[1] = 0.5f / (float)p->tex_h;
+    params[0].lim[2] = ((float)p->width - 0.5f) / (float)p->tex_w;
+    params[0].lim[3] = ((float)p->height - 0.5f) / (float)p->tex_h;
+    params[0].radii[0] = radii.top_left;
+    params[0].radii[1] = radii.top_right;
+    params[0].radii[2] = radii.bottom_right;
+    params[0].radii[3] = radii.bottom_left;
+    params[1] = params[0];
+    params[1].mode[0] = 1.0f;
+
+    /* The result replaces what it was made from. Over an opaque canvas that is what blending does; elsewhere the
+     * sharp original would show through, unless it is removed first. What was on the target before this canvas
+     * is unknown, so there it stays. */
+    erase = chain->keeps_opaque && (main_root ? c->load == LNV_GPU_LOAD_CLEAR && c->clear_color.a != 255u : true);
+
+    memcpy(item.scissor, c->scissor, sizeof(item.scissor));
+    item.clip_chunk = c->clip_chunk;
+    item.pass_idx = c->current_pass;
+    item.mask_tex_id = c->has_mask_clip ? c->mask_tex_id : 0u;
+    item.draw_kind = LNV_R2D_DRAW_CUSTOM;
+    item.custom_uniform_size = (uint32_t)sizeof(*params);
+    item.custom_tex0_id = p->tex.id;
+    if (c->has_mask_clip) c->mask_used = true;
+    if (erase) {
+        item.blend = LNV_R2D_BLEND_ERASE;
+        item.custom_uniforms = &params[1];
+        res = lnv_r2d_push_item_(r, &item);
+    }
+    item.blend = erase ? LNV_CANVAS_BLEND_ADD : LNV_CANVAS_BLEND_NORMAL;
+    item.custom_uniforms = &params[0];
+    if (res == LNV_OK) res = lnv_r2d_push_item_(r, &item);
+    if (res != LNV_OK) lnv_r2d_canvas_fail_(c, res, "%s: out of memory recording display list", fn);
+}
+
+#endif /* LNV_RENDER2D_HAS_FILTERS */
+
+void lnv_canvas_draw_backdrop(LnvCanvas *c, const LnvCanvasBackdrop *backdrop)
+{
+    static const char fn[] = "lnv_canvas_draw_backdrop";
+    LnvResult res;
+    if (!r2d_usable(c)) return;
+    if (backdrop == NULL || !LNV_DESC_HAS(backdrop, LnvCanvasBackdrop, opacity)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: backdrop is NULL or its size is too small", fn);
+        return;
+    }
+    if (!r2d_finite_rect(backdrop->rect) || !r2d_finite_radii(backdrop->radii)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: non-finite rect or radii", fn);
+        return;
+    }
+    if (!r2d_finite_f(backdrop->opacity) || backdrop->opacity < 0.0f || backdrop->opacity > 1.0f) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: opacity must be in [0, 1]", fn);
+        return;
+    }
+    if (backdrop->filter_count == 0u) return;
+    res = lnv_r2d_filter_validate_(c->r2d, backdrop->filters, backdrop->filter_count, fn);
+    if (res != LNV_OK) {
+        c->error = res;   /* lnv_r2d_filter_validate_ has recorded the message */
+        return;
+    }
+#if LNV_RENDER2D_HAS_FILTERS
+    r2d_draw_backdrop(c, backdrop);
+#else
+    lnv_r2d_canvas_fail_(c, LNV_ERR_UNSUPPORTED, "%s: built without layer filters (LNV_RENDER2D_FILTERS=OFF)", fn);
+#endif
+}

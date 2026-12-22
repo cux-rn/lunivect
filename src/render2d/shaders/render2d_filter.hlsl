@@ -50,8 +50,10 @@ float4 sample1(float2 uv)
     return tex1.SampleLevel(smp_linear, clamp(uv, texel * 0.5, f_lim1.xy - texel * 0.5), 0.0) * (cov.x * cov.y);
 }
 
-float2 uv0_of(float2 px) { return px * f_uv0.xy + f_uv0.zw; }
-float2 uv1_of(float2 px) { return px * f_uv1.xy + f_uv1.zw; }
+// px is the centre of a pixel. Interpolation is a little off on some GPUs, and with bilinear weights of 8 bits
+// that lets 1/256 of the next texel in: visible beside dark pixels of an sRGB texture.
+float2 uv0_of(float2 px) { return (floor(px) + 0.5) * f_uv0.xy + f_uv0.zw; }
+float2 uv1_of(float2 px) { return (floor(px) + 0.5) * f_uv1.xy + f_uv1.zw; }
 
 // Colour textures carry coverage in alpha, coverage textures (R8) in red.
 float4 pick(float4 c, float alpha_only) { return alpha_only > 0.5 ? c.aaaa : c; }

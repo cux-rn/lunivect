@@ -92,6 +92,12 @@ static LnvGpuBlendState r2d_blend_state(LnvCanvasBlend blend)
     b.color_op = LNV_GPU_BLEND_OP_ADD;
     b.alpha_op = LNV_GPU_BLEND_OP_ADD;
     switch (blend) {
+    case LNV_R2D_BLEND_ERASE:
+        b.src_color = LNV_GPU_BLEND_ZERO;
+        b.dst_color = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
+        b.src_alpha = LNV_GPU_BLEND_ZERO;
+        b.dst_alpha = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
+        break;
     case LNV_CANVAS_BLEND_ADD:
         b.src_color = LNV_GPU_BLEND_ONE;
         b.dst_color = LNV_GPU_BLEND_ONE;
@@ -284,7 +290,7 @@ static LnvResult r2d_get_custom_pipeline(LnvRender2D *r, LnvR2dShaderRec_ *rec, 
     LnvGpuPipelineDesc pd;
     uint32_t i;
     LnvResult res;
-    if (fi < 0 || blend >= LNV_R2D_BLEND_COUNT) {
+    if (fi < 0 || blend >= LNV_R2D_BLEND_STATE_COUNT) {
         return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "render2d: unsupported custom target format or blend mode");
     }
     if (rec->pipelines[fi][blend].id != 0u) {
@@ -336,7 +342,7 @@ static void r2d_shader_release_gpu(LnvRender2D *r, LnvR2dShaderRec_ *rec)
 {
     uint32_t fi, bi;
     for (fi = 0u; fi < LNV_R2D_TARGET_FMT_COUNT; ++fi) {
-        for (bi = 0u; bi < LNV_R2D_BLEND_COUNT; ++bi) {
+        for (bi = 0u; bi < LNV_R2D_BLEND_STATE_COUNT; ++bi) {
             if (rec->pipelines[fi][bi].id != 0u) {
                 lnv_gpu_pipeline_destroy(r->device, rec->pipelines[fi][bi]);
                 rec->pipelines[fi][bi].id = 0u;
@@ -1275,6 +1281,7 @@ void lnv_render2d_destroy(LnvRender2D *r)
     if (r->smp_linear.id != 0u) lnv_gpu_sampler_destroy(r->device, r->smp_linear);
 #if LNV_RENDER2D_HAS_FILTERS
     lnv_r2d_filter_destroy_(r);
+    r2d_shader_release_gpu(r, &r->backdrop_shader);
 #endif
     if (r->yuv_ps.id != 0u) lnv_gpu_shader_destroy(r->device, r->yuv_ps);
     if (r->yuv_vs.id != 0u) lnv_gpu_shader_destroy(r->device, r->yuv_vs);
@@ -1455,6 +1462,315 @@ static LnvResult r2d_reinit_dummies_after_recovery(LnvRender2D *r)
     return LNV_OK;
 }
 
+/* What lnv_render2d_end has uploaded and created for drawing the recorded items. */
+typedef struct LnvR2dExec_ {
+    LnvRender2D *r;
+    LnvGpuCommandBuffer *cmd;
+    const LnvR2dDrawItem_ *items;
+    const uint32_t *gpu_off;              /* per item: its first instance or vertex */
+    LnvGpuTransient inst, path, custom_inst;
+    const LnvGpuTransient *custom_ubufs;
+    const LnvGpuTransient *clips;
+    uint32_t clip_chunk_count;
+    LnvGpuPipeline (*pipes)[LNV_R2D_BLEND_COUNT];
+    LnvGpuPipeline (*path_pipes)[LNV_R2D_BLEND_COUNT];
+    LnvGpuPipeline (*yuv_pipes)[LNV_R2D_BLEND_COUNT];
+    LnvRender2DStats *stats;
+} LnvR2dExec_;
+
+/* The frame parameters of a w x h pixel pass whose pixel (0, 0) shows position (x, y) of what is drawn into it. */
+static LnvResult r2d_frame_params(LnvRender2D *r, const LnvR2dPass_ *p, int32_t x, int32_t y, LnvGpuTransient *out,
+                                  uint64_t *upload_bytes)
+{
+    LnvR2dFrameParams_ fp;
+    LnvResult res;
+    fp.viewport_inv[0] = 2.0f / (float)p->width;
+    fp.viewport_inv[1] = -2.0f / (float)p->height;
+    fp.viewport_inv[2] = -1.0f - (float)x * fp.viewport_inv[0];
+    fp.viewport_inv[3] = 1.0f - (float)y * fp.viewport_inv[1];
+    fp.target_info[0] = r->canvas.content_scale;
+    fp.target_info[1] = lnv_r2d_target_is_linear_(p->format) ? 1.0f : 0.0f;
+    fp.target_info[2] = 1.0f / (float)r->grad_capacity;
+    fp.target_info[3] = 0.0f;
+    res = lnv_gpu_frame_alloc(r->device, sizeof(fp), r->caps.uniform_offset_alignment, out);
+    if (res != LNV_OK) return res;
+    memcpy(out->data, &fp, sizeof(fp));
+    *upload_bytes += sizeof(fp);
+    return LNV_OK;
+}
+
+/* The clear colour of the main target, as it is stored. */
+static void r2d_clear_color(const LnvCanvas *c, float out[4])
+{
+    float ca = (float)c->clear_color.a / 255.0f;
+    out[0] = (float)c->clear_color.r / 255.0f;
+    out[1] = (float)c->clear_color.g / 255.0f;
+    out[2] = (float)c->clear_color.b / 255.0f;
+    if (lnv_r2d_target_is_linear_(c->target_format)) {
+        out[0] = lnv_srgb_to_linear(out[0]);
+        out[1] = lnv_srgb_to_linear(out[1]);
+        out[2] = lnv_srgb_to_linear(out[2]);
+    }
+    out[0] *= ca;
+    out[1] *= ca;
+    out[2] *= ca;
+    out[3] = ca;
+}
+
+/* The part of `scissor` that a pass showing `from` + (0, 0) .. (width, height) sees, in its pixels. */
+static bool r2d_replay_scissor(const LnvR2dPass_ *replay, const LnvR2dPass_ *from, const uint32_t scissor[4], uint32_t out[4])
+{
+    int64_t x0 = (int64_t)scissor[0] + from->origin_x - replay->origin_x, x1 = x0 + scissor[2];
+    int64_t y0 = (int64_t)scissor[1] + from->origin_y - replay->origin_y, y1 = y0 + scissor[3];
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > (int64_t)replay->width) x1 = replay->width;
+    if (y1 > (int64_t)replay->height) y1 = replay->height;
+    if (x1 <= x0 || y1 <= y0) return false;
+    out[0] = (uint32_t)x0;
+    out[1] = (uint32_t)y0;
+    out[2] = (uint32_t)(x1 - x0);
+    out[3] = (uint32_t)(y1 - y0);
+    return true;
+}
+
+/* Draw items [first, end), recorded for pass `from`, into the open render pass `into`: the same one, or a replay. */
+static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, const LnvR2dPass_ *from,
+                           const LnvR2dPass_ *into, const LnvGpuTransient *fp)
+{
+    int pfi = lnv_r2d_target_format_index_(into->format);
+    LnvRender2D *r = x->r;
+    uint32_t i;
+    uint32_t cur_pipe_mode = 0u; /* 0 = unset, 1 = uber SDF, 2 = path, 3 = custom, 4 = YUV */
+    uint32_t cur_blend = UINT32_MAX;
+    uint32_t cur_clip_chunk = UINT32_MAX;
+    uint64_t cur_extra_tex = UINT64_MAX;
+    uint64_t cur_mask_tex = UINT64_MAX;
+    uint64_t cur_yuv_p0 = UINT64_MAX;
+    uint64_t cur_yuv_p1 = UINT64_MAX;
+    uint64_t cur_yuv_p2 = UINT64_MAX;
+    uint64_t cur_yuv_mask = UINT64_MAX;
+    uint32_t cur_scissor[4] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+
+    i = first;
+    while (i < end) {
+        const LnvR2dDrawItem_ *head = &x->items[i];
+        uint32_t want_mode = (head->draw_kind == LNV_R2D_DRAW_PATH) ? 2u
+                           : (head->draw_kind == LNV_R2D_DRAW_CUSTOM ? 3u
+                           : (head->draw_kind == LNV_R2D_DRAW_YUV ? 4u : 1u));
+        uint32_t j = i + 1u;
+        uint32_t batch_path_verts = (head->draw_kind == LNV_R2D_DRAW_PATH) ? head->path_vtx_count : 0u;
+        uint32_t scissor[4];
+
+        if (want_mode != 3u) {
+            while (j < end) {
+                const LnvR2dDrawItem_ *nx = &x->items[j];
+                if (nx->draw_kind != head->draw_kind ||
+                    nx->blend != head->blend ||
+                    nx->clip_chunk != head->clip_chunk ||
+                    nx->mask_tex_id != head->mask_tex_id ||
+                    (head->draw_kind == LNV_R2D_DRAW_UBER && nx->extra_tex_id != head->extra_tex_id) ||
+                    (head->draw_kind == LNV_R2D_DRAW_YUV &&
+                     (nx->extra_tex_id != head->extra_tex_id ||
+                      nx->custom_tex0_id != head->custom_tex0_id ||
+                      nx->custom_tex1_id != head->custom_tex1_id)) ||
+                    nx->scissor[0] != head->scissor[0] ||
+                    nx->scissor[1] != head->scissor[1] ||
+                    nx->scissor[2] != head->scissor[2] ||
+                    nx->scissor[3] != head->scissor[3]) {
+                    break;
+                }
+                if (nx->draw_kind == LNV_R2D_DRAW_PATH) batch_path_verts += nx->path_vtx_count;
+                ++j;
+            }
+        }
+
+        if (from == into) {
+            memcpy(scissor, head->scissor, sizeof(scissor));
+        } else if (!r2d_replay_scissor(into, from, head->scissor, scissor)) {
+            i = j;
+            continue;
+        }
+
+        if (want_mode == 3u) {
+            if (cur_pipe_mode != 3u) {
+                lnv_gpu_cmd_set_vertex_buffer(x->cmd, 0u, x->custom_inst.buffer, x->custom_inst.offset);
+            }
+            cur_pipe_mode = 3u;
+            cur_blend = head->blend;
+            lnv_gpu_cmd_set_pipeline(x->cmd, head->custom_shader->pipelines[pfi][cur_blend]);
+            /* Force Group 1 rebind after switching between custom and built-in layouts. */
+            cur_extra_tex = UINT64_MAX;
+            cur_mask_tex = UINT64_MAX;
+            cur_yuv_p0 = UINT64_MAX;
+        } else if (want_mode != cur_pipe_mode || head->blend != cur_blend) {
+            if (want_mode != cur_pipe_mode) {
+                if (cur_pipe_mode == 3u || cur_pipe_mode == 4u || want_mode == 4u) {
+                    cur_extra_tex = UINT64_MAX;
+                    cur_mask_tex = UINT64_MAX;
+                    cur_yuv_p0 = UINT64_MAX;
+                    cur_yuv_p1 = UINT64_MAX;
+                    cur_yuv_p2 = UINT64_MAX;
+                    cur_yuv_mask = UINT64_MAX;
+                }
+                if (want_mode == 1u || want_mode == 4u) {
+                    lnv_gpu_cmd_set_vertex_buffer(x->cmd, 0u, x->inst.buffer, x->inst.offset);
+                } else {
+                    lnv_gpu_cmd_set_vertex_buffer(x->cmd, 0u, x->path.buffer, x->path.offset);
+                }
+            }
+            cur_pipe_mode = want_mode;
+            cur_blend = head->blend;
+            if (want_mode == 1u) {
+                lnv_gpu_cmd_set_pipeline(x->cmd, x->pipes[pfi][cur_blend]);
+            } else if (want_mode == 4u) {
+                lnv_gpu_cmd_set_pipeline(x->cmd, x->yuv_pipes[pfi][cur_blend]);
+            } else {
+                lnv_gpu_cmd_set_pipeline(x->cmd, x->path_pipes[pfi][cur_blend]);
+            }
+        }
+        if (head->clip_chunk != cur_clip_chunk) {
+            LnvGpuBindGroupEntry g0[2];
+            LnvGpuBindGroupDesc g0d;
+            cur_clip_chunk = head->clip_chunk;
+            memset(g0, 0, sizeof(g0));
+            g0[0].binding = 0u;
+            g0[0].buffer = fp->buffer;
+            g0[0].offset = fp->offset;
+            g0[0].range = sizeof(LnvR2dFrameParams_);
+
+            g0[1].binding = 1u;
+            if (x->clip_chunk_count > 0u && cur_clip_chunk < x->clip_chunk_count) {
+                g0[1].buffer = x->clips[cur_clip_chunk].buffer;
+                g0[1].offset = x->clips[cur_clip_chunk].offset;
+                g0[1].range = LNV_R2D_CLIP_BUF_BYTES;
+            } else {
+                g0[1].buffer = r->empty_clip_buf;
+                g0[1].offset = 0u;
+                g0[1].range = LNV_R2D_CLIP_BUF_BYTES;
+            }
+            g0d.entries = g0;
+            g0d.entry_count = 2u;
+            lnv_gpu_cmd_set_bind_group(x->cmd, 0u, &g0d);
+        }
+
+        if (want_mode == 3u) {
+            LnvGpuBindGroupEntry g1[5];
+            LnvGpuBindGroupDesc g1d;
+            LnvGpuBindGroupEntry g2[1];
+            LnvGpuBindGroupDesc g2d;
+            LnvGpuTexture t0, t1, mask_t;
+            uint32_t cus_slot = x->gpu_off[i];
+
+            t0.id = head->custom_tex0_id != 0u ? head->custom_tex0_id : r->dummy_rgba_2d.id;
+            t1.id = head->custom_tex1_id != 0u ? head->custom_tex1_id : r->dummy_rgba_2d.id;
+            mask_t.id = head->mask_tex_id != 0u ? head->mask_tex_id : r->dummy_r8_2d.id;
+            memset(g1, 0, sizeof(g1));
+            g1[0].binding = 0u; g1[0].texture = t0;
+            g1[1].binding = 1u; g1[1].texture = t1;
+            g1[2].binding = 2u; g1[2].texture = mask_t;
+            g1[3].binding = 3u; g1[3].sampler = r->smp_linear;
+            g1[4].binding = 4u; g1[4].sampler = r->smp_nearest;
+            g1d.entries = g1;
+            g1d.entry_count = 5u;
+            lnv_gpu_cmd_set_bind_group(x->cmd, 1u, &g1d);
+            x->stats->texture_binds++;
+
+            memset(g2, 0, sizeof(g2));
+            g2[0].binding = 0u;
+            if (head->custom_uniform_size > 0u) {
+                uint32_t pad_sz = (head->custom_uniform_size + 15u) & ~15u;
+                if (pad_sz < 16u) pad_sz = 16u;
+                g2[0].buffer = x->custom_ubufs[cus_slot].buffer;
+                g2[0].offset = x->custom_ubufs[cus_slot].offset;
+                g2[0].range = pad_sz;
+            } else {
+                g2[0].buffer = r->empty_custom_ubuf;
+                g2[0].offset = 0u;
+                g2[0].range = LNV_CANVAS_MAX_CUSTOM_UNIFORM_SIZE;
+            }
+            g2d.entries = g2;
+            g2d.entry_count = 1u;
+            lnv_gpu_cmd_set_bind_group(x->cmd, 2u, &g2d);
+        } else if (want_mode == 4u) {
+            if (head->extra_tex_id != cur_yuv_p0 || head->custom_tex0_id != cur_yuv_p1 ||
+                head->custom_tex1_id != cur_yuv_p2 || head->mask_tex_id != cur_yuv_mask) {
+                LnvGpuBindGroupEntry g1[6];
+                LnvGpuBindGroupDesc g1d;
+                LnvGpuTexture p0_t, p1_t, p2_t, mask_t;
+                cur_yuv_p0 = head->extra_tex_id;
+                cur_yuv_p1 = head->custom_tex0_id;
+                cur_yuv_p2 = head->custom_tex1_id;
+                cur_yuv_mask = head->mask_tex_id;
+                p0_t.id = cur_yuv_p0 != 0u ? cur_yuv_p0 : r->dummy_rgba_2d.id;
+                p1_t.id = cur_yuv_p1 != 0u ? cur_yuv_p1 : r->dummy_r8_2d.id;
+                p2_t.id = cur_yuv_p2 != 0u ? cur_yuv_p2 : r->dummy_r8_2d.id;
+                mask_t.id = cur_yuv_mask != 0u ? cur_yuv_mask : r->dummy_r8_2d.id;
+                memset(g1, 0, sizeof(g1));
+                g1[0].binding = 0u; g1[0].texture = p0_t;
+                g1[1].binding = 1u; g1[1].texture = p1_t;
+                g1[2].binding = 2u; g1[2].texture = p2_t;
+                g1[3].binding = 3u; g1[3].texture = mask_t;
+                g1[4].binding = 4u; g1[4].sampler = r->smp_linear;
+                g1[5].binding = 5u; g1[5].sampler = r->smp_nearest;
+                g1d.entries = g1;
+                g1d.entry_count = 6u;
+                lnv_gpu_cmd_set_bind_group(x->cmd, 1u, &g1d);
+                x->stats->texture_binds++;
+            }
+        } else {
+            uint64_t want_extra = (head->draw_kind == LNV_R2D_DRAW_PATH) ? 0u : head->extra_tex_id;
+            if (want_extra != cur_extra_tex || head->mask_tex_id != cur_mask_tex) {
+                LnvGpuBindGroupEntry g1[9];
+                LnvGpuBindGroupDesc g1d;
+                LnvGpuTexture extra, mask_t;
+                LnvGpuTexture a8_0 = r->atlases[LNV_R2D_ATLAS_FMT_A8].array_count > 0u
+                                         ? r->atlases[LNV_R2D_ATLAS_FMT_A8].arrays[0].tex : r->dummy_a8_arr;
+                LnvGpuTexture a8_1 = r->atlases[LNV_R2D_ATLAS_FMT_A8].array_count > 1u
+                                         ? r->atlases[LNV_R2D_ATLAS_FMT_A8].arrays[1].tex : r->dummy_a8_arr;
+                LnvGpuTexture rgba_0 = r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].array_count > 0u
+                                           ? r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].arrays[0].tex : r->dummy_rgba_arr;
+                LnvGpuTexture rgba_1 = r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].array_count > 1u
+                                           ? r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].arrays[1].tex : r->dummy_rgba_arr;
+                cur_extra_tex = want_extra;
+                cur_mask_tex = head->mask_tex_id;
+                extra.id = cur_extra_tex != 0u ? cur_extra_tex : r->dummy_rgba_2d.id;
+                mask_t.id = cur_mask_tex != 0u ? cur_mask_tex : r->dummy_r8_2d.id;
+                memset(g1, 0, sizeof(g1));
+                g1[0].binding = 0u; g1[0].texture = r->ramp_tex;
+                g1[1].binding = 1u; g1[1].texture = a8_0;
+                g1[2].binding = 2u; g1[2].texture = a8_1;
+                g1[3].binding = 3u; g1[3].texture = rgba_0;
+                g1[4].binding = 4u; g1[4].texture = rgba_1;
+                g1[5].binding = 5u; g1[5].texture = extra;
+                g1[6].binding = 6u; g1[6].sampler = r->smp_linear;
+                g1[7].binding = 7u; g1[7].sampler = r->smp_nearest;
+                g1[8].binding = 8u; g1[8].texture = mask_t;
+                g1d.entries = g1;
+                g1d.entry_count = 9u;
+                lnv_gpu_cmd_set_bind_group(x->cmd, 1u, &g1d);
+                x->stats->texture_binds++;
+            }
+        }
+        if (memcmp(scissor, cur_scissor, sizeof(scissor)) != 0) {
+            memcpy(cur_scissor, scissor, sizeof(scissor));
+            lnv_gpu_cmd_set_scissor(x->cmd, cur_scissor[0], cur_scissor[1], cur_scissor[2], cur_scissor[3]);
+        }
+
+        if (want_mode == 1u || want_mode == 4u) {
+            lnv_gpu_cmd_draw(x->cmd, 4u, j - i, 0u, x->gpu_off[i]);
+        } else if (want_mode == 2u) {
+            if (batch_path_verts > 0u) {
+                lnv_gpu_cmd_draw(x->cmd, batch_path_verts, 1u, x->gpu_off[i], 0u);
+            }
+        } else {
+            lnv_gpu_cmd_draw(x->cmd, 4u, 1u, 0u, x->gpu_off[i]);
+        }
+        x->stats->batches++;
+        i = j;
+    }
+}
+
 LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffer *cmd)
 {
     LnvCanvas *c;
@@ -1484,6 +1800,7 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
     uint32_t total_path_verts = 0u;
     uint32_t total_custom_items = 0u;
     LnvRender2DStats stats;
+    LnvR2dExec_ exec;
     LnvResult res = LNV_OK;
 
     if (r == NULL || canvas == NULL || !r->canvas_open || canvas != &r->canvas) {
@@ -1568,7 +1885,7 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
         int pfi;
         if (it->pass_idx >= r->pass_count || !r->passes[it->pass_idx].active) continue;
         pfi = lnv_r2d_target_format_index_(r->passes[it->pass_idx].format);
-        if (pfi < 0 || it->blend >= LNV_R2D_BLEND_COUNT) continue;
+        if (pfi < 0 || (it->blend >= LNV_R2D_BLEND_COUNT && it->draw_kind != LNV_R2D_DRAW_CUSTOM)) continue;
         if (it->draw_kind == LNV_R2D_DRAW_PATH) {
             path_used[pfi][it->blend] = true;
             total_path_verts += it->path_vtx_count;
@@ -1733,19 +2050,14 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
         uint32_t pidx = pass_order[po];
         const LnvR2dPass_ *p = &r->passes[pidx];
         if (p->item_count > 0u) {
-            LnvR2dFrameParams_ fp;
-            fp.viewport_inv[0] = 2.0f / (float)p->width;
-            fp.viewport_inv[1] = -2.0f / (float)p->height;
-            fp.viewport_inv[2] = (float)p->width;
-            fp.viewport_inv[3] = (float)p->height;
-            fp.target_info[0] = c->content_scale;
-            fp.target_info[1] = lnv_r2d_target_is_linear_(p->format) ? 1.0f : 0.0f;
-            fp.target_info[2] = 1.0f / (float)r->grad_capacity;
-            fp.target_info[3] = 0.0f;
-            res = lnv_gpu_frame_alloc(r->device, sizeof(fp), r->caps.uniform_offset_alignment, &fp_trs[pidx]);
+            res = r2d_frame_params(r, p, 0, 0, &fp_trs[pidx], &stats.upload_bytes);
             if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
-            memcpy(fp_trs[pidx].data, &fp, sizeof(fp));
-            stats.upload_bytes += sizeof(fp);
+        }
+        for (i = 0u; p->replay != NULL && i < p->replay->count; ++i) {
+            const LnvR2dPass_ *from = &r->passes[p->replay->segs[i].pass];
+            res = r2d_frame_params(r, p, p->origin_x - from->origin_x, p->origin_y - from->origin_y,
+                                   &p->replay->segs[i].fp, &stats.upload_bytes);
+            if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
         }
     }
 
@@ -1782,38 +2094,38 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
         own_cmd = true;
     }
 
+    exec.r = r;
+    exec.cmd = use_cmd;
+    exec.items = exec_items;
+    exec.gpu_off = item_gpu_off;
+    exec.inst = inst_tr;
+    exec.path = path_tr;
+    exec.custom_inst = custom_inst_tr;
+    exec.custom_ubufs = custom_ubuf_trs;
+    exec.clips = clip_trs;
+    exec.clip_chunk_count = clip_chunk_count;
+    exec.pipes = used_pipes;
+    exec.path_pipes = used_path_pipes;
+    exec.yuv_pipes = used_yuv_pipes;
+    exec.stats = &stats;
+
     /* Record all active render passes in dependency order (offscreen masks/layers -> main target). */
     for (po = 0u; po < active_pass_count; ++po) {
         uint32_t pidx = pass_order[po];
         const LnvR2dPass_ *p = &r->passes[pidx];
         bool is_main = (pidx == 0u);
-        int pfi = lnv_r2d_target_format_index_(p->format);
         LnvGpuColorAttachment att;
         LnvGpuRenderPassDesc rp;
-        uint32_t p_begin = pass_item_off[pidx];
-        uint32_t p_end = p_begin + p->item_count;
 
-        if (p->filter != NULL) stats.filter_passes++;
+        if (p->filter != NULL || p->replay != NULL) stats.filter_passes++;
         else if (!is_main) stats.layers++;
 
         memset(&att, 0, sizeof(att));
         att.texture = p->tex;
         att.store = LNV_GPU_STORE_STORE;
-        if (is_main) {
-            float ca = (float)c->clear_color.a / 255.0f;
-            float cr = (float)c->clear_color.r / 255.0f;
-            float cg = (float)c->clear_color.g / 255.0f;
-            float cb = (float)c->clear_color.b / 255.0f;
-            if (lnv_r2d_target_is_linear_(p->format)) {
-                cr = lnv_srgb_to_linear(cr);
-                cg = lnv_srgb_to_linear(cg);
-                cb = lnv_srgb_to_linear(cb);
-            }
-            att.load = c->load;
-            att.clear[0] = cr * ca;
-            att.clear[1] = cg * ca;
-            att.clear[2] = cb * ca;
-            att.clear[3] = ca;
+        if (is_main || (p->replay != NULL && p->replay->clear_to_canvas)) {
+            att.load = is_main ? c->load : LNV_GPU_LOAD_CLEAR;
+            r2d_clear_color(c, att.clear);
         } else if (p->filter != NULL) {
             /* The pass writes its whole region. A bilinear read at the region's edge still touches the texel
              * outside with weight 0, which must be finite: recycled memory seen as floats may hold NaN. */
@@ -1838,232 +2150,14 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
             stats.batches++;
             stats.texture_binds++;
         }
+        for (i = 0u; p->replay != NULL && i < p->replay->count; ++i) {
+            uint32_t from = p->replay->segs[i].pass;
+            r2d_draw_items(&exec, pass_item_off[from], pass_item_off[from] + p->replay->segs[i].item_count,
+                           &r->passes[from], p, &p->replay->segs[i].fp);
+        }
 #endif
         if (p->item_count > 0u) {
-            uint32_t cur_pipe_mode = 0u; /* 0 = unset, 1 = uber SDF, 2 = path, 3 = custom, 4 = YUV */
-            uint32_t cur_blend = UINT32_MAX;
-            uint32_t cur_clip_chunk = UINT32_MAX;
-            uint64_t cur_extra_tex = UINT64_MAX;
-            uint64_t cur_mask_tex = UINT64_MAX;
-            uint64_t cur_yuv_p0 = UINT64_MAX;
-            uint64_t cur_yuv_p1 = UINT64_MAX;
-            uint64_t cur_yuv_p2 = UINT64_MAX;
-            uint64_t cur_yuv_mask = UINT64_MAX;
-            uint32_t cur_scissor[4] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
-
-            i = p_begin;
-            while (i < p_end) {
-                const LnvR2dDrawItem_ *head = &exec_items[i];
-                uint32_t want_mode = (head->draw_kind == LNV_R2D_DRAW_PATH) ? 2u
-                                   : (head->draw_kind == LNV_R2D_DRAW_CUSTOM ? 3u
-                                   : (head->draw_kind == LNV_R2D_DRAW_YUV ? 4u : 1u));
-                uint32_t j = i + 1u;
-                uint32_t batch_path_verts = (head->draw_kind == LNV_R2D_DRAW_PATH) ? head->path_vtx_count : 0u;
-
-                if (want_mode != 3u) {
-                    while (j < p_end) {
-                        const LnvR2dDrawItem_ *nx = &exec_items[j];
-                        if (nx->draw_kind != head->draw_kind ||
-                            nx->blend != head->blend ||
-                            nx->clip_chunk != head->clip_chunk ||
-                            nx->mask_tex_id != head->mask_tex_id ||
-                            (head->draw_kind == LNV_R2D_DRAW_UBER && nx->extra_tex_id != head->extra_tex_id) ||
-                            (head->draw_kind == LNV_R2D_DRAW_YUV &&
-                             (nx->extra_tex_id != head->extra_tex_id ||
-                              nx->custom_tex0_id != head->custom_tex0_id ||
-                              nx->custom_tex1_id != head->custom_tex1_id)) ||
-                            nx->scissor[0] != head->scissor[0] ||
-                            nx->scissor[1] != head->scissor[1] ||
-                            nx->scissor[2] != head->scissor[2] ||
-                            nx->scissor[3] != head->scissor[3]) {
-                            break;
-                        }
-                        if (nx->draw_kind == LNV_R2D_DRAW_PATH) batch_path_verts += nx->path_vtx_count;
-                        ++j;
-                    }
-                }
-
-                if (want_mode == 3u) {
-                    if (cur_pipe_mode != 3u) {
-                        lnv_gpu_cmd_set_vertex_buffer(use_cmd, 0u, custom_inst_tr.buffer, custom_inst_tr.offset);
-                    }
-                    cur_pipe_mode = 3u;
-                    cur_blend = head->blend;
-                    lnv_gpu_cmd_set_pipeline(use_cmd, head->custom_shader->pipelines[pfi][cur_blend]);
-                    /* Force Group 1 rebind after switching between custom and built-in layouts. */
-                    cur_extra_tex = UINT64_MAX;
-                    cur_mask_tex = UINT64_MAX;
-                    cur_yuv_p0 = UINT64_MAX;
-                } else if (want_mode != cur_pipe_mode || head->blend != cur_blend) {
-                    if (want_mode != cur_pipe_mode) {
-                        if (cur_pipe_mode == 3u || cur_pipe_mode == 4u || want_mode == 4u) {
-                            cur_extra_tex = UINT64_MAX;
-                            cur_mask_tex = UINT64_MAX;
-                            cur_yuv_p0 = UINT64_MAX;
-                            cur_yuv_p1 = UINT64_MAX;
-                            cur_yuv_p2 = UINT64_MAX;
-                            cur_yuv_mask = UINT64_MAX;
-                        }
-                        if (want_mode == 1u || want_mode == 4u) {
-                            lnv_gpu_cmd_set_vertex_buffer(use_cmd, 0u, inst_tr.buffer, inst_tr.offset);
-                        } else {
-                            lnv_gpu_cmd_set_vertex_buffer(use_cmd, 0u, path_tr.buffer, path_tr.offset);
-                        }
-                    }
-                    cur_pipe_mode = want_mode;
-                    cur_blend = head->blend;
-                    if (want_mode == 1u) {
-                        lnv_gpu_cmd_set_pipeline(use_cmd, used_pipes[pfi][cur_blend]);
-                    } else if (want_mode == 4u) {
-                        lnv_gpu_cmd_set_pipeline(use_cmd, used_yuv_pipes[pfi][cur_blend]);
-                    } else {
-                        lnv_gpu_cmd_set_pipeline(use_cmd, used_path_pipes[pfi][cur_blend]);
-                    }
-                }
-                if (head->clip_chunk != cur_clip_chunk) {
-                    LnvGpuBindGroupEntry g0[2];
-                    LnvGpuBindGroupDesc g0d;
-                    cur_clip_chunk = head->clip_chunk;
-                    memset(g0, 0, sizeof(g0));
-                    g0[0].binding = 0u;
-                    g0[0].buffer = fp_trs[pidx].buffer;
-                    g0[0].offset = fp_trs[pidx].offset;
-                    g0[0].range = sizeof(LnvR2dFrameParams_);
-
-                    g0[1].binding = 1u;
-                    if (clip_chunk_count > 0u && cur_clip_chunk < clip_chunk_count) {
-                        g0[1].buffer = clip_trs[cur_clip_chunk].buffer;
-                        g0[1].offset = clip_trs[cur_clip_chunk].offset;
-                        g0[1].range = LNV_R2D_CLIP_BUF_BYTES;
-                    } else {
-                        g0[1].buffer = r->empty_clip_buf;
-                        g0[1].offset = 0u;
-                        g0[1].range = LNV_R2D_CLIP_BUF_BYTES;
-                    }
-                    g0d.entries = g0;
-                    g0d.entry_count = 2u;
-                    lnv_gpu_cmd_set_bind_group(use_cmd, 0u, &g0d);
-                }
-
-                if (want_mode == 3u) {
-                    LnvGpuBindGroupEntry g1[5];
-                    LnvGpuBindGroupDesc g1d;
-                    LnvGpuBindGroupEntry g2[1];
-                    LnvGpuBindGroupDesc g2d;
-                    LnvGpuTexture t0, t1, mask_t;
-                    uint32_t cus_slot = item_gpu_off[i];
-
-                    t0.id = head->custom_tex0_id != 0u ? head->custom_tex0_id : r->dummy_rgba_2d.id;
-                    t1.id = head->custom_tex1_id != 0u ? head->custom_tex1_id : r->dummy_rgba_2d.id;
-                    mask_t.id = head->mask_tex_id != 0u ? head->mask_tex_id : r->dummy_r8_2d.id;
-                    memset(g1, 0, sizeof(g1));
-                    g1[0].binding = 0u; g1[0].texture = t0;
-                    g1[1].binding = 1u; g1[1].texture = t1;
-                    g1[2].binding = 2u; g1[2].texture = mask_t;
-                    g1[3].binding = 3u; g1[3].sampler = r->smp_linear;
-                    g1[4].binding = 4u; g1[4].sampler = r->smp_nearest;
-                    g1d.entries = g1;
-                    g1d.entry_count = 5u;
-                    lnv_gpu_cmd_set_bind_group(use_cmd, 1u, &g1d);
-                    stats.texture_binds++;
-
-                    memset(g2, 0, sizeof(g2));
-                    g2[0].binding = 0u;
-                    if (head->custom_uniform_size > 0u) {
-                        uint32_t pad_sz = (head->custom_uniform_size + 15u) & ~15u;
-                        if (pad_sz < 16u) pad_sz = 16u;
-                        g2[0].buffer = custom_ubuf_trs[cus_slot].buffer;
-                        g2[0].offset = custom_ubuf_trs[cus_slot].offset;
-                        g2[0].range = pad_sz;
-                    } else {
-                        g2[0].buffer = r->empty_custom_ubuf;
-                        g2[0].offset = 0u;
-                        g2[0].range = LNV_CANVAS_MAX_CUSTOM_UNIFORM_SIZE;
-                    }
-                    g2d.entries = g2;
-                    g2d.entry_count = 1u;
-                    lnv_gpu_cmd_set_bind_group(use_cmd, 2u, &g2d);
-                } else if (want_mode == 4u) {
-                    if (head->extra_tex_id != cur_yuv_p0 || head->custom_tex0_id != cur_yuv_p1 ||
-                        head->custom_tex1_id != cur_yuv_p2 || head->mask_tex_id != cur_yuv_mask) {
-                        LnvGpuBindGroupEntry g1[6];
-                        LnvGpuBindGroupDesc g1d;
-                        LnvGpuTexture p0_t, p1_t, p2_t, mask_t;
-                        cur_yuv_p0 = head->extra_tex_id;
-                        cur_yuv_p1 = head->custom_tex0_id;
-                        cur_yuv_p2 = head->custom_tex1_id;
-                        cur_yuv_mask = head->mask_tex_id;
-                        p0_t.id = cur_yuv_p0 != 0u ? cur_yuv_p0 : r->dummy_rgba_2d.id;
-                        p1_t.id = cur_yuv_p1 != 0u ? cur_yuv_p1 : r->dummy_r8_2d.id;
-                        p2_t.id = cur_yuv_p2 != 0u ? cur_yuv_p2 : r->dummy_r8_2d.id;
-                        mask_t.id = cur_yuv_mask != 0u ? cur_yuv_mask : r->dummy_r8_2d.id;
-                        memset(g1, 0, sizeof(g1));
-                        g1[0].binding = 0u; g1[0].texture = p0_t;
-                        g1[1].binding = 1u; g1[1].texture = p1_t;
-                        g1[2].binding = 2u; g1[2].texture = p2_t;
-                        g1[3].binding = 3u; g1[3].texture = mask_t;
-                        g1[4].binding = 4u; g1[4].sampler = r->smp_linear;
-                        g1[5].binding = 5u; g1[5].sampler = r->smp_nearest;
-                        g1d.entries = g1;
-                        g1d.entry_count = 6u;
-                        lnv_gpu_cmd_set_bind_group(use_cmd, 1u, &g1d);
-                        stats.texture_binds++;
-                    }
-                } else {
-                    uint64_t want_extra = (head->draw_kind == LNV_R2D_DRAW_PATH) ? 0u : head->extra_tex_id;
-                    if (want_extra != cur_extra_tex || head->mask_tex_id != cur_mask_tex) {
-                        LnvGpuBindGroupEntry g1[9];
-                        LnvGpuBindGroupDesc g1d;
-                        LnvGpuTexture extra, mask_t;
-                        LnvGpuTexture a8_0 = r->atlases[LNV_R2D_ATLAS_FMT_A8].array_count > 0u
-                                                 ? r->atlases[LNV_R2D_ATLAS_FMT_A8].arrays[0].tex : r->dummy_a8_arr;
-                        LnvGpuTexture a8_1 = r->atlases[LNV_R2D_ATLAS_FMT_A8].array_count > 1u
-                                                 ? r->atlases[LNV_R2D_ATLAS_FMT_A8].arrays[1].tex : r->dummy_a8_arr;
-                        LnvGpuTexture rgba_0 = r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].array_count > 0u
-                                                   ? r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].arrays[0].tex : r->dummy_rgba_arr;
-                        LnvGpuTexture rgba_1 = r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].array_count > 1u
-                                                   ? r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].arrays[1].tex : r->dummy_rgba_arr;
-                        cur_extra_tex = want_extra;
-                        cur_mask_tex = head->mask_tex_id;
-                        extra.id = cur_extra_tex != 0u ? cur_extra_tex : r->dummy_rgba_2d.id;
-                        mask_t.id = cur_mask_tex != 0u ? cur_mask_tex : r->dummy_r8_2d.id;
-                        memset(g1, 0, sizeof(g1));
-                        g1[0].binding = 0u; g1[0].texture = r->ramp_tex;
-                        g1[1].binding = 1u; g1[1].texture = a8_0;
-                        g1[2].binding = 2u; g1[2].texture = a8_1;
-                        g1[3].binding = 3u; g1[3].texture = rgba_0;
-                        g1[4].binding = 4u; g1[4].texture = rgba_1;
-                        g1[5].binding = 5u; g1[5].texture = extra;
-                        g1[6].binding = 6u; g1[6].sampler = r->smp_linear;
-                        g1[7].binding = 7u; g1[7].sampler = r->smp_nearest;
-                        g1[8].binding = 8u; g1[8].texture = mask_t;
-                        g1d.entries = g1;
-                        g1d.entry_count = 9u;
-                        lnv_gpu_cmd_set_bind_group(use_cmd, 1u, &g1d);
-                        stats.texture_binds++;
-                    }
-                }
-                if (head->scissor[0] != cur_scissor[0] || head->scissor[1] != cur_scissor[1] ||
-                    head->scissor[2] != cur_scissor[2] || head->scissor[3] != cur_scissor[3]) {
-                    cur_scissor[0] = head->scissor[0];
-                    cur_scissor[1] = head->scissor[1];
-                    cur_scissor[2] = head->scissor[2];
-                    cur_scissor[3] = head->scissor[3];
-                    lnv_gpu_cmd_set_scissor(use_cmd, cur_scissor[0], cur_scissor[1], cur_scissor[2], cur_scissor[3]);
-                }
-
-                if (want_mode == 1u || want_mode == 4u) {
-                    lnv_gpu_cmd_draw(use_cmd, 4u, j - i, 0u, item_gpu_off[i]);
-                } else if (want_mode == 2u) {
-                    if (batch_path_verts > 0u) {
-                        lnv_gpu_cmd_draw(use_cmd, batch_path_verts, 1u, item_gpu_off[i], 0u);
-                    }
-                } else {
-                    lnv_gpu_cmd_draw(use_cmd, 4u, 1u, 0u, item_gpu_off[i]);
-                }
-                stats.batches++;
-                i = j;
-            }
+            r2d_draw_items(&exec, pass_item_off[pidx], pass_item_off[pidx] + p->item_count, p, p, &fp_trs[pidx]);
         }
 
         lnv_gpu_cmd_end_render_pass(use_cmd);

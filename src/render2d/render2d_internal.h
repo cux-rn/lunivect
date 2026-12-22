@@ -56,6 +56,8 @@
 #define LNV_R2D_CLIP_FLAG_SDF 1u
 #define LNV_R2D_CLIP_FLAG_MASK 2u
 #define LNV_R2D_BLEND_COUNT 4u
+#define LNV_R2D_BLEND_ERASE LNV_R2D_BLEND_COUNT          /* dst * (1 - src.a), for custom items only */
+#define LNV_R2D_BLEND_STATE_COUNT (LNV_R2D_BLEND_COUNT + 1u)
 #define LNV_R2D_TARGET_FMT_COUNT 6u    /* 0..4 user color formats, 5 = R8_UNORM internal mask */
 #define LNV_R2D_LAYER_POOL_IDLE_FRAMES 180u /* release idle pooled textures unused for >= 180 frames */
 
@@ -92,7 +94,7 @@ typedef struct LnvR2dCustomInst_ {
 typedef struct LnvR2dShaderRec_ {
     LnvGpuShader ps;
     uint32_t uniform_size;
-    LnvGpuPipeline pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
+    LnvGpuPipeline pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_STATE_COUNT];
     char debug_name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvR2dShaderRec_;
 
@@ -206,6 +208,7 @@ typedef struct LnvR2dFilterStep_ {
 typedef struct LnvR2dFilterChain_ {
     uint32_t count;
     LnvR2dBox_ clip;           /* the visible area: what a texture too small for everything must hold */
+    bool keeps_opaque;         /* what is opaque stays opaque: no shadow, outline, fade or change of alpha */
     LnvR2dFilterStep_ steps[LNV_CANVAS_MAX_LAYER_FILTERS];
 } LnvR2dFilterChain_;
 
@@ -245,6 +248,14 @@ typedef struct LnvR2dFilterParams_ {
     LnvR2dFilterRows_ rows;
 } LnvR2dFilterParams_;
 
+/* cbuffer LnvCustomUniforms in shaders/render2d_backdrop.hlsl. */
+typedef struct LnvR2dBackdropParams_ {
+    float map[4];
+    float lim[4];
+    float radii[4];
+    float mode[4];
+} LnvR2dBackdropParams_;
+
 /* What a filter pass runs; arena-allocated, referenced by LnvR2dPass_::filter. */
 typedef struct LnvR2dFilterDraw_ {
     LnvR2dFilterShader_ shader;
@@ -254,6 +265,17 @@ typedef struct LnvR2dFilterDraw_ {
     LnvGpuBuffer ubuf;
     uint64_t ubuf_offset;
 } LnvR2dFilterDraw_;
+
+/* What a backdrop shows: the first items of these passes, one over the other. Arena-allocated. */
+typedef struct LnvR2dReplay_ {
+    uint32_t count;
+    bool clear_to_canvas;      /* starts with the clear colour of the main target instead of transparency */
+    struct {
+        uint32_t pass;
+        uint32_t item_count;
+        LnvGpuTransient fp;    /* filled in by lnv_render2d_end */
+    } segs[LNV_CANVAS_MAX_LAYER_DEPTH + 1u];
+} LnvR2dReplay_;
 
 /* Recorded render pass node (pass 0 = main target; passes 1..N = offscreen layers / R8 masks).
  * Passes run in the order in which their recording was finished (lnv_r2d_pass_complete_): whatever a pass
@@ -276,6 +298,7 @@ typedef struct LnvR2dPass_ {
     bool took_released;        /* reuses a texture an earlier pass of this canvas released */
     uint32_t retained;         /* > 0: lnv_r2d_pass_release_ is ignored */
     LnvR2dFilterDraw_ *filter; /* non-NULL: a filter pass; it has no draw items */
+    LnvR2dReplay_ *replay;     /* non-NULL: a backdrop; it draws items of other passes */
 } LnvR2dPass_;
 
 /* Cached gradient ramp row. */
@@ -494,6 +517,7 @@ struct LnvRender2D {
     LnvGpuPipeline pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
     LnvGpuPipeline path_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
     LnvGpuPipeline yuv_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
+    LnvR2dShaderRec_ backdrop_shader;   /* created on first use */
     LnvGpuShader filter_vs;    /* layer filters: created on first use */
     LnvGpuShader filter_ps[LNV_R2D_FILTER_PS_COUNT];
     LnvGpuPipeline filter_pipelines[LNV_R2D_FILTER_PS_COUNT][LNV_R2D_TARGET_FMT_COUNT];
@@ -611,8 +635,17 @@ LnvResult lnv_r2d_filter_validate_(LnvRender2D *r, const LnvFilterOp *ops, uint3
 LnvResult lnv_r2d_filter_resolve_(LnvCanvas *c, const LnvFilterOp *ops, uint32_t count, const LnvMat3 *phys,
                                   bool has_bounds, LnvR2dBox_ bounds, LnvR2dBox_ clip, LnvR2dFilterChain_ **out_chain,
                                   LnvR2dBox_ *out_layer);
+/* The same for a backdrop: `root` is all there is of it, and `bounds`, inside of it, the shape it is drawn into. */
+LnvResult lnv_r2d_backdrop_resolve_(LnvCanvas *c, const LnvFilterOp *ops, uint32_t count, const LnvMat3 *phys,
+                                    LnvR2dBox_ root, LnvR2dBox_ bounds, LnvR2dBox_ clip, LnvR2dFilterChain_ **out_chain,
+                                    LnvR2dBox_ *out_area);
 /* Append the chain's passes behind `layer_pass` and say how to draw the result into the parent. */
 LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint32_t layer_pass, LnvR2dFilterOut_ *out);
+/* Append a pass that shows `area` of what is visible in front of the current position: `passes`, innermost
+ * first, as recorded so far. */
+LnvResult lnv_r2d_backdrop_replay_(LnvCanvas *c, const uint32_t *passes, uint32_t count, LnvR2dBox_ area, uint32_t *out_pass);
+/* The shader record of lnv_canvas_draw_backdrop, created on first use. */
+LnvResult lnv_r2d_backdrop_shader_(LnvRender2D *r, LnvR2dShaderRec_ **out);
 LnvResult lnv_r2d_filter_prepare_(LnvRender2D *r, uint64_t *upload_bytes);
 void lnv_r2d_filter_draw_(LnvRender2D *r, const LnvR2dFilterDraw_ *d, LnvGpuCommandBuffer *cmd);
 void lnv_r2d_filter_destroy_(LnvRender2D *r);

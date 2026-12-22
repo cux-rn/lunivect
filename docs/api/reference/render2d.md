@@ -603,6 +603,30 @@ LNV_INLINE LnvFilterOp lnv_filter_noise(float amount)
 
 Grey grain of one DIP. @stability experimental
 
+#### `LnvCanvasBackdrop`
+
+```c
+typedef struct LnvCanvasBackdrop {
+    uint32_t size;                   /* = sizeof(LnvCanvasBackdrop) */
+    LnvRect rect;                    /* DIP in the current transform */
+    LnvCornerRadii radii;            /* DIP */
+    const LnvFilterOp *filters;      /* applied to the backdrop in order; copied */
+    uint32_t filter_count;           /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
+    float opacity;                   /* 0 = the backdrop as it was .. 1 = only the filtered one */
+} LnvCanvasBackdrop;
+```
+
+A filtered copy of what is behind a shape: frosted glass (RFC-0029 §4.1). @stability experimental
+
+#### `lnv_canvas_backdrop_default`
+
+```c
+LNV_INLINE LnvCanvasBackdrop lnv_canvas_backdrop_default(void)
+;
+```
+
+Return a backdrop with sharp corners, opacity 1, no filters and an empty rectangle. @stability experimental
+
 ```c
 #define LNV_CANVAS_MAX_PATH_POINTS 65536u
 ```
@@ -649,6 +673,34 @@ LNV_ERR_LIMIT_EXCEEDED.
 @ownership Borrows `layer` for the call.
 @thread owner thread
 @stability stable
+
+#### `lnv_canvas_draw_backdrop`
+
+```c
+LNV_API void lnv_canvas_draw_backdrop(LnvCanvas *canvas, const LnvCanvasBackdrop *backdrop);
+```
+
+Replace what this canvas shows inside a rounded rectangle by a filtered copy of itself: frosted glass with a
+blur, a tinted, brightened or grey area with other filters (RFC-0029 §4). Draw the glass' own colour, border and
+content over it afterwards. For another shape, draw it under lnv_canvas_push_clip_path.
+
+The backdrop is everything drawn on the canvas so far, including earlier backdrops, up to the nearest
+enclosing layer with an opacity below 1, a blend mode or filters: of such a layer it sees only the layer's own
+content. A blur takes in what is really around the rectangle, and repeats the last pixels where the canvas
+ends; with a tile mode other than DECAL it repeats the edge of the rectangle instead and ignores what is
+outside. lnv_canvas_push_opacity applies, lnv_canvas_push_blend does not. Filters that make the backdrop
+translucent (shadow, outline, fade, a change of alpha) let the original show through.
+
+What was on the target before this canvas (LNV_GPU_LOAD_LOAD) is not part of the backdrop. To have glass over
+video or a 3D scene, draw that into the canvas as a texture.
+
+Costs a second drawing of everything recorded so far, clipped to the rectangle and the reach of the filters,
+plus the filter passes, for each call: use it for a few large surfaces, not for every row of a list.
+@param backdrop Descriptor (size checked with LNV_DESC_HAS).
+@return void (errors recorded on canvas; LNV_ERR_UNSUPPORTED if built with LNV_RENDER2D_FILTERS=OFF).
+@ownership Borrows `backdrop` and its filters for the call.
+@thread owner thread
+@stability experimental
 
 #### `lnv_canvas_pop`
 

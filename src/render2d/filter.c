@@ -12,6 +12,7 @@
 #include "render2d_internal.h"
 
 #if LNV_RENDER2D_HAS_FILTERS
+#  include "shaders/generated/render2d_backdrop.h"
 #  include "shaders/generated/render2d_filter.h"
 #endif
 
@@ -341,6 +342,21 @@ static LnvR2dBox_ r2d_flt_step_extent(const LnvR2dFilterStep_ *s, LnvR2dBox_ in)
     }
 }
 
+/* Grid on which `sigma` pixels are at most R2D_BLUR_MAX_TEXELS cells. */
+static int32_t r2d_flt_blur_grid(float sigma)
+{
+    int32_t n = 1;
+    while (sigma > R2D_BLUR_MAX_TEXELS * (float)n) n *= 2;
+    return n;
+}
+
+/* What a blur of `out` reads, including the grid cells it is rounded to. */
+static LnvR2dBox_ r2d_flt_blur_input(const LnvR2dFilterStep_ *s, LnvR2dBox_ out)
+{
+    return r2d_flt_box_grow(out, r2d_flt_blur_reach(s->sigma_x) + 2 * r2d_flt_blur_grid(s->sigma_x),
+                    r2d_flt_blur_reach(s->sigma_y) + 2 * r2d_flt_blur_grid(s->sigma_y));
+}
+
 /* The area of a step's input that contributes to `out` of its result; `extent` is all of the input. */
 static LnvR2dBox_ r2d_flt_step_need(const LnvR2dFilterStep_ *s, LnvR2dBox_ out, LnvR2dBox_ extent)
 {
@@ -349,6 +365,7 @@ static LnvR2dBox_ r2d_flt_step_need(const LnvR2dFilterStep_ *s, LnvR2dBox_ out, 
     switch (s->kind) {
     case LNV_FILTER_GAUSSIAN_BLUR:
         if (s->mode == LNV_FILTER_TILE_REPEAT) return extent;   /* reads the opposite edge */
+        if (s->mode != LNV_FILTER_TILE_DECAL) return r2d_flt_blur_input(s, out);   /* complete: r2d_flt_tile can be skipped */
         return r2d_flt_box_grow(out, r2d_flt_blur_reach(s->sigma_x), r2d_flt_blur_reach(s->sigma_y));
     case LNV_FILTER_DROP_SHADOW:
     case LNV_FILTER_INNER_SHADOW:
@@ -365,9 +382,35 @@ static LnvR2dBox_ r2d_flt_step_need(const LnvR2dFilterStep_ *s, LnvR2dBox_ out, 
     }
 }
 
-LnvResult lnv_r2d_filter_resolve_(LnvCanvas *c, const LnvFilterOp *ops, uint32_t count, const LnvMat3 *phys,
-                                  bool has_bounds, LnvR2dBox_ bounds, LnvR2dBox_ clip, LnvR2dFilterChain_ **out_chain,
-                                  LnvR2dBox_ *out_layer)
+static bool r2d_flt_keeps_opaque(const LnvR2dFilterChain_ *ch)
+{
+    uint32_t i;
+    for (i = 0u; i < ch->count; ++i) {
+        const LnvR2dFilterStep_ *s = &ch->steps[i];
+        const float *a = &s->p.matrix[15];
+        switch (s->kind) {
+        case LNV_FILTER_GAUSSIAN_BLUR:
+        case LNV_FILTER_MORPHOLOGY:
+        case LNV_FILTER_NOISE:
+            break;
+        case LNV_FILTER_COLOR_MATRIX:
+            if (a[0] != 0.0f || a[1] != 0.0f || a[2] != 0.0f || a[3] != 1.0f || a[4] != 0.0f) return false;
+            break;
+        case LNV_FILTER_COLOR_LUT:
+            if (s->mode == LNV_FILTER_LUT_CURVES) return false;   /* its alpha column is not known here */
+            break;
+        default:
+            return false;
+        }
+    }
+    return true;
+}
+
+/* `root` != NULL: a backdrop. Its blurs see what is really around `bounds`; where that ends, at the edges of
+ * `root`, the last pixels repeat. A blur that asks for an edge gets the one of `bounds`. */
+static LnvResult r2d_flt_resolve(LnvCanvas *c, const LnvFilterOp *ops, uint32_t count, const LnvMat3 *phys,
+                                 const LnvR2dBox_ *root, bool has_bounds, LnvR2dBox_ bounds, LnvR2dBox_ clip,
+                                 LnvR2dFilterChain_ **out_chain, LnvR2dBox_ *out_layer)
 {
     LnvRender2D *r = c->r2d;
     LnvR2dFilterChain_ *ch;
@@ -390,6 +433,7 @@ LnvResult lnv_r2d_filter_resolve_(LnvCanvas *c, const LnvFilterOp *ops, uint32_t
     if (n == 0u) return LNV_OK;
     ch->count = n;
     ch->clip = clip;
+    ch->keeps_opaque = r2d_flt_keeps_opaque(ch);
 
     if (!has_bounds) {
         /* The content is unlimited, except that repeating an edge needs one: then it is the clip. */
@@ -399,8 +443,12 @@ LnvResult lnv_r2d_filter_resolve_(LnvCanvas *c, const LnvFilterOp *ops, uint32_t
             bounds.x1 = bounds.y1 = LNV_R2D_BOX_LIMIT;
         }
     }
-    extent = bounds;
+    extent = root != NULL ? *root : bounds;
     for (i = 0u; i < n; ++i) {
+        if (root != NULL && ch->steps[i].kind == LNV_FILTER_GAUSSIAN_BLUR) {
+            if (ch->steps[i].mode == LNV_FILTER_TILE_DECAL) ch->steps[i].mode = LNV_FILTER_TILE_CLAMP;
+            else extent = bounds;
+        }
         ch->steps[i].extent = extent;
         extent = r2d_flt_step_extent(&ch->steps[i], extent);
         ch->steps[i].need = extent;   /* narrowed below */
@@ -416,6 +464,20 @@ LnvResult lnv_r2d_filter_resolve_(LnvCanvas *c, const LnvFilterOp *ops, uint32_t
     *out_layer = r2d_flt_box_empty(need) ? need : r2d_flt_box_fit(need, clip, r->caps.max_texture_2d);
     *out_chain = ch;
     return LNV_OK;
+}
+
+LnvResult lnv_r2d_filter_resolve_(LnvCanvas *c, const LnvFilterOp *ops, uint32_t count, const LnvMat3 *phys,
+                                  bool has_bounds, LnvR2dBox_ bounds, LnvR2dBox_ clip, LnvR2dFilterChain_ **out_chain,
+                                  LnvR2dBox_ *out_layer)
+{
+    return r2d_flt_resolve(c, ops, count, phys, NULL, has_bounds, bounds, clip, out_chain, out_layer);
+}
+
+LnvResult lnv_r2d_backdrop_resolve_(LnvCanvas *c, const LnvFilterOp *ops, uint32_t count, const LnvMat3 *phys,
+                                    LnvR2dBox_ root, LnvR2dBox_ bounds, LnvR2dBox_ clip, LnvR2dFilterChain_ **out_chain,
+                                    LnvR2dBox_ *out_area)
+{
+    return r2d_flt_resolve(c, ops, count, phys, &root, true, bounds, clip, out_chain, out_area);
 }
 
 /* ---- Recording the passes ------------------------------------------------------------------------ */
@@ -500,14 +562,6 @@ static LnvR2dFilterImage_ r2d_flt_pass(LnvR2dFilterBuilder_ *b, LnvR2dFilterShad
     out.ny = ny;
     out.coverage = coverage;
     return out;
-}
-
-/* Grid on which `sigma` pixels are at most R2D_BLUR_MAX_TEXELS cells. */
-static int32_t r2d_flt_blur_grid(float sigma)
-{
-    int32_t n = 1;
-    while (sigma > R2D_BLUR_MAX_TEXELS * (float)n) n *= 2;
-    return n;
 }
 
 /* Sigma left for the blur on that grid. Averaging n pixels has the variance (n^2 - 1) / 12 and linear
@@ -635,20 +689,15 @@ static LnvR2dFilterImage_ r2d_flt_morph(LnvR2dFilterBuilder_ *b, LnvR2dFilterIma
     return cur;
 }
 
-/* What a blur of `out` reads, including the grid cells it is rounded to. */
-static LnvR2dBox_ r2d_flt_blur_input(const LnvR2dFilterStep_ *s, LnvR2dBox_ out)
-{
-    return r2d_flt_box_grow(out, r2d_flt_blur_reach(s->sigma_x) + 2 * r2d_flt_blur_grid(s->sigma_x),
-                    r2d_flt_blur_reach(s->sigma_y) + 2 * r2d_flt_blur_grid(s->sigma_y));
-}
-
 /* Continue the image past its edges over everything the blur of `out` reads. */
 static LnvR2dFilterImage_ r2d_flt_tile(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_ src, const LnvR2dFilterStep_ *s, LnvR2dBox_ out)
 {
     /* On a side where the layer was not recorded up to its edge, that edge is out of reach. */
     LnvR2dBox_ edge = r2d_flt_box_intersect(s->extent, src.box);
+    LnvR2dBox_ input = r2d_flt_blur_input(s, out);
     LnvR2dFilterRows_ rows;
     LnvR2dFilterImage_ next;
+    if (input.x0 >= edge.x0 && input.y0 >= edge.y0 && input.x1 <= edge.x1 && input.y1 <= edge.y1) return src;
     memset(&rows, 0, sizeof(rows));
     rows.v[0][0] = (float)(edge.x0 - src.box.x0) / (float)src.tex_w;
     rows.v[0][1] = (float)(edge.y0 - src.box.y0) / (float)src.tex_h;
@@ -657,7 +706,7 @@ static LnvR2dFilterImage_ r2d_flt_tile(LnvR2dFilterBuilder_ *b, LnvR2dFilterImag
     rows.v[1][0] = (float)s->mode;
     rows.v[1][1] = 0.5f / (float)src.tex_w;
     rows.v[1][2] = 0.5f / (float)src.tex_h;
-    next = r2d_flt_pass(b, LNV_R2D_FILTER_PS_TILE, r2d_flt_blur_input(s, out), 1, 1, false, &src, NULL, 0.0f, 0.0f, &rows);
+    next = r2d_flt_pass(b, LNV_R2D_FILTER_PS_TILE, input, 1, 1, false, &src, NULL, 0.0f, 0.0f, &rows);
     r2d_flt_done(b, &src);
     return next;
 }
@@ -874,13 +923,53 @@ LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint3
     return LNV_OK;
 }
 
-/* ---- Execution (lnv_render2d_end) ----------------------------------------------------------------- */
-
 static LnvResult r2d_flt_shader(LnvRender2D *r, bool found, const LnvGpuShaderDesc *sd, LnvGpuShader *out)
 {
     if (!found) return lnv_r2d_fail_(r, LNV_ERR_UNSUPPORTED, "render2d: no filter shaders in this device's format");
     return lnv_gpu_shader_create(r->device, sd, out);
 }
+
+/* ---- Backdrops (lnv_canvas_draw_backdrop) --------------------------------------------------------- */
+
+LnvResult lnv_r2d_backdrop_replay_(LnvCanvas *c, const uint32_t *passes, uint32_t count, LnvR2dBox_ area, uint32_t *out_pass)
+{
+    LnvRender2D *r = c->r2d;
+    LnvR2dReplay_ *rp = (LnvR2dReplay_ *)lnv_arena_alloc(&r->frame_arena, sizeof(*rp), LNV_R2D_ALIGNOF(LnvR2dReplay_));
+    LnvResult res;
+    uint32_t i;
+    if (rp == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(rp, 0, sizeof(*rp));
+    rp->clear_to_canvas = passes[count - 1u] == 0u && c->load == LNV_GPU_LOAD_CLEAR;
+    for (i = count; i > 0u; --i) {
+        uint32_t items = r->passes[passes[i - 1u]].item_count;
+        if (items == 0u) continue;
+        rp->segs[rp->count].pass = passes[i - 1u];
+        rp->segs[rp->count].item_count = items;
+        rp->count++;
+    }
+    res = lnv_r2d_pass_acquire_(r, c->target_format, false, area.x0, area.y0, (uint32_t)(area.x1 - area.x0),
+                                (uint32_t)(area.y1 - area.y0), out_pass);
+    if (res != LNV_OK) return res;
+    r->passes[*out_pass].replay = rp;
+    lnv_r2d_pass_complete_(r, *out_pass);
+    return LNV_OK;
+}
+
+LnvResult lnv_r2d_backdrop_shader_(LnvRender2D *r, LnvR2dShaderRec_ **out)
+{
+    LnvR2dShaderRec_ *rec = &r->backdrop_shader;
+    if (rec->ps.id == 0u) {
+        LnvGpuShaderDesc sd;
+        LnvResult res = r2d_flt_shader(r, lnv_shader_render2d_backdrop_ps_backdrop(r->caps.shader_format, &sd), &sd, &rec->ps);
+        if (res != LNV_OK) return res;
+        rec->uniform_size = (uint32_t)sizeof(LnvR2dBackdropParams_);
+        (void)snprintf(rec->debug_name, sizeof(rec->debug_name), "render2d.backdrop");
+    }
+    *out = rec;
+    return LNV_OK;
+}
+
+/* ---- Execution (lnv_render2d_end) ----------------------------------------------------------------- */
 
 static LnvResult r2d_flt_pipeline(LnvRender2D *r, LnvR2dFilterShader_ which, LnvGpuFormat fmt, LnvGpuPipeline *out)
 {

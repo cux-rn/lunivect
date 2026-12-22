@@ -1,6 +1,6 @@
 # RFC-0029 · 视觉效果、材质与动效补齐
 
-- **状态**：Accepted（范围与架构，2026-12-21，Claude，PR #378；Rev 2 / `T6-FX-01` 已于 PR #382 定案并由 PR #386 合入；`T6-FX-02` 由 PR #392 定案；**`T6-FX-03` 第 1、2 部分的精确 API 见 §3.2.1、§3.2.2，2026-12-22 由 Claude 审定**）
+- **状态**：Accepted（范围与架构，2026-12-21，Claude，PR #378；Rev 2 / `T6-FX-01` 已于 PR #382 定案并由 PR #386 合入；`T6-FX-02` 由 PR #392 定案；**`T6-FX-03` 第 1、2 部分的精确 API 见 §3.2.1、§3.2.2，`T6-FX-05` 第 1 部分见 §4.1、§4.2，2026-12-22 由 Claude 审定**）
 - **任务**：`T6-RFC-03`（Rev 2 / `T6-FX-01` 已合入；`T6-FX-02` 精确 API 文档 PR）
 - **起草**：Neon（2026-12-21）
 - **审定**：Claude（2026-12-21，开放问题 `OQ-1`–`OQ-8` 定案见 §11，Rev 2 / `T6-FX-01` 已定案；`T6-FX-02` 精确 API 待审）
@@ -57,7 +57,7 @@
 本节记录已拍板的结论，后续章节直接按此展开设计，不在 §11 重复列为开放问题：
 
 - **A. 模糊算法（Rev 2 修订）**：半径固定且 `sigma_x == sigma_y` 时用 dual-Kawase（或 σ ≤ 6 px 两遍分离高斯）；**半径处于动画中，或 `sigma_x != sigma_y` 时，改用“降采样到工作 σ ≤ 4–6 px 再做分离高斯”**，避免 dual-Kawase 金字塔级间插值时 HDR 高光跳变。Smol Gaussian（4σ 截断 + B 样条放大）放 1.x。中间纹理用 `RGBA8_UNORM`（阴影/发光掩膜用 `R8_UNORM`）；各后端丢弃附件内容写法：**D3D12 `BEGINNING_ACCESS_TYPE_DISCARD`、D3D11 `ID3D11DeviceContext1::DiscardView`、Vulkan `DONT_CARE`、Metal MSAA 用 `memoryless` + `MultisampleResolve`、GLES3 `glInvalidateFramebuffer`**。
-- **B. 背景滤镜（Rev 2 补充）**：延迟切分渲染通道（遇到背景区域才结束当前通道，有 MSAA 先 resolve），只拷贝外接矩形并按滤镜依赖半径外扩防黑边/竖条；**组合滤镜自上而下传递输出范围（coverage），避免小面板对整屏模糊**；同层互不重叠区域分组共享快照；普通毛玻璃（`push_backdrop_*`）重叠时按绘制顺序分开处理（上层可见下层）；**液态玻璃（`draw_glass`）见决策 C（永远不采样别的玻璃）**；遵循 W3C Filter Effects Level 2 **Backdrop Root** 语义；调试构建统计每帧背景拷贝次数，超过每帧 8 个阈值时告警；背后内容与区域未变时复用上一帧缓存。
+- **B. 背景滤镜**（**2026-12-22 修订：改为“重放”，不切分通道、不拷贝，也不设每帧数量阈值，见 §4.2；下面是当时的方案，仅供对照**）：延迟切分渲染通道（遇到背景区域才结束当前通道，有 MSAA 先 resolve），只拷贝外接矩形并按滤镜依赖半径外扩防黑边/竖条；**组合滤镜自上而下传递输出范围（coverage），避免小面板对整屏模糊**；同层互不重叠区域分组共享快照；普通毛玻璃（`push_backdrop_*`）重叠时按绘制顺序分开处理（上层可见下层）；**液态玻璃（`draw_glass`）见决策 C（永远不采样别的玻璃）**；遵循 W3C Filter Effects Level 2 **Backdrop Root** 语义；调试构建统计每帧背景拷贝次数，超过每帧 8 个阈值时告警；背后内容与区域未变时复用上一帧缓存。
 - **C. 液态玻璃留 1.0（Rev 2 修订）**：**液态玻璃（`draw_glass`）永远不采样别的玻璃**——背景快照取在玻璃组绘制之前，同容器内多块玻璃靠 SDF smooth-min 融合；短边 `< 110 dp` 的小控件斜面宽度和折射高度按短边比例的平方缩小；提供 **Clear / Tinted** 两种变体（Clear 用于照片/视频上并加底暗化；小控件按背后亮度翻转亮暗外观）；高光随倾斜/触点移动 `<= 6 px`（减少动画时取消移动）；增加 `splay`（边缘高光展开）参数；OQ-2 默认值在 `T6-FX-05` 精确 API 文档 PR 统一参数化后重定（参考：IOR ≈ 1.52，色散默认 ≈ 0.10、超过 0.25 显廉价）。
 - **D. 阴影与发光（Rev 2 补充）**：平滑圆角矩形走 Raph Levien（2020）超椭圆距离场**解析阴影快路径**（无分支、无离屏，补内阴影、扩展与多层）；任意形状用 `R8` 单通道掩膜降采样模糊，按 `(形状哈希, 缩放, σ)` 缓存；内阴影/内发光复用反转掩膜，且**纹理边界外按 `1.0` 填充**，避免假亮边。
 - **E. 颜色矩阵与工作色彩空间（Rev 2 补充）**：采用 W3C `feColorMatrix` 亮度权重（`0.213 / 0.715 / 0.072`）及 CSS 亮度/对比度/饱和度/色相旋转定义；运算前解预乘、运算后重新预乘并截断。**滤镜链工作色彩空间**：默认按 CSS 滤镜函数规定（核对中，默认 sRGB），可选 `linearRGB`（SVG 默认 `color-interpolation-filters: linearRGB`，SVG 导入路径使用后者）；默认滤镜外扩参照 SVG `-10% / 120%`。单图元内联着色器计算，子树级才走离屏图层。
@@ -567,7 +567,7 @@ LNV_EXTERN_C_END
 ```
 
 **借用指针与 GPU 资源生命周期**：
-- `LnvCanvasLayer` 尾部的 `filters` / `bloom` / `masks` / `transform3d` / `mesh_warp` 以及 `LnvBackdropDesc.filters` 均为调用期借用指针，**在 `push_layer` / `push_backdrop_*` 调用当下即深拷贝参数阵列进命令缓冲**，调用返回后调用方即可释放栈/临时内存。
+- `LnvCanvasLayer` 尾部的 `filters` / `bloom` / `masks` / `transform3d` / `mesh_warp` 以及 `LnvCanvasBackdrop.filters` 均为调用期借用指针，**在 `push_layer` / `draw_backdrop` 调用当下即深拷贝参数阵列进命令缓冲**，调用返回后调用方即可释放栈/临时内存。
 - 滤镜引用的 GPU 资源（置换贴图、3D LUT 纹理、自定义着色器、图案图片）**必须存活至该帧提交（`lnv_render2d_end` / `lnv_gpu_end_frame`）结束**；若帧提交前资源句柄已失效/销毁，以 canvas 粘性错误报告（`LNV_ERR_STALE_HANDLE`）并跳过对应绘制，严禁悬空解引用或崩溃。
 
 ### 3.2 统一滤镜操作 `LnvFilterOp`
@@ -874,18 +874,50 @@ LNV_INLINE LnvSubtreeTextureDesc lnv_subtree_texture_desc_default(void);
 
 ## 4. 背景滤镜与液态玻璃材质（B, C, #2, #3）
 
-### 4.1 API 形态
+### 4.1 背景滤镜：精确 C API（`T6-FX-05` 第 1 部分，2026-12-22 审定）
 
 ```c
-#define LNV_CANVAS_MAX_BACKDROP_REGIONS_PER_FRAME 8u
+/** A filtered copy of what is behind a shape: frosted glass. @stability experimental */
+typedef struct LnvCanvasBackdrop {
+    uint32_t size;                   /* = sizeof(LnvCanvasBackdrop) */
+    LnvRect rect;                    /* DIP in the current transform */
+    LnvCornerRadii radii;            /* DIP */
+    const LnvFilterOp *filters;      /* applied to the backdrop in order; copied */
+    uint32_t filter_count;           /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
+    float opacity;                   /* 0 = the backdrop as it was .. 1 = only the filtered one */
+} LnvCanvasBackdrop;
 
-typedef struct LnvBackdropDesc {
-    uint32_t size;                     /* = sizeof(LnvBackdropDesc) */
-    const LnvLayerFilterChain *filters;
-    uint32_t group_id;                 /* 0 = auto; nonzero groups non-overlapping regions */
-    uint32_t flags;                    /* LNV_BACKDROP_DISABLE_CACHE etc. */
-} LnvBackdropDesc;
+LNV_INLINE LnvCanvasBackdrop lnv_canvas_backdrop_default(void);
+LNV_API void lnv_canvas_draw_backdrop(LnvCanvas *canvas, const LnvCanvasBackdrop *backdrop);
+```
 
+典型用法：先画背后的内容，调用 `lnv_canvas_draw_backdrop`（模糊加提高饱和度），再在上面画半透明底色、边框和内容。
+
+1. **一次绘制，不是 push/pop**（替换初稿的 `push_backdrop_rect` / `push_backdrop_path` / `pop_backdrop`）。它只负责“把这块地方换成过滤后的样子”，底色和内容由应用接着画，不需要成对调用。其他形状套在 `lnv_canvas_push_clip_path` 里画。
+2. **替换，不是覆盖**：过滤后的背景取代原来的内容。画布或所在图层是半透明的时候，普通叠加会让清晰的原图从模糊图下面透出来，所以先擦除、再相加。滤镜链里有投影、描边、渐隐或会改变透明度的矩阵和曲线时，说明应用想要半透明的结果，这时叠加在原图上。
+3. **边缘**：模糊默认取矩形外真实的内容，到画布或根图层的边缘后重复最后一排像素。模糊的 `tile_mode` 设成 `CLAMP`、`MIRROR` 或 `REPEAT` 时只用矩形内的内容，旁边有明亮的东西经过也不会透进来。
+4. **能看到什么**（W3C Filter Effects Level 2 的 Backdrop Root）：画布上目前为止画过的一切，包括先画的背景滤镜（上层能看到下层）。最近的、`opacity < 1`、有滤镜或混合模式不是 `NORMAL` 的外层图层是界限：只能看到这个图层自己的内容，否则透明度会被算两次。只用来分组的图层，以及嵌套路径裁剪产生的内部图层，会被看穿。
+   - 与 W3C 的差别：矩形、圆角和路径裁剪不构成界限，它们只限制玻璃显示在哪里，不限制玻璃看到什么。嵌套路径裁剪时，外层裁剪也只作用于结果。
+5. `lnv_canvas_push_opacity` 与 `opacity` 相乘；`lnv_canvas_push_blend` 不起作用。
+6. 目标用 `LNV_GPU_LOAD_LOAD` 打开时，画布之前就有的内容不属于背景。要让玻璃盖在视频或 3D 上，把它们作为画布的第一张图画进来（`lnv_canvas_draw_yuv`、`lnv_canvas_draw_texture`）。
+7. `LNV_RENDER2D_FILTERS=OFF` 时记录 `LNV_ERR_UNSUPPORTED`，不会静默画错。
+
+### 4.2 实现：重放，不拷贝
+
+初稿要求切分渲染通道、再拷贝外接矩形。这在交换链上做不到：各后端的交换链图像只能当渲染目标，不能采样，也不能当拷贝源（D3D11/12 `RENDER_TARGET_OUTPUT`、Vulkan `COLOR_ATTACHMENT`、Metal `framebufferOnly`）。全部改成先画到中间纹理，会让不用玻璃的帧也多一次整屏拷贝；移动 GPU 上切分主通道还要整屏写回再读入。因此改为：
+
+1. **重放**：记录到 `lnv_canvas_draw_backdrop` 时，新建一个只有玻璃大小（加上滤镜需要的外扩）的离屏通道，用同一批实例数据把当前通道和各层祖先通道里已经记录的条目再画一遍，跑滤镜链，结果作为一个条目画回去。主通道不切分，不使用本功能的帧 GPU 命令不变。
+2. **通道执行顺序**改为“录制完成的先后”：图层在 `pop` 时完成，裁剪蒙版在压栈时完成，滤镜和重放在创建时完成，主通道最后。每个通道只读取更早完成的通道，所以天然是正确的顺序。原来“深度优先”的规则（`RFC-0007`）在重放里不成立：玻璃所在图层的兄弟图层必须先画完。
+3. **范围自下而上传递**：重放和每一步滤镜只算最终看得见的部分所需要的像素，小面板不会让整屏参与模糊。
+4. **纹理池**：中间纹理按尺寸分桶复用，面板连续改变大小时显存不增长（有测试）；设备丢失后随其他内部资源一起重建。
+5. **不设每帧数量上限**：初稿的上限 8 会让第 9 块玻璃悄悄变成纯色。代价如实写在头文件里：每块玻璃要重画它背后的内容，再加几个滤镜通道。`LnvRender2DStats::filter_passes` 可以看到通道数。
+6. **以后再做**：背后内容不变时复用上一帧的结果；重放时跳过与玻璃不相交的条目；相邻玻璃共享一次重放。先有实测瓶颈再加。
+
+### 4.3 液态玻璃（决策 C）
+
+以下 C 声明是初稿，精确 API 随 `T6-FX-05` 第 2 部分定案。背景的取得方式同 §4.2：重放到玻璃组开始之前为止，因此不会采样别的玻璃。
+
+```c
 typedef struct LnvGlassStyle {
     uint32_t size;                     /* = sizeof(LnvGlassStyle) */
     float bevel_width_dp;              /* SDF bevel zone width (default proposed in OQ-2) */
@@ -893,7 +925,7 @@ typedef struct LnvGlassStyle {
     float refraction_strength;         /* refraction displacement strength */
     bool  allow_foldover;              /* mirror-ring compression near edge */
     float dispersion;                  /* chromatic dispersion; default tiny, off on low-end */
-    float preblur_sigma_px;            /* dual-Kawase pre-blur radius */
+    float preblur_sigma_px;            /* pre-blur sigma */
     float specular_intensity;          /* directional highlight strength */
     float rim_light_intensity;         /* Fresnel/rim light strength */
     LnvVec2 light_dir;                 /* normalized light direction */
@@ -903,18 +935,7 @@ typedef struct LnvGlassStyle {
     uint32_t quality_flags;            /* AUTO / FORCE_LOW_END */
 } LnvGlassStyle;
 
-/** Initialize LnvBackdropDesc / LnvGlassStyle with defaults (OQ-2 initial values). @thread any @ownership Pure value. */
-LNV_INLINE LnvBackdropDesc lnv_backdrop_desc_default(void);
 LNV_INLINE LnvGlassStyle lnv_glass_style_default(void);
-
-/** `shape == NULL` means sharp 90-degree corners (zero radius). `desc` / `desc->filters` are copied on push.
- *  @thread owner thread @ownership Borrows `canvas`, `shape`, `desc`. Sticky error on canvas. */
-LNV_API void lnv_canvas_push_backdrop_rect(LnvCanvas *canvas, LnvRect rect,
-                                           const LnvCornerShape *shape,
-                                           const LnvBackdropDesc *desc);
-LNV_API void lnv_canvas_push_backdrop_path(LnvCanvas *canvas, const LnvPathData *path,
-                                           const LnvBackdropDesc *desc);
-LNV_API void lnv_canvas_pop_backdrop(LnvCanvas *canvas);
 
 /** `shape == NULL` means sharp 90-degree corners. `style` is copied on call. */
 LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
@@ -922,19 +943,7 @@ LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
                                    const LnvGlassStyle *style);
 ```
 
-### 4.2 修订 `RFC-0007` 的“不读背景”假设与 Backdrop Root
-
-1. 修订 `docs/rfc/0007-render2d-api.md:342`：普通离屏图层仍保持“不读取背景”；仅显式调用 `push_backdrop_*` / `draw_glass` 或需要读目标像素的扩展混合模式（§5.1）时，允许切分当前渲染通道并拷贝**外接矩形 + 模糊外扩像素**。
-2. **Backdrop Root（W3C Filter Effects Level 2）**：若祖先满足以下任一条件，建立新的 Backdrop Root，后代背景滤镜仅采样该根内部已绘内容，防止透明度被双重施加：根画布、`opacity < 1.0`、`filter != none`、`mask`、`clip-path != none`、`backdrop-filter != none`、`mix-blend-mode != normal`。
-3. **分组与重叠规则（Rev 2 修订）**：同层级内互不重叠的 `group_id`（或自动判定不重叠）区域共享一次切分与一份降采样金字塔；**普通毛玻璃（`push_backdrop_*`）重叠时按绘制序分开处理（上层可见下层）**；**液态玻璃（`draw_glass`）永远不采样别的玻璃**——背景快照取在玻璃组绘制之前，同容器多块玻璃通过 SDF smooth-min 融合（§4.3）。
-4. **背景放大镜（Rev 2）**：作为背景滤镜操作提供局部放大 + 羽化边缘（取色器、文本选择放大镜），复用液态玻璃折射采样。
-5. **纹理池分桶与覆盖范围传递（Rev 2）**：中间纹理按尺寸分桶（向上取 64 px 或 2 的幂），略小区域经 UV 缩放复用；设显存上限与淘汰策略（防范类似 Flutter `flutter#198336` 连续缩放暴涨至 2.3 GB 的故障，**把“窗口与面板连续缩放时显存不随帧增长”列为必测场景**）。组合滤镜自上而下传递输出范围（防范 `flutter#196728` 小面板整屏模糊）；脏区按滤镜依赖半径扩张（防移动型滤镜产生未模糊竖条）。
-6. **每帧上限与调试计数**：默认单帧最多 `8` 个背景滤镜区域（超限截断至纯色回退并记 `LNV_LOG_WARN`）；调试构建统计每帧背景拷贝次数，超过阈值告警。
-7. **脏区缓存与动画指引**：若当前外扩矩形内的背后内容绘制哈希、尺寸与滤镜参数均未变化，则直接复用上一帧快照。**淡入淡出玻璃应动画化图层 `opacity`**；半径动画或非对称 σ 自动切换至“降采样到工作 σ ≤ 4–6 px 再分离高斯”（决策 A）。
-8. **设备丢失与交换链重建**：所有背景快照、模糊金字塔、`R8` 阴影掩膜缓存与反馈纹理归 `LnvRender2D` 内部池托管，监听 GPU 设备恢复标志，在设备丢失/重建后的首帧清空全部池条目并按需重新分配。
-
-### 4.3 液态玻璃（决策 C）
-
+- **背景放大镜**（取色器、文本选择放大镜）复用液态玻璃的折射采样：局部放大加羽化边缘。
 - 由 `LnvCornerShape` 的解析 SDF 梯度与斜面函数求出法线（零法线贴图开销），对预模糊背景纹理做折射 UV 偏移（可选色散时 R/G/B 三通道微小偏移，低端档位自动退回单次采样）；
 - **自适应着色**：在最小金字塔级采样区域平均亮度，按 WCAG 4.5:1 对比度动态微调着色透明度；若极限情况下（如极高对比度条纹背景）仅靠微调着色仍无法达 4.5:1，则抬升着色不透明度至可调主题令牌安全阈值（默认 `0.78`，不写死）或向不透明回退底色插值，并在文档明示此回退；
 - **减少透明效果**：直接绘制 `fallback_opaque_color` + 静态 1 px 边框，跳过背景拷贝与着色器采样；
@@ -951,7 +960,7 @@ LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
 - **W3C / Figma 混合**：`DARKEN`, `LIGHTEN`, `COLOR_DODGE`, `COLOR_BURN`, `HARD_LIGHT`, `SOFT_LIGHT`, `OVERLAY`, `DIFFERENCE`, `EXCLUSION`, `HUE`, `SATURATION`, `COLOR`, `LUMINOSITY`；
 - **Photoshop / Qt `Blend` 补充**：`SUBTRACT`, `DIVIDE`, `LINEAR_BURN`, `LINEAR_LIGHT`, `VIVID_LIGHT`, `PIN_LIGHT`, `HARD_MIX`, `DARKER_COLOR`, `LIGHTER_COLOR`。
 
-实现路径：当后端支持 `KHR_blend_operation_advanced`（Vulkan/GLES3 扩展）或 Metal framebuffer fetch 时走单通道快路径；否则复用 §4.2 的“延迟切分 + 外接矩形拷贝”机制。
+实现路径：当后端支持 `KHR_blend_operation_advanced`（Vulkan/GLES3 扩展）或 Metal framebuffer fetch 时走单通道快路径；否则用 §4.2 的重放取得目标像素。
 
 ### 5.2 描边增强（#12, #58）
 
@@ -1166,7 +1175,7 @@ OS 查询与变更监听：
 
 ### 10.2 全后端 Golden 与实机验证硬要求
 
-- 每类新增效果均须覆盖 **D3D11、D3D12、Vulkan、Metal、GLES3** 五后端及多 DPI（100% / 125% / 200%）Golden 参考图（Metal 取自 macOS CI 制品，GLES3 在 Adreno 650 平板上实测）。有简单参考实现的效果（图层滤镜，`T6-FX-03`）改用浮点参考逐像素比较，见 `DECISIONS.md` 2026-12-22；
+- 每类新增效果均须覆盖 **D3D11、D3D12、Vulkan、Metal、GLES3** 五后端及多 DPI（100% / 125% / 200%）Golden 参考图（Metal 取自 macOS CI 制品，GLES3 在 Adreno 650 平板上实测）。有简单参考实现的效果（图层滤镜 `T6-FX-03`、背景滤镜 `T6-FX-05` 第 1 部分）改用浮点参考逐像素比较，见 `DECISIONS.md` 2026-12-22；
 - 必测专项回归：设备丢失/交换链重建后的缓存纹理清空与恢复、背景滤镜 Backdrop Root 隔离、重叠双玻璃、Windows 透明窗口拖动缩放无闪烁、Android 12+ 跨窗口模糊动态开关、减少透明/减少动画开关切换。
 - 必配 fuzz 目标：`fuzz_cube_lut`、`fuzz_lottie`、`fuzz_design_tokens`、`fuzz_gif`、`fuzz_apng`、`fuzz_anim_webp`、`fuzz_svg`（对应模块 PR 中接入 CI）。
 

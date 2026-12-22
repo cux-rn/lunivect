@@ -1,10 +1,10 @@
 /*
- * Lunivect Render2D layer filter benchmark (T6-FX-03, RFC-0029 §10.1).
+ * Lunivect Render2D layer filter and backdrop benchmark (T6-FX-03, T6-FX-05, RFC-0029 §10.1).
  * SPDX-License-Identifier: MIT
  *
  * Draws one scene per row at 1920x1080 and reports, as medians over the measured frames:
  *   gpu_ms     time of the frame on the GPU (timestamp queries; 0 where the device has none)
- *   extra_ms   gpu_ms minus that of the same content in a plain layer
+ *   extra_ms   gpu_ms minus that of the same content in a plain layer (backdrops: without them)
  *   cpu_ms     recording and submitting (lnv_render2d_begin to _end)
  *   wall_ms    the whole frame until the device is idle; the only GPU figure without timestamp queries
  * and the filter passes, batches and heap allocations of one steady-state frame.
@@ -28,7 +28,9 @@
 
 typedef struct Scene {
     const char *name;
-    int kind;        /* 0 = one full-screen layer, 1 = 24 cards of 240 x 160, 2 = one panel of 400 x 300 */
+    int kind;        /* 0 = one full-screen layer, 1 = 24 cards of 240 x 160, 2 = one panel of 400 x 300,
+                      * 3 = a page of 2,000 items under `filter` = 1: a bar at the top, 2: the full screen, 3: 8 panes of
+                      * 240 x 160, 0: nothing; 4 = the same with 20,000 items */
     int filter;      /* 0 = none, 1 = blur, 2 = drop shadow, 3 = inner shadow, 4 = colour matrix, 5 = shadow with spread,
                       * 6 = curves, 7 = colour cube, 8 = outline, 9 = fade, 10 = noise */
     float sigma;     /* of an outline: its width */
@@ -43,7 +45,9 @@ static const Scene g_scenes[] = {
     {"panel_plain", 2, 0, 0.0f, 12},     {"panel_blur_20", 2, 1, 20.0f, 12},  {"full_curves", 0, 6, 0.0f, 0},
     {"full_cube", 0, 7, 0.0f, 0},        {"full_fade", 0, 9, 0.0f, 0},        {"full_noise", 0, 10, 0.0f, 0},
     {"full_outline_2", 0, 8, 2.0f, 0},   {"full_outline_16", 0, 8, 16.0f, 0}, {"cards_outline_2", 1, 8, 2.0f, 7},
-    {"cards_outline_8", 1, 8, 8.0f, 7},
+    {"cards_outline_8", 1, 8, 8.0f, 7},  {"page_plain", 3, 0, 0.0f, 22},      {"page_bar_20", 3, 1, 20.0f, 22},
+    {"page_full_20", 3, 2, 20.0f, 22},   {"page_panes_20", 3, 3, 20.0f, 22},  {"page20k_plain", 4, 0, 0.0f, 26},
+    {"page20k_bar_20", 4, 1, 20.0f, 26}, {"page20k_panes_20", 4, 3, 20.0f, 26},
 };
 #define SCENE_COUNT ((uint32_t)(sizeof(g_scenes) / sizeof(g_scenes[0])))
 
@@ -109,9 +113,39 @@ static void draw_layer(LnvCanvas *c, const Scene *s, LnvRect r)
     lnv_canvas_pop(c);
 }
 
+/* Lines of small shapes over the whole canvas, like text in a list, then frosted glass over a part of it. */
+static void draw_page(LnvCanvas *c, const Scene *s)
+{
+    int cols = s->kind == 3 ? 50 : 160, rows = s->kind == 3 ? 40 : 125, i, n = 0;
+    float w = (float)BW / (float)cols, h = (float)BH / (float)rows;
+    LnvPaint a = lnv_paint_solid(lnv_color8(40u, 90u, 200u, 255u)), b = lnv_paint_solid(lnv_color8(220u, 120u, 40u, 255u));
+    LnvFilterOp ops[2];
+    LnvCanvasBackdrop g = lnv_canvas_backdrop_default();
+    for (i = 0; i < cols * rows; ++i) {
+        lnv_canvas_fill_rounded_rect(c, lnv_rect((float)(i % cols) * w, (float)(i / cols) * h, w * 0.8f, h * 0.6f), lnv_corner_radii(2.0f),
+                                     i % 7 == 0 ? &b : &a);
+    }
+    ops[0] = lnv_filter_blur(s->sigma);
+    ops[1] = lnv_filter_saturate(1.6f);
+    g.filters = ops;
+    g.filter_count = 2u;
+    if (s->filter == 1) g.rect = lnv_rect(0.0f, 0.0f, (float)BW, 64.0f);
+    if (s->filter == 2) g.rect = lnv_rect(0.0f, 0.0f, (float)BW, (float)BH);
+    if (s->filter == 3) g.radii = lnv_corner_radii(12.0f);
+    if (s->filter != 0) n = s->filter == 3 ? 8 : 1;
+    for (i = 0; i < n; ++i) {
+        if (s->filter == 3) g.rect = lnv_rect(100.0f + 440.0f * (float)(i % 4), 200.0f + 400.0f * (float)(i / 4), 240.0f, 160.0f);
+        lnv_canvas_draw_backdrop(c, &g);
+    }
+}
+
 static void draw_scene(LnvCanvas *c, const Scene *s)
 {
     int i;
+    if (s->kind >= 3) {
+        draw_page(c, s);
+        return;
+    }
     if (s->kind == 0) {
         draw_layer(c, s, lnv_rect(0.0f, 0.0f, (float)BW, (float)BH));
     } else if (s->kind == 1) {
