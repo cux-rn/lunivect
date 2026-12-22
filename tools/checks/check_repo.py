@@ -41,7 +41,7 @@ Checks:
      descriptors like `LnvWidgetClassDesc`);
  19. new decision records live in `docs/decisions/<YYYY-MM-DD>-<task>-<short-name>.md` with a
      first non-empty line matching `<YYYY-MM-DD> · <who>：<decision>` (or `:` / `·`), and root
-     `DECISIONS.md` stays frozen at 123 historical entries (no new entries appended).
+     `DECISIONS.md` contains no entries dated 2026-12-23 or later.
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -679,25 +679,25 @@ def check_desc_defaults(root, errors):
                 )
 
 
-# ---- check 19: per-file decisions under docs/decisions/ and frozen DECISIONS.md --------------
+# ---- check 19: per-file decisions under docs/decisions/ and DECISIONS.md date cutoff ------
 
-FROZEN_DECISIONS_COUNT = 123
+DECISIONS_SPLIT_DATE = "2026-12-23"
 _DECISION_FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-[A-Za-z0-9][A-Za-z0-9._-]*\.md$")
-_DECISION_ENTRY_RE = re.compile(r"^\s*-\s+\d{4}-\d{2}-\d{2}\s*·")
+_DECISION_ENTRY_DATE_RE = re.compile(r"^\s*-\s+(\d{4}-\d{2}-\d{2})\s*·")
 _DECISION_FIRST_LINE_RE = re.compile(r"^(?:-\s+)?\d{4}-\d{2}-\d{2}\s*·\s*[^·：:]+\s*[·：:]\s*\S")
 
 
 def check_decisions(root, errors):
-    """Rule 19: validate docs/decisions/*.md format and forbid appending to DECISIONS.md."""
+    """Rule 19: validate docs/decisions/*.md format and forbid DECISIONS.md entries >= 2026-12-23."""
     decisions_md = root / "DECISIONS.md"
     if decisions_md.is_file():
-        lines = decisions_md.read_text(encoding="utf-8").splitlines()
-        count = sum(1 for ln in lines if _DECISION_ENTRY_RE.match(ln))
-        if count > FROZEN_DECISIONS_COUNT:
-            errors.append(
-                f"DECISIONS.md: has {count} decision entries (frozen baseline is {FROZEN_DECISIONS_COUNT}); "
-                "add new decisions under docs/decisions/<YYYY-MM-DD>-<task>-<short-name>.md instead"
-            )
+        for lineno, ln in enumerate(decisions_md.read_text(encoding="utf-8").splitlines(), 1):
+            m = _DECISION_ENTRY_DATE_RE.match(ln)
+            if m and m.group(1) >= DECISIONS_SPLIT_DATE:
+                errors.append(
+                    f"DECISIONS.md:{lineno}: decision entry dated {m.group(1)} (>= {DECISIONS_SPLIT_DATE}) "
+                    "must live under docs/decisions/<YYYY-MM-DD>-<task>-<short-name>.md"
+                )
     decisions_dir = root / "docs" / "decisions"
     if not decisions_dir.is_dir():
         return

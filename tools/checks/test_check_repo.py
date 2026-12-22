@@ -691,7 +691,7 @@ class CheckRepoTest(unittest.TestCase):
         suite.run(result)
         self.assertTrue(result.wasSuccessful(), f"test_check_ext_zero_link failed: {result.errors + result.failures}")
 
-    # ---- check 19: per-file decisions under docs/decisions/ and frozen DECISIONS.md ----------
+    # ---- check 19: per-file decisions under docs/decisions/ and DECISIONS.md date cutoff ------
 
     def test_decisions_split_rule(self):
         # Valid README and entry file with exact date/who/decision first line.
@@ -705,11 +705,15 @@ class CheckRepoTest(unittest.TestCase):
             "docs/decisions/2026-12-23-T5-TEST-alt.md",
             "- 2026-12-23 · 负责人 · Another decision.\n",
         )
-        # Frozen count with trailing note passes.
-        frozen_lines = [f"- 2026-12-01 · 负责人：entry {i}." for i in range(check_repo.FROZEN_DECISIONS_COUNT)]
+        # Any number of entries dated 2026-12-22 or earlier passes regardless of merge order.
         self.t.write(
             "DECISIONS.md",
-            "# Decisions\n\n" + "\n".join(frozen_lines) + "\n\n> 2026-12-23 起的新决定见 docs/decisions/。\n",
+            "# Decisions\n\n"
+            "- 2026-12-01 · 负责人：old entry.\n"
+            "- 2026-12-22 · Claude：in-flight entry A.\n"
+            "- 2026-12-22 · Claude：in-flight entry B.\n"
+            "- 2026-12-22 · Claude：in-flight entry C.\n\n"
+            "> 2026-12-23 起的新决定见 docs/decisions/。\n",
         )
         self.assertEqual(self.t.errors(), [])
 
@@ -729,14 +733,14 @@ class CheckRepoTest(unittest.TestCase):
         self.assertFlags("docs/decisions/2026-12-23-T5-TEST-badline.md: first line must match")
         (self.t.root / "docs/decisions/2026-12-23-T5-TEST-badline.md").unlink()
 
-        # Appending an extra entry to DECISIONS.md is caught.
+        # Adding an entry dated 2026-12-23 or later to DECISIONS.md is caught.
         self.t.write(
             "DECISIONS.md",
             "# Decisions\n\n"
-            + "\n".join(frozen_lines)
-            + "\n- 2026-12-23 · Claude：Should be in docs/decisions/.\n",
+            "- 2026-12-22 · Claude：still allowed.\n"
+            "- 2026-12-23 · Claude：Should be in docs/decisions/.\n",
         )
-        self.assertFlags(f"DECISIONS.md: has {check_repo.FROZEN_DECISIONS_COUNT + 1} decision entries")
+        self.assertFlags("DECISIONS.md:4: decision entry dated 2026-12-23")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
