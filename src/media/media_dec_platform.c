@@ -294,7 +294,7 @@ static HRESULT STDMETHODCALLTYPE mfbs_set_pos_(IMFByteStream *This, QWORD qwPos)
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    r = lnv_mr_seek_(s->reader, (int64_t)qwPos, LNV_MEDIA_SEEK_SET);
+    r = lnv_mf_stream_seek_(s->reader, s->pos, (int64_t)qwPos, false);
     if (r >= 0) s->pos = (QWORD)r;
     LeaveCriticalSection(&s->cs);
     return r >= 0 ? S_OK : E_FAIL;
@@ -327,7 +327,7 @@ static HRESULT STDMETHODCALLTYPE mfbs_read_(IMFByteStream *This, BYTE *pb, ULONG
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    got = lnv_mr_read_(s->reader, pb, (size_t)cb);
+    got = lnv_mr_read_at_(s->reader, (int64_t)s->pos, pb, (size_t)cb);
     if (got >= 0) {
         s->pos += (QWORD)got;
         *pcbRead = (ULONG)got;
@@ -418,7 +418,6 @@ static HRESULT STDMETHODCALLTYPE mfbs_seek_(IMFByteStream *This, MFBYTESTREAM_SE
                                             LONGLONG off, DWORD flags, QWORD *pqwCur)
 {
     LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
-    LnvMediaSeekOrigin o = (orig == msoCurrent) ? LNV_MEDIA_SEEK_CUR : LNV_MEDIA_SEEK_SET;
     int64_t r;
     (void)flags;
     EnterCriticalSection(&s->cs);
@@ -426,7 +425,7 @@ static HRESULT STDMETHODCALLTYPE mfbs_seek_(IMFByteStream *This, MFBYTESTREAM_SE
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    r = lnv_mr_seek_(s->reader, (int64_t)off, o);
+    r = lnv_mf_stream_seek_(s->reader, s->pos, (int64_t)off, orig == msoCurrent);
     if (r >= 0) {
         s->pos = (QWORD)r;
         if (pqwCur != NULL) *pqwCur = s->pos;
@@ -565,7 +564,7 @@ static LnvResult win_mf_open_reader_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *i
     bs->mime_w = dec->source->is_adts_aac ? L"audio/aac" : L"audio/mp4";
     InitializeCriticalSection(&bs->cs);
     imp->bs = bs;
-    (void)lnv_mr_seek_(&dec->source->reader, 0, LNV_MEDIA_SEEK_SET);
+    if (!dec->source->reader.is_seekable) (void)lnv_mf_stream_seek_(&dec->source->reader, 0u, 0, false);
 
     hr = imp->rt.p_MFCreateSourceReaderFromByteStream((IMFByteStream *)bs, NULL, &imp->reader);
     if (FAILED(hr)) {
@@ -784,6 +783,7 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
      * (KI-315). One that is new does not, and it takes only a few milliseconds. */
     win_mf_close_reader_(imp);
     if (r == LNV_OK) r = win_mf_open_reader_(dec, imp);
+    if (r == LNV_ERR_INVALID_DATA) r = LNV_ERR_IO; /* it could be opened before: now it cannot be read */
     if (r == LNV_OK) {
         if (imp->time_shift < 0) start = start > (uint64_t)-imp->time_shift ? start - (uint64_t)-imp->time_shift : 0u;
         else start += (uint64_t)imp->time_shift;
@@ -867,8 +867,8 @@ static OSStatus mac_af_read_(void *inClientData, SInt64 inPosition, UInt32 reque
 {
     LnvMediaReader_ *r = (LnvMediaReader_ *)inClientData;
     int64_t got;
-    if (lnv_mr_seek_(r, (int64_t)inPosition, LNV_MEDIA_SEEK_SET) < 0) return kAudioFilePositionError;
-    got = lnv_mr_read_(r, buffer, (size_t)requestCount);
+    if (inPosition < 0) return kAudioFilePositionError;
+    got = lnv_mr_read_at_(r, (int64_t)inPosition, buffer, (size_t)requestCount);
     if (got < 0) return kAudioFileUnspecifiedError;
     *actualCount = (UInt32)got;
     return noErr;

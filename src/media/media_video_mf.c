@@ -436,7 +436,7 @@ static HRESULT STDMETHODCALLTYPE mfvbs_set_pos_(IMFByteStream *This, QWORD pos)
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    r = lnv_mr_seek_(s->reader, (int64_t)pos, LNV_MEDIA_SEEK_SET);
+    r = lnv_mf_stream_seek_(s->reader, s->pos, (int64_t)pos, false);
     if (r >= 0) s->pos = (QWORD)r;
     LeaveCriticalSection(&s->cs);
     return r >= 0 ? S_OK : E_FAIL;
@@ -469,8 +469,7 @@ static HRESULT STDMETHODCALLTYPE mfvbs_read_(IMFByteStream *This, BYTE *pb, ULON
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    (void)lnv_mr_seek_(s->reader, (int64_t)s->pos, LNV_MEDIA_SEEK_SET);
-    got = lnv_mr_read_(s->reader, pb, cb);
+    got = lnv_mr_read_at_(s->reader, (int64_t)s->pos, pb, cb);
     if (got >= 0) {
         s->pos += (QWORD)got;
         *pcb = (ULONG)got;
@@ -556,7 +555,6 @@ static HRESULT STDMETHODCALLTYPE mfvbs_seek_(IMFByteStream *This, MFBYTESTREAM_S
                                              DWORD flags, QWORD *out_pos)
 {
     MfvByteStream_ *s = (MfvByteStream_ *)This;
-    LnvMediaSeekOrigin lo = (origin == msoCurrent) ? LNV_MEDIA_SEEK_CUR : LNV_MEDIA_SEEK_SET;
     int64_t r;
     (void)flags;
     EnterCriticalSection(&s->cs);
@@ -564,8 +562,7 @@ static HRESULT STDMETHODCALLTYPE mfvbs_seek_(IMFByteStream *This, MFBYTESTREAM_S
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    if (origin == msoCurrent) (void)lnv_mr_seek_(s->reader, (int64_t)s->pos, LNV_MEDIA_SEEK_SET);
-    r = lnv_mr_seek_(s->reader, (int64_t)off, lo);
+    r = lnv_mf_stream_seek_(s->reader, s->pos, (int64_t)off, origin == msoCurrent);
     if (r >= 0) {
         s->pos = (QWORD)r;
         if (out_pos != NULL) *out_pos = s->pos;
@@ -744,7 +741,6 @@ static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec,
     im->bs->p_MFCreateAsyncResult = im->rt.p_MFCreateAsyncResult;
     im->bs->p_MFInvokeCallback = im->rt.p_MFInvokeCallback;
     InitializeCriticalSection(&im->bs->cs);
-    (void)lnv_mr_seek_(&dec->source->reader, 0, LNV_MEDIA_SEEK_SET);
 
     hr = im->rt.p_MFCreateAttributes(&attrs, 4u);
     if (FAILED(hr)) return hr;

@@ -170,6 +170,61 @@ bool lnv_mr_read_exact_(LnvMediaReader_ *r, void *out_buf, size_t bytes)
     return true;
 }
 
+static int64_t lnv_mr_read_at_locked_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes)
+{
+    if (r->is_seekable) {
+        int64_t size = lnv_mr_size_(r); /* known since the file was opened, if it has picture and sound */
+        if (offset < 0) return -1;
+        if (size >= 0 && offset >= size) return 0;
+        if (lnv_mr_seek_(r, offset, LNV_MEDIA_SEEK_SET) < 0) return -1;
+    }
+    return lnv_mr_read_(r, out_buf, bytes);
+}
+
+int64_t lnv_mr_read_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes)
+{
+    int64_t got;
+    if (r == NULL) return -1;
+    lnv_mutex_lock(&r->at_mutex);
+    got = lnv_mr_read_at_locked_(r, offset, out_buf, bytes);
+    lnv_mutex_unlock(&r->at_mutex);
+    return got;
+}
+
+bool lnv_mr_read_exact_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes)
+{
+    uint8_t *dst = (uint8_t *)out_buf;
+    size_t done = 0u;
+    if (r == NULL) return false;
+    lnv_mutex_lock(&r->at_mutex);
+    while (done < bytes) {
+        int64_t n = lnv_mr_read_at_locked_(r, offset + (int64_t)done, dst + done, bytes - done);
+        if (n <= 0) break;
+        done += (size_t)n;
+    }
+    lnv_mutex_unlock(&r->at_mutex);
+    return done == bytes;
+}
+
+#if defined(_WIN32)
+int64_t lnv_mf_stream_seek_(LnvMediaReader_ *r, uint64_t pos, int64_t offset, bool relative)
+{
+    int64_t to = offset, size, at;
+    if (relative) {
+        if (offset > 0 && pos > (uint64_t)(INT64_MAX - offset)) return -1;
+        to = (int64_t)pos + offset;
+    }
+    if (!r->is_seekable) { /* within what is buffered; it has no other reader */
+        lnv_mutex_lock(&r->at_mutex);
+        at = lnv_mr_seek_(r, to, LNV_MEDIA_SEEK_SET);
+        lnv_mutex_unlock(&r->at_mutex);
+        return at;
+    }
+    size = lnv_mr_size_(r);
+    return to < 0 || (size >= 0 && to > size) ? -1 : to;
+}
+#endif
+
 int64_t lnv_mr_seek_(LnvMediaReader_ *r, int64_t offset, LnvMediaSeekOrigin origin)
 {
     if (r == NULL) return -1;
@@ -312,6 +367,8 @@ void lnv_mr_cancel_(LnvMediaReader_ *r)
 void lnv_mr_close_(LnvMediaReader_ *r)
 {
     if (r == NULL) return;
+    if (r->has_at_mutex) lnv_mutex_destroy(&r->at_mutex);
+    r->has_at_mutex = false;
     if (r->prefix_buf != NULL && r->alloc != NULL) {
         lnv_free(r->alloc, r->prefix_buf, r->prefix_cap, 1u);
         r->prefix_buf = NULL;
@@ -662,7 +719,9 @@ static LnvResult lnv_media_sniff_and_probe_(LnvMediaSource *src)
 
 static LnvResult lnv_media_source_finish_open_(LnvMediaSource *src, LnvMediaSource **out_source)
 {
-    LnvResult r = lnv_media_sniff_and_probe_(src);
+    LnvResult r = lnv_mutex_init(&src->reader.at_mutex);
+    src->reader.has_at_mutex = r == LNV_OK;
+    if (r == LNV_OK) r = lnv_media_sniff_and_probe_(src);
     if (r != LNV_OK) {
         lnv_media_video_demux_free_(src);
         lnv_mr_close_(&src->reader);
