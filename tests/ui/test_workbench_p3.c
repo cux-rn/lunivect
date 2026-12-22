@@ -2256,17 +2256,21 @@ static void test_rv429b_overflow_custom_stays_open(void)
                 const LnvUiNode_ *tbn = lnv_ui_get_node_(ui, tb);
                 uint32_t sem_cnt = lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(tb), NULL, 0u);
                 bool has_ov = false;
+                uint32_t ov_idx = 0u;
                 LnvSemanticId ids[8];
                 if (sem_cnt > 8u) sem_cnt = 8u;
                 (void)lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(tb), ids, sem_cnt);
                 for (i = 0u; i < sem_cnt; ++i) {
-                    if (ids[i].sub_id == LNV_TOOLBAR_MAX_ITEMS + 1u) has_ov = true;
+                    if (ids[i].sub_id == LNV_TOOLBAR_MAX_ITEMS + 1u) {
+                        has_ov = true;
+                        ov_idx = i;
+                    }
                 }
                 if (has_ov) {
                     LnvRect wb = lnv_node_window_bounds(ui, tb);
                     LnvSemanticInfo ov_info = lnv_semantic_info_init();
                     LnvEvent ev;
-                    LNV_CHECK_OK(lnv_ui_semantic_info(ui, ids[sem_cnt - 1u], &ov_info));
+                    LNV_CHECK_OK(lnv_ui_semantic_info(ui, ids[ov_idx], &ov_info));
                     memset(&ev, 0, sizeof(ev));
                     ev.type = LNV_EVENT_POINTER_DOWN;
                     ev.timestamp_ns = t_ms * LNV_NS_PER_MS;
