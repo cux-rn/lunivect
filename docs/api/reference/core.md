@@ -754,6 +754,7 @@ LNV_API LnvColor8 lnv_color_mix_oklch(LnvColor8 a, LnvColor8 b, float t, bool sh
 ```
 
 Perceptual mix in OKLCH; t clamped to [0, 1], NaN -> 0; shorter_hue picks <= 180 deg arc.
+When `shorter_hue` is false and both hues are identical, no full-circle wrap occurs (stays at that hue).
 @thread any-thread
 @ownership Pure value.
 @return Mixed sRGB8.
@@ -4558,6 +4559,8 @@ LNV_API LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc,
 ```
 
 Convert a stroked path (align/cap/join/dash) into a filled outline path.
+Open contours (contours without CLOSE whose endpoints do not coincide) are always stroked as
+`LNV_STROKE_CENTER` regardless of `desc->align`.
 Output geometry, fixed-point range, winding, and `fill_rule` match `lnv_path_boolean`.
 With `LNV_STROKE_JOIN_ROUND`, the effective input budget is roughly ~50k segments due to arc expansion.
 @thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.

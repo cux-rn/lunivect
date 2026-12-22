@@ -377,23 +377,31 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
     }
 
-    /* 2. Offset distance oracle. */
+    /* 2. Offset distance oracle (against normalized region boundary, Report 54 #2). */
     off_dist = (float)((int)(data[0] % 25u) - 12);
     off_join = (LnvStrokeJoin)(data[1] % 3u);
     if (lnv_path_offset(&fa.iface, &da, ar, off_dist, off_join, 4.0f, 0.25f, &out) != LNV_OK) abort();
     {
+        LnvPathData empty = {NULL, 0u, NULL, 0u}, rd;
+        LnvPathOwned reg_a = lnv_path_owned_default();
+        FzSeg_ sr[256];
+        uint32_t nr = 0u;
         double ad = fabs((double)off_dist);
         double max_out = (off_join == LNV_STROKE_JOIN_MITER) ? (ad * 4.0) : ad;
         double pad = has_curves_a ? 2.0 : 1.0;
+        if (lnv_path_boolean(&fa.iface, &da, ar, &empty, LNV_FILL_NONZERO,
+                             LNV_PATH_BOOL_UNION, 0.25f, &reg_a) != LNV_OK) abort();
+        rd = lnv_path_owned_data(&reg_a);
+        nr = fz_collect_segs_(&rd, sr, 256u, true);
         fz_check_output_invariants_(&out, so, &no, 512u, &rng);
-        if (ad >= 3.0 && no < 512u && na < 256u) {
+        if (ad >= 3.0 && no < 512u && nr < 256u) {
             for (k = 0u; k < 24u; ++k) {
                 double px = fz_rng_range_(&rng, -120.0, 120.0);
                 double py = fz_rng_range_(&rng, -120.0, 120.0);
-                double d = fz_min_dist_(sa, na, px, py);
-                double dv = fz_min_vertex_dist_(sa, na, px, py);
+                double d = fz_min_dist_(sr, nr, px, py);
+                double dv = fz_min_vertex_dist_(sr, nr, px, py);
                 bool away_from_bevel = (off_join == LNV_STROKE_JOIN_ROUND) || (dv > ad + pad);
-                bool in_src = fz_inside_(sa, na, ar, px, py);
+                bool in_src = fz_inside_(sr, nr, LNV_FILL_NONZERO, px, py);
                 bool in_out = fz_inside_(so, no, LNV_FILL_NONZERO, px, py);
                 if (fz_min_dist_(so, no, px, py) < 1.0) continue;
                 if (off_dist > 0.0f) {
@@ -411,6 +419,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 }
             }
         }
+        lnv_path_owned_free(&reg_a);
     }
 
     /* 3. Stroke distance oracle (CENTER, solid). */

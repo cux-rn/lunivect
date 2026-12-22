@@ -255,6 +255,8 @@ static LnvResult po_out_reserve_(const LnvAllocator *alloc,
     uint32_t new_pcap = out_path->point_cap;
     size_t vbytes = 0u, pbytes = 0u;
 
+    out_path->size = (uint32_t)sizeof(LnvPathOwned);
+    out_path->alloc = alloc;
     if (need_points > LNV_PATH_OPS_MAX_OUTPUT_POINTS) {
         po_out_fail_(out_path);
         return LNV_ERR_LIMIT_EXCEEDED;
@@ -338,8 +340,6 @@ static LnvResult po_out_reserve_(const LnvAllocator *alloc,
     }
     LNV_UNUSED(new_vcap);
     LNV_UNUSED(new_pcap);
-    out_path->size = (uint32_t)sizeof(LnvPathOwned);
-    out_path->alloc = alloc;
     return LNV_OK;
 }
 
@@ -2896,7 +2896,8 @@ static LnvResult po_emit_dashed_stroke_(const LnvAllocator *alloc,
     }
     rem -= off;
 
-    if (count == 1u) {
+    for (i = 1u; i < count && hypot(pts[i].x - pts[0].x, pts[i].y - pts[0].y) <= 1e-6; ++i) {}
+    if (i == count) {
         if (draw_on) {
             return po_add_zero_len_cap_(edges, pts[0], 1.0, 0.0, half_w, cap, tol, src);
         }
@@ -3114,30 +3115,97 @@ LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc,
         return LNV_OK;
     }
 
-    for (ci = 0u; ci < contours.count; ++ci) {
-        const PoContourSpan_ *cs = &contours.data[ci];
-        if (use_dashes) {
-            r = po_emit_dashed_stroke_(alloc, &edges, pts.data + cs->first, cs->count, cs->closed,
-                                       desc->dashes, desc->dash_count, (double)desc->dash_offset,
-                                       half_w, desc->cap, desc->join, miter_limit, (double)tol, 0);
-        } else {
-            r = po_add_polyline_stroke_(alloc, &edges, pts.data + cs->first, cs->count, cs->closed,
-                                        half_w, desc->cap, desc->join, miter_limit, (double)tol, 0);
-        }
-        if (r != LNV_OK) goto fail;
-    }
-
     if (desc->align == LNV_STROKE_CENTER) {
+        for (ci = 0u; ci < contours.count; ++ci) {
+            const PoContourSpan_ *cs = &contours.data[ci];
+            if (use_dashes) {
+                r = po_emit_dashed_stroke_(alloc, &edges, pts.data + cs->first, cs->count, cs->closed,
+                                           desc->dashes, desc->dash_count, (double)desc->dash_offset,
+                                           half_w, desc->cap, desc->join, miter_limit, (double)tol, 0);
+            } else {
+                r = po_add_polyline_stroke_(alloc, &edges, pts.data + cs->first, cs->count, cs->closed,
+                                            half_w, desc->cap, desc->join, miter_limit, (double)tol, 0);
+            }
+            if (r != LNV_OK) goto fail;
+        }
         r = po_eval_boolean_edges_(alloc, &edges, LNV_FILL_NONZERO, LNV_FILL_NONZERO,
                                    LNV_PATH_BOOL_UNION, out_path);
     } else {
-        /* Source 0 = centerline stroke of width 2*w; Source 1 = original closed region. */
-        r = po_add_contours_to_edges_(&edges, &pts, &contours, 1);
-        if (r == LNV_OK) {
-            r = po_eval_boolean_edges_(alloc, &edges, LNV_FILL_NONZERO, LNV_FILL_NONZERO,
-                                       desc->align == LNV_STROKE_INSIDE ? LNV_PATH_BOOL_INTERSECT : LNV_PATH_BOOL_DIFF,
-                                       out_path);
+        /* Closed contours use requested INSIDE/OUTSIDE alignment; open contours always stroke CENTER. */
+        PoContourVec_ closed_c = {alloc, NULL, 0u, 0u};
+        PoEdgeVec_ open_edges = {alloc, NULL, 0u, 0u};
+        LnvPathOwned closed_out = lnv_path_owned_default();
+        double center_hw = 0.5 * (double)desc->width;
+        for (ci = 0u; ci < contours.count; ++ci) {
+            const PoContourSpan_ *cs = &contours.data[ci];
+            const PoD2_ *cp = pts.data + cs->first;
+            bool is_closed = cs->closed ||
+                             (cs->count >= 3u &&
+                              hypot(cp[cs->count - 1u].x - cp[0].x, cp[cs->count - 1u].y - cp[0].y) <= 1e-6);
+            if (is_closed) {
+                if (closed_c.count == closed_c.cap) {
+                    uint32_t nc = closed_c.cap == 0u ? 4u : closed_c.cap * 2u;
+                    PoContourSpan_ *np = (PoContourSpan_ *)lnv_realloc(
+                        alloc, closed_c.data,
+                        (size_t)closed_c.cap * sizeof(PoContourSpan_),
+                        (size_t)nc * sizeof(PoContourSpan_), LNV_ALIGNOF(PoContourSpan_));
+                    if (np == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto align_done; }
+                    closed_c.data = np;
+                    closed_c.cap = nc;
+                }
+                closed_c.data[closed_c.count++] = *cs;
+                if (use_dashes) {
+                    r = po_emit_dashed_stroke_(alloc, &edges, cp, cs->count, true,
+                                               desc->dashes, desc->dash_count, (double)desc->dash_offset,
+                                               half_w, desc->cap, desc->join, miter_limit, (double)tol, 0);
+                } else {
+                    r = po_add_polyline_stroke_(alloc, &edges, cp, cs->count, true,
+                                                half_w, desc->cap, desc->join, miter_limit, (double)tol, 0);
+                }
+            } else {
+                if (use_dashes) {
+                    r = po_emit_dashed_stroke_(alloc, &open_edges, cp, cs->count, false,
+                                               desc->dashes, desc->dash_count, (double)desc->dash_offset,
+                                               center_hw, desc->cap, desc->join, miter_limit, (double)tol, 1);
+                } else {
+                    r = po_add_polyline_stroke_(alloc, &open_edges, cp, cs->count, false,
+                                                center_hw, desc->cap, desc->join, miter_limit, (double)tol, 1);
+                }
+            }
+            if (r != LNV_OK) goto align_done;
         }
+        if (closed_c.count == 0u) {
+            r = po_eval_boolean_edges_(alloc, &open_edges, LNV_FILL_NONZERO, LNV_FILL_NONZERO,
+                                       LNV_PATH_BOOL_UNION, out_path);
+        } else {
+            r = po_add_contours_to_edges_(&edges, &pts, &closed_c, 1);
+            if (r == LNV_OK && open_edges.count == 0u) {
+                r = po_eval_boolean_edges_(alloc, &edges, LNV_FILL_NONZERO, LNV_FILL_NONZERO,
+                                           desc->align == LNV_STROKE_INSIDE ? LNV_PATH_BOOL_INTERSECT : LNV_PATH_BOOL_DIFF,
+                                           out_path);
+            } else if (r == LNV_OK) {
+                LnvPathData cd;
+                r = po_eval_boolean_edges_(alloc, &edges, LNV_FILL_NONZERO, LNV_FILL_NONZERO,
+                                           desc->align == LNV_STROKE_INSIDE ? LNV_PATH_BOOL_INTERSECT : LNV_PATH_BOOL_DIFF,
+                                           &closed_out);
+                if (r == LNV_OK) {
+                    cd = lnv_path_owned_data(&closed_out);
+                    pts.count = 0u;
+                    closed_c.count = 0u;
+                    r = po_flatten_path_(&cd, (double)tol, true, LNV_PATH_OPS_MAX_OUTPUT_POINTS, &pts, &closed_c);
+                }
+                if (r == LNV_OK) r = po_add_contours_to_edges_(&open_edges, &pts, &closed_c, 0);
+                if (r == LNV_OK) {
+                    r = po_eval_boolean_edges_(alloc, &open_edges, LNV_FILL_NONZERO, LNV_FILL_NONZERO,
+                                               LNV_PATH_BOOL_UNION, out_path);
+                }
+            }
+        }
+    align_done:
+        po_cvec_free_(&closed_c);
+        po_evec_free_(&open_edges);
+        lnv_path_owned_free(&closed_out);
+        if (r != LNV_OK) goto fail;
     }
 
     po_d2vec_free_(&pts);
@@ -3167,6 +3235,8 @@ LnvResult lnv_path_offset(const LnvAllocator *alloc,
     PoD2Vec_ pts = {alloc, NULL, 0u, 0u};
     PoContourVec_ contours = {alloc, NULL, 0u, 0u};
     PoEdgeVec_ edges = {alloc, NULL, 0u, 0u};
+    LnvPathOwned region = lnv_path_owned_default();
+    LnvPathData region_data;
     uint32_t ci;
     LnvResult r;
 
@@ -3195,6 +3265,15 @@ LnvResult lnv_path_offset(const LnvAllocator *alloc,
         r = po_eval_boolean_edges_(alloc, &edges, fill_rule, LNV_FILL_NONZERO, LNV_PATH_BOOL_UNION, out_path);
     } else {
         double abs_d = fabs((double)distance);
+        r = po_eval_boolean_edges_(alloc, &edges, fill_rule, LNV_FILL_NONZERO, LNV_PATH_BOOL_UNION, &region);
+        if (r != LNV_OK) goto fail;
+        region_data = lnv_path_owned_data(&region);
+        edges.count = 0u;
+        pts.count = 0u;
+        contours.count = 0u;
+        r = po_flatten_path_(&region_data, (double)tol, true, LNV_PATH_OPS_MAX_OUTPUT_POINTS, &pts, &contours);
+        if (r == LNV_OK) r = po_add_contours_to_edges_(&edges, &pts, &contours, 0);
+        if (r != LNV_OK) goto fail;
         /* Expand = P union stroke(dP, 2*d); Shrink = P diff stroke(dP, 2*|d|). */
         for (ci = 0u; ci < contours.count; ++ci) {
             const PoContourSpan_ *cs = &contours.data[ci];
@@ -3203,7 +3282,7 @@ LnvResult lnv_path_offset(const LnvAllocator *alloc,
                                         abs_d, LNV_STROKE_CAP_ROUND, join, ml, (double)tol, 1);
             if (r != LNV_OK) goto fail;
         }
-        r = po_eval_boolean_edges_(alloc, &edges, fill_rule, LNV_FILL_NONZERO,
+        r = po_eval_boolean_edges_(alloc, &edges, LNV_FILL_NONZERO, LNV_FILL_NONZERO,
                                    distance > 0.0f ? LNV_PATH_BOOL_UNION : LNV_PATH_BOOL_DIFF,
                                    out_path);
     }
@@ -3211,12 +3290,14 @@ LnvResult lnv_path_offset(const LnvAllocator *alloc,
     po_d2vec_free_(&pts);
     po_cvec_free_(&contours);
     po_evec_free_(&edges);
+    lnv_path_owned_free(&region);
     return r;
 
 fail:
     po_d2vec_free_(&pts);
     po_cvec_free_(&contours);
     po_evec_free_(&edges);
+    lnv_path_owned_free(&region);
     po_out_fail_(out_path);
     return r;
 }
@@ -3229,9 +3310,11 @@ static bool po_is_collinear_on_seg_(PoD2_ a, PoD2_ b, PoD2_ c)
     double vx = c.x - b.x, vy = c.y - b.y;
     double cr = ux * vy - uy * vx;
     double dt = ux * vx + uy * vy;
-    double scale = (hypot(ux, uy) + hypot(vx, vy)) * 1e-6;
-    if (scale < 1e-9) scale = 1e-9;
-    return fabs(cr) <= scale && dt >= -1e-9;
+    /* Float coordinates carry an error of up to half an ulp (2^-24 of the largest coordinate) each. */
+    double m = fmax(fmax(fmax(fabs(a.x), fabs(a.y)), fmax(fabs(b.x), fabs(b.y))),
+                    fmax(fabs(c.x), fabs(c.y)));
+    double err = 4.0 * m * 5.9604644775390625e-08;
+    return fabs(cr) <= err * (hypot(ux, uy) + hypot(vx, vy)) && dt >= 0.0;
 }
 
 static LnvResult po_rdp_mark_(const LnvAllocator *alloc,
@@ -3852,7 +3935,8 @@ void lnv_path_measure_destroy(LnvPathMeasure *measure)
 
 float lnv_path_measure_length(const LnvPathMeasure *measure)
 {
-    return measure != NULL ? (float)measure->total_length : 0.0f;
+    if (measure == NULL) return 0.0f;
+    return measure->total_length < (double)FLT_MAX ? (float)measure->total_length : FLT_MAX;
 }
 
 static void po_meas_locate_(const LnvPathMeasure *m, double d, uint32_t *out_seg, double *out_t)
