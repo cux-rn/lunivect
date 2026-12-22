@@ -109,9 +109,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             lnv_strbuf_destroy(&sb2);
             lnv_strbuf_destroy(&sb);
         } else if (r == LNV_ERR_UNSUPPORTED) {
-            if (!rep.newer_version || !rep.read_only || rep.corrupt) abort();
+            if (!rep.newer_version || rep.read_only || rep.corrupt || rep.fell_back_to_defaults) abort();
         } else if (r == LNV_ERR_INVALID_DATA) {
-            if (!rep.corrupt || !rep.fell_back_to_defaults) abort();
+            if (!rep.corrupt || rep.fell_back_to_defaults) abort();
         }
         lnv_settings_destroy(s);
     }

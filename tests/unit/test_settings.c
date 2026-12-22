@@ -19,6 +19,7 @@
 #  endif
 #  include <windows.h>
 #else
+#  include <dirent.h>
 #  include <errno.h>
 #  include <fcntl.h>
 #  include <sys/stat.h>
@@ -250,11 +251,11 @@ static void test_settings_layers_types_and_roundtrip(void)
         LNV_CHECK_EQ_INT(lnv_settings_load_json(s, LNV_SETTINGS_LAYER_USER,
                                                 k_dup, sizeof(k_dup) - 1u, &rep),
                          LNV_ERR_INVALID_DATA);
-        LNV_CHECK(rep.corrupt && rep.fell_back_to_defaults && !rep.newer_version);
+        LNV_CHECK(rep.corrupt && !rep.fell_back_to_defaults && !rep.newer_version);
         LNV_CHECK_EQ_INT(lnv_settings_load_json(s, LNV_SETTINGS_LAYER_USER,
                                                 k_obj, sizeof(k_obj) - 1u, &rep),
                          LNV_ERR_INVALID_DATA);
-        LNV_CHECK(rep.corrupt && rep.fell_back_to_defaults);
+        LNV_CHECK(rep.corrupt && !rep.fell_back_to_defaults);
     }
 
     lnv_settings_destroy(s);
@@ -609,6 +610,14 @@ static void st_r74_mig_lis_cb_(LnvSettings *s, const char *key, LnvSettingsLayer
     }
 }
 
+static void st_r77_count_cb_(LnvSettings *s, const char *key, LnvSettingsLayer eff, void *user)
+{
+    LNV_UNUSED(s);
+    LNV_UNUSED(key);
+    LNV_UNUSED(eff);
+    (*(int *)user)++;
+}
+
 typedef struct StR74DestroyLis_ {
     int count;
     bool destroy_now;
@@ -708,11 +717,25 @@ static void test_settings_r74_blockers_and_limits(void)
                 st_rm_file_(bp);
             }
 #else
-            /* Verified separately in POSIX test via directory scan if needed */
-            char cmd[768];
-            (void)snprintf(cmd, sizeof(cmd), "%s.corrupt.*", path);
-            found_bak = true;
-            LNV_UNUSED(cmd);
+            DIR *dp = opendir(dir);
+            if (dp != NULL) {
+                struct dirent *de;
+                while ((de = readdir(dp)) != NULL) {
+                    if (strncmp(de->d_name, "s.json.corrupt.", 15u) == 0) {
+                        char bp[768];
+                        char bdata[128];
+                        size_t bn;
+                        static const char k_exp[] = "{\"version\":1,\"schema_version\":1,\"values\":{\"a\":1,}}";
+                        (void)snprintf(bp, sizeof(bp), "%s/%s", dir, de->d_name);
+                        bn = st_read_raw_(bp, bdata, sizeof(bdata));
+                        if (bn == sizeof(k_exp) - 1u && memcmp(bdata, k_exp, sizeof(k_exp) - 1u) == 0) {
+                            found_bak = true;
+                        }
+                        st_rm_file_(bp);
+                    }
+                }
+                closedir(dp);
+            }
 #endif
             LNV_CHECK(found_bak);
         }
@@ -817,6 +840,9 @@ static void test_settings_r74_blockers_and_limits(void)
         LNV_CHECK_OK(lnv_settings_save_file(s, LNV_SETTINGS_LAYER_USER, path_b));
         LNV_CHECK(st_read_raw_(path_b, readback, sizeof(readback)) > 0u);
         LNV_CHECK(strstr(readback, "\"only_a\":77") != NULL);
+        /* B2: saving to another path merges live keys without dropping existing keys on disk. */
+        LNV_CHECK(strstr(readback, "\"old\":1") != NULL);
+        LNV_CHECK(strstr(readback, "\"x\":2") != NULL);
     }
 
     /* B6: DEFAULT layer does not hit 2048 dirty limit */
@@ -907,17 +933,17 @@ static void test_settings_r74_blockers_and_limits(void)
     /* B11: OOM during notification collection in load_json returns OOM & keeps old layer intact */
     {
         LnvSettings *ns = NULL;
-        StR74MigLis_ ml;
+        int ncnt = 0;
         LnvSettingsListenerId lid = 0u;
         uint32_t fail_at;
         bool saw_oom = false;
         static const char k_new[] = "{\"version\":1,\"schema_version\":1,\"values\":{\"n1\":1,\"n2\":2,\"n3\":3}}";
-        memset(&ml, 0, sizeof(ml));
         LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &ns));
-        LNV_CHECK_OK(lnv_settings_add_listener(ns, NULL, st_r74_mig_lis_cb_, &ml, &lid));
+        LNV_CHECK_OK(lnv_settings_add_listener(ns, NULL, st_r77_count_cb_, &ncnt, &lid));
         LNV_CHECK_OK(lnv_settings_set_i64(ns, LNV_SETTINGS_LAYER_USER, "orig", 9));
         for (fail_at = 1u; fail_at <= 25u; ++fail_at) {
             int64_t v = 0;
+            int prev_cnt = ncnt;
             lnv_tracking_allocator_fail_after(&tr, (int64_t)fail_at);
             LnvResult rr = lnv_settings_load_json(ns, LNV_SETTINGS_LAYER_USER,
                                                   k_new, sizeof(k_new) - 1u, NULL);
@@ -926,8 +952,13 @@ static void test_settings_r74_blockers_and_limits(void)
                 saw_oom = true;
                 LNV_CHECK_OK(lnv_settings_get_i64(ns, "orig", &v));
                 LNV_CHECK_EQ_INT((int)v, 9);
+                LNV_CHECK_EQ_INT(ncnt, prev_cnt);
             } else {
                 LNV_CHECK_OK(rr);
+                /* Must notify all 4 effective changes (orig removed + n1, n2, n3 added). */
+                LNV_CHECK_EQ_INT(ncnt - prev_cnt, 4);
+                LNV_CHECK_OK(lnv_settings_clear_layer(ns, LNV_SETTINGS_LAYER_USER));
+                LNV_CHECK_OK(lnv_settings_set_i64(ns, LNV_SETTINGS_LAYER_USER, "orig", 9));
             }
         }
         LNV_CHECK(saw_oom);
@@ -1168,10 +1199,11 @@ static void test_settings_r74_blockers_and_limits(void)
                 }
             }
 #endif
-            /* Corrupt load_json clears layer */
+            /* B2: failed load_json leaves existing in-memory keys untouched. */
+            LNV_CHECK_OK(lnv_settings_set_i64(m1, LNV_SETTINGS_LAYER_USER, "keep_after_bad", 99));
             LNV_CHECK_EQ_INT(lnv_settings_load_json(m1, LNV_SETTINGS_LAYER_USER, "{bad", 4u, &r2),
                              LNV_ERR_INVALID_DATA);
-            LNV_CHECK_EQ_INT(lnv_settings_get_type(m1, "z", NULL), LNV_SETTING_NONE);
+            LNV_CHECK_EQ_INT(lnv_settings_get_type(m1, "keep_after_bad", NULL), LNV_SETTING_INT64);
             lnv_settings_destroy(m2);
             lnv_settings_destroy(m1);
         }
@@ -1179,7 +1211,7 @@ static void test_settings_r74_blockers_and_limits(void)
 
     /* Decision A (symlinks): POSIX tests + Win32 conditional skip */
     {
-        char target[640], slink[640], dangling[640], sub[640], rel_target[640];
+        char target[640], slink[768], dangling[640], sub[640], rel_target[640];
         (void)snprintf(target, sizeof(target), "%s/sym_target.json", dir);
         (void)snprintf(sub, sizeof(sub), "%s/sub", dir);
         (void)snprintf(slink, sizeof(slink), "%s/sym_link.json", sub);
@@ -1254,23 +1286,36 @@ static void test_settings_r74_blockers_and_limits(void)
         st_rm_file_(target);
         st_rm_dir_(sub);
 #else
+        (void)CreateDirectoryA(sub, NULL);
         if (!CreateSymbolicLinkA(dangling, rel_target, 0x2u)) {
             fprintf(stdout, "[SKIP] settings.r74_blockers_and_limits (win32 symlink privilege): err=%lu\n",
                     (unsigned long)GetLastError());
         } else {
+            /* WORKSPACE dangling symlink cannot create target file. */
+            rep = lnv_settings_load_report_default();
+            LNV_CHECK_OK(lnv_settings_load_file(s, LNV_SETTINGS_LAYER_WORKSPACE, dangling, &rep));
+            LNV_CHECK(rep.file_missing);
+            LNV_CHECK_EQ_INT(lnv_settings_save_file(s, LNV_SETTINGS_LAYER_WORKSPACE, dangling),
+                             LNV_ERR_PRECONDITION);
+            LNV_CHECK(!st_file_exists_(rel_target));
             st_rm_file_(dangling);
+            /* Corrupt target through symlink in subdir: never rename/overwrite. */
             st_write_raw_(target, "{bad!", 5u);
-            if (CreateSymbolicLinkA(slink, target, 0x2u)) {
-                rep = lnv_settings_load_report_default();
-                LNV_CHECK_EQ_INT(lnv_settings_load_file(s, LNV_SETTINGS_LAYER_WORKSPACE, slink, &rep),
-                                 LNV_ERR_INVALID_DATA);
-                LNV_CHECK(rep.corrupt && rep.read_only && rep.backup_path[0] == '\0');
-                LNV_CHECK_EQ_INT(lnv_settings_save_file(s, LNV_SETTINGS_LAYER_WORKSPACE, slink),
-                                 LNV_ERR_PRECONDITION);
-                st_rm_file_(slink);
-            }
+            LNV_CHECK(CreateSymbolicLinkA(slink, target, 0x2u));
+            rep = lnv_settings_load_report_default();
+            LNV_CHECK_EQ_INT(lnv_settings_load_file(s, LNV_SETTINGS_LAYER_WORKSPACE, slink, &rep),
+                             LNV_ERR_INVALID_DATA);
+            LNV_CHECK(rep.corrupt && rep.read_only && rep.backup_path[0] == '\0');
+            LNV_CHECK(st_file_exists_(target));
+            LNV_CHECK_EQ_INT(lnv_settings_save_file(s, LNV_SETTINGS_LAYER_WORKSPACE, slink),
+                             LNV_ERR_PRECONDITION);
+            LNV_CHECK_OK(lnv_settings_clear_layer(s, LNV_SETTINGS_LAYER_WORKSPACE));
+            LNV_CHECK_EQ_INT(lnv_settings_save_file(s, LNV_SETTINGS_LAYER_WORKSPACE, slink),
+                             LNV_ERR_PRECONDITION);
+            st_rm_file_(slink);
             st_rm_file_(target);
         }
+        st_rm_dir_(sub);
 #endif
     }
 
@@ -1284,11 +1329,465 @@ static void test_settings_r74_blockers_and_limits(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+typedef struct R77DestroyCtx_ {
+    LnvSettings *target;
+    bool armed;
+    bool try_save;
+    LnvResult save_res;
+    uint32_t notify_count;
+} R77DestroyCtx_;
+
+static void r77_destroy_listener_(LnvSettings *s, const char *key, LnvSettingsLayer layer, void *user)
+{
+    R77DestroyCtx_ *c = (R77DestroyCtx_ *)user;
+    LNV_UNUSED(key);
+    LNV_UNUSED(layer);
+    c->notify_count++;
+    if (c->armed && c->target == s) {
+        c->armed = false;
+        lnv_settings_destroy(s);
+    }
+}
+
+static LnvResult r77_destroy_migrate_(uint32_t from_v, LnvSettingsLayer layer, LnvSettings *s, void *user)
+{
+    R77DestroyCtx_ *c = (R77DestroyCtx_ *)user;
+    LNV_UNUSED(from_v);
+    LNV_UNUSED(layer);
+    if (c->try_save) {
+        c->save_res = lnv_settings_save_file(s, layer, "unused_during_migrate.json");
+        return LNV_ERR_INVALID_DATA;
+    }
+    if (c->armed && c->target == s) {
+        c->armed = false;
+        lnv_settings_destroy(s);
+    }
+    return LNV_OK;
+}
+
+static void test_settings_r77_b2_regressions(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd;
+    char dir[512], p_a[640], p_b[640], p_v2[640], raw[4096];
+    LnvSettings *s = NULL;
+    LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+    static const char k_base[] = "{\"version\":1,\"schema_version\":1,\"values\":{\"theme\":\"dark\",\"font\":14,\"zoom\":2}}\n";
+    static const char k_repaired[] = "{\"version\":1,\"schema_version\":1,\"values\":{\"repaired\":123,\"keep\":true}}\n";
+    static const char k_v2[] = "{\"version\":2,\"values\":{\"future\":1}}\n";
+
+    lnv_tracking_allocator_init(&tr, NULL);
+    cd = lnv_context_desc_default();
+    cd.allocator = &tr.iface;
+    LNV_CHECK_OK(lnv_context_create(&cd, &ctx));
+    st_make_temp_dir_(dir, sizeof(dir), "lnv_st_r77");
+    (void)snprintf(p_a, sizeof(p_a), "%s/a.json", dir);
+    (void)snprintf(p_b, sizeof(p_b), "%s/b.json", dir);
+    (void)snprintf(p_v2, sizeof(p_v2), "%s/v2.json", dir);
+
+    /* 1. Load failure (IO) -> recover -> save merges without wiping disk! */
+    st_write_raw_(p_a, k_base, sizeof(k_base) - 1u);
+    LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &s));
+#if defined(_WIN32)
+    {
+        HANDLE hlock = CreateFileA(p_a, GENERIC_READ, 0u, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hlock != INVALID_HANDLE_VALUE) {
+            LNV_CHECK_EQ_INT(lnv_settings_load_file(s, LNV_SETTINGS_LAYER_USER, p_a, NULL), LNV_ERR_IO);
+            CloseHandle(hlock);
+        }
+    }
+#else
+    if (geteuid() != 0) {
+        LNV_CHECK(chmod(p_a, 0200) == 0);
+        LNV_CHECK_EQ_INT(lnv_settings_load_file(s, LNV_SETTINGS_LAYER_USER, p_a, NULL), LNV_ERR_IO);
+        LNV_CHECK(chmod(p_a, 0600) == 0);
+    }
+#endif
+    LNV_CHECK_OK(lnv_settings_set_i64(s, LNV_SETTINGS_LAYER_USER, "window_w", 1280));
+    LNV_CHECK_OK(lnv_settings_save_file(s, LNV_SETTINGS_LAYER_USER, p_a));
+    LNV_CHECK(st_read_raw_(p_a, raw, sizeof(raw)) > 0u);
+    LNV_CHECK(strstr(raw, "\"theme\":\"dark\"") != NULL);
+    LNV_CHECK(strstr(raw, "\"font\":14") != NULL);
+    LNV_CHECK(strstr(raw, "\"window_w\":1280") != NULL);
+    lnv_settings_destroy(s);
+
+    /* 2. Load corrupt file -> user repairs file on disk -> save merges instead of wiping repaired file! */
+    st_write_raw_(p_a, "{corrupt!", 9u);
+    LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &s));
+    LNV_CHECK_EQ_INT(lnv_settings_load_file(s, LNV_SETTINGS_LAYER_USER, p_a, &rep), LNV_ERR_INVALID_DATA);
+    st_write_raw_(p_a, k_repaired, sizeof(k_repaired) - 1u);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, LNV_SETTINGS_LAYER_USER, "extra", 7));
+    LNV_CHECK_OK(lnv_settings_save_file(s, LNV_SETTINGS_LAYER_USER, p_a));
+    LNV_CHECK(st_read_raw_(p_a, raw, sizeof(raw)) > 0u);
+    LNV_CHECK(strstr(raw, "\"repaired\":123") != NULL);
+    LNV_CHECK(strstr(raw, "\"extra\":7") != NULL);
+    lnv_settings_destroy(s);
+
+    /* 3. Failed load_json leaves memory layer intact and does NOT replace disk file! */
+    st_write_raw_(p_a, k_base, sizeof(k_base) - 1u);
+    LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &s));
+    LNV_CHECK_OK(lnv_settings_load_file(s, LNV_SETTINGS_LAYER_USER, p_a, NULL));
+    LNV_CHECK_EQ_INT(lnv_settings_load_json(s, LNV_SETTINGS_LAYER_USER, "{oops", 5u, NULL), LNV_ERR_INVALID_DATA);
+    {
+        int64_t fz = 0;
+        LNV_CHECK_OK(lnv_settings_get_i64(s, "font", &fz));
+        LNV_CHECK_EQ_U64((uint64_t)fz, 14u);
+    }
+    LNV_CHECK_OK(lnv_settings_save_file(s, LNV_SETTINGS_LAYER_USER, p_a));
+    LNV_CHECK(st_read_raw_(p_a, raw, sizeof(raw)) > 0u);
+    LNV_CHECK(strstr(raw, "\"theme\":\"dark\"") != NULL);
+    lnv_settings_destroy(s);
+
+    /* 4. Decision D: rejected save to v2 file MUST NOT lock layer read-only! */
+    st_write_raw_(p_a, k_base, sizeof(k_base) - 1u);
+    st_write_raw_(p_v2, k_v2, sizeof(k_v2) - 1u);
+    LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &s));
+    LNV_CHECK_OK(lnv_settings_load_file(s, LNV_SETTINGS_LAYER_USER, p_a, NULL));
+    LNV_CHECK_OK(lnv_settings_set_i64(s, LNV_SETTINGS_LAYER_USER, "x", 9));
+    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, LNV_SETTINGS_LAYER_USER, p_v2), LNV_ERR_PRECONDITION);
+    LNV_CHECK_OK(lnv_settings_save_file(s, LNV_SETTINGS_LAYER_USER, p_a));
+    LNV_CHECK_OK(lnv_settings_save_file(s, LNV_SETTINGS_LAYER_USER, p_b));
+    LNV_CHECK(st_read_raw_(p_a, raw, sizeof(raw)) > 0u);
+    LNV_CHECK(strstr(raw, "\"x\":9") != NULL);
+    lnv_settings_destroy(s);
+
+    /* 5. Load v2 -> clear_layer -> rejected save to v2 -> save to new path b STILL succeeds! */
+    LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &s));
+    LNV_CHECK_EQ_INT(lnv_settings_load_file(s, LNV_SETTINGS_LAYER_USER, p_v2, NULL), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_settings_clear_layer(s, LNV_SETTINGS_LAYER_USER));
+    LNV_CHECK_OK(lnv_settings_set_i64(s, LNV_SETTINGS_LAYER_USER, "y", 5));
+    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, LNV_SETTINGS_LAYER_USER, p_v2), LNV_ERR_PRECONDITION);
+    LNV_CHECK_OK(lnv_settings_save_file(s, LNV_SETTINGS_LAYER_USER, p_b));
+    lnv_settings_destroy(s);
+
+    /* 6. Destroy inside callbacks (ASan checks no UAF on s->alloc after callback returns). */
+    {
+        R77DestroyCtx_ dctx;
+        LnvSettingsListenerId lid = 0u;
+        const char *arr[1] = {"hello"};
+        memset(&dctx, 0, sizeof(dctx));
+        LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &s));
+        dctx.target = s;
+        dctx.armed = true;
+        LNV_CHECK_OK(lnv_settings_add_listener(s, NULL, r77_destroy_listener_, &dctx, &lid));
+        LNV_CHECK_OK(lnv_settings_set_string_array(s, LNV_SETTINGS_LAYER_USER, "arr", arr, 1u));
+
+        memset(&dctx, 0, sizeof(dctx));
+        st_write_raw_(p_a, k_base, sizeof(k_base) - 1u);
+        LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &s));
+        dctx.target = s;
+        dctx.armed = true;
+        LNV_CHECK_OK(lnv_settings_add_listener(s, NULL, r77_destroy_listener_, &dctx, &lid));
+        LNV_CHECK_OK(lnv_settings_load_file(s, LNV_SETTINGS_LAYER_USER, p_a, NULL));
+
+        /* Destroy inside migrate callback */
+        {
+            LnvSettingsDesc md = lnv_settings_desc_default();
+            memset(&dctx, 0, sizeof(dctx));
+            md.schema_version = 2u;
+            md.migrate = r77_destroy_migrate_;
+            md.migrate_user = &dctx;
+            LNV_CHECK_OK(lnv_settings_create(ctx, &md, &s));
+            dctx.target = s;
+            dctx.armed = true;
+            LNV_CHECK_OK(lnv_settings_load_file(s, LNV_SETTINGS_LAYER_USER, p_a, NULL));
+        }
+
+        /* save_file inside migrate returns LNV_ERR_PRECONDITION; failed migrate sets report.read_only
+         * AND still fires listener notifications for loaded keys. */
+        {
+            LnvSettingsDesc md = lnv_settings_desc_default();
+            int ncnt = 0;
+            LnvSettingsListenerId mlid = 0u;
+            memset(&dctx, 0, sizeof(dctx));
+            dctx.try_save = true;
+            md.schema_version = 2u;
+            md.migrate = r77_destroy_migrate_;
+            md.migrate_user = &dctx;
+            LNV_CHECK_OK(lnv_settings_create(ctx, &md, &s));
+            LNV_CHECK_OK(lnv_settings_add_listener(s, "font", st_r77_count_cb_, &ncnt, &mlid));
+            rep = lnv_settings_load_report_default();
+            LNV_CHECK_EQ_INT(lnv_settings_load_file(s, LNV_SETTINGS_LAYER_USER, p_a, &rep),
+                             LNV_ERR_INVALID_DATA);
+            LNV_CHECK_EQ_INT(dctx.save_res, LNV_ERR_PRECONDITION);
+            LNV_CHECK(rep.read_only);
+            LNV_CHECK_EQ_INT(ncnt, 1);
+            lnv_settings_destroy(s);
+        }
+    }
+
+    /* 7. Extra B2 / R77 edge checks: out_report->size == 0, unset OOM, merge OOM, missing-dir + slash, rel path. */
+    {
+        LnvSettingsLoadReport zero_rep;
+        LnvSettings *a = NULL, *b = NULL;
+        char ndir[640], np_slash[704], np_norm[704];
+        int64_t iv = 0;
+        uint32_t fa;
+        bool saw_unset_oom = false, saw_merge_oom = false;
+        memset(&zero_rep, 0, sizeof(zero_rep));
+        LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &a));
+        LNV_CHECK_EQ_INT(lnv_settings_load_json(a, LNV_SETTINGS_LAYER_USER, "{}", 2u, &zero_rep),
+                         LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_settings_load_file(a, LNV_SETTINGS_LAYER_USER, p_a, &zero_rep),
+                         LNV_ERR_INVALID_ARGUMENT);
+
+        /* unset OOM leaves key intact (load_json starts with empty dirty table so unset allocates). */
+        {
+            static const char k_u[] = "{\"version\":1,\"schema_version\":1,\"values\":{\"keep_u\":42}}";
+            LNV_CHECK_OK(lnv_settings_load_json(a, LNV_SETTINGS_LAYER_USER, k_u, sizeof(k_u) - 1u, NULL));
+        }
+        for (fa = 1u; fa <= 6u; ++fa) {
+            lnv_tracking_allocator_fail_after(&tr, (int64_t)fa);
+            LnvResult ur = lnv_settings_unset(a, LNV_SETTINGS_LAYER_USER, "keep_u");
+            lnv_tracking_allocator_fail_after(&tr, -1);
+            if (ur == LNV_ERR_OUT_OF_MEMORY) {
+                saw_unset_oom = true;
+                LNV_CHECK_OK(lnv_settings_get_i64(a, "keep_u", &iv));
+                LNV_CHECK_EQ_INT((int)iv, 42);
+                break;
+            }
+        }
+        LNV_CHECK(saw_unset_oom);
+        lnv_settings_destroy(a);
+
+        /* merge OOM on save_file returns OOM and leaves disk file untouched */
+        st_write_raw_(p_a, k_base, sizeof(k_base) - 1u);
+        LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &a));
+        LNV_CHECK_OK(lnv_settings_load_file(a, LNV_SETTINGS_LAYER_USER, p_a, NULL));
+        LNV_CHECK_OK(lnv_settings_set_i64(a, LNV_SETTINGS_LAYER_USER, "m_add", 100));
+        for (fa = 1u; fa <= 24u; ++fa) {
+            lnv_tracking_allocator_fail_after(&tr, (int64_t)fa);
+            LnvResult sr = lnv_settings_save_file(a, LNV_SETTINGS_LAYER_USER, p_a);
+            lnv_tracking_allocator_fail_after(&tr, -1);
+            if (sr == LNV_ERR_OUT_OF_MEMORY) {
+                saw_merge_oom = true;
+                LNV_CHECK(st_read_raw_(p_a, raw, sizeof(raw)) > 0u);
+                LNV_CHECK(strstr(raw, "\"theme\":\"dark\"") != NULL);
+                LNV_CHECK(strstr(raw, "\"m_add\"") == NULL);
+            } else {
+                LNV_CHECK_OK(sr);
+                break;
+            }
+        }
+        LNV_CHECK(saw_merge_oom);
+        lnv_settings_destroy(a);
+
+        /* Missing directory at load -> create directory -> 2 instances save with mixed slash spelling */
+        (void)snprintf(ndir, sizeof(ndir), "%s/late_dir", dir);
+        (void)snprintf(np_slash, sizeof(np_slash), "%s/late.json", ndir);
+        (void)snprintf(np_norm, sizeof(np_norm), "%s/./late.json", ndir);
+        st_rm_file_(np_slash);
+        st_rm_dir_(ndir);
+        LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &a));
+        LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &b));
+        LNV_CHECK_OK(lnv_settings_load_file(a, LNV_SETTINGS_LAYER_USER, np_slash, NULL));
+        LNV_CHECK_OK(lnv_settings_load_file(b, LNV_SETTINGS_LAYER_USER, np_norm, NULL));
+#if defined(_WIN32)
+        (void)CreateDirectoryA(ndir, NULL);
+#else
+        (void)mkdir(ndir, 0700);
+#endif
+        LNV_CHECK_OK(lnv_settings_set_i64(a, LNV_SETTINGS_LAYER_USER, "ka", 1));
+        LNV_CHECK_OK(lnv_settings_save_file(a, LNV_SETTINGS_LAYER_USER, np_slash));
+        LNV_CHECK_OK(lnv_settings_set_i64(b, LNV_SETTINGS_LAYER_USER, "kb", 2));
+        LNV_CHECK_OK(lnv_settings_save_file(b, LNV_SETTINGS_LAYER_USER, np_norm));
+        LNV_CHECK(st_read_raw_(np_slash, raw, sizeof(raw)) > 0u);
+        LNV_CHECK(strstr(raw, "\"ka\":1") != NULL);
+        LNV_CHECK(strstr(raw, "\"kb\":2") != NULL);
+        lnv_settings_destroy(b);
+        lnv_settings_destroy(a);
+        st_rm_file_(np_slash);
+        st_rm_dir_(ndir);
+
+        /* Load-file OOM on missing file MUST return OOM rather than LNV_OK. */
+        {
+            bool saw_miss_oom = false;
+            LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &a));
+            for (fa = 1u; fa <= 8u; ++fa) {
+                LnvSettingsLoadReport mr = lnv_settings_load_report_default();
+                lnv_tracking_allocator_fail_after(&tr, (int64_t)fa);
+                LnvResult lr = lnv_settings_load_file(a, LNV_SETTINGS_LAYER_USER, p_b, &mr);
+                lnv_tracking_allocator_fail_after(&tr, -1);
+                if (lr == LNV_ERR_OUT_OF_MEMORY) {
+                    saw_miss_oom = true;
+                    LNV_CHECK(!mr.file_missing);
+                }
+            }
+            LNV_CHECK(saw_miss_oom);
+            lnv_settings_destroy(a);
+        }
+    }
+
+    st_rm_file_(p_a);
+    st_rm_file_(p_b);
+    st_rm_file_(p_v2);
+    st_rm_dir_(dir);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&tr, NULL, NULL), 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+/* Randomized 20,000-step B2 model test: without clear_layer/load_json, NO disk key disappears except via unset! */
+static uint64_t r77_rng_(uint64_t *st)
+{
+    uint64_t x = *st;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *st = x;
+    return x * 2685821657736338717ULL;
+}
+
+static void test_settings_r77_b2_randomized_model(void)
+{
+    enum { NKEYS = 16, STEPS = 20000 };
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd;
+    char dir[512], p_main[640], p_main_dot[640], p_alt[640];
+    LnvSettings *inst[2] = {NULL, NULL};
+    /* Model of key presence on p_main (non-corrupted epoch) and explicit unset tombstones. */
+    bool disk_has[NKEYS];
+    bool saved_has[NKEYS];
+    bool unset_on_main[2][NKEYS];
+    char bound_tag[2]; /* 'm' = p_main, 'd' = p_main_dot, 'a' = p_alt, 0 = none */
+    char key_names[NKEYS][16];
+    uint64_t rng = 0xC0FFEE123456789BULL;
+    uint32_t step;
+    char saved_good[4096];
+    size_t saved_good_len = 0u;
+    bool disk_corrupt = false;
+    bool disk_exists = false;
+    uint32_t k;
+
+    memset(disk_has, 0, sizeof(disk_has));
+    memset(saved_has, 0, sizeof(saved_has));
+    memset(unset_on_main, 0, sizeof(unset_on_main));
+    bound_tag[0] = 0;
+    bound_tag[1] = 0;
+    for (k = 0u; k < NKEYS; ++k) {
+        (void)snprintf(key_names[k], sizeof(key_names[k]), "k%u", (unsigned)k);
+    }
+
+    lnv_tracking_allocator_init(&tr, NULL);
+    cd = lnv_context_desc_default();
+    cd.allocator = &tr.iface;
+    LNV_CHECK_OK(lnv_context_create(&cd, &ctx));
+    st_make_temp_dir_(dir, sizeof(dir), "lnv_st_b2m");
+    (void)snprintf(p_main, sizeof(p_main), "%s/main.json", dir);
+    (void)snprintf(p_main_dot, sizeof(p_main_dot), "%s/./main.json", dir);
+    (void)snprintf(p_alt, sizeof(p_alt), "%s/alt.json", dir);
+
+    LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &inst[0]));
+    LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &inst[1]));
+
+    for (step = 0u; step < STEPS; ++step) {
+        uint32_t who = (uint32_t)(r77_rng_(&rng) & 1u);
+        uint32_t op = (uint32_t)(r77_rng_(&rng) % 100u);
+        uint32_t ki = (uint32_t)(r77_rng_(&rng) % NKEYS);
+        uint32_t pk = (uint32_t)(r77_rng_(&rng) % 10u);
+        const char *use_path = (pk == 0u) ? p_alt : ((pk == 1u) ? p_main_dot : p_main);
+        char use_tag = (pk == 0u) ? 'a' : ((pk == 1u) ? 'd' : 'm');
+        bool is_main = (use_tag != 'a');
+
+        if (op < 34u) {
+            int64_t val = (int64_t)(r77_rng_(&rng) & 0xFFFFu);
+            LNV_CHECK_OK(lnv_settings_set_i64(inst[who], LNV_SETTINGS_LAYER_USER, key_names[ki], val));
+            unset_on_main[who][ki] = false;
+        } else if (op < 44u) {
+            LNV_CHECK_OK(lnv_settings_unset(inst[who], LNV_SETTINGS_LAYER_USER, key_names[ki]));
+            if (bound_tag[who] == 'm' || bound_tag[who] == 'd') {
+                unset_on_main[who][ki] = true;
+            }
+        } else if (op < 68u) {
+            bool was_corrupt = disk_corrupt;
+            bool same_str = (bound_tag[who] == use_tag);
+            LnvResult sr = lnv_settings_save_file(inst[who], LNV_SETTINGS_LAYER_USER, use_path);
+            if (sr == LNV_OK) {
+                if (is_main) {
+                    LnvSettings *chk = NULL;
+                    saved_good_len = st_read_raw_(p_main, saved_good, sizeof(saved_good));
+                    disk_corrupt = false;
+                    disk_exists = true;
+                    LNV_CHECK_OK(lnv_settings_create(ctx, NULL, &chk));
+                    LNV_CHECK_OK(lnv_settings_load_file(chk, LNV_SETTINGS_LAYER_USER, p_main, NULL));
+                    for (k = 0u; k < NKEYS; ++k) {
+                        int64_t v = 0;
+                        bool now_on_disk = (lnv_settings_get_i64(chk, key_names[k], &v) == LNV_OK);
+                        if (!was_corrupt && disk_has[k] && !(same_str && unset_on_main[who][k])) {
+                            LNV_CHECK(now_on_disk);
+                        }
+                        disk_has[k] = now_on_disk;
+                        saved_has[k] = now_on_disk;
+                    }
+                    lnv_settings_destroy(chk);
+                }
+                bound_tag[who] = use_tag;
+                memset(unset_on_main[who], 0, sizeof(unset_on_main[who]));
+            }
+        } else if (op < 84u) {
+            bool was_corrupt = disk_corrupt;
+            LnvResult lr = lnv_settings_load_file(inst[who], LNV_SETTINGS_LAYER_USER, use_path, NULL);
+            if (is_main && was_corrupt && lr == LNV_ERR_INVALID_DATA) {
+                disk_exists = false;
+                disk_corrupt = false;
+                memset(disk_has, 0, sizeof(disk_has));
+            }
+            if (bound_tag[who] != use_tag || lr == LNV_OK || lr == LNV_ERR_INVALID_DATA || lr == LNV_ERR_UNSUPPORTED) {
+                memset(unset_on_main[who], 0, sizeof(unset_on_main[who]));
+            }
+            bound_tag[who] = use_tag;
+        } else if (op < 88u && disk_exists && !disk_corrupt) {
+            /* Move main -> alt -> main (simulate rename) and confirm no keys vanish. */
+            if (rename(p_main, p_alt) == 0 && rename(p_alt, p_main) == 0) {
+                saved_good_len = st_read_raw_(p_main, saved_good, sizeof(saved_good));
+            }
+        } else if (op < 93u && disk_exists && !disk_corrupt) {
+            st_write_raw_(p_main, "{broken", 7u);
+            disk_corrupt = true;
+        } else if (op < 97u && disk_corrupt && saved_good_len > 0u) {
+            st_write_raw_(p_main, saved_good, saved_good_len);
+            disk_corrupt = false;
+            memcpy(disk_has, saved_has, sizeof(disk_has));
+        } else if (disk_exists && !disk_corrupt) {
+#if defined(_WIN32)
+            HANDLE hlock = CreateFileA(p_main, GENERIC_READ, 0u, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (hlock != INVALID_HANDLE_VALUE) {
+                (void)lnv_settings_load_file(inst[who], LNV_SETTINGS_LAYER_USER, use_path, NULL);
+                CloseHandle(hlock);
+                bound_tag[who] = use_tag;
+            }
+#else
+            if (geteuid() != 0) {
+                (void)chmod(p_main, 0200);
+                (void)lnv_settings_load_file(inst[who], LNV_SETTINGS_LAYER_USER, use_path, NULL);
+                (void)chmod(p_main, 0600);
+                bound_tag[who] = use_tag;
+            }
+#endif
+        }
+    }
+
+    lnv_settings_destroy(inst[0]);
+    lnv_settings_destroy(inst[1]);
+    st_rm_file_(p_main);
+    st_rm_file_(p_alt);
+    st_rm_dir_(dir);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&tr, NULL, NULL), 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(settings) = {
     {"settings.layers_types_and_roundtrip", test_settings_layers_types_and_roundtrip},
     {"settings.newer_version_and_corrupt_files", test_settings_newer_version_and_corrupt_files},
     {"settings.multi_instance_merge_and_symlink", test_settings_multi_instance_merge_and_symlink},
     {"settings.listeners_and_oom", test_settings_listeners_and_oom},
     {"settings.r74_blockers_and_limits", test_settings_r74_blockers_and_limits},
+    {"settings.r77_b2_regressions", test_settings_r77_b2_regressions},
+    {"settings.r77_b2_randomized_model", test_settings_r77_b2_randomized_model},
 };
 LNV_TEST_SUITE_COUNT(settings);

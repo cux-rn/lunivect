@@ -1010,18 +1010,22 @@ LNV_API LnvResult lnv_undo_stack_set_listener(LnvUndoStack *stack, LnvUndoListen
 1. **三层优先级（由高到低）**：`WORKSPACE -> USER -> DEFAULT`。`unset` 某层键后自动显露下一层值。
 2. **高版本文件只读保护（绝不当损坏文件改名）**：
    - 文件格式：`{"version":1,"schema_version":<uint32>,"values":{...}}`；
-   - **格式 `version > 1`（未来高版本）**：**绝不改名、绝不备份、绝不修改磁盘文件**！解析器先用宽松上限只探测根对象的 `version`（含超深、超 1 MiB、小数或超大整数），判定为未来高版本即按此分支处理。加载时清空该层内存（回退下层默认值），将目标层标记为**只读**，在 `LnvSettingsLoadReport` 置 `newer_version = true`、`corrupt = false`、`fell_back_to_defaults = true`、`read_only = true`，并返回 `LNV_ERR_UNSUPPORTED`；高版本的文件永远不会被低版本改写。`clear_layer` 只解锁内存里的这一层，之后可以存到别的路径；存到原来的路径仍然返回 `LNV_ERR_PRECONDITION`（想重新开始，由用户删除那个文件）；
+   - **格式 `version > 1`（未来高版本）**：**绝不改名、绝不备份、绝不修改磁盘文件**！解析器先用宽松上限只探测根对象的 `version`（含超深、超 1 MiB、小数或超大整数），判定为未来高版本即按此分支处理。加载时清空该层内存（回退下层默认值），将目标层标记为**只读**，在 `LnvSettingsLoadReport` 置 `newer_version = true`、`corrupt = false`、`fell_back_to_defaults = true`、`read_only = true`，并返回 `LNV_ERR_UNSUPPORTED`；高版本的文件永远不会被低版本改写。`clear_layer` 只解锁内存里的这一层，之后可以存到别的路径；存到原来的路径仍然返回 `LNV_ERR_PRECONDITION`，且被拒绝的保存**不改变这一层的任何状态**（不会重新锁住该层；想重新开始，由用户删除那个文件）；
    - **`version == 1` 但 `schema_version > app_schema_version`**：照常加载全部合法键值，内存与写盘时**原样保留未知键**，且保存时写出 `max(loaded_schema_version, app_schema_version)`，**绝不降低版本号**；缺少 `schema_version` 按 `1` 处理（后续 PR 落地完整单键容错，详见定案 E）；
-   - **`version == 1` 且 `schema_version < app_schema_version`**：调用可选 `migrate` 回调升级内存数据；迁移失败时置目标层只读并保留旧 `schema_version`，加载引起的监听器通知在迁移之后触发；
-   - **真正损坏的文件**（`version == 0`、非正整数、JSON 语法错、重复键、非法 UTF-8/NaN/Inf、根结构不对或整体超硬上限；前导 UTF-8 BOM 自动跳过）：清空目标层内存回退默认值，**保留损坏磁盘文件**（非符号链接路径尝试重命名至同目录 `<real_path>.corrupt.<epoch_sec>`，无写权限则保持原文件不动绝不截断），填写 `report.corrupt = true` / `backup_path` 并返回 `LNV_ERR_INVALID_DATA`；文件不存在返回 `LNV_OK` 且 `report.file_missing = true`。
+   - **`version == 1` 且 `schema_version < app_schema_version`**：调用可选 `migrate` 回调升级内存数据；迁移期间禁止 `save_file`（返回 `LNV_ERR_PRECONDITION`）；迁移失败时置目标层只读（报告 `read_only = true`）并保留旧 `schema_version`，加载引起的监听器通知在迁移之后触发（即使迁移失败仍通知已加载的键）；
+   - **真正损坏的文件**（`version == 0`、非正整数、JSON 语法错、重复键、非法 UTF-8/NaN/Inf、根结构不对或整体超硬上限；前导 UTF-8 BOM 自动跳过）：`load_file` 清空目标层内存回退默认值且**不设置整层替换标记**（若用户随后修好磁盘文件，下次 `save_file` 按 B2 合并），**保留损坏磁盘文件**（非符号链接路径尝试重命名至同目录 `<real_path>.corrupt.<epoch_sec>`，无写权限则保持原文件不动绝不截断），填写 `report.corrupt = true` / `backup_path` 并返回 `LNV_ERR_INVALID_DATA`；文件不存在返回 `LNV_OK` 且 `report.file_missing = true`。`load_json` 失败时不修改内存层、不改变绑定路径、不设置整层替换标记。
    - **单键容错（定案 E，完整行为随下一 PR 落地）**：值类型不支持、单值超上限或键名过长时只跳过该键，保留原 JSON 并在 `report.skipped_keys` 计数；本版先在 `LnvSettingsLoadReport` 尾部预留 `skipped_keys` 字段。
 3. **数值类型往返保证**：
    - 序列化 `LNV_SETTING_DOUBLE` 时**必须保留小数点**（例如 `4.0` 写出为 `4.0` 而非 `4`），确保重新读取时仍识别为 `LNV_SETTING_DOUBLE`；
    - 同时允许 `lnv_settings_get_f64` 透明读取 `LNV_SETTING_INT64` 类型的键（手写 JSON 中的 `"zoom": 2` 也能被 `get_f64` 正常读作 `2.0`，不报类型错）。
-4. **多开实例增量合并与已知竞争窗口**：
-   - 每个层内部追踪自上次加载/保存以来**本实例实际修改过的键集合（dirty set，含新增/改值与显式 `unset` 墓碑）**；
-   - `lnv_settings_save_file` 写盘前先重读磁盘上当前已存在的合法 `version == 1` 文件，仅将本实例 dirty set 中的变更叠加其上（未改动的键保留其他实例写入的最新值，且保留较高 `schema_version` 与未知键），随后落盘并清空本实例 dirty set；`clear_layer` 和 `load_json` 会给该层打上“整层替换”标记，下一次 `save_file` 写出整层（不与磁盘合并，仍拒绝高版本文件），成功后清除标记；dirty set 仅对上次加载/保存的路径有效，存到别的路径时写出整层；
-   - 若磁盘文件在保存时已损坏（定案 C），先按加载时的办法备份为 `.corrupt.*`，成功后写出整层；备份失败则返回错误、不覆盖。读错误和内存不足原样返回；
+4. **多开实例增量合并与已知竞争窗口（定案 B2，代替原定案 B）**：
+   - 不变式：**没有成功的 `clear_layer` 或 `load_json`，磁盘上的键只会因为 `unset` 而消失。**
+   - 每个层内部追踪自上次加载/保存以来**本实例实际修改过的键集合（dirty set，含新增/改值与显式 `unset` 墓碑）**，以及**最近一次 `load_file` 传入的原始路径字符串（无论加载结果如何）**（`save_file` 成功后更新为保存路径）；
+   - `lnv_settings_save_file` **永远先重读目标文件**，在其内容上修改后再写回；磁盘上有、内存里没有的键一律保留，除非应用显式 `unset` 过它：
+     - 保存路径与绑定路径按**调用方传入字符串精确相等**比较：相同时仅叠加本实例 dirty set（含墓碑）；不同时将本层全部存活键叠加到目标文件（不应用原路径的墓碑）；目标文件不存在时写出本层全部键；真实路径解析仅用于定案 A 与原子替换；
+     - 只有 `clear_layer` 或 `load_json` **成功**后的第一次 `save_file` 才执行整层替换（仍拒绝高版本文件），成功后清除标记；失败的 `load_json` 不设置该标记且内存层不变；
+     - `load_file` 失败（读错误、内存不足）时：若路径与原绑定路径相同则保留内存层不变（热重载不闪回默认值）；不同则清空内存层以避免跨项目泄漏；加载到损坏文件时清空内存层且**不设置整层替换标记**；
+   - 若磁盘文件在保存时已损坏（定案 C），**先写好临时文件并刷盘，再将坏文件备份为 `.corrupt.*`，最后原子替换**；临时文件写入或备份失败则返回错误、丢弃临时文件且不覆盖或删除原文件。读错误和内存不足原样返回；
    - 序列化结果超过 `LNV_SETTINGS_MAX_JSON_BYTES`（1 MiB）时，`save_json` 与 `save_file` 均返回 `LNV_ERR_LIMIT_EXCEEDED`，不动磁盘文件、保留 dirty 集；
    - **文档化的残留竞争窗口**：1.0 不跨平台加进程级文件锁，若两个实例在同一毫秒并发执行“重读 → 写临时文件 → 替换”，仍存在极窄的 TOCTOU 窗口（后替换者胜出），文件本身始终保持原子完整不损坏。
 5. **符号链接解析、安全限制与权限保留（dotfiles 友好，定案 A）**：

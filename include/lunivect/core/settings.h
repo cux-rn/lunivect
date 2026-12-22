@@ -237,9 +237,10 @@ LNV_API LnvResult lnv_settings_get_string_array_item(const LnvSettings *s, const
 
 /**
  * Loads a versioned JSON document into `layer` (USER or WORKSPACE only).
- * Skips an optional leading UTF-8 BOM. Format version > 1 clears `layer`, marks it read-only,
- * and returns LNV_ERR_UNSUPPORTED. Corrupt JSON/limits/duplicate keys clear `layer` and return
- * LNV_ERR_INVALID_DATA. Marks `layer` for full replacement on the next `lnv_settings_save_file`.
+ * Skips an optional leading UTF-8 BOM. On any error (unsupported format version > 1,
+ * corrupt JSON/limits/duplicate keys, or OOM), leaves the in-memory layer and bound path
+ * unchanged and does NOT set the full-replacement flag (Decision B2).
+ * On LNV_OK, marks `layer` for full replacement on the next `lnv_settings_save_file`.
  * @thread owner-thread
  * @ownership Borrows `json` and optional `out_report` (honors `out_report->size`).
  * @return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA, LNV_ERR_WRONG_THREAD, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
@@ -274,12 +275,14 @@ LNV_API LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer,
 
 /**
  * Persists `layer` atomically to `path_utf8`.
- * When saving to the same path after normal edits, re-reads the current on-disk file and merges
- * this instance's dirty keys (including unset tombstones). After `clear_layer`, `load_json`, or
- * when saving to a different path, writes the full layer (Decision B). Corrupt non-symlink disk
- * files are backed up before writing the full layer (Decision C). Rejects > 1 MiB output with
- * LNV_ERR_LIMIT_EXCEEDED without modifying disk or dirty tracking. Never overwrites on-disk
- * future-version files (Decision D) or symlinked corrupt/WORKSPACE-dangling targets (Decision A).
+ * Decision B2 invariant: without a successful `clear_layer` or `load_json`, keys on disk only
+ * ever disappear because of `unset`. Saves always read and merge onto the target file:
+ * - Same caller-passed path as the bound path: applies only this instance's dirty keys/tombstones.
+ * - Different caller-passed path: applies all live keys of `layer` onto the target file.
+ * - After successful `clear_layer` or `load_json`: writes the full layer once and clears the flag.
+ * Corrupt non-symlink disk files are backed up only after the replacement temp file is written
+ * and flushed (Decision C). A rejected save (e.g. target is format version > 1 or corrupt symlink)
+ * never mutates any state on `layer` (Decisions A & D).
  * @thread owner-thread
  * @ownership Borrows `path_utf8`.
  * @return LNV_OK, LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
