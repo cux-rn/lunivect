@@ -80,6 +80,7 @@ int64_t lnv_app_clamp_ui_time_ns_(int64_t *last_ns, int64_t candidate_ns);
 
 typedef struct LnvAppPendingPresent_ {
     uint64_t frame_number;
+    uint64_t sc_present;
     int64_t t_submit_end_ns;
     int64_t refresh_period_ns;
     int64_t deadline_ns;
@@ -100,10 +101,18 @@ int64_t lnv_app_present_idle_cap_ns_(int64_t refresh_period_ns);
 bool lnv_app_present_queue_push_(LnvAppPresentQueue_ *q, uint32_t window_id,
                                  uint64_t frame_number, int64_t t_submit_end_ns,
                                  int64_t refresh_period_ns, LnvPresentInfo *out_evicted);
+bool lnv_app_present_queue_push_sc_(LnvAppPresentQueue_ *q, uint32_t window_id,
+                                    uint64_t frame_number, uint64_t sc_present,
+                                    int64_t t_submit_end_ns, int64_t refresh_period_ns,
+                                    LnvPresentInfo *out_evicted);
 bool lnv_app_present_queue_complete_(LnvAppPresentQueue_ *q, uint64_t frame_number,
                                      int64_t actual_display_ns, uint32_t flags);
+bool lnv_app_present_queue_apply_feedback_(LnvAppPresentQueue_ *q, uint64_t sc_present,
+                                           int64_t display_ns, uint32_t gpu_flags);
 bool lnv_app_present_queue_pop_ready_(LnvAppPresentQueue_ *q, uint32_t window_id,
                                       int64_t now_ns, LnvPresentInfo *out_info);
+bool lnv_app_present_queue_pop_force_(LnvAppPresentQueue_ *q, uint32_t window_id,
+                                      LnvPresentInfo *out_info);
 int64_t lnv_app_present_queue_earliest_deadline_(const LnvAppPresentQueue_ *q, int64_t now_ns);
 
 void lnv_app_set_ack_sync_observer_for_test_(void (*fn)(uint32_t event_type, bool any_sc_alive));

@@ -7718,6 +7718,24 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_gpu_swapchain_present_count",
+          "header": "lunivect/gpu.h",
+          "signature": "LNV_API uint64_t lnv_gpu_swapchain_present_count(const LnvGpuSwapchain *swapchain);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_gpu_swapchain_set_present_feedback",
+          "header": "lunivect/gpu.h",
+          "signature": "LNV_API LnvResult lnv_gpu_swapchain_set_present_feedback(LnvGpuSwapchain *swapchain, bool enabled);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_gpu_swapchain_poll_present_feedback",
+          "header": "lunivect/gpu.h",
+          "signature": "LNV_API uint32_t lnv_gpu_swapchain_poll_present_feedback(LnvGpuSwapchain *swapchain, LnvGpuPresentFeedback *out, uint32_t capacity);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_gpu_acquire_command_buffer",
           "header": "lunivect/gpu.h",
           "signature": "LNV_API LnvResult lnv_gpu_acquire_command_buffer(LnvGpuDevice *device, LnvGpuCommandBuffer **out_cmd);",
@@ -8428,6 +8446,11 @@
           "name": "LnvGpuSwapchainDesc",
           "header": "lunivect/gpu.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvGpuPresentFeedback",
+          "header": "lunivect/gpu.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvGpuLoadOp",
@@ -9991,6 +10014,12 @@
           "header": "lunivect/gpu.h",
           "value": "1u",
           "stability": "experimental"
+        },
+        {
+          "name": "LNV_GPU_PRESENT_FEEDBACK_DROPPED",
+          "header": "lunivect/gpu.h",
+          "value": "(1u << 0)",
+          "stability": "stable"
         },
         {
           "name": "LNV_GPU_LOAD_CLEAR",
