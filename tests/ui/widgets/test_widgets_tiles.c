@@ -26,7 +26,6 @@ typedef struct TlModel_ {
     uint32_t next_id;
     LnvListModelChangedFn changed;
     void *user;
-    uint64_t asked;        /* how often anything about an item was asked for */
 } TlModel_;
 
 typedef struct TlRig_ {
@@ -78,9 +77,11 @@ static uint32_t tl_id_(const TlModel_ *m, uint32_t index)
     return m->listed ? m->ids[index] : index;
 }
 
+static uint64_t g_tl_asked_; /* how often a model was asked for a key */
+
 static uint64_t tl_key_(const LnvListModel *m, uint32_t index)
 {
-    ((TlModel_ *)m)->asked++;
+    g_tl_asked_++;
     return (uint64_t)tl_id_((const TlModel_ *)m, index) + 1u;
 }
 
@@ -1073,10 +1074,10 @@ static void test_tiles_a_million(void)
         tl_open_(&g[k], count, 1000.0f, 700.0f, false);
         tl_tiles_(&g[k], 160.0f, 16.0f, 16.0f, 1.0f, 40.0f);
         for (s = 0u; s < 3u; ++s) {
-            uint64_t a = g[k].m.asked, c = g[k].mem.calls;
+            uint64_t a = g_tl_asked_, c = g[k].mem.calls;
             if (s > 0u) LNV_CHECK_OK(lnv_list_view_scroll_to_index(g[k].ui, g[k].list, s == 1u ? count / 2u : count - 1u, LNV_LIST_SCROLL_END, false));
             (void)tl_settle_(&g[k]);
-            asked[k][s] = g[k].m.asked - a;
+            asked[k][s] = g_tl_asked_ - a;
             calls[k][s] = g[k].mem.calls - c;
         }
         LNV_CHECK(tl_item_(&g[k], count - 1u) != NULL);
@@ -1187,6 +1188,13 @@ static void test_tiles_many_in_view(void)
     LNV_CHECK(g_tl_items_[0].r.y <= 0.0f && g_tl_items_[n - 1u].r.y + 40.0f >= 1080.0f);
     LNV_CHECK(n >= 27u * cols && n <= 2048u + 2u * cols);
     tl_check_tiles_(&g, 1920.0, cols, 0.0, 0.0, 40.0, false);
+
+    /* Nor in a plain list with very low rows. */
+    tl_tiles_(&g, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+    tl_scroll_(&g, 40000.0f);
+    (void)tl_settle_(&g);
+    tl_check_tiles_(&g, 1920.0, 1u, 0.0, 0.0, 1.0, false);
+    LNV_CHECK(tl_items_(&g) <= 2050u);
     tl_close_(&g);
 }
 
