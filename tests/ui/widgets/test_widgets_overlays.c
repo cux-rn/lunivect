@@ -966,7 +966,7 @@ static void test_menu_scroll_long_menu_wheel_kb_hover_and_submenu(void)
     float y_before, y_after, sub_y0;
     int64_t t_ns = 10000000LL;
     char label[32];
-    int i;
+    int i, k;
 
     memset(&ca, 0, sizeof(ca));
     memset(&al, 0, sizeof(al));
@@ -1168,6 +1168,29 @@ static void test_menu_scroll_long_menu_wheel_kb_hover_and_submenu(void)
     first_b = lnv_node_window_bounds(ui, items[0]);
     LNV_CHECK(first_b.y >= mb.y && first_b.y + first_b.h <= mb.y + mb.h + 0.5f);
     LNV_CHECK(lnv_node_window_bounds(ui, items[39]).y + lnv_node_window_bounds(ui, items[39]).h > mb.y + mb.h);
+
+    /* So it does for a long submenu that the pointer opens, which moves the focus to none of its items. */
+    for (i = 0; i < 2; ++i) {
+        first_b = lnv_node_window_bounds(ui, items[0]);
+        wo_click(ui, first_b.x + 20.0f, first_b.y + first_b.h * 0.5f, 640.0f, 480.0f, &t_ns);
+        smb = lnv_node_window_bounds(ui, sub_menu);
+        y_before = lnv_node_window_bounds(ui, sub_items[0]).y;
+        LNV_CHECK(smb.h > 100.0f && y_before >= smb.y && y_before < smb.y + 30.0f);
+        ev = wo_ptr_ev(LNV_EVENT_POINTER_WHEEL, 0u, smb.x + smb.w * 0.5f, smb.y + smb.h * 0.5f, t_ns);
+        ev.u.pointer.wheel_y = -4.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        for (k = 0; k < 60; ++k) { /* it glides */
+            wo_step(ui, 640.0f, 480.0f, t_ns);
+            t_ns += 16000000LL;
+        }
+        LNV_CHECK(lnv_node_window_bounds(ui, sub_items[0]).y < y_before - 50.0f);
+        lnv_menu_close(ui, menu);
+        wo_step(ui, 640.0f, 480.0f, t_ns);
+        t_ns += 16000000LL;
+        LNV_CHECK_OK(lnv_menu_open_context(ui, menu, btn, lnv_vec2(100.0f, 100.0f)));
+        wo_step(ui, 640.0f, 480.0f, t_ns);
+        t_ns += 16000000LL;
+    }
 
     lnv_node_destroy(ui, menu);
     lnv_node_destroy(ui, sub_menu);

@@ -71,10 +71,18 @@ typedef uint32_t LnvWheelFlags;
 
 `ScrollView` 补上滚动条，遵守已有的 `scrollX` / `scrollY`（`none`、`auto`、`always`）。所有可滚动控件增加：
 
-- **`scrollBarStyle`**（`Enum`：`classic`、`overlay`，默认 `classic`）
-  - `classic`：现在的样式，占 8 DIP。
-  - `overlay`：不占位置，画在内容上面。滑块宽 5 DIP，指针靠近时变为 8 DIP；滚动或指针移入时出现，停止 0.7 s 后淡出。可以拖动，热区比滑块宽 4 DIP。
+- **`scrollBarStyle`**（`Enum`：`auto`、`classic`、`overlay`，默认 `auto`）
+  - `auto`：由控件决定。`ListView`、`TreeView`、`TableView` 是 `classic`，与以前一样；以前没有滚动条的 `ScrollView`、`TextArea`、`PropertyGrid` 是 `overlay`，已有界面的排版因此不变。
+  - `classic`：以前的样式，占 8 DIP。
+  - `overlay`：不占位置，画在内容上面。滑块宽 5 DIP，指针在边缘 12 DIP 以内时变为 8 DIP 并显示轨道；滚动或指针移入控件时出现，停止 0.7 s 后淡出。看不见的时候不接收点击。可以拖动。
+- 位置：悬浮的条在边框以内的边上，`ScrollView` 有内边距时就在内边距里，不盖住内容；`classic` 的条在内边距以内，紧挨着内容。
+- 悬浮的条在控件自己的内容之上，但在里层控件的滚动条之下。否则和页面一样宽的列表，它的条永远点不到。指针在里层控件上、里层已有同方向的滚动条时，外层的条不因此出现，免得盖住里层的。
+- 拖动中内容变长时，滑块仍在指针下面，拖到轨道尽头就是末尾。拖动时其他按键和手指不起作用；控件被禁用时拖动结束。
+- 按在滚动条上不会产生控件和父节点的 `onClick`、`onLongPress`、`onDragStart`，不论哪个按键。
+- 从 `ScrollView` 派生的类没有滚动条，也不能用滚轮滚动（`KI-329`）。
+- `PropertyGrid` 和 `TextArea` 也增加 `scrollBarVisibility`（`auto`、`always`、`never`）。
 - 点击滑块以外的轨道翻一页，按住连续翻，到指针处停下。`Shift` + 点击直接跳到该处。
+- 在滚动条上按下不移动焦点：填表时拖动表单的滚动条，光标还在原来的输入框里。
 - 从右往左排版时竖滚动条仍在右侧，与现有控件一致。
 - 颜色用主题的 `color.scrollbar.thumb`、`color.scrollbar.track`；没有定义时用现在的 `color.borderStrong`、`color.surfaceSubtle`。
 - 读屏软件通过控件自己的滚动接口操作，不另外暴露滚动条节点。
@@ -122,7 +130,7 @@ typedef uint32_t LnvWheelFlags;
 1. 事件：伪造 SDL 滚轮事件，检查三个系统的方向、`wheel_unit_dip`、`PRECISE`；Windows 行数取 1、3、10 和整屏。
 2. 弹簧：60、144 Hz 和不均匀的帧时间下，同一时刻的位置误差小于 0.1 DIP；连续 5 格时速度没有断点；不越界。
 3. 传递：内层到头后外层开始滚动；内层画面还在动时外层不动。
-4. 滚动条：两种样式的 Golden 图（浅色、深色、从右往左、150%）；拖动、翻页、淡出时刻。停稳后 `lnv_ui_needs_frame` 为假。
+4. 滚动条：两种样式的 Golden 图（浅色、深色加从右往左）；拖动、翻页、淡出时刻。停稳后 `lnv_ui_needs_frame` 为假。
 5. 边距：滚到底时最后一项的位置；键盘移动不会把焦点项留在边距里。
 6. 网格：一百万项滚动 200 帧，分配次数为 0；改变宽度时首个可见项不动；键盘在首行、末行和不满的末行；可变高度。
 7. 性能：封面墙 4K 全屏滚动，UI 线程每帧不超过 `01-budget.md` 的预算。

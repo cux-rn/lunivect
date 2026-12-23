@@ -11,6 +11,7 @@
     { "name": "scrollX", "type": "Enum", "default": "none", "values": ["none", "auto", "always"], "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Horizontal scrolling policy." },
     { "name": "scrollY", "type": "Enum", "default": "auto", "values": ["none", "auto", "always"], "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Vertical scrolling policy." },
     { "name": "scrollOffset", "type": "Point", "default": [0.0, 0.0], "affects": ["arrange", "render"], "bindable": true, "animatable": true, "doc": "Current scroll offset in DIP." },
+    { "name": "scrollBarStyle", "type": "Enum", "default": "auto", "values": ["auto", "classic", "overlay"], "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others." },
     { "name": "smoothScroll", "type": "Bool", "default": false, "bindable": true, "doc": "Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion." }
   ],
   "events": [
