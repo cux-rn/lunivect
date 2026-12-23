@@ -129,6 +129,10 @@ LnvResult lnvl_bind_compile(const LnvAllocator *alloc, const char *expr, size_t 
 
 void lnvl_bind_prog_destroy(const LnvAllocator *alloc, LnvlBindProg *prog);
 
+/* Which component parameters the bytecode reads: bit `slot` (LnvlSemaBcod::param_mask). There are at most 64. The code has
+ * passed lnvl_bind_verify_bytecode or comes from the compiler. */
+uint64_t lnvl_bind_param_mask(const uint8_t *code, uint32_t code_len);
+
 /* Static bytecode verifier for untrusted .lnvlb BCOD streams (RFC-0015 §4.3).
  * Checks opcode validity, operand bounds, jump targets, exact stack balance (0..64), and OP_RET termination. */
 LnvResult lnvl_bind_verify_bytecode(const uint8_t *code, uint32_t code_len,

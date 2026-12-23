@@ -2436,11 +2436,21 @@ bool lnv_wcb_row_v_align_for_test_(const LnvUi *ui, LnvNode cb, uint32_t *out_v_
     return true;
 }
 
+static bool lnv_wcb_text_pending_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    LNV_UNUSED(ui);
+    return n->widget_state != NULL && ((const LnvUiComboBoxState_ *)n->widget_state)->user_edited_text;
+}
+
+static const LnvUiClassHooks_ lnv_hooks_combo_box_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                                                       lnv_wcb_text_pending_};
+
 LnvResult lnv_ui_register_widget_combo_box(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_combo_box_, &lnv_cb_combo_box_,
                                                     sizeof(LnvUiComboBoxState_),
                                                     LNV_ALIGNOF(LnvUiComboBoxState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_COMBO_BOX, &lnv_hooks_combo_box_);
     if (r == LNV_OK && lnv_uireg_class_by_id_(ui, LNV_WIDGET_LIST_VIEW) == NULL) {
         (void)lnv_ui_register_widget_list_view(ui);
     }

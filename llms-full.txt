@@ -18,7 +18,7 @@
   - [Module game2d](#module-game2d) (81 functions, 36 types)
   - [Module gpu](#module-gpu) (109 functions, 100 types)
   - [Module image](#module-image) (17 functions, 18 types)
-  - [Module layout](#module-layout) (15 functions, 11 types)
+  - [Module layout](#module-layout) (16 functions, 11 types)
   - [Module media](#module-media) (67 functions, 57 types)
   - [Module platform](#module-platform) (109 functions, 59 types)
   - [Module render2d](#module-render2d) (46 functions, 36 types)
@@ -1455,6 +1455,7 @@ LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc, const Lnv
 LNV_API void lnv_layout_instance_destroy(LnvLayoutInstance *inst);;
 LNV_API LnvNode lnv_layout_instance_root(const LnvLayoutInstance *inst);;
 LNV_API LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvModel *model);;
+LNV_API LnvResult lnv_layout_instance_retranslate(LnvLayoutInstance *inst);;
 LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *new_doc, LnvLayoutPatchStats *out_stats);;
 ```
 

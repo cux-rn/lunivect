@@ -50,7 +50,7 @@
 | `QCborValue` / `QXmlStreamReader` | CBOR 与流式 XML 解析 | n/a | — | 1.0 使用 `.lnvlb` 与 JSON，非必要不引入额外序列化格式（`Ext::Svg` 自带内部 XML 解析或 Expat） |
 | `QUrl` / `QMimeType` | URL 解析与 MIME 类型识别 | planned | `T5-PAR-04` | 1.0 核心：RFC 3986 URL 解析与扩展名+文件头嗅探 MIME 识别；需 RFC |
 | `QTimer` / `QElapsedTimer` | 单调时钟、帧定时与延迟回调 | implemented | `lnv_time_now_ns`, `LnvClockMap`, `LnvAnimDriver` | 支持 `next_deadline_ns` 驱动休眠 |
-| `QLocale` / `QTranslator` | 首选语言列表、文字方向与国际化查表 | implemented | `lnv_locale_text_direction`, `LnvLayoutResolveHooks` | 多平台首选语言 BCP-47 正在 `T7-AND-01` / `KI-297` 收口 |
+| `QLocale` / `QTranslator` | 首选语言列表、文字方向与国际化查表 | implemented | `lnv_locale_text_direction`, `LnvLayoutResolveHooks`, `lnv_layout_instance_retranslate` | 运行时切换语言见 `RFC-0038` §3；多平台首选语言 BCP-47 正在 `T7-AND-01` / `KI-297` 收口 |
 | `QUndoStack` / `QUndoCommand` | 文档级撤销/重做与命令合并 | implemented | `LnvUndoStack`, `lnv_undo_stack_push`, `lnv_undo_stack_undo` | `core/undo.h` 已落地，支持分组原子回滚 |
 | `QLoggingCategory` / 诊断计数器 | 分级日志、环形缓冲与性能计数器 | implemented | `LnvLogSink`, `LnvLogRing`, `LnvDiagCounter` | 无锁环形日志与快照导出 |
 | `QPluginLoader` / `QProcess` | 动态插件加载与外部子进程启动 | planned | `T5-REF-03`, `T5-REF-04` | 1.0 核心：辅助进程+IPC+崩溃检测（`T5-REF-03`，沙箱放 1.x）与稳定插件 C ABI（`T5-REF-04`）；可选 `Ext::Script` 优先 QuickJS-NG |
@@ -74,7 +74,7 @@
 | `QColorSpace` / 感知色彩空间 | ICC 色彩管理、Display P3/Rec.2020、Oklab/OKLCH 与 HDR | planned | `T6-PAR-01`, `T6-REF-01` | 1.0 核心：Oklab/OKLCH 归 `RFC-0029`；ICC/Display P3/HDR 输出另开色彩管理 RFC（`T6-RFC-04`），CMYK 软打样放 1.x |
 | `QImage` / `QImageReader`（静态） | PNG/JPEG 头探测、解码与预乘转换 | implemented | `LnvImage`, `lnv_image_info`, `lnv_image_decode`, `lnv_image_premultiply_rgba8` | APNG 仅解首帧；WebP/TIFF/BMP/ICO/TGA 与动图见 `T6-PAR-06` |
 | `QMovie`（GIF / APNG / 动画 WebP） | 多帧动图增量解码与播放 | planned | `T6-PAR-06` | 1.0 可选构建开关（`RFC-0029` §9.2，纯 C17 归 `Lunivect::Image`） |
-| `QFont` / `QFontDatabase` / `QTextLayout` | 系统字体匹配、回退、HarfBuzz 排版、双向文本与装饰 | implemented | `LnvTextEngine`, `LnvFontCollection`, `LnvTextLayout`, `lnv_text_glyph_outline` | 缺波浪/虚线/双线/上划线与逐字形动画（`RFC-0029` §5.5 覆盖） |
+| `QFont` / `QFontDatabase` / `QTextLayout` | 系统字体匹配、回退、HarfBuzz 排版、双向文本与装饰 | implemented | `LnvTextEngine`, `LnvFontCollection`, `LnvTextLayout`, `lnv_text_glyph_outline`, `LNV_PROP_LETTER_SPACING`, `LNV_PROP_FONT_FEATURES` | 控件的字距、OpenType 特性和自动缩字号见 `RFC-0038`；缺波浪/虚线/双线/上划线与逐字形动画（`RFC-0029` §5.5 覆盖） |
 | `QTextDocument`（富文本编辑） | 可编辑富文本段落、分页排版与格式模型 | planned | `T5-PAR-05`, `T5-REF-10` | 1.0 可选 `Ext::Document`（默认关）：含表格/浮动图文绕排/脚注，数学公式放 1.x；需 RFC |
 | `QRhi` / 后端抽象 | D3D11/D3D12/Vulkan/Metal/GLES3 统一渲染接口 | implemented | `LnvGpuDevice`, `LnvGpuCommandBuffer`, `LnvGpuPipeline`, `LnvGpuComputePipeline` | GLES3 嵌入接口 `gpu_gles3.h` 已合入；`examples/embed-gles3` 待 `T7-GPU-01` |
 | `QSystemTrayIcon` | 系统托盘图标与通知菜单 | implemented | `LnvPlatformTray`, `LnvTrayEventData` | 桌面三平台接口已具；点击事件与全局热键补齐见 `T5-REF-07` |

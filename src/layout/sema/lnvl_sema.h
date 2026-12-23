@@ -178,6 +178,7 @@ typedef struct LnvlSemaBcod {
     uint32_t     str_count;
     uint32_t     dep_start;        /* slice into u32_pool (each entry is a doc->strings index) */
     uint32_t     dep_count;
+    uint64_t     param_mask;       /* lnvl_bind_param_mask; not in the binary file */
 } LnvlSemaBcod;
 
 typedef uint8_t LnvlSemaNodeKind;

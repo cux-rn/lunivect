@@ -234,6 +234,8 @@ typedef struct LnvUiClassHooks_ {
     /* The layout that is drawn at the origin of the content rectangle, and its text; NULL: accessibility takes the whole
      * box for the place of any part of the text. */
     const LnvTextLayout *(*text_layout)(const LnvUi *ui, const struct LnvUiNode_ *n, const char **out_text, size_t *out_len);
+    /* The user has typed something that the `text` property does not have yet. */
+    bool (*text_pending)(const LnvUi *ui, const struct LnvUiNode_ *n);
 } LnvUiClassHooks_;
 
 typedef struct LnvUiClassEntry_ {

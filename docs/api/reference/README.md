@@ -19,6 +19,6 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [image](image.md) | `image.h`, `image_provider.h` | 17 |
 | [ui](ui.md) | `ui.h`, `ui_pro.h`, `ui_widgets.h`, `ui_workbench.h` | 293 |
 | [ext](ext.md) | `ext/ext.h` | 1 |
-| [layout](layout.md) | `layout.h` | 15 |
+| [layout](layout.md) | `layout.h` | 16 |
 | [app](app.md) | `app.h` | 33 |
 | [game2d](game2d.md) | `game2d.h` | 81 |

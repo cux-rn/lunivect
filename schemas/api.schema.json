@@ -10794,6 +10794,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_layout_instance_retranslate",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvResult lnv_layout_instance_retranslate(LnvLayoutInstance *inst);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_layout_apply_patch",
           "header": "lunivect/layout.h",
           "signature": "LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *new_doc, LnvLayoutPatchStats *out_stats);",
