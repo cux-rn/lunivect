@@ -989,6 +989,18 @@ void lnv_uiscroll_step_(LnvUi *ui);
 bool lnv_uiscroll_needs_frame_(const LnvUi *ui);
 /* How far the motion of `node` still has to go along `axis`; 0 without one. */
 double lnv_uiscroll_left_(LnvUi *ui, LnvNode node, int axis);
+/* contentInsets of a scrolling widget (RFC-0037 §5), never negative. At offset 0 the content begins below the top one, at
+ * the largest offset it ends above the bottom one; so `offset` is what is at the inner edge of the start inset. */
+LnvThickness lnv_uiscroll_insets_(const LnvUi *ui, const LnvUiNode_ *n);
+/* What `insets` leave of `area`. They may be larger than it: then the size is 0, and the place is still where the content
+ * begins at offset 0. */
+LnvRect lnv_uiscroll_inside_(LnvRect area, LnvThickness insets);
+/* The largest offset of `content` DIP in a view of `view` DIP, of which `insets` are covered. */
+double lnv_uiscroll_max_(double content, double insets, double view);
+/* The offset nearest to `pos` at which [top, bottom] is in the `avail` DIP between the insets, or fills them. */
+double lnv_uiscroll_nearest_(double pos, double top, double bottom, double avail);
+/* The size that a notch of the wheel must not go beyond. */
+LnvVec2 lnv_uiscroll_wheel_view_(const LnvUi *ui, const LnvUiNode_ *n);
 
 /* ui_scrollbar.c (RFC-0037 §4) */
 void lnv_uisb_init_(LnvUi *ui);
