@@ -981,7 +981,8 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
         /* At its end the track has nothing to deliver, and not every decoder can be placed there. */
         sound_left = !seekable || track->duration_ns <= 0 ||
                      (landed_ns < track->duration_ns &&
-                      (track->total_frames == 0u || mp_audio_ns_to_frame_(p, landed_ns) < track->total_frames));
+                      (track->total_frames == 0u ||
+                       mp_audio_ns_to_frame_(p, landed_ns) < lnv_media_out_frames_(p->audio_dec, track->total_frames)));
         if (!seekable) {
             /* Go forward by decoding; what is behind the decoder already is lost. */
             uint64_t frame = mp_audio_ns_to_frame_(p, target_ns);
