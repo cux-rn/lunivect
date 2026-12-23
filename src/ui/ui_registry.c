@@ -57,6 +57,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"StatusBar", LNV_WIDGET_STATUS_BAR},
     {"ToolBar", LNV_WIDGET_TOOL_BAR},
     {"CommandPalette", LNV_WIDGET_COMMAND_PALETTE},
+    {"MenuBar", LNV_WIDGET_MENU_BAR},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -207,6 +208,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"tabBarHeight", LNV_PROP_TAB_BAR_HEIGHT},
     {"displayMode", LNV_PROP_DISPLAY_MODE},
     {"overflowEnabled", LNV_PROP_OVERFLOW_ENABLED},
+    {"autoHideOnNativeAppMenu", LNV_PROP_AUTO_HIDE_ON_NATIVE_APP_MENU},
+    {"showMnemonics", LNV_PROP_SHOW_MNEMONICS},
 };
 
 typedef struct LnvUiCoreEventSeed_ {

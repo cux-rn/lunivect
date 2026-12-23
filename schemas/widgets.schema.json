@@ -23,6 +23,7 @@
     "Image",
     "ListView",
     "Menu",
+    "MenuBar",
     "MenuItem",
     "Panel",
     "ProgressBar",
@@ -440,6 +441,28 @@
       "events": [],
       "states": [
         "hover",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
+    },
+    "MenuBar": {
+      "id": 45,
+      "base": "Control",
+      "abstract": false,
+      "category": "container",
+      "content": "none",
+      "focusable": true,
+      "summary": "In-window menu bar bound to LnvMenuModel with mnemonics, AltGr safety, RTL mirroring, and submenu navigation.",
+      "properties": [
+        "tabIndex",
+        "autoHideOnNativeAppMenu",
+        "showMnemonics"
+      ],
+      "events": [],
+      "states": [
+        "hover",
+        "pressed",
         "focused",
         "focusVisible",
         "disabled"

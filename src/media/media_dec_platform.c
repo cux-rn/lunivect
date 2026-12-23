@@ -185,6 +185,7 @@ typedef struct LnvMfByteStream_ {
     CRITICAL_SECTION          cs;
     QWORD                     pos;
     bool                      closed;
+    int64_t                   trak_at; /* see lnv_mf_stream_read_ */
 } LnvMfByteStream_;
 
 static void mfbs_detach_(LnvMfByteStream_ *s)
@@ -327,7 +328,7 @@ static HRESULT STDMETHODCALLTYPE mfbs_read_(IMFByteStream *This, BYTE *pb, ULONG
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    got = lnv_mr_read_at_(s->reader, (int64_t)s->pos, pb, (size_t)cb);
+    got = lnv_mf_stream_read_(s->reader, s->pos, pb, (size_t)cb, s->trak_at);
     if (got >= 0) {
         s->pos += (QWORD)got;
         *pcbRead = (ULONG)got;
@@ -517,6 +518,8 @@ static IMFAttributesVtbl g_mfa_vtbl_ = {
 #define LNV_MF_AAC_PREROLL_FRAMES 4096u
 /* Closer than this to the first sample (two of the longest packets), reading from the start is as fast as a jump. */
 #define LNV_MF_FROM_START_FRAMES 8192u
+/* If the edit list leaves out more than this at the start, the first read begins with a jump, too. */
+#define LNV_MF_LONG_CUT_FRAMES 262144u
 
 typedef struct WinMfDecImpl_ {
     WinMfRuntime_     rt;
@@ -562,6 +565,7 @@ static LnvResult win_mf_open_reader_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *i
     bs->p_MFCreateAsyncResult = imp->rt.p_MFCreateAsyncResult;
     bs->p_MFInvokeCallback = imp->rt.p_MFInvokeCallback;
     bs->mime_w = dec->source->is_adts_aac ? L"audio/aac" : L"audio/mp4";
+    bs->trak_at = dec->source->mp4_info.trak_at;
     InitializeCriticalSection(&bs->cs);
     imp->bs = bs;
     if (!dec->source->reader.is_seekable) (void)lnv_mf_stream_seek_(&dec->source->reader, 0u, 0, false);
@@ -755,7 +759,7 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     uint64_t sr = dec->output_spec.sample_rate > 0u ? (uint64_t)dec->output_spec.sample_rate : 48000u;
     uint64_t delay = dec->source->mp4_info.has_gapless ? (uint64_t)dec->source->mp4_info.encoder_delay : 0u;
     uint64_t preroll = dec->source->track.codec == LNV_MEDIA_CODEC_AAC ? LNV_MF_AAC_PREROLL_FRAMES : 0u;
-    uint64_t total = dec->source->track.total_frames;
+    uint64_t total = lnv_media_sound_frames_(dec->source);
     uint64_t hns = 0u;
     uint64_t raw_target;
     uint64_t start;
@@ -913,7 +917,7 @@ static LnvResult mac_at_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
                               LnvMediaSeekMode mode, uint64_t *out_actual)
 {
     MacAtDecImpl_ *imp = (MacAtDecImpl_ *)dec->impl;
-    uint64_t total = dec->source->track.total_frames;
+    uint64_t total = lnv_media_sound_frames_(dec->source);
     OSStatus st;
     (void)mode;
     if (total > 0u && target_frame > total) target_frame = total;
@@ -1085,16 +1089,7 @@ LnvResult lnv_media_platform_probe_(LnvMediaSource *src)
             src->track.native_spec.valid_bits = 32u;
             src->track.is_bitperfect_capable = false;
         }
-        if (src->mp4_info.has_gapless && src->mp4_info.original_samples > 0u) {
-            src->track.total_frames = src->mp4_info.original_samples;
-        } else if (src->mp4_info.timescale > 0u && src->mp4_info.duration_ticks > 0u) {
-            uint64_t tf = 0u;
-            if (!lnv_media_mul_div_u64_(src->mp4_info.duration_ticks, (uint64_t)src->mp4_info.sample_rate,
-                                        (uint64_t)src->mp4_info.timescale, &tf)) {
-                return lnv_context_fail(src->ctx, LNV_ERR_LIMIT_EXCEEDED, "media: MP4 track frames overflow uint64");
-            }
-            src->track.total_frames = tf;
-        }
+        src->track.total_frames = src->mp4_info.total_frames;
         src->track.duration_ns = lnv_media_frames_to_ns_(src->track.total_frames, src->track.native_spec.sample_rate);
         snprintf(src->track.container_name, sizeof(src->track.container_name), "%s", "mp4");
     } else {
@@ -1181,6 +1176,7 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
     dec->vtbl = &g_win_mf_vtbl_;
     dec->impl = imp;
     win_com_leave_(&com);
+    if (imp->skip_delay_rem > LNV_MF_LONG_CUT_FRAMES) (void)win_mf_seek_(dec, 0u, LNV_MEDIA_SEEK_EXACT, NULL);
     return LNV_OK;
 
 win_fail:

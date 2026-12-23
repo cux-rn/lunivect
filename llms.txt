@@ -55,6 +55,7 @@
 - [Image](docs/api/widgets/Image.md): Displays a borrowed Render2D image with configurable fit mode and optional tint.
 - [ListView](docs/api/widgets/ListView.md): Virtualized scrollable list supporting fixed and variable item extents, view-type recycling, and range selection.
 - [Menu](docs/api/widgets/Menu.md): Overlay menu container aligning MenuItem columns with keyboard navigation and cascading submenus.
+- [MenuBar](docs/api/widgets/MenuBar.md): In-window menu bar bound to LnvMenuModel with mnemonics, AltGr safety, RTL mirroring, and submenu navigation.
 - [MenuItem](docs/api/widgets/MenuItem.md): Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu.
 - [Panel](docs/api/widgets/Panel.md): Styled single-child surface container with background, border, corner radius, and padding.
 - [ProgressBar](docs/api/widgets/ProgressBar.md): Determinate or indeterminate linear progress indicator.

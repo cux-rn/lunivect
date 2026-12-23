@@ -773,6 +773,639 @@ static void test_media_video_and_audio_at_once(void)
 }
 #endif
 
+/* ---- 3c. MP4 edit lists --------------------------------------------------------------------- */
+
+#if defined(LNV_TEST_MEDIA_DAV1D) || (defined(_WIN32) && defined(LNV_TEST_MEDIA_PLATFORM))
+/* What the edit list of the picture track says: nothing for `empty`, then the track from `start` on for `length`
+ * (0: to the end). In ms. */
+typedef struct EditCase_ {
+    uint32_t empty, start, length;
+} EditCase_;
+
+typedef struct EditFile_ {
+    const uint8_t *data;
+    size_t         size;
+    uint32_t       pictures;
+    double         step_ms;
+    double         first_ms;    /* when the first picture is shown, in the time of the track */
+    int            luma0, luma_step; /* step 0: the number of the picture is in its last rows, as black and white bars */
+    uint32_t       number0;     /* that of the first one */
+} EditFile_;
+
+static void ed_be32_(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+static uint32_t ed_rd32_(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+/* The first box of a type in [at, end), or 0. */
+static size_t ed_find_(const uint8_t *d, size_t at, size_t end, const char *type)
+{
+    while (at + 8u <= end) {
+        uint32_t n = ed_rd32_(d + at);
+        if (n < 8u || (size_t)n > end - at) return 0u;
+        if (memcmp(d + at + 4u, type, 4u) == 0) return at;
+        at += n;
+    }
+    return 0u;
+}
+
+#if defined(_WIN32) && defined(LNV_TEST_MEDIA_PLATFORM)
+/* A table of the picture track, or 0. The file has only that track. */
+static size_t ed_table_(const uint8_t *d, size_t size, const char *type)
+{
+    static const char *const path[] = {"moov", "trak", "mdia", "minf", "stbl"};
+    size_t at = 0u, end = size, i;
+    for (i = 0u; i < sizeof(path) / sizeof(path[0]); ++i) {
+        size_t box = ed_find_(d, at, end, path[i]);
+        if (box == 0u) return 0u;
+        at = box + 8u;
+        end = box + ed_rd32_(d + box);
+    }
+    return ed_find_(d, at, end, type);
+}
+#endif
+
+/* The file with this edit list in its picture track. Its `moov` has to be the last box, so that no picture moves. */
+static uint8_t *ed_make_(const EditFile_ *f, const EditCase_ *c, size_t *out_size)
+{
+    uint8_t *d = (uint8_t *)malloc(f->size + 64u);
+    uint8_t box[48];
+    size_t moov, end, trak, mdia = 0u, mdhd, hdlr, at, n;
+    uint32_t movie_ts, track_ts, length, entries = c->empty > 0u ? 2u : 1u;
+    if (d == NULL) return NULL;
+    memcpy(d, f->data, f->size);
+    moov = ed_find_(d, 0u, f->size, "moov");
+    end = moov + ed_rd32_(d + moov);
+    LNV_CHECK(moov > 0u && end == f->size);
+    movie_ts = ed_rd32_(d + ed_find_(d, moov + 8u, end, "mvhd") + 20u);
+    for (trak = ed_find_(d, moov + 8u, end, "trak"); trak != 0u; trak = ed_find_(d, trak + ed_rd32_(d + trak), end, "trak")) {
+        size_t trak_end = trak + ed_rd32_(d + trak);
+        mdia = ed_find_(d, trak + 8u, trak_end, "mdia");
+        hdlr = ed_find_(d, mdia + 8u, mdia + ed_rd32_(d + mdia), "hdlr");
+        if (memcmp(d + hdlr + 16u, "vide", 4u) == 0) break;
+    }
+    LNV_CHECK(trak != 0u);
+    if (trak == 0u) return d;
+    mdhd = ed_find_(d, mdia + 8u, mdia + ed_rd32_(d + mdia), "mdhd");
+    track_ts = ed_rd32_(d + mdhd + 20u);
+    at = ed_find_(d, trak + 8u, trak + ed_rd32_(d + trak), "edts");
+    if (at != 0u) memcpy(d + at + 4u, "free", 4u);
+
+    memset(box, 0, sizeof(box));
+    n = 24u + 12u * entries;
+    ed_be32_(box, (uint32_t)n);
+    memcpy(box + 4u, "edts", 4u);
+    ed_be32_(box + 8u, (uint32_t)n - 8u);
+    memcpy(box + 12u, "elst", 4u);
+    ed_be32_(box + 20u, entries);
+    if (entries == 2u) {
+        ed_be32_(box + 24u, (uint32_t)((uint64_t)c->empty * movie_ts / 1000u));
+        ed_be32_(box + 28u, UINT32_MAX);
+        ed_be32_(box + 32u, 0x10000u);
+    }
+    length = c->length > 0u ? (uint32_t)((uint64_t)c->length * movie_ts / 1000u)
+                            : (uint32_t)((f->first_ms + f->pictures * f->step_ms - c->start) * movie_ts / 1000.0);
+    ed_be32_(box + n - 12u, length);
+    length += (uint32_t)((uint64_t)c->empty * movie_ts / 1000u);
+    ed_be32_(d + ed_find_(d, moov + 8u, end, "mvhd") + 24u, length);
+    ed_be32_(d + ed_find_(d, trak + 8u, trak + ed_rd32_(d + trak), "tkhd") + 28u, length);
+    ed_be32_(box + n - 8u, (uint32_t)((uint64_t)c->start * track_ts / 1000u));
+    ed_be32_(box + n - 4u, 0x10000u);
+
+    at = ed_find_(d, trak + 8u, trak + ed_rd32_(d + trak), "tkhd");
+    at += ed_rd32_(d + at);
+    memmove(d + at + n, d + at, f->size - at);
+    memcpy(d + at, box, n);
+    ed_be32_(d + trak, ed_rd32_(d + trak) + (uint32_t)n);
+    ed_be32_(d + moov, ed_rd32_(d + moov) + (uint32_t)n);
+    *out_size = f->size + n;
+    return d;
+}
+
+/* The next picture has to be number `n`, at `ms`. Only what lies between `from` and `to` is shown of it. */
+static void ed_check_next_(LnvMediaVideoDecoder *dec, const EditFile_ *f, uint32_t n, double ms, double from, double to)
+{
+    LnvMediaVideoFrame *frame = NULL;
+    double length = (ms + f->step_ms < to ? ms + f->step_ms : to);
+    if (ms < from) ms = from;
+    length -= ms;
+    LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &frame));
+    LNV_CHECK(frame != NULL);
+    if (frame != NULL) {
+        LnvMediaVideoFrameInfo fi;
+        LnvMediaVideoCpuPlanes planes;
+        LNV_CHECK_OK(lnv_media_video_frame_info(frame, &fi));
+        LNV_CHECK_OK(lnv_media_video_frame_cpu_planes(frame, &planes));
+        LNV_CHECK_NEAR((double)fi.pts_ns / 1e6, ms, 0.2);
+        LNV_CHECK_NEAR((double)fi.duration_ns / 1e6, length, 0.2);
+        if (f->luma_step == 0) {
+            uint32_t bit, seen = 0u;
+            for (bit = 0u; bit < 5u; ++bit) {
+                if (planes.data[0][planes.row_pitch[0] * 52u + 12u + 24u * bit] > 126u) seen |= 1u << bit;
+            }
+            LNV_CHECK_EQ_U64(seen, f->number0 + n);
+        } else {
+            LNV_CHECK_NEAR((double)planes.data[0][planes.row_pitch[0] * 32u + 32u],
+                           (double)(f->luma0 + f->luma_step * (int)n), (double)f->luma_step * 0.45);
+        }
+        lnv_media_video_frame_release(frame);
+    }
+}
+
+static void ed_run_(LnvContext *ctx, const EditFile_ *f)
+{
+    static const EditCase_ cases[] = {
+        {0u, 0u, 0u}, {0u, 80u, 0u}, {520u, 0u, 0u}, {0u, 340u, 0u}, {0u, 0u, 500u}, {200u, 340u, 300u},
+        {0u, 0u, 20u}, /* where the first picture comes later than that, the end is damaged, and all of them are shown */
+        {300u, 540u, 310u}, {0u, 0u, 510u}, /* both ends within a picture */
+    };
+    uint32_t ci;
+    for (ci = 0u; ci < sizeof(cases) / sizeof(cases[0]); ++ci) {
+        const EditCase_ *c = &cases[ci];
+        const double begin = (double)c->empty - (double)c->start + f->first_ms;
+        const bool cut = c->length > 0u && begin < (double)c->empty + (double)c->length;
+        const double from = (double)c->empty, end = cut ? from + (double)c->length : 1e9;
+        const double over = begin + f->pictures * f->step_ms;
+        const int failed = lnv_test_current_failed();
+        LnvMediaVideoDecoderDesc desc = lnv_media_video_decoder_desc_default();
+        LnvMediaSource *src = NULL;
+        LnvMediaVideoTrackInfo vi;
+        size_t size = 0u;
+        uint8_t *data = ed_make_(f, c, &size);
+        uint32_t first = 0u, last = f->pictures - 1u, n, pass;
+        LNV_REQUIRE(data != NULL);
+        while (begin + (first + 1u) * f->step_ms <= from + 1.0) first++;
+        while (begin + last * f->step_ms >= end - 0.5) last--;
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, data, size, NULL, &src) == LNV_OK);
+        LNV_CHECK_OK(lnv_media_source_video_track_info(src, 0u, &vi));
+        LNV_CHECK_NEAR((double)vi.duration_ns / 1e6, end < over ? end : over, 1.0);
+        desc.prefer_hardware = false;
+        for (pass = 0u; pass < 2u; ++pass) { /* from the start, and with a jump as the first thing */
+            LnvMediaVideoDecoder *dec = NULL;
+            LNV_REQUIRE(lnv_media_video_decoder_create(src, &desc, &dec) == LNV_OK);
+            for (n = first; pass == 0u && n <= last; ++n) {
+                ed_check_next_(dec, f, n, begin + n * f->step_ms, from, end);
+            }
+            if (pass == 0u) {
+                LnvMediaVideoFrame *frame = NULL;
+                LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &frame));
+                LNV_CHECK(frame == NULL);
+                lnv_media_video_frame_release(frame);
+            }
+            LNV_CHECK((last - first + 1u) % 11u != 0u);
+            /* To every picture, in leaps; the second time only to a few. With the decoder of Windows, one jump in some
+             * thousands never returns: if this test hangs in a read, that is KI-364, and not what is checked here. */
+            for (n = 0u; n < last - first + 1u && (pass == 0u || n < 3u); ++n) {
+                uint32_t k = last - n * 11u % (last - first + 1u);
+                const double at = begin + k * f->step_ms, ms = at > from ? at : from;
+                int64_t actual = -1;
+                LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, (int64_t)(ms * 1e6), LNV_MEDIA_SEEK_EXACT, &actual));
+                LNV_CHECK_NEAR((double)actual / 1e6, ms, 0.2);
+                ed_check_next_(dec, f, k, at, from, end);
+                if (k < last && k > first) ed_check_next_(dec, f, k + 1u, begin + (k + 1u) * f->step_ms, from, end);
+
+                if (n % 3u != 0u) continue;
+                actual = -1;
+                LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, (int64_t)(ms * 1e6), LNV_MEDIA_SEEK_FAST, &actual));
+                {
+                    LnvMediaVideoFrame *frame = NULL;
+                    LnvMediaVideoFrameInfo fi;
+                    LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &frame));
+                    LNV_CHECK(frame != NULL);
+                    if (frame != NULL) {
+                        LNV_CHECK_OK(lnv_media_video_frame_info(frame, &fi));
+                        LNV_CHECK_NEAR((double)fi.pts_ns / 1e6, (double)actual / 1e6, 0.2);
+                        LNV_CHECK((double)actual / 1e6 <= ms + 0.2);
+                        lnv_media_video_frame_release(frame);
+                    }
+                }
+            }
+            LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, 3600000000000LL, LNV_MEDIA_SEEK_EXACT, NULL));
+            ed_check_next_(dec, f, last, begin + last * f->step_ms, from, end);
+            lnv_media_video_decoder_destroy(dec);
+        }
+        if (lnv_test_current_failed() != failed) {
+            (void)printf("  in edit list %u: %u ms of nothing, then from %u ms for %u ms\n", ci, c->empty, c->start, c->length);
+        }
+        lnv_media_source_destroy(src);
+        free(data);
+    }
+}
+#endif
+
+/* How often the decoder is asked for a picture: that is what a jump or the first picture costs. */
+#if defined(LNV_TEST_MEDIA_DAV1D) || (defined(_WIN32) && defined(LNV_TEST_MEDIA_PLATFORM))
+static const LnvMediaVideoDecoderVtbl_ *g_ed_vtbl_;
+static uint32_t g_ed_reads_;
+
+static LnvResult ed_count_read_(LnvMediaVideoDecoder *dec, LnvMediaVideoFrame **out_frame)
+{
+    g_ed_reads_++;
+    return g_ed_vtbl_->read_frame(dec, out_frame);
+}
+
+static LnvResult ed_count_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvMediaSeekMode mode, int64_t *out_actual_ns)
+{
+    return g_ed_vtbl_->seek(dec, target_ns, mode, out_actual_ns);
+}
+
+static void ed_count_destroy_(LnvMediaVideoDecoder *dec) { g_ed_vtbl_->destroy(dec); }
+
+static bool ed_gives_up_(void *user)
+{
+    uint32_t *left = (uint32_t *)user;
+    if (*left == 0u) return true;
+    --*left;
+    return false;
+}
+
+/* The edit starts at the last pictures of the track, with nothing before them for a while. */
+static void ed_run_late_(LnvContext *ctx, const EditFile_ *f)
+{
+    static const LnvMediaVideoDecoderVtbl_ k_count = {ed_count_read_, ed_count_seek_, ed_count_destroy_};
+    const uint32_t first = f->pictures - 3u;
+    const EditCase_ c = {200u, (uint32_t)(f->first_ms + first * f->step_ms + 0.5 * f->step_ms), 0u};
+    const double begin = 200.0 - (double)c.start + f->first_ms;
+    LnvMediaVideoDecoderDesc desc = lnv_media_video_decoder_desc_default();
+    LnvMediaVideoDecoder *dec = NULL;
+    LnvMediaVideoFrame *frame = NULL;
+    LnvMediaSource *src = NULL;
+    size_t size = 0u;
+    uint8_t *data = ed_make_(f, &c, &size);
+    uint32_t left = 1u, keys = 0u, i;
+    int64_t actual = 0;
+    LNV_REQUIRE(data != NULL);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, data, size, NULL, &src) == LNV_OK);
+    desc.prefer_hardware = false;
+    LNV_REQUIRE(lnv_media_video_decoder_create(src, &desc, &dec) == LNV_OK);
+    for (i = 0u; i < src->video_tables[0].count; ++i) {
+        if (src->video_tables[0].samples[i].is_keyframe) keys++;
+    }
+    LNV_REQUIRE(keys >= 3u);
+    g_ed_vtbl_ = dec->vtbl;
+    g_ed_reads_ = 0u;
+    dec->vtbl = &k_count;
+    ed_check_next_(dec, f, first, begin + first * f->step_ms, 200.0, 1e9);
+    LNV_CHECK(g_ed_reads_ <= f->pictures / keys); /* from the last key frame on, not from the first */
+    lnv_media_video_decoder_destroy(dec);
+
+    /* What is not shown can take long. The player ends that when it stops or has somewhere else to go. */
+    LNV_REQUIRE(lnv_media_video_decoder_create(src, &desc, &dec) == LNV_OK);
+    dec->give_up = ed_gives_up_;
+    dec->give_up_user = &left;
+    LNV_CHECK_EQ_INT(lnv_media_video_decoder_read_frame(dec, &frame), LNV_ERR_CANCELLED);
+    LNV_CHECK(frame == NULL && left == 0u);
+    left = 100u;
+    ed_check_next_(dec, f, first, begin + first * f->step_ms, 200.0, 1e9); /* goes on where it was */
+    left = 1u;
+    LNV_CHECK_EQ_INT(lnv_media_video_decoder_seek(dec, 3600000000000LL, LNV_MEDIA_SEEK_EXACT, &actual), LNV_ERR_CANCELLED);
+    LNV_CHECK_EQ_U64(left, 0u);
+    left = 100u;
+    LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, 3600000000000LL, LNV_MEDIA_SEEK_EXACT, &actual));
+    ed_check_next_(dec, f, first + 2u, begin + (first + 2u) * f->step_ms, 200.0, 1e9);
+    lnv_media_video_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+    free(data);
+}
+#endif
+
+/* Only the tables of a file, for what they say about times. */
+typedef struct EditTable_ {
+    const char *what;
+    uint32_t movie_rate, track_rate, mdhd_length;
+    uint32_t pictures, step;
+    int32_t  later;                /* ctts: shown that much later than decoded */
+    bool     edit, mvhd_last;
+    uint64_t empty, length, start; /* `empty` and `length` in units of the movie, the others in those of the track */
+    double   duration_ms, first_ms, last_ms; /* expected: of the file, and when the first and the last picture begin */
+} EditTable_;
+
+static uint8_t *edt_box_(uint8_t **p, const char *type, uint32_t payload)
+{
+    uint8_t *b = *p;
+    wr_u32be_(b, 8u + payload);
+    memcpy(b + 4u, type, 4u);
+    *p += 8u + payload;
+    return b + 8u;
+}
+
+static size_t edt_make_(const EditTable_ *t, uint8_t *out)
+{
+    static const char *const parents[4] = {"mdia", "minf", "stbl", NULL};
+    uint8_t *p = out, *moov, *trak, *open[4], *b;
+    uint32_t i, pass;
+    memset(out, 0, 1024u);
+    memcpy(edt_box_(&p, "ftyp", 12u), "isom\0\0\0\0isom", 12u);
+    memset(edt_box_(&p, "mdat", 4u), 0x12, 4u);
+    moov = p;
+    (void)edt_box_(&p, "moov", 0u);
+    for (pass = 0u; pass < 2u; ++pass) {
+        if ((pass == 1u) == t->mvhd_last) {
+            b = edt_box_(&p, "mvhd", 100u);
+            wr_u32be_(b + 12u, t->movie_rate);
+            wr_u32be_(b + 16u, (uint32_t)(t->empty + t->length));
+            continue;
+        }
+        trak = p;
+        (void)edt_box_(&p, "trak", 0u);
+        if (t->edit) {
+            const uint32_t entries = t->empty > 0u ? 2u : 1u;
+            b = edt_box_(&p, "edts", 16u + 20u * entries) + 8u;
+            wr_u32be_(b - 8u, 16u + 20u * entries);
+            memcpy(b - 4u, "elst", 4u);
+            b[0] = 1u;
+            wr_u32be_(b + 4u, entries);
+            b += 8u;
+            if (entries == 2u) {
+                wr_u32be_(b, (uint32_t)(t->empty >> 32));
+                wr_u32be_(b + 4u, (uint32_t)t->empty);
+                memset(b + 8u, 0xFF, 8u);
+                b += 20u;
+            }
+            wr_u32be_(b, (uint32_t)(t->length >> 32));
+            wr_u32be_(b + 4u, (uint32_t)t->length);
+            wr_u32be_(b + 8u, (uint32_t)(t->start >> 32));
+            wr_u32be_(b + 12u, (uint32_t)t->start);
+        }
+        for (i = 0u; i < 3u; ++i) {
+            open[i] = p;
+            (void)edt_box_(&p, parents[i], 0u);
+            if (i == 0u) {
+                b = edt_box_(&p, "mdhd", 24u);
+                wr_u32be_(b + 12u, t->track_rate);
+                wr_u32be_(b + 16u, t->mdhd_length);
+                memcpy(edt_box_(&p, "hdlr", 24u) + 8u, "vide", 4u);
+            }
+        }
+        b = edt_box_(&p, "stsd", 8u + 86u);
+        b[7] = 1u;
+        b[11] = 86u;
+        memcpy(b + 12u, "av01", 4u);
+        b[8 + 33] = 16u;
+        b[8 + 35] = 16u;
+        b = edt_box_(&p, "stts", 16u);
+        b[7] = 1u;
+        wr_u32be_(b + 8u, t->pictures);
+        wr_u32be_(b + 12u, t->step);
+        b = edt_box_(&p, "ctts", 16u);
+        b[0] = 1u;
+        b[7] = 1u;
+        wr_u32be_(b + 8u, t->pictures);
+        wr_u32be_(b + 12u, (uint32_t)t->later);
+        b = edt_box_(&p, "stsz", 12u);
+        wr_u32be_(b + 4u, 1u);
+        wr_u32be_(b + 8u, t->pictures);
+        b = edt_box_(&p, "stsc", 20u);
+        b[7] = b[11] = b[19] = 1u;
+        wr_u32be_(b + 12u, t->pictures);
+        b = edt_box_(&p, "stco", 12u);
+        b[7] = 1u;
+        wr_u32be_(b + 8u, 28u); /* in mdat */
+        while (i-- > 0u) wr_u32be_(open[i], (uint32_t)(p - open[i]));
+        wr_u32be_(trak, (uint32_t)(p - trak));
+    }
+    wr_u32be_(moov, (uint32_t)(p - moov));
+    return (size_t)(p - out);
+}
+
+static void test_media_video_edit_tables(void)
+{
+    static const EditTable_ k[] = {
+        {"no edit", 1000u, 1000u, 400u, 10u, 40u, 0, false, false, 0u, 0u, 0u, 400.0, 0.0, 360.0},
+        {"the usual one", 1000u, 1000u, 400u, 10u, 40u, 80, true, false, 0u, 400u, 80u, 400.0, 0.0, 360.0},
+        {"blank and a later start", 1000u, 1000u, 400u, 10u, 40u, 0, true, false, 100u, 200u, 80u, 300.0, 100.0, 260.0},
+        {"mvhd behind the track", 600u, 1000u, 400u, 10u, 40u, 0, true, true, 60u, 120u, 80u, 300.0, 100.0, 260.0},
+        {"no length", 1000u, 1000u, 400u, 10u, 40u, 0, true, false, 100u, 0u, 80u, 420.0, 100.0, 380.0},
+        {"longer than the track", 1000u, 1000u, 400u, 10u, 40u, 0, true, false, 0u, 3600000u, 40u, 360.0, 0.0, 320.0},
+        {"ends within a picture", 1000u, 1000u, 400u, 10u, 40u, 0, true, false, 0u, 210u, 0u, 210.0, 0.0, 200.0},
+        {"ends less than 1 ms after one begins", 10000u, 1000u, 400u, 10u, 40u, 0, true, false, 0u, 2005u, 0u, 200.0, 0.0, 160.0},
+        {"starts within the last picture", 1000u, 1000u, 400u, 10u, 40u, 0, true, false, 0u, 0u, 390u, 10.0, -30.0, -30.0},
+        /* damaged: the whole track is played */
+        {"starts behind all pictures, mdhd says nothing", 1000u, 1000u, 0u, 10u, 40u, 0, true, false, 0u, 100u, 500u, 400.0, 0.0, 360.0},
+        {"starts behind all pictures, but not for mdhd", 1000u, 1000u, 9000u, 10u, 40u, 0, true, false, 700u, 100u, 500u, 400.0, 0.0, 360.0},
+        {"ends before all pictures", 1000u, 1000u, 400u, 10u, 40u, 100, true, false, 0u, 50u, 0u, 500.0, 100.0, 460.0},
+        {"ends before all pictures, with a blank", 1000u, 1000u, 400u, 10u, 40u, 100, true, false, 300u, 50u, 0u, 800.0, 400.0, 760.0},
+        {"all pictures before 0", 1000u, 1000u, 400u, 10u, 40u, -900, false, false, 0u, 0u, 0u, 400.0, 0.0, 360.0},
+        /* these ended the program (the numbers of b_rec_ts1, b_rec_v1max_ctsneg and a_v1max_ts1_delta0) */
+        {"starts at the largest number, 1 Hz", 44100u, 1u, 0u, 120u, 1000u, 0, true, false, 0u, 1000u, INT64_MAX, 120000000.0, 0.0, 119000000.0},
+        {"starts at the largest number", 44100u, 30000u, 0u, 120u, 1000u, -1, true, false, 0u, 1000u, INT64_MAX, 3999.967, -0.033, 3966.633},
+        {"starts at the largest number, no time at all", 1000u, 1u, 0u, 50u, 0u, 0, true, false, 0u, 0u, INT64_MAX, 0.0, 0.0, 0.0},
+        {"nothing for ever", 1u, 1000u, 400u, 10u, 40u, 0, true, false, UINT64_MAX, UINT64_MAX, 0u, -1.0, -1.0, -1.0},
+        {"slowest clock, longest pictures", 1u, 1u, 0u, 10u, UINT32_MAX, INT32_MIN, true, false, 3u, UINT64_MAX, 5u, -1.0, -1.0, -1.0},
+    };
+    LnvContext *ctx = NULL;
+    uint32_t i;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    for (i = 0u; i < sizeof(k) / sizeof(k[0]); ++i) {
+        uint8_t file[1024];
+        const size_t size = edt_make_(&k[i], file);
+        const int failed = lnv_test_current_failed();
+        LnvMediaSource *src = NULL;
+        LnvMediaVideoTrackInfo vi;
+        LNV_CHECK_OK(lnv_media_source_open_memory(ctx, file, size, NULL, &src));
+        if (src != NULL) {
+            const LnvMediaVideoSampleTable_ *t = &src->video_tables[0];
+            uint32_t n;
+            LNV_CHECK_OK(lnv_media_source_video_track_info(src, 0u, &vi));
+            LNV_CHECK_EQ_U64(t->count, k[i].pictures);
+            LNV_CHECK(vi.duration_ns >= 0 && t->start_ns >= 0 && t->shown_end_ns >= t->start_ns);
+            if (k[i].duration_ms >= 0.0) {
+                LNV_CHECK_NEAR((double)vi.duration_ns / 1e6, k[i].duration_ms, 0.001);
+                LNV_CHECK_NEAR((double)t->first_pts_ns / 1e6, k[i].first_ms, 0.001);
+                LNV_CHECK_NEAR((double)t->last_pts_ns / 1e6, k[i].last_ms, 0.001);
+            }
+            for (n = 1u; n < t->count; ++n) LNV_CHECK(t->samples[t->by_time[n - 1u]].pts_ns <= t->samples[t->by_time[n]].pts_ns);
+        }
+        if (lnv_test_current_failed() != failed) printf("  in \"%s\"\n", k[i].what);
+        lnv_media_source_destroy(src);
+    }
+    lnv_context_destroy(ctx);
+}
+
+/* Pictures are found by time in whatever order they are stored. */
+static void test_media_video_find_by_time(void)
+{
+    LnvMediaVideoSample_ samples[200];
+    uint32_t by_time[200];
+    LnvMediaVideoSampleTable_ t;
+    uint32_t i;
+    memset(samples, 0, sizeof(samples));
+    memset(&t, 0, sizeof(t));
+    t.samples = samples;
+    LNV_CHECK(lnv_media_video_sample_at_(&t, 0) == NULL); /* tables that are made by hand have no order */
+    t.by_time = by_time;
+    LNV_CHECK(lnv_media_video_sample_at_(&t, 0) == NULL);
+    t.count = 200u;
+    for (i = 0u; i < 200u; ++i) {
+        const uint32_t n = i * 77u % 200u;
+        samples[i].pts_ns = (int64_t)n * 33333333LL - 1000000000LL;
+        by_time[n] = i;
+    }
+    for (i = 0u; i < 200u; ++i) {
+        const int64_t at = samples[i].pts_ns;
+        LNV_CHECK(lnv_media_video_sample_at_(&t, at) == &samples[i]);
+        LNV_CHECK(lnv_media_video_sample_at_(&t, at - 1000) == &samples[i]);
+        LNV_CHECK(lnv_media_video_sample_at_(&t, at + 1000) == &samples[i]);
+        LNV_CHECK(lnv_media_video_sample_at_(&t, at - 1001) == NULL);
+        LNV_CHECK(lnv_media_video_sample_at_(&t, at + 1001) == NULL);
+    }
+}
+
+/* A jump to where there is no picture yet goes there, and not to the first picture: there may be sound. */
+#if defined(LNV_TEST_MEDIA_DAV1D)
+static void ed_run_player_(LnvContext *ctx, const EditFile_ *f)
+{
+    static const EditCase_ c = {520u, 340u, 0u};
+    static const struct { int64_t to_ms; LnvMediaSeekMode mode; double lands_ms; } jumps[] = {
+        {100, LNV_MEDIA_SEEK_EXACT, 100.0}, {700, LNV_MEDIA_SEEK_EXACT, 700.0}, {200, LNV_MEDIA_SEEK_FAST, 200.0},
+        {519, LNV_MEDIA_SEEK_EXACT, 519.0}, {0, LNV_MEDIA_SEEK_EXACT, 0.0}, {530, LNV_MEDIA_SEEK_FAST, 520.0},
+    };
+    LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
+    LnvMediaPlayer *player = NULL;
+    LnvMediaSource *src = NULL;
+    size_t size = 0u;
+    uint8_t *data = ed_make_(f, &c, &size);
+    uint32_t i;
+    LNV_REQUIRE(data != NULL);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, data, size, NULL, &src) == LNV_OK);
+    pd.flags = LNV_MEDIA_PLAYER_MANUAL | LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO;
+    LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+    for (i = 0u; i < sizeof(jumps) / sizeof(jumps[0]); ++i) {
+        LnvMediaPosition pos;
+        LnvMediaPresentedFrame pf;
+        LNV_CHECK_OK(lnv_media_player_seek(player, jumps[i].to_ms * 1000000LL, jumps[i].mode));
+        LNV_CHECK_OK(lnv_media_player_step_manual(player, 1u, 0u));
+        LNV_CHECK_OK(lnv_media_player_position(player, &pos));
+        LNV_CHECK_NEAR((double)pos.content_ns / 1e6, jumps[i].lands_ms, 0.001);
+        LNV_CHECK_OK(lnv_media_player_acquire_frame(player, 0, &pf));
+        if (pf.has_frame) LNV_CHECK(pf.pts_ns >= 520000000LL); /* none that has been cut off */
+    }
+    lnv_media_player_destroy(player);
+    lnv_media_source_destroy(src);
+    free(data);
+}
+#endif
+
+static void test_media_video_edit_lists(void)
+{
+#if defined(LNV_TEST_MEDIA_DAV1D)
+    static uint8_t data[32768];
+    LnvContext *ctx = NULL;
+    EditFile_ f;
+    char path[512];
+    FILE *fp;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    fixture_path_(path, sizeof(path), "av1_aac_numbered.mp4");
+    fp = fopen(path, "rb");
+    LNV_REQUIRE(fp != NULL);
+    memset(&f, 0, sizeof(f));
+    f.size = fread(data, 1u, sizeof(data), fp);
+    (void)fclose(fp);
+    LNV_REQUIRE(f.size > 0u && f.size < sizeof(data));
+    f.data = data;
+    f.pictures = 50u;
+    f.step_ms = 40.0;
+    f.luma0 = 16;
+    f.luma_step = 4;
+    ed_run_(ctx, &f);
+    ed_run_late_(ctx, &f);
+    ed_run_player_(ctx, &f);
+    lnv_context_destroy(ctx);
+#else
+    printf("  SKIP media.video.edit_lists: LNV_MEDIA_CODEC_AV1=OFF\n");
+#endif
+}
+
+/* The versions of Windows count the time of a picture from different points (KI-323), and with a damaged start the first
+ * picture that comes out is a later key frame. Here for all of them, whatever this test runs on. */
+static void test_media_video_time_of_the_first_picture(void)
+{
+    static const struct { double raw_ms; uint32_t number; } k[] = {
+        {66.6667, 0u}, {0.0, 0u},      /* in the track; since its first picture */
+        {400.0, 10u}, {333.3333, 10u}, /* the same without the first 10; 400 is also no. 12, 333.3 also no. 8 */
+        {733.3333, 20u}, {666.6666, 20u},
+        {12.3, 0u},                    /* neither */
+    };
+    LnvMediaVideoSample_ samples[30];
+    uint32_t by_time[30], i;
+    LnvMediaVideoSampleTable_ t;
+    memset(samples, 0, sizeof(samples));
+    memset(&t, 0, sizeof(t));
+    t.samples = samples;
+    t.by_time = by_time;
+    t.count = 30u;
+    t.shift_ns = 200000000LL - 340000000LL; /* 200 ms of nothing, then from 340 ms on */
+    for (i = 0u; i < 30u; ++i) { /* 30 per second from 66.7 ms on, a key frame every 10 */
+        samples[i].pts_ns = (int64_t)(i + 2u) * 1000000000LL / 30LL + t.shift_ns;
+        samples[i].is_keyframe = i % 10u == 0u;
+        by_time[i] = i;
+    }
+    for (i = 0u; i < sizeof(k) / sizeof(k[0]); ++i) {
+        const int64_t raw_ns = (int64_t)(k[i].raw_ms * 1e4) * 100LL; /* cut to 100 ns */
+        const int64_t at = raw_ns + lnv_media_video_shift_from_(&t, raw_ns);
+        LNV_CHECK_NEAR((double)at / 1e6, (double)samples[k[i].number].pts_ns / 1e6, 0.001);
+    }
+}
+
+/* The key frames around a time, against looking at all of them. */
+static void test_media_video_key_frames_around(void)
+{
+    LnvMediaVideoSample_ samples[60];
+    uint32_t by_time[60], i, round;
+    LnvMediaVideoSampleTable_ t;
+    LnvMediaSource src;
+    LnvMediaVideoDecoder dec;
+    memset(&src, 0, sizeof(src));
+    memset(&dec, 0, sizeof(dec));
+    src.video_tables = &t;
+    src.video_track_count = 1u;
+    dec.source = &src;
+    for (round = 0u; round < 48u; ++round) {
+        const uint32_t count = round % 4u == 0u ? 1u + round / 4u : 60u, every = round % 3u == 0u ? 1u : (round % 3u == 1u ? 7u : 100u);
+        const uint32_t first = round % 5u; /* the number of the first key frame */
+        int64_t at;
+        memset(samples, 0, sizeof(samples));
+        memset(&t, 0, sizeof(t));
+        t.samples = samples;
+        t.by_time = by_time;
+        t.count = count;
+        t.start_ns = round % 2u == 0u ? 0 : 95000000LL;
+        t.end_ns = round % 7u < 3u ? 0 : 400000000LL;
+        for (i = 0u; i < count; ++i) { /* pictures are 10 ms long; pairs of them are decoded the other way round */
+            const uint32_t shown = (i ^ 1u) < count ? i ^ 1u : i;
+            samples[i].pts_ns = (int64_t)shown * 10000000LL - 20000000LL;
+            samples[i].is_keyframe = i % every == first % every;
+            by_time[shown] = i;
+        }
+        for (at = -30000000LL; at < 650000000LL; at += 3000000LL) {
+            int64_t want = -1, want_next = INT64_MAX, next = 0, got;
+            for (i = 0u; i < count; ++i) {
+                int64_t pts = samples[i].pts_ns;
+                if (!samples[i].is_keyframe || (t.end_ns > 0 && pts >= t.end_ns)) continue;
+                if (pts < t.start_ns) pts = t.start_ns;
+                if (pts > at && pts < want_next) want_next = pts;
+                if (pts <= at && pts > want) want = pts;
+            }
+            got = lnv_media_video_key_frame_before_(&dec, at, &next);
+            if (got != want || next != want_next) {
+                lnv_test_failf(__FILE__, __LINE__, "round %u, at %d ms: %d and %d, not %d and %d ms", (unsigned)round,
+                               (int)(at / 1000000), (int)(got / 1000000), (int)(next / 1000000), (int)(want / 1000000),
+                               (int)(want_next / 1000000));
+                break;
+            }
+        }
+    }
+}
+
 /* ---- 3b. MP4 sample-table mid-read failure + strict tracking allocator regression ----------- */
 
 typedef struct ShortReadFile_ {
@@ -1092,6 +1725,79 @@ static void test_media_video_mp4_zero_size_sample(void)
     lnv_context_destroy(ctx);
 }
 
+/* A damaged edit list and damaged offsets together: no time is before or after what can be calculated with. All pictures
+ * at the earliest possible time once made the search for the last one call itself without end. */
+static void test_media_video_mp4_times_out_of_range(void)
+{
+    static const uint32_t starts[3] = {0x7FFFFFFFu, 0x40000000u, 0u}; /* the upper half */
+    static const uint32_t offsets[3] = {0xFFFFFFFFu, 0x80000000u, 0x7FFFFFFFu};
+    uint32_t k;
+    for (k = 0u; k < 18u; ++k) {
+        uint8_t mp4[640];
+        uint8_t *p = mp4;
+        uint8_t *moov, *trak, *mdia, *minf, *stbl;
+        LnvContext *ctx = NULL;
+        LnvMediaSource *src = NULL;
+        LnvMediaVideoDecoder *dec = NULL;
+        LnvMediaVideoDecoderDesc vd = lnv_media_video_decoder_desc_default();
+        LnvMediaVideoTrackInfo vti;
+        memset(mp4, 0, sizeof(mp4));
+        wr_u32be_(p, 20u); memcpy(p + 4, "ftypisom", 8); memcpy(p + 16, "isom", 4); p += 20u;
+        moov = p; memcpy(p + 4, "moov", 4); p += 8u;
+        /* mvhd: one tick in a second */
+        wr_u32be_(p, 32u); memcpy(p + 4, "mvhd", 4); wr_u32be_(p + 20, 1u); p += 32u;
+        trak = p; memcpy(p + 4, "trak", 4); p += 8u;
+        /* edts: an elst of version 1 with nothing for a time (k >= 9), then an edit */
+        {
+            uint32_t entries = k >= 9u ? 2u : 1u;
+            wr_u32be_(p, 24u + 20u * entries); memcpy(p + 4, "edts", 4);
+            wr_u32be_(p + 8, 16u + 20u * entries); memcpy(p + 12, "elst", 4); p[16] = 1u; wr_u32be_(p + 20, entries); p += 24u;
+            if (entries == 2u) {
+                memset(p, 0xFF, 16u); p[0] = 0x7Fu; wr_u32be_(p + 16, 0x10000u); p += 20u;
+            }
+            wr_u32be_(p, k % 2u != 0u ? 0x7FFFFFFFu : 0u); wr_u32be_(p + 4, 1u);
+            wr_u32be_(p + 8, starts[k % 3u]); wr_u32be_(p + 12, 0xFFFFFFFFu); wr_u32be_(p + 16, 0x10000u); p += 20u;
+        }
+        mdia = p; memcpy(p + 4, "mdia", 4); p += 8u;
+        /* mdhd: one tick in a second, no length */
+        wr_u32be_(p, 32u); memcpy(p + 4, "mdhd", 4); wr_u32be_(p + 20, 1u); p += 32u;
+        wr_u32be_(p, 32u); memcpy(p + 4, "hdlr", 4); memcpy(p + 16, "vide", 4); p += 32u;
+        minf = p; memcpy(p + 4, "minf", 4); p += 8u;
+        stbl = p; memcpy(p + 4, "stbl", 4); p += 8u;
+        wr_u32be_(p, 16u + 86u); memcpy(p + 4, "stsd", 4); wr_u32be_(p + 12, 1u); p += 16u;
+        wr_u32be_(p, 86u); memcpy(p + 4, "av01", 4); p[8 + 25] = 16u; p[8 + 27] = 16u; p += 86u;
+        wr_u32be_(p, 24u); memcpy(p + 4, "stts", 4); wr_u32be_(p + 12, 1u); wr_u32be_(p + 16, 2u); wr_u32be_(p + 20, 1u); p += 24u;
+        wr_u32be_(p, 24u); memcpy(p + 4, "ctts", 4); p[8] = 1u; wr_u32be_(p + 12, 1u); wr_u32be_(p + 16, 2u);
+        wr_u32be_(p + 20, offsets[k / 3u % 3u]); p += 24u;
+        wr_u32be_(p, 20u); memcpy(p + 4, "stsz", 4); wr_u32be_(p + 12, 4u); wr_u32be_(p + 16, 2u); p += 20u;
+        wr_u32be_(p, 28u); memcpy(p + 4, "stsc", 4); wr_u32be_(p + 12, 1u);
+        wr_u32be_(p + 16, 1u); wr_u32be_(p + 20, 2u); wr_u32be_(p + 24, 1u); p += 28u;
+        wr_u32be_(p, 20u); memcpy(p + 4, "stco", 4); wr_u32be_(p + 12, 1u); p += 20u;
+        wr_u32be_(stbl, (uint32_t)(p - stbl));
+        wr_u32be_(minf, (uint32_t)(p - minf));
+        wr_u32be_(mdia, (uint32_t)(p - mdia));
+        wr_u32be_(trak, (uint32_t)(p - trak));
+        wr_u32be_(moov, (uint32_t)(p - moov));
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, mp4, (size_t)(p - mp4), NULL, &src) == LNV_OK);
+        LNV_CHECK_OK(lnv_media_source_video_track_info(src, 0u, &vti));
+        LNV_CHECK_EQ_U64(vti.frame_count, 2u);
+        LNV_CHECK(vti.duration_ns >= 0);
+        vd.prefer_hardware = false;
+        vd.max_dav1d_threads = 1u;
+        if (lnv_media_video_decoder_create(src, &vd, &dec) == LNV_OK) {
+            LnvMediaVideoFrame *frame = NULL;
+            (void)lnv_media_video_decoder_seek(dec, 0, LNV_MEDIA_SEEK_EXACT, NULL);
+            (void)lnv_media_video_decoder_read_frame(dec, &frame);
+            if (frame != NULL) lnv_media_video_frame_release(frame);
+            lnv_media_video_decoder_destroy(dec);
+        }
+        lnv_media_source_destroy(src);
+        lnv_context_destroy(ctx);
+    }
+}
+
 /* Regression (KI-070): multi-track MP4 with fixed sample size and overlapping chunk offsets
  * must NOT amplify ~23 KiB of input into ~1.5 GiB of sample-table allocations. Also tests
  * cross-track cumulative sample-byte budget when each track individually fits inside file_size. */
@@ -1300,6 +2006,9 @@ static void test_media_video_mp4_minf_before_hdlr(void)
 #if defined(_WIN32) && defined(LNV_HAS_RENDER2D)
 static const GUID K_T_MF_MT_MAJOR     = { 0x48eba18e, 0xf8c9, 0x4687, { 0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f } };
 static const GUID K_T_MF_MT_SUBTYPE   = { 0xf7e34c9a, 0x42e8, 0x4714, { 0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5 } };
+static const GUID K_T_MF_MT_PROFILE   = { 0xad76a80b, 0x2d5c, 0x4e0b, { 0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36 } };
+static const GUID K_T_ENC_GOP_SIZE    = { 0x95f31b26, 0x95a4, 0x41aa, { 0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1 } };
+static const GUID K_T_ENC_B_PICTURES  = { 0x8d390aac, 0xdc5c, 0x4200, { 0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2 } };
 static const GUID K_T_MF_MT_AVG_BR    = { 0x20332624, 0xfb0d, 0x4d9e, { 0xbd, 0x0d, 0xcb, 0xf6, 0x78, 0x6c, 0x10, 0x2e } };
 static const GUID K_T_MF_MT_INTERLACE = { 0xe2724bb8, 0xe676, 0x4806, { 0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd } };
 static const GUID K_T_MF_MT_FSIZE     = { 0x1652c33d, 0xd6b2, 0x4012, { 0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d } };
@@ -1314,11 +2023,12 @@ typedef HRESULT (WINAPI *PFN_T_MFStartup_)(ULONG, DWORD);
 typedef HRESULT (WINAPI *PFN_T_MFShutdown_)(void);
 typedef HRESULT (WINAPI *PFN_T_MFCreateMediaType_)(IMFMediaType **);
 typedef HRESULT (WINAPI *PFN_T_MFCreateSample_)(IMFSample **);
+typedef HRESULT (WINAPI *PFN_T_MFCreateAttributes_)(IMFAttributes **, UINT32);
 typedef HRESULT (WINAPI *PFN_T_MFCreateMemoryBuffer_)(DWORD, IMFMediaBuffer **);
 typedef HRESULT (WINAPI *PFN_T_MFCreateSinkWriterFromURL_)(LPCWSTR, IMFByteStream *, IMFAttributes *, IMFSinkWriter **);
 
 /* Synthesize a tiny runtime-only H.264 MP4 via built-in Windows IMFSinkWriter (ADR-0008 OQ-3: zero repo files). */
-static bool synth_win_h264_mp4_(const wchar_t *out_wpath)
+static bool synth_win_h264_mp4_from_(const wchar_t *out_wpath, uint32_t number0)
 {
     HMODULE h_plat = LoadLibraryW(L"mfplat.dll");
     HMODULE h_rw = LoadLibraryW(L"mfreadwrite.dll");
@@ -1326,10 +2036,12 @@ static bool synth_win_h264_mp4_(const wchar_t *out_wpath)
     PFN_T_MFShutdown_ pShutdown;
     PFN_T_MFCreateMediaType_ pCreateMT;
     PFN_T_MFCreateSample_ pCreateSample;
+    PFN_T_MFCreateAttributes_ pCreateAttr;
     PFN_T_MFCreateMemoryBuffer_ pCreateBuf;
     PFN_T_MFCreateSinkWriterFromURL_ pCreateSW;
     IMFSinkWriter *sw = NULL;
     IMFMediaType *out_mt = NULL, *in_mt = NULL;
+    IMFAttributes *enc = NULL;
     DWORD stream_idx = 0u;
     bool ok = false;
     HRESULT co_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
@@ -1339,9 +2051,10 @@ static bool synth_win_h264_mp4_(const wchar_t *out_wpath)
     pShutdown = (PFN_T_MFShutdown_)(void *)GetProcAddress(h_plat, "MFShutdown");
     pCreateMT = (PFN_T_MFCreateMediaType_)(void *)GetProcAddress(h_plat, "MFCreateMediaType");
     pCreateSample = (PFN_T_MFCreateSample_)(void *)GetProcAddress(h_plat, "MFCreateSample");
+    pCreateAttr = (PFN_T_MFCreateAttributes_)(void *)GetProcAddress(h_plat, "MFCreateAttributes");
     pCreateBuf = (PFN_T_MFCreateMemoryBuffer_)(void *)GetProcAddress(h_plat, "MFCreateMemoryBuffer");
     pCreateSW = (PFN_T_MFCreateSinkWriterFromURL_)(void *)GetProcAddress(h_rw, "MFCreateSinkWriterFromURL");
-    if (!pStartup || !pShutdown || !pCreateMT || !pCreateSample || !pCreateBuf || !pCreateSW) goto done;
+    if (!pStartup || !pShutdown || !pCreateMT || !pCreateSample || !pCreateAttr || !pCreateBuf || !pCreateSW) goto done;
     if (FAILED(pStartup(MF_VERSION, MFSTARTUP_FULL))) goto done;
     DeleteFileW(out_wpath);
 
@@ -1355,7 +2068,8 @@ static bool synth_win_h264_mp4_(const wchar_t *out_wpath)
 
         IMFMediaType_SetGUID(out_mt, &K_T_MF_MT_MAJOR, &K_T_MF_VID);
         IMFMediaType_SetGUID(out_mt, &K_T_MF_MT_SUBTYPE, &K_T_MF_H264);
-        IMFMediaType_SetUINT32(out_mt, &K_T_MF_MT_AVG_BR, 400000u);
+        IMFMediaType_SetUINT32(out_mt, &K_T_MF_MT_AVG_BR, 4000000u);
+        IMFMediaType_SetUINT32(out_mt, &K_T_MF_MT_PROFILE, 77u); /* main, which has B pictures */
         IMFMediaType_SetUINT32(out_mt, &K_T_MF_MT_INTERLACE, 2u); /* progressive */
         IMFMediaType_SetUINT64(out_mt, &K_T_MF_MT_FSIZE, fsz);
         IMFMediaType_SetUINT64(out_mt, &K_T_MF_MT_FRATE, frt);
@@ -1368,8 +2082,13 @@ static bool synth_win_h264_mp4_(const wchar_t *out_wpath)
         IMFMediaType_SetUINT64(in_mt, &K_T_MF_MT_FRATE, frt);
         IMFMediaType_SetUINT64(in_mt, &K_T_MF_MT_PAR, par);
 
+        /* A key frame every 10 pictures, and pictures that are not stored in the order they are shown in. */
+        if (SUCCEEDED(pCreateAttr(&enc, 2u))) {
+            IMFAttributes_SetUINT32(enc, &K_T_ENC_GOP_SIZE, 10u);
+            IMFAttributes_SetUINT32(enc, &K_T_ENC_B_PICTURES, 2u);
+        }
         if (SUCCEEDED(IMFSinkWriter_AddStream(sw, out_mt, &stream_idx)) &&
-            SUCCEEDED(IMFSinkWriter_SetInputMediaType(sw, stream_idx, in_mt, NULL)) &&
+            SUCCEEDED(IMFSinkWriter_SetInputMediaType(sw, stream_idx, in_mt, enc)) &&
             SUCCEEDED(IMFSinkWriter_BeginWriting(sw))) {
             uint32_t fi;
             ok = true;
@@ -1383,7 +2102,11 @@ static bool synth_win_h264_mp4_(const wchar_t *out_wpath)
                 } else if (SUCCEEDED(IMFMediaBuffer_Lock(mb, &ptr, NULL, NULL))) {
                     /* Solid BT.709 gray-to-white ramp across frames */
                     uint8_t yv = (uint8_t)(40u + (fi * 6u));
+                    uint32_t bx, by;
                     memset(ptr, yv, W * H);
+                    for (by = 40u; by < H; ++by) { /* the number of the picture, low bit at the left */
+                        for (bx = 0u; bx < 120u; ++bx) ptr[by * W + bx] = (((fi + number0) >> (bx / 24u)) & 1u) != 0u ? 235u : 16u;
+                    }
                     memset(ptr + W * H, 128u, (W * H) / 2u);
                     IMFMediaBuffer_Unlock(mb);
                     IMFMediaBuffer_SetCurrentLength(mb, nv12_sz);
@@ -1400,6 +2123,7 @@ static bool synth_win_h264_mp4_(const wchar_t *out_wpath)
             if (ok && FAILED(IMFSinkWriter_Finalize(sw))) ok = false;
         }
     }
+    if (enc != NULL) IMFAttributes_Release(enc);
     if (in_mt != NULL) IMFMediaType_Release(in_mt);
     if (out_mt != NULL) IMFMediaType_Release(out_mt);
     if (sw != NULL) IMFSinkWriter_Release(sw);
@@ -1409,6 +2133,281 @@ done:
     if (h_plat != NULL) FreeLibrary(h_plat);
     if (co_hr == S_OK || co_hr == S_FALSE) CoUninitialize();
     return ok;
+}
+
+static bool synth_win_h264_mp4_(const wchar_t *out_wpath) { return synth_win_h264_mp4_from_(out_wpath, 0u); }
+
+/* The first picture cannot be decoded, nor can those that refer to it. The others are where they belong. */
+static void ed_run_without_first_(LnvContext *ctx, const EditFile_ *f)
+{
+    static const EditCase_ cases[] = {{0u, 0u, 0u}, {520u, 0u, 0u}, {0u, 80u, 0u}, {200u, 80u, 0u}, {0u, 170u, 0u}};
+    uint32_t ci;
+    for (ci = 0u; ci < sizeof(cases) / sizeof(cases[0]); ++ci) {
+        const EditCase_ *c = &cases[ci];
+        const double begin = (double)c->empty - (double)c->start + f->first_ms;
+        LnvMediaVideoDecoderDesc desc = lnv_media_video_decoder_desc_default();
+        LnvMediaVideoDecoder *dec = NULL;
+        LnvMediaSource *src = NULL;
+        size_t size = 0u, stco, stsz, at, end;
+        uint8_t *data = ed_make_(f, c, &size);
+        uint32_t n = 0u, right = 0u, key;
+        LNV_REQUIRE(data != NULL);
+        stco = ed_table_(data, size, "stco");
+        stsz = ed_table_(data, size, "stsz");
+        key = ed_rd32_(data + ed_table_(data, size, "stss") + 20u) - 1u; /* the second key frame */
+        LNV_REQUIRE(stco != 0u && stsz != 0u && ed_rd32_(data + stsz + 12u) == 0u && key > 1u && key + 5u < f->pictures);
+        at = ed_rd32_(data + stco + 16u);
+        end = at + ed_rd32_(data + stsz + 20u);
+        while (at + 5u <= end) { /* its units say that they are only there to fill space */
+            data[at + 4u] = 12u;
+            at += 4u + ed_rd32_(data + at);
+        }
+        LNV_CHECK_EQ_U64(at, end);
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, data, size, NULL, &src) == LNV_OK);
+        desc.prefer_hardware = false;
+        LNV_REQUIRE(lnv_media_video_decoder_create(src, &desc, &dec) == LNV_OK);
+        while (n++ < 2u * f->pictures) {
+            LnvMediaVideoFrame *frame = NULL;
+            LnvMediaVideoFrameInfo fi;
+            LnvMediaVideoCpuPlanes planes;
+            uint32_t bit, seen = 0u;
+            LnvResult r = lnv_media_video_decoder_read_frame(dec, &frame);
+            if (r != LNV_OK || frame == NULL) break;
+            LNV_CHECK_OK(lnv_media_video_frame_info(frame, &fi));
+            LNV_CHECK_OK(lnv_media_video_frame_cpu_planes(frame, &planes));
+            for (bit = 0u; bit < 5u; ++bit) {
+                if (planes.data[0][planes.row_pitch[0] * 52u + 12u + 24u * bit] > 126u) seen |= 1u << bit;
+            }
+            if (seen > key && fabs((double)fi.pts_ns / 1e6 - (begin + seen * f->step_ms)) < 0.2) right++;
+            lnv_media_video_frame_release(frame);
+        }
+        printf("  %u of %u pictures without the first one, the second key frame is %u\n", n - 1u, f->pictures, key);
+        LNV_CHECK_EQ_U64(right, f->pictures - 1u - key);
+        lnv_media_video_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+        free(data);
+    }
+}
+
+/* Reads of the system end anywhere, also within what is changed in the file for it. */
+static void ed_run_reads_(LnvContext *ctx, const EditFile_ *f)
+{
+    static const EditCase_ c = {200u, 340u, 300u};
+    LnvMediaSource *src = NULL;
+    size_t size = 0u, at, edts, trak, mvhd, i, n;
+    uint8_t *data = ed_make_(f, &c, &size), *all, part[16];
+    uint32_t end_ticks;
+    LNV_REQUIRE(data != NULL);
+    all = (uint8_t *)malloc(size);
+    LNV_REQUIRE(all != NULL && lnv_media_source_open_memory(ctx, data, size, NULL, &src) == LNV_OK);
+    at = ed_find_(data, 0u, size, "moov") + 8u;
+    mvhd = ed_find_(data, at, size, "mvhd");
+    trak = ed_find_(data, at, size, "trak");
+    edts = ed_find_(data, trak + 8u, trak + ed_rd32_(data + trak), "edts");
+    LNV_REQUIRE(mvhd != 0u && edts != 0u && src->video_tables[0].trak_at == (int64_t)trak + 4);
+    LNV_CHECK_EQ_INT(lnv_mf_stream_read_(&src->reader, 0u, all, size, (int64_t)trak + 4), size);
+    LNV_CHECK(memcmp(all + edts + 4u, "free", 4u) == 0);
+    /* the length: at least that of the whole track, and no more than one unit too long */
+    end_ticks = (uint32_t)((f->first_ms + f->pictures * f->step_ms) * ed_rd32_(data + mvhd + 20u) / 1000.0);
+    LNV_CHECK(ed_rd32_(data + mvhd + 24u) < end_ticks);
+    LNV_CHECK(ed_rd32_(all + mvhd + 24u) >= end_ticks && ed_rd32_(all + mvhd + 24u) <= end_ticks + 2u);
+    for (i = 0u, n = 0u; i < size; ++i) {
+        if ((i < edts + 4u || i >= edts + 8u) && (i < mvhd + 24u || i >= mvhd + 28u) && all[i] != data[i]) n++;
+    }
+    LNV_CHECK_EQ_U64(n, 0u);
+    for (at = mvhd; at < edts + 12u; ++at) {
+        for (n = 1u; n <= sizeof(part); ++n) {
+            LNV_CHECK_EQ_INT(lnv_mf_stream_read_(&src->reader, at, part, n, (int64_t)trak + 4), n);
+            if (memcmp(part, all + at, n) != 0) {
+                printf("  %u bytes from %u\n", (unsigned)n, (unsigned)at);
+                LNV_CHECK(false);
+            }
+        }
+    }
+    LNV_CHECK_EQ_INT(lnv_mf_stream_read_(&src->reader, 0u, all, size, 0), size); /* some other track */
+    LNV_CHECK(memcmp(all + trak + 4u, "free", 4u) == 0 && memcmp(all + edts + 4u, "edts", 4u) == 0);
+    lnv_media_source_destroy(src);
+    free(all);
+    free(data);
+}
+
+/* The same through the decoder: it reads 256 KiB at a time, and the type of the edit list's box lies on the border. */
+static void ed_run_border_(LnvContext *ctx, const EditFile_ *f)
+{
+    static const EditCase_ c = {200u, 340u, 300u};
+    const double begin = 200.0 - 340.0 + f->first_ms;
+    uint32_t before, n, first = 0u;
+    while (begin + (first + 1u) * f->step_ms <= 201.0) first++;
+    for (before = 1u; before <= 3u; ++before) { /* bytes of it before the border */
+        LnvMediaVideoDecoderDesc desc = lnv_media_video_decoder_desc_default();
+        LnvMediaVideoDecoder *dec = NULL;
+        LnvMediaSource *src = NULL;
+        size_t size = 0u, moov, trak, edts, pad;
+        uint8_t *data = ed_make_(f, &c, &size), *big;
+        LNV_REQUIRE(data != NULL);
+        moov = ed_find_(data, 0u, size, "moov");
+        trak = ed_find_(data, moov + 8u, size, "trak");
+        edts = ed_find_(data, trak + 8u, trak + ed_rd32_(data + trak), "edts");
+        LNV_REQUIRE(edts != 0u && edts + 100u < 262144u);
+        pad = 262144u - before - (edts + 4u);
+        big = (uint8_t *)calloc(1u, size + pad);
+        LNV_REQUIRE(big != NULL);
+        memcpy(big, data, moov);
+        ed_be32_(big + moov, (uint32_t)pad);
+        memcpy(big + moov + 4u, "free", 4u);
+        memcpy(big + moov + pad, data + moov, size - moov);
+        LNV_CHECK(memcmp(big + 262144u - before, "edts", 4u) == 0);
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, big, size + pad, NULL, &src) == LNV_OK);
+        desc.prefer_hardware = false;
+        LNV_REQUIRE(lnv_media_video_decoder_create(src, &desc, &dec) == LNV_OK);
+        for (n = first; n < first + 5u; ++n) ed_check_next_(dec, f, n, begin + n * f->step_ms, 200.0, 500.0);
+        lnv_media_video_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+        free(big);
+        free(data);
+    }
+}
+
+/* A file with the picture tracks of two others. `moov` is their last box. */
+static uint8_t *ed_merge_(const uint8_t *a, size_t size_a, uint32_t id_a, const uint8_t *b, size_t size_b, uint32_t id_b,
+                          size_t *out_size)
+{
+    const size_t moov_a = ed_find_(a, 0u, size_a, "moov"), moov_b = ed_find_(b, 0u, size_b, "moov");
+    const size_t mvhd = ed_find_(a, moov_a + 8u, size_a, "mvhd");
+    const size_t trak_a = ed_find_(a, moov_a + 8u, size_a, "trak"), trak_b = ed_find_(b, moov_b + 8u, size_b, "trak");
+    uint8_t *d = (uint8_t *)malloc(size_a + size_b + 64u);
+    size_t p, moov, k;
+    if (d == NULL) return NULL;
+    memcpy(d, a, moov_a);
+    p = moov_a;
+    ed_be32_(d + p, (uint32_t)moov_b + 8u); /* all of the other file before its moov, in one box */
+    memcpy(d + p + 4u, "free", 4u);
+    memcpy(d + p + 8u, b, moov_b);
+    p += 8u + moov_b;
+    moov = p;
+    memcpy(d + p + 4u, "moov", 4u);
+    p += 8u;
+    memcpy(d + p, a + mvhd, ed_rd32_(a + mvhd));
+    p += ed_rd32_(a + mvhd);
+    for (k = 0u; k < 2u; ++k) {
+        static const char *const path[] = {"mdia", "minf", "stbl", "stco"};
+        const uint8_t *from = k == 0u ? a + trak_a : b + trak_b;
+        const size_t n = ed_rd32_(from);
+        size_t at = p, end = p + n, tkhd, i;
+        memcpy(d + p, from, n);
+        tkhd = ed_find_(d, p + 8u, end, "tkhd");
+        ed_be32_(d + tkhd + (d[tkhd + 8u] == 1u ? 28u : 20u), k == 0u ? id_a : id_b);
+        for (i = 0u; i < 4u; ++i) {
+            at = ed_find_(d, at + 8u, end, path[i]);
+            LNV_CHECK(at != 0u);
+            if (at == 0u) break;
+            end = at + ed_rd32_(d + at);
+        }
+        for (i = 0u; k == 1u && at != 0u && i < ed_rd32_(d + at + 12u); ++i) {
+            ed_be32_(d + at + 16u + 4u * i, ed_rd32_(d + at + 16u + 4u * i) + (uint32_t)moov_a + 8u);
+        }
+        p += n;
+    }
+    ed_be32_(d + moov, (uint32_t)(p - moov));
+    *out_size = p;
+    return d;
+}
+
+/* Two picture tracks: the system may count them in another order than the file. */
+static void ed_run_two_tracks_(LnvContext *ctx, const EditFile_ *a, const EditFile_ *b)
+{
+    static const EditCase_ cases[2] = {{0u, 340u, 0u}, {200u, 170u, 0u}};
+    static const uint32_t ids[2][2] = {{1u, 2u}, {2u, 1u}};
+    uint32_t v, k, n;
+    for (v = 0u; v < 4u; ++v) {
+        const EditFile_ *f[2];
+        uint8_t *data[2], *both;
+        size_t size[2] = {0u, 0u}, total = 0u;
+        LnvMediaSource *src = NULL;
+        const int failed = lnv_test_current_failed();
+        f[0] = (v & 1u) != 0u ? b : a;
+        f[1] = (v & 1u) != 0u ? a : b;
+        for (k = 0u; k < 2u; ++k) {
+            data[k] = ed_make_(f[k], &cases[k], &size[k]);
+            LNV_REQUIRE(data[k] != NULL);
+        }
+        both = ed_merge_(data[0], size[0], ids[v >> 1u][0], data[1], size[1], ids[v >> 1u][1], &total);
+        LNV_REQUIRE(both != NULL && lnv_media_source_open_memory(ctx, both, total, NULL, &src) == LNV_OK);
+        LNV_REQUIRE(lnv_media_source_video_track_count(src) == 2u);
+        for (k = 0u; k < 2u; ++k) {
+            const double from = (double)cases[k].empty, begin = from - (double)cases[k].start + f[k]->first_ms;
+            LnvMediaVideoDecoderDesc desc = lnv_media_video_decoder_desc_default();
+            LnvMediaVideoDecoder *dec = NULL;
+            uint32_t first = 0u;
+            desc.prefer_hardware = false;
+            desc.track_index = k;
+            while (begin + (first + 1u) * f[k]->step_ms <= from + 1.0) first++;
+            LNV_REQUIRE(lnv_media_video_decoder_create(src, &desc, &dec) == LNV_OK);
+            for (n = first; n < first + 4u; ++n) ed_check_next_(dec, f[k], n, begin + n * f[k]->step_ms, from, 1e9);
+            LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, (int64_t)((begin + 25.0 * f[k]->step_ms) * 1e6), LNV_MEDIA_SEEK_EXACT, NULL));
+            ed_check_next_(dec, f[k], 25u, begin + 25.0 * f[k]->step_ms, from, 1e9);
+            lnv_media_video_decoder_destroy(dec);
+        }
+        if (lnv_test_current_failed() != failed) printf("  in file %u\n", v);
+        lnv_media_source_destroy(src);
+        free(both);
+        free(data[0]);
+        free(data[1]);
+    }
+}
+
+/* The same for the decoder of Windows, whose versions treat edit lists differently. */
+static void test_media_video_win_mf_edit_lists(void)
+{
+    wchar_t tmp_dir[MAX_PATH];
+    wchar_t wpath[MAX_PATH];
+    LnvContext *ctx = NULL;
+    EditFile_ f, other;
+    uint8_t *data = (uint8_t *)malloc(1u << 20), *data2 = (uint8_t *)malloc(1u << 20);
+    FILE *fp;
+    LNV_REQUIRE(data != NULL && data2 != NULL);
+    LNV_REQUIRE(GetTempPathW(MAX_PATH, tmp_dir) > 0u);
+    swprintf(wpath, MAX_PATH, L"%slnv_edits_h264_%lu.mp4", tmp_dir, (unsigned long)GetCurrentProcessId());
+    LNV_REQUIRE(synth_win_h264_mp4_(wpath));
+    memset(&f, 0, sizeof(f));
+    fp = _wfopen(wpath, L"rb");
+    LNV_REQUIRE(fp != NULL);
+    f.size = fread(data, 1u, 1u << 20, fp);
+    (void)fclose(fp);
+    (void)DeleteFileW(wpath);
+    f.data = data;
+    f.pictures = 30u;
+    f.step_ms = 1000.0 / 30.0;
+    {
+        /* Without these, half of what is checked here would be the same as for pictures that are stored in order. */
+        size_t stss = ed_table_(data, f.size, "stss"), ctts = ed_table_(data, f.size, "ctts");
+        size_t mdhd = ed_find_(data, ed_find_(data, 0u, f.size, "moov") + 8u, f.size, "trak");
+        mdhd = ed_find_(data, mdhd + 8u, f.size, "mdia");
+        mdhd = ed_find_(data, mdhd + 8u, f.size, "mdhd");
+        LNV_REQUIRE(stss != 0u && ed_rd32_(data + stss + 12u) >= 3u);
+        LNV_REQUIRE(ctts != 0u && ed_rd32_(data + ctts + 12u) >= 3u && mdhd != 0u);
+        f.first_ms = (double)ed_rd32_(data + ctts + 20u) * 1000.0 / (double)ed_rd32_(data + mdhd + 20u);
+    }
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    ed_run_(ctx, &f);
+    ed_run_late_(ctx, &f);
+    ed_run_without_first_(ctx, &f);
+    ed_run_reads_(ctx, &f);
+    ed_run_border_(ctx, &f);
+
+    LNV_REQUIRE(synth_win_h264_mp4_from_(wpath, 2u));
+    other = f;
+    fp = _wfopen(wpath, L"rb");
+    LNV_REQUIRE(fp != NULL);
+    other.size = fread(data2, 1u, 1u << 20, fp);
+    (void)fclose(fp);
+    (void)DeleteFileW(wpath);
+    other.data = data2;
+    other.number0 = 2u;
+    ed_run_two_tracks_(ctx, &f, &other);
+    lnv_context_destroy(ctx);
+    free(data2);
+    free(data);
 }
 
 typedef struct StressWorker_ {
@@ -1840,7 +2839,7 @@ static void test_media_video_ivf_max_pts_no_overflow(void)
     LNV_REQUIRE(lnv_media_source_open_memory(ctx, ivf, sizeof(ivf), NULL, &src) == LNV_OK);
     LNV_CHECK_EQ_INT(lnv_media_source_video_track_count(src), 1u);
     LNV_CHECK_EQ_INT(lnv_media_source_video_track_info(src, 0u, &vti), LNV_OK);
-    LNV_CHECK(vti.duration_ns == INT64_MAX);
+    LNV_CHECK(vti.duration_ns >= INT64_MAX / 4); /* no time goes further than that */
     lnv_media_source_destroy(src);
     lnv_context_destroy(ctx);
 }
@@ -2302,9 +3301,15 @@ LNV_TEST_SUITE(media_video) = {
 #if defined(LNV_TEST_MEDIA_DAV1D)
     {"media.video.and_audio_at_once", test_media_video_and_audio_at_once},
 #endif
+    {"media.video.edit_lists", test_media_video_edit_lists},
+    {"media.video.edit_tables", test_media_video_edit_tables},
+    {"media.video.find_by_time", test_media_video_find_by_time},
+    {"media.video.time_of_the_first_picture", test_media_video_time_of_the_first_picture},
+    {"media.video.key_frames_around", test_media_video_key_frames_around},
     {"media.video.mp4_short_read_alloc_size", test_media_video_mp4_short_read_alloc_size},
     {"media.video.mp4_declared_count_not_preallocated", test_media_video_mp4_declared_count_not_preallocated},
     {"media.video.mp4_zero_size_sample", test_media_video_mp4_zero_size_sample},
+    {"media.video.mp4_times_out_of_range", test_media_video_mp4_times_out_of_range},
     {"media.video.mp4_multitrack_sample_amplification", test_media_video_mp4_multitrack_sample_amplification},
     {"media.video.ivf_probe_fail_no_leak", test_media_video_ivf_probe_fail_no_leak},
     {"media.video.mp4_minf_before_hdlr", test_media_video_mp4_minf_before_hdlr},
@@ -2313,6 +3318,7 @@ LNV_TEST_SUITE(media_video) = {
     {"media.video.ffmpeg_probe_and_fallback", test_media_video_ffmpeg_probe_and_fallback},
 #if defined(_WIN32) && defined(LNV_HAS_RENDER2D)
     {"media.video.win_mf_d3d11_stress", test_media_video_win_mf_d3d11_stress},
+    {"media.video.win_mf_edit_lists", test_media_video_win_mf_edit_lists},
     {"media.video.win_mf_oversized_container_dims", test_media_video_win_mf_oversized_container_dims},
 #endif
 #if defined(__APPLE__)
