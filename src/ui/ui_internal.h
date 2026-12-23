@@ -696,7 +696,7 @@ struct LnvUi {
     /* Data bindings (RFC-0011 §9) */
     LnvHandleTable bindings;     /* payload: LnvUiBindEntry_, tag: LNV_HANDLE_TAG_UI_BINDING_ */
     LnvVec dirty_bindings;       /* LnvSubscription */
-    bool bind_overflow;          /* a dirty binding could not be queued (OOM): the next flush pulls all */
+    bool bind_overflow;          /* a dirty binding could not be queued or applied (OOM): the next flush pulls all */
     LnvNode binding_apply_node; /* property a binding is writing right now; only its own echo is not written back */
     LnvPropId binding_apply_prop;
 
@@ -1178,7 +1178,7 @@ bool lnv_ui_keymap_is_pure_modifier_(LnvKey key, uint32_t scancode);
 /* ui_binding.c */
 LnvResult lnv_uibind_init_(LnvUi *ui);
 void lnv_uibind_destroy_(LnvUi *ui);
-void lnv_uibind_flush_(LnvUi *ui);
+LnvResult lnv_uibind_flush_(LnvUi *ui); /* LNV_ERR_OUT_OF_MEMORY: some properties have their old value until the next */
 bool lnv_uibind_needs_frame_(const LnvUi *ui);
 bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);

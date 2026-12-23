@@ -973,11 +973,12 @@ void lnv_uibind_destroy_(LnvUi *ui)
     lnv_vec_destroy(&ui->dirty_bindings);
 }
 
-void lnv_uibind_flush_(LnvUi *ui)
+LnvResult lnv_uibind_flush_(LnvUi *ui)
 {
+    LnvResult r = LNV_OK;
     size_t i = 0u;
     if (ui->bind_overflow) {
-        /* A change could not be queued (OOM): pull every subscribed binding once, which needs no allocation. */
+        /* A change could not be queued or applied (OOM): pull every subscribed binding once. */
         uint32_t cursor = 0u;
         uint64_t raw = 0u;
         void *payload = NULL;
@@ -986,7 +987,7 @@ void lnv_uibind_flush_(LnvUi *ui)
             LnvUiBindEntry_ *be = *(LnvUiBindEntry_ **)payload;
             if (be != NULL && be->subscribed) {
                 be->dirty = false;
-                (void)lnv_uibind_pull_and_apply_(ui, be, NULL, false);
+                if (lnv_uibind_pull_and_apply_(ui, be, NULL, false) == LNV_ERR_OUT_OF_MEMORY) r = LNV_ERR_OUT_OF_MEMORY;
             }
         }
     }
@@ -1001,7 +1002,7 @@ void lnv_uibind_flush_(LnvUi *ui)
                 i++;
                 if (be != NULL && be->dirty) {
                     be->dirty = false;
-                    (void)lnv_uibind_pull_and_apply_(ui, be, NULL, false);
+                    if (lnv_uibind_pull_and_apply_(ui, be, NULL, false) == LNV_ERR_OUT_OF_MEMORY) r = LNV_ERR_OUT_OF_MEMORY;
                 }
             }
         }
@@ -1023,6 +1024,8 @@ void lnv_uibind_flush_(LnvUi *ui)
             ui->dirty_bindings.count = 0u;
         }
     }
+    if (r != LNV_OK) ui->bind_overflow = true; /* a value did not arrive: the next update asks for all of them again */
+    return r;
 }
 
 bool lnv_uibind_needs_frame_(const LnvUi *ui)
