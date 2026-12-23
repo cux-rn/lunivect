@@ -3543,6 +3543,14 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     LNV_CHECK(!lnv_anim_driver_reduced_motion(lnv_ui_anim_driver(ui)));
     LNV_CHECK(!lnv_ui_reduced_transparency(ui));
 
+    /* A system that cannot tell leaves alone what the application has set. */
+    g_app_mock_prefs_.known_mask &= ~(uint32_t)LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN;
+    LNV_CHECK_OK(lnv_ui_set_reduced_transparency(ui, true));
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK(lnv_ui_reduced_transparency(ui));
+    g_app_mock_prefs_.known_mask |= LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN;
+
     plat->be = orig_be;
     lnv_window_destroy(win);
     lnv_app_destroy(f.app);
