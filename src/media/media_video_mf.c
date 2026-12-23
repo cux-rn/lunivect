@@ -730,24 +730,13 @@ typedef struct WinMfVidImpl_ {
 
 /* The time of a picture in the file. The versions of Windows disagree about edit lists: a picture at 40 ms whose edit
  * starts there is at 40 (Windows 11), at 80 (Server 2022) or at 0 (Server 2025), and what is below 0 is cut to 0. So
- * the byte stream hides the edit list, and what is left is the same for all pictures: the time in the track, or what
- * has passed since the first picture. The first one that comes out tells which: only one of them is the time of a
- * picture, or else that of a key frame. It need not be the first one of the track, which may be damaged. */
+ * the byte stream hides the edit list, and what is left is the same for all pictures. */
 static int64_t win_mf_picture_time_(WinMfVidImpl_ *im, LONGLONG time_100ns)
 {
     const LONGLONG limit = INT64_MAX / 400; /* as in the table */
     const int64_t raw_ns = time_100ns > 0 ? (int64_t)(time_100ns < limit ? time_100ns : limit) * 100LL : 0;
     if (!im->shift_known) {
-        const LnvMediaVideoSampleTable_ *t = im->table;
-        const int64_t earliest_ns = t->samples[t->by_time[0]].pts_ns;
-        const LnvMediaVideoSample_ *in_track = lnv_media_video_sample_at_(t, raw_ns + t->shift_ns);
-        const LnvMediaVideoSample_ *since_first = lnv_media_video_sample_at_(t, raw_ns + earliest_ns);
-        if (since_first != NULL && (in_track == NULL || (since_first->is_keyframe && !in_track->is_keyframe))) {
-            in_track = NULL;
-        }
-        if (in_track != NULL) im->time_shift = -t->shift_ns;
-        else if (since_first != NULL) im->time_shift = -earliest_ns;
-        else im->time_shift = raw_ns - earliest_ns;
+        im->time_shift = -lnv_media_video_shift_from_(im->table, raw_ns);
         im->shift_known = true;
     }
     return raw_ns - im->time_shift;

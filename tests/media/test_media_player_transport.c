@@ -1685,7 +1685,7 @@ typedef struct CountedReader_ {
     LnvMediaPlayer *player;
     uint32_t        seek_at;
     bool            drag;
-    int64_t         seek_to_ns;
+    int64_t         seek_to_ns; /* below 0: it is the stop button */
 } CountedReader_;
 
 static int64_t cr_read_(void *user, void *out_buf, size_t bytes)
@@ -1697,7 +1697,8 @@ static int64_t cr_read_(void *user, void *out_buf, size_t bytes)
     c->pos += n;
     c->reads++;
     if (c->seek_at != 0u && (c->reads == c->seek_at || (c->drag && c->reads > c->seek_at))) {
-        LNV_CHECK_OK(lnv_media_player_seek(c->player, c->seek_to_ns, LNV_MEDIA_SEEK_EXACT));
+        LNV_CHECK_OK(c->seek_to_ns < 0 ? lnv_media_player_stop(c->player)
+                                       : lnv_media_player_seek(c->player, c->seek_to_ns, LNV_MEDIA_SEEK_EXACT));
     }
     return (int64_t)n;
 }
@@ -1848,6 +1849,20 @@ static void test_new_seek_ends_the_running_one(void)
     LNV_CHECK_OK(lnv_media_player_acquire_frame(player, 0, &pf));
     LNV_CHECK(pf.has_frame && pf.changed);
     LNV_CHECK_NEAR((double)pf.pts_ns / 1e6, 100.0, 0.1);
+
+    /* What the player does by itself is not announced, but the jump that it has ended is. */
+    c.reads = 0u;
+    c.seek_to_ns = -1;
+    LNV_CHECK_OK(lnv_media_player_seek(player, 950000000LL, LNV_MEDIA_SEEK_EXACT));
+    LNV_CHECK_OK(lnv_media_player_step_manual(player, 1u, 0u));
+    LNV_CHECK(c.reads + 4u < alone);
+    LNV_CHECK_OK(lnv_media_player_step_manual(player, 1u, 0u));
+    for (completed = 0u; lnv_media_player_poll_event(player, &ev);) {
+        if (ev.type == LNV_MEDIA_EVENT_SEEK_COMPLETED) completed++;
+    }
+    LNV_CHECK_EQ_U64(completed, 1u);
+    LNV_CHECK_OK(lnv_media_player_position(player, &pos));
+    LNV_CHECK_EQ_INT(pos.content_ns, 0);
 
     c.reads = 0u;
     c.drag = true;

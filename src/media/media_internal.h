@@ -569,6 +569,9 @@ int64_t lnv_media_video_key_frame_before_(const LnvMediaVideoDecoder *decoder, i
 int64_t lnv_media_video_first_ns_(const LnvMediaVideoDecoder *decoder);
 /* The sample whose picture is at `pts_ns`, give or take 1 us, or NULL. */
 const LnvMediaVideoSample_ *lnv_media_video_sample_at_(const LnvMediaVideoSampleTable_ *tbl, int64_t pts_ns);
+/* What to add to the times of a decoder that does not know the edit list, from that of the first picture it gives:
+ * they are those in the track, or count from its first picture. */
+int64_t lnv_media_video_shift_from_(const LnvMediaVideoSampleTable_ *tbl, int64_t first_ns);
 LnvResult lnv_media_video_decoder_seek_worker_(LnvMediaVideoDecoder *decoder, int64_t target_ns,
                                                LnvMediaSeekMode mode, int64_t *out_actual_ns);
 LnvMediaVideoDecoder *lnv_media_player_video_decoder_for_test_(LnvMediaPlayer *player);

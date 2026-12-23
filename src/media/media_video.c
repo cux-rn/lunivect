@@ -549,6 +549,17 @@ const LnvMediaVideoSample_ *lnv_media_video_sample_at_(const LnvMediaVideoSample
     return &tbl->samples[tbl->by_time[lo]];
 }
 
+/* Only one of them is the time of a picture, or else that of a key frame. The picture need not be the first one of the
+ * track, which may be damaged. */
+int64_t lnv_media_video_shift_from_(const LnvMediaVideoSampleTable_ *tbl, int64_t first_ns)
+{
+    const int64_t earliest_ns = tbl->samples[tbl->by_time[0]].pts_ns;
+    const LnvMediaVideoSample_ *in_track = lnv_media_video_sample_at_(tbl, first_ns + tbl->shift_ns);
+    const LnvMediaVideoSample_ *since_first = lnv_media_video_sample_at_(tbl, first_ns + earliest_ns);
+    if (in_track != NULL && (since_first == NULL || in_track->is_keyframe || !since_first->is_keyframe)) return tbl->shift_ns;
+    return since_first != NULL ? earliest_ns : earliest_ns - first_ns;
+}
+
 /* The next picture that is shown: those before and behind the edit of an MP4 track are decoded, but left out. */
 static LnvResult lnv_vid_read_shown_(LnvMediaVideoDecoder *decoder, LnvMediaVideoFrame **out_frame)
 {

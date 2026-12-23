@@ -961,8 +961,8 @@ static void ed_run_(LnvContext *ctx, const EditFile_ *f)
                 lnv_media_video_frame_release(frame);
             }
             LNV_CHECK((last - first + 1u) % 11u != 0u);
-            /* To every picture, in leaps; the second time only to a few: with the decoder of Windows, one jump in about
-             * 2000 never returns (KI-341). */
+            /* To every picture, in leaps; the second time only to a few. With the decoder of Windows, one jump in some
+             * thousands never returns: if this test hangs in a read, that is KI-364, and not what is checked here. */
             for (n = 0u; n < last - first + 1u && (pass == 0u || n < 3u); ++n) {
                 uint32_t k = last - n * 11u % (last - first + 1u);
                 const double at = begin + k * f->step_ms, ms = at > from ? at : from;
@@ -1192,6 +1192,7 @@ static void test_media_video_edit_tables(void)
         {"starts behind all pictures, mdhd says nothing", 1000u, 1000u, 0u, 10u, 40u, 0, true, false, 0u, 100u, 500u, 400.0, 0.0, 360.0},
         {"starts behind all pictures, but not for mdhd", 1000u, 1000u, 9000u, 10u, 40u, 0, true, false, 700u, 100u, 500u, 400.0, 0.0, 360.0},
         {"ends before all pictures", 1000u, 1000u, 400u, 10u, 40u, 100, true, false, 0u, 50u, 0u, 500.0, 100.0, 460.0},
+        {"ends before all pictures, with a blank", 1000u, 1000u, 400u, 10u, 40u, 100, true, false, 300u, 50u, 0u, 800.0, 400.0, 760.0},
         {"all pictures before 0", 1000u, 1000u, 400u, 10u, 40u, -900, false, false, 0u, 0u, 0u, 400.0, 0.0, 360.0},
         /* these ended the program (the numbers of b_rec_ts1, b_rec_v1max_ctsneg and a_v1max_ts1_delta0) */
         {"starts at the largest number, 1 Hz", 44100u, 1u, 0u, 120u, 1000u, 0, true, false, 0u, 1000u, INT64_MAX, 120000000.0, 0.0, 119000000.0},
@@ -1322,6 +1323,37 @@ static void test_media_video_edit_lists(void)
 #else
     printf("  SKIP media.video.edit_lists: LNV_MEDIA_CODEC_AV1=OFF\n");
 #endif
+}
+
+/* The versions of Windows count the time of a picture from different points (KI-323), and with a damaged start the first
+ * picture that comes out is a later key frame. Here for all of them, whatever this test runs on. */
+static void test_media_video_time_of_the_first_picture(void)
+{
+    static const struct { double raw_ms; uint32_t number; } k[] = {
+        {66.6667, 0u}, {0.0, 0u},      /* in the track; since its first picture */
+        {400.0, 10u}, {333.3333, 10u}, /* the same without the first 10; 400 is also no. 12, 333.3 also no. 8 */
+        {733.3333, 20u}, {666.6666, 20u},
+        {12.3, 0u},                    /* neither */
+    };
+    LnvMediaVideoSample_ samples[30];
+    uint32_t by_time[30], i;
+    LnvMediaVideoSampleTable_ t;
+    memset(samples, 0, sizeof(samples));
+    memset(&t, 0, sizeof(t));
+    t.samples = samples;
+    t.by_time = by_time;
+    t.count = 30u;
+    t.shift_ns = 200000000LL - 340000000LL; /* 200 ms of nothing, then from 340 ms on */
+    for (i = 0u; i < 30u; ++i) { /* 30 per second from 66.7 ms on, a key frame every 10 */
+        samples[i].pts_ns = (int64_t)(i + 2u) * 1000000000LL / 30LL + t.shift_ns;
+        samples[i].is_keyframe = i % 10u == 0u;
+        by_time[i] = i;
+    }
+    for (i = 0u; i < sizeof(k) / sizeof(k[0]); ++i) {
+        const int64_t raw_ns = (int64_t)(k[i].raw_ms * 1e4) * 100LL; /* cut to 100 ns */
+        const int64_t at = raw_ns + lnv_media_video_shift_from_(&t, raw_ns);
+        LNV_CHECK_NEAR((double)at / 1e6, (double)samples[k[i].number].pts_ns / 1e6, 0.001);
+    }
 }
 
 /* ---- 3b. MP4 sample-table mid-read failure + strict tracking allocator regression ----------- */
@@ -3222,6 +3254,7 @@ LNV_TEST_SUITE(media_video) = {
     {"media.video.edit_lists", test_media_video_edit_lists},
     {"media.video.edit_tables", test_media_video_edit_tables},
     {"media.video.find_by_time", test_media_video_find_by_time},
+    {"media.video.time_of_the_first_picture", test_media_video_time_of_the_first_picture},
     {"media.video.mp4_short_read_alloc_size", test_media_video_mp4_short_read_alloc_size},
     {"media.video.mp4_declared_count_not_preallocated", test_media_video_mp4_declared_count_not_preallocated},
     {"media.video.mp4_zero_size_sample", test_media_video_mp4_zero_size_sample},
