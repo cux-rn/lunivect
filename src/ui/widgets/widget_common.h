@@ -10,7 +10,10 @@
 
 /* Cached text layout state shared by Text, Button, CheckBox, RadioButton, Switch, Tooltip. */
 typedef struct LnvUiTextCache_ {
-    LnvTextLayout *layout;
+    union {
+        LnvTextLayout *layout;
+        struct LnvUiTextFit_ *fit; /* while `fitted`: only Text, which draws the layout in there then */
+    };
     uint32_t text_str_id;
     uint32_t family_str_id;
     uint32_t lang_str_id;
@@ -21,6 +24,10 @@ typedef struct LnvUiTextCache_ {
     uint8_t align;
     uint8_t wrap;
     uint8_t overflow;
+    bool valid : 1;
+    bool truncated : 1;
+    bool out_of_memory : 1;      /* that is why there is no layout */
+    bool fitted : 1;
     uint32_t fonts_version;
     uint32_t max_lines;
     float line_height;
@@ -28,8 +35,7 @@ typedef struct LnvUiTextCache_ {
     float measured_w;
     float measured_h;
     float baseline;
-    bool valid;
-    bool truncated;
+    uint32_t text_key;           /* letterSpacing and fontFeatures (lnv_uitext_key_) */
 } LnvUiTextCache_;
 
 typedef struct LnvUiTextParams_ {
@@ -41,8 +47,17 @@ typedef struct LnvUiTextParams_ {
     uint8_t align;     /* 0=start, 1=center, 2=end, 3=justify */
     uint8_t wrap;      /* 0=none, 1=word, 2=character */
     uint8_t overflow;  /* 0=clip, 1=ellipsis */
+    bool keep_width;   /* align in max_width also if the text neither wraps nor gets an ellipsis */
+    float font_size;   /* 0: that of the node */
     const char *font_family_override; /* optional fallback family (e.g. "monospace") when node has no explicit fontFamily */
 } LnvUiTextParams_;
+
+/* The style of text in the inherited font of `n`, letterSpacing and fontFeatures included: size `font_size`, white. Every
+ * text layout of a widget starts from this, or the spacing would be missing in one place and not in another. `out` points
+ * into `ext` and into strings of the UI, so both have to live until the layout has been made. */
+void lnv_w_text_style_(const LnvUi *ui, const LnvUiNode_ *n, float font_size, LnvUiTextExtView_ *ext, LnvTextStyle *out);
+/* How wide a character counts where there is no text engine; never negative. */
+float lnv_w_headless_advance_(const LnvUi *ui, const LnvUiNode_ *n, float font_size);
 
 /* Effective theme token queries (with safe fallback when token is absent). */
 const LnvTheme *lnv_w_node_theme_(const LnvUi *ui, const LnvUiNode_ *n);
@@ -83,6 +98,30 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
                                            const LnvUiTextParams_ *p);
 void lnv_w_text_cache_draw_(const LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
                             LnvRect clip_rect, bool should_clip, LnvColor8 color);
+
+/* Text.fitMode (text_fit.c). A Text without it has none of this. */
+typedef struct LnvUiTextFit_ {
+    LnvUiTextCache_ shown;       /* what is drawn, with the font size that was found */
+    uint8_t mode;                /* LNV_PROP_FIT_MODE_*: set by Text when it is measured, like the next two */
+    uint8_t overflow;            /* textOverflow */
+    bool wanted_fits;            /* the text has got the room that it asked for at its own size */
+    bool fits;                   /* false: too large even with the smallest size */
+    /* What the layout has been made for, besides the values in `shown`. */
+    bool valid;
+    bool out_of_memory;
+    uint8_t laid_mode;
+    uint8_t laid_overflow;
+    uint32_t max_lines;
+    float base_size;
+    float min_size;
+    float own_width;             /* > 0: the box is the one that the text asked for, and this is its exact width */
+    LnvVec2 box;
+} LnvUiTextFit_;
+
+/* Finds the size for `box`, unless it is known already. `wanted` is the text as it was measured. */
+void lnv_w_text_fit_arrange_(LnvUi *ui, LnvUiNode_ *n, LnvUiTextFit_ *f, const LnvUiTextCache_ *wanted, float min_size,
+                             LnvVec2 box, float scale);
+void lnv_w_text_fit_destroy_(LnvUi *ui, LnvUiTextFit_ *f);
 
 /* Crisp vector icon renderer (DPI-independent, uses inherited foreground). */
 void lnv_w_draw_icon_(LnvCanvas *canvas, const char *name, LnvRect box, LnvColor8 color);

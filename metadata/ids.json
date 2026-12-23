@@ -200,7 +200,11 @@
     "contentInsets": 151,
     "minTileExtent": 152,
     "crossGap": 153,
-    "tileAspect": 154
+    "tileAspect": 154,
+    "fitMode": 155,
+    "fontFeatures": 156,
+    "letterSpacing": 157,
+    "minFontSize": 158
   },
   "events": {
     "onChange": 256,

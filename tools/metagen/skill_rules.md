@@ -144,10 +144,12 @@ Layout v1 (`.lnvl`, `specs/layout.ebnf`, `RFC-0015`) is a **strict, zero-runtime
   - `res "res://icons/play.svg"` — normalized resource URI (`..` and `\` forbidden).
   - `theme "color.accent"` — theme token reference.
   - `tr("key", arg0, ...)` — localization key with optional static/bound args.
+    After the application has loaded another language, `lnv_layout_instance_retranslate(inst)` evaluates every `tr(...)` of that instance again; focus, scroll positions and what the user has typed stay.
   - `cmd "window.close"` — command binding (`LNV_PROP_COMMAND` or event).
   - `param "title"` — Component parameter reference inside a `Component` template.
   - `style { ... }` — inline `StyleSheet`.
 - **Structural directives**: `id = "uniqueName"`, `class = "primary"` (or `{ "a", "b" }`), `when = bind "flag"`, `dataContext = "user"`, `{ Repeat; items = bind "list"; key = "id"; { Row; ... }; }`, `{ Component; name = "MyCard"; params = { ... }; { ... }; }`, `{ Slot; }`, `{ StyleSheet; rules = { ... }; }`, `{ Theme; name = "custom"; base = "dark"; tokens = { ... }; rules = { ... }; }`, `{ Library; ... }`.
+- **Text properties**: `letterSpacing = 2` (DIP, inherited) and `fontFeatures = "tnum, ss01=2"` (OpenType features, inherited) work on every control that draws text. Use `fontFeatures = "tnum"` for times and counters whose digits change. A `Text` that has to fit its box takes `fitMode = "width"` (one line) or `"both"` (wrapped) and `minFontSize`; what still does not fit follows `textOverflow`.
 - **Common lint rules**: Give `Image` an `accessibleName` or `toolTip` (`LNVL6002`), give `Button` a `text`/`Text` child/`accessibleName` (`LNVL6002`), avoid `width = "fill"` inside `width = "auto"` (`LNVL6003`), and use `ListView` instead of `Repeat` inside `ScrollView` (`LNVL6004`).
 
 ### `.lnvl` Pattern 1: Form with Validation (`TextField` + `CheckBox` + `Button`)

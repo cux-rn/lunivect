@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lnv_test.h"
+#include "test_font_features_cases.h"
 #include "lnvl_binary.h"
 #include "lnvl_bind.h"
 #include "lnvl_sema.h"
@@ -1692,6 +1693,75 @@ static void test_qa_value_pool_and_unescape_oom_sweep(void)
     }
 }
 
+/* The compiler checks a fontFeatures literal wherever one can be, with the rules that the UI has (RFC-0038 §2.2), and the
+ * four properties of RFC-0038 go through a binary file. */
+static void test_font_features_literals(void)
+{
+    static const char *const places[3][2] = { /* what is around the literal */
+        {"--! lnvl 1\n{ Text; text = \"x\"; fontFeatures = \"", "\"; }\n"},
+        {"--! lnvl 1\n{ Text; text = \"x\"; fontFeatures = bind { \"a\", fallback = \"", "\" }; }\n"},
+        {"--! lnvl 1\n{ Column; style = style { fontFeatures = \"", "\"; }; }\n"},
+    };
+    size_t i, k;
+    for (i = 0u; i < LNV_FONT_FEATURES_CASE_COUNT_; ++i) {
+        const LnvFontFeaturesCase_ *c = &lnv_font_features_cases_[i];
+        char esc[256], src[512];
+        size_t n = 0u;
+        const char *p;
+        for (p = c->text; *p != '\0'; ++p) {
+            if (*p == '"') { esc[n++] = '\\'; esc[n++] = '"'; }
+            else if (*p == '\t') { esc[n++] = '\\'; esc[n++] = 't'; }
+            else esc[n++] = *p;
+        }
+        esc[n] = '\0';
+        for (k = 0u; k < 3u; ++k) {
+            LnvlSemaDoc *doc = NULL;
+            LnvlSemaDiagList *diags = NULL;
+            LnvResult r;
+            (void)snprintf(src, sizeof(src), "%s%s%s", places[k][0], esc, places[k][1]);
+            r = run_sema_(src, NULL, &doc, &diags);
+            if (r != (c->count < 0 ? LNV_ERR_PARSE : LNV_OK)) {
+                lnv_test_failf(__FILE__, __LINE__, "place %d, \"%s\": result %d", (int)k, c->text, (int)r);
+            }
+            if (c->count < 0) {
+                const LnvlSemaDiag *d = find_diag_code_(diags, "LNVL3003");
+                LNV_CHECK(d != NULL && strstr(d->message, "fontFeatures") != NULL);
+            }
+            lnvl_sema_doc_destroy(doc);
+            lnvl_sema_diag_list_destroy(diags);
+        }
+    }
+    {
+        static const char *const bad[] = {
+            "--! lnvl 1\n{ Text; letterSpacing = 101; }\n", "--! lnvl 1\n{ Text; letterSpacing = -100.5; }\n",
+            "--! lnvl 1\n{ Text; minFontSize = 0; }\n", "--! lnvl 1\n{ Text; fitMode = \"height\"; }\n",
+            "--! lnvl 1\n{ Button; fitMode = \"width\"; }\n",
+        };
+        static const char good[] = "--! lnvl 1\n{ Text; text = \"x\"; letterSpacing = -100; fontFeatures = \"tnum\";"
+                                   " fitMode = \"width\"; minFontSize = 1; }\n";
+        LnvlSemaDoc *doc = NULL, *back = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        uint8_t *bytes = NULL;
+        size_t len = 0u;
+        char err_msg[256];
+        for (i = 0u; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+            LNV_CHECK_EQ_INT(run_sema_(bad[i], NULL, &doc, &diags), LNV_ERR_PARSE);
+            lnvl_sema_diag_list_destroy(diags);
+        }
+        LNV_REQUIRE(run_sema_(good, NULL, &doc, &diags) == LNV_OK);
+        LNV_CHECK_EQ_U64(diags->warning_count, 0u);
+        lnvl_sema_diag_list_destroy(diags);
+        LNV_CHECK_OK(lnvl_binary_encode(doc, false, lnv_default_allocator(), &bytes, &len));
+        LNV_CHECK_OK(lnvl_binary_decode(bytes, len, lnv_default_allocator(), &back, err_msg, sizeof(err_msg)));
+        LNV_REQUIRE(back != NULL);
+        LNV_CHECK_EQ_U64(back->prop_assign_count, doc->prop_assign_count);
+        LNV_CHECK_EQ_U64(back->prop_assign_count, 5u);
+        lnvl_sema_doc_destroy(back);
+        lnvl_sema_doc_destroy(doc);
+        lnv_free(lnv_default_allocator(), bytes, len, 1u);
+    }
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
@@ -1700,6 +1770,7 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.review_blocking_fixes",      test_review_blocking_fixes },
     { "layout.sema.incremental_cache_equivalence", test_incremental_sema_cache_equivalence },
     { "layout.sema.locale_numeric_independence", test_locale_numeric_independence },
+    { "layout.sema.font_features_literals", test_font_features_literals },
     { "layout.sema.qa_duplicate_brush_stops_no_overflow", test_qa_duplicate_brush_stops_no_overflow },
     { "layout.sema.qa_binary_comp_invalid_template_root", test_qa_binary_comp_invalid_template_root },
     { "layout.sema.qa_component_visiting_oom_sweep", test_qa_component_visiting_oom_sweep },

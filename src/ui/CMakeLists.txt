@@ -11,6 +11,7 @@ set(LNV_UI_SOURCES
     ui_anim.c
     ui_scroll.c
     ui_scrollbar.c
+    ui_text_ext.c
     ui_theme.c
     ui_layout.c
     ui_events.c
@@ -26,6 +27,7 @@ set(LNV_UI_SOURCES
     widgets/widget_controls.c
     widgets/widget_media.c
     widgets/widget_text_edit_common.c
+    widgets/text_fit.c
     widgets/widget_text_field.c
     widgets/widget_list_view.c
     widgets/widget_split_view.c

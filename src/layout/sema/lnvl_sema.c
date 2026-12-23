@@ -384,6 +384,7 @@ bool sema_push_bcod_(SemaCtx_ *S, const LnvlBindProg *prog, LnvlBindMode mode,
     b.flags = (uint8_t)((prog->uses_repeat_item ? 1u : 0u) | (prog->uses_repeat_index ? 2u : 0u));
     b.max_stack = prog->max_stack;
     b.fallback_val_idx = fallback_val;
+    b.param_mask = lnvl_bind_param_mask(prog->code, prog->code_len);
 
     /* Append bytecode bytes */
     b.code_start = doc->bcod_byte_count;

@@ -276,6 +276,13 @@ LnvResult lnv_uival_validate_(const LnvUiPropEntry_ *prop, const LnvValue *val)
         if (val->u.str.len > 0u && !lnv_utf8_validate(val->u.str.ptr, val->u.str.len, NULL)) {
             return LNV_ERR_INVALID_ARGUMENT;
         }
+        if (prop->id == LNV_PROP_FONT_FEATURES) {
+            LnvFontFeature features[LNV_UI_MAX_FONT_FEATURES];
+            uint32_t count = 0u;
+            if (!lnv_uitext_parse_features_(val->u.str.ptr, val->u.str.len, features, &count)) {
+                return LNV_ERR_INVALID_ARGUMENT;
+            }
+        }
         return LNV_OK;
     case LNV_VALUE_ENUM:
         if (prop->value_name_count > 0u && val->u.bits >= prop->value_name_count) return LNV_ERR_INVALID_ARGUMENT;

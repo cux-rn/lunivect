@@ -1873,6 +1873,54 @@ static const char *lnv_uisem_pick_text_(const LnvSemanticInfo *info, uint32_t *o
     return txt;
 }
 
+/* The layout of `txt` on the screen and the window position of its origin, if the widget has one to show (LnvUiClassHooks_).
+ * Not if `txt` is something else than what is drawn, for example accessibleName. */
+static const LnvTextLayout *lnv_uisem_drawn_layout_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassEntry_ *cls,
+                                                    const char *txt, uint32_t len, LnvRect *out_rect)
+{
+    const LnvTextLayout *layout;
+    const char *drawn = NULL;
+    size_t drawn_len = 0u;
+    LnvRect b;
+    if (cls == NULL || cls->hooks == NULL || cls->hooks->text_layout == NULL) return NULL;
+    layout = cls->hooks->text_layout(ui, n, &drawn, &drawn_len);
+    if (layout == NULL || drawn_len != len || memcmp(drawn, txt, len) != 0) return NULL;
+    b = lnv_node_window_bounds(ui, n->self_handle);
+    *out_rect = lnv_rect(b.x + n->layout_cache.inset.left, b.y + n->layout_cache.inset.top,
+                         fmaxf(0.0f, b.w - (n->layout_cache.inset.left + n->layout_cache.inset.right)),
+                         fmaxf(0.0f, b.h - (n->layout_cache.inset.top + n->layout_cache.inset.bottom)));
+    return layout;
+}
+
+/* The rectangles of a part of the text, as far as they are inside `clip`, whose corner is the origin of the layout. */
+static uint32_t lnv_uisem_drawn_rects_(const LnvUi *ui, const LnvTextLayout *layout, LnvRect clip, uint32_t start,
+                                       uint32_t end, LnvRect *out_rects, uint32_t max_rects)
+{
+    LnvRect few[8];
+    LnvRect *rects = few;
+    uint32_t count = lnv_text_layout_selection_rects(layout, start, end, few, 8u);
+    uint32_t cap = 8u, total = 0u, i;
+    if (count > cap) {
+        LnvRect *more = (LnvRect *)lnv_alloc_array(ui->alloc, count, sizeof(LnvRect), LNV_ALIGNOF(LnvRect));
+        if (more != NULL) {
+            cap = count;
+            rects = more;
+            (void)lnv_text_layout_selection_rects(layout, start, end, rects, cap);
+        } else {
+            count = cap;
+        }
+    }
+    for (i = 0u; i < count; ++i) {
+        float x0 = fmaxf(clip.x, clip.x + rects[i].x), x1 = fminf(clip.x + clip.w, clip.x + rects[i].x + rects[i].w);
+        float y0 = fmaxf(clip.y, clip.y + rects[i].y), y1 = fminf(clip.y + clip.h, clip.y + rects[i].y + rects[i].h);
+        if (!(x1 > x0 && y1 > y0)) continue;
+        if (total < max_rects) out_rects[total] = lnv_rect(x0, y0, x1 - x0, y1 - y0);
+        total++;
+    }
+    if (rects != few) lnv_free(ui->alloc, rects, (size_t)cap * sizeof(LnvRect), LNV_ALIGNOF(LnvRect));
+    return total;
+}
+
 LnvResult lnv_ui_semantic_text_unit_range(const LnvUi *ui, LnvSemanticId id,
                                           uint32_t unit, uint32_t byte_offset,
                                           uint32_t *out_start_byte, uint32_t *out_end_byte)
@@ -1926,6 +1974,21 @@ LnvResult lnv_ui_semantic_text_unit_range(const LnvUi *ui, LnvSemanticId id,
         *out_start_byte = 0u;
         *out_end_byte = 0u;
         return LNV_OK;
+    }
+    if (unit == 0u) {
+        LnvRect at;
+        const LnvTextLayout *layout = lnv_uisem_drawn_layout_(ui, n, cls, txt, total_len, &at);
+        LnvTextLine ln;
+        uint32_t i;
+        for (i = 0u; lnv_text_layout_line(layout, i, &ln); ++i) {
+            LnvTextLine next;
+            const bool last = !lnv_text_layout_line(layout, i + 1u, &next);
+            if (byte_offset < ln.end || last) {
+                *out_start_byte = (uint32_t)ln.start;
+                *out_end_byte = last ? total_len : (uint32_t)ln.end; /* with what an ellipsis stands for */
+                return LNV_OK;
+            }
+        }
     }
     {
         uint32_t pos = (byte_offset == total_len && total_len > 0u) ? (total_len - 1u) : byte_offset;
@@ -2003,6 +2066,14 @@ LnvResult lnv_ui_semantic_text_rects(const LnvUi *ui, LnvSemanticId id,
         *out_total = 0u;
         return LNV_OK;
     }
+    {
+        LnvRect at;
+        const LnvTextLayout *layout = lnv_uisem_drawn_layout_(ui, n, cls, txt, total_len, &at);
+        if (layout != NULL) {
+            *out_total = lnv_uisem_drawn_rects_(ui, layout, at, start_byte, end_byte, out_rects, max_rects);
+            return LNV_OK;
+        }
+    }
     *out_total = 1u;
     if (max_rects > 0u) {
         out_rects[0] = info.bounds_dip;
@@ -2061,6 +2132,17 @@ LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId id,
     if (total_len == 0u) {
         *out_byte_offset = 0u;
         return LNV_OK;
+    }
+    {
+        LnvRect at;
+        const LnvTextLayout *layout = lnv_uisem_drawn_layout_(ui, n, cls, txt, total_len, &at);
+        if (layout != NULL) {
+            LnvTextPosition pos;
+            memset(&pos, 0, sizeof(pos));
+            (void)lnv_text_layout_hit_test(layout, lnv_vec2(point_dip.x - at.x, point_dip.y - at.y), &pos);
+            *out_byte_offset = pos.offset < total_len ? (uint32_t)pos.offset : total_len;
+            return LNV_OK;
+        }
     }
     {
         float t = (point_dip.x - info.bounds_dip.x) / info.bounds_dip.w;

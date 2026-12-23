@@ -55,6 +55,7 @@ typedef struct LnvWtaVisLine_ {
     uint32_t fonts_version;
     uint32_t family_str_id;
     uint32_t lang_str_id;
+    uint32_t text_key;
     uint32_t doc_ver;
     uint32_t pre_off;
     uint32_t pre_len;
@@ -121,6 +122,7 @@ typedef struct LnvUiTextAreaState_ {
     uint8_t h_direction;
     uint32_t h_family_str_id;
     uint32_t h_lang_str_id;
+    uint32_t h_text_key;
     bool h_valid;
 
     LnvWtaVisLine_ vis_cache[LNV_WTA_VIS_CACHE_CAP];
@@ -519,6 +521,7 @@ static void lnv_wta_heights_sync_key_(const LnvUi *ui, const LnvUiNode_ *n, LnvU
                 st->h_fonts_version == ui->fonts_version &&
                 st->h_family_str_id == n->inherit_cache.font_family_str &&
                 st->h_lang_str_id == n->inherit_cache.lang_str &&
+                st->h_text_key == lnv_uitext_key_(ui, n) && /* LOST counts as the same: the heights are only a guess then */
                 st->h_tab_size == tab_size &&
                 fabsf(st->h_font_size - fs) < 0.01f &&
                 fabsf(st->h_line_height_mult - mult) < 0.001f &&
@@ -536,6 +539,7 @@ static void lnv_wta_heights_sync_key_(const LnvUi *ui, const LnvUiNode_ *n, LnvU
         st->h_direction = n->layout_cache.direction;
         st->h_family_str_id = n->inherit_cache.font_family_str;
         st->h_lang_str_id = n->inherit_cache.lang_str;
+        st->h_text_key = lnv_uitext_key_(ui, n);
         st->h_valid = true;
     }
 }
@@ -835,6 +839,7 @@ static const LnvWtaVisLine_ *lnv_wta_acquire_layout_(LnvUi *ui, const LnvUiNode_
     float mult = lnv_wta_line_height_mult_(ui, n);
     float est_lh = lnv_wta_line_height_px_(ui, n);
     uint32_t tab_size = lnv_wta_tab_size_(ui, n);
+    uint32_t text_key = lnv_uitext_key_(ui, n);
     float norm_w = (wrap != 0u && isfinite(wrap_width) && wrap_width > 0.0f) ? wrap_width : 0.0f;
     uint32_t i, slot = 0u, oldest_tick = UINT32_MAX;
 
@@ -855,6 +860,7 @@ static const LnvWtaVisLine_ *lnv_wta_acquire_layout_(LnvUi *ui, const LnvUiNode_
             e->fonts_version == ui->fonts_version &&
             e->family_str_id == n->inherit_cache.font_family_str &&
             e->lang_str_id == n->inherit_cache.lang_str &&
+            lnv_uitext_key_hit_(e->text_key, text_key) &&
             e->font_weight == n->inherit_cache.font_weight &&
             e->font_style == n->inherit_cache.font_style &&
             e->tab_size == tab_size &&
@@ -929,20 +935,12 @@ static const LnvWtaVisLine_ *lnv_wta_acquire_layout_(LnvUi *ui, const LnvUiNode_
         }
 
         if (ui->text != NULL && text_len > 0u && text_len <= LNV_TEXT_MAX_LAYOUT_BYTES) {
+            LnvUiTextExtView_ ext;
             LnvTextStyle style;
             LnvTextLayoutDesc ld;
-            size_t flen = 0u, llen = 0u;
-            const char *fam = lnv_uival_str_cstr_(&ui->strings, n->inherit_cache.font_family_str, &flen);
-            const char *lang = lnv_uival_str_cstr_(&ui->strings, n->inherit_cache.lang_str, &llen);
             LnvTextLayout *layout = NULL;
 
-            memset(&style, 0, sizeof(style));
-            style.font.family = flen > 0u ? fam : NULL;
-            style.font.weight = n->inherit_cache.font_weight > 0 ? (uint16_t)n->inherit_cache.font_weight : 400u;
-            style.font.style = (LnvFontStyle)n->inherit_cache.font_style;
-            style.size = fs;
-            style.color = lnv_color8(255u, 255u, 255u, 255u);
-            style.lang = llen > 0u ? lang : NULL;
+            lnv_w_text_style_(ui, n, fs, &ext, &style);
 
             memset(&ld, 0, sizeof(ld));
             ld.size = (uint32_t)sizeof(ld);
@@ -971,7 +969,7 @@ static const LnvWtaVisLine_ *lnv_wta_acquire_layout_(LnvUi *ui, const LnvUiNode_
             }
         } else if (ui->text == NULL && wrap != 0u && norm_w > 1.0f && text_len > 0u) {
             uint32_t cps = lnv_te_count_cps_(text_ptr, text_len);
-            float raw_w = (float)cps * fs * 0.55f;
+            float raw_w = (float)cps * lnv_w_headless_advance_(ui, n, fs);
             double q = (double)raw_w / (double)norm_w;
             uint32_t segs = (!isfinite(q) || q <= 0.0)
                                 ? 1u
@@ -997,6 +995,7 @@ static const LnvWtaVisLine_ *lnv_wta_acquire_layout_(LnvUi *ui, const LnvUiNode_
         dst->fonts_version = ui->fonts_version;
         dst->family_str_id = n->inherit_cache.font_family_str;
         dst->lang_str_id = n->inherit_cache.lang_str;
+        dst->text_key = text_key;
         dst->doc_ver = st->doc_ver;
         dst->pre_off = pre_off;
         dst->pre_len = pre_len;
@@ -1080,7 +1079,7 @@ static bool lnv_wta_caret_geom_in_line_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTex
                        ? n->inherit_cache.font_size
                        : 14.0f;
         uint32_t cps = lnv_wta_count_cps_range_(st, ls, raw_off);
-        *out_rect = lnv_rect((float)cps * fs * 0.55f, (float)top_y, 1.5f, est_lh);
+        *out_rect = lnv_rect((float)cps * lnv_w_headless_advance_(ui, n, fs), (float)top_y, 1.5f, est_lh);
         if (out_vis_row != NULL) *out_vis_row = 0u;
         if (out_vis_rows != NULL) *out_vis_rows = 1u;
     }
@@ -1154,7 +1153,7 @@ static uint32_t lnv_wta_hit_test_local_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTex
         float fs = isfinite(n->inherit_cache.font_size) && n->inherit_cache.font_size > 0.0f
                        ? n->inherit_cache.font_size
                        : 14.0f;
-        double cw = (double)fs * 0.55;
+        double cw = (double)lnv_w_headless_advance_(ui, n, fs);
         uint32_t target_cp = (cw > 0.0 && isfinite(cw))
                                  ? lnv_w_clamp_u32_d_(floor((double)lx / cw + 0.5), UINT32_MAX)
                                  : 0u;
@@ -1396,7 +1395,7 @@ static void lnv_wta_move_vertical_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextArea
             float fs = isfinite(n->inherit_cache.font_size) && n->inherit_cache.font_size > 0.0f
                            ? n->inherit_cache.font_size
                            : 14.0f;
-            double cw = (double)fs * 0.55;
+            double cw = (double)lnv_w_headless_advance_(ui, n, fs);
             uint32_t target_cp = (target_x > 0.0f && cw > 0.0 && isfinite(cw))
                                      ? lnv_w_clamp_u32_d_(floor((double)target_x / cw + 0.5), UINT32_MAX)
                                      : 0u;
@@ -2831,12 +2830,18 @@ static void lnv_wta_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         int32_t max_len = lnv_te_prop_int_(self->ui, n, LNV_PROP_MAX_LENGTH, 0);
         char *clean = NULL;
         size_t clean_len = 0u;
-        if (lnv_te_sanitize_utf8_alloc_(self->ui->alloc, s, slen,
-                                        max_len > 0 ? (uint32_t)max_len : 0u,
-                                        LNV_TEXT_AREA_MAX_BYTES, false,
-                                        &clean, &clean_len) == LNV_OK) {
-            if (lnv_wta_apply_splice_(self->ui, st, 0u, st->len,
-                                      clean, clean_len, 0u, 0u, false, LNV_TE_EDIT_OTHER) == LNV_OK) {
+        LnvResult r = LNV_OK;
+        if (slen > 0u) { /* an empty text needs no memory */
+            r = lnv_te_sanitize_utf8_alloc_(self->ui->alloc, s, slen, max_len > 0 ? (uint32_t)max_len : 0u,
+                                            LNV_TEXT_AREA_MAX_BYTES, false, &clean, &clean_len);
+        }
+        if (r == LNV_OK) {
+            /* The caret and the selection stay as far as the new text goes, like in TextField. */
+            r = lnv_wta_apply_splice_(self->ui, st, 0u, st->len, clean != NULL ? clean : "", clean_len,
+                                      (uint32_t)lnv_te_clamp_utf8_boundary_(clean, clean_len, st->caret),
+                                      (uint32_t)lnv_te_clamp_utf8_boundary_(clean, clean_len, st->anchor),
+                                      false, LNV_TE_EDIT_OTHER);
+            if (r == LNV_OK) {
                 lnv_wta_clear_undo_(self->ui->alloc, st);
                 lnv_te_preedit_clear_(&st->preedit);
                 st->prop_text_stale = false;
@@ -2848,8 +2853,9 @@ static void lnv_wta_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
                 }
                 lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
             }
-            lnv_free(self->ui->alloc, clean, clean_len + 1u, 1u);
+            if (clean != NULL) lnv_free(self->ui->alloc, clean, clean_len + 1u, 1u);
         }
+        self->ui->prop_refused = r;
     } else if (prop == LNV_PROP_WORD_WRAP || prop == LNV_PROP_LINE_HEIGHT || prop == LNV_PROP_TAB_SIZE) {
         lnv_wta_heights_clear_(st);
         lnv_wta_invalidate_vis_cache_(st);
@@ -3433,7 +3439,7 @@ static void lnv_wta_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
 
 static const LnvUiClassHooks_ lnv_hooks_text_area_ = {false, NULL, NULL, NULL,
                                                        lnv_wta_scroll_range_, lnv_wta_scroll_by_,
-                                                       NULL, lnv_wta_scroll_bars_};
+                                                       NULL, lnv_wta_scroll_bars_, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_text_area(LnvUi *ui)
 {

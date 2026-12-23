@@ -13,6 +13,7 @@
 
 - **Neon（Gemini）到今天结束**，之后由 Claude 开发，负责人另请 AI 审查（`docs/decisions/2026-12-23-claude-solo-development.md`）。Neon 的分支都在本仓库的 `neon/*`。
 - **macOS 不再挡合并**：每周跑一次，大进度之后和发布前手动跑 `gh workflow run macos.yml --ref main`，查出的问题先修再做新功能；没跑过的写 `implemented (untested on macOS)`（`docs/decisions/2026-12-23-macos-not-on-pull-requests.md`）。
+- **只做各种软件都需要的基础资源、控件和效果**，不移植、不重写现有软件；8 个专用模块移出 1.0（`docs/decisions/2026-12-23-base-only-scope.md`）。
 - 扫描后定下的行为规则：`docs/decisions/2026-12-23-T5-QA-scan5-rules.md`。
 
 ### 合入了什么

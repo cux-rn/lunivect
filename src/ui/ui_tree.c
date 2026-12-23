@@ -562,6 +562,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         lnv_uianim_destroy_(ui);
         lnv_uireg_destroy_(ui);
         lnv_handle_table_destroy(&ui->nodes);
+        lnv_uitext_ext_table_destroy_(ui);
         lnv_uival_pool_destroy_(&ui->strings);
         lnv_vec_destroy(&ui->split_scratch);
         lnv_vec_destroy(&ui->list_views);
@@ -670,6 +671,7 @@ void lnv_ui_destroy(LnvUi *ui)
         }
     }
     lnv_handle_table_destroy(&ui->nodes);
+    lnv_uitext_ext_table_destroy_(ui);
     lnv_uival_pool_destroy_(&ui->strings);
     lnv_vec_destroy(&ui->split_scratch);
     lnv_vec_destroy(&ui->list_views);
@@ -733,6 +735,7 @@ LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info)
 LnvResult lnv_ui_update(LnvUi *ui)
 {
     LnvResult r;
+    LnvResult bound; /* what is there is shown all the same */
     size_t i;
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_enter_(ui, "lnv_ui_update");
@@ -770,7 +773,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
     lnv_uiev_fire_timers_(ui);
 
     /* 1c. Flush batched data-binding updates from models before input dispatch (RFC-0011 §2, §9). */
-    lnv_uibind_flush_(ui);
+    bound = lnv_uibind_flush_(ui);
 
     /* 1d. Flush batched ListView model-change notifications before input & style reconcile (RFC-0014 §2). */
     lnv_w_list_view_flush_models_(ui);
@@ -893,7 +896,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
 
     ui->in_update = false;
     lnv_ui_flush_deferred_destroys_(ui);
-    return r;
+    return r != LNV_OK ? r : bound;
 }
 
 bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)

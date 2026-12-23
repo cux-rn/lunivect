@@ -64,6 +64,46 @@ typedef struct LnvUiStrPool_ {
     size_t total_bytes;
 } LnvUiStrPool_;
 
+/* ==== letterSpacing and fontFeatures of a node (ui_text_ext.c, RFC-0038 §2.1, §2.2) ========== */
+
+/* Few nodes have either, so a node holds only the number of an entry that all nodes with the same pair share. It is
+ * inherited like the font: a child without a value of its own takes the number of its parent. */
+#define LNV_UI_TEXT_EXT_NONE 0u          /* no spacing, no features: no entry */
+#define LNV_UI_TEXT_EXT_LOST 0xFFFFu     /* no memory for an entry: whoever draws the text evaluates the properties */
+#define LNV_UI_MAX_FONT_FEATURES 16u
+
+typedef struct LnvUiTextExt_ {
+    float letter_spacing;
+    uint32_t features_str;       /* retained interned ID in ui->strings (0 = "") */
+    uint32_t refcount;           /* 0: free */
+    uint32_t key;                /* of this entry only, also after its number has gone to another pair */
+    uint16_t next;               /* in the bucket or in the list of free entries; 0 = end */
+    uint16_t feature_count;
+    LnvFontFeature *features;    /* what features_str says; NULL if feature_count is 0 */
+} LnvUiTextExt_;
+
+typedef struct LnvUiTextExtTable_ {
+    LnvUiTextExt_ *entries;      /* [0] is not used; NULL until the first value is set */
+    uint16_t *buckets;           /* as many as entries (a power of two); 0 = empty */
+    uint32_t cap;
+    uint32_t count;              /* entries that are in use or free, with [0] */
+    uint32_t last_key;
+    uint32_t parses_for_test;
+    uint16_t free_head;
+} LnvUiTextExtTable_;
+
+/* What a cached text layout remembers instead of the pair: no need to hold the entry. Never equal for LOST. */
+#define LNV_UI_TEXT_KEY_NONE 0u
+#define LNV_UI_TEXT_KEY_LOST UINT32_MAX
+
+/* What a text layout needs; `features` may point into `own`. */
+typedef struct LnvUiTextExtView_ {
+    float letter_spacing;
+    uint32_t feature_count;
+    const LnvFontFeature *features;
+    LnvFontFeature own[LNV_UI_MAX_FONT_FEATURES];
+} LnvUiTextExtView_;
+
 /* ==== Stored Property Value (Owned Deep Copy) ================================================ */
 
 typedef struct LnvUiStoredTrack_ {
@@ -191,6 +231,11 @@ typedef struct LnvUiClassHooks_ {
     void (*scroll_arrived)(LnvUi *ui, LnvNode node);
     /* Needs the two above. ui_scrollbar.c draws the bars over everything else and handles the pointer on them. */
     void (*scroll_bars)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvUiScrollBars_ *out);
+    /* The layout that is drawn at the origin of the content rectangle, and its text; NULL: accessibility takes the whole
+     * box for the place of any part of the text. */
+    const LnvTextLayout *(*text_layout)(const LnvUi *ui, const struct LnvUiNode_ *n, const char **out_text, size_t *out_len);
+    /* The user has typed something that the `text` property does not have yet. */
+    bool (*text_pending)(const LnvUi *ui, const struct LnvUiNode_ *n);
 } LnvUiClassHooks_;
 
 typedef struct LnvUiClassEntry_ {
@@ -273,7 +318,8 @@ typedef struct LnvUiHotLayout_ {
     uint8_t visibility;
     uint8_t direction;           /* resolved LTR (1) / RTL (2) */
     uint8_t flags;               /* LNV_UI_HOT_FLAG_* */
-    uint8_t pad_[3];
+    uint8_t pad_;
+    uint16_t text_ext;           /* retained LnvUiTextExt_ number; inherited (here because here is room) */
     int32_t z_index;             /* cached LNV_PROP_Z_INDEX for O(1) hit-test & draw */
 } LnvUiHotLayout_;
 
@@ -508,6 +554,8 @@ struct LnvUi {
     LnvNode root;
 
     LnvUiStrPool_ strings;
+    LnvUiTextExtTable_ text_exts;
+    uint32_t text_layouts_for_test; /* made by lnv_w_text_cache_measure_ */
 
     /* Registries */
     LnvVec classes;              /* LnvUiClassEntry_ * (individually allocated so pointers stay stable across growth) */
@@ -560,6 +608,7 @@ struct LnvUi {
     LnvVec layout_grid_tracks;   /* monotonic LnvUiGridTrackCalc_ scratch stack (mark/rewind) */
     LnvVec layout_grid_cells;    /* monotonic LnvUiGridCell_ scratch stack (mark/rewind) */
     LnvResult layout_error;      /* sticky error (e.g. OOM) propagated out of lnv_uilay_run_ */
+    LnvResult prop_refused;      /* set by property_changed of a widget that cannot take the value: lnv_node_set undoes it */
     bool layout_shared_grew;     /* set during pass 1 if any shared track group increased */
     bool layout_shared_dirty;    /* set when a Grid with shared_group tracks was dirtied */
     float layout_last_scale;     /* last content_scale used for main viewport layout measure cache */
@@ -1012,6 +1061,22 @@ double lnv_uiscroll_nearest_(double pos, double top, double bottom, double avail
 /* The size that a notch of the wheel must not go beyond. */
 LnvVec2 lnv_uiscroll_wheel_view_(const LnvUi *ui, const LnvUiNode_ *n);
 
+/* ui_text_ext.c (RFC-0038 §2.1, §2.2) */
+/* `out` has room for LNV_UI_MAX_FONT_FEATURES. False: not a valid value, and `out` is undefined. */
+bool lnv_uitext_parse_features_(const char *text, size_t len, LnvFontFeature *out, uint32_t *out_count);
+/* A reference to the entry for the pair, LNV_UI_TEXT_EXT_NONE if there is nothing to say, or LNV_UI_TEXT_EXT_LOST. */
+uint16_t lnv_uitext_ext_acquire_(LnvUi *ui, float letter_spacing, uint32_t features_str);
+void lnv_uitext_ext_retain_(LnvUi *ui, uint16_t ext);
+void lnv_uitext_ext_release_(LnvUi *ui, uint16_t ext);
+/* PROPERTY_CHANGED for whichever of the two is not as it was in `prev_ext`, which the caller still holds. */
+void lnv_uitext_ext_record_changes_(LnvUi *ui, const LnvUiNode_ *n, uint16_t prev_ext);
+uint32_t lnv_uitext_key_(const LnvUi *ui, const LnvUiNode_ *n);
+/* Whether a layout made under `cached` is still right for a node whose key is `now`. */
+bool lnv_uitext_key_hit_(uint32_t cached, uint32_t now);
+void lnv_uitext_ext_view_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiTextExtView_ *out);
+float lnv_uitext_letter_spacing_(const LnvUi *ui, const LnvUiNode_ *n);
+void lnv_uitext_ext_table_destroy_(LnvUi *ui);
+
 /* ui_scrollbar.c (RFC-0037 §4) */
 void lnv_uisb_init_(LnvUi *ui);
 void lnv_uisb_destroy_(LnvUi *ui);
@@ -1113,7 +1178,7 @@ bool lnv_ui_keymap_is_pure_modifier_(LnvKey key, uint32_t scancode);
 /* ui_binding.c */
 LnvResult lnv_uibind_init_(LnvUi *ui);
 void lnv_uibind_destroy_(LnvUi *ui);
-void lnv_uibind_flush_(LnvUi *ui);
+LnvResult lnv_uibind_flush_(LnvUi *ui); /* LNV_ERR_OUT_OF_MEMORY: some properties have their old value until the next */
 bool lnv_uibind_needs_frame_(const LnvUi *ui);
 bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
@@ -1186,6 +1251,14 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
 /* widgets/widget_tab_view.c (RFC-0014 §7) */
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index);
 LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg);
+/* What a Text draws. Returns whether fitMode has a say in it. */
+typedef struct LnvUiTextShown_ {
+    float font_size;
+    uint32_t lines;
+    bool fits;
+    const LnvTextLayout *layout;
+} LnvUiTextShown_;
+bool lnv_wb_text_shown_(const LnvUi *ui, LnvNode node, LnvUiTextShown_ *out);
 bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t index,
                                   LnvRect *out_icon_rect, LnvRect *out_close_rect);
 

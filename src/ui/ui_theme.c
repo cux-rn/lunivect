@@ -1504,6 +1504,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
     const LnvUiPropEntry_ *p_enabled;
     LnvUiHotInherited_ prev_inh;
     uint8_t prev_dir;
+    uint16_t prev_ext;
     bool track_inh_prop;
     LnvValue ev;
     bool self_disabled = false;
@@ -1536,6 +1537,9 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
         return LNV_OK;
     }
 
+    /* Held, so that no other pair can get the number in the meantime. */
+    prev_ext = n->layout_cache.text_ext;
+    lnv_uitext_ext_retain_(ui, prev_ext);
     if (track_inh_prop) {
         lnv_uival_str_retain_(&ui->strings, prev_inh.font_family_str);
         lnv_uival_str_retain_(&ui->strings, prev_inh.lang_str);
@@ -1617,7 +1621,8 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
     n->dirty &= (uint16_t)(0xFFFFu ^ (LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE));
 
     {
-        bool font_changed = prev_inh.font_size != n->inherit_cache.font_size ||
+        bool ext_changed = prev_ext != n->layout_cache.text_ext || prev_ext == LNV_UI_TEXT_EXT_LOST;
+        bool font_changed = ext_changed || prev_inh.font_size != n->inherit_cache.font_size ||
                             prev_inh.font_family_str != n->inherit_cache.font_family_str ||
                             prev_inh.font_weight != n->inherit_cache.font_weight ||
                             prev_inh.font_style != n->inherit_cache.font_style ||
@@ -1680,6 +1685,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
                 ov.u.str.len = slen;
                 lnv_uiev_record_prop_change_(ui, n->self_handle, LNV_PROP_LANG, &ov);
             }
+            if (ext_changed) lnv_uitext_ext_record_changes_(ui, n, prev_ext);
             if (dir_changed) {
                 memset(&ov, 0, sizeof(ov));
                 ov.type = LNV_VALUE_ENUM;
@@ -1687,6 +1693,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
                 lnv_uiev_record_prop_change_(ui, n->self_handle, LNV_PROP_DIRECTION, &ov);
             }
         }
+        lnv_uitext_ext_release_(ui, prev_ext);
         if (track_inh_prop) {
             lnv_uival_str_release_(&ui->strings, prev_inh.font_family_str);
             lnv_uival_str_release_(&ui->strings, prev_inh.lang_str);
@@ -1723,6 +1730,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
     return LNV_OK;
 
 release_inh:
+    lnv_uitext_ext_release_(ui, prev_ext);
     if (track_inh_prop) {
         lnv_uival_str_release_(&ui->strings, prev_inh.font_family_str);
         lnv_uival_str_release_(&ui->strings, prev_inh.lang_str);

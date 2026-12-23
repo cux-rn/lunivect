@@ -11,6 +11,7 @@
 #endif
 #include "text_internal.h"
 #include "test_color_fonts.h"
+#include "test_feature_font.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -5145,6 +5146,83 @@ static void test_android_utf16_sa_breaks(void)
     LNV_CHECK_EQ_INT(brks[5], 1u);
 }
 
+static float ls_width_(LnvTextEngine *eng, LnvFontCollection *fc, const char *text, float spacing,
+                       const LnvFontFeature *features, uint32_t feature_count)
+{
+    LnvTextStyle st;
+    LnvTextLayoutDesc ld;
+    LnvTextMetrics tm;
+    LnvTextLayout *ly = NULL;
+    memset(&st, 0, sizeof(st));
+    memset(&ld, 0, sizeof(ld));
+    memset(&tm, 0, sizeof(tm));
+    st.font.family = "LnvFeatures";
+    st.size = 100.0f;
+    st.letter_spacing = spacing;
+    st.features = features;
+    st.feature_count = feature_count;
+    ld.size = (uint32_t)sizeof(ld);
+    ld.fonts = fc;
+    ld.text = text;
+    ld.text_len = strlen(text);
+    ld.styles = &st;
+    ld.style_count = 1u;
+    LNV_CHECK_OK(lnv_text_layout_create(eng, &ld, &ly));
+    if (ly != NULL) {
+        lnv_text_layout_metrics(ly, &tm);
+        lnv_text_layout_destroy(ly);
+    }
+    return tm.width;
+}
+
+/* letter_spacing goes after every grapheme cluster (text.h). A ligature is one glyph for several of them, so ligatures
+ * that are only for looks have to go while there is a spacing (RFC-0038 §2.1; CSS Text 3 §8.2 says the same). */
+static void test_letter_spacing_and_ligatures(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *fc = NULL;
+    LnvFontSource src;
+    LnvFontCollectionDesc fcd = lnv_font_collection_desc_default();
+    LnvFontFeature f[2];
+    size_t size = 0u;
+    uint8_t *ttf = lnv_build_synth_features_ttf("LnvFeatures", &size);
+    float loose;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = size;
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &fc) == LNV_OK);
+
+    f[0].tag = LNV_FONT_TAG('l', 'i', 'g', 'a');
+    f[0].value = 0u;
+    LNV_CHECK_NEAR(ls_width_(eng, fc, "fi", 0.0f, NULL, 0u), (float)LNV_FEATFONT_FI_ADV * 0.1f, 0.01f);
+    loose = ls_width_(eng, fc, "fi", 0.0f, f, 1u);
+    LNV_CHECK(fabsf(loose - (float)LNV_FEATFONT_FI_ADV * 0.1f) > 1.0f);
+    LNV_CHECK_NEAR(ls_width_(eng, fc, "fi", 3.0f, NULL, 0u), loose + 6.0f, 0.01f);
+    LNV_CHECK_NEAR(ls_width_(eng, fc, "fi", -3.0f, NULL, 0u), loose - 6.0f, 0.01f);
+    /* Not what the text without a spacing gets from the shaping cache afterwards. */
+    LNV_CHECK_NEAR(ls_width_(eng, fc, "fi", 0.0f, NULL, 0u), (float)LNV_FEATFONT_FI_ADV * 0.1f, 0.01f);
+    /* Who asks for the ligature by name gets it, and other features still count. */
+    f[0].value = 1u;
+    LNV_CHECK_NEAR(ls_width_(eng, fc, "fi", 3.0f, f, 1u), (float)LNV_FEATFONT_FI_ADV * 0.1f + 3.0f, 0.01f);
+    f[0].tag = LNV_FONT_TAG('t', 'n', 'u', 'm');
+    LNV_CHECK_NEAR(ls_width_(eng, fc, "1fi", 3.0f, f, 1u), (float)LNV_FEATFONT_TNUM_ADV * 0.1f + loose + 9.0f, 0.01f);
+    f[1] = f[0];
+    f[0].value = 0u; /* of two with the same name the later one counts */
+    LNV_CHECK_NEAR(ls_width_(eng, fc, "1", 0.0f, f, 2u), (float)LNV_FEATFONT_TNUM_ADV * 0.1f, 0.01f);
+
+    lnv_font_collection_release(fc);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -5154,6 +5232,7 @@ LNV_TEST_SUITE(text_core) = {
     {"text.layout_validate", test_layout_validate},
     {"text.layout_line_height_align_tabs_decorations", test_layout_line_height_align_tabs_decorations},
     {"text.layout_wrap_ellipsis_notdef", test_layout_wrap_ellipsis_notdef},
+    {"text.letter_spacing_and_ligatures", test_letter_spacing_and_ligatures},
     {"text.layout_bidi_and_linebreak_modes", test_layout_bidi_and_linebreak_modes},
     {"text.layout_concurrent_tsan", test_layout_concurrent_tsan},
     {"text.caret_hit_test_selection_move", test_caret_hit_test_selection_move},

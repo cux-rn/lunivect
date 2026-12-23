@@ -211,6 +211,14 @@ static void lnv_uiprop_set_cached_str_(LnvUi *ui, uint32_t *dst_id, uint32_t new
     *dst_id = new_id;
 }
 
+static void lnv_uiprop_set_text_ext_(LnvUi *ui, LnvUiNode_ *n, uint16_t new_ext)
+{
+    if (n->layout_cache.text_ext == new_ext) return;
+    lnv_uitext_ext_retain_(ui, new_ext);
+    lnv_uitext_ext_release_(ui, n->layout_cache.text_ext);
+    n->layout_cache.text_ext = new_ext;
+}
+
 void lnv_uiprop_node_init_(LnvUi *ui, LnvUiNode_ *n)
 {
     LNV_UNUSED(ui);
@@ -229,6 +237,7 @@ void lnv_uiprop_node_init_(LnvUi *ui, LnvUiNode_ *n)
     n->layout_cache.direction = 1u;    /* ltr */
     n->layout_cache.flags = LNV_UI_HOT_FLAG_ENABLED | LNV_UI_HOT_FLAG_HIT_TEST | LNV_UI_HOT_FLAG_MIRROR;
     n->layout_cache.z_index = 0;
+    n->layout_cache.text_ext = LNV_UI_TEXT_EXT_NONE;
 
     n->inherit_cache.foreground = lnv_color8(26u, 29u, 33u, 255u);
     n->inherit_cache.font_size = 14.0f;
@@ -245,6 +254,7 @@ void lnv_uiprop_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
     lnv_uival_str_release_(&ui->strings, n->inherit_cache.lang_str);
     n->inherit_cache.font_family_str = 0u;
     n->inherit_cache.lang_str = 0u;
+    lnv_uiprop_set_text_ext_(ui, n, LNV_UI_TEXT_EXT_NONE);
 
     if (n->own_props != NULL) {
         for (i = 0u; i < (uint32_t)n->own_prop_count; ++i) {
@@ -396,7 +406,9 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         n->inherit_cache.font_style = parent->inherit_cache.font_style;
         lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.font_family_str, parent->inherit_cache.font_family_str);
         lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.lang_str, parent->inherit_cache.lang_str);
+        lnv_uiprop_set_text_ext_(ui, n, parent->layout_cache.text_ext);
     } else {
+        const LnvUiStoredVal_ *sf;
         sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_FOREGROUND, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_COLOR) n->inherit_cache.foreground = sv->u.color;
         else if (parent != NULL) n->inherit_cache.foreground = parent->inherit_cache.foreground;
@@ -431,6 +443,25 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         } else {
             lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.lang_str,
                                        parent != NULL ? parent->inherit_cache.lang_str : 0u);
+        }
+
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_LETTER_SPACING, has_any_override, has_cls_def);
+        sf = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_FONT_FEATURES, has_any_override, has_cls_def);
+        if (sv != NULL && sv->type != LNV_VALUE_FLOAT) sv = NULL;
+        if (sf != NULL && sf->type != LNV_VALUE_STRING) sf = NULL;
+        {
+            uint16_t inherited = parent != NULL ? parent->layout_cache.text_ext : LNV_UI_TEXT_EXT_NONE;
+            if ((sv == NULL && sf == NULL) || inherited == LNV_UI_TEXT_EXT_LOST) {
+                lnv_uiprop_set_text_ext_(ui, n, inherited);
+            } else {
+                /* Without a value of its own, one of the two still comes from the parent. */
+                const LnvUiTextExt_ *pe = inherited != LNV_UI_TEXT_EXT_NONE ? &ui->text_exts.entries[inherited] : NULL;
+                float spacing = sv != NULL ? sv->u.f : (pe != NULL ? pe->letter_spacing : 0.0f);
+                uint32_t features = sf != NULL ? sf->u.str_id : (pe != NULL ? pe->features_str : 0u);
+                uint16_t ext = lnv_uitext_ext_acquire_(ui, spacing, features);
+                lnv_uiprop_set_text_ext_(ui, n, ext);
+                lnv_uitext_ext_release_(ui, ext);
+            }
         }
     }
 }
@@ -570,6 +601,26 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
         }
         break;
     }
+    case LNV_PROP_LETTER_SPACING:
+    case LNV_PROP_FONT_FEATURES: {
+        const LnvUiPropEntry_ *ps = lnv_uireg_prop_by_id_(ui, LNV_PROP_LETTER_SPACING);
+        const LnvUiPropEntry_ *pf = lnv_uireg_prop_by_id_(ui, LNV_PROP_FONT_FEATURES);
+        LnvValue f;
+        uint32_t sid = 0u;
+        uint16_t ext = LNV_UI_TEXT_EXT_LOST;
+        memset(&v, 0, sizeof(v));
+        memset(&f, 0, sizeof(f));
+        if (ps != NULL) (void)lnv_uiprop_eval_(ui, n, ps, &v);
+        if (pf != NULL) (void)lnv_uiprop_eval_(ui, n, pf, &f);
+        if (f.type != LNV_VALUE_STRING || f.u.str.len == 0u ||
+            lnv_uival_intern_(&ui->strings, f.u.str.ptr, f.u.str.len, &sid) == LNV_OK) {
+            ext = lnv_uitext_ext_acquire_(ui, v.type == LNV_VALUE_FLOAT ? v.u.f : 0.0f, sid);
+            lnv_uival_str_release_(&ui->strings, sid);
+        }
+        lnv_uiprop_set_text_ext_(ui, n, ext);
+        lnv_uitext_ext_release_(ui, ext);
+        break;
+    }
     default:
         break;
     }
@@ -580,17 +631,22 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
 /* Calls the widget's property_changed callback. Returns false if the callback destroyed the node: `n` is then a
    DESTROYING record that the next flush reclaims, and the caller must stop using it. This helper does not flush
    (its callers hold `n` and, in the style pass, the ancestors' records; ui_internal.h, re-entrancy rules). */
-static bool lnv_uiprop_notify_widget_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_id)
+static bool lnv_uiprop_notify_widget_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_id, LnvResult *out_refused)
 {
     const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    if (out_refused != NULL) *out_refused = LNV_OK;
     if (cls != NULL && cls->resolved_cb.property_changed != NULL) {
+        const LnvResult outer = ui->prop_refused; /* a handler may set or clear properties in here */
         LnvWidgetSelf self;
         self.ui = ui;
         self.node = n->self_handle;
         self.state = n->widget_state;
+        ui->prop_refused = LNV_OK;
         ui->callback_depth++;
         cls->resolved_cb.property_changed(&self, prop_id);
         ui->callback_depth--;
+        if (out_refused != NULL) *out_refused = ui->prop_refused;
+        ui->prop_refused = outer;
         return lnv_ui_get_node_(ui, self.node) != NULL;
     }
     return true;
@@ -603,9 +659,46 @@ bool lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *
     uint32_t d = lnv_uiprop_dirty_from_flags_(prop->flags);
     if (prop_id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
     lnv_ui_mark_node_dirty_(ui, n, d);
-    if (!lnv_uiprop_notify_widget_(ui, n, prop_id)) return false;
+    if (!lnv_uiprop_notify_widget_(ui, n, prop_id, NULL)) return false;
     lnv_uisem_on_prop_changed_(ui, node_h, prop_id, false, 0u);
     return lnv_ui_get_node_(ui, node_h) != NULL;
+}
+
+LnvResult lnv_ui_prop_as_set_(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out);
+
+/* The value that has been set, where lnv_node_get tells what the widget has made of it: a TextArea cuts its text at
+ * maxLength. After the user has typed it is what is there now, in both. */
+LnvResult lnv_ui_prop_as_set_(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    if (n != NULL && prop == LNV_PROP_TEXT && n->widget_id == LNV_WIDGET_TEXT_AREA &&
+        ui->text_area_prop_text_stale != NULL && !ui->text_area_prop_text_stale(ui, n)) {
+        const LnvUiOwnPropSlot_ *slot = lnv_uiprop_find_own_(n, prop);
+        if (slot != NULL) {
+            lnv_uival_materialize_(ui, &slot->value, out);
+            return LNV_OK;
+        }
+    }
+    return lnv_node_get(ui, node, prop, out);
+}
+
+/* The widget has refused the value with the number `write_seq`: back to `old`, which it takes over; NULL: there was none. */
+static void lnv_uiprop_take_back_(LnvUi *ui, LnvNode node, LnvPropId prop_id, uint32_t write_seq, LnvUiOwnPropSlot_ *old)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiPropEntry_ *prop = lnv_uireg_prop_by_id_(ui, prop_id);
+    LnvUiOwnPropSlot_ *slot = n != NULL ? lnv_uiprop_find_own_(n, prop_id) : NULL;
+    if (slot == NULL || prop == NULL || slot->write_seq != write_seq) { /* a handler has set or cleared it since */
+        if (old != NULL) lnv_uival_free_(ui, &old->value);
+        return;
+    }
+    if (old == NULL) {
+        lnv_uiprop_clear_own_(ui, n, prop, false);
+        return;
+    }
+    lnv_uival_free_(ui, &slot->value);
+    *slot = *old;
+    lnv_uiprop_refresh_hot_prop_(ui, n, prop);
 }
 
 LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValueSource layer,
@@ -618,7 +711,8 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     bool existed;
     uint32_t old_sem_states = 0u;
     bool had_old_sem = false;
-    LnvUiStoredVal_ replaced; /* `val` may borrow from the old value: free it last */
+    LnvUiOwnPropSlot_ replaced; /* `val` may borrow from the old value: free it last */
+    uint32_t write_seq;
 
     LnvPropId prop_id = prop->id;
     memset(&replaced, 0, sizeof(replaced));
@@ -679,12 +773,12 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
             return LNV_ERR_OUT_OF_MEMORY;
         }
     } else {
-        replaced = slot->value;
+        replaced = *slot;
     }
 
     slot->value = incoming;
     slot->source = (uint8_t)layer;
-    slot->write_seq = ++ui->write_seq;
+    slot->write_seq = write_seq = ++ui->write_seq;
     lnv_uiprop_refresh_hot_prop_(ui, n, prop);
 
     {
@@ -693,9 +787,15 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
         lnv_ui_mark_node_dirty_(ui, n, d);
     }
     /* property_changed and semantics callbacks may destroy the node or grow tables: look `n` up by handle. */
-    if (notify_widget && !lnv_uiprop_notify_widget_(ui, n, prop_id)) {
-        lnv_uival_free_(ui, &replaced);
-        return LNV_OK;
+    if (notify_widget) {
+        if (!lnv_uiprop_notify_widget_(ui, n, prop_id, &r)) {
+            lnv_uival_free_(ui, &replaced.value);
+            return LNV_OK;
+        }
+        if (r != LNV_OK) {
+            lnv_uiprop_take_back_(ui, node_h, prop_id, write_seq, existed ? &replaced : NULL);
+            return r;
+        }
     }
     lnv_uisem_on_prop_changed_(ui, node_h, prop_id, had_old_sem, old_sem_states);
     n = lnv_ui_get_node_(ui, node_h);
@@ -704,7 +804,7 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
         (n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
         lnv_uibind_on_prop_set_(ui, node_h, prop_id, val);
     }
-    lnv_uival_free_(ui, &replaced);
+    lnv_uival_free_(ui, &replaced.value);
     return LNV_OK;
 }
 
@@ -756,7 +856,7 @@ void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop
             d = lnv_uiprop_dirty_from_flags_(prop->flags);
             if (prop_id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
             lnv_ui_mark_node_dirty_(ui, n, d);
-            if (notify_widget && !lnv_uiprop_notify_widget_(ui, n, prop_id)) return;
+            if (notify_widget && !lnv_uiprop_notify_widget_(ui, n, prop_id, NULL)) return;
             lnv_uisem_on_prop_changed_(ui, node_h, prop_id, had_old_sem, old_sem_states);
             return;
         }

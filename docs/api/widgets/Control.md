@@ -21,4 +21,6 @@ Abstract base class for styled controls, adding box model, brush, and inherited 
 | `fontWeight` | `LNV_PROP_FONT_WEIGHT` | `Int32` | `400` | inherits, bindable | Inherited font weight (100..900). |
 | `fontStyle` | `LNV_PROP_FONT_STYLE` | `Enum` | `"normal"` | inherits, bindable | Inherited font style. |
 | `lang` | `LNV_PROP_LANG` | `String` | `""` | inherits, bindable | Inherited BCP-47 language tag. |
+| `letterSpacing` | `LNV_PROP_LETTER_SPACING` | `Float` | `0.0` | inherits, bindable, animatable | Inherited space added after every grapheme cluster, in DIP; may be negative. Not added inside cursive joins. Experimental. |
+| `fontFeatures` | `LNV_PROP_FONT_FEATURES` | `String` | `""` | inherits, bindable | Inherited OpenType features: names of 4 letters or digits separated by commas, each with an optional value from 0 to 65535 (1 if left out), for example "tnum" or "ss01=2, liga=0". At most 16; of two with the same name the later one counts. A value set on a child replaces the inherited one. Experimental. |
 | `accessibleLiveRegion` | `LNV_PROP_ACCESSIBLE_LIVE_REGION` | `Enum` | `"off"` | bindable | Accessibility live-region politeness for dynamic content updates (RFC-0017 §2.5). |

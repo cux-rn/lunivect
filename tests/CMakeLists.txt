@@ -879,6 +879,7 @@ if(TARGET Lunivect::Layout)
     add_executable(lnv_layout_runtime_tests
         layout/layout_runtime_main.c
         layout/test_layout_runtime.c
+        layout/test_layout_text.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_layout_runtime_tests PRIVATE unit)
     target_link_libraries(lnv_layout_runtime_tests PRIVATE Lunivect::Layout)
@@ -982,6 +983,7 @@ if(TARGET Lunivect::UI)
         ui/widgets/test_video_view.c
         ui/widgets/test_widgets_pro.c
         ui/widgets/test_widgets_tiles.c
+        ui/widgets/test_text_props.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_ui_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/ui")
     target_link_libraries(lnv_ui_tests PRIVATE Lunivect::UI)
@@ -1016,6 +1018,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.viewports PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.matrix COMMAND lnv_ui_tests ui.matrix.)
     set_tests_properties(ui.matrix PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.text COMMAND lnv_ui_tests ui.text.)
+    set_tests_properties(ui.text PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
 
 # ---- Game2D core tests (T4-G2D-01, RFC-0020) ---------------------------------------------
