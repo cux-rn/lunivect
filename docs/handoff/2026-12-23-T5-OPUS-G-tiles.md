@@ -37,7 +37,7 @@ RFC 原来没写的规则（横向网格、列数和项数的上限、滚动条�
 - 一百万项和一千项相比，内存、分配次数、向模型提问的次数、创建和绑定的次数都相同（`ui.widgets.tiles.a_million`）。
 - `B-LIST-1M`，Windows，Release，400 帧：一百万项的网格平均 0.040 ms，稳定后 0 次分配，占 277 KB；一千项平均 0.040 到 0.045 ms，278 KB。
 - 同一程序比较加网格前后的普通列表：等高的没有可见差别；行高不等的，每帧中位数从 29.8 µs 到 32.1 µs（各 12 次，范围重叠）。
-- 参考图 `ui_cover_wall_light`、`ui_cover_wall_dark_rtl`：D3D11 和 D3D12 已生成并看过。**Vulkan、GLES3、Metal 的参考图还没有**，要从 CI 的输出里取，在那之前这些测试会失败。
+- 参考图 `ui_cover_wall_light`、`ui_cover_wall_dark_rtl`：D3D11、D3D12 在本机生成并看过；Vulkan、GLES3 取自 CI 的输出，看过，和 D3D11 的相差不超过 1 级。**Metal 的还没有**，要等下一次 macOS 运行。
 - 改坏过 51 处，都有测试能发现。另有一处改了也没有区别，是原来就有的一行：多取一行的条件永远不成立。
 - Linux（clang，ASan 和 UBSan，lavapipe）：`ui.widgets.`、`ui.scroll.`、`ui.pro.`、`ui.semantics.`、`ui.workbench.`、`ui.layout.`、`ui.events.` 全部通过。
 - 未在 macOS、Wayland 和触屏上测试；没有做 4K 封面墙的整帧测量（`RFC-0037` §9 第 7 条）。
