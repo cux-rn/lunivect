@@ -1509,6 +1509,46 @@ static void test_draw_order(void)
 }
 
 /* Empty lists, or none at all: the canvas gets exactly the same. */
+/* A class of the application has its shadows by default: a node of it that sets nothing itself shows all of them. */
+static void test_draw_class_default(void)
+{
+    static FxDraw f;
+    LnvUiShadow s[2];
+    LnvPropertyDesc prop;
+    LnvWidgetClassDesc d;
+    LnvWidgetClassId cls = 0u;
+    LnvNode holder = {0u}, n = {0u};
+    if (!fxd_open(&f)) return;
+    s[0] = fxt_hard(0.0f, 0.0f, 4.0f, K_RED, 0u);
+    s[1] = fxt_hard(0.0f, 0.0f, 6.0f, K_GREEN, LNV_UI_SHADOW_INSET);
+    memset(&prop, 0, sizeof(prop));
+    prop.name = "boxShadow";
+    prop.type = LNV_VALUE_SHADOWS;
+    prop.flags = LNV_PROP_AFFECTS_RENDER | LNV_PROP_ANIMATABLE;
+    prop.default_value = lnv_value_shadows(s, 2u);
+    prop.min_value = -(float)INFINITY;
+    prop.max_value = (float)INFINITY;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.name = "Card";
+    d.base = "Control";
+    d.properties = &prop;
+    d.property_count = 1u;
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &cls));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &holder));
+    LNV_CHECK_OK(lnv_node_append(f.ui, fxd_box(&f, f.page, 0.0f, 0.0f, 90.0f, 70.0f, K_CLEAR), holder));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, holder, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, holder, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(30.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, holder, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, holder, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+    LNV_CHECK_OK(lnv_node_create(f.ui, cls, &n));     /* fills it, and sets nothing by itself */
+    LNV_CHECK_OK(lnv_node_append(f.ui, holder, n));
+    fxd_frame(&f);
+    FXD_PX(&f, 38, 45, 255, 0, 0, 0);
+    FXD_PX(&f, 43, 45, 0, 255, 0, 0);
+    fxd_close(&f);
+}
+
 static void test_draw_unused(void)
 {
     static FxDraw f;
@@ -1922,6 +1962,7 @@ LNV_TEST_SUITE(ui_effects) = {
     {"ui.effects.animate_oom", test_animate_oom},
     {"ui.effects.builtin_themes", test_builtin_themes},
     {"ui.effects.draw_order", test_draw_order},
+    {"ui.effects.draw_class_default", test_draw_class_default},
     {"ui.effects.draw_unused", test_draw_unused},
     {"ui.effects.draw_filter", test_draw_filter},
     {"ui.effects.draw_depth", test_draw_depth},
