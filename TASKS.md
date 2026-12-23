@@ -269,7 +269,7 @@
 | T5-OPUS-M | 帧率上限（每窗口 120/60/30/跟随屏幕）与呈现回调（`RFC-0033` Accepted；管线缓存持久化已拆出，见 §6） | T5-PERF-07 | done (CI)（Neon，PR #405、#413、#415，2026-12-23；Vulkan、GLES3 的呈现反馈返回 `LNV_ERR_UNSUPPORTED`） |
 | T5-OPUS-N | 文本属性补齐（`letterSpacing`/`fontFeatures`/缩字号适配）与运行时语言切换批量重算全部 `tr()` 绑定 | T5-UI-05 | not started |
 | T5-OPUS-Q | 运行时改键 `LnvKeymap`（复用已 Accepted 的 `RFC-0028` §4，直接跟踪 `T5-WB-01`） | T5-WB-01 | done (CI)（随 `T5-WB-01`，PR #421） |
-| T5-OPUS-P | 播放器：播完、循环、高解析与接歌修正；`RFC-0036` 播放队列（无缝接歌、交叉淡化、CUE 分轨、独占输出、播放中换设备） | T3-MED-01 | in progress（Claude；修正 PR #436、剪辑过的 MP4 画面时间 PR #439 已合入；`RFC-0036` 播放队列第 1 步 PR #450 已合入，未在 macOS 和真实声卡上测试；第 2 步在写，第 3 步 not started） |
+| T5-OPUS-P | 播放器：播完、循环、高解析与接歌修正；`RFC-0036` 播放队列（无缝接歌、交叉淡化、CUE 分轨、独占输出、播放中换设备） | T3-MED-01 | in progress（Claude；修正 PR #436、剪辑过的 MP4 画面时间 PR #439 已合入；`RFC-0036` 播放队列第 1 步 PR #450 已合入，未在 macOS 和真实声卡上测试；第 2 步（同一条流上的下一首、片段、逐曲增益、A–B 循环）在分支 `claude/T5-OPUS-P-queue2`，等审查；第 3 步 not started） |
 | T5-OPUS-S | 跨平台文件系统监视（Win `ReadDirectoryChangesW` / macOS FSEvents / Linux inotify，结果回投主线程；`RFC-0035` Accepted） | — | done (CI)（PR #440，Windows、Linux；macOS 的 CI 只在合入前的一个提交上跑过 Release，Debug 没有跑；已知限制 `KI-371`、`KI-388`、`KI-390`、`KI-391`） |
 | T5-OPUS-T | 屏保默认行为修复（`KI-1095`）与按需防休眠 / 挂起唤醒 API（`RFC-0032` §2.3） | — | in progress（Windows、macOS、Linux 已合入，PR #381、#383；Linux/iOS 的 `SYSTEM` 返回 `UNSUPPORTED`，Android `NOT_IMPLEMENTED` 见 `KI-1098`） |
 | T5-OPUS-U | 外部音频引擎托管验证（F64→S32 `BITPERFECT` 位精确与 DoP、双输出并发运行、可配置增益斜坡） | — | not started |

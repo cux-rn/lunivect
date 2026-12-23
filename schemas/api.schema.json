@@ -11275,6 +11275,30 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_media_player_open_item",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_player_open_item(LnvMediaPlayer *player, LnvMediaSource *source, const LnvMediaPlayerItemDesc *desc);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_media_player_queue_next",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_player_queue_next(LnvMediaPlayer *player, LnvMediaSource *source, const LnvMediaPlayerItemDesc *desc);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_media_player_clear_next",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_player_clear_next(LnvMediaPlayer *player);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_media_player_set_loop_range",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_player_set_loop_range(LnvMediaPlayer *player, int64_t start_ns, int64_t end_ns);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_media_player_close",
           "header": "lunivect/media.h",
           "signature": "LNV_API void lnv_media_player_close(LnvMediaPlayer *player);",
@@ -11673,6 +11697,16 @@
         },
         {
           "name": "LnvMediaPlayerDesc",
+          "header": "lunivect/media.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvAudioFadeCurve",
+          "header": "lunivect/media.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMediaPlayerItemDesc",
           "header": "lunivect/media.h",
           "stability": "experimental"
         },
@@ -12452,6 +12486,24 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_MEDIA_EVENT_ITEM_STARTED",
+          "header": "lunivect/media.h",
+          "value": "13u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_EVENT_ITEM_RELEASED",
+          "header": "lunivect/media.h",
+          "value": "14u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MEDIA_EVENT_ITEM_FAILED",
+          "header": "lunivect/media.h",
+          "value": "15u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_MEDIA_PLAYER_MANUAL",
           "header": "lunivect/media.h",
           "value": "(1u << 0)",
@@ -12467,6 +12519,18 @@
           "name": "LNV_MEDIA_PLAYER_LOOP",
           "header": "lunivect/media.h",
           "value": "(1u << 2)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_FADE_EQUAL_POWER",
+          "header": "lunivect/media.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_FADE_LINEAR",
+          "header": "lunivect/media.h",
+          "value": "1u",
           "stability": "experimental"
         }
       ]

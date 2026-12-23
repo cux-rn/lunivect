@@ -63,7 +63,17 @@ typedef struct TpMem_ {
     bool           gone;
     LnvAtomicU32   busy;      /* another thread is reading, as far as the player knows */
     uint32_t       disturbed; /* calls while it was */
+    LnvAtomicU32   seeks;
 } TpMem_;
+
+typedef struct TpItemEvent_ { /* ITEM_STARTED, ITEM_RELEASED or ITEM_FAILED */
+    LnvMediaPlayerEventType type;
+    uint64_t                id;
+    LnvResult               error;
+    int64_t                 position_ns;
+    uint32_t                generation;
+    int64_t                 out_ns; /* rendered by then */
+} TpItemEvent_;
 
 typedef struct TpRig_ {
     LnvContext     *ctx;
@@ -84,6 +94,8 @@ typedef struct TpRig_ {
     int64_t         out_ns;    /* rendered so far */
     int64_t         sound_end_ns; /* render time at which the last audible sample ended */
     int64_t         ended_ns;  /* render time at which ENDED was polled */
+    TpItemEvent_    items[64];
+    uint32_t        item_count;
 } TpRig_;
 
 typedef struct TpDesc_ {
@@ -138,6 +150,7 @@ static int64_t tp_mem_seek_(void *user, int64_t offset, LnvMediaSeekOrigin origi
     int64_t base = origin == LNV_MEDIA_SEEK_CUR ? (int64_t)m->pos
                  : origin == LNV_MEDIA_SEEK_END ? (int64_t)m->size : 0;
     int64_t to = base + offset;
+    if (offset != 0 || origin != LNV_MEDIA_SEEK_CUR) (void)lnv_atomic_fetch_add_u32(&m->seeks, 1u, LNV_ORDER_RELAXED);
     if (lnv_atomic_load_u32(&m->busy, LNV_ORDER_ACQUIRE) != 0u) m->disturbed++;
     if (m->gone) return -1;
     if (to < 0 || to > (int64_t)m->size) return -1;
@@ -302,6 +315,15 @@ static void tp_drain_(TpRig_ *g)
     while (lnv_media_player_poll_event(g->player, &ev)) {
         if (ev.type < 16u) g->ev[ev.type]++;
         if (ev.type == LNV_MEDIA_EVENT_ENDED && g->ended_ns < 0) g->ended_ns = g->out_ns;
+        if (ev.type >= LNV_MEDIA_EVENT_ITEM_STARTED && ev.type <= LNV_MEDIA_EVENT_ITEM_FAILED && g->item_count < 64u) {
+            TpItemEvent_ *e = &g->items[g->item_count++];
+            e->type = ev.type;
+            e->id = ev.item_id;
+            e->error = ev.error;
+            e->position_ns = ev.position_ns;
+            e->generation = ev.generation;
+            e->out_ns = g->out_ns;
+        }
     }
 }
 
@@ -402,6 +424,7 @@ static LnvResult tp_fault_seek_(LnvMediaAudioDecoder *dec, uint64_t target, LnvM
         (void)lnv_atomic_fetch_add_u32(&g_tp_faults_.held, 1u, LNV_ORDER_ACQ_REL);
         lnv_sleep_ns(g_tp_faults_.seek_ns);
     }
+    if (target >= g_tp_faults_.total_frames) return LNV_ERR_IO; /* since the wait began */
     return g_tp_faults_.real->seek(dec, target, mode, out_actual);
 }
 
@@ -413,13 +436,15 @@ static void tp_fault_destroy_(LnvMediaAudioDecoder *dec)
 
 static const LnvMediaAudioDecoderVtbl_ K_TP_FAULT_VTBL_ = { tp_fault_read_, tp_fault_seek_, tp_fault_destroy_ };
 
-static void tp_wrap_decoder_(TpRig_ *g, uint64_t total_frames)
+static void tp_wrap_source_(LnvMediaSource *src, uint64_t total_frames)
 {
     memset(&g_tp_faults_, 0, sizeof(g_tp_faults_));
-    g_tp_faults_.real = g->src->active_decoder->vtbl;
+    g_tp_faults_.real = src->active_decoder->vtbl;
     g_tp_faults_.total_frames = total_frames;
-    g->src->active_decoder->vtbl = &K_TP_FAULT_VTBL_;
+    src->active_decoder->vtbl = &K_TP_FAULT_VTBL_;
 }
+
+static void tp_wrap_decoder_(TpRig_ *g, uint64_t total_frames) { tp_wrap_source_(g->src, total_frames); }
 
 /* ---- End of the track ----------------------------------------------------------------------- */
 
@@ -3459,6 +3484,2991 @@ static void test_position_right_after_seek(void)
     LNV_CHECK_NEAR(tp_pos_(&g).content_ns, tp_heard_ns_(&g), TP_MS(11));
     tp_close_(&g);
 }
+/* ---- The next item (RFC-0036) ---------------------------------------------------------------- */
+
+/* Every frame of these files has a number of its own, which says the file as well. Everything that is rendered is kept,
+ * so that it can be compared frame by frame. */
+#define TQ_ITEMS   8u
+#define TQ_SECONDS 30u
+#define TQ_SILENT  (-1)
+#define TQ_MIXED   (-2) /* no frame of a file as it is: something fades */
+
+typedef struct TqRig_ {
+    TpRig_          g;        /* its source is file 0 */
+    uint8_t        *wav[TQ_ITEMS];
+    TpMem_          mem[TQ_ITEMS];
+    LnvMediaSource *src[TQ_ITEMS];
+    float          *heard;    /* two samples for each frame */
+    uint32_t        count;    /* of the frames */
+    bool            hungry;   /* the player cannot fill the stream now */
+} TqRig_;
+
+typedef struct TqPart_ {
+    uint32_t file;
+    int64_t  from;  /* -1: wherever it is */
+    int64_t  to;
+    float    gain;  /* 0 = 1 */
+} TqPart_;
+
+static uint8_t *tq_wav_(uint32_t file, uint32_t rate, uint32_t frames, size_t *out_size)
+{
+    uint8_t *b = tp_wav_(rate, frames, 16u, out_size);
+    uint32_t f;
+    for (f = 0u; b != NULL && f < frames; ++f) {
+        uint32_t n = file << 22 | f;
+        tp_put32_(b + 44u + (size_t)f * 4u, (1u + (n & 0x3fffu)) | (1u + (n >> 14)) << 16);
+    }
+    return b;
+}
+
+static LnvMediaSource *tq_source_(LnvContext *ctx, TpMem_ *mem, bool unseekable)
+{
+    LnvMediaReader rd;
+    LnvMediaSource *src = NULL;
+    memset(&rd, 0, sizeof(rd));
+    rd.size = (uint32_t)sizeof(rd);
+    rd.read = tp_mem_read_;
+    rd.cancel = tp_mem_cancel_;
+    rd.user = mem;
+    if (!unseekable) {
+        rd.seek = tp_mem_seek_;
+        rd.total_size = tp_mem_size_;
+    }
+    LNV_CHECK_OK(lnv_media_source_open_reader(ctx, &rd, NULL, &src));
+    return src;
+}
+
+/* `d->frames` of file 0 are open. */
+static bool tq_open_(TqRig_ *q, TpDesc_ *d)
+{
+    memset(q, 0, sizeof(*q));
+    if (d->rate == 0u) d->rate = 48000u;
+    if (d->file == NULL && d->noise_bits == 0u) d->file = tq_wav_(0u, d->rate, d->frames, &d->file_size);
+    q->heard = (float *)malloc(sizeof(float) * 2u * (size_t)TQ_SECONDS * 48000u);
+    return q->heard != NULL && tp_open_(&q->g, d);
+}
+
+static void tq_add_(TqRig_ *q, uint32_t file, uint32_t rate, uint32_t frames, bool unseekable)
+{
+    q->wav[file] = tq_wav_(file, rate, frames, &q->mem[file].size);
+    LNV_REQUIRE(q->wav[file] != NULL);
+    q->mem[file].data = q->wav[file];
+    q->src[file] = tq_source_(q->g.ctx, &q->mem[file], unseekable);
+    LNV_REQUIRE(q->src[file] != NULL);
+}
+
+static void tq_close_(TqRig_ *q)
+{
+    uint32_t i;
+    if (q->g.player != NULL) lnv_media_player_destroy(q->g.player);
+    q->g.player = NULL;
+    for (i = 0u; i < TQ_ITEMS; ++i) {
+        if (q->src[i] != NULL) lnv_media_source_destroy(q->src[i]);
+        free(q->wav[i]);
+    }
+    free(q->heard);
+    tp_close_(&q->g);
+}
+
+static LnvMediaPlayerItemDesc tq_desc_(uint64_t id, int64_t start_ns, int64_t end_ns)
+{
+    LnvMediaPlayerItemDesc d = lnv_media_player_item_desc_default();
+    d.item_id = id;
+    d.start_ns = start_ns;
+    d.end_ns = end_ns;
+    return d;
+}
+
+/* File `file` as a whole, with its number as its id. */
+static LnvResult tq_queue_(TqRig_ *q, uint32_t file)
+{
+    LnvMediaPlayerItemDesc d = tq_desc_(file, 0, 0);
+    return lnv_media_player_queue_next(q->g.player, file == 0u ? q->g.src : q->src[file], &d);
+}
+
+/* With a worker: until it has filled the stream, or is at the end. So nothing depends on how fast the machine is. */
+static void tq_settle_(TqRig_ *q)
+{
+    LnvAudioStream st = tp_stream_(&q->g);
+    int i;
+    for (i = 0; i < 4000 && !q->g.manual && !q->hungry && st.id != 0u; ++i) {
+        const LnvAudioStreamRt_ *rt = NULL;
+        uint32_t k;
+        LnvMediaPosition pos = tp_pos_(&q->g); /* a reset waits for the owner */
+        if (pos.state != LNV_MEDIA_PLAYER_PLAYING) return;
+        if (pos.playback_rate == 0.0f) { /* the decoder is being placed */
+            lnv_sleep_ns(500000ULL);
+            continue;
+        }
+        st = tp_stream_(&q->g);
+        for (k = 0u; k < LNV_AUDIO_MAX_STREAMS; ++k) {
+            const LnvAudioStreamRt_ *s = (const LnvAudioStreamRt_ *)lnv_atomic_load_ptr(&q->g.out->streams[k].rt_ptr, LNV_ORDER_RELAXED);
+            if (q->g.out->streams[k].occupied && s != NULL) rt = s;
+        }
+        if (rt == NULL || lnv_atomic_load_u64(&rt->eos_write_pos, LNV_ORDER_ACQUIRE) != UINT64_MAX) return;
+        if (lnv_audio_stream_writable_frames(q->g.out, st) < rt->ring_cap_frames / 2u) return;
+        lnv_sleep_ns(500000ULL);
+    }
+}
+
+/* Plays `frames` frames, not more than 1920. */
+static void tq_render_(TqRig_ *q, uint32_t frames)
+{
+    TpRig_ *g = &q->g;
+    uint32_t i;
+    if (g->manual) (void)lnv_media_player_step_manual(g->player, 0u, UINT32_MAX);
+    else tq_settle_(q);
+    LNV_CHECK_OK(lnv_audio_output_render_offline(g->out, g->block, frames));
+    for (i = frames * 2u; g->s16 && i-- > 0u;) {
+        int16_t v;
+        memcpy(&v, (const uint8_t *)g->block + (size_t)i * 2u, 2u);
+        g->block[i] = (float)v / 32768.0f;
+    }
+    LNV_REQUIRE(q->count + frames <= TQ_SECONDS * 48000u);
+    memcpy(q->heard + (size_t)q->count * 2u, g->block, sizeof(float) * 2u * frames);
+    q->count += frames;
+    g->out_ns += (int64_t)frames * 1000000000LL / (int64_t)g->out_rate;
+    tp_drain_(g);
+}
+
+static void tq_run_(TqRig_ *q, int ms)
+{
+    int t;
+    for (t = 0; t < ms; t += 10) tq_render_(q, q->g.out_rate / 100u);
+}
+
+static int64_t tq_number_(const TqRig_ *q, uint32_t i, float gain)
+{
+    float l = q->heard[(size_t)i * 2u] * 32768.0f / gain, r = q->heard[(size_t)i * 2u + 1u] * 32768.0f / gain;
+    int64_t a = (int64_t)(l + 0.5f), b = (int64_t)(r + 0.5f);
+    if (l == 0.0f && r == 0.0f) return TQ_SILENT;
+    if (a < 1 || b < 1 || a > 16384 || (float)a - l > 0.01f || l - (float)a > 0.01f || (float)b - r > 0.01f || r - (float)b > 0.01f) {
+        return TQ_MIXED;
+    }
+    return (a - 1) | (b - 1) << 14;
+}
+
+/* From the rendered frame `at` on, over silence and what fades: where 50 frames of a file follow each other. */
+static uint32_t tq_sync_(const TqRig_ *q, uint32_t at)
+{
+    uint32_t run = 0u;
+    for (; at + 1u < q->count; ++at) {
+        int64_t n = tq_number_(q, at, 1.0f);
+        run = n >= 0 && tq_number_(q, at + 1u, 1.0f) == n + 1 ? run + 1u : 0u;
+        if (run == 50u) return at + 1u - 50u;
+    }
+    return q->count;
+}
+
+/* From the rendered frame `at` on exactly these parts are heard, without a frame between them; then `ends` = silence. Returns
+ * the frame of the file at `at`. */
+static int64_t tq_check_(const TqRig_ *q, uint32_t at, const TqPart_ *parts, uint32_t count, bool ends)
+{
+    int64_t first = -1;
+    uint32_t k;
+    if (at >= q->count) {
+        LNV_CHECK(at < q->count);
+        return -1;
+    }
+    for (k = 0u; k < count; ++k) {
+        const float gain = parts[k].gain > 0.0f ? parts[k].gain : 1.0f;
+        int64_t f = parts[k].from;
+        if (f < 0) f = tq_number_(q, at, gain) & 0x3fffff;
+        if (k == 0u) first = f;
+        for (; f < parts[k].to && at < q->count; ++f, ++at) {
+            const int64_t want = (int64_t)parts[k].file << 22 | f, got = tq_number_(q, at, gain);
+            if (got == want) continue;
+            printf("  rendered frame %u: want file %u frame %d, got %s%d frame %d (part %u of %u)\n", (unsigned)at,
+                   (unsigned)parts[k].file, (int)f, got == TQ_SILENT ? "silence " : got == TQ_MIXED ? "a mix " : "file ",
+                   (int)(got >> 22), (int)(got & 0x3fffff), (unsigned)k + 1u, (unsigned)count);
+            LNV_CHECK(got == want);
+            return first;
+        }
+        if (f < parts[k].to) {
+            printf("  only up to file %u frame %d (part %u of %u)\n", (unsigned)parts[k].file, (int)f, (unsigned)k + 1u, (unsigned)count);
+            LNV_CHECK(at < q->count);
+            return first;
+        }
+    }
+    for (; ends && at < q->count; ++at) {
+        if (tq_number_(q, at, 1.0f) != TQ_SILENT) {
+            printf("  sound after the end, at rendered frame %u\n", (unsigned)at);
+            LNV_CHECK(false);
+            break;
+        }
+    }
+    return first;
+}
+
+/* The one event of this type about `id`, or NULL. More than one is an error. */
+static const TpItemEvent_ *tq_event_(const TqRig_ *q, LnvMediaPlayerEventType type, uint64_t id)
+{
+    const TpItemEvent_ *found = NULL;
+    uint32_t i;
+    for (i = 0u; i < q->g.item_count; ++i) {
+        const TpItemEvent_ *e = &q->g.items[i];
+        if (e->type != type || e->id != id) continue;
+        LNV_CHECK(found == NULL);
+        found = e;
+    }
+    return found;
+}
+
+/* The worker gives a source back when it gets to it. */
+static void tq_wait_released_(TqRig_ *q, uint32_t count)
+{
+    int i;
+    for (i = 0; i < 3000 && q->g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED] < count; ++i) {
+        tp_drain_(&q->g);
+        lnv_sleep_ns(1000000ULL);
+    }
+    LNV_CHECK_EQ_INT(q->g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED], count);
+}
+
+/* File 0 has ended, and file 1 has been played after it. */
+static void tq_check_handover_(TqRig_ *q)
+{
+    const TpItemEvent_ *started, *released;
+    tq_wait_released_(q, 1u); /* the last one stays open */
+    started = tq_event_(q, LNV_MEDIA_EVENT_ITEM_STARTED, 1u);
+    released = tq_event_(q, LNV_MEDIA_EVENT_ITEM_RELEASED, 0u);
+    LNV_CHECK(started != NULL && released != NULL && released > started);
+    LNV_CHECK_EQ_INT(q->g.ev[LNV_MEDIA_EVENT_ITEM_STARTED], 1);
+    LNV_CHECK_EQ_INT(q->g.ev[LNV_MEDIA_EVENT_ITEM_FAILED], 0);
+    LNV_CHECK_EQ_INT(q->g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+    LNV_CHECK_EQ_INT(q->g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+}
+
+/* File 1 did not get in: it was refused, taken back or failed, and has been given back once if it had been accepted. */
+static void tq_check_alone_(TqRig_ *q, bool accepted)
+{
+    LNV_CHECK_EQ_INT(q->g.ev[LNV_MEDIA_EVENT_ITEM_STARTED], 0);
+    tq_wait_released_(q, accepted ? 1u : 0u);
+    LNV_CHECK((tq_event_(q, LNV_MEDIA_EVENT_ITEM_RELEASED, 1u) != NULL) == accepted);
+    LNV_CHECK_EQ_INT(q->g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+    LNV_CHECK_EQ_INT(q->g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+}
+
+/* The seam at the beginning, in the middle and at the end of a block, for blocks of three sizes. */
+static void test_queue_is_seamless(void)
+{
+    static const uint32_t blocks[3] = { 64u, 441u, 1024u };
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 18; ++k) {
+        const int failed = lnv_test_current_failed();
+        const uint32_t block = blocks[k % 3], a = block * 60u + (k / 3 % 3 == 0 ? 0u : k / 3 % 3 == 1 ? block / 2u : block - 1u);
+        const TqPart_ want[2] = { { 0u, 0, (int64_t)a, 0.0f }, { 1u, 0, 20000, 0.0f } };
+        const uint32_t total = a + 20000u;
+        const TpItemEvent_ *started;
+        TpDesc_ d = {0};
+        LnvMediaPosition pos;
+        uint32_t generation;
+        d.frames = a;
+        d.flags = k < 9 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 20000u, false);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        generation = tp_pos_(&q.g).generation;
+        while (q.count + block <= a) {
+            pos = tp_pos_(&q.g);
+            LNV_CHECK_EQ_U64(pos.item_id, 0u);
+            LNV_CHECK_EQ_INT(pos.duration_ns, (int64_t)a * 1000000000LL / 48000);
+            LNV_CHECK_NEAR(pos.content_ns, (int64_t)q.count * 1000000000LL / 48000, 1000);
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED], 0);
+            tq_render_(&q, block);
+        }
+        while (q.count < total) {
+            tq_render_(&q, block);
+            if (q.count >= total) break;
+            pos = tp_pos_(&q.g);
+            LNV_CHECK_EQ_U64(pos.item_id, 1u);
+            LNV_CHECK_EQ_INT(pos.duration_ns, 20000LL * 1000000000LL / 48000);
+            LNV_CHECK_NEAR(pos.content_ns, (int64_t)(q.count - a) * 1000000000LL / 48000, 1000);
+            LNV_CHECK_EQ_INT(pos.generation, generation + 1u);
+            LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_PLAYING);
+        }
+        for (; q.g.ev[LNV_MEDIA_EVENT_ENDED] == 0u && q.count < total + 48000u;) tq_render_(&q, block);
+        (void)tq_check_(&q, 0u, want, 2u, true);
+        tq_check_handover_(&q);
+        started = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_STARTED, 1u);
+        if (started != NULL) {
+            LNV_CHECK_EQ_INT(started->generation, generation + 1u);
+            LNV_CHECK(started->position_ns >= 0 && started->position_ns <= TP_MS(22));
+        }
+        pos = tp_pos_(&q.g);
+        LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_ENDED);
+        LNV_CHECK_EQ_INT(pos.content_ns, pos.duration_ns);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* A list of songs, as an application plays it: the next one goes in when one has begun, and a source is destroyed as soon
+ * as it is given back. */
+static void test_queue_of_many(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 2; ++k) {
+        TqPart_ want[TQ_ITEMS];
+        TpDesc_ d = {0};
+        uint32_t i, queued = 1u, freed = 0u;
+        d.frames = 24000u;
+        d.flags = k == 0 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        for (i = 1u; i < TQ_ITEMS; ++i) tq_add_(&q, i, 48000u, 20000u + i * 1000u, i % 3u == 2u);
+        for (i = 0u; i < TQ_ITEMS; ++i) {
+            want[i].file = i;
+            want[i].from = 0;
+            want[i].to = i == 0u ? 24000 : 20000 + (int64_t)i * 1000;
+            want[i].gain = 0.0f;
+        }
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        for (i = 0u; i < 500u && q.g.ev[LNV_MEDIA_EVENT_ENDED] == 0u; ++i) {
+            uint32_t e;
+            tq_run_(&q, 10);
+            for (e = 0u; e < q.g.item_count; ++e) {
+                const uint64_t id = q.g.items[e].id;
+                if (q.g.items[e].type == LNV_MEDIA_EVENT_ITEM_STARTED && id == queued && queued + 1u < TQ_ITEMS) {
+                    LNV_CHECK_OK(tq_queue_(&q, ++queued));
+                }
+                if (q.g.items[e].type != LNV_MEDIA_EVENT_ITEM_RELEASED || (freed >> id & 1u) != 0u) continue;
+                freed |= 1u << id;
+                if (id == 0u) continue;
+                lnv_media_source_destroy(q.src[id]);
+                q.src[id] = NULL;
+                free(q.wav[id]);
+                q.wav[id] = NULL;
+            }
+        }
+        (void)tq_check_(&q, 0u, want, TQ_ITEMS, true);
+        if (k != 0) tq_wait_released_(&q, TQ_ITEMS - 1u);
+        else LNV_CHECK_EQ_INT(freed, (1u << (TQ_ITEMS - 1u)) - 1u);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED], TQ_ITEMS - 1u);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+        tq_close_(&q);
+    }
+}
+
+/* Tracks of a CUE sheet: 1/75 s are 588 frames, whichever way the application has rounded. Those that follow each other are
+ * played as one, and nobody looks for the place in the file. */
+static void test_queue_parts_of_one_file(void)
+{
+    static const int64_t k_cue[4] = { 13, 76, 151, 187 }; /* in 1/75 s */
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 4; ++k) {
+        TqPart_ want[3];
+        TpDesc_ d = {0};
+        LnvMediaPlayerItemDesc it;
+        int64_t ns[4];
+        bool queued = false;
+        uint32_t seeks, i;
+        for (i = 0u; i < 4u; ++i) ns[i] = (k_cue[i] * 1000000000LL + (k % 2 == 0 ? 0 : 37)) / 75;
+        for (i = 0u; i < 3u; ++i) {
+            want[i].file = 0u;
+            want[i].from = k_cue[i] * 588;
+            want[i].to = k_cue[i + 1u] * 588;
+            want[i].gain = 0.0f;
+        }
+        d.rate = 44100u;
+        d.frames = 44100u * 4u;
+        d.flags = k < 2 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        lnv_media_player_close(q.g.player);
+        it = tq_desc_(11u, ns[0], ns[1]);
+        LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.g.src, &it));
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 11u);
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).duration_ns, ns[1] - ns[0]);
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, 0);
+        it = tq_desc_(12u, ns[1], ns[2]);
+        LNV_CHECK_OK(lnv_media_player_queue_next(q.g.player, q.g.src, &it));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 200);
+        seeks = lnv_atomic_load_u32(&q.g.mem.seeks, LNV_ORDER_RELAXED);
+        for (i = 0u; i < 300u && q.g.ev[LNV_MEDIA_EVENT_ENDED] == 0u; ++i) {
+            tq_run_(&q, 10);
+            if (queued || tp_pos_(&q.g).item_id != 12u) continue;
+            it = tq_desc_(13u, ns[2], ns[3]);
+            LNV_CHECK_OK(lnv_media_player_queue_next(q.g.player, q.g.src, &it));
+            queued = true;
+        }
+        LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&q.g.mem.seeks, LNV_ORDER_RELAXED), seeks);
+        (void)tq_check_(&q, 0u, want, 3u, true);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED], 2);
+        tq_wait_released_(&q, 2u);
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, tp_pos_(&q.g).duration_ns);
+        tq_close_(&q);
+    }
+}
+
+/* Parts in any order: there is only one place to read from, so the second is found when the first has been decoded. */
+static void test_queue_parts_that_do_not_touch(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 4; ++k) {
+        const int64_t b = k % 2 == 0 ? 2000 : 100; /* ms: further on, or back */
+        const TqPart_ want[2] = { { 0u, 48 * 1000, 48 * 1500, 0.0f }, { 0u, 48 * b, 48 * (b + 700), 0.0f } };
+        TpDesc_ d = {0};
+        LnvMediaPlayerItemDesc it;
+        d.frames = 48000u * 3u;
+        d.flags = k < 2 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        lnv_media_player_close(q.g.player);
+        it = tq_desc_(0u, TP_MS(1000), TP_MS(1500));
+        LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.g.src, &it));
+        it = tq_desc_(1u, TP_MS(b), TP_MS(b + 700));
+        LNV_CHECK_OK(lnv_media_player_queue_next(q.g.player, q.g.src, &it));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 1300);
+        (void)tq_check_(&q, 0u, want, 2u, true);
+        tq_check_handover_(&q);
+        tq_close_(&q);
+    }
+}
+
+/* A part has times of its own: they count from its start, for the position, a jump, the end and the loop. */
+static void test_a_part_has_its_own_times(void)
+{
+    static TqRig_ q;
+    const TqPart_ whole[2] = { { 0u, 48 * 500, 48 * 1200, 0.0f }, { 0u, 48 * 500, 48 * 600, 0.0f } };
+    const TqPart_ tail[1] = { { 0u, -1, 48 * 1200, 0.0f } };
+    TpDesc_ d = {0};
+    LnvMediaPlayerItemDesc it = tq_desc_(7u, TP_MS(500), TP_MS(1200));
+    uint32_t at;
+    d.frames = 48000u * 2u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    lnv_media_player_close(q.g.player);
+    LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.g.src, &it));
+    LNV_CHECK_EQ_INT(tp_pos_(&q.g).duration_ns, TP_MS(700));
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    tq_run_(&q, 300);
+    LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, TP_MS(300), 1000);
+    LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(600), LNV_MEDIA_SEEK_EXACT));
+    LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, TP_MS(600));
+    at = q.count + 960u;
+    tq_run_(&q, 400);
+    LNV_CHECK_NEAR(tq_check_(&q, tq_sync_(&q, at), tail, 1u, true), 48 * 1100 + 480, 960);
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+    LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, TP_MS(700));
+    LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(5000), LNV_MEDIA_SEEK_EXACT));
+    LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, TP_MS(700)); /* not further than the part goes */
+    tq_close_(&q);
+
+    /* To the end of the file, with an end behind it, and from the start on. */
+    d.file = NULL;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    lnv_media_player_close(q.g.player);
+    it = tq_desc_(7u, TP_MS(1500), 0);
+    LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.g.src, &it));
+    LNV_CHECK_EQ_INT(tp_pos_(&q.g).duration_ns, TP_MS(500));
+    lnv_media_player_close(q.g.player);
+    it = tq_desc_(7u, TP_MS(1500), TP_MS(9000));
+    LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.g.src, &it));
+    LNV_CHECK_EQ_INT(tp_pos_(&q.g).duration_ns, TP_MS(500));
+    lnv_media_player_close(q.g.player);
+    it = tq_desc_(7u, 0, TP_MS(300));
+    LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.g.src, &it));
+    LNV_CHECK_EQ_INT(tp_pos_(&q.g).duration_ns, TP_MS(300));
+    tq_close_(&q);
+
+    d.file = NULL;
+    d.flags |= LNV_MEDIA_PLAYER_LOOP;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    lnv_media_player_close(q.g.player);
+    it = tq_desc_(7u, TP_MS(500), TP_MS(1200));
+    LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.g.src, &it));
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    tq_run_(&q, 800);
+    (void)tq_check_(&q, 0u, whole, 2u, false);
+    LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, TP_MS(100), 1000);
+    tq_close_(&q);
+}
+
+/* Queued or taken back at any moment: either all of the next item follows without a gap, or none of it is heard and the
+ * call says so. */
+static void test_queue_at_the_last_moment(void)
+{
+    static const int k_left[6] = { 5000, 600, 350, 300, 50, 1 }; /* ms before the end */
+    static TqRig_ q;
+    int k, taken = 0, refused = 0;
+    for (k = 0; k < 24; ++k) {
+        const int failed = lnv_test_current_failed();
+        const bool clear = k % 2 != 0, worker = k >= 12;
+        const uint32_t a = 48000u * (k_left[k / 2 % 6] == 5000 ? 6u : 1u), before = a - 48u * (uint32_t)k_left[k / 2 % 6];
+        const TqPart_ want[2] = { { 0u, 0, (int64_t)a, 0.0f }, { 1u, 0, 9600, 0.0f } };
+        TpDesc_ d = {0};
+        LnvResult r;
+        d.frames = a;
+        d.flags = worker ? 0u : LNV_MEDIA_PLAYER_MANUAL;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 9600u, false);
+        if (clear) LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        while (q.count + 480u <= before) tq_render_(&q, 480u);
+        if (q.count < before) tq_render_(&q, before - q.count);
+        if (worker) tq_settle_(&q);
+        r = clear ? lnv_media_player_clear_next(q.g.player) : tq_queue_(&q, 1u);
+        if (r != LNV_OK) LNV_CHECK_EQ_INT(r, LNV_ERR_PRECONDITION);
+        if (r == LNV_OK) taken++;
+        else refused++;
+        if (k_left[k / 2 % 6] >= 600) LNV_CHECK_OK(r);
+        if (k_left[k / 2 % 6] <= 300 && !worker) LNV_CHECK(r != LNV_OK); /* the stream has all of it */
+        while (q.count < a + 24000u) tq_render_(&q, 480u);
+        if ((r == LNV_OK) != clear) {
+            (void)tq_check_(&q, 0u, want, 2u, true);
+            tq_check_handover_(&q);
+        } else {
+            (void)tq_check_(&q, 0u, want, 1u, true);
+            tq_check_alone_(&q, clear);
+            LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+        }
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+    LNV_CHECK(taken >= 8 && refused >= 6);
+}
+
+/* What the arguments and the state do not allow is refused at once, and the source stays free. */
+static void test_queue_that_is_refused(void)
+{
+    static TqRig_ q;
+    TpDesc_ d = {0};
+    LnvMediaPlayerItemDesc it = tq_desc_(1u, 0, 0);
+    LnvMediaPlayer *other = NULL;
+    LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
+    d.frames = 48000u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 48000u, 48000u, false);
+    tq_add_(&q, 2u, 44100u, 44100u, false);
+    tq_add_(&q, 3u, 48000u, 48000u, false);
+    LNV_CHECK_EQ_INT(lnv_media_player_queue_next(NULL, q.src[1], &it), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_player_queue_next(q.g.player, NULL, &it), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_player_clear_next(NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_player_clear_next(q.g.player), LNV_ERR_PRECONDITION); /* nothing waits */
+#define TQ_REFUSED_(field, value, result)                                                       \
+    do {                                                                                        \
+        LnvMediaPlayerItemDesc keep = it;                                                       \
+        it.field = (value);                                                                     \
+        LNV_CHECK_EQ_INT(lnv_media_player_queue_next(q.g.player, q.src[1], &it), (result));     \
+        it = keep;                                                                              \
+    } while (0)
+    TQ_REFUSED_(size, 8u, LNV_ERR_INVALID_ARGUMENT);
+    TQ_REFUSED_(start_ns, -1, LNV_ERR_INVALID_ARGUMENT);
+    TQ_REFUSED_(end_ns, -1, LNV_ERR_INVALID_ARGUMENT);
+    TQ_REFUSED_(start_ns, TP_MS(1000), LNV_ERR_INVALID_ARGUMENT); /* behind the end */
+    TQ_REFUSED_(gain, -0.1f, LNV_ERR_INVALID_ARGUMENT);
+    TQ_REFUSED_(gain, 16.5f, LNV_ERR_INVALID_ARGUMENT);
+    TQ_REFUSED_(gain, (float)NAN, LNV_ERR_INVALID_ARGUMENT);
+    TQ_REFUSED_(curve, 2u, LNV_ERR_INVALID_ARGUMENT);
+    TQ_REFUSED_(overlap_ns, -1, LNV_ERR_INVALID_ARGUMENT);
+    TQ_REFUSED_(overlap_ns, TP_MS(30001), LNV_ERR_INVALID_ARGUMENT);
+    TQ_REFUSED_(overlap_ns, TP_MS(100), LNV_ERR_NOT_IMPLEMENTED); /* step 3 of RFC-0036 */
+#undef TQ_REFUSED_
+    it.start_ns = TP_MS(500);
+    it.end_ns = TP_MS(500);
+    LNV_CHECK_EQ_INT(lnv_media_player_queue_next(q.g.player, q.src[1], &it), LNV_ERR_INVALID_ARGUMENT);
+    it = tq_desc_(1u, 0, 0);
+    LNV_CHECK_EQ_INT(tq_queue_(&q, 2u), LNV_ERR_NOT_IMPLEMENTED); /* step 3 as well */
+
+    /* In use by another player, and here. */
+    pd.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(lnv_media_player_create(q.g.ctx, &pd, &other) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_player_queue_next(other, q.src[3], &it), LNV_ERR_PRECONDITION); /* nothing is open */
+    LNV_CHECK_OK(lnv_media_player_open(other, q.src[1]));
+    LNV_CHECK_EQ_INT(tq_queue_(&q, 1u), LNV_ERR_BUSY);
+    lnv_media_player_close(other);
+    LNV_CHECK_OK(tq_queue_(&q, 1u));
+    LNV_CHECK_EQ_INT(lnv_media_player_open(other, q.src[1]), LNV_ERR_BUSY);
+    LNV_CHECK_EQ_INT(tq_queue_(&q, 3u), LNV_ERR_BUSY); /* one waits already */
+    LNV_CHECK_EQ_INT(lnv_media_player_open(q.g.player, q.src[1]), LNV_ERR_BUSY);
+    LNV_CHECK_OK(lnv_media_player_clear_next(q.g.player));
+    tp_drain_(&q.g);
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED], 1);
+    LNV_CHECK_OK(lnv_media_player_open(other, q.src[1])); /* free again */
+    lnv_media_player_destroy(other);
+
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    tq_run_(&q, 1100);
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+    LNV_CHECK_EQ_INT(tq_queue_(&q, 1u), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED], 1);
+    LNV_CHECK_OK(lnv_media_player_on_device_lost(q.g.player));
+    LNV_CHECK_EQ_INT(tq_queue_(&q, 1u), LNV_ERR_PRECONDITION);
+    tq_close_(&q);
+
+    /* open_item checks the same things, and leaves what is open alone. */
+    d.file = NULL;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 48000u, 48000u, false);
+    it = tq_desc_(1u, TP_MS(700), TP_MS(600));
+    LNV_CHECK_EQ_INT(lnv_media_player_open_item(q.g.player, q.src[1], &it), LNV_ERR_INVALID_ARGUMENT);
+    it = tq_desc_(1u, 0, 0);
+    it.gain = 17.0f;
+    LNV_CHECK_EQ_INT(lnv_media_player_open_item(q.g.player, q.src[1], &it), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_READY);
+    LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+    it.gain = 1.0f;
+    it.overlap_ns = TP_MS(100); /* it follows nothing */
+    it.curve = 9u;
+    LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.src[1], &it));
+    LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+    tq_close_(&q);
+}
+
+/* Every item changes its level exactly where it begins. */
+static void test_queue_gain(void)
+{
+    static TqRig_ q;
+    const TqPart_ want[2] = { { 0u, 0, 30000, 0.5f }, { 1u, 0, 30000, 0.25f } };
+    TpDesc_ d = {0};
+    LnvMediaPlayerItemDesc it = tq_desc_(0u, 0, 0);
+    int k;
+    for (k = 0; k < 3; ++k) {
+        d.frames = 30000u;
+        d.file = NULL;
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 30000u, false);
+        lnv_media_player_close(q.g.player);
+        it.gain = 1.0f;
+        if (k > 0) { /* the decoder keeps the samples of the file when the output is a mixer again */
+            LnvAudioOutput *hifi = tp_new_output_(&q.g, LNV_AUDIO_MODE_BITPERFECT, LNV_AUDIO_FMT_S16, 48000u, 0);
+            LnvAudioOutput *mixer = q.g.out;
+            LNV_CHECK_OK(lnv_media_player_set_audio_output(q.g.player, hifi, K_TP_MASTER_));
+            LNV_CHECK_OK(lnv_media_player_open(q.g.player, q.g.src));
+            LNV_CHECK_OK(lnv_media_player_set_audio_output(q.g.player, mixer, K_TP_MASTER_));
+            lnv_audio_output_close(hifi);
+        } else {
+            it.gain = 0.5f;
+            LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.g.src, &it));
+        }
+        it.item_id = 1u;
+        it.gain = 0.25f;
+        LNV_CHECK_OK(lnv_media_player_queue_next(q.g.player, k == 2 ? q.g.src : q.src[1], &it)); /* 2: the same decoder */
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 1400);
+        if (k == 0) {
+            (void)tq_check_(&q, 0u, want, 2u, true);
+        } else {
+            const TqPart_ first[2] = { { 0u, 0, 30000, 1.0f }, { k == 2 ? 0u : 1u, 0, 30000, 0.25f } };
+            (void)tq_check_(&q, 0u, first, 2u, true);
+        }
+        tq_check_handover_(&q);
+        tq_close_(&q);
+    }
+}
+
+/* Without a gap at another speed: the stretcher does not notice where one item ends. A tone goes on in the second file where
+ * the first one stops. */
+static void test_queue_at_another_rate(void)
+{
+    static const float k_rates[3] = { 1.5f, 0.75f, 2.0f };
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 3; ++k) {
+        TpDesc_ d = {0};
+        const TpItemEvent_ *started;
+        const float *s;
+        uint32_t f, file, i, n;
+        double want_ns = (double)TP_MS(2000) / (double)k_rates[k], low = 1.0;
+        d.frames = 48000u * 2u;
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        d.file = tq_wav_(0u, 48000u, d.frames, &d.file_size);
+        LNV_REQUIRE(d.file != NULL);
+        for (f = 0u; f < d.frames; ++f) {
+            uint32_t v = (uint32_t)(uint16_t)(int16_t)(12000.0 * sin((double)(f % 480u) * 6.283185307179586 / 96.0));
+            tp_put32_(d.file + 44u + (size_t)f * 4u, v | v << 16);
+        }
+        LNV_REQUIRE(tq_open_(&q, &d));
+        q.wav[1] = (uint8_t *)malloc(d.file_size);
+        LNV_REQUIRE(q.wav[1] != NULL);
+        memcpy(q.wav[1], d.file, d.file_size);
+        q.mem[1].data = q.wav[1];
+        q.mem[1].size = d.file_size;
+        file = 1u;
+        q.src[file] = tq_source_(q.g.ctx, &q.mem[file], false);
+        LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, k_rates[k]));
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        for (i = 0u; i < 1000u && q.g.ev[LNV_MEDIA_EVENT_ENDED] == 0u; ++i) tq_run_(&q, 10);
+        tq_check_handover_(&q);
+        started = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_STARTED, 1u);
+        LNV_CHECK(started != NULL);
+        if (started != NULL) LNV_CHECK_NEAR((double)started->out_ns, want_ns, (double)TP_MS(170));
+        LNV_CHECK_NEAR((double)q.g.ended_ns, want_ns * 2.0, (double)TP_MS(170));
+        /* The level of every 5 ms, a little away from the start and the end. */
+        n = (uint32_t)((want_ns * 2.0 - (double)TP_MS(400)) / 1e9 * 48000.0);
+        for (i = 14400u, s = q.heard; i + 240u < n; i += 240u) {
+            double sum = 0.0;
+            for (f = 0u; f < 240u; ++f) sum += (double)s[(i + f) * 2u] * (double)s[(i + f) * 2u];
+            if (sqrt(sum / 240.0) < low) low = sqrt(sum / 240.0);
+        }
+        LNV_CHECK(low > 0.2); /* it is 0.26 */
+        tq_close_(&q);
+    }
+}
+
+/* It counts what is heard, not what is decoded. The loudspeaker is 200 ms late. */
+static void test_queue_starts_when_it_is_heard(void)
+{
+    static TqRig_ q;
+    TpDesc_ d = {0};
+    const TpItemEvent_ *started;
+    int round, t;
+    for (round = 0; round < 2; ++round) {
+        d.frames = 24000u; /* 500 ms */
+        d.file = NULL;
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        d.latency_ns = TP_MS(200);
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, round == 0 ? 2400u : 24000u, false); /* 50 ms: rendered before it is heard */
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        for (t = 10; t <= 690; t += 10) {
+            tq_run_(&q, 10);
+            LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+            LNV_CHECK_EQ_INT(tp_pos_(&q.g).duration_ns, TP_MS(500));
+            if (t >= 210) LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, TP_MS(t - 200), TP_MS(1));
+        }
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED], 0);
+        if (round == 1) { /* the loudspeaker goes on after the pause button, and so does this */
+            LNV_CHECK_OK(lnv_media_player_pause(q.g.player));
+        }
+        tq_run_(&q, 30);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED], 1);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+        LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, TP_MS(20), TP_MS(11));
+        started = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_STARTED, 1u);
+        if (started != NULL) LNV_CHECK(started->position_ns >= 0 && started->position_ns <= TP_MS(11));
+        if (round == 1) LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 900);
+        tq_check_handover_(&q);
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, round == 0 ? TP_MS(50) : TP_MS(500));
+        tq_close_(&q);
+    }
+}
+
+/* Items shorter than what the stream holds. When one has begun, its end is in the stream already: too late for another. */
+static void test_queue_short_items(void)
+{
+    static TqRig_ q;
+    const TqPart_ want[2] = { { 0u, 0, 2400, 0.0f }, { 1u, 0, 2400, 0.0f } };
+    int k;
+    for (k = 0; k < 2; ++k) {
+        TpDesc_ d = {0};
+        d.frames = 2400u;
+        d.flags = k == 0 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 2400u, false);
+        tq_add_(&q, 2u, 48000u, 2400u, false);
+        tq_add_(&q, 3u, 48000u, 0u, false); /* nothing at all */
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 40);
+        LNV_CHECK_EQ_INT(tq_queue_(&q, 2u), LNV_ERR_BUSY);
+        tq_run_(&q, 20);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+        LNV_CHECK_EQ_INT(tq_queue_(&q, 2u), LNV_ERR_PRECONDITION);
+        tq_run_(&q, 100);
+        (void)tq_check_(&q, 0u, want, 2u, true);
+        tq_check_handover_(&q);
+
+        lnv_media_player_close(q.g.player);
+        LNV_CHECK_OK(lnv_media_player_open(q.g.player, q.src[2]));
+        LNV_CHECK_OK(tq_queue_(&q, 3u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 200);
+        LNV_CHECK(tq_event_(&q, LNV_MEDIA_EVENT_ITEM_STARTED, 3u) != NULL);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 2);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 3u);
+        tq_close_(&q);
+    }
+}
+
+/* Lets a reader go on after a while, in case the test waits for it by mistake. */
+typedef struct TqLater_ {
+    TpMem_      *mem;
+    int          ms;
+    LnvAtomicU32 done;
+} TqLater_;
+
+static void tq_release_later_(void *user)
+{
+    TqLater_ *l = (TqLater_ *)user;
+    int i;
+    for (i = 0; i < l->ms && lnv_atomic_load_u32(&l->done, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    lnv_atomic_store_u32(&l->mem->hold_at, 0u, LNV_ORDER_RELEASE);
+}
+
+static void tq_wait_held_(TpMem_ *mem)
+{
+    int i;
+    for (i = 0; i < 3000 && lnv_atomic_load_u32(&mem->held, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&mem->held, LNV_ORDER_ACQUIRE), 1);
+}
+
+/* The next song comes from a slow server. The current one does not stop for it, and neither does the owner. If it is not
+ * there in time, all of it follows as soon as it is. */
+static void test_queue_from_a_slow_server(void)
+{
+    static TqRig_ q;
+    int k, i;
+    for (k = 0; k < 5; ++k) {
+        const int failed = lnv_test_current_failed();
+        const TqPart_ a[1] = { { 0u, 0, 48000, 0.0f } }, b[1] = { { 1u, 0, 24000, 0.0f } };
+        const TqPart_ both[2] = { { 0u, 0, 48000, 0.0f }, { 1u, 0, 24000, 0.0f } };
+        TpDesc_ d = {0};
+        TqLater_ later;
+        LnvThread *thread = NULL;
+        int64_t t0;
+        d.frames = 48000u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        lnv_atomic_store_u32(&q.mem[1].hold_at, k % 2 == 0 ? 1u : 44u, LNV_ORDER_RELEASE); /* the header, or the first sound */
+        later.mem = &q.mem[1];
+        later.ms = 10000;
+        lnv_atomic_store_u32(&later.done, 0u, LNV_ORDER_RELAXED);
+        LNV_REQUIRE(lnv_thread_create(NULL, tq_release_later_, &later, "later", &thread) == LNV_OK);
+        t0 = lnv_time_now_ns();
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_wait_held_(&q.mem[1]);
+        tq_run_(&q, 600);
+        if (k < 2) { /* in time */
+            lnv_atomic_store_u32(&later.done, 1u, LNV_ORDER_RELEASE);
+            lnv_thread_join(thread);
+            tq_run_(&q, 1100);
+            (void)tq_check_(&q, 0u, both, 2u, true);
+            tq_check_handover_(&q);
+        } else {
+            tq_run_(&q, 200);
+            lnv_sleep_ns(100000000ULL); /* the rest of the current one gets into the stream */
+            q.hungry = true;            /* and nothing more until the next one comes */
+            tq_run_(&q, 400);
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 0);
+            LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_PLAYING);
+            LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, TP_MS(1000));
+            LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+            (void)tq_check_(&q, 0u, a, 1u, true);
+            LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&q.mem[1].held, LNV_ORDER_ACQUIRE), 1);
+            if (k == 4) { /* the listener has had enough */
+                LNV_CHECK_OK(lnv_media_player_clear_next(q.g.player));
+                for (i = 0; i < 300 && q.g.ev[LNV_MEDIA_EVENT_ENDED] == 0u; ++i) {
+                    tq_run_(&q, 10);
+                    lnv_sleep_ns(1000000ULL);
+                }
+                LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+                LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED], 0); /* it is still being read */
+                LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&q.mem[1].held, LNV_ORDER_ACQUIRE), 1);
+            }
+            LNV_CHECK(lnv_time_now_ns() - t0 < TP_MS(9000));
+            lnv_atomic_store_u32(&later.done, 1u, LNV_ORDER_RELEASE);
+            lnv_thread_join(thread);
+            for (i = 0; i < 3000 && q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED] == 0u && q.g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED] == 0u; ++i) {
+                tq_run_(&q, 10);
+                lnv_sleep_ns(1000000ULL);
+            }
+            if (k == 4) {
+                tq_check_alone_(&q, true);
+            } else {
+                uint32_t at = 48000u;
+                q.hungry = false;
+                tq_run_(&q, 700);
+                while (at < q.count && tq_number_(&q, at, 1.0f) == TQ_SILENT) at++;
+                (void)tq_check_(&q, at, b, 1u, true);
+                tq_check_handover_(&q);
+            }
+        }
+        LNV_CHECK_EQ_INT(q.mem[1].cancels, 0); /* a cancelled reader need not work again */
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* Closing does not wait for the server: the reader is told to stop. */
+static int64_t tq_read_until_cancelled_(void *user, void *buf, size_t bytes)
+{
+    TpMem_ *m = (TpMem_ *)user;
+    if (lnv_atomic_load_u32(&m->hold_at, LNV_ORDER_ACQUIRE) == 0u) return tp_mem_read_(user, buf, bytes);
+    lnv_atomic_store_u32(&m->held, 1u, LNV_ORDER_RELEASE);
+    while (lnv_atomic_load_u32(&m->busy, LNV_ORDER_ACQUIRE) == 0u) lnv_sleep_ns(1000000ULL);
+    return -1;
+}
+
+static void tq_cancel_(void *user) { lnv_atomic_store_u32(&((TpMem_ *)user)->busy, 1u, LNV_ORDER_RELEASE); }
+
+static void test_queue_and_close(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 3; ++k) {
+        TpDesc_ d = {0};
+        LnvMediaPlayerItemDesc it = tq_desc_(2u, 0, 0);
+        d.frames = 48000u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        tq_add_(&q, 2u, 48000u, 24000u, false);
+        q.src[1]->reader.custom.read = tq_read_until_cancelled_;
+        q.src[1]->reader.custom.cancel = tq_cancel_;
+        lnv_atomic_store_u32(&q.mem[1].hold_at, 1u, LNV_ORDER_RELEASE);
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 100);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        tq_wait_held_(&q.mem[1]);
+        if (k == 2) LNV_CHECK_OK(lnv_media_player_clear_next(q.g.player)); /* nor for one that was taken back */
+        if (k == 0) lnv_media_player_close(q.g.player);
+        else LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.src[2], &it));
+        lnv_media_source_destroy(q.src[1]); /* free at once */
+        q.src[1] = NULL;
+        lnv_media_source_destroy(q.g.src);
+        q.g.src = NULL;
+        tp_drain_(&q.g);
+        LNV_CHECK_EQ_INT(q.g.item_count, 0); /* and nobody says so again */
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, k == 0 ? LNV_MEDIA_PLAYER_IDLE : LNV_MEDIA_PLAYER_READY);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, k == 0 ? 0u : 2u);
+        tq_close_(&q);
+    }
+
+    /* A song that waits, but is not being read, can still be used afterwards. */
+    {
+        const TqPart_ b[1] = { { 1u, 0, 24000, 0.0f } };
+        TpDesc_ d = {0};
+        int i;
+        d.frames = 48000u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        for (i = 0; i < 3000 && lnv_atomic_load_u32(&q.mem[1].reached, LNV_ORDER_ACQUIRE) < 44u + 2048u * 4u; ++i) lnv_sleep_ns(1000000ULL);
+        lnv_sleep_ns(30000000ULL);
+        lnv_media_player_close(q.g.player);
+        LNV_CHECK_EQ_INT(q.mem[1].cancels, 0);
+        LNV_CHECK_OK(lnv_media_player_open(q.g.player, q.src[1]));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 600);
+        (void)tq_check_(&q, 0u, b, 1u, true);
+        tq_close_(&q);
+    }
+}
+
+/* Where the header is wrong about the length, what counts is what the decoder gives: nothing is lost and there is no gap. */
+static void test_queue_with_wrong_lengths(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 4; ++k) {
+        const int failed = lnv_test_current_failed();
+        const TqPart_ want[2] = { { 0u, 0, 30000, 0.0f }, { 1u, 0, 30000, 0.0f } };
+        TpDesc_ d = {0};
+        d.frames = 30000u;
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 30000u, false);
+        lnv_media_player_close(q.g.player);
+        q.g.src->track.duration_ns = k == 0 ? TP_MS(100) : k == 1 ? TP_MS(5000) : k == 2 ? 0 : TP_MS(625);
+        q.src[1]->track.duration_ns = k == 0 ? TP_MS(5000) : k == 1 ? TP_MS(100) : 0;
+        LNV_CHECK_OK(lnv_media_player_open(q.g.player, q.g.src));
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 620);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+        tq_run_(&q, 20);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+        tq_run_(&q, 800);
+        (void)tq_check_(&q, 0u, want, 2u, true);
+        tq_check_handover_(&q);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* The slider near the seam. What was in the stream of the next item is thrown away, and it follows all the same. */
+static void test_queue_and_seek(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 12; ++k) {
+        const int failed = lnv_test_current_failed();
+        const bool shared = k % 6 == 5, worker = k >= 6;
+        const TqPart_ want[2] = { { 0u, -1, 96000, 0.0f }, { shared ? 0u : 1u, shared ? 9600 : 0, shared ? 19200 : 24000, 0.0f } };
+        TpDesc_ d = {0};
+        LnvMediaPlayerItemDesc it = tq_desc_(1u, shared ? TP_MS(200) : 0, shared ? TP_MS(400) : 0);
+        uint32_t at, sync;
+        int64_t to_ns, first;
+        d.frames = 96000u;
+        d.flags = worker ? 0u : LNV_MEDIA_PLAYER_MANUAL;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        LNV_CHECK_OK(lnv_media_player_queue_next(q.g.player, shared ? q.g.src : q.src[1], &it));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        /* Before the next item is in the stream; when it is there; twice in a row; to the very end; while paused. */
+        tq_run_(&q, k % 6 == 0 ? 1000 : 1900);
+        to_ns = k % 6 == 3 ? TP_MS(2000) : k % 6 == 2 ? TP_MS(1950) : TP_MS(1200);
+        if (k % 6 == 4) LNV_CHECK_OK(lnv_media_player_pause(q.g.player));
+        if (k % 6 == 2) {
+            LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(500), LNV_MEDIA_SEEK_EXACT));
+            tq_run_(&q, 10);
+        }
+        LNV_CHECK_OK(lnv_media_player_seek(q.g.player, to_ns, LNV_MEDIA_SEEK_EXACT));
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, to_ns);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+        if (k % 6 == 4) LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        at = q.count;
+        tq_run_(&q, 1700);
+        sync = tq_sync_(&q, at + 240u); /* the old sound fades out, the new one in */
+        if (k % 6 == 3) {
+            const TqPart_ only[1] = { { 1u, -1, 24000, 0.0f } };
+            first = tq_check_(&q, sync, only, 1u, true);
+            LNV_CHECK(first < 960); /* the fade of the start is in it */
+        } else {
+            first = tq_check_(&q, sync, want, 2u, true);
+            LNV_CHECK(first >= to_ns / 1000000 * 48 && first <= to_ns / 1000000 * 48 + 960);
+        }
+        tq_check_handover_(&q);
+        if (!worker) LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED], k % 6 == 2 ? 2 : 1);
+        LNV_CHECK(q.g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED] >= 1u);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* Right after the next item has begun, the slider is its slider. */
+static void test_seek_after_the_next_began(void)
+{
+    static TqRig_ q;
+    const TqPart_ want[1] = { { 1u, -1, 48000, 0.0f } };
+    TpDesc_ d = {0};
+    uint32_t at;
+    int t, polled;
+    for (polled = 0; polled < 2; ++polled) {
+        d.frames = 24000u;
+        d.file = NULL;
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 48000u, false);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        for (t = 0; t < 490; t += 10) tq_run_(&q, 10);
+        if (polled != 0) tq_run_(&q, 20);
+        else { /* nobody has looked since it began */
+            LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+            LNV_CHECK_OK(lnv_audio_output_render_offline(q.g.out, q.g.block, 960u));
+        }
+        LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(700), LNV_MEDIA_SEEK_EXACT));
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, TP_MS(700));
+        at = q.count + 240u;
+        tq_run_(&q, 500);
+        LNV_CHECK_NEAR(tq_check_(&q, tq_sync_(&q, at), want, 1u, true), 48 * 710, 480);
+        tq_check_handover_(&q);
+        tq_close_(&q);
+    }
+}
+
+/* A stream that cannot seek can be the next one. But if its sound has to be thrown away again, it cannot come back: it is
+ * reported, and the current item plays to its end. */
+static void test_queue_a_stream(void)
+{
+    static TqRig_ q;
+    const TqPart_ both[2] = { { 0u, 0, 96000, 0.0f }, { 1u, 0, 24000, 0.0f } };
+    const TqPart_ again[2] = { { 0u, -1, 96000, 0.0f }, { 1u, 0, 24000, 0.0f } };
+    int k;
+    for (k = 0; k < 5; ++k) {
+        const int failed = lnv_test_current_failed();
+        TpDesc_ d = {0};
+        const TpItemEvent_ *lost;
+        d.frames = 96000u;
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, true);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, k == 1 ? 1000 : 1900);
+        if (k == 1 || k == 2) LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(1500), LNV_MEDIA_SEEK_EXACT));
+        if (k == 3) tp_change_output_(&q.g, tp_standard_(&q.g, 0));
+        if (k == 4) LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(1500), TP_MS(1950)));
+        tq_run_(&q, 100);
+        if (k == 4) LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+        tq_run_(&q, 1300);
+        lost = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_FAILED, 1u);
+        if (k < 2) {
+            LNV_CHECK(lost == NULL);
+            (void)tq_check_(&q, k == 0 ? 0u : tq_sync_(&q, 48000u + 240u), k == 0 ? both : again, 2u, true);
+            tq_check_handover_(&q);
+        } else {
+            LNV_CHECK(lost != NULL);
+            if (lost != NULL) LNV_CHECK_EQ_INT(lost->error, LNV_ERR_UNSUPPORTED);
+            if (lost != NULL) LNV_CHECK(tq_event_(&q, LNV_MEDIA_EVENT_ITEM_RELEASED, 1u) > lost);
+            tq_check_alone_(&q, true);
+            (void)tq_check_(&q, tq_sync_(&q, 91200u + (k == 4 ? 4800u : 0u) + 240u), again, 1u, true);
+        }
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* Back at 1x what the stretcher holds is decoded again. Not if the next item, a stream, would be lost with it. */
+static void test_queue_a_stream_and_back_to_1x(void)
+{
+    static TqRig_ q;
+    TpDesc_ d = {0};
+    int i;
+    d.frames = 96000u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 48000u, 48000u, true);
+    LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.5f));
+    LNV_CHECK_OK(tq_queue_(&q, 1u));
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    for (i = 0; i < 300 && tp_pos_(&q.g).content_ns < TP_MS(1900); ++i) tq_run_(&q, 10);
+    LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.0f));
+    tq_run_(&q, 1600);
+    tq_check_handover_(&q);
+    tq_close_(&q);
+}
+
+/* Another output at any moment: what is heard goes on where it was, and the next item follows without a gap. */
+static void test_queue_and_output_change(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 14; ++k) {
+        const int failed = lnv_test_current_failed();
+        const TqPart_ want[2] = { { 0u, -1, 96000, 0.0f }, { 1u, 0, 24000, 0.0f } };
+        TpDesc_ d = {0};
+        int64_t at_ns, first;
+        uint32_t at;
+        d.frames = 96000u;
+        d.flags = k < 7 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        d.bitperfect = k % 7 >= 5;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, k % 7 == 0 || k % 7 == 3 ? 1000 : 1900); /* the next one waits, or is in the stream already */
+        if (k % 7 == 2) LNV_CHECK_OK(lnv_media_player_pause(q.g.player));
+        at_ns = tp_pos_(&q.g).content_ns;
+        /* From mixer to mixer, to BITPERFECT and back. */
+        if (k % 7 == 3 || k % 7 == 4 || k % 7 == 6) {
+            tp_change_output_(&q.g, tp_new_output_(&q.g, LNV_AUDIO_MODE_BITPERFECT, LNV_AUDIO_FMT_S16, 48000u, 0));
+        } else {
+            tp_change_output_(&q.g, tp_standard_(&q.g, 0));
+        }
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, at_ns);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+        if (k % 7 == 2) {
+            tq_run_(&q, 50);
+            LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, at_ns);
+            LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        }
+        at = q.count;
+        tq_run_(&q, 1700);
+        first = tq_check_(&q, tq_sync_(&q, at), want, 2u, true);
+        LNV_CHECK(first >= at_ns * 48 / 1000000 && first <= at_ns * 48 / 1000000 + 240);
+        tq_check_handover_(&q);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* The bytes of both files, across the seam, without anything between them. */
+static void test_queue_bitperfect(void)
+{
+    static const uint32_t k_bits[3] = { 16u, 24u, 24u };
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 3; ++k) {
+        const LnvAudioFormat fmt = k == 0 ? LNV_AUDIO_FMT_S16 : k == 1 ? LNV_AUDIO_FMT_S24_PACKED : LNV_AUDIO_FMT_S32;
+        const uint32_t frame = lnv_audio_format_bytes_(fmt) * 2u, frames = 30030u, other = 25200u;
+        TpDesc_ d = {0};
+        LnvMediaPlayerItemDesc it = tq_desc_(1u, 0, 0);
+        uint8_t *want = (uint8_t *)malloc((size_t)(frames + other) * frame);
+        uint8_t *got = (uint8_t *)malloc((size_t)(frames + other) * frame);
+        uint32_t i, n;
+        d.rate = 44100u;
+        d.frames = frames;
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        d.bitperfect = true;
+        d.out_format = fmt;
+        d.noise_bits = k_bits[k];
+        LNV_REQUIRE(want != NULL && got != NULL && tq_open_(&q, &d));
+        q.wav[1] = tp_make_noise_(44100u, other + 777u, k_bits[k], &q.mem[1].size);
+        LNV_REQUIRE(q.wav[1] != NULL);
+        /* Not the same noise again. */
+        memmove(q.wav[1] + 44u, q.wav[1] + 44u + 777u * (k_bits[k] / 4u), (size_t)other * (k_bits[k] / 4u));
+        q.mem[1].data = q.wav[1];
+        q.src[1] = tq_source_(q.g.ctx, &q.mem[1], false);
+        tp_as_integers_(want, q.g.wav + 44u, frames * 2u, k_bits[k], fmt);
+        tp_as_integers_(want + (size_t)frames * frame, q.wav[1] + 44u, other * 2u, k_bits[k], fmt);
+        it.gain = 0.5f;
+        LNV_CHECK_EQ_INT(lnv_media_player_queue_next(q.g.player, q.src[1], &it), LNV_ERR_UNSUPPORTED);
+        it.gain = 1.0f;
+        it.overlap_ns = TP_MS(10);
+        LNV_CHECK_EQ_INT(lnv_media_player_queue_next(q.g.player, q.src[1], &it), LNV_ERR_UNSUPPORTED);
+        it.overlap_ns = 0;
+        tq_add_(&q, 2u, 48000u, 4800u, false);
+        LNV_CHECK_EQ_INT(tq_queue_(&q, 2u), LNV_ERR_UNSUPPORTED); /* another rate */
+        if (k > 0) {
+            tq_add_(&q, 3u, 44100u, 4410u, false);
+            LNV_CHECK_EQ_INT(tq_queue_(&q, 3u), LNV_ERR_UNSUPPORTED); /* 16 bits */
+        }
+        LNV_CHECK_OK(lnv_media_player_queue_next(q.g.player, q.src[1], &it));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        for (i = 0u; i < frames + other; i += n) {
+            n = frames + other - i < 441u ? frames + other - i : 441u;
+            LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+            LNV_CHECK_OK(lnv_audio_output_render_offline(q.g.out, got + (size_t)i * frame, n));
+            tp_drain_(&q.g);
+        }
+        LNV_CHECK(memcmp(got, want, (size_t)(frames + other) * frame) == 0);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED], 1);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+        free(want);
+        free(got);
+        tq_close_(&q);
+    }
+}
+
+/* An output that takes the samples as they are takes no gain, neither at first nor later. */
+static void test_gain_and_bitperfect(void)
+{
+    static TqRig_ q;
+    TpDesc_ d = {0};
+    LnvMediaPlayerItemDesc it = tq_desc_(1u, 0, 0);
+    LnvAudioOutput *hifi;
+    d.frames = 48000u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 48000u, 48000u, false);
+    hifi = tp_new_output_(&q.g, LNV_AUDIO_MODE_BITPERFECT, LNV_AUDIO_FMT_S16, 48000u, 0);
+    it.gain = 0.5f;
+    LNV_CHECK_OK(lnv_media_player_queue_next(q.g.player, q.src[1], &it));
+    LNV_CHECK_EQ_INT(lnv_media_player_set_audio_output(q.g.player, hifi, K_TP_MASTER_), LNV_ERR_PRECONDITION);
+    LNV_CHECK_OK(lnv_media_player_clear_next(q.g.player));
+    LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.src[1], &it));
+    LNV_CHECK_EQ_INT(lnv_media_player_set_audio_output(q.g.player, hifi, K_TP_MASTER_), LNV_ERR_PRECONDITION);
+    lnv_media_player_close(q.g.player);
+    LNV_CHECK_OK(lnv_media_player_set_audio_output(q.g.player, hifi, K_TP_MASTER_));
+    LNV_CHECK_EQ_INT(lnv_media_player_open_item(q.g.player, q.src[1], &it), LNV_ERR_UNSUPPORTED);
+    it.gain = 1.0f;
+    LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.src[1], &it));
+    lnv_media_player_close(q.g.player);
+    LNV_CHECK_OK(lnv_media_player_set_audio_output(q.g.player, NULL, K_TP_MASTER_));
+    lnv_audio_output_close(hifi);
+    tq_close_(&q);
+}
+
+/* Without sound the clock says when an item is over: without an output, at a rate that cannot be played, and when the
+ * output goes away and comes back. */
+static void test_queue_without_sound(void)
+{
+    static TqRig_ q;
+    int k, i;
+    for (k = 0; k < 8; ++k) {
+        const int failed = lnv_test_current_failed();
+        const float rate = k % 4 == 1 ? 4.0f : 1.0f;
+        const bool shared = k % 4 == 3;
+        TpDesc_ d = {0};
+        LnvMediaPlayerItemDesc it = tq_desc_(1u, 0, shared ? TP_MS(200) : 0);
+        LnvMediaPlayerEvent ev;
+        int64_t t0, started_ns = 0, ended_ns = 0;
+        uint32_t released = 0u;
+        d.frames = 48u * 300u;
+        d.flags = k < 4 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        d.no_output = k % 4 == 0 || shared;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 48u * 200u, false);
+        if (k % 4 == 1) LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, rate));
+        if (k % 4 == 2) tp_change_output_(&q.g, NULL);
+        LNV_CHECK_OK(lnv_media_player_queue_next(q.g.player, shared ? q.g.src : q.src[1], &it));
+        t0 = lnv_time_now_ns();
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        for (i = 0; i < 3000 && ended_ns == 0; ++i) {
+            LnvMediaPosition pos;
+            if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+            pos = tp_pos_(&q.g);
+            LNV_CHECK_EQ_INT(pos.duration_ns, pos.item_id == 0u ? TP_MS(300) : TP_MS(200));
+            while (lnv_media_player_poll_event(q.g.player, &ev)) {
+                if (ev.type == LNV_MEDIA_EVENT_ITEM_STARTED && ev.item_id == 1u) started_ns = lnv_time_now_ns() - t0;
+                if (ev.type == LNV_MEDIA_EVENT_ITEM_RELEASED && ev.item_id == 0u) released++;
+                if (ev.type == LNV_MEDIA_EVENT_ENDED) ended_ns = lnv_time_now_ns() - t0;
+                LNV_CHECK(ev.type != LNV_MEDIA_EVENT_ERROR && ev.type != LNV_MEDIA_EVENT_ITEM_FAILED);
+            }
+            lnv_sleep_ns(1000000ULL);
+        }
+        for (i = 0; i < 3000 && released == 0u; ++i) {
+            while (lnv_media_player_poll_event(q.g.player, &ev)) released += ev.type == LNV_MEDIA_EVENT_ITEM_RELEASED ? 1u : 0u;
+            lnv_sleep_ns(1000000ULL);
+        }
+        LNV_CHECK_EQ_INT(released, 1);
+        LNV_CHECK((double)started_ns >= (double)TP_MS(300) / (double)rate - 1000.0);
+        LNV_CHECK((double)ended_ns >= (double)TP_MS(500) / (double)rate - 1000.0);
+        LNV_CHECK((double)ended_ns <= (double)TP_MS(500) / (double)rate + (double)TP_MS(400));
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, TP_MS(200));
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* The sound goes off with the next item in the stream already, and comes back in the current item, or in the next one. */
+static void test_queue_over_a_silent_rate(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 4; ++k) {
+        const int failed = lnv_test_current_failed();
+        const TqPart_ both[2] = { { 0u, -1, 96000, 0.0f }, { 1u, 0, 96000, 0.0f } }, second[1] = { { 1u, -1, 96000, 0.0f } };
+        TpDesc_ d = {0};
+        LnvMediaPosition pos;
+        int64_t first, at_ns;
+        uint32_t at;
+        int i;
+        d.frames = 96000u;
+        d.flags = k < 2 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 96000u, false);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 1800);
+        LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 0.3f));
+        if (k % 2 == 1) LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 4.0f));
+        for (i = 0; i < 120; ++i) { /* 36 ms of the item, or 480 */
+            if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+            lnv_sleep_ns(1000000ULL);
+            tp_drain_(&q.g);
+        }
+        LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.0f));
+        pos = tp_pos_(&q.g);
+        LNV_CHECK_EQ_U64(pos.item_id, (uint64_t)(k % 2));
+        at_ns = pos.content_ns;
+        at = q.count + 240u;
+        tq_run_(&q, 2500);
+        first = tq_check_(&q, tq_sync_(&q, at), k % 2 == 0 ? both : second, k % 2 == 0 ? 2u : 1u, true);
+        LNV_CHECK(first >= at_ns * 48 / 1000000 - 48 && first <= at_ns * 48 / 1000000 + 1000);
+        tq_check_handover_(&q);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* Nobody polls for a long time. Other events may get lost, but not that a source is free. Four of these can wait. */
+static void test_queue_releases_are_not_lost(void)
+{
+    static TqRig_ q;
+    LnvMediaPlayerEvent ev;
+    int k, i;
+    for (k = 0; k < 2; ++k) {
+        uint32_t seen = 0u, others = 0u;
+        TpDesc_ d = {0};
+        d.frames = 48000u * 20u;
+        d.flags = k == 0 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        for (i = 1; i <= 5; ++i) tq_add_(&q, (uint32_t)i, 48000u, 4800u, false);
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        for (i = 1; i <= 4; ++i) {
+            LNV_CHECK_OK(tq_queue_(&q, (uint32_t)i));
+            if (k == 1) lnv_sleep_ns(5000000ULL);
+            LNV_CHECK_OK(lnv_media_player_clear_next(q.g.player));
+        }
+        LNV_CHECK_EQ_INT(tq_queue_(&q, 5u), LNV_ERR_BUSY);
+        if (k == 1) lnv_sleep_ns(100000000ULL);
+        for (i = 0; i < 100; ++i) {
+            LNV_CHECK_OK(lnv_media_player_pause(q.g.player));
+            LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        }
+        LNV_CHECK_EQ_INT(tq_queue_(&q, 5u), LNV_ERR_BUSY);
+        while (lnv_media_player_poll_event(q.g.player, &ev)) {
+            if (ev.type != LNV_MEDIA_EVENT_ITEM_RELEASED) {
+                others++;
+                continue;
+            }
+            seen++;
+            LNV_CHECK_EQ_U64(ev.item_id, seen); /* in order */
+        }
+        LNV_CHECK_EQ_INT(seen, 4);
+        LNV_CHECK(others >= 50u);
+        LNV_CHECK_OK(tq_queue_(&q, 5u));
+        LNV_CHECK_OK(lnv_media_player_clear_next(q.g.player));
+        for (i = 0; i < 3000 && q.g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED] == 0u; ++i) {
+            tp_drain_(&q.g);
+            lnv_sleep_ns(1000000ULL);
+        }
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED], 1);
+        tq_close_(&q);
+    }
+}
+
+/* An item that cannot be opened is reported while the current one plays, which goes on; another can be queued. One that
+ * breaks later is an error, but not before it is heard. */
+static void test_queue_with_errors(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 6; ++k) {
+        const int failed = lnv_test_current_failed();
+        const TqPart_ want[2] = { { 0u, 0, 48000, 0.0f }, { 2u, 0, 24000, 0.0f } };
+        TpDesc_ d = {0};
+        const TpItemEvent_ *lost;
+        d.frames = 48000u;
+        d.flags = k % 2 == 0 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 48000u, false);
+        tq_add_(&q, 2u, 48000u, 24000u, false);
+        q.mem[1].fail_in = k < 2 ? 1u : k < 4 ? 3u : 0u; /* the header, or the first sound */
+        q.mem[1].breaks = true;
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        if (k < 4) {
+            tq_run_(&q, 200);
+            for (; !q.g.manual && q.count < 24000u && q.g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED] == 0u;) tq_run_(&q, 10);
+            lost = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_FAILED, 1u);
+            LNV_CHECK(lost != NULL && lost->error != LNV_OK);
+            tq_wait_released_(&q, 1u);
+            LNV_CHECK(tq_event_(&q, LNV_MEDIA_EVENT_ITEM_RELEASED, 1u) > lost);
+            LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_PLAYING);
+            LNV_CHECK_OK(tq_queue_(&q, 2u));
+            tq_run_(&q, 1500);
+            (void)tq_check_(&q, 0u, want, 2u, true);
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+        } else {
+            LnvMediaPlayerEvent ev;
+            uint64_t about = 99u;
+            if (q.g.manual) tq_run_(&q, 50);
+            else lnv_sleep_ns(50000000ULL);
+            (void)tp_pos_(&q.g);
+            q.mem[1].fail_in = 2u;
+            while (q.count < 47520u) tq_render_(&q, 480u);
+            LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_PLAYING);
+            if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+            LNV_CHECK_OK(lnv_audio_output_render_offline(q.g.out, q.g.block, 480u));
+            memcpy(q.heard + (size_t)q.count * 2u, q.g.block, sizeof(float) * 960u);
+            q.count += 480u;
+            LNV_CHECK_OK(lnv_audio_output_render_offline(q.g.out, q.g.block, 480u));
+            while (lnv_media_player_poll_event(q.g.player, &ev)) {
+                if (ev.type == LNV_MEDIA_EVENT_ERROR) about = ev.item_id;
+            }
+            LNV_CHECK_EQ_U64(about, 1u);
+            LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_ERROR);
+            (void)tq_check_(&q, 0u, want, 1u, false);
+        }
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* Out of memory anywhere: an error or an event, never a leak, and the current item plays on. */
+static void test_queue_out_of_memory(void)
+{
+    static TqRig_ q;
+    LnvTrackingAllocator tracker;
+    LnvAllocStats st;
+    int k, n;
+    for (k = 0; k < 2; ++k) {
+        bool through = false;
+        for (n = 0; n < 40 && !through; ++n) {
+            const TqPart_ want[2] = { { 0u, 0, 24000, 0.0f }, { 1u, 0, 9600, 0.0f } };
+            TpDesc_ d = {0};
+            LnvResult r;
+            bool there;
+            lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+            d.frames = 24000u;
+            d.flags = k == 0 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+            d.alloc = &tracker.iface;
+            LNV_REQUIRE(tq_open_(&q, &d));
+            tq_add_(&q, 1u, 48000u, 9600u, false);
+            if (!q.g.manual) lnv_sleep_ns(20000000ULL);
+            lnv_tracking_allocator_fail_after(&tracker, n);
+            r = tq_queue_(&q, 1u);
+            LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+            if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+            else lnv_sleep_ns(40000000ULL);
+            lnv_tracking_allocator_fail_after(&tracker, -1);
+            tq_run_(&q, 900);
+            there = q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED] == 1u;
+            (void)tq_check_(&q, 0u, want, there ? 2u : 1u, true);
+            if (there) {
+                tq_check_handover_(&q);
+                through = true;
+            } else {
+                const TpItemEvent_ *lost = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_FAILED, 1u);
+                LNV_CHECK_OK(r);
+                LNV_CHECK(lost != NULL && lost->error == LNV_ERR_OUT_OF_MEMORY);
+                tq_check_alone_(&q, true);
+            }
+            tq_close_(&q);
+            lnv_tracking_allocator_stats(&tracker, &st);
+            LNV_CHECK_EQ_INT(st.live_bytes, 0u);
+            lnv_tracking_allocator_destroy(&tracker);
+        }
+        LNV_CHECK(through && n >= 3);
+    }
+}
+
+/* The loop ends for the next item, after the round that is heard. What the stream has of the round behind it goes. */
+static void test_queue_ends_the_loop(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 6; ++k) {
+        const int failed = lnv_test_current_failed();
+        const uint32_t a = k % 3 == 2 ? 2400u : 24000u; /* the stream holds 6 rounds of the short one */
+        const TqPart_ want[3] = { { 0u, 0, (int64_t)a, 0.0f }, { 0u, 0, (int64_t)a, 0.0f }, { 1u, 0, 24000, 0.0f } };
+        const TqPart_ last[2] = { { 0u, -1, (int64_t)a, 0.0f }, { 1u, 0, 24000, 0.0f } };
+        TpDesc_ d = {0};
+        uint32_t generation;
+        d.frames = a;
+        d.flags = (k < 3 ? LNV_MEDIA_PLAYER_MANUAL : 0u) | LNV_MEDIA_PLAYER_LOOP;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        generation = tp_pos_(&q.g).generation;
+        tq_run_(&q, k % 3 == 0 ? 600 : k % 3 == 1 ? 900 : 70);
+        if (k >= 3) tq_settle_(&q);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        tq_run_(&q, k % 3 == 0 ? 420 : k % 3 == 1 ? 130 : 50);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).generation, generation + 2u);
+        tq_run_(&q, 600);
+        if (k % 3 == 0) {
+            (void)tq_check_(&q, 0u, want, 3u, false);
+        } else {
+            uint32_t at = k % 3 == 1 ? 43200u : 3360u;
+            int64_t first = tq_check_(&q, tq_sync_(&q, at + 240u), last, k % 3 == 1 ? 2u : 1u, false);
+            LNV_CHECK(first >= (int64_t)(at % a) && first <= (int64_t)(at % a) + 960);
+        }
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* From A to B and back to A, to the frame, for as long as it is set; then on from B. */
+static void test_loop_range_is_seamless(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 6; ++k) {
+        const int failed = lnv_test_current_failed();
+        const bool part = k % 3 == 1; /* its times are those of the item */
+        const int64_t o = part ? 24000 : 0, a = 48 * 100, b = k % 3 == 2 ? 48 * 150 : 48 * 700;
+        TqPart_ want[12];
+        TpDesc_ d = {0};
+        LnvMediaPlayerItemDesc it = tq_desc_(0u, TP_MS(500), TP_MS(1500));
+        LnvMediaPosition pos;
+        uint32_t generation, n, i, rounds = k % 3 == 2 ? 10u : 2u, at;
+        d.frames = 48000u * 2u;
+        d.flags = k < 3 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        if (part) {
+            lnv_media_player_close(q.g.player);
+            LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.g.src, &it));
+        }
+        LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, a / 48 * 1000000, b / 48 * 1000000));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        generation = tp_pos_(&q.g).generation;
+        for (i = 0u; i < 12u; ++i) {
+            want[i].file = 0u;
+            want[i].from = i == 0u ? o : o + a;
+            want[i].to = o + b;
+            want[i].gain = 0.0f;
+        }
+        n = (uint32_t)(b + (int64_t)rounds * (b - a)) + 960u; /* 20 ms in one more round */
+        while (q.count < n) tq_render_(&q, 480u);
+        (void)tq_check_(&q, 0u, want, rounds + 1u, false);
+        pos = tp_pos_(&q.g);
+        LNV_CHECK_EQ_INT(pos.generation, generation + rounds + 1u);
+        LNV_CHECK_NEAR(pos.content_ns, a / 48 * 1000000 + TP_MS(20), 1000);
+
+        /* The next round is in the stream already; it is not heard. */
+        LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+        at = q.count;
+        tq_run_(&q, 2100);
+        want[0].from = -1;
+        want[0].to = part ? 48 * 1500 : 96000;
+        LNV_CHECK_NEAR(tq_check_(&q, tq_sync_(&q, at), want, 1u, true), o + a + 960, 480);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).generation, generation + rounds + 1u);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED], 0);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* Set while playing: before B it is kept although the stream has more than that already, behind B the item plays on. */
+static void test_loop_range_set_late(void)
+{
+    static TqRig_ q;
+    const TqPart_ in[3] = { { 0u, -1, 48 * 700, 0.0f }, { 0u, 48 * 200, 48 * 700, 0.0f }, { 0u, 48 * 200, 48 * 400, 0.0f } };
+    const TqPart_ behind[1] = { { 0u, 0, 96000, 0.0f } };
+    const TqPart_ to_end[3] = { { 0u, -1, 96000, 0.0f }, { 0u, 48 * 1800, 96000, 0.0f }, { 0u, 48 * 1800, 96000, 0.0f } };
+    const TqPart_ all[2] = { { 0u, 0, 96000, 0.0f }, { 0u, 0, 48 * 700, 0.0f } };
+    int k;
+    for (k = 0; k < 10; ++k) {
+        const int failed = lnv_test_current_failed();
+        TpDesc_ d = {0};
+        d.frames = 96000u;
+        d.flags = (k < 5 ? LNV_MEDIA_PLAYER_MANUAL : 0u) | (k % 5 == 4 ? LNV_MEDIA_PLAYER_LOOP : 0u);
+        LNV_REQUIRE(tq_open_(&q, &d));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        switch (k % 5) {
+        case 0: /* B is in the stream */
+            tq_run_(&q, 600);
+            LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(200), TP_MS(700)));
+            tq_run_(&q, 900);
+            LNV_CHECK_NEAR(tq_check_(&q, tq_sync_(&q, 48u * 600u + 1u), in, 3u, false), 48 * 600, 480);
+            break;
+        case 1: /* it is over already */
+            tq_run_(&q, 800);
+            LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(200), TP_MS(700)));
+            tq_run_(&q, 1400);
+            (void)tq_check_(&q, 0u, behind, 1u, true);
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+            break;
+        case 2: /* the end of the item is on its way */
+            tq_run_(&q, 1900);
+            LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(1800), TP_MS(2000)));
+            tq_run_(&q, 600);
+            LNV_CHECK_NEAR(tq_check_(&q, tq_sync_(&q, 48u * 1900u + 1u), to_end, 3u, false), 48 * 1900, 480);
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 0);
+            break;
+        case 3: /* a jump behind B, one in front of A, and one between them */
+            LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(200), TP_MS(700)));
+            tq_run_(&q, 100);
+            LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(1000), LNV_MEDIA_SEEK_EXACT));
+            tq_run_(&q, 500);
+            LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, TP_MS(1500), TP_MS(21));
+            LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(400), LNV_MEDIA_SEEK_EXACT));
+            tq_run_(&q, 500);
+            LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, TP_MS(400), TP_MS(21));
+            LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(0), LNV_MEDIA_SEEK_EXACT));
+            tq_run_(&q, 800);
+            LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, TP_MS(300), TP_MS(21));
+            break;
+        default: /* the whole item is looped, too: from its start on, B is reached and counts */
+            tq_run_(&q, 1000);
+            LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(200), TP_MS(700)));
+            tq_run_(&q, 2000);
+            (void)tq_check_(&q, 0u, all, 2u, false);
+            LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, TP_MS(500), TP_MS(11));
+            LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+            tq_run_(&q, 1700); /* and the item is looped again */
+            LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, TP_MS(200), TP_MS(21));
+            break;
+        }
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+static void test_loop_range_that_is_refused(void)
+{
+    static TqRig_ q;
+    TpDesc_ d = {0};
+    d.frames = 48000u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    LNV_CHECK_EQ_INT(lnv_media_player_set_loop_range(NULL, 0, TP_MS(100)), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_player_set_loop_range(q.g.player, 0, TP_MS(49)), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_player_set_loop_range(q.g.player, -1, TP_MS(100)), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_player_set_loop_range(q.g.player, TP_MS(500), TP_MS(400)), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_player_set_loop_range(q.g.player, TP_MS(500), 0), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_player_set_loop_range(q.g.player, TP_MS(500), INT64_MIN), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_player_set_loop_range(q.g.player, TP_MS(500), TP_MS(1001)), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(950), TP_MS(1000)));
+    LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+    lnv_media_player_close(q.g.player);
+    LNV_CHECK_EQ_INT(lnv_media_player_set_loop_range(q.g.player, 0, TP_MS(100)), LNV_ERR_PRECONDITION);
+    tq_close_(&q);
+
+    d.file = NULL;
+    d.unseekable = true;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    LNV_CHECK_EQ_INT(lnv_media_player_set_loop_range(q.g.player, 0, TP_MS(100)), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+    tq_close_(&q);
+}
+
+/* The range comes first: the next item waits until it is lifted, and has none of its own. */
+static void test_loop_range_and_the_next(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 4; ++k) {
+        const int failed = lnv_test_current_failed();
+        const TqPart_ in[3] = { { 0u, 0, 19200, 0.0f }, { 0u, 9600, 19200, 0.0f }, { 0u, 9600, 19200, 0.0f } };
+        const TqPart_ out[2] = { { 0u, -1, 24000, 0.0f }, { 1u, 0, 24000, 0.0f } };
+        TpDesc_ d = {0};
+        uint32_t at;
+        d.frames = 24000u;
+        d.flags = k < 2 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        if (k % 2 == 0) LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(200), TP_MS(400)));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 500);
+        if (k % 2 == 1) LNV_CHECK_OK(tq_queue_(&q, 1u));
+        tq_run_(&q, 500);
+        (void)tq_check_(&q, 0u, in, 3u, false);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+        LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+        at = q.count;
+        tq_run_(&q, 1000);
+        (void)tq_check_(&q, tq_sync_(&q, at), out, 2u, true);
+        tq_check_handover_(&q);
+        tq_close_(&q);
+
+        /* Set when the next item is in the stream already. */
+        d.file = NULL;
+        d.frames = 48000u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 900);
+        LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(200), TP_MS(950)));
+        tq_run_(&q, 300);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+        LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, TP_MS(450), TP_MS(21));
+        LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+        tq_run_(&q, 600);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+        tq_run_(&q, 600);
+        tq_check_handover_(&q);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* Without sound, and with pictures, the range is kept as well. */
+static void test_loop_range_without_sound(void)
+{
+    static TqRig_ q;
+    int k, i;
+    for (k = 0; k < 4; ++k) {
+        const int failed = lnv_test_current_failed();
+        TpDesc_ d = {0};
+        uint32_t generation;
+        d.frames = 48000u;
+        d.flags = k < 2 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        d.no_output = k % 2 == 0;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 4.0f));
+        LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(100), TP_MS(300)));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        generation = tp_pos_(&q.g).generation;
+        for (i = 0; i < 300; ++i) {
+            if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+            LNV_CHECK(tp_pos_(&q.g).content_ns <= TP_MS(500));
+            lnv_sleep_ns(1000000ULL);
+        }
+        LNV_CHECK(tp_pos_(&q.g).generation >= generation + 3u); /* 1200 ms or more, 200 each */
+        LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+        for (i = 0; i < 2000 && q.g.ev[LNV_MEDIA_EVENT_ENDED] == 0u; ++i) {
+            if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+            tp_drain_(&q.g);
+            lnv_sleep_ns(1000000ULL);
+        }
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED], 0);
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, TP_MS(1000));
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* The worker is looking for a place in the file when the owner changes his mind. */
+static void test_owner_acts_while_the_loop_goes_back(void)
+{
+    static TqRig_ q;
+    int k, i;
+    for (k = 0; k < 5; ++k) {
+        const int failed = lnv_test_current_failed();
+        const TqPart_ on[2] = { { 0u, -1, 48000, 0.0f }, { 1u, 0, 24000, 0.0f } };
+        TpDesc_ d = {0};
+        uint32_t at;
+        d.frames = 48000u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        LNV_CHECK_OK(lnv_media_player_on_device_lost(q.g.player)); /* the worker stops; its decoder can be wrapped */
+        tp_wrap_decoder_(&q.g, d.frames);
+        LNV_CHECK_OK(lnv_media_player_on_device_restored(q.g.player));
+        if (k != 4) LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(200), TP_MS(600)));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        (void)tp_pos_(&q.g);
+        lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 1u, LNV_ORDER_RELEASE);
+        q.hungry = true;
+        for (i = 0; i < 3000 && lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE) == 0u; ++i) {
+            if (q.count < 48u * 500u) tq_run_(&q, 10);
+            lnv_sleep_ns(1000000ULL);
+        }
+        LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE), 1);
+        at = q.count;
+        if (k == 0 || k == 4) LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+        if (k == 1) {
+            LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+            LNV_CHECK_OK(lnv_media_player_clear_next(q.g.player));
+        }
+        if (k == 2) {
+            LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+            LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(700), LNV_MEDIA_SEEK_EXACT));
+        }
+        if (k == 3) {
+            LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+            tp_change_output_(&q.g, tp_standard_(&q.g, 0));
+        }
+        lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 0u, LNV_ORDER_RELEASE);
+        for (i = 0; i < 3000 && (tq_sync_(&q, at) == q.count); ++i) {
+            tq_run_(&q, 10);
+            lnv_sleep_ns(2000000ULL);
+        }
+        q.hungry = false;
+        tq_run_(&q, 1300);
+        (void)tq_check_(&q, tq_sync_(&q, k == 2 ? at + 240u : at), on, k == 1 || k == 4 ? 1u : 2u, true);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* The same while it looks for the start of the next part of the file, and while the next file goes back to its start. */
+static void test_owner_acts_while_the_next_is_placed(void)
+{
+    static TqRig_ q;
+    int k, i;
+    for (k = 0; k < 6; ++k) {
+        const int failed = lnv_test_current_failed();
+        const bool shared = k < 3;
+        const TqPart_ on[2] = { { 0u, -1, 48000, 0.0f }, { shared ? 0u : 1u, shared ? 9600 : 0, 24000, 0.0f } };
+        TpDesc_ d = {0};
+        LnvMediaPlayerItemDesc it = tq_desc_(1u, shared ? TP_MS(200) : 0, shared ? TP_MS(500) : 0);
+        uint32_t at;
+        d.frames = 48000u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        LNV_CHECK_OK(lnv_media_player_queue_next(q.g.player, shared ? q.g.src : q.src[1], &it));
+        if (!shared) lnv_sleep_ns(100000000ULL); /* it is ready */
+        LNV_CHECK_OK(lnv_media_player_on_device_lost(q.g.player));
+        LNV_REQUIRE(shared || q.src[1]->active_decoder != NULL);
+        tp_wrap_source_(shared ? q.g.src : q.src[1], 48000u);
+        LNV_CHECK_OK(lnv_media_player_on_device_restored(q.g.player));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        (void)tp_pos_(&q.g);
+        lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 1u, LNV_ORDER_RELEASE);
+        if (!shared) { /* it is in the stream, and has to go back */
+            tq_run_(&q, 900);
+            LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(300), LNV_MEDIA_SEEK_EXACT));
+        }
+        for (i = 0; i < 3000 && lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE) == 0u; ++i) {
+            if (shared && q.count < 48u * 900u) tq_run_(&q, 10);
+            else (void)tp_pos_(&q.g);
+            lnv_sleep_ns(1000000ULL);
+        }
+        LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE), 1);
+        at = q.count;
+        if (!shared) {
+            tq_run_(&q, 300); /* the current one does not wait for that */
+            LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, TP_MS(600), TP_MS(31));
+        }
+        if (k % 3 == 1) {
+            LnvResult r = lnv_media_player_clear_next(q.g.player);
+            if (shared) LNV_CHECK_EQ_INT(r, LNV_ERR_PRECONDITION);
+            else LNV_CHECK_OK(r);
+        }
+        if (k % 3 == 2) tp_change_output_(&q.g, tp_standard_(&q.g, 0));
+        q.hungry = shared;
+        lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 0u, LNV_ORDER_RELEASE);
+        if (shared) {
+            lnv_sleep_ns(50000000ULL);
+            for (i = 0; i < 3000 && k % 3 == 2 && tq_sync_(&q, at) == q.count; ++i) {
+                tq_run_(&q, 10);
+                lnv_sleep_ns(2000000ULL);
+            }
+        }
+        q.hungry = false;
+        tq_run_(&q, 1500);
+        (void)tq_check_(&q, tq_sync_(&q, at + (k % 3 == 2 ? 48u * 310u : 240u) * (shared ? 0u : 1u)), on, k == 4 ? 1u : 2u, true);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+        tq_wait_released_(&q, 1u);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_FAILED], 0);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* Without sound the clock goes on while the decoder is being placed, also into the next item. Then it does not matter
+ * whether the one before could be placed. */
+static void test_the_next_begins_during_a_restart(void)
+{
+    static TqRig_ q;
+    int k, i;
+    for (k = 0; k < 2; ++k) {
+        const int failed = lnv_test_current_failed();
+        const TqPart_ want[1] = { { 1u, -1, 48000 * 3, 0.0f } };
+        TpDesc_ d = {0};
+        int64_t at_ns, first;
+        uint32_t at;
+        d.frames = 48000u * 2u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 48000u * 3u, false);
+        LNV_CHECK_OK(lnv_media_player_on_device_lost(q.g.player));
+        tp_wrap_decoder_(&q.g, d.frames);
+        LNV_CHECK_OK(lnv_media_player_on_device_restored(q.g.player));
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 1900); /* the next one is in the stream */
+        LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 4.0f));
+        lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 1u, LNV_ORDER_RELEASE);
+        tp_change_output_(&q.g, tp_standard_(&q.g, 0));
+        for (i = 0; i < 2000 && lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(1000000ULL);
+        LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE), 1);
+        for (i = 0; i < 200 && tp_pos_(&q.g).item_id == 0u; ++i) lnv_sleep_ns(1000000ULL);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+        if (k == 1) g_tp_faults_.total_frames = 0u;
+        lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 0u, LNV_ORDER_RELEASE);
+        lnv_sleep_ns(50000000ULL);
+        LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.0f));
+        at_ns = tp_pos_(&q.g).content_ns;
+        LNV_CHECK(at_ns < TP_MS(2500));
+        at = q.count;
+        tq_run_(&q, 3200);
+        first = tq_check_(&q, tq_sync_(&q, at), want, 1u, true);
+        LNV_CHECK(first >= at_ns * 48 / 1000000 - 48 && first <= at_ns * 48 / 1000000 + 960);
+        tq_check_handover_(&q);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* The states that something else has to end first. */
+static void test_queue_over_other_events(void)
+{
+    static TqRig_ q;
+    const TqPart_ want[2] = { { 0u, -1, 48000, 0.0f }, { 1u, 0, 24000, 0.0f } };
+    int k;
+    for (k = 0; k < 10; ++k) {
+        const int failed = lnv_test_current_failed();
+        TpDesc_ d = {0};
+        uint32_t at;
+        d.frames = 48000u;
+        d.flags = k < 5 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 900); /* the next one is in the stream */
+        at = q.count;
+        switch (k % 5) {
+        case 0:
+            LNV_CHECK_OK(lnv_media_player_on_device_lost(q.g.player));
+            if (q.g.manual) (void)lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX);
+            LNV_CHECK_OK(lnv_media_player_on_device_restored(q.g.player));
+            break;
+        case 1:
+            LNV_CHECK_OK(lnv_media_player_stop(q.g.player));
+            LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, 0);
+            LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+            break;
+        case 2:
+            LNV_CHECK_OK(lnv_media_player_select_audio_track(q.g.player, 0u));
+            LNV_CHECK_EQ_INT(lnv_media_player_select_audio_track(q.g.player, UINT32_MAX), LNV_ERR_UNSUPPORTED);
+            break;
+        case 3: /* a source that is free although the player stands still */
+            LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(100), LNV_MEDIA_SEEK_EXACT));
+            if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+            else lnv_sleep_ns(100000000ULL);
+            LNV_CHECK_OK(lnv_media_player_on_device_lost(q.g.player));
+            LNV_CHECK_OK(lnv_media_player_clear_next(q.g.player));
+            tp_drain_(&q.g);
+            tq_wait_released_(&q, 1u);
+            LNV_CHECK_OK(lnv_media_player_on_device_restored(q.g.player));
+            break;
+        default:
+            LNV_CHECK_OK(lnv_media_player_pause(q.g.player));
+            tq_run_(&q, 100);
+            LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+            break;
+        }
+        tq_run_(&q, 1800);
+        (void)tq_check_(&q, tq_sync_(&q, at + (k % 5 == 4 ? 4800u : 0u) + 240u), want, k % 5 == 3 ? 1u : 2u, true);
+        if (k % 5 == 3) tq_check_alone_(&q, true);
+        else tq_check_handover_(&q);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* What the header says is not always what the decoder gives. An item that fits must not be refused for its header, and one
+ * that does not is found out when it is opened. */
+static void test_queue_format_of_the_decoder(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 4; ++k) {
+        const int failed = lnv_test_current_failed();
+        TpDesc_ d = {0}, f = {0};
+        const TpItemEvent_ *lost;
+        d.rate = 44100u;
+        d.frames = 44100u;
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        d.bitperfect = k == 3;
+        if (k < 2 ? !tp_use_fixture_(&f, "chirp_heaac_44100.m4a", k == 0) : !tp_use_wrong_alac_(&f, 2u, 44100u)) return;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        q.wav[1] = f.file;
+        q.mem[1].data = f.file;
+        q.mem[1].size = f.file_size;
+        q.src[1] = tq_source_(q.g.ctx, &q.mem[1], false);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 2200);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+        lost = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_FAILED, 1u);
+        if (k < 2 && lost == NULL) { /* two channels, at twice the rate that the header gives */
+            tq_check_handover_(&q);
+            LNV_CHECK_NEAR((double)q.g.ended_ns, 2.0e9, 4.0e7);
+        } else { /* one channel: another stream, which is step 3 of RFC-0036 */
+            LNV_CHECK(lost != NULL);
+            if (lost != NULL) LNV_CHECK_EQ_INT(lost->error, k == 3 ? LNV_ERR_UNSUPPORTED : LNV_ERR_NOT_IMPLEMENTED);
+            tq_check_alone_(&q, true);
+        }
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* The same without sound: the clock stands at the end of the current item, and then the next one begins at its start. */
+static void test_queue_from_a_slow_server_without_sound(void)
+{
+    static TqRig_ q;
+    int k, i;
+    for (k = 0; k < 3; ++k) {
+        const int failed = lnv_test_current_failed();
+        TpDesc_ d = {0};
+        LnvMediaPosition pos;
+        int64_t at_ns = 0;
+        d.frames = 48u * 300u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        if (k == 2) { /* a file that does not say how long it is */
+            lnv_media_player_close(q.g.player);
+            q.g.src->track.duration_ns = 0;
+            LNV_CHECK_OK(lnv_media_player_open(q.g.player, q.g.src));
+        }
+        tq_add_(&q, 1u, 48000u, 48u * 400u, false);
+        lnv_atomic_store_u32(&q.mem[1].hold_at, 1u, LNV_ORDER_RELEASE);
+        LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 4.0f));
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        lnv_sleep_ns(300000000ULL);
+        pos = tp_pos_(&q.g);
+        LNV_CHECK_EQ_U64(pos.item_id, 0u);
+        LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_PLAYING);
+        LNV_CHECK_EQ_INT(pos.content_ns, TP_MS(300));
+        if (k == 1) LNV_CHECK_OK(lnv_media_player_clear_next(q.g.player));
+        lnv_atomic_store_u32(&q.mem[1].hold_at, 0u, LNV_ORDER_RELEASE);
+        for (i = 0; i < 3000 && (k != 1 ? at_ns == 0 : q.g.ev[LNV_MEDIA_EVENT_ENDED] == 0u); ++i) {
+            pos = tp_pos_(&q.g);
+            if (pos.item_id == 1u) at_ns = pos.content_ns + 1;
+            tp_drain_(&q.g);
+            lnv_sleep_ns(1000000ULL);
+        }
+        LNV_CHECK(at_ns < TP_MS(250)); /* not the 1200 ms that have passed */
+        for (i = 0; i < 3000 && q.g.ev[LNV_MEDIA_EVENT_ENDED] == 0u; ++i) {
+            tp_drain_(&q.g);
+            lnv_sleep_ns(1000000ULL);
+        }
+        if (k != 1) tq_check_handover_(&q);
+        else tq_check_alone_(&q, true);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* Back at 1x just before the seam: what the stretcher held is decoded again, of both items if need be. */
+static void test_queue_and_back_to_1x(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 4; ++k) {
+        const int failed = lnv_test_current_failed();
+        const TqPart_ want[2] = { { 0u, -1, 96000, 0.0f }, { 1u, 0, 24000, 0.0f } };
+        TpDesc_ d = {0};
+        int64_t at_ns, first;
+        uint32_t at;
+        int i;
+        d.frames = 96000u;
+        d.flags = k < 2 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.5f));
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        for (i = 0; i < 300 && tp_pos_(&q.g).content_ns < TP_MS(k % 2 == 0 ? 1000 : 1900); ++i) tq_run_(&q, 10);
+        LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.0f));
+        at_ns = tp_pos_(&q.g).content_ns;
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+        at = q.count;
+        tq_run_(&q, 1700);
+        first = tq_check_(&q, tq_sync_(&q, at + 240u), want, 2u, true);
+        LNV_CHECK(first >= at_ns * 48 / 1000000 && first <= at_ns * 48 / 1000000 + 1000);
+        tq_check_handover_(&q);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* A server that does not answer until it is told to stop, or for three seconds. */
+static LnvAtomicU32 g_tq_told_to_stop_;
+
+static void tq_cancel_seek_(void *user)
+{
+    (void)user;
+    lnv_atomic_store_u32(&g_tq_told_to_stop_, 1u, LNV_ORDER_RELEASE);
+    lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 0u, LNV_ORDER_RELEASE);
+}
+
+static void tq_answer_in_the_end_(void *user)
+{
+    int i;
+    (void)user;
+    for (i = 0; i < 300 && lnv_atomic_load_u32(&g_tq_told_to_stop_, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(10000000ULL);
+    lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 0u, LNV_ORDER_RELEASE);
+}
+
+/* Another output while there is no sound: the worker looks for the place in the first item. The clock does not wait for
+ * that, so that the next one is the current one meanwhile. close() has to end the read of the first one all the same. */
+static void test_close_while_the_item_before_is_read(void)
+{
+    static TqRig_ q;
+    TpDesc_ d = {0};
+    LnvThread *thread = NULL;
+    int i;
+    d.frames = 48000u;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 48000u, 96000u, false);
+    LNV_CHECK_OK(tq_queue_(&q, 1u));
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    tq_run_(&q, 900);
+    tq_settle_(&q); /* the next one is in the stream */
+    LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 2.5f));
+    tp_wrap_decoder_(&q.g, UINT64_MAX);
+    q.g.src->reader.custom.cancel = tq_cancel_seek_;
+    lnv_atomic_store_u32(&g_tq_told_to_stop_, 0u, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 1u, LNV_ORDER_RELEASE);
+    tp_change_output_(&q.g, tp_standard_(&q.g, 0));
+    for (i = 0; i < 3000 && lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE), 1);
+    for (i = 0; i < 3000 && tp_pos_(&q.g).item_id == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+    LNV_REQUIRE(lnv_thread_create(NULL, tq_answer_in_the_end_, NULL, "later", &thread) == LNV_OK);
+    lnv_media_player_close(q.g.player);
+    LNV_CHECK_EQ_INT(lnv_atomic_exchange_u32(&g_tq_told_to_stop_, 1u, LNV_ORDER_ACQ_REL), 1);
+    lnv_thread_join(thread);
+    tq_close_(&q);
+}
+
+/* Without an output the decoder goes on for the clock. Selecting the track again must not take it away: there would be
+ * nothing to open another one for, and the next item, which has one, would be over as soon as it begins. */
+static void test_track_selected_again_without_output(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 2; ++k) {
+        const int failed = lnv_test_current_failed();
+        TpDesc_ d = {0};
+        LnvAudioOutput *old;
+        int64_t began_ns = 0, over_ns = 0;
+        uint32_t generation;
+        int i;
+        d.frames = 24000u;
+        d.flags = k == 0 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 100);
+        tq_settle_(&q);
+        old = q.g.out;
+        LNV_CHECK_OK(lnv_media_player_set_audio_output(q.g.player, NULL, K_TP_MASTER_));
+        lnv_audio_output_close(old);
+        q.g.out = NULL;
+        generation = tp_pos_(&q.g).generation;
+        LNV_CHECK_OK(lnv_media_player_select_audio_track(q.g.player, 0u));
+        LNV_CHECK(tp_pos_(&q.g).generation > generation);
+        for (i = 0; i < 3000 && over_ns == 0; ++i) {
+            if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+            tp_drain_(&q.g);
+            if (began_ns == 0 && q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED] != 0u) began_ns = lnv_time_now_ns();
+            if (q.g.ev[LNV_MEDIA_EVENT_ENDED] != 0u) over_ns = lnv_time_now_ns();
+            lnv_sleep_ns(1000000ULL);
+        }
+        LNV_CHECK(began_ns != 0 && over_ns - began_ns > TP_MS(400)); /* it is 500 ms long */
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* A stream waits as the next item, and its first sound is decoded. A BITPERFECT output needs another decoder, but the output
+ * is the mixer again before anybody has got to that: the stream is still whole. If somebody has, it cannot follow. */
+static void test_queue_a_stream_and_bitperfect_and_back(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 6; ++k) { /* back at once, by way of no output, after a while; MANUAL, with a worker */
+        const int failed = lnv_test_current_failed();
+        TpDesc_ d = {0};
+        int64_t first = -1;
+        uint32_t i, from;
+        d.frames = 48000u;
+        d.flags = k < 3 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, true);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 100);
+        tq_settle_(&q); /* it is ready */
+        tp_change_output_(&q.g, tp_new_output_(&q.g, LNV_AUDIO_MODE_BITPERFECT, LNV_AUDIO_FMT_S16, 48000u, 0));
+        if (k % 3 == 1) LNV_CHECK_OK(lnv_media_player_set_audio_output(q.g.player, NULL, K_TP_MASTER_));
+        if (k == 2) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+        if (k == 5) tq_settle_(&q);
+        tp_change_output_(&q.g, tp_standard_(&q.g, 0));
+        from = q.count;
+        tq_run_(&q, 1700);
+        for (i = from; i < q.count && first < 0; ++i) {
+            const int64_t n = tq_number_(&q, i, 1.0f);
+            if (n >= 0 && (n >> 22) == 1) first = n & 0x3fffff;
+        }
+        if (tq_event_(&q, LNV_MEDIA_EVENT_ITEM_FAILED, 1u) != NULL) {
+            LNV_CHECK(k != 0 && k != 1);
+            LNV_CHECK(first < 0);
+        } else {
+            LNV_CHECK(k != 2);
+            LNV_CHECK_EQ_INT(first, 0);
+        }
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* With LOOP a short next item is in the stream several times before it is heard. If it cannot go back to its start, that is
+ * not an item that cannot follow, but an error of the playback once it begins. */
+static void test_short_item_that_cannot_loop(void)
+{
+    static TqRig_ q;
+    const TqPart_ want[1] = { { 0u, 0, 48000, 0.0f } };
+    const TpItemEvent_ *began;
+    TpDesc_ d = {0};
+    d.frames = 48000u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL | LNV_MEDIA_PLAYER_LOOP;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 48000u, 4800u, false);
+    LNV_CHECK_OK(tq_queue_(&q, 1u));
+    LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+    LNV_REQUIRE(q.src[1]->active_decoder != NULL); /* it is ready */
+    tp_wrap_source_(q.src[1], 0u);                 /* from now on every jump fails */
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    tq_run_(&q, 1500);
+    (void)tq_check_(&q, 0u, want, 1u, false);
+    began = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_STARTED, 1u);
+    LNV_REQUIRE(began != NULL);
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_FAILED], 0);
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 1);
+    LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_ERROR);
+    LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+    tq_close_(&q);
+}
+
+/* A change to BITPERFECT opens the file anew. Meanwhile the clock goes on, without sound also into the next item: then it
+ * is the next file that has to be opened. */
+static void test_queue_and_a_slow_output_change(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 2; ++k) {
+        const int failed = lnv_test_current_failed();
+        const bool shared = k == 1;
+        const TqPart_ want[1] = { { shared ? 0u : 1u, -1, shared ? 48 * 1000 : 96000, 0.0f } };
+        TpDesc_ d = {0};
+        LnvMediaPlayerItemDesc it = tq_desc_(1u, 0, shared ? TP_MS(1000) : 0);
+        TqLater_ later;
+        LnvThread *thread = NULL;
+        LnvAudioOutput *hifi;
+        int64_t at_ns, first;
+        uint32_t at;
+        d.frames = 48000u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 96000u, false);
+        LNV_CHECK_OK(lnv_media_player_queue_next(q.g.player, shared ? q.g.src : q.src[1], &it));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 900);
+        tq_settle_(&q); /* the next one is in the stream */
+        LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 2.5f));
+        hifi = tp_new_output_(&q.g, LNV_AUDIO_MODE_BITPERFECT, LNV_AUDIO_FMT_S16, 48000u, 0);
+        lnv_atomic_store_u32(&q.g.mem.hold_at, 1u, LNV_ORDER_RELEASE);
+        later.mem = &q.g.mem;
+        later.ms = 100; /* 250 ms of the items */
+        lnv_atomic_store_u32(&later.done, 0u, LNV_ORDER_RELAXED);
+        LNV_REQUIRE(lnv_thread_create(NULL, tq_release_later_, &later, "later", &thread) == LNV_OK);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+        tp_change_output_(&q.g, hifi);
+        lnv_thread_join(thread);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+        LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.0f));
+        at_ns = tp_pos_(&q.g).content_ns;
+        LNV_CHECK(at_ns > 0 && at_ns < TP_MS(900));
+        at = q.count;
+        tq_run_(&q, 2200);
+        first = tq_check_(&q, tq_sync_(&q, at), want, 1u, true);
+        LNV_CHECK(first >= at_ns * 48 / 1000000 - 48 && first <= at_ns * 48 / 1000000 + 960);
+        tq_check_handover_(&q);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* Opened without an output nothing is decoded. The first output brings the sound, and the next item gets it as well. */
+static void test_queue_before_the_first_output(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 4; ++k) {
+        const int failed = lnv_test_current_failed();
+        const bool shared = k % 2 == 1;
+        const TqPart_ want[2] = { { 0u, 4800, 24000, 0.0f }, { shared ? 0u : 1u, shared ? 9600 : 0, shared ? 19200 : 24000, 0.0f } };
+        TpDesc_ d = {0};
+        LnvMediaPlayerItemDesc it = tq_desc_(0u, TP_MS(100), TP_MS(500));
+        LnvAudioOutput *out;
+        d.frames = 48000u;
+        d.no_output = true;
+        d.flags = k < 2 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        lnv_media_player_close(q.g.player);
+        LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.g.src, &it));
+        it = tq_desc_(1u, shared ? TP_MS(200) : 0, shared ? TP_MS(400) : 0);
+        LNV_CHECK_OK(lnv_media_player_queue_next(q.g.player, shared ? q.g.src : q.src[1], &it));
+        if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+        else lnv_sleep_ns(20000000ULL);
+        out = tp_standard_(&q.g, 0);
+        LNV_CHECK_OK(lnv_media_player_set_audio_output(q.g.player, out, K_TP_MASTER_));
+        tp_listen_(&q.g, out);
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 1200);
+        (void)tq_check_(&q, 0u, want, 2u, true);
+        tq_check_handover_(&q);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* A stream has only one direction. Parts that follow, also with something between them, can be played; others cannot. */
+static void test_queue_parts_of_a_stream(void)
+{
+    static TqRig_ q;
+    const TqPart_ want[2] = { { 0u, 48 * 100, 48 * 500, 0.0f }, { 0u, 48 * 700, 48 * 1000, 0.0f } };
+    int k;
+    for (k = 0; k < 3; ++k) {
+        const int failed = lnv_test_current_failed();
+        TpDesc_ d = {0};
+        LnvMediaPlayerItemDesc it = tq_desc_(0u, TP_MS(100), TP_MS(500));
+        d.frames = 48000u;
+        d.unseekable = true;
+        d.flags = k == 0 ? 0u : LNV_MEDIA_PLAYER_MANUAL;
+        d.no_output = true; /* or its first part would be read before it is closed */
+        LNV_REQUIRE(tq_open_(&q, &d));
+        lnv_media_player_close(q.g.player);
+        tp_listen_(&q.g, tp_standard_(&q.g, 0));
+        LNV_CHECK_OK(lnv_media_player_set_audio_output(q.g.player, q.g.out, K_TP_MASTER_));
+        LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.g.src, &it));
+        it = tq_desc_(1u, TP_MS(400), TP_MS(600));
+        LNV_CHECK_EQ_INT(lnv_media_player_queue_next(q.g.player, q.g.src, &it), LNV_ERR_UNSUPPORTED);
+        it = tq_desc_(1u, TP_MS(700), 0);
+        LNV_CHECK_OK(lnv_media_player_queue_next(q.g.player, q.g.src, &it));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 300);
+        if (k == 2) { /* the second part is in the stream, and lost with it */
+            uint32_t at = q.count;
+            tp_change_output_(&q.g, tp_standard_(&q.g, 0));
+            tq_run_(&q, 600);
+            LNV_CHECK_EQ_U64(tq_sync_(&q, at), q.count); /* the first one had been read, too */
+            LNV_CHECK(tq_event_(&q, LNV_MEDIA_EVENT_ITEM_FAILED, 1u) != NULL);
+            LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, TP_MS(400));
+            tq_check_alone_(&q, true);
+        } else {
+            tq_run_(&q, 600);
+            (void)tq_check_(&q, 0u, want, 2u, true);
+            it = tq_desc_(2u, 0, 0);
+            tq_check_handover_(&q);
+        }
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* What has pictures cannot be cut or queued (RFC-0019 leaves that to later), but its sound can when they are off. */
+static void test_queue_and_films(void)
+{
+#if !defined(LNV_TEST_MEDIA_PLATFORM)
+    printf("  [skip] no platform decoder for AAC\n");
+#else
+    static TqRig_ q;
+    TpDesc_ d = {0};
+    LnvMediaSource *film = NULL;
+    LnvMediaPlayerItemDesc it = tq_desc_(1u, TP_MS(100), TP_MS(600));
+    LnvMediaSubtitleTrack *subs = NULL;
+    static const char k_srt[] = "1\n00:00:00,000 --> 00:00:01,000\nHello\n";
+    uint32_t generation;
+    int i;
+    d.rate = 44100u;
+    d.frames = 22050u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    LNV_REQUIRE(lnv_media_source_open_fs(q.g.ctx, NULL, LNV_MEDIA_FIXTURES_DIR "/av1_aac_numbered.mp4", NULL, &film) == LNV_OK);
+    if (film->track_count == 0u) {
+        printf("  [skip] no decoder for the AAC track\n");
+        lnv_media_source_destroy(film);
+        tq_close_(&q);
+        return;
+    }
+    LNV_CHECK_EQ_INT(lnv_media_player_open_item(q.g.player, film, &it), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_READY); /* the song is still open */
+    LNV_CHECK_EQ_INT(lnv_media_player_queue_next(q.g.player, film, &it), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_media_player_open(q.g.player, film)); /* its sound has one channel, so the song cannot be before it */
+    LNV_CHECK_EQ_INT(lnv_media_player_queue_next(q.g.player, film, &it), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_media_player_select_video_track(q.g.player, UINT32_MAX));
+    LNV_CHECK_OK(lnv_media_player_queue_next(q.g.player, film, &it));
+    LNV_CHECK_EQ_INT(lnv_media_player_select_video_track(q.g.player, 0u), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    LNV_CHECK_OK(lnv_media_player_seek(q.g.player, tp_pos_(&q.g).duration_ns - TP_MS(100), LNV_MEDIA_SEEK_EXACT));
+    tq_run_(&q, 400);
+    LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+    LNV_CHECK_EQ_INT(tp_pos_(&q.g).duration_ns, TP_MS(500));
+    LNV_CHECK_EQ_INT(lnv_media_player_select_video_track(q.g.player, 0u), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_media_subtitle_open_memory(q.g.ctx, k_srt, sizeof(k_srt) - 1u, LNV_MEDIA_SUBTITLE_SRT, &subs));
+    LNV_CHECK_EQ_INT(lnv_media_player_set_subtitle_track(q.g.player, subs), LNV_ERR_UNSUPPORTED);
+    tq_run_(&q, 600);
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+
+    /* The film as a whole: nothing follows it, and a loop in it is made of jumps, for the pictures as well. */
+    LNV_CHECK_OK(lnv_media_player_open(q.g.player, q.g.src));
+    LNV_CHECK_OK(lnv_media_player_set_subtitle_track(q.g.player, subs));
+    it = tq_desc_(0u, 0, TP_MS(200));
+    LNV_CHECK_EQ_INT(lnv_media_player_open_item(q.g.player, film, &it), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_media_player_open(q.g.player, film));
+    LNV_CHECK_EQ_INT(lnv_media_player_queue_next(q.g.player, q.g.src, NULL), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(400), TP_MS(800)));
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    generation = tp_pos_(&q.g).generation;
+    for (i = 0; i < 220; ++i) {
+        LnvMediaPresentedFrame f;
+        LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 4u, UINT32_MAX));
+        memset(&f, 0, sizeof(f));
+        LNV_CHECK_OK(lnv_media_player_acquire_frame(q.g.player, 0, &f));
+        LNV_CHECK(!f.changed || f.pts_ns < TP_MS(840));
+        LNV_CHECK(i < 100 || !f.changed || f.pts_ns >= TP_MS(360));
+        tq_render_(&q, 441u);
+        LNV_CHECK(tp_pos_(&q.g).content_ns <= TP_MS(815));
+    }
+    LNV_CHECK(tp_pos_(&q.g).generation - generation >= 3u && tp_pos_(&q.g).generation - generation <= 5u); /* 2.2 s */
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED], 1); /* that was the one above */
+
+    /* Without the pictures it goes on, now without a gap. The stream has sound from behind B when they go off. */
+    for (i = 0; i < 200 && (tp_pos_(&q.g).content_ns < TP_MS(650) || tp_pos_(&q.g).content_ns > TP_MS(750)); ++i) {
+        LnvMediaPresentedFrame f;
+        LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 4u, UINT32_MAX));
+        LNV_CHECK_OK(lnv_media_player_acquire_frame(q.g.player, 0, &f));
+        tq_render_(&q, 441u);
+    }
+    LNV_CHECK_OK(lnv_media_player_select_video_track(q.g.player, UINT32_MAX));
+    for (i = 0; i < 40; ++i) {
+        tq_run_(&q, 10);
+        LNV_CHECK(tp_pos_(&q.g).content_ns <= TP_MS(801));
+    }
+    generation = tp_pos_(&q.g).generation;
+    q.g.peak = 0.0f;
+    tq_run_(&q, 1000);
+    LNV_CHECK(tp_pos_(&q.g).generation - generation >= 2u && tp_pos_(&q.g).generation - generation <= 3u);
+    LNV_CHECK(tp_pos_(&q.g).content_ns <= TP_MS(800));
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+    lnv_media_player_destroy(q.g.player);
+    q.g.player = NULL;
+    lnv_media_source_destroy(film);
+    lnv_media_subtitle_destroy(subs);
+    tq_close_(&q);
+#endif
+}
+
+/* What a display asks for is a little later than now. The answer is about the current item, also just before the next one
+ * begins, and just before a loop goes back. */
+static void test_a_question_about_after_the_seam(void)
+{
+    static TqRig_ q;
+    static const char k_srt[] = "1\n00:00:00,500 --> 00:00:00,520\nback\n\n2\n00:00:00,610 --> 00:00:00,900\nbehind B\n\n"
+                                "3\n00:00:01,001 --> 00:00:02,000\nbehind the end\n";
+    LnvMediaSubtitleTrack *subs = NULL;
+    LnvMediaSubtitleCue cue;
+    TpDesc_ d = {0};
+    uint32_t n = 9u;
+    d.frames = 48000u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 48000u, 48000u, false);
+    LNV_CHECK_OK(lnv_media_subtitle_open_memory(q.g.ctx, k_srt, sizeof(k_srt) - 1u, LNV_MEDIA_SUBTITLE_SRT, &subs));
+    LNV_CHECK_OK(lnv_media_player_set_subtitle_track(q.g.player, subs));
+    LNV_CHECK_OK(tq_queue_(&q, 1u));
+    LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(500), TP_MS(600)));
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    tq_run_(&q, 590);
+    LNV_CHECK_OK(lnv_media_player_active_subtitles(q.g.player, tp_pos_(&q.g).host_time_ns + TP_MS(15), &cue, 1u, &n));
+    LNV_CHECK_EQ_INT(n, 1);
+    if (n == 1u) LNV_CHECK_EQ_INT(cue.start_ns, TP_MS(500));
+    LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, TP_MS(590), 1000);
+    LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+    while (tp_pos_(&q.g).content_ns < TP_MS(985)) tq_run_(&q, 10);
+    LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+    LNV_CHECK_OK(lnv_media_player_active_subtitles(q.g.player, tp_pos_(&q.g).host_time_ns + TP_MS(100), &cue, 1u, &n));
+    LNV_CHECK_EQ_INT(n, 0);
+    LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+    lnv_media_player_destroy(q.g.player);
+    q.g.player = NULL;
+    lnv_media_subtitle_destroy(subs);
+    tq_close_(&q);
+}
+
+/* Nobody looks for a while. The next item has begun when the one before was over, not when somebody looks. */
+static void test_queue_that_nobody_watches(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 2; ++k) {
+        TpDesc_ d = {0};
+        LnvMediaPosition pos;
+        d.frames = 48u * 200u;
+        d.no_output = k == 0; /* else the rate is too high for sound */
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 48000u * 20u, false);
+        tq_add_(&q, 2u, 48000u, 4800u, false);
+        if (k == 1) LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 3.0f));
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        lnv_sleep_ns(400000000ULL);
+        LNV_CHECK_OK(tq_queue_(&q, 2u)); /* there is room for another one, and only the owner may find that out */
+        pos = tp_pos_(&q.g);
+        LNV_CHECK_EQ_U64(pos.item_id, 1u);
+        LNV_CHECK(pos.content_ns >= (k == 0 ? TP_MS(200) : TP_MS(1000)));
+        tq_close_(&q);
+    }
+}
+
+/* A loop in one item is none in the next one. */
+static void test_loop_range_belongs_to_its_item(void)
+{
+    static TqRig_ q;
+    const TqPart_ all[2] = { { 0u, 0, 24000, 0.0f }, { 1u, 0, 24000, 0.0f } }, tail[1] = { { 1u, -1, 24000, 0.0f } };
+    int k;
+    for (k = 0; k < 2; ++k) {
+        TpDesc_ d = {0};
+        d.frames = 24000u;
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 100);
+        LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, TP_MS(80))); /* that is over already */
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        if (k == 0) {
+            tq_run_(&q, 1000);
+            (void)tq_check_(&q, 0u, all, 2u, true);
+        } else {
+            tq_run_(&q, 500);
+            LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(20), LNV_MEDIA_SEEK_EXACT)); /* in front of B */
+            tq_run_(&q, 700);
+            (void)tq_check_(&q, tq_sync_(&q, 48u * 600u + 240u), tail, 1u, true);
+        }
+        tq_check_handover_(&q);
+        tq_close_(&q);
+    }
+}
+
+/* Without sound the clock runs on while the source is slow to go back. But a round has not begun before the decoder has
+ * begun it. */
+static void test_loop_without_sound_and_a_slow_source(void)
+{
+    static TqRig_ q;
+    TpDesc_ d = {0};
+    uint32_t generation;
+    int i;
+    d.frames = 48u * 200u;
+    d.flags = LNV_MEDIA_PLAYER_LOOP;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    LNV_CHECK_OK(lnv_media_player_on_device_lost(q.g.player)); /* the worker stops; its decoder can be wrapped */
+    tp_wrap_decoder_(&q.g, d.frames);
+    LNV_CHECK_OK(lnv_media_player_on_device_restored(q.g.player));
+    LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 4.0f)); /* too fast for sound; a round takes 50 ms */
+    lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 1u, LNV_ORDER_RELEASE);
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    for (i = 0; i < 3000 && lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    lnv_sleep_ns(20000000ULL);
+    generation = tp_pos_(&q.g).generation;
+    lnv_sleep_ns(200000000ULL); /* four more rounds, by the clock */
+    LNV_CHECK_EQ_INT(tp_pos_(&q.g).generation, generation);
+    lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 0u, LNV_ORDER_RELEASE);
+    for (i = 0; i < 3000 && tp_pos_(&q.g).generation < generation + 5u; ++i) lnv_sleep_ns(1000000ULL);
+    LNV_CHECK(tp_pos_(&q.g).generation >= generation + 5u);
+    LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_PLAYING);
+    tq_close_(&q);
+}
+
+/* The first sound of the next item is decoded in advance. A stream cannot go back to it, so it is still there when the output
+ * can play again in the middle of it. */
+static void test_queue_a_stream_and_its_first_sound(void)
+{
+    static TqRig_ q;
+    const TqPart_ want[1] = { { 1u, -1, 48000, 0.0f } };
+    TpDesc_ d = {0};
+    int64_t first;
+    int i;
+    d.frames = 4800u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 48000u, 48000u, true);
+    LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 0.25f)); /* too slow for sound */
+    LNV_CHECK_OK(tq_queue_(&q, 1u));
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    for (i = 0; i < 3000 && tp_pos_(&q.g).item_id == 0u; ++i) {
+        LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+        lnv_sleep_ns(1000000ULL);
+    }
+    LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+    LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.0f));
+    tq_run_(&q, 1300);
+    first = tq_check_(&q, tq_sync_(&q, 240u), want, 1u, true);
+    LNV_CHECK(first >= 0 && first < 2000);
+    tq_check_handover_(&q);
+    tq_close_(&q);
+}
+
+/* At the end of a part there is nothing more to hear, although the file goes on. */
+static void test_seek_to_the_end_of_a_part(void)
+{
+    static TqRig_ q;
+    const LnvMediaPlayerItemDesc it = tq_desc_(0u, 0, TP_MS(500));
+    TpDesc_ d = {0};
+    d.frames = 48000u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    lnv_media_player_close(q.g.player);
+    LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.g.src, &it));
+    tp_wrap_decoder_(&q.g, 24000u); /* it need not go there */
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    tq_run_(&q, 100);
+    LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(500), LNV_MEDIA_SEEK_EXACT));
+    tq_run_(&q, 100);
+    LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_ENDED);
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+    tq_close_(&q);
+}
+
+/* A short file is decoded to its end before play(). There is still time for a next one. */
+static void test_queue_after_a_short_file_was_decoded(void)
+{
+    static TqRig_ q;
+    const TqPart_ want[2] = { { 0u, 0, 4800, 0.0f }, { 1u, 0, 4800, 0.0f } };
+    int k, i;
+    for (k = 0; k < 2; ++k) {
+        TpDesc_ d = {0};
+        d.frames = 4800u;
+        d.flags = k == 0 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 4800u, false);
+        for (i = 0; i < 100; ++i) {
+            if (k == 0) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+            else lnv_sleep_ns(1000000ULL);
+            (void)tp_pos_(&q.g);
+        }
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 400);
+        (void)tq_check_(&q, 0u, want, 2u, true);
+        tq_check_handover_(&q);
+        tq_close_(&q);
+    }
+}
+
+/* B is set while the decoder is on its way past it. */
+static void test_loop_range_set_while_the_decoder_passes_it(void)
+{
+    static TqRig_ q;
+    const TqPart_ want[3] = { { 0u, 0, 9000, 0.0f }, { 0u, 0, 9000, 0.0f }, { 0u, 0, 9000, 0.0f } };
+    TpDesc_ d = {0};
+    int i;
+    d.frames = 48000u;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    lnv_media_player_close(q.g.player);
+    lnv_atomic_store_u32(&q.g.mem.hold_at, 44u + 4u * 8192u, LNV_ORDER_RELEASE); /* it reads 2048 frames at a time */
+    LNV_CHECK_OK(lnv_media_player_open(q.g.player, q.g.src));
+    for (i = 0; i < 3000 && lnv_atomic_load_u32(&q.g.mem.held, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&q.g.mem.held, LNV_ORDER_ACQUIRE), 1);
+    LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 187500000)); /* 9000 frames */
+    lnv_atomic_store_u32(&q.g.mem.hold_at, 0u, LNV_ORDER_RELEASE);
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    tq_run_(&q, 700);
+    (void)tq_check_(&q, 0u, want, 3u, false);
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+    tq_close_(&q);
+}
+
+/* The output becomes BITPERFECT while the next item is being opened for a mixer. */
+static void test_queue_and_bitperfect_before_it_is_open(void)
+{
+    static TqRig_ q;
+    const TqPart_ want[2] = { { 0u, 0, 24000, 0.0f }, { 1u, 0, 24000, 0.0f } };
+    TpDesc_ d = {0};
+    int i;
+    d.frames = 24000u;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 48000u, 24000u, false);
+    lnv_atomic_store_u32(&q.mem[1].hold_at, 1u, LNV_ORDER_RELEASE);
+    LNV_CHECK_OK(tq_queue_(&q, 1u));
+    for (i = 0; i < 3000 && lnv_atomic_load_u32(&q.mem[1].held, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&q.mem[1].held, LNV_ORDER_ACQUIRE), 1);
+    tp_change_output_(&q.g, tp_new_output_(&q.g, LNV_AUDIO_MODE_BITPERFECT, LNV_AUDIO_FMT_S16, 48000u, 0));
+    lnv_atomic_store_u32(&q.mem[1].hold_at, 0u, LNV_ORDER_RELEASE);
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    tq_run_(&q, 1200);
+    (void)tq_check_(&q, 0u, want, 2u, true);
+    tq_check_handover_(&q);
+    tq_close_(&q);
+}
+
+/* The item is paused at its end, where nothing is left to decode. */
+static void test_queue_while_paused_at_the_end(void)
+{
+    static TqRig_ q;
+    const TqPart_ want[1] = { { 1u, -1, 24000, 0.0f } };
+    int k;
+    for (k = 0; k < 2; ++k) {
+        TpDesc_ d = {0};
+        uint32_t at;
+        d.frames = 48000u;
+        d.flags = k == 0 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 100);
+        LNV_CHECK_OK(lnv_media_player_pause(q.g.player));
+        LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(1000), LNV_MEDIA_SEEK_EXACT));
+        while (q.g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED] == 0u && q.count < 48u * 5000u) {
+            tq_run_(&q, 10);
+            lnv_sleep_ns(1000000ULL);
+        }
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_PAUSED);
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, TP_MS(1000));
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        at = q.count;
+        tq_run_(&q, 800);
+        LNV_CHECK(tq_check_(&q, tq_sync_(&q, at), want, 1u, true) <= 240);
+        tq_check_handover_(&q);
+        tq_close_(&q);
+    }
+}
+
+/* The loop goes to the very end of the item, and the next one is in the stream behind it. */
+static void test_loop_range_up_to_the_next(void)
+{
+    static TqRig_ q;
+    const TqPart_ in[3] = { { 0u, -1, 96000, 0.0f }, { 0u, 48 * 1800, 96000, 0.0f }, { 0u, 48 * 1800, 96000, 0.0f } };
+    int k;
+    for (k = 0; k < 2; ++k) {
+        TpDesc_ d = {0};
+        d.frames = 96000u;
+        d.flags = k == 0 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 1900);
+        LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(1800), TP_MS(2000)));
+        tq_run_(&q, 600);
+        LNV_CHECK_NEAR(tq_check_(&q, tq_sync_(&q, 48u * 1900u + 1u), in, 3u, false), 48 * 1900, 480);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED], 0);
+        LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+        tq_run_(&q, 1000);
+        tq_check_handover_(&q);
+        tq_close_(&q);
+    }
+}
+
+/* The decoder keeps giving the samples of the file when a mixer takes over from a BITPERFECT output. The player makes floats
+ * of them, and loses nothing. */
+static void test_integers_on_a_mixer(void)
+{
+    static const uint32_t k_bits[4] = { 8u, 16u, 24u, 24u };
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 4; ++k) {
+        const LnvAudioFormat fmt = k < 2 ? LNV_AUDIO_FMT_S16 : k == 2 ? LNV_AUDIO_FMT_S24_PACKED : LNV_AUDIO_FMT_S32;
+        const uint32_t samples = 9600u;
+        uint8_t *want = (uint8_t *)malloc((size_t)samples * 4u);
+        uint32_t i, wrong = 0u;
+        TpDesc_ d = {0};
+        d.frames = 24000u;
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        d.bitperfect = true;
+        d.out_format = fmt;
+        d.noise_bits = k_bits[k];
+        LNV_REQUIRE(want != NULL && tq_open_(&q, &d));
+        tp_change_output_(&q.g, tp_standard_(&q.g, 0));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 200);
+        tp_as_integers_(want, q.g.wav + 44u, samples, k_bits[k], LNV_AUDIO_FMT_S32);
+        for (i = 0u; i < samples; ++i) {
+            int32_t v;
+            memcpy(&v, want + (size_t)i * 4u, 4u);
+            if (fabsf(q.heard[i] - (float)v / 2147483648.0f) > 1e-6f) wrong++;
+        }
+        LNV_CHECK_EQ_INT(wrong, 0);
+        free(want);
+        tq_close_(&q);
+    }
+}
+
+/* The rate is too high for sound, the sound has to begin anew, and when the worker gets to that the next item should have
+ * begun. Nobody has looked since. The worker leaves that to the owner, who uses the current item without a lock: only TSan
+ * would see it if it did not. */
+static void test_restart_behind_the_seam(void)
+{
+    static TqRig_ q;
+    const TqPart_ want[1] = { { 1u, -1, 48000 * 4, 0.0f } };
+    TpDesc_ d = {0};
+    LnvMediaPosition pos;
+    int64_t at_ns, first;
+    uint32_t at;
+    int i;
+    d.frames = 48000u;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 48000u, 48000u * 4u, false);
+    lnv_atomic_store_u32(&q.mem[1].hold_at, 44u + 4u * 4096u, LNV_ORDER_RELEASE); /* its beginning is in the stream */
+    LNV_CHECK_OK(tq_queue_(&q, 1u));
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    tq_run_(&q, 800);
+    for (i = 0; i < 3000 && lnv_atomic_load_u32(&q.mem[1].held, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&q.mem[1].held, LNV_ORDER_ACQUIRE), 1);
+    LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 4.0f));
+    tp_change_output_(&q.g, tp_standard_(&q.g, 0));
+    lnv_sleep_ns(150000000ULL); /* 600 ms of the items */
+    lnv_atomic_store_u32(&q.mem[1].hold_at, 0u, LNV_ORDER_RELEASE);
+    lnv_sleep_ns(50000000ULL);
+    LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0)); /* the first call since then; the new stream waited for it */
+    for (i = 0; i < 3000 && tp_pos_(&q.g).item_id == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    pos = tp_pos_(&q.g);
+    LNV_CHECK_EQ_U64(pos.item_id, 1u);
+    LNV_CHECK(pos.content_ns >= TP_MS(599)); /* 800 ms + 4 * 200 ms - 1000 ms */
+    LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.0f));
+    at_ns = tp_pos_(&q.g).content_ns;
+    at = q.count;
+    tq_run_(&q, 4000);
+    first = tq_check_(&q, tq_sync_(&q, at), want, 1u, true);
+    LNV_CHECK(first >= at_ns * 48 / 1000000 - 48 && first <= at_ns * 48 / 1000000 + 960);
+    tq_check_handover_(&q);
+    tq_close_(&q);
+}
+
+/* Real callback threads, the worker, the thread that opens the next item, and an owner who cannot decide. For the
+ * sanitizers: nobody may touch what is gone, and every item that was accepted is given back once. */
+static void test_queue_over_and_over(void)
+{
+    static TqRig_ q;
+    TpDesc_ d = {0};
+    LnvAudioEngine *null_eng = NULL;
+    LnvAudioOutput *out = NULL;
+    uint32_t accepted = 0u, file_of[256];
+    int k;
+    d.frames = 48u * 200u;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    LNV_REQUIRE(lnv_audio_engine_create_null_for_test_(q.g.ctx, &null_eng) == LNV_OK);
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    for (k = 0; k < 250; ++k) {
+        const uint32_t file = 1u + (uint32_t)k % 6u;
+        LnvMediaPosition pos;
+        LnvResult r;
+        if (q.src[file] == NULL) tq_add_(&q, file, 48000u, 48u * (60u + 40u * file), file == 5u);
+        if (k % 4 != 3) {
+            const bool same = k % 9 == 4; /* a part of what is heard */
+            LnvMediaPlayerItemDesc it = tq_desc_(1000u + (uint64_t)k, same ? TP_MS(20) : 0, same ? TP_MS(90) : 0);
+            pos = tp_pos_(&q.g);
+            file_of[k] = !same ? file : pos.item_id >= 1000u ? file_of[pos.item_id - 1000u] : 0u;
+            r = lnv_media_player_queue_next(q.g.player, file_of[k] == 0u ? q.g.src : q.src[file_of[k]], &it);
+            LNV_CHECK(r == LNV_OK || r == LNV_ERR_BUSY || r == LNV_ERR_PRECONDITION || r == LNV_ERR_UNSUPPORTED);
+            if (r == LNV_OK) accepted++;
+        }
+        if (k % 7 == 3) {
+            r = lnv_media_player_clear_next(q.g.player);
+            LNV_CHECK(r == LNV_OK || r == LNV_ERR_PRECONDITION);
+        }
+        if (k % 5 == 2) (void)lnv_media_player_seek(q.g.player, TP_MS(k % 90), LNV_MEDIA_SEEK_EXACT);
+        if (k % 13 == 5) (void)lnv_media_player_set_loop_range(q.g.player, TP_MS(10), TP_MS(70));
+        if (k % 13 == 7) LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+        if (k % 11 == 2) LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.5f));
+        if (k % 11 == 5) LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 3.0f));
+        if (k % 11 == 8) LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.0f));
+        if (k % 6 == 1) {
+            LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+            LnvAudioOutput *next = NULL;
+            od.spec.format = LNV_AUDIO_FMT_F32;
+            od.spec.sample_rate = 48000u;
+            od.spec.channels = 2u;
+            if (k % 18 != 13) LNV_CHECK_OK(lnv_audio_output_open(null_eng, &od, &next));
+            LNV_REQUIRE(lnv_media_player_set_audio_output(q.g.player, next, K_TP_MASTER_) == LNV_OK);
+            if (out != NULL) lnv_audio_output_close(out);
+            out = next;
+        }
+        if (tp_pos_(&q.g).state == LNV_MEDIA_PLAYER_ENDED) {
+            r = lnv_media_player_play(q.g.player);
+            if (r != LNV_OK) { /* a stream: it has to be opened again */
+                lnv_media_player_close(q.g.player);
+                LNV_CHECK_OK(lnv_media_player_open(q.g.player, q.g.src));
+                LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+                tp_drain_(&q.g);
+                accepted = q.g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED]; /* closing gives back without a word */
+            }
+        }
+        lnv_sleep_ns(1000000ULL * (uint64_t)(k % 5));
+        if (out != NULL) (void)lnv_audio_output_poll(out);
+        q.g.item_count = 0u;
+        tp_drain_(&q.g);
+    }
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+    (void)lnv_media_player_clear_next(q.g.player);
+    for (k = 0; k < 2000 && q.g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED] < accepted; ++k) {
+        q.g.item_count = 0u;
+        tp_drain_(&q.g);
+        lnv_sleep_ns(1000000ULL);
+    }
+    /* The one that is open now has not been given back, if it came from the queue; the one before the first has. */
+    LNV_CHECK(q.g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED] == accepted);
+    LNV_CHECK_OK(lnv_media_player_set_audio_output(q.g.player, q.g.out, K_TP_MASTER_));
+    if (out != NULL) lnv_audio_output_close(out);
+    lnv_media_player_destroy(q.g.player);
+    q.g.player = NULL;
+    lnv_audio_engine_destroy(null_eng);
+    tq_close_(&q);
+}
+
 #endif /* LNV_HAS_AUDIO */
 
 /* ---- Video loop ----------------------------------------------------------------------------- */
@@ -3887,6 +6897,67 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.item_id_of_an_open_file", test_item_id_of_an_open_file},
     {"media.player.output_change_to_bitperfect_with_alac", test_output_change_to_bitperfect_with_alac},
     {"media.player.output_change_of_a_film", test_output_change_of_a_film},
+    {"media.player.queue_is_seamless", test_queue_is_seamless},
+    {"media.player.queue_of_many", test_queue_of_many},
+    {"media.player.queue_parts_of_one_file", test_queue_parts_of_one_file},
+    {"media.player.queue_parts_that_do_not_touch", test_queue_parts_that_do_not_touch},
+    {"media.player.a_part_has_its_own_times", test_a_part_has_its_own_times},
+    {"media.player.queue_at_the_last_moment", test_queue_at_the_last_moment},
+    {"media.player.queue_that_is_refused", test_queue_that_is_refused},
+    {"media.player.queue_gain", test_queue_gain},
+    {"media.player.queue_at_another_rate", test_queue_at_another_rate},
+    {"media.player.queue_starts_when_it_is_heard", test_queue_starts_when_it_is_heard},
+    {"media.player.queue_short_items", test_queue_short_items},
+    {"media.player.queue_from_a_slow_server", test_queue_from_a_slow_server},
+    {"media.player.queue_and_close", test_queue_and_close},
+    {"media.player.queue_with_wrong_lengths", test_queue_with_wrong_lengths},
+    {"media.player.queue_and_seek", test_queue_and_seek},
+    {"media.player.seek_after_the_next_began", test_seek_after_the_next_began},
+    {"media.player.queue_a_stream", test_queue_a_stream},
+    {"media.player.queue_a_stream_and_back_to_1x", test_queue_a_stream_and_back_to_1x},
+    {"media.player.queue_and_output_change", test_queue_and_output_change},
+    {"media.player.queue_bitperfect", test_queue_bitperfect},
+    {"media.player.gain_and_bitperfect", test_gain_and_bitperfect},
+    {"media.player.queue_without_sound", test_queue_without_sound},
+    {"media.player.queue_over_a_silent_rate", test_queue_over_a_silent_rate},
+    {"media.player.queue_releases_are_not_lost", test_queue_releases_are_not_lost},
+    {"media.player.queue_with_errors", test_queue_with_errors},
+    {"media.player.queue_out_of_memory", test_queue_out_of_memory},
+    {"media.player.queue_ends_the_loop", test_queue_ends_the_loop},
+    {"media.player.loop_range_is_seamless", test_loop_range_is_seamless},
+    {"media.player.loop_range_set_late", test_loop_range_set_late},
+    {"media.player.loop_range_that_is_refused", test_loop_range_that_is_refused},
+    {"media.player.loop_range_and_the_next", test_loop_range_and_the_next},
+    {"media.player.loop_range_without_sound", test_loop_range_without_sound},
+    {"media.player.owner_acts_while_the_loop_goes_back", test_owner_acts_while_the_loop_goes_back},
+    {"media.player.owner_acts_while_the_next_is_placed", test_owner_acts_while_the_next_is_placed},
+    {"media.player.the_next_begins_during_a_restart", test_the_next_begins_during_a_restart},
+    {"media.player.queue_over_other_events", test_queue_over_other_events},
+    {"media.player.queue_format_of_the_decoder", test_queue_format_of_the_decoder},
+    {"media.player.queue_from_a_slow_server_without_sound", test_queue_from_a_slow_server_without_sound},
+    {"media.player.queue_and_back_to_1x", test_queue_and_back_to_1x},
+    {"media.player.queue_and_a_slow_output_change", test_queue_and_a_slow_output_change},
+    {"media.player.queue_before_the_first_output", test_queue_before_the_first_output},
+    {"media.player.queue_parts_of_a_stream", test_queue_parts_of_a_stream},
+    {"media.player.queue_and_films", test_queue_and_films},
+    {"media.player.a_question_about_after_the_seam", test_a_question_about_after_the_seam},
+    {"media.player.loop_without_sound_and_a_slow_source", test_loop_without_sound_and_a_slow_source},
+    {"media.player.queue_a_stream_and_its_first_sound", test_queue_a_stream_and_its_first_sound},
+    {"media.player.seek_to_the_end_of_a_part", test_seek_to_the_end_of_a_part},
+    {"media.player.queue_after_a_short_file_was_decoded", test_queue_after_a_short_file_was_decoded},
+    {"media.player.loop_range_set_while_the_decoder_passes_it", test_loop_range_set_while_the_decoder_passes_it},
+    {"media.player.queue_and_bitperfect_before_it_is_open", test_queue_and_bitperfect_before_it_is_open},
+    {"media.player.queue_while_paused_at_the_end", test_queue_while_paused_at_the_end},
+    {"media.player.loop_range_up_to_the_next", test_loop_range_up_to_the_next},
+    {"media.player.integers_on_a_mixer", test_integers_on_a_mixer},
+    {"media.player.restart_behind_the_seam", test_restart_behind_the_seam},
+    {"media.player.queue_that_nobody_watches", test_queue_that_nobody_watches},
+    {"media.player.loop_range_belongs_to_its_item", test_loop_range_belongs_to_its_item},
+    {"media.player.queue_over_and_over", test_queue_over_and_over},
+    {"media.player.close_while_the_item_before_is_read", test_close_while_the_item_before_is_read},
+    {"media.player.track_selected_again_without_output", test_track_selected_again_without_output},
+    {"media.player.queue_a_stream_and_bitperfect_and_back", test_queue_a_stream_and_bitperfect_and_back},
+    {"media.player.short_item_that_cannot_loop", test_short_item_that_cannot_loop},
 #endif
     {"media.player.video_loop_shows_every_frame", test_video_loop_shows_every_frame},
     {"media.player.video_nobody_fetches_still_ends", test_video_nobody_fetches_still_ends},
