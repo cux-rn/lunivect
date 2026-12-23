@@ -71,14 +71,16 @@ LnvResult lnv_vec_push(LnvVec *v, const void *elem)
 
 LnvResult lnv_vec_push_n(LnvVec *v, const void *elems, size_t n)
 {
-    size_t needed, offset;
-    const bool own = lnv_vec_has_(v, elems, &offset);
-    LnvResult r;
+    size_t needed;
     if (n == 0) return LNV_OK;
     if (lnv_add_overflow_size(v->count, n, &needed)) return LNV_ERR_OVERFLOW;
-    r = lnv_vec_reserve(v, needed);
-    if (r != LNV_OK) return r;
-    if (own) elems = (const unsigned char *)v->data + offset;
+    if (needed > v->capacity) {
+        size_t offset;
+        const bool own = lnv_vec_has_(v, elems, &offset);
+        const LnvResult r = lnv_vec_reserve(v, needed);
+        if (r != LNV_OK) return r;
+        if (own) elems = (const unsigned char *)v->data + offset;
+    }
     memcpy((unsigned char *)v->data + v->count * v->elem_size, elems, n * v->elem_size);
     v->count = needed;
     return LNV_OK;

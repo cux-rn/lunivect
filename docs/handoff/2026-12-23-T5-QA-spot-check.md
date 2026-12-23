@@ -43,4 +43,18 @@ Gemini 建议的“忽略返回值就报警告”还没做，要先看有多少�
 
 另外修了一个会偶发失败的测试：`image_provider.reg_oom_no_lost_terminal_results` 每张图只等 50 ms，在忙的 macOS 虚拟机上把晚到的结果算成丢失（运行 51270603569，Debug）。改成等 5 秒。反复把进程暂停 100 ms 来模拟：旧版 6 次全部失败，新版 6 次全部通过，没有丢结果。
 
-**跑过的测试**：Linux（clang，ASan+UBSan）和 Windows（MSVC Debug）上，`containers.`、`memory.`、`fs.`、`alloc.`、`media.metadata.`、`platform.host.`、模型导入全部通过；音频在 Linux 上跑了全部，在 Windows 上只跑了 `audio.core.`。第二次的修复另外跑了 `media.video.`、`media.player.`、`media.decode.`、`media.feeder.`（Windows）和前三组（Linux，ASan+UBSan），全部通过。Android 只编译过。macOS 没有跑。
+## 独立审查之后
+
+审查者指出一处必须改（套接字和 Windows 上的目录没有返回 `LNV_ERR_NOT_FOUND`）和 9 条建议，全部改了：
+- 等待租约时不再改用阻塞的打开（`KI-383`）。
+- `lnv_strbuf_append` 和 `LnvVec` 有同样的问题，一起修（`KI-381`）；`lnv_vec_push` 只在扩容时检查，不扩容时没有多余的开销。
+- Apple 的时间换算（`KI-386`）。
+- `LnvPool` 的 Debug 检查只看最新的 256 块，取出的格子填 `0xCD`，大量释放不再变慢。
+- 测试：插入的移位、两个线程释放同一块（`alloc.tracking_two_threads_free_one_block`）以前没有测到；`media.metadata.name_that_breaks_off` 在 Linux 上以前整条跳过，改用只有视频轨的 MP4。
+
+逐处改坏确认过：去掉移位修正、标记移到锁外、不检查标签名、不认套接字、不等租约，对应的测试都失败。
+
+**跑过的测试**
+- Linux（clang，ASan+UBSan）：`containers.`、`memory.`、`fs.`、`alloc.`、`text.`、`media.metadata.` 是最终版本；音频、`platform.host.`、模型导入、`media.video.`、`media.player.`、`media.decode.` 是审查之前的版本，之后没有改到它们的代码。TSan 跑了前五组。
+- Windows（MSVC Debug）：前六组和 `media.decode.`、`media.video.` 是最终版本；`media.player.`、`media.feeder.`、`audio.core.`、`platform.host.`、模型导入是审查之前的版本。
+- 全部通过。Android 只检查了语法，macOS 没有跑。

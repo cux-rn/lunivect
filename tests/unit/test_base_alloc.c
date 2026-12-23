@@ -374,11 +374,104 @@ static void test_tracking_fail_after_concurrent(void)
     lnv_tracking_allocator_destroy(&t);
 }
 
+/* The parent keeps what is freed until the end: the second thread looks at a block that the first one has freed. */
+enum { TWICE_ROUNDS = 3000 };
+typedef struct TwiceFree {
+    LnvTrackingAllocator t;
+    struct { void *p; size_t size, align; } kept[TWICE_ROUNDS + 8]; /* the tracking allocator has something of its own */
+    uint32_t kept_count;
+    LnvAtomicU32 parent_frees, panics;
+    LnvAtomicU32 round, done;
+    void *block;
+} TwiceFree;
+
+static LNV_THREAD_LOCAL jmp_buf g_twice_jump;
+
+static void *twice_alloc_(void *user, size_t size, size_t align)
+{
+    TwiceFree *f = (TwiceFree *)user;
+    void *p = f->kept_count < LNV_ARRAY_COUNT(f->kept) ? lnv_alloc(lnv_default_allocator(), size, align) : NULL;
+    if (p != NULL) {
+        f->kept[f->kept_count].p = p;
+        f->kept[f->kept_count].size = size;
+        f->kept[f->kept_count++].align = align;
+    }
+    return p;
+}
+static void *twice_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    LNV_UNUSED(user); LNV_UNUSED(ptr); LNV_UNUSED(old_size); LNV_UNUSED(new_size); LNV_UNUSED(align);
+    return NULL;
+}
+static void twice_parent_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    LNV_UNUSED(ptr); LNV_UNUSED(size); LNV_UNUSED(align);
+    (void)lnv_atomic_fetch_add_u32(&((TwiceFree *)user)->parent_frees, 1u, LNV_ORDER_RELAXED);
+}
+static void twice_panic_(const char *file, int line, const char *message, void *user)
+{
+    TwiceFree *f = (TwiceFree *)user;
+    LNV_UNUSED(file); LNV_UNUSED(line); LNV_UNUSED(message);
+    (void)lnv_atomic_fetch_add_u32(&f->panics, 1u, LNV_ORDER_RELAXED);
+    (void)lnv_tracking_allocator_report(&f->t, NULL, NULL);   /* takes the lock */
+    longjmp(g_twice_jump, 1);
+}
+static void twice_free_once_(TwiceFree *f)
+{
+    if (setjmp(g_twice_jump) == 0) lnv_free(&f->t.iface, f->block, 48, 8);
+}
+static void twice_thread_(void *user)
+{
+    TwiceFree *f = (TwiceFree *)user;
+    uint32_t i;
+    for (i = 1; i <= TWICE_ROUNDS; ++i) {
+        uint32_t spins = 0;
+        while (lnv_atomic_load_u32(&f->round, LNV_ORDER_ACQUIRE) < i) {
+            if (++spins > 2000u) lnv_thread_yield();
+        }
+        twice_free_once_(f);
+        (void)lnv_atomic_fetch_add_u32(&f->done, 1u, LNV_ORDER_ACQ_REL);
+    }
+}
+
+/* Of two threads that free the same block at the same time, one frees it and the other one is told. */
+static void test_tracking_two_threads_free_one_block(void)
+{
+    static TwiceFree f;
+    LnvAllocator parent = lnv_allocator_init();
+    LnvThread *threads[2];
+    uint32_t i;
+    memset(&f, 0, sizeof(f));
+    parent.alloc = twice_alloc_;
+    parent.realloc = twice_realloc_;
+    parent.free = twice_parent_free_;
+    parent.user = &f;
+    LNV_REQUIRE(lnv_tracking_allocator_init(&f.t, &parent) == LNV_OK);
+    lnv_set_panic_handler(twice_panic_, &f);
+    for (i = 0; i < 2u; ++i) LNV_REQUIRE(lnv_thread_create(NULL, twice_thread_, &f, "alloc-twice", &threads[i]) == LNV_OK);
+    for (i = 1; i <= TWICE_ROUNDS; ++i) {
+        f.block = lnv_alloc(&f.t.iface, 48, 8);
+        if (f.block == NULL) break;
+        lnv_atomic_store_u32(&f.round, i, LNV_ORDER_RELEASE);
+        while (lnv_atomic_load_u32(&f.done, LNV_ORDER_ACQUIRE) < 2u * i) lnv_thread_yield();
+    }
+    LNV_CHECK_EQ_U64(i, TWICE_ROUNDS + 1u);
+    lnv_atomic_store_u32(&f.round, TWICE_ROUNDS, LNV_ORDER_RELEASE); /* also if memory ran out */
+    for (i = 0; i < 2u; ++i) lnv_thread_join(threads[i]);
+    lnv_set_panic_handler(NULL, NULL);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&f.parent_frees, LNV_ORDER_RELAXED), TWICE_ROUNDS);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&f.panics, LNV_ORDER_RELAXED), TWICE_ROUNDS);
+    LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&f.t, NULL, NULL), 0u);
+    lnv_tracking_allocator_destroy(&f.t);
+    for (i = 0; i < f.kept_count; ++i) lnv_free(lnv_default_allocator(), f.kept[i].p, f.kept[i].size, f.kept[i].align);
+}
+
 LNV_TEST_SUITE(alloc) = {
     {"alloc.default_alignment", test_default_alignment},
     {"alloc.tracking", test_tracking},
     {"alloc.tracking_fail_injection", test_tracking_fail_injection},
     {"alloc.tracking_fail_after_concurrent", test_tracking_fail_after_concurrent},
     {"alloc.tracking_report_reentrant", test_tracking_report_reentrant},
+    {"alloc.tracking_two_threads_free_one_block", test_tracking_two_threads_free_one_block},
 };
 LNV_TEST_SUITE_COUNT(alloc);

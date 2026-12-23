@@ -107,6 +107,20 @@ static void test_vec_adds_its_own_elements(void)
         LNV_CHECK_EQ_INT(*LNV_VEC_AT(&v, int, v.count - 1u), x);
     }
     lnv_vec_destroy(&v);
+
+    /* Every element to every place of 0 1 2 3, first with room for one more and then without. */
+    for (i = 0; i < 2 * 4 * 5; ++i) {
+        const int from = i / 2 % 4, at = i / 2 / 4;
+        int k;
+        lnv_vec_init(&v, &a, sizeof(int), LNV_ALIGNOF(int));
+        if (i % 2 == 0) LNV_CHECK_OK(lnv_vec_reserve(&v, 8u));
+        for (k = 0; k < 4; ++k) LNV_CHECK_OK(lnv_vec_push(&v, &k));
+        LNV_REQUIRE((v.count == v.capacity) == (i % 2 != 0));
+        LNV_CHECK_OK(lnv_vec_insert(&v, (size_t)at, lnv_vec_at(&v, (size_t)from)));
+        LNV_REQUIRE(v.count == 5u);
+        for (k = 0; k < 5; ++k) LNV_CHECK_EQ_INT(*LNV_VEC_AT(&v, int, k), k < at ? k : (k == at ? from : k - 1));
+        lnv_vec_destroy(&v);
+    }
 }
 
 /* xorshift for deterministic pseudo-random keys */

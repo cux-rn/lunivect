@@ -264,20 +264,27 @@ void *lnv_pool_alloc(LnvPool *pool)
     item = (void **)pool->free_list_;
     pool->free_list_ = *item;
     pool->live_count_++;
+#if defined(LNV_DEBUG)
+    memset(item, 0xCD, pool->item_size_);   /* so that it does not look like a freed one */
+#endif
     return item;
 }
 
 #if defined(LNV_DEBUG)
+#define LNV_POOL_CHECKED_CHUNKS_ 256u
+
+/* Only the newest chunks are looked at, so that freeing many items of a large pool stays fast. */
 static bool lnv_pool_owns_(const LnvPool *pool, const void *item)
 {
     const size_t header = lnv_pool_header_size_(pool->item_align_);
     const uintptr_t at = (uintptr_t)item;
     const LnvPoolChunk_ *c;
-    for (c = pool->chunks_; c != NULL; c = c->next) {
+    uint32_t left = LNV_POOL_CHECKED_CHUNKS_;
+    for (c = pool->chunks_; c != NULL && left > 0u; c = c->next, --left) {
         const uintptr_t first = (uintptr_t)c + header;
         if (at >= first && at - first < c->bytes - header) return (at - first) % pool->item_size_ == 0u;
     }
-    return false;
+    return c != NULL;   /* there are more: not known */
 }
 
 /* A freed slot holds the next free one and then 0xDD. Only what looks like that is searched for in the free list, which may be

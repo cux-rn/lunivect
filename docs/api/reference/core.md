@@ -5373,7 +5373,7 @@ LNV_API LnvResult lnv_strbuf_reserve(LnvStrBuf *b, size_t len);
 LNV_API LnvResult lnv_strbuf_append(LnvStrBuf *b, LnvStr s);
 ```
 
-@thread owner-thread (unsynchronized) @ownership Copies bytes from `s` into `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
+`s` may be a part of `b`. @thread owner-thread (unsynchronized) @ownership Copies bytes from `s` into `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
 
 #### `lnv_strbuf_append_cstr`
 
@@ -5381,7 +5381,7 @@ LNV_API LnvResult lnv_strbuf_append(LnvStrBuf *b, LnvStr s);
 LNV_API LnvResult lnv_strbuf_append_cstr(LnvStrBuf *b, const char *s);
 ```
 
-@thread owner-thread (unsynchronized) @ownership Copies bytes from `s` into `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
+`s` may be a part of `b`. @thread owner-thread (unsynchronized) @ownership Copies bytes from `s` into `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
 
 #### `lnv_strbuf_append_char`
 
@@ -5397,7 +5397,7 @@ LNV_API LnvResult lnv_strbuf_append_char(LnvStrBuf *b, char c);
 LNV_API LnvResult lnv_strbuf_appendf(LnvStrBuf *b, const char *fmt, ...) LNV_PRINTF_FORMAT(2, 3);
 ```
 
-@thread owner-thread (unsynchronized) @ownership Borrows `b` and `fmt`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
+Neither `fmt` nor a string argument may be a part of `b`. @thread owner-thread (unsynchronized) @ownership Borrows `b` and `fmt`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
 
 #### `lnv_strbuf_appendfv`
 
@@ -5405,7 +5405,7 @@ LNV_API LnvResult lnv_strbuf_appendf(LnvStrBuf *b, const char *fmt, ...) LNV_PRI
 LNV_API LnvResult lnv_strbuf_appendfv(LnvStrBuf *b, const char *fmt, va_list args) LNV_PRINTF_FORMAT(2, 0);
 ```
 
-@thread owner-thread (unsynchronized) @ownership Borrows `b` and `fmt`; caller owns `args`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
+Neither `fmt` nor a string argument may be a part of `b`. @thread owner-thread (unsynchronized) @ownership Borrows `b` and `fmt`; caller owns `args`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
 
 #### `lnv_strbuf_cstr`
 

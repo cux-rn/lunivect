@@ -15,8 +15,16 @@
 #  include <direct.h>
 #else
 #  include <fcntl.h>
+#  include <sys/socket.h>
 #  include <sys/stat.h>
+#  include <sys/un.h>
 #  include <unistd.h>
+#endif
+#if defined(LNV_PLATFORM_LINUX)
+#  include <signal.h>
+#  ifndef F_SETLEASE   /* needs _GNU_SOURCE */
+#    define F_SETLEASE 1024
+#  endif
 #endif
 
 typedef struct PathCase {
@@ -135,18 +143,49 @@ static void test_dir_file_system(void)
     (void)remove(path);
 }
 
-#if !defined(LNV_PLATFORM_WINDOWS)
 /* [KI-383] Only regular files are resources. Opening a FIFO waits for somebody to write to it: that must not happen. */
 static void test_dir_opens_regular_files_only(void)
 {
-    static const char name[] = "lnv_test_dirfs.fifo";
+    static const char folder[] = "lnv_test_dirfs.d";
     LnvFileSystem *dfs = NULL;
     LnvFile *file = NULL;
+#if !defined(LNV_PLATFORM_WINDOWS)
+    static const char name[] = "lnv_test_dirfs.fifo", sock[] = "lnv_test_dirfs.sock";
+    struct sockaddr_un addr;
     LnvResult r;
-    int other_end;
+    int other_end, s;
+#endif
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, ".", &dfs));
+#if defined(LNV_PLATFORM_WINDOWS)
+    (void)_mkdir(folder);
+#else
+    (void)mkdir(folder, 0700);
+#endif
+    LNV_CHECK_EQ_INT(dfs->open_read(dfs->user, folder, &file), LNV_ERR_NOT_FOUND);
+    LNV_CHECK(file == NULL);
+    LNV_CHECK_EQ_INT(lnv_native_file_system()->open_read(NULL, folder, &file), LNV_ERR_NOT_FOUND);
+    LNV_CHECK(file == NULL);
+#if defined(LNV_PLATFORM_WINDOWS)
+    (void)_rmdir(folder);
+#else
+    (void)rmdir(folder);
+
+    (void)unlink(sock);
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, sock, sizeof(sock));
+    s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s >= 0 && bind(s, (const struct sockaddr *)(const void *)&addr, (socklen_t)sizeof(addr)) == 0) {
+        LNV_CHECK_EQ_INT(dfs->open_read(dfs->user, sock, &file), LNV_ERR_NOT_FOUND);
+        LNV_CHECK(file == NULL);
+    } else {
+        printf("  SKIP: no sockets in this directory\n");
+    }
+    if (s >= 0) (void)close(s);
+    (void)unlink(sock);
+
     (void)unlink(name);
     LNV_REQUIRE(mkfifo(name, 0600) == 0);
-    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, ".", &dfs));
     other_end = open(name, O_RDWR | O_NONBLOCK);   /* so that a wrong open returns, and the test fails and does not hang */
     LNV_CHECK(other_end >= 0);
     r = dfs->open_read(dfs->user, name, &file);
@@ -155,8 +194,62 @@ static void test_dir_opens_regular_files_only(void)
     if (r == LNV_OK) dfs->close(dfs->user, file);
     if (other_end >= 0) (void)close(other_end);
     if (r == LNV_ERR_NOT_FOUND) LNV_CHECK_EQ_INT(dfs->open_read(dfs->user, name, &file), LNV_ERR_NOT_FOUND);
-    lnv_dir_file_system_destroy(dfs);
     (void)unlink(name);
+#endif
+    lnv_dir_file_system_destroy(dfs);
+}
+
+#if defined(LNV_PLATFORM_LINUX)
+typedef struct LeaseJob {
+    int  fd;
+    bool swap;
+} LeaseJob;
+
+static void lease_thread(void *user)
+{
+    const LeaseJob *job = (const LeaseJob *)user;
+    lnv_sleep_ns(60 * LNV_NS_PER_MS);
+    if (job->swap) {
+        LNV_CHECK(rename("lnv_test_lease.fifo", "lnv_test_lease.txt") == 0);
+        lnv_sleep_ns(300 * LNV_NS_PER_MS);
+    }
+    (void)fcntl(job->fd, F_SETLEASE, F_UNLCK);
+}
+
+/* [KI-383] A file server may hold a lease on a file: it is asked to give it up, and the open waits for that. If a FIFO takes the
+ * name meanwhile, there must be no waiting for that one. */
+static void test_dir_waits_for_a_lease(void)
+{
+    static const char name[] = "lnv_test_lease.txt", fifo[] = "lnv_test_lease.fifo";
+    void (*old_handler)(int) = signal(SIGIO, SIG_IGN); /* tells the holder; it would end the process */
+    LnvFileSystem *dfs = NULL;
+    int k;
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, ".", &dfs));
+    for (k = 0; k < 2; ++k) {
+        LeaseJob job;
+        LnvThread *thread = NULL;
+        LnvFile *file = NULL;
+        char path[256];
+        (void)unlink(name);
+        (void)unlink(fifo);
+        LNV_REQUIRE(write_temp_file(name, "leased", path, sizeof(path)) != NULL);
+        LNV_REQUIRE(mkfifo(fifo, 0600) == 0);
+        job.swap = k == 1;
+        job.fd = open(name, O_RDWR);
+        LNV_REQUIRE(job.fd >= 0);
+        if (fcntl(job.fd, F_SETLEASE, F_WRLCK) != 0) {
+            printf("  SKIP: no leases on this file system\n");
+        } else if (lnv_thread_create(NULL, lease_thread, &job, "lease", &thread) == LNV_OK) {
+            LNV_CHECK_EQ_INT(dfs->open_read(dfs->user, name, &file), k == 0 ? LNV_OK : LNV_ERR_NOT_FOUND);
+            if (file != NULL) dfs->close(dfs->user, file);
+            lnv_thread_join(thread);
+        }
+        (void)close(job.fd);
+    }
+    (void)unlink(name);
+    (void)unlink(fifo);
+    lnv_dir_file_system_destroy(dfs);
+    (void)signal(SIGIO, old_handler);
 }
 #endif
 
@@ -651,8 +744,9 @@ LNV_TEST_SUITE(fs) = {
     {"fs.path_normalize", test_path_normalize},
     {"fs.read_all", test_read_all},
     {"fs.dir_file_system", test_dir_file_system},
-#if !defined(LNV_PLATFORM_WINDOWS)
     {"fs.dir_opens_regular_files_only", test_dir_opens_regular_files_only},
+#if defined(LNV_PLATFORM_LINUX)
+    {"fs.dir_waits_for_a_lease", test_dir_waits_for_a_lease},
 #endif
     {"fs.file_view", test_file_view},
     {"fs.dir_exact_names", test_dir_exact_names},
