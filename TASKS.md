@@ -210,7 +210,7 @@
 > 只做各种软件都需要的基础资源、控件和效果；不移植、不重写任何现有软件。
 
 1. 合并已开的 PR，修完第 5 批全仓扫描核实过的问题。
-2. 通用基础里先做的（用真实的播放器 Opus 对照出来的缺口）：效果接到控件（`T6-FX-10`）、封面网格与平滑滚动（`T5-OPUS-G`）、文本属性（`T5-OPUS-N`）、文件监视（`T5-OPUS-S`）、辉光（`T6-FX-04`）、外部音频引擎验证（`T5-OPUS-U`）。
+2. 通用基础里先做的（用真实的播放器 Opus 对照出来的缺口）：效果接到控件（`T6-FX-10a`）、封面网格与平滑滚动（`T5-OPUS-G`）、文本属性（`T5-OPUS-N`）、文件监视（`T5-OPUS-S`）、辉光（`T6-FX-04`）、外部音频引擎验证（`T5-OPUS-U`）。
 3. 其余工作台、扩展控件、移动端和 3D 验证任务。
 4. 统一 1.0 发布（Phase R）。
 
@@ -302,7 +302,8 @@
 | T6-FX-07 | Text 装饰扩展、文字效果与逐字形动画（`RFC-0029` §5.5） | T6-FX-03 | not started |
 | T6-FX-08 | 2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（`RFC-0029` §6.1–6.2） | T6-FX-03, T6-R3D-02 | not started |
 | T6-FX-09 | GPU 透明交换链、`Platform` 窗口材质与 `LnvSystemPrefs.reduced_transparency`（`RFC-0029` §7） | T6-RFC-03, T6-FX-05 | not started |
-| T6-FX-10 | UI 效果属性、Layout 语法、默认材质主题、吸顶与动效/过渡/减少动画修订（`RFC-0029` §6.3、§8） | T6-FX-02, T6-FX-05, T6-FX-06, T6-FX-09 | not started |
+| T6-FX-10a | 控件的阴影、滤镜与毛玻璃：`boxShadow`、`filter`、`backdropFilter`、令牌、布局写法、减少透明效果（`RFC-0029` §6.4） | T6-FX-03, T6-FX-05 | not started（精确接口已定稿，下一项） |
+| T6-FX-10 | 其余的 UI 效果：液态玻璃控件、吸顶、动效/过渡/减少动画修订（`RFC-0029` §6.3、§8） | T6-FX-10a, T6-FX-02 | not started（精确接口未写） |
 | T6-FX-11 | 图片动态取色、设计令牌导入 CLI（+ `fuzz_design_tokens`）与动图增量解码（+ `fuzz_gif`/`fuzz_apng`/`fuzz_anim_webp`；`RFC-0029` §9.1–9.3） | T6-FX-01 | not started |
 | T6-FX-12 | `Lunivect::Ext::Lottie` 纯 C17 子集模块、`fuzz_lottie` 与全后端 Golden（`RFC-0029` §9.4；SVG 子集另开 RFC） | T6-FX-03, T6-FX-06 | not started |
 
