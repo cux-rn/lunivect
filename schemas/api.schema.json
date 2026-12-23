@@ -12537,11 +12537,42 @@
     },
     "platform": {
       "headers": [
+        "lunivect/fs_watch.h",
         "lunivect/media_controls.h",
         "lunivect/platform.h",
         "lunivect/platform_android.h"
       ],
       "functions": [
+        {
+          "name": "lnv_fs_watch_create",
+          "header": "lunivect/fs_watch.h",
+          "signature": "LNV_API LnvResult lnv_fs_watch_create(LnvContext *ctx, const LnvFsWatchDesc *desc, LnvFsWatch **out_watch);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_fs_watch_destroy",
+          "header": "lunivect/fs_watch.h",
+          "signature": "LNV_API void lnv_fs_watch_destroy(LnvFsWatch *watch);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_fs_watch_add",
+          "header": "lunivect/fs_watch.h",
+          "signature": "LNV_API LnvResult lnv_fs_watch_add(LnvFsWatch *watch, const char *path_utf8, LnvFsWatchFlags flags, LnvFsWatchId *out_id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_fs_watch_remove",
+          "header": "lunivect/fs_watch.h",
+          "signature": "LNV_API void lnv_fs_watch_remove(LnvFsWatch *watch, LnvFsWatchId id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_fs_watch_poll",
+          "header": "lunivect/fs_watch.h",
+          "signature": "LNV_API LnvResult lnv_fs_watch_poll(LnvFsWatch *watch, LnvFsWatchEvent *out_events, uint32_t max_events, uint32_t *out_count, int64_t *out_next_deadline_ns);",
+          "stability": "experimental"
+        },
         {
           "name": "lnv_media_controls_create",
           "header": "lunivect/media_controls.h",
@@ -13169,6 +13200,41 @@
       ],
       "types": [
         {
+          "name": "LnvFsWatch",
+          "header": "lunivect/fs_watch.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFsWatchId",
+          "header": "lunivect/fs_watch.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFsWatchKind",
+          "header": "lunivect/fs_watch.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFsWatchFlags",
+          "header": "lunivect/fs_watch.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFsWatchEvent",
+          "header": "lunivect/fs_watch.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFsWatchWakeFn",
+          "header": "lunivect/fs_watch.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFsWatchDesc",
+          "header": "lunivect/fs_watch.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvMediaControlCaps",
           "header": "lunivect/media_controls.h",
           "stability": "experimental"
@@ -13430,6 +13496,84 @@
         }
       ],
       "constants": [
+        {
+          "name": "LNV_FS_WATCH_CREATED",
+          "header": "lunivect/fs_watch.h",
+          "value": "(1u << 0)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_WATCH_MODIFIED",
+          "header": "lunivect/fs_watch.h",
+          "value": "(1u << 1)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_WATCH_REMOVED",
+          "header": "lunivect/fs_watch.h",
+          "value": "(1u << 2)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_WATCH_RENAMED",
+          "header": "lunivect/fs_watch.h",
+          "value": "(1u << 3)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_WATCH_ATTR",
+          "header": "lunivect/fs_watch.h",
+          "value": "(1u << 4)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_WATCH_OVERFLOW",
+          "header": "lunivect/fs_watch.h",
+          "value": "(1u << 5)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_WATCH_ROOT_GONE",
+          "header": "lunivect/fs_watch.h",
+          "value": "(1u << 6)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_WATCH_RECURSIVE",
+          "header": "lunivect/fs_watch.h",
+          "value": "(1u << 0)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_WATCH_IGNORE_HIDDEN",
+          "header": "lunivect/fs_watch.h",
+          "value": "(1u << 1)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_WATCH_MAX_ROOTS",
+          "header": "lunivect/fs_watch.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_WATCH_MAX_QUEUE_EVENTS",
+          "header": "lunivect/fs_watch.h",
+          "value": "4096u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_WATCH_DEFAULT_DEBOUNCE_MS",
+          "header": "lunivect/fs_watch.h",
+          "value": "50u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_WATCH_MAX_DEBOUNCE_MS",
+          "header": "lunivect/fs_watch.h",
+          "value": "5000u",
+          "stability": "experimental"
+        },
         {
           "name": "LNV_MEDIA_CAP_PLAY",
           "header": "lunivect/media_controls.h",

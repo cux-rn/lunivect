@@ -11,12 +11,21 @@ set(LNV_PLATFORM_SOURCES
     media_controls.c
     single_instance.c
     clipboard_bmp.c
+    fs_watch.c
     raw_input.c
     backend_host.c)
 if(WIN32)
-    list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c clipboard_win32.c drag_out_win32.c media_controls_win32.c)
+    list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c clipboard_win32.c drag_out_win32.c media_controls_win32.c fs_watch_win32.c)
 elseif(ANDROID)
-    list(APPEND LNV_PLATFORM_SOURCES system_prefs_android.c)
+    list(APPEND LNV_PLATFORM_SOURCES system_prefs_android.c fs_watch_stub.c)
+elseif(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    list(APPEND LNV_PLATFORM_SOURCES fs_watch_stub.c)
+elseif(APPLE)
+    list(APPEND LNV_PLATFORM_SOURCES fs_watch_macos.c)
+elseif(UNIX)
+    list(APPEND LNV_PLATFORM_SOURCES fs_watch_linux.c)
+else()
+    list(APPEND LNV_PLATFORM_SOURCES fs_watch_stub.c)
 endif()
 # SDL3 backend wherever third_party/ builds SDL (desktop platforms, LNV_PLATFORM_SDL3).
 if(TARGET SDL3::SDL3-static)
@@ -43,6 +52,8 @@ function(lnv_platform_setup target sdl_link)
     target_compile_definitions(${target} PUBLIC LNV_HAS_PLATFORM=1)
     if(WIN32)
         target_link_libraries(${target} PRIVATE ole32 shell32 advapi32)
+    elseif(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        target_link_libraries(${target} PRIVATE "-framework CoreServices" "-framework CoreFoundation")
     endif()
     if(TARGET SDL3::SDL3-static)
         target_compile_definitions(${target} PRIVATE LNV_PLATFORM_HAS_SDL3=1)

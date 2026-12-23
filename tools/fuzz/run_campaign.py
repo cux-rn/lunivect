@@ -35,6 +35,7 @@ TARGETS = [
     "clipboard_bmp",
     "locale_tag",
     "single_instance_ipc",
+    "fs_watch_queue",
     "r2d_path",
     "cube_lut",
     "font",
