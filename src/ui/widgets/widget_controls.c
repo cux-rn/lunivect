@@ -900,7 +900,7 @@ static void lnv_wc_pb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
             }
             if (rtl) phase = 1.0f - phase;
             bx = tr.x - bar_w + (tr.w + bar_w) * phase;
-            lnv_canvas_push_clip_rounded_rect(canvas, tr, rr);
+            lnv_uidraw_push_clip_(canvas, tr, rr);
             lnv_canvas_fill_rounded_rect(canvas, lnv_rect(bx, tr.y, bar_w, tr.h), rr, &fp);
             lnv_canvas_pop(canvas);
         } else {

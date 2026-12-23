@@ -377,6 +377,13 @@ static void lnv_app_apply_reduced_motion_to_window_(const LnvApp *app, LnvWindow
     }
 }
 
+static void lnv_app_apply_reduced_transparency_to_window_(const LnvApp *app, LnvWindow *w)
+{
+    if (w == NULL || w->dead || w->is_floating_aux || w->ui == NULL || !app->has_sys_prefs) return;
+    if ((app->sys_prefs.known_mask & LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN) == 0u) return;
+    (void)lnv_ui_set_reduced_transparency(w->ui, app->sys_prefs.reduced_transparency);
+}
+
 static LnvResult lnv_app_refresh_sys_theme_(LnvApp *app)
 {
     LnvSystemTheme st;
@@ -1946,10 +1953,11 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         } else {
             lnv_app_refresh_sys_prefs_(app);
         }
-        if ((app->prefs_flags & LNV_APP_PREFS_NO_AUTO_REDUCED_MOTION) == 0u) {
+        {
             LnvWindow *it;
             for (it = app->windows; it != NULL; it = it->next) {
                 lnv_app_apply_reduced_motion_to_window_(app, it);
+                lnv_app_apply_reduced_transparency_to_window_(app, it);
             }
         }
     }
@@ -3189,6 +3197,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
             lnv_app_sync_window_insets_(w);
             if (!app->has_sys_prefs) lnv_app_refresh_sys_prefs_(app);
             lnv_app_apply_reduced_motion_to_window_(app, w);
+            lnv_app_apply_reduced_transparency_to_window_(app, w);
         }
         if (r == LNV_OK && (app->prefs_flags & LNV_APP_PREFS_FOLLOW_SYSTEM_RTL) != 0u) {
             lnv_app_apply_direction_to_window_(w, lnv_platform_default_text_direction(app->platform));

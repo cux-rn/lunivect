@@ -940,6 +940,17 @@ LNV_API void lnv_canvas_draw_box_shadow(LnvCanvas *canvas, LnvRect rect, LnvCorn
                                         const LnvBoxShadow *shadow);
 
 /**
+ * Draw a shadow that falls inside `rect` (with `radii`) from its edge, as CSS `box-shadow: inset` does; nothing is
+ * drawn outside. `spread` narrows the opening, a negative one widens it.
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `shadow` for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_draw_inset_shadow(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii,
+                                          const LnvBoxShadow *shadow);
+
+/**
  * Fill a 2D vector path with `paint` using scale-adaptive Bezier flattening (0.25 physical px),
  * hole bridging, ear-clipping triangulation and a 1-physical-pixel AA fringe (RFC-0007 §7).
  * @param path Borrowed path data (at most LNV_CANVAS_MAX_PATH_POINTS points).

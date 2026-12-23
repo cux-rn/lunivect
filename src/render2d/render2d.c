@@ -20,6 +20,16 @@ void *lnv_r2d_alloc_zero_(const LnvAllocator *alloc, size_t size, size_t align)
     return p;
 }
 
+uint32_t lnv_r2d_canvas_layer_depth_(const LnvCanvas *c)
+{
+    return c->layer_depth;
+}
+
+bool lnv_r2d_has_filters_(void)
+{
+    return LNV_RENDER2D_HAS_FILTERS != 0;
+}
+
 LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r)
 {
     return r != NULL ? r->device : NULL;

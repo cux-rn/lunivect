@@ -28,6 +28,7 @@
         "opacity",
         "transform",
         "transformOrigin",
+        "filter",
         "enabled",
         "hitTestVisible",
         "focusable",
@@ -55,6 +56,8 @@
         "borderBrush",
         "borderThickness",
         "cornerRadius",
+        "boxShadow",
+        "backdropFilter",
         "foreground",
         "fontFamily",
         "fontSize",
@@ -185,7 +188,9 @@
       "category": "advanced",
       "content": "multiple",
       "summary": "Command palette overlay with multi-field fuzzy matching and async query cancellation.",
-      "properties": [],
+      "properties": [
+        "cornerRadius"
+      ],
       "events": []
     },
     {
@@ -865,7 +870,15 @@
         "radius.md",
         "border.thin",
         "control.height",
-        "control.padding"
+        "control.padding",
+        "shadow.1",
+        "shadow.2",
+        "shadow.3",
+        "shadow.4",
+        "shadow.5",
+        "material.popup",
+        "material.dialog",
+        "material.acrylic"
       ]
     },
     {
@@ -908,7 +921,15 @@
         "radius.md",
         "border.thin",
         "control.height",
-        "control.padding"
+        "control.padding",
+        "shadow.1",
+        "shadow.2",
+        "shadow.3",
+        "shadow.4",
+        "shadow.5",
+        "material.popup",
+        "material.dialog",
+        "material.acrylic"
       ]
     },
     {
@@ -951,7 +972,15 @@
         "radius.md",
         "border.thin",
         "control.height",
-        "control.padding"
+        "control.padding",
+        "shadow.1",
+        "shadow.2",
+        "shadow.3",
+        "shadow.4",
+        "shadow.5",
+        "material.popup",
+        "material.dialog",
+        "material.acrylic"
       ]
     }
   ]

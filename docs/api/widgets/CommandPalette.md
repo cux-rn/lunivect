@@ -8,7 +8,9 @@ Command palette overlay with multi-field fuzzy matching and async query cancella
 
 ## Properties
 
-*(No own properties; inherits all properties from base class.)*
+| Name | Macro | Type | Default | Flags | Description |
+|---|---|---|---|---|---|
+| `cornerRadius` | `LNV_PROP_CORNER_RADIUS` | `CornerRadii` | `8` | bindable, animatable | Corner radii (DIP). |
 
 ## States
 

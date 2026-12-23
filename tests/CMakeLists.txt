@@ -327,9 +327,17 @@ if(TARGET Lunivect::GPU)
             string(TOUPPER ${_backend} _upper)
             if(LNV_GPU_${_upper})
                 target_compile_definitions(${target} PRIVATE LNV_GOLDEN_${_upper}=1)
-                add_test(NAME ${test_prefix}golden.${_backend} COMMAND ${target} golden.${_backend}.)
-                set_tests_properties(${test_prefix}golden.${_backend} PROPERTIES TIMEOUT 300)
-                list(APPEND _tests ${test_prefix}golden.${_backend})
+                add_test(NAME ${test_prefix}golden.${_backend} COMMAND ${target} golden.${_backend}.
+                    --skip=golden.${_backend}.ui_)
+                # The UI scenes are half of the work. With ASan and a software Vulkan driver, all scenes in one program
+                # took 220 to 300 s on the CI machines, which is the limit.
+                set(_entries ${test_prefix}golden.${_backend})
+                if(TARGET Lunivect::UI)
+                    add_test(NAME ${test_prefix}golden.${_backend}.ui COMMAND ${target} golden.${_backend}.ui_)
+                    list(APPEND _entries ${test_prefix}golden.${_backend}.ui)
+                endif()
+                set_tests_properties(${_entries} PROPERTIES TIMEOUT 300)
+                list(APPEND _tests ${_entries})
             endif()
         endforeach()
         set_tests_properties(${_tests} PROPERTIES LABELS "golden")
@@ -350,6 +358,9 @@ if(TARGET Lunivect::GPU)
                 string(TOUPPER ${_lnv_backend} _lnv_upper)
                 if(LNV_GPU_${_lnv_upper})
                     list(APPEND _lnv_shared_tests shared.golden.${_lnv_backend})
+                    if(TARGET Lunivect::UI)
+                        list(APPEND _lnv_shared_tests shared.golden.${_lnv_backend}.ui)
+                    endif()
                 endif()
             endforeach()
             if(WIN32)
@@ -964,6 +975,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_layout.c
         ui/test_ui_events.c
         ui/test_ui_scroll.c
+        ui/test_ui_effects.c
         ui/test_ui_extra.c
         ui/test_ui_semantics_ex.c
         ui/test_ui_viewports.c
@@ -1017,6 +1029,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.viewports PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.matrix COMMAND lnv_ui_tests ui.matrix.)
     set_tests_properties(ui.matrix PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.effects COMMAND lnv_ui_tests ui.effects.)
+    set_tests_properties(ui.effects PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.text COMMAND lnv_ui_tests ui.text.)
     set_tests_properties(ui.text PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
