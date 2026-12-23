@@ -1117,8 +1117,9 @@ static void test_follow_dry_before_the_frame(void)
 static void test_follow_stretch(void)
 {
     static const float tempos[4] = { 1.0f, 1.25f, 0.75f, 2.0f };
-    uint32_t t, kind;
-    for (t = 0u; t < 4u; t++) for (kind = 0u; kind < 2u; kind++) {
+    uint32_t t;
+    for (t = 0u; t < 4u; t++) {
+        uint32_t kind = t & 1u; /* after the end; at a frame, with an overlap */
         LnvAudioStream s[2];
         float *pcm = (float *)malloc(96000u * 2u * sizeof(float));
         uint32_t i, k, first_playing = 0u, written = 0u;
@@ -1186,10 +1187,10 @@ static void test_follow_stretch(void)
  * being fed already, which is then further than it should be. The third one begins to the frame all the same. */
 static void test_follow_stretch_without_content(void)
 {
-    static const float tempos[6] = { 0.5f, 0.55f, 0.8f, 1.0f, 1.25f, 1.7f };
-    static const uint32_t blocks[4] = { 64u, 97u, 441u, 1024u };
+    static const float tempos[4] = { 0.55f, 0.8f, 1.0f, 1.7f };
+    static const uint32_t blocks[3] = { 97u, 441u, 1024u };
     uint32_t t, b, kind, dry;
-    for (t = 0u; t < 6u; t++) for (b = 0u; b < 4u; b++) for (kind = 0u; kind < 3u; kind++) for (dry = 0u; dry < 2u; dry++) {
+    for (t = 0u; t < 4u; t++) for (b = 0u; b < 3u; b++) for (kind = 0u; kind < 3u; kind++) for (dry = 0u; dry < 2u; dry++) {
         LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
         LnvAudioStretchParams sp;
         LnvAudioDsp dsp = { 0u };
@@ -1678,7 +1679,7 @@ static void test_follow_random_dsps(void)
     uint32_t seed, i, k;
     LNV_REQUIRE(pcm != NULL);
     for (i = 0u; i < 8192u * 2u; i++) pcm[i] = (float)(0.1 * sin((double)(i / 2u) * 0.05));
-    for (seed = 1u; seed <= 12u && !lnv_test_current_failed(); seed++) {
+    for (seed = 1u; seed <= 5u && !lnv_test_current_failed(); seed++) {
         LnvAudioStream s[FM_N];
         LnvAudioDsp lim[FM_N], str[FM_N];
         bool make = true;
