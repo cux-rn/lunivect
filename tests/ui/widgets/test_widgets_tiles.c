@@ -1122,10 +1122,12 @@ static void test_tiles_anchor(void)
  * layout is much shorter: the position still counts in the old one, and the item that it leads to is the one in view. */
 static void test_tiles_change_and_scroll(void)
 {
-    uint32_t from_list, insert;
-    for (from_list = 0u; from_list < 2u; ++from_list) {
+    static const float from[] = {190.0f, 0.0f, 90.0f}, to[] = {90.0f, 90.0f, 0.0f}; /* 0: a plain list */
+    static const uint32_t cols_of[] = {2u, 1u, 4u};
+    uint32_t c, insert;
+    for (c = 0u; c < 3u; ++c) {
         for (insert = 0u; insert < 2u; ++insert) {
-            uint32_t cols = from_list != 0u ? 1u : 2u, first = 3800u, i;
+            uint32_t cols = cols_of[c], first = 3800u, i;
             const TlItem_ *it;
             TlRig_ g;
             tl_open_(&g, 0u, 400.0f, 300.0f, false);
@@ -1134,13 +1136,13 @@ static void test_tiles_change_and_scroll(void)
             g.m.next_id = 4000u;
             g.m.count = 4000u;
             tl_measured_(&g, false); /* set the model again: it has items now */
-            tl_tiles_(&g, from_list != 0u ? 0.0f : 190.0f, 10.0f, 0.0f, 0.0f, 50.0f);
+            tl_tiles_(&g, from[c], 10.0f, 0.0f, 0.0f, 50.0f);
             (void)tl_settle_(&g);
             tl_scroll_(&g, (float)(first / cols) * 50.0f);
             (void)tl_settle_(&g);
             LNV_CHECK_NEAR(tl_item_(&g, first)->r.y, 0.0f, 0.0f);
 
-            LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, LNV_PROP_MIN_TILE_EXTENT, 90.0f)); /* four in a row */
+            LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, LNV_PROP_MIN_TILE_EXTENT, to[c]));
             if (insert != 0u) {
                 tl_change_(&g, LNV_LIST_CHANGE_INSERT, 10u, 8u, 0u);
                 first += 8u;
@@ -1157,6 +1159,46 @@ static void test_tiles_change_and_scroll(void)
             LNV_CHECK(it != NULL && fabsf(it->r.y) <= 0.51f);
             tl_close_(&g);
         }
+    }
+}
+
+/* Rows are counted, not items: 100 rows of 80 and then 100 of 20, with gaps of 10. Items that come or move within the first
+ * ones do not make a row of 20 one of 80, or the other way round. */
+static void test_tiles_heights_by_row(void)
+{
+    uint32_t insert, i;
+    for (insert = 0u; insert < 2u; ++insert) {
+        uint32_t high = 0u, low = 0u;
+        TlRig_ g;
+        tl_open_(&g, 0u, 400.0f, 300.0f, false);
+        g.m.listed = true;
+        for (i = 0u; i < 2100u; ++i) {
+            if (tl_height_(i) == 80.0f && high < 400u) g.m.ids[high++] = i;
+            if (tl_height_(i) == 20.0f && low < 400u) g.m.ids[400u + low++] = i;
+        }
+        LNV_REQUIRE(high == 400u && low == 400u);
+        g.m.next_id = 2100u;
+        g.m.count = 800u;
+        tl_measured_(&g, true);
+        tl_tiles_(&g, 90.0f, 10.0f, 10.0f, 0.0f, 0.0f);
+        (void)tl_settle_(&g);
+        for (i = 0u; i < 800u; i += 8u) { /* see all of them */
+            LNV_CHECK_OK(lnv_list_view_scroll_to_index(g.ui, g.list, i, LNV_LIST_SCROLL_START, false));
+            (void)tl_settle_(&g);
+        }
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(g.ui, g.list, 600u, LNV_LIST_SCROLL_START, false));
+        (void)tl_settle_(&g);
+        LNV_CHECK_NEAR(tl_at_(&g), 100.0f * 90.0f + 50.0f * 30.0f, 0.51f);
+        if (insert != 0u) { /* 25 rows more before the one in view */
+            tl_change_(&g, LNV_LIST_CHANGE_INSERT, 50u, 100u, 0u);
+            (void)tl_settle_(&g);
+            LNV_CHECK_NEAR(tl_at_(&g), 100.0f * 90.0f + 75.0f * 30.0f, 100.0f);
+        } else {
+            tl_change_(&g, LNV_LIST_CHANGE_MOVE, 50u, 50u, 150u);
+            (void)tl_settle_(&g);
+            LNV_CHECK_NEAR(tl_at_(&g), 100.0f * 90.0f + 50.0f * 30.0f, 0.51f);
+        }
+        tl_close_(&g);
     }
 }
 
@@ -1386,6 +1428,7 @@ LNV_TEST_SUITE(ui_widgets_tiles) = {
     {"ui.widgets.tiles.anchor", test_tiles_anchor},
     {"ui.widgets.tiles.change_and_scroll", test_tiles_change_and_scroll},
     {"ui.widgets.tiles.known_heights", test_tiles_known_heights},
+    {"ui.widgets.tiles.heights_by_row", test_tiles_heights_by_row},
     {"ui.widgets.tiles.a_million", test_tiles_a_million},
     {"ui.widgets.tiles.steady_scroll", test_tiles_steady_scroll},
     {"ui.widgets.tiles.and_the_bar", test_tiles_and_the_bar},
