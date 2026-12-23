@@ -45,4 +45,9 @@ void lnv_fsw_be_remove_(LnvFsWatch *w, LnvFswRoot_ *root)
     LNV_UNUSED(root);
 }
 
+void lnv_fsw_be_kick_(LnvFsWatch *w)
+{
+    LNV_UNUSED(w);
+}
+
 #endif

@@ -1,7 +1,7 @@
 /*
  * Lunivect Platform - internal declarations for LnvFsWatch (RFC-0035).
  * SPDX-License-Identifier: MIT
- * Not installed. Only src/platform and tests/platform may include this file.
+ * Not installed. Only src/platform and tests may include this file.
  */
 #ifndef LUNIVECT_SRC_PLATFORM_FS_WATCH_INTERNAL_H
 #define LUNIVECT_SRC_PLATFORM_FS_WATCH_INTERNAL_H
@@ -17,6 +17,16 @@
 #define LNV_FSW_MAX_STRING_POOL_BYTES_  (4u * 1024u * 1024u)
 #define LNV_FSW_INVALID_IDX_            UINT32_MAX
 
+/* `is_dir` of lnv_fsw_push_event_locked_: the system did not say. Delivered as 0. */
+#define LNV_FSW_DIR_UNKNOWN_            2u
+/* With LNV_FS_WATCH_RENAMED: the backend is not sure that the application knows the contents of the directory
+ * that moved. Reported as REMOVED + CREATED, and the caller lists the directory again. Never delivered. */
+#define LNV_FSW_UNSURE_                 (1u << 30)
+
+/* Paths the application was told to read and may still be reading (see "Reads and renames" in fs_watch.c). */
+#define LNV_FSW_MAX_READS_              1024u
+#define LNV_FSW_READS_BYTES_            (64u * 1024u)
+
 typedef struct LnvFswRoot_ {
     LnvFsWatchId id;
     LnvFsWatchFlags flags;
@@ -25,7 +35,9 @@ typedef struct LnvFswRoot_ {
     bool overflow_pending;      /* pre-allocated: zero-alloc OVERFLOW delivery */
     bool root_gone_pending;     /* pre-allocated: zero-alloc single ROOT_GONE delivery */
     bool root_gone_emitted;     /* ensures ROOT_GONE is never delivered twice */
-    bool wake_needed;           /* immediate wake needed for OVERFLOW/ROOT_GONE */
+    bool rescanning;            /* after add() and OVERFLOW the application lists the folder itself */
+    bool rescan_over;           /* it polled again since: over once the worker is past that moment */
+    const char *open_path;      /* the path as the application gave it; only valid during lnv_fsw_be_add_ */
     char *canon_path;
     size_t canon_path_alloc;
     void *be_root;
@@ -33,14 +45,12 @@ typedef struct LnvFswRoot_ {
 
 typedef struct LnvFswPending_ {
     bool alive;
-    bool notified;
-    bool in_hash;
+    bool live;                  /* in the hash map: later events for this path may still be merged into it */
     LnvFsWatchId watch_id;
     LnvFsWatchKind kind;
-    uint32_t is_dir;
-    int64_t first_ns;
+    uint32_t is_dir;            /* 0, 1 or LNV_FSW_DIR_UNKNOWN_ */
     int64_t last_ns;
-    int64_t deadline_ns;
+    int64_t deadline_ns;        /* never earlier than that of the entry before it */
     char *path;
     size_t path_len;
     size_t path_alloc;
@@ -51,6 +61,29 @@ typedef struct LnvFswPending_ {
     uint32_t next;
     uint32_t hash_next;
 } LnvFswPending_;
+
+typedef struct LnvFswRead_ {
+    LnvFsWatchId watch_id;
+    uint32_t off;
+    uint32_t len;               /* 0 = no longer of interest */
+    uint32_t hash;
+} LnvFswRead_;
+
+typedef struct LnvFswReads_ {
+    uint32_t count;
+    uint32_t bytes;
+    uint32_t covered;           /* the first ones were delivered before the poll that asked for the barrier */
+    LnvFswRead_ items[LNV_FSW_MAX_READS_];
+    char text[LNV_FSW_READS_BYTES_];
+} LnvFswReads_;
+
+/* Switches for the tests, set between create and the first add. All zero in normal use. */
+typedef struct LnvFswTestHooks_ {
+    bool no_read_dir_ex;        /* Windows: behave as if ReadDirectoryChangesExW were missing */
+    bool fail_post;             /* Windows: PostQueuedCompletionStatus fails (not for add) */
+    LnvAtomicU32 next_completion;  /* Windows: pretend this error for the next completion; UINT32_MAX = no bytes */
+    LnvAtomicU32 watch_quota;   /* Linux: number of directories that can still be watched + 1; 0 = no limit */
+} LnvFswTestHooks_;
 
 struct LnvFsWatch {
     LnvContext *ctx;
@@ -69,7 +102,8 @@ struct LnvFsWatch {
 
     LnvFswRoot_ roots[LNV_FS_WATCH_MAX_ROOTS];
 
-    /* Dense pool + doubly-linked FIFO list + open-bucket hash map keyed by (watch_id, path). */
+    /* Dense pool + doubly-linked list in the order of the events + hash map of the live entries,
+     * keyed by (watch_id, path). */
     LnvFswPending_ *pool;
     uint32_t pool_cap;
     uint32_t live_count;
@@ -84,19 +118,34 @@ struct LnvFsWatch {
     char *drained_strings;
     size_t drained_strings_cap;
 
+    bool wake_sent;             /* wake_fn was called and the application has not polled since */
+
+    /* The backend reports renames, so reads of the application have to be told apart from later changes. */
+    bool has_renames;
+    LnvFswReads_ *reads;
+    uint32_t barrier_req;
+    uint32_t barrier_done;
+
+    LnvAtomicU32 bad_name;      /* 1 = a name that is not valid UTF-8 was skipped, 2 = and logged */
+
     /* Diagnostic counter for idle zero-wakeup tests (atomic). */
     LnvAtomicU64 worker_wake_count;
+    LnvFswTestHooks_ test;
 
     /* Backend opaque state (allocated/managed by fs_watch_<os>.c). */
     void *be;
 };
 
-/* Helpers implemented in fs_watch.c for OS backends. */
+/* Helpers implemented in fs_watch.c for OS backends. "_locked_": call with w->mu held. */
 bool lnv_fsw_path_has_dot_segment_(const char *path, size_t len);
+/* True if `path` is `dir` itself or lies below it. */
+bool lnv_fsw_path_at_or_below_(const char *path, size_t len, const char *dir, size_t dir_len);
 LnvFswRoot_ *lnv_fsw_find_root_locked_(LnvFsWatch *w, LnvFsWatchId id);
 void lnv_fsw_mark_overflow_locked_(LnvFsWatch *w, LnvFsWatchId id);
 void lnv_fsw_mark_root_gone_locked_(LnvFsWatch *w, LnvFsWatchId id);
-void lnv_fsw_push_event_locked_(LnvFsWatch *w,
+/* Returns true if the application cannot know the contents of the directory `path`: the backend lists it and pushes
+ * CREATED for everything inside. Also right while an OVERFLOW is pending, when nothing is queued. */
+bool lnv_fsw_push_event_locked_(LnvFsWatch *w,
                                 LnvFsWatchId id,
                                 LnvFsWatchKind kind,
                                 uint32_t is_dir,
@@ -108,19 +157,35 @@ void lnv_fsw_push_event_locked_(LnvFsWatch *w,
                                 int64_t now_ns);
 void lnv_fsw_discard_root_events_locked_(LnvFsWatch *w, LnvFsWatchId id);
 
-/* Computes how long the worker thread should block in OS wait while holding w->mu.
- * Returns -1 for infinite wait (idle or already notified), 0 for immediate wake, or > 0 ns. */
+/* Notes a name that cannot be reported (any thread, no lock needed). The worker logs one warning per watcher. */
+void lnv_fsw_note_bad_name_(LnvFsWatch *w);
+
+/* How long the worker thread may block. -1 = until something happens, 0 = there is something to announce. */
 int64_t lnv_fsw_next_worker_wait_ns_locked_(LnvFsWatch *w, int64_t now_ns);
 
-/* Marks ready pending entries as notified and returns true if wake_fn should be called
- * (after unlocking w->mu!). Call with w->mu held. */
+/* Returns true if wake_fn has to be called, after unlocking w->mu. At most once between two polls. */
 bool lnv_fsw_prepare_wake_locked_(LnvFsWatch *w, int64_t now_ns);
 
-/* Safe unlocked wake call helper. */
+/* Calls wake_fn and logs what is to be logged. Call without the lock. */
 void lnv_fsw_invoke_wake_(LnvFsWatch *w);
+void lnv_fsw_log_pending_(LnvFsWatch *w);
+
+/* poll() asks the worker for a barrier: "everything that happened before now is in the queue". The worker reads the
+ * number, then finds the queue of the system empty, then confirms the number. */
+bool lnv_fsw_barrier_wanted_locked_(const LnvFsWatch *w, uint32_t *out_seq);
+bool lnv_fsw_barrier_reached_locked_(LnvFsWatch *w, uint32_t seq);
+
+/* poll() with the time given by the caller. */
+LnvResult lnv_fsw_poll_at_(LnvFsWatch *watch, LnvFsWatchEvent *out_events, uint32_t max_events, uint32_t *out_count,
+                           int64_t *out_next_deadline_ns, int64_t now_ns);
 
 /* Internal test hook: returns cumulative worker wake count for idle zero-wakeup tests. */
-LNV_API uint64_t lnv_fsw_worker_wake_count_for_test_(const LnvFsWatch *w);
+uint64_t lnv_fsw_worker_wake_count_for_test_(const LnvFsWatch *w);
+
+#if defined(LNV_PLATFORM_WINDOWS)
+/* Hands records of ReadDirectoryChanges(Ex)W to the parser as if the system had delivered them for the root `id`. */
+void lnv_fsw_win_parse_for_test_(LnvFsWatch *w, LnvFsWatchId id, const void *records, size_t bytes, bool extended);
+#endif
 
 /* Platform backend hooks implemented by fs_watch_win32.c / fs_watch_linux.c / fs_watch_macos.c / fs_watch_stub.c. */
 bool lnv_fsw_be_supported_(void);
@@ -130,5 +195,7 @@ LnvResult lnv_fsw_be_canonicalize_dir_(LnvFsWatch *w, const char *path_utf8,
                                        char **out_canon, size_t *out_canon_alloc);
 LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root);
 void lnv_fsw_be_remove_(LnvFsWatch *w, LnvFswRoot_ *root);
+/* Makes the worker run its loop once more. Owner thread, without the lock. */
+void lnv_fsw_be_kick_(LnvFsWatch *w);
 
 #endif /* LUNIVECT_SRC_PLATFORM_FS_WATCH_INTERNAL_H */

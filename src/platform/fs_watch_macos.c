@@ -2,11 +2,13 @@
  * Lunivect Platform - macOS FSEvents directory watcher backend (RFC-0035, T5-OPUS-S).
  * SPDX-License-Identifier: MIT
  *
- * Uses a single dedicated CFRunLoop thread per LnvFsWatch managing all FSEventStreamRef
- * roots. latency = min(debounce_ms, 50) / 1000.0 (OQ-3 A).
- * Calls lstat() when cumulative flags overlap (e.g. Created + Removed) to report current
- * state accurately and never follows symlinks.
- * NOTE: Not runtime-tested locally (no macOS machine in this environment).
+ * One thread with a run loop per LnvFsWatch, which serves all of its FSEventStreamRef roots.
+ * latency = min(debounce_ms, 50) / 1000.0 (OQ-3 A).
+ *
+ * An event of FSEvents is a path and flags that add up over time ("created, renamed and removed"), without an order
+ * and without the other half of a rename. So the flags only say where to look: what is reported is what lstat()
+ * finds there now, and a directory that may be new is reported as REMOVED + CREATED with everything inside. There is
+ * no RENAMED. Symlinks are never followed.
  */
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #  define _DARWIN_C_SOURCE 1
@@ -16,6 +18,7 @@
 #if defined(LNV_PLATFORM_MACOS)
 
 #include "lunivect/core/memory.h"
+#include "lunivect/core/text.h"
 #include "lunivect/core/time.h"
 
 #include <CoreFoundation/CoreFoundation.h>
@@ -24,6 +27,7 @@
 #include <CoreServices/CoreServices.h>
 #undef pi
 
+#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #ifndef PATH_MAX
@@ -31,7 +35,11 @@
 #endif
 #include <stdlib.h>
 #include <string.h>
+#include <sys/attr.h>
 #include <sys/stat.h>
+#include <unistd.h>
+
+#define LNV_FSW_MAC_PACKED_ __attribute__((aligned(4), packed)) /* as getattrlist() fills it */
 
 typedef struct LnvFswMacRoot_ {
     LnvFsWatch *w;
@@ -40,6 +48,8 @@ typedef struct LnvFswMacRoot_ {
     char *root_path;
     size_t root_len;
     size_t root_alloc;
+    dev_t dev;                  /* of the root, to tell whether it is still the same directory */
+    ino_t ino;
     FSEventStreamRef stream;
     bool gone;
 } LnvFswMacRoot_;
@@ -64,7 +74,6 @@ typedef struct LnvFswMacState_ {
     bool cv_init;
     bool thread_started;
     bool runloop_ready;
-    bool worker_exiting;
 } LnvFswMacState_;
 
 static LnvResult lnv_fsw_mac_map_errno_(int e)
@@ -86,26 +95,7 @@ static LnvResult lnv_fsw_mac_map_errno_(int e)
     }
 }
 
-static void lnv_fsw_mac_schedule_wake_timer_locked_(LnvFsWatch *w, LnvFswMacState_ *st, int64_t now_ns);
-
-static void lnv_fsw_mac_timer_cb_(CFRunLoopTimerRef timer, void *info)
-{
-    LnvFsWatch *w = (LnvFsWatch *)info;
-    LnvFswMacState_ *st = (LnvFswMacState_ *)w->be;
-    bool should_wake = false;
-    int64_t now_ns;
-    LNV_UNUSED(timer);
-
-    (void)lnv_atomic_fetch_add_u64(&w->worker_wake_count, 1u, LNV_ORDER_RELAXED);
-
-    lnv_mutex_lock(&w->mu);
-    now_ns = lnv_time_now_ns();
-    should_wake = lnv_fsw_prepare_wake_locked_(w, now_ns);
-    lnv_fsw_mac_schedule_wake_timer_locked_(w, st, now_ns);
-    lnv_mutex_unlock(&w->mu);
-
-    if (should_wake) lnv_fsw_invoke_wake_(w);
-}
+static void lnv_fsw_mac_timer_cb_(CFRunLoopTimerRef timer, void *info);
 
 static void lnv_fsw_mac_schedule_wake_timer_locked_(LnvFsWatch *w, LnvFswMacState_ *st, int64_t now_ns)
 {
@@ -143,13 +133,36 @@ static void lnv_fsw_mac_schedule_stream_(FSEventStreamRef stream)
 #pragma clang diagnostic pop
 }
 
+/* Calls wake_fn if something is due, or sets the timer for it. */
+static void lnv_fsw_mac_announce_(LnvFsWatch *w)
+{
+    bool wake;
+    int64_t now_ns = lnv_time_now_ns();
+    lnv_mutex_lock(&w->mu);
+    wake = lnv_fsw_prepare_wake_locked_(w, now_ns);
+    lnv_fsw_mac_schedule_wake_timer_locked_(w, (LnvFswMacState_ *)w->be, now_ns);
+    lnv_mutex_unlock(&w->mu);
+    lnv_fsw_log_pending_(w);
+    if (wake) lnv_fsw_invoke_wake_(w);
+}
+
+static void lnv_fsw_mac_timer_cb_(CFRunLoopTimerRef timer, void *info)
+{
+    LnvFsWatch *w = (LnvFsWatch *)info;
+    LNV_UNUSED(timer);
+    (void)lnv_atomic_fetch_add_u64(&w->worker_wake_count, 1u, LNV_ORDER_RELAXED);
+    lnv_fsw_mac_announce_(w);
+}
+
 static void lnv_fsw_mac_cmd_cb_(void *info)
 {
     LnvFsWatch *w = (LnvFsWatch *)info;
     LnvFswMacState_ *st = (LnvFswMacState_ *)w->be;
     LnvFswMacCmdKind_ kind;
     LnvFswMacRoot_ *mr;
+    LnvResult res = LNV_OK;
 
+    (void)lnv_atomic_fetch_add_u64(&w->worker_wake_count, 1u, LNV_ORDER_RELAXED);
     lnv_mutex_lock(&w->mu);
     kind = st->cmd_kind;
     mr = st->cmd_root;
@@ -157,8 +170,11 @@ static void lnv_fsw_mac_cmd_cb_(void *info)
     st->cmd_root = NULL;
     lnv_mutex_unlock(&w->mu);
 
-    if (kind == LNV_FSW_MAC_CMD_ADD_ && mr != NULL) {
-        LnvResult res = LNV_OK;
+    if (kind == LNV_FSW_MAC_CMD_NONE_) {
+        lnv_fsw_mac_announce_(w); /* the application polled and left something */
+        return;
+    }
+    if (kind == LNV_FSW_MAC_CMD_ADD_) {
         lnv_fsw_mac_schedule_stream_(mr->stream);
         if (!FSEventStreamStart(mr->stream)) {
             FSEventStreamInvalidate(mr->stream);
@@ -166,39 +182,189 @@ static void lnv_fsw_mac_cmd_cb_(void *info)
             mr->stream = NULL;
             res = LNV_ERR_IO;
         }
-        lnv_mutex_lock(&w->mu);
-        st->cmd_result = res;
-        st->cmd_done = true;
-        lnv_cond_broadcast(&st->ready_cv);
-        lnv_mutex_unlock(&w->mu);
-        return;
+    } else if (kind == LNV_FSW_MAC_CMD_REMOVE_ && mr->stream != NULL) {
+        FSEventStreamStop(mr->stream);
+        FSEventStreamInvalidate(mr->stream);
+        FSEventStreamRelease(mr->stream);
+        mr->stream = NULL;
     }
-
-    if (kind == LNV_FSW_MAC_CMD_REMOVE_ && mr != NULL) {
-        if (mr->stream != NULL) {
-            FSEventStreamStop(mr->stream);
-            FSEventStreamInvalidate(mr->stream);
-            FSEventStreamRelease(mr->stream);
-            mr->stream = NULL;
-        }
-        lnv_mutex_lock(&w->mu);
-        st->cmd_result = LNV_OK;
-        st->cmd_done = true;
-        lnv_cond_broadcast(&st->ready_cv);
-        lnv_mutex_unlock(&w->mu);
-        return;
-    }
-
     lnv_mutex_lock(&w->mu);
-    if (kind == LNV_FSW_MAC_CMD_STOP_ || st->worker_exiting || w->stopping) {
-        st->cmd_done = true;
-        lnv_cond_broadcast(&st->ready_cv);
-        lnv_mutex_unlock(&w->mu);
-        CFRunLoopStop(CFRunLoopGetCurrent());
+    st->cmd_result = res;
+    st->cmd_done = true;
+    lnv_cond_broadcast(&st->ready_cv);
+    lnv_mutex_unlock(&w->mu);
+    if (kind == LNV_FSW_MAC_CMD_STOP_) CFRunLoopStop(CFRunLoopGetCurrent());
+}
+
+/* ==== From an event to what is there now ==================================================== */
+
+/* The lock is only held for the queue, not while the disk is read: remove() waits for this thread, so the root stays
+ * valid. Returns false if there is no point in going on. */
+static bool lnv_fsw_mac_push_(LnvFswMacRoot_ *mr, LnvFsWatchKind kind, uint32_t is_dir, const char *rel, size_t len)
+{
+    LnvFsWatch *w = mr->w;
+    const LnvFswRoot_ *root;
+    bool go_on;
+    lnv_mutex_lock(&w->mu);
+    (void)lnv_fsw_push_event_locked_(w, mr->id, kind, is_dir, false, rel, len, NULL, 0u, lnv_time_now_ns());
+    root = lnv_fsw_find_root_locked_(w, mr->id);
+    go_on = !w->stopping && root != NULL && root->active && !root->overflow_pending;
+    lnv_mutex_unlock(&w->mu);
+    return go_on;
+}
+
+static void lnv_fsw_mac_overflow_(LnvFswMacRoot_ *mr)
+{
+    lnv_mutex_lock(&mr->w->mu);
+    lnv_fsw_mark_overflow_locked_(mr->w, mr->id);
+    lnv_mutex_unlock(&mr->w->mu);
+}
+
+/* Reports the contents of the directory `full` (which is `rel` below the root) as CREATED, directories before what
+ * is in them. `full` has room for LNV_FSW_MAX_PATH_BYTES_ + 1 and is used up. */
+static void lnv_fsw_mac_list_(LnvFswMacRoot_ *mr, char *full, size_t top_len)
+{
+    const LnvAllocator *a = mr->w->alloc;
+    const size_t rel_at = mr->root_len + (full[mr->root_len] == '/' ? 1u : 0u);
+    const bool skip_hidden = (mr->flags & LNV_FS_WATCH_IGNORE_HIDDEN) != 0u;
+    /* Directories to be listed, one zero-terminated path after the other, without the part up to `top_len`. */
+    char *pending = NULL;
+    size_t used = 0u, cap = 0u, len = top_len;
+    for (;;) {
+        DIR *dir = opendir(full);
+        const struct dirent *ent;
+        while (dir != NULL && (ent = readdir(dir)) != NULL) {
+            const size_t name_len = strlen(ent->d_name);
+            size_t child_len = len + 1u + name_len;
+            struct stat sb;
+            bool is_dir;
+            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+            if (skip_hidden && ent->d_name[0] == '.') continue;
+            if (!lnv_utf8_validate(ent->d_name, name_len, NULL) || child_len > LNV_FSW_MAX_PATH_BYTES_) {
+                lnv_fsw_note_bad_name_(mr->w);
+                continue;
+            }
+            full[len] = '/';
+            memcpy(full + len + 1u, ent->d_name, name_len + 1u);
+            is_dir = ent->d_type == DT_DIR;
+            if (ent->d_type == DT_UNKNOWN) {
+                if (lstat(full, &sb) != 0) continue;
+                is_dir = S_ISDIR(sb.st_mode);
+            }
+            if (!lnv_fsw_mac_push_(mr, LNV_FS_WATCH_CREATED, is_dir ? 1u : 0u, full + rel_at, child_len - rel_at)) {
+                closedir(dir);
+                if (pending != NULL) lnv_free(a, pending, cap, 1u);
+                return;
+            }
+            if (is_dir) {
+                const size_t need = child_len - top_len + 1u;
+                if (need > cap - used) {
+                    size_t grown = cap == 0u ? 4096u : cap * 2u;
+                    char *more;
+                    while (grown - used < need) grown *= 2u;
+                    more = (char *)lnv_alloc(a, grown, 1u);
+                    if (more == NULL) {
+                        lnv_fsw_mac_overflow_(mr);
+                        closedir(dir);
+                        if (pending != NULL) lnv_free(a, pending, cap, 1u);
+                        return;
+                    }
+                    if (pending != NULL) {
+                        memcpy(more, pending, used);
+                        lnv_free(a, pending, cap, 1u);
+                    }
+                    pending = more;
+                    cap = grown;
+                }
+                memcpy(pending + used, full + top_len, need);
+                used += need;
+            }
+        }
+        if (dir != NULL) closedir(dir);
+        if (used == 0u) break;
+        /* The last one added. */
+        --used;
+        while (used > 0u && pending[used - 1u] != '\0') --used;
+        len = top_len + strlen(pending + used);
+        memcpy(full + top_len, pending + used, len - top_len + 1u);
+    }
+    if (pending != NULL) lnv_free(a, pending, cap, 1u);
+}
+
+/* Most volumes find "a" when asked for "A". After a rename from one to the other only the new name exists. */
+static bool lnv_fsw_mac_is_spelled_(const char *full, const char *name)
+{
+    struct {
+        uint32_t length;
+        attrreference_t name;
+        char text[3u * 255u + 1u + 8u];
+    } LNV_FSW_MAC_PACKED_ out;
+    struct attrlist wanted;
+    memset(&wanted, 0, sizeof(wanted));
+    wanted.bitmapcount = ATTR_BIT_MAP_COUNT;
+    wanted.commonattr = ATTR_CMN_NAME;
+    if (getattrlist(full, &wanted, &out, sizeof(out), FSOPT_NOFOLLOW) != 0) return true; /* cannot tell */
+    return strcmp((const char *)&out.name + out.name.attr_dataoffset, name) == 0;
+}
+
+static void lnv_fsw_mac_look_(LnvFswMacRoot_ *mr, const char *path, FSEventStreamEventFlags fl)
+{
+    const FSEventStreamEventFlags moved = kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved |
+                                          kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagMount |
+                                          kFSEventStreamEventFlagUnmount;
+    const bool was_dir = (fl & kFSEventStreamEventFlagItemIsDir) != 0u;
+    const bool was_file = (fl & (kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemIsSymlink)) != 0u;
+    char full[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+    size_t full_len = strlen(path), len;
+    const char *rel;
+    struct stat sb;
+
+    while (full_len > mr->root_len && path[full_len - 1u] == '/') --full_len;
+    if (full_len <= mr->root_len || memcmp(path, mr->root_path, mr->root_len) != 0) return;
+    if (full_len > LNV_FSW_MAX_PATH_BYTES_ || !lnv_utf8_validate(path, full_len, NULL)) {
+        lnv_fsw_note_bad_name_(mr->w);
         return;
     }
-    lnv_fsw_mac_schedule_wake_timer_locked_(w, st, lnv_time_now_ns());
-    lnv_mutex_unlock(&w->mu);
+    memcpy(full, path, full_len);
+    full[full_len] = '\0';
+    rel = full + mr->root_len;
+    if (*rel == '/') ++rel;
+    else if (mr->root_path[mr->root_len - 1u] != '/') return; /* "/a/bc" is not below "/a/b" */
+    len = strlen(rel);
+    if (len == 0u) return;
+    if ((mr->flags & LNV_FS_WATCH_RECURSIVE) == 0u && memchr(rel, '/', len) != NULL) return;
+    if ((mr->flags & LNV_FS_WATCH_IGNORE_HIDDEN) != 0u && lnv_fsw_path_has_dot_segment_(rel, len)) return;
+
+    if (lstat(full, &sb) != 0 || ((fl & moved) != 0u && !lnv_fsw_mac_is_spelled_(full, strrchr(full, '/') + 1))) {
+        const uint32_t is_dir = was_dir == was_file ? LNV_FSW_DIR_UNKNOWN_ : was_dir ? 1u : 0u;
+        (void)lnv_fsw_mac_push_(mr, LNV_FS_WATCH_REMOVED, is_dir, rel, len);
+        return;
+    }
+    if (!S_ISDIR(sb.st_mode)) {
+        /* The flags of a file that was just created stay for a while, so "created" may be old news: say both. */
+        LnvFsWatchKind kind = 0u;
+        if ((fl & (kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed |
+                   kFSEventStreamEventFlagItemModified)) != 0u) {
+            kind |= LNV_FS_WATCH_MODIFIED;
+        }
+        if ((fl & kFSEventStreamEventFlagItemCreated) != 0u) kind |= LNV_FS_WATCH_CREATED;
+        if (kind == 0u) kind = LNV_FS_WATCH_ATTR;
+        if (was_dir && !lnv_fsw_mac_push_(mr, LNV_FS_WATCH_REMOVED, 1u, rel, len)) return;
+        (void)lnv_fsw_mac_push_(mr, kind, 0u, rel, len);
+        return;
+    }
+    if ((fl & moved) == 0u) {
+        (void)lnv_fsw_mac_push_(mr, LNV_FS_WATCH_ATTR, 1u, rel, len);
+        return;
+    }
+    /* A directory that was only created replaces nothing the application knows. */
+    if (((fl & moved) != kFSEventStreamEventFlagItemCreated || was_file) &&
+        !lnv_fsw_mac_push_(mr, LNV_FS_WATCH_REMOVED, LNV_FSW_DIR_UNKNOWN_, rel, len)) {
+        return;
+    }
+    if (lnv_fsw_mac_push_(mr, LNV_FS_WATCH_CREATED, 1u, rel, len) && (mr->flags & LNV_FS_WATCH_RECURSIVE) != 0u) {
+        lnv_fsw_mac_list_(mr, full, full_len);
+    }
 }
 
 static void lnv_fsw_mac_fsevents_cb_(ConstFSEventStreamRef stream_ref,
@@ -210,105 +376,34 @@ static void lnv_fsw_mac_fsevents_cb_(ConstFSEventStreamRef stream_ref,
 {
     LnvFswMacRoot_ *mr = (LnvFswMacRoot_ *)client_info;
     LnvFsWatch *w = mr->w;
-    LnvFswMacState_ *st = (LnvFswMacState_ *)w->be;
     const char *const *paths = (const char *const *)event_paths;
-    int64_t now_ns = lnv_time_now_ns();
     size_t i;
-    bool should_wake = false;
     LNV_UNUSED(stream_ref);
     LNV_UNUSED(event_ids);
 
     (void)lnv_atomic_fetch_add_u64(&w->worker_wake_count, 1u, LNV_ORDER_RELAXED);
-
-    lnv_mutex_lock(&w->mu);
-    if (w->stopping || mr->gone) {
-        lnv_mutex_unlock(&w->mu);
-        return;
-    }
-
-    for (i = 0; i < num_events; ++i) {
-        FSEventStreamEventFlags fl = event_flags[i];
-        const char *full = paths[i];
-        size_t full_len;
-        const char *rel;
-        size_t rel_len;
-        struct stat lst;
-        bool exists = false;
-        uint32_t is_dir = (fl & kFSEventStreamEventFlagItemIsDir) != 0u ? 1u : 0u;
-        bool is_hidden;
-        LnvFsWatchKind kind = 0u;
-
-        if ((fl & (kFSEventStreamEventFlagMustScanSubDirs |
-                   kFSEventStreamEventFlagUserDropped |
-                   kFSEventStreamEventFlagKernelDropped)) != 0u) {
-            lnv_fsw_mark_overflow_locked_(w, mr->id);
-            continue;
-        }
-        if ((fl & kFSEventStreamEventFlagRootChanged) != 0u) {
-            mr->gone = true;
-            lnv_fsw_mark_root_gone_locked_(w, mr->id);
-            break;
-        }
-        if (full == NULL) continue;
-        full_len = strlen(full);
-        if (full_len <= mr->root_len || memcmp(full, mr->root_path, mr->root_len) != 0) {
-            continue;
-        }
-        rel = full + mr->root_len;
-        while (*rel == '/') rel++;
-        rel_len = strlen(rel);
-        if (rel_len == 0u) continue;
-
-        /* Non-recursive watch skips events inside subdirectories. */
-        if ((mr->flags & LNV_FS_WATCH_RECURSIVE) == 0u && memchr(rel, '/', rel_len) != NULL) {
-            continue;
-        }
-        /* Never follow symlinks: check current existence/type with lstat(). */
-        if (lstat(full, &lst) == 0) {
-            exists = true;
-            is_dir = S_ISDIR(lst.st_mode) ? 1u : 0u;
-        }
-
-        if ((fl & kFSEventStreamEventFlagItemCreated) != 0u &&
-            (fl & kFSEventStreamEventFlagItemRemoved) != 0u) {
-            /* RFC-0035 decision #6: cumulative created+removed flags resolved via lstat. */
-            if (!exists) {
-                kind = LNV_FS_WATCH_REMOVED;
-            } else if (!is_dir) {
-                kind = LNV_FS_WATCH_MODIFIED;
-            } else {
-                continue;
-            }
-        } else if ((fl & kFSEventStreamEventFlagItemRenamed) != 0u) {
-            /* FSEvents has no kernel rename cookie: report current existence state. */
-            kind = exists ? LNV_FS_WATCH_CREATED : LNV_FS_WATCH_REMOVED;
-        } else if ((fl & kFSEventStreamEventFlagItemRemoved) != 0u) {
-            kind = exists ? (is_dir ? 0u : LNV_FS_WATCH_MODIFIED) : LNV_FS_WATCH_REMOVED;
-        } else if ((fl & kFSEventStreamEventFlagItemCreated) != 0u) {
-            kind = exists ? LNV_FS_WATCH_CREATED : 0u;
-        } else {
-            if ((fl & kFSEventStreamEventFlagItemModified) != 0u && !is_dir) {
-                kind |= LNV_FS_WATCH_MODIFIED;
-            }
-            if ((fl & (kFSEventStreamEventFlagItemInodeMetaMod |
-                       kFSEventStreamEventFlagItemChangeOwner |
-                       kFSEventStreamEventFlagItemXattrMod)) != 0u) {
-                kind |= LNV_FS_WATCH_ATTR;
+    for (i = 0; i < num_events && !mr->gone; ++i) {
+        const FSEventStreamEventFlags fl = event_flags[i];
+        if ((fl & (kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagUnmount)) != 0u) {
+            /* Something on the way to the root, or below it, changed: is it still there? */
+            struct stat sb;
+            if (lstat(mr->root_path, &sb) != 0 || sb.st_dev != mr->dev || sb.st_ino != mr->ino ||
+                !lnv_fsw_mac_is_spelled_(mr->root_path, strrchr(mr->root_path, '/') + 1)) {
+                mr->gone = true;
+                lnv_mutex_lock(&w->mu);
+                lnv_fsw_mark_root_gone_locked_(w, mr->id);
+                lnv_mutex_unlock(&w->mu);
+                break;
             }
         }
-
-        if (kind == 0u) continue;
-        is_hidden = lnv_fsw_path_has_dot_segment_(rel, rel_len);
-        lnv_fsw_push_event_locked_(w, mr->id, kind, is_dir, is_hidden, rel, rel_len, NULL, 0u, now_ns);
+        if ((fl & (kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped |
+                   kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagRootChanged)) != 0u) {
+            lnv_fsw_mac_overflow_(mr);
+        } else if (paths[i] != NULL) {
+            lnv_fsw_mac_look_(mr, paths[i], fl);
+        }
     }
-
-    should_wake = lnv_fsw_prepare_wake_locked_(w, now_ns);
-    if (!should_wake) {
-        lnv_fsw_mac_schedule_wake_timer_locked_(w, st, now_ns);
-    }
-    lnv_mutex_unlock(&w->mu);
-
-    if (should_wake) lnv_fsw_invoke_wake_(w);
+    lnv_fsw_mac_announce_(w);
 }
 
 static void lnv_fsw_mac_worker_(void *user)
@@ -389,7 +484,6 @@ void lnv_fsw_be_destroy_(LnvFsWatch *w)
 
     if (st->thread_started) {
         lnv_mutex_lock(&w->mu);
-        st->worker_exiting = true;
         st->cmd_kind = LNV_FSW_MAC_CMD_STOP_;
         st->cmd_root = NULL;
         st->cmd_done = false;
@@ -452,6 +546,7 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
     FSEventStreamRef stream = NULL;
     CFAbsoluteTime latency;
     size_t rlen, ralloc;
+    struct stat sb;
     LnvResult res;
 
     if (!st->thread_started) {
@@ -465,6 +560,7 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
         lnv_mutex_unlock(&w->mu);
     }
 
+    if (lstat(root->canon_path, &sb) != 0) return lnv_fsw_mac_map_errno_(errno);
     rlen = strlen(root->canon_path);
     if (lnv_add_overflow_size(rlen, 1u, &ralloc)) return LNV_ERR_OVERFLOW;
 
@@ -483,6 +579,8 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
     mr->w = w;
     mr->id = root->id;
     mr->flags = root->flags;
+    mr->dev = sb.st_dev;
+    mr->ino = sb.st_ino;
 
     cf_path = CFStringCreateWithCString(kCFAllocatorDefault, mr->root_path, kCFStringEncodingUTF8);
     if (cf_path == NULL) {
@@ -510,6 +608,7 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
                                  kFSEventStreamEventIdSinceNow,
                                  latency,
                                  kFSEventStreamCreateFlagFileEvents |
+                                 kFSEventStreamCreateFlagWatchRoot |
                                  kFSEventStreamCreateFlagNoDefer);
     CFRelease(cf_paths);
     if (stream == NULL) {
@@ -522,7 +621,7 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
     lnv_mutex_lock(&w->mu);
     if (st->cmd_source == NULL || st->runloop == NULL) {
         lnv_mutex_unlock(&w->mu);
-        CFRelease(stream);
+        FSEventStreamRelease(stream);
         lnv_free(w->alloc, mr->root_path, mr->root_alloc, 1u);
         lnv_free(w->alloc, mr, sizeof(LnvFswMacRoot_), LNV_ALIGNOF(LnvFswMacRoot_));
         return LNV_ERR_OUT_OF_MEMORY;
@@ -579,6 +678,18 @@ void lnv_fsw_be_remove_(LnvFsWatch *w, LnvFswRoot_ *root)
     }
     if (mr->root_path != NULL) lnv_free(w->alloc, mr->root_path, mr->root_alloc, 1u);
     lnv_free(w->alloc, mr, sizeof(LnvFswMacRoot_), LNV_ALIGNOF(LnvFswMacRoot_));
+}
+
+void lnv_fsw_be_kick_(LnvFsWatch *w)
+{
+    LnvFswMacState_ *st = (LnvFswMacState_ *)w->be;
+    if (!st->thread_started) return;
+    lnv_mutex_lock(&w->mu);
+    if (st->cmd_source != NULL && st->runloop != NULL) {
+        CFRunLoopSourceSignal(st->cmd_source);
+        CFRunLoopWakeUp(st->runloop);
+    }
+    lnv_mutex_unlock(&w->mu);
 }
 
 #endif /* LNV_PLATFORM_MACOS */

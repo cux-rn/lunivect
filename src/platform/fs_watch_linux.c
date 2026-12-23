@@ -2,13 +2,21 @@
  * Lunivect Platform - Linux inotify directory watcher backend (RFC-0035, T5-OPUS-S).
  * SPDX-License-Identifier: MIT
  *
- * Uses a single inotify fd, a single eventfd for wake/stop, and a single lazily-started
- * worker thread per LnvFsWatch. When idle, poll() blocks indefinitely (-1).
- * Never follows symlinks (IN_DONT_FOLLOW + lstat). Rescans newly created subdirectories
- * and updates descendant watch paths on subdirectory renames.
+ * One worker thread per LnvFsWatch, one inotify instance per watched root, one eventfd to wake the worker. When
+ * idle, poll() blocks indefinitely (-1). Symlinks are never followed.
+ *
+ * inotify watches directories one by one and by path, while its events tell about the past. Each root therefore has
+ * a tree of its directories that is changed by the events only, in their order. A new directory first becomes a node
+ * without a watch (`todo`). It is watched and listed when the events read so far have been worked off, because then
+ * the paths of the tree are those of the disk. Whatever changed between the last read and the listing arrives
+ * afterwards, so a directory listed since the last time the queue was seen empty is not `settled`: a move of such a
+ * directory is not reported as RENAMED, but as REMOVED + CREATED and it is listed again.
  */
 #if !defined(_WIN32) && !defined(__APPLE__) && !defined(_XOPEN_SOURCE)
 #  define _XOPEN_SOURCE 700
+#  if !defined(_DEFAULT_SOURCE)
+#    define _DEFAULT_SOURCE 1 /* DT_DIR */
+#  endif
 #endif
 #include "fs_watch_internal.h"
 
@@ -37,49 +45,72 @@
 #define LNV_FSW_LIN_MASK_            (IN_CREATE | IN_DELETE | IN_MODIFY | IN_CLOSE_WRITE | \
                                       IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | \
                                       IN_DELETE_SELF | IN_MOVE_SELF | \
-                                      IN_DONT_FOLLOW | IN_EXCL_UNLINK)
+                                      IN_DONT_FOLLOW | IN_EXCL_UNLINK | IN_ONLYDIR)
 #define LNV_FSW_LIN_BUF_BYTES_       (64u * 1024u)
-#define LNV_FSW_LIN_MAX_COOKIES_     256u
-#define LNV_FSW_LIN_COOKIE_WAIT_NS_  (200ll * LNV_NS_PER_MS)
-#define LNV_FSW_LIN_MAX_DEPTH_       64u
+/* IN_MOVED_TO is queued right after IN_MOVED_FROM by the same system call. */
+#define LNV_FSW_LIN_MOVE_WAIT_NS_    (50ll * LNV_NS_PER_MS)
+#define LNV_FSW_LIN_RETRY_NS_        (250ll * LNV_NS_PER_MS)
+/* Under a steady stream of events new directories are listed after this many reads without seeing the end. */
+#define LNV_FSW_LIN_MAX_READS_       16u
+#define LNV_FSW_LIN_MAX_CLOSING_     8u
 
-typedef struct LnvFswLinWd_ {
-    int wd;
-    LnvFsWatchId root_id;
-    bool is_root;
-    char *rel_path;       /* "" for root watch; relative '/' path for subdirs */
-    size_t rel_len;
-    size_t rel_alloc;
-    struct LnvFswLinWd_ *next;
-} LnvFswLinWd_;
+typedef struct LnvFswLinDir_ {
+    struct LnvFswLinDir_ *parent;
+    struct LnvFswLinDir_ *child;         /* first */
+    struct LnvFswLinDir_ *prev, *next;   /* siblings */
+    struct LnvFswLinDir_ *hash_next;     /* by wd */
+    struct LnvFswLinDir_ *todo_prev, *todo_next;
+    char *name;                          /* "" for the root */
+    size_t name_len;
+    int wd;                              /* -1 = not watched (yet) */
+    uint32_t round;                      /* value of LnvFswLinRoot_.round when it was watched */
+    uint32_t tried;                      /* value of LnvFswLinRoot_.pass when watching it last failed */
+    bool todo;
+    bool announce;                       /* the application was told that it is gone: CREATED when it is listed */
+} LnvFswLinDir_;
 
-typedef struct LnvFswLinCookie_ {
-    bool in_use;
-    uint32_t cookie;
-    LnvFsWatchId root_id;
-    uint32_t is_dir;
-    bool is_hidden;
-    int64_t ts_ns;
-    char rel_path[LNV_FSW_MAX_PATH_BYTES_ + 1u];
-    size_t rel_len;
-} LnvFswLinCookie_;
+typedef struct LnvFswLinRoot_ {
+    struct LnvFswLinRoot_ *next_dead;
+    LnvFsWatchId id;
+    LnvFsWatchFlags flags;
+    int fd;
+    const char *path;                    /* canonical, owned by LnvFswRoot_ */
+    size_t path_len;
+    LnvFswLinDir_ *top;
+    LnvFswLinDir_ **buckets;
+    uint32_t bucket_count;
+    uint32_t watched;
+    LnvFswLinDir_ *todo_head, *todo_tail;
+    bool todo_ready;                     /* something happened since the last pass over the list */
+    uint32_t pass;
+    uint32_t round;                      /* counts how often the queue was seen empty */
+    uint32_t opened;                     /* round in which a directory was listed last */
+    uint32_t reads;                      /* reads since then */
+    bool readable;                       /* there may be more to read */
+    bool rebuilding;                     /* OVERFLOW follows when everything is watched again */
+    int64_t retry_ns;                    /* out of memory or handles: rebuild then; 0 = no */
+
+    /* An IN_MOVED_FROM that waits for its IN_MOVED_TO. Any other event ends the wait, so there is only one. */
+    bool move_open;
+    bool move_is_dir;
+    bool move_known;                     /* the application may know the old name */
+    uint32_t move_cookie;
+    int64_t move_ns;
+    LnvFswLinDir_ *move_dir;
+    size_t move_len;
+    char move_path[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+} LnvFswLinRoot_;
 
 typedef struct LnvFswLinState_ {
-    int inotify_fd;
     int wake_efd;
     LnvThread *thread;
     bool thread_started;
-    bool worker_exiting;
-    uint8_t *buf;
-    size_t buf_alloc;
-
-    /* Open-bucket hash table keyed by watch descriptor `wd` (protected by w->mu). */
-    LnvFswLinWd_ **wd_buckets;
-    uint32_t wd_bucket_count;
-    uint32_t wd_count;
-
-    /* Bounded table of pending IN_MOVED_FROM cookies (protected by w->mu). */
-    LnvFswLinCookie_ cookies[LNV_FSW_LIN_MAX_COOKIES_];
+    uint8_t *buf;                        /* worker only: events, or names while it lists a directory */
+    /* Closing an inotify instance takes the kernel some 10 ms, so the worker does it, without the lock. Nobody else
+     * closes one, so the worker can also use them without the lock. */
+    LnvFswLinRoot_ *dead;                /* removed, or gone */
+    int closing[LNV_FSW_LIN_MAX_CLOSING_];
+    uint32_t closing_count;
 } LnvFswLinState_;
 
 /* ==== Error mapping & wake ================================================================== */
@@ -89,6 +120,7 @@ static LnvResult lnv_fsw_lin_map_errno_(int e)
     switch (e) {
     case ENOENT:
     case ENOTDIR:
+    case ELOOP:
         return LNV_ERR_NOT_FOUND;
     case EACCES:
     case EPERM:
@@ -128,676 +160,904 @@ static void lnv_fsw_lin_drain_efd_(int efd)
     LNV_UNUSED(n);
 }
 
-/* ==== Path helpers ========================================================================== */
+/* ==== Directory tree ======================================================================== */
 
-static bool lnv_fsw_lin_join_(char *out, size_t cap, const char *a, size_t alen,
-                              const char *b, size_t blen, size_t *out_len)
+/* Path of `d` relative to the root. False if it is too long. */
+static bool lnv_fsw_lin_rel_path_(const LnvFswLinDir_ *d, char *out, size_t *out_len)
 {
-    bool add_sep = (alen > 0u && a[alen - 1u] != '/');
-    size_t total = alen + (add_sep ? 1u : 0u) + blen;
-    if (total > LNV_FSW_MAX_PATH_BYTES_ || total + 1u > cap) return false;
-    if (alen > 0u) memcpy(out, a, alen);
-    if (add_sep) out[alen++] = '/';
-    if (blen > 0u) memcpy(out + alen, b, blen);
-    out[alen + blen] = '\0';
-    *out_len = alen + blen;
+    size_t len = 0u, at;
+    const LnvFswLinDir_ *i;
+    for (i = d; i->parent != NULL; i = i->parent) len += i->name_len + (i->parent->parent != NULL ? 1u : 0u);
+    if (len > LNV_FSW_MAX_PATH_BYTES_) return false;
+    *out_len = len;
+    out[len] = '\0';
+    at = len;
+    for (i = d; i->parent != NULL; i = i->parent) {
+        at -= i->name_len;
+        memcpy(out + at, i->name, i->name_len);
+        if (at > 0u) out[--at] = '/';
+    }
     return true;
 }
 
-/* ==== WD hash table (caller holds w->mu) ==================================================== */
-
-static uint32_t lnv_fsw_lin_wd_hash_(const LnvFswLinState_ *st, int wd)
+static bool lnv_fsw_lin_append_name_(char *path, size_t *len, const char *name, size_t name_len)
 {
-    return (uint32_t)(lnv_hash_u64((uint64_t)(uint32_t)wd) & (uint64_t)(st->wd_bucket_count - 1u));
+    size_t at = *len;
+    bool sep = at > 0u && path[at - 1u] != '/';
+    if (name_len > LNV_FSW_MAX_PATH_BYTES_ || at + (sep ? 1u : 0u) > LNV_FSW_MAX_PATH_BYTES_ - name_len) return false;
+    if (sep) path[at++] = '/';
+    memcpy(path + at, name, name_len);
+    *len = at + name_len;
+    path[*len] = '\0';
+    return true;
 }
 
-static LnvFswLinWd_ *lnv_fsw_lin_wd_find_locked_(const LnvFswLinState_ *st, int wd)
+/* Path of `d` on the disk, as far as the events read so far tell. */
+static bool lnv_fsw_lin_full_path_(const LnvFswLinRoot_ *lr, const LnvFswLinDir_ *d, char *out)
 {
-    LnvFswLinWd_ *cur;
-    if (st->wd_bucket_count == 0u) return NULL;
-    cur = st->wd_buckets[lnv_fsw_lin_wd_hash_(st, wd)];
-    while (cur != NULL) {
-        if (cur->wd == wd) return cur;
-        cur = cur->next;
+    char rel[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+    size_t rel_len = 0u, len = lr->path_len;
+    if (!lnv_fsw_lin_rel_path_(d, rel, &rel_len)) return false;
+    memcpy(out, lr->path, len + 1u);
+    return rel_len == 0u || lnv_fsw_lin_append_name_(out, &len, rel, rel_len);
+}
+
+static uint32_t lnv_fsw_lin_bucket_(int wd, uint32_t bucket_count)
+{
+    return (uint32_t)(lnv_hash_u64((uint64_t)(uint32_t)wd) & (uint64_t)(bucket_count - 1u));
+}
+
+static LnvFswLinDir_ *lnv_fsw_lin_find_wd_(const LnvFswLinRoot_ *lr, int wd)
+{
+    LnvFswLinDir_ *d;
+    if (lr->bucket_count == 0u) return NULL;
+    for (d = lr->buckets[lnv_fsw_lin_bucket_(wd, lr->bucket_count)]; d != NULL; d = d->hash_next) {
+        if (d->wd == wd) return d;
     }
     return NULL;
 }
 
-static void lnv_fsw_lin_wd_free_node_(const LnvAllocator *a, LnvFswLinWd_ *n)
+static bool lnv_fsw_lin_hash_wd_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLinDir_ *d)
 {
-    if (n->rel_path != NULL) lnv_free(a, n->rel_path, n->rel_alloc, 1u);
-    lnv_free(a, n, sizeof(LnvFswLinWd_), LNV_ALIGNOF(LnvFswLinWd_));
-}
-
-static LnvResult lnv_fsw_lin_wd_rehash_locked_(LnvFsWatch *w, LnvFswLinState_ *st, uint32_t new_bkt_cnt)
-{
-    size_t new_bytes;
-    LnvFswLinWd_ **nb;
-    uint32_t i;
-    if (lnv_mul_overflow_size(new_bkt_cnt, sizeof(LnvFswLinWd_ *), &new_bytes)) return LNV_ERR_OVERFLOW;
-    nb = (LnvFswLinWd_ **)lnv_alloc(w->alloc, new_bytes, LNV_ALIGNOF(LnvFswLinWd_ *));
-    if (nb == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    memset(nb, 0, new_bytes);
-
-    if (st->wd_buckets != NULL) {
-        for (i = 0; i < st->wd_bucket_count; ++i) {
-            LnvFswLinWd_ *cur = st->wd_buckets[i];
+    uint32_t b;
+    if (lr->watched >= lr->bucket_count) {
+        uint32_t n = lr->bucket_count == 0u ? 64u : lr->bucket_count * 2u, i;
+        LnvFswLinDir_ **nb = (LnvFswLinDir_ **)lnv_alloc_array(w->alloc, n, sizeof(*nb), LNV_ALIGNOF(LnvFswLinDir_ *));
+        if (nb == NULL) return false;
+        memset(nb, 0, (size_t)n * sizeof(*nb));
+        for (i = 0; i < lr->bucket_count; ++i) {
+            LnvFswLinDir_ *cur = lr->buckets[i];
             while (cur != NULL) {
-                LnvFswLinWd_ *next = cur->next;
-                uint32_t b = (uint32_t)(lnv_hash_u64((uint64_t)(uint32_t)cur->wd) & (uint64_t)(new_bkt_cnt - 1u));
-                cur->next = nb[b];
+                LnvFswLinDir_ *next = cur->hash_next;
+                b = lnv_fsw_lin_bucket_(cur->wd, n);
+                cur->hash_next = nb[b];
                 nb[b] = cur;
                 cur = next;
             }
         }
-        lnv_free(w->alloc, st->wd_buckets,
-                 (size_t)st->wd_bucket_count * sizeof(LnvFswLinWd_ *),
-                 LNV_ALIGNOF(LnvFswLinWd_ *));
+        if (lr->buckets != NULL) {
+            lnv_free(w->alloc, lr->buckets, (size_t)lr->bucket_count * sizeof(*nb), LNV_ALIGNOF(LnvFswLinDir_ *));
+        }
+        lr->buckets = nb;
+        lr->bucket_count = n;
     }
-    st->wd_buckets = nb;
-    st->wd_bucket_count = new_bkt_cnt;
-    return LNV_OK;
+    b = lnv_fsw_lin_bucket_(d->wd, lr->bucket_count);
+    d->hash_next = lr->buckets[b];
+    lr->buckets[b] = d;
+    lr->watched++;
+    return true;
 }
 
-static LnvResult lnv_fsw_lin_wd_insert_locked_(LnvFsWatch *w, LnvFswLinState_ *st,
-                                               int wd, LnvFsWatchId root_id, bool is_root,
-                                               const char *rel_path, size_t rel_len)
+static void lnv_fsw_lin_todo_remove_(LnvFswLinRoot_ *lr, LnvFswLinDir_ *d)
 {
-    LnvFswLinWd_ *existing = lnv_fsw_lin_wd_find_locked_(st, wd);
-    char *copy = NULL;
-    size_t copy_alloc = 0u;
-    LnvFswLinWd_ *node;
-    uint32_t b;
-
-    if (rel_len > 0u) {
-        if (lnv_add_overflow_size(rel_len, 1u, &copy_alloc)) return LNV_ERR_OVERFLOW;
-        copy = (char *)lnv_alloc(w->alloc, copy_alloc, 1u);
-        if (copy == NULL) return LNV_ERR_OUT_OF_MEMORY;
-        memcpy(copy, rel_path, rel_len);
-        copy[rel_len] = '\0';
-    }
-
-    if (existing != NULL) {
-        if (existing->rel_path != NULL) lnv_free(w->alloc, existing->rel_path, existing->rel_alloc, 1u);
-        existing->rel_path = copy;
-        existing->rel_len = rel_len;
-        existing->rel_alloc = copy_alloc;
-        existing->root_id = root_id;
-        existing->is_root = is_root;
-        return LNV_OK;
-    }
-
-    if (st->wd_bucket_count == 0u || st->wd_count + 1u > st->wd_bucket_count) {
-        uint32_t nb = st->wd_bucket_count == 0u ? 64u : st->wd_bucket_count * 2u;
-        LnvResult rr = lnv_fsw_lin_wd_rehash_locked_(w, st, nb);
-        if (rr != LNV_OK) {
-            if (copy != NULL) lnv_free(w->alloc, copy, copy_alloc, 1u);
-            return rr;
-        }
-    }
-
-    node = (LnvFswLinWd_ *)lnv_alloc(w->alloc, sizeof(LnvFswLinWd_), LNV_ALIGNOF(LnvFswLinWd_));
-    if (node == NULL) {
-        if (copy != NULL) lnv_free(w->alloc, copy, copy_alloc, 1u);
-        return LNV_ERR_OUT_OF_MEMORY;
-    }
-    node->wd = wd;
-    node->root_id = root_id;
-    node->is_root = is_root;
-    node->rel_path = copy;
-    node->rel_len = rel_len;
-    node->rel_alloc = copy_alloc;
-
-    b = lnv_fsw_lin_wd_hash_(st, wd);
-    node->next = st->wd_buckets[b];
-    st->wd_buckets[b] = node;
-    st->wd_count++;
-    return LNV_OK;
+    if (!d->todo) return;
+    if (d->todo_prev != NULL) d->todo_prev->todo_next = d->todo_next; else lr->todo_head = d->todo_next;
+    if (d->todo_next != NULL) d->todo_next->todo_prev = d->todo_prev; else lr->todo_tail = d->todo_prev;
+    d->todo_prev = NULL;
+    d->todo_next = NULL;
+    d->todo = false;
 }
 
-static void lnv_fsw_lin_wd_erase_locked_(LnvFsWatch *w, LnvFswLinState_ *st, int wd)
+static void lnv_fsw_lin_todo_add_(LnvFswLinRoot_ *lr, LnvFswLinDir_ *d)
 {
-    uint32_t b;
-    LnvFswLinWd_ **pp;
-    if (st->wd_bucket_count == 0u) return;
-    b = lnv_fsw_lin_wd_hash_(st, wd);
-    pp = &st->wd_buckets[b];
-    while (*pp != NULL) {
-        if ((*pp)->wd == wd) {
-            LnvFswLinWd_ *victim = *pp;
-            *pp = victim->next;
-            lnv_fsw_lin_wd_free_node_(w->alloc, victim);
-            if (st->wd_count > 0u) st->wd_count--;
-            return;
-        }
-        pp = &(*pp)->next;
-    }
+    lnv_fsw_lin_todo_remove_(lr, d);
+    d->todo = true;
+    d->todo_prev = lr->todo_tail;
+    if (lr->todo_tail != NULL) lr->todo_tail->todo_next = d; else lr->todo_head = d;
+    lr->todo_tail = d;
+    lr->todo_ready = true;
 }
 
-static void lnv_fsw_lin_remove_root_wds_locked_(LnvFsWatch *w, LnvFswLinState_ *st,
-                                                LnvFsWatchId root_id, bool call_rm_watch)
+static void lnv_fsw_lin_unwatch_(LnvFswLinRoot_ *lr, LnvFswLinDir_ *d)
 {
-    uint32_t i;
-    if (st->wd_buckets == NULL) return;
-    for (i = 0; i < st->wd_bucket_count; ++i) {
-        LnvFswLinWd_ **pp = &st->wd_buckets[i];
-        while (*pp != NULL) {
-            if ((*pp)->root_id == root_id) {
-                LnvFswLinWd_ *victim = *pp;
-                *pp = victim->next;
-                if (call_rm_watch && st->inotify_fd >= 0) {
-                    (void)inotify_rm_watch(st->inotify_fd, victim->wd);
-                }
-                lnv_fsw_lin_wd_free_node_(w->alloc, victim);
-                if (st->wd_count > 0u) st->wd_count--;
-            } else {
-                pp = &(*pp)->next;
-            }
-        }
+    LnvFswLinDir_ **link;
+    if (d->wd < 0) return;
+    link = &lr->buckets[lnv_fsw_lin_bucket_(d->wd, lr->bucket_count)];
+    while (*link != d) link = &(*link)->hash_next;
+    *link = d->hash_next;
+    lr->watched--;
+    /* Events still queued for this descriptor are ignored from now on: the kernel does not reuse it soon. */
+    if (lr->fd >= 0) (void)inotify_rm_watch(lr->fd, d->wd);
+    d->wd = -1;
+}
+
+static void lnv_fsw_lin_detach_(LnvFswLinDir_ *d)
+{
+    if (d->prev != NULL) d->prev->next = d->next;
+    else if (d->parent != NULL) d->parent->child = d->next;
+    if (d->next != NULL) d->next->prev = d->prev;
+    d->prev = NULL;
+    d->next = NULL;
+    d->parent = NULL;
+}
+
+static void lnv_fsw_lin_attach_(LnvFswLinDir_ *parent, LnvFswLinDir_ *d)
+{
+    d->parent = parent;
+    d->prev = NULL;
+    d->next = parent->child;
+    if (parent->child != NULL) parent->child->prev = d;
+    parent->child = d;
+}
+
+/* Frees everything below `d`, and `d` itself if `with_top`. */
+static void lnv_fsw_lin_drop_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLinDir_ *d, bool with_top)
+{
+    LnvFswLinDir_ *i = d;
+    for (;;) {
+        LnvFswLinDir_ *up;
+        while (i->child != NULL) i = i->child;
+        if (i == d && !with_top) return;
+        up = i->parent;
+        lnv_fsw_lin_unwatch_(lr, i);
+        lnv_fsw_lin_todo_remove_(lr, i);
+        if (lr->move_dir == i) lr->move_dir = NULL;
+        lnv_fsw_lin_detach_(i);
+        lnv_free(w->alloc, i->name, i->name_len + 1u, 1u);
+        lnv_free(w->alloc, i, sizeof(LnvFswLinDir_), LNV_ALIGNOF(LnvFswLinDir_));
+        if (i == d) return;
+        i = up;
     }
 }
 
-static void lnv_fsw_lin_remove_prefix_wds_locked_(LnvFsWatch *w, LnvFswLinState_ *st,
-                                                  LnvFsWatchId root_id,
-                                                  const char *prefix, size_t plen)
+static char *lnv_fsw_lin_dup_name_(LnvFsWatch *w, const char *name, size_t name_len)
 {
-    uint32_t i;
-    if (st->wd_buckets == NULL || plen == 0u) return;
-    for (i = 0; i < st->wd_bucket_count; ++i) {
-        LnvFswLinWd_ **pp = &st->wd_buckets[i];
-        while (*pp != NULL) {
-            LnvFswLinWd_ *cur = *pp;
-            bool match = (cur->root_id == root_id && !cur->is_root && cur->rel_path != NULL &&
-                          cur->rel_len >= plen && memcmp(cur->rel_path, prefix, plen) == 0 &&
-                          (cur->rel_len == plen || cur->rel_path[plen] == '/'));
-            if (match) {
-                *pp = cur->next;
-                if (st->inotify_fd >= 0) (void)inotify_rm_watch(st->inotify_fd, cur->wd);
-                lnv_fsw_lin_wd_free_node_(w->alloc, cur);
-                if (st->wd_count > 0u) st->wd_count--;
-            } else {
-                pp = &(*pp)->next;
-            }
-        }
-    }
+    char *copy = (char *)lnv_alloc(w->alloc, name_len + 1u, 1u);
+    if (copy == NULL) return NULL;
+    if (name_len > 0u) memcpy(copy, name, name_len);
+    copy[name_len] = '\0';
+    return copy;
 }
 
-static bool lnv_fsw_lin_rename_prefix_wds_locked_(LnvFsWatch *w, LnvFswLinState_ *st,
-                                                  LnvFsWatchId root_id,
-                                                  const char *old_pref, size_t old_len,
-                                                  const char *new_pref, size_t new_len)
+static LnvFswLinDir_ *lnv_fsw_lin_new_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLinDir_ *parent,
+                                           const char *name, size_t name_len)
 {
-    uint32_t i;
-    if (st->wd_buckets == NULL || old_len == 0u) return true;
-    for (i = 0; i < st->wd_bucket_count; ++i) {
-        LnvFswLinWd_ *cur = st->wd_buckets[i];
-        while (cur != NULL) {
-            bool match = (cur->root_id == root_id && !cur->is_root && cur->rel_path != NULL &&
-                          cur->rel_len >= old_len && memcmp(cur->rel_path, old_pref, old_len) == 0 &&
-                          (cur->rel_len == old_len || cur->rel_path[old_len] == '/'));
-            if (match) {
-                size_t suffix_len = cur->rel_len - old_len;
-                size_t total, alloc_sz;
-                char *np;
-                if (lnv_add_overflow_size(new_len, suffix_len, &total) || total > LNV_FSW_MAX_PATH_BYTES_ ||
-                    lnv_add_overflow_size(total, 1u, &alloc_sz)) {
-                    return false;
-                }
-                np = (char *)lnv_alloc(w->alloc, alloc_sz, 1u);
-                if (np == NULL) return false;
-                memcpy(np, new_pref, new_len);
-                if (suffix_len > 0u) memcpy(np + new_len, cur->rel_path + old_len, suffix_len);
-                np[total] = '\0';
-                lnv_free(w->alloc, cur->rel_path, cur->rel_alloc, 1u);
-                cur->rel_path = np;
-                cur->rel_len = total;
-                cur->rel_alloc = alloc_sz;
-            }
-            cur = cur->next;
-        }
+    LnvFswLinDir_ *d = (LnvFswLinDir_ *)lnv_alloc(w->alloc, sizeof(LnvFswLinDir_), LNV_ALIGNOF(LnvFswLinDir_));
+    if (d == NULL) return NULL;
+    memset(d, 0, sizeof(*d));
+    d->name = lnv_fsw_lin_dup_name_(w, name, name_len);
+    if (d->name == NULL) {
+        lnv_free(w->alloc, d, sizeof(LnvFswLinDir_), LNV_ALIGNOF(LnvFswLinDir_));
+        return NULL;
     }
-    /* Also rewrite any pending IN_MOVED_FROM cookies under old_pref/ so a subsequent
-     * IN_MOVED_TO match or cookie expiry references the directory's new path. */
-    for (i = 0; i < LNV_FSW_LIN_MAX_COOKIES_; ++i) {
-        LnvFswLinCookie_ *c = &st->cookies[i];
-        if (c->in_use && c->root_id == root_id &&
-            c->rel_len > old_len && c->rel_path[old_len] == '/' &&
-            memcmp(c->rel_path, old_pref, old_len) == 0) {
-            size_t suffix_len = c->rel_len - old_len;
-            size_t total;
-            char nb[LNV_FSW_MAX_PATH_BYTES_ + 1u];
-            if (lnv_add_overflow_size(new_len, suffix_len, &total) || total > LNV_FSW_MAX_PATH_BYTES_) {
-                return false;
-            }
-            memcpy(nb, new_pref, new_len);
-            memcpy(nb + new_len, c->rel_path + old_len, suffix_len);
-            nb[total] = '\0';
-            memcpy(c->rel_path, nb, total + 1u);
-            c->rel_len = total;
-        }
+    d->name_len = name_len;
+    d->wd = -1;
+    if (parent != NULL) lnv_fsw_lin_attach_(parent, d);
+    lnv_fsw_lin_todo_add_(lr, d);
+    return d;
+}
+
+/* Moves the node to another place in the tree. The watches follow the directories by themselves. */
+static bool lnv_fsw_lin_relink_(LnvFsWatch *w, LnvFswLinDir_ *d, LnvFswLinDir_ *parent, const char *name, size_t name_len)
+{
+    char *copy = lnv_fsw_lin_dup_name_(w, name, name_len);
+    if (copy == NULL) return false;
+    lnv_free(w->alloc, d->name, d->name_len + 1u, 1u);
+    d->name = copy;
+    d->name_len = name_len;
+    lnv_fsw_lin_detach_(d);
+    lnv_fsw_lin_attach_(parent, d);
+    return true;
+}
+
+static LnvFswLinDir_ *lnv_fsw_lin_find_child_(const LnvFswLinDir_ *d, const char *name, size_t name_len)
+{
+    LnvFswLinDir_ *c;
+    for (c = d->child; c != NULL; c = c->next) {
+        if (c->name_len == name_len && memcmp(c->name, name, name_len) == 0) return c;
+    }
+    return NULL;
+}
+
+/* Next node of the subtree of `top`, parents first. */
+static LnvFswLinDir_ *lnv_fsw_lin_next_(LnvFswLinDir_ *top, LnvFswLinDir_ *d)
+{
+    if (d->child != NULL) return d->child;
+    while (d != top) {
+        if (d->next != NULL) return d->next;
+        d = d->parent;
+    }
+    return NULL;
+}
+
+/* Nothing in the subtree was listed since the queue was last seen empty: what the application was told about it and
+ * the events that are still to come fit together. */
+static bool lnv_fsw_lin_settled_(const LnvFswLinRoot_ *lr, LnvFswLinDir_ *top)
+{
+    LnvFswLinDir_ *d;
+    if (lr->opened != lr->round) return true;
+    for (d = top; d != NULL; d = lnv_fsw_lin_next_(top, d)) {
+        if (d->wd >= 0 && d->round == lr->round) return false;
     }
     return true;
 }
 
-/* ==== Recursive directory watch & rescan (caller holds w->mu) =============================== */
+/* ==== Watching and listing directories ====================================================== */
 
-static LnvResult lnv_fsw_lin_add_subtree_locked_(LnvFsWatch *w, LnvFswLinState_ *st,
-                                                 LnvFsWatchId root_id, LnvFsWatchFlags flags,
-                                                 const char *abs_root, size_t abs_root_len,
-                                                 const char *rel_dir, size_t rel_len,
-                                                 uint32_t depth, bool emit_created,
-                                                 int64_t now_ns)
+/* The directory was listed, or will be, after the event that is being processed: the event is history. */
+static bool lnv_fsw_lin_newer_(const LnvFswLinRoot_ *lr, const LnvFswLinDir_ *d)
+{
+    return d->todo || (d->wd >= 0 && d->round == lr->round);
+}
+
+static bool lnv_fsw_lin_take_quota_(LnvFsWatch *w)
+{
+    uint32_t left = lnv_atomic_load_u32(&w->test.watch_quota, LNV_ORDER_RELAXED);
+    if (left == 0u) return true;
+    if (left == 1u) return false;
+    lnv_atomic_store_u32(&w->test.watch_quota, left - 1u, LNV_ORDER_RELAXED);
+    return true;
+}
+
+static int lnv_fsw_lin_add_watch_(LnvFsWatch *w, int fd, const char *full)
+{
+    if (!lnv_fsw_lin_take_quota_(w)) {
+        errno = ENOSPC;
+        return -1;
+    }
+    return inotify_add_watch(fd, full, LNV_FSW_LIN_MASK_);
+}
+
+static bool lnv_fsw_lin_same_dir_(const char *a, const char *b)
+{
+    struct stat sa, sb;
+    return lstat(a, &sa) == 0 && lstat(b, &sb) == 0 && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
+
+/* The directory is not where the tree has it (an event about that is still to come, or will never come because it
+ * went through a directory that was not watched yet): forget it there. */
+static void lnv_fsw_lin_forget_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLinDir_ *d, bool report, int64_t now_ns)
+{
+    char rel[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+    size_t rel_len = 0u;
+    if (report && lnv_fsw_lin_rel_path_(d, rel, &rel_len) && rel_len > 0u) {
+        (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_REMOVED, 1u, false, rel, rel_len, NULL, 0u, now_ns);
+    }
+    lnv_fsw_lin_drop_(w, lr, d, true);
+}
+
+/* The disk (or the network) may take its time, and poll() of the application needs the lock. Nobody but the worker
+ * changes a root that is in use; false = it was removed in the meantime. */
+static void lnv_fsw_lin_unlock_(LnvFsWatch *w, bool shared)
+{
+    if (shared) lnv_mutex_unlock(&w->mu);
+}
+
+static bool lnv_fsw_lin_relock_(LnvFsWatch *w, bool shared, const LnvFswLinRoot_ *lr, LnvFsWatchId id)
+{
+    const LnvFswRoot_ *root;
+    if (!shared) return true;
+    lnv_mutex_lock(&w->mu);
+    root = lnv_fsw_find_root_locked_(w, id);
+    return !w->stopping && root != NULL && root->be_root == lr;
+}
+
+/* Reads names into `names`: 1 for a directory or 0, then the name with a zero. `full` is the directory, with room
+ * for a name. Returns false at the end of the directory. */
+static bool lnv_fsw_lin_read_names_(LnvFsWatch *w, DIR *dir, char *full, uint8_t *names, size_t *out_used)
+{
+    size_t used = 0u;
+    while (LNV_FSW_LIN_BUF_BYTES_ - used >= sizeof(((struct dirent *)0)->d_name) + 2u) {
+        const struct dirent *ent = readdir(dir);
+        size_t name_len;
+        bool is_dir;
+        if (ent == NULL) {
+            *out_used = used;
+            return false;
+        }
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        name_len = strlen(ent->d_name);
+        if (!lnv_utf8_validate(ent->d_name, name_len, NULL)) {
+            lnv_fsw_note_bad_name_(w);
+            continue;
+        }
+#if defined(DT_DIR) && defined(DT_UNKNOWN)
+        if (ent->d_type != DT_UNKNOWN) {
+            is_dir = ent->d_type == DT_DIR;
+        } else
+#endif
+        {
+            struct stat sb;
+            size_t full_len = strlen(full), at = full_len;
+            bool found = lnv_fsw_lin_append_name_(full, &at, ent->d_name, name_len) && lstat(full, &sb) == 0;
+            full[full_len] = '\0';
+            if (!found) continue;                /* gone again: the event is on its way */
+            is_dir = S_ISDIR(sb.st_mode);
+        }
+        names[used] = is_dir ? 1u : 0u;
+        memcpy(names + used + 1u, ent->d_name, name_len + 1u);
+        used += name_len + 2u;
+    }
+    *out_used = used;
+    return true;
+}
+
+/* Watches `d` and lists it: subdirectories become new nodes, and with `report` everything inside is CREATED. `names`
+ * has LNV_FSW_LIN_BUF_BYTES_. With `shared` the lock is held at the beginning and at the end, but not in between.
+ * LNV_ERR_NOT_FOUND: not there (any more). LNV_ERR_ACCESS_DENIED: stays without a watch.
+ * LNV_ERR_LIMIT_EXCEEDED: no more watches. LNV_ERR_CANCELLED: the root was removed.
+ * Anything else: the tree has to be built again. */
+static LnvResult lnv_fsw_lin_open_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLinDir_ *d, bool report, bool shared,
+                                       uint8_t *names, int64_t now_ns)
 {
     char full[LNV_FSW_MAX_PATH_BYTES_ + 1u];
-    size_t full_len = 0u;
-    DIR *dir;
-    struct dirent *ent;
-    int wd;
-    LnvResult res;
+    char rel[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+    size_t rel_len = 0u, used = 0u;
+    const LnvFsWatchId id = lr->id;
+    const int fd = lr->fd;                       /* the worker is the one who closes it */
+    const bool skip_hidden = (lr->flags & LNV_FS_WATCH_IGNORE_HIDDEN) != 0u;
+    const bool recursive = (lr->flags & LNV_FS_WATCH_RECURSIVE) != 0u;
+    const bool list = recursive || report;
+    const bool empty = d->child == NULL;
+    LnvFswLinDir_ *known;
+    DIR *dir = NULL;
+    int wd, err = 0;
+    bool more = false;
 
-    if (depth > LNV_FSW_LIN_MAX_DEPTH_) return LNV_ERR_LIMIT_EXCEEDED;
-    if (!lnv_fsw_lin_join_(full, sizeof(full), abs_root, abs_root_len, rel_dir, rel_len, &full_len)) {
-        return LNV_ERR_LIMIT_EXCEEDED;
-    }
-
-    wd = inotify_add_watch(st->inotify_fd, full, LNV_FSW_LIN_MASK_);
+    if (!lnv_fsw_lin_full_path_(lr, d, full) || !lnv_fsw_lin_rel_path_(d, rel, &rel_len)) return LNV_ERR_ACCESS_DENIED;
+    lnv_fsw_lin_unlock_(w, shared);
+    wd = lnv_fsw_lin_add_watch_(w, fd, full);
     if (wd < 0) {
-        int e = errno;
-        if (depth > 0u && (e == ENOENT || e == ENOTDIR)) return LNV_OK;
-        return lnv_fsw_lin_map_errno_(e);
+        err = errno;
+    } else if (list) {
+        dir = opendir(full);
+        err = dir == NULL ? errno : 0;
+        if (dir != NULL) more = lnv_fsw_lin_read_names_(w, dir, full, names, &used);
     }
-
-    res = lnv_fsw_lin_wd_insert_locked_(w, st, wd, root_id, depth == 0u, rel_dir, rel_len);
-    if (res != LNV_OK) {
-        if (depth == 0u) (void)inotify_rm_watch(st->inotify_fd, wd);
-        return res;
+    if (!lnv_fsw_lin_relock_(w, shared, lr, id)) {
+        if (dir != NULL) closedir(dir);
+        return LNV_ERR_CANCELLED;
     }
+    if (wd < 0) return lnv_fsw_lin_map_errno_(err);
 
-    if ((flags & LNV_FS_WATCH_RECURSIVE) == 0u && !emit_created) {
-        return LNV_OK;
+    known = lnv_fsw_lin_find_wd_(lr, wd);
+    if (known != NULL && known != d) {
+        char other[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+        LnvResult res = LNV_OK;
+        const LnvFswLinDir_ *up;
+        /* A second way to a directory that is still where it was (bind mount): it can only be watched once. */
+        if (lnv_fsw_lin_full_path_(lr, known, other) && lnv_fsw_lin_same_dir_(full, other)) res = LNV_ERR_ACCESS_DENIED;
+        for (up = d; up != NULL && res == LNV_OK; up = up->parent) {
+            if (up == known) res = LNV_ERR_IO;
+        }
+        if (res == LNV_OK) {
+            lnv_fsw_lin_forget_(w, lr, known, report, now_ns);
+            wd = lnv_fsw_lin_add_watch_(w, fd, full);
+            if (wd < 0) res = lnv_fsw_lin_map_errno_(errno);
+            else if (lnv_fsw_lin_find_wd_(lr, wd) != NULL) res = LNV_ERR_IO;
+        }
+        if (res != LNV_OK) {
+            if (dir != NULL) closedir(dir);
+            return res;
+        }
     }
-
-    dir = opendir(full);
-    if (dir == NULL) return LNV_OK;
-
-    while ((ent = readdir(dir)) != NULL) {
-        size_t nlen = strlen(ent->d_name);
-        char child_rel[LNV_FSW_MAX_PATH_BYTES_ + 1u];
-        char child_full[LNV_FSW_MAX_PATH_BYTES_ + 1u];
-        size_t crel_len = 0u, cfull_len = 0u;
-        struct stat lst;
-        bool is_hidden;
-
-        if ((nlen == 1u && ent->d_name[0] == '.') ||
-            (nlen == 2u && ent->d_name[0] == '.' && ent->d_name[1] == '.')) {
-            continue;
+    d->wd = wd;
+    d->round = lr->round;
+    lr->opened = lr->round;
+    if (known != d && !lnv_fsw_lin_hash_wd_(w, lr, d)) {
+        d->wd = -1;
+        (void)inotify_rm_watch(fd, wd);
+        if (dir != NULL) closedir(dir);
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    if (d->announce) {
+        d->announce = false;
+        if (report) {
+            (void)lnv_fsw_push_event_locked_(w, id, LNV_FS_WATCH_CREATED, 1u, false, rel, rel_len, NULL, 0u, now_ns);
         }
-        is_hidden = (ent->d_name[0] == '.');
-        if ((flags & LNV_FS_WATCH_IGNORE_HIDDEN) != 0u && is_hidden) continue;
-
-        if (!lnv_fsw_lin_join_(child_rel, sizeof(child_rel), rel_dir, rel_len,
-                               ent->d_name, nlen, &crel_len)) {
-            continue;
-        }
-        if (!lnv_fsw_lin_join_(child_full, sizeof(child_full), abs_root, abs_root_len,
-                               child_rel, crel_len, &cfull_len)) {
-            continue;
-        }
-        /* NEVER follow symlinks: lstat only. */
-        if (lstat(child_full, &lst) != 0) continue;
-
-        if (emit_created) {
-            lnv_fsw_push_event_locked_(w, root_id, LNV_FS_WATCH_CREATED,
-                                       S_ISDIR(lst.st_mode) ? 1u : 0u, is_hidden,
-                                       child_rel, crel_len, NULL, 0u, now_ns);
-        }
-        if (S_ISDIR(lst.st_mode) && (flags & LNV_FS_WATCH_RECURSIVE) != 0u) {
-            res = lnv_fsw_lin_add_subtree_locked_(w, st, root_id, flags,
-                                                  abs_root, abs_root_len,
-                                                  child_rel, crel_len,
-                                                  depth + 1u, emit_created, now_ns);
-            if (res != LNV_OK) {
-                closedir(dir);
-                return res;
+    }
+    if (!list) return LNV_OK;
+    if (dir == NULL) {
+        LnvResult res = lnv_fsw_lin_map_errno_(err);
+        lnv_fsw_lin_unwatch_(lr, d);
+        return res == LNV_ERR_LIMIT_EXCEEDED ? LNV_ERR_IO : res; /* of file handles, not of watches */
+    }
+    for (;;) {
+        size_t at = 0u;
+        while (at < used) {
+            const bool is_dir = names[at] != 0u;
+            const char *name = (const char *)names + at + 1u;
+            const size_t name_len = strlen(name);
+            size_t len = rel_len;
+            at += name_len + 2u;
+            if (skip_hidden && name[0] == '.') continue;
+            if (!lnv_fsw_lin_append_name_(rel, &len, name, name_len)) {
+                lnv_fsw_note_bad_name_(w);
+                continue;
             }
+            if (report) {
+                (void)lnv_fsw_push_event_locked_(w, id, LNV_FS_WATCH_CREATED, is_dir ? 1u : 0u, false,
+                                                 rel, len, NULL, 0u, now_ns);
+            }
+            if (is_dir && recursive && (empty || lnv_fsw_lin_find_child_(d, name, name_len) == NULL) &&
+                lnv_fsw_lin_new_dir_(w, lr, d, name, name_len) == NULL) {
+                closedir(dir);
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
+        }
+        if (!more) break;
+        lnv_fsw_lin_unlock_(w, shared);
+        more = lnv_fsw_lin_read_names_(w, dir, full, names, &used);
+        if (!lnv_fsw_lin_relock_(w, shared, lr, id)) {
+            closedir(dir);
+            return LNV_ERR_CANCELLED;
         }
     }
     closedir(dir);
     return LNV_OK;
 }
 
-/* ==== Bounded cookie rename table (caller holds w->mu) ====================================== */
-
-static void lnv_fsw_lin_drop_cookie_(LnvFsWatch *w, LnvFswLinState_ *st,
-                                     LnvFswLinCookie_ *c, int64_t now_ns)
+/* Takes the first directory of the list that was not tried in this pass. *out_done: there is none. */
+static LnvResult lnv_fsw_lin_open_next_(LnvFsWatch *w, LnvFswLinRoot_ *lr, bool report, bool shared, uint8_t *names,
+                                        int64_t now_ns, bool *out_done)
 {
-    if (!c->in_use) return;
-    lnv_fsw_push_event_locked_(w, c->root_id, LNV_FS_WATCH_REMOVED,
-                               c->is_dir, c->is_hidden,
-                               c->rel_path, c->rel_len, NULL, 0u, now_ns);
-    if (c->is_dir) {
-        lnv_fsw_lin_remove_prefix_wds_locked_(w, st, c->root_id, c->rel_path, c->rel_len);
+    LnvFswLinDir_ *d = lr->todo_head;
+    const bool is_top = d == lr->top;
+    LnvResult res;
+    *out_done = d == NULL || d->tried == lr->pass;
+    if (*out_done) return LNV_OK;
+    d->tried = lr->pass;
+    res = lnv_fsw_lin_open_dir_(w, lr, d, report, shared, names, now_ns);
+    if (res == LNV_ERR_CANCELLED) return res;
+    if (res == LNV_ERR_NOT_FOUND && !is_top) {
+        lnv_fsw_lin_todo_add_(lr, d);            /* behind the others, until an event says where it went */
+        return LNV_OK;
     }
-    c->in_use = false;
+    if (res == LNV_OK || ((res == LNV_ERR_ACCESS_DENIED || res == LNV_ERR_LIMIT_EXCEEDED) && !is_top)) {
+        lnv_fsw_lin_todo_remove_(lr, d);
+    }
+    if (res == LNV_ERR_ACCESS_DENIED && !is_top) return LNV_OK;
+    return res;
 }
 
-static void lnv_fsw_lin_flush_expired_cookies_locked_(LnvFsWatch *w, LnvFswLinState_ *st,
-                                                      int64_t now_ns, bool force_all)
+/* ==== Roots ================================================================================= */
+
+/* `later` = the worker closes the instance when it has given up the lock. */
+static void lnv_fsw_lin_clear_root_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLinState_ *later)
 {
-    uint32_t i;
-    for (i = 0; i < LNV_FSW_LIN_MAX_COOKIES_; ++i) {
-        LnvFswLinCookie_ *c = &st->cookies[i];
-        if (!c->in_use) continue;
-        if (force_all || now_ns - c->ts_ns >= LNV_FSW_LIN_COOKIE_WAIT_NS_) {
-            lnv_fsw_lin_drop_cookie_(w, st, c, now_ns);
-        }
+    /* Closing the instance removes all of its watches at once. */
+    if (lr->fd >= 0) {
+        if (later != NULL && later->closing_count < LNV_FSW_LIN_MAX_CLOSING_) later->closing[later->closing_count++] = lr->fd;
+        else close(lr->fd);
+    }
+    lr->fd = -1;
+    if (lr->top != NULL) lnv_fsw_lin_drop_(w, lr, lr->top, true);
+    lr->top = NULL;
+    lr->move_open = false;
+    lr->todo_ready = false;
+    lr->readable = false;
+    lr->reads = 0u;
+}
+
+static void lnv_fsw_lin_free_root_(LnvFsWatch *w, LnvFswLinRoot_ *lr)
+{
+    lnv_fsw_lin_clear_root_(w, lr, NULL);
+    if (lr->buckets != NULL) {
+        lnv_free(w->alloc, lr->buckets, (size_t)lr->bucket_count * sizeof(*lr->buckets), LNV_ALIGNOF(LnvFswLinDir_ *));
+    }
+    lnv_free(w->alloc, lr, sizeof(LnvFswLinRoot_), LNV_ALIGNOF(LnvFswLinRoot_));
+}
+
+/* The worker frees it. */
+static void lnv_fsw_lin_retire_root_locked_(LnvFsWatch *w, LnvFswRoot_ *root)
+{
+    LnvFswLinState_ *st = (LnvFswLinState_ *)w->be;
+    LnvFswLinRoot_ *lr = (LnvFswLinRoot_ *)root->be_root;
+    root->be_root = NULL;
+    if (lr == NULL) return;
+    lr->next_dead = st->dead;
+    st->dead = lr;
+}
+
+/* Opens an instance with nothing but the root on the list. */
+static LnvResult lnv_fsw_lin_start_root_(LnvFsWatch *w, LnvFswLinRoot_ *lr)
+{
+    lr->fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (lr->fd < 0) return lnv_fsw_lin_map_errno_(errno);
+    lr->round++;
+    lr->pass++;
+    lr->top = lnv_fsw_lin_new_dir_(w, lr, NULL, "", 0u);
+    return lr->top != NULL ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;
+}
+
+static void lnv_fsw_lin_root_gone_(LnvFsWatch *w, LnvFswRoot_ *root)
+{
+    lnv_fsw_lin_retire_root_locked_(w, root);
+    lnv_fsw_mark_root_gone_locked_(w, root->id);
+}
+
+/* Events were lost or could not be kept: starts over with a new instance. What is still queued in the old one is
+ * dropped with it. The application gets an OVERFLOW now, and another one when everything is watched again if it has
+ * taken the first one by then: only what it reads after that moment is certain to be followed by events. */
+static void lnv_fsw_lin_rebuild_(LnvFsWatch *w, LnvFswRoot_ *root, int64_t now_ns)
+{
+    LnvFswLinRoot_ *lr = (LnvFswLinRoot_ *)root->be_root;
+    lnv_fsw_mark_overflow_locked_(w, root->id);
+    lnv_fsw_lin_clear_root_(w, lr, (LnvFswLinState_ *)w->be);
+    lr->rebuilding = true;
+    lr->retry_ns = 0;
+    if (lnv_fsw_lin_start_root_(w, lr) != LNV_OK) {
+        lnv_fsw_lin_clear_root_(w, lr, (LnvFswLinState_ *)w->be);
+        lr->retry_ns = now_ns + LNV_FSW_LIN_RETRY_NS_;
     }
 }
 
-static void lnv_fsw_lin_flush_root_cookies_locked_(LnvFswLinState_ *st, LnvFsWatchId root_id)
+static void lnv_fsw_lin_fail_(LnvFsWatch *w, LnvFswRoot_ *root, LnvResult res, int64_t now_ns)
 {
-    uint32_t i;
-    for (i = 0; i < LNV_FSW_LIN_MAX_COOKIES_; ++i) {
-        if (st->cookies[i].in_use && st->cookies[i].root_id == root_id) {
-            st->cookies[i].in_use = false;
-        }
+    LnvFswLinRoot_ *lr = (LnvFswLinRoot_ *)root->be_root;
+    if (res == LNV_ERR_NOT_FOUND || res == LNV_ERR_ACCESS_DENIED) { /* only returned for the root itself */
+        lnv_fsw_lin_root_gone_(w, root);
+        return;
     }
-}
-
-static void lnv_fsw_lin_put_cookie_locked_(LnvFsWatch *w, LnvFswLinState_ *st,
-                                           uint32_t cookie, LnvFsWatchId root_id,
-                                           uint32_t is_dir, bool is_hidden,
-                                           const char *rel, size_t rel_len, int64_t now_ns)
-{
-    uint32_t i, oldest_idx = 0u;
-    int64_t oldest_ts = INT64_MAX;
-    for (i = 0; i < LNV_FSW_LIN_MAX_COOKIES_; ++i) {
-        if (!st->cookies[i].in_use) {
-            oldest_idx = i;
-            break;
-        }
-        if (st->cookies[i].ts_ns < oldest_ts) {
-            oldest_ts = st->cookies[i].ts_ns;
-            oldest_idx = i;
-        }
+    if (res == LNV_ERR_LIMIT_EXCEEDED && !(lr->todo_head != NULL && lr->todo_head == lr->top)) {
+        /* No more watches: this directory stays without one, everything else goes on. */
+        lnv_fsw_mark_overflow_locked_(w, root->id);
+        return;
     }
-    if (st->cookies[oldest_idx].in_use) {
-        lnv_fsw_lin_drop_cookie_(w, st, &st->cookies[oldest_idx], now_ns);
-    }
-    {
-        LnvFswLinCookie_ *c = &st->cookies[oldest_idx];
-        c->in_use = true;
-        c->cookie = cookie;
-        c->root_id = root_id;
-        c->is_dir = is_dir;
-        c->is_hidden = is_hidden;
-        c->ts_ns = now_ns;
-        memcpy(c->rel_path, rel, rel_len);
-        c->rel_path[rel_len] = '\0';
-        c->rel_len = rel_len;
-    }
-}
-
-static LnvFswLinCookie_ *lnv_fsw_lin_take_cookie_locked_(LnvFswLinState_ *st,
-                                                         uint32_t cookie, LnvFsWatchId root_id)
-{
-    uint32_t i;
-    for (i = 0; i < LNV_FSW_LIN_MAX_COOKIES_; ++i) {
-        if (st->cookies[i].in_use &&
-            st->cookies[i].cookie == cookie &&
-            st->cookies[i].root_id == root_id) {
-            st->cookies[i].in_use = false;
-            return &st->cookies[i];
-        }
-    }
-    return NULL;
-}
-
-static int64_t lnv_fsw_lin_next_cookie_wait_locked_(const LnvFswLinState_ *st, int64_t now_ns)
-{
-    uint32_t i;
-    int64_t earliest = INT64_MAX;
-    for (i = 0; i < LNV_FSW_LIN_MAX_COOKIES_; ++i) {
-        if (st->cookies[i].in_use) {
-            int64_t dl = st->cookies[i].ts_ns + LNV_FSW_LIN_COOKIE_WAIT_NS_;
-            if (dl <= now_ns) return 0;
-            if (dl < earliest) earliest = dl;
-        }
-    }
-    return earliest == INT64_MAX ? -1 : (earliest - now_ns);
+    lnv_fsw_mark_overflow_locked_(w, root->id);
+    lnv_fsw_lin_clear_root_(w, lr, (LnvFswLinState_ *)w->be);
+    lr->rebuilding = true;
+    lr->retry_ns = now_ns + LNV_FSW_LIN_RETRY_NS_;
 }
 
 /* ==== Process inotify events ================================================================ */
 
-static void lnv_fsw_lin_process_event_locked_(LnvFsWatch *w, LnvFswLinState_ *st,
-                                              const struct inotify_event *ev, int64_t now_ns)
+/* The IN_MOVED_FROM stays alone: moved out of the root, or into a directory that is not watched yet. */
+static void lnv_fsw_lin_close_move_(LnvFsWatch *w, LnvFswLinRoot_ *lr, int64_t now_ns)
 {
-    uint32_t mask = ev->mask;
-    LnvFswLinWd_ *wd_ent;
-    LnvFswRoot_ *root;
-    LnvFsWatchId root_id;
-    uint32_t is_dir = (mask & IN_ISDIR) != 0u ? 1u : 0u;
+    if (!lr->move_open) return;
+    lr->move_open = false;
+    if (lr->move_known) {
+        (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_REMOVED, lr->move_is_dir ? 1u : 0u, false,
+                                         lr->move_path, lr->move_len, NULL, 0u, now_ns);
+    }
+    if (lr->move_dir != NULL) lnv_fsw_lin_drop_(w, lr, lr->move_dir, true);
+    lr->move_dir = NULL;
+}
+
+/* A directory arrived at `rel`. False if there is no memory. */
+static bool lnv_fsw_lin_arrive_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLinDir_ *parent, LnvFswLinDir_ *there,
+                                const char *name, size_t name_len, const char *rel, size_t rel_len, bool hidden,
+                                int64_t now_ns)
+{
+    if (there != NULL) {
+        if (lnv_fsw_lin_newer_(lr, there)) return true;
+        lnv_fsw_lin_forget_(w, lr, there, true, now_ns);                  /* an empty directory was replaced */
+    }
+    (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_CREATED, 1u, hidden, rel, rel_len, NULL, 0u, now_ns);
+    if ((lr->flags & LNV_FS_WATCH_RECURSIVE) == 0u || (hidden && (lr->flags & LNV_FS_WATCH_IGNORE_HIDDEN) != 0u)) return true;
+    return lnv_fsw_lin_new_dir_(w, lr, parent, name, name_len) != NULL;
+}
+
+/* The two halves of a rename inside the root. False if there is no memory. */
+static bool lnv_fsw_lin_finish_move_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLinDir_ *parent, LnvFswLinDir_ *there,
+                                     const char *name, size_t name_len, const char *rel, size_t rel_len, bool hidden,
+                                     int64_t now_ns)
+{
+    LnvFswLinDir_ *d = lr->move_dir;
+    const bool known = lr->move_known;
+    const LnvFsWatchFlags flags = lr->flags;
+    bool sure;
+
+    lr->move_open = false;
+    lr->move_dir = NULL;
+    if (there != NULL && lnv_fsw_lin_newer_(lr, there)) {
+        /* The name was listed after this rename already, and is a directory now. Only the old name is news. */
+        if (known) {
+            (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_REMOVED, lr->move_is_dir ? 1u : 0u, false,
+                                             lr->move_path, lr->move_len, NULL, 0u, now_ns);
+        }
+        if (d != NULL) {
+            const LnvFswLinDir_ *up;
+            for (up = there; up != NULL; up = up->parent) {
+                if (up == d) return false;
+            }
+            lnv_fsw_lin_drop_(w, lr, d, true);
+        }
+        return true;
+    }
+    if (!lr->move_is_dir) {
+        if (there != NULL) return false; /* a file cannot replace a directory */
+        (void)lnv_fsw_push_event_locked_(w, lr->id, known ? LNV_FS_WATCH_RENAMED : LNV_FS_WATCH_MODIFIED, 0u, hidden,
+                                         rel, rel_len, known ? lr->move_path : NULL, known ? lr->move_len : 0u, now_ns);
+        return true;
+    }
+    if (there != NULL) lnv_fsw_lin_forget_(w, lr, there, true, now_ns); /* an empty directory was replaced */
+
+    if ((flags & LNV_FS_WATCH_RECURSIVE) == 0u) {
+        (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_RENAMED, 1u, hidden,
+                                         rel, rel_len, lr->move_path, lr->move_len, now_ns);
+        return true;
+    }
+    sure = d != NULL && lnv_fsw_lin_settled_(lr, d);
+    if (lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_RENAMED | (sure ? 0u : LNV_FSW_UNSURE_), 1u, hidden,
+                                   rel, rel_len, lr->move_path, lr->move_len, now_ns)) {
+        if (d != NULL) lnv_fsw_lin_drop_(w, lr, d, true);
+        return lnv_fsw_lin_new_dir_(w, lr, parent, name, name_len) != NULL;
+    }
+    if (hidden && (flags & LNV_FS_WATCH_IGNORE_HIDDEN) != 0u) {
+        if (d != NULL) lnv_fsw_lin_drop_(w, lr, d, true);
+        return true;
+    }
+    return d == NULL || lnv_fsw_lin_relink_(w, d, parent, name, name_len);
+}
+
+/* Returns false if the root is gone or was started over: the rest of the buffer is void. */
+static bool lnv_fsw_lin_process_event_(LnvFsWatch *w, LnvFswRoot_ *root, const struct inotify_event *ev, int64_t now_ns)
+{
+    LnvFswLinRoot_ *lr = (LnvFswLinRoot_ *)root->be_root;
+    const uint32_t mask = ev->mask;
+    const uint32_t is_dir = (mask & IN_ISDIR) != 0u ? 1u : 0u;
     char rel[LNV_FSW_MAX_PATH_BYTES_ + 1u];
-    size_t rel_len = 0u;
-    bool is_hidden = false;
+    size_t rel_len = 0u, name_len;
+    LnvFswLinDir_ *dir, *there = NULL;
+    bool pair, hidden, ok = true;
 
-    /* Kernel queue overflow has wd == -1: broadcast OVERFLOW to all active roots. */
-    if ((mask & IN_Q_OVERFLOW) != 0u || ev->wd < 0) {
-        uint32_t i;
-        for (i = 0; i < LNV_FS_WATCH_MAX_ROOTS; ++i) {
-            if (w->roots[i].in_use && w->roots[i].active) {
-                lnv_fsw_mark_overflow_locked_(w, w->roots[i].id);
-            }
+    if ((mask & IN_Q_OVERFLOW) != 0u) {
+        lnv_fsw_lin_rebuild_(w, root, now_ns);
+        return false;
+    }
+    if (lnv_fsw_lin_find_wd_(lr, ev->wd) == NULL) return true;
+
+    /* What left its place without arriving anywhere is gone before anything else happens. */
+    pair = lr->move_open && (mask & IN_MOVED_TO) != 0u && ev->cookie == lr->move_cookie;
+    if (!pair) lnv_fsw_lin_close_move_(w, lr, now_ns);
+    dir = lnv_fsw_lin_find_wd_(lr, ev->wd);
+    if (dir == NULL) return true;
+
+    if (dir == lr->top && (mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT | IN_IGNORED)) != 0u) {
+        lnv_fsw_lin_root_gone_(w, root);
+        return false;
+    }
+    if ((mask & (IN_DELETE_SELF | IN_UNMOUNT | IN_IGNORED)) != 0u) {
+        /* The object is gone, but the name may be in use: another directory took its place, or a volume mounted
+         * there was unmounted. */
+        if (!lnv_fsw_lin_rel_path_(dir, rel, &rel_len)) return true;
+        (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_REMOVED, 1u, false, rel, rel_len, NULL, 0u, now_ns);
+        lnv_fsw_lin_drop_(w, lr, dir, false);
+        lnv_fsw_lin_unwatch_(lr, dir);
+        dir->announce = true;
+        lnv_fsw_lin_todo_add_(lr, dir);
+        return true;
+    }
+    if (ev->len == 0u || ev->name[0] == '\0') return true; /* about the directory itself; its parent reports it too */
+
+    name_len = strnlen(ev->name, (size_t)ev->len);
+    if (!lnv_utf8_validate(ev->name, name_len, NULL) || !lnv_fsw_lin_rel_path_(dir, rel, &rel_len) ||
+        !lnv_fsw_lin_append_name_(rel, &rel_len, ev->name, name_len)) {
+        lnv_fsw_note_bad_name_(w);
+        if (pair) lnv_fsw_lin_close_move_(w, lr, now_ns); /* to a name that cannot be reported */
+        return true;
+    }
+    hidden = ev->name[0] == '.';
+    if (is_dir != 0u || lr->todo_head != NULL || lr->opened == lr->round) {
+        there = lnv_fsw_lin_find_child_(dir, ev->name, name_len);
+    }
+
+    if ((mask & IN_MOVED_TO) != 0u && pair) {
+        ok = lnv_fsw_lin_finish_move_(w, lr, dir, there, ev->name, name_len, rel, rel_len, hidden, now_ns);
+    } else if (is_dir == 0u && there != NULL) {
+        /* The name is a directory by now, which was listed after this happened. */
+        if ((mask & IN_MOVED_FROM) != 0u) {
+            lr->move_open = true;
+            lr->move_is_dir = false;
+            lr->move_known = false;
+            lr->move_cookie = ev->cookie;
+            lr->move_ns = now_ns;
+            lr->move_dir = NULL;
         }
-        return;
-    }
-
-    wd_ent = lnv_fsw_lin_wd_find_locked_(st, ev->wd);
-    if (wd_ent == NULL) return;
-    root_id = wd_ent->root_id;
-    root = lnv_fsw_find_root_locked_(w, root_id);
-    if (root == NULL || !root->active) return;
-
-    if ((mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT)) != 0u) {
-        if (wd_ent->is_root) {
-            lnv_fsw_lin_flush_root_cookies_locked_(st, root_id);
-            lnv_fsw_lin_remove_root_wds_locked_(w, st, root_id, true);
-            lnv_fsw_mark_root_gone_locked_(w, root_id);
-        } else if ((mask & (IN_DELETE_SELF | IN_UNMOUNT)) != 0u) {
-            /* Child IN_MOVE_SELF also fires for in-tree renames; keep the wd so
-             * IN_MOVED_FROM/IN_MOVED_TO can update its path (or cookie expiry removes it). */
-            lnv_fsw_lin_wd_erase_locked_(w, st, ev->wd);
+    } else if ((mask & IN_MOVED_FROM) != 0u) {
+        lr->move_open = true;
+        lr->move_is_dir = is_dir != 0u;
+        lr->move_known = true;
+        lr->move_cookie = ev->cookie;
+        lr->move_ns = now_ns;
+        lr->move_dir = there;
+        lr->move_len = rel_len;
+        memcpy(lr->move_path, rel, rel_len + 1u);
+    } else if ((mask & (IN_CREATE | IN_MOVED_TO)) != 0u && is_dir != 0u) {
+        ok = lnv_fsw_lin_arrive_(w, lr, dir, there, ev->name, name_len, rel, rel_len, hidden, now_ns);
+    } else if ((mask & IN_DELETE) != 0u) {
+        (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_REMOVED, is_dir, hidden, rel, rel_len, NULL, 0u, now_ns);
+        if (there != NULL) lnv_fsw_lin_drop_(w, lr, there, true);
+    } else {
+        /* A file that was moved in may have replaced one, so it is MODIFIED. */
+        LnvFsWatchKind kind = 0u;
+        if ((mask & IN_CREATE) != 0u) kind = LNV_FS_WATCH_CREATED;
+        else if ((mask & (IN_MOVED_TO | IN_MODIFY | IN_CLOSE_WRITE)) != 0u) kind = LNV_FS_WATCH_MODIFIED;
+        else if ((mask & IN_ATTRIB) != 0u) kind = LNV_FS_WATCH_ATTR;
+        if (kind != 0u) {
+            (void)lnv_fsw_push_event_locked_(w, lr->id, kind, is_dir, hidden, rel, rel_len, NULL, 0u, now_ns);
         }
-        return;
+        /* The permissions may have changed: try a directory without a watch again. */
+        if ((mask & IN_ATTRIB) != 0u && there != NULL && there->wd < 0) lnv_fsw_lin_todo_add_(lr, there);
     }
-
-    if ((mask & IN_IGNORED) != 0u) {
-        if (wd_ent->is_root) {
-            lnv_fsw_lin_flush_root_cookies_locked_(st, root_id);
-            lnv_fsw_lin_remove_root_wds_locked_(w, st, root_id, false);
-            lnv_fsw_mark_root_gone_locked_(w, root_id);
-        } else {
-            lnv_fsw_lin_wd_erase_locked_(w, st, ev->wd);
-        }
-        return;
+    if (!ok) {
+        lnv_fsw_lin_rebuild_(w, root, now_ns);
+        return false;
     }
-
-    if (ev->len == 0u || ev->name[0] == '\0') return;
-    {
-        size_t nlen = strnlen(ev->name, (size_t)ev->len);
-        if (nlen == 0u) return;
-        is_hidden = (ev->name[0] == '.');
-        if (!lnv_fsw_lin_join_(rel, sizeof(rel),
-                               wd_ent->rel_path != NULL ? wd_ent->rel_path : "",
-                               wd_ent->rel_len, ev->name, nlen, &rel_len)) {
-            lnv_fsw_mark_overflow_locked_(w, root_id);
-            return;
-        }
-    }
-
-    if ((mask & IN_MOVED_FROM) != 0u) {
-        lnv_fsw_lin_put_cookie_locked_(w, st, ev->cookie, root_id, is_dir, is_hidden, rel, rel_len, now_ns);
-        return;
-    }
-
-    if ((mask & IN_MOVED_TO) != 0u) {
-        LnvFswLinCookie_ *src = lnv_fsw_lin_take_cookie_locked_(st, ev->cookie, root_id);
-        if (src != NULL) {
-            lnv_fsw_push_event_locked_(w, root_id, LNV_FS_WATCH_RENAMED,
-                                       is_dir ? 1u : src->is_dir,
-                                       src->is_hidden && is_hidden,
-                                       rel, rel_len, src->rel_path, src->rel_len, now_ns);
-            if (is_dir && (root->flags & LNV_FS_WATCH_RECURSIVE) != 0u) {
-                /* RFC-0035 decision #7: update renamed subdir and all descendant watch paths. */
-                if (!lnv_fsw_lin_rename_prefix_wds_locked_(w, st, root_id,
-                                                           src->rel_path, src->rel_len,
-                                                           rel, rel_len)) {
-                    lnv_fsw_mark_overflow_locked_(w, root_id);
-                }
-            }
-        } else {
-            /* Moved in from outside this watch root -> treat as CREATED (+ rescan if dir). */
-            lnv_fsw_push_event_locked_(w, root_id, LNV_FS_WATCH_CREATED, is_dir, is_hidden,
-                                       rel, rel_len, NULL, 0u, now_ns);
-            if (is_dir && (root->flags & LNV_FS_WATCH_RECURSIVE) != 0u && root->canon_path != NULL) {
-                LnvResult rr = lnv_fsw_lin_add_subtree_locked_(w, st, root_id, root->flags,
-                                                               root->canon_path, strlen(root->canon_path),
-                                                               rel, rel_len, 1u, true, now_ns);
-                if (rr != LNV_OK) lnv_fsw_mark_overflow_locked_(w, root_id);
-            }
-        }
-        return;
-    }
-
-    if ((mask & IN_CREATE) != 0u) {
-        lnv_fsw_push_event_locked_(w, root_id, LNV_FS_WATCH_CREATED, is_dir, is_hidden,
-                                   rel, rel_len, NULL, 0u, now_ns);
-        if (is_dir && (root->flags & LNV_FS_WATCH_RECURSIVE) != 0u && root->canon_path != NULL) {
-            /* RFC-0035 decision #7: add watch to new subdir and rescan its contents as CREATED. */
-            LnvResult rr = lnv_fsw_lin_add_subtree_locked_(w, st, root_id, root->flags,
-                                                           root->canon_path, strlen(root->canon_path),
-                                                           rel, rel_len, 1u, true, now_ns);
-            if (rr != LNV_OK) lnv_fsw_mark_overflow_locked_(w, root_id);
-        }
-        return;
-    }
-
-    if ((mask & IN_DELETE) != 0u) {
-        lnv_fsw_push_event_locked_(w, root_id, LNV_FS_WATCH_REMOVED, is_dir, is_hidden,
-                                   rel, rel_len, NULL, 0u, now_ns);
-        return;
-    }
-
-    if ((mask & (IN_MODIFY | IN_CLOSE_WRITE)) != 0u) {
-        if (!is_dir) {
-            lnv_fsw_push_event_locked_(w, root_id, LNV_FS_WATCH_MODIFIED, 0u, is_hidden,
-                                       rel, rel_len, NULL, 0u, now_ns);
-        }
-        return;
-    }
-
-    if ((mask & IN_ATTRIB) != 0u) {
-        lnv_fsw_push_event_locked_(w, root_id, LNV_FS_WATCH_ATTR, is_dir, is_hidden,
-                                   rel, rel_len, NULL, 0u, now_ns);
-    }
+    lr->todo_ready = lr->todo_head != NULL;
+    return true;
 }
 
 /* ==== Worker thread ========================================================================= */
+
+/* One step for one root: a read, a directory to be listed, or nothing to do. */
+static bool lnv_fsw_lin_step_(LnvFsWatch *w, LnvFswLinState_ *st, LnvFswRoot_ *root)
+{
+    LnvFswLinRoot_ *lr = (LnvFswLinRoot_ *)root->be_root;
+    int64_t now_ns = lnv_time_now_ns();
+
+    if (lr->retry_ns != 0) {
+        if (now_ns < lr->retry_ns) return false;
+        lnv_fsw_lin_rebuild_(w, root, now_ns);
+        return lr->retry_ns == 0;
+    }
+    if (lr->move_open && now_ns - lr->move_ns >= LNV_FSW_LIN_MOVE_WAIT_NS_) lnv_fsw_lin_close_move_(w, lr, now_ns);
+
+    if (lr->readable && lr->reads < LNV_FSW_LIN_MAX_READS_) {
+        ssize_t got = read(lr->fd, st->buf, LNV_FSW_LIN_BUF_BYTES_);
+        size_t off = 0u;
+        if (got < 0 && errno == EINTR) return true;
+        if (got <= 0) {
+            /* Everything that happened before this moment is known. */
+            lr->readable = false;
+            lr->reads = 0u;
+            lr->round++;
+            return true;
+        }
+        lr->reads++;
+        while ((size_t)got - off >= sizeof(struct inotify_event)) {
+            const struct inotify_event *ev = (const struct inotify_event *)(const void *)(st->buf + off);
+            size_t step = sizeof(struct inotify_event) + (size_t)ev->len;
+            if (step > (size_t)got - off) break;
+            if (!lnv_fsw_lin_process_event_(w, root, ev, now_ns)) break;
+            off += step;
+        }
+        return true;
+    }
+    if (lr->todo_ready && !lr->move_open) {
+        bool done = false;
+        LnvResult res = lnv_fsw_lin_open_next_(w, lr, !lr->rebuilding, true, st->buf, now_ns, &done);
+        if (res == LNV_ERR_CANCELLED) return false;
+        if (res != LNV_OK) {
+            lnv_fsw_lin_fail_(w, root, res, now_ns);
+        } else if (done) {
+            lr->todo_ready = false;
+            lr->pass++;
+            lr->readable = true; /* look at the queue again, so that what was listed is settled */
+            lr->reads = 0u;
+            if (lr->rebuilding) {
+                lr->rebuilding = false;
+                lnv_fsw_mark_overflow_locked_(w, root->id);
+            }
+        }
+        return true;
+    }
+    if (lr->readable) {
+        lr->reads = 0u;
+        return true;
+    }
+    return false;
+}
 
 static void lnv_fsw_lin_worker_(void *user)
 {
     LnvFsWatch *w = (LnvFsWatch *)user;
     LnvFswLinState_ *st = (LnvFswLinState_ *)w->be;
+    struct pollfd pfds[LNV_FS_WATCH_MAX_ROOTS + 1u];
+    LnvFsWatchId ids[LNV_FS_WATCH_MAX_ROOTS + 1u];
 
     for (;;) {
-        int64_t now_ns, wait_ns, cwait_ns;
+        int closing[LNV_FSW_LIN_MAX_CLOSING_];
+        uint32_t closing_count;
+        LnvFswLinRoot_ *dead;
+        uint32_t i, seq = 0u;
+        nfds_t n = 1u;
+        int64_t now_ns, wait_ns;
         int timeout_ms, pr;
-        struct pollfd pfds[2];
-        bool should_wake = false;
+        bool wake, barrier, wait_for_move = false;
 
         lnv_mutex_lock(&w->mu);
-        if (st->worker_exiting || w->stopping) {
+        barrier = lnv_fsw_barrier_wanted_locked_(w, &seq);
+        for (i = 0; i < LNV_FS_WATCH_MAX_ROOTS; ++i) {
+            LnvFswRoot_ *root = &w->roots[i];
+            LnvFswLinRoot_ *lr = (LnvFswLinRoot_ *)root->be_root;
+            if (lr != NULL && barrier) lr->readable = lr->fd >= 0;
+            /* The lock is given up after every step, so that poll() of the application never waits for long. */
+            while (!w->stopping && root->be_root != NULL && root->be_root == lr && lnv_fsw_lin_step_(w, st, root)) {
+                bool announce = lnv_fsw_prepare_wake_locked_(w, lnv_time_now_ns());
+                lnv_mutex_unlock(&w->mu);
+                if (announce) lnv_fsw_invoke_wake_(w);
+                lnv_mutex_lock(&w->mu);
+            }
+        }
+        if (w->stopping) {
             lnv_mutex_unlock(&w->mu);
             break;
         }
         now_ns = lnv_time_now_ns();
-        lnv_fsw_lin_flush_expired_cookies_locked_(w, st, now_ns, false);
-        should_wake = lnv_fsw_prepare_wake_locked_(w, now_ns);
+        wake = lnv_fsw_prepare_wake_locked_(w, now_ns);
         wait_ns = lnv_fsw_next_worker_wait_ns_locked_(w, now_ns);
-        cwait_ns = lnv_fsw_lin_next_cookie_wait_locked_(st, now_ns);
-        lnv_mutex_unlock(&w->mu);
-
-        if (should_wake) lnv_fsw_invoke_wake_(w);
-
-        if (cwait_ns >= 0 && (wait_ns < 0 || cwait_ns < wait_ns)) wait_ns = cwait_ns;
-        if (wait_ns < 0) {
-            timeout_ms = -1;
-        } else if (wait_ns == 0) {
-            timeout_ms = 0;
-        } else {
-            int64_t ms = (wait_ns + LNV_NS_PER_MS - 1ll) / LNV_NS_PER_MS;
-            if (ms < 1) ms = 1;
-            if (ms > INT_MAX) ms = INT_MAX;
-            timeout_ms = (int)ms;
-        }
-
-        pfds[0].fd = st->inotify_fd;
+        pfds[0].fd = st->wake_efd;
         pfds[0].events = POLLIN;
         pfds[0].revents = 0;
-        pfds[1].fd = st->wake_efd;
-        pfds[1].events = POLLIN;
-        pfds[1].revents = 0;
-
-        pr = poll(pfds, 2u, timeout_ms);
-        if (pr < 0) {
-            if (errno == EINTR) continue;
-            lnv_mutex_lock(&w->mu);
-            if (st->worker_exiting || w->stopping) {
-                lnv_mutex_unlock(&w->mu);
-                break;
+        for (i = 0; i < LNV_FS_WATCH_MAX_ROOTS; ++i) {
+            const LnvFswLinRoot_ *lr = (const LnvFswLinRoot_ *)w->roots[i].be_root;
+            int64_t left = -1;
+            if (lr == NULL) continue;
+            if (lr->move_open) {
+                left = lr->move_ns + LNV_FSW_LIN_MOVE_WAIT_NS_ - now_ns;
+                wait_for_move = true;
             }
-            lnv_mutex_unlock(&w->mu);
-            continue;
+            if (lr->retry_ns != 0) left = lr->retry_ns - now_ns;
+            if (lr->move_open || lr->retry_ns != 0) {
+                if (left < 0) left = 0;
+                if (wait_ns < 0 || left < wait_ns) wait_ns = left;
+            }
+            if (lr->fd < 0) continue;
+            pfds[n].fd = lr->fd;
+            pfds[n].events = POLLIN;
+            pfds[n].revents = 0;
+            ids[n] = lr->id;
+            n++;
+        }
+        /* Every queue was found empty after the number was read. */
+        if (barrier && !wait_for_move) (void)lnv_fsw_barrier_reached_locked_(w, seq);
+        closing_count = st->closing_count;
+        memcpy(closing, st->closing, sizeof(closing));
+        st->closing_count = 0u;
+        dead = st->dead;
+        st->dead = NULL;
+        lnv_mutex_unlock(&w->mu);
+
+        lnv_fsw_log_pending_(w);
+        if (wake) lnv_fsw_invoke_wake_(w);
+        for (i = 0; i < closing_count; ++i) close(closing[i]);
+        while (dead != NULL) {
+            LnvFswLinRoot_ *next = dead->next_dead;
+            lnv_fsw_lin_free_root_(w, dead);
+            dead = next;
         }
 
-        if ((pfds[1].revents & POLLIN) != 0) {
-            lnv_fsw_lin_drain_efd_(st->wake_efd);
-            lnv_mutex_lock(&w->mu);
-            if (st->worker_exiting || w->stopping) {
-                lnv_mutex_unlock(&w->mu);
-                break;
-            }
-            lnv_mutex_unlock(&w->mu);
-            continue;
+        if (wait_ns < 0) {
+            timeout_ms = -1;
+        } else {
+            int64_t ms = (wait_ns + LNV_NS_PER_MS - 1ll) / LNV_NS_PER_MS;
+            timeout_ms = ms > INT_MAX ? INT_MAX : (int)ms;
         }
-
+        pr = poll(pfds, n, timeout_ms);
         (void)lnv_atomic_fetch_add_u64(&w->worker_wake_count, 1u, LNV_ORDER_RELAXED);
-
-        if ((pfds[0].revents & POLLIN) != 0) {
-            for (;;) {
-                ssize_t nread = read(st->inotify_fd, st->buf, st->buf_alloc);
-                if (nread < 0) {
-                    if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-                    if (errno == EINTR) continue;
-                    break;
-                }
-                if (nread == 0) break;
-                {
-                    size_t off = 0u;
-                    int64_t ev_now = lnv_time_now_ns();
-                    lnv_mutex_lock(&w->mu);
-                    while (off + sizeof(struct inotify_event) <= (size_t)nread) {
-                        const struct inotify_event *ev =
-                            (const struct inotify_event *)(const void *)(st->buf + off);
-                        size_t step = sizeof(struct inotify_event) + (size_t)ev->len;
-                        if (step > (size_t)nread - off) break;
-                        lnv_fsw_lin_process_event_locked_(w, st, ev, ev_now);
-                        off += step;
-                    }
-                    lnv_mutex_unlock(&w->mu);
-                }
+        if (pr <= 0) continue;
+        if ((pfds[0].revents & POLLIN) != 0) lnv_fsw_lin_drain_efd_(st->wake_efd);
+        lnv_mutex_lock(&w->mu);
+        for (i = 1u; i < (uint32_t)n; ++i) {
+            LnvFswRoot_ *root = lnv_fsw_find_root_locked_(w, ids[i]);
+            if (pfds[i].revents != 0 && root != NULL && root->be_root != NULL) {
+                ((LnvFswLinRoot_ *)root->be_root)->readable = true;
             }
         }
+        lnv_mutex_unlock(&w->mu);
     }
 }
 
@@ -814,9 +1074,9 @@ LnvResult lnv_fsw_be_init_(LnvFsWatch *w)
                                                        LNV_ALIGNOF(LnvFswLinState_));
     if (st == NULL) return LNV_ERR_OUT_OF_MEMORY;
     memset(st, 0, sizeof(*st));
-    st->inotify_fd = -1;
     st->wake_efd = -1;
     w->be = st;
+    w->has_renames = true;
     return LNV_OK;
 }
 
@@ -827,41 +1087,18 @@ void lnv_fsw_be_destroy_(LnvFsWatch *w)
     if (st == NULL) return;
 
     if (st->thread_started) {
-        lnv_mutex_lock(&w->mu);
-        st->worker_exiting = true;
-        lnv_mutex_unlock(&w->mu);
         lnv_fsw_lin_signal_efd_(st->wake_efd);
         lnv_thread_join(st->thread);
-        st->thread = NULL;
-        st->thread_started = false;
     }
-
-    if (st->wd_buckets != NULL) {
-        for (i = 0; i < st->wd_bucket_count; ++i) {
-            LnvFswLinWd_ *cur = st->wd_buckets[i];
-            while (cur != NULL) {
-                LnvFswLinWd_ *next = cur->next;
-                lnv_fsw_lin_wd_free_node_(w->alloc, cur);
-                cur = next;
-            }
-        }
-        lnv_free(w->alloc, st->wd_buckets,
-                 (size_t)st->wd_bucket_count * sizeof(LnvFswLinWd_ *),
-                 LNV_ALIGNOF(LnvFswLinWd_ *));
-        st->wd_buckets = NULL;
+    for (i = 0; i < st->closing_count; ++i) close(st->closing[i]);
+    for (i = 0; i < LNV_FS_WATCH_MAX_ROOTS; ++i) lnv_fsw_lin_retire_root_locked_(w, &w->roots[i]);
+    while (st->dead != NULL) {
+        LnvFswLinRoot_ *next = st->dead->next_dead;
+        lnv_fsw_lin_free_root_(w, st->dead);
+        st->dead = next;
     }
-    if (st->buf != NULL) {
-        lnv_free(w->alloc, st->buf, st->buf_alloc, 8u);
-        st->buf = NULL;
-    }
-    if (st->inotify_fd >= 0) {
-        close(st->inotify_fd);
-        st->inotify_fd = -1;
-    }
-    if (st->wake_efd >= 0) {
-        close(st->wake_efd);
-        st->wake_efd = -1;
-    }
+    if (st->buf != NULL) lnv_free(w->alloc, st->buf, LNV_FSW_LIN_BUF_BYTES_, 8u);
+    if (st->wake_efd >= 0) close(st->wake_efd);
     lnv_free(w->alloc, st, sizeof(LnvFswLinState_), LNV_ALIGNOF(LnvFswLinState_));
     w->be = NULL;
 }
@@ -900,12 +1137,11 @@ LnvResult lnv_fsw_be_canonicalize_dir_(LnvFsWatch *w, const char *path_utf8,
 LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
 {
     LnvFswLinState_ *st = (LnvFswLinState_ *)w->be;
+    LnvFswLinRoot_ *lr;
     LnvResult res;
+    uint8_t *names;
+    bool done = false;
 
-    if (st->inotify_fd < 0) {
-        st->inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-        if (st->inotify_fd < 0) return lnv_fsw_lin_map_errno_(errno);
-    }
     if (st->wake_efd < 0) {
         st->wake_efd = eventfd(0u, EFD_NONBLOCK | EFD_CLOEXEC);
         if (st->wake_efd < 0) return lnv_fsw_lin_map_errno_(errno);
@@ -913,44 +1149,52 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
     if (st->buf == NULL) {
         st->buf = (uint8_t *)lnv_alloc(w->alloc, LNV_FSW_LIN_BUF_BYTES_, 8u);
         if (st->buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
-        st->buf_alloc = LNV_FSW_LIN_BUF_BYTES_;
     }
+    lr = (LnvFswLinRoot_ *)lnv_alloc(w->alloc, sizeof(LnvFswLinRoot_), LNV_ALIGNOF(LnvFswLinRoot_));
+    if (lr == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(lr, 0, sizeof(*lr));
+    lr->fd = -1;
+    lr->id = root->id;
+    lr->flags = root->flags;
+    lr->path = root->canon_path;
+    lr->path_len = strlen(root->canon_path);
 
-    lnv_mutex_lock(&w->mu);
-    res = lnv_fsw_lin_add_subtree_locked_(w, st, root->id, root->flags,
-                                          root->canon_path, strlen(root->canon_path),
-                                          "", 0u, 0u, false, lnv_time_now_ns());
-    if (res == LNV_OK) {
-        root->be_root = root; /* non-NULL sentinel */
-    } else {
-        lnv_fsw_lin_remove_root_wds_locked_(w, st, root->id, true);
-    }
-    lnv_mutex_unlock(&w->mu);
-    if (res != LNV_OK) return res;
-
-    if (!st->thread_started) {
+    /* The worker does not know this root yet, so no lock is needed. Nothing is reported: the application reads the
+     * folder after this call. */
+    names = (uint8_t *)lnv_alloc(w->alloc, LNV_FSW_LIN_BUF_BYTES_, 8u);
+    res = names != NULL ? lnv_fsw_lin_start_root_(w, lr) : LNV_ERR_OUT_OF_MEMORY;
+    while (res == LNV_OK && !done) res = lnv_fsw_lin_open_next_(w, lr, false, false, names, 0, &done);
+    if (names != NULL) lnv_free(w->alloc, names, LNV_FSW_LIN_BUF_BYTES_, 8u);
+    if (res == LNV_OK && !st->thread_started) {
         res = lnv_thread_create(w->alloc, lnv_fsw_lin_worker_, w, "lnv-fs-watch", &st->thread);
-        if (res != LNV_OK) {
-            lnv_mutex_lock(&w->mu);
-            lnv_fsw_lin_remove_root_wds_locked_(w, st, root->id, true);
-            root->be_root = NULL;
-            lnv_mutex_unlock(&w->mu);
-            return res;
-        }
-        st->thread_started = true;
+        if (res == LNV_OK) st->thread_started = true;
     }
+    if (res != LNV_OK) {
+        lnv_fsw_lin_free_root_(w, lr);
+        return res;
+    }
+    lr->pass++;
+    lr->todo_ready = false;
+    lr->readable = true;
+    lnv_mutex_lock(&w->mu);
+    root->be_root = lr;
+    lnv_mutex_unlock(&w->mu);
+    lnv_fsw_be_kick_(w);
     return LNV_OK;
 }
 
 void lnv_fsw_be_remove_(LnvFsWatch *w, LnvFswRoot_ *root)
 {
-    LnvFswLinState_ *st = (LnvFswLinState_ *)w->be;
-    if (st == NULL) return;
     lnv_mutex_lock(&w->mu);
-    lnv_fsw_lin_flush_root_cookies_locked_(st, root->id);
-    lnv_fsw_lin_remove_root_wds_locked_(w, st, root->id, true);
-    root->be_root = NULL;
+    lnv_fsw_lin_retire_root_locked_(w, root);
     lnv_mutex_unlock(&w->mu);
+    lnv_fsw_be_kick_(w);
+}
+
+void lnv_fsw_be_kick_(LnvFsWatch *w)
+{
+    const LnvFswLinState_ *st = (const LnvFswLinState_ *)w->be;
+    if (st->thread_started) lnv_fsw_lin_signal_efd_(st->wake_efd);
 }
 
 #endif /* LNV_PLATFORM_LINUX */
