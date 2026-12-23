@@ -22,7 +22,7 @@
 |---|---|
 | `media.video.edit_lists` | AV1（dav1d），各平台都跑 |
 | `media.video.win_mf_edit_lists` | H.264（Windows 解码器）。文件由测试现场编码：30 帧，带 B 帧，每 10 帧一个关键帧，每帧画着自己的编号。还有第一帧损坏、两条画面轨、`edts` 跨读取边界 |
-| `media.video.edit_tables`、`find_by_time` | 18 张手工写的表，包括使程序终止过的；按时间查找 |
+| `media.video.edit_tables`、`find_by_time`、`time_of_the_first_picture` | 19 张手工写的表，包括使程序终止过的；按时间查找；各版 Windows 对第一帧的不同计时 |
 | `media.decode.m4a_blank_at_the_start`、`m4a_long_blank` | 声音的空白，12 种编辑列表逐个样本核对；空一天不占内存 |
 | `media.feeder.blank_at_the_start` | 空白经过喂数据的线程，各平台都跑 |
 | `media.player.new_seek_ends_the_running_one` | 新的跳转打断正在进行的跳转；连续拖动时仍有画面 |
@@ -31,7 +31,12 @@
 
 前两条各用 9 种编辑列表，检查每一帧的内容、时间和时长，精确跳到每一帧，快速跳转，以及跳到结尾之后。文件头里的长度也按剪辑后的写，与剪辑工具一致。
 
-@@MUT@@
+逐处改坏 49 处，47 处有测试发现。没有发现的两处：
+
+- `first_key` 选成第一帧之后的关键帧。它只用来判断要不要先跳一次，真正的关键帧由跳转自己找，结果不变。
+- 声音起点很靠后时，打开后先跳过去（`LNV_MF_LONG_CUT_FRAMES`）。去掉只会变慢，声音不变；样本只有 1 秒，走不到这里，也没有量过快多少。
+
+之前一轮改坏的 26 处没有重做。那时没有测试发现的一处仍要记着：跳转时多加的 1 微秒（`LNV_MFV_ROUNDING_NS`）。Windows 的时间以 100 纳秒为单位，不加的话理论上会落到前一个关键帧；样本文件上没有遇到。
 
 ## 数字（Windows 11 26300，1080p H.264，剪到第 55 秒的 5 秒片段）
 
