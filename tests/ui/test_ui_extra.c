@@ -348,6 +348,158 @@ static void test_binding_queue_oom(void)
 
 /* [28#27] lnv_store_set must not report success while dropping change notifications: when the notification list
    cannot grow it fails before changing anything. */
+/* An update without memory for a new value says so, and the next one has it. */
+static void test_binding_apply_oom(void)
+{
+    static const char longer[] = "another text, longer than before, that is not in the pool";
+    int overflow;
+    for (overflow = 0; overflow < 2; ++overflow) { /* 1: all bindings are asked again, because of an earlier failure */
+        int64_t at;
+        bool done = false;
+        int failed = 0;
+        for (at = 0; at < 60 && !done; ++at) {
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+            LnvContextDesc cd = lnv_context_desc_default();
+            LnvBindingDesc bd = lnv_binding_desc_default();
+            LnvTrackingAllocator tr;
+            LnvAllocStats st0, st1;
+            LnvContext *ctx = NULL;
+            LnvStore *store = NULL;
+            LnvUi *ui = NULL;
+            LnvNode col = {0u}, t = {0u}, u = {0u};
+            LnvValue v = p5_val_str("one");
+            LnvResult r;
+            lnv_tracking_allocator_init(&tr, NULL);
+            cd.allocator = &tr.iface;
+            LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+            LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+            LNV_CHECK_OK(lnv_store_set(store, "a", &v));
+            LNV_CHECK_OK(lnv_store_set(store, "b", &v));
+            LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT, &t));
+            LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT, &u));
+            LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col));
+            LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), col));
+            LNV_CHECK_OK(lnv_node_append(ui, col, t));
+            LNV_CHECK_OK(lnv_node_append(ui, col, u));
+            bd.model = lnv_store_model(store);
+            bd.path = "a";
+            LNV_CHECK_OK(lnv_node_bind(ui, t, LNV_PROP_TEXT, &bd, NULL));
+            bd.path = "b";
+            LNV_CHECK_OK(lnv_node_bind(ui, u, LNV_PROP_TEXT, &bd, NULL));
+            p5_step(ui, 100.0f, 100.0f, 1000000LL);
+            v = p5_val_str(longer);
+            LNV_CHECK_OK(lnv_store_set(store, "a", &v));
+            v = p5_val_str("two, which is quite long as well, but not the same");
+            LNV_CHECK_OK(lnv_store_set(store, "b", &v));
+            fi.width = fi.height = 100.0f;
+            fi.content_scale = 1.0f;
+            fi.time_ns = 2000000LL;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            if (overflow == 1) {
+                lnv_tracking_allocator_fail_after(&tr, 0);
+                LNV_CHECK_EQ_INT(lnv_ui_update(ui), LNV_ERR_OUT_OF_MEMORY);
+                lnv_tracking_allocator_fail_after(&tr, -1);
+                LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+            }
+            lnv_tracking_allocator_stats(&tr, &st0);
+            lnv_tracking_allocator_fail_after(&tr, at);
+            r = lnv_ui_update(ui);
+            lnv_tracking_allocator_fail_after(&tr, -1);
+            lnv_tracking_allocator_stats(&tr, &st1);
+            done = st0.failed_count == st1.failed_count;
+            if (!done) failed++;
+            if (r != (done ? LNV_OK : LNV_ERR_OUT_OF_MEMORY)) lnv_test_failf(__FILE__, __LINE__, "allocation %d: %d", (int)at, (int)r);
+            if (!done) LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+            p5_step(ui, 100.0f, 100.0f, 3000000LL);
+            if (strcmp(lnv_node_get_string(ui, t, LNV_PROP_TEXT, NULL), longer) != 0 ||
+                strncmp(lnv_node_get_string(ui, u, LNV_PROP_TEXT, NULL), "two", 3u) != 0) {
+                lnv_test_failf(__FILE__, __LINE__, "%d, allocation %d: \"%s\", \"%s\"", overflow, (int)at,
+                               lnv_node_get_string(ui, t, LNV_PROP_TEXT, NULL), lnv_node_get_string(ui, u, LNV_PROP_TEXT, NULL));
+            }
+            lnv_ui_destroy(ui);
+            lnv_store_destroy(store);
+            lnv_context_destroy(ctx);
+            lnv_tracking_allocator_destroy(&tr);
+        }
+        LNV_CHECK(done && failed >= 2);
+    }
+}
+
+/* One value did not arrive. The other bindings are not asked again: what the user has typed into a field with a one-way
+ * binding, and what the application has set there, stays. */
+static void test_binding_apply_oom_leaves_the_others(void)
+{
+    int64_t at;
+    int failed = 0;
+    for (at = 0; at < 12; ++at) {
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvBindingDesc bd = lnv_binding_desc_default();
+        LnvTrackingAllocator tr;
+        LnvContext *ctx = NULL;
+        LnvStore *store = NULL;
+        LnvUi *ui = NULL;
+        LnvNode col = {0u}, field = {0u}, set = {0u}, late = {0u};
+        LnvValue v = p5_val_str("AA");
+        LnvEvent ev;
+        LnvResult r;
+        lnv_tracking_allocator_init(&tr, NULL);
+        cd.allocator = &tr.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) == LNV_OK);
+        LNV_CHECK_OK(lnv_store_set(store, "a", &v));
+        LNV_CHECK_OK(lnv_store_set(store, "b", &v));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), col));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &field));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT, &set));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT, &late));
+        LNV_CHECK_OK(lnv_node_append(ui, col, field));
+        LNV_CHECK_OK(lnv_node_append(ui, col, set));
+        LNV_CHECK_OK(lnv_node_append(ui, col, late));
+        bd.model = lnv_store_model(store);
+        bd.path = "a";
+        LNV_CHECK_OK(lnv_node_bind(ui, field, LNV_PROP_TEXT, &bd, NULL));
+        LNV_CHECK_OK(lnv_node_bind(ui, set, LNV_PROP_TEXT, &bd, NULL));
+        bd.path = "b";
+        LNV_CHECK_OK(lnv_node_bind(ui, late, LNV_PROP_TEXT, &bd, NULL));
+        p5_step(ui, 200.0f, 200.0f, 1000000LL);
+        LNV_CHECK_OK(lnv_node_focus(ui, field, LNV_FOCUS_PROGRAM));
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_INPUT;
+        ev.timestamp_ns = 1500000LL;
+        ev.u.text.text = "typed";
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        LNV_CHECK_OK(lnv_node_set_string(ui, set, LNV_PROP_TEXT, "mine"));
+        p5_step(ui, 200.0f, 200.0f, 2000000LL);
+        LNV_CHECK(strstr(lnv_node_get_string(ui, field, LNV_PROP_TEXT, NULL), "typed") != NULL);
+        v = p5_val_str("a new text for the last one, and a long one, so that it needs memory");
+        LNV_CHECK_OK(lnv_store_set(store, "b", &v));
+        fi.width = fi.height = 200.0f;
+        fi.content_scale = 1.0f;
+        fi.time_ns = 3000000LL;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        lnv_tracking_allocator_fail_after(&tr, at);
+        r = lnv_ui_update(ui);
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        if (r != LNV_OK) failed++;
+        p5_step(ui, 200.0f, 200.0f, 4000000LL);
+        LNV_CHECK(strstr(lnv_node_get_string(ui, field, LNV_PROP_TEXT, NULL), "typed") != NULL);
+        LNV_CHECK(strcmp(lnv_node_get_string(ui, set, LNV_PROP_TEXT, NULL), "mine") == 0);
+        LNV_CHECK(strstr(lnv_node_get_string(ui, late, LNV_PROP_TEXT, NULL), "a new text") != NULL);
+        LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+        lnv_ui_destroy(ui);
+        lnv_store_destroy(store);
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_destroy(&tr);
+    }
+    LNV_CHECK(failed >= 1 && failed < 12);
+}
+
 static void test_store_set_notify_oom(void)
 {
     LnvTrackingAllocator tracker;
@@ -1949,6 +2101,8 @@ LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
     {"ui.binding.binding_queue_oom", test_binding_queue_oom},
+    {"ui.binding.apply_oom", test_binding_apply_oom},
+    {"ui.binding.apply_oom_leaves_the_others", test_binding_apply_oom_leaves_the_others},
     {"ui.binding.store_set_notify_oom", test_store_set_notify_oom},
     {"ui.binding.one_way_batching_two_way_converter_and_clear", test_binding_batching_two_way_converter_and_clear},
     {"ui.binding.rfc0015_paths_handlers_and_array_store", test_rfc0015_paths_handlers_and_array_store},

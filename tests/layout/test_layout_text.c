@@ -199,6 +199,12 @@ static const char lt_lib_[] =
     "      { Text; id = \"o\"; fontFeatures = bind { \"param.f\", mode = \"onetime\" }; };\n"
     "    };\n"
     "  };\n"
+    "  { Component; name = \"Cond\"; params = { label = \"String\" };\n"
+    "    { Column; when = bind \"shown\"; { Text; id = \"t\"; text = param \"label\"; when = bind \"shown\"; }; };\n"
+    "  };\n"
+    "  { Component; name = \"CondOuter\"; params = { label = \"String\" };\n"
+    "    { Cond; label = param \"label\"; when = bind \"shown\"; };\n"
+    "  };\n"
     "  { Component; name = \"Outer\"; params = { title = \"String\" };\n"
     "    { Inner; label = param \"title\"; };\n"
     "  };\n"
@@ -813,9 +819,7 @@ static void test_lt_retranslate_keeps_user_state(void)
                 /* The composition ends in the text that was there. */
                 lt_type_(&e, LNV_EVENT_TEXT_INPUT, "yy");
                 LNV_CHECK(strstr(lnv_node_get_string(e.ui, focused, LNV_PROP_TEXT, NULL), "yy") != NULL);
-                if (strcmp(typed[i], "c/b2") != 0) { /* KI-394: the field of a ComboBox does not show a bound text at first */
-                    LNV_CHECK(strstr(lnv_node_get_string(e.ui, focused, LNV_PROP_TEXT, NULL), "en:") != NULL);
-                }
+                LNV_CHECK(strstr(lnv_node_get_string(e.ui, focused, LNV_PROP_TEXT, NULL), "en:") != NULL);
             }
             lt_done_(&e);
         }
@@ -1344,7 +1348,7 @@ static void test_lt_wrong_text_at_first(void)
         e.lang = "\xFE";
         LNV_CHECK_OK(lnv_layout_instance_retranslate(e.inst));
         LNV_CHECK_EQ_INT(e.err.count, 5);
-        for (i = 0u; i < 5u; ++i) LNV_CHECK(lt_text_is_(&e, paths[i], LNV_PROP_TEXT, i == 1u ? "F" : "good"));
+        for (i = 0u; i < 5u; ++i) LNV_CHECK(lt_text_is_(&e, paths[i], LNV_PROP_TEXT, "good"));
         e.lang = "again";
         LNV_CHECK_OK(lnv_layout_instance_retranslate(e.inst));
         for (i = 0u; i < 5u; ++i) LNV_CHECK(lt_text_is_(&e, paths[i], LNV_PROP_TEXT, "again"));
@@ -1389,6 +1393,152 @@ static void test_lt_fallback_out_of_memory_at_first(void)
             }
             LNV_CHECK(done && failed >= 10);
         }
+    }
+}
+
+/* The id that the reference gives to a component belongs to its root, also if a condition builds that later. */
+static void test_lt_component_id_and_condition(void)
+{
+    static const char src[] = "--! lnvl 1\n{ Column; id = \"c\"; uses = { \"res://lib.lnvl\" };\n"
+                              "  { Cond; id = \"one\"; label = \"1\"; }; { CondOuter; id = \"two\"; label = \"2\"; }; }\n";
+    int first, i;
+    for (first = 0; first < 2; ++first) {
+        LnvValue v;
+        LtEnv_ e;
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_BOOL;
+        v.u.b = first == 1;
+        LNV_REQUIRE(lt_init_(&e));
+        lt_set_(&e, "shown", v);
+        LNV_REQUIRE(lt_load_(&e, src) == LNV_OK);
+        LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+        lt_pump_(&e);
+        for (i = 0; i < 4; ++i) {
+            LNV_CHECK_EQ_INT((int)lnv_node_is_null(lt_find_(&e, "c/one")), v.u.b ? 0 : 1);
+            LNV_CHECK_EQ_INT((int)lnv_node_is_null(lt_find_(&e, "c/two")), v.u.b ? 0 : 1);
+            LNV_CHECK_EQ_INT((int)lnv_node_is_null(lt_find_(&e, "c/two/t")), v.u.b ? 0 : 1); /* it keeps its own */
+            v.u.b = !v.u.b;
+            lt_set_(&e, "shown", v);
+            lt_pump_(&e);
+        }
+        lt_done_(&e);
+    }
+}
+
+/* The application gives a ComboBox its items after the layout has been made. Until then the item that is to be selected is
+ * not there, and that must not reach the model. */
+static void test_lt_combo_box_before_its_items(void)
+{
+    static const char *const items[] = {"red", "green", "blue"};
+    static const struct { const char *props, *field; int want; } cases[] = {
+        {"selectedIndex = bind { \"i\", mode = \"twoway\" }", NULL, 2},
+        {"selectedIndex = bind { \"i\", mode = \"twoway\" }; text = bind \"s\"", NULL, 2},
+        {"selectedIndex = bind \"i\"", NULL, 2},
+        {"selectedIndex = 2", NULL, 2},
+        {"selectedIndex = 2; text = bind \"s\"", NULL, 2},
+        {"text = bind \"s\"", "typed before", -1}};
+    size_t k;
+    for (k = 0u; k < sizeof(cases) / sizeof(cases[0]); ++k) {
+        LtEnv_ e;
+        LnvNode c;
+        LnvValue v;
+        char src[300];
+        const char *field;
+        int before, after;
+        (void)snprintf(src, sizeof(src), "--! lnvl 1\n{ Column; id = \"c\"; { ComboBox; id = \"b\"; editable = true; %s; }; }\n", cases[k].props);
+        LNV_REQUIRE(lt_init_(&e));
+        lt_set_(&e, "i", lt_int_(2));
+        lt_set_(&e, "s", lt_str_("typed before"));
+        LNV_REQUIRE(lt_load_(&e, src) == LNV_OK);
+        LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+        lt_pump_(&e);
+        c = lt_find_(&e, "c/b");
+        before = (int)lnv_node_get_int(e.ui, c, LNV_PROP_SELECTED_INDEX);
+        LNV_CHECK_OK(lnv_combo_box_set_items(e.ui, c, items, 3u));
+        lt_pump_(&e);
+        after = (int)lnv_node_get_int(e.ui, c, LNV_PROP_SELECTED_INDEX);
+        field = lnv_node_get_string(e.ui, lnv_node_first_child(e.ui, c), LNV_PROP_TEXT, NULL);
+        memset(&v, 0, sizeof(v));
+        LNV_CHECK_OK(lnv_store_get(e.store, "i", &v));
+        if (before != cases[k].want || after != cases[k].want || v.u.i != 2 ||
+            (cases[k].field != NULL && strcmp(field, cases[k].field) != 0)) {
+            lnv_test_failf(__FILE__, __LINE__, "%s: %d, then %d, the model has %d, the field \"%s\"", cases[k].props, before, after,
+                           (int)v.u.i, field);
+        }
+        lt_done_(&e);
+    }
+}
+
+/* No memory while a binding is evaluated: the update says so, no fallback and no key takes the place of the text, and the
+ * next update has the new one. */
+static void test_lt_bindings_out_of_memory(void)
+{
+    static const char src[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"c\";\n"
+        "  { Text; id = \"plain\"; text = bind { \"s\", fallback = \"FALLBACK\" }; };\n"
+        "  { Text; id = \"fmt\"; text = bind { \"fmt('<{0}{0}{0}>', s)\", fallback = \"FALLBACK\" }; };\n"
+        "  { Text; id = \"tr\"; text = tr(\"key\", bind \"s\"); };\n"
+        "  { Text; id = \"trf\"; text = tr(\"key\", bind \"fmt('{0}{0}', s)\"); };\n"
+        "  { TextArea; id = \"area\"; text = bind \"s\"; };\n"
+        "  { ComboBox; id = \"combo\"; editable = true; text = bind \"s\"; };\n"
+        "}\n";
+    static const char *const paths[] = {"c/plain", "c/fmt", "c/tr", "c/trf", "c/area", "c/combo"};
+    static char longer[700];
+    int once;
+    memset(longer, 'z', sizeof(longer) - 1u);
+    for (once = 0; once < 2; ++once) {
+        int64_t at;
+        bool done = false;
+        int failed = 0;
+        for (at = 0; at < 300 && !done; ++at) {
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+            LnvAllocStats st0, st1;
+            LtEnv_ e;
+            LnvResult r;
+            size_t i;
+            LNV_REQUIRE(lt_init_(&e));
+            lt_tr_on_(&e);
+            lt_set_(&e, "s", lt_str_("one"));
+            LNV_REQUIRE(lt_load_(&e, src) == LNV_OK);
+            LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+            lt_pump_(&e);
+            lt_set_(&e, "s", lt_str_(longer));
+            e.t += 16 * LNV_NS_PER_MS;
+            fi.width = 400.0f;
+            fi.height = 300.0f;
+            fi.content_scale = 1.0f;
+            fi.time_ns = e.t;
+            LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+            lnv_tracking_allocator_stats(&e.tr, &st0);
+            lt_fail_(&e, once == 1, at);
+            r = lnv_ui_update(e.ui);
+            lt_fail_(&e, once == 1, -1);
+            lnv_tracking_allocator_stats(&e.tr, &st1);
+            done = st0.failed_count == st1.failed_count;
+            if (!done) failed++;
+            if (r != (done ? LNV_OK : LNV_ERR_OUT_OF_MEMORY)) {
+                lnv_test_failf(__FILE__, __LINE__, "once %d, allocation %d: %d", once, (int)at, (int)r);
+            }
+            for (i = 0u; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+                const char *t = lnv_node_get_string(e.ui, lt_find_(&e, paths[i]), LNV_PROP_TEXT, NULL);
+                if (strstr(t, "one") == NULL && strstr(t, "zzz") == NULL) {
+                    lnv_test_failf(__FILE__, __LINE__, "once %d, allocation %d: %s is \"%.20s\"", once, (int)at, paths[i], t);
+                }
+            }
+            lt_pump_(&e);
+            for (i = 0u; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+                LnvNode n = lt_find_(&e, paths[i]);
+                const char *t = lnv_node_get_string(e.ui, n, LNV_PROP_TEXT, NULL);
+                if (i == 5u) t = lnv_node_get_string(e.ui, lnv_node_first_child(e.ui, n), LNV_PROP_TEXT, NULL);
+                if (strstr(t, i == 2u || i == 3u ? "(zzzzz" : longer) == NULL) { /* lt_resolve_tr_ cuts long arguments */
+                    lnv_test_failf(__FILE__, __LINE__, "once %d, allocation %d, afterwards: %s is \"%.20s\"", once, (int)at, paths[i], t);
+                }
+            }
+            LNV_CHECK_EQ_INT(e.err.count, 0);
+            lt_done_(&e);
+        }
+        LNV_CHECK(done && failed >= 10);
     }
 }
 
@@ -1669,6 +1819,9 @@ LNV_TEST_SUITE(layout_text) = {
     {"layout.runtime.wrong_text_at_first", test_lt_wrong_text_at_first},
     {"layout.runtime.fallback_out_of_memory_at_first", test_lt_fallback_out_of_memory_at_first},
     {"layout.runtime.component_out_of_memory", test_lt_component_out_of_memory},
+    {"layout.runtime.component_id_and_condition", test_lt_component_id_and_condition},
+    {"layout.runtime.bindings_out_of_memory", test_lt_bindings_out_of_memory},
+    {"layout.runtime.combo_box_before_its_items", test_lt_combo_box_before_its_items},
     {"layout.runtime.retranslate_after_patch", test_lt_retranslate_after_patch},
     {"layout.runtime.retranslate_with_changes_waiting", test_lt_retranslate_with_changes_waiting},
     {"layout.runtime.retranslate_during_layout", test_lt_retranslate_during_layout},

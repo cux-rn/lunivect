@@ -111,6 +111,7 @@ struct LnvLayoutInstNode_ {
     uint32_t             caller_param_count;
     const LnvLayoutDoc  *source_doc;
     uint32_t             sema_node_idx;
+    const char          *id_override;       /* WHEN at the root of a component: the id in the reference; in the document */
     char                *repeat_items_path; /* resolved items path for REPEAT host */
     LnvTheme            *local_theme;
 
@@ -604,10 +605,7 @@ static LnvResult eval_slot_prop_or_tr_(LnvLayoutInstance *inst, LnvLayoutBindSlo
                 LnvLayoutBVal_ bv;
                 LnvResult er = lnv_layout_vm_eval_(&inst->vm, &env, &slot->doc->sema->bcods[ta->index], &bv);
                 if (inst->destroying || inst->destroy_pending) return LNV_ERR_NOT_FOUND;
-                if (er == LNV_ERR_OUT_OF_MEMORY && inst->retranslating) {
-                    inst->retranslate_oom = true;
-                    return LNV_ERR_NOT_FOUND;
-                }
+                if (er == LNV_ERR_OUT_OF_MEMORY) return er;
                 if (er == LNV_OK) {
                     if (bv.kind == LNV_BVAL_INT64_) {
                         if (bv.u.i64 < INT32_MIN || bv.u.i64 > INT32_MAX) {
@@ -629,19 +627,18 @@ static LnvResult eval_slot_prop_or_tr_(LnvLayoutInstance *inst, LnvLayoutBindSlo
                         arg_vals[i].type = LNV_VALUE_BOOL;
                         arg_vals[i].u.b = bv.u.b;
                     } else if (bv.kind == LNV_BVAL_STRING_) {
-                        if (lnv_layout_bval_to_ui_(&inst->vm, &bv, LNV_VALUE_STRING, NULL, &arg_vals[i]) == LNV_OK &&
-                            arg_vals[i].type == LNV_VALUE_STRING) {
+                        er = lnv_layout_bval_to_ui_(&inst->vm, &bv, LNV_VALUE_STRING, NULL, &arg_vals[i]);
+                        if (er == LNV_ERR_OUT_OF_MEMORY) return er;
+                        if (er == LNV_OK && arg_vals[i].type == LNV_VALUE_STRING) {
                             /* Copy out of shared vm.out_str so subsequent args cannot alias or UAF it. */
                             str_offs[i] = inst->tr_args_scratch.len;
                             if (arg_vals[i].u.str.len > 0u &&
                                 lnv_strbuf_append(&inst->tr_args_scratch,
                                                   lnv_str_make(arg_vals[i].u.str.ptr, arg_vals[i].u.str.len)) != LNV_OK) {
-                                inst->retranslate_oom = true;
-                                return LNV_ERR_NOT_FOUND;
+                                return LNV_ERR_OUT_OF_MEMORY;
                             }
                             if (lnv_strbuf_append_char(&inst->tr_args_scratch, '\0') != LNV_OK) {
-                                inst->retranslate_oom = true;
-                                return LNV_ERR_NOT_FOUND;
+                                return LNV_ERR_OUT_OF_MEMORY;
                             }
                             in_arg_scratch[i] = true;
                         }
@@ -685,8 +682,8 @@ static LnvResult eval_slot_prop_or_tr_(LnvLayoutInstance *inst, LnvLayoutBindSlo
                 out_val->u.str.len = inst->tr_scratch.len;
                 return slot_accept_value_(inst, slot, out_val);
             }
+            if (rr == LNV_ERR_OUT_OF_MEMORY) return rr;
             if (inst->retranslating && rr != LNV_ERR_NOT_FOUND) {
-                if (rr == LNV_ERR_OUT_OF_MEMORY) inst->retranslate_oom = true;
                 rt_notify_eval_error_(inst, slot, rr, LNV_LAYOUT_TR_FAILED_MSG_);
                 return LNV_ERR_NOT_FOUND;
             }
@@ -710,12 +707,11 @@ static LnvResult eval_slot_prop_or_tr_(LnvLayoutInstance *inst, LnvLayoutBindSlo
                 if (inst->destroying || inst->destroy_pending) return LNV_ERR_NOT_FOUND;
             }
         }
-        if (er == LNV_ERR_OUT_OF_MEMORY) inst->retranslate_oom = true;
+        if (er == LNV_ERR_OUT_OF_MEMORY) return er; /* that says nothing about the value, so no fallback */
         if (er != LNV_ERR_NOT_FOUND) {
             rt_notify_eval_error_(inst, slot, er, inst->vm.err_msg);
             if (inst->destroying || inst->destroy_pending) return LNV_ERR_NOT_FOUND;
         }
-        if (er == LNV_ERR_OUT_OF_MEMORY && inst->retranslating) return LNV_ERR_NOT_FOUND; /* it keeps its text */
         if (bc->has_fallback && bc->fallback_val_idx < slot->doc->sema->val_count) {
             LnvResult fr = lnv_layout_sema_val_to_ui_(slot->doc->sema, &slot->doc->sema->vals[bc->fallback_val_idx],
                                                       slot->prop_info.type, &slot->prop_info,
@@ -726,9 +722,9 @@ static LnvResult eval_slot_prop_or_tr_(LnvLayoutInstance *inst, LnvLayoutBindSlo
                                                       inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
                                                       &inst->tr_scratch, out_val);
             if (inst->destroying || inst->destroy_pending) return LNV_ERR_NOT_FOUND;
+            if (fr == LNV_ERR_OUT_OF_MEMORY) return fr;
             if (inst->retranslating && fr == LNV_OK && rt_has_nul_(out_val)) fr = LNV_ERR_INVALID_DATA;
             if (inst->retranslating && fr != LNV_OK && fr != LNV_ERR_NOT_FOUND) {
-                if (fr == LNV_ERR_OUT_OF_MEMORY) inst->retranslate_oom = true;
                 layout_emit_prop_diag_(inst, slot->ui_node, slot->prop_id, fr, LNV_LAYOUT_TR_FAILED_MSG_);
             }
             if (fr == LNV_OK && rt_bound_value_ok_(slot->prop_id, out_val)) return LNV_OK;
@@ -815,7 +811,7 @@ static LnvResult proxy_model_get_(LnvModel *model, const char *path, LnvValue *o
                                           lnv_str_make(out_value->u.str.ptr, out_value->u.str.len)) == LNV_OK) {
                         out_value->u.str.ptr = lnv_strbuf_cstr(&inst->proxy_ret_buf);
                     } else {
-                        r = LNV_ERR_NOT_FOUND;
+                        r = LNV_ERR_OUT_OF_MEMORY;
                     }
                 } else {
                     out_value->u.str.ptr = "";
@@ -1431,14 +1427,14 @@ static LnvResult apply_onetime_binding_(LnvLayoutInstance *inst, LnvLayoutInstNo
                 out_applied->text_hash = hash;
             }
             if (r != LNV_ERR_INVALID_ARGUMENT || val.type != LNV_VALUE_STRING) return r;
+            if (inst->retranslating) return r; /* it keeps its text, as with a one-way binding */
             err_msg = LNV_LAYOUT_NOT_SETTABLE_MSG_;
         }
     }
-    if (r == LNV_ERR_OUT_OF_MEMORY) inst->retranslate_oom = true;
+    if (r == LNV_ERR_OUT_OF_MEMORY) return r; /* that says nothing about the value, so no fallback */
     if (r != LNV_ERR_NOT_FOUND && inst->on_eval_error != NULL) {
         inst->on_eval_error(inst->eval_error_user, in->ui_node, prop_id, r, err_msg);
     }
-    if (r == LNV_ERR_OUT_OF_MEMORY && inst->retranslating) return LNV_OK; /* it keeps its text */
     out_applied->onetime = LNV_LAYOUT_ONETIME_FALLBACK_;
     if (bc->has_fallback && bc->fallback_val_idx < doc->sema->val_count) {
         r = lnv_layout_sema_val_to_ui_ex_(doc->sema, &doc->sema->vals[bc->fallback_val_idx], pinfo->type, pinfo,
@@ -2326,6 +2322,7 @@ static LnvResult when_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *wh)
         sc.caller_comp_node = (wh->caller_doc != NULL) ? wh->caller_comp_node : UINT32_MAX;
         sc.caller_param_vals = wh->caller_param_vals;
         sc.caller_param_count = wh->caller_param_count;
+        sc.id_override = wh->id_override;
         sc.depth = inst_node_depth_(wh);
         r = inst_build_node_(inst, wh->source_doc, wh->sema_node_idx, parent_ui, before_ui, &sc,
                              wh->stable_key, true, &child, NULL);
@@ -2635,6 +2632,7 @@ static LnvResult inst_build_when_node_(LnvLayoutInstance *inst, const LnvLayoutD
     memset(in, 0, sizeof(*in));
     inst->live_node_count++;
     in->kind = LNV_LAYOUT_INST_KIND_WHEN;
+    in->id_override = scope->id_override;
     in->source_doc = doc;
     in->sema_node_idx = sema_idx;
     in->repeat_index = scope->repeat_index;

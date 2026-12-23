@@ -1178,7 +1178,7 @@ bool lnv_ui_keymap_is_pure_modifier_(LnvKey key, uint32_t scancode);
 /* ui_binding.c */
 LnvResult lnv_uibind_init_(LnvUi *ui);
 void lnv_uibind_destroy_(LnvUi *ui);
-void lnv_uibind_flush_(LnvUi *ui);
+LnvResult lnv_uibind_flush_(LnvUi *ui); /* LNV_ERR_OUT_OF_MEMORY: some properties have their old value until the next */
 bool lnv_uibind_needs_frame_(const LnvUi *ui);
 bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);

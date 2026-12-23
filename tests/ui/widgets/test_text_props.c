@@ -1000,6 +1000,33 @@ static void test_tp_text_area_out_of_memory(void)
     }
 }
 
+/* A ComboBox may get its text before it is editable: from a layout it does so if the text is bound. */
+static void test_tp_combo_box_text_before_editable(void)
+{
+    static const char *const items[] = {"red", "green", "blue"};
+    int order;
+    for (order = 0; order < 4; ++order) {
+        LnvNode c, field;
+        TpEnv_ e;
+        const char *want = order == 3 ? "green" : (order == 2 ? "blue" : "a color");
+        LNV_REQUIRE(tp_init_(&e, true));
+        c = tp_add_(&e, LNV_WIDGET_COMBO_BOX, LNV_PROP_TEXT, NULL);
+        LNV_CHECK_OK(lnv_combo_box_set_items(e.ui, c, items, 3u));
+        if (order == 1) LNV_CHECK_OK(lnv_node_set_bool(e.ui, c, LNV_PROP_EDITABLE, true));
+        LNV_CHECK_OK(lnv_node_set_string(e.ui, c, LNV_PROP_TEXT, order == 2 ? "blue" : "a color"));
+        if (order == 3) LNV_CHECK_OK(lnv_node_set_int(e.ui, c, LNV_PROP_SELECTED_INDEX, 1)); /* later, so it counts */
+        if (order != 1) LNV_CHECK_OK(lnv_node_set_bool(e.ui, c, LNV_PROP_EDITABLE, true));
+        tp_pump_(&e);
+        field = lnv_node_first_child(e.ui, c);
+        LNV_REQUIRE(lnv_node_widget(e.ui, field) == LNV_WIDGET_TEXT_FIELD);
+        if (strcmp(lnv_node_get_string(e.ui, field, LNV_PROP_TEXT, NULL), want) != 0) {
+            lnv_test_failf(__FILE__, __LINE__, "order %d: \"%s\"", order, lnv_node_get_string(e.ui, field, LNV_PROP_TEXT, NULL));
+        }
+        LNV_CHECK_EQ_INT(lnv_node_get_int(e.ui, c, LNV_PROP_SELECTED_INDEX), order == 2 ? 2 : (order == 3 ? 1 : -1));
+        tp_done_(&e);
+    }
+}
+
 /* A TextArea with a binding that cannot take the text of an application still has the binding. */
 static void test_tp_text_area_keeps_its_binding(void)
 {
@@ -1790,6 +1817,7 @@ LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.out_of_memory", test_tp_out_of_memory},
     {"ui.text.layout_out_of_memory", test_tp_layout_out_of_memory},
     {"ui.text.text_area_out_of_memory", test_tp_text_area_out_of_memory},
+    {"ui.text.combo_box_text_before_editable", test_tp_combo_box_text_before_editable},
     {"ui.text.text_area_keeps_its_binding", test_tp_text_area_keeps_its_binding},
     {"ui.text.text_area_refusal_is_its_own", test_tp_text_area_refusal_is_its_own},
     {"ui.text.table_full", test_tp_table_full},
