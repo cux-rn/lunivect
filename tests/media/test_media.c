@@ -4436,14 +4436,21 @@ typedef struct OaShortReader_ {
     size_t         size;
     size_t         pos;
     size_t         most; /* bytes for one call */
+    size_t         fail_at; /* if not 0: a call that begins here or behind it fails */
+    bool           failed;
 } OaShortReader_;
 
 static int64_t oa_short_read_(void *user, void *out_buf, size_t bytes)
 {
     OaShortReader_ *r = (OaShortReader_ *)user;
     size_t left = r->size - r->pos;
+    if (r->fail_at != 0u && r->pos >= r->fail_at) {
+        r->failed = true;
+        return -1;
+    }
     if (bytes > left) bytes = left;
     if (bytes > r->most) bytes = r->most;
+    if (r->fail_at != 0u && bytes > r->fail_at - r->pos) bytes = r->fail_at - r->pos;
     memcpy(out_buf, r->data + r->pos, bytes);
     r->pos += bytes;
     return (int64_t)bytes;
@@ -4568,7 +4575,7 @@ static void test_media_reader_that_returns_little(void)
     qa_track_ctx_init_(&t);
     for (k = 0u; k < 8u; k++) {
         bool is_mp3 = (k & 1u) != 0u;
-        OaShortReader_ sr;
+        OaShortReader_ sr = {0};
         OaDecoded_ all, d;
         sr.data = is_mp3 ? mp3 : wav;
         sr.size = is_mp3 ? msz : wsz;
@@ -4590,6 +4597,104 @@ static void test_media_reader_that_returns_little(void)
     qa_track_ctx_destroy_(&t);
     free(wav);
     free(mp3);
+}
+
+/* KI-387. The decoders of the systems take a read that returns less than they want for the end of the file. */
+static void test_media_m4a_reader_that_returns_little(void)
+{
+    static const char *const names[2] = { "chirp_aac_44100.m4a", "chirp_alac_44100.m4a" };
+    static const size_t most[4] = { 1u, 200u, 1460u, 5000u };
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t i, k;
+    for (i = 0u; i < 2u; i++) {
+        OaShortReader_ sr = {0};
+        OaDecoded_ all;
+        LnvMediaSource *src = NULL;
+        LnvMediaAudioDecoder *dec;
+        LnvAudioSpec spec;
+        size_t size = 0u;
+        uint8_t *file = oa_load_fixture_(names[i], &size);
+        if (!oa_open_m4a_(ctx, file, size, &src)) {
+            free(file);
+            break;
+        }
+        dec = oa_f32_decoder_(src);
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_spec(dec, &spec), LNV_OK);
+        all = oa_decode_f32_(dec, spec.channels);
+        LNV_CHECK_EQ_U64(all.frames, 44100u);
+        lnv_media_audio_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+        for (k = 0u; k < 4u; k++) {
+            const int failed = lnv_test_current_failed();
+            OaDecoded_ d;
+            sr.data = file;
+            sr.size = size;
+            sr.pos = 0u;
+            sr.most = most[k];
+            d = oa_decode_reader_(ctx, &sr, true, spec.channels);
+            LNV_CHECK_EQ_INT(d.end, LNV_OK);
+            LNV_CHECK_EQ_U64(d.frames, all.frames);
+            if (d.frames == all.frames) {
+                LNV_CHECK(memcmp(d.pcm, all.pcm, (size_t)all.frames * spec.channels * sizeof(float)) == 0);
+            }
+            free(d.pcm);
+            if (lnv_test_current_failed() != failed) printf("  %s, %u bytes at a time\n", names[i], (unsigned)most[k]);
+        }
+        free(all.pcm);
+        free(file);
+    }
+    lnv_context_destroy(ctx);
+}
+
+/* The connection breaks in the middle of a song. That is an error and not the end of the song, although some of what a
+ * decoder has asked for came before it. */
+static void test_media_m4a_reader_that_fails(void)
+{
+    static const char *const names[2] = { "chirp_aac_44100.m4a", "chirp_alac_44100.m4a" };
+    static const size_t most[2] = { 1460u, SIZE_MAX };
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t k;
+    for (k = 0u; k < 4u; k++) {
+        const int failed = lnv_test_current_failed();
+        OaShortReader_ sr = {0};
+        LnvMediaReader mr;
+        LnvMediaSource *src = NULL;
+        size_t size = 0u;
+        uint8_t *file = oa_load_fixture_(names[k / 2u], &size);
+        if (!oa_open_m4a_(ctx, file, size, &src)) {
+            free(file);
+            break;
+        }
+        lnv_media_source_destroy(src);
+        src = NULL;
+        sr.data = file;
+        sr.size = size;
+        sr.most = most[k % 2u];
+        memset(&mr, 0, sizeof(mr));
+        mr.size = (uint32_t)sizeof(mr);
+        mr.read = oa_short_read_;
+        mr.seek = oa_short_seek_;
+        mr.total_size = oa_short_size_;
+        mr.user = &sr;
+        LNV_CHECK_EQ_INT(lnv_media_source_open_reader(ctx, &mr, NULL, &src), LNV_OK);
+        if (src != NULL) {
+            LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+            OaDecoded_ d;
+            sr.fail_at = size / 2u; /* now, because the index may be at the end of the file */
+            d = oa_decode_f32_(dec, 1u);
+#if defined(_WIN32)
+            LNV_CHECK(sr.failed); /* another decoder may have the whole of such a short file already */
+#endif
+            LNV_CHECK_EQ_INT(d.end, sr.failed ? LNV_ERR_IO : LNV_OK);
+            LNV_CHECK(sr.failed ? d.frames < 44100u : d.frames == 44100u);
+            free(d.pcm);
+            lnv_media_audio_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+        }
+        free(file);
+        if (lnv_test_current_failed() != failed) printf("  %s, %s\n", names[k / 2u], k % 2u == 0u ? "1460 bytes at a time" : "any number of bytes");
+    }
+    lnv_context_destroy(ctx);
 }
 
 /* MP3 is what most network streams are. Nothing of the start may be missing, whatever comes before it. */
@@ -5025,6 +5130,8 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.m4a_high_sample_rate", test_media_m4a_high_sample_rate },
     { "media.decode.mp3_seek_reads_little", test_media_mp3_seek_reads_little },
     { "media.decode.reader_that_returns_little", test_media_reader_that_returns_little },
+    { "media.decode.m4a_reader_that_returns_little", test_media_m4a_reader_that_returns_little },
+    { "media.decode.m4a_reader_that_fails", test_media_m4a_reader_that_fails },
     { "media.decode.unseekable_mp3", test_media_unseekable_mp3 },
     { "media.decode.unseekable_with_large_id3v2", test_media_unseekable_with_large_id3v2 },
     { "media.decode.drlibs_read_error_wav", test_media_ki310_read_error_wav },
