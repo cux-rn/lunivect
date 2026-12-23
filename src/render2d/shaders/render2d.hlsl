@@ -596,13 +596,15 @@ float4 ps_main(VSOut i) : SV_Target
         float2 off = i.extra_zw.xy;
         float spread = i.extra_zw.w;
         float4 radii_orig = i.params;
+        bool inset = mode_spread == 1;   // `spread` is then how much larger the opening is, and its square corners stay
+        float square = inset ? 0.0 : max(spread, 0.0);
 
         float2 hs_sh = hs + float2(spread, spread);
         float4 radii_sh = float4(
-            radii_orig.x > 1e-5 ? max(radii_orig.x + spread, 0.0) : max(spread, 0.0),
-            radii_orig.y > 1e-5 ? max(radii_orig.y + spread, 0.0) : max(spread, 0.0),
-            radii_orig.z > 1e-5 ? max(radii_orig.z + spread, 0.0) : max(spread, 0.0),
-            radii_orig.w > 1e-5 ? max(radii_orig.w + spread, 0.0) : max(spread, 0.0)
+            radii_orig.x > 1e-5 ? max(radii_orig.x + spread, 0.0) : square,
+            radii_orig.y > 1e-5 ? max(radii_orig.y + spread, 0.0) : square,
+            radii_orig.z > 1e-5 ? max(radii_orig.z + spread, 0.0) : square,
+            radii_orig.w > 1e-5 ? max(radii_orig.w + spread, 0.0) : square
         );
         radii_sh = min(radii_sh, 2.0 * max(min(hs_sh.x, hs_sh.y), 0.0));   // a negative spread can leave more
 
@@ -618,9 +620,10 @@ float4 ps_main(VSOut i) : SV_Target
                 sh_cov = rrect_shadow_blur(p - off, hs_sh, radii_sh, sigma);
             }
         }
-        // Outer shadow cutout: not drawn inside original rect (with radii_orig).
+        // Outer shadow cutout: not drawn inside original rect (with radii_orig). An inset shadow is everything around
+        // the opening, inside of it; the blur stops at 3 sigma, so that 0.3 % would be left in the middle.
         float inner_cov = rrect_fill_cov(p, hs, radii_orig, axis_aligned, scale_xy, Jx, Jy);
-        cov = saturate(sh_cov * (1.0 - inner_cov));
+        cov = inset ? inner_cov * (1.0 - saturate(sh_cov * 1.004)) : saturate(sh_cov * (1.0 - inner_cov));
         color = i.paint0;
     }
     else if (kind == KIND_IMAGE_RGBA)

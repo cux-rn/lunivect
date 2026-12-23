@@ -1990,22 +1990,23 @@ void lnv_canvas_draw_custom(LnvCanvas *c, LnvRect rect, LnvRender2DShader shader
 
 /* ---- Box shadow ------------------------------------------------------------------------------ */
 
-void lnv_canvas_draw_box_shadow(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii, const LnvBoxShadow *shadow)
+static void r2d_draw_shadow(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii, const LnvBoxShadow *shadow, bool inset,
+                            const char *fn)
 {
     LnvR2dInstance_ inst;
     LnvMat3 mp;
     float cx, cy, hx, hy, sigma, blur_pad, mx, my;
-    float sh_hx, sh_hy, min_x, max_x, min_y, max_y;
+    float spread, sh_hx, sh_hy, min_x, max_x, min_y, max_y;
     LnvVec2 ctr_phys;
 
     if (!r2d_usable(c)) return;
     if (!r2d_finite_rect(rect) || !r2d_finite_radii(radii)) {
-        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_box_shadow: non-finite rect or radii");
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: non-finite rect or radii", fn);
         return;
     }
     if (shadow == NULL || !r2d_finite_vec2(shadow->offset) || !r2d_finite_f(shadow->blur) ||
         shadow->blur < 0.0f || !r2d_finite_f(shadow->spread)) {
-        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_box_shadow: invalid shadow");
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: invalid shadow", fn);
         return;
     }
     if (rect.w <= 0.0f || rect.h <= 0.0f) return;
@@ -2015,9 +2016,10 @@ void lnv_canvas_draw_box_shadow(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii
     blur_pad = sigma * 3.0f;
     hx = rect.w * 0.5f;
     hy = rect.h * 0.5f;
-    sh_hx = hx + shadow->spread;
-    sh_hy = hy + shadow->spread;
-    if (sh_hx <= 0.0f || sh_hy <= 0.0f) return;
+    spread = inset ? -shadow->spread : shadow->spread;   /* INSET: how much larger the opening is than the shape */
+    sh_hx = hx + spread;
+    sh_hy = hy + spread;
+    if (!inset && (sh_hx <= 0.0f || sh_hy <= 0.0f)) return;
 
     cx = rect.x + hx;
     cy = rect.y + hy;
@@ -2033,11 +2035,18 @@ void lnv_canvas_draw_box_shadow(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii
     inst.xform_t_size[3] = hy;
     r2d_aa_margin(inst.xform_m, 1.5f, &mx, &my);
 
-    /* Quad covers blurred offset shadow box expanded by 3*sigma + AA margin. */
-    min_x = shadow->offset.x - sh_hx - blur_pad - mx;
-    max_x = shadow->offset.x + sh_hx + blur_pad + mx;
-    min_y = shadow->offset.y - sh_hy - blur_pad - my;
-    max_y = shadow->offset.y + sh_hy + blur_pad + my;
+    if (inset) {
+        min_x = -hx - mx;
+        max_x = hx + mx;
+        min_y = -hy - my;
+        max_y = hy + my;
+    } else {
+        /* Quad covers blurred offset shadow box expanded by 3*sigma + AA margin. */
+        min_x = shadow->offset.x - sh_hx - blur_pad - mx;
+        max_x = shadow->offset.x + sh_hx + blur_pad + mx;
+        min_y = shadow->offset.y - sh_hy - blur_pad - my;
+        max_y = shadow->offset.y + sh_hy + blur_pad + my;
+    }
     inst.quad[0] = 0.5f * (min_x + max_x);
     inst.quad[1] = 0.5f * (min_y + max_y);
     inst.quad[2] = 0.5f * (max_x - min_x);
@@ -2057,13 +2066,23 @@ void lnv_canvas_draw_box_shadow(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii
     inst.paint1[0] = 0.0f;
     inst.paint1[1] = 1.0f;
     inst.paint1[2] = r2d_is_axis_aligned_any(&c->transform) ? 1.0f : 0.0f;
-    inst.paint1[3] = shadow->spread;
+    inst.paint1[3] = spread;
 
     inst.meta[0] = (float)LNV_R2D_KIND_BOX_SHADOW;
-    inst.meta[1] = 0.0f;
+    inst.meta[1] = inset ? 1.0f : 0.0f;
     inst.meta[2] = (float)LNV_R2D_TEX_NONE;
 
     r2d_emit_item(c, &inst);
+}
+
+void lnv_canvas_draw_box_shadow(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii, const LnvBoxShadow *shadow)
+{
+    r2d_draw_shadow(c, rect, radii, shadow, false, "lnv_canvas_draw_box_shadow");
+}
+
+void lnv_canvas_draw_inset_shadow(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii, const LnvBoxShadow *shadow)
+{
+    r2d_draw_shadow(c, rect, radii, shadow, true, "lnv_canvas_draw_inset_shadow");
 }
 
 /* ---- Images, nine-patch and arbitrary textures (T2-R2D-01 PR 2, RFC-0007 §5) ----------------- */
