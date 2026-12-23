@@ -2316,6 +2316,50 @@ static void test_seek_during_an_output_change(void)
     tp_close_(&g);
 }
 
+/* The decoder is on its way to where the sound begins again, and meanwhile the track goes on without sound. When the
+ * sound comes back, that place is behind: it begins where the clock is. */
+static void test_sound_comes_back_during_a_restart(void)
+{
+    static TpRig_ g;
+    int k, i;
+    for (k = 0; k < 2; ++k) {
+        TpDesc_ d = {0};
+        int64_t at;
+        d.frames = 48000u * 9u;
+        d.div = 16u;
+        LNV_REQUIRE(tp_open_(&g, &d));
+        LNV_CHECK_OK(lnv_media_player_on_device_lost(g.player)); /* the worker stops; its decoder can be wrapped */
+        tp_wrap_decoder_(&g, d.frames);
+        LNV_CHECK_OK(lnv_media_player_on_device_restored(g.player));
+        LNV_CHECK_OK(lnv_media_player_set_rate(g.player, k == 0 ? 3.0f : 1.5f));
+        LNV_CHECK_OK(lnv_media_player_play(g.player));
+        for (i = 0; i < 20; ++i) {
+            tp_tick_(&g);
+            lnv_sleep_ns(1000000ULL);
+        }
+        lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 1u, LNV_ORDER_RELEASE);
+        if (k == 0) tp_change_output_(&g, tp_standard_(&g, 0));
+        else LNV_CHECK_OK(lnv_media_player_set_rate(g.player, 1.0f));
+        for (i = 0; i < 2000 && lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(1000000ULL);
+        LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE), 1);
+        LNV_CHECK_OK(lnv_media_player_set_rate(g.player, 3.0f));
+        lnv_sleep_ns(100000000ULL);
+        LNV_CHECK_OK(lnv_media_player_set_rate(g.player, 1.0f));
+        at = tp_pos_(&g).content_ns;
+        tp_tick_(&g); /* the old sound fades out */
+        lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 0u, LNV_ORDER_RELEASE);
+        g.peak = 0.0f;
+        for (i = 0; i < 3000 && g.peak == 0.0f; ++i) {
+            LNV_CHECK(tp_pos_(&g).content_ns >= at);
+            tp_tick_(&g);
+            lnv_sleep_ns(2000000ULL);
+        }
+        LNV_CHECK_NEAR(tp_heard_ns_(&g), at, TP_MS(1));
+        LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+        tp_close_(&g);
+    }
+}
+
 /* No output at all for a while: time goes on, and so does everything else. */
 static void test_output_change_to_none_and_back(void)
 {
@@ -3831,6 +3875,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.output_change_with_a_wrong_header", test_output_change_with_a_wrong_header},
     {"media.player.output_change_at_a_silent_rate_unwatched", test_output_change_at_a_silent_rate_unwatched},
     {"media.player.seek_during_an_output_change", test_seek_during_an_output_change},
+    {"media.player.sound_comes_back_during_a_restart", test_sound_comes_back_during_a_restart},
     {"media.player.back_at_1x_the_samples_are_the_tracks", test_back_at_1x_the_samples_are_the_tracks},
     {"media.player.format_of_the_decoder", test_format_of_the_decoder},
     {"media.player.output_change_out_of_memory_with_the_worker", test_output_change_out_of_memory_with_the_worker},

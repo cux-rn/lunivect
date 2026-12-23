@@ -1178,20 +1178,25 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
 /* See audio_restart. The pictures go on as they are. */
 static LnvResult mp_worker_restart_audio_(LnvMediaPlayer *p)
 {
-    bool due, sound_left = false;
-    int64_t at_ns;
+    bool due, moved, sound_left = false;
+    int64_t at_ns, anchor_ns;
     LnvResult r;
 
     lnv_mutex_lock(&p->mtx);
-    due = p->audio_restart && p->audio_phase != MP_AUDIO_DONE && !p->seek_pending;
-    at_ns = due && mp_audio_is_silent_locked_(p) ? mp_clock_locked_(p, 0).content_ns : p->anchor_content_ns;
-    lnv_mutex_unlock(&p->mtx);
-    if (!due) return LNV_OK;
+    do {
+        due = p->audio_restart && p->audio_phase != MP_AUDIO_DONE && !p->seek_pending;
+        anchor_ns = p->anchor_content_ns;
+        at_ns = due && mp_audio_is_silent_locked_(p) ? mp_clock_locked_(p, 0).content_ns : anchor_ns;
+        lnv_mutex_unlock(&p->mtx);
+        if (!due) return LNV_OK;
 
-    r = mp_worker_place_audio_(p, &at_ns, &sound_left);
-    if (r != LNV_OK) return r;
+        r = mp_worker_place_audio_(p, &at_ns, &sound_left);
+        if (r != LNV_OK) return r;
 
-    lnv_mutex_lock(&p->mtx);
+        lnv_mutex_lock(&p->mtx);
+        /* The sound may have come back meanwhile. Then it begins where the clock was at that moment. */
+        moved = !p->seek_pending && !mp_audio_is_silent_locked_(p) && p->anchor_content_ns != anchor_ns;
+    } while (moved);
     mp_audio_placed_locked_(p, at_ns, sound_left);
     /* Meanwhile a seek may have set a position of its own. And without sound the clock did not wait. */
     if (!p->seek_pending && !mp_audio_is_silent_locked_(p)) mp_set_anchor_locked_(p, at_ns);

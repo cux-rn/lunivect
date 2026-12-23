@@ -72,6 +72,7 @@
 | 没有声音的速率下换输出，位置会倒退 | 没有声音时，等待重置的期间时钟照走 | `output_change_at_a_silent_rate_unwatched` |
 | 速率回到 1 倍后变速器一直留着，声音不是原样，多占一个核的 1.8% | 把声音放回听到的位置，重置时取下变速器 | `back_at_1x_the_samples_are_the_tracks` |
 | 换输出让声音回来时，画面重新定位 | 声音自己会放到正确的位置，不再定位 | `output_change_to_bitperfect_and_back` |
+| （复核时发现，由上一行带进来）工作线程还在放置解码器时声音回来，位置倒退，走过的内容再放一遍；定位慢的源上才听得出 | 放完后锚点变过就从新的位置再放一次 | `sound_comes_back_during_a_restart` |
 
 另外补了审查者改坏后没被发现的几处的测试。审查者还测过：FLAC 16、24 位在直通输出上逐字节相同；AV1 加 ALAC 的影片反复换到直通输出，250 帧各显示一次。
 
@@ -83,7 +84,7 @@
 
 | | Windows（MSVC Debug） | Linux ASan+UBSan | Linux TSan |
 |---|---|---|---|
-| `media.player.` | 103 | 103 | 103 |
+| `media.player.` | 104 | 104 | 104 |
 | `media.decode.` | 31 | 31 | 31 |
 | `media.feeder.` | 15 | 15 | 15 |
 | `media.video.` | 24 | 没有跑 | 没有跑 |
@@ -92,6 +93,8 @@
 全部通过。Linux 上跳过的除上面两个以外，还有 `output_change_with_a_wrong_header`、`format_of_the_decoder`（没有 AAC、ALAC 解码器）。
 
 顺带修了 `#449` 的一个错：`media.decode.unseekable_mp3` 里的读取器没有清零，新加的字段是随机值，测试时好时坏。
+
+**已知的代价**（复核时实测，没有改）：速率回到 1 倍时要重新定位一次，声音短暂停住。滑块从 1.2 拖到 0.8 共静音约 170 ms，每次定位要 300 ms 的源上约 475 ms；在 1 倍附近不停来回拖时大半没有声音，停手后恢复。以后觉得碍事，可以等速率在 1 倍停一小会儿再重新放置。
 
 ## 没有测的
 
