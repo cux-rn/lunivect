@@ -232,6 +232,8 @@ LNV_API LnvResult lnv_path_boolean(const LnvAllocator *alloc,
 
 /**
  * Isotropic inward/outward path offset (`distance > 0` expands, `< 0` shrinks).
+ * It moves the edge of an area: contours without one (a point, a single line) are left out. For a band around a line
+ * use `lnv_path_stroke_to_outline`.
  * Output geometry, fixed-point range, winding, and `fill_rule` match `lnv_path_boolean`.
  * With `LNV_STROKE_JOIN_ROUND`, the effective input budget is roughly ~50k segments due to arc expansion.
  * @thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.

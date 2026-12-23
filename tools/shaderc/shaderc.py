@@ -789,7 +789,8 @@ def compile_glsl(spirv_cross, spirv, entry, stage, decls, io, workdir, is_es):
     out = pathlib.Path(workdir) / f"{entry}.{tag}.glsl"
     src.write_bytes(spirv)
     # HLSL says what max(NaN, x) is, GLSL does not, so that every min, max and clamp came out with isnan() around each
-    # operand: a quarter of the text, which drivers compile when the program starts. No shader of ours makes NaN.
+    # operand: a quarter of the text, which drivers compile when the program starts. Our shaders must not make NaN
+    # (one still does: KI-376).
     cmd = [spirv_cross, str(src), "--no-420pack-extension", "--relax-nan-checks",
            "--entry", entry, "--stage", SPIRV_CROSS_STAGES[stage], "--output", str(out)]
     if is_es:

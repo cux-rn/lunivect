@@ -474,6 +474,7 @@ typedef struct DrLibsImpl_ {
     drmp3_seek_point *mp3_points;    /* seek table, made by the first seek */
     size_t        mp3_points_bytes;
     uint64_t      cur_frame;
+    bool          lost;              /* a read has failed, and no jump has worked since: what comes next is unknown */
     void         *scratch;
     size_t        scratch_bytes;
 } DrLibsImpl_;
@@ -498,6 +499,7 @@ static LnvResult drlibs_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
     uint64_t got = 0u;
 
     *out_read = 0u;
+    if (imp->lost) return LNV_ERR_IO;
 
     if (imp->codec == LNV_MEDIA_CODEC_WAV) {
         if (ofmt == LNV_AUDIO_FMT_S16) {
@@ -559,7 +561,10 @@ static LnvResult drlibs_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
 
     imp->cur_frame += got;
     *out_read = (uint32_t)got;
-    if (got < max_frames && imp->io.failed) return LNV_ERR_IO;
+    if (got < max_frames && imp->io.failed) {
+        imp->lost = true;
+        return LNV_ERR_IO;
+    }
     return LNV_OK;
 }
 
@@ -637,13 +642,15 @@ static LnvResult drlibs_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     if (imp->codec == LNV_MEDIA_CODEC_WAV) {
         ok = (drwav_seek_to_pcm_frame(&imp->wav, (drwav_uint64)clamped) == DRWAV_TRUE);
     } else if (imp->codec == LNV_MEDIA_CODEC_FLAC) {
-        /* dr_flac short-circuits seek(f, cur) when currentPCMFrame already matches, so a failed
-         * read on frame 0 would leave the underlying stream stuck past the error. */
-        if (imp->io.failed && clamped == 0u && imp->flac->currentPCMFrame == 0u) {
+        ok = true;
+        if (imp->io.failed) {
+            /* A block that could not be read is behind it now, though its count of frames stands still: it would not move
+             * for a jump to that count, and lose the block. So it begins again at the first one. The 1 is there because
+             * it would not move for a jump from 0 to 0 either. */
             imp->flac->currentPCMFrame = 1u;
+            ok = drflac_seek_to_pcm_frame(imp->flac, 0u) == DRFLAC_TRUE;
         }
-        ok = (drflac_seek_to_pcm_frame(imp->flac, (drflac_uint64)clamped) == DRFLAC_TRUE);
-        if (!ok && imp->io.failed && clamped == 0u) imp->flac->currentPCMFrame = 0u;
+        ok = ok && drflac_seek_to_pcm_frame(imp->flac, (drflac_uint64)clamped) == DRFLAC_TRUE;
     } else if (imp->codec == LNV_MEDIA_CODEC_MP3) {
         ok = (clamped == 0u || imp->mp3_points != NULL || drlibs_make_mp3_table_(dec, imp))
           && drmp3_seek_to_pcm_frame(&imp->mp3, (drmp3_uint64)clamped) == DRMP3_TRUE;
@@ -653,6 +660,7 @@ static LnvResult drlibs_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
         return LNV_ERR_IO;
     }
     imp->io.failed = false;
+    imp->lost = false;
     imp->cur_frame = clamped;
     if (out_actual != NULL) *out_actual = clamped;
     return LNV_OK;

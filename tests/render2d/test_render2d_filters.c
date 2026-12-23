@@ -4275,7 +4275,8 @@ static bool rr_inside_(float x, float y, LnvRect r, const float radii[4])
 typedef struct RrDraw_ {
     LnvRect rect;
     float   radii[4];
-    int     mode; /* 0: filled, 1: as a clip, 2: a border of 8, 3: its shadow, blurred a little */
+    int     mode; /* 0: filled, 1: as a clip, 2: a border of 8, 3: its shadow, blurred a little, 4: as glass that is
+                   * tinted all over, 5: as a backdrop that is made red */
 } RrDraw_;
 
 static void rr_draw_(LnvCanvas *c, void *user)
@@ -4296,6 +4297,23 @@ static void rr_draw_(LnvCanvas *c, void *user)
     } else if (t->mode == 3) {   /* from outside of the canvas: a shadow is not drawn under its shape */
         LnvBoxShadow sh = {{400.0f, 0.0f}, 0.5f, 0.0f, {255u, 40u, 40u, 255u}};
         lnv_canvas_draw_box_shadow(c, lnv_rect(t->rect.x - 400.0f, t->rect.y, t->rect.w, t->rect.h), r, &sh);
+    } else if (t->mode == 4) {
+        LnvCanvasGlass g = lnv_canvas_glass_default();
+        LnvGlassShape s;
+        s.rect = t->rect;
+        s.radii = r;
+        g.shapes = &s;
+        g.shape_count = 1u;
+        g.tint = lnv_color8(255u, 40u, 40u, 255u);
+        g.highlight.a = 0u;
+        g.shadow.a = 0u;
+        lnv_canvas_draw_glass(c, &g);
+    } else if (t->mode == 5) {
+        static const float k_red[20] = {0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0};
+        LnvFilterOp op = lnv_filter_color_matrix(k_red);
+        LnvCanvasBackdrop b = bd_glass(t->rect, &op, 1u);
+        b.radii = r;
+        lnv_canvas_draw_backdrop(c, &b);
     } else {
         LnvStroke st = {8.0f, LNV_STROKE_CENTER, LNV_STROKE_CAP_BUTT, LNV_STROKE_JOIN_MITER, 4.0f};
         lnv_canvas_stroke_rounded_rect(c, t->rect, r, &st, &red);
@@ -4329,12 +4347,12 @@ static void run_ki307_large_corners(LnvGpuBackend backend)
     FtFx f;
     uint32_t k;
     if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
-    for (k = 0u; k < 4u * (uint32_t)(sizeof(shapes) / sizeof(shapes[0])); ++k) {
+    for (k = 0u; k < 6u * (uint32_t)(sizeof(shapes) / sizeof(shapes[0])); ++k) {
         RrDraw_ t;
         uint32_t wrong = 0u, checked = 0u, x, y, wx = 0u, wy = 0u;
-        t.rect = lnv_rect(15.0f, 15.0f, shapes[k / 4u].w, shapes[k / 4u].h);
-        memcpy(t.radii, shapes[k / 4u].radii, sizeof(t.radii));
-        t.mode = (int)(k % 4u);
+        t.rect = lnv_rect(15.0f, 15.0f, shapes[k / 6u].w, shapes[k / 6u].h);
+        memcpy(t.radii, shapes[k / 6u].radii, sizeof(t.radii));
+        t.mode = (int)(k % 6u);
         LNV_CHECK_OK(ft_render(&f, 1.0f, bg, rr_draw_, &t));
         ft_read(&f);
         for (y = 1u; y + 1u < FT_H; ++y) {
@@ -4354,7 +4372,7 @@ static void run_ki307_large_corners(LnvGpuBackend backend)
         LNV_CHECK(checked > FT_W * FT_H / 2u);
         if (wrong != 0u) {
             lnv_test_failf(__FILE__, __LINE__, "shape %u, mode %d: %u of %u pixels are wrong, the first at (%u, %u)",
-                           (unsigned)(k / 4u), t.mode, (unsigned)wrong, (unsigned)checked, (unsigned)wx, (unsigned)wy);
+                           (unsigned)(k / 6u), t.mode, (unsigned)wrong, (unsigned)checked, (unsigned)wx, (unsigned)wy);
         }
     }
     ft_destroy(&f);
@@ -4575,19 +4593,7 @@ static void run_ki308_huge_shadow_offset(LnvGpuBackend backend)
         /* Cap max_texture_2d so unfixed code fails fast (~32 MB) instead of allocating 6.7 GB. */
         if (f.r2d->caps.max_texture_2d > 2048u) f.r2d->caps.max_texture_2d = 2048u;
 
-        /* Case 1: drop shadow far off-canvas to the right. */
-        k.op = lnv_filter_drop_shadow(lnv_vec2(20000.0f, 0.0f), 8.0f, lnv_color8(255u, 0u, 0u, 255u));
-        k.rect = lnv_rect(32.0f, 24.0f, 64.0f, 48.0f);
-        LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 255u, 255u), ki308_draw_, &k));
-        ft_read(&f);
-        {
-            const unsigned char *bg = f.px + (size_t)8 * FT_PITCH + (size_t)8 * 4u;
-            const unsigned char *fg = f.px + (size_t)48 * FT_PITCH + (size_t)64 * 4u;
-            LNV_CHECK(bg[0] == 0u && bg[1] == 0u && bg[2] == 255u);
-            LNV_CHECK(fg[0] == 0u && fg[1] == 255u && fg[2] == 0u);
-        }
-
-        /* Case 2: inner shadow far off-canvas diagonally. */
+        /* Case 1: inner shadow far off-canvas diagonally: the gap between it and the canvas would take gigabytes. */
         k.op = lnv_filter_inner_shadow(lnv_vec2(17000.0f, 17000.0f), 8.0f, lnv_color8(255u, 0u, 0u, 255u));
         k.rect = lnv_rect(32.0f, 24.0f, 64.0f, 48.0f);
         LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 255u, 255u), ki308_draw_, &k));
@@ -4608,13 +4614,26 @@ static void run_ki308_huge_shadow_offset(LnvGpuBackend backend)
                            (unsigned)max_w, (unsigned)max_h);
         }
 
-        /* Case 3: small canvas (160x120), casters 600 and 3040 DIP off the canvas must still cast their red shadow
+        /* Case 2: drop shadow far off-canvas to the right: no higher than the canvas, so that the gap costs little. */
+        k.op = lnv_filter_drop_shadow(lnv_vec2(20000.0f, 0.0f), 8.0f, lnv_color8(255u, 0u, 0u, 255u));
+        k.rect = lnv_rect(32.0f, 24.0f, 64.0f, 48.0f);
+        LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 255u, 255u), ki308_draw_, &k));
+        ft_read(&f);
+        {
+            const unsigned char *bg = f.px + (size_t)8 * FT_PITCH + (size_t)8 * 4u;
+            const unsigned char *fg = f.px + (size_t)48 * FT_PITCH + (size_t)64 * 4u;
+            LNV_CHECK(bg[0] == 0u && bg[1] == 0u && bg[2] == 255u);
+            LNV_CHECK(fg[0] == 0u && fg[1] == 255u && fg[2] == 0u);
+        }
+
+        /* Case 3: small canvas (160x120), casters far off the canvas, also diagonally, must still cast their red shadow
          * onto it at (40..120, 30..90). */
-        for (i = 0u; i < 2u; ++i) {
-            const float away = i == 0u ? 600.0f : 3040.0f;
+        for (i = 0u; i < 4u; ++i) {
+            const float away = i == 0u ? 600.0f : (i == 1u ? 3040.0f : (i == 2u ? 1000.0f : 2500.0f));
+            const float up = i < 2u ? 0.0f : away;
             const unsigned char *bg, *sh;
-            k.op = lnv_filter_drop_shadow(lnv_vec2(away, 0.0f), 4.0f, lnv_color8(255u, 0u, 0u, 255u));
-            k.rect = lnv_rect(40.0f - away, 30.0f, 80.0f, 60.0f);
+            k.op = lnv_filter_drop_shadow(lnv_vec2(away, up), 4.0f, lnv_color8(255u, 0u, 0u, 255u));
+            k.rect = lnv_rect(40.0f - away, 30.0f - up, 80.0f, 60.0f);
             f.r2d->caps.max_texture_2d = saved_max;
             LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 255u, 255u), ki308_draw_, &k));
             ft_read(&f);

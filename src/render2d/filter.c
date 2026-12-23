@@ -380,17 +380,17 @@ static int64_t r2d_flt_box_area(LnvR2dBox_ b)
 
 /* What a shadow drawn below its caster needs for `out`: the caster in `out` and the part of it that casts the shadow
  * there, in one box. With an offset of many canvas sizes nearly all of the box would be the gap between the two, and
- * could take gigabytes (KI-308): then the shadow is left out. */
+ * could take gigabytes (KI-308): then the shadow is left out. A box no larger than a 4K screen is always good enough. */
 static LnvR2dBox_ r2d_flt_shadow_need(LnvR2dBox_ out, LnvR2dBox_ shadow, LnvR2dBox_ extent)
 {
     LnvR2dBox_ both;
-    int64_t used;
+    int64_t most;
     out = r2d_flt_box_intersect(out, extent);
     shadow = r2d_flt_box_intersect(shadow, extent);
     both = r2d_flt_box_union(out, shadow);
-    used = r2d_flt_box_area(out) + r2d_flt_box_area(shadow);
-    if (used < 512LL * 512LL) used = 512LL * 512LL;
-    return r2d_flt_box_area(both) > 4 * used ? out : both;
+    most = 4 * (r2d_flt_box_area(out) + r2d_flt_box_area(shadow));
+    if (most < 4096LL * 2160LL) most = 4096LL * 2160LL;
+    return r2d_flt_box_area(both) > most ? out : both;
 }
 
 /* The area of a step's input that contributes to `out` of its result; `extent` is all of the input. */

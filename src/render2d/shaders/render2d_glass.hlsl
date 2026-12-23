@@ -18,7 +18,8 @@ cbuffer LnvCustomUniforms : register(b1)
     float4 g_highlight;
     float4 g_shadow;
     float4 g_cast;       // offset of the shadow, its sigma, number of shapes
-    float4 g_mode;       // x > 0.5: only what is removed from the target, in alpha
+    float4 g_mode;       // x > 0.5: only what is removed from the target, in alpha; y > 0.5: some corner reaches
+                         // across a centre line of its shape
     float4 g_shape[GLASS_MAX_SHAPES * 2]; // (centre, half size), (radii: top left, top right, bottom right, bottom left)
 };
 
@@ -34,7 +35,9 @@ float glass_distance(float2 p, out float2 g, out float rim)
     {
         float4 box = g_shape[i * 2];
         float2 gi;
-        float di = lnv_custom_sd_rrect_(p - box.xy, box.zw, g_shape[i * 2 + 1], gi);
+        float di;
+        [branch] if (g_mode.y > 0.5) { di = lnv_custom_sd_rrect_all_(p - box.xy, box.zw, g_shape[i * 2 + 1], gi); }
+        else { di = lnv_custom_sd_rrect_near_(p - box.xy, box.zw, g_shape[i * 2 + 1], gi); }
         // Cubic smooth minimum. Edges that face the same way are left alone: they would bulge outwards.
         float k = max(g_optic.w * saturate(0.5 - 0.5 * dot(g, gi)), 1e-6);
         float h = saturate(1.0 - abs(d - di) / k);
