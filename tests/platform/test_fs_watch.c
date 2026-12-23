@@ -1554,7 +1554,7 @@ static void test_many_files_d500(void) { tfsw_many_files_(500u); }
  *   LNV_TEST_FSW_ROUNDS=400 LNV_TEST_FSW_SEED=7 lnv_platform_tests platform.fswatch.random_ops
  * (also platform.fswatch.win32_old_api_random_ops). The seed decides the operations, not when the watcher gets to see
  * them, so a failure can need several runs to come back. Linux has 128 inotify instances per user, and every folder
- * takes one: not more than 8 of these at the same time. */
+ * takes one: not more than 5 of these at the same time. */
 static uint64_t tfsw_env_(const char *name, uint64_t def)
 {
     const char *v = getenv(name);
