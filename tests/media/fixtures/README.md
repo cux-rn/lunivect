@@ -49,6 +49,16 @@ ffmpeg -f lavfi -i "$SWEEP" -c:a aac -b:a 96k -fflags +bitexact -flags:a +bitexa
 ffmpeg -f lavfi -i "$SWEEP" -c:a alac -sample_fmt s16p -fflags +bitexact -flags:a +bitexact -map_metadata -1 chirp_alac_44100.m4a
 ```
 
+The same sweep in HE-AAC. FFmpeg has no encoder for it, so this one comes from `afconvert` of macOS 15.8.3 (GitHub runner `macos-15-intel`), from a 16-bit mono WAV file. Its header says 22,050 Hz and two channels; only the `AudioSpecificConfig` in `esds` says 44,100 Hz and one channel. No edit list: the encoder delay (2,112 frames of 22,050 Hz) is in `iTunSMPB`. `moov` comes first, with a `free` box behind it.
+
+| File | Container / Codec | Specs | Size | SHA-256 |
+|---|---|---|---:|---|
+| `chirp_heaac_44100.m4a` | MP4 / HE-AAC (SBR, explicit, backward compatible) | 44.1 kHz mono, 1 s (44,100 frames) | 6,362 B | `7fa26177397deb0d98fbe6b9ca398937fe027cd43dd971b1f36687e7d820948b` |
+
+```bash
+afconvert -f m4af -d aach -b 40000 sweep.wav chirp_heaac_44100.m4a
+```
+
 ## Picture and Sound (`T5-OPUS-P`)
 
 For tests that read both tracks at a time. Picture `n` is a flat gray of luma `16 + 4 n`, the sound is the sweep above for 2 s. Encoded with FFmpeg 7.1 (gyan.dev essentials build, `libaom-av1` and `aac`).

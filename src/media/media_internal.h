@@ -228,7 +228,9 @@ typedef struct LnvMediaReader_ {
 int64_t lnv_mr_read_(LnvMediaReader_ *r, void *out_buf, size_t bytes);
 bool    lnv_mr_read_exact_(LnvMediaReader_ *r, void *out_buf, size_t bytes);
 /* Read from a position, for decoders: any number of threads may do so at a time. The two above share one position and
- * are for one thread, when a source is opened. A stream that cannot seek ignores `offset` and goes on where it is. */
+ * are for one thread, when a source is opened. A stream that cannot seek ignores `offset` and goes on where it is.
+ * Less than `bytes` only at the end or before an error, which the next call reports: the decoders of the systems take
+ * less for the end of the file. */
 int64_t lnv_mr_read_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes);
 bool    lnv_mr_read_exact_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes);
 #if defined(_WIN32)
@@ -261,9 +263,10 @@ typedef struct LnvMediaMp4Edit_ {
 typedef struct LnvMediaMp4Info_ {
     bool     valid;
     uint32_t audio_codec;       /* LNV_MEDIA_CODEC_AAC or LNV_MEDIA_CODEC_ALAC */
-    uint32_t sample_rate;
+    uint32_t sample_rate;       /* what is heard, as far as the file says: HE-AAC need not */
     uint32_t channels;
     uint32_t bits_per_sample;
+    uint32_t sbr_core_rate;     /* HE-AAC, and the file says so: the rate of the part without SBR; else 0 */
     uint32_t timescale;
     uint64_t duration_ticks;
     uint32_t bitrate_bps;
@@ -439,6 +442,16 @@ struct LnvMediaAudioDecoder {
     uint64_t                          lead_frames; /* silence before the sound, at the rate of the output */
     uint64_t                          lead_left;   /* of it, from where the decoder is */
 };
+
+/* A number of frames of the track in frames that the decoder gives. It gives twice as many if HE-AAC does not say in the
+ * header of the track what it is (KI-365). */
+LNV_INLINE uint64_t lnv_media_out_frames_(const LnvMediaAudioDecoder *dec, uint64_t frames)
+{
+    uint64_t out = frames;
+    if (dec->output_spec.sample_rate == dec->native_spec.sample_rate) return frames;
+    if (!lnv_media_mul_div_u64_(frames, dec->output_spec.sample_rate, dec->native_spec.sample_rate, &out)) return UINT64_MAX;
+    return out == 0u && frames > 0u ? 1u : out; /* 0 frames can mean that the number is not known */
+}
 
 /* ==== Validation & Layer Internal Entry Points =============================================== */
 
