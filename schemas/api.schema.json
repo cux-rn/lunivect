@@ -21973,6 +21973,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_CONTENT_INSETS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "151u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",

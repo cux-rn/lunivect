@@ -412,6 +412,7 @@
         "scrollOffset",
         "scrollBarVisibility",
         "scrollBarStyle",
+        "contentInsets",
         "smoothScroll"
       ],
       "events": [
@@ -542,6 +543,7 @@
         "scrollOffset",
         "scrollBarVisibility",
         "scrollBarStyle",
+        "contentInsets",
         "smoothScroll"
       ],
       "events": [
@@ -642,6 +644,7 @@
         "scrollY",
         "scrollOffset",
         "scrollBarStyle",
+        "contentInsets",
         "smoothScroll"
       ],
       "events": [
@@ -829,6 +832,7 @@
         "scrollOffset",
         "scrollBarVisibility",
         "scrollBarStyle",
+        "contentInsets",
         "smoothScroll"
       ],
       "events": [
@@ -886,6 +890,7 @@
         "maxVisibleLines",
         "scrollBarVisibility",
         "scrollBarStyle",
+        "contentInsets",
         "smoothScroll"
       ],
       "events": [
@@ -1002,6 +1007,7 @@
         "scrollOffset",
         "scrollBarVisibility",
         "scrollBarStyle",
+        "contentInsets",
         "smoothScroll"
       ],
       "events": [
