@@ -4,11 +4,13 @@
  */
 #include "ui_internal.h"
 #include "lnv_test.h"
+#include "test_synth_font.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_workbench.h"
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ==== Fixture ================================================================================= */
@@ -1229,6 +1231,9 @@ typedef struct FxDraw {
     LnvRender2D *r2d;
     LnvGpuTexture tex;
     LnvGpuBuffer rb;
+    LnvTextEngine *te;              /* only with fxd_open_text */
+    LnvFontCollection *fc;
+    void *ttf;
     LnvUi *ui;
     LnvNode page;                   /* Absolute, the whole window */
     int64_t now;
@@ -1252,6 +1257,9 @@ static void fxd_log(void *user, const LnvLogRecord *rec)
 static void fxd_close(FxDraw *f)
 {
     if (f->ui != NULL) lnv_ui_destroy(f->ui);
+    if (f->fc != NULL) lnv_font_collection_release(f->fc);
+    if (f->te != NULL) lnv_text_engine_destroy(f->te);
+    free(f->ttf);
     if (f->dev != NULL) {
         (void)lnv_gpu_wait_idle(f->dev);
         if (f->rb.id != 0u) lnv_gpu_buffer_destroy(f->dev, f->rb);
@@ -1267,7 +1275,25 @@ static void fxd_close(FxDraw *f)
 }
 
 /* false: no device here, the test is skipped. */
-static bool fxd_open(FxDraw *f)
+static void fxd_text(FxDraw *f, LnvUiDesc *ud)
+{
+    LnvFontSource src;
+    LnvFontCollectionDesc fcd;
+    memset(&src, 0, sizeof(src));
+    memset(&fcd, 0, sizeof(fcd));
+    LNV_CHECK_OK(lnv_text_engine_create(f->ctx, NULL, &f->te));
+    f->ttf = lnv_build_synth_multiscript_ttf("LnvTestSans", &src.data_size);
+    src.data = (const uint8_t *)f->ttf;
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_CHECK_OK(lnv_font_collection_create(f->te, &fcd, &f->fc));
+    ud->text = f->te;
+    ud->fonts = f->fc;
+}
+
+static bool fxd_open_with(FxDraw *f, bool text)
 {
     LnvContextDesc cd = lnv_context_desc_default();
     LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
@@ -1309,13 +1335,19 @@ static bool fxd_open(FxDraw *f)
     LNV_CHECK_OK(lnv_gpu_texture_create(f->dev, &td, NULL, &f->tex));
     LNV_CHECK_OK(lnv_gpu_buffer_create(f->dev, &bd, NULL, &f->rb));
     ud.render2d = f->r2d;
+    if (text) fxd_text(f, &ud);
     LNV_CHECK_OK(lnv_ui_create(f->ctx, &ud, &f->ui));
-    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
     v = lnv_value_brush(lnv_paint_solid(lnv_color8(0u, 0u, 0u, 255u)));
     LNV_CHECK_OK(lnv_node_set(f->ui, lnv_ui_root(f->ui), LNV_PROP_BACKGROUND, &v));
     LNV_CHECK_OK(lnv_node_create(f->ui, LNV_WIDGET_ABSOLUTE, &f->page));
     LNV_CHECK_OK(lnv_node_append(f->ui, lnv_ui_root(f->ui), f->page));
     return true;
+}
+
+static bool fxd_open(FxDraw *f)
+{
+    return fxd_open_with(f, false);
 }
 
 /* A panel at (x, y) in `parent`, an Absolute. */
@@ -1715,7 +1747,9 @@ static void fxd_card(LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect bounds,
     const LnvRect box = lnv_rect(bounds.x + 20.0f, bounds.y + 10.0f, 40.0f, 30.0f);
     LNV_UNUSED(user);
     lnv_uifx_draw_card_ground_(ui, canvas, n, "shadow.4", "material.popup", box, lnv_corner_radii(0.0f));
-    lnv_uifx_draw_card_ground_(ui, canvas, n, "color.accent", "shadow.4", box, lnv_corner_radii(0.0f));   /* wrong types: nothing */
+    lnv_uifx_draw_card_ground_(ui, canvas, n, "material.popup", "shadow.4", lnv_rect(bounds.x + 70.0f, bounds.y + 10.0f, 20.0f, 20.0f),
+                               lnv_corner_radii(0.0f));                       /* wrong types: nothing */
+    lnv_uifx_draw_card_ground_(ui, canvas, n, "color.surface", "color.surface", box, lnv_corner_radii(0.0f));
     lnv_uifx_draw_card_ground_(ui, canvas, n, NULL, NULL, box, lnv_corner_radii(0.0f));
 }
 
@@ -1754,10 +1788,90 @@ static void test_draw_card(void)
     FXD_PX(&f, 40, 25, 54, 54, 54, 1);        /* grey behind the card */
     FXD_PX(&f, 40, 43, 255, 255, 255, 0);     /* its shadow */
     FXD_PX(&f, 40, 48, 255, 0, 0, 0);
+    FXD_PX(&f, 80, 20, 255, 0, 0, 0);         /* the box with the wrong types */
+    FXD_PX(&f, 80, 33, 255, 0, 0, 0);
     LNV_CHECK_OK(lnv_ui_set_reduced_transparency(f.ui, true));
     fxd_frame(&f);
     FXD_PX(&f, 40, 25, 0, 0, 200, 0);
     FXD_PX(&f, 40, 43, 255, 255, 255, 0);
+    fxd_close(&f);
+}
+
+static uint32_t fxd_count(const FxDraw *f, LnvColor8 color)
+{
+    uint32_t i, n = 0u;
+    for (i = 0u; i < FXD_W * FXD_H; ++i) {
+        const unsigned char *q = &f->px[i * 4u];
+        if (q[0] == color.r && q[1] == color.g && q[2] == color.b) ++n;
+    }
+    return n;
+}
+
+/* The name that PropertyGrid shows in full, and the corners of a palette whose theme says nothing about them. */
+static void test_draw_own_cards(void)
+{
+    static FxDraw f;
+    const LnvColor8 menu = lnv_color8(10u, 200u, 30u, 255u), under = lnv_color8(250u, 10u, 240u, 255u);
+    LnvUiShadow hard = fxt_shadow(3.0f, 0.0f, 0.0f, 255u, 0u);
+    LnvThemeToken tok[2];
+    LnvThemeDesc td = lnv_theme_desc_default();
+    LnvTheme *th = NULL;
+    LnvPropertySource *src = NULL;
+    LnvNode grid = {0u}, palette = {0u};
+    LnvEvent ev;
+    LnvRect r;
+    int32_t row = -1;
+    bool shown = false;
+    uint32_t y;
+    if (!fxd_open_with(&f, true)) return;
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, lnv_ui_root(f.ui), LNV_PROP_FONT_FAMILY, "LnvTestSans"));
+    hard.color = under;
+    memset(tok, 0, sizeof(tok));
+    tok[0].name = "shadow.3";
+    tok[0].value = lnv_value_shadows(&hard, 1u);
+    tok[1].name = "color.surface.menu";
+    tok[1].value = lnv_value_color(menu);
+    td.tokens = tok;
+    td.token_count = 2u;
+    LNV_REQUIRE(lnv_theme_create(f.ctx, &td, &th) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+    lnv_theme_release(th);
+
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PROPERTY_GRID, &grid));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, grid, LNV_PROP_WIDTH, lnv_length_dp((float)FXD_W)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, grid, LNV_PROP_HEIGHT, lnv_length_dp((float)FXD_H)));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, grid, LNV_PROP_NAME_COLUMN_RATIO, 0.3f));
+    LNV_CHECK_OK(lnv_property_source_from_ui_node(f.ui, f.page, &src));
+    LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, grid, src));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, grid));
+    fxd_frame(&f);
+    LNV_CHECK_EQ_INT(fxd_count(&f, under), 0u);
+    for (y = 6u; y < 60u && !shown; y += 8u) {
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_MOVE;
+        ev.u.pointer.pointer_id = 1u;
+        ev.u.pointer.x = 12.0f;
+        ev.u.pointer.y = (float)y;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        fxd_frame(&f);
+        shown = fxd_count(&f, menu) > 100u;
+    }
+    LNV_CHECK(shown);
+    LNV_CHECK(lnv_wpg_hover_tip_for_test_(f.ui, grid, &row, NULL, NULL, NULL));
+    LNV_CHECK(fxd_count(&f, under) >= 24u);
+    LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, grid, NULL));
+    lnv_property_source_destroy(src);
+    lnv_node_destroy(f.ui, grid);
+
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_COMMAND_PALETTE, &palette));
+    LNV_CHECK_OK(lnv_command_palette_open(f.ui, palette, LNV_VIEWPORT_MAIN, ""));
+    fxd_frame(&f);
+    r = lnv_node_window_bounds(f.ui, palette);
+    LNV_REQUIRE(r.x >= 0.0f && r.y >= 0.0f && r.x + r.w <= (float)FXD_W && r.w > 20.0f && r.h > 6.0f);
+    FXD_PX(&f, r.x + r.w * 0.5f, r.y + 3.0f, menu.r, menu.g, menu.b, 0);
+    y = ((uint32_t)(r.y + 1.0f) * FXD_W + (uint32_t)(r.x + 1.0f)) * 4u;
+    LNV_CHECK(f.px[y] != menu.r || f.px[y + 1u] != menu.g || f.px[y + 2u] != menu.b);
+    LNV_CHECK_OK(lnv_command_palette_close(f.ui, palette));
     fxd_close(&f);
 }
 
@@ -1813,6 +1927,7 @@ LNV_TEST_SUITE(ui_effects) = {
     {"ui.effects.draw_depth", test_draw_depth},
     {"ui.effects.draw_backdrop", test_draw_backdrop},
     {"ui.effects.draw_card", test_draw_card},
+    {"ui.effects.draw_own_cards", test_draw_own_cards},
     {"ui.effects.draw_lut", test_draw_lut},
 };
 LNV_TEST_SUITE_COUNT(ui_effects);
