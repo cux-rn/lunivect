@@ -133,9 +133,9 @@ LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutp
 ```c
 typedef struct LnvAudioStreamFollowDesc {
     uint32_t          size;
-    uint64_t          prev_frame; /* source frame of `prev`, counted since its last seek_reset, at which `next`
+    uint64_t          prev_frame; /* source frame of `prev`, counted since its last seek_reset or stop, at which `next`
                                    * begins; UINT64_MAX = after the last sound of `prev` */
-    int64_t           overlap_ns; /* on the output clock; 0 with UINT64_MAX */
+    int64_t           overlap_ns; /* on the output clock, [0, 30 s]; 0 with UINT64_MAX */
     LnvAudioFadeCurve curve;
 } LnvAudioStreamFollowDesc;
 
@@ -151,6 +151,17 @@ LnvResult lnv_audio_stream_follow(LnvAudioOutput *output, LnvAudioStream next, L
 - 暂停时应用要暂停两条流。两条命令可能落在相邻的回调块里，重叠会偏移最多一个块；听不出来，不为此增加成组命令。
 - `BITPERFECT` 返回 `LNV_ERR_PRECONDITION`。
 - 实时路径：不分配、不加锁。曲线用旋转递推计算，每个块开始时重新归一，不逐帧调用 `sinf`。
+
+实现时补上的（2026-12-24 修订；头文件注释里都有）：
+
+- `prev_frame` 对应的输出帧不是整数时，取第一个不早于它的输出帧。
+- `UINT64_MAX` 靠 `lnv_audio_stream_mark_eos` 知道哪里是结尾。给了 `prev_frame`，结尾却先到（文件头写长了），就从结尾接上；`prev` 已经 `ENDED` 时马上开始。
+- `next` 上有限幅或 Stretch 时，提前它们存着的那么多帧开始喂，接缝处就没有空档。结尾知道得太晚时能提前多少算多少。
+- `next` 从第一帧起就是目标音量，没有 5 ms 淡入。没有重叠时 `prev` 停在 `prev_frame`，环里剩下的不放；之后它一直是 `ENDED`，`play` 不起作用，直到 `seek_reset` 或 `stop`。
+- `next` 停止或销毁也取消；`next` 定位不取消，它还没有出声，只是换了要放的内容。重叠中定位或停止一条流，它脱离曲线，另一条照走。
+- 等待期间暂停 `next`：到了时候不出声，`play` 之后从头放。应用因此可以随时把两条流一起暂停、一起继续。
+- 一条流后面只能有一条在等（`LNV_ERR_BUSY`），可以排成链，不能排成环。`prev` 已经读过 `prev_frame` 返回 `LNV_ERR_PRECONDITION`；检查之后、命令生效之前刚好读过，`next` 在下一块开始，最多晚约一块。对同一个 `next` 再调用一次，代替前一次。
+- 增加 `lnv_audio_stream_follow_desc_default()`（仓库检查要求每个 `Desc` 都有），`desc` 为 `NULL` 时用它。`LnvAudioFadeCurve` 从 `media.h` 搬到 `audio.h`。
 
 ## 5. 资源
 

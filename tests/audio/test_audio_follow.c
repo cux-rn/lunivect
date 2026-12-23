@@ -1163,6 +1163,9 @@ static void test_follow_stretch(void)
         }
         LNV_CHECK(seam > 0.0);
         if (kind == 0u) LNV_CHECK_NEAR(seam, (double)first_playing + 128.0, 1000.0);
+        /* It is fed ahead of that, without a sound. */
+        for (k = 0u; k < first_playing && w.heard[k * 2u + 1u] == 0.0f; k++) {}
+        LNV_CHECK_EQ_INT(k, first_playing);
         /* The state says when it began; the tone of either is there all the time around it. */
         for (k = first_playing - 9600u; k < first_playing + 24000u; k += 240u) {
             double sum = 0.0, rms;
