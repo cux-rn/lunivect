@@ -87,6 +87,10 @@ void lnv_w_text_cache_draw_(const LnvUi *ui, LnvCanvas *canvas, const LnvUiTextC
 /* Crisp vector icon renderer (DPI-independent, uses inherited foreground). */
 void lnv_w_draw_icon_(LnvCanvas *canvas, const char *name, LnvRect box, LnvColor8 color);
 
+/* Strip UI mnemonic markers (`&x` -> `x`, `&&` -> `&`, trailing single `&` dropped).
+ * Always null-terminates `dst` when `dst_cap > 0`. Returns written byte length (excl. NUL). */
+size_t lnv_w_strip_mnemonic_(const char *src, size_t src_len, char *dst, size_t dst_cap);
+
 /* Shared scrollbar geometry, drawing, and drag helpers (ListView, TreeView, TableView). */
 #define LNV_W_SCROLLBAR_THICKNESS 8.0f
 #define LNV_W_SCROLLBAR_MIN_THUMB 24.0f

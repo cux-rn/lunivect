@@ -717,6 +717,8 @@ typedef uint32_t LnvSemanticRole;
 #define LNV_ROLE_DOCK_SPACE 35u
 #define LNV_ROLE_GRAPH 36u
 #define LNV_ROLE_SPIN_BUTTON 37u
+#define LNV_ROLE_TOOL_BAR 39u   /* RFC-0028 §3.1 (38u reserved for MenuBar) */
+#define LNV_ROLE_STATUS_BAR 40u /* RFC-0028 §3.2 */
 ```
 
 ```c
@@ -1766,7 +1768,7 @@ Register a custom UI event type on `ui` (RFC-0011 §7.1).
 #define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView (7) */
 #define LNV_WIDGETS_BASIC 0x2u        /* Panel, Window, Text, Icon, Button, Image, Canvas, CheckBox, RadioButton, Switch, ProgressBar, Slider, ToolTip, TextField (14) */
 #define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView, Menu, MenuItem, MenuSeparator, Dialog, TabView, VideoView (8) */
-#define LNV_WIDGETS_PRO 0x8u          /* TextArea, ComboBox, Toast, SpinBox, RichText, TreeView, TableView, PropertyGrid, DockSpace (9; include lunivect/ui_pro.h) */
+#define LNV_WIDGETS_PRO 0x8u          /* TextArea, ComboBox, Toast, SpinBox, RichText, TreeView, TableView, PropertyGrid, DockSpace, ToolBar, StatusBar (11; include lunivect/ui_pro.h / ui_workbench.h) */
 ```
 
 #### `lnv_ui_register_builtin_widgets`
@@ -4943,6 +4945,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_TREE_VIEW 39u
 #define LNV_WIDGET_PROPERTY_GRID 40u
 #define LNV_WIDGET_DOCK_SPACE 41u
+#define LNV_WIDGET_STATUS_BAR 42u
+#define LNV_WIDGET_TOOL_BAR 43u
+#define LNV_WIDGET_COMMAND_PALETTE 44u
 ```
 
 ### Built-in property IDs
@@ -4986,7 +4991,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_HEIGHT 36u /* Length · Node */
 #define LNV_PROP_HIT_TEST_VISIBLE 37u /* Bool · Node */
 #define LNV_PROP_ICON_NAME 38u /* String · Icon, MenuItem */
-#define LNV_PROP_ICON_SIZE 39u /* Float · Icon */
+#define LNV_PROP_ICON_SIZE 39u /* Float · Icon, ToolBar */
 #define LNV_PROP_INDETERMINATE 40u /* Bool · CheckBox, ProgressBar */
 #define LNV_PROP_LANG 41u /* String · Control */
 #define LNV_PROP_LAST_CHILD_FILL 42u /* Bool · Dock */
@@ -5003,7 +5008,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MIN_WIDTH 53u /* Length · Node */
 #define LNV_PROP_MIRROR 54u /* Bool · Node */
 #define LNV_PROP_OPACITY 55u /* Float · Node */
-#define LNV_PROP_ORIENTATION 56u /* Enum · ListView, Slider, SplitView */
+#define LNV_PROP_ORIENTATION 56u /* Enum · ListView, Slider, SplitView, ToolBar */
 #define LNV_PROP_PADDING 57u /* Thickness · Control */
 #define LNV_PROP_PASSWORD 58u /* Bool · TextField */
 #define LNV_PROP_PLACEHOLDER 59u /* String · ComboBox, TextArea, TextField */
@@ -5092,6 +5097,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ALLOW_CLOSE 142u /* Bool · DockSpace */
 #define LNV_PROP_ALLOW_FLOATING 143u /* Bool · DockSpace */
 #define LNV_PROP_TAB_BAR_HEIGHT 144u /* Float · DockSpace */
+#define LNV_PROP_DISPLAY_MODE 145u /* Enum · ToolBar */
+#define LNV_PROP_OVERFLOW_ENABLED 146u /* Bool · ToolBar */
 #define LNV_PROP_SMOOTH_SCROLL 149u /* Bool · ListView, Menu, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
 ```
 
@@ -5108,6 +5115,10 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_CROSS_ALIGN_CENTER 2u
 #define LNV_PROP_CROSS_ALIGN_END 3u
 #define LNV_PROP_CROSS_ALIGN_BASELINE 4u
+#define LNV_PROP_DISPLAY_MODE_ICON_ONLY 0u
+#define LNV_PROP_DISPLAY_MODE_TEXT_ONLY 1u
+#define LNV_PROP_DISPLAY_MODE_ICON_TEXT_BESIDE 2u
+#define LNV_PROP_DISPLAY_MODE_ICON_TEXT_BELOW 3u
 #define LNV_PROP_FIT_CONTAIN 0u
 #define LNV_PROP_FIT_COVER 1u
 #define LNV_PROP_FIT_FILL 2u
@@ -5268,6 +5279,18 @@ LNV_API LnvResult lnv_ui_register_widget_combo_box(LnvUi *ui);
 ```
 
 Register the built-in `ComboBox` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_ui_register_widget_command_palette`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_command_palette(LnvUi *ui);
+```
+
+Register the built-in `CommandPalette` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
@@ -5513,6 +5536,18 @@ Register the built-in `Stack` widget class on `ui` (RFC-0011 §6).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
 
+#### `lnv_ui_register_widget_status_bar`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_status_bar(LnvUi *ui);
+```
+
+Register the built-in `StatusBar` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
 #### `lnv_ui_register_widget_switch`
 
 ```c
@@ -5592,6 +5627,18 @@ LNV_API LnvResult lnv_ui_register_widget_toast(LnvUi *ui);
 ```
 
 Register the built-in `Toast` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_ui_register_widget_tool_bar`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_tool_bar(LnvUi *ui);
+```
+
+Register the built-in `ToolBar` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
@@ -6132,5 +6179,403 @@ On any failure, existing user bindings remain 100% unchanged.
 @thread owner-thread
 @ownership Borrows `ui` and `json[0..len)`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+### ToolBar (RFC-0028 §3.1, T5-WB-03)
+
+```c
+#define LNV_TOOLBAR_MAX_ITEMS 128u
+```
+
+#### `LnvToolBarItemKind`
+
+```c
+typedef uint32_t LnvToolBarItemKind;
+```
+
+```c
+#define LNV_TOOLBAR_ITEM_COMMAND   0u /* binds command_name; inherits label/icon/enabled/checked/shortcut */
+#define LNV_TOOLBAR_ITEM_SEPARATOR 1u
+#define LNV_TOOLBAR_ITEM_SPACER    2u /* flexible spacer pushing following items to far end */
+#define LNV_TOOLBAR_ITEM_CUSTOM    3u /* detached LnvNode child (e.g. search TextField / ComboBox) */
+```
+
+#### `LnvToolBarDisplayMode`
+
+```c
+typedef uint32_t LnvToolBarDisplayMode;
+```
+
+```c
+#define LNV_TOOLBAR_DISPLAY_ICON_ONLY        0u
+#define LNV_TOOLBAR_DISPLAY_TEXT_ONLY        1u
+#define LNV_TOOLBAR_DISPLAY_ICON_TEXT_BESIDE 2u
+#define LNV_TOOLBAR_DISPLAY_ICON_TEXT_BELOW  3u
+```
+
+#### `LnvToolBarItemDesc`
+
+```c
+typedef struct LnvToolBarItemDesc {
+    LnvToolBarItemKind kind;
+    const char *command_name;     /* COMMAND only (1..256B UTF-8) */
+    const char *tooltip_utf8;     /* optional override; NULL uses command label + effective primary shortcut */
+    LnvNode custom_node;          /* CUSTOM only; detached node owned by ToolBar ONLY on LNV_OK */
+    bool hide_in_overflow;        /* CUSTOM only: true = hide when overflowing; false = move into popup */
+    uint32_t flags;               /* must be 0 */
+    uint32_t reserved0;           /* must be 0 */
+    uint32_t reserved1;           /* must be 0 */
+} LnvToolBarItemDesc;
+```
+
+Array element (RFC-0021 §3 cat. ③): flags + reserved0/reserved1 must be 0.
+
+#### `lnv_tool_bar_set_items`
+
+```c
+LNV_API LnvResult lnv_tool_bar_set_items(LnvUi *ui, LnvNode tool_bar,
+                                         const LnvToolBarItemDesc *items, uint32_t count);
+```
+
+Atomically replace all items of `tool_bar`. On error, previous items remain intact and any
+`custom_node` entries remain caller-owned.
+@thread owner-thread
+@ownership Borrows `ui` and `items`; takes ownership of `custom_node` children ONLY on LNV_OK.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
+        LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+### StatusBar (RFC-0028 §3.2, T5-WB-03)
+
+```c
+#define LNV_STATUS_BAR_MAX_SECTIONS   32u
+#define LNV_STATUS_BAR_MAX_TEXT_BYTES 512u
+#define LNV_STATUS_BAR_MAX_ID_BYTES   64u
+```
+
+#### `LnvStatusSectionKind`
+
+```c
+typedef uint32_t LnvStatusSectionKind;
+```
+
+```c
+#define LNV_STATUS_SECTION_TEXT     0u /* plain text label (e.g. cursor Ln/Col, chord hint) */
+#define LNV_STATUS_SECTION_COMMAND  1u /* clickable command trigger (e.g. UTF-8 / LF / branch) */
+#define LNV_STATUS_SECTION_PROGRESS 2u /* compact progress bar (determinate 0..1 or indeterminate) + label */
+#define LNV_STATUS_SECTION_CUSTOM   3u /* detached custom LnvNode */
+```
+
+#### `LnvStatusSectionAlign`
+
+```c
+typedef uint32_t LnvStatusSectionAlign;
+```
+
+```c
+#define LNV_STATUS_ALIGN_START 0u      /* left in LTR, right in RTL */
+#define LNV_STATUS_ALIGN_END   1u      /* right in LTR, left in RTL */
+```
+
+#### `LnvStatusSectionDesc`
+
+```c
+typedef struct LnvStatusSectionDesc {
+    const char *section_id;        /* unique stable key (1..64B UTF-8) */
+    LnvStatusSectionKind kind;
+    LnvStatusSectionAlign align;
+    const char *text_utf8;         /* initial text (<= 512B; optional) */
+    const char *command_name;      /* COMMAND only */
+    const char *tooltip_utf8;      /* optional <= 256B */
+    LnvNode custom_node;           /* CUSTOM only */
+    float min_width_dip;           /* >= 0; 0 = fit content */
+    float max_width_dip;           /* 0 = unbounded */
+    float flex;                    /* >= 0; stretch weight */
+    int32_t priority;              /* higher priority kept longer when bar shrinks */
+    bool visible;                  /* default true */
+    bool live_region;              /* default false; opt-in polite screen-reader announcement for this section */
+    uint32_t flags;                /* must be 0 */
+    uint32_t reserved0;            /* must be 0 */
+    uint32_t reserved1;            /* must be 0 */
+} LnvStatusSectionDesc;
+```
+
+Array element (RFC-0021 §3 cat. ③): flags + reserved0/reserved1 must be 0.
+
+#### `lnv_status_bar_set_sections`
+
+```c
+LNV_API LnvResult lnv_status_bar_set_sections(LnvUi *ui, LnvNode status_bar,
+                                              const LnvStatusSectionDesc *sections, uint32_t count);
+```
+
+Atomically configure all sections of `status_bar`. Rejects duplicate `section_id`, non-finite
+widths/flex, non-zero flags/reserved, or limits exceeded without mutating existing sections.
+@thread owner-thread
+@ownership Borrows `ui` and `sections`; takes ownership of `custom_node` ONLY on LNV_OK.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
+        LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_status_bar_set_text`
+
+```c
+LNV_API LnvResult lnv_status_bar_set_text(LnvUi *ui, LnvNode status_bar,
+                                          const char *section_id, const char *text_utf8);
+```
+
+Update text of an existing TEXT / COMMAND / PROGRESS section without rebuilding the bar.
+Emits a polite live-region announcement only when the section has `live_region == true`.
+@thread owner-thread
+@ownership Borrows `ui`, `section_id`, and `text_utf8`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY,
+        or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_status_bar_set_progress`
+
+```c
+LNV_API LnvResult lnv_status_bar_set_progress(LnvUi *ui, LnvNode status_bar,
+                                              const char *section_id, float value_0_1,
+                                              bool indeterminate, bool visible);
+```
+
+Update progress state of a PROGRESS section (`value_0_1` clamped to [0,1]; NaN/Inf rejected).
+@thread owner-thread
+@ownership Borrows `ui` and `section_id`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE,
+        LNV_ERR_PRECONDITION (layout/draw), or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_status_bar_set_visible`
+
+```c
+LNV_API LnvResult lnv_status_bar_set_visible(LnvUi *ui, LnvNode status_bar,
+                                             const char *section_id, bool visible);
+```
+
+Toggle visibility of an existing section.
+@thread owner-thread
+@ownership Borrows `ui` and `section_id`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE,
+        LNV_ERR_PRECONDITION (layout/draw), or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+### CommandPalette (RFC-0028 §5.2, T5-WB-04)
+
+```c
+#define LNV_PALETTE_MAX_PROVIDERS       16u
+#define LNV_PALETTE_MAX_PREFIX_BYTES    16u
+#define LNV_PALETTE_MAX_QUERY_BYTES     256u
+#define LNV_PALETTE_MAX_RESULTS         200u
+#define LNV_PALETTE_MAX_HIGHLIGHT_SPANS 32u
+#define LNV_PALETTE_MAX_ITEM_TEXT_BYTES 512u
+```
+
+#### `LnvPaletteProviderId`
+
+```c
+typedef uint64_t LnvPaletteProviderId;
+```
+
+#### `LnvPaletteQuery`
+
+```c
+typedef struct LnvPaletteQuery LnvPaletteQuery;
+```
+
+#### `LnvTextByteSpan`
+
+```c
+typedef struct LnvTextByteSpan {
+    uint32_t start;                   /* UTF-8 byte offset within label_utf8 */
+    uint32_t len;                     /* UTF-8 byte length */
+} LnvTextByteSpan;
+```
+
+#### `LnvPaletteItem`
+
+```c
+typedef struct LnvPaletteItem {
+    uint64_t item_id;                 /* provider-defined stable ID */
+    const char *label_utf8;           /* primary text (1..512B UTF-8, copied) */
+    const char *detail_utf8;          /* optional secondary text/category/address (<= 512B) */
+    const char *shortcut_utf8;        /* optional right-aligned shortcut/badge (<= 64B) */
+    const char *icon_name;            /* optional icon name (<= 128B) */
+    int32_t score;                    /* higher ranks first; built-in commands score ~0..10k (fuzzy/detail), +1e6 (contiguous), +1e7 (label); prefix "" reserves up to 50 of 200 slots for provider items */
+    const LnvTextByteSpan *highlights;/* optional highlight spans (<= 32) */
+    uint32_t highlight_count;
+    bool enabled;                     /* false = shown dimmed, Enter ignored */
+    uint32_t flags;                   /* must be 0 */
+    uint32_t reserved0;               /* must be 0 */
+    uint32_t reserved1;               /* must be 0 */
+} LnvPaletteItem;
+```
+
+Array element (RFC-0021 §3 cat. ③): flags + reserved0/reserved1 must be 0.
+
+#### `LnvPaletteQueryFn`
+
+```c
+typedef void (*LnvPaletteQueryFn)(void *user, LnvPaletteQuery *query);
+```
+
+#### `LnvPaletteExecuteFn`
+
+```c
+typedef void (*LnvPaletteExecuteFn)(void *user, uint64_t item_id);
+```
+
+#### `LnvPaletteProviderDesc`
+
+```c
+typedef struct LnvPaletteProviderDesc {
+    uint32_t size;                    /* = sizeof(LnvPaletteProviderDesc) */
+    const char *prefix_utf8;          /* e.g. "@", ":", "#" ("" = mixed mode merged with built-in commands; unique per palette) */
+    const char *placeholder_utf8;     /* optional search input placeholder when prefix active */
+    LnvPaletteQueryFn query;          /* required; `query` borrowed for call duration */
+    LnvPaletteExecuteFn execute;      /* required */
+    void *user;
+} LnvPaletteProviderDesc;
+```
+
+#### `lnv_palette_provider_desc_default`
+
+```c
+LNV_INLINE LnvPaletteProviderDesc lnv_palette_provider_desc_default(void)
+;
+```
+
+#### `lnv_palette_query_retain`
+
+```c
+LNV_API void lnv_palette_query_retain(LnvPaletteQuery *query);
+```
+
+Increment atomic reference count of `query` so an async worker can safely hold it past `query()`.
+@thread any-thread
+@ownership Caller acquires one reference and must pair with `lnv_palette_query_release`.
+@return None.
+@stability experimental
+
+#### `lnv_palette_query_release`
+
+```c
+LNV_API void lnv_palette_query_release(LnvPaletteQuery *query);
+```
+
+Decrement atomic reference count of `query`, freeing its immutable buffer when count hits 0. NULL-safe.
+@thread any-thread
+@ownership Releases one reference.
+@return None.
+@stability experimental
+
+#### `lnv_palette_query_is_cancelled`
+
+```c
+LNV_API bool lnv_palette_query_is_cancelled(const LnvPaletteQuery *query);
+```
+
+Poll whether `query` has been superseded, provider removed, or palette closed/destroyed.
+@thread any-thread
+@ownership Pure atomic load.
+@return true if cancelled (or NULL), false while still current.
+@stability experimental
+
+#### `lnv_palette_query_text`
+
+```c
+LNV_API const char *lnv_palette_query_text(const LnvPaletteQuery *query, size_t *out_len);
+```
+
+Return immutable NUL-terminated UTF-8 query text (prefix stripped) owned by `query`.
+Valid for as long as the caller holds a reference to `query`.
+@thread any-thread
+@ownership Borrowed from `query`.
+@return Non-NULL UTF-8 string ("" on NULL), writing byte length to optional `*out_len`.
+@stability experimental
+
+#### `lnv_palette_query_max_results`
+
+```c
+LNV_API uint32_t lnv_palette_query_max_results(const LnvPaletteQuery *query);
+```
+
+Return maximum requested result count for `query` (<= LNV_PALETTE_MAX_RESULTS).
+@thread any-thread
+@ownership Pure immutable read.
+@return Maximum result count (0 on NULL).
+@stability experimental
+
+#### `lnv_command_palette_open`
+
+```c
+LNV_API LnvResult lnv_command_palette_open(LnvUi *ui, LnvNode palette, LnvViewportId viewport,
+                                           const char *initial_query_utf8);
+```
+
+Open `palette` as a top-centered dismissible overlay on `viewport`, saving `previous_focus`.
+@thread owner-thread
+@ownership Borrows `ui` and `initial_query_utf8`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
+        LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_command_palette_close`
+
+```c
+LNV_API LnvResult lnv_command_palette_close(LnvUi *ui, LnvNode palette);
+```
+
+Close `palette`, cancel active `LnvPaletteQuery`, and restore `previous_focus`.
+@thread owner-thread
+@ownership Borrows `ui`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_command_palette_add_provider`
+
+```c
+LNV_API LnvResult lnv_command_palette_add_provider(LnvUi *ui, LnvNode palette,
+                                                   const LnvPaletteProviderDesc *desc,
+                                                   LnvPaletteProviderId *out_id);
+```
+
+Register a custom sync/async data provider on `palette`. Rejects duplicate `prefix_utf8` or >16 providers.
+@thread owner-thread
+@ownership Borrows `ui` and `desc` (`desc->user` remains caller-owned until unregistered or palette destroyed).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_command_palette_remove_provider`
+
+```c
+LNV_API void lnv_command_palette_remove_provider(LnvUi *ui, LnvNode palette, LnvPaletteProviderId id);
+```
+
+Unregister a custom provider and cancel any active query bound to it. Safe if unknown/0.
+@thread owner-thread
+@ownership Borrows `ui`.
+@return None.
+@stability experimental
+
+#### `lnv_command_palette_submit_results`
+
+```c
+LNV_API LnvResult lnv_command_palette_submit_results(LnvUi *ui, LnvNode palette,
+                                                     const LnvPaletteQuery *query,
+                                                     const LnvPaletteItem *items, uint32_t count,
+                                                     bool is_final, bool *out_accepted);
+```
+
+Submit sync or async results for `query` on the UI owner thread.
+If `query` is cancelled, belongs to another palette, or its provider was removed, discards cleanly
+(returns `LNV_OK`, `*out_accepted = false`). Deep-copies all items/spans (<= 200 items, zero flags/reserved).
+@thread owner-thread
+@ownership Borrows `ui`, `query`, and `items[0..count-1]`; writes optional `*out_accepted`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
         LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @stability experimental

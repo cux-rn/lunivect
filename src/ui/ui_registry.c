@@ -54,6 +54,9 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"TableView", LNV_WIDGET_TABLE_VIEW},
     {"PropertyGrid", LNV_WIDGET_PROPERTY_GRID},
     {"DockSpace", LNV_WIDGET_DOCK_SPACE},
+    {"StatusBar", LNV_WIDGET_STATUS_BAR},
+    {"ToolBar", LNV_WIDGET_TOOL_BAR},
+    {"CommandPalette", LNV_WIDGET_COMMAND_PALETTE},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -200,6 +203,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"smoothScroll", LNV_PROP_SMOOTH_SCROLL},
     {"allowFloating", LNV_PROP_ALLOW_FLOATING},
     {"tabBarHeight", LNV_PROP_TAB_BAR_HEIGHT},
+    {"displayMode", LNV_PROP_DISPLAY_MODE},
+    {"overflowEnabled", LNV_PROP_OVERFLOW_ENABLED},
 };
 
 typedef struct LnvUiCoreEventSeed_ {
