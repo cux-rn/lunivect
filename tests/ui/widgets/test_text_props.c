@@ -1000,6 +1000,129 @@ static void test_tp_text_area_out_of_memory(void)
     }
 }
 
+/* A TextArea with a binding that cannot take the text of an application still has the binding. */
+static void test_tp_text_area_keeps_its_binding(void)
+{
+    int64_t at;
+    bool done = false;
+    int failed = 0;
+    for (at = 0; at < 60 && !done; ++at) {
+        LnvBindingDesc bd = lnv_binding_desc_default();
+        LnvSubscription sub = {0u};
+        LnvStore *store = NULL;
+        LnvValue v;
+        LnvResult r;
+        LnvNode a;
+        TpEnv_ e;
+        LNV_REQUIRE(tp_init_(&e, true));
+        LNV_REQUIRE(lnv_store_create(e.ctx, NULL, &store) == LNV_OK);
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_STRING;
+        v.u.str.ptr = "from the model";
+        v.u.str.len = strlen(v.u.str.ptr);
+        LNV_CHECK_OK(lnv_store_set(store, "a", &v));
+        a = tp_add_(&e, LNV_WIDGET_TEXT_AREA, LNV_PROP_TEXT, NULL);
+        bd.model = lnv_store_model(store);
+        bd.path = "a";
+        LNV_CHECK_OK(lnv_node_bind(e.ui, a, LNV_PROP_TEXT, &bd, &sub));
+        tp_pump_(&e);
+        LNV_CHECK_EQ_INT((int)lnv_node_value_source(e.ui, a, LNV_PROP_TEXT), LNV_SOURCE_BINDING);
+        lnv_tracking_allocator_fail_after(&e.tr, at);
+        r = lnv_node_set_string(e.ui, a, LNV_PROP_TEXT, "a text of the application that is longer");
+        lnv_tracking_allocator_fail_after(&e.tr, -1);
+        done = r == LNV_OK;
+        if (!done) {
+            failed++;
+            LNV_CHECK_EQ_INT((int)lnv_node_value_source(e.ui, a, LNV_PROP_TEXT), LNV_SOURCE_BINDING);
+            LNV_CHECK(strcmp(lnv_node_get_string(e.ui, a, LNV_PROP_TEXT, NULL), "from the model") == 0);
+            v.u.str.ptr = "later";
+            v.u.str.len = 5u;
+            LNV_CHECK_OK(lnv_store_set(store, "a", &v));
+            tp_pump_(&e);
+            LNV_CHECK(strcmp(lnv_node_get_string(e.ui, a, LNV_PROP_TEXT, NULL), "later") == 0);
+        }
+        lnv_ui_unsubscribe(e.ui, sub);
+        lnv_store_destroy(store);
+        tp_done_(&e);
+    }
+    LNV_CHECK(done && failed >= 2);
+}
+
+/* What a TextArea cannot take is no failure of the widget in whose handler that happens. */
+static struct {
+    LnvTrackingAllocator *tr;
+    LnvNode area;
+    int64_t at;
+    bool clear;
+    LnvResult seen;
+} tp_nest_;
+
+static void tp_nest_changed_(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    if (prop != LNV_PROP_OPACITY || tp_nest_.tr == NULL) return;
+    lnv_tracking_allocator_fail_after(tp_nest_.tr, tp_nest_.at);
+    tp_nest_.seen = tp_nest_.clear ? lnv_node_clear(self->ui, tp_nest_.area, LNV_PROP_TEXT)
+                                   : lnv_node_set_string(self->ui, tp_nest_.area, LNV_PROP_TEXT, "a new and longer text");
+    lnv_tracking_allocator_fail_after(tp_nest_.tr, -1);
+}
+
+static void test_tp_text_area_refusal_is_its_own(void)
+{
+    static const char themed[] = "a text from the theme that needs room for itself";
+    int clear;
+    for (clear = 0; clear < 2; ++clear) {
+        int refused = 0;
+        int64_t at;
+        for (at = 0; at < 12; ++at) {
+            LnvWidgetCallbacks cb;
+            LnvWidgetClassDesc cd;
+            LnvWidgetClassId cls = 0u;
+            LnvThemeDesc td = lnv_theme_desc_default();
+            LnvTheme *theme = NULL;
+            LnvStyleSetter set;
+            LnvStyleRule rule;
+            LnvNode outer;
+            TpEnv_ e;
+            LNV_REQUIRE(tp_init_(&e, true));
+            memset(&cb, 0, sizeof(cb));
+            memset(&cd, 0, sizeof(cd));
+            memset(&set, 0, sizeof(set));
+            memset(&rule, 0, sizeof(rule));
+            cb.size = (uint32_t)sizeof(cb);
+            cb.property_changed = tp_nest_changed_;
+            cd.size = (uint32_t)sizeof(cd);
+            cd.name = "Nest";
+            cd.callbacks = &cb;
+            LNV_REQUIRE(lnv_ui_register_widget(e.ui, &cd, &cls) == LNV_OK);
+            set.property = "text";
+            set.value.type = LNV_VALUE_STRING;
+            set.value.u.str.ptr = themed;
+            set.value.u.str.len = sizeof(themed) - 1u;
+            rule.widget = "TextArea";
+            rule.setters = &set;
+            rule.setter_count = 1u;
+            td.rules = &rule;
+            td.rule_count = 1u;
+            LNV_REQUIRE(lnv_theme_create(e.ctx, &td, &theme) == LNV_OK);
+            LNV_CHECK_OK(lnv_ui_set_theme(e.ui, theme));
+            outer = tp_add_(&e, cls, LNV_PROP_TEXT, NULL);
+            tp_nest_.area = tp_add_(&e, LNV_WIDGET_TEXT_AREA, LNV_PROP_TEXT, "old");
+            tp_pump_(&e);
+            tp_nest_.tr = &e.tr;
+            tp_nest_.at = at;
+            tp_nest_.clear = clear == 1;
+            LNV_CHECK_OK(lnv_node_set_float(e.ui, outer, LNV_PROP_OPACITY, 0.5f));
+            tp_nest_.tr = NULL;
+            if (tp_nest_.seen != LNV_OK) refused++;
+            LNV_CHECK_NEAR(lnv_node_get_float(e.ui, outer, LNV_PROP_OPACITY), 0.5f, 1e-6f);
+            LNV_CHECK_EQ_INT(e.ui->prop_refused, LNV_OK);
+            lnv_theme_release(theme);
+            tp_done_(&e);
+        }
+        LNV_CHECK(clear == 1 ? refused == 0 : (refused >= 2 && refused < 12));
+    }
+}
+
 /* There are fewer than 65535 entries. Whoever comes too late has none, and is laid out with the values of the properties. */
 static void test_tp_table_full(void)
 {
@@ -1667,6 +1790,8 @@ LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.out_of_memory", test_tp_out_of_memory},
     {"ui.text.layout_out_of_memory", test_tp_layout_out_of_memory},
     {"ui.text.text_area_out_of_memory", test_tp_text_area_out_of_memory},
+    {"ui.text.text_area_keeps_its_binding", test_tp_text_area_keeps_its_binding},
+    {"ui.text.text_area_refusal_is_its_own", test_tp_text_area_refusal_is_its_own},
     {"ui.text.table_full", test_tp_table_full},
     {"ui.text.extreme_spacing", test_tp_extreme_spacing},
     {"ui.text.fit_width", test_tp_fit_width},

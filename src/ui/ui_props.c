@@ -631,17 +631,22 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
 /* Calls the widget's property_changed callback. Returns false if the callback destroyed the node: `n` is then a
    DESTROYING record that the next flush reclaims, and the caller must stop using it. This helper does not flush
    (its callers hold `n` and, in the style pass, the ancestors' records; ui_internal.h, re-entrancy rules). */
-static bool lnv_uiprop_notify_widget_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_id)
+static bool lnv_uiprop_notify_widget_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_id, LnvResult *out_refused)
 {
     const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    if (out_refused != NULL) *out_refused = LNV_OK;
     if (cls != NULL && cls->resolved_cb.property_changed != NULL) {
+        const LnvResult outer = ui->prop_refused; /* a handler may set or clear properties in here */
         LnvWidgetSelf self;
         self.ui = ui;
         self.node = n->self_handle;
         self.state = n->widget_state;
+        ui->prop_refused = LNV_OK;
         ui->callback_depth++;
         cls->resolved_cb.property_changed(&self, prop_id);
         ui->callback_depth--;
+        if (out_refused != NULL) *out_refused = ui->prop_refused;
+        ui->prop_refused = outer;
         return lnv_ui_get_node_(ui, self.node) != NULL;
     }
     return true;
@@ -654,7 +659,7 @@ bool lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *
     uint32_t d = lnv_uiprop_dirty_from_flags_(prop->flags);
     if (prop_id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
     lnv_ui_mark_node_dirty_(ui, n, d);
-    if (!lnv_uiprop_notify_widget_(ui, n, prop_id)) return false;
+    if (!lnv_uiprop_notify_widget_(ui, n, prop_id, NULL)) return false;
     lnv_uisem_on_prop_changed_(ui, node_h, prop_id, false, 0u);
     return lnv_ui_get_node_(ui, node_h) != NULL;
 }
@@ -783,13 +788,7 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     }
     /* property_changed and semantics callbacks may destroy the node or grow tables: look `n` up by handle. */
     if (notify_widget) {
-        const LnvResult outer = ui->prop_refused; /* a handler may set properties in here */
-        bool alive;
-        ui->prop_refused = LNV_OK;
-        alive = lnv_uiprop_notify_widget_(ui, n, prop_id);
-        r = ui->prop_refused;
-        ui->prop_refused = outer;
-        if (!alive) {
+        if (!lnv_uiprop_notify_widget_(ui, n, prop_id, &r)) {
             lnv_uival_free_(ui, &replaced.value);
             return LNV_OK;
         }
@@ -857,7 +856,7 @@ void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop
             d = lnv_uiprop_dirty_from_flags_(prop->flags);
             if (prop_id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
             lnv_ui_mark_node_dirty_(ui, n, d);
-            if (notify_widget && !lnv_uiprop_notify_widget_(ui, n, prop_id)) return;
+            if (notify_widget && !lnv_uiprop_notify_widget_(ui, n, prop_id, NULL)) return;
             lnv_uisem_on_prop_changed_(ui, node_h, prop_id, had_old_sem, old_sem_states);
             return;
         }

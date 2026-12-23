@@ -296,6 +296,7 @@ static bool rt_bound_value_ok_(LnvPropId prop_id, const LnvValue *v)
 
 #define LNV_LAYOUT_TR_FAILED_MSG_ "resolve_tr failed; the text stays as it is"
 #define LNV_LAYOUT_BAD_FONT_FEATURES_MSG_ "not a value for fontFeatures (RFC-0038)"
+#define LNV_LAYOUT_NOT_SETTABLE_MSG_ "the property does not take the text; skipped (RFC-0015 §4.3)"
 
 /* ==== Tree Insertion Helper ================================================================== */
 
@@ -1429,7 +1430,8 @@ static LnvResult apply_onetime_binding_(LnvLayoutInstance *inst, LnvLayoutInstNo
                 out_applied->onetime = LNV_LAYOUT_ONETIME_VALUE_;
                 out_applied->text_hash = hash;
             }
-            return r;
+            if (r != LNV_ERR_INVALID_ARGUMENT || val.type != LNV_VALUE_STRING) return r;
+            err_msg = LNV_LAYOUT_NOT_SETTABLE_MSG_;
         }
     }
     if (r == LNV_ERR_OUT_OF_MEMORY) inst->retranslate_oom = true;
@@ -1439,18 +1441,20 @@ static LnvResult apply_onetime_binding_(LnvLayoutInstance *inst, LnvLayoutInstNo
     if (r == LNV_ERR_OUT_OF_MEMORY && inst->retranslating) return LNV_OK; /* it keeps its text */
     out_applied->onetime = LNV_LAYOUT_ONETIME_FALLBACK_;
     if (bc->has_fallback && bc->fallback_val_idx < doc->sema->val_count) {
-        if (lnv_layout_sema_val_to_ui_ex_(doc->sema, &doc->sema->vals[bc->fallback_val_idx], pinfo->type, pinfo,
+        r = lnv_layout_sema_val_to_ui_ex_(doc->sema, &doc->sema->vals[bc->fallback_val_idx], pinfo->type, pinfo,
                                           inst->ui, in->ui_node, lnv_ui_effective_theme_(inst->ui, in->ui_node),
                                           &inst->hooks, scope->param_vals, scope->param_raw_doc,
                                           scope->param_raw_val_idxs, scope->param_count,
                                           inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
                                           inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
-                                          &inst->tr_scratch, &val) == LNV_OK &&
-            rt_bound_value_ok_(prop_id, &val)) {
+                                          &inst->tr_scratch, &val);
+        if (r == LNV_ERR_OUT_OF_MEMORY) return r;
+        if (r == LNV_OK && rt_bound_value_ok_(prop_id, &val)) {
             const uint32_t hash = rt_text_hash_(&val);
             r = lnv_node_set(inst->ui, in->ui_node, prop_id, &val);
             if (r == LNV_OK) out_applied->text_hash = hash;
-            return r;
+            if (r != LNV_ERR_INVALID_ARGUMENT || val.type != LNV_VALUE_STRING) return r;
+            layout_emit_prop_diag_(inst, in->ui_node, prop_id, r, LNV_LAYOUT_NOT_SETTABLE_MSG_);
         }
     }
     if (pinfo->type == LNV_VALUE_STRING && out_applied->text_hash == 0u) {
@@ -2006,24 +2010,22 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                         r = lnv_node_bind(inst->ui, in->ui_node, pid, &bd, &slot->ui_bind_sub);
                     } else if (bc->has_fallback && bc->fallback_val_idx < doc->sema->val_count) {
                         LnvValue fval;
-                        if (lnv_layout_sema_val_to_ui_ex_(doc->sema, &doc->sema->vals[bc->fallback_val_idx],
-                                                          prep[i].pinfo.type, &prep[i].pinfo,
-                                                          inst->ui, in->ui_node,
-                                                          lnv_ui_effective_theme_(inst->ui, in->ui_node),
-                                                          &inst->hooks, scope->param_vals, scope->param_raw_doc,
-                                                          scope->param_raw_val_idxs, scope->param_count,
-                                                          inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
-                                                          inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
-                                                          &inst->tr_scratch, &fval) == LNV_OK) {
+                        LnvResult fr = lnv_layout_sema_val_to_ui_ex_(
+                            doc->sema, &doc->sema->vals[bc->fallback_val_idx], prep[i].pinfo.type, &prep[i].pinfo,
+                            inst->ui, in->ui_node, lnv_ui_effective_theme_(inst->ui, in->ui_node), &inst->hooks,
+                            scope->param_vals, scope->param_raw_doc, scope->param_raw_val_idxs, scope->param_count,
+                            inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS, inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
+                            &inst->tr_scratch, &fval);
+                        if (fr == LNV_OK) {
                             slot->fallback_hash = rt_text_hash_(&fval);
-                            r = lnv_node_set(inst->ui, in->ui_node, pid, &fval);
-                            if (r == LNV_ERR_INVALID_ARGUMENT && fval.type == LNV_VALUE_STRING) {
+                            fr = lnv_node_set(inst->ui, in->ui_node, pid, &fval);
+                            if (fr == LNV_ERR_INVALID_ARGUMENT && fval.type == LNV_VALUE_STRING) {
                                 slot->fallback_hash = rt_text_hash_as_is_(inst->ui, in->ui_node, pid);
                                 layout_emit_not_settable_(inst, doc, &doc->sema->prop_assigns[sn->prop_start + i],
                                                           in->ui_node, pid);
                             }
                         }
-                        r = LNV_OK;
+                        r = fr == LNV_ERR_OUT_OF_MEMORY ? fr : LNV_OK;
                     } else {
                         r = LNV_OK;
                     }
@@ -3603,7 +3605,10 @@ static bool inst_text_is_ours_(LnvLayoutInstance *inst, const LnvLayoutInstNode_
     LnvValue cur;
     LnvResult r;
     if (hash == 0u || lnv_ui_property_info(inst->ui, prop, out_info) != LNV_OK) return false;
-    if (hash == LNV_LAYOUT_TEXT_NOT_SET_) return lnv_node_value_source(inst->ui, in->ui_node, prop) != LNV_SOURCE_LOCAL;
+    if (hash == LNV_LAYOUT_TEXT_NOT_SET_) { /* a TextArea or a ComboBox keeps what the user types to itself at first */
+        return lnv_node_value_source(inst->ui, in->ui_node, prop) != LNV_SOURCE_LOCAL &&
+               !lnv_ui_text_was_typed_(inst->ui, in->ui_node, prop);
+    }
     r = lnv_ui_prop_as_set_(inst->ui, in->ui_node, prop, &cur);
     if (r == LNV_ERR_OUT_OF_MEMORY) inst_tr_failed_(inst, in->ui_node, prop, r);
     return r == LNV_OK && rt_text_hash_(&cur) == hash &&

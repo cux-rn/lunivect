@@ -172,8 +172,25 @@ static const char lt_lib_[] =
     "  };\n"
     "  { Component; name = \"Long\"; params = { label = \"String\" };\n"
     "    { Column;\n"
-    "      { Text; id = \"p\"; text = bind { \"fmt('<{0}{0}{0}>', param.label)\", fallback = \"FALLBACK\" }; };\n"
-    "      { Text; id = \"o\"; text = bind { \"fmt('<{0}{0}{0}>', param.label)\", fallback = \"FALLBACK\", mode = \"onetime\" }; };\n"
+    "      { Text; id = \"t\"; text = bind { \"fmt('<{0}{0}{0}>', param.label)\", fallback = \"FALLBACK\" }; };\n"
+    "    };\n"
+    "  };\n"
+    "  { Component; name = \"LongOnce\"; params = { label = \"String\" };\n"
+    "    { Column;\n"
+    "      { Text; id = \"t\"; text = bind { \"fmt('<{0}{0}{0}>', param.label)\", fallback = \"FALLBACK\", mode = \"onetime\" }; };\n"
+    "    };\n"
+    "  };\n"
+    "  { Component; name = \"Fields\"; params = { f = \"String\" };\n"
+    "    { Column;\n"
+    "      { TextField; id = \"f\"; text = bind { \"fmt(param.f, 1)\", mode = \"onetime\" }; };\n"
+    "      { TextArea; id = \"a\"; text = bind { \"fmt(param.f, 1)\", mode = \"onetime\" }; };\n"
+    "      { ComboBox; id = \"b\"; editable = true; text = bind { \"fmt(param.f, 1)\", mode = \"onetime\" }; };\n"
+    "    };\n"
+    "  };\n"
+    "  { Component; name = \"Once\"; params = { f = \"String\" };\n"
+    "    { Column;\n"
+    "      { Text; id = \"v\"; text = bind { \"param.f\", mode = \"onetime\" }; };\n"
+    "      { Text; id = \"vf\"; text = bind { \"param.f\", mode = \"onetime\", fallback = \"F\" }; };\n"
     "    };\n"
     "  };\n"
     "  { Component; name = \"Features\"; params = { f = \"String\" };\n"
@@ -1186,46 +1203,193 @@ static void test_lt_retranslate_out_of_memory(void)
 /* No memory for an expression is no reason to show its fallback, although there is memory for that. */
 static void test_lt_retranslate_fallback_out_of_memory(void)
 {
-    static const char src[] = "--! lnvl 1\n{ Column; id = \"c\"; uses = { \"res://lib.lnvl\" };\n"
-                              "  { Long; id = \"x\"; label = tr(\"title\"); }; }\n";
+    /* One of them at a time: the first that is evaluated makes room for all that follow. */
+    static const char *const srcs[2] = {
+        "--! lnvl 1\n{ Column; id = \"c\"; uses = { \"res://lib.lnvl\" }; { Long; id = \"x\"; label = tr(\"title\"); }; }\n",
+        "--! lnvl 1\n{ Column; id = \"c\"; uses = { \"res://lib.lnvl\" }; { LongOnce; id = \"x\"; label = tr(\"title\"); }; }\n"};
     static char big[9000]; /* needs more room than the buffers have */
-    int64_t at;
-    bool done = false;
-    int failed = 0;
+    int k;
     memset(big, 'z', sizeof(big) - 1u);
-    for (at = 0; at < 100 && !done; ++at) {
-        static const char *const paths[2] = {"c/x/p", "c/x/o"};
-        LnvAllocStats st0, st1;
-        LtEnv_ e;
-        LnvResult r;
-        int i;
-        LNV_REQUIRE(lt_init_(&e));
-        lt_tr_on_(&e);
-        LNV_REQUIRE(lt_load_(&e, src) == LNV_OK);
-        LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
-        lt_pump_(&e);
-        e.lang = big;
-        lnv_tracking_allocator_stats(&e.tr, &st0);
-        lt_fail_(&e, true, at);
-        r = lnv_layout_instance_retranslate(e.inst);
-        lt_fail_(&e, true, -1);
-        lnv_tracking_allocator_stats(&e.tr, &st1);
-        done = st0.failed_count == st1.failed_count;
-        if (!done) failed++;
-        LNV_CHECK_EQ_INT(r, done ? LNV_OK : LNV_ERR_OUT_OF_MEMORY);
-        for (i = 0; i < 2; ++i) {
-            const char *t = lnv_node_get_string(e.ui, lt_find_(&e, paths[i]), LNV_PROP_TEXT, NULL);
+    for (k = 0; k < 2; ++k) {
+        int64_t at;
+        bool done = false;
+        int failed = 0;
+        for (at = 0; at < 100 && !done; ++at) {
+            LnvAllocStats st0, st1;
+            LtEnv_ e;
+            LnvResult r;
+            const char *t;
+            LNV_REQUIRE(lt_init_(&e));
+            lt_tr_on_(&e);
+            LNV_REQUIRE(lt_load_(&e, srcs[k]) == LNV_OK);
+            LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+            lt_pump_(&e);
+            e.lang = big;
+            lnv_tracking_allocator_stats(&e.tr, &st0);
+            lt_fail_(&e, true, at);
+            r = lnv_layout_instance_retranslate(e.inst);
+            lt_fail_(&e, true, -1);
+            lnv_tracking_allocator_stats(&e.tr, &st1);
+            done = st0.failed_count == st1.failed_count;
+            if (!done) failed++;
+            LNV_CHECK_EQ_INT(r, done ? LNV_OK : LNV_ERR_OUT_OF_MEMORY);
+            t = lnv_node_get_string(e.ui, lt_find_(&e, "c/x/t"), LNV_PROP_TEXT, NULL);
             if (strncmp(t, "<en:title", 9u) != 0 && strncmp(t, "<zzz", 4u) != 0) {
-                lnv_test_failf(__FILE__, __LINE__, "%s, allocation %d: \"%.12s\"", paths[i], (int)at, t);
+                lnv_test_failf(__FILE__, __LINE__, "%d, allocation %d: \"%.12s\"", k, (int)at, t);
             }
+            LNV_CHECK_OK(lnv_layout_instance_retranslate(e.inst));
+            LNV_CHECK(strncmp(lnv_node_get_string(e.ui, lt_find_(&e, "c/x/t"), LNV_PROP_TEXT, NULL), "<zzz", 4u) == 0);
+            lt_done_(&e);
         }
+        LNV_CHECK(done && failed >= 4);
+    }
+}
+
+/* The layout had nothing that it could set, and the user has typed or is in the middle of it: that stays, also where the
+ * next language has something to set. */
+static void test_lt_retranslate_keeps_typed_text(void)
+{
+    static const char src[] =
+        "--! lnvl 1\n{ Column; id = \"c\"; uses = { \"res://lib.lnvl\" };\n"
+        "  { Fields; id = \"x\"; f = tr(\"k\"); };\n"
+        "  { TextField; id = \"f1\"; text = tr(\"k\"); };\n"
+        "  { TextArea; id = \"a1\"; text = tr(\"k\"); };\n"
+        "  { ComboBox; id = \"b1\"; editable = true; text = tr(\"k\"); };\n"
+        "  { TextField; id = \"f2\"; text = bind { \"missing\", mode = \"twoway\", fallback = tr(\"k\") }; };\n"
+        "  { TextArea; id = \"a2\"; text = bind { \"missing\", mode = \"twoway\", fallback = tr(\"k\") }; };\n"
+        "  { ComboBox; id = \"b2\"; editable = true; text = bind { \"missing\", mode = \"twoway\", fallback = tr(\"k\") }; };\n"
+        "}\n";
+    /* Not UTF-8, and not a pattern for fmt. */
+    static const struct { const char *lang, *path; } cases[] = {
+        {"\xFF\xFE", "c/f1"}, {"\xFF\xFE", "c/a1"}, {"\xFF\xFE", "c/b1"}, {"\xFF\xFE", "c/f2"}, {"\xFF\xFE", "c/a2"},
+        {"\xFF\xFE", "c/b2"}, {"{x", "c/x/f"}, {"{x", "c/x/a"}, {"{x", "c/x/b"}};
+    size_t i;
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        int what; /* 0: nothing is typed, 1: a text, 2: a composition has begun */
+        for (what = 0; what < 3; ++what) {
+            LtEnv_ e;
+            LnvNode n, field;
+            const char *t;
+            LNV_REQUIRE(lt_init_(&e));
+            e.hooks.resolve_tr = lt_lang_only_;
+            e.hooks.user = &e;
+            e.lang = cases[i].lang;
+            LNV_REQUIRE(lt_load_(&e, src) == LNV_OK);
+            LNV_REQUIRE(lt_make_(&e, false) == LNV_OK);
+            lt_pump_(&e);
+            n = lt_find_(&e, cases[i].path);
+            field = lnv_node_widget(e.ui, n) == LNV_WIDGET_COMBO_BOX ? lnv_node_first_child(e.ui, n) : n;
+            LNV_CHECK(strcmp(lnv_node_get_string(e.ui, n, LNV_PROP_TEXT, NULL), "") == 0);
+            LNV_CHECK_OK(lnv_node_focus(e.ui, field, LNV_FOCUS_PROGRAM));
+            lt_pump_(&e);
+            if (what > 0) lt_type_(&e, what == 1 ? LNV_EVENT_TEXT_INPUT : LNV_EVENT_TEXT_EDITING, "zz");
+            e.lang = "good";
+            LNV_CHECK_OK(lnv_layout_instance_retranslate(e.inst));
+            lt_pump_(&e);
+            t = lnv_node_get_string(e.ui, what == 0 ? n : field, LNV_PROP_TEXT, NULL);
+            if (strcmp(t, what == 0 ? "good" : (what == 1 ? "zz" : "")) != 0) {
+                lnv_test_failf(__FILE__, __LINE__, "%s, %d: \"%s\"", cases[i].path, what, t);
+            }
+            lt_done_(&e);
+        }
+    }
+}
+
+/* A text that a property does not take is no reason not to make the layout: it is reported, and tried again in the next
+ * language. The same in a layout that is loaded again, where the property has the text from before. */
+static void test_lt_wrong_text_at_first(void)
+{
+    static const char src[] =
+        "--! lnvl 1\n{ Column; id = \"c\"; uses = { \"res://lib.lnvl\" };\n"
+        "  { Once; id = \"x\"; f = tr(\"k\"); };\n"
+        "  { Text; id = \"key\"; text = tr(\"k\"); };\n"
+        "  { Text; id = \"two\"; text = bind { \"missing\", mode = \"twoway\", fallback = tr(\"k\") }; };\n"
+        "  { Text; id = \"one\"; text = bind { \"missing\", mode = \"onetime\", fallback = tr(\"k\") }; };\n"
+        "}\n";
+    static const char before[] =
+        "--! lnvl 1\n{ Column; id = \"c\"; uses = { \"res://lib.lnvl\" };\n"
+        "  { Once; id = \"x\"; f = \"old\"; };\n"
+        "  { Text; id = \"key\"; text = \"old\"; };\n"
+        "  { Text; id = \"two\"; text = \"old\"; };\n"
+        "  { Text; id = \"one\"; text = \"old\"; };\n"
+        "}\n";
+    static const char *const paths[] = {"c/x/v", "c/x/vf", "c/key", "c/two", "c/one"};
+    int patched;
+    for (patched = 0; patched < 2; ++patched) {
+        LtEnv_ e;
+        size_t i;
+        LNV_REQUIRE(lt_init_(&e));
+        e.hooks.resolve_tr = lt_lang_only_;
+        e.hooks.user = &e;
+        e.lang = "\xFF\xFE";
+        LNV_REQUIRE(lt_load_(&e, patched == 1 ? before : src) == LNV_OK);
+        LNV_REQUIRE(lt_make_(&e, false) == LNV_OK);
+        if (patched == 1) {
+            LnvLayoutDoc *first = e.doc;
+            lt_pump_(&e);
+            LNV_CHECK_EQ_INT(e.err.count, 0);
+            LNV_REQUIRE(lt_load_(&e, src) == LNV_OK);
+            LNV_REQUIRE(lnv_layout_apply_patch(e.inst, e.doc, NULL) == LNV_OK);
+            lnv_layout_doc_release(first);
+        }
+        lt_pump_(&e);
+        LNV_CHECK_EQ_INT(e.err.count, 5);
+        LNV_CHECK(lt_text_is_(&e, "c/x/vf", LNV_PROP_TEXT, "F"));
+        for (i = 2u; i < 5u; ++i) LNV_CHECK(lt_text_is_(&e, paths[i], LNV_PROP_TEXT, patched == 1 ? "old" : ""));
+        e.err.count = 0;
+        e.lang = "good";
         LNV_CHECK_OK(lnv_layout_instance_retranslate(e.inst));
-        for (i = 0; i < 2; ++i) {
-            LNV_CHECK(strncmp(lnv_node_get_string(e.ui, lt_find_(&e, paths[i]), LNV_PROP_TEXT, NULL), "<zzz", 4u) == 0);
-        }
+        for (i = 0u; i < 5u; ++i) LNV_CHECK(lt_text_is_(&e, paths[i], LNV_PROP_TEXT, "good"));
+        LNV_CHECK_EQ_INT(e.err.count, 0);
+        e.lang = "\xFE";
+        LNV_CHECK_OK(lnv_layout_instance_retranslate(e.inst));
+        LNV_CHECK_EQ_INT(e.err.count, 5);
+        for (i = 0u; i < 5u; ++i) LNV_CHECK(lt_text_is_(&e, paths[i], LNV_PROP_TEXT, i == 1u ? "F" : "good"));
+        e.lang = "again";
+        LNV_CHECK_OK(lnv_layout_instance_retranslate(e.inst));
+        for (i = 0u; i < 5u; ++i) LNV_CHECK(lt_text_is_(&e, paths[i], LNV_PROP_TEXT, "again"));
         lt_done_(&e);
     }
-    LNV_CHECK(done && failed >= 5);
+}
+
+/* No memory for a fallback while the layout is made: the layout is not made, or it has the text. */
+static void test_lt_fallback_out_of_memory_at_first(void)
+{
+    static const char *const srcs[] = {
+        "--! lnvl 1\n{ Column; id = \"c\"; { TextField; id = \"w\"; text = bind { \"x\", mode = \"twoway\", fallback = tr(\"a longer key for the text\") }; }; }\n",
+        "--! lnvl 1\n{ Column; id = \"c\"; { TextArea; id = \"w\"; text = bind { \"x\", mode = \"twoway\", fallback = tr(\"a longer key for the text\") }; }; }\n",
+        "--! lnvl 1\n{ Column; id = \"c\"; { TextArea; id = \"w\"; text = bind { \"x\", mode = \"onetime\", fallback = tr(\"a longer key for the text\") }; }; }\n"};
+    size_t k;
+    for (k = 0u; k < sizeof(srcs) / sizeof(srcs[0]); ++k) {
+        int once;
+        for (once = 0; once < 2; ++once) {
+            int64_t at;
+            bool done = false;
+            int failed = 0;
+            for (at = 0; at < 200 && !done; ++at) {
+                LnvAllocStats st0, st1;
+                LtEnv_ e;
+                LnvResult r;
+                LNV_REQUIRE(lt_init_(&e));
+                lt_tr_on_(&e);
+                LNV_REQUIRE(lt_load_(&e, srcs[k]) == LNV_OK);
+                lnv_tracking_allocator_stats(&e.tr, &st0);
+                lt_fail_(&e, once == 1, at);
+                r = lt_make_(&e, false);
+                lt_fail_(&e, once == 1, -1);
+                lnv_tracking_allocator_stats(&e.tr, &st1);
+                done = st0.failed_count == st1.failed_count;
+                if (r != LNV_OK) {
+                    failed++;
+                    LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+                } else if (!lt_text_is_(&e, "c/w", LNV_PROP_TEXT, "en:a longer key for the text")) {
+                    lnv_test_failf(__FILE__, __LINE__, "%d, once %d, allocation %d: made without the text", (int)k, once, (int)at);
+                }
+                lt_done_(&e);
+            }
+            LNV_CHECK(done && failed >= 10);
+        }
+    }
 }
 
 /* A component of which only some of the arrays for the parameters could be allocated. */
@@ -1501,6 +1665,9 @@ LNV_TEST_SUITE(layout_text) = {
     {"layout.runtime.retranslate_failures", test_lt_retranslate_failures},
     {"layout.runtime.retranslate_out_of_memory", test_lt_retranslate_out_of_memory},
     {"layout.runtime.retranslate_fallback_out_of_memory", test_lt_retranslate_fallback_out_of_memory},
+    {"layout.runtime.retranslate_keeps_typed_text", test_lt_retranslate_keeps_typed_text},
+    {"layout.runtime.wrong_text_at_first", test_lt_wrong_text_at_first},
+    {"layout.runtime.fallback_out_of_memory_at_first", test_lt_fallback_out_of_memory_at_first},
     {"layout.runtime.component_out_of_memory", test_lt_component_out_of_memory},
     {"layout.runtime.retranslate_after_patch", test_lt_retranslate_after_patch},
     {"layout.runtime.retranslate_with_changes_waiting", test_lt_retranslate_with_changes_waiting},
