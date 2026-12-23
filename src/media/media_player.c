@@ -1147,7 +1147,6 @@ static LnvResult mp_worker_restart_audio_(LnvMediaPlayer *p)
     mp_audio_placed_locked_(p, at_ns, sound_left);
     /* Meanwhile a seek may have set a position of its own. And without sound the clock did not wait. */
     if (!p->seek_pending && !mp_audio_is_silent_locked_(p)) mp_set_anchor_locked_(p, at_ns);
-    if (p->audio_muted_for_rate) p->audio_reset_pending = false; /* the seek at the end of that will ask for one */
     lnv_mutex_unlock(&p->mtx);
     if (mp_is_owner_(p)) mp_audio_service_owner_(p);
     return LNV_OK;
@@ -1757,7 +1756,6 @@ LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutp
             if (r == LNV_OK) r = wr;
         }
         if (r == LNV_OK) {
-            bool reset_due = p->audio_reset_pending && dec == NULL;
             mp_set_anchor_locked_(p, mp_clock_locked_(p, 0).content_ns); /* what is heard now */
             p->audio_output = output;
             p->audio_bus = bus;
@@ -1767,16 +1765,13 @@ LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutp
                 p->audio_dec = dec;
                 p->audio_spec = dec->output_spec;
                 p->audio_frame_pos = 0u;
-                if (old_dec == NULL && p->state != LNV_MEDIA_PLAYER_ENDED) {
+                if (old_dec == NULL) {
                     p->audio_phase = MP_AUDIO_FEEDING;
                     p->audio_end_ns = 0;
                     p->audio_lap_ns = 0;
                 }
             }
-            if (stream.id != 0u) {
-                p->audio_reset_pending = reset_due; /* the decoder is where a seek has taken it: this stream is told */
-                p->audio_restart = !reset_due;
-            }
+            p->audio_restart = stream.id != 0u;
             mp_update_rate_mute_locked_(p);
             lnv_cond_broadcast(&p->cv_worker);
         }
