@@ -31,7 +31,7 @@
  *   - Windows and macOS: what changes in a directory that has just appeared can be reported before that directory's
  *     own contents, so an entry can come before the subdirectory it is in. That one follows.
  *   - Between lnv_fs_watch_add() or an OVERFLOW and the next lnv_fs_watch_poll(), renames come as REMOVED and
- *     CREATED or MODIFIED everywhere.
+ *     CREATED or MODIFIED everywhere. The same can happen while a directory that has just appeared is being read.
  *   - Windows: that the watched folder itself was renamed or moved is only noticed when something changes inside it.
  *     While a folder is watched, the folders above it cannot be renamed. The hidden attribute only counts for the
  *     entry that has it, not for what is below; names that start with a dot hide everything below on all systems.

@@ -167,7 +167,8 @@ static void fsw_event_text_(const LnvFsWatchEvent *e, char *out, size_t cap)
         if ((e->kind & (1u << b)) != 0u) kinds[n++] = letters[b];
     }
     kinds[n] = '\0';
-    (void)snprintf(out, cap, "%s%s%s%s%s%s%s", kinds, e->old_path != NULL ? " " : "", e->old_path != NULL ? e->old_path : "",
+    (void)snprintf(out, cap, "%s%s%s%s%s%s%s", kinds,
+                   e->old_path != NULL ? " " : "", e->old_path != NULL ? e->old_path : "",
                    e->old_path != NULL && e->is_dir != 0u ? "/" : "", e->path != NULL ? " " : "",
                    e->path != NULL ? e->path : "", e->is_dir != 0u ? "/" : "");
 }
@@ -342,7 +343,8 @@ static void fsw_model_remove_tree_(FswModel_ *m, const char *path, bool dir)
     for (;;) {
         int last = -1;
         for (i = 0; i < m->disk.n; ++i) {
-            if (dir && fsw_below_(m->disk.e[i].path, path) && (last < 0 || strlen(m->disk.e[i].path) > strlen(m->disk.e[last].path))) last = i;
+            if (!dir || !fsw_below_(m->disk.e[i].path, path)) continue;
+            if (last < 0 || strlen(m->disk.e[i].path) > strlen(m->disk.e[last].path)) last = i;
         }
         if (last < 0 || m->raw_n > FSW_RAW_MAX_ - 8) break;
         fsw_model_raw_(m, LNV_FS_WATCH_REMOVED, m->disk.e[last].dir, m->disk.e[last].path, NULL);

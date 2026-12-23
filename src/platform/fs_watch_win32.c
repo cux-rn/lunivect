@@ -582,7 +582,8 @@ static bool lnv_fsw_win_find_some_(LnvFsWatch *w, HANDLE h, WIN32_FIND_DATAW *fd
                 return true; /* the rest, with this one, in the next round */
             } else {
                 const DWORD attrs = fd->dwFileAttributes;
-                const bool dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u, hidden = (attrs & FILE_ATTRIBUTE_HIDDEN) != 0u;
+                const bool dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u;
+                const bool hidden = (attrs & FILE_ATTRIBUTE_HIDDEN) != 0u;
                 const bool link = lnv_fsw_win_is_link_entry_(fd);
                 at[0] = (uint8_t)((dir ? LNV_FSW_WIN_FOUND_DIR_ : 0u) | (link ? LNV_FSW_WIN_FOUND_LINK_ : 0u) |
                                   (hidden ? LNV_FSW_WIN_FOUND_HIDDEN_ : 0u));
@@ -620,7 +621,7 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
     HANDLE h = INVALID_HANDLE_VALUE;
     LnvFswWinFound_ found;
     DWORD attrs;
-    bool more = false, is_dir, list = (r->flags & LNV_FS_WATCH_RECURSIVE) != 0u && !t.changed;
+    bool more = false, opened = false, is_dir, list = (r->flags & LNV_FS_WATCH_RECURSIVE) != 0u && !t.changed;
 
     memcpy(path, t.path, t.len + 1u);
     found.names = st->names;
@@ -641,12 +642,18 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
             h = FindFirstFileExW(full, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
             lnv_free(w->alloc, full, alloc, LNV_ALIGNOF(WCHAR));
         }
-        if (h != INVALID_HANDLE_VALUE) more = lnv_fsw_win_find_some_(w, h, &fd, &found);
+        opened = h != INVALID_HANDLE_VALUE;
+        if (opened) more = lnv_fsw_win_find_some_(w, h, &fd, &found);
+        if (opened && !more) {
+            /* The folders above it cannot be renamed while it is open, so do not wait for the lock with it. */
+            (void)FindClose(h);
+            h = INVALID_HANDLE_VALUE;
+        }
     }
     if (w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
 
     lnv_mutex_lock(&w->mu);
-    if (attrs == INVALID_FILE_ATTRIBUTES || (list && h == INVALID_HANDLE_VALUE)) {
+    if (attrs == INVALID_FILE_ATTRIBUTES || (list && !opened)) {
         /* Not there, and an event about that is on its way. Or it cannot be read. */
         r->todo[index].tries++;
         r->todo[index].retry_ns = lnv_time_now_ns() + LNV_FSW_WIN_RETRY_NS_;
@@ -671,7 +678,7 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
             (void)lnv_fsw_push_event_locked_(w, r->id, LNV_FS_WATCH_CREATED, 1u, (attrs & FILE_ATTRIBUTE_HIDDEN) != 0u,
                                              path, dir_len, NULL, 0u, lnv_time_now_ns());
         }
-        while (h != INVALID_HANDLE_VALUE) {
+        while (opened) {
             const LnvFswRoot_ *root = lnv_fsw_find_root_locked_(w, r->id);
             const int64_t now_ns = lnv_time_now_ns();
             size_t at = 0u;
@@ -1194,7 +1201,8 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
     res = r->buf != NULL ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;
     /* The path as it was given: a folder may distinguish upper and lower case. */
     if (res == LNV_OK) {
-        res = lnv_fsw_win_make_wide_long_path_(w->alloc, root->open_path, &r->wide_path, &r->wide_alloc, &r->wide_chars);
+        res = lnv_fsw_win_make_wide_long_path_(w->alloc, root->open_path, &r->wide_path, &r->wide_alloc,
+                                               &r->wide_chars);
     }
     if (res == LNV_OK) {
         r->dir = CreateFileW(r->wide_path, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,

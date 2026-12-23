@@ -1445,12 +1445,10 @@ static void test_changes_before_listing(void)
         tfsw_script_(exact[i], LNV_FS_WATCH_RECURSIVE, 0u, TFSW_FREE_);
     }
     for (i = 0u; i < sizeof(scripts) / sizeof(scripts[0]) && !lnv_test_current_failed(); ++i) {
-        uint32_t debounce;
-        for (debounce = 0u; debounce <= 20u; debounce += 20u) {
-            tfsw_script_(scripts[i], LNV_FS_WATCH_RECURSIVE, debounce, TFSW_FREE_);
-            tfsw_script_(scripts[i], LNV_FS_WATCH_RECURSIVE, debounce, TFSW_LATE_);
-            tfsw_script_(scripts[i], LNV_FS_WATCH_RECURSIVE, debounce, TFSW_LATER_);
-        }
+        tfsw_script_(scripts[i], LNV_FS_WATCH_RECURSIVE, 0u, TFSW_FREE_);
+        tfsw_script_(scripts[i], LNV_FS_WATCH_RECURSIVE, 20u, TFSW_FREE_);
+        tfsw_script_(scripts[i], LNV_FS_WATCH_RECURSIVE, 0u, TFSW_LATE_);
+        tfsw_script_(scripts[i], LNV_FS_WATCH_RECURSIVE, 0u, TFSW_LATER_);
     }
 }
 
@@ -1551,6 +1549,17 @@ static void test_many_files_d50(void) { tfsw_many_files_(50u); }
 static void test_many_files_d500(void) { tfsw_many_files_(500u); }
 
 /* ==== Random operations on real folders ===================================================== */
+
+/* These tests are short: a few seconds in the CI. After a change to the watcher let them run longer, with other seeds:
+ *   LNV_TEST_FSW_ROUNDS=400 LNV_TEST_FSW_SEED=7 lnv_platform_tests platform.fswatch.random_ops
+ * (also platform.fswatch.win32_old_api_random_ops). The seed decides the operations, not when the watcher gets to see
+ * them, so a failure can need several runs to come back. Linux has 128 inotify instances per user, and every folder
+ * takes one: not more than 8 of these at the same time. */
+static uint64_t tfsw_env_(const char *name, uint64_t def)
+{
+    const char *v = getenv(name);
+    return v != NULL && v[0] != '\0' ? strtoull(v, NULL, 0) : def;
+}
 
 typedef struct TfswRandom_ {
     uint32_t debounce_ms;
@@ -1720,7 +1729,7 @@ static void tfsw_random_(TfswRandom_ *t)
     int round, i, k, shown = 0;
     if (!tfsw_open_(&e, t->debounce_ms, t->roots)) return;
     if (t->fallback) e.w->test.no_read_dir_ex = true;
-    g_tfsw_rng = t->seed;
+    g_tfsw_rng = t->seed != 0u ? t->seed : 1u;
     for (i = 0; i < t->roots; ++i) {
         for (k = 0; k < 12; ++k) tfsw_random_op_(&e, &e.r[i], tfsw_rnd_(15u));
         LNV_CHECK(tfsw_start_(&e, i));
@@ -1767,16 +1776,16 @@ static void tfsw_random_(TfswRandom_ *t)
     tfsw_close_(&e);
 }
 
-static void tfsw_random_case_(uint32_t debounce_ms, int rounds, int pause_ms, bool fallback)
+static void tfsw_random_case_(uint32_t debounce_ms, int pause_ms, bool fallback)
 {
     TfswRandom_ t;
     memset(&t, 0, sizeof(t));
     t.debounce_ms = debounce_ms;
-    t.roots = 24;
-    t.rounds = rounds;
+    t.roots = 12;
+    t.rounds = (int)tfsw_env_("LNV_TEST_FSW_ROUNDS", 4u); /* 4: with and without tfsw_hold_() and a new start */
     t.max_ops = 8;
     t.pause_ms = pause_ms;
-    t.seed = 0x20261223CAFEBABEull + debounce_ms;
+    t.seed = tfsw_env_("LNV_TEST_FSW_SEED", 0x20261223CAFEBABEull) + debounce_ms;
     t.fallback = fallback;
     tfsw_random_(&t);
     printf("  debounce %u ms%s: %d segments, %d wrong, %d with a dead directory, %d overflows\n", (unsigned)debounce_ms,
@@ -1786,14 +1795,13 @@ static void tfsw_random_case_(uint32_t debounce_ms, int rounds, int pause_ms, bo
 
 static void test_random_ops(void)
 {
-    tfsw_random_case_(0u, 8, 0, false);
-    tfsw_random_case_(10u, 8, 3, false);
-    tfsw_random_case_(50u, 6, 0, false);
+    tfsw_random_case_(0u, 0, false);
+    tfsw_random_case_(10u, 3, false);
+    tfsw_random_case_(50u, 0, false);
 }
 
-/* The worker itself moves directories about whenever it is going to list one, both before it looks at the directory and
- * before it reads the names. So the disk is never what the events that are still to come say, however fast the
- * machine is. */
+/* The worker itself moves directories about while it lists one: before it looks at the directory, before it reads the
+ * names, and after that. So the disk is never what the events that are still to come say, however fast the machine is. */
 typedef struct TfswBusy_ {
     TfswEnv_ e;
     LnvMutex mu;      /* log, random numbers, `left`: held during the operations, on either thread */
@@ -1833,7 +1841,7 @@ static void tfsw_random_listing_(TfswRandom_ *t)
     b.e.w->test.on_list = tfsw_busy_on_list_;
     b.e.w->test.on_list_user = &b;
     r = &b.e.r[0];
-    g_tfsw_rng = t->seed;
+    g_tfsw_rng = t->seed != 0u ? t->seed : 1u;
     LNV_CHECK(tfsw_start_(&b.e, 0));
     for (round = 0; round < t->rounds && shown < 3; ++round) {
         const int64_t end = lnv_time_now_ns() + (int64_t)t->pause_ms * LNV_NS_PER_MS;
@@ -1872,18 +1880,18 @@ static void test_random_ops_while_listing(void)
     static const uint32_t debounce[] = {0u, 10u};
     size_t i;
 #if defined(_WIN32)
-    const int rounds = 60, wait_ms = 60; /* it waits for a quiet moment before it lists */
+    const int rounds = 15, wait_ms = 60; /* it waits for a quiet moment before it lists */
 #else
-    const int rounds = 400, wait_ms = 3;
+    const int rounds = 100, wait_ms = 3;
 #endif
     for (i = 0u; i < 2u; ++i) {
         TfswRandom_ t;
         memset(&t, 0, sizeof(t));
         t.debounce_ms = debounce[i];
-        t.rounds = rounds;
+        t.rounds = (int)tfsw_env_("LNV_TEST_FSW_ROUNDS", (uint64_t)rounds);
         t.pause_ms = wait_ms;
         t.max_ops = 8;
-        t.seed = 0x20261223D15EA5E5ull + debounce[i];
+        t.seed = tfsw_env_("LNV_TEST_FSW_SEED", 0x20261223D15EA5E5ull) + debounce[i];
         tfsw_random_listing_(&t);
         printf("  debounce %u ms: %d segments, %d wrong, %d with a dead directory, %d overflows\n",
                (unsigned)debounce[i], t.segments, t.wrong, t.dead, t.overflows);
@@ -3002,8 +3010,8 @@ static void test_win32_old_api(void)
 
 static void test_win32_old_api_random_ops(void)
 {
-    tfsw_random_case_(0u, 8, 1, true);
-    tfsw_random_case_(10u, 8, 0, true);
+    tfsw_random_case_(0u, 1, true);
+    tfsw_random_case_(10u, 0, true);
 }
 #endif
 

@@ -548,7 +548,9 @@ static LnvResult lnv_fsw_lin_open_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFsw
         char other[LNV_FSW_MAX_PATH_BYTES_ + 1u];
         if (dir != NULL) closedir(dir);
         /* A second way to a directory that is still where it was (bind mount): it can only be watched once. */
-        if (lnv_fsw_lin_full_path_(lr, known, other) && lnv_fsw_lin_same_dir_(full, other)) return LNV_ERR_ACCESS_DENIED;
+        if (lnv_fsw_lin_full_path_(lr, known, other) && lnv_fsw_lin_same_dir_(full, other)) {
+            return LNV_ERR_ACCESS_DENIED;
+        }
         if (lnv_fsw_lin_within_(d, known)) return LNV_ERR_IO;
         /* The place where it was may be about to move here, without it as far as the tree knows. */
         known->parent->lost = lr->round;
