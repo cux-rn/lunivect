@@ -105,6 +105,7 @@
     "rowHeight",
     "rows",
     "sampling",
+    "scrollBarStyle",
     "scrollBarVisibility",
     "scrollOffset",
     "scrollX",
@@ -1652,6 +1653,26 @@
         "nearest"
       ]
     },
+    "scrollBarStyle": {
+      "id": 150,
+      "owner": "ListView",
+      "type": "Enum",
+      "default": "auto",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ],
+      "values": [
+        "auto",
+        "classic",
+        "overlay"
+      ]
+    },
     "scrollBarVisibility": {
       "id": 96,
       "owner": "ListView",
@@ -1662,6 +1683,8 @@
       "bindable": true,
       "animatable": false,
       "affects": [
+        "measure",
+        "arrange",
         "render"
       ],
       "values": [

@@ -245,7 +245,8 @@ Source: `include/lunivect/core/base.h`
   - `gap` (`LNV_PROP_GAP`): `Float` default=`0.0` [min=0.0; flags=bindable] — Spacing between consecutive items in DIP.
   - `selectionMode` (`LNV_PROP_SELECTION_MODE`): `Enum` default=`"single"` [values=none/single/multiple; flags=bindable] — Item selection policy. On RESET with index_of_key, key-remapping preserves up to 4096 selected rows; larger selections degrade to preserving only the primary row (KI-049).
   - `scrollOffset` (`LNV_PROP_SCROLL_OFFSET`): `Point` default=`[0.0, 0.0]` [flags=bindable,animatable] — Current scroll offset in DIP (active axis is y for vertical, x for horizontal).
-  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Main-axis scrollbar display policy.
+  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Whether there is a scrollbar. auto: while there is something to scroll.
+  - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
   - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
 - Events:
   - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when the selected index set changes.
@@ -306,6 +307,8 @@ Source: `include/lunivect/core/base.h`
   - `nameColumnRatio` (`LNV_PROP_NAME_COLUMN_RATIO`): `Float` default=`0.42` [min=0.15; max=0.85; flags=bindable] — Fraction of width allocated to the property name column.
   - `rowHeight` (`LNV_PROP_ROW_HEIGHT`): `Float` default=`28.0` [min=16.0; flags=bindable] — Fixed property row height in DIP.
   - `scrollOffset` (`LNV_PROP_SCROLL_OFFSET`): `Point` default=`[0.0, 0.0]` [flags=bindable,animatable] — Current scroll offset in DIP.
+  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Whether there is a scrollbar. auto: while there is something to scroll.
+  - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
   - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
 - Events:
   - `onPropertyChange` (`LNV_UI_EVENT_PROPERTY_CHANGE`, routing=`bubble`): Raised when a property value is edited through the PropertyGrid.
@@ -351,6 +354,7 @@ Source: `include/lunivect/core/base.h`
   - `scrollX` (`LNV_PROP_SCROLL_X`): `Enum` default=`"none"` [values=none/auto/always; flags=bindable] — Horizontal scrolling policy.
   - `scrollY` (`LNV_PROP_SCROLL_Y`): `Enum` default=`"auto"` [values=none/auto/always; flags=bindable] — Vertical scrolling policy.
   - `scrollOffset` (`LNV_PROP_SCROLL_OFFSET`): `Point` default=`[0.0, 0.0]` [flags=bindable,animatable] — Current scroll offset in DIP.
+  - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
   - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
 - Events:
   - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scrollOffset changes via wheel or lnv_scroll_view_scroll_to (not direct property writes).
@@ -445,7 +449,8 @@ Source: `include/lunivect/core/base.h`
   - `showHeader` (`LNV_PROP_SHOW_HEADER`): `Bool` default=`true` [flags=bindable] — Whether the sticky column header row is visible.
   - `selectionMode` (`LNV_PROP_SELECTION_MODE`): `Enum` default=`"single"` [values=none/single/multiple; flags=bindable] — Row selection policy.
   - `scrollOffset` (`LNV_PROP_SCROLL_OFFSET`): `Point` default=`[0.0, 0.0]` [flags=bindable,animatable] — Current scroll offset in DIP.
-  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Main-axis scrollbar display policy.
+  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Whether there is a scrollbar. auto: while there is something to scroll.
+  - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
   - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
 - Events:
   - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when the selected row set changes.
@@ -481,6 +486,8 @@ Source: `include/lunivect/core/base.h`
   - `acceptTab` (`LNV_PROP_ACCEPT_TAB`): `Bool` default=`false` [flags=bindable] — When true, Tab inserts a tab character instead of moving focus.
   - `minLines` (`LNV_PROP_MIN_LINES`): `Int32` default=`3` [min=1; flags=bindable] — Minimum visible lines for intrinsic height measurement.
   - `maxVisibleLines` (`LNV_PROP_MAX_VISIBLE_LINES`): `Int32` default=`0` [min=0; flags=bindable] — Maximum visible lines for intrinsic height measurement (0 = unconstrained).
+  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Whether there is a scrollbar. auto: while there is something to scroll.
+  - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
   - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
 - Events:
   - `onChange` (`LNV_UI_EVENT_CHANGE`, routing=`bubble`): Raised when committed text changes.
@@ -538,7 +545,8 @@ Source: `include/lunivect/core/base.h`
   - `indent` (`LNV_PROP_INDENT`): `Float` default=`18.0` [min=4.0; flags=bindable] — Horizontal indentation per tree depth level in DIP.
   - `selectionMode` (`LNV_PROP_SELECTION_MODE`): `Enum` default=`"single"` [values=none/single/multiple; flags=bindable] — Tree item selection policy.
   - `scrollOffset` (`LNV_PROP_SCROLL_OFFSET`): `Point` default=`[0.0, 0.0]` [flags=bindable,animatable] — Current scroll offset in DIP.
-  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Main-axis scrollbar display policy.
+  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Whether there is a scrollbar. auto: while there is something to scroll.
+  - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
   - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
 - Events:
   - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when the selected tree item set changes. `primary_index` is the flattened visible row index (`LNV_LIST_NO_INDEX` when empty or not visible).

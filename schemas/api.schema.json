@@ -21967,6 +21967,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_SCROLL_BAR_STYLE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "150u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -22174,6 +22180,24 @@
           "name": "LNV_PROP_PLACEMENT_BOTTOM_CENTER",
           "header": "lunivect/ui_widgets.h",
           "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_BAR_STYLE_AUTO",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_BAR_STYLE_CLASSIC",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_BAR_STYLE_OVERLAY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
           "stability": "stable"
         },
         {
