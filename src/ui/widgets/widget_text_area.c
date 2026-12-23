@@ -2830,12 +2830,18 @@ static void lnv_wta_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         int32_t max_len = lnv_te_prop_int_(self->ui, n, LNV_PROP_MAX_LENGTH, 0);
         char *clean = NULL;
         size_t clean_len = 0u;
-        if (lnv_te_sanitize_utf8_alloc_(self->ui->alloc, s, slen,
-                                        max_len > 0 ? (uint32_t)max_len : 0u,
-                                        LNV_TEXT_AREA_MAX_BYTES, false,
-                                        &clean, &clean_len) == LNV_OK) {
-            if (lnv_wta_apply_splice_(self->ui, st, 0u, st->len,
-                                      clean, clean_len, 0u, 0u, false, LNV_TE_EDIT_OTHER) == LNV_OK) {
+        LnvResult r = LNV_OK;
+        if (slen > 0u) { /* an empty text needs no memory */
+            r = lnv_te_sanitize_utf8_alloc_(self->ui->alloc, s, slen, max_len > 0 ? (uint32_t)max_len : 0u,
+                                            LNV_TEXT_AREA_MAX_BYTES, false, &clean, &clean_len);
+        }
+        if (r == LNV_OK) {
+            /* The caret and the selection stay as far as the new text goes, like in TextField. */
+            r = lnv_wta_apply_splice_(self->ui, st, 0u, st->len, clean != NULL ? clean : "", clean_len,
+                                      (uint32_t)lnv_te_clamp_utf8_boundary_(clean, clean_len, st->caret),
+                                      (uint32_t)lnv_te_clamp_utf8_boundary_(clean, clean_len, st->anchor),
+                                      false, LNV_TE_EDIT_OTHER);
+            if (r == LNV_OK) {
                 lnv_wta_clear_undo_(self->ui->alloc, st);
                 lnv_te_preedit_clear_(&st->preedit);
                 st->prop_text_stale = false;
@@ -2847,8 +2853,9 @@ static void lnv_wta_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
                 }
                 lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
             }
-            lnv_free(self->ui->alloc, clean, clean_len + 1u, 1u);
+            if (clean != NULL) lnv_free(self->ui->alloc, clean, clean_len + 1u, 1u);
         }
+        self->ui->prop_refused = r;
     } else if (prop == LNV_PROP_WORD_WRAP || prop == LNV_PROP_LINE_HEIGHT || prop == LNV_PROP_TAB_SIZE) {
         lnv_wta_heights_clear_(st);
         lnv_wta_invalidate_vis_cache_(st);

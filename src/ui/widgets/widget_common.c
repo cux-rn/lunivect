@@ -426,6 +426,11 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
             const LnvResult lr = lnv_text_layout_create(ui->text, &ld, &tc->layout);
             tc->out_of_memory = lr == LNV_ERR_OUT_OF_MEMORY;
             if (lr != LNV_OK) tc->layout = NULL;
+            if (tc->out_of_memory) { /* the update says so, and the next one tries again */
+                tc->valid = false;
+                ui->layout_error = LNV_ERR_OUT_OF_MEMORY;
+                lnv_ui_mark_node_dirty_handle_(ui, n->self_handle, LNV_UI_DIRTY_MEASURE);
+            }
         }
         if (tc->layout != NULL) {
             lnv_text_layout_metrics(tc->layout, &tm);

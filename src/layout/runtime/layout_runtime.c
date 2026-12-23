@@ -36,6 +36,9 @@ typedef struct LnvLayoutAppliedProp_ {
 #define LNV_LAYOUT_ONETIME_VALUE_    1u
 #define LNV_LAYOUT_ONETIME_FALLBACK_ 2u /* the expression had no value */
 
+/* Instead of rt_text_hash_: the layout had nothing that could be set, and the property has no value of its own. */
+#define LNV_LAYOUT_TEXT_NOT_SET_ 1u
+
 struct LnvLayoutEventSub_ {
     LnvLayoutInstance  *inst;
     LnvNode             ui_node;
@@ -249,13 +252,21 @@ static LnvResult rt_resolve_dep_path_(const LnvAllocator *alloc, const char *raw
     return *out_str != NULL ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;
 }
 
-/* Tells whether a string property still has what the layout set. Never 0. */
+/* Tells whether a string property still has what the layout set. 0: not a string. */
 static uint32_t rt_text_hash_(const LnvValue *v)
 {
     uint32_t h;
     if (v->type != LNV_VALUE_STRING) return 0u;
     h = (uint32_t)lnv_hash_bytes(v->u.str.ptr != NULL ? v->u.str.ptr : "", v->u.str.ptr != NULL ? v->u.str.len : 0u, 0u);
-    return h != 0u ? h : 1u;
+    return h > LNV_LAYOUT_TEXT_NOT_SET_ ? h : LNV_LAYOUT_TEXT_NOT_SET_ + 1u;
+}
+
+/* For a string property whose value could not be set: what tells later that nobody else has set one either. */
+static uint32_t rt_text_hash_as_is_(const LnvUi *ui, LnvNode node, LnvPropId prop)
+{
+    LnvValue v;
+    if (lnv_node_value_source(ui, node, prop) != LNV_SOURCE_LOCAL) return LNV_LAYOUT_TEXT_NOT_SET_;
+    return lnv_ui_prop_as_set_(ui, node, prop, &v) == LNV_OK ? rt_text_hash_(&v) : 0u;
 }
 
 static bool rt_has_nul_(const LnvValue *v)
@@ -703,6 +714,7 @@ static LnvResult eval_slot_prop_or_tr_(LnvLayoutInstance *inst, LnvLayoutBindSlo
             rt_notify_eval_error_(inst, slot, er, inst->vm.err_msg);
             if (inst->destroying || inst->destroy_pending) return LNV_ERR_NOT_FOUND;
         }
+        if (er == LNV_ERR_OUT_OF_MEMORY && inst->retranslating) return LNV_ERR_NOT_FOUND; /* it keeps its text */
         if (bc->has_fallback && bc->fallback_val_idx < slot->doc->sema->val_count) {
             LnvResult fr = lnv_layout_sema_val_to_ui_(slot->doc->sema, &slot->doc->sema->vals[bc->fallback_val_idx],
                                                       slot->prop_info.type, &slot->prop_info,
@@ -1376,6 +1388,15 @@ typedef struct LnvLayoutPrepProp_ {
     LnvLayoutBindSlot_ *slot;
 } LnvLayoutPrepProp_;
 
+static void layout_emit_not_settable_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc, const LnvlSemaPropAssign *pa,
+                                      LnvNode ui_node, LnvPropId pid)
+{
+    char msg[192];
+    (void)snprintf(msg, sizeof(msg), "property '%s' not applicable or invalid value; skipped (RFC-0015 §4.3)",
+                   rt_doc_str_(doc, doc->sema->syms[pa->sym_prop].name_str));
+    layout_emit_prop_diag_(inst, ui_node, pid, LNV_ERR_INVALID_ARGUMENT, msg);
+}
+
 static LnvResult apply_onetime_binding_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in,
                                         const LnvLayoutDoc *doc, LnvPropId prop_id,
                                         const LnvPropertyInfo *pinfo, uint32_t bcod_idx,
@@ -1412,10 +1433,11 @@ static LnvResult apply_onetime_binding_(LnvLayoutInstance *inst, LnvLayoutInstNo
         }
     }
     if (r == LNV_ERR_OUT_OF_MEMORY) inst->retranslate_oom = true;
-    out_applied->onetime = LNV_LAYOUT_ONETIME_FALLBACK_;
     if (r != LNV_ERR_NOT_FOUND && inst->on_eval_error != NULL) {
         inst->on_eval_error(inst->eval_error_user, in->ui_node, prop_id, r, err_msg);
     }
+    if (r == LNV_ERR_OUT_OF_MEMORY && inst->retranslating) return LNV_OK; /* it keeps its text */
+    out_applied->onetime = LNV_LAYOUT_ONETIME_FALLBACK_;
     if (bc->has_fallback && bc->fallback_val_idx < doc->sema->val_count) {
         if (lnv_layout_sema_val_to_ui_ex_(doc->sema, &doc->sema->vals[bc->fallback_val_idx], pinfo->type, pinfo,
                                           inst->ui, in->ui_node, lnv_ui_effective_theme_(inst->ui, in->ui_node),
@@ -1430,6 +1452,9 @@ static LnvResult apply_onetime_binding_(LnvLayoutInstance *inst, LnvLayoutInstNo
             if (r == LNV_OK) out_applied->text_hash = hash;
             return r;
         }
+    }
+    if (pinfo->type == LNV_VALUE_STRING && out_applied->text_hash == 0u) {
+        out_applied->text_hash = rt_text_hash_as_is_(inst->ui, in->ui_node, prop_id);
     }
     return LNV_OK;
 }
@@ -1991,7 +2016,12 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                                                           inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
                                                           &inst->tr_scratch, &fval) == LNV_OK) {
                             slot->fallback_hash = rt_text_hash_(&fval);
-                            (void)lnv_node_set(inst->ui, in->ui_node, pid, &fval);
+                            r = lnv_node_set(inst->ui, in->ui_node, pid, &fval);
+                            if (r == LNV_ERR_INVALID_ARGUMENT && fval.type == LNV_VALUE_STRING) {
+                                slot->fallback_hash = rt_text_hash_as_is_(inst->ui, in->ui_node, pid);
+                                layout_emit_not_settable_(inst, doc, &doc->sema->prop_assigns[sn->prop_start + i],
+                                                          in->ui_node, pid);
+                            }
                         }
                         r = LNV_OK;
                     } else {
@@ -2041,13 +2071,15 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                     r = lnv_node_set(inst->ui, in->ui_node, pid, &prep[i].val);
                 }
                 if (r == LNV_ERR_INVALID_ARGUMENT) {
-                    char dmsg[192];
-                    const LnvlSemaPropAssign *pa = &doc->sema->prop_assigns[sn->prop_start + i];
-                    const char *pname = rt_doc_str_(doc, doc->sema->syms[pa->sym_prop].name_str);
-                    snprintf(dmsg, sizeof(dmsg),
-                             "property '%s' not applicable or invalid value; skipped (RFC-0015 §4.3)", pname);
-                    layout_emit_prop_diag_(inst, in->ui_node, pid, r, dmsg);
+                    layout_emit_not_settable_(inst, doc, &doc->sema->prop_assigns[sn->prop_start + i], in->ui_node, pid);
                     new_props[np_idx].prop_id = 0u;
+                    if (prep[i].text_hash != 0u) { /* it may be right in another language */
+                        new_props[np_idx].prop_id = pid;
+                        new_props[np_idx].text_hash = rt_text_hash_as_is_(inst->ui, in->ui_node, pid);
+                        new_props[np_idx].val_doc = doc;
+                        new_props[np_idx].val_idx = prep[i].val_or_bcod;
+                        new_props[np_idx].is_binding = false;
+                    }
                     np_idx++;
                     r = LNV_OK;
                     continue;
@@ -2850,15 +2882,16 @@ static LnvResult comp_eval_params_(LnvLayoutInstance *inst, const LnvLayoutDoc *
                                                  LNV_ALIGNOF(LnvGradientStop *));
     ptracks = (LnvGridTrack **)lnv_alloc_array(inst->alloc, comp->param_count, sizeof(LnvGridTrack *),
                                                LNV_ALIGNOF(LnvGridTrack *));
+    /* Before anything can fail: inst_free_param_arrays_ reads them. */
+    if (pvals != NULL) memset(pvals, 0, (size_t)comp->param_count * sizeof(LnvValue));
+    if (pstrs != NULL) memset(pstrs, 0, (size_t)comp->param_count * sizeof(char *));
+    if (pstops != NULL) memset(pstops, 0, (size_t)comp->param_count * sizeof(LnvGradientStop *));
+    if (ptracks != NULL) memset(ptracks, 0, (size_t)comp->param_count * sizeof(LnvGridTrack *));
     if (pvals == NULL || praw_idxs == NULL || pstrs == NULL || pstops == NULL || ptracks == NULL) {
         inst_free_param_arrays_(inst->alloc, pvals, praw_idxs, pstrs, pstops, ptracks, comp->param_count);
         return LNV_ERR_OUT_OF_MEMORY;
     }
-    memset(pvals, 0, (size_t)comp->param_count * sizeof(LnvValue));
     for (i = 0u; i < comp->param_count; ++i) praw_idxs[i] = UINT32_MAX;
-    memset(pstrs, 0, (size_t)comp->param_count * sizeof(char *));
-    memset(pstops, 0, (size_t)comp->param_count * sizeof(LnvGradientStop *));
-    memset(ptracks, 0, (size_t)comp->param_count * sizeof(LnvGridTrack *));
     for (i = 0u; i < comp->param_count; ++i) {
         const LnvlSemaCompParam *cp = &doc->sema->comp_params[comp->param_start + i];
         const uint32_t chosen_val = comp_param_val_idx_(doc, sn, cp);
@@ -3570,7 +3603,8 @@ static bool inst_text_is_ours_(LnvLayoutInstance *inst, const LnvLayoutInstNode_
     LnvValue cur;
     LnvResult r;
     if (hash == 0u || lnv_ui_property_info(inst->ui, prop, out_info) != LNV_OK) return false;
-    r = lnv_node_get(inst->ui, in->ui_node, prop, &cur);
+    if (hash == LNV_LAYOUT_TEXT_NOT_SET_) return lnv_node_value_source(inst->ui, in->ui_node, prop) != LNV_SOURCE_LOCAL;
+    r = lnv_ui_prop_as_set_(inst->ui, in->ui_node, prop, &cur);
     if (r == LNV_ERR_OUT_OF_MEMORY) inst_tr_failed_(inst, in->ui_node, prop, r);
     return r == LNV_OK && rt_text_hash_(&cur) == hash &&
            (prop != LNV_PROP_TEXT || !lnv_ui_text_is_being_edited_(inst->ui, in->ui_node));
@@ -3667,7 +3701,7 @@ static bool inst_retranslate_rec_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *i
                    (s->kind == LNV_LAYOUT_BIND_KIND_PROP && (fallback_tr || (bc->param_mask & tr_params) != 0u))) {
             LnvResult r;
             if (lnv_ui_text_was_typed_(inst->ui, s->ui_node, s->prop_id)) continue;
-            if (s->kind == LNV_LAYOUT_BIND_KIND_TR) s->last_eval_err = LNV_OK; /* a failure is one for this language */
+            s->last_eval_err = LNV_OK; /* a failure is one for this language */
             r = lnv_ui_binding_refresh_(inst->ui, s->ui_bind_sub);
             if (inst->destroying || inst->destroy_pending) return false;
             if (r != LNV_OK) inst_tr_failed_(inst, s->ui_node, s->prop_id, r);

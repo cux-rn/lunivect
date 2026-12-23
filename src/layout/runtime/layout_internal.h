@@ -160,5 +160,6 @@ extern LnvResult lnv_ui_mutable_(LnvUi *ui, const char *what);
 extern LnvResult lnv_ui_binding_refresh_(LnvUi *ui, LnvSubscription binding);
 extern bool lnv_ui_text_is_being_edited_(const LnvUi *ui, LnvNode node);
 extern bool lnv_ui_text_was_typed_(const LnvUi *ui, LnvNode node, LnvPropId prop);
+extern LnvResult lnv_ui_prop_as_set_(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out);
 
 #endif /* LUNIVECT_LAYOUT_RUNTIME_INTERNAL_H */

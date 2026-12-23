@@ -903,6 +903,103 @@ static void test_tp_out_of_memory(void)
     LNV_CHECK(lost);
 }
 
+/* A frame without memory for the layout says so, and the next frame has the text. */
+static void test_tp_layout_out_of_memory(void)
+{
+    static const LnvWidgetClassId cls[] = {LNV_WIDGET_TEXT, LNV_WIDGET_BUTTON, LNV_WIDGET_CHECK_BOX, LNV_WIDGET_TEXT_FIELD};
+    size_t c;
+    for (c = 0u; c < sizeof(cls) / sizeof(cls[0]); ++c) {
+        int64_t at;
+        bool done = false;
+        int failed = 0;
+        for (at = 0; at < 200 && !done; ++at) {
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+            LnvAllocStats st0, st1;
+            LnvVec2 want;
+            LnvResult r;
+            LnvNode t;
+            TpEnv_ e;
+            LNV_REQUIRE(tp_init_(&e, true));
+            t = tp_add_(&e, cls[c], LNV_PROP_TEXT, "11");
+            LNV_CHECK_OK(lnv_node_set_float(e.ui, t, LNV_PROP_LETTER_SPACING, 3.0f));
+            tp_pump_(&e);
+            want = tp_measured_(&e, t);
+            LNV_CHECK_OK(lnv_node_set_float(e.ui, t, LNV_PROP_LETTER_SPACING, 1.0f));
+            tp_pump_(&e);
+            LNV_CHECK_OK(lnv_node_set_float(e.ui, t, LNV_PROP_LETTER_SPACING, 3.0f));
+            e.t += 16000000LL;
+            fi.width = 800.0f;
+            fi.height = 600.0f;
+            fi.content_scale = 1.0f;
+            fi.time_ns = e.t;
+            lnv_tracking_allocator_stats(&e.tr, &st0);
+            lnv_tracking_allocator_fail_after(&e.tr, at);
+            r = lnv_ui_begin_frame(e.ui, &fi);
+            if (r == LNV_OK) r = lnv_ui_update(e.ui);
+            lnv_tracking_allocator_fail_after(&e.tr, -1);
+            lnv_tracking_allocator_stats(&e.tr, &st1);
+            done = st0.failed_count == st1.failed_count;
+            if (!done) failed++;
+            if (cls[c] != LNV_WIDGET_TEXT_FIELD && r != (done ? LNV_OK : LNV_ERR_OUT_OF_MEMORY)) {
+                lnv_test_failf(__FILE__, __LINE__, "class %u, allocation %d: %d", (unsigned)cls[c], (int)at, (int)r);
+            }
+            tp_pump_(&e);
+            if (fabsf(tp_measured_(&e, t).x - want.x) > 0.01f || fabsf(tp_measured_(&e, t).y - want.y) > 0.01f) {
+                lnv_test_failf(__FILE__, __LINE__, "class %u, allocation %d: %g wide, not %g", (unsigned)cls[c], (int)at,
+                               (double)tp_measured_(&e, t).x, (double)want.x);
+            }
+            tp_done_(&e);
+        }
+        LNV_CHECK(done && failed >= 5);
+    }
+}
+
+/* A TextArea copies its text. If it cannot, nothing has changed, and the same call works as soon as there is memory. */
+static void test_tp_text_area_out_of_memory(void)
+{
+    static const char old_text[] = "old", new_text[] = "a new text that is longer\nand has two lines";
+    int existed;
+    for (existed = 0; existed < 2; ++existed) {
+        int64_t at;
+        bool done = false;
+        int failed = 0;
+        for (at = 0; at < 60 && !done; ++at) {
+            const char *before = existed == 1 ? old_text : "";
+            LnvResult r;
+            LnvNode a;
+            TpEnv_ e;
+            LNV_REQUIRE(tp_init_(&e, true));
+            a = tp_add_(&e, LNV_WIDGET_TEXT_AREA, LNV_PROP_TEXT, existed == 1 ? old_text : NULL);
+            tp_pump_(&e);
+            lnv_tracking_allocator_fail_after(&e.tr, at);
+            r = lnv_node_set_string(e.ui, a, LNV_PROP_TEXT, new_text);
+            lnv_tracking_allocator_fail_after(&e.tr, -1);
+            done = r == LNV_OK;
+            if (!done) {
+                failed++;
+                LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+                LNV_CHECK_EQ_INT((int)lnv_node_value_source(e.ui, a, LNV_PROP_TEXT),
+                                 existed == 1 ? LNV_SOURCE_LOCAL : LNV_SOURCE_DEFAULT);
+            }
+            if (strcmp(lnv_node_get_string(e.ui, a, LNV_PROP_TEXT, NULL), done ? new_text : before) != 0) {
+                lnv_test_failf(__FILE__, __LINE__, "allocation %d: %d, \"%s\"", (int)at, (int)r,
+                               lnv_node_get_string(e.ui, a, LNV_PROP_TEXT, NULL));
+            }
+            LNV_CHECK_OK(lnv_node_set_string(e.ui, a, LNV_PROP_TEXT, new_text));
+            LNV_CHECK(strcmp(lnv_node_get_string(e.ui, a, LNV_PROP_TEXT, NULL), new_text) == 0);
+            tp_pump_(&e);
+            /* An empty text needs no memory. */
+            LNV_CHECK(lnv_node_get_string(e.ui, a, LNV_PROP_TEXT, NULL)[0] != '\0');
+            lnv_tracking_allocator_fail_after(&e.tr, 0);
+            LNV_CHECK_OK(lnv_node_clear(e.ui, a, LNV_PROP_TEXT));
+            lnv_tracking_allocator_fail_after(&e.tr, -1);
+            LNV_CHECK(lnv_node_get_string(e.ui, a, LNV_PROP_TEXT, NULL)[0] == '\0');
+            tp_done_(&e);
+        }
+        LNV_CHECK(done && failed >= 2);
+    }
+}
+
 /* There are fewer than 65535 entries. Whoever comes too late has none, and is laid out with the values of the properties. */
 static void test_tp_table_full(void)
 {
@@ -1568,6 +1665,8 @@ LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.style_and_animation", test_tp_style_and_animation},
     {"ui.text.shared_entries", test_tp_shared_entries},
     {"ui.text.out_of_memory", test_tp_out_of_memory},
+    {"ui.text.layout_out_of_memory", test_tp_layout_out_of_memory},
+    {"ui.text.text_area_out_of_memory", test_tp_text_area_out_of_memory},
     {"ui.text.table_full", test_tp_table_full},
     {"ui.text.extreme_spacing", test_tp_extreme_spacing},
     {"ui.text.fit_width", test_tp_fit_width},

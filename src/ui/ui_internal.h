@@ -608,6 +608,7 @@ struct LnvUi {
     LnvVec layout_grid_tracks;   /* monotonic LnvUiGridTrackCalc_ scratch stack (mark/rewind) */
     LnvVec layout_grid_cells;    /* monotonic LnvUiGridCell_ scratch stack (mark/rewind) */
     LnvResult layout_error;      /* sticky error (e.g. OOM) propagated out of lnv_uilay_run_ */
+    LnvResult prop_refused;      /* set by property_changed of a widget that cannot take the value: lnv_node_set undoes it */
     bool layout_shared_grew;     /* set during pass 1 if any shared track group increased */
     bool layout_shared_dirty;    /* set when a Grid with shared_group tracks was dirtied */
     float layout_last_scale;     /* last content_scale used for main viewport layout measure cache */

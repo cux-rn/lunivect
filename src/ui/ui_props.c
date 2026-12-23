@@ -659,6 +659,43 @@ bool lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *
     return lnv_ui_get_node_(ui, node_h) != NULL;
 }
 
+LnvResult lnv_ui_prop_as_set_(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out);
+
+/* The value that has been set, where lnv_node_get tells what the widget has made of it: a TextArea cuts its text at
+ * maxLength. After the user has typed it is what is there now, in both. */
+LnvResult lnv_ui_prop_as_set_(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    if (n != NULL && prop == LNV_PROP_TEXT && n->widget_id == LNV_WIDGET_TEXT_AREA &&
+        ui->text_area_prop_text_stale != NULL && !ui->text_area_prop_text_stale(ui, n)) {
+        const LnvUiOwnPropSlot_ *slot = lnv_uiprop_find_own_(n, prop);
+        if (slot != NULL) {
+            lnv_uival_materialize_(ui, &slot->value, out);
+            return LNV_OK;
+        }
+    }
+    return lnv_node_get(ui, node, prop, out);
+}
+
+/* The widget has refused the value with the number `write_seq`: back to `old`, which it takes over; NULL: there was none. */
+static void lnv_uiprop_take_back_(LnvUi *ui, LnvNode node, LnvPropId prop_id, uint32_t write_seq, LnvUiOwnPropSlot_ *old)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiPropEntry_ *prop = lnv_uireg_prop_by_id_(ui, prop_id);
+    LnvUiOwnPropSlot_ *slot = n != NULL ? lnv_uiprop_find_own_(n, prop_id) : NULL;
+    if (slot == NULL || prop == NULL || slot->write_seq != write_seq) { /* a handler has set or cleared it since */
+        if (old != NULL) lnv_uival_free_(ui, &old->value);
+        return;
+    }
+    if (old == NULL) {
+        lnv_uiprop_clear_own_(ui, n, prop, false);
+        return;
+    }
+    lnv_uival_free_(ui, &slot->value);
+    *slot = *old;
+    lnv_uiprop_refresh_hot_prop_(ui, n, prop);
+}
+
 LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValueSource layer,
                               const LnvValue *val, bool notify_widget)
 {
@@ -669,7 +706,8 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     bool existed;
     uint32_t old_sem_states = 0u;
     bool had_old_sem = false;
-    LnvUiStoredVal_ replaced; /* `val` may borrow from the old value: free it last */
+    LnvUiOwnPropSlot_ replaced; /* `val` may borrow from the old value: free it last */
+    uint32_t write_seq;
 
     LnvPropId prop_id = prop->id;
     memset(&replaced, 0, sizeof(replaced));
@@ -730,12 +768,12 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
             return LNV_ERR_OUT_OF_MEMORY;
         }
     } else {
-        replaced = slot->value;
+        replaced = *slot;
     }
 
     slot->value = incoming;
     slot->source = (uint8_t)layer;
-    slot->write_seq = ++ui->write_seq;
+    slot->write_seq = write_seq = ++ui->write_seq;
     lnv_uiprop_refresh_hot_prop_(ui, n, prop);
 
     {
@@ -744,9 +782,21 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
         lnv_ui_mark_node_dirty_(ui, n, d);
     }
     /* property_changed and semantics callbacks may destroy the node or grow tables: look `n` up by handle. */
-    if (notify_widget && !lnv_uiprop_notify_widget_(ui, n, prop_id)) {
-        lnv_uival_free_(ui, &replaced);
-        return LNV_OK;
+    if (notify_widget) {
+        const LnvResult outer = ui->prop_refused; /* a handler may set properties in here */
+        bool alive;
+        ui->prop_refused = LNV_OK;
+        alive = lnv_uiprop_notify_widget_(ui, n, prop_id);
+        r = ui->prop_refused;
+        ui->prop_refused = outer;
+        if (!alive) {
+            lnv_uival_free_(ui, &replaced.value);
+            return LNV_OK;
+        }
+        if (r != LNV_OK) {
+            lnv_uiprop_take_back_(ui, node_h, prop_id, write_seq, existed ? &replaced : NULL);
+            return r;
+        }
     }
     lnv_uisem_on_prop_changed_(ui, node_h, prop_id, had_old_sem, old_sem_states);
     n = lnv_ui_get_node_(ui, node_h);
@@ -755,7 +805,7 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
         (n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
         lnv_uibind_on_prop_set_(ui, node_h, prop_id, val);
     }
-    lnv_uival_free_(ui, &replaced);
+    lnv_uival_free_(ui, &replaced.value);
     return LNV_OK;
 }
 
