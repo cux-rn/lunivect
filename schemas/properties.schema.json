@@ -29,6 +29,7 @@
     "accessibleName",
     "allowClose",
     "allowFloating",
+    "autoHideOnNativeAppMenu",
     "background",
     "borderBrush",
     "borderThickness",
@@ -116,6 +117,7 @@
     "showCloseButton",
     "showDescriptions",
     "showHeader",
+    "showMnemonics",
     "showSubtitles",
     "smoothScroll",
     "source",
@@ -498,6 +500,22 @@
       "animatable": false,
       "affects": [
         "render"
+      ]
+    },
+    "autoHideOnNativeAppMenu": {
+      "id": 147,
+      "owner": "MenuBar",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render",
+        "semantics"
       ]
     },
     "background": {
@@ -1838,6 +1856,24 @@
         "render"
       ]
     },
+    "showMnemonics": {
+      "id": 148,
+      "owner": "MenuBar",
+      "type": "Enum",
+      "default": "auto",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ],
+      "values": [
+        "auto",
+        "always",
+        "never"
+      ]
+    },
     "showSubtitles": {
       "id": 116,
       "owner": "VideoView",
@@ -2028,9 +2064,9 @@
     },
     "tabIndex": {
       "id": 69,
-      "owner": "Node",
+      "owner": "MenuBar",
       "type": "Int32",
-      "default": 0,
+      "default": -1,
       "attached": false,
       "inherits": false,
       "bindable": true,
