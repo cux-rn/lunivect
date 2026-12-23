@@ -1315,6 +1315,9 @@ bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t in
 /* widgets/widget_video_view.c (RFC-0019 §6.1) */
 LnvRect lnv_wvv_compute_fit_rect_(LnvRect cr, float nat_w, float nat_h, uint32_t fit);
 
+/* Whether an input method has a text in this TextField that is not part of its `text` yet */
+bool lnv_uitf_is_composing_(const LnvUi *ui, LnvNode node);
+
 /* widgets/widget_text_area.c (internal test/fuzz hooks, T5-UI-05) */
 LnvResult lnv_text_area_set_undo_budget_for_test_(LnvUi *ui, LnvNode node, size_t max_bytes);
 LnvResult lnv_text_area_verify_for_test_(const LnvUi *ui, LnvNode node);
