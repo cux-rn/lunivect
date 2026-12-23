@@ -144,6 +144,28 @@ typedef struct LnvUiClassPropDefault_ {
  * exactly this class, not for classes derived from it. Every function may be NULL. */
 struct LnvUiNode_;
 
+/* Where a widget has its scrollbars; [0]: the one that moves the content along x. The coordinates are node-local. */
+typedef struct LnvUiScrollBars_ {
+    LnvRect area[2];            /* the bar is inside, at the bottom edge (x) or the right edge (y) */
+    double  view[2];            /* how much of the content is visible, DIP */
+    bool    shown[2];
+    bool    from_end[2];        /* the thumb is at the far end while nothing is scrolled (right to left) */
+    bool    overlay;            /* over the content, only while it is used; else in room that the widget leaves */
+    bool    always[2];          /* an overlay bar that does not go away */
+    LnvCornerRadii outline;     /* of the widget: a track that reaches a corner is as round as that */
+} LnvUiScrollBars_;
+
+/* A scrollbar that the pointer holds. */
+typedef struct LnvUiBarDrag_ {
+    LnvNode  node;              /* id 0: none */
+    uint64_t pointer_id;
+    int      axis;
+    int      page;              /* 0: the thumb is dragged; -1, 1: pages back or on for as long as the button is down */
+    float    point;             /* of the pointer, on the axis */
+    float    grip;              /* from the start of the thumb to where it was taken */
+    int64_t  page_at_ns;        /* INT64_MIN: from the next step on */
+} LnvUiBarDrag_;
+
 /* How far the content of a scrolling widget can still go: DIP, x and y, never negative. */
 typedef struct LnvUiScrollRange_ {
     double back[2];             /* towards the start */
@@ -167,6 +189,8 @@ typedef struct LnvUiClassHooks_ {
     void (*scroll_by)(LnvUi *ui, LnvNode node, LnvVec2 delta);
     /* A motion for the row that the widget was asked to show (`wants_goal`) has come to its end. */
     void (*scroll_arrived)(LnvUi *ui, LnvNode node);
+    /* Needs the two above. ui_scrollbar.c draws the bars over everything else and handles the pointer on them. */
+    void (*scroll_bars)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvUiScrollBars_ *out);
 } LnvUiClassHooks_;
 
 typedef struct LnvUiClassEntry_ {
@@ -585,6 +609,10 @@ struct LnvUi {
     LnvNode scroll_mover;        /* the widget that the step is moving, until it has moved */
     uint32_t scroll_write_depth; /* > 0: scrollOffset is written by the widget itself */
     bool scroll_in_step;
+    LnvVec bar_fades;            /* LnvUiBarFade_ */
+    LnvUiBarDrag_ bar_drag;
+    LnvNode bar_hover;           /* the widget with the pointer on one of its scrollbars */
+    int bar_hover_axis;
 
     /* Events, subscriptions, commands, timers, focus & gestures (RFC-0011 §7) */
     LnvHandleTable subs;         /* payload: LnvUiSubEntry_, tag: LNV_HANDLE_TAG_UI_SUBSCRIPTION */
@@ -944,8 +972,8 @@ LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
 /* ui_scroll.c (RFC-0037 §3) */
 void lnv_uiscroll_init_(LnvUi *ui);
 void lnv_uiscroll_destroy_(LnvUi *ui);
-/* The wheel event `wheel` moves the content by `delta` DIP (positive = towards the end), with the next step. False if it
- * is going to the end of its range already: then the event is for the view around it. */
+/* The wheel event `wheel` (NULL: a click beside the thumb) moves the content by `delta` DIP (positive = towards the end),
+ * with the next step. False if it is going to the end of its range already: then the event is for the view around it. */
 bool lnv_uiscroll_add_(LnvUi *ui, LnvNode node, LnvVec2 delta, const LnvEvent *wheel);
 /* Send the content `delta` DIP from where it is, smoothly. False if that is not possible: move it at once.
  * `has_goal`: LnvUiScrollRange_.goal says in each step how far there is still to go. */
@@ -959,6 +987,25 @@ bool lnv_uiscroll_write_(LnvUi *ui, LnvNode node, LnvVec2 offset);
 void lnv_uiscroll_on_set_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *pe, const LnvValue *val);
 void lnv_uiscroll_step_(LnvUi *ui);
 bool lnv_uiscroll_needs_frame_(const LnvUi *ui);
+/* How far the motion of `node` still has to go along `axis`; 0 without one. */
+double lnv_uiscroll_left_(LnvUi *ui, LnvNode node, int axis);
+
+/* ui_scrollbar.c (RFC-0037 §4) */
+void lnv_uisb_init_(LnvUi *ui);
+void lnv_uisb_destroy_(LnvUi *ui);
+/* For widgets: whether their bars are overlay bars, and whether there is a bar. */
+bool lnv_uisb_overlay_(const LnvUi *ui, const LnvUiNode_ *n, bool by_default);
+bool lnv_uisb_wanted_(const LnvUi *ui, const LnvUiNode_ *n, bool overflows);
+bool lnv_uisb_hit_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 pt);
+bool lnv_uisb_hovers_(const LnvUi *ui, LnvNode node);
+void lnv_uisb_use_(LnvUi *ui, LnvNode node);              /* show the overlay bars of this widget for a while */
+void lnv_uisb_pointer_over_(LnvUi *ui, LnvNode hit);
+bool lnv_uisb_holds_(const LnvUi *ui, uint64_t pointer_id); /* a bar is dragged with it */
+void lnv_uisb_end_drag_(LnvUi *ui);                         /* only while one is */
+bool lnv_uisb_event_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiEvent *ev); /* true: not for the widget */
+void lnv_uisb_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas);
+void lnv_uisb_step_(LnvUi *ui);
+bool lnv_uisb_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns);
 
 /* ui_events.c */
 LnvResult lnv_uiev_init_(LnvUi *ui);
@@ -966,6 +1013,8 @@ void lnv_uiev_destroy_(LnvUi *ui);
 void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent);
 void lnv_uiev_fire_timers_(LnvUi *ui);
+void lnv_uiev_refresh_cursor_(LnvUi *ui);
+bool lnv_uiev_has_captured_(const LnvUi *ui, LnvNode node, uint64_t pointer_id);
 void lnv_uiev_process_queue_(LnvUi *ui);
 /* How far a wheel event moves the content, in DIP; positive = towards the end. `viewport` (0 = unknown) limits what one
  * event of a notched wheel can do. */

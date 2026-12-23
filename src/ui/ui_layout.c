@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_internal.h"
+#include "widgets/widget_common.h"
 
 #include <float.h>
 #include <math.h>
@@ -19,6 +20,10 @@ typedef struct LnvUiSharedTrackGroup_ {
 typedef struct LnvUiScrollViewState_ {
     LnvVec2 viewport_size;
     LnvVec2 content_size;
+    LnvRect inner;               /* node-local: the viewport and the room for the bars; for overlay bars, the box
+                                  * inside the border, as they belong into the padding */
+    bool bars[2];                /* x, y */
+    bool overlay;
 } LnvUiScrollViewState_;
 
 /* Reserve `n` contiguous slots on a UI-owned monotonic scratch stack (zero per-frame allocs once warmed,
@@ -1482,11 +1487,17 @@ static LnvVec2 lnv_scroll_get_offset_(const LnvUi *ui, const LnvUiNode_ *n)
     return v.type == LNV_VALUE_POINT ? v.u.vec2 : lnv_vec2(0.0f, 0.0f);
 }
 
+/* A class derived from ScrollView has a state of its own in the place of this one. */
+static LnvUiScrollViewState_ *lnv_scroll_state_(const LnvUiNode_ *n)
+{
+    return n != NULL && n->widget_id == LNV_WIDGET_SCROLL_VIEW ? (LnvUiScrollViewState_ *)n->widget_state : NULL;
+}
+
 static LnvMeasureResult lnv_scroll_measure_(const LnvWidgetSelf *self, LnvConstraints c)
 {
     LnvUi *ui = self->ui;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
-    LnvUiScrollViewState_ *sv = (LnvUiScrollViewState_ *)self->state;
+    LnvUiScrollViewState_ *sv = lnv_scroll_state_(n);
     LnvMeasureResult out = {lnv_vec2(0.0f, 0.0f), NAN};
     uint32_t sx, sy;
     LnvConstraints cc;
@@ -1509,37 +1520,105 @@ static LnvMeasureResult lnv_scroll_measure_(const LnvWidgetSelf *self, LnvConstr
     return out;
 }
 
+static LnvThickness lnv_scroll_border_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_BORDER_THICKNESS);
+    LnvThickness out = lnv_thickness(0.0f, 0.0f, 0.0f, 0.0f);
+    LnvValue v;
+    if (p == NULL) return out;
+    (void)lnv_uiprop_eval_(ui, n, p, &v);
+    if (v.type != LNV_VALUE_THICKNESS) return out;
+    out.left = fmaxf(0.0f, v.u.thickness.left);
+    out.top = fmaxf(0.0f, v.u.thickness.top);
+    out.right = fmaxf(0.0f, v.u.thickness.right);
+    out.bottom = fmaxf(0.0f, v.u.thickness.bottom);
+    return out;
+}
+
 static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
 {
     LnvUi *ui = self->ui;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
-    LnvUiScrollViewState_ *sv = (LnvUiScrollViewState_ *)self->state;
+    LnvUiScrollViewState_ *sv = lnv_scroll_state_(n), derived;
+    LnvUiNode_ *cn;
     uint32_t sx, sy;
-    LnvVec2 off;
-    float cw, ch_s, max_x, max_y;
+    LnvVec2 off, size;
+    float space, pad = 0.0f, max_x, max_y;
     if (n == NULL) return;
-    if (sv != NULL) sv->viewport_size = lnv_vec2(r.w, r.h);
-    if (n->first_child.id == 0u) return;
-
+    if (sv == NULL) { /* no bars, but the content is laid out */
+        memset(&derived, 0, sizeof(derived));
+        sv = &derived;
+    }
     sx = lnv_lay_prop_enum_(ui, n, LNV_PROP_SCROLL_X, 0u);
     sy = lnv_lay_prop_enum_(ui, n, LNV_PROP_SCROLL_Y, 1u);
-    {
-        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, n->first_child);
-        if (cn == NULL) return;
-        cw = (sx != 0u) ? fmaxf(r.w, cn->layout.measured.size.x) : r.w;
-        ch_s = (sy != 0u) ? fmaxf(r.h, cn->layout.measured.size.y) : r.h;
-        if (ui->ime_scroll_node.id == n->self_handle.id && ui->ime_scroll_pad_bottom > 0.0f) {
-            ch_s += ui->ime_scroll_pad_bottom;
-        }
-        if (sv != NULL) sv->content_size = lnv_vec2(cw, ch_s);
+    cn = lnv_ui_get_node_(ui, n->first_child);
+    size = cn != NULL ? cn->layout.measured.size : lnv_vec2(0.0f, 0.0f);
+    if (ui->ime_scroll_node.id == n->self_handle.id && ui->ime_scroll_pad_bottom > 0.0f) pad = ui->ime_scroll_pad_bottom;
+
+    sv->inner = r;
+    sv->overlay = sv == &derived || lnv_uisb_overlay_(ui, n, true);
+    if (sv->overlay) {
+        LnvThickness border = lnv_scroll_border_(ui, n);
+        sv->inner = lnv_rect(border.left, border.top, fmaxf(0.0f, n->layout.bounds.w - border.left - border.right),
+                             fmaxf(0.0f, n->layout.bounds.h - border.top - border.bottom));
     }
-    max_x = fmaxf(0.0f, cw - r.w);
-    max_y = fmaxf(0.0f, ch_s - r.h);
+    space = sv->overlay ? 0.0f : LNV_W_SCROLLBAR_THICKNESS;
+    sv->bars[1] = sy == 2u || (sy == 1u && size.y + pad > r.h + 0.5f);
+    sv->bars[0] = sx == 2u || (sx == 1u && size.x > r.w - (sv->bars[1] ? space : 0.0f) + 0.5f);
+    if (sv->bars[0] && sy == 1u && size.y + pad > r.h - space + 0.5f) sv->bars[1] = true; /* one bar may need the other */
+    if (sv->bars[1]) r.w = fmaxf(0.0f, r.w - space);
+    if (sv->bars[0]) r.h = fmaxf(0.0f, r.h - space);
+    sv->viewport_size = lnv_vec2(r.w, r.h);
+    if (cn == NULL) return;
+    if (space > 0.0f && ((sv->bars[1] && sx == 0u) || (sv->bars[0] && sy == 0u))) {
+        LnvConstraints cc; /* what cannot scroll has to fit beside the bar */
+        cc.min_width = 0.0f;
+        cc.min_height = 0.0f;
+        cc.max_width = sx != 0u ? INFINITY : r.w;
+        cc.max_height = sy != 0u ? INFINITY : r.h;
+        size = lnv_uilay_measure_node_(ui, cn, cc).size;
+    }
+    size.x = (sx != 0u) ? fmaxf(r.w, size.x) : r.w;
+    size.y = ((sy != 0u) ? fmaxf(r.h, size.y) : r.h) + pad;
+    sv->content_size = size;
+    max_x = fmaxf(0.0f, size.x - r.w);
+    max_y = fmaxf(0.0f, size.y - r.h);
     off = lnv_scroll_get_offset_(ui, n);
     off.x = lnv_lay_clamp_(off.x, 0.0f, max_x);
     off.y = lnv_lay_clamp_(off.y, 0.0f, max_y);
 
-    lnv_widget_arrange_child(self, n->first_child, lnv_rect(r.x - off.x, r.y - off.y, cw, ch_s));
+    lnv_widget_arrange_child(self, n->first_child, lnv_rect(r.x - off.x, r.y - off.y, size.x, size.y));
+}
+
+static void lnv_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollBars_ *out)
+{
+    const LnvUiScrollViewState_ *sv = (const LnvUiScrollViewState_ *)n->widget_state;
+    int a;
+    if (sv == NULL) return;
+    for (a = 0; a < 2; ++a) {
+        out->shown[a] = sv->bars[a];
+        out->area[a] = sv->inner;
+    }
+    out->view[0] = (double)sv->viewport_size.x;
+    out->view[1] = (double)sv->viewport_size.y;
+    if (!sv->overlay) { /* leave the corner free */
+        if (sv->bars[1]) out->area[0].w = sv->viewport_size.x;
+        if (sv->bars[0]) out->area[1].h = sv->viewport_size.y;
+    }
+    out->overlay = sv->overlay;
+    out->always[0] = lnv_lay_prop_enum_(ui, n, LNV_PROP_SCROLL_X, 0u) == 2u;
+    out->always[1] = lnv_lay_prop_enum_(ui, n, LNV_PROP_SCROLL_Y, 1u) == 2u;
+}
+
+/* The content does not go under bars that have their own room. */
+static bool lnv_scroll_child_area_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *out_area)
+{
+    const LnvUiScrollViewState_ *sv = (const LnvUiScrollViewState_ *)n->widget_state;
+    LNV_UNUSED(ui);
+    if (sv == NULL || sv->overlay || (!sv->bars[0] && !sv->bars[1])) return false;
+    *out_area = lnv_rect(0.0f, 0.0f, sv->bars[1] ? sv->inner.x + sv->viewport_size.x : n->layout.bounds.w,
+                         sv->bars[0] ? sv->inner.y + sv->viewport_size.y : n->layout.bounds.h);
+    return true;
 }
 
 /* The largest offset. Before the first layout nothing is known. */
@@ -1606,7 +1685,7 @@ static LnvResult lnv_scroll_semantic_info_(const LnvWidgetSelf *self, uint32_t s
 {
     const LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
-    const LnvUiScrollViewState_ *sv = (const LnvUiScrollViewState_ *)self->state;
+    const LnvUiScrollViewState_ *sv = lnv_scroll_state_(n);
     uint32_t sx, sy;
     float cw = 0.0f, ch = 0.0f, vw = 0.0f, vh = 0.0f, max_x, max_y;
     LnvVec2 off;
@@ -1654,7 +1733,7 @@ static LnvResult lnv_scroll_semantic_action_(const LnvWidgetSelf *self, uint32_t
 {
     LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
-    const LnvUiScrollViewState_ *sv = (const LnvUiScrollViewState_ *)self->state;
+    const LnvUiScrollViewState_ *sv = lnv_scroll_state_(n);
     uint32_t sx, sy;
     float max_x, max_y;
     LnvVec2 off;
@@ -1662,7 +1741,8 @@ static LnvResult lnv_scroll_semantic_action_(const LnvWidgetSelf *self, uint32_t
 
     if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
     if (action != LNV_SEM_ACTION_SCROLL) return LNV_ERR_UNSUPPORTED;
-    if (n == NULL || sv == NULL) return LNV_ERR_STALE_HANDLE;
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    if (sv == NULL) return LNV_ERR_UNSUPPORTED; /* a derived class */
     if (arg == NULL || arg->type != LNV_VALUE_POINT || !isfinite(arg->u.vec2.x) || !isfinite(arg->u.vec2.y)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
                             "ScrollView semantic SCROLL: expected LNV_VALUE_POINT (h_pct, v_pct)");
@@ -1750,7 +1830,8 @@ LnvResult lnv_ui_register_widget_dock(LnvUi *ui)
 {
     return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dock_, &lnv_cb_dock_, 0u, 1u);
 }
-static const LnvUiClassHooks_ lnv_hooks_scroll_view_ = {true, NULL, NULL, NULL, lnv_scroll_range_, lnv_scroll_by_, NULL};
+static const LnvUiClassHooks_ lnv_hooks_scroll_view_ = {true, lnv_scroll_child_area_, NULL, NULL,
+                                                        lnv_scroll_range_, lnv_scroll_by_, NULL, lnv_scroll_bars_};
 
 LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui)
 {
@@ -2177,6 +2258,10 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
             vp = lnv_rect(awb.x + inset.left, awb.y + inset.top,
                           fmaxf(0.0f, awb.w - (inset.left + inset.right)),
                           fmaxf(0.0f, awb.h - (inset.top + inset.bottom)));
+            if (sv != NULL && !sv->overlay) {
+                if (sv->bars[1]) vp.w = fmaxf(0.0f, vp.w - LNV_W_SCROLLBAR_THICKNESS);
+                if (sv->bars[0]) vp.h = fmaxf(0.0f, vp.h - LNV_W_SCROLLBAR_THICKNESS);
+            }
             cur_off = lnv_scroll_get_offset_(ui, anc);
             next_off = cur_off;
 
