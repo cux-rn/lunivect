@@ -1720,11 +1720,17 @@ LNV_API LnvResult lnv_media_player_queue_next(LnvMediaPlayer *player, LnvMediaSo
                                               const LnvMediaPlayerItemDesc *desc);
 ```
 
-Play `source` when the current item is over, without a gap or a frame of silence (RFC-0036 §3.2). It is opened in the
-background; the call returns at once. One item can wait at a time.
+Play `source` when the current item is over, without a gap or a frame of silence, or fade over to it (RFC-0036 §3.2). It
+is opened in the background; the call returns at once. One item can wait at a time. Sample rate and channels may differ.
 
-- `LNV_MEDIA_EVENT_ITEM_STARTED` comes when the new item is heard. If it cannot be opened, or has another format than
-  its header says, `LNV_MEDIA_EVENT_ITEM_FAILED` comes instead, and the current item plays on to its end.
+- `LNV_MEDIA_EVENT_ITEM_STARTED` comes when the new item is heard, with an overlap at the start of that. If it cannot be
+  opened, `LNV_MEDIA_EVENT_ITEM_FAILED` comes instead, and the current item plays on to its end.
+- With `overlap_ns` the two are heard together for so long, whatever the rate, and the current one ends with the overlap.
+  It is shorter if less than that is left of the current item, because the item was queued late, takes long to open, or
+  the listener seeks there, or if the length of the file is not known before it has been decoded; and it is not longer
+  than half of the new item. The player does not say how long it will be. `LNV_MEDIA_EVENT_ITEM_RELEASED` of the item
+  before comes when it has faded out. A seek, another output, or a rate without sound ends the overlap at once: the new
+  item goes on alone. Without sound there is no fade, and the new item begins where that would.
 - With `LNV_MEDIA_PLAYER_LOOP` it begins after the round that is being heard. If the round after that is on its way
   already, it is thrown away, which makes a short gap. In a loop set with lnv_media_player_set_loop_range the item does
   not begin before that is lifted.
@@ -1732,13 +1738,13 @@ background; the call returns at once. One item can wait at a time.
   plays it from its start. lnv_media_player_clear_next ends the wait.
 - `source` may be that of the current item: parts that follow each other are played on as one. Parts that do not are
   found only after the current one has been decoded, 0.2 to 0.4 s before its end; a slow source can leave a gap there.
+  It has one place to read from and cannot fade over to itself (`LNV_ERR_UNSUPPORTED`): make another source of the file.
 - A source that cannot seek cannot go back to its start. If its sound has to be thrown away again, because the listener
   seeks or takes another output in the last moments of the current item, it fails with `LNV_ERR_UNSUPPORTED`. Once it
   has been read, also by an item that was taken back, make a new source to play it again: the player does not notice, and
   only a piece of it would be heard.
 - After an item shorter than about 0.4 s there may be no time to queue another one: its sound is on its way as a whole
   when it begins (`LNV_ERR_PRECONDITION`).
-- Not possible yet: `overlap_ns`, and another sample rate or number of channels (`LNV_ERR_NOT_IMPLEMENTED`).
 
 @thread owner-thread
 @ownership After LNV_OK the player borrows `source` until `LNV_MEDIA_EVENT_ITEM_RELEASED` with its `item_id` has been
@@ -1750,8 +1756,9 @@ background; the call returns at once. One item can wait at a time.
         elsewhere, or 4 released items have not been polled yet), LNV_ERR_PRECONDITION (nothing is open, or the
         last sound of the current item is on its way already: wait for `LNV_MEDIA_EVENT_ENDED` and open the next one
         then), LNV_ERR_UNSUPPORTED (pictures, no sound track or sound that has been switched off, a part for a player with
-        subtitles, a part of a source without seeking that does not follow the item of it that is playing, or on a
-        `BITPERFECT` output another format, gain or overlap), LNV_ERR_INVALID_DATA or LNV_ERR_NOT_IMPLEMENTED.
+        subtitles, a part of a source without seeking that does not follow the item of it that is playing, an overlap
+        with the source of the current item, or on a `BITPERFECT` output another format, gain or overlap), or
+        LNV_ERR_INVALID_DATA.
 @stability experimental
 
 #### `lnv_media_player_clear_next`
@@ -1766,7 +1773,8 @@ waits for a read in progress.
 @thread owner-thread
 @ownership Does not free the source at once; see lnv_media_player_queue_next.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION (nothing waits, or its sound is
-        on its way already, from about 0.2 to 0.4 s before the end of the current item: it will be heard).
+        on its way already: it will be heard. That is from 0.2 to 0.4 s before the end of the current item on, or with an
+        overlap or another format from 0.1 s before the new item begins).
 @stability experimental
 
 #### `lnv_media_player_set_loop_range`
@@ -1820,7 +1828,8 @@ A queued item stays queued and still follows without a gap, unless it cannot see
 (see lnv_media_player_queue_next) or it has to be opened again, because `output` is `BITPERFECT` and the old one was not.
 
 After an error the player goes on using the old output. An open file has to fit the new output: on `BITPERFECT` its
-sample format, rate and channels, and the volume and the gain of the items have to be 1. To go on with a file in
+sample format, rate and channels, the volume and the gain of the items have to be 1, and a queued item must not have an
+overlap; one of another format fails (`LNV_MEDIA_EVENT_ITEM_FAILED`). To go on with a file in
 another format, call lnv_media_player_close first: a player without a source accepts any output.
 
 Changing to a `BITPERFECT` output, or to the first output of a file that was opened without one, opens the audio track
@@ -1832,7 +1841,8 @@ that cannot seek (`LNV_ERR_UNSUPPORTED`). If there is not even memory to go on a
 @ownership Borrows `output` and `bus` until the next change or lnv_media_player_destroy. The old output is no longer
            used and may be closed as soon as the call has returned LNV_OK.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION (`BITPERFECT`: another format, a
-        volume or gain that is not 1, or a stream is playing there already), LNV_ERR_STALE_HANDLE (`bus`),
+        volume or gain that is not 1, a queued item with an overlap, or a stream is playing there already),
+        LNV_ERR_STALE_HANDLE (`bus`),
         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or, if the audio track could not be
         opened anew, what a decoder returns, as LNV_ERR_IO and LNV_ERR_INVALID_DATA.
 @stability experimental

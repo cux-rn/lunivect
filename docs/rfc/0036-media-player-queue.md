@@ -72,6 +72,15 @@ LnvResult lnv_media_player_clear_next(LnvMediaPlayer *player);
 - 设置了 `LOOP` 时，当前项目放完**正在听的**这一轮就接下一首。缓冲里已经有再下一轮的声音时要丢掉重来，会有几十毫秒的停顿。设置了 A–B 范围（§3.5）时，等范围取消、放到结尾才接；已经过了 B 点的范围不算。
 - 当前项目选中了视频轨，或下一个源有视频轨并且应用没有关闭视频，返回 `LNV_ERR_UNSUPPORTED`。
 
+重叠（2026-12-24 补充）：
+
+- 从“当前项目的结尾 − `overlap_ns` × 速率”开始，正好在结尾淡完。排得太晚、准备得慢，或者定位到了这一段里，就马上开始，重叠缩短到当前项目剩下的长度。文件头没有写长度时，解码到头才知道结尾，重叠最多是缓冲里剩下的那些。
+- 最多是下一首时长的一半：同时只有两条流、两个解码器，再下一首要等前一首淡完才打开。
+- **重叠被缩短时，应用事先查不到实际的长度**，为它加接口不值得。前一首的 `ITEM_RELEASED` 在它淡完之后发出，和 `ITEM_STARTED` 相隔的就是实际的重叠（精度是应用取事件的间隔）。
+- 同一个源不能和自己重叠，它只有一个读取位置：返回 `LNV_ERR_UNSUPPORTED`。应用可以为同一个文件再建一个源。
+- 没有声音时没有淡化，下一首在重叠开始的那一刻开始。
+- 有重叠或格式不同的下一首在自己的流里，`clear_next` 到它开始前 0.1 秒为止都可以取消。
+
 ### 3.3 事件和位置
 
 ```c
@@ -93,7 +102,8 @@ LnvResult lnv_media_player_clear_next(LnvMediaPlayer *player);
 - `seek` 作用于正在听到的项目。下一首的声音已经在缓冲里时丢掉重来，之后仍会接上。
 - 丢掉缓冲重来（定位、换输出、速率回到 1 倍、设备恢复）总是回到正确的那一首：前一首的解码器留到 `ITEM_STARTED` 之后，它定位到听到的位置，下一首退回自己的开头。同时最多两个解码器；被 `clear_next` 取消、却还卡在读取里的项目，它的线程和解码器留到那次读取返回。
 - **下一首不能定位，而它的声音已经在缓冲里又必须丢掉**（定位、换输出）时，它回不到开头：发 `ITEM_FAILED`，`error` 为 `LNV_ERR_UNSUPPORTED`，当前项目放到结尾。速率回到 1 倍不为此丢掉它，变速器以 1 倍留着，和当前源不能定位时一样。
-- 重叠期间，`ITEM_STARTED` 已经发出，所以 `seek` 作用于新的一首，旧的一首在 5 ms 内淡出。
+- 重叠期间，`ITEM_STARTED` 已经发出，所以 `seek` 作用于新的一首，旧的一首在 5 ms 内淡出。重叠期间换输出、速率变到放不出声音，也只有新的一首继续（2026-12-24 补充）。
+- 重叠期间速率回到 1 倍，变速器留到淡完才拿掉：拿掉它要从听到的位置重来，会打断淡化（2026-12-24 补充）。
 - `pause`、`set_rate`、`set_volume` 对两首同时生效。`overlap_ns` 按输出时间算，变速不改变重叠的长度。
 
 ### 3.5 A–B 循环
@@ -123,7 +133,7 @@ LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutp
 
 - 速率为 1 时**正常出声**，音频时钟为主时钟。速率不为 1 时保持原来的行为：静音并发 `AUDIO_MUTED_FOR_RATE`。修订 `RFC-0019` §5.3。
 - `set_volume` 的值不为 1 时返回 `LNV_ERR_PRECONDITION`；应用改用硬件音量。音量已经不是 1 时，`set_audio_output` 换到这种输出同样返回它，免得小音量突然变成满音量。`set_muted` 可用。
-- `gain` 不为 1 的项目不能在这种输出上打开（`LNV_ERR_UNSUPPORTED`），打开或排着这样的项目时也不能换到这种输出（`LNV_ERR_PRECONDITION`）。
+- `gain` 不为 1 的项目不能在这种输出上打开（`LNV_ERR_UNSUPPORTED`），打开或排着这样的项目时也不能换到这种输出（`LNV_ERR_PRECONDITION`）。排着的下一首有重叠时也一样；格式不同的，换过去之后随 `ITEM_FAILED` 报告（2026-12-24 补充）。
 - `queue_next` 只接受格式相同、`gain == 1`、`overlap_ns == 0` 的项目，否则返回 `LNV_ERR_UNSUPPORTED`；要打开解码器才知道格式不同时，随 `ITEM_FAILED` 报告。应用在 `ENDED` 之后先 `lnv_media_player_close`，按新格式重开输出，用 `set_audio_output` 换上，再打开下一首（2026-12-23 修订：旧文件还开着时，新输出不接受它的格式，按 §3.6 会返回错误）。声卡切换采样率本来就有停顿，这里不假装无缝。
 
 ## 4. 音频引擎：两条流的衔接
@@ -198,10 +208,14 @@ LnvResult lnv_audio_stream_follow(LnvAudioOutput *output, LnvAudioStream next, L
 ## 9. 实现顺序
 
 1. `BITPERFECT` 1 倍速出声、`set_audio_output`、`audio_bus`、`item_id`。
-2. 同一条流上的下一首、片段、逐曲增益、A–B 循环。第 3 步之前，重叠和不同的采样率、声道数返回 `LNV_ERR_NOT_IMPLEMENTED`（打开后才知道的随 `ITEM_FAILED` 报告）。
+2. 同一条流上的下一首、片段、逐曲增益、A–B 循环。
 3. `lnv_audio_stream_follow`、不同格式的无缝、交叉淡化。
 
 每一步一个 PR，前两步不改混音器。
+
+### 以后再做
+
+- **手动切歌的交叉淡化**（2026-12-24）：需要一个“现在就切到已经排好的下一首”的接口，可以带重叠时长。现在只有自动接歌会淡化；手动切歌用 `open_item`，它忽略 `overlap_ns`，直接换。
 
 ## 10. 未决问题
 

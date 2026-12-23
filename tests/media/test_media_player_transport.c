@@ -3609,27 +3609,49 @@ static LnvResult tq_queue_(TqRig_ *q, uint32_t file)
     return lnv_media_player_queue_next(q->g.player, file == 0u ? q->g.src : q->src[file], &d);
 }
 
-/* With a worker: until it has filled the stream, or is at the end. So nothing depends on how fast the machine is. */
+static const LnvAudioStreamRt_ *tq_rt_(const TqRig_ *q, uint32_t k)
+{
+    return q->g.out->streams[k].occupied
+               ? (const LnvAudioStreamRt_ *)lnv_atomic_load_ptr(&q->g.out->streams[k].rt_ptr, LNV_ORDER_RELAXED) : NULL;
+}
+
+/* Whether the worker has yet to fill this stream before the next block. One that waits for another is filled when it is
+ * nearly its turn. */
+static bool tq_wants_more_(const TqRig_ *q, const LnvAudioStreamRt_ *rt)
+{
+    LnvAudioStream st;
+    uint32_t k;
+    st.id = rt->handle_id;
+    if (lnv_atomic_load_u64(&rt->eos_write_pos, LNV_ORDER_ACQUIRE) != UINT64_MAX || rt->rt_state == LNV_AUDIO_STREAM_ENDED) return false;
+    for (k = 0u; k < LNV_AUDIO_MAX_STREAMS; ++k) {
+        const LnvAudioStreamRt_ *o = tq_rt_(q, k);
+        if (o == NULL || o == rt) continue;
+        if (rt->rt_state == LNV_AUDIO_STREAM_STOPPED && rt->rt_follow_prev == 0u) return false; /* not placed yet, or on its way out */
+        if (rt->rt_follow_prev != o->handle_id) continue;
+        if (rt->rt_follow_frame == UINT64_MAX) {
+            if (lnv_atomic_load_u64(&o->eos_write_pos, LNV_ORDER_ACQUIRE) == UINT64_MAX) return false;
+        } else if (rt->rt_follow_frame > lnv_atomic_load_u64(&o->read_pos, LNV_ORDER_RELAXED) + o->source_spec.sample_rate / 5u) {
+            return false;
+        }
+    }
+    return lnv_audio_stream_writable_frames(q->g.out, st) >= rt->ring_cap_frames / 2u;
+}
+
+/* With a worker: until it has filled the streams, or is at the end. So nothing depends on how fast the machine is. */
 static void tq_settle_(TqRig_ *q)
 {
-    LnvAudioStream st = tp_stream_(&q->g);
     int i;
-    for (i = 0; i < 4000 && !q->g.manual && !q->hungry && st.id != 0u; ++i) {
-        const LnvAudioStreamRt_ *rt = NULL;
+    for (i = 0; i < 4000 && !q->g.manual && !q->hungry; ++i) {
         uint32_t k;
+        bool more = false;
         LnvMediaPosition pos = tp_pos_(&q->g); /* a reset waits for the owner */
         if (pos.state != LNV_MEDIA_PLAYER_PLAYING) return;
-        if (pos.playback_rate == 0.0f) { /* the decoder is being placed */
-            lnv_sleep_ns(500000ULL);
-            continue;
-        }
-        st = tp_stream_(&q->g);
         for (k = 0u; k < LNV_AUDIO_MAX_STREAMS; ++k) {
-            const LnvAudioStreamRt_ *s = (const LnvAudioStreamRt_ *)lnv_atomic_load_ptr(&q->g.out->streams[k].rt_ptr, LNV_ORDER_RELAXED);
-            if (q->g.out->streams[k].occupied && s != NULL) rt = s;
+            const LnvAudioStreamRt_ *rt = tq_rt_(q, k);
+            if (rt != NULL && tq_wants_more_(q, rt)) more = true;
         }
-        if (rt == NULL || lnv_atomic_load_u64(&rt->eos_write_pos, LNV_ORDER_ACQUIRE) != UINT64_MAX) return;
-        if (lnv_audio_stream_writable_frames(q->g.out, st) < rt->ring_cap_frames / 2u) return;
+        if (!more && pos.playback_rate != 0.0f) return; /* else the decoder is being placed */
+        if (tp_stream_(&q->g).id == 0u) return;
         lnv_sleep_ns(500000ULL);
     }
 }
@@ -4092,13 +4114,14 @@ static void test_queue_that_is_refused(void)
     TQ_REFUSED_(curve, 2u, LNV_ERR_INVALID_ARGUMENT);
     TQ_REFUSED_(overlap_ns, -1, LNV_ERR_INVALID_ARGUMENT);
     TQ_REFUSED_(overlap_ns, TP_MS(30001), LNV_ERR_INVALID_ARGUMENT);
-    TQ_REFUSED_(overlap_ns, TP_MS(100), LNV_ERR_NOT_IMPLEMENTED); /* step 3 of RFC-0036 */
 #undef TQ_REFUSED_
     it.start_ns = TP_MS(500);
     it.end_ns = TP_MS(500);
     LNV_CHECK_EQ_INT(lnv_media_player_queue_next(q.g.player, q.src[1], &it), LNV_ERR_INVALID_ARGUMENT);
     it = tq_desc_(1u, 0, 0);
-    LNV_CHECK_EQ_INT(tq_queue_(&q, 2u), LNV_ERR_NOT_IMPLEMENTED); /* step 3 as well */
+    it.overlap_ns = TP_MS(100);
+    LNV_CHECK_EQ_INT(lnv_media_player_queue_next(q.g.player, q.g.src, &it), LNV_ERR_UNSUPPORTED); /* one source, two places */
+    it.overlap_ns = 0;
 
     /* In use by another player, and here. */
     pd.flags = LNV_MEDIA_PLAYER_MANUAL;
@@ -5557,12 +5580,12 @@ static void test_queue_format_of_the_decoder(void)
         LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
         LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
         lost = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_FAILED, 1u);
-        if (k < 2 && lost == NULL) { /* two channels, at twice the rate that the header gives */
+        if (k < 3 && lost == NULL) { /* two channels, at twice the rate that the header gives; or one */
             tq_check_handover_(&q);
             LNV_CHECK_NEAR((double)q.g.ended_ns, 2.0e9, 4.0e7);
-        } else { /* one channel: another stream, which is step 3 of RFC-0036 */
+        } else { /* not on this output, or the platform has no decoder for it */
             LNV_CHECK(lost != NULL);
-            if (lost != NULL) LNV_CHECK_EQ_INT(lost->error, k == 3 ? LNV_ERR_UNSUPPORTED : LNV_ERR_NOT_IMPLEMENTED);
+            if (lost != NULL) LNV_CHECK_EQ_INT(lost->error, LNV_ERR_UNSUPPORTED);
             tq_check_alone_(&q, true);
         }
         tq_close_(&q);
@@ -6831,6 +6854,218 @@ static void test_new_seek_ends_the_running_one(void)
 #endif
 }
 
+#if defined(LNV_HAS_AUDIO)
+/* ---- Another format, and fades: the next item on a stream of its own (RFC-0036 §9, step 3) ---- */
+
+#define TM_SCALE (1.0 / 32768.0)
+
+/* As tq_wav_, but the samples of a file with one channel are those of the left one. */
+static uint8_t *tm_wav_(uint32_t file, uint32_t rate, uint32_t channels, uint32_t frames, size_t *out_size)
+{
+    uint8_t *b = tq_wav_(file, rate, frames, out_size);
+    uint32_t f;
+    if (b == NULL || channels == 2u) return b;
+    for (f = 0u; f < frames; ++f) memcpy(b + 44u + (size_t)f * 2u, b + 44u + (size_t)f * 4u, 2u);
+    b[22] = 1u;
+    tp_put32_(b + 28, rate * 2u);
+    b[32] = 2u;
+    tp_put32_(b + 40, frames * 2u);
+    *out_size = 44u + (size_t)frames * 2u;
+    return b;
+}
+
+static void tm_add_(TqRig_ *q, uint32_t file, uint32_t rate, uint32_t channels, uint32_t frames, bool unseekable)
+{
+    q->wav[file] = tm_wav_(file, rate, channels, frames, &q->mem[file].size);
+    LNV_REQUIRE(q->wav[file] != NULL);
+    q->mem[file].data = q->wav[file];
+    q->src[file] = tq_source_(q->g.ctx, &q->mem[file], unseekable);
+}
+
+static LnvResult tm_queue_(TqRig_ *q, uint32_t file, int64_t overlap_ns, LnvAudioFadeCurve curve)
+{
+    LnvMediaPlayerItemDesc d = tq_desc_(file, 0, 0);
+    d.overlap_ns = overlap_ns;
+    d.curve = curve;
+    return lnv_media_player_queue_next(q->g.player, q->src[file], &d);
+}
+
+/* With a worker: until the next item is open and waits on its stream. */
+static void tm_wait_for_next_(TqRig_ *q)
+{
+    int i;
+    for (i = 0; i < 5000; ++i) {
+        uint32_t k;
+        if (q->g.manual) (void)lnv_media_player_step_manual(q->g.player, 0u, UINT32_MAX);
+        (void)tp_pos_(&q->g);
+        for (k = 0u; k < LNV_AUDIO_MAX_STREAMS; ++k) {
+            const LnvAudioStreamRt_ *rt = tq_rt_(q, k);
+            if (rt != NULL && rt->owner_follow_prev != 0u) return;
+        }
+        lnv_sleep_ns(1000000ULL);
+    }
+    LNV_CHECK(i < 5000);
+}
+
+/* What a file sounds like on its own, from its first frame on. */
+static float *tm_alone_(uint32_t file, uint32_t rate, uint32_t channels, uint32_t frames, uint32_t out_frames)
+{
+    static TqRig_ q;
+    TpDesc_ d = {0};
+    float *heard = NULL;
+    d.rate = rate;
+    d.out_rate = 48000u;
+    d.frames = frames;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    d.file = tm_wav_(file, rate, channels, frames, &d.file_size);
+    if (d.file == NULL || !tq_open_(&q, &d)) return NULL;
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    while (q.count < out_frames) tq_render_(&q, 480u);
+    heard = q.heard;
+    q.heard = NULL;
+    tq_close_(&q);
+    return heard;
+}
+
+/* 44.1 kHz after 48, one channel before two and so on: to the frame, wherever the seam is in a block. */
+static void test_queue_other_formats(void)
+{
+    static const uint32_t formats[6][4] = { { 44100u, 2u, 48000u, 2u }, { 48000u, 2u, 96000u, 2u }, { 48000u, 1u, 48000u, 2u },
+                                            { 48000u, 2u, 44100u, 1u }, { 96000u, 2u, 44100u, 2u }, { 22050u, 1u, 192000u, 2u } };
+    static const uint32_t blocks[3] = { 64u, 441u, 1024u };
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 12; ++k) {
+        const int failed = lnv_test_current_failed();
+        const uint32_t *f = formats[k % 6], block = blocks[k % 3];
+        const uint32_t a = f[0] / 2u + (uint32_t)k * 331u, b = f[2] / 2u;
+        const uint32_t seam = (uint32_t)(((uint64_t)a * 48000u + f[0] - 1u) / f[0]);
+        const TpItemEvent_ *started;
+        float *first = tm_alone_(0u, f[0], f[1], a, seam), *second = tm_alone_(1u, f[2], f[3], b, 24000u);
+        TpDesc_ d = {0};
+        uint32_t i, generation;
+        d.rate = f[0];
+        d.out_rate = 48000u;
+        d.frames = a;
+        d.flags = k < 6 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        d.file = tm_wav_(0u, f[0], f[1], a, &d.file_size);
+        LNV_REQUIRE(first != NULL && second != NULL && tq_open_(&q, &d));
+        tm_add_(&q, 1u, f[2], f[3], b, false);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        tm_wait_for_next_(&q);
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        generation = tp_pos_(&q.g).generation;
+        while (q.count + block <= seam) {
+            tq_render_(&q, block);
+            LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+        }
+        tq_render_(&q, block);
+        tq_render_(&q, block);
+        LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).generation, generation + 1u);
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).duration_ns, 500000000);
+        LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, (double)(q.count - seam) * 1e9 / 48000.0, 4.0e6); /* see KI-2004 */
+        while (q.count < seam + 26000u) tq_render_(&q, block);
+        for (i = 0u; i < (seam + 24000u) * 2u; ++i) {
+            const float want = i < seam * 2u ? first[i] : second[i - seam * 2u];
+            if (fabsf(q.heard[i] - want) <= 1e-6f) continue;
+            printf("  frame %u, %d from the seam: %f, not %f\n", i / 2u, (int)(i / 2u) - (int)seam, (double)q.heard[i], (double)want);
+            LNV_CHECK(false);
+            break;
+        }
+        started = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_STARTED, 1u);
+        LNV_CHECK(started != NULL && started->out_ns - (int64_t)seam * 1000000000LL / 48000 <= (int64_t)block * 2 * 1000000000LL / 48000);
+        tq_check_handover_(&q);
+        free(first);
+        free(second);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+static double tm_gain_(uint32_t pos, uint32_t len, LnvAudioFadeCurve curve, bool out)
+{
+    double v = ((double)pos + 0.5) / (double)len;
+    if (out) v = 1.0 - v;
+    return curve == LNV_AUDIO_FADE_LINEAR ? v : sin(v * 1.57079632679489661923);
+}
+
+static double tm_sample_(uint32_t file, uint32_t frame, uint32_t c)
+{
+    const uint32_t n = file << 22 | frame;
+    return (double)(1u + (c == 0u ? n & 0x3fffu : n >> 14)) * TM_SCALE;
+}
+
+/* File `a` at 48 kHz is heard from its frame `a_from` on, first at the rendered frame `at`, up to `a_end`; the last `len`
+ * frames of it together with the first ones of file `b`; then that goes on up to `b_to`. */
+static bool tm_check_fade_(const TqRig_ *q, uint32_t at, uint32_t a, uint32_t a_from, uint32_t a_end, uint32_t len, uint32_t b,
+                           uint32_t b_to, LnvAudioFadeCurve curve)
+{
+    const uint32_t seam = a_end - len;
+    uint32_t f, c;
+    for (f = a_from; f < seam + b_to; ++f, ++at) {
+        LNV_CHECK(at < q->count);
+        for (c = 0u; c < 2u && at < q->count; ++c) {
+            const double got = (double)q->heard[(size_t)at * 2u + c];
+            double want = 0.0;
+            if (f < a_end) want += tm_sample_(a, f, c) * (f < seam ? 1.0 : tm_gain_(f - seam, len, curve, true));
+            if (f >= seam) want += tm_sample_(b, f - seam, c) * (f < a_end ? tm_gain_(f - seam, len, curve, false) : 1.0);
+            if (fabs(got - want) <= 2e-6) continue;
+            printf("  rendered frame %u, %d from the start of the fade of %u: %f, not %f\n", at, (int)f - (int)seam, len, got, want);
+            LNV_CHECK(false);
+            return false;
+        }
+        if (at >= q->count) return false;
+    }
+    return true;
+}
+
+/* The fade is where it belongs, whatever the block; the events come when it begins and when it is over. */
+static void test_queue_with_a_fade(void)
+{
+    static const uint32_t blocks[3] = { 64u, 441u, 1024u };
+    static const int overlaps[4] = { 1, 100, 400, 700 };
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 16; ++k) {
+        const int failed = lnv_test_current_failed();
+        const uint32_t block = blocks[k % 3], a = 48000u + (uint32_t)k * 97u, len = (uint32_t)overlaps[k % 4] * 48u, seam = a - len;
+        const LnvAudioFadeCurve curve = k / 4 % 2 == 0 ? LNV_AUDIO_FADE_LINEAR : LNV_AUDIO_FADE_EQUAL_POWER;
+        const TpItemEvent_ *started, *released;
+        TpDesc_ d = {0};
+        LnvMediaPosition pos;
+        d.frames = a;
+        d.flags = k < 8 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 72000u, false);
+        LNV_CHECK_OK(tm_queue_(&q, 1u, TP_MS(overlaps[k % 4]), curve));
+        tm_wait_for_next_(&q);
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        while (q.count + block <= seam) {
+            tq_render_(&q, block);
+            pos = tp_pos_(&q.g);
+            LNV_CHECK_EQ_U64(pos.item_id, 0u);
+        }
+        tq_render_(&q, block);
+        tq_render_(&q, block);
+        pos = tp_pos_(&q.g);
+        LNV_CHECK_EQ_U64(pos.item_id, 1u);
+        LNV_CHECK_EQ_INT(pos.duration_ns, 1500000000);
+        LNV_CHECK_NEAR(pos.content_ns, (double)(q.count - seam) * 1e9 / 48000.0, 30.0);
+        while (q.count < seam + 72000u + 2000u) tq_render_(&q, block);
+        (void)tm_check_fade_(&q, 0u, 0u, 0u, a, len, 1u, 72000u, curve);
+        tq_check_handover_(&q);
+        started = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_STARTED, 1u);
+        released = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_RELEASED, 0u);
+        if (started != NULL) LNV_CHECK_NEAR(started->out_ns, (double)seam * 1e9 / 48000.0, (double)block * 2e9 / 48000.0);
+        if (released != NULL) LNV_CHECK(released->out_ns >= (int64_t)(a - block) * 1000000000LL / 48000); /* the block that has the end */
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+#endif
+
 LNV_TEST_SUITE(media_player_transport) = {
 #if defined(LNV_HAS_AUDIO)
     {"media.player.ended_reaches_a_player_without_video", test_ended_reaches_a_player_without_video},
@@ -6921,6 +7156,8 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.output_change_to_bitperfect_with_alac", test_output_change_to_bitperfect_with_alac},
     {"media.player.output_change_of_a_film", test_output_change_of_a_film},
     {"media.player.queue_is_seamless", test_queue_is_seamless},
+    {"media.player.queue_other_formats", test_queue_other_formats},
+    {"media.player.queue_with_a_fade", test_queue_with_a_fade},
     {"media.player.queue_of_many", test_queue_of_many},
     {"media.player.queue_parts_of_one_file", test_queue_parts_of_one_file},
     {"media.player.queue_parts_that_do_not_touch", test_queue_parts_that_do_not_touch},

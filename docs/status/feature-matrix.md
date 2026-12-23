@@ -192,5 +192,3 @@ AGENTS §2.1：未完成的功能返回 `LNV_ERR_NOT_IMPLEMENTED` 并在此登�
 | `lnv_sdl_window_raise` | `lnv_platform_window_raise` 内部：Linux 上传入非空 `activation_token` 时（`xdg_activation_v1` / X11 `DESKTOP_STARTUP_ID` 尚未实现，见 `KI-1096`） | 5 |
 | `lnv_and_window_raise` | `lnv_platform_window_raise` 内部：Android 后端尚未实现前台拉起（见 `KI-1098`） | 7 |
 | `lnv_and_set_keep_awake` | `lnv_platform_set_keep_awake` 内部：Android 后端 `FLAG_KEEP_SCREEN_ON` / `WakeLock` 尚未实现（见 `KI-1098`） | 7 |
-| `mp_queue_check_locked_` | `lnv_media_player_queue_next` 内部：`overlap_ns` 不为 0（交叉淡化），或者文件头写明采样率、声道数与当前项目不同（`RFC-0036` §9 第 3 步；`BITPERFECT` 输出上两者都是 `LNV_ERR_UNSUPPORTED`） | 3 |
-| `mp_prepare_` | `lnv_media_player_queue_next` 之后，后台打开下一首时：解码器给出的采样率或声道数与当前项目不同，随 `LNV_MEDIA_EVENT_ITEM_FAILED` 的 `error` 报告（同上） | 3 |
