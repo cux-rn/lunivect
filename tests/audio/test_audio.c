@@ -566,6 +566,57 @@ static void test_core_qa_nan_to_integer_pcm(void)
     LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* [KI-382] Packed 24-bit samples of both signs keep their value; UBSan watches the conversion. */
+static void test_core_s24_source_keeps_the_sign(void)
+{
+    static const int32_t want[8] = { -8388608, -1, 0, 1, 8388607, -65536, 65535, -4660 };
+    TestAllocState_ ast;
+    LnvAllocator alloc;
+    LnvContext *ctx = make_test_ctx_(&ast, &alloc);
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutput *out;
+    LnvAudioStream s = { 0u };
+    unsigned char pcm[64 * 3];
+    float dev[64];
+    uint32_t written = 0u, i;
+
+    LNV_CHECK(ctx != NULL);
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(ctx, &ed, &eng), LNV_OK);
+    od.spec.format = LNV_AUDIO_FMT_F32;
+    od.spec.sample_rate = 48000u;
+    od.spec.channels = 1u;
+    out = qa_open_offline_(eng, &od);
+    sd.source_spec.format = LNV_AUDIO_FMT_S24_PACKED;
+    sd.source_spec.sample_rate = 48000u;
+    sd.source_spec.channels = 1u;
+    LNV_CHECK_EQ_INT(lnv_audio_stream_create(out, &sd, &s), LNV_OK);
+    for (i = 0u; i < 64u; i++) {
+        const uint32_t v = (uint32_t)want[i % 8u];
+        pcm[i * 3u] = (unsigned char)(v & 0xFFu);
+        pcm[i * 3u + 1u] = (unsigned char)((v >> 8) & 0xFFu);
+        pcm[i * 3u + 2u] = (unsigned char)((v >> 16) & 0xFFu);
+    }
+    LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(out, s, pcm, 64u, &written), LNV_OK);
+    LNV_CHECK_EQ_U64(written, 64u);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(out, s), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, dev, 64u), LNV_OK);
+    /* The last block of samples: past the short fade at the start of a stream. */
+    for (i = 56u; i < 64u; i++) {
+        const float w = (float)want[i % 8u] / 8388608.0f;
+        if (dev[i] < w - 1e-6f || dev[i] > w + 1e-6f) {
+            printf("  sample %u: %.8f, expected %.8f\n", (unsigned)i, (double)dev[i], (double)w);
+            LNV_CHECK(dev[i] >= w - 1e-6f && dev[i] <= w + 1e-6f);
+        }
+    }
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+}
+
 /* [13#11] A tap attached to a destroyed sub-bus must be released with it instead of silently metering
    whatever bus later reuses the slot. */
 static void test_core_qa_bus_destroy_releases_taps(void)
@@ -916,6 +967,7 @@ LNV_TEST_SUITE(audio_core) = {
     { "audio.core.qa_close_inside_on_event", test_core_qa_close_inside_on_event },
     { "audio.core.qa_nan_to_integer_pcm", test_core_qa_nan_to_integer_pcm },
     { "audio.core.qa_bus_destroy_releases_taps", test_core_qa_bus_destroy_releases_taps },
+    { "audio.core.s24_source_keeps_the_sign", test_core_s24_source_keeps_the_sign },
     { "audio.core.qa_seek_reset_busy_keeps_eos", test_core_qa_seek_reset_busy_keeps_eos },
     { "audio.core.qa_seqlock_reader_fallback", test_core_qa_seqlock_reader_fallback },
     { "audio.core.qa_dsp_active_clears", test_core_qa_dsp_active_clears },

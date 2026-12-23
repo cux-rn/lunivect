@@ -267,11 +267,44 @@ void *lnv_pool_alloc(LnvPool *pool)
     return item;
 }
 
+#if defined(LNV_DEBUG)
+static bool lnv_pool_owns_(const LnvPool *pool, const void *item)
+{
+    const size_t header = lnv_pool_header_size_(pool->item_align_);
+    const uintptr_t at = (uintptr_t)item;
+    const LnvPoolChunk_ *c;
+    for (c = pool->chunks_; c != NULL; c = c->next) {
+        const uintptr_t first = (uintptr_t)c + header;
+        if (at >= first && at - first < c->bytes - header) return (at - first) % pool->item_size_ == 0u;
+    }
+    return false;
+}
+
+/* A freed slot holds the next free one and then 0xDD. Only what looks like that is searched for in the free list, which may be
+ * long. A slot that has room for the pointer alone shows nothing and is not searched for. */
+static bool lnv_pool_is_free_(const LnvPool *pool, const void *item)
+{
+    const unsigned char *const bytes = (const unsigned char *)item;
+    const void *f;
+    size_t i;
+    if (pool->item_size_ <= sizeof(void *)) return false;
+    for (i = sizeof(void *); i < pool->item_size_; ++i) {
+        if (bytes[i] != 0xDDu) return false;
+    }
+    for (f = pool->free_list_; f != NULL; f = *(void *const *)f) {
+        if (f == item) return true;
+    }
+    return false;
+}
+#endif
+
 void lnv_pool_free(LnvPool *pool, void *item)
 {
     if (item == NULL) return;
     LNV_ASSERT(pool->live_count_ > 0);
 #if defined(LNV_DEBUG)
+    LNV_ASSERT(lnv_pool_owns_(pool, item));
+    LNV_ASSERT(!lnv_pool_is_free_(pool, item));
     memset(item, 0xDD, pool->item_size_);
 #endif
     *(void **)item = pool->free_list_;

@@ -97,6 +97,8 @@ LNV_API const LnvFileSystem *lnv_native_file_system(void);
  *    while links that redirect to another name or outside `root` fail with LNV_ERR_NOT_FOUND.
  * Portable resource trees must not rely on symlinks inside `root`.
  *
+ * Only regular files can be opened: a directory, FIFO, socket or device below `root` gives LNV_ERR_NOT_FOUND, without waiting.
+ *
  * @param allocator Allocator used for the file system object (NULL = default allocator).
  * @param root Native directory path (UTF-8). Does not check that it exists.
  * @param out_fs Receives the created `LnvFileSystem *` on success; set to NULL on failure.

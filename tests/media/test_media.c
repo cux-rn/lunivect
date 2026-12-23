@@ -891,6 +891,81 @@ static int64_t oid3_size_(void *user)
     return (int64_t)(r->id3_total + (uint64_t)r->wav_sz);
 }
 
+/* [KI-384] A number that does not fit, or that has a sign, is no track number, and is not read as another one. */
+static void test_media_metadata_numbers_out_of_range(void)
+{
+    static const struct { const char *text; uint32_t number, total; } rows[] = {
+        { "3/12", 3u, 12u },
+        { " 7/ 9", 7u, 9u },
+        { "0012", 12u, 0u },
+        { "4294967295/4294967295", 4294967295u, 4294967295u },
+        { "4294967296", 0u, 0u },
+        { "4294967299/5", 0u, 5u },
+        { "5/4294967299", 5u, 0u },
+        { "99999999999999999999999999/2", 0u, 2u },
+        { "-1", 0u, 0u },
+        { "4/-1", 4u, 0u },
+        { "+3", 0u, 0u },
+        { "A1", 0u, 0u },
+        { "/8", 0u, 0u },
+        { "5A/8", 5u, 0u },
+    };
+    /* RFC 7845 5.2.1: from -32768 to 32767. */
+    static const struct { const char *text; bool has; float db; } gains[] = {
+        { "-573", true, -573.0f / 256.0f },
+        { "32767", true, 32767.0f / 256.0f },
+        { "-32768", true, -128.0f },
+        { "32768", false, 0.0f },
+        { "99999999999999999999", false, 0.0f },
+        { "-99999999999999999999", false, 0.0f },
+    };
+    LnvContext *ctx = tmed_ctx_create_();
+    int16_t pcm[64] = { 0 };
+    size_t wav_sz = 0u;
+    uint8_t *wav = tmed_make_wav_s16_(48000u, 1u, 64u, pcm, &wav_sz);
+    size_t i;
+    LNV_REQUIRE(ctx != NULL && wav != NULL && wav_sz < 512u);
+    for (i = 0u; i < LNV_ARRAY_COUNT(rows) + LNV_ARRAY_COUNT(gains); i++) {
+        const bool gain = i >= LNV_ARRAY_COUNT(rows);
+        const char *const text = gain ? gains[i - LNV_ARRAY_COUNT(rows)].text : rows[i].text;
+        const int failed = lnv_test_current_failed();
+        const uint32_t len = (uint32_t)strlen(text);
+        uint8_t doc[1024];
+        uint8_t p[128];
+        size_t n = 10u;
+        LnvMediaSource *src = NULL;
+        LnvMediaMetadata *meta = NULL;
+        LnvMediaMetadataView mv;
+        memcpy(doc, "ID3", 3u); doc[3] = 3u; doc[4] = 0u; doc[5] = 0u;
+        p[0] = 0u;
+        if (gain) {
+            memcpy(p + 1, "R128_TRACK_GAIN", 16u); /* with its NUL */
+            memcpy(p + 17, text, len);
+            n += tmed_append_id3v23_frame_(doc + n, "TXXX", p, 17u + len);
+        } else {
+            memcpy(p + 1, text, len);
+            n += tmed_append_id3v23_frame_(doc + n, "TRCK", p, 1u + len);
+        }
+        tmed_put_synchsafe_(doc + 6, (uint32_t)(n - 10u));
+        memcpy(doc + n, wav, wav_sz);
+        LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, doc, n + wav_sz, NULL, &src), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_source_read_metadata(src, NULL, &meta), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_metadata_view(meta, &mv), LNV_OK);
+        if (gain) {
+            LNV_CHECK(mv.replay_gain.has_r128_track_gain == gains[i - LNV_ARRAY_COUNT(rows)].has);
+            LNV_CHECK(fabsf(mv.replay_gain.r128_track_gain_db - gains[i - LNV_ARRAY_COUNT(rows)].db) < 0.001f);
+        } else {
+            LNV_CHECK_EQ_U64(mv.track_number, rows[i].number);
+            LNV_CHECK_EQ_U64(mv.track_total, rows[i].total);
+        }
+        if (lnv_test_current_failed() != failed) printf("  in case \"%s\"\n", text);
+        lnv_media_metadata_destroy(meta);
+        lnv_media_source_destroy(src);
+    }
+    free(wav);
+    lnv_context_destroy(ctx);
+}
+
 static void test_media_metadata_all(void)
 {
     LnvContext *ctx = tmed_ctx_create_();
@@ -4677,6 +4752,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.dav1d_smoke", test_media_dav1d_smoke },
 #endif
     { "media.metadata.all_formats_and_limits", test_media_metadata_all },
+    { "media.metadata.numbers_out_of_range", test_media_metadata_numbers_out_of_range },
     { "media.metadata.locale_numeric_replaygain", test_media_locale_numeric_replaygain },
     { "media.metadata.qa_short_desc_no_oob_read", test_media_qa_short_desc_no_oob_read },
     { "media.metadata.qa_text_budget_and_nonseek_flac_skip", test_media_qa_text_budget_and_nonseek_flac_skip },

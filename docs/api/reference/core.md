@@ -874,7 +874,7 @@ Grow (new elements zeroed) or shrink `v` to `count`.
 LNV_API LnvResult lnv_vec_push(LnvVec *v, const void *elem);
 ```
 
-Append a copy of `elem` to `v`.
+Append a copy of `elem` to `v`. `elem` may be an element of `v`.
 @thread owner-thread (unsynchronized)
 @ownership Copies bytes from `elem` into `v`.
 @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
@@ -885,7 +885,7 @@ Append a copy of `elem` to `v`.
 LNV_API LnvResult lnv_vec_push_n(LnvVec *v, const void *elems, size_t n);
 ```
 
-Append `n` contiguous elements from `elems` to `v`.
+Append `n` contiguous elements from `elems` to `v`. They may be elements of `v`.
 @thread owner-thread (unsynchronized)
 @ownership Copies bytes from `elems` into `v`.
 @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
@@ -907,7 +907,7 @@ Append a zeroed element and return a pointer to it via `out_elem`.
 LNV_API LnvResult lnv_vec_insert(LnvVec *v, size_t index, const void *elem);
 ```
 
-Insert a copy of `elem` at `index`, shifting subsequent elements right.
+Insert a copy of `elem` at `index`, shifting subsequent elements right. `elem` may be an element of `v`.
 @thread owner-thread (unsynchronized)
 @ownership Copies bytes from `elem` into `v`.
 @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
@@ -2439,6 +2439,8 @@ Symlink / reparse-point rules differ intentionally across platforms (KI-008):
    (including non-redirecting reparse points such as OneDrive placeholder files) are permitted,
    while links that redirect to another name or outside `root` fail with LNV_ERR_NOT_FOUND.
 Portable resource trees must not rely on symlinks inside `root`.
+
+Only regular files can be opened: a directory, FIFO, socket or device below `root` gives LNV_ERR_NOT_FOUND, without waiting.
 
 @param allocator Allocator used for the file system object (NULL = default allocator).
 @param root Native directory path (UTF-8). Does not check that it exists.

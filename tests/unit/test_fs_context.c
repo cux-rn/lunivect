@@ -14,6 +14,7 @@
 #if defined(LNV_PLATFORM_WINDOWS)
 #  include <direct.h>
 #else
+#  include <fcntl.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
@@ -133,6 +134,31 @@ static void test_dir_file_system(void)
     lnv_dir_file_system_destroy(dfs);
     (void)remove(path);
 }
+
+#if !defined(LNV_PLATFORM_WINDOWS)
+/* [KI-383] Only regular files are resources. Opening a FIFO waits for somebody to write to it: that must not happen. */
+static void test_dir_opens_regular_files_only(void)
+{
+    static const char name[] = "lnv_test_dirfs.fifo";
+    LnvFileSystem *dfs = NULL;
+    LnvFile *file = NULL;
+    LnvResult r;
+    int other_end;
+    (void)unlink(name);
+    LNV_REQUIRE(mkfifo(name, 0600) == 0);
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, ".", &dfs));
+    other_end = open(name, O_RDWR | O_NONBLOCK);   /* so that a wrong open returns, and the test fails and does not hang */
+    LNV_CHECK(other_end >= 0);
+    r = dfs->open_read(dfs->user, name, &file);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
+    LNV_CHECK(file == NULL);
+    if (r == LNV_OK) dfs->close(dfs->user, file);
+    if (other_end >= 0) (void)close(other_end);
+    if (r == LNV_ERR_NOT_FOUND) LNV_CHECK_EQ_INT(dfs->open_read(dfs->user, name, &file), LNV_ERR_NOT_FOUND);
+    lnv_dir_file_system_destroy(dfs);
+    (void)unlink(name);
+}
+#endif
 
 static void test_file_view(void)
 {
@@ -625,6 +651,9 @@ LNV_TEST_SUITE(fs) = {
     {"fs.path_normalize", test_path_normalize},
     {"fs.read_all", test_read_all},
     {"fs.dir_file_system", test_dir_file_system},
+#if !defined(LNV_PLATFORM_WINDOWS)
+    {"fs.dir_opens_regular_files_only", test_dir_opens_regular_files_only},
+#endif
     {"fs.file_view", test_file_view},
     {"fs.dir_exact_names", test_dir_exact_names},
 #if defined(LNV_PLATFORM_APPLE)

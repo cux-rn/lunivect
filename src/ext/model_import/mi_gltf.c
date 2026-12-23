@@ -108,7 +108,8 @@ static cgltf_result mi_cgltf_file_read_(const struct cgltf_memory_options *memor
             if (buf != NULL) lnv_free(fc->budget->inner, buf, sz, 16u);
             return cgltf_result_out_of_memory;
         }
-        if (alloc_sz > 0u && buf != NULL) memcpy(wrapped, buf, alloc_sz);
+        if (buf != NULL) memcpy(wrapped, buf, alloc_sz);
+        else memset(wrapped, 0, alloc_sz);   /* an empty file for a buffer without a length: one byte that nothing reads */
         if (buf != NULL) lnv_free(fc->budget->inner, buf, sz, 16u);
         fc->budget->ext_read_bytes += (uint64_t)alloc_sz;
         *size = alloc_sz;

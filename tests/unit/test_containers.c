@@ -53,6 +53,62 @@ static void test_vec_oom_keeps_contents(void)
     lnv_tracking_allocator_destroy(&t);
 }
 
+/* Overwrites what it frees, so that a read of a freed block gives a wrong value and not the old one by luck. */
+static void *vec_poison_alloc_(void *user, size_t size, size_t align)
+{
+    (void)user;
+    return lnv_alloc(lnv_default_allocator(), size, align);
+}
+static void vec_poison_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    (void)user;
+    if (ptr != NULL) memset(ptr, 0xEE, size);
+    lnv_free(lnv_default_allocator(), ptr, size, align);
+}
+static void *vec_poison_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    void *p = vec_poison_alloc_(user, new_size, align);
+    if (p == NULL) return NULL;
+    memcpy(p, ptr, old_size < new_size ? old_size : new_size);
+    vec_poison_free_(user, ptr, old_size, align);
+    return p;
+}
+
+/* [KI-381] What is added may lie in the array itself, also when the array has to move for it. */
+static void test_vec_adds_its_own_elements(void)
+{
+    LnvAllocator a;
+    LnvVec v;
+    int i;
+    memset(&a, 0, sizeof(a));
+    a.size = (uint32_t)sizeof(a);
+    a.alloc = vec_poison_alloc_;
+    a.realloc = vec_poison_realloc_;
+    a.free = vec_poison_free_;
+    lnv_vec_init(&v, &a, sizeof(int), LNV_ALIGNOF(int));
+
+    for (i = 0; i < 4; ++i) LNV_CHECK_OK(lnv_vec_push(&v, &i));
+    LNV_REQUIRE(v.count == v.capacity);
+    LNV_CHECK_OK(lnv_vec_push(&v, lnv_vec_at(&v, 1)));                /* 0 1 2 3 1 */
+    LNV_CHECK_EQ_INT(*LNV_VEC_AT(&v, int, 4), 1);
+    LNV_CHECK_OK(lnv_vec_push_n(&v, lnv_vec_at(&v, 1), 3u));          /* 0 1 2 3 1 1 2 3 */
+    LNV_REQUIRE(v.count == 8u);
+    for (i = 0; i < 3; ++i) LNV_CHECK_EQ_INT(*LNV_VEC_AT(&v, int, 5 + i), 1 + i);
+
+    /* One before the place, the one at the place, one after it; with room and without. */
+    for (i = 0; i < 40; ++i) {
+        const size_t at = v.count / 2u;
+        const size_t from = at + (size_t)(i % 3) - 1u;
+        int want, x = 100 + i;
+        LNV_CHECK_OK(lnv_vec_push(&v, &x));
+        want = *LNV_VEC_AT(&v, int, from);
+        LNV_CHECK_OK(lnv_vec_insert(&v, at, lnv_vec_at(&v, from)));
+        LNV_CHECK_EQ_INT(*LNV_VEC_AT(&v, int, at), want);
+        LNV_CHECK_EQ_INT(*LNV_VEC_AT(&v, int, v.count - 1u), x);
+    }
+    lnv_vec_destroy(&v);
+}
+
 /* xorshift for deterministic pseudo-random keys */
 static uint64_t rng_next(uint64_t *s)
 {
@@ -362,6 +418,7 @@ static void test_qa_out_params_zeroed_on_failure(void)
 LNV_TEST_SUITE(containers) = {
     {"containers.vec_ops", test_vec_ops},
     {"containers.vec_oom_keeps_contents", test_vec_oom_keeps_contents},
+    {"containers.vec_adds_its_own_elements", test_vec_adds_its_own_elements},
     {"containers.hashmap_random_ops", test_hashmap_against_reference},
     {"containers.hashmap_exact", test_hashmap_exact},
     {"containers.hashmap_oom_unchanged", test_hashmap_oom_unchanged},

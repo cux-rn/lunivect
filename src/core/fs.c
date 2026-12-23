@@ -494,6 +494,22 @@ static LnvResult lnv_fs_apple_dir_has_exact_(int dir_fd, const char *name, size_
  * LnvDirFileSystem contract. The root path itself may traverse symlinks (e.g. /tmp -> /private/tmp
  * on macOS), so only components below `root` are opened without following symlinks.
  */
+/*
+ * Opens without waiting: a FIFO would block until somebody writes to it (KI-383). The caller then refuses everything but regular
+ * files, for which O_NONBLOCK has no effect. One exception: with another process's lease on a regular file Linux gives
+ * EWOULDBLOCK; the holder then has some seconds to give the lease up, and that is waited for.
+ */
+static int lnv_fs_openat_nowait_(int dir_fd, const char *name)
+{
+    int flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+    for (;;) {
+        const int fd = openat(dir_fd, name, flags);
+        if (fd >= 0) return fd;
+        if (errno == EWOULDBLOCK && (flags & O_NONBLOCK) != 0) flags &= ~O_NONBLOCK;
+        else if (errno != EINTR) return -1;
+    }
+}
+
 static LnvResult lnv_fs_dir_open_walk_(int root_fd, const char *rel, int *out_fd)
 {
     int cur_fd = root_fd;
@@ -522,23 +538,21 @@ static LnvResult lnv_fs_dir_open_walk_(int root_fd, const char *rel, int *out_fd
         }
 #endif
         if (!is_last) {
+            int e;
             do {
                 next_fd = openat(cur_fd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
             } while (next_fd < 0 && errno == EINTR);
+            e = errno;
             if (cur_fd != root_fd) (void)close(cur_fd);
-            if (next_fd < 0) {
-                return errno == ELOOP ? LNV_ERR_NOT_FOUND : lnv_fs_errno_(errno);
-            }
+            if (next_fd < 0) return e == ELOOP ? LNV_ERR_NOT_FOUND : lnv_fs_errno_(e);
             cur_fd = next_fd;
             p = slash + 1;
         } else {
-            do {
-                next_fd = openat(cur_fd, seg, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-            } while (next_fd < 0 && errno == EINTR);
+            int e;
+            next_fd = lnv_fs_openat_nowait_(cur_fd, seg);
+            e = errno;
             if (cur_fd != root_fd) (void)close(cur_fd);
-            if (next_fd < 0) {
-                return errno == ELOOP ? LNV_ERR_NOT_FOUND : lnv_fs_errno_(errno);
-            }
+            if (next_fd < 0) return e == ELOOP ? LNV_ERR_NOT_FOUND : lnv_fs_errno_(e);
             *out_fd = next_fd;
             return LNV_OK;
         }
@@ -590,10 +604,14 @@ static LnvResult lnv_fs_dir_open_posix_(const char *root, const char *rel, LnvFi
     {
         LnvOpenHow_ how;
         memset(&how, 0, sizeof(how));
-        how.flags = (uint64_t)(O_RDONLY | O_CLOEXEC);
+        how.flags = (uint64_t)(O_RDONLY | O_CLOEXEC | O_NONBLOCK);   /* see lnv_fs_openat_nowait_ */
         how.resolve = 0x04ull | 0x08ull;   /* RESOLVE_NO_SYMLINKS | RESOLVE_BENEATH */
         do {
             fd = (int)syscall(SYS_openat2, root_fd, rel, &how, (size_t)sizeof(how));
+            if (fd < 0 && errno == EWOULDBLOCK && (how.flags & (uint64_t)O_NONBLOCK) != 0u) {
+                how.flags &= ~(uint64_t)O_NONBLOCK;
+                errno = EINTR;
+            }
         } while (fd < 0 && errno == EINTR);
         if (fd < 0) {
             int e = errno;
@@ -614,7 +632,7 @@ static LnvResult lnv_fs_dir_open_posix_(const char *root, const char *rel, LnvFi
 #endif
 
     if (r == LNV_OK) {
-        if (fstat(fd, &st) != 0 || S_ISDIR(st.st_mode)) {
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
             (void)close(fd);
             fd = -1;
             r = LNV_ERR_NOT_FOUND;

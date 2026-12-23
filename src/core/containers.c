@@ -53,6 +53,17 @@ LnvResult lnv_vec_resize(LnvVec *v, size_t count)
     return LNV_OK;
 }
 
+/* Is `elem` in the elements of `v`? They may move when the array grows, and an insertion shifts them. */
+static bool lnv_vec_has_(const LnvVec *v, const void *elem, size_t *out_offset)
+{
+    const uintptr_t first = (uintptr_t)v->data;
+    const uintptr_t at = (uintptr_t)elem;
+    *out_offset = 0;
+    if (v->data == NULL || at < first || at - first >= v->count * v->elem_size) return false;
+    *out_offset = (size_t)(at - first);
+    return true;
+}
+
 LnvResult lnv_vec_push(LnvVec *v, const void *elem)
 {
     return lnv_vec_push_n(v, elem, 1u);
@@ -60,12 +71,14 @@ LnvResult lnv_vec_push(LnvVec *v, const void *elem)
 
 LnvResult lnv_vec_push_n(LnvVec *v, const void *elems, size_t n)
 {
-    size_t needed;
+    size_t needed, offset;
+    const bool own = lnv_vec_has_(v, elems, &offset);
     LnvResult r;
     if (n == 0) return LNV_OK;
     if (lnv_add_overflow_size(v->count, n, &needed)) return LNV_ERR_OVERFLOW;
     r = lnv_vec_reserve(v, needed);
     if (r != LNV_OK) return r;
+    if (own) elems = (const unsigned char *)v->data + offset;
     memcpy((unsigned char *)v->data + v->count * v->elem_size, elems, n * v->elem_size);
     v->count = needed;
     return LNV_OK;
@@ -84,12 +97,15 @@ LnvResult lnv_vec_emplace(LnvVec *v, void **out_elem)
 LnvResult lnv_vec_insert(LnvVec *v, size_t index, const void *elem)
 {
     unsigned char *base;
+    size_t offset;
+    const bool own = lnv_vec_has_(v, elem, &offset);
     LnvResult r;
     if (index > v->count) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_vec_reserve(v, v->count + 1u);
     if (r != LNV_OK) return r;
     base = (unsigned char *)v->data;
     memmove(base + (index + 1u) * v->elem_size, base + index * v->elem_size, (v->count - index) * v->elem_size);
+    if (own) elem = base + offset + (offset >= index * v->elem_size ? v->elem_size : 0u);
     memcpy(base + index * v->elem_size, elem, v->elem_size);
     v->count++;
     return LNV_OK;
