@@ -1130,6 +1130,7 @@ typedef struct LnvMediaPosition {
     LnvMediaClockSource clock_source;
     int64_t             av_sync_error_ns; /* last presented video PTS - master clock */
     LnvMediaPlayerState state;
+    uint64_t            item_id;          /* 0 for what lnv_media_player_open opened */
 } LnvMediaPosition;
 
 /**
@@ -1161,7 +1162,7 @@ typedef uint32_t LnvMediaPlayerEventType;
 #define LNV_MEDIA_EVENT_ENDED                6u
 #define LNV_MEDIA_EVENT_HW_FALLBACK_TO_SW    7u  /* detail + fallback_reason */
 #define LNV_MEDIA_EVENT_KEYFRAME_FALLBACK    8u  /* rate > 2x decode lag -> keyframe-only */
-#define LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE 9u  /* rate outside [0.5, 2.0] or BITPERFECT output */
+#define LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE 9u  /* rate outside [0.5, 2.0], or not 1 on a BITPERFECT output */
 #define LNV_MEDIA_EVENT_DEVICE_LOST_PAUSED   10u
 #define LNV_MEDIA_EVENT_DEVICE_RESTORED      11u
 #define LNV_MEDIA_EVENT_ERROR                12u
@@ -1175,6 +1176,7 @@ typedef struct LnvMediaPlayerEvent {
     LnvMediaHwFallbackReason fallback_reason;
     bool                     active; /* e.g. KEYFRAME_FALLBACK entered vs exited */
     char                     detail[128];
+    uint64_t                 item_id; /* 0 for what lnv_media_player_open opened */
 } LnvMediaPlayerEvent;
 
 typedef uint32_t LnvMediaPlayerFlags;
@@ -1194,6 +1196,8 @@ typedef struct LnvMediaPlayerDesc {
     uint32_t            video_frame_queue_count; /* 0 = 4; clamped [2, 16] */
     int64_t             scrub_throttle_ns;       /* 0 = 50 ms */
     uint32_t            memory_budget_bytes;     /* 0 = 128 MiB */
+    LnvAudioBus         audio_bus;               /* bus of `audio_output` to play on, e.g. one with an equalizer;
+                                                  * {0} = master bus */
 } LnvMediaPlayerDesc;
 
 LNV_INLINE LnvMediaPlayerDesc lnv_media_player_desc_default(void)
@@ -1208,6 +1212,7 @@ LNV_INLINE LnvMediaPlayerDesc lnv_media_player_desc_default(void)
     d.video_frame_queue_count = 0u;
     d.scrub_throttle_ns = 0;
     d.memory_budget_bytes = 0u;
+    d.audio_bus.id = 0u;
     return d;
 }
 
@@ -1228,7 +1233,7 @@ typedef struct LnvMediaPresentedFrame {
  * Create a synchronized A/V media player (RFC-0019 §5.2).
  *
  * @thread owner-thread (same owner thread as `desc->gpu` and `desc->audio_output` if non-NULL)
- * @ownership Caller owns `*out_player`; borrows `ctx`, optional `gpu`, and optional `audio_output`.
+ * @ownership Caller owns `*out_player`; borrows `ctx`, optional `gpu`, and optional `audio_output` and its `audio_bus`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED,
  *         LNV_ERR_DEVICE_LOST, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
@@ -1254,7 +1259,9 @@ LNV_API void lnv_media_player_destroy(LnvMediaPlayer *player);
  * @thread owner-thread
  * @ownership Borrows `source` until `lnv_media_player_close` or `lnv_media_player_destroy`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_BUSY,
- *         LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA, LNV_ERR_DEVICE_LOST, or LNV_ERR_OUT_OF_MEMORY.
+ *         LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA, LNV_ERR_DEVICE_LOST, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_PRECONDITION
+ *         (a `BITPERFECT` output does not take the format of the audio track), or LNV_ERR_STALE_HANDLE (the bus of the
+ *         output is gone).
  * @stability experimental
  */
 LNV_API LnvResult lnv_media_player_open(LnvMediaPlayer *player, LnvMediaSource *source);
@@ -1269,6 +1276,32 @@ LNV_API LnvResult lnv_media_player_open(LnvMediaPlayer *player, LnvMediaSource *
  * @stability experimental
  */
 LNV_API void lnv_media_player_close(LnvMediaPlayer *player);
+
+/**
+ * Send the sound to `output` from now on, on its bus `bus` (`{0}` = master bus; RFC-0036 §3.6). Allowed in every state,
+ * also when the device of the old output is gone, and inside `on_event` of the old output. Playback goes on at the
+ * position being heard, and the state stays the same. A source that cannot seek goes on where its decoder is instead,
+ * up to 0.4 s later. `NULL` plays without sound, on the monotonic clock.
+ *
+ * After an error the player goes on using the old output. An open file has to fit the new output: on `BITPERFECT` its
+ * sample format, rate and channels, and the volume has to be 1. To go on with a file in another format, call
+ * lnv_media_player_close first: a player without a source accepts any output.
+ *
+ * Changing to a `BITPERFECT` output, or to the first output of a file that was opened without one, opens the audio track
+ * anew. That waits for a read in progress, as lnv_media_player_select_audio_track does, and is not possible for a source
+ * that cannot seek (`LNV_ERR_UNSUPPORTED`). If there is not even memory to go on afterwards, the player enters
+ * `LNV_MEDIA_PLAYER_ERROR` as well. All other changes return at once.
+ *
+ * @thread owner-thread (the same as that of `output`)
+ * @ownership Borrows `output` and `bus` until the next change or lnv_media_player_destroy. The old output is no longer
+ *            used and may be closed as soon as the call has returned LNV_OK.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION (`BITPERFECT`: another format, a
+ *         volume that is not 1, or a stream is playing there already), LNV_ERR_STALE_HANDLE (`bus`),
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or, if the audio track could not be
+ *         opened anew, what a decoder returns, as LNV_ERR_IO and LNV_ERR_INVALID_DATA.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutput *output, LnvAudioBus bus);
 
 /**
  * Select the active video track index (`UINT32_MAX` disables video decoding).
@@ -1365,7 +1398,7 @@ LNV_API LnvResult lnv_media_player_stop(LnvMediaPlayer *player);
 LNV_API LnvResult lnv_media_player_seek(LnvMediaPlayer *player, int64_t target_ns, LnvMediaSeekMode mode);
 
 /**
- * Set playback speed in `[0.25f, 4.0f]`. Rates outside `[0.5f, 2.0f]` (or `BITPERFECT` output)
+ * Set playback speed in `[0.25f, 4.0f]`. Rates outside `[0.5f, 2.0f]`, and on a `BITPERFECT` output every rate but 1,
  * automatically mute audio (`LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE`) and use the monotonic clock. Back in range the
  * sound returns at the current position.
  *
@@ -1377,11 +1410,12 @@ LNV_API LnvResult lnv_media_player_seek(LnvMediaPlayer *player, int64_t target_n
 LNV_API LnvResult lnv_media_player_set_rate(LnvMediaPlayer *player, float rate);
 
 /**
- * Set linear audio gain (`>= 0.0f`).
+ * Set linear audio gain (`>= 0.0f`). A `BITPERFECT` output takes nothing but 1; use the volume of the device there
+ * (lnv_audio_output_set_hardware_volume).
  *
  * @thread owner-thread
  * @ownership Updates player audio gain.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION (`BITPERFECT` output).
  * @stability experimental
  */
 LNV_API LnvResult lnv_media_player_set_volume(LnvMediaPlayer *player, float gain);

@@ -2441,6 +2441,7 @@ Symlink / reparse-point rules differ intentionally across platforms (KI-008):
 Portable resource trees must not rely on symlinks inside `root`.
 
 Only regular files can be opened: a directory, FIFO, socket or device below `root` gives LNV_ERR_NOT_FOUND, without waiting.
+Linux: for a file on which another process has a lease, `open_read` waits until that is given back, at most a minute.
 
 @param allocator Allocator used for the file system object (NULL = default allocator).
 @param root Native directory path (UTF-8). Does not check that it exists.

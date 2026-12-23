@@ -109,8 +109,8 @@ LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutp
 ### 3.7 `BITPERFECT`
 
 - 速率为 1 时**正常出声**，音频时钟为主时钟。速率不为 1 时保持原来的行为：静音并发 `AUDIO_MUTED_FOR_RATE`。修订 `RFC-0019` §5.3。
-- `set_volume` 的值不为 1 时返回 `LNV_ERR_PRECONDITION`；应用改用硬件音量。`set_muted` 可用。
-- `queue_next` 只接受格式相同、`gain == 1`、`overlap_ns == 0` 的项目，否则返回 `LNV_ERR_UNSUPPORTED`。应用在 `ENDED` 之后按新格式重开输出，再用 `set_audio_output` 换上。声卡切换采样率本来就有停顿，这里不假装无缝。
+- `set_volume` 的值不为 1 时返回 `LNV_ERR_PRECONDITION`；应用改用硬件音量。音量已经不是 1 时，`set_audio_output` 换到这种输出同样返回它，免得小音量突然变成满音量。`set_muted` 可用。
+- `queue_next` 只接受格式相同、`gain == 1`、`overlap_ns == 0` 的项目，否则返回 `LNV_ERR_UNSUPPORTED`。应用在 `ENDED` 之后先 `lnv_media_player_close`，按新格式重开输出，用 `set_audio_output` 换上，再打开下一首（2026-12-23 修订：旧文件还开着时，新输出不接受它的格式，按 §3.6 会返回错误）。声卡切换采样率本来就有停顿，这里不假装无缝。
 
 ## 4. 音频引擎：两条流的衔接
 
