@@ -2218,7 +2218,7 @@ static void ed_run_reads_(LnvContext *ctx, const EditFile_ *f)
     trak = ed_find_(data, at, size, "trak");
     edts = ed_find_(data, trak + 8u, trak + ed_rd32_(data + trak), "edts");
     LNV_REQUIRE(mvhd != 0u && edts != 0u && src->video_tables[0].trak_at == (int64_t)trak + 4);
-    LNV_CHECK_EQ_INT(lnv_mf_stream_read_(&src->reader, 0u, all, size, (int64_t)trak + 4), size);
+    LNV_CHECK_EQ_INT(lnv_mp4_stream_read_(&src->reader, 0u, all, size, (int64_t)trak + 4), size);
     LNV_CHECK(memcmp(all + edts + 4u, "free", 4u) == 0);
     /* the length: at least that of the whole track, and no more than one unit too long */
     end_ticks = (uint32_t)((f->first_ms + f->pictures * f->step_ms) * ed_rd32_(data + mvhd + 20u) / 1000.0);
@@ -2230,14 +2230,14 @@ static void ed_run_reads_(LnvContext *ctx, const EditFile_ *f)
     LNV_CHECK_EQ_U64(n, 0u);
     for (at = mvhd; at < edts + 12u; ++at) {
         for (n = 1u; n <= sizeof(part); ++n) {
-            LNV_CHECK_EQ_INT(lnv_mf_stream_read_(&src->reader, at, part, n, (int64_t)trak + 4), n);
+            LNV_CHECK_EQ_INT(lnv_mp4_stream_read_(&src->reader, at, part, n, (int64_t)trak + 4), n);
             if (memcmp(part, all + at, n) != 0) {
                 printf("  %u bytes from %u\n", (unsigned)n, (unsigned)at);
                 LNV_CHECK(false);
             }
         }
     }
-    LNV_CHECK_EQ_INT(lnv_mf_stream_read_(&src->reader, 0u, all, size, 0), size); /* some other track */
+    LNV_CHECK_EQ_INT(lnv_mp4_stream_read_(&src->reader, 0u, all, size, 0), size); /* some other track */
     LNV_CHECK(memcmp(all + trak + 4u, "free", 4u) == 0 && memcmp(all + edts + 4u, "edts", 4u) == 0);
     lnv_media_source_destroy(src);
     free(all);
