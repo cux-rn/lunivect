@@ -991,6 +991,10 @@ void lnv_uifx_anim_step_(const LnvUiFxAnim_ *fx, float t, LnvUiStoredVal_ *val);
 /* Draw what the hot flags of `n` announce. The node's transform is on the canvas, `box` is its border box. */
 bool lnv_uifx_push_filter_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, float opacity);   /* true: a layer to pop */
 void lnv_uifx_draw_shadows_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii, bool inset);
+/* For a card that a widget draws by itself, without a node of its own: what the tokens of the theme say. `shadow` and
+ * `material` may be NULL. */
+void lnv_uifx_draw_card_ground_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, const char *shadow, const char *material,
+                                LnvRect box, LnvCornerRadii radii);
 void lnv_uifx_draw_backdrop_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii);
 
 /* ui_draw.c */

@@ -538,13 +538,21 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
     { "focus.ringWidth", LNVL_VTYPE_FLOAT },
     { "font.mono", LNVL_VTYPE_STRING },
     { "font.size", LNVL_VTYPE_FLOAT },
+    { "material.acrylic", LNVL_VTYPE_FILTERS },
+    { "material.dialog", LNVL_VTYPE_FILTERS },
+    { "material.popup", LNVL_VTYPE_FILTERS },
     { "radius.md", LNVL_VTYPE_CORNER_RADII },
     { "radius.sm", LNVL_VTYPE_CORNER_RADII },
+    { "shadow.1", LNVL_VTYPE_SHADOWS },
+    { "shadow.2", LNVL_VTYPE_SHADOWS },
+    { "shadow.3", LNVL_VTYPE_SHADOWS },
+    { "shadow.4", LNVL_VTYPE_SHADOWS },
+    { "shadow.5", LNVL_VTYPE_SHADOWS },
     { "window.background", LNVL_VTYPE_COLOR },
 };
 
 static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
-    0x5BC1FB0DB4DABD47ULL,
+    0x467B5176AB19B532ULL,
     lnvl_schema_widgets_,
     45u,
     lnvl_schema_props_,
@@ -554,7 +562,7 @@ static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
     lnvl_schema_states_,
     120u,
     lnvl_schema_tokens_,
-    37u,
+    45u,
 };
 
 const LnvlSchemaTable *lnvl_builtin_schema(void)

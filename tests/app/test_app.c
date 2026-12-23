@@ -3510,9 +3510,11 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     g_app_mock_prefs_.theme = LNV_THEME_LIGHT;
     g_app_mock_prefs_.known_mask = LNV_SYS_PREF_HIGH_CONTRAST_KNOWN |
                                    LNV_SYS_PREF_REDUCED_MOTION_KNOWN |
+                                   LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN |
                                    LNV_SYS_PREF_ACCENT_COLOR_KNOWN;
     g_app_mock_prefs_.high_contrast = true;
     g_app_mock_prefs_.reduced_motion = true;
+    g_app_mock_prefs_.reduced_transparency = true;
     g_app_mock_prefs_.accent_color = sys_accent;
 
     wd = lnv_window_desc_default();
@@ -3525,18 +3527,21 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     LNV_CHECK(app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "window.background"),
                             app_theme_color_(hc_ref, "window.background")));
     LNV_CHECK(lnv_anim_driver_reduced_motion(lnv_ui_anim_driver(ui)));
+    LNV_CHECK(lnv_ui_reduced_transparency(ui));
     LNV_CHECK(!app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "color.accent"),
                              sys_accent));
 
     /* Dynamic change: turn off high contrast & reduced motion, switch to Dark. */
     g_app_mock_prefs_.high_contrast = false;
     g_app_mock_prefs_.reduced_motion = false;
+    g_app_mock_prefs_.reduced_transparency = false;
     g_app_mock_prefs_.theme = LNV_THEME_DARK;
     LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
     LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
     LNV_CHECK(app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "window.background"),
                             app_theme_color_(dark_ref, "window.background")));
     LNV_CHECK(!lnv_anim_driver_reduced_motion(lnv_ui_anim_driver(ui)));
+    LNV_CHECK(!lnv_ui_reduced_transparency(ui));
 
     plat->be = orig_be;
     lnv_window_destroy(win);
@@ -3564,6 +3569,7 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     g_app_mock_prefs_.theme = LNV_THEME_LIGHT;
     g_app_mock_prefs_.high_contrast = true;
     g_app_mock_prefs_.reduced_motion = true;
+    g_app_mock_prefs_.reduced_transparency = true;
     g_app_mock_prefs_.accent_color = sys_accent;
 
     wd = lnv_window_desc_default();
@@ -3576,6 +3582,7 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     LNV_CHECK(app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "window.background"),
                             app_theme_color_(light_ref, "window.background")));
     LNV_CHECK(!lnv_anim_driver_reduced_motion(lnv_ui_anim_driver(ui)));
+    LNV_CHECK(lnv_ui_reduced_transparency(ui));   /* has no flag to keep it off */
     LNV_CHECK(app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "color.accent"),
                             sys_accent));
 

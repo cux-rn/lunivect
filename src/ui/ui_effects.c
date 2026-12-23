@@ -437,13 +437,11 @@ bool lnv_uifx_push_filter_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, fl
     return true;
 }
 
-void lnv_uifx_draw_shadows_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii, bool inset)
+static void lnv_uifx_shadow_list_(LnvCanvas *canvas, const LnvValue *v, LnvRect box, LnvCornerRadii radii, bool inset)
 {
-    LnvValue v;
     uint32_t i;
-    if (!lnv_uifx_list_(ui, n, LNV_PROP_BOX_SHADOW, &v)) return;
-    for (i = v.u.shadows.count; i-- > 0u;) {      /* the first one lies on top */
-        const LnvUiShadow *s = &v.u.shadows.items[i];
+    for (i = v->u.shadows.count; i-- > 0u;) {      /* the first one lies on top */
+        const LnvUiShadow *s = &v->u.shadows.items[i];
         LnvBoxShadow sh;
         if (((s->flags & LNV_UI_SHADOW_INSET) != 0u) != inset || s->color.a == 0u) continue;
         sh.offset = s->offset;
@@ -455,16 +453,21 @@ void lnv_uifx_draw_shadows_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, L
     }
 }
 
-void lnv_uifx_draw_backdrop_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii)
+void lnv_uifx_draw_shadows_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii, bool inset)
 {
     LnvValue v;
-    if (box.w <= 0.0f || box.h <= 0.0f || !lnv_uifx_list_(ui, n, LNV_PROP_BACKDROP_FILTER, &v)) return;
+    if (lnv_uifx_list_(ui, n, LNV_PROP_BOX_SHADOW, &v)) lnv_uifx_shadow_list_(canvas, &v, box, radii, inset);
+}
+
+static void lnv_uifx_glass_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, const LnvValue *v, LnvRect box,
+                            LnvCornerRadii radii)
+{
     if (!ui->reduced_transparency && lnv_r2d_has_filters_()) {
         LnvCanvasBackdrop b = lnv_canvas_backdrop_default();
         b.rect = box;
         b.radii = radii;
-        b.filters = v.u.filters.items;
-        b.filter_count = v.u.filters.count;
+        b.filters = v->u.filters.items;
+        b.filter_count = v->u.filters.count;
         lnv_canvas_draw_backdrop(canvas, &b);
     } else {
         /* The background that follows is made for glass: give it an opaque ground, or text runs into what is behind. */
@@ -484,6 +487,27 @@ void lnv_uifx_draw_backdrop_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, 
             lnv_uifx_log_once_(ui, LNV_UIFX_LOGGED_BACKDROP, LNV_LOG_INFO,
                                "`backdropFilter` is drawn as an opaque ground: built with LNV_RENDER2D_FILTERS=OFF");
         }
+    }
+}
+
+void lnv_uifx_draw_backdrop_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii)
+{
+    LnvValue v;
+    if (box.w <= 0.0f || box.h <= 0.0f || !lnv_uifx_list_(ui, n, LNV_PROP_BACKDROP_FILTER, &v)) return;
+    lnv_uifx_glass_(ui, canvas, n, &v, box, radii);
+}
+
+void lnv_uifx_draw_card_ground_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, const char *shadow, const char *material,
+                                LnvRect box, LnvCornerRadii radii)
+{
+    const LnvTheme *th = lnv_uistyle_effective_theme_ext_(ui, n);
+    LnvValue v;
+    if (th == NULL || box.w <= 0.0f || box.h <= 0.0f) return;
+    if (shadow != NULL && lnv_theme_token(th, shadow, &v) == LNV_OK && v.type == LNV_VALUE_SHADOWS) {
+        lnv_uifx_shadow_list_(canvas, &v, box, radii, false);
+    }
+    if (material != NULL && lnv_theme_token(th, material, &v) == LNV_OK && v.type == LNV_VALUE_FILTERS && v.u.filters.count > 0u) {
+        lnv_uifx_glass_(ui, canvas, n, &v, box, radii);
     }
 }
 

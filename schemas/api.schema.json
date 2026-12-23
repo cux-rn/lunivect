@@ -13703,6 +13703,12 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN",
+          "header": "lunivect/platform.h",
+          "value": "0x8u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_EVENT_TIME_RECEIVED",
           "header": "lunivect/platform.h",
           "value": "0u",

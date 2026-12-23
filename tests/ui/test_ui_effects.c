@@ -4,6 +4,8 @@
  */
 #include "ui_internal.h"
 #include "lnv_test.h"
+#include "lunivect/ui_pro.h"
+#include "lunivect/ui_workbench.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1074,6 +1076,143 @@ static void test_animate_oom(void)
     }
 }
 
+/* ==== The built-in themes ===================================================================== */
+
+typedef struct FxFloats {
+    LnvNode menu, tooltip, dialog, palette, combo, popup;
+} FxFloats;
+
+static bool fxt_floats(FxUi *f, FxFloats *w)
+{
+    static const char *const items[] = {"one", "two"};
+    const LnvNode root = lnv_ui_root(f->ui);
+    memset(w, 0, sizeof(*w));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f->ui, LNV_WIDGETS_PRO));
+    if (lnv_node_create(f->ui, LNV_WIDGET_MENU, &w->menu) != LNV_OK || lnv_node_create(f->ui, LNV_WIDGET_TOOLTIP, &w->tooltip) != LNV_OK ||
+        lnv_node_create(f->ui, LNV_WIDGET_DIALOG, &w->dialog) != LNV_OK ||
+        lnv_node_create(f->ui, LNV_WIDGET_COMMAND_PALETTE, &w->palette) != LNV_OK ||
+        lnv_node_create(f->ui, LNV_WIDGET_COMBO_BOX, &w->combo) != LNV_OK) {
+        lnv_test_failf(__FILE__, __LINE__, "%s", lnv_context_last_error(f->ctx));
+        return false;
+    }
+    LNV_CHECK_OK(lnv_node_append(f->ui, root, w->menu));
+    LNV_CHECK_OK(lnv_node_append(f->ui, root, w->tooltip));
+    LNV_CHECK_OK(lnv_node_append(f->ui, root, w->dialog));
+    LNV_CHECK_OK(lnv_node_append(f->ui, root, w->palette));
+    LNV_CHECK_OK(lnv_node_append(f->ui, root, w->combo));
+    LNV_CHECK_OK(lnv_combo_box_set_items(f->ui, w->combo, items, 2u));
+    return true;
+}
+
+/* The drop-down list takes its look from the theme when it opens. */
+static void fxt_reopen(FxUi *f, FxFloats *w)
+{
+    LNV_CHECK_OK(lnv_combo_box_set_open(f->ui, w->combo, false));
+    fxt_step(f, 16);
+    LNV_CHECK_OK(lnv_combo_box_set_open(f->ui, w->combo, true));
+    fxt_step(f, 16);
+    LNV_REQUIRE(f->ui->popups.count == 1u);
+    w->popup = LNV_VEC_AT(&f->ui->popups, LnvUiPopupEntry_, 0u)->content;
+}
+
+static void fxt_same_shadow(FxUi *f, LnvNode n, const LnvTheme *th, const char *token)
+{
+    LnvValue v, want;
+    LNV_CHECK_OK(lnv_node_get(f->ui, n, LNV_PROP_BOX_SHADOW, &v));
+    LNV_CHECK_OK(lnv_theme_token(th, token, &want));
+    LNV_CHECK_EQ_INT(v.u.shadows.count, 2u);
+    LNV_CHECK(lnv_uifx_equals_(&v, &want));
+}
+
+static void test_builtin_themes(void)
+{
+    static const LnvBuiltinTheme ids[] = {LNV_BUILTIN_THEME_DARK, LNV_BUILTIN_THEME_LIGHT, LNV_BUILTIN_THEME_HIGH_CONTRAST};
+    FxUi f;
+    FxFloats w;
+    uint32_t t, i;
+    LNV_REQUIRE(fxt_open(&f));
+    LNV_REQUIRE(fxt_floats(&f, &w));
+    for (t = 0u; t < 3u; ++t) {
+        const bool hc = ids[t] == LNV_BUILTIN_THEME_HIGH_CONTRAST;
+        const uint32_t shadow = hc ? 0u : LNV_UI_HOT_FLAG_SHADOW;
+        LnvTheme *th = NULL, *own = NULL;
+        LnvThemeDesc td = lnv_theme_desc_default();
+        LnvThemeToken tok[2];
+        LnvFilterOp blur = lnv_filter_blur(12.0f);
+        LnvValue v;
+        float y = 0.0f, size = 0.0f;
+        uint32_t alpha = 0u;
+        LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, ids[t], NULL, &th) == LNV_OK);
+        for (i = 1u; i <= 5u; ++i) {
+            char name[16];
+            (void)snprintf(name, sizeof(name), "shadow.%u", (unsigned)i);
+            LNV_REQUIRE(lnv_theme_token(th, name, &v) == LNV_OK && v.type == LNV_VALUE_SHADOWS);
+            LNV_REQUIRE(v.u.shadows.count == (hc ? 0u : 2u));
+            if (hc) continue;
+            /* The key light: lower, softer and darker from step to step; the other one stays close to the box. */
+            LNV_CHECK(v.u.shadows.items[0].offset.y > y && v.u.shadows.items[0].blur > size && v.u.shadows.items[0].color.a > alpha);
+            y = v.u.shadows.items[0].offset.y;
+            size = v.u.shadows.items[0].blur;
+            alpha = v.u.shadows.items[0].color.a;
+            LNV_CHECK(v.u.shadows.items[1].offset.y == 0.0f && v.u.shadows.items[1].blur <= size);
+        }
+        LNV_CHECK_OK(lnv_theme_token(th, "material.popup", &v));
+        LNV_CHECK(v.type == LNV_VALUE_FILTERS && v.u.filters.count == 0u);
+        LNV_CHECK_OK(lnv_theme_token(th, "material.dialog", &v));
+        LNV_CHECK(v.type == LNV_VALUE_FILTERS && v.u.filters.count == 0u);
+        LNV_CHECK_OK(lnv_theme_token(th, "material.acrylic", &v));
+        LNV_CHECK(v.type == LNV_VALUE_FILTERS && v.u.filters.count == (hc ? 0u : 3u));
+        if (!hc) {
+            LNV_CHECK(v.u.filters.items[0].kind == LNV_FILTER_GAUSSIAN_BLUR && v.u.filters.items[0].u.blur.sigma_x == 20.0f);
+            LNV_CHECK(v.u.filters.items[2].kind == LNV_FILTER_NOISE && v.u.filters.items[2].u.noise.amount == 0.02f);
+        }
+
+        LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+        fxt_reopen(&f, &w);
+        LNV_CHECK_EQ_INT(fxt_flags(&f, w.menu), shadow);
+        LNV_CHECK_EQ_INT(fxt_flags(&f, w.tooltip), shadow);
+        LNV_CHECK_EQ_INT(fxt_flags(&f, w.dialog), shadow);
+        LNV_CHECK_EQ_INT(fxt_flags(&f, w.palette), shadow);
+        LNV_CHECK_EQ_INT(fxt_flags(&f, w.popup), shadow);
+        LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), 0u);            /* cards stay flat unless they ask for more */
+        if (!hc) {
+            fxt_same_shadow(&f, w.menu, th, "shadow.3");
+            fxt_same_shadow(&f, w.tooltip, th, "shadow.3");
+            fxt_same_shadow(&f, w.popup, th, "shadow.3");
+            fxt_same_shadow(&f, w.palette, th, "shadow.4");
+            fxt_same_shadow(&f, w.dialog, th, "shadow.5");
+        }
+
+        /* Two tokens turn everything that pops up into glass, but not the dialogs. */
+        memset(tok, 0, sizeof(tok));
+        tok[0].name = "material.popup";
+        tok[0].value = lnv_value_filters(&blur, 1u);
+        tok[1].name = "color.surface.menu";
+        tok[1].value = lnv_value_color(lnv_color8(10u, 20u, 30u, 128u));
+        td.base = th;
+        td.tokens = tok;
+        td.token_count = 2u;
+        LNV_REQUIRE(lnv_theme_create(f.ctx, &td, &own) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_set_theme(f.ui, own));
+        fxt_reopen(&f, &w);
+        LNV_CHECK_EQ_INT(fxt_flags(&f, w.menu), shadow | LNV_UI_HOT_FLAG_BACKDROP);
+        LNV_CHECK_EQ_INT(fxt_flags(&f, w.tooltip), shadow | LNV_UI_HOT_FLAG_BACKDROP);
+        LNV_CHECK_EQ_INT(fxt_flags(&f, w.palette), shadow | LNV_UI_HOT_FLAG_BACKDROP);
+        LNV_CHECK_EQ_INT(fxt_flags(&f, w.popup), shadow | LNV_UI_HOT_FLAG_BACKDROP);
+        LNV_CHECK_EQ_INT(fxt_flags(&f, w.dialog), shadow);
+        for (i = 0u; i < 3u; ++i) {
+            const LnvNode n = i == 0u ? w.menu : i == 1u ? w.tooltip : w.popup;
+            LNV_CHECK_OK(lnv_node_get(f.ui, n, LNV_PROP_BACKGROUND, &v));
+            LNV_CHECK_EQ_INT(v.type == LNV_VALUE_BRUSH ? v.u.brush.color.a : v.u.color.a, 128u);
+        }
+        lnv_theme_release(own);
+        lnv_theme_release(th);
+    }
+    LNV_CHECK_OK(lnv_combo_box_set_open(f.ui, w.combo, false));
+    fxt_step(&f, 16);
+    fxt_close(&f);
+}
+
 /* ==== Drawing ================================================================================= */
 
 #define FXD_W 128u
@@ -1562,6 +1701,58 @@ static void test_draw_backdrop(void)
     fxd_close(&f);
 }
 
+static void fxd_card(LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect bounds, void *user)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvRect box = lnv_rect(bounds.x + 20.0f, bounds.y + 10.0f, 40.0f, 30.0f);
+    LNV_UNUSED(user);
+    lnv_uifx_draw_card_ground_(ui, canvas, n, "shadow.4", "material.popup", box, lnv_corner_radii(0.0f));
+    lnv_uifx_draw_card_ground_(ui, canvas, n, "color.accent", "shadow.4", box, lnv_corner_radii(0.0f));   /* wrong types: nothing */
+    lnv_uifx_draw_card_ground_(ui, canvas, n, NULL, NULL, box, lnv_corner_radii(0.0f));
+}
+
+/* What Toast and PropertyGrid draw by themselves: the shadow and the glass of the tokens. */
+static void test_draw_card(void)
+{
+    static FxDraw f;
+    LnvUiShadow hard = fxt_shadow(6.0f, 0.0f, 0.0f, 255u, 0u);
+    LnvFilterOp grey = lnv_filter_saturate(0.0f);
+    LnvThemeToken tok[3];
+    LnvThemeDesc td = lnv_theme_desc_default();
+    LnvTheme *th = NULL;
+    LnvNode canvas = {0u};
+    if (!fxd_open(&f)) return;
+    (void)fxd_box(&f, f.page, 0.0f, 0.0f, 128.0f, 96.0f, K_RED);
+    hard.color = K_WHITE;
+    memset(tok, 0, sizeof(tok));
+    tok[0].name = "shadow.4";
+    tok[0].value = lnv_value_shadows(&hard, 1u);
+    tok[1].name = "material.popup";
+    tok[1].value = lnv_value_filters(&grey, 1u);
+    tok[2].name = "color.surface";
+    tok[2].value = lnv_value_color(lnv_color8(0u, 0u, 200u, 90u));
+    td.tokens = tok;
+    td.token_count = 3u;
+    LNV_REQUIRE(lnv_theme_create(f.ctx, &td, &th) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+    lnv_theme_release(th);
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_CANVAS, &canvas));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, canvas));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, canvas, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, canvas, LNV_PROP_HEIGHT, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_ui_canvas_set_draw(f.ui, canvas, fxd_card, NULL));
+    fxd_frame(&f);
+    FXD_PX(&f, 40, 5, 255, 0, 0, 0);
+    FXD_PX(&f, 40, 25, 54, 54, 54, 1);        /* grey behind the card */
+    FXD_PX(&f, 40, 43, 255, 255, 255, 0);     /* its shadow */
+    FXD_PX(&f, 40, 48, 255, 0, 0, 0);
+    LNV_CHECK_OK(lnv_ui_set_reduced_transparency(f.ui, true));
+    fxd_frame(&f);
+    FXD_PX(&f, 40, 25, 0, 0, 200, 0);
+    FXD_PX(&f, 40, 43, 255, 255, 255, 0);
+    fxd_close(&f);
+}
+
 /* A look-up texture is checked with the device that the UI draws with. */
 static void test_draw_lut(void)
 {
@@ -1607,11 +1798,13 @@ LNV_TEST_SUITE(ui_effects) = {
     {"ui.effects.animate_shadows", test_animate_shadows},
     {"ui.effects.animate_filters", test_animate_filters},
     {"ui.effects.animate_oom", test_animate_oom},
+    {"ui.effects.builtin_themes", test_builtin_themes},
     {"ui.effects.draw_order", test_draw_order},
     {"ui.effects.draw_unused", test_draw_unused},
     {"ui.effects.draw_filter", test_draw_filter},
     {"ui.effects.draw_depth", test_draw_depth},
     {"ui.effects.draw_backdrop", test_draw_backdrop},
+    {"ui.effects.draw_card", test_draw_card},
     {"ui.effects.draw_lut", test_draw_lut},
 };
 LNV_TEST_SUITE_COUNT(ui_effects);

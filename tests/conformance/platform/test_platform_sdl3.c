@@ -3096,6 +3096,11 @@ static void test_system_prefs_smoke_sdl3(void)
         lnv_platform_caps(p, &caps);
         if (strcmp(caps.video_driver, "windows") == 0) {
             HWND own_hw;
+            DWORD enabled = 1u, cb = (DWORD)sizeof(enabled);
+            const bool has = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                                          L"EnableTransparency", RRF_RT_REG_DWORD, NULL, &enabled, &cb) == ERROR_SUCCESS;
+            LNV_CHECK(((prefs.known_mask & LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN) != 0u) == has);
+            LNV_CHECK(prefs.reduced_transparency == (enabled == 0u));
             LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_HIGH_CONTRAST_KNOWN) != 0u);
             LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_REDUCED_MOTION_KNOWN) != 0u);
             LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_ACCENT_COLOR_KNOWN) != 0u);
