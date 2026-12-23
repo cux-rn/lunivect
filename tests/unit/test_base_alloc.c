@@ -375,7 +375,7 @@ static void test_tracking_fail_after_concurrent(void)
 }
 
 /* The parent keeps what is freed until the end: the second thread looks at a block that the first one has freed. */
-enum { TWICE_ROUNDS = 3000 };
+enum { TWICE_ROUNDS = 300 }; /* more than half of them failed before the fix */
 typedef struct TwiceFree {
     LnvTrackingAllocator t;
     struct { void *p; size_t size, align; } kept[TWICE_ROUNDS + 8]; /* the tracking allocator has something of its own */

@@ -19,7 +19,7 @@
   - [Module gpu](#module-gpu) (109 functions, 100 types)
   - [Module image](#module-image) (17 functions, 18 types)
   - [Module layout](#module-layout) (15 functions, 11 types)
-  - [Module media](#module-media) (66 functions, 57 types)
+  - [Module media](#module-media) (67 functions, 57 types)
   - [Module platform](#module-platform) (109 functions, 59 types)
   - [Module render2d](#module-render2d) (46 functions, 36 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
@@ -1509,6 +1509,7 @@ LNV_API LnvResult lnv_media_player_create(LnvContext *ctx, const LnvMediaPlayerD
 LNV_API void lnv_media_player_destroy(LnvMediaPlayer *player);;
 LNV_API LnvResult lnv_media_player_open(LnvMediaPlayer *player, LnvMediaSource *source);;
 LNV_API void lnv_media_player_close(LnvMediaPlayer *player);;
+LNV_API LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutput *output, LnvAudioBus bus);;
 LNV_API LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, uint32_t track_index);;
 LNV_API LnvResult lnv_media_player_select_audio_track(LnvMediaPlayer *player, uint32_t track_index);;
 LNV_API LnvResult lnv_media_player_set_subtitle_track(LnvMediaPlayer *player, const LnvMediaSubtitleTrack *track);;
