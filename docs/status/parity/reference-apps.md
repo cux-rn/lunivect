@@ -24,7 +24,7 @@
 | 7 | 多格式与延迟渲染剪贴板、拖放、原生文件框、文件监听与系统主题 | 框架核心 | 8 / 8 | planned | `T5-PAR-01`, `T5-REF-01` | 1.0 核心：目录枚举/文件元信息（`Core` fs）、文件监听（`Platform`）、控件级拖放目标与延迟渲染剪贴板；需 RFC |
 | 8 | 优先级分层作业系统、异步 I/O 与毫秒级任务取消 | 框架核心 | 8 / 8 | planned | `T5-REF-02` | 1.0 核心：在 `LnvJobPool` 基础上补优先级抢占与可取消异步文件 I/O；需 RFC |
 | 9 | 大文件流式/`mmap`、边界防护、安全解压与进程外隔离 | 框架核心 | 8 / 8 | planned | `T5-REF-03`, `T5-REF-11` | 1.0 核心：启动工作进程、管道+共享内存 IPC 与崩溃检测（各系统沙箱 AppContainer/seccomp/sandbox-exec 放 1.x）；安全解压与 `LnvFileView` 外部截断防护见 `T5-REF-11`；需 RFC |
-| 10 | 稳定 C ABI 扩展、沙箱脚本宿主（QuickJS-NG）与 UI 注入点 | 框架核心（C ABI）+ 可选 `Ext::Script` | 8 / 8 | planned | `T5-REF-04` | 1.0：核心不放脚本 VM，提供稳定插件 C ABI 与 UI 注入点；可选 `Ext::Script`（默认关）先做 QuickJS-NG（MIT，配额+工作线程+权限桥），WAMR 放 1.x；需 RFC + ADR |
+| 10 | 稳定 C ABI 扩展、沙箱脚本宿主（QuickJS-NG）与 UI 注入点 | 框架核心（C ABI）+ 可选 `Ext::Script` | 8 / 8 | planned | `T5-REF-04` | 不进 1.0，有项目需要时再做（`docs/decisions/2026-12-23-base-only-scope.md`）。加载动态库并入 `T5-REF-03`，留在 1.0。原定：核心不放脚本 VM，提供稳定插件 C ABI 与 UI 注入点；可选 `Ext::Script`（默认关）先做 QuickJS-NG（MIT，配额+工作线程+权限桥），WAMR 放 1.x；需 RFC + ADR |
 | 11 | OS 原生无障碍树桥接（UIA/NSAccessibility/AT-SPI2/移动端） | 框架核心 | 8 / 8 | planned | `T7-A11Y-01` | Windows UIA 已落地（`lnv_a11y_win32_create`）；macOS/iOS/Android/Linux 见 `T7-A11Y-01` |
 | 12 | 结构共享/CoW 增量状态、撤销栈与崩溃恢复 | 框架核心（撤销）+ 应用层 | 6 / 8 | implemented | `LnvUndoStack`, `lnv_undo_stack_push`, `lnv_undo_stack_undo` | 通用撤销栈已落地；文档级 CoW 树与 WAL 崩溃恢复属领域/应用层（不进 1.0 核心，`T5-REF-05` 标 `n/a`） |
 | 13 | ICC 色彩管理、广色域（P3/Rec.2020）、HDR 交换链与 3D LUT | 框架核心 | 5 / 8 | planned | `T6-REF-01`, `T6-PAR-01`, `T6-PAR-03` | 1.0 核心：单独写色彩管理 RFC（`T6-RFC-04`：ICC、Display P3、HDR 输出，含 Wayland `color-management-v1` / Windows scRGB 80 nits / FP16 scRGB 与 10-bit PQ 取舍 / 线性 vs sRGB 混合）；CMYK 软打样放 1.x |
@@ -32,19 +32,19 @@
 | 15 | Compute Shader 通用处理与内部 Render Graph | 框架核心 | 5 / 8 | planned | `T6-REF-02` | 1.0 核心：`Render2D`/`Render3D` **内部**实现瞬态纹理复用与通道切分（不对外公开 API）；公开 Render Graph API 与跨队列异步计算放 1.x |
 | 16 | 专业手写笔管线（压感/倾斜/旋转/悬停、预测点与低延迟墨迹） | 框架核心 | 4 / 8 | planned | `T7-REF-01` | 1.0 核心：四平台 + Wayland `tablet-v2`，扩展 `RFC-0018`/`RFC-0025`；加低延迟墨迹模式（Android 前缓冲 + `MotionPredictor` 及各平台对应方案）；需 RFC |
 | 17 | 超大画布分块（Tiled）稀疏纹理、局部脏区与多级金字塔 | 框架核心 | 4 / 8 | planned | `T6-REF-03` | 1.0 核心：`Render2D` 提供“分块图像”原语（按需解码上传、多级金字塔、驻留管理），供图片编辑/PDF/地图/CFG 图使用；需 RFC |
-| 18 | 矢量 PDF/SVG 导出、字体子集化与原生系统打印 | 框架核心（打印）+ 可选 `Ext::Pdf` | 4 / 8 | planned | `T5-PAR-06`, `T5-PAR-09` | 1.0：系统打印对话框/分页放 `Platform`；矢量 PDF 写出（Tagged PDF / PDF/UA 结构树，`hb-subset` 子集化）放可选 `Ext::Pdf`（候选 `libHaru` Zlib，写 ADR）；PDF 阅读渲染放可选 `Ext::PdfView`（ADR 对比 PDFium 与系统渲染器）；SVG 导出放 1.x |
+| 18 | 矢量 PDF/SVG 导出、字体子集化与原生系统打印 | 框架核心（打印）+ 可选 `Ext::Pdf` | 4 / 8 | planned | `T5-PAR-06`, `T5-PAR-09` | 1.0：系统打印对话框/分页放 `Platform`；矢量 PDF 写出（Tagged PDF / PDF/UA 结构树，`hb-subset` 子集化）放可选 `Ext::Pdf`（候选 `libHaru` Zlib，写 ADR）；PDF 阅读渲染不进 1.0，以后放可选 `Ext::PdfView`（ADR 对比 PDFium 与系统渲染器）；SVG 导出放 1.x |
 | 19 | 时间线、多轨道波形与有向节点/CFG 图精密控件 | 可选 `Ext` | 4 / 8 | planned | `T5-EXT-01`, `T5-EXT-02` | `RFC-0023` Rev6 已定案（`TimelineView`/`Waveform`/`NodeEditor`） |
 | 20 | 实时协同编辑（CRDT/OT）与网络长连接引擎 | 可选 `Ext::Net` / 应用层 | 4 / 8 | planned | `T7-PAR-01` | 1.0 可选 `Ext::Net`（默认关）：HTTP(S)/WebSocket 客户端、TCP/UDP、代理（走系统协议栈 WinHTTP/NSURLSession/Android/动态 libcurl，不内置 TLS），需 RFC+ADR；CRDT/协同编辑不进 1.0（`T5-REF-06` 标 `n/a`） |
 | 21 | 原生窗口句柄嵌入、全局热键与系统托盘 | 框架核心 | 4 / 8 | planned | `T5-REF-07` | 1.0 核心：补齐全局热键、托盘图标点击事件与原生子窗口嵌入宿主封装（音频插件 UI 复用）；需 RFC |
 | 22 | 硬解/硬编与 GPU 零拷贝纹理互操作 | 框架核心 + 可选 `Ext`（Media） | 3 / 8 | implemented | `LnvGpuYuvFrame`, `lnv_canvas_draw_yuv`, `lnv_gpu_texture_import_d3d11_plane` | 已有 MF×D3D11/VT×Metal/AMediaCodec×Vulkan 硬解；缺硬编封装、VA-API/DMA-BUF 与 Windows MF×Vulkan 互操作（`TD-022`）；音画同步预算见 §3 |
 | 23 | 硬实时音频线程、无锁环形缓冲与低延迟音频后端 | 框架核心（Audio） | 3 / 8 | implemented | `LnvAudioEngine`, `LnvAudioOutput`, `LNV_AUDIO_MODE_BITPERFECT`, `LnvSpscRing` | Linux 原生 PipeWire 见 `TD-018`；ASIO SDK（2025-10 起 GPL-3.0/专有）不内置，Windows 低延迟走 WASAPI 独占和 `IAudioClient3`；Apple Audio Workgroup（`os_workgroup_join`）见 `T5-REF-14` |
-| 24 | 专业外设协议（MIDI 1.0/2.0、MPE、OSC、调色台/3D 鼠标 HID） | 可选 `Ext::Midi` | 3 / 8 | planned | `T7-REF-02` | 1.0 可选 `Ext::Midi`（默认关）：MIDI 1.0 I/O，系统支持时加 MIDI 2.0/UMP（Windows MIDI Services/CoreMIDI/ALSA seq/Android MIDI）；OSC 与其他 HID 放 1.x（手柄 SDL3 已有）；需 RFC |
-| 25 | 深度 OS 接口（Shell 图标/缩略图/右键菜单/提权/进程计数/零拷贝录屏） | 可选 `Ext::System` / `Ext::Capture` | 2 / 8 | planned | `T5-REF-08`, `T7-PAR-02` | 1.0 可选 `Ext::System`（默认关）：进程列表与性能计数器、外壳图标/缩略图、调系统右键菜单、提权辅助（向资源管理器提供我方扩展放 1.x）；录屏/采集归可选 `Ext::Capture`（默认关，低优）；需 RFC |
+| 24 | 专业外设协议（MIDI 1.0/2.0、MPE、OSC、调色台/3D 鼠标 HID） | 可选 `Ext::Midi` | 3 / 8 | planned | `T7-REF-02` | 不进 1.0，有项目需要时再做（`docs/decisions/2026-12-23-base-only-scope.md`）。可选 `Ext::Midi`（默认关）：MIDI 1.0 I/O，系统支持时加 MIDI 2.0/UMP（Windows MIDI Services/CoreMIDI/ALSA seq/Android MIDI）；OSC 与其他 HID 放 1.x（手柄 SDL3 已有）；需 RFC |
+| 25 | 深度 OS 接口（Shell 图标/缩略图/右键菜单/提权/进程计数/零拷贝录屏） | 可选 `Ext::System` / `Ext::Capture` | 2 / 8 | planned | `T5-REF-08`, `T7-PAR-02` | 不进 1.0，有项目需要时再做（`docs/decisions/2026-12-23-base-only-scope.md`）。可选 `Ext::System`（默认关）：进程列表与性能计数器、外壳图标/缩略图、调系统右键菜单、提权辅助（向资源管理器提供我方扩展放 1.x）；录屏/采集归可选 `Ext::Capture`（默认关，低优）；需 RFC |
 | 26 | 伪终端（ConPTY/Unix PTY）与 VT 终端状态机仿真 | 可选 `Ext` | 2 / 8 | planned | `T5-EXT-01` | `Terminal` 归 `Lunivect::Ext`（`RFC-0023` Rev6）；滚动回滚重排属控件/应用层 |
 | 27 | 3D PBR 场景渲染、Reversed-Z 与 GPU 精准拾取 | 框架核心（Render3D/Scene3D）+ 可选 `Ext` | 2 / 8 | implemented | `LnvRender3D`, `LnvScene3D`, `lnv_model_import_fs` | 核心已合入主线；GLES3 Reversed-Z `EXT_clip_control` 能力位与 Adreno 650 核查见 `T5-REF-13`；`Viewport3D` 与基准收尾见 `T6-VAL-01` |
 | 28 | 音画同步主时钟与 GOP 帧精确 Seek 引擎 | 框架核心（Audio/Media）+ 应用层 | 2 / 8 | implemented | `LnvAudioPosition`, `lnv_audio_position_at`, `LnvMediaPlayer` | 音画同步预算采用 ITU-R BT.1359 口径（可察觉：音频超前 45 ms / 滞后 125 ms；制作链路 ≤ 半帧）；复杂多解码器 GOP 预热缓存属应用层 |
-| 29 | 音频插件宿主（CLAP/VST3/AU/LV2）与进程外崩溃隔离 | 可选 `Ext::PluginHost` | 2 / 8 | planned | `T5-REF-09` | 1.0 可选 `Ext::PluginHost`（默认关）：CLAP（MIT）与 VST3（**3.8 起 MIT**，见 §2）优先，macOS 加 AU，跑在 #9 辅助进程、UI 用 #21 子窗嵌入；需延迟补偿、子进程扫描缓存、无无障碍树兜底滑块；Wayland 仅 subsurface（跟踪 `clap-wayland-experiment`）；LV2 放 1.x；需 RFC + ADR |
-| 30 | 富文本分页、浮动图文绕排、脚注与数学公式专业排版引擎 | 可选 `Ext::Document` | 2 / 8 | planned | `T5-PAR-05`, `T5-REF-10` | 1.0 可选 `Ext::Document`（默认关）：可编辑富文本模型与分页排版（表格、浮动图文绕排、脚注）；数学公式放 1.x；需 RFC |
+| 29 | 音频插件宿主（CLAP/VST3/AU/LV2）与进程外崩溃隔离 | 可选 `Ext::PluginHost` | 2 / 8 | planned | `T5-REF-09` | 不进 1.0，有项目需要时再做（`docs/decisions/2026-12-23-base-only-scope.md`）。可选 `Ext::PluginHost`（默认关）：CLAP（MIT）与 VST3（**3.8 起 MIT**，见 §2）优先，macOS 加 AU，跑在 #9 辅助进程、UI 用 #21 子窗嵌入；需延迟补偿、子进程扫描缓存、无无障碍树兜底滑块；Wayland 仅 subsurface（跟踪 `clap-wayland-experiment`）；LV2 放 1.x；需 RFC + ADR |
+| 30 | 富文本分页、浮动图文绕排、脚注与数学公式专业排版引擎 | 可选 `Ext::Document` | 2 / 8 | planned | `T5-PAR-05`, `T5-REF-10` | 1.0 可选 `Ext::Document`（默认关）：可编辑富文本模型；分页排版（表格、浮动图文绕排、脚注，`T5-REF-10`）不进 1.0；数学公式放 1.x；需 RFC |
 
 ---
 
