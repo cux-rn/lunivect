@@ -964,6 +964,8 @@ if(TARGET Lunivect::UI)
         ui/test_ui_reentrancy_matrix.c
         ui/test_ui_event_invariants.c
         ui/test_workbench_p1.c
+        ui/test_workbench_p3.c
+        ui/test_workbench_p4.c
         ui/widgets/test_widgets_basic.c
         ui/widgets/test_widgets_controls.c
         ui/widgets/test_widgets_media.c

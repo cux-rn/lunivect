@@ -1811,7 +1811,7 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
         }
     }
     if ((groups & LNV_WIDGETS_PRO) != 0u) {
-        static LnvResult (*const fns[9])(LnvUi *) = {
+        static LnvResult (*const fns[12])(LnvUi *) = {
             lnv_ui_register_widget_text_area,
             lnv_ui_register_widget_combo_box,
             lnv_ui_register_widget_toast,
@@ -1821,9 +1821,12 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
             lnv_ui_register_widget_table_view,
             lnv_ui_register_widget_property_grid,
             lnv_ui_register_widget_dock_space,
+            lnv_ui_register_widget_tool_bar,
+            lnv_ui_register_widget_status_bar,
+            lnv_ui_register_widget_command_palette,
         };
         uint32_t i;
-        for (i = 0u; i < 9u; ++i) {
+        for (i = 0u; i < 12u; ++i) {
             r = fns[i](ui);
             if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
         }
@@ -2005,6 +2008,23 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
     ui->layout_flex_scratch.count = 0u;
     ui->layout_grid_tracks.count = 0u;
     ui->layout_grid_cells.count = 0u;
+    if (ui->in_layout_depth == 0u && ui->focused_node.id != 0u) {
+        LnvNode cur_h = ui->focused_node;
+        bool hidden_by_parent = false;
+        while (cur_h.id != 0u) {
+            const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
+            if (cn == NULL) break;
+            if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
+                hidden_by_parent = true;
+                break;
+            }
+            cur_h = cn->parent;
+        }
+        if (hidden_by_parent) {
+            LnvNode none = {0u};
+            (void)lnv_node_focus(ui, none, LNV_FOCUS_PROGRAM);
+        }
+    }
     if (ui->layout_error != LNV_OK) {
         ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE;
     }

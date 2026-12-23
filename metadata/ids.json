@@ -40,7 +40,10 @@
     "TableView": 38,
     "TreeView": 39,
     "PropertyGrid": 40,
-    "DockSpace": 41
+    "DockSpace": 41,
+    "StatusBar": 42,
+    "ToolBar": 43,
+    "CommandPalette": 44
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -187,6 +190,8 @@
     "allowClose": 142,
     "allowFloating": 143,
     "tabBarHeight": 144,
+    "displayMode": 145,
+    "overflowEnabled": 146,
     "smoothScroll": 149
   },
   "events": {

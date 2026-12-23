@@ -966,6 +966,7 @@ Key verification targets shipped in Phase 3:
 | `CheckBox` | `LNV_WIDGET_CHECK_BOX` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Boolean or tri-state toggle control with an optional text label. |
 | `Column` | `LNV_WIDGET_COLUMN` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Vertical flex-like linear layout container with optional wrapping. |
 | `ComboBox` | `LNV_WIDGET_COMBO_BOX` | `Control` | `LNV_WIDGETS_PRO` | `input` | `none` | yes | Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list. |
+| `CommandPalette` | `LNV_WIDGET_COMMAND_PALETTE` | `Control` | — | `advanced` | `multiple` | no | Command palette overlay with multi-field fuzzy matching and async query cancellation. |
 | `Dialog` | `LNV_WIDGET_DIALOG` | `Control` | `LNV_WIDGETS_EXTENDED` | `container` | `single` | yes | Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap. |
 | `Dock` | `LNV_WIDGET_DOCK` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area. |
 | `DockSpace` | `LNV_WIDGET_DOCK_SPACE` | `Control` | `LNV_WIDGETS_PRO` | `container` | `none` | yes | Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles. |
@@ -987,6 +988,7 @@ Key verification targets shipped in Phase 3:
 | `SpinBox` | `LNV_WIDGET_SPIN_BOX` | `Control` | `LNV_WIDGETS_PRO` | `input` | `none` | yes | Numeric spin box with double-precision internal state, locale-independent parsing, and step rounding. |
 | `SplitView` | `LNV_WIDGET_SPLIT_VIEW` | `Control` | `LNV_WIDGETS_EXTENDED` | `layout` | `multiple` | yes | Multi-pane split container with draggable splitters, Length min/max bounds, collapse, and RTL support. |
 | `Stack` | `LNV_WIDGET_STACK` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Overlay layout container that stacks children on top of each other using their hAlign and vAlign. |
+| `StatusBar` | `LNV_WIDGET_STATUS_BAR` | `Control` | — | `display` | `multiple` | no | Sectioned status bar with text, command buttons, progress, priority collapse, and opt-in live announcements. |
 | `Switch` | `LNV_WIDGET_SWITCH` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Immediate-effect on/off toggle switch with animated thumb transition. |
 | `TabView` | `LNV_WIDGET_TAB_VIEW` | `Control` | `LNV_WIDGETS_EXTENDED` | `container` | `multiple` | yes | Multi-page tabbed container preserving inactive page state with attached tab metadata and keyboard switching. |
 | `TableView` | `LNV_WIDGET_TABLE_VIEW` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | yes | Virtualized multi-column data table supporting 1M+ rows, sticky headers, and non-blocking background column sorting. |
@@ -994,6 +996,7 @@ Key verification targets shipped in Phase 3:
 | `TextArea` | `LNV_WIDGET_TEXT_AREA` | `Control` | `LNV_WIDGETS_PRO` | `input` | `none` | yes | Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition. |
 | `TextField` | `LNV_WIDGET_TEXT_FIELD` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition. |
 | `Toast` | `LNV_WIDGET_TOAST` | `Control` | `LNV_WIDGETS_PRO` | `display` | `none` | no | Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements. |
+| `ToolBar` | `LNV_WIDGET_TOOL_BAR` | `Control` | — | `container` | `multiple` | yes | Command-bound toolbar with four display modes, custom items, roving keyboard focus, RTL mirroring, and overflow menu. |
 | `Tooltip` | `LNV_WIDGET_TOOLTIP` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `single` | no | Transient non-focusable overlay label displaying explanatory text near a hovered target. |
 | `TreeView` | `LNV_WIDGET_TREE_VIEW` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | yes | Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection. |
 | `VideoView` | `LNV_WIDGET_VIDEO_VIEW` | `Control` | `LNV_WIDGETS_EXTENDED` | `display` | `none` | no | Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay. |
@@ -1029,4 +1032,4 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 30 | 35 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 270 | 133 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 288 | 146 |

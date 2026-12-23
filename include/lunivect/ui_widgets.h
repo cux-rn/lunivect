@@ -57,6 +57,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_TREE_VIEW 39u
 #define LNV_WIDGET_PROPERTY_GRID 40u
 #define LNV_WIDGET_DOCK_SPACE 41u
+#define LNV_WIDGET_STATUS_BAR 42u
+#define LNV_WIDGET_TOOL_BAR 43u
+#define LNV_WIDGET_COMMAND_PALETTE 44u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -98,7 +101,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_HEIGHT 36u /* Length · Node */
 #define LNV_PROP_HIT_TEST_VISIBLE 37u /* Bool · Node */
 #define LNV_PROP_ICON_NAME 38u /* String · Icon, MenuItem */
-#define LNV_PROP_ICON_SIZE 39u /* Float · Icon */
+#define LNV_PROP_ICON_SIZE 39u /* Float · Icon, ToolBar */
 #define LNV_PROP_INDETERMINATE 40u /* Bool · CheckBox, ProgressBar */
 #define LNV_PROP_LANG 41u /* String · Control */
 #define LNV_PROP_LAST_CHILD_FILL 42u /* Bool · Dock */
@@ -115,7 +118,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MIN_WIDTH 53u /* Length · Node */
 #define LNV_PROP_MIRROR 54u /* Bool · Node */
 #define LNV_PROP_OPACITY 55u /* Float · Node */
-#define LNV_PROP_ORIENTATION 56u /* Enum · ListView, Slider, SplitView */
+#define LNV_PROP_ORIENTATION 56u /* Enum · ListView, Slider, SplitView, ToolBar */
 #define LNV_PROP_PADDING 57u /* Thickness · Control */
 #define LNV_PROP_PASSWORD 58u /* Bool · TextField */
 #define LNV_PROP_PLACEHOLDER 59u /* String · ComboBox, TextArea, TextField */
@@ -204,6 +207,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ALLOW_CLOSE 142u /* Bool · DockSpace */
 #define LNV_PROP_ALLOW_FLOATING 143u /* Bool · DockSpace */
 #define LNV_PROP_TAB_BAR_HEIGHT 144u /* Float · DockSpace */
+#define LNV_PROP_DISPLAY_MODE 145u /* Enum · ToolBar */
+#define LNV_PROP_OVERFLOW_ENABLED 146u /* Bool · ToolBar */
 #define LNV_PROP_SMOOTH_SCROLL 149u /* Bool · ListView, Menu, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
 
 /* ==== Built-in enum property values ======================================================== */
@@ -219,6 +224,10 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_CROSS_ALIGN_CENTER 2u
 #define LNV_PROP_CROSS_ALIGN_END 3u
 #define LNV_PROP_CROSS_ALIGN_BASELINE 4u
+#define LNV_PROP_DISPLAY_MODE_ICON_ONLY 0u
+#define LNV_PROP_DISPLAY_MODE_TEXT_ONLY 1u
+#define LNV_PROP_DISPLAY_MODE_ICON_TEXT_BESIDE 2u
+#define LNV_PROP_DISPLAY_MODE_ICON_TEXT_BELOW 3u
 #define LNV_PROP_FIT_CONTAIN 0u
 #define LNV_PROP_FIT_COVER 1u
 #define LNV_PROP_FIT_FILL 2u
@@ -353,6 +362,14 @@ LNV_API LnvResult lnv_ui_register_widget_column(LnvUi *ui);
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_register_widget_combo_box(LnvUi *ui);
+/**
+ * Register the built-in `CommandPalette` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_command_palette(LnvUi *ui);
 /**
  * Register the built-in `Dialog` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread
@@ -514,6 +531,14 @@ LNV_API LnvResult lnv_ui_register_widget_split_view(LnvUi *ui);
  */
 LNV_API LnvResult lnv_ui_register_widget_stack(LnvUi *ui);
 /**
+ * Register the built-in `StatusBar` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_status_bar(LnvUi *ui);
+/**
  * Register the built-in `Switch` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread
  * @ownership Borrows `ui`; static class metadata is owned by the library.
@@ -569,6 +594,14 @@ LNV_API LnvResult lnv_ui_register_widget_text_field(LnvUi *ui);
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_register_widget_toast(LnvUi *ui);
+/**
+ * Register the built-in `ToolBar` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_tool_bar(LnvUi *ui);
 /**
  * Register the built-in `Tooltip` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread
