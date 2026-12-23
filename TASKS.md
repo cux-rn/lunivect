@@ -193,10 +193,10 @@
 | T4S-LIC-01 | 许可证审计、`THIRD_PARTY_NOTICES.txt`（含 `KI-031`）与 `LICENSE`/`TRADEMARK.md` | — | done (CI)（PR #195、#199；2026-12-14 负责人完成法律终审并改版权人为 `cux-rn`，见 PR #215） |
 | T4S-PERF-01 | 1.0 性能回归门槛建立、体积分解、着色器按后端裁剪与基准复测 | — | done (CI)（PR #209、#210、#211、#213；R2 与无干扰参考机复测归 `TR-VAL-01`） |
 | T5-PERF-02 | CI 体积与性能自动报告（MSVC `/MAP` + Linux `nm --size-sort` 三配置分解、`check_regression.py` 只报告不拦截、`01-budget.md` 补静止 GPU=0% 与三配置口径） | T4S-PERF-01 | done (CI)（PR #384，手动合并；首批 Release 共享库基线：最小窗口 Win 2.05 / Linux 未 strip 3.86 MiB，典型 UI 5.30 / 8.54 MiB，全功能 7.48 / 11.44 MiB） |
-| T5-PERF-03 | SDL3 子系统裁剪（逐个核对未用到的 camera/haptic/sensor/SDL_gpu/SDL_render 等并关闭，给出前后数字对比；当前最小窗口 Win 2.05 MiB 中 SDL3 占约 1.2 MiB / 60%） | T5-PERF-02 | in progress（PR #403） |
-| T5-PERF-04 | Linux 体积归因改用链接器 map（`-Wl,-Map` 按目标文件归因，消除全功能 3.8 MiB 未归类），并同步报告 strip 后体积 | T5-PERF-02 | in progress（PR #404） |
-| T5-PERF-05 | 体积报告与 `main` 基线做差值比较（跑稳后定阈值），补 macOS 体积统计与“空闲 CPU/GPU 为零”“冷启动” CI 测量 | T5-PERF-02 | in progress（PR #404 完成 `main` 基线差值对比；macOS 统计与空闲/冷启动待后续） |
-| T5-PERF-06 | Linux 启用 `-ffunction-sections -fdata-sections` 与 `--gc-sections` 函数级裁剪，并评估 macOS `-dead_strip` 与 Android（Claude 实测最小窗口 strip 后：`#403` `3,464,800 B` → `3,214,240 B`；`#403` + `SDL_DYNAMIC_API=0` `2,991,440 B` → `2,537,344 B`） | T5-PERF-03, T5-PERF-04 | done (CI)（PR #408）；Windows 的常量数据另行补上（Claude, 2026-12-22） |
+| T5-PERF-03 | SDL3 子系统裁剪（逐个核对未用到的 camera/haptic/sensor/SDL_gpu/SDL_render 等并关闭，给出前后数字对比；当前最小窗口 Win 2.05 MiB 中 SDL3 占约 1.2 MiB / 60%） | T5-PERF-02 | done (CI)（Neon，PR #403，2026-12-22） |
+| T5-PERF-04 | Linux 体积归因改用链接器 map（`-Wl,-Map` 按目标文件归因，消除全功能 3.8 MiB 未归类），并同步报告 strip 后体积 | T5-PERF-02 | done (CI)（Neon，PR #404，2026-12-22） |
+| T5-PERF-05 | 体积报告与 `main` 基线做差值比较（跑稳后定阈值），补 macOS 体积统计与“空闲 CPU/GPU 为零”“冷启动” CI 测量 | T5-PERF-02 | in progress（与 `main` 的差值对比 PR #404 已合入；macOS 体积统计、空闲与冷启动测量 not started） |
+| T5-PERF-06 | Linux 启用 `-ffunction-sections -fdata-sections` 与 `--gc-sections` 函数级裁剪，并评估 macOS `-dead_strip` 与 Android（Claude 实测最小窗口 strip 后：`#403` `3,464,800 B` → `3,214,240 B`；`#403` + `SDL_DYNAMIC_API=0` `2,991,440 B` → `2,537,344 B`） | T5-PERF-03, T5-PERF-04 | done (CI)（Neon，PR #408、#420，2026-12-23；最小示例 4.6 MB → 3.9 MB） |
 | T4S-TEST-01 | 未测路径补测与 `docs/status/feature-matrix.md` 全量收敛 | T4S-MAC-02 | done (CI)（PR #207） |
 | T4S-SDK-01 | SDK 打包、静态安装修复（`KI-024`）与合并发行版 `ui`/`full` 配置档 | T4S-ADR-01, T4S-ABI-01, T4S-MAC-02 | done (CI)（PR #196、#197、#206；CI 验证打包过程可复现，编译产物可复现已在本机 Windows MSVC 验证、未在 Linux/macOS 验证） |
 | T4S-DOC-01 | 1.0 完整文档包（API 参考、教程、`SKILL.md` `#152`、迁移指南 `0.x-to-1.0.md`） | T4S-API-01 | done (CI)（PR #205） |
@@ -237,7 +237,7 @@
 | T5-RFC-02 | `RFC-0026`：桌面平台集成补齐（多窗口元数据/MIME 剪贴板/对外拖放/托盘/系统偏好/Locale）与运行时检查器 `Lunivect::Inspect` 公共 API | T5-PLAN-02 | done (CI)（PR #308，定为 Accepted；OQ-1=B 负责人裁定，OQ-2/3/4=A GPT/Codex 审定） |
 | T5-RFC-03 | `RFC-0028`：桌面工作台基础设施（命令源扩展、图标注册、声明式菜单模型/`MenuBar`/macOS 桥接、`ToolBar`/`StatusBar`、两段连按键位与 fuzz、`CommandPalette`、`LnvUndoStack`、三层原子设置存储与 fuzz、文档标签脏/固定/MRU）+ `RFC-0026` §7 补 4 个 macOS 菜单角色 | T5-RFC-02, T5-UI-06 | done (CI)（PR #321，2026-12-20 Claude 审定为 Accepted；OQ-1/2/3/4 均定案为 A，详见 `DECISIONS.md`） |
 | T5-PLAT-01 | 桌面平台集成补齐：多窗口元数据（位置/尺寸约束/图标/置顶/父子模态）、macOS 原生全局菜单栏（`NSMenu`）、多格式 MIME 剪贴板、对外拖放、可选托盘、高对比度/强调色/减少动画跟随与系统 Locale/RTL（`17-gaps.md` #5/#6/#7/#8/#12/#14/#16） | T5-RFC-02 | done (CI)（Neon, 2026-12-21；Part 1 多窗口元数据 #314、Part 2 跨窗 IME #316、Part 3a 通用 MIME 剪贴板 #319、Part 3b BMP 图片剪贴板与 `fuzz_clipboard_bmp` #328、Part 4a Locale 列表/文字方向/RTL 镜像 #347 与原生 BCP-47 查询 #348、Part 4b 系统偏好跟随 #349、Part 5 系统托盘 #350、Part 6 对外拖放 Win32 OLE #351 与 macOS/X11/Wayland #357、Part 7 macOS `NSMenu` #352、DnD 测试去抖 #371（`KI-1002`）均已合入；外部 PR #312 未合入。未测试：macOS 真机（跨进程拖放、托盘、`NSMenu`）、sway/mutter 上的 Wayland、带 AppIndicator / XDG Desktop Portal 的真实 Linux 桌面；`KI-185`（`text/html` 与 Windows `HTML Format` 转换）open；Android 端 Locale/系统偏好接入归 `T7-AND-01`（`KI-297`）；真机中日韩输入法与多屏混合 DPI 归 `TR-VAL-01`） |
-| T5-PLAT-04 | Windows 拖动缩放时内容与边框同步、窗口底色（`RFC-0003` Rev 2，KI-300）与真实鼠标验收程序 `tests/manual/` | T5-PLAT-01 | in progress (Claude, 2026-12-22) |
+| T5-PLAT-04 | Windows 拖动缩放时内容与边框同步、窗口底色（`RFC-0003` Rev 2，KI-300）与真实鼠标验收程序 `tests/manual/` | T5-PLAT-01 | done (CI)（Claude，PR #402，2026-12-22）；负责人拖动手感验收 `blocked (待负责人验收)` |
 | T5-DEV-01 | 运行时 UI 检查器与调试叠加层 `Lunivect::Inspect`（`LNV_ENABLE_INSPECT` 关闭零链接，`17-gaps.md` #17） | T5-RFC-02 | not started |
 | T5-ADR-01 | `ADR-0021`：Binary Viewer 反汇编库依赖选型（Capstone 等） | T5-RFC-01 | done (CI)（PR #266，Accepted；Capstone 5.0.9） |
 | T5-UI-05 | `TextArea`、`ComboBox`、`Toast`、`SpinBox`、只读 `RichText`、输入框右键菜单、内置文案覆写表、全控件 RTL Golden 与 Windows UIA 富文本补齐（关闭 `#156`） | T5-RFC-01 | in progress (Neon, 2026-12-21；核实发现多项 `RFC-0023` 契约未落地并重开，登记 `KI-280`–`KI-282`；补完 PR 已全部合入：`TextArea` 与共用编辑核心 + `RFC-0023` Rev5 #335、`ComboBox`/`Toast` #338、`RichText`/`SpinBox` 随 #341、可输入/可筛选 `ComboBox` #344；`KI-280`–`KI-282` 的状态文件尚未关闭（#344 审查注明合并后可关闭 `KI-281`），关闭前保持 in progress；`TextArea` 超长单行性能见 `KI-295`) |
@@ -245,13 +245,13 @@
 | T5-UI-07 | 工作区停靠系统：`DockSpace`（多面板、浮动窗、布局序列化与 `fuzz_dock_layout`） | T5-UI-06 | in progress (Neon, 2026-12-20；RFC-0023 Rev4 PR #303、前置 JSON PR #305、Step 1 PR #307、Step 2 布局 JSON 与 fuzz PR #309、Step 3 Part 1 单 UI 多视口 PR #311、Step 3 Part 2 原生浮窗宿主 PR #315、Step 3 Part 3 `load_layout` 浮动窗恢复 PR #318（`KI-403`）已合入；DockSpace/多视口审查修复随 `T5-QA-02` PR C #336；剩余指针拖出成窗、跨窗停靠引导与拖回、次级浮动窗口 UIA；真机多屏混合缩放拖动与重启恢复归 `TR-VAL-01`) |
 | T5-UI-08 | 默认主题（Dark/Light）与专业控件高颜值视觉升级（Part 1 矢量图标与 `KI-400`；Part 2 主题层级与状态打磨；Part 3 专业控件与 Gallery 视觉升级；Part 4 多 DPI/RTL/焦点验收；纯内部不破 ABI） | T5-UI-06 | done (CI)（Neon, 2026-12-20；Part 1 PR #306、Part 2 PR #310、Part 3 PR #313、Part 4 125%/200% 多 DPI/RTL/Dark/Light Golden 与完整可见性验收 PR #317 均已合入；macOS conformance 偶发超时登记为 KI-402） |
 | T5-UI-08-P5 | `T5-UI-08` Part 5：默认外观再提一档（侧边栏左对齐矢量图标、强调色节制、1–2 px 单层行级焦点框且保留高对比度强度、`PropertyGrid` 按内容自适应列宽与拖动记忆、代码/数值等宽字体、标题栏基线对齐；纯内部不改公共 API） | T5-UI-08 | done (CI)（Neon, 2026-12-20；PR #323 已合入；`#323` 审查遗留的分隔线/边框物理像素对齐 PR #345 已合入） |
-| T5-WB-01 | 命令扩展（`shortcut_second`、勾选/单选/标签/图标、枚举与监听）+ `lnv_ui_icon_register` + `LnvKeymap`（两段连按、AltGr/IME 抑制、`fuzz_keymap_json`）（`RFC-0028` §11 PR 1） | T5-RFC-03 | in progress (Neon, 2026-12-22; PR #421 审查修订中) |
-| T5-WB-02 | `LnvMenuModel` + 窗口内 `MenuBar` + `LnvApp` 绑定与 macOS `NSMenu` 自动归位桥接（`RFC-0028` §11 PR 2） | T5-WB-01, T5-PLAT-01 | not started |
-| T5-WB-03 | `ToolBar` + `StatusBar`（`RFC-0028` §11 PR 3） | T5-WB-01 | in progress (Neon, 2026-12-22; PR #429 审查修订中；阻塞 1–11 与非阻塞 1–21 已修复，Windows UIA 实测、D3D11/D3D12 Golden 与 20/20 变异通过，待 CI 产出 Metal/Vulkan/GLES3 参考图及复审) |
-| T5-WB-04 | `CommandPalette`（模糊匹配、`LnvPaletteQuery *` 引用计数取消令牌，`RFC-0028` §11 PR 4） | T5-WB-01 | in-progress (Neon, 2026-12-22, PR #430; 第 088 轮审查修订中) |
-| T5-WB-05 | `LnvUndoStack`（Core）+ `LnvSettings`（Core，三层原子设置存储与 `fuzz_settings_json`）（`RFC-0028` §11 PR 5） | T5-RFC-03 | in progress (Neon, 2026-12-22；`LnvUndoStack` PR #372 已合入；`LnvSettings`（`include/lunivect/core/settings.h`，`@stability experimental`）与 `fuzz_settings_json` 实现待审查合并；`TextField`/`TextArea` 空栈防穿透专项测试待后续 UI PR) |
+| T5-WB-01 | 命令扩展（`shortcut_second`、勾选/单选/标签/图标、枚举与监听）+ `lnv_ui_icon_register` + `LnvKeymap`（两段连按、AltGr/IME 抑制、`fuzz_keymap_json`）（`RFC-0028` §11 PR 1） | T5-RFC-03 | done (CI)（Neon，PR #421、#428，经 #435 合入，2026-12-23；未在 macOS 上测试） |
+| T5-WB-02 | `LnvMenuModel` + 窗口内 `MenuBar` + `LnvApp` 绑定与 macOS `NSMenu` 自动归位桥接（`RFC-0028` §11 PR 2） | T5-WB-01, T5-PLAT-01 | in progress（Neon 起草，Claude 接手；PR #431 审查后修改中：子菜单打不开、鼠标操作丢焦点、关闭后状态残留） |
+| T5-WB-03 | `ToolBar` + `StatusBar`（`RFC-0028` §11 PR 3） | T5-WB-01 | done (CI)（Neon，PR #429，2026-12-23；未在 macOS 与读屏软件上测试） |
+| T5-WB-04 | `CommandPalette`（模糊匹配、`LnvPaletteQuery *` 引用计数取消令牌，`RFC-0028` §11 PR 4） | T5-WB-01 | done (CI)（Neon，PR #430，2026-12-23；列表刷新时的操作见 `KI-330`；未在 macOS 与读屏软件上测试） |
+| T5-WB-05 | `LnvUndoStack`（Core）+ `LnvSettings`（Core，三层原子设置存储与 `fuzz_settings_json`）（`RFC-0028` §11 PR 5） | T5-RFC-03 | done (CI)（Neon、Claude，`LnvUndoStack` PR #372；`LnvSettings` PR #422，经 #435 合入，2026-12-23）；`TextField`/`TextArea` 空栈防穿透专项测试 not started |
 | T5-WB-06 | 文档标签增强（脏圆点、固定与 `"pinned"` JSON、MRU `Ctrl+Tab`）+ Gallery Workbench 演示页（`RFC-0028` §11 PR 6） | T5-UI-07, T5-WB-02–05 | not started |
-| T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | in progress (Neon, 2026-12-21；第 1 部分构建骨架 PR #393 审查修订中，第 2a 部分 `CodeEditor` 分片树存储核、`fuzz_code_editor` 与基准 PR #394 审查修订中；精确 C API 已由 `RFC-0023` Revision 6 PR #370 定案，所需 `LnvUndoStack` 已随 #372 合入) |
+| T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | in progress（构建骨架 PR #393、#399，`CodeEditor` 分片树存储核与 `fuzz_code_editor` PR #396 已合入；控件本体、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` not started；API 见 `RFC-0023` Revision 6） |
 | T5-EXT-02 | 逆向与图视图扩展：`HexView`（4 GB 映射）、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor` | T5-ADR-01, T5-UI-06 | not started |
 | T5-VAL-01 | `apps/binary-viewer` 验证应用与 Phase 5 基准套件 | T5-UI-07, T5-EXT-01, T5-EXT-02 | not started |
 
@@ -259,17 +259,18 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T5-OPUS-A | 叠加窗口：逐像素透明交换链（与 `RFC-0029` §7.1 共用 GPU API）、点击穿透、不透明度、不抢焦点（`RFC-0030` Accepted） | RFC-0029, RFC-0030 | in progress (Neon, 2026-12-22；Part 1：公共 API、`LnvPlatformCapsEx` 4 位、Host、Win32/SDL3 自建 `HWND`、D3D11/D3D12 DirectComposition 动态加载与 Vulkan `supportedCompositeAlpha` 校验；Part 2 macOS/Linux/Metal/GLES3 与 Win10 22H2 / 物理多屏异倍 DPI 实测待续) |
-| T5-OPUS-B | 全平台系统媒体控制：Win SMTC、macOS/iOS Now Playing + 远程命令、Linux 异步 MPRIS（`dlopen` D-Bus）、Android `MediaSession` + 前台服务 + iOS 后台音频（`RFC-0031` Accepted） | RFC-0031 | in progress (Neon, 2026-12-22；Part 1：`core/event.h` `LNV_EVENT_MEDIA_CONTROL = 0x605u`、`include/lunivect/media_controls.h`、公共校验/节流/窗口失联与队列丢弃、共享 Linux 异步 D-Bus 线程 `dbus_linux_internal.{h,c}` + MPRIS2、Windows 动态加载 `combase.dll` WinRT SMTC；macOS/iOS/Android 留 Part 2 与 `T7-AND-01` 并如实返回 `LNV_ERR_UNSUPPORTED`) |
-| T5-OPUS-C | 单实例检测、内部本地 IPC 参数转发、前台激活与入站打开文件事件（含 macOS `openFile`、文件关联启动与 Android Intent）（`RFC-0032` Accepted） | RFC-0032 | in progress (Neon, 2026-12-22；PR #383：Win/Linux/macOS 单实例 IPC、`LNV_EVENT_OPEN_FILES`、`LnvAppDesc.single_instance`、`fuzz_single_instance_ipc`；macOS `openFile`/去重见 `KI-1097`，Linux 激活令牌见 `KI-1096`，Android Intent/`window_raise` 见 `KI-1098`，串行监听见 `KI-1099`) |
+| T5-OPUS-A | 叠加窗口：逐像素透明交换链（与 `RFC-0029` §7.1 共用 GPU API）、点击穿透、不透明度、不抢焦点（`RFC-0030` Accepted） | RFC-0029, RFC-0030 | in progress（Part 1 Windows 透明叠加窗口 PR #395 已合入，`2026-12-22` 真实鼠标拖动验收通过；Part 2 macOS、Linux、Metal、GLES3 not started） |
+| T5-OPUS-B | 全平台系统媒体控制：Win SMTC、macOS/iOS Now Playing + 远程命令、Linux 异步 MPRIS（`dlopen` D-Bus）、Android `MediaSession` + 前台服务 + iOS 后台音频（`RFC-0031` Accepted） | RFC-0031 | in progress（Part 1 Windows SMTC 与 Linux MPRIS2 PR #398、#416 已合入；macOS、iOS、Android not started） |
+| T5-OPUS-C | 单实例检测、内部本地 IPC 参数转发、前台激活与入站打开文件事件（含 macOS `openFile`、文件关联启动与 Android Intent）（`RFC-0032` Accepted） | RFC-0032 | in progress（Windows、Linux、macOS 单实例与打开文件事件 PR #383、#432 已合入；macOS 去重见 `KI-1097`，Android 见 `KI-1098`） |
 | T5-OPUS-E | UI 子树离屏纹理源（像素尺寸、mipmap + 三线性采样器、live/manual 刷新、`hide_source`、借用纹理句柄；已并入 `RFC-0029` §3.7） | RFC-0029 | not started（随 `T6-FX-04` 推进） |
-| T5-OPUS-G | 滚动与封面网格（`RFC-0037`）：①滚轮单位与触控板标志 ②弹簧平滑滚动、`ScrollView` 滚动条、细滚动条样式、`contentInsets` ③`ListView` 网格 | T5-UI-06 | in-progress (Claude)，2026-12-23 开始 |
-| T5-OPUS-I | 异步图片提供器（自定义 URL scheme、私有惰性线程池、面积平均缩放、内存 LRU、失败缓存与失效，RFC-0034；WebP 另需 ADR） | RFC-0034（PR #407） | in progress（PR #410） |
-| T5-OPUS-M | 帧率上限（每窗口 120/60/30/跟随屏幕）与呈现回调（`RFC-0033` Accepted；管线缓存持久化已拆出，见 §6） | T5-PERF-07 | in progress (Neon, 2026-12-22；Part 1 每窗口帧率上限 PR #413；Part 2 呈现回调与交换链硬件反馈 DXGI/Metal PR #415，Vulkan/GLES3 第一版返回 `LNV_ERR_UNSUPPORTED`，Metal 有效时间戳数量待 macOS CI 日志核实) |
+| T5-OPUS-G | 滚动与封面网格（`RFC-0037`）：①滚轮单位与触控板标志 ②弹簧平滑滚动、`ScrollView` 滚动条、细滚动条样式、`contentInsets` ③`ListView` 网格 | T5-UI-06 | in progress（Claude；①滚轮单位与②平滑滚动 PR #437 已合入；共用滚动条 PR #438 复审中；`contentInsets` 与③网格 not started） |
+| T5-OPUS-I | 异步图片提供器（自定义 URL scheme、私有惰性线程池、面积平均缩放、内存 LRU、失败缓存与失效，RFC-0034；WebP 另需 ADR） | RFC-0034（PR #407） | done (CI)（Neon，PR #407、#410，2026-12-22）；WebP 需要 ADR，not started |
+| T5-OPUS-M | 帧率上限（每窗口 120/60/30/跟随屏幕）与呈现回调（`RFC-0033` Accepted；管线缓存持久化已拆出，见 §6） | T5-PERF-07 | done (CI)（Neon，PR #405、#413、#415，2026-12-23；Vulkan、GLES3 的呈现反馈返回 `LNV_ERR_UNSUPPORTED`） |
 | T5-OPUS-N | 文本属性补齐（`letterSpacing`/`fontFeatures`/缩字号适配）与运行时语言切换批量重算全部 `tr()` 绑定 | T5-UI-05 | not started |
-| T5-OPUS-Q | 运行时改键 `LnvKeymap`（复用已 Accepted 的 `RFC-0028` §4，直接跟踪 `T5-WB-01`） | T5-WB-01 | not started（见 `T5-WB-01`） |
-| T5-OPUS-S | 跨平台文件系统监视（Win `ReadDirectoryChangesW` / macOS FSEvents / Linux inotify，结果回投主线程） | — | not started |
-| T5-OPUS-T | 屏保默认行为修复（`KI-1095`）与按需防休眠 / 挂起唤醒 API（`RFC-0032` §2.3） | — | in progress（默认允许屏保修复见 PR #381 `KI-1095`；`lnv_platform_set_keep_awake` 见 PR #383：`DISPLAY` 统一走 `SDL_DisableScreenSaver`，`SYSTEM` Win/macOS 原生、Linux/iOS `UNSUPPORTED`、Android `NOT_IMPLEMENTED` 见 `KI-1098`） |
+| T5-OPUS-Q | 运行时改键 `LnvKeymap`（复用已 Accepted 的 `RFC-0028` §4，直接跟踪 `T5-WB-01`） | T5-WB-01 | done (CI)（随 `T5-WB-01`，PR #421） |
+| T5-OPUS-P | 播放器：播完、循环、高解析与接歌修正；`RFC-0036` 播放队列（无缝接歌、交叉淡化、CUE 分轨、独占输出、播放中换设备） | T3-MED-01 | in progress（Claude；修正 PR #436 已合入；剪辑过的 MP4 画面时间 PR #439 审查修改中；`RFC-0036` 为 Draft，实现 not started） |
+| T5-OPUS-S | 跨平台文件系统监视（Win `ReadDirectoryChangesW` / macOS FSEvents / Linux inotify，结果回投主线程） | — | in progress（`RFC-0035`；Neon 的分支 `neon/T5-OPUS-S-fs-watch`，Windows 部分已推送，未审查） |
+| T5-OPUS-T | 屏保默认行为修复（`KI-1095`）与按需防休眠 / 挂起唤醒 API（`RFC-0032` §2.3） | — | in progress（Windows、macOS、Linux 已合入，PR #381、#383；Linux/iOS 的 `SYSTEM` 返回 `UNSUPPORTED`，Android `NOT_IMPLEMENTED` 见 `KI-1098`） |
 | T5-OPUS-U | 外部音频引擎托管验证（F64→S32 `BITPERFECT` 位精确与 DoP、双输出并发运行、可配置增益斜坡） | — | not started |
 
 ## Phase 6（GPU 扩展、D3D12、Render3D、Scene3D、Viewport3D 与 Model Viewer，目标版本 `0.6`）
@@ -287,15 +288,15 @@
 | T6-R3D-02 | Render3D 进阶（6d–6f：骨骼蒙皮、变形目标、后处理、3D 粒子、自定义着色器） | T6-R3D-01 | done (CI)（Neon, 2026-12-16；PR #281、#282、#284：Phase 6d–6f 全部通过；GLES 3.0 / GL 3.3 测试随 PR #353 接入；GPU 计算粒子同帧 `burst()+step()` 语义与 CPU 路径统一 PR #358（`KI-298`）与派发边界种子复位 PR #367 已合入） |
 | T6-S3D-01 | Scene3D 与 `Lunivect::Ext::ModelImport`（`cgltf`/OBJ + `fuzz_gltf`/`fuzz_obj`） | T6-DEP-01, T6-R3D-02 | done (CI)（PR #285、#286、#287、#288；`s3d_hierarchy_blend.png` Metal 参考图已随 #288 替换为 macOS CI 真实输出；GLES 3.0 / GL 3.3 Golden 随 PR #353 接入） |
 | T6-VAL-01 | `Viewport3D`、`apps/model-viewer` 与 3D 性能基准（`B-R3D-MODEL`、`B-R3D-VOXEL`） | T6-S3D-01, T5-UI-07 | not started |
-| T6-RFC-03 | `RFC-0029`：视觉效果、材质与动效补齐（图层/背景滤镜、液态玻璃、辉光、混合模式、文字/描边/填充、2D 粒子/3D 层、窗口材质、减少透明与动效、`Lunivect::Ext::Lottie`） | T6-R3D-02, T7-GPU-01 | in progress (Neon, 2026-12-21；PR #378，范围与架构已定案待复核合并；各 `T6-FX-*` 首 PR 定稿精确 C API) |
+| T6-RFC-03 | `RFC-0029`：视觉效果、材质与动效补齐（图层/背景滤镜、液态玻璃、辉光、混合模式、文字/描边/填充、2D 粒子/3D 层、窗口材质、减少透明与动效、`Lunivect::Ext::Lottie`） | T6-R3D-02, T7-GPU-01 | done (CI)（`RFC-0029` Accepted，PR #378、#382、#392） |
 | T6-RFC-04 | 色彩管理 RFC（ICC、Display P3、HDR 输出、主题与画布色彩空间，目标 1.0；`RFC-0029` OQ-5 #25） | T6-RFC-03 | not started |
 | T6-RFC-05 | 渲染线程 RFC（目标 1.0；先在 Windows D3D11 与 Adreno 650 GLES3 做原型测量收益与风险，须覆盖“渲染线程动画 + 逐帧回调混用”刷新率减半场景；`RFC-0029` OQ-6 #47） | T6-RFC-03 | not started |
-| T6-FX-01 | Core 平滑圆角、Oklab/OKLCH 色彩 API 与渐变色空间（`RFC-0029` §2.1–2.2） | T6-RFC-03 | in progress (Neon, 2026-12-22；`shape_params.h`/`color_ops.h` 与独立 CAM16/L* 13 阶调色板已实现，待 CI 与审查) |
-| T6-FX-02 | Core 路径运算 `core/path_ops.h`（布尔、偏移、描边转路径、化简、弧长采样；`RFC-0029` §2.3） | T6-RFC-03 | in progress (Neon, 2026-12-22；四组枚举下沉 `core/path.h`、纯 C17 路径运算/测量/插值/参数化形状、`fuzz_path_ops` 与 CI 接入已实现，待 CI 与审查) |
-| T6-FX-03 | Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（`RFC-0029` §3.1–3.3） | T6-RFC-03, T6-FX-01 | in progress (Claude, 2026-12-22；第 1 部分：滤镜链、高斯模糊、投影/内阴影/发光、颜色矩阵、膨胀/腐蚀，`RFC-0029` §3.2.1；第 2 部分：调色表、描边、渐隐、噪点，§3.2.2；渐进模糊、方向与缩放模糊、置换、卷积、图层样式、复合蒙版待续) |
-| T6-FX-03b | `.cube` 调色文件解析器（1D 与 3D）+ `fuzz_cube_lut`，输出 `LNV_FILTER_COLOR_LUT` 的纹理布局（`RFC-0029` §3.2.2） | T6-FX-03 第 2 部分 | not started |
+| T6-FX-01 | Core 平滑圆角、Oklab/OKLCH 色彩 API 与渐变色空间（`RFC-0029` §2.1–2.2） | T6-RFC-03 | done (CI)（Neon，PR #386，2026-12-22） |
+| T6-FX-02 | Core 路径运算 `core/path_ops.h`（布尔、偏移、描边转路径、化简、弧长采样；`RFC-0029` §2.3） | T6-RFC-03 | done (CI)（Neon，PR #392、#397，2026-12-22；扫描后的修正在待审分支） |
+| T6-FX-03 | Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（`RFC-0029` §3.1–3.3） | T6-RFC-03, T6-FX-01 | in progress（Claude；第 1、2 部分 PR #406、#417 已合入；渐进模糊、方向与缩放模糊、置换、卷积、图层样式、复合蒙版 not started） |
+| T6-FX-03b | `.cube` 调色文件解析器（1D 与 3D）+ `fuzz_cube_lut`，输出 `LNV_FILTER_COLOR_LUT` 的纹理布局（`RFC-0029` §3.2.2） | T6-FX-03 第 2 部分 | done (CI)（Neon，PR #419，经 #435 合入，2026-12-23） |
 | T6-FX-04 | Render2D 辉光 Bloom、帧反馈、网格扭曲、自定义滤镜模式与内置效果/光效预设 + GLES3 接线（`RFC-0029` §3.4–3.6） | T6-FX-03, T7-GPU-01 | not started |
-| T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | in progress (Claude, 2026-12-22；第 1 部分：背景滤镜 `lnv_canvas_draw_backdrop` 与 Backdrop Root，§4.1、§4.2；第 2 部分：液态玻璃 `lnv_canvas_draw_glass`，§4.3；自适应着色、背景放大镜、静态背景复用待续) |
+| T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | in progress（Claude；背景滤镜 PR #418 与液态玻璃 PR #425 已合入；自适应着色、背景放大镜、静态背景复用 not started） |
 | T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | not started |
 | T6-FX-07 | Text 装饰扩展、文字效果与逐字形动画（`RFC-0029` §5.5） | T6-FX-03 | not started |
 | T6-FX-08 | 2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（`RFC-0029` §6.1–6.2） | T6-FX-03, T6-R3D-02 | not started |
