@@ -902,6 +902,7 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
     /* It renders `frames` frames from `begin` on: the whole block, unless it begins or ends in the middle of it after
      * or before another stream. The first `mute` of them are not heard. */
     uint32_t begin = 0u;
+    uint32_t idle = 0u; /* where it would begin, when that is in a later block */
     uint32_t frames = chunk_frames;
     uint32_t full; /* all from `begin` to the end of the block */
     uint32_t mute = 0u;
@@ -955,11 +956,13 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
                 s->rt_fade_in = 1.0f;
                 if (!s->rt_follow_hold) s->rt_state = LNV_AUDIO_STREAM_PLAYING;
             }
-            if (begin < chunk_frames && !s->rt_follow_hold) {
+            /* With no frame at all when it begins at the very end: it may end there as well, for the one after it. */
+            if ((begin < chunk_frames || at == chunk_frames) && !s->rt_follow_hold) {
                 active = true;
                 frames = chunk_frames - begin;
                 mute = (at < chunk_frames ? at : chunk_frames) - begin;
             } else {
+                idle = s->rt_follow_hold ? 0u : begin;
                 begin = 0u;
             }
         }
@@ -976,7 +979,15 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
         }
     }
 
-    if (!active) goto done;
+    if (!active) {
+        /* It waits, and nothing of it is due in this block. But the one after it may have to be fed already, if that
+         * one holds back more than this one lasts. It never begins here: `at` > the block, and this one comes first. */
+        if (next != NULL && idle > 0u) {
+            next_at = lnv_rt_follow_at_(s, next->rt_follow_frame, dev_rate, held_frames, tempo, &need);
+            if (next_at < UINT32_MAX - idle) next->rt_follow_at = idle + next_at;
+        }
+        goto done;
+    }
     full = frames;
 
     if (lnv_atomic_load_u64(&s->eos_write_pos, LNV_ORDER_ACQUIRE) != UINT64_MAX
@@ -1185,7 +1196,7 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
                               row + (size_t)f * (size_t)dev_ch, dev_ch,
                               g_cur * fade, pan_l, pan_r);
         }
-        if (frames == full && !ended) {
+        if (frames == full && frames > 0u && !ended) {
             lnv_rt_mix_frame_(src_f32 + (size_t)(frames - 1u) * (size_t)src_ch, src_ch,
                               last_frame, dev_ch, g_cur * fade, pan_l, pan_r);
         }

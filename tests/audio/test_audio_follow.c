@@ -1315,6 +1315,151 @@ static void test_follow_and_device_change(void)
     }
 }
 
+/* ==== Random operations: what the tests share ================================================== */
+
+#define FM_N 5u
+
+typedef struct FmStream_ {
+    LnvAudioStream s;
+    uint32_t       tag, channels;
+    int            state; /* LNV_AUDIO_STREAM_*; DRAINING counts as PLAYING */
+    uint64_t       rp, wp, eos, base;
+    double         fade_in, cut[2], cut_fade, last[2];
+    int            prev; /* index of the stream it waits for, or -1 */
+    uint64_t       frame;
+    uint32_t       len, curve;
+    bool           hold, over;
+    uint32_t       in_pos, in_len, in_curve, out_pos, out_len, out_curve;
+} FmStream_;
+
+typedef struct Fm_ {
+    Fw_       w;
+    FmStream_ m[FM_N];
+    uint32_t  rng;
+    uint32_t  at_zero, after_empty; /* how often a stream was put at frame 0 of another, or behind an empty one */
+} Fm_;
+
+static uint32_t fm_rnd_(Fm_ *t, uint32_t n)
+{
+    t->rng ^= t->rng << 13; t->rng ^= t->rng >> 17; t->rng ^= t->rng << 5;
+    return t->rng % n;
+}
+
+/* ==== Chains of streams that hold sound back ================================================== */
+
+typedef struct FcLink_ {
+    uint32_t rate, len, curve;
+    int64_t  overlap_ns;
+    uint64_t frame;
+    float    lookahead_ms; /* 0 = no limiter */
+} FcLink_;
+
+/* Plays the chain; `held` = with the limiters. Every block has another size, from its own numbers. */
+static void fc_play_(Fw_ *w, const FcLink_ *k, uint32_t count, bool held, uint32_t blocks, uint32_t total)
+{
+    LnvAudioStream s[6];
+    uint32_t i;
+    for (i = 0u; i < count; i++) {
+        s[i] = fw_stream_(w, k[i].rate, 2u);
+        if (held && k[i].lookahead_ms > 0.0f) (void)fw_limiter_(w, s[i], k[i].lookahead_ms);
+        if (k[i].len > 0u) fw_write_noise_(w, s[i], 2u, 100u + i, k[i].len);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(w->out, s[i]), LNV_OK);
+        if (i > 0u) LNV_CHECK_EQ_INT(fw_follow_(w, s[i], s[i - 1u], k[i].frame, k[i].overlap_ns, k[i].curve), LNV_OK);
+    }
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(w->out, s[0]), LNV_OK);
+    while (w->n < total) {
+        blocks = blocks * 1664525u + 1013904223u;
+        fw_render_(w, (blocks >> 28) == 0u ? 1u + (blocks >> 8) % 4000u : 1u + (blocks >> 8) % 600u, 1u);
+    }
+    LNV_CHECK_EQ_INT(w->underruns, 0u);
+    LNV_CHECK_EQ_INT(w->ended_n, count);
+}
+
+/* What a stream holds back is made up for before it begins, however short the ones before it are. So a chain sounds
+ * the same with limiters as without, only later by what the first one holds. */
+static void test_follow_chain_with_limiters(void)
+{
+    static const uint32_t rates[4] = { 48000u, 48000u, 44100u, 96000u };
+    uint32_t seed;
+    for (seed = 1u; seed <= 150u && !lnv_test_current_failed(); seed++) {
+        FcLink_ k[6];
+        uint32_t i, count, total = 1000u, shift, d;
+        Fm_ t; /* for its numbers */
+        Fw_ a, b;
+        t.rng = seed * 2654435761u;
+        count = 3u + fm_rnd_(&t, 4u);
+        for (i = 0u; i < count; i++) {
+            uint32_t kind = fm_rnd_(&t, 4u);
+            k[i].rate = rates[fm_rnd_(&t, 4u)];
+            k[i].len = i == 0u ? 4000u + fm_rnd_(&t, 3000u) : kind == 0u ? 0u : fm_rnd_(&t, kind == 1u ? 100u : 2000u);
+            k[i].lookahead_ms = fm_rnd_(&t, 3u) == 0u ? 0.0f : (float)(1u + fm_rnd_(&t, 10u));
+            k[i].curve = fm_rnd_(&t, 2u);
+            k[i].frame = UINT64_MAX;
+            k[i].overlap_ns = 0;
+            if (i > 0u && fm_rnd_(&t, 2u) == 0u) { /* at a frame, 0 now and then, or past the end */
+                k[i].frame = i > 1u && fm_rnd_(&t, 3u) == 0u ? 0u : (i == 1u ? 3000u : 0u) + fm_rnd_(&t, k[i - 1u].len + 100u);
+                k[i].overlap_ns = fm_rnd_(&t, 2u) == 0u ? 0 : (int64_t)fm_rnd_(&t, 20u) * 1000000;
+            }
+            total += (uint32_t)((uint64_t)k[i].len * 48000u / k[i].rate) + 1u;
+        }
+        shift = (uint32_t)(k[0].lookahead_ms * 48.0f + 0.5f);
+        LNV_REQUIRE(fw_open_(&a, 48000u, LNV_AUDIO_MODE_STANDARD) && fw_open_(&b, 48000u, LNV_AUDIO_MODE_STANDARD));
+        fc_play_(&a, k, count, false, seed, total);
+        fc_play_(&b, k, count, true, seed + 1000u, total + shift);
+        d = fw_differs_(b.heard + (size_t)shift * 2u, a.heard, total, 1e-6f);
+        if (d != UINT32_MAX) {
+            printf("  seed %u: with limiters it differs from frame %u on\n", seed, d);
+            for (i = 0u; i < count; i++) {
+                printf("    %u: %u frames at %u Hz, holds %.0f ms, begins at frame %d of the one before, overlap %d ms\n", i,
+                       k[i].len, k[i].rate, (double)k[i].lookahead_ms, k[i].frame == UINT64_MAX ? -1 : (int)k[i].frame,
+                       (int)(k[i].overlap_ns / 1000000));
+            }
+            lnv_test_fail(__FILE__, __LINE__, "chain");
+        }
+        fw_close_(&a);
+        fw_close_(&b);
+    }
+}
+
+#if defined(LNV_AUDIO_HAS_STRETCH)
+/* The same with Stretch on the last one, which holds more than all that comes before it but the first. */
+static void test_follow_chain_with_stretch(void)
+{
+    static const uint32_t lens[4] = { 0u, 100u, 400u, 4800u };
+    uint32_t i, j;
+    for (i = 0u; i < 4u; i++) for (j = 0u; j < 3u; j++) {
+        LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
+        LnvAudioDsp dsp = { 0u };
+        LnvAudioStream s[4];
+        const uint32_t first = 24000u + 111u * j, seam = first + 2u * lens[i]; /* two of that length in a row */
+        float *pcm = (float *)calloc(48000u * 2u, sizeof(float));
+        uint32_t k, n, written, begun = 0u;
+        Fw_ w;
+        LNV_REQUIRE(pcm != NULL && fw_open_(&w, 48000u, LNV_AUDIO_MODE_STANDARD));
+        for (k = 0u; k < 4u; k++) {
+            uint32_t len = k == 0u ? first : k == 3u ? 48000u : lens[i];
+            s[k] = fw_stream_(&w, 48000u, 2u);
+            for (n = 0u; n < 48000u; n++) { pcm[n * 2u] = k < 3u ? 0.25f : 0.0f; pcm[n * 2u + 1u] = k < 3u ? 0.0f : 0.25f; }
+            if (len > 0u) LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(w.out, s[k], pcm, len, &written), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(w.out, s[k]), LNV_OK);
+            if (k > 0u) LNV_CHECK_EQ_INT(lnv_audio_stream_follow(w.out, s[k], s[k - 1u], NULL), LNV_OK);
+        }
+        dd.kind = LNV_AUDIO_DSP_STRETCH;
+        dd.stream = s[3];
+        LNV_CHECK_EQ_INT(lnv_audio_dsp_create(w.out, &dd, &dsp), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(w.out, s[0]), LNV_OK);
+        fw_render_(&w, 480u, (seam + 9600u) / 480u);
+        while (begun < w.n && w.heard[begun * 2u + 1u] < 0.12f) begun++;
+        if (begun + 600u < seam || begun > seam + 600u) {
+            printf("  %u frames in between: it is heard from %u on, not from %u\n", lens[i], begun, seam);
+            lnv_test_fail(__FILE__, __LINE__, "chain");
+        }
+        free(pcm);
+        fw_close_(&w);
+    }
+}
+#endif
+
 /* A lost device pauses everything. The app starts what was playing again; `next` still waits its turn. */
 static void test_follow_and_lost_device(void)
 {
@@ -1372,34 +1517,6 @@ static void test_follow_passed_on_the_way(void)
 
 /* ==== Anything in any order, against a model that goes frame by frame ========================= */
 
-#define FM_N 5u
-
-typedef struct FmStream_ {
-    LnvAudioStream s;
-    uint32_t       tag, channels;
-    int            state; /* LNV_AUDIO_STREAM_*; DRAINING counts as PLAYING */
-    uint64_t       rp, wp, eos, base;
-    double         fade_in, cut[2], cut_fade, last[2];
-    int            prev; /* index of the stream it waits for, or -1 */
-    uint64_t       frame;
-    uint32_t       len, curve;
-    bool           hold, over;
-    uint32_t       in_pos, in_len, in_curve, out_pos, out_len, out_curve;
-} FmStream_;
-
-typedef struct Fm_ {
-    Fw_       w;
-    FmStream_ m[FM_N];
-    uint32_t  rng;
-    uint32_t  at_zero, after_empty; /* how often a stream was put at frame 0 of another, or behind an empty one */
-} Fm_;
-
-static uint32_t fm_rnd_(Fm_ *t, uint32_t n)
-{
-    t->rng ^= t->rng << 13; t->rng ^= t->rng >> 17; t->rng ^= t->rng << 5;
-    return t->rng % n;
-}
-
 static void fm_cut_(FmStream_ *m, bool fade_in)
 {
     m->cut[0] = m->last[0]; m->cut[1] = m->last[1];
@@ -1440,8 +1557,8 @@ static double fm_curve_(uint32_t curve, uint32_t pos, uint32_t len, bool out)
     return curve == LNV_AUDIO_FADE_LINEAR ? v : sin(v * 1.57079632679489662);
 }
 
-/* Everything that begins or ends before the next frame. At the end of a block a stream that begins there does no more
- * than that: whether it has an end at once shows in the next block. */
+/* Everything that begins or ends before the next frame. A stream that begins at the end of a block hands over to the
+ * next one there too, if it has come to the frame for that; an end without a follower shows in the next block. */
 static void fm_settle_(Fm_ *t, bool end_of_block)
 {
     bool again = true, begun[FM_N] = { false };
@@ -1462,9 +1579,10 @@ static void fm_settle_(Fm_ *t, bool end_of_block)
         }
         for (i = 0u; i < FM_N; i++) {
             FmStream_ *m = &t->m[i], *p;
-            if (m->prev < 0 || begun[m->prev]) continue;
+            if (m->prev < 0) continue;
             p = &t->m[m->prev];
-            if (p->state != (int)LNV_AUDIO_STREAM_ENDED && (p->state != (int)LNV_AUDIO_STREAM_PLAYING || p->rp < m->frame)) continue;
+            if (p->state != (int)LNV_AUDIO_STREAM_ENDED
+                && (p->state != (int)LNV_AUDIO_STREAM_PLAYING || p->rp < (m->frame < p->eos ? m->frame : p->eos))) continue;
             if (p->state == (int)LNV_AUDIO_STREAM_PLAYING && p->out_len == 0u) {
                 p->out_pos = 0u;
                 p->out_len = m->len;
@@ -1895,9 +2013,11 @@ LNV_TEST_SUITE(audio_follow) = {
     { "audio.follow.errors", test_follow_errors },
     { "audio.follow.limiter", test_follow_limiter },
     { "audio.follow.dry_before_the_frame", test_follow_dry_before_the_frame },
+    { "audio.follow.chain_with_limiters", test_follow_chain_with_limiters },
 #if defined(LNV_AUDIO_HAS_STRETCH)
     { "audio.follow.stretch", test_follow_stretch },
     { "audio.follow.stretch_without_content", test_follow_stretch_without_content },
+    { "audio.follow.chain_with_stretch", test_follow_chain_with_stretch },
 #endif
     { "audio.follow.device_change", test_follow_and_device_change },
     { "audio.follow.lost_device", test_follow_and_lost_device },
