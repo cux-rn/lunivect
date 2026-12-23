@@ -1598,12 +1598,14 @@ static LnvResult mp_worker_restart_audio_(LnvMediaPlayer *p)
         at_ns = due && mp_audio_is_silent_locked_(p) ? mp_clock_locked_(p, 0).content_ns : anchor_ns;
         it = p->cur;
         d = it->d;
+        if (due) p->busy = it;
         lnv_mutex_unlock(&p->mtx);
         if (!due) return LNV_OK;
 
         r = mp_worker_place_audio_(p, it, &d, &at_ns, &sound_left);
 
         lnv_mutex_lock(&p->mtx);
+        p->busy = NULL;
         mp_decoder_at_locked_(p, &d);
         /* The sound may have come back meanwhile. Then it begins where the clock was at that moment. And without sound the
          * next item may have begun; then the one before does not matter any more, nor does an error of it. */
@@ -1748,9 +1750,10 @@ static bool mp_go_on_locked_(LnvMediaPlayer *p, bool silent)
 /* The decoder of the item in audio_feed does not go on. False: that ends the playback now. */
 static bool mp_feed_error_locked_(LnvMediaPlayer *p, MpItem_ *it, LnvResult r)
 {
+    const MpPart_ *last = &p->parts[p->part_count - 1u];
     if (it == p->cur) return false;
     if (it != p->audio_feed) return true; /* nobody wants it any more */
-    if (it->frame_pos == it->start_frame) {
+    if (last->item && last->at_frame == p->line_frames) { /* nothing of it is in the stream. A loop may be at its start again */
         mp_line_take_back_locked_(p);
         mp_next_fail_locked_(p, r, "audio decode failed"); /* this also lets the clock go on */
     } else {
@@ -2631,7 +2634,9 @@ LnvResult lnv_media_player_set_loop_range(LnvMediaPlayer *player, int64_t start_
     LnvMediaPlayer *p = player;
     LnvResult r = LNV_OK;
     const bool lift = start_ns == 0 && end_ns == 0;
-    if (p == NULL || start_ns < 0 || (!lift && end_ns - start_ns < LNV_MP_MIN_LOOP_NS)) return LNV_ERR_INVALID_ARGUMENT;
+    if (p == NULL || start_ns < 0 || (!lift && (end_ns < start_ns || end_ns - start_ns < LNV_MP_MIN_LOOP_NS))) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
     if (!mp_is_owner_(p)) return LNV_ERR_WRONG_THREAD;
     if (p->cur == NULL) return LNV_ERR_PRECONDITION;
 
@@ -2970,6 +2975,11 @@ LnvResult lnv_media_player_select_audio_track(LnvMediaPlayer *player, uint32_t t
     if (mp_track_change_refused_(player, track_index,
                                  track_index == player->audio_track_index && player->cur->d.dec != NULL, &r)) {
         return r;
+    }
+
+    if (player->audio_output == NULL && track_index != UINT32_MAX && player->cur->d.dec != NULL) {
+        player->audio_track_index = track_index; /* the decoder of the last output goes on without sound; none can be opened now */
+        return LNV_OK;
     }
 
     was_running = mp_begin_track_change_(player);

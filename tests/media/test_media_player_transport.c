@@ -5179,6 +5179,7 @@ static void test_loop_range_that_is_refused(void)
     LNV_CHECK_EQ_INT(lnv_media_player_set_loop_range(q.g.player, -1, TP_MS(100)), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_media_player_set_loop_range(q.g.player, TP_MS(500), TP_MS(400)), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_media_player_set_loop_range(q.g.player, TP_MS(500), 0), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_media_player_set_loop_range(q.g.player, TP_MS(500), INT64_MIN), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_media_player_set_loop_range(q.g.player, TP_MS(500), TP_MS(1001)), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(950), TP_MS(1000)));
     LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
@@ -5624,6 +5625,123 @@ static void test_queue_and_back_to_1x(void)
         tq_close_(&q);
         if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
     }
+}
+
+/* A server that does not answer until it is told to stop, or for three seconds. */
+static LnvAtomicU32 g_tq_told_to_stop_;
+
+static void tq_cancel_seek_(void *user)
+{
+    (void)user;
+    lnv_atomic_store_u32(&g_tq_told_to_stop_, 1u, LNV_ORDER_RELEASE);
+    lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 0u, LNV_ORDER_RELEASE);
+}
+
+static void tq_answer_in_the_end_(void *user)
+{
+    int i;
+    (void)user;
+    for (i = 0; i < 300 && lnv_atomic_load_u32(&g_tq_told_to_stop_, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(10000000ULL);
+    lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 0u, LNV_ORDER_RELEASE);
+}
+
+/* Another output while there is no sound: the worker looks for the place in the first item. The clock does not wait for
+ * that, so that the next one is the current one meanwhile. close() has to end the read of the first one all the same. */
+static void test_close_while_the_item_before_is_read(void)
+{
+    static TqRig_ q;
+    TpDesc_ d = {0};
+    LnvThread *thread = NULL;
+    int i;
+    d.frames = 48000u;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 48000u, 96000u, false);
+    LNV_CHECK_OK(tq_queue_(&q, 1u));
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    tq_run_(&q, 900);
+    tq_settle_(&q); /* the next one is in the stream */
+    LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 2.5f));
+    tp_wrap_decoder_(&q.g, UINT64_MAX);
+    q.g.src->reader.custom.cancel = tq_cancel_seek_;
+    lnv_atomic_store_u32(&g_tq_told_to_stop_, 0u, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 1u, LNV_ORDER_RELEASE);
+    tp_change_output_(&q.g, tp_standard_(&q.g, 0));
+    for (i = 0; i < 3000 && lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE), 1);
+    for (i = 0; i < 3000 && tp_pos_(&q.g).item_id == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+    LNV_REQUIRE(lnv_thread_create(NULL, tq_answer_in_the_end_, NULL, "later", &thread) == LNV_OK);
+    lnv_media_player_close(q.g.player);
+    LNV_CHECK_EQ_INT(lnv_atomic_exchange_u32(&g_tq_told_to_stop_, 1u, LNV_ORDER_ACQ_REL), 1);
+    lnv_thread_join(thread);
+    tq_close_(&q);
+}
+
+/* Without an output the decoder goes on for the clock. Selecting the track again must not take it away: there would be
+ * nothing to open another one for, and the next item, which has one, would be over as soon as it begins. */
+static void test_track_selected_again_without_output(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 2; ++k) {
+        const int failed = lnv_test_current_failed();
+        TpDesc_ d = {0};
+        LnvAudioOutput *old;
+        int64_t began_ns = 0, over_ns = 0;
+        int i;
+        d.frames = 24000u;
+        d.flags = k == 0 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, false);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 100);
+        tq_settle_(&q);
+        old = q.g.out;
+        LNV_CHECK_OK(lnv_media_player_set_audio_output(q.g.player, NULL, K_TP_MASTER_));
+        lnv_audio_output_close(old);
+        q.g.out = NULL;
+        LNV_CHECK_OK(lnv_media_player_select_audio_track(q.g.player, 0u));
+        for (i = 0; i < 3000 && over_ns == 0; ++i) {
+            if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+            tp_drain_(&q.g);
+            if (began_ns == 0 && q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED] != 0u) began_ns = lnv_time_now_ns();
+            if (q.g.ev[LNV_MEDIA_EVENT_ENDED] != 0u) over_ns = lnv_time_now_ns();
+            lnv_sleep_ns(1000000ULL);
+        }
+        LNV_CHECK(began_ns != 0 && over_ns - began_ns > TP_MS(400)); /* it is 500 ms long */
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* With LOOP a short next item is in the stream several times before it is heard. If it cannot go back to its start, that is
+ * not an item that cannot follow, but an error of the playback once it begins. */
+static void test_short_item_that_cannot_loop(void)
+{
+    static TqRig_ q;
+    const TqPart_ want[1] = { { 0u, 0, 48000, 0.0f } };
+    const TpItemEvent_ *began;
+    TpDesc_ d = {0};
+    d.frames = 48000u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL | LNV_MEDIA_PLAYER_LOOP;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 48000u, 4800u, false);
+    LNV_CHECK_OK(tq_queue_(&q, 1u));
+    LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+    LNV_REQUIRE(q.src[1]->active_decoder != NULL); /* it is ready */
+    tp_wrap_source_(q.src[1], 0u);                 /* from now on every jump fails */
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    tq_run_(&q, 1500);
+    (void)tq_check_(&q, 0u, want, 1u, false);
+    began = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_STARTED, 1u);
+    LNV_REQUIRE(began != NULL);
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_FAILED], 0);
+    LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 1);
+    LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_ERROR);
+    LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+    tq_close_(&q);
 }
 
 /* A change to BITPERFECT opens the file anew. Meanwhile the clock goes on, without sound also into the next item: then it
@@ -6791,6 +6909,9 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.queue_that_nobody_watches", test_queue_that_nobody_watches},
     {"media.player.loop_range_belongs_to_its_item", test_loop_range_belongs_to_its_item},
     {"media.player.queue_over_and_over", test_queue_over_and_over},
+    {"media.player.close_while_the_item_before_is_read", test_close_while_the_item_before_is_read},
+    {"media.player.track_selected_again_without_output", test_track_selected_again_without_output},
+    {"media.player.short_item_that_cannot_loop", test_short_item_that_cannot_loop},
 #endif
     {"media.player.video_loop_shows_every_frame", test_video_loop_shows_every_frame},
     {"media.player.video_nobody_fetches_still_ends", test_video_nobody_fetches_still_ends},
