@@ -341,6 +341,7 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
                 if (lnv_atomic_load_u64(&s->read_pos, LNV_ORDER_RELAXED) < cmd.u64_arg) {
                     lnv_atomic_store_u64(&s->read_pos, cmd.u64_arg, LNV_ORDER_RELEASE);
                 }
+                s->rt_resets++;
                 s->rt_state = LNV_AUDIO_STREAM_STOPPED;
                 if (s->rt_follow_prev != 0u) lnv_rt_unfollow_(s);
                 lnv_rt_cut_stream_(s, false);
@@ -363,6 +364,7 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
                 s->rt_content_ns_exact = (double)cmd.i64_arg;
                 s->rt_audible_ns = s->rt_content_ns_exact;
                 s->rt_generation = cmd.u32_arg;
+                s->rt_resets++;
                 lnv_rt_cut_stream_(s, cmd.i64_arg > 0);
                 s->rt_ended_notified = false;
                 if (s->rt_state == LNV_AUDIO_STREAM_DRAINING || s->rt_state == LNV_AUDIO_STREAM_ENDED) {
@@ -374,7 +376,11 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
         }
         case LNV_AUDIO_CMD_FOLLOW: {
             LnvAudioStreamRt_ *prev = lnv_rt_find_stream_(snap, cmd.other_id);
-            if (s != NULL) {
+            if (s != NULL && lnv_atomic_load_u32(&s->ended_in, LNV_ORDER_RELAXED) == s->rt_resets + 1u) {
+                /* It came to its end after the owner had looked: nothing of it may be heard any more. */
+                s->rt_follow_seq++;
+                lnv_rt_unfollow_(s);
+            } else if (s != NULL) {
                 if (s->rt_state == LNV_AUDIO_STREAM_PLAYING || s->rt_state == LNV_AUDIO_STREAM_DRAINING) {
                     lnv_rt_cut_stream_(s, true);
                 }
@@ -382,7 +388,6 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
                 s->rt_ended_notified = false;
                 s->rt_follow_in.len_ns = 0.0;
                 s->rt_follow_out.len_ns = 0.0;
-                s->rt_follow_over = false;
                 s->rt_follow_prev = cmd.other_id;
                 s->rt_follow_at = UINT32_MAX;
                 s->rt_follow_frame = cmd.u64_arg;
@@ -517,6 +522,7 @@ static void lnv_rt_publish_stream_clock_(LnvAudioStreamRt_ *s,
 static void lnv_rt_end_stream_(LnvAudioOutput *output, LnvAudioStreamRt_ *s)
 {
     s->rt_state = LNV_AUDIO_STREAM_ENDED;
+    lnv_atomic_store_u32(&s->ended_in, s->rt_resets + 1u, LNV_ORDER_RELEASE); /* before the owner can see the end */
     if (!s->rt_ended_notified) {
         s->rt_ended_notified = true;
         lnv_rt_post_event_(output, LNV_AUDIO_EVENT_STREAM_ENDED, s->handle_id, 0u);

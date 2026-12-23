@@ -161,6 +161,7 @@ LnvResult lnv_audio_stream_follow(LnvAudioOutput *output, LnvAudioStream next, L
 - `next` 停止或销毁也取消；`next` 定位不取消，它还没有出声，只是换了要放的内容。重叠中定位或停止一条流，它脱离曲线，另一条照走。
 - 等待期间暂停 `next`：到了时候不出声，`play` 之后从头放。应用因此可以随时把两条流一起暂停、一起继续。
 - 一条流后面只能有一条在等（`LNV_ERR_BUSY`），可以排成链，不能排成环。`prev` 已经读过 `prev_frame` 返回 `LNV_ERR_PRECONDITION`；检查之后、命令生效之前刚好读过，`next` 在下一块开始，最多晚约一块。对同一个 `next` 再调用一次，代替前一次。
+- 再用一条已经 `ENDED` 的流：`stop` → 写 → `follow`。先 `seek_reset` 会让它马上变成 `PLAYING`，写进去的新内容可能提前响。`next` 已经 `ENDED`（自己放完或被接替）而没有 `stop` 或 `seek_reset`，返回 `LNV_ERR_PRECONDITION`；检查之后、命令生效之前刚好结束，它保持 `ENDED`，衔接不生效。
 - 增加 `lnv_audio_stream_follow_desc_default()`（仓库检查要求每个 `Desc` 都有），`desc` 为 `NULL` 时用它。`LnvAudioFadeCurve` 从 `media.h` 搬到 `audio.h`。
 
 ## 5. 资源

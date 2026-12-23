@@ -258,6 +258,7 @@ typedef struct LnvAudioStreamRt_ {
     uint64_t            owner_count_base;  /* ring position of the last seek_reset or stop: frame 0 of the count */
     uint64_t            owner_follow_prev; /* the stream this one was told to wait for; 0 = none */
     uint32_t            owner_follow_seq;  /* how often it was told; it still waits while follow_done is less */
+    uint32_t            owner_resets;      /* how many seek_resets and stops were posted */
 
     /* Owner-only copy of the last consistent RT summary snapshot (used when the seqlock read gives up). */
     LnvAudioStreamState owner_last_state;
@@ -309,6 +310,8 @@ typedef struct LnvAudioStreamRt_ {
     LnvAudioFollowFade_ rt_follow_in;
     LnvAudioFollowFade_ rt_follow_out;
     LnvAtomicU32        follow_done;       /* the last rt_follow_seq that has begun or was called off (RT -> owner) */
+    uint32_t            rt_resets;         /* how many of owner_resets have arrived */
+    LnvAtomicU32        ended_in;          /* rt_resets + 1 when it last came to ENDED; 0 = never (RT -> owner) */
 
     /* Single-writer (RT ONLY!) seqlock summary snapshot with relaxed-atomic payload fields. */
     LnvAtomicU64        snap_seq;

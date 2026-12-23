@@ -698,7 +698,9 @@ is PAUSED until then, and an empty ring at that moment is an underrun. With a li
 earlier by what they hold back, as far as there is time. UINT64_MAX needs lnv_audio_stream_mark_eos on `prev`; an end
 that comes before `prev_frame` counts as `prev_frame`. After the overlap, at once without one, `prev` is ENDED; the
 rest of its ring is not heard, and it stays ENDED until its next seek_reset or stop. `next` has begun by then, so
-`prev` can be used again.
+`prev` can be used again: lnv_audio_stream_stop it, write to it, and let it follow. (A seek_reset would make it
+PLAYING at once, and what is written then could be heard before its turn.) A `next` that has ENDED, by itself or like
+this, and was not reset is refused; one that ends while the call is on its way stays ENDED, and nothing follows.
 
 While `next` waits:
   - seek_reset, stop or destroy of `prev` call it off, as does stop of `next`; `next` stays PAUSED. A seek_reset of
@@ -711,8 +713,9 @@ A seek_reset or stop during the overlap takes that stream out of its fade; the o
 @param prev May itself wait for another stream. Only one stream can wait for it.
 @param desc NULL = after the last sound of `prev`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION
-        (BITPERFECT; `prev_frame` was already read from the ring of `prev`; `prev` waits for `next`), or LNV_ERR_BUSY
-        (another stream waits for `prev`, or the command queue is full). After an error nothing has changed.
+        (BITPERFECT; `prev_frame` was already read from the ring of `prev`; `prev` waits for `next`; `next` has ENDED
+        since its last seek_reset or stop), or LNV_ERR_BUSY (another stream waits for `prev`, or the command queue is
+        full). After an error nothing has changed.
 @ownership Non-blocking command post; copies `*desc`.
 @thread owner-thread
 @stability experimental

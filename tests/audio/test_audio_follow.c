@@ -1326,6 +1326,77 @@ static void fw_send_follow_(Fw_ *w, LnvAudioStream next, LnvAudioStream prev)
     LNV_CHECK(lnv_spsc_ring_push(&w->out->cmd_ring, &cmd));
 }
 
+/* A stream that has ended has had its turn, by itself or because another took its place: it is `next` again only after
+ * a stop or a seek_reset. The call says so as soon as the app can know of the end, and changes nothing. */
+static void test_follow_ended_needs_a_reset(void)
+{
+    uint32_t taken, how;
+    for (taken = 0u; taken < 2u; taken++) for (how = 0u; how < 3u; how++) {
+        LnvAudioStream p, n, q;
+        uint32_t at;
+        Fw_ w;
+        LNV_REQUIRE(fw_open_(&w, 48000u, LNV_AUDIO_MODE_STANDARD));
+        p = fw_stream_(&w, 48000u, 2u);
+        n = fw_stream_(&w, 48000u, 2u);
+        q = fw_stream_(&w, 48000u, 2u);
+        (void)fw_limiter_(&w, p, 5.0f);
+        fw_write_codes_(&w, p, 1u, 2u, 0u, 2000u);
+        fw_write_codes_(&w, n, 2u, 2u, 0u, 4000u);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(w.out, n), LNV_OK);
+        if (taken == 0u) LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(w.out, p), LNV_OK);
+        LNV_CHECK_EQ_INT(fw_follow_(&w, n, p, taken == 0u ? UINT64_MAX : 1000u, 0, LNV_AUDIO_FADE_LINEAR), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(w.out, p), LNV_OK);
+        while (fw_state_(&w, p) != LNV_AUDIO_STREAM_ENDED && w.n < 10000u) fw_render_(&w, 100u, 1u);
+        /* Whatever was done to it but a reset. */
+        LNV_CHECK_EQ_INT(fw_follow_(&w, p, n, UINT64_MAX, 0, LNV_AUDIO_FADE_LINEAR), LNV_ERR_PRECONDITION);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_pause(w.out, p), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(w.out, p), LNV_OK);
+        fw_render_(&w, 100u, 1u);
+        LNV_CHECK_EQ_INT(fw_follow_(&w, p, n, UINT64_MAX, 0, LNV_AUDIO_FADE_LINEAR), LNV_ERR_PRECONDITION);
+        LNV_CHECK_EQ_INT(fw_state_(&w, p), LNV_AUDIO_STREAM_ENDED);
+        if (how == 0u) {
+            /* The place behind `n` is still free. */
+            fw_write_codes_(&w, q, 3u, 2u, 0u, 1000u);
+            LNV_CHECK_EQ_INT(fw_follow_(&w, q, n, UINT64_MAX, 0, LNV_AUDIO_FADE_LINEAR), LNV_OK);
+        } else {
+            LNV_CHECK_EQ_INT(how == 1u ? lnv_audio_stream_stop(w.out, p) : lnv_audio_stream_seek_reset(w.out, p, 0), LNV_OK);
+            fw_write_codes_(&w, p, 3u, 2u, 0u, 1000u);
+            LNV_CHECK_EQ_INT(fw_follow_(&w, p, n, UINT64_MAX, 0, LNV_AUDIO_FADE_LINEAR), LNV_OK);
+        }
+        at = (taken == 0u ? 2000u : 1000u) + 240u;
+        fw_render_(&w, 100u, 60u);
+        LNV_CHECK(fw_is_codes_(&w, at, 2u, 2u, 0u, 4000u));
+        /* The limiter of `p` turns the codes into their neighbours, but it lets nothing old through. */
+        at += 4000u;
+        if (how == 0u) LNV_CHECK(fw_is_codes_(&w, at, 3u, 2u, 0u, 900u));
+        else LNV_CHECK_NEAR(w.heard[(at + 500u) * 2u], fw_code_(3u, 500u, 0u), 1e-6);
+        fw_close_(&w);
+    }
+}
+
+/* It can end after the check of the call and before its command: then it is not heard again either. */
+static void test_follow_ended_on_the_way(void)
+{
+    LnvAudioStream p, n;
+    Fw_ w;
+    LNV_REQUIRE(fw_open_(&w, 48000u, LNV_AUDIO_MODE_STANDARD));
+    p = fw_stream_(&w, 48000u, 2u);
+    n = fw_stream_(&w, 48000u, 2u);
+    fw_write_codes_(&w, p, 1u, 2u, 0u, 3000u);
+    fw_write_codes_(&w, n, 2u, 2u, 0u, 1000u);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(w.out, n), LNV_OK);
+    LNV_CHECK_EQ_INT(fw_follow_(&w, n, p, 500u, 0, LNV_AUDIO_FADE_LINEAR), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(w.out, p), LNV_OK);
+    fw_render_(&w, 100u, 7u);
+    fw_send_follow_(&w, p, n);
+    fw_render_(&w, 100u, 20u);
+    LNV_CHECK(fw_is_codes_(&w, 500u, 2u, 2u, 0u, 1000u));
+    LNV_CHECK(fw_is_silent_(&w, 1500u, w.n - 1500u));
+    LNV_CHECK_EQ_INT(fw_state_(&w, p), LNV_AUDIO_STREAM_ENDED);
+    LNV_CHECK_EQ_INT(w.ended_n, 2u);
+    fw_close_(&w);
+}
+
 /* As many streams as there can be, the last one made plays first, several of them in one block. */
 static void test_follow_all_streams(void)
 {
@@ -1402,6 +1473,7 @@ typedef struct FmStream_ {
     uint64_t       frame;
     uint32_t       len, curve;
     bool           hold, over;
+    bool           ended; /* since its last reset */
     uint32_t       in_pos, in_len, in_curve, out_pos, out_len, out_curve;
 } FmStream_;
 
@@ -1608,7 +1680,7 @@ static void fm_reset_(FmStream_ *m)
     m->rp = m->base = m->wp;
     m->eos = UINT64_MAX;
     m->in_len = m->out_len = 0u;
-    m->over = false;
+    m->over = m->ended = false;
 }
 
 static void fm_create_(Fm_ *t, uint32_t i)
@@ -1779,6 +1851,7 @@ static const char *fm_step_(Fm_ *t, char *what, size_t cap)
             if (t->m[up].prev == (int)i) want = LNV_ERR_PRECONDITION;
         }
         for (j = 0u; j < FM_N && want == LNV_OK; j++) if (j != i && t->m[j].prev == (int)k) want = LNV_ERR_BUSY;
+        if (m->ended) want = LNV_ERR_PRECONDITION;
         if (want == LNV_OK) {
             if (m->state == (int)LNV_AUDIO_STREAM_PLAYING) fm_cut_(m, true);
             m->state = (int)LNV_AUDIO_STREAM_PAUSED;
@@ -1830,6 +1903,7 @@ static void test_follow_random(void)
             fm_settle_(&t, true);
             for (i = 0u; i < FM_N && !bad; i++) {
                 LnvAudioStreamState st = fw_state_(&t.w, t.m[i].s);
+                if (t.m[i].state == (int)LNV_AUDIO_STREAM_ENDED) t.m[i].ended = true;
                 if (t.m[i].prev < 0 && waits > 0u) { begun++; waits--; }
                 if (st == LNV_AUDIO_STREAM_DRAINING) st = LNV_AUDIO_STREAM_PLAYING;
                 if ((int)st != t.m[i].state) {
@@ -2074,6 +2148,8 @@ LNV_TEST_SUITE(audio_follow) = {
     { "audio.follow.all_streams", test_follow_all_streams },
     { "audio.follow.order_that_is_refused", test_follow_order_that_is_refused },
     { "audio.follow.back_and_forth", test_follow_back_and_forth },
+    { "audio.follow.ended_needs_a_reset", test_follow_ended_needs_a_reset },
+    { "audio.follow.ended_on_the_way", test_follow_ended_on_the_way },
     { "audio.follow.curves", test_follow_curves },
     { "audio.follow.loudness", test_follow_loudness },
     { "audio.follow.overlap_past_the_end", test_follow_overlap_past_the_end },

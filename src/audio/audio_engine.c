@@ -1561,6 +1561,7 @@ static LnvResult lnv_audio_post_stream_cmd_(LnvAudioOutput *output, LnvAudioStre
     if (kind == LNV_AUDIO_CMD_PLAY) cmd.u32_arg = lnv_audio_stream_waits_(rt) ? 1u : 0u;
     if (!lnv_spsc_ring_push(&output->cmd_ring, &cmd)) return LNV_ERR_BUSY;
     if (kind == LNV_AUDIO_CMD_STOP) {
+        rt->owner_resets++;
         rt->owner_count_base = cmd.u64_arg;
         rt->owner_follow_prev = 0u;
         lnv_audio_forget_followers_(output, stream.id);
@@ -1633,6 +1634,7 @@ LnvResult lnv_audio_stream_seek_reset(LnvAudioOutput *output, LnvAudioStream str
         return LNV_ERR_BUSY;
     }
 
+    rt->owner_resets++;
     rt->owner_count_base = flush_to;
     lnv_audio_forget_followers_(output, stream.id);
     rt->owner_seek_gen_counter = new_gen;
@@ -2001,6 +2003,8 @@ LnvResult lnv_audio_stream_follow(LnvAudioOutput *output, LnvAudioStream next, L
     n = lnv_audio_lookup_stream_owner_(output, next);
     p = lnv_audio_lookup_stream_owner_(output, prev);
     if (n == NULL || p == NULL) return LNV_ERR_STALE_HANDLE;
+    /* Has it ended since the last reset? One that is still on its way counts. */
+    if (lnv_atomic_load_u32(&n->ended_in, LNV_ORDER_ACQUIRE) == n->owner_resets + 1u) return LNV_ERR_PRECONDITION;
 
     memset(&cmd, 0, sizeof(cmd));
     cmd.kind = LNV_AUDIO_CMD_FOLLOW;
