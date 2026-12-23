@@ -1003,10 +1003,14 @@ static LnvResult lnv_audio_reconfigure_stream_resamplers_(LnvAudioOutput *output
                 rt->resample_out_cap = LNV_AUDIO_MAX_RT_BLOCK_FRAMES;
             }
             if (rt->resampler != NULL) lnv_audio_resampler_destroy_(rt->resampler);
+            rt->rt_dev_base = lnv_atomic_load_u64(&rt->read_pos, LNV_ORDER_RELAXED);
+            rt->rt_dev_frames = 0u;
             rt->resampler = new_r;
             rt->resampler_latency_frames = lnv_audio_resampler_input_latency_(new_r);
         } else if (rt->resampler != NULL) {
             lnv_audio_resampler_destroy_(rt->resampler);
+            rt->rt_dev_base = lnv_atomic_load_u64(&rt->read_pos, LNV_ORDER_RELAXED);
+            rt->rt_dev_frames = 0u;
             rt->resampler = NULL;
             rt->resampler_latency_frames = 0u;
         }
@@ -1042,6 +1046,13 @@ static LnvAudioSpec lnv_audio_reopen_spec_(const LnvAudioOutput *output)
     return req;
 }
 
+/* `rt` was told to follow another stream and has not begun. */
+static bool lnv_audio_stream_waits_(const LnvAudioStreamRt_ *rt)
+{
+    return rt->owner_follow_prev != 0u
+        && lnv_atomic_load_u32(&rt->follow_done, LNV_ORDER_ACQUIRE) != rt->owner_follow_seq;
+}
+
 static void lnv_audio_pause_all_streams_on_disconnect_(LnvAudioOutput *output)
 {
     uint32_t i;
@@ -1054,7 +1065,8 @@ static void lnv_audio_pause_all_streams_on_disconnect_(LnvAudioOutput *output)
         LnvAudioStreamRt_ *rt;
         if (!output->streams[i].occupied) continue;
         rt = (LnvAudioStreamRt_ *)lnv_atomic_load_ptr(&output->streams[i].rt_ptr, LNV_ORDER_RELAXED);
-        if (rt != NULL) {
+        /* A stream that waits for another is paused already; to pause it would keep it from beginning later. */
+        if (rt != NULL && !lnv_audio_stream_waits_(rt)) {
             LnvAudioCmd_ cmd;
             memset(&cmd, 0, sizeof(cmd));
             cmd.kind = LNV_AUDIO_CMD_PAUSE;
@@ -1467,6 +1479,16 @@ LnvResult lnv_audio_stream_create(LnvAudioOutput *output, const LnvAudioStreamDe
     return LNV_OK;
 }
 
+/* `prev` was reset, stopped or destroyed: no stream waits for it any more. The RT thread finds out by itself. */
+static void lnv_audio_forget_followers_(LnvAudioOutput *output, uint64_t prev_id)
+{
+    uint32_t i;
+    for (i = 0u; i < LNV_AUDIO_MAX_STREAMS; i++) {
+        LnvAudioStreamRt_ *rt = (LnvAudioStreamRt_ *)lnv_atomic_load_ptr(&output->streams[i].rt_ptr, LNV_ORDER_RELAXED);
+        if (rt != NULL && rt->owner_follow_prev == prev_id) rt->owner_follow_prev = 0u;
+    }
+}
+
 void lnv_audio_stream_destroy(LnvAudioOutput *output, LnvAudioStream stream)
 {
     LnvAudioStreamRt_ *rt;
@@ -1486,6 +1508,7 @@ void lnv_audio_stream_destroy(LnvAudioOutput *output, LnvAudioStream stream)
     output->streams[slot].occupied = false;
     lnv_atomic_store_u32(&output->streams[slot].generation, 0u, LNV_ORDER_RELEASE);
     lnv_atomic_store_ptr(&output->streams[slot].rt_ptr, NULL, LNV_ORDER_RELEASE);
+    lnv_audio_forget_followers_(output, stream.id);
 
     /* Detach any DSP nodes attached to this stream (zero-alloc intrusive pending list). */
     {
@@ -1535,7 +1558,13 @@ static LnvResult lnv_audio_post_stream_cmd_(LnvAudioOutput *output, LnvAudioStre
     cmd.u32_arg = u32_arg;
     /* STOP drops what is in the ring now, not what is written after it, which may be the start of a new track. */
     cmd.u64_arg = lnv_atomic_load_u64(&rt->write_pos, LNV_ORDER_ACQUIRE);
+    if (kind == LNV_AUDIO_CMD_PLAY) cmd.u32_arg = lnv_audio_stream_waits_(rt) ? 1u : 0u;
     if (!lnv_spsc_ring_push(&output->cmd_ring, &cmd)) return LNV_ERR_BUSY;
+    if (kind == LNV_AUDIO_CMD_STOP) {
+        rt->owner_count_base = cmd.u64_arg;
+        rt->owner_follow_prev = 0u;
+        lnv_audio_forget_followers_(output, stream.id);
+    }
     return LNV_OK;
 }
 
@@ -1604,6 +1633,8 @@ LnvResult lnv_audio_stream_seek_reset(LnvAudioOutput *output, LnvAudioStream str
         return LNV_ERR_BUSY;
     }
 
+    rt->owner_count_base = flush_to;
+    lnv_audio_forget_followers_(output, stream.id);
     rt->owner_seek_gen_counter = new_gen;
     rt->owner_has_pending_seek = true;
     rt->owner_pending_seek_gen = new_gen;
@@ -1943,6 +1974,64 @@ LnvResult lnv_audio_stream_mark_eos(LnvAudioOutput *output, LnvAudioStream strea
     wp = lnv_atomic_load_u64(&rt->write_pos, LNV_ORDER_ACQUIRE);
     lnv_atomic_store_u64(&rt->eos_write_pos, wp, LNV_ORDER_RELEASE);
     lnv_audio_release_stream_feeder_(rt);
+    return LNV_OK;
+}
+
+LnvResult lnv_audio_stream_follow(LnvAudioOutput *output, LnvAudioStream next, LnvAudioStream prev,
+                                  const LnvAudioStreamFollowDesc *desc)
+{
+    LnvAudioStreamFollowDesc d = lnv_audio_stream_follow_desc_default();
+    LnvAudioStreamRt_ *n;
+    LnvAudioStreamRt_ *p;
+    LnvAudioStream up;
+    LnvAudioCmd_ cmd;
+    uint32_t i;
+
+    if (output == NULL || next.id == 0u || prev.id == 0u || next.id == prev.id) return LNV_ERR_INVALID_ARGUMENT;
+    if (desc != NULL) {
+        if (desc->size < sizeof(uint32_t)) return LNV_ERR_INVALID_ARGUMENT;
+        memcpy(&d, desc, desc->size < sizeof(d) ? desc->size : sizeof(d));
+    }
+    if (d.overlap_ns < 0 || d.overlap_ns > LNV_AUDIO_MAX_OVERLAP_NS || d.curve > LNV_AUDIO_FADE_LINEAR
+        || (d.prev_frame == UINT64_MAX && d.overlap_ns != 0)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (!lnv_audio_check_output_thread_(output)) return LNV_ERR_WRONG_THREAD;
+    if (output->desc.mode == LNV_AUDIO_MODE_BITPERFECT) return LNV_ERR_PRECONDITION;
+    n = lnv_audio_lookup_stream_owner_(output, next);
+    p = lnv_audio_lookup_stream_owner_(output, prev);
+    if (n == NULL || p == NULL) return LNV_ERR_STALE_HANDLE;
+
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = LNV_AUDIO_CMD_FOLLOW;
+    cmd.target_id = next.id;
+    cmd.other_id = prev.id;
+    cmd.u64_arg = UINT64_MAX;
+    cmd.i64_arg = d.overlap_ns;
+    cmd.u32_arg = d.curve;
+    if (d.prev_frame != UINT64_MAX) {
+        if (d.prev_frame >= UINT64_MAX - p->owner_count_base) return LNV_ERR_INVALID_ARGUMENT;
+        cmd.u64_arg = p->owner_count_base + d.prev_frame;
+        if (cmd.u64_arg < lnv_atomic_load_u64(&p->read_pos, LNV_ORDER_ACQUIRE)) return LNV_ERR_PRECONDITION;
+    }
+
+    /* What `prev` waits for, and so on up: there is no ring yet, so this comes to an end. */
+    for (up = prev; up.id != 0u;) {
+        const LnvAudioStreamRt_ *rt = lnv_audio_lookup_stream_owner_(output, up);
+        up.id = rt != NULL && lnv_audio_stream_waits_(rt) ? rt->owner_follow_prev : 0u;
+        if (up.id == next.id) return LNV_ERR_PRECONDITION;
+    }
+    for (i = 0u; i < LNV_AUDIO_MAX_STREAMS; i++) {
+        const LnvAudioStreamRt_ *rt = (const LnvAudioStreamRt_ *)lnv_atomic_load_ptr(&output->streams[i].rt_ptr,
+                                                                                    LNV_ORDER_RELAXED);
+        if (rt != NULL && rt != n && rt->owner_follow_prev == prev.id && lnv_audio_stream_waits_(rt)) {
+            return LNV_ERR_BUSY;
+        }
+    }
+
+    if (!lnv_spsc_ring_push(&output->cmd_ring, &cmd)) return LNV_ERR_BUSY;
+    n->owner_follow_prev = prev.id;
+    n->owner_follow_seq++;
     return LNV_OK;
 }
 

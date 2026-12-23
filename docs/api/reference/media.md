@@ -1602,17 +1602,6 @@ LNV_INLINE LnvMediaPlayerDesc lnv_media_player_desc_default(void)
 ;
 ```
 
-#### `LnvAudioFadeCurve`
-
-```c
-typedef uint32_t LnvAudioFadeCurve;
-```
-
-```c
-#define LNV_AUDIO_FADE_EQUAL_POWER 0u /* constant loudness for unrelated material */
-#define LNV_AUDIO_FADE_LINEAR      1u /* constant level for material that is the same on both sides */
-```
-
 #### `LnvMediaPlayerItemDesc`
 
 ```c

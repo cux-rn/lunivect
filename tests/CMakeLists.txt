@@ -561,6 +561,7 @@ if(TARGET Lunivect::Audio)
         audio/audio_main.c
         audio/test_audio.c
         audio/test_audio_dsp.c
+        audio/test_audio_follow.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_audio_tests PRIVATE unit "${PROJECT_SOURCE_DIR}/src/audio")
     target_link_libraries(lnv_audio_tests PRIVATE Lunivect::Audio)
@@ -573,7 +574,7 @@ if(TARGET Lunivect::Audio)
         target_link_libraries(lnv_audio_tests PRIVATE m)
     endif()
     lnv_apply_defaults(lnv_audio_tests)
-    foreach(suite core bitperfect clock resampler concurrency dsp analysis)
+    foreach(suite core bitperfect clock resampler concurrency dsp analysis follow)
         add_test(NAME audio.${suite} COMMAND lnv_audio_tests audio.${suite}.)
         set_tests_properties(audio.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
     endforeach()
