@@ -34,6 +34,7 @@ typedef struct LnvFswRoot_ {
 typedef struct LnvFswPending_ {
     bool alive;
     bool notified;
+    bool in_hash;
     LnvFsWatchId watch_id;
     LnvFsWatchKind kind;
     uint32_t is_dir;

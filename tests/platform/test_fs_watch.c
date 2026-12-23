@@ -2,6 +2,11 @@
  * Lunivect Platform - tests for LnvFsWatch (RFC-0035, T5-OPUS-S).
  * SPDX-License-Identifier: MIT
  */
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_XOPEN_SOURCE)
+#  define _XOPEN_SOURCE 700
+#elif defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#  define _DARWIN_C_SOURCE 1
+#endif
 #include "lnv_test.h"
 
 #include "lunivect/fs_watch.h"
@@ -364,6 +369,7 @@ static bool tfsw_supported_(LnvContext *ctx)
     return true;
 }
 
+#if defined(_WIN32)
 static uint32_t tfsw_drain_wait_(LnvFsWatch *w, LnvFsWatchEvent *out, uint32_t max_ev,
                                  int64_t wait_ms)
 {
@@ -377,6 +383,7 @@ static uint32_t tfsw_drain_wait_(LnvFsWatch *w, LnvFsWatchEvent *out, uint32_t m
     }
     return 0u;
 }
+#endif
 
 /* ==== Manifest set for mass & random tests ================================================= */
 
@@ -515,8 +522,8 @@ static bool tfsw_mf_matches_disk_(TfswManifest_ *m, const char *root)
                disk.count, m->count);
         ok = false;
     }
-    qsort(m->items, m->count, sizeof(m->items[0]), tfsw_cmp_entry_);
-    qsort(disk.items, disk.count, sizeof(disk.items[0]), tfsw_cmp_entry_);
+    if (m->count > 1u) qsort(m->items, m->count, sizeof(m->items[0]), tfsw_cmp_entry_);
+    if (disk.count > 1u) qsort(disk.items, disk.count, sizeof(disk.items[0]), tfsw_cmp_entry_);
     {
         size_t mi = 0u, di = 0u, shown = 0u;
         while ((mi < m->count || di < disk.count) && shown < 20u) {
@@ -747,7 +754,9 @@ static void test_current_state_coalescing(void)
     lnv_fsw_push_event_locked_(w, id, LNV_FS_WATCH_CREATED, 0u, false, "doc.tmp", 7u, NULL, 0u, now);
     lnv_fsw_push_event_locked_(w, id, LNV_FS_WATCH_RENAMED, 0u, false, "doc.txt", 7u, "doc.tmp", 7u, now);
 
-    /* 6. Chain rename: a -> b -> c => RENAMED(a -> c); x -> y -> x => dropped. */
+    /* 6. Chain rename: a -> b -> c => RENAMED(a -> c) + REMOVED(b);
+     *    x -> y -> x => REMOVED(y) + MODIFIED(x) (intermediate target may have existed,
+     *    and x may have originated from an earlier safe-save). */
     lnv_fsw_push_event_locked_(w, id, LNV_FS_WATCH_RENAMED, 0u, false, "b.txt", 5u, "a.txt", 5u, now);
     lnv_fsw_push_event_locked_(w, id, LNV_FS_WATCH_RENAMED, 0u, false, "c.txt", 5u, "b.txt", 5u, now);
     lnv_fsw_push_event_locked_(w, id, LNV_FS_WATCH_RENAMED, 0u, false, "y.txt", 5u, "x.txt", 5u, now);
@@ -760,11 +769,16 @@ static void test_current_state_coalescing(void)
     lnv_fsw_push_event_locked_(w, id, LNV_FS_WATCH_REMOVED, 0u, false, "d3_m/f.txt", 10u, NULL, 0u, now);
     lnv_fsw_push_event_locked_(w, id, LNV_FS_WATCH_RENAMED, 1u, false, "d3", 2u, "d3_m", 4u, now);
 
+    /* 8. Rename onto target previously occupied by a rename:
+     *    RENAMED(p.txt -> q.txt), RENAMED(r.txt -> q.txt) => REMOVED(p.txt) + RENAMED(r.txt -> q.txt). */
+    lnv_fsw_push_event_locked_(w, id, LNV_FS_WATCH_RENAMED, 0u, false, "q.txt", 5u, "p.txt", 5u, now);
+    lnv_fsw_push_event_locked_(w, id, LNV_FS_WATCH_RENAMED, 0u, false, "q.txt", 5u, "r.txt", 5u, now);
+
     lnv_mutex_unlock(&w->mu);
 
     LNV_CHECK_OK(lnv_fs_watch_poll(w, evs, 16u, &n, NULL));
-    LNV_CHECK_EQ_INT((int)n, 4);
-    if (n == 4u) {
+    LNV_CHECK_EQ_INT((int)n, 9);
+    if (n == 9u) {
         LNV_CHECK(strcmp(evs[0].path, "reborn.txt") == 0);
         LNV_CHECK_EQ_INT((int)evs[0].kind, (int)LNV_FS_WATCH_MODIFIED);
 
@@ -778,6 +792,22 @@ static void test_current_state_coalescing(void)
         LNV_CHECK(strcmp(evs[3].path, "c.txt") == 0);
         LNV_CHECK(evs[3].old_path != NULL && strcmp(evs[3].old_path, "a.txt") == 0);
         LNV_CHECK_EQ_INT((int)evs[3].kind, (int)LNV_FS_WATCH_RENAMED);
+
+        LNV_CHECK(strcmp(evs[4].path, "b.txt") == 0);
+        LNV_CHECK_EQ_INT((int)evs[4].kind, (int)LNV_FS_WATCH_REMOVED);
+
+        LNV_CHECK(strcmp(evs[5].path, "y.txt") == 0);
+        LNV_CHECK_EQ_INT((int)evs[5].kind, (int)LNV_FS_WATCH_REMOVED);
+
+        LNV_CHECK(strcmp(evs[6].path, "x.txt") == 0);
+        LNV_CHECK_EQ_INT((int)evs[6].kind, (int)LNV_FS_WATCH_MODIFIED);
+
+        LNV_CHECK(strcmp(evs[7].path, "p.txt") == 0);
+        LNV_CHECK_EQ_INT((int)evs[7].kind, (int)LNV_FS_WATCH_REMOVED);
+
+        LNV_CHECK(strcmp(evs[8].path, "q.txt") == 0);
+        LNV_CHECK(evs[8].old_path != NULL && strcmp(evs[8].old_path, "r.txt") == 0);
+        LNV_CHECK_EQ_INT((int)evs[8].kind, (int)LNV_FS_WATCH_RENAMED);
     }
 
     lnv_fs_watch_destroy(w);

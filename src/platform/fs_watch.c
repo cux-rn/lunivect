@@ -108,17 +108,18 @@ static void lnv_fsw_hash_insert_(LnvFsWatch *w, uint32_t idx)
 {
     LnvFswPending_ *e = &w->pool[idx];
     uint32_t b;
-    if (w->bucket_count == 0u) return;
+    if (w->bucket_count == 0u || e->in_hash) return;
     b = (uint32_t)(lnv_fsw_hash_key_(e->watch_id, e->path, e->path_len) & (uint64_t)(w->bucket_count - 1u));
     e->hash_next = w->buckets[b];
     w->buckets[b] = idx;
+    e->in_hash = true;
 }
 
 static void lnv_fsw_hash_remove_(LnvFsWatch *w, uint32_t idx)
 {
     LnvFswPending_ *e = &w->pool[idx];
     uint32_t b, cur, prev = LNV_FSW_INVALID_IDX_;
-    if (w->bucket_count == 0u) return;
+    if (w->bucket_count == 0u || !e->in_hash) return;
     b = (uint32_t)(lnv_fsw_hash_key_(e->watch_id, e->path, e->path_len) & (uint64_t)(w->bucket_count - 1u));
     cur = w->buckets[b];
     while (cur != LNV_FSW_INVALID_IDX_) {
@@ -129,11 +130,13 @@ static void lnv_fsw_hash_remove_(LnvFsWatch *w, uint32_t idx)
                 w->pool[prev].hash_next = e->hash_next;
             }
             e->hash_next = LNV_FSW_INVALID_IDX_;
+            e->in_hash = false;
             return;
         }
         prev = cur;
         cur = w->pool[cur].hash_next;
     }
+    e->in_hash = false;
 }
 
 static uint32_t lnv_fsw_hash_find_(const LnvFsWatch *w, LnvFsWatchId id,
@@ -204,7 +207,10 @@ static LnvResult lnv_fsw_grow_pool_(LnvFsWatch *w)
     i = w->fifo_head;
     while (i != LNV_FSW_INVALID_IDX_) {
         w->pool[i].hash_next = LNV_FSW_INVALID_IDX_;
-        lnv_fsw_hash_insert_(w, i);
+        if (w->pool[i].in_hash) {
+            w->pool[i].in_hash = false;
+            lnv_fsw_hash_insert_(w, i);
+        }
         i = w->pool[i].next;
     }
     return LNV_OK;
@@ -234,6 +240,7 @@ static void lnv_fsw_unlink_free_(LnvFsWatch *w, uint32_t idx)
     }
     e->alive = false;
     e->notified = false;
+    e->in_hash = false;
     e->watch_id = 0u;
     e->kind = 0u;
     e->prev = LNV_FSW_INVALID_IDX_;
@@ -321,6 +328,7 @@ static LnvResult lnv_fsw_alloc_entry_locked_(LnvFsWatch *w,
 
     e->alive = true;
     e->notified = false;
+    e->in_hash = false;
     e->watch_id = id;
     e->kind = kind;
     e->is_dir = is_dir;
@@ -368,13 +376,23 @@ static void lnv_fsw_merge_non_rename_locked_(LnvFsWatch *w, LnvFsWatchId id,
 
         if ((cur & LNV_FS_WATCH_RENAMED) != 0u) {
             if ((kind & LNV_FS_WATCH_REMOVED) != 0u) {
-                /* File was renamed old -> path, then path was removed: equivalent to REMOVED(old). */
+                /* File was renamed old -> path (possibly overwriting a pre-existing `path`),
+                 * then `path` was removed: both `old` and (for files) `path` are now gone. */
                 char old_buf[LNV_FSW_MAX_PATH_BYTES_ + 1u];
                 size_t old_len = e->old_path_len;
                 bool has_old = (e->old_path != NULL && old_len > 0u && old_len <= LNV_FSW_MAX_PATH_BYTES_);
                 if (has_old) memcpy(old_buf, e->old_path, old_len);
-                lnv_fsw_unlink_free_(w, idx);
-                if (has_old) {
+                if (!dir) {
+                    e->kind = LNV_FS_WATCH_REMOVED;
+                    if (e->old_path != NULL) {
+                        w->string_bytes -= e->old_path_alloc;
+                        lnv_fsw_free_str_(w, &e->old_path, &e->old_path_len, &e->old_path_alloc);
+                    }
+                    e->last_ns = now_ns;
+                } else {
+                    lnv_fsw_unlink_free_(w, idx);
+                }
+                if (has_old && lnv_fsw_hash_find_(w, id, old_buf, old_len) == LNV_FSW_INVALID_IDX_) {
                     lnv_fsw_merge_non_rename_locked_(w, id, LNV_FS_WATCH_REMOVED, dir,
                                                      old_buf, old_len, now_ns);
                 }
@@ -439,10 +457,11 @@ static bool old_len_eq(const char *a, size_t alen, const char *b, size_t blen)
     return alen == blen && (alen == 0u || memcmp(a, b, alen) == 0);
 }
 
-static void lnv_fsw_move_to_tail_(LnvFsWatch *w, uint32_t idx)
+static void lnv_fsw_move_before_(LnvFsWatch *w, uint32_t idx, uint32_t before_idx)
 {
     LnvFswPending_ *e = &w->pool[idx];
-    if (w->fifo_tail == idx) return;
+    LnvFswPending_ *b = &w->pool[before_idx];
+    if (idx == before_idx || e->next == before_idx) return;
     if (e->prev != LNV_FSW_INVALID_IDX_) {
         w->pool[e->prev].next = e->next;
     } else {
@@ -453,28 +472,30 @@ static void lnv_fsw_move_to_tail_(LnvFsWatch *w, uint32_t idx)
     } else {
         w->fifo_tail = e->prev;
     }
-    e->prev = w->fifo_tail;
-    e->next = LNV_FSW_INVALID_IDX_;
-    if (w->fifo_tail != LNV_FSW_INVALID_IDX_) {
-        w->pool[w->fifo_tail].next = idx;
+    e->prev = b->prev;
+    e->next = before_idx;
+    if (b->prev != LNV_FSW_INVALID_IDX_) {
+        w->pool[b->prev].next = idx;
     } else {
         w->fifo_head = idx;
     }
-    w->fifo_tail = idx;
+    b->prev = idx;
 }
 
-/* Rewrites all pending entries under `old_dir/` to `new_dir/`, moving them to fifo_tail
- * (strictly after the directory rename event itself) so causal order and A->B->A
- * cancellation never orphan descendant events with a stale prefix. */
+/* Rewrites all pending entries under `old_dir/` to `new_dir/`, keeping their relative
+ * FIFO order intact (never hopping over unrelated events). If `dir_idx` is valid, moves
+ * the directory rename strictly BEFORE the first rewritten entry so callers see the
+ * directory rename first. */
 static void lnv_fsw_rewrite_dir_children_locked_(LnvFsWatch *w, LnvFsWatchId id,
                                                  const char *old_dir, size_t old_len,
                                                  const char *new_dir, size_t new_len,
+                                                 uint32_t dir_idx,
                                                  int64_t min_deadline_ns)
 {
     uint32_t cur, count = 0u, cap = 0u;
     uint32_t *matches = NULL;
     uint32_t stack_matches[64];
-    uint32_t i;
+    uint32_t i, first_alive = LNV_FSW_INVALID_IDX_;
 
     if (old_len == 0u || new_len == 0u || w->live_count == 0u) return;
 
@@ -554,6 +575,7 @@ static void lnv_fsw_rewrite_dir_children_locked_(LnvFsWatch *w, LnvFsWatchId id,
             size_t total_len;
             char *np = NULL;
             size_t np_len = 0u, np_alloc = 0u;
+            bool was_in_hash = e->in_hash;
             uint32_t collide;
 
             if (lnv_add_overflow_size(new_len, suffix_len, &total_len) ||
@@ -565,22 +587,37 @@ static void lnv_fsw_rewrite_dir_children_locked_(LnvFsWatch *w, LnvFsWatchId id,
             memcpy(new_buf + new_len, e->path + old_len, suffix_len);
             new_buf[total_len] = '\0';
 
-            lnv_fsw_hash_remove_(w, idx);
-            collide = lnv_fsw_hash_find_(w, id, new_buf, total_len);
-            if (collide != LNV_FSW_INVALID_IDX_) {
-                LnvFswPending_ *ce = &w->pool[collide];
-                if ((ce->kind & LNV_FS_WATCH_REMOVED) != 0u && (e->kind & LNV_FS_WATCH_CREATED) != 0u) {
-                    e->kind = e->is_dir ? 0u : LNV_FS_WATCH_MODIFIED;
-                }
-                lnv_fsw_unlink_free_(w, collide);
-                if (e->kind == 0u) {
-                    lnv_fsw_unlink_free_(w, idx);
-                    continue;
+            if (was_in_hash) {
+                lnv_fsw_hash_remove_(w, idx);
+                collide = lnv_fsw_hash_find_(w, id, new_buf, total_len);
+                if (collide != LNV_FSW_INVALID_IDX_) {
+                    LnvFswPending_ *ce = &w->pool[collide];
+                    if ((ce->kind & LNV_FS_WATCH_REMOVED) != 0u && (e->kind & LNV_FS_WATCH_CREATED) != 0u) {
+                        e->kind = e->is_dir ? 0u : LNV_FS_WATCH_MODIFIED;
+                    }
+                    if ((ce->kind & LNV_FS_WATCH_RENAMED) != 0u && ce->old_path != NULL &&
+                        ce->old_path_len > 0u && ce->old_path_len <= LNV_FSW_MAX_PATH_BYTES_) {
+                        char ce_old[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+                        size_t ce_old_len = ce->old_path_len;
+                        uint32_t ce_dir = ce->is_dir;
+                        memcpy(ce_old, ce->old_path, ce_old_len);
+                        lnv_fsw_unlink_free_(w, collide);
+                        if (lnv_fsw_hash_find_(w, id, ce_old, ce_old_len) == LNV_FSW_INVALID_IDX_) {
+                            lnv_fsw_merge_non_rename_locked_(w, id, LNV_FS_WATCH_REMOVED, ce_dir,
+                                                             ce_old, ce_old_len, e->last_ns);
+                        }
+                    } else {
+                        lnv_fsw_unlink_free_(w, collide);
+                    }
+                    if (e->kind == 0u) {
+                        lnv_fsw_unlink_free_(w, idx);
+                        continue;
+                    }
                 }
             }
 
             if (lnv_fsw_dup_str_(w, new_buf, total_len, &np, &np_len, &np_alloc) != LNV_OK) {
-                lnv_fsw_hash_insert_(w, idx);
+                if (was_in_hash) lnv_fsw_hash_insert_(w, idx);
                 lnv_fsw_mark_overflow_locked_(w, id);
                 break;
             }
@@ -589,11 +626,26 @@ static void lnv_fsw_rewrite_dir_children_locked_(LnvFsWatch *w, LnvFsWatchId id,
             e->path = np;
             e->path_len = np_len;
             e->path_alloc = np_alloc;
-            lnv_fsw_hash_insert_(w, idx);
+            if (was_in_hash) lnv_fsw_hash_insert_(w, idx);
         }
 
         if (e->deadline_ns < min_deadline_ns) e->deadline_ns = min_deadline_ns;
-        lnv_fsw_move_to_tail_(w, idx);
+        if (first_alive == LNV_FSW_INVALID_IDX_) first_alive = idx;
+    }
+
+    if (dir_idx != LNV_FSW_INVALID_IDX_ && first_alive != LNV_FSW_INVALID_IDX_ &&
+        w->pool[dir_idx].alive && w->pool[first_alive].alive) {
+        /* Move dir_idx before first_alive only if dir_idx currently appears after it. */
+        uint32_t scan = w->pool[first_alive].next;
+        bool need_move = false;
+        while (scan != LNV_FSW_INVALID_IDX_) {
+            if (scan == dir_idx) {
+                need_move = true;
+                break;
+            }
+            scan = w->pool[scan].next;
+        }
+        if (need_move) lnv_fsw_move_before_(w, dir_idx, first_alive);
     }
 
     if (matches != stack_matches) {
@@ -648,7 +700,8 @@ void lnv_fsw_push_event_locked_(LnvFsWatch *w,
             }
             if (is_dir) {
                 lnv_fsw_rewrite_dir_children_locked_(w, id, old_path, old_path_len,
-                                                     path, path_len, now_ns + w->debounce_ns);
+                                                     path, path_len, LNV_FSW_INVALID_IDX_,
+                                                     now_ns + w->debounce_ns);
             }
             return;
         }
@@ -657,7 +710,8 @@ void lnv_fsw_push_event_locked_(LnvFsWatch *w,
                                              old_path, old_path_len, now_ns);
             if (is_dir) {
                 lnv_fsw_rewrite_dir_children_locked_(w, id, old_path, old_path_len,
-                                                     path, path_len, now_ns + w->debounce_ns);
+                                                     path, path_len, LNV_FSW_INVALID_IDX_,
+                                                     now_ns + w->debounce_ns);
             }
             return;
         }
@@ -682,48 +736,155 @@ void lnv_fsw_push_event_locked_(LnvFsWatch *w,
                                                          path, path_len, now_ns);
                     }
                 } else {
-                    lnv_fsw_merge_non_rename_locked_(w, id, LNV_FS_WATCH_CREATED, is_dir,
-                                                     path, path_len, now_ns);
+                    /* Safe-save over a target not yet seen in this window: `target` may have
+                     * existed before the window, so emit MODIFIED for files (never CREATED),
+                     * ensuring a subsequent REMOVED(target) is not wrongly cancelled out. */
+                    lnv_fsw_merge_non_rename_locked_(w, id,
+                                                     is_dir ? LNV_FS_WATCH_CREATED : LNV_FS_WATCH_MODIFIED,
+                                                     is_dir, path, path_len, now_ns);
                 }
                 if (is_dir) {
+                    uint32_t d_idx = lnv_fsw_hash_find_(w, id, path, path_len);
                     lnv_fsw_rewrite_dir_children_locked_(w, id, old_path, old_path_len,
-                                                         path, path_len, now_ns + w->debounce_ns);
+                                                         path, path_len, d_idx,
+                                                         now_ns + w->debounce_ns);
                 }
                 return;
             }
             if ((src->kind & LNV_FS_WATCH_RENAMED) != 0u && src->old_path != NULL) {
-                /* Chain rename: x -> old_path, then old_path -> path  ==>  x -> path. */
+                /* Chain rename: orig_old -> old_path, then old_path -> path  ==>  orig_old -> path.
+                 * Check if ANY entry after `src_idx` in FIFO references `orig_old` or `path`
+                 * (either as path or old_path). If so, we cannot safely mutate `src` in place
+                 * without reordering past that event: freeze `src` in place (remove from hash)
+                 * and append the second rename at fifo_tail to preserve exact causal order! */
                 char orig_old[LNV_FSW_MAX_PATH_BYTES_ + 1u];
                 size_t orig_len = src->old_path_len;
                 bool has_orig = (orig_len > 0u && orig_len <= LNV_FSW_MAX_PATH_BYTES_);
-                if (has_orig) memcpy(orig_old, src->old_path, orig_len);
-                lnv_fsw_unlink_free_(w, src_idx);
+                bool safe_to_chain = true;
                 if (has_orig) {
-                    if (orig_len == path_len && memcmp(orig_old, path, path_len) == 0) {
+                    uint32_t scan = src->next;
+                    memcpy(orig_old, src->old_path, orig_len);
+                    while (scan != LNV_FSW_INVALID_IDX_) {
+                        const LnvFswPending_ *se = &w->pool[scan];
+                        if (se->alive && se->watch_id == id) {
+                            if ((se->path != NULL &&
+                                 (old_len_eq(se->path, se->path_len, orig_old, orig_len) ||
+                                  old_len_eq(se->path, se->path_len, path, path_len))) ||
+                                (se->old_path != NULL &&
+                                 (old_len_eq(se->old_path, se->old_path_len, orig_old, orig_len) ||
+                                  old_len_eq(se->old_path, se->old_path_len, path, path_len)))) {
+                                safe_to_chain = false;
+                                break;
+                            }
+                        }
+                        scan = se->next;
+                    }
+                    if (!safe_to_chain) {
+                        /* Freeze `src` in FIFO order (no longer coalesce-targetable) and fall
+                         * through to append RENAMED(old_path -> path) at fifo_tail. */
+                        lnv_fsw_hash_remove_(w, src_idx);
+                    } else if (orig_len == path_len && memcmp(orig_old, path, path_len) == 0) {
                         /* Renamed a -> b -> a within the same window: cancel dir rename,
-                         * still rewrite pending b/... children back to a/...! */
+                         * still rewrite pending b/... children back to a/...!
+                         * For files, `b` may have existed and been overwritten (emit REMOVED(b)),
+                         * and `a` may have originated from an earlier safe-save MODIFIED(a)
+                         * before `a -> b` (emit MODIFIED(a) so callers never lose `a`). */
+                        lnv_fsw_unlink_free_(w, src_idx);
                         if (is_dir) {
                             lnv_fsw_rewrite_dir_children_locked_(w, id, old_path, old_path_len,
-                                                                 path, path_len, now_ns + w->debounce_ns);
+                                                                 path, path_len, LNV_FSW_INVALID_IDX_,
+                                                                 now_ns + w->debounce_ns);
+                        } else {
+                            if (lnv_fsw_hash_find_(w, id, old_path, old_path_len) == LNV_FSW_INVALID_IDX_) {
+                                lnv_fsw_merge_non_rename_locked_(w, id, LNV_FS_WATCH_REMOVED, 0u,
+                                                                 old_path, old_path_len, now_ns);
+                            }
+                            lnv_fsw_merge_non_rename_locked_(w, id, LNV_FS_WATCH_MODIFIED, 0u,
+                                                             path, path_len, now_ns);
+                        }
+                        return;
+                    } else {
+                        /* Remove any existing pending entry at `path` (preserving its old_path as REMOVED). */
+                        dst_idx = lnv_fsw_hash_find_(w, id, path, path_len);
+                        if (dst_idx != LNV_FSW_INVALID_IDX_ && dst_idx != src_idx) {
+                            LnvFswPending_ *dst = &w->pool[dst_idx];
+                            if ((dst->kind & LNV_FS_WATCH_RENAMED) != 0u && dst->old_path != NULL &&
+                                dst->old_path_len > 0u && dst->old_path_len <= LNV_FSW_MAX_PATH_BYTES_) {
+                                char dst_old[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+                                size_t dst_old_len = dst->old_path_len;
+                                uint32_t dst_dir = dst->is_dir;
+                                memcpy(dst_old, dst->old_path, dst_old_len);
+                                lnv_fsw_unlink_free_(w, dst_idx);
+                                if (!old_len_eq(dst_old, dst_old_len, orig_old, orig_len) &&
+                                    lnv_fsw_hash_find_(w, id, dst_old, dst_old_len) == LNV_FSW_INVALID_IDX_) {
+                                    lnv_fsw_merge_non_rename_locked_(w, id, LNV_FS_WATCH_REMOVED, dst_dir,
+                                                                     dst_old, dst_old_len, now_ns);
+                                }
+                            } else {
+                                lnv_fsw_unlink_free_(w, dst_idx);
+                            }
+                        }
+
+                        /* Update src->path in place: old_path -> path, keeping src->old_path = orig_old
+                         * and src's original FIFO position! */
+                        {
+                            char *np = NULL;
+                            size_t np_len = 0u, np_alloc = 0u;
+                            lnv_fsw_hash_remove_(w, src_idx);
+                            if (lnv_fsw_dup_str_(w, path, path_len, &np, &np_len, &np_alloc) != LNV_OK) {
+                                lnv_fsw_hash_insert_(w, src_idx);
+                                lnv_fsw_mark_overflow_locked_(w, id);
+                                return;
+                            }
+                            w->string_bytes -= src->path_alloc;
+                            lnv_fsw_free_str_(w, &src->path, &src->path_len, &src->path_alloc);
+                            src->path = np;
+                            src->path_len = np_len;
+                            src->path_alloc = np_alloc;
+                            src->is_dir = is_dir ? 1u : src->is_dir;
+                            src->last_ns = now_ns;
+                            src->deadline_ns = now_ns + w->debounce_ns;
+                            lnv_fsw_hash_insert_(w, src_idx);
+                        }
+
+                        if (!is_dir && lnv_fsw_hash_find_(w, id, old_path, old_path_len) == LNV_FSW_INVALID_IDX_) {
+                            lnv_fsw_merge_non_rename_locked_(w, id, LNV_FS_WATCH_REMOVED, 0u,
+                                                             old_path, old_path_len, now_ns);
+                        }
+                        if (is_dir) {
+                            lnv_fsw_rewrite_dir_children_locked_(w, id, old_path, old_path_len,
+                                                                 path, path_len, src_idx,
+                                                                 now_ns + w->debounce_ns);
                         }
                         return;
                     }
-                    lnv_fsw_push_event_locked_(w, id, LNV_FS_WATCH_RENAMED, is_dir, false,
-                                               path, path_len, orig_old, orig_len, now_ns);
-                    if (is_dir) {
-                        lnv_fsw_rewrite_dir_children_locked_(w, id, old_path, old_path_len,
-                                                             path, path_len, now_ns + w->debounce_ns);
-                    }
-                    return;
+                } else {
+                    lnv_fsw_unlink_free_(w, src_idx);
                 }
+            } else {
+                /* Otherwise drop pending MODIFIED/ATTR on old_path so we emit clean RENAMED(old -> new). */
+                lnv_fsw_unlink_free_(w, src_idx);
             }
-            /* Otherwise drop pending MODIFIED/ATTR on old_path so we emit clean RENAMED(old -> new). */
-            lnv_fsw_unlink_free_(w, src_idx);
         }
 
         dst_idx = lnv_fsw_hash_find_(w, id, path, path_len);
         if (dst_idx != LNV_FSW_INVALID_IDX_) {
-            lnv_fsw_unlink_free_(w, dst_idx);
+            LnvFswPending_ *dst = &w->pool[dst_idx];
+            if ((dst->kind & LNV_FS_WATCH_RENAMED) != 0u && dst->old_path != NULL &&
+                dst->old_path_len > 0u && dst->old_path_len <= LNV_FSW_MAX_PATH_BYTES_) {
+                char dst_old[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+                size_t dst_old_len = dst->old_path_len;
+                uint32_t dst_dir = dst->is_dir;
+                memcpy(dst_old, dst->old_path, dst_old_len);
+                lnv_fsw_unlink_free_(w, dst_idx);
+                if (!old_len_eq(dst_old, dst_old_len, old_path, old_path_len) &&
+                    lnv_fsw_hash_find_(w, id, dst_old, dst_old_len) == LNV_FSW_INVALID_IDX_) {
+                    lnv_fsw_merge_non_rename_locked_(w, id, LNV_FS_WATCH_REMOVED, dst_dir,
+                                                     dst_old, dst_old_len, now_ns);
+                }
+            } else {
+                lnv_fsw_unlink_free_(w, dst_idx);
+            }
         }
 
         if (lnv_fsw_alloc_entry_locked_(w, id, LNV_FS_WATCH_RENAMED, is_dir,
@@ -733,8 +894,10 @@ void lnv_fsw_push_event_locked_(LnvFsWatch *w,
             return;
         }
         if (is_dir) {
+            uint32_t d_idx = lnv_fsw_hash_find_(w, id, path, path_len);
             lnv_fsw_rewrite_dir_children_locked_(w, id, old_path, old_path_len,
-                                                 path, path_len, now_ns + w->debounce_ns);
+                                                 path, path_len, d_idx,
+                                                 now_ns + w->debounce_ns);
         }
         return;
     }
