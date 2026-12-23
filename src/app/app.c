@@ -2711,6 +2711,28 @@ void lnv_app_wake(LnvApp *app)
 
 /* ==== Creation =================================================================================== */
 
+/* Gives back what lnv_app_create has taken so far. */
+static void lnv_app_create_undo_(LnvApp *app)
+{
+    lnv_theme_release(app->user_theme);
+    lnv_theme_release(app->sys_theme);
+    lnv_gpu_device_destroy(app->device);
+    if (app->single_instance != NULL) (void)lnv_single_instance_attach_platform(app->single_instance, NULL);
+    lnv_platform_destroy(app->platform);
+    lnv_single_instance_destroy(app->single_instance);
+#if defined(_WIN32)
+    if (app->ole_initialized) OleUninitialize();
+#endif
+    if (app->stats_gpu_frame != NULL) {
+        lnv_free(app->allocator, app->stats_gpu_frame, (size_t)app->stats_cap * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
+    }
+    if (app->stats != NULL) {
+        lnv_free(app->allocator, app->stats, (size_t)app->stats_cap * sizeof(LnvFrameStats), LNV_ALIGNOF(LnvFrameStats));
+    }
+    if (app->app_name != NULL) lnv_free(app->allocator, app->app_name, app->app_name_len + 1u, 1u);
+    lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
+}
+
 LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_app)
 {
     static const char fn[] = "lnv_app_create";
@@ -2757,8 +2779,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     if (LNV_DESC_HAS(desc, LnvAppDesc, theme_options) && desc->theme_options != NULL) {
         size_t copy_n;
         if (desc->theme_options->size < sizeof(app->theme_options)) {
-            lnv_theme_release(app->user_theme);
-            lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
+            lnv_app_create_undo_(app);
             return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
                                     "%s: theme_options->size %u is too small", fn,
                                     (unsigned)desc->theme_options->size);
@@ -2773,14 +2794,13 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
         app->prefs_flags = desc->prefs_flags;
     }
     if (desc->app_name != NULL && desc->app_name[0] != '\0') {
-        size_t nlen = strlen(desc->app_name);
-        if (nlen > 256u) nlen = 256u;
-        app->app_name = (char *)lnv_alloc(app->allocator, nlen + 1u, 1u);
-        if (app->app_name != NULL) {
-            memcpy(app->app_name, desc->app_name, nlen);
-            app->app_name[nlen] = '\0';
-            app->app_name_len = nlen;
+        app->app_name_len = strlen(desc->app_name);
+        app->app_name = (char *)lnv_alloc(app->allocator, app->app_name_len + 1u, 1u);
+        if (app->app_name == NULL) {
+            lnv_app_create_undo_(app);
+            return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
         }
+        memcpy(app->app_name, desc->app_name, app->app_name_len + 1u);
     }
     app->stats_cap = desc->frame_stats_capacity != 0 ? desc->frame_stats_capacity : LNV_APP_STATS_DEFAULT;
     app->stats = (LnvFrameStats *)lnv_alloc_array(app->allocator, app->stats_cap, sizeof(LnvFrameStats),
@@ -2788,18 +2808,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     app->stats_gpu_frame = (uint64_t *)lnv_alloc_array(app->allocator, app->stats_cap, sizeof(uint64_t),
                                                        LNV_ALIGNOF(uint64_t));
     if (app->stats == NULL || app->stats_gpu_frame == NULL) {
-        if (app->stats_gpu_frame != NULL) {
-            lnv_free(app->allocator, app->stats_gpu_frame, (size_t)app->stats_cap * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
-        }
-        if (app->stats != NULL) {
-            lnv_free(app->allocator, app->stats, (size_t)app->stats_cap * sizeof(LnvFrameStats), LNV_ALIGNOF(LnvFrameStats));
-        }
-        if (app->app_name != NULL) {
-            lnv_free(app->allocator, app->app_name, app->app_name_len + 1u, 1u);
-        }
-        lnv_theme_release(app->user_theme);
-        lnv_single_instance_destroy(app->single_instance);
-        lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
+        lnv_app_create_undo_(app);
         return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory (%u frame statistics)", fn,
                                 (unsigned)desc->frame_stats_capacity);
     }
@@ -2883,20 +2892,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
         }
     }
     if (r != LNV_OK) {
-        lnv_theme_release(app->user_theme);
-        lnv_theme_release(app->sys_theme);
-        lnv_gpu_device_destroy(app->device);
-        if (app->single_instance != NULL) {
-            (void)lnv_single_instance_attach_platform(app->single_instance, NULL);
-        }
-        lnv_platform_destroy(app->platform);
-        lnv_single_instance_destroy(app->single_instance);
-#if defined(_WIN32)
-        if (app->ole_initialized) OleUninitialize();
-#endif
-        lnv_free(app->allocator, app->stats_gpu_frame, (size_t)app->stats_cap * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
-        lnv_free(app->allocator, app->stats, (size_t)app->stats_cap * sizeof(LnvFrameStats), LNV_ALIGNOF(LnvFrameStats));
-        lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
+        lnv_app_create_undo_(app);
         return r;
     }
     lnv_app_update_refresh_(app);

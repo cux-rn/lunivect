@@ -6,6 +6,7 @@
 #include "app_internal.h"
 #include "lunivect/ui_workbench.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /* Lock RFC-0028 LnvMenuModelItem limits to RFC-0026 LnvAppMenuItem limits. */
@@ -210,9 +211,66 @@ static void test_app_menu_macos_custom_app_menu_preserved(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* The name of the app is not a label: '&' stands for itself. A long one is cut between two characters, with room for
+ * "Hide " before it, or the platform would refuse the whole menu. */
+static void test_app_menu_macos_app_name(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvMenuModel *model = NULL;
+    LnvMenuModelItem file, top;
+    char name[300], hide[310];
+    uint32_t i, lead;
+
+    LNV_CHECK_OK(lnv_tracking_allocator_init(&tr, NULL));
+    cd.allocator = &tr.iface;
+    LNV_CHECK_OK(lnv_context_create(&cd, &ctx));
+    memset(&file, 0, sizeof(file));
+    file.kind = LNV_MENU_MODEL_COMMAND; file.role = LNV_APP_MENU_ROLE_ABOUT; file.label_utf8 = "About";
+    memset(&top, 0, sizeof(top));
+    top.kind = LNV_MENU_MODEL_SUBMENU; top.label_utf8 = "&File"; top.children = &file; top.child_count = 1u;
+    LNV_CHECK_OK(lnv_menu_model_create(ctx, &top, 1u, &model));
+
+    for (lead = 0u; lead < 4u; ++lead) {
+        LnvAppMenuPlan_ plan;
+        const LnvAppMenuItem *app_menu;
+        bool found = false;
+        size_t n;
+        if (lead == 3u) {
+            (void)snprintf(name, sizeof(name), "%s", "Q&A && Co &");
+        } else { /* `lead` letters and 90 times U+4E2D: each alignment of the end */
+            memset(name, 'x', lead);
+            for (i = 0u; i < 90u; ++i) memcpy(name + lead + 3u * i, "\xE4\xB8\xAD", 3u);
+            name[lead + 270u] = '\0';
+        }
+        LNV_CHECK_OK(lnv_app_menu_translate_model_(&tr.iface, model, NULL, name, &plan));
+        LNV_REQUIRE(plan.auto_app_menu_added && plan.top_count >= 1u);
+        app_menu = &plan.top_menus[0];
+        n = strlen(app_menu->label_utf8);
+        LNV_CHECK_EQ_U64(n, lead == 3u ? strlen(name) : lead + (LNV_APP_MENU_MAX_LABEL_BYTES - lead) / 3u * 3u);
+        LNV_CHECK(memcmp(app_menu->label_utf8, name, n) == 0);
+        for (i = 0u; i < app_menu->submenu_count; ++i) {
+            const char *label = app_menu->submenu_items[i].label_utf8;
+            if (app_menu->submenu_items[i].role != LNV_APP_MENU_ROLE_HIDE) continue;
+            found = true;
+            (void)snprintf(hide, sizeof(hide), "Hide %s", name);
+            n = strlen(label);
+            LNV_CHECK_EQ_U64(n, lead == 3u ? strlen(hide) : 5u + lead + (LNV_APP_MENU_MAX_LABEL_BYTES - 5u - lead) / 3u * 3u);
+            LNV_CHECK(memcmp(label, hide, n) == 0);
+        }
+        LNV_CHECK(found);
+        lnv_app_menu_plan_destroy_(&plan);
+    }
+    lnv_menu_model_destroy(model);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(app_menu) = {
     {"app.menu.role_alignment", test_app_menu_role_alignment},
     {"app.menu.macos_auto_relocation_and_shortcuts", test_app_menu_macos_auto_relocation_and_shortcuts},
     {"app.menu.macos_custom_app_menu_preserved", test_app_menu_macos_custom_app_menu_preserved},
+    {"app.menu.macos_app_name", test_app_menu_macos_app_name},
 };
 LNV_TEST_SUITE_COUNT(app_menu);

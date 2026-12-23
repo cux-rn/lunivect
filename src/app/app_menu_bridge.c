@@ -199,11 +199,23 @@ static LnvResult lnv_amb_str_reserve_(LnvAmbCtx_ *c, size_t need)
     return LNV_OK;
 }
 
+static LnvResult lnv_amb_intern_text_(LnvAmbCtx_ *c, const char *text, size_t len, size_t *out_off)
+{
+    LnvResult r;
+    if (len == 0u) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_amb_str_reserve_(c, len + 1u);
+    if (r != LNV_OK) return r;
+    *out_off = c->str_len;
+    memcpy(c->str_buf + c->str_len, text, len);
+    c->str_buf[c->str_len + len] = '\0';
+    c->str_len += len + 1u;
+    return LNV_OK;
+}
+
 static LnvResult lnv_amb_intern_label_(LnvAmbCtx_ *c, const char *raw, size_t *out_off)
 {
-    char tmp[LNV_APP_MENU_MAX_LABEL_BYTES + 1u];
+    char tmp[LNV_APP_MENU_MAX_LABEL_BYTES];
     size_t i = 0u, w = 0u;
-    LnvResult r;
     if (raw == NULL) return LNV_ERR_INVALID_ARGUMENT;
     while (raw[i] != '\0' && w < LNV_APP_MENU_MAX_LABEL_BYTES) {
         if (raw[i] == '&' && raw[i + 1u] != '\0') {
@@ -217,22 +229,23 @@ static LnvResult lnv_amb_intern_label_(LnvAmbCtx_ *c, const char *raw, size_t *o
         }
         tmp[w++] = raw[i++];
     }
-    tmp[w] = '\0';
-    if (w == 0u) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_amb_str_reserve_(c, w + 1u);
-    if (r != LNV_OK) return r;
-    *out_off = c->str_len;
-    memcpy(c->str_buf + c->str_len, tmp, w + 1u);
-    c->str_len += w + 1u;
-    return LNV_OK;
+    return lnv_amb_intern_text_(c, tmp, w, out_off);
 }
 
-static LnvResult lnv_amb_intern_pair_(LnvAmbCtx_ *c, const char *prefix, const char *name, size_t *out_off)
+/* `prefix` and the name of the app, which is not a label: '&' stands for itself in it. If it is too long for the platform,
+ * it is cut between two characters. */
+static LnvResult lnv_amb_intern_name_(LnvAmbCtx_ *c, const char *prefix, const char *name, size_t *out_off)
 {
-    char tmp[LNV_APP_MENU_MAX_LABEL_BYTES + 1u];
-    int n = snprintf(tmp, sizeof(tmp), "%s %s", prefix, name);
-    if (n <= 0) return LNV_ERR_INVALID_ARGUMENT;
-    return lnv_amb_intern_label_(c, tmp, out_off);
+    char tmp[LNV_APP_MENU_MAX_LABEL_BYTES];
+    const size_t before = strlen(prefix), room = sizeof(tmp) - before;
+    size_t n = strlen(name);
+    if (n > room) {
+        n = room;
+        while (n > 0u && ((unsigned char)name[n] & 0xC0u) == 0x80u) n--;
+    }
+    memcpy(tmp, prefix, before);
+    memcpy(tmp + before, name, n);
+    return lnv_amb_intern_text_(c, tmp, before + n, out_off);
 }
 
 static bool lnv_amb_take_unique_shortcut_(LnvAmbCtx_ *c, LnvKey key, LnvKeyMods mods, LnvAppMenuShortcut *out)
@@ -612,7 +625,7 @@ static LnvResult lnv_amb_populate_auto_app_menu_(LnvAmbCtx_ *c, int32_t app_idx,
         size_t hide_off = 0u;
         int32_t hide_ni = lnv_amb_alloc_node_(c, LNV_APP_MENU_ITEM_ACTION, LNV_APP_MENU_ROLE_HIDE);
         if (hide_ni < 0) return LNV_ERR_LIMIT_EXCEEDED;
-        r = lnv_amb_intern_pair_(c, "Hide", app_name, &hide_off);
+        r = lnv_amb_intern_name_(c, "Hide ", app_name, &hide_off);
         if (r != LNV_OK) return r;
         c->nodes[hide_ni].label_off = hide_off;
         (void)lnv_amb_take_unique_shortcut_(c, (LnvKey)'h', LNV_MOD_SUPER, &c->nodes[hide_ni].shortcut);
@@ -682,7 +695,7 @@ LnvResult lnv_app_menu_translate_model_(const LnvAllocator *alloc,
 
     if (ctx->auto_reloc) {
         size_t off = 0u;
-        r = lnv_amb_intern_label_(ctx, eff_app_name, &off);
+        r = lnv_amb_intern_name_(ctx, "", eff_app_name, &off);
         if (r != LNV_OK) goto fail;
         app_menu_idx = lnv_amb_alloc_node_(ctx, LNV_APP_MENU_ITEM_SUBMENU, LNV_APP_MENU_ROLE_NONE);
         if (app_menu_idx < 0) {
