@@ -327,8 +327,10 @@ typedef struct LnvMediaReader {
 Custom stream reader callbacks. `read`/`seek`/`tell`/`total_size`/`get_fd`/`close` are called
 on whichever thread currently uses the LnvMediaSource (the feeder thread once attached; for a file with picture and
 sound also threads of the system's decoders), but never by two threads at a time.
+`read` returns the number of bytes, which may be less than `bytes` anywhere, 0 at the end, or a negative number after
+an error.
 `cancel` (optional) must be thread-safe and idempotent; invoked from [owner-thread] during
-`lnv_media_audio_feeder_destroy` to unblock a slow `read`.
+`lnv_media_audio_feeder_destroy` to unblock a slow `read`. From then on `read` must not wait any more.
 
 #### `LnvMediaSourceDesc`
 
