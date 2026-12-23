@@ -265,8 +265,10 @@ static void test_menu_cascade_hover_cycle_command_and_semantics(void)
     LNV_CHECK_OK(lnv_ui_semantics(ui, item_cmd, &sem));
     LNV_CHECK((sem.states & LNV_SEM_STATE_DISABLED) != 0u);
 
-    /* Re-enable command and navigate Down -> skips separator -> item_chk -> Down -> item_sub -> Right opens sub_menu! */
+    /* Re-enable command and apply on next update before navigating into item_cmd (RFC-0011 §7.4). */
     lnv_ui_command_set_enabled(ui, cmd, true);
+    wo_step(ui, 800.0f, 600.0f, t_ns);
+    t_ns += 16000000LL;
     LNV_CHECK_OK(lnv_node_focus(ui, item_cmd, LNV_FOCUS_ARROW));
     ev = wo_key_ev(LNV_KEY_DOWN, 0u, t_ns);
     LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));

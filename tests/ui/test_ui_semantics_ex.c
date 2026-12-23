@@ -1910,6 +1910,157 @@ static void test_prI_readonly_text_area_live_utf8_password_oom(void)
     lnv_tracking_allocator_destroy(&oa.ta);
 }
 
+typedef struct SemHandleObs_ {
+    uint32_t names;
+    uint32_t stale;
+    uint32_t structure;
+} SemHandleObs_;
+
+static void sem_handle_obs_cb_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    SemHandleObs_ *c = (SemHandleObs_ *)user;
+    uint32_t i;
+    for (i = 0u; i < count; ++i) {
+        if (events[i].kind == LNV_SEM_EVENT_NAME_CHANGED) {
+            LnvSemanticInfo info = lnv_semantic_info_init();
+            c->names++;
+            if (lnv_ui_semantic_info(ui, events[i].id, &info) == LNV_ERR_STALE_HANDLE) c->stale++;
+        } else if (events[i].kind == LNV_SEM_EVENT_STRUCTURE_CHANGED) {
+            c->structure++;
+        }
+    }
+}
+
+static void test_string_overrides_valid_handle(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode spin = {0u};
+    LnvUiStringEntry e;
+    SemHandleObs_ c;
+
+    memset(&c, 0, sizeof(c));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC |
+                                                        LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SPIN_BOX, &spin) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), spin));
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(ui, sem_handle_obs_cb_, &c));
+    semex_step(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+
+    memset(&c, 0, sizeof(c));
+    memset(&e, 0, sizeof(e));
+    e.id = LNV_UI_STR_SPIN_INCREMENT;
+    e.utf8 = "Mehr";
+    LNV_CHECK_OK(lnv_ui_set_string_overrides(ui, &e, 1u));
+    semex_step(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
+    LNV_CHECK(c.names > 0u);
+    LNV_CHECK_EQ_U64(c.stale, 0u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_popup_root_visibility_notifies_structure(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode in_tree = {0u}, pop = {0u};
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    SemHandleObs_ c;
+    uint32_t n_tree, n_popup;
+
+    memset(&c, 0, sizeof(c));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC |
+                                                        LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &in_tree) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), in_tree));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_DIALOG, &pop) == LNV_OK);
+    pd.content = pop;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(ui, sem_handle_obs_cb_, &c));
+    semex_step(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+
+    memset(&c, 0, sizeof(c));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, in_tree, LNV_PROP_VISIBILITY, LNV_PROP_VISIBILITY_COLLAPSED));
+    semex_step(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
+    n_tree = c.structure;
+
+    memset(&c, 0, sizeof(c));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, pop, LNV_PROP_VISIBILITY, LNV_PROP_VISIBILITY_COLLAPSED));
+    semex_step(ui, 400.0f, 300.0f, 48 * LNV_NS_PER_MS);
+    n_popup = c.structure;
+
+    LNV_CHECK(n_tree > 0u);
+    LNV_CHECK(n_popup > 0u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+typedef struct AnnFloodCtx_ {
+    LnvNode nodes[10];
+    bool done;
+    size_t calls;
+    bool matched_hello;
+} AnnFloodCtx_;
+
+static void ann_flood_obs_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    AnnFloodCtx_ *c = (AnnFloodCtx_ *)user;
+    static char text[LNV_UI_MAX_ANNOUNCE_BYTES + 1u];
+    uint32_t i, r;
+    for (i = 0u; i < count; ++i) {
+        if (c->done || events[i].kind != LNV_SEM_EVENT_LIVE_REGION || events[i].announcement == NULL) continue;
+        c->done = true;
+        memset(text, 'x', sizeof(text));
+        for (r = 1u; r <= 1024u; ++r) {
+            uint32_t k;
+            uint32_t len = r <= LNV_UI_MAX_ANNOUNCE_BYTES ? r : LNV_UI_MAX_ANNOUNCE_BYTES;
+            text[len] = '\0';
+            for (k = 0u; k < 10u; ++k) {
+                LNV_CHECK_OK(lnv_ui_semantic_announce(ui, lnv_semantic_id_node(c->nodes[k]), LNV_LIVE_POLITE, text));
+                c->calls++;
+            }
+            text[len] = 'x';
+        }
+        c->matched_hello = (strcmp(events[i].announcement, "hello") == 0);
+    }
+}
+
+static void test_observer_announce_flood_safe(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    AnnFloodCtx_ c;
+    uint32_t i;
+
+    memset(&c, 0, sizeof(c));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    for (i = 0u; i < 10u; ++i) {
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &c.nodes[i]) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), c.nodes[i]));
+    }
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(ui, ann_flood_obs_, &c));
+    semex_step(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_semantic_announce(ui, lnv_semantic_id_node(c.nodes[0]), LNV_LIVE_POLITE, "hello"));
+    semex_step(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
+    LNV_CHECK(c.done);
+    LNV_CHECK(c.matched_hello);
+    LNV_CHECK_EQ_U64(c.calls, 10240u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.split_view_virtual_splitters", test_split_view_virtual_splitters},
     {"ui.semantics.ex.tab_view_virtual_tabs", test_tab_view_virtual_tabs},
@@ -1925,5 +2076,8 @@ LNV_TEST_SUITE(ui_semantics_ex) = {
      test_prE_set_value_old_string_password_live_and_popup},
     {"ui.semantics.ex.prI_readonly_text_area_live_utf8_password_oom",
      test_prI_readonly_text_area_live_utf8_password_oom},
+    {"ui.semantics.ex.string_overrides_valid_handle", test_string_overrides_valid_handle},
+    {"ui.semantics.ex.popup_root_visibility_notifies_structure", test_popup_root_visibility_notifies_structure},
+    {"ui.semantics.ex.observer_announce_flood_safe", test_observer_announce_flood_safe},
 };
 LNV_TEST_SUITE_COUNT(ui_semantics_ex);

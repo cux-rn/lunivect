@@ -488,7 +488,10 @@ typedef struct LnvUiCommandPaletteState_ {
     uint32_t mixed_builtin_count;
     int32_t selected_idx;
     int32_t hovered_idx;
-    int32_t pressed_idx;
+    bool press_active;
+    bool touch_active;
+    uint64_t pressed_item_id;
+    bool pressed_is_builtin;
     uint64_t press_pointer_id;
     LnvPointerType press_pointer_type;
     LnvVec2 press_pos;
@@ -569,7 +572,6 @@ static void lnv_wcp_clear_items_(LnvUi *ui, LnvUiCommandPaletteState_ *st)
     st->item_cap = 0u;
     st->selected_idx = -1;
     st->hovered_idx = -1;
-    st->pressed_idx = -1;
     st->scroll_y = 0.0f;
 }
 
@@ -635,18 +637,26 @@ static LnvResult lnv_wcp_clone_item_(LnvUi *ui, const LnvWcpItem_ *src, LnvWcpIt
     return LNV_OK;
 }
 
+static int32_t lnv_wcp_find_item_by_id_(const LnvWcpItem_ *arr, uint32_t count,
+                                        uint64_t item_id, bool is_builtin)
+{
+    uint32_t i;
+    for (i = 0u; i < count; ++i) {
+        bool is_b = (arr[i].builtin_cmd.id != 0u);
+        if (is_b == is_builtin && arr[i].item_id == item_id) {
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
 static int32_t lnv_wcp_restore_selected_by_id_(const LnvWcpItem_ *arr, uint32_t count,
                                                bool had_sel, uint64_t sel_id, bool sel_is_builtin)
 {
-    uint32_t i;
     if (count == 0u) return -1;
     if (had_sel) {
-        for (i = 0u; i < count; ++i) {
-            bool is_b = (arr[i].builtin_cmd.id != 0u);
-            if (is_b == sel_is_builtin && arr[i].item_id == sel_id) {
-                return (int32_t)i;
-            }
-        }
+        int32_t idx = lnv_wcp_find_item_by_id_(arr, count, sel_id, sel_is_builtin);
+        if (idx >= 0) return idx;
     }
     return 0;
 }
@@ -720,6 +730,18 @@ static void lnv_wcp_clamp_scroll_(LnvUiCommandPaletteState_ *st)
     float max_scroll = fmaxf(0.0f, total_h - st->list_rect_h);
     if (st->scroll_y < 0.0f) st->scroll_y = 0.0f;
     if (st->scroll_y > max_scroll) st->scroll_y = max_scroll;
+}
+
+static bool lnv_wcp_is_selected_visible_(const LnvUiCommandPaletteState_ *st)
+{
+    float top, bot;
+    if (st->selected_idx < 0 || (uint32_t)st->selected_idx >= st->item_count ||
+        st->row_h <= 0.0f || st->list_rect_h <= 0.0f) {
+        return false;
+    }
+    top = (float)st->selected_idx * st->row_h;
+    bot = top + st->row_h;
+    return bot > st->scroll_y && top < st->scroll_y + st->list_rect_h;
 }
 
 static void lnv_wcp_ensure_selected_visible_(LnvUiCommandPaletteState_ *st)
@@ -1046,13 +1068,14 @@ static LnvResult lnv_wcp_merge_mixed_(LnvUi *ui,
     return LNV_OK;
 }
 
-static LnvResult lnv_wcp_run_builtin_query_(LnvUi *ui, LnvNode palette, LnvUiCommandPaletteState_ *st,
-                                            const char *query, size_t query_len)
+static LnvResult lnv_wcp_run_builtin_query_ex_(LnvUi *ui, LnvNode palette, LnvUiCommandPaletteState_ *st,
+                                               const char *query, size_t query_len, bool from_measure)
 {
     LnvWcpItem_ *new_items = NULL;
     uint32_t top_count = 0u;
     float old_scroll = st->scroll_y;
     bool had_sel = (st->selected_idx >= 0 && (uint32_t)st->selected_idx < st->item_count);
+    bool sel_was_visible = had_sel && lnv_wcp_is_selected_visible_(st);
     uint64_t sel_id = had_sel ? st->items[st->selected_idx].item_id : 0u;
     bool sel_b = had_sel && (st->items[st->selected_idx].builtin_cmd.id != 0u);
     LnvResult r = lnv_wcp_build_builtin_items_(ui, st, query, query_len, &new_items, &top_count);
@@ -1066,28 +1089,40 @@ static LnvResult lnv_wcp_run_builtin_query_(LnvUi *ui, LnvNode palette, LnvUiCom
     st->selected_idx = lnv_wcp_restore_selected_by_id_(st->items, st->item_count, had_sel, sel_id, sel_b);
     if (had_sel) {
         st->scroll_y = old_scroll;
-        lnv_wcp_ensure_selected_visible_(st);
+        lnv_wcp_clamp_scroll_(st);
+        if (sel_was_visible && !st->press_active && !st->touch_active) {
+            lnv_wcp_ensure_selected_visible_(st);
+        }
     }
     st->active_provider_id = 0u;
     st->mixed_mode = false;
     st->query_final = true;
     lnv_wcp_announce_results_(ui, palette, top_count);
     lnv_ui_mark_node_dirty_handle_(ui, palette,
-                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                                   (from_measure ? 0u : LNV_UI_DIRTY_MEASURE) |
+                                   LNV_UI_DIRTY_ARRANGE |
                                    LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     return LNV_OK;
 }
 
-static void lnv_wcp_flush_cmd_refresh_(LnvUi *ui, LnvNode pal, LnvUiCommandPaletteState_ *st)
+static LnvResult lnv_wcp_run_builtin_query_(LnvUi *ui, LnvNode palette, LnvUiCommandPaletteState_ *st,
+                                            const char *query, size_t query_len)
+{
+    return lnv_wcp_run_builtin_query_ex_(ui, palette, st, query, query_len, false);
+}
+
+static void lnv_wcp_flush_cmd_refresh_(LnvUi *ui, LnvNode pal, LnvUiCommandPaletteState_ *st,
+                                       bool from_measure)
 {
     if (!st->is_open || st->in_open_setup) return;
     if (st->active_provider_id == 0u) {
-        (void)lnv_wcp_run_builtin_query_(ui, pal, st, st->last_query, st->last_query_len);
+        (void)lnv_wcp_run_builtin_query_ex_(ui, pal, st, st->last_query, st->last_query_len, from_measure);
     } else if (st->mixed_mode) {
         LnvWcpItem_ *nb = NULL, *prov_copy = NULL, *merged = NULL;
         uint32_t nb_cnt = 0u, i, pcnt = 0u, pw = 0u, mcnt = 0u, mcap = 0u;
         float old_scroll = st->scroll_y;
         bool had_sel = (st->selected_idx >= 0 && (uint32_t)st->selected_idx < st->item_count);
+        bool sel_was_visible = had_sel && lnv_wcp_is_selected_visible_(st);
         uint64_t sel_id = had_sel ? st->items[st->selected_idx].item_id : 0u;
         bool sel_b = had_sel && (st->items[st->selected_idx].builtin_cmd.id != 0u);
 
@@ -1121,11 +1156,15 @@ static void lnv_wcp_flush_cmd_refresh_(LnvUi *ui, LnvNode pal, LnvUiCommandPalet
             st->selected_idx = lnv_wcp_restore_selected_by_id_(st->items, mcnt, had_sel, sel_id, sel_b);
             if (had_sel) {
                 st->scroll_y = old_scroll;
-                lnv_wcp_ensure_selected_visible_(st);
+                lnv_wcp_clamp_scroll_(st);
+                if (sel_was_visible && !st->press_active && !st->touch_active) {
+                    lnv_wcp_ensure_selected_visible_(st);
+                }
             }
             lnv_wcp_announce_results_(ui, pal, mcnt);
             lnv_ui_mark_node_dirty_handle_(ui, pal,
-                                           LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                                           (from_measure ? 0u : LNV_UI_DIRTY_MEASURE) |
+                                           LNV_UI_DIRTY_ARRANGE |
                                            LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         }
     }
@@ -1143,14 +1182,13 @@ static void lnv_wcp_on_cmd_change_(LnvUi *ui, LnvCommand cmd, uint32_t changed, 
     if (!lnv_wcp_is_palette_(pn)) return;
     st = (LnvUiCommandPaletteState_ *)pn->widget_state;
     if (!st->is_open || st->in_open_setup) return;
-    /* rv430b 2.2: coalesce command mutations into a single next-frame refresh. */
+    /* KI-330: coalesce command mutations and defer refresh to measure_ (after Step 2 input dispatch)
+     * so a same-frame click hits the rows the user actually saw. */
     if (!st->cmd_refresh_pending) {
-        LnvWidgetSelf ws;
-        ws.ui = ui;
-        ws.node = pal;
-        ws.state = st;
         st->cmd_refresh_pending = true;
-        lnv_widget_request_timer(&ws, ui->has_frame ? ui->frame.time_ns : 0);
+        lnv_ui_mark_node_dirty_handle_(ui, pal,
+                                       LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                                       LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     }
 }
 
@@ -1424,7 +1462,8 @@ static LnvResult lnv_wcp_init_(const LnvWidgetSelf *self)
     st->next_epoch = 1u;
     st->selected_idx = -1;
     st->hovered_idx = -1;
-    st->pressed_idx = -1;
+    st->press_active = false;
+    st->touch_active = false;
     st->row_h = LNV_WCP_ROW_H;
     if (n != NULL && !lnv_w_has_local_or_binding_(n, LNV_PROP_ACCESSIBLE_NAME)) {
         (void)lnv_node_set_string(ui, self_h, LNV_PROP_ACCESSIBLE_NAME, "Command Palette");
@@ -1465,12 +1504,23 @@ static void lnv_wcp_fini_(const LnvWidgetSelf *self)
 static LnvMeasureResult lnv_wcp_measure_(const LnvWidgetSelf *self, LnvConstraints c)
 {
     LnvUiCommandPaletteState_ *st = (LnvUiCommandPaletteState_ *)self->state;
-    float nat_w = LNV_WCP_DEFAULT_W;
-    float list_h = (st->item_count == 0u)
-                       ? LNV_WCP_EMPTY_H
-                       : fminf(LNV_WCP_MAX_LIST_H, (float)st->item_count * LNV_WCP_ROW_H);
-    float nat_h = LNV_WCP_SEARCH_H + LNV_WCP_PAD_Y + list_h + LNV_WCP_PAD_Y;
+    float nat_w, list_h, nat_h;
     LnvMeasureResult m;
+
+    /* KI-330: apply coalesced command refresh here (Step 5, after Step 2 input dispatch). */
+    if (st->cmd_refresh_pending && st->is_open && !st->in_open_setup) {
+        uint32_t saved_lay = self->ui->in_layout_depth;
+        st->cmd_refresh_pending = false;
+        self->ui->in_layout_depth = 0u;
+        lnv_wcp_flush_cmd_refresh_(self->ui, self->node, st, true);
+        self->ui->in_layout_depth = saved_lay;
+    }
+
+    nat_w = LNV_WCP_DEFAULT_W;
+    list_h = (st->item_count == 0u)
+                 ? LNV_WCP_EMPTY_H
+                 : fminf(LNV_WCP_MAX_LIST_H, (float)st->item_count * LNV_WCP_ROW_H);
+    nat_h = LNV_WCP_SEARCH_H + LNV_WCP_PAD_Y + list_h + LNV_WCP_PAD_Y;
 
     m.size.x = fmaxf(c.min_width, fminf(nat_w, isfinite(c.max_width) ? c.max_width : nat_w));
     if (m.size.x < LNV_WCP_MIN_W && c.max_width >= LNV_WCP_MIN_W) m.size.x = LNV_WCP_MIN_W;
@@ -1693,15 +1743,14 @@ static bool lnv_wcp_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
     if (st == NULL || n == NULL || ev == NULL) return false;
 
     if (ev->type == LNV_UI_EVENT_TIMER) {
-        if (st->cmd_refresh_pending) {
-            st->cmd_refresh_pending = false;
-            lnv_wcp_flush_cmd_refresh_(ui, self->node, st);
-            return true;
-        }
         return false;
     }
 
     if (ev->type == LNV_UI_EVENT_POPUP_CLOSED) {
+        st->cmd_refresh_pending = false;
+        st->press_active = false;
+        st->touch_active = false;
+        st->press_moved = false;
         if (!st->closing_for_exec) {
             lnv_wcp_cancel_active_query_(st);
             st->is_open = false;
@@ -1719,8 +1768,9 @@ static bool lnv_wcp_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
     }
 
     if (ev->type == LNV_UI_EVENT_POINTER_CANCEL) {
-        if (st->pressed_idx >= 0) {
-            st->pressed_idx = -1;
+        if (st->press_active || st->touch_active) {
+            st->press_active = false;
+            st->touch_active = false;
             st->press_moved = false;
             lnv_ui_mark_node_dirty_handle_(ui, self->node, LNV_UI_DIRTY_RENDER);
         }
@@ -1739,9 +1789,8 @@ static bool lnv_wcp_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             }
         }
         if (ev->type == LNV_UI_EVENT_POINTER_MOVE) {
-            if (st->pressed_idx >= 0 && ev->input != NULL &&
-                ev->input->u.pointer.pointer_id == st->press_pointer_id &&
-                st->press_pointer_type == LNV_POINTER_TOUCH) {
+            if (st->touch_active && ev->input != NULL &&
+                ev->input->u.pointer.pointer_id == st->press_pointer_id) {
                 float dx = ev->position.x - st->press_pos.x;
                 float dy = ev->position.y - st->press_pos.y;
                 if (!st->press_moved && (fabsf(dx) > 8.0f || fabsf(dy) > 8.0f)) {
@@ -1766,7 +1815,10 @@ static bool lnv_wcp_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             }
             if (hit_idx >= 0) {
                 st->selected_idx = hit_idx;
-                st->pressed_idx = hit_idx;
+                st->press_active = true;
+                st->pressed_item_id = st->items[hit_idx].item_id;
+                st->pressed_is_builtin = (st->items[hit_idx].builtin_cmd.id != 0u);
+                st->touch_active = (ev->input->u.pointer.pointer_type == LNV_POINTER_TOUCH);
                 st->press_pointer_id = ev->input->u.pointer.pointer_id;
                 st->press_pointer_type = ev->input->u.pointer.pointer_type;
                 st->press_pos = ev->position;
@@ -1778,17 +1830,22 @@ static bool lnv_wcp_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             }
             return false;
         }
-        /* LNV_UI_EVENT_POINTER_UP: execute only on primary button release on the same row without drag. */
+        /* LNV_UI_EVENT_POINTER_UP: execute only on primary button release on the same item_id without drag. */
         if (ev->input != NULL && ev->input->u.pointer.button == LNV_BUTTON_LEFT &&
-            st->pressed_idx >= 0 && ev->input->u.pointer.pointer_id == st->press_pointer_id) {
-            int32_t pi = st->pressed_idx;
+            (st->press_active || st->touch_active) &&
+            ev->input->u.pointer.pointer_id == st->press_pointer_id) {
+            bool was_pressed = st->press_active;
+            uint64_t pid_item = st->pressed_item_id;
+            bool pid_builtin = st->pressed_is_builtin;
             bool moved = st->press_moved;
             uint64_t cap_pid = st->press_pointer_id;
-            st->pressed_idx = -1;
+            int32_t match_idx = was_pressed ? lnv_wcp_find_item_by_id_(st->items, st->item_count, pid_item, pid_builtin) : -1;
+            st->press_active = false;
+            st->touch_active = false;
             st->press_moved = false;
             lnv_ui_release_pointer(ui, cap_pid);
-            if (!moved && hit_idx == pi) {
-                lnv_wcp_execute_selected_(ui, self->node, st, pi);
+            if (was_pressed && !moved && match_idx >= 0 && hit_idx == match_idx) {
+                lnv_wcp_execute_selected_(ui, self->node, st, match_idx);
             }
             return true;
         }
@@ -2265,6 +2322,7 @@ LnvResult lnv_command_palette_submit_results(LnvUi *ui, LnvNode palette,
     /* rv430 B11: stable sort descending by score; preserve selection by item_id; merge built-ins in mixed mode. */
     {
         bool had_sel = (st->selected_idx >= 0 && (uint32_t)st->selected_idx < st->item_count);
+        bool sel_was_visible = had_sel && lnv_wcp_is_selected_visible_(st);
         uint64_t sel_id = had_sel ? st->items[st->selected_idx].item_id : 0u;
         bool sel_b = had_sel && (st->items[st->selected_idx].builtin_cmd.id != 0u);
         float old_scroll = st->scroll_y;
@@ -2293,7 +2351,8 @@ LnvResult lnv_command_palette_submit_results(LnvUi *ui, LnvNode palette,
         st->selected_idx = lnv_wcp_restore_selected_by_id_(st->items, st->item_count, had_sel, sel_id, sel_b);
         if (had_sel) {
             st->scroll_y = old_scroll;
-            lnv_wcp_ensure_selected_visible_(st);
+            lnv_wcp_clamp_scroll_(st);
+            if (sel_was_visible && !st->press_active && !st->touch_active) lnv_wcp_ensure_selected_visible_(st);
         }
         st->has_submitted_results = true;
         st->query_final = is_final;
