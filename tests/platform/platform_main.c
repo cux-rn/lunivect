@@ -7,12 +7,14 @@
 #include "lnv_test.h"
 
 LNV_DECLARE_SUITE(platform_host)
+LNV_DECLARE_SUITE(platform_fswatch)
 #if defined(LNV_TEST_PLATFORM_SDL3)
 LNV_DECLARE_SUITE(platform_sdl3)
 #endif
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(platform_host),
+    LNV_SUITE_REF(platform_fswatch),
 #if defined(LNV_TEST_PLATFORM_SDL3)
     LNV_SUITE_REF(platform_sdl3),
 #endif

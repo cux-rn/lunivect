@@ -269,7 +269,7 @@
 | T5-OPUS-N | 文本属性补齐（`letterSpacing`/`fontFeatures`/缩字号适配）与运行时语言切换批量重算全部 `tr()` 绑定 | T5-UI-05 | not started |
 | T5-OPUS-Q | 运行时改键 `LnvKeymap`（复用已 Accepted 的 `RFC-0028` §4，直接跟踪 `T5-WB-01`） | T5-WB-01 | done (CI)（随 `T5-WB-01`，PR #421） |
 | T5-OPUS-P | 播放器：播完、循环、高解析与接歌修正；`RFC-0036` 播放队列（无缝接歌、交叉淡化、CUE 分轨、独占输出、播放中换设备） | T3-MED-01 | in progress（Claude；修正 PR #436、剪辑过的 MP4 画面时间 PR #439 已合入；`RFC-0036` Accepted，播放队列 not started） |
-| T5-OPUS-S | 跨平台文件系统监视（Win `ReadDirectoryChangesW` / macOS FSEvents / Linux inotify，结果回投主线程） | — | in progress（`RFC-0035`；Neon 的分支 `neon/T5-OPUS-S-fs-watch`，Windows 部分已推送，未审查） |
+| T5-OPUS-S | 跨平台文件系统监视（Win `ReadDirectoryChangesW` / macOS FSEvents / Linux inotify，结果回投主线程；`RFC-0035` Accepted） | — | in progress（PR #440，Claude 接手；独立审查和架构师通读的问题已改，等复查） |
 | T5-OPUS-T | 屏保默认行为修复（`KI-1095`）与按需防休眠 / 挂起唤醒 API（`RFC-0032` §2.3） | — | in progress（Windows、macOS、Linux 已合入，PR #381、#383；Linux/iOS 的 `SYSTEM` 返回 `UNSUPPORTED`，Android `NOT_IMPLEMENTED` 见 `KI-1098`） |
 | T5-OPUS-U | 外部音频引擎托管验证（F64→S32 `BITPERFECT` 位精确与 DoP、双输出并发运行、可配置增益斜坡） | — | not started |
 
