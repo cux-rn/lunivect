@@ -769,6 +769,7 @@ typedef struct CbBound_ {
     LnvStore *store;
     LnvNode cb;
     int64_t now;
+    int said; /* how often a screen reader was told of a new value */
 } CbBound_;
 
 static void cb_bound_set_(CbBound_ *b, const char *path, int32_t i, const char *t)
@@ -1048,6 +1049,123 @@ static void test_pro_combo_box_bound_and_late_rows(void)
     CB_IS(want, 2, 2, "");
     LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, NULL, NULL, NULL));
     cb_bound_close_(&b);
+}
+
+static void cb_count_values_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    const CbBound_ *b = (const CbBound_ *)user;
+    uint32_t i;
+    LNV_UNUSED(ui);
+    for (i = 0u; i < count; ++i) {
+        if (events[i].kind == LNV_SEM_EVENT_VALUE_CHANGED && events[i].id.node.id == b->cb.id) ((CbBound_ *)user)->said++;
+    }
+}
+
+/* New names of the selected item while the field cannot take them, and names that are the old ones */
+static void test_pro_combo_box_names_change(void)
+{
+    static const char *const k_items[] = {"red", "green", "blue"};
+    static const char *const k_other[] = {"rot", "gruen", "blau"};
+    static CbBound_ b;
+    LnvListModelVtbl vt = k_cb_model_vtbl_;
+    CbGrowModel_ m;
+    LnvNode away = {0u};
+    const char *name = "row";
+    int64_t at;
+    LNV_REQUIRE(cb_bound_open_(&b, 1, ""));
+    LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_FILTERABLE, true));
+    cb_bound_bind_(&b, LNV_PROP_SELECTED_INDEX, "i");
+    LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, k_items, 3u));
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(b.f.ui, cb_count_values_, &b));
+    cb_bound_step_(&b);
+    b.said = 0;
+    LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, k_items, 3u));
+    cb_bound_step_(&b);
+    LNV_CHECK_EQ_INT(b.said, 0);
+    LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, k_other, 3u));
+    cb_bound_step_(&b);
+    LNV_CHECK_EQ_INT(b.said, 1);
+    CB_IS("gruen", 1, 1, "");
+    /* While an input method is composing they stay out of the field, but not for longer. */
+    LNV_CHECK_OK(lnv_node_focus(b.f.ui, b.cb, LNV_FOCUS_TAB));
+    cb_bound_event_(&b, LNV_EVENT_TEXT_EDITING, "ni", 0u);
+    LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, k_items, 3u));
+    LNV_CHECK(strcmp(lnv_node_get_string(b.f.ui, lnv_node_first_child(b.f.ui, b.cb), LNV_PROP_TEXT, NULL), "gruen") == 0);
+    LNV_CHECK_OK(lnv_node_create(b.f.ui, LNV_WIDGET_BUTTON, &away));
+    LNV_CHECK_OK(lnv_node_append(b.f.ui, b.f.root, away));
+    LNV_CHECK_OK(lnv_node_focus(b.f.ui, away, LNV_FOCUS_TAB));
+    cb_bound_step_(&b);
+    CB_IS("green", 1, 1, "");
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(b.f.ui, NULL, NULL));
+    cb_bound_close_(&b);
+    /* No memory when the rows get new names: the next change makes up for it. */
+    vt.count = cb_grow_count_;
+    vt.subscribe = cb_grow_subscribe_;
+    vt.unsubscribe = cb_grow_unsubscribe_;
+    for (at = 0; at < 10; ++at) {
+        memset(&m, 0, sizeof(m));
+        m.base.vtbl = &vt;
+        m.count = 3u;
+        name = "row";
+        LNV_REQUIRE(cb_bound_open_(&b, 1, ""));
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_FILTERABLE, true));
+        LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, &m.base, cb_named_format_, &name));
+        cb_bound_bind_(&b, LNV_PROP_SELECTED_INDEX, "i");
+        cb_bound_step_(&b);
+        name = "a line whose name is quite a bit longer than that of the row before it, so that no buffer has room for it";
+        b.f.stats.fail_after = at;
+        cb_grow_to_(&m, 3u, LNV_LIST_CHANGE_RESET);
+        b.f.stats.fail_after = -1;
+        cb_grow_to_(&m, 3u, LNV_LIST_CHANGE_RESET);
+        {
+            const char *field = lnv_node_get_string(b.f.ui, lnv_node_first_child(b.f.ui, b.cb), LNV_PROP_TEXT, NULL);
+            LNV_CHECK(strncmp(field, name, strlen(name)) == 0);
+            LNV_CHECK(cb_shows_(b.f.ui, b.cb, field));
+        }
+        LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, NULL, NULL, NULL));
+        cb_bound_close_(&b);
+    }
+}
+
+static void cb_destroy_box_(void *user, const char *path)
+{
+    CbBound_ *b = (CbBound_ *)user;
+    LNV_UNUSED(path);
+    lnv_node_destroy(b->f.ui, b->cb);
+}
+
+/* The row with the text of the box comes, its index goes to the model, and the model answers by destroying the box. */
+static void test_pro_combo_box_destroyed_by_a_new_row(void)
+{
+    static CbBound_ b;
+    LnvListModelVtbl vt = k_cb_model_vtbl_;
+    LnvModel *model;
+    uint64_t tok = 0u;
+    int k;
+    vt.count = cb_grow_count_;
+    vt.subscribe = cb_grow_subscribe_;
+    vt.unsubscribe = cb_grow_unsubscribe_;
+    for (k = 0; k < 2; ++k) {
+        CbGrowModel_ m;
+        memset(&m, 0, sizeof(m));
+        m.base.vtbl = &vt;
+        LNV_REQUIRE(cb_bound_open_(&b, -1, "row 0"));
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, true));
+        cb_bound_bind_(&b, LNV_PROP_TEXT, "t");
+        cb_bound_bind_(&b, LNV_PROP_SELECTED_INDEX, "i");
+        LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, &m.base, cb_grow_format_, NULL));
+        cb_bound_step_(&b);
+        model = lnv_store_model(b.store);
+        LNV_CHECK_OK(model->vtbl->subscribe(model, "i", cb_destroy_box_, &b, &tok));
+        cb_grow_to_(&m, 1u, k == 0 ? LNV_LIST_CHANGE_INSERT : LNV_LIST_CHANGE_RESET);
+        LNV_CHECK(!lnv_node_is_valid(b.f.ui, b.cb));
+        LNV_CHECK(m.on_change == NULL); /* it has let go of the rows */
+        cb_bound_step_(&b);
+        model->vtbl->unsubscribe(model, tok);
+        lnv_store_destroy(b.store);
+        pro_fx_destroy_(&b.f);
+        LNV_CHECK(b.f.stats.live_allocs == 0);
+    }
 }
 
 typedef struct CbSwap_ {
@@ -17877,6 +17995,8 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_text_and_late_items", test_pro_combo_box_text_and_late_items},
     {"ui.pro.combo_box_bound_and_late_items", test_pro_combo_box_bound_and_late_items},
     {"ui.pro.combo_box_bound_and_late_rows", test_pro_combo_box_bound_and_late_rows},
+    {"ui.pro.combo_box_names_change", test_pro_combo_box_names_change},
+    {"ui.pro.combo_box_destroyed_by_a_new_row", test_pro_combo_box_destroyed_by_a_new_row},
     {"ui.pro.combo_box_items_replaced_by_a_choice", test_pro_combo_box_items_replaced_by_a_choice},
     {"ui.pro.toast_queue_eviction_and_live", test_pro_toast_queue_eviction_and_live},
     {"ui.pro.spin_box_double_precision_and_validation", test_pro_spin_box_double_precision_and_validation},

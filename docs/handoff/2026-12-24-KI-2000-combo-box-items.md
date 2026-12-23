@@ -27,12 +27,12 @@ Windows 11，Debug，0 失败：
 | 组 | 用例数 |
 |---|---|
 | `lnv_layout_runtime_tests` | 72 |
-| `ui.pro.` / `ui.workbench` / `ui.widgets.` | 139 / 122 / 60 |
+| `ui.pro.` / `ui.workbench` / `ui.widgets.` | 141 / 122 / 60 |
 | `ui.scroll` / `ui.core.` / `ui.text.` | 37 / 33 / 29 |
 | `ui.events.` / `ui.semantics` / `ui.binding.` | 19 / 16 / 10 |
 | `ui.style` / `ui.layout` / `ui.matrix` | 9 / 8 / 1 |
 | `media.player.` | 165 |
 
-新用例在旧代码上失败。逐处改坏 29 处，都被发现。单文件和 C++ 的编译目标通过，GCC 发布配置的警告检查（改动的两个文件）通过。
+新用例在旧代码上失败。逐处改坏 34 处，都被发现。单文件和 C++ 的编译目标通过，GCC 发布配置的警告检查（改动的两个文件）通过。
 
 没有测：真实窗口、真实输入法、读屏软件、Android、iOS。Linux 和 macOS 的结果见 PR。
