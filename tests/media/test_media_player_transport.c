@@ -5832,6 +5832,43 @@ static void test_queue_and_films(void)
 #endif
 }
 
+/* What a display asks for is a little later than now. The answer is about the current item, also just before the next one
+ * begins, and just before a loop goes back. */
+static void test_a_question_about_after_the_seam(void)
+{
+    static TqRig_ q;
+    static const char k_srt[] = "1\n00:00:00,500 --> 00:00:00,520\nback\n\n2\n00:00:00,610 --> 00:00:00,900\nbehind B\n\n"
+                                "3\n00:00:01,001 --> 00:00:02,000\nbehind the end\n";
+    LnvMediaSubtitleTrack *subs = NULL;
+    LnvMediaSubtitleCue cue;
+    TpDesc_ d = {0};
+    uint32_t n = 9u;
+    d.frames = 48000u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 48000u, 48000u, false);
+    LNV_CHECK_OK(lnv_media_subtitle_open_memory(q.g.ctx, k_srt, sizeof(k_srt) - 1u, LNV_MEDIA_SUBTITLE_SRT, &subs));
+    LNV_CHECK_OK(lnv_media_player_set_subtitle_track(q.g.player, subs));
+    LNV_CHECK_OK(tq_queue_(&q, 1u));
+    LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(500), TP_MS(600)));
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    tq_run_(&q, 590);
+    LNV_CHECK_OK(lnv_media_player_active_subtitles(q.g.player, tp_pos_(&q.g).host_time_ns + TP_MS(15), &cue, 1u, &n));
+    LNV_CHECK_EQ_INT(n, 1);
+    if (n == 1u) LNV_CHECK_EQ_INT(cue.start_ns, TP_MS(500));
+    LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, TP_MS(590), 1000);
+    LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+    while (tp_pos_(&q.g).content_ns < TP_MS(985)) tq_run_(&q, 10);
+    LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+    LNV_CHECK_OK(lnv_media_player_active_subtitles(q.g.player, tp_pos_(&q.g).host_time_ns + TP_MS(100), &cue, 1u, &n));
+    LNV_CHECK_EQ_INT(n, 0);
+    LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+    lnv_media_player_destroy(q.g.player);
+    q.g.player = NULL;
+    lnv_media_subtitle_destroy(subs);
+    tq_close_(&q);
+}
+
 /* Real callback threads, the worker, the thread that opens the next item, and an owner who cannot decide. For the
  * sanitizers: nobody may touch what is gone, and every item that was accepted is given back once. */
 static void test_queue_over_and_over(void)
@@ -6384,6 +6421,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.queue_before_the_first_output", test_queue_before_the_first_output},
     {"media.player.queue_parts_of_a_stream", test_queue_parts_of_a_stream},
     {"media.player.queue_and_films", test_queue_and_films},
+    {"media.player.a_question_about_after_the_seam", test_a_question_about_after_the_seam},
     {"media.player.queue_over_and_over", test_queue_over_and_over},
 #endif
     {"media.player.video_loop_shows_every_frame", test_video_loop_shows_every_frame},

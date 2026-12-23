@@ -1545,7 +1545,7 @@ typedef uint32_t LnvMediaPlayerEventType;
 #define LNV_MEDIA_EVENT_ERROR                12u
 #define LNV_MEDIA_EVENT_ITEM_STARTED         13u /* item_id is heard from now on; position and duration are its own */
 #define LNV_MEDIA_EVENT_ITEM_RELEASED        14u /* the player no longer uses the source of item_id */
-#define LNV_MEDIA_EVENT_ITEM_FAILED          15u /* the queued item could not be opened; error says why */
+#define LNV_MEDIA_EVENT_ITEM_FAILED          15u /* the queued item will not be heard; error says why */
 ```
 
 #### `LnvMediaPlayerEvent`
@@ -1732,8 +1732,11 @@ background; the call returns at once. One item can wait at a time.
 
 - `LNV_MEDIA_EVENT_ITEM_STARTED` comes when the new item is heard. If it cannot be opened, or has another format than
   its header says, `LNV_MEDIA_EVENT_ITEM_FAILED` comes instead, and the current item plays on to its end.
-- With `LNV_MEDIA_PLAYER_LOOP` it begins after the round that is being heard; in a loop set with
-  lnv_media_player_set_loop_range, not before that is lifted.
+- With `LNV_MEDIA_PLAYER_LOOP` it begins after the round that is being heard. If the round after that is on its way
+  already, it is thrown away, which makes a short gap. In a loop set with lnv_media_player_set_loop_range the item does
+  not begin before that is lifted.
+- If the current item is over before the next one could be opened, the player waits, in the same state, and then
+  plays it from its start. lnv_media_player_clear_next ends the wait.
 - `source` may be that of the current item: parts that follow each other are played on as one. Parts that do not are
   found only after the current one has been decoded, 0.2 to 0.4 s before its end; a slow source can leave a gap there.
 - A source that cannot seek cannot go back to its start. If its sound has to be thrown away again, because the listener
@@ -1776,7 +1779,8 @@ LNV_API LnvResult lnv_media_player_set_loop_range(LnvMediaPlayer *player, int64_
 Repeat a part of the current item (RFC-0036 §3.5): at `end_ns` it goes on at `start_ns`, without a gap when no video
 track is selected. Each round increments `generation`. `(0, 0)` lifts the loop. It belongs to the item: another item
 begins without one. While it is set, `LNV_MEDIA_PLAYER_LOOP` and a queued item have to wait; they count again when it is
-lifted. If the position is at `end_ns` or later, the item plays on to its end and is not taken back.
+lifted. If the position is at `end_ns` or later, the item plays on to its end and is not taken back. If sound from behind
+`end_ns`, or of a round that is not wanted any more, is on its way already, it is thrown away: a short gap.
 
 @thread owner-thread
 @ownership Updates player transport state.
