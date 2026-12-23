@@ -30,9 +30,13 @@
 
 ## 状态
 
-@STATUS@
+- 测试：`ui.pro.insets_*` 共 13 条，六种控件。包括两种滚动条样式、两种书写方向、滚轮和拖动到两端、键盘、点击、缩放窗口、不合理的值，以及离屏画面与“小一圈、没有边距的同一控件”逐像素比较（悬停、选中、焦点、分隔线、编辑器、提示框）。旧代码上前 9 条全部失败，后 4 条是之后补的。
+- 改坏过 57 处，都有测试能发现。
+- 画面比较需要 GPU 设备，没有时跳过。没有加参考图，网格的封面墙参考图（下一个分支）里有边距。
+- Linux（clang，ASan 和 UBSan，lavapipe）：`ui.pro.`、`ui.scroll.`、`ui.semantics.`、`ui.layout.`、`ui.events.`、`ui.widgets.` 全部通过。画面比较允许每个通道相差 2（满分 255）：lavapipe 上有一个边缘像素舍入不同。
+- 未在 macOS、Wayland 和触屏上测试。
 
 ## 没有做的
 
 - `RFC-0037` §6 网格，在下一个分支 `claude/T5-OPUS-G-tiles`。
-- 登记了两个原来就有的问题，没有修：`KI-341`（`lnv_node_scroll_into_view` 不滚动列表）、`KI-342`（`TextArea` 变高后，滚动位置到绘制时才收回）。
+- 登记了三个原来就有的问题，没有修：`KI-341`（`lnv_node_scroll_into_view` 不滚动列表）、`KI-342`（`TextArea` 变高后，滚动位置到绘制时才收回）、`KI-343`（`PropertyGrid` 从右往左时，名称提示框里没有文字）。

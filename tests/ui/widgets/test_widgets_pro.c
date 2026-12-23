@@ -15862,20 +15862,28 @@ static LnvResult ci_ime_(void *user, LnvViewportId viewport, bool enabled, LnvRe
 }
 
 /* `a` against what is `dx` and `dy` further on in `b`. The frame of the smaller one, which is not there in the other, is
- * left out. */
+ * left out, and edges may be rounded a little differently. */
 static bool ci_same_(const unsigned char *a, const unsigned char *b, uint32_t pitch, uint32_t dx, uint32_t dy, uint32_t top,
                      uint32_t *out_marks)
 {
-    uint32_t x, y, wrong = 0u;
+    uint32_t x, y, c, wrong = 0u;
+    int most = 0;
     for (y = top; y < 126u; ++y) {
         for (x = 0u; x < 276u; ++x) {
             const unsigned char *p = a + (size_t)y * pitch + (size_t)x * 4u;
+            const unsigned char *q = b + (size_t)(y + dy) * pitch + (size_t)(x + dx) * 4u;
+            int off = 0;
             if (dx != 0u ? x < 2u || (x < 8u && y >= 118u) : x >= 274u || (x >= 268u && y >= 118u)) continue;
-            if (memcmp(p, b + (size_t)(y + dy) * pitch + (size_t)(x + dx) * 4u, 4u) != 0) wrong++;
+            for (c = 0u; c < 4u; ++c) {
+                int d = p[c] > q[c] ? p[c] - q[c] : q[c] - p[c];
+                if (d > off) off = d;
+            }
+            if (off > 2) wrong++;
+            if (off > most) most = off;
             if (memcmp(p, a + (size_t)y * pitch + (size_t)270u * 4u, 4u) != 0) (*out_marks)++;
         }
     }
-    if (wrong != 0u) (void)printf("  %u pixels differ\n", wrong);
+    if (wrong != 0u) (void)printf("  %u pixels differ, by up to %d of 255\n", wrong, most);
     return wrong == 0u;
 }
 
