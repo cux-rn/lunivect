@@ -2770,6 +2770,26 @@ static void test_format_of_the_decoder(void)
 
 /* The same for a file whose sample entry is wrong. An output takes what the decoder gives, whichever way it came to the
  * file, and refuses what does not fit. */
+static uint32_t tp_decoder_channels_(const TpDesc_ *d)
+{
+    LnvMediaAudioDecoderDesc dd;
+    LnvAudioSpec spec;
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaAudioDecoder *dec = NULL;
+    memset(&dd, 0, sizeof(dd));
+    dd.size = (uint32_t)sizeof(dd);
+    memset(&spec, 0, sizeof(spec));
+    LNV_CHECK_OK(lnv_context_create(NULL, &ctx));
+    LNV_CHECK_OK(lnv_media_source_open_memory(ctx, d->file, d->file_size, NULL, &src));
+    LNV_CHECK_OK(lnv_media_audio_decoder_create(src, &dd, &dec));
+    if (dec != NULL) LNV_CHECK_OK(lnv_media_audio_decoder_spec(dec, &spec));
+    if (dec != NULL) lnv_media_audio_decoder_destroy(dec);
+    if (src != NULL) lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+    return spec.channels;
+}
+
 static void test_output_change_with_a_wrong_header(void)
 {
     static const uint32_t says[2][2] = { { 2u, 44100u }, { 1u, 22050u } };
@@ -2780,16 +2800,19 @@ static void test_output_change_with_a_wrong_header(void)
         TpDesc_ d = {0};
         LnvAudioOutputDesc od = lnv_audio_output_desc_default();
         LnvAudioOutput *hifi = NULL;
+        uint32_t has;
         d.flags = LNV_MEDIA_PLAYER_MANUAL;
         d.no_output = k % 3 != 0;
         if (!tp_use_wrong_alac_(&d, says[k / 3][0], says[k / 3][1])) return;
+        has = tp_decoder_channels_(&d); /* the one of macOS gives as many as the header says, the one of Windows what is there */
+        LNV_CHECK(has == 1u || has == says[k / 3][0]);
         LNV_REQUIRE(tp_open_(&g, &d));
         LNV_CHECK_OK(lnv_media_player_play(g.player));
         if (!d.no_output) tp_run_(&g, 300);
         od.mode = LNV_AUDIO_MODE_BITPERFECT;
         od.spec.format = LNV_AUDIO_FMT_S16;
         od.spec.sample_rate = 44100u;
-        od.spec.channels = 2u;
+        od.spec.channels = 3u - has; /* does not fit */
         LNV_REQUIRE(lnv_audio_output_open(g.eng, &od, &hifi) == LNV_OK);
         LNV_CHECK_EQ_INT(lnv_media_player_set_audio_output(g.player, hifi, K_TP_MASTER_), LNV_ERR_PRECONDITION);
         lnv_audio_output_close(hifi);
@@ -2807,7 +2830,7 @@ static void test_output_change_with_a_wrong_header(void)
             int64_t at = tp_pos_(&g).content_ns;
             float sound = 0.0f;
             int i, n;
-            od.spec.channels = 1u;
+            od.spec.channels = has;
             LNV_REQUIRE(lnv_audio_output_open(g.eng, &od, &hifi) == LNV_OK);
             LNV_CHECK_OK(lnv_media_player_set_audio_output(g.player, hifi, K_TP_MASTER_));
             if (d.no_output) at = tp_pos_(&g).content_ns; /* until then the time went on */
@@ -2815,7 +2838,7 @@ static void test_output_change_with_a_wrong_header(void)
             for (i = 0; i < 20; ++i) {
                 LNV_CHECK_OK(lnv_media_player_step_manual(g.player, 0u, UINT32_MAX));
                 LNV_CHECK_OK(lnv_audio_output_render_offline(hifi, g.block, 441u));
-                for (n = 0; n < 441; ++n) sound += (float)abs(((const int16_t *)g.block)[n]) / 32768.0f;
+                for (n = 0; n < 441 * (int)has; ++n) sound += (float)abs(((const int16_t *)g.block)[n]) / 32768.0f;
             }
             LNV_CHECK(sound > 100.0f);
             LNV_CHECK_NEAR(tp_pos_(&g).content_ns, at + TP_MS(200), TP_MS(1));

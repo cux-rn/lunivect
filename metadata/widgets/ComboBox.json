@@ -9,7 +9,7 @@
   "focusable": true,
   "semantics": { "role": "combo_box" },
   "properties": [
-    { "name": "selectedIndex", "type": "Int32", "default": -1, "min": -1, "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Selected item index (-1 = none)." },
+    { "name": "selectedIndex", "type": "Int32", "default": -1, "min": -1, "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Selected item index (-1 = none). May be set before the items are there." },
     { "name": "text", "type": "String", "default": "", "affects": ["render", "semantics"], "bindable": true, "doc": "Editable text value (two-way bindable; active only when editable is true)." },
     { "name": "placeholder", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Placeholder text shown when no item is selected." },
     { "name": "editable", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Allow typing directly in the combo box field." },
