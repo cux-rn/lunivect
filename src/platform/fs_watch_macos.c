@@ -83,6 +83,8 @@ static LnvResult lnv_fsw_mac_map_errno_(int e)
     }
 }
 
+static void lnv_fsw_mac_schedule_wake_timer_locked_(LnvFsWatch *w, LnvFswMacState_ *st, int64_t now_ns);
+
 static void lnv_fsw_mac_timer_cb_(CFRunLoopTimerRef timer, void *info)
 {
     LnvFsWatch *w = (LnvFsWatch *)info;
@@ -128,6 +130,16 @@ static void lnv_fsw_mac_schedule_wake_timer_locked_(LnvFsWatch *w, LnvFswMacStat
     }
 }
 
+/* Deprecated since macOS 13 in favour of dispatch queues. Those would call from threads of the system, while here the
+ * streams, the timer and the commands take turns on the one thread of the watcher. */
+static void lnv_fsw_mac_schedule_stream_(FSEventStreamRef stream)
+{
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    FSEventStreamScheduleWithRunLoop(stream, CFRunLoopGetCurrent(), kCFRunLoopCommonModes);
+#pragma clang diagnostic pop
+}
+
 static void lnv_fsw_mac_cmd_cb_(void *info)
 {
     LnvFsWatch *w = (LnvFsWatch *)info;
@@ -144,7 +156,7 @@ static void lnv_fsw_mac_cmd_cb_(void *info)
 
     if (kind == LNV_FSW_MAC_CMD_ADD_ && mr != NULL) {
         LnvResult res = LNV_OK;
-        FSEventStreamScheduleWithRunLoop(mr->stream, CFRunLoopGetCurrent(), kCFRunLoopCommonModes);
+        lnv_fsw_mac_schedule_stream_(mr->stream);
         if (!FSEventStreamStart(mr->stream)) {
             FSEventStreamInvalidate(mr->stream);
             FSEventStreamRelease(mr->stream);
