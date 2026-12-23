@@ -332,7 +332,7 @@ typedef struct MfvByteStream_ {
     CRITICAL_SECTION           cs;
     QWORD                      pos;
     bool                       closed;
-    int64_t                    trak_at; /* see lnv_mf_stream_read_ */
+    int64_t                    trak_at; /* see lnv_mp4_stream_read_ */
 } MfvByteStream_;
 
 static void mfv_detach_(MfvByteStream_ *s)
@@ -470,7 +470,7 @@ static HRESULT STDMETHODCALLTYPE mfvbs_read_(IMFByteStream *This, BYTE *pb, ULON
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    got = lnv_mf_stream_read_(s->reader, s->pos, pb, cb, s->trak_at);
+    got = lnv_mp4_stream_read_(s->reader, s->pos, pb, cb, s->trak_at);
     if (got >= 0) {
         s->pos += (QWORD)got;
         *pcb = (ULONG)got;
