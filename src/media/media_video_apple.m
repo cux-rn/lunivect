@@ -404,7 +404,7 @@ static int64_t mac_cmtime_to_ns_(CMTime t)
     {
         double sec = CMTimeGetSeconds(t);
         if (!(sec > 0.0)) return 0;
-        if (sec > 9e9) return INT64_MAX;
+        if (sec >= (double)LNV_MEDIA_TIME_LIMIT_NS / 1e9) return LNV_MEDIA_TIME_LIMIT_NS;
         return (int64_t)(sec * 1e9 + 0.5);
     }
 }

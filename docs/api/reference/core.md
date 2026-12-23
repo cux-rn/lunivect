@@ -874,7 +874,7 @@ Grow (new elements zeroed) or shrink `v` to `count`.
 LNV_API LnvResult lnv_vec_push(LnvVec *v, const void *elem);
 ```
 
-Append a copy of `elem` to `v`.
+Append a copy of `elem` to `v`. `elem` may be an element of `v`.
 @thread owner-thread (unsynchronized)
 @ownership Copies bytes from `elem` into `v`.
 @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
@@ -885,7 +885,7 @@ Append a copy of `elem` to `v`.
 LNV_API LnvResult lnv_vec_push_n(LnvVec *v, const void *elems, size_t n);
 ```
 
-Append `n` contiguous elements from `elems` to `v`.
+Append `n` contiguous elements from `elems` to `v`. They may be elements of `v`.
 @thread owner-thread (unsynchronized)
 @ownership Copies bytes from `elems` into `v`.
 @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
@@ -907,7 +907,7 @@ Append a zeroed element and return a pointer to it via `out_elem`.
 LNV_API LnvResult lnv_vec_insert(LnvVec *v, size_t index, const void *elem);
 ```
 
-Insert a copy of `elem` at `index`, shifting subsequent elements right.
+Insert a copy of `elem` at `index`, shifting subsequent elements right. `elem` may be an element of `v`.
 @thread owner-thread (unsynchronized)
 @ownership Copies bytes from `elem` into `v`.
 @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
@@ -2439,6 +2439,8 @@ Symlink / reparse-point rules differ intentionally across platforms (KI-008):
    (including non-redirecting reparse points such as OneDrive placeholder files) are permitted,
    while links that redirect to another name or outside `root` fail with LNV_ERR_NOT_FOUND.
 Portable resource trees must not rely on symlinks inside `root`.
+
+Only regular files can be opened: a directory, FIFO, socket or device below `root` gives LNV_ERR_NOT_FOUND, without waiting.
 
 @param allocator Allocator used for the file system object (NULL = default allocator).
 @param root Native directory path (UTF-8). Does not check that it exists.
@@ -5371,7 +5373,7 @@ LNV_API LnvResult lnv_strbuf_reserve(LnvStrBuf *b, size_t len);
 LNV_API LnvResult lnv_strbuf_append(LnvStrBuf *b, LnvStr s);
 ```
 
-@thread owner-thread (unsynchronized) @ownership Copies bytes from `s` into `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
+`s` may be a part of `b`. @thread owner-thread (unsynchronized) @ownership Copies bytes from `s` into `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
 
 #### `lnv_strbuf_append_cstr`
 
@@ -5379,7 +5381,7 @@ LNV_API LnvResult lnv_strbuf_append(LnvStrBuf *b, LnvStr s);
 LNV_API LnvResult lnv_strbuf_append_cstr(LnvStrBuf *b, const char *s);
 ```
 
-@thread owner-thread (unsynchronized) @ownership Copies bytes from `s` into `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
+`s` may be a part of `b`. @thread owner-thread (unsynchronized) @ownership Copies bytes from `s` into `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
 
 #### `lnv_strbuf_append_char`
 
@@ -5395,7 +5397,7 @@ LNV_API LnvResult lnv_strbuf_append_char(LnvStrBuf *b, char c);
 LNV_API LnvResult lnv_strbuf_appendf(LnvStrBuf *b, const char *fmt, ...) LNV_PRINTF_FORMAT(2, 3);
 ```
 
-@thread owner-thread (unsynchronized) @ownership Borrows `b` and `fmt`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
+Neither `fmt` nor a string argument may be a part of `b`. @thread owner-thread (unsynchronized) @ownership Borrows `b` and `fmt`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
 
 #### `lnv_strbuf_appendfv`
 
@@ -5403,7 +5405,7 @@ LNV_API LnvResult lnv_strbuf_appendf(LnvStrBuf *b, const char *fmt, ...) LNV_PRI
 LNV_API LnvResult lnv_strbuf_appendfv(LnvStrBuf *b, const char *fmt, va_list args) LNV_PRINTF_FORMAT(2, 0);
 ```
 
-@thread owner-thread (unsynchronized) @ownership Borrows `b` and `fmt`; caller owns `args`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
+Neither `fmt` nor a string argument may be a part of `b`. @thread owner-thread (unsynchronized) @ownership Borrows `b` and `fmt`; caller owns `args`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
 
 #### `lnv_strbuf_cstr`
 

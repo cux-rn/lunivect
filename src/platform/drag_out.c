@@ -266,12 +266,13 @@ static LnvResult lnv_drag_build_payload_(LnvPlatform *p, const char *fn, const L
     if (d->file_count > 0u) {
         pl->file_count = d->file_count;
         pl->file_paths = (char **)lnv_alloc_array(a, d->file_count, sizeof(char *), LNV_ALIGNOF(char *));
+        /* Before anything else can fail: what frees the payload looks at the paths. */
+        if (pl->file_paths != NULL) memset(pl->file_paths, 0, (size_t)d->file_count * sizeof(char *));
         pl->file_path_bytes = (size_t *)lnv_alloc_array(a, d->file_count, sizeof(size_t), LNV_ALIGNOF(size_t));
         if (pl->file_paths == NULL || pl->file_path_bytes == NULL) {
             lnv_drag_payload_free_(a, pl);
             return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
         }
-        memset(pl->file_paths, 0, (size_t)d->file_count * sizeof(char *));
         memset(pl->file_path_bytes, 0, (size_t)d->file_count * sizeof(size_t));
         for (i = 0u; i < d->file_count; ++i) {
             size_t flen = strlen(d->file_paths_utf8[i]);

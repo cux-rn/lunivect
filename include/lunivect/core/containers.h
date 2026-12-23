@@ -55,14 +55,14 @@ LNV_API LnvResult lnv_vec_reserve(LnvVec *v, size_t min_capacity);
  */
 LNV_API LnvResult lnv_vec_resize(LnvVec *v, size_t count);
 /**
- * Append a copy of `elem` to `v`.
+ * Append a copy of `elem` to `v`. `elem` may be an element of `v`.
  * @thread owner-thread (unsynchronized)
  * @ownership Copies bytes from `elem` into `v`.
  * @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
  */
 LNV_API LnvResult lnv_vec_push(LnvVec *v, const void *elem);
 /**
- * Append `n` contiguous elements from `elems` to `v`.
+ * Append `n` contiguous elements from `elems` to `v`. They may be elements of `v`.
  * @thread owner-thread (unsynchronized)
  * @ownership Copies bytes from `elems` into `v`.
  * @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
@@ -76,7 +76,7 @@ LNV_API LnvResult lnv_vec_push_n(LnvVec *v, const void *elems, size_t n);
  */
 LNV_API LnvResult lnv_vec_emplace(LnvVec *v, void **out_elem);
 /**
- * Insert a copy of `elem` at `index`, shifting subsequent elements right.
+ * Insert a copy of `elem` at `index`, shifting subsequent elements right. `elem` may be an element of `v`.
  * @thread owner-thread (unsynchronized)
  * @ownership Copies bytes from `elem` into `v`.
  * @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.

@@ -5,6 +5,7 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 
+#include <setjmp.h>
 #include <string.h>
 
 static void test_arena_basic(void)
@@ -105,6 +106,56 @@ static void test_pool(void)
     lnv_pool_destroy(&p);
 }
 
+#if defined(LNV_DEBUG)
+static jmp_buf g_pool_jump;
+static void pool_panic_(const char *file, int line, const char *message, void *user)
+{
+    LNV_UNUSED(file);
+    LNV_UNUSED(line);
+    LNV_UNUSED(message);
+    LNV_UNUSED(user);
+    longjmp(g_pool_jump, 1);
+}
+static bool pool_free_panics_(LnvPool *p, void *item)
+{
+    volatile bool caught = false;
+    lnv_set_panic_handler(pool_panic_, NULL);
+    if (setjmp(g_pool_jump) == 0) lnv_pool_free(p, item);
+    else caught = true;
+    lnv_set_panic_handler(NULL, NULL);
+    return caught;
+}
+
+/* Debug builds report what would hand one slot out twice, before the free list is changed. */
+static void test_pool_reports_wrong_frees(void)
+{
+    LnvPool p, other;
+    unsigned char *a, *b, *c, *o;
+    LNV_CHECK_OK(lnv_pool_init(&p, NULL, 24, 8, 16));
+    LNV_CHECK_OK(lnv_pool_init(&other, NULL, 24, 8, 16));
+    a = (unsigned char *)lnv_pool_alloc(&p);
+    b = (unsigned char *)lnv_pool_alloc(&p);
+    c = (unsigned char *)lnv_pool_alloc(&p);
+    o = (unsigned char *)lnv_pool_alloc(&other);
+    LNV_REQUIRE(a != NULL && b != NULL && c != NULL && o != NULL);
+    lnv_pool_free(&p, a);
+    lnv_pool_free(&p, b);
+    LNV_CHECK(pool_free_panics_(&p, b));        /* twice in a row */
+    LNV_CHECK(pool_free_panics_(&p, a));        /* twice, with another one in between */
+    LNV_CHECK(pool_free_panics_(&p, o));        /* of another pool */
+    LNV_CHECK(pool_free_panics_(&p, c + 8));    /* not the start of a slot */
+    LNV_CHECK_EQ_U64(lnv_pool_live_count(&p), 1);
+
+    /* Not an error: a slot that nobody wrote to since it was handed out again. */
+    LNV_CHECK(lnv_pool_alloc(&p) == b);
+    LNV_CHECK(!pool_free_panics_(&p, b));
+    LNV_CHECK(!pool_free_panics_(&p, c));
+    LNV_CHECK(lnv_pool_alloc(&p) == c && lnv_pool_alloc(&p) == b && lnv_pool_alloc(&p) == a);
+    lnv_pool_destroy(&other);
+    lnv_pool_destroy(&p);
+}
+#endif
+
 typedef struct Obj { int value; char name[20]; } Obj;
 
 static void test_handles(void)
@@ -171,6 +222,9 @@ LNV_TEST_SUITE(memory) = {
     {"memory.arena_mark_rewind", test_arena_mark_rewind},
     {"memory.arena_limit", test_arena_limit},
     {"memory.pool", test_pool},
+#if defined(LNV_DEBUG)
+    {"memory.pool_reports_wrong_frees", test_pool_reports_wrong_frees},
+#endif
     {"memory.handles", test_handles},
     {"memory.handle_limit", test_handle_limit},
 };

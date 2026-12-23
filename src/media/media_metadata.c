@@ -322,21 +322,38 @@ static bool meta_append_extra_tag_(MetaBuild_ *b, const char *key_utf8, const Ln
     return true;
 }
 
+/* Digits only: strtoul takes a sign, and what does not fit differs with the size of `long` (KI-384). Returns where the digits end,
+ * or NULL without any; a number that does not fit gives 0. */
+static const char *meta_parse_u32_(const char *s, uint32_t *out)
+{
+    uint64_t v = 0u;
+    const char *first;
+    while (*s == ' ' || *s == '\t') s++;
+    for (first = s; *s >= '0' && *s <= '9'; s++) {
+        if (v <= UINT32_MAX) v = v * 10u + (uint64_t)(*s - '0');
+    }
+    *out = v <= UINT32_MAX ? (uint32_t)v : 0u;
+    return s != first ? s : NULL;
+}
+
 static bool meta_parse_num_slash_(const char *s, uint32_t *out_num, uint32_t *out_tot)
 {
+    uint32_t v = 0u;
+    if (s == NULL) return false;
+    s = meta_parse_u32_(s, &v);
+    if (s == NULL) return false;
+    if (out_num != NULL && *out_num == 0u) *out_num = v;
+    if (*s == '/' && meta_parse_u32_(s + 1, &v) != NULL && out_tot != NULL && *out_tot == 0u) *out_tot = v;
+    return true;
+}
+
+/* RFC 7845 5.2.1: a whole number from -32768 to 32767, in 1/256 dB. */
+static bool meta_parse_r128_(const char *s, float *out_db)
+{
     char *end = NULL;
-    unsigned long a;
-    if (s == NULL || s[0] == '\0') return false;
-    a = strtoul(s, &end, 10);
-    if (end == s) return false;
-    if (out_num != NULL && *out_num == 0u) *out_num = (uint32_t)a;
-    if (end != NULL && *end == '/') {
-        char *end2 = NULL;
-        unsigned long t = strtoul(end + 1, &end2, 10);
-        if (end2 != end + 1 && out_tot != NULL && *out_tot == 0u) {
-            *out_tot = (uint32_t)t;
-        }
-    }
+    const long q8 = strtol(s, &end, 10);
+    if (end == s || q8 < -32768L || q8 > 32767L) return false;
+    *out_db = (float)q8 / 256.0f;
     return true;
 }
 
@@ -406,22 +423,12 @@ static bool meta_apply_kv_(MetaBuild_ *b, const char *key, const LnvMediaTextFie
         b->tag_entries_used++;
         return true;
     } else if (meta_ascii_casecmp_(key, "R128_TRACK_GAIN") == 0) {
-        /* RFC 7845 §5.2.1: signed Q7.8 integer string -> dB (relative to post-output_gain level). */
-        char *end = NULL;
-        long q8 = strtol(val->utf8, &end, 10);
-        if (end != val->utf8) {
-            v->replay_gain.r128_track_gain_db = (float)q8 / 256.0f;
-            v->replay_gain.has_r128_track_gain = true;
-        }
+        /* Relative to the level after output_gain. */
+        if (meta_parse_r128_(val->utf8, &v->replay_gain.r128_track_gain_db)) v->replay_gain.has_r128_track_gain = true;
         b->tag_entries_used++;
         return true;
     } else if (meta_ascii_casecmp_(key, "R128_ALBUM_GAIN") == 0) {
-        char *end = NULL;
-        long q8 = strtol(val->utf8, &end, 10);
-        if (end != val->utf8) {
-            v->replay_gain.r128_album_gain_db = (float)q8 / 256.0f;
-            v->replay_gain.has_r128_album_gain = true;
-        }
+        if (meta_parse_r128_(val->utf8, &v->replay_gain.r128_album_gain_db)) v->replay_gain.has_r128_album_gain = true;
         b->tag_entries_used++;
         return true;
     }
@@ -1471,10 +1478,11 @@ static void mp4_parse_ilst_item_(Mp4Ctx_ *mc, const uint8_t item_type[4], int64_
         if (memcmp(item_type, "----", 4) == 0 && memcmp(bt, "name", 4) == 0 && bend - poff > 4) {
             size_t nlen = (size_t)(bend - poff - 4);
             if (nlen >= sizeof(freeform_name)) nlen = sizeof(freeform_name) - 1u;
-            if (lnv_mr_seek_(mc->r, poff + 4, LNV_MEDIA_SEEK_SET) >= 0) {
-                (void)lnv_mr_read_exact_(mc->r, freeform_name, nlen);
-                freeform_name[nlen] = '\0';
+            /* Without all of it there is no name: what follows it in memory was never set. */
+            if (lnv_mr_seek_(mc->r, poff + 4, LNV_MEDIA_SEEK_SET) < 0 || !lnv_mr_read_exact_(mc->r, freeform_name, nlen)) {
+                nlen = 0u;
             }
+            freeform_name[nlen] = '\0';
         } else if (memcmp(bt, "data", 4) == 0 && bend - poff >= 8) {
             uint8_t dh[8];
             uint32_t dtype;
