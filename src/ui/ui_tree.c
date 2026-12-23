@@ -35,6 +35,10 @@ LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn)
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "%s: cannot mutate UI tree or properties during layout or draw",
                             fn);
     }
+    if (ui->read_only_depth > 0u) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
+                            "%s: cannot mutate UI tree or properties in a function that formats an item or counts them", fn);
+    }
     return LNV_OK;
 }
 
@@ -777,6 +781,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
 
     /* 1d. Flush batched ListView model-change notifications before input & style reconcile (RFC-0014 §2). */
     lnv_w_list_view_flush_models_(ui);
+    lnv_w_combo_box_flush_models_(ui);
 
     /* 2. Dispatch queued platform/host input events against the previous layout (RFC-0011 §2, §7). */
     lnv_uiev_process_queue_(ui);
@@ -909,8 +914,8 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
 
     has_posted = lnv_atomic_load_u32(&ui->post_count, LNV_ORDER_ACQUIRE) != 0u;
 
-    if (ui->tree_dirty != 0u || has_posted || lnv_uibind_needs_frame_(ui) || lnv_w_list_view_needs_frame_(ui) ||
-        lnv_uisem_needs_frame_(ui) || lnv_uiscroll_needs_frame_(ui)) {
+    if (ui->tree_dirty != 0u || has_posted || ui->combo_rows_late || lnv_uibind_needs_frame_(ui) ||
+        lnv_w_list_view_needs_frame_(ui) || lnv_uisem_needs_frame_(ui) || lnv_uiscroll_needs_frame_(ui)) {
         return true;
     }
     if (ui->viewport_count > 0u) {

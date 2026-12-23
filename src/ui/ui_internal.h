@@ -585,6 +585,8 @@ struct LnvUi {
     bool has_frame;
     bool in_update;
     bool in_draw;
+    uint32_t read_only_depth;    /* lnv_ui_begin_read_only_ */
+    bool combo_rows_late;        /* a ComboBox has `rows_late` (widget_combo_box.c) */
     /* Re-entrancy rules (RFC-0011 §2; T5-QA-01). User and widget code may call back into the UI and destroy
        nodes, cancel bindings, or grow internal arrays. Therefore:
        1. Every call into user or widget code runs with callback_depth raised. While it is > 0, lnv_node_destroy
@@ -1222,6 +1224,7 @@ void lnv_wm_canvas_on_node_destroy_(LnvUi *ui, LnvNode handle);
 
 /* widgets/widget_list_view.c (RFC-0014 §3) */
 void lnv_w_list_view_flush_models_(LnvUi *ui);
+void lnv_w_combo_box_flush_models_(LnvUi *ui);
 void lnv_w_split_view_flush_resize_(LnvUi *ui);
 bool lnv_w_list_view_needs_frame_(const LnvUi *ui);
 bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_node, LnvNode row_node,
@@ -1286,6 +1289,26 @@ void lnv_dock_space_on_viewport_close_requested_(LnvUi *ui, LnvViewportId viewpo
 
 /* ui_tree.c: built-in string override lookup (RFC-0023 §8.3) */
 const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
+
+/* Around a function of the application that only gives something to read, such as the text of a row. The caller is in the
+ * middle of its work, so nothing in the UI may change until the function returns: as during layout and draw, whatever would
+ * change it is refused. The caller need not look anything up again afterwards. */
+static inline void lnv_ui_begin_read_only_(LnvUi *ui)
+{
+    ui->callback_depth++; /* no lnv_ui_update and no lnv_ui_destroy either */
+    ui->read_only_depth++;
+}
+
+static inline void lnv_ui_end_read_only_(LnvUi *ui)
+{
+    ui->read_only_depth--;
+    ui->callback_depth--;
+}
+
+static inline bool lnv_ui_is_read_only_(const LnvUi *ui)
+{
+    return ui->in_layout_depth > 0u || ui->in_draw || ui->read_only_depth > 0u;
+}
 
 /* Saturating signed int64 addition for nanosecond deadlines (prevents UB/negative wrap near INT64_MAX). */
 static inline int64_t lnv_ui_deadline_add_(int64_t base, int64_t delta)

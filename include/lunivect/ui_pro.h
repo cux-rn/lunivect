@@ -123,10 +123,13 @@ LNV_API LnvResult lnv_text_area_redo(LnvUi *ui, LnvNode node);
  * What was selected in the previous data is not selected any more. If nothing was, `selectedIndex`, or the text of an
  * editable box, that was set before the rows were there selects its row as soon as the model has it. LNV_ERR_OUT_OF_MEMORY
  * can come from that too; the model is the new one then, and its next change tries again.
+ * `format_item` and the `count` of the model only read: while one of them runs, whatever would change the UI is refused
+ * with LNV_ERR_PRECONDITION, as during layout and draw. The model may tell of a change of its rows in them; the box looks
+ * at that in the next lnv_ui_update.
  * @thread ui-thread
  * @ownership Borrows `ui`, `model`, and `user` (`model` and `user` must outlive binding).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
- *         or LNV_ERR_WRONG_THREAD.
+ *         LNV_ERR_PRECONDITION (layout/draw, or see above), or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel *model,
@@ -143,7 +146,8 @@ LNV_API LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel 
  * @thread ui-thread
  * @ownership Borrows `ui` and `utf8_items` (copied into ui-owned storage).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,
- *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_PRECONDITION (layout/draw, or in a function that
+ *         formats an item), or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_combo_box_set_items(LnvUi *ui, LnvNode node,
@@ -154,7 +158,7 @@ LNV_API LnvResult lnv_combo_box_set_items(LnvUi *ui, LnvNode node,
  * @thread ui-thread
  * @ownership Borrows `ui`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
- *         or LNV_ERR_WRONG_THREAD.
+ *         LNV_ERR_PRECONDITION (layout/draw, or in a function that formats an item), or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_combo_box_set_open(LnvUi *ui, LnvNode node, bool open);
