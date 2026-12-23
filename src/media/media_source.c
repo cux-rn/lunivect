@@ -183,27 +183,24 @@ static int64_t lnv_mr_read_at_locked_(LnvMediaReader_ *r, int64_t offset, void *
 
 int64_t lnv_mr_read_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes)
 {
-    int64_t got;
-    if (r == NULL) return -1;
-    lnv_mutex_lock(&r->at_mutex);
-    got = lnv_mr_read_at_locked_(r, offset, out_buf, bytes);
-    lnv_mutex_unlock(&r->at_mutex);
-    return got;
-}
-
-bool lnv_mr_read_exact_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes)
-{
     uint8_t *dst = (uint8_t *)out_buf;
     size_t done = 0u;
-    if (r == NULL) return false;
+    int64_t n = 0;
+    if (r == NULL) return -1;
     lnv_mutex_lock(&r->at_mutex);
     while (done < bytes) {
-        int64_t n = lnv_mr_read_at_locked_(r, offset + (int64_t)done, dst + done, bytes - done);
+        n = lnv_mr_read_at_locked_(r, offset + (int64_t)done, dst + done, bytes - done);
         if (n <= 0) break;
         done += (size_t)n;
     }
     lnv_mutex_unlock(&r->at_mutex);
-    return done == bytes;
+    return done > 0u || n >= 0 ? (int64_t)done : -1;
+}
+
+bool lnv_mr_read_exact_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes)
+{
+    const int64_t got = lnv_mr_read_at_(r, offset, out_buf, bytes);
+    return got >= 0 && (size_t)got == bytes;
 }
 
 #if defined(_WIN32)

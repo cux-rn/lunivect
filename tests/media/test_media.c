@@ -4439,6 +4439,53 @@ static void test_media_reader_that_returns_little(void)
     free(mp3);
 }
 
+/* KI-387. The decoders of the systems take a read that returns less than they want for the end of the file. */
+static void test_media_m4a_reader_that_returns_little(void)
+{
+    static const char *const names[2] = { "chirp_aac_44100.m4a", "chirp_alac_44100.m4a" };
+    static const size_t most[4] = { 1u, 200u, 1460u, 5000u };
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t i, k;
+    for (i = 0u; i < 2u; i++) {
+        OaShortReader_ sr;
+        OaDecoded_ all;
+        LnvMediaSource *src = NULL;
+        LnvMediaAudioDecoder *dec;
+        LnvAudioSpec spec;
+        size_t size = 0u;
+        uint8_t *file = oa_load_fixture_(names[i], &size);
+        if (!oa_open_m4a_(ctx, file, size, &src)) {
+            free(file);
+            break;
+        }
+        dec = oa_f32_decoder_(src);
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_spec(dec, &spec), LNV_OK);
+        all = oa_decode_f32_(dec, spec.channels);
+        LNV_CHECK_EQ_U64(all.frames, 44100u);
+        lnv_media_audio_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+        for (k = 0u; k < 4u; k++) {
+            const int failed = lnv_test_current_failed();
+            OaDecoded_ d;
+            sr.data = file;
+            sr.size = size;
+            sr.pos = 0u;
+            sr.most = most[k];
+            d = oa_decode_reader_(ctx, &sr, true, spec.channels);
+            LNV_CHECK_EQ_INT(d.end, LNV_OK);
+            LNV_CHECK_EQ_U64(d.frames, all.frames);
+            if (d.frames == all.frames) {
+                LNV_CHECK(memcmp(d.pcm, all.pcm, (size_t)all.frames * spec.channels * sizeof(float)) == 0);
+            }
+            free(d.pcm);
+            if (lnv_test_current_failed() != failed) printf("  %s, %u bytes at a time\n", names[i], (unsigned)most[k]);
+        }
+        free(all.pcm);
+        free(file);
+    }
+    lnv_context_destroy(ctx);
+}
+
 /* MP3 is what most network streams are. Nothing of the start may be missing, whatever comes before it. */
 static void test_media_unseekable_mp3(void)
 {
@@ -4872,6 +4919,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.m4a_high_sample_rate", test_media_m4a_high_sample_rate },
     { "media.decode.mp3_seek_reads_little", test_media_mp3_seek_reads_little },
     { "media.decode.reader_that_returns_little", test_media_reader_that_returns_little },
+    { "media.decode.m4a_reader_that_returns_little", test_media_m4a_reader_that_returns_little },
     { "media.decode.unseekable_mp3", test_media_unseekable_mp3 },
     { "media.decode.unseekable_with_large_id3v2", test_media_unseekable_with_large_id3v2 },
     { "media.decode.drlibs_read_error_wav", test_media_ki310_read_error_wav },
