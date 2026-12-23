@@ -47,8 +47,12 @@
 /* A directory cannot be renamed while something in it is open, and listing opens it. Programs that make a directory,
  * fill it and rename it are left alone until nothing has happened for this long. */
 #define LNV_FSW_WIN_PAUSE_NS_        (20ll * LNV_NS_PER_MS)
+/* A directory that is there but cannot be listed: another program has it open without sharing it, or there is no
+ * permission. It is tried again as long as it exists, first quickly, then after 2 s, 4 s and so on up to 64 s. */
 #define LNV_FSW_WIN_RETRY_NS_        (50ll * LNV_NS_PER_MS)
+#define LNV_FSW_WIN_SLOW_RETRY_NS_   (2ll * LNV_NS_PER_SEC)
 #define LNV_FSW_WIN_MAX_TRIES_       20u
+#define LNV_FSW_WIN_MAX_SLOWER_      5u
 
 typedef struct LnvFswWinExtInfo_ {
     DWORD NextEntryOffset;
@@ -445,6 +449,16 @@ static void lnv_fsw_win_todo_add_locked_(LnvFswWinRoot_ *r, const char *path, si
     r->todo_count++;
 }
 
+/* The next one to be listed, or that waits for another try for the shortest time. There has to be one. */
+static uint32_t lnv_fsw_win_todo_next_(const LnvFswWinRoot_ *r, int64_t now_ns)
+{
+    uint32_t i, best = r->todo_listed;
+    for (i = best; i < r->todo_count && r->todo[best].retry_ns > now_ns; ++i) {
+        if (r->todo[i].retry_ns < r->todo[best].retry_ns) best = i;
+    }
+    return best;
+}
+
 static void lnv_fsw_win_todo_removed_(LnvFswWinRoot_ *r, const char *path, size_t len)
 {
     uint32_t i = 0u;
@@ -614,8 +628,8 @@ static bool lnv_fsw_win_is_link_(const LnvFswWinRoot_ *r, const char *rel, size_
 static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
 {
     LnvFsWatch *w = r->w;
-    const uint32_t index = r->todo_listed;
-    LnvFswWinTodo_ t = r->todo[index];
+    const uint32_t index = r->todo_listed, next = lnv_fsw_win_todo_next_(r, lnv_time_now_ns());
+    LnvFswWinTodo_ t = r->todo[next];
     char path[LNV_FSW_MAX_PATH_BYTES_ + 1u];
     WIN32_FIND_DATAW fd;
     HANDLE h = INVALID_HANDLE_VALUE;
@@ -623,6 +637,8 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
     DWORD attrs;
     bool more = false, opened = false, is_dir, list = (r->flags & LNV_FS_WATCH_RECURSIVE) != 0u && !t.changed;
 
+    memmove(&r->todo[index + 1u], &r->todo[index], (size_t)(next - index) * sizeof(t));
+    r->todo[index] = t;
     memcpy(path, t.path, t.len + 1u);
     found.names = st->names;
     found.used = 0u;
@@ -654,11 +670,21 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
 
     lnv_mutex_lock(&w->mu);
     if (attrs == INVALID_FILE_ATTRIBUTES || (list && !opened)) {
-        /* Not there, and an event about that is on its way. Or it cannot be read. */
+        /* Not there, and an event about that is on its way. Or it cannot be read now. */
         r->todo[index].tries++;
         r->todo[index].retry_ns = lnv_time_now_ns() + LNV_FSW_WIN_RETRY_NS_;
         t = r->todo[index];
-        if (t.tries >= LNV_FSW_WIN_MAX_TRIES_) {
+        if (is_dir && t.tries >= LNV_FSW_WIN_MAX_TRIES_) {
+            const uint32_t slower = t.tries - LNV_FSW_WIN_MAX_TRIES_;
+            r->todo[index].retry_ns = lnv_time_now_ns() + LNV_FSW_WIN_SLOW_RETRY_NS_ * (1ll << slower);
+            if (slower == LNV_FSW_WIN_MAX_SLOWER_) r->todo[index].tries--;
+            t = r->todo[index];
+        }
+        if (!is_dir && t.tries > LNV_FSW_WIN_MAX_TRIES_) { /* it was there last time */
+            r->todo[index].tries = 1u;
+            t.tries = 1u;
+        }
+        if (!is_dir && t.tries == LNV_FSW_WIN_MAX_TRIES_) {
             lnv_fsw_win_todo_drop_(r, index);
         } else {
             memmove(&r->todo[index], &r->todo[index + 1u], (size_t)(r->todo_count - index - 1u) * sizeof(t));
@@ -910,8 +936,7 @@ static LnvFswWinWork_ lnv_fsw_win_work_locked_(LnvFswWinState_ *st, int64_t now_
         if (r->todo_count == 0u || r->closing) continue;
         if (r->todo_listed > 0u) k.waiting = true;
         if (r->todo_listed < r->todo_count) {
-            /* Those that wait for another try stand at the end. */
-            int64_t retry_ns = r->todo[r->todo_listed].retry_ns;
+            int64_t retry_ns = r->todo[lnv_fsw_win_todo_next_(r, now_ns)].retry_ns;
             if (retry_ns < pause_ns) retry_ns = pause_ns;
             if (retry_ns <= now_ns) k.waiting = k.ready = true;
             else if (k.retry_ns == 0 || retry_ns < k.retry_ns) k.retry_ns = retry_ns;
@@ -929,7 +954,7 @@ static void lnv_fsw_win_list_some_locked_(LnvFswWinState_ *st, LnvFsWatch *w)
         for (r = st->roots; r != NULL; r = r->next) {
             const LnvFswRoot_ *root = lnv_fsw_find_root_locked_(w, r->id);
             if (r->closing || root == NULL || root->overflow_pending) continue;
-            if (r->todo_listed < r->todo_count && r->todo[r->todo_listed].retry_ns <= now_ns) break;
+            if (r->todo_listed < r->todo_count && r->todo[lnv_fsw_win_todo_next_(r, now_ns)].retry_ns <= now_ns) break;
         }
         if (r == NULL) return;
         lnv_fsw_win_list_one_locked_(st, r);
@@ -1099,7 +1124,11 @@ void lnv_fsw_be_destroy_(LnvFsWatch *w)
             bool in_flight = false;
             lnv_mutex_lock(&w->mu);
             for (r = st->roots; r != NULL; r = r->next) {
-                if (r->io_in_flight) in_flight = CancelIoEx(r->dir, NULL) != FALSE || in_flight;
+                if (!r->io_in_flight) continue;
+                /* CancelIoEx fails if the read has ended: then its message waits in the port, and closing that would
+                 * lose it. The worker waits for the end of every read. */
+                in_flight = true;
+                (void)CancelIoEx(r->dir, NULL);
             }
             lnv_mutex_unlock(&w->mu);
             if (!in_flight) {

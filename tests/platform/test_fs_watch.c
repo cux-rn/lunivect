@@ -10,7 +10,9 @@
  *     (random_ops_while_listing).
  * Nothing here depends on how fast the machine is: every wait ends when its condition is met, or fails after 10 s.
  */
-#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_XOPEN_SOURCE)
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE 1 /* syscall() */
+#elif !defined(_WIN32) && !defined(__APPLE__) && !defined(_XOPEN_SOURCE)
 #  define _XOPEN_SOURCE 700
 #elif defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #  define _DARWIN_C_SOURCE 1
@@ -50,6 +52,9 @@
 #  include <sys/stat.h>
 #  include <sys/types.h>
 #  include <unistd.h>
+#endif
+#if defined(LNV_PLATFORM_LINUX)
+#  include <sys/syscall.h>
 #endif
 #if defined(LNV_PLATFORM_MACOS)
 #  include <spawn.h>
@@ -310,7 +315,6 @@ typedef struct TfswRoot_ {
     FswApp_ app;
     char *log;                    /* operations and events since the last check */
     size_t log_len;
-    char last_target[FSW_PATH_];  /* where the last operation in the root renamed something to */
 } TfswRoot_;
 
 typedef struct TfswEnv_ {
@@ -331,6 +335,7 @@ typedef struct TfswEnv_ {
     LnvAtomicU32 list_stopped, list_go, list_late;
     uint32_t list_pass;           /* how often it does not wait before that */
     uint32_t stops;               /* the stop that the test waits for */
+    int opened;                   /* POSIX: handle of "open" in a script + 1 */
 } TfswEnv_;
 
 static void tfsw_log_(TfswRoot_ *r, const char *fmt, ...) LNV_PRINTF_FORMAT(2, 3);
@@ -1173,8 +1178,14 @@ static void test_queue_out_of_memory(void)
  *   sync      follow the events until the application has what is on the disk
  *   saw E, F  these events were delivered in this order (fsw_event_text_)
  *   has P     follow the events until the application has P
+ *   hold      from now to the next "sync" the worker does nothing, so all events arrive at once. Everything before is
+ *             settled: renames are not taken apart as they are right after "start"
  *   stop      the worker is to stop when it lists the next directory     stopped  wait for that
- *   next N    it goes on, and stops again at the directory after this one, N points later    go   it goes on for good */
+ *   next N    it goes on, and stops again at the directory after this one, N points later    go   it goes on for good
+ * Not on Windows:
+ *   chmod P M  the permissions, octal ("." is the root)      open P  a program has it open      close  not any more
+ * Linux:
+ *   swap P Q   the two change places, see tfsw_can_swap_() */
 static bool tfsw_full_(const TfswRoot_ *r, const char *p, char *out)
 {
     if (strncmp(p, "out:", 4u) == 0) return tfsw_join_(out, TFSW_PATH_, r->out, p + 4);
@@ -1217,6 +1228,21 @@ static bool tfsw_file_step_(const char *cmd, const char *a, const char *b, const
     }
 }
 
+#if defined(LNV_PLATFORM_LINUX)
+/* "mv --exchange" */
+static bool tfsw_swap_(const char *a, const char *b)
+{
+#  if defined(SYS_renameat2)
+    return syscall(SYS_renameat2, AT_FDCWD, a, AT_FDCWD, b, 2 /* RENAME_EXCHANGE */) == 0;
+#  else
+    (void)a;
+    (void)b;
+    errno = ENOSYS;
+    return false;
+#  endif
+}
+#endif
+
 static const char *tfsw_step_(TfswEnv_ *e, char *step, bool hold, uint32_t pass)
 {
     TfswRoot_ *r = &e->r[0];
@@ -1228,6 +1254,23 @@ static const char *tfsw_step_(TfswEnv_ *e, char *step, bool hold, uint32_t pass)
         (void)snprintf(num, sizeof(num), "%d", ++e->ver);
         return tfsw_file_step_(cmd, fa, fb, num) ? NULL : "the operation failed";
     }
+#if !defined(_WIN32)
+    if (strcmp(cmd, "chmod") == 0) {
+        return chmod(strcmp(a, ".") == 0 ? r->root : fa, (mode_t)strtoul(b, NULL, 8)) == 0 ? NULL : "chmod failed";
+    }
+    if (strcmp(cmd, "open") == 0) {
+        e->opened = open(fa, O_RDONLY) + 1;
+        return e->opened > 0 ? NULL : "cannot open it";
+    }
+    if (strcmp(cmd, "close") == 0) {
+        if (e->opened > 0) close(e->opened - 1);
+        e->opened = 0;
+        return NULL;
+    }
+#endif
+#if defined(LNV_PLATFORM_LINUX)
+    if (strcmp(cmd, "swap") == 0) return tfsw_swap_(fa, fb) ? NULL : "cannot exchange them";
+#endif
     if (strcmp(cmd, "start") == 0) {
         if (!tfsw_start_(e, 0)) return "cannot start";
         return !hold || tfsw_hold_(e) ? NULL : "the worker does not call wake_fn";
@@ -1241,6 +1284,10 @@ static const char *tfsw_step_(TfswEnv_ *e, char *step, bool hold, uint32_t pass)
         if (tfsw_sync_(e, 0)) return NULL;
         (void)tfsw_differences_(r, "after 10 s");
         return "the application does not have what is on the disk";
+    }
+    if (strcmp(cmd, "hold") == 0) {
+        if (hold) return NULL; /* since "start" */
+        return tfsw_flush_(e, 0) && tfsw_hold_(e) ? NULL : "the worker does not call wake_fn";
     }
     if (strcmp(cmd, "stop") == 0) {
         if (!tfsw_flush_(e, 0)) return "wrong events before the listing";
@@ -1301,6 +1348,9 @@ static void tfsw_script_(const char *script, LnvFsWatchFlags flags, uint32_t deb
         (void)tfsw_differences_(&e.r[0], "changes in every directory");
         err = "a directory does not report any more";
     }
+#if !defined(_WIN32)
+    if (e.opened > 0) close(e.opened - 1);
+#endif
     if (err != NULL) {
         lnv_test_failf(__FILE__, __LINE__, "%s: \"%s\" (debounce %u ms%s)\n%s", err, script, (unsigned)debounce_ms,
                        modes[mode], e.r[0].log != NULL ? e.r[0].log : "");
@@ -1341,6 +1391,10 @@ static void test_files(void)
         "w a; start; mv a out:a; sync; saw D a",
         "w a; start; mv a A; sync; w A; sync", /* one file for most volumes of Windows and macOS */
         "w a; w b; start; mv a out:a; mv b out:b; w a; mv a b; sync",
+        /* Linux drops the second event of that name if the first one was not read yet (KI-370). */
+        "w a; w out:b; start; mv a c; mv out:b c; sync",
+        "w a; w out:b; w c; start; mv a c; mv out:b c; mv c d; sync",
+        "w a; w out:b; start; hold; mv a c; mv out:b c; sync",
     };
     TFSW_SCRIPTS_(scripts, LNV_FS_WATCH_RECURSIVE);
 }
@@ -1430,8 +1484,7 @@ static void test_changes_before_listing(void)
          * and cannot read the second one any more. */
         "mk out:d; w out:d/f; start; stop; mv out:d d; stopped; mv d/f g; mv g h; go; sync",
         "mk out:d; w out:d/f; start; stop; mv out:d d; stopped; mv d/f d/g; mv d/g d/h; go; sync",
-        /* Linux: the second file comes from a directory that is not watched yet, and its event is taken for a
-         * repetition of the first one (KI-370). */
+        /* The same as in test_files() (KI-370), but the second file comes from a directory that is not watched yet. */
         "w a; start; stop; mk e; stopped; mk d; w d/b; mv a c; mv d/b c; go; sync",
         "w a; w b; start; mv a c; mv b c; sync",
         /* The directory it is moved into is below it by the time it is listed. */
@@ -1439,6 +1492,12 @@ static void test_changes_before_listing(void)
         "mk p; mk p/q; w p/q/x; start; stop; mk d; stopped; mv d p/q/d; mv p/q/d d; mv p d/p; go; sync; w d/p/q/y; sync",
         /* What was found in the new directory leaves with the old one of that name. */
         "mk d; mk e; mk e/p; w e/p/x; start; stop; mk d/p; stopped; mv d out:d; mv e d; go; sync; w d/p/y; sync",
+#if defined(LNV_PLATFORM_LINUX)
+        /* A new directory was listed, and then another one takes its place. That the first one is gone is only reported
+         * when nobody has it open any more. */
+        "mk x; w x/f; start; stop; mk d; stopped; open d; mv x d; go; sync; w d/g; sync; close; sync",
+        "mk out:x; w out:x/f; start; stop; mk d; stopped; open d; mv out:x d; go; sync; w d/g; sync; close; sync",
+#endif
     };
     size_t i;
     for (i = 0u; i < sizeof(exact) / sizeof(exact[0]) && !lnv_test_current_failed(); ++i) {
@@ -1617,20 +1676,11 @@ static bool tfsw_do_(TfswEnv_ *e, TfswRoot_ *r, const char *cmd, const char *a, 
     bool ok = false;
     if (!tfsw_full_(r, a, fa) || !tfsw_full_(r, b, fb)) return false;
     (void)snprintf(num, sizeof(num), "%d", ++e->ver);
-#if defined(LNV_PLATFORM_LINUX)
-    /* KI-370: "mv a c; mv out:b c" looks like "mv a c" if the worker has not read the first event yet, because
-     * inotify drops the second one as a repetition. Something else in between keeps them apart. */
-    if (strncmp(a, "out:", 4u) == 0 && b[0] != '\0' && strcmp(b, r->last_target) == 0) {
-        char between[TFSW_PATH_];
-        if (tfsw_join_(between, sizeof(between), r->root, "zz_between")) (void)tfsw_write_(between, num);
-    }
-#endif
     if (cmd[0] == 'w') ok = tfsw_write_(fa, num);
     else if (cmd[0] == 'r') ok = tfsw_remove_(fa);
     else if (cmd[1] == 'k') ok = tfsw_mkdir_(fa);
     else ok = tfsw_rename_(fa, fb);
     tfsw_log_(r, "%s %s%s%s%s\n", cmd, a, b[0] != '\0' ? " " : "", b, ok ? "" : " (failed)");
-    if (ok && strncmp(b[0] != '\0' ? b : a, "out:", 4u) != 0) (void)snprintf(r->last_target, sizeof(r->last_target), "%s", b);
     return ok;
 }
 
@@ -2635,6 +2685,22 @@ static int tfsw_open_handles_(void)
 }
 
 /* The worker closes them, so it may take a moment. */
+/* Handles of inotify instances. */
+static int tfsw_open_instances_(void)
+{
+    char link[32], what[64];
+    int fd, n = 0;
+    for (fd = 0; fd < 1024; ++fd) {
+        ssize_t len;
+        (void)snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+        len = readlink(link, what, sizeof(what) - 1u);
+        if (len <= 0) continue;
+        what[len] = '\0';
+        n += strstr(what, "inotify") != NULL ? 1 : 0;
+    }
+    return n;
+}
+
 static bool tfsw_handles_are_(int wanted)
 {
     int64_t end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
@@ -2692,6 +2758,8 @@ static void test_linux_changes_while_rebuilding(void)
     LNV_CHECK(tfsw_list_stopped_(&e));
     LNV_CHECK(tfsw_wait_for_(&e, 0, "O"));               /* the application reads the folder ... */
     LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "d/late", "")); /* ... and this is not watched again yet */
+    /* The watches of the old instance count until it is closed, and there might not be enough for both. */
+    LNV_CHECK_EQ_INT(tfsw_open_instances_(), 1);
     tfsw_list_go_(&e);
     LNV_CHECK(tfsw_sync_(&e, 0));
     LNV_CHECK(tfsw_alive_(&e, 0));
@@ -2700,6 +2768,147 @@ static void test_linux_changes_while_rebuilding(void)
 }
 
 /* remove() gives the watches and the instance back to the system. */
+/* Does the kernel, and the file system of the test folder, know how to exchange two names? */
+static bool tfsw_can_swap_(void)
+{
+    char base[TFSW_PATH_ / 4], a[TFSW_PATH_], b[TFSW_PATH_];
+    bool ok;
+    if (!tfsw_temp_dir_(base, sizeof(base))) return false;
+    ok = tfsw_join_(a, sizeof(a), base, "a") && tfsw_join_(b, sizeof(b), base, "b") && tfsw_mkdir_(a) &&
+         tfsw_mkdir_(b) && tfsw_swap_(a, b);
+    if (!ok) printf("  not tested: two names cannot be exchanged here (%s)\n", strerror(errno));
+    (void)tfsw_remove_(base);
+    return ok;
+}
+
+/* Two names change places: the events look like a rename there and back. */
+static void test_linux_exchange(void)
+{
+    static const char *const scripts[] = {
+        "mk a; w a/1; mk b; w b/2; start; hold; swap a b; sync; w a/n; w b/m; sync",
+        "mk a; w a/1; mk a/s; mk b; w b/2; start; hold; swap a/s b; sync; w a/s/n; w b/m; sync",
+        "w a; w b; start; hold; swap a b; sync; w a; sync; w b; sync",
+        "w a; mk b; w b/2; start; hold; swap a b; sync; w a/n; sync",
+        "w a; mk b; w b/2; start; hold; swap b a; sync; w a/n; sync",
+        /* The new version was made next to the old one, which is not needed any more. */
+        "mk a; w a/1; mk b; w b/2; start; hold; swap a b; rm b; sync; w a/n; sync",
+        "mk a; w a/1; mk b; w b/2; start; hold; swap a b; mv b c; sync; w a/n; w c/m; sync",
+        "mk a; w a/1; mk b; w b/2; start; hold; swap a b; mv b out:b; sync; w a/n; sync",
+        "w a; w b; start; hold; swap a b; mv b c; sync",
+        "w a; w b; start; hold; swap a b; rm b; sync",
+        "mk a; w a/1; mk b; w b/2; start; hold; swap a b; swap a b; sync; w a/n; w b/m; sync",
+        /* Really there and back. */
+        "mk a; w a/1; w f; start; hold; mv a b; mv b a; mv f g; mv g f; sync; w a/n; sync",
+    };
+    static const char *const listing = "start; stop; mk a; stopped; mk b; w a/1; w b/2; swap a b; go; sync; w a/n; w b/m; sync";
+    int types;
+    if (!tfsw_can_swap_()) return;
+    TFSW_SCRIPTS_(scripts, LNV_FS_WATCH_RECURSIVE);
+    tfsw_script_(listing, LNV_FS_WATCH_RECURSIVE, 0u, TFSW_FREE_);
+    tfsw_script_(listing, LNV_FS_WATCH_RECURSIVE, 0u, TFSW_LATE_);
+    tfsw_script_(listing, LNV_FS_WATCH_RECURSIVE, 0u, TFSW_LATER_);
+    for (types = 0; types < 4; ++types) { /* not recursive */
+        TfswEnv_ e;
+        char step[] = "swap a b";
+        if (!tfsw_open_(&e, 0u, 1)) return;
+        e.r[0].flags = 0u;
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], (types & 1) != 0 ? "mk" : "w", "a", ""));
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], (types & 2) != 0 ? "mk" : "w", "b", ""));
+        LNV_CHECK(tfsw_start_(&e, 0));
+        LNV_CHECK(tfsw_step_(&e, step, false, 0u) == NULL);
+        LNV_CHECK(tfsw_sync_(&e, 0));
+        tfsw_close_(&e);
+    }
+}
+
+/* Directories that cannot be opened, and can later. */
+static void test_linux_permissions(void)
+{
+    static const char *const scripts[] = {
+        /* `a` can be listed, but nothing in it can be opened. */
+        "mk a; mk a/b; w a/b/f; chmod a 644; start; chmod a 755; w a/b/g; sync",
+        "mk a; mk a/b; mk a/b/c; w a/b/c/f; chmod a 644; start; sync; chmod a 755; sync; w a/b/c/g; sync",
+        "mk a; w a/f; chmod . 644; start; chmod . 755; w a/g; sync",
+        "mk out:a; mk out:a/b; w out:a/b/f; chmod out:a 644; start; mv out:a a; has a; chmod a 755; w a/b/g; sync",
+        /* One without permission takes the name of a directory that leaves before the one above it is listed. */
+        "mk out:p; mk out:p/d; w out:p/d/x; mk q; start; stop; mv out:p p; stopped; mv p/d q/y; mk p/d; chmod p/d 000; go; sync; chmod p/d 755; sync",
+    };
+    size_t i;
+    if (geteuid() == 0) {
+        printf("  not tested: permissions mean nothing to root\n");
+        return;
+    }
+    for (i = 0u; i < sizeof(scripts) / sizeof(scripts[0]) && !lnv_test_current_failed(); ++i) {
+        tfsw_script_(scripts[i], LNV_FS_WATCH_RECURSIVE, 0u, TFSW_FREE_);
+        tfsw_script_(scripts[i], LNV_FS_WATCH_RECURSIVE, 20u, TFSW_FREE_);
+        tfsw_script_(scripts[i], LNV_FS_WATCH_RECURSIVE, 0u, TFSW_LATE_);
+    }
+}
+
+/* A directory that is there but gives an error (a FUSE mount without its server) is left out, like one without
+ * permission. Building everything again would not help. */
+static void test_linux_broken_directory(void)
+{
+    static const uint32_t errors[] = {EIO, ENOTCONN};
+    size_t i;
+    for (i = 0u; i < 2u; ++i) {
+        TfswEnv_ e;
+        int64_t end;
+        char broken[TFSW_PATH_];
+        if (!tfsw_open_(&e, 0u, 1)) return;
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "a", ""));
+        LNV_CHECK(tfsw_start_(&e, 0));
+        LNV_CHECK(tfsw_flush_(&e, 0));
+        lnv_atomic_store_u32(&e.w->test.watch_errno, errors[i], LNV_ORDER_RELAXED);
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "broken", ""));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "C broken/"));
+        end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
+        while (lnv_atomic_load_u32(&e.w->test.watch_errno, LNV_ORDER_RELAXED) != 0u && lnv_time_now_ns() < end) {
+            lnv_sleep_ns(LNV_NS_PER_MS);
+        }
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "a/x", ""));
+        LNV_CHECK(tfsw_sync_(&e, 0));
+        LNV_CHECK_EQ_INT(e.r[0].app.overflows, 0);
+        /* It is tried again when its permissions change. */
+        LNV_CHECK(tfsw_join_(broken, sizeof(broken), e.r[0].root, "broken") && chmod(broken, 0700) == 0);
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "broken/x", ""));
+        LNV_CHECK(tfsw_sync_(&e, 0));
+        LNV_CHECK(tfsw_alive_(&e, 0));
+        LNV_CHECK_EQ_INT(e.r[0].app.overflows, 0);
+        tfsw_close_(&e);
+    }
+}
+
+/* Watching everything again fails for a while: the application is told at the beginning and at the end, and does not
+ * read the folder over and over in between. */
+static void test_linux_rebuilding_takes_long(void)
+{
+    TfswEnv_ e;
+    int64_t end;
+    int i;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "a", ""));
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    LNV_CHECK(tfsw_hold_(&e));
+    for (i = 0; i < 12000; ++i) (void)tfsw_do_(&e, &e.r[0], i % 2 == 0 ? "w" : "rm", "f", "");
+    lnv_atomic_store_u32(&e.w->test.watch_quota, 1u, LNV_ORDER_RELAXED);
+    tfsw_release_(&e);
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "O"));
+    end = lnv_time_now_ns() + 800 * LNV_NS_PER_MS; /* it tries again after 250 ms */
+    while (lnv_time_now_ns() < end) {
+        (void)tfsw_pump_(&e, 256u);
+        lnv_sleep_ns(LNV_NS_PER_MS);
+    }
+    LNV_CHECK_EQ_INT(e.r[0].app.overflows, 1);
+    lnv_atomic_store_u32(&e.w->test.watch_quota, 0u, LNV_ORDER_RELAXED);
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "a/x", ""));
+    LNV_CHECK(tfsw_sync_(&e, 0));
+    LNV_CHECK_EQ_INT(e.r[0].app.overflows, 2);
+    LNV_CHECK(tfsw_alive_(&e, 0));
+    tfsw_close_(&e);
+}
+
 static void test_linux_handles_returned(void)
 {
     TfswEnv_ e;
@@ -2787,6 +2996,41 @@ static void test_win32_post_fails(void)
         }
         tfsw_close_(&e);
     }
+}
+
+static void tfsw_destroy_(void *user)
+{
+    TfswEnv_ *e = (TfswEnv_ *)user;
+    lnv_fs_watch_destroy(e->w);
+    lnv_atomic_store_u32(&e->list_go, 1u, LNV_ORDER_RELEASE);
+}
+
+/* The same for destroy() when the worker is busy, and a read has ended that it does not know of yet. */
+static void test_win32_post_fails_while_busy(void)
+{
+    static TfswEnv_ e; /* the worker may still use it if this fails */
+    LnvThread *th = NULL;
+    const int64_t end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    LNV_CHECK(tfsw_hold_(&e));
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "f", ""));
+    lnv_sleep_ns(50 * LNV_NS_PER_MS);                    /* the read ends */
+    e.w->test.fail_post = true;
+    LNV_CHECK_OK(lnv_thread_create(NULL, tfsw_destroy_, &e, "fsw-destroy", &th));
+    lnv_sleep_ns(100 * LNV_NS_PER_MS);                   /* destroy() waits for the worker */
+    tfsw_release_(&e);
+    while (lnv_atomic_load_u32(&e.list_go, LNV_ORDER_ACQUIRE) == 0u) {
+        if (lnv_time_now_ns() >= end) {
+            lnv_test_fail(__FILE__, __LINE__, "destroy() does not come to an end");
+            return;                                      /* leaves both threads and the folder behind */
+        }
+        lnv_sleep_ns(LNV_NS_PER_MS);
+    }
+    lnv_thread_join(th);
+    e.w = NULL;
+    tfsw_close_(&e);
 }
 
 typedef struct TfswRecords_ {
@@ -2937,8 +3181,9 @@ static void test_win32_events_older_than_listing(void)
     tfsw_close_(&e);
 }
 
-/* Another program has the new directory open for itself alone when it is to be listed: tried again later. */
-static void test_win32_directory_in_use(void)
+/* A new directory that another program has open without sharing it. However long that takes, it is listed afterwards;
+ * and the directories that come after it do not have to wait. */
+static void tfsw_directory_in_use_(int64_t hold_ns)
 {
     TfswEnv_ e;
     char path[TFSW_PATH_];
@@ -2947,6 +3192,8 @@ static void test_win32_directory_in_use(void)
     if (!tfsw_open_(&e, 0u, 1)) return;
     LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:d", ""));
     LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:d/x", ""));
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:e", ""));
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:e/x", ""));
     LNV_CHECK(tfsw_start_(&e, 0));
     LNV_CHECK(tfsw_flush_(&e, 0));
     tfsw_list_stop_(&e, 0u);
@@ -2961,13 +3208,21 @@ static void test_win32_directory_in_use(void)
     }
     LNV_CHECK(h != INVALID_HANDLE_VALUE);
     tfsw_list_go_(&e);
-    lnv_sleep_ns(120 * LNV_NS_PER_MS);
-    (void)tfsw_pump_(&e, 256u);
+    lnv_sleep_ns(hold_ns);
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:e", "e"));
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "C e/x"));
     LNV_CHECK(!tfsw_saw_(&e.r[0], "C d/x"));
     if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
     LNV_CHECK(tfsw_sync_(&e, 0));
     LNV_CHECK(tfsw_alive_(&e, 0));
+    LNV_CHECK_EQ_INT(e.r[0].app.overflows, 0);
     tfsw_close_(&e);
+}
+
+static void test_win32_directory_in_use(void)
+{
+    tfsw_directory_in_use_(120 * LNV_NS_PER_MS);
+    tfsw_directory_in_use_(1700 * LNV_NS_PER_MS); /* longer than the quick tries */
 }
 
 static void test_win32_long_path(void)
@@ -3062,10 +3317,15 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.linux_changes_while_rebuilding", test_linux_changes_while_rebuilding},
     {"platform.fswatch.linux_handles_returned", test_linux_handles_returned},
     {"platform.fswatch.linux_deep_directories", test_linux_deep_directories},
+    {"platform.fswatch.linux_exchange", test_linux_exchange},
+    {"platform.fswatch.linux_permissions", test_linux_permissions},
+    {"platform.fswatch.linux_broken_directory", test_linux_broken_directory},
+    {"platform.fswatch.linux_rebuilding_takes_long", test_linux_rebuilding_takes_long},
 #endif
 #if defined(_WIN32)
     {"platform.fswatch.win32_lost_events", test_win32_lost_events},
     {"platform.fswatch.win32_post_fails", test_win32_post_fails},
+    {"platform.fswatch.win32_post_fails_while_busy", test_win32_post_fails_while_busy},
     {"platform.fswatch.win32_records", test_win32_records},
     {"platform.fswatch.win32_events_older_than_listing", test_win32_events_older_than_listing},
     {"platform.fswatch.win32_directory_in_use", test_win32_directory_in_use},

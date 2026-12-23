@@ -20,12 +20,19 @@ events of lnv_fs_watch_poll() in the order they come:
   RENAMED             Remove `path` and what is below it, then move `old_path` and everything below it to `path`.
                       If MODIFIED is set as well, read it again. If `old_path` is not in the list, treat the event
                       like CREATED.
-  ATTR                Attributes, permissions or times have changed, not the contents. Can be ignored.
+  ATTR                Attributes, permissions or times have changed, not the contents. Can be ignored, unless the
+                      application could not read something before: now it may be able to.
   OVERFLOW            Events were lost, or their order is not certain: read the whole folder again. The events
                       that follow are newer than the OVERFLOW. While files change faster than the application can
                       read them, this can come again and again; wait for a moment before reading.
   ROOT_GONE           The folder itself was deleted, moved away or unmounted. No more events come for this id. It
                       still counts for LNV_FS_WATCH_MAX_ROOTS until lnv_fs_watch_remove().
+
+Do not call lnv_fs_watch_poll() until the folder has been read to the end: after add, after an OVERFLOW, and also if
+another thread does it, or opens every file (tags of music, for example). The watcher takes the call as a sign that
+the application is done. Until then it reports renames as REMOVED and CREATED or MODIFIED, because it cannot know
+which of the two names the application comes across. A RENAMED that comes too early would leave the contents of one
+file under the name of another. The same goes for what an event says is to be read: read it before the next call.
 
 One event can have several of these bits. `is_dir` can be 0 for a directory in REMOVED and RENAMED events, so look
 for entries below the path in any case. A directory that appears (or is moved in from outside) is
@@ -37,12 +44,17 @@ Differences between the systems:
     own contents, so an entry can come before the subdirectory it is in. That one follows.
   - Between lnv_fs_watch_add() or an OVERFLOW and the next lnv_fs_watch_poll(), renames come as REMOVED and
     CREATED or MODIFIED everywhere. The same can happen while a directory that has just appeared is being read.
+  - Linux: RENAMED of a file always has MODIFIED as well.
   - Windows: that the watched folder itself was renamed or moved is only noticed when something changes inside it.
     While a folder is watched, the folders above it cannot be renamed. The hidden attribute only counts for the
     entry that has it, not for what is below; names that start with a dot hide everything below on all systems.
   - Linux: every directory needs one inotify watch, every root one inotify instance (fs.inotify.max_user_watches
     and max_user_instances). If the watches run out while watching, OVERFLOW is reported and what is new in the
     directories without a watch is not. Changes on network file systems made by other computers are not reported.
+  - Linux says nothing in three cases, so the list does not fit any more until the root is removed and added again
+    (KI-371): a folder above the root is renamed (there is no ROOT_GONE); the root is deleted while a program has it
+    open, a terminal for example (ROOT_GONE comes when that program closes it); a volume is mounted on a directory
+    in the root while it is watched.
   - Names that are not valid UTF-8 (Windows: not valid UTF-16), and paths longer than 4096 bytes, are not
     reported. This is logged once per watcher.
 
@@ -176,7 +188,9 @@ LNV_API LnvResult lnv_fs_watch_add(LnvFsWatch *watch, const char *path_utf8,
 
 Starts watching directory `path_utf8`. Rejects non-directory paths, unknown flag bits,
 and duplicate active roots. Returns `LNV_ERR_LIMIT_EXCEEDED` when more than
-`LNV_FS_WATCH_MAX_ROOTS` watches are active or OS watch quota is exhausted.
+`LNV_FS_WATCH_MAX_ROOTS` watches are active or a limit of the system is reached. On Linux these are the number of
+watches and of inotify instances, one for each root. At that limit an add right after `lnv_fs_watch_remove` can fail
+once, because the background thread closes the old instance a moment later; try again after 100 ms.
 Read the folder after this call, not before, so that no change is missed. On Linux the call visits every
 subdirectory (RECURSIVE), so it takes as long as listing them.
 @thread owner-thread
