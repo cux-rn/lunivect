@@ -531,11 +531,6 @@ static LnvMeasureResult lnv_wvv_measure_(const LnvWidgetSelf *self, LnvConstrain
     return m;
 }
 
-static bool lnv_wvv_radii_nonzero_(LnvCornerRadii r)
-{
-    return r.top_left > 0.0f || r.top_right > 0.0f || r.bottom_right > 0.0f || r.bottom_left > 0.0f;
-}
-
 static void lnv_wvv_draw_subtitles_(LnvUi *ui, const LnvUiNode_ *n, LnvUiVideoViewState_ *st,
                                     LnvCanvas *canvas, LnvRect cr)
 {
@@ -664,11 +659,7 @@ static void lnv_wvv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         inner_r.top_right = fmaxf(0.0f, radii.top_right - ins_tr);
         inner_r.bottom_right = fmaxf(0.0f, radii.bottom_right - ins_br);
         inner_r.bottom_left = fmaxf(0.0f, radii.bottom_left - ins_bl);
-        if (lnv_wvv_radii_nonzero_(inner_r)) {
-            lnv_canvas_push_clip_rounded_rect(canvas, cr, inner_r);
-        } else {
-            lnv_canvas_push_clip_rect(canvas, cr);
-        }
+        lnv_uidraw_push_clip_(canvas, cr, inner_r);
         pushed_clip = true;
     }
 

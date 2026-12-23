@@ -21,11 +21,11 @@
   - [Module layout](#module-layout) (16 functions, 11 types)
   - [Module media](#module-media) (71 functions, 59 types)
   - [Module platform](#module-platform) (109 functions, 59 types)
-  - [Module render2d](#module-render2d) (46 functions, 36 types)
+  - [Module render2d](#module-render2d) (47 functions, 36 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (30 functions, 35 types)
-  - [Module ui](#module-ui) (293 functions, 150 types)
+  - [Module ui](#module-ui) (295 functions, 151 types)
 
 ## Error Codes
 
@@ -75,6 +75,7 @@ Source: `include/lunivect/core/base.h`
   - `opacity` (`LNV_PROP_OPACITY`): `Float` default=`1.0` [min=0.0; max=1.0; flags=bindable,animatable] — Group opacity in [0, 1].
   - `transform` (`LNV_PROP_TRANSFORM`): `Transform2D` default=`[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]` [flags=bindable,animatable] — Render and hit-test transform (does not affect layout).
   - `transformOrigin` (`LNV_PROP_TRANSFORM_ORIGIN`): `Point` default=`[0.5, 0.5]` [flags=bindable,animatable] — Normalized origin (0..1) of the render transform.
+  - `filter` (`LNV_PROP_FILTER`): `Filters` default=`[]` [flags=animatable] — Filters applied to this node and its children as one picture. Drawing further than 16 DIP outside of the visible border boxes is cut off. At most 6 of them take effect inside of each other; layers that the application has opened and round clips inside of each other count as well. Experimental.
   - `enabled` (`LNV_PROP_ENABLED`): `Bool` default=`true` [flags=bindable] — When false, disables this subtree and sets LNV_STATE_DISABLED.
   - `hitTestVisible` (`LNV_PROP_HIT_TEST_VISIBLE`): `Bool` default=`true` [flags=bindable] — Whether pointer hit testing considers this node.
   - `focusable` (`LNV_PROP_FOCUSABLE`): `Bool` default=`false` [flags=bindable] — Whether this node can receive keyboard focus.
@@ -96,6 +97,8 @@ Source: `include/lunivect/core/base.h`
   - `borderBrush` (`LNV_PROP_BORDER_BRUSH`): `Brush` default=`"#00000000"` [flags=bindable] — Border stroke brush.
   - `borderThickness` (`LNV_PROP_BORDER_THICKNESS`): `Thickness` default=`0` [flags=bindable,animatable] — Border widths (DIP).
   - `cornerRadius` (`LNV_PROP_CORNER_RADIUS`): `CornerRadii` default=`0` [flags=bindable,animatable] — Corner radii (DIP).
+  - `boxShadow` (`LNV_PROP_BOX_SHADOW`): `Shadows` default=`[]` [flags=animatable] — Shadows along the border box and its corner radii, outside or inside; the first one lies on top. Experimental.
+  - `backdropFilter` (`LNV_PROP_BACKDROP_FILTER`): `Filters` default=`[]` [flags=animatable] — Filters applied to what is already drawn behind the border box (frosted glass); needs a translucent background to show. Experimental.
   - `foreground` (`LNV_PROP_FOREGROUND`): `Color` default=`"#1A1D21FF"` [flags=inherits,bindable,animatable] — Inherited foreground text and icon color.
   - `fontFamily` (`LNV_PROP_FONT_FAMILY`): `String` default=`""` [flags=inherits,bindable] — Inherited font family list (empty = system UI font).
   - `fontSize` (`LNV_PROP_FONT_SIZE`): `Float` default=`14.0` [min=1.0; max=512.0; flags=inherits,bindable,animatable] — Inherited font size in DIP.
@@ -173,6 +176,8 @@ Source: `include/lunivect/core/base.h`
 ### CommandPalette (`LNV_WIDGET_COMMAND_PALETTE` = 44)
 - Base: `Control` | Category: `advanced` | Content: `multiple` | Focusable: `false` | Abstract: `false`
 - Summary: Command palette overlay with multi-field fuzzy matching and async query cancellation.
+- Own properties:
+  - `cornerRadius` (`LNV_PROP_CORNER_RADIUS`): `CornerRadii` default=`8` [flags=bindable,animatable] — Corner radii (DIP).
 - States: `hover`, `pressed`, `focused`, `focusVisible`, `disabled`
 
 ### Dialog (`LNV_WIDGET_DIALOG` = 27)
@@ -626,6 +631,14 @@ Source: `include/lunivect/core/base.h`
 - `border.thin` (`Thickness`): `1`
 - `control.height` (`Length`): `"28dp"`
 - `control.padding` (`Thickness`): `[12, 4, 12, 4]`
+- `shadow.1` (`Shadows`): `[{"y": 1, "blur": 2, "color": "#00000047"}, {"blur": 2, "color": "#0000003D"}]`
+- `shadow.2` (`Shadows`): `[{"y": 3, "blur": 8, "color": "#00000052"}, {"blur": 2, "color": "#0000003D"}]`
+- `shadow.3` (`Shadows`): `[{"y": 6, "blur": 16, "color": "#0000005C"}, {"blur": 3, "color": "#00000047"}]`
+- `shadow.4` (`Shadows`): `[{"y": 10, "blur": 28, "color": "#00000066"}, {"blur": 4, "color": "#00000047"}]`
+- `shadow.5` (`Shadows`): `[{"y": 18, "blur": 48, "color": "#00000075"}, {"blur": 6, "color": "#00000052"}]`
+- `material.popup` (`Filters`): `[]`
+- `material.dialog` (`Filters`): `[]`
+- `material.acrylic` (`Filters`): `[{"type": "blur", "sigma": 20}, {"type": "saturate", "amount": 1.25}, {"type": "noise", "amount": 0.02}]`
 
 ### High Contrast (`highContrast`)
 - `window.background` (`Color`): `"#000000FF"`
@@ -665,6 +678,14 @@ Source: `include/lunivect/core/base.h`
 - `border.thin` (`Thickness`): `2`
 - `control.height` (`Length`): `"28dp"`
 - `control.padding` (`Thickness`): `[10, 4, 10, 4]`
+- `shadow.1` (`Shadows`): `[]`
+- `shadow.2` (`Shadows`): `[]`
+- `shadow.3` (`Shadows`): `[]`
+- `shadow.4` (`Shadows`): `[]`
+- `shadow.5` (`Shadows`): `[]`
+- `material.popup` (`Filters`): `[]`
+- `material.dialog` (`Filters`): `[]`
+- `material.acrylic` (`Filters`): `[]`
 
 ### Default Light (`light`)
 - `window.background` (`Color`): `"#F2F4F8FF"`
@@ -704,6 +725,14 @@ Source: `include/lunivect/core/base.h`
 - `border.thin` (`Thickness`): `1`
 - `control.height` (`Length`): `"28dp"`
 - `control.padding` (`Thickness`): `[12, 4, 12, 4]`
+- `shadow.1` (`Shadows`): `[{"y": 1, "blur": 2, "color": "#0000001F"}, {"blur": 2, "color": "#0000001A"}]`
+- `shadow.2` (`Shadows`): `[{"y": 3, "blur": 8, "color": "#00000024"}, {"blur": 2, "color": "#0000001A"}]`
+- `shadow.3` (`Shadows`): `[{"y": 6, "blur": 16, "color": "#00000029"}, {"blur": 3, "color": "#0000001F"}]`
+- `shadow.4` (`Shadows`): `[{"y": 10, "blur": 28, "color": "#0000002E"}, {"blur": 4, "color": "#0000001F"}]`
+- `shadow.5` (`Shadows`): `[{"y": 18, "blur": 48, "color": "#00000038"}, {"blur": 6, "color": "#00000024"}]`
+- `material.popup` (`Filters`): `[]`
+- `material.dialog` (`Filters`): `[]`
+- `material.acrylic` (`Filters`): `[{"type": "blur", "sigma": 20}, {"type": "saturate", "amount": 1.25}, {"type": "noise", "amount": 0.02}]`
 
 ## Public C API Signatures
 
@@ -1694,6 +1723,7 @@ LNV_API void lnv_canvas_stroke_arc(LnvCanvas *canvas, LnvVec2 center, float radi
 LNV_API void lnv_canvas_stroke_line(LnvCanvas *canvas, LnvVec2 from, LnvVec2 to, const LnvStroke *stroke, const LnvPaint *paint);;
 LNV_API void lnv_canvas_stroke_polyline(LnvCanvas *canvas, const LnvVec2 *points, uint32_t count, const LnvStroke *stroke, const LnvPaint *paint);;
 LNV_API void lnv_canvas_draw_box_shadow(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii, const LnvBoxShadow *shadow);;
+LNV_API void lnv_canvas_draw_inset_shadow(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii, const LnvBoxShadow *shadow);;
 LNV_API void lnv_canvas_fill_path(LnvCanvas *canvas, const LnvPathData *path, LnvFillRule rule, const LnvPaint *paint);;
 LNV_API void lnv_canvas_stroke_path(LnvCanvas *canvas, const LnvPathData *path, const LnvStroke *stroke, const LnvPaint *paint);;
 LNV_API LnvResult lnv_render2d_shader_create(LnvRender2D *render2d, const LnvRender2DShaderDesc *desc, LnvRender2DShader *out_shader);;
@@ -1835,7 +1865,7 @@ LNV_API size_t lnv_text_prev_word(const char *text, size_t len, size_t offset, c
 
 Headers: `lunivect/ui.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h`
 
-Types: `LnvUi`, `LnvTheme`, `LnvStore`, `LnvNode`, `LnvCommand`, `LnvSubscription`, `LnvWidgetClassId`, `LnvPropId`, `LnvUiEventType`, `LnvViewportId`, `LnvUiViewportMetrics`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvSemanticId`, `LnvLiveRegion`, `LnvSemanticFlags`, `LnvSemanticInfo`, `LnvSemanticEventKind`, `LnvSemanticEvent`, `LnvSemanticObserverFn`, `LnvSemanticEventV2`, `LnvSemanticObserverV2Fn`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvUiStringId`, `LnvUiStringEntry`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvVideoSubtitleSpan`, `LnvVideoSubtitleCue`, `LnvSafeAreaMode`, `LnvUiSafeInsets`, `LnvTextRange`, `LnvToastSeverity`, `LnvToastEventArgs`, `LnvToastDesc`, `LnvRichTextStyleFlags`, `LnvRichTextSpan`, `LnvRichTextLinkFn`, `LnvTreeModel`, `LnvTreeChange`, `LnvTreeModelChangedFn`, `LnvTreeModelVtbl`, `LnvTreeViewDelegate`, `LnvSortDirection`, `LnvTableColumnDesc`, `LnvTableCellDelegate`, `LnvTableSortRequestArgs`, `LnvTableSortCmpFn`, `LnvTableSortDoneFn`, `LnvTableColumnState`, `LnvPropertySource`, `LnvPropertyEntry`, `LnvPropertySourceVtbl`, `LnvDockDropZone`, `LnvDockEventArgs`, `LnvDockPanelDesc`, `LnvUi`, `LnvMenuModel`, `LnvMenuModelItemKind`, `LnvMenuPlatformMask`, `LnvMenuModelItem`, `LnvCommandChangeFlags`, `LnvCommandListenerId`, `LnvCommandInfo`, `LnvCommandListenerFn`, `LnvIconKind`, `LnvIconFlags`, `LnvIconDesc`, `LnvKeyChord`, `LnvKeybindingOrigin`, `LnvKeyConflictKind`, `LnvKeybindingConflict`, `LnvKeyChordCancelReason`, `LnvKeyChordEventArgs`, `LnvToolBarItemKind`, `LnvToolBarDisplayMode`, `LnvToolBarItemDesc`, `LnvStatusSectionKind`, `LnvStatusSectionAlign`, `LnvStatusSectionDesc`, `LnvPaletteProviderId`, `LnvPaletteQuery`, `LnvTextByteSpan`, `LnvPaletteItem`, `LnvPaletteQueryFn`, `LnvPaletteExecuteFn`, `LnvPaletteProviderDesc`
+Types: `LnvUi`, `LnvTheme`, `LnvStore`, `LnvNode`, `LnvCommand`, `LnvSubscription`, `LnvWidgetClassId`, `LnvPropId`, `LnvUiEventType`, `LnvViewportId`, `LnvUiViewportMetrics`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvUiShadow`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvSemanticId`, `LnvLiveRegion`, `LnvSemanticFlags`, `LnvSemanticInfo`, `LnvSemanticEventKind`, `LnvSemanticEvent`, `LnvSemanticObserverFn`, `LnvSemanticEventV2`, `LnvSemanticObserverV2Fn`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvUiStringId`, `LnvUiStringEntry`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvVideoSubtitleSpan`, `LnvVideoSubtitleCue`, `LnvSafeAreaMode`, `LnvUiSafeInsets`, `LnvTextRange`, `LnvToastSeverity`, `LnvToastEventArgs`, `LnvToastDesc`, `LnvRichTextStyleFlags`, `LnvRichTextSpan`, `LnvRichTextLinkFn`, `LnvTreeModel`, `LnvTreeChange`, `LnvTreeModelChangedFn`, `LnvTreeModelVtbl`, `LnvTreeViewDelegate`, `LnvSortDirection`, `LnvTableColumnDesc`, `LnvTableCellDelegate`, `LnvTableSortRequestArgs`, `LnvTableSortCmpFn`, `LnvTableSortDoneFn`, `LnvTableColumnState`, `LnvPropertySource`, `LnvPropertyEntry`, `LnvPropertySourceVtbl`, `LnvDockDropZone`, `LnvDockEventArgs`, `LnvDockPanelDesc`, `LnvUi`, `LnvMenuModel`, `LnvMenuModelItemKind`, `LnvMenuPlatformMask`, `LnvMenuModelItem`, `LnvCommandChangeFlags`, `LnvCommandListenerId`, `LnvCommandInfo`, `LnvCommandListenerFn`, `LnvIconKind`, `LnvIconFlags`, `LnvIconDesc`, `LnvKeyChord`, `LnvKeybindingOrigin`, `LnvKeyConflictKind`, `LnvKeybindingConflict`, `LnvKeyChordCancelReason`, `LnvKeyChordEventArgs`, `LnvToolBarItemKind`, `LnvToolBarDisplayMode`, `LnvToolBarItemDesc`, `LnvStatusSectionKind`, `LnvStatusSectionAlign`, `LnvStatusSectionDesc`, `LnvPaletteProviderId`, `LnvPaletteQuery`, `LnvTextByteSpan`, `LnvPaletteItem`, `LnvPaletteQueryFn`, `LnvPaletteExecuteFn`, `LnvPaletteProviderDesc`
 
 ```c
 LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);;
@@ -1915,6 +1945,8 @@ LNV_API void lnv_theme_release(LnvTheme *theme);;
 LNV_API LnvResult lnv_theme_token(const LnvTheme *theme, const char *name, LnvValue *out_value);;
 LNV_API LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme);;
 LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme);;
+LNV_API LnvResult lnv_ui_set_reduced_transparency(LnvUi *ui, bool reduced);;
+LNV_API bool lnv_ui_reduced_transparency(const LnvUi *ui);;
 LNV_API LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event);;
 LNV_API LnvResult lnv_node_on(LnvUi *ui, LnvNode node, LnvUiEventType type, uint32_t flags, LnvUiHandlerFn fn, void *user, LnvSubscription *out_sub);;
 LNV_API void lnv_ui_unsubscribe(LnvUi *ui, LnvSubscription sub);;

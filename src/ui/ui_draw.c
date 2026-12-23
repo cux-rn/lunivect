@@ -52,6 +52,45 @@ static bool lnv_uidraw_radii_nonzero_(LnvCornerRadii r)
     return r.top_left > 0.0f || r.top_right > 0.0f || r.bottom_right > 0.0f || r.bottom_left > 0.0f;
 }
 
+void lnv_uidraw_push_clip_(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii)
+{
+    /* A round clip inside another one takes a layer. Rather square corners than none of the UI. */
+    if (lnv_uidraw_radii_nonzero_(radii) && lnv_r2d_canvas_layer_depth_(canvas) < LNV_CANVAS_MAX_LAYER_DEPTH) {
+        lnv_canvas_push_clip_rounded_rect(canvas, rect, radii);
+    } else {
+        lnv_canvas_push_clip_rect(canvas, rect);
+    }
+}
+
+bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf)
+{
+    const LnvUiPropEntry_ *pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM);
+    LnvValue tv;
+    *out_xf = lnv_mat3_translate(n->layout.bounds.x, n->layout.bounds.y);
+    if (pt == NULL || (n->first_anim_slot == LNV_UI_ANIM_SLOT_NONE && n->own_prop_count == 0u && n->style_set == NULL)) {
+        return false;
+    }
+    (void)lnv_uiprop_eval_(ui, n, pt, &tv);
+    if (tv.type == LNV_VALUE_TRANSFORM &&
+        !(tv.u.transform.m[0] == 1.0f && tv.u.transform.m[1] == 0.0f && tv.u.transform.m[3] == 0.0f &&
+          tv.u.transform.m[4] == 1.0f && tv.u.transform.m[6] == 0.0f && tv.u.transform.m[7] == 0.0f)) {
+        LnvVec2 orig = lnv_vec2(0.5f, 0.5f);
+        const LnvUiPropEntry_ *porg = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM_ORIGIN);
+        float ox, oy;
+        if (porg != NULL) {
+            LnvValue ogv;
+            (void)lnv_uiprop_eval_(ui, n, porg, &ogv);
+            if (ogv.type == LNV_VALUE_POINT) orig = ogv.u.vec2;
+        }
+        ox = orig.x * n->layout.bounds.w;
+        oy = orig.y * n->layout.bounds.h;
+        *out_xf = lnv_mat3_mul(lnv_mat3_translate(n->layout.bounds.x + ox, n->layout.bounds.y + oy),
+                               lnv_mat3_mul(tv.u.transform, lnv_mat3_translate(-ox, -oy)));
+        return true;
+    }
+    return false;
+}
+
 static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
 {
     uint32_t pushes = 0u;
@@ -59,6 +98,7 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
     LnvRect local_r;
     LnvCornerRadii radii = lnv_corner_radii(0.0f);
     bool has_override;
+    uint8_t fx;
     const LnvUiClassEntry_ *cls;
     const LnvUiClassHooks_ *hooks;
 
@@ -76,42 +116,21 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
         }
     }
     if (opacity <= 0.0f) return;
+    fx = n->layout_cache.flags;
 
     /* 1. Push position & optional node transform around transformOrigin. */
     {
-        bool need_xform = (n->layout.bounds.x != 0.0f || n->layout.bounds.y != 0.0f);
-        LnvMat3 xf = lnv_mat3_translate(n->layout.bounds.x, n->layout.bounds.y);
-        if (has_override) {
-            const LnvUiPropEntry_ *pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM);
-            if (pt != NULL) {
-                LnvValue tv;
-                (void)lnv_uiprop_eval_(ui, n, pt, &tv);
-                if (tv.type == LNV_VALUE_TRANSFORM &&
-                    !(tv.u.transform.m[0] == 1.0f && tv.u.transform.m[1] == 0.0f && tv.u.transform.m[3] == 0.0f &&
-                      tv.u.transform.m[4] == 1.0f && tv.u.transform.m[6] == 0.0f && tv.u.transform.m[7] == 0.0f)) {
-                    LnvVec2 orig = lnv_vec2(0.5f, 0.5f);
-                    const LnvUiPropEntry_ *porg = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM_ORIGIN);
-                    float ox, oy;
-                    if (porg != NULL) {
-                        LnvValue ogv;
-                        (void)lnv_uiprop_eval_(ui, n, porg, &ogv);
-                        if (ogv.type == LNV_VALUE_POINT) orig = ogv.u.vec2;
-                    }
-                    ox = orig.x * n->layout.bounds.w;
-                    oy = orig.y * n->layout.bounds.h;
-                    xf = lnv_mat3_mul(lnv_mat3_translate(n->layout.bounds.x + ox, n->layout.bounds.y + oy),
-                                      lnv_mat3_mul(tv.u.transform, lnv_mat3_translate(-ox, -oy)));
-                    need_xform = true;
-                }
-            }
-        }
-        if (need_xform) {
+        LnvMat3 xf;
+        if (lnv_uidraw_node_xform_(ui, n, &xf) || n->layout.bounds.x != 0.0f || n->layout.bounds.y != 0.0f) {
             lnv_canvas_push_transform(canvas, &xf);
             pushes++;
         }
     }
 
-    if (opacity < 1.0f) {
+    /* Everything of the node is one picture then, and the layer has the opacity. */
+    if ((fx & LNV_UI_HOT_FLAG_FILTER) != 0u && lnv_uifx_push_filter_(ui, canvas, n, opacity)) {
+        pushes++;
+    } else if (opacity < 1.0f) {
         lnv_canvas_push_opacity(canvas, opacity);
         pushes++;
     }
@@ -127,19 +146,19 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
         }
     }
 
+    /* Outside of the box, so before the node's own clip. */
+    if ((fx & LNV_UI_HOT_FLAG_SHADOW) != 0u) lnv_uifx_draw_shadows_(ui, canvas, n, local_r, radii, false);
+
     /* 2. Clip to border box when `clip` is enabled or on a container that clips by itself. */
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     hooks = cls != NULL ? cls->hooks : NULL;
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u || (hooks != NULL && hooks->clips_children)) {
-        if (lnv_uidraw_radii_nonzero_(radii)) {
-            lnv_canvas_push_clip_rounded_rect(canvas, local_r, radii);
-        } else {
-            lnv_canvas_push_clip_rect(canvas, local_r);
-        }
+        lnv_uidraw_push_clip_(canvas, local_r, radii);
         pushes++;
     }
 
     /* 3. Paint background & border decoration if present on this node. */
+    if ((fx & LNV_UI_HOT_FLAG_BACKDROP) != 0u) lnv_uifx_draw_backdrop_(ui, canvas, n, local_r, radii);
     if (has_override && local_r.w > 0.0f && local_r.h > 0.0f) {
         const LnvUiPropEntry_ *pbg = lnv_uireg_prop_by_id_(ui, LNV_PROP_BACKGROUND);
         if (pbg != NULL && lnv_uiprop_is_applicable_(ui, n, pbg)) {
@@ -154,6 +173,7 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
                 }
             }
         }
+        if ((fx & LNV_UI_HOT_FLAG_SHADOW) != 0u) lnv_uifx_draw_shadows_(ui, canvas, n, local_r, radii, true);
         {
             const LnvUiPropEntry_ *pbt = lnv_uireg_prop_by_id_(ui, LNV_PROP_BORDER_THICKNESS);
             const LnvUiPropEntry_ *pbc = lnv_uireg_prop_by_id_(ui, LNV_PROP_BORDER_BRUSH);

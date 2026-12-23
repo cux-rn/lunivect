@@ -4283,6 +4283,15 @@ static void test_host_system_prefs_and_helpers(void)
     a.known_mask = LNV_SYS_PREF_HIGH_CONTRAST_KNOWN;
     b.known_mask = LNV_SYS_PREF_HIGH_CONTRAST_KNOWN;
     LNV_CHECK(!lnv_system_prefs_equal_(&a, &b));
+    a = lnv_system_prefs_default();
+    b = lnv_system_prefs_default();
+    LNV_CHECK(!a.reduced_transparency);
+    a.reduced_transparency = true;
+    LNV_CHECK(lnv_system_prefs_equal_(&a, &b));
+    a.known_mask = b.known_mask = LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN;
+    LNV_CHECK(!lnv_system_prefs_equal_(&a, &b));
+    b.reduced_transparency = true;
+    LNV_CHECK(lnv_system_prefs_equal_(&a, &b));
     LNV_CHECK(strcmp(lnv_event_type_name(LNV_EVENT_SYSTEM_PREFS_CHANGED), "SYSTEM_PREFS_CHANGED") == 0);
 
     /* 3. Host backend without hook: caps_ex.system_prefs == false, untouched on UNSUPPORTED. */

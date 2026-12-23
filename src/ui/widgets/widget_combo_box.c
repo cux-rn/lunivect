@@ -1322,10 +1322,12 @@ static void lnv_wcb_refresh_row_styles_(LnvUi *ui, LnvNode combo_node, const Lnv
 
 static void lnv_wcb_sync_popup_theme_(LnvUi *ui, const LnvUiNode_ *cn, const LnvUiComboBoxState_ *st)
 {
-    LnvValue bgv, brv, tv;
+    const LnvTheme *th;
+    LnvValue bgv, brv, tv, fx;
     LnvColor8 bg, border, fg;
     if (cn == NULL || st->popup_node.id == 0u || lnv_ui_get_node_(ui, st->popup_node) == NULL) return;
-    bg = lnv_w_theme_color_(ui, cn, "color.surface.dialog",
+    th = lnv_uistyle_effective_theme_ext_(ui, cn);
+    bg = lnv_w_theme_color_(ui, cn, "color.surface.menu",
                             lnv_w_theme_color_(ui, cn, "color.surface",
                                                lnv_color8(0xFFu, 0xFFu, 0xFFu, 0xFFu)));
     border = lnv_w_theme_color_(ui, cn, "color.borderStrong",
@@ -1344,6 +1346,14 @@ static void lnv_wcb_sync_popup_theme_(LnvUi *ui, const LnvUiNode_ *cn, const Lnv
     tv.type = LNV_VALUE_THICKNESS;
     tv.u.thickness = lnv_thickness_all(1.0f);
     (void)lnv_node_set(ui, st->popup_node, LNV_PROP_BORDER_THICKNESS, &tv);
+    if (th == NULL || lnv_theme_token(th, "shadow.3", &fx) != LNV_OK || fx.type != LNV_VALUE_SHADOWS) {
+        fx = lnv_value_shadows(NULL, 0u);
+    }
+    (void)lnv_node_set(ui, st->popup_node, LNV_PROP_BOX_SHADOW, &fx);
+    if (th == NULL || lnv_theme_token(th, "material.popup", &fx) != LNV_OK || fx.type != LNV_VALUE_FILTERS) {
+        fx = lnv_value_filters(NULL, 0u);
+    }
+    (void)lnv_node_set(ui, st->popup_node, LNV_PROP_BACKDROP_FILTER, &fx);
     if (st->empty_node.id != 0u && lnv_ui_get_node_(ui, st->empty_node) != NULL) {
         LnvValue fgv;
         memset(&fgv, 0, sizeof(fgv));

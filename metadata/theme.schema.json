@@ -43,7 +43,7 @@
           "enum": [
             "Bool", "Int32", "Float", "Length", "Color", "String", "Enum", "Flags",
             "Thickness", "CornerRadii", "Size", "Point", "Transform2D", "Brush",
-            "Duration", "Easing", "Tracks"
+            "Duration", "Easing", "Tracks", "Shadows", "Filters"
           ]
         },
         "value": {}

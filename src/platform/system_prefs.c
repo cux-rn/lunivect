@@ -62,6 +62,10 @@ bool lnv_system_prefs_equal_(const LnvSystemPrefs *a, const LnvSystemPrefs *b)
     if ((a->known_mask & LNV_SYS_PREF_REDUCED_MOTION_KNOWN) != 0u && a->reduced_motion != b->reduced_motion) {
         return false;
     }
+    if ((a->known_mask & LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN) != 0u &&
+        a->reduced_transparency != b->reduced_transparency) {
+        return false;
+    }
     if ((a->known_mask & LNV_SYS_PREF_ACCENT_COLOR_KNOWN) != 0u) {
         if (a->accent_color.r != b->accent_color.r ||
             a->accent_color.g != b->accent_color.g ||

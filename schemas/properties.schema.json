@@ -30,9 +30,11 @@
     "allowClose",
     "allowFloating",
     "autoHideOnNativeAppMenu",
+    "backdropFilter",
     "background",
     "borderBrush",
     "borderThickness",
+    "boxShadow",
     "checkable",
     "checked",
     "clip",
@@ -51,6 +53,7 @@
     "editable",
     "enabled",
     "estimatedItemExtent",
+    "filter",
     "filterText",
     "filterable",
     "fit",
@@ -526,6 +529,19 @@
         "semantics"
       ]
     },
+    "backdropFilter": {
+      "id": 159,
+      "owner": "Control",
+      "type": "Filters",
+      "default": [],
+      "attached": false,
+      "inherits": false,
+      "bindable": false,
+      "animatable": true,
+      "affects": [
+        "render"
+      ]
+    },
     "background": {
       "id": 12,
       "owner": "Control",
@@ -563,6 +579,19 @@
       "animatable": true,
       "affects": [
         "measure",
+        "render"
+      ]
+    },
+    "boxShadow": {
+      "id": 160,
+      "owner": "Control",
+      "type": "Shadows",
+      "default": [],
+      "attached": false,
+      "inherits": false,
+      "bindable": false,
+      "animatable": true,
+      "affects": [
         "render"
       ]
     },
@@ -667,9 +696,9 @@
     },
     "cornerRadius": {
       "id": 20,
-      "owner": "Control",
+      "owner": "CommandPalette",
       "type": "CornerRadii",
-      "default": 0,
+      "default": 8,
       "attached": false,
       "inherits": false,
       "bindable": true,
@@ -854,6 +883,19 @@
         "arrange"
       ],
       "min": 1.0
+    },
+    "filter": {
+      "id": 161,
+      "owner": "Node",
+      "type": "Filters",
+      "default": [],
+      "attached": false,
+      "inherits": false,
+      "bindable": false,
+      "animatable": true,
+      "affects": [
+        "render"
+      ]
     },
     "filterText": {
       "id": 139,

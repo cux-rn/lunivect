@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Depends ONLY on Lunivect::Core (no UI / Render2D / Text / Animation headers).
- * Value type numeric codes match include/lunivect/ui.h LnvValueType (0..20) 1:1.
+ * Value type numeric codes match include/lunivect/ui.h LnvValueType (0..22) 1:1.
  */
 #ifndef LUNIVECT_LAYOUT_SCHEMA_H
 #define LUNIVECT_LAYOUT_SCHEMA_H
@@ -16,7 +16,7 @@
 
 LNV_EXTERN_C_BEGIN
 
-/* Mirror of include/lunivect/ui.h LnvValueType (0..20) for zero-graphics compilation. */
+/* Mirror of include/lunivect/ui.h LnvValueType (0..22) for zero-graphics compilation. */
 typedef uint32_t LnvlSchemaValType;
 #define LNVL_VTYPE_NONE         0u
 #define LNVL_VTYPE_BOOL         1u
@@ -39,6 +39,8 @@ typedef uint32_t LnvlSchemaValType;
 #define LNVL_VTYPE_NODE         18u
 #define LNVL_VTYPE_COMMAND      19u
 #define LNVL_VTYPE_TRACKS       20u
+#define LNVL_VTYPE_SHADOWS      21u
+#define LNVL_VTYPE_FILTERS      22u
 
 /* Mirror of LnvContentModel (ui.h). */
 typedef uint8_t LnvlSchemaContentModel;

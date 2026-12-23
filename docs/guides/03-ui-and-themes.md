@@ -37,6 +37,71 @@ if (lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, &opts, &theme) == LNV_
 - 样式值通过共享解析缓存挂载到节点，悬停（hover）/ 按下（pressed）仅切换指针，稳态零堆分配；
 - 附加属性（如 `LNV_PROP_GRID_ROW`、`LNV_PROP_DOCK_SIDE`）可在节点挂入父树前或挂入后任意顺序设置。
 
+### 阴影、滤镜与毛玻璃
+
+三个属性，默认都是空的，不设就不花钱：
+
+| 属性 | 用在 | 作用 |
+| :--- | :--- | :--- |
+| `boxShadow` | 所有控件 | 最多 8 层朝外或朝内的阴影，第一层在最上面 |
+| `backdropFilter` | 所有控件 | 对控件背后已经画好的内容做滤镜，`background` 半透明地盖在上面 |
+| `filter` | 所有节点 | 把整个子树先画成一张图，再做滤镜（模糊、去色、描边、投影……），`opacity` 也作用在这张图上 |
+
+内置主题带五级阴影 `shadow.1`～`shadow.5`（卡片、悬停的卡片、菜单和提示、命令面板和 Toast、对话框）和毛玻璃配方 `material.acrylic`；高对比度主题里它们是空的。菜单、下拉列表、提示、命令面板、Toast、对话框默认就有阴影。
+
+#### 菜单改成毛玻璃
+
+毛玻璃要把背后再画一遍，所以默认不开。在自己的主题里覆盖两个令牌，菜单、下拉列表、提示和命令面板就都变成毛玻璃，不用逐个控件设置：
+
+```lnvl
+--! lnvl 1
+{ Theme;
+    name = "Glass";
+    base = "dark";
+    tokens = {
+        ["material.popup"] = {
+            { type = "blur", sigma = 20 },
+            { type = "saturate", amount = 1.25 },
+            { type = "noise", amount = 0.02 },
+        },
+        ["color.surface.menu"] = "#1E2430A0",
+    };
+}
+```
+
+- 背景必须半透明，否则玻璃画了也看不见。
+- 用户在系统里打开“减少透明效果”时（Windows、macOS），`Lunivect::App` 会让所有 `backdropFilter` 退成不透明的底；自己管理 `LnvUi` 时调用 `lnv_ui_set_reduced_transparency`。应用一定要保留玻璃的话，建好窗口以后和收到 `LNV_EVENT_SYSTEM_PREFS_CHANGED` 时把它设回 `false`。
+- 毛玻璃只看得到同一张画布上、在它之前画的内容。父节点有 `filter` 时，只看得到父节点里面的。
+- `filter` 一层套一层最多 6 层，再深的不生效，内容照画，并记一次警告日志。应用自己在画布上开的图层、一层套一层的圆角裁剪也占层数。
+
+#### 悬停时抬起的卡片
+
+两级阴影加一段过渡。朝外的阴影画在边框盒外面，不受自己的 `clip` 影响，但会被祖先裁掉，所以滚动区里的卡片四周要留出空隙：
+
+```lnvl
+--! lnvl 1
+{ Theme;
+    name = "Cards";
+    base = "light";
+    rules = {
+        ["Panel.card"] = { boxShadow = theme "shadow.1" },
+        ["Panel.card:hover"] = {
+            boxShadow = theme "shadow.2",
+            transition = { duration = 120, easing = "easeOut" },
+        },
+    };
+}
+```
+
+阴影一层对一层地过渡，层数不同时多出来的那层淡入或淡出。滤镜要两边的种类和顺序相同才能过渡，否则直接换；一边是空的时候从“没有效果”开始。C 里同样可以：
+
+```c
+LnvNode card = lnv_ui_find(ui, lnv_ui_root(ui), "card");
+LnvUiShadow lift = { { 0.0f, 6.0f }, 18.0f, 0.0f, { 0u, 0u, 0u, 60u }, 0u };
+LnvValue v = lnv_value_shadows(&lift, 1u);
+(void)lnv_node_set(ui, card, LNV_PROP_BOX_SHADOW, &v); /* 数组会被复制 */
+```
+
 ## 3.3 命令、快捷键与弹出层
 
 - 通过 `lnv_ui_command_create` 注册命名命令与快捷键，通过 `lnv_ui_find_command(ui, "window.close", scope, &cmd)` 按作用域链查找（`Lunivect::App` 自动注册 `window.minimize` / `window.maximize` / `window.close`）；

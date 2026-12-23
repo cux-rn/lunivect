@@ -148,6 +148,14 @@ typedef struct LnvUiStoredVal_ {
             LnvGridTrack *view;  /* materialized public view for zero-alloc lnv_node_get */
             uint32_t count;
         } tracks;
+        struct {
+            LnvUiShadow *items;  /* NULL if count is 0 */
+            uint32_t count;
+        } shadows;
+        struct {
+            LnvFilterOp *items;
+            uint32_t count;
+        } filters;
     } u;
 } LnvUiStoredVal_;
 
@@ -303,6 +311,9 @@ typedef struct LnvUiStyleSet_ {
 #define LNV_UI_HOT_FLAG_CLIP 0x02u
 #define LNV_UI_HOT_FLAG_HIT_TEST 0x04u
 #define LNV_UI_HOT_FLAG_MIRROR 0x08u
+#define LNV_UI_HOT_FLAG_FILTER 0x10u     /* the lists that are in effect are not empty (ui_effects.c) */
+#define LNV_UI_HOT_FLAG_SHADOW 0x20u
+#define LNV_UI_HOT_FLAG_BACKDROP 0x40u
 
 typedef struct LnvUiHotLayout_ {
     LnvLength width;
@@ -383,6 +394,12 @@ typedef struct LnvUiNode_ {
 
 /* ==== Animation Binding Slot (Reusable Pool Owns Animated Values, Zero Node Footprint) ======= */
 
+/* The ends of an animation between two lists, with as many items on either side (ui_effects.c). The driver only
+ * moves a number from 0 to 1. */
+typedef struct LnvUiFxAnim_ {
+    LnvUiStoredVal_ from, to;
+} LnvUiFxAnim_;
+
 typedef struct LnvUiAnimSlot_ {
     bool active;                 /* currently ticking on LnvAnimDriver */
     bool holding;                /* finished with FILL_FORWARDS/BOTH; value retained until cancel/replace */
@@ -396,6 +413,7 @@ typedef struct LnvUiAnimSlot_ {
     LnvLengthUnit length_unit;   /* DP or PX when prop_type == LNV_VALUE_LENGTH */
     LnvAnimFillMode fill_mode;
     LnvUiStoredVal_ current_val; /* animated value lives here, NOT on LnvUiNode_ */
+    LnvUiFxAnim_ *lists;         /* Shadows and Filters; current_val has its items from the start then */
     LnvAnimCallbackFn user_on_complete;
     LnvAnimCallbackFn user_on_cancel;
     void *user_data;
@@ -577,6 +595,7 @@ struct LnvUi {
     uint32_t style_set_bucket_cap;
     LnvVec style_scratch;        /* LnvUiStyleAccum_ (only used on style-set cache miss) */
     LnvVec style_diff_scratch;   /* LnvUiStyleDiff_ (reused across style swaps, 0 allocs) */
+    LnvVec style_diff_lists;     /* room for the lists that a diff has to keep, in units of LnvFilterOp */
     uint32_t subtree_theme_node_count; /* live nodes with non-NULL n->theme */
     bool style_gc_needed;        /* set on theme/subtree-theme/registry changes or stale set unref */
 
@@ -588,6 +607,8 @@ struct LnvUi {
     uint32_t read_only_depth;    /* lnv_ui_begin_read_only_ */
     struct LnvUiLate_ *late;     /* what lnv_ui_update has to do (ui_late.h); the newest is the first */
     struct LnvUiLate_ *late_now; /* what it is doing, in the order in which it came */
+    bool reduced_transparency;   /* lnv_ui_set_reduced_transparency */
+    uint8_t fx_logged;           /* LNV_UIFX_LOGGED_*: said once per UI (ui_effects.c) */
     /* Re-entrancy rules (RFC-0011 §2; T5-QA-01). User and widget code may call back into the UI and destroy
        nodes, cancel bindings, or grow internal arrays. Therefore:
        1. Every call into user or widget code runs with callback_depth raised. While it is > 0, lnv_node_destroy
@@ -883,8 +904,12 @@ extern const LnvMetaBuiltinTheme_ lnv_meta_builtin_themes_[];
 extern const uint32_t lnv_meta_builtin_theme_count_;
 #endif
 
-/* Cross-module internal helper from Lunivect::Render2D (same UI -> Render2D edge). */
+/* Cross-module internal helpers from Lunivect::Render2D (same UI -> Render2D edge). */
 extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
+extern uint32_t lnv_r2d_canvas_layer_depth_(const LnvCanvas *c);   /* of LNV_CANVAS_MAX_LAYER_DEPTH; clips count too */
+extern bool lnv_r2d_has_filters_(void);                            /* false: built with LNV_RENDER2D_FILTERS=OFF */
+extern LnvResult lnv_r2d_filter_check_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t count, uint32_t *out_index,
+                                       const char **out_why);
 
 /* ==== Internal Helpers Across src/ui/ ======================================================== */
 
@@ -946,7 +971,7 @@ const char *lnv_uival_str_cstr_(const LnvUiStrPool_ *pool, uint32_t id, size_t *
 char *lnv_uival_strdup_(const LnvAllocator *alloc, const char *s, size_t len);
 void lnv_uival_strfree_(const LnvAllocator *alloc, char *s);
 
-LnvResult lnv_uival_validate_(const LnvUiPropEntry_ *prop, const LnvValue *val);
+LnvResult lnv_uival_validate_(const LnvUi *ui, const LnvUiPropEntry_ *prop, const LnvValue *val);
 LnvResult lnv_uival_copy_in_(LnvUi *ui, const LnvValue *src, LnvUiStoredVal_ *dst);
 void lnv_uival_free_(LnvUi *ui, LnvUiStoredVal_ *v);
 void lnv_uival_materialize_(const LnvUi *ui, const LnvUiStoredVal_ *src, LnvValue *dst);
@@ -956,6 +981,31 @@ bool lnv_uival_to_anim_(const LnvValue *src, LnvAnimValue *out_anim, LnvLengthUn
 void lnv_uival_from_anim_(LnvValueType prop_type, LnvLengthUnit unit, const LnvAnimValue *src, LnvValue *dst);
 bool lnv_uival_utf8_valid_(const char *s, size_t len);
 LnvResult lnv_uival_validate_raw_(const LnvValue *val);
+
+/* ui_effects.c */
+LnvResult lnv_uifx_validate_(const LnvUi *ui, const LnvValue *val);   /* SHADOWS or FILTERS; `ui` may be NULL */
+bool lnv_uifx_equals_(const LnvValue *a, const LnvValue *b);          /* two lists of the same type */
+/* Prepare an animation between two lists; `out_val` gets the buffer that every step writes to, so that a frame
+ * allocates nothing. LNV_ERR_UNSUPPORTED: there is nothing in between, the end applies at once. */
+LnvResult lnv_uifx_anim_create_(LnvUi *ui, const LnvValue *from, const LnvValue *to, LnvUiFxAnim_ **out,
+                                LnvUiStoredVal_ *out_val);
+void lnv_uifx_anim_free_(LnvUi *ui, LnvUiFxAnim_ *fx);   /* NULL is fine */
+void lnv_uifx_anim_step_(const LnvUiFxAnim_ *fx, float t, LnvUiStoredVal_ *val);
+/* Draw what the hot flags of `n` announce. The node's transform is on the canvas, `box` is its border box. */
+bool lnv_uifx_push_filter_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, float opacity);   /* true: a layer to pop */
+void lnv_uifx_draw_shadows_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii, bool inset);
+/* For a card that a widget draws by itself, without a node of its own: what the tokens of the theme say. `shadow` and
+ * `material` may be NULL. */
+void lnv_uifx_draw_card_ground_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, const char *shadow, const char *material,
+                                LnvRect box, LnvCornerRadii radii);
+void lnv_uifx_draw_backdrop_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii);
+
+/* ui_draw.c */
+/* From the coordinates of `n` to its parent's; false: only a move by the origin of its bounds. */
+bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf);
+/* Always one clip to pop. The corners stay square if the canvas has no layer left for round ones: widgets clip with
+ * this, or a deep tree would lose the whole frame. In a rotated subtree square ones need a layer as well (KI-2012). */
+void lnv_uidraw_push_clip_(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii);
 
 /* ui_registry.c */
 LnvResult lnv_uireg_init_(LnvUi *ui);

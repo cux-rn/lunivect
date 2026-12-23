@@ -508,6 +508,171 @@ static void run_primitives(LnvGpuBackend backend)
     r2d_fx_destroy(&f);
 }
 
+/* ---- 2b. Shadows inside a shape (T6-FX-10a, RFC-0029 §6.4.3) ---------------------------------- */
+
+/* Red channel of `shadow` (white) drawn inside `rect` on black. */
+static bool r2d_inset_px(R2dFx *f, float scale, LnvRect rect, LnvCornerRadii radii, const LnvBoxShadow *shadow,
+                         float opacity, unsigned char *px)
+{
+    LnvRender2DTarget t = r2d_target(f, lnv_color8(0, 0, 0, 255), scale);
+    LnvCanvas *c = NULL;
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f->dev, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f->r2d, &t, &c), LNV_OK);
+    lnv_canvas_push_opacity(c, opacity);
+    lnv_canvas_draw_inset_shadow(c, rect, radii, shadow);
+    lnv_canvas_pop(c);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f->r2d, c, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f->dev), LNV_OK);
+    return r2d_readback(f, px);
+}
+
+static int r2d_red(const unsigned char *px, uint32_t x, uint32_t y) { return (int)px[(y * R2D_SZ + x) * 4u]; }
+
+static void run_inset_shadow(LnvGpuBackend backend)
+{
+    static unsigned char px[R2D_SZ * R2D_SZ * 4u];
+    const LnvRect rect = {16.0f, 24.0f, 96.0f, 64.0f};   /* x 16..111, y 24..87 */
+    const LnvCornerRadii square = {0.0f, 0.0f, 0.0f, 0.0f};
+    const LnvCornerRadii round = {16.0f, 16.0f, 16.0f, 16.0f};
+    LnvBoxShadow sh;
+    R2dFx f;
+    uint32_t x, y, outside;
+
+    if (!r2d_fx_init(&f, backend)) return;
+    memset(&sh, 0, sizeof(sh));
+    sh.color = lnv_color8(255, 255, 255, 255);
+
+    /* Spread narrows the opening: a hard ring 6 pixels wide, and nothing outside. */
+    sh.spread = 6.0f;
+    if (r2d_inset_px(&f, 1.0f, rect, square, &sh, 1.0f, px)) {
+        CHECK_PX_TOL(px, 16, 24, 255, 255, 255, 255, 0);
+        CHECK_PX_TOL(px, 21, 50, 255, 255, 255, 255, 0);
+        CHECK_PX_TOL(px, 22, 50, 0, 0, 0, 255, 0);
+        CHECK_PX_TOL(px, 105, 50, 0, 0, 0, 255, 0);
+        CHECK_PX_TOL(px, 106, 50, 255, 255, 255, 255, 0);
+        CHECK_PX_TOL(px, 21, 29, 255, 255, 255, 255, 0);
+        CHECK_PX_TOL(px, 22, 30, 0, 0, 0, 255, 0);       /* square corners stay square */
+        outside = 0u;
+        for (y = 0u; y < R2D_SZ; ++y) {
+            for (x = 0u; x < R2D_SZ; ++x) {
+                if ((x < 16u || x > 111u || y < 24u || y > 87u) && r2d_red(px, x, y) != 0) outside++;
+            }
+        }
+        LNV_CHECK_EQ_INT(outside, 0u);
+    }
+
+    /* An offset shifts the opening: a strip on the left and at the top. A negative spread takes the rest of it. */
+    sh.spread = 0.0f;
+    sh.offset = lnv_vec2(8.0f, 4.0f);
+    if (r2d_inset_px(&f, 1.0f, rect, square, &sh, 1.0f, px)) {
+        CHECK_PX_TOL(px, 23, 60, 255, 255, 255, 255, 0);
+        CHECK_PX_TOL(px, 24, 60, 0, 0, 0, 255, 0);
+        CHECK_PX_TOL(px, 60, 27, 255, 255, 255, 255, 0);
+        CHECK_PX_TOL(px, 60, 28, 0, 0, 0, 255, 0);
+        CHECK_PX_TOL(px, 111, 87, 0, 0, 0, 255, 0);
+    }
+    sh.spread = -5.0f;
+    if (r2d_inset_px(&f, 1.0f, rect, square, &sh, 1.0f, px)) {
+        CHECK_PX_TOL(px, 18, 60, 255, 255, 255, 255, 0);
+        CHECK_PX_TOL(px, 19, 60, 0, 0, 0, 255, 0);
+        CHECK_PX_TOL(px, 19, 24, 0, 0, 0, 255, 0);       /* the opening is above the top edge, corner included */
+        CHECK_PX_TOL(px, 60, 24, 0, 0, 0, 255, 0);
+    }
+
+    /* Blurred: half at the edge, falling to exactly nothing inside, for square and for round corners. */
+    sh.offset = lnv_vec2(0.0f, 0.0f);
+    sh.spread = 0.0f;
+    sh.blur = 12.0f;
+    {
+        int k, r;
+        for (k = 0; k < 2; ++k) {
+            if (!r2d_inset_px(&f, 1.0f, rect, k == 0 ? square : round, &sh, 1.0f, px)) continue;
+            r = r2d_red(px, 16, 56);
+            if (r <= 105 || r >= 130) lnv_test_failf(__FILE__, __LINE__, "edge %d", r);
+            for (x = 17u; x < 40u; ++x) LNV_CHECK(r2d_red(px, x, 56) <= r2d_red(px, x - 1u, 56));
+            LNV_CHECK_EQ_INT(r2d_red(px, 24, 56), r2d_red(px, 103, 56));
+            for (x = 36u; x < 92u; ++x) LNV_CHECK_EQ_INT(r2d_red(px, x, 56), 0);
+            LNV_CHECK_EQ_INT(r2d_red(px, 15, 56), 0);
+            LNV_CHECK_EQ_INT(r2d_red(px, 60, 23), 0);
+            r = r2d_red(px, 17, 25);
+            if (k == 0 ? r <= 150 : r != 0) lnv_test_failf(__FILE__, __LINE__, "corner %d", r);   /* outside of the round one */
+        }
+    }
+
+    /* Round corners of the opening shrink with it: radius 16 less 6 is 10, around (32, 40). */
+    sh.blur = 0.0f;
+    sh.spread = 6.0f;
+    if (r2d_inset_px(&f, 1.0f, rect, round, &sh, 1.0f, px)) {
+        CHECK_PX_TOL(px, 24, 32, 255, 255, 255, 255, 1);     /* 10.6 from (32, 40): in the ring */
+        CHECK_PX_TOL(px, 26, 34, 0, 0, 0, 255, 1);           /* 7.8 from it: in the opening */
+        CHECK_PX_TOL(px, 17, 25, 0, 0, 0, 255, 0);           /* outside of the shape */
+    }
+
+    /* No opening left: the whole shape, and only it. */
+    sh.spread = 40.0f;
+    sh.blur = 8.0f;
+    if (r2d_inset_px(&f, 1.0f, rect, round, &sh, 1.0f, px)) {
+        CHECK_PX_TOL(px, 64, 56, 255, 255, 255, 255, 0);
+        CHECK_PX_TOL(px, 17, 25, 0, 0, 0, 255, 0);
+        CHECK_PX_TOL(px, 113, 56, 0, 0, 0, 255, 0);
+    }
+
+    /* DIP: the same at 150 %, and the canvas' opacity applies. */
+    sh.spread = 6.0f;
+    sh.blur = 0.0f;
+    if (r2d_inset_px(&f, 1.5f, lnv_rect(8.0f, 8.0f, 60.0f, 40.0f), square, &sh, 0.5f, px)) {
+        CHECK_PX_TOL(px, 12, 40, 128, 128, 128, 255, 1);     /* 12..101 x 12..71, the ring is 9 wide */
+        CHECK_PX_TOL(px, 20, 40, 128, 128, 128, 255, 1);
+        CHECK_PX_TOL(px, 21, 40, 0, 0, 0, 255, 0);
+        CHECK_PX_TOL(px, 11, 40, 0, 0, 0, 255, 0);
+    }
+
+    /* One batch with the shapes around it, and no extra pass. */
+    {
+        LnvRender2DTarget t = r2d_target(&f, lnv_color8(0, 0, 0, 255), 1.0f);
+        LnvPaint blue = lnv_paint_solid(lnv_color8(0, 0, 255, 255));
+        LnvRender2DStats st;
+        LnvCanvas *c = NULL;
+        memset(&st, 0, sizeof(st));
+        st.size = (uint32_t)sizeof(st);
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_box_shadow(c, rect, round, &sh);
+        lnv_canvas_fill_rounded_rect(c, rect, round, &blue);
+        lnv_canvas_draw_inset_shadow(c, rect, round, &sh);
+        lnv_canvas_fill_rect(c, lnv_rect(40.0f, 40.0f, 8.0f, 8.0f), &blue);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        lnv_render2d_stats(f.r2d, &st);
+        LNV_CHECK_EQ_INT(st.batches, 1u);
+        LNV_CHECK_EQ_INT(st.layers, 0u);
+    }
+
+    /* The errors of lnv_canvas_draw_box_shadow. */
+    {
+        LnvRender2DTarget t = r2d_target(&f, lnv_color8(0, 0, 0, 255), 1.0f);
+        int k;
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        for (k = 0; k < 6; ++k) {
+            LnvCanvas *c = NULL;
+            LnvBoxShadow bad = sh;
+            LnvRect r = rect;
+            const LnvBoxShadow *arg = &bad;
+            if (k == 0) arg = NULL;
+            if (k == 1) bad.blur = -1.0f;
+            if (k == 2) bad.offset.y = (float)NAN;
+            if (k == 3) bad.spread = (float)INFINITY;
+            if (k == 4) r.w = (float)NAN;
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            lnv_canvas_draw_inset_shadow(c, r, square, arg);
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), k < 5 ? LNV_ERR_INVALID_ARGUMENT : LNV_OK);
+        }
+        lnv_canvas_draw_inset_shadow(NULL, rect, square, &sh);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+    }
+    r2d_fx_destroy(&f);
+}
+
 /* ---- 3. Pixel snapping at 1.25 and 1.5 DPI (RFC-0007 §Test plan) ----------------------------- */
 
 static void check_snapping_at_dpi(R2dFx *f, float dpi)
@@ -4943,6 +5108,7 @@ static void run_qa_audit_regressions(LnvGpuBackend backend)
 #define DEFINE_R2D_SUITE(name, backend_enum)                                          \
     static void r2d_##name##_validate(void) { run_validate(backend_enum); }           \
     static void r2d_##name##_primitives(void) { run_primitives(backend_enum); }       \
+    static void r2d_##name##_inset_shadow(void) { run_inset_shadow(backend_enum); }   \
     static void r2d_##name##_snapping(void) { run_pixel_snapping(backend_enum); }     \
     static void r2d_##name##_gradients(void) { run_gradients(backend_enum); }         \
     static void r2d_##name##_clip_blend(void) { run_clip_and_blend(backend_enum); }   \
@@ -4963,6 +5129,7 @@ static void run_qa_audit_regressions(LnvGpuBackend backend)
     LNV_TEST_SUITE(render2d_##name) = {                                               \
         {"render2d." #name ".validate", r2d_##name##_validate},                       \
         {"render2d." #name ".primitives", r2d_##name##_primitives},                   \
+        {"render2d." #name ".inset_shadow", r2d_##name##_inset_shadow},               \
         {"render2d." #name ".pixel_snapping", r2d_##name##_snapping},                 \
         {"render2d." #name ".gradients", r2d_##name##_gradients},                     \
         {"render2d." #name ".clip_and_blend", r2d_##name##_clip_blend},               \

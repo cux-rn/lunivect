@@ -8,6 +8,8 @@
   "content": "multiple",
   "focusable": false,
   "semantics": { "role": "dialog" },
-  "properties": [],
+  "properties": [
+    { "name": "cornerRadius", "type": "CornerRadii", "default": 8, "affects": ["render"], "bindable": true, "animatable": true, "doc": "Corner radii (DIP)." }
+  ],
   "states": ["hover", "pressed", "focused", "focusVisible", "disabled"]
 }
