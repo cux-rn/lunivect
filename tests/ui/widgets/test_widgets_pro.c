@@ -16156,7 +16156,7 @@ static void test_insets_wrapped_text(void)
         LNV_CHECK_OK(lnv_node_detach(g.f.ui, g.node));
         LNV_CHECK_OK(lnv_node_append(g.f.ui, outer, g.node));
         LNV_CHECK_OK(lnv_node_append(g.f.ui, g.f.root, outer));
-        LNV_CHECK_OK(lnv_node_set_length(g.f.ui, g.node, LNV_PROP_WIDTH, lnv_length_dp(k == 0u ? 160.0f : 160.0f + CI_L_ + CI_R_)));
+        LNV_CHECK_OK(lnv_node_set_length(g.f.ui, g.node, LNV_PROP_WIDTH, lnv_length_dp(k == 0u ? 150.0f : 150.0f + CI_L_ + CI_R_)));
         LNV_CHECK_OK(lnv_node_set_length(g.f.ui, g.node, LNV_PROP_HEIGHT, lnv_length(0.0f, LNV_UNIT_AUTO)));
         LNV_CHECK_OK(lnv_node_detach(g.f.ui, lnv_node_first_child(g.f.ui, g.node)));
         LNV_CHECK_OK(lnv_node_create(g.f.ui, LNV_WIDGET_TEXT, &t));
