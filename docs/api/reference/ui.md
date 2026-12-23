@@ -5108,6 +5108,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_SMOOTH_SCROLL 149u /* Bool · ListView, Menu, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
 #define LNV_PROP_SCROLL_BAR_STYLE 150u /* Enum · ListView, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
 #define LNV_PROP_CONTENT_INSETS 151u /* Thickness · ListView, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
+#define LNV_PROP_MIN_TILE_EXTENT 152u /* Float · ListView */
+#define LNV_PROP_CROSS_GAP 153u /* Float · ListView */
+#define LNV_PROP_TILE_ASPECT 154u /* Float · ListView */
 ```
 
 ### Built-in enum property values
