@@ -223,6 +223,11 @@ static void lnv_uianim_on_cancel_(const LnvAnimCallbackInfo *info, void *user)
 
     n = lnv_ui_get_node_(ui, slot->node);
     pe = lnv_uireg_prop_by_id_(ui, slot->prop_id);
+    if (n != NULL && pe != NULL && (n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
+        LnvValue old_eff;
+        (void)lnv_uiprop_eval_(ui, n, pe, &old_eff);
+        lnv_uiev_record_prop_change_(ui, n->self_handle, pe->id, &old_eff);
+    }
     lnv_uianim_unlink_slot_(ui, n, lnv_uianim_slot_index_(ui, slot));
     lnv_uianim_release_slot_val_(ui, slot);
     slot->active = false;
@@ -313,7 +318,8 @@ bool lnv_uianim_needs_frame_(const LnvUi *ui, int64_t *out_deadline_ns)
     return false;
 }
 
-static void lnv_uianim_cancel_matching_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool transitions_only, bool refresh)
+static void lnv_uianim_cancel_matching_skip_(LnvUi *ui, LnvNode node, LnvPropId prop_id,
+                                             bool transitions_only, bool refresh, uint32_t skip_slot)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     const LnvUiPropEntry_ *pe = refresh ? lnv_uireg_prop_by_id_(ui, prop_id) : NULL;
@@ -323,7 +329,8 @@ static void lnv_uianim_cancel_matching_(LnvUi *ui, LnvNode node, LnvPropId prop_
     while (*link != LNV_UI_ANIM_SLOT_NONE && *link < ui->anim_slots.count) {
         uint32_t idx = *link;
         LnvUiAnimSlot_ *s = LNV_VEC_AT(&ui->anim_slots, LnvUiAnimSlot_, idx);
-        if ((s->active || s->holding) && s->prop_id == prop_id && (!transitions_only || s->is_transition)) {
+        if (idx != skip_slot && (s->active || s->holding) && s->prop_id == prop_id &&
+            (!transitions_only || s->is_transition)) {
             LnvAnim ah = s->anim;
             bool was_active = s->active;
             *link = s->next_node_slot;
@@ -341,10 +348,15 @@ static void lnv_uianim_cancel_matching_(LnvUi *ui, LnvNode node, LnvPropId prop_
     }
 }
 
-/* Cancel any prior active or holding animation targeting the same (node, prop). */
-static void lnv_uianim_replace_existing_(LnvUi *ui, LnvNode node, LnvPropId prop_id)
+static void lnv_uianim_cancel_matching_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool transitions_only, bool refresh)
 {
-    lnv_uianim_cancel_matching_(ui, node, prop_id, false, false);
+    lnv_uianim_cancel_matching_skip_(ui, node, prop_id, transitions_only, refresh, LNV_UI_ANIM_SLOT_NONE);
+}
+
+/* Cancel any prior active or holding animation targeting the same (node, prop), skipping `skip_slot`. */
+static void lnv_uianim_replace_existing_(LnvUi *ui, LnvNode node, LnvPropId prop_id, uint32_t skip_slot)
+{
+    lnv_uianim_cancel_matching_skip_(ui, node, prop_id, false, false, skip_slot);
 }
 
 void lnv_uianim_cancel_transition_(LnvUi *ui, LnvNode node, LnvPropId prop_id)
@@ -393,7 +405,6 @@ static LnvResult lnv_uianim_start_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntr
         }
     }
 
-    lnv_uianim_replace_existing_(ui, n->self_handle, pe->id);
     slot = lnv_uianim_alloc_slot_(ui, &slot_idx);
     if (slot == NULL) return LNV_ERR_OUT_OF_MEMORY;
 
@@ -417,6 +428,7 @@ static LnvResult lnv_uianim_start_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntr
     if (out_anim == NULL) d.flags |= LNV_ANIM_AUTO_DESTROY;
     slot->auto_destroy = (d.flags & LNV_ANIM_AUTO_DESTROY) != 0u;
 
+    /* Create the new animation BEFORE replacing the existing one so invalid descriptors leave it running (finding 20). */
     r = lnv_anim_create(ui->anim_driver, &d, &handle);
     if (r != LNV_OK) {
         memset(slot, 0, sizeof(*slot));
@@ -427,6 +439,7 @@ static LnvResult lnv_uianim_start_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntr
     slot->active = true;
     ui->active_anim_count++;
     lnv_uianim_link_slot_(ui, n, slot_idx);
+    lnv_uianim_replace_existing_(ui, n->self_handle, pe->id, slot_idx);
     if (out_anim != NULL) *out_anim = handle;
     if (out_slot_idx != NULL) *out_slot_idx = slot_idx;
     return LNV_OK;
@@ -482,7 +495,7 @@ LnvResult lnv_node_animate(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvAni
     LnvLengthUnit len_unit = LNV_UNIT_DP;
     LNV_VERIFY_ARG(ui != NULL && desc != NULL);
     if (out_anim != NULL) out_anim->id = 0u;
-    r = lnv_ui_enter_(ui, "lnv_node_animate");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_animate");
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
@@ -512,7 +525,7 @@ LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, const Lnv
 
     LNV_VERIFY_ARG(ui != NULL && to != NULL);
     if (out_anim != NULL) out_anim->id = 0u;
-    r = lnv_ui_enter_(ui, "lnv_node_animate_to");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_animate_to");
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;

@@ -962,6 +962,15 @@ LNV_INLINE void *lnv_vec_at(const LnvVec *v, size_t index)
 ;
 ```
 
+#### `lnv_vec_at_sized_`
+
+```c
+LNV_INLINE void *lnv_vec_at_sized_(const LnvVec *v, size_t index, size_t elem_size)
+;
+```
+
+For LNV_VEC_AT: debug builds check that the element type is as large as the one the array was made for.
+
 #### `LnvHashMapU64`
 
 ```c

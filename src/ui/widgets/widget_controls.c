@@ -984,7 +984,9 @@ static bool lnv_wc_sl_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 {
     LnvUiSliderState_ *st = (LnvUiSliderState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    if (st == NULL || lnv_wc_is_disabled_(n)) return false;
+    if (st == NULL || n == NULL) return false;
+    /* A cancel ends the drag of a slider that was disabled meanwhile. */
+    if (lnv_wc_is_disabled_(n) && event->type != LNV_UI_EVENT_POINTER_CANCEL) return false;
 
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
         event->input->u.pointer.button == LNV_BUTTON_LEFT) {
