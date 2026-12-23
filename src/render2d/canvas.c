@@ -3221,6 +3221,8 @@ static void r2d_draw_glass(LnvCanvas *c, const LnvCanvasGlass *d)
         s[2] = 0.5f * (qx1 - qx0);
         s[3] = 0.5f * (qy1 - qy0);
         r2d_glass_radii(&s[4], d->shapes[i].radii, g.unit, qx1 - qx0, qy1 - qy0);
+        /* The distance to all four corners takes twice as long (the 1.0001: see lnv_custom_sd_rrect_). */
+        if (lnv_maxf(lnv_maxf(s[4], s[5]), lnv_maxf(s[6], s[7])) > lnv_minf(s[2], s[3]) * 1.0001f) params->mode[1] = 1.0f;
         n++;
     }
     r2d_glass_record(c, fn, &item, &g.phys, bounds, bounds, true, d->filters, d->filter_count, params->map, (uint32_t)sizeof(*params),

@@ -2223,6 +2223,67 @@ static void test_d3d12_transparent_swapchain(void)
     printf("  executed (T5-OPUS-A): gpu.d3d12.transparent_swapchain (DComp PREMULTIPLIED + opacity + 12x resize)\n");
 }
 
+static void test_d3d12_destroy_swapchain_in_frame(void)
+{
+    D12Fx_ f;
+    WNDCLASSW wc;
+    HWND hwnd;
+    LnvGpuSwapchainDesc sd = lnv_gpu_swapchain_desc_default();
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuTexture back = {0};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp;
+    uint32_t i;
+
+    if (!d12_fx_init_(&f)) return;
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"lnv_d12_r85_sc_destroy";
+    (void)RegisterClassW(&wc);
+    hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"d12_r85",
+                           WS_POPUP, -20000, -20000, 128, 96, NULL, NULL, wc.hInstance, NULL);
+    LNV_REQUIRE(hwnd != NULL);
+
+    sd.surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    sd.surface.window = hwnd;
+    sd.width = 4096u;
+    sd.height = 4096u;
+    sd.present_mode = LNV_GPU_PRESENT_FIFO;
+    sd.debug_name = "r85-destroy-in-frame";
+    LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK && sc != NULL);
+
+    /* gpu.h only forbids destroying between acquire and present; destroying AFTER present
+     * and BEFORE end_frame must wait for the current frame's queue work to finish. */
+    LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 2000000000));
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_swapchain_acquire(sc, &back) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+    memset(&att, 0, sizeof(att));
+    att.texture = back;
+    att.load = LNV_GPU_LOAD_CLEAR;
+    att.store = LNV_GPU_STORE_STORE;
+    att.clear[1] = 0.5f;
+    att.clear[3] = 1.0f;
+    memset(&rp, 0, sizeof(rp));
+    rp.size = (uint32_t)sizeof(rp);
+    rp.color = &att;
+    rp.color_count = 1u;
+    for (i = 0u; i < 60u; ++i) {
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+    }
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+    lnv_gpu_swapchain_destroy(sc);
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK(!lnv_gpu_device_is_lost(f.dev));
+
+    DestroyWindow(hwnd);
+    d12_fx_destroy_(&f);
+}
+
 LNV_TEST_SUITE(gpu_d3d12) = {
     {"gpu.d3d12.device_and_caps", test_d3d12_device_and_caps},
     {"gpu.d3d12.buffers_upload_readback", test_d3d12_buffers_upload_readback},
@@ -2237,5 +2298,6 @@ LNV_TEST_SUITE(gpu_d3d12) = {
     {"gpu.d3d12.nv12_plane_import", test_d3d12_nv12_plane_import},
     {"gpu.d3d12.batch3_fixes", test_d3d12_batch3_fixes},
     {"gpu.d3d12.transparent_swapchain", test_d3d12_transparent_swapchain},
+    {"gpu.d3d12.destroy_swapchain_in_frame", test_d3d12_destroy_swapchain_in_frame},
 };
 LNV_TEST_SUITE_COUNT(gpu_d3d12);

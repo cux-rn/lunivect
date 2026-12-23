@@ -4353,6 +4353,297 @@ static void test_media_unseekable_with_large_id3v2(void)
     free(wav);
 }
 
+/* ---- KI-310: WAV/FLAC/MP3 read errors must return LNV_ERR_IO instead of silent EOF ---- */
+
+typedef struct HalfFailReader_ {
+    const uint8_t *data;
+    size_t         size;
+    size_t         pos;
+    size_t         fail_at;      /* byte offset at which reads return -1; SIZE_MAX disables */
+    uint32_t       fail_calls;
+} HalfFailReader_;
+
+static int64_t hf_read_(void *user, void *out_buf, size_t bytes)
+{
+    HalfFailReader_ *h = (HalfFailReader_ *)user;
+    size_t left, cap, n;
+    if (h->fail_at != SIZE_MAX && h->pos >= h->fail_at) {
+        h->fail_calls++;
+        return -1;
+    }
+    left = h->pos < h->size ? h->size - h->pos : 0u;
+    cap = (h->fail_at != SIZE_MAX && h->pos < h->fail_at) ? (h->fail_at - h->pos) : left;
+    n = bytes < left ? bytes : left;
+    if (n > cap) n = cap;
+    if (n > 0u) memcpy(out_buf, h->data + h->pos, n);
+    h->pos += n;
+    return (int64_t)n;
+}
+
+static int64_t hf_seek_(void *user, int64_t offset, LnvMediaSeekOrigin origin)
+{
+    HalfFailReader_ *h = (HalfFailReader_ *)user;
+    int64_t to = offset + (origin == LNV_MEDIA_SEEK_CUR ? (int64_t)h->pos
+                         : origin == LNV_MEDIA_SEEK_END ? (int64_t)h->size : 0);
+    if (to < 0) return -1;
+    h->pos = (size_t)to;
+    return to;
+}
+
+static int64_t hf_size_(void *user) { return (int64_t)((HalfFailReader_ *)user)->size; }
+
+static void ki310_check_format_(const uint8_t *data, size_t size, size_t fail_at)
+{
+    QaTrackCtx_ t;
+    HalfFailReader_ h;
+    LnvMediaReader mr;
+    LnvMediaSource *src = NULL;
+    LnvMediaAudioDecoder *dec = NULL;
+    float pcm[256 * 2];
+    uint32_t got = 0u, iter;
+    LnvResult r = LNV_OK;
+
+    qa_track_ctx_init_(&t);
+
+    /* 1. Truncated EOF (reader returns 0, never -1) must end cleanly with LNV_OK and 0 frames. */
+    memset(&h, 0, sizeof(h));
+    h.data = data;
+    h.size = fail_at;
+    h.fail_at = SIZE_MAX;
+    memset(&mr, 0, sizeof(mr));
+    mr.size = (uint32_t)sizeof(mr);
+    mr.user = &h;
+    mr.read = hf_read_;
+    mr.seek = hf_seek_;
+    mr.total_size = hf_size_;
+    if (lnv_media_source_open_reader(t.ctx, &mr, NULL, &src) == LNV_OK) {
+        dec = oa_f32_decoder_(src);
+        for (iter = 0u; iter < 4096u; ++iter) {
+            r = lnv_media_audio_decoder_read_frames(dec, pcm, 256u, &got);
+            LNV_CHECK_EQ_INT(r, LNV_OK);
+            if (got == 0u) break;
+        }
+        LNV_CHECK_EQ_INT(got, 0u);
+        lnv_media_audio_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+        src = NULL;
+    }
+
+    /* 2. Reader that starts returning -1 halfway through must yield LNV_ERR_IO, and recover on seek(0). */
+    memset(&h, 0, sizeof(h));
+    h.data = data;
+    h.size = size;
+    h.fail_at = SIZE_MAX; /* allow open/probe to succeed */
+    LNV_CHECK_EQ_INT(lnv_media_source_open_reader(t.ctx, &mr, NULL, &src), LNV_OK);
+    dec = oa_f32_decoder_(src);
+    h.fail_at = fail_at;
+    h.fail_calls = 0u;
+    r = LNV_OK;
+    for (iter = 0u; iter < 4096u; ++iter) {
+        got = 0u;
+        r = lnv_media_audio_decoder_read_frames(dec, pcm, 256u, &got);
+        if (r != LNV_OK || got == 0u) break;
+    }
+    LNV_CHECK(h.fail_calls > 0u);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_IO);
+
+    /* Until then nothing comes out, though the reader works again: some of the sound would be missing. */
+    for (iter = 0u; iter < 2u; ++iter) {
+        h.fail_at = SIZE_MAX;
+        got = 1u;
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 256u, &got), LNV_ERR_IO);
+        LNV_CHECK_EQ_INT(got, 0u);
+    }
+
+    /* Seeking once the reader recovers clears the error flag and resumes decoding normally. */
+    h.fail_at = SIZE_MAX;
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 0u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    got = 0u;
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 256u, &got), LNV_OK);
+    LNV_CHECK(got > 0u);
+
+    lnv_media_audio_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+    qa_track_ctx_destroy_(&t);
+}
+
+/* Go on `back` frames before where the reader failed: from there on the sound is the same as without the failure, up to
+ * the end, which is no error. */
+static void ki310_go_on_(const uint8_t *data, size_t size, size_t fail_at, uint32_t back, float tolerance)
+{
+    QaTrackCtx_ t;
+    HalfFailReader_ h[2];
+    LnvMediaSource *src[2] = { NULL, NULL };
+    LnvMediaAudioDecoder *dec[2] = { NULL, NULL }; /* 1: never fails */
+    static float pcm[2][1000 * 2];
+    uint64_t at = 0u;
+    uint32_t got[2] = { 0u, 0u }, i, iter;
+    LnvResult r = LNV_OK;
+    LnvAudioSpec spec;
+
+    qa_track_ctx_init_(&t);
+    for (i = 0u; i < 2u; ++i) {
+        LnvMediaReader mr;
+        memset(&h[i], 0, sizeof(h[i]));
+        h[i].data = data;
+        h[i].size = size;
+        h[i].fail_at = SIZE_MAX;
+        memset(&mr, 0, sizeof(mr));
+        mr.size = (uint32_t)sizeof(mr);
+        mr.user = &h[i];
+        mr.read = hf_read_;
+        mr.seek = hf_seek_;
+        mr.total_size = hf_size_;
+        LNV_REQUIRE(lnv_media_source_open_reader(t.ctx, &mr, NULL, &src[i]) == LNV_OK);
+        dec[i] = oa_f32_decoder_(src[i]);
+    }
+    LNV_CHECK_OK(lnv_media_audio_decoder_spec(dec[0], &spec));
+    h[0].fail_at = fail_at;
+    for (iter = 0u; iter < 4096u && r == LNV_OK; ++iter) {
+        got[0] = 0u;
+        r = lnv_media_audio_decoder_read_frames(dec[0], pcm[0], 1000u, &got[0]);
+        at += got[0];
+        if (got[0] == 0u) break;
+    }
+    LNV_CHECK_EQ_INT(r, LNV_ERR_IO);
+    LNV_CHECK(at > back);
+    /* While it still fails, a jump does so as well, or else the read after it. */
+    r = lnv_media_audio_decoder_seek(dec[0], at - back, LNV_MEDIA_SEEK_EXACT, NULL);
+    LNV_CHECK(r == LNV_OK || r == LNV_ERR_IO);
+    h[0].fail_at = SIZE_MAX;
+    for (i = 0u; i < 2u; ++i) LNV_CHECK_OK(lnv_media_audio_decoder_seek(dec[i], at - back, LNV_MEDIA_SEEK_EXACT, NULL));
+    for (iter = 0u; iter < 4096u; ++iter) {
+        for (i = 0u; i < 2u; ++i) LNV_CHECK_OK(lnv_media_audio_decoder_read_frames(dec[i], pcm[i], 1000u, &got[i]));
+        LNV_CHECK_EQ_INT(got[0], got[1]);
+        for (i = 0u; i < got[0] * spec.channels && fabsf(pcm[0][i] - pcm[1][i]) <= tolerance; ++i) { }
+        if (i < got[0] * spec.channels) {
+            lnv_test_failf(__FILE__, __LINE__, "back %u, read %u: sample %u is %g, not %g", (unsigned)back, (unsigned)iter,
+                           (unsigned)i, (double)pcm[0][i], (double)pcm[1][i]);
+            break;
+        }
+        if (got[0] == 0u || got[0] != got[1]) break;
+    }
+    LNV_CHECK(iter > 0u);
+
+    /* The reader fails in a jump, or right after it. Then it is not known either what comes next. */
+    h[0].fail_at = 0u;
+    r = lnv_media_audio_decoder_seek(dec[0], at / 2u, LNV_MEDIA_SEEK_EXACT, NULL);
+    LNV_CHECK(r == LNV_OK || r == LNV_ERR_IO);
+    if (r == LNV_OK) LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec[0], pcm[0], 1000u, &got[0]), LNV_ERR_IO);
+    h[0].fail_at = SIZE_MAX;
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec[0], pcm[0], 1000u, &got[0]), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(got[0], 0u);
+    for (i = 0u; i < 2u; ++i) {
+        LNV_CHECK_OK(lnv_media_audio_decoder_seek(dec[i], at / 2u, LNV_MEDIA_SEEK_EXACT, NULL));
+        LNV_CHECK_OK(lnv_media_audio_decoder_read_frames(dec[i], pcm[i], 1000u, &got[i]));
+    }
+    LNV_CHECK_EQ_INT(got[0], 1000u);
+    for (i = 0u; i < 1000u * spec.channels && fabsf(pcm[0][i] - pcm[1][i]) <= tolerance; ++i) { }
+    LNV_CHECK_EQ_INT(i, 1000u * spec.channels);
+    for (i = 0u; i < 2u; ++i) {
+        lnv_media_audio_decoder_destroy(dec[i]);
+        lnv_media_source_destroy(src[i]);
+    }
+    qa_track_ctx_destroy_(&t);
+}
+
+/* Blocks of 4096 frames, each sample with its own number. */
+static uint8_t *ki310_make_flac_(uint32_t blocks, size_t *out_size)
+{
+    uint8_t *buf = (uint8_t *)calloc(1u, 128u + (size_t)blocks * (2u * 4096u + 64u));
+    BitWriter_ bw;
+    uint32_t b, i;
+    LNV_CHECK(buf != NULL);
+    if (buf == NULL) return NULL;
+    bw.buf = buf;
+    bw.cap = 128u + (size_t)blocks * (2u * 4096u + 64u);
+    bw.bit_pos = 0u;
+    memcpy(buf, "fLaC\x80\0\0\x22", 8u); /* STREAMINFO, the only one of its kind */
+    bw.byte_pos = 8u;
+    bw_put_bits_(&bw, 4096u, 16u);
+    bw_put_bits_(&bw, 4096u, 16u);
+    bw_put_bits_(&bw, 0u, 48u);     /* sizes of the frames: unknown */
+    bw_put_bits_(&bw, 48000u, 20u);
+    bw_put_bits_(&bw, 0u, 3u);      /* mono */
+    bw_put_bits_(&bw, 15u, 5u);     /* 16 bits */
+    bw_put_bits_(&bw, (uint64_t)blocks * 4096u, 36u);
+    bw_align_(&bw);
+    bw.byte_pos += 16u;
+    for (b = 0u; b < blocks; ++b) {
+        const size_t from = bw.byte_pos;
+        bw_put_bits_(&bw, 0xFFF87A08u, 32u); /* a header: 16 bits for the size of the block, 48 kHz, mono, 16 bits */
+        bw_put_bits_(&bw, b, 8u);
+        bw_put_bits_(&bw, 4095u, 16u);
+        bw_align_(&bw);
+        buf[bw.byte_pos] = tmed_flac_crc8_(buf + from, bw.byte_pos - from);
+        bw.byte_pos++;
+        bw_put_bits_(&bw, 2u, 8u); /* the samples as they are */
+        for (i = 0u; i < 4096u; ++i) bw_put_bits_(&bw, b * 4096u + i, 16u);
+        bw_align_(&bw);
+        tmed_put_u16be_(buf + bw.byte_pos, tmed_flac_crc16_(buf + from, bw.byte_pos - from));
+        bw.byte_pos += 2u;
+    }
+    *out_size = bw.byte_pos;
+    return buf;
+}
+
+static void test_media_ki310_go_on_after_an_error(void)
+{
+    static const uint32_t backs[] = { 0u, 100u, 5000u };
+    static int16_t pcm[24000];
+    size_t flac_size = 0u, wav_size = 0u, mp3_size = 0u;
+    uint8_t *flac = ki310_make_flac_(8u, &flac_size), *wav, *mp3;
+    uint32_t i;
+    for (i = 0u; i < 24000u; ++i) pcm[i] = (int16_t)i;
+    wav = tmed_make_wav_s16_(48000u, 1u, 24000u, pcm, &wav_size);
+    mp3 = tmed_make_mp3_lame_(320u, 0u, 0u, &mp3_size);
+    LNV_REQUIRE(flac != NULL && wav != NULL && mp3 != NULL);
+    for (i = 0u; i < 3u; ++i) {
+        ki310_go_on_(flac, flac_size, flac_size / 2u, backs[i], 0.0f);
+        ki310_go_on_(wav, wav_size, (wav_size / 2u) | 1u, backs[i], 0.0f); /* within a sample */
+        ki310_go_on_(mp3, mp3_size, mp3_size * 3u / 4u, backs[i], 2.0e-3f);
+    }
+    free(flac);
+    free(wav);
+    free(mp3);
+}
+
+static void test_media_ki310_read_error_wav(void)
+{
+    int16_t pcm[4096];
+    uint32_t i;
+    size_t sz = 0u;
+    uint8_t *wav;
+    for (i = 0u; i < 4096u; ++i) pcm[i] = (int16_t)((i * 37u) % 10000u - 5000);
+    wav = tmed_make_wav_s16_(48000u, 1u, 4096u, pcm, &sz);
+    LNV_REQUIRE(wav != NULL && sz > 1024u);
+    ki310_check_format_(wav, sz, sz / 2u);
+    free(wav);
+}
+
+static void test_media_ki310_read_error_flac(void)
+{
+    int32_t pcm[4096];
+    uint32_t i;
+    size_t sz = 0u;
+    uint8_t *flac;
+    for (i = 0u; i < 4096u; ++i) pcm[i] = (int32_t)((i * 97u) % 20000u - 10000);
+    flac = tmed_make_flac_mono_(16u, 4096u, pcm, NULL, 0u, &sz);
+    LNV_REQUIRE(flac != NULL && sz > 256u);
+    ki310_check_format_(flac, sz, sz / 2u);
+    free(flac);
+}
+
+static void test_media_ki310_read_error_mp3(void)
+{
+    size_t sz = 0u;
+    /* 320 frames (~133 KiB) exceeds DRMP3_DATA_CHUNK_SIZE (64 KiB) so init cannot buffer the whole stream. */
+    uint8_t *mp3 = tmed_make_mp3_lame_(320u, 0u, 0u, &sz);
+    LNV_REQUIRE(mp3 != NULL && sz > 100000u);
+    ki310_check_format_(mp3, sz, (sz * 3u) / 4u);
+    free(mp3);
+}
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
@@ -4369,6 +4660,10 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.reader_that_returns_little", test_media_reader_that_returns_little },
     { "media.decode.unseekable_mp3", test_media_unseekable_mp3 },
     { "media.decode.unseekable_with_large_id3v2", test_media_unseekable_with_large_id3v2 },
+    { "media.decode.drlibs_read_error_wav", test_media_ki310_read_error_wav },
+    { "media.decode.drlibs_read_error_flac", test_media_ki310_read_error_flac },
+    { "media.decode.drlibs_read_error_mp3", test_media_ki310_read_error_mp3 },
+    { "media.decode.drlibs_go_on_after_an_error", test_media_ki310_go_on_after_an_error },
 #if defined(LNV_TEST_MEDIA_OGG) && defined(LNV_TEST_MEDIA_OPUS)
     { "media.decode.long_ogg_duration", test_media_long_ogg_duration },
     { "media.decode.long_ogg_vorbis_duration_smoke", test_media_long_ogg_vorbis_duration_smoke },
