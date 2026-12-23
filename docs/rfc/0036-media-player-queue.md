@@ -45,26 +45,31 @@ typedef struct LnvMediaPlayerItemDesc {
     LnvAudioFadeCurve curve;
 } LnvMediaPlayerItemDesc;
 
+LnvMediaPlayerItemDesc lnv_media_player_item_desc_default(void); /* the whole source, gain 1, no overlap */
+
 LnvResult lnv_media_player_open_item(LnvMediaPlayer *player, LnvMediaSource *source, const LnvMediaPlayerItemDesc *desc);
 LnvResult lnv_media_player_queue_next(LnvMediaPlayer *player, LnvMediaSource *source, const LnvMediaPlayerItemDesc *desc);
 LnvResult lnv_media_player_clear_next(LnvMediaPlayer *player);
 ```
 
-三个函数都只能在 owner 线程调用。`open(player, source)` 等于用默认描述调用 `open_item`。
+后三个函数都只能在 owner 线程调用。`open(player, source)` 等于用默认描述调用 `open_item`。
 
 - **时间换算成帧时四舍五入**。CUE 的 1/75 秒在 44.1 kHz 下正好是 588 帧，换成纳秒后截断会少一帧。
 - **播放器里的所有时间都从 `start_ns` 算起**：`position`、`duration_ns`、`seek`、循环范围、事件。应用不用为 CUE 曲目另做加减。
-- **选中了视频轨或字幕的项目**，`start_ns` 与 `end_ns` 必须为 0，否则返回 `LNV_ERR_UNSUPPORTED`。
+- **选中了视频轨或字幕的项目**，`start_ns` 与 `end_ns` 必须为 0，否则返回 `LNV_ERR_UNSUPPORTED`。反过来，正在放片段时不能再选视频轨或字幕；排了下一首时不能选视频轨，也不能关掉声音。
 - `open_item` 忽略 `overlap_ns` 和 `curve`。
 
 ### 3.2 排下一首
 
 - 同时最多排一首；已经有一首时返回 `LNV_ERR_BUSY`。要换，先 `clear_next`。
 - 可以在 `READY`、`PLAYING`、`PAUSED`、`BUFFERING` 时排。当前项目的结尾已经交给音频引擎后返回 `LNV_ERR_PRECONDITION`，不接收 `source`；这时等 `ENDED`，再用 `open_item`。
-- 解码器在播放器的工作线程上创建和预读，owner 线程不做 IO。打不开时发 `ITEM_FAILED`，当前项目不受影响，可以再排别的。
+- 解码器在后台创建和预读，owner 线程不做 IO。工作线程要不停地给当前项目供声音，而打开文件可能卡在网络上，所以另起一个短命的线程，只碰这一首，做完就退出（2026-12-23 修订，原来写的是在工作线程上做）。打不开时发 `ITEM_FAILED`，当前项目不受影响，可以再排别的。
+- 到了结尾下一首还没有准备好，就等着，状态仍是 `PLAYING`；准备好后从它的开头放。应用可以 `clear_next`，然后照常 `ENDED`。
+- 下一首在解码中途才出错：已经有声音进了缓冲的，等听到它时报 `ERROR`；一点都还没有的，发 `ITEM_FAILED`。
 - `clear_next` 在下一首的声音已经进入环形缓冲后返回 `LNV_ERR_PRECONDITION`（无缝时约为结尾前 0.2 秒，有重叠时从重叠开始起）。
-- `source` 可以和当前项目是同一个。片段首尾相接时继续用同一个解码器，不重新定位，因此逐样本连续。
-- 设置了 `LOOP` 时，当前项目放完这一轮就接下一首。设置了 A–B 范围（§3.5）时，等范围取消、放到结尾才接。
+- `source` 可以和当前项目是同一个。片段首尾相接时继续用同一个解码器，不重新定位，因此逐样本连续。不相接时，一个源只有一个读取位置，要等当前项目解码完才能过去；源慢的时候接缝处可能有停顿，不为它做缓存。
+- 解码器实际给出的长度和文件头写的不一样时，以解码器为准，接缝在它真正结束的地方。
+- 设置了 `LOOP` 时，当前项目放完**正在听的**这一轮就接下一首。缓冲里已经有再下一轮的声音时要丢掉重来，会有几十毫秒的停顿。设置了 A–B 范围（§3.5）时，等范围取消、放到结尾才接；已经过了 B 点的范围不算。
 - 当前项目选中了视频轨，或下一个源有视频轨并且应用没有关闭视频，返回 `LNV_ERR_UNSUPPORTED`。
 
 ### 3.3 事件和位置
@@ -72,19 +77,22 @@ LnvResult lnv_media_player_clear_next(LnvMediaPlayer *player);
 ```c
 #define LNV_MEDIA_EVENT_ITEM_STARTED  13u /* item_id is heard from now on; position and duration are its own */
 #define LNV_MEDIA_EVENT_ITEM_RELEASED 14u /* the player no longer uses the source of item_id */
-#define LNV_MEDIA_EVENT_ITEM_FAILED   15u /* the queued item could not be opened; error says why */
+#define LNV_MEDIA_EVENT_ITEM_FAILED   15u /* the queued item will not be heard; error says why */
 ```
 
 `LnvMediaPlayerEvent` 和 `LnvMediaPosition` 各增加一个 `uint64_t item_id`。
 
 - `ITEM_STARTED` 在下一首**被听到**时发出，不是在解码时；有重叠时是重叠的开始。`generation` 同时加一。
 - **所有权**：播放器借用 `source`，直到 `ITEM_RELEASED` 被取走，或 `open`、`open_item`、`close`、`destroy` 返回。这四个函数和现在一样先停下工作线程，返回后不再使用之前的任何一个 `source`，所以**不为它们发 `ITEM_RELEASED`**，还没有取走的也一并丢掉。
-- 事件队列满时会丢最早的事件，`ITEM_RELEASED` 不能丢：它另外存放，上限 4 个；存满时 `queue_next` 返回 `LNV_ERR_BUSY`。
+- 事件队列满时会丢最早的事件，但跳过 `ITEM_RELEASED`：它仍按次序排在队列里，最多 4 个；满 4 个没有取走时 `queue_next` 返回 `LNV_ERR_BUSY`。
+- **没有声音时**（没有输出、速率放不出来），“被听到”按单调时钟算。
 - 其他情况下，每个被 `queue_next` 接受的项目恰好得到一次 `ITEM_RELEASED`：正常放完、打不开、被 `clear_next` 取消。用 `open_item` 打开的项目，在接到下一首之后同样得到一次。
 
 ### 3.4 定位、暂停、变速
 
 - `seek` 作用于正在听到的项目。下一首的声音已经在缓冲里时丢掉重来，之后仍会接上。
+- 丢掉缓冲重来（定位、换输出、速率回到 1 倍、设备恢复）总是回到正确的那一首：前一首的解码器留到 `ITEM_STARTED` 之后，它定位到听到的位置，下一首退回自己的开头。同时最多两个解码器；被 `clear_next` 取消、却还卡在读取里的项目，它的线程和解码器留到那次读取返回。
+- **下一首不能定位，而它的声音已经在缓冲里又必须丢掉**（定位、换输出）时，它回不到开头：发 `ITEM_FAILED`，`error` 为 `LNV_ERR_UNSUPPORTED`，当前项目放到结尾。速率回到 1 倍不为此丢掉它，变速器以 1 倍留着，和当前源不能定位时一样。
 - 重叠期间，`ITEM_STARTED` 已经发出，所以 `seek` 作用于新的一首，旧的一首在 5 ms 内淡出。
 - `pause`、`set_rate`、`set_volume` 对两首同时生效。`overlap_ns` 按输出时间算，变速不改变重叠的长度。
 
@@ -95,6 +103,11 @@ LnvResult lnv_media_player_set_loop_range(LnvMediaPlayer *player, int64_t start_
 ```
 
 播放到 `end_ns` 就无缝回到 `start_ns`，每一轮 `generation` 加一。`(0, 0)` 取消。范围短于 50 ms、超出项目或源不能定位时返回错误。当前位置在 `end_ns` 之后时先放到结尾，不强行跳回。
+
+- 范围属于当前项目，换到下一首就没有了。
+- 同时设置了 `LOOP` 时范围优先；取消后整曲循环重新生效。过了 B 点才设的范围，在整曲循环回到开头后生效。
+- 只有声音时无缝。解码器要在听到 B 点之前 0.2–0.4 秒内回到 A 点，定位更慢的源会有停顿。有画面时用定位回到 A 点，和影片的 `LOOP` 一样会停一下。
+- 设置或取消时，如果缓冲里已经有 B 点之后（或下一轮）的声音，要丢掉重来，会有几十毫秒的停顿。
 
 ### 3.6 输出
 
@@ -110,7 +123,8 @@ LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutp
 
 - 速率为 1 时**正常出声**，音频时钟为主时钟。速率不为 1 时保持原来的行为：静音并发 `AUDIO_MUTED_FOR_RATE`。修订 `RFC-0019` §5.3。
 - `set_volume` 的值不为 1 时返回 `LNV_ERR_PRECONDITION`；应用改用硬件音量。音量已经不是 1 时，`set_audio_output` 换到这种输出同样返回它，免得小音量突然变成满音量。`set_muted` 可用。
-- `queue_next` 只接受格式相同、`gain == 1`、`overlap_ns == 0` 的项目，否则返回 `LNV_ERR_UNSUPPORTED`。应用在 `ENDED` 之后先 `lnv_media_player_close`，按新格式重开输出，用 `set_audio_output` 换上，再打开下一首（2026-12-23 修订：旧文件还开着时，新输出不接受它的格式，按 §3.6 会返回错误）。声卡切换采样率本来就有停顿，这里不假装无缝。
+- `gain` 不为 1 的项目不能在这种输出上打开（`LNV_ERR_UNSUPPORTED`），打开或排着这样的项目时也不能换到这种输出（`LNV_ERR_PRECONDITION`）。
+- `queue_next` 只接受格式相同、`gain == 1`、`overlap_ns == 0` 的项目，否则返回 `LNV_ERR_UNSUPPORTED`；要打开解码器才知道格式不同时，随 `ITEM_FAILED` 报告。应用在 `ENDED` 之后先 `lnv_media_player_close`，按新格式重开输出，用 `set_audio_output` 换上，再打开下一首（2026-12-23 修订：旧文件还开着时，新输出不接受它的格式，按 §3.6 会返回错误）。声卡切换采样率本来就有停顿，这里不假装无缝。
 
 ## 4. 音频引擎：两条流的衔接
 
@@ -172,7 +186,7 @@ LnvResult lnv_audio_stream_follow(LnvAudioOutput *output, LnvAudioStream next, L
 ## 9. 实现顺序
 
 1. `BITPERFECT` 1 倍速出声、`set_audio_output`、`audio_bus`、`item_id`。
-2. 同一条流上的下一首、片段、逐曲增益、A–B 循环。
+2. 同一条流上的下一首、片段、逐曲增益、A–B 循环。第 3 步之前，重叠和不同的采样率、声道数返回 `LNV_ERR_NOT_IMPLEMENTED`（打开后才知道的随 `ITEM_FAILED` 报告）。
 3. `lnv_audio_stream_follow`、不同格式的无缝、交叉淡化。
 
 每一步一个 PR，前两步不改混音器。
