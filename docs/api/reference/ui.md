@@ -3744,6 +3744,9 @@ LNV_API LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel 
 ```
 
 Bind a `LnvListModel` data source to a ComboBox (replaces any previous model or item array).
+What was selected in the previous data is not selected any more. If nothing was, `selectedIndex`, or the text of an
+editable box, that was set before the rows were there selects its row as soon as the model has it. LNV_ERR_OUT_OF_MEMORY
+can come from that too; the model is the new one then, and its next change tries again.
 @thread ui-thread
 @ownership Borrows `ui`, `model`, and `user` (`model` and `user` must outlive binding).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
@@ -3758,7 +3761,10 @@ LNV_API LnvResult lnv_combo_box_set_items(LnvUi *ui, LnvNode node,
 ```
 
 Replace ComboBox items with a deep copy of `utf8_items[0..count-1]` (replaces any bound model).
-Passing `(ui, node, NULL, 0)` clears all items.
+Passing `(ui, node, NULL, 0)` clears all items, and with them the selection: to replace items, do not clear them first.
+An item that is selected stays so if there still is one at its index. If nothing is, `selectedIndex`, or the text of an
+editable box, that was set before there were items selects its item now. LNV_ERR_OUT_OF_MEMORY can come from that too;
+the items are the new ones then.
 @thread ui-thread
 @ownership Borrows `ui` and `utf8_items` (copied into ui-owned storage).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,

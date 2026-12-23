@@ -818,9 +818,9 @@ static void lnv_uibind_model_changed_cb_(void *user, const char *path)
         return;
     }
     if (!be->dirty) {
-        /* Dirty means queued: a binding marked dirty but not queued would ignore every later change. */
-        if (lnv_vec_push(&be->ui->dirty_bindings, &be->self_handle) == LNV_OK) be->dirty = true;
-        else be->ui->bind_overflow = true;
+        /* If it cannot be queued, the next flush looks through all bindings for the dirty ones. */
+        be->dirty = true;
+        if (lnv_vec_push(&be->ui->dirty_bindings, &be->self_handle) != LNV_OK) be->ui->bind_overflow = true;
     }
 }
 
@@ -978,22 +978,21 @@ LnvResult lnv_uibind_flush_(LnvUi *ui)
     LnvResult r = LNV_OK;
     size_t i = 0u, kept = 0u; /* the first `kept` ones in the queue are those whose value did not arrive */
     if (ui->bind_overflow) {
-        /* A change could not be queued (OOM): pull every subscribed binding once. */
+        /* A change could not be queued (OOM): look for the dirty ones. */
         uint32_t cursor = 0u;
         uint64_t raw = 0u;
         void *payload = NULL;
         ui->bind_overflow = false;
         while (lnv_handle_table_next(&ui->bindings, &cursor, &raw, &payload)) {
             LnvUiBindEntry_ *be = *(LnvUiBindEntry_ **)payload;
-            if (be != NULL && be->subscribed) {
+            if (be != NULL && be->subscribed && be->dirty) {
                 const LnvSubscription sh = be->self_handle;
                 be->dirty = false;
                 if (lnv_uibind_pull_and_apply_(ui, be, NULL, false) != LNV_ERR_OUT_OF_MEMORY) continue;
                 be = lnv_uibind_get_(ui, sh);
                 if (be == NULL || be->dirty) continue;
-                if (lnv_vec_push(&ui->dirty_bindings, &sh) == LNV_OK) {
-                    be->dirty = true; /* once more below */
-                } else {
+                be->dirty = true; /* once more below */
+                if (lnv_vec_push(&ui->dirty_bindings, &sh) != LNV_OK) {
                     ui->bind_overflow = true;
                     r = LNV_ERR_OUT_OF_MEMORY;
                 }
