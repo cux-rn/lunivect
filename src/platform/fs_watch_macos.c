@@ -230,6 +230,7 @@ static void lnv_fsw_mac_list_(LnvFswMacRoot_ *mr, char *full, size_t top_len)
     /* Directories to be listed, one zero-terminated path after the other, without the part up to `top_len`. */
     char *pending = NULL;
     size_t used = 0u, cap = 0u, len = top_len;
+    if (mr->w->test.on_list != NULL) mr->w->test.on_list(mr->w->test.on_list_user);
     for (;;) {
         DIR *dir = opendir(full);
         const struct dirent *ent;

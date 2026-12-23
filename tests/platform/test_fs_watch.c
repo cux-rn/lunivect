@@ -1930,6 +1930,52 @@ static void test_wake_is_never_missed(void)
     tfsw_close_(&e);
 }
 
+typedef struct TfswListing_ {
+    LnvAtomicU32 started, polled, late;
+} TfswListing_;
+
+/* Called by the worker in the middle of listing a directory: goes on when the application has polled. */
+static void tfsw_on_list_(void *user)
+{
+    TfswListing_ *t = (TfswListing_ *)user;
+    int64_t end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
+    lnv_atomic_store_u32(&t->started, 1u, LNV_ORDER_RELEASE);
+    while (lnv_atomic_load_u32(&t->polled, LNV_ORDER_ACQUIRE) == 0u) {
+        if (lnv_time_now_ns() >= end) {
+            lnv_atomic_store_u32(&t->late, 1u, LNV_ORDER_RELEASE);
+            return;
+        }
+        lnv_sleep_ns(LNV_NS_PER_MS);
+    }
+}
+
+/* A directory on a slow disk is listed: poll() does not wait for that. */
+static void test_poll_does_not_wait_for_disk(void)
+{
+    TfswEnv_ e;
+    TfswListing_ t;
+    LnvFsWatchEvent ev[8];
+    uint32_t n = 0u;
+    int64_t end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
+    memset(&t, 0, sizeof(t));
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    lnv_mutex_lock(&e.w->mu);
+    e.w->test.on_list = tfsw_on_list_;
+    e.w->test.on_list_user = &t;
+    lnv_mutex_unlock(&e.w->mu);
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "d", ""));
+    while (lnv_atomic_load_u32(&t.started, LNV_ORDER_ACQUIRE) == 0u && lnv_time_now_ns() < end) lnv_sleep_ns(LNV_NS_PER_MS);
+    LNV_CHECK(lnv_atomic_load_u32(&t.started, LNV_ORDER_ACQUIRE) == 1u);
+    LNV_CHECK_OK(lnv_fs_watch_poll(e.w, ev, 0u, &n, NULL));
+    lnv_atomic_store_u32(&t.polled, 1u, LNV_ORDER_RELEASE);
+    LNV_CHECK(tfsw_sync_(&e, 0));
+    LNV_CHECK(tfsw_alive_(&e, 0));
+    LNV_CHECK(lnv_atomic_load_u32(&t.late, LNV_ORDER_ACQUIRE) == 0u);
+    tfsw_close_(&e);
+}
+
 /* The queue of the watcher is full: OVERFLOW at once, whatever the debounce time is. */
 static void test_queue_overflow(void)
 {
@@ -2487,6 +2533,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.idle_zero_wakeup", test_idle_zero_wakeup},
     {"platform.fswatch.wake_calls", test_wake_calls},
     {"platform.fswatch.wake_is_never_missed", test_wake_is_never_missed},
+    {"platform.fswatch.poll_does_not_wait_for_disk", test_poll_does_not_wait_for_disk},
     {"platform.fswatch.queue_overflow", test_queue_overflow},
     {"platform.fswatch.system_overflow", test_system_overflow},
     {"platform.fswatch.concurrent_destroy", test_concurrent_destroy},

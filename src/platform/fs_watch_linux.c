@@ -516,6 +516,7 @@ static LnvResult lnv_fsw_lin_open_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFsw
 
     if (!lnv_fsw_lin_full_path_(lr, d, full) || !lnv_fsw_lin_rel_path_(d, rel, &rel_len)) return LNV_ERR_ACCESS_DENIED;
     lnv_fsw_lin_unlock_(w, shared);
+    if (shared && w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
     wd = lnv_fsw_lin_add_watch_(w, fd, full);
     if (wd < 0) {
         err = errno;

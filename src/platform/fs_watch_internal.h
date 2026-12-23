@@ -83,6 +83,8 @@ typedef struct LnvFswTestHooks_ {
     bool fail_post;             /* Windows: PostQueuedCompletionStatus fails (not for add) */
     LnvAtomicU32 next_completion;  /* Windows: pretend this error for the next completion; UINT32_MAX = no bytes */
     LnvAtomicU32 watch_quota;   /* Linux: number of directories that can still be watched + 1; 0 = no limit */
+    void (*on_list)(void *user); /* called by the worker while it lists a directory; the lock must not be held */
+    void *on_list_user;
 } LnvFswTestHooks_;
 
 struct LnvFsWatch {

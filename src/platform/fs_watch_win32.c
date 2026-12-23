@@ -612,6 +612,7 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
     found.used = 0u;
     r->listing = true;
     lnv_mutex_unlock(&w->mu);
+    if (w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
 
     attrs = lnv_fsw_win_attributes_(r, path, t.len);
     is_dir = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u;
