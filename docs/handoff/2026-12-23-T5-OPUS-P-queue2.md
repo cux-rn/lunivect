@@ -1,6 +1,6 @@
 # 2026-12-23 · T5-OPUS-P：播放队列第 2 步——同一条流上的下一首、片段、逐曲增益、A–B 循环（Claude）
 
-- **分支**：`claude/T5-OPUS-P-queue2`，基于第 1 步的 `ccb93bb55`（PR #450），已合并 `origin/main`（`f6ea39dc5`）
+- **分支**：`claude/T5-OPUS-P-queue2`，基于第 1 步的 `ccb93bb55`（PR #450），已合并 `origin/main`（`95299964d`）
 - **状态**：`in progress`（等待审查和 CI）
 - **范围**：`RFC-0036` §9 第 2 步。改了 `src/media/media_player.c`、`include/lunivect/media.h`、`tests/media/test_media_player_transport.c`、`RFC-0036`。混音器（`src/audio/`）和解码器没有动。
 
