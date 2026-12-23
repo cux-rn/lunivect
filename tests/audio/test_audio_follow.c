@@ -1377,7 +1377,8 @@ static void test_follow_ended_needs_a_reset(void)
 /* It can end after the check of the call and before its command: then it is not heard again either. */
 static void test_follow_ended_on_the_way(void)
 {
-    LnvAudioStream p, n;
+    LnvAudioStream p, n, q;
+    uint32_t i;
     Fw_ w;
     LNV_REQUIRE(fw_open_(&w, 48000u, LNV_AUDIO_MODE_STANDARD));
     p = fw_stream_(&w, 48000u, 2u);
@@ -1388,8 +1389,18 @@ static void test_follow_ended_on_the_way(void)
     LNV_CHECK_EQ_INT(fw_follow_(&w, n, p, 500u, 0, LNV_AUDIO_FADE_LINEAR), LNV_OK);
     LNV_CHECK_EQ_INT(lnv_audio_stream_play(w.out, p), LNV_OK);
     fw_render_(&w, 100u, 7u);
+    for (i = 0u; i < LNV_AUDIO_MAX_STREAMS; i++) { /* what the call does on its side */
+        LnvAudioStreamRt_ *rt = (LnvAudioStreamRt_ *)lnv_atomic_load_ptr(&w.out->streams[i].rt_ptr, LNV_ORDER_RELAXED);
+        if (rt == NULL || rt->handle_id != p.id) continue;
+        rt->owner_follow_prev = n.id;
+        rt->owner_follow_seq++;
+    }
     fw_send_follow_(&w, p, n);
-    fw_render_(&w, 100u, 20u);
+    fw_render_(&w, 100u, 2u);
+    /* It does not hold the place behind `n`. */
+    q = fw_stream_(&w, 48000u, 2u);
+    LNV_CHECK_EQ_INT(fw_follow_(&w, q, n, UINT64_MAX, 0, LNV_AUDIO_FADE_LINEAR), LNV_OK);
+    fw_render_(&w, 100u, 18u);
     LNV_CHECK(fw_is_codes_(&w, 500u, 2u, 2u, 0u, 1000u));
     LNV_CHECK(fw_is_silent_(&w, 1500u, w.n - 1500u));
     LNV_CHECK_EQ_INT(fw_state_(&w, p), LNV_AUDIO_STREAM_ENDED);
@@ -1439,7 +1450,7 @@ static void test_follow_order_that_is_refused(void)
     q = fw_stream_(&w, 48000u, 2u);
     fw_write_codes_(&w, a, 1u, 2u, 0u, 2000u);
     fw_write_codes_(&w, b, 2u, 2u, 0u, 2000u);
-    fw_write_codes_(&w, p, 3u, 2u, 0u, 2000u);
+    fw_write_codes_(&w, p, 3u, 2u, 0u, 2050u);
     fw_send_follow_(&w, a, b);
     fw_send_follow_(&w, b, a);
     LNV_CHECK_EQ_INT(lnv_audio_stream_play(w.out, p), LNV_OK);
@@ -1447,15 +1458,37 @@ static void test_follow_order_that_is_refused(void)
     LNV_CHECK(fw_is_codes_(&w, 0u, 3u, 2u, 0u, 500u));
     LNV_CHECK_EQ_INT(lnv_audio_stream_stop(w.out, a), LNV_OK);
     LNV_CHECK_EQ_INT(lnv_audio_stream_stop(w.out, b), LNV_OK);
-    /* `q` and `a` after `p`: the last one told is the one that begins. */
+    /* `q` and `a` after `p`: the last one told is the one that begins, and `q` does not go by what it heard before. */
     fw_write_codes_(&w, a, 1u, 2u, 0u, 2000u);
     fw_write_codes_(&w, q, 4u, 2u, 0u, 2000u);
     LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(w.out, p), LNV_OK);
     fw_send_follow_(&w, q, p);
+    fw_render_(&w, 100u, 1u);
     fw_send_follow_(&w, a, p);
-    fw_render_(&w, 100u, 20u);
-    LNV_CHECK(fw_is_codes_(&w, 500u, 3u, 2u, 500u, 1500u));
-    LNV_CHECK(fw_is_codes_(&w, 2000u, 1u, 2u, 0u, 500u));
+    fw_render_(&w, 2000u, 1u);
+    LNV_CHECK(fw_is_codes_(&w, 500u, 3u, 2u, 500u, 1550u));
+    LNV_CHECK(fw_is_codes_(&w, 2050u, 1u, 2u, 0u, 550u));
+    fw_close_(&w);
+    /* The same behind one that waits itself. */
+    LNV_REQUIRE(fw_open_(&w, 48000u, LNV_AUDIO_MODE_STANDARD));
+    a = fw_stream_(&w, 48000u, 2u);
+    b = fw_stream_(&w, 48000u, 2u);
+    p = fw_stream_(&w, 48000u, 2u);
+    q = fw_stream_(&w, 48000u, 2u);
+    fw_write_codes_(&w, b, 1u, 2u, 0u, 250u);
+    fw_write_codes_(&w, p, 2u, 2u, 0u, 300u);
+    fw_write_codes_(&w, a, 3u, 2u, 0u, 2000u);
+    fw_write_codes_(&w, q, 4u, 2u, 0u, 2000u);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(w.out, b), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(w.out, p), LNV_OK);
+    fw_send_follow_(&w, p, b);
+    fw_send_follow_(&w, q, p);
+    fw_send_follow_(&w, a, p);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(w.out, b), LNV_OK);
+    fw_render_(&w, 1000u, 2u);
+    LNV_CHECK(fw_is_codes_(&w, 0u, 1u, 2u, 0u, 250u));
+    LNV_CHECK(fw_is_codes_(&w, 250u, 2u, 2u, 0u, 300u));
+    LNV_CHECK(fw_is_codes_(&w, 550u, 3u, 2u, 0u, 1450u));
     fw_close_(&w);
 }
 
