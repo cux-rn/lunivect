@@ -1541,9 +1541,11 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     }
 
     /* Pass 3: measure each active item & update Fenwick delta in variable-extent mode, compensating
-     * scroll_pos_d when newly measured rows above the anchor change its cumulative offset (no viewport jump!). */
+     * scroll_pos_d when newly measured rows above the anchor change its cumulative offset (no viewport jump!). After a
+     * jump to other rows there is nothing to keep in place, and the position is the one that was asked for. */
     {
-        bool track_var_anchor = (fixed_ext == 0.0 && st->has_anchor && st->anchor_index < count);
+        bool track_var_anchor = (fixed_ext == 0.0 && st->has_anchor && st->anchor_index >= first_idx &&
+                                 st->anchor_index <= last_idx);
         double var_anchor_before = track_var_anchor ? lnv_wlv_offset_of_(st, fixed_ext, est, gap, st->anchor_index) : 0.0;
 
         for (i = 0u; i < st->active.count; ++i) {
