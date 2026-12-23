@@ -52,7 +52,7 @@
 #define LNV_MP_MIN_LOOP_NS        50000000LL
 #define LNV_MP_SEAM_MARGIN_NS     50000000LL  /* so long before it happens a seam can still be placed */
 #define LNV_MP_CLEAR_MARGIN_NS    100000000LL /* and so long before, the next item can still be taken back */
-#define LNV_MP_AHEAD_NS           500000000LL /* the next item is decoded into its own stream from here on */
+#define LNV_MP_AHEAD_NS           100000000LL /* the next item is decoded into its own stream from here on */
 #define LNV_MP_LEAVE_NS           50000000LL  /* a stream that was stopped fades out before it is destroyed */
 
 typedef struct PresSlot_ {
@@ -196,6 +196,7 @@ struct LnvMediaPlayer {
     MpItem_                     *cur;      /* NULL: nothing is open. Changed by the owner only */
     MpItem_                     *next;
     MpItem_                     *last;     /* the one before `cur`, while it fades out */
+    int64_t              last_end_ns;    /* on `line`: there its fade is over */
     MpItem_                     *busy;     /* the worker reads the source of this one at the moment */
     LnvMediaSource              *source;   /* that of `cur`, for the owner */
     const LnvMediaSubtitleTrack *subtitle_track;
@@ -687,6 +688,7 @@ static uint64_t mp_fade_frames_locked_(const LnvMediaPlayer *p)
 {
     const MpItem_ *n = p->next;
     int64_t ns = n->overlap_ns;
+    if (n->eof && n->frame_pos == n->start_frame) return 0u; /* there is no sound in it, whatever it says */
     /* Not more than half of the next one: so this fade is over before the one behind it can begin, and there are never more
      * than two streams and two decoders. */
     if (n->duration_ns > 0 && (double)ns * (double)p->playback_rate > (double)n->duration_ns / 2.0) {
@@ -884,6 +886,7 @@ static void mp_start_next_locked_(LnvMediaPlayer *p, int64_t content_ns)
         if (p->line->plan_fade > 0u && !mp_audio_is_silent_locked_(p)) { /* it fades out; see mp_other_service_owner_ */
             old->role = MP_ITEM_LAST;
             p->last = old;
+            p->last_end_ns = p->line->base_ns + mp_line_frame_to_ns_(l, p->line->plan_end - p->line->seam);
         } else {
             l->feed = NULL;
         }
@@ -1650,7 +1653,13 @@ static void mp_other_service_owner_(LnvMediaPlayer *p)
     o = p->other;
     memset(&a, 0, sizeof(a));
     if (o->stream.id != 0u) (void)lnv_audio_stream_position(p->audio_output, o->stream, &a);
-    if (p->last != NULL && a.state == LNV_AUDIO_STREAM_ENDED) mp_last_drop_locked_(p);
+    if (p->last != NULL && a.state == LNV_AUDIO_STREAM_ENDED) { /* the end of the fade has been rendered; heard, too? */
+        LnvAudioPosition now;
+        memset(&now, 0, sizeof(now));
+        if (lnv_audio_stream_position(p->audio_output, p->line->stream, &now) != LNV_OK || now.content_ns >= p->last_end_ns) {
+            mp_last_drop_locked_(p);
+        }
+    }
     if (o->feed == NULL && o->stream.id != 0u) {
         if (!o->leaving && (a.state == LNV_AUDIO_STREAM_PLAYING || a.state == LNV_AUDIO_STREAM_DRAINING)) {
             if (lnv_audio_stream_stop(p->audio_output, o->stream) == LNV_OK) {
