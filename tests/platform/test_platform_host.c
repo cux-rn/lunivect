@@ -7781,6 +7781,7 @@ static void test_host_wheel_units(void)
 /* KI-1111: lnv_si_enqueue_msg_ must not hold inst->mu across lnv_platform_wake, otherwise a
  * live-resize EventWatch callback calling lnv_si_drain_to_platform_ forms an AB-BA deadlock;
  * and lnv_si_clear_attached_platform_ must wait until any in-flight wake returns. */
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_OSX)
 typedef struct Ki1111State_ {
     LnvMutex mu;
     LnvCondVar cv;
@@ -7853,6 +7854,8 @@ static void ki1111_sender_entry_(void *user)
     if (sec != NULL) lnv_single_instance_destroy(sec);
     lnv_context_destroy(sctx);
 }
+
+#endif
 
 static void test_host_ki1111_si_wake_outside_lock(void)
 {
