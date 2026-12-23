@@ -5935,12 +5935,15 @@ static void r85_on_present_(LnvGpuSwapchain *sc, LnvResult r)
     }
 }
 
+#if defined(LNV_TEST_APP_SDL3)
 static void r85_on_wait_(int64_t timeout_ns)
 {
     if (g_r85_.owed && timeout_ns < 0) {
         g_r85_.saw_infinite_sleep_while_owed = true;
     }
 }
+
+#endif
 
 static void r85_present_cb_order_(const LnvPresentInfo *info, void *user)
 {
@@ -5949,6 +5952,7 @@ static void r85_present_cb_order_(const LnvPresentInfo *info, void *user)
     g_r85_.cb_calls++;
 }
 
+#if defined(LNV_TEST_APP_SDL3)
 static void r85_present_cb_rearm_(const LnvPresentInfo *info, void *user)
 {
     LNV_UNUSED(user);
@@ -6037,7 +6041,6 @@ static bool r85_cap_frame_(void *user, LnvApp *app, const LnvAppFrame *fr)
     return false;
 }
 
-#if defined(LNV_TEST_APP_SDL3)
 static SDL_WindowID r85_sdl_id_(int idx)
 {
     int n = 0;
@@ -6058,7 +6061,6 @@ static void r85_push_motion_(SDL_WindowID id, float x, float y)
     e.motion.timestamp = SDL_GetTicksNS();
     (void)SDL_PushEvent(&e);
 }
-#endif
 
 static bool r85_cap_event_(void *user, LnvApp *app, const LnvEvent *ev)
 {
@@ -6081,6 +6083,8 @@ static bool r85_pre_sleep_event_(void *user, LnvApp *app, const LnvEvent *ev)
     }
     return false;
 }
+
+#endif /* LNV_TEST_APP_SDL3 */
 
 static void test_frame_rate_cap_event_storm_no_stall(void)
 {
@@ -6224,11 +6228,10 @@ static void test_frame_rate_cap_busy_acquire_no_skip(void)
     wd_end_();
 }
 
+#if defined(LNV_TEST_APP_SDL3)
 typedef struct R85PreSleepCtx_ {
     LnvApp *app;
-#if defined(LNV_TEST_APP_SDL3)
     SDL_WindowID sid_b;
-#endif
     R85Win_ *wa;
     int64_t delay_ns;
     int64_t before_ns;
@@ -6244,12 +6247,12 @@ static void r85_pre_sleep_thread_(void *user)
     while (lnv_atomic_load_u32(&c->wa->frames, LNV_ORDER_ACQUIRE) == f0) lnv_sleep_ns(200000);
     t_target = lnv_time_now_ns() + c->delay_ns - c->before_ns;
     while (lnv_time_now_ns() < t_target) lnv_sleep_ns(200000);
-#if defined(LNV_TEST_APP_SDL3)
     r85_push_motion_(c->sid_b, 20.0f, 20.0f);
-#endif
     lnv_sleep_ns(1200 * LNV_NS_PER_MS);
     lnv_app_quit(c->app);
 }
+
+#endif /* LNV_TEST_APP_SDL3 */
 
 static void test_present_cb_pre_sleep_no_infinite_wait(void)
 {
