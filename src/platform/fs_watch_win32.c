@@ -349,7 +349,8 @@ static void lnv_fsw_win_normalize_slashes_(char *p, size_t len)
 
 /* "\\?\root\rel", with "\*" at the end if `pattern`. Free with lnv_free(*out_alloc). NULL if there is no memory or
  * the path is too long. */
-static WCHAR *lnv_fsw_win_full_path_(const LnvFswWinRoot_ *r, const char *rel, size_t rel_len, bool pattern, size_t *out_alloc)
+static WCHAR *lnv_fsw_win_full_path_(const LnvFswWinRoot_ *r, const char *rel, size_t rel_len, bool pattern,
+                                     size_t *out_alloc)
 {
     size_t at = r->wide_chars, n = 0u, i;
     size_t chars = at + 1u + rel_len + 2u + 1u; /* UTF-16 is never longer than UTF-8 */
@@ -460,7 +461,8 @@ static bool lnv_fsw_win_unsettled_(const LnvFswWinRoot_ *r, const char *path, si
     uint32_t i;
     for (i = 0u; i < r->todo_listed; ++i) {
         const LnvFswWinTodo_ *t = &r->todo[i];
-        if (lnv_fsw_path_at_or_below_(t->path, t->len, path, len) || lnv_fsw_path_at_or_below_(path, len, t->path, t->len)) return true;
+        if (lnv_fsw_path_at_or_below_(t->path, t->len, path, len)) return true;
+        if (lnv_fsw_path_at_or_below_(path, len, t->path, t->len)) return true;
     }
     for (; i < r->todo_count && !r->use_ex; ++i) {
         const LnvFswWinTodo_ *t = &r->todo[i];
@@ -469,7 +471,8 @@ static bool lnv_fsw_win_unsettled_(const LnvFswWinRoot_ *r, const char *path, si
     return false;
 }
 
-static void lnv_fsw_win_todo_renamed_locked_(LnvFswWinRoot_ *r, const char *path, size_t len, const char *old_path, size_t old_len)
+static void lnv_fsw_win_todo_renamed_locked_(LnvFswWinRoot_ *r, const char *path, size_t len,
+                                             const char *old_path, size_t old_len)
 {
     uint32_t i;
     for (i = 0u; i < r->todo_count; ++i) {
@@ -530,7 +533,9 @@ static void lnv_fsw_win_push_locked_(LnvFswWinRoot_ *r, LnvFsWatchKind kind, uin
             }
         }
     }
-    if ((kind & LNV_FS_WATCH_RENAMED) != 0u && is_dir != 0u && lnv_fsw_win_unsettled_(r, old_path, old_len)) kind |= LNV_FSW_UNSURE_;
+    if ((kind & LNV_FS_WATCH_RENAMED) != 0u && is_dir != 0u && lnv_fsw_win_unsettled_(r, old_path, old_len)) {
+        kind |= LNV_FSW_UNSURE_;
+    }
     list = lnv_fsw_push_event_locked_(r->w, r->id, kind, is_dir, is_hidden, path, len, old_path, old_len, now_ns);
     if ((kind & LNV_FS_WATCH_REMOVED) != 0u) lnv_fsw_win_todo_removed_(r, path, len);
     if ((kind & LNV_FS_WATCH_RENAMED) != 0u) {
@@ -538,7 +543,9 @@ static void lnv_fsw_win_push_locked_(LnvFswWinRoot_ *r, LnvFsWatchKind kind, uin
         else lnv_fsw_win_todo_renamed_locked_(r, path, len, old_path, old_len);
     }
     /* Without RECURSIVE only the type is looked up, if the system did not say. */
-    if (list && !link && (recursive || is_dir == LNV_FSW_DIR_UNKNOWN_)) lnv_fsw_win_todo_add_locked_(r, path, len, false);
+    if (list && !link && (recursive || is_dir == LNV_FSW_DIR_UNKNOWN_)) {
+        lnv_fsw_win_todo_add_locked_(r, path, len, false);
+    }
 }
 
 typedef struct LnvFswWinFound_ {
@@ -550,6 +557,12 @@ typedef struct LnvFswWinFound_ {
 #define LNV_FSW_WIN_FOUND_HIDDEN_ 2u
 #define LNV_FSW_WIN_FOUND_LINK_   4u
 
+/* A symbolic link or a junction (but not, say, a folder of a cloud drive, which is a reparse point as well). */
+static bool lnv_fsw_win_is_link_entry_(const WIN32_FIND_DATAW *fd)
+{
+    return (fd->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u && IsReparseTagNameSurrogate(fd->dwReserved0);
+}
+
 /* Reads names until the buffer is full. False at the end of the directory. */
 static bool lnv_fsw_win_find_some_(LnvFsWatch *w, HANDLE h, WIN32_FIND_DATAW *fd, LnvFswWinFound_ *f)
 {
@@ -559,17 +572,18 @@ static bool lnv_fsw_win_find_some_(LnvFsWatch *w, HANDLE h, WIN32_FIND_DATAW *fd
         size_t len = 0u, room = LNV_FSW_WIN_NAMES_BYTES_ - f->used;
         if (!(n[0] == L'.' && (n[1] == L'\0' || (n[1] == L'.' && n[2] == L'\0')))) {
             uint8_t *at = f->names + f->used;
-            LnvResult res = room < 2u ? LNV_ERR_LIMIT_EXCEEDED
-                                      : lnv_utf16_to_utf8((const uint16_t *)n, wcslen(n), (char *)at + 1, room - 2u, &len);
+            LnvResult res = LNV_ERR_LIMIT_EXCEEDED;
+            if (room >= 2u) res = lnv_utf16_to_utf8((const uint16_t *)n, wcslen(n), (char *)at + 1, room - 2u, &len);
             if (res == LNV_ERR_INVALID_DATA) {
                 lnv_fsw_note_bad_name_(w);
             } else if (res != LNV_OK) {
                 return true; /* the rest, with this one, in the next round */
             } else {
-                const bool dir = (fd->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u;
-                const bool link = (fd->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u && IsReparseTagNameSurrogate(fd->dwReserved0);
+                const DWORD attrs = fd->dwFileAttributes;
+                const bool dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u, hidden = (attrs & FILE_ATTRIBUTE_HIDDEN) != 0u;
+                const bool link = lnv_fsw_win_is_link_entry_(fd);
                 at[0] = (uint8_t)((dir ? LNV_FSW_WIN_FOUND_DIR_ : 0u) | (link ? LNV_FSW_WIN_FOUND_LINK_ : 0u) |
-                                  ((fd->dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0u ? LNV_FSW_WIN_FOUND_HIDDEN_ : 0u));
+                                  (hidden ? LNV_FSW_WIN_FOUND_HIDDEN_ : 0u));
                 at[1u + len] = 0u;
                 f->used += len + 2u;
             }
@@ -578,7 +592,6 @@ static bool lnv_fsw_win_find_some_(LnvFsWatch *w, HANDLE h, WIN32_FIND_DATAW *fd
     }
 }
 
-/* A symbolic link or a junction (but not, say, a folder of a cloud drive, which is a reparse point as well). */
 static bool lnv_fsw_win_is_link_(const LnvFswWinRoot_ *r, const char *rel, size_t rel_len)
 {
     WIN32_FIND_DATAW fd;
@@ -590,7 +603,7 @@ static bool lnv_fsw_win_is_link_(const LnvFswWinRoot_ *r, const char *rel, size_
     lnv_free(r->w->alloc, full, alloc, LNV_ALIGNOF(WCHAR));
     if (h == INVALID_HANDLE_VALUE) return true;
     FindClose(h);
-    return (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u && IsReparseTagNameSurrogate(fd.dwReserved0);
+    return lnv_fsw_win_is_link_entry_(&fd);
 }
 
 /* Lists the first directory that was not listed yet. Gives up the lock while it waits for the disk (or the network);
@@ -616,7 +629,8 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
 
     attrs = lnv_fsw_win_attributes_(r, path, t.len);
     is_dir = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u;
-    if (!is_dir || ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u && list && lnv_fsw_win_is_link_(r, path, t.len))) list = false;
+    if (!is_dir) list = false;
+    if (list && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u && lnv_fsw_win_is_link_(r, path, t.len)) list = false;
     if (w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
     if (list) {
         size_t alloc = 0u;
@@ -670,7 +684,8 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
                 path[dir_len] = '/';
                 memcpy(path + dir_len + 1u, name, len + 1u);
                 lnv_fsw_win_push_locked_(r, LNV_FS_WATCH_CREATED, (what & LNV_FSW_WIN_FOUND_DIR_) != 0u ? 1u : 0u,
-                                         (what & LNV_FSW_WIN_FOUND_HIDDEN_) != 0u, (what & LNV_FSW_WIN_FOUND_LINK_) != 0u,
+                                         (what & LNV_FSW_WIN_FOUND_HIDDEN_) != 0u,
+                                         (what & LNV_FSW_WIN_FOUND_LINK_) != 0u,
                                          path, dir_len + 1u + len, NULL, 0u, now_ns);
             }
             if (!more || r->closing || w->stopping || root == NULL || root->overflow_pending) break;
@@ -694,15 +709,18 @@ static LnvResult lnv_fsw_win_arm_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
 
     memset(&r->ov, 0, sizeof(r->ov));
     if (r->use_ex) {
-        ok = st->read_dir_ex(r->dir, r->buf, LNV_FSW_WIN_BUF_BYTES_, recursive, LNV_FSW_WIN_NOTIFY_FILTER_, NULL, &r->ov, NULL,
-                             LNV_FSW_WIN_INFO_EXTENDED_);
+        ok = st->read_dir_ex(r->dir, r->buf, LNV_FSW_WIN_BUF_BYTES_, recursive, LNV_FSW_WIN_NOTIFY_FILTER_, NULL,
+                             &r->ov, NULL, LNV_FSW_WIN_INFO_EXTENDED_);
         if (!ok) err = GetLastError();
         /* The file system does not support it. */
-        if (!ok && (err == ERROR_INVALID_FUNCTION || err == ERROR_NOT_SUPPORTED || err == ERROR_INVALID_PARAMETER)) r->use_ex = false;
+        if (!ok && (err == ERROR_INVALID_FUNCTION || err == ERROR_NOT_SUPPORTED || err == ERROR_INVALID_PARAMETER)) {
+            r->use_ex = false;
+        }
     }
     if (!r->use_ex) {
         memset(&r->ov, 0, sizeof(r->ov));
-        ok = ReadDirectoryChangesW(r->dir, r->buf, LNV_FSW_WIN_BUF_BYTES_, recursive, LNV_FSW_WIN_NOTIFY_FILTER_, NULL, &r->ov, NULL);
+        ok = ReadDirectoryChangesW(r->dir, r->buf, LNV_FSW_WIN_BUF_BYTES_, recursive, LNV_FSW_WIN_NOTIFY_FILTER_, NULL,
+                                   &r->ov, NULL);
         if (!ok) err = GetLastError();
     }
     if (!ok && err != ERROR_IO_PENDING) return lnv_fsw_win_map_err_(err);
@@ -720,8 +738,8 @@ static void lnv_fsw_win_flush_rename_locked_(LnvFswWinRoot_ *r, int64_t now_ns)
                              r->pending_rename_old, r->pending_rename_old_len, NULL, 0u, now_ns);
 }
 
-static void lnv_fsw_win_action_locked_(LnvFswWinRoot_ *r, DWORD action, const WCHAR *name, size_t chars, bool typed, DWORD attrs,
-                                       int64_t now_ns)
+static void lnv_fsw_win_action_locked_(LnvFswWinRoot_ *r, DWORD action, const WCHAR *name, size_t chars, bool typed,
+                                       DWORD attrs, int64_t now_ns)
 {
     char path[LNV_FSW_MAX_PATH_BYTES_ + 1u];
     size_t len = 0u, i;
@@ -789,9 +807,11 @@ static void lnv_fsw_win_action_locked_(LnvFswWinRoot_ *r, DWORD action, const WC
     }
 }
 
-static void lnv_fsw_win_parse_locked_(LnvFswWinRoot_ *r, const uint8_t *buf, size_t bytes, bool extended, int64_t now_ns)
+static void lnv_fsw_win_parse_locked_(LnvFswWinRoot_ *r, const uint8_t *buf, size_t bytes, bool extended,
+                                      int64_t now_ns)
 {
-    const size_t header = extended ? offsetof(LnvFswWinExtInfo_, FileName) : offsetof(FILE_NOTIFY_INFORMATION, FileName);
+    const size_t header = extended ? offsetof(LnvFswWinExtInfo_, FileName)
+                                   : offsetof(FILE_NOTIFY_INFORMATION, FileName);
     size_t at = 0u;
     for (;;) {
         DWORD next, action, name_bytes, attrs = 0u;
@@ -852,7 +872,7 @@ static void lnv_fsw_win_completed_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r
         err = ok ? ERROR_SUCCESS : pretend;
         bytes = 0u;
     }
-    if (lnv_fsw_win_moved_(r) || (!ok && err != ERROR_NOTIFY_ENUM_DIR && (err == ERROR_OPERATION_ABORTED || lnv_fsw_win_is_root_gone_err_(err)))) {
+    if (lnv_fsw_win_moved_(r) || (!ok && (err == ERROR_OPERATION_ABORTED || lnv_fsw_win_is_root_gone_err_(err)))) {
         lnv_fsw_win_root_gone_locked_(r);
         return;
     }
@@ -976,7 +996,9 @@ static void lnv_fsw_win_worker_(void *user)
         k = lnv_fsw_win_work_locked_(st, now_ns, pause_ns);
         wake = lnv_fsw_prepare_wake_locked_(w, now_ns);
         wait_ns = lnv_fsw_next_worker_wait_ns_locked_(w, now_ns);
-        if (k.retry_ns != 0 && (wait_ns < 0 || k.retry_ns - now_ns < wait_ns)) wait_ns = k.retry_ns > now_ns ? k.retry_ns - now_ns : 0;
+        if (k.retry_ns != 0 && (wait_ns < 0 || k.retry_ns - now_ns < wait_ns)) {
+            wait_ns = k.retry_ns > now_ns ? k.retry_ns - now_ns : 0;
+        }
         if (k.waiting || barrier) wait_ns = 0;
         if (w->stopping) wait_ns = stopping ? -1 : 0;
         lnv_mutex_unlock(&w->mu);
@@ -1168,10 +1190,12 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
     r->buf = (uint8_t *)lnv_alloc(w->alloc, LNV_FSW_WIN_BUF_BYTES_, 8u);
     res = r->buf != NULL ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;
     /* The path as it was given: a folder may distinguish upper and lower case. */
-    if (res == LNV_OK) res = lnv_fsw_win_make_wide_long_path_(w->alloc, root->open_path, &r->wide_path, &r->wide_alloc, &r->wide_chars);
     if (res == LNV_OK) {
-        r->dir = CreateFileW(r->wide_path, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                             OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL);
+        res = lnv_fsw_win_make_wide_long_path_(w->alloc, root->open_path, &r->wide_path, &r->wide_alloc, &r->wide_chars);
+    }
+    if (res == LNV_OK) {
+        r->dir = CreateFileW(r->wide_path, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL);
         if (r->dir == INVALID_HANDLE_VALUE) res = lnv_fsw_win_map_err_(GetLastError());
     }
     if (res == LNV_OK) res = lnv_fsw_win_save_place_(w, r);
@@ -1228,7 +1252,8 @@ void lnv_fsw_be_remove_(LnvFsWatch *w, LnvFswRoot_ *root)
 void lnv_fsw_be_kick_(LnvFsWatch *w)
 {
     const LnvFswWinState_ *st = (const LnvFswWinState_ *)w->be;
-    if (st->thread_started) (void)lnv_fsw_win_post_wake_(w, st); /* only fails without memory; the next event wakes it too */
+    /* Only fails without memory. The next event wakes the worker as well. */
+    if (st->thread_started) (void)lnv_fsw_win_post_wake_(w, st);
 }
 
 /* Hands records to the parser as if the system had delivered them for the root `id`. */
@@ -1238,7 +1263,8 @@ void lnv_fsw_win_parse_for_test_(LnvFsWatch *w, LnvFsWatchId id, const void *rec
     lnv_mutex_lock(&w->mu);
     root = lnv_fsw_find_root_locked_(w, id);
     if (root != NULL && root->be_root != NULL) {
-        lnv_fsw_win_parse_locked_((LnvFswWinRoot_ *)root->be_root, (const uint8_t *)records, bytes, extended, lnv_time_now_ns());
+        lnv_fsw_win_parse_locked_((LnvFswWinRoot_ *)root->be_root, (const uint8_t *)records, bytes, extended,
+                                  lnv_time_now_ns());
     }
     lnv_mutex_unlock(&w->mu);
     lnv_fsw_be_kick_(w);

@@ -354,7 +354,8 @@ static uint32_t lnv_fsw_find_read_(const LnvFsWatch *w, LnvFsWatchId id, const c
     h = (uint32_t)lnv_fsw_hash_key_(id, path, len);
     for (i = 0; i < rd->count; ++i) {
         const LnvFswRead_ *it = &rd->items[i];
-        if (it->hash == h && it->watch_id == id && it->len == len && memcmp(rd->text + it->off, path, len) == 0) return i;
+        if (it->hash != h || it->watch_id != id || it->len != len) continue;
+        if (memcmp(rd->text + it->off, path, len) == 0) return i;
     }
     return LNV_FSW_INVALID_IDX_;
 }
@@ -529,9 +530,10 @@ static void lnv_fsw_queue_removed_(LnvFsWatch *w, LnvFsWatchId id, uint32_t is_d
             uint32_t next = e->next;
             if (e->watch_id == id) {
                 bool below = lnv_fsw_path_below_(e->path, e->path_len, path, len);
+                bool from_below = e->old_path != NULL && lnv_fsw_path_below_(e->old_path, e->old_path_len, path, len);
                 if (below && e->live && (e->kind & LNV_FS_WATCH_RENAMED) == 0u) {
                     lnv_fsw_unlink_free_(w, cur);
-                } else if (below || (e->old_path != NULL && lnv_fsw_path_below_(e->old_path, e->old_path_len, path, len))) {
+                } else if (below || from_below) {
                     if (below) lnv_fsw_retire_(w, cur);
                     referenced = true;
                 }

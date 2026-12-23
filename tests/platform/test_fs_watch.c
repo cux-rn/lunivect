@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -40,6 +41,7 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <winioctl.h>
 #else
 #  include <dirent.h>
 #  include <errno.h>
@@ -1334,6 +1336,13 @@ static void test_directories(void)
         "mk a; mk a/b; mk a/b/c; w a/b/c/x; start; mv a z; sync; w z/b/c/y; sync; mv z/b b; sync; w b/c/z; sync",
         "mk a; mk a/b; start; mv a/b c; mv a c/a; sync; w c/a/x; sync",
         "mk d; w d/x; start; mv d D; sync; w D/y; sync",
+        /* What the names stand for now is not what the events were about. */
+        "start; w a; mv a b; mk a; w a/x; sync; w a/y; sync",
+        "start; mk a; w a/x; mv a b; w a; sync; w b/y; sync",
+        "start; w a; mv a b; rm b; mk b; w b/x; sync",
+        "w a; start; w a; rm a; mk a; mv a b; w a; sync; w b/x; sync",
+        "mk a; w a/x; w f; start; mv a t; mv f a; mv t f; sync; w f/y; sync",
+        "mk a; w a/x; w f; start; w f; mv f t; mv a f; mv t a; sync; w f/y; sync",
     };
     TFSW_SCRIPTS_(scripts, LNV_FS_WATCH_RECURSIVE);
 }
@@ -2200,44 +2209,97 @@ static void test_nested_roots(void)
     }
 }
 
+#if defined(_WIN32)
+/* A junction needs no privilege, a symbolic link does. `target` without "\\?\". */
+static bool tfsw_junction_(const WCHAR *link, const WCHAR *target)
+{
+    struct {
+        DWORD tag;
+        WORD bytes, reserved;
+        WORD name_at, name_bytes, print_at, print_bytes;
+        WCHAR text[2 * TFSW_PATH_];
+    } data;
+    HANDLE h;
+    DWORD got = 0u;
+    BOOL ok;
+    const int n = swprintf(data.text, TFSW_PATH_, L"\\??\\%ls", target);
+    if (n <= 0 || !CreateDirectoryW(link, NULL)) return false;
+    data.tag = IO_REPARSE_TAG_MOUNT_POINT;
+    data.reserved = 0u;
+    data.name_at = 0u;
+    data.name_bytes = (WORD)((size_t)n * sizeof(WCHAR));
+    data.print_at = (WORD)(data.name_bytes + sizeof(WCHAR));
+    data.print_bytes = 0u;
+    data.text[n + 1] = L'\0';
+    data.bytes = (WORD)(4u * sizeof(WORD) + data.name_bytes + 2u * sizeof(WCHAR));
+    h = CreateFileW(link, GENERIC_WRITE, 0u, NULL, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    ok = DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, &data, 8u + data.bytes, NULL, 0u, &got, NULL);
+    CloseHandle(h);
+    return ok != FALSE;
+}
+#endif
+
+/* `kind` 0: a symbolic link, 1: a junction (Windows). False if the system does not let us make one. */
+static bool tfsw_link_(const char *link, const char *target, int kind)
+{
+#if defined(_WIN32)
+    WCHAR wl[TFSW_PATH_], wt[TFSW_PATH_];
+    if (!tfsw_wide_(link, wl) || !tfsw_wide_(target, wt)) return false;
+    if (kind == 1) return tfsw_junction_(wl, wt + 4);
+    return CreateSymbolicLinkW(wl, wt, SYMBOLIC_LINK_FLAG_DIRECTORY | 0x2u) != FALSE;
+#else
+    return kind == 0 && symlink(target, link) == 0;
+#endif
+}
+
+#if defined(_WIN32)
+#  define TFSW_LINK_IS_DIR_ true
+#else
+#  define TFSW_LINK_IS_DIR_ false
+#endif
+
+/* A link is an entry like any other. What it points to is neither listed nor watched, whether the link was there at
+ * the start, or arrives alone, or in a directory. */
 static void test_symlink_not_followed(void)
 {
-    TfswEnv_ e;
-    char link[TFSW_PATH_];
-    bool made;
-    if (!tfsw_open_(&e, 0u, 1)) return;
-    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:x", ""));
-    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:x/secret", ""));
-    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "d", ""));
-    LNV_CHECK(tfsw_join_(link, sizeof(link), e.r[0].root, "link"));
-#if defined(_WIN32)
-    {
-        WCHAR wl[TFSW_PATH_], wt[TFSW_PATH_];
-        LNV_CHECK(tfsw_wide_(link, wl) && tfsw_wide_(e.r[0].out, wt));
-        made = CreateSymbolicLinkW(wl, wt, SYMBOLIC_LINK_FLAG_DIRECTORY | 0x2u) != FALSE; /* may need a privilege */
-    }
-#else
-    made = symlink(e.r[0].out, link) == 0;
-    LNV_CHECK(made);
-#endif
-    if (made) {
-        /* One link before the start, and one that arrives in a new directory. */
-        char p[TFSW_PATH_];
-        LNV_CHECK_OK(lnv_fs_watch_add(e.w, e.r[0].root, LNV_FS_WATCH_RECURSIVE, &e.r[0].id));
-        LNV_CHECK(tfsw_join_(p, sizeof(p), e.r[0].root, "d/link") && tfsw_rename_(link, p));
-        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "d", "n"));
+    int kind, made = 0;
+    for (kind = 0; kind < 2; ++kind) {
+        static const char *const places[] = {"old", "out:alone", "out:p/link"};
+        TfswEnv_ e;
+        char path[TFSW_PATH_], target[TFSW_PATH_];
+        size_t i, links = 0u;
+        if (!tfsw_open_(&e, 0u, 1)) return;
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:x", ""));
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:x/s", ""));
         LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:x/secret", ""));
-        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "last", ""));
-        LNV_CHECK(tfsw_wait_for_(&e, 0, "C last"));
-        if (e.r[0].log == NULL || strstr(e.r[0].log, "link/x") != NULL) {
-            lnv_test_failf(__FILE__, __LINE__, "followed the link:\n%s", e.r[0].log != NULL ? e.r[0].log : "");
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:p", ""));
+        LNV_CHECK(tfsw_full_(&e.r[0], "out:x", target));
+        for (i = 0u; i < 3u; ++i) {
+            if (tfsw_full_(&e.r[0], places[i], path) && tfsw_link_(path, target, kind)) links++;
         }
-#if defined(_WIN32)
-        (void)tfsw_join_(p, sizeof(p), e.r[0].root, "n/link");
-        LNV_CHECK(tfsw_remove_(p));
-#endif
+        if (links == 3u) {
+            made++;
+            LNV_CHECK_OK(lnv_fs_watch_add(e.w, e.r[0].root, LNV_FS_WATCH_RECURSIVE, &e.r[0].id));
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:alone", "new"));
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:p", "p"));
+            LNV_CHECK(tfsw_wait_for_(&e, 0, TFSW_LINK_IS_DIR_ ? "C p/link/" : "C p/link"));
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:x/secret", ""));
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:x/s/more", ""));
+            /* Listed after the others. */
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:last", ""));
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:last/end", ""));
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:last", "last"));
+            LNV_CHECK(tfsw_wait_for_(&e, 0, "C last/end"));
+            if (e.r[0].log == NULL || strstr(e.r[0].log, "old/s") != NULL || strstr(e.r[0].log, "new/s") != NULL ||
+                strstr(e.r[0].log, "link/s") != NULL) {
+                lnv_test_failf(__FILE__, __LINE__, "followed a link:\n%s", e.r[0].log != NULL ? e.r[0].log : "");
+            }
+        }
+        tfsw_close_(&e);
     }
-    tfsw_close_(&e);
+    LNV_CHECK(made >= 1);
 }
 
 #if !defined(_WIN32)
@@ -2283,9 +2345,10 @@ static void test_unreadable_directory(void)
     LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "lost/a", ""));
     LNV_CHECK(tfsw_join_(lost, sizeof(lost), e.r[0].root, "lost") && chmod(lost, 0) == 0);
     if (uid == 0) {
-        /* Permissions mean nothing to root. */
-        LNV_CHECK(chmod(e.base, 0777) == 0 && chmod(e.r[0].root, 0777) == 0 && chmod(e.r[0].out, 0777) == 0);
-        LNV_CHECK(seteuid(65534) == 0);
+        /* Permissions mean nothing to root, so somebody else watches. */
+        const uid_t nobody = 65534;
+        LNV_CHECK(chown(e.base, nobody, (gid_t)-1) == 0 && chown(e.r[0].root, nobody, (gid_t)-1) == 0);
+        LNV_CHECK(seteuid(nobody) == 0);
     }
     LNV_CHECK(tfsw_start_(&e, 0));
     LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "T", ""));
@@ -2617,6 +2680,35 @@ static void test_win32_events_older_than_listing(void)
     tfsw_close_(&e);
 }
 
+/* Another program has the new directory open for itself alone when it is to be listed: tried again later. */
+static void test_win32_directory_in_use(void)
+{
+    TfswEnv_ e;
+    char path[TFSW_PATH_];
+    WCHAR w[TFSW_PATH_];
+    HANDLE h = INVALID_HANDLE_VALUE;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:d", ""));
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:d/x", ""));
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    tfsw_list_stop_(&e, false);
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:d", "d"));
+    LNV_CHECK(tfsw_list_stopped_(&e));
+    if (tfsw_full_(&e.r[0], "d", path) && tfsw_wide_(path, w)) {
+        h = CreateFileW(w, GENERIC_READ, 0u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    }
+    LNV_CHECK(h != INVALID_HANDLE_VALUE);
+    tfsw_list_go_(&e);
+    lnv_sleep_ns(120 * LNV_NS_PER_MS);
+    (void)tfsw_pump_(&e, 256u);
+    LNV_CHECK(!tfsw_saw_(&e.r[0], "C d/x"));
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    LNV_CHECK(tfsw_sync_(&e, 0));
+    LNV_CHECK(tfsw_alive_(&e, 0));
+    tfsw_close_(&e);
+}
+
 static void test_win32_long_path(void)
 {
     TfswEnv_ e;
@@ -2711,6 +2803,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.win32_post_fails", test_win32_post_fails},
     {"platform.fswatch.win32_records", test_win32_records},
     {"platform.fswatch.win32_events_older_than_listing", test_win32_events_older_than_listing},
+    {"platform.fswatch.win32_directory_in_use", test_win32_directory_in_use},
     {"platform.fswatch.win32_long_path", test_win32_long_path},
     {"platform.fswatch.win32_old_api", test_win32_old_api},
     {"platform.fswatch.win32_old_api_random_ops", test_win32_old_api_random_ops},

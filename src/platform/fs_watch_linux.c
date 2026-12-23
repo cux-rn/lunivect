@@ -348,7 +348,8 @@ static LnvFswLinDir_ *lnv_fsw_lin_new_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, Ln
 }
 
 /* Moves the node to another place in the tree. The watches follow the directories by themselves. */
-static bool lnv_fsw_lin_relink_(LnvFsWatch *w, LnvFswLinDir_ *d, LnvFswLinDir_ *parent, const char *name, size_t name_len)
+static bool lnv_fsw_lin_relink_(LnvFsWatch *w, LnvFswLinDir_ *d, LnvFswLinDir_ *parent, const char *name,
+                                size_t name_len)
 {
     char *copy = lnv_fsw_lin_dup_name_(w, name, name_len);
     if (copy == NULL) return false;
@@ -639,8 +640,11 @@ static void lnv_fsw_lin_clear_root_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLin
 {
     /* Closing the instance removes all of its watches at once. */
     if (lr->fd >= 0) {
-        if (later != NULL && later->closing_count < LNV_FSW_LIN_MAX_CLOSING_) later->closing[later->closing_count++] = lr->fd;
-        else close(lr->fd);
+        if (later != NULL && later->closing_count < LNV_FSW_LIN_MAX_CLOSING_) {
+            later->closing[later->closing_count++] = lr->fd;
+        } else {
+            close(lr->fd);
+        }
     }
     lr->fd = -1;
     if (lr->top != NULL) lnv_fsw_lin_drop_(w, lr, lr->top, true);
@@ -747,7 +751,8 @@ static bool lnv_fsw_lin_arrive_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLinDir_
         lnv_fsw_lin_forget_(w, lr, there, true, now_ns);                  /* an empty directory was replaced */
     }
     (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_CREATED, 1u, hidden, rel, rel_len, NULL, 0u, now_ns);
-    if ((lr->flags & LNV_FS_WATCH_RECURSIVE) == 0u || (hidden && (lr->flags & LNV_FS_WATCH_IGNORE_HIDDEN) != 0u)) return true;
+    if ((lr->flags & LNV_FS_WATCH_RECURSIVE) == 0u) return true;
+    if (hidden && (lr->flags & LNV_FS_WATCH_IGNORE_HIDDEN) != 0u) return true;
     return lnv_fsw_lin_new_dir_(w, lr, parent, name, name_len) != NULL;
 }
 
@@ -880,7 +885,8 @@ static bool lnv_fsw_lin_process_event_(LnvFsWatch *w, LnvFswRoot_ *root, const s
     } else if ((mask & (IN_CREATE | IN_MOVED_TO)) != 0u && is_dir != 0u) {
         ok = lnv_fsw_lin_arrive_(w, lr, dir, there, ev->name, name_len, rel, rel_len, hidden, now_ns);
     } else if ((mask & IN_DELETE) != 0u) {
-        (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_REMOVED, is_dir, hidden, rel, rel_len, NULL, 0u, now_ns);
+        (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_REMOVED, is_dir, hidden, rel, rel_len, NULL, 0u,
+                                         now_ns);
         if (there != NULL) lnv_fsw_lin_drop_(w, lr, there, true);
     } else {
         /* A file that was moved in may have replaced one, so it is MODIFIED. */
