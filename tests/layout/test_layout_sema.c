@@ -1964,7 +1964,9 @@ static void test_effects_literals(void)
         size_t n = (size_t)snprintf(src, sizeof(src), "--! lnvl 1\n{ Panel; %s = {", filters ? "filter" : "boxShadow");
         uint32_t k;
         for (k = 0u; k < count; k++) {
-            n += (size_t)snprintf(src + n, sizeof(src) - n, filters ? " { type = \"blur\", sigma = 1 }," : " { color = \"#000\" },");
+            const int w = snprintf(src + n, sizeof(src) - n, "%s", filters ? " { type = \"blur\", sigma = 1 }," : " { color = \"#000\" },");
+            LNV_REQUIRE(w > 0 && (size_t)w < sizeof(src) - n);
+            n += (size_t)w;
         }
         (void)snprintf(src + n, sizeof(src) - n, " }; }\n");
         doc = NULL;
