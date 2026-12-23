@@ -2768,8 +2768,6 @@ static void test_format_of_the_decoder(void)
     }
 }
 
-/* The same for a file whose sample entry is wrong. An output takes what the decoder gives, whichever way it came to the
- * file, and refuses what does not fit. */
 static uint32_t tp_decoder_channels_(const TpDesc_ *d)
 {
     LnvMediaAudioDecoderDesc dd;
@@ -2790,6 +2788,8 @@ static uint32_t tp_decoder_channels_(const TpDesc_ *d)
     return spec.channels;
 }
 
+/* The same for a file whose sample entry is wrong. An output takes what the decoder gives, whichever way it came to the
+ * file, and refuses what does not fit. */
 static void test_output_change_with_a_wrong_header(void)
 {
     static const uint32_t says[2][2] = { { 2u, 44100u }, { 1u, 22050u } };

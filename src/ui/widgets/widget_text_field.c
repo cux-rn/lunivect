@@ -1607,6 +1607,13 @@ void lnv_wtf_move_caret_to_end_(LnvUi *ui, LnvNode node)
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
 }
 
+bool lnv_uitf_is_composing_(const LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    if (n == NULL || n->widget_id != LNV_WIDGET_TEXT_FIELD || n->widget_state == NULL) return false;
+    return ((const LnvUiTextFieldState_ *)n->widget_state)->preedit.len > 0u;
+}
+
 size_t lnv_text_field_preedit_for_test_(const LnvUi *ui, LnvNode node, char *buf, size_t cap, int32_t *out_cursor)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
