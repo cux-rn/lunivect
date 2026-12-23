@@ -717,7 +717,8 @@ typedef uint32_t LnvSemanticRole;
 #define LNV_ROLE_DOCK_SPACE 35u
 #define LNV_ROLE_GRAPH 36u
 #define LNV_ROLE_SPIN_BUTTON 37u
-#define LNV_ROLE_TOOL_BAR 39u   /* RFC-0028 §3.1 (38u reserved for MenuBar) */
+#define LNV_ROLE_MENU_BAR 38u   /* RFC-0028 §2.3 */
+#define LNV_ROLE_TOOL_BAR 39u   /* RFC-0028 §3.1 */
 #define LNV_ROLE_STATUS_BAR 40u /* RFC-0028 §3.2 */
 ```
 
@@ -4950,6 +4951,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_STATUS_BAR 42u
 #define LNV_WIDGET_TOOL_BAR 43u
 #define LNV_WIDGET_COMMAND_PALETTE 44u
+#define LNV_WIDGET_MENU_BAR 45u
 ```
 
 ### Built-in property IDs
@@ -5023,7 +5025,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_SELECTABLE 66u /* Bool · RichText, Text */
 #define LNV_PROP_SOURCE 67u /* ImageRef · Image */
 #define LNV_PROP_STEP 68u /* Float · Slider, SpinBox */
-#define LNV_PROP_TAB_INDEX 69u /* Int32 · Node */
+#define LNV_PROP_TAB_INDEX 69u /* Int32 · MenuBar, Node */
 #define LNV_PROP_TEXT 70u /* String · Button, CheckBox, ComboBox, MenuItem, RadioButton, Switch, Text, TextArea, TextField, Tooltip */
 #define LNV_PROP_TEXT_ALIGN 71u /* Enum · Text; values: LnvTextAlign */
 #define LNV_PROP_TEXT_OVERFLOW 72u /* Enum · Text; values: LnvTextOverflow */
@@ -5101,6 +5103,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TAB_BAR_HEIGHT 144u /* Float · DockSpace */
 #define LNV_PROP_DISPLAY_MODE 145u /* Enum · ToolBar */
 #define LNV_PROP_OVERFLOW_ENABLED 146u /* Bool · ToolBar */
+#define LNV_PROP_AUTO_HIDE_ON_NATIVE_APP_MENU 147u /* Bool · MenuBar */
+#define LNV_PROP_SHOW_MNEMONICS 148u /* Enum · MenuBar */
 #define LNV_PROP_SMOOTH_SCROLL 149u /* Bool · ListView, Menu, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
 #define LNV_PROP_SCROLL_BAR_STYLE 150u /* Enum · ListView, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
 ```
@@ -5158,6 +5162,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_SELECTION_MODE_NONE 0u
 #define LNV_PROP_SELECTION_MODE_SINGLE 1u
 #define LNV_PROP_SELECTION_MODE_MULTIPLE 2u
+#define LNV_PROP_SHOW_MNEMONICS_AUTO 0u
+#define LNV_PROP_SHOW_MNEMONICS_ALWAYS 1u
+#define LNV_PROP_SHOW_MNEMONICS_NEVER 2u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_START 0u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_CENTER 1u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_END 2u
@@ -5397,6 +5404,18 @@ Register the built-in `Menu` widget class on `ui` (RFC-0011 §6).
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
+
+#### `lnv_ui_register_widget_menu_bar`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_menu_bar(LnvUi *ui);
+```
+
+Register the built-in `MenuBar` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
 
 #### `lnv_ui_register_widget_menu_item`
 
@@ -5707,6 +5726,133 @@ PR 1 scope: command registry extensions & listeners (§1.3), custom icon registr
 and multi-chord runtime keymap with conflict detection, AltGr/IME suppression & JSON I/O (§4.2).
 MenuModel/MenuBar, ToolBar/StatusBar, and CommandPalette follow in T5-WB-02..04.
 
+@stability experimental
+
+### LnvMenuModel & MenuBar (RFC-0028 §2.2-§2.3, T5-WB-02)
+
+#### `LnvMenuModel`
+
+```c
+typedef struct LnvMenuModel LnvMenuModel;
+```
+
+#### `LnvMenuModelItemKind`
+
+```c
+typedef uint32_t LnvMenuModelItemKind;
+```
+
+```c
+#define LNV_MENU_MODEL_COMMAND   0u /* binds `command_name` (or OS-handled role) */
+#define LNV_MENU_MODEL_SUBMENU   1u /* nested submenu with `children[0..child_count-1]` */
+#define LNV_MENU_MODEL_SEPARATOR 2u
+```
+
+#### `LnvMenuPlatformMask`
+
+```c
+typedef uint32_t LnvMenuPlatformMask;
+```
+
+```c
+#define LNV_MENU_PLAT_ALL     0u   /* visible on all desktop platforms */
+#define LNV_MENU_PLAT_WINDOWS 0x1u
+#define LNV_MENU_PLAT_LINUX   0x2u
+#define LNV_MENU_PLAT_MACOS   0x4u
+```
+
+```c
+#define LNV_MENU_MODEL_MAX_TOP_MENUS   32u
+#define LNV_MENU_MODEL_MAX_DEPTH       8u
+#define LNV_MENU_MODEL_MAX_ITEMS       512u
+#define LNV_MENU_MODEL_MAX_LABEL_BYTES 256u
+```
+
+#### `LnvMenuModelItem`
+
+```c
+typedef struct LnvMenuModelItem {
+    LnvMenuModelItemKind kind;
+    const char *command_name;         /* COMMAND: target command name (NULL only if OS-handled role) */
+    const char *label_utf8;           /* SUBMENU: required; COMMAND: optional override (NULL = command label) */
+    uint32_t role;                    /* 0 = NONE; cross-platform role matching RFC-0026 §7 LnvAppMenuRole 0..19 */
+    LnvMenuPlatformMask platform_mask;/* 0 = all platforms */
+    const struct LnvMenuModelItem *children;
+    uint32_t child_count;
+    uint32_t flags;                   /* must be 0 */
+    uint32_t reserved0;               /* must be 0 */
+    uint32_t reserved1;               /* must be 0 */
+} LnvMenuModelItem;
+```
+
+Array element (RFC-0021 §3 cat. ③): flags + reserved0/reserved1 must be 0.
+
+What an item with both `role` and `command_name` does, never more than one of the two:
+- UNDO..SELECT_ALL: the `TextField` or `TextArea` that has the focus takes it. If there is none or it has no
+  use for it (COPY without a selection), the command runs.
+- QUIT, CLOSE_WINDOW: the command runs if one of that name is found, for example to ask about unsaved
+  changes. Otherwise macOS does its default action (quit request, close request); a `MenuBar` disables it.
+- HIDE, HIDE_OTHERS, SHOW_ALL, MINIMIZE, ZOOM, TOGGLE_FULLSCREEN: macOS does it by itself and ignores the
+  command. A `MenuBar` leaves the first three out and runs the command for the others.
+- ABOUT, SETTINGS and items without a role: the command runs.
+An item whose command is not found from the focused node is disabled.
+
+#### `lnv_menu_model_create`
+
+```c
+LNV_API LnvResult lnv_menu_model_create(LnvContext *ctx, const LnvMenuModelItem *top_menus,
+                                        uint32_t count, LnvMenuModel **out_model);
+```
+
+Create a declarative menu model by validating and deep-copying `top_menus`.
+Top-level items must all be `LNV_MENU_MODEL_SUBMENU`. Validates depth (<=8), total items (<=512),
+UTF-8/label limits (<=256B), zero flags/reserved fields, and role constraints
+(`SERVICES`/`WINDOW_MENU`/`HELP_MENU` on SUBMENU only, <=1 each; `TOGGLE_FULLSCREEN` on COMMAND only).
+@thread owner-thread (of `ctx`)
+@ownership Caller owns `*out_model` (NULL on error); destroy with lnv_menu_model_destroy.
+           All input strings and arrays are deep-copied before return.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_menu_model_set_items`
+
+```c
+LNV_API LnvResult lnv_menu_model_set_items(LnvMenuModel *model, const LnvMenuModelItem *top_menus,
+                                           uint32_t count);
+```
+
+Atomically replace all items in `model` and notify all bound `MenuBar`s and `LnvApp`.
+On any validation or OOM error, previous items remain intact.
+@thread owner-thread
+@ownership Borrows `model` and `top_menus` (deep-copied before return).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_menu_model_destroy`
+
+```c
+LNV_API void lnv_menu_model_destroy(LnvMenuModel *model);
+```
+
+Destroy `model` (NULL-safe). Automatically unbinds from every attached `MenuBar` and `LnvApp`
+via internal observer teardown before freeing (callers do not need to unbind manually first).
+@thread owner-thread
+@ownership Consumes `model`.
+@return None.
+@stability experimental
+
+#### `lnv_menu_bar_set_model`
+
+```c
+LNV_API LnvResult lnv_menu_bar_set_model(LnvUi *ui, LnvNode menu_bar, const LnvMenuModel *model);
+```
+
+Bind or clear (`model == NULL`) the declarative menu model rendered by `menu_bar`.
+Destroying `model` automatically unbinds `menu_bar`.
+@thread owner-thread
+@ownership Borrows `ui` and `model`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (layout/draw),
+        LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 ### §1.3 Command state, query, enumeration & listeners

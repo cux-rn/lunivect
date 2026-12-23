@@ -393,6 +393,7 @@ typedef struct LnvUiQueuedEvent_ {
     bool queued_vp_had_focus;   /* true when focused_node belonged to `viewport` at enqueue time */
     uint64_t ime_session_gen;   /* snapshot of LnvUi::ime_session_gen at enqueue time */
     LnvNode expected_focus;     /* snapshot of LnvUi::focused_node at enqueue time */
+    LnvCommand menu_command;    /* APP_MENU_ACTIVATED from LnvApp: what the edit role falls back to */
 } LnvUiQueuedEvent_;
 
 typedef struct LnvUiTimerEntry_ {
@@ -585,6 +586,7 @@ struct LnvUi {
     LnvRect main_ime_caret_local;
     uint64_t ime_session_gen;    /* bumped on focus/viewport/IME-close transitions (KI-182) */
     uint64_t focus_edit_version; /* bumped on focus/text-edit-target changes (RFC-0026 §7.1) */
+    uint32_t menu_bar_seq;       /* bumped when a MenuBar is created or rebound: LnvApp looks at it then */
     bool ui_destroying;
     LnvViewportId in_event_viewport;
     bool has_in_event_viewport;
@@ -781,6 +783,7 @@ extern const LnvWidgetClassDesc lnv_meta_widget_property_grid_;
 extern const LnvWidgetClassDesc lnv_meta_widget_dock_space_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tool_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_command_palette_;
+extern const LnvWidgetClassDesc lnv_meta_widget_menu_bar_;
 
 /* Internal fuzzy matcher hook for unit tests (T5-WB-04, RFC-0028 §5.1). */
 typedef struct LnvWcpSpan_ {
@@ -866,6 +869,8 @@ bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
+LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
+bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
 LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
@@ -1049,13 +1054,14 @@ typedef void (*LnvUiInternalCmdListenerFn_)(LnvUi *ui, LnvCommand cmd, uint32_t 
 LnvResult lnv_uiev_add_internal_cmd_listener_(LnvUi *ui, LnvUiInternalCmdListenerFn_ fn, void *user,
                                               uint64_t *out_id);
 void lnv_uiev_remove_internal_cmd_listener_(LnvUi *ui, uint64_t id);
-bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
 
 /* widgets/widget_tool_bar.c & widget_status_bar.c (RFC-0028 §3 internal hooks) */
 bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                              uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
 bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n);
 LnvNode lnv_w_tool_bar_effective_scope_(const LnvUi *ui, LnvNode start_focus);
+void lnv_w_menu_bar_window_blurred_(LnvUi *ui, LnvViewportId viewport);
+void lnv_w_menu_bar_edit_role_(LnvUi *ui, uint32_t role, LnvCommand command);
 bool lnv_w_status_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                                uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
 
