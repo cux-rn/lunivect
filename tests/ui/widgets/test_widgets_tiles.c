@@ -283,6 +283,15 @@ static const TlItem_ *tl_item_(const TlRig_ *g, uint32_t index)
     return NULL;
 }
 
+/* An item that has to be there; else one that is nowhere, so that the checks fail and nothing is read through NULL. */
+static const TlItem_ *tl_there_(const TlRig_ *g, uint32_t index)
+{
+    static const TlItem_ none = {UINT32_MAX, {-1.0e6f, -1.0e6f, 0.0f, 0.0f}, {0u}};
+    const TlItem_ *it = tl_item_(g, index);
+    LNV_CHECK(it != NULL);
+    return it != NULL ? it : &none;
+}
+
 static float tl_at_(const TlRig_ *g)
 {
     LnvValue v;
@@ -675,7 +684,7 @@ static void test_tiles_horizontal(void)
     LNV_CHECK_EQ_U64(tl_key_down_(&g, LNV_KEY_UP, 0u), 2u);
     LNV_CHECK_EQ_U64(tl_key_down_(&g, LNV_KEY_LEFT, 0u), 0u);
     LNV_CHECK_EQ_U64(tl_key_down_(&g, LNV_KEY_END, 0u), 41u);
-    LNV_CHECK_NEAR(tl_item_(&g, 41u)->r.x + 114.5f, 300.0f, 0.51f);
+    LNV_CHECK_NEAR(tl_there_(&g, 41u)->r.x + 114.5f, 300.0f, 0.51f);
     tl_close_(&g);
 }
 
@@ -793,14 +802,14 @@ static void test_tiles_on_and_off(void)
     (void)tl_settle_(&g);
     tl_scroll_(&g, 30.0f * 1000.0f);
     (void)tl_settle_(&g);
-    LNV_CHECK_NEAR(tl_item_(&g, 1000u)->r.y, 0.0f, 0.0f);
+    LNV_CHECK_NEAR(tl_there_(&g, 1000u)->r.y, 0.0f, 0.0f);
     LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, LNV_PROP_MIN_TILE_EXTENT, 90.0f));
     (void)tl_settle_(&g);
     tl_check_tiles_(&g, 400.0, 4u, 10.0, 0.0, 122.5, false);
-    LNV_CHECK_NEAR(tl_item_(&g, 1000u)->r.y, 0.0f, 0.51f);
+    LNV_CHECK_NEAR(tl_there_(&g, 1000u)->r.y, 0.0f, 0.51f);
     LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, LNV_PROP_MIN_TILE_EXTENT, 0.0f));
     (void)tl_settle_(&g);
-    LNV_CHECK_NEAR(tl_item_(&g, 1000u)->r.y, 0.0f, 0.51f);
+    LNV_CHECK_NEAR(tl_there_(&g, 1000u)->r.y, 0.0f, 0.51f);
 
     /* Left and right are for others in a plain list. */
     LNV_CHECK_OK(lnv_node_focus(g.ui, g.list, LNV_FOCUS_PROGRAM));
@@ -813,18 +822,18 @@ static void test_tiles_on_and_off(void)
     LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, LNV_PROP_MIN_TILE_EXTENT, 90.0f));
     LNV_CHECK_OK(lnv_list_view_scroll_to_index(g.ui, g.list, 3001u, LNV_LIST_SCROLL_START, false));
     (void)tl_settle_(&g);
-    LNV_CHECK_NEAR(tl_item_(&g, 3001u)->r.y, 0.0f, 0.51f);
+    LNV_CHECK_NEAR(tl_there_(&g, 3001u)->r.y, 0.0f, 0.51f);
     LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, LNV_PROP_MIN_TILE_EXTENT, 0.0f));
     LNV_CHECK_OK(lnv_list_view_scroll_to_index(g.ui, g.list, 2001u, LNV_LIST_SCROLL_START, false));
     (void)tl_settle_(&g);
-    LNV_CHECK_NEAR(tl_item_(&g, 2001u)->r.y, 0.0f, 0.51f);
+    LNV_CHECK_NEAR(tl_there_(&g, 2001u)->r.y, 0.0f, 0.51f);
     tl_close_(&g);
 
     tl_open_(&g, 4000u, 400.0f, 300.0f, false);
     tl_tiles_(&g, 90.0f, 10.0f, 0.0f, 1.0f, 30.0f);
     LNV_CHECK_OK(lnv_list_view_scroll_to_index(g.ui, g.list, 3001u, LNV_LIST_SCROLL_START, false));
     (void)tl_settle_(&g);
-    LNV_CHECK_NEAR(tl_item_(&g, 3001u)->r.y, 0.0f, 0.51f);
+    LNV_CHECK_NEAR(tl_there_(&g, 3001u)->r.y, 0.0f, 0.51f);
     tl_close_(&g);
 }
 
@@ -1041,7 +1050,7 @@ static void test_tiles_insets(void)
             LNV_CHECK(g_tl_items_[0].index == 0u || g_tl_items_[0].r.y <= 0.0f);
             LNV_CHECK(g_tl_items_[n - 1u].index == 99u || g_tl_items_[n - 1u].r.y + g_tl_items_[n - 1u].r.h >= 300.0f);
             if (i == 1u) { /* the first row ends at -10, the second one at 60, under the inset of 30 for the most part */
-                LnvRect r = tl_item_(&g, 4u)->r;
+                LnvRect r = tl_there_(&g, 4u)->r;
                 LNV_CHECK_NEAR(r.y, 0.0f, 0.51f);
                 tl_click_(&g, 4u, 0u);
                 LNV_CHECK_EQ_U64(lnv_list_view_focused_index(g.ui, g.list), 4u);
@@ -1049,7 +1058,7 @@ static void test_tiles_insets(void)
                 (void)tl_settle_(&g);
             }
         }
-        LNV_CHECK_NEAR(tl_item_(&g, 99u)->r.y + 60.0f, 250.0f, 0.51f); /* above the bottom inset */
+        LNV_CHECK_NEAR(tl_there_(&g, 99u)->r.y + 60.0f, 250.0f, 0.51f); /* above the bottom inset */
         tl_close_(&g);
     }
 }
@@ -1083,7 +1092,7 @@ static void test_tiles_drag_bar(void)
             g.measured = measured != 0u;
             tl_tiles_(&g, 90.0f, 10.0f, 10.0f, 0.0f, measured != 0u ? 0.0f : 60.0f);
             (void)tl_settle_(&g);
-            LNV_CHECK_EQ_U64(tl_item_(&g, 3u)->index, 3u); /* four in a row beside the bar */
+            LNV_CHECK_EQ_U64(tl_there_(&g, 3u)->index, 3u); /* four in a row beside the bar */
             for (k = 0u; k < 2u; ++k) {
                 tl_pointer_(&g, LNV_EVENT_POINTER_DOWN, x, 5.0f);
                 tl_pointer_(&g, LNV_EVENT_POINTER_MOVE, x, 150.0f);
@@ -1117,7 +1126,7 @@ static void test_tiles_anchor(void)
         (void)tl_settle_(&g);
         tl_wheel_(&g, 150.0f);
         (void)tl_settle_(&g);
-        LNV_CHECK_NEAR(tl_item_(&g, 3u)->r.y, 0.0f, 0.0f);
+        LNV_CHECK_NEAR(tl_there_(&g, 3u)->r.y, 0.0f, 0.0f);
         tl_size_(&g, 400.0f, 300.0f); /* it is the last one of the first row now */
         (void)tl_settle_(&g);
         LNV_CHECK_NEAR(tl_at_(&g), 0.0f, 0.0f);
@@ -1170,7 +1179,7 @@ static void test_tiles_change_and_scroll(void)
             (void)tl_settle_(&g);
             tl_scroll_(&g, (float)(first / cols) * 50.0f);
             (void)tl_settle_(&g);
-            LNV_CHECK_NEAR(tl_item_(&g, first)->r.y, 0.0f, 0.0f);
+            LNV_CHECK_NEAR(tl_there_(&g, first)->r.y, 0.0f, 0.0f);
 
             LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, LNV_PROP_MIN_TILE_EXTENT, to[c]));
             if (insert != 0u) {
@@ -1302,8 +1311,8 @@ static void test_tiles_a_million(void)
             calls[k][s] = g[k].mem.calls - c;
         }
         LNV_CHECK(tl_item_(&g[k], count - 1u) != NULL);
-        LNV_CHECK_NEAR(tl_item_(&g[k], count - 1u)->r.x, 812.8f, 0.51f); /* the fifth of 187.2 with gaps of 16 */
-        LNV_CHECK_NEAR(tl_item_(&g[k], count - 1u)->r.y + tl_item_(&g[k], count - 1u)->r.h, 700.0f, 0.51f);
+        LNV_CHECK_NEAR(tl_there_(&g[k], count - 1u)->r.x, 812.8f, 0.51f); /* the fifth of 187.2 with gaps of 16 */
+        LNV_CHECK_NEAR(tl_there_(&g[k], count - 1u)->r.y + tl_there_(&g[k], count - 1u)->r.h, 700.0f, 0.51f);
         live[k] = g[k].mem.live;
     }
     for (s = 0u; s < 3u; ++s) {
@@ -1383,17 +1392,17 @@ static void test_tiles_and_the_bar(void)
     tl_tiles_(&g, 100.0f, 0.0f, 10.0f, 0.0f, 0.0f);
     tl_size_(&g, 400.0f, 100.0f);
     (void)tl_settle_(&g);
-    LNV_CHECK_NEAR(tl_item_(&g, 3u)->r.x, 0.0f, 0.51f); /* three in a row */
+    LNV_CHECK_NEAR(tl_there_(&g, 3u)->r.x, 0.0f, 0.51f); /* three in a row */
     tl_size_(&g, 400.0f, 600.0f);
     LNV_CHECK(tl_settle_(&g) < 6);
-    LNV_CHECK_NEAR(tl_item_(&g, 3u)->r.x, 300.0f, 0.51f);
+    LNV_CHECK_NEAR(tl_there_(&g, 3u)->r.x, 300.0f, 0.51f);
 
     /* Rows that turn out to be higher than expected need the bar with the first frame that knows. */
     tl_measured_(&g, true);
     tl_tiles_(&g, 90.0f, 0.0f, 10.0f, 0.0f, 0.0f);
     tl_size_(&g, 400.0f, 100.0f);
     LNV_CHECK(tl_settle_(&g) < 6);
-    LNV_CHECK_NEAR(tl_item_(&g, 3u)->r.x + tl_item_(&g, 3u)->r.w, 392.0f, 0.51f);
+    LNV_CHECK_NEAR(tl_there_(&g, 3u)->r.x + tl_there_(&g, 3u)->r.w, 392.0f, 0.51f);
     tl_close_(&g);
 
     tl_open_(&g, 8u, 400.0f, 100.0f, false);
@@ -1401,7 +1410,7 @@ static void test_tiles_and_the_bar(void)
     g.measured = true;
     tl_tiles_(&g, 90.0f, 0.0f, 10.0f, 0.0f, 0.0f); /* two rows, thought to be 32 high each */
     LNV_CHECK(tl_settle_(&g) < 6);
-    LNV_CHECK_NEAR(tl_item_(&g, 3u)->r.x + tl_item_(&g, 3u)->r.w, 392.0f, 0.51f);
+    LNV_CHECK_NEAR(tl_there_(&g, 3u)->r.x + tl_there_(&g, 3u)->r.w, 392.0f, 0.51f);
     tl_close_(&g);
 }
 
