@@ -1537,7 +1537,7 @@ static void mp4_walk_boxes_(Mp4Ctx_ *mc, int64_t start, int64_t end, uint32_t de
     }
 }
 
-#define MP4_MAX_LEAD (1ULL << 48) /* frames: years at any rate */
+#define MP4_MAX_LEAD (LNV_MEDIA_MAX_TOTAL_FRAMES / 2u) /* the sound has to fit in as well */
 
 /* What is played, from what the boxes say. They come in any order, so this is done when all of them have been read.
  * False: a number of the track does not fit. */

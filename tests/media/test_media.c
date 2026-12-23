@@ -3871,9 +3871,11 @@ static void test_media_m4a_blank_at_the_start(void)
 /* A blank so long that it cannot be counted: the sound plays as if there were no edit list. */
 static void test_media_m4a_blank_without_end(void)
 {
+    /* No number of frames; one; the largest of 32 bits, which careless writers leave: 49 days here */
+    static const uint64_t empty[] = { UINT64_MAX, UINT64_MAX / 45u, UINT32_MAX };
     LnvContext *ctx = tmed_ctx_create_();
     uint32_t i;
-    for (i = 0u; i < 2u; i++) {
+    for (i = 0u; i < 3u; i++) {
         size_t sz = 0u, n;
         uint8_t *file = oa_load_fixture_("chirp_alac_44100.m4a", &sz);
         LnvMediaSource *src = NULL;
@@ -3889,7 +3891,7 @@ static void test_media_m4a_blank_without_end(void)
         }
         qa_wr_be32_(file + b.elst, 56u);
         file[b.elst + 8u] = 1u;
-        qa_wr_be64_(file + b.elst + 16u, i == 0u ? UINT64_MAX : UINT64_MAX / 45u); /* the second one is a number of frames */
+        qa_wr_be64_(file + b.elst + 16u, empty[i]);
         qa_wr_be64_(file + b.elst + 24u, UINT64_MAX);
         qa_wr_be32_(file + b.elst + 32u, 0x00010000u);
         qa_wr_be64_(file + b.elst + 36u, 0u);
