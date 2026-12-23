@@ -1019,12 +1019,29 @@ LnvResult lnv_layout_vm_eval_(LnvLayoutVmScratch_ *vm,
             if (sp < 2u) return LNV_ERR_INVALID_DATA;
             lhs = vm->stack[sp - 2u];
             rhs = vm->stack[sp - 1u];
-            out_off = (uint32_t)vm->str_scratch.len;
-            r = bval_append_fmt_(vm, &lhs, &a_add);
-            if (r != LNV_OK) return r;
-            r = bval_append_fmt_(vm, &rhs, &b_add);
-            if (r != LNV_OK) return r;
-            if (a_add + b_add > LNV_LAYOUT_MAX_STRING_BYTES) {
+            /* KI-1104: reuse tail-resident operands in vm->str_scratch so chained concats
+             * stay O(result) instead of O(N^2) scratch copies. */
+            if (lhs.kind == LNV_BVAL_STRING_ && lhs.u.str.is_scratch &&
+                rhs.kind == LNV_BVAL_STRING_ && rhs.u.str.is_scratch &&
+                (size_t)lhs.u.str.off + (size_t)lhs.u.str.len == (size_t)rhs.u.str.off &&
+                (size_t)rhs.u.str.off + (size_t)rhs.u.str.len == vm->str_scratch.len) {
+                out_off = lhs.u.str.off;
+                a_add = lhs.u.str.len;
+                b_add = rhs.u.str.len;
+            } else if (lhs.kind == LNV_BVAL_STRING_ && lhs.u.str.is_scratch &&
+                       (size_t)lhs.u.str.off + (size_t)lhs.u.str.len == vm->str_scratch.len) {
+                out_off = lhs.u.str.off;
+                a_add = lhs.u.str.len;
+                r = bval_append_fmt_(vm, &rhs, &b_add);
+                if (r != LNV_OK) return r;
+            } else {
+                out_off = (uint32_t)vm->str_scratch.len;
+                r = bval_append_fmt_(vm, &lhs, &a_add);
+                if (r != LNV_OK) return r;
+                r = bval_append_fmt_(vm, &rhs, &b_add);
+                if (r != LNV_OK) return r;
+            }
+            if (a_add > LNV_LAYOUT_MAX_STRING_BYTES || b_add > LNV_LAYOUT_MAX_STRING_BYTES - a_add) {
                 snprintf(vm->err_msg, sizeof(vm->err_msg), "string concatenation exceeds 64 KiB limit");
                 return LNV_ERR_LIMIT_EXCEEDED;
             }

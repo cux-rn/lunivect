@@ -293,6 +293,51 @@ static int lnv_uiev_zchild_desc_cmp_(const void *a, const void *b)
     return 0;
 }
 
+const LnvUiNode_ *lnv_uiev_next_zchild_(const LnvUi *ui, const LnvUiNode_ *parent, bool descending,
+                                        bool has_prev, int32_t prev_z, uint32_t prev_doc,
+                                        int32_t *out_z, uint32_t *out_doc)
+{
+    const LnvUiNode_ *best = NULL;
+    int32_t best_z = 0;
+    uint32_t best_doc = 0u, doc = 0u;
+    LnvNode ch = parent->first_child;
+    while (ch.id != 0u && doc < parent->child_count) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        int32_t cz;
+        bool after_prev, better;
+        if (cn == NULL) break;
+        cz = cn->layout_cache.z_index;
+        if (!has_prev) {
+            after_prev = true;
+        } else if (descending) {
+            after_prev = (cz < prev_z) || (cz == prev_z && doc < prev_doc);
+        } else {
+            after_prev = (cz > prev_z) || (cz == prev_z && doc > prev_doc);
+        }
+        if (after_prev) {
+            if (best == NULL) {
+                better = true;
+            } else if (descending) {
+                better = (cz > best_z) || (cz == best_z && doc > best_doc);
+            } else {
+                better = (cz < best_z) || (cz == best_z && doc < best_doc);
+            }
+            if (better) {
+                best = cn;
+                best_z = cz;
+                best_doc = doc;
+            }
+        }
+        doc++;
+        ch = cn->next_sibling;
+    }
+    if (best != NULL) {
+        *out_z = best_z;
+        *out_doc = best_doc;
+    }
+    return best;
+}
+
 /* `on_bar`: the point is on a scroll bar of the node that is returned. */
 static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt, bool *on_bar)
 {
@@ -382,6 +427,24 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
                     }
                 }
                 zvec->count = mark;
+            } else {
+                /* OOM fallback: zero-allocation scan in descending (z_index, doc_order) (finding 19). */
+                bool has_prev = false;
+                int32_t prev_z = 0, cur_z = 0;
+                uint32_t prev_doc = 0u, cur_doc = 0u;
+                const LnvUiNode_ *cn;
+                while ((cn = lnv_uiev_next_zchild_(ui, n, true, has_prev, prev_z, prev_doc, &cur_z, &cur_doc)) != NULL) {
+                    has_prev = true;
+                    prev_z = cur_z;
+                    prev_doc = cur_doc;
+                    if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) {
+                        LnvNode hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt, on_bar);
+                        if (hit.id != 0u) {
+                            if (!own_bar || *on_bar) return hit;
+                            break;
+                        }
+                    }
+                }
             }
         }
     }
@@ -1384,6 +1447,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
     case LNV_EVENT_WINDOW_FOCUS_LOST: {
         uint32_t i;
         bool vp_ime_active = false;
+        lnv_w_menu_bar_window_blurred_(ui, viewport);   /* first: the focus may go back to a text control */
         ui->ime_session_gen++;
         ui->focus_edit_version++;
         if (viewport == LNV_VIEWPORT_MAIN) {
@@ -1422,6 +1486,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         if (ui->hovered_node.id != 0u && lnv_ui_node_viewport_(ui, ui->hovered_node) == viewport) {
             lnv_uiev_update_hover_(ui, lnv_uiev_null_node_(), ev->timestamp_ns, lnv_vec2(0.0f, 0.0f), ev);
         }
+        lnv_uipop_close_light_dismiss_for_viewport_(ui, viewport);
         /* Clear any uncommitted IME preedit on the focused node in this viewport while keeping
          * logical focus and ime_wanted so regaining window focus restores IME cleanly (KI-182). */
         if (ui->focused_node.id != 0u && lnv_ui_node_viewport_(ui, ui->focused_node) == viewport) {
@@ -1543,7 +1608,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 on_bar = lnv_uisb_hit_(ui, lnv_ui_get_node_(ui, hit),
                                        lnv_uiev_vp_to_local_(ui, lnv_ui_get_node_(ui, hit), pt));
                 /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3, RFC-0023 §2.7.1).
-                 * RFC-0028 §3.1/§3.2/§5: clicks directly on ToolBar/StatusBar/CommandPalette OR on
+                 * RFC-0028 §2.2/§3.1/§3.2/§5: clicks directly on MenuBar/ToolBar/StatusBar/CommandPalette OR on
                  * non-focusable CUSTOM children inside them MUST NOT steal or clear keyboard focus;
                  * focusable CUSTOM children (e.g. search TextField) still receive focus normally.
                  * Nor does a scrollbar take it: a text field keeps it while the form around it is scrolled
@@ -1556,7 +1621,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, chk_h);
                         if (cn == NULL) break;
                         if (cn->widget_id == LNV_WIDGET_TOOL_BAR || cn->widget_id == LNV_WIDGET_STATUS_BAR ||
-                            cn->widget_id == LNV_WIDGET_COMMAND_PALETTE) {
+                            cn->widget_id == LNV_WIDGET_COMMAND_PALETTE || cn->widget_id == LNV_WIDGET_MENU_BAR) {
                             keep_focus = true;
                             break;
                         }
@@ -1887,6 +1952,10 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         }
         break;
     }
+
+    case LNV_EVENT_APP_MENU_ACTIVATED:
+        if (qe->menu_command.id != 0u) lnv_w_menu_bar_edit_role_(ui, ev->u.app_menu.role, qe->menu_command);
+        break;
 
     default:
         break;
@@ -2307,10 +2376,52 @@ void lnv_uiev_process_queue_(LnvUi *ui)
 
 void lnv_uiev_validate_focus_after_reconcile_(LnvUi *ui)
 {
+    uint32_t i;
     if (ui->focused_node.id != 0u) {
         const LnvUiNode_ *fn = lnv_ui_get_node_(ui, ui->focused_node);
         if (fn == NULL || !lnv_uiev_node_is_focusable_(ui, fn)) {
             lnv_uiev_fallback_focus_from_(ui, ui->focused_node);
+        }
+    }
+    /* Cancel capture/press and emit POINTER_CANCEL (+ DRAG_END if dragging) when the target becomes
+       disabled or hidden/collapsed (finding 14). */
+    for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
+        LnvUiPointerTrack_ *pt = &ui->pointers[i];
+        LnvNode target;
+        const LnvUiNode_ *tn;
+        if (!pt->active) continue;
+        target = pt->capture_node.id != 0u ? pt->capture_node : (pt->pressed ? pt->pressed_node : lnv_uiev_null_node_());
+        if (target.id == 0u) continue;
+        tn = lnv_ui_get_node_(ui, target);
+        if (tn == NULL || !lnv_uiev_node_is_interactable_(ui, tn)) {
+            bool was_drag = pt->dragging;
+            LnvDragEventArgs da;
+            da.start = pt->down_pos;
+            da.current = pt->last_pos;
+            da.delta = lnv_vec2(da.current.x - da.start.x, da.current.y - da.start.y);
+            da.pointer_type = pt->pointer_type;
+            da.pointer_id = pt->pointer_id;
+            lnv_uiev_clear_pointer_(ui, pt);
+            if (tn != NULL) {
+                int64_t ts = ui->has_frame ? ui->frame.time_ns : 0;
+                (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_POINTER_CANCEL, LNV_ROUTING_TUNNEL_BUBBLE,
+                                                  ts, true, da.current, NULL, NULL);
+                if (was_drag) {
+                    (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_DRAG_END, LNV_ROUTING_BUBBLE,
+                                                      ts, true, da.current, NULL, &da);
+                }
+            }
+        }
+    }
+    if (ui->hovered_node.id != 0u) {
+        const LnvUiNode_ *hn = lnv_ui_get_node_(ui, ui->hovered_node);
+        if (hn == NULL || !lnv_uiev_node_is_interactable_(ui, hn)) {
+            LnvViewportId hvp = hn != NULL ? lnv_ui_node_viewport_(ui, ui->hovered_node) : LNV_VIEWPORT_MAIN;
+            LnvNode new_hit = (hn != NULL && ui->has_last_pointer_pos)
+                                  ? lnv_uiev_hit_test_viewport_(ui, hvp, ui->last_pointer_pos)
+                                  : lnv_uiev_null_node_();
+            int64_t ts = ui->has_frame ? ui->frame.time_ns : 0;
+            lnv_uiev_update_hover_(ui, new_hit, ts, ui->last_pointer_pos, NULL);
         }
     }
 }
@@ -2578,6 +2689,16 @@ LnvResult lnv_ui_push_event_viewport(LnvUi *ui, LnvViewportId viewport, const Ln
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event)
 {
     return lnv_ui_push_event_viewport_impl_(ui, viewport, event, true, "lnv_ui_push_native_event_viewport_for_app_");
+}
+
+/* An edit role of the native menu with a command (RFC-0028 §2.3). It waits its turn behind the keys typed before. */
+LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command)
+{
+    LnvResult r = lnv_ui_push_event_viewport_impl_(ui, viewport, event, true, "lnv_ui_push_edit_role_for_app_");
+    if (r == LNV_OK) {
+        LNV_VEC_AT(&ui->ev_queue, LnvUiQueuedEvent_, ui->ev_queue.count - 1u)->menu_command = command;
+    }
+    return r;
 }
 
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui)
@@ -3390,7 +3511,7 @@ void lnv_ui_command_destroy(LnvUi *ui, LnvCommand command)
         (void)lnv_handle_table_release(&ui->commands, raw);
     }
     lnv_ui_keymap_mark_dirty_(ui);
-    lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    lnv_uistyle_mark_all_dirty_(ui);
 }
 
 void lnv_ui_command_set_enabled(LnvUi *ui, LnvCommand command, bool enabled)
@@ -3402,7 +3523,7 @@ void lnv_ui_command_set_enabled(LnvUi *ui, LnvCommand command, bool enabled)
     if (ce == NULL || ce->destroying || ce->enabled == enabled) return;
     ce->enabled = enabled;
     /* Any control bound to this command must update LNV_STATE_DISABLED on next update (RFC-0011 §7.4). */
-    lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    lnv_uistyle_mark_all_dirty_(ui);
     lnv_uiev_notify_cmd_change_(ui, command, LNV_COMMAND_CHANGE_ENABLED);
 }
 

@@ -4254,6 +4254,22 @@ static void ki310_go_on_(const uint8_t *data, size_t size, size_t fail_at, uint3
         if (got[0] == 0u || got[0] != got[1]) break;
     }
     LNV_CHECK(iter > 0u);
+
+    /* The reader fails in a jump, or right after it. Then it is not known either what comes next. */
+    h[0].fail_at = 0u;
+    r = lnv_media_audio_decoder_seek(dec[0], at / 2u, LNV_MEDIA_SEEK_EXACT, NULL);
+    LNV_CHECK(r == LNV_OK || r == LNV_ERR_IO);
+    if (r == LNV_OK) LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec[0], pcm[0], 1000u, &got[0]), LNV_ERR_IO);
+    h[0].fail_at = SIZE_MAX;
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec[0], pcm[0], 1000u, &got[0]), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(got[0], 0u);
+    for (i = 0u; i < 2u; ++i) {
+        LNV_CHECK_OK(lnv_media_audio_decoder_seek(dec[i], at / 2u, LNV_MEDIA_SEEK_EXACT, NULL));
+        LNV_CHECK_OK(lnv_media_audio_decoder_read_frames(dec[i], pcm[i], 1000u, &got[i]));
+    }
+    LNV_CHECK_EQ_INT(got[0], 1000u);
+    for (i = 0u; i < 1000u * spec.channels && fabsf(pcm[0][i] - pcm[1][i]) <= tolerance; ++i) { }
+    LNV_CHECK_EQ_INT(i, 1000u * spec.channels);
     for (i = 0u; i < 2u; ++i) {
         lnv_media_audio_decoder_destroy(dec[i]);
         lnv_media_source_destroy(src[i]);

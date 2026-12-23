@@ -458,6 +458,47 @@ static void test_app_create_oom_theme(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* Whatever fails, and be it the graphics backend after everything else, lnv_app_create gives back all it has taken. Its
+ * own allocations come first: the app, its name, and two arrays for the statistics. */
+static void test_app_create_fails_with_name(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvAppDesc d = lnv_app_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvAllocStats before, after;
+    int64_t n;
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+#if defined(_WIN32)
+    gd.backend = LNV_GPU_BACKEND_METAL;
+#else
+    gd.backend = LNV_GPU_BACKEND_D3D11;
+#endif
+    d.callbacks.frame = null_frame;
+    d.app_name = "Name";
+    d.gpu = &gd;
+    for (n = -1; n < 40; ++n) { /* -1: only the backend fails */
+        LnvApp *app = (LnvApp *)(uintptr_t)1;
+        LnvResult r;
+        lnv_tracking_allocator_stats(&tr, &before);
+        lnv_tracking_allocator_fail_after(&tr, n);
+        r = lnv_app_create(ctx, &d, &app);
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        lnv_tracking_allocator_stats(&tr, &after);
+        LNV_CHECK(r != LNV_OK && app == NULL);
+        if (n >= 0 && n < 4) LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK_EQ_U64(after.live_count, before.live_count);
+        LNV_CHECK_EQ_U64(after.live_bytes, before.live_bytes);
+        if (after.live_count != before.live_count) printf("  allocation %d\n", (int)n);
+    }
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 /* ==== conformance.app ============================================================================ */
 
 static void test_modes_requests_animation(void)
@@ -6446,6 +6487,7 @@ LNV_TEST_SUITE(app) = {
     {"app.args.floating_apply_geometry_dpi_drift_and_retry", test_floating_apply_geometry_dpi_drift_and_retry},
     {"app.args.drag_start_cancels_button_press", test_drag_start_cancels_button_press},
     {"app.oom.create_theme", test_app_create_oom_theme},
+    {"app.oom.create_with_name", test_app_create_fails_with_name},
     {"conformance.app.modes_requests_animation", test_modes_requests_animation},
     {"conformance.app.resize_follows", test_resize_follows},
     {"conformance.app.destroy_in_callbacks", test_destroy_in_callbacks},

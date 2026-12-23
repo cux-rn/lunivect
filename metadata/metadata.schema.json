@@ -84,7 +84,8 @@
             "table", "table_row", "table_cell", "table_header", "dock_space", "graph",
             "spin_button",
             "tool_bar",
-            "status_bar"
+            "status_bar",
+            "menu_bar"
           ]
         },
         "nameFrom": {

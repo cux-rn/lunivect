@@ -584,7 +584,8 @@ static bool lnv_wrt_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     LnvUiRichTextState_ *st = (LnvUiRichTextState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     bool sel_en;
-    if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
+    if (st == NULL || n == NULL || event == NULL) return false;
+    if ((n->states & LNV_STATE_DISABLED) != 0u && event->type != LNV_UI_EVENT_POINTER_CANCEL) return false;
     sel_en = lnv_wrt_selectable_(self->ui, n);
 
     if (event->type == LNV_UI_EVENT_FOCUS_GAINED) {
@@ -634,7 +635,7 @@ static bool lnv_wrt_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     }
 
     if ((event->type == LNV_UI_EVENT_POINTER_UP || event->type == LNV_UI_EVENT_POINTER_CANCEL) &&
-        st->dragging && event->input != NULL && event->input->u.pointer.pointer_id == st->drag_pointer_id) {
+        st->dragging && (event->input == NULL || event->input->u.pointer.pointer_id == st->drag_pointer_id)) {
         st->dragging = false;
         (void)lnv_ui_release_pointer(self->ui, st->drag_pointer_id);
         return true;

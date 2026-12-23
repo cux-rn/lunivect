@@ -1123,13 +1123,37 @@ static void lnv_wds_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, lnv_corner_radii(2.0f));
 }
 
+/* Ends the drag of a splitter and tells the app when the layout changed. The node may be gone afterwards. */
+static void lnv_wds_end_splitter_drag_(LnvUi *ui, LnvNode node, LnvUiDockSpaceState_ *st)
+{
+    bool changed = st->drag_ratio_changed;
+    const char *act_id = NULL;
+    size_t act_len = 0u;
+    st->dragging_splitter_node = -1;
+    st->drag_ratio_changed = false;
+    if (!changed) return;
+    if (st->active_panel_slot >= 0 && (uint32_t)st->active_panel_slot < st->panels_cap &&
+        st->panels[st->active_panel_slot].occupied) {
+        act_id = st->panels[st->active_panel_slot].panel_id;
+        act_len = st->panels[st->active_panel_slot].panel_id_len;
+    }
+    lnv_wds_emit_event_(ui, node, LNV_UI_EVENT_LAYOUT_CHANGE, act_id, act_len);
+}
+
 static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 {
     LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
     LnvUiDockSpaceState_ *st = (LnvUiDockSpaceState_ *)self->state;
     bool allow_close;
-    if (n == NULL || st == NULL || event == NULL || (n->states & LNV_STATE_DISABLED) != 0u) return false;
+    if (n == NULL || st == NULL || event == NULL) return false;
+    /* Before the check for a disabled widget: a cancel ends the drag of one that was disabled or hidden meanwhile. */
+    if (event->type == LNV_UI_EVENT_POINTER_CANCEL && st->dragging_splitter_node >= 0) {
+        if (event->input != NULL) lnv_ui_release_pointer(ui, event->input->u.pointer.pointer_id);
+        lnv_wds_end_splitter_drag_(ui, self->node, st);
+        return true;
+    }
+    if ((n->states & LNV_STATE_DISABLED) != 0u) return false;
     allow_close = lnv_wds_bool_prop_(ui, n, LNV_PROP_ALLOW_CLOSE, true);
 
     /* Keyboard equivalent paths (RFC-0023 §2.7 Rev4): work when DockSpace or any descendant has focus. */
@@ -1266,8 +1290,7 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     /* Pointer interaction (only when coordinates are finite). */
     if ((event->type == LNV_UI_EVENT_POINTER_MOVE || event->type == LNV_UI_EVENT_POINTER_DOWN ||
-         event->type == LNV_UI_EVENT_POINTER_UP || event->type == LNV_UI_EVENT_POINTER_CANCEL) &&
-        event->input != NULL) {
+         event->type == LNV_UI_EVENT_POINTER_UP) && event->input != NULL) {
         LnvVec2 pt = event->position;
         if (!isfinite(pt.x) || !isfinite(pt.y)) return false;
 
@@ -1357,22 +1380,10 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             return false;
         }
 
-        if (event->type == LNV_UI_EVENT_POINTER_UP || event->type == LNV_UI_EVENT_POINTER_CANCEL) {
+        if (event->type == LNV_UI_EVENT_POINTER_UP) {
             if (st->dragging_splitter_node >= 0) {
-                bool changed = st->drag_ratio_changed;
-                const char *act_id = NULL;
-                size_t act_len = 0u;
-                st->dragging_splitter_node = -1;
-                st->drag_ratio_changed = false;
                 lnv_ui_release_pointer(ui, event->input->u.pointer.pointer_id);
-                if (changed) {
-                    if (st->active_panel_slot >= 0 && (uint32_t)st->active_panel_slot < st->panels_cap &&
-                        st->panels[st->active_panel_slot].occupied) {
-                        act_id = st->panels[st->active_panel_slot].panel_id;
-                        act_len = st->panels[st->active_panel_slot].panel_id_len;
-                    }
-                    lnv_wds_emit_event_(ui, self->node, LNV_UI_EVENT_LAYOUT_CHANGE, act_id, act_len);
-                }
+                lnv_wds_end_splitter_drag_(ui, self->node, st);
                 return true;
             }
         }

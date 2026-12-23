@@ -521,7 +521,8 @@ typedef uint32_t LnvSemanticRole;
 #define LNV_ROLE_DOCK_SPACE 35u
 #define LNV_ROLE_GRAPH 36u
 #define LNV_ROLE_SPIN_BUTTON 37u
-#define LNV_ROLE_TOOL_BAR 39u   /* RFC-0028 §3.1 (38u reserved for MenuBar) */
+#define LNV_ROLE_MENU_BAR 38u   /* RFC-0028 §2.3 */
+#define LNV_ROLE_TOOL_BAR 39u   /* RFC-0028 §3.1 */
 #define LNV_ROLE_STATUS_BAR 40u /* RFC-0028 §3.2 */
 
 #define LNV_SEM_STATE_CHECKED 0x001u
@@ -1238,6 +1239,7 @@ LNV_API void *lnv_node_user(const LnvUi *ui, LnvNode node);
 /**
  * Register a custom (or built-in) widget class on `ui` (RFC-0011 §6).
  * Base class must already be registered; same-name properties must have matching types.
+ * Allowed inside layout (`measure`/`arrange`) and `draw` callbacks (entry pointers stay stable across growth).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Copies metadata; borrows `desc->callbacks` which must outlive `ui`.
  * @thread owner-thread
@@ -1265,6 +1267,7 @@ LNV_API LnvResult lnv_ui_find_event(const LnvUi *ui, const char *name, LnvUiEven
 
 /**
  * Register a custom UI event type on `ui` (RFC-0011 §7.1).
+ * Allowed inside layout (`measure`/`arrange`) and `draw` callbacks.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Copies `name`.
  * @thread owner-thread
@@ -1395,7 +1398,7 @@ LNV_API bool lnv_ui_widget_has_property(const LnvUi *ui, LnvWidgetClassId widget
 /**
  * Set a local property value on `node` (deep-copied; validates type, min/max, enum, UTF-8, non-NaN; RFC-0011 §4.3).
  * Returns `LNV_ERR_INVALID_ARGUMENT` if `prop` is not defined on `node`'s widget class (or its bases).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (including inapplicable property), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (including inapplicable property), LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Deep-copies `value`.
  * @thread owner-thread
  * @stability stable
@@ -1467,7 +1470,7 @@ LNV_API const char *lnv_node_get_string(const LnvUi *ui, LnvNode node, LnvPropId
 /**
  * Start a property animation on `node`'s animation layer using the UI's LnvAnimDriver (RFC-0011 §4.4).
  * Only properties marked LNV_PROP_ANIMATABLE with supported types are accepted.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Animation is owned by the UI's driver and automatically cancelled when `node` is destroyed.
  * @thread owner-thread
  * @stability stable
@@ -1478,7 +1481,7 @@ LNV_API LnvResult lnv_node_animate(LnvUi *ui, LnvNode node, LnvPropId prop, cons
 /**
  * Shorthand to animate `prop` on `node` from its current effective value to `*to` over `duration_ns` (RFC-0011 §4.4).
  * Uses LNV_ANIM_FILL_NONE so the animation layer clears on completion unless `desc` overrides via lnv_node_animate.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Animation is owned by the UI's driver and cancelled when `node` is destroyed.
  * @thread owner-thread
  * @stability stable

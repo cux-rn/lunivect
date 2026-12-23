@@ -43,6 +43,8 @@ LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root)
             !lnv_uiev_is_ancestor_ext_(ui, popup_root, anchor)) {
             return anchor;
         }
+        anchor = lnv_ui_viewport_root_(ui, LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, idx)->viewport);
+        if (anchor.id != 0u && lnv_ui_get_node_(ui, anchor) != NULL) return anchor;
     }
     return ui->root;
 }
@@ -79,7 +81,7 @@ void lnv_uipop_layout_all_(LnvUi *ui)
     float saved_scale = ui->layout_active_scale;
 
     for (i = 0u; i < ui->popups.count; ++i) {
-        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, pe->content);
         LnvNode ip_h = lnv_uipop_inherit_parent_(ui, pe->content);
         const LnvUiNode_ *ip_n = lnv_ui_get_node_(ui, ip_h);
@@ -98,6 +100,7 @@ void lnv_uipop_layout_all_(LnvUi *ui)
         LnvPopupPlacement pl = pe->placement;
 
         if (cn == NULL) continue;
+        if (pe->viewport == LNV_VIEWPORT_MAIN && !ui->has_frame) continue;
         if (pe->viewport != LNV_VIEWPORT_MAIN) {
             uint32_t vi;
             bool found = false;
@@ -130,11 +133,21 @@ void lnv_uipop_layout_all_(LnvUi *ui)
             ui->layout_active_root = ui->root;
         }
         ui->layout_active_scale = vp_scale;
+        if (pe->last_layout_scale != vp_scale) {
+            lnv_uilay_invalidate_subtree_measure_ext_(ui, pe->content);
+            pe->last_layout_scale = vp_scale;
+        }
 
         c.min_width = 0.0f;
         c.min_height = 0.0f;
         c.max_width = fmaxf(0.0f, max_x - min_x);
         c.max_height = fmaxf(0.0f, max_y - min_y);
+        if (ip_n != NULL && ip_n->widget_id == LNV_WIDGET_MENU_BAR) {
+            /* A long dropdown scrolls; it must not cover the bar, whose other menus are one move away. */
+            LnvRect bar_r = lnv_node_window_bounds(ui, ip_h);
+            float room = fmaxf(max_y - (bar_r.y + bar_r.h + pe->offset.y), bar_r.y - min_y);
+            c.max_height = fminf(c.max_height, fmaxf(0.0f, room));
+        }
         m = lnv_uilay_measure_node_ext_(ui, cn, c);
         if (ui->layout_error != LNV_OK) break;
 
@@ -163,6 +176,8 @@ void lnv_uipop_layout_all_(LnvUi *ui)
         case LNV_POPUP_BELOW:
             x = anchor_r.x + pe->offset.x;
             y = anchor_r.y + anchor_r.h + pe->offset.y;
+            /* The offset of a MenuBar's dropdown is the leading edge of its button: the right one in RTL. */
+            if (is_rtl && ip_n->widget_id == LNV_WIDGET_MENU_BAR) x -= pw;
             /* Flip to ABOVE if overflowing bottom and ABOVE has more room (RFC-0011 §10). */
             if (y + ph > max_y && (anchor_r.y - min_y) - pe->offset.y >= ph) {
                 y = anchor_r.y - ph - pe->offset.y;
@@ -274,6 +289,7 @@ static void lnv_uipop_close_idx_(LnvUi *ui, size_t idx, LnvPopupCloseReason reas
                 (ui->popups.count - idx - 1u) * sizeof(LnvUiPopupEntry_));
     }
     ui->popups.count--;
+    lnv_uilay_root_left_(ui);
 
     if (ui->focused_node.id != 0u && lnv_uiev_is_ancestor_ext_(ui, pe.content, ui->focused_node)) {
         focus_was_inside = true;
@@ -282,15 +298,17 @@ static void lnv_uipop_close_idx_(LnvUi *ui, size_t idx, LnvPopupCloseReason reas
     cn = lnv_ui_get_node_(ui, pe.content);
     if (cn != NULL) {
         LnvNode vp_root = lnv_ui_viewport_root_(ui, pe.viewport);
+        /* Keep callback_depth held across on_node_detach_ so FOCUS_LOST destroying the popup content defers
+           reclaim until after on_node_detach_ finishes reading `cn` (finding 9). */
         ui->callback_depth++;
         lnv_uisem_notify_node_destroyed_(ui, cn, vp_root.id != 0u ? vp_root : ui->root);
-        ui->callback_depth--;
-        lnv_ui_flush_deferred_destroys_(ui);
         cn = lnv_ui_get_node_(ui, pe.content);
         if (cn != NULL) {
             cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_POPUP_ROOT);
             lnv_uiev_on_node_detach_(ui, cn, none);
         }
+        ui->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(ui);
     }
 
     if (focus_was_inside && (pe.flags & LNV_POPUP_NO_FOCUS) == 0u && pe.prev_focus.id != 0u &&
@@ -302,6 +320,24 @@ static void lnv_uipop_close_idx_(LnvUi *ui, size_t idx, LnvPopupCloseReason reas
     args.reason = reason;
     if (lnv_ui_get_node_(ui, pe.content) != NULL) {
         (void)lnv_uiev_dispatch_ext_(ui, pe.content, LNV_UI_EVENT_POPUP_CLOSED, LNV_ROUTING_DIRECT, &args);
+    }
+}
+
+void lnv_uipop_close_light_dismiss_for_viewport_(LnvUi *ui, LnvViewportId viewport)
+{
+    size_t i = ui->popups.count;
+    while (i > 0u) {
+        const LnvUiPopupEntry_ *pe;
+        i--;
+        if (i >= ui->popups.count) {
+            i = ui->popups.count;
+            continue;
+        }
+        pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        if (pe->viewport == viewport && (pe->flags & LNV_POPUP_MODAL) == 0u &&
+            (pe->flags & LNV_POPUP_LIGHT_DISMISS) != 0u) {
+            lnv_uipop_close_idx_(ui, i, LNV_POPUP_CLOSE_OUTSIDE);
+        }
     }
 }
 
@@ -360,7 +396,7 @@ void lnv_uipop_close_hidden_anchors_(LnvUi *ui)
             bool visible = false;
             if (pe->anchor.id == 0u) continue;
             an = lnv_ui_get_node_(ui, pe->anchor);
-            if (an == NULL || an->widget_id != LNV_WIDGET_TOOL_BAR) continue;
+            if (an == NULL || (an->widget_id != LNV_WIDGET_TOOL_BAR && an->widget_id != LNV_WIDGET_MENU_BAR)) continue;
             cur = an;
             while (cur != NULL && dg++ <= LNV_UI_MAX_DEPTH + 1u) {
                 if (cur->layout_cache.visibility != 0u ||
@@ -429,6 +465,7 @@ void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
                     (ui->popups.count - idx - 1u) * sizeof(LnvUiPopupEntry_));
         }
         ui->popups.count--;
+        lnv_uilay_root_left_(ui);
         n->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_POPUP_ROOT);
     }
     /* If any open popup was anchored to the destroyed node, re-inherit from ui->root on next update. */
@@ -470,7 +507,7 @@ LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_p
     cn = lnv_ui_get_node_(ui, desc->content);
     if (cn == NULL) return LNV_ERR_STALE_HANDLE;
     if ((cn->flags & LNV_UI_NODE_FLAG_ROOT) != 0u || cn->parent.id != 0u ||
-        (cn->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+        (cn->flags & (LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
                             "lnv_ui_open_popup: content must be a detached non-root node not already open as a popup");
     }

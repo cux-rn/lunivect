@@ -117,7 +117,7 @@ LNV_API LnvContext *lnv_ui_context(const LnvUi *ui);
   6. 布局脏子树；
   7. 更新语义。
 - **事件**：`push_event` 不要求在 `begin_frame` 之后，属主线程上随时可以调用。事件连同其中的字符串一起被拷贝进 UI 的事件队列（上限见 §十四）。`window_id` 被忽略。UI 把下面这些事件转成自己的处理：
-  - `WINDOW_FOCUS_LOST`：取消所有指针捕获，清除悬停；
+  - `WINDOW_FOCUS_LOST`：取消所有指针捕获，清除悬停，并关闭该视口里非模态的 `LNV_POPUP_LIGHT_DISMISS` 弹层（菜单、下拉框）；模态对话框保留；
   - `WINDOW_POINTER_LEAVE`：清除悬停；
   - `THEME_CHANGED`、`WINDOW_SCALE_CHANGED`：忽略，由宿主改主题或缩放。
 - **`draw`**：
@@ -349,7 +349,7 @@ LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, c
 | `zIndex` | Int32 | 0 | 只在兄弟之间调整绘制与命中顺序 |
 | `opacity` | Float 0..1（可动画） | 1 | 小于 1 且有子节点时，用 Render2D 的图层做组透明 |
 | `transform`、`transformOrigin` | Transform、Point（单位坐标） | 单位矩阵、(0.5, 0.5) | 只影响绘制和命中，不影响布局 |
-| `enabled` | Bool | `true` | `false` 时子树进入 `disabled` 状态，不收输入 |
+| `enabled` | Bool | `true` | `false` 时子树进入 `disabled` 状态，不收输入；被按住的控件变成禁用、隐藏或折叠时，取消捕获、发 `POINTER_CANCEL`，拖动中再发 `DRAG_END` |
 | `hitTestVisible` | Bool | `true` | |
 | `focusable`、`tabIndex`、`focusScope` | Bool、Int32、Bool | 按类 | §七 |
 | `toolTip` | String | 空 | 非空时，悬停后由 Tooltip 显示 |
@@ -494,8 +494,8 @@ LNV_API LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups);
   - 基类必须先注册；
   - 同名属性（例如另一个控件的 `text`）必须类型一致。
 - **回调里的限制**：
-  - `measure` 和 `arrange` 不能修改树或属性，否则返回 `LNV_ERR_PRECONDITION` 并记录到画布或日志。理由：布局期间改树会让脏标记失效。
-  - `draw` 只能读。
+  - `measure` 和 `arrange` 不能修改树、属性或启动动画，否则返回 `LNV_ERR_PRECONDITION` 并记录到画布或日志。理由：布局期间改树会让脏标记失效。允许注册控件类和事件。
+  - `draw` 只能读，允许注册控件类和事件。
   - `event` 和 `property_changed` 可以修改。
 - **失败**：`init` 失败时 `lnv_node_create` 返回同一个错误，节点不创建。
 
@@ -836,7 +836,7 @@ typedef uint32_t LnvPopupPlacement;
 #define LNV_POPUP_POINTER 5u          /* at the last pointer position (context menus, tooltips) */
 
 #define LNV_POPUP_MODAL 0x1u          /* block input to everything below; focus scope */
-#define LNV_POPUP_LIGHT_DISMISS 0x2u  /* close on outside pointer down or Escape */
+#define LNV_POPUP_LIGHT_DISMISS 0x2u  /* close on outside pointer down, Escape, or window focus lost (non-modal) */
 #define LNV_POPUP_NO_FOCUS 0x4u       /* do not take focus (tooltips) */
 
 typedef struct LnvPopupDesc {

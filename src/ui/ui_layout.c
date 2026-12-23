@@ -1892,7 +1892,7 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
         }
     }
     if ((groups & LNV_WIDGETS_PRO) != 0u) {
-        static LnvResult (*const fns[12])(LnvUi *) = {
+        static LnvResult (*const fns[13])(LnvUi *) = {
             lnv_ui_register_widget_text_area,
             lnv_ui_register_widget_combo_box,
             lnv_ui_register_widget_toast,
@@ -1905,9 +1905,10 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
             lnv_ui_register_widget_tool_bar,
             lnv_ui_register_widget_status_bar,
             lnv_ui_register_widget_command_palette,
+            lnv_ui_register_widget_menu_bar,
         };
         uint32_t i;
-        for (i = 0u; i < 12u; ++i) {
+        for (i = 0u; i < 13u; ++i) {
             r = fns[i](ui);
             if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
         }
@@ -1978,6 +1979,28 @@ static void lnv_uilay_invalidate_shared_grids_(LnvUi *ui, LnvNode handle)
     }
 }
 
+static void lnv_uilay_invalidate_all_shared_grids_(LnvUi *ui)
+{
+    size_t k;
+    lnv_uilay_invalidate_shared_grids_(ui, ui->root);
+    for (k = 0u; k < ui->popups.count; ++k) {
+        lnv_uilay_invalidate_shared_grids_(ui, LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, k)->content);
+    }
+    for (k = 0u; k < LNV_UI_MAX_VIEWPORTS; ++k) {
+        const LnvUiNode_ *vn = ui->viewports[k].active ? lnv_ui_get_node_(ui, ui->viewports[k].root) : NULL;
+        if (vn != NULL && vn->parent.id == 0u) {
+            lnv_uilay_invalidate_shared_grids_(ui, ui->viewports[k].root);
+        }
+    }
+}
+
+void lnv_uilay_root_left_(LnvUi *ui)
+{
+    if (ui->layout_shared_groups.count == 0u) return;
+    ui->layout_shared_dirty = true; /* it may have held the widest cell of a shared column */
+    ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
+}
+
 LnvResult lnv_uilay_run_(LnvUi *ui)
 {
     LnvUiNode_ *root = lnv_ui_get_node_(ui, ui->root);
@@ -1985,6 +2008,7 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
     size_t i;
     uint32_t vi;
     if (root == NULL) return LNV_OK;
+    memset(&vp, 0, sizeof(vp));
 
     /* Reset monotonic scratch stacks without freeing capacity; only re-measure shared_group Grids
        when a shared-group Grid was dirtied (PR #85 review #7). */
@@ -2012,7 +2036,7 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
         }
 
         if (ui->layout_shared_dirty && ui->layout_shared_groups.count > 0u) {
-            lnv_uilay_invalidate_shared_grids_(ui, ui->root);
+            lnv_uilay_invalidate_all_shared_grids_(ui);
             for (i = 0u; i < ui->layout_shared_groups.count; ++i) {
                 LnvUiSharedTrackGroup_ *g = LNV_VEC_AT(&ui->layout_shared_groups, LnvUiSharedTrackGroup_, i);
                 g->max_size = 0.0f;
@@ -2023,22 +2047,9 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
         ui->layout_shared_grew = false;
 
         (void)lnv_uilay_measure_node_(ui, root, vp);
-        /* If any Grid widened a shared_group used by an earlier Grid, converge in one second pass. */
-        if (ui->layout_error == LNV_OK && ui->layout_shared_grew && ui->layout_shared_groups.count > 0u) {
-            ui->layout_shared_grew = false;
-            for (i = 0u; i < ui->layout_shared_groups.count; ++i) {
-                LnvUiSharedTrackGroup_ *g = LNV_VEC_AT(&ui->layout_shared_groups, LnvUiSharedTrackGroup_, i);
-                g->seen_count = 0u;
-            }
-            lnv_uilay_invalidate_shared_grids_(ui, ui->root);
-            (void)lnv_uilay_measure_node_(ui, root, vp);
-        }
         if (ui->layout_error == LNV_OK) {
             lnv_uilay_arrange_node_(ui, root, lnv_rect(0.0f, 0.0f, ui->frame.width, ui->frame.height),
                                     lnv_vec2(0.0f, 0.0f));
-        }
-        if (ui->layout_error == LNV_OK && ui->popups.count > 0u) {
-            lnv_uipop_layout_all_(ui);
         }
     }
 
@@ -2053,6 +2064,7 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
         if (vroot == NULL) continue;
 
         if (slot->last_layout_scale != slot->metrics.content_scale) {
+            lnv_uilay_invalidate_all_shared_grids_(ui);
             lnv_uilay_invalidate_all_measure_(ui, slot->root);
             slot->last_layout_scale = slot->metrics.content_scale;
             slot->dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
@@ -2080,6 +2092,54 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
         if (ui->layout_error == LNV_OK) {
             slot->dirty &= ~(uint32_t)(LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE);
         }
+    }
+
+    /* Popups last: their anchors may live in any viewport laid out above. */
+    if (ui->layout_error == LNV_OK && ui->popups.count > 0u) lnv_uipop_layout_all_(ui);
+
+    /* If any Grid (in main tree, detached viewport, or popup) widened a shared_group used earlier,
+       converge in one second pass across all roots (finding 13). */
+    if (ui->layout_error == LNV_OK && ui->layout_shared_grew && ui->layout_shared_groups.count > 0u) {
+        ui->layout_shared_grew = false;
+        for (i = 0u; i < ui->layout_shared_groups.count; ++i) {
+            LnvUiSharedTrackGroup_ *g = LNV_VEC_AT(&ui->layout_shared_groups, LnvUiSharedTrackGroup_, i);
+            g->seen_count = 0u;
+        }
+        lnv_uilay_invalidate_all_shared_grids_(ui);
+        if (ui->has_frame) {
+            root = lnv_ui_get_node_(ui, ui->root);
+            if (root != NULL) {
+                ui->layout_active_viewport = LNV_VIEWPORT_MAIN;
+                ui->layout_active_root = ui->root;
+                ui->layout_active_scale = ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+                (void)lnv_uilay_measure_node_(ui, root, vp);
+                if (ui->layout_error == LNV_OK) {
+                    lnv_uilay_arrange_node_(ui, root, lnv_rect(0.0f, 0.0f, ui->frame.width, ui->frame.height),
+                                            lnv_vec2(0.0f, 0.0f));
+                }
+            }
+        }
+        for (vi = 0u; ui->layout_error == LNV_OK && vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
+            LnvUiViewport_ *slot = &ui->viewports[vi];
+            LnvUiNode_ *vroot;
+            LnvConstraints vvp;
+            if (!slot->active) continue;
+            vroot = lnv_ui_get_node_(ui, slot->root);
+            if (vroot == NULL || (vroot->dirty & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE)) == 0u) continue;
+            ui->layout_active_viewport = slot->id;
+            ui->layout_active_root = slot->root;
+            ui->layout_active_scale = slot->metrics.content_scale > 0.0f ? slot->metrics.content_scale : 1.0f;
+            vvp.min_width = slot->metrics.width;
+            vvp.max_width = slot->metrics.width;
+            vvp.min_height = slot->metrics.height;
+            vvp.max_height = slot->metrics.height;
+            (void)lnv_uilay_measure_node_(ui, vroot, vvp);
+            if (ui->layout_error == LNV_OK) {
+                lnv_uilay_arrange_node_(ui, vroot, lnv_rect(0.0f, 0.0f, slot->metrics.width, slot->metrics.height),
+                                        lnv_vec2(0.0f, 0.0f));
+            }
+        }
+        if (ui->layout_error == LNV_OK && ui->popups.count > 0u) lnv_uipop_layout_all_(ui);
     }
 
     ui->layout_active_viewport = LNV_VIEWPORT_MAIN;
@@ -2110,6 +2170,11 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
         ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE;
     }
     return ui->layout_error;
+}
+
+void lnv_uilay_invalidate_subtree_measure_ext_(LnvUi *ui, LnvNode node)
+{
+    lnv_uilay_invalidate_all_measure_(ui, node);
 }
 
 void lnv_uilay_invalidate_all_measure_ext_(LnvUi *ui)
@@ -2243,6 +2308,8 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
 
     tb = lnv_uilay_compute_window_bounds_(ui, target);
     anc_h = target->parent;
+    /* Hold callback_depth so a two-way scrollOffset model destroying a ScrollView defers reclaim until exit (finding 8). */
+    ui->callback_depth++;
     while (anc_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH) {
         LnvUiNode_ *anc = lnv_ui_get_node_(ui, anc_h);
         LnvNode next_h;
@@ -2283,7 +2350,11 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
 
             if (clamped_off.x != cur_off.x || clamped_off.y != cur_off.y) {
                 r = lnv_scroll_view_scroll_to(ui, anc_h, clamped_off, animate);
-                if (r != LNV_OK) return r;
+                if (r != LNV_OK) {
+                    ui->callback_depth--;
+                    lnv_ui_flush_deferred_destroys_(ui);
+                    return r;
+                }
                 tb.x -= (clamped_off.x - cur_off.x);
                 tb.y -= (clamped_off.y - cur_off.y);
             } else {
@@ -2292,6 +2363,8 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
         }
         anc_h = next_h;
     }
+    ui->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;
 }
 
@@ -2334,6 +2407,7 @@ void lnv_ui_apply_ime_avoidance_(LnvUi *ui)
                 if (delta > 0.0f) {
                     LnvNode anc_h = caret_node->parent;
                     uint32_t guard = 0u;
+                    ui->callback_depth++;
                     while (anc_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH) {
                         LnvUiNode_ *anc = lnv_ui_get_node_(ui, anc_h);
                         if (anc == NULL) break;
@@ -2361,6 +2435,8 @@ void lnv_ui_apply_ime_avoidance_(LnvUi *ui)
                         }
                         anc_h = anc->parent;
                     }
+                    ui->callback_depth--;
+                    lnv_ui_flush_deferred_destroys_(ui);
                     if (target_sv.id == 0u) {
                         float max_pan = ui->safe_insets.ime.bottom;
                         new_pan = -(delta < max_pan ? delta : max_pan);

@@ -393,6 +393,7 @@ typedef struct LnvUiQueuedEvent_ {
     bool queued_vp_had_focus;   /* true when focused_node belonged to `viewport` at enqueue time */
     uint64_t ime_session_gen;   /* snapshot of LnvUi::ime_session_gen at enqueue time */
     LnvNode expected_focus;     /* snapshot of LnvUi::focused_node at enqueue time */
+    LnvCommand menu_command;    /* APP_MENU_ACTIVATED from LnvApp: what the edit role falls back to */
 } LnvUiQueuedEvent_;
 
 typedef struct LnvUiTimerEntry_ {
@@ -423,6 +424,7 @@ typedef struct LnvUiPopupEntry_ {
     LnvVec2 open_pointer_pos;
     bool has_open_pointer_pos;
     bool center_in_viewport;
+    float last_layout_scale;
 } LnvUiPopupEntry_;
 
 typedef struct LnvUiCanvasDrawEntry_ {
@@ -508,8 +510,8 @@ struct LnvUi {
     LnvUiStrPool_ strings;
 
     /* Registries */
-    LnvVec classes;              /* LnvUiClassEntry_ */
-    LnvVec props;                /* LnvUiPropEntry_ */
+    LnvVec classes;              /* LnvUiClassEntry_ * (individually allocated so pointers stay stable across growth) */
+    LnvVec props;                /* LnvUiPropEntry_ * (individually allocated so pointers stay stable across growth) */
     LnvVec inheritable_props;    /* uint32_t prop_slots with LNV_PROP_INHERITS */
     LnvVec events;               /* LnvUiEventEntry_ */
     uint32_t builtin_prop_slots[LNV_UI_BUILTIN_PROP_TABLE_SIZE]; /* O(1) lookup for built-in prop IDs */
@@ -584,6 +586,7 @@ struct LnvUi {
     LnvRect main_ime_caret_local;
     uint64_t ime_session_gen;    /* bumped on focus/viewport/IME-close transitions (KI-182) */
     uint64_t focus_edit_version; /* bumped on focus/text-edit-target changes (RFC-0026 §7.1) */
+    uint32_t menu_bar_seq;       /* bumped when a MenuBar is created or rebound: LnvApp looks at it then */
     bool ui_destroying;
     LnvViewportId in_event_viewport;
     bool has_in_event_viewport;
@@ -645,7 +648,8 @@ struct LnvUi {
     LnvHandleTable bindings;     /* payload: LnvUiBindEntry_, tag: LNV_HANDLE_TAG_UI_BINDING_ */
     LnvVec dirty_bindings;       /* LnvSubscription */
     bool bind_overflow;          /* a dirty binding could not be queued (OOM): the next flush pulls all */
-    bool in_binding_apply;
+    LnvNode binding_apply_node; /* property a binding is writing right now; only its own echo is not written back */
+    LnvPropId binding_apply_prop;
 
     /* Same-surface overlay popups (RFC-0011 §10) */
     LnvVec popups;               /* LnvUiPopupEntry_ (open order, bottom -> top) */
@@ -779,6 +783,7 @@ extern const LnvWidgetClassDesc lnv_meta_widget_property_grid_;
 extern const LnvWidgetClassDesc lnv_meta_widget_dock_space_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tool_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_command_palette_;
+extern const LnvWidgetClassDesc lnv_meta_widget_menu_bar_;
 
 /* Internal fuzzy matcher hook for unit tests (T5-WB-04, RFC-0028 §5.1). */
 typedef struct LnvWcpSpan_ {
@@ -864,6 +869,8 @@ bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
+LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
+bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
 LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
@@ -951,6 +958,7 @@ LnvResult lnv_uistyle_init_(LnvUi *ui);
 void lnv_uistyle_destroy_(LnvUi *ui);
 void lnv_uistyle_free_node_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uistyle_mark_subtree_dirty_(LnvUi *ui, LnvNode root);
+void lnv_uistyle_mark_all_dirty_(LnvUi *ui);
 LnvResult lnv_uistyle_reconcile_(LnvUi *ui);
 LnvResult lnv_uistyle_reconcile_node_ext_(LnvUi *ui, LnvNode node);
 const LnvTheme *lnv_uistyle_effective_theme_ext_(const LnvUi *ui, const LnvUiNode_ *n);
@@ -963,7 +971,9 @@ uint64_t lnv_theme_id_(const LnvTheme *theme);
 LnvResult lnv_uilay_init_(LnvUi *ui);
 void lnv_uilay_destroy_(LnvUi *ui);
 LnvResult lnv_uilay_run_(LnvUi *ui);
+void lnv_uilay_root_left_(LnvUi *ui); /* a popup or a window of its own is no longer part of the layout */
 void lnv_uilay_invalidate_all_measure_ext_(LnvUi *ui);
+void lnv_uilay_invalidate_subtree_measure_ext_(LnvUi *ui, LnvNode node);
 LnvMeasureResult lnv_uilay_measure_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvConstraints outer_c);
 void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin);
 void lnv_ui_apply_ime_avoidance_(LnvUi *ui);
@@ -1029,6 +1039,9 @@ const char *lnv_wmenu_item_displayed_shortcut_(const LnvUi *ui, LnvNode item);
 LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source);
 LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt);
 LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 point);
+const LnvUiNode_ *lnv_uiev_next_zchild_(const LnvUi *ui, const LnvUiNode_ *parent, bool descending,
+                                        bool has_prev, int32_t prev_z, uint32_t prev_doc,
+                                        int32_t *out_z, uint32_t *out_doc);
 LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node);
@@ -1041,13 +1054,14 @@ typedef void (*LnvUiInternalCmdListenerFn_)(LnvUi *ui, LnvCommand cmd, uint32_t 
 LnvResult lnv_uiev_add_internal_cmd_listener_(LnvUi *ui, LnvUiInternalCmdListenerFn_ fn, void *user,
                                               uint64_t *out_id);
 void lnv_uiev_remove_internal_cmd_listener_(LnvUi *ui, uint64_t id);
-bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
 
 /* widgets/widget_tool_bar.c & widget_status_bar.c (RFC-0028 §3 internal hooks) */
 bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                              uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
 bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n);
 LnvNode lnv_w_tool_bar_effective_scope_(const LnvUi *ui, LnvNode start_focus);
+void lnv_w_menu_bar_window_blurred_(LnvUi *ui, LnvViewportId viewport);
+void lnv_w_menu_bar_edit_role_(LnvUi *ui, uint32_t role, LnvCommand command);
 bool lnv_w_status_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                                uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
 
@@ -1101,6 +1115,7 @@ void lnv_uipop_destroy_(LnvUi *ui);
 LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root);
 void lnv_uipop_mark_children_dirty_(LnvUi *ui, LnvNode inherit_parent);
 void lnv_uipop_layout_all_(LnvUi *ui);
+void lnv_uipop_close_light_dismiss_for_viewport_(LnvUi *ui, LnvViewportId viewport);
 LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 pt, bool *out_blocked_below);
 LnvNode lnv_uipop_top_modal_(const LnvUi *ui, LnvViewportId viewport);
 bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvViewportId viewport, LnvVec2 pt);
