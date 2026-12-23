@@ -39,7 +39,6 @@
 | `neon/T5-UI-scan-core`、`T5-UI-ki-319`、`T5-WB-04-ki-330`、`T5-QA-small-kis`、`T5-QA-ki-audit` | 界面核心的扫描修复、树和表格不重复绑定、命令面板刷新 | Claude 读过，已合成一批，测试后开 PR |
 | `neon/T6-FX-ki-304-309`、`T6-FX-02-scan-fixes`、`T6-FX-05-tests`、`T5-OPUS-M-scan-fixes`、`T5-OPUS-ki-310` | 滤镜、路径、帧率、D3D12、读取错误的修复 | 同上，另一批 |
 | `neon/T5-OPUS-S-fs-watch` | 文件监视（`RFC-0035`） | 开发中 |
-| `neon/KI-297-android-locale-prefs` | Android 语言识别 | 未审查 |
 
 ### 接下来
 
