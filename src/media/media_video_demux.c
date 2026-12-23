@@ -37,20 +37,34 @@ static int64_t lnv_muldiv_i64_(int64_t val, int64_t num, int64_t den)
     return (int64_t)v;
 }
 
-static void lnv_vid_set_shown_range_(LnvMediaVideoSampleTable_ *tbl, int64_t end_ns)
+/* The times in a damaged file go no further than this (73 years), so that they can be added and subtracted. */
+static int64_t lnv_vid_time_(int64_t t)
+{
+    const int64_t limit = INT64_MAX / 4;
+    return t > limit ? limit : (t < -limit ? -limit : t);
+}
+
+static void lnv_vid_set_shown_range_(LnvMediaVideoSampleTable_ *tbl, int64_t shift_ns, int64_t end_ns)
 {
     uint32_t i;
-    int64_t last = INT64_MIN, first = INT64_MAX;
+    int64_t last = INT64_MIN, first = INT64_MAX, latest = INT64_MIN;
     tbl->earliest_ns = INT64_MAX;
+    tbl->shift_ns = lnv_vid_time_(shift_ns);
+    end_ns = lnv_vid_time_(end_ns);
     for (i = 0u; i < tbl->count; ++i) {
-        int64_t t = tbl->samples[i].pts_ns;
+        LnvMediaVideoSample_ *smp = &tbl->samples[i];
+        int64_t t = lnv_vid_time_(smp->pts_ns);
+        smp->pts_ns = t;
+        smp->dts_ns = lnv_vid_time_(smp->dts_ns);
+        smp->duration_ns = lnv_vid_time_(smp->duration_ns);
         if (t < tbl->earliest_ns) tbl->earliest_ns = t;
-        if (t < first && (t >= 0 || lnv_vid_shown_at_zero_(t, tbl->samples[i].duration_ns))) first = t;
+        if (t > latest) latest = t;
+        if (t < first && (t >= 0 || lnv_vid_shown_at_zero_(t, smp->duration_ns))) first = t;
         if (t > last && (end_ns <= 0 || t < end_ns)) last = t;
     }
     if (last == INT64_MIN) { /* an end before all pictures is damaged */
-        lnv_vid_set_shown_range_(tbl, 0);
-        return;
+        last = latest;
+        end_ns = 0;
     }
     tbl->first_pts_ns = first == INT64_MAX ? 0 : first;
     tbl->last_pts_ns = last;
@@ -388,7 +402,7 @@ LnvResult lnv_media_ivf_probe_(LnvMediaSource *src)
         }
     }
 
-    lnv_vid_set_shown_range_(tbl, 0);
+    lnv_vid_set_shown_range_(tbl, 0, 0);
 
     vt->track_index = 0u;
     vt->kind = LNV_MEDIA_TRACK_VIDEO;
@@ -928,7 +942,7 @@ static LnvResult mp4_build_video_samples_(LnvContext *ctx, const LnvAllocator *a
         c_idx++;
     }
     if (out_tbl->count == 0u) return LNV_ERR_INVALID_DATA;
-    lnv_vid_set_shown_range_(out_tbl, end_ns);
+    lnv_vid_set_shown_range_(out_tbl, shift_ns, end_ns);
     out_tbl->edts_at = tb->edts_at;
     *io_total_samples += out_tbl->count;
     *io_total_sample_bytes += track_bytes;

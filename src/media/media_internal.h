@@ -320,6 +320,7 @@ typedef struct LnvMediaVideoSampleTable_ {
     /* The times of the samples are those of the file: an MP4 edit list has been applied. Pictures before 0 and from
      * `end_ns` on are decoded, as others may refer to them, and left out by the common part of the decoder. */
     int64_t               earliest_ns;    /* the smallest time of all samples */
+    int64_t               shift_ns;       /* what the edit list has added to them */
     int64_t               first_pts_ns;   /* of the first picture that is shown; below 0 if the edit starts within it */
     int64_t               last_pts_ns;    /* of the last one */
     int64_t               end_ns;         /* 0: no such limit */

@@ -735,14 +735,31 @@ typedef struct WinMfVidImpl_ {
 
 #define LNV_MFV_ROUNDING_NS 1000LL /* the times of Media Foundation are cut to 100 ns */
 
+static bool win_mf_has_picture_at_(const LnvMediaVideoSampleTable_ *t, int64_t at_ns)
+{
+    uint32_t i;
+    for (i = 0u; i < t->count; ++i) {
+        int64_t d = t->samples[i].pts_ns - at_ns;
+        if (d >= -LNV_MFV_ROUNDING_NS && d <= LNV_MFV_ROUNDING_NS) return true;
+    }
+    return false;
+}
+
 /* The time of a picture in the file. The versions of Windows disagree about edit lists: a picture at 40 ms whose edit
  * starts there is at 40 (Windows 11), at 80 (Server 2022) or at 0 (Server 2025), and what is below 0 is cut to 0. So
- * the byte stream hides the edit list, and what is left is the same for all pictures. The first one tells. */
+ * the byte stream hides the edit list, and what is left is the same for all pictures: the time without the edit, or
+ * what has passed since the first picture. Whichever of them is that of a picture is right. It need not be the first
+ * one, which may have been left out because it cannot be decoded. */
 static int64_t win_mf_picture_time_(WinMfVidImpl_ *im, LONGLONG time_100ns)
 {
-    int64_t raw_ns = time_100ns > 0 ? (int64_t)time_100ns * 100LL : 0;
+    const LONGLONG limit = INT64_MAX / 400; /* as in the table */
+    int64_t raw_ns = time_100ns > 0 ? (int64_t)(time_100ns < limit ? time_100ns : limit) * 100LL : 0;
     if (!im->shift_known) {
-        im->time_shift = im->table->count > 0u ? raw_ns - im->table->earliest_ns : 0;
+        const LnvMediaVideoSampleTable_ *t = im->table;
+        if (t->count == 0u) im->time_shift = 0;
+        else if (win_mf_has_picture_at_(t, raw_ns + t->shift_ns)) im->time_shift = -t->shift_ns;
+        else if (win_mf_has_picture_at_(t, raw_ns + t->earliest_ns)) im->time_shift = -t->earliest_ns;
+        else im->time_shift = raw_ns - t->earliest_ns;
         im->shift_known = true;
     }
     return raw_ns - im->time_shift;
