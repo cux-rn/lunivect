@@ -95,6 +95,7 @@ if (lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, &opts, &theme) == LNV_
 阴影一层对一层地过渡，层数不同时多出来的那层淡入或淡出。滤镜要两边的种类和顺序相同才能过渡，否则直接换；一边是空的时候从“没有效果”开始。C 里同样可以：
 
 ```c
+LnvNode card = lnv_ui_find(ui, lnv_ui_root(ui), "card");
 LnvUiShadow lift = { { 0.0f, 6.0f }, 18.0f, 0.0f, { 0u, 0u, 0u, 60u }, 0u };
 LnvValue v = lnv_value_shadows(&lift, 1u);
 (void)lnv_node_set(ui, card, LNV_PROP_BOX_SHADOW, &v); /* 数组会被复制 */
