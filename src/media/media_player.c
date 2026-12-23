@@ -302,8 +302,8 @@ static bool mp_audio_is_master_locked_(const LnvMediaPlayer *p)
 /* From the call of seek() on the position is the target; it runs again when the stream does. */
 static bool mp_clock_stands_locked_(const LnvMediaPlayer *p)
 {
-    return p->state != LNV_MEDIA_PLAYER_PLAYING || p->seek_pending || p->seek_running || p->audio_reset_pending ||
-           (p->audio_restart && mp_audio_is_master_locked_(p));
+    return p->state != LNV_MEDIA_PLAYER_PLAYING || p->seek_pending || p->seek_running ||
+           ((p->audio_reset_pending || p->audio_restart) && mp_audio_is_master_locked_(p));
 }
 
 /* After pause() the device still plays what it already has, up to a few hundred ms over Bluetooth. */
@@ -788,13 +788,31 @@ static LnvResult mp_audio_open_decoder_(LnvMediaPlayer *p, bool bitperfect, LnvM
     return r;
 }
 
-/* Undo mp_audio_open_decoder_, also if it failed: `in_use` goes on reading at `reader_at`. */
+/* The worker does not run, but a thread of the decoder for the pictures may still be reading (Media Foundation). */
+static int64_t mp_reader_go_(LnvMediaPlayer *p, int64_t offset, LnvMediaSeekOrigin origin)
+{
+    int64_t at;
+    lnv_mutex_lock(&p->source->reader.at_mutex);
+    at = lnv_mr_seek_(&p->source->reader, offset, origin);
+    lnv_mutex_unlock(&p->source->reader.at_mutex);
+    return at;
+}
+
+/* Undo mp_audio_open_decoder_, also if it failed: `in_use` goes on reading at `reader_at`. If the reader does not go
+ * back there, `in_use` is put where it was, as soon as that is possible. */
 static void mp_audio_drop_decoder_(LnvMediaPlayer *p, LnvMediaAudioDecoder *dec, LnvMediaAudioDecoder *in_use,
                                    int64_t reader_at)
 {
     if (dec != NULL) lnv_media_audio_decoder_destroy(dec);
     p->source->active_decoder = in_use;
-    if (in_use != NULL && reader_at >= 0) (void)lnv_mr_seek_(&p->source->reader, reader_at, LNV_MEDIA_SEEK_SET);
+    if (in_use != NULL && (reader_at < 0 || mp_reader_go_(p, reader_at, LNV_MEDIA_SEEK_SET) < 0)) {
+        lnv_mutex_lock(&p->mtx);
+        if (p->audio_phase != MP_AUDIO_DONE) {
+            mp_set_anchor_locked_(p, mp_clock_locked_(p, 0).content_ns);
+            p->audio_restart = true;
+        }
+        lnv_mutex_unlock(&p->mtx);
+    }
 }
 
 static bool mp_same_format_(const LnvAudioSpec *a, const LnvAudioSpec *b)
@@ -866,7 +884,7 @@ static void mp_update_rate_mute_locked_(LnvMediaPlayer *p)
                            !mute ? "audio restored" :
                            p->audio_output_bitperfect ? "bitperfect output" : "rate outside [0.5, 2.0]");
     /* The stream stopped where the sound went off; bring it to where the track is now. */
-    if (!mute && p->audio_phase != MP_AUDIO_DONE) {
+    if (!mute && p->audio_phase != MP_AUDIO_DONE && !p->audio_restart) {
         mp_post_seek_locked_(p, p->anchor_content_ns, LNV_MEDIA_SEEK_EXACT, false);
     }
 #else
@@ -883,8 +901,8 @@ static void mp_audio_apply_settings_owner_(LnvMediaPlayer *p)
     (void)lnv_audio_stream_set_muted(p->audio_output, p->audio_stream, p->user_muted);
     if (p->audio_muted_for_rate || p->audio_output_bitperfect) return;
 
-    /* The stretcher holds about 0.15 s of the sound. Back at 1x it stays, or they would be lost with it, until the
-     * next seek drops them anyway. */
+    /* The stretcher holds about 0.15 s of the sound, which would be lost with it. Back at 1x it stays until the stream
+     * is reset: see set_rate. A source that cannot seek keeps it. */
     if (p->audio_stretch_dsp.id == 0u && !mp_rate_is_1_(p)) {
         LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
         dd.kind = LNV_AUDIO_DSP_STRETCH;
@@ -1763,22 +1781,25 @@ LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutp
             const LnvAudioSpec *native = &p->source->track.native_spec;
             LnvAudioSpec spec = p->audio_spec;
             bool reopen = old_dec == NULL || (bitperfect && spec.format != native->format);
-            if (reopen) {
+            if (reopen && !p->source->reader.is_seekable) return LNV_ERR_UNSUPPORTED; /* it would begin at the start */
+            if (reopen && old_dec != NULL) {
                 LnvMediaAudioDecoderDesc ad = mp_audio_decoder_desc_(p, bitperfect);
-                if (!p->source->reader.is_seekable) return LNV_ERR_UNSUPPORTED; /* it would begin at the start */
                 r = lnv_media_negotiate_spec_(p->ctx, native, &ad, &spec);
                 if (r != LNV_OK) return r;
+                spec.channels = p->audio_spec.channels; /* the header need not be right, the decoder is */
+                spec.sample_rate = p->audio_spec.sample_rate;
             }
-            r = mp_audio_make_stream_(p, output, bus, bitperfect, &spec, &stream);
-            if (r != LNV_OK) return r;
+            if (old_dec != NULL) { /* else no sound has to go on after an error, and the new decoder is asked first */
+                r = mp_audio_make_stream_(p, output, bus, bitperfect, &spec, &stream);
+                if (r != LNV_OK) return r;
+            }
             if (reopen) {
                 int64_t reader_at;
                 was_running = p->worker_running;
                 mp_worker_stop_and_join_(p, false);
-                reader_at = lnv_mr_seek_(&p->source->reader, 0, LNV_MEDIA_SEEK_CUR);
+                reader_at = mp_reader_go_(p, 0, LNV_MEDIA_SEEK_CUR);
                 r = mp_audio_open_decoder_(p, bitperfect, &dec);
-                if (r == LNV_OK && !mp_same_format_(&dec->output_spec, &spec)) {
-                    /* The header of the file was not right (HE-AAC). */
+                if (r == LNV_OK && (stream.id == 0u || !mp_same_format_(&dec->output_spec, &spec))) {
                     lnv_audio_stream_destroy(output, stream);
                     stream.id = 0u;
                     r = mp_audio_make_stream_(p, output, bus, bitperfect, &dec->output_spec, &stream);
@@ -2069,6 +2090,15 @@ LnvResult lnv_media_player_set_rate(LnvMediaPlayer *player, float rate)
                                false, LNV_MEDIA_HW_FALLBACK_NONE, "rate <= 2.0x");
     }
     mp_update_rate_mute_locked_(player);
+#if defined(LNV_HAS_AUDIO)
+    if (mp_rate_is_1_(player) && player->audio_stretch_dsp.id != 0u && mp_seekable_(player) && !player->seek_pending &&
+        player->audio_phase != MP_AUDIO_DONE) {
+        /* What the stretcher holds is decoded again, and the reset takes it off: it would change the sound also at 1x,
+         * and it takes a hundred times as long as playing without it. */
+        player->audio_restart = true;
+        lnv_cond_broadcast(&player->cv_worker);
+    }
+#endif
     lnv_mutex_unlock(&player->mtx);
 
     mp_audio_apply_settings_owner_(player);

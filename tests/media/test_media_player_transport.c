@@ -59,6 +59,10 @@ typedef struct TpMem_ {
     LnvAtomicU32   hold_at;   /* if not 0: reads from this position on wait until it is 0 again */
     LnvAtomicU32   held;
     uint32_t       fail_in;   /* if not 0: so many reads from now one fails */
+    bool           breaks;    /* and from then on everything fails */
+    bool           gone;
+    LnvAtomicU32   busy;      /* another thread is reading, as far as the player knows */
+    uint32_t       disturbed; /* calls while it was */
 } TpMem_;
 
 typedef struct TpRig_ {
@@ -115,7 +119,12 @@ static int64_t tp_mem_read_(void *user, void *buf, size_t bytes)
     now_ns = lnv_time_now_ns();
     if (m->last_read_ns != 0 && now_ns - m->last_read_ns >= TP_MS(8)) m->slow_gaps++;
     m->last_read_ns = now_ns;
-    if (m->fail_in != 0u && --m->fail_in == 0u) return -1;
+    if (lnv_atomic_load_u32(&m->busy, LNV_ORDER_ACQUIRE) != 0u) m->disturbed++;
+    if (m->fail_in != 0u && --m->fail_in == 0u) {
+        m->gone = m->breaks;
+        return -1;
+    }
+    if (m->gone) return -1;
     if (bytes > left) bytes = left;
     memcpy(buf, m->data + m->pos, bytes);
     m->pos += bytes;
@@ -129,6 +138,8 @@ static int64_t tp_mem_seek_(void *user, int64_t offset, LnvMediaSeekOrigin origi
     int64_t base = origin == LNV_MEDIA_SEEK_CUR ? (int64_t)m->pos
                  : origin == LNV_MEDIA_SEEK_END ? (int64_t)m->size : 0;
     int64_t to = base + offset;
+    if (lnv_atomic_load_u32(&m->busy, LNV_ORDER_ACQUIRE) != 0u) m->disturbed++;
+    if (m->gone) return -1;
     if (to < 0 || to > (int64_t)m->size) return -1;
     m->pos = (size_t)to;
     return to;
@@ -1270,6 +1281,22 @@ static bool tp_use_fixture_(TpDesc_ *d, const char *name, bool he_aac_unsaid)
     return false;
 }
 
+/* A second of mono ALAC at 44100 Hz whose sample entry says something else. What counts is in the `alac` box in it. */
+static bool tp_use_wrong_alac_(TpDesc_ *d, uint32_t channels, uint32_t rate)
+{
+    size_t i;
+    if (!tp_use_fixture_(d, "chirp_alac_44100.m4a", false)) return false;
+    for (i = 0u; i + 36u <= d->file_size; ++i) {
+        if (memcmp(d->file + i, "alac", 4u) != 0) continue;
+        d->file[i + 21u] = (uint8_t)channels;
+        d->file[i + 28u] = (uint8_t)(rate >> 8);
+        d->file[i + 29u] = (uint8_t)rate;
+        return true;
+    }
+    LNV_CHECK(false);
+    return false;
+}
+
 /* KI-365. HE-AAC whose header does not say so has half as many frames there as the decoder gives. A position in the second
  * half is not behind the end. */
 static void test_seek_in_a_track_with_half_the_rate(void)
@@ -1696,28 +1723,30 @@ static void test_bitperfect_volume(void)
 }
 
 /* 40 ms of a tone every 200 ms, so that a piece that is left out or played twice can be counted. */
-static void tp_make_bursts_(TpRig_ *g, uint32_t frames)
+static uint8_t *tp_make_bursts_(uint32_t frames, size_t *out_size)
 {
+    uint8_t *wav = tp_make_wav_(48000u, frames, 1u, out_size);
     uint32_t f;
+    if (wav == NULL) return NULL;
     for (f = 0u; f < frames; ++f) {
         uint32_t in = f % 9600u;
         int16_t v = in >= 3840u && in < 5760u ? (int16_t)((in / 24u) % 2u == 0u ? 16000 : -16000) : 0;
-        tp_put32_(g->wav + 44u + (size_t)f * 4u, (uint32_t)(uint16_t)v | ((uint32_t)(uint16_t)v << 16));
+        tp_put32_(wav + 44u + (size_t)f * 4u, (uint32_t)(uint16_t)v | ((uint32_t)(uint16_t)v << 16));
     }
+    return wav;
 }
 
 /* From `rate` back to 1: every burst is heard once, and the position never jumps. */
-static void tp_check_back_to_1x_(float rate, bool paused)
+static void tp_check_back_to_1x_(float rate, bool paused, bool unseekable)
 {
     static TpRig_ g;
     TpDesc_ d = {0};
     int64_t last = 0, now, jump = 0;
     int bursts = 0, quiet = 100, i;
-    d.frames = 48000u * 3u;
+    d.file = tp_make_bursts_(48000u * 3u, &d.file_size);
     d.flags = LNV_MEDIA_PLAYER_MANUAL;
-    LNV_REQUIRE(tp_open_(&g, &d));
-    tp_make_bursts_(&g, d.frames);
-    LNV_CHECK_OK(lnv_media_player_seek(g.player, 0, LNV_MEDIA_SEEK_EXACT)); /* what was decoded before is old */
+    d.unseekable = unseekable;
+    LNV_REQUIRE(d.file != NULL && tp_open_(&g, &d));
     LNV_CHECK_OK(lnv_media_player_set_rate(g.player, rate));
     LNV_CHECK_OK(lnv_media_player_play(g.player));
     for (i = 0; i < 900 && g.ev[LNV_MEDIA_EVENT_ENDED] == 0u; ++i) {
@@ -1748,10 +1777,43 @@ static void tp_check_back_to_1x_(float rate, bool paused)
 
 static void test_back_to_1x_loses_nothing(void)
 {
-    tp_check_back_to_1x_(1.5f, false);
-    tp_check_back_to_1x_(2.0f, false);
-    tp_check_back_to_1x_(0.5f, false);
-    tp_check_back_to_1x_(1.5f, true);
+    tp_check_back_to_1x_(1.5f, false, false);
+    tp_check_back_to_1x_(2.0f, false, false);
+    tp_check_back_to_1x_(0.5f, false, false);
+    tp_check_back_to_1x_(1.5f, true, false);
+    tp_check_back_to_1x_(1.5f, false, true);
+}
+
+/* The stretcher changes the sound at 1x too, so it does not stay longer than it has to. */
+static void test_back_at_1x_the_samples_are_the_tracks(void)
+{
+    static TpRig_ g;
+    TpDesc_ d = {0};
+    int64_t at;
+    int i;
+    d.frames = 48000u * 6u;
+    d.div = 8u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(tp_open_(&g, &d));
+    LNV_CHECK_OK(lnv_media_player_play(g.player));
+    for (i = 0; i < 3; ++i) {
+        LNV_CHECK_OK(lnv_media_player_set_rate(g.player, i == 1 ? 0.75f : 1.5f));
+        tp_run_(&g, 400);
+        LNV_CHECK_OK(lnv_media_player_set_rate(g.player, 1.0f));
+        if (i == 2) { /* a slider that passes 1 */
+            LNV_CHECK_OK(lnv_media_player_set_rate(g.player, 1.1f));
+            LNV_CHECK_OK(lnv_media_player_set_rate(g.player, 1.0f));
+        }
+        at = tp_pos_(&g).content_ns;
+        tp_run_(&g, 20); /* the old sound fades out, for up to 5 ms */
+        LNV_CHECK(tp_heard_ns_(&g) >= at + TP_MS(5) && tp_heard_ns_(&g) <= at + TP_MS(11));
+        at = tp_heard_ns_(&g);
+        LNV_CHECK_NEAR(tp_pos_(&g).content_ns, at + TP_MS(10), TP_MS(1));
+        tp_check_goes_on_(&g, at + TP_MS(10), 300);
+    }
+    LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED], 0);
+    LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+    tp_close_(&g);
 }
 
 /* After a jump at 1x the samples are those of the track again. */
@@ -1872,6 +1934,7 @@ static void test_output_change_while_paused(void)
     LNV_CHECK_NEAR(at, TP_MS(500), TP_MS(1));
     memcpy(before, g.ev, sizeof(before));
     tp_change_output_(&g, tp_standard_(&g, 0));
+    LNV_CHECK_EQ_INT(tp_pos_(&g).content_ns, at);
     g.peak = 0.0f;
     tp_run_(&g, 200);
     LNV_CHECK(g.peak == 0.0f);
@@ -2067,6 +2130,31 @@ static void test_output_change_at_a_silent_rate(void)
     tp_close_(&g);
 }
 
+/* Without sound the time does not wait for the new stream, also if nobody asks for the position meanwhile. */
+static void test_output_change_at_a_silent_rate_unwatched(void)
+{
+    static TpRig_ g;
+    int64_t before, after;
+    int round;
+    for (round = 0; round < 2; ++round) {
+        TpDesc_ d = {0};
+        d.frames = 48000u * 9u;
+        d.div = 16u;
+        LNV_REQUIRE(tp_open_(&g, &d));
+        LNV_CHECK_OK(lnv_media_player_set_rate(g.player, 3.0f));
+        LNV_CHECK_OK(lnv_media_player_play(g.player));
+        lnv_sleep_ns(50000000ULL);
+        before = tp_pos_(&g).content_ns;
+        tp_change_output_(&g, tp_standard_(&g, 0));
+        lnv_sleep_ns(200000000ULL); /* 600 ms of the track */
+        if (round == 0) LNV_CHECK_OK(lnv_media_player_pause(g.player));
+        else LNV_CHECK_OK(lnv_media_player_set_rate(g.player, 3.5f));
+        after = tp_pos_(&g).content_ns;
+        LNV_CHECK(after >= before + TP_MS(590));
+        tp_close_(&g);
+    }
+}
+
 typedef struct TpRelease_ {
     TpRig_      *g;
     LnvAtomicU32 done;
@@ -2186,6 +2274,46 @@ static void test_output_change_during_a_seek(void)
         LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ERROR], 0);
         tp_close_(&g);
     }
+}
+
+/* The decoder is on its way to where the new stream begins when the listener jumps: the jump counts. */
+static void test_seek_during_an_output_change(void)
+{
+    static TpRig_ g;
+    TpDesc_ d = {0};
+    int i;
+    d.frames = 48000u * 4u;
+    d.div = 8u;
+    LNV_REQUIRE(tp_open_(&g, &d));
+    LNV_CHECK_OK(lnv_media_player_on_device_lost(g.player)); /* the worker stops; its decoder can be wrapped */
+    tp_wrap_decoder_(&g, d.frames);
+    LNV_CHECK_OK(lnv_media_player_on_device_restored(g.player));
+    LNV_CHECK_OK(lnv_media_player_play(g.player));
+    for (i = 0; i < 10; ++i) {
+        tp_tick_(&g);
+        lnv_sleep_ns(1000000ULL);
+    }
+    lnv_atomic_store_u32(&g_tp_faults_.held, 0u, LNV_ORDER_RELEASE);
+    lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 1u, LNV_ORDER_RELEASE);
+    tp_change_output_(&g, tp_standard_(&g, 0));
+    for (i = 0; i < 2000 && lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE), 1);
+    LNV_CHECK_OK(lnv_media_player_seek(g.player, TP_MS(2000), LNV_MEDIA_SEEK_EXACT));
+    LNV_CHECK_EQ_INT(tp_pos_(&g).content_ns, TP_MS(2000));
+    lnv_atomic_store_u32(&g_tp_faults_.let_through, 1u, LNV_ORDER_RELEASE); /* the first is done, the second waits */
+    for (i = 0; i < 2000 && lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE) < 2u; ++i) lnv_sleep_ns(1000000ULL);
+    LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&g_tp_faults_.held, LNV_ORDER_ACQUIRE), 2);
+    LNV_CHECK_EQ_INT(tp_pos_(&g).content_ns, TP_MS(2000));
+    lnv_atomic_store_u32(&g_tp_faults_.hold_seeks, 0u, LNV_ORDER_RELEASE);
+    g.peak = 0.0f;
+    for (i = 0; i < 3000 && g.peak == 0.0f; ++i) {
+        tp_tick_(&g);
+        lnv_sleep_ns(2000000ULL);
+    }
+    LNV_CHECK_NEAR(tp_heard_ns_(&g), TP_MS(2000), TP_MS(1));
+    LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED], 1);
+    LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+    tp_close_(&g);
 }
 
 /* No output at all for a while: time goes on, and so does everything else. */
@@ -2385,7 +2513,7 @@ static void test_output_change_to_bitperfect_and_back(void)
     LnvAudioOutput *hifi;
     LnvMediaPlayerEvent ev;
     int64_t at;
-    uint32_t muted = 0u;
+    uint32_t muted = 0u, generation;
     tp_open_late_(&g, LNV_MEDIA_PLAYER_MANUAL, 48000u * 5u);
     at = tp_pos_(&g).content_ns;
     hifi = tp_new_output_(&g, LNV_AUDIO_MODE_BITPERFECT, LNV_AUDIO_FMT_S16, 48000u, 0);
@@ -2417,12 +2545,14 @@ static void test_output_change_to_bitperfect_and_back(void)
     g.peak = 0.0f;
     tp_run_(&g, 50);
     LNV_CHECK(g.peak == 0.0f);
+    generation = tp_pos_(&g).generation;
     tp_change_output_(&g, tp_standard_(&g, 0));
     while (lnv_media_player_poll_event(g.player, &ev)) {
         if (ev.type == LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE && !ev.active) muted++;
     }
     LNV_CHECK_EQ_INT(muted, 2);
     tp_run_(&g, 300);
+    LNV_CHECK_EQ_INT(tp_pos_(&g).generation, generation); /* the pictures of a film would not be decoded again */
     LNV_CHECK(g.peak > 0.0f);
     LNV_CHECK_EQ_INT(tp_pos_(&g).clock_source, LNV_MEDIA_CLOCK_AUDIO);
     LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ERROR], 0);
@@ -2521,6 +2651,7 @@ static void test_output_change_out_of_memory_with_the_worker(void)
         }
         LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
         lnv_audio_output_close(next);
+        LNV_CHECK(g.src->active_decoder != NULL); /* still that of the file */
         if (tp_pos_(&g).state != LNV_MEDIA_PLAYER_PLAYING) { /* no thread: the file has to be opened again */
             LNV_CHECK_EQ_INT(tp_pos_(&g).state, LNV_MEDIA_PLAYER_ERROR);
             failed++;
@@ -2566,6 +2697,129 @@ static void test_format_of_the_decoder(void)
         tp_close_(&g);
         if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
     }
+}
+
+/* The same for a file whose sample entry is wrong. An output takes what the decoder gives, whichever way it came to the
+ * file, and refuses what does not fit. */
+static void test_output_change_with_a_wrong_header(void)
+{
+    static const uint32_t says[2][2] = { { 2u, 44100u }, { 1u, 22050u } };
+    static TpRig_ g;
+    int k;
+    for (k = 0; k < 6; ++k) {
+        const int failed = lnv_test_current_failed();
+        TpDesc_ d = {0};
+        LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+        LnvAudioOutput *hifi = NULL;
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        d.no_output = k % 3 != 0;
+        if (!tp_use_wrong_alac_(&d, says[k / 3][0], says[k / 3][1])) return;
+        LNV_REQUIRE(tp_open_(&g, &d));
+        LNV_CHECK_OK(lnv_media_player_play(g.player));
+        if (!d.no_output) tp_run_(&g, 300);
+        od.mode = LNV_AUDIO_MODE_BITPERFECT;
+        od.spec.format = LNV_AUDIO_FMT_S16;
+        od.spec.sample_rate = 44100u;
+        od.spec.channels = 2u;
+        LNV_REQUIRE(lnv_audio_output_open(g.eng, &od, &hifi) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_set_audio_output(g.player, hifi, K_TP_MASTER_), LNV_ERR_PRECONDITION);
+        lnv_audio_output_close(hifi);
+        LNV_CHECK_EQ_INT(tp_pos_(&g).state, LNV_MEDIA_PLAYER_PLAYING);
+        LNV_CHECK((g.src->active_decoder != NULL) == !d.no_output);
+        if (k % 3 == 2) { /* the mixer takes everything, at the rate of the decoder */
+            tp_change_output_(&g, tp_standard_(&g, 0));
+            LNV_CHECK_OK(lnv_media_player_seek(g.player, 0, LNV_MEDIA_SEEK_EXACT));
+            g.sound_end_ns = g.out_ns;
+            tp_run_(&g, 900);
+            LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ENDED], 0);
+            tp_run_(&g, 200);
+            LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+        } else {
+            int64_t at = tp_pos_(&g).content_ns;
+            float sound = 0.0f;
+            int i, n;
+            od.spec.channels = 1u;
+            LNV_REQUIRE(lnv_audio_output_open(g.eng, &od, &hifi) == LNV_OK);
+            LNV_CHECK_OK(lnv_media_player_set_audio_output(g.player, hifi, K_TP_MASTER_));
+            if (d.no_output) at = tp_pos_(&g).content_ns; /* until then the time went on */
+            else LNV_CHECK_EQ_INT(tp_pos_(&g).content_ns, at);
+            for (i = 0; i < 20; ++i) {
+                LNV_CHECK_OK(lnv_media_player_step_manual(g.player, 0u, UINT32_MAX));
+                LNV_CHECK_OK(lnv_audio_output_render_offline(hifi, g.block, 441u));
+                for (n = 0; n < 441; ++n) sound += (float)abs(((const int16_t *)g.block)[n]) / 32768.0f;
+            }
+            LNV_CHECK(sound > 100.0f);
+            LNV_CHECK_NEAR(tp_pos_(&g).content_ns, at + TP_MS(200), TP_MS(1));
+            LNV_CHECK_EQ_INT(tp_pos_(&g).clock_source, LNV_MEDIA_CLOCK_AUDIO);
+            LNV_CHECK_OK(lnv_media_player_set_audio_output(g.player, g.out, K_TP_MASTER_));
+            lnv_audio_output_close(hifi);
+        }
+        LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+        tp_close_(&g);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* The connection breaks during the change, so the reader cannot go back to where the old decoder was. Then it is there
+ * again: the old sound goes on in the right place. */
+static void test_output_change_when_the_reader_breaks(void)
+{
+    static TpRig_ g;
+    TpDesc_ d = {0};
+    LnvAudioOutput *next;
+    int k;
+    for (k = 1; k <= 2; ++k) {
+        memset(&d, 0, sizeof(d));
+        d.frames = 48000u * 10u;
+        d.div = 16u;
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        LNV_REQUIRE(tp_open_(&g, &d));
+        LNV_CHECK_OK(lnv_media_player_play(g.player));
+        tp_check_goes_on_(&g, 0, 1000);
+        next = tp_new_output_(&g, LNV_AUDIO_MODE_BITPERFECT, LNV_AUDIO_FMT_S16, 48000u, 0);
+        g.mem.fail_in = (uint32_t)k;
+        g.mem.breaks = true;
+        LNV_CHECK(lnv_media_player_set_audio_output(g.player, next, K_TP_MASTER_) != LNV_OK);
+        LNV_CHECK(g.mem.gone);
+        g.mem.gone = false;
+        tp_check_goes_on_(&g, TP_MS(1000), 1000); /* longer than what the stream had already */
+        LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+        LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED], 0);
+        lnv_audio_output_close(next);
+        tp_close_(&g);
+    }
+}
+
+static void tp_read_for_a_while_(void *user)
+{
+    TpRig_ *g = (TpRig_ *)user;
+    lnv_mutex_lock(&g->src->reader.at_mutex);
+    lnv_atomic_store_u32(&g->mem.busy, 1u, LNV_ORDER_RELEASE);
+    lnv_sleep_ns(50000000ULL);
+    lnv_atomic_store_u32(&g->mem.busy, 0u, LNV_ORDER_RELEASE);
+    lnv_mutex_unlock(&g->src->reader.at_mutex);
+}
+
+/* A decoder of the system reads on threads of its own, also after a call to it has returned. This is one of them. */
+static void test_output_change_while_somebody_reads(void)
+{
+    static TpRig_ g;
+    TpDesc_ d = {0};
+    LnvThread *thread = NULL;
+    int i;
+    d.frames = 48000u * 5u;
+    d.div = 8u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(tp_open_(&g, &d));
+    LNV_CHECK_OK(lnv_media_player_play(g.player));
+    tp_check_goes_on_(&g, 0, 100);
+    LNV_REQUIRE(lnv_thread_create(NULL, tp_read_for_a_while_, &g, "reads", &thread) == LNV_OK);
+    for (i = 0; i < 2000 && lnv_atomic_load_u32(&g.mem.busy, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    tp_change_output_(&g, tp_new_output_(&g, LNV_AUDIO_MODE_BITPERFECT, LNV_AUDIO_FMT_S16, 48000u, 0));
+    lnv_thread_join(thread);
+    LNV_CHECK_EQ_INT(g.mem.disturbed, 0);
+    tp_check_goes_on_(&g, TP_MS(100), 100);
+    tp_close_(&g);
 }
 
 /* A second decoder that could not be opened has read in the file. The first one must go on where it was. */
@@ -3572,6 +3826,12 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.output_change_to_bitperfect_and_back", test_output_change_to_bitperfect_and_back},
     {"media.player.output_change_out_of_memory", test_output_change_out_of_memory},
     {"media.player.output_change_with_a_read_error", test_output_change_with_a_read_error},
+    {"media.player.output_change_when_the_reader_breaks", test_output_change_when_the_reader_breaks},
+    {"media.player.output_change_while_somebody_reads", test_output_change_while_somebody_reads},
+    {"media.player.output_change_with_a_wrong_header", test_output_change_with_a_wrong_header},
+    {"media.player.output_change_at_a_silent_rate_unwatched", test_output_change_at_a_silent_rate_unwatched},
+    {"media.player.seek_during_an_output_change", test_seek_during_an_output_change},
+    {"media.player.back_at_1x_the_samples_are_the_tracks", test_back_at_1x_the_samples_are_the_tracks},
     {"media.player.format_of_the_decoder", test_format_of_the_decoder},
     {"media.player.output_change_out_of_memory_with_the_worker", test_output_change_out_of_memory_with_the_worker},
     {"media.player.output_change_after_the_device_went_away", test_output_change_after_the_device_went_away},

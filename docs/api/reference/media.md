@@ -1683,7 +1683,7 @@ LNV_API LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvA
 Send the sound to `output` from now on, on its bus `bus` (`{0}` = master bus; RFC-0036 §3.6). Allowed in every state,
 also when the device of the old output is gone, and inside `on_event` of the old output. Playback goes on at the
 position being heard, and the state stays the same. A source that cannot seek goes on where its decoder is instead,
-about 0.2 s later. `NULL` plays without sound, on the monotonic clock.
+up to 0.4 s later. `NULL` plays without sound, on the monotonic clock.
 
 After an error the player goes on using the old output. An open file has to fit the new output: on `BITPERFECT` its
 sample format, rate and channels, and the volume has to be 1. To go on with a file in another format, call
@@ -1699,7 +1699,8 @@ that cannot seek (`LNV_ERR_UNSUPPORTED`). If there is not even memory to go on a
            used and may be closed as soon as the call has returned LNV_OK.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION (`BITPERFECT`: another format, a
         volume that is not 1, or a stream is playing there already), LNV_ERR_STALE_HANDLE (`bus`),
-        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED, or LNV_ERR_OUT_OF_MEMORY.
+        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or, if the audio track could not be
+        opened anew, what a decoder returns, as LNV_ERR_IO and LNV_ERR_INVALID_DATA.
 @stability experimental
 
 #### `lnv_media_player_select_video_track`

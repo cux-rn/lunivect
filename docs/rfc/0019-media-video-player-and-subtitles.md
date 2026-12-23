@@ -787,7 +787,7 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 #### 5.3 关键运行时契约（消除二义性）
 
 1. **音画主从同步与速率范围**：
-   - 当存在音频轨、`audio_output != NULL`、且 `0.5f <= rate <= 2.0f`（`BITPERFECT` 输出则为 `rate == 1.0f`）：音频内容时钟为主时钟；速率 `!= 1.0f` 时在内部 `LnvAudioStream` 上挂载 `LNV_AUDIO_DSP_STRETCH`（`tempo = rate, pitch_semitones = 0.0f`），改回 1 之后以 `tempo = 1` 保留到下一次定位，否则它存着的声音会丢（`KI-328`）；
+   - 当存在音频轨、`audio_output != NULL`、且 `0.5f <= rate <= 2.0f`（`BITPERFECT` 输出则为 `rate == 1.0f`）：音频内容时钟为主时钟；速率 `!= 1.0f` 时在内部 `LnvAudioStream` 上挂载 `LNV_AUDIO_DSP_STRETCH`（`tempo = rate, pitch_semitones = 0.0f`），改回 1 时把解码器放回听到的位置，再取下变速器，它存着的声音因此不会丢（`KI-328`）；源不能定位时，变速器以 `tempo = 1` 留着；
    - 当 `rate < 0.5f || rate > 2.0f`（`BITPERFECT` 输出则为 `rate != 1.0f`）或无音频轨时：自动静音音频轨（发出 `LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE`）并切换至单调视频主时钟，**不失败**；
    - 修订（2026-12-23，`T5-OPUS-P`）：原文规定 `BITPERFECT` 输出在任何速率下都静音，由 `RFC-0036` §3.7 取代。1 倍速不需要处理样本，所以正常出声；
    - `rate > 2.0f` 且连续 2 帧以上视频解码落后于主时钟时，自动降级为仅解码关键帧并发送 `LNV_MEDIA_EVENT_KEYFRAME_FALLBACK`（`active = true`），速率降回 `<= 2.0f` 或追上后恢复（`active = false`）。
