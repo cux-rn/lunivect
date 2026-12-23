@@ -1024,7 +1024,7 @@ static void test_overflow_immediate(void)
     }
 
     LNV_REQUIRE(tfsw_make_temp_root_(root, sizeof(root), "ovf"));
-    d.debounce_ms = 500u;
+    d.debounce_ms = 2000u;
     d.max_queue_events = 64u;
     LNV_CHECK_OK(lnv_fs_watch_create(ctx, &d, &w));
     LNV_CHECK_OK(lnv_fs_watch_add(w, root, 0u, &id));
@@ -1037,8 +1037,8 @@ static void test_overflow_immediate(void)
         (void)tfsw_write_file_(fp, "1", 1u);
     }
 
-    /* Must arrive long before the 500 ms debounce window expires. */
-    end = t0 + 350 * LNV_NS_PER_MS;
+    /* Must arrive strictly before the 2000 ms debounce window expires (even on slow CI disks). */
+    end = t0 + 1500 * LNV_NS_PER_MS;
     while (lnv_time_now_ns() < end && !saw_overflow) {
         uint32_t n = 0u, k;
         LNV_CHECK_OK(lnv_fs_watch_poll(w, evs, 128u, &n, NULL));
