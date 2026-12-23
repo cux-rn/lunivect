@@ -472,6 +472,10 @@ static LnvResult and_vid_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, Lnv
             }
             if (last != NULL) lnv_media_video_frame_release(last);
             last = f;
+            if (lnv_vid_gives_up_(dec)) {
+                lnv_media_video_frame_release(last);
+                return LNV_ERR_CANCELLED;
+            }
         }
     }
 }

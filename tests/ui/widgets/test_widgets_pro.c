@@ -15494,7 +15494,7 @@ static void test_insets_rows_behind(void)
         LnvWidgetClassId id = g_ci_all_[i].id;
         SbAll_ g;
         LnvRect first, bottom;
-        float y[2], pitch;
+        float y[3], pitch;
         int failed = lnv_test_current_failed();
         ci_open_(&g, id, 2u, false);
         first = ci_row_(&g, id, 0u, NULL);
@@ -15507,7 +15507,8 @@ static void test_insets_rows_behind(void)
         LNV_CHECK_NEAR(ci_at_(&g, id), 60.0f, 0.01f);
         y[0] = first.y + 5.0f;                       /* under the top inset */
         y[1] = bottom.y + bottom.h - 0.5f * CI_B_;   /* under the bottom one */
-        for (k = 0u; k < 2u; ++k) {
+        for (y[2] = first.y + CI_T_ - 62.0f; y[2] < first.y + CI_T_; y[2] += pitch) { } /* right before a row ends */
+        for (k = 0u; k < 3u; ++k) {
             /* The content is 60 DIP further up than the insets have moved it down. */
             uint32_t row = (uint32_t)floorf((y[k] - (first.y + CI_T_ - 60.0f)) / pitch);
             LnvRect r = ci_row_(&g, id, row, NULL);
@@ -15550,6 +15551,63 @@ static void test_insets_rows_behind(void)
         sb_close_(&g, id);
         if (lnv_test_current_failed() != failed) (void)printf("  in %s\n", g_ci_all_[i].name);
     }
+}
+
+static void test_insets_and_classic_bars(void)
+{
+    SbAll_ g;
+    LnvUi *ui;
+    LnvNode box = {0}, child;
+    LnvRect b, r;
+    LnvSemanticId kids[64];
+    uint32_t n, i, row = 20u;
+    bool seen = false;
+
+    /* The bar at the bottom takes the room that the height needs, so that there are two. */
+    ci_open_(&g, LNV_WIDGET_SCROLL_VIEW, 1u, false);
+    ui = g.f.ui;
+    child = lnv_node_first_child(ui, g.node);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, g.node, LNV_PROP_SCROLL_X, 1u));
+    LNV_CHECK_OK(lnv_node_set_length(ui, child, LNV_PROP_WIDTH, lnv_length_dp(500.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, child, LNV_PROP_HEIGHT, lnv_length_dp(146.0f)));
+    sb_frame_(&g, 16000000LL);
+    ci_wheel_(&g, 5000.0f, 5000.0f);
+    LNV_CHECK_NEAR(scan_get_scroll_(ui, g.node).x, 208.0f, 0.01f);
+    LNV_CHECK_NEAR(scan_get_scroll_(ui, g.node).y, 4.0f, 0.01f);
+    sb_close_(&g, LNV_WIDGET_SCROLL_VIEW);
+
+    /* A panel at the bottom goes while the view is at its end: what is brought into view then is there at once. */
+    ci_open_(&g, LNV_WIDGET_SCROLL_VIEW, 1u, false);
+    ui = g.f.ui;
+    child = lnv_node_first_child(ui, g.node);
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COLUMN, &box));
+    LNV_CHECK_OK(lnv_node_set_length(ui, box, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, child, box));
+    ci_insets_(&g, 0.0f, 0.0f, 0.0f, 120.0f);
+    ci_wheel_(&g, 0.0f, 5000.0f);
+    LNV_CHECK_NEAR(scan_get_scroll_(ui, g.node).y, 870.0f, 0.01f);
+    ci_insets_(&g, 0.0f, 0.0f, 0.0f, 0.0f);
+    LNV_CHECK_OK(lnv_node_scroll_into_view(ui, box, false));
+    sb_frame_(&g, 16000000LL);
+    b = lnv_node_window_bounds(ui, g.node);
+    r = lnv_node_window_bounds(ui, box);
+    LNV_CHECK_NEAR(r.y, b.y, 0.01f);
+    sb_close_(&g, LNV_WIDGET_SCROLL_VIEW);
+
+    /* With an inset at the bottom there are cells below the bar, too: also a row that shows only there is in view. */
+    ci_open_(&g, LNV_WIDGET_TABLE_VIEW, 1u, false);
+    ui = g.f.ui;
+    ci_insets_(&g, 0.0f, 0.0f, 0.0f, 40.0f);
+    b = lnv_node_window_bounds(ui, g.node);
+    r = ci_row_(&g, LNV_WIDGET_TABLE_VIEW, row, NULL);
+    ci_wheel_(&g, 0.0f, r.y - (b.y + b.h - 4.0f));
+    r = ci_row_(&g, LNV_WIDGET_TABLE_VIEW, row, NULL);
+    LNV_CHECK_NEAR(r.y, b.y + b.h - 4.0f, 0.01f);
+    LNV_CHECK(ci_child_(&g, "R20C1").id != 0u);
+    n = lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(g.node), kids, 64u);
+    for (i = 0u; i < n && i < 64u; ++i) seen = seen || kids[i].sub_id == row + 1u;
+    LNV_CHECK(seen);
+    sb_close_(&g, LNV_WIDGET_TABLE_VIEW);
 }
 
 /* Content and insets together decide whether there is anything to scroll; a view that changes its size stays in range. */
@@ -17350,6 +17408,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.insets_ends", test_insets_ends},
     {"ui.pro.insets_keyboard", test_insets_keyboard},
     {"ui.pro.insets_rows_behind", test_insets_rows_behind},
+    {"ui.pro.insets_and_classic_bars", test_insets_and_classic_bars},
     {"ui.pro.insets_size_of_the_view", test_insets_size_of_the_view},
     {"ui.pro.insets_out_of_range", test_insets_out_of_range},
     {"ui.pro.insets_list_scroll_to", test_insets_list_scroll_to},

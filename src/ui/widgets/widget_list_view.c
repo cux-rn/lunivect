@@ -760,7 +760,9 @@ static void lnv_wlv_capture_anchor_(LnvUiListViewState_ *st, const LnvUiListGeo_
         st->has_anchor = false;
         return;
     }
-    row = lnv_wlv_row_at_(st, g, st->cached_count, st->scroll_pos_d);
+    /* A position at the start of a row may come out a little before it: rows are multiplied and divided, and scrollOffset
+       is a float. What is left of the row before cannot be seen, and going by it would lose a row with each resize. */
+    row = lnv_wlv_row_at_(st, g, st->cached_count, st->scroll_pos_d + 0.01 + st->scroll_pos_d * 1e-7);
     /* Unless someone has scrolled, another item of this row that is the anchor stays that, or each change of the number
        of columns would go back to the start of a row, and resizing a window back and forth would scroll up. */
     if (st->anchor_stale || !st->has_anchor || st->anchor_index >= st->cached_count || st->anchor_index / g->cols != row) {
@@ -784,7 +786,7 @@ static bool lnv_wlv_loses_place_(LnvUiListViewState_ *st, const LnvUiListGeo_ *g
     }
     if (st->scroll_pos_d != st->anchor_pos || st->anchor_index >= st->cached_count) lnv_wlv_capture_anchor_(st, &was);
     if (!st->has_anchor) return false;
-    *out_share = st->anchor_offset / (lnv_wlv_row_extent_(st, &was, st->anchor_index / was.cols) + was.gap);
+    *out_share = fmax(0.0, st->anchor_offset) / (lnv_wlv_row_extent_(st, &was, st->anchor_index / was.cols) + was.gap);
     return true;
 }
 
@@ -1927,6 +1929,8 @@ static void lnv_wlv_ensure_visible_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState
        still get another size with the next layout. */
     st->goal_tries = lnv_wlv_length_(ui, n, LNV_PROP_ITEM_EXTENT) > 0.0 && st->last_viewport_main > 0.0f &&
                      !st->laid.grid && !(lnv_wlv_length_(ui, n, LNV_PROP_MIN_TILE_EXTENT) > 0.0) ? 0u : 4u;
+    /* Now, not with a layout that comes much later for another reason, after a resize perhaps. */
+    if (st->goal_tries > 0u) lnv_ui_mark_node_dirty_handle_(ui, list_view, LNV_UI_DIRTY_ARRANGE);
 }
 
 /* Rows around the goal are measured only now that they can be seen, and that may move it: look again as after a jump. */

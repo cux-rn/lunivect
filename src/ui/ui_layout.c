@@ -1915,7 +1915,7 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
         }
     }
     if ((groups & LNV_WIDGETS_PRO) != 0u) {
-        static LnvResult (*const fns[12])(LnvUi *) = {
+        static LnvResult (*const fns[13])(LnvUi *) = {
             lnv_ui_register_widget_text_area,
             lnv_ui_register_widget_combo_box,
             lnv_ui_register_widget_toast,
@@ -1928,9 +1928,10 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
             lnv_ui_register_widget_tool_bar,
             lnv_ui_register_widget_status_bar,
             lnv_ui_register_widget_command_palette,
+            lnv_ui_register_widget_menu_bar,
         };
         uint32_t i;
-        for (i = 0u; i < 12u; ++i) {
+        for (i = 0u; i < 13u; ++i) {
             r = fns[i](ui);
             if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
         }
@@ -2341,7 +2342,7 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
             const LnvUiScrollViewState_ *sv = (const LnvUiScrollViewState_ *)anc->widget_state;
             LnvThickness inset;
             LnvRect awb, vp;
-            LnvVec2 cur_off, next_off, clamped_off;
+            LnvVec2 cur_off, next_off, clamped_off, most = {FLT_MAX, FLT_MAX};
             lnv_lay_node_insets_(ui, anc, &inset);
             awb = lnv_uilay_compute_window_bounds_(ui, anc);
             vp = lnv_rect(awb.x + inset.left, awb.y + inset.top,
@@ -2354,19 +2355,16 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
                 }
                 vp = lnv_uiscroll_inside_(vp, sv->insets);
             }
+            if (sv != NULL && (sv->viewport_size.x > 0.0f || sv->viewport_size.y > 0.0f)) {
+                most.x = fmaxf(0.0f, sv->content_size.x - sv->viewport_size.x);
+                most.y = fmaxf(0.0f, sv->content_size.y - sv->viewport_size.y);
+            }
+            /* Where the content is; the property keeps an offset that was in range once, until someone scrolls. */
             cur_off = lnv_scroll_get_offset_(ui, anc);
+            cur_off = lnv_vec2(lnv_lay_clamp_(cur_off.x, 0.0f, most.x), lnv_lay_clamp_(cur_off.y, 0.0f, most.y));
             next_off.x = cur_off.x + (float)lnv_uiscroll_nearest_(0.0, tb.x - vp.x, tb.x + tb.w - vp.x, vp.w);
             next_off.y = cur_off.y + (float)lnv_uiscroll_nearest_(0.0, tb.y - vp.y, tb.y + tb.h - vp.y, vp.h);
-
-            if (sv != NULL && (sv->viewport_size.x > 0.0f || sv->viewport_size.y > 0.0f)) {
-                float max_x = fmaxf(0.0f, sv->content_size.x - sv->viewport_size.x);
-                float max_y = fmaxf(0.0f, sv->content_size.y - sv->viewport_size.y);
-                clamped_off.x = lnv_lay_clamp_(next_off.x, 0.0f, max_x);
-                clamped_off.y = lnv_lay_clamp_(next_off.y, 0.0f, max_y);
-            } else {
-                clamped_off.x = fmaxf(0.0f, next_off.x);
-                clamped_off.y = fmaxf(0.0f, next_off.y);
-            }
+            clamped_off = lnv_vec2(lnv_lay_clamp_(next_off.x, 0.0f, most.x), lnv_lay_clamp_(next_off.y, 0.0f, most.y));
 
             if (clamped_off.x != cur_off.x || clamped_off.y != cur_off.y) {
                 r = lnv_scroll_view_scroll_to(ui, anc_h, clamped_off, animate);

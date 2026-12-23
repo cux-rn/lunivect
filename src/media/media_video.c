@@ -537,6 +537,87 @@ LnvResult lnv_media_video_decoder_info(const LnvMediaVideoDecoder *decoder,
     return LNV_OK;
 }
 
+const LnvMediaVideoSample_ *lnv_media_video_sample_at_(const LnvMediaVideoSampleTable_ *tbl, int64_t pts_ns)
+{
+    uint32_t lo = 0u, hi = tbl->by_time != NULL ? tbl->count : 0u;
+    while (lo < hi) { /* the first one that is not before that */
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        if (tbl->samples[tbl->by_time[mid]].pts_ns < pts_ns - 1000) lo = mid + 1u;
+        else hi = mid;
+    }
+    if (tbl->by_time == NULL || lo == tbl->count || tbl->samples[tbl->by_time[lo]].pts_ns > pts_ns + 1000) return NULL;
+    return &tbl->samples[tbl->by_time[lo]];
+}
+
+/* Only one of them is the time of a picture, or else that of a key frame. The picture need not be the first one of the
+ * track, which may be damaged. */
+int64_t lnv_media_video_shift_from_(const LnvMediaVideoSampleTable_ *tbl, int64_t first_ns)
+{
+    const int64_t earliest_ns = tbl->samples[tbl->by_time[0]].pts_ns;
+    const LnvMediaVideoSample_ *in_track = lnv_media_video_sample_at_(tbl, first_ns + tbl->shift_ns);
+    const LnvMediaVideoSample_ *since_first = lnv_media_video_sample_at_(tbl, first_ns + earliest_ns);
+    if (in_track != NULL && (since_first == NULL || in_track->is_keyframe || !since_first->is_keyframe)) return tbl->shift_ns;
+    return since_first != NULL ? earliest_ns : earliest_ns - first_ns;
+}
+
+/* The next picture that is shown: those before and behind the edit of an MP4 track are decoded, but left out. */
+static LnvResult lnv_vid_read_shown_(LnvMediaVideoDecoder *decoder, LnvMediaVideoFrame **out_frame)
+{
+    const LnvMediaVideoSampleTable_ *tbl = &decoder->source->video_tables[decoder->track_index];
+    if (!decoder->started) {
+        decoder->started = true;
+        if (decoder->uses_table && tbl->first_key > 0u) { /* what is before it is not needed */
+            LnvResult r = decoder->vtbl->seek(decoder, tbl->first_pts_ns, LNV_MEDIA_SEEK_FAST, NULL);
+            if (r != LNV_OK) return r;
+        }
+    }
+    for (;;) {
+        const LnvMediaVideoSample_ *smp;
+        LnvMediaVideoFrameInfo *fi;
+        LnvResult r = decoder->vtbl->read_frame(decoder, out_frame);
+        if (r != LNV_OK || *out_frame == NULL) return r;
+        fi = &(*out_frame)->info;
+        smp = lnv_media_video_sample_at_(tbl, fi->pts_ns);
+        if (smp != NULL) { /* the times of some decoders are rounded, and not all of them say how long a picture is shown */
+            fi->pts_ns = smp->pts_ns;
+            if (smp->duration_ns > 0) fi->duration_ns = smp->duration_ns;
+        }
+        if (lnv_vid_behind_end_(fi->pts_ns, tbl->end_ns)) {
+            lnv_media_video_frame_release(*out_frame);
+            *out_frame = NULL;
+            return LNV_OK;
+        }
+        if (fi->pts_ns >= tbl->start_ns || lnv_vid_shown_at_start_(fi->pts_ns, fi->duration_ns, tbl->start_ns)) {
+            int64_t over = fi->pts_ns + fi->duration_ns;
+            if (tbl->end_ns > 0 && over > tbl->end_ns) over = tbl->end_ns;
+            if (fi->pts_ns < tbl->start_ns) fi->pts_ns = tbl->start_ns;
+            if (fi->duration_ns > 0) fi->duration_ns = over > fi->pts_ns ? over - fi->pts_ns : 0;
+            return LNV_OK;
+        }
+        lnv_media_video_frame_release(*out_frame);
+        *out_frame = NULL;
+        if (lnv_vid_gives_up_(decoder)) return LNV_ERR_CANCELLED;
+    }
+}
+
+static LnvResult lnv_vid_seek_shown_(LnvMediaVideoDecoder *decoder, int64_t target_ns, LnvMediaSeekMode mode,
+                                     int64_t *out_actual_ns)
+{
+    const LnvMediaVideoSampleTable_ *tbl = &decoder->source->video_tables[decoder->track_index];
+    LnvResult r;
+    /* Behind the end: the last picture that is shown. The 1 us is for decoders whose times are less exact. */
+    if (tbl->count > 0u && target_ns > tbl->last_pts_ns - 1000) target_ns = tbl->last_pts_ns - 1000;
+    if (target_ns <= tbl->start_ns) target_ns = tbl->first_pts_ns < tbl->start_ns ? tbl->first_pts_ns : tbl->start_ns;
+    decoder->started = true;
+    r = decoder->vtbl->seek(decoder, target_ns, mode, out_actual_ns);
+    if (r == LNV_OK && out_actual_ns != NULL) {
+        const LnvMediaVideoSample_ *smp = lnv_media_video_sample_at_(tbl, *out_actual_ns);
+        if (smp != NULL) *out_actual_ns = smp->pts_ns;
+        if (*out_actual_ns < lnv_media_video_first_ns_(decoder)) *out_actual_ns = lnv_media_video_first_ns_(decoder);
+    }
+    return r;
+}
+
 LnvResult lnv_media_video_decoder_read_frame(LnvMediaVideoDecoder *decoder,
                                              LnvMediaVideoFrame **out_frame)
 {
@@ -548,7 +629,7 @@ LnvResult lnv_media_video_decoder_read_frame(LnvMediaVideoDecoder *decoder,
     if (lnv_vid_gpu_is_lost_(decoder->gpu)) {
         return LNV_ERR_DEVICE_LOST;
     }
-    return decoder->vtbl->read_frame(decoder, out_frame);
+    return lnv_vid_read_shown_(decoder, out_frame);
 }
 
 LnvResult lnv_media_video_decoder_seek(LnvMediaVideoDecoder *decoder, int64_t target_ns,
@@ -564,7 +645,7 @@ LnvResult lnv_media_video_decoder_seek(LnvMediaVideoDecoder *decoder, int64_t ta
     if (lnv_vid_gpu_is_lost_(decoder->gpu)) {
         return LNV_ERR_DEVICE_LOST;
     }
-    return decoder->vtbl->seek(decoder, target_ns, mode, out_actual_ns);
+    return lnv_vid_seek_shown_(decoder, target_ns, mode, out_actual_ns);
 }
 
 LnvResult lnv_media_video_decoder_read_frame_worker_(LnvMediaVideoDecoder *decoder,
@@ -573,7 +654,43 @@ LnvResult lnv_media_video_decoder_read_frame_worker_(LnvMediaVideoDecoder *decod
     if (out_frame != NULL) *out_frame = NULL;
     if (decoder == NULL || out_frame == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (lnv_vid_gpu_is_lost_(decoder->gpu)) return LNV_ERR_DEVICE_LOST;
-    return decoder->vtbl->read_frame(decoder, out_frame);
+    return lnv_vid_read_shown_(decoder, out_frame);
+}
+
+int64_t lnv_media_video_first_ns_(const LnvMediaVideoDecoder *decoder)
+{
+    const LnvMediaVideoSampleTable_ *tbl = &decoder->source->video_tables[decoder->track_index];
+    return tbl->first_pts_ns > tbl->start_ns ? tbl->first_pts_ns : tbl->start_ns;
+}
+
+int64_t lnv_media_video_key_frame_before_(const LnvMediaVideoDecoder *decoder, int64_t at_ns, int64_t *out_next_ns)
+{
+    const LnvMediaVideoSampleTable_ *tbl = &decoder->source->video_tables[decoder->track_index];
+    const int64_t from_ns = at_ns > tbl->start_ns ? at_ns : tbl->start_ns;
+    uint32_t lo = 0u, hi = tbl->count, i;
+    while (lo < hi) { /* the first picture that begins later */
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        if (tbl->samples[tbl->by_time[mid]].pts_ns <= from_ns) lo = mid + 1u;
+        else hi = mid;
+    }
+    *out_next_ns = INT64_MAX;
+    for (i = lo; i < tbl->count; ++i) {
+        const LnvMediaVideoSample_ *s = &tbl->samples[tbl->by_time[i]];
+        if (lnv_vid_behind_end_(s->pts_ns, tbl->end_ns)) break;
+        if (!s->is_keyframe) continue;
+        *out_next_ns = s->pts_ns;
+        break;
+    }
+    for (i = lo; i-- > 0u;) {
+        const LnvMediaVideoSample_ *s = &tbl->samples[tbl->by_time[i]];
+        int64_t t = s->pts_ns;
+        if (!s->is_keyframe || lnv_vid_behind_end_(t, tbl->end_ns)) continue;
+        if (t < tbl->start_ns) t = tbl->start_ns; /* what is shown first after a jump there */
+        if (t <= at_ns) return t;
+        *out_next_ns = t; /* the start is still to come */
+        break;
+    }
+    return -1;
 }
 
 LnvResult lnv_media_video_decoder_seek_worker_(LnvMediaVideoDecoder *decoder, int64_t target_ns,
@@ -584,5 +701,5 @@ LnvResult lnv_media_video_decoder_seek_worker_(LnvMediaVideoDecoder *decoder, in
         return LNV_ERR_INVALID_ARGUMENT;
     }
     if (lnv_vid_gpu_is_lost_(decoder->gpu)) return LNV_ERR_DEVICE_LOST;
-    return decoder->vtbl->seek(decoder, target_ns, mode, out_actual_ns);
+    return lnv_vid_seek_shown_(decoder, target_ns, mode, out_actual_ns);
 }

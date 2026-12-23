@@ -793,6 +793,73 @@ static void test_tiles_resize_keeps_place(void)
     }
 }
 
+/* A row that begins where the view does stays there however often the window gets another width. Row times height,
+ * divided by the height, is often a little less than the row, and the scrollOffset that an app has kept is a float. */
+static void test_tiles_resize_many_times(void)
+{
+    uint32_t gap, kept, i;
+    for (gap = 0u; gap <= 12u; gap += 12u) {
+        for (kept = 0u; kept < 2u; ++kept) {
+            uint32_t item = kept != 0u ? 9600u : 5000u, lost = 0u; /* 1600 rows of 1000 / 6 are more than their float */
+            float w = kept != 0u ? 1000.0f : 700.0f, start;
+            TlRig_ g;
+            tl_open_(&g, 10000u, w, 500.0f, false);
+            tl_tiles_(&g, 150.0f, (float)gap, (float)gap, 1.0f, 40.0f);
+            (void)tl_settle_(&g);
+            LNV_CHECK_OK(lnv_list_view_scroll_to_index(g.ui, g.list, item, LNV_LIST_SCROLL_START, false));
+            (void)tl_settle_(&g);
+            start = tl_at_(&g);
+            if (kept != 0u) {
+                tl_scroll_(&g, 0.0f);
+                (void)tl_settle_(&g);
+                tl_scroll_(&g, start);
+                (void)tl_settle_(&g);
+            }
+            for (i = 0u; i < 1200u; ++i) {
+                const TlItem_ *it;
+                tl_size_(&g, floorf(w + 300.0f * sinf((float)i * 0.02f)), 500.0f);
+                tl_frame_(&g);
+                it = tl_item_(&g, item);
+                if (it == NULL || fabsf(it->r.y) > 0.51f) lost++;
+            }
+            LNV_CHECK_EQ_U64(lost, 0u);
+            tl_size_(&g, w, 500.0f);
+            (void)tl_settle_(&g);
+            LNV_CHECK_NEAR(tl_at_(&g), start, 0.05f);
+            tl_close_(&g);
+        }
+    }
+}
+
+/* A key that did not have to scroll is not what the next resize goes by. */
+static void test_tiles_key_then_resize(void)
+{
+    float at[2];
+    uint32_t k;
+    for (k = 0u; k < 2u; ++k) {
+        TlRig_ g;
+        float before;
+        tl_open_(&g, 10000u, 1000.0f, 700.0f, false);
+        tl_tiles_(&g, 150.0f, 16.0f, 16.0f, 1.0f, 40.0f);
+        (void)tl_settle_(&g);
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(g.ui, g.list, 5000u, LNV_LIST_SCROLL_START, false));
+        (void)tl_settle_(&g);
+        before = tl_at_(&g);
+        if (k == 1u) {
+            tl_click_(&g, 5013u, 0u);
+            (void)tl_settle_(&g);
+            LNV_CHECK_EQ_U64(tl_key_down_(&g, LNV_KEY_RIGHT, 0u), 5014u);
+            (void)tl_settle_(&g);
+            LNV_CHECK_NEAR(tl_at_(&g), before, 0.0f);
+        }
+        tl_size_(&g, 800.0f, 700.0f);
+        (void)tl_settle_(&g);
+        at[k] = tl_at_(&g);
+        tl_close_(&g);
+    }
+    LNV_CHECK_NEAR(at[1], at[0], 0.01f);
+}
+
 /* From a plain list to a grid and back: the item at the start of the view stays there as well. */
 static void test_tiles_on_and_off(void)
 {
@@ -1059,6 +1126,24 @@ static void test_tiles_insets(void)
             }
         }
         LNV_CHECK_NEAR(tl_there_(&g, 99u)->r.y + 60.0f, 250.0f, 0.51f); /* above the bottom inset */
+
+        /* Also with next to nothing prepared outside the view there are tiles behind a high inset. */
+        v.u.thickness = lnv_thickness(0.0f, 200.0f, 0.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set(g.ui, g.list, LNV_PROP_CONTENT_INSETS, &v));
+        LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, LNV_PROP_OVERSCAN, 1.0f));
+        tl_scroll_(&g, 700.0f);
+        (void)tl_settle_(&g);
+        n = tl_items_(&g);
+        LNV_CHECK(n > 0u && g_tl_items_[0].index > 0u && g_tl_items_[0].r.y <= 0.0f);
+        tl_close_(&g);
+
+        /* A page is as many rows as fit with the gaps between them: 4 x 50 + 3 x 10. */
+        tl_open_(&g, 100u, 400.0f, 230.0f, rtl != 0u);
+        tl_tiles_(&g, 90.0f, 10.0f, 10.0f, 0.0f, 50.0f);
+        (void)tl_settle_(&g);
+        LNV_CHECK_OK(lnv_node_focus(g.ui, g.list, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_EQ_U64(tl_key_down_(&g, LNV_KEY_HOME, 0u), 0u);
+        LNV_CHECK_EQ_U64(tl_key_down_(&g, LNV_KEY_PAGEDOWN, 0u), 16u);
         tl_close_(&g);
     }
 }
@@ -1465,6 +1550,8 @@ LNV_TEST_SUITE(ui_widgets_tiles) = {
     {"ui.widgets.tiles.keyboard", test_tiles_keyboard},
     {"ui.widgets.tiles.horizontal", test_tiles_horizontal},
     {"ui.widgets.tiles.resize_keeps_place", test_tiles_resize_keeps_place},
+    {"ui.widgets.tiles.resize_many_times", test_tiles_resize_many_times},
+    {"ui.widgets.tiles.key_then_resize", test_tiles_key_then_resize},
     {"ui.widgets.tiles.new_heights_keep_place", test_tiles_new_heights_keep_place},
     {"ui.widgets.tiles.on_and_off", test_tiles_on_and_off},
     {"ui.widgets.tiles.scroll_to", test_tiles_scroll_to},
