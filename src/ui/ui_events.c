@@ -1840,6 +1840,10 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         break;
     }
 
+    case LNV_EVENT_APP_MENU_ACTIVATED:
+        if (qe->menu_command.id != 0u) lnv_w_menu_bar_edit_role_(ui, ev->u.app_menu.role, qe->menu_command);
+        break;
+
     default:
         break;
     }
@@ -2530,6 +2534,16 @@ LnvResult lnv_ui_push_event_viewport(LnvUi *ui, LnvViewportId viewport, const Ln
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event)
 {
     return lnv_ui_push_event_viewport_impl_(ui, viewport, event, true, "lnv_ui_push_native_event_viewport_for_app_");
+}
+
+/* An edit role of the native menu with a command (RFC-0028 §2.3). It waits its turn behind the keys typed before. */
+LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command)
+{
+    LnvResult r = lnv_ui_push_event_viewport_impl_(ui, viewport, event, true, "lnv_ui_push_edit_role_for_app_");
+    if (r == LNV_OK) {
+        LNV_VEC_AT(&ui->ev_queue, LnvUiQueuedEvent_, ui->ev_queue.count - 1u)->menu_command = command;
+    }
+    return r;
 }
 
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui)

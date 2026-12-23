@@ -369,6 +369,7 @@ typedef struct LnvUiQueuedEvent_ {
     bool queued_vp_had_focus;   /* true when focused_node belonged to `viewport` at enqueue time */
     uint64_t ime_session_gen;   /* snapshot of LnvUi::ime_session_gen at enqueue time */
     LnvNode expected_focus;     /* snapshot of LnvUi::focused_node at enqueue time */
+    LnvCommand menu_command;    /* APP_MENU_ACTIVATED from LnvApp: what the edit role falls back to */
 } LnvUiQueuedEvent_;
 
 typedef struct LnvUiTimerEntry_ {
@@ -560,7 +561,7 @@ struct LnvUi {
     LnvRect main_ime_caret_local;
     uint64_t ime_session_gen;    /* bumped on focus/viewport/IME-close transitions (KI-182) */
     uint64_t focus_edit_version; /* bumped on focus/text-edit-target changes (RFC-0026 §7.1) */
-    uint32_t menu_bar_seq;       /* bumped when a MenuBar is created: LnvApp still has to bind it */
+    uint32_t menu_bar_seq;       /* bumped when a MenuBar is created or rebound: LnvApp looks at it then */
     bool ui_destroying;
     LnvViewportId in_event_viewport;
     bool has_in_event_viewport;
@@ -1002,6 +1003,7 @@ bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_p
 bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n);
 LnvNode lnv_w_tool_bar_effective_scope_(const LnvUi *ui, LnvNode start_focus);
 void lnv_w_menu_bar_window_blurred_(LnvUi *ui, LnvViewportId viewport);
+void lnv_w_menu_bar_edit_role_(LnvUi *ui, uint32_t role, LnvCommand command);
 bool lnv_w_status_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                                uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
 

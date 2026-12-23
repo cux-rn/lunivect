@@ -35,7 +35,17 @@ typedef uint32_t LnvMenuPlatformMask;
 #define LNV_MENU_MODEL_MAX_ITEMS       512u
 #define LNV_MENU_MODEL_MAX_LABEL_BYTES 256u
 
-/* Array element (RFC-0021 §3 cat. ③): flags + reserved0/reserved1 must be 0. */
+/* Array element (RFC-0021 §3 cat. ③): flags + reserved0/reserved1 must be 0.
+ *
+ * What an item with both `role` and `command_name` does, never more than one of the two:
+ * - UNDO..SELECT_ALL: the `TextField` or `TextArea` that has the focus takes it. If there is none or it has no
+ *   use for it (COPY without a selection), the command runs.
+ * - QUIT, CLOSE_WINDOW: the command runs if one of that name is found, for example to ask about unsaved
+ *   changes. Otherwise macOS does its default action (quit request, close request); a `MenuBar` disables it.
+ * - HIDE, HIDE_OTHERS, SHOW_ALL, MINIMIZE, ZOOM, TOGGLE_FULLSCREEN: macOS does it by itself and ignores the
+ *   command. A `MenuBar` leaves the first three out and runs the command for the others.
+ * - ABOUT, SETTINGS and items without a role: the command runs.
+ * An item whose command is not found from the focused node is disabled. */
 typedef struct LnvMenuModelItem {
     LnvMenuModelItemKind kind;
     const char *command_name;         /* COMMAND: target command name (NULL only if OS-handled role) */

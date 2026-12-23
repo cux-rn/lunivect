@@ -14,10 +14,13 @@ struct LnvAppMenuBridge_ {
     LnvApp *app;
     const LnvMenuModel *model;
     LnvMenuModelObsId_ model_obs_id;
-    LnvUi *observed_ui;
+    LnvUi *observed_ui;          /* whose commands the native menu shows */
     LnvCommandListenerId cmd_listener;
-    LnvAppMenuPlan_ plan;
+    LnvNode scope;               /* the focused node of observed_ui when the native menu was made */
+    LnvAppMenuPlan_ plan;        /* the native menu, as the platform has it */
+    uint64_t menu_epoch;         /* of `plan` */
     bool has_plan;
+    bool dirty;                  /* the native menu may be out of date: lnv_app_menu_bridge_flush_ */
     bool is_macos_native;
     uint32_t warned_win_ids[LNV_APP_MENU_BRIDGE_MAX_WARNED];
     uint32_t warned_count;
@@ -49,6 +52,11 @@ static bool lnv_amb_is_os_action_role_(uint32_t role)
            role == LNV_APP_MENU_ROLE_MINIMIZE ||
            role == LNV_APP_MENU_ROLE_ZOOM ||
            role == LNV_APP_MENU_ROLE_TOGGLE_FULLSCREEN;
+}
+
+static bool lnv_amb_is_edit_role_(uint32_t role)
+{
+    return role >= LNV_APP_MENU_ROLE_UNDO && role <= LNV_APP_MENU_ROLE_SELECT_ALL;
 }
 
 static bool lnv_amb_is_system_submenu_role_(uint32_t role)
@@ -146,6 +154,8 @@ typedef struct LnvAmbBuildNode_ {
 typedef struct LnvAmbCtx_ {
     const LnvAllocator *alloc;
     const LnvUi *ui;
+    LnvNode scope;      /* the focused node of `ui` */
+    bool text_focus;    /* it is a text control */
     LnvAmbBuildNode_ nodes[LNV_APP_MENU_MAX_ITEMS];
     uint32_t node_count;
     char *str_buf;
@@ -285,11 +295,12 @@ static LnvResult lnv_amb_build_command_(LnvAmbCtx_ *c, const LnvMenuModelNode_ *
     size_t cmd_len = 0u;
     const char *cmd_name = lnv_menu_model_node_command_(mn, &cmd_len);
     const char *raw_lbl = lnv_menu_model_node_label_(mn, NULL);
+    bool in_scope = false;
     bool enabled = true;
     bool checked = false;
     LnvAppMenuShortcut sc;
     LnvCommand cmd = {0u};
-    LnvNode no_scope = {0u};
+    LnvNode scope = c->scope;
     LnvCommandInfo info = lnv_command_info_default();
     int32_t ni;
     size_t off = 0u;
@@ -297,13 +308,16 @@ static LnvResult lnv_amb_build_command_(LnvAmbCtx_ *c, const LnvMenuModelNode_ *
 
     memset(&sc, 0, sizeof(sc));
     if (c->ui != NULL && cmd_name != NULL && cmd_name[0] != '\0') {
-        if (lnv_ui_find_command(c->ui, cmd_name, no_scope, &cmd) == LNV_OK &&
-            cmd.id != 0u && lnv_ui_command_get_info(c->ui, cmd, &info) == LNV_OK) {
+        in_scope = lnv_ui_find_command(c->ui, cmd_name, scope, &cmd) == LNV_OK && cmd.id != 0u;
+        /* One bound elsewhere still tells the name and the shortcut: only the state of the item then changes
+         * with the focus, which needs no new menu. */
+        if ((in_scope || lnv_uiev_find_any_command_(c->ui, cmd_name, &cmd)) &&
+            lnv_ui_command_get_info(c->ui, cmd, &info) == LNV_OK) {
             if (raw_lbl == NULL || raw_lbl[0] == '\0') raw_lbl = info.label;
-            enabled = info.enabled;
+            if (!in_scope) scope = info.scope;
             if (info.checkable && !lnv_amb_is_os_action_role_(role) && role != LNV_APP_MENU_ROLE_QUIT) {
                 kind = LNV_APP_MENU_ITEM_CHECKBOX;
-                checked = info.checked;
+                checked = in_scope && info.checked;
             }
         }
         /* RFC-0028 §2.4: map ONLY single-stroke chords[0] to macOS NSMenu. */
@@ -311,7 +325,7 @@ static LnvResult lnv_amb_build_command_(LnvAmbCtx_ *c, const LnvMenuModelNode_ *
             LnvKeyChord chords[LNV_KEYMAP_MAX_CHORDS_PER_COMMAND];
             uint32_t cnt = 0u;
             LnvKeybindingOrigin orig = LNV_KEYBINDING_DEFAULT;
-            if (lnv_ui_keymap_get_effective(c->ui, cmd_name, no_scope,
+            if (lnv_ui_keymap_get_effective(c->ui, cmd_name, scope,
                                             chords, LNV_KEYMAP_MAX_CHORDS_PER_COMMAND, &cnt, &orig) == LNV_OK &&
                 cnt > 0u &&
                 chords[0].first.key != LNV_KEY_UNKNOWN &&
@@ -320,6 +334,14 @@ static LnvResult lnv_amb_build_command_(LnvAmbCtx_ *c, const LnvMenuModelNode_ *
             }
         }
     }
+    if (in_scope) {
+        enabled = info.enabled;
+    } else if (cmd_name != NULL && cmd_name[0] != '\0') {
+        /* Without its command only an item with a default action is of use. */
+        enabled = lnv_amb_is_os_action_role_(role) || role == LNV_APP_MENU_ROLE_QUIT ||
+                  role == LNV_APP_MENU_ROLE_CLOSE_WINDOW;
+    }
+    if (c->text_focus && lnv_amb_is_edit_role_(role)) enabled = true;
     if (raw_lbl == NULL || raw_lbl[0] == '\0') raw_lbl = lnv_amb_role_default_label_(role);
     if (raw_lbl == NULL || raw_lbl[0] == '\0') raw_lbl = cmd_name;
     if (raw_lbl == NULL || raw_lbl[0] == '\0') return LNV_OK; /* skip empty anonymous item */
@@ -340,7 +362,8 @@ static LnvResult lnv_amb_build_command_(LnvAmbCtx_ *c, const LnvMenuModelNode_ *
     c->nodes[ni].shortcut = sc;
     c->nodes[ni].enabled = enabled;
     c->nodes[ni].checked = checked;
-    if (!lnv_amb_is_os_action_role_(role) && role != LNV_APP_MENU_ROLE_QUIT) {
+    /* With an id a choice of QUIT arrives as APP_MENU_ACTIVATED and can run the command (RFC-0026 §7.1). */
+    if (!lnv_amb_is_os_action_role_(role) && (role != LNV_APP_MENU_ROLE_QUIT || in_scope)) {
         uint32_t id = c->next_item_id++;
         LnvAppMenuIdEntry_ *ie = &c->id_tmp[c->id_count++];
         c->nodes[ni].item_id = id;
@@ -639,6 +662,12 @@ LnvResult lnv_app_menu_translate_model_(const LnvAllocator *alloc,
     memset(ctx, 0, sizeof(*ctx));
     ctx->alloc = alloc;
     ctx->ui = ui;
+    if (ui != NULL) {
+        LnvWidgetClassId focused;
+        ctx->scope = lnv_ui_focused(ui);
+        focused = lnv_node_widget(ui, ctx->scope);
+        ctx->text_focus = focused == LNV_WIDGET_TEXT_FIELD || focused == LNV_WIDGET_TEXT_AREA;
+    }
     ctx->next_item_id = 1u;
 
     /* Detect whether the first visible top menu is already a custom macOS application menu. */
@@ -775,33 +804,65 @@ static void lnv_amb_mark_warned_(LnvAppMenuBridge_ *b, uint32_t win_id)
     }
 }
 
-static uint32_t lnv_amb_walk_menu_bars_(LnvUi *ui, LnvNode node, const LnvMenuModel *model, bool hide_native)
+/* Binds the MenuBars of `w` that have no model or `old`, and hides those that the native menu stands in for.
+ * A bar to which the application gave a model of its own is left alone. */
+static LnvResult lnv_amb_sync_window_(LnvAppMenuBridge_ *b, LnvWindow *w, const LnvMenuModel *old, uint32_t *out_found)
 {
-    uint32_t found = 0u;
-    LnvNode child;
-    if (node.id == 0u) return 0u;
-    if (lnv_node_widget(ui, node) == LNV_WIDGET_MENU_BAR) {
-        found++;
-        if (hide_native) {
-            lnv_menu_bar_set_native_hidden_(ui, node, model != NULL);
-        } else {
-            (void)lnv_menu_bar_set_model(ui, node, model);
+    LnvUi *ui;
+    LnvNode bar = {0u};
+    LnvResult result = LNV_OK;
+    uint32_t cursor = 0u;
+    *out_found = 0u;
+    if (lnv_app_window_is_aux_or_dead_internal_(w)) return LNV_OK;
+    ui = lnv_app_window_ui_internal_(w);
+    if (ui == NULL) return LNV_OK;
+    while (lnv_menu_bar_next_(ui, &cursor, &bar)) {
+        const LnvMenuModel *cur = lnv_menu_bar_model_(ui, bar);
+        (*out_found)++;
+        /* Both calls may give the focus back and so run code of the application: read `b` each time. */
+        if (cur != b->model && (cur == NULL || cur == old)) {
+            LnvResult r = lnv_menu_bar_set_model(ui, bar, b->model);
+            if (r != LNV_OK && result == LNV_OK) result = r;
         }
+        lnv_menu_bar_set_native_hidden_(ui, bar, b->has_plan && b->model != NULL &&
+                                                 lnv_menu_bar_model_(ui, bar) == b->model);
     }
-    for (child = lnv_node_first_child(ui, node); child.id != 0u; child = lnv_node_next_sibling(ui, child)) {
-        found += lnv_amb_walk_menu_bars_(ui, child, model, hide_native);
-    }
-    return found;
+    /* A bar that could not be bound gets another try. */
+    *lnv_app_window_menu_bar_seq_internal_(w) = lnv_menu_bar_seq_(ui) - (result == LNV_OK ? 0u : 1u);
+    return result;
 }
 
-static LnvUi *lnv_amb_active_ui_(const LnvApp *app)
+static void lnv_amb_warn_missing_(LnvAppMenuBridge_ *b, const LnvWindow *w)
 {
-    uint32_t fid = lnv_app_focused_window_id_internal_(app);
-    LnvWindow *w = (fid != 0u) ? lnv_app_find_window_internal_(app, fid) : NULL;
-    if (w != NULL && !lnv_app_window_is_aux_or_dead_internal_(w) && lnv_app_window_ui_internal_(w) != NULL) {
-        return lnv_app_window_ui_internal_(w);
+    uint32_t wid = lnv_app_window_id_internal_(w);
+    if (b->is_macos_native || lnv_amb_has_warned_(b, wid)) return;
+    lnv_amb_mark_warned_(b, wid);
+    LNV_LOG_WARNF(lnv_app_get_ctx_internal_(b->app), "app",
+                  "lnv_app_set_menu_model: window %u has no MenuBar widget; no in-window menu rendered", (unsigned)wid);
+}
+
+static LnvResult lnv_amb_sync_all_(LnvAppMenuBridge_ *b, const LnvMenuModel *old)
+{
+    LnvWindow *w;
+    LnvResult result = LNV_OK;
+    for (w = lnv_app_first_window_internal_(b->app); w != NULL; w = lnv_app_next_window_internal_(w)) {
+        uint32_t found = 0u;
+        LnvResult r = lnv_amb_sync_window_(b, w, old, &found);
+        if (r != LNV_OK && result == LNV_OK) result = r;
     }
-    for (w = lnv_app_first_window_internal_(app); w != NULL; w = lnv_app_next_window_internal_(w)) {
+    return result;
+}
+
+/* The UI whose commands the native menu shows: of the window in front, or of the window that owns it when it is a
+ * floating panel. While no window is in front the menu stays with the last one. */
+static LnvUi *lnv_amb_active_ui_(const LnvAppMenuBridge_ *b)
+{
+    uint32_t fid = lnv_app_focused_window_id_internal_(b->app);
+    LnvWindow *w = (fid != 0u) ? lnv_app_find_window_internal_(b->app, fid) : NULL;
+    if (w != NULL) w = lnv_app_window_main_internal_(w);
+    if (w != NULL && lnv_app_window_ui_internal_(w) != NULL) return lnv_app_window_ui_internal_(w);
+    if (b->observed_ui != NULL) return b->observed_ui;
+    for (w = lnv_app_first_window_internal_(b->app); w != NULL; w = lnv_app_next_window_internal_(w)) {
         if (!lnv_app_window_is_aux_or_dead_internal_(w) && lnv_app_window_ui_internal_(w) != NULL) {
             return lnv_app_window_ui_internal_(w);
         }
@@ -809,123 +870,168 @@ static LnvUi *lnv_amb_active_ui_(const LnvApp *app)
     return NULL;
 }
 
-static LnvResult lnv_amb_push_macos_menu_(LnvAppMenuBridge_ *b)
+/* The UI in which a choice made while window `wid` was in front runs its command. */
+static LnvUi *lnv_amb_target_ui_(const LnvAppMenuBridge_ *b, uint32_t wid, LnvAppMenuRole role)
 {
-    LnvApp *app = b->app;
-    LnvPlatform *plat = lnv_app_get_platform_internal_(app);
-    const LnvAllocator *alloc = lnv_app_get_alloc_internal_(app);
-    LnvUi *ui = lnv_amb_active_ui_(app);
-    LnvAppMenuPlan_ next_plan;
-    LnvResult r;
-
-    if (b->model == NULL) {
-        (void)lnv_platform_set_app_menu(plat, NULL, 0u, NULL);
-        if (b->has_plan) {
-            lnv_app_menu_plan_destroy_(&b->plan);
-            b->has_plan = false;
-        }
-        return LNV_OK;
-    }
-
-    r = lnv_app_menu_translate_model_(alloc, b->model, ui, lnv_app_get_name_internal_(app), &next_plan);
-    if (r != LNV_OK) return r;
-    r = lnv_platform_set_app_menu(plat, next_plan.top_menus, next_plan.top_count, NULL);
-    if (r != LNV_OK) {
-        lnv_app_menu_plan_destroy_(&next_plan);
-        return r;
-    }
-    if (b->has_plan) lnv_app_menu_plan_destroy_(&b->plan);
-    b->plan = next_plan;
-    b->has_plan = true;
-    return LNV_OK;
+    LnvWindow *w;
+    if (wid == 0u) return lnv_amb_active_ui_(b);
+    w = lnv_app_find_window_internal_(b->app, wid);
+    if (w != NULL) w = lnv_app_window_main_internal_(w);
+    /* The window is gone. Its commands must not hit another one, but About, Settings and Quit are the application's. */
+    if (w == NULL) return lnv_amb_is_reloc_role_(role) ? lnv_amb_active_ui_(b) : NULL;
+    return lnv_app_window_ui_internal_(w) != NULL ? lnv_app_window_ui_internal_(w) : lnv_amb_active_ui_(b);
 }
 
+static bool lnv_amb_model_uses_(const LnvMenuModelNode_ *items, uint32_t count, const char *command_name)
+{
+    uint32_t i;
+    for (i = 0u; i < count; ++i) {
+        const LnvMenuModelNode_ *n = lnv_menu_model_node_at_(items, i);
+        const char *name = lnv_menu_model_node_command_(n, NULL);
+        uint32_t cc = 0u;
+        const LnvMenuModelNode_ *kids = lnv_menu_model_node_children_(n, &cc);
+        if (name != NULL && strcmp(name, command_name) == 0) return true;
+        if (cc > 0u && lnv_amb_model_uses_(kids, cc, command_name)) return true;
+    }
+    return false;
+}
+
+/* Only takes note. A command that is being destroyed can still be found here, and a new menu for every change
+ * would drop the choices that wait behind this event. */
 static void lnv_amb_cmd_listener_(LnvUi *ui, LnvCommand cmd, LnvCommandChangeFlags changed, void *user)
 {
     LnvAppMenuBridge_ *b = (LnvAppMenuBridge_ *)user;
     LnvCommandInfo info = lnv_command_info_default();
-    uint32_t i;
-    if (b == NULL || !b->is_macos_native || b->model == NULL) return;
-    if ((changed & (LNV_COMMAND_CHANGE_CREATED | LNV_COMMAND_CHANGE_DESTROYED |
-                    LNV_COMMAND_CHANGE_LABEL | LNV_COMMAND_CHANGE_SHORTCUT)) != 0u) {
-        (void)lnv_amb_push_macos_menu_(b);
+    const LnvMenuModelNode_ *tops;
+    uint32_t count = 0u;
+    if (b->dirty || b->model == NULL || changed == LNV_COMMAND_CHANGE_ICON) return;
+    tops = lnv_menu_model_top_menus_(b->model, &count);
+    if (lnv_ui_command_get_info(ui, cmd, &info) == LNV_OK && info.name != NULL &&
+        !lnv_amb_model_uses_(tops, count, info.name)) {
         return;
     }
-    if ((changed & (LNV_COMMAND_CHANGE_ENABLED | LNV_COMMAND_CHANGE_CHECKED)) == 0u) return;
-    if (lnv_ui_command_get_info(ui, cmd, &info) != LNV_OK || info.name == NULL) return;
-    for (i = 0u; i < b->plan.id_count; ++i) {
-        LnvAppMenuIdEntry_ *ie = &b->plan.id_map[i];
-        if (ie->command_name != NULL && strcmp(ie->command_name, info.name) == 0) {
-            bool en = info.enabled;
-            bool ck = info.checkable ? info.checked : false;
-            if (en != ie->enabled || ck != ie->checked) {
-                if (lnv_platform_app_menu_set_item_state(lnv_app_get_platform_internal_(b->app),
-                                                         ie->item_id, en, ck) == LNV_OK) {
-                    ie->enabled = en;
-                    ie->checked = ck;
-                }
+    b->dirty = true;
+}
+
+static void lnv_amb_observe_ui_(LnvAppMenuBridge_ *b, LnvUi *ui)
+{
+    if (b->observed_ui != ui) {
+        if (b->cmd_listener != 0u) lnv_ui_command_remove_listener(b->observed_ui, b->cmd_listener);
+        b->cmd_listener = 0u;
+        b->observed_ui = ui;
+    }
+    if (ui != NULL && b->cmd_listener == 0u &&
+        lnv_ui_command_add_listener(ui, lnv_amb_cmd_listener_, b, &b->cmd_listener) != LNV_OK) {
+        b->cmd_listener = 0u;
+        b->dirty = true;   /* try again: without it the menu would miss changes */
+    }
+}
+
+typedef enum LnvAmbDiff_ {
+    LNV_AMB_SAME = 0,
+    LNV_AMB_STATES,      /* only enabled or checked, of items the platform can find by id */
+    LNV_AMB_OTHER_MENU
+} LnvAmbDiff_;
+
+static LnvAmbDiff_ lnv_amb_compare_level_(const LnvAppMenuItem *a, uint32_t an, const LnvAppMenuItem *n, uint32_t nn)
+{
+    LnvAmbDiff_ diff = LNV_AMB_SAME;
+    uint32_t i;
+    if (an != nn) return LNV_AMB_OTHER_MENU;
+    for (i = 0u; i < an; ++i) {
+        LnvAmbDiff_ d;
+        if (a[i].item_id != n[i].item_id || a[i].kind != n[i].kind || a[i].role != n[i].role ||
+            a[i].shortcut.key != n[i].shortcut.key || a[i].shortcut.mods != n[i].shortcut.mods ||
+            (a[i].label_utf8 == NULL) != (n[i].label_utf8 == NULL) ||
+            (a[i].label_utf8 != NULL && strcmp(a[i].label_utf8, n[i].label_utf8) != 0)) {
+            return LNV_AMB_OTHER_MENU;
+        }
+        if (a[i].enabled != n[i].enabled || a[i].checked != n[i].checked) {
+            if (a[i].item_id == 0u) return LNV_AMB_OTHER_MENU;
+            diff = LNV_AMB_STATES;
+        }
+        d = lnv_amb_compare_level_(a[i].submenu_items, a[i].submenu_count, n[i].submenu_items, n[i].submenu_count);
+        if (d == LNV_AMB_OTHER_MENU) return d;
+        if (d == LNV_AMB_STATES) diff = d;
+    }
+    return diff;
+}
+
+static LnvResult lnv_amb_push_states_(LnvPlatform *plat, const LnvAppMenuItem *a, const LnvAppMenuItem *n, uint32_t count)
+{
+    LnvResult r = LNV_OK;
+    uint32_t i;
+    for (i = 0u; i < count && r == LNV_OK; ++i) {
+        if (a[i].enabled != n[i].enabled || a[i].checked != n[i].checked) {
+            r = lnv_platform_app_menu_set_item_state(plat, n[i].item_id, n[i].enabled, n[i].checked);
+        }
+        if (r == LNV_OK) r = lnv_amb_push_states_(plat, a[i].submenu_items, n[i].submenu_items, n[i].submenu_count);
+    }
+    return r;
+}
+
+/* Gives the platform the menu of the model, or its own back when there is none. */
+static LnvResult lnv_amb_update_native_(LnvAppMenuBridge_ *b)
+{
+    LnvPlatform *plat = lnv_app_get_platform_internal_(b->app);
+    LnvUi *ui = (b->model != NULL) ? lnv_amb_active_ui_(b) : NULL;
+    LnvAppMenuPlan_ next;
+    LnvResult r = LNV_OK;
+
+    b->dirty = false;
+    memset(&next, 0, sizeof(next));
+    lnv_amb_observe_ui_(b, ui);
+    b->scope.id = 0u;
+    if (ui != NULL) b->scope = lnv_ui_focused(ui);
+    if (b->model != NULL) {
+        r = lnv_app_menu_translate_model_(lnv_app_get_alloc_internal_(b->app), b->model, ui,
+                                          lnv_app_get_name_internal_(b->app), &next);
+        if (r == LNV_OK) {
+            LnvAmbDiff_ diff = b->has_plan ? lnv_amb_compare_level_(b->plan.top_menus, b->plan.top_count,
+                                                                    next.top_menus, next.top_count)
+                                           : LNV_AMB_OTHER_MENU;
+            if (diff == LNV_AMB_STATES &&
+                lnv_amb_push_states_(plat, b->plan.top_menus, next.top_menus, next.top_count) != LNV_OK) {
+                diff = LNV_AMB_OTHER_MENU;   /* the host cannot do that, or not now */
+            }
+            if (diff == LNV_AMB_OTHER_MENU) {
+                r = lnv_platform_set_app_menu(plat, next.top_menus, next.top_count, &b->menu_epoch);
             }
         }
-    }
-}
-
-static void lnv_amb_bind_cmd_listener_(LnvAppMenuBridge_ *b, LnvUi *ui)
-{
-    if (b->observed_ui == ui) return;
-    if (b->observed_ui != NULL && b->cmd_listener != 0u) {
-        lnv_ui_command_remove_listener(b->observed_ui, b->cmd_listener);
-    }
-    b->observed_ui = NULL;
-    b->cmd_listener = 0u;
-    if (ui != NULL && b->is_macos_native && b->model != NULL) {
-        if (lnv_ui_command_add_listener(ui, lnv_amb_cmd_listener_, b, &b->cmd_listener) == LNV_OK) {
-            b->observed_ui = ui;
+        if (r == LNV_OK) {
+            if (b->has_plan) lnv_app_menu_plan_destroy_(&b->plan);
+            b->plan = next;
+            b->has_plan = true;
+            return LNV_OK;
+        }
+        lnv_app_menu_plan_destroy_(&next);
+        if (r == LNV_ERR_PRECONDITION) {
+            b->dirty = true;   /* the platform is in the middle of a drag */
+            return r;
         }
     }
-}
-
-static void lnv_amb_sync_window_(LnvAppMenuBridge_ *b, LnvWindow *w, bool warn_if_missing)
-{
-    LnvUi *ui;
-    uint32_t found;
-    if (b == NULL || w == NULL || lnv_app_window_is_aux_or_dead_internal_(w)) return;
-    ui = lnv_app_window_ui_internal_(w);
-    if (ui == NULL) return;
-    found = lnv_amb_walk_menu_bars_(ui, lnv_ui_root(ui), b->model, b->is_macos_native);
-    if (!b->is_macos_native && b->model != NULL && found == 0u && warn_if_missing) {
-        uint32_t wid = lnv_app_window_id_internal_(w);
-        if (!lnv_amb_has_warned_(b, wid)) {
-            lnv_amb_mark_warned_(b, wid);
-            LNV_LOG_WARNF(lnv_app_get_ctx_internal_(b->app), "app",
-                          "lnv_app_set_menu_model: window %u has no MenuBar widget; no in-window menu rendered",
-                          (unsigned)wid);
+    /* No menu of ours, and none that is out of date: the MenuBars show the model instead. */
+    if (b->has_plan) {
+        LnvResult reset = lnv_platform_set_app_menu(plat, NULL, 0u, NULL);
+        if (reset != LNV_OK) {
+            b->dirty = true;
+            return r != LNV_OK ? r : reset;
         }
+        lnv_app_menu_plan_destroy_(&b->plan);
+        b->has_plan = false;
     }
-}
-
-static LnvResult lnv_amb_sync_all_(LnvAppMenuBridge_ *b, bool warn_if_missing)
-{
-    LnvWindow *w;
-    for (w = lnv_app_first_window_internal_(b->app); w != NULL; w = lnv_app_next_window_internal_(w)) {
-        lnv_amb_sync_window_(b, w, warn_if_missing);
-    }
-    if (b->is_macos_native) {
-        lnv_amb_bind_cmd_listener_(b, lnv_amb_active_ui_(b->app));
-        return lnv_amb_push_macos_menu_(b);
-    }
-    return LNV_OK;
+    return r;
 }
 
 static void lnv_amb_model_obs_cb_(const LnvMenuModel *model, bool destroyed, void *user)
 {
     LnvAppMenuBridge_ *b = (LnvAppMenuBridge_ *)user;
     LNV_UNUSED(model);
-    if (b == NULL) return;
-    if (destroyed) {
+    if (destroyed) {   /* the MenuBars watch the model themselves */
         b->model = NULL;
         b->model_obs_id = 0u;
     }
-    (void)lnv_amb_sync_all_(b, false);
+    b->dirty = true;
 }
 
 void lnv_app_menu_bridge_destroy_(LnvApp *app)
@@ -933,11 +1039,7 @@ void lnv_app_menu_bridge_destroy_(LnvApp *app)
     LnvAppMenuBridge_ **slot = lnv_app_menu_bridge_slot_(app);
     LnvAppMenuBridge_ *b = (slot != NULL) ? *slot : NULL;
     if (b == NULL) return;
-    if (b->observed_ui != NULL && b->cmd_listener != 0u) {
-        lnv_ui_command_remove_listener(b->observed_ui, b->cmd_listener);
-        b->observed_ui = NULL;
-        b->cmd_listener = 0u;
-    }
+    lnv_amb_observe_ui_(b, NULL);
     if (b->model != NULL && b->model_obs_id != 0u) {
         lnv_menu_model_unsubscribe_(b->model, b->model_obs_id);
         b->model = NULL;
@@ -951,61 +1053,86 @@ void lnv_app_menu_bridge_destroy_(LnvApp *app)
     *slot = NULL;
 }
 
-void lnv_app_menu_bridge_on_window_focus_(LnvApp *app, LnvWindow *w)
+static LnvAppMenuBridge_ *lnv_amb_of_(LnvApp *app)
 {
     LnvAppMenuBridge_ **slot = lnv_app_menu_bridge_slot_(app);
-    LnvAppMenuBridge_ *b = (slot != NULL) ? *slot : NULL;
-    if (b == NULL || b->model == NULL) return;
-    lnv_amb_sync_window_(b, w, true);
-    if (b->is_macos_native) {
-        lnv_amb_bind_cmd_listener_(b, lnv_amb_active_ui_(app));
-        (void)lnv_amb_push_macos_menu_(b);
-    }
+    return (slot != NULL) ? *slot : NULL;
+}
+
+void lnv_app_menu_bridge_on_window_focus_(LnvApp *app, LnvWindow *w)
+{
+    LnvAppMenuBridge_ *b = lnv_amb_of_(app);
+    LnvUi *ui;
+    LnvNode bar = {0u};
+    uint32_t cursor = 0u;
+    if (b == NULL || b->model == NULL || lnv_app_window_is_aux_or_dead_internal_(w)) return;
+    ui = lnv_app_window_ui_internal_(w);
+    if (ui != NULL && !lnv_menu_bar_next_(ui, &cursor, &bar)) lnv_amb_warn_missing_(b, w);
 }
 
 void lnv_app_menu_bridge_on_window_destroyed_(LnvApp *app, LnvWindow *w)
 {
-    LnvAppMenuBridge_ **slot = lnv_app_menu_bridge_slot_(app);
-    LnvAppMenuBridge_ *b = (slot != NULL) ? *slot : NULL;
-    if (b == NULL) return;
-    if (b->observed_ui != NULL && b->observed_ui == lnv_app_window_ui_internal_(w)) {
-        lnv_amb_bind_cmd_listener_(b, NULL);
+    LnvAppMenuBridge_ *b = lnv_amb_of_(app);
+    if (b != NULL && b->observed_ui != NULL && b->observed_ui == lnv_app_window_ui_internal_(w)) {
+        lnv_amb_observe_ui_(b, NULL);
+        b->dirty = true;   /* its commands are gone, also when no other window is left */
     }
 }
 
-void lnv_app_menu_bridge_on_activated_(LnvApp *app, const LnvEvent *ev)
+void lnv_app_menu_bridge_bind_new_bars_(LnvApp *app, LnvWindow *w)
 {
-    LnvAppMenuBridge_ **slot = lnv_app_menu_bridge_slot_(app);
-    LnvAppMenuBridge_ *b = (slot != NULL) ? *slot : NULL;
+    LnvAppMenuBridge_ *b = lnv_amb_of_(app);
+    uint32_t found;
+    if (b == NULL || b->model == NULL || lnv_app_window_is_aux_or_dead_internal_(w)) return;
+    if (lnv_app_window_ui_internal_(w) == NULL) return;
+    if (*lnv_app_window_menu_bar_seq_internal_(w) == lnv_menu_bar_seq_(lnv_app_window_ui_internal_(w))) return;
+    (void)lnv_amb_sync_window_(b, w, b->model, &found);
+}
+
+void lnv_app_menu_bridge_flush_(LnvApp *app)
+{
+    LnvAppMenuBridge_ *b = lnv_amb_of_(app);
+    LnvWindow *w;
+    LnvUi *ui;
+    bool shown;
+    if (b == NULL) return;
+    for (w = lnv_app_first_window_internal_(app); w != NULL; w = lnv_app_next_window_internal_(w)) {
+        lnv_app_menu_bridge_bind_new_bars_(app, w);
+    }
+    if (!b->is_macos_native || (b->model == NULL && !b->has_plan)) return;
+    ui = lnv_amb_active_ui_(b);
+    if (!b->dirty && ui == b->observed_ui && (ui == NULL || lnv_ui_focused(ui).id == b->scope.id)) return;
+    shown = b->has_plan;
+    (void)lnv_amb_update_native_(b);
+    if (b->has_plan != shown) (void)lnv_amb_sync_all_(b, b->model);
+}
+
+bool lnv_app_menu_bridge_find_command_(LnvApp *app, const LnvEvent *ev, LnvUi **out_ui, LnvCommand *out_command)
+{
+    const LnvAppMenuBridge_ *b = lnv_amb_of_(app);
     uint32_t i;
-    LnvAppMenuRole role;
-    if (b == NULL || !b->is_macos_native || !b->has_plan) return;
-    role = ev->u.app_menu.role;
-    /* QUIT and focus-scoped edit/close roles are already routed by lnv_app_route_app_menu_. */
-    if (role == LNV_APP_MENU_ROLE_QUIT ||
-        role == LNV_APP_MENU_ROLE_UNDO ||
-        role == LNV_APP_MENU_ROLE_REDO ||
-        role == LNV_APP_MENU_ROLE_CUT ||
-        role == LNV_APP_MENU_ROLE_COPY ||
-        role == LNV_APP_MENU_ROLE_PASTE ||
-        role == LNV_APP_MENU_ROLE_SELECT_ALL ||
-        role == LNV_APP_MENU_ROLE_CLOSE_WINDOW) {
-        return;
+    if (b == NULL || !b->has_plan || ev->u.app_menu.item_id == 0u || ev->u.app_menu.menu_epoch != b->menu_epoch) {
+        return false;
     }
     for (i = 0u; i < b->plan.id_count; ++i) {
         const LnvAppMenuIdEntry_ *ie = &b->plan.id_map[i];
-        if (ie->item_id == ev->u.app_menu.item_id && ie->command_name != NULL) {
-            LnvUi *ui = lnv_amb_active_ui_(app);
-            LnvCommand cmd = {0u};
-            LnvNode no_scope = {0u};
-            if (ui != NULL &&
-                lnv_ui_find_command(ui, ie->command_name, no_scope, &cmd) == LNV_OK &&
-                cmd.id != 0u) {
-                (void)lnv_ui_command_execute(ui, cmd);
-            }
-            break;
-        }
+        if (ie->item_id != ev->u.app_menu.item_id) continue;
+        if (ie->command_name == NULL) return false;
+        *out_ui = lnv_amb_target_ui_(b, ev->u.app_menu.target_window_id, ie->role);
+        return *out_ui != NULL &&
+               lnv_ui_find_command(*out_ui, ie->command_name, lnv_ui_focused(*out_ui), out_command) == LNV_OK &&
+               out_command->id != 0u;
     }
+    return false;
+}
+
+bool lnv_app_menu_bridge_on_activated_(LnvApp *app, const LnvEvent *ev)
+{
+    LnvUi *ui = NULL;
+    LnvCommand cmd = {0u};
+    if (!lnv_app_menu_bridge_find_command_(app, ev, &ui, &cmd)) return false;
+    if (lnv_ui_command_is_enabled(ui, cmd)) (void)lnv_ui_command_execute(ui, cmd);
+    return true;
 }
 
 LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model)
@@ -1014,7 +1141,9 @@ LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model)
     LnvAppMenuBridge_ *b;
     LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
     LnvMenuModelObsId_ new_obs = 0u;
-    LnvResult r;
+    const LnvMenuModel *old;
+    LnvWindow *w;
+    LnvResult r, bound;
 
     LNV_VERIFY_ARG(app != NULL);
     r = lnv_app_enter_for_bridge_(app, "lnv_app_set_menu_model");
@@ -1039,18 +1168,25 @@ LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model)
         b->is_macos_native = cx.app_menu;
         *slot = b;
     }
-    if (b->model == model) {
-        return lnv_amb_sync_all_(b, model != NULL);
-    }
-    if (model != NULL) {
+    old = b->model;
+    if (model != NULL && model != old) {
         r = lnv_menu_model_subscribe_(model, lnv_amb_model_obs_cb_, b, &new_obs);
         if (r != LNV_OK) return r;
     }
-    if (b->model != NULL && b->model_obs_id != 0u) {
-        lnv_menu_model_unsubscribe_(b->model, b->model_obs_id);
+    if (model != old) {
+        if (old != NULL) lnv_menu_model_unsubscribe_(old, b->model_obs_id);
+        b->model = model;
+        b->model_obs_id = new_obs;
+        b->warned_count = 0u;
     }
-    b->model = model;
-    b->model_obs_id = new_obs;
-    b->warned_count = 0u;
-    return lnv_amb_sync_all_(b, model != NULL);
+    /* Not later, as after other changes: the caller learns whether the platform takes the menu. First, because
+     * a MenuBar is hidden only when the native menu is really there. */
+    r = b->is_macos_native ? lnv_amb_update_native_(b) : LNV_OK;
+    lnv_app_hold_for_bridge_(app);
+    bound = lnv_amb_sync_all_(b, old);
+    for (w = lnv_app_first_window_internal_(app); w != NULL; w = lnv_app_next_window_internal_(w)) {
+        lnv_app_menu_bridge_on_window_focus_(app, w);   /* warns about a window without a MenuBar */
+    }
+    lnv_app_release_for_bridge_(app);
+    return r != LNV_OK ? r : bound;
 }

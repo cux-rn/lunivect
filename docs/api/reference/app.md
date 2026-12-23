@@ -665,17 +665,23 @@ LNV_API LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model)
 ```
 
 Attach an application-wide declarative menu model to `app` (write once, run on all three desktops).
-- On Windows / Linux (`caps_ex.app_menu == false`): binds `model` to every UI window that already
-  contains a `MenuBar` widget in its UI tree. The library NEVER injects nodes into the user's UI
+- On Windows / Linux (`caps_ex.app_menu == false`): binds `model` to every `MenuBar` widget in the UI
+  windows, also to those created later. A `MenuBar` to which the application gave a model of its own
+  with `lnv_menu_bar_set_model` keeps it. The library NEVER injects nodes into the user's UI
   tree; if a UI window has no `MenuBar` node, no in-window menu is rendered and a single warning
   is logged once per window.
 - On macOS (`caps_ex.app_menu == true`): hides in-window `MenuBar` nodes whose
   `autoHideOnNativeAppMenu` is true, translates `model` + active window's `LnvUi` commands into
   `lnv_platform_set_app_menu`, incrementally updates enabled/checked via
   `lnv_platform_app_menu_set_item_state`, and dispatches `LNV_EVENT_APP_MENU_ACTIVATED` once
-  (honoring RFC-0026 §7.1 target_window_id and focus/document version guards).
+  (honoring RFC-0026 §7.1 target_window_id and focus/document version guards). Changes of the model,
+  the commands, the focus and the window in front reach the native menu together, after the events
+  that are waiting.
 Destroying `model` automatically unbinds `app`. Passing `model == NULL` unbinds and restores
 default macOS menu / clears bound `MenuBar`s.
+When the platform refuses the menu (macOS adds an application menu, so 32 top menus are one too many)
+or memory runs out while binding, the error is returned but `model` stays attached: `MenuBar`s without
+a native menu stay visible and show it, and a `MenuBar` that could not be bound is tried again.
 @thread app-thread
 @ownership Borrows `app` and `model`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (inside callback),

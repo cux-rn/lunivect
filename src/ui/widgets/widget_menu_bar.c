@@ -687,9 +687,16 @@ static void lnv_wmb_item_click_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
     if (lnv_ui_get_node_(ui, st->scope) != NULL) scope = st->scope;
     if (lnv_wmb_text_edit_(ui, scope, role) || name[0] == '\0') return;
     if (lnv_ui_get_node_(ui, scope) == NULL) scope.id = 0u;
-    if (lnv_ui_find_command(ui, name, scope, &cmd) == LNV_OK && cmd.id != 0u) {
+    if (lnv_ui_find_command(ui, name, scope, &cmd) == LNV_OK && lnv_ui_command_is_enabled(ui, cmd)) {
         (void)lnv_ui_command_execute(ui, cmd);
     }
+}
+
+/* The same choice for an edit role of the native menu of macOS: the text control first, else the command, once. */
+void lnv_w_menu_bar_edit_role_(LnvUi *ui, uint32_t role, LnvCommand command)
+{
+    if (lnv_wmb_text_edit_(ui, ui->focused_node, role)) return;
+    if (lnv_ui_command_is_enabled(ui, command)) (void)lnv_ui_command_execute(ui, command);
 }
 
 static LnvResult lnv_wmb_build_drop_(LnvUi *ui, LnvUiMenuBarState_ *st, int32_t top, LnvNode *out_menu)
@@ -950,6 +957,7 @@ static void lnv_wmb_model_obs_cb_(const LnvMenuModel *model, bool destroyed, voi
     if (destroyed) {
         st->model = NULL;
         st->model_obs_id = 0u;
+        st->ui->menu_bar_seq++;   /* the bar can show the model of the application now */
     }
     lnv_wmb_model_changed_(st->ui, st->self_handle);
 }
@@ -1225,7 +1233,9 @@ static void lnv_wmb_semantics_(const LnvWidgetSelf *self, LnvSemantics *out_sem)
 static uint32_t lnv_wmb_sem_virtual_children_(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t cap)
 {
     const LnvUiMenuBarState_ *st = (const LnvUiMenuBarState_ *)self->state;
+    const LnvUiNode_ *node = lnv_ui_get_node_(self->ui, self->node);
     uint32_t i, n = st->visible_count + (lnv_wmb_has_more_(st) ? 1u : 0u);
+    if (node == NULL || lnv_wmb_is_hidden_(self->ui, node, st)) return 0u;   /* the native menu has them */
     for (i = 0u; out_sub_ids != NULL && i < n && i < cap; ++i) {
         out_sub_ids[i] = (i < st->visible_count) ? i + 1u : (uint32_t)LNV_WMB_MORE + 1u;
     }
@@ -1357,6 +1367,7 @@ LnvResult lnv_menu_bar_set_model(LnvUi *ui, LnvNode menu_bar, const LnvMenuModel
     }
     st->model = model;
     st->model_obs_id = new_obs;
+    ui->menu_bar_seq++;
     lnv_wmb_model_changed_(ui, menu_bar);   /* last: it may run user code */
     return LNV_OK;
 }
@@ -1365,6 +1376,20 @@ LnvResult lnv_menu_bar_set_model(LnvUi *ui, LnvNode menu_bar, const LnvMenuModel
 uint32_t lnv_menu_bar_seq_(const LnvUi *ui)
 {
     return ui->menu_bar_seq;
+}
+
+bool lnv_menu_bar_next_(const LnvUi *ui, uint32_t *cursor, LnvNode *out_bar)
+{
+    uint64_t raw = 0u;
+    void *payload = NULL;
+    while (lnv_handle_table_next(&ui->nodes, cursor, &raw, &payload)) {
+        const LnvUiNode_ *n = (const LnvUiNode_ *)payload;
+        if (lnv_wmb_state_(ui, n->self_handle) != NULL) {
+            *out_bar = n->self_handle;
+            return true;
+        }
+    }
+    return false;
 }
 
 const LnvMenuModel *lnv_menu_bar_model_(const LnvUi *ui, LnvNode menu_bar)

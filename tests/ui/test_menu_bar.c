@@ -1014,6 +1014,7 @@ static void test_mb_unavailable(void)
     LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
     LNV_CHECK_EQ_U64(mb_focus_(&e), e.tf.id);
     LNV_CHECK_NEAR(mb_rect_(&e, e.bar).h, 0.0f, 0.01f);
+    LNV_CHECK_EQ_U64(mb_button_count_(&e), 0u);
     mb_alt_letter_(&e, 'f');
     LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
     LNV_CHECK_OK(lnv_node_set_bool(e.ui, e.bar, LNV_PROP_AUTO_HIDE_ON_NATIVE_APP_MENU, false));

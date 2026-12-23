@@ -30,6 +30,7 @@ bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
+LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
 bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
                                           float *out_top_dip, float *out_left_dip,
@@ -71,6 +72,7 @@ struct LnvWindow {
     uint64_t host_win_id;        /* unique monotonic host_win_id returned by create_floating_window */
     uint64_t focus_edit_version; /* monotonic per-window focus/edit version (RFC-0026 §7.1) */
     uint64_t last_ui_focus_gen;  /* last observed lnv_ui_focus_edit_version_for_app_(ui) */
+    uint32_t menu_bar_seq;       /* MenuBars seen by app_menu_bridge.c */
     LnvFrameMode mode;
     LnvGpuFormat format;
     LnvGpuPresentMode present_mode;
@@ -1674,11 +1676,11 @@ static void lnv_app_route_app_menu_(LnvApp *app, const LnvEvent *ev)
     LnvWindow *tw;
     uint64_t ev_gen = 0ull;
     if (role == LNV_APP_MENU_ROLE_QUIT) {
-        lnv_app_set_quit_(app);
+        if (!lnv_app_menu_bridge_on_activated_(app, ev)) lnv_app_set_quit_(app);
         return;
     }
     if (!lnv_app_menu_role_is_focus_scoped_(role)) {
-        lnv_app_menu_bridge_on_activated_(app, ev);
+        (void)lnv_app_menu_bridge_on_activated_(app, ev);
         return;
     }
     if (target_wid == 0u || app->focused_window_id != target_wid) return;
@@ -1691,6 +1693,7 @@ static void lnv_app_route_app_menu_(LnvApp *app, const LnvEvent *ev)
     }
     if (role == LNV_APP_MENU_ROLE_CLOSE_WINDOW) {
         LnvEvent syn;
+        if (lnv_app_menu_bridge_on_activated_(app, ev)) return;
         memset(&syn, 0, sizeof(syn));
         syn.type = LNV_EVENT_WINDOW_CLOSE_REQUESTED;
         syn.window_id = target_wid;
@@ -1700,6 +1703,9 @@ static void lnv_app_route_app_menu_(LnvApp *app, const LnvEvent *ev)
     }
     {
         LnvWindow *owner = tw->is_floating_aux ? tw->owner_window : tw;
+        LnvViewportId viewport = tw->is_floating_aux ? tw->viewport_id : LNV_VIEWPORT_MAIN;
+        LnvUi *cmd_ui = NULL;
+        LnvCommand cmd = {0u};
         LnvEvent syn;
         LnvKeyMods primary =
 #if defined(__APPLE__)
@@ -1708,6 +1714,11 @@ static void lnv_app_route_app_menu_(LnvApp *app, const LnvEvent *ev)
             LNV_MOD_CTRL;
 #endif
         if (owner == NULL || owner->dead || owner->ui == NULL) return;
+        if (lnv_app_menu_bridge_find_command_(app, ev, &cmd_ui, &cmd) && cmd_ui == owner->ui) {
+            /* Not as a key: the command may have another shortcut or none, and the key may belong to another command. */
+            (void)lnv_ui_push_edit_role_for_app_(owner->ui, viewport, ev, cmd);
+            return;
+        }
         memset(&syn, 0, sizeof(syn));
         syn.type = LNV_EVENT_KEY_DOWN;
         syn.window_id = target_wid;
@@ -1722,9 +1733,7 @@ static void lnv_app_route_app_menu_(LnvApp *app, const LnvEvent *ev)
         case LNV_APP_MENU_ROLE_SELECT_ALL: syn.u.key.key = (LnvKey)'a'; break;
         default: return;
         }
-        (void)lnv_ui_push_native_event_viewport_for_app_(owner->ui,
-                                                         tw->is_floating_aux ? tw->viewport_id : LNV_VIEWPORT_MAIN,
-                                                         &syn);
+        (void)lnv_ui_push_native_event_viewport_for_app_(owner->ui, viewport, &syn);
         lnv_app_sync_ui_focus_version_(tw);
     }
 }
@@ -2151,6 +2160,7 @@ static void lnv_app_update_ui_(LnvApp *app, LnvWindow *owner, int64_t present_ti
     ufi.content_scale = scale;
     ufi.time_ns = lnv_app_clamp_ui_time_ns_(&owner->last_ui_time_ns, present_time_ns);
     app->depth++;
+    lnv_app_menu_bridge_bind_new_bars_(app, owner);   /* or a new MenuBar would be empty for a frame */
     r = lnv_ui_begin_frame(owner->ui, &ufi);
     if (r == LNV_OK) r = lnv_ui_update(owner->ui);
     app->depth--;
@@ -2651,6 +2661,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
             }
         }
     }
+    lnv_app_menu_bridge_flush_(app);   /* not earlier: a choice in the queue is for the menu it was made in */
     app->depth--;
     lnv_app_reap_(app);
     return app->fatal;
@@ -3420,7 +3431,19 @@ LnvWindow *lnv_app_find_window_internal_(const LnvApp *app, uint32_t window_id) 
 uint32_t lnv_app_window_id_internal_(const LnvWindow *w) { return w->id; }
 LnvUi *lnv_app_window_ui_internal_(const LnvWindow *w) { return w->ui; }
 bool lnv_app_window_is_aux_or_dead_internal_(const LnvWindow *w) { return w->dead || w->is_floating_aux; }
+LnvWindow *lnv_app_window_main_internal_(LnvWindow *w)
+{
+    LnvWindow *m = w->is_floating_aux ? w->owner_window : w;
+    return (w->dead || m == NULL || m->dead) ? NULL : m;
+}
+uint32_t *lnv_app_window_menu_bar_seq_internal_(LnvWindow *w) { return &w->menu_bar_seq; }
 uint32_t lnv_app_focused_window_id_internal_(const LnvApp *app) { return app->focused_window_id; }
 LnvAppMenuBridge_ **lnv_app_menu_bridge_slot_(LnvApp *app) { return &app->menu_bridge; }
 LnvResult lnv_app_enter_for_bridge_(const LnvApp *app, const char *fn) { return lnv_app_enter_(app, fn); }
 bool lnv_app_busy_for_bridge_(const LnvApp *app) { return lnv_app_busy_(app); }
+void lnv_app_hold_for_bridge_(LnvApp *app) { app->depth++; }
+void lnv_app_release_for_bridge_(LnvApp *app)
+{
+    app->depth--;
+    lnv_app_reap_(app);
+}

@@ -917,7 +917,8 @@ endif()
 # exists. conformance.app: the main loop on real windows; needs a display and the SDL3 backend, so it
 # carries the "conformance" label like conformance.platform.
 if(TARGET Lunivect::App)
-    add_executable(lnv_app_tests app/app_main.c app/test_app.c app/test_app_menu_bridge.c unit/lnv_test_runner.c)
+    add_executable(lnv_app_tests app/app_main.c app/test_app.c app/test_app_menu_bridge.c
+        app/test_app_menu_windows.c unit/lnv_test_runner.c)
     target_include_directories(lnv_app_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(lnv_app_tests PRIVATE Lunivect::App)
     if(TARGET SDL3::SDL3-static)

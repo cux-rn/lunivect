@@ -7,10 +7,12 @@
 
 LNV_DECLARE_SUITE(app)
 LNV_DECLARE_SUITE(app_menu)
+LNV_DECLARE_SUITE(app_menu_windows)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(app),
     LNV_SUITE_REF(app_menu),
+    LNV_SUITE_REF(app_menu_windows),
 };
 
 int main(int argc, char **argv)

@@ -28,8 +28,13 @@ LnvResult lnv_menu_model_subscribe_(const LnvMenuModel *model, LnvMenuModelObser
                                     void *user, LnvMenuModelObsId_ *out_id);
 void lnv_menu_model_unsubscribe_(const LnvMenuModel *model, LnvMenuModelObsId_ id);
 void lnv_menu_bar_set_native_hidden_(LnvUi *ui, LnvNode menu_bar, bool hidden);
-uint32_t lnv_menu_bar_seq_(const LnvUi *ui);   /* changes when a MenuBar is created */
+/* Changes when a MenuBar is created or gets another model. */
+uint32_t lnv_menu_bar_seq_(const LnvUi *ui);
+/* Walks the MenuBars of `ui`, detached ones too. Start with `*cursor == 0`. */
+bool lnv_menu_bar_next_(const LnvUi *ui, uint32_t *cursor, LnvNode *out_bar);
 const LnvMenuModel *lnv_menu_bar_model_(const LnvUi *ui, LnvNode menu_bar);
+/* A command called `name` whatever its scope is (src/ui/ui_events.c). */
+bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
 
 LNV_EXTERN_C_END
 

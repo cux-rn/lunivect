@@ -151,6 +151,11 @@ typedef struct LnvMenuModel LnvMenuModel;
 /**
  * Pure macOS NSMenu translator (no OS/platform calls; testable on every desktop host).
  * Converts `model` + optional active `ui` command registry into a validated `LnvAppMenuItem` tree:
+ * - Looks commands up from the focused node of `ui`. An item whose command is not found there is disabled,
+ *   but keeps the label and shortcut of a command of that name bound elsewhere. An edit role is enabled
+ *   whenever a text control has the focus, which takes it before the command.
+ * - `QUIT` and `CLOSE_WINDOW` run a command that is found and do their default action otherwise, so `QUIT`
+ *   has an `item_id` only with a command (RFC-0026 §7.1).
  * - Strips `&` mnemonics (unescapes `&&` -> `&`).
  * - Filters out items whose `platform_mask` excludes `LNV_MENU_PLAT_MACOS`.
  * - If the first visible top menu contains neither `SERVICES` (16) nor `HIDE` (3), prepends an
@@ -172,7 +177,15 @@ typedef struct LnvAppMenuBridge_ LnvAppMenuBridge_;
 void lnv_app_menu_bridge_destroy_(LnvApp *app);
 void lnv_app_menu_bridge_on_window_focus_(LnvApp *app, LnvWindow *w);
 void lnv_app_menu_bridge_on_window_destroyed_(LnvApp *app, LnvWindow *w);
-void lnv_app_menu_bridge_on_activated_(LnvApp *app, const LnvEvent *ev);
+/* Binds the MenuBars that were added to `w` since the last look. Before each update of its UI. */
+void lnv_app_menu_bridge_bind_new_bars_(LnvApp *app, LnvWindow *w);
+/* Does the same for every window, then replaces or updates the native menu if anything it shows has changed.
+ * Once per batch of events: a new menu drops the choices still queued for the old one (RFC-0026 §7.2). */
+void lnv_app_menu_bridge_flush_(LnvApp *app);
+/* The command of the item behind APP_MENU_ACTIVATED, in the window the user chose it for. False without one. */
+bool lnv_app_menu_bridge_find_command_(LnvApp *app, const LnvEvent *ev, LnvUi **out_ui, LnvCommand *out_command);
+/* Runs that command unless it is disabled. False when the item has none: the default action is due. */
+bool lnv_app_menu_bridge_on_activated_(LnvApp *app, const LnvEvent *ev);
 
 /* Accessors exposed cleanly between app.c and app_menu_bridge.c (must share C linkage in C++ builds). */
 LnvContext *lnv_app_get_ctx_internal_(const LnvApp *app);
@@ -185,10 +198,15 @@ LnvWindow *lnv_app_find_window_internal_(const LnvApp *app, uint32_t window_id);
 uint32_t lnv_app_window_id_internal_(const LnvWindow *w);
 LnvUi *lnv_app_window_ui_internal_(const LnvWindow *w);
 bool lnv_app_window_is_aux_or_dead_internal_(const LnvWindow *w);
+LnvWindow *lnv_app_window_main_internal_(LnvWindow *w);          /* owner of a floating window; NULL if gone */
+uint32_t *lnv_app_window_menu_bar_seq_internal_(LnvWindow *w);   /* lnv_menu_bar_seq_ at the last binding */
 uint32_t lnv_app_focused_window_id_internal_(const LnvApp *app);
 LnvAppMenuBridge_ **lnv_app_menu_bridge_slot_(LnvApp *app);
 LnvResult lnv_app_enter_for_bridge_(const LnvApp *app, const char *fn);
 bool lnv_app_busy_for_bridge_(const LnvApp *app);
+/* Between the two no window is freed: binding a MenuBar may run focus handlers of the application. */
+void lnv_app_hold_for_bridge_(LnvApp *app);
+void lnv_app_release_for_bridge_(LnvApp *app);
 
 LNV_EXTERN_C_END
 
