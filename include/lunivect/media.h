@@ -227,8 +227,9 @@ typedef struct LnvMediaReaderFd {
  * sound also threads of the system's decoders), but never by two threads at a time.
  * `read` returns the number of bytes, which may be less than `bytes` anywhere, 0 at the end, or a negative number after
  * an error.
- * `cancel` (optional) must be thread-safe and idempotent; invoked from [owner-thread] during
- * `lnv_media_audio_feeder_destroy` to unblock a slow `read`. From then on `read` must not wait any more.
+ * `cancel` (optional) must be thread-safe and idempotent; invoked from [owner-thread] to unblock a slow `read`, during
+ * `lnv_media_audio_feeder_destroy` and lnv_media_player_close, _open, _open_item and _destroy. From then on `read` must
+ * not wait any more, so make a new source to play the file again.
  */
 typedef struct LnvMediaReader {
     uint32_t size;
@@ -1168,7 +1169,7 @@ typedef uint32_t LnvMediaPlayerEventType;
 #define LNV_MEDIA_EVENT_DEVICE_RESTORED      11u
 #define LNV_MEDIA_EVENT_ERROR                12u
 #define LNV_MEDIA_EVENT_ITEM_STARTED         13u /* item_id is heard from now on; position and duration are its own */
-#define LNV_MEDIA_EVENT_ITEM_RELEASED        14u /* the player no longer uses the source of item_id */
+#define LNV_MEDIA_EVENT_ITEM_RELEASED        14u /* item_id does not use its source any more; another item may */
 #define LNV_MEDIA_EVENT_ITEM_FAILED          15u /* the queued item will not be heard; error says why */
 
 typedef struct LnvMediaPlayerEvent {
@@ -1302,8 +1303,11 @@ LNV_API LnvResult lnv_media_player_open(LnvMediaPlayer *player, LnvMediaSource *
 
 /**
  * Open a part of `source`, or all of it with a gain of its own (RFC-0036 §3.1). `overlap_ns` and `curve` are ignored.
- * All sources the player had before are free when it returns, also after an error of opening; there is no
- * `LNV_MEDIA_EVENT_ITEM_RELEASED` for them. A source that is queued has to be cleared or closed first (`LNV_ERR_BUSY`).
+ * All sources the player had before are free when it returns, also after an error of opening, which leaves it in
+ * `LNV_MEDIA_PLAYER_IDLE`; there is no `LNV_MEDIA_EVENT_ITEM_RELEASED` for them. A call that is refused changes nothing,
+ * and the file from before plays on: `LNV_ERR_INVALID_ARGUMENT`, `LNV_ERR_WRONG_THREAD`, `LNV_ERR_BUSY` (also for a source
+ * that this player has open or queued: close or clear it first), a source without tracks, and what is named under
+ * `LNV_ERR_UNSUPPORTED` below.
  *
  * @thread owner-thread
  * @ownership Borrows `source` until lnv_media_player_close, lnv_media_player_destroy or the next open, or until its
@@ -1332,18 +1336,22 @@ LNV_API LnvResult lnv_media_player_open_item(LnvMediaPlayer *player, LnvMediaSou
  *   found only after the current one has been decoded, 0.2 to 0.4 s before its end; a slow source can leave a gap there.
  * - A source that cannot seek cannot go back to its start. If its sound has to be thrown away again, because the listener
  *   seeks or takes another output in the last moments of the current item, it fails with `LNV_ERR_UNSUPPORTED`.
+ * - After an item shorter than about 0.4 s there may be no time to queue another one: its sound is on its way as a whole
+ *   when it begins (`LNV_ERR_PRECONDITION`).
  * - Not possible yet: `overlap_ns`, and another sample rate or number of channels (`LNV_ERR_NOT_IMPLEMENTED`).
  *
  * @thread owner-thread
  * @ownership After LNV_OK the player borrows `source` until `LNV_MEDIA_EVENT_ITEM_RELEASED` with its `item_id` has been
  *            polled, or until lnv_media_player_open, _open_item, _close or _destroy has returned. Each accepted item gets
- *            exactly one such event, unless one of these four comes first. After an error `source` is not borrowed.
+ *            exactly one such event, unless one of these four comes first. If several items play the same source, it is
+ *            free only after the event of the last of them. After an error `source` is not borrowed by this call.
  *            `desc` is copied; NULL = the default.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_BUSY (an item waits already, `source` is in use
  *         elsewhere, or 4 released items have not been polled yet), LNV_ERR_PRECONDITION (nothing is open, or the
  *         last sound of the current item is on its way already: wait for `LNV_MEDIA_EVENT_ENDED` and open the next one
- *         then), LNV_ERR_UNSUPPORTED (pictures, no sound track, a part that a source without seeking has passed, or on a
- *         `BITPERFECT` output another format, gain or overlap), LNV_ERR_INVALID_DATA or LNV_ERR_NOT_IMPLEMENTED.
+ *         then), LNV_ERR_UNSUPPORTED (pictures, no sound track or sound that has been switched off, a part for a player with
+ *         subtitles, a source without seeking that has been used before, or on a `BITPERFECT` output another format,
+ *         gain or overlap), LNV_ERR_INVALID_DATA or LNV_ERR_NOT_IMPLEMENTED.
  * @stability experimental
  */
 LNV_API LnvResult lnv_media_player_queue_next(LnvMediaPlayer *player, LnvMediaSource *source,
@@ -1382,8 +1390,9 @@ LNV_API LnvResult lnv_media_player_set_loop_range(LnvMediaPlayer *player, int64_
  * Accepts NULL or already-idle player.
  *
  * @thread owner-thread
- * @ownership Detaches all borrowed sources without destroying them. `LNV_MEDIA_EVENT_ITEM_RELEASED` that has not been
- *            polled is dropped.
+ * @ownership Detaches all borrowed sources without destroying them. What has not been polled about items
+ *            (`LNV_MEDIA_EVENT_ITEM_STARTED`, `_RELEASED`, `_FAILED`) is dropped. A source that was still being opened or
+ *            read may have been cancelled (LnvMediaReader): make a new one to play the file again.
  * @return void
  * @stability experimental
  */
@@ -1396,7 +1405,7 @@ LNV_API void lnv_media_player_close(LnvMediaPlayer *player);
  * up to 0.4 s later. `NULL` plays without sound, on the monotonic clock.
  *
  * A queued item stays queued and still follows without a gap, unless it cannot seek and its sound was on its way already
- * (see lnv_media_player_queue_next).
+ * (see lnv_media_player_queue_next) or `output` is `BITPERFECT`, for which it has to be opened again.
  *
  * After an error the player goes on using the old output. An open file has to fit the new output: on `BITPERFECT` its
  * sample format, rate and channels, and the volume and the gain of the items have to be 1. To go on with a file in

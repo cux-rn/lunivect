@@ -1,7 +1,7 @@
 # 2026-12-23 · T5-OPUS-P：播放队列第 2 步——同一条流上的下一首、片段、逐曲增益、A–B 循环（Claude）
 
 - **分支**：`claude/T5-OPUS-P-queue2`，基于第 1 步的 `ccb93bb55`（PR #450），已合并 `origin/main`（`95299964d`）
-- **状态**：`in progress`（等待审查和 CI）
+- **状态**：`in progress`（独立审查查出的问题已改，等 CI）
 - **范围**：`RFC-0036` §9 第 2 步。改了 `src/media/media_player.c`、`include/lunivect/media.h`、`tests/media/test_media_player_transport.c`、`RFC-0036`。混音器（`src/audio/`）和解码器没有动。
 
 ## 应用能做什么了
@@ -37,9 +37,22 @@
 9. 片段与字幕、视频轨，下一首与视频轨、关掉声音，互相排斥，返回 `LNV_ERR_UNSUPPORTED`。
 10. 应用关掉了视频（`select_video_track(UINT32_MAX)`）之后，有画面的文件也可以排队，只放声音；`open`、`open_item` 会把视频重新打开。
 
+## 独立审查
+
+由没有参与编写的子代理做：约 2500 组固定种子的随机操作，拿模型逐个样本对照听到的声音，竞争的部分在 TSan 下跑；接缝、归属、组合操作都没有查出错。定向用例查出四处，都已改好，每处先有失败的用例：
+
+1. 换输出后重来时，工作线程读的是旧文件，`close` 却取消新的那个，要等到旧文件的读取自己返回（`close_while_the_item_before_is_read`）。
+2. 没有输出时再选一次音轨，下一首一开始就 `ENDED`（`track_selected_again_without_output`）。
+3. `LOOP` 时，比缓冲短的下一首放完一轮后定位失败，被当成“一点都没有听到”（`short_item_that_cannot_loop`）。
+4. `set_loop_range(1000000000, INT64_MIN)` 溢出后返回 `LNV_OK`（`loop_range_that_is_refused`）。
+
+`media.h` 写得不准的也改了：几个项目用同一个源时，最后一个 `ITEM_RELEASED` 之后源才空出来；哪些错误让旧文件继续放；换到 `BITPERFECT` 时排着的项目要重新打开；被 `close` 取消的源不能再用；比约 0.4 秒短的项目后面可能排不进下一首。
+
+审查用的随机用例还没有收进仓库，第 3 步（重叠）时一起做：模型在接缝那一点和重叠的片段上还有几处误报要先消掉。
+
 ## 测试
 
-`tests/media/test_media_player_transport.c` 新增 57 个测试。全部用离线输出，文件的每一帧带着曲目号和帧号，逐样本比较。对应 `RFC-0036` §8：
+`tests/media/test_media_player_transport.c` 新增 60 个测试。全部用离线输出，文件的每一帧带着曲目号和帧号，逐样本比较。对应 `RFC-0036` §8：
 
 | §8 | 测试 |
 |---|---|
@@ -55,7 +68,7 @@
 
 | 测试组 | Windows（MSVC Debug） | Linux ASan+UBSan | Linux TSan |
 |---|---|---|---|
-| `media.player.` | 161 | 161 | 161 |
+| `media.player.` | 164 | 164 | 164 |
 | `media.feeder.` | 15 | 15 | 15 |
 | `media.decode.` | 31 | 31 | 31 |
 | `media.video.` | 24 | 没有跑 | 没有跑 |
