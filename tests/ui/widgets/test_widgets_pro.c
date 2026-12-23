@@ -15581,6 +15581,7 @@ static void test_insets_out_of_range(void)
                     ci_key_(&g, LNV_KEY_HOME, 0u);
                     if (id != LNV_WIDGET_PROPERTY_GRID) sb_click_(&g, 60.0f, 60.0f); /* it would close a group */
                 }
+                if (id == LNV_WIDGET_LIST_VIEW && k == 2u) LNV_CHECK(ci_row_(&g, id, 0u, NULL).w >= 1.0f); /* something is left of it */
                 if (k == 1u) { /* the last row still comes out from under the lower one */
                     ci_wheel_(&g, 0.0f, 5000.0f);
                     r = ci_row_(&g, id, g_ci_all_[i].rows - 1u, NULL);
@@ -15812,10 +15813,10 @@ static void test_insets_drawn(void)
             ci_open_(&g, id, 2u, false);
             g_sb_gpu_ = false;
             LNV_CHECK_OK(lnv_node_set_enum(g.f.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, 2u)); /* never */
-            if (id == LNV_WIDGET_TREE_VIEW) LNV_CHECK_OK(lnv_tree_view_select_node(g.f.ui, g.node, 2u, true));
-            if (id == LNV_WIDGET_TABLE_VIEW) LNV_CHECK_OK(lnv_table_view_set_selected_row(g.f.ui, g.node, 1u, true));
+            if (id == LNV_WIDGET_TREE_VIEW) LNV_CHECK_OK(lnv_tree_view_select_node(g.f.ui, g.node, 1u, true));
+            if (id == LNV_WIDGET_TABLE_VIEW) LNV_CHECK_OK(lnv_table_view_set_selected_row(g.f.ui, g.node, 0u, true));
             if (id == LNV_WIDGET_LIST_VIEW) {
-                uint32_t one = 1u;
+                uint32_t one = 0u;
                 LNV_CHECK_OK(lnv_list_view_set_selection(g.f.ui, g.node, &one, 1u));
             }
             if (k > 0u) ci_insets_(&g, 0.0f, 24.0f, 0.0f, 0.0f);
@@ -15865,10 +15866,11 @@ static LnvResult ci_ime_(void *user, LnvViewportId viewport, bool enabled, LnvRe
 static bool ci_same_(const unsigned char *a, const unsigned char *b, uint32_t pitch, uint32_t dx, uint32_t dy, uint32_t top,
                      uint32_t *out_marks)
 {
-    uint32_t x, y, wrong = 0u, right = dx != 0u ? 276u : 264u;
+    uint32_t x, y, wrong = 0u;
     for (y = top; y < 126u; ++y) {
-        for (x = 8u; x < right; ++x) {
+        for (x = 0u; x < 276u; ++x) {
             const unsigned char *p = a + (size_t)y * pitch + (size_t)x * 4u;
+            if (dx != 0u ? x < 2u || (x < 8u && y >= 118u) : x >= 274u || (x >= 268u && y >= 118u)) continue;
             if (memcmp(p, b + (size_t)(y + dy) * pitch + (size_t)(x + dx) * 4u, 4u) != 0) wrong++;
             if (memcmp(p, a + (size_t)y * pitch + (size_t)270u * 4u, 4u) != 0) (*out_marks)++;
         }
@@ -15906,12 +15908,17 @@ static void test_insets_like_a_smaller_one(void)
                 ci_open_(&g[k], id, 1u, rtl != 0u);
                 LNV_CHECK_OK(lnv_node_set_length(g[k].f.ui, g[k].node, LNV_PROP_WIDTH, lnv_length_dp(k == 0u ? 276.0f : 300.0f)));
                 LNV_CHECK_OK(lnv_node_set_length(g[k].f.ui, g[k].node, LNV_PROP_HEIGHT, lnv_length_dp(k == 0u ? 126.0f : 150.0f)));
+                if (id == LNV_WIDGET_TREE_VIEW) { /* one where each row can be opened */
+                    LNV_CHECK_OK(lnv_tree_view_set_model(g[k].f.ui, g[k].node, NULL));
+                    g[k].tm.base.vtbl = &g_scan_open_tree_vtbl_;
+                    LNV_CHECK_OK(lnv_tree_view_set_model(g[k].f.ui, g[k].node, &g[k].tm.base));
+                }
                 if (id == LNV_WIDGET_PROPERTY_GRID) LNV_CHECK_OK(lnv_node_set_float(g[k].f.ui, g[k].node, LNV_PROP_NAME_COLUMN_RATIO, 0.5f));
             }
             g_sb_host_ = NULL;
             g_sb_gpu_ = false;
             ci_insets_(&g[1], rtl != 0u ? 0.0f : 24.0f, 24.0f, rtl != 0u ? 24.0f : 0.0f, 0.0f);
-            for (step = 0u; step < 9u && drawn; ++step) {
+            for (step = 0u; step < 10u && drawn; ++step) {
                 uint32_t marks = 0u;
                 for (k = 0u; k < 2u; ++k) {
                     LnvUi *ui = g[k].f.ui;
@@ -15923,7 +15930,11 @@ static void test_insets_like_a_smaller_one(void)
                     LnvEvent ev;
                     int f;
                     g_ci_caret_.h = 0.0f;
-                    if (step == 8u) ci_wheel_(&g[k], 0.0f, -5000.0f);
+                    if (step >= 7u) { /* the wheel might turn an editor */
+                        if (id == LNV_WIDGET_TEXT_AREA) ci_wheel_(&g[k], 0.0f, -5000.0f);
+                        else scan_set_scroll_(ui, g[k].node, 0.0f, 0.0f);
+                        sb_frame_(&g[k], 16000000LL);
+                    }
                     switch (step) {
                     case 0u: /* as it is */ break;
                     case 1u: sb_send_(&g[k], LNV_EVENT_POINTER_MOVE, x + 60.0f, y + 85.0f); break;
@@ -15951,6 +15962,20 @@ static void test_insets_like_a_smaller_one(void)
                         sb_send_(&g[k], LNV_EVENT_POINTER_MOVE, to_x, to_y);
                         for (f = 0; f < 3; ++f) sb_frame_(&g[k], 16000000LL);
                         sb_send_(&g[k], LNV_EVENT_POINTER_UP, to_x, to_y);
+                        sb_send_(&g[k], LNV_EVENT_POINTER_MOVE, to_x + 1.0f, to_y); /* the split is still hovered */
+                        break;
+                    case 9u: /* the way to open a row; a name that does not fit; a text that is not there yet */
+                        if (id == LNV_WIDGET_TEXT_AREA) {
+                            LNV_CHECK_OK(lnv_node_set_string(ui, g[k].node, LNV_PROP_PLACEHOLDER, "xxxx"));
+                            LNV_CHECK_OK(lnv_node_set_string(ui, g[k].node, LNV_PROP_TEXT, ""));
+                        } else if (id == LNV_WIDGET_PROPERTY_GRID) {
+                            LNV_CHECK_OK(lnv_node_set_float(ui, g[k].node, LNV_PROP_NAME_COLUMN_RATIO, 0.15f));
+                            sb_send_(&g[k], LNV_EVENT_POINTER_MOVE, x + (rtl != 0u ? 250.0f : 15.0f), y + 100.0f);
+                        } else {
+                            float open_x = x + (rtl != 0u ? 276.0f - 8.0f - 13.0f : 13.0f);
+                            sb_send_(&g[k], LNV_EVENT_POINTER_DOWN, open_x, y + 85.0f);
+                            sb_send_(&g[k], LNV_EVENT_POINTER_UP, open_x, y + 85.0f);
+                        }
                         break;
                     default: /* the value of a property: its editor opens */
                         if (id == LNV_WIDGET_PROPERTY_GRID) { /* so that the second one is in view, a number */
@@ -15964,6 +15989,15 @@ static void test_insets_like_a_smaller_one(void)
                     for (f = 0; f < 3; ++f) sb_frame_(&g[k], 16000000LL);
                     if (g_ci_caret_.h > 0.0f) { /* the input method has been told where the caret is */
                         caret[k] = lnv_rect(g_ci_caret_.x - x, g_ci_caret_.y - y, g_ci_caret_.w, g_ci_caret_.h);
+                    }
+                    if (step == 7u && id == LNV_WIDGET_PROPERTY_GRID) { /* or nothing has been dragged */
+                        LnvValue ratio;
+                        LNV_CHECK_OK(lnv_node_get(ui, g[k].node, LNV_PROP_NAME_COLUMN_RATIO, &ratio));
+                        LNV_CHECK_NEAR(ratio.u.f, rtl != 0u ? 174.0f / 268.0f : 94.0f / 268.0f, 0.001f);
+                    }
+                    if (step == 9u && id == LNV_WIDGET_PROPERTY_GRID) {
+                        bool cut = false;
+                        LNV_CHECK(lnv_wpg_hover_tip_for_test_(ui, g[k].node, NULL, &cut, NULL, NULL) && cut);
                     }
                     if (step == 8u && id == LNV_WIDGET_PROPERTY_GRID) {
                         LNV_CHECK(lnv_wpg_active_editor_for_test_(ui, g[k].node, NULL, NULL));
@@ -16054,8 +16088,26 @@ static void test_insets_details(void)
             sb_frame_(&g, 16000000LL);
             LNV_CHECK_OK(lnv_ui_semantic_info(g.f.ui, lnv_semantic_id_node(g.node), &info));
             LNV_CHECK_NEAR(info.scroll_v_percent, -1.0f, 0.0f);
+            if (id == LNV_WIDGET_SCROLL_VIEW) {
+                LnvNode flat = {0};
+                LNV_CHECK_OK(lnv_node_create(g.f.ui, LNV_WIDGET_COLUMN, &flat));
+                LNV_CHECK_OK(lnv_node_append(g.f.ui, g.node, flat));
+                sb_frame_(&g, 16000000LL);
+                LNV_CHECK_OK(lnv_ui_semantic_info(g.f.ui, lnv_semantic_id_node(g.node), &info));
+                LNV_CHECK_NEAR(info.scroll_v_percent, -1.0f, 0.0f);
+            }
         }
         sb_close_(&g, id);
+
+        if (id == LNV_WIDGET_TABLE_VIEW) { /* cells are on both sides of a bar that is beside an inset */
+            LnvRect b;
+            ci_open_(&g, id, 1u, false);
+            ci_insets_(&g, 0.0f, 0.0f, 40.0f, 0.0f);
+            b = lnv_node_window_bounds(g.f.ui, g.node);
+            LNV_CHECK_EQ_U64(lnv_ui_hit_test(g.f.ui, lnv_vec2(b.x + b.w - 3.0f, b.y + 46.0f)).id, ci_child_(&g, "R0C2").id);
+            LNV_CHECK_EQ_U64(lnv_ui_hit_test(g.f.ui, lnv_vec2(b.x + b.w - 50.0f, b.y + 46.0f)).id, ci_child_(&g, "R0C2").id);
+            sb_close_(&g, id);
+        }
 
         /* The rows behind both insets are among those in view. */
         if (id == LNV_WIDGET_TREE_VIEW || id == LNV_WIDGET_TABLE_VIEW || id == LNV_WIDGET_PROPERTY_GRID) {
@@ -16081,6 +16133,66 @@ static void test_insets_details(void)
         }
         if (lnv_test_current_failed() != failed) (void)printf("  in %s\n", g_ci_all_[i].name);
     }
+}
+
+/* Text is wrapped to what the side insets leave, and lines that turn out to be higher than expected do not get out of
+ * place while they are drawn for the first time. */
+static void test_insets_wrapped_text(void)
+{
+    const uint32_t w = 320u, h = 160u, pitch = ((320u * 4u) + 255u) & ~255u;
+    float high[2];
+    uint32_t k;
+    unsigned char *px[2];
+    SbAll_ g;
+    char text[2000];
+    size_t i;
+    for (k = 0u; k < 2u; ++k) {
+        LnvNode outer = {0}, t = {0};
+        g_sb_gpu_ = true; /* with a font */
+        ci_open_(&g, LNV_WIDGET_SCROLL_VIEW, 2u, false);
+        g_sb_gpu_ = false;
+        LNV_CHECK_OK(lnv_node_create(g.f.ui, LNV_WIDGET_SCROLL_VIEW, &outer));
+        LNV_CHECK_OK(lnv_node_set_length(g.f.ui, outer, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+        LNV_CHECK_OK(lnv_node_detach(g.f.ui, g.node));
+        LNV_CHECK_OK(lnv_node_append(g.f.ui, outer, g.node));
+        LNV_CHECK_OK(lnv_node_append(g.f.ui, g.f.root, outer));
+        LNV_CHECK_OK(lnv_node_set_length(g.f.ui, g.node, LNV_PROP_WIDTH, lnv_length_dp(k == 0u ? 160.0f : 160.0f + CI_L_ + CI_R_)));
+        LNV_CHECK_OK(lnv_node_set_length(g.f.ui, g.node, LNV_PROP_HEIGHT, lnv_length(0.0f, LNV_UNIT_AUTO)));
+        LNV_CHECK_OK(lnv_node_detach(g.f.ui, lnv_node_first_child(g.f.ui, g.node)));
+        LNV_CHECK_OK(lnv_node_create(g.f.ui, LNV_WIDGET_TEXT, &t));
+        LNV_CHECK_OK(lnv_node_set_string(g.f.ui, t, LNV_PROP_TEXT, "xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx"));
+        LNV_CHECK_OK(lnv_node_append(g.f.ui, g.node, t));
+        ci_insets_(&g, k == 0u ? 0.0f : CI_L_, k == 0u ? 0.0f : CI_T_, k == 0u ? 0.0f : CI_R_, k == 0u ? 0.0f : CI_B_);
+        high[k] = lnv_node_window_bounds(g.f.ui, g.node).h;
+        LNV_CHECK(high[0] > 30.0f);
+        sb_close_(&g, LNV_WIDGET_SCROLL_VIEW);
+    }
+    LNV_CHECK_NEAR(high[1] - high[0], CI_T_ + CI_B_, 0.01f);
+
+    for (i = 0u; i + 1u < sizeof(text); ++i) text[i] = i % 100u == 99u ? '\n' : (i % 5u == 4u ? ' ' : 'x');
+    text[i] = '\0';
+    for (k = 0u; k < 2u; ++k) {
+        px[k] = (unsigned char *)calloc((size_t)pitch, (size_t)h);
+        LNV_REQUIRE(px[k] != NULL);
+    }
+    g_sb_gpu_ = true;
+    ci_open_(&g, LNV_WIDGET_TEXT_AREA, 2u, false);
+    g_sb_gpu_ = false;
+    LNV_CHECK_OK(lnv_node_set_enum(g.f.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, 2u));
+    LNV_CHECK_OK(lnv_node_set_string(g.f.ui, g.node, LNV_PROP_TEXT, text));
+    ci_insets_(&g, 0.0f, 24.0f, 0.0f, 0.0f);
+    ci_wheel_(&g, 0.0f, 5000.0f);
+    for (i = 0u; i < 12u; ++i) {
+        ci_wheel_(&g, 0.0f, -37.0f);
+        if (!ci_render_(&g, px[0], w, h, pitch)) {
+            (void)printf("  SKIP: no GPU device on this machine\n");
+            break;
+        }
+        LNV_CHECK(ci_render_(&g, px[1], w, h, pitch));
+        LNV_CHECK(memcmp(px[0], px[1], (size_t)pitch * h) == 0); /* nothing has happened in between */
+    }
+    sb_close_(&g, LNV_WIDGET_TEXT_AREA);
+    for (k = 0u; k < 2u; ++k) free(px[k]);
 }
 
 
@@ -16305,5 +16417,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.insets_like_a_smaller_one", test_insets_like_a_smaller_one},
     {"ui.pro.insets_details", test_insets_details},
     {"ui.pro.insets_row_higher_than_the_view", test_insets_row_higher_than_the_view},
+    {"ui.pro.insets_wrapped_text", test_insets_wrapped_text},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

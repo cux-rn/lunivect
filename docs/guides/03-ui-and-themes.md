@@ -46,6 +46,7 @@ if (lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, &opts, &theme) == LNV_
 
 对于成千上万行的数据（例如曲库或日志），通过 `LnvListModel` 回调向 `ListView` 提供行数、键、测量与绑定逻辑：
 - 只实例化当前视口及缓冲区内的可见行并循环复用，支持百万行等高/变高滚动，稳态零节点泄漏；
+- 列表上面浮着半透明的工具栏或播放栏时，用 `contentInsets` 留出它们的高度：内容仍从它们后面滚过，滚到两端时第一行和最后一行不被挡住，键盘和滚动条也避开它们。`ScrollView`、`TreeView`、`TableView`、`PropertyGrid`、`TextArea` 同样有这个属性；
 - 详见 [`docs/api/widgets/ListView.md`](../api/widgets/ListView.md)。
 
 ## 3.5 注册自定义控件与 Canvas 回调
