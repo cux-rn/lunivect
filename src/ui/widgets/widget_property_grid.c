@@ -58,6 +58,7 @@ typedef struct LnvUiPropertyGridState_ {
     float cached_max_val_w;
     float cached_measure_font_size;
     uint32_t cached_measure_fonts_ver;
+    uint32_t cached_measure_text_key;
     char cached_measure_mono[64];
     bool cached_measure_valid;
     uint32_t auto_measure_runs;
@@ -612,6 +613,7 @@ static float lnv_wpg_effective_ratio_(LnvUi *ui, const LnvUiNode_ *n, LnvUiPrope
         /* Measure content widths only when source/font/size/mono-token changes, never on resize. */
         if (!st->cached_measure_valid || fabsf(st->cached_measure_font_size - fs) > 0.01f ||
             st->cached_measure_fonts_ver != ui->fonts_version ||
+            !lnv_uitext_key_hit_(st->cached_measure_text_key, lnv_uitext_key_(ui, n)) ||
             strncmp(st->cached_measure_mono, mono, sizeof(st->cached_measure_mono) - 1u) != 0) {
             float max_name_w = 0.0f;
             float max_val_w = 0.0f;
@@ -675,6 +677,7 @@ static float lnv_wpg_effective_ratio_(LnvUi *ui, const LnvUiNode_ *n, LnvUiPrope
             st->cached_max_val_w = max_val_w;
             st->cached_measure_font_size = fs;
             st->cached_measure_fonts_ver = ui->fonts_version;
+            st->cached_measure_text_key = lnv_uitext_key_(ui, n);
             (void)snprintf(st->cached_measure_mono, sizeof(st->cached_measure_mono), "%s", mono);
             st->cached_measure_valid = true;
             st->auto_measure_runs++;
@@ -2640,7 +2643,7 @@ static bool lnv_wpg_child_area_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *o
 
 static const LnvUiClassHooks_ lnv_hooks_property_grid_ = {true, lnv_wpg_child_area_, NULL, NULL,
                                                            lnv_wpg_scroll_range_, lnv_wpg_scroll_by_,
-                                                           NULL, lnv_wpg_scroll_bars_};
+                                                           NULL, lnv_wpg_scroll_bars_, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_property_grid(LnvUi *ui)
 {

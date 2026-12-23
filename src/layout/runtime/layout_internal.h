@@ -155,5 +155,11 @@ LnvResult lnv_layout_f32_to_i32_checked_(float f, int32_t *out);
 /* Internal bridges into Lunivect::UI (defined in src/ui/, no LNV_API; static & unified shared link). */
 extern bool lnv_ui_dispatch_named_handler_(LnvUi *ui, const char *name, LnvUiEvent *event);
 extern LnvTheme *lnv_ui_effective_theme_(const LnvUi *ui, LnvNode node);
+extern bool lnv_ui_font_features_ok_(const char *text, size_t len);
+extern LnvResult lnv_ui_mutable_(LnvUi *ui, const char *what);
+extern LnvResult lnv_ui_binding_refresh_(LnvUi *ui, LnvSubscription binding);
+extern bool lnv_ui_text_is_being_edited_(const LnvUi *ui, LnvNode node);
+extern bool lnv_ui_text_was_typed_(const LnvUi *ui, LnvNode node, LnvPropId prop);
+extern LnvResult lnv_ui_prop_as_set_(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out);
 
 #endif /* LUNIVECT_LAYOUT_RUNTIME_INTERNAL_H */

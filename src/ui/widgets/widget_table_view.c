@@ -2699,7 +2699,7 @@ static const LnvWidgetCallbacks lnv_cb_table_view_ = {
 
 static const LnvUiClassHooks_ lnv_hooks_table_view_ = {true, lnv_wtb_child_area_, NULL, NULL,
                                                         lnv_wtb_scroll_range_, lnv_wtb_scroll_by_,
-                                                        NULL, lnv_wtb_scroll_bars_};
+                                                        NULL, lnv_wtb_scroll_bars_, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_table_view(LnvUi *ui)
 {

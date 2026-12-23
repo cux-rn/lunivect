@@ -1854,7 +1854,7 @@ LnvResult lnv_ui_register_widget_dock(LnvUi *ui)
     return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dock_, &lnv_cb_dock_, 0u, 1u);
 }
 static const LnvUiClassHooks_ lnv_hooks_scroll_view_ = {true, lnv_scroll_child_area_, NULL, NULL,
-                                                        lnv_scroll_range_, lnv_scroll_by_, NULL, lnv_scroll_bars_};
+                                                        lnv_scroll_range_, lnv_scroll_by_, NULL, lnv_scroll_bars_, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui)
 {

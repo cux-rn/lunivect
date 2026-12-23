@@ -44,6 +44,7 @@ typedef struct LnvUiRichTextState_ {
     float layout_max_w;
     float layout_base_fs;
     uint32_t layout_fonts_version;
+    uint32_t layout_text_key;
     uint8_t layout_direction;
     LnvColor8 layout_fg;
     LnvColor8 layout_link_col;
@@ -240,6 +241,7 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
     float base_fs;
     uint8_t dir;
     LnvTextLayoutDesc ld;
+    LnvUiTextExtView_ ext;
 
     if (ui == NULL || ui->text == NULL || n == NULL || st == NULL || st->plain_len == 0u) return NULL;
     fg = lnv_w_effective_fg_(ui, n);
@@ -252,6 +254,7 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
         fabsf(st->layout_base_fs - base_fs) <= 0.01f &&
         st->layout_direction == dir &&
         st->layout_fonts_version == ui->fonts_version &&
+        lnv_uitext_key_hit_(st->layout_text_key, lnv_uitext_key_(ui, n)) &&
         memcmp(&st->layout_fg, &fg, sizeof(fg)) == 0 &&
         memcmp(&st->layout_link_col, &link_col, sizeof(link_col)) == 0) {
         return st->layout;
@@ -349,6 +352,14 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
     }
     lnv_hashmap_u64_destroy(&style_map);
 
+    /* The same for all spans, so the comparison of styles above need not know them. */
+    lnv_uitext_ext_view_(ui, n, &ext);
+    for (i = 0u; i < unique_styles; ++i) {
+        styles[i].letter_spacing = ext.letter_spacing;
+        styles[i].features = ext.features;
+        styles[i].feature_count = ext.feature_count;
+    }
+
     memset(&ld, 0, sizeof(ld));
     ld.size = (uint32_t)sizeof(ld);
     ld.fonts = ui->fonts;
@@ -371,6 +382,7 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
         st->layout_base_fs = base_fs;
         st->layout_direction = dir;
         st->layout_fonts_version = ui->fonts_version;
+        st->layout_text_key = lnv_uitext_key_(ui, n);
         st->layout_fg = fg;
         st->layout_link_col = link_col;
         st->layout_dirty = false;

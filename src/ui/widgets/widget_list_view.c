@@ -2391,7 +2391,7 @@ static const LnvWidgetCallbacks lnv_cb_list_view_ = {
 };
 
 static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, NULL, NULL, lnv_wlv_scroll_range_, lnv_wlv_scroll_by_,
-                                                       lnv_wlv_scroll_arrived_, lnv_wlv_scroll_bars_};
+                                                       lnv_wlv_scroll_arrived_, lnv_wlv_scroll_bars_, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_list_view(LnvUi *ui)
 {

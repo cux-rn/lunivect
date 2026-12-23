@@ -1539,6 +1539,20 @@ static bool bc_instr_size_(uint8_t op, uint32_t *out_sz)
     }
 }
 
+uint64_t lnvl_bind_param_mask(const uint8_t *code, uint32_t code_len)
+{
+    uint64_t mask = 0u;
+    uint32_t at = 0u, size = 0u;
+    while (at < code_len && bc_instr_size_(code[at], &size)) {
+        if (code[at] == LNVL_OP_LOAD_PARAM) {
+            uint32_t slot = rd_u16le_(code + at + 1u);
+            if (slot < 64u) mask |= (uint64_t)1u << slot;
+        }
+        at += size;
+    }
+    return mask;
+}
+
 LnvResult lnvl_bind_verify_bytecode(const uint8_t *code, uint32_t code_len,
                                     uint32_t i64_count, uint32_t f64_count,
                                     uint32_t str_count, uint32_t dep_count,

@@ -10794,6 +10794,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_layout_instance_retranslate",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvResult lnv_layout_instance_retranslate(LnvLayoutInstance *inst);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_layout_apply_patch",
           "header": "lunivect/layout.h",
           "signature": "LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *new_doc, LnvLayoutPatchStats *out_stats);",
@@ -22211,6 +22217,30 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_FIT_MODE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "155u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FONT_FEATURES",
+          "header": "lunivect/ui_widgets.h",
+          "value": "156u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_LETTER_SPACING",
+          "header": "lunivect/ui_widgets.h",
+          "value": "157u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MIN_FONT_SIZE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "158u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -22322,6 +22352,24 @@
           "name": "LNV_PROP_FIT_SCALE_DOWN",
           "header": "lunivect/ui_widgets.h",
           "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIT_MODE_NONE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIT_MODE_WIDTH",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIT_MODE_BOTH",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
           "stability": "stable"
         },
         {

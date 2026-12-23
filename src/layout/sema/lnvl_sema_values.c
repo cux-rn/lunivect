@@ -788,6 +788,39 @@ static bool sema_parse_tracks_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_va
 
 /* ==== Intrinsic Compilation (`bind`, `res`, `theme`, `tr`, `cmd`, `param`) =================== */
 
+/* A fontFeatures literal (RFC-0038 §2.2): up to 16 of "abcd" or "abcd=0..65535", separated by commas, with spaces around
+ * the parts. The parser that the UI uses at run time is lnv_uitext_parse_features_ (this library has only Core);
+ * tests/unit/test_font_features_cases.h holds for both. */
+static bool sema_font_features_ok_(const char *s, size_t len)
+{
+    size_t i = 0u;
+    uint32_t items = 0u;
+    while (i < len && s[i] == ' ') i++;
+    if (i == len) return true;
+    for (;;) {
+        size_t start = i;
+        if (++items > 16u) return false;
+        while (i < len && ((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z'))) i++;
+        if (i - start != 4u) return false;
+        while (i < len && s[i] == ' ') i++;
+        if (i < len && s[i] == '=') {
+            uint32_t value = 0u;
+            i++;
+            while (i < len && s[i] == ' ') i++;
+            start = i;
+            while (i < len && s[i] >= '0' && s[i] <= '9') {
+                value = value * 10u + (uint32_t)(s[i++] - '0');
+                if (value > 65535u) return false;
+            }
+            if (i == start) return false;
+            while (i < len && s[i] == ' ') i++;
+        }
+        if (i == len) return true;
+        if (s[i++] != ',') return false;
+        while (i < len && s[i] == ' ') i++;
+    }
+}
+
 static bool sema_compile_bind_intrinsic_(SemaCtx_ *S, LnvlIntrinsicView iv, uint8_t expected_vtype,
                                          const LnvlSchemaProp *prop_meta, const SemaScope_ *scope,
                                          uint32_t *out_bcod_idx)
@@ -1253,6 +1286,13 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
         if (slen > LNVL_BIND_MAX_STRING_BYTES) {
             if (s_owned != NULL) lnv_free(S->alloc, s_owned, slen + 1u, 1u);
             sema_diag_(S, "LNVL3004", LNVL_SEMA_DIAG_ERROR, span, "String literal exceeds 64 KiB limit", NULL);
+            return false;
+        }
+        if (prop_meta != NULL && strcmp(prop_meta->name, "fontFeatures") == 0 &&
+            !sema_font_features_ok_(s, slen)) {
+            if (s_owned != NULL) lnv_free(S->alloc, s_owned, slen + 1u, 1u);
+            sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span, "invalid fontFeatures",
+                       "expected up to 16 OpenType features such as \"tnum, ss01=2, liga=0\"");
             return false;
         }
         if (!sema_intern_(S, s, slen, &sidx)) {

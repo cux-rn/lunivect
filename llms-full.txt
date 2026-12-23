@@ -18,7 +18,7 @@
   - [Module game2d](#module-game2d) (81 functions, 36 types)
   - [Module gpu](#module-gpu) (109 functions, 100 types)
   - [Module image](#module-image) (17 functions, 18 types)
-  - [Module layout](#module-layout) (15 functions, 11 types)
+  - [Module layout](#module-layout) (16 functions, 11 types)
   - [Module media](#module-media) (71 functions, 59 types)
   - [Module platform](#module-platform) (109 functions, 59 types)
   - [Module render2d](#module-render2d) (46 functions, 36 types)
@@ -102,6 +102,8 @@ Source: `include/lunivect/core/base.h`
   - `fontWeight` (`LNV_PROP_FONT_WEIGHT`): `Int32` default=`400` [min=100; max=900; flags=inherits,bindable] — Inherited font weight (100..900).
   - `fontStyle` (`LNV_PROP_FONT_STYLE`): `Enum` default=`"normal"` [values=normal/italic/oblique; flags=inherits,bindable] — Inherited font style.
   - `lang` (`LNV_PROP_LANG`): `String` default=`""` [flags=inherits,bindable] — Inherited BCP-47 language tag.
+  - `letterSpacing` (`LNV_PROP_LETTER_SPACING`): `Float` default=`0.0` [min=-100.0; max=100.0; flags=inherits,bindable,animatable] — Inherited space added after every grapheme cluster, in DIP; may be negative. Not added inside cursive joins. Experimental.
+  - `fontFeatures` (`LNV_PROP_FONT_FEATURES`): `String` default=`""` [flags=inherits,bindable] — Inherited OpenType features: names of 4 letters or digits separated by commas, each with an optional value from 0 to 65535 (1 if left out), for example "tnum" or "ss01=2, liga=0". At most 16; of two with the same name the later one counts. A value set on a child replaces the inherited one. Experimental.
   - `accessibleLiveRegion` (`LNV_PROP_ACCESSIBLE_LIVE_REGION`): `Enum` default=`"off"` [values=off/polite/assertive; flags=bindable] — Accessibility live-region politeness for dynamic content updates (RFC-0017 §2.5).
 
 ### MenuSeparator (`LNV_WIDGET_MENU_SEPARATOR` = 30)
@@ -477,6 +479,8 @@ Source: `include/lunivect/core/base.h`
   - `textOverflow` (`LNV_PROP_TEXT_OVERFLOW`): `Enum` default=`"clip"` [values=clip/ellipsis; flags=bindable] — Overflow handling when text exceeds bounds or maxLines.
   - `maxLines` (`LNV_PROP_MAX_LINES`): `Int32` default=`0` [min=0; flags=bindable] — Maximum number of lines (0 = unlimited).
   - `lineHeight` (`LNV_PROP_LINE_HEIGHT`): `Float` default=`0.0` [min=0.0; flags=bindable] — Line height multiplier (0 = font metrics default).
+  - `fitMode` (`LNV_PROP_FIT_MODE`): `Enum` default=`"none"` [values=none/width/both; flags=bindable] — Makes the text smaller when it does not fit its box, in steps of 0.5 DIP down to minFontSize; never larger than fontSize. width: lines break only where the text says so, and each must fit the width. both: the text wraps as textWrap says, and must fit the width, the height and maxLines. What still does not fit is cut off as textOverflow says. The size the text asks for in a layout is always the one at fontSize. Experimental.
+  - `minFontSize` (`LNV_PROP_MIN_FONT_SIZE`): `Float` default=`8.0` [min=1.0; flags=bindable] — The smallest font size fitMode may use, in DIP. Above fontSize, the text does not become smaller. Experimental.
   - `selectable` (`LNV_PROP_SELECTABLE`): `Bool` default=`false` [flags=bindable] — Whether the user can select and copy text.
 
 ### TextArea (`LNV_WIDGET_TEXT_AREA` = 33)
@@ -1451,6 +1455,7 @@ LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc, const Lnv
 LNV_API void lnv_layout_instance_destroy(LnvLayoutInstance *inst);;
 LNV_API LnvNode lnv_layout_instance_root(const LnvLayoutInstance *inst);;
 LNV_API LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvModel *model);;
+LNV_API LnvResult lnv_layout_instance_retranslate(LnvLayoutInstance *inst);;
 LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *new_doc, LnvLayoutPatchStats *out_stats);;
 ```
 

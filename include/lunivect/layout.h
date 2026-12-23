@@ -305,6 +305,19 @@ LNV_API LnvNode lnv_layout_instance_root(const LnvLayoutInstance *inst);
 LNV_API LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvModel *model);
 
 /**
+ * Evaluates everything in `inst` that contains `tr` again, for example after the application has loaded another
+ * language: properties with a fixed key, bindings, and the items of `Repeat` and `when`. Nothing else changes: nodes,
+ * focus, scroll positions, selections and what the user has typed stay as they are.
+ * A property whose evaluation fails keeps its text, and `on_eval_error` is called; the others go on.
+ * @thread owner-thread
+ * @ownership None.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_PRECONDITION (called
+ *         from a callback of `inst`, or it is being destroyed).
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_layout_instance_retranslate(LnvLayoutInstance *inst);
+
+/**
  * Differentially hot-reload `inst` to `new_doc`, preserving matched `LnvNode` instances (focus,
  * scroll offset, TextField content/cursor/undo, active animations) while updating only changed
  * properties, bindings, and subtrees (RFC-0015 §6.3).

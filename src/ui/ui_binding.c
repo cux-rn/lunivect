@@ -1248,3 +1248,57 @@ LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvBindin
     lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;
 }
+
+/* ==== Bridges for lnv_layout_instance_retranslate (layout_internal.h) ======================== */
+
+LnvResult lnv_ui_mutable_(LnvUi *ui, const char *what);
+LnvResult lnv_ui_binding_refresh_(LnvUi *ui, LnvSubscription binding);
+bool lnv_ui_text_is_being_edited_(const LnvUi *ui, LnvNode node);
+bool lnv_ui_text_was_typed_(const LnvUi *ui, LnvNode node, LnvPropId prop);
+
+LnvResult lnv_ui_mutable_(LnvUi *ui, const char *what) { return lnv_ui_check_mutable_(ui, what); }
+
+/* Sets the property from the model now and not in the next update, so that the caller learns what became of it. */
+LnvResult lnv_ui_binding_refresh_(LnvUi *ui, LnvSubscription binding)
+{
+    LnvUiBindEntry_ *be = lnv_uibind_get_(ui, binding);
+    LnvResult r;
+    if (be == NULL) return LNV_OK;
+    be->dirty = false;
+    r = lnv_uibind_pull_and_apply_(ui, be, NULL, false);
+    lnv_ui_flush_deferred_destroys_(ui);
+    return r;
+}
+
+/* The user is in the middle of something that a new text would throw away: an input method is composing in `node` or in the
+ * field of a ComboBox, or that field has a text that has not been taken over yet. */
+bool lnv_ui_text_is_being_edited_(const LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *own = lnv_ui_get_node_(ui, node);
+    const LnvUiClassEntry_ *cls;
+    LnvNode at = ui->ime_composing_node;
+    while (ui->ime_composing && at.id != 0u) {
+        const LnvUiNode_ *n;
+        if (at.id == node.id) return true;
+        n = lnv_ui_get_node_(ui, at);
+        if (n == NULL) break;
+        at = n->parent;
+    }
+    if (own == NULL) return false;
+    cls = lnv_uireg_class_by_id_(ui, own->widget_id);
+    return cls != NULL && cls->hooks != NULL && cls->hooks->text_pending != NULL && cls->hooks->text_pending(ui, own);
+}
+
+/* The property is the text of an input, and what is in there now has not come from the binding of the property. */
+bool lnv_ui_text_was_typed_(const LnvUi *ui, LnvNode node, LnvPropId prop)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    if (n == NULL || prop != LNV_PROP_TEXT ||
+        (n->widget_id != LNV_WIDGET_TEXT_FIELD && n->widget_id != LNV_WIDGET_TEXT_AREA &&
+         n->widget_id != LNV_WIDGET_COMBO_BOX)) {
+        return false;
+    }
+    return lnv_node_value_source(ui, node, prop) == LNV_SOURCE_LOCAL || lnv_ui_text_is_being_edited_(ui, node) ||
+           (n->widget_id == LNV_WIDGET_TEXT_AREA && ui->text_area_prop_text_stale != NULL &&
+            ui->text_area_prop_text_stale(ui, n));
+}

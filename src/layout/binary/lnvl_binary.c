@@ -1285,6 +1285,7 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                     res = vres;
                     goto fail;
                 }
+                b.param_mask = lnvl_bind_param_mask(doc->bcod_bytes + b.code_start, b.code_len);
                 doc->bcods[doc->bcod_count++] = b;
             }
         }
