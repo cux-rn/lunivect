@@ -562,6 +562,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         lnv_uianim_destroy_(ui);
         lnv_uireg_destroy_(ui);
         lnv_handle_table_destroy(&ui->nodes);
+        lnv_uitext_ext_table_destroy_(ui);
         lnv_uival_pool_destroy_(&ui->strings);
         lnv_vec_destroy(&ui->split_scratch);
         lnv_vec_destroy(&ui->list_views);
@@ -670,6 +671,7 @@ void lnv_ui_destroy(LnvUi *ui)
         }
     }
     lnv_handle_table_destroy(&ui->nodes);
+    lnv_uitext_ext_table_destroy_(ui);
     lnv_uival_pool_destroy_(&ui->strings);
     lnv_vec_destroy(&ui->split_scratch);
     lnv_vec_destroy(&ui->list_views);

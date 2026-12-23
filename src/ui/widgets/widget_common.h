@@ -21,6 +21,8 @@ typedef struct LnvUiTextCache_ {
     uint8_t align;
     uint8_t wrap;
     uint8_t overflow;
+    bool valid : 1;
+    bool truncated : 1;
     uint32_t fonts_version;
     uint32_t max_lines;
     float line_height;
@@ -28,8 +30,7 @@ typedef struct LnvUiTextCache_ {
     float measured_w;
     float measured_h;
     float baseline;
-    bool valid;
-    bool truncated;
+    uint32_t text_key;           /* letterSpacing and fontFeatures (lnv_uitext_key_) */
 } LnvUiTextCache_;
 
 typedef struct LnvUiTextParams_ {
@@ -43,6 +44,13 @@ typedef struct LnvUiTextParams_ {
     uint8_t overflow;  /* 0=clip, 1=ellipsis */
     const char *font_family_override; /* optional fallback family (e.g. "monospace") when node has no explicit fontFamily */
 } LnvUiTextParams_;
+
+/* The style of text in the inherited font of `n`, letterSpacing and fontFeatures included: size `font_size`, white. Every
+ * text layout of a widget starts from this, or the spacing would be missing in one place and not in another. `out` points
+ * into `ext` and into strings of the UI, so both have to live until the layout has been made. */
+void lnv_w_text_style_(const LnvUi *ui, const LnvUiNode_ *n, float font_size, LnvUiTextExtView_ *ext, LnvTextStyle *out);
+/* How wide a character counts where there is no text engine; never negative. */
+float lnv_w_headless_advance_(const LnvUi *ui, const LnvUiNode_ *n, float font_size);
 
 /* Effective theme token queries (with safe fallback when token is absent). */
 const LnvTheme *lnv_w_node_theme_(const LnvUi *ui, const LnvUiNode_ *n);

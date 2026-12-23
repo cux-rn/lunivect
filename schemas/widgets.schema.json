@@ -118,6 +118,8 @@
         "fontWeight",
         "fontStyle",
         "lang",
+        "letterSpacing",
+        "fontFeatures",
         "accessibleLiveRegion"
       ],
       "events": [],
@@ -867,6 +869,8 @@
         "textOverflow",
         "maxLines",
         "lineHeight",
+        "fitMode",
+        "minFontSize",
         "selectable"
       ],
       "events": [],

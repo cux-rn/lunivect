@@ -5,11 +5,13 @@
 #include "lnv_test.h"
 
 LNV_DECLARE_SUITE(layout_runtime)
+LNV_DECLARE_SUITE(layout_text)
 
 int main(int argc, char **argv)
 {
     const LnvTestSuiteRef suites[] = {
         LNV_SUITE_REF(layout_runtime),
+        LNV_SUITE_REF(layout_text),
     };
     return lnv_test_run(suites, sizeof(suites) / sizeof(suites[0]), argc, argv);
 }

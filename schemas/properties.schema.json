@@ -54,9 +54,11 @@
     "filterText",
     "filterable",
     "fit",
+    "fitMode",
     "focusScope",
     "focusable",
     "fontFamily",
+    "fontFeatures",
     "fontSize",
     "fontStyle",
     "fontWeight",
@@ -74,6 +76,7 @@
     "itemExtent",
     "lang",
     "lastChildFill",
+    "letterSpacing",
     "lineHeight",
     "liveResize",
     "mainAlign",
@@ -87,6 +90,7 @@
     "maxVisibleLines",
     "maxWidth",
     "min",
+    "minFontSize",
     "minHeight",
     "minLines",
     "minTileExtent",
@@ -901,6 +905,26 @@
         "scaleDown"
       ]
     },
+    "fitMode": {
+      "id": 155,
+      "owner": "Text",
+      "type": "Enum",
+      "default": "none",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ],
+      "values": [
+        "none",
+        "width",
+        "both"
+      ]
+    },
     "focusScope": {
       "id": 26,
       "owner": "Node",
@@ -929,6 +953,20 @@
     },
     "fontFamily": {
       "id": 28,
+      "owner": "Control",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": true,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render"
+      ]
+    },
+    "fontFeatures": {
+      "id": 156,
       "owner": "Control",
       "type": "String",
       "default": "",
@@ -1199,6 +1237,22 @@
         "arrange"
       ]
     },
+    "letterSpacing": {
+      "id": 157,
+      "owner": "Control",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": true,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "measure",
+        "render"
+      ],
+      "min": -100.0,
+      "max": 100.0
+    },
     "lineHeight": {
       "id": 43,
       "owner": "Text",
@@ -1387,6 +1441,21 @@
         "render",
         "semantics"
       ]
+    },
+    "minFontSize": {
+      "id": 158,
+      "owner": "Text",
+      "type": "Float",
+      "default": 8.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "arrange",
+        "render"
+      ],
+      "min": 1.0
     },
     "minHeight": {
       "id": 52,

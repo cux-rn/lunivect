@@ -211,6 +211,14 @@ static void lnv_uiprop_set_cached_str_(LnvUi *ui, uint32_t *dst_id, uint32_t new
     *dst_id = new_id;
 }
 
+static void lnv_uiprop_set_text_ext_(LnvUi *ui, LnvUiNode_ *n, uint16_t new_ext)
+{
+    if (n->layout_cache.text_ext == new_ext) return;
+    lnv_uitext_ext_retain_(ui, new_ext);
+    lnv_uitext_ext_release_(ui, n->layout_cache.text_ext);
+    n->layout_cache.text_ext = new_ext;
+}
+
 void lnv_uiprop_node_init_(LnvUi *ui, LnvUiNode_ *n)
 {
     LNV_UNUSED(ui);
@@ -229,6 +237,7 @@ void lnv_uiprop_node_init_(LnvUi *ui, LnvUiNode_ *n)
     n->layout_cache.direction = 1u;    /* ltr */
     n->layout_cache.flags = LNV_UI_HOT_FLAG_ENABLED | LNV_UI_HOT_FLAG_HIT_TEST | LNV_UI_HOT_FLAG_MIRROR;
     n->layout_cache.z_index = 0;
+    n->layout_cache.text_ext = LNV_UI_TEXT_EXT_NONE;
 
     n->inherit_cache.foreground = lnv_color8(26u, 29u, 33u, 255u);
     n->inherit_cache.font_size = 14.0f;
@@ -245,6 +254,7 @@ void lnv_uiprop_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
     lnv_uival_str_release_(&ui->strings, n->inherit_cache.lang_str);
     n->inherit_cache.font_family_str = 0u;
     n->inherit_cache.lang_str = 0u;
+    lnv_uiprop_set_text_ext_(ui, n, LNV_UI_TEXT_EXT_NONE);
 
     if (n->own_props != NULL) {
         for (i = 0u; i < (uint32_t)n->own_prop_count; ++i) {
@@ -396,7 +406,9 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         n->inherit_cache.font_style = parent->inherit_cache.font_style;
         lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.font_family_str, parent->inherit_cache.font_family_str);
         lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.lang_str, parent->inherit_cache.lang_str);
+        lnv_uiprop_set_text_ext_(ui, n, parent->layout_cache.text_ext);
     } else {
+        const LnvUiStoredVal_ *sf;
         sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_FOREGROUND, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_COLOR) n->inherit_cache.foreground = sv->u.color;
         else if (parent != NULL) n->inherit_cache.foreground = parent->inherit_cache.foreground;
@@ -431,6 +443,25 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         } else {
             lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.lang_str,
                                        parent != NULL ? parent->inherit_cache.lang_str : 0u);
+        }
+
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_LETTER_SPACING, has_any_override, has_cls_def);
+        sf = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_FONT_FEATURES, has_any_override, has_cls_def);
+        if (sv != NULL && sv->type != LNV_VALUE_FLOAT) sv = NULL;
+        if (sf != NULL && sf->type != LNV_VALUE_STRING) sf = NULL;
+        {
+            uint16_t inherited = parent != NULL ? parent->layout_cache.text_ext : LNV_UI_TEXT_EXT_NONE;
+            if ((sv == NULL && sf == NULL) || inherited == LNV_UI_TEXT_EXT_LOST) {
+                lnv_uiprop_set_text_ext_(ui, n, inherited);
+            } else {
+                /* Without a value of its own, one of the two still comes from the parent. */
+                const LnvUiTextExt_ *pe = inherited != LNV_UI_TEXT_EXT_NONE ? &ui->text_exts.entries[inherited] : NULL;
+                float spacing = sv != NULL ? sv->u.f : (pe != NULL ? pe->letter_spacing : 0.0f);
+                uint32_t features = sf != NULL ? sf->u.str_id : (pe != NULL ? pe->features_str : 0u);
+                uint16_t ext = lnv_uitext_ext_acquire_(ui, spacing, features);
+                lnv_uiprop_set_text_ext_(ui, n, ext);
+                lnv_uitext_ext_release_(ui, ext);
+            }
         }
     }
 }
@@ -568,6 +599,26 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
         } else {
             lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.lang_str, 0u);
         }
+        break;
+    }
+    case LNV_PROP_LETTER_SPACING:
+    case LNV_PROP_FONT_FEATURES: {
+        const LnvUiPropEntry_ *ps = lnv_uireg_prop_by_id_(ui, LNV_PROP_LETTER_SPACING);
+        const LnvUiPropEntry_ *pf = lnv_uireg_prop_by_id_(ui, LNV_PROP_FONT_FEATURES);
+        LnvValue f;
+        uint32_t sid = 0u;
+        uint16_t ext = LNV_UI_TEXT_EXT_LOST;
+        memset(&v, 0, sizeof(v));
+        memset(&f, 0, sizeof(f));
+        if (ps != NULL) (void)lnv_uiprop_eval_(ui, n, ps, &v);
+        if (pf != NULL) (void)lnv_uiprop_eval_(ui, n, pf, &f);
+        if (f.type != LNV_VALUE_STRING || f.u.str.len == 0u ||
+            lnv_uival_intern_(&ui->strings, f.u.str.ptr, f.u.str.len, &sid) == LNV_OK) {
+            ext = lnv_uitext_ext_acquire_(ui, v.type == LNV_VALUE_FLOAT ? v.u.f : 0.0f, sid);
+            lnv_uival_str_release_(&ui->strings, sid);
+        }
+        lnv_uiprop_set_text_ext_(ui, n, ext);
+        lnv_uitext_ext_release_(ui, ext);
         break;
     }
     default:

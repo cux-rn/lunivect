@@ -59,6 +59,7 @@ typedef struct LnvWtoItem_ {
     float title_layout_w;
     float title_layout_fs;
     uint32_t title_fonts_ver;
+    uint32_t title_text_key;
     uint8_t title_dir;
     float title_measured_h;
 
@@ -181,24 +182,17 @@ static void lnv_wto_ensure_title_layout_(LnvUi *ui, const LnvUiNode_ *n, LnvWtoI
     }
     if (it->title_layout != NULL && fabsf(it->title_layout_w - max_w) < 0.5f &&
         fabsf(it->title_layout_fs - fs) < 0.01f && it->title_fonts_ver == ui->fonts_version &&
-        it->title_dir == dir) {
+        it->title_dir == dir && lnv_uitext_key_hit_(it->title_text_key, lnv_uitext_key_(ui, n))) {
         return;
     }
     lnv_wto_free_title_layout_(it);
     {
+        LnvUiTextExtView_ ext;
         LnvTextStyle style;
         LnvTextLayoutDesc ld;
         LnvTextMetrics tm;
-        size_t flen = 0u, llen = 0u;
-        const char *fam = lnv_uival_str_cstr_(&ui->strings, n->inherit_cache.font_family_str, &flen);
-        const char *lang = lnv_uival_str_cstr_(&ui->strings, n->inherit_cache.lang_str, &llen);
-        memset(&style, 0, sizeof(style));
-        style.font.family = (flen > 0u) ? fam : NULL;
+        lnv_w_text_style_(ui, n, fs, &ext, &style);
         style.font.weight = 600u; /* semibold notification title */
-        style.font.style = (LnvFontStyle)n->inherit_cache.font_style;
-        style.size = fs;
-        style.color = lnv_color8(255u, 255u, 255u, 255u);
-        style.lang = (llen > 0u) ? lang : NULL;
         memset(&ld, 0, sizeof(ld));
         ld.size = (uint32_t)sizeof(ld);
         ld.fonts = ui->fonts;
@@ -222,6 +216,7 @@ static void lnv_wto_ensure_title_layout_(LnvUi *ui, const LnvUiNode_ *n, LnvWtoI
         it->title_layout_w = max_w;
         it->title_layout_fs = fs;
         it->title_fonts_ver = ui->fonts_version;
+        it->title_text_key = lnv_uitext_key_(ui, n);
         it->title_dir = dir;
     }
 }

@@ -31,6 +31,7 @@ typedef struct LnvUiVideoSubCue_ {
     uint32_t family_str_id;
     uint32_t lang_str_id;
     uint32_t fonts_version;
+    uint32_t text_key;
     float font_size;
     LnvColor8 default_color;
     float max_width;
@@ -201,6 +202,7 @@ static void lnv_wvv_ensure_cue_layout_(LnvUi *ui, const LnvUiNode_ *n, LnvUiVide
                                        float font_size, LnvColor8 default_color, float max_width)
 {
     bool hit;
+    LnvUiTextExtView_ ext;
     LnvTextStyle base_style;
     LnvTextStyle styles[LNV_VV_MAX_RUNS + 1u];
     LnvTextStyleRun runs[LNV_VV_MAX_RUNS];
@@ -208,9 +210,6 @@ static void lnv_wvv_ensure_cue_layout_(LnvUi *ui, const LnvUiNode_ *n, LnvUiVide
     uint32_t run_count = 0u;
     LnvTextLayoutDesc ld;
     LnvTextMetrics tm;
-    size_t flen = 0u, llen = 0u;
-    const char *fam;
-    const char *lang;
 
     if (ui == NULL || ui->text == NULL || n == NULL || c == NULL) return;
     if (c->utf8 == NULL || c->utf8_size == 0u) return;
@@ -219,6 +218,7 @@ static void lnv_wvv_ensure_cue_layout_(LnvUi *ui, const LnvUiNode_ *n, LnvUiVide
           c->family_str_id == n->inherit_cache.font_family_str &&
           c->lang_str_id == n->inherit_cache.lang_str &&
           c->fonts_version == ui->fonts_version &&
+          lnv_uitext_key_hit_(c->text_key, lnv_uitext_key_(ui, n)) &&
           fabsf(c->font_size - font_size) < 0.01f &&
           lnv_wvv_color_eq_(c->default_color, default_color) &&
           fabsf(c->max_width - max_width) < 0.5f;
@@ -231,6 +231,7 @@ static void lnv_wvv_ensure_cue_layout_(LnvUi *ui, const LnvUiNode_ *n, LnvUiVide
     lnv_uival_str_retain_(&ui->strings, c->family_str_id);
     lnv_uival_str_retain_(&ui->strings, c->lang_str_id);
     c->fonts_version = ui->fonts_version;
+    c->text_key = lnv_uitext_key_(ui, n);
     c->font_size = font_size;
     c->default_color = default_color;
     c->max_width = max_width;
@@ -239,16 +240,10 @@ static void lnv_wvv_ensure_cue_layout_(LnvUi *ui, const LnvUiNode_ *n, LnvUiVide
     c->vis_h = 0.0f;
     c->layout_valid = true;
 
-    fam = lnv_uival_str_cstr_(&ui->strings, c->family_str_id, &flen);
-    lang = lnv_uival_str_cstr_(&ui->strings, c->lang_str_id, &llen);
-
-    memset(&base_style, 0, sizeof(base_style));
-    base_style.font.family = (flen > 0u) ? fam : NULL;
+    lnv_w_text_style_(ui, n, font_size, &ext, &base_style);
     base_style.font.weight = 400u;
     base_style.font.style = LNV_FONT_STYLE_NORMAL;
-    base_style.size = font_size;
     base_style.color = default_color;
-    base_style.lang = (llen > 0u) ? lang : NULL;
     styles[0] = base_style;
 
     if (c->span_count > 0u && c->spans != NULL) {

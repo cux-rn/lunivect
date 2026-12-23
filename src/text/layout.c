@@ -286,11 +286,20 @@ static void ly_shape_cache_insert(LnvTextEngine *e, uint64_t hash, uint32_t face
 
 /* Shape codepoints[cp_start..cp_end) with surrounding paragraph/line context [ctx_start..ctx_end)
  * into upem-unit LnvTextShapedGlyph_ array (caller frees). */
+#define LY_NO_LIGATURES_COUNT 2u
+
+/* letter_spacing separates the characters of a style, so the ligatures that are only for looks have to go (CSS Text 3
+ * §8.2): one glyph for "fi" has no place for the space between them. Joined scripts have no spacing and keep theirs. */
+static bool ly_style_is_spaced(const LnvTextStyle *st, hb_script_t hb_script)
+{
+    return st->letter_spacing != 0.0f && !ly_is_cursive_hb_script(hb_script);
+}
+
 static LnvResult ly_shape_slice(LnvTextEngine *engine, hb_buffer_t *hb_buf, const LnvFontFace *face,
                                 const char *orig_text, const uint32_t *cps, const size_t *byte_starts,
                                 size_t ctx_start, size_t ctx_end, size_t cp_start, size_t cp_end,
                                 hb_script_t hb_script, hb_direction_t hb_dir, const char *lang,
-                                const LnvFontFeature *features, uint32_t feature_count,
+                                const LnvFontFeature *features, uint32_t feature_count, bool no_ligatures,
                                 LnvTextShapedGlyph_ **out_glyphs, uint32_t *out_count)
 {
     size_t pre_start, post_end;
@@ -299,8 +308,9 @@ static LnvResult ly_shape_slice(LnvTextEngine *engine, hb_buffer_t *hb_buf, cons
     bool use_cache = false;
     uint64_t lang_h = 0u, feat_h = 0u, key_h = 0u;
     size_t i;
-    hb_feature_t stack_feats[16];
+    hb_feature_t stack_feats[LY_NO_LIGATURES_COUNT + 16u];
     hb_feature_t *hb_feats = NULL;
+    uint32_t hb_feat_count = 0u;
     unsigned int ng = 0u;
     hb_glyph_info_t *infos;
     hb_glyph_position_t *pos;
@@ -337,6 +347,7 @@ static LnvResult ly_shape_slice(LnvTextEngine *engine, hb_buffer_t *hb_buf, cons
         const char *lstr = lang != NULL ? lang : "";
         lang_h = lnv_hash_bytes(lstr, strlen(lstr), 0x4C414E4748415348ull);
         feat_h = ly_hash_features(features, feature_count);
+        if (no_ligatures) feat_h = lnv_hash_u64(feat_h);
         key_h = lnv_hash_bytes(orig_text + pre_byte, total_len, 0x53484150454B4559ull);
         key_h = lnv_hash_u64(key_h ^ ((uint64_t)pre_len << 32) ^ (uint64_t)raw_len);
         key_h = lnv_hash_u64(key_h ^ ((uint64_t)face->id << 32) ^ (uint64_t)hb_script ^ ((uint64_t)hb_dir << 56));
@@ -360,28 +371,43 @@ static LnvResult ly_shape_slice(LnvTextEngine *engine, hb_buffer_t *hb_buf, cons
     hb_buffer_add_codepoints(hb_buf, (const hb_codepoint_t *)(cps + pre_start), (int)(post_end - pre_start),
                              (unsigned int)(cp_start - pre_start), (int)(cp_end - cp_start));
 
-    if (feature_count > 0u && features != NULL) {
+    if (features == NULL) feature_count = 0u;
+    if (feature_count > 0u || no_ligatures) {
         uint32_t fi;
         if (feature_count <= 16u) {
             hb_feats = stack_feats;
         } else {
             size_t fb = 0u;
-            if (lnv_mul_overflow_size((size_t)feature_count, sizeof(hb_feature_t), &fb)) return LNV_ERR_OUT_OF_MEMORY;
+            if (lnv_add_overflow_size((size_t)feature_count, LY_NO_LIGATURES_COUNT, &fb) ||
+                lnv_mul_overflow_size(fb, sizeof(hb_feature_t), &fb)) {
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
             hb_feats = (hb_feature_t *)lnv_alloc(engine->alloc, fb, LNV_TEXT_ALIGNOF(hb_feature_t));
             if (hb_feats == NULL) return LNV_ERR_OUT_OF_MEMORY;
         }
+        /* The features of the style come last, so one that names a ligature has its way. */
+        if (no_ligatures) {
+            hb_feats[0].tag = HB_TAG('l', 'i', 'g', 'a');
+            hb_feats[1].tag = HB_TAG('c', 'l', 'i', 'g');
+            hb_feats[0].value = hb_feats[1].value = 0u;
+            hb_feat_count = LY_NO_LIGATURES_COUNT;
+        }
         for (fi = 0u; fi < feature_count; ++fi) {
-            hb_feats[fi].tag = (hb_tag_t)features[fi].tag;
-            hb_feats[fi].value = features[fi].value;
+            hb_feats[hb_feat_count].tag = (hb_tag_t)features[fi].tag;
+            hb_feats[hb_feat_count].value = features[fi].value;
+            hb_feat_count++;
+        }
+        for (fi = 0u; fi < hb_feat_count; ++fi) {
             hb_feats[fi].start = 0u;
             hb_feats[fi].end = (unsigned int)-1;
         }
     }
 
-    hb_shape(face->hb_font, hb_buf, hb_feats, feature_count);
+    hb_shape(face->hb_font, hb_buf, hb_feats, hb_feat_count);
 
     if (hb_feats != NULL && hb_feats != stack_feats) {
-        lnv_free(engine->alloc, hb_feats, (size_t)feature_count * sizeof(hb_feature_t), LNV_TEXT_ALIGNOF(hb_feature_t));
+        lnv_free(engine->alloc, hb_feats, ((size_t)feature_count + LY_NO_LIGATURES_COUNT) * sizeof(hb_feature_t),
+                 LNV_TEXT_ALIGNOF(hb_feature_t));
     }
 
     infos = hb_buffer_get_glyph_infos(hb_buf, &ng);
@@ -712,11 +738,11 @@ static LnvResult ly_shape_ellipsis(LnvTextEngine *engine, LnvFontCollection *fon
     if (has_u2026) {
         r = ly_shape_slice(engine, hb_buf, m.face, utf8_ellipsis, cp_ellipsis, bs_ellipsis, 0u, 1u, 0u, 1u,
                            HB_SCRIPT_COMMON, rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR, lang, st->features,
-                           st->feature_count, out_glyphs, out_count);
+                           st->feature_count, false, out_glyphs, out_count);
     } else {
         r = ly_shape_slice(engine, hb_buf, m.face, utf8_dots, cp_dots, bs_dots, 0u, 3u, 0u, 3u, HB_SCRIPT_COMMON,
                            rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR, lang, st->features, st->feature_count,
-                           out_glyphs, out_count);
+                           false, out_glyphs, out_count);
     }
     if (r != LNV_OK) return r;
 
@@ -761,7 +787,7 @@ static LnvResult ly_emit_shaped_run(LyBuilder_ *b, uint32_t line_idx, const LnvF
     LnvResult r;
     float scale, pen_x, x_min, x_max;
     uint32_t gi, g_off;
-    bool apply_ls = !is_ellipsis && st->letter_spacing != 0.0f && !ly_is_cursive_hb_script(hb_script);
+    bool apply_ls = !is_ellipsis && ly_style_is_spaced(st, hb_script);
     LnvTextRunInternal_ run;
 
     if (face == NULL || ng == 0u) return LNV_OK;
@@ -1455,7 +1481,8 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                 res = ly_shape_slice(engine, hb_buf, it->face, text_copy, cps, byte_starts, para_cp,
                                      para_cp + content_len, it->cp_start, it->cp_end, it->hb_script,
                                      (it->bidi_level & 1u) != 0u ? HB_DIRECTION_RTL : HB_DIRECTION_LTR, lang,
-                                     st->features, st->feature_count, &it->glyphs, &it->glyph_count);
+                                     st->features, st->feature_count, ly_style_is_spaced(st, it->hb_script),
+                                     &it->glyphs, &it->glyph_count);
                 if (res != LNV_OK) goto para_cleanup;
             }
 
@@ -1472,7 +1499,7 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                     {
                         const LnvTextStyle *st = &desc->styles[it->style_idx];
                         float scale = st->size / (float)it->face->upem;
-                        bool apply_ls = (st->letter_spacing != 0.0f) && !ly_is_cursive_hb_script(it->hb_script);
+                        bool apply_ls = ly_style_is_spaced(st, it->hb_script);
                         size_t base_byte = byte_starts[it->cp_start];
                         uint32_t gi;
                         for (gi = 0u; gi < it->glyph_count; ++gi) {
@@ -1811,7 +1838,8 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                                     res = ly_shape_slice(engine, hb_buf, it->face, text_copy, cps, byte_starts,
                                                          dr->cp_start, trim_vis_end, s0, s1, it->hb_script,
                                                          run_rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR, lang,
-                                                         st->features, st->feature_count, &sub_g, &sub_ng);
+                                                         st->features, st->feature_count,
+                                                         ly_style_is_spaced(st, it->hb_script), &sub_g, &sub_ng);
                                     if (res == LNV_OK) {
                                         res = ly_emit_shaped_run(&b, line_idx, it->face, it->synthesis, it->style_idx,
                                                                  st, rlevel, it->hb_script, false, byte_starts[s0],

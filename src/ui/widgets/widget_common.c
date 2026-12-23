@@ -274,6 +274,29 @@ uint32_t lnv_w_clamp_u32_d_(double v, uint32_t max_val)
     return (uint32_t)v;
 }
 
+void lnv_w_text_style_(const LnvUi *ui, const LnvUiNode_ *n, float font_size, LnvUiTextExtView_ *ext, LnvTextStyle *out)
+{
+    size_t flen = 0u, llen = 0u;
+    const char *fam = lnv_uival_str_cstr_(&ui->strings, n->inherit_cache.font_family_str, &flen);
+    const char *lang = lnv_uival_str_cstr_(&ui->strings, n->inherit_cache.lang_str, &llen);
+    lnv_uitext_ext_view_(ui, n, ext);
+    memset(out, 0, sizeof(*out));
+    out->font.family = flen > 0u ? fam : NULL;
+    out->font.weight = n->inherit_cache.font_weight > 0 ? (uint16_t)n->inherit_cache.font_weight : 400u;
+    out->font.style = (LnvFontStyle)n->inherit_cache.font_style;
+    out->size = font_size;
+    out->color = lnv_color8(255u, 255u, 255u, 255u); /* drawn with the color of the moment (lnv_canvas_draw_glyph_run) */
+    out->lang = llen > 0u ? lang : NULL;
+    out->letter_spacing = ext->letter_spacing;
+    out->features = ext->features;
+    out->feature_count = ext->feature_count;
+}
+
+float lnv_w_headless_advance_(const LnvUi *ui, const LnvUiNode_ *n, float font_size)
+{
+    return fmaxf(0.0f, font_size * 0.55f + lnv_uitext_letter_spacing_(ui, n));
+}
+
 LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextCache_ *tc,
                                            const LnvUiTextParams_ *p)
 {
@@ -283,6 +306,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     bool owns_eff_family = false;
     float norm_max_w = (isfinite(p->max_width) && p->max_width > 0.0f) ? p->max_width : 0.0f;
     float fs = n->inherit_cache.font_size > 0.0f ? n->inherit_cache.font_size : 14.0f;
+    uint32_t text_key = lnv_uitext_key_(ui, n);
     bool hit;
 
     res.size = lnv_vec2(0.0f, 0.0f);
@@ -310,6 +334,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
           tc->direction == n->layout_cache.direction && tc->align == p->align && tc->wrap == p->wrap &&
           tc->overflow == p->overflow && tc->fonts_version == ui->fonts_version &&
           tc->max_lines == p->max_lines && tc->line_height == p->line_height &&
+          lnv_uitext_key_hit_(tc->text_key, text_key) &&
           fabsf(tc->max_width - norm_max_w) < 0.01f;
 
     if (hit) {
@@ -345,6 +370,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     tc->max_lines = p->max_lines;
     tc->line_height = p->line_height;
     tc->max_width = norm_max_w;
+    tc->text_key = text_key;
     tc->measured_w = 0.0f;
     tc->measured_h = 0.0f;
     tc->baseline = NAN;
@@ -356,20 +382,15 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     }
 
     if (ui->text != NULL) {
+        LnvUiTextExtView_ ext;
         LnvTextStyle style;
         LnvTextLayoutDesc ld;
         LnvTextMetrics tm;
-        size_t flen = 0u, llen = 0u;
+        size_t flen = 0u;
         const char *fam = lnv_uival_str_cstr_(&ui->strings, tc->family_str_id, &flen);
-        const char *lang = lnv_uival_str_cstr_(&ui->strings, tc->lang_str_id, &llen);
 
-        memset(&style, 0, sizeof(style));
-        style.font.family = (flen > 0u) ? fam : NULL;
-        style.font.weight = (tc->font_weight > 0) ? (uint16_t)tc->font_weight : 400u;
-        style.font.style = (LnvFontStyle)tc->font_style;
-        style.size = fs;
-        style.color = lnv_color8(255u, 255u, 255u, 255u); /* overridden at draw time via lnv_canvas_draw_glyph_run */
-        style.lang = (llen > 0u) ? lang : NULL;
+        lnv_w_text_style_(ui, n, fs, &ext, &style);
+        style.font.family = (flen > 0u) ? fam : NULL; /* with font_family_override */
 
         memset(&ld, 0, sizeof(ld));
         ld.size = (uint32_t)sizeof(ld);
@@ -410,7 +431,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         /* Deterministic headless metrics when ui->text == NULL (RFC-0011 §2). */
         uint32_t cps = lnv_w_count_utf8_cps_(p->text, p->text_len);
         float lh = fs * (p->line_height > 0.0f ? p->line_height : 1.3f);
-        float raw_w = (float)cps * fs * 0.55f;
+        float raw_w = (float)cps * lnv_w_headless_advance_(ui, n, fs);
         uint32_t lines = 1u;
         if (p->wrap != 0u && norm_max_w > 0.0f && raw_w > norm_max_w) {
             double q = (double)raw_w / (double)norm_max_w;

@@ -244,6 +244,16 @@ static void rt_notify_eval_error_(LnvLayoutInstance *inst, LnvLayoutBindSlot_ *s
     }
 }
 
+/* Whether a value that a binding or resolve_tr has yielded can be set. The UI would only refuse it: it has no way to call
+ * on_eval_error. (Numbers out of range are not checked here, as before.) */
+static bool rt_bound_value_ok_(LnvPropId prop_id, const LnvValue *v)
+{
+    return prop_id != LNV_PROP_FONT_FEATURES || v->type != LNV_VALUE_STRING ||
+           lnv_ui_font_features_ok_(v->u.str.ptr, v->u.str.len);
+}
+
+#define LNV_LAYOUT_BAD_FONT_FEATURES_MSG_ "not a value for fontFeatures (RFC-0038)"
+
 /* ==== Tree Insertion Helper ================================================================== */
 
 static LnvNode rt_null_node_(void)
@@ -510,6 +520,17 @@ static void inst_find_params_(const LnvLayoutInstNode_ *in, const LnvValue **out
     inst_find_params_ex_(in, out_vals, NULL, NULL, out_cnt);
 }
 
+/* LNV_OK, or LNV_ERR_NOT_FOUND, which keeps the value that the property has, after on_eval_error. */
+static LnvResult slot_accept_value_(LnvLayoutInstance *inst, LnvLayoutBindSlot_ *slot, const LnvValue *val)
+{
+    if (rt_bound_value_ok_(slot->prop_id, val)) {
+        slot->last_eval_err = LNV_OK;
+        return LNV_OK;
+    }
+    rt_notify_eval_error_(inst, slot, LNV_ERR_INVALID_ARGUMENT, LNV_LAYOUT_BAD_FONT_FEATURES_MSG_);
+    return LNV_ERR_NOT_FOUND;
+}
+
 static LnvResult eval_slot_prop_or_tr_(LnvLayoutInstance *inst, LnvLayoutBindSlot_ *slot, LnvValue *out_val)
 {
     LnvLayoutVmEvalEnv_ env;
@@ -612,15 +633,13 @@ static LnvResult eval_slot_prop_or_tr_(LnvLayoutInstance *inst, LnvLayoutBindSlo
                 out_val->type = LNV_VALUE_STRING;
                 out_val->u.str.ptr = tr_ptr;
                 out_val->u.str.len = inst->tr_scratch.len;
-                slot->last_eval_err = LNV_OK;
-                return LNV_OK;
+                return slot_accept_value_(inst, slot, out_val);
             }
         }
         out_val->type = LNV_VALUE_STRING;
         out_val->u.str.ptr = key;
         out_val->u.str.len = strlen(key);
-        slot->last_eval_err = LNV_OK;
-        return LNV_OK;
+        return slot_accept_value_(inst, slot, out_val);
     }
 
     {
@@ -631,8 +650,9 @@ static LnvResult eval_slot_prop_or_tr_(LnvLayoutInstance *inst, LnvLayoutBindSlo
         if (er == LNV_OK) {
             er = lnv_layout_bval_to_ui_(&inst->vm, &bv, slot->prop_info.type, &slot->prop_info, out_val);
             if (er == LNV_OK) {
-                slot->last_eval_err = LNV_OK;
-                return LNV_OK;
+                er = slot_accept_value_(inst, slot, out_val);
+                if (er == LNV_OK) return LNV_OK;
+                if (inst->destroying || inst->destroy_pending) return LNV_ERR_NOT_FOUND;
             }
         }
         if (er != LNV_ERR_NOT_FOUND) {
@@ -649,7 +669,7 @@ static LnvResult eval_slot_prop_or_tr_(LnvLayoutInstance *inst, LnvLayoutBindSlo
                                                       inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
                                                       &inst->tr_scratch, out_val);
             if (inst->destroying || inst->destroy_pending) return LNV_ERR_NOT_FOUND;
-            if (fr == LNV_OK) return LNV_OK;
+            if (fr == LNV_OK && rt_bound_value_ok_(slot->prop_id, out_val)) return LNV_OK;
         }
         /* Returning LNV_ERR_NOT_FOUND tells ui_binding.c to keep the previous property value untouched! */
         return LNV_ERR_NOT_FOUND;
@@ -940,7 +960,7 @@ static void dep_model_changed_cb_(void *user, const char *changed_path)
 /* Type-coercing converter for TWO_WAY bindings (e.g. INT32 <-> FLOAT). */
 static LnvResult twoway_convert_cb_(void *user, const LnvValue *in, LnvValue *out, bool to_model)
 {
-    const LnvLayoutBindSlot_ *slot = (const LnvLayoutBindSlot_ *)user;
+    LnvLayoutBindSlot_ *slot = (LnvLayoutBindSlot_ *)user;
     LNV_UNUSED(to_model);
     if (in == NULL || out == NULL || slot == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (slot->inst != NULL && (slot->inst->destroying || slot->inst->destroy_pending)) {
@@ -960,6 +980,15 @@ static LnvResult twoway_convert_cb_(void *user, const LnvValue *in, LnvValue *ou
             out->u.i = iv;
             return LNV_OK;
         }
+    }
+    if (!to_model && slot->inst != NULL) {
+        /* on_eval_error may destroy the instance, so not before this has returned. */
+        LnvLayoutInstance *inst = slot->inst;
+        LnvResult ar;
+        inst->busy_depth++;
+        ar = slot_accept_value_(inst, slot, in);
+        inst_leave_busy_(inst);
+        if (ar != LNV_OK) return ar;
     }
     *out = *in;
     return LNV_OK;
@@ -1306,6 +1335,7 @@ static LnvResult apply_onetime_binding_(LnvLayoutInstance *inst, LnvLayoutInstNo
     LnvLayoutVmEvalEnv_ env;
     LnvLayoutBVal_ bv;
     LnvValue val;
+    const char *err_msg = inst->vm.err_msg;
     LnvResult r;
     memset(&env, 0, sizeof(env));
     env.doc = doc->sema;
@@ -1317,10 +1347,14 @@ static LnvResult apply_onetime_binding_(LnvLayoutInstance *inst, LnvLayoutInstNo
     r = lnv_layout_vm_eval_(&inst->vm, &env, bc, &bv);
     if (r == LNV_OK) {
         r = lnv_layout_bval_to_ui_(&inst->vm, &bv, pinfo->type, pinfo, &val);
+        if (r == LNV_OK && !rt_bound_value_ok_(prop_id, &val)) {
+            r = LNV_ERR_INVALID_ARGUMENT;
+            err_msg = LNV_LAYOUT_BAD_FONT_FEATURES_MSG_;
+        }
         if (r == LNV_OK) return lnv_node_set(inst->ui, in->ui_node, prop_id, &val);
     }
     if (r != LNV_ERR_NOT_FOUND && inst->on_eval_error != NULL) {
-        inst->on_eval_error(inst->eval_error_user, in->ui_node, prop_id, r, inst->vm.err_msg);
+        inst->on_eval_error(inst->eval_error_user, in->ui_node, prop_id, r, err_msg);
     }
     if (bc->has_fallback && bc->fallback_val_idx < doc->sema->val_count) {
         if (lnv_layout_sema_val_to_ui_ex_(doc->sema, &doc->sema->vals[bc->fallback_val_idx], pinfo->type, pinfo,
@@ -1329,7 +1363,8 @@ static LnvResult apply_onetime_binding_(LnvLayoutInstance *inst, LnvLayoutInstNo
                                           scope->param_raw_val_idxs, scope->param_count,
                                           inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
                                           inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
-                                          &inst->tr_scratch, &val) == LNV_OK) {
+                                          &inst->tr_scratch, &val) == LNV_OK &&
+            rt_bound_value_ok_(prop_id, &val)) {
             return lnv_node_set(inst->ui, in->ui_node, prop_id, &val);
         }
     }

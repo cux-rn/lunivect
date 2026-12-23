@@ -181,7 +181,7 @@ static float lnv_wtf_caret_x_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiT
         size_t tlen = 0u;
         const char *txt = lnv_te_prop_str_(ui, n, LNV_PROP_TEXT, &tlen);
         size_t clamped = vis_byte <= tlen ? vis_byte : tlen;
-        return (float)lnv_te_count_cps_(txt, clamped) * fs * 0.55f;
+        return (float)lnv_te_count_cps_(txt, clamped) * lnv_w_headless_advance_(ui, n, fs);
     }
 }
 
@@ -659,7 +659,7 @@ static size_t lnv_wtf_hit_test_byte_(const LnvUi *ui, const LnvUiNode_ *n, const
     }
     {
         float fs = n->inherit_cache.font_size > 0.0f ? n->inherit_cache.font_size : 14.0f;
-        double cw = (double)fs * 0.55;
+        double cw = (double)lnv_w_headless_advance_(ui, n, fs);
         uint32_t idx = (lx <= 0.0f || !(cw > 0.0) || !isfinite(cw))
                            ? 0u
                            : lnv_w_clamp_u32_d_(floor((double)lx / cw + 0.5), UINT32_MAX);

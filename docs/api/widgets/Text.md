@@ -16,4 +16,6 @@ Multi-script Unicode text display widget backed by Lunivect Text layout and Rend
 | `textOverflow` | `LNV_PROP_TEXT_OVERFLOW` | `Enum` | `"clip"` | bindable | Overflow handling when text exceeds bounds or maxLines. |
 | `maxLines` | `LNV_PROP_MAX_LINES` | `Int32` | `0` | bindable | Maximum number of lines (0 = unlimited). |
 | `lineHeight` | `LNV_PROP_LINE_HEIGHT` | `Float` | `0.0` | bindable | Line height multiplier (0 = font metrics default). |
+| `fitMode` | `LNV_PROP_FIT_MODE` | `Enum` | `"none"` | bindable | Makes the text smaller when it does not fit its box, in steps of 0.5 DIP down to minFontSize; never larger than fontSize. width: lines break only where the text says so, and each must fit the width. both: the text wraps as textWrap says, and must fit the width, the height and maxLines. What still does not fit is cut off as textOverflow says. The size the text asks for in a layout is always the one at fontSize. Experimental. |
+| `minFontSize` | `LNV_PROP_MIN_FONT_SIZE` | `Float` | `8.0` | bindable | The smallest font size fitMode may use, in DIP. Above fontSize, the text does not become smaller. Experimental. |
 | `selectable` | `LNV_PROP_SELECTABLE` | `Bool` | `false` | bindable | Whether the user can select and copy text. |

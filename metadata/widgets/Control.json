@@ -21,6 +21,8 @@
     { "name": "fontWeight", "type": "Int32", "default": 400, "min": 100, "max": 900, "affects": ["measure", "render"], "inherits": true, "bindable": true, "doc": "Inherited font weight (100..900)." },
     { "name": "fontStyle", "type": "Enum", "default": "normal", "values": ["normal", "italic", "oblique"], "affects": ["measure", "render"], "inherits": true, "bindable": true, "doc": "Inherited font style." },
     { "name": "lang", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "inherits": true, "bindable": true, "doc": "Inherited BCP-47 language tag." },
+    { "name": "letterSpacing", "type": "Float", "default": 0.0, "min": -100.0, "max": 100.0, "affects": ["measure", "render"], "inherits": true, "bindable": true, "animatable": true, "doc": "Inherited space added after every grapheme cluster, in DIP; may be negative. Not added inside cursive joins. Experimental." },
+    { "name": "fontFeatures", "type": "String", "default": "", "affects": ["measure", "render"], "inherits": true, "bindable": true, "doc": "Inherited OpenType features: names of 4 letters or digits separated by commas, each with an optional value from 0 to 65535 (1 if left out), for example \"tnum\" or \"ss01=2, liga=0\". At most 16; of two with the same name the later one counts. A value set on a child replaces the inherited one. Experimental." },
     { "name": "accessibleLiveRegion", "type": "Enum", "default": "off", "values": ["off", "polite", "assertive"], "affects": ["semantics"], "bindable": true, "doc": "Accessibility live-region politeness for dynamic content updates (RFC-0017 §2.5)." }
   ]
 }

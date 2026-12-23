@@ -5111,6 +5111,10 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MIN_TILE_EXTENT 152u /* Float · ListView */
 #define LNV_PROP_CROSS_GAP 153u /* Float · ListView */
 #define LNV_PROP_TILE_ASPECT 154u /* Float · ListView */
+#define LNV_PROP_FIT_MODE 155u /* Enum · Text */
+#define LNV_PROP_FONT_FEATURES 156u /* String · Control */
+#define LNV_PROP_LETTER_SPACING 157u /* Float · Control */
+#define LNV_PROP_MIN_FONT_SIZE 158u /* Float · Text */
 ```
 
 ### Built-in enum property values
@@ -5135,6 +5139,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FIT_FILL 2u
 #define LNV_PROP_FIT_NONE 3u
 #define LNV_PROP_FIT_SCALE_DOWN 4u
+#define LNV_PROP_FIT_MODE_NONE 0u
+#define LNV_PROP_FIT_MODE_WIDTH 1u
+#define LNV_PROP_FIT_MODE_BOTH 2u
 #define LNV_PROP_H_ALIGN_STRETCH 0u
 #define LNV_PROP_H_ALIGN_START 1u
 #define LNV_PROP_H_ALIGN_CENTER 2u
