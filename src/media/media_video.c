@@ -537,46 +537,55 @@ LnvResult lnv_media_video_decoder_info(const LnvMediaVideoDecoder *decoder,
     return LNV_OK;
 }
 
-/* Not every decoder says how long a picture is shown. The samples are in the order of decoding, so the one that is
- * looked for is near the last one. */
-static int64_t lnv_vid_duration_(LnvMediaVideoDecoder *decoder, const LnvMediaVideoSampleTable_ *tbl, int64_t pts_ns)
+const LnvMediaVideoSample_ *lnv_media_video_sample_at_(const LnvMediaVideoSampleTable_ *tbl, int64_t pts_ns)
 {
-    uint32_t n;
-    for (n = 0u; n < tbl->count; ++n) {
-        uint32_t i = (decoder->duration_hint + n) % tbl->count;
-        int64_t d = tbl->samples[i].pts_ns - pts_ns;
-        if (d >= -1000 && d <= 1000) { /* the times of some are in us */
-            decoder->duration_hint = i > 32u ? i - 32u : 0u;
-            return tbl->samples[i].duration_ns;
-        }
+    uint32_t lo = 0u, hi = tbl->by_time != NULL ? tbl->count : 0u;
+    while (lo < hi) { /* the first one that is not before that */
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        if (tbl->samples[tbl->by_time[mid]].pts_ns < pts_ns - 1000) lo = mid + 1u;
+        else hi = mid;
     }
-    return 0;
+    if (tbl->by_time == NULL || lo == tbl->count || tbl->samples[tbl->by_time[lo]].pts_ns > pts_ns + 1000) return NULL;
+    return &tbl->samples[tbl->by_time[lo]];
 }
 
 /* The next picture that is shown: those before and behind the edit of an MP4 track are decoded, but left out. */
 static LnvResult lnv_vid_read_shown_(LnvMediaVideoDecoder *decoder, LnvMediaVideoFrame **out_frame)
 {
     const LnvMediaVideoSampleTable_ *tbl = &decoder->source->video_tables[decoder->track_index];
+    if (!decoder->started) {
+        decoder->started = true;
+        if (decoder->uses_table && tbl->first_key > 0u) { /* what is before it is not needed */
+            LnvResult r = decoder->vtbl->seek(decoder, tbl->first_pts_ns, LNV_MEDIA_SEEK_FAST, NULL);
+            if (r != LNV_OK) return r;
+        }
+    }
     for (;;) {
-        LnvResult r = decoder->vtbl->read_frame(decoder, out_frame);
+        const LnvMediaVideoSample_ *smp;
         LnvMediaVideoFrameInfo *fi;
+        LnvResult r = decoder->vtbl->read_frame(decoder, out_frame);
         if (r != LNV_OK || *out_frame == NULL) return r;
         fi = &(*out_frame)->info;
-        if (fi->duration_ns <= 0) fi->duration_ns = lnv_vid_duration_(decoder, tbl, fi->pts_ns);
-        if (tbl->end_ns > 0 && fi->pts_ns >= tbl->end_ns) {
+        smp = lnv_media_video_sample_at_(tbl, fi->pts_ns);
+        if (smp != NULL) { /* the times of some decoders are rounded, and not all of them say how long a picture is shown */
+            fi->pts_ns = smp->pts_ns;
+            if (smp->duration_ns > 0) fi->duration_ns = smp->duration_ns;
+        }
+        if (lnv_vid_behind_end_(fi->pts_ns, tbl->end_ns)) {
             lnv_media_video_frame_release(*out_frame);
             *out_frame = NULL;
             return LNV_OK;
         }
-        if (fi->pts_ns >= 0) return LNV_OK;
-        if (lnv_vid_shown_at_zero_(fi->pts_ns, fi->duration_ns)) {
-            if (fi->duration_ns > 0) fi->duration_ns += fi->pts_ns;
-            if (fi->duration_ns < 0) fi->duration_ns = 0;
-            fi->pts_ns = 0;
+        if (fi->pts_ns >= tbl->start_ns || lnv_vid_shown_at_start_(fi->pts_ns, fi->duration_ns, tbl->start_ns)) {
+            int64_t over = fi->pts_ns + fi->duration_ns;
+            if (tbl->end_ns > 0 && over > tbl->end_ns) over = tbl->end_ns;
+            if (fi->pts_ns < tbl->start_ns) fi->pts_ns = tbl->start_ns;
+            if (fi->duration_ns > 0) fi->duration_ns = over > fi->pts_ns ? over - fi->pts_ns : 0;
             return LNV_OK;
         }
         lnv_media_video_frame_release(*out_frame);
         *out_frame = NULL;
+        if (lnv_vid_gives_up_(decoder)) return LNV_ERR_CANCELLED;
     }
 }
 
@@ -587,9 +596,14 @@ static LnvResult lnv_vid_seek_shown_(LnvMediaVideoDecoder *decoder, int64_t targ
     LnvResult r;
     /* Behind the end: the last picture that is shown. The 1 us is for decoders whose times are less exact. */
     if (tbl->count > 0u && target_ns > tbl->last_pts_ns - 1000) target_ns = tbl->last_pts_ns - 1000;
-    if (target_ns <= 0) target_ns = tbl->count > 0u && tbl->first_pts_ns < 0 ? tbl->first_pts_ns : 0;
+    if (target_ns <= tbl->start_ns) target_ns = tbl->first_pts_ns < tbl->start_ns ? tbl->first_pts_ns : tbl->start_ns;
+    decoder->started = true;
     r = decoder->vtbl->seek(decoder, target_ns, mode, out_actual_ns);
-    if (r == LNV_OK && out_actual_ns != NULL && *out_actual_ns < 0) *out_actual_ns = 0;
+    if (r == LNV_OK && out_actual_ns != NULL) {
+        const LnvMediaVideoSample_ *smp = lnv_media_video_sample_at_(tbl, *out_actual_ns);
+        if (smp != NULL) *out_actual_ns = smp->pts_ns;
+        if (*out_actual_ns < lnv_media_video_first_ns_(decoder)) *out_actual_ns = lnv_media_video_first_ns_(decoder);
+    }
     return r;
 }
 
@@ -632,6 +646,12 @@ LnvResult lnv_media_video_decoder_read_frame_worker_(LnvMediaVideoDecoder *decod
     return lnv_vid_read_shown_(decoder, out_frame);
 }
 
+int64_t lnv_media_video_first_ns_(const LnvMediaVideoDecoder *decoder)
+{
+    const LnvMediaVideoSampleTable_ *tbl = &decoder->source->video_tables[decoder->track_index];
+    return tbl->first_pts_ns > tbl->start_ns ? tbl->first_pts_ns : tbl->start_ns;
+}
+
 int64_t lnv_media_video_key_frame_before_(const LnvMediaVideoDecoder *decoder, int64_t at_ns, int64_t *out_next_ns)
 {
     const LnvMediaVideoSampleTable_ *tbl = &decoder->source->video_tables[decoder->track_index];
@@ -640,13 +660,13 @@ int64_t lnv_media_video_key_frame_before_(const LnvMediaVideoDecoder *decoder, i
     *out_next_ns = INT64_MAX;
     for (i = 0u; i < tbl->count; ++i) {
         int64_t t = tbl->samples[i].pts_ns;
-        if (!tbl->samples[i].is_keyframe) continue;
+        if (!tbl->samples[i].is_keyframe || lnv_vid_behind_end_(t, tbl->end_ns)) continue;
+        if (t < tbl->start_ns) t = tbl->start_ns; /* what is shown first after a jump there */
         if (t > at_ns) {
-            if (t < *out_next_ns && (tbl->end_ns <= 0 || t < tbl->end_ns)) *out_next_ns = t;
-            continue;
+            if (t < *out_next_ns) *out_next_ns = t;
+        } else if (t > found) {
+            found = t;
         }
-        if (t < 0) t = 0;
-        if (t > found) found = t;
     }
     return found;
 }

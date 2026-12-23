@@ -286,6 +286,10 @@ static LnvResult lnv_dav1d_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, L
             }
             if (last != NULL) lnv_media_video_frame_release(last);
             last = f;
+            if (lnv_vid_gives_up_(dec)) {
+                lnv_media_video_frame_release(last);
+                return LNV_ERR_CANCELLED;
+            }
         }
     }
 }
@@ -361,6 +365,7 @@ LnvResult lnv_media_dav1d_create_(LnvMediaVideoDecoder *dec, uint32_t max_thread
 
     dec->vtbl = &K_LNV_DAV1D_VTBL_;
     dec->impl = im;
+    dec->uses_table = true;
     dec->decode_info.active_layer = LNV_MEDIA_LAYER_BUILTIN_DAV1D;
     dec->decode_info.hardware_active = false;
     dec->decode_info.zero_copy_active = false;

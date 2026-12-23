@@ -223,6 +223,39 @@ int64_t lnv_mf_stream_seek_(LnvMediaReader_ *r, uint64_t pos, int64_t offset, bo
     size = lnv_mr_size_(r);
     return to < 0 || (size >= 0 && to > size) ? -1 : to;
 }
+
+/* Put `count` bytes that belong at `at` into what has been read from `pos` on, as far as they lie in it. */
+static void lnv_mf_stream_patch_(uint8_t *buf, int64_t got, int64_t pos, int64_t at, const uint8_t *bytes, uint32_t count)
+{
+    uint32_t i;
+    if (at <= pos - (int64_t)count || at - pos >= got) return;
+    for (i = 0u; i < count; ++i) {
+        const int64_t k = at + (int64_t)i - pos;
+        if (k >= 0 && k < got) buf[k] = bytes[i];
+    }
+}
+
+int64_t lnv_mf_stream_read_(LnvMediaReader_ *r, uint64_t pos, void *out_buf, size_t bytes, int64_t trak_at)
+{
+    static const uint8_t k_free[4] = { 'f', 'r', 'e', 'e' };
+    const int64_t got = lnv_mr_read_at_(r, (int64_t)pos, out_buf, bytes);
+    uint8_t *buf = (uint8_t *)out_buf;
+    uint32_t i;
+    if (got <= 0) return got;
+    for (i = 0u; i < r->mp4_trak_count; ++i) {
+        const bool wanted = r->mp4_trak_at[i] == trak_at;
+        const int64_t hide = wanted ? r->mp4_edts_at[i] : (r->mp4_fragmented ? 0 : r->mp4_trak_at[i]);
+        if (hide > 0) lnv_mf_stream_patch_(buf, got, (int64_t)pos, hide, k_free, 4u);
+    }
+    if (r->mp4_length_at > 0) {
+        uint8_t length[8];
+        for (i = 0u; i < r->mp4_length_bytes; ++i) {
+            length[i] = (uint8_t)(r->mp4_length >> (8u * (r->mp4_length_bytes - 1u - i)));
+        }
+        lnv_mf_stream_patch_(buf, got, (int64_t)pos, r->mp4_length_at, length, r->mp4_length_bytes);
+    }
+    return got;
+}
 #endif
 
 int64_t lnv_mr_seek_(LnvMediaReader_ *r, int64_t offset, LnvMediaSeekOrigin origin)

@@ -1681,6 +1681,11 @@ typedef struct CountedReader_ {
     size_t   size;
     size_t   pos;
     uint32_t reads;
+    /* The owner moves its slider at the read with this number, and at all that follow if `drag`. 0: never. */
+    LnvMediaPlayer *player;
+    uint32_t        seek_at;
+    bool            drag;
+    int64_t         seek_to_ns;
 } CountedReader_;
 
 static int64_t cr_read_(void *user, void *out_buf, size_t bytes)
@@ -1691,6 +1696,9 @@ static int64_t cr_read_(void *user, void *out_buf, size_t bytes)
     if (n > 0u) memcpy(out_buf, c->data + c->pos, n);
     c->pos += n;
     c->reads++;
+    if (c->seek_at != 0u && (c->reads == c->seek_at || (c->drag && c->reads > c->seek_at))) {
+        LNV_CHECK_OK(lnv_media_player_seek(c->player, c->seek_to_ns, LNV_MEDIA_SEEK_EXACT));
+    }
     return (int64_t)n;
 }
 
@@ -1775,6 +1783,88 @@ static void test_key_frames_for_a_slow_owner(void)
 #endif
 }
 
+/* An exact jump can take long, as all pictures from the key frame on are decoded. A newer one does not wait for it, but
+ * while a slider is dragged there is a picture now and then. */
+static void test_new_seek_ends_the_running_one(void)
+{
+#if !defined(LNV_TEST_MEDIA_DAV1D)
+    printf("  SKIP media.player.new_seek_ends_the_running_one: LNV_MEDIA_CODEC_AV1=OFF\n");
+#else
+    static CountedReader_ c;
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaPlayer *player = NULL;
+    LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
+    LnvMediaPresentedFrame pf;
+    LnvMediaPlayerEvent ev;
+    LnvMediaPosition pos;
+    LnvMediaReader reader;
+    char path[512];
+    uint32_t alone, i, completed;
+    FILE *fp;
+
+    snprintf(path, sizeof(path), "%s/%s", LNV_MEDIA_FIXTURES_DIR, "av1_bt709_8bit_gop15.ivf");
+    fp = fopen(path, "rb");
+    LNV_REQUIRE(fp != NULL);
+    memset(&c, 0, sizeof(c));
+    c.size = fread(c.data, 1u, sizeof(c.data), fp);
+    (void)fclose(fp);
+    LNV_REQUIRE(c.size > 0u && c.size < sizeof(c.data));
+    memset(&reader, 0, sizeof(reader));
+    reader.size = (uint32_t)sizeof(reader);
+    reader.user = &c;
+    reader.read = cr_read_;
+    reader.seek = cr_seek_;
+    reader.total_size = cr_size_;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_open_reader(ctx, &reader, NULL, &src) == LNV_OK);
+    pd.flags = LNV_MEDIA_PLAYER_MANUAL | LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO;
+    LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+    c.player = player;
+
+    c.reads = 0u;
+    LNV_CHECK_OK(lnv_media_player_seek(player, 950000000LL, LNV_MEDIA_SEEK_EXACT));
+    LNV_CHECK_OK(lnv_media_player_step_manual(player, 1u, 0u));
+    alone = c.reads;
+    while (lnv_media_player_poll_event(player, &ev)) { }
+
+    c.reads = 0u;
+    c.seek_at = 1u;
+    c.seek_to_ns = 100000000LL;
+    LNV_CHECK_OK(lnv_media_player_seek(player, 950000000LL, LNV_MEDIA_SEEK_EXACT));
+    LNV_CHECK_OK(lnv_media_player_step_manual(player, 1u, 0u));
+    printf("  %u reads for a jump, %u for one that is given up\n", (unsigned)alone, (unsigned)c.reads);
+    LNV_CHECK(alone >= 10u && c.reads + 4u < alone);
+    LNV_CHECK(!lnv_media_player_poll_event(player, &ev)); /* neither done nor failed */
+    LNV_CHECK_OK(lnv_media_player_position(player, &pos));
+    LNV_CHECK_EQ_INT(pos.content_ns, 100000000LL);
+    LNV_CHECK_OK(lnv_media_player_step_manual(player, 1u, 0u));
+    for (completed = 0u; lnv_media_player_poll_event(player, &ev);) {
+        LNV_CHECK_EQ_INT(ev.type, LNV_MEDIA_EVENT_SEEK_COMPLETED);
+        completed++;
+    }
+    LNV_CHECK_EQ_U64(completed, 1u); /* for both of them */
+    LNV_CHECK_OK(lnv_media_player_acquire_frame(player, 0, &pf));
+    LNV_CHECK(pf.has_frame && pf.changed);
+    LNV_CHECK_NEAR((double)pf.pts_ns / 1e6, 100.0, 0.1);
+
+    c.reads = 0u;
+    c.drag = true;
+    c.seek_to_ns = 950000000LL;
+    LNV_CHECK_OK(lnv_media_player_seek(player, 940000000LL, LNV_MEDIA_SEEK_EXACT));
+    for (i = 0u, completed = 0u; i < 8u; ++i) {
+        LNV_CHECK_OK(lnv_media_player_step_manual(player, 1u, 0u));
+        while (lnv_media_player_poll_event(player, &ev)) completed += ev.type == LNV_MEDIA_EVENT_SEEK_COMPLETED ? 1u : 0u;
+    }
+    LNV_CHECK_EQ_U64(completed, 4u);
+    c.seek_at = 0u;
+    lnv_media_player_destroy(player);
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+#endif
+}
+
 LNV_TEST_SUITE(media_player_transport) = {
 #if defined(LNV_HAS_AUDIO)
     {"media.player.ended_reaches_a_player_without_video", test_ended_reaches_a_player_without_video},
@@ -1826,5 +1916,6 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.video_nobody_fetches_still_ends", test_video_nobody_fetches_still_ends},
     {"media.player.video_with_a_slow_timer", test_video_with_a_slow_timer},
     {"media.player.key_frames_for_a_slow_owner", test_key_frames_for_a_slow_owner},
+    {"media.player.new_seek_ends_the_running_one", test_new_seek_ends_the_running_one},
 };
 LNV_TEST_SUITE_COUNT(media_player_transport);

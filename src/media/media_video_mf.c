@@ -332,7 +332,7 @@ typedef struct MfvByteStream_ {
     CRITICAL_SECTION           cs;
     QWORD                      pos;
     bool                       closed;
-    int64_t                   edts_at; /* the type of the box to hide, or 0 */
+    int64_t                    trak_at; /* see lnv_mf_stream_read_ */
 } MfvByteStream_;
 
 static void mfv_detach_(MfvByteStream_ *s)
@@ -470,14 +470,7 @@ static HRESULT STDMETHODCALLTYPE mfvbs_read_(IMFByteStream *This, BYTE *pb, ULON
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    got = lnv_mr_read_at_(s->reader, (int64_t)s->pos, pb, cb);
-    if (got > 0 && s->edts_at > 0) { /* see win_mf_picture_time_ */
-        int64_t k;
-        for (k = 0; k < 4; ++k) {
-            int64_t at = s->edts_at + k - (int64_t)s->pos;
-            if (at >= 0 && at < got) pb[at] = (BYTE)"free"[k];
-        }
-    }
+    got = lnv_mf_stream_read_(s->reader, s->pos, pb, cb, s->trak_at);
     if (got >= 0) {
         s->pos += (QWORD)got;
         *pcb = (ULONG)got;
@@ -735,31 +728,26 @@ typedef struct WinMfVidImpl_ {
 
 #define LNV_MFV_ROUNDING_NS 1000LL /* the times of Media Foundation are cut to 100 ns */
 
-static bool win_mf_has_picture_at_(const LnvMediaVideoSampleTable_ *t, int64_t at_ns)
-{
-    uint32_t i;
-    for (i = 0u; i < t->count; ++i) {
-        int64_t d = t->samples[i].pts_ns - at_ns;
-        if (d >= -LNV_MFV_ROUNDING_NS && d <= LNV_MFV_ROUNDING_NS) return true;
-    }
-    return false;
-}
-
 /* The time of a picture in the file. The versions of Windows disagree about edit lists: a picture at 40 ms whose edit
  * starts there is at 40 (Windows 11), at 80 (Server 2022) or at 0 (Server 2025), and what is below 0 is cut to 0. So
- * the byte stream hides the edit list, and what is left is the same for all pictures: the time without the edit, or
- * what has passed since the first picture. Whichever of them is that of a picture is right. It need not be the first
- * one, which may have been left out because it cannot be decoded. */
+ * the byte stream hides the edit list, and what is left is the same for all pictures: the time in the track, or what
+ * has passed since the first picture. The first one that comes out tells which: only one of them is the time of a
+ * picture, or else that of a key frame. It need not be the first one of the track, which may be damaged. */
 static int64_t win_mf_picture_time_(WinMfVidImpl_ *im, LONGLONG time_100ns)
 {
     const LONGLONG limit = INT64_MAX / 400; /* as in the table */
-    int64_t raw_ns = time_100ns > 0 ? (int64_t)(time_100ns < limit ? time_100ns : limit) * 100LL : 0;
+    const int64_t raw_ns = time_100ns > 0 ? (int64_t)(time_100ns < limit ? time_100ns : limit) * 100LL : 0;
     if (!im->shift_known) {
         const LnvMediaVideoSampleTable_ *t = im->table;
-        if (t->count == 0u) im->time_shift = 0;
-        else if (win_mf_has_picture_at_(t, raw_ns + t->shift_ns)) im->time_shift = -t->shift_ns;
-        else if (win_mf_has_picture_at_(t, raw_ns + t->earliest_ns)) im->time_shift = -t->earliest_ns;
-        else im->time_shift = raw_ns - t->earliest_ns;
+        const int64_t earliest_ns = t->samples[t->by_time[0]].pts_ns;
+        const LnvMediaVideoSample_ *in_track = lnv_media_video_sample_at_(t, raw_ns + t->shift_ns);
+        const LnvMediaVideoSample_ *since_first = lnv_media_video_sample_at_(t, raw_ns + earliest_ns);
+        if (since_first != NULL && (in_track == NULL || (since_first->is_keyframe && !in_track->is_keyframe))) {
+            in_track = NULL;
+        }
+        if (in_track != NULL) im->time_shift = -t->shift_ns;
+        else if (since_first != NULL) im->time_shift = -earliest_ns;
+        else im->time_shift = raw_ns - earliest_ns;
         im->shift_known = true;
     }
     return raw_ns - im->time_shift;
@@ -782,7 +770,7 @@ static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec,
     im->bs->refcount = 1;
     im->bs->alloc = dec->alloc;
     im->bs->reader = &dec->source->reader;
-    im->bs->edts_at = im->table->edts_at;
+    im->bs->trak_at = im->table->trak_at;
     im->bs->p_MFCreateAsyncResult = im->rt.p_MFCreateAsyncResult;
     im->bs->p_MFInvokeCallback = im->rt.p_MFInvokeCallback;
     InitializeCriticalSection(&im->bs->cs);
@@ -818,32 +806,9 @@ static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec,
     IMFAttributes_Release(attrs);
     if (FAILED(hr)) return hr;
 
-    /* Select the requested video track index rather than hardcoding FIRST_VIDEO_STREAM (12#18). */
-    {
-        DWORD sidx = 0u;
-        uint32_t vid_seen = 0u;
-        bool found_stream = false;
-        for (sidx = 0u; sidx < LNV_MEDIA_MAX_TRACKS * 2u; ++sidx) {
-            IMFMediaType *nmt = NULL;
-            GUID major;
-            HRESULT ghr = IMFSourceReader_GetNativeMediaType(im->reader, sidx, 0u, &nmt);
-            if (ghr == MF_E_INVALIDSTREAMNUMBER) break;
-            if (FAILED(ghr) || nmt == NULL) continue;
-            memset(&major, 0, sizeof(major));
-            if (SUCCEEDED(IMFMediaType_GetGUID(nmt, &K_MF_MT_MAJOR_TYPE, &major)) &&
-                memcmp(&major, &K_MF_MEDIATYPE_VIDEO, sizeof(GUID)) == 0) {
-                if (vid_seen == dec->track_index) {
-                    im->stream_idx = sidx;
-                    found_stream = true;
-                    IMFMediaType_Release(nmt);
-                    break;
-                }
-                vid_seen++;
-            }
-            IMFMediaType_Release(nmt);
-        }
-        if (!found_stream) return MF_E_INVALIDSTREAMNUMBER;
-    }
+    /* The byte stream shows only the track that has been asked for: the order of the streams is not that of the file. */
+    if (dec->source->reader.mp4_fragmented && dec->track_index > 0u) return MF_E_INVALIDSTREAMNUMBER;
+    im->stream_idx = (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM;
     (void)IMFSourceReader_SetStreamSelection(im->reader, (DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
     hr = IMFSourceReader_SetStreamSelection(im->reader, im->stream_idx, TRUE);
     if (FAILED(hr)) return hr;
@@ -1186,6 +1151,10 @@ static LnvResult win_mf_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvM
             }
             if (last != NULL) lnv_media_video_frame_release(last);
             last = f;
+            if (lnv_vid_gives_up_(dec)) {
+                lnv_media_video_frame_release(last);
+                return LNV_ERR_CANCELLED;
+            }
         }
     }
 }
@@ -1300,6 +1269,7 @@ LnvResult lnv_media_mf_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVi
 
     dec->vtbl = &K_LNV_MF_VID_VTBL_;
     dec->impl = im;
+    dec->uses_table = true;
     dec->decode_info.active_layer = LNV_MEDIA_LAYER_PLATFORM;
     dec->decode_info.hardware_active = im->using_dxva;
     dec->decode_info.zero_copy_active = im->using_dxva;

@@ -144,6 +144,7 @@ struct LnvMediaPlayer {
     /* Async seek request (coalesced under mtx) */
     bool                  seek_pending;
     bool                  seek_running;      /* the worker is carrying one out */
+    bool                  seek_given_up;     /* the one before it was not finished */
     uint32_t              seek_seq;          /* tells the worker that its target is out of date */
     int64_t               seek_target_ns;
     LnvMediaSeekMode      seek_mode;
@@ -919,6 +920,18 @@ static void mp_audio_service_owner_(LnvMediaPlayer *p)
 
 /* ---- Worker Step (runs on [media-worker] OR synchronously inside step_manual) --------------- */
 
+/* Asked by the video decoder while it decodes what will not be shown, on the worker. A newer seek ends the one that is
+ * running, but not two of them in a row: while a slider is dragged there has to be a picture now and then. */
+static bool mp_video_gives_up_(void *user)
+{
+    LnvMediaPlayer *p = (LnvMediaPlayer *)user;
+    bool stop;
+    lnv_mutex_lock(&p->mtx);
+    stop = p->worker_stop || (p->seek_pending && !(p->seek_running && p->seek_given_up));
+    lnv_mutex_unlock(&p->mtx);
+    return stop;
+}
+
 #if defined(LNV_HAS_AUDIO)
 static uint64_t mp_audio_ns_to_frame_(const LnvMediaPlayer *p, int64_t ns)
 {
@@ -957,8 +970,9 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
         if (r != LNV_OK) return r;
         if (first_frame != NULL) frame_ns = first_frame->info.pts_ns;
         /* An exact seek past the last frame gets that frame: it stays on screen, but time and sound are at the
-         * target. */
+         * target. So they are if the pictures begin later than that. */
         if (dec_mode == LNV_MEDIA_SEEK_FAST || frame_ns > target_ns) landed_ns = frame_ns;
+        if (landed_ns > target_ns && frame_ns <= lnv_media_video_first_ns_(p->video_dec)) landed_ns = target_ns;
     }
 
 #if defined(LNV_HAS_AUDIO)
@@ -1015,6 +1029,7 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
         }
     }
     p->seek_running = false;
+    p->seek_given_up = false;
     if (p->seek_seq == seq) mp_set_anchor_locked_(p, landed_ns); /* else a newer call has set its own position */
     p->generation++;
     if (!p->first_frame_emitted && first_frame != NULL) {
@@ -1180,6 +1195,16 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
     if (do_seek) {
         did_work = true;
         r = mp_worker_exec_seek_(p, seek_target, seek_mode, announce, seek_seq);
+        if (r == LNV_ERR_CANCELLED) { /* the newer one is next, or this one again after a change of tracks */
+            lnv_mutex_lock(&p->mtx);
+            p->seek_running = false;
+            p->seek_given_up = p->seek_pending;
+            p->seek_pending = true;
+            p->seek_announce = p->seek_announce || announce;
+            lnv_mutex_unlock(&p->mtx);
+            if (out_did_work != NULL) *out_did_work = true;
+            return LNV_OK;
+        }
         if (r != LNV_OK) {
             lnv_mutex_lock(&p->mtx);
             p->seek_running = false;
@@ -1218,8 +1243,8 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
         {
             LnvMediaVideoFrame *f = NULL;
             r = lnv_media_video_decoder_read_frame_worker_(p->video_dec, &f);
-            if (r == LNV_ERR_TIMEOUT) {
-                /* Transient timeout: no frame produced this iteration; keep state and retry later. */
+            if (r == LNV_ERR_TIMEOUT || r == LNV_ERR_CANCELLED) {
+                /* No frame produced this iteration (cancelled: there is a seek to do); keep state and go on later. */
                 break;
             }
             if (r != LNV_OK) {
@@ -1350,6 +1375,8 @@ static LnvResult mp_open_video_decoder_owner_(LnvMediaPlayer *p)
 
     r = lnv_media_video_decoder_create_for_player_(p->source, &vd, &p->video_dec);
     if (r != LNV_OK) return r;
+    p->video_dec->give_up = mp_video_gives_up_;
+    p->video_dec->give_up_user = p;
 
     if (lnv_media_video_decoder_info(p->video_dec, &di) == LNV_OK) {
         if (vd.prefer_hardware && !di.hardware_active &&
@@ -1537,6 +1564,7 @@ void lnv_media_player_close(LnvMediaPlayer *player)
     mp_video_q_clear_locked_(player);
     player->seek_pending = false;
     player->seek_announce = false;
+    player->seek_given_up = false;
     player->first_frame_emitted = false;
     player->needs_reopen = false;
     player->video_eof = false;
