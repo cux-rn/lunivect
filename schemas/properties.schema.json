@@ -696,9 +696,9 @@
     },
     "cornerRadius": {
       "id": 20,
-      "owner": "Control",
+      "owner": "CommandPalette",
       "type": "CornerRadii",
-      "default": 0,
+      "default": 8,
       "attached": false,
       "inherits": false,
       "bindable": true,

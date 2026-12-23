@@ -272,7 +272,9 @@
       "content": "multiple",
       "focusable": false,
       "summary": "Command palette overlay with multi-field fuzzy matching and async query cancellation.",
-      "properties": [],
+      "properties": [
+        "cornerRadius"
+      ],
       "events": [],
       "states": [
         "hover",

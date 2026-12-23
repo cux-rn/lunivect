@@ -52,6 +52,16 @@ static bool lnv_uidraw_radii_nonzero_(LnvCornerRadii r)
     return r.top_left > 0.0f || r.top_right > 0.0f || r.bottom_right > 0.0f || r.bottom_left > 0.0f;
 }
 
+void lnv_uidraw_push_clip_(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii)
+{
+    /* A round clip inside another one takes a layer. Rather square corners than none of the UI. */
+    if (lnv_uidraw_radii_nonzero_(radii) && lnv_r2d_canvas_layer_depth_(canvas) < LNV_CANVAS_MAX_LAYER_DEPTH) {
+        lnv_canvas_push_clip_rounded_rect(canvas, rect, radii);
+    } else {
+        lnv_canvas_push_clip_rect(canvas, rect);
+    }
+}
+
 bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf)
 {
     const LnvUiPropEntry_ *pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM);
@@ -143,12 +153,7 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     hooks = cls != NULL ? cls->hooks : NULL;
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u || (hooks != NULL && hooks->clips_children)) {
-        /* A round clip inside another one takes a layer. Rather square corners than none of the UI. */
-        if (lnv_uidraw_radii_nonzero_(radii) && lnv_r2d_canvas_layer_depth_(canvas) < LNV_CANVAS_MAX_LAYER_DEPTH) {
-            lnv_canvas_push_clip_rounded_rect(canvas, local_r, radii);
-        } else {
-            lnv_canvas_push_clip_rect(canvas, local_r);
-        }
+        lnv_uidraw_push_clip_(canvas, local_r, radii);
         pushes++;
     }
 

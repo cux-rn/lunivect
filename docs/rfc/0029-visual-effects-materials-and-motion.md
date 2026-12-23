@@ -1200,7 +1200,7 @@ LNV_API void lnv_canvas_draw_inset_shadow(LnvCanvas *canvas, LnvRect rect, LnvCo
 - `backdropFilter` 看得到什么，以 `lnv_canvas_draw_backdrop` 的说明为准：同一画布上在它之前画的一切，直到最近的带透明度、混合或滤镜的图层。所以父节点有 `filter` 时，子节点的毛玻璃只看得到父节点的内容。
 - `filter` 的图层范围是子树中可见节点的边框盒（连同阴影够到的地方）的并集，再向外 16 DIP，与当前裁剪相交；`clip = true` 时子节点只算到自己的边框盒为止。控件画到这个范围以外的部分会被切掉。
 - 节点有 `filter` 时，`opacity` 作为图层的透明度，不再逐个图元相乘。
-- 画布最多嵌套 `LNV_CANVAS_MAX_LAYER_DEPTH` 层，超出是错误，整个界面都画不出来。`LnvUi` 自己数层数：超过 6 层的 `filter` 不生效，内容照画，每个 `LnvUi` 记一次警告日志。
+- 画布最多嵌套 `LNV_CANVAS_MAX_LAYER_DEPTH` 层，超出是错误，整个界面都画不出来。已经有 6 层时 `filter` 不生效，内容照画，每个 `LnvUi` 记一次警告日志；到 8 层时圆角裁剪改用方角。层数问画布，不由 `LnvUi` 数：应用在外面开的图层和一层套一层的圆角裁剪也占层数。
 
 #### 6.4.5 动画
 

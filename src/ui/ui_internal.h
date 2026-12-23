@@ -1000,6 +1000,9 @@ void lnv_uifx_draw_backdrop_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, 
 /* ui_draw.c */
 /* From the coordinates of `n` to its parent's; false: only a move by the origin of its bounds. */
 bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf);
+/* Always one clip to pop. The corners stay square if the canvas has no layer left for round ones: widgets clip with
+ * this, or a deep tree would lose the whole frame. */
+void lnv_uidraw_push_clip_(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii);
 
 /* ui_registry.c */
 LnvResult lnv_uireg_init_(LnvUi *ui);

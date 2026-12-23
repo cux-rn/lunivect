@@ -1021,6 +1021,7 @@ void lnv_canvas_push_clip_path(LnvCanvas *c, const LnvPathData *path, LnvFillRul
     c->cur_clip_entry = new_ce;
 }
 
+#if LNV_RENDER2D_HAS_FILTERS
 static bool r2d_mat3_is_finite(const LnvMat3 *m)
 {
     uint32_t i;
@@ -1041,6 +1042,7 @@ static LnvR2dBox_ r2d_box_from_phys(const LnvCanvas *c, float x0, float y0, floa
     b.y1 = (int32_t)ceilf(y1 > -limit ? (y1 < limit ? y1 : limit) : -limit) + c->pass_origin_y;
     return b;
 }
+#endif
 
 static void r2d_push_filtered_layer(LnvCanvas *c, const LnvCanvasLayer *layer, const LnvFilterOp *ops, uint32_t count)
 {

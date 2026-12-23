@@ -1248,7 +1248,7 @@ typedef struct FxDraw {
 static void fxd_log(void *user, const LnvLogRecord *rec)
 {
     FxDraw *f = (FxDraw *)user;
-    if (rec->message == NULL || strncmp(rec->message, "LNV_ERR_", 8) == 0 || strstr(rec->message, "filter") == NULL) return;
+    if (rec->message == NULL || strncmp(rec->message, "LNV_ERR_", 8) == 0 || strstr(rec->message, "ilter") == NULL) return;   /* also backdropFilter */
     if (rec->level == LNV_LOG_WARN) f->warnings++;
     if (rec->level == LNV_LOG_INFO) f->infos++;
     snprintf(f->last, sizeof(f->last), "%s", rec->message);
@@ -1549,6 +1549,41 @@ static void test_draw_class_default(void)
     fxd_close(&f);
 }
 
+/* Built with LNV_RENDER2D_FILTERS=OFF: glass is an opaque ground, `filter` does nothing, shadows are there. No error, and
+ * each of the two is said once. */
+static void test_draw_without_filters(void)
+{
+    static FxDraw f;
+    LnvNode glass, plain;
+    LnvFilterOp blur = lnv_filter_blur(8.0f), grey = lnv_filter_saturate(0.0f);
+    LnvUiShadow s = fxt_hard(0.0f, 30.0f, 0.0f, K_WHITE, 0u);
+    LnvValue v;
+    LnvColor8 surface;
+    if (lnv_r2d_has_filters_()) return;
+    if (!fxd_open(&f)) return;
+    (void)fxd_box(&f, f.page, 0.0f, 0.0f, 128.0f, 96.0f, K_RED);
+    glass = fxd_box(&f, f.page, 34.0f, 20.0f, 60.0f, 20.0f, lnv_color8(0u, 0u, 0u, 128u));
+    LNV_CHECK_OK(fxt_set_filters(f.ui, glass, LNV_PROP_BACKDROP_FILTER, &blur, 1u));
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, glass, &s, 1u));
+    plain = fxd_box(&f, f.page, 0.0f, 80.0f, 20.0f, 16.0f, K_GREEN);
+    LNV_CHECK_OK(fxt_set_filters(f.ui, plain, LNV_PROP_FILTER, &grey, 1u));
+    LNV_CHECK_OK(lnv_theme_token(lnv_uistyle_effective_theme_ext_(f.ui, lnv_ui_get_node_(f.ui, glass)), "color.surface", &v));
+    surface = v.u.color;
+    fxd_frame(&f);
+    fxd_frame(&f);
+    FXD_PX(&f, 64, 30, surface.r * 127 / 255, surface.g * 127 / 255, surface.b * 127 / 255, 1);
+    FXD_PX(&f, 64, 60, 255, 255, 255, 0);
+    FXD_PX(&f, 10, 88, 0, 255, 0, 0);
+    FXD_PX(&f, 5, 5, 255, 0, 0, 0);
+    LNV_CHECK_EQ_INT(f.st.layers + f.st.filter_passes, 0u);
+    LNV_CHECK_EQ_INT(f.infos, 2);
+    LNV_CHECK_OK(lnv_ui_set_reduced_transparency(f.ui, true));     /* the same picture, and nothing to say about it */
+    fxd_frame(&f);
+    FXD_PX(&f, 64, 30, surface.r * 127 / 255, surface.g * 127 / 255, surface.b * 127 / 255, 1);
+    LNV_CHECK_EQ_INT(f.infos, 2);
+    fxd_close(&f);
+}
+
 static void test_draw_unused(void)
 {
     static FxDraw f;
@@ -1560,6 +1595,7 @@ static void test_draw_unused(void)
     LnvUiShadow s = fxt_shadow(2.0f, 6.0f, 1.0f, 120u, 0u);
     LnvFilterOp op = lnv_filter_blur(3.0f);
     uint32_t i;
+    if (!lnv_r2d_has_filters_()) return; /* test_draw_without_filters */
     if (!fxd_open(&f)) return;
     a = fxd_box(&f, f.page, 20.0f, 20.0f, 60.0f, 40.0f, K_BLUE);
     b = fxd_box(&f, a, 10.0f, 10.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 100u));
@@ -1599,6 +1635,7 @@ static void test_draw_filter(void)
     LnvFilterOp grey = lnv_filter_saturate(0.0f), same = lnv_filter_noise(0.0f), glow;
     LnvUiShadow s;
     LnvValue v;
+    if (!lnv_r2d_has_filters_()) return; /* test_draw_without_filters */
     if (!fxd_open(&f)) return;
 
     /* The whole subtree. 0.213 of red. */
@@ -1690,6 +1727,7 @@ static void test_draw_depth(void)
     LnvNode n, parent;
     LnvValue r;
     uint32_t i;
+    if (!lnv_r2d_has_filters_()) return; /* test_draw_without_filters */
     if (!fxd_open(&f)) return;
     parent = f.page;
     for (i = 0u; i < 9u; ++i) {
@@ -1734,6 +1772,7 @@ static void test_draw_backdrop(void)
     LnvValue v;
     LnvColor8 surface;
     const LnvTheme *th;
+    if (!lnv_r2d_has_filters_()) return; /* test_draw_without_filters */
     if (!fxd_open(&f)) return;
     (void)fxd_box(&f, f.page, 0.0f, 0.0f, 64.0f, 96.0f, K_RED);
     (void)fxd_box(&f, f.page, 64.0f, 0.0f, 64.0f, 96.0f, K_BLUE);
@@ -1803,6 +1842,7 @@ static void test_draw_card(void)
     LnvThemeDesc td = lnv_theme_desc_default();
     LnvTheme *th = NULL;
     LnvNode canvas = {0u};
+    if (!lnv_r2d_has_filters_()) return; /* test_draw_without_filters */
     if (!fxd_open(&f)) return;
     (void)fxd_box(&f, f.page, 0.0f, 0.0f, 128.0f, 96.0f, K_RED);
     hard.color = K_WHITE;
@@ -1916,6 +1956,113 @@ static void test_draw_own_cards(void)
 }
 
 /* A look-up texture is checked with the device that the UI draws with. */
+/* The card of the palette has the corners of its node, like the shadow and the glass that lie under it: 8 if nobody says
+ * anything, and none if a theme wants it so. */
+static void test_draw_palette_corners(void)
+{
+    static FxDraw f;
+    static const float radius[] = {-1.0f, 0.0f, 3.0f};
+    const LnvColor8 menu = lnv_color8(10u, 200u, 30u, 255u);
+    uint32_t k;
+    for (k = 0u; k < 3u; ++k) {
+        LnvThemeToken tok;
+        LnvStyleSetter set;
+        LnvStyleRule rule;
+        LnvThemeDesc td = lnv_theme_desc_default();
+        LnvTheme *th = NULL;
+        LnvNode palette = {0u};
+        LnvCornerRadii got;
+        LnvValue v;
+        LnvRect r;
+        uint32_t x, corner = 0u;
+        if (!fxd_open_with(&f, true)) return;
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, lnv_ui_root(f.ui), LNV_PROP_FONT_FAMILY, "LnvTestSans"));
+        memset(&tok, 0, sizeof(tok));
+        tok.name = "color.surface.menu";
+        tok.value = lnv_value_color(menu);
+        td.tokens = &tok;
+        td.token_count = 1u;
+        memset(&set, 0, sizeof(set));
+        set.property = "cornerRadius";
+        set.value.type = LNV_VALUE_CORNER_RADII;
+        set.value.u.radii = lnv_corner_radii(radius[k]);
+        memset(&rule, 0, sizeof(rule));
+        rule.widget = "CommandPalette";
+        rule.setters = &set;
+        rule.setter_count = 1u;
+        td.rules = &rule;
+        td.rule_count = radius[k] >= 0.0f ? 1u : 0u;
+        LNV_REQUIRE(lnv_theme_create(f.ctx, &td, &th) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+        lnv_theme_release(th);
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_COMMAND_PALETTE, &palette));
+        LNV_CHECK_OK(lnv_command_palette_open(f.ui, palette, LNV_VIEWPORT_MAIN, ""));
+        fxd_frame(&f);
+        LNV_CHECK_OK(lnv_node_get(f.ui, palette, LNV_PROP_CORNER_RADIUS, &v));
+        got = v.u.radii;
+        LNV_CHECK(got.top_left == (k == 0u ? 8.0f : radius[k]));
+        r = lnv_node_window_bounds(f.ui, palette);
+        LNV_REQUIRE(r.x >= 0.0f && r.y >= 0.0f && r.x + r.w <= (float)FXD_W && r.w > 20.0f && r.h > 6.0f);
+        for (x = 0u; x < 8u; ++x) {      /* how much of the second row of the card is missing on the left */
+            const unsigned char *q = &f.px[(((uint32_t)r.y + 1u) * FXD_W + (uint32_t)r.x + x) * 4u];
+            if (q[0] == 0u && q[1] == 0u && q[2] == 0u) corner++;
+        }
+        LNV_CHECK(k == 0u ? corner >= 2u : k == 1u ? corner == 0u : corner <= 1u);
+        LNV_CHECK_OK(lnv_command_palette_close(f.ui, palette));
+        fxd_close(&f);
+    }
+}
+
+/* A clip with round corners inside of others takes a layer, and there are only so many. A widget that clips by itself
+ * must not cost the whole frame then. */
+static void test_draw_depth_of_widgets(void)
+{
+    static const LnvWidgetClassId k_classes[] = {LNV_WIDGET_PROGRESS_BAR, LNV_WIDGET_VIDEO_VIEW};
+    static FxDraw f;
+    uint32_t k, i;
+    for (k = 0u; k < 2u; ++k) {
+        LnvNode parent, n = {0u};
+        LnvValue r;
+        if (!fxd_open(&f)) return;
+        memset(&r, 0, sizeof(r));
+        r.type = LNV_VALUE_CORNER_RADII;
+        r.u.radii = lnv_corner_radii(20.0f);
+        n = fxd_box(&f, f.page, 0.0f, 0.0f, 120.0f, 90.0f, K_CLEAR);    /* as long as there are layers, corners are round */
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, n, LNV_PROP_CLIP, true));
+        LNV_CHECK_OK(lnv_node_set(f.ui, n, LNV_PROP_CORNER_RADIUS, &r));
+        (void)fxd_box(&f, n, 0.0f, 0.0f, 120.0f, 90.0f, K_RED);
+        fxd_frame(&f);
+        FXD_PX(&f, 2, 2, 0, 0, 0, 0);
+        FXD_PX(&f, 60, 2, 255, 0, 0, 0);
+        lnv_node_destroy(f.ui, n);
+        r.u.radii = lnv_corner_radii(6.0f);
+        parent = f.page;
+        for (i = 0u; i < 10u; ++i) {
+            n = fxd_box(&f, parent, 1.0f, 1.0f, 110.0f - 2.0f * (float)i, 90.0f - 2.0f * (float)i, K_BLUE);
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, n, LNV_PROP_CLIP, true));
+            LNV_CHECK_OK(lnv_node_set(f.ui, n, LNV_PROP_CORNER_RADIUS, &r));
+            parent = n;
+        }
+        LNV_CHECK_OK(lnv_node_create(f.ui, k_classes[k], &n));
+        LNV_CHECK_OK(lnv_node_append(f.ui, parent, n));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, n, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(10.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, n, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(10.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, n, LNV_PROP_WIDTH, lnv_length_dp(60.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, n, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+        LNV_CHECK_OK(lnv_node_set(f.ui, n, LNV_PROP_CORNER_RADIUS, &r));
+        if (k == 0u) {
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, n, LNV_PROP_INDETERMINATE, true));
+        } else {
+            LnvValue pad = lnv_value_thickness(lnv_thickness_all(2.0f));
+            LNV_CHECK_OK(lnv_node_set(f.ui, n, LNV_PROP_PADDING, &pad));
+        }
+        fxd_frame(&f);                   /* checks that nothing failed */
+        fxd_frame(&f);
+        FXD_PX(&f, 60, 70, 0, 0, 255, 0);
+        fxd_close(&f);
+    }
+}
+
 static void test_draw_lut(void)
 {
     static FxDraw f;
@@ -1925,6 +2072,7 @@ static void test_draw_lut(void)
     LnvGpuTexture lut = {0u};
     LnvFilterOp op;
     LnvNode a;
+    if (!lnv_r2d_has_filters_()) return; /* test_draw_without_filters */
     if (!fxd_open(&f)) return;
     a = fxd_box(&f, f.page, 20.0f, 20.0f, 40.0f, 40.0f, K_RED);
     td.width = 2u;
@@ -1963,12 +2111,15 @@ LNV_TEST_SUITE(ui_effects) = {
     {"ui.effects.builtin_themes", test_builtin_themes},
     {"ui.effects.draw_order", test_draw_order},
     {"ui.effects.draw_class_default", test_draw_class_default},
+    {"ui.effects.draw_without_filters", test_draw_without_filters},
     {"ui.effects.draw_unused", test_draw_unused},
     {"ui.effects.draw_filter", test_draw_filter},
     {"ui.effects.draw_depth", test_draw_depth},
     {"ui.effects.draw_backdrop", test_draw_backdrop},
     {"ui.effects.draw_card", test_draw_card},
     {"ui.effects.draw_own_cards", test_draw_own_cards},
+    {"ui.effects.draw_palette_corners", test_draw_palette_corners},
+    {"ui.effects.draw_depth_of_widgets", test_draw_depth_of_widgets},
     {"ui.effects.draw_lut", test_draw_lut},
 };
 LNV_TEST_SUITE_COUNT(ui_effects);

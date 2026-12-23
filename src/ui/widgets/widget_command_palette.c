@@ -1604,9 +1604,6 @@ static void lnv_wcp_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     memset(&bs, 0, sizeof(bs));
     bs.width = 1.0f;
     bs.align = LNV_STROKE_INSIDE;
-    if (radii.top_left + radii.top_right + radii.bottom_right + radii.bottom_left <= 0.0f) {
-        radii = lnv_corner_radii(8.0f);     /* a theme that says nothing about it */
-    }
     lnv_canvas_fill_rounded_rect(canvas, bounds, radii, &p_bg);
     lnv_canvas_stroke_rounded_rect(canvas, bounds, radii, &bs, &p_border);
     lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(bounds.x + 1.0f, bounds.y + LNV_WCP_SEARCH_H,

@@ -359,12 +359,15 @@ const LnvWidgetClassDesc lnv_meta_widget_combo_box_ = {
     NULL, 0u, 0u
 };
 
+static const LnvPropertyDesc lnv_meta_command_palette_props_[] = {
+    { "cornerRadius", LNV_VALUE_CORNER_RADII, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_RADII_(8.0f, 8.0f, 8.0f, 8.0f), NULL, 0u, -INFINITY, INFINITY },
+};
 const LnvWidgetClassDesc lnv_meta_widget_command_palette_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "CommandPalette",
     "Control",
     LNV_CONTENT_MULTIPLE,
-    NULL, 0u,
+    lnv_meta_command_palette_props_, 1u,
     NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_DIALOG,
