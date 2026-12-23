@@ -43,10 +43,10 @@
 
 核心文件的改动：`ui_events.c` 点击不抢焦点的名单、窗口失焦时通知菜单栏、原生编辑角色排队（约 20 行）；`ui_popup.c` 里菜单栏下拉的对齐和限高；`ui_internal.h` 两个字段。
 
-## 验证（2026-12-23，本地）
+## 验证（2026-12-23，本地，已合并 main `0927f5cfa`）
 
-- Windows（MSVC，Debug）：`lnv_ui_tests`、`lnv_app_tests`、`lnv_all_cpp_unity`、`lnv_amal_full` 编译通过；全部界面组通过，其中 `ui.workbench` 117 个；`app.menu.` 3 个通过。Windows 上没有跑需要窗口的应用测试。
-- Linux（Clang，ASan+UBSan，lavapipe）：全部界面组通过（381 个，`ui.workbench` 117 个）；`app.menu.` 3 个和 `conformance.app.menu.` 12 个在 Xvfb 下通过；`conformance.app.` 全部 48 个通过。审查者的探针改成现在的推送时机后重跑，除“32 个顶层菜单”一条外都符合预期，那一条见下。
+- Windows（MSVC，Debug）：`lnv_ui_tests`、`lnv_app_tests`、`lnv_all_cpp_unity`、`lnv_amal_full`、`lnv_amal_full_cpp` 编译通过；全部界面组通过，其中 `ui.workbench` 117 个；`app.menu.` 3 个通过。Windows 上没有跑需要窗口的应用测试。
+- Linux（Clang，ASan+UBSan，lavapipe）：全部界面组通过（403 个，`ui.workbench` 117 个）；`app.menu.` 3 个和 `conformance.app.menu.` 12 个在 Xvfb 下通过；`conformance.app.` 全部 48 个通过。审查者的探针改成现在的推送时机后重跑，除“32 个顶层菜单”一条外都符合预期，那一条见下。
 - GCC `-O2 -Wall -Wextra -Wshadow -Wnull-dereference -Werror`：界面源码和测试没有警告。
 - `check_repo.py`、`check_abi.py --check`、`known_issues.py check` 通过。
 - 改坏实验：108 处，全部被发现。其中 53 处是审查用过的（当时发现 19 处），55 处针对新代码，包括 M11 的三种释放后使用，都由 ASan 报出。第一遍漏掉 6 处，补了检查后重做。菜单栏被释放（M11 的第一种）有两层保护，去掉一层看不出来，算的是两层都去掉。另有 1 处改了不影响行为，不计入。
