@@ -861,9 +861,11 @@ typedef struct MacAtDecImpl_ {
     AudioFileID    af;
     ExtAudioFileRef ext;
     uint32_t       bytes_per_frame;
+    uint64_t       file_rate;         /* what ExtAudioFileSeek counts in */
     uint64_t       delay;             /* frames of the track before the first one that is played */
     uint64_t       max_output_frames; /* 0 = unlimited */
     uint64_t       emitted_frames;
+    bool           at_end;            /* nothing more until the next jump */
 } MacAtDecImpl_;
 
 static OSStatus mac_af_read_(void *inClientData, SInt64 inPosition, UInt32 requestCount,
@@ -894,6 +896,7 @@ static LnvResult mac_at_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
     OSStatus st;
 
     *out_read = 0u;
+    if (imp->at_end) return LNV_OK;
     if (imp->max_output_frames > 0u) {
         if (imp->emitted_frames >= imp->max_output_frames) return LNV_OK;
         if ((uint64_t)want > imp->max_output_frames - imp->emitted_frames) {
@@ -912,17 +915,35 @@ static LnvResult mac_at_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
     return LNV_OK;
 }
 
+/* Go to a frame of what is played. */
+static LnvResult mac_at_go_(const LnvMediaAudioDecoder *dec, MacAtDecImpl_ *imp, uint64_t frame)
+{
+    uint64_t pos = 0u;
+    OSStatus st;
+    if (!lnv_media_mul_div_u64_(frame + imp->delay, imp->file_rate, dec->native_spec.sample_rate, &pos) ||
+        pos > (uint64_t)INT64_MAX) pos = (uint64_t)INT64_MAX;
+    st = ExtAudioFileSeek(imp->ext, (SInt64)pos);
+    /* Behind the end, if the file says that more is to be left out than there is. */
+    imp->at_end = st == kExtAudioFileError_InvalidSeek;
+    return st == noErr || imp->at_end ? LNV_OK : LNV_ERR_IO;
+}
+
 static LnvResult mac_at_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
                               LnvMediaSeekMode mode, uint64_t *out_actual)
 {
     MacAtDecImpl_ *imp = (MacAtDecImpl_ *)dec->impl;
     uint64_t total = lnv_media_sound_frames_(dec->source);
-    OSStatus st;
     (void)mode;
-    if (total > 0u && target_frame > total) target_frame = total;
-    if (target_frame > (uint64_t)INT64_MAX - imp->delay) target_frame = (uint64_t)INT64_MAX - imp->delay;
-    st = ExtAudioFileSeek(imp->ext, (SInt64)(target_frame + imp->delay));
-    if (st != noErr) return LNV_ERR_IO;
+    if (total > 0u && target_frame >= total) {
+        /* The last packet can hold more than what the track says. */
+        target_frame = total;
+        imp->at_end = true;
+    } else {
+        LnvResult r;
+        if (target_frame > (uint64_t)INT64_MAX - imp->delay) target_frame = (uint64_t)INT64_MAX - imp->delay;
+        r = mac_at_go_(dec, imp, target_frame);
+        if (r != LNV_OK) return r;
+    }
     imp->emitted_frames = target_frame;
     if (out_actual != NULL) *out_actual = target_frame;
     return LNV_OK;
@@ -1194,6 +1215,7 @@ win_fail:
 #elif defined(LNV_MEDIA_HAS_PLATFORM) && defined(__APPLE__)
     MacAtDecImpl_ *imp = (MacAtDecImpl_ *)lnv_alloc(dec->alloc, sizeof(*imp), LNV_ALIGNOF(MacAtDecImpl_));
     AudioStreamBasicDescription asbd;
+    UInt32 asbd_size = sizeof(asbd);
     OSStatus st;
     if (imp == NULL) return LNV_ERR_OUT_OF_MEMORY;
     memset(imp, 0, sizeof(*imp));
@@ -1209,7 +1231,7 @@ win_fail:
     }
     if (!dec->source->is_adts_aac) {
         /* All the frames of the track, please, and we leave out what the file says (KI-372). Without this, AudioToolbox
-         * goes by iTunSMPB, or without that and an edit list by 2112 frames that encoders are used to adding. */
+         * goes by the edit list, or without one leaves out 2112 frames, which is what many encoders add. */
         AudioFilePacketTableInfo all;
         memset(&all, 0, sizeof(all)); /* no valid frames: leave their number as it is */
         st = ExtAudioFileSetProperty(imp->ext, kExtAudioFileProperty_PacketTable, sizeof(all), &all);
@@ -1218,6 +1240,11 @@ win_fail:
             return LNV_ERR_UNSUPPORTED;
         }
     }
+    /* For HE-AAC it can be another one than in the header of the track, by a factor of two. */
+    imp->file_rate = dec->native_spec.sample_rate;
+    memset(&asbd, 0, sizeof(asbd));
+    st = ExtAudioFileGetProperty(imp->ext, kExtAudioFileProperty_FileDataFormat, &asbd_size, &asbd);
+    if (st == noErr && asbd.mSampleRate >= 1.0 && asbd.mSampleRate <= 1.0e7) imp->file_rate = (uint64_t)asbd.mSampleRate;
     memset(&asbd, 0, sizeof(asbd));
     asbd.mSampleRate = (Float64)dec->output_spec.sample_rate;
     asbd.mFormatID = kAudioFormatLinearPCM;
@@ -1239,7 +1266,7 @@ win_fail:
         imp->delay = dec->source->mp4_info.encoder_delay;
         imp->max_output_frames = dec->source->mp4_info.original_samples;
     }
-    if (imp->delay > 0u && ExtAudioFileSeek(imp->ext, (SInt64)imp->delay) != noErr) {
+    if (imp->delay > 0u && mac_at_go_(dec, imp, 0u) != LNV_OK) {
         mac_at_free_(dec->alloc, imp);
         return LNV_ERR_IO;
     }

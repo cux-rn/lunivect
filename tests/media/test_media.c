@@ -3427,6 +3427,18 @@ static int64_t fl_size_(void *user) { return (int64_t)((FlakyReader_ *)user)->si
 
 static size_t oa_mp4_set_blank_(uint8_t *f, size_t size, uint32_t movie_rate, uint32_t empty, uint32_t length, uint32_t start);
 
+/* As many frames as asked for, or up to the end or an error. */
+static LnvResult oa_read_all_(LnvMediaAudioDecoder *dec, float *pcm, uint32_t frames)
+{
+    uint32_t at = 0u, got = 1u;
+    while (at < frames && got > 0u) {
+        const LnvResult r = lnv_media_audio_decoder_read_frames(dec, pcm + at, frames - at, &got);
+        if (r != LNV_OK) return r;
+        at += got;
+    }
+    return LNV_OK;
+}
+
 /* `blank`: that much silence before the sound. Every other jump goes into it. */
 static void oa_failing_read_(uint32_t blank)
 {
@@ -3455,7 +3467,8 @@ static void oa_failing_read_(uint32_t blank)
     if (r == LNV_ERR_UNSUPPORTED) {
         printf("  SKIP: no AAC decoder on this system\n");
     } else {
-        float want[1024], pcm[1024];
+        float want[1024], pcm[4096];
+        const uint32_t beyond = blank > 0u ? blank - blank / 2u + 1024u : 1024u; /* the silence is heard without reading */
         uint32_t got = 0u, failed = 0u, first, second;
         LnvMediaAudioDecoder *dec;
         LNV_CHECK_EQ_INT(r, LNV_OK);
@@ -3474,7 +3487,8 @@ static void oa_failing_read_(uint32_t blank)
             dec = oa_f32_decoder_(src);
             f.until_failure = n;
             seek = lnv_media_audio_decoder_seek(dec, to, LNV_MEDIA_SEEK_EXACT, NULL);
-            read = lnv_media_audio_decoder_read_frames(dec, pcm, 1024u, &got);
+            LNV_CHECK(beyond <= 4096u);
+            read = oa_read_all_(dec, pcm, beyond);
             LNV_CHECK(seek == LNV_OK || seek == LNV_ERR_IO);
             LNV_CHECK(read == LNV_OK || read == LNV_ERR_IO);
             if (seek != LNV_OK) LNV_CHECK_EQ_INT(read, LNV_ERR_IO); /* not the sound of another place */
@@ -3489,14 +3503,13 @@ static void oa_failing_read_(uint32_t blank)
             LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, blank + 30000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
             LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 1024u, &got), LNV_OK);
             LNV_CHECK_EQ_INT(got, 1024u);
-            LNV_CHECK(memcmp(pcm, want, sizeof(pcm)) == 0);
+            LNV_CHECK(memcmp(pcm, want, sizeof(want)) == 0);
             lnv_media_audio_decoder_destroy(dec);
         }
-        LNV_CHECK(n < 200u && (n > 0u || blank > 0u)); /* the silence can be heard without reading anything */
+        LNV_CHECK(n > 0u && n < 200u);
+        LNV_CHECK(failed > 0u);
 #if defined(_WIN32)
-        LNV_CHECK(failed > 0u && first >= second + 2u);
-#else
-        LNV_UNUSED(failed);
+        LNV_CHECK(first >= second + 2u);
 #endif
         lnv_media_source_destroy(src);
     }
@@ -3772,6 +3785,62 @@ static size_t oa_mp4_add_itunsmpb_(uint8_t *f, size_t size, uint32_t delay, uint
     qa_wr_be32_(item, (uint32_t)(p - item));
     qa_wr_be32_(f + moov, (uint32_t)(oa_box_size_(f, moov) + (size_t)(p - udta)));
     return (size_t)(p - f);
+}
+
+/* AAC without an edit list. The system must neither leave out what it thinks the encoder has added, nor give more at the
+ * end than the track says. */
+static void test_media_m4a_without_edit_list(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t n, i;
+    for (n = 0u; n < 3u; n++) {
+        const uint32_t delay = n == 1u ? 1024u : n == 2u ? 60000u : 0u; /* in iTunSMPB; the last is more than there is */
+        const int failed = lnv_test_current_failed();
+        size_t sz = 0u;
+        uint8_t *file = oa_load_fixture_("chirp_aac_44100.m4a", &sz);
+        const OaMp4Boxes_ b = oa_mp4_boxes_(file, sz);
+        LnvMediaSource *src = NULL;
+        if (n == 0u) qa_wr_be32_(file + b.mdhd + 24u, 45480u); /* the last packet is not full */
+        else sz = oa_mp4_add_itunsmpb_(file, sz, delay, 0u, OA_M4A_FRAMES);
+        memcpy(file + b.edts + 4u, "free", 4u);
+        if (oa_open_m4a_(ctx, file, sz, &src)) {
+            LnvMediaAudioTrackInfo ti;
+            LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+            OaDecoded_ all = oa_decode_f32_(dec, 1u);
+            const uint32_t total = n == 0u ? 45480u : OA_M4A_FRAMES;
+            uint64_t actual = 0u;
+            float pcm[64];
+            uint32_t got = 1u;
+            LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+            LNV_CHECK_EQ_U64(ti.total_frames, total);
+            LNV_CHECK_EQ_INT(all.end, LNV_OK);
+            if (n == 0u) LNV_CHECK(all.frames >= total && all.frames < total + 1024u);
+            else LNV_CHECK_EQ_U64(all.frames, n == 1u ? total : 0u);
+            for (i = 4096u; n < 2u && i < 40000u && i < all.frames; i++) { /* the sound itself starts at 1024 */
+                const float want = oa_sweep_((uint64_t)i + delay - 1024u);
+                if (fabsf(all.pcm[i] - want) > 0.02f) {
+                    printf("  frame %u\n", (unsigned)i);
+                    LNV_CHECK_NEAR(all.pcm[i], want, 0.02);
+                    break;
+                }
+            }
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, UINT64_MAX, LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+            LNV_CHECK_EQ_U64(actual, total);
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 64u, &got), LNV_OK);
+            LNV_CHECK_EQ_INT(got, 0u);
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 20000u, LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+            LNV_CHECK_EQ_U64(actual, 20000u);
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 64u, &got), LNV_OK);
+            LNV_CHECK_EQ_INT(got, n < 2u ? 64u : 0u);
+            for (i = 0u; i < got && 20000u + i < all.frames; i++) LNV_CHECK_NEAR(pcm[i], all.pcm[20000u + i], 1.0e-4);
+            free(all.pcm);
+            lnv_media_audio_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+        }
+        if (lnv_test_current_failed() != failed) printf("  in case %u\n", (unsigned)n);
+        free(file);
+    }
+    lnv_context_destroy(ctx);
 }
 
 /* KI-324. The sound of a track begins later than the file: until then there is silence, and positions count it. */
@@ -4652,6 +4721,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.m4a_seek_with_a_failing_read", test_media_m4a_seek_with_a_failing_read },
     { "media.decode.m4a_seek_past_end", test_media_m4a_seek_past_end },
     { "media.decode.m4a_edit_list_range", test_media_m4a_edit_list_range },
+    { "media.decode.m4a_without_edit_list", test_media_m4a_without_edit_list },
     { "media.decode.m4a_blank_at_the_start", test_media_m4a_blank_at_the_start },
     { "media.decode.m4a_blank_without_end", test_media_m4a_blank_without_end },
     { "media.decode.m4a_long_blank", test_media_m4a_long_blank },
