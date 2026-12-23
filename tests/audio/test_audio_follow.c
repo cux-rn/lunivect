@@ -1315,6 +1315,79 @@ static void test_follow_and_device_change(void)
     }
 }
 
+static void fw_send_follow_(Fw_ *w, LnvAudioStream next, LnvAudioStream prev)
+{
+    LnvAudioCmd_ cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = LNV_AUDIO_CMD_FOLLOW;
+    cmd.target_id = next.id;
+    cmd.other_id = prev.id;
+    cmd.u64_arg = UINT64_MAX;
+    LNV_CHECK(lnv_spsc_ring_push(&w->out->cmd_ring, &cmd));
+}
+
+/* As many streams as there can be, the last one made plays first, several of them in one block. */
+static void test_follow_all_streams(void)
+{
+    LnvAudioStream s[LNV_AUDIO_MAX_STREAMS];
+    uint32_t i, block;
+    for (block = 64u; block <= 1024u; block *= 4u) {
+        Fw_ w;
+        LNV_REQUIRE(fw_open_(&w, 48000u, LNV_AUDIO_MODE_STANDARD));
+        for (i = 0u; i < LNV_AUDIO_MAX_STREAMS; i++) {
+            LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+            sd.source_spec.sample_rate = 48000u;
+            sd.ring_capacity_frames = 1024u;
+            LNV_CHECK_EQ_INT(lnv_audio_stream_create(w.out, &sd, &s[i]), LNV_OK);
+            fw_write_codes_(&w, s[i], 1u + i % 8u, 2u, i * 100u, 100u);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(w.out, s[i]), LNV_OK);
+        }
+        for (i = 0u; i + 1u < LNV_AUDIO_MAX_STREAMS; i++) LNV_CHECK_EQ_INT(lnv_audio_stream_follow(w.out, s[i], s[i + 1u], NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(w.out, s[LNV_AUDIO_MAX_STREAMS - 1u]), LNV_OK);
+        fw_render_(&w, block, (LNV_AUDIO_MAX_STREAMS * 100u + 500u) / block + 1u);
+        for (i = 0u; i < LNV_AUDIO_MAX_STREAMS && !lnv_test_current_failed(); i++) {
+            uint32_t k = LNV_AUDIO_MAX_STREAMS - 1u - i;
+            LNV_CHECK(fw_is_codes_(&w, i * 100u, 1u + k % 8u, 2u, k * 100u, 100u));
+        }
+        LNV_CHECK_EQ_INT(w.ended_n, LNV_AUDIO_MAX_STREAMS);
+        fw_close_(&w);
+    }
+}
+
+/* What the call refuses, sent past it: two streams that wait for each other, and two that wait for the same one, which
+ * can also be while the graph still has a stream that was destroyed. No block hangs, the others play on, and a stop
+ * puts it right. */
+static void test_follow_order_that_is_refused(void)
+{
+    LnvAudioStream a, b, p, q;
+    Fw_ w;
+    LNV_REQUIRE(fw_open_(&w, 48000u, LNV_AUDIO_MODE_STANDARD));
+    a = fw_stream_(&w, 48000u, 2u);
+    b = fw_stream_(&w, 48000u, 2u);
+    p = fw_stream_(&w, 48000u, 2u);
+    q = fw_stream_(&w, 48000u, 2u);
+    fw_write_codes_(&w, a, 1u, 2u, 0u, 2000u);
+    fw_write_codes_(&w, b, 2u, 2u, 0u, 2000u);
+    fw_write_codes_(&w, p, 3u, 2u, 0u, 2000u);
+    fw_send_follow_(&w, a, b);
+    fw_send_follow_(&w, b, a);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(w.out, p), LNV_OK);
+    fw_render_(&w, 100u, 5u);
+    LNV_CHECK(fw_is_codes_(&w, 0u, 3u, 2u, 0u, 500u));
+    LNV_CHECK_EQ_INT(lnv_audio_stream_stop(w.out, a), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_stop(w.out, b), LNV_OK);
+    /* `q` and `a` after `p`: the last one told is the one that begins. */
+    fw_write_codes_(&w, a, 1u, 2u, 0u, 2000u);
+    fw_write_codes_(&w, q, 4u, 2u, 0u, 2000u);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(w.out, p), LNV_OK);
+    fw_send_follow_(&w, q, p);
+    fw_send_follow_(&w, a, p);
+    fw_render_(&w, 100u, 20u);
+    LNV_CHECK(fw_is_codes_(&w, 500u, 3u, 2u, 500u, 1500u));
+    LNV_CHECK(fw_is_codes_(&w, 2000u, 1u, 2u, 0u, 500u));
+    fw_close_(&w);
+}
+
 /* ==== Random operations: what the tests share ================================================== */
 
 #define FM_N 5u
@@ -1998,6 +2071,8 @@ LNV_TEST_SUITE(audio_follow) = {
     { "audio.follow.seam_every_frame", test_follow_seam_every_frame },
     { "audio.follow.other_formats", test_follow_other_formats },
     { "audio.follow.chain", test_follow_chain },
+    { "audio.follow.all_streams", test_follow_all_streams },
+    { "audio.follow.order_that_is_refused", test_follow_order_that_is_refused },
     { "audio.follow.back_and_forth", test_follow_back_and_forth },
     { "audio.follow.curves", test_follow_curves },
     { "audio.follow.loudness", test_follow_loudness },

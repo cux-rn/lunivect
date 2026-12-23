@@ -384,6 +384,7 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
                 s->rt_follow_out.len_ns = 0.0;
                 s->rt_follow_over = false;
                 s->rt_follow_prev = cmd.other_id;
+                s->rt_follow_at = UINT32_MAX;
                 s->rt_follow_frame = cmd.u64_arg;
                 s->rt_follow_overlap_ns = cmd.i64_arg;
                 s->rt_follow_curve = cmd.u32_arg;
@@ -938,6 +939,7 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
 
     if (s->rt_follow_prev != 0u) {
         uint32_t at = s->rt_follow_at;
+        s->rt_follow_at = UINT32_MAX; /* to be told anew in every block */
         if (lnv_rt_find_stream_(snap, s->rt_follow_prev) == NULL) {
             lnv_rt_unfollow_(s);
         } else if (at != UINT32_MAX) {
@@ -1246,6 +1248,36 @@ done:
     if (bus_buf != NULL) lnv_rt_mix_cut_(s, bus_buf, chunk_frames, dev_ch, ramp_frames, last_frame);
 }
 
+/* The streams of `waiting` (bits of snap->streams), each after the one it waits for, whose own word on that is taken
+ * and not the hint of the other side. All of them come up once, unless they wait for each other in a ring, which the
+ * owner refuses: those stay silent. */
+static void lnv_rt_render_waiting_(LnvAudioOutput *output, const LnvAudioGraphSnapshot_ *snap, uint64_t waiting,
+                                   uint32_t chunk_frames, uint64_t device_frame_start, float ramp_frames)
+{
+    uint8_t order[LNV_AUDIO_MAX_STREAMS];
+    uint8_t first[LNV_AUDIO_MAX_STREAMS] = { 0u }; /* what waits for a stream: index + 1, */
+    uint8_t other[LNV_AUDIO_MAX_STREAMS];          /* and what waits for the same one */
+    uint32_t count = 0u;
+    uint32_t i;
+    uint32_t k;
+    for (i = 0u; i < snap->stream_count; i++) {
+        if (((waiting >> i) & 1u) == 0u) continue;
+        for (k = 0u; k < snap->stream_count; k++) {
+            if (snap->streams[k] != NULL && snap->streams[k]->handle_id == snap->streams[i]->rt_follow_prev) break;
+        }
+        if (k < snap->stream_count && ((waiting >> k) & 1u) != 0u) {
+            other[i] = first[k];
+            first[k] = (uint8_t)(i + 1u);
+        } else {
+            order[count++] = (uint8_t)i;
+        }
+    }
+    for (i = 0u; i < count; i++) {
+        lnv_rt_render_stream_(output, snap, order[i], chunk_frames, device_frame_start, ramp_frames);
+        for (k = first[order[i]]; k != 0u; k = other[k - 1u]) order[count++] = (uint8_t)(k - 1u);
+    }
+}
+
 static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
                                        const LnvAudioGraphSnapshot_ *snap,
                                        unsigned char *dst_bytes,
@@ -1277,20 +1309,7 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
         if (snap->streams[i]->rt_follow_prev != 0u) waiting |= (uint64_t)1u << i;
         else lnv_rt_render_stream_(output, snap, i, chunk_frames, device_frame_start, ramp_frames);
     }
-    while (waiting != 0u) {
-        uint64_t before = waiting;
-        for (i = 0u; i < snap->stream_count; i++) {
-            uint32_t k;
-            if (((waiting >> i) & 1u) == 0u) continue;
-            for (k = 0u; k < snap->stream_count; k++) {
-                if (((waiting >> k) & 1u) != 0u && snap->streams[k]->handle_id == snap->streams[i]->rt_follow_prev) break;
-            }
-            if (k < snap->stream_count) continue;
-            waiting &= ~((uint64_t)1u << i);
-            lnv_rt_render_stream_(output, snap, i, chunk_frames, device_frame_start, ramp_frames);
-        }
-        if (waiting == before) break; /* streams that wait for each other in a ring: the owner refuses that */
-    }
+    if (waiting != 0u) lnv_rt_render_waiting_(output, snap, waiting, chunk_frames, device_frame_start, ramp_frames);
 
     /* 3. Process buses in topological child -> parent order (master bus 0 is always last). */
     for (i = 0u; i < snap->bus_count; i++) {
