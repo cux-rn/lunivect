@@ -38,6 +38,7 @@
     "columnGap",
     "columns",
     "command",
+    "contentInsets",
     "cornerRadius",
     "crossAlign",
     "cursor",
@@ -622,6 +623,21 @@
       "animatable": false,
       "affects": [
         "semantics"
+      ]
+    },
+    "contentInsets": {
+      "id": 151,
+      "owner": "ListView",
+      "type": "Thickness",
+      "default": 0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
       ]
     },
     "cornerRadius": {

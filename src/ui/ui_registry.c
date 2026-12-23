@@ -202,6 +202,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"allowClose", LNV_PROP_ALLOW_CLOSE},
     {"smoothScroll", LNV_PROP_SMOOTH_SCROLL},
     {"scrollBarStyle", LNV_PROP_SCROLL_BAR_STYLE},
+    {"contentInsets", LNV_PROP_CONTENT_INSETS},
     {"allowFloating", LNV_PROP_ALLOW_FLOATING},
     {"tabBarHeight", LNV_PROP_TAB_BAR_HEIGHT},
     {"displayMode", LNV_PROP_DISPLAY_MODE},

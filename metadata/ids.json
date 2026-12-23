@@ -194,7 +194,7 @@
     "overflowEnabled": 146,
     "smoothScroll": 149,
     "scrollBarStyle": 150,
-    "smoothScroll": 149
+    "contentInsets": 151
   },
   "events": {
     "onChange": 256,
