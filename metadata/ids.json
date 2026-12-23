@@ -196,7 +196,11 @@
     "autoHideOnNativeAppMenu": 147,
     "showMnemonics": 148,
     "smoothScroll": 149,
-    "scrollBarStyle": 150
+    "scrollBarStyle": 150,
+    "contentInsets": 151,
+    "minTileExtent": 152,
+    "crossGap": 153,
+    "tileAspect": 154
   },
   "events": {
     "onChange": 256,

@@ -1,6 +1,6 @@
 # RFC-0036 · `LnvMediaPlayer` 的播放队列：无缝接歌、交叉淡化、曲目片段与直通输出
 
-- **状态**：Draft（2026-12-23，Claude）
+- **状态**：Accepted（2026-12-23，Claude，负责人授权决定技术方向）
 - **任务**：`T5-OPUS-P`
 - **关联文档**：`RFC-0012`（音频引擎）、`RFC-0013`（解码与供流器）、`RFC-0019`（播放器）、`docs/architecture/08-threading.md`、`KI-310`
 
@@ -78,9 +78,9 @@ LnvResult lnv_media_player_clear_next(LnvMediaPlayer *player);
 `LnvMediaPlayerEvent` 和 `LnvMediaPosition` 各增加一个 `uint64_t item_id`。
 
 - `ITEM_STARTED` 在下一首**被听到**时发出，不是在解码时；有重叠时是重叠的开始。`generation` 同时加一。
-- **所有权**：播放器借用 `source`，直到 `ITEM_RELEASED` 被取走，或 `close`、`destroy` 返回。
+- **所有权**：播放器借用 `source`，直到 `ITEM_RELEASED` 被取走，或 `open`、`open_item`、`close`、`destroy` 返回。这四个函数和现在一样先停下工作线程，返回后不再使用之前的任何一个 `source`，所以**不为它们发 `ITEM_RELEASED`**，还没有取走的也一并丢掉。
 - 事件队列满时会丢最早的事件，`ITEM_RELEASED` 不能丢：它另外存放，上限 4 个；存满时 `queue_next` 返回 `LNV_ERR_BUSY`。
-- 每个被接受的项目恰好得到一次 `ITEM_RELEASED`，包括失败、被 `clear_next` 取消和被 `open_item` 替换的。`close` 和 `destroy` 不发。
+- 其他情况下，每个被 `queue_next` 接受的项目恰好得到一次 `ITEM_RELEASED`：正常放完、打不开、被 `clear_next` 取消。用 `open_item` 打开的项目，在接到下一首之后同样得到一次。
 
 ### 3.4 定位、暂停、变速
 
@@ -164,7 +164,7 @@ LnvResult lnv_audio_stream_follow(LnvAudioOutput *output, LnvAudioStream next, L
 2. 重叠：等功率曲线下，两段不相关噪声的功率变化不超过 0.5 dB；线性曲线下同一段信号的电平不变。
 3. 时机：在结尾前 5 s、300 ms、50 ms、1 ms 排队和取消；要么完整接上，要么返回错误，没有第三种结果。
 4. 定位：结尾前 300 ms 内、重叠期间、接歌之后立即定位。
-5. 事件：上面每种情况里，每个 `item_id` 恰好一次 `ITEM_RELEASED`；事件队列塞满时也一样。
+5. 事件：上面每种情况里，每个 `item_id` 恰好一次 `ITEM_RELEASED`，被 `open_item`、`close` 结束的一次也没有；事件队列塞满时也一样。
 6. `BITPERFECT`：离线整数输出与源文件逐字节相同，跨过接缝也相同。
 7. 换输出：播放、暂停、缓冲、重叠期间各换一次；位置误差不超过一个设备周期。
 8. 混音回调 0 次分配（`lnv_audio_rt_probe`）；TSan 下边播边排队、取消、定位、换输出。

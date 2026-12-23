@@ -1354,7 +1354,7 @@ static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, const LnvEven
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
         if (cn == NULL) break;
         if (cn->widget_id == LNV_WIDGET_SCROLL_VIEW) {
-            LnvVec2 wheel = lnv_uiev_wheel_delta_(ev, lnv_vec2(cn->layout.bounds.w, cn->layout.bounds.h));
+            LnvVec2 wheel = lnv_uiev_wheel_delta_(ev, lnv_uiscroll_wheel_view_(ui, cn));
             if (lnv_uiscroll_add_(ui, cur_h, wheel, ev)) return;
         }
         cur_h = cn->parent;

@@ -465,10 +465,14 @@ static const LnvPropertyDesc lnv_meta_list_view_props_[] = {
     { "estimatedItemExtent", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(32.0f), NULL, 0u, 1.0f, INFINITY },
     { "overscan", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
     { "gap", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
+    { "minTileExtent", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
+    { "crossGap", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
+    { "tileAspect", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
     { "selectionMode", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(1u), lnv_meta_list_view_selection_mode_vals_, 3u, -INFINITY, INFINITY },
     { "scrollOffset", LNV_VALUE_POINT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_POINT_(0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "scrollBarVisibility", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_list_view_scroll_bar_visibility_vals_, 3u, -INFINITY, INFINITY },
     { "scrollBarStyle", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_list_view_scroll_bar_style_vals_, 3u, -INFINITY, INFINITY },
+    { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
 static const LnvEventDesc lnv_meta_list_view_events_[] = {
@@ -481,7 +485,7 @@ const LnvWidgetClassDesc lnv_meta_widget_list_view_ = {
     "ListView",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_list_view_props_, 10u,
+    lnv_meta_list_view_props_, 14u,
     lnv_meta_list_view_events_, 3u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_LIST,
@@ -591,6 +595,7 @@ static const LnvPropertyDesc lnv_meta_property_grid_props_[] = {
     { "scrollOffset", LNV_VALUE_POINT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_POINT_(0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "scrollBarVisibility", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_property_grid_scroll_bar_visibility_vals_, 3u, -INFINITY, INFINITY },
     { "scrollBarStyle", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_property_grid_scroll_bar_style_vals_, 3u, -INFINITY, INFINITY },
+    { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
 static const LnvEventDesc lnv_meta_property_grid_events_[] = {
@@ -601,7 +606,7 @@ const LnvWidgetClassDesc lnv_meta_widget_property_grid_ = {
     "PropertyGrid",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_property_grid_props_, 8u,
+    lnv_meta_property_grid_props_, 9u,
     lnv_meta_property_grid_events_, 1u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_TABLE,
@@ -691,6 +696,7 @@ static const LnvPropertyDesc lnv_meta_scroll_view_props_[] = {
     { "scrollY", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(1u), lnv_meta_scroll_view_scroll_y_vals_, 3u, -INFINITY, INFINITY },
     { "scrollOffset", LNV_VALUE_POINT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_POINT_(0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "scrollBarStyle", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_scroll_view_scroll_bar_style_vals_, 3u, -INFINITY, INFINITY },
+    { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
 static const LnvEventDesc lnv_meta_scroll_view_events_[] = {
@@ -701,7 +707,7 @@ const LnvWidgetClassDesc lnv_meta_widget_scroll_view_ = {
     "ScrollView",
     "Control",
     LNV_CONTENT_SINGLE,
-    lnv_meta_scroll_view_props_, 5u,
+    lnv_meta_scroll_view_props_, 6u,
     lnv_meta_scroll_view_events_, 1u,
     0u,
     LNV_ROLE_SCROLL_VIEW,
@@ -873,6 +879,7 @@ static const LnvPropertyDesc lnv_meta_table_view_props_[] = {
     { "scrollOffset", LNV_VALUE_POINT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_POINT_(0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "scrollBarVisibility", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_table_view_scroll_bar_visibility_vals_, 3u, -INFINITY, INFINITY },
     { "scrollBarStyle", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_table_view_scroll_bar_style_vals_, 3u, -INFINITY, INFINITY },
+    { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
 static const LnvEventDesc lnv_meta_table_view_events_[] = {
@@ -887,7 +894,7 @@ const LnvWidgetClassDesc lnv_meta_widget_table_view_ = {
     "TableView",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_table_view_props_, 8u,
+    lnv_meta_table_view_props_, 9u,
     lnv_meta_table_view_events_, 5u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_TABLE,
@@ -935,6 +942,7 @@ static const LnvPropertyDesc lnv_meta_text_area_props_[] = {
     { "maxVisibleLines", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_BINDABLE, LNV_VAL_INT32_(0), NULL, 0u, 0.0f, INFINITY },
     { "scrollBarVisibility", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_text_area_scroll_bar_visibility_vals_, 3u, -INFINITY, INFINITY },
     { "scrollBarStyle", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_text_area_scroll_bar_style_vals_, 3u, -INFINITY, INFINITY },
+    { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
 static const LnvEventDesc lnv_meta_text_area_events_[] = {
@@ -947,7 +955,7 @@ const LnvWidgetClassDesc lnv_meta_widget_text_area_ = {
     "TextArea",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_text_area_props_, 13u,
+    lnv_meta_text_area_props_, 14u,
     lnv_meta_text_area_events_, 3u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED | LNV_STATE_INVALID,
     LNV_ROLE_TEXT_AREA,
@@ -1049,6 +1057,7 @@ static const LnvPropertyDesc lnv_meta_tree_view_props_[] = {
     { "scrollOffset", LNV_VALUE_POINT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_POINT_(0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "scrollBarVisibility", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_tree_view_scroll_bar_visibility_vals_, 3u, -INFINITY, INFINITY },
     { "scrollBarStyle", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_tree_view_scroll_bar_style_vals_, 3u, -INFINITY, INFINITY },
+    { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
 static const LnvEventDesc lnv_meta_tree_view_events_[] = {
@@ -1061,7 +1070,7 @@ const LnvWidgetClassDesc lnv_meta_widget_tree_view_ = {
     "TreeView",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_tree_view_props_, 7u,
+    lnv_meta_tree_view_props_, 8u,
     lnv_meta_tree_view_events_, 3u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_TREE,

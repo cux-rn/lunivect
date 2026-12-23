@@ -725,6 +725,43 @@ static void test_list_arrives_at_smaller_rows(void)
     }
 }
 
+/* A jump far away, to rows that have not been measured: the list is where it was sent to, not further down by as much as
+ * the rows there turn out to be higher. */
+static void test_list_jumps_far(void)
+{
+    ScListRig_ l;
+    LnvValue v;
+    uint32_t from;
+    for (from = 0u; from < 2u; ++from) {
+        LNV_REQUIRE(sc_list_open_(&l, 2000u, 32.0f, 0.0f)); /* it has a border of 1 */
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(l.g.ui, l.list, 1000u, LNV_LIST_SCROLL_START, false));
+        (void)sc_settle_(&l.g, SC_FRAME_60);
+        if (from == 1u) { /* and from there to a place where no row is known yet */
+            float at, y = 32.0f * 400.0f + 5.0f, bottom = 1.0f;
+            uint32_t i;
+            LNV_CHECK_OK(sc_offset_(&l.g, l.list, 0.0f, y));
+            (void)sc_settle_(&l.g, SC_FRAME_60);
+            LNV_CHECK_OK(lnv_node_get(l.g.ui, l.list, LNV_PROP_SCROLL_OFFSET, &v));
+            LNV_CHECK_NEAR(v.u.vec2.y, y, 0.0f);
+            for (i = 380u; i < 410u; ++i) { /* without a gap */
+                at = sc_row_top_(&l.g, l.list, i);
+                if (at == SC_NOWHERE || at + sc_row_height_(1000u + i) <= 1.0f || at >= 299.0f) continue;
+                LNV_CHECK(at <= bottom + 0.51f);
+                bottom = at + sc_row_height_(1000u + i);
+            }
+            LNV_CHECK(bottom >= 299.0f);
+        }
+        LNV_CHECK_OK(sc_offset_(&l.g, l.list, 0.0f, 0.0f));
+        sc_frame_(&l.g, SC_FRAME_60);
+        LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 0u), 1.0f, 0.0f);
+        (void)sc_settle_(&l.g, SC_FRAME_60);
+        LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 0u), 1.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_get(l.g.ui, l.list, LNV_PROP_SCROLL_OFFSET, &v));
+        LNV_CHECK_NEAR(v.u.vec2.y, 0.0f, 0.0f);
+        sc_list_close_(&l);
+    }
+}
+
 typedef struct ScLast_ {
     uint32_t events;
     uint32_t at;  /* the event that is the last one of the motion */
@@ -1818,6 +1855,7 @@ LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.list_offset_after_a_key", test_list_offset_after_a_key},
     {"ui.scroll.before_the_first_layout", test_scroll_before_the_first_layout},
     {"ui.scroll.into_view_ends_the_glide", test_into_view_ends_the_glide},
+    {"ui.scroll.list_jumps_far", test_list_jumps_far},
     {"ui.scroll.bar_comes_and_goes", test_ui_scroll_bar_comes_and_goes},
     {"ui.scroll.bar_drag_and_page", test_ui_scroll_bar_drag_and_page},
     {"ui.scroll.bar_both_axes", test_ui_scroll_bar_both_axes},
