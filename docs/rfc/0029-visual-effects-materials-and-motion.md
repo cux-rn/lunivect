@@ -1111,11 +1111,173 @@ LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, const LnvCanvasGlass *glas
 
 ### 6.3 UI 属性、主题令牌、Layout 语法与吸顶（#5, #66, #67）
 
+> `filter`、`backdropFilter`、`boxShadow`、令牌与布局写法以 §6.4 为准（2026-12-23）；`material` 与 `elevation` 不做成属性，理由见那里。
+
 - **UI 节点属性**（`ui_widgets.h` 增量新增，`@stability experimental`）：`filter`、`backdropFilter`、`boxShadow`（多层列表，支持 `inset`）、`material`（`none` / `acrylic` / `mica` / `glass`）、`transform3d`；对应属性标记 `LNV_PROP_ANIMATABLE`。
 - **主题令牌与默认风格**：增加材质、阴影层级（elevation `0..5`，每级由环境光阴影与主光阴影两层组成，可选表面着色，即双光源海拔阴影）与发光颜色语义令牌；默认 Dark/Light 主题对弹出层、菜单、Toast 与侧边栏提供可选材质样式开关。
 - **Layout 语言语法**：扩展 `.lnvl` / `.lnvlb` 解析、语义校验与编码器，支持上述属性声明与值字面量（保留向后兼容与 fuzz 语料）。
 - **吸顶定位（#66）**：归属 `Lunivect::UI` 布局引擎（见 OQ-7），新增 `sticky` 布尔属性与 `stickyOffset` 长度属性；在 `ScrollView` / `ListView` 的渲染与命中阶段按当前滚动偏移钳制分组标题位置，不触发布局重算。
 - **磁吸与自定义光标层（#67）**：提供磁吸偏移修饰器（指针距中心 `< radius` 时按阻尼曲线微移）及独立顶层平滑跟随光标渲染层（遵守“减少动画”）。
+
+### 6.4 `T6-FX-10` 第 1 部分精确接口：控件的阴影、滤镜与毛玻璃（Claude，2026-12-23）
+
+`T6-FX-10` 太大，拆成几步，每步一个 PR。第 1 部分只依赖已经合入的 `T6-FX-03`、`T6-FX-05`，内容是所有软件都用得到的三个属性、对应的主题令牌，以及“减少透明效果”。其余各步的精确接口另行定稿：液态玻璃控件（第 2 部分）、吸顶（第 3 部分）、`transform3d`（随 `T6-FX-08`）、磁吸与光标层、§8 的动效。
+
+**相对 §6.3 的两处改动**
+
+- 不做 `material` 枚举。毛玻璃就是 `backdropFilter` 加一个半透明的 `background`，两者都可以取自令牌；再加一个枚举等于同一件事有两种写法。`mica` 是系统的窗口材质，归 §7.2。液态玻璃的参数多，还要和相邻的玻璃融合，一个枚举值说不清，归第 2 部分。
+- 不做 `elevation` 属性。阴影层级就是五个令牌 `shadow.1`～`shadow.5`。
+
+#### 6.4.1 属性
+
+| 属性 | 声明在 | 类型 | 默认 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `filter` | `Node` | `Filters` | 空 | 作用于节点自己和全部子节点画好以后的整体 |
+| `boxShadow` | `Control` | `Shadows` | 空 | 沿边框盒与 `cornerRadius` 的阴影，可多层，可朝内 |
+| `backdropFilter` | `Control` | `Filters` | 空 | 作用于边框盒与 `cornerRadius` 之内、节点背后的画面 |
+
+三者都只影响绘制（`affects: render`），不影响布局和命中，不继承，可动画，不可绑定（模型里没有这两种类型；令牌、样式和状态规则都可用）。
+
+#### 6.4.2 值类型（`ui.h`）
+
+```c
+#define LNV_VALUE_SHADOWS 21u       /* list of LnvUiShadow */
+#define LNV_VALUE_FILTERS 22u       /* list of LnvFilterOp (render2d.h) */
+
+#define LNV_UI_MAX_SHADOWS 8u
+#define LNV_UI_SHADOW_INSET 0x1u    /* inside the border box, over the background and under the border */
+
+/** One shadow of a control. Array element, so without a `size`. @stability experimental */
+typedef struct LnvUiShadow {
+    LnvVec2 offset;                 /* DIP */
+    float blur;                     /* as in LnvBoxShadow: CSS blur radius in DIP, sigma = blur / 2, >= 0 */
+    float spread;                   /* DIP; grows the shape, negative shrinks it; for INSET it narrows the opening */
+    LnvColor8 color;
+    uint32_t flags;                 /* LNV_UI_SHADOW_INSET */
+} LnvUiShadow;
+
+/* in the union of LnvValue: */
+        struct {
+            const LnvUiShadow *items;   /* the first one lies on top, as in CSS */
+            uint32_t count;             /* 0..LNV_UI_MAX_SHADOWS */
+        } shadows;
+        struct {
+            const LnvFilterOp *items;   /* applied in order */
+            uint32_t count;             /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
+        } filters;
+
+LNV_INLINE LnvValue lnv_value_shadows(const LnvUiShadow *items, uint32_t count);
+LNV_INLINE LnvValue lnv_value_filters(const LnvFilterOp *items, uint32_t count);
+```
+
+- `lnv_node_set` 复制数组；`lnv_node_get` 返回的指针借用到这个属性下一次改变为止，与 `BRUSH` 的 `stops` 相同。
+- 设置时就检查：非有限数、负的 `blur`、未知 `flags` 或滤镜种类、`LnvFilterOp` 里画布会拒绝的参数返回 `LNV_ERR_INVALID_ARGUMENT`；超过上限返回 `LNV_ERR_LIMIT_EXCEEDED`。画布的检查做成内部共用函数，两边不能各写一份。绘制时不再可能因参数出错。
+- `LnvValue` 的大小不变。
+- `LNV_FILTER_COLOR_LUT` 引用的纹理是借用的，应用保证它活到属性改变或节点销毁。只能从 C 设置，布局和主题里没有写法。
+
+#### 6.4.3 朝内的阴影（`render2d.h`）
+
+```c
+/**
+ * Draw a shadow that falls inside `rect` (with `radii`) from its edge, as CSS `box-shadow: inset` does; nothing is
+ * drawn outside. `spread` narrows the opening, a negative one widens it.
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `shadow` for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_draw_inset_shadow(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii,
+                                          const LnvBoxShadow *shadow);
+```
+
+与 `lnv_canvas_draw_box_shadow` 用同一条管线，解析计算，不开图层，不打断批次。
+
+#### 6.4.4 绘制顺序
+
+变换 → 透明度 → `filter` 的图层 → **朝外的 `boxShadow`** → 节点自己的裁剪 → `backdropFilter` → `background` → **朝内的 `boxShadow`** → `borderBrush` → 控件自己的绘制 → 子节点。
+
+- 朝外的阴影画在节点自己的裁剪之外（`clip = true` 的卡片照样有阴影），但在祖先的裁剪之内。边框盒之内不画（和 CSS 一样，半透明的背景后面看不到自己的阴影）。
+- `backdropFilter` 看得到什么，以 `lnv_canvas_draw_backdrop` 的说明为准：同一画布上在它之前画的一切，直到最近的带透明度、混合或滤镜的图层。所以父节点有 `filter` 时，子节点的毛玻璃只看得到父节点的内容。
+- `filter` 的图层范围是子树中可见节点的边框盒（连同阴影够到的地方）的并集，再向外 16 DIP，与当前裁剪相交；`clip = true` 时子节点只算到自己的边框盒为止。控件画到这个范围以外的部分会被切掉。
+- 节点有 `filter` 时，`opacity` 作为图层的透明度，不再逐个图元相乘。
+- 画布最多嵌套 `LNV_CANVAS_MAX_LAYER_DEPTH` 层，超出是错误，整个界面都画不出来。`LnvUi` 自己数层数：超过 6 层的 `filter` 不生效，内容照画，每个 `LnvUi` 记一次警告日志。
+
+#### 6.4.5 动画
+
+- `Shadows`：两边逐层对应插值 `offset`、`blur`、`spread` 和颜色（和 `Color` 属性的动画用同一种插值）。层数不同时，少的一边补上 alpha 为 0、其余参数（包括 RGB）和对面相同的层，于是阴影淡入淡出。对应的两层一个朝内一个朝外时，两层都当作和“没有”之间插值（总层数超过上限时直接跳到终点）。
+- `Filters`：种类序列相同就逐参数插值；一边为空时，另一边的每一步都和它“没有作用”的参数插值（模糊 σ=0、阴影与描边颜色透明、矩阵为单位阵、噪点 0、查表 `amount` 0、渐隐两端不透明度 1、膨胀半径 0）；其余情况直接跳到终点。整数、枚举和 `flags` 取终点的值。
+- 中途换目标时，从当前显示的值开始。
+- `animation.h` 不变：`LnvUi` 自己保存起点和终点，动画驱动只推进一个 0..1 的进度。主题过渡和 `lnv_node_animate_to` 都支持；`lnv_node_animate` 的关键帧是 `LnvAnimValue`，装不下这两种值，按现有的类型不符规则返回 `LNV_ERR_INVALID_ARGUMENT`。
+
+#### 6.4.6 布局语言与主题的写法
+
+两种文件用同样的键。`.lnvl`：
+
+```lua
+boxShadow = { { y = 4, blur = 12, color = "#00000066" }, { y = 1, blur = 0, color = "#FFFFFF22", inset = true } }
+boxShadow = token "shadow.3"
+backdropFilter = { { type = "blur", sigma = 20 }, { type = "saturate", amount = 1.3 } }
+filter = { { type = "saturate", amount = 0 } }   -- 灰掉一整块
+```
+
+- 阴影：`x`、`y`、`blur`、`spread` 默认 0，`inset` 默认 `false`，`color` 必填。`{}` 是“没有阴影”。
+- 滤镜：`type` 必填，其余的键：
+
+| `type` | 键（默认） | 对应 |
+| :--- | :--- | :--- |
+| `blur` | `sigma`（必填） | `lnv_filter_blur` |
+| `saturate` | `amount`（必填；0 = 灰，1 = 不变） | `lnv_filter_saturate` |
+| `brightness` | `amount`（必填；1 = 不变） | `lnv_filter_gain_offset(amount, 0)` |
+| `contrast` | `amount`（必填；1 = 不变） | `lnv_filter_gain_offset(amount, 0.5 − 0.5·amount)` |
+| `matrix` | `m`（必填，20 个数） | `lnv_filter_color_matrix` |
+| `dropShadow`、`innerShadow` | `x`、`y`（0）、`sigma`（0）、`spread`（0）、`color`（必填）、`intensity`（1） | `u.shadow` |
+| `outline` | `outer`、`inner`（0）、`color`（必填） | `u.outline` |
+| `noise` | `amount`（必填）、`size`（1）、`seed`（0）、`color`（`false`） | `u.noise` |
+
+- 滤镜用 σ 而阴影用 `blur`，是照搬 C 接口和 CSS 的习惯：CSS 的 `blur(8px)` 的 8 就是 σ，`box-shadow` 的 8 是 2σ。键名不同，免得有人以为是一回事。
+- 未知的键、重复的键、超出范围的数是编译错误，沿用 `LNVL` 现有的错误码。`null`／`nil` 清除本地值。
+- `.lnvlb` 新增两种值；旧版本读到它们按“未知的值种类”拒绝，不能崩溃，也不能当成别的值。fuzz 语料补上这两种值。
+- 主题 JSON：`"type": "Shadows"` 与 `"type": "Filters"`，值是同样的键组成的数组。
+
+#### 6.4.7 令牌与默认主题
+
+| 令牌 | 类型 | 深色 / 浅色 | 高对比度 | 用在 |
+| :--- | :--- | :--- | :--- | :--- |
+| `shadow.1`～`shadow.5` | `Shadows` | 两层：贴近的环境光阴影和偏下的主光阴影，逐级变大 | 空 | 1 卡片，2 悬停的卡片，3 菜单、下拉列表、提示，4 命令面板、Toast，5 对话框 |
+| `material.popup` | `Filters` | 空 | 空 | 菜单、下拉列表、提示、命令面板的 `backdropFilter` |
+| `material.dialog` | `Filters` | 空 | 空 | 对话框的 `backdropFilter` |
+| `material.acrylic` | `Filters` | 模糊 σ 20、饱和度 1.25、噪点 0.02 | 空 | 现成的毛玻璃配方，默认没有控件引用 |
+
+- 弹出层默认有阴影（一个弹出层多两个图元），**默认没有毛玻璃**：它要把背后再画一遍，应用自己决定要不要花这个钱。
+- 整个应用的菜单改成毛玻璃，只要在自己的主题里覆盖两个令牌：`material.popup` 和半透明的 `color.surface.menu`。不用逐个控件设置。
+- 数值先按上面的描述取，用截图给负责人看过再定稿。
+
+#### 6.4.8 减少透明效果
+
+- `platform.h`：`LnvSystemPrefs` 按 §7.3 追加 `reduced_transparency` 与 `KNOWN` 位，从 `T6-FX-09` 提前到这里做；Windows、macOS、iOS 有实现，Android 与 Linux 保持“未知”。
+- `app.h` 随系统设置通知每个窗口的 `LnvUi`，和 `reduced_motion` 走同一条路。`ui.h`：
+
+```c
+/** Tell the UI that the user wants less transparency: controls with a `backdropFilter` get an opaque ground instead.
+ * lnv_app does this by itself. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `ui`. @thread owner thread @stability experimental */
+LNV_API LnvResult lnv_ui_set_reduced_transparency(LnvUi *ui, bool reduced);
+/** @return Whether that is on; false for NULL. @ownership Borrows `ui`. @thread owner thread @stability experimental */
+LNV_API bool lnv_ui_reduced_transparency(const LnvUi *ui);
+```
+
+- 打开时，有 `backdropFilter`（非空）的控件不画毛玻璃，先用 `color.surface`（强制不透明）填满边框盒，再照常画 `background`。`filter` 与 `boxShadow` 不受影响。
+- 库按 `LNV_RENDER2D_FILTERS=OFF` 构建时同样处理：`backdropFilter` 退到不透明的底，`filter` 不生效，都不算错误，各记一次日志。
+
+#### 6.4.9 成本与完成标准
+
+- **没用到就不花钱**：节点没有这三个属性时，绘制不多做属性求值。用节点的热标志记住“有没有”，在样式重算和设置属性时更新。`bench_gallery_ui` 的界面加绘制 CPU 时间在改动前后各跑 5 次，中位数相差不超过 2 %。没有这些属性时命令流和以前完全一样。
+- 稳定状态下绘制不分配内存。
+- 测试：
+  - Golden：两层朝外、朝内、负 `spread`、圆角、`clip = true` 的卡片、滚动区里被裁掉的阴影、毛玻璃菜单盖在文字上、灰掉的子树、滤镜里嵌滤镜、减少透明效果，深浅两套主题；1x 与 1.5x；四个后端的容差沿用现有规则。
+  - 单元：设置与读回、每种错误、内存不足逐点失败、过渡（层数不同、朝向不同、种类不同、中途换目标）、超过层数、热标志在换样式、换主题、换状态以后仍然对。
+  - 布局：每种写法、每种错误、`.lnvl` → `.lnvlb` → 读回一致、旧格式不变、fuzz 60 秒。
+- 文档：`docs/api`、`docs/guides/03-ui-and-themes.md` 里加“菜单改成毛玻璃”和“悬停时抬起的卡片”两节、功能矩阵、`qt6.md` 与 `reference-apps.md` 的对应行、交接文件。
 
 ---
 
