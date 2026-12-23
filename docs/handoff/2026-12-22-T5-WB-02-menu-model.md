@@ -1,55 +1,64 @@
 # 2026-12-22 · T5-WB-02 `LnvMenuModel` + `MenuBar` + `LnvApp` 绑定 + macOS `NSMenu` 桥接（RFC-0028 §2）
 
-- 分支：`neon/T5-WB-02-menu-model`（第 090 轮已合并 `neon/T5-WB-04-command-palette` `fa109630f` → `b7c9cc5a3`，仅推分支，不开 PR）
-- 状态：`in progress`（WSL ASan+UBSan 编译与验证见下文；macOS 运行时与真实弹窗 App 绑定未测）
-- 说明：下表严格逐条对照 RFC-0028 §2.1–§2.4；未实现或仅部分实现的条目均如实标注 **没做** 或 **部分完成**，不写为已完成。
+- 分支：`neon/T5-WB-02-menu-model`（PR #431）
+- 状态：`in progress`（审查提出的问题已修改，待原审查者复核；未在 macOS 上测试，`KI-332`）
+- 2026-12-23（Claude）：按 PR #431 的审查修改。菜单栏控件重写，应用桥接改了绑定和更新的时机。下表是现在的情况，取代第一版的表。第一版把 MB-03、MB-05、MB-06、MB-12 写成“已实现（已测）”，与实际不符：当时子菜单打不开，鼠标打开会丢焦点，用 `Esc` 或点外面关闭后状态是错的，还有三处释放后使用。
 
-## RFC-0028 §2 逐条核对表
+## RFC-0028 §2 逐条核对
 
-| 编号 | 要求（RFC-0028 §2） | 代码位置 | 对应测试 | 状态 |
-| :--- | :--- | :--- | :--- | :--- |
-| MM-01 | `lnv_menu_model_create` 深拷贝并校验：顶层全为 `SUBMENU`、限 32 顶层、深度 ≤ 8、总项 ≤ 512、标签 ≤ 256B、零 `flags`/`reserved0`/`reserved1` | `src/ui/ui_menu_model.c:113-160, 192, 240, 311` | `ui.workbench.menu_model_validation_and_observers` | 已实现（已测） |
-| MM-02 | 角色约束：`SERVICES`/`WINDOW_MENU`/`HELP_MENU` 仅 `SUBMENU` 且各 ≤ 1；`TOGGLE_FULLSCREEN` 仅 `COMMAND`；数值对齐 `LnvAppMenuRole` `0..19` | `src/ui/ui_menu_model.c:161-245`、`src/app/app_menu_bridge.c`（`_Static_assert`） | `ui.workbench.menu_model_validation_and_observers`、`app.menu.role_alignment` | 已实现（已测） |
-| MM-03 | `lnv_menu_model_set_items` 原子替换并通知所有绑定 `MenuBar` 与 `LnvApp`；校验失败或 OOM 时保留旧内容 | `src/ui/ui_menu_model.c:346` | `ui.workbench.menu_model_validation_and_observers` | 已实现（已测） |
-| MM-04 | `lnv_menu_model_destroy` NULL 安全，销毁前经内部观察者自动解绑全部 `MenuBar` 与 `LnvApp` | `src/ui/ui_menu_model.c:374, 445-477`、`src/ui/widgets/widget_menu_bar.c:502`、`src/app/app_menu_bridge.c:971` | `ui.workbench.menu_model_validation_and_observers`、`ui.workbench.menubar_focus_altgr_mnemonics_and_a11y` | 已实现（已测） |
-| MB-01 | `MenuBar` 元数据（ID 45、`LNV_ROLE_MENU_BAR = 38u`、`autoHideOnNativeAppMenu` 默认 `true`、`showMnemonics` `auto`/`always`/`never` 默认 `auto`），归入 `LNV_WIDGETS_PRO` | `metadata/widgets/MenuBar.json`、`src/ui/widgets/widget_menu_bar.c:736, 835` | `ui.workbench.menubar_focus_altgr_mnemonics_and_a11y` | 已实现（已测） |
-| MB-02 | `lnv_menu_bar_set_model(ui, menu_bar, model)` 支持绑定与传 `NULL` 清空，校验句柄与不可变期 | `src/ui/widgets/widget_menu_bar.c:923-936` | `ui.workbench.menubar_focus_altgr_mnemonics_and_a11y` | 已实现（已测） |
-| MB-03 | 打开/激活瞬时捕获 `previous_focus`；所有 `COMMAND` 按 `previous_focus` 解析；触发前先关弹层归还焦点再执行；`previous_focus` 已销毁回落 `{0}` | `src/ui/widgets/widget_menu_bar.c:288-315, 368, 467, 558, 619`（通过生成式句柄 `lnv_ui_get_node_` 判活，未单独挂节点销毁监听） | `ui.workbench.menubar_focus_altgr_mnemonics_and_a11y` | 已实现（已测） |
-| MB-04 | Windows/Linux 自动过滤仅 macOS OS 直连角色（`SERVICES`/`HIDE`/`HIDE_OTHERS`/`SHOW_ALL` 且 `command_name == NULL`）及 `platform_mask` 不匹配项，并折叠相邻/首尾多余分隔符 | `src/ui/widgets/widget_menu_bar.c:124-137, 233, 346` | `ui.workbench.menubar_focus_altgr_mnemonics_and_a11y` | 已实现（已测） |
-| MB-05 | 鼠标点击顶层展开下拉、悬停无缝切换另一顶层菜单 | `src/ui/widgets/widget_menu_bar.c`（`POINTER_DOWN` / `POINTER_MOVE`） | `ui.workbench.menubar_randomized_invariants` | 已实现（已测） |
-| MB-06 | 左 `Alt` 单独按下并抬起（无其他键/指针介入）或 `F10` 进入/退出菜单栏焦点态并归还 `previous_focus`；`Esc` 关闭并归还焦点 | `src/ui/widgets/widget_menu_bar.c:540-563, 586, 614-627` | `ui.workbench.menubar_focus_altgr_mnemonics_and_a11y` | 已实现（已测） |
-| MB-07 | AltGr 与 IME 保护：单独右 `Alt`/`AltGr`（含 `Ctrl+Alt` 合成）不激活；`AltGr+字母` 与 IME 组合态不触发助记键 | `src/ui/widgets/widget_menu_bar.c:537-549, 568-571, 608-615` | `ui.workbench.menubar_focus_altgr_mnemonics_and_a11y` | **部分完成**（已检 `RALT`/`CTRL`/`SUPER`/`ime_composing`；**没做**：未额外根据“该按键是否产生 `TEXT_INPUT` 字符”抑制助记键） |
-| MB-08 | `&` 助记键解析与 `&&` 转义；`Alt+<助记字母>` 展开对应顶层；`showMnemonics` 控制下划线 | `src/ui/widgets/widget_menu_bar.c:84-101, 238, 568-580, 736` | `ui.workbench.menubar_focus_altgr_mnemonics_and_a11y`、`ui.workbench.menubar_snapshots_and_pixels` | 已实现（已测） |
-| MB-09 | `Left`/`Right` 切换顶层菜单（RTL 自动镜像）；`Up`/`Down` 跳分隔符；`Right`（RTL 为 `Left`）展开子菜单；`Left`（RTL 为 `Right`）关闭子菜单或切上一顶层 | `src/ui/widgets/widget_menu_bar.c:588-604`（仅顶层切换）；子菜单内部方向键依赖 `src/ui/widgets/widget_menu.c` | `ui.workbench.menubar_randomized_invariants`、`ui.workbench.menubar_snapshots_and_pixels` | **部分完成**（顶层镜像已测；**没做**：未在 `MenuBar` 级别联动验证子菜单内 `Left` 退回上级并继续切上一顶层） |
-| MB-10 | 标准编辑角色（`UNDO`/`REDO`/`CUT`/`COPY`/`PASTE`/`SELECT_ALL`）先交 `previous_focus` 文本控件（`TextField`/`TextArea`），仅未消费时再执行 `command_name`，避免双分派 | `src/ui/widgets/widget_menu_bar.c:259-269, 293-307` | `ui.workbench.menubar_focus_altgr_mnemonics_and_a11y`（仅验证 `COPY` 交 `TextField` 且不双分派） | **部分完成**（**没做**：若 `previous_focus` 为文本控件但未消费该编辑键，当前直接 `return`，不会回退执行 `command_name`） |
-| MB-11 | 无障碍语义：`LNV_ROLE_MENU_BAR = 38u`，顶层虚拟子项 `LNV_ROLE_MENU_ITEM`（带 `EXPANDED`/`EXPAND`/`COLLAPSE`），弹层复用 `MENU`/`MENU_ITEM`/`SEPARATOR` | `src/ui/widgets/widget_menu_bar.c:835-882` | `ui.workbench.menubar_focus_altgr_mnemonics_and_a11y` | 已实现（已测） |
-| MB-12 | 生命周期与重入：打开时改模型、回调里销毁 `MenuBar`、模型比窗口先销毁 | `src/ui/widgets/widget_menu_bar.c:502-516` | `ui.workbench.menubar_focus_altgr_mnemonics_and_a11y`、`ui.workbench.menubar_randomized_invariants` | 已实现（已测；但随机不变量未并入 `test_ui_event_invariants.c`） |
-| MB-13 | 可见 UI 快照/像素断言（合成 TTF，Dark 100% 展开下拉、Light 200%、RTL 100%） | 离屏软件渲染 | `ui.workbench.menubar_snapshots_and_pixels` | 已实现（Windows 已测） |
-| AP-01 | `lnv_app_set_menu_model(app, model)`：Win/Linux 仅绑定已有 `MenuBar`（绝不注入节点；无 `MenuBar` 每窗口记一次警告）；传 `NULL` 解绑 | `src/app/app_menu_bridge.c:927-945, 1051` | `app.menu.role_alignment`（仅 `NULL` 参数校验） | **未在测试中覆盖**（无头单测未建真实 `LnvApp` 窗口验证绑定、多窗同步与单次警告） |
-| AP-02 | macOS 隐藏 `autoHideOnNativeAppMenu == true` 的 `MenuBar` | `src/ui/widgets/widget_menu_bar.c:166-168, 908`、`src/app/app_menu_bridge.c:933` | 无 | **未测**（需 macOS 环境） |
-| AP-03 | macOS 自动应用菜单归位：首顶层不含 `SERVICES`/`HIDE` 时生成应用菜单（标题取 `app_name`），迁移 `ABOUT`/`SETTINGS`/`QUIT`、折叠多余分隔符、丢弃空菜单、补齐 `SERVICES`/`HIDE`/`HIDE_OTHERS`/`SHOW_ALL`；显式应用菜单原样保留 | `src/app/app_menu_bridge.c:79-98, 128-157, 420-454, 617-641, 655-794` | `app.menu.macos_auto_relocation_and_shortcuts`、`app.menu.macos_custom_app_menu_preserved` | 已实现（翻译层已测） |
-| AP-04 | `WINDOW_MENU`/`HELP_MENU`/`TOGGLE_FULLSCREEN` 原位保留并直连 `NSApp` | `src/app/app_menu_bridge.c:86-98, 448-454, 727-729` | `app.menu.macos_auto_relocation_and_shortcuts`（翻译层） | 翻译层已测；真实 `NSMenu` selector **未测**（需 macOS） |
-| AP-05 | 仅将 `chords[0]` 单段快捷键写入 `LnvAppMenuItem::shortcut`（两段连按与 `chords[1..3]` 留给 `LnvUi` 键位调度器） | `src/app/app_menu_bridge.c:349-360` | `app.menu.macos_auto_relocation_and_shortcuts` | 已实现（翻译层已测） |
-| AP-06 | 监听命令变更，增量调用 `lnv_platform_app_menu_set_item_state` 同步 enabled/checked；结构变化重建菜单 | `src/app/app_menu_bridge.c:883-925` | 无 | **未测**（需 macOS / 假平台后端） |
-| AP-07 | `LNV_EVENT_APP_MENU_ACTIVATED` 派发（遵循 RFC-0026 §7.1 `target_window_id` 及焦点/文档版本守卫，避免与 `lnv_app_route_app_menu_` 双分派） | `src/app/app_menu_bridge.c:1016-1047` | 无 | **部分完成 / 没做**（已避开 `QUIT`/edit/`CLOSE_WINDOW` 双分派；**没做**：普通命令以 `no_scope = {0u}` 在 `active_ui` 查找，未按 `target_window_id` 与焦点/文档版本守卫校验） |
+测试名省去前缀：`mb.*` 是 `ui.workbench.menubar.*`（`tests/ui/test_menu_bar.c`，26 个），`app.*` 是 `conformance.app.menu.*`（`tests/app/test_app_menu_windows.c`，12 个，需要显示环境）。
 
-## 本轮验证结果
+| 编号 | 要求 | 测试 | 状态 |
+| :--- | :--- | :--- | :--- |
+| MM-01–03 | 模型校验、上限、角色约束、原子替换 | `ui.workbench.menu_model_validation_and_observers`、`mb.model_limits`、`app.menu.role_alignment` | implemented (untested on macOS) |
+| MM-04 | 销毁模型时自动解绑；观察者里可以再改模型、销毁模型或菜单栏 | `mb.reentrancy`、`mb.command_destroys`、`app.native_model_changes` | implemented (untested on macOS) |
+| MB-01、02 | 元数据、绑定与清空 | `mb.model_switch`、`ui.workbench.menubar_focus_altgr_mnemonics_and_a11y` | implemented (untested on macOS) |
+| MB-03 | 命令按原焦点解析；先归还焦点再执行；鼠标打开不抢焦点 | `mb.mouse`、`mb.escape`、`mb.edit_roles` | implemented (untested on macOS) |
+| MB-04 | 过滤 macOS 专用角色和平台掩码，折叠分隔符 | `mb.separators_and_platforms` | implemented (untested on macOS) |
+| MB-05 | 点击展开、悬停切换、再点关闭；只认左键；菜单栏可以在窗口任何位置 | `mb.mouse`、`mb.offset`、`mb.outside` | implemented (untested on macOS) |
+| MB-06 | 左 `Alt` 单按、`F10` 进出；`Esc` 归还焦点；去别处时菜单模式结束 | `mb.menu_mode`、`mb.alt_tap`、`mb.escape`、`mb.tool_bar_press` | implemented (untested on macOS) |
+| MB-07 | AltGr 与输入法保护 | `mb.alt_tap` | implemented (untested on macOS)；不看该键是否产生字符，只看右 Alt、Ctrl+Alt 和输入法组合 |
+| MB-08 | 助记键与下划线 | `mb.keys_in_dropdown`、`ui.workbench.menubar_snapshots_and_pixels` | implemented (untested on macOS)；下拉条目和非 ASCII 字母没有，`KI-331` |
+| MB-09 | 左右键切换顶层、进出子菜单，RTL 镜像 | `mb.keys_in_dropdown`、`mb.submenu`、`mb.rtl` | implemented (untested on macOS) |
+| MB-10 | 编辑角色先给文本控件，没有消费才执行命令，只执行一次 | `mb.edit_roles` | implemented (untested on macOS) |
+| MB-11 | 无障碍语义；读屏能看到 `F10` 后选中的顶层菜单 | `mb.menu_mode`、`mb.offset`、`mb.overflow` | implemented (untested on macOS)；没有用读屏软件听过 |
+| MB-12 | 打开时改模型、回调里销毁菜单栏或模型 | `mb.reentrancy`、`mb.click_while_model_changes`、`mb.command_destroys`、`mb.two_bars` | implemented (untested on macOS) |
+| MB-13 | 像素断言 | `ui.workbench.menubar_snapshots_and_pixels` | implemented (untested on macOS) |
+| MB-14 | 放不下的顶层菜单收进末尾的“»” | `mb.overflow` | implemented (untested on macOS) |
+| AP-01 | 绑定全部窗口的菜单栏，包括以后创建的；应用自己绑了模型的不动；没有菜单栏时每窗口警告一次 | `app.late_bars`、`app.own_model`、`app.missing_bar_warning`、`app.bind_oom`、`app.destroyed_while_binding` | implemented (untested on macOS) |
+| AP-02 | 平台接受菜单以后才隐藏 `autoHideOnNativeAppMenu` 的菜单栏 | `app.native_refused` | implemented (untested on macOS) |
+| AP-03–05 | 应用菜单归位、系统角色、只下发单段快捷键 | `app.menu.macos_*` | implemented (untested on macOS) |
+| AP-06 | 命令、焦点、模型变化一起更新，一批事件最多重建一次，内容相同不推送，只有启用和勾选不同走增量 | `app.native_batches`、`app.native_scope` | implemented (untested on macOS) |
+| AP-07 | 按 `target_window_id` 派发；浮动面板算它所属的窗口；`QUIT`、`CLOSE_WINDOW` 有命令时执行命令；编辑角色按命令名执行 | `app.native_target`、`app.native_command_roles`、`app.native_edit_roles` | implemented (untested on macOS) |
 
-- **合并**：已并入 `neon/T5-WB-04-command-palette`（`fa109630f`）→ `b7c9cc5a3`，冲突仅在生成文件 `schemas/layout.schema.json` 与 `src/layout/sema/generated/layout_schema_tables.c`（已重跑 `python tools/metagen/metagen.py --out .` 重新生成，无手工拼接）。
-- **`tests/golden/golden_ui.c`**：核对全部 `ui_g_run_*` 均位于 `#if defined(LNV_GOLDEN_D3D11)`（第 4311 行）之前，无需挪动。
-- **WSL `Lunivect-CI` ASan+UBSan（Clang 18.1.3，`nice -n 19 -j 4`）**：
-  - `lnv_golden_tests` 与 `lnv_ui_tests` 编译链接通过（无条件编过 `golden_ui.c`）；
-  - `lnv_ui_tests --filter ui.workbench.`：**`88 tests, 0 failed`**（含 `menu_model_validation_and_observers`、`menubar_focus_altgr_mnemonics_and_a11y`、`menubar_randomized_invariants`、`menubar_snapshots_and_pixels`）；
-  - `lnv_ui_tests --filter ui.widgets.overlays.menu_cascade`：**`1 tests, 0 failed`**。
+## 和第一版不同的行为
 
-## 历史验证结果（合并前 Windows Clang 21 Debug）
+- 菜单栏不是 Tab 停靠点（`tabIndex` 默认 -1），用 `Alt` 或 `F10` 进入。
+- 从编辑器用 `Alt+字母` 打开的菜单，按一次 `Esc` 回到编辑器；从菜单栏打开的，第一次 `Esc` 回到菜单栏。
+- 没有命令的 `QUIT`、`MINIMIZE` 等角色在窗口内菜单里有文字、置灰，因为没有代码执行它们。
+- 长下拉不盖住菜单栏，限高后可以滚动。
+- `lnv_app_set_menu_model` 出错时模型仍然绑定：平台不接受菜单时由窗口内菜单栏显示；绑定失败的菜单栏下次再试。写进了 `app.h`。
+- 有 `role` 又有 `command_name` 的条目做什么，写进了 `ui_workbench.h`。
+- macOS 上没有应用菜单的模型最多 31 个顶层菜单，因为要自动加一个。32 个时返回 `LNV_ERR_LIMIT_EXCEEDED`，由窗口内菜单栏显示。
 
-- `lnv_ui_tests.exe ui.workbench.`：**33 tests, 0 failed**
-- `lnv_app_tests.exe app.menu. app.args app.oom.`：**10 tests, 0 failed**
-- `python tools/checks/check_abi.py --check`：**passed**（719 baseline functions, 1071 baseline constants, 336 experimental types, 0 back-references）
-- `python tools/checks/check_repo.py`：**Repository checks passed.**
+核心文件的改动：`ui_events.c` 点击不抢焦点的名单、窗口失焦时通知菜单栏、原生编辑角色排队（约 20 行）；`ui_popup.c` 里菜单栏下拉的对齐和限高；`ui_internal.h` 两个字段。
 
-## 未验证说明
+## 验证（2026-12-23，本地）
 
-- **未在 macOS 上测试**：无 Cocoa/AppKit 运行时，真实 `NSMenu` 挂载、隐藏内嵌 `MenuBar`、快捷键拦截、`set_item_state` 增量刷新与 `LNV_EVENT_APP_MENU_ACTIVATED` 派发待 macOS CI/真机验证。
-- **未在 Android / Linux 真窗口上测试**：Win/Linux `lnv_app_set_menu_model` 的多窗同步与无 `MenuBar` 单次警告仅走读编译，未弹窗测试。
+- Windows（MSVC，Debug）：`lnv_ui_tests`、`lnv_app_tests`、`lnv_all_cpp_unity`、`lnv_amal_full` 编译通过；全部界面组通过，其中 `ui.workbench` 117 个；`app.menu.` 3 个通过。Windows 上没有跑需要窗口的应用测试。
+- Linux（Clang，ASan+UBSan，lavapipe）：全部界面组通过（381 个，`ui.workbench` 117 个）；`app.menu.` 3 个和 `conformance.app.menu.` 12 个在 Xvfb 下通过；`conformance.app.` 全部 48 个通过。审查者的探针改成现在的推送时机后重跑，除“32 个顶层菜单”一条外都符合预期，那一条见下。
+- GCC `-O2 -Wall -Wextra -Wshadow -Wnull-dereference -Werror`：界面源码和测试没有警告。
+- `check_repo.py`、`check_abi.py --check`、`known_issues.py check` 通过。
+- 改坏实验：108 处，全部被发现。其中 53 处是审查用过的（当时发现 19 处），55 处针对新代码，包括 M11 的三种释放后使用，都由 ASan 报出。第一遍漏掉 6 处，补了检查后重做。菜单栏被释放（M11 的第一种）有两层保护，去掉一层看不出来，算的是两层都去掉。另有 1 处改了不影响行为，不计入。
+
+## 没有测
+
+- macOS：真实 `NSMenu`、AppKit 截获快捷键、系统子菜单、菜单展开期间的变化（`KI-332`）。桥接是在 Linux 上替换平台函数测的。
+- 真实桌面上的 Alt+Tab、输入法、AltGr 键盘和读屏软件；测试用的是模拟事件。
+- Android。
+
+## 登记的问题
+
+- `KI-331`：下拉条目没有助记键，顶层助记键只认 ASCII。
+- `KI-332`：macOS 真机未测。
+- `KI-333`：macOS 上普通菜单命令跑在同一批按键前面（读代码发现，原来就有）。
