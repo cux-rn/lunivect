@@ -6,6 +6,8 @@
 //   - 0 LnvAllocator allocations / frees;
 //   - 0 global C++ operator new / delete calls;
 //   - 0 log sink invocations.
+// So do 1,000 more in which three streams follow each other in turn (RFC-0036 §4): over a resampler, ahead of time
+// through a limiter or Stretch, with and without an overlap, several in one callback.
 #include <lunivect/audio.h>
 
 #include <atomic>
@@ -225,6 +227,64 @@ int main()
         }
     }
 
+    LnvAudioStream turn[3] = { { 0 }, { 0 }, { 0 } };
+    uint32_t seams = 0u;
+    for (int i = 0; i < 3; ++i) {
+        LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+        sd.source_spec = { LNV_AUDIO_FMT_F32, i == 1 ? 44100u : 48000u, 2u, 0u };
+        if (lnv_audio_stream_create(out, &sd, &turn[i]) != LNV_OK) return 18;
+        if (i > 0) {
+            LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
+            LnvAudioDsp dsp = { 0 };
+            dd.stream = turn[i];
+            dd.kind = LNV_AUDIO_DSP_LIMITER;
+#if defined(LNV_AUDIO_HAS_STRETCH)
+            if (i == 2) dd.kind = LNV_AUDIO_DSP_STRETCH;
+#endif
+            if (lnv_audio_dsp_create(out, &dd, &dsp) != LNV_OK) return 19;
+#if defined(LNV_AUDIO_HAS_STRETCH)
+            LnvAudioStretchParams sp = { 1.25f, 0.0f, false };
+            if (i == 2 && lnv_audio_dsp_set_stretch(out, dsp, &sp) != LNV_OK) return 20;
+#endif
+        }
+    }
+    for (int iter = 0; iter < 1000; ++iter) {
+        uint32_t w = 0;
+        (void)lnv_audio_stream_write_pcm(out, s1, f32_in, 512u, &w);
+        (void)lnv_audio_stream_write_pcm(out, s2, s16_in, 256u, &w);
+        for (int i = 0; i < 3; ++i) {
+            LnvAudioPosition pos;
+            if (lnv_audio_stream_position(out, turn[i], &pos) != LNV_OK) return 21;
+            if (iter > 0 && pos.state != LNV_AUDIO_STREAM_ENDED) continue;
+            /* It is over: fill it again and put it behind the one that is the last in the row now. */
+            if (iter > 0) {
+                seams++;
+                if (lnv_audio_stream_seek_reset(out, turn[i], 0) != LNV_OK) return 22;
+                if (lnv_audio_stream_pause(out, turn[i]) != LNV_OK) return 23;
+            }
+            uint32_t len = seams % 5u == 0u ? 100u : 512u;
+            (void)lnv_audio_stream_write_pcm(out, turn[i], f32_in, len, &w);
+            if (lnv_audio_stream_mark_eos(out, turn[i]) != LNV_OK) return 24;
+            if (iter == 0 && i == 0) {
+                if (lnv_audio_stream_play(out, turn[0]) != LNV_OK) return 25;
+                continue;
+            }
+            LnvAudioStreamFollowDesc fd = lnv_audio_stream_follow_desc_default();
+            if (seams % 3u == 1u) {
+                fd.prev_frame = 60u;
+                fd.overlap_ns = 1000000;
+                fd.curve = seams % 2u == 0u ? LNV_AUDIO_FADE_EQUAL_POWER : LNV_AUDIO_FADE_LINEAR;
+            }
+            LnvResult fr = lnv_audio_stream_follow(out, turn[i], turn[(i + 2) % 3], &fd);
+            if (fr == LNV_ERR_PRECONDITION) fr = lnv_audio_stream_follow(out, turn[i], turn[(i + 2) % 3], nullptr);
+            if (fr != LNV_OK) return 26;
+        }
+        g_rt_armed.store(true, std::memory_order_release);
+        LnvResult rr = lnv_audio_output_render_offline(out, out_pcm, 256u);
+        g_rt_armed.store(false, std::memory_order_release);
+        if (rr != LNV_OK) return 27;
+    }
+
     uint64_t allocs = g_rt_alloc_calls.load();
     uint64_t frees = g_rt_free_calls.load();
     uint64_t news = g_rt_global_new_calls.load();
@@ -244,6 +304,10 @@ int main()
         return 11;
     }
 
-    std::printf("audio.rt_probe PASS: 1000 callbacks, 0 allocs, 0 frees, 0 new/delete, 0 logs\n");
+    if (seams < 50u) {
+        std::fprintf(stderr, "rt_probe FAILED: only %u streams came to their turn\n", seams);
+        return 28;
+    }
+    std::printf("audio.rt_probe PASS: 2000 callbacks, %u seams, 0 allocs, 0 frees, 0 new/delete, 0 logs\n", seams);
     return 0;
 }

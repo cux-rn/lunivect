@@ -256,7 +256,7 @@ static void test_follow_seam_every_frame(void)
         LNV_CHECK_EQ_U64(w.ended_id[0], p.id);
         if (!fw_is_codes_(&w, 0u, 1u, ch, 0u, seam) || !fw_is_codes_(&w, seam, 2u, 2u, 0u, w.n - seam)) {
             printf("  block %u, seam at %u, kind %u, order %u\n", block, seam, kind, order);
-            LNV_CHECK(!"seam");
+            lnv_test_fail(__FILE__, __LINE__, "seam");
         }
         LNV_CHECK_EQ_INT(w.underruns, 0u);
         fw_close_(&w);
@@ -313,7 +313,7 @@ static void test_follow_other_formats(void)
                 if (d1 != UINT32_MAX || d2 != UINT32_MAX) {
                     printf("  %u -> %u on %u, block %u, seam %u, kind %u: differs at %d, after the seam at %d\n", k[i].prev,
                            k[i].next, k[i].dev, block, seam, kind, (int)d1, (int)d2);
-                    LNV_CHECK(!"seam");
+                    lnv_test_fail(__FILE__, __LINE__, "seam");
                 }
             }
             LNV_CHECK_EQ_INT(w.underruns, 0u);
@@ -487,7 +487,7 @@ static void test_follow_loudness(void)
                 double v = (double)w.heard[(AT + k * WIN) * 2u + i];
                 sum += v * v;
             }
-            db = 10.0 * log10(sum / WIN / alone);
+            db = 10.0 * log10(sum / (double)WIN / alone);
             if (fabs(db) > 0.5) printf("  part %u of the overlap: %.2f dB\n", k, db);
             LNV_CHECK(fabs(db) <= 0.5);
         }
@@ -1052,7 +1052,7 @@ static void test_follow_limiter(void)
         }
         if (!fw_is_codes_(&w, at + over, 2u, 2u, over, 1200u)) {
             printf("  limiter on %u, block %u, kind %u\n", which, g_blocks[b], kind);
-            LNV_CHECK(!"seam");
+            lnv_test_fail(__FILE__, __LINE__, "seam");
         }
         LNV_CHECK_EQ_INT(w.underruns, 0u);
         LNV_CHECK_EQ_INT(w.ended_n, 1u);
@@ -1229,7 +1229,7 @@ static void test_follow_and_device_change(void)
             if (fabs((double)heard[i * 2u] - 0.5 * (1.0 - done)) > 0.002 || fabs((double)heard[i * 2u + 1u] - 0.5 * done) > 0.002) {
                 printf("  change %u, frame %u: %.4f %.4f at %.4f of the overlap\n", when, i, (double)heard[i * 2u],
                        (double)heard[i * 2u + 1u], done);
-                LNV_CHECK(!"overlap");
+                lnv_test_fail(__FILE__, __LINE__, "overlap");
                 break;
             }
         }
@@ -1578,7 +1578,7 @@ static void test_follow_random(void)
             }
             printf("  seed %u, before it:\n", seed);
             for (i = logged > 200u ? logged - 200u : 0u; i < logged; i++) printf("    %s\n", log[i % 200u]);
-            LNV_CHECK(!"model");
+            lnv_test_fail(__FILE__, __LINE__, "model");
         }
         for (i = 0u; i < FM_N; i++) lnv_audio_stream_destroy(t.w.out, t.m[i].s);
         fw_close_(&t.w);
