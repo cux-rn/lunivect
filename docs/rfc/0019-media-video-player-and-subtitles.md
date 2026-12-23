@@ -84,6 +84,7 @@ typedef struct LnvMediaPlayer        LnvMediaPlayer;        /* system object: A/
 | **`[any-thread]`（单实例非并发）** | `lnv_media_source_video_track_*`、`lnv_media_source_subtitle_track_*`；CPU 模式（`gpu == NULL`）下的 `lnv_media_video_decoder_*` | 挂载到 `LnvMediaPlayer` 后禁止外部直接操作 `source`（Debug 断言 / Release 返回 `LNV_ERR_BUSY`） |
 | **`[owner-thread]`**（与 `gpu`、`audio_output` 同属主线程） | GPU 模式（`gpu != NULL`）的 `lnv_media_video_decoder_*`、`lnv_media_video_frame_acquire_gpu`；全部 `lnv_media_player_*` 控制与取帧函数；`lnv_gpu_texture_import_*`、`lnv_canvas_draw_yuv`、`lnv_video_view_*` | `LnvMediaPlayer` 属主线程接口**绝不做阻塞文件/解码 IO**；违规线程调用返回 `LNV_ERR_WRONG_THREAD` |
 | **`[media-worker]`**（播放器内部读/解码线程，非手动模式） | 仅内部解封装、音频/视频解码与写 `LnvAudioStream` 环；**严禁调用任何 `LnvGpuDevice` / RHI 函数** | `dav1d` 内部线程数 `<= min(4, 核数)` 且创建时一次建好；Windows MF 入口/出口按 `RFC-0013` §3.5 各自配对 `CoInitializeEx(COINIT_MULTITHREADED)` 与 `MFStartup`/`MFShutdown`；Windows D3D11 DXVA 并发解码须满足 §1.4 的 `ID3D10Multithread` 保护契约 |
+| **`media-next`**（播放器内部，`RFC-0036` §3.2，非手动模式） | 只打开排队的下一首、定位并预读一块，做完就退出；只碰这一首的 `source` 和解码器 | 工作线程启动它；`source` 交还应用之前先等它退出 |
 | **`[audio-thread]`** | **严禁调用任何 `lnv_media_*` 函数；严禁向播放器发条件变量/信号量信号** | 延续 `RFC-0013` 定时等待背压机制，保障音频实时线程零锁零阻塞 |
 
 #### 1.4 Windows D3D11 多线程保护契约（仅针对 D3D11）

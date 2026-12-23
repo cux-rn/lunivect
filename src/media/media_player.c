@@ -512,7 +512,7 @@ static void mp_hear_locked_(LnvMediaPlayer *p, int64_t line_ns, int64_t host_ns)
     uint64_t rounds;
     while (p->part_count > 1u && line_ns >= p->parts[1].at_ns && (!p->parts[1].item || mp_is_owner_(p))) {
         const bool item = p->parts[1].item;
-        p->generation += (uint32_t)(p->parts[0].rounds - p->rounds_heard) + 1u; /* nobody looked for so long */
+        p->generation++; /* a part that is followed by another one has no rounds: see mp_end_rounds_locked_ */
         p->part_count--;
         memmove(&p->parts[0], &p->parts[1], sizeof(p->parts[0]) * p->part_count);
         p->rounds_heard = 0u;
