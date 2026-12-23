@@ -60,6 +60,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_STATUS_BAR 42u
 #define LNV_WIDGET_TOOL_BAR 43u
 #define LNV_WIDGET_COMMAND_PALETTE 44u
+#define LNV_WIDGET_MENU_BAR 45u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -131,7 +132,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_SELECTABLE 66u /* Bool · RichText, Text */
 #define LNV_PROP_SOURCE 67u /* ImageRef · Image */
 #define LNV_PROP_STEP 68u /* Float · Slider, SpinBox */
-#define LNV_PROP_TAB_INDEX 69u /* Int32 · Node */
+#define LNV_PROP_TAB_INDEX 69u /* Int32 · MenuBar, Node */
 #define LNV_PROP_TEXT 70u /* String · Button, CheckBox, ComboBox, MenuItem, RadioButton, Switch, Text, TextArea, TextField, Tooltip */
 #define LNV_PROP_TEXT_ALIGN 71u /* Enum · Text; values: LnvTextAlign */
 #define LNV_PROP_TEXT_OVERFLOW 72u /* Enum · Text; values: LnvTextOverflow */
@@ -209,6 +210,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TAB_BAR_HEIGHT 144u /* Float · DockSpace */
 #define LNV_PROP_DISPLAY_MODE 145u /* Enum · ToolBar */
 #define LNV_PROP_OVERFLOW_ENABLED 146u /* Bool · ToolBar */
+#define LNV_PROP_AUTO_HIDE_ON_NATIVE_APP_MENU 147u /* Bool · MenuBar */
+#define LNV_PROP_SHOW_MNEMONICS 148u /* Enum · MenuBar */
 #define LNV_PROP_SMOOTH_SCROLL 149u /* Bool · ListView, Menu, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
 #define LNV_PROP_SCROLL_BAR_STYLE 150u /* Enum · ListView, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
 
@@ -265,6 +268,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_SELECTION_MODE_NONE 0u
 #define LNV_PROP_SELECTION_MODE_SINGLE 1u
 #define LNV_PROP_SELECTION_MODE_MULTIPLE 2u
+#define LNV_PROP_SHOW_MNEMONICS_AUTO 0u
+#define LNV_PROP_SHOW_MNEMONICS_ALWAYS 1u
+#define LNV_PROP_SHOW_MNEMONICS_NEVER 2u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_START 0u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_CENTER 1u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_END 2u
@@ -438,6 +444,14 @@ LNV_API LnvResult lnv_ui_register_widget_list_view(LnvUi *ui);
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget_menu(LnvUi *ui);
+/**
+ * Register the built-in `MenuBar` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_menu_bar(LnvUi *ui);
 /**
  * Register the built-in `MenuItem` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

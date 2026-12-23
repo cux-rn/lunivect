@@ -915,4 +915,4 @@ Key verification targets shipped in Phase 3:
 - `python tools/checks/check_repo.py`: verifies module boundaries, generated schemas/docs/notices, conflict markers, and `feature-matrix.md` consistency.
 - *(Menu/command tip)*: When binding a command to a `MenuItem` via `LNV_PROP_COMMAND`, shortcut text is synced automatically from the command; do not also set `LNV_PROP_SHORTCUT_TEXT`.
 - *(Pro widgets)*: Professional widgets (`TextArea`, `ComboBox`, `Toast`, `SpinBox`, `RichText`, `TreeView`, `TableView`, `PropertyGrid`, `DockSpace`) live in `include/lunivect/ui_pro.h` and must be registered with `LNV_WIDGETS_PRO`.
-- *(Upcoming, not yet implemented)*: `lunivect inspect` CLI (`T5-DEV-01`), `CodeEditor` (`T5-EXT-01`), and `MenuBar` / `ToolBar` / `StatusBar` (`RFC-0028`, `T5-WB-02`–`03`) are not yet implemented.
+- *(Upcoming, not yet implemented)*: `lunivect inspect` CLI (`T5-DEV-01`), `CodeEditor` (`T5-EXT-01`) are not yet implemented.

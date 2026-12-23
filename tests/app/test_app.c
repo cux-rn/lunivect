@@ -458,6 +458,47 @@ static void test_app_create_oom_theme(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* Whatever fails, and be it the graphics backend after everything else, lnv_app_create gives back all it has taken. Its
+ * own allocations come first: the app, its name, and two arrays for the statistics. */
+static void test_app_create_fails_with_name(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvAppDesc d = lnv_app_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvAllocStats before, after;
+    int64_t n;
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+#if defined(_WIN32)
+    gd.backend = LNV_GPU_BACKEND_METAL;
+#else
+    gd.backend = LNV_GPU_BACKEND_D3D11;
+#endif
+    d.callbacks.frame = null_frame;
+    d.app_name = "Name";
+    d.gpu = &gd;
+    for (n = -1; n < 40; ++n) { /* -1: only the backend fails */
+        LnvApp *app = (LnvApp *)(uintptr_t)1;
+        LnvResult r;
+        lnv_tracking_allocator_stats(&tr, &before);
+        lnv_tracking_allocator_fail_after(&tr, n);
+        r = lnv_app_create(ctx, &d, &app);
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        lnv_tracking_allocator_stats(&tr, &after);
+        LNV_CHECK(r != LNV_OK && app == NULL);
+        if (n >= 0 && n < 4) LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK_EQ_U64(after.live_count, before.live_count);
+        LNV_CHECK_EQ_U64(after.live_bytes, before.live_bytes);
+        if (after.live_count != before.live_count) printf("  allocation %d\n", (int)n);
+    }
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 /* ==== conformance.app ============================================================================ */
 
 static void test_modes_requests_animation(void)
@@ -5874,15 +5915,579 @@ static void test_dxgi_present_feedback_math(void)
 }
 #endif
 
+static struct {
+    bool refuse_fb;
+    int64_t fb_delay_ns;
+    int busy_left;
+    LnvGpuSwapchain *fb_sc;
+    struct { uint64_t n; int64_t t; } pres[128];
+    uint32_t pres_n;
+    bool owed;
+    bool saw_infinite_sleep_while_owed;
+    LnvWindow *cb_win;
+    LnvWindow *win_b;
+    uint32_t cb_calls;
+    uint64_t cb_order[64];
+    int64_t last_frame_ns;
+    int64_t max_gap_ns;
+} g_r85_;
+
+static LnvResult r85_set_fb_(LnvGpuSwapchain *sc, bool on)
+{
+    if (on && g_r85_.refuse_fb) return LNV_ERR_UNSUPPORTED;
+    if (on) g_r85_.fb_sc = sc;
+    return LNV_OK;
+}
+
+static uint32_t r85_poll_fb_(LnvGpuSwapchain *sc, LnvGpuPresentFeedback *out, uint32_t cap)
+{
+    uint32_t i, n = 0u;
+    int64_t now = lnv_time_now_ns();
+    LNV_UNUSED(sc);
+    for (i = 0u; i < g_r85_.pres_n && n < cap; ++i) {
+        if (now < g_r85_.pres[i].t + g_r85_.fb_delay_ns) break;
+        out[n].present = g_r85_.pres[i].n;
+        out[n].display_ns = g_r85_.pres[i].t;
+        out[n].flags = 0u;
+        out[n].reserved = 0u;
+        n++;
+    }
+    if (n > 0u) {
+        memmove(g_r85_.pres, g_r85_.pres + n, (g_r85_.pres_n - n) * sizeof(g_r85_.pres[0]));
+        g_r85_.pres_n -= n;
+    }
+    return n;
+}
+
+static LnvResult r85_acquire_(LnvGpuSwapchain *sc, LnvGpuTexture *out_tex)
+{
+    if (g_r85_.busy_left > 0) {
+        g_r85_.busy_left--;
+        return LNV_ERR_BUSY;
+    }
+    return lnv_gpu_swapchain_acquire(sc, out_tex);
+}
+
+static void r85_on_present_(LnvGpuSwapchain *sc, LnvResult r)
+{
+    if (r == LNV_OK && sc == g_r85_.fb_sc && g_r85_.pres_n < 128u) {
+        g_r85_.pres[g_r85_.pres_n].n = lnv_gpu_swapchain_present_count(sc);
+        g_r85_.pres[g_r85_.pres_n++].t = lnv_time_now_ns();
+    }
+}
+
+#if defined(LNV_TEST_APP_SDL3)
+static void r85_on_wait_(int64_t timeout_ns)
+{
+    if (g_r85_.owed && timeout_ns < 0) {
+        g_r85_.saw_infinite_sleep_while_owed = true;
+    }
+}
+
+#endif
+
+static void r85_present_cb_order_(const LnvPresentInfo *info, void *user)
+{
+    LNV_UNUSED(user);
+    if (g_r85_.cb_calls < 64u) g_r85_.cb_order[g_r85_.cb_calls] = info->frame_number;
+    g_r85_.cb_calls++;
+}
+
+#if defined(LNV_TEST_APP_SDL3)
+static void r85_present_cb_rearm_(const LnvPresentInfo *info, void *user)
+{
+    LNV_UNUSED(user);
+    if (g_r85_.cb_calls < 64u) g_r85_.cb_order[g_r85_.cb_calls] = info->frame_number;
+    g_r85_.cb_calls++;
+    if (g_r85_.cb_win != NULL) {
+        lnv_window_request_frame(g_r85_.cb_win);
+        g_r85_.owed = true;
+    }
+}
+
+typedef struct R85Win_ {
+    LnvAtomicU32 frames;
+    int role; /* 1 = A (re-arming), 2 = B (slow 12 ms) */
+} R85Win_;
+
+static bool r85_frame_ts_(void *user, LnvApp *app, const LnvAppFrame *fr)
+{
+    R85Win_ *ws = (R85Win_ *)fr->window_user;
+    int64_t now = lnv_time_now_ns();
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
+    LNV_UNUSED(user);
+    LNV_UNUSED(app);
+    memset(&att, 0, sizeof(att));
+    att.texture = fr->target;
+    att.load = LNV_GPU_LOAD_CLEAR;
+    att.clear[3] = 1.0f;
+    rp.color = &att;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(fr->cmd, &rp);
+    lnv_gpu_cmd_end_render_pass(fr->cmd);
+    if (ws != NULL) {
+        (void)lnv_atomic_fetch_add_u32(&ws->frames, 1u, LNV_ORDER_RELEASE);
+        if (ws->role == 1) {
+            if (g_r85_.owed) g_r85_.owed = false;
+            if (g_r85_.last_frame_ns > 0) {
+                int64_t g = now - g_r85_.last_frame_ns;
+                if (g > g_r85_.max_gap_ns) g_r85_.max_gap_ns = g;
+            }
+            g_r85_.last_frame_ns = now;
+        } else if (ws->role == 2) {
+            lnv_sleep_ns(12 * LNV_NS_PER_MS);
+        }
+    }
+    return false;
+}
+
+typedef struct R85CapCtx_ {
+    LnvWindow *w;
+    uint32_t storm_frames;
+    int64_t switch_time_ns;
+    int64_t first_after_ns;
+    int64_t max_anim_gap_ns;
+    int64_t prev_anim_ns;
+    bool switched;
+} R85CapCtx_;
+
+static bool r85_cap_frame_(void *user, LnvApp *app, const LnvAppFrame *fr)
+{
+    R85CapCtx_ *c = (R85CapCtx_ *)user;
+    int64_t now = lnv_time_now_ns();
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
+    LNV_UNUSED(app);
+    memset(&att, 0, sizeof(att));
+    att.texture = fr->target;
+    att.load = LNV_GPU_LOAD_CLEAR;
+    att.clear[3] = 1.0f;
+    rp.color = &att;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(fr->cmd, &rp);
+    lnv_gpu_cmd_end_render_pass(fr->cmd);
+    if (!c->switched) {
+        c->storm_frames++;
+    } else {
+        if (c->first_after_ns == 0) {
+            c->first_after_ns = now;
+            c->prev_anim_ns = now;
+        } else {
+            int64_t gap = now - c->prev_anim_ns;
+            if (gap > c->max_anim_gap_ns) c->max_anim_gap_ns = gap;
+            c->prev_anim_ns = now;
+        }
+    }
+    return false;
+}
+
+static SDL_WindowID r85_sdl_id_(int idx)
+{
+    int n = 0;
+    SDL_Window **l = SDL_GetWindows(&n);
+    SDL_WindowID id = (l != NULL && idx < n) ? SDL_GetWindowID(l[idx]) : 0;
+    SDL_free(l);
+    return id;
+}
+
+static void r85_push_motion_(SDL_WindowID id, float x, float y)
+{
+    SDL_Event e;
+    memset(&e, 0, sizeof(e));
+    e.type = SDL_EVENT_MOUSE_MOTION;
+    e.motion.windowID = id;
+    e.motion.x = x;
+    e.motion.y = y;
+    e.motion.timestamp = SDL_GetTicksNS();
+    (void)SDL_PushEvent(&e);
+}
+
+static bool r85_cap_event_(void *user, LnvApp *app, const LnvEvent *ev)
+{
+    R85CapCtx_ *c = (R85CapCtx_ *)user;
+    LNV_UNUSED(app);
+    if (ev->type == LNV_EVENT_POINTER_MOVE && !c->switched && c->w != NULL) {
+        lnv_window_request_frame(c->w);
+        return true;
+    }
+    return false;
+}
+
+static bool r85_pre_sleep_event_(void *user, LnvApp *app, const LnvEvent *ev)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(app);
+    if (ev->type == LNV_EVENT_POINTER_MOVE && g_r85_.win_b != NULL) {
+        lnv_window_request_frame(g_r85_.win_b);
+        return true;
+    }
+    return false;
+}
+
+#endif /* LNV_TEST_APP_SDL3 */
+
+static void test_frame_rate_cap_event_storm_no_stall(void)
+{
+#if defined(LNV_TEST_APP_SDL3)
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvContext *ctx = NULL;
+    LnvApp *app = NULL;
+    LnvWindow *w = NULL;
+    R85CapCtx_ c;
+    SDL_WindowID sid;
+    int64_t t0, switch_ns, end_ns, next_ns;
+    int step = 0;
+
+    wd_begin_("conformance.app.frame_rate_cap_event_storm_no_stall");
+    memset(&c, 0, sizeof(c));
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    ad.app_name = "r85 cap storm";
+    ad.gpu = &gd;
+    ad.prefs_flags = LNV_APP_PREFS_NO_AUTO_REDUCED_MOTION;
+    ad.callbacks.frame = r85_cap_frame_;
+    ad.callbacks.event = r85_cap_event_;
+    ad.callbacks.user = &c;
+    if (lnv_app_create(ctx, &ad, &app) != LNV_OK) {
+        lnv_context_destroy(ctx);
+        wd_end_();
+        return;
+    }
+    wd_set_app_(app);
+    wd.title = "r85 cap";
+    wd.width = 160;
+    wd.height = 120;
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    wd.frame_rate_cap_mode = LNV_FRAME_RATE_CAP_FIXED;
+    wd.frame_rate_cap_fps = 30.0f;
+    LNV_REQUIRE(lnv_window_create(app, &wd, &w) == LNV_OK && w != NULL);
+    c.w = w;
+    sid = r85_sdl_id_(0);
+    LNV_REQUIRE(sid != 0);
+
+    /* Settle startup frames. */
+    t0 = lnv_time_now_ns();
+    while (lnv_time_now_ns() - t0 < 250 * LNV_NS_PER_MS) {
+        LNV_CHECK_OK(lnv_app_poll(app, NULL));
+        lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    }
+    c.storm_frames = 0u;
+
+    /* Inject mouse-move events every 8 ms for 1 s on an idle 30 fps capped ON_DEMAND window. */
+    t0 = lnv_time_now_ns();
+    switch_ns = t0 + 1000 * LNV_NS_PER_MS;
+    end_ns = switch_ns + 600 * LNV_NS_PER_MS;
+    next_ns = t0;
+    while (lnv_time_now_ns() < switch_ns) {
+        int64_t now = lnv_time_now_ns();
+        if (now >= next_ns) {
+            r85_push_motion_(sid, (float)(10 + (step % 120)), (float)(20 + ((step / 5) % 80)));
+            step++;
+            next_ns += 8 * LNV_NS_PER_MS;
+        }
+        LNV_CHECK_OK(lnv_app_poll(app, NULL));
+        lnv_sleep_ns(1 * LNV_NS_PER_MS);
+    }
+
+    /* Switch to CONTINUOUS animation and run for 600 ms. */
+    c.switched = true;
+    c.switch_time_ns = lnv_time_now_ns();
+    lnv_window_set_frame_mode(w, LNV_FRAME_CONTINUOUS);
+    while (lnv_time_now_ns() < end_ns) {
+        LNV_CHECK_OK(lnv_app_poll(app, NULL));
+        lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    }
+
+    printf("  r85_cap_storm: during=%u (cap<=32) first_after=%.1fms max_gap=%.1fms\n",
+           (unsigned)c.storm_frames,
+           c.first_after_ns > 0 ? (double)(c.first_after_ns - c.switch_time_ns) / 1e6 : -1.0,
+           (double)c.max_anim_gap_ns / 1e6);
+    LNV_CHECK(c.storm_frames <= 32u);
+    LNV_CHECK(c.first_after_ns > 0 && (c.first_after_ns - c.switch_time_ns) <= 100 * LNV_NS_PER_MS);
+    LNV_CHECK(c.max_anim_gap_ns <= 100 * LNV_NS_PER_MS);
+
+    lnv_window_destroy(w);
+    wd_set_app_(NULL);
+    lnv_app_destroy(app);
+    lnv_context_destroy(ctx);
+    wd_end_();
+#else
+    printf("  skipped: requires SDL3\n");
+#endif
+}
+
+static void test_frame_rate_cap_busy_acquire_no_skip(void)
+{
+    AppFx f;
+    WinState ws;
+    LnvWindow *w = NULL;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvAppPresentHooksForTest_ hooks;
+    int64_t t0, elapsed = -1;
+    uint32_t f0;
+    memset(&ws, 0, sizeof(ws));
+    memset(&g_r85_, 0, sizeof(g_r85_));
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.acquire_swapchain = r85_acquire_;
+    wd_begin_("conformance.app.frame_rate_cap_busy_acquire_no_skip");
+    FX_INIT(&f);
+
+    wd.title = "r85 busy";
+    wd.width = 160;
+    wd.height = 120;
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    wd.user = &ws;
+    wd.frame_rate_cap_mode = LNV_FRAME_RATE_CAP_FIXED;
+    wd.frame_rate_cap_fps = 2.0f;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &w) == LNV_OK && w != NULL);
+    settle(&f, &ws);
+    lnv_sleep_ns(600 * LNV_NS_PER_MS);
+    f0 = ws.frames;
+
+    g_r85_.busy_left = 1;
+    lnv_app_set_present_hooks_for_test_(&hooks);
+    t0 = lnv_time_now_ns();
+    while (lnv_time_now_ns() - t0 < 800 * LNV_NS_PER_MS) {
+        lnv_window_request_frame(w);
+        LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+        if (ws.frames > f0) {
+            elapsed = lnv_time_now_ns() - t0;
+            break;
+        }
+        lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    }
+    lnv_app_set_present_hooks_for_test_(NULL);
+    printf("  r85_busy_acquire: first_frame=%.1fms (cap period 500ms)\n", (double)elapsed / 1e6);
+    LNV_CHECK(elapsed >= 0 && elapsed <= 150 * LNV_NS_PER_MS);
+
+    lnv_window_destroy(w);
+    fx_destroy(&f);
+    wd_end_();
+}
+
+#if defined(LNV_TEST_APP_SDL3)
+typedef struct R85PreSleepCtx_ {
+    LnvApp *app;
+    SDL_WindowID sid_b;
+    R85Win_ *wa;
+    int64_t delay_ns;
+    int64_t before_ns;
+} R85PreSleepCtx_;
+
+static void r85_pre_sleep_thread_(void *user)
+{
+    R85PreSleepCtx_ *c = (R85PreSleepCtx_ *)user;
+    uint32_t f0;
+    int64_t t_target;
+    lnv_sleep_ns(200 * LNV_NS_PER_MS);
+    f0 = lnv_atomic_load_u32(&c->wa->frames, LNV_ORDER_ACQUIRE);
+    while (lnv_atomic_load_u32(&c->wa->frames, LNV_ORDER_ACQUIRE) == f0) lnv_sleep_ns(200000);
+    t_target = lnv_time_now_ns() + c->delay_ns - c->before_ns;
+    while (lnv_time_now_ns() < t_target) lnv_sleep_ns(200000);
+    r85_push_motion_(c->sid_b, 20.0f, 20.0f);
+    lnv_sleep_ns(1200 * LNV_NS_PER_MS);
+    lnv_app_quit(c->app);
+}
+
+#endif /* LNV_TEST_APP_SDL3 */
+
+static void test_present_cb_pre_sleep_no_infinite_wait(void)
+{
+#if defined(LNV_TEST_APP_SDL3)
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvContext *ctx = NULL;
+    LnvApp *app = NULL;
+    LnvWindow *wa = NULL, *wb = NULL;
+    R85Win_ sa, sb;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvAppPresentHooksForTest_ hooks;
+    R85PreSleepCtx_ tc;
+    LnvThread *th = NULL;
+
+    wd_begin_("conformance.app.present_cb_pre_sleep_no_infinite_wait");
+    memset(&sa, 0, sizeof(sa));
+    memset(&sb, 0, sizeof(sb));
+    memset(&g_r85_, 0, sizeof(g_r85_));
+    memset(&hooks, 0, sizeof(hooks));
+    g_r85_.fb_delay_ns = 50 * LNV_NS_PER_MS;
+    hooks.set_feedback = r85_set_fb_;
+    hooks.poll_feedback = r85_poll_fb_;
+    hooks.on_present = r85_on_present_;
+    hooks.on_wait_event = r85_on_wait_;
+    sa.role = 1;
+    sb.role = 2;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    ad.app_name = "r85 pre sleep";
+    ad.gpu = &gd;
+    ad.callbacks.frame = r85_frame_ts_;
+    ad.callbacks.event = r85_pre_sleep_event_;
+    if (lnv_app_create(ctx, &ad, &app) != LNV_OK) {
+        lnv_context_destroy(ctx);
+        wd_end_();
+        return;
+    }
+    wd_set_app_(app);
+    lnv_app_set_present_hooks_for_test_(&hooks);
+
+    wd.title = "r85 A";
+    wd.width = 160;
+    wd.height = 120;
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    wd.user = &sa;
+    LNV_REQUIRE(lnv_window_create(app, &wd, &wa) == LNV_OK && wa != NULL);
+    wd.title = "r85 B";
+    wd.user = &sb;
+    LNV_REQUIRE(lnv_window_create(app, &wd, &wb) == LNV_OK && wb != NULL);
+    g_r85_.cb_win = wa;
+    g_r85_.win_b = wb;
+
+    {
+        int64_t t0 = lnv_time_now_ns();
+        while (lnv_time_now_ns() - t0 < 150 * LNV_NS_PER_MS) {
+            LNV_CHECK_OK(lnv_app_poll(app, NULL));
+            lnv_sleep_ns(2 * LNV_NS_PER_MS);
+        }
+    }
+    lnv_atomic_store_u32(&sa.frames, 0u, LNV_ORDER_RELEASE);
+    g_r85_.last_frame_ns = 0;
+    g_r85_.max_gap_ns = 0;
+    g_r85_.saw_infinite_sleep_while_owed = false;
+
+    LNV_CHECK_OK(lnv_window_set_present_callback(wa, r85_present_cb_rearm_, NULL));
+    lnv_window_request_frame(wa);
+    tc.app = app;
+    tc.sid_b = r85_sdl_id_(1);
+    tc.wa = &sa;
+    tc.delay_ns = g_r85_.fb_delay_ns;
+    tc.before_ns = 6 * LNV_NS_PER_MS;
+    LNV_REQUIRE(lnv_thread_create(NULL, r85_pre_sleep_thread_, &tc, "r85pre", &th) == LNV_OK);
+    LNV_CHECK_OK(lnv_app_run(app));
+    lnv_thread_join(th);
+
+    printf("  r85_pre_sleep: A frames=%u max_gap=%.1fms inf_sleep_owed=%d\n",
+           (unsigned)lnv_atomic_load_u32(&sa.frames, LNV_ORDER_ACQUIRE),
+           (double)g_r85_.max_gap_ns / 1e6,
+           g_r85_.saw_infinite_sleep_while_owed ? 1 : 0);
+    LNV_CHECK(!g_r85_.saw_infinite_sleep_while_owed);
+    LNV_CHECK(g_r85_.max_gap_ns <= 500 * LNV_NS_PER_MS);
+
+    (void)lnv_window_set_present_callback(wa, NULL, NULL);
+    lnv_app_set_present_hooks_for_test_(NULL);
+    lnv_window_destroy(wa);
+    lnv_window_destroy(wb);
+    wd_set_app_(NULL);
+    lnv_app_destroy(app);
+    lnv_context_destroy(ctx);
+    wd_end_();
+#else
+    printf("  skipped: requires SDL3\n");
+#endif
+}
+
+static void test_present_cb_order_after_loss_fallback(void)
+{
+    AppFx f;
+    WinState ws;
+    LnvWindow *w = NULL;
+    LnvAppPresentHooksForTest_ hooks;
+    uint32_t i;
+    int64_t t0;
+    memset(&ws, 0, sizeof(ws));
+    memset(&g_r85_, 0, sizeof(g_r85_));
+    memset(&hooks, 0, sizeof(hooks));
+    g_r85_.fb_delay_ns = 100000 * LNV_NS_PER_MS; /* feedback never arrives; relies on deadline */
+    hooks.set_feedback = r85_set_fb_;
+    hooks.poll_feedback = r85_poll_fb_;
+    hooks.on_present = r85_on_present_;
+
+    wd_begin_("conformance.app.present_cb_order_after_loss_fallback");
+    FX_INIT(&f);
+    lnv_app_set_present_hooks_for_test_(&hooks);
+    w = mk_window(&f, &ws, LNV_FRAME_ON_DEMAND, 160, 120, 0);
+    LNV_REQUIRE(w != NULL);
+    settle(&f, &ws);
+    LNV_CHECK_OK(lnv_window_set_present_callback(w, r85_present_cb_order_, NULL));
+
+    for (i = 0u; i < 2u; ++i) {
+        lnv_window_request_frame(w);
+        LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    }
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(lnv_app_device(f.app)));
+    g_r85_.refuse_fb = true;
+    for (i = 0u; i < 3u; ++i) {
+        lnv_window_request_frame(w);
+        LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    }
+    t0 = lnv_time_now_ns();
+    while (lnv_time_now_ns() - t0 < 250 * LNV_NS_PER_MS) {
+        LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+        lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    }
+    printf("  r85_loss_order: calls=%u order=", (unsigned)g_r85_.cb_calls);
+    for (i = 0u; i < g_r85_.cb_calls && i < 16u; ++i) {
+        printf(" %llu", (unsigned long long)g_r85_.cb_order[i]);
+    }
+    printf("\n");
+    LNV_CHECK_EQ_U64(g_r85_.cb_calls, 5u);
+    for (i = 1u; i < g_r85_.cb_calls && i < 64u; ++i) {
+        LNV_CHECK(g_r85_.cb_order[i] > g_r85_.cb_order[i - 1u]);
+    }
+
+    lnv_app_set_present_hooks_for_test_(NULL);
+    lnv_window_destroy(w);
+    fx_destroy(&f);
+    wd_end_();
+}
+
+static void test_app_single_instance_bad_theme_options_releases(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvBuiltinThemeOptions opts = lnv_builtin_theme_options_default();
+    LnvApp *app = NULL;
+    LnvSingleInstance *si = NULL;
+    bool is_primary = false;
+    char app_id[64];
+
+    (void)snprintf(app_id, sizeof(app_id), "com.lunivect.test.r85_7.%lld", (long long)lnv_time_now_ns());
+    sd.app_id = app_id;
+    opts.size = 4u; /* intentionally too small */
+    ad.app_name = "r85 bad theme";
+    ad.single_instance = &sd;
+    ad.theme_options = &opts;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_app_create(ctx, &ad, &app), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(app == NULL);
+
+    /* Must not still hold the single-instance lock after a parameter validation failure. */
+    LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd, &si, &is_primary));
+    LNV_CHECK(is_primary);
+    lnv_single_instance_destroy(si);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.single_instance_secondary_exits", test_app_single_instance_secondary_exits},
+    {"app.single_instance_bad_theme_options_releases", test_app_single_instance_bad_theme_options_releases},
     {"app.args.theme_options_ptr_versioning", test_app_theme_options_ptr_versioning},
     {"app.args.floating_placement_mixed_dpi_and_clamp", test_floating_placement_mixed_dpi_and_clamp},
     {"app.args.floating_placement_oversized_clamp", test_floating_placement_oversized_clamp},
     {"app.args.floating_apply_geometry_dpi_drift_and_retry", test_floating_apply_geometry_dpi_drift_and_retry},
     {"app.args.drag_start_cancels_button_press", test_drag_start_cancels_button_press},
     {"app.oom.create_theme", test_app_create_oom_theme},
+    {"app.oom.create_with_name", test_app_create_fails_with_name},
     {"conformance.app.modes_requests_animation", test_modes_requests_animation},
     {"conformance.app.resize_follows", test_resize_follows},
     {"conformance.app.destroy_in_callbacks", test_destroy_in_callbacks},
@@ -5941,6 +6546,14 @@ LNV_TEST_SUITE(app) = {
      test_present_callback_layout_and_queue},
     {"conformance.app.present_callback_api_and_reentrancy",
      test_present_callback_api_and_reentrancy},
+    {"conformance.app.frame_rate_cap_event_storm_no_stall",
+     test_frame_rate_cap_event_storm_no_stall},
+    {"conformance.app.frame_rate_cap_busy_acquire_no_skip",
+     test_frame_rate_cap_busy_acquire_no_skip},
+    {"conformance.app.present_cb_pre_sleep_no_infinite_wait",
+     test_present_cb_pre_sleep_no_infinite_wait},
+    {"conformance.app.present_cb_order_after_loss_fallback",
+     test_present_cb_order_after_loss_fallback},
 #if defined(_WIN32)
     {"app.args.dxgi_present_feedback_math",
      test_dxgi_present_feedback_math},

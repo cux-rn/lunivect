@@ -9,6 +9,7 @@
  */
 #include "lunivect/core/color_ops.h"
 
+#include <float.h>
 #include <math.h>
 
 #define LNV_COLOR_PI_      3.14159265358979323846
@@ -40,7 +41,9 @@ static double lnv_color_wrap_deg_(double deg)
 
 static float lnv_color_out_f_(double v)
 {
-    if (!isfinite(v) || fabs(v) > 3.4028234663852886e+38) return 0.0f;
+    if (!isfinite(v)) return 0.0f;
+    if (v > (double)FLT_MAX) return FLT_MAX;
+    if (v < -(double)FLT_MAX) return -FLT_MAX;
     return (float)v;
 }
 

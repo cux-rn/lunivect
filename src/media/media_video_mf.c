@@ -332,6 +332,7 @@ typedef struct MfvByteStream_ {
     CRITICAL_SECTION           cs;
     QWORD                      pos;
     bool                       closed;
+    int64_t                    trak_at; /* see lnv_mf_stream_read_ */
 } MfvByteStream_;
 
 static void mfv_detach_(MfvByteStream_ *s)
@@ -469,7 +470,7 @@ static HRESULT STDMETHODCALLTYPE mfvbs_read_(IMFByteStream *This, BYTE *pb, ULON
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    got = lnv_mr_read_at_(s->reader, (int64_t)s->pos, pb, cb);
+    got = lnv_mf_stream_read_(s->reader, s->pos, pb, cb, s->trak_at);
     if (got >= 0) {
         s->pos += (QWORD)got;
         *pcb = (ULONG)got;
@@ -719,7 +720,27 @@ typedef struct WinMfVidImpl_ {
     bool                  using_dxva;
     uint64_t              gpu_gen;
     LnvMediaVideoFrame   *pending_frame;
+
+    const LnvMediaVideoSampleTable_ *table;
+    int64_t               time_shift; /* what Media Foundation adds to the times in the table */
+    bool                  shift_known;
 } WinMfVidImpl_;
+
+#define LNV_MFV_ROUNDING_NS 1000LL /* the times of Media Foundation are cut to 100 ns */
+
+/* The time of a picture in the file. The versions of Windows disagree about edit lists: a picture at 40 ms whose edit
+ * starts there is at 40 (Windows 11), at 80 (Server 2022) or at 0 (Server 2025), and what is below 0 is cut to 0. So
+ * the byte stream hides the edit list, and what is left is the same for all pictures. */
+static int64_t win_mf_picture_time_(WinMfVidImpl_ *im, LONGLONG time_100ns)
+{
+    const LONGLONG limit = INT64_MAX / 400; /* as in the table */
+    const int64_t raw_ns = time_100ns > 0 ? (int64_t)(time_100ns < limit ? time_100ns : limit) * 100LL : 0;
+    if (!im->shift_known) {
+        im->time_shift = -lnv_media_video_shift_from_(im->table, raw_ns);
+        im->shift_known = true;
+    }
+    return raw_ns - im->time_shift;
+}
 
 static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec, bool enable_dxva)
 {
@@ -738,6 +759,7 @@ static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec,
     im->bs->refcount = 1;
     im->bs->alloc = dec->alloc;
     im->bs->reader = &dec->source->reader;
+    im->bs->trak_at = im->table->trak_at;
     im->bs->p_MFCreateAsyncResult = im->rt.p_MFCreateAsyncResult;
     im->bs->p_MFInvokeCallback = im->rt.p_MFInvokeCallback;
     InitializeCriticalSection(&im->bs->cs);
@@ -773,32 +795,9 @@ static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec,
     IMFAttributes_Release(attrs);
     if (FAILED(hr)) return hr;
 
-    /* Select the requested video track index rather than hardcoding FIRST_VIDEO_STREAM (12#18). */
-    {
-        DWORD sidx = 0u;
-        uint32_t vid_seen = 0u;
-        bool found_stream = false;
-        for (sidx = 0u; sidx < LNV_MEDIA_MAX_TRACKS * 2u; ++sidx) {
-            IMFMediaType *nmt = NULL;
-            GUID major;
-            HRESULT ghr = IMFSourceReader_GetNativeMediaType(im->reader, sidx, 0u, &nmt);
-            if (ghr == MF_E_INVALIDSTREAMNUMBER) break;
-            if (FAILED(ghr) || nmt == NULL) continue;
-            memset(&major, 0, sizeof(major));
-            if (SUCCEEDED(IMFMediaType_GetGUID(nmt, &K_MF_MT_MAJOR_TYPE, &major)) &&
-                memcmp(&major, &K_MF_MEDIATYPE_VIDEO, sizeof(GUID)) == 0) {
-                if (vid_seen == dec->track_index) {
-                    im->stream_idx = sidx;
-                    found_stream = true;
-                    IMFMediaType_Release(nmt);
-                    break;
-                }
-                vid_seen++;
-            }
-            IMFMediaType_Release(nmt);
-        }
-        if (!found_stream) return MF_E_INVALIDSTREAMNUMBER;
-    }
+    /* The byte stream shows only the track that has been asked for: the order of the streams is not that of the file. */
+    if (dec->source->reader.mp4_fragmented && dec->track_index > 0u) return MF_E_INVALIDSTREAMNUMBER;
+    im->stream_idx = (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM;
     (void)IMFSourceReader_SetStreamSelection(im->reader, (DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
     hr = IMFSourceReader_SetStreamSelection(im->reader, im->stream_idx, TRUE);
     if (FAILED(hr)) return hr;
@@ -845,6 +844,7 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
         DWORD sflags = 0u;
         LONGLONG ts_100ns = 0;
         LONGLONG dur_100ns = 0;
+        int64_t pts_ns;
         IMFSample *sample = NULL;
         IMFMediaBuffer *buf = NULL;
         HRESULT hr;
@@ -879,6 +879,7 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
         }
         if (sample == NULL) continue;
 
+        pts_ns = win_mf_picture_time_(im, ts_100ns);
         (void)IMFSample_GetSampleDuration(sample, &dur_100ns);
         hr = IMFSample_GetBufferByIndex(sample, 0u, &buf);
         if (FAILED(hr) || buf == NULL) {
@@ -922,7 +923,7 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
                     memset(f, 0, sizeof(*f));
                     lnv_atomic_store_u32(&f->refcount, 1u, LNV_ORDER_RELAXED);
                     f->alloc = dec->alloc;
-                    f->info.pts_ns = ts_100ns > 0 ? (int64_t)ts_100ns * 100LL : 0;
+                    f->info.pts_ns = pts_ns;
                     f->info.duration_ns = dur_100ns > 0 ? (int64_t)dur_100ns * 100LL : 0;
                     f->info.width = gw;
                     f->info.height = gh;
@@ -982,7 +983,7 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
             ph[0] = h;  ph[1] = ch; ph[2] = 0u;
 
             memset(&fi, 0, sizeof(fi));
-            fi.pts_ns = ts_100ns > 0 ? (int64_t)ts_100ns * 100LL : 0;
+            fi.pts_ns = pts_ns;
             fi.duration_ns = dur_100ns > 0 ? (int64_t)dur_100ns * 100LL : 0;
             fi.width = w;
             fi.height = h;
@@ -1071,26 +1072,50 @@ static LnvResult win_mf_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvM
     WinVComScope_ com;
     PROPVARIANT pv;
     HRESULT hr;
+    int64_t key_ns, raw_ns;
+    bool cut = false;
+    uint32_t i, key = 0u;
 
-    if (target_ns < 0) target_ns = 0;
     if (im->pending_frame != NULL) {
         lnv_media_video_frame_release(im->pending_frame);
         im->pending_frame = NULL;
     }
+    for (i = 0u; i < im->table->count; ++i) {
+        const LnvMediaVideoSample_ *s = &im->table->samples[i];
+        if (s->is_keyframe && s->pts_ns <= target_ns) key = i;
+    }
+    key_ns = im->table->count > 0u ? im->table->samples[key].pts_ns : target_ns;
+    if (!im->shift_known) {
+        LnvMediaVideoFrame *f = NULL;
+        LnvResult r = win_mf_read_frame_(dec, &f);
+        lnv_media_video_frame_release(f);
+        if (r != LNV_OK) return r;
+    }
     if (!win_vcom_enter_(&com)) return LNV_ERR_IO;
 
+    raw_ns = key_ns + im->time_shift + LNV_MFV_ROUNDING_NS;
+    if (raw_ns < 0) raw_ns = 0;
+    /* A position behind the length is refused, and the length may be that of the edit list, which starts later. */
+    PropVariantInit(&pv);
+    hr = IMFSourceReader_GetPresentationAttribute(im->reader, (DWORD)MF_SOURCE_READER_MEDIASOURCE, &MF_PD_DURATION, &pv);
+    if (SUCCEEDED(hr) && pv.vt == VT_UI8 && pv.uhVal.QuadPart < (ULONGLONG)(raw_ns / 100LL)) {
+        raw_ns = (int64_t)pv.uhVal.QuadPart * 100LL;
+        cut = true;
+    }
+    (void)PropVariantClear(&pv);
     PropVariantInit(&pv);
     pv.vt = VT_I8;
-    pv.hVal.QuadPart = target_ns / 100LL;
+    pv.hVal.QuadPart = raw_ns / 100LL;
     hr = IMFSourceReader_SetCurrentPosition(im->reader, &K_GUID_NULL_, &pv);
     (void)PropVariantClear(&pv);
     win_vcom_leave_(&com);
     if (FAILED(hr)) return LNV_ERR_IO;
 
-    if (mode == LNV_MEDIA_SEEK_FAST) {
-        if (out_actual_ns != NULL) *out_actual_ns = target_ns;
+    if (mode == LNV_MEDIA_SEEK_FAST && !cut) {
+        if (out_actual_ns != NULL) *out_actual_ns = key_ns;
         return LNV_OK;
     }
+    if (mode == LNV_MEDIA_SEEK_FAST) target_ns = key_ns; /* it begins with an earlier picture: go on from there */
 
     /* EXACT seek: decode & discard until pts >= target_ns. */
     {
@@ -1107,7 +1132,7 @@ static LnvResult win_mf_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvM
                 if (out_actual_ns != NULL) *out_actual_ns = (last != NULL) ? last->info.pts_ns : target_ns;
                 return LNV_OK;
             }
-            if (f->info.pts_ns >= target_ns) {
+            if (f->info.pts_ns >= target_ns - LNV_MFV_ROUNDING_NS) {
                 if (last != NULL) lnv_media_video_frame_release(last);
                 im->pending_frame = f;
                 if (out_actual_ns != NULL) *out_actual_ns = f->info.pts_ns;
@@ -1115,6 +1140,10 @@ static LnvResult win_mf_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvM
             }
             if (last != NULL) lnv_media_video_frame_release(last);
             last = f;
+            if (lnv_vid_gives_up_(dec)) {
+                lnv_media_video_frame_release(last);
+                return LNV_ERR_CANCELLED;
+            }
         }
     }
 }
@@ -1192,6 +1221,7 @@ LnvResult lnv_media_mf_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVi
     im = (WinMfVidImpl_ *)lnv_alloc(dec->alloc, sizeof(*im), LNV_ALIGNOF(WinMfVidImpl_));
     if (im == NULL) return LNV_ERR_OUT_OF_MEMORY;
     memset(im, 0, sizeof(*im));
+    im->table = &dec->source->video_tables[dec->track_index];
 
     if (!win_vcom_enter_(&com)) {
         lnv_free(dec->alloc, im, sizeof(*im), LNV_ALIGNOF(WinMfVidImpl_));
@@ -1228,6 +1258,7 @@ LnvResult lnv_media_mf_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVi
 
     dec->vtbl = &K_LNV_MF_VID_VTBL_;
     dec->impl = im;
+    dec->uses_table = true;
     dec->decode_info.active_layer = LNV_MEDIA_LAYER_PLATFORM;
     dec->decode_info.hardware_active = im->using_dxva;
     dec->decode_info.zero_copy_active = im->using_dxva;

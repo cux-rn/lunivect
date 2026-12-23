@@ -167,6 +167,9 @@ static LnvResult lnv_media_audio_decoder_create_impl_(LnvMediaSource *source,
         return r;
     }
 
+    (void)lnv_media_mul_div_u64_(source->mp4_info.lead_frames, dec->output_spec.sample_rate,
+                                 dec->native_spec.sample_rate, &dec->lead_frames);
+    dec->lead_left = dec->lead_frames;
     source->active_decoder = dec;
     *out_decoder = dec;
     return LNV_OK;
@@ -212,6 +215,32 @@ LnvResult lnv_media_audio_decoder_spec(const LnvMediaAudioDecoder *decoder, LnvA
     return LNV_OK;
 }
 
+LnvResult lnv_media_audio_read_(LnvMediaAudioDecoder *dec, void *out_pcm, uint32_t max_frames, uint32_t *out_read)
+{
+    if (dec->lead_left > 0u && max_frames > 0u) {
+        const uint32_t n = dec->lead_left < max_frames ? (uint32_t)dec->lead_left : max_frames;
+        memset(out_pcm, 0, (size_t)n * lnv_media_bytes_per_sample_(dec->output_spec.format) * dec->output_spec.channels);
+        dec->lead_left -= n;
+        *out_read = n;
+        return LNV_OK;
+    }
+    return dec->vtbl->read_frames(dec, out_pcm, max_frames, out_read);
+}
+
+LnvResult lnv_media_audio_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame, LnvMediaSeekMode mode,
+                                uint64_t *out_actual)
+{
+    const uint64_t lead = dec->lead_frames;
+    uint64_t actual = 0u;
+    LnvResult r;
+    dec->lead_left = 0u; /* if the jump fails, reading has to fail as well */
+    r = dec->vtbl->seek(dec, target_frame > lead ? target_frame - lead : 0u, mode, &actual);
+    if (r != LNV_OK) return r;
+    if (target_frame < lead) dec->lead_left = lead - target_frame;
+    if (out_actual != NULL) *out_actual = target_frame < lead ? target_frame : lead + actual;
+    return LNV_OK;
+}
+
 LnvResult lnv_media_audio_decoder_read_frames(LnvMediaAudioDecoder *decoder, void *out_pcm,
                                               uint32_t max_frames, uint32_t *out_frames_read)
 {
@@ -226,7 +255,7 @@ LnvResult lnv_media_audio_decoder_read_frames(LnvMediaAudioDecoder *decoder, voi
     if (max_frames == 0u) return LNV_OK;
     /* ADR-0015 §3 / RFC-0013 §2: clamp > 65,536 frames to short read returning LNV_OK. */
     clamped = max_frames > LNV_MEDIA_MAX_READ_FRAMES ? LNV_MEDIA_MAX_READ_FRAMES : max_frames;
-    return decoder->vtbl->read_frames(decoder, out_pcm, clamped, out_frames_read);
+    return lnv_media_audio_read_(decoder, out_pcm, clamped, out_frames_read);
 }
 
 LnvResult lnv_media_audio_decoder_seek(LnvMediaAudioDecoder *decoder, uint64_t target_frame,
@@ -241,5 +270,5 @@ LnvResult lnv_media_audio_decoder_seek(LnvMediaAudioDecoder *decoder, uint64_t t
     if (!decoder->source->track.is_seekable) { /* also false for a chained Ogg in a seekable file */
         return LNV_ERR_UNSUPPORTED;
     }
-    return decoder->vtbl->seek(decoder, target_frame, mode, out_actual_frame);
+    return lnv_media_audio_seek_(decoder, target_frame, mode, out_actual_frame);
 }

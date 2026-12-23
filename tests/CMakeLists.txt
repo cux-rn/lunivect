@@ -919,7 +919,8 @@ endif()
 # exists. conformance.app: the main loop on real windows; needs a display and the SDL3 backend, so it
 # carries the "conformance" label like conformance.platform.
 if(TARGET Lunivect::App)
-    add_executable(lnv_app_tests app/app_main.c app/test_app.c unit/lnv_test_runner.c)
+    add_executable(lnv_app_tests app/app_main.c app/test_app.c app/test_app_menu_bridge.c
+        app/test_app_menu_windows.c unit/lnv_test_runner.c)
     target_include_directories(lnv_app_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(lnv_app_tests PRIVATE Lunivect::App)
     if(TARGET SDL3::SDL3-static)
@@ -936,6 +937,8 @@ if(TARGET Lunivect::App)
     set_tests_properties(app.args PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.oom COMMAND lnv_app_tests app.oom.)   # out-of-memory paths that need no display
     set_tests_properties(app.oom PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME app.menu COMMAND lnv_app_tests app.menu.)
+    set_tests_properties(app.menu PROPERTIES TIMEOUT 60 LABELS "unit")
     if(TARGET SDL3::SDL3-static)
         add_test(NAME conformance.app COMMAND lnv_app_tests conformance.app.)
         set_tests_properties(conformance.app PROPERTIES TIMEOUT 300 LABELS "conformance")
@@ -966,6 +969,8 @@ if(TARGET Lunivect::UI)
         ui/test_ui_reentrancy_matrix.c
         ui/test_ui_event_invariants.c
         ui/test_workbench_p1.c
+        ui/test_workbench_p2.c
+        ui/test_menu_bar.c
         ui/test_workbench_p3.c
         ui/test_workbench_p4.c
         ui/widgets/test_widgets_basic.c

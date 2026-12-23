@@ -380,6 +380,9 @@ typedef struct LnvD12_ {
 
     ID3D12Fence *frame_fence;
     HANDLE frame_fence_event;
+    ID3D12Fence *idle_fence;
+    HANDLE idle_fence_event;
+    uint64_t idle_fence_value;
     uint64_t completed;
     uint64_t signaled_frame;
     uint64_t current_frame;
@@ -935,12 +938,41 @@ static LnvResult lnv_d12_wait_frame(void *self, uint64_t frame)
 
 static LnvResult lnv_d12_wait_idle_(LnvD12_ *d)
 {
-    if (d->queue == NULL || d->frame_fence == NULL || d->frame_fence_event == NULL) return LNV_OK;
+    uint64_t val;
+    HRESULT hr;
+    if (d->queue == NULL || d->idle_fence == NULL || d->idle_fence_event == NULL) return LNV_OK;
     if (lnv_d12_removed_(d)) return LNV_ERR_DEVICE_LOST;
-    if (d->signaled_frame > d->completed) {
-        return lnv_d12_wait_frame(d, d->signaled_frame);
+    val = ++d->idle_fence_value;
+    hr = LNV_D12_COM(d->queue, Signal, d->idle_fence, val);
+    if (FAILED(hr)) return lnv_d12_result_(d, hr, "ID3D12CommandQueue::Signal (idle)");
+    for (;;) {
+        UINT64 cv;
+        DWORD wr;
+        if (lnv_d12_removed_(d)) {
+            return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D12: the device was removed while waiting idle");
+        }
+        cv = LNV_D12_COM0(d->idle_fence, GetCompletedValue);
+        if (cv == UINT64_MAX) {
+            return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D12: idle fence signaled device removal");
+        }
+        if (cv >= val) return LNV_OK;
+        (void)ResetEvent(d->idle_fence_event);
+        hr = LNV_D12_COM(d->idle_fence, SetEventOnCompletion, val, d->idle_fence_event);
+        if (FAILED(hr)) return lnv_d12_result_(d, hr, "ID3D12Fence::SetEventOnCompletion (idle)");
+        wr = WaitForSingleObject(d->idle_fence_event, 1000u);
+        if (wr == WAIT_OBJECT_0 || wr == WAIT_TIMEOUT) {
+            if (lnv_d12_removed_(d)) {
+                return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D12: the device was removed while waiting idle");
+            }
+            cv = LNV_D12_COM0(d->idle_fence, GetCompletedValue);
+            if (cv == UINT64_MAX) {
+                return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D12: idle fence signaled device removal");
+            }
+            if (cv >= val) return LNV_OK;
+        } else {
+            return lnv_context_fail(d->ctx, LNV_ERR_IO, "D3D12: WaitForSingleObject on idle fence failed");
+        }
     }
-    return LNV_OK;
 }
 
 static LnvResult lnv_d12_ring_maybe_grow_(LnvD12_ *d)
@@ -4568,12 +4600,18 @@ static void lnv_d12_release_device_(LnvD12_ *d)
         d->frame_slots[i].frame = 0u;
         d->frame_slots[i].ring_cursor = 0u;
     }
-    /* Release fence, queue, and device BEFORE closing frame_fence_event (KI-065). */
+    /* Release fences, queue, and device BEFORE closing fence events (KI-065). */
+    LNV_D12_RELEASE(d->idle_fence);
     LNV_D12_RELEASE(d->frame_fence);
+    d->idle_fence_value = 0u;
     LNV_D12_RELEASE(d->queue);
     LNV_D12_RELEASE(d->device);
     LNV_D12_RELEASE(d->adapter);
     LNV_D12_RELEASE(d->factory);
+    if (d->idle_fence_event != NULL) {
+        (void)CloseHandle(d->idle_fence_event);
+        d->idle_fence_event = NULL;
+    }
     if (d->frame_fence_event != NULL) {
         (void)CloseHandle(d->frame_fence_event);
         d->frame_fence_event = NULL;
@@ -4830,6 +4868,16 @@ static LnvResult lnv_d12_open_device_(LnvD12_ *d, const LnvGpuD3D12Import *imp)
         d->frame_fence_event = CreateEventW(NULL, TRUE, FALSE, NULL);
         if (d->frame_fence_event == NULL) {
             return lnv_d12_result_(d, HRESULT_FROM_WIN32(GetLastError()), "CreateEventW");
+        }
+        d->idle_fence_value = 0u;
+        hr = LNV_D12_COM(d->device, CreateFence, 0u, D3D12_FENCE_FLAG_NONE, LNV_D12_REF(IID_ID3D12Fence),
+                         (void **)&d->idle_fence);
+        if (FAILED(hr) || d->idle_fence == NULL) {
+            return lnv_d12_result_(d, FAILED(hr) ? hr : E_FAIL, "CreateFence (idle)");
+        }
+        d->idle_fence_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (d->idle_fence_event == NULL) {
+            return lnv_d12_result_(d, HRESULT_FROM_WIN32(GetLastError()), "CreateEventW (idle)");
         }
     } else {
         for (i = 0u; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {

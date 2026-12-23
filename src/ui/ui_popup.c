@@ -142,6 +142,12 @@ void lnv_uipop_layout_all_(LnvUi *ui)
         c.min_height = 0.0f;
         c.max_width = fmaxf(0.0f, max_x - min_x);
         c.max_height = fmaxf(0.0f, max_y - min_y);
+        if (ip_n != NULL && ip_n->widget_id == LNV_WIDGET_MENU_BAR) {
+            /* A long dropdown scrolls; it must not cover the bar, whose other menus are one move away. */
+            LnvRect bar_r = lnv_node_window_bounds(ui, ip_h);
+            float room = fmaxf(max_y - (bar_r.y + bar_r.h + pe->offset.y), bar_r.y - min_y);
+            c.max_height = fminf(c.max_height, fmaxf(0.0f, room));
+        }
         m = lnv_uilay_measure_node_ext_(ui, cn, c);
         if (ui->layout_error != LNV_OK) break;
 
@@ -170,6 +176,8 @@ void lnv_uipop_layout_all_(LnvUi *ui)
         case LNV_POPUP_BELOW:
             x = anchor_r.x + pe->offset.x;
             y = anchor_r.y + anchor_r.h + pe->offset.y;
+            /* The offset of a MenuBar's dropdown is the leading edge of its button: the right one in RTL. */
+            if (is_rtl && ip_n->widget_id == LNV_WIDGET_MENU_BAR) x -= pw;
             /* Flip to ABOVE if overflowing bottom and ABOVE has more room (RFC-0011 §10). */
             if (y + ph > max_y && (anchor_r.y - min_y) - pe->offset.y >= ph) {
                 y = anchor_r.y - ph - pe->offset.y;
@@ -388,7 +396,7 @@ void lnv_uipop_close_hidden_anchors_(LnvUi *ui)
             bool visible = false;
             if (pe->anchor.id == 0u) continue;
             an = lnv_ui_get_node_(ui, pe->anchor);
-            if (an == NULL || an->widget_id != LNV_WIDGET_TOOL_BAR) continue;
+            if (an == NULL || (an->widget_id != LNV_WIDGET_TOOL_BAR && an->widget_id != LNV_WIDGET_MENU_BAR)) continue;
             cur = an;
             while (cur != NULL && dg++ <= LNV_UI_MAX_DEPTH + 1u) {
                 if (cur->layout_cache.visibility != 0u ||

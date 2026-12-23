@@ -504,7 +504,6 @@ static LnvResult ff_vid_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvM
     uint32_t kf_idx = 0u;
     uint32_t i;
 
-    if (target_ns < 0) target_ns = 0;
     if (im->pending_frame != NULL) {
         lnv_media_video_frame_release(im->pending_frame);
         im->pending_frame = NULL;
@@ -547,6 +546,10 @@ static LnvResult ff_vid_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvM
             }
             if (last != NULL) lnv_media_video_frame_release(last);
             last = f;
+            if (lnv_vid_gives_up_(dec)) {
+                lnv_media_video_frame_release(last);
+                return LNV_ERR_CANCELLED;
+            }
         }
     }
 }
@@ -653,6 +656,7 @@ LnvResult lnv_media_ffmpeg_video_create_(LnvMediaVideoDecoder *dec, const LnvMed
 
     dec->vtbl = &K_LNV_FF_VID_VTBL_;
     dec->impl = im;
+    dec->uses_table = true;
     dec->decode_info.active_layer = LNV_MEDIA_LAYER_EXTERNAL_FFMPEG;
     dec->decode_info.hardware_active = false;
     dec->decode_info.zero_copy_active = false;

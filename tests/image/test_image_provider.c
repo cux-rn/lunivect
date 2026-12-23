@@ -3094,6 +3094,37 @@ static void test_reg_upscale_interp_and_cover_portrait(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_zero_target_clamped_by_max_target_dim(void)
+{
+    LnvContext *ctx = make_ctx_(0u);
+    LnvImageProviderDesc pd = lnv_image_provider_desc_default();
+    LnvImageSchemeDesc sd = lnv_image_scheme_desc_default();
+    LnvImageRequestDesc rd = lnv_image_request_desc_default();
+    LnvImageProvider *p = NULL;
+    LnvImageReqId id = 0u;
+    LnvImageReadyView v;
+    struct AspectCase_ cc = {128u, 96u, 0u, 0u, 64u, 48u};
+
+    pd.worker_count = 1u;
+    pd.max_target_dim = 64u;
+    LNV_REQUIRE(lnv_image_provider_create(ctx, &pd, &p) == LNV_OK);
+    sd.scheme = "ztc";
+    sd.fetch = aspect_fetch_;
+    sd.user = &cc;
+    LNV_REQUIRE(lnv_image_provider_register_scheme(p, &sd) == LNV_OK);
+    rd.uri = "ztc://128x96";
+    rd.target_width = 0u;
+    rd.target_height = 0u;
+    LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
+    LNV_REQUIRE(poll_until_(p, &v, 2000));
+    LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY);
+    LNV_CHECK_EQ_U64(v.width, 64u);
+    LNV_CHECK_EQ_U64(v.height, 48u);
+    lnv_image_provider_release(p, v.req_id);
+    lnv_image_provider_destroy(p);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(image_provider) = {
     {"image_provider.layout_and_desc_compat", test_layout_and_desc_compat},
     {"image_provider.scheme_and_uri_bounds", test_scheme_and_uri_bounds},
@@ -3123,5 +3154,6 @@ LNV_TEST_SUITE(image_provider) = {
     {"image_provider.reg_destroy_waits_external_executor", test_reg_destroy_waits_external_executor},
     {"image_provider.reg_decision_a_evict_failhit_cancel_lock", test_reg_decision_a_evict_failhit_cancel_lock},
     {"image_provider.reg_upscale_interp_and_cover_portrait", test_reg_upscale_interp_and_cover_portrait},
+    {"image_provider.zero_target_clamped_by_max_target_dim", test_zero_target_clamped_by_max_target_dim},
 };
 LNV_TEST_SUITE_COUNT(image_provider);

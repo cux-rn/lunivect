@@ -1,0 +1,1116 @@
+/*
+ * Lunivect App - lnv_app_set_menu_model on real windows (RFC-0028 §2.4, T5-WB-02).
+ * The native menu of macOS is a stand-in: the menu functions of the platform backend are replaced, so the
+ * bridge runs on every desktop. The real NSMenu is not covered here.
+ * SPDX-License-Identifier: MIT
+ */
+#include "lnv_test.h"
+#include "app_internal.h"
+#include "../platform/platform_internal.h"
+#include "lunivect/core/time.h"
+#include "lunivect/ui_pro.h"
+#include "lunivect/ui_workbench.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define AMW_MAX_ITEMS 600u
+
+typedef struct AmwItem_ {
+    uint32_t id;
+    uint32_t role;
+    uint32_t kind;
+    char label[64];
+    bool enabled;
+    bool checked;
+    LnvAppMenuShortcut shortcut;
+} AmwItem_;
+
+/* The stand-in for the native menu. The platform functions have no user pointer. */
+static struct {
+    const LnvPlatformBackendIface *orig;
+    bool native;
+    LnvResult result;      /* of the next pushes */
+    uint32_t pushes;
+    uint32_t states;
+    uint64_t epoch;
+    AmwItem_ items[AMW_MAX_ITEMS];
+    uint32_t count;
+} g_amw_menu;
+
+typedef struct AmwFx_ {
+    LnvTrackingAllocator tr;
+    LnvContext *ctx;
+    LnvApp *app;
+    LnvPlatform *plat;
+    LnvPlatformBackendIface be;
+    LnvLogSink sink;
+    LnvMenuModel *m;
+    uint32_t missing_bar_warnings;
+    uint32_t close_requests;
+    uint32_t events;
+    LnvWindow *w1, *w2;
+    LnvUi *u1, *u2;
+    LnvNode bar1, bar2, tf, btn, panel;    /* in w1: Column [ bar1, tf, btn, panel ] */
+    uint32_t id1, id2;
+} AmwFx_;
+
+/* How often a command ran, in which UI, and what it does then. */
+typedef struct AmwRuns_ {
+    uint32_t n;
+    LnvUi *ui;
+    void (*then)(LnvUi *ui, LnvCommand cmd, void *user);
+    void *user;
+} AmwRuns_;
+
+static void amw_run_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    AmwRuns_ *r = (AmwRuns_ *)user;
+    r->n++;
+    r->ui = ui;
+    if (r->then != NULL) r->then(ui, cmd, r->user);
+}
+
+static void amw_record_(const LnvAppMenuItem *items, uint32_t count)
+{
+    uint32_t i;
+    for (i = 0u; i < count; ++i) {
+        if (g_amw_menu.count < AMW_MAX_ITEMS) {
+            AmwItem_ *it = &g_amw_menu.items[g_amw_menu.count++];
+            memset(it, 0, sizeof(*it));
+            it->id = items[i].item_id;
+            it->role = items[i].role;
+            it->kind = items[i].kind;
+            it->enabled = items[i].enabled;
+            it->checked = items[i].checked;
+            it->shortcut = items[i].shortcut;
+            (void)snprintf(it->label, sizeof(it->label), "%s", items[i].label_utf8 != NULL ? items[i].label_utf8 : "---");
+        }
+        amw_record_(items[i].submenu_items, items[i].submenu_count);
+    }
+}
+
+static LnvResult amw_set_menu_(LnvPlatform *p, const LnvAppMenuItem *tops, uint32_t count,
+                               const LnvAppMenuMirror_ *mirror, uint64_t epoch)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(mirror);
+    if (g_amw_menu.result != LNV_OK) return g_amw_menu.result;
+    g_amw_menu.pushes++;
+    g_amw_menu.epoch = epoch;
+    g_amw_menu.count = 0u;
+    amw_record_(tops, count);
+    return LNV_OK;
+}
+
+static LnvResult amw_set_state_(LnvPlatform *p, uint32_t id, bool enabled, bool checked)
+{
+    uint32_t i;
+    LNV_UNUSED(p);
+    g_amw_menu.states++;
+    for (i = 0u; i < g_amw_menu.count; ++i) {
+        if (g_amw_menu.items[i].id == id) {
+            g_amw_menu.items[i].enabled = enabled;
+            g_amw_menu.items[i].checked = checked;
+        }
+    }
+    return LNV_OK;
+}
+
+static void amw_caps_(const LnvPlatform *p, LnvPlatformCapsEx *out)
+{
+    if (g_amw_menu.orig->caps_ex != NULL) g_amw_menu.orig->caps_ex(p, out);
+    out->app_menu = g_amw_menu.native;
+}
+
+static const AmwItem_ *amw_item_(const char *label)
+{
+    static AmwItem_ none;
+    uint32_t i;
+    for (i = 0u; i < g_amw_menu.count; ++i) {
+        if (strcmp(g_amw_menu.items[i].label, label) == 0) return &g_amw_menu.items[i];
+    }
+    memset(&none, 0, sizeof(none));   /* id 0, disabled */
+    return &none;
+}
+
+static void amw_log_(void *user, const LnvLogRecord *rec)
+{
+    AmwFx_ *f = (AmwFx_ *)user;
+    if (rec->message != NULL && strstr(rec->message, "no MenuBar") != NULL) f->missing_bar_warnings++;
+}
+
+static bool amw_event_(void *user, LnvApp *app, const LnvEvent *ev)
+{
+    AmwFx_ *f = (AmwFx_ *)user;
+    LNV_UNUSED(app);
+    f->events++;
+    if (ev->type == LNV_EVENT_WINDOW_CLOSE_REQUESTED) f->close_requests++;
+    return false;
+}
+
+static void amw_poll_(AmwFx_ *f, int n)
+{
+    while (n-- > 0) LNV_CHECK_OK(lnv_app_poll(f->app, NULL));
+}
+
+static LnvWindow *amw_window_(AmwFx_ *f, const char *title, uint32_t flags, LnvNode *out_bar)
+{
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *w = NULL;
+    LnvUi *ui;
+    LnvNode col = {0u};
+    wd.title = title;
+    wd.width = 320;
+    wd.height = 200;
+    wd.flags |= flags;
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    wd.ui = true;
+    LNV_CHECK_OK(lnv_window_create(f->app, &wd, &w));
+    if (w == NULL) return NULL;
+    ui = lnv_window_ui(w);
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(
+        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), col));
+    if (out_bar != NULL) {
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_MENU_BAR, out_bar));
+        LNV_CHECK_OK(lnv_node_append(ui, col, *out_bar));
+    }
+    return w;
+}
+
+static LnvNode amw_add_(LnvUi *ui, LnvNode parent, LnvWidgetClassId widget)
+{
+    LnvNode n = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, widget, &n));
+    LNV_CHECK_OK(lnv_node_append(ui, parent, n));
+    return n;
+}
+
+static bool amw_init_(AmwFx_ *f, bool native)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    const char *optional = getenv("LNV_TEST_PLATFORM_OPTIONAL");
+    LnvResult r;
+    memset(f, 0, sizeof(*f));
+    memset(&g_amw_menu, 0, sizeof(g_amw_menu));
+    LNV_CHECK_OK(lnv_tracking_allocator_init(&f->tr, NULL));
+    f->sink = lnv_log_sink_init();
+    f->sink.write = amw_log_;
+    f->sink.user = f;
+    f->sink.min_level = LNV_LOG_WARN;
+    cd.allocator = &f->tr.iface;
+    cd.log = &f->sink;
+    LNV_CHECK_OK(lnv_context_create(&cd, &f->ctx));
+#if defined(__APPLE__)
+    gd.flags = LNV_GPU_DEVICE_DEBUG;   /* Metal has no software device (RFC-0006) */
+#else
+    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    ad.app_name = "MenuApp";
+    ad.gpu = &gd;
+    ad.callbacks.user = f;
+    ad.callbacks.event = amw_event_;
+    r = lnv_app_create(f->ctx, &ad, &f->app);
+    if (r != LNV_OK) {
+        if (r == LNV_ERR_UNSUPPORTED && optional != NULL && optional[0] == '1') {
+            printf("  SKIP: %s\n", lnv_context_last_error(f->ctx));
+        } else {
+            LNV_CHECK_OK(r);
+        }
+        lnv_context_destroy(f->ctx);
+        lnv_tracking_allocator_destroy(&f->tr);
+        return false;
+    }
+    f->plat = lnv_app_platform(f->app);
+    g_amw_menu.orig = f->plat->be;
+    g_amw_menu.native = native;
+    f->be = *f->plat->be;
+    f->be.set_app_menu = amw_set_menu_;
+    f->be.set_app_menu_item_state = amw_set_state_;
+    f->be.caps_ex = amw_caps_;
+    f->plat->be = &f->be;
+    return true;
+}
+
+static void amw_push_(AmwFx_ *f, LnvEventType type, uint32_t window_id)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.window_id = window_id;
+    LNV_CHECK_OK(lnv_platform_push_event(f->plat, &ev));
+}
+
+static void amw_push_key_(AmwFx_ *f, uint32_t window_id, LnvKey key, LnvKeyMods mods)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.window_id = window_id;
+    ev.timestamp_ns = lnv_time_now_ns();
+    ev.u.key.key = key;
+    ev.u.key.mods = mods;
+    LNV_CHECK_OK(lnv_platform_push_event(f->plat, &ev));
+}
+
+/* The user chooses `item` while the window `target` is in front. As the platform does it, with the menu and the
+ * focus of this moment. */
+static void amw_choose_(AmwFx_ *f, const AmwItem_ *item, uint32_t target)
+{
+    LnvEvent ev;
+    LNV_CHECK(item->id != 0u);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_APP_MENU_ACTIVATED;
+    ev.u.app_menu.menu_epoch = g_amw_menu.epoch;
+    ev.u.app_menu.item_id = item->id;
+    ev.u.app_menu.role = item->role;
+    ev.u.app_menu.target_window_id = target;
+    LNV_CHECK_OK(lnv_platform_push_event(f->plat, &ev));
+}
+
+static void amw_focus_window_(AmwFx_ *f, uint32_t id)
+{
+    if (f->id1 != 0u && f->id1 != id) amw_push_(f, LNV_EVENT_WINDOW_FOCUS_LOST, f->id1);
+    if (f->id2 != 0u && f->id2 != id) amw_push_(f, LNV_EVENT_WINDOW_FOCUS_LOST, f->id2);
+    amw_push_(f, LNV_EVENT_WINDOW_FOCUS_GAINED, id);
+    amw_poll_(f, 1);
+}
+
+/* Until the window system has sent what follows from new windows, above all who has the focus. */
+static void amw_settle_(AmwFx_ *f)
+{
+    int i, quiet = 0;
+    for (i = 0; i < 300 && quiet < 15; ++i) {
+        uint32_t before = f->events;
+        amw_poll_(f, 1);
+        quiet = (f->events == before) ? quiet + 1 : 0;
+        lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    }
+}
+
+/* Two windows. w1: Column [ bar1, TextField tf, Button btn, Panel panel ], in front. w2: Column [ bar2 ]. */
+static void amw_two_windows_(AmwFx_ *f)
+{
+    LnvNode col;
+    f->w1 = amw_window_(f, "w1", 0u, &f->bar1);
+    f->w2 = amw_window_(f, "w2", 0u, &f->bar2);
+    f->u1 = lnv_window_ui(f->w1);
+    f->u2 = lnv_window_ui(f->w2);
+    f->id1 = lnv_window_id(f->w1);
+    f->id2 = lnv_window_id(f->w2);
+    col = lnv_node_parent(f->u1, f->bar1);
+    f->tf = amw_add_(f->u1, col, LNV_WIDGET_TEXT_FIELD);
+    f->btn = amw_add_(f->u1, col, LNV_WIDGET_BUTTON);
+    f->panel = amw_add_(f->u1, col, LNV_WIDGET_PANEL);
+    LNV_CHECK_OK(lnv_node_set_bool(f->u1, f->panel, LNV_PROP_FOCUSABLE, true));
+    LNV_CHECK_OK(lnv_node_set_length(f->u1, f->panel, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+    amw_settle_(f);
+    amw_focus_window_(f, f->id1);
+}
+
+static void amw_fini_(AmwFx_ *f)
+{
+    LnvAllocStats st;
+    if (f->w1 != NULL) lnv_window_destroy(f->w1);
+    if (f->w2 != NULL) lnv_window_destroy(f->w2);
+    f->plat->be = g_amw_menu.orig;
+    lnv_app_destroy(f->app);
+    lnv_menu_model_destroy(f->m);
+    lnv_context_destroy(f->ctx);
+    lnv_tracking_allocator_stats(&f->tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&f->tr);
+}
+
+static LnvMenuModelItem amw_cmd_(const char *name, uint32_t role, const char *label)
+{
+    LnvMenuModelItem i;
+    memset(&i, 0, sizeof(i));
+    i.kind = LNV_MENU_MODEL_COMMAND;
+    i.command_name = name;
+    i.role = role;
+    i.label_utf8 = label;
+    return i;
+}
+
+static LnvMenuModelItem amw_sub_(const char *label, const LnvMenuModelItem *children, uint32_t count)
+{
+    LnvMenuModelItem i;
+    memset(&i, 0, sizeof(i));
+    i.kind = LNV_MENU_MODEL_SUBMENU;
+    i.label_utf8 = label;
+    i.children = children;
+    i.child_count = count;
+    return i;
+}
+
+static LnvCommand amw_command_(LnvUi *ui, const char *name, const char *label, AmwRuns_ *runs, LnvNode scope,
+                               char primary_key)
+{
+    LnvCommandDesc d = lnv_command_desc_default();
+    LnvCommand c = {0u};
+    d.name = name;
+    d.label = label;
+    d.execute = amw_run_;
+    d.user = runs;
+    d.scope = scope;
+    if (primary_key != '\0') {
+        d.shortcut.key = (LnvKey)primary_key;
+        d.shortcut.mods = LNV_MOD_PRIMARY;
+    }
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &d, &c));
+    return c;
+}
+
+/* File: file.save, file.close (Close), app.quit (Quit) | Edit: edit.undo, edit.redo, edit.copy, edit.comment */
+static void amw_model_(AmwFx_ *f)
+{
+    LnvMenuModelItem file[3], edit[4], tops[2];
+    file[0] = amw_cmd_("file.save", 0u, NULL);
+    file[1] = amw_cmd_("file.close", LNV_APP_MENU_ROLE_CLOSE_WINDOW, NULL);
+    file[2] = amw_cmd_("app.quit", LNV_APP_MENU_ROLE_QUIT, NULL);
+    edit[0] = amw_cmd_("edit.undo", LNV_APP_MENU_ROLE_UNDO, NULL);
+    edit[1] = amw_cmd_("edit.redo", LNV_APP_MENU_ROLE_REDO, NULL);
+    edit[2] = amw_cmd_("edit.copy", LNV_APP_MENU_ROLE_COPY, NULL);
+    edit[3] = amw_cmd_("edit.comment", 0u, NULL);
+    tops[0] = amw_sub_("&File", file, 3u);
+    tops[1] = amw_sub_("&Edit", edit, 4u);
+    LNV_CHECK_OK(lnv_menu_model_create(f->ctx, tops, 2u, &f->m));
+}
+
+static uint32_t amw_tops_(LnvUi *ui, LnvNode bar)
+{
+    return lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(bar), NULL, 0u);
+}
+
+static float amw_height_(LnvUi *ui, LnvNode bar)
+{
+    return lnv_node_window_bounds(ui, bar).h;
+}
+
+/* ==== Windows with their own menu bars ======================================================== */
+
+typedef struct AmwLateBar_ {
+    LnvNode parent;
+    LnvNode bar;
+} AmwLateBar_;
+
+static void amw_add_bar_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    AmwLateBar_ *l = (AmwLateBar_ *)user;
+    LNV_UNUSED(ev);
+    l->bar = amw_add_(ui, l->parent, LNV_WIDGET_MENU_BAR);
+}
+
+static void test_amw_late_bars(void)
+{
+    AmwFx_ f;
+    LnvNode none = {0u}, late, detached = {0u};
+    AmwLateBar_ l;
+    LnvEvent ev;
+    LnvRect r;
+    memset(&l, 0, sizeof(l));
+    if (!amw_init_(&f, false)) return;
+    amw_model_(&f);
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));   /* before there is any window */
+
+    /* A window that never had the focus, not even shown. */
+    f.w2 = amw_window_(&f, "hidden", LNV_PLATFORM_WINDOW_HIDDEN, &f.bar2);
+    f.u2 = lnv_window_ui(f.w2);
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(amw_tops_(f.u2, f.bar2), 2u);
+
+    /* A bar added to a window that is already there, by the application and by a handler of the UI. */
+    f.w1 = amw_window_(&f, "w1", 0u, NULL);
+    f.u1 = lnv_window_ui(f.w1);
+    amw_settle_(&f);
+    l.parent = lnv_node_first_child(f.u1, lnv_ui_root(f.u1));
+    late = amw_add_(f.u1, l.parent, LNV_WIDGET_MENU_BAR);
+    LNV_CHECK_OK(lnv_node_create(f.u1, LNV_WIDGET_MENU_BAR, &detached));
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, late), 2u);
+    f.btn = amw_add_(f.u1, l.parent, LNV_WIDGET_BUTTON);
+    LNV_CHECK_OK(lnv_node_set_length(f.u1, f.btn, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.u1, f.btn, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_on(f.u1, f.btn, LNV_UI_EVENT_CLICK, 0u, amw_add_bar_cb_, &l, NULL));
+    amw_settle_(&f);
+    r = lnv_node_window_bounds(f.u1, f.btn);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = lnv_time_now_ns();
+    ev.u.pointer.x = r.x + r.w * 0.5f;
+    ev.u.pointer.y = r.y + r.h * 0.5f;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.clicks = 1u;
+    LNV_CHECK_OK(lnv_ui_push_event(f.u1, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    LNV_CHECK_OK(lnv_ui_push_event(f.u1, &ev));
+    amw_settle_(&f);
+    LNV_CHECK(l.bar.id != none.id);
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, l.bar), 2u);
+
+    /* A bar that waited outside the tree. */
+    LNV_CHECK_OK(lnv_node_append(f.u1, l.parent, detached));
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, detached), 2u);
+    amw_fini_(&f);
+}
+
+static void test_amw_own_model(void)
+{
+    AmwFx_ f;
+    LnvNode own;
+    LnvMenuModel *mine = NULL;
+    LnvMenuModelItem one = amw_sub_("Mine", NULL, 0u);
+    if (!amw_init_(&f, false)) return;
+    amw_model_(&f);
+    amw_two_windows_(&f);
+    LNV_CHECK_OK(lnv_menu_model_create(f.ctx, &one, 1u, &mine));
+    own = amw_add_(f.u1, lnv_node_parent(f.u1, f.bar1), LNV_WIDGET_MENU_BAR);
+    LNV_CHECK_OK(lnv_menu_bar_set_model(f.u1, own, mine));
+
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, f.bar1), 2u);
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, own), 1u);
+    amw_focus_window_(&f, f.id2);
+    amw_focus_window_(&f, f.id1);
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, own), 1u);
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, NULL));
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, f.bar1), 0u);
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, own), 1u);
+
+    /* Without a model of its own it shows the one of the application. */
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    LNV_CHECK_OK(lnv_menu_bar_set_model(f.u1, own, NULL));
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, own), 2u);
+    LNV_CHECK_OK(lnv_menu_bar_set_model(f.u1, own, mine));
+    lnv_menu_model_destroy(mine);
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, own), 2u);
+
+    /* The end of the model unbinds all. */
+    lnv_menu_model_destroy(f.m);
+    f.m = NULL;
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, own), 0u);
+    LNV_CHECK_EQ_U64(amw_tops_(f.u2, f.bar2), 0u);
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, NULL));
+    amw_fini_(&f);
+}
+
+static void test_amw_missing_bar_warning(void)
+{
+    AmwFx_ f;
+    if (!amw_init_(&f, false)) return;
+    amw_model_(&f);
+    f.w1 = amw_window_(&f, "without", 0u, NULL);
+    f.id1 = lnv_window_id(f.w1);
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    LNV_CHECK_EQ_U64(f.missing_bar_warnings, 1u);
+    f.w2 = amw_window_(&f, "with", 0u, &f.bar2);
+    f.id2 = lnv_window_id(f.w2);
+    amw_settle_(&f);
+    amw_focus_window_(&f, f.id2);
+    amw_focus_window_(&f, f.id1);
+    LNV_CHECK_EQ_U64(f.missing_bar_warnings, 1u);
+    amw_fini_(&f);
+}
+
+static void test_amw_bind_oom(void)
+{
+    AmwFx_ f;
+    LnvNode bars[6];
+    int64_t k;
+    uint32_t i, failed = 0u;
+    bool done = false;
+    if (!amw_init_(&f, false)) return;
+    f.w1 = amw_window_(&f, "w1", 0u, &bars[0]);
+    f.u1 = lnv_window_ui(f.w1);
+    for (i = 1u; i < 6u; ++i) bars[i] = amw_add_(f.u1, lnv_node_parent(f.u1, bars[0]), LNV_WIDGET_MENU_BAR);
+    amw_settle_(&f);
+    for (k = 0; k < 40 && !done; ++k) {
+        LnvResult r;
+        uint32_t bound = 0u;
+        /* From the start each time, so that no table has room left from before. */
+        lnv_menu_model_destroy(f.m);
+        lnv_app_menu_bridge_destroy_(f.app);
+        amw_model_(&f);
+        lnv_tracking_allocator_fail_after(&f.tr, k);
+        r = lnv_app_set_menu_model(f.app, f.m);
+        lnv_tracking_allocator_fail_after(&f.tr, -1);
+        for (i = 0u; i < 6u; ++i) bound += amw_tops_(f.u1, bars[i]) == 2u ? 1u : 0u;
+        if (r == LNV_OK) {
+            LNV_CHECK_EQ_U64(bound, 6u);
+            done = true;
+        } else {
+            LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+            failed++;
+            if (bound > 0u) {
+                /* The model stays attached, and what is missing follows. */
+                amw_poll_(&f, 1);
+                for (i = 0u; i < 6u; ++i) LNV_CHECK_EQ_U64(amw_tops_(f.u1, bars[i]), 2u);
+            }
+        }
+    }
+    LNV_CHECK(done);
+    LNV_CHECK(failed >= 3u);
+    amw_fini_(&f);
+}
+
+typedef struct AmwDestroy_ {
+    AmwFx_ *f;
+    bool armed;
+} AmwDestroy_;
+
+static void amw_destroy_all_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    AmwDestroy_ *d = (AmwDestroy_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    if (!d->armed) return;
+    d->armed = false;
+    LNV_CHECK_EQ_INT(lnv_app_set_menu_model(d->f->app, NULL), LNV_ERR_PRECONDITION);
+    lnv_window_destroy(d->f->w1);
+    lnv_window_destroy(d->f->w2);
+    d->f->w1 = d->f->w2 = NULL;
+    lnv_menu_model_destroy(d->f->m);
+    d->f->m = NULL;
+}
+
+/* Binding another model closes an open menu, which gives the focus back, and the handler closes everything. */
+static void test_amw_destroyed_while_binding(void)
+{
+    AmwFx_ f;
+    AmwDestroy_ d;
+    LnvMenuModel *first = NULL;
+    LnvMenuModelItem one = amw_sub_("&One", NULL, 0u);
+    LnvSemanticId kid;
+    if (!amw_init_(&f, false)) return;
+    d.f = &f;
+    d.armed = false;
+    amw_model_(&f);
+    amw_two_windows_(&f);
+    LNV_CHECK_OK(lnv_menu_model_create(f.ctx, &one, 1u, &first));
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, first));
+    LNV_CHECK_OK(lnv_node_on(f.u1, f.tf, LNV_UI_EVENT_FOCUS_GAINED, 0u, amw_destroy_all_cb_, &d, NULL));
+    LNV_CHECK_OK(lnv_node_focus(f.u1, f.tf, LNV_FOCUS_PROGRAM));
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(f.u1, lnv_semantic_id_node(f.bar1), &kid, 1u), 1u);
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.u1, kid, LNV_SEM_ACTION_EXPAND, NULL));
+    LNV_CHECK(lnv_ui_focused(f.u1).id != f.tf.id);
+    d.armed = true;
+    (void)lnv_app_set_menu_model(f.app, f.m);
+    LNV_CHECK(!d.armed);
+    amw_poll_(&f, 1);
+    lnv_menu_model_destroy(first);
+    amw_fini_(&f);
+}
+
+/* ==== The native menu ========================================================================= */
+
+static void test_amw_native_scope(void)
+{
+    AmwFx_ f;
+    LnvNode none = {0u};
+    AmwRuns_ save, comment;
+    uint32_t pushes;
+    memset(&save, 0, sizeof(save));
+    memset(&comment, 0, sizeof(comment));
+    if (!amw_init_(&f, true)) return;
+    amw_model_(&f);
+    amw_two_windows_(&f);
+    (void)amw_command_(f.u1, "file.save", "&Save", &save, none, 's');
+    (void)amw_command_(f.u1, "edit.comment", "Comment Line", &comment, f.panel, '/');
+    LNV_CHECK_OK(lnv_node_focus(f.u1, f.panel, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    LNV_CHECK_EQ_U64(g_amw_menu.pushes, 1u);
+    LNV_CHECK(amw_item_("Save")->enabled);
+    LNV_CHECK(amw_item_("Comment Line")->enabled);
+    LNV_CHECK_EQ_U64(amw_item_("Comment Line")->shortcut.key, (LnvKey)'/');
+    /* No such command anywhere. */
+    LNV_CHECK_EQ_U64(amw_item_("Undo")->role, LNV_APP_MENU_ROLE_UNDO);
+    LNV_CHECK(!amw_item_("Undo")->enabled);
+    amw_choose_(&f, amw_item_("Comment Line"), f.id1);
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(comment.n, 1u);
+
+    /* Elsewhere it is greyed out but keeps its name, and the menu is the same one. */
+    pushes = g_amw_menu.pushes;
+    g_amw_menu.states = 0u;
+    LNV_CHECK_OK(lnv_node_focus(f.u1, f.btn, LNV_FOCUS_PROGRAM));
+    amw_poll_(&f, 1);
+    LNV_CHECK(!amw_item_("Comment Line")->enabled);
+    LNV_CHECK_EQ_U64(g_amw_menu.states, 1u);
+    LNV_CHECK_OK(lnv_node_focus(f.u1, f.panel, LNV_FOCUS_PROGRAM));
+    amw_poll_(&f, 1);
+    LNV_CHECK(amw_item_("Comment Line")->enabled);
+    LNV_CHECK_EQ_U64(g_amw_menu.pushes, pushes);
+
+    /* In the other window the commands are other ones. */
+    amw_focus_window_(&f, f.id2);
+    LNV_CHECK(!amw_item_("file.save")->enabled && amw_item_("file.save")->id != 0u);
+    amw_fini_(&f);
+}
+
+static void test_amw_native_target(void)
+{
+    uint32_t order;
+    for (order = 0u; order < 2u; ++order) {
+        AmwFx_ f;
+        LnvNode none = {0u}, dock, pa = {0u}, pb = {0u};
+        AmwRuns_ s1, s2;
+        LnvDockPanelDesc pd;
+        LnvWindow *it;
+        uint32_t float_id = 0u;
+        memset(&s1, 0, sizeof(s1));
+        memset(&s2, 0, sizeof(s2));
+        if (!amw_init_(&f, true)) return;
+        amw_model_(&f);
+        if (order == 0u) f.w2 = amw_window_(&f, "w2", 0u, NULL);
+        f.w1 = amw_window_(&f, "w1", 0u, NULL);
+        if (order == 1u) f.w2 = amw_window_(&f, "w2", 0u, NULL);
+        f.u1 = lnv_window_ui(f.w1);
+        f.u2 = lnv_window_ui(f.w2);
+        f.id1 = lnv_window_id(f.w1);
+        f.id2 = lnv_window_id(f.w2);
+        dock = amw_add_(f.u1, lnv_ui_root(f.u1), LNV_WIDGET_DOCK_SPACE);
+        LNV_CHECK_OK(lnv_node_create(f.u1, LNV_WIDGET_PANEL, &pa));
+        LNV_CHECK_OK(lnv_node_create(f.u1, LNV_WIDGET_PANEL, &pb));
+        pd = lnv_dock_panel_desc_default();
+        pd.panel_id = "a";
+        pd.title_utf8 = "A";
+        pd.content = pa;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.u1, dock, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        pd = lnv_dock_panel_desc_default();
+        pd.panel_id = "b";
+        pd.title_utf8 = "B";
+        pd.content = pb;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.u1, dock, &pd, "a", LNV_DOCK_DROP_RIGHT, 0.4f));
+        amw_poll_(&f, 2);
+        LNV_CHECK_OK(lnv_dock_space_float_panel(f.u1, dock, "b", lnv_rect(80.0f, 80.0f, 200.0f, 150.0f)));
+        amw_settle_(&f);
+        for (it = lnv_app_first_window_internal_(f.app); it != NULL; it = lnv_app_next_window_internal_(it)) {
+            if (it != f.w1 && it != f.w2) float_id = lnv_app_window_id_internal_(it);
+        }
+        LNV_CHECK(float_id != 0u);
+        (void)amw_command_(f.u1, "file.save", "Save1", &s1, none, '\0');
+        (void)amw_command_(f.u2, "file.save", "Save2", &s2, none, '\0');
+        amw_focus_window_(&f, f.id2);
+        LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+        LNV_CHECK(amw_item_("Save2")->enabled);
+
+        /* A floating panel has the menu of the window it was torn from. */
+        amw_focus_window_(&f, float_id);
+        LNV_CHECK(amw_item_("Save1")->enabled);
+        amw_choose_(&f, amw_item_("Save1"), float_id);
+        amw_poll_(&f, 1);
+        LNV_CHECK_EQ_U64(s1.n, 1u);
+        LNV_CHECK_EQ_U64(s2.n, 0u);
+        amw_push_(&f, LNV_EVENT_WINDOW_FOCUS_LOST, float_id);
+
+        /* While another application is in front the menu stays as it was. */
+        amw_focus_window_(&f, f.id2);
+        amw_push_(&f, LNV_EVENT_WINDOW_FOCUS_LOST, f.id2);
+        g_amw_menu.pushes = 0u;
+        amw_poll_(&f, 2);
+        LNV_CHECK_EQ_U64(g_amw_menu.pushes, 0u);
+        amw_choose_(&f, amw_item_("Save2"), 0u);
+        amw_poll_(&f, 1);
+        LNV_CHECK_EQ_U64(s2.n, 1u);
+
+        /* Chosen for one window while another one is in front when it arrives. */
+        amw_focus_window_(&f, f.id1);
+        amw_choose_(&f, amw_item_("Save1"), f.id2);
+        amw_poll_(&f, 1);
+        LNV_CHECK_EQ_U64(s1.n, 1u);
+        LNV_CHECK_EQ_U64(s2.n, 2u);
+        /* The window is gone: no other one gets the command. */
+        lnv_window_destroy(f.w2);
+        f.w2 = NULL;
+        amw_choose_(&f, amw_item_("Save1"), f.id2);
+        amw_poll_(&f, 1);
+        LNV_CHECK_EQ_U64(s1.n, 1u);
+        amw_fini_(&f);
+    }
+}
+
+static void amw_relabel_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    static const char *const names[4] = {"Undo Typing", "Undo Paste", "Undo Cut", "Undo Move"};
+    AmwRuns_ *r = (AmwRuns_ *)user;
+    LNV_CHECK_OK(lnv_ui_command_set_label(ui, cmd, names[r->n & 3u]));
+}
+
+/* The platform drops choices made in an older menu, so a new one must wait for the events before it. */
+static void test_amw_native_batches(void)
+{
+    AmwFx_ f;
+    LnvNode none = {0u};
+    AmwRuns_ save, undo;
+    LnvCommand c_save, c_undo;
+    uint32_t i;
+    memset(&save, 0, sizeof(save));
+    memset(&undo, 0, sizeof(undo));
+    if (!amw_init_(&f, true)) return;
+    amw_model_(&f);
+    amw_two_windows_(&f);
+    c_save = amw_command_(f.u1, "file.save", "Save", &save, none, 's');
+    c_undo = amw_command_(f.u1, "edit.comment", "Undo Step", &undo, none, '\0');
+    undo.then = amw_relabel_;
+    undo.user = &undo;
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+
+    /* Three times in one batch, and each run gives the item another label. */
+    g_amw_menu.pushes = 0u;
+    for (i = 0u; i < 3u; ++i) amw_choose_(&f, amw_item_("Undo Step"), f.id1);
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(undo.n, 3u);
+    LNV_CHECK_EQ_U64(g_amw_menu.pushes, 1u);
+    LNV_CHECK(amw_item_("Undo Move")->enabled);
+
+    /* A shortcut right after the window came to the front. */
+    amw_focus_window_(&f, f.id2);
+    amw_focus_window_(&f, f.id1);
+    amw_push_(&f, LNV_EVENT_WINDOW_FOCUS_LOST, f.id1);
+    amw_push_(&f, LNV_EVENT_WINDOW_FOCUS_GAINED, f.id2);
+    amw_push_(&f, LNV_EVENT_WINDOW_FOCUS_LOST, f.id2);
+    amw_push_(&f, LNV_EVENT_WINDOW_FOCUS_GAINED, f.id1);
+    amw_choose_(&f, amw_item_("Save"), f.id1);
+    g_amw_menu.pushes = 0u;
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(save.n, 1u);
+    LNV_CHECK_EQ_U64(g_amw_menu.pushes, 0u);   /* the same window, the same menu */
+
+    /* Commands that are not in the menu do not count, several changes count once, a state is no new menu. */
+    for (i = 0u; i < 300u; ++i) {
+        char name[32];
+        (void)snprintf(name, sizeof(name), "x.%u", (unsigned)i);
+        (void)amw_command_(f.u1, name, "X", &save, none, '\0');
+        if (i % 100u == 0u) amw_poll_(&f, 1);
+    }
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(g_amw_menu.pushes, 0u);
+    {
+        /* They do not even make the bridge look: building the menu to compare it would allocate. */
+        LnvCommand c_other = amw_command_(f.u1, "x.other", "X", &save, none, '\0');
+        LnvAllocStats before, after;
+        amw_settle_(&f);
+        LNV_CHECK_OK(lnv_ui_command_set_label(f.u1, c_other, "Y"));
+        lnv_tracking_allocator_stats(&f.tr, &before);
+        amw_poll_(&f, 1);
+        lnv_tracking_allocator_stats(&f.tr, &after);
+        LNV_CHECK_EQ_U64(after.total_count - before.total_count, 0u);
+    }
+    LNV_CHECK_OK(lnv_ui_command_set_label(f.u1, c_save, "Save All"));
+    LNV_CHECK_OK(lnv_ui_command_set_label(f.u1, c_undo, "Undo Again"));
+    LNV_CHECK_EQ_U64(g_amw_menu.pushes, 0u);
+    amw_poll_(&f, 2);
+    LNV_CHECK_EQ_U64(g_amw_menu.pushes, 1u);
+    LNV_CHECK(amw_item_("Save All")->enabled && amw_item_("Undo Again")->enabled);
+    LNV_CHECK_OK(lnv_ui_command_set_label(f.u1, c_save, "Other"));
+    LNV_CHECK_OK(lnv_ui_command_set_label(f.u1, c_save, "Save All"));
+    g_amw_menu.states = 0u;
+    lnv_ui_command_set_enabled(f.u1, c_save, false);
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(g_amw_menu.pushes, 1u);
+    LNV_CHECK_EQ_U64(g_amw_menu.states, 1u);
+    LNV_CHECK(!amw_item_("Save All")->enabled);
+    lnv_ui_command_set_enabled(f.u1, c_save, true);
+    amw_poll_(&f, 1);
+    /* Another shortcut is a new menu. */
+    {
+        LnvKeyChord chord;
+        memset(&chord, 0, sizeof(chord));
+        chord.first.key = (LnvKey)'e';
+        chord.first.mods = LNV_MOD_PRIMARY;
+        LNV_CHECK_OK(lnv_ui_keymap_set_user(f.u1, "file.save", &chord, 1u));
+    }
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(g_amw_menu.pushes, 2u);
+    LNV_CHECK_EQ_U64(amw_item_("Save All")->shortcut.key, (LnvKey)'e');
+
+    /* The item of a command that is gone. */
+    lnv_ui_command_destroy(f.u1, c_save);
+    amw_poll_(&f, 1);
+    LNV_CHECK(!amw_item_("file.save")->enabled && amw_item_("file.save")->id != 0u);
+    LNV_CHECK_EQ_U64(amw_item_("Save All")->id, 0u);
+    c_save = amw_command_(f.u1, "file.save", "Back", &save, none, '\0');
+    amw_poll_(&f, 1);
+    LNV_CHECK(amw_item_("Back")->enabled);
+
+    /* The window with the commands is closed, and no other one is left. */
+    lnv_window_destroy(f.w2);
+    f.w2 = NULL;
+    f.id2 = 0u;
+    lnv_window_destroy(f.w1);
+    f.w1 = NULL;
+    amw_poll_(&f, 1);
+    LNV_CHECK(!amw_item_("file.save")->enabled && amw_item_("file.save")->id != 0u);
+    amw_fini_(&f);
+}
+
+static void amw_new_items_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    AmwFx_ *f = (AmwFx_ *)user;
+    LnvMenuModelItem item = amw_cmd_("file.save", 0u, "Kill"), top = amw_sub_("New", &item, 1u);
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    LNV_CHECK_OK(lnv_menu_model_set_items(f->m, &top, 1u));
+}
+
+static void amw_kill_model_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    AmwFx_ *f = (AmwFx_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    lnv_menu_model_destroy(f->m);
+    f->m = NULL;
+}
+
+static void test_amw_native_model_changes(void)
+{
+    AmwFx_ f;
+    LnvNode none = {0u};
+    AmwRuns_ save;
+    memset(&save, 0, sizeof(save));
+    if (!amw_init_(&f, true)) return;
+    amw_model_(&f);
+    amw_two_windows_(&f);
+    (void)amw_command_(f.u1, "file.save", "Save", &save, none, 's');
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    save.then = amw_new_items_;
+    save.user = &f;
+    amw_choose_(&f, amw_item_("Save"), f.id1);
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(save.n, 1u);
+    LNV_CHECK_EQ_U64(amw_item_("Save")->id, 0u);
+    LNV_CHECK(amw_item_("Kill")->enabled);
+    /* The menu of the platform comes back, and so do the bars, without a model. */
+    LNV_CHECK_NEAR(amw_height_(f.u1, f.bar1), 0.0f, 0.01f);
+    save.then = amw_kill_model_;
+    amw_choose_(&f, amw_item_("Kill"), f.id1);
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(save.n, 2u);
+    LNV_CHECK_EQ_U64(g_amw_menu.count, 0u);
+    amw_poll_(&f, 1);
+    LNV_CHECK(amw_height_(f.u1, f.bar1) > 20.0f);
+    amw_fini_(&f);
+}
+
+static void test_amw_native_refused(void)
+{
+    static LnvMenuModelItem tops[LNV_MENU_MODEL_MAX_TOP_MENUS];
+    AmwFx_ f;
+    LnvNode none = {0u}, keep, own;
+    LnvMenuModel *mine = NULL;
+    LnvMenuModelItem one = amw_sub_("Mine", NULL, 0u), item = amw_cmd_("file.save", 0u, "S");
+    AmwRuns_ save;
+    LnvCommand c_save;
+    uint32_t i;
+    memset(&save, 0, sizeof(save));
+    if (!amw_init_(&f, true)) return;
+    amw_model_(&f);
+    amw_two_windows_(&f);
+    c_save = amw_command_(f.u1, "file.save", "Save", &save, none, 's');
+    /* The application wants this one to stay, and that one shows something else. */
+    keep = amw_add_(f.u1, lnv_node_parent(f.u1, f.bar1), LNV_WIDGET_MENU_BAR);
+    LNV_CHECK_OK(lnv_node_set_bool(f.u1, keep, LNV_PROP_AUTO_HIDE_ON_NATIVE_APP_MENU, false));
+    LNV_CHECK_OK(lnv_menu_model_create(f.ctx, &one, 1u, &mine));
+    own = amw_add_(f.u1, lnv_node_parent(f.u1, f.bar1), LNV_WIDGET_MENU_BAR);
+
+    /* The platform refuses: the menu is in the window. */
+    g_amw_menu.result = LNV_ERR_IO;
+    LNV_CHECK_EQ_INT(lnv_app_set_menu_model(f.app, f.m), LNV_ERR_IO);
+    amw_poll_(&f, 1);
+    LNV_CHECK(amw_height_(f.u1, f.bar1) > 20.0f);
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, f.bar1), 2u);
+
+    /* It takes the menu later: the bar goes, except those that were told otherwise. */
+    g_amw_menu.result = LNV_OK;
+    LNV_CHECK_OK(lnv_ui_command_set_label(f.u1, c_save, "Save Now"));
+    amw_poll_(&f, 2);
+    LNV_CHECK(amw_item_("Save Now")->enabled);
+    LNV_CHECK_NEAR(amw_height_(f.u1, f.bar1), 0.0f, 0.01f);
+    LNV_CHECK(amw_height_(f.u1, keep) > 20.0f);
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, keep), 2u);
+    LNV_CHECK_NEAR(amw_height_(f.u1, own), 0.0f, 0.01f);
+    LNV_CHECK_OK(lnv_menu_bar_set_model(f.u1, own, mine));
+    amw_poll_(&f, 2);
+    LNV_CHECK(amw_height_(f.u1, own) > 20.0f);
+
+    /* Busy with a drag: no change now, but it is not forgotten. */
+    g_amw_menu.result = LNV_ERR_PRECONDITION;
+    LNV_CHECK_OK(lnv_ui_command_set_label(f.u1, c_save, "Save Later"));
+    amw_poll_(&f, 2);
+    LNV_CHECK_NEAR(amw_height_(f.u1, f.bar1), 0.0f, 0.01f);
+    LNV_CHECK(amw_item_("Save Now")->enabled);
+    g_amw_menu.result = LNV_OK;
+    amw_poll_(&f, 1);
+    LNV_CHECK(amw_item_("Save Later")->enabled);
+
+    /* One menu too many with the application menu. The old menu does not stay behind. */
+    for (i = 0u; i < LNV_MENU_MODEL_MAX_TOP_MENUS; ++i) tops[i] = amw_sub_("T", &item, 1u);
+    LNV_CHECK_OK(lnv_menu_model_set_items(f.m, tops, LNV_MENU_MODEL_MAX_TOP_MENUS));
+    amw_poll_(&f, 2);
+    LNV_CHECK_EQ_U64(g_amw_menu.count, 0u);
+    LNV_CHECK(amw_height_(f.u1, f.bar1) > 20.0f);
+    LNV_CHECK_EQ_INT(lnv_app_set_menu_model(f.app, f.m), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, NULL));
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, own), 1u);
+    lnv_menu_model_destroy(mine);
+    amw_fini_(&f);
+}
+
+/* QUIT and CLOSE_WINDOW: the command or the default, never both. */
+static void test_amw_native_command_roles(void)
+{
+    AmwFx_ f;
+    LnvNode none = {0u};
+    AmwRuns_ quit, close;
+    LnvCommand c_quit, c_close;
+    bool quitting = true;
+    memset(&quit, 0, sizeof(quit));
+    memset(&close, 0, sizeof(close));
+    if (!amw_init_(&f, true)) return;
+    amw_model_(&f);
+    amw_two_windows_(&f);
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    /* No commands yet: the platform asks the application to quit, no id is needed (RFC-0026 §7.1). */
+    LNV_CHECK_EQ_U64(amw_item_("Quit")->role, LNV_APP_MENU_ROLE_QUIT);
+    LNV_CHECK_EQ_U64(amw_item_("Quit")->id, 0u);
+    LNV_CHECK(amw_item_("Quit")->enabled);
+    LNV_CHECK(amw_item_("Close Window")->enabled);
+
+    c_quit = amw_command_(f.u1, "app.quit", "Quit It", &quit, none, '\0');
+    c_close = amw_command_(f.u1, "file.close", "Close It", &close, none, '\0');
+    amw_poll_(&f, 1);
+    amw_choose_(&f, amw_item_("Quit It"), f.id1);
+    amw_choose_(&f, amw_item_("Close It"), f.id1);
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quitting));
+    LNV_CHECK_EQ_U64(quit.n, 1u);
+    LNV_CHECK_EQ_U64(close.n, 1u);
+    LNV_CHECK(!quitting);
+    LNV_CHECK_EQ_U64(f.close_requests, 0u);
+
+    /* A window that has just been closed took nothing with it: the command still asks. */
+    amw_choose_(&f, amw_item_("Quit It"), 9999u);
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quitting));
+    LNV_CHECK_EQ_U64(quit.n, 2u);
+    LNV_CHECK(!quitting);
+
+    lnv_ui_command_set_enabled(f.u1, c_quit, false);
+    amw_poll_(&f, 1);
+    LNV_CHECK(!amw_item_("Quit It")->enabled);
+    lnv_ui_command_set_enabled(f.u1, c_quit, true);
+    amw_poll_(&f, 1);
+
+    /* The commands go away behind the choice: the default action is left. */
+    lnv_ui_command_destroy(f.u1, c_close);
+    amw_choose_(&f, amw_item_("Close It"), f.id1);
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quitting));
+    LNV_CHECK_EQ_U64(close.n, 1u);
+    LNV_CHECK_EQ_U64(f.close_requests, 1u);
+    LNV_CHECK(!quitting);   /* w2 is still open */
+    lnv_ui_command_destroy(f.u1, c_quit);
+    amw_choose_(&f, amw_item_("Quit It"), f.id1);
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quitting));
+    LNV_CHECK_EQ_U64(quit.n, 2u);
+    LNV_CHECK(quitting);
+    amw_fini_(&f);
+}
+
+static bool amw_text_is_(const AmwFx_ *f, const char *want)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    LNV_CHECK_OK(lnv_node_get(f->u1, f->tf, LNV_PROP_TEXT, &v));
+    return v.type == LNV_VALUE_STRING && v.u.str.len == strlen(want) && memcmp(v.u.str.ptr, want, v.u.str.len) == 0;
+}
+
+/* Edit > Undo, Redo and Copy: the text control first, else the command itself, once. */
+static void test_amw_native_edit_roles(void)
+{
+    AmwFx_ f;
+    LnvNode none = {0u};
+    AmwRuns_ undo, redo, copy, other;
+    LnvCommand c_undo;
+    memset(&undo, 0, sizeof(undo));
+    memset(&redo, 0, sizeof(redo));
+    memset(&copy, 0, sizeof(copy));
+    memset(&other, 0, sizeof(other));
+    if (!amw_init_(&f, true)) return;
+    amw_model_(&f);
+    amw_two_windows_(&f);
+    c_undo = amw_command_(f.u1, "edit.undo", "Undo", &undo, none, '\0');
+    (void)amw_command_(f.u1, "edit.redo", "Redo", &redo, none, 'y');
+    (void)amw_command_(f.u1, "edit.copy", "Copy", &copy, none, 'c');
+    (void)amw_command_(f.u1, "app.zoom", "Zoom", &other, none, 'z');   /* has the usual key of Undo */
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+
+    LNV_CHECK_OK(lnv_node_focus(f.u1, f.btn, LNV_FOCUS_PROGRAM));
+    amw_poll_(&f, 1);
+    amw_choose_(&f, amw_item_("Undo"), f.id1);
+    amw_choose_(&f, amw_item_("Redo"), f.id1);
+    amw_choose_(&f, amw_item_("Copy"), f.id1);
+    amw_poll_(&f, 2);
+    LNV_CHECK_EQ_U64(undo.n, 1u);
+    LNV_CHECK_EQ_U64(redo.n, 1u);
+    LNV_CHECK_EQ_U64(copy.n, 1u);
+    LNV_CHECK_EQ_U64(other.n, 0u);
+    lnv_ui_command_set_enabled(f.u1, c_undo, false);
+    amw_poll_(&f, 1);
+    LNV_CHECK(!amw_item_("Undo")->enabled);
+
+    /* In the text field: greyed out only there where the field is not. The key typed just before comes first. */
+    LNV_CHECK_OK(lnv_node_set_string(f.u1, f.tf, LNV_PROP_TEXT, "hello"));
+    LNV_CHECK_OK(lnv_node_focus(f.u1, f.tf, LNV_FOCUS_PROGRAM));
+    amw_poll_(&f, 1);
+    LNV_CHECK(amw_item_("Undo")->enabled);
+    amw_push_key_(&f, f.id1, LNV_KEY_END, 0u);
+    amw_push_key_(&f, f.id1, LNV_KEY_BACKSPACE, 0u);
+    amw_choose_(&f, amw_item_("Undo"), f.id1);
+    amw_poll_(&f, 1);
+    LNV_CHECK(amw_text_is_(&f, "hello"));
+    amw_push_key_(&f, f.id1, LNV_KEY_BACKSPACE, 0u);
+    amw_poll_(&f, 1);
+    LNV_CHECK(amw_text_is_(&f, "hell"));
+    lnv_ui_command_set_enabled(f.u1, c_undo, true);
+    amw_poll_(&f, 1);
+    amw_choose_(&f, amw_item_("Undo"), f.id1);
+    amw_poll_(&f, 1);
+    LNV_CHECK(amw_text_is_(&f, "hello"));
+    LNV_CHECK_EQ_U64(undo.n, 1u);
+    LNV_CHECK_EQ_U64(other.n, 0u);
+
+    /* Nothing is selected, so the field has nothing to copy and the command runs. */
+    amw_push_key_(&f, f.id1, LNV_KEY_END, 0u);
+    amw_choose_(&f, amw_item_("Copy"), f.id1);
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(copy.n, 2u);
+    amw_push_key_(&f, f.id1, (LnvKey)'a', LNV_MOD_PRIMARY);
+    amw_choose_(&f, amw_item_("Copy"), f.id1);
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(copy.n, 2u);
+    amw_fini_(&f);
+}
+
+LNV_TEST_SUITE(app_menu_windows) = {
+    {"conformance.app.menu.late_bars", test_amw_late_bars},
+    {"conformance.app.menu.own_model", test_amw_own_model},
+    {"conformance.app.menu.missing_bar_warning", test_amw_missing_bar_warning},
+    {"conformance.app.menu.bind_oom", test_amw_bind_oom},
+    {"conformance.app.menu.destroyed_while_binding", test_amw_destroyed_while_binding},
+    {"conformance.app.menu.native_scope", test_amw_native_scope},
+    {"conformance.app.menu.native_target", test_amw_native_target},
+    {"conformance.app.menu.native_batches", test_amw_native_batches},
+    {"conformance.app.menu.native_model_changes", test_amw_native_model_changes},
+    {"conformance.app.menu.native_refused", test_amw_native_refused},
+    {"conformance.app.menu.native_command_roles", test_amw_native_command_roles},
+    {"conformance.app.menu.native_edit_roles", test_amw_native_edit_roles},
+};
+LNV_TEST_SUITE_COUNT(app_menu_windows);

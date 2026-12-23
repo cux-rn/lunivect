@@ -915,7 +915,7 @@ Key verification targets shipped in Phase 3:
 - `python tools/checks/check_repo.py`: verifies module boundaries, generated schemas/docs/notices, conflict markers, and `feature-matrix.md` consistency.
 - *(Menu/command tip)*: When binding a command to a `MenuItem` via `LNV_PROP_COMMAND`, shortcut text is synced automatically from the command; do not also set `LNV_PROP_SHORTCUT_TEXT`.
 - *(Pro widgets)*: Professional widgets (`TextArea`, `ComboBox`, `Toast`, `SpinBox`, `RichText`, `TreeView`, `TableView`, `PropertyGrid`, `DockSpace`) live in `include/lunivect/ui_pro.h` and must be registered with `LNV_WIDGETS_PRO`.
-- *(Upcoming, not yet implemented)*: `lunivect inspect` CLI (`T5-DEV-01`), `CodeEditor` (`T5-EXT-01`), and `MenuBar` / `ToolBar` / `StatusBar` (`RFC-0028`, `T5-WB-02`–`03`) are not yet implemented.
+- *(Upcoming, not yet implemented)*: `lunivect inspect` CLI (`T5-DEV-01`), `CodeEditor` (`T5-EXT-01`) are not yet implemented.
 
 ## 7. Error Codes Reference (Generated)
 
@@ -975,6 +975,7 @@ Key verification targets shipped in Phase 3:
 | `Image` | `LNV_WIDGET_IMAGE` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Displays a borrowed Render2D image with configurable fit mode and optional tint. |
 | `ListView` | `LNV_WIDGET_LIST_VIEW` | `Control` | `LNV_WIDGETS_EXTENDED` | `advanced` | `none` | yes | Virtualized scrollable list supporting fixed and variable item extents, view-type recycling, and range selection. |
 | `Menu` | `LNV_WIDGET_MENU` | `Control` | `LNV_WIDGETS_EXTENDED` | `container` | `multiple` | yes | Overlay menu container aligning MenuItem columns with keyboard navigation and cascading submenus. |
+| `MenuBar` | `LNV_WIDGET_MENU_BAR` | `Control` | — | `container` | `none` | yes | In-window menu bar bound to LnvMenuModel with mnemonics, AltGr safety, RTL mirroring, and submenu navigation. |
 | `MenuItem` | `LNV_WIDGET_MENU_ITEM` | `Control` | `LNV_WIDGETS_EXTENDED` | `basic` | `none` | yes | Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu. |
 | `Panel` | `LNV_WIDGET_PANEL` | `Control` | `LNV_WIDGETS_BASIC` | `container` | `single` | no | Styled single-child surface container with background, border, corner radius, and padding. |
 | `ProgressBar` | `LNV_WIDGET_PROGRESS_BAR` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Determinate or indeterminate linear progress indicator. |
@@ -1017,7 +1018,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | Module | Headers | Functions | Types |
 |---|---|---|---|
 | `animation` | `lunivect/animation.h` | 59 | 40 |
-| `app` | `lunivect/app.h` | 32 | 15 |
+| `app` | `lunivect/app.h` | 33 | 16 |
 | `audio` | `lunivect/audio.h` | 46 | 36 |
 | `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/color_ops.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/path_ops.h`, `lunivect/core/settings.h`, `lunivect/core/shape_params.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/undo.h` | 297 | 143 |
 | `ext` | `lunivect/ext/ext.h` | 1 | 0 |
@@ -1032,4 +1033,4 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 30 | 35 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 288 | 146 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 293 | 150 |
