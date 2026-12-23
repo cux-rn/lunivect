@@ -360,6 +360,7 @@ static bool mp_seekable_(const LnvMediaPlayer *p)
     return mp_item_seekable_(p->cur);
 }
 
+#if defined(LNV_HAS_AUDIO)
 static uint64_t mp_frames_at_(int64_t ns, uint32_t rate)
 {
     if (ns <= 0) return 0u; /* a negative number has no value as an unsigned one */
@@ -370,6 +371,7 @@ static uint64_t mp_audio_ns_to_frame_(const LnvMediaPlayer *p, int64_t ns)
 {
     return mp_frames_at_(ns, p->audio_spec.sample_rate);
 }
+#endif
 
 static int64_t mp_audio_frame_to_ns_(const LnvMediaPlayer *p, uint64_t frame)
 {
@@ -443,6 +445,12 @@ static void mp_next_fail_locked_(LnvMediaPlayer *p, LnvResult r, const char *det
     mp_emit_locked_(p, LNV_MEDIA_EVENT_ITEM_FAILED, p->next->id, p->anchor_content_ns, r, false,
                     LNV_MEDIA_HW_FALLBACK_NONE, detail);
     mp_next_drop_locked_(p);
+}
+
+static bool mp_same_format_(const LnvAudioSpec *a, const LnvAudioSpec *b)
+{
+    return a->format == b->format && a->channels == b->channels && a->sample_rate == b->sample_rate &&
+           a->valid_bits == b->valid_bits;
 }
 
 static bool mp_source_goes_back_(const LnvMediaSource *source)
@@ -1163,12 +1171,6 @@ static void mp_item_set_frames_(MpItem_ *it, uint32_t rate)
     it->pre_used = 0u;
 }
 
-static bool mp_same_format_(const LnvAudioSpec *a, const LnvAudioSpec *b)
-{
-    return a->format == b->format && a->channels == b->channels && a->sample_rate == b->sample_rate &&
-           a->valid_bits == b->valid_bits;
-}
-
 /* What the stream gets of a decoder: floats on a mixer, whatever that gives, so that items of any sample format can follow
  * each other. See mp_to_floats_. */
 static LnvAudioSpec mp_stream_spec_(const LnvAudioSpec *decoded, bool bitperfect)
@@ -1221,9 +1223,9 @@ static void mp_audio_destroy_owner_(LnvMediaPlayer *p)
     lnv_mutex_unlock(&p->mtx);
     lnv_audio_dsp_destroy(p->audio_output, dsp);
     lnv_audio_stream_destroy(p->audio_output, stream);
-#endif
-#if defined(LNV_HAS_AUDIO)
     if (p->cur != NULL) mp_decoder_close_(p, &p->cur->d);
+#else
+    (void)p;
 #endif
 }
 
