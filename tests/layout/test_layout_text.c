@@ -1430,25 +1430,30 @@ static void test_lt_component_id_and_condition(void)
 static void test_lt_combo_box_before_its_items(void)
 {
     static const char *const items[] = {"red", "green", "blue"};
-    static const struct { const char *props, *field; int want; } cases[] = {
-        {"selectedIndex = bind { \"i\", mode = \"twoway\" }", NULL, 2},
-        {"selectedIndex = bind { \"i\", mode = \"twoway\" }; text = bind \"s\"", NULL, 2},
-        {"selectedIndex = bind \"i\"", NULL, 2},
-        {"selectedIndex = 2", NULL, 2},
-        {"selectedIndex = 2; text = bind \"s\"", NULL, 2},
-        {"text = bind \"s\"", "typed before", -1}};
+    static const struct { const char *props, *text, *shown; int want; } cases[] = {
+        {"editable = true; selectedIndex = bind { \"i\", mode = \"twoway\" }", "", "blue", 2},
+        {"editable = true; selectedIndex = bind \"i\"", "", "blue", 2},
+        {"editable = true; selectedIndex = 2", "", "blue", 2},
+        {"selectedIndex = bind { \"i\", mode = \"twoway\" }", "", "blue", 2},
+        {"filterable = true; selectedIndex = bind { \"i\", mode = \"twoway\" }", "", "blue", 2},
+        /* a text that is no item is the text of the user */
+        {"editable = true; selectedIndex = bind { \"i\", mode = \"twoway\" }; text = bind { \"s\", mode = \"twoway\" }", "pink", "pink", 2},
+        {"editable = true; selectedIndex = bind { \"i\", mode = \"twoway\" }; text = bind { \"s\", mode = \"twoway\" }", "blue", "blue", 2},
+        {"editable = true; selectedIndex = 2; text = bind \"s\"", "pink", "pink", 2},
+        {"editable = true; text = bind \"s\"", "pink", "pink", -1},
+        {"editable = true; text = bind \"s\"", "green", "green", 1}};
     size_t k;
     for (k = 0u; k < sizeof(cases) / sizeof(cases[0]); ++k) {
         LtEnv_ e;
         LnvNode c;
-        LnvValue v;
+        LnvValue i, t;
+        LnvSemanticInfo info = lnv_semantic_info_init();
         char src[300];
-        const char *field;
         int before, after;
-        (void)snprintf(src, sizeof(src), "--! lnvl 1\n{ Column; id = \"c\"; { ComboBox; id = \"b\"; editable = true; %s; }; }\n", cases[k].props);
+        (void)snprintf(src, sizeof(src), "--! lnvl 1\n{ Column; id = \"c\"; { ComboBox; id = \"b\"; %s; }; }\n", cases[k].props);
         LNV_REQUIRE(lt_init_(&e));
         lt_set_(&e, "i", lt_int_(2));
-        lt_set_(&e, "s", lt_str_("typed before"));
+        lt_set_(&e, "s", lt_str_(cases[k].text));
         LNV_REQUIRE(lt_load_(&e, src) == LNV_OK);
         LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
         lt_pump_(&e);
@@ -1457,13 +1462,15 @@ static void test_lt_combo_box_before_its_items(void)
         LNV_CHECK_OK(lnv_combo_box_set_items(e.ui, c, items, 3u));
         lt_pump_(&e);
         after = (int)lnv_node_get_int(e.ui, c, LNV_PROP_SELECTED_INDEX);
-        field = lnv_node_get_string(e.ui, lnv_node_first_child(e.ui, c), LNV_PROP_TEXT, NULL);
-        memset(&v, 0, sizeof(v));
-        LNV_CHECK_OK(lnv_store_get(e.store, "i", &v));
-        if (before != cases[k].want || after != cases[k].want || v.u.i != 2 ||
-            (cases[k].field != NULL && strcmp(field, cases[k].field) != 0)) {
-            lnv_test_failf(__FILE__, __LINE__, "%s: %d, then %d, the model has %d, the field \"%s\"", cases[k].props, before, after,
-                           (int)v.u.i, field);
+        LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_node(c), &info));
+        memset(&i, 0, sizeof(i));
+        memset(&t, 0, sizeof(t));
+        LNV_CHECK_OK(lnv_store_get(e.store, "i", &i));
+        LNV_CHECK_OK(lnv_store_get(e.store, "s", &t));
+        if (before != (cases[k].want == 1 ? -1 : cases[k].want) || after != cases[k].want || i.u.i != 2 ||
+            t.u.str.len != strlen(cases[k].text) || memcmp(t.u.str.ptr, cases[k].text, t.u.str.len) != 0 || info.base.value_text == NULL || strcmp(info.base.value_text, cases[k].shown) != 0) {
+            lnv_test_failf(__FILE__, __LINE__, "%s: %d, then %d, the model has %d and \"%.*s\", \"%s\" is shown", cases[k].props, before,
+                           after, (int)i.u.i, (int)t.u.str.len, t.u.str.ptr, info.base.value_text != NULL ? info.base.value_text : "(nothing)");
         }
         lt_done_(&e);
     }

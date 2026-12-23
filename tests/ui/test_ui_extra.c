@@ -431,9 +431,11 @@ static void test_binding_apply_oom(void)
  * binding, and what the application has set there, stays. */
 static void test_binding_apply_oom_leaves_the_others(void)
 {
-    int64_t at;
-    int failed = 0;
-    for (at = 0; at < 12; ++at) {
+    int64_t round;
+    int failed[2] = {0, 0};
+    for (round = 0; round < 24; ++round) {
+        const bool in_set = round >= 12; /* the change of the model finds no memory, or the update after it */
+        const int64_t at = round % 12;
         LnvUiFrameInfo fi = lnv_ui_frame_info_default();
         LnvContextDesc cd = lnv_context_desc_default();
         LnvBindingDesc bd = lnv_binding_desc_default();
@@ -478,15 +480,21 @@ static void test_binding_apply_oom_leaves_the_others(void)
         p5_step(ui, 200.0f, 200.0f, 2000000LL);
         LNV_CHECK(strstr(lnv_node_get_string(ui, field, LNV_PROP_TEXT, NULL), "typed") != NULL);
         v = p5_val_str("a new text for the last one, and a long one, so that it needs memory");
-        LNV_CHECK_OK(lnv_store_set(store, "b", &v));
+        if (in_set) lnv_tracking_allocator_fail_after(&tr, at);
+        r = lnv_store_set(store, "b", &v);
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        if (r != LNV_OK) {
+            failed[1]++;
+            LNV_CHECK_OK(lnv_store_set(store, "b", &v));
+        }
         fi.width = fi.height = 200.0f;
         fi.content_scale = 1.0f;
         fi.time_ns = 3000000LL;
         LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
-        lnv_tracking_allocator_fail_after(&tr, at);
+        if (!in_set) lnv_tracking_allocator_fail_after(&tr, at);
         r = lnv_ui_update(ui);
         lnv_tracking_allocator_fail_after(&tr, -1);
-        if (r != LNV_OK) failed++;
+        if (r != LNV_OK) failed[0]++;
         p5_step(ui, 200.0f, 200.0f, 4000000LL);
         LNV_CHECK(strstr(lnv_node_get_string(ui, field, LNV_PROP_TEXT, NULL), "typed") != NULL);
         LNV_CHECK(strcmp(lnv_node_get_string(ui, set, LNV_PROP_TEXT, NULL), "mine") == 0);
@@ -497,7 +505,8 @@ static void test_binding_apply_oom_leaves_the_others(void)
         lnv_context_destroy(ctx);
         lnv_tracking_allocator_destroy(&tr);
     }
-    LNV_CHECK(failed >= 1 && failed < 12);
+    LNV_CHECK(failed[0] >= 1 && failed[0] < 12);
+    LNV_CHECK(failed[1] < 11);
 }
 
 static void test_store_set_notify_oom(void)
