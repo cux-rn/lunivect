@@ -305,7 +305,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     uint32_t eff_family_id = n->inherit_cache.font_family_str;
     bool owns_eff_family = false;
     float norm_max_w = (isfinite(p->max_width) && p->max_width > 0.0f) ? p->max_width : 0.0f;
-    float fs = n->inherit_cache.font_size > 0.0f ? n->inherit_cache.font_size : 14.0f;
+    float fs = p->font_size > 0.0f ? p->font_size : (n->inherit_cache.font_size > 0.0f ? n->inherit_cache.font_size : 14.0f);
     uint32_t text_key = lnv_uitext_key_(ui, n);
     bool hit;
 
@@ -376,10 +376,12 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     tc->baseline = NAN;
     tc->valid = true;
     tc->truncated = false;
+    tc->out_of_memory = false;
 
     if (p->text == NULL || p->text_len == 0u) {
         return res;
     }
+    ui->text_layouts_for_test++;
 
     if (ui->text != NULL) {
         LnvUiTextExtView_ ext;
@@ -399,7 +401,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         ld.text_len = p->text_len;
         ld.styles = &style;
         ld.style_count = 1u;
-        ld.max_width = (p->wrap == 0u && p->overflow == 0u) ? 0.0f : norm_max_w;
+        ld.max_width = (p->wrap == 0u && p->overflow == 0u && !p->keep_width) ? 0.0f : norm_max_w;
         ld.max_lines = p->max_lines;
         ld.direction = (tc->direction == 2u) ? LNV_TEXT_DIRECTION_RTL
                                              : ((tc->direction == 1u) ? LNV_TEXT_DIRECTION_LTR : LNV_TEXT_DIRECTION_AUTO);
@@ -420,7 +422,12 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         ld.overflow = (p->overflow == 1u) ? LNV_TEXT_OVERFLOW_ELLIPSIS : LNV_TEXT_OVERFLOW_CLIP;
         ld.line_height = p->line_height > 0.0f ? p->line_height : 0.0f;
 
-        if (lnv_text_layout_create(ui->text, &ld, &tc->layout) == LNV_OK && tc->layout != NULL) {
+        {
+            const LnvResult lr = lnv_text_layout_create(ui->text, &ld, &tc->layout);
+            tc->out_of_memory = lr == LNV_ERR_OUT_OF_MEMORY;
+            if (lr != LNV_OK) tc->layout = NULL;
+        }
+        if (tc->layout != NULL) {
             lnv_text_layout_metrics(tc->layout, &tm);
             tc->measured_w = tm.width;
             tc->measured_h = tm.height;

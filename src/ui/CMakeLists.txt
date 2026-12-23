@@ -27,6 +27,7 @@ set(LNV_UI_SOURCES
     widgets/widget_controls.c
     widgets/widget_media.c
     widgets/widget_text_edit_common.c
+    widgets/text_fit.c
     widgets/widget_text_field.c
     widgets/widget_list_view.c
     widgets/widget_split_view.c

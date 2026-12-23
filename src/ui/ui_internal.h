@@ -231,6 +231,9 @@ typedef struct LnvUiClassHooks_ {
     void (*scroll_arrived)(LnvUi *ui, LnvNode node);
     /* Needs the two above. ui_scrollbar.c draws the bars over everything else and handles the pointer on them. */
     void (*scroll_bars)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvUiScrollBars_ *out);
+    /* The layout that is drawn at the origin of the content rectangle, and its text; NULL: accessibility takes the whole
+     * box for the place of any part of the text. */
+    const LnvTextLayout *(*text_layout)(const LnvUi *ui, const struct LnvUiNode_ *n, const char **out_text, size_t *out_len);
 } LnvUiClassHooks_;
 
 typedef struct LnvUiClassEntry_ {
@@ -550,6 +553,7 @@ struct LnvUi {
 
     LnvUiStrPool_ strings;
     LnvUiTextExtTable_ text_exts;
+    uint32_t text_layouts_for_test; /* made by lnv_w_text_cache_measure_ */
 
     /* Registries */
     LnvVec classes;              /* LnvUiClassEntry_ * (individually allocated so pointers stay stable across growth) */
@@ -1244,6 +1248,14 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
 /* widgets/widget_tab_view.c (RFC-0014 §7) */
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index);
 LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg);
+/* What a Text draws. Returns whether fitMode has a say in it. */
+typedef struct LnvUiTextShown_ {
+    float font_size;
+    uint32_t lines;
+    bool fits;
+    const LnvTextLayout *layout;
+} LnvUiTextShown_;
+bool lnv_wb_text_shown_(const LnvUi *ui, LnvNode node, LnvUiTextShown_ *out);
 bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t index,
                                   LnvRect *out_icon_rect, LnvRect *out_close_rect);
 

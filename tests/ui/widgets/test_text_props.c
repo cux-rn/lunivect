@@ -11,6 +11,7 @@
 #include "ui_internal.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -22,6 +23,8 @@ typedef struct TpEnv_ {
     uint8_t *ttf;
     LnvUi *ui;
     LnvNode col; /* a column whose children keep the width that they ask for */
+    LnvGpuDevice *dev; /* only for pictures */
+    LnvRender2D *r2d;
     LnvUiHostServices host;
     LnvRect ime;
     float scale;
@@ -35,7 +38,7 @@ static LnvResult tp_ime_(void *user, bool enabled, LnvRect caret)
     return LNV_OK;
 }
 
-static bool tp_init_(TpEnv_ *e, bool with_text)
+static bool tp_init_ex_(TpEnv_ *e, bool with_text, bool with_gpu)
 {
     LnvContextDesc cd = lnv_context_desc_default();
     LnvUiDesc ud = lnv_ui_desc_default();
@@ -44,6 +47,21 @@ static bool tp_init_(TpEnv_ *e, bool with_text)
     lnv_tracking_allocator_init(&e->tr, NULL);
     cd.allocator = &e->tr.iface;
     if (lnv_context_create(&cd, &e->ctx) != LNV_OK) return false;
+    if (with_gpu) {
+        LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+#if defined(__APPLE__) || defined(__ANDROID__)
+        dd.flags = 0u;
+#else
+        dd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+        if (lnv_gpu_device_create(e->ctx, &dd, &e->dev) != LNV_OK) {
+            lnv_context_destroy(e->ctx);
+            lnv_tracking_allocator_destroy(&e->tr);
+            return false;
+        }
+        if (lnv_render2d_create(e->dev, NULL, &e->r2d) != LNV_OK) return false;
+        ud.render2d = e->r2d;
+    }
     if (with_text) {
         LnvFontSource src;
         LnvFontCollectionDesc fcd = lnv_font_collection_desc_default();
@@ -74,6 +92,8 @@ static bool tp_init_(TpEnv_ *e, bool with_text)
     return true;
 }
 
+static bool tp_init_(TpEnv_ *e, bool with_text) { return tp_init_ex_(e, with_text, false); }
+
 static void tp_done_(TpEnv_ *e)
 {
     LnvAllocStats st;
@@ -81,6 +101,8 @@ static void tp_done_(TpEnv_ *e)
     lnv_ui_destroy(e->ui);
     lnv_font_collection_release(e->fc);
     lnv_text_engine_destroy(e->te);
+    if (e->r2d != NULL) lnv_render2d_destroy(e->r2d);
+    if (e->dev != NULL) lnv_gpu_device_destroy(e->dev);
     lnv_context_destroy(e->ctx);
     free(e->ttf);
     lnv_tracking_allocator_stats(&e->tr, &st);
@@ -109,6 +131,21 @@ static LnvNode tp_add_(TpEnv_ *e, LnvWidgetClassId cls, LnvPropId text_prop, con
     if (text != NULL) LNV_CHECK_OK(lnv_node_set_string(e->ui, n, text_prop, text));
     LNV_CHECK_OK(lnv_node_append(e->ui, e->col, n));
     return n;
+}
+
+static void tp_size_(TpEnv_ *e, LnvNode n, float w, float h)
+{
+    LNV_CHECK_OK(lnv_node_set_length(e->ui, n, LNV_PROP_WIDTH, lnv_length_dp(w)));
+    LNV_CHECK_OK(lnv_node_set_length(e->ui, n, LNV_PROP_HEIGHT, lnv_length_dp(h)));
+}
+
+static LnvResult tp_thickness_(LnvUi *ui, LnvNode n, LnvPropId prop, LnvThickness t)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_THICKNESS;
+    v.u.thickness = t;
+    return lnv_node_set(ui, n, prop, &v);
 }
 
 /* What the node asked for, before it was rounded to pixels. */
@@ -344,6 +381,237 @@ static float tp_digit_width_(TpEnv_ *e, LnvNode t, char digit)
     LNV_CHECK_OK(lnv_node_set_string(e->ui, t, LNV_PROP_TEXT, s));
     tp_pump_(e);
     return tp_measured_(e, t).x;
+}
+
+/* ==== In pictures ============================================================================ */
+
+#define TP_SHOT_W_ 320u
+#define TP_SHOT_H_ 160u
+#define TP_SHOT_PITCH_ (TP_SHOT_W_ * 4u) /* a multiple of 256 */
+
+static bool tp_shot_(TpEnv_ *e, uint8_t *out)
+{
+    LnvGpuTextureDesc td;
+    LnvGpuBufferDesc bd;
+    LnvGpuTexture tex = {0u};
+    LnvGpuBuffer rb = {0u};
+    LnvRender2DTarget rt;
+    LnvCanvas *canvas = NULL;
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    bool ok;
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = TP_SHOT_W_;
+    td.height = TP_SHOT_H_;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)TP_SHOT_PITCH_ * TP_SHOT_H_;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    memset(&rt, 0, sizeof(rt));
+    memset(&reg, 0, sizeof(reg));
+    reg.width = TP_SHOT_W_;
+    reg.height = TP_SHOT_H_;
+    ok = lnv_gpu_texture_create(e->dev, &td, NULL, &tex) == LNV_OK && lnv_gpu_buffer_create(e->dev, &bd, NULL, &rb) == LNV_OK &&
+         lnv_gpu_begin_frame(e->dev, NULL) == LNV_OK;
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = tex;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.clear_color = lnv_color8(128u, 128u, 128u, 255u);
+    rt.content_scale = 1.0f;
+    rt.time_ns = e->t;
+    ok = ok && lnv_render2d_begin(e->r2d, &rt, &canvas) == LNV_OK;
+    ok = ok && lnv_ui_draw(e->ui, canvas) == LNV_OK && lnv_canvas_error(canvas) == LNV_OK;
+    ok = ok && lnv_render2d_end(e->r2d, canvas, NULL) == LNV_OK && lnv_gpu_acquire_command_buffer(e->dev, &cmd) == LNV_OK;
+    if (ok) lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &reg, rb, 0u, TP_SHOT_PITCH_);
+    ok = ok && lnv_gpu_submit(e->dev, cmd) == LNV_OK && lnv_gpu_end_frame(e->dev) == LNV_OK && lnv_gpu_wait_idle(e->dev) == LNV_OK;
+    ok = ok && lnv_gpu_buffer_read(e->dev, rb, 0u, out, (uint64_t)TP_SHOT_PITCH_ * TP_SHOT_H_) == LNV_OK;
+    lnv_gpu_buffer_destroy(e->dev, rb);
+    lnv_gpu_texture_destroy(e->dev, tex);
+    return ok;
+}
+
+static int tp_largest_difference_(const uint8_t *a, const uint8_t *b, size_t count)
+{
+    int most = 0;
+    size_t i;
+    for (i = 0u; i < count; ++i) {
+        const int d = abs((int)a[i] - (int)b[i]);
+        if (d > most) most = d;
+    }
+    return most;
+}
+
+static uint32_t tp_pg_count_(const LnvPropertySource *s) { LNV_UNUSED(s); return 2u; }
+
+static LnvResult tp_pg_describe_(const LnvPropertySource *s, uint32_t index, LnvPropertyEntry *out)
+{
+    LNV_UNUSED(s);
+    *out = lnv_property_entry_default();
+    out->id = index + 1u;
+    out->name_utf8 = index == 0u ? "a longer name 1" : "b";
+    out->type = LNV_VALUE_STRING;
+    return LNV_OK;
+}
+
+static LnvResult tp_pg_get_(const LnvPropertySource *s, uint32_t id, LnvValue *out)
+{
+    LNV_UNUSED(s);
+    memset(out, 0, sizeof(*out));
+    out->type = LNV_VALUE_STRING;
+    out->u.str.ptr = id == 1u ? "111" : "x";
+    out->u.str.len = strlen(out->u.str.ptr);
+    return LNV_OK;
+}
+
+static LnvResult tp_pg_set_(LnvPropertySource *s, uint32_t id, const LnvValue *v)
+{
+    LNV_UNUSED(s);
+    LNV_UNUSED(id);
+    LNV_UNUSED(v);
+    return LNV_OK;
+}
+
+static const LnvPropertySourceVtbl tp_pg_vtbl_ = {
+    (uint32_t)sizeof(LnvPropertySourceVtbl), tp_pg_count_, tp_pg_describe_, tp_pg_get_, tp_pg_set_};
+
+/* Every widget with a way of its own to its text: after the first picture it takes the new values up, and looks exactly
+ * like one that has had them from the beginning. */
+static void test_tp_drawn_in_every_widget(void)
+{
+    static const struct { const char *name; LnvWidgetClassId cls; LnvPropId prop; } w[] = {
+        {"Text", LNV_WIDGET_TEXT, LNV_PROP_TEXT},           {"Button", LNV_WIDGET_BUTTON, LNV_PROP_TEXT},
+        {"TextField", LNV_WIDGET_TEXT_FIELD, LNV_PROP_TEXT}, {"TextField, empty", LNV_WIDGET_TEXT_FIELD, LNV_PROP_PLACEHOLDER},
+        {"TextArea", LNV_WIDGET_TEXT_AREA, LNV_PROP_TEXT},   {"TextArea, empty", LNV_WIDGET_TEXT_AREA, LNV_PROP_PLACEHOLDER},
+        {"SpinBox", LNV_WIDGET_SPIN_BOX, 0u},                {"ComboBox", LNV_WIDGET_COMBO_BOX, LNV_PROP_PLACEHOLDER},
+        {"RichText", LNV_WIDGET_RICH_TEXT, 0u},              {"Toast", LNV_WIDGET_TOAST, 0u},
+        {"VideoView", LNV_WIDGET_VIDEO_VIEW, 0u},            {"PropertyGrid", LNV_WIDGET_PROPERTY_GRID, 0u},
+    };
+    const size_t bytes = (size_t)TP_SHOT_PITCH_ * TP_SHOT_H_;
+    uint8_t *shot[3];
+    size_t i;
+    uint32_t k;
+    LnvPropertySource source;
+    source.vtbl = &tp_pg_vtbl_;
+    for (k = 0u; k < 3u; ++k) {
+        shot[k] = (uint8_t *)malloc(bytes);
+        LNV_REQUIRE(shot[k] != NULL);
+    }
+    for (i = 0u; i < sizeof(w) / sizeof(w[0]); ++i) {
+        for (k = 0u; k < 3u; ++k) { /* without; from the second picture on; from the beginning */
+            TpEnv_ e;
+            LnvNode n;
+            uint32_t frame;
+            if (!tp_init_ex_(&e, true, true)) {
+                printf("  SKIP: no GPU device on this machine\n");
+                for (k = 0u; k < 3u; ++k) free(shot[k]);
+                return;
+            }
+            n = tp_add_(&e, w[i].cls, w[i].prop, w[i].prop != 0u ? "ab 111 cd" : NULL);
+            tp_size_(&e, n, 300.0f, 140.0f);
+            if (w[i].cls == LNV_WIDGET_SPIN_BOX) {
+                LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_MAX, 5000.0f));
+                LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_VALUE, 1111.0f));
+            } else if (w[i].cls == LNV_WIDGET_RICH_TEXT) {
+                LnvRichTextSpan span;
+                memset(&span, 0, sizeof(span));
+                span.text_utf8 = "ab 111 cd";
+                span.text_len = 9u;
+                LNV_CHECK_OK(lnv_rich_text_set_spans(e.ui, n, &span, 1u));
+            } else if (w[i].cls == LNV_WIDGET_TOAST) {
+                LnvToastDesc td = lnv_toast_desc_default();
+                td.title_utf8 = "ab 111 cd";
+                td.message_utf8 = "x";
+                td.duration_ms = 0u;
+                LNV_CHECK_OK(lnv_toast_host_push(e.ui, n, &td, NULL));
+            } else if (w[i].cls == LNV_WIDGET_VIDEO_VIEW) {
+                LnvVideoSubtitleCue cue;
+                memset(&cue, 0, sizeof(cue));
+                cue.utf8 = "ab 111 cd";
+                cue.utf8_size = 9u;
+                cue.line_percent = -1.0f;
+                LNV_CHECK_OK(lnv_video_view_set_subtitle(e.ui, n, &cue, 1u));
+            } else if (w[i].cls == LNV_WIDGET_PROPERTY_GRID) {
+                LNV_CHECK_OK(lnv_property_grid_set_source(e.ui, n, &source));
+            }
+            for (frame = 0u; frame < 2u; ++frame) {
+                if (k + frame == 2u && k != 0u) {
+                    LNV_CHECK_OK(lnv_node_set_float(e.ui, e.col, LNV_PROP_LETTER_SPACING, 3.0f));
+                    LNV_CHECK_OK(lnv_node_set_string(e.ui, e.col, LNV_PROP_FONT_FEATURES, "tnum"));
+                }
+                tp_pump_(&e);
+                tp_pump_dt_(&e, 1000000000LL);
+                if (!tp_shot_(&e, shot[k])) lnv_test_failf(__FILE__, __LINE__, "%s: no picture", w[i].name);
+            }
+            if (w[i].cls == LNV_WIDGET_PROPERTY_GRID) LNV_CHECK_OK(lnv_property_grid_set_source(e.ui, n, NULL));
+            tp_done_(&e);
+        }
+        if (tp_largest_difference_(shot[0], shot[2], bytes) < 50) {
+            lnv_test_failf(__FILE__, __LINE__, "%s: makes no difference", w[i].name);
+        }
+        if (tp_largest_difference_(shot[1], shot[2], bytes) > 2) { /* glyphs elsewhere in the atlas: a rounding of 1 */
+            lnv_test_failf(__FILE__, __LINE__, "%s: set later looks different", w[i].name);
+        }
+    }
+    for (k = 0u; k < 3u; ++k) free(shot[k]);
+}
+
+/* What a TextArea remembers of the paragraphs it has shown is of no use with another spacing. */
+static void test_tp_letter_spacing_text_area_heights(void)
+{
+    char text[100u * 12u + 1u];
+    static uint8_t shot[TP_SHOT_PITCH_ * TP_SHOT_H_];
+    float part[2]; /* of the text in the window, in percent */
+    uint32_t i, k;
+    for (i = 0u; i < 100u; ++i) memcpy(text + i * 12u, "00 00 00 00\n", 12u);
+    text[100u * 12u - 1u] = '\0';
+    for (i = 0u; i < 2u; ++i) {
+        TpEnv_ e;
+        LnvNode ta;
+        LnvSemanticInfo si = lnv_semantic_info_init();
+        if (!tp_init_ex_(&e, true, true)) { /* lines are laid out when they are drawn */
+            printf("  SKIP: no GPU device on this machine\n");
+            return;
+        }
+        ta = tp_add_(&e, LNV_WIDGET_TEXT_AREA, LNV_PROP_TEXT, text);
+        tp_size_(&e, ta, 200.0f, 200.0f);
+        if (i == 1u) LNV_CHECK_OK(lnv_node_set_float(e.ui, ta, LNV_PROP_LETTER_SPACING, 20.0f)); /* two lines each */
+        tp_pump_(&e);
+        for (k = 0u; k < 20u; ++k) { /* down, and up again */
+            LnvEvent ev;
+            memset(&ev, 0, sizeof(ev));
+            e.t += 1000000LL;
+            ev.timestamp_ns = e.t;
+            ev.type = LNV_EVENT_POINTER_WHEEL;
+            ev.u.pointer.pointer_id = 1u;
+            ev.u.pointer.x = 50.0f;
+            ev.u.pointer.y = 50.0f;
+            ev.u.pointer.wheel_flags = LNV_WHEEL_PRECISE;
+            ev.u.pointer.wheel_unit_dip = 100.0f;
+            ev.u.pointer.wheel_y = k < 10u ? -1.0f : 1.0f;
+            LNV_CHECK_OK(lnv_ui_push_event(e.ui, &ev));
+            tp_pump_(&e);
+            LNV_CHECK(tp_shot_(&e, shot));
+            if (k == 9u) {
+                LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_node(ta), &si));
+                LNV_CHECK(si.scroll_v_percent > 10.0f);
+            }
+        }
+        LNV_CHECK_OK(lnv_node_clear(e.ui, ta, LNV_PROP_LETTER_SPACING));
+        for (k = 0u; k < 2u; ++k) {
+            tp_pump_(&e);
+            LNV_CHECK(tp_shot_(&e, shot));
+        }
+        LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_node(ta), &si));
+        LNV_CHECK_NEAR(si.scroll_v_percent, 0.0f, 0.0f);
+        part[i] = si.scroll_v_view_percent;
+        tp_done_(&e);
+    }
+    LNV_CHECK(part[0] > 5.0f && part[0] < 20.0f);
+    LNV_CHECK_NEAR(part[1], part[0], 0.01f);
 }
 
 static void test_tp_features_tnum(void)
@@ -713,11 +981,587 @@ static void test_tp_extreme_spacing(void)
     }
 }
 
+/* ==== fitMode and minFontSize ================================================================ */
+
+static LnvUiTextShown_ tp_shown_(const TpEnv_ *e, LnvNode node)
+{
+    LnvUiTextShown_ s;
+    memset(&s, 0, sizeof(s));
+    if (!lnv_wb_text_shown_(e->ui, node, &s)) {
+        s.font_size = -1.0f;
+    }
+    return s;
+}
+
+static LnvNode tp_fit_(TpEnv_ *e, const char *text, float font_size, uint32_t mode, float w, float h)
+{
+    LnvNode n = tp_add_(e, LNV_WIDGET_TEXT, LNV_PROP_TEXT, text);
+    LNV_CHECK_OK(lnv_node_set_float(e->ui, n, LNV_PROP_FONT_SIZE, font_size));
+    LNV_CHECK_OK(lnv_node_set_enum(e->ui, n, LNV_PROP_FIT_MODE, mode));
+    if (w > 0.0f) LNV_CHECK_OK(lnv_node_set_length(e->ui, n, LNV_PROP_WIDTH, lnv_length_dp(w)));
+    if (h > 0.0f) LNV_CHECK_OK(lnv_node_set_length(e->ui, n, LNV_PROP_HEIGHT, lnv_length_dp(h)));
+    return n;
+}
+
+/* A line of "0000" is 1.84 times the font size wide. */
+static void test_tp_fit_width(void)
+{
+    static const struct { float size, min, w, want; bool fits; } c[] = {
+        {40.0f, 8.0f, 200.0f, 40.0f, true},  {40.0f, 8.0f, 74.0f, 40.0f, true},   {40.0f, 8.0f, 73.0f, 39.5f, true},
+        {40.0f, 8.0f, 50.0f, 27.0f, true},   {40.0f, 8.0f, 20.0f, 10.5f, true},   {40.0f, 8.0f, 15.0f, 8.0f, true},
+        {40.0f, 8.0f, 14.0f, 8.0f, false},   {40.0f, 12.0f, 20.0f, 12.0f, false}, {40.0f, 12.3f, 20.0f, 12.5f, false},
+        {40.0f, 50.0f, 20.0f, 40.0f, false}, {40.0f, 40.0f, 20.0f, 40.0f, false}, {40.0f, 39.6f, 20.0f, 40.0f, false},
+        {40.0f, 39.5f, 20.0f, 39.5f, false}, {10.3f, 1.0f, 18.0f, 9.5f, true},    {10.3f, 1.0f, 1.0f, 1.0f, false},
+        {10.3f, 10.1f, 5.0f, 10.3f, false},
+    };
+    static const float scales[] = {1.0f, 1.25f, 2.0f};
+    size_t i, k;
+    for (k = 0u; k < 3u; ++k) {
+        TpEnv_ e;
+        LnvNode n, plain;
+        LNV_REQUIRE(tp_init_(&e, true));
+        e.scale = scales[k];
+        n = tp_fit_(&e, "0000", 40.0f, LNV_PROP_FIT_MODE_WIDTH, 100.0f, 0.0f);
+        plain = tp_fit_(&e, "0000", 40.0f, LNV_PROP_FIT_MODE_NONE, 100.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set_enum(e.ui, plain, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE));
+        for (i = 0u; i < sizeof(c) / sizeof(c[0]); ++i) {
+            LnvUiTextShown_ s;
+            if (fmodf(c[i].w * scales[k], 1.0f) != 0.0f) continue; /* the box is rounded to pixels */
+            LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_FONT_SIZE, c[i].size));
+            LNV_CHECK_OK(lnv_node_set_float(e.ui, plain, LNV_PROP_FONT_SIZE, c[i].size));
+            LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_MIN_FONT_SIZE, c[i].min));
+            LNV_CHECK_OK(lnv_node_set_length(e.ui, n, LNV_PROP_WIDTH, lnv_length_dp(c[i].w)));
+            LNV_CHECK_OK(lnv_node_set_length(e.ui, plain, LNV_PROP_WIDTH, lnv_length_dp(c[i].w)));
+            tp_pump_(&e);
+            s = tp_shown_(&e, n);
+            if (s.font_size != c[i].want || s.fits != c[i].fits) {
+                lnv_test_failf(__FILE__, __LINE__, "scale %g, case %d: size %g, fits %d", (double)scales[k], (int)i,
+                               (double)s.font_size, (int)s.fits);
+            }
+            /* The room that it asks for is that of the size it would like to have. */
+            LNV_CHECK_NEAR(tp_measured_(&e, n).x, tp_measured_(&e, plain).x, 1e-4f);
+            LNV_CHECK_NEAR(tp_measured_(&e, n).y, tp_measured_(&e, plain).y, 1e-4f);
+            LNV_CHECK(!lnv_wb_text_shown_(e.ui, plain, &s) && s.layout != NULL);
+        }
+        if (scales[k] == 1.25f) {
+            tp_done_(&e);
+            continue;
+        }
+        /* The widest line counts, only line breaks in the text make lines, and spacing is not scaled. */
+        LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_FONT_SIZE, 40.0f));
+        LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_MIN_FONT_SIZE, 8.0f));
+        LNV_CHECK_OK(lnv_node_set_length(e.ui, n, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
+        LNV_CHECK_OK(lnv_node_set_string(e.ui, n, LNV_PROP_TEXT, "0\n0000\n00"));
+        tp_pump_(&e);
+        LNV_CHECK_NEAR(tp_shown_(&e, n).font_size, 27.0f, 0.0f);
+        LNV_CHECK_EQ_U64(tp_shown_(&e, n).lines, 3u);
+        LNV_CHECK_OK(lnv_node_set_string(e.ui, n, LNV_PROP_TEXT, "00 00"));
+        tp_pump_(&e);
+        LNV_CHECK_EQ_U64(tp_shown_(&e, n).lines, 1u);
+        LNV_CHECK_OK(lnv_node_set_string(e.ui, n, LNV_PROP_TEXT, "0000"));
+        LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_LETTER_SPACING, 5.0f));
+        tp_pump_(&e);
+        LNV_CHECK_NEAR(tp_shown_(&e, n).font_size, 16.0f, 0.0f); /* 30 / 1.84 = 16.3 */
+        LNV_CHECK_OK(lnv_node_set_string(e.ui, n, LNV_PROP_TEXT, ""));
+        tp_pump_(&e);
+        LNV_CHECK(tp_shown_(&e, n).layout == NULL);
+        LNV_CHECK_OK(lnv_node_set_string(e.ui, n, LNV_PROP_TEXT, "0000"));
+        tp_pump_(&e);
+        LNV_CHECK_NEAR(tp_shown_(&e, n).font_size, 16.0f, 0.0f);
+        tp_done_(&e);
+    }
+}
+
+/* What fitMode has to find, by trying every size from the largest one down. */
+static float tp_fit_oracle_(const TpEnv_ *e, const char *text, float base, float min, float w, float h, uint32_t wrap,
+                            uint32_t max_lines, float spacing, bool both, bool *out_fits)
+{
+    float size = base;
+    for (;;) {
+        LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+        LnvTextStyle st;
+        LnvTextLayout *tl = NULL;
+        LnvTextMetrics m;
+        float next = floorf(size * 2.0f) * 0.5f;
+        memset(&st, 0, sizeof(st));
+        st.font.weight = 400u;
+        st.size = size;
+        st.letter_spacing = spacing;
+        ld.fonts = e->fc;
+        ld.text = text;
+        ld.text_len = strlen(text);
+        ld.styles = &st;
+        ld.style_count = 1u;
+        ld.wrap = both ? wrap : LNV_TEXT_WRAP_NONE;
+        ld.max_width = w;
+        ld.max_lines = max_lines;
+        LNV_CHECK_OK(lnv_text_layout_create(e->te, &ld, &tl));
+        lnv_text_layout_metrics(tl, &m);
+        lnv_text_layout_destroy(tl);
+        *out_fits = m.width <= w + 1e-3f && (!both || (!m.truncated && m.height <= h + 1e-3f));
+        if (*out_fits) return size;
+        if (next >= size) next -= 0.5f;
+        if (next < min) return size;
+        size = next;
+    }
+}
+
+static uint32_t tp_rand_(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return *s >> 8; }
+
+static void test_tp_fit_search(void)
+{
+    static const char *const texts[] = {
+        "0000", "00 00 00 00 00 00", "1 aaa 22222 b", "0\n00\n000 0000 00000", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D 12 \xD7\xA9\xD7\x9C", "x\n", "\n\n\n",
+        "The quick brown fox jumps over the lazy dog. 0123456789, and then once more from the start.",
+    };
+    static const uint32_t wraps[3] = {LNV_TEXT_WRAP_WORD, LNV_TEXT_WRAP_CHAR, LNV_TEXT_WRAP_NONE};
+    TpEnv_ e;
+    LnvNode n;
+    uint32_t seed = 12345u, i, most = 0u, total = 0u;
+    LNV_REQUIRE(tp_init_(&e, true));
+    n = tp_fit_(&e, "", 40.0f, LNV_PROP_FIT_MODE_BOTH, 100.0f, 100.0f);
+    for (i = 0u; i < 600u; ++i) {
+        const char *text = texts[tp_rand_(&seed) % (sizeof(texts) / sizeof(texts[0]))];
+        float base = 4.0f + (float)(tp_rand_(&seed) % 700u) * 0.1f;
+        float min = 1.0f + (float)(tp_rand_(&seed) % 200u) * 0.1f;
+        float w = (float)(1u + tp_rand_(&seed) % 300u), h = (float)(1u + tp_rand_(&seed) % 200u);
+        float spacing = tp_rand_(&seed) % 4u == 0u ? (float)(int32_t)(tp_rand_(&seed) % 13u) - 3.0f : 0.0f;
+        uint32_t wrap = wraps[tp_rand_(&seed) % 3u];
+        uint32_t max_lines = tp_rand_(&seed) % 3u == 0u ? 1u + tp_rand_(&seed) % 4u : 0u;
+        bool both = tp_rand_(&seed) % 4u != 0u, fits = false;
+        uint32_t before = e.ui->text_layouts_for_test, made;
+        float want;
+        LnvUiTextShown_ s;
+        LNV_CHECK_OK(lnv_node_set_string(e.ui, n, LNV_PROP_TEXT, text));
+        LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_FONT_SIZE, base));
+        LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_MIN_FONT_SIZE, min));
+        LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_LETTER_SPACING, spacing));
+        LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_TEXT_WRAP, wrap));
+        LNV_CHECK_OK(lnv_node_set_int(e.ui, n, LNV_PROP_MAX_LINES, (int32_t)max_lines));
+        LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_FIT_MODE, both ? LNV_PROP_FIT_MODE_BOTH : LNV_PROP_FIT_MODE_WIDTH));
+        tp_size_(&e, n, w, h);
+        tp_pump_(&e);
+        s = tp_shown_(&e, n);
+        made = e.ui->text_layouts_for_test - before;
+        if (made > most) most = made;
+        total += made;
+        want = tp_fit_oracle_(&e, text, base, min, w, h, wrap, max_lines, spacing, both, &fits);
+        if (s.font_size != want || s.fits != fits) {
+            lnv_test_failf(__FILE__, __LINE__,
+                           "%u: \"%s\" size %g min %g box %g x %g wrap %u lines %u spacing %g both %d: %g (%d), not %g (%d)",
+                           i, text, (double)base, (double)min, (double)w, (double)h, wrap, max_lines, (double)spacing,
+                           (int)both, (double)s.font_size, (int)s.fits, (double)want, (int)fits);
+        }
+    }
+    /* Of up to 146 sizes. The rest are the measurement, the layout with an ellipsis and one that is made again. */
+    if (most > 14u || total > 600u * 7u) {
+        lnv_test_failf(__FILE__, __LINE__, "%u layouts for one text, %u for all", most, total);
+    }
+    tp_done_(&e);
+}
+
+/* A box that has just the size the text asked for is rounded to pixels, and may be a little too small then. That is no
+ * reason to use a smaller font. */
+static void test_tp_fit_own_size(void)
+{
+    static const float scales[] = {1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
+    static const char *const texts[] = {"0000", "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00", "1\n23\n4"};
+    size_t k, i, m;
+    for (k = 0u; k < 5u; ++k) {
+        TpEnv_ e;
+        LnvNode n[2][3], plain[3];
+        float size;
+        LNV_REQUIRE(tp_init_(&e, true));
+        e.scale = scales[k];
+        LNV_CHECK_OK(lnv_node_set_length(e.ui, e.col, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+        for (i = 0u; i < 3u; ++i) {
+            for (m = 0u; m < 2u; ++m) {
+                n[m][i] = tp_fit_(&e, texts[i], 20.0f, m == 0u ? LNV_PROP_FIT_MODE_WIDTH : LNV_PROP_FIT_MODE_BOTH, 0.0f, 0.0f);
+                LNV_CHECK_OK(tp_thickness_(e.ui, n[m][i], LNV_PROP_MARGIN, lnv_thickness(0.3f, 0.7f, 0.0f, 0.1f)));
+            }
+            plain[i] = tp_fit_(&e, texts[i], 20.0f, LNV_PROP_FIT_MODE_NONE, 0.0f, 0.0f);
+        }
+        for (size = 11.0f; size < 17.0f; size += 0.37f) {
+            for (i = 0u; i < 3u; ++i) {
+                LNV_CHECK_OK(lnv_node_set_float(e.ui, n[0][i], LNV_PROP_FONT_SIZE, size));
+                LNV_CHECK_OK(lnv_node_set_float(e.ui, n[1][i], LNV_PROP_FONT_SIZE, size));
+                LNV_CHECK_OK(lnv_node_set_float(e.ui, plain[i], LNV_PROP_FONT_SIZE, size));
+            }
+            tp_pump_(&e);
+            for (i = 0u; i < 3u; ++i) {
+                LnvUiTextShown_ s = tp_shown_(&e, n[1][i]);
+                LnvUiTextShown_ p;
+                (void)lnv_wb_text_shown_(e.ui, plain[i], &p);
+                LNV_CHECK_NEAR(s.font_size, size, 0.0f);
+                LNV_CHECK(s.fits);
+                LNV_CHECK_EQ_U64(s.lines, p.lines);
+                s = tp_shown_(&e, n[0][i]);
+                LNV_CHECK(s.fits);
+                if (i != 1u) LNV_CHECK_NEAR(s.font_size, size, 0.0f);
+                else LNV_CHECK(size < 15.0f || s.font_size < size); /* one line, too long for the 300 there are */
+            }
+        }
+        tp_done_(&e);
+    }
+}
+
+/* The size depends on the box, not on the boxes before it, and never goes up while the box gets smaller. */
+static void test_tp_fit_box_back_and_forth(void)
+{
+    TpEnv_ e;
+    LnvNode n;
+    float seen[121];
+    int i, round;
+    LNV_REQUIRE(tp_init_(&e, true));
+    n = tp_fit_(&e, "00 00 1 22 333", 30.0f, LNV_PROP_FIT_MODE_BOTH, 150.0f, 40.0f);
+    for (round = 0; round < 3; ++round) {
+        for (i = 0; i <= 120; ++i) {
+            int at = round == 0 ? 120 - i : (round == 1 ? i : (i * 37) % 121);
+            float s;
+            tp_size_(&e, n, 40.0f + (float)at, 20.0f + (float)at * 0.25f);
+            tp_pump_(&e);
+            s = tp_shown_(&e, n).font_size;
+            LNV_CHECK_NEAR(s * 2.0f, floorf(s * 2.0f), 0.0f);
+            if (round == 0) {
+                seen[at] = s;
+                if (at < 120) LNV_CHECK(s <= seen[at + 1]);
+            } else {
+                LNV_CHECK_NEAR(s, seen[at], 0.0f);
+            }
+        }
+    }
+    LNV_CHECK(seen[0] < 12.0f && seen[120] > 16.0f);
+    tp_done_(&e);
+}
+
+/* Nothing is laid out again in a frame in which nothing has changed that matters for it. */
+static void test_tp_fit_no_relayout(void)
+{
+    TpEnv_ e;
+    LnvNode n;
+    uint32_t before;
+    int i;
+    LNV_REQUIRE(tp_init_(&e, true));
+    n = tp_fit_(&e, "00 00 1 22 333", 30.0f, LNV_PROP_FIT_MODE_BOTH, 100.0f, 40.0f);
+    tp_pump_(&e);
+    LNV_CHECK(e.ui->text_layouts_for_test > 0u);
+    LNV_CHECK(tp_shown_(&e, n).font_size < 30.0f);
+    before = e.ui->text_layouts_for_test;
+    for (i = 0; i < 5; ++i) tp_pump_(&e);
+    LNV_CHECK_OK(lnv_node_set_color(e.ui, n, LNV_PROP_FOREGROUND, lnv_color8(200u, 0u, 0u, 255u)));
+    tp_pump_(&e);
+    LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_OPACITY, 0.5f));
+    tp_pump_(&e);
+    LNV_CHECK_EQ_U64(e.ui->text_layouts_for_test, before);
+    /* It moves, or is measured and placed again, with what it has. */
+    LNV_CHECK_OK(tp_thickness_(e.ui, e.col, LNV_PROP_PADDING, lnv_thickness(8.0f, 8.0f, 8.0f, 8.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_MIN_FONT_SIZE, 7.0f)); /* what it has is above that */
+    LNV_CHECK_OK(tp_thickness_(e.ui, n, LNV_PROP_MARGIN, lnv_thickness(0.0f, 5.0f, 0.0f, 0.0f)));
+    tp_pump_(&e);
+    LNV_CHECK_EQ_U64(e.ui->text_layouts_for_test, before);
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS));
+    tp_pump_(&e);
+    LNV_CHECK(e.ui->text_layouts_for_test > before); /* the counter works */
+    tp_done_(&e);
+}
+
+/* What is still too large at the smallest size is cut off as textOverflow says. */
+static void test_tp_fit_overflow(void)
+{
+    TpEnv_ e;
+    LnvNode n;
+    LnvUiTextShown_ s;
+    LnvTextMetrics m;
+    LNV_REQUIRE(tp_init_(&e, true));
+    n = tp_fit_(&e, "0000 0000 0000 0000 0000 0000", 40.0f, LNV_PROP_FIT_MODE_WIDTH, 60.0f, 30.0f);
+    LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_MIN_FONT_SIZE, 10.0f));
+    tp_pump_(&e);
+    s = tp_shown_(&e, n);
+    LNV_CHECK(!s.fits && s.font_size == 10.0f && s.layout != NULL);
+    lnv_text_layout_metrics(s.layout, &m);
+    LNV_CHECK(m.width > 100.0f); /* the box cuts it */
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS));
+    tp_pump_(&e);
+    s = tp_shown_(&e, n);
+    lnv_text_layout_metrics(s.layout, &m);
+    LNV_CHECK(!s.fits && s.font_size == 10.0f && m.truncated);
+    LNV_CHECK(m.width <= 60.0f && m.width > 40.0f && m.line_count == 1u);
+
+    /* Only whole lines are left. */
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_FIT_MODE, LNV_PROP_FIT_MODE_BOTH));
+    tp_size_(&e, n, 60.0f, 30.0f);
+    tp_pump_(&e);
+    s = tp_shown_(&e, n);
+    lnv_text_layout_metrics(s.layout, &m);
+    LNV_CHECK(!s.fits && s.font_size == 10.0f && m.truncated);
+    LNV_CHECK_EQ_U64(m.line_count, 2u); /* 12 each */
+    LNV_CHECK(m.height <= 30.0f && m.width <= 60.0f);
+    tp_size_(&e, n, 60.0f, 5.0f);
+    tp_pump_(&e);
+    LNV_CHECK_EQ_U64(tp_shown_(&e, n).lines, 1u); /* one at least */
+    LNV_CHECK_OK(lnv_node_set_int(e.ui, n, LNV_PROP_MAX_LINES, 1));
+    tp_size_(&e, n, 60.0f, 100.0f);
+    tp_pump_(&e);
+    s = tp_shown_(&e, n);
+    LNV_CHECK(!s.fits && s.lines == 1u && s.font_size == 10.0f);
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_CLIP));
+    LNV_CHECK_OK(lnv_node_clear(e.ui, n, LNV_PROP_MAX_LINES));
+    tp_size_(&e, n, 60.0f, 30.0f);
+    tp_pump_(&e);
+    LNV_CHECK_EQ_U64(tp_shown_(&e, n).lines, 3u);
+    tp_size_(&e, n, 0.0f, 0.0f);
+    tp_pump_(&e);
+    LNV_CHECK(!tp_shown_(&e, n).fits);
+
+    /* Nothing but the mode is different: a text without wrapping that is too high for the box. */
+    LNV_CHECK_OK(lnv_node_set_string(e.ui, n, LNV_PROP_TEXT, "0000"));
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE));
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_FIT_MODE, LNV_PROP_FIT_MODE_WIDTH));
+    tp_size_(&e, n, 60.0f, 18.0f);
+    tp_pump_(&e);
+    LNV_CHECK_NEAR(tp_shown_(&e, n).font_size, 32.5f, 0.0f); /* 60 / 1.84 */
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_FIT_MODE, LNV_PROP_FIT_MODE_BOTH));
+    tp_pump_(&e);
+    LNV_CHECK_NEAR(tp_shown_(&e, n).font_size, 15.0f, 0.0f); /* 18 / 1.2 */
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_FIT_MODE, LNV_PROP_FIT_MODE_WIDTH));
+    tp_pump_(&e);
+    LNV_CHECK_NEAR(tp_shown_(&e, n).font_size, 32.5f, 0.0f);
+    tp_done_(&e);
+
+    /* The text asks for the same room whether an ellipsis is allowed or not. */
+    {
+        uint32_t over;
+        LnvVec2 want[2];
+        for (over = 0u; over < 2u; ++over) {
+            LNV_REQUIRE(tp_init_(&e, true));
+            LNV_CHECK_OK(lnv_node_set_length(e.ui, e.col, LNV_PROP_WIDTH, lnv_length_dp(103.0f)));
+            n = tp_fit_(&e, "0000 0000 0000 0000", 40.0f, LNV_PROP_FIT_MODE_BOTH, 0.0f, 0.0f);
+            LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE));
+            LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_TEXT_OVERFLOW, over));
+            tp_pump_(&e);
+            want[over] = tp_measured_(&e, n);
+            tp_done_(&e);
+        }
+        LNV_CHECK_NEAR(want[0].x, 103.0f, 0.0f);
+        LNV_CHECK_NEAR(want[1].x, want[0].x, 0.0f);
+        LNV_CHECK_NEAR(want[1].y, want[0].y, 0.0f);
+    }
+}
+
+/* Everything that changes the text or its style is taken into account, and switching it off brings the old picture back. */
+static void test_tp_fit_follows_changes(void)
+{
+    int engine;
+    for (engine = 0; engine < 2; ++engine) {
+        TpEnv_ e;
+        LnvNode n;
+        float a, b;
+        LnvUiTextShown_ s;
+        LNV_REQUIRE(tp_init_(&e, engine == 1));
+        n = tp_fit_(&e, "0000", 40.0f, LNV_PROP_FIT_MODE_WIDTH, 50.0f, 60.0f);
+        tp_pump_(&e);
+        a = tp_shown_(&e, n).font_size;
+        LNV_CHECK_NEAR(a, engine == 1 ? 27.0f : 22.5f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set_string(e.ui, n, LNV_PROP_TEXT, "00000"));
+        tp_pump_(&e);
+        b = tp_shown_(&e, n).font_size;
+        LNV_CHECK(b < a);
+        LNV_CHECK_OK(lnv_node_set_string(e.ui, n, LNV_PROP_TEXT, "0000"));
+        LNV_CHECK_OK(lnv_node_set_float(e.ui, e.col, LNV_PROP_LETTER_SPACING, 1.0f));
+        tp_pump_(&e);
+        b = tp_shown_(&e, n).font_size;
+        LNV_CHECK(b < a && b > a - 4.0f);
+        LNV_CHECK_OK(lnv_node_clear(e.ui, e.col, LNV_PROP_LETTER_SPACING));
+        if (engine == 1) {
+            LNV_CHECK_OK(lnv_node_set_string(e.ui, n, LNV_PROP_FONT_FEATURES, "tnum"));
+            tp_pump_(&e);
+            LNV_CHECK_NEAR(tp_shown_(&e, n).font_size, 19.5f, 0.0f); /* 50 / 2.56 */
+            LNV_CHECK_OK(lnv_node_clear(e.ui, n, LNV_PROP_FONT_FEATURES));
+        }
+        LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_FONT_SIZE, 12.0f));
+        tp_pump_(&e);
+        LNV_CHECK_NEAR(tp_shown_(&e, n).font_size, 12.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_FONT_SIZE, 40.0f));
+        LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_MIN_FONT_SIZE, 30.0f));
+        tp_pump_(&e);
+        s = tp_shown_(&e, n);
+        LNV_CHECK(s.font_size == 30.0f && !s.fits);
+        LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_MIN_FONT_SIZE, 8.0f)); /* only the arrange pass */
+        tp_pump_(&e);
+        s = tp_shown_(&e, n);
+        LNV_CHECK(s.font_size == a && s.fits);
+        LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_FIT_MODE, LNV_PROP_FIT_MODE_BOTH));
+        LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_LINE_HEIGHT, 1.0f));
+        tp_pump_(&e);
+        b = tp_shown_(&e, n).font_size;
+        LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_LINE_HEIGHT, 3.0f));
+        tp_pump_(&e);
+        LNV_CHECK(tp_shown_(&e, n).font_size < b);
+        LNV_CHECK_OK(lnv_node_clear(e.ui, n, LNV_PROP_FIT_MODE));
+        tp_pump_(&e);
+        LNV_CHECK(!lnv_wb_text_shown_(e.ui, n, &s));
+        LNV_CHECK_NEAR(s.font_size, 40.0f, 0.0f);
+        LNV_CHECK_EQ_INT((int)(s.layout != NULL), engine);
+        LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_FIT_MODE, LNV_PROP_FIT_MODE_WIDTH));
+        tp_pump_(&e);
+        LNV_CHECK_NEAR(tp_shown_(&e, n).font_size, a, 0.0f);
+        LNV_CHECK_EQ_INT(lnv_node_set_float(e.ui, n, LNV_PROP_MIN_FONT_SIZE, 0.5f), LNV_ERR_INVALID_ARGUMENT);
+        tp_done_(&e);
+    }
+}
+
+/* The box of a text that shrinks may change in every frame, for example while its width is animated. */
+static void test_tp_fit_animated_box(void)
+{
+    TpEnv_ e;
+    LnvNode n;
+    float last = 1000.0f;
+    uint32_t before;
+    int i;
+    LNV_REQUIRE(tp_init_(&e, true));
+    n = tp_fit_(&e, "0000", 40.0f, LNV_PROP_FIT_MODE_WIDTH, 74.0f, 0.0f);
+    tp_pump_(&e);
+    before = e.ui->text_layouts_for_test;
+    for (i = 0; i < 40; ++i) {
+        float s;
+        LNV_CHECK_OK(lnv_node_set_length(e.ui, n, LNV_PROP_WIDTH, lnv_length_dp(74.0f - (float)i)));
+        tp_pump_(&e);
+        s = tp_shown_(&e, n).font_size;
+        LNV_CHECK(s <= last);
+        LNV_CHECK_NEAR(s, i == 0 ? 40.0f : floorf((74.0f - (float)i) / 1.84f * 2.0f) * 0.5f, 0.0f);
+        last = s;
+    }
+    LNV_CHECK(e.ui->text_layouts_for_test - before <= 40u * 4u);
+    tp_done_(&e);
+}
+
+/* Accessibility sees the text where it is drawn. */
+static void test_tp_fit_semantics(void)
+{
+    TpEnv_ e;
+    LnvNode n;
+    LnvRect r[4], b;
+    uint32_t total = 0u, off = 0u, lo = 0u, hi = 0u;
+    LnvSemanticId id;
+    LNV_REQUIRE(tp_init_(&e, true));
+    n = tp_fit_(&e, "0000", 40.0f, LNV_PROP_FIT_MODE_WIDTH, 0.0f, 0.0f);
+    id = lnv_semantic_id_node(n);
+    LNV_CHECK_OK(tp_thickness_(e.ui, n, LNV_PROP_MARGIN, lnv_thickness(10.0f, 20.0f, 0.0f, 0.0f)));
+    LNV_CHECK_OK(tp_thickness_(e.ui, n, LNV_PROP_PADDING, lnv_thickness(5.0f, 7.0f, 3.0f, 2.0f)));
+    tp_size_(&e, n, 108.0f, 69.0f); /* 100 x 60 inside */
+    LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_LETTER_SPACING, 11.6f)); /* 100 = 4 * 11.6 + 1.84 * 29.13 */
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_TEXT_ALIGN, LNV_TEXT_ALIGN_RIGHT));
+    tp_pump_(&e);
+    LNV_CHECK_NEAR(tp_shown_(&e, n).font_size, 29.0f, 0.0f);
+    b = lnv_node_window_bounds(e.ui, n);
+    b.x += 5.0f;
+    b.y += 7.0f;
+    memset(r, 0, sizeof(r));
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(e.ui, id, 1u, 3u, r, 4u, &total));
+    LNV_CHECK_EQ_U64(total, 1u);
+    LNV_CHECK_NEAR(r[0].w, 2.0f * (29.0f * 0.46f + 11.6f), 0.02f);
+    LNV_CHECK_NEAR(r[0].x, b.x + 100.0f - 3.0f * (29.0f * 0.46f + 11.6f), 0.02f);
+    LNV_CHECK_NEAR(r[0].y, b.y, 0.02f);
+    LNV_CHECK_NEAR(r[0].h, 29.0f * 1.2f, 0.02f);
+    LNV_CHECK_OK(lnv_ui_semantic_text_hit_test(e.ui, id, lnv_vec2(r[0].x + 2.0f, b.y + 5.0f), &off));
+    LNV_CHECK_EQ_U64(off, 1u);
+    LNV_CHECK_OK(lnv_ui_semantic_text_hit_test(e.ui, id, lnv_vec2(b.x + 99.0f, b.y + 5.0f), &off));
+    LNV_CHECK_EQ_U64(off, 4u);
+
+    /* Two lines, and a range over both. */
+    LNV_CHECK_OK(lnv_node_clear(e.ui, n, LNV_PROP_LETTER_SPACING));
+    LNV_CHECK_OK(lnv_node_clear(e.ui, n, LNV_PROP_TEXT_ALIGN));
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_FIT_MODE, LNV_PROP_FIT_MODE_BOTH));
+    LNV_CHECK_OK(lnv_node_set_string(e.ui, n, LNV_PROP_TEXT, "0000 0000"));
+    tp_pump_(&e);
+    LNV_CHECK_EQ_U64(tp_shown_(&e, n).lines, 2u);
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(e.ui, id, 2u, 7u, r, 4u, &total));
+    LNV_CHECK_EQ_U64(total, 2u);
+    LNV_CHECK(r[1].y > r[0].y + 10.0f && r[1].x == b.x && r[0].x > b.x + 10.0f);
+    LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(e.ui, id, 0u, 6u, &lo, &hi));
+    LNV_CHECK(lo == 5u && hi == 9u);
+    LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(e.ui, id, 0u, 9u, &lo, &hi));
+    LNV_CHECK(lo == 5u && hi == 9u);
+    LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(e.ui, id, 1u, 6u, &lo, &hi));
+    LNV_CHECK(lo == 0u && hi == 9u); /* the paragraph */
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_text_rects(e.ui, id, 0u, 10u, r, 4u, &total), LNV_ERR_INVALID_ARGUMENT);
+
+    /* The part that the ellipsis stands for has no place. */
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS));
+    LNV_CHECK_OK(lnv_node_set_float(e.ui, n, LNV_PROP_MIN_FONT_SIZE, 40.0f));
+    tp_size_(&e, n, 88.0f, 69.0f);
+    tp_pump_(&e);
+    LNV_CHECK(!tp_shown_(&e, n).fits && tp_shown_(&e, n).lines == 1u);
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(e.ui, id, 7u, 9u, r, 4u, &total));
+    LNV_CHECK_EQ_U64(total, 0u);
+    LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(e.ui, id, 0u, 8u, &lo, &hi));
+    LNV_CHECK(lo <= 8u && hi == 9u);
+
+    /* A name of its own is another text; that has no lines to go by. */
+    LNV_CHECK_OK(lnv_node_set_string(e.ui, n, LNV_PROP_ACCESSIBLE_NAME, "zero"));
+    tp_pump_(&e);
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(e.ui, id, 0u, 1u, r, 4u, &total));
+    b = lnv_node_window_bounds(e.ui, n);
+    LNV_CHECK_EQ_U64(total, 1u);
+    LNV_CHECK_NEAR(r[0].w, b.w, 0.01f);
+    tp_done_(&e);
+}
+
+/* Without memory the frame fails, and the next one with memory has the right picture. */
+static void test_tp_fit_out_of_memory(void)
+{
+    TpEnv_ e;
+    LnvNode n;
+    int64_t at;
+    int failed_frames = 0;
+    bool done = false;
+    LNV_REQUIRE(tp_init_(&e, true));
+    n = tp_fit_(&e, "00 00 00", 40.0f, LNV_PROP_FIT_MODE_BOTH, 60.0f, 60.0f);
+    tp_pump_(&e);
+    for (at = 0; at < 400 && !done; ++at) {
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        LnvAllocStats before, after;
+        LnvResult r;
+        LnvUiTextShown_ s;
+        /* Off and on again, so that everything is allocated anew. */
+        LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_FIT_MODE, LNV_PROP_FIT_MODE_NONE));
+        tp_pump_(&e);
+        LNV_CHECK_OK(lnv_node_set_enum(e.ui, n, LNV_PROP_FIT_MODE, LNV_PROP_FIT_MODE_BOTH));
+        LNV_CHECK_OK(lnv_node_set_string(e.ui, n, LNV_PROP_TEXT, at % 2 == 0 ? "00 00 00" : "44 44 44"));
+        lnv_tracking_allocator_stats(&e.tr, &before);
+        lnv_tracking_allocator_fail_after(&e.tr, at);
+        e.t += 16000000LL;
+        fi.width = 800.0f;
+        fi.height = 600.0f;
+        fi.content_scale = 1.0f;
+        fi.time_ns = e.t;
+        r = lnv_ui_begin_frame(e.ui, &fi);
+        if (r == LNV_OK) r = lnv_ui_update(e.ui);
+        lnv_tracking_allocator_fail_after(&e.tr, -1);
+        lnv_tracking_allocator_stats(&e.tr, &after);
+        done = after.failed_count == before.failed_count;
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+        if (r != LNV_OK) failed_frames++;
+        if (done) LNV_CHECK_EQ_INT(r, LNV_OK);
+        tp_pump_(&e);
+        s = tp_shown_(&e, n);
+        if (s.layout == NULL || !s.fits || s.font_size != (at % 2 == 0 ? 25.0f : 24.0f)) {
+            lnv_test_failf(__FILE__, __LINE__, "allocation %d: %g", (int)at, (double)s.font_size);
+        }
+    }
+    LNV_CHECK(done);
+    LNV_CHECK(failed_frames > 5);
+    tp_done_(&e);
+}
+
 LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.letter_spacing_clusters", test_tp_letter_spacing_clusters},
     {"ui.text.letter_spacing_every_widget", test_tp_letter_spacing_every_widget},
     {"ui.text.letter_spacing_caret_and_click", test_tp_letter_spacing_caret_and_click},
     {"ui.text.letter_spacing_wraps_and_rects", test_tp_letter_spacing_wraps_and_rects},
+    {"ui.text.letter_spacing_text_area_heights", test_tp_letter_spacing_text_area_heights},
+    {"ui.text.drawn_in_every_widget", test_tp_drawn_in_every_widget},
     {"ui.text.features_tnum", test_tp_features_tnum},
     {"ui.text.features_mistakes", test_tp_features_mistakes},
     {"ui.text.inherit_and_replace", test_tp_inherit_and_replace},
@@ -726,5 +1570,15 @@ LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.out_of_memory", test_tp_out_of_memory},
     {"ui.text.table_full", test_tp_table_full},
     {"ui.text.extreme_spacing", test_tp_extreme_spacing},
+    {"ui.text.fit_width", test_tp_fit_width},
+    {"ui.text.fit_search", test_tp_fit_search},
+    {"ui.text.fit_own_size", test_tp_fit_own_size},
+    {"ui.text.fit_box_back_and_forth", test_tp_fit_box_back_and_forth},
+    {"ui.text.fit_no_relayout", test_tp_fit_no_relayout},
+    {"ui.text.fit_overflow", test_tp_fit_overflow},
+    {"ui.text.fit_follows_changes", test_tp_fit_follows_changes},
+    {"ui.text.fit_animated_box", test_tp_fit_animated_box},
+    {"ui.text.fit_semantics", test_tp_fit_semantics},
+    {"ui.text.fit_out_of_memory", test_tp_fit_out_of_memory},
 };
 LNV_TEST_SUITE_COUNT(ui_text_props);
