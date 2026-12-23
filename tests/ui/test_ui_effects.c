@@ -1585,13 +1585,21 @@ static void test_draw_filter(void)
     glow = lnv_filter_blur(3.0e38f);
     LNV_CHECK_OK(fxt_set_filters(f.ui, c, LNV_PROP_FILTER, &glow, 1u));
     fxd_frame(&f);
+    FXD_PX(&f, 30, 30, 255, 0, 0, 0);
+    /* The child covers the whole plane now. Vulkan draws it, Direct3D drops a box of that size, with or without effects:
+     * only the frame itself is checked, and that the next one is right again. */
     v.u.transform = lnv_mat3_scale(1.0e30f, 1.0e30f);
     LNV_CHECK_OK(lnv_node_set(f.ui, b, LNV_PROP_TRANSFORM, &v));
     fxd_frame(&f);
     s = fxt_hard(3.0e38f, 1.0f, 1.0f, K_RED, 0u);
     LNV_CHECK_OK(fxt_set_shadows(f.ui, b, &s, 1u));
     fxd_frame(&f);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, b, LNV_PROP_TRANSFORM));
+    LNV_CHECK_OK(lnv_node_clear(f.ui, b, LNV_PROP_BOX_SHADOW));
+    LNV_CHECK_OK(lnv_node_clear(f.ui, c, LNV_PROP_FILTER));
+    fxd_frame(&f);
     FXD_PX(&f, 30, 30, 255, 0, 0, 0);
+    FXD_PX(&f, 70, 45, 0, 255, 0, 0);
     LNV_CHECK_EQ_INT(f.warnings, 0);
     fxd_close(&f);
 }
