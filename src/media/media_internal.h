@@ -213,6 +213,16 @@ typedef struct LnvMediaReader_ {
     /* Picture and sound of one file are read by different threads, also by some that belong to the system's decoders. */
     LnvMutex            at_mutex;
     bool                has_at_mutex;
+
+    /* For lnv_mf_stream_read_: where the types of the `trak` boxes of an MP4 file are, and those of the `edts` boxes in
+     * them (0: none), and the length in `mvhd`. */
+    uint32_t            mp4_trak_count;
+    bool                mp4_fragmented;   /* its other parts refer to all the tracks: leave them */
+    int64_t             mp4_trak_at[LNV_MEDIA_MAX_TRACKS];
+    int64_t             mp4_edts_at[LNV_MEDIA_MAX_TRACKS];
+    int64_t             mp4_length_at;    /* 0: leave it as it is */
+    uint32_t            mp4_length_bytes; /* 4 or 8 */
+    uint64_t            mp4_length;       /* what it should be: that of the longest track without its edit list */
 } LnvMediaReader_;
 
 int64_t lnv_mr_read_(LnvMediaReader_ *r, void *out_buf, size_t bytes);
@@ -224,6 +234,10 @@ bool    lnv_mr_read_exact_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf,
 #if defined(_WIN32)
 /* The position of a Media Foundation byte stream after a seek, or -1. */
 int64_t lnv_mf_stream_seek_(LnvMediaReader_ *r, uint64_t pos, int64_t offset, bool relative);
+/* What it reads. Of an MP4 file it gets to see only the track whose `trak` is at `trak_at`, without its edit list, and
+ * the length of the file without edits. The versions of Windows disagree about edit lists and about the order of the
+ * tracks, and none of them jumps behind the length. */
+int64_t lnv_mf_stream_read_(LnvMediaReader_ *r, uint64_t pos, void *out_buf, size_t bytes, int64_t trak_at);
 #endif
 int64_t lnv_mr_seek_(LnvMediaReader_ *r, int64_t offset, LnvMediaSeekOrigin origin);
 int64_t lnv_mr_tell_(LnvMediaReader_ *r);
@@ -233,6 +247,14 @@ void    lnv_mr_cancel_(LnvMediaReader_ *r);
 void    lnv_mr_close_(LnvMediaReader_ *r);
 
 /* ==== Internal Source & Decoder Structs ====================================================== */
+
+/* What an MP4 edit list says: nothing for `empty`, then the track from `start` on, for `length`. */
+typedef struct LnvMediaMp4Edit_ {
+    bool     valid;
+    uint64_t empty;  /* in units of the movie */
+    uint64_t length; /* the same; 0: to the end */
+    int64_t  start;  /* in units of the track */
+} LnvMediaMp4Edit_;
 
 typedef struct LnvMediaMp4Info_ {
     bool     valid;
@@ -244,10 +266,13 @@ typedef struct LnvMediaMp4Info_ {
     uint64_t duration_ticks;
     uint32_t bitrate_bps;
     bool     has_gapless;
-    bool     duration_overflow;
     uint32_t encoder_delay;
     uint32_t encoder_padding;
-    uint64_t original_samples;
+    uint64_t original_samples;  /* what is played of the track; 0: to the end */
+    LnvMediaMp4Edit_ edit;
+    uint64_t lead_frames;       /* silence before it */
+    uint64_t total_frames;      /* both together; 0: unknown */
+    int64_t  trak_at;           /* where the type of its box is */
 } LnvMediaMp4Info_;
 
 typedef struct LnvMediaOpusHead_ {
@@ -299,6 +324,13 @@ struct LnvMediaSource {
     LnvMediaVideoDecoder   *active_video_decoder;
 };
 
+/* The length of the track without the silence before it, in frames at the rate in the file; 0: unknown. */
+LNV_INLINE uint64_t lnv_media_sound_frames_(const LnvMediaSource *src)
+{
+    const uint64_t total = src->track.total_frames, lead = src->mp4_info.lead_frames;
+    return total > lead ? total - lead : 0u;
+}
+
 /* ==== Video Demux Sample Table, Frame & Decoder Internal Types (RFC-0019) ==================== */
 
 typedef struct LnvMediaVideoSample_ {
@@ -311,13 +343,39 @@ typedef struct LnvMediaVideoSample_ {
 } LnvMediaVideoSample_;
 
 typedef struct LnvMediaVideoSampleTable_ {
-    LnvMediaVideoSample_ *samples;
+    LnvMediaVideoSample_ *samples;        /* in the order of decoding */
+    uint32_t             *by_time;        /* their numbers in the order of time */
     uint32_t              count;
-    uint32_t              cap;
+    uint32_t              cap;            /* of `samples` */
     bool                  is_ivf;
     uint8_t              *extradata;      /* MP4 avcC/hvcC codec config bytes (owned by source->alloc) */
     uint32_t              extradata_size;
+    /* The times of the samples are those of the file: an MP4 edit list has been applied. Pictures before `start_ns`
+     * and from `end_ns` on may be needed to decode others; the common part of the decoder leaves them out. All times
+     * are far enough from the limits of the type to be added and subtracted. */
+    int64_t               shift_ns;       /* what the edit list has added to them */
+    int64_t               start_ns;       /* never below 0; the end of the empty edit */
+    int64_t               end_ns;         /* 0: no such limit */
+    int64_t               first_pts_ns;   /* of the first picture that is shown; below `start_ns` if it has begun by then */
+    int64_t               last_pts_ns;    /* of the last one */
+    int64_t               shown_end_ns;   /* when the last one is over */
+    uint32_t              first_key;      /* the sample at which to begin decoding for the first picture */
+    int64_t               trak_at;        /* where the type of the track's box is in the file */
 } LnvMediaVideoSampleTable_;
+
+#define LNV_VID_EDIT_ROUNDING_NS 1000000LL /* edits are often in ms, pictures are not */
+
+/* A picture that begins before the start and is on show then. */
+LNV_INLINE bool lnv_vid_shown_at_start_(int64_t pts_ns, int64_t duration_ns, int64_t start_ns)
+{
+    return pts_ns < start_ns && (duration_ns > start_ns - pts_ns || start_ns - pts_ns < LNV_VID_EDIT_ROUNDING_NS);
+}
+
+/* The first picture that has been cut off at the end can seem to begin just before it. */
+LNV_INLINE bool lnv_vid_behind_end_(int64_t pts_ns, int64_t end_ns)
+{
+    return end_ns > 0 && pts_ns > end_ns - LNV_VID_EDIT_ROUNDING_NS;
+}
 
 typedef void (*LnvMediaVideoFrameReleaseFn_)(LnvMediaVideoFrame *frame);
 
@@ -348,7 +406,18 @@ struct LnvMediaVideoDecoder {
     LnvMediaVideoDecodeInfo           decode_info;
     const LnvMediaVideoDecoderVtbl_  *vtbl;
     void                             *impl;
+    bool                              uses_table;  /* times and places come from the sample table, not from the system */
+    bool                              started;
+    /* Asked between pictures that are decoded only for the sake of others. True: give up, with LNV_ERR_CANCELLED; the
+     * decoder can go on reading or jump. NULL: never. */
+    bool                            (*give_up)(void *user);
+    void                             *give_up_user;
 };
+
+LNV_INLINE bool lnv_vid_gives_up_(const LnvMediaVideoDecoder *dec)
+{
+    return dec->give_up != NULL && dec->give_up(dec->give_up_user);
+}
 
 typedef struct LnvMediaAudioDecoderVtbl_ {
     LnvResult (*read_frames)(LnvMediaAudioDecoder *dec, void *out_pcm, uint32_t max_frames, uint32_t *out_read);
@@ -363,8 +432,10 @@ struct LnvMediaAudioDecoder {
     LnvAudioSpec                      native_spec;
     LnvAudioSpec                      output_spec;
     LnvAtomicU32                      attached_to_feeder;
-    const LnvMediaAudioDecoderVtbl_  *vtbl;
+    const LnvMediaAudioDecoderVtbl_  *vtbl; /* of the sound without the silence before it: see lnv_media_audio_read_ */
     void                             *impl;
+    uint64_t                          lead_frames; /* silence before the sound, at the rate of the output */
+    uint64_t                          lead_left;   /* of it, from where the decoder is */
 };
 
 /* ==== Validation & Layer Internal Entry Points =============================================== */
@@ -374,6 +445,12 @@ LnvResult lnv_media_validate_audio_params_(LnvContext *ctx, uint32_t channels, u
 
 LnvResult lnv_media_negotiate_spec_(LnvContext *ctx, const LnvAudioSpec *native_spec,
                                     const LnvMediaAudioDecoderDesc *desc, LnvAudioSpec *out_spec);
+
+/* What the public functions do after their checks, for the feeder. The sound of an MP4 track may begin later than the
+ * file: until then these deliver silence. */
+LnvResult lnv_media_audio_read_(LnvMediaAudioDecoder *dec, void *out_pcm, uint32_t max_frames, uint32_t *out_read);
+LnvResult lnv_media_audio_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame, LnvMediaSeekMode mode,
+                                uint64_t *out_actual);
 
 /* Layer 1: dr_libs (WAV / RF64 / FLAC / MP3) */
 LnvResult lnv_media_drlibs_probe_(LnvMediaSource *src, LnvMediaCodec hint);
@@ -390,6 +467,8 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec);
 
 /* Container MP4 quick probe (shared by source sniffing & metadata parser) */
 LnvResult lnv_media_mp4_probe_tracks_(LnvMediaSource *src);
+/* The payload of an `elst` box. An edit list without a part that shows something counts as none. */
+LnvMediaMp4Edit_ lnv_media_mp4_read_edit_(LnvMediaReader_ *r, int64_t payload, int64_t box_end);
 
 /* Read-only metadata parser internal entry */
 LnvResult lnv_media_parse_metadata_internal_(LnvMediaSource *src, const LnvMediaLimits *limits,
@@ -484,6 +563,15 @@ LnvResult lnv_media_audio_decoder_create_for_player_(LnvMediaSource *source,
                                                      LnvMediaAudioDecoder **out_decoder);
 LnvResult lnv_media_video_decoder_read_frame_worker_(LnvMediaVideoDecoder *decoder,
                                                      LnvMediaVideoFrame **out_frame);
+/* The time of the last key frame up to `at_ns`; -1: the file does not tell. And of the next one, or INT64_MAX. */
+int64_t lnv_media_video_key_frame_before_(const LnvMediaVideoDecoder *decoder, int64_t at_ns, int64_t *out_next_ns);
+/* When the first picture is shown. */
+int64_t lnv_media_video_first_ns_(const LnvMediaVideoDecoder *decoder);
+/* The sample whose picture is at `pts_ns`, give or take 1 us, or NULL. */
+const LnvMediaVideoSample_ *lnv_media_video_sample_at_(const LnvMediaVideoSampleTable_ *tbl, int64_t pts_ns);
+/* What to add to the times of a decoder that does not know the edit list, from that of the first picture it gives:
+ * they are those in the track, or count from its first picture. */
+int64_t lnv_media_video_shift_from_(const LnvMediaVideoSampleTable_ *tbl, int64_t first_ns);
 LnvResult lnv_media_video_decoder_seek_worker_(LnvMediaVideoDecoder *decoder, int64_t target_ns,
                                                LnvMediaSeekMode mode, int64_t *out_actual_ns);
 LnvMediaVideoDecoder *lnv_media_player_video_decoder_for_test_(LnvMediaPlayer *player);

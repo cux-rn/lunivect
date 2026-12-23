@@ -1287,14 +1287,11 @@ typedef struct Mp4Ctx_ {
     MetaBuild_       *meta_b;
     uint32_t          boxes;
     bool              oom;
-    bool              in_audio_trak;
+    bool              in_audio_trak; /* the one that `info` is about */
     uint32_t          cur_trak_timescale;
     uint64_t          cur_trak_duration;
+    LnvMediaMp4Edit_  cur_trak_edit;
     uint32_t          mvhd_timescale;
-    uint64_t          mvhd_duration;
-    uint64_t          elst_media_time;
-    uint64_t          elst_seg_dur;
-    bool              has_elst;
 } Mp4Ctx_;
 
 static bool mp4_read_box_hdr_(LnvMediaReader_ *r, int64_t start, int64_t parent_end,
@@ -1443,6 +1440,7 @@ static void mp4_walk_boxes_(Mp4Ctx_ *mc, int64_t start, int64_t end, uint32_t de
     }
 
     while (pos + 8 <= end && !mc->oom) {
+        const int64_t type_at = pos + 4;
         uint8_t bt[4];
         int64_t poff = 0, bend = 0;
         if (++mc->boxes > LNV_MEDIA_MAX_BOX_SCAN) {
@@ -1460,8 +1458,13 @@ static void mp4_walk_boxes_(Mp4Ctx_ *mc, int64_t start, int64_t end, uint32_t de
             mc->in_audio_trak = false;
             mc->cur_trak_timescale = 0u;
             mc->cur_trak_duration = 0u;
-            mc->has_elst = false;
+            memset(&mc->cur_trak_edit, 0, sizeof(mc->cur_trak_edit));
             mp4_walk_boxes_(mc, poff, bend, depth + 1u);
+            if (mc->in_audio_trak) {
+                mc->info->edit = mc->cur_trak_edit;
+                mc->info->trak_at = type_at;
+                mc->in_audio_trak = false;
+            }
         } else if (memcmp(bt, "meta", 4) == 0 && bend - poff >= 4) {
             /* FullBox: skip 4 bytes version/flags. */
             mp4_walk_boxes_(mc, poff + 4, bend, depth + 1u);
@@ -1484,10 +1487,8 @@ static void mp4_walk_boxes_(Mp4Ctx_ *mc, int64_t start, int64_t end, uint32_t de
             if (lnv_mr_seek_(mc->r, poff, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(mc->r, mb, want)) {
                 if (mb[0] == 0u && want >= 20u) {
                     mc->mvhd_timescale = lnv_media_rd_u32be_(mb + 12);
-                    mc->mvhd_duration  = (uint64_t)lnv_media_rd_u32be_(mb + 16);
                 } else if (mb[0] == 1u && want >= 32u) {
                     mc->mvhd_timescale = lnv_media_rd_u32be_(mb + 20);
-                    mc->mvhd_duration  = lnv_media_rd_u64be_(mb + 24);
                 }
             }
         } else if (memcmp(bt, "mdhd", 4) == 0 && bend - poff >= 20) {
@@ -1502,31 +1503,8 @@ static void mp4_walk_boxes_(Mp4Ctx_ *mc, int64_t start, int64_t end, uint32_t de
                     mc->cur_trak_duration  = lnv_media_rd_u64be_(mb + 24);
                 }
             }
-        } else if (memcmp(bt, "elst", 4) == 0 && bend - poff >= 16) {
-            uint8_t eb[28];
-            size_t want = (size_t)(bend - poff < 28 ? bend - poff : 28);
-            if (lnv_mr_seek_(mc->r, poff, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(mc->r, eb, want)) {
-                uint32_t cnt = lnv_media_rd_u32be_(eb + 4);
-                if (cnt >= 1u) {
-                    if (eb[0] == 0u && want >= 16u) {
-                        uint32_t sd = lnv_media_rd_u32be_(eb + 8);
-                        int32_t mt = (int32_t)lnv_media_rd_u32be_(eb + 12);
-                        if (mt >= 0) {
-                            mc->elst_seg_dur = sd;
-                            mc->elst_media_time = (uint64_t)mt;
-                            mc->has_elst = true;
-                        }
-                    } else if (eb[0] == 1u && want >= 24u) {
-                        uint64_t sd = lnv_media_rd_u64be_(eb + 8);
-                        int64_t mt = (int64_t)lnv_media_rd_u64be_(eb + 16);
-                        if (mt >= 0) {
-                            mc->elst_seg_dur = sd;
-                            mc->elst_media_time = (uint64_t)mt;
-                            mc->has_elst = true;
-                        }
-                    }
-                }
-            }
+        } else if (memcmp(bt, "elst", 4) == 0 && mc->info != NULL && !mc->cur_trak_edit.valid) {
+            mc->cur_trak_edit = lnv_media_mp4_read_edit_(mc->r, poff, bend);
         } else if (memcmp(bt, "stsd", 4) == 0 && mc->info != NULL && !mc->info->valid && bend - poff >= 36) {
             uint8_t sb[64];
             size_t want = (size_t)(bend - poff < 64 ? bend - poff : 64);
@@ -1538,7 +1516,6 @@ static void mp4_walk_boxes_(Mp4Ctx_ *mc, int64_t start, int64_t end, uint32_t de
                         uint32_t ch = lnv_media_rd_u16be_(e + 24);
                         uint32_t bps = lnv_media_rd_u16be_(e + 26);
                         uint32_t sr = lnv_media_rd_u16be_(e + 32);
-                        uint64_t delay_frames = 0u;
                         /* The field has 16 bits. For higher rates it is 0 or, from careless writers, the rest. */
                         if (sr == 0u || (mc->cur_trak_timescale > UINT16_MAX
                                          && sr == (mc->cur_trak_timescale & UINT16_MAX))) {
@@ -1552,29 +1529,59 @@ static void mp4_walk_boxes_(Mp4Ctx_ *mc, int64_t start, int64_t end, uint32_t de
                         mc->info->sample_rate = sr;
                         mc->info->timescale = mc->cur_trak_timescale != 0u ? mc->cur_trak_timescale : sr;
                         mc->info->duration_ticks = mc->cur_trak_duration;
-                        /* An edit that starts behind the end of the track is damaged: play the whole track. */
-                        if (mc->has_elst && !mc->info->has_gapless
-                            && (mc->cur_trak_duration == 0u || mc->elst_media_time < mc->cur_trak_duration)
-                            && lnv_media_mul_div_u64_(mc->elst_media_time, (uint64_t)sr,
-                                                      (uint64_t)mc->info->timescale, &delay_frames)
-                            && delay_frames <= UINT32_MAX) {
-                            mc->info->has_gapless = true;
-                            mc->info->encoder_delay = (uint32_t)delay_frames;
-                            if (mc->mvhd_timescale > 0u && mc->elst_seg_dur > 0u) {
-                                uint64_t os = 0u;
-                                if (!lnv_media_mul_div_u64_(mc->elst_seg_dur, (uint64_t)sr,
-                                                            (uint64_t)mc->mvhd_timescale, &os)) {
-                                    mc->info->duration_overflow = true;
-                                } else {
-                                    mc->info->original_samples = os;
-                                }
-                            }
-                        }
+                        mc->in_audio_trak = true;
                     }
                 }
             }
         }
     }
+}
+
+#define MP4_MAX_LEAD (LNV_MEDIA_MAX_TOTAL_FRAMES / 2u) /* the sound has to fit in as well */
+
+/* What is played, from what the boxes say. They come in any order, so this is done when all of them have been read.
+ * False: a number of the track does not fit. */
+static bool mp4_finish_info_(LnvMediaMp4Info_ *info, uint32_t movie_timescale)
+{
+    const LnvMediaMp4Edit_ *e = &info->edit;
+    const uint64_t sr = info->sample_rate;
+    uint64_t track = 0u, start = 0u, length = 0u;
+    const bool track_fits = info->timescale == 0u || lnv_media_mul_div_u64_(info->duration_ticks, sr, info->timescale, &track);
+    /* An edit that starts behind the end of the track is damaged, and one with times that are out of all proportion: play
+     * the whole track. */
+    bool edited = e->valid && (info->duration_ticks == 0u || (uint64_t)e->start < info->duration_ticks) &&
+                        lnv_media_mul_div_u64_((uint64_t)e->start, sr, info->timescale, &start) && start <= UINT32_MAX;
+    if (edited && movie_timescale > 0u) {
+        if (!lnv_media_mul_div_u64_(e->empty, sr, movie_timescale, &info->lead_frames) || info->lead_frames > MP4_MAX_LEAD ||
+            !lnv_media_mul_div_u64_(e->length, sr, movie_timescale, &length)) {
+            edited = false;
+            info->lead_frames = 0u;
+            length = 0u;
+        }
+    }
+    /* iTunSMPB is as exact about what the encoder has added, or more: the edit counts only where it shows less. */
+    if (edited && info->has_gapless) {
+        const uint64_t rounding = movie_timescale > 0u ? 2u * sr / movie_timescale + 1u : 0u;
+        const uint64_t later = start > info->encoder_delay ? start - info->encoder_delay : 0u;
+        uint64_t left = info->original_samples;
+        if (left > later) left -= later; /* else one of them is damaged */
+        if (length > 0u && (left == 0u || length + rounding < left)) left = length;
+        info->encoder_delay += (uint32_t)later;
+        info->original_samples = left;
+    } else if (edited) {
+        info->has_gapless = true;
+        info->encoder_delay = (uint32_t)start;
+        info->original_samples = length;
+    }
+    length = info->original_samples;
+    if (edited && track > info->encoder_delay && length > track - info->encoder_delay) length = track - info->encoder_delay;
+    if (length == 0u) { /* to the end */
+        if (!track_fits) return false;
+        length = info->has_gapless && track > info->encoder_delay ? track - info->encoder_delay : track;
+    }
+    if (length > UINT64_MAX - info->lead_frames) return false;
+    info->total_frames = length > 0u ? info->lead_frames + length : 0u;
+    return true;
 }
 
 LnvResult lnv_media_mp4_probe_tracks_(LnvMediaSource *src)
@@ -1600,22 +1607,11 @@ LnvResult lnv_media_mp4_probe_tracks_(LnvMediaSource *src)
         (void)lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: MP4 contains no AAC/ALAC audio track");
         return LNV_ERR_INVALID_DATA;
     }
-    {
-        uint64_t tot_frames = 0u;
-        if (src->mp4_info.duration_overflow) {
-            return lnv_context_fail(src->ctx, LNV_ERR_LIMIT_EXCEEDED, "media: MP4 track duration overflows uint64");
-        }
-        if (src->mp4_info.has_gapless && src->mp4_info.original_samples > 0u) {
-            tot_frames = src->mp4_info.original_samples;
-        } else if (src->mp4_info.timescale > 0u && src->mp4_info.duration_ticks > 0u) {
-            if (!lnv_media_mul_div_u64_(src->mp4_info.duration_ticks, (uint64_t)src->mp4_info.sample_rate,
-                                        (uint64_t)src->mp4_info.timescale, &tot_frames)) {
-                return lnv_context_fail(src->ctx, LNV_ERR_LIMIT_EXCEEDED, "media: MP4 track frames overflow uint64");
-            }
-        }
-        return lnv_media_validate_audio_params_(src->ctx, src->mp4_info.channels,
-                                                src->mp4_info.sample_rate, tot_frames);
+    if (!mp4_finish_info_(&src->mp4_info, mc.mvhd_timescale)) {
+        return lnv_context_fail(src->ctx, LNV_ERR_LIMIT_EXCEEDED, "media: MP4 track frames overflow uint64");
     }
+    return lnv_media_validate_audio_params_(src->ctx, src->mp4_info.channels, src->mp4_info.sample_rate,
+                                            src->mp4_info.total_frames);
 }
 
 /* ==== Public Metadata API ==================================================================== */
