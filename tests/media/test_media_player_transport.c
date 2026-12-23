@@ -6996,28 +6996,74 @@ static double tm_sample_(uint32_t file, uint32_t frame, uint32_t c)
     return (double)(1u + (c == 0u ? n & 0x3fffu : n >> 14)) * TM_SCALE;
 }
 
-/* File `a` at 48 kHz is heard from its frame `a_from` on, first at the rendered frame `at`, up to `a_end`; the last `len`
- * frames of it together with the first ones of file `b`; then that goes on up to `b_to`. */
+/* Frame `f` of file `a`, whose last `len` frames up to `a_end` are heard together with the first ones of file `b`. Behind
+ * `a_end` that is the sound of `b` alone. */
+static double tm_want_(uint32_t f, uint32_t c, uint32_t a, uint32_t a_end, uint32_t len, uint32_t b, LnvAudioFadeCurve curve)
+{
+    const uint32_t seam = a_end - len;
+    double want = 0.0;
+    if (f < a_end) want += tm_sample_(a, f, c) * (f < seam ? 1.0 : tm_gain_(f - seam, len, curve, true));
+    if (f >= seam) want += tm_sample_(b, f - seam, c) * (f < a_end ? tm_gain_(f - seam, len, curve, false) : 1.0);
+    return want;
+}
+
+/* This is heard from the rendered frame `at` on, which has frame `a_from` of file `a`, up to frame `b_to` of file `b`. */
 static bool tm_check_fade_(const TqRig_ *q, uint32_t at, uint32_t a, uint32_t a_from, uint32_t a_end, uint32_t len, uint32_t b,
                            uint32_t b_to, LnvAudioFadeCurve curve)
 {
-    const uint32_t seam = a_end - len;
     uint32_t f, c;
-    for (f = a_from; f < seam + b_to; ++f, ++at) {
+    for (f = a_from; f < a_end - len + b_to; ++f, ++at) {
         LNV_CHECK(at < q->count);
-        for (c = 0u; c < 2u && at < q->count; ++c) {
-            const double got = (double)q->heard[(size_t)at * 2u + c];
-            double want = 0.0;
-            if (f < a_end) want += tm_sample_(a, f, c) * (f < seam ? 1.0 : tm_gain_(f - seam, len, curve, true));
-            if (f >= seam) want += tm_sample_(b, f - seam, c) * (f < a_end ? tm_gain_(f - seam, len, curve, false) : 1.0);
+        if (at >= q->count) return false;
+        for (c = 0u; c < 2u; ++c) {
+            const double got = (double)q->heard[(size_t)at * 2u + c], want = tm_want_(f, c, a, a_end, len, b, curve);
             if (fabs(got - want) <= 2e-6) continue;
-            printf("  rendered frame %u, %d from the start of the fade of %u: %f, not %f\n", at, (int)f - (int)seam, len, got, want);
+            printf("  rendered frame %u, %d from the start of the fade of %u: %f, not %f\n", at, (int)f - (int)(a_end - len), len, got, want);
             LNV_CHECK(false);
             return false;
         }
-        if (at >= q->count) return false;
     }
     return true;
+}
+
+/* Which frame of file `a` the rendered frame `at` has, out of `lo` to `hi`; UINT32_MAX: none of them. */
+static uint32_t tm_find_(const TqRig_ *q, uint32_t at, uint32_t lo, uint32_t hi, uint32_t a, uint32_t a_end, uint32_t len, uint32_t b,
+                         LnvAudioFadeCurve curve)
+{
+    uint32_t f, k;
+    for (f = lo; f <= hi; ++f) {
+        for (k = 0u; k < 128u && at + k / 2u < q->count; ++k) {
+            const double got = (double)q->heard[(size_t)at * 2u + k];
+            if (fabs(got - tm_want_(f + k / 2u, k % 2u, a, a_end, len, b, curve)) > 2e-6) break;
+        }
+        if (k == 128u) return f;
+    }
+    return UINT32_MAX;
+}
+
+/* File `a` alone from the rendered frame `at` on, then a fade of whatever length that ends with it, then `b` up to `b_to`.
+ * Returns the length of the fade, 0 if there is none. */
+static uint32_t tm_check_any_fade_(const TqRig_ *q, uint32_t at, uint32_t a, uint32_t a_from, uint32_t a_end, uint32_t b, uint32_t b_to,
+                                   LnvAudioFadeCurve curve)
+{
+    uint32_t f = a_from, i = at, len;
+    while (f < a_end && i < q->count && tq_number_(q, i, 1.0f) == (int64_t)(a << 22 | f)) ++f, ++i;
+    if (f == a_end) {
+        const TqPart_ want = { b, 0, (int64_t)b_to, 0.0f };
+        (void)tq_check_(q, i, &want, 1u, false);
+        return 0u;
+    }
+    /* The first frames of a fade can be too much like the sound without it. */
+    for (len = a_end - f; len < a_end - f + 64u && len <= a_end; ++len) {
+        if (tm_find_(q, i, f, f, a, a_end, len, b, curve) == f) break;
+    }
+    if (len == a_end - f + 64u || len > a_end) {
+        printf("  no fade at rendered frame %u, frame %u of file %u: %f %f\n", i, f, a, (double)q->heard[i * 2u], (double)q->heard[i * 2u + 1u]);
+        LNV_CHECK(false);
+        return 0u;
+    }
+    (void)tm_check_fade_(q, at, a, a_from, a_end, len, b, b_to, curve);
+    return len;
 }
 
 /* The fade is where it belongs, whatever the block; the events come when it begins and when it is over. */
@@ -7061,6 +7107,343 @@ static void test_queue_with_a_fade(void)
         if (released != NULL) LNV_CHECK(released->out_ns >= (int64_t)(a - block) * 1000000000LL / 48000); /* the block that has the end */
         tq_close_(&q);
         if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* One second of file 0, and file 1 of 1.5 s over the last 400 ms of it. */
+#define TM_A    48000u
+#define TM_LEN  19200u
+#define TM_SEAM (TM_A - TM_LEN)
+#define TM_B    72000u
+
+static bool tm_open_(TqRig_ *q, bool worker, int64_t latency_ns, LnvMediaPlayerFlags flags)
+{
+    TpDesc_ d = {0};
+    d.frames = TM_A;
+    d.flags = flags | (worker ? 0u : LNV_MEDIA_PLAYER_MANUAL);
+    d.latency_ns = latency_ns;
+    if (!tq_open_(q, &d)) return false;
+    tq_add_(q, 1u, 48000u, TM_B, false);
+    tq_add_(q, 2u, 48000u, 48000u, false);
+    LNV_CHECK_OK(tm_queue_(q, 1u, TP_MS(400), LNV_AUDIO_FADE_LINEAR));
+    tm_wait_for_next_(q);
+    LNV_CHECK_OK(lnv_media_player_play(q->g.player));
+    return true;
+}
+
+static void tm_run_to_(TqRig_ *q, uint32_t count)
+{
+    while (q->count < count) tq_render_(q, count - q->count < 480u ? count - q->count : 480u);
+}
+
+/* The new item alone from the rendered frame `at` on, soon, and the old one is gone after 5 ms. `frame`: where, within
+ * `off`; the first 240 have a ramp, if the output is a mixer. */
+static void tm_check_alone_from_(const TqRig_ *q, uint32_t at, uint32_t frame, uint32_t off)
+{
+    const TqPart_ want = { 1u, -1, (int64_t)TM_B, 0.0f };
+    const uint32_t sync = tq_sync_(q, at);
+    uint32_t i;
+    int64_t from;
+    LNV_CHECK(sync <= at + 1440u);
+    for (i = at + 720u; i < sync && i < q->count; ++i) LNV_CHECK_EQ_INT(tq_number_(q, i, 1.0f), TQ_SILENT);
+    from = tq_check_(q, sync, &want, 1u, true) - (q->g.s16 ? 0 : 240);
+    if (llabs(from - (int64_t)frame) > (int64_t)off) printf("  goes on at frame %d, not at %u\n", (int)from, frame);
+    LNV_CHECK(llabs(from - (int64_t)frame) <= (int64_t)off);
+}
+
+/* File 0 goes on soon after the rendered frame `at`, with one of the frames `lo` to `hi`, and the fade comes where it
+ * belongs. */
+static void tm_check_later_fade_(const TqRig_ *q, uint32_t at, uint32_t lo, uint32_t hi)
+{
+    const uint32_t i = tq_sync_(q, at), f = tm_find_(q, i, lo, hi, 0u, TM_A, TM_LEN, 1u, LNV_AUDIO_FADE_LINEAR);
+    LNV_CHECK(i <= at + 1440u);
+    if (f == UINT32_MAX) printf("  not a frame from %u to %u is heard at %u\n", lo, hi, i);
+    LNV_CHECK(f != UINT32_MAX);
+    if (f != UINT32_MAX) (void)tm_check_fade_(q, i, 0u, f, TM_A, TM_LEN, 1u, TM_B, LNV_AUDIO_FADE_LINEAR);
+}
+
+/* It goes on soon after the rendered frame `at`, at the frame `from`, and there is not the time for all of the fade. */
+static uint32_t tm_check_short_fade_(const TqRig_ *q, uint32_t at, uint32_t from)
+{
+    const uint32_t i = tq_sync_(q, at);
+    LNV_CHECK(i <= at + 1440u);
+    LNV_CHECK_NEAR(tq_number_(q, i, 1.0f), from + 240u, 1.0);
+    return tm_check_any_fade_(q, i, 0u, (uint32_t)tq_number_(q, i, 1.0f) & 0x3fffffu, TM_A, 1u, TM_B, LNV_AUDIO_FADE_LINEAR);
+}
+
+/* In the middle of the fade: what is done then is done to the new item, and the old one goes, or fades on. */
+static void test_operations_in_a_fade(void)
+{
+    static const char *const names[13] = { "seek", "pause", "clear_next", "queue_next", "volume and mute", "loop range", "another output",
+                                           "BITPERFECT", "no output", "device lost", "stop", "open", "4x and back" };
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 26; ++k) {
+        const int failed = lnv_test_current_failed();
+        const uint32_t at = TM_SEAM + 9600u, now = 9600u; /* frames rendered; frame of file 1 */
+        LnvMediaPosition p0, p1;
+        bool handover = true;
+        uint32_t i, f;
+        LNV_REQUIRE(tm_open_(&q, k >= 13, 0, 0u));
+        tm_run_to_(&q, at);
+        p0 = tp_pos_(&q.g);
+        LNV_CHECK_EQ_U64(p0.item_id, 1u);
+        LNV_CHECK_NEAR(p0.content_ns, TP_MS(200), 30.0);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED], 0);
+        switch (k % 13) {
+        case 0:
+            LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(500), LNV_MEDIA_SEEK_EXACT));
+            LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, TP_MS(500));
+            tq_run_(&q, 1100);
+            tm_check_alone_from_(&q, at, 24000u, 1u);
+            break;
+        case 1:
+            LNV_CHECK_OK(lnv_media_player_pause(q.g.player));
+            tq_run_(&q, 200);
+            for (i = at + 480u; i < q.count; ++i) LNV_CHECK_EQ_INT(tq_number_(&q, i, 1.0f), TQ_SILENT);
+            p1 = tp_pos_(&q.g);
+            LNV_CHECK_EQ_INT(p1.state, LNV_MEDIA_PLAYER_PAUSED);
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED], 0); /* it fades on later */
+            LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+            i = q.count;
+            tq_run_(&q, 1500);
+            f = tm_find_(&q, i + 480u, at, at + 1440u, 0u, TM_A, TM_LEN, 1u, LNV_AUDIO_FADE_LINEAR);
+            LNV_CHECK(f != UINT32_MAX);
+            if (f != UINT32_MAX) {
+                LNV_CHECK_NEAR((double)(f - 480u - TM_SEAM) * 1e9 / 48000.0, p1.content_ns, 1.0e6);
+                (void)tm_check_fade_(&q, i + 480u, 0u, f, TM_A, TM_LEN, 1u, TM_B, LNV_AUDIO_FADE_LINEAR);
+            }
+            break;
+        case 2:
+            LNV_CHECK_EQ_INT(lnv_media_player_clear_next(q.g.player), LNV_ERR_PRECONDITION);
+            tq_run_(&q, 1400);
+            (void)tm_check_fade_(&q, 0u, 0u, 0u, TM_A, TM_LEN, 1u, TM_B, LNV_AUDIO_FADE_LINEAR);
+            break;
+        case 3:
+            LNV_CHECK_OK(tm_queue_(&q, 2u, TP_MS(300), LNV_AUDIO_FADE_EQUAL_POWER));
+            tq_run_(&q, 2200);
+            (void)tm_check_fade_(&q, 0u, 0u, 0u, TM_A, TM_LEN, 1u, TM_B - 14400u, LNV_AUDIO_FADE_LINEAR);
+            (void)tm_check_fade_(&q, TM_A, 1u, TM_LEN, TM_B, 14400u, 2u, 48000u, LNV_AUDIO_FADE_EQUAL_POWER);
+            tq_wait_released_(&q, 2u);
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED], 2);
+            handover = false;
+            break;
+        case 4:
+            LNV_CHECK_OK(lnv_media_player_set_volume(q.g.player, 0.5f));
+            tm_run_to_(&q, at + 2400u);
+            for (i = (at + 480u) * 2u; i < q.count * 2u; ++i) q.heard[i] *= 2.0f;
+            LNV_CHECK_EQ_U64(tm_find_(&q, at + 480u, at + 480u, at + 480u, 0u, TM_A, TM_LEN, 1u, LNV_AUDIO_FADE_LINEAR), at + 480u);
+            LNV_CHECK_OK(lnv_media_player_set_muted(q.g.player, true));
+            tm_run_to_(&q, at + 3840u);
+            LNV_CHECK_EQ_INT(tq_number_(&q, at + 3000u, 1.0f), TQ_SILENT);
+            LNV_CHECK_OK(lnv_media_player_set_volume(q.g.player, 1.0f));
+            LNV_CHECK_OK(lnv_media_player_set_muted(q.g.player, false));
+            tq_run_(&q, 1400);
+            (void)tm_check_fade_(&q, at + 4320u, 0u, at + 4320u, TM_A, TM_LEN, 1u, TM_B, LNV_AUDIO_FADE_LINEAR);
+            break;
+        case 5: {
+            const TqPart_ twice[2] = { { 1u, 28800, 48000, 0.0f }, { 1u, 28800, 40000, 0.0f } };
+            LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(600), TP_MS(1000)));
+            tq_run_(&q, 1600);
+            (void)tm_check_fade_(&q, 0u, 0u, 0u, TM_A, TM_LEN, 1u, 48000u, LNV_AUDIO_FADE_LINEAR);
+            (void)tq_check_(&q, TM_SEAM + 48000u, twice, 2u, false);
+            tq_wait_released_(&q, 1u);
+            handover = false;
+            break;
+        }
+        case 6: case 7:
+            tp_change_output_(&q.g, tp_new_output_(&q.g, k % 13 == 6 ? LNV_AUDIO_MODE_STANDARD : LNV_AUDIO_MODE_BITPERFECT,
+                                                   k % 13 == 6 ? LNV_AUDIO_FMT_F32 : LNV_AUDIO_FMT_S16, 48000u, 0));
+            q.g.s16 = k % 13 == 7;
+            LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, p0.content_ns, 1.0e6);
+            tq_run_(&q, 1400);
+            tm_check_alone_from_(&q, at, now, 48u);
+            break;
+        case 8: {
+            LnvAudioOutput *old = q.g.out;
+            LNV_CHECK_OK(lnv_media_player_set_audio_output(q.g.player, NULL, K_TP_MASTER_));
+            lnv_audio_output_close(old);
+            tp_listen_(&q.g, NULL);
+            for (i = 0u; i < 20u; ++i) {
+                if (q.g.manual) (void)lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX);
+                p1 = tp_pos_(&q.g);
+                LNV_CHECK_EQ_INT(p1.state, LNV_MEDIA_PLAYER_PLAYING);
+                LNV_CHECK_EQ_U64(p1.item_id, 1u);
+                lnv_sleep_ns(1000000ULL);
+            }
+            LNV_CHECK(p1.content_ns >= p0.content_ns + TP_MS(15));
+            tp_change_output_(&q.g, tp_new_output_(&q.g, LNV_AUDIO_MODE_STANDARD, LNV_AUDIO_FMT_F32, 48000u, 0));
+            p1 = tp_pos_(&q.g);
+            tq_run_(&q, 1400);
+            tm_check_alone_from_(&q, at, (uint32_t)(p1.content_ns * 48 / 1000000), 480u);
+            break;
+        }
+        case 9:
+            LNV_CHECK_OK(lnv_media_player_on_device_lost(q.g.player));
+            LNV_CHECK_NEAR(tp_pos_(&q.g).content_ns, p0.content_ns, 1.0e6);
+            LNV_CHECK_OK(lnv_media_player_on_device_restored(q.g.player));
+            tq_run_(&q, 1400);
+            tm_check_alone_from_(&q, at, now, 48u);
+            break;
+        case 10:
+            LNV_CHECK_OK(lnv_media_player_stop(q.g.player));
+            tq_run_(&q, 50);
+            LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, 0);
+            LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 1u);
+            i = q.count;
+            LNV_CHECK_EQ_INT(tq_number_(&q, i - 1u, 1.0f), TQ_SILENT);
+            LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+            tq_run_(&q, 1600);
+            tm_check_alone_from_(&q, i, 0u, 240u);
+            break;
+        case 11: {
+            const TqPart_ other = { 2u, -1, 48000, 0.0f };
+            LnvMediaPlayerItemDesc d = tq_desc_(2u, 0, 0);
+            LNV_CHECK_OK(lnv_media_player_open_item(q.g.player, q.src[2], &d));
+            LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+            tq_run_(&q, 1100);
+            LNV_CHECK(tq_check_(&q, tq_sync_(&q, at), &other, 1u, true) <= 240);
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED], 0); /* the call gave both back */
+            handover = false;
+            break;
+        }
+        default:
+            LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 4.0f));
+            q.hungry = true;
+            for (i = 0u; i < 4u; ++i) tq_render_(&q, 48u);
+            q.hungry = false;
+            LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.0f));
+            p1 = tp_pos_(&q.g);
+            i = q.count;
+            tq_run_(&q, 1500);
+            tm_check_alone_from_(&q, i, (uint32_t)(p1.content_ns * 48 / 1000000), 480u);
+            break;
+        }
+        if (handover) tq_check_handover_(&q);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_FAILED], 0);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d: %s\n", k, names[k % 13]);
+    }
+}
+
+/* What is done while the next item waits: the fade comes where it belongs then, or not at all. */
+static void test_operations_before_a_fade(void)
+{
+    static const char *const names[12] = { "clear_next", "clear_next too late", "seek back", "seek into the overlap", "pause", "2x",
+                                           "another output", "loop range", "BITPERFECT", "stop", "seek behind", "clear and queue" };
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 24; ++k) {
+        const int failed = lnv_test_current_failed();
+        bool handover = true;
+        uint32_t at = 14400u, len;
+        LNV_REQUIRE(tm_open_(&q, k >= 12, 0, 0u));
+        tm_run_to_(&q, at);
+        switch (k % 12) {
+        case 0: {
+            const TqPart_ alone = { 0u, 0, (int64_t)TM_A, 0.0f };
+            tm_run_to_(&q, TM_SEAM - 9600u);
+            LNV_CHECK_OK(lnv_media_player_clear_next(q.g.player));
+            tq_run_(&q, 1000);
+            (void)tq_check_(&q, 0u, &alone, 1u, true);
+            tq_check_alone_(&q, true);
+            handover = false;
+            break;
+        }
+        case 1:
+            tm_run_to_(&q, TM_SEAM - 2400u);
+            LNV_CHECK_EQ_INT(lnv_media_player_clear_next(q.g.player), LNV_ERR_PRECONDITION);
+            tq_run_(&q, 1700);
+            (void)tm_check_fade_(&q, 0u, 0u, 0u, TM_A, TM_LEN, 1u, TM_B, LNV_AUDIO_FADE_LINEAR);
+            break;
+        case 2:
+            tm_run_to_(&q, TM_SEAM - 480u); /* its sound is in the stream already */
+            at = q.count;
+            LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(200), LNV_MEDIA_SEEK_EXACT));
+            tq_run_(&q, 2100);
+            tm_check_later_fade_(&q, at, 9838u, 9841u);
+            break;
+        case 3:
+            LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(800), LNV_MEDIA_SEEK_EXACT));
+            tq_run_(&q, 1900);
+            len = tm_check_short_fade_(&q, at, 38400u);
+            LNV_CHECK(len >= 9600u - 4800u && len <= 9600u);
+            break;
+        case 4:
+            LNV_CHECK_OK(lnv_media_player_pause(q.g.player));
+            tq_run_(&q, 700); /* longer than it is to the fade */
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED], 0);
+            LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+            at = q.count;
+            tq_run_(&q, 2300);
+            tm_check_later_fade_(&q, at, 14400u, 15360u);
+            break;
+        case 5: { /* 400 ms before the end, at any rate: 100 ms of sound are left before it */
+            const TpItemEvent_ *started, *released;
+            LNV_CHECK_OK(lnv_media_player_seek(q.g.player, 0, LNV_MEDIA_SEEK_EXACT));
+            LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 2.0f));
+            tq_run_(&q, 1700);
+            started = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_STARTED, 1u);
+            released = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_RELEASED, 0u);
+            LNV_CHECK(started != NULL && released != NULL);
+            if (started == NULL || released == NULL) break;
+            LNV_CHECK_NEAR(started->out_ns, TP_MS(400) + TP_MS(130), 4.0e7); /* the stretcher takes a moment */
+            LNV_CHECK_NEAR(released->out_ns - started->out_ns, TP_MS(400), 4.0e7);
+            LNV_CHECK_NEAR(q.g.ended_ns - started->out_ns, TP_MS(750), 4.0e7);
+            break;
+        }
+        case 6:
+            tp_change_output_(&q.g, tp_new_output_(&q.g, LNV_AUDIO_MODE_STANDARD, LNV_AUDIO_FMT_F32, 48000u, 0));
+            tq_run_(&q, 2200);
+            tm_check_later_fade_(&q, at, 14640u - 48u, 14640u + 48u);
+            break;
+        case 7: /* it waits until the range is lifted */
+            LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(200), TP_MS(500)));
+            tm_run_to_(&q, 49920u);
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED], 0);
+            at = q.count;
+            LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0)); /* in the middle of a round */
+            tq_run_(&q, 2300);
+            tm_check_later_fade_(&q, at, 9600u, 24000u);
+            break;
+        case 8: {
+            LnvAudioOutput *hifi = tp_new_output_(&q.g, LNV_AUDIO_MODE_BITPERFECT, LNV_AUDIO_FMT_S16, 48000u, 0);
+            LNV_CHECK_EQ_INT(lnv_media_player_set_audio_output(q.g.player, hifi, K_TP_MASTER_), LNV_ERR_PRECONDITION);
+            lnv_audio_output_close(hifi);
+            tq_run_(&q, 1900);
+            (void)tm_check_fade_(&q, 0u, 0u, 0u, TM_A, TM_LEN, 1u, TM_B, LNV_AUDIO_FADE_LINEAR);
+            break;
+        }
+        case 9:
+            LNV_CHECK_OK(lnv_media_player_stop(q.g.player));
+            tq_run_(&q, 50);
+            LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+            at = q.count;
+            tq_run_(&q, 2300);
+            tm_check_later_fade_(&q, at, 0u, 480u);
+            break;
+        case 10: /* 20 ms before the end: too late for a fade, but the next item is whole */
+            LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(980), LNV_MEDIA_SEEK_EXACT));
+            tq_run_(&q, 1700);
+            LNV_CHECK(tm_check_short_fade_(&q, at, 47040u) <= 960u);
+            break;
+        default:
+            LNV_CHECK_OK(lnv_media_player_clear_next(q.g.player));
+            tq_wait_released_(&q, 1u);
+            LNV_CHECK_OK(tm_queue_(&q, 2u, TP_MS(200), LNV_AUDIO_FADE_EQUAL_POWER));
+            tm_wait_for_next_(&q);
+            tq_run_(&q, 1700);
+            (void)tm_check_fade_(&q, 0u, 0u, 0u, TM_A, 9600u, 2u, 48000u, LNV_AUDIO_FADE_EQUAL_POWER);
+            tq_wait_released_(&q, 2u);
+            LNV_CHECK(tq_event_(&q, LNV_MEDIA_EVENT_ITEM_RELEASED, 1u) != NULL && tq_event_(&q, LNV_MEDIA_EVENT_ITEM_RELEASED, 0u) != NULL);
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+            handover = false;
+            break;
+        }
+        if (handover) tq_check_handover_(&q);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d: %s\n", k, names[k % 12]);
     }
 }
 
@@ -7158,6 +7541,8 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.queue_is_seamless", test_queue_is_seamless},
     {"media.player.queue_other_formats", test_queue_other_formats},
     {"media.player.queue_with_a_fade", test_queue_with_a_fade},
+    {"media.player.operations_in_a_fade", test_operations_in_a_fade},
+    {"media.player.operations_before_a_fade", test_operations_before_a_fade},
     {"media.player.queue_of_many", test_queue_of_many},
     {"media.player.queue_parts_of_one_file", test_queue_parts_of_one_file},
     {"media.player.queue_parts_that_do_not_touch", test_queue_parts_that_do_not_touch},
