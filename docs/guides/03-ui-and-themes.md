@@ -70,7 +70,7 @@ if (lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, &opts, &theme) == LNV_
 ```
 
 - 背景必须半透明，否则玻璃画了也看不见。
-- 用户在系统里打开“减少透明效果”时（Windows、macOS），`Lunivect::App` 会让所有 `backdropFilter` 退成不透明的底；自己管理 `LnvUi` 时调用 `lnv_ui_set_reduced_transparency`。
+- 用户在系统里打开“减少透明效果”时（Windows、macOS），`Lunivect::App` 会让所有 `backdropFilter` 退成不透明的底；自己管理 `LnvUi` 时调用 `lnv_ui_set_reduced_transparency`。应用一定要保留玻璃的话，建好窗口以后和收到 `LNV_EVENT_SYSTEM_PREFS_CHANGED` 时把它设回 `false`。
 - 毛玻璃只看得到同一张画布上、在它之前画的内容。父节点有 `filter` 时，只看得到父节点里面的。
 
 #### 悬停时抬起的卡片

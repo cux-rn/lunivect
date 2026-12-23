@@ -1254,12 +1254,15 @@ filter = { { type = "saturate", amount = 0 } }   -- 灰掉一整块
 
 #### 6.4.8 减少透明效果
 
-- `platform.h`：`LnvSystemPrefs` 按 §7.3 追加 `reduced_transparency` 与 `KNOWN` 位，从 `T6-FX-09` 提前到这里做；Windows、macOS、iOS 有实现，Android 与 Linux 保持“未知”。
-- `app.h` 随系统设置通知每个窗口的 `LnvUi`，和 `reduced_motion` 走同一条路。`ui.h`：
+- `platform.h`：`LnvSystemPrefs` 按 §7.3 追加 `reduced_transparency` 与 `KNOWN` 位，从 `T6-FX-09` 提前到这里做；Windows、macOS 有实现，Android 与 Linux 保持“未知”。iOS 还没有平台后端，由宿主填这个字段（2026-12-24 修订：原文写的是 iOS 有实现）。
+- `app.h` 随系统设置通知每个窗口的 `LnvUi`，和 `reduced_motion` 走同一条路。
+- 应用不想跟随系统时用现有的接口，不为它加 `LNV_APP_PREFS_NO_AUTO_*`（2026-12-24 修订：原文没有写；现有的两个 `NO_AUTO` 标志只管高对比度和减少动画，不影响这里）：建好窗口以后调用 `lnv_ui_set_reduced_transparency(ui, false)`，在自己的 `event` 回调里收到 `LNV_EVENT_SYSTEM_PREFS_CHANGED` 时再调用一次。`lnv_app` 先照系统设好再调用回调，所以应用设的值有效。
+- `ui.h`：
 
 ```c
 /** Tell the UI that the user wants less transparency: controls with a `backdropFilter` get an opaque ground instead.
- * lnv_app does this by itself. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
+ * lnv_app does this by itself, before it calls the `event` callback of the application, which can set it back there.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
  * @ownership Borrows `ui`. @thread owner thread @stability experimental */
 LNV_API LnvResult lnv_ui_set_reduced_transparency(LnvUi *ui, bool reduced);
 /** @return Whether that is on; false for NULL. @ownership Borrows `ui`. @thread owner thread @stability experimental */

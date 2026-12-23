@@ -3446,6 +3446,15 @@ static bool app_color_eq_(LnvColor8 a, LnvColor8 b)
     return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
 }
 
+/* An application that keeps its glass, whatever the system says. */
+static bool app_keep_glass_event_(void *user, LnvApp *app, const LnvEvent *ev)
+{
+    LnvUi *const *ui = (LnvUi *const *)user;
+    LNV_UNUSED(app);
+    if (ev->type == LNV_EVENT_SYSTEM_PREFS_CHANGED && *ui != NULL) (void)lnv_ui_set_reduced_transparency(*ui, false);
+    return false;
+}
+
 static void test_system_prefs_auto_follow_and_opt_out(void)
 {
     LnvTrackingAllocator tr;
@@ -3458,6 +3467,7 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     LnvPlatformBackendIface mock_be;
     const LnvPlatformBackendIface *orig_be = NULL;
     LnvUi *ui = NULL;
+    LnvUi *keep_glass_ui = NULL;
     LnvTheme *hc_ref = NULL;
     LnvTheme *dark_ref = NULL;
     LnvTheme *light_ref = NULL;
@@ -3565,6 +3575,8 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &light_ref) == LNV_OK);
     ad = lnv_app_desc_default();
     ad.app_name = "app.system_prefs.flags";
+    ad.callbacks.user = &keep_glass_ui;
+    ad.callbacks.event = app_keep_glass_event_;
     ad.prefs_flags = LNV_APP_PREFS_NO_AUTO_HIGH_CONTRAST |
                      LNV_APP_PREFS_NO_AUTO_REDUCED_MOTION |
                      LNV_APP_PREFS_FOLLOW_SYSTEM_ACCENT;
@@ -3590,7 +3602,16 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     LNV_CHECK(app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "window.background"),
                             app_theme_color_(light_ref, "window.background")));
     LNV_CHECK(!lnv_anim_driver_reduced_motion(lnv_ui_anim_driver(ui)));
-    LNV_CHECK(lnv_ui_reduced_transparency(ui));   /* has no flag to keep it off */
+    LNV_CHECK(lnv_ui_reduced_transparency(ui));   /* no flag keeps it off; the application does (RFC-0029 §6.4.8) */
+    LNV_CHECK_OK(lnv_ui_set_reduced_transparency(ui, false));
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK(lnv_ui_reduced_transparency(ui));   /* the system again */
+    keep_glass_ui = ui;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK(!lnv_ui_reduced_transparency(ui));
+    keep_glass_ui = NULL;
     LNV_CHECK(app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "color.accent"),
                             sys_accent));
 
