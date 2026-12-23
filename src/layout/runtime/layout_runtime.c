@@ -3685,12 +3685,13 @@ static bool inst_retranslate_rec_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *i
         const LnvlSemaVal *fallback = bc != NULL && bc->has_fallback && bc->fallback_val_idx < sd->val_count
                                           ? &sd->vals[bc->fallback_val_idx] : NULL;
         const bool fallback_tr = fallback != NULL && sema_val_is_tr_(fallback, tr_params);
+        const bool reads_tr = bc != NULL && (bc->param_mask & tr_params) != 0u;
         if (s->kind == LNV_LAYOUT_BIND_KIND_TWOWAY) {
             if (s->ui_bind_sub.id == 0u && fallback_tr) {
                 inst_retranslate_value_(inst, in, s->prop_id, sd, fallback, &s->fallback_hash);
             }
         } else if (s->kind == LNV_LAYOUT_BIND_KIND_WHEN) {
-            if ((bc->param_mask & tr_params) != 0u) {
+            if (reads_tr) {
                 const bool was_active = in->when_active;
                 const LnvResult r = when_sync_(inst, in);
                 if (inst->destroying || inst->destroy_pending) return false;
@@ -3698,7 +3699,7 @@ static bool inst_retranslate_rec_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *i
                 built = in->when_active && !was_active; /* in the new language */
             }
         } else if (s->kind == LNV_LAYOUT_BIND_KIND_TR ||
-                   (s->kind == LNV_LAYOUT_BIND_KIND_PROP && (fallback_tr || (bc->param_mask & tr_params) != 0u))) {
+                   (s->kind == LNV_LAYOUT_BIND_KIND_PROP && (fallback_tr || reads_tr))) {
             LnvResult r;
             if (lnv_ui_text_was_typed_(inst->ui, s->ui_node, s->prop_id)) continue;
             s->last_eval_err = LNV_OK; /* a failure is one for this language */
