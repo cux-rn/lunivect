@@ -1697,10 +1697,10 @@ static void test_qa_value_pool_and_unescape_oom_sweep(void)
  * four properties of RFC-0038 go through a binary file. */
 static void test_font_features_literals(void)
 {
-    static const char *const places[3] = {
-        "--! lnvl 1\n{ Text; text = \"x\"; fontFeatures = \"%s\"; }\n",
-        "--! lnvl 1\n{ Text; text = \"x\"; fontFeatures = bind { \"a\", fallback = \"%s\" }; }\n",
-        "--! lnvl 1\n{ Column; style = style { fontFeatures = \"%s\"; }; }\n",
+    static const char *const places[3][2] = { /* what is around the literal */
+        {"--! lnvl 1\n{ Text; text = \"x\"; fontFeatures = \"", "\"; }\n"},
+        {"--! lnvl 1\n{ Text; text = \"x\"; fontFeatures = bind { \"a\", fallback = \"", "\" }; }\n"},
+        {"--! lnvl 1\n{ Column; style = style { fontFeatures = \"", "\"; }; }\n"},
     };
     size_t i, k;
     for (i = 0u; i < LNV_FONT_FEATURES_CASE_COUNT_; ++i) {
@@ -1718,7 +1718,7 @@ static void test_font_features_literals(void)
             LnvlSemaDoc *doc = NULL;
             LnvlSemaDiagList *diags = NULL;
             LnvResult r;
-            (void)snprintf(src, sizeof(src), places[k], esc);
+            (void)snprintf(src, sizeof(src), "%s%s%s", places[k][0], esc, places[k][1]);
             r = run_sema_(src, NULL, &doc, &diags);
             if (r != (c->count < 0 ? LNV_ERR_PARSE : LNV_OK)) {
                 lnv_test_failf(__FILE__, __LINE__, "place %d, \"%s\": result %d", (int)k, c->text, (int)r);

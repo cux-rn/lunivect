@@ -3432,7 +3432,7 @@ static void lnv_wta_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
 
 static const LnvUiClassHooks_ lnv_hooks_text_area_ = {false, NULL, NULL, NULL,
                                                        lnv_wta_scroll_range_, lnv_wta_scroll_by_,
-                                                       NULL, lnv_wta_scroll_bars_};
+                                                       NULL, lnv_wta_scroll_bars_, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_text_area(LnvUi *ui)
 {
