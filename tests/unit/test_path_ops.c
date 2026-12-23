@@ -1024,7 +1024,7 @@ static void test_path_ops_simplify(void)
         LnvPathData sd = {sq_v, 5u, sp, 4u};
         uint32_t i;
         for (i = 0u; i < 11u; ++i) {
-            lv[i] = i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+            lv[i] = (LnvPathVerb)(i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
             lp[i] = lnv_vec2((float)(1000.0 * (double)i / 10.0), (float)(1000.0 * (double)i / 30.0));
         }
         ld.verbs = lv; ld.verb_count = 11u; ld.points = lp; ld.point_count = 11u;

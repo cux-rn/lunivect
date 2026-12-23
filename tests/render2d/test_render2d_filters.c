@@ -4538,6 +4538,8 @@ static void run_ki309_float_layer_alpha_gt1(LnvGpuBackend backend)
 
 /* ---- KI-308: huge shadow offsets must not allocate multi-GB bounding-union layer textures ---- */
 
+/* Both tests lower a limit of the device, so they need the internals. */
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
 typedef struct Ki308Case_ {
     LnvFilterOp op;
     LnvRect rect;
@@ -4562,7 +4564,6 @@ static void run_ki308_huge_shadow_offset(LnvGpuBackend backend)
     FtFx f;
     if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
 
-#if defined(LNV_TEST_RENDER2D_INTERNAL)
     {
         uint32_t saved_max = f.r2d->caps.max_texture_2d;
         /* Cap max_texture_2d so unfixed code fails fast (~32 MB) instead of allocating 6.7 GB. */
@@ -4619,7 +4620,6 @@ static void run_ki308_huge_shadow_offset(LnvGpuBackend backend)
         }
         f.r2d->caps.max_texture_2d = saved_max;
     }
-#endif
 
     ft_destroy(&f);
 }
@@ -4675,7 +4675,6 @@ static void run_ki304_inner_outline_at_max_tex(LnvGpuBackend backend)
     op = lnv_filter_outline(0.0f, lnv_color8(255u, 0u, 0u, 255u));
     op.u.outline.inner = 4.0f;
 
-#if defined(LNV_TEST_RENDER2D_INTERNAL)
     {
         uint32_t saved_max = f.r2d->caps.max_texture_2d;
         f.r2d->caps.max_texture_2d = w;
@@ -4711,7 +4710,6 @@ static void run_ki304_inner_outline_at_max_tex(LnvGpuBackend backend)
             }
         }
     }
-#endif
 
     free(px);
     lnv_gpu_buffer_destroy(f.dev, rb);
@@ -4719,6 +4717,10 @@ static void run_ki304_inner_outline_at_max_tex(LnvGpuBackend backend)
     f.rt = rt_old;
     ft_destroy(&f);
 }
+#else
+static void run_ki308_huge_shadow_offset(LnvGpuBackend backend) { LNV_UNUSED(backend); }
+static void run_ki304_inner_outline_at_max_tex(LnvGpuBackend backend) { LNV_UNUSED(backend); }
+#endif
 
 /* ---- rv425 & rv418b missing regression coverage ----------------------------------------------------- */
 
