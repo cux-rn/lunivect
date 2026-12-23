@@ -503,6 +503,7 @@ static bool lnv_fsw_lin_read_names_(LnvFsWatch *w, DIR *dir, char *full, uint8_t
 
 /* Watches `d` and lists it: subdirectories become new nodes, and with `report` everything inside is CREATED. `names`
  * has LNV_FSW_LIN_BUF_BYTES_. With `shared` the lock is held at the beginning and at the end, but not in between.
+ * LNV_OK, but no watch: it was watched somewhere else, which is over now; to be called again.
  * LNV_ERR_NOT_FOUND: not there (any more). LNV_ERR_ACCESS_DENIED: stays without a watch.
  * LNV_ERR_LIMIT_EXCEEDED: no more watches. LNV_ERR_CANCELLED: the root was removed.
  * Anything else: the tree has to be built again. */
@@ -534,6 +535,7 @@ static LnvResult lnv_fsw_lin_open_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFsw
         dir = opendir(full);
         err = dir == NULL ? errno : 0;
         if (dir != NULL) more = lnv_fsw_lin_read_names_(w, dir, full, names, &used);
+        if (shared && w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
     }
     if (!lnv_fsw_lin_relock_(w, shared, lr, id)) {
         if (dir != NULL) closedir(dir);
@@ -544,28 +546,22 @@ static LnvResult lnv_fsw_lin_open_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFsw
     known = lnv_fsw_lin_find_wd_(lr, wd);
     if (known != NULL && known != d) {
         char other[LNV_FSW_MAX_PATH_BYTES_ + 1u];
-        LnvResult res = LNV_OK;
+        if (dir != NULL) closedir(dir);
         /* A second way to a directory that is still where it was (bind mount): it can only be watched once. */
-        if (lnv_fsw_lin_full_path_(lr, known, other) && lnv_fsw_lin_same_dir_(full, other)) res = LNV_ERR_ACCESS_DENIED;
-        else if (lnv_fsw_lin_within_(d, known)) res = LNV_ERR_IO;
-        if (res == LNV_OK) {
-            /* The place where it was may be about to move here, without it as far as the tree knows. */
-            known->parent->lost = lr->round;
-            lr->opened = lr->round;
-            lnv_fsw_lin_forget_(w, lr, known, report, now_ns);
-            wd = lnv_fsw_lin_add_watch_(w, fd, full);
-            if (wd < 0) res = lnv_fsw_lin_map_errno_(errno);
-            else if (lnv_fsw_lin_find_wd_(lr, wd) != NULL) res = LNV_ERR_IO;
-        }
-        if (res != LNV_OK) {
-            if (dir != NULL) closedir(dir);
-            return res;
-        }
+        if (lnv_fsw_lin_full_path_(lr, known, other) && lnv_fsw_lin_same_dir_(full, other)) return LNV_ERR_ACCESS_DENIED;
+        if (lnv_fsw_lin_within_(d, known)) return LNV_ERR_IO;
+        /* The place where it was may be about to move here, without it as far as the tree knows. */
+        known->parent->lost = lr->round;
+        lr->opened = lr->round;
+        lnv_fsw_lin_forget_(w, lr, known, report, now_ns);
+        /* What has changed since the names were read is only known to the watch that has just been removed. So `d` has
+         * no watch yet, and everything is done once more. */
+        return LNV_OK;
     }
     d->wd = wd;
     d->round = lr->round;
     lr->opened = lr->round;
-    if (known != d && !lnv_fsw_lin_hash_wd_(w, lr, d)) {
+    if (known == NULL && !lnv_fsw_lin_hash_wd_(w, lr, d)) {
         d->wd = -1;
         (void)inotify_rm_watch(fd, wd);
         if (dir != NULL) closedir(dir);
@@ -630,6 +626,10 @@ static LnvResult lnv_fsw_lin_open_next_(LnvFsWatch *w, LnvFswLinRoot_ *lr, bool 
     d->tried = lr->pass;
     res = lnv_fsw_lin_open_dir_(w, lr, d, report, shared, names, now_ns);
     if (res == LNV_ERR_CANCELLED) return res;
+    if (res == LNV_OK && d->wd < 0) {
+        --d->tried;
+        return LNV_OK;
+    }
     if (res == LNV_ERR_NOT_FOUND && !is_top) {
         lnv_fsw_lin_todo_add_(lr, d);            /* behind the others, until an event says where it went */
         return LNV_OK;
@@ -772,6 +772,7 @@ static bool lnv_fsw_lin_finish_move_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLi
     LnvFswLinDir_ *d = lr->move_dir;
     const bool known = lr->move_known;
     const LnvFsWatchFlags flags = lr->flags;
+    LnvFsWatchKind kind = LNV_FS_WATCH_MODIFIED;
     bool sure;
 
     lr->move_open = false;
@@ -789,8 +790,13 @@ static bool lnv_fsw_lin_finish_move_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLi
     }
     if (!lr->move_is_dir) {
         if (there != NULL) return false; /* a file cannot replace a directory */
-        (void)lnv_fsw_push_event_locked_(w, lr->id, known ? LNV_FS_WATCH_RENAMED : LNV_FS_WATCH_MODIFIED, 0u, hidden,
-                                         rel, rel_len, known ? lr->move_path : NULL, known ? lr->move_len : 0u, now_ns);
+        /* Not certain while there are new directories. The application may never have heard of a file that left one of
+         * them, and would read it too late under the second name if it is renamed again. And if another file came from
+         * there to the same name, the kernel has dropped that event as a repetition of this one (KI-370). */
+        if (known) kind = LNV_FS_WATCH_RENAMED;
+        if (known && (lr->todo_head != NULL || lr->opened == lr->round)) kind |= LNV_FSW_UNSURE_;
+        (void)lnv_fsw_push_event_locked_(w, lr->id, kind, 0u, hidden, rel, rel_len,
+                                         known ? lr->move_path : NULL, known ? lr->move_len : 0u, now_ns);
         return true;
     }
     if (there != NULL) lnv_fsw_lin_forget_(w, lr, there, true, now_ns); /* an empty directory was replaced */

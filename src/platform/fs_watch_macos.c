@@ -283,6 +283,7 @@ static void lnv_fsw_mac_list_(LnvFswMacRoot_ *mr, char *full, size_t top_len)
             }
         }
         if (dir != NULL) closedir(dir);
+        if (mr->w->test.on_list != NULL) mr->w->test.on_list(mr->w->test.on_list_user);
         if (used == 0u) break;
         /* The last one added. */
         --used;

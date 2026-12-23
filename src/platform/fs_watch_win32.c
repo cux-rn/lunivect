@@ -643,6 +643,7 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
         }
         if (h != INVALID_HANDLE_VALUE) more = lnv_fsw_win_find_some_(w, h, &fd, &found);
     }
+    if (w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
 
     lnv_mutex_lock(&w->mu);
     if (attrs == INVALID_FILE_ATTRIBUTES || (list && h == INVALID_HANDLE_VALUE)) {
