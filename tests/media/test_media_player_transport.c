@@ -1742,7 +1742,7 @@ static void tp_check_back_to_1x_(float rate, bool paused)
     }
     LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ENDED], 1);
     LNV_CHECK_EQ_INT(bursts, 15);
-    printf("rate %.2f paused %d: bursts %d, largest step %.1f ms\n", (double)rate, paused, bursts, (double)jump / 1e6);
+    LNV_CHECK(jump <= TP_MS(80)); /* the stretcher works in pieces */
     tp_close_(&g);
 }
 
