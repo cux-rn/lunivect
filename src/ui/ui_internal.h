@@ -148,6 +148,14 @@ typedef struct LnvUiStoredVal_ {
             LnvGridTrack *view;  /* materialized public view for zero-alloc lnv_node_get */
             uint32_t count;
         } tracks;
+        struct {
+            LnvUiShadow *items;  /* NULL if count is 0 */
+            uint32_t count;
+        } shadows;
+        struct {
+            LnvFilterOp *items;
+            uint32_t count;
+        } filters;
     } u;
 } LnvUiStoredVal_;
 
@@ -303,6 +311,9 @@ typedef struct LnvUiStyleSet_ {
 #define LNV_UI_HOT_FLAG_CLIP 0x02u
 #define LNV_UI_HOT_FLAG_HIT_TEST 0x04u
 #define LNV_UI_HOT_FLAG_MIRROR 0x08u
+#define LNV_UI_HOT_FLAG_FILTER 0x10u     /* the lists that are in effect are not empty (ui_effects.c) */
+#define LNV_UI_HOT_FLAG_SHADOW 0x20u
+#define LNV_UI_HOT_FLAG_BACKDROP 0x40u
 
 typedef struct LnvUiHotLayout_ {
     LnvLength width;
@@ -585,6 +596,8 @@ struct LnvUi {
     bool has_frame;
     bool in_update;
     bool in_draw;
+    bool reduced_transparency;   /* lnv_ui_set_reduced_transparency */
+    uint8_t fx_logged;           /* LNV_UIFX_LOGGED_*: said once per UI (ui_effects.c) */
     /* Re-entrancy rules (RFC-0011 §2; T5-QA-01). User and widget code may call back into the UI and destroy
        nodes, cancel bindings, or grow internal arrays. Therefore:
        1. Every call into user or widget code runs with callback_depth raised. While it is > 0, lnv_node_destroy
@@ -880,8 +893,12 @@ extern const LnvMetaBuiltinTheme_ lnv_meta_builtin_themes_[];
 extern const uint32_t lnv_meta_builtin_theme_count_;
 #endif
 
-/* Cross-module internal helper from Lunivect::Render2D (same UI -> Render2D edge). */
+/* Cross-module internal helpers from Lunivect::Render2D (same UI -> Render2D edge). */
 extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
+extern uint32_t lnv_r2d_canvas_layer_depth_(const LnvCanvas *c);   /* of LNV_CANVAS_MAX_LAYER_DEPTH; clips count too */
+extern bool lnv_r2d_has_filters_(void);                            /* false: built with LNV_RENDER2D_FILTERS=OFF */
+extern LnvResult lnv_r2d_filter_check_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t count, uint32_t *out_index,
+                                       const char **out_why);
 
 /* ==== Internal Helpers Across src/ui/ ======================================================== */
 
@@ -943,7 +960,7 @@ const char *lnv_uival_str_cstr_(const LnvUiStrPool_ *pool, uint32_t id, size_t *
 char *lnv_uival_strdup_(const LnvAllocator *alloc, const char *s, size_t len);
 void lnv_uival_strfree_(const LnvAllocator *alloc, char *s);
 
-LnvResult lnv_uival_validate_(const LnvUiPropEntry_ *prop, const LnvValue *val);
+LnvResult lnv_uival_validate_(const LnvUi *ui, const LnvUiPropEntry_ *prop, const LnvValue *val);
 LnvResult lnv_uival_copy_in_(LnvUi *ui, const LnvValue *src, LnvUiStoredVal_ *dst);
 void lnv_uival_free_(LnvUi *ui, LnvUiStoredVal_ *v);
 void lnv_uival_materialize_(const LnvUi *ui, const LnvUiStoredVal_ *src, LnvValue *dst);
@@ -953,6 +970,18 @@ bool lnv_uival_to_anim_(const LnvValue *src, LnvAnimValue *out_anim, LnvLengthUn
 void lnv_uival_from_anim_(LnvValueType prop_type, LnvLengthUnit unit, const LnvAnimValue *src, LnvValue *dst);
 bool lnv_uival_utf8_valid_(const char *s, size_t len);
 LnvResult lnv_uival_validate_raw_(const LnvValue *val);
+
+/* ui_effects.c */
+LnvResult lnv_uifx_validate_(const LnvUi *ui, const LnvValue *val);   /* SHADOWS or FILTERS; `ui` may be NULL */
+bool lnv_uifx_equals_(const LnvValue *a, const LnvValue *b);          /* two lists of the same type */
+/* Draw what the hot flags of `n` announce. The node's transform is on the canvas, `box` is its border box. */
+bool lnv_uifx_push_filter_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, float opacity);   /* true: a layer to pop */
+void lnv_uifx_draw_shadows_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii, bool inset);
+void lnv_uifx_draw_backdrop_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii);
+
+/* ui_draw.c */
+/* From the coordinates of `n` to its parent's; false: only a move by the origin of its bounds. */
+bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf);
 
 /* ui_registry.c */
 LnvResult lnv_uireg_init_(LnvUi *ui);

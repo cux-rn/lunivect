@@ -1,0 +1,1082 @@
+/*
+ * Lunivect UI tests - shadows, filters and frosted glass of controls (T6-FX-10a, RFC-0029 §6.4).
+ * SPDX-License-Identifier: MIT
+ */
+#include "ui_internal.h"
+#include "lnv_test.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+/* ==== Fixture ================================================================================= */
+
+typedef struct FxUi {
+    LnvTrackingAllocator tracker;
+    LnvContext *ctx;
+    LnvUi *ui;
+    LnvNode panel;      /* 100 x 60 at the top left */
+    int64_t now;
+} FxUi;
+
+static bool fxt_open(FxUi *f)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    memset(f, 0, sizeof(*f));
+    lnv_tracking_allocator_init(&f->tracker, lnv_default_allocator());
+    cd.allocator = &f->tracker.iface;
+    if (lnv_context_create(&cd, &f->ctx) != LNV_OK || lnv_ui_create(f->ctx, NULL, &f->ui) != LNV_OK ||
+        lnv_ui_register_builtin_widgets(f->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) != LNV_OK ||
+        lnv_node_create(f->ui, LNV_WIDGET_PANEL, &f->panel) != LNV_OK ||
+        lnv_node_append(f->ui, lnv_ui_root(f->ui), f->panel) != LNV_OK) {
+        lnv_test_failf(__FILE__, __LINE__, "fixture");
+        return false;
+    }
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, f->panel, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, f->panel, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    return true;
+}
+
+static void fxt_close(FxUi *f)
+{
+    LnvAllocStats st;
+    lnv_ui_destroy(f->ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(f->ctx), 0u);
+    lnv_context_destroy(f->ctx);
+    lnv_tracking_allocator_stats(&f->tracker, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&f->tracker);
+}
+
+static void fxt_step(FxUi *f, int64_t ms)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    f->now += ms * 1000000LL;
+    fi.width = 400.0f;
+    fi.height = 300.0f;
+    fi.time_ns = f->now;
+    LNV_CHECK_OK(lnv_ui_begin_frame(f->ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(f->ui));
+}
+
+static uint64_t fxt_allocs(FxUi *f)
+{
+    LnvAllocStats st;
+    lnv_tracking_allocator_stats(&f->tracker, &st);
+    return st.total_count;
+}
+
+static LnvUiShadow fxt_shadow(float y, float blur, float spread, uint8_t alpha, uint32_t flags)
+{
+    LnvUiShadow s;
+    memset(&s, 0, sizeof(s));
+    s.offset = lnv_vec2(0.0f, y);
+    s.blur = blur;
+    s.spread = spread;
+    s.color = lnv_color8(0u, 0u, 0u, alpha);
+    s.flags = flags;
+    return s;
+}
+
+static LnvResult fxt_set_shadows(LnvUi *ui, LnvNode n, const LnvUiShadow *s, uint32_t count)
+{
+    LnvValue v = lnv_value_shadows(s, count);
+    return lnv_node_set(ui, n, LNV_PROP_BOX_SHADOW, &v);
+}
+
+static LnvResult fxt_set_filters(LnvUi *ui, LnvNode n, LnvPropId prop, const LnvFilterOp *ops, uint32_t count)
+{
+    LnvValue v = lnv_value_filters(ops, count);
+    return lnv_node_set(ui, n, prop, &v);
+}
+
+static uint32_t fxt_flags(const FxUi *f, LnvNode n)
+{
+    const LnvUiNode_ *p = lnv_ui_get_node_(f->ui, n);
+    return p == NULL ? 0xFFu
+                     : (uint32_t)p->layout_cache.flags &
+                           (LNV_UI_HOT_FLAG_FILTER | LNV_UI_HOT_FLAG_SHADOW | LNV_UI_HOT_FLAG_BACKDROP);
+}
+
+/* ==== Values ================================================================================== */
+
+/* One filter of every kind that has parameters. */
+static uint32_t fxt_all_filters(LnvFilterOp *ops)
+{
+    LnvFilterOp m = lnv_filter_blur(0.0f);
+    m.kind = LNV_FILTER_MORPHOLOGY;
+    m.u.morphology.radius_x = 1.5f;
+    m.u.morphology.radius_y = 2.5f;
+    ops[0] = lnv_filter_blur(3.0f);
+    ops[1] = lnv_filter_drop_shadow(lnv_vec2(1.0f, 2.0f), 4.0f, lnv_color8(1u, 2u, 3u, 4u));
+    ops[2] = lnv_filter_inner_shadow(lnv_vec2(-1.0f, 2.0f), 4.0f, lnv_color8(9u, 8u, 7u, 6u));
+    ops[3] = lnv_filter_saturate(0.25f);
+    ops[4] = m;
+    ops[5] = lnv_filter_outline(2.0f, lnv_color8(255u, 0u, 0u, 255u));
+    ops[6] = lnv_filter_fade(lnv_vec2(0.0f, 0.0f), lnv_vec2(0.0f, 10.0f));
+    ops[7] = lnv_filter_noise(0.5f);
+    return 8u;
+}
+
+static void test_values(void)
+{
+    FxUi f;
+    LnvValue v;
+    LnvNode row = {0u}, sep = {0u};
+    LnvUiShadow s[2];
+    LnvFilterOp ops[8], want[8];
+    uint32_t n, i;
+    LNV_REQUIRE(fxt_open(&f));
+
+    /* Defaults: empty, on every control and node. */
+    LNV_CHECK_OK(lnv_node_get(f.ui, f.panel, LNV_PROP_BOX_SHADOW, &v));
+    LNV_CHECK_EQ_INT(v.type, LNV_VALUE_SHADOWS);
+    LNV_CHECK_EQ_INT(v.u.shadows.count, 0u);
+    LNV_CHECK(v.u.shadows.items == NULL);
+    LNV_CHECK_OK(lnv_node_get(f.ui, f.panel, LNV_PROP_BACKDROP_FILTER, &v));
+    LNV_CHECK_EQ_INT(v.type, LNV_VALUE_FILTERS);
+    LNV_CHECK_EQ_INT(v.u.filters.count, 0u);
+    LNV_CHECK_EQ_INT(lnv_node_value_source(f.ui, f.panel, LNV_PROP_FILTER), LNV_SOURCE_DEFAULT);
+
+    /* The list is copied, and comes back as it was. */
+    s[0] = fxt_shadow(1.0f, 2.0f, 3.0f, 40u, 0u);
+    s[1] = fxt_shadow(-4.0f, 0.0f, -5.0f, 60u, LNV_UI_SHADOW_INSET);
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, s, 2u));
+    memset(s, 0xEE, sizeof(s));
+    LNV_CHECK_OK(lnv_node_get(f.ui, f.panel, LNV_PROP_BOX_SHADOW, &v));
+    LNV_CHECK_EQ_INT(v.u.shadows.count, 2u);
+    if (v.u.shadows.count == 2u) {
+        const LnvUiShadow *g = v.u.shadows.items;
+        LNV_CHECK(g[0].offset.y == 1.0f && g[0].blur == 2.0f && g[0].spread == 3.0f && g[0].color.a == 40u && g[0].flags == 0u);
+        LNV_CHECK(g[1].offset.y == -4.0f && g[1].spread == -5.0f && g[1].color.a == 60u && g[1].flags == LNV_UI_SHADOW_INSET);
+    }
+    LNV_CHECK_EQ_INT(lnv_node_value_source(f.ui, f.panel, LNV_PROP_BOX_SHADOW), LNV_SOURCE_LOCAL);
+
+    /* What lnv_node_get returns may be set again, also in part: it is borrowed from what is being replaced. */
+    v.u.shadows.items += 1;
+    v.u.shadows.count = 1u;
+    LNV_CHECK_OK(lnv_node_set(f.ui, f.panel, LNV_PROP_BOX_SHADOW, &v));
+    LNV_CHECK_OK(lnv_node_get(f.ui, f.panel, LNV_PROP_BOX_SHADOW, &v));
+    LNV_CHECK(v.u.shadows.count == 1u && v.u.shadows.items[0].spread == -5.0f);
+
+    /* Setting the same again does nothing. */
+    {
+        LnvUiShadow same = v.u.shadows.items[0];
+        const LnvUiShadow *before = v.u.shadows.items;
+        uint64_t allocs = fxt_allocs(&f);
+        LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, &same, 1u));
+        LNV_CHECK_EQ_U64(fxt_allocs(&f), allocs);
+        LNV_CHECK_OK(lnv_node_get(f.ui, f.panel, LNV_PROP_BOX_SHADOW, &v));
+        LNV_CHECK(v.u.shadows.items == before);
+        same.flags = 0u;
+        LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, &same, 1u));
+        LNV_CHECK_OK(lnv_node_get(f.ui, f.panel, LNV_PROP_BOX_SHADOW, &v));
+        LNV_CHECK_EQ_INT(v.u.shadows.items[0].flags, 0u);
+    }
+
+    /* An empty list is a value of its own: it hides what a style says. */
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, NULL, 0u));
+    LNV_CHECK_EQ_INT(lnv_node_value_source(f.ui, f.panel, LNV_PROP_BOX_SHADOW), LNV_SOURCE_LOCAL);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, f.panel, LNV_PROP_BOX_SHADOW));
+    LNV_CHECK_EQ_INT(lnv_node_value_source(f.ui, f.panel, LNV_PROP_BOX_SHADOW), LNV_SOURCE_DEFAULT);
+
+    /* Filters of every kind. */
+    n = fxt_all_filters(ops);
+    memcpy(want, ops, sizeof(want));
+    LNV_CHECK_OK(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, ops, n));
+    memset(ops, 0xEE, sizeof(ops));
+    LNV_CHECK_OK(lnv_node_get(f.ui, f.panel, LNV_PROP_FILTER, &v));
+    LNV_CHECK_EQ_INT(v.u.filters.count, n);
+    LNV_CHECK(v.u.filters.count == n && memcmp(v.u.filters.items, want, sizeof(want)) == 0);
+    /* Each parameter counts when values are compared. */
+    for (i = 0u; i < n; ++i) {
+        LnvFilterOp one = want[i];
+        LnvValue a = lnv_value_filters(&want[i], 1u), b = lnv_value_filters(&one, 1u);
+        LNV_CHECK(lnv_uifx_equals_(&a, &b));
+        one.u.reserved[23] = 5.0f;                      /* behind the parameters of every kind */
+        LNV_CHECK(lnv_uifx_equals_(&a, &b));
+        one.u.reserved[1] += 1.0f;
+        LNV_CHECK(!lnv_uifx_equals_(&a, &b));
+    }
+
+    /* A Row is a control; a MenuSeparator is a plain node: it has only `filter`. */
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_ROW, &row));
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, row, NULL, 0u));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_MENU_SEPARATOR, &sep));
+    LNV_CHECK_OK(fxt_set_filters(f.ui, sep, LNV_PROP_FILTER, want, 1u));
+    LNV_CHECK_EQ_INT(fxt_set_filters(f.ui, sep, LNV_PROP_BACKDROP_FILTER, want, 1u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(fxt_set_shadows(f.ui, sep, NULL, 0u), LNV_ERR_INVALID_ARGUMENT);
+    lnv_node_destroy(f.ui, row);
+    lnv_node_destroy(f.ui, sep);
+
+    /* By name, and what tools read. */
+    {
+        LnvPropId id = 0u;
+        LnvPropertyInfo info;
+        LNV_CHECK_OK(lnv_ui_find_property(f.ui, "boxShadow", &id));
+        LNV_CHECK_EQ_INT(id, LNV_PROP_BOX_SHADOW);
+        LNV_CHECK_OK(lnv_ui_property_info(f.ui, id, &info));
+        LNV_CHECK_EQ_INT(info.type, LNV_VALUE_SHADOWS);
+        LNV_CHECK_EQ_INT(info.owner, LNV_WIDGET_CONTROL);
+        LNV_CHECK_EQ_INT(info.flags, LNV_PROP_AFFECTS_RENDER | LNV_PROP_ANIMATABLE);
+        LNV_CHECK_OK(lnv_ui_property_info(f.ui, LNV_PROP_FILTER, &info));
+        LNV_CHECK_EQ_INT(info.owner, LNV_WIDGET_NODE);
+    }
+    fxt_close(&f);
+}
+
+static void test_value_errors(void)
+{
+    FxUi f;
+    LnvUiShadow s[LNV_UI_MAX_SHADOWS + 1u];
+    LnvFilterOp ops[LNV_CANVAS_MAX_LAYER_FILTERS + 1u];
+    LnvValue v;
+    uint32_t i;
+    LNV_REQUIRE(fxt_open(&f));
+    s[0] = fxt_shadow(3.0f, 4.0f, 0.0f, 99u, 0u);
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, s, 1u));
+
+    for (i = 0u; i < 9u; ++i) {
+        LnvUiShadow b[2];
+        b[0] = b[1] = fxt_shadow(1.0f, 2.0f, 0.0f, 40u, 0u);
+        switch (i) {
+        case 0u: b[1].offset.x = (float)NAN; break;
+        case 1u: b[1].offset.y = (float)INFINITY; break;
+        case 2u: b[1].blur = -0.5f; break;
+        case 3u: b[1].blur = (float)NAN; break;
+        case 4u: b[1].blur = (float)INFINITY; break;
+        case 5u: b[1].spread = (float)NAN; break;
+        case 6u: b[1].spread = -(float)INFINITY; break;
+        case 7u: b[1].flags = 2u; break;
+        default: b[1].flags = 0x80000001u; break;
+        }
+        LNV_CHECK_EQ_INT(fxt_set_shadows(f.ui, f.panel, b, 2u), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, b, 1u));
+        LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, s, 1u));
+    }
+    LNV_CHECK_EQ_INT(fxt_set_shadows(f.ui, f.panel, NULL, 1u), LNV_ERR_INVALID_ARGUMENT);
+    for (i = 0u; i <= LNV_UI_MAX_SHADOWS; ++i) s[i] = fxt_shadow((float)i, 1.0f, 0.0f, 40u, 0u);
+    LNV_CHECK_EQ_INT(fxt_set_shadows(f.ui, f.panel, s, LNV_UI_MAX_SHADOWS + 1u), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_INT(fxt_set_shadows(f.ui, f.panel, s, UINT32_MAX), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_OK(lnv_node_get(f.ui, f.panel, LNV_PROP_BOX_SHADOW, &v));
+    LNV_CHECK(v.u.shadows.count == 1u && v.u.shadows.items[0].color.a == 99u);   /* the old value is still there */
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, s, LNV_UI_MAX_SHADOWS));
+
+    /* The other type, and a plain colour. */
+    v = lnv_value_filters(NULL, 0u);
+    LNV_CHECK_EQ_INT(lnv_node_set(f.ui, f.panel, LNV_PROP_BOX_SHADOW, &v), LNV_ERR_INVALID_ARGUMENT);
+    v = lnv_value_color(lnv_color8(1u, 2u, 3u, 4u));
+    LNV_CHECK_EQ_INT(lnv_node_set(f.ui, f.panel, LNV_PROP_FILTER, &v), LNV_ERR_INVALID_ARGUMENT);
+
+    for (i = 0u; i < 14u; ++i) {
+        LnvFilterOp b[2];
+        b[0] = lnv_filter_blur(1.0f);
+        b[1] = lnv_filter_blur(2.0f);
+        switch (i) {
+        case 0u: b[1].u.blur.sigma_x = -1.0f; break;
+        case 1u: b[1].u.blur.sigma_y = (float)NAN; break;
+        case 2u: b[1].u.blur.tile_mode = 99u; break;
+        case 3u: b[1].flags = 1u; break;
+        case 4u: b[1].kind = 99u; break;
+        case 5u: b[1] = lnv_filter_drop_shadow(lnv_vec2(0.0f, 0.0f), -1.0f, lnv_color8(0u, 0u, 0u, 1u)); break;
+        case 6u: b[1] = lnv_filter_saturate((float)INFINITY); break;
+        case 7u: b[1] = lnv_filter_outline(-1.0f, lnv_color8(0u, 0u, 0u, 1u)); break;
+        case 8u: b[1] = lnv_filter_noise((float)NAN); break;
+        case 9u: b[1] = lnv_filter_noise(0.5f); b[1].u.noise.size = -1.0f; break;
+        case 10u: b[1] = lnv_filter_fade(lnv_vec2((float)NAN, 0.0f), lnv_vec2(0.0f, 0.0f)); break;
+        case 11u: b[1].kind = LNV_FILTER_MORPHOLOGY; b[1].u.morphology.radius_x = 1.0f; b[1].u.morphology.radius_y = -1.0f; break;
+        case 12u: { LnvGpuTexture none = {0u}; b[1] = lnv_filter_color_lut(none, LNV_FILTER_LUT_CUBE); break; }
+        default: b[1] = lnv_filter_inner_shadow(lnv_vec2(0.0f, 0.0f), 1.0f, lnv_color8(0u, 0u, 0u, 1u));
+                 b[1].u.shadow.flags = LNV_FILTER_SHADOW_ONLY; break;
+        }
+        LNV_CHECK_EQ_INT(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, b, 2u), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(fxt_set_filters(f.ui, f.panel, LNV_PROP_BACKDROP_FILTER, b, 2u), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "filter 1") != NULL);
+    }
+    for (i = 0u; i <= LNV_CANVAS_MAX_LAYER_FILTERS; ++i) ops[i] = lnv_filter_noise(0.1f);
+    LNV_CHECK_EQ_INT(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, ops, LNV_CANVAS_MAX_LAYER_FILTERS + 1u), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_INT(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, NULL, 1u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_node_get(f.ui, f.panel, LNV_PROP_FILTER, &v));
+    LNV_CHECK_EQ_INT(v.u.filters.count, 0u);
+    LNV_CHECK_OK(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, ops, LNV_CANVAS_MAX_LAYER_FILTERS));
+
+    /* A model has no such values. */
+    {
+        LnvStore *store = NULL;
+        LNV_CHECK_OK(lnv_store_create(f.ctx, NULL, &store));
+        v = lnv_value_shadows(s, 1u);
+        LNV_CHECK_EQ_INT(lnv_store_set(store, "a", &v), LNV_ERR_INVALID_ARGUMENT);
+        v = lnv_value_filters(ops, 1u);
+        LNV_CHECK_EQ_INT(lnv_store_set(store, "a", &v), LNV_ERR_INVALID_ARGUMENT);
+        lnv_store_destroy(store);
+    }
+    fxt_close(&f);
+}
+
+/* A theme with a shadow for class "card", another one while it is hovered, and glass for class "glass". */
+static LnvResult fxt_theme(LnvContext *ctx, LnvTheme *base, uint32_t shadow_count, int64_t transition_ns, LnvTheme **out)
+{
+    LnvUiShadow s[3], h[1];
+    LnvFilterOp glass[2];
+    LnvThemeToken tok[1];
+    LnvStyleSetter s0[1], s1[1], s2[2];
+    LnvStyleRule rules[3];
+    LnvThemeDesc td = lnv_theme_desc_default();
+    uint32_t i;
+    memset(tok, 0, sizeof(tok));
+    memset(s0, 0, sizeof(s0));
+    memset(s1, 0, sizeof(s1));
+    memset(s2, 0, sizeof(s2));
+    memset(rules, 0, sizeof(rules));
+    for (i = 0u; i < 3u; ++i) s[i] = fxt_shadow(10.0f + (float)i, 4.0f, 0.0f, 100u, 0u);
+    h[0] = fxt_shadow(20.0f, 8.0f, 2.0f, 200u, 0u);
+    glass[0] = lnv_filter_blur(20.0f);
+    glass[1] = lnv_filter_noise(0.02f);
+    tok[0].name = "test.shadow";
+    tok[0].value = lnv_value_shadows(s, shadow_count);
+    s0[0].property = "boxShadow";
+    s0[0].token = "test.shadow";
+    s0[0].transition_ns = transition_ns;
+    s0[0].transition_easing = lnv_easing_preset(LNV_EASE_LINEAR);
+    s1[0] = s0[0];
+    s1[0].token = NULL;
+    s1[0].value = lnv_value_shadows(h, 1u);
+    s2[0].property = "backdropFilter";
+    s2[0].value = lnv_value_filters(glass, 2u);
+    s2[1].property = "filter";
+    s2[1].value = lnv_value_filters(glass, 1u);
+    rules[0].widget = "Panel";
+    rules[0].style_class = "card";
+    rules[0].setters = s0;
+    rules[0].setter_count = 1u;
+    rules[1] = rules[0];
+    rules[1].states = LNV_STATE_CHECKED;
+    rules[1].setters = s1;
+    rules[2] = rules[0];
+    rules[2].style_class = "glass";
+    rules[2].setters = s2;
+    rules[2].setter_count = 2u;
+    td.base = base;
+    td.tokens = tok;
+    td.token_count = 1u;
+    td.rules = rules;
+    td.rule_count = 3u;
+    return lnv_theme_create(ctx, &td, out);
+}
+
+static float fxt_y(const FxUi *f, LnvNode n)
+{
+    LnvValue v;
+    if (lnv_node_get(f->ui, n, LNV_PROP_BOX_SHADOW, &v) != LNV_OK || v.u.shadows.count == 0u) return -1.0f;
+    return v.u.shadows.items[0].offset.y;
+}
+
+static void test_oom(void)
+{
+    int64_t k;
+    int step;
+    for (step = 0; step < 4; ++step) {
+        bool done = false;
+        for (k = 0; k < 400 && !done; ++k) {
+            FxUi f;
+            LnvUiShadow s[2];
+            LnvFilterOp ops[8];
+            LnvTheme *th = NULL;
+            LnvResult r = LNV_OK;
+            uint32_t n = fxt_all_filters(ops);
+            LNV_REQUIRE(fxt_open(&f));
+            s[0] = fxt_shadow(1.0f, 2.0f, 0.0f, 40u, 0u);
+            s[1] = fxt_shadow(2.0f, 2.0f, 0.0f, 40u, 0u);
+            if (step == 1) LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, s, 1u));
+            if (step == 3) {
+                LNV_CHECK_OK(fxt_theme(f.ctx, NULL, 2u, 0, &th));
+                LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+                LNV_CHECK_OK(lnv_node_add_class(f.ui, f.panel, "card"));
+            }
+            lnv_tracking_allocator_fail_after(&f.tracker, k);
+            if (step == 0) r = fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, ops, n);
+            if (step == 1) r = fxt_set_shadows(f.ui, f.panel, s, 2u);
+            if (step == 2) r = fxt_theme(f.ctx, NULL, 2u, 0, &th);
+            if (step == 3) r = lnv_ui_update(f.ui);
+            lnv_tracking_allocator_fail_after(&f.tracker, -1);
+            if (r == LNV_OK) done = true;
+            else LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+            if (step == 0) LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), done ? LNV_UI_HOT_FLAG_FILTER : 0u);
+            if (step == 1) LNV_CHECK_NEAR(fxt_y(&f, f.panel), 1.0f, 0.0f);
+            if (step == 2) LNV_CHECK((th != NULL) == done);
+            if (step == 3) {
+                fxt_step(&f, 16);
+                LNV_CHECK_NEAR(fxt_y(&f, f.panel), 10.0f, 0.0f);
+                LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), LNV_UI_HOT_FLAG_SHADOW);
+            }
+            if (th != NULL) lnv_theme_release(th);
+            fxt_close(&f);
+        }
+        LNV_CHECK(done && k > 1);   /* something did allocate */
+    }
+}
+
+/* ==== Hot flags =============================================================================== */
+
+static void test_hot_flags(void)
+{
+    const uint32_t F = LNV_UI_HOT_FLAG_FILTER, S = LNV_UI_HOT_FLAG_SHADOW, B = LNV_UI_HOT_FLAG_BACKDROP;
+    FxUi f;
+    LnvUiShadow s = fxt_shadow(1.0f, 2.0f, 0.0f, 40u, 0u);
+    LnvFilterOp op = lnv_filter_blur(4.0f);
+    LnvTheme *th = NULL, *none = NULL, *dark = NULL;
+    LnvNode inner = {0u};
+    LNV_REQUIRE(fxt_open(&f));
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), 0u);
+
+    /* Set and clear, at once and after an update that computes everything again. */
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, &s, 1u));
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), S);
+    LNV_CHECK_OK(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, &op, 1u));
+    LNV_CHECK_OK(fxt_set_filters(f.ui, f.panel, LNV_PROP_BACKDROP_FILTER, &op, 1u));
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), F | S | B);
+    LNV_CHECK_OK(lnv_node_add_class(f.ui, f.panel, "x"));
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), F | S | B);
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, NULL, 0u));
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), F | B);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, f.panel, LNV_PROP_BACKDROP_FILTER));
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), F);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, f.panel, LNV_PROP_FILTER));
+    LNV_CHECK_OK(lnv_node_clear(f.ui, f.panel, LNV_PROP_BOX_SHADOW));
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), 0u);
+
+    /* Theme, class and state. They are not inherited. */
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TEXT, &inner));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.panel, inner));
+    LNV_CHECK_OK(fxt_theme(f.ctx, NULL, 2u, 0, &th));
+    LNV_CHECK_OK(fxt_theme(f.ctx, NULL, 0u, 0, &none));
+    LNV_CHECK_OK(lnv_node_add_class(f.ui, f.panel, "card"));
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), 0u);
+    LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), S);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, inner), 0u);
+    LNV_CHECK_NEAR(fxt_y(&f, f.panel), 10.0f, 0.0f);
+    LNV_CHECK_EQ_INT(lnv_node_value_source(f.ui, f.panel, LNV_PROP_BOX_SHADOW), LNV_SOURCE_STYLE_CLASS);
+    LNV_CHECK_OK(lnv_node_add_class(f.ui, f.panel, "glass"));
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), F | S | B);
+    LNV_CHECK_OK(lnv_node_remove_class(f.ui, f.panel, "glass"));
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), S);
+    LNV_CHECK_OK(lnv_ui_set_theme(f.ui, none));             /* a hot reload: the same token, now empty */
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), 0u);
+    LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_CHECKED, true));
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), S);
+    LNV_CHECK_NEAR(fxt_y(&f, f.panel), 20.0f, 0.0f);
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, NULL, 0u)); /* the empty local list wins */
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), 0u);
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), 0u);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, f.panel, LNV_PROP_BOX_SHADOW));
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), S);
+    LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_CHECKED, false));
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), 0u);
+
+    /* The theme of a subtree. */
+    LNV_CHECK_OK(lnv_node_set_theme(f.ui, f.panel, th));
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), S);
+    LNV_CHECK_OK(lnv_node_set_theme(f.ui, f.panel, NULL));
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), 0u);
+    LNV_CHECK_OK(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_DARK, NULL, &dark));
+    LNV_CHECK_OK(lnv_ui_set_theme(f.ui, dark));
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), 0u);
+
+    lnv_theme_release(th);
+    lnv_theme_release(none);
+    lnv_theme_release(dark);
+    fxt_close(&f);
+}
+
+/* A widget of the application may declare such properties too, with a default that is not empty. */
+static void test_custom_widget(void)
+{
+    FxUi f;
+    LnvUiShadow glow = fxt_shadow(0.0f, 6.0f, 1.0f, 77u, 0u);
+    LnvFilterOp blur = lnv_filter_blur(2.0f);
+    LnvPropertyDesc props[2];
+    LnvWidgetClassDesc d;
+    LnvWidgetClassId cls = 0u;
+    LnvPropId glow_id = 0u, look_id = 0u;
+    LnvNode n = {0u};
+    LnvValue v;
+    LNV_REQUIRE(fxt_open(&f));
+    memset(props, 0, sizeof(props));
+    props[0].name = "glow";
+    props[0].type = LNV_VALUE_SHADOWS;
+    props[0].flags = LNV_PROP_AFFECTS_RENDER | LNV_PROP_ANIMATABLE;
+    props[0].default_value = lnv_value_shadows(&glow, 1u);
+    props[0].min_value = -(float)INFINITY;
+    props[0].max_value = (float)INFINITY;
+    props[1] = props[0];
+    props[1].name = "look";
+    props[1].type = LNV_VALUE_FILTERS;
+    props[1].default_value = lnv_value_filters(&blur, 1u);
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.name = "Lamp";
+    d.base = "Control";
+    d.properties = props;
+    d.property_count = 2u;
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &cls));
+    LNV_CHECK_OK(lnv_node_create(f.ui, cls, &n));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), n));
+    LNV_CHECK_OK(lnv_ui_find_property(f.ui, "glow", &glow_id));
+    LNV_CHECK_OK(lnv_ui_find_property(f.ui, "look", &look_id));
+    glow.color.a = 1u;
+    blur.u.blur.sigma_x = 9.0f;
+    LNV_CHECK_OK(lnv_node_get(f.ui, n, glow_id, &v));
+    LNV_CHECK(v.type == LNV_VALUE_SHADOWS && v.u.shadows.count == 1u && v.u.shadows.items[0].color.a == 77u);
+    LNV_CHECK_OK(lnv_node_get(f.ui, n, look_id, &v));
+    LNV_CHECK(v.type == LNV_VALUE_FILTERS && v.u.filters.count == 1u && v.u.filters.items[0].u.blur.sigma_x == 2.0f);
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, n), 0u);
+    fxt_close(&f);
+}
+
+/* ==== Drawing ================================================================================= */
+
+#define FXD_W 128u
+#define FXD_H 96u
+
+typedef struct FxDraw {
+    LnvTrackingAllocator tracker;
+    LnvContext *ctx;
+    LnvLogSink sink;
+    int warnings;
+    int infos;
+    char last[256];
+    LnvGpuDevice *dev;
+    LnvRender2D *r2d;
+    LnvGpuTexture tex;
+    LnvGpuBuffer rb;
+    LnvUi *ui;
+    LnvNode page;                   /* Absolute, the whole window */
+    int64_t now;
+    float scale;
+    LnvRender2DStats st;
+    LnvResult draw_result;
+    void (*before)(LnvCanvas *c);   /* what the application draws around the UI */
+    uint32_t before_pops;
+    unsigned char px[FXD_W * FXD_H * 4u];
+} FxDraw;
+
+static void fxd_log(void *user, const LnvLogRecord *rec)
+{
+    FxDraw *f = (FxDraw *)user;
+    if (rec->message == NULL || strncmp(rec->message, "LNV_ERR_", 8) == 0 || strstr(rec->message, "filter") == NULL) return;
+    if (rec->level == LNV_LOG_WARN) f->warnings++;
+    if (rec->level == LNV_LOG_INFO) f->infos++;
+    snprintf(f->last, sizeof(f->last), "%s", rec->message);
+}
+
+static void fxd_close(FxDraw *f)
+{
+    if (f->ui != NULL) lnv_ui_destroy(f->ui);
+    if (f->dev != NULL) {
+        (void)lnv_gpu_wait_idle(f->dev);
+        if (f->rb.id != 0u) lnv_gpu_buffer_destroy(f->dev, f->rb);
+        if (f->tex.id != 0u) lnv_gpu_texture_destroy(f->dev, f->tex);
+        if (f->r2d != NULL) lnv_render2d_destroy(f->r2d);
+        lnv_gpu_device_destroy(f->dev);
+    }
+    if (f->ctx != NULL) {
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(f->ctx), 0u);
+        lnv_context_destroy(f->ctx);
+    }
+    lnv_tracking_allocator_destroy(&f->tracker);
+}
+
+/* false: no device here, the test is skipped. */
+static bool fxd_open(FxDraw *f)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
+    LnvGpuBufferDesc bd;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvValue v;
+    memset(f, 0, sizeof(*f));
+    f->scale = 1.0f;
+    lnv_tracking_allocator_init(&f->tracker, lnv_default_allocator());
+    f->sink = lnv_log_sink_init();
+    f->sink.write = fxd_log;
+    f->sink.user = f;
+    f->sink.min_level = LNV_LOG_INFO;
+    cd.allocator = &f->tracker.iface;
+    cd.log = &f->sink;
+    if (lnv_context_create(&cd, &f->ctx) != LNV_OK) {
+        lnv_test_failf(__FILE__, __LINE__, "context");
+        return false;
+    }
+    gd.backend = LNV_GPU_BACKEND_AUTO;
+    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    if (lnv_gpu_device_create(f->ctx, &gd, &f->dev) != LNV_OK) {
+        printf("  SKIP: no software GPU device\n");
+        f->dev = NULL;
+        fxd_close(f);
+        return false;
+    }
+    td.width = FXD_W;
+    td.height = FXD_H;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)FXD_W * 4u * FXD_H;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_CHECK_OK(lnv_render2d_create(f->dev, NULL, &f->r2d));
+    LNV_CHECK_OK(lnv_gpu_texture_create(f->dev, &td, NULL, &f->tex));
+    LNV_CHECK_OK(lnv_gpu_buffer_create(f->dev, &bd, NULL, &f->rb));
+    ud.render2d = f->r2d;
+    LNV_CHECK_OK(lnv_ui_create(f->ctx, &ud, &f->ui));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+    v = lnv_value_brush(lnv_paint_solid(lnv_color8(0u, 0u, 0u, 255u)));
+    LNV_CHECK_OK(lnv_node_set(f->ui, lnv_ui_root(f->ui), LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK_OK(lnv_node_create(f->ui, LNV_WIDGET_ABSOLUTE, &f->page));
+    LNV_CHECK_OK(lnv_node_append(f->ui, lnv_ui_root(f->ui), f->page));
+    return true;
+}
+
+/* A panel at (x, y) in `parent`, an Absolute. */
+static LnvNode fxd_box(FxDraw *f, LnvNode parent, float x, float y, float w, float h, LnvColor8 bg)
+{
+    LnvNode n = {0u};
+    LnvValue v = lnv_value_brush(lnv_paint_solid(bg));
+    LNV_CHECK_OK(lnv_node_create(f->ui, LNV_WIDGET_ABSOLUTE, &n));
+    LNV_CHECK_OK(lnv_node_append(f->ui, parent, n));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, n, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(x)));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, n, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(y)));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, n, LNV_PROP_WIDTH, lnv_length_dp(w)));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, n, LNV_PROP_HEIGHT, lnv_length_dp(h)));
+    LNV_CHECK_OK(lnv_node_set(f->ui, n, LNV_PROP_BACKGROUND, &v));
+    return n;
+}
+
+/* One frame on black; the pixels are in f->px. */
+static void fxd_frame(FxDraw *f)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvRender2DTarget rt;
+    LnvCanvas *c = NULL;
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    uint32_t i;
+    f->now += 16000000LL;
+    fi.width = (float)FXD_W / f->scale;
+    fi.height = (float)FXD_H / f->scale;
+    fi.content_scale = f->scale;
+    fi.time_ns = f->now;
+    LNV_CHECK_OK(lnv_ui_begin_frame(f->ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(f->ui));
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = f->tex;
+    rt.content_scale = f->scale;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.clear_color = lnv_color8(0u, 0u, 0u, 255u);
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f->dev, NULL));
+    LNV_CHECK_OK(lnv_render2d_begin(f->r2d, &rt, &c));
+    if (f->before != NULL) f->before(c);
+    f->draw_result = lnv_ui_draw(f->ui, c);
+    LNV_CHECK_OK(f->draw_result);
+    if (f->draw_result != LNV_OK) printf("    %s\n", lnv_context_last_error(f->ctx));
+    for (i = 0u; i < f->before_pops; ++i) lnv_canvas_pop(c);
+    LNV_CHECK_OK(lnv_render2d_end(f->r2d, c, NULL));
+    f->st = lnv_render2d_stats_init();
+    lnv_render2d_stats(f->r2d, &f->st);
+    LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(f->dev, &cmd));
+    memset(&reg, 0, sizeof(reg));
+    reg.width = FXD_W;
+    reg.height = FXD_H;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, f->tex, &reg, f->rb, 0u, FXD_W * 4u);
+    LNV_CHECK_OK(lnv_gpu_submit(f->dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+    LNV_CHECK_OK(lnv_gpu_wait_idle(f->dev));
+    LNV_CHECK_OK(lnv_gpu_buffer_read(f->dev, f->rb, 0u, f->px, sizeof(f->px)));
+}
+
+#define FXD_PX(f, x, y, cr, cg, cb, tol)                                                                        \
+    do {                                                                                                        \
+        const unsigned char *q_ = &(f)->px[((uint32_t)(y) * FXD_W + (uint32_t)(x)) * 4u];                       \
+        int d0_ = (int)q_[0] - (cr), d1_ = (int)q_[1] - (cg), d2_ = (int)q_[2] - (cb);                          \
+        if (d0_ > (tol) || -d0_ > (tol) || d1_ > (tol) || -d1_ > (tol) || d2_ > (tol) || -d2_ > (tol)) {        \
+            lnv_test_failf(__FILE__, __LINE__, "pixel (%d,%d) = (%d,%d,%d), expected (%d,%d,%d) +/- %d", (int)(x), \
+                           (int)(y), q_[0], q_[1], q_[2], (cr), (cg), (cb), (tol));                             \
+        }                                                                                                       \
+    } while (0)
+
+static LnvUiShadow fxt_hard(float x, float y, float spread, LnvColor8 color, uint32_t flags)
+{
+    LnvUiShadow s;
+    memset(&s, 0, sizeof(s));
+    s.offset = lnv_vec2(x, y);
+    s.spread = spread;
+    s.color = color;
+    s.flags = flags;
+    return s;
+}
+
+static const LnvColor8 K_RED = {255u, 0u, 0u, 255u}, K_GREEN = {0u, 255u, 0u, 255u}, K_BLUE = {0u, 0u, 255u, 255u},
+                       K_WHITE = {255u, 255u, 255u, 255u}, K_CLEAR = {0u, 0u, 0u, 0u};
+
+static void test_draw_order(void)
+{
+    static FxDraw f;
+    LnvNode a, b;
+    LnvUiShadow s[3];
+    LnvValue v;
+    if (!fxd_open(&f)) return;
+
+    /* Outside: not under the box, over the parent's background; the first one of the list on top. */
+    a = fxd_box(&f, f.page, 40.0f, 30.0f, 40.0f, 30.0f, K_CLEAR);
+    s[0] = fxt_hard(0.0f, 0.0f, 4.0f, K_RED, 0u);
+    s[1] = fxt_hard(0.0f, 0.0f, 10.0f, K_GREEN, 0u);
+    s[2] = fxt_hard(0.0f, 0.0f, 20.0f, K_CLEAR, 0u);
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, a, s, 3u));
+    fxd_frame(&f);
+    FXD_PX(&f, 60, 45, 0, 0, 0, 0);
+    FXD_PX(&f, 38, 45, 255, 0, 0, 0);
+    FXD_PX(&f, 33, 45, 0, 255, 0, 0);
+    FXD_PX(&f, 28, 45, 0, 0, 0, 0);
+    FXD_PX(&f, 60, 66, 0, 255, 0, 0);
+    LNV_CHECK_EQ_INT(f.st.layers, 0u);
+    LNV_CHECK_EQ_INT(f.st.batches, 1u);
+
+    /* The node's own clip does not cut it, the parent's does. */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, a, LNV_PROP_CLIP, true));
+    fxd_frame(&f);
+    FXD_PX(&f, 38, 45, 255, 0, 0, 0);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, f.page, LNV_PROP_WIDTH, lnv_length_dp(84.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.page, LNV_PROP_H_ALIGN, 1u));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page, LNV_PROP_CLIP, true));
+    fxd_frame(&f);
+    FXD_PX(&f, 83, 45, 255, 0, 0, 0);
+    FXD_PX(&f, 85, 45, 0, 0, 0, 0);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, f.page, LNV_PROP_CLIP));
+    LNV_CHECK_OK(lnv_node_clear(f.ui, a, LNV_PROP_CLIP));
+
+    /* Inside: over the background, under the border and the children. */
+    v = lnv_value_brush(lnv_paint_solid(K_BLUE));
+    LNV_CHECK_OK(lnv_node_set(f.ui, a, LNV_PROP_BACKGROUND, &v));
+    v = lnv_value_brush(lnv_paint_solid(K_WHITE));
+    LNV_CHECK_OK(lnv_node_set(f.ui, a, LNV_PROP_BORDER_BRUSH, &v));
+    v = lnv_value_thickness(lnv_thickness_all(2.0f));
+    LNV_CHECK_OK(lnv_node_set(f.ui, a, LNV_PROP_BORDER_THICKNESS, &v));
+    s[0] = fxt_hard(0.0f, 0.0f, 6.0f, K_GREEN, LNV_UI_SHADOW_INSET);
+    s[1] = fxt_hard(0.0f, 0.0f, 10.0f, K_RED, LNV_UI_SHADOW_INSET);
+    s[2] = fxt_hard(0.0f, 0.0f, 3.0f, K_RED, 0u);
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, a, s, 3u));
+    b = fxd_box(&f, a, 2.0f, 20.0f, 30.0f, 4.0f, K_WHITE);
+    LNV_CHECK(b.id != 0u);
+    fxd_frame(&f);
+    FXD_PX(&f, 38, 36, 255, 0, 0, 0);        /* the outer one */
+    FXD_PX(&f, 41, 36, 255, 255, 255, 0);    /* border */
+    FXD_PX(&f, 44, 36, 0, 255, 0, 0);        /* the first inner one, on top of */
+    FXD_PX(&f, 48, 42, 255, 0, 0, 0);        /* the second */
+    FXD_PX(&f, 60, 45, 0, 0, 255, 0);        /* background */
+    FXD_PX(&f, 60, 53, 255, 255, 255, 0);    /* the child lies over both */
+    FXD_PX(&f, 45, 53, 255, 255, 255, 0);
+
+    /* 150 %, round corners and the opacity of the node. */
+    LNV_CHECK_OK(lnv_node_clear(f.ui, a, LNV_PROP_BORDER_THICKNESS));
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_CORNER_RADII;
+    v.u.radii = lnv_corner_radii(10.0f);
+    LNV_CHECK_OK(lnv_node_set(f.ui, a, LNV_PROP_CORNER_RADIUS, &v));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, a, LNV_PROP_OPACITY, 0.5f));
+    s[0] = fxt_hard(0.0f, 0.0f, 4.0f, K_RED, 0u);
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, a, s, 1u));
+    f.scale = 1.5f;
+    fxd_frame(&f);                           /* the box is 60..119 x 45..89 */
+    FXD_PX(&f, 56, 60, 128, 0, 0, 1);
+    FXD_PX(&f, 53, 60, 0, 0, 0, 0);
+    FXD_PX(&f, 62, 47, 128, 0, 0, 1);        /* outside of the round corner */
+    FXD_PX(&f, 90, 60, 0, 0, 128, 1);
+    fxd_close(&f);
+}
+
+/* Empty lists, or none at all: the canvas gets exactly the same. */
+static void test_draw_unused(void)
+{
+    static FxDraw f;
+    static unsigned char want[sizeof(f.px)];
+    LnvRender2DStats st;
+    LnvNode a, b;
+    uint64_t allocs;
+    LnvAllocStats as;
+    LnvUiShadow s = fxt_shadow(2.0f, 6.0f, 1.0f, 120u, 0u);
+    LnvFilterOp op = lnv_filter_blur(3.0f);
+    uint32_t i;
+    if (!fxd_open(&f)) return;
+    a = fxd_box(&f, f.page, 20.0f, 20.0f, 60.0f, 40.0f, K_BLUE);
+    b = fxd_box(&f, a, 10.0f, 10.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 100u));
+    fxd_frame(&f);
+    memcpy(want, f.px, sizeof(want));
+    st = f.st;
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, a, NULL, 0u));
+    LNV_CHECK_OK(fxt_set_filters(f.ui, a, LNV_PROP_FILTER, NULL, 0u));
+    LNV_CHECK_OK(fxt_set_filters(f.ui, a, LNV_PROP_BACKDROP_FILTER, NULL, 0u));
+    fxd_frame(&f);
+    LNV_CHECK(memcmp(want, f.px, sizeof(want)) == 0);
+    LNV_CHECK_EQ_INT(f.st.instances, st.instances);
+    LNV_CHECK_EQ_INT(f.st.batches, st.batches);
+    LNV_CHECK_EQ_U64(f.st.upload_bytes, st.upload_bytes);
+    LNV_CHECK_EQ_INT(f.st.layers + f.st.filter_passes, 0u);
+
+    /* One shadow is one more instance, a filter is one layer. Drawing the same again allocates nothing. */
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, a, &s, 1u));
+    fxd_frame(&f);
+    LNV_CHECK_EQ_INT(f.st.instances, st.instances + 1u);
+    LNV_CHECK_OK(fxt_set_filters(f.ui, b, LNV_PROP_FILTER, &op, 1u));
+    LNV_CHECK_OK(fxt_set_filters(f.ui, b, LNV_PROP_BACKDROP_FILTER, &op, 1u));
+    for (i = 0u; i < 4u; ++i) fxd_frame(&f);
+    LNV_CHECK_EQ_INT(f.st.layers, 1u);
+    lnv_tracking_allocator_stats(&f.tracker, &as);
+    allocs = as.total_count;
+    for (i = 0u; i < 4u; ++i) fxd_frame(&f);
+    lnv_tracking_allocator_stats(&f.tracker, &as);
+    LNV_CHECK_EQ_U64(as.total_count, allocs);
+    fxd_close(&f);
+}
+
+static void test_draw_filter(void)
+{
+    static FxDraw f;
+    LnvNode a, b, c;
+    LnvFilterOp grey = lnv_filter_saturate(0.0f), same = lnv_filter_noise(0.0f), glow;
+    LnvUiShadow s;
+    LnvValue v;
+    if (!fxd_open(&f)) return;
+
+    /* The whole subtree. 0.213 of red. */
+    a = fxd_box(&f, f.page, 20.0f, 20.0f, 40.0f, 40.0f, K_RED);
+    b = fxd_box(&f, a, 20.0f, 20.0f, 60.0f, 10.0f, K_GREEN);         /* reaches out of its parent */
+    c = fxd_box(&f, f.page, 0.0f, 0.0f, 10.0f, 10.0f, K_RED);
+    LNV_CHECK_OK(fxt_set_filters(f.ui, a, LNV_PROP_FILTER, &grey, 1u));
+    fxd_frame(&f);
+    FXD_PX(&f, 30, 30, 54, 54, 54, 1);
+    FXD_PX(&f, 50, 45, 182, 182, 182, 1);
+    FXD_PX(&f, 97, 45, 182, 182, 182, 1);                            /* the part outside is there too */
+    FXD_PX(&f, 5, 5, 255, 0, 0, 0);                                  /* a sibling is not */
+    LNV_CHECK_EQ_INT(f.st.layers, 1u);
+
+    /* The opacity is that of the whole picture: nothing shines through the child. */
+    LNV_CHECK_OK(fxt_set_filters(f.ui, a, LNV_PROP_FILTER, &grey, 1u));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, a, LNV_PROP_OPACITY, 0.5f));
+    fxd_frame(&f);
+    FXD_PX(&f, 30, 30, 27, 27, 27, 1);
+    FXD_PX(&f, 50, 45, 91, 91, 91, 1);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, a, LNV_PROP_OPACITY));
+
+    /* A child that has been moved away by its transform, and one that is clipped. */
+    v.type = LNV_VALUE_TRANSFORM;
+    v.u.transform = lnv_mat3_translate(0.0f, 45.0f);
+    LNV_CHECK_OK(lnv_node_set(f.ui, b, LNV_PROP_TRANSFORM, &v));
+    fxd_frame(&f);
+    FXD_PX(&f, 97, 90, 182, 182, 182, 1);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, b, LNV_PROP_TRANSFORM));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, a, LNV_PROP_CLIP, true));
+    fxd_frame(&f);
+    FXD_PX(&f, 97, 45, 0, 0, 0, 0);
+    FXD_PX(&f, 50, 45, 182, 182, 182, 1);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, a, LNV_PROP_CLIP));
+
+    /* A shadow far away belongs to the picture; so does what a filter inside carries outwards. */
+    s = fxt_hard(-20.0f, 40.0f, 0.0f, K_RED, 0u);
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, b, &s, 1u));                  /* 20..79 x 80..89 */
+    fxd_frame(&f);
+    FXD_PX(&f, 22, 85, 54, 54, 54, 1);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, b, LNV_PROP_BOX_SHADOW));
+    glow = lnv_filter_drop_shadow(lnv_vec2(-20.0f, 40.0f), 0.0f, K_RED);
+    LNV_CHECK_OK(fxt_set_filters(f.ui, b, LNV_PROP_FILTER, &glow, 1u));
+    fxd_frame(&f);
+    FXD_PX(&f, 22, 85, 54, 54, 54, 1);
+    LNV_CHECK_EQ_INT(f.st.layers, 2u);
+
+    /* A filter that changes nothing changes nothing. Values that no screen has room for lose no frame. */
+    LNV_CHECK_OK(lnv_node_clear(f.ui, b, LNV_PROP_FILTER));
+    LNV_CHECK_OK(fxt_set_filters(f.ui, a, LNV_PROP_FILTER, &same, 1u));
+    fxd_frame(&f);
+    FXD_PX(&f, 30, 30, 255, 0, 0, 0);
+    s = fxt_hard(3.0e38f, -3.0e38f, 3.0e38f, K_RED, 0u);
+    s.blur = 3.0e38f;
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, b, &s, 1u));
+    glow = lnv_filter_blur(3.0e38f);
+    LNV_CHECK_OK(fxt_set_filters(f.ui, c, LNV_PROP_FILTER, &glow, 1u));
+    fxd_frame(&f);
+    v.u.transform = lnv_mat3_scale(1.0e30f, 1.0e30f);
+    LNV_CHECK_OK(lnv_node_set(f.ui, b, LNV_PROP_TRANSFORM, &v));
+    fxd_frame(&f);
+    LNV_CHECK_EQ_INT(f.warnings, 0);
+    fxd_close(&f);
+}
+
+static void fxd_two_layers(LnvCanvas *c)
+{
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    lnv_canvas_push_layer(c, &l);
+    lnv_canvas_push_layer(c, &l);
+}
+
+static void test_draw_depth(void)
+{
+    static FxDraw f;
+    LnvFilterOp dim = lnv_filter_gain_offset(0.5f, 0.0f);
+    LnvNode n, parent;
+    LnvValue r;
+    uint32_t i;
+    if (!fxd_open(&f)) return;
+    parent = f.page;
+    for (i = 0u; i < 9u; ++i) {
+        n = fxd_box(&f, parent, 2.0f, 2.0f, 100.0f - 4.0f * (float)i, 80.0f - 4.0f * (float)i, K_WHITE);
+        LNV_CHECK_OK(fxt_set_filters(f.ui, n, LNV_PROP_FILTER, &dim, 1u));
+        parent = n;
+    }
+    /* Six halvings; the others are left out, the content is there, and it is said once. */
+    fxd_frame(&f);
+    fxd_frame(&f);
+    LNV_CHECK_EQ_INT(f.st.layers, 6u);
+    FXD_PX(&f, 3, 40, 128, 128, 128, 1);
+    FXD_PX(&f, 5, 40, 64, 64, 64, 1);
+    FXD_PX(&f, 40, 40, 4, 4, 4, 1);
+    LNV_CHECK_EQ_INT(f.warnings, 1);
+    LNV_CHECK(strstr(f.last, "`filter`") != NULL);
+
+    /* Layers of the application count, and so do round clips inside of each other: they need layers as well. */
+    f.before = fxd_two_layers;
+    f.before_pops = 2u;
+    fxd_frame(&f);
+    LNV_CHECK_EQ_INT(f.st.layers, 6u);
+    FXD_PX(&f, 40, 40, 16, 16, 16, 1);
+    memset(&r, 0, sizeof(r));
+    r.type = LNV_VALUE_CORNER_RADII;
+    r.u.radii = lnv_corner_radii(3.0f);
+    for (n = parent; n.id != 0u && n.id != f.page.id; n = lnv_node_parent(f.ui, n)) {
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, n, LNV_PROP_CLIP, true));
+        LNV_CHECK_OK(lnv_node_set(f.ui, n, LNV_PROP_CORNER_RADIUS, &r));
+    }
+    fxd_frame(&f);                       /* checks that nothing failed */
+    LNV_CHECK(f.px[(40u * FXD_W + 40u) * 4u] > 0u);
+    LNV_CHECK_EQ_INT(f.warnings, 1);
+    fxd_close(&f);
+}
+
+static void test_draw_backdrop(void)
+{
+    static FxDraw f;
+    LnvNode glass, inner;
+    LnvFilterOp blur = lnv_filter_blur(8.0f), grey = lnv_filter_saturate(0.0f), dim = lnv_filter_gain_offset(0.5f, 0.0f);
+    LnvValue v;
+    LnvColor8 surface;
+    const LnvTheme *th;
+    if (!fxd_open(&f)) return;
+    (void)fxd_box(&f, f.page, 0.0f, 0.0f, 64.0f, 96.0f, K_RED);
+    (void)fxd_box(&f, f.page, 64.0f, 0.0f, 64.0f, 96.0f, K_BLUE);
+    glass = fxd_box(&f, f.page, 34.0f, 20.0f, 60.0f, 50.0f, lnv_color8(255u, 255u, 255u, 128u));
+    LNV_CHECK_OK(fxt_set_filters(f.ui, glass, LNV_PROP_BACKDROP_FILTER, &blur, 1u));
+    fxd_frame(&f);
+    /* The edge between the two is soft behind the glass, and the background lies over it. */
+    FXD_PX(&f, 64, 45, 191, 128, 191, 6);
+    FXD_PX(&f, 64, 80, 0, 0, 255, 0);
+    LNV_CHECK_EQ_INT(f.st.layers, 0u);
+    LNV_CHECK(f.st.filter_passes > 0u);
+
+    /* Less transparency: an opaque ground of color.surface below the background, no passes at all. */
+    LNV_CHECK(!lnv_ui_reduced_transparency(f.ui));
+    LNV_CHECK_OK(lnv_ui_set_reduced_transparency(f.ui, true));
+    LNV_CHECK(lnv_ui_reduced_transparency(f.ui));
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    v = lnv_value_brush(lnv_paint_solid(lnv_color8(0u, 0u, 0u, 128u)));
+    LNV_CHECK_OK(lnv_node_set(f.ui, glass, LNV_PROP_BACKGROUND, &v));
+    th = lnv_uistyle_effective_theme_ext_(f.ui, lnv_ui_get_node_(f.ui, glass));
+    LNV_CHECK_OK(lnv_theme_token(th, "color.surface", &v));
+    surface = v.u.color;
+    fxd_frame(&f);
+    FXD_PX(&f, 40, 45, surface.r * 127 / 255, surface.g * 127 / 255, surface.b * 127 / 255, 1);
+    FXD_PX(&f, 90, 45, surface.r * 127 / 255, surface.g * 127 / 255, surface.b * 127 / 255, 1);
+    LNV_CHECK_EQ_INT(f.st.filter_passes, 0u);
+    LNV_CHECK_OK(lnv_ui_set_reduced_transparency(f.ui, true));       /* nothing new */
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    LNV_CHECK_OK(lnv_ui_set_reduced_transparency(f.ui, false));
+    LNV_CHECK_EQ_INT(lnv_ui_set_reduced_transparency(NULL, true), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(!lnv_ui_reduced_transparency(NULL));
+
+    /* Inside of a node with a filter, glass sees only that node. */
+    v = lnv_value_brush(lnv_paint_solid(K_CLEAR));
+    LNV_CHECK_OK(lnv_node_set(f.ui, glass, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK_OK(fxt_set_filters(f.ui, glass, LNV_PROP_BACKDROP_FILTER, NULL, 0u));
+    LNV_CHECK_OK(fxt_set_filters(f.ui, glass, LNV_PROP_FILTER, &dim, 1u));
+    inner = fxd_box(&f, glass, 0.0f, 0.0f, 20.0f, 20.0f, K_CLEAR);
+    LNV_CHECK_OK(fxt_set_filters(f.ui, inner, LNV_PROP_BACKDROP_FILTER, &grey, 1u));
+    fxd_frame(&f);
+    FXD_PX(&f, 44, 30, 255, 0, 0, 0);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, glass, LNV_PROP_FILTER));
+    fxd_frame(&f);
+    FXD_PX(&f, 44, 30, 54, 54, 54, 1);
+    fxd_close(&f);
+}
+
+/* A look-up texture is checked with the device that the UI draws with. */
+static void test_draw_lut(void)
+{
+    static FxDraw f;
+    static const unsigned char texels[2][4] = {{255u, 255u, 255u, 0u}, {0u, 0u, 0u, 255u}};   /* negative; alpha stays */
+    LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
+    LnvGpuTextureData init;
+    LnvGpuTexture lut = {0u};
+    LnvFilterOp op;
+    LnvNode a;
+    if (!fxd_open(&f)) return;
+    a = fxd_box(&f, f.page, 20.0f, 20.0f, 40.0f, 40.0f, K_RED);
+    td.width = 2u;
+    td.height = 1u;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED;
+    memset(&init, 0, sizeof(init));
+    init.data = texels;
+    init.row_pitch = 8u;
+    LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &td, &init, &lut));
+    op = lnv_filter_color_lut(f.tex, LNV_FILTER_LUT_CURVES);                 /* not SAMPLED */
+    LNV_CHECK_EQ_INT(fxt_set_filters(f.ui, a, LNV_PROP_FILTER, &op, 1u), LNV_ERR_INVALID_ARGUMENT);
+    op = lnv_filter_color_lut(lut, LNV_FILTER_LUT_CURVES);
+    LNV_CHECK_OK(fxt_set_filters(f.ui, a, LNV_PROP_FILTER, &op, 1u));
+    fxd_frame(&f);
+    FXD_PX(&f, 40, 40, 0, 255, 255, 1);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, a, LNV_PROP_FILTER));
+    lnv_gpu_texture_destroy(f.dev, lut);
+    LNV_CHECK(fxt_set_filters(f.ui, a, LNV_PROP_FILTER, &op, 1u) != LNV_OK);
+    fxd_frame(&f);
+    FXD_PX(&f, 40, 40, 255, 0, 0, 0);
+    fxd_close(&f);
+}
+
+LNV_TEST_SUITE(ui_effects) = {
+    {"ui.effects.values", test_values},
+    {"ui.effects.value_errors", test_value_errors},
+    {"ui.effects.oom", test_oom},
+    {"ui.effects.hot_flags", test_hot_flags},
+    {"ui.effects.custom_widget", test_custom_widget},
+    {"ui.effects.draw_order", test_draw_order},
+    {"ui.effects.draw_unused", test_draw_unused},
+    {"ui.effects.draw_filter", test_draw_filter},
+    {"ui.effects.draw_depth", test_draw_depth},
+    {"ui.effects.draw_backdrop", test_draw_backdrop},
+    {"ui.effects.draw_lut", test_draw_lut},
+};
+LNV_TEST_SUITE_COUNT(ui_effects);

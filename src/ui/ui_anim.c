@@ -533,7 +533,7 @@ LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, const Lnv
     if (pe == NULL || (pe->flags & LNV_PROP_ANIMATABLE) == 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_animate_to: property %u is not animatable", (unsigned)prop);
     }
-    r = lnv_uival_validate_(pe, to);
+    r = lnv_uival_validate_(ui, pe, to);
     if (r != LNV_OK) return lnv_ui_fail_(ui, r, "lnv_node_animate_to: invalid target value");
 
     r = lnv_node_get(ui, node, prop, &cur);

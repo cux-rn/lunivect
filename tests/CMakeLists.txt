@@ -964,6 +964,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_layout.c
         ui/test_ui_events.c
         ui/test_ui_scroll.c
+        ui/test_ui_effects.c
         ui/test_ui_extra.c
         ui/test_ui_semantics_ex.c
         ui/test_ui_viewports.c
@@ -1017,6 +1018,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.viewports PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.matrix COMMAND lnv_ui_tests ui.matrix.)
     set_tests_properties(ui.matrix PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.effects COMMAND lnv_ui_tests ui.effects.)
+    set_tests_properties(ui.effects PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.text COMMAND lnv_ui_tests ui.text.)
     set_tests_properties(ui.text PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()

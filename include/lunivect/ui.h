@@ -154,6 +154,8 @@ typedef uint32_t LnvValueType;
 #define LNV_VALUE_NODE 18u
 #define LNV_VALUE_COMMAND 19u
 #define LNV_VALUE_TRACKS 20u        /* grid track list */
+#define LNV_VALUE_SHADOWS 21u       /* list of LnvUiShadow */
+#define LNV_VALUE_FILTERS 22u       /* list of LnvFilterOp (render2d.h) */
 
 typedef uint32_t LnvLengthUnit;
 #define LNV_UNIT_DP 0u              /* DIP (default) */
@@ -177,6 +179,18 @@ typedef struct LnvGridTrack {
     float min_size, max_size;         /* DIP; 0 and INFINITY = unconstrained */
     const char *shared_group;         /* tracks with the same group get the same size across grids; NULL = none */
 } LnvGridTrack;
+
+#define LNV_UI_MAX_SHADOWS 8u
+#define LNV_UI_SHADOW_INSET 0x1u    /* inside the border box, over the background and under the border */
+
+/** One shadow of a control. Array element, so without a `size`. @stability experimental */
+typedef struct LnvUiShadow {
+    LnvVec2 offset;                 /* DIP */
+    float blur;                     /* as in LnvBoxShadow: CSS blur radius in DIP, sigma = blur / 2, >= 0 */
+    float spread;                   /* DIP; grows the shape, negative shrinks it; for INSET it narrows the opening */
+    LnvColor8 color;
+    uint32_t flags;                 /* LNV_UI_SHADOW_INSET */
+} LnvUiShadow;
 
 typedef struct LnvValue {
     LnvValueType type;
@@ -205,6 +219,14 @@ typedef struct LnvValue {
             const LnvGridTrack *items;
             uint32_t count;
         } tracks;
+        struct {
+            const LnvUiShadow *items;   /* the first one lies on top, as in CSS; @stability experimental */
+            uint32_t count;             /* 0..LNV_UI_MAX_SHADOWS */
+        } shadows;
+        struct {
+            const LnvFilterOp *items;   /* applied in order; @stability experimental */
+            uint32_t count;             /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
+        } filters;
     } u;
 } LnvValue;
 
@@ -306,6 +328,25 @@ LNV_INLINE LnvValue lnv_value_brush(LnvPaint brush)
     LnvValue out;
     out.type = LNV_VALUE_BRUSH;
     out.u.brush = brush;
+    return out;
+}
+/** Shadows of a control, copied by lnv_node_set; count 0 = none. @stability experimental */
+LNV_INLINE LnvValue lnv_value_shadows(const LnvUiShadow *items, uint32_t count)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_SHADOWS;
+    out.u.shadows.items = items;
+    out.u.shadows.count = count;
+    return out;
+}
+/** Filters of a node or of what is behind it, copied by lnv_node_set; count 0 = none. The texture of a
+ * LNV_FILTER_COLOR_LUT is borrowed: keep it until the value has changed or the node is gone. @stability experimental */
+LNV_INLINE LnvValue lnv_value_filters(const LnvFilterOp *items, uint32_t count)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_FILTERS;
+    out.u.filters.items = items;
+    out.u.filters.count = count;
     return out;
 }
 
@@ -1617,6 +1658,24 @@ LNV_API LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme);
  * @stability stable
  */
 LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme);
+
+/**
+ * Tell the UI that the user wants less transparency: controls with a `backdropFilter` get an opaque ground instead
+ * (RFC-0029 §6.4.8). lnv_app does this by itself.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_set_reduced_transparency(LnvUi *ui, bool reduced);
+/**
+ * Whether lnv_ui_set_reduced_transparency has turned that on.
+ * @return The state; false for NULL.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API bool lnv_ui_reduced_transparency(const LnvUi *ui);
 
 /* ==== Events, Hit-Testing, Capture, Focus, Gestures & Commands (RFC-0011 §2, §6.2, §7) ======= */
 

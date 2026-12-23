@@ -56,6 +56,27 @@ static inline LnvValue lnv_mval_easing_bezier_(float x1, float y1, float x2, flo
 static inline LnvValue lnv_mval_tracks_(const LnvGridTrack *arr, uint32_t cnt) {
     LnvValue r = {}; r.type = LNV_VALUE_TRACKS; r.u.tracks.items = arr; r.u.tracks.count = cnt; return r;
 }
+static inline LnvValue lnv_mval_shadows_(const LnvUiShadow *arr, uint32_t cnt) {
+    LnvValue r = {}; r.type = LNV_VALUE_SHADOWS; r.u.shadows.items = arr; r.u.shadows.count = cnt; return r;
+}
+static inline LnvValue lnv_mval_filters_(const LnvFilterOp *arr, uint32_t cnt) {
+    LnvValue r = {}; r.type = LNV_VALUE_FILTERS; r.u.filters.items = arr; r.u.filters.count = cnt; return r;
+}
+static inline LnvFilterOp lnv_mflt_blur_(float s) {
+    LnvFilterOp r = {}; r.kind = LNV_FILTER_GAUSSIAN_BLUR; r.u.blur = { s, s, LNV_FILTER_TILE_DECAL }; return r;
+}
+static inline LnvFilterOp lnv_mflt_shadow_(LnvFilterKind k, float x, float y, float s, float sp, uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca, float in) {
+    LnvFilterOp r = {}; r.kind = k; r.u.shadow = { { x, y }, s, sp, { cr, cg, cb, ca }, in, 0u }; return r;
+}
+static inline LnvFilterOp lnv_mflt_matrix_(LnvFilterColorMatrix m) {
+    LnvFilterOp r = {}; r.kind = LNV_FILTER_COLOR_MATRIX; r.u.matrix = m; return r;
+}
+static inline LnvFilterOp lnv_mflt_outline_(float o, float i, uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca) {
+    LnvFilterOp r = {}; r.kind = LNV_FILTER_OUTLINE; r.u.outline = { o, i, { cr, cg, cb, ca }, 0u }; return r;
+}
+static inline LnvFilterOp lnv_mflt_noise_(float a, float s, uint32_t seed, uint32_t fl) {
+    LnvFilterOp r = {}; r.kind = LNV_FILTER_NOISE; r.u.noise = { a, s, seed, fl }; return r;
+}
 #define LNV_VAL_NONE_(t_) lnv_mval_none_(t_)
 #define LNV_VAL_BOOL_(v_) lnv_mval_bool_(v_)
 #define LNV_VAL_INT32_(v_) lnv_mval_int32_(v_)
@@ -76,6 +97,13 @@ static inline LnvValue lnv_mval_tracks_(const LnvGridTrack *arr, uint32_t cnt) {
 #define LNV_VAL_EASING_PRESET_(p_) lnv_mval_easing_preset_(p_)
 #define LNV_VAL_EASING_BEZIER_(x1_, y1_, x2_, y2_) lnv_mval_easing_bezier_((x1_), (y1_), (x2_), (y2_))
 #define LNV_VAL_TRACKS_(arr_, cnt_) lnv_mval_tracks_((arr_), (cnt_))
+#define LNV_VAL_SHADOWS_(arr_, cnt_) lnv_mval_shadows_((arr_), (cnt_))
+#define LNV_VAL_FILTERS_(arr_, cnt_) lnv_mval_filters_((arr_), (cnt_))
+#define LNV_FLT_BLUR_(s_) lnv_mflt_blur_(s_)
+#define LNV_FLT_SHADOW_(k_, x_, y_, s_, sp_, r_, g_, b_, a_, in_) lnv_mflt_shadow_((k_), (x_), (y_), (s_), (sp_), (r_), (g_), (b_), (a_), (in_))
+#define LNV_FLT_MATRIX_(...) lnv_mflt_matrix_(LnvFilterColorMatrix{ { __VA_ARGS__ } })
+#define LNV_FLT_OUTLINE_(o_, i_, r_, g_, b_, a_) lnv_mflt_outline_((o_), (i_), (r_), (g_), (b_), (a_))
+#define LNV_FLT_NOISE_(a_, s_, seed_, f_) lnv_mflt_noise_((a_), (s_), (seed_), (f_))
 #else
 #define LNV_VAL_NONE_(t_) { (t_), { false } }
 #define LNV_VAL_BOOL_(v_) { LNV_VALUE_BOOL, { .b = (v_) } }
@@ -102,6 +130,15 @@ static inline LnvValue lnv_mval_tracks_(const LnvGridTrack *arr, uint32_t cnt) {
 #define LNV_VAL_EASING_BEZIER_(x1_, y1_, x2_, y2_) \
     { LNV_VALUE_EASING, { .easing = { LNV_EASE_CUBIC_BEZIER, (x1_), (y1_), (x2_), (y2_), 0u, LNV_STEP_JUMP_END } } }
 #define LNV_VAL_TRACKS_(arr_, cnt_) { LNV_VALUE_TRACKS, { .tracks = { (arr_), (cnt_) } } }
+#define LNV_VAL_SHADOWS_(arr_, cnt_) { LNV_VALUE_SHADOWS, { .shadows = { (arr_), (cnt_) } } }
+#define LNV_VAL_FILTERS_(arr_, cnt_) { LNV_VALUE_FILTERS, { .filters = { (arr_), (cnt_) } } }
+#define LNV_FLT_BLUR_(s_) { LNV_FILTER_GAUSSIAN_BLUR, 0u, { .blur = { (s_), (s_), LNV_FILTER_TILE_DECAL } } }
+#define LNV_FLT_SHADOW_(k_, x_, y_, s_, sp_, r_, g_, b_, a_, in_) \
+    { (k_), 0u, { .shadow = { { (x_), (y_) }, (s_), (sp_), { (r_), (g_), (b_), (a_) }, (in_), 0u } } }
+#define LNV_FLT_MATRIX_(...) { LNV_FILTER_COLOR_MATRIX, 0u, { .matrix = { { __VA_ARGS__ } } } }
+#define LNV_FLT_OUTLINE_(o_, i_, r_, g_, b_, a_) \
+    { LNV_FILTER_OUTLINE, 0u, { .outline = { (o_), (i_), { (r_), (g_), (b_), (a_) }, 0u } } }
+#define LNV_FLT_NOISE_(a_, s_, seed_, f_) { LNV_FILTER_NOISE, 0u, { .noise = { (a_), (s_), (seed_), (f_) } } }
 #endif
 #endif /* LNV_META_VAL_HELPERS_DEFINED */
 
@@ -129,6 +166,7 @@ static const LnvPropertyDesc lnv_meta_node_props_[] = {
     { "opacity", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_FLOAT_(1.0f), NULL, 0u, 0.0f, 1.0f },
     { "transform", LNV_VALUE_TRANSFORM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_XFORM_(1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "transformOrigin", LNV_VALUE_POINT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_POINT_(0.5f, 0.5f), NULL, 0u, -INFINITY, INFINITY },
+    { "filter", LNV_VALUE_FILTERS, LNV_PROP_AFFECTS_RENDER | LNV_PROP_ANIMATABLE, LNV_VAL_FILTERS_(NULL, 0u), NULL, 0u, -INFINITY, INFINITY },
     { "enabled", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
     { "hitTestVisible", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
     { "focusable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
@@ -145,7 +183,7 @@ const LnvWidgetClassDesc lnv_meta_widget_node_ = {
     "Node",
     NULL,
     LNV_CONTENT_NONE,
-    lnv_meta_node_props_, 27u,
+    lnv_meta_node_props_, 28u,
     NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_GENERIC,
@@ -161,6 +199,8 @@ static const LnvPropertyDesc lnv_meta_control_props_[] = {
     { "borderBrush", LNV_VALUE_BRUSH, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BRUSH_SOLID_(0u, 0u, 0u, 0u), NULL, 0u, -INFINITY, INFINITY },
     { "borderThickness", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "cornerRadius", LNV_VALUE_CORNER_RADII, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_RADII_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
+    { "boxShadow", LNV_VALUE_SHADOWS, LNV_PROP_AFFECTS_RENDER | LNV_PROP_ANIMATABLE, LNV_VAL_SHADOWS_(NULL, 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "backdropFilter", LNV_VALUE_FILTERS, LNV_PROP_AFFECTS_RENDER | LNV_PROP_ANIMATABLE, LNV_VAL_FILTERS_(NULL, 0u), NULL, 0u, -INFINITY, INFINITY },
     { "foreground", LNV_VALUE_COLOR, LNV_PROP_AFFECTS_RENDER | LNV_PROP_INHERITS | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_COLOR_(26u, 29u, 33u, 255u), NULL, 0u, -INFINITY, INFINITY },
     { "fontFamily", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_INHERITS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "fontSize", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_INHERITS | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_FLOAT_(14.0f), NULL, 0u, 1.0f, 512.0f },
@@ -176,7 +216,7 @@ const LnvWidgetClassDesc lnv_meta_widget_control_ = {
     "Control",
     "Node",
     LNV_CONTENT_NONE,
-    lnv_meta_control_props_, 14u,
+    lnv_meta_control_props_, 16u,
     NULL, 0u,
     0u,
     LNV_ROLE_GENERIC,

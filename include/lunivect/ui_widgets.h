@@ -222,6 +222,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FONT_FEATURES 156u /* String · Control */
 #define LNV_PROP_LETTER_SPACING 157u /* Float · Control */
 #define LNV_PROP_MIN_FONT_SIZE 158u /* Float · Text */
+#define LNV_PROP_BACKDROP_FILTER 159u /* Filters · Control */
+#define LNV_PROP_BOX_SHADOW 160u /* Shadows · Control */
+#define LNV_PROP_FILTER 161u /* Filters · Node */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */

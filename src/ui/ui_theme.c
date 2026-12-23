@@ -27,6 +27,8 @@ typedef struct LnvThemeOwnedVal_ {
     LnvGridTrack *tracks;
     char **track_groups;
     uint32_t track_count;
+    void *list;                  /* LnvUiShadow or LnvFilterOp, val.u.*.count of them */
+    size_t list_bytes;
 } LnvThemeOwnedVal_;
 
 typedef struct LnvThemeOwnedToken_ {
@@ -196,6 +198,11 @@ static void lnv_theme_val_free_(const LnvAllocator *alloc, LnvThemeOwnedVal_ *ov
         ov->tracks = NULL;
     }
     ov->track_count = 0u;
+    if (ov->list != NULL) {
+        lnv_free(alloc, ov->list, ov->list_bytes, LNV_ALIGNOF(LnvFilterOp));
+        ov->list = NULL;
+        ov->list_bytes = 0u;
+    }
     memset(&ov->val, 0, sizeof(ov->val));
 }
 
@@ -267,6 +274,18 @@ static LnvResult lnv_theme_val_copy_(const LnvAllocator *alloc, const LnvValue *
         } else {
             dst->val.u.tracks.items = NULL;
         }
+    } else if (src->type == LNV_VALUE_SHADOWS || src->type == LNV_VALUE_FILTERS) {   /* checked: the counts are small */
+        bool shadows = src->type == LNV_VALUE_SHADOWS;
+        const void *items = shadows ? (const void *)src->u.shadows.items : (const void *)src->u.filters.items;
+        dst->list_bytes = shadows ? (size_t)src->u.shadows.count * sizeof(LnvUiShadow)
+                                  : (size_t)src->u.filters.count * sizeof(LnvFilterOp);
+        if (dst->list_bytes > 0u) {
+            dst->list = lnv_alloc(alloc, dst->list_bytes, LNV_ALIGNOF(LnvFilterOp));
+            if (dst->list == NULL) return LNV_ERR_OUT_OF_MEMORY;
+            memcpy(dst->list, items, dst->list_bytes);
+        }
+        if (shadows) dst->val.u.shadows.items = (const LnvUiShadow *)dst->list;
+        else dst->val.u.filters.items = (const LnvFilterOp *)dst->list;
     }
     return LNV_OK;
 }
@@ -1068,7 +1087,7 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
                         if (pe->type == LNV_VALUE_BRUSH && raw.type == LNV_VALUE_COLOR) {
                             raw = lnv_theme_make_brush_(lnv_paint_solid(raw.u.color));
                         }
-                        if (lnv_uival_validate_(pe, &raw) != LNV_OK) {
+                        if (lnv_uival_validate_(ui, pe, &raw) != LNV_OK) {
                             lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_WARN, "ui", NULL, 0,
                                           "style setter for '%s' has mismatched/invalid value; skipped", ss->property);
                             continue;

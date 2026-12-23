@@ -9,12 +9,12 @@
 
 const char *lnvl_vtype_name(uint32_t vtype)
 {
-    static const char *const K_NAMES[21] = {
+    static const char *const K_NAMES[23] = {
         "None", "Bool", "Int32", "Float", "Length", "Color", "String", "Enum", "Flags",
         "Thickness", "CornerRadii", "Size", "Point", "Transform2D", "ImageRef", "Brush",
-        "Duration", "Easing", "NodeRef", "CommandRef", "Tracks"
+        "Duration", "Easing", "NodeRef", "CommandRef", "Tracks", "Shadows", "Filters"
     };
-    return vtype <= 20u ? K_NAMES[vtype] : "Unknown";
+    return vtype <= 22u ? K_NAMES[vtype] : "Unknown";
 }
 
 static bool ascii_ieq_(const char *a, size_t alen, const char *b)
@@ -54,6 +54,8 @@ uint32_t lnvl_vtype_from_name(const char *name, size_t len)
     if (ascii_ieq_(name, len, "NodeRef") || ascii_ieq_(name, len, "Node")) return LNVL_VTYPE_NODE;
     if (ascii_ieq_(name, len, "CommandRef") || ascii_ieq_(name, len, "Command")) return LNVL_VTYPE_COMMAND;
     if (ascii_ieq_(name, len, "Tracks")) return LNVL_VTYPE_TRACKS;
+    if (ascii_ieq_(name, len, "Shadows")) return LNVL_VTYPE_SHADOWS;
+    if (ascii_ieq_(name, len, "Filters")) return LNVL_VTYPE_FILTERS;
     return LNVL_VTYPE_NONE;
 }
 

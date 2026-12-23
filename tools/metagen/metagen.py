@@ -25,6 +25,7 @@ import json
 import math
 import pathlib
 import re
+import struct
 import sys
 
 try:
@@ -42,7 +43,7 @@ class MetagenError(Exception):
 
 
 ANIMATABLE_TYPES = frozenset({
-    "Float", "Color", "Length", "Thickness", "CornerRadii", "Size", "Point", "Transform2D",
+    "Float", "Color", "Length", "Thickness", "CornerRadii", "Size", "Point", "Transform2D", "Shadows", "Filters",
 })
 NUMERIC_TYPES = frozenset({"Int32", "Float"})
 REF_TYPES = frozenset({"ImageRef", "NodeRef", "CommandRef"})
@@ -91,6 +92,8 @@ VALUE_TYPE_C = {
     "NodeRef": "LNV_VALUE_NODE",
     "CommandRef": "LNV_VALUE_COMMAND",
     "Tracks": "LNV_VALUE_TRACKS",
+    "Shadows": "LNV_VALUE_SHADOWS",
+    "Filters": "LNV_VALUE_FILTERS",
 }
 
 CONTENT_C = {
@@ -311,6 +314,109 @@ def parse_tracks(v, ctx):
     return out
 
 
+def _f32(v):
+    return struct.unpack("<f", struct.pack("<f", v))[0]
+
+
+def _list_item(item, ctx, spec):
+    """Read one object of a Shadows/Filters list. `spec` maps a key to (kind, default); default None = required.
+    Kinds: num, pos (>= 0), unit (0..1), u32, bool, color."""
+    out = {}
+    for key in item:
+        if key != "type" and key not in spec:
+            raise MetagenError(f"{ctx}: unknown key '{key}'")
+    for key, (kind, default) in spec.items():
+        if key not in item:
+            if default is None:
+                raise MetagenError(f"{ctx}: '{key}' is required")
+            out[key] = default
+            continue
+        v = item[key]
+        if kind == "bool":
+            ok = isinstance(v, bool)
+        elif kind == "u32":
+            ok = isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 0xFFFFFFFF
+        elif kind == "color":
+            v, ok = parse_color(v, f"{ctx}.{key}"), True
+        else:
+            ok = is_num(v) and abs(float(v)) <= 3.4e38 and not (kind in ("pos", "unit") and v < 0) \
+                 and not (kind == "unit" and v > 1)
+            v = float(v) if ok else v
+        if not ok:
+            raise MetagenError(f"{ctx}: invalid value {v!r} for '{key}'")
+        out[key] = v
+    return out
+
+
+SHADOW_KEYS = {
+    "x": ("num", 0.0), "y": ("num", 0.0), "blur": ("pos", 0.0), "spread": ("num", 0.0),
+    "color": ("color", None), "inset": ("bool", False),
+}
+_FILTER_SHADOW_KEYS = {
+    "x": ("num", 0.0), "y": ("num", 0.0), "sigma": ("pos", 0.0), "spread": ("num", 0.0),
+    "color": ("color", None), "intensity": ("pos", 1.0),
+}
+FILTER_KEYS = {
+    "blur": {"sigma": ("pos", None)},
+    "saturate": {"amount": ("pos", None)},
+    "brightness": {"amount": ("pos", None)},
+    "contrast": {"amount": ("pos", None)},
+    "matrix": {},
+    "dropShadow": _FILTER_SHADOW_KEYS,
+    "innerShadow": _FILTER_SHADOW_KEYS,
+    "outline": {"outer": ("pos", 0.0), "inner": ("pos", 0.0), "color": ("color", None)},
+    "noise": {"amount": ("unit", None), "size": ("pos", 1.0), "seed": ("u32", 0), "color": ("bool", False)},
+}
+MAX_SHADOWS = 8
+MAX_FILTERS = 16
+
+
+def parse_shadows(v, ctx):
+    """[{x, y, blur, spread, color, inset}, ...]: the first one lies on top (RFC-0029 §6.4.6)."""
+    if not isinstance(v, list) or len(v) > MAX_SHADOWS or not all(isinstance(s, dict) for s in v):
+        raise MetagenError(f"{ctx}: Shadows must be a list of at most {MAX_SHADOWS} objects")
+    if any("type" in s for s in v):
+        raise MetagenError(f"{ctx}: unknown key 'type'")
+    return [_list_item(s, f"{ctx}[{i}]", SHADOW_KEYS) for i, s in enumerate(v)]
+
+
+def parse_filters(v, ctx):
+    """[{type, ...}, ...], applied in order (RFC-0029 §6.4.6)."""
+    if not isinstance(v, list) or len(v) > MAX_FILTERS or not all(isinstance(f, dict) for f in v):
+        raise MetagenError(f"{ctx}: Filters must be a list of at most {MAX_FILTERS} objects")
+    out = []
+    for i, f in enumerate(v):
+        kind = f.get("type")
+        fctx = f"{ctx}[{i}]"
+        if not isinstance(kind, str) or kind not in FILTER_KEYS:
+            raise MetagenError(f"{fctx}: unknown filter type {kind!r}")
+        if kind == "matrix":
+            m = f.get("m")
+            if set(f) != {"type", "m"} or not isinstance(m, list) or len(m) != 20 or not all(is_num(x) for x in m):
+                raise MetagenError(f"{fctx}: matrix needs 'm', a list of 20 numbers")
+            out.append(("matrix", {"m": [_f32(x) for x in m]}))
+            continue
+        item = _list_item(f, fctx, FILTER_KEYS[kind])
+        if kind in ("saturate", "brightness", "contrast"):
+            # lnv_filter_saturate and lnv_filter_gain_offset, in the same single precision steps
+            a = _f32(item["amount"])
+            m = [0.0] * 20
+            m[18] = 1.0
+            for c in range(3):
+                if kind == "saturate":
+                    rest = _f32(1.0 - a)
+                    for k, w in enumerate((0.213, 0.715, 0.072)):
+                        m[c * 5 + k] = _f32(_f32(w) * rest)
+                    m[c * 5 + c] = _f32(m[c * 5 + c] + a)
+                else:
+                    m[c * 5 + c] = a
+                    m[c * 5 + 4] = _f32(0.5 - _f32(0.5 * a)) if kind == "contrast" else 0.0
+            out.append(("matrix", {"m": m}))
+        else:
+            out.append((kind, item))
+    return out
+
+
 def validate_literal(ptype, value, ctx, values=None, min_v=None, max_v=None):
     """Validate and parse a typed literal per RFC-0011 §13.2."""
     if ptype == "Bool":
@@ -379,6 +485,10 @@ def validate_literal(ptype, value, ctx, values=None, min_v=None, max_v=None):
         return parse_easing(value, ctx)
     if ptype == "Tracks":
         return parse_tracks(value, ctx)
+    if ptype == "Shadows":
+        return parse_shadows(value, ctx)
+    if ptype == "Filters":
+        return parse_filters(value, ctx)
     raise MetagenError(f"{ctx}: unknown property type {ptype!r}")
 
 
@@ -924,7 +1034,48 @@ def c_float(v):
     return f"{fv:.6g}f"
 
 
-def c_value_expr(ptype, parsed, str_raw=None, tracks_sym=None, stops_sym=None):
+def c_list_decl(ptype, parsed, sym):
+    """The static array behind a Shadows/Filters value, or None if it needs none."""
+    if ptype not in ("Shadows", "Filters") or not parsed:
+        return None
+
+    def num(v):
+        return f"{float(v):.9g}" + ("f" if any(ch in f"{float(v):.9g}" for ch in ".e") else ".0f")
+
+    def rgba(c):
+        return ", ".join(f"{x}u" for x in c)
+
+    items = []
+    for it in parsed:
+        if ptype == "Shadows":
+            items.append(
+                f"{{ {{ {num(it['x'])}, {num(it['y'])} }}, {num(it['blur'])}, {num(it['spread'])}, "
+                f"{{ {rgba(it['color'])} }}, {'LNV_UI_SHADOW_INSET' if it['inset'] else '0u'} }}"
+            )
+            continue
+        kind, a = it
+        if kind == "blur":
+            items.append(f"LNV_FLT_BLUR_({num(a['sigma'])})")
+        elif kind == "matrix":
+            items.append("LNV_FLT_MATRIX_(" + ", ".join(num(x) for x in a["m"]) + ")")
+        elif kind in ("dropShadow", "innerShadow"):
+            ck = "LNV_FILTER_DROP_SHADOW" if kind == "dropShadow" else "LNV_FILTER_INNER_SHADOW"
+            items.append(
+                f"LNV_FLT_SHADOW_({ck}, {num(a['x'])}, {num(a['y'])}, {num(a['sigma'])}, {num(a['spread'])}, "
+                f"{rgba(a['color'])}, {num(a['intensity'])})"
+            )
+        elif kind == "outline":
+            items.append(f"LNV_FLT_OUTLINE_({num(a['outer'])}, {num(a['inner'])}, {rgba(a['color'])})")
+        else:
+            items.append(
+                f"LNV_FLT_NOISE_({num(a['amount'])}, {num(a['size'])}, {a['seed']}u, "
+                f"{'LNV_FILTER_NOISE_COLOR' if a['color'] else '0u'})"
+            )
+    ctype = "LnvUiShadow" if ptype == "Shadows" else "LnvFilterOp"
+    return f"static const {ctype} {sym}[] = {{\n    " + ",\n    ".join(items) + "\n};"
+
+
+def c_value_expr(ptype, parsed, str_raw=None, tracks_sym=None, stops_sym=None, list_sym=None):
     """Render a C17/C++17-compatible LnvValue initializer expression via helper macros."""
     if ptype == "Bool":
         return f"LNV_VAL_BOOL_({'true' if parsed else 'false'})"
@@ -974,6 +1125,8 @@ def c_value_expr(ptype, parsed, str_raw=None, tracks_sym=None, stops_sym=None):
         return f"LNV_VAL_EASING_BEZIER_({c_float(x1)}, {c_float(y1)}, {c_float(x2)}, {c_float(y2)})"
     if ptype == "Tracks":
         return f"LNV_VAL_TRACKS_({tracks_sym}, {len(parsed)}u)"
+    if ptype in ("Shadows", "Filters"):
+        return f"LNV_VAL_{ptype.upper()}_({list_sym if parsed else 'NULL'}, {len(parsed)}u)"
     raise MetagenError(f"cannot emit C value for {ptype}")
 
 
@@ -1023,6 +1176,27 @@ static inline LnvValue lnv_mval_easing_bezier_(float x1, float y1, float x2, flo
 static inline LnvValue lnv_mval_tracks_(const LnvGridTrack *arr, uint32_t cnt) {
     LnvValue r = {}; r.type = LNV_VALUE_TRACKS; r.u.tracks.items = arr; r.u.tracks.count = cnt; return r;
 }
+static inline LnvValue lnv_mval_shadows_(const LnvUiShadow *arr, uint32_t cnt) {
+    LnvValue r = {}; r.type = LNV_VALUE_SHADOWS; r.u.shadows.items = arr; r.u.shadows.count = cnt; return r;
+}
+static inline LnvValue lnv_mval_filters_(const LnvFilterOp *arr, uint32_t cnt) {
+    LnvValue r = {}; r.type = LNV_VALUE_FILTERS; r.u.filters.items = arr; r.u.filters.count = cnt; return r;
+}
+static inline LnvFilterOp lnv_mflt_blur_(float s) {
+    LnvFilterOp r = {}; r.kind = LNV_FILTER_GAUSSIAN_BLUR; r.u.blur = { s, s, LNV_FILTER_TILE_DECAL }; return r;
+}
+static inline LnvFilterOp lnv_mflt_shadow_(LnvFilterKind k, float x, float y, float s, float sp, uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca, float in) {
+    LnvFilterOp r = {}; r.kind = k; r.u.shadow = { { x, y }, s, sp, { cr, cg, cb, ca }, in, 0u }; return r;
+}
+static inline LnvFilterOp lnv_mflt_matrix_(LnvFilterColorMatrix m) {
+    LnvFilterOp r = {}; r.kind = LNV_FILTER_COLOR_MATRIX; r.u.matrix = m; return r;
+}
+static inline LnvFilterOp lnv_mflt_outline_(float o, float i, uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca) {
+    LnvFilterOp r = {}; r.kind = LNV_FILTER_OUTLINE; r.u.outline = { o, i, { cr, cg, cb, ca }, 0u }; return r;
+}
+static inline LnvFilterOp lnv_mflt_noise_(float a, float s, uint32_t seed, uint32_t fl) {
+    LnvFilterOp r = {}; r.kind = LNV_FILTER_NOISE; r.u.noise = { a, s, seed, fl }; return r;
+}
 #define LNV_VAL_NONE_(t_) lnv_mval_none_(t_)
 #define LNV_VAL_BOOL_(v_) lnv_mval_bool_(v_)
 #define LNV_VAL_INT32_(v_) lnv_mval_int32_(v_)
@@ -1043,6 +1217,13 @@ static inline LnvValue lnv_mval_tracks_(const LnvGridTrack *arr, uint32_t cnt) {
 #define LNV_VAL_EASING_PRESET_(p_) lnv_mval_easing_preset_(p_)
 #define LNV_VAL_EASING_BEZIER_(x1_, y1_, x2_, y2_) lnv_mval_easing_bezier_((x1_), (y1_), (x2_), (y2_))
 #define LNV_VAL_TRACKS_(arr_, cnt_) lnv_mval_tracks_((arr_), (cnt_))
+#define LNV_VAL_SHADOWS_(arr_, cnt_) lnv_mval_shadows_((arr_), (cnt_))
+#define LNV_VAL_FILTERS_(arr_, cnt_) lnv_mval_filters_((arr_), (cnt_))
+#define LNV_FLT_BLUR_(s_) lnv_mflt_blur_(s_)
+#define LNV_FLT_SHADOW_(k_, x_, y_, s_, sp_, r_, g_, b_, a_, in_) lnv_mflt_shadow_((k_), (x_), (y_), (s_), (sp_), (r_), (g_), (b_), (a_), (in_))
+#define LNV_FLT_MATRIX_(...) lnv_mflt_matrix_(LnvFilterColorMatrix{ { __VA_ARGS__ } })
+#define LNV_FLT_OUTLINE_(o_, i_, r_, g_, b_, a_) lnv_mflt_outline_((o_), (i_), (r_), (g_), (b_), (a_))
+#define LNV_FLT_NOISE_(a_, s_, seed_, f_) lnv_mflt_noise_((a_), (s_), (seed_), (f_))
 #else
 #define LNV_VAL_NONE_(t_) { (t_), { false } }
 #define LNV_VAL_BOOL_(v_) { LNV_VALUE_BOOL, { .b = (v_) } }
@@ -1069,6 +1250,15 @@ static inline LnvValue lnv_mval_tracks_(const LnvGridTrack *arr, uint32_t cnt) {
 #define LNV_VAL_EASING_BEZIER_(x1_, y1_, x2_, y2_) \\
     { LNV_VALUE_EASING, { .easing = { LNV_EASE_CUBIC_BEZIER, (x1_), (y1_), (x2_), (y2_), 0u, LNV_STEP_JUMP_END } } }
 #define LNV_VAL_TRACKS_(arr_, cnt_) { LNV_VALUE_TRACKS, { .tracks = { (arr_), (cnt_) } } }
+#define LNV_VAL_SHADOWS_(arr_, cnt_) { LNV_VALUE_SHADOWS, { .shadows = { (arr_), (cnt_) } } }
+#define LNV_VAL_FILTERS_(arr_, cnt_) { LNV_VALUE_FILTERS, { .filters = { (arr_), (cnt_) } } }
+#define LNV_FLT_BLUR_(s_) { LNV_FILTER_GAUSSIAN_BLUR, 0u, { .blur = { (s_), (s_), LNV_FILTER_TILE_DECAL } } }
+#define LNV_FLT_SHADOW_(k_, x_, y_, s_, sp_, r_, g_, b_, a_, in_) \\
+    { (k_), 0u, { .shadow = { { (x_), (y_) }, (s_), (sp_), { (r_), (g_), (b_), (a_) }, (in_), 0u } } }
+#define LNV_FLT_MATRIX_(...) { LNV_FILTER_COLOR_MATRIX, 0u, { .matrix = { { __VA_ARGS__ } } } }
+#define LNV_FLT_OUTLINE_(o_, i_, r_, g_, b_, a_) \\
+    { LNV_FILTER_OUTLINE, 0u, { .outline = { (o_), (i_), { (r_), (g_), (b_), (a_) }, 0u } } }
+#define LNV_FLT_NOISE_(a_, s_, seed_, f_) { LNV_FILTER_NOISE, 0u, { .noise = { (a_), (s_), (seed_), (f_) } } }
 #endif
 #endif /* LNV_META_VAL_HELPERS_DEFINED */
 """
@@ -1238,6 +1428,9 @@ def gen_widget_tables_c(model):
                     f"{{ {c_float(off)}, {{ {c[0]}u, {c[1]}u, {c[2]}u, {c[3]}u }} }}" for off, c in stops
                 )
                 lines.append(f"static const LnvGradientStop lnv_meta_{sn}_{psn}_stops_[] = {{ {slist} }};")
+            decl = c_list_decl(prop["type"], prop["_parsed_default"], f"lnv_meta_{sn}_{psn}_list_")
+            if decl:
+                lines.append(decl)
         if w["properties"]:
             lines.append(f"static const LnvPropertyDesc lnv_meta_{sn}_props_[] = {{")
             for prop in w["properties"]:
@@ -1260,7 +1453,8 @@ def gen_widget_tables_c(model):
                 max_e = c_float(prop["max"]) if "max" in prop else "INFINITY"
                 tsym = f"lnv_meta_{sn}_{psn}_tracks_" if prop["type"] == "Tracks" else None
                 ssym = f"lnv_meta_{sn}_{psn}_stops_" if (prop["type"] == "Brush" and prop["_parsed_default"][0] == "linear") else None
-                dexpr = c_value_expr(prop["type"], prop["_parsed_default"], tracks_sym=tsym, stops_sym=ssym)
+                dexpr = c_value_expr(prop["type"], prop["_parsed_default"], tracks_sym=tsym, stops_sym=ssym,
+                                     list_sym=f"lnv_meta_{sn}_{psn}_list_")
                 lines.append(
                     f"    {{ {c_str(prop['_full_name'])}, {VALUE_TYPE_C[prop['type']]}, {fexpr}, "
                     f"{dexpr}, {vnames}, {vcount}, {min_e}, {max_e} }},"
@@ -1333,17 +1527,23 @@ def gen_builtin_themes_c(model):
     }
     for t in model["themes"]:
         tsn = to_snake(t["builtin"])
-        lines.append(f"static const LnvThemeToken lnv_theme_{tsn}_tokens_[] = {{")
-        for tok in t["tokens"]:
-            lines.append(f"    {{ {c_str(tok['name'])}, {c_value_expr(tok['type'], tok['_parsed'])} }},")
-        lines.append("};")
+
+        def token_table(sym, toks):
+            for i, tok in enumerate(toks):
+                decl = c_list_decl(tok["type"], tok["_parsed"], f"{sym}{i}_")
+                if decl:
+                    lines.append(decl)
+            lines.append(f"static const LnvThemeToken {sym}[] = {{")
+            for i, tok in enumerate(toks):
+                expr = c_value_expr(tok["type"], tok["_parsed"], list_sym=f"{sym}{i}_")
+                lines.append(f"    {{ {c_str(tok['name'])}, {expr} }},")
+            lines.append("};")
+
+        token_table(f"lnv_theme_{tsn}_tokens_", t["tokens"])
         for dname in ("compact", "regular", "comfortable"):
             dtoks = (t.get("densities") or {}).get(dname, [])
             if dtoks:
-                lines.append(f"static const LnvThemeToken lnv_theme_{tsn}_{dname}_tokens_[] = {{")
-                for tok in dtoks:
-                    lines.append(f"    {{ {c_str(tok['name'])}, {c_value_expr(tok['type'], tok['_parsed'])} }},")
-                lines.append("};")
+                token_table(f"lnv_theme_{tsn}_{dname}_tokens_", dtoks)
         for ridx, rule in enumerate(t["rules"]):
             for sidx, setter in enumerate(rule["setters"]):
                 if "value" in setter:
@@ -1354,6 +1554,9 @@ def gen_builtin_themes_c(model):
                             f"{{ {c_float(off)}, {{ {c[0]}u, {c[1]}u, {c[2]}u, {c[3]}u }} }}" for off, c in stops
                         )
                         lines.append(f"static const LnvGradientStop lnv_theme_{tsn}_r{ridx}_s{sidx}_stops_[] = {{ {slist} }};")
+                    decl = c_list_decl(props[pname]["type"], setter["_parsed"], f"lnv_theme_{tsn}_r{ridx}_s{sidx}_list_")
+                    if decl:
+                        lines.append(decl)
             lines.append(f"static const LnvStyleSetter lnv_theme_{tsn}_r{ridx}_setters_[] = {{")
             for sidx, setter in enumerate(rule["setters"]):
                 pname = setter["property"]
@@ -1366,7 +1569,8 @@ def gen_builtin_themes_c(model):
                         if (props[pname]["type"] == "Brush" and setter["_parsed"][0] == "linear")
                         else None
                     )
-                    vexpr = c_value_expr(props[pname]["type"], setter["_parsed"], stops_sym=ssym)
+                    vexpr = c_value_expr(props[pname]["type"], setter["_parsed"], stops_sym=ssym,
+                                         list_sym=f"lnv_theme_{tsn}_r{ridx}_s{sidx}_list_")
                     texpr = "NULL"
                 tns = setter["_transition_ns"]
                 ekind, eval_ = setter["_easing"]
@@ -1500,6 +1704,8 @@ def gen_layout_schema_tables_c(model):
         "NodeRef": "LNVL_VTYPE_NODE",
         "CommandRef": "LNVL_VTYPE_COMMAND",
         "Tracks": "LNVL_VTYPE_TRACKS",
+        "Shadows": "LNVL_VTYPE_SHADOWS",
+        "Filters": "LNVL_VTYPE_FILTERS",
     }
     content_macro = {
         "none": "LNVL_CONTENT_NONE",
@@ -1667,7 +1873,28 @@ def gen_layout_schema_json(model):
         "NodeRef": {"anyOf": [{"$ref": "#/$defs/AnyNode"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
         "CommandRef": {"anyOf": [{"$ref": "#/$defs/CmdRef"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
         "Tracks": {"anyOf": [{"$ref": "#/$defs/Tracks"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "Shadows": {"anyOf": [{"$ref": "#/$defs/Shadows"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "Filters": {"anyOf": [{"$ref": "#/$defs/Filters"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
     }
+
+    def list_item_schema(spec, type_name=None):
+        """One object of a Shadows/Filters list, from the tables the parsers use."""
+        kinds = {
+            "num": {"type": "number"},
+            "pos": {"type": "number", "minimum": 0},
+            "unit": {"type": "number", "minimum": 0, "maximum": 1},
+            "u32": {"type": "integer", "minimum": 0, "maximum": 0xFFFFFFFF},
+            "bool": {"type": "boolean"},
+            "color": {"$ref": "#/$defs/Color"},
+        }
+        props = {} if type_name is None else {"type": {"const": type_name}}
+        for key, (kind, default) in spec.items():
+            props[key] = kinds[kind] if default is None or kind == "color" else {**kinds[kind], "default": default}
+        required = ([] if type_name is None else ["type"]) + [k for k, (_, d) in spec.items() if d is None]
+        if type_name == "matrix":
+            props["m"] = {"type": "array", "items": {"type": "number"}, "minItems": 20, "maxItems": 20}
+            required.append("m")
+        return {"type": "object", "required": required, "properties": props, "additionalProperties": False}
 
     def prop_json_schema(p):
         t = p["type"]
@@ -1907,6 +2134,12 @@ def gen_layout_schema_json(model):
                     },
                 ]
             },
+        },
+        "Shadows": {"type": "array", "maxItems": MAX_SHADOWS, "items": list_item_schema(SHADOW_KEYS)},
+        "Filters": {
+            "type": "array",
+            "maxItems": MAX_FILTERS,
+            "items": {"oneOf": [list_item_schema(spec, name) for name, spec in FILTER_KEYS.items()]},
         },
         "Repeat": {
             "type": "object",
