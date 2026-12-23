@@ -2532,6 +2532,7 @@ static void test_output_change_of_an_unseekable_stream(void)
     at = tp_pos_(&g).content_ns;
     tp_change_output_(&g, tp_standard_(&g, 0));
     tp_tick_(&g);
+    at -= 1000000000LL * (int64_t)g.div / (int64_t)g.rate; /* what is heard is known to `div` frames only */
     LNV_CHECK(tp_heard_ns_(&g) >= at && tp_heard_ns_(&g) <= at + TP_MS(342));
     at = tp_heard_ns_(&g);
     tp_check_goes_on_(&g, at + TP_MS(10), 200);
@@ -2711,6 +2712,69 @@ static void test_item_id_of_an_open_file(void)
     }
     LNV_CHECK(n > 0u);
     tp_close_(&g);
+}
+
+/* The same with a decoder of the system: the second one opens while the first still has the file. */
+static void test_output_change_to_bitperfect_with_alac(void)
+{
+#if !defined(LNV_TEST_MEDIA_PLATFORM)
+    printf("  [skip] no platform decoder for ALAC\n");
+#else
+    static TpRig_ g;
+    static int16_t want[44100], got[441 * 60];
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
+    LnvMediaAudioDecoderDesc ad = lnv_media_audio_decoder_desc_default();
+    LnvMediaAudioDecoder *dec = NULL;
+    LnvAudioOutput *next = NULL;
+    uint32_t n = 0u, some = 1u, i;
+    LnvResult r;
+    memset(&g, 0, sizeof(g));
+    g.rate = 44100u;
+    LNV_REQUIRE(lnv_context_create(NULL, &g.ctx) == LNV_OK);
+    ed.flags |= LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_REQUIRE(lnv_audio_engine_create(g.ctx, &ed, &g.eng) == LNV_OK);
+    tp_listen_(&g, tp_standard_(&g, 0));
+    r = lnv_media_source_open_fs(g.ctx, NULL, LNV_MEDIA_FIXTURES_DIR "/chirp_alac_44100.m4a", NULL, &g.src);
+    if (r == LNV_ERR_UNSUPPORTED) {
+        printf("  [skip] no decoder for ALAC\n");
+        tp_close_(&g);
+        return;
+    }
+    LNV_REQUIRE(r == LNV_OK);
+    LNV_REQUIRE(lnv_media_audio_decoder_create(g.src, &ad, &dec) == LNV_OK);
+    LNV_REQUIRE(g.src->track.native_spec.format == LNV_AUDIO_FMT_S16 && g.src->track.native_spec.channels == 1u);
+    for (; n < 44100u && some > 0u; n += some) {
+        LNV_REQUIRE(lnv_media_audio_decoder_read_frames(dec, want + n, 44100u - n, &some) == LNV_OK);
+    }
+    LNV_REQUIRE(n == 44100u);
+    lnv_media_audio_decoder_destroy(dec);
+
+    pd.audio_output = g.out;
+    pd.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(lnv_media_player_create(g.ctx, &pd, &g.player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_open(g.player, g.src) == LNV_OK);
+    LNV_CHECK_OK(lnv_media_player_play(g.player));
+    for (i = 0u; i < 20u; ++i) {
+        LNV_CHECK_OK(lnv_media_player_step_manual(g.player, 0u, UINT32_MAX));
+        LNV_CHECK_OK(lnv_audio_output_render_offline(g.out, g.block, 441u));
+    }
+    od.mode = LNV_AUDIO_MODE_BITPERFECT;
+    od.spec.format = LNV_AUDIO_FMT_S16;
+    od.spec.channels = 1u;
+    od.spec.sample_rate = 44100u;
+    LNV_REQUIRE(lnv_audio_output_open(g.eng, &od, &next) == LNV_OK);
+    tp_change_output_(&g, next);
+    for (i = 0u; i < 60u; ++i) {
+        LNV_CHECK_OK(lnv_media_player_step_manual(g.player, 0u, UINT32_MAX));
+        LNV_CHECK_OK(lnv_audio_output_render_offline(g.out, got + i * 441u, 441u));
+    }
+    LNV_CHECK(memcmp(got, want + 20u * 441u, sizeof(got)) == 0);
+    LNV_CHECK_EQ_INT(tp_pos_(&g).clock_source, LNV_MEDIA_CLOCK_AUDIO);
+    LNV_CHECK_NEAR(tp_pos_(&g).content_ns, TP_MS(800), 1000);
+    tp_close_(&g);
+#endif
 }
 
 static const LnvMediaVideoDecoderVtbl_ *g_tp_video_real_;
@@ -3370,6 +3434,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.output_bus", test_output_bus},
     {"media.player.output_change_over_and_over", test_output_change_over_and_over},
     {"media.player.item_id_of_an_open_file", test_item_id_of_an_open_file},
+    {"media.player.output_change_to_bitperfect_with_alac", test_output_change_to_bitperfect_with_alac},
     {"media.player.output_change_of_a_film", test_output_change_of_a_film},
 #endif
     {"media.player.video_loop_shows_every_frame", test_video_loop_shows_every_frame},
