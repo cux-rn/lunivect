@@ -1287,7 +1287,8 @@ LNV_API void lnv_media_player_close(LnvMediaPlayer *player);
  *
  * Changing to a `BITPERFECT` output, or to the first output of a file that was opened without one, opens the audio track
  * anew. That waits for a read in progress, as lnv_media_player_select_audio_track does, and is not possible for a source
- * that cannot seek (`LNV_ERR_UNSUPPORTED`). All other changes return at once.
+ * that cannot seek (`LNV_ERR_UNSUPPORTED`). If there is not even memory to go on afterwards, the player enters
+ * `LNV_MEDIA_PLAYER_ERROR` as well. All other changes return at once.
  *
  * @thread owner-thread (the same as that of `output`)
  * @ownership Borrows `output` and `bus` until the next change or lnv_media_player_destroy. The old output is no longer

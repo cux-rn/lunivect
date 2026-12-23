@@ -11281,6 +11281,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_media_player_set_audio_output",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutput *output, LnvAudioBus bus);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_media_player_select_video_track",
           "header": "lunivect/media.h",
           "signature": "LNV_API LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, uint32_t track_index);",
