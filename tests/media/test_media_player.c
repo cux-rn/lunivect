@@ -641,6 +641,63 @@ static void test_media_player_device_lost_recovery(void)
 #endif
 }
 
+/* With a thread that decodes, between two key frames: so that coming back takes pictures that are not shown. In the
+ * second round the picture is chosen anew while the device is gone, which asks for a jump as well. */
+static void test_media_player_device_lost_with_a_worker(void)
+{
+#if !defined(LNV_TEST_MEDIA_DAV1D)
+    printf("  SKIP media.player.device_lost_with_a_worker: LNV_MEDIA_CODEC_AV1=OFF\n");
+    return;
+#else
+    uint32_t round;
+    for (round = 0u; round < 2u; ++round) {
+        LnvContext *ctx = NULL;
+        char path[512];
+        LnvMediaSource *src = NULL;
+        LnvMediaPlayerDesc pd;
+        LnvMediaPlayer *player = NULL;
+        LnvMediaPresentedFrame pf;
+        LnvMediaPosition pos;
+        int64_t deadline, lost_at;
+        bool back = false;
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        mp_fixture_path_(path, sizeof(path), "av1_bt601_8bit_gop15.mp4");
+        LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, path, NULL, &src) == LNV_OK);
+        memset(&pd, 0, sizeof(pd));
+        pd.size = (uint32_t)sizeof(pd);
+        pd.flags = LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO;
+        LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+        LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_seek(player, 300000000LL, LNV_MEDIA_SEEK_EXACT), LNV_OK);
+        deadline = lnv_time_now_ns() + 5000000000LL;
+        while (!mp_drain_find_event_(player, LNV_MEDIA_EVENT_SEEK_COMPLETED, NULL) && lnv_time_now_ns() < deadline) {
+            lnv_thread_yield();
+        }
+        LNV_CHECK_EQ_INT(lnv_media_player_on_device_lost(player), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+        lost_at = pos.content_ns;
+        LNV_CHECK_NEAR((double)lost_at / 1e6, 300.0, 34.0);
+        if (round == 1u) LNV_CHECK_EQ_INT(lnv_media_player_select_video_track(player, 0u), LNV_OK);
+
+        LNV_CHECK_EQ_INT(lnv_media_player_on_device_restored(player), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+        LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_PAUSED);
+        LNV_CHECK_NEAR((double)pos.content_ns / 1e6, (double)lost_at / 1e6, 34.0);
+        LNV_CHECK_EQ_INT(lnv_media_player_play(player), LNV_OK);
+        deadline = lnv_time_now_ns() + 5000000000LL;
+        while (!back && lnv_time_now_ns() < deadline) { /* it goes on */
+            LNV_CHECK_EQ_INT(lnv_media_player_acquire_frame(player, 0, &pf), LNV_OK);
+            back = pf.has_frame && pf.pts_ns >= lost_at + 100000000LL;
+            lnv_thread_yield();
+        }
+        LNV_CHECK(back);
+        lnv_media_player_destroy(player);
+        lnv_media_source_destroy(src);
+        lnv_context_destroy(ctx);
+    }
+#endif
+}
+
 /* ---- 5. Threaded [media-worker] playback + async seek + trim (ASan/TSan clean) -------------- */
 
 static void test_media_player_threaded_playback_and_trim(void)
@@ -1193,6 +1250,7 @@ LNV_TEST_SUITE(media_player) = {
     {"media.player.seek_and_scrub", test_media_player_seek_and_scrub},
     {"media.player.rates_and_av_sync", test_media_player_rates_and_av_sync},
     {"media.player.device_lost_recovery", test_media_player_device_lost_recovery},
+    {"media.player.device_lost_with_a_worker", test_media_player_device_lost_with_a_worker},
     {"media.player.threaded_playback_and_trim", test_media_player_threaded_playback_and_trim},
     {"media.player.seek_while_playing_no_future_drain", test_media_player_seek_while_playing_no_future_drain},
     {"media.player.qa_threaded_seek_resets_audio", test_media_player_qa_threaded_seek_resets_audio},

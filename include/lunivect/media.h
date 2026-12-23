@@ -646,6 +646,8 @@ LNV_API LnvResult lnv_media_audio_decoder_spec(const LnvMediaAudioDecoder *decod
  * Pull up to `max_frames` interleaved PCM frames into `out_pcm`.
  * Requests > LNV_MEDIA_MAX_READ_FRAMES (65,536) are clamped to 65,536 (short read, LNV_OK).
  * Writes actual frames decoded to `*out_frames_read`; 0 indicates clean EOF.
+ * After LNV_ERR_IO, which may come with the frames before the failure, and after a seek that has failed, a seek has to
+ * work before there is more to read.
  *
  * @thread any-thread (not concurrent on same instance)
  * @ownership Writes decoded PCM into caller-owned `out_pcm`.

@@ -754,6 +754,7 @@ LNV_API LnvColor8 lnv_color_mix_oklch(LnvColor8 a, LnvColor8 b, float t, bool sh
 ```
 
 Perceptual mix in OKLCH; t clamped to [0, 1], NaN -> 0; shorter_hue picks <= 180 deg arc.
+When `shorter_hue` is false and both hues are identical, no full-circle wrap occurs (stays at that hue).
 @thread any-thread
 @ownership Pure value.
 @return Mixed sRGB8.
@@ -4551,6 +4552,8 @@ LNV_API LnvResult lnv_path_offset(const LnvAllocator *alloc,
 ```
 
 Isotropic inward/outward path offset (`distance > 0` expands, `< 0` shrinks).
+It moves the edge of an area: contours without one (a point, a single line) are left out. For a band around a line
+use `lnv_path_stroke_to_outline`.
 Output geometry, fixed-point range, winding, and `fill_rule` match `lnv_path_boolean`.
 With `LNV_STROKE_JOIN_ROUND`, the effective input budget is roughly ~50k segments due to arc expansion.
 @thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
@@ -4567,6 +4570,8 @@ LNV_API LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc,
 ```
 
 Convert a stroked path (align/cap/join/dash) into a filled outline path.
+Open contours (contours without CLOSE whose endpoints do not coincide) are always stroked as
+`LNV_STROKE_CENTER` regardless of `desc->align`.
 Output geometry, fixed-point range, winding, and `fill_rule` match `lnv_path_boolean`.
 With `LNV_STROKE_JOIN_ROUND`, the effective input budget is roughly ~50k segments due to arc expansion.
 @thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
@@ -4585,7 +4590,8 @@ LNV_API LnvResult lnv_path_simplify(const LnvAllocator *alloc,
 Simplify per contour via Ramer-Douglas-Peucker (`epsilon >= 0`, finite).
 Input curves are flattened at tolerance `epsilon / 4` (or `0.25f` when `epsilon == 0`); output
 is a polyline (MOVE/LINE/CLOSE) keeping closed contours closed. `epsilon == 0` removes only
-duplicate and collinear vertices.
+duplicate and collinear vertices, up to the rounding of float coordinates: no point of the
+outline moves by more than about two units in the last place of its coordinates.
 @thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental

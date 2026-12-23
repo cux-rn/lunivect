@@ -101,25 +101,60 @@ float lnv_custom_box_cov_(float2 p, float2 hs, float2 scale_xy)
     return saturate(0.5 - dx) * saturate(0.5 - dy);
 }
 
-float lnv_custom_sd_rrect_(float2 p, float2 hs, float4 radii, out float2 g)
+float lnv_custom_sd_box_(float2 p, float2 hs, out float2 g)
 {
-    float r = (p.y < 0.0) ? ((p.x < 0.0) ? radii.x : radii.y)
-                          : ((p.x < 0.0) ? radii.w : radii.z);
-    float2 q = abs(p) - hs + float2(r, r);
+    float2 q = abs(p) - hs;
     float2 sp = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
     if (q.x > 0.0 && q.y > 0.0)
     {
         float len = length(q);
-        g = (len > 1e-6) ? (q / len) * sp : normalize(sp);
-        return len - r;
+        g = (len > 1e-6) ? (q / len) * sp : sp * 0.70710678;
+        return len;
     }
-    if (q.x > q.y)
-    {
-        g = float2(sp.x, 0.0);
-        return q.x - r;
-    }
-    g = float2(0.0, sp.y);
-    return q.y - r;
+    g = (q.x > q.y) ? float2(sp.x, 0.0) : float2(0.0, sp.y);
+    return max(q.x, q.y);
+}
+
+// radii = (top_left, top_right, bottom_right, bottom_left), y-down.
+
+// The corner of the quadrant that `p` is in decides: right as long as no corner reaches across a centre line.
+float lnv_custom_sd_rrect_near_(float2 p, float2 hs, float4 radii, out float2 g)
+{
+    float2 sp = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+    float r = (p.y < 0.0) ? ((p.x < 0.0) ? radii.x : radii.y) : ((p.x < 0.0) ? radii.w : radii.z);
+    float2 q = abs(p) - hs + r;
+    float2 c = max(q, 0.0);
+    float n = length(c);
+    g = (n > 1e-6) ? (c * sp / n) : ((q.x > q.y) ? float2(sp.x, 0.0) : float2(0.0, sp.y));
+    return n + min(max(q.x, q.y), 0.0) - r;
+}
+
+// The shape is what all four corners leave: one may reach across the centre lines, and over the one opposite (KI-307).
+float lnv_custom_sd_rrect_all_(float2 p, float2 hs, float4 radii, out float2 g)
+{
+    float4 qx = float4(-p.x, p.x, p.x, -p.x) - hs.x + radii;
+    float4 qy = float4(-p.y, -p.y, p.y, p.y) - hs.y + radii;
+    float4 ox = max(qx, 0.0);
+    float4 oy = max(qy, 0.0);
+    float4 d = sqrt(ox * ox + oy * oy) + min(max(qx, qy), 0.0) - radii;
+    float4 a = (d.x >= d.y) ? float4(qx.x, qy.x, -1.0, -1.0) : float4(qx.y, qy.y, 1.0, -1.0);
+    float4 b = (d.z >= d.w) ? float4(qx.z, qy.z, 1.0, 1.0) : float4(qx.w, qy.w, -1.0, 1.0);
+    float2 m = max(d.xz, d.yw);
+    a = (m.x >= m.y) ? a : b;
+    float2 o = max(a.xy, 0.0);
+    float len = length(o);
+    g = (len > 1e-6) ? (o * a.zw / len) : ((a.x > a.y) ? float2(a.z, 0.0) : float2(0.0, a.w));
+    return max(m.x, m.y);
+}
+
+float lnv_custom_sd_rrect_(float2 p, float2 hs, float4 radii, out float2 g)
+{
+    float r = max(max(radii.x, radii.y), max(radii.z, radii.w));
+    float d;
+    // About half the cost. The 1.0001 is for the ends of a pill, which rounding can leave above.
+    [branch] if (r <= min(hs.x, hs.y) * 1.0001) { d = lnv_custom_sd_rrect_near_(p, hs, radii, g); }
+    else { d = lnv_custom_sd_rrect_all_(p, hs, radii, g); }
+    return d;
 }
 
 float lnv_custom_eval_clip_(float2 phys_pos, int clip_index)
@@ -176,7 +211,7 @@ float4 ps_custom(LnvCustomVSOut_ i) : SV_Target
     else
     {
         float2 g;
-        float d = lnv_custom_sd_rrect_(i.local_pos, hs, float4(0.0, 0.0, 0.0, 0.0), g);
+        float d = lnv_custom_sd_box_(i.local_pos, hs, g);
         float fw = lnv_custom_local_px_width_(g, Jx, Jy);
         cov = saturate(0.5 - d / fw);
     }

@@ -162,12 +162,12 @@ static LnvResult feeder_fill_(LnvMediaAudioFeeder *f)
         FeederTrack_ *track;
         LnvResult r;
 
-        /* Call internal vtbl directly (feeder owns exclusive access while attached_to_feeder == 1). */
+        /* Not the public calls: they refuse while attached_to_feeder == 1, which gives the feeder exclusive access. */
         lnv_mutex_unlock(&f->mutex);
         if (seek_to != LNV_FEEDER_NO_SEEK) {
-            r = dec->vtbl->seek(dec, seek_to, LNV_MEDIA_SEEK_EXACT, &actual);
+            r = lnv_media_audio_seek_(dec, seek_to, LNV_MEDIA_SEEK_EXACT, &actual);
         } else {
-            r = dec->vtbl->read_frames(dec, f->pcm_buf, f->chunk_frames, &got);
+            r = lnv_media_audio_read_(dec, f->pcm_buf, f->chunk_frames, &got);
         }
         lnv_mutex_lock(&f->mutex);
 

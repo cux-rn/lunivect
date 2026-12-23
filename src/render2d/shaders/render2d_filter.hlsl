@@ -43,6 +43,16 @@ float4 sample0(float2 uv)
     return tex0.SampleLevel(smp_linear, clamp(uv, texel * 0.5, f_lim0.xy - texel * 0.5), 0.0) * (cov.x * cov.y);
 }
 
+// Like sample0, but repeats border texels on sides flagged in clamp_lr_tb = (left, right, top, bottom) (KI-304).
+float4 sample0_clamp(float2 uv, float4 clamp_lr_tb)
+{
+    float2 texel = f_lim0.zw;
+    float2 lo = saturate(uv / texel + 0.5);
+    float2 hi = saturate((f_lim0.xy - uv) / texel + 0.5);
+    float2 cov = lerp(lo, float2(1.0, 1.0), clamp_lr_tb.xz) * lerp(hi, float2(1.0, 1.0), clamp_lr_tb.yw);
+    return tex0.SampleLevel(smp_linear, clamp(uv, texel * 0.5, f_lim0.xy - texel * 0.5), 0.0) * (cov.x * cov.y);
+}
+
 float4 sample1(float2 uv)
 {
     float2 texel = f_lim1.zw;
@@ -237,7 +247,7 @@ float4 ps_filter_noise(FilterVSOut i) : SV_Target0
 // empty (2/255 at most; fades out up to 4/255): every slope of one pixel ends in such a pixel. Its most opaque
 // neighbour then tells how opaque the image is there. So gradients, grain and things that lie on a pale card have
 // no edges inside. `a` is the pixel's alpha.
-float edge_coverage(float2 uv, float a)
+float edge_coverage(float2 uv, float a, float4 clamp_lr_tb)
 {
     if (a <= 0.0 || a >= 1.0) return saturate(a);
     float lo = a, hi = a;
@@ -247,7 +257,7 @@ float edge_coverage(float2 uv, float a)
         [loop]
         for (int x = -1; x <= 1; ++x)
         {
-            float n = sample0(uv + float2(float(x), float(y)) * f_lim0.zw).a;
+            float n = sample0_clamp(uv + float2(float(x), float(y)) * f_lim0.zw, clamp_lr_tb).a;
             lo = min(lo, n);
             hi = max(hi, n);
         }
@@ -259,20 +269,22 @@ float edge_coverage(float2 uv, float a)
 // itself, and a nearby one with more coverage, which wins from further above or below. Together with the
 // second pass this gives the distance to the edge.
 // f_p[0] = (step x, 0, radius, look for the outside of the shape?). Result: (offset / 255, coverage) twice; coverage 0 = none.
+// f_p[1] = (clamp left, right, top, bottom) for sides truncated by max_texture_2d (KI-304).
 float4 ps_filter_edge(FilterVSOut i) : SV_Target0
 {
     float2 uv = uv0_of(i.px);
     float2 best = float2(1000.0, 1000.0);
     float4 res = float4(0.0, 0.0, 0.0, 0.0);
+    float4 clamp_lr_tb = f_p[1];
     uint radius = uint(f_p[0].z + 0.5);
     [loop]
     for (uint k = 0u; k <= radius; ++k)
     {
         float d = float(k);
         float2 at = float2(f_p[0].x * d, 0.0);
-        float a = sample0(uv + at).a;
-        float b = sample0(uv - at).a;
-        if (f_p[0].w > 0.5) a = 1.0 - min(edge_coverage(uv + at, a), edge_coverage(uv - at, b));
+        float a = sample0_clamp(uv + at, clamp_lr_tb).a;
+        float b = sample0_clamp(uv - at, clamp_lr_tb).a;
+        if (f_p[0].w > 0.5) a = 1.0 - min(edge_coverage(uv + at, a, clamp_lr_tb), edge_coverage(uv - at, b, clamp_lr_tb));
         else a = max(a, b);
         if (a > 0.012)   // 3 / 255: well above what sampling next to a covered texel can add
         {
@@ -286,7 +298,8 @@ float4 ps_filter_edge(FilterVSOut i) : SV_Target0
 
 // Second half of an outline: tex0 = image (1:1), tex1 = result of ps_filter_edge (1:1).
 // f_p[0] = line colour, premultiplied; f_p[1] = (step y in tex1, radius, width, inner?),
-// f_p[2].x = 0 image and line, 1 the line alone, 2 (inner only) the coverage left inside the line.
+// f_p[2].x = 0 image and line, 1 the line alone, 2 (inner only) the coverage left inside the line,
+// f_p[3] = (clamp left, right, top, bottom) for sides truncated by max_texture_2d (KI-304).
 // Line and image share an edge, so where both cover a pixel partly their coverages subtract, not multiply.
 // The edge crosses a pixel of coverage c at (1 - 2c) h past its centre, h being how far the pixel reaches towards
 // this one: 0.5 along an axis, 0.71 along a diagonal. Half of that growth fits circles and corners best (measured).
@@ -314,7 +327,7 @@ float4 ps_filter_outline(FilterVSOut i) : SV_Target0
     float cov = saturate(f_p[1].z - best);
     if (f_p[1].w > 0.5)
     {
-        float shape = edge_coverage(uv0_of(i.px), src.a);
+        float shape = edge_coverage(uv0_of(i.px), src.a, f_p[3]);
         float line_cov = max(shape + cov - 1.0, 0.0) * src.a / max(shape, 1e-5);
         if (f_p[2].x > 1.5) return float4(0.0, 0.0, 0.0, src.a - line_cov);
         if (f_p[2].x < 0.5) res = src * (1.0 - f_p[0].a * line_cov / max(src.a, 1e-5));

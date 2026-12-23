@@ -134,7 +134,7 @@ LNV_INLINE LnvImageProviderDesc lnv_image_provider_desc_default(void)
 typedef struct LnvImageRequestDesc {
     uint32_t size;                        /* = sizeof(LnvImageRequestDesc) */
     const char *uri;                      /* 必填，UTF-8，<= 1024 B，必须含 "scheme:" */
-    uint32_t target_width;                /* 目标物理像素宽（0 = 按比例推算；均 0 = 原始尺寸受限于 decode_limits） */
+    uint32_t target_width;                /* 目标物理像素宽（0 = 按比例推算；均 0 = 原始尺寸；超过 max_target_dim 时按比例缩小） */
     uint32_t target_height;               /* 目标物理像素高（保持纵横比 contain/cover） */
     uint32_t fit_mode;                    /* 0 = contain (<= target), 1 = cover */
     LnvImagePriority priority;            /* LOW / NORMAL / HIGH */
