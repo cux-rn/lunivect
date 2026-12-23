@@ -214,7 +214,7 @@ typedef struct LnvMediaReader_ {
     LnvMutex            at_mutex;
     bool                has_at_mutex;
 
-    /* For lnv_mf_stream_read_: where the types of the `trak` boxes of an MP4 file are, and those of the `edts` boxes in
+    /* For lnv_mp4_stream_read_: where the types of the `trak` boxes of an MP4 file are, and those of the `edts` boxes in
      * them (0: none), and the length in `mvhd`. */
     uint32_t            mp4_trak_count;
     bool                mp4_fragmented;   /* its other parts refer to all the tracks: leave them */
@@ -234,10 +234,12 @@ bool    lnv_mr_read_exact_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf,
 #if defined(_WIN32)
 /* The position of a Media Foundation byte stream after a seek, or -1. */
 int64_t lnv_mf_stream_seek_(LnvMediaReader_ *r, uint64_t pos, int64_t offset, bool relative);
-/* What it reads. Of an MP4 file it gets to see only the track whose `trak` is at `trak_at`, without its edit list, and
- * the length of the file without edits. The versions of Windows disagree about edit lists and about the order of the
- * tracks, and none of them jumps behind the length. */
-int64_t lnv_mf_stream_read_(LnvMediaReader_ *r, uint64_t pos, void *out_buf, size_t bytes, int64_t trak_at);
+#endif
+#if defined(_WIN32) || defined(__APPLE__)
+/* What the decoders of the system read. Of an MP4 file they get to see only the track whose `trak` is at `trak_at`,
+ * without its edit list, and the length of the file without edits. The versions of Windows disagree about edit lists and
+ * about the order of the tracks, and none of them jumps behind the length; AudioToolbox has rules of its own (KI-372). */
+int64_t lnv_mp4_stream_read_(LnvMediaReader_ *r, uint64_t pos, void *out_buf, size_t bytes, int64_t trak_at);
 #endif
 int64_t lnv_mr_seek_(LnvMediaReader_ *r, int64_t offset, LnvMediaSeekOrigin origin);
 int64_t lnv_mr_tell_(LnvMediaReader_ *r);

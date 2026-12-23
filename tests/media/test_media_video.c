@@ -673,6 +673,17 @@ static void two_decode_(TwoSound_ *s)
     }
 }
 
+/* A new decoder. One that has been used need not give the very same sound again: AAC may contain noise that the decoder
+ * makes up, and that of macOS goes on where it was. */
+static LnvResult two_renew_(TwoSound_ *s, LnvMediaSource *src)
+{
+    LnvMediaAudioDecoderDesc desc = lnv_media_audio_decoder_desc_default();
+    desc.output_format = LNV_AUDIO_FMT_F32;
+    if (s->dec != NULL) lnv_media_audio_decoder_destroy(s->dec);
+    s->dec = NULL;
+    return lnv_media_audio_decoder_create_for_player_(src, &desc, &s->dec); /* only the player has both */
+}
+
 static void two_sound_thread_(void *user)
 {
     two_decode_((TwoSound_ *)user);
@@ -683,9 +694,7 @@ static void test_media_video_and_audio_at_once(void)
 {
     LnvContext *ctx = NULL;
     LnvMediaSource *src = NULL;
-    LnvMediaAudioDecoder *ad = NULL;
     LnvMediaVideoDecoder *vd = NULL;
-    LnvMediaAudioDecoderDesc adesc = lnv_media_audio_decoder_desc_default();
     LnvMediaVideoDecoderDesc vdesc = lnv_media_video_decoder_desc_default();
     LnvMediaReader reader;
     TwoReader_ t;
@@ -716,21 +725,22 @@ static void test_media_video_and_audio_at_once(void)
     LNV_REQUIRE(lnv_media_source_open_reader(ctx, &reader, NULL, &src) == LNV_OK);
     vdesc.prefer_hardware = false;
     LNV_REQUIRE(lnv_media_video_decoder_create(src, &vdesc, &vd) == LNV_OK);
-    adesc.output_format = LNV_AUDIO_FMT_F32;
-    r = lnv_media_audio_decoder_create_for_player_(src, &adesc, &ad); /* only the player has both */
+    memset(&alone, 0, sizeof(alone));
+    memset(&both, 0, sizeof(both));
+    r = two_renew_(&alone, src);
     if (r == LNV_OK) {
-        memset(&alone, 0, sizeof(alone));
-        memset(&both, 0, sizeof(both));
-        alone.dec = both.dec = ad;
+        uint32_t got = 0u;
         alone.pcm = (float *)calloc(TWO_FRAMES_, sizeof(float));
         both.pcm = (float *)calloc(TWO_FRAMES_, sizeof(float));
         LNV_REQUIRE(alone.pcm != NULL && both.pcm != NULL);
         two_decode_(&alone);
         LNV_CHECK_OK(alone.result);
         LNV_CHECK_EQ_U64(alone.frames, TWO_FRAMES_);
+        lnv_media_audio_decoder_destroy(alone.dec); /* a source has one at a time */
         for (round = 0; round < 3; ++round) {
             LnvThread *thread = NULL;
             uint32_t n = 0u, wrong = 0u;
+            LNV_REQUIRE(two_renew_(&both, src) == LNV_OK);
             LNV_REQUIRE(lnv_thread_create(NULL, two_sound_thread_, &both, "sound", &thread) == LNV_OK);
             LNV_CHECK_OK(lnv_media_video_decoder_seek(vd, 0, LNV_MEDIA_SEEK_EXACT, NULL));
             for (;;) {
@@ -753,16 +763,19 @@ static void test_media_video_and_audio_at_once(void)
         }
         LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&t.overlaps, LNV_ORDER_RELAXED), 0u);
 
-        /* A file that could be opened and can no longer be read is not a damaged one. */
+        /* A file that could be opened and can no longer be read is not a damaged one. A jump may leave the reading to
+         * the next read. */
         lnv_atomic_store_u32(&t.broken, 1u, LNV_ORDER_RELAXED);
-        LNV_CHECK_EQ_INT(ad->vtbl->seek(ad, 40000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_ERR_IO);
+        r = both.dec->vtbl->seek(both.dec, 40000u, LNV_MEDIA_SEEK_EXACT, NULL);
+        if (r == LNV_OK) r = both.dec->vtbl->read_frames(both.dec, both.pcm, 1024u, &got);
+        LNV_CHECK_EQ_INT(r, LNV_ERR_IO);
         lnv_atomic_store_u32(&t.broken, 0u, LNV_ORDER_RELAXED);
         two_decode_(&both);
         LNV_CHECK_OK(both.result);
         LNV_CHECK_EQ_U64(both.frames, alone.frames);
         free(alone.pcm);
         free(both.pcm);
-        lnv_media_audio_decoder_destroy(ad);
+        lnv_media_audio_decoder_destroy(both.dec);
     } else {
         LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND); /* a track that cannot be decoded is not listed */
         printf("  SKIP: no AAC decoder on this machine\n");

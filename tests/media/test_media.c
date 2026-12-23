@@ -3492,7 +3492,7 @@ static void oa_failing_read_(uint32_t blank)
             LNV_CHECK(memcmp(pcm, want, sizeof(pcm)) == 0);
             lnv_media_audio_decoder_destroy(dec);
         }
-        LNV_CHECK(n > 0u && n < 200u);
+        LNV_CHECK(n < 200u && (n > 0u || blank > 0u)); /* the silence can be heard without reading anything */
 #if defined(_WIN32)
         LNV_CHECK(failed > 0u && first >= second + 2u);
 #else
@@ -3608,7 +3608,7 @@ static size_t oa_mp4_set_edit_(uint8_t *f, size_t size, uint8_t version, uint64_
    Windows disagree on what an edit list does to the times of the samples; here it leaves out `cut` frames. */
 static void test_media_m4a_seek_is_exact(void)
 {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
     static const struct { const char *name; uint32_t cut, frames, fixture_cut; float tolerance; } k[6] = {
         { "chirp_alac_44100.m4a", 0u, OA_M4A_FRAMES, 0u, 1.0e-4f },
         { "chirp_aac_44100.m4a", 1024u, OA_M4A_FRAMES, 1024u, 0.02f }, /* AAC is lossy */
@@ -3691,7 +3691,7 @@ static void test_media_m4a_edit_list_range(void)
         if (oa_open_m4a_(ctx, file, sz, &src)) {
             LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
             LNV_CHECK_EQ_U64(ti.total_frames, k[i].frames);
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
             {
                 LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
                 OaDecoded_ d = oa_decode_f32_(dec, 1u);
