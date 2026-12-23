@@ -49,6 +49,7 @@ typedef struct AmwFx_ {
     LnvMenuModel *m;
     uint32_t missing_bar_warnings;
     uint32_t close_requests;
+    uint32_t events;
     LnvWindow *w1, *w2;
     LnvUi *u1, *u2;
     LnvNode bar1, bar2, tf, btn, panel;    /* in w1: Column [ bar1, tf, btn, panel ] */
@@ -144,6 +145,7 @@ static bool amw_event_(void *user, LnvApp *app, const LnvEvent *ev)
 {
     AmwFx_ *f = (AmwFx_ *)user;
     LNV_UNUSED(app);
+    f->events++;
     if (ev->type == LNV_EVENT_WINDOW_CLOSE_REQUESTED) f->close_requests++;
     return false;
 }
@@ -279,13 +281,15 @@ static void amw_focus_window_(AmwFx_ *f, uint32_t id)
     amw_poll_(f, 1);
 }
 
-/* Until the window system has sent what follows from new windows. */
+/* Until the window system has sent what follows from new windows, above all who has the focus. */
 static void amw_settle_(AmwFx_ *f)
 {
-    int i;
-    for (i = 0; i < 12; ++i) {
+    int i, quiet = 0;
+    for (i = 0; i < 300 && quiet < 15; ++i) {
+        uint32_t before = f->events;
         amw_poll_(f, 1);
-        lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        quiet = (f->events == before) ? quiet + 1 : 0;
+        lnv_sleep_ns(10 * LNV_NS_PER_MS);
     }
 }
 
@@ -791,6 +795,17 @@ static void test_amw_native_batches(void)
     }
     amw_poll_(&f, 1);
     LNV_CHECK_EQ_U64(g_amw_menu.pushes, 0u);
+    {
+        /* They do not even make the bridge look: building the menu to compare it would allocate. */
+        LnvCommand c_other = amw_command_(f.u1, "x.other", "X", &save, none, '\0');
+        LnvAllocStats before, after;
+        amw_settle_(&f);
+        LNV_CHECK_OK(lnv_ui_command_set_label(f.u1, c_other, "Y"));
+        lnv_tracking_allocator_stats(&f.tr, &before);
+        amw_poll_(&f, 1);
+        lnv_tracking_allocator_stats(&f.tr, &after);
+        LNV_CHECK_EQ_U64(after.total_count - before.total_count, 0u);
+    }
     LNV_CHECK_OK(lnv_ui_command_set_label(f.u1, c_save, "Save All"));
     LNV_CHECK_OK(lnv_ui_command_set_label(f.u1, c_undo, "Undo Again"));
     LNV_CHECK_EQ_U64(g_amw_menu.pushes, 0u);

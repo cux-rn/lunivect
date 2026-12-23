@@ -90,6 +90,7 @@ static void test_app_menu_macos_auto_relocation_and_shortcuts(void)
     cmd = lnv_command_desc_default();
     cmd.execute = amb_noop_;
     cmd.name = "tools.disabled"; cmd.label = "Disabled Op";
+    cmd.shortcut.key = (LnvKey)'o'; cmd.shortcut.mods = LNV_MOD_PRIMARY; /* file.open has it already */
     LNV_CHECK_OK(lnv_ui_command_create(ui, &cmd, &c_dis));
     lnv_ui_command_set_enabled(ui, c_dis, false);
 
@@ -159,6 +160,7 @@ static void test_app_menu_macos_auto_relocation_and_shortcuts(void)
     LNV_CHECK_EQ_U64(plan.top_menus[2].submenu_items[1].kind, LNV_APP_MENU_ITEM_CHECKBOX);
     LNV_CHECK(plan.top_menus[2].submenu_items[1].checked);
     LNV_CHECK(!plan.top_menus[2].submenu_items[2].enabled);
+    LNV_CHECK_EQ_U64(plan.top_menus[2].submenu_items[2].shortcut.key, LNV_KEY_UNKNOWN); /* AppKit would take the first */
 
     lnv_app_menu_plan_destroy_(&plan);
     lnv_menu_model_destroy(model);

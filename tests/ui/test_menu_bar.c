@@ -724,6 +724,16 @@ static void test_mb_menu_mode(void)
     mb_key_(&e, LNV_KEY_LEFT, 0u);
     LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
 
+    /* So does a focus that the application moves: the next F10 enters again. */
+    mb_set_focus_(&e, e.tf);
+    mb_key_(&e, MB_F10, 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), e.bar.id);
+    mb_set_focus_(&e, e.stf);
+    mb_key_(&e, MB_F10, 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), e.bar.id);
+    mb_key_(&e, MB_F10, 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), e.stf.id);
+
     /* The bar is no Tab stop. */
     mb_set_focus_(&e, e.tf);
     mb_key_(&e, LNV_KEY_TAB, LNV_MOD_SHIFT);
@@ -997,6 +1007,7 @@ static void test_mb_unavailable(void)
     LNV_CHECK_OK(lnv_ui_open_popup(e.ui, &pd));
     mb_set_focus_(&e, none);
     mb_alt_letter_(&e, 'f');
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
     mb_key_(&e, MB_F10, 0u);
     LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
     LNV_CHECK_EQ_U64(mb_focus_(&e), 0u);
@@ -1553,7 +1564,7 @@ static void mb_trap_command_(void *user)
 static void test_mb_reentrancy(void)
 {
     uint32_t way, what, sprung = 0u;
-    for (way = 0u; way < 11u; ++way) {
+    for (way = 0u; way < 12u; ++way) {
         for (what = 1u; what < MB_DO_COUNT; ++what) {
             MbEnv_ e;
             MbTrap_ t;
@@ -1595,6 +1606,14 @@ static void test_mb_reentrancy(void)
                 break;
             case 8u: lnv_node_destroy(e.ui, e.bar); break;
             case 9u: lnv_menu_bar_set_native_hidden_(e.ui, e.bar, true); break;
+            case 10u:
+                {
+                    /* From one menu to the next, not from inside an event handler. */
+                    LnvSemanticId kids[4];
+                    LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(e.bar), kids, 4u), 3u);
+                    (void)lnv_ui_semantic_action_ex(e.ui, kids[1], LNV_SEM_ACTION_EXPAND, NULL);
+                }
+                break;
             default: mb_click_(&e, 700.0f, 500.0f); break;
             }
             mb_pump_(&e);
@@ -1709,6 +1728,11 @@ static void test_mb_oom_open(void)
             LNV_CHECK_EQ_U64(e.ui->nodes.live_count_, nodes);
             mb_key_(&e, LNV_KEY_DOWN, 0u);
             LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+            mb_set_focus_(&e, e.stf);
+            mb_key_(&e, MB_F10, 0u);
+            LNV_CHECK_EQ_U64(mb_focus_(&e), e.bar.id);
+            mb_key_(&e, MB_F10, 0u);
+            LNV_CHECK_EQ_U64(mb_focus_(&e), e.stf.id);
         } else {
             opened++;
             LNV_CHECK_EQ_U64(mb_item_count_(&e), 4u);
@@ -1727,18 +1751,17 @@ static void test_mb_oom_open(void)
 static void test_mb_oom_create(void)
 {
     int64_t k;
-    uint32_t failed = 0u, fill;
-    /* The table of subscriptions grows in steps: try creation just before each. */
-    for (fill = 0u; fill < 40u; ++fill) {
+    uint32_t failed = 0u, left;
+    /* The table of subscriptions grows by 256: with `left` places in it, one of the bar's four handlers may fail. */
+    for (left = 0u; left < 4u; ++left) {
         for (k = 0; k < 40; ++k) {
             MbEnv_ e;
             LnvNode b = {0u};
             LnvResult r;
-            uint32_t i;
             mb_init_(&e, 0.0f);
             lnv_node_destroy(e.ui, e.bar);
             mb_pump_(&e);
-            for (i = 0u; i < fill; ++i) {
+            while (e.ui->subs.free_head_ != 0u || (e.ui->subs.slot_count_ + left) % 256u != 0u) {
                 LNV_CHECK_OK(lnv_node_on(e.ui, e.btn, LNV_UI_EVENT_CLICK, 0u, mb_trap_focus_cb_, NULL, NULL));
             }
             lnv_tracking_allocator_fail_after(&e.tr, k);
@@ -1761,7 +1784,7 @@ static void test_mb_oom_create(void)
             if (r == LNV_OK) break;
         }
     }
-    LNV_CHECK(failed >= 40u);
+    LNV_CHECK(failed >= 8u);
 }
 
 LNV_TEST_SUITE(ui_menu_bar) = {
