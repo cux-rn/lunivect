@@ -33,6 +33,8 @@ reported with everything in it, the directory first; the application does not ha
 
 Differences between the systems:
   - macOS has no RENAMED: the old path is reported as REMOVED, the new one as CREATED or MODIFIED.
+  - Windows and macOS: what changes in a directory that has just appeared can be reported before that directory's
+    own contents, so an entry can come before the subdirectory it is in. That one follows.
   - Between lnv_fs_watch_add() or an OVERFLOW and the next lnv_fs_watch_poll(), renames come as REMOVED and
     CREATED or MODIFIED everywhere.
   - Windows: that the watched folder itself was renamed or moved is only noticed when something changes inside it.

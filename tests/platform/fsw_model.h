@@ -324,13 +324,15 @@ static void fsw_model_poll_(FswModel_ *m, uint32_t max, bool in_future)
     int64_t deadline = 0;
     if (max > 256u) max = 256u;
     lnv_mutex_unlock(&m->w->mu);
-    if (lnv_fsw_poll_at_(m->w, ev, max, &n, &deadline, in_future ? m->now + 60 * LNV_NS_PER_SEC : m->now) != LNV_OK) abort();
-    for (i = 0; i < n; ++i) {
-        if (m->trace) fsw_print_event_(&ev[i]);
-        fsw_app_apply_(&m->app, &ev[i]);
-    }
+    do {
+        const int64_t now = in_future ? m->now + 60 * LNV_NS_PER_SEC : m->now;
+        if (lnv_fsw_poll_at_(m->w, ev, max, &n, &deadline, now) != LNV_OK) abort();
+        for (i = 0; i < n; ++i) {
+            if (m->trace) fsw_print_event_(&ev[i]);
+            fsw_app_apply_(&m->app, &ev[i]);
+        }
+    } while (max > 0u && n == max && in_future);
     lnv_mutex_lock(&m->w->mu);
-    if (max > 0u && n == max && in_future) fsw_model_poll_(m, max, in_future);
 }
 
 static void fsw_model_remove_tree_(FswModel_ *m, const char *path, bool dir)

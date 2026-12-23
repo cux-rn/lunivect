@@ -454,8 +454,9 @@ static void lnv_fsw_win_todo_removed_(LnvFswWinRoot_ *r, const char *path, size_
     }
 }
 
-/* Is something of what the application knows about `path` from a listing that is not settled? Or was `path` reported
- * without its type, and the application takes it for a file? */
+/* Is something of what the application knows about the directory `path` from a listing that is not settled? Or is it
+ * in a directory that is still to be listed? Then the application may have heard of something in `path`, but not of
+ * `path` itself. Or was `path` reported without its type, and the application takes it for a file? */
 static bool lnv_fsw_win_unsettled_(const LnvFswWinRoot_ *r, const char *path, size_t len)
 {
     uint32_t i;
@@ -464,9 +465,10 @@ static bool lnv_fsw_win_unsettled_(const LnvFswWinRoot_ *r, const char *path, si
         if (lnv_fsw_path_at_or_below_(t->path, t->len, path, len)) return true;
         if (lnv_fsw_path_at_or_below_(path, len, t->path, t->len)) return true;
     }
-    for (; i < r->todo_count && !r->use_ex; ++i) {
+    for (; i < r->todo_count; ++i) {
         const LnvFswWinTodo_ *t = &r->todo[i];
-        if (!t->changed && t->len == len && memcmp(t->path, path, len) == 0) return true;
+        if (t->changed || !lnv_fsw_path_at_or_below_(path, len, t->path, t->len)) continue;
+        if (len != t->len || !r->use_ex) return true;
     }
     return false;
 }

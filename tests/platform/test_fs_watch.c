@@ -6,7 +6,8 @@
  *   - rules of the queue with a fake clock (queue_*), and the same checked against a model file system;
  *   - scripts on a real folder: an application that only follows the events (fsw_model.h) must end up with what is
  *     on the disk, and every directory must still report changes afterwards;
- *   - random operations on real folders with the same check (random_ops).
+ *   - random operations on real folders with the same check (random_ops), also in the middle of a listing
+ *     (random_ops_while_listing).
  * Nothing here depends on how fast the machine is: every wait ends when its condition is met, or fails after 10 s.
  */
 #if !defined(_WIN32) && !defined(__APPLE__) && !defined(_XOPEN_SOURCE)
@@ -49,6 +50,11 @@
 #  include <sys/stat.h>
 #  include <sys/types.h>
 #  include <unistd.h>
+#endif
+#if defined(LNV_PLATFORM_MACOS)
+#  include <spawn.h>
+#  include <sys/wait.h>
+extern char **environ;
 #endif
 
 #define TFSW_PATH_ 1024
@@ -1230,6 +1236,10 @@ static const char *tfsw_step_(TfswEnv_ *e, char *step, bool hold, bool late)
         tfsw_list_go_(e);
         return NULL;
     }
+    if (strcmp(cmd, "wait") == 0) {
+        while (*step == ' ') step++;
+        return tfsw_wait_for_(e, 0, step + 5) ? NULL : "the event was not delivered";
+    }
     if (strcmp(cmd, "saw") == 0) {
         while (*step == ' ') step++;
         return tfsw_saw_all_(r, step + 4) ? NULL : "events were not delivered";
@@ -1379,6 +1389,14 @@ static void test_changes_before_listing(void)
         "mk k; w k/x; start; stop; mk d; stopped; mv k d/k; mv d k; go; sync",
         "w g; start; stop; mk d; stopped; mv g d/g; rm d/g; mk d/g; w d/g/x; go; sync",
         "start; stop; mk d; stopped; w d/a; mv d/a d/b; rm d/b; mk d/b; w d/b/x; mv d/b d/a; go; sync",
+        /* Windows reports what happens in T/d before T is listed, so before the application has heard of T/d. */
+        "mk out:T; mk out:T/d; start; sync; mv out:T T; w T/d/x; wait C T/d/x; mv T/d T/f; sync; w T/f/x; sync",
+        "mk out:T; mk out:T/d; start; sync; mv out:T T; mk T/d/e; wait C T/d/e/; mv T/d f; sync; w f/e/x; sync",
+        /* The directory it is moved into is below it by the time it is listed. */
+        "mk p; w p/x; start; stop; mk d; stopped; mv d p/d; mv p/d d; mv p d/p; go; sync; w d/p/y; sync",
+        "mk p; mk p/q; w p/q/x; start; stop; mk d; stopped; mv d p/q/d; mv p/q/d d; mv p d/p; go; sync; w d/p/q/y; sync",
+        /* What was found in the new directory leaves with the old one of that name. */
+        "mk d; mk e; mk e/p; w e/p/x; start; stop; mk d/p; stopped; mv d out:d; mv e d; go; sync; w d/p/y; sync",
     };
     size_t i;
     for (i = 0u; i < sizeof(scripts) / sizeof(scripts[0]) && !lnv_test_current_failed(); ++i) {
@@ -1560,7 +1578,7 @@ static bool tfsw_do_(TfswEnv_ *e, TfswRoot_ *r, const char *cmd, const char *a, 
     return ok;
 }
 
-static void tfsw_random_op_(TfswEnv_ *e, TfswRoot_ *r)
+static void tfsw_random_op_(TfswEnv_ *e, TfswRoot_ *r, uint32_t op)
 {
     FswList_ t, o;
     char a[FSW_PATH_] = "", b[FSW_PATH_] = "", x[FSW_PATH_ + 8];
@@ -1570,7 +1588,7 @@ static void tfsw_random_op_(TfswEnv_ *e, TfswRoot_ *r)
     tfsw_scan_(&t, r->root, "", false);
     for (i = 0; i < t.n; ++i) dirs += t.e[i].dir ? 1 : 0;
 #define TFSW_DO_(cmd, p, q) tfsw_do_(e, r, cmd, p, q)
-    switch (tfsw_rnd_(15u)) {
+    switch (op) {
     case 0:  /* write */
         if (tfsw_new_name_(&t, false, a) && tfsw_type_(&t, a) != 2) (void)TFSW_DO_("w", a, "");
         break;
@@ -1657,7 +1675,7 @@ static void tfsw_random_(TfswRandom_ *t)
     if (t->fallback) e.w->test.no_read_dir_ex = true;
     g_tfsw_rng = t->seed;
     for (i = 0; i < t->roots; ++i) {
-        for (k = 0; k < 12; ++k) tfsw_random_op_(&e, &e.r[i]);
+        for (k = 0; k < 12; ++k) tfsw_random_op_(&e, &e.r[i], tfsw_rnd_(15u));
         LNV_CHECK(tfsw_start_(&e, i));
     }
     for (round = 0; round < t->rounds; ++round) {
@@ -1674,7 +1692,7 @@ static void tfsw_random_(TfswRandom_ *t)
                     tfsw_log_(&e.r[i], "restart\n");
                     LNV_CHECK(tfsw_start_(&e, i));
                 }
-                tfsw_random_op_(&e, &e.r[i]);
+                tfsw_random_op_(&e, &e.r[i], tfsw_rnd_(15u));
                 if (t->pause_ms > 0 && tfsw_rnd_(3u) == 0u) lnv_sleep_ns((int64_t)tfsw_rnd_((uint32_t)t->pause_ms * 1000u) * 1000);
                 if (!hold && tfsw_rnd_(3u) == 0u) (void)tfsw_pump_(&e, 1u + tfsw_rnd_(8u));
             }
@@ -1724,6 +1742,106 @@ static void test_random_ops(void)
     tfsw_random_case_(0u, 8, 0, false);
     tfsw_random_case_(10u, 8, 3, false);
     tfsw_random_case_(50u, 6, 0, false);
+}
+
+/* The worker itself moves directories about whenever it is going to list one, both before it looks at the directory and
+ * before it reads the names. So the disk is never what the events that are still to come say, however fast the
+ * machine is. */
+typedef struct TfswBusy_ {
+    TfswEnv_ e;
+    LnvMutex mu;      /* log, random numbers, `left`: held during the operations, on either thread */
+    int left;         /* how many operations the worker may still do in this round */
+} TfswBusy_;
+
+static void tfsw_busy_ops_(TfswBusy_ *b, int n)
+{
+    /* Mostly directories that change places. */
+    static const uint8_t ops[] = {0u, 3u, 3u, 4u, 5u, 5u, 5u, 5u, 5u, 5u, 5u, 8u, 9u, 9u, 10u, 14u};
+    while (n-- > 0) tfsw_random_op_(&b->e, &b->e.r[0], ops[tfsw_rnd_((uint32_t)sizeof(ops))]);
+}
+
+static void tfsw_busy_on_list_(void *user)
+{
+    TfswBusy_ *b = (TfswBusy_ *)user;
+    lnv_mutex_lock(&b->mu);
+    if (b->left > 0) {
+        const int n = (int)tfsw_rnd_((uint32_t)(b->left < 4 ? b->left : 4) + 1u);
+        b->left -= n > 0 ? n : 1;
+        tfsw_log_(&b->e.r[0], "  listing:\n");
+        tfsw_busy_ops_(b, n);
+        tfsw_log_(&b->e.r[0], "  go on\n");
+    }
+    lnv_mutex_unlock(&b->mu);
+}
+
+static void tfsw_random_listing_(TfswRandom_ *t)
+{
+    TfswBusy_ b;
+    TfswRoot_ *r;
+    int round, k, shown = 0;
+    memset(&b, 0, sizeof(b));
+    if (!tfsw_open_(&b.e, t->debounce_ms, 1)) return;
+    LNV_CHECK_OK(lnv_mutex_init(&b.mu));
+    b.e.w->test.no_read_dir_ex = t->fallback;
+    b.e.w->test.on_list = tfsw_busy_on_list_;
+    b.e.w->test.on_list_user = &b;
+    r = &b.e.r[0];
+    g_tfsw_rng = t->seed;
+    LNV_CHECK(tfsw_start_(&b.e, 0));
+    for (round = 0; round < t->rounds && shown < 3; ++round) {
+        const int64_t end = lnv_time_now_ns() + (int64_t)t->pause_ms * LNV_NS_PER_MS;
+        lnv_mutex_lock(&b.mu);
+        tfsw_clear_(r);
+        b.left = 1 + (int)tfsw_rnd_((uint32_t)t->max_ops);
+        tfsw_busy_ops_(&b, 1 + (int)tfsw_rnd_(3u));
+        while (b.left > 0 && lnv_time_now_ns() < end) {
+            if (tfsw_rnd_(8u) == 0u) (void)tfsw_pump_(&b.e, 1u + tfsw_rnd_(8u));
+            lnv_mutex_unlock(&b.mu);
+            lnv_sleep_ns(LNV_NS_PER_MS / 10);
+            lnv_mutex_lock(&b.mu);
+        }
+        b.left = 0;
+        lnv_mutex_unlock(&b.mu);
+        for (k = 0; k < 3; ++k) {
+            if (k > 0) tfsw_touch_all_(&b.e, 0, k == 2);
+            if (tfsw_sync_(&b.e, 0)) continue;
+            if (k == 0) t->wrong++;
+            else t->dead++;
+            ++shown;
+            printf("  round %d: %s\n%s", round, k == 0 ? "wrong state" : "dead directory", r->log);
+            (void)tfsw_differences_(r, "after 10 s");
+            lnv_fs_watch_remove(b.e.w, r->id);
+            LNV_CHECK(tfsw_start_(&b.e, 0));
+        }
+        t->segments++;
+    }
+    t->overflows = r->app.overflows;
+    tfsw_close_(&b.e);
+    lnv_mutex_destroy(&b.mu);
+}
+
+static void test_random_ops_while_listing(void)
+{
+    static const uint32_t debounce[] = {0u, 10u};
+    size_t i;
+#if defined(_WIN32)
+    const int rounds = 60, wait_ms = 60; /* it waits for a quiet moment before it lists */
+#else
+    const int rounds = 400, wait_ms = 3;
+#endif
+    for (i = 0u; i < 2u; ++i) {
+        TfswRandom_ t;
+        memset(&t, 0, sizeof(t));
+        t.debounce_ms = debounce[i];
+        t.rounds = rounds;
+        t.pause_ms = wait_ms;
+        t.max_ops = 8;
+        t.seed = 0x20261223D15EA5E5ull + debounce[i];
+        tfsw_random_listing_(&t);
+        printf("  debounce %u ms: %d segments, %d wrong, %d with a dead directory, %d overflows\n",
+               (unsigned)debounce[i], t.segments, t.wrong, t.dead, t.overflows);
+        LNV_CHECK_EQ_INT(t.wrong + t.dead, 0);
+    }
 }
 
 /* ==== Life cycle ============================================================================ */
@@ -2369,6 +2487,90 @@ static void test_unreadable_directory(void)
 }
 #endif
 
+#if defined(LNV_PLATFORM_MACOS)
+/* Runs /usr/bin/hdiutil, without its output. */
+static bool tfsw_hdiutil_(const char *const *args)
+{
+    char *argv[16];
+    posix_spawn_file_actions_t files;
+    pid_t pid = 0;
+    int i, status = -1;
+    argv[0] = (char *)(uintptr_t)"hdiutil";
+    for (i = 0; i < 14 && args[i] != NULL; ++i) argv[i + 1] = (char *)(uintptr_t)args[i];
+    argv[i + 1] = NULL;
+    if (posix_spawn_file_actions_init(&files) != 0) return false;
+    (void)posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0);
+    (void)posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
+    i = posix_spawn(&pid, "/usr/bin/hdiutil", &files, NULL, argv, environ);
+    (void)posix_spawn_file_actions_destroy(&files);
+    if (i != 0) return false;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) continue;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool tfsw_attach_(const char *image, const char *at)
+{
+    const char *const args[] = {"attach", image, "-mountpoint", at, "-nobrowse", "-noverify", "-noautofsck", NULL};
+    return tfsw_hdiutil_(args);
+}
+
+static bool tfsw_detach_(const char *at)
+{
+    const char *const args[] = {"detach", at, "-force", NULL};
+    return tfsw_hdiutil_(args);
+}
+
+/* The system calls what is mounted by the name of the volume, not by the name of the directory: that is no rename.
+ * r0/m has a volume mounted on it, r0/m/n another one, and r0/m is watched on its own as well. */
+static void test_macos_mounted_volumes(void)
+{
+    TfswEnv_ e;
+    char image[2][TFSW_PATH_], m[TFSW_PATH_], n[TFSW_PATH_], p[TFSW_PATH_];
+    bool made = true, on_m = false, on_n = false;
+    int i;
+    if (!tfsw_open_(&e, 0u, 2)) return;
+    for (i = 0; i < 2; ++i) {
+        const char *args[] = {"create", "-size", "4m", "-fs", "HFS+", "-volname", "Another name", NULL, NULL};
+        (void)snprintf(image[i], sizeof(image[i]), "%s/v%d.dmg", e.base, i);
+        args[7] = image[i];
+        made = made && tfsw_hdiutil_(args);
+    }
+    LNV_CHECK(made);
+    LNV_CHECK(tfsw_join_(m, sizeof(m), e.r[0].root, "m") && tfsw_join_(n, sizeof(n), m, "n"));
+    /* One of them has something in it when it is mounted. */
+    LNV_CHECK(tfsw_mkdir_(m));
+    if (made && tfsw_attach_(image[0], m)) {
+        LNV_CHECK(tfsw_mkdir_(n));
+        LNV_CHECK(tfsw_join_(p, sizeof(p), m, "x") && tfsw_write_(p, "1"));
+        LNV_CHECK(tfsw_detach_(m));
+    }
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    on_m = made && tfsw_attach_(image[0], m);
+    LNV_CHECK(on_m);
+    if (on_m) {
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "C m/"));
+        LNV_CHECK(tfsw_sync_(&e, 0));
+        /* Now the volume is a root, and something in it is unmounted. */
+        (void)snprintf(e.r[1].root, sizeof(e.r[1].root), "%s", m);
+        LNV_CHECK(tfsw_start_(&e, 1));
+        on_n = tfsw_attach_(image[1], n);
+        LNV_CHECK(on_n);
+        LNV_CHECK(tfsw_sync_(&e, 1));
+        if (on_n) LNV_CHECK(tfsw_detach_(n));
+        LNV_CHECK(tfsw_write_(p, "2"));
+        LNV_CHECK(tfsw_sync_(&e, 1));
+        LNV_CHECK_EQ_INT(e.r[1].app.gone, 0);
+        lnv_fs_watch_remove(e.w, e.r[1].id);
+        LNV_CHECK(tfsw_detach_(m));
+        LNV_CHECK(tfsw_sync_(&e, 0));
+    }
+    if (lnv_test_current_failed() && e.r[0].log != NULL) printf("%s", e.r[0].log);
+    if (lnv_test_current_failed() && e.r[1].log != NULL) printf("--\n%s", e.r[1].log);
+    tfsw_close_(&e);
+}
+#endif
+
 #if defined(LNV_PLATFORM_LINUX)
 static int tfsw_open_handles_(void)
 {
@@ -2778,7 +2980,11 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.many_files_d0", test_many_files_d0},
     {"platform.fswatch.many_files_d50", test_many_files_d50},
     {"platform.fswatch.many_files_d500", test_many_files_d500},
+#if defined(LNV_PLATFORM_MACOS)
+    {"platform.fswatch.macos_mounted_volumes", test_macos_mounted_volumes},
+#endif
     {"platform.fswatch.random_ops", test_random_ops},
+    {"platform.fswatch.random_ops_while_listing", test_random_ops_while_listing},
     {"platform.fswatch.root_gone", test_root_gone},
     {"platform.fswatch.root_renamed", test_root_renamed},
     {"platform.fswatch.nested_roots", test_nested_roots},

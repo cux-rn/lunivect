@@ -64,6 +64,7 @@ typedef struct LnvFswLinDir_ {
     size_t name_len;
     int wd;                              /* -1 = not watched (yet) */
     uint32_t round;                      /* value of LnvFswLinRoot_.round when it was watched */
+    uint32_t lost;                       /* round in which a directory in it was found somewhere else */
     uint32_t tried;                      /* value of LnvFswLinRoot_.pass when watching it last failed */
     bool todo;
     bool announce;                       /* the application was told that it is gone: CREATED when it is listed */
@@ -381,19 +382,26 @@ static LnvFswLinDir_ *lnv_fsw_lin_next_(LnvFswLinDir_ *top, LnvFswLinDir_ *d)
     return NULL;
 }
 
-/* Nothing in the subtree was listed since the queue was last seen empty: what the application was told about it and
- * the events that are still to come fit together. */
+/* Nothing in the subtree was listed, or found somewhere else, since the queue was last seen empty: what the
+ * application was told about it and the events that are still to come fit together. */
 static bool lnv_fsw_lin_settled_(const LnvFswLinRoot_ *lr, LnvFswLinDir_ *top)
 {
     LnvFswLinDir_ *d;
     if (lr->opened != lr->round) return true;
     for (d = top; d != NULL; d = lnv_fsw_lin_next_(top, d)) {
-        if (d->wd >= 0 && d->round == lr->round) return false;
+        if ((d->wd >= 0 && d->round == lr->round) || d->lost == lr->round) return false;
     }
     return true;
 }
 
 /* ==== Watching and listing directories ====================================================== */
+
+/* Is `d` the directory `top`, or somewhere in it? */
+static bool lnv_fsw_lin_within_(const LnvFswLinDir_ *d, const LnvFswLinDir_ *top)
+{
+    while (d != NULL && d != top) d = d->parent;
+    return d != NULL;
+}
 
 /* The directory was listed, or will be, after the event that is being processed: the event is history. */
 static bool lnv_fsw_lin_newer_(const LnvFswLinRoot_ *lr, const LnvFswLinDir_ *d)
@@ -537,13 +545,13 @@ static LnvResult lnv_fsw_lin_open_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFsw
     if (known != NULL && known != d) {
         char other[LNV_FSW_MAX_PATH_BYTES_ + 1u];
         LnvResult res = LNV_OK;
-        const LnvFswLinDir_ *up;
         /* A second way to a directory that is still where it was (bind mount): it can only be watched once. */
         if (lnv_fsw_lin_full_path_(lr, known, other) && lnv_fsw_lin_same_dir_(full, other)) res = LNV_ERR_ACCESS_DENIED;
-        for (up = d; up != NULL && res == LNV_OK; up = up->parent) {
-            if (up == known) res = LNV_ERR_IO;
-        }
+        else if (lnv_fsw_lin_within_(d, known)) res = LNV_ERR_IO;
         if (res == LNV_OK) {
+            /* The place where it was may be about to move here, without it as far as the tree knows. */
+            known->parent->lost = lr->round;
+            lr->opened = lr->round;
             lnv_fsw_lin_forget_(w, lr, known, report, now_ns);
             wd = lnv_fsw_lin_add_watch_(w, fd, full);
             if (wd < 0) res = lnv_fsw_lin_map_errno_(errno);
@@ -756,7 +764,7 @@ static bool lnv_fsw_lin_arrive_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLinDir_
     return lnv_fsw_lin_new_dir_(w, lr, parent, name, name_len) != NULL;
 }
 
-/* The two halves of a rename inside the root. False if there is no memory. */
+/* The two halves of a rename inside the root. False if the tree has to be built again. */
 static bool lnv_fsw_lin_finish_move_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLinDir_ *parent, LnvFswLinDir_ *there,
                                      const char *name, size_t name_len, const char *rel, size_t rel_len, bool hidden,
                                      int64_t now_ns)
@@ -768,19 +776,15 @@ static bool lnv_fsw_lin_finish_move_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLi
 
     lr->move_open = false;
     lr->move_dir = NULL;
+    /* Not possible on a disk, so the tree would be wrong. Nodes below `d`, or `d` itself, are freed from here on. */
+    if (d != NULL && (lnv_fsw_lin_within_(parent, d) || (there != NULL && lnv_fsw_lin_within_(d, there)))) return false;
     if (there != NULL && lnv_fsw_lin_newer_(lr, there)) {
         /* The name was listed after this rename already, and is a directory now. Only the old name is news. */
         if (known) {
             (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_REMOVED, lr->move_is_dir ? 1u : 0u, false,
                                              lr->move_path, lr->move_len, NULL, 0u, now_ns);
         }
-        if (d != NULL) {
-            const LnvFswLinDir_ *up;
-            for (up = there; up != NULL; up = up->parent) {
-                if (up == d) return false;
-            }
-            lnv_fsw_lin_drop_(w, lr, d, true);
-        }
+        if (d != NULL) lnv_fsw_lin_drop_(w, lr, d, true);
         return true;
     }
     if (!lr->move_is_dir) {

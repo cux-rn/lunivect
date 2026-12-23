@@ -298,14 +298,25 @@ static bool lnv_fsw_mac_is_spelled_(const char *full, const char *name)
 {
     struct {
         uint32_t length;
+        attribute_set_t returned;
         attrreference_t name;
+        uint32_t mount_status;               /* directories only; the text of the name follows */
         char text[3u * 255u + 1u + 8u];
     } LNV_FSW_MAC_PACKED_ out;
     struct attrlist wanted;
     memset(&wanted, 0, sizeof(wanted));
+    memset(&out, 0, sizeof(out));
     wanted.bitmapcount = ATTR_BIT_MAP_COUNT;
-    wanted.commonattr = ATTR_CMN_NAME;
-    if (getattrlist(full, &wanted, &out, sizeof(out), FSOPT_NOFOLLOW) != 0) return true; /* cannot tell */
+    wanted.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME;
+    wanted.dirattr = ATTR_DIR_MOUNTSTATUS;
+    if (getattrlist(full, &wanted, &out, sizeof(out), FSOPT_NOFOLLOW) != 0 ||
+        (out.returned.commonattr & ATTR_CMN_NAME) == 0u) {
+        return true; /* cannot tell */
+    }
+    /* What is mounted on "/" or "/Volumes/a" has the name of the volume, which may be any. */
+    if ((out.returned.dirattr & ATTR_DIR_MOUNTSTATUS) != 0u && (out.mount_status & DIR_MNTSTATUS_MNTPOINT) != 0u) {
+        return true;
+    }
     return strcmp((const char *)&out.name + out.name.attr_dataoffset, name) == 0;
 }
 
