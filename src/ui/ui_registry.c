@@ -273,7 +273,7 @@ const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId
 {
     size_t i;
     for (i = 0u; i < ui->classes.count; ++i) {
-        const LnvUiClassEntry_ *c = LNV_VEC_AT(&ui->classes, LnvUiClassEntry_, i);
+        const LnvUiClassEntry_ *c = *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, i);
         if (c->id == id) return c;
     }
     return NULL;
@@ -282,20 +282,20 @@ const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId
 void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks)
 {
     const LnvUiClassEntry_ *c = lnv_uireg_class_by_id_(ui, id);
-    if (c != NULL) LNV_VEC_AT(&ui->classes, LnvUiClassEntry_, c->slot)->hooks = hooks;
+    if (c != NULL) (*LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, c->slot))->hooks = hooks;
 }
 
 const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot)
 {
     if (slot >= ui->classes.count) return NULL;
-    return LNV_VEC_AT(&ui->classes, LnvUiClassEntry_, slot);
+    return *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, slot);
 }
 
 const LnvUiClassEntry_ *lnv_uireg_class_by_name_(const LnvUi *ui, const char *name)
 {
     size_t i;
     for (i = 0u; i < ui->classes.count; ++i) {
-        const LnvUiClassEntry_ *c = LNV_VEC_AT(&ui->classes, LnvUiClassEntry_, i);
+        const LnvUiClassEntry_ *c = *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, i);
         if (strcmp(c->name, name) == 0) return c;
     }
     return NULL;
@@ -308,7 +308,7 @@ bool lnv_uireg_class_is_a_(const LnvUi *ui, uint32_t derived_slot, uint32_t base
     while (cur != UINT32_MAX && cur < ui->classes.count && guard++ < 64u) {
         const LnvUiClassEntry_ *c;
         if (cur == base_slot) return true;
-        c = LNV_VEC_AT(&ui->classes, LnvUiClassEntry_, cur);
+        c = *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, cur);
         cur = c->base_slot;
     }
     return false;
@@ -317,7 +317,7 @@ bool lnv_uireg_class_is_a_(const LnvUi *ui, uint32_t derived_slot, uint32_t base
 const LnvUiPropEntry_ *lnv_uireg_prop_by_slot_(const LnvUi *ui, uint32_t slot)
 {
     if (slot >= ui->props.count) return NULL;
-    return LNV_VEC_AT(&ui->props, LnvUiPropEntry_, slot);
+    return *LNV_VEC_AT(&ui->props, LnvUiPropEntry_ *, slot);
 }
 
 const LnvUiPropEntry_ *lnv_uireg_prop_by_id_(const LnvUi *ui, LnvPropId id)
@@ -326,12 +326,12 @@ const LnvUiPropEntry_ *lnv_uireg_prop_by_id_(const LnvUi *ui, LnvPropId id)
     if (id < LNV_UI_BUILTIN_PROP_TABLE_SIZE) {
         uint32_t slot = ui->builtin_prop_slots[id];
         if (slot != UINT32_MAX && slot < ui->props.count) {
-            return LNV_VEC_AT(&ui->props, LnvUiPropEntry_, slot);
+            return *LNV_VEC_AT(&ui->props, LnvUiPropEntry_ *, slot);
         }
         return NULL;
     }
     for (i = 0u; i < ui->props.count; ++i) {
-        const LnvUiPropEntry_ *p = LNV_VEC_AT(&ui->props, LnvUiPropEntry_, i);
+        const LnvUiPropEntry_ *p = *LNV_VEC_AT(&ui->props, LnvUiPropEntry_ *, i);
         if (p->id == id) return p;
     }
     return NULL;
@@ -341,7 +341,7 @@ const LnvUiPropEntry_ *lnv_uireg_prop_by_name_(const LnvUi *ui, const char *name
 {
     size_t i;
     for (i = 0u; i < ui->props.count; ++i) {
-        const LnvUiPropEntry_ *p = LNV_VEC_AT(&ui->props, LnvUiPropEntry_, i);
+        const LnvUiPropEntry_ *p = *LNV_VEC_AT(&ui->props, LnvUiPropEntry_ *, i);
         if (strcmp(p->name, name) == 0) return p;
     }
     return NULL;
@@ -372,7 +372,7 @@ bool lnv_uireg_class_has_prop_(const LnvUi *ui, uint32_t class_slot, LnvPropId p
     uint32_t cur = class_slot;
     uint32_t guard = 0u;
     while (cur != UINT32_MAX && cur < ui->classes.count && guard < 64u) {
-        const LnvUiClassEntry_ *c = LNV_VEC_AT(&ui->classes, LnvUiClassEntry_, cur);
+        const LnvUiClassEntry_ *c = *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, cur);
         uint32_t i;
         for (i = 0u; i < c->own_prop_count; ++i) {
             if (c->own_props[i] == prop_id) return true;
@@ -388,7 +388,7 @@ bool lnv_uireg_class_has_attached_(const LnvUi *ui, uint32_t class_slot, LnvProp
     uint32_t cur = class_slot;
     uint32_t guard = 0u;
     while (cur != UINT32_MAX && cur < ui->classes.count && guard < 64u) {
-        const LnvUiClassEntry_ *c = LNV_VEC_AT(&ui->classes, LnvUiClassEntry_, cur);
+        const LnvUiClassEntry_ *c = *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, cur);
         uint32_t i;
         for (i = 0u; i < c->attached_prop_count; ++i) {
             if (c->attached_props[i] == prop_id) return true;
@@ -568,13 +568,14 @@ static void lnv_uireg_rollback_(LnvUi *ui, LnvUiClassEntry_ *cls, uint32_t own_c
                                 const LnvUiRegMark_ *mark)
 {
     while (ui->props.count > mark->props) {
-        LnvUiPropEntry_ *last = LNV_VEC_AT(&ui->props, LnvUiPropEntry_, ui->props.count - 1u);
+        LnvUiPropEntry_ *last = *LNV_VEC_AT(&ui->props, LnvUiPropEntry_ *, ui->props.count - 1u);
         if (last->id < LNV_UI_BUILTIN_PROP_TABLE_SIZE) ui->builtin_prop_slots[last->id] = UINT32_MAX;
         if ((last->flags & LNV_PROP_INHERITS) != 0u && ui->inheritable_props.count > 0u) {
             uint32_t last_inh = *LNV_VEC_AT(&ui->inheritable_props, uint32_t, ui->inheritable_props.count - 1u);
             if (last_inh == last->slot) ui->inheritable_props.count--;
         }
         lnv_uireg_free_prop_entry_(ui, last);
+        lnv_free(ui->alloc, last, sizeof(LnvUiPropEntry_), LNV_ALIGNOF(LnvUiPropEntry_));
         ui->props.count--;
     }
     while (ui->events.count > mark->events) {
@@ -657,6 +658,10 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
             if (strcmp(desc->properties[j].name, pd->name) == 0) {
                 return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_widget: duplicate property '%s'", pd->name);
             }
+        }
+        if (pd->value_name_count > 1024u) {
+            return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED,
+                                "lnv_ui_register_widget: property '%s' value_name_count exceeds 1024", pd->name);
         }
         if ((pd->type == LNV_VALUE_ENUM || pd->type == LNV_VALUE_FLAGS) &&
             (pd->value_name_count == 0u || pd->value_names == NULL)) {
@@ -768,28 +773,35 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
             } else {
                 r = LNV_OK;
                 if (pd->value_name_count > 0u) {
-                    /* value_name_count is the size both arrays are freed with: set it as soon as one exists. */
-                    pe.value_names = (char **)lnv_alloc(ui->alloc, (size_t)pd->value_name_count * sizeof(char *), LNV_ALIGNOF(char *));
-                    if (pe.value_names != NULL) {
-                        memset(pe.value_names, 0, (size_t)pd->value_name_count * sizeof(char *));
-                        pe.value_name_count = pd->value_name_count;
-                        pe.value_names_const = (const char **)lnv_alloc(
-                            ui->alloc, (size_t)pd->value_name_count * sizeof(const char *), LNV_ALIGNOF(const char *));
-                    }
-                    if (pe.value_names == NULL || pe.value_names_const == NULL) {
-                        r = LNV_ERR_OUT_OF_MEMORY;
+                    size_t names_bytes = 0u, const_bytes = 0u;
+                    if (lnv_mul_overflow_size((size_t)pd->value_name_count, sizeof(char *), &names_bytes) ||
+                        lnv_mul_overflow_size((size_t)pd->value_name_count, sizeof(const char *), &const_bytes)) {
+                        r = LNV_ERR_LIMIT_EXCEEDED;
                     } else {
-                        for (k = 0u; k < pd->value_name_count; ++k) {
-                            if (pd->value_names[k] == NULL) {
-                                r = LNV_ERR_INVALID_ARGUMENT;
-                                break;
+                        /* value_name_count is the size both arrays are freed with: set it as soon as one exists. */
+                        pe.value_names = (char **)lnv_alloc(ui->alloc, names_bytes, LNV_ALIGNOF(char *));
+                        if (pe.value_names != NULL) {
+                            memset(pe.value_names, 0, names_bytes);
+                            pe.value_name_count = pd->value_name_count;
+                            pe.value_names_const = (const char **)lnv_alloc(ui->alloc, const_bytes,
+                                                                            LNV_ALIGNOF(const char *));
+                        }
+                        if (pe.value_names == NULL || pe.value_names_const == NULL) {
+                            r = LNV_ERR_OUT_OF_MEMORY;
+                        } else {
+                            for (k = 0u; k < pd->value_name_count; ++k) {
+                                if (pd->value_names[k] == NULL) {
+                                    r = LNV_ERR_INVALID_ARGUMENT;
+                                    break;
+                                }
+                                pe.value_names[k] = lnv_uival_strdup_(ui->alloc, pd->value_names[k],
+                                                                      strlen(pd->value_names[k]));
+                                if (pe.value_names[k] == NULL) {
+                                    r = LNV_ERR_OUT_OF_MEMORY;
+                                    break;
+                                }
+                                pe.value_names_const[k] = pe.value_names[k];
                             }
-                            pe.value_names[k] = lnv_uival_strdup_(ui->alloc, pd->value_names[k], strlen(pd->value_names[k]));
-                            if (pe.value_names[k] == NULL) {
-                                r = LNV_ERR_OUT_OF_MEMORY;
-                                break;
-                            }
-                            pe.value_names_const[k] = pe.value_names[k];
                         }
                     }
                 }
@@ -802,12 +814,21 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
                 if (r == LNV_OK) {
                     uint32_t pslot = pe.slot;
                     LnvPropFlags pflags = pe.flags;
-                    r = lnv_vec_push(&ui->props, &pe);
-                    if (r == LNV_OK) {
-                        /* ui->props owns the entry now; the rollback frees it from there. */
-                        memset(&pe, 0, sizeof(pe));
-                        if (pid < LNV_UI_BUILTIN_PROP_TABLE_SIZE) ui->builtin_prop_slots[pid] = pslot;
-                        if ((pflags & LNV_PROP_INHERITS) != 0u) r = lnv_vec_push(&ui->inheritable_props, &pslot);
+                    LnvUiPropEntry_ *heap_pe = (LnvUiPropEntry_ *)lnv_alloc(ui->alloc, sizeof(LnvUiPropEntry_),
+                                                                            LNV_ALIGNOF(LnvUiPropEntry_));
+                    if (heap_pe == NULL) {
+                        r = LNV_ERR_OUT_OF_MEMORY;
+                    } else {
+                        *heap_pe = pe;
+                        r = lnv_vec_push(&ui->props, &heap_pe);
+                        if (r == LNV_OK) {
+                            /* ui->props owns the entry now; the rollback frees it from there. */
+                            memset(&pe, 0, sizeof(pe));
+                            if (pid < LNV_UI_BUILTIN_PROP_TABLE_SIZE) ui->builtin_prop_slots[pid] = pslot;
+                            if ((pflags & LNV_PROP_INHERITS) != 0u) r = lnv_vec_push(&ui->inheritable_props, &pslot);
+                        } else {
+                            lnv_free(ui->alloc, heap_pe, sizeof(LnvUiPropEntry_), LNV_ALIGNOF(LnvUiPropEntry_));
+                        }
                     }
                 }
             }
@@ -831,9 +852,19 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
         }
     }
 
-    if (lnv_vec_push(&ui->classes, &cls) != LNV_OK) {
-        lnv_uireg_rollback_(ui, &cls, own_cnt, att_cnt, &mark);
-        return LNV_ERR_OUT_OF_MEMORY;
+    {
+        LnvUiClassEntry_ *heap_cls = (LnvUiClassEntry_ *)lnv_alloc(ui->alloc, sizeof(LnvUiClassEntry_),
+                                                                   LNV_ALIGNOF(LnvUiClassEntry_));
+        if (heap_cls == NULL) {
+            lnv_uireg_rollback_(ui, &cls, own_cnt, att_cnt, &mark);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        *heap_cls = cls;
+        if (lnv_vec_push(&ui->classes, &heap_cls) != LNV_OK) {
+            lnv_free(ui->alloc, heap_cls, sizeof(LnvUiClassEntry_), LNV_ALIGNOF(LnvUiClassEntry_));
+            lnv_uireg_rollback_(ui, &cls, own_cnt, att_cnt, &mark);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
     }
     if (!is_builtin) ui->custom_widget_count++;
     ui->registry_version++;
@@ -846,8 +877,8 @@ LnvResult lnv_uireg_init_(LnvUi *ui)
 {
     size_t i;
     LnvResult r;
-    lnv_vec_init(&ui->classes, ui->alloc, sizeof(LnvUiClassEntry_), LNV_ALIGNOF(LnvUiClassEntry_));
-    lnv_vec_init(&ui->props, ui->alloc, sizeof(LnvUiPropEntry_), LNV_ALIGNOF(LnvUiPropEntry_));
+    lnv_vec_init(&ui->classes, ui->alloc, sizeof(LnvUiClassEntry_ *), LNV_ALIGNOF(LnvUiClassEntry_ *));
+    lnv_vec_init(&ui->props, ui->alloc, sizeof(LnvUiPropEntry_ *), LNV_ALIGNOF(LnvUiPropEntry_ *));
     lnv_vec_init(&ui->inheritable_props, ui->alloc, sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
     lnv_vec_init(&ui->events, ui->alloc, sizeof(LnvUiEventEntry_), LNV_ALIGNOF(LnvUiEventEntry_));
     for (i = 0u; i < LNV_UI_BUILTIN_PROP_TABLE_SIZE; ++i) ui->builtin_prop_slots[i] = UINT32_MAX;
@@ -874,7 +905,7 @@ void lnv_uireg_destroy_(LnvUi *ui)
 {
     size_t i;
     for (i = 0u; i < ui->classes.count; ++i) {
-        LnvUiClassEntry_ *c = LNV_VEC_AT(&ui->classes, LnvUiClassEntry_, i);
+        LnvUiClassEntry_ *c = *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, i);
         lnv_uival_strfree_(ui->alloc, c->name);
         if (c->own_props != NULL) {
             lnv_free(ui->alloc, c->own_props, (size_t)c->own_prop_count * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
@@ -883,12 +914,14 @@ void lnv_uireg_destroy_(LnvUi *ui)
         if (c->attached_props != NULL) {
             lnv_free(ui->alloc, c->attached_props, (size_t)c->attached_prop_count * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
         }
+        lnv_free(ui->alloc, c, sizeof(LnvUiClassEntry_), LNV_ALIGNOF(LnvUiClassEntry_));
     }
     lnv_vec_destroy(&ui->classes);
 
     for (i = 0u; i < ui->props.count; ++i) {
-        LnvUiPropEntry_ *p = LNV_VEC_AT(&ui->props, LnvUiPropEntry_, i);
+        LnvUiPropEntry_ *p = *LNV_VEC_AT(&ui->props, LnvUiPropEntry_ *, i);
         lnv_uireg_free_prop_entry_(ui, p);
+        lnv_free(ui->alloc, p, sizeof(LnvUiPropEntry_), LNV_ALIGNOF(LnvUiPropEntry_));
     }
     lnv_vec_destroy(&ui->inheritable_props);
     lnv_vec_destroy(&ui->props);
@@ -919,7 +952,7 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc 
             (c->id == LNV_WIDGET_TEXT_FIELD || c->id == LNV_WIDGET_TEXT_AREA ||
              c->id == LNV_WIDGET_COMBO_BOX || c->id == LNV_WIDGET_TOAST ||
              c->id == LNV_WIDGET_SPIN_BOX)) {
-            LnvUiClassEntry_ *entry = &((LnvUiClassEntry_ *)ui->classes.data)[c->slot];
+            LnvUiClassEntry_ *entry = *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, c->slot);
             entry->uses_builtin_strs = true;
         }
     }

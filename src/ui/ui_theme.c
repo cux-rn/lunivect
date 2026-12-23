@@ -880,6 +880,19 @@ void lnv_uistyle_mark_subtree_dirty_(LnvUi *ui, LnvNode root)
     }
 }
 
+void lnv_uistyle_mark_all_dirty_(LnvUi *ui)
+{
+    size_t i;
+    lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
+    for (i = 0u; i < ui->popups.count; ++i) {
+        lnv_uistyle_mark_subtree_dirty_(ui, LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content);
+    }
+    for (i = 0u; i < LNV_UI_MAX_VIEWPORTS; ++i) {
+        const LnvUiNode_ *vn = ui->viewports[i].active ? lnv_ui_get_node_(ui, ui->viewports[i].root) : NULL;
+        if (vn != NULL && vn->parent.id == 0u) lnv_uistyle_mark_subtree_dirty_(ui, ui->viewports[i].root);
+    }
+}
+
 /* Split rule->style_class on '.' or ' ' so both "primary" and "primary.large" work. */
 static LnvResult lnv_uistyle_parse_classes_(LnvUi *ui, const char *spec, uint32_t **out_ids, uint32_t *out_count)
 {

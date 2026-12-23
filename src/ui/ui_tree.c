@@ -1734,9 +1734,8 @@ LnvResult lnv_ui_set_string_overrides(LnvUi *ui, const LnvUiStringEntry *entries
         if (n != NULL) {
             const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
             if (cls != NULL && cls->uses_builtin_strs) {
-                LnvNode node_h = {raw};
                 lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
-                lnv_uisem_notify_name_(ui, lnv_semantic_id_node(node_h));
+                lnv_uisem_notify_name_(ui, lnv_semantic_id_node(n->self_handle));
             }
         }
     }
@@ -2306,6 +2305,7 @@ LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notif
     memset(slot, 0, sizeof(*slot));
     if (ui->viewport_count > 0u) ui->viewport_count--;
     ui->ime_session_gen++;
+    lnv_uilay_root_left_(ui);
 
     if (old_parent.id != 0u) {
         LnvUiNode_ *pn = lnv_ui_get_node_(ui, old_parent);
