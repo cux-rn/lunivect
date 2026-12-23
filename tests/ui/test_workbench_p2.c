@@ -498,10 +498,14 @@ static void test_mb_snapshots_and_pixels(void)
         uint32_t dir;
         float scale;
         bool open_drop;
+        float width;      /* 100: only File fits */
+        uint32_t buttons;
     } k_cases[] = {
-        {LNV_BUILTIN_THEME_DARK, 1u, 1.0f, true},
-        {LNV_BUILTIN_THEME_LIGHT, 1u, 2.0f, false},
-        {LNV_BUILTIN_THEME_DARK, 2u, 1.0f, false},
+        {LNV_BUILTIN_THEME_DARK, 1u, 1.0f, true, 480.0f, 3u},
+        {LNV_BUILTIN_THEME_LIGHT, 1u, 2.0f, false, 480.0f, 3u},
+        {LNV_BUILTIN_THEME_DARK, 2u, 1.0f, false, 480.0f, 3u},
+        {LNV_BUILTIN_THEME_DARK, 1u, 1.0f, false, 100.0f, 2u},
+        {LNV_BUILTIN_THEME_LIGHT, 2u, 2.0f, false, 100.0f, 2u},
     };
     size_t ci;
 
@@ -559,7 +563,7 @@ static void test_mb_snapshots_and_pixels(void)
     LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), col));
 
     for (ci = 0u; ci < sizeof(k_cases) / sizeof(k_cases[0]); ++ci) {
-        uint32_t pw = (uint32_t)(480.0f * k_cases[ci].scale);
+        uint32_t pw = (uint32_t)(k_cases[ci].width * k_cases[ci].scale);
         uint32_t ph = (uint32_t)(160.0f * k_cases[ci].scale);
         uint32_t pitch = ((pw * 4u + 255u) / 256u) * 256u;
         LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
@@ -573,6 +577,7 @@ static void test_mb_snapshots_and_pixels(void)
         LnvGpuTextureRegion reg;
         LnvTheme *th = NULL;
         LnvColor8 clear_c = lnv_color8(128u, 0u, 128u, 255u);
+        LnvSemanticId btns[4];
         uint8_t *raw_buf, *rgba;
         uint32_t y, i, diff = 0u;
 
@@ -580,7 +585,7 @@ static void test_mb_snapshots_and_pixels(void)
         LNV_CHECK_OK(lnv_ui_set_theme(ui, th));
         lnv_theme_release(th);
         LNV_CHECK_OK(lnv_node_set_enum(ui, mb, LNV_PROP_DIRECTION, k_cases[ci].dir));
-        fi.width = 480.0f; fi.height = 160.0f; fi.content_scale = k_cases[ci].scale;
+        fi.width = k_cases[ci].width; fi.height = 160.0f; fi.content_scale = k_cases[ci].scale;
         fi.time_ns = (int64_t)(ci + 1u) * 100 * LNV_NS_PER_MS;
         LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
         LNV_CHECK_OK(lnv_ui_update(ui));
@@ -640,6 +645,26 @@ static void test_mb_snapshots_and_pixels(void)
             }
         }
         LNV_CHECK(diff > (pw * (uint32_t)(24.0f * k_cases[ci].scale)));
+        /* Each button shows its label, and the one for the menus that do not fit its arrows. */
+        LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(mb), btns, 4u), k_cases[ci].buttons);
+        for (i = 0u; i < k_cases[ci].buttons; ++i) {
+            LnvSemanticInfo si;
+            uint32_t x0, y0, w, h, x, ink = 0u;
+            memset(&si, 0, sizeof(si));
+            si.size = (uint32_t)sizeof(si);
+            LNV_CHECK_OK(lnv_ui_semantic_info(ui, btns[i], &si));
+            x0 = (uint32_t)((si.bounds_dip.x + 4.0f) * k_cases[ci].scale);
+            y0 = (uint32_t)((si.bounds_dip.y + 4.0f) * k_cases[ci].scale);
+            w = (uint32_t)((si.bounds_dip.w - 8.0f) * k_cases[ci].scale);
+            h = (uint32_t)((si.bounds_dip.h - 8.0f) * k_cases[ci].scale);
+            LNV_CHECK(w > 0u && h > 0u && x0 + w <= pw && y0 + h <= ph);
+            for (y = y0; y < y0 + h && y < ph; ++y) {
+                for (x = x0; x < x0 + w && x < pw; ++x) {
+                    if (memcmp(&rgba[((size_t)y * pw + x) * 4u], &rgba[((size_t)y0 * pw + x0) * 4u], 4u) != 0) ink++;
+                }
+            }
+            LNV_CHECK(ink > (uint32_t)(10.0f * k_cases[ci].scale));
+        }
         free(rgba);
         lnv_gpu_buffer_destroy(dev, rb);
         lnv_gpu_texture_destroy(dev, rt);
