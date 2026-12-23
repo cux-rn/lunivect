@@ -38,9 +38,8 @@ static void lnv_pcm_to_f32_(LnvAudioFormat fmt, const unsigned char *src, float 
     case LNV_AUDIO_FMT_S24_PACKED:
         for (i = 0u; i < sample_count; i++) {
             const unsigned char *p = src + (size_t)i * 3u;
-            int32_t v = ((int32_t)(int8_t)p[2] << 16)
-                      | ((int32_t)p[1] << 8)
-                      | (int32_t)p[0];
+            int32_t v = (int32_t)(((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[0]);
+            if (v >= 0x800000) v -= 0x1000000;   /* a left shift of a negative number has no defined result */
             dst[i] = (float)v * (1.0f / 8388608.0f);
         }
         break;

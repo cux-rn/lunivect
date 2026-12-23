@@ -891,6 +891,81 @@ static int64_t oid3_size_(void *user)
     return (int64_t)(r->id3_total + (uint64_t)r->wav_sz);
 }
 
+/* [KI-384] A number that does not fit, or that has a sign, is no track number, and is not read as another one. */
+static void test_media_metadata_numbers_out_of_range(void)
+{
+    static const struct { const char *text; uint32_t number, total; } rows[] = {
+        { "3/12", 3u, 12u },
+        { " 7/ 9", 7u, 9u },
+        { "0012", 12u, 0u },
+        { "4294967295/4294967295", 4294967295u, 4294967295u },
+        { "4294967296", 0u, 0u },
+        { "4294967299/5", 0u, 5u },
+        { "5/4294967299", 5u, 0u },
+        { "99999999999999999999999999/2", 0u, 2u },
+        { "-1", 0u, 0u },
+        { "4/-1", 4u, 0u },
+        { "+3", 0u, 0u },
+        { "A1", 0u, 0u },
+        { "/8", 0u, 0u },
+        { "5A/8", 5u, 0u },
+    };
+    /* RFC 7845 5.2.1: from -32768 to 32767. */
+    static const struct { const char *text; bool has; float db; } gains[] = {
+        { "-573", true, -573.0f / 256.0f },
+        { "32767", true, 32767.0f / 256.0f },
+        { "-32768", true, -128.0f },
+        { "32768", false, 0.0f },
+        { "99999999999999999999", false, 0.0f },
+        { "-99999999999999999999", false, 0.0f },
+    };
+    LnvContext *ctx = tmed_ctx_create_();
+    int16_t pcm[64] = { 0 };
+    size_t wav_sz = 0u;
+    uint8_t *wav = tmed_make_wav_s16_(48000u, 1u, 64u, pcm, &wav_sz);
+    size_t i;
+    LNV_REQUIRE(ctx != NULL && wav != NULL && wav_sz < 512u);
+    for (i = 0u; i < LNV_ARRAY_COUNT(rows) + LNV_ARRAY_COUNT(gains); i++) {
+        const bool gain = i >= LNV_ARRAY_COUNT(rows);
+        const char *const text = gain ? gains[i - LNV_ARRAY_COUNT(rows)].text : rows[i].text;
+        const int failed = lnv_test_current_failed();
+        const uint32_t len = (uint32_t)strlen(text);
+        uint8_t doc[1024];
+        uint8_t p[128];
+        size_t n = 10u;
+        LnvMediaSource *src = NULL;
+        LnvMediaMetadata *meta = NULL;
+        LnvMediaMetadataView mv;
+        memcpy(doc, "ID3", 3u); doc[3] = 3u; doc[4] = 0u; doc[5] = 0u;
+        p[0] = 0u;
+        if (gain) {
+            memcpy(p + 1, "R128_TRACK_GAIN", 16u); /* with its NUL */
+            memcpy(p + 17, text, len);
+            n += tmed_append_id3v23_frame_(doc + n, "TXXX", p, 17u + len);
+        } else {
+            memcpy(p + 1, text, len);
+            n += tmed_append_id3v23_frame_(doc + n, "TRCK", p, 1u + len);
+        }
+        tmed_put_synchsafe_(doc + 6, (uint32_t)(n - 10u));
+        memcpy(doc + n, wav, wav_sz);
+        LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, doc, n + wav_sz, NULL, &src), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_source_read_metadata(src, NULL, &meta), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_metadata_view(meta, &mv), LNV_OK);
+        if (gain) {
+            LNV_CHECK(mv.replay_gain.has_r128_track_gain == gains[i - LNV_ARRAY_COUNT(rows)].has);
+            LNV_CHECK(fabsf(mv.replay_gain.r128_track_gain_db - gains[i - LNV_ARRAY_COUNT(rows)].db) < 0.001f);
+        } else {
+            LNV_CHECK_EQ_U64(mv.track_number, rows[i].number);
+            LNV_CHECK_EQ_U64(mv.track_total, rows[i].total);
+        }
+        if (lnv_test_current_failed() != failed) printf("  in case \"%s\"\n", text);
+        lnv_media_metadata_destroy(meta);
+        lnv_media_source_destroy(src);
+    }
+    free(wav);
+    lnv_context_destroy(ctx);
+}
+
 static void test_media_metadata_all(void)
 {
     LnvContext *ctx = tmed_ctx_create_();
@@ -2355,6 +2430,75 @@ static size_t qa_mp4_box_(uint8_t *dst, const void *tag4, const uint8_t *payload
     return 8u + pay_len;
 }
 
+/* An MP4 file with one H.264 track of 16 x 16 and `items` in its `ilst`. A system without decoders can open it, too. */
+enum { QA_VIDEO_MP4_MAX = 1200, QA_VIDEO_MP4_ITEMS_MAX = 256 };
+static size_t qa_make_video_mp4_(uint8_t mp4[QA_VIDEO_MP4_MAX], const uint8_t *items, size_t items_size)
+{
+    uint8_t avcc_pay[4] = { 0x01u, 0x64u, 0x00u, 0x1Fu };
+    uint8_t avcc_box[12];
+    uint8_t avc1_pay[78 + 12];
+    uint8_t avc1_box[8 + 78 + 12];
+    uint8_t stsd_pay[8 + sizeof(avc1_box)];
+    uint8_t stsd_box[8 + sizeof(stsd_pay)];
+    uint8_t stts_pay[16] = { 0,0,0,0, 0,0,0,1, 0,0,0,1, 0,0,0,100 };
+    uint8_t stsc_pay[20] = { 0,0,0,0, 0,0,0,1, 0,0,0,1, 0,0,0,1, 0,0,0,1 };
+    uint8_t stsz_pay[12] = { 0,0,0,0, 0,0,0,4, 0,0,0,1 };
+    uint8_t stco_pay[12] = { 0,0,0,0, 0,0,0,1, 0,0,0,0 }; /* offset 0, size 4 (inside ftyp) */
+    uint8_t stbl_pay[512];
+    uint8_t stbl_box[520];
+    uint8_t minf_box[528];
+    uint8_t hdlr_pay[16];
+    uint8_t mdia_pay[600];
+    uint8_t mdia_box[608];
+    uint8_t trak_box[616];
+    uint8_t ilst_box[8 + QA_VIDEO_MP4_ITEMS_MAX];
+    uint8_t meta_pay[4 + sizeof(ilst_box)];
+    uint8_t meta_box[8 + sizeof(meta_pay)];
+    uint8_t moov_pay[1024];
+    size_t n = 0u, m = 0u, p = 0u;
+
+    LNV_CHECK(items_size <= QA_VIDEO_MP4_ITEMS_MAX);
+    if (items_size > QA_VIDEO_MP4_ITEMS_MAX) return 0u;
+    qa_mp4_box_(avcc_box, "avcC", avcc_pay, sizeof(avcc_pay));
+    memset(avc1_pay, 0, sizeof(avc1_pay));
+    avc1_pay[24] = 0u; avc1_pay[25] = 16u; /* width = 16 */
+    avc1_pay[26] = 0u; avc1_pay[27] = 16u; /* height = 16 */
+    memcpy(avc1_pay + 78, avcc_box, sizeof(avcc_box));
+    qa_mp4_box_(avc1_box, "avc1", avc1_pay, sizeof(avc1_pay));
+    memset(stsd_pay, 0, 8u);
+    stsd_pay[7] = 1u; /* entry_count = 1 */
+    memcpy(stsd_pay + 8, avc1_box, sizeof(avc1_box));
+    qa_mp4_box_(stsd_box, "stsd", stsd_pay, sizeof(stsd_pay));
+
+    n = 0u;
+    memcpy(stbl_pay + n, stsd_box, sizeof(stsd_box)); n += sizeof(stsd_box);
+    n += qa_mp4_box_(stbl_pay + n, "stts", stts_pay, sizeof(stts_pay));
+    n += qa_mp4_box_(stbl_pay + n, "stsc", stsc_pay, sizeof(stsc_pay));
+    n += qa_mp4_box_(stbl_pay + n, "stsz", stsz_pay, sizeof(stsz_pay));
+    n += qa_mp4_box_(stbl_pay + n, "stco", stco_pay, sizeof(stco_pay));
+    n = qa_mp4_box_(stbl_box, "stbl", stbl_pay, n);
+    n = qa_mp4_box_(minf_box, "minf", stbl_box, n);
+
+    memset(hdlr_pay, 0, sizeof(hdlr_pay));
+    memcpy(hdlr_pay + 8, "vide", 4u);
+    m = 0u;
+    m += qa_mp4_box_(mdia_pay + m, "hdlr", hdlr_pay, sizeof(hdlr_pay));
+    memcpy(mdia_pay + m, minf_box, n); m += n;
+    m = qa_mp4_box_(mdia_box, "mdia", mdia_pay, m);
+    m = qa_mp4_box_(trak_box, "trak", mdia_box, m);
+
+    n = qa_mp4_box_(ilst_box, "ilst", items, items_size);
+    memset(meta_pay, 0, 4u);
+    memcpy(meta_pay + 4, ilst_box, n);
+    n = qa_mp4_box_(meta_box, "meta", meta_pay, 4u + n);
+    memcpy(moov_pay, trak_box, m);
+    m += qa_mp4_box_(moov_pay + m, "udta", meta_box, n);
+
+    p += qa_mp4_box_(mp4 + p, "ftyp", (const uint8_t *)"isom\0\0\0\0", 8u);
+    p += qa_mp4_box_(mp4 + p, "moov", moov_pay, m);
+    return p;
+}
+
 /* [12#14 / KI-142, 12#19] ADTS AAC header probe must report real sample rate & channels
    (48 kHz mono instead of hardcoded 44.1 kHz stereo), and video-only MP4 must still parse
    container metadata (udta/meta/ilst). */
@@ -2408,65 +2552,15 @@ static void test_media_qa_adts_probe_and_video_only_mp4_meta(void)
 
     /* 2. Video-only MP4 with H.264 avcC + udta/meta/ilst ©nam title. */
     {
-        uint8_t avcc_pay[4] = { 0x01u, 0x64u, 0x00u, 0x1Fu };
-        uint8_t avcc_box[12];
-        uint8_t avc1_pay[78 + 12];
-        uint8_t avc1_box[8 + 78 + 12];
-        uint8_t stsd_pay[8 + sizeof(avc1_box)];
-        uint8_t stsd_box[8 + sizeof(stsd_pay)];
-        uint8_t stts_pay[16] = { 0,0,0,0, 0,0,0,1, 0,0,0,1, 0,0,0,100 };
-        uint8_t stsc_pay[20] = { 0,0,0,0, 0,0,0,1, 0,0,0,1, 0,0,0,1, 0,0,0,1 };
-        uint8_t stsz_pay[12] = { 0,0,0,0, 0,0,0,4, 0,0,0,1 };
-        uint8_t stco_pay[12] = { 0,0,0,0, 0,0,0,1, 0,0,0,0 }; /* offset 0, size 4 (inside ftyp) */
-        uint8_t stbl_pay[512];
-        uint8_t stbl_box[520];
-        uint8_t minf_box[528];
-        uint8_t hdlr_pay[16];
-        uint8_t mdia_pay[600];
-        uint8_t mdia_box[608];
-        uint8_t trak_box[616];
         uint8_t data_pay[8 + 14];
         uint8_t data_box[8 + sizeof(data_pay)];
         uint8_t nam_box[8 + sizeof(data_box)];
-        uint8_t ilst_box[8 + sizeof(nam_box)];
-        uint8_t meta_pay[4 + sizeof(ilst_box)];
-        uint8_t meta_box[8 + sizeof(meta_pay)];
-        uint8_t udta_box[8 + sizeof(meta_box)];
-        uint8_t moov_pay[1024];
-        uint8_t mp4[1200];
-        size_t n = 0u, m = 0u, p = 0u;
+        uint8_t mp4[QA_VIDEO_MP4_MAX];
+        size_t p;
         LnvMediaSource *src = NULL;
         LnvMediaMetadata *meta = NULL;
         LnvMediaMetadataView mv;
         LnvMediaVideoTrackInfo vti;
-
-        qa_mp4_box_(avcc_box, "avcC", avcc_pay, sizeof(avcc_pay));
-        memset(avc1_pay, 0, sizeof(avc1_pay));
-        avc1_pay[24] = 0u; avc1_pay[25] = 16u; /* width = 16 */
-        avc1_pay[26] = 0u; avc1_pay[27] = 16u; /* height = 16 */
-        memcpy(avc1_pay + 78, avcc_box, sizeof(avcc_box));
-        qa_mp4_box_(avc1_box, "avc1", avc1_pay, sizeof(avc1_pay));
-        memset(stsd_pay, 0, 8u);
-        stsd_pay[7] = 1u; /* entry_count = 1 */
-        memcpy(stsd_pay + 8, avc1_box, sizeof(avc1_box));
-        qa_mp4_box_(stsd_box, "stsd", stsd_pay, sizeof(stsd_pay));
-
-        n = 0u;
-        memcpy(stbl_pay + n, stsd_box, sizeof(stsd_box)); n += sizeof(stsd_box);
-        n += qa_mp4_box_(stbl_pay + n, "stts", stts_pay, sizeof(stts_pay));
-        n += qa_mp4_box_(stbl_pay + n, "stsc", stsc_pay, sizeof(stsc_pay));
-        n += qa_mp4_box_(stbl_pay + n, "stsz", stsz_pay, sizeof(stsz_pay));
-        n += qa_mp4_box_(stbl_pay + n, "stco", stco_pay, sizeof(stco_pay));
-        n = qa_mp4_box_(stbl_box, "stbl", stbl_pay, n);
-        n = qa_mp4_box_(minf_box, "minf", stbl_box, n);
-
-        memset(hdlr_pay, 0, sizeof(hdlr_pay));
-        memcpy(hdlr_pay + 8, "vide", 4u);
-        m = 0u;
-        m += qa_mp4_box_(mdia_pay + m, "hdlr", hdlr_pay, sizeof(hdlr_pay));
-        memcpy(mdia_pay + m, minf_box, n); m += n;
-        m = qa_mp4_box_(mdia_box, "mdia", mdia_pay, m);
-        m = qa_mp4_box_(trak_box, "trak", mdia_box, m);
 
         memset(data_pay, 0, 8u);
         data_pay[3] = 1u; /* UTF-8 */
@@ -2476,18 +2570,7 @@ static void test_media_qa_adts_probe_and_video_only_mp4_meta(void)
             const uint8_t nam_tag[4] = { 0xA9u, (uint8_t)'n', (uint8_t)'a', (uint8_t)'m' };
             qa_mp4_box_(nam_box, nam_tag, data_box, sizeof(data_box));
         }
-        qa_mp4_box_(ilst_box, "ilst", nam_box, sizeof(nam_box));
-        memset(meta_pay, 0, 4u);
-        memcpy(meta_pay + 4, ilst_box, sizeof(ilst_box));
-        qa_mp4_box_(meta_box, "meta", meta_pay, sizeof(meta_pay));
-        qa_mp4_box_(udta_box, "udta", meta_box, sizeof(meta_box));
-
-        memcpy(moov_pay, trak_box, m);
-        memcpy(moov_pay + m, udta_box, sizeof(udta_box));
-
-        p = 0u;
-        p += qa_mp4_box_(mp4 + p, "ftyp", (const uint8_t *)"isom\0\0\0\0", 8u);
-        p += qa_mp4_box_(mp4 + p, "moov", moov_pay, m + sizeof(udta_box));
+        p = qa_make_video_mp4_(mp4, nam_box, sizeof(nam_box));
 
         LNV_REQUIRE(lnv_media_source_open_memory(ctx, mp4, p, NULL, &src) == LNV_OK);
         LNV_CHECK_EQ_INT(lnv_media_source_video_track_count(src), 1u);
@@ -3843,6 +3926,149 @@ static void test_media_m4a_without_edit_list(void)
     lnv_context_destroy(ctx);
 }
 
+/* An edit list for a file without one: `length` (units of the movie) from `start` on (units of the track). The space
+ * comes from the `free` box behind moov, so that the audio data stays where it is. */
+static void oa_mp4_insert_edit_(uint8_t *f, size_t size, uint32_t length, uint32_t start)
+{
+    const size_t moov = oa_find_box_(f, 0u, size, "moov"), spare = oa_find_box_(f, 0u, size, "free");
+    const size_t trak = oa_find_box_(f, moov + 8u, moov + oa_box_size_(f, moov), "trak");
+    const uint32_t left = (uint32_t)oa_box_size_(f, spare) - 36u;
+    LNV_REQUIRE(spare == moov + oa_box_size_(f, moov) && left >= 8u && left < 65536u);
+    memmove(f + trak + 8u + 36u, f + trak + 8u, spare - trak - 8u);
+    memset(f + trak + 8u, 0, 36u);
+    qa_wr_be32_(f + trak + 8u, 36u); memcpy(f + trak + 12u, "edts", 4u);
+    qa_wr_be32_(f + trak + 16u, 28u); memcpy(f + trak + 20u, "elst", 4u);
+    qa_wr_be32_(f + trak + 28u, 1u);
+    qa_wr_be32_(f + trak + 32u, length);
+    qa_wr_be32_(f + trak + 36u, start);
+    qa_wr_be32_(f + trak + 40u, 0x00010000u);
+    qa_wr_be32_(f + trak, (uint32_t)oa_box_size_(f, trak) + 36u);
+    qa_wr_be32_(f + moov, (uint32_t)oa_box_size_(f, moov) + 36u);
+    qa_wr_be32_(f + spare + 36u, left);
+    memcpy(f + spare + 40u, "free", 4u);
+}
+
+static size_t oa_find_bytes_(const uint8_t *f, size_t size, const void *what, size_t n)
+{
+    size_t i;
+    for (i = 0u; i + n <= size; i++) {
+        if (memcmp(f + i, what, n) == 0) return i;
+    }
+    LNV_CHECK(false); /* the file has it */
+    return 0u;
+}
+
+/* KI-365. The header of HE-AAC can say half the rate. What it says about the delay and the length is in frames of that
+ * rate, while the decoder gives twice as many. */
+static void test_media_m4a_half_rate_header(void)
+{
+    /* AudioSpecificConfig: AAC-LC, 22050 Hz, mono, and then SBR, 44100 Hz. */
+    static const uint8_t k_config[5] = { 0x13u, 0x88u, 0x56u, 0xE5u, 0xA0u };
+    static const uint8_t k_no_sbr[5] = { 0x13u, 0x88u, 0u, 0u, 0u };            /* a decoder has to find out */
+    static const uint8_t k_first[5] = { 0x2Bu, 0x8Au, 0x08u, 0x00u, 0x00u };    /* the same the other way round */
+    static const uint8_t k_first_ps[5] = { 0xEBu, 0x8Au, 0x08u, 0x00u, 0x00u }; /* and with PS: a decoder gives stereo */
+    static const char k_half[] = "00000840 0000059E 0000000000005622";          /* iTunSMPB: 2112, 1438, 22050 */
+    static const struct {
+        const char    *what;
+        const uint8_t *config;
+        const char    *smpb;       /* NULL: an edit list instead */
+        bool           full_scale; /* the times of the track count the frames with SBR */
+        bool           unknown;    /* the track does not say how long it is */
+        uint32_t       frames;     /* at 44100 Hz */
+    } k[] = {
+        { "as it is", k_config, k_half, false, false, 44100u },
+        { "an edit list", k_config, NULL, false, false, 44100u },
+        { "the rate is not in the header at all", k_no_sbr, k_half, false, false, 44100u },
+        { "that and an edit list", k_no_sbr, NULL, false, false, 44100u },
+        { "SBR comes first", k_first, k_half, false, false, 44100u },
+        { "SBR and PS come first", k_first_ps, k_half, false, false, 44100u },
+        { "nothing to leave out at the end", k_config, "00000840 00000000 0000000000005BC0", false, false, 46976u },
+        { "units of the full rate", k_config, k_half, true, false, 44100u },
+        { "iTunSMPB in them, too", k_config, "00001080 00000B3C 000000000000AC44", true, false, 44100u },
+        { "iTunSMPB alone in them", k_config, "00001080 00000B3C 000000000000AC44", false, false, 44100u },
+        { "all in them, but the length is not known", k_config, "00001080 00000B3C 000000000000AC44", true, true, 44100u },
+        { "all in them, iTunSMPB without a length: to the end", k_config, "00001080 00000B3C 0000000000000000", true, false, 46976u }
+    };
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t n, i, m;
+    for (n = 0u; n < LNV_ARRAY_COUNT(k); n++) {
+        const int failed = lnv_test_current_failed();
+        const bool said = k[n].config != k_no_sbr;
+        size_t sz = 0u;
+        uint8_t *file = oa_load_fixture_("chirp_heaac_44100.m4a", &sz);
+        LnvMediaSource *src = NULL;
+        memcpy(file + oa_find_bytes_(file, sz, k_config, 5u), k[n].config, 5u);
+        if (k[n].full_scale) {
+            const size_t mdhd = oa_find_bytes_(file, sz, "mdhd", 4u), stts = oa_find_bytes_(file, sz, "stts", 4u);
+            qa_wr_be32_(file + mdhd + 16u, 44100u);
+            qa_wr_be32_(file + mdhd + 20u, k[n].unknown ? 0xFFFFFFFFu : 2u * 25600u);
+            qa_wr_be32_(file + stts + 16u, 2048u);
+        }
+        if (k[n].smpb == NULL) {
+            file[oa_find_bytes_(file, sz, "iTunSMPB", 8u)] = 'x';
+            oa_mp4_insert_edit_(file, sz, 22050u, 2112u);
+        } else {
+            memcpy(file + oa_find_bytes_(file, sz, k_half, sizeof(k_half) - 1u), k[n].smpb, sizeof(k_half) - 1u);
+        }
+        if (oa_open_m4a_(ctx, file, sz, &src)) {
+            LnvMediaAudioTrackInfo ti;
+            LnvAudioSpec spec;
+            LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+            OaDecoded_ all;
+            uint32_t frames, step;
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_spec(dec, &spec), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+            LNV_CHECK_NEAR((double)ti.duration_ns, (double)k[n].frames / 44100.0 * 1.0e9, 2.0);
+            if (said) {
+                LNV_CHECK_EQ_U64(ti.native_spec.sample_rate, 44100u);
+                LNV_CHECK_EQ_U64(ti.native_spec.channels, k[n].config == k_first_ps ? 2u : 1u);
+                LNV_CHECK_EQ_U64(ti.total_frames, k[n].frames);
+                LNV_CHECK_EQ_U64(spec.sample_rate, 44100u);
+            }
+            LNV_CHECK(spec.sample_rate == 44100u || spec.sample_rate == 22050u);
+            printf("  %s: %u Hz, %u channels\n", k[n].what, (unsigned)spec.sample_rate, (unsigned)spec.channels);
+            step = 44100u / spec.sample_rate;
+            frames = k[n].frames / step;
+            all = oa_decode_f32_(dec, spec.channels);
+            LNV_CHECK_EQ_INT(all.end, LNV_OK);
+            LNV_CHECK_EQ_U64(all.frames, frames);
+            for (i = 4096u; i < 44100u / step - 4096u && i < all.frames; i++) {
+                const float want = oa_sweep_((uint64_t)i * step);
+                if (fabsf(all.pcm[i * spec.channels] - want) > 0.05f) {
+                    printf("  frame %u\n", (unsigned)i);
+                    LNV_CHECK_NEAR(all.pcm[i * spec.channels], want, 0.05);
+                    break;
+                }
+            }
+            for (i = 0u; i < 6u; i++) {
+                static const uint32_t k_at[6] = { 700u, 300u, 0u, 900u, 995u, 1000u }; /* in 1/1000 of the length */
+                const uint32_t to = (uint32_t)((uint64_t)frames * k_at[i] / 1000u);
+                float pcm[512 * 2];
+                uint64_t actual = 0u;
+                uint32_t got = 0u;
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, to, LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+                LNV_CHECK_EQ_U64(actual, to);
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 512u, &got), LNV_OK);
+                LNV_CHECK_EQ_INT(got, frames - to < 512u ? frames - to : 512u);
+                for (m = 0u; m < got && to + m < all.frames; m++) {
+                    const float want = all.pcm[(to + m) * spec.channels];
+                    if (fabsf(pcm[m * spec.channels] - want) > 0.03f) {
+                        printf("  seek to %u, frame +%u\n", (unsigned)to, (unsigned)m);
+                        LNV_CHECK_NEAR(pcm[m * spec.channels], want, 0.03);
+                        break;
+                    }
+                }
+            }
+            free(all.pcm);
+            lnv_media_audio_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+        }
+        if (lnv_test_current_failed() != failed) printf("  in case %u: %s\n", (unsigned)n, k[n].what);
+        free(file);
+    }
+    lnv_context_destroy(ctx);
+}
+
 /* KI-324. The sound of a track begins later than the file: until then there is silence, and positions count it. */
 static void test_media_m4a_blank_at_the_start(void)
 {
@@ -4255,6 +4481,76 @@ static OaDecoded_ oa_decode_reader_(LnvContext *ctx, OaShortReader_ *sr, bool se
         lnv_media_source_destroy(src);
     }
     return d;
+}
+
+typedef struct OaFailOnce_ {
+    OaShortReader_ sr;
+    size_t         at; /* the read that wants the byte here fails, once */
+    bool           failed;
+} OaFailOnce_;
+
+static int64_t oa_fail_once_read_(void *user, void *out_buf, size_t bytes)
+{
+    OaFailOnce_ *r = (OaFailOnce_ *)user;
+    if (!r->failed && r->sr.pos <= r->at && bytes > r->at - r->sr.pos) {
+        if (r->sr.pos == r->at) {
+            r->failed = true;
+            return -1;
+        }
+        bytes = r->at - r->sr.pos;
+    }
+    return oa_short_read_(&r->sr, out_buf, bytes);
+}
+
+/* KI-386. Only a part of the name of a tag could be read, and what follows is there again: no tag, and nothing of the
+ * memory where the name should have been. */
+static void test_media_metadata_name_that_breaks_off(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    uint8_t item_pay[128], item[136], mp4[QA_VIDEO_MP4_MAX];
+    size_t size, n, i, name = 0u;
+    int k;
+    n = qa_mp4_box_(item_pay, "mean", (const uint8_t *)"\0\0\0\0com.apple.iTunes", 20u);
+    n += qa_mp4_box_(item_pay + n, "name", (const uint8_t *)"\0\0\0\0MOODTEXT", 12u);
+    n += qa_mp4_box_(item_pay + n, "data", (const uint8_t *)"\0\0\0\1\0\0\0\0calm", 12u);
+    n = qa_mp4_box_(item, "----", item_pay, n);
+    size = qa_make_video_mp4_(mp4, item, n);
+    for (i = 0u; i + 8u <= size && name == 0u; i++) {
+        if (memcmp(mp4 + i, "MOODTEXT", 8u) == 0) name = i;
+    }
+    LNV_REQUIRE(name != 0u);
+    for (k = 0; k < 2; k++) { /* first the whole tag */
+        OaFailOnce_ r;
+        LnvMediaReader mr;
+        LnvMediaSource *src = NULL;
+        LnvMediaMetadata *meta = NULL;
+        LnvMediaMetadataView mv;
+        memset(&r, 0, sizeof(r));
+        r.sr.data = mp4;
+        r.sr.size = size;
+        r.sr.most = SIZE_MAX;
+        r.at = name + 4u;
+        r.failed = true; /* not while the file is opened */
+        memset(&mr, 0, sizeof(mr));
+        mr.size = (uint32_t)sizeof(mr);
+        mr.read = oa_fail_once_read_;
+        mr.seek = oa_short_seek_;
+        mr.total_size = oa_short_size_;
+        mr.user = &r;
+        LNV_REQUIRE(lnv_media_source_open_reader(ctx, &mr, NULL, &src) == LNV_OK);
+        r.failed = k == 0;
+        LNV_CHECK_EQ_INT(lnv_media_source_read_metadata(src, NULL, &meta), LNV_OK);
+        LNV_REQUIRE(lnv_media_metadata_view(meta, &mv) == LNV_OK);
+        LNV_CHECK(r.failed);
+        LNV_CHECK_EQ_U64(mv.extra_tag_count, k == 0 ? 1u : 0u);
+        if (mv.extra_tag_count > 0u) {
+            printf("  key of %u bytes\n", (unsigned)mv.extra_tags[0].key.utf8_size);
+            LNV_CHECK(strcmp(mv.extra_tags[0].key.utf8, "MOODTEXT") == 0);
+        }
+        lnv_media_metadata_destroy(meta);
+        lnv_media_source_destroy(src);
+    }
+    lnv_context_destroy(ctx);
 }
 
 /* A reader for a network stream returns what has arrived, however little and wherever it was cut. */
@@ -4722,6 +5018,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.m4a_seek_past_end", test_media_m4a_seek_past_end },
     { "media.decode.m4a_edit_list_range", test_media_m4a_edit_list_range },
     { "media.decode.m4a_without_edit_list", test_media_m4a_without_edit_list },
+    { "media.decode.m4a_half_rate_header", test_media_m4a_half_rate_header },
     { "media.decode.m4a_blank_at_the_start", test_media_m4a_blank_at_the_start },
     { "media.decode.m4a_blank_without_end", test_media_m4a_blank_without_end },
     { "media.decode.m4a_long_blank", test_media_m4a_long_blank },
@@ -4747,6 +5044,8 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.dav1d_smoke", test_media_dav1d_smoke },
 #endif
     { "media.metadata.all_formats_and_limits", test_media_metadata_all },
+    { "media.metadata.numbers_out_of_range", test_media_metadata_numbers_out_of_range },
+    { "media.metadata.name_that_breaks_off", test_media_metadata_name_that_breaks_off },
     { "media.metadata.locale_numeric_replaygain", test_media_locale_numeric_replaygain },
     { "media.metadata.qa_short_desc_no_oob_read", test_media_qa_short_desc_no_oob_read },
     { "media.metadata.qa_text_budget_and_nonseek_flac_skip", test_media_qa_text_budget_and_nonseek_flac_skip },

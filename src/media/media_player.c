@@ -935,6 +935,7 @@ static bool mp_video_gives_up_(void *user)
 #if defined(LNV_HAS_AUDIO)
 static uint64_t mp_audio_ns_to_frame_(const LnvMediaPlayer *p, int64_t ns)
 {
+    if (ns <= 0) return 0u; /* a negative number has no value as an unsigned one */
     return (uint64_t)(((double)ns * (double)p->audio_spec.sample_rate) / 1e9 + 0.5);
 }
 
@@ -981,7 +982,8 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
         /* At its end the track has nothing to deliver, and not every decoder can be placed there. */
         sound_left = !seekable || track->duration_ns <= 0 ||
                      (landed_ns < track->duration_ns &&
-                      (track->total_frames == 0u || mp_audio_ns_to_frame_(p, landed_ns) < track->total_frames));
+                      (track->total_frames == 0u ||
+                       mp_audio_ns_to_frame_(p, landed_ns) < lnv_media_out_frames_(p->audio_dec, track->total_frames)));
         if (!seekable) {
             /* Go forward by decoding; what is behind the decoder already is lost. */
             uint64_t frame = mp_audio_ns_to_frame_(p, target_ns);

@@ -88,6 +88,8 @@ typedef struct TpDesc_ {
     LnvMediaPlayerFlags flags;
     bool                unseekable;
     bool                unknown_duration;
+    uint8_t            *file;     /* instead of a WAV; the rig frees it */
+    size_t              file_size;
 } TpDesc_;
 
 static int64_t tp_mem_read_(void *user, void *buf, size_t bytes)
@@ -175,7 +177,13 @@ static bool tp_open_(TpRig_ *g, const TpDesc_ *d)
     g->div = d->div != 0u ? d->div : 1u;
     g->manual = (d->flags & LNV_MEDIA_PLAYER_MANUAL) != 0u;
     g->ended_ns = -1;
-    g->mem.data = g->wav = tp_make_wav_(g->rate, d->frames, g->div, &g->mem.size);
+    if (d->file != NULL) {
+        g->wav = d->file;
+        g->mem.size = d->file_size;
+    } else {
+        g->wav = tp_make_wav_(g->rate, d->frames, g->div, &g->mem.size);
+    }
+    g->mem.data = g->wav;
     if (g->wav == NULL || lnv_context_create(NULL, &g->ctx) != LNV_OK) return false;
     ed.flags |= LNV_AUDIO_ENGINE_OFFLINE;
     if (lnv_audio_engine_create(g->ctx, &ed, &g->eng) != LNV_OK) return false;
@@ -1158,6 +1166,60 @@ static void test_sound_after_a_seek_has_no_gap(void)
     tp_close_(&g);
 }
 
+/* KI-365. HE-AAC whose header does not say so has half as many frames there as the decoder gives. A position in the second
+ * half is not behind the end. */
+static void test_seek_in_a_track_with_half_the_rate(void)
+{
+    static TpRig_ g;
+    static const uint8_t k_config[5] = { 0x13u, 0x88u, 0x56u, 0xE5u, 0xA0u };
+    TpDesc_ d = {0};
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvResult r;
+    size_t i;
+    FILE *f = fopen(LNV_MEDIA_FIXTURES_DIR "/chirp_heaac_44100.m4a", "rb");
+    d.file = (uint8_t *)malloc(65536u);
+    LNV_REQUIRE(f != NULL && d.file != NULL);
+    d.file_size = fread(d.file, 1u, 65536u, f);
+    fclose(f);
+    for (i = 0u; i + 5u <= d.file_size && memcmp(d.file + i, k_config, 5u) != 0; ++i) {}
+    LNV_REQUIRE(i + 5u <= d.file_size);
+    memset(d.file + i + 2u, 0, 3u); /* what says that there is SBR */
+    d.rate = 44100u;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    r = lnv_media_source_open_memory(ctx, d.file, d.file_size, NULL, &src);
+    if (src != NULL) lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+    if (r == LNV_ERR_UNSUPPORTED) {
+        printf("  SKIP: no AAC decoder on this system\n");
+        free(d.file);
+        return;
+    }
+    LNV_REQUIRE(tp_open_(&g, &d));
+    LNV_CHECK_OK(lnv_media_player_play(g.player));
+    for (i = 0u; i < 500u && g.peak < 0.1f; ++i) {
+        tp_tick_(&g);
+        lnv_sleep_ns(1000000ULL);
+    }
+    LNV_CHECK(g.peak >= 0.1f);
+    LNV_CHECK_OK(lnv_media_player_seek(g.player, TP_MS(700), LNV_MEDIA_SEEK_EXACT));
+    for (i = 0u; i < 2000u && g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED] == 0u; ++i) {
+        tp_drain_(&g);
+        lnv_sleep_ns(1000000ULL);
+        (void)tp_pos_(&g);
+    }
+    LNV_CHECK_EQ_U64(g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED], 1u);
+    tp_tick_(&g); /* what is cut off fades out */
+    g.peak = 0.0f;
+    for (i = 0u; i < 500u && g.peak < 0.1f && g.ev[LNV_MEDIA_EVENT_ENDED] == 0u; ++i) {
+        tp_tick_(&g);
+        lnv_sleep_ns(1000000ULL);
+    }
+    LNV_CHECK(g.peak >= 0.1f);
+    tp_close_(&g);
+}
+
 /* The way to the audio thread can be full. What did not get through is sent again. */
 static void test_play_through_a_full_command_queue(void)
 {
@@ -1908,6 +1970,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.device_lost_after_the_end", test_device_lost_after_the_end},
     {"media.player.sound_after_a_seek_has_no_gap", test_sound_after_a_seek_has_no_gap},
     {"media.player.play_after_the_device_went_away", test_play_after_the_device_went_away},
+    {"media.player.seek_in_a_track_with_half_the_rate", test_seek_in_a_track_with_half_the_rate},
     {"media.player.track_change_does_not_cancel_the_reader", test_track_change_does_not_cancel_the_reader},
     {"media.player.audio_track_off_and_on", test_audio_track_off_and_on},
     {"media.player.tracks_of_an_unseekable_stream", test_tracks_of_an_unseekable_stream},

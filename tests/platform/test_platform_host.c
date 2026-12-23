@@ -4861,6 +4861,72 @@ static void test_host_outgoing_dnd_validation_lifecycle_and_cancel(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* [KI-380] No memory at any step of the copy that a drag takes of its data: the drag does not start, and nothing is lost. */
+static void test_host_outgoing_dnd_without_memory(void)
+{
+    static const char *const paths[3] = {"/tmp/a.txt", "/tmp/b.txt", "/tmp/c.txt"};
+    static const uint8_t raw[3] = {1u, 0u, 2u};
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs = lnv_platform_host_services_init();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvDragDesc dd = lnv_drag_desc_default();
+    LnvClipboardItem mimes[2];
+    LnvAllocStats before, after;
+    LnvResult r = LNV_ERR_OUT_OF_MEMORY;
+    uint64_t did = 0ull;
+    int n;
+
+    LNV_CHECK_OK(lnv_tracking_allocator_init(&tr, lnv_default_allocator()));
+    cd.allocator = &tr.iface;
+    memset(&g_mock_drag_, 0, sizeof(g_mock_drag_));
+    hs.start_drag = mock_host_start_drag_;
+    hs.cancel_drag = mock_host_cancel_drag_;
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)(uintptr_t)1u;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+
+    mimes[0].mime_type = "application/x-a";
+    mimes[0].data = raw;
+    mimes[0].size = sizeof(raw);
+    mimes[1] = mimes[0];
+    mimes[1].mime_type = "application/x-b";
+    dd.text_utf8 = "text";
+    dd.file_paths_utf8 = paths;
+    dd.file_count = 3u;
+    dd.mime_items = mimes;
+    dd.mime_count = 2u;
+
+    lnv_tracking_allocator_stats(&tr, &before);
+    for (n = 0; n < 64 && r == LNV_ERR_OUT_OF_MEMORY; ++n) {
+        lnv_tracking_allocator_fail_after(&tr, n);
+        r = lnv_platform_start_drag(p, w, &dd, &did);
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        if (r == LNV_OK) break;
+        LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK_EQ_U64(did, 0ull);
+        lnv_tracking_allocator_stats(&tr, &after);
+        LNV_CHECK_EQ_U64(after.live_bytes, before.live_bytes);
+        LNV_CHECK_EQ_U64(g_mock_drag_.start_calls, 0u);
+    }
+    LNV_CHECK_OK(r);
+    LNV_CHECK(n >= 9);   /* the payload, the text, two arrays, three paths, the types, their data */
+    LNV_CHECK(did != 0ull);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&tr, NULL, NULL), 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 typedef struct ShellRaceCtx_ {
     LnvDragShell_ *shell;
     LnvAtomicU32 stop;
@@ -7063,6 +7129,63 @@ static void moom_abandon_(LnvDBusMessageIter_ *p, LnvDBusMessageIter_ *sub)
     g_mpris_oom_.abandons++;
 }
 
+/* A peer that floods the connection while a call waits for its answer: what is kept for later has an end. */
+#define FLOOD_MESSAGES_ 5000
+static int g_flood_msgs_[FLOOD_MESSAGES_ + 1];
+static int g_flood_next_;
+static int g_flood_unrefs_;
+static LnvDBusMessage_ *flood_pop_(LnvDBusConnection_ *conn)
+{
+    LNV_UNUSED(conn);
+    return g_flood_next_ <= FLOOD_MESSAGES_ ? (LnvDBusMessage_ *)&g_flood_msgs_[g_flood_next_++] : NULL;
+}
+static uint32_t flood_serial_(LnvDBusMessage_ *m) { return m == (LnvDBusMessage_ *)&g_flood_msgs_[FLOOD_MESSAGES_] ? 7u : 0u; }
+static int flood_send_(LnvDBusConnection_ *conn, LnvDBusMessage_ *m, uint32_t *serial)
+{
+    LNV_UNUSED(conn);
+    LNV_UNUSED(m);
+    if (serial != NULL) *serial = 7u;
+    return 1;
+}
+static void flood_unref_(LnvDBusMessage_ *m) { LNV_UNUSED(m); g_flood_unrefs_++; }
+
+static void test_host_linux_dbus_flood_during_a_call(void)
+{
+    HostFx f;
+    LnvDBusApi_ api;
+    DiscFakeConn_ dc;
+    LnvLinuxDBus_ *bus;
+    LnvDBusMessage_ *m;
+    bool aborted = true;
+    int kept = 0;
+
+    LNV_REQUIRE(hfx_init(&f, false));
+    memset(&api, 0, sizeof(api));
+    api.conn_read_write = disc_rw_;
+    api.conn_pop_message = flood_pop_;
+    api.conn_get_unix_fd = disc_get_fd_;
+    api.conn_send = flood_send_;
+    api.msg_get_reply_serial = flood_serial_;
+    api.msg_unref = flood_unref_;
+    memset(&dc, 0, sizeof(dc));
+    dc.fake_fd = -1;
+    g_flood_next_ = 0;
+    g_flood_unrefs_ = 0;
+    bus = lnv_linux_dbus_create_fake_for_test_(f.p, &api, (LnvDBusConnection_ *)&dc, 200, false);
+    LNV_REQUIRE(bus != NULL);
+    m = lnv_linux_dbus_call_(bus, (LnvDBusMessage_ *)&g_flood_msgs_[0], 2000, &aborted);
+    LNV_CHECK(m == (LnvDBusMessage_ *)&g_flood_msgs_[FLOOD_MESSAGES_] && !aborted);
+    while ((m = lnv_linux_dbus_pop_msg_for_test_(bus)) != NULL) {
+        LNV_CHECK(m == (LnvDBusMessage_ *)&g_flood_msgs_[kept]);   /* the first ones, in order */
+        kept++;
+    }
+    LNV_CHECK_EQ_INT(kept, 1024);
+    LNV_CHECK_EQ_INT(g_flood_unrefs_, FLOOD_MESSAGES_ - 1024);
+    lnv_linux_dbus_destroy_(f.p, bus);
+    lnv_platform_destroy(f.p);
+    lnv_context_destroy(f.ctx);
+}
+
 static void test_host_linux_dbus_disconnect_and_name(void)
 {
     HostFx f;
@@ -7986,6 +8109,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.tray_validation_atomic_and_lifecycle", test_host_tray_validation_atomic_and_lifecycle},
     {"platform.host.outgoing_dnd_validation_lifecycle_and_cancel",
      test_host_outgoing_dnd_validation_lifecycle_and_cancel},
+    {"platform.host.outgoing_dnd_without_memory", test_host_outgoing_dnd_without_memory},
     {"platform.host.drag_uri_list_and_shell_concurrency",
      test_host_drag_uri_list_and_shell_concurrency},
     {"platform.host.drag_pointer_cancel_and_suppress_release",
@@ -8005,6 +8129,7 @@ LNV_TEST_SUITE(platform_host) = {
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
     {"platform.host.linux_fake_dbus_sysprefs", test_host_linux_fake_dbus_sysprefs},
     {"platform.host.linux_dbus_disconnect_and_name", test_host_linux_dbus_disconnect_and_name},
+    {"platform.host.linux_dbus_flood_during_a_call", test_host_linux_dbus_flood_during_a_call},
 #endif
 };
 LNV_TEST_SUITE_COUNT(platform_host);

@@ -4,6 +4,7 @@
  */
 #include "lunivect/core/fs.h"
 #include "lunivect/core/text.h"
+#include "lunivect/core/time.h"
 #include "os.h"
 
 #include <string.h>
@@ -176,7 +177,13 @@ static LnvResult lnv_fs_native_open_(void *user, const char *path, LnvFile **out
     (void)lnv_utf8_to_utf16(path, len, (uint16_t *)wide, wlen, &wlen);
     wide[wlen] = 0;
     h = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    r = h == INVALID_HANDLE_VALUE ? lnv_fs_win_error_(GetLastError()) : LNV_OK;
+    if (h == INVALID_HANDLE_VALUE) {
+        /* A directory cannot be opened like this. The other systems call that "not found". */
+        const DWORD err = GetLastError();
+        const DWORD attributes = err == ERROR_ACCESS_DENIED ? GetFileAttributesW(wide) : INVALID_FILE_ATTRIBUTES;
+        const bool folder = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u;
+        r = folder ? LNV_ERR_NOT_FOUND : lnv_fs_win_error_(err);
+    }
     if (wide != wide_stack) lnv_free(a, wide, (wlen + 1u) * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
     if (r != LNV_OK) return r;
     *out_file = (LnvFile *)(void *)h;
@@ -488,6 +495,31 @@ static LnvResult lnv_fs_apple_dir_has_exact_(int dir_fd, const char *name, size_
 }
 #endif
 
+/* What cannot be opened for reading because of what it is gives "not found": links, sockets, some devices. */
+static LnvResult lnv_fs_open_error_(int e)
+{
+    if (e == ELOOP || e == ENXIO || e == ENODEV || e == EOPNOTSUPP) return LNV_ERR_NOT_FOUND;
+    return lnv_fs_errno_(e);
+}
+
+#define LNV_FS_LEASE_POLL_NS_ (5 * LNV_NS_PER_MS)
+#define LNV_FS_LEASE_POLLS_ 12000u   /* a minute; Linux takes a lease away after 45 s unless that was changed */
+
+/*
+ * Files are opened without waiting (O_NONBLOCK): a FIFO would block until somebody writes to it (KI-383). Afterwards everything but
+ * regular files is refused, and for those the flag has no effect. One exception: while another process has a lease on a regular
+ * file, Linux gives EWOULDBLOCK and asks the holder to give it up. That is waited for by trying again, still without blocking,
+ * because the name may lead to something else by then.
+ */
+static bool lnv_fs_open_again_(int e, uint32_t *polls)
+{
+    if (e == EINTR) return true;
+    if (e != EWOULDBLOCK || *polls >= LNV_FS_LEASE_POLLS_) return false;
+    ++*polls;
+    lnv_sleep_ns(LNV_FS_LEASE_POLL_NS_);
+    return true;
+}
+
 /*
  * KI-008: POSIX directory-rooted open must refuse any symlink inside the root (whether pointing
  * outside or inside the root, multi-hop, or cyclic) with LNV_ERR_NOT_FOUND, matching the Windows
@@ -522,23 +554,24 @@ static LnvResult lnv_fs_dir_open_walk_(int root_fd, const char *rel, int *out_fd
         }
 #endif
         if (!is_last) {
+            int e;
             do {
                 next_fd = openat(cur_fd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
             } while (next_fd < 0 && errno == EINTR);
+            e = errno;
             if (cur_fd != root_fd) (void)close(cur_fd);
-            if (next_fd < 0) {
-                return errno == ELOOP ? LNV_ERR_NOT_FOUND : lnv_fs_errno_(errno);
-            }
+            if (next_fd < 0) return lnv_fs_open_error_(e);
             cur_fd = next_fd;
             p = slash + 1;
         } else {
+            uint32_t polls = 0;
+            int e = 0;
             do {
-                next_fd = openat(cur_fd, seg, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-            } while (next_fd < 0 && errno == EINTR);
+                next_fd = openat(cur_fd, seg, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+                if (next_fd < 0) e = errno;
+            } while (next_fd < 0 && lnv_fs_open_again_(e, &polls));
             if (cur_fd != root_fd) (void)close(cur_fd);
-            if (next_fd < 0) {
-                return errno == ELOOP ? LNV_ERR_NOT_FOUND : lnv_fs_errno_(errno);
-            }
+            if (next_fd < 0) return lnv_fs_open_error_(e);
             *out_fd = next_fd;
             return LNV_OK;
         }
@@ -589,23 +622,23 @@ static LnvResult lnv_fs_dir_open_posix_(const char *root, const char *rel, LnvFi
 #if (defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID)) && defined(SYS_openat2)
     {
         LnvOpenHow_ how;
+        uint32_t polls = 0;
+        int e = 0;
         memset(&how, 0, sizeof(how));
-        how.flags = (uint64_t)(O_RDONLY | O_CLOEXEC);
+        how.flags = (uint64_t)(O_RDONLY | O_CLOEXEC | O_NONBLOCK);
         how.resolve = 0x04ull | 0x08ull;   /* RESOLVE_NO_SYMLINKS | RESOLVE_BENEATH */
         do {
             fd = (int)syscall(SYS_openat2, root_fd, rel, &how, (size_t)sizeof(how));
-        } while (fd < 0 && errno == EINTR);
+            if (fd < 0) e = errno;
+        } while (fd < 0 && lnv_fs_open_again_(e, &polls));
         if (fd < 0) {
-            int e = errno;
             if (e == ENOSYS || e == EPERM) {
                 /* Older kernel or seccomp filter blocking openat2: fall back to O_NOFOLLOW walk. */
                 r = lnv_fs_dir_open_walk_(root_fd, rel, &fd);
-            } else if (e == ELOOP) {
-                r = LNV_ERR_NOT_FOUND;
             } else if (e == EXDEV) {
                 r = LNV_ERR_ACCESS_DENIED;
             } else {
-                r = lnv_fs_errno_(e);
+                r = lnv_fs_open_error_(e);
             }
         }
     }
@@ -614,7 +647,7 @@ static LnvResult lnv_fs_dir_open_posix_(const char *root, const char *rel, LnvFi
 #endif
 
     if (r == LNV_OK) {
-        if (fstat(fd, &st) != 0 || S_ISDIR(st.st_mode)) {
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
             (void)close(fd);
             fd = -1;
             r = LNV_ERR_NOT_FOUND;

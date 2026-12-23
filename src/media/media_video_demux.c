@@ -37,10 +37,9 @@ static int64_t lnv_muldiv_i64_(int64_t val, int64_t num, int64_t den)
     return (int64_t)v;
 }
 
-/* The times in a damaged file go no further than this (73 years), so that they can be added and subtracted. */
 static int64_t lnv_vid_time_(int64_t t)
 {
-    const int64_t limit = INT64_MAX / 4;
+    const int64_t limit = LNV_MEDIA_TIME_LIMIT_NS;
     return t > limit ? limit : (t < -limit ? -limit : t);
 }
 
