@@ -206,8 +206,7 @@ static const char *lnv_wcb_str_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId 
     return "";
 }
 
-static bool lnv_wcb_store_buf_(const LnvAllocator *alloc, char **buf, size_t *out_len, size_t *cap,
-                               const char *src, size_t len)
+static bool lnv_wcb_reserve_buf_(const LnvAllocator *alloc, char **buf, size_t *cap, size_t len)
 {
     size_t need;
     if (len > LNV_WCB_MAX_ITEM_BYTES) return false;
@@ -224,6 +223,13 @@ static bool lnv_wcb_store_buf_(const LnvAllocator *alloc, char **buf, size_t *ou
         *buf = nb;
         *cap = ncap;
     }
+    return true;
+}
+
+static bool lnv_wcb_store_buf_(const LnvAllocator *alloc, char **buf, size_t *out_len, size_t *cap,
+                               const char *src, size_t len)
+{
+    if (!lnv_wcb_reserve_buf_(alloc, buf, cap, len)) return false;
     if (len > 0u && src != NULL) memcpy(*buf, src, len);
     (*buf)[len] = '\0';
     if (out_len != NULL) *out_len = len;
@@ -1031,13 +1037,32 @@ static void lnv_wcb_destroy_tf_(LnvUi *ui, LnvNode combo_node, LnvUiComboBoxStat
 /* Takes the text of the property over, and selects the item that has it. While there are no items, selectedIndex stays as it
  * is: it can have a binding to a model, and the items can still be to come (lnv_wcb_items_changed_). The input field is not
  * touched. LNV_ERR_STALE_HANDLE: a handler has destroyed the node. */
+/* The application has said what an editable box contains. While the user is at it, Escape goes back to that then, and
+ * not to what there was before. Either all of it is kept or nothing. */
+static bool lnv_wcb_keep_text_(LnvUi *ui, LnvUiComboBoxState_ *st, const char *txt, size_t len)
+{
+    const bool in_use = st->tf_focused || st->is_open; /* if not, both are taken when that begins */
+    if (in_use && (!lnv_wcb_reserve_buf_(ui->alloc, &st->pre_edit_text, &st->pre_edit_text_cap, len) ||
+                   !lnv_wcb_reserve_buf_(ui->alloc, &st->pre_open_text, &st->pre_open_text_cap, len))) {
+        return false;
+    }
+    if (!lnv_wcb_store_buf_(ui->alloc, &st->editable_text, &st->editable_text_len, &st->editable_text_cap, txt, len)) {
+        return false;
+    }
+    if (in_use) { /* these have room */
+        (void)lnv_wcb_store_buf_(ui->alloc, &st->pre_edit_text, &st->pre_edit_text_len, &st->pre_edit_text_cap, txt, len);
+        (void)lnv_wcb_store_buf_(ui->alloc, &st->pre_open_text, &st->pre_open_text_len, &st->pre_open_text_cap, txt, len);
+    }
+    return true;
+}
+
 static LnvResult lnv_wcb_take_text_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ **io_st)
 {
     LnvUiComboBoxState_ *st = *io_st;
     size_t len = 0u;
     const char *txt = lnv_wcb_str_(ui, lnv_ui_get_node_(ui, node), LNV_PROP_TEXT, &len);
     int32_t match;
-    if (!lnv_wcb_store_buf_(ui->alloc, &st->editable_text, &st->editable_text_len, &st->editable_text_cap, txt, len)) {
+    if (!lnv_wcb_keep_text_(ui, st, txt, len)) {
         return len > LNV_WCB_MAX_ITEM_BYTES ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
     }
     st->user_edited_text = false;
@@ -1045,6 +1070,8 @@ static LnvResult lnv_wcb_take_text_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_
     if (match < 0 && lnv_wcb_total_count_(st) == 0u) return LNV_OK;
     st->selected_index = match;
     st->highlighted_index = match;
+    st->pre_edit_index = match;
+    st->pre_open_index = match;
     st->internal_prop_write = true;
     (void)lnv_node_set_int(ui, node, LNV_PROP_SELECTED_INDEX, match);
     if (lnv_wcb_resolve_(ui, node, io_st, NULL) != LNV_OK) return LNV_ERR_STALE_HANDLE;
@@ -1090,8 +1117,7 @@ static LnvResult lnv_wcb_take_index_(LnvUi *ui, LnvNode node, int32_t idx, LnvUi
         return r;
     }
     r = LNV_OK; /* another error of the formatter: an item without a text */
-    if (editable && !lnv_wcb_store_buf_(ui->alloc, &st->editable_text, &st->editable_text_len, &st->editable_text_cap,
-                                        txt, len)) {
+    if (editable && !lnv_wcb_keep_text_(ui, st, txt, len)) {
         r = len > LNV_WCB_MAX_ITEM_BYTES ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
     } else if (st->model != NULL && !lnv_wcb_store_buf_(ui->alloc, &st->sem_value_buf, NULL, &st->sem_value_cap, txt, len) &&
                st->sem_value_buf != NULL) {
@@ -1101,6 +1127,8 @@ static LnvResult lnv_wcb_take_index_(LnvUi *ui, LnvNode node, int32_t idx, LnvUi
     if (r != LNV_OK) return r;
     st->selected_index = idx;
     st->highlighted_index = idx;
+    st->pre_edit_index = idx;
+    st->pre_open_index = idx;
     st->user_edited_text = false;
     if (editable) {
         st->internal_prop_write = true;
@@ -1141,10 +1169,6 @@ static LnvResult lnv_wcb_items_changed_(LnvUi *ui, LnvNode node, LnvUiComboBoxSt
         if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) return LNV_ERR_STALE_HANDLE;
         st->internal_prop_write = false;
     }
-    /* Escape goes back to this, not to the empty box. */
-    cn = lnv_ui_get_node_(ui, node);
-    lnv_wcb_snapshot_edit_state_(ui, cn, st);
-    lnv_wcb_snapshot_open_state_(ui, cn, st);
     lnv_uisem_notify_value_(ui, lnv_semantic_id_node(node));
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
     return LNV_OK;
@@ -2416,6 +2440,18 @@ static LnvResult lnv_wcb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     return LNV_ERR_UNSUPPORTED;
 }
 
+/* The application has set what the box shows now. That has replaced what the user was typing, so the filter goes too. */
+static void lnv_wcb_value_set_(LnvUi *ui, LnvNode node)
+{
+    LnvUiComboBoxState_ *st = NULL;
+    if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
+    if (st->filter_len > 0u) {
+        lnv_wcb_clear_filter_(ui, st);
+        if (st->is_open) lnv_wcb_sync_popup_content_(ui, node, st);
+    }
+    if (lnv_wcb_resolve_(ui, node, &st, NULL) == LNV_OK) lnv_wcb_refresh_row_styles_(ui, node, st);
+}
+
 static void lnv_wcb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
 {
     LnvUiComboBoxState_ *st = (LnvUiComboBoxState_ *)self->state;
@@ -2452,9 +2488,7 @@ static void lnv_wcb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
                                       st->editable_text != NULL ? st->editable_text : "",
                                       st->editable_text_len);
             }
-            if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) == LNV_OK) {
-                lnv_wcb_refresh_row_styles_(self->ui, self->node, st);
-            }
+            lnv_wcb_value_set_(self->ui, self->node);
         }
     } else if (prop == LNV_PROP_SELECTED_INDEX) {
         const uint32_t total = lnv_wcb_total_count_(st);
@@ -2469,7 +2503,8 @@ static void lnv_wcb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         if (idx >= (int32_t)total) idx = (total > 0u) ? (int32_t)(total - 1u) : -1;
         if (idx < 0 && st->selected_index < 0) return; /* nothing was selected: an editable box keeps its text */
         r = lnv_wcb_take_index_(self->ui, self->node, idx, &st);
-        if (r != LNV_OK && r != LNV_ERR_STALE_HANDLE) self->ui->prop_refused = r;
+        if (r == LNV_OK) lnv_wcb_value_set_(self->ui, self->node);
+        else if (r != LNV_ERR_STALE_HANDLE) self->ui->prop_refused = r;
     } else if (prop == LNV_PROP_OPEN) {
         bool want = lnv_wcb_bool_(self->ui, n, LNV_PROP_OPEN);
         if (want && !st->is_open) (void)lnv_wcb_open_popup_internal_(self->ui, self->node, st);
