@@ -19,7 +19,7 @@
   - [Module gpu](#module-gpu) (109 functions, 100 types)
   - [Module image](#module-image) (17 functions, 18 types)
   - [Module layout](#module-layout) (16 functions, 11 types)
-  - [Module media](#module-media) (67 functions, 57 types)
+  - [Module media](#module-media) (71 functions, 59 types)
   - [Module platform](#module-platform) (109 functions, 59 types)
   - [Module render2d](#module-render2d) (47 functions, 36 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
@@ -1490,7 +1490,7 @@ LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *
 
 Headers: `lunivect/media.h`, `lunivect/media_ui.h`
 
-Types: `LnvMediaSource`, `LnvMediaMetadata`, `LnvMediaAudioDecoder`, `LnvMediaAudioFeeder`, `LnvMediaVideoDecoder`, `LnvMediaVideoFrame`, `LnvMediaSubtitleTrack`, `LnvMediaPlayer`, `LnvMediaLimits`, `LnvMediaCodec`, `LnvMediaBackendLayer`, `LnvMediaCodecCaps`, `LnvMediaVideoCapsQuery`, `LnvMediaVideoCaps`, `LnvMediaSeekOrigin`, `LnvMediaReaderFd`, `LnvMediaReader`, `LnvMediaSourceDesc`, `LnvMediaTrackKind`, `LnvMediaAudioTrackInfo`, `LnvMediaSourceInfo`, `LnvMediaVideoTrackInfo`, `LnvMediaSubtitleTrackRef`, `LnvMediaMetaSourceFormat`, `LnvMediaMetaTruncatedFlags`, `LnvMediaTextField`, `LnvMediaTagPair`, `LnvMediaCoverType`, `LnvMediaCoverArt`, `LnvMediaReplayGain`, `LnvMediaMetadataView`, `LnvMediaMetaReadDesc`, `LnvMediaSeekMode`, `LnvMediaAudioDecoderDesc`, `LnvMediaHwFallbackReason`, `LnvMediaVideoDecoderDesc`, `LnvMediaVideoDecodeInfo`, `LnvMediaVideoFrameInfo`, `LnvMediaVideoCpuPlanes`, `LnvMediaFeederFlags`, `LnvMediaAudioFeederDesc`, `LnvMediaAudioFeederStats`, `LnvMediaSubtitleFormat`, `LnvMediaSubtitleStyleFlags`, `LnvMediaSubtitleAlign`, `LnvMediaSubtitleTruncFlags`, `LnvMediaSubtitleSpan`, `LnvMediaSubtitleCue`, `LnvMediaSubtitleTrackInfo`, `LnvMediaPlayerState`, `LnvMediaClockSource`, `LnvMediaPosition`, `LnvMediaPlayerEventType`, `LnvMediaPlayerEvent`, `LnvMediaPlayerFlags`, `LnvMediaPlayerDesc`, `LnvMediaPresentedFrame`
+Types: `LnvMediaSource`, `LnvMediaMetadata`, `LnvMediaAudioDecoder`, `LnvMediaAudioFeeder`, `LnvMediaVideoDecoder`, `LnvMediaVideoFrame`, `LnvMediaSubtitleTrack`, `LnvMediaPlayer`, `LnvMediaLimits`, `LnvMediaCodec`, `LnvMediaBackendLayer`, `LnvMediaCodecCaps`, `LnvMediaVideoCapsQuery`, `LnvMediaVideoCaps`, `LnvMediaSeekOrigin`, `LnvMediaReaderFd`, `LnvMediaReader`, `LnvMediaSourceDesc`, `LnvMediaTrackKind`, `LnvMediaAudioTrackInfo`, `LnvMediaSourceInfo`, `LnvMediaVideoTrackInfo`, `LnvMediaSubtitleTrackRef`, `LnvMediaMetaSourceFormat`, `LnvMediaMetaTruncatedFlags`, `LnvMediaTextField`, `LnvMediaTagPair`, `LnvMediaCoverType`, `LnvMediaCoverArt`, `LnvMediaReplayGain`, `LnvMediaMetadataView`, `LnvMediaMetaReadDesc`, `LnvMediaSeekMode`, `LnvMediaAudioDecoderDesc`, `LnvMediaHwFallbackReason`, `LnvMediaVideoDecoderDesc`, `LnvMediaVideoDecodeInfo`, `LnvMediaVideoFrameInfo`, `LnvMediaVideoCpuPlanes`, `LnvMediaFeederFlags`, `LnvMediaAudioFeederDesc`, `LnvMediaAudioFeederStats`, `LnvMediaSubtitleFormat`, `LnvMediaSubtitleStyleFlags`, `LnvMediaSubtitleAlign`, `LnvMediaSubtitleTruncFlags`, `LnvMediaSubtitleSpan`, `LnvMediaSubtitleCue`, `LnvMediaSubtitleTrackInfo`, `LnvMediaPlayerState`, `LnvMediaClockSource`, `LnvMediaPosition`, `LnvMediaPlayerEventType`, `LnvMediaPlayerEvent`, `LnvMediaPlayerFlags`, `LnvMediaPlayerDesc`, `LnvAudioFadeCurve`, `LnvMediaPlayerItemDesc`, `LnvMediaPresentedFrame`
 
 ```c
 LNV_API LnvResult lnv_media_audio_caps(LnvContext *ctx, LnvMediaCodecCaps *out_caps, uint32_t max, uint32_t *out_count);;
@@ -1540,6 +1540,10 @@ LNV_API LnvResult lnv_media_subtitle_query(const LnvMediaSubtitleTrack *track, i
 LNV_API LnvResult lnv_media_player_create(LnvContext *ctx, const LnvMediaPlayerDesc *desc, LnvMediaPlayer **out_player);;
 LNV_API void lnv_media_player_destroy(LnvMediaPlayer *player);;
 LNV_API LnvResult lnv_media_player_open(LnvMediaPlayer *player, LnvMediaSource *source);;
+LNV_API LnvResult lnv_media_player_open_item(LnvMediaPlayer *player, LnvMediaSource *source, const LnvMediaPlayerItemDesc *desc);;
+LNV_API LnvResult lnv_media_player_queue_next(LnvMediaPlayer *player, LnvMediaSource *source, const LnvMediaPlayerItemDesc *desc);;
+LNV_API LnvResult lnv_media_player_clear_next(LnvMediaPlayer *player);;
+LNV_API LnvResult lnv_media_player_set_loop_range(LnvMediaPlayer *player, int64_t start_ns, int64_t end_ns);;
 LNV_API void lnv_media_player_close(LnvMediaPlayer *player);;
 LNV_API LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutput *output, LnvAudioBus bus);;
 LNV_API LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, uint32_t track_index);;

@@ -976,9 +976,9 @@ void lnv_uibind_destroy_(LnvUi *ui)
 LnvResult lnv_uibind_flush_(LnvUi *ui)
 {
     LnvResult r = LNV_OK;
-    size_t i = 0u;
+    size_t i = 0u, kept = 0u; /* the first `kept` ones in the queue are those whose value did not arrive */
     if (ui->bind_overflow) {
-        /* A change could not be queued or applied (OOM): pull every subscribed binding once. */
+        /* A change could not be queued (OOM): pull every subscribed binding once. */
         uint32_t cursor = 0u;
         uint64_t raw = 0u;
         void *payload = NULL;
@@ -986,8 +986,17 @@ LnvResult lnv_uibind_flush_(LnvUi *ui)
         while (lnv_handle_table_next(&ui->bindings, &cursor, &raw, &payload)) {
             LnvUiBindEntry_ *be = *(LnvUiBindEntry_ **)payload;
             if (be != NULL && be->subscribed) {
+                const LnvSubscription sh = be->self_handle;
                 be->dirty = false;
-                if (lnv_uibind_pull_and_apply_(ui, be, NULL, false) == LNV_ERR_OUT_OF_MEMORY) r = LNV_ERR_OUT_OF_MEMORY;
+                if (lnv_uibind_pull_and_apply_(ui, be, NULL, false) != LNV_ERR_OUT_OF_MEMORY) continue;
+                be = lnv_uibind_get_(ui, sh);
+                if (be == NULL || be->dirty) continue;
+                if (lnv_vec_push(&ui->dirty_bindings, &sh) == LNV_OK) {
+                    be->dirty = true; /* once more below */
+                } else {
+                    ui->bind_overflow = true;
+                    r = LNV_ERR_OUT_OF_MEMORY;
+                }
             }
         }
     }
@@ -1002,7 +1011,16 @@ LnvResult lnv_uibind_flush_(LnvUi *ui)
                 i++;
                 if (be != NULL && be->dirty) {
                     be->dirty = false;
-                    if (lnv_uibind_pull_and_apply_(ui, be, NULL, false) == LNV_ERR_OUT_OF_MEMORY) r = LNV_ERR_OUT_OF_MEMORY;
+                    if (lnv_uibind_pull_and_apply_(ui, be, NULL, false) != LNV_ERR_OUT_OF_MEMORY) continue;
+                    /* The next update asks for this one again, and for no other: a field with a one-way binding can have a
+                     * text by now that the user has typed. */
+                    r = LNV_ERR_OUT_OF_MEMORY;
+                    be = lnv_uibind_get_(ui, sh);
+                    if (be != NULL && !be->dirty) {
+                        be->dirty = true;
+                        *LNV_VEC_AT(&ui->dirty_bindings, LnvSubscription, kept) = sh; /* kept < i: that place is free */
+                        kept++;
+                    }
                 }
             }
         }
@@ -1016,15 +1034,14 @@ LnvResult lnv_uibind_flush_(LnvUi *ui)
                               "binding flush hit 8-round limit (path='%s', %u remaining); deferring to next frame",
                               first_be->path != NULL ? first_be->path : "?", (unsigned)rem);
             }
-            memmove(ui->dirty_bindings.data,
+            memmove(LNV_VEC_AT(&ui->dirty_bindings, LnvSubscription, kept),
                     LNV_VEC_AT(&ui->dirty_bindings, LnvSubscription, i),
                     rem * sizeof(LnvSubscription));
-            ui->dirty_bindings.count = rem;
+            ui->dirty_bindings.count = kept + rem;
         } else {
-            ui->dirty_bindings.count = 0u;
+            ui->dirty_bindings.count = kept;
         }
     }
-    if (r != LNV_OK) ui->bind_overflow = true; /* a value did not arrive: the next update asks for all of them again */
     return r;
 }
 
