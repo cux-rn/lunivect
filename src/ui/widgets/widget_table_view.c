@@ -107,6 +107,7 @@ typedef struct LnvUiTableViewState_ {
 
     uint64_t struct_version;
     bool needs_rebind_all;
+    bool bound_rtl; /* the direction the cells were bound for */
     uint8_t last_focus_ring_mode; /* 0=none, 1=row, 2=outer (for deterministic focus-ring tests) */
     LnvNode self_node;
     LnvUi *self_ui;
@@ -512,6 +513,16 @@ static void lnv_wtb_remap_selection_on_reset_(LnvUiTableViewState_ *st)
     }
 }
 
+/* The rows from `from` on may be other rows now. The cells are found by row number, and a key can come back with other
+ * contents, so all visible cells are bound again. Rows added below the visible ones cost nothing. */
+static void lnv_wtb_rows_shifted_(LnvUiTableViewState_ *st, uint32_t from)
+{
+    uint32_t i;
+    for (i = 0u; i < st->pool_count && !st->needs_rebind_all; ++i) {
+        if (st->pool[i].in_use && st->pool[i].bound_row >= from) st->needs_rebind_all = true;
+    }
+}
+
 static void lnv_wtb_on_model_changed_(void *user, const LnvListChange *change)
 {
     LnvUiTableViewState_ *st = (LnvUiTableViewState_ *)user;
@@ -532,9 +543,7 @@ static void lnv_wtb_on_model_changed_(void *user, const LnvListChange *change)
             }
         }
     } else if (change->kind == LNV_LIST_CHANGE_INSERT) {
-        if (st->model == NULL || st->model->vtbl == NULL || st->model->vtbl->item_key == NULL) {
-            st->needs_rebind_all = true;
-        }
+        lnv_wtb_rows_shifted_(st, change->index);
         if (st->primary_selected != LNV_LIST_NO_INDEX && st->primary_selected >= change->index) {
             uint64_t next = (uint64_t)st->primary_selected + (uint64_t)change->count;
             st->primary_selected = (next < (uint64_t)st->row_count) ? (uint32_t)next
@@ -549,9 +558,7 @@ static void lnv_wtb_on_model_changed_(void *user, const LnvListChange *change)
             st->primary_key = lnv_wtb_row_key_(st->model, st->primary_selected);
         }
     } else if (change->kind == LNV_LIST_CHANGE_MOVE) {
-        if (st->model == NULL || st->model->vtbl == NULL || st->model->vtbl->item_key == NULL) {
-            st->needs_rebind_all = true;
-        }
+        lnv_wtb_rows_shifted_(st, change->index < change->to_index ? change->index : change->to_index);
         if (st->model != NULL && st->model->vtbl != NULL && st->model->vtbl->index_of_key != NULL &&
             st->primary_key != 0ull) {
             uint32_t ni = st->model->vtbl->index_of_key(st->model, st->primary_key);
@@ -581,9 +588,7 @@ static void lnv_wtb_on_model_changed_(void *user, const LnvListChange *change)
             }
         }
     } else if (change->kind == LNV_LIST_CHANGE_REMOVE) {
-        if (st->model == NULL || st->model->vtbl == NULL || st->model->vtbl->item_key == NULL) {
-            st->needs_rebind_all = true;
-        }
+        lnv_wtb_rows_shifted_(st, change->index);
         if (st->primary_selected != LNV_LIST_NO_INDEX) {
             uint64_t rem_end = (uint64_t)change->index + (uint64_t)change->count;
             if ((uint64_t)st->primary_selected >= rem_end) {
@@ -948,6 +953,10 @@ static void lnv_wtb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
 
     lnv_wtb_row_range_(scroll.y, body_h, row_h, st->row_count, &first_row, &last_row);
     focused = (n->states & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) != 0u;
+    if (st->bound_rtl != (n->layout_cache.direction == 2u)) {
+        st->bound_rtl = !st->bound_rtl;
+        st->needs_rebind_all = true;
+    }
 
     /* Pass 1: mark active cells that remain visible in both row & column ranges, then recycle the
      * rest before acquiring new ones so scrolling reuses pooled cells with zero allocations (KI-319). */
@@ -1460,7 +1469,8 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 {
     LnvUiTableViewState_ *st = (LnvUiTableViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
+    if (st == NULL || n == NULL || event == NULL) return false;
+    if ((n->states & LNV_STATE_DISABLED) != 0u && event->type != LNV_UI_EVENT_POINTER_CANCEL) return false;
 
     if (event->type == LNV_UI_EVENT_POINTER_LEAVE) {
         if (st->hovered_row != -1 || st->hovered_col != -1) {
@@ -2128,6 +2138,7 @@ LnvResult lnv_table_view_set_model(LnvUi *ui, LnvNode table_view, LnvListModel *
     st->model_token = new_tok;
     st->row_count = lnv_wtb_model_count_(model);
     st->struct_version++;
+    st->needs_rebind_all = true; /* the keys of the new model can be the same */
     lnv_hashmap_u64_clear(&st->selected_keys);
     st->primary_selected = LNV_LIST_NO_INDEX;
     st->primary_key = 0ull;
@@ -2231,6 +2242,7 @@ LnvResult lnv_table_view_commit_sort(LnvUi *ui, LnvNode table_view,
     st->sort_pending = false;
     st->row_count = lnv_wtb_model_count_(st->model);
     st->struct_version++;
+    st->needs_rebind_all = true; /* without item_key the keys are row numbers and stay the same */
     lnv_wtb_remap_selection_on_reset_(st);
     if (out_committed != NULL) *out_committed = true;
     lnv_ui_mark_node_dirty_handle_(ui, table_view, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
@@ -2604,7 +2616,8 @@ static LnvResult lnv_wtb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
                 st->primary_key = 0ull;
             }
             lnv_wtb_emit_selection_change_(self->ui, self->node, st);
-            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node,
+                                           LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         }
         return LNV_OK;
     }

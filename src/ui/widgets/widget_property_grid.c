@@ -1892,7 +1892,8 @@ static bool lnv_wpg_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 {
     LnvUiPropertyGridState_ *st = (LnvUiPropertyGridState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
+    if (st == NULL || n == NULL || event == NULL) return false;
+    if ((n->states & LNV_STATE_DISABLED) != 0u && event->type != LNV_UI_EVENT_POINTER_CANCEL) return false;
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL && st->row_count > 0u) {
         LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input, lnv_vec2(n->layout.bounds.w, st->last_list_h));

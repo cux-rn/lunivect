@@ -281,6 +281,7 @@ static void lnv_uipop_close_idx_(LnvUi *ui, size_t idx, LnvPopupCloseReason reas
                 (ui->popups.count - idx - 1u) * sizeof(LnvUiPopupEntry_));
     }
     ui->popups.count--;
+    lnv_uilay_root_left_(ui);
 
     if (ui->focused_node.id != 0u && lnv_uiev_is_ancestor_ext_(ui, pe.content, ui->focused_node)) {
         focus_was_inside = true;
@@ -456,6 +457,7 @@ void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
                     (ui->popups.count - idx - 1u) * sizeof(LnvUiPopupEntry_));
         }
         ui->popups.count--;
+        lnv_uilay_root_left_(ui);
         n->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_POPUP_ROOT);
     }
     /* If any open popup was anchored to the destroyed node, re-inherit from ui->root on next update. */

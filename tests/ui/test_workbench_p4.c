@@ -2952,6 +2952,65 @@ static void test_ki330_touch_scroll_survives_refresh(void)
     wb4_env_destroy_(&e);
 }
 
+/* Results of a provider that come in while a finger holds the list must not move it. */
+static void test_ki330_results_during_touch_scroll(void)
+{
+    Wb4Env_ e;
+    LnvNode pal = {0u};
+    LnvPaletteProviderDesc pd = lnv_palette_provider_desc_default();
+    LnvPaletteProviderId pid = 0u;
+    Wb4ProvCtx_ pc;
+    LnvPaletteItem items[40];
+    LnvSemanticInfo si;
+    float x, y, to, first_at, held_at;
+    bool accepted = false;
+    uint32_t i;
+
+    memset(&pc, 0, sizeof(pc));
+    memset(items, 0, sizeof(items));
+    for (i = 0u; i < 40u; ++i) {
+        items[i].item_id = i + 1u;
+        items[i].label_utf8 = "symbol";
+        items[i].enabled = true;
+    }
+    LNV_REQUIRE(wb4_env_init_(&e));
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    pd.prefix_utf8 = "@";
+    pd.query = wb4_prov_query_;
+    pd.execute = wb4_prov_exec_;
+    pd.user = &pc;
+    LNV_CHECK_OK(lnv_command_palette_add_provider(e.ui, pal, &pd, &pid));
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, "@s"));
+    LNV_CHECK_OK(lnv_command_palette_submit_results(e.ui, pal, pc.held, items, 40u, false, &accepted));
+    LNV_CHECK(accepted);
+    wb4_pump_(e.ui, 24 * LNV_NS_PER_MS);
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si));
+    x = si.bounds_dip.x + 20.0f;
+    first_at = si.bounds_dip.y;
+    y = first_at + si.bounds_dip.h * 2.5f;
+    to = first_at;
+    /* The row under the finger is the selected one; it is half out of the list afterwards. */
+    wb4_ptr_(e.ui, LNV_EVENT_POINTER_DOWN, x, y, LNV_BUTTON_LEFT, LNV_POINTER_TOUCH, 7u, 28 * LNV_NS_PER_MS);
+    wb4_ptr_(e.ui, LNV_EVENT_POINTER_MOVE, x, to, LNV_BUTTON_LEFT, LNV_POINTER_TOUCH, 7u, 32 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 36 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si));
+    held_at = si.bounds_dip.y;
+    LNV_CHECK_NEAR(held_at, first_at - (y - to), 0.01f);
+    LNV_CHECK_OK(lnv_command_palette_submit_results(e.ui, pal, pc.held, items, 40u, true, &accepted));
+    LNV_CHECK(accepted);
+    wb4_pump_(e.ui, 40 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(pal, 1u), &si));
+    LNV_CHECK_NEAR(si.bounds_dip.y, held_at, 0.01f);
+    wb4_ptr_(e.ui, LNV_EVENT_POINTER_UP, x, to, LNV_BUTTON_LEFT, LNV_POINTER_TOUCH, 7u, 44 * LNV_NS_PER_MS);
+    wb4_pump_(e.ui, 48 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(pc.exec_calls, 0u);
+
+    if (pc.held != NULL) lnv_palette_query_release(pc.held);
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
 /* Case 4: wheel-scrolled away from selected row -> refresh must NOT jump back to selected row. */
 static void test_ki330_wheel_scrolled_away_stays_on_refresh(void)
 {
@@ -3032,6 +3091,7 @@ LNV_TEST_SUITE(ui_workbench_p4) = {
     {"ui.workbench.ki330_press_release_with_refresh", test_ki330_press_release_with_refresh},
     {"ui.workbench.ki330_same_frame_click_and_refresh", test_ki330_same_frame_click_and_refresh},
     {"ui.workbench.ki330_touch_scroll_survives_refresh", test_ki330_touch_scroll_survives_refresh},
+    {"ui.workbench.ki330_results_during_touch_scroll", test_ki330_results_during_touch_scroll},
     {"ui.workbench.ki330_wheel_scrolled_away_stays_on_refresh", test_ki330_wheel_scrolled_away_stays_on_refresh},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p4);

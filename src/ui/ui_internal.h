@@ -966,6 +966,7 @@ uint64_t lnv_theme_id_(const LnvTheme *theme);
 LnvResult lnv_uilay_init_(LnvUi *ui);
 void lnv_uilay_destroy_(LnvUi *ui);
 LnvResult lnv_uilay_run_(LnvUi *ui);
+void lnv_uilay_root_left_(LnvUi *ui); /* a popup or a window of its own is no longer part of the layout */
 void lnv_uilay_invalidate_all_measure_ext_(LnvUi *ui);
 void lnv_uilay_invalidate_subtree_measure_ext_(LnvUi *ui, LnvNode node);
 LnvMeasureResult lnv_uilay_measure_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvConstraints outer_c);

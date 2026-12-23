@@ -2352,7 +2352,7 @@ LnvResult lnv_command_palette_submit_results(LnvUi *ui, LnvNode palette,
         if (had_sel) {
             st->scroll_y = old_scroll;
             lnv_wcp_clamp_scroll_(st);
-            if (sel_was_visible) lnv_wcp_ensure_selected_visible_(st);
+            if (sel_was_visible && !st->press_active && !st->touch_active) lnv_wcp_ensure_selected_visible_(st);
         }
         st->has_submitted_results = true;
         st->query_final = is_final;

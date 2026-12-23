@@ -2354,7 +2354,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         return true;
     }
 
-    if (lnv_te_is_disabled_(n)) return false;
+    if (n == NULL || (lnv_te_is_disabled_(n) && event->type != LNV_UI_EVENT_POINTER_CANCEL)) return false;
     ro = lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY);
 
     if (event->type == LNV_UI_EVENT_FOCUS_GAINED) {

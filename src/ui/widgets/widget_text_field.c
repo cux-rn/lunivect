@@ -939,7 +939,7 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         return true;
     }
 
-    if (lnv_te_is_disabled_(n)) return false;
+    if (n == NULL || (lnv_te_is_disabled_(n) && ev->type != LNV_UI_EVENT_POINTER_CANCEL)) return false;
     txt = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &tlen);
     read_only = lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY);
     pwd = lnv_te_prop_bool_(self->ui, n, LNV_PROP_PASSWORD);

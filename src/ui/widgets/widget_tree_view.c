@@ -69,6 +69,7 @@ typedef struct LnvUiTreeViewState_ {
     float last_viewport_h;
     bool tree_dirty;
     bool needs_rebind_all;
+    bool bound_rtl; /* the direction the rows were bound for */
     bool sb_visible;
     bool sb_overlay;
     uint8_t last_focus_ring_mode; /* 0=none, 1=row, 2=outer (for deterministic focus-ring tests) */
@@ -556,8 +557,8 @@ static void lnv_wtv_on_model_changed_(void *user, const LnvTreeChange *change)
                 }
             }
         }
-    } else if (change == NULL || change->kind == LNV_TREE_CHANGE_RESET) {
-        st->needs_rebind_all = true;
+    } else {
+        st->needs_rebind_all = true; /* a node may be gone and another one here under its id */
     }
     /* A node may have become one with children, or stopped being one. The rows are compared one by one afterwards, so
      * that reading them again binds nothing that has stayed the same. */
@@ -747,6 +748,10 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     }
     lnv_wtv_row_range_(scroll_y, content_rect.h, item_ext, st->row_count, &first_row, &last_row);
     focused = (n->states & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) != 0u;
+    if (st->bound_rtl != (n->layout_cache.direction == 2u)) {
+        st->bound_rtl = !st->bound_rtl;
+        st->needs_rebind_all = true;
+    }
 
     /* Pass 1: mark active slots whose (view_type, node_id) stays visible, then recycle the rest first
      * so scrolled-in rows immediately reuse pooled nodes with zero allocations (KI-319). */
@@ -1412,7 +1417,8 @@ static LnvResult lnv_wtv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
         if (lnv_hashmap_u64_remove(&st->selected_set, nid, &dummy)) {
             if (st->primary_selected == nid) st->primary_selected = 0ull;
             lnv_wtv_emit_selection_change_(self->ui, self->node, st);
-            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node,
+                                           LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         }
         return LNV_OK;
     }

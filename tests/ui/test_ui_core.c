@@ -2478,9 +2478,17 @@ static LnvResult no_sub_get_(LnvModel *m, const char *path, LnvValue *out)
     return LNV_ERR_NOT_FOUND;
 }
 
+static LnvResult failing_sub_(LnvModel *m, const char *path, LnvModelChangedFn fn, void *user, uint64_t *tok)
+{
+    LNV_UNUSED(m); LNV_UNUSED(path); LNV_UNUSED(fn); LNV_UNUSED(user); LNV_UNUSED(tok);
+    return LNV_ERR_IO;
+}
+static void failing_unsub_(LnvModel *m, uint64_t tok) { LNV_UNUSED(m); LNV_UNUSED(tok); }
+
 static void test_bind_failed_rebind_keeps_old(void)
 {
     static const LnvModelVtbl vt = {(uint32_t)sizeof(LnvModelVtbl), no_sub_get_, NULL, NULL, NULL};
+    static const LnvModelVtbl vt_fail = {(uint32_t)sizeof(LnvModelVtbl), no_sub_get_, NULL, failing_sub_, failing_unsub_};
     LnvContext *ctx = NULL;
     LnvUi *ui = NULL;
     LnvStore *st = NULL;
@@ -2508,6 +2516,8 @@ static void test_bind_failed_rebind_keeps_old(void)
 
     bd.model = &bad;
     LNV_CHECK_EQ_INT(lnv_node_bind(ui, a, LNV_PROP_OPACITY, &bd, NULL), LNV_ERR_INVALID_ARGUMENT);
+    bad.vtbl = &vt_fail;
+    LNV_CHECK_EQ_INT(lnv_node_bind(ui, a, LNV_PROP_OPACITY, &bd, NULL), LNV_ERR_IO);
     v.u.f = 0.5f;
     LNV_CHECK_OK(lnv_store_set(st, "a", &v));
     fi.width = 400.0f; fi.height = 300.0f; fi.content_scale = 1.0f; fi.time_ns = 16 * LNV_NS_PER_MS;

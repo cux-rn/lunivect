@@ -1993,6 +1993,13 @@ static void lnv_uilay_invalidate_all_shared_grids_(LnvUi *ui)
     }
 }
 
+void lnv_uilay_root_left_(LnvUi *ui)
+{
+    if (ui->layout_shared_groups.count == 0u) return;
+    ui->layout_shared_dirty = true; /* it may have held the widest cell of a shared column */
+    ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
+}
+
 LnvResult lnv_uilay_run_(LnvUi *ui)
 {
     LnvUiNode_ *root = lnv_ui_get_node_(ui, ui->root);

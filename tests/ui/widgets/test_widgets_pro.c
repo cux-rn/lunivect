@@ -15631,6 +15631,402 @@ static void test_pro_ki319_table_bind_cache(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* The keys can stay the same while the contents change: a new model, and a sort without item_key. */
+static void test_pro_table_same_keys_other_contents(void)
+{
+    ProFx_ f;
+    LnvNode tbl = {0};
+    Ki319ListModel_ ma, mb;
+    Ki319TableDel_ cd;
+    LnvTableCellDelegate del;
+    LnvTableColumnDesc col;
+    LnvListModelVtbl no_keys;
+    uint64_t epoch = 0u;
+    bool committed = false;
+    int64_t tns = 1000000LL;
+    uint32_t i;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    no_keys = g_ki319_lm_vtbl_;
+    no_keys.item_key = NULL;
+    no_keys.index_of_key = NULL;
+    memset(&ma, 0, sizeof(ma));
+    ma.base.vtbl = &no_keys;
+    ma.count = 6u;
+    for (i = 0u; i < 6u; ++i) {
+        ma.keys[i] = i + 1u;
+        ma.vals[i] = i + 100u;
+    }
+    mb = ma;
+    for (i = 0u; i < 6u; ++i) mb.vals[i] = i + 200u;
+    memset(&cd, 0, sizeof(cd));
+
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TABLE_VIEW, &tbl));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_WIDTH, lnv_length_dp(360.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_HEIGHT, lnv_length_dp(254.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tbl));
+    col = lnv_table_column_desc_default();
+    col.column_id = 1u;
+    col.title_utf8 = "A";
+    col.width_dip = 100.0f;
+    col.sortable = true;
+    LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, tbl, &col, 1u));
+    cd.tbl = tbl;
+    del = lnv_table_cell_delegate_default();
+    del.create_cell = ki319_cd_create_;
+    del.bind_cell = ki319_cd_bind_;
+    del.user = &cd;
+    LNV_CHECK_OK(lnv_table_view_set_delegate(f.ui, tbl, &del));
+    LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tbl, &ma.base));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tbl, "r2:c1:k3:v102:s0"));
+
+    LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tbl, &mb.base));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tbl, "r2:c1:k3:v202:s0"));
+
+    LNV_CHECK_OK(lnv_table_view_request_sort(f.ui, tbl, 1u, LNV_SORT_DESC, &epoch));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    for (i = 0u; i < 6u; ++i) mb.vals[i] = 205u - i;
+    LNV_CHECK_OK(lnv_table_view_commit_sort(f.ui, tbl, epoch, 1u, LNV_SORT_DESC, &committed));
+    LNV_CHECK(committed);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tbl, "r0:c1:k1:v205:s0"));
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tbl, "r5:c1:k6:v200:s0"));
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+/* Every visible cell shows what the model says. */
+static void ki319_check_rows_(LnvUi *ui, LnvNode tbl, const Ki319ListModel_ *lm, uint32_t rows, int line)
+{
+    uint32_t r;
+    for (r = 0u; r < rows; ++r) {
+        char want[64];
+        snprintf(want, sizeof(want), "r%u:c1:k%u:v%u:s0", (unsigned)r, (unsigned)lm->keys[r], (unsigned)lm->vals[r]);
+        if (!ki319_tree_has_text_(ui, tbl, want)) {
+            fprintf(stderr, "  line %d: no cell shows %s\n", line, want);
+            LNV_CHECK(false);
+        }
+    }
+}
+
+static void ki319_lm_tell_(Ki319ListModel_ *lm, uint32_t kind, uint32_t index, uint32_t to)
+{
+    LnvListChange ch;
+    memset(&ch, 0, sizeof(ch));
+    ch.kind = kind;
+    ch.index = index;
+    ch.count = 1u;
+    ch.to_index = to;
+    LNV_REQUIRE(lm->cb != NULL);
+    lm->cb(lm->cb_user, &ch);
+}
+
+/* Several changes before the next frame, and states other than the data. */
+static void test_pro_table_rebinds_what_changed(void)
+{
+    ProFx_ f;
+    LnvNode tbl = {0};
+    Ki319ListModel_ lm;
+    Ki319TableDel_ cd;
+    LnvTableCellDelegate del;
+    LnvTableColumnDesc col;
+    int64_t tns = 1000000LL;
+    uint32_t i, k, v;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    memset(&lm, 0, sizeof(lm));
+    lm.base.vtbl = &g_ki319_lm_vtbl_;
+    lm.count = 20u;
+    for (i = 0u; i < 20u; ++i) {
+        lm.keys[i] = i + 1u;
+        lm.vals[i] = (i + 1u) * 10u;
+    }
+    memset(&cd, 0, sizeof(cd));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TABLE_VIEW, &tbl));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_WIDTH, lnv_length_dp(360.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_HEIGHT, lnv_length_dp(254.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, tbl, LNV_PROP_ROW_HEIGHT, 20.0f));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tbl));
+    col = lnv_table_column_desc_default();
+    col.column_id = 1u;
+    col.title_utf8 = "A";
+    col.width_dip = 100.0f;
+    LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, tbl, &col, 1u));
+    cd.tbl = tbl;
+    del = lnv_table_cell_delegate_default();
+    del.create_cell = ki319_cd_create_;
+    del.bind_cell = ki319_cd_bind_;
+    del.user = &cd;
+    LNV_CHECK_OK(lnv_table_view_set_delegate(f.ui, tbl, &del));
+    LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tbl, &lm.base));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns);
+    ki319_check_rows_(f.ui, tbl, &lm, 10u, __LINE__);
+
+    /* Row 3 goes, what is row 5 now is updated, and a new row 3 puts that one back to where it was: row 6. */
+    for (i = 3u; i < 19u; ++i) { lm.keys[i] = lm.keys[i + 1u]; lm.vals[i] = lm.vals[i + 1u]; }
+    lm.count = 19u;
+    ki319_lm_tell_(&lm, LNV_LIST_CHANGE_REMOVE, 3u, 0u);
+    lm.vals[5] = 777u;
+    ki319_lm_tell_(&lm, LNV_LIST_CHANGE_UPDATE, 5u, 0u);
+    for (i = 19u; i > 3u; --i) { lm.keys[i] = lm.keys[i - 1u]; lm.vals[i] = lm.vals[i - 1u]; }
+    lm.keys[3] = 40u; lm.vals[3] = 400u;
+    lm.count = 20u;
+    ki319_lm_tell_(&lm, LNV_LIST_CHANGE_INSERT, 3u, 0u);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    ki319_check_rows_(f.ui, tbl, &lm, 10u, __LINE__);
+
+    /* Row 7 moves to 2, and what is row 7 now is updated. */
+    k = lm.keys[7]; v = lm.vals[7];
+    for (i = 7u; i > 2u; --i) { lm.keys[i] = lm.keys[i - 1u]; lm.vals[i] = lm.vals[i - 1u]; }
+    lm.keys[2] = k; lm.vals[2] = v;
+    ki319_lm_tell_(&lm, LNV_LIST_CHANGE_MOVE, 7u, 2u);
+    lm.vals[7] = 888u;
+    ki319_lm_tell_(&lm, LNV_LIST_CHANGE_UPDATE, 7u, 0u);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    ki319_check_rows_(f.ui, tbl, &lm, 10u, __LINE__);
+
+    /* A row goes and another one with its key takes its place. */
+    lm.count = 19u;
+    ki319_lm_tell_(&lm, LNV_LIST_CHANGE_REMOVE, 4u, 0u);
+    lm.count = 20u;
+    lm.vals[4] = 999u;
+    ki319_lm_tell_(&lm, LNV_LIST_CHANGE_INSERT, 4u, 0u);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    ki319_check_rows_(f.ui, tbl, &lm, 10u, __LINE__);
+
+    /* A row added below the visible ones binds nothing. */
+    cd.bind_calls = 0u;
+    lm.keys[20] = 60u; lm.vals[20] = 600u;
+    lm.count = 21u;
+    ki319_lm_tell_(&lm, LNV_LIST_CHANGE_INSERT, 20u, 0u);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK_EQ_U64(cd.bind_calls, 0u);
+
+    /* The same keys all over again. */
+    for (i = 0u; i < 21u; ++i) lm.vals[i] += 1u;
+    ki319_lm_tell_(&lm, LNV_LIST_CHANGE_RESET, 0u, 0u);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    ki319_check_rows_(f.ui, tbl, &lm, 10u, __LINE__);
+
+    /* Taken out of the selection by a screen reader, while another row is the primary one. */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, tbl, LNV_PROP_SELECTION_MODE, LNV_PROP_SELECTION_MODE_MULTIPLE));
+    LNV_CHECK_OK(lnv_table_view_set_selected_row(f.ui, tbl, 1u, true));
+    LNV_CHECK_OK(lnv_table_view_set_selected_row(f.ui, tbl, 2u, false));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tbl, "r1:c1:k2:v21:s1"));
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(tbl, 2u), LNV_SEM_ACTION_DESELECT, NULL));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tbl, "r1:c1:k2:v21:s0"));
+
+    cd.bind_calls = 0u;
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, tbl, LNV_PROP_DIRECTION, LNV_TEXT_DIRECTION_RTL));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(cd.bind_calls >= 10u);
+    cd.bind_calls = 0u;
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tbl, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, tbl, LNV_PROP_ROW_HEIGHT, 21.0f)); /* focus alone lays nothing out */
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(cd.bind_calls >= 9u);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_pro_tree_rebinds_what_changed(void)
+{
+    ProFx_ f;
+    LnvNode tv = {0};
+    Ki319TreeModel_ tm;
+    Ki319TreeDel_ td;
+    LnvTreeViewDelegate del;
+    LnvTreeChange ch;
+    int64_t tns = 1000000LL;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    memset(&tm, 0, sizeof(tm));
+    tm.base.vtbl = &g_ki319_tm_vtbl_;
+    tm.root_count = 10u;
+    memset(&td, 0, sizeof(td));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TREE_VIEW, &tv));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(224.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tv));
+    td.tree = tv;
+    del = lnv_tree_view_delegate_default();
+    del.create_item = ki319_td_create_;
+    del.bind_item = ki319_td_bind_;
+    del.user = &td;
+    LNV_CHECK_OK(lnv_tree_view_set_delegate(f.ui, tv, &del));
+    LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, &tm.base));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tv, "n2:v0:"));
+
+    /* A node goes and another one with its id takes its place. */
+    memset(&ch, 0, sizeof(ch));
+    ch.count = 1u;
+    ch.index = 1u;
+    ch.kind = LNV_TREE_CHANGE_CHILDREN_REMOVE;
+    LNV_REQUIRE(tm.cb != NULL);
+    tm.cb(tm.cb_user, &ch);
+    tm.ver[2] = 7u;
+    ch.kind = LNV_TREE_CHANGE_CHILDREN_INSERT;
+    tm.cb(tm.cb_user, &ch);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tv, "n2:v7:"));
+
+    tm.ver[3] = 8u;
+    ch.kind = LNV_TREE_CHANGE_RESET;
+    tm.cb(tm.cb_user, &ch);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tv, "n3:v8:"));
+
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, tv, LNV_PROP_SELECTION_MODE, LNV_PROP_SELECTION_MODE_MULTIPLE));
+    LNV_CHECK_OK(lnv_tree_view_select_node(f.ui, tv, 2ull, true));
+    LNV_CHECK_OK(lnv_tree_view_select_node(f.ui, tv, 3ull, false));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tv, "n2:v7:d0:e0:s1"));
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(tv, 2u), LNV_SEM_ACTION_DESELECT, NULL));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(ki319_tree_has_text_(f.ui, tv, "n2:v7:d0:e0:s0"));
+
+    td.bind_calls = 0u;
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, tv, LNV_PROP_DIRECTION, LNV_TEXT_DIRECTION_RTL));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+    LNV_CHECK(td.bind_calls >= 5u);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+typedef enum CutDrag_ {
+    CUT_SLIDER_, CUT_TEXT_AREA_, CUT_TEXT_FIELD_, CUT_RICH_TEXT_, CUT_TABLE_, CUT_DOCK_, CUT_COUNT_
+} CutDrag_;
+
+/* What a drag changes in this widget, as one number. */
+static double cut_drag_read_(LnvUi *ui, LnvNode w, CutDrag_ kind, const uint32_t *selection_changes)
+{
+    if (kind == CUT_SLIDER_) return (double)lnv_node_get_float(ui, w, LNV_PROP_VALUE);
+    if (kind == CUT_RICH_TEXT_) return (double)*selection_changes;
+    if (kind == CUT_TEXT_AREA_ || kind == CUT_TEXT_FIELD_) {
+        LnvSemanticInfo si = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_node(w), &si));
+        return (double)si.text_sel_start * 1000.0 + (double)si.text_sel_end;
+    }
+    if (kind == CUT_TABLE_) {
+        LnvTableColumnState st = lnv_table_column_state_default();
+        uint32_t n = 0u;
+        LNV_CHECK_OK(lnv_table_view_get_column_states(ui, w, &st, 1u, &n));
+        return (double)st.width_dip;
+    }
+    return (double)lnv_wds_state_gen_for_test_(ui, w);
+}
+
+static void cut_count_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    (*(uint32_t *)user)++;
+}
+
+/* A widget is disabled or hidden in the middle of a drag. Back again, it must not follow a pointer without a button. */
+static void check_cut_drag_(CutDrag_ kind, bool hide)
+{
+    static const LnvWidgetClassId types[CUT_COUNT_] = {
+        LNV_WIDGET_SLIDER, LNV_WIDGET_TEXT_AREA, LNV_WIDGET_TEXT_FIELD,
+        LNV_WIDGET_RICH_TEXT, LNV_WIDGET_TABLE_VIEW, LNV_WIDGET_DOCK_SPACE
+    };
+    static const char text[] = "aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa";
+    ProFx_ f;
+    LnvNode w = {0u}, pa = {0u}, pb = {0u};
+    LnvRect b;
+    float x0 = 0.3f, y0 = 0.5f;
+    double before, dragged, stopped, after;
+    uint32_t selections = 0u;
+    int64_t ts = 10;
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, true));
+    LNV_REQUIRE(lnv_node_create(f.ui, types[kind], &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, w, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, w, LNV_PROP_HEIGHT, lnv_length_dp(kind == CUT_SLIDER_ ? 30.0f : 120.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, w));
+    if (kind == CUT_TEXT_AREA_) {
+        LNV_CHECK_OK(lnv_text_area_set_text(f.ui, w, text, sizeof(text) - 1u));
+        y0 = 0.1f;
+    } else if (kind == CUT_TEXT_FIELD_) {
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, w, LNV_PROP_TEXT, text));
+    } else if (kind == CUT_RICH_TEXT_) {
+        LnvRichTextSpan sp;
+        memset(&sp, 0, sizeof(sp));
+        sp.text_utf8 = text;
+        sp.text_len = (uint32_t)sizeof(text) - 1u;
+        LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, w, &sp, 1u));
+        LNV_CHECK_OK(lnv_node_on(f.ui, w, LNV_UI_EVENT_SELECTION_CHANGE, 0u, cut_count_cb_, &selections, NULL));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, w, LNV_PROP_SELECTABLE, true));
+        y0 = 0.05f;
+    } else if (kind == CUT_TABLE_) {
+        LnvTableColumnDesc col = lnv_table_column_desc_default();
+        col.column_id = 1u;
+        col.title_utf8 = "A";
+        col.width_dip = 90.0f;
+        col.resizable = true;
+        LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, w, &col, 1u));
+        y0 = 0.1f;
+    } else if (kind == CUT_DOCK_) {
+        LnvDockPanelDesc pd = lnv_dock_panel_desc_default();
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pa) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pb) == LNV_OK);
+        pd.panel_id = "left";
+        pd.title_utf8 = "Left";
+        pd.content = pa;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, w, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        pd.panel_id = "right";
+        pd.title_utf8 = "Right";
+        pd.content = pb;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, w, &pd, "left", LNV_DOCK_DROP_RIGHT, 0.5f));
+        x0 = 0.5f;
+    }
+    ta_step_frame_(f.ui, 500.0f, 400.0f, ts += 16);
+    b = lnv_node_window_bounds(f.ui, w);
+    before = cut_drag_read_(f.ui, w, kind, &selections);
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, b.x + b.w * x0, b.y + b.h * y0, 1u, 0.0f, ts);
+    ta_step_frame_(f.ui, 500.0f, 400.0f, ts += 16);
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_MOVE, LNV_BUTTON_NONE, b.x + b.w * (x0 + 0.1f), b.y + b.h * y0, 0u, 0.0f, ts);
+    ta_step_frame_(f.ui, 500.0f, 400.0f, ts += 16);
+    dragged = cut_drag_read_(f.ui, w, kind, &selections);
+    if (dragged == before) fprintf(stderr, "  widget %d: the drag did nothing\n", (int)kind);
+    LNV_CHECK(dragged != before);
+
+    if (hide) LNV_CHECK_OK(lnv_node_set_enum(f.ui, w, LNV_PROP_VISIBILITY, LNV_PROP_VISIBILITY_HIDDEN));
+    else LNV_CHECK_OK(lnv_node_set_bool(f.ui, w, LNV_PROP_ENABLED, false));
+    ta_step_frame_(f.ui, 500.0f, 400.0f, ts += 16);
+    if (hide) LNV_CHECK_OK(lnv_node_set_enum(f.ui, w, LNV_PROP_VISIBILITY, LNV_PROP_VISIBILITY_VISIBLE));
+    else LNV_CHECK_OK(lnv_node_set_bool(f.ui, w, LNV_PROP_ENABLED, true));
+    ta_step_frame_(f.ui, 500.0f, 400.0f, ts += 16);
+    stopped = cut_drag_read_(f.ui, w, kind, &selections);
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_MOVE, LNV_BUTTON_NONE, b.x + b.w * (x0 + 0.2f), b.y + b.h * y0, 0u, 0.0f, ts);
+    ta_step_frame_(f.ui, 500.0f, 400.0f, ts += 16);
+    after = cut_drag_read_(f.ui, w, kind, &selections);
+    if (after != stopped) {
+        fprintf(stderr, "  widget %d, %s: %g became %g without a button\n", (int)kind, hide ? "hidden" : "disabled", stopped, after);
+    }
+    LNV_CHECK(after == stopped);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_pro_drag_ends_when_disabled_or_hidden(void)
+{
+    int k;
+    for (k = 0; k < (int)CUT_COUNT_; ++k) {
+        check_cut_drag_((CutDrag_)k, false);
+        check_cut_drag_((CutDrag_)k, true);
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -15749,5 +16145,9 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_bar_corner", test_text_area_bar_corner},
     {"ui.pro.ki319_tree_bind_cache", test_pro_ki319_tree_bind_cache},
     {"ui.pro.ki319_table_bind_cache", test_pro_ki319_table_bind_cache},
+    {"ui.pro.table_same_keys_other_contents", test_pro_table_same_keys_other_contents},
+    {"ui.pro.table_rebinds_what_changed", test_pro_table_rebinds_what_changed},
+    {"ui.pro.tree_rebinds_what_changed", test_pro_tree_rebinds_what_changed},
+    {"ui.pro.drag_ends_when_disabled_or_hidden", test_pro_drag_ends_when_disabled_or_hidden},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

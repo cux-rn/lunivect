@@ -2305,6 +2305,7 @@ LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notif
     memset(slot, 0, sizeof(*slot));
     if (ui->viewport_count > 0u) ui->viewport_count--;
     ui->ime_session_gen++;
+    lnv_uilay_root_left_(ui);
 
     if (old_parent.id != 0u) {
         LnvUiNode_ *pn = lnv_ui_get_node_(ui, old_parent);

@@ -2658,6 +2658,16 @@ static void test_shared_grid_converges_in_popup_and_viewport(void)
     LNV_CHECK_OK(lnv_node_set_length(ui, c_main, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
     vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 48 * LNV_NS_PER_MS);
     LNV_CHECK_NEAR(lnv_node_bounds(ui, c_main2).x, 160.0f, 1.0f);
+    /* Without the popup the column is as wide as the main grid needs, whether the popup is closed or destroyed. */
+    lnv_ui_close_popup(ui, g_pop);
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 64 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, c_main2).x, 50.0f, 1.0f);
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 80 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, c_main2).x, 160.0f, 1.0f);
+    lnv_node_destroy(ui, g_pop);
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 96 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, c_main2).x, 50.0f, 1.0f);
 
     lnv_ui_destroy(ui);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);

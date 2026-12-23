@@ -785,6 +785,7 @@ typedef struct LnvUiBindEntry_ {
     bool subscribed;
     bool dirty;
     bool suppress_echo;
+    bool cycle_reported;
 } LnvUiBindEntry_;
 
 static uint64_t lnv_uibind_encode_(const LnvUi *ui, uint64_t raw)
@@ -1007,11 +1008,13 @@ void lnv_uibind_flush_(LnvUi *ui)
         if (i < ui->dirty_bindings.count) {
             size_t rem = ui->dirty_bindings.count - i;
             LnvSubscription first_sh = *LNV_VEC_AT(&ui->dirty_bindings, LnvSubscription, i);
-            const LnvUiBindEntry_ *first_be = lnv_uibind_get_(ui, first_sh);
-            LNV_LOG_WARNF(ui->ctx, "ui",
-                          "binding flush hit 8-round limit (path='%s', %u remaining); deferring to next frame",
-                          (first_be != NULL && first_be->path != NULL) ? first_be->path : "?",
-                          (unsigned)rem);
+            LnvUiBindEntry_ *first_be = lnv_uibind_get_(ui, first_sh);
+            if (first_be != NULL && !first_be->cycle_reported) {
+                first_be->cycle_reported = true; /* once: a cycle that never settles comes here in every frame */
+                LNV_LOG_WARNF(ui->ctx, "ui",
+                              "binding flush hit 8-round limit (path='%s', %u remaining); deferring to next frame",
+                              first_be->path != NULL ? first_be->path : "?", (unsigned)rem);
+            }
             memmove(ui->dirty_bindings.data,
                     LNV_VEC_AT(&ui->dirty_bindings, LnvSubscription, i),
                     rem * sizeof(LnvSubscription));
