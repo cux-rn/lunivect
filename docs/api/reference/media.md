@@ -1781,6 +1781,7 @@ track is selected. Each round increments `generation`. `(0, 0)` lifts the loop. 
 begins without one. While it is set, `LNV_MEDIA_PLAYER_LOOP` and a queued item have to wait; they count again when it is
 lifted. If the position is at `end_ns` or later, the item plays on to its end and is not taken back. If sound from behind
 `end_ns`, or of a round that is not wanted any more, is on its way already, it is thrown away: a short gap.
+The decoder goes back 0.2 to 0.4 s before `end_ns` is heard: a source that takes longer for it leaves a gap, too.
 
 @thread owner-thread
 @ownership Updates player transport state.
