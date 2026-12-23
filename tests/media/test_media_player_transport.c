@@ -5688,6 +5688,7 @@ static void test_track_selected_again_without_output(void)
         TpDesc_ d = {0};
         LnvAudioOutput *old;
         int64_t began_ns = 0, over_ns = 0;
+        uint32_t generation;
         int i;
         d.frames = 24000u;
         d.flags = k == 0 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
@@ -5701,7 +5702,9 @@ static void test_track_selected_again_without_output(void)
         LNV_CHECK_OK(lnv_media_player_set_audio_output(q.g.player, NULL, K_TP_MASTER_));
         lnv_audio_output_close(old);
         q.g.out = NULL;
+        generation = tp_pos_(&q.g).generation;
         LNV_CHECK_OK(lnv_media_player_select_audio_track(q.g.player, 0u));
+        LNV_CHECK(tp_pos_(&q.g).generation > generation);
         for (i = 0; i < 3000 && over_ns == 0; ++i) {
             if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
             tp_drain_(&q.g);
@@ -5711,6 +5714,48 @@ static void test_track_selected_again_without_output(void)
         }
         LNV_CHECK(began_ns != 0 && over_ns - began_ns > TP_MS(400)); /* it is 500 ms long */
         LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* A stream waits as the next item, and its first sound is decoded. A BITPERFECT output needs another decoder, but the output
+ * is the mixer again before anybody has got to that: the stream is still whole. If somebody has, it cannot follow. */
+static void test_queue_a_stream_and_bitperfect_and_back(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 6; ++k) { /* back at once, by way of no output, after a while; MANUAL, with a worker */
+        const int failed = lnv_test_current_failed();
+        TpDesc_ d = {0};
+        int64_t first = -1;
+        uint32_t i, from;
+        d.frames = 48000u;
+        d.flags = k < 3 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 24000u, true);
+        LNV_CHECK_OK(tq_queue_(&q, 1u));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 100);
+        tq_settle_(&q); /* it is ready */
+        tp_change_output_(&q.g, tp_new_output_(&q.g, LNV_AUDIO_MODE_BITPERFECT, LNV_AUDIO_FMT_S16, 48000u, 0));
+        if (k % 3 == 1) LNV_CHECK_OK(lnv_media_player_set_audio_output(q.g.player, NULL, K_TP_MASTER_));
+        if (k == 2) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+        if (k == 5) tq_settle_(&q);
+        tp_change_output_(&q.g, tp_standard_(&q.g, 0));
+        from = q.count;
+        tq_run_(&q, 1700);
+        for (i = from; i < q.count && first < 0; ++i) {
+            const int64_t n = tq_number_(&q, i, 1.0f);
+            if (n >= 0 && (n >> 22) == 1) first = n & 0x3fffff;
+        }
+        if (tq_event_(&q, LNV_MEDIA_EVENT_ITEM_FAILED, 1u) != NULL) {
+            LNV_CHECK(k != 0 && k != 1);
+            LNV_CHECK(first < 0);
+        } else {
+            LNV_CHECK(k != 2);
+            LNV_CHECK_EQ_INT(first, 0);
+        }
         tq_close_(&q);
         if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
     }
@@ -6911,6 +6956,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.queue_over_and_over", test_queue_over_and_over},
     {"media.player.close_while_the_item_before_is_read", test_close_while_the_item_before_is_read},
     {"media.player.track_selected_again_without_output", test_track_selected_again_without_output},
+    {"media.player.queue_a_stream_and_bitperfect_and_back", test_queue_a_stream_and_bitperfect_and_back},
     {"media.player.short_item_that_cannot_loop", test_short_item_that_cannot_loop},
 #endif
     {"media.player.video_loop_shows_every_frame", test_video_loop_shows_every_frame},

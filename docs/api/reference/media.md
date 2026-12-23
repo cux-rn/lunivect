@@ -1744,7 +1744,9 @@ background; the call returns at once. One item can wait at a time.
 - `source` may be that of the current item: parts that follow each other are played on as one. Parts that do not are
   found only after the current one has been decoded, 0.2 to 0.4 s before its end; a slow source can leave a gap there.
 - A source that cannot seek cannot go back to its start. If its sound has to be thrown away again, because the listener
-  seeks or takes another output in the last moments of the current item, it fails with `LNV_ERR_UNSUPPORTED`.
+  seeks or takes another output in the last moments of the current item, it fails with `LNV_ERR_UNSUPPORTED`. Once it
+  has been read, also by an item that was taken back, make a new source to play it again: the player does not notice, and
+  only a piece of it would be heard.
 - After an item shorter than about 0.4 s there may be no time to queue another one: its sound is on its way as a whole
   when it begins (`LNV_ERR_PRECONDITION`).
 - Not possible yet: `overlap_ns`, and another sample rate or number of channels (`LNV_ERR_NOT_IMPLEMENTED`).
@@ -1759,8 +1761,8 @@ background; the call returns at once. One item can wait at a time.
         elsewhere, or 4 released items have not been polled yet), LNV_ERR_PRECONDITION (nothing is open, or the
         last sound of the current item is on its way already: wait for `LNV_MEDIA_EVENT_ENDED` and open the next one
         then), LNV_ERR_UNSUPPORTED (pictures, no sound track or sound that has been switched off, a part for a player with
-        subtitles, a source without seeking that has been used before, or on a `BITPERFECT` output another format,
-        gain or overlap), LNV_ERR_INVALID_DATA or LNV_ERR_NOT_IMPLEMENTED.
+        subtitles, a part of a source without seeking that does not follow the item of it that is playing, or on a
+        `BITPERFECT` output another format, gain or overlap), LNV_ERR_INVALID_DATA or LNV_ERR_NOT_IMPLEMENTED.
 @stability experimental
 
 #### `lnv_media_player_clear_next`
@@ -1808,8 +1810,9 @@ Accepts NULL or already-idle player.
 
 @thread owner-thread
 @ownership Detaches all borrowed sources without destroying them. What has not been polled about items
-           (`LNV_MEDIA_EVENT_ITEM_STARTED`, `_RELEASED`, `_FAILED`) is dropped. A source that was still being opened or
-           read may have been cancelled (LnvMediaReader): make a new one to play the file again.
+           (`LNV_MEDIA_EVENT_ITEM_STARTED`, `_RELEASED`, `_FAILED`) is dropped. With a worker thread the reader of the
+           current source has been cancelled (LnvMediaReader), whether it was being read or not, and so has that of a
+           queued one that was still being opened: make a new source to play the file again.
 @return void
 @stability experimental
 
@@ -1825,7 +1828,7 @@ position being heard, and the state stays the same. A source that cannot seek go
 up to 0.4 s later. `NULL` plays without sound, on the monotonic clock.
 
 A queued item stays queued and still follows without a gap, unless it cannot seek and its sound was on its way already
-(see lnv_media_player_queue_next) or `output` is `BITPERFECT`, for which it has to be opened again.
+(see lnv_media_player_queue_next) or it has to be opened again, because `output` is `BITPERFECT` and the old one was not.
 
 After an error the player goes on using the old output. An open file has to fit the new output: on `BITPERFECT` its
 sample format, rate and channels, and the volume and the gain of the items have to be 1. To go on with a file in

@@ -46,13 +46,18 @@
 3. `LOOP` 时，比缓冲短的下一首放完一轮后定位失败，被当成“一点都没有听到”（`short_item_that_cannot_loop`）。
 4. `set_loop_range(1000000000, INT64_MIN)` 溢出后返回 `LNV_OK`（`loop_range_that_is_refused`）。
 
-`media.h` 写得不准的也改了：几个项目用同一个源时，最后一个 `ITEM_RELEASED` 之后源才空出来；哪些错误让旧文件继续放；换到 `BITPERFECT` 时排着的项目要重新打开；被 `close` 取消的源不能再用；比约 0.4 秒短的项目后面可能排不进下一首。
+复核这些修改时又查出两处，也已改好：
+
+5. 等着的是不能定位的流，换到 `BITPERFECT` 又在播放器处理之前换回来，它从第 2048 帧开始放（`queue_a_stream_and_bitperfect_and_back`）。
+6. 没有输出时 `select_audio_track` 不增加 `generation`，是上面第 2 条的修改带来的（`track_selected_again_without_output`）。
+
+`media.h` 写得不准的也改了：几个项目用同一个源时，最后一个 `ITEM_RELEASED` 之后源才空出来；哪些错误让旧文件继续放；换到 `BITPERFECT` 时排着的项目要重新打开；被 `close` 取消的源不能再用；比约 0.4 秒短的项目后面可能排不进下一首；不能定位的源读过以后再排，播放器认不出来，只会放出一小段。
 
 审查用的随机用例还没有收进仓库，第 3 步（重叠）时一起做：模型在接缝那一点和重叠的片段上还有几处误报要先消掉。
 
 ## 测试
 
-`tests/media/test_media_player_transport.c` 新增 60 个测试。全部用离线输出，文件的每一帧带着曲目号和帧号，逐样本比较。对应 `RFC-0036` §8：
+`tests/media/test_media_player_transport.c` 新增 61 个测试。全部用离线输出，文件的每一帧带着曲目号和帧号，逐样本比较。对应 `RFC-0036` §8：
 
 | §8 | 测试 |
 |---|---|
@@ -68,13 +73,13 @@
 
 | 测试组 | Windows（MSVC Debug） | Linux ASan+UBSan | Linux TSan |
 |---|---|---|---|
-| `media.player.` | 164 | 164 | 164 |
+| `media.player.` | 165 | 164 | 164 |
 | `media.feeder.` | 15 | 15 | 15 |
 | `media.decode.` | 31 | 31 | 31 |
 | `media.video.` | 24 | 没有跑 | 没有跑 |
 | `media.meta` | 没有跑 | 7 | 7 |
 
-失败都是 0。Windows 上还跑了音频的离线组：`bitperfect` 2、`clock` 11、`resampler` 1、`concurrency` 3、`dsp` 7、`analysis` 4、`core` 12（不含打开真实声卡的那个），全部通过。不带音频模块（`MEDIA=ON`、`AUDIO=OFF`）在 Linux 上用 gcc 和 clang 的 Release 编译过，`media.player.` 17 个通过。`lnv_all_cpp_unity`、`lnv_amal_full` 编译通过。NDK r30 的 clang 语法检查（`arm64-v8a`，`-Wconversion -Werror` 等）通过：`media_player.c` 按 C 和 C++，测试文件按 C。
+失败都是 0。Linux 的数字是最后一次修改（上面第 5、6 条）之前的。Windows 上还跑了音频的离线组：`bitperfect` 2、`clock` 11、`resampler` 1、`concurrency` 3、`dsp` 7、`analysis` 4、`core` 12（不含打开真实声卡的那个），全部通过。不带音频模块（`MEDIA=ON`、`AUDIO=OFF`）在 Linux 上用 gcc 和 clang 的 Release 编译过，`media.player.` 17 个通过。`lnv_all_cpp_unity`、`lnv_amal_full` 编译通过。NDK r30 的 clang 语法检查（`arm64-v8a`，`-Wconversion -Werror` 等）通过：`media_player.c` 按 C 和 C++，测试文件按 C。
 
 先写测试：第一批 38 个对着未实现的函数全部失败。写完后故意改坏 67 处，普通测试发现 57 处，1 处靠 TSan 发现，其余 9 处改了也没有可观察的差别（或只差 1 纳秒、只是更慢）。
 

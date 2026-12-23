@@ -2815,9 +2815,12 @@ static LnvResult mp_output_change_(LnvMediaPlayer *p, LnvAudioOutput *output, Ln
             mp_line_take_back_locked_(p);
             mp_next_unfeed_locked_(p);
         }
-        if (p->next != NULL && bitperfect && p->next->d.dec != NULL && !p->next->preparing &&
-            p->next->d.dec->output_spec.format != p->next->source->track.native_spec.format) {
-            p->next->ready = false; /* mp_prepare_ opens another decoder */
+        if (p->next != NULL && p->next->d.dec != NULL && !p->next->preparing) {
+            if (bitperfect && p->next->d.dec->output_spec.format != p->next->source->track.native_spec.format) {
+                p->next->ready = false; /* mp_prepare_ opens another decoder */
+            } else if (!mp_source_goes_back_(p->next->source)) {
+                p->next->ready = true; /* mp_prepare_ has not got to that yet; the first sound could not be read again */
+            }
         }
         mp_update_rate_mute_locked_(p);
         lnv_cond_broadcast(&p->cv_worker);
@@ -2978,7 +2981,10 @@ LnvResult lnv_media_player_select_audio_track(LnvMediaPlayer *player, uint32_t t
     }
 
     if (player->audio_output == NULL && track_index != UINT32_MAX && player->cur->d.dec != NULL) {
+        lnv_mutex_lock(&player->mtx);
         player->audio_track_index = track_index; /* the decoder of the last output goes on without sound; none can be opened now */
+        player->generation++;
+        lnv_mutex_unlock(&player->mtx);
         return LNV_OK;
     }
 
