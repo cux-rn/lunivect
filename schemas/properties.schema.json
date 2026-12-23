@@ -41,6 +41,7 @@
     "contentInsets",
     "cornerRadius",
     "crossAlign",
+    "crossGap",
     "cursor",
     "decimals",
     "direction",
@@ -87,6 +88,7 @@
     "min",
     "minHeight",
     "minLines",
+    "minTileExtent",
     "minWidth",
     "mirror",
     "modal",
@@ -138,6 +140,7 @@
     "textAlign",
     "textOverflow",
     "textWrap",
+    "tileAspect",
     "tint",
     "title",
     "toolTip",
@@ -673,6 +676,22 @@
         "end",
         "baseline"
       ]
+    },
+    "crossGap": {
+      "id": 153,
+      "owner": "ListView",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ],
+      "min": 0.0
     },
     "cursor": {
       "id": 22,
@@ -1377,6 +1396,22 @@
         "measure"
       ],
       "min": 1
+    },
+    "minTileExtent": {
+      "id": 152,
+      "owner": "ListView",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ],
+      "min": 0.0
     },
     "minWidth": {
       "id": 53,
@@ -2183,6 +2218,22 @@
         "character",
         "none"
       ]
+    },
+    "tileAspect": {
+      "id": 154,
+      "owner": "ListView",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ],
+      "min": 0.0
     },
     "tint": {
       "id": 74,

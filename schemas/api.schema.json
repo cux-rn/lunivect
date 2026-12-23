@@ -21894,6 +21894,24 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_MIN_TILE_EXTENT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "152u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_CROSS_GAP",
+          "header": "lunivect/ui_widgets.h",
+          "value": "153u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TILE_ASPECT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "154u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
