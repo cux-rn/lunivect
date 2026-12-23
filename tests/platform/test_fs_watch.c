@@ -2696,7 +2696,11 @@ static void test_win32_directory_in_use(void)
     LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:d", "d"));
     LNV_CHECK(tfsw_list_stopped_(&e));
     if (tfsw_full_(&e.r[0], "d", path) && tfsw_wide_(path, w)) {
-        h = CreateFileW(w, GENERIC_READ, 0u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        const int64_t end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
+        do { /* a virus scanner may have it open for a moment */
+            h = CreateFileW(w, GENERIC_READ, 0u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+            if (h == INVALID_HANDLE_VALUE) lnv_sleep_ns(LNV_NS_PER_MS);
+        } while (h == INVALID_HANDLE_VALUE && lnv_time_now_ns() < end);
     }
     LNV_CHECK(h != INVALID_HANDLE_VALUE);
     tfsw_list_go_(&e);
