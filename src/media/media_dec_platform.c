@@ -520,9 +520,9 @@ static IMFAttributesVtbl g_mfa_vtbl_ = {
 #define LNV_MF_FROM_START_FRAMES 8192u
 /* If the edit list leaves out more than this at the start, the first read begins with a jump, too. */
 #define LNV_MF_LONG_CUT_FRAMES 262144u
-/* What makes up the upper half of the rate of HE-AAC comes out of the decoder of Windows this much later than the packets
- * say (481 frames of the lower rate; measured, KI-365). That of macOS takes it into account itself. */
-#define LNV_MF_SBR_LATENCY_FRAMES 962u
+/* With SBR (HE-AAC) the sound comes out of the decoder of Windows this much later than the packets say, in frames of the
+ * lower rate (measured, KI-365). That of macOS takes it into account itself. */
+#define LNV_MF_SBR_LATENCY_CORE_FRAMES 481u
 
 typedef struct WinMfDecImpl_ {
     WinMfRuntime_     rt;
@@ -530,6 +530,7 @@ typedef struct WinMfDecImpl_ {
     LnvMfByteStream_ *bs;
     uint32_t          bytes_per_frame;
     uint64_t          latency;           /* frames that the decoder is late by */
+    uint64_t          tail_rem;          /* so many it still keeps at the end: silence takes their place */
     uint64_t          delay;             /* frames before the first one that is played, as the decoder gives them */
     uint64_t          skip_delay_rem;
     uint64_t          seek_raw_frame;    /* seek target, encoder delay included, until the first sample after it */
@@ -685,7 +686,21 @@ static LnvResult win_mf_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
             }
             continue;
         }
-        if (imp->eof) break;
+        if (imp->eof) {
+            uint64_t take = imp->skip_delay_rem < imp->tail_rem ? imp->skip_delay_rem : imp->tail_rem;
+            imp->skip_delay_rem -= take;
+            imp->tail_rem -= take;
+            take = imp->tail_rem < max_frames - written ? imp->tail_rem : max_frames - written;
+            if (imp->max_output_frames > 0u && take > imp->max_output_frames - imp->emitted_frames) {
+                take = imp->max_output_frames - imp->emitted_frames;
+            }
+            if (take == 0u) break;
+            memset(dst + (size_t)written * (size_t)bpf, 0, (size_t)take * (size_t)bpf);
+            imp->tail_rem -= take;
+            imp->emitted_frames += take;
+            written += (uint32_t)take;
+            continue;
+        }
 
         {
             DWORD sidx = 0, flags = 0;
@@ -701,7 +716,7 @@ static LnvResult win_mf_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
             if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0u || sample == NULL) {
                 if (sample != NULL) IMFSample_Release(sample);
                 imp->eof = true;
-                break;
+                continue;
             }
             if (imp->seek_raw_frame != LNV_MF_NO_SEEK) {
                 /* The source jumps to a packet before the target; only the sample time tells to which one. */
@@ -771,6 +786,7 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     if (total > 0u && target_frame >= total) {
         /* Media Foundation fails for a position at or behind the end. */
         imp->buf_len = 0u;
+        imp->tail_rem = 0u;
         imp->emitted_frames = total;
         imp->eof = true;
         if (out_actual != NULL) *out_actual = total;
@@ -827,6 +843,7 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     imp->buf_len = 0u;
     imp->skip_delay_rem = jumps ? 0u : raw_target;
     imp->seek_raw_frame = jumps ? raw_target : LNV_MF_NO_SEEK;
+    imp->tail_rem = imp->latency;
     imp->emitted_frames = target_frame;
     if (out_actual != NULL) *out_actual = target_frame;
     return LNV_OK;
@@ -1188,10 +1205,12 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
 
     imp->bytes_per_frame = lnv_media_bytes_per_sample_(dec->output_spec.format) * dec->output_spec.channels;
     imp->seek_raw_frame = LNV_MF_NO_SEEK;
-    if (dec->source->track.codec == LNV_MEDIA_CODEC_AAC &&
-        (dec->source->mp4_info.sbr || dec->output_spec.sample_rate != dec->native_spec.sample_rate)) {
-        imp->latency = LNV_MF_SBR_LATENCY_FRAMES;
+    if (dec->source->track.codec == LNV_MEDIA_CODEC_AAC) {
+        uint32_t core = dec->source->mp4_info.sbr_core_rate;
+        if (core == 0u && dec->output_spec.sample_rate == 2u * dec->native_spec.sample_rate) core = dec->native_spec.sample_rate;
+        if (core != 0u) imp->latency = (uint64_t)LNV_MF_SBR_LATENCY_CORE_FRAMES * dec->output_spec.sample_rate / core;
     }
+    imp->tail_rem = imp->latency;
     imp->delay = imp->latency;
     if (dec->source->mp4_info.has_gapless) {
         imp->delay += lnv_media_out_frames_(dec, dec->source->mp4_info.encoder_delay);

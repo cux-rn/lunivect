@@ -264,7 +264,7 @@ typedef struct LnvMediaMp4Info_ {
     uint32_t sample_rate;       /* what is heard, as far as the file says: HE-AAC need not */
     uint32_t channels;
     uint32_t bits_per_sample;
-    bool     sbr;               /* HE-AAC, and the file says so */
+    uint32_t sbr_core_rate;     /* HE-AAC, and the file says so: the rate of the part without SBR; else 0 */
     uint32_t timescale;
     uint64_t duration_ticks;
     uint32_t bitrate_bps;
@@ -447,7 +447,8 @@ LNV_INLINE uint64_t lnv_media_out_frames_(const LnvMediaAudioDecoder *dec, uint6
 {
     uint64_t out = frames;
     if (dec->output_spec.sample_rate == dec->native_spec.sample_rate) return frames;
-    return lnv_media_mul_div_u64_(frames, dec->output_spec.sample_rate, dec->native_spec.sample_rate, &out) ? out : UINT64_MAX;
+    if (!lnv_media_mul_div_u64_(frames, dec->output_spec.sample_rate, dec->native_spec.sample_rate, &out)) return UINT64_MAX;
+    return out == 0u && frames > 0u ? 1u : out; /* 0 frames can mean that the number is not known */
 }
 
 /* ==== Validation & Layer Internal Entry Points =============================================== */

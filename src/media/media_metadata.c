@@ -1355,22 +1355,25 @@ static uint32_t mp4_asc_rate_(Mp4Bits_ *b)
     return i == 15u ? mp4_bits_(b, 24u) : i < 13u ? k_rates[i] : 0u;
 }
 
-/* The rate and the channels that a decoder gives; 0: not said. HE-AAC holds half the rate, and what makes up the rest is
- * described either first or, for the sake of old decoders, last. */
-static void mp4_parse_asc_(const uint8_t *data, uint32_t bytes, uint32_t *out_rate, uint32_t *out_channels, bool *out_sbr)
+/* What a decoder gives; 0: not said. HE-AAC holds half the rate, and what makes up the rest (SBR) is described either
+ * first or, for the sake of old decoders, last. */
+typedef struct Mp4Asc_ {
+    uint32_t rate, channels;
+    uint32_t sbr_core_rate; /* without SBR 0 */
+} Mp4Asc_;
+
+static Mp4Asc_ mp4_parse_asc_(const uint8_t *data, uint32_t bytes)
 {
     static const uint8_t k_channels[8] = { 0u, 1u, 2u, 3u, 4u, 5u, 6u, 8u };
+    Mp4Asc_ out = { 0u, 0u, 0u };
     Mp4Bits_ b;
-    uint32_t type, rate, layout;
+    uint32_t type, rate, core, layout;
     bool sbr = false, ps = false;
-    *out_rate = 0u;
-    *out_channels = 0u;
-    *out_sbr = false;
     b.data = data;
     b.size = bytes * 8u;
     b.at = 0u;
     type = mp4_asc_object_type_(&b);
-    rate = mp4_asc_rate_(&b);
+    rate = core = mp4_asc_rate_(&b);
     layout = mp4_bits_(&b, 4u);
     if (type == 5u || type == 29u) {
         sbr = true;
@@ -1378,24 +1381,25 @@ static void mp4_parse_asc_(const uint8_t *data, uint32_t bytes, uint32_t *out_ra
         rate = mp4_asc_rate_(&b);
         type = mp4_asc_object_type_(&b);
     }
-    if (b.at > b.size || rate == 0u || type == 0u) return;
+    if (b.at > b.size || rate < 7350u || rate > 384000u || core == 0u || type == 0u) return out; /* damaged */
     if (!sbr && type == 2u && layout != 0u) { /* AAC-LC; with layout 0 a description of the channels comes first */
         (void)mp4_bits_(&b, 1u);
         if (mp4_bits_(&b, 1u) != 0u) (void)mp4_bits_(&b, 14u);
         (void)mp4_bits_(&b, 1u);
         if (mp4_bits_(&b, 11u) == 0x2B7u && mp4_asc_object_type_(&b) == 5u && mp4_bits_(&b, 1u) != 0u) {
             const uint32_t full = mp4_asc_rate_(&b);
-            if (b.at <= b.size && full != 0u) {
+            if (b.at <= b.size && full >= 7350u && full <= 384000u) {
                 sbr = true;
                 rate = full;
                 if (mp4_bits_(&b, 11u) == 0x548u) ps = mp4_bits_(&b, 1u) != 0u; /* zeros behind the end */
             }
         }
     }
-    *out_rate = rate;
-    *out_channels = layout < 8u ? k_channels[layout] : 0u;
-    if (ps && *out_channels == 1u) *out_channels = 2u;
-    *out_sbr = sbr;
+    out.rate = rate;
+    out.channels = layout < 8u ? k_channels[layout] : 0u;
+    if (ps && out.channels == 1u) out.channels = 2u;
+    out.sbr_core_rate = sbr ? core : 0u;
+    return out;
 }
 
 /* The tag and the length of an MPEG-4 descriptor. */
@@ -1421,9 +1425,9 @@ static void mp4_read_esds_(Mp4Ctx_ *mc, int64_t from, int64_t end)
     uint8_t type[4], d[128];
     int64_t payload = 0, next = 0;
     for (; mp4_read_box_hdr_(mc->r, from, end, type, &payload, &next); from = next) {
-        uint32_t at = 4u, size, length = 0u, rate, channels;
+        uint32_t at = 4u, size, length = 0u;
         uint8_t flags;
-        bool sbr;
+        Mp4Asc_ asc;
         if (++mc->boxes > LNV_MEDIA_MAX_BOX_SCAN) return;
         if (memcmp(type, "esds", 4) != 0) continue;
         size = next - payload < (int64_t)sizeof(d) ? (uint32_t)(next - payload) : (uint32_t)sizeof(d);
@@ -1434,15 +1438,16 @@ static void mp4_read_esds_(Mp4Ctx_ *mc, int64_t from, int64_t end)
         if ((flags & 0x80u) != 0u) at += 2u;
         if ((flags & 0x40u) != 0u) at += at < size ? 1u + d[at] : 1u;
         if ((flags & 0x20u) != 0u) at += 2u;
-        if (!mp4_descriptor_(d, size, &at, 0x04u, &length)) return;
+        if (!mp4_descriptor_(d, size, &at, 0x04u, &length) || at >= size) return;
+        if (d[at] != 0x40u && (d[at] < 0x66u || d[at] > 0x68u)) return; /* not AAC: what follows means something else */
         at += 13u;
         if (!mp4_descriptor_(d, size, &at, 0x05u, &length)) return;
         if (length > size - at) length = size - at;
-        mp4_parse_asc_(d + at, length, &rate, &channels, &sbr);
-        if (rate == 0u) return;
-        mc->info->sample_rate = rate;
-        if (channels != 0u) mc->info->channels = channels;
-        mc->info->sbr = sbr;
+        asc = mp4_parse_asc_(d + at, length);
+        if (asc.rate == 0u) return;
+        mc->info->sample_rate = asc.rate;
+        if (asc.channels != 0u) mc->info->channels = asc.channels;
+        mc->info->sbr_core_rate = asc.sbr_core_rate;
         return;
     }
 }
@@ -1655,7 +1660,8 @@ static void mp4_walk_boxes_(Mp4Ctx_ *mc, int64_t start, int64_t end, uint32_t de
                         mc->info->duration_ticks = mc->cur_trak_duration;
                         mc->in_audio_trak = true;
                         if (mc->info->audio_codec == LNV_MEDIA_CODEC_AAC) {
-                            const uint32_t version = lnv_media_rd_u16be_(e + 16); /* 1 and 2: QuickTime, with more fields */
+                            /* 1 and 2: QuickTime, with more fields. Not so if `stsd` itself has a version. */
+                            const uint32_t version = sb[0] == 0u ? lnv_media_rd_u16be_(e + 16) : 0u;
                             const int64_t entry_end = poff + 8 + (int64_t)lnv_media_rd_u32be_(e);
                             mp4_read_esds_(mc, poff + 8 + (version == 1u ? 52 : version == 2u ? 72 : 36),
                                            entry_end < bend ? entry_end : bend);
@@ -1677,11 +1683,16 @@ static bool mp4_finish_info_(LnvMediaMp4Info_ *info, uint32_t movie_timescale)
     const uint64_t sr = info->sample_rate;
     uint64_t track = 0u, start = 0u, length = 0u;
     const bool track_fits = info->timescale == 0u || lnv_media_mul_div_u64_(info->duration_ticks, sr, info->timescale, &track);
-    if (info->has_gapless && info->sbr && info->timescale == info->sample_rate / 2u) {
-        /* iTunSMPB counts in the units of the track. */
-        info->encoder_delay *= 2u;
-        info->encoder_padding *= 2u;
-        info->original_samples = info->original_samples < UINT64_MAX / 2u ? info->original_samples * 2u : 0u;
+    if (info->has_gapless && info->sbr_core_rate != 0u && info->sbr_core_rate == info->sample_rate / 2u &&
+        info->original_samples < UINT64_MAX / 4u) {
+        /* iTunSMPB of HE-AAC may count the frames without SBR, which are half as many. Its three numbers make up the whole
+         * track, and that tells. */
+        const uint64_t all = info->original_samples + info->encoder_delay + info->encoder_padding;
+        if (track == 0u ? info->timescale == info->sbr_core_rate : all < track && track - all > all / 2u) {
+            info->encoder_delay *= 2u;
+            info->encoder_padding *= 2u;
+            info->original_samples *= 2u;
+        }
     }
     /* An edit that starts behind the end of the track is damaged, and one with times that are out of all proportion: play
      * the whole track. */
