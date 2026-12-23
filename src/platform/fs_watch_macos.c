@@ -170,10 +170,9 @@ static void lnv_fsw_mac_cmd_cb_(void *info)
     st->cmd_root = NULL;
     lnv_mutex_unlock(&w->mu);
 
-    if (kind == LNV_FSW_MAC_CMD_NONE_) {
-        lnv_fsw_mac_announce_(w); /* the application polled and left something */
-        return;
-    }
+    /* The application polled and left something. That signal may have been joined with the one for a command. */
+    lnv_fsw_mac_announce_(w);
+    if (kind == LNV_FSW_MAC_CMD_NONE_) return;
     if (kind == LNV_FSW_MAC_CMD_ADD_) {
         lnv_fsw_mac_schedule_stream_(mr->stream);
         if (!FSEventStreamStart(mr->stream)) {
@@ -230,10 +229,12 @@ static void lnv_fsw_mac_list_(LnvFswMacRoot_ *mr, char *full, size_t top_len)
     /* Directories to be listed, one zero-terminated path after the other, without the part up to `top_len`. */
     char *pending = NULL;
     size_t used = 0u, cap = 0u, len = top_len;
-    if (mr->w->test.on_list != NULL) mr->w->test.on_list(mr->w->test.on_list_user);
     for (;;) {
-        DIR *dir = opendir(full);
+        DIR *dir;
         const struct dirent *ent;
+        if (mr->w->test.on_list != NULL) mr->w->test.on_list(mr->w->test.on_list_user);
+        dir = opendir(full);
+        if (mr->w->test.on_list != NULL) mr->w->test.on_list(mr->w->test.on_list_user);
         while (dir != NULL && (ent = readdir(dir)) != NULL) {
             const size_t name_len = strlen(ent->d_name);
             size_t child_len = len + 1u + name_len;

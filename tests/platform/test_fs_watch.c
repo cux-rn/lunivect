@@ -317,6 +317,10 @@ typedef struct TfswEnv_ {
     LnvAtomicU64 wakes;
     LnvAtomicU32 hold, held;      /* the worker waits inside wake_fn */
     LnvAtomicU32 locked;          /* wake_fn was called with the lock held */
+    LnvLogSink sink;
+    LnvAtomicU32 warnings;        /* logged by the watcher */
+    LnvAtomicU32 list_stopped, list_go, list_late; /* the worker waits before it lists a directory */
+    uint32_t list_pass;           /* how often it does not wait before that */
 } TfswEnv_;
 
 static void tfsw_log_(TfswRoot_ *r, const char *fmt, ...) LNV_PRINTF_FORMAT(2, 3);
@@ -396,6 +400,14 @@ static void tfsw_wake_(void *user)
     lnv_atomic_store_u32(&e->held, 0u, LNV_ORDER_RELEASE);
 }
 
+static void tfsw_on_log_(void *user, const LnvLogRecord *record)
+{
+    TfswEnv_ *e = (TfswEnv_ *)user;
+    const LnvLogSink *next = lnv_log_default_sink();
+    if (strcmp(record->module, "fs_watch") == 0) (void)lnv_atomic_fetch_add_u32(&e->warnings, 1u, LNV_ORDER_RELAXED);
+    else if (record->level >= next->min_level) next->write(next->user, record);
+}
+
 static bool g_tfsw_old_api; /* Windows: without ReadDirectoryChangesExW */
 
 /* False if the platform has no watcher. */
@@ -408,6 +420,11 @@ static bool tfsw_open_(TfswEnv_ *e, uint32_t debounce_ms, int count)
     LNV_CHECK_OK(lnv_tracking_allocator_init(&e->tr, NULL));
     cd.flags = LNV_CONTEXT_CHECK_THREAD | LNV_CONTEXT_TRACK_ALLOCATIONS;
     cd.allocator = &e->tr.iface;
+    e->sink = lnv_log_sink_init();
+    e->sink.write = tfsw_on_log_;
+    e->sink.user = e;
+    e->sink.min_level = LNV_LOG_WARN;
+    cd.log = &e->sink;
     LNV_CHECK_OK(lnv_context_create(&cd, &e->ctx));
     e->desc = lnv_fs_watch_desc_default();
     e->desc.debounce_ms = debounce_ms;
@@ -593,6 +610,50 @@ static bool tfsw_hold_(TfswEnv_ *e)
 static void tfsw_release_(TfswEnv_ *e)
 {
     lnv_atomic_store_u32(&e->hold, 0u, LNV_ORDER_RELEASE);
+}
+
+static void tfsw_on_list_(void *user)
+{
+    TfswEnv_ *e = (TfswEnv_ *)user;
+    int64_t end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
+    if (e->list_pass > 0u) {
+        e->list_pass--;
+        return;
+    }
+    lnv_atomic_store_u32(&e->list_stopped, 1u, LNV_ORDER_RELEASE);
+    while (lnv_atomic_load_u32(&e->list_go, LNV_ORDER_ACQUIRE) == 0u) {
+        if (lnv_time_now_ns() >= end) {
+            lnv_atomic_store_u32(&e->list_late, 1u, LNV_ORDER_RELEASE);
+            return;
+        }
+        lnv_sleep_ns(LNV_NS_PER_MS);
+    }
+}
+
+/* The worker stops when it is about to list a directory, until tfsw_list_go_(). With `late` it has looked at the
+ * directory by then (Linux: watches it), but has not opened it to read the names. */
+static void tfsw_list_stop_(TfswEnv_ *e, bool late)
+{
+    e->list_pass = late ? 1u : 0u;
+    lnv_mutex_lock(&e->w->mu);
+    e->w->test.on_list = tfsw_on_list_;
+    e->w->test.on_list_user = e;
+    lnv_mutex_unlock(&e->w->mu);
+}
+
+static bool tfsw_list_stopped_(TfswEnv_ *e)
+{
+    int64_t end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
+    while (lnv_atomic_load_u32(&e->list_stopped, LNV_ORDER_ACQUIRE) == 0u) {
+        if (lnv_time_now_ns() >= end) return false;
+        lnv_sleep_ns(LNV_NS_PER_MS);
+    }
+    return true;
+}
+
+static void tfsw_list_go_(TfswEnv_ *e)
+{
+    lnv_atomic_store_u32(&e->list_go, 1u, LNV_ORDER_RELEASE);
 }
 
 /* Changes something in every directory: a new file, or with `again` the end of it. */
@@ -1132,7 +1193,7 @@ static bool tfsw_file_step_(const char *cmd, const char *a, const char *b, const
     }
 }
 
-static const char *tfsw_step_(TfswEnv_ *e, char *step, bool hold)
+static const char *tfsw_step_(TfswEnv_ *e, char *step, bool hold, bool late)
 {
     TfswRoot_ *r = &e->r[0];
     char cmd[16] = "", a[128] = "", b[128] = "", fa[TFSW_PATH_], fb[TFSW_PATH_], num[16];
@@ -1157,6 +1218,16 @@ static const char *tfsw_step_(TfswEnv_ *e, char *step, bool hold)
         (void)tfsw_differences_(r, "after 10 s");
         return "the application does not have what is on the disk";
     }
+    if (strcmp(cmd, "stop") == 0) {
+        if (!tfsw_flush_(e, 0)) return "wrong events before the listing";
+        tfsw_list_stop_(e, late);
+        return NULL;
+    }
+    if (strcmp(cmd, "stopped") == 0) return tfsw_list_stopped_(e) ? NULL : "the worker does not list anything";
+    if (strcmp(cmd, "go") == 0) {
+        tfsw_list_go_(e);
+        return NULL;
+    }
     if (strcmp(cmd, "saw") == 0) {
         while (*step == ' ') step++;
         return tfsw_saw_all_(r, step + 4) ? NULL : "events were not delivered";
@@ -1164,7 +1235,13 @@ static const char *tfsw_step_(TfswEnv_ *e, char *step, bool hold)
     return "unknown step";
 }
 
-static void tfsw_script_(const char *script, LnvFsWatchFlags flags, uint32_t debounce_ms, bool hold)
+typedef enum TfswMode_ {
+    TFSW_FREE_,
+    TFSW_HELD_, /* from "start" to the next "sync" the worker does nothing, so all events arrive at once */
+    TFSW_LATE_  /* "stop" stops it as late as possible, see tfsw_list_stop_() */
+} TfswMode_;
+
+static void tfsw_script_(const char *script, LnvFsWatchFlags flags, uint32_t debounce_ms, TfswMode_ mode)
 {
     TfswEnv_ e;
     const char *at = script, *err = NULL;
@@ -1174,7 +1251,7 @@ static void tfsw_script_(const char *script, LnvFsWatchFlags flags, uint32_t deb
         char step[256];
         size_t len = strcspn(at, ";");
         (void)snprintf(step, sizeof(step), "%.*s", (int)len, at);
-        err = tfsw_step_(&e, step, hold);
+        err = tfsw_step_(&e, step, mode == TFSW_HELD_, mode == TFSW_LATE_);
         at += len + (at[len] == ';' ? 1u : 0u);
     }
     tfsw_release_(&e);
@@ -1188,7 +1265,7 @@ static void tfsw_script_(const char *script, LnvFsWatchFlags flags, uint32_t deb
     }
     if (err != NULL) {
         lnv_test_failf(__FILE__, __LINE__, "%s: \"%s\" (debounce %u ms%s)\n%s", err, script, (unsigned)debounce_ms,
-                       hold ? ", worker held" : "", e.r[0].log != NULL ? e.r[0].log : "");
+                       mode == TFSW_HELD_ ? ", worker held" : mode == TFSW_LATE_ ? ", stopped late" : "", e.r[0].log != NULL ? e.r[0].log : "");
     }
     tfsw_close_(&e);
 }
@@ -1197,9 +1274,9 @@ static void tfsw_scripts_(const char *const *scripts, size_t count, LnvFsWatchFl
 {
     size_t i;
     for (i = 0u; i < count && !lnv_test_current_failed(); ++i) {
-        tfsw_script_(scripts[i], flags, 0u, false);
-        tfsw_script_(scripts[i], flags, 20u, false);
-        tfsw_script_(scripts[i], flags, 10u, true);
+        tfsw_script_(scripts[i], flags, 0u, TFSW_FREE_);
+        tfsw_script_(scripts[i], flags, 20u, TFSW_FREE_);
+        tfsw_script_(scripts[i], flags, 10u, TFSW_HELD_);
     }
 }
 
@@ -1272,6 +1349,35 @@ static void test_directory_contents(void)
         "mk out:D; mk out:D/s; mk out:D/s/t; w out:D/s/t/a; start; mv out:D D; mv D/s S; mv S/t D/t; sync; w D/t/b; sync",
     };
     TFSW_SCRIPTS_(scripts, LNV_FS_WATCH_RECURSIVE);
+}
+
+/* More happens between the CREATED of a directory and the moment the worker lists it: what it finds is newer than the
+ * events that are still to come, or is another directory of that name. */
+static void test_changes_before_listing(void)
+{
+    static const char *const scripts[] = {
+        "start; stop; mk d; stopped; w d/x; mk d/s; w d/s/y; mv d/s d/t; go; sync; w d/t/y; sync",
+        "start; stop; mk d; stopped; mv d e; mk d; w d/new; go; sync; w e/x; w d/y; sync",
+        "start; stop; mk d; stopped; w d/x; mv d e; mk d; mk d/s; w d/s/new; go; sync; mv d e/d; sync",
+        "start; stop; mk d; stopped; mv d e; mk d; w d/new; mv d f; mv e d; go; sync",
+        "start; stop; mk d; stopped; mv d out:d; w d; go; sync",
+        "start; stop; mk d; stopped; w d/x; rm d; mk d; w d/y; go; sync",
+        "start; stop; mk d; stopped; rm d; go; sync",
+        "w g; start; stop; mk d; stopped; mv g d/g; w g; mv d e; go; sync",
+        "start; stop; mk d; stopped; mk d/s; mv d/s s; mk d/s; w d/s/z; w s/a; go; sync",
+        "start; stop; mk d; stopped; mk d/a; mk d/a/b; w d/a/b/c; mv d/a/b b; mv d/a b/a; go; sync",
+        "mk k; w k/x; start; stop; mk d; stopped; mv k d/k; w d/k/x; mv d/k k; go; sync",
+        "mk k; w k/x; start; stop; mk d; stopped; mv k d/k; mv d k; go; sync",
+        "w g; start; stop; mk d; stopped; mv g d/g; rm d/g; mk d/g; w d/g/x; go; sync",
+        "start; stop; mk d; stopped; w d/a; mv d/a d/b; rm d/b; mk d/b; w d/b/x; mv d/b d/a; go; sync",
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(scripts) / sizeof(scripts[0]) && !lnv_test_current_failed(); ++i) {
+        tfsw_script_(scripts[i], LNV_FS_WATCH_RECURSIVE, 0u, TFSW_FREE_);
+        tfsw_script_(scripts[i], LNV_FS_WATCH_RECURSIVE, 20u, TFSW_FREE_);
+        tfsw_script_(scripts[i], LNV_FS_WATCH_RECURSIVE, 0u, TFSW_LATE_);
+        tfsw_script_(scripts[i], LNV_FS_WATCH_RECURSIVE, 20u, TFSW_LATE_);
+    }
 }
 
 static void test_ignore_hidden(void)
@@ -1778,7 +1884,7 @@ static void test_out_of_memory(void)
         for (i = 0u; i < sizeof(steps) / sizeof(steps[0]); ++i) {
             char step[32];
             (void)snprintf(step, sizeof(step), "%s", steps[i]);
-            (void)tfsw_step_(&e, step, false);
+            (void)tfsw_step_(&e, step, false, false);
             if (i % 3u == 0u) lnv_sleep_ns(LNV_NS_PER_MS / 4);
             (void)tfsw_pump_(&e, 256u);
         }
@@ -1915,7 +2021,7 @@ static void test_wake_is_never_missed(void)
         uint64_t seen;
         int64_t end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
         (void)snprintf(step, sizeof(step), "%s", steps[i % 6]);
-        LNV_CHECK(tfsw_step_(&e, step, false) == NULL);
+        LNV_CHECK(tfsw_step_(&e, step, false, false) == NULL);
         for (;;) {
             seen = lnv_atomic_load_u64(&e.wakes, LNV_ORDER_RELAXED);
             (void)tfsw_pump_(&e, 256u);
@@ -1930,49 +2036,69 @@ static void test_wake_is_never_missed(void)
     tfsw_close_(&e);
 }
 
-typedef struct TfswListing_ {
-    LnvAtomicU32 started, polled, late;
-} TfswListing_;
-
-/* Called by the worker in the middle of listing a directory: goes on when the application has polled. */
-static void tfsw_on_list_(void *user)
+/* The worker has nothing left to find out about what the application was told. */
+static bool tfsw_settle_(TfswEnv_ *e)
 {
-    TfswListing_ *t = (TfswListing_ *)user;
     int64_t end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
-    lnv_atomic_store_u32(&t->started, 1u, LNV_ORDER_RELEASE);
-    while (lnv_atomic_load_u32(&t->polled, LNV_ORDER_ACQUIRE) == 0u) {
-        if (lnv_time_now_ns() >= end) {
-            lnv_atomic_store_u32(&t->late, 1u, LNV_ORDER_RELEASE);
-            return;
-        }
+    for (;;) {
+        bool settled;
+        (void)tfsw_pump_(e, 256u);
+        lnv_mutex_lock(&e->w->mu);
+        settled = e->w->live_count == 0u && (!e->w->has_renames || (!e->w->roots[0].rescanning &&
+                  (e->w->reads == NULL || e->w->reads->count == 0u)));
+        lnv_mutex_unlock(&e->w->mu);
+        if (settled) return true;
+        if (lnv_time_now_ns() >= end) return false;
         lnv_sleep_ns(LNV_NS_PER_MS);
     }
+}
+
+/* Two changes, the second 40 ms after the first. The application is called for the first one and polls, when the
+ * second one is not due yet. It is called again for that. */
+static void test_wake_for_what_was_not_due(void)
+{
+    TfswEnv_ e;
+    int i;
+    if (!tfsw_open_(&e, 80u, 1)) return;
+    LNV_CHECK(tfsw_start_(&e, 0));
+    for (i = 0; i < 4; ++i) {
+        int64_t end;
+        LNV_CHECK(tfsw_settle_(&e));
+        end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "a", ""));
+        lnv_sleep_ns(40 * LNV_NS_PER_MS);
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "b", ""));
+        for (;;) {
+            uint64_t seen = lnv_atomic_load_u64(&e.wakes, LNV_ORDER_RELAXED);
+            (void)tfsw_pump_(&e, 256u);
+            if (tfsw_differences_(&e.r[0], NULL) == 0) break;
+            while (lnv_atomic_load_u64(&e.wakes, LNV_ORDER_RELAXED) == seen && lnv_time_now_ns() < end) lnv_sleep_ns(LNV_NS_PER_MS);
+            if (lnv_time_now_ns() >= end) {
+                lnv_test_fail(__FILE__, __LINE__, "called for what the last poll left behind");
+                break;
+            }
+        }
+    }
+    tfsw_close_(&e);
 }
 
 /* A directory on a slow disk is listed: poll() does not wait for that. */
 static void test_poll_does_not_wait_for_disk(void)
 {
     TfswEnv_ e;
-    TfswListing_ t;
     LnvFsWatchEvent ev[8];
     uint32_t n = 0u;
-    int64_t end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
-    memset(&t, 0, sizeof(t));
     if (!tfsw_open_(&e, 0u, 1)) return;
     LNV_CHECK(tfsw_start_(&e, 0));
     LNV_CHECK(tfsw_flush_(&e, 0));
-    lnv_mutex_lock(&e.w->mu);
-    e.w->test.on_list = tfsw_on_list_;
-    e.w->test.on_list_user = &t;
-    lnv_mutex_unlock(&e.w->mu);
+    tfsw_list_stop_(&e, false);
     LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "d", ""));
-    while (lnv_atomic_load_u32(&t.started, LNV_ORDER_ACQUIRE) == 0u && lnv_time_now_ns() < end) lnv_sleep_ns(LNV_NS_PER_MS);
-    LNV_CHECK(lnv_atomic_load_u32(&t.started, LNV_ORDER_ACQUIRE) == 1u);
+    LNV_CHECK(tfsw_list_stopped_(&e));
     LNV_CHECK_OK(lnv_fs_watch_poll(e.w, ev, 0u, &n, NULL));
-    lnv_atomic_store_u32(&t.polled, 1u, LNV_ORDER_RELEASE);
+    tfsw_list_go_(&e);
     LNV_CHECK(tfsw_sync_(&e, 0));
     LNV_CHECK(tfsw_alive_(&e, 0));
-    LNV_CHECK(lnv_atomic_load_u32(&t.late, LNV_ORDER_ACQUIRE) == 0u);
+    LNV_CHECK(lnv_atomic_load_u32(&e.list_late, LNV_ORDER_ACQUIRE) == 0u);
     tfsw_close_(&e);
 }
 
@@ -2140,6 +2266,7 @@ static void test_name_not_utf8(void)
         LNV_CHECK(tfsw_alive_(&e, 0));
         LNV_CHECK(e.r[0].log != NULL && strstr(e.r[0].log, "mp3") == NULL);
         LNV_CHECK_EQ_INT(e.r[0].app.overflows, 0);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&e.warnings, LNV_ORDER_RELAXED), 1u); /* only the first time */
     }
     tfsw_close_(&e);
 }
@@ -2225,6 +2352,30 @@ static void test_linux_watch_quota(void)
     lnv_fs_watch_remove(e.w, e.r[0].id);
     LNV_CHECK(tfsw_start_(&e, 0));
     LNV_CHECK(tfsw_alive_(&e, 0));
+    tfsw_close_(&e);
+}
+
+/* Events were lost and the folder is being watched anew. The application reads it as soon as it hears of that, before
+ * the directories in it are watched again: it is told once more when they are. */
+static void test_linux_changes_while_rebuilding(void)
+{
+    TfswEnv_ e;
+    int i;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "d", ""));
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    LNV_CHECK(tfsw_hold_(&e));
+    for (i = 0; i < 12000; ++i) (void)tfsw_do_(&e, &e.r[0], i % 2 == 0 ? "w" : "rm", "f", "");
+    tfsw_list_stop_(&e, false);
+    tfsw_release_(&e);
+    LNV_CHECK(tfsw_list_stopped_(&e));
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "O"));               /* the application reads the folder ... */
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "d/late", "")); /* ... and this is not watched again yet */
+    tfsw_list_go_(&e);
+    LNV_CHECK(tfsw_sync_(&e, 0));
+    LNV_CHECK(tfsw_alive_(&e, 0));
+    LNV_CHECK(lnv_atomic_load_u32(&e.list_late, LNV_ORDER_ACQUIRE) == 0u);
     tfsw_close_(&e);
 }
 
@@ -2385,7 +2536,12 @@ static void test_win32_records(void)
     lnv_fsw_win_parse_for_test_(e.w, e.r[0].id, t.u.bytes, t.used, false);
     LNV_CHECK(tfsw_wait_for_(&e, 0, "C new"));
     LNV_CHECK(tfsw_saw_all_(&e.r[0], "D o4, C new"));
+    memset(&t, 0, sizeof(t));
+    tfsw_record_(&t, FILE_ACTION_ADDED, lone);
+    lnv_fsw_win_parse_for_test_(e.w, e.r[0].id, t.u.bytes, t.used, false);
+    LNV_CHECK(tfsw_flush_(&e, 0));
     LNV_CHECK_EQ_INT(e.r[0].app.overflows, 0);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&e.warnings, LNV_ORDER_RELAXED), 1u); /* only the first time */
 
     /* Records that point outside the buffer: everything before them counts, the rest is lost. */
     memset(&t, 0, sizeof(t));
@@ -2519,6 +2675,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.files", test_files},
     {"platform.fswatch.directories", test_directories},
     {"platform.fswatch.directory_contents", test_directory_contents},
+    {"platform.fswatch.changes_before_listing", test_changes_before_listing},
     {"platform.fswatch.ignore_hidden", test_ignore_hidden},
     {"platform.fswatch.not_recursive", test_not_recursive},
     {"platform.fswatch.editor_safe_save", test_editor_safe_save},
@@ -2533,6 +2690,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.idle_zero_wakeup", test_idle_zero_wakeup},
     {"platform.fswatch.wake_calls", test_wake_calls},
     {"platform.fswatch.wake_is_never_missed", test_wake_is_never_missed},
+    {"platform.fswatch.wake_for_what_was_not_due", test_wake_for_what_was_not_due},
     {"platform.fswatch.poll_does_not_wait_for_disk", test_poll_does_not_wait_for_disk},
     {"platform.fswatch.queue_overflow", test_queue_overflow},
     {"platform.fswatch.system_overflow", test_system_overflow},
@@ -2544,6 +2702,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
 #endif
 #if defined(LNV_PLATFORM_LINUX)
     {"platform.fswatch.linux_watch_quota", test_linux_watch_quota},
+    {"platform.fswatch.linux_changes_while_rebuilding", test_linux_changes_while_rebuilding},
     {"platform.fswatch.linux_handles_returned", test_linux_handles_returned},
     {"platform.fswatch.linux_deep_directories", test_linux_deep_directories},
 #endif

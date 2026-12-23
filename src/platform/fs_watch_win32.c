@@ -617,6 +617,7 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
     attrs = lnv_fsw_win_attributes_(r, path, t.len);
     is_dir = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u;
     if (!is_dir || ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u && list && lnv_fsw_win_is_link_(r, path, t.len))) list = false;
+    if (w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
     if (list) {
         size_t alloc = 0u;
         WCHAR *full = lnv_fsw_win_full_path_(r, path, t.len, true, &alloc);

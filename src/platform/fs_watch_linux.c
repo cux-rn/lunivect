@@ -521,6 +521,7 @@ static LnvResult lnv_fsw_lin_open_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFsw
     if (wd < 0) {
         err = errno;
     } else if (list) {
+        if (shared && w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
         dir = opendir(full);
         err = dir == NULL ? errno : 0;
         if (dir != NULL) more = lnv_fsw_lin_read_names_(w, dir, full, names, &used);
