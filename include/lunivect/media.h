@@ -1124,13 +1124,14 @@ typedef struct LnvMediaPosition {
     int64_t             host_time_ns;     /* lnv_time_now_ns() when evaluated */
     int64_t             duration_ns;      /* 0 if unknown */
     uint32_t            generation;       /* increments on every completed Seek / track switch / device restore /
-                                           * round of a loop */
+                                           * round of a loop / next item */
     float               playback_rate;    /* effective rate (0.0 when paused/buffering/ended/device_lost, and
                                            * while a seek is under way) */
     LnvMediaClockSource clock_source;
     int64_t             av_sync_error_ns; /* last presented video PTS - master clock */
     LnvMediaPlayerState state;
-    uint64_t            item_id;          /* 0 for what lnv_media_player_open opened */
+    uint64_t            item_id;          /* the item being heard; 0 for what lnv_media_player_open opened. All times
+                                           * are its own: from its `start_ns` on */
 } LnvMediaPosition;
 
 /**
@@ -1166,6 +1167,9 @@ typedef uint32_t LnvMediaPlayerEventType;
 #define LNV_MEDIA_EVENT_DEVICE_LOST_PAUSED   10u
 #define LNV_MEDIA_EVENT_DEVICE_RESTORED      11u
 #define LNV_MEDIA_EVENT_ERROR                12u
+#define LNV_MEDIA_EVENT_ITEM_STARTED         13u /* item_id is heard from now on; position and duration are its own */
+#define LNV_MEDIA_EVENT_ITEM_RELEASED        14u /* the player no longer uses the source of item_id */
+#define LNV_MEDIA_EVENT_ITEM_FAILED          15u /* the queued item could not be opened; error says why */
 
 typedef struct LnvMediaPlayerEvent {
     LnvMediaPlayerEventType  type;
@@ -1176,7 +1180,7 @@ typedef struct LnvMediaPlayerEvent {
     LnvMediaHwFallbackReason fallback_reason;
     bool                     active; /* e.g. KEYFRAME_FALLBACK entered vs exited */
     char                     detail[128];
-    uint64_t                 item_id; /* 0 for what lnv_media_player_open opened */
+    uint64_t                 item_id; /* the item it is about; 0 for what lnv_media_player_open opened */
 } LnvMediaPlayerEvent;
 
 typedef uint32_t LnvMediaPlayerFlags;
@@ -1213,6 +1217,35 @@ LNV_INLINE LnvMediaPlayerDesc lnv_media_player_desc_default(void)
     d.scrub_throttle_ns = 0;
     d.memory_budget_bytes = 0u;
     d.audio_bus.id = 0u;
+    return d;
+}
+
+typedef uint32_t LnvAudioFadeCurve;
+#define LNV_AUDIO_FADE_EQUAL_POWER 0u /* constant loudness for unrelated material */
+#define LNV_AUDIO_FADE_LINEAR      1u /* constant level for material that is the same on both sides */
+
+/* What to play of a source, and how (RFC-0036 §3.1). Times are rounded to the nearest frame: 1/75 s of a CUE sheet are 588
+ * frames at 44100 Hz. */
+typedef struct LnvMediaPlayerItemDesc {
+    uint32_t          size;       /* = sizeof(LnvMediaPlayerItemDesc) */
+    uint64_t          item_id;    /* the app's own number; comes back in events and positions */
+    int64_t           start_ns;   /* the part of the source to play, e.g. one track of a CUE sheet */
+    int64_t           end_ns;     /* exclusive; 0 = the end of the source */
+    float             gain;       /* linear, e.g. ReplayGain; 1.0 = unchanged; [0, 16] */
+    int64_t           overlap_ns; /* fade over from the item before for so long; 0 = no gap, no fade; [0, 30 s] */
+    LnvAudioFadeCurve curve;
+} LnvMediaPlayerItemDesc;
+
+LNV_INLINE LnvMediaPlayerItemDesc lnv_media_player_item_desc_default(void)
+{
+    LnvMediaPlayerItemDesc d;
+    d.size = (uint32_t)sizeof(LnvMediaPlayerItemDesc);
+    d.item_id = 0u;
+    d.start_ns = 0;
+    d.end_ns = 0;
+    d.gain = 1.0f;
+    d.overlap_ns = 0;
+    d.curve = LNV_AUDIO_FADE_EQUAL_POWER;
     return d;
 }
 
@@ -1254,7 +1287,8 @@ LNV_API void lnv_media_player_destroy(LnvMediaPlayer *player);
 
 /**
  * Attach and open `source` on `player`, initializing default video/audio tracks and pre-rolling
- * the first frame into `LNV_MEDIA_PLAYER_READY`. Fails with `LNV_ERR_BUSY` if `source` is already attached.
+ * the first frame into `LNV_MEDIA_PLAYER_READY`. Fails with `LNV_ERR_BUSY` if `source` is already attached. The same as
+ * lnv_media_player_open_item with the default description.
  *
  * @thread owner-thread
  * @ownership Borrows `source` until `lnv_media_player_close` or `lnv_media_player_destroy`.
@@ -1267,11 +1301,84 @@ LNV_API void lnv_media_player_destroy(LnvMediaPlayer *player);
 LNV_API LnvResult lnv_media_player_open(LnvMediaPlayer *player, LnvMediaSource *source);
 
 /**
- * Close the currently attached source, stop worker threads, and return to `LNV_MEDIA_PLAYER_IDLE`.
+ * Open a part of `source`, or all of it with a gain of its own (RFC-0036 §3.1). `overlap_ns` and `curve` are ignored.
+ * All sources the player had before are free when it returns, also after an error of opening; there is no
+ * `LNV_MEDIA_EVENT_ITEM_RELEASED` for them. A source that is queued has to be cleared or closed first (`LNV_ERR_BUSY`).
+ *
+ * @thread owner-thread
+ * @ownership Borrows `source` until lnv_media_player_close, lnv_media_player_destroy or the next open, or until its
+ *            `LNV_MEDIA_EVENT_ITEM_RELEASED` has been polled, after an item from lnv_media_player_queue_next has begun.
+ *            `desc` is copied; NULL = the default.
+ * @return What lnv_media_player_open returns; also LNV_ERR_INVALID_ARGUMENT (a part that ends before it begins, or begins
+ *         behind the end of the source; a gain outside [0, 16]) and LNV_ERR_UNSUPPORTED (a part of a source with
+ *         pictures or of a player with subtitles, or a gain other than 1 on a `BITPERFECT` output).
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_media_player_open_item(LnvMediaPlayer *player, LnvMediaSource *source,
+                                             const LnvMediaPlayerItemDesc *desc);
+
+/**
+ * Play `source` when the current item is over, without a gap or a frame of silence (RFC-0036 §3.2). It is opened in the
+ * background; the call returns at once. One item can wait at a time.
+ *
+ * - `LNV_MEDIA_EVENT_ITEM_STARTED` comes when the new item is heard. If it cannot be opened, or has another format than
+ *   its header says, `LNV_MEDIA_EVENT_ITEM_FAILED` comes instead, and the current item plays on to its end.
+ * - With `LNV_MEDIA_PLAYER_LOOP` it begins after the round that is being heard; in a loop set with
+ *   lnv_media_player_set_loop_range, not before that is lifted.
+ * - `source` may be that of the current item: parts that follow each other are played on as one. Parts that do not are
+ *   found only after the current one has been decoded, 0.2 to 0.4 s before its end; a slow source can leave a gap there.
+ * - A source that cannot seek cannot go back to its start. If its sound has to be thrown away again, because the listener
+ *   seeks or takes another output in the last moments of the current item, it fails with `LNV_ERR_UNSUPPORTED`.
+ * - Not possible yet: `overlap_ns`, and another sample rate or number of channels (`LNV_ERR_NOT_IMPLEMENTED`).
+ *
+ * @thread owner-thread
+ * @ownership After LNV_OK the player borrows `source` until `LNV_MEDIA_EVENT_ITEM_RELEASED` with its `item_id` has been
+ *            polled, or until lnv_media_player_open, _open_item, _close or _destroy has returned. Each accepted item gets
+ *            exactly one such event, unless one of these four comes first. After an error `source` is not borrowed.
+ *            `desc` is copied; NULL = the default.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_BUSY (an item waits already, `source` is in use
+ *         elsewhere, or 4 released items have not been polled yet), LNV_ERR_PRECONDITION (nothing is open, or the
+ *         last sound of the current item is on its way already: wait for `LNV_MEDIA_EVENT_ENDED` and open the next one
+ *         then), LNV_ERR_UNSUPPORTED (pictures, no sound track, a part that a source without seeking has passed, or on a
+ *         `BITPERFECT` output another format, gain or overlap), LNV_ERR_INVALID_DATA or LNV_ERR_NOT_IMPLEMENTED.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_media_player_queue_next(LnvMediaPlayer *player, LnvMediaSource *source,
+                                              const LnvMediaPlayerItemDesc *desc);
+
+/**
+ * Take back the item from lnv_media_player_queue_next. Its source is free after `LNV_MEDIA_EVENT_ITEM_RELEASED`, which
+ * waits for a read in progress.
+ *
+ * @thread owner-thread
+ * @ownership Does not free the source at once; see lnv_media_player_queue_next.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION (nothing waits, or its sound is
+ *         on its way already, from about 0.2 to 0.4 s before the end of the current item: it will be heard).
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_media_player_clear_next(LnvMediaPlayer *player);
+
+/**
+ * Repeat a part of the current item (RFC-0036 §3.5): at `end_ns` it goes on at `start_ns`, without a gap when no video
+ * track is selected. Each round increments `generation`. `(0, 0)` lifts the loop. It belongs to the item: another item
+ * begins without one. While it is set, `LNV_MEDIA_PLAYER_LOOP` and a queued item have to wait; they count again when it is
+ * lifted. If the position is at `end_ns` or later, the item plays on to its end and is not taken back.
+ *
+ * @thread owner-thread
+ * @ownership Updates player transport state.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (shorter than 50 ms, or not within the item), LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_PRECONDITION (nothing is open, device lost or ERROR), or LNV_ERR_UNSUPPORTED (the source cannot seek).
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_media_player_set_loop_range(LnvMediaPlayer *player, int64_t start_ns, int64_t end_ns);
+
+/**
+ * Close the currently attached source and a queued one, stop worker threads, and return to `LNV_MEDIA_PLAYER_IDLE`.
  * Accepts NULL or already-idle player.
  *
  * @thread owner-thread
- * @ownership Detaches borrowed `source` without destroying it.
+ * @ownership Detaches all borrowed sources without destroying them. `LNV_MEDIA_EVENT_ITEM_RELEASED` that has not been
+ *            polled is dropped.
  * @return void
  * @stability experimental
  */
@@ -1283,9 +1390,12 @@ LNV_API void lnv_media_player_close(LnvMediaPlayer *player);
  * position being heard, and the state stays the same. A source that cannot seek goes on where its decoder is instead,
  * up to 0.4 s later. `NULL` plays without sound, on the monotonic clock.
  *
+ * A queued item stays queued and still follows without a gap, unless it cannot seek and its sound was on its way already
+ * (see lnv_media_player_queue_next).
+ *
  * After an error the player goes on using the old output. An open file has to fit the new output: on `BITPERFECT` its
- * sample format, rate and channels, and the volume has to be 1. To go on with a file in another format, call
- * lnv_media_player_close first: a player without a source accepts any output.
+ * sample format, rate and channels, and the volume and the gain of the items have to be 1. To go on with a file in
+ * another format, call lnv_media_player_close first: a player without a source accepts any output.
  *
  * Changing to a `BITPERFECT` output, or to the first output of a file that was opened without one, opens the audio track
  * anew. That waits for a read in progress, as lnv_media_player_select_audio_track does, and is not possible for a source
@@ -1296,7 +1406,7 @@ LNV_API void lnv_media_player_close(LnvMediaPlayer *player);
  * @ownership Borrows `output` and `bus` until the next change or lnv_media_player_destroy. The old output is no longer
  *            used and may be closed as soon as the call has returned LNV_OK.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION (`BITPERFECT`: another format, a
- *         volume that is not 1, or a stream is playing there already), LNV_ERR_STALE_HANDLE (`bus`),
+ *         volume or gain that is not 1, or a stream is playing there already), LNV_ERR_STALE_HANDLE (`bus`),
  *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or, if the audio track could not be
  *         opened anew, what a decoder returns, as LNV_ERR_IO and LNV_ERR_INVALID_DATA.
  * @stability experimental
@@ -1310,8 +1420,10 @@ LNV_API LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvA
  * `LNV_MEDIA_PLAYER_ERROR` and queues `LNV_MEDIA_EVENT_ERROR`.
  *
  * An application that never calls lnv_media_player_acquire_frame should pass `UINT32_MAX` for files that have a
- * video track, so that no pictures are decoded for nothing. For sources that cannot seek, and for how long the
- * call takes, see lnv_media_player_select_audio_track.
+ * video track, so that no pictures are decoded for nothing. That also holds for items queued later. For sources that
+ * cannot seek, and for how long the call takes, see lnv_media_player_select_audio_track.
+ *
+ * With a queued item, or while a part of a source plays, no video track can be selected (`LNV_ERR_UNSUPPORTED`).
  *
  * @thread owner-thread
  * @ownership Updates player track selection and increments `generation`.
@@ -1326,8 +1438,8 @@ LNV_API LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, ui
  * Playback goes on at the current position. If opening the replacement decoder fails, `generation` is still
  * updated; playback continues if a video track remains active, otherwise the player transitions to
  * `LNV_MEDIA_PLAYER_ERROR` and queues `LNV_MEDIA_EVENT_ERROR`. A source that cannot seek plays the track it was
- * opened with: that can be disabled, but nothing else can be selected (`LNV_ERR_UNSUPPORTED`). The call waits for a
- * read in progress, which may take long on a slow network.
+ * opened with: that can be disabled, but nothing else can be selected (`LNV_ERR_UNSUPPORTED`). With a queued item the sound
+ * cannot be disabled either. The call waits for a read in progress, which may take long on a slow network.
  *
  * @thread owner-thread
  * @ownership Updates player audio track selection and increments `generation`.
@@ -1338,11 +1450,11 @@ LNV_API LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, ui
 LNV_API LnvResult lnv_media_player_select_audio_track(LnvMediaPlayer *player, uint32_t track_index);
 
 /**
- * Bind an immutable external `LnvMediaSubtitleTrack` (`NULL` clears subtitles).
+ * Bind an immutable external `LnvMediaSubtitleTrack` (`NULL` clears subtitles). Not while a part of a source plays.
  *
  * @thread owner-thread
  * @ownership Borrows `track` until cleared or destroyed.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED (a part of a source).
  * @stability experimental
  */
 LNV_API LnvResult lnv_media_player_set_subtitle_track(LnvMediaPlayer *player,
@@ -1385,7 +1497,8 @@ LNV_API LnvResult lnv_media_player_stop(LnvMediaPlayer *player);
 
 /**
  * Post an asynchronous seek to `target_ns` (`EXACT`, `FAST`, or coalesced/throttled `SCRUB`).
- * Zero decoder IO on the owner thread. The target is limited to `[0, duration]`; the position reports it at once.
+ * Zero decoder IO on the owner thread. The target is limited to `[0, duration]` of the item being heard; the position
+ * reports it at once. A queued item still follows (see lnv_media_player_queue_next).
  * A playing player goes on playing, and ends if the target is the end. From `LNV_MEDIA_PLAYER_ENDED` the player
  * becomes `LNV_MEDIA_PLAYER_PAUSED` at the target.
  *
@@ -1445,7 +1558,8 @@ LNV_API LnvResult lnv_media_player_position(const LnvMediaPlayer *player, LnvMed
 /**
  * Pop the oldest pending player event into `*out_event`. Returns `false` if the queue is empty.
  * Zero heap allocation; non-blocking. `LNV_MEDIA_EVENT_ENDED` comes once per play-through, when the last sample has
- * left the speaker and the last frame has had its time.
+ * left the speaker and the last frame has had its time. If more than 64 events wait, the oldest are dropped, but never
+ * `LNV_MEDIA_EVENT_ITEM_RELEASED`.
  *
  * @thread owner-thread
  * @ownership Writes into caller-owned `*out_event`.
