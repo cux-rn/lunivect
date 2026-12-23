@@ -394,6 +394,12 @@ typedef struct LnvUiNode_ {
 
 /* ==== Animation Binding Slot (Reusable Pool Owns Animated Values, Zero Node Footprint) ======= */
 
+/* The ends of an animation between two lists, with as many items on either side (ui_effects.c). The driver only
+ * moves a number from 0 to 1. */
+typedef struct LnvUiFxAnim_ {
+    LnvUiStoredVal_ from, to;
+} LnvUiFxAnim_;
+
 typedef struct LnvUiAnimSlot_ {
     bool active;                 /* currently ticking on LnvAnimDriver */
     bool holding;                /* finished with FILL_FORWARDS/BOTH; value retained until cancel/replace */
@@ -407,6 +413,7 @@ typedef struct LnvUiAnimSlot_ {
     LnvLengthUnit length_unit;   /* DP or PX when prop_type == LNV_VALUE_LENGTH */
     LnvAnimFillMode fill_mode;
     LnvUiStoredVal_ current_val; /* animated value lives here, NOT on LnvUiNode_ */
+    LnvUiFxAnim_ *lists;         /* Shadows and Filters; current_val has its items from the start then */
     LnvAnimCallbackFn user_on_complete;
     LnvAnimCallbackFn user_on_cancel;
     void *user_data;
@@ -588,6 +595,7 @@ struct LnvUi {
     uint32_t style_set_bucket_cap;
     LnvVec style_scratch;        /* LnvUiStyleAccum_ (only used on style-set cache miss) */
     LnvVec style_diff_scratch;   /* LnvUiStyleDiff_ (reused across style swaps, 0 allocs) */
+    LnvVec style_diff_lists;     /* room for the lists that a diff has to keep, in units of LnvFilterOp */
     uint32_t subtree_theme_node_count; /* live nodes with non-NULL n->theme */
     bool style_gc_needed;        /* set on theme/subtree-theme/registry changes or stale set unref */
 
@@ -974,6 +982,12 @@ LnvResult lnv_uival_validate_raw_(const LnvValue *val);
 /* ui_effects.c */
 LnvResult lnv_uifx_validate_(const LnvUi *ui, const LnvValue *val);   /* SHADOWS or FILTERS; `ui` may be NULL */
 bool lnv_uifx_equals_(const LnvValue *a, const LnvValue *b);          /* two lists of the same type */
+/* Prepare an animation between two lists; `out_val` gets the buffer that every step writes to, so that a frame
+ * allocates nothing. LNV_ERR_UNSUPPORTED: there is nothing in between, the end applies at once. */
+LnvResult lnv_uifx_anim_create_(LnvUi *ui, const LnvValue *from, const LnvValue *to, LnvUiFxAnim_ **out,
+                                LnvUiStoredVal_ *out_val);
+void lnv_uifx_anim_free_(LnvUi *ui, LnvUiFxAnim_ *fx);   /* NULL is fine */
+void lnv_uifx_anim_step_(const LnvUiFxAnim_ *fx, float t, LnvUiStoredVal_ *val);
 /* Draw what the hot flags of `n` announce. The node's transform is on the canvas, `box` is its border box. */
 bool lnv_uifx_push_filter_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, float opacity);   /* true: a layer to pop */
 void lnv_uifx_draw_shadows_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii, bool inset);

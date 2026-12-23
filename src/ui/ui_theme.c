@@ -115,6 +115,7 @@ typedef struct LnvUiStyleDiff_ {
     LnvValue old_disp;
     LnvValue old_base;
     const LnvUiStylePropEntry_ *new_entry;
+    uint32_t kept_list;          /* 1 + where the items of old_disp are in style_diff_lists; 0: not there */
 } LnvUiStyleDiff_;
 
 /* ==== Hashing & Color Helpers ================================================================ */
@@ -811,6 +812,7 @@ LnvResult lnv_uistyle_init_(LnvUi *ui)
     ui->style_set_bucket_cap = 0u;
     lnv_vec_init(&ui->style_scratch, ui->alloc, sizeof(LnvUiStyleAccum_), LNV_ALIGNOF(LnvUiStyleAccum_));
     lnv_vec_init(&ui->style_diff_scratch, ui->alloc, sizeof(LnvUiStyleDiff_), LNV_ALIGNOF(LnvUiStyleDiff_));
+    lnv_vec_init(&ui->style_diff_lists, ui->alloc, sizeof(LnvFilterOp), LNV_ALIGNOF(LnvFilterOp));
     (void)lnv_vec_reserve(&ui->style_scratch, 32u);
     (void)lnv_vec_reserve(&ui->style_diff_scratch, 32u);
     return LNV_OK;
@@ -837,6 +839,7 @@ void lnv_uistyle_destroy_(LnvUi *ui)
     lnv_vec_destroy(&ui->compiled_themes);
     lnv_vec_destroy(&ui->style_scratch);
     lnv_vec_destroy(&ui->style_diff_scratch);
+    lnv_vec_destroy(&ui->style_diff_lists);
 }
 
 static void lnv_uistyle_set_node_style_(LnvUi *ui, LnvUiNode_ *n, LnvUiStyleSet_ *next)
@@ -1381,6 +1384,24 @@ static LnvUiStyleSet_ *lnv_uistyle_get_or_build_set_(LnvUi *ui, const LnvTheme *
     return ss;
 }
 
+/* The items of an animated list belong to the animation, which the diff may replace or end: keep a copy. */
+static LnvResult lnv_uistyle_keep_list_(LnvUi *ui, LnvUiStyleDiff_ *diff)
+{
+    const LnvValue *v = &diff->old_disp;
+    bool shadows = v->type == LNV_VALUE_SHADOWS;
+    const void *items = shadows ? (const void *)v->u.shadows.items : (const void *)v->u.filters.items;
+    size_t bytes = shadows ? (size_t)v->u.shadows.count * sizeof(LnvUiShadow)
+                           : (size_t)v->u.filters.count * sizeof(LnvFilterOp);
+    size_t at = ui->style_diff_lists.count;
+    LnvResult r;
+    if (bytes == 0u) return LNV_OK;
+    r = lnv_vec_resize(&ui->style_diff_lists, at + (bytes + sizeof(LnvFilterOp) - 1u) / sizeof(LnvFilterOp));
+    if (r != LNV_OK) return r;
+    memcpy(LNV_VEC_AT(&ui->style_diff_lists, LnvFilterOp, at), items, bytes);
+    diff->kept_list = (uint32_t)at + 1u;
+    return LNV_OK;
+}
+
 static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvNode node_h, LnvNode parent_h, const LnvTheme *eff_theme)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node_h);
@@ -1411,6 +1432,7 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvNode node_h, LnvNode pare
 
     /* Diff sorted old_set vs new_set in linear time (reusing style_diff_scratch -> ZERO allocs). */
     ui->style_diff_scratch.count = 0u;
+    ui->style_diff_lists.count = 0u;
     nc = new_set->entry_count;
     while (oi < oc || ni < nc) {
         const LnvUiStylePropEntry_ *oe = oi < oc ? &old_set->entries[oi] : NULL;
@@ -1453,8 +1475,22 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvNode node_h, LnvNode pare
             diff.new_entry = matched_ne;
             (void)lnv_uiprop_eval_(ui, n, pe, &diff.old_disp);
             (void)lnv_uiprop_eval_base_(ui, n, pe, &diff.old_base);
+            if (n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE &&
+                (pe->type == LNV_VALUE_SHADOWS || pe->type == LNV_VALUE_FILTERS) &&
+                lnv_uistyle_keep_list_(ui, &diff) != LNV_OK) {
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
             if (lnv_vec_push(&ui->style_diff_scratch, &diff) != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
         }
+    }
+
+    for (i = 0u; ui->style_diff_lists.count > 0u && i < ui->style_diff_scratch.count; ++i) {
+        LnvUiStyleDiff_ *diff = LNV_VEC_AT(&ui->style_diff_scratch, LnvUiStyleDiff_, i);
+        const LnvFilterOp *kept;
+        if (diff->kept_list == 0u) continue;
+        kept = LNV_VEC_AT(&ui->style_diff_lists, LnvFilterOp, diff->kept_list - 1u);
+        if (diff->old_disp.type == LNV_VALUE_SHADOWS) diff->old_disp.u.shadows.items = (const LnvUiShadow *)(const void *)kept;
+        else diff->old_disp.u.filters.items = kept;
     }
 
     /* Capture semantic states before style swap so style-driven enabled/visibility/etc. changes emit accurate diffs. */

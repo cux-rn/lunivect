@@ -548,6 +548,532 @@ static void test_custom_widget(void)
     fxt_close(&f);
 }
 
+/* ==== Animation =============================================================================== */
+
+/* Every value that is shown on the way could have been set. */
+static LnvValue fxt_now(const FxUi *f, LnvPropId prop)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    LNV_CHECK_OK(lnv_node_get(f->ui, f->panel, prop, &v));
+    LNV_CHECK_OK(lnv_uifx_validate_(f->ui, &v));
+    return v;
+}
+
+static void fxt_check_shadow(const LnvValue *v, uint32_t i, float y, float blur, float spread, int alpha, uint32_t flags,
+                             int line)
+{
+    const LnvUiShadow *s;
+    if (v->u.shadows.count <= i) {
+        lnv_test_failf(__FILE__, line, "%u shadows only", (unsigned)v->u.shadows.count);
+        return;
+    }
+    s = &v->u.shadows.items[i];
+    if (fabsf(s->offset.y - y) > 0.01f || fabsf(s->blur - blur) > 0.01f || fabsf(s->spread - spread) > 0.01f ||
+        (int)s->color.a < alpha - 1 || (int)s->color.a > alpha + 1 || s->flags != flags) {
+        lnv_test_failf(__FILE__, line, "shadow %u: y %g, blur %g, spread %g, alpha %d, flags %u", (unsigned)i,
+                       (double)s->offset.y, (double)s->blur, (double)s->spread, (int)s->color.a, (unsigned)s->flags);
+    }
+}
+#define FXT_SHADOW(v, i, y, blur, spread, alpha, flags) fxt_check_shadow(&(v), i, y, blur, spread, alpha, flags, __LINE__)
+
+typedef struct FxtSeen {
+    FxUi *f;
+    int count;
+    float last_y;        /* of the first shadow in the new value; -1 for none */
+} FxtSeen;
+
+static void fxt_on_changed(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    FxtSeen *seen = (FxtSeen *)user;
+    const LnvValueChangedEventArgs *args = (const LnvValueChangedEventArgs *)ev->args;
+    LNV_UNUSED(ui);
+    if (args->property != LNV_PROP_BOX_SHADOW) return;
+    seen->count++;
+    LNV_CHECK_EQ_INT(args->old_value.type, LNV_VALUE_SHADOWS);
+    LNV_CHECK_OK(lnv_uifx_validate_(NULL, &args->old_value));
+    seen->last_y = args->new_value.u.shadows.count > 0u ? args->new_value.u.shadows.items[0].offset.y : -1.0f;
+}
+
+/* Style transitions, with the layers that one side does not have, and a change of mind on the way. */
+static void test_transition(void)
+{
+    FxUi f;
+    LnvTheme *th = NULL, *none = NULL;
+    FxtSeen seen;
+    LnvValue v;
+    uint64_t allocs;
+    int i;
+    LNV_REQUIRE(fxt_open(&f));
+    LNV_CHECK_OK(fxt_theme(f.ctx, NULL, 2u, 100000000LL, &th));
+    LNV_CHECK_OK(fxt_theme(f.ctx, NULL, 0u, 100000000LL, &none));
+    LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+    LNV_CHECK_OK(lnv_node_add_class(f.ui, f.panel, "card"));
+    memset(&seen, 0, sizeof(seen));
+    seen.f = &f;
+    LNV_CHECK_OK(lnv_node_on(f.ui, f.panel, LNV_UI_EVENT_PROPERTY_CHANGED, 0u, fxt_on_changed, &seen, NULL));
+    fxt_step(&f, 16);
+    fxt_step(&f, 16);
+    v = fxt_now(&f, LNV_PROP_BOX_SHADOW);
+    LNV_CHECK_EQ_INT(v.u.shadows.count, 2u);
+
+    /* Two layers to one: the second one fades where it is. */
+    LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_CHECKED, true));
+    fxt_step(&f, 16);
+    v = fxt_now(&f, LNV_PROP_BOX_SHADOW);
+    FXT_SHADOW(v, 0u, 10.0f, 4.0f, 0.0f, 100, 0u);
+    seen.count = 0;
+    fxt_step(&f, 50);
+    v = fxt_now(&f, LNV_PROP_BOX_SHADOW);
+    LNV_CHECK_EQ_INT(v.u.shadows.count, 2u);
+    FXT_SHADOW(v, 0u, 15.0f, 6.0f, 1.0f, 150, 0u);
+    FXT_SHADOW(v, 1u, 11.0f, 4.0f, 0.0f, 50, 0u);
+    LNV_CHECK_EQ_INT(seen.count, 1);
+    LNV_CHECK_NEAR(seen.last_y, 15.0f, 0.01f);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), LNV_UI_HOT_FLAG_SHADOW);
+
+    /* Back again from there. */
+    LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_CHECKED, false));
+    fxt_step(&f, 0);
+    v = fxt_now(&f, LNV_PROP_BOX_SHADOW);
+    LNV_CHECK_EQ_INT(v.u.shadows.count, 2u);
+    FXT_SHADOW(v, 0u, 15.0f, 6.0f, 1.0f, 150, 0u);
+    FXT_SHADOW(v, 1u, 11.0f, 4.0f, 0.0f, 50, 0u);
+    fxt_step(&f, 50);
+    v = fxt_now(&f, LNV_PROP_BOX_SHADOW);
+    FXT_SHADOW(v, 0u, 12.5f, 5.0f, 0.5f, 125, 0u);
+    FXT_SHADOW(v, 1u, 11.0f, 4.0f, 0.0f, 75, 0u);
+    fxt_step(&f, 60);
+    v = fxt_now(&f, LNV_PROP_BOX_SHADOW);
+    FXT_SHADOW(v, 0u, 10.0f, 4.0f, 0.0f, 100, 0u);
+    fxt_step(&f, 16);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+
+    /* From nothing and to nothing: something is drawn for exactly as long as it takes. */
+    LNV_CHECK_OK(lnv_ui_set_theme(f.ui, none));
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), 0u);
+    LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_CHECKED, true));
+    fxt_step(&f, 0);
+    v = fxt_now(&f, LNV_PROP_BOX_SHADOW);
+    FXT_SHADOW(v, 0u, 20.0f, 8.0f, 2.0f, 0, 0u);
+    fxt_step(&f, 50);
+    v = fxt_now(&f, LNV_PROP_BOX_SHADOW);
+    FXT_SHADOW(v, 0u, 20.0f, 8.0f, 2.0f, 100, 0u);
+    fxt_step(&f, 60);
+    v = fxt_now(&f, LNV_PROP_BOX_SHADOW);
+    FXT_SHADOW(v, 0u, 20.0f, 8.0f, 2.0f, 200, 0u);
+    LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_CHECKED, false));
+    fxt_step(&f, 0);
+    fxt_step(&f, 50);
+    v = fxt_now(&f, LNV_PROP_BOX_SHADOW);
+    FXT_SHADOW(v, 0u, 20.0f, 8.0f, 2.0f, 100, 0u);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), LNV_UI_HOT_FLAG_SHADOW);
+    fxt_step(&f, 60);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), 0u);
+    LNV_CHECK_EQ_INT(fxt_now(&f, LNV_PROP_BOX_SHADOW).u.shadows.count, 0u);
+    LNV_CHECK_NEAR(seen.last_y, -1.0f, 0.0f);
+
+    /* Changing one's mind in every frame neither piles up layers nor allocates more and more. */
+    LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+    fxt_step(&f, 16);
+    for (i = 0; i < 40; ++i) {
+        LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_CHECKED, (i & 1) == 0));
+        fxt_step(&f, 7);
+        LNV_CHECK(fxt_now(&f, LNV_PROP_BOX_SHADOW).u.shadows.count <= 2u);
+    }
+
+    /* Without a listener, a step of the animation allocates nothing. */
+    lnv_node_destroy(f.ui, f.panel);
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &f.panel));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), f.panel));
+    LNV_CHECK_OK(lnv_node_add_class(f.ui, f.panel, "card"));
+    fxt_step(&f, 16);
+    LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_CHECKED, true));
+    fxt_step(&f, 16);
+    fxt_step(&f, 16);
+    allocs = fxt_allocs(&f);
+    for (i = 0; i < 4; ++i) fxt_step(&f, 16);
+    LNV_CHECK_EQ_U64(fxt_allocs(&f), allocs);
+    LNV_CHECK(fxt_y(&f, f.panel) > 15.0f && fxt_y(&f, f.panel) < 20.0f);
+
+    /* Less motion: at once. */
+    LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_CHECKED, false));
+    fxt_step(&f, 16);
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(f.ui), true);
+    LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_CHECKED, true));
+    fxt_step(&f, 16);
+    LNV_CHECK_NEAR(fxt_y(&f, f.panel), 20.0f, 0.0f);
+
+    /* A node that goes away in the middle. */
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(f.ui), false);
+    LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_CHECKED, false));
+    fxt_step(&f, 16);
+    lnv_node_destroy(f.ui, f.panel);
+    fxt_step(&f, 16);
+    lnv_theme_release(th);
+    lnv_theme_release(none);
+    fxt_close(&f);
+}
+
+/* A state whose shadows cannot be reached step by step ends the transition that is running. */
+static void test_transition_jump(void)
+{
+    FxUi f;
+    LnvUiShadow normal = fxt_shadow(10.0f, 4.0f, 0.0f, 100u, 0u), sel = fxt_shadow(20.0f, 4.0f, 0.0f, 100u, 0u), in[8];
+    LnvStyleSetter s[3];
+    LnvStyleRule rules[3];
+    LnvThemeDesc td = lnv_theme_desc_default();
+    LnvTheme *th = NULL;
+    LnvValue v;
+    uint32_t i;
+    LNV_REQUIRE(fxt_open(&f));
+    memset(s, 0, sizeof(s));
+    memset(rules, 0, sizeof(rules));
+    for (i = 0u; i < 8u; ++i) in[i] = fxt_shadow(30.0f, 4.0f, 0.0f, 100u, LNV_UI_SHADOW_INSET);
+    s[0].value = lnv_value_shadows(&normal, 1u);
+    s[1].value = lnv_value_shadows(&sel, 1u);
+    s[2].value = lnv_value_shadows(in, 8u);
+    for (i = 0u; i < 3u; ++i) {
+        s[i].property = "boxShadow";
+        s[i].transition_ns = 100000000LL;
+        s[i].transition_easing = lnv_easing_preset(LNV_EASE_LINEAR);
+        rules[i].widget = "Panel";
+        rules[i].setters = &s[i];
+        rules[i].setter_count = 1u;
+    }
+    rules[1].states = LNV_STATE_SELECTED;
+    rules[2].states = LNV_STATE_CHECKED;
+    td.rules = rules;
+    td.rule_count = 3u;
+    LNV_CHECK_OK(lnv_theme_create(f.ctx, &td, &th));
+    LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+    fxt_step(&f, 16);
+    LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_SELECTED, true));
+    fxt_step(&f, 0);
+    fxt_step(&f, 50);
+    LNV_CHECK_NEAR(fxt_y(&f, f.panel), 15.0f, 0.01f);
+    LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_SELECTED, false));
+    LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_CHECKED, true));
+    fxt_step(&f, 10);
+    v = fxt_now(&f, LNV_PROP_BOX_SHADOW);
+    LNV_CHECK_EQ_INT(v.u.shadows.count, 8u);
+    FXT_SHADOW(v, 0u, 30.0f, 4.0f, 0.0f, 100, LNV_UI_SHADOW_INSET);
+    lnv_theme_release(th);
+    fxt_close(&f);
+}
+
+static LnvResult fxt_to_shadows(FxUi *f, const LnvUiShadow *s, uint32_t count, LnvEasing easing, LnvAnim *out)
+{
+    LnvValue v = lnv_value_shadows(s, count);
+    return lnv_node_animate_to(f->ui, f->panel, LNV_PROP_BOX_SHADOW, &v, 100000000LL, easing, out);
+}
+
+static LnvResult fxt_to_filters(FxUi *f, const LnvFilterOp *ops, uint32_t count, LnvEasing easing)
+{
+    LnvValue v = lnv_value_filters(ops, count);
+    return lnv_node_animate_to(f->ui, f->panel, LNV_PROP_FILTER, &v, 100000000LL, easing, NULL);
+}
+
+static void test_animate_shadows(void)
+{
+    const LnvEasing linear = lnv_easing_preset(LNV_EASE_LINEAR);
+    FxUi f;
+    LnvUiShadow a[8], b[8];
+    LnvAnim anim = {0u};
+    LnvAnimValue av;
+    LnvAnimDesc ad = lnv_anim_desc_default();
+    LnvValue v;
+    uint32_t i;
+    LNV_REQUIRE(fxt_open(&f));
+    fxt_step(&f, 16);
+    a[0] = fxt_shadow(4.0f, 6.0f, 1.0f, 200u, 0u);
+    b[0] = fxt_shadow(2.0f, 3.0f, 0.0f, 100u, LNV_UI_SHADOW_INSET);
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, a, 1u));
+
+    /* An outer one does not turn inside out: one goes, one comes. */
+    LNV_CHECK_OK(fxt_to_shadows(&f, b, 1u, linear, &anim));
+    fxt_step(&f, 0);
+    fxt_step(&f, 50);
+    v = fxt_now(&f, LNV_PROP_BOX_SHADOW);
+    LNV_CHECK_EQ_INT(v.u.shadows.count, 2u);
+    FXT_SHADOW(v, 0u, 4.0f, 6.0f, 1.0f, 100, 0u);
+    FXT_SHADOW(v, 1u, 2.0f, 3.0f, 0.0f, 50, LNV_UI_SHADOW_INSET);
+    LNV_CHECK_OK(lnv_anim_get_value(lnv_ui_anim_driver(f.ui), anim, &av));
+    LNV_CHECK_EQ_INT(av.type, LNV_ANIM_VALUE_FLOAT);
+    LNV_CHECK_NEAR(av.v.f32, 0.5f, 0.001f);
+    fxt_step(&f, 60);
+    v = fxt_now(&f, LNV_PROP_BOX_SHADOW);      /* as with every property: over, and the local value shows again */
+    LNV_CHECK_EQ_INT(v.u.shadows.count, 1u);
+    FXT_SHADOW(v, 0u, 4.0f, 6.0f, 1.0f, 200, 0u);
+    lnv_anim_destroy(lnv_ui_anim_driver(f.ui), anim);
+
+    /* Too many layers for that: the end applies from the first step on. */
+    for (i = 0u; i < 8u; ++i) {
+        a[i] = fxt_shadow((float)i, 2.0f, 0.0f, 90u, 0u);
+        b[i] = fxt_shadow((float)i + 0.5f, 2.0f, 0.0f, 80u, LNV_UI_SHADOW_INSET);
+    }
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, a, 8u));
+    LNV_CHECK_OK(fxt_to_shadows(&f, b, 8u, linear, NULL));
+    fxt_step(&f, 0);
+    fxt_step(&f, 50);
+    v = fxt_now(&f, LNV_PROP_BOX_SHADOW);
+    LNV_CHECK_EQ_INT(v.u.shadows.count, 8u);
+    FXT_SHADOW(v, 7u, 7.5f, 2.0f, 0.0f, 80, LNV_UI_SHADOW_INSET);
+    fxt_step(&f, 60);
+    v = fxt_now(&f, LNV_PROP_BOX_SHADOW);
+    FXT_SHADOW(v, 7u, 7.0f, 2.0f, 0.0f, 90, 0u);
+
+    /* An easing that overshoots gives no negative blur and no number that is not one. */
+    a[0] = fxt_shadow(0.0f, 10.0f, 3.0e38f, 255u, 0u);
+    b[0] = fxt_shadow(10.0f, 1.0f, -3.0e38f, 128u, 0u);
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, a, 1u));
+    LNV_CHECK_OK(fxt_to_shadows(&f, b, 1u, lnv_easing_cubic_bezier(0.5f, -1.5f, 0.5f, 2.5f), NULL));
+    fxt_step(&f, 0);
+    {
+        float lo = 0.0f, hi = 0.0f;
+        for (i = 0u; i < 19u; ++i) {
+            fxt_step(&f, 5);
+            v = fxt_now(&f, LNV_PROP_BOX_SHADOW);
+            LNV_REQUIRE(v.u.shadows.count == 1u);
+            lo = fminf(lo, v.u.shadows.items[0].offset.y);
+            hi = fmaxf(hi, v.u.shadows.items[0].offset.y);
+        }
+        LNV_CHECK(lo < -2.0f && hi > 12.0f);
+    }
+
+    /* An invisible layer without a partner is not worth a layer. */
+    fxt_step(&f, 60);
+    a[0] = fxt_shadow(4.0f, 6.0f, 1.0f, 200u, 0u);
+    a[1] = fxt_shadow(9.0f, 6.0f, 1.0f, 0u, 0u);
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, a, 2u));
+    LNV_CHECK_OK(fxt_to_shadows(&f, a, 1u, linear, NULL));
+    fxt_step(&f, 0);
+    fxt_step(&f, 50);
+    LNV_CHECK_EQ_INT(fxt_now(&f, LNV_PROP_BOX_SHADOW).u.shadows.count, 1u);
+    fxt_step(&f, 60);
+
+    /* Where there was nothing, the first step makes the node draw it, and the last one stops that. */
+    LNV_CHECK_OK(lnv_node_clear(f.ui, f.panel, LNV_PROP_BOX_SHADOW));
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), 0u);
+    LNV_CHECK_OK(fxt_to_shadows(&f, a, 1u, linear, NULL));
+    fxt_step(&f, 0);
+    fxt_step(&f, 50);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), LNV_UI_HOT_FLAG_SHADOW);
+    fxt_step(&f, 60);
+    LNV_CHECK_EQ_INT(fxt_flags(&f, f.panel), 0u);
+
+    /* The very end is the end, colour included. */
+    {
+        LnvUiFxAnim_ *fx = NULL;
+        LnvUiStoredVal_ val;
+        LnvValue from = lnv_value_shadows(a, 1u), to = lnv_value_shadows(b, 1u), got;
+        a[0].color = lnv_color8(3u, 200u, 77u, 201u);
+        b[0] = fxt_shadow(1.0f, 2.0f, 3.0f, 99u, 0u);
+        b[0].color = lnv_color8(250u, 7u, 131u, 99u);
+        LNV_CHECK_OK(lnv_uifx_anim_create_(f.ui, &from, &to, &fx, &val));
+        lnv_uifx_anim_step_(fx, 1.0f, &val);
+        lnv_uival_materialize_(f.ui, &val, &got);
+        LNV_CHECK(lnv_uifx_equals_(&got, &to));
+        lnv_uifx_anim_step_(fx, 0.0f, &val);
+        LNV_CHECK(lnv_uifx_equals_(&got, &from));
+        lnv_uifx_anim_free_(f.ui, fx);
+        lnv_uival_free_(f.ui, &val);
+    }
+
+    /* Keyframes hold no lists; a bad end leaves everything as it is. */
+    ad.from = lnv_anim_value_f32(0.0f);
+    ad.to = lnv_anim_value_f32(1.0f);
+    ad.duration_ns = 100000000LL;
+    LNV_CHECK_EQ_INT(lnv_node_animate(f.ui, f.panel, LNV_PROP_BOX_SHADOW, &ad, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_node_animate(f.ui, f.panel, LNV_PROP_FILTER, &ad, NULL), LNV_ERR_INVALID_ARGUMENT);
+    b[0].blur = -1.0f;
+    LNV_CHECK_EQ_INT(fxt_to_shadows(&f, b, 1u, linear, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(fxt_to_shadows(&f, b, 9u, linear, NULL), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* One that nobody ever sees: replaced, and then gone with the UI. */
+    LNV_CHECK_OK(fxt_to_shadows(&f, a, 1u, linear, NULL));
+    LNV_CHECK_OK(fxt_to_shadows(&f, a, 2u, linear, NULL));
+    fxt_close(&f);
+}
+
+static void test_animate_filters(void)
+{
+    const LnvEasing linear = lnv_easing_preset(LNV_EASE_LINEAR);
+    FxUi f;
+    LnvFilterOp a[9], b[9];
+    LnvValue v;
+    const LnvFilterOp *o;
+    uint32_t i, k;
+    LNV_REQUIRE(fxt_open(&f));
+    fxt_step(&f, 16);
+    LNV_CHECK_EQ_INT(fxt_all_filters(a), 8u);
+    memset(&a[8], 0, sizeof(a[8]));
+    a[8].kind = LNV_FILTER_COLOR_LUT;
+    a[8].u.lut.texture.id = 5u;                   /* there is no device here to check it with */
+    a[8].u.lut.amount = 0.8f;
+    a[6].u.fade.from_opacity = 0.0f;
+    a[6].u.fade.to_opacity = 0.5f;
+
+    /* To nothing: every step on its way to what it is without effect. */
+    LNV_CHECK_OK(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, a, 9u));
+    LNV_CHECK_OK(fxt_to_filters(&f, NULL, 0u, linear));
+    fxt_step(&f, 0);
+    fxt_step(&f, 50);
+    v = fxt_now(&f, LNV_PROP_FILTER);
+    LNV_REQUIRE(v.u.filters.count == 9u);
+    o = v.u.filters.items;
+    LNV_CHECK_NEAR(o[0].u.blur.sigma_x, 1.5f, 0.001f);
+    LNV_CHECK_NEAR(o[0].u.blur.sigma_y, 1.5f, 0.001f);
+    LNV_CHECK_EQ_INT(o[1].u.shadow.color.a, 2);
+    LNV_CHECK_NEAR(o[1].u.shadow.sigma, 4.0f, 0.001f);
+    LNV_CHECK_NEAR(o[1].u.shadow.offset.y, 2.0f, 0.001f);
+    LNV_CHECK_EQ_INT(o[2].u.shadow.color.a, 3);
+    LNV_CHECK_NEAR(o[3].u.matrix.m[0], 0.5f * (a[3].u.matrix.m[0] + 1.0f), 0.001f);
+    LNV_CHECK_NEAR(o[3].u.matrix.m[1], 0.5f * a[3].u.matrix.m[1], 0.001f);
+    LNV_CHECK_NEAR(o[3].u.matrix.m[18], 1.0f, 0.001f);
+    LNV_CHECK_NEAR(o[3].u.matrix.m[19], 0.0f, 0.001f);
+    LNV_CHECK_NEAR(o[4].u.morphology.radius_x, 0.75f, 0.001f);
+    LNV_CHECK_NEAR(o[4].u.morphology.radius_y, 1.25f, 0.001f);
+    LNV_CHECK_EQ_INT(o[5].u.outline.color.a, 128);
+    LNV_CHECK_NEAR(o[5].u.outline.outer, 2.0f, 0.001f);
+    LNV_CHECK_NEAR(o[6].u.fade.from_opacity, 0.5f, 0.001f);
+    LNV_CHECK_NEAR(o[6].u.fade.to_opacity, 0.75f, 0.001f);
+    LNV_CHECK_NEAR(o[7].u.noise.amount, 0.25f, 0.001f);
+    LNV_CHECK_EQ_U64(o[8].u.lut.texture.id, 5u);
+    LNV_CHECK_NEAR(o[8].u.lut.amount, 0.4f, 0.001f);
+    fxt_step(&f, 60);
+
+    /* The same kinds: number by number; what cannot be halved is that of the end. */
+    memcpy(b, a, sizeof(b));
+    b[0].u.blur.sigma_x = 7.0f;
+    b[0].u.blur.tile_mode = LNV_FILTER_TILE_CLAMP;
+    b[1].u.shadow.offset = lnv_vec2(3.0f, 6.0f);
+    b[1].u.shadow.sigma = 8.0f;
+    b[1].u.shadow.spread = 2.0f;
+    b[1].u.shadow.intensity = 3.0f;
+    b[1].u.shadow.flags = LNV_FILTER_SHADOW_ONLY;
+    b[5].u.outline.outer = 0.0f;
+    b[5].u.outline.inner = 4.0f;
+    b[6].u.fade.to = lnv_vec2(8.0f, 20.0f);
+    b[6].u.fade.from = lnv_vec2(2.0f, 4.0f);
+    b[7].u.noise.size = 3.0f;
+    b[7].u.noise.seed = 9u;
+    b[8].u.lut.texture.id = 6u;
+    LNV_CHECK_OK(fxt_to_filters(&f, b, 9u, linear));
+    fxt_step(&f, 0);
+    fxt_step(&f, 50);
+    v = fxt_now(&f, LNV_PROP_FILTER);
+    LNV_REQUIRE(v.u.filters.count == 9u);
+    o = v.u.filters.items;
+    LNV_CHECK_NEAR(o[0].u.blur.sigma_x, 5.0f, 0.001f);
+    LNV_CHECK_NEAR(o[0].u.blur.sigma_y, 3.0f, 0.001f);
+    LNV_CHECK_EQ_INT(o[0].u.blur.tile_mode, LNV_FILTER_TILE_CLAMP);
+    LNV_CHECK_NEAR(o[1].u.shadow.offset.x, 2.0f, 0.001f);
+    LNV_CHECK_NEAR(o[1].u.shadow.offset.y, 4.0f, 0.001f);
+    LNV_CHECK_NEAR(o[1].u.shadow.sigma, 6.0f, 0.001f);
+    LNV_CHECK_NEAR(o[1].u.shadow.spread, 1.0f, 0.001f);
+    LNV_CHECK_NEAR(o[1].u.shadow.intensity, 2.0f, 0.001f);
+    LNV_CHECK_EQ_INT(o[1].u.shadow.flags, LNV_FILTER_SHADOW_ONLY);
+    LNV_CHECK_NEAR(o[5].u.outline.outer, 1.0f, 0.001f);
+    LNV_CHECK_NEAR(o[5].u.outline.inner, 2.0f, 0.001f);
+    LNV_CHECK_NEAR(o[6].u.fade.from.x, 1.0f, 0.001f);
+    LNV_CHECK_NEAR(o[6].u.fade.from.y, 2.0f, 0.001f);
+    LNV_CHECK_NEAR(o[6].u.fade.to.x, 4.0f, 0.001f);
+    LNV_CHECK_NEAR(o[6].u.fade.to.y, 15.0f, 0.001f);
+    LNV_CHECK_NEAR(o[7].u.noise.size, 2.0f, 0.001f);
+    LNV_CHECK_EQ_INT(o[7].u.noise.seed, 9u);
+    LNV_CHECK_EQ_U64(o[8].u.lut.texture.id, 6u);
+    fxt_step(&f, 60);
+
+    /* Different ones: at once. */
+    LNV_CHECK_OK(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, a, 2u));
+    for (k = 0u; k < 2u; ++k) {
+        LNV_CHECK_OK(fxt_to_filters(&f, &a[1], k == 0u ? 2u : 1u, linear));
+        fxt_step(&f, 0);
+        fxt_step(&f, 50);
+        v = fxt_now(&f, LNV_PROP_FILTER);
+        LNV_CHECK_EQ_INT(v.u.filters.count, k == 0u ? 2u : 1u);
+        LNV_CHECK_EQ_INT(v.u.filters.items[0].kind, LNV_FILTER_DROP_SHADOW);
+        LNV_CHECK_EQ_INT(v.u.filters.items[0].u.shadow.color.a, 4);
+        fxt_step(&f, 60);
+    }
+
+    /* Sizes stay sizes when the easing overshoots, and a shape does not grow one way and shrink the other. */
+    memcpy(b, a, sizeof(b));
+    b[0].u.blur.sigma_x = 0.0f;
+    b[1].u.shadow.sigma = b[1].u.shadow.intensity = 0.0f;
+    a[4].u.morphology.radius_x = 2.0f;
+    a[4].u.morphology.radius_y = 0.0f;
+    b[4].u.morphology.radius_x = 0.0f;
+    b[4].u.morphology.radius_y = -3.0f;
+    b[5].u.outline.outer = 0.0f;
+    b[7].u.noise.size = 0.0f;
+    b[3].u.matrix.m[2] = 3.0e38f;
+    a[3].u.matrix.m[2] = -3.0e38f;
+    LNV_CHECK_OK(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, a, 9u));
+    LNV_CHECK_OK(fxt_to_filters(&f, b, 9u, lnv_easing_cubic_bezier(0.5f, -1.5f, 0.5f, 2.5f)));
+    fxt_step(&f, 0);
+    for (i = 0u; i < 19u; ++i) {
+        fxt_step(&f, 5);
+        LNV_CHECK_EQ_INT(fxt_now(&f, LNV_PROP_FILTER).u.filters.count, 9u);
+    }
+    fxt_close(&f);
+}
+
+/* Out of memory at every single allocation: nothing half done, nothing lost, and the end still applies. */
+static void test_animate_oom(void)
+{
+    const LnvEasing linear = lnv_easing_preset(LNV_EASE_LINEAR);
+    int mode;
+    int64_t k;
+    for (mode = 0; mode < 2; ++mode) {
+        bool done = false;
+        for (k = 0; k < 60 && !done; ++k) {
+            FxUi f;
+            LnvTheme *th = NULL;
+            LnvUiShadow a = fxt_shadow(1.0f, 2.0f, 0.0f, 50u, 0u), b = fxt_shadow(3.0f, 4.0f, 0.0f, 90u, 0u);
+            LnvResult r;
+            LNV_REQUIRE(fxt_open(&f));
+            LNV_CHECK_OK(fxt_theme(f.ctx, NULL, 2u, 100000000LL, &th));
+            LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+            LNV_CHECK_OK(lnv_node_add_class(f.ui, f.panel, "card"));
+            fxt_step(&f, 16);
+            LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_CHECKED, true));
+            fxt_step(&f, 16);                     /* one is running already */
+            fxt_step(&f, 50);
+            LNV_CHECK_NEAR(fxt_y(&f, f.panel), 15.0f, 0.01f);
+            if (mode == 0) {
+                LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, &a, 1u));
+                lnv_tracking_allocator_fail_after(&f.tracker, k);
+                r = fxt_to_shadows(&f, &b, 1u, linear, NULL);
+                lnv_tracking_allocator_fail_after(&f.tracker, -1);
+                fxt_step(&f, 0);
+                fxt_step(&f, 50);
+                LNV_CHECK_NEAR(fxt_y(&f, f.panel), r == LNV_OK ? 9.0f : 1.0f, 0.01f);   /* half way from 15 to 3 */
+            } else {
+                LNV_CHECK_OK(lnv_node_set_state(f.ui, f.panel, LNV_STATE_CHECKED, false));
+                lnv_tracking_allocator_fail_after(&f.tracker, k);
+                r = lnv_ui_update(f.ui);
+                lnv_tracking_allocator_fail_after(&f.tracker, -1);
+                fxt_step(&f, 0);
+                fxt_step(&f, 110);
+                LNV_CHECK_NEAR(fxt_y(&f, f.panel), 10.0f, 0.01f);
+            }
+            if (r == LNV_OK) done = k > 0;
+            else LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+            {
+                LnvAllocStats st;
+                lnv_tracking_allocator_stats(&f.tracker, &st);
+                if (mode == 1 && done && st.failed_count > 0u) done = false;    /* it went on without the animation */
+            }
+            lnv_theme_release(th);
+            fxt_close(&f);
+        }
+        LNV_CHECK(done);
+    }
+}
+
 /* ==== Drawing ================================================================================= */
 
 #define FXD_W 128u
@@ -923,6 +1449,10 @@ static void test_draw_filter(void)
     v.u.transform = lnv_mat3_scale(1.0e30f, 1.0e30f);
     LNV_CHECK_OK(lnv_node_set(f.ui, b, LNV_PROP_TRANSFORM, &v));
     fxd_frame(&f);
+    s = fxt_hard(3.0e38f, 1.0f, 1.0f, K_RED, 0u);
+    LNV_CHECK_OK(fxt_set_shadows(f.ui, b, &s, 1u));
+    fxd_frame(&f);
+    FXD_PX(&f, 30, 30, 255, 0, 0, 0);
     LNV_CHECK_EQ_INT(f.warnings, 0);
     fxd_close(&f);
 }
@@ -1072,6 +1602,11 @@ LNV_TEST_SUITE(ui_effects) = {
     {"ui.effects.oom", test_oom},
     {"ui.effects.hot_flags", test_hot_flags},
     {"ui.effects.custom_widget", test_custom_widget},
+    {"ui.effects.transition", test_transition},
+    {"ui.effects.transition_jump", test_transition_jump},
+    {"ui.effects.animate_shadows", test_animate_shadows},
+    {"ui.effects.animate_filters", test_animate_filters},
+    {"ui.effects.animate_oom", test_animate_oom},
     {"ui.effects.draw_order", test_draw_order},
     {"ui.effects.draw_unused", test_draw_unused},
     {"ui.effects.draw_filter", test_draw_filter},

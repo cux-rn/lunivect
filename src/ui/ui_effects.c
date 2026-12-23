@@ -1,10 +1,11 @@
 /*
  * Lunivect UI - shadows, filters and frosted glass of controls (T6-FX-10a, RFC-0029 §6.4): checking and comparing
- * the two list values, and drawing them. ui_draw.c calls in here only for nodes whose hot flags say so.
+ * the two list values, what lies between two of them, and drawing them. ui_draw.c calls in here only for nodes whose hot flags say so.
  * SPDX-License-Identifier: MIT
  */
 #include "ui_internal.h"
 
+#include <float.h>
 #include <math.h>
 #include <string.h>
 
@@ -73,6 +74,215 @@ bool lnv_uifx_equals_(const LnvValue *a, const LnvValue *b)
         if (x->kind != y->kind || memcmp(&x->u, &y->u, lnv_uifx_param_bytes_(x->kind)) != 0) return false;
     }
     return true;
+}
+
+/* ==== Animation =============================================================================== */
+
+/* Fill in the layers that a change of shadows goes through; UINT32_MAX: too many of them. */
+static uint32_t lnv_uifx_pair_shadows_(const LnvValue *from, const LnvValue *to, LnvUiShadow *f, LnvUiShadow *t)
+{
+    uint32_t n = 0u, i, k;
+    for (i = 0u; i < from->u.shadows.count || i < to->u.shadows.count; ++i) {
+        const LnvUiShadow *end[2];
+        end[0] = i < from->u.shadows.count ? &from->u.shadows.items[i] : NULL;
+        end[1] = i < to->u.shadows.count ? &to->u.shadows.items[i] : NULL;
+        if (end[0] != NULL && end[1] != NULL && ((end[0]->flags ^ end[1]->flags) & LNV_UI_SHADOW_INSET) == 0u) {
+            if (n == LNV_UI_MAX_SHADOWS) return UINT32_MAX;
+            f[n] = *end[0];
+            t[n++] = *end[1];
+            continue;
+        }
+        /* Each of the two fades by itself, where it is. An invisible one is left out: it may be what an earlier
+         * change of mind has left behind. */
+        for (k = 0u; k < 2u; ++k) {
+            if (end[k] == NULL || end[k]->color.a == 0u) continue;
+            if (n == LNV_UI_MAX_SHADOWS) return UINT32_MAX;
+            f[n] = t[n] = *end[k];
+            if (k == 0u) t[n].color.a = 0u;
+            else f[n].color.a = 0u;
+            n++;
+        }
+    }
+    return n;
+}
+
+/* The same kind of step with parameters that leave a picture as it is. */
+static LnvFilterOp lnv_uifx_neutral_(const LnvFilterOp *op)
+{
+    LnvFilterOp n = *op;
+    uint32_t i;
+    switch (op->kind) {
+    case LNV_FILTER_GAUSSIAN_BLUR: n.u.blur.sigma_x = n.u.blur.sigma_y = 0.0f; break;
+    case LNV_FILTER_DROP_SHADOW:
+    case LNV_FILTER_INNER_SHADOW: n.u.shadow.color.a = 0u; break;
+    case LNV_FILTER_COLOR_MATRIX:
+        for (i = 0u; i < 20u; ++i) n.u.matrix.m[i] = i % 6u == 0u ? 1.0f : 0.0f;
+        break;
+    case LNV_FILTER_MORPHOLOGY: n.u.morphology.radius_x = n.u.morphology.radius_y = 0.0f; break;
+    case LNV_FILTER_COLOR_LUT: n.u.lut.amount = 0.0f; break;
+    case LNV_FILTER_OUTLINE: n.u.outline.color.a = 0u; break;
+    case LNV_FILTER_FADE: n.u.fade.from_opacity = n.u.fade.to_opacity = 1.0f; break;
+    case LNV_FILTER_NOISE: n.u.noise.amount = 0.0f; break;
+    default: break;
+    }
+    return n;
+}
+
+/* As above; UINT32_MAX: the two do different things. */
+static uint32_t lnv_uifx_pair_filters_(const LnvValue *from, const LnvValue *to, LnvFilterOp *f, LnvFilterOp *t)
+{
+    uint32_t fc = from->u.filters.count, tc = to->u.filters.count, n = fc > 0u ? fc : tc, i;
+    if (fc > 0u && tc > 0u && fc != tc) return UINT32_MAX;
+    for (i = 0u; i < n; ++i) {
+        if (fc > 0u && tc > 0u && from->u.filters.items[i].kind != to->u.filters.items[i].kind) return UINT32_MAX;
+        f[i] = fc > 0u ? from->u.filters.items[i] : lnv_uifx_neutral_(&to->u.filters.items[i]);
+        t[i] = tc > 0u ? to->u.filters.items[i] : lnv_uifx_neutral_(&from->u.filters.items[i]);
+    }
+    return n;
+}
+
+LnvResult lnv_uifx_anim_create_(LnvUi *ui, const LnvValue *from, const LnvValue *to, LnvUiFxAnim_ **out,
+                                LnvUiStoredVal_ *out_val)
+{
+    LnvUiShadow sf[LNV_UI_MAX_SHADOWS], st[LNV_UI_MAX_SHADOWS];
+    LnvFilterOp ff[LNV_CANVAS_MAX_LAYER_FILTERS], ft[LNV_CANVAS_MAX_LAYER_FILTERS];
+    LnvUiFxAnim_ *fx;
+    LnvValue vf, vt;
+    LnvResult r;
+    uint32_t n;
+    *out = NULL;
+    memset(out_val, 0, sizeof(*out_val));
+    if (from->type != to->type) return LNV_ERR_INVALID_ARGUMENT;
+    if (to->type == LNV_VALUE_SHADOWS) {
+        n = lnv_uifx_pair_shadows_(from, to, sf, st);
+        vf = lnv_value_shadows(sf, n);
+        vt = lnv_value_shadows(st, n);
+    } else {
+        n = lnv_uifx_pair_filters_(from, to, ff, ft);
+        vf = lnv_value_filters(ff, n);
+        vt = lnv_value_filters(ft, n);
+    }
+    if (n == UINT32_MAX) return LNV_ERR_UNSUPPORTED;
+    fx = (LnvUiFxAnim_ *)lnv_alloc(ui->alloc, sizeof(*fx), LNV_ALIGNOF(LnvUiFxAnim_));
+    if (fx == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(fx, 0, sizeof(*fx));
+    r = lnv_uival_copy_in_(ui, &vf, &fx->from);
+    if (r == LNV_OK) r = lnv_uival_copy_in_(ui, &vt, &fx->to);
+    if (r == LNV_OK) r = lnv_uival_copy_in_(ui, &vf, out_val);
+    if (r != LNV_OK) {
+        lnv_uifx_anim_free_(ui, fx);
+        return r;
+    }
+    *out = fx;
+    return LNV_OK;
+}
+
+void lnv_uifx_anim_free_(LnvUi *ui, LnvUiFxAnim_ *fx)
+{
+    if (fx == NULL) return;
+    lnv_uival_free_(ui, &fx->from);
+    lnv_uival_free_(ui, &fx->to);
+    lnv_free(ui->alloc, fx, sizeof(*fx), LNV_ALIGNOF(LnvUiFxAnim_));
+}
+
+/* `t` may lie outside of 0..1 (an easing that overshoots). The result is always a value that could have been set. */
+static float lnv_uifx_mix_(float a, float b, float t)
+{
+    double v = (double)a + ((double)b - (double)a) * (double)t;
+    if (v > (double)FLT_MAX) return FLT_MAX;
+    return v < -(double)FLT_MAX ? -FLT_MAX : (float)v;
+}
+
+static float lnv_uifx_mix_size_(float a, float b, float t)
+{
+    float v = lnv_uifx_mix_(a, b, t);
+    return v > 0.0f ? v : 0.0f;
+}
+
+static LnvColor8 lnv_uifx_mix_color_(LnvColor8 a, LnvColor8 b, float t)
+{
+    LnvAnimValue va = lnv_anim_value_color8(a), vb = lnv_anim_value_color8(b);
+    if (t == 0.0f) return a;
+    if (t == 1.0f) return b;
+    va = lnv_anim_value_lerp(&va, &vb, t, LNV_ANIM_COLOR_OKLAB);   /* what `Color` properties use */
+    return lnv_color_to_srgb8(va.v.color);
+}
+
+/* `out` holds a copy of `b`: whole numbers, enumerations and flags are those of the end. */
+static void lnv_uifx_mix_filter_(const LnvFilterOp *a, const LnvFilterOp *b, float t, LnvFilterOp *out)
+{
+    uint32_t i;
+    switch (b->kind) {
+    case LNV_FILTER_GAUSSIAN_BLUR:
+        out->u.blur.sigma_x = lnv_uifx_mix_size_(a->u.blur.sigma_x, b->u.blur.sigma_x, t);
+        out->u.blur.sigma_y = lnv_uifx_mix_size_(a->u.blur.sigma_y, b->u.blur.sigma_y, t);
+        break;
+    case LNV_FILTER_DROP_SHADOW:
+    case LNV_FILTER_INNER_SHADOW:
+        out->u.shadow.offset.x = lnv_uifx_mix_(a->u.shadow.offset.x, b->u.shadow.offset.x, t);
+        out->u.shadow.offset.y = lnv_uifx_mix_(a->u.shadow.offset.y, b->u.shadow.offset.y, t);
+        out->u.shadow.sigma = lnv_uifx_mix_size_(a->u.shadow.sigma, b->u.shadow.sigma, t);
+        out->u.shadow.spread = lnv_uifx_mix_(a->u.shadow.spread, b->u.shadow.spread, t);
+        out->u.shadow.intensity = lnv_uifx_mix_size_(a->u.shadow.intensity, b->u.shadow.intensity, t);
+        out->u.shadow.color = lnv_uifx_mix_color_(a->u.shadow.color, b->u.shadow.color, t);
+        break;
+    case LNV_FILTER_COLOR_MATRIX:
+        for (i = 0u; i < 20u; ++i) out->u.matrix.m[i] = lnv_uifx_mix_(a->u.matrix.m[i], b->u.matrix.m[i], t);
+        break;
+    case LNV_FILTER_MORPHOLOGY: {
+        float x = lnv_uifx_mix_(a->u.morphology.radius_x, b->u.morphology.radius_x, t);
+        float y = lnv_uifx_mix_(a->u.morphology.radius_y, b->u.morphology.radius_y, t);
+        if ((x < 0.0f && y > 0.0f) || (x > 0.0f && y < 0.0f)) {   /* no filter grows one way and shrinks the other */
+            if (fabsf(x) < fabsf(y)) x = 0.0f;
+            else y = 0.0f;
+        }
+        out->u.morphology.radius_x = x;
+        out->u.morphology.radius_y = y;
+        break;
+    }
+    case LNV_FILTER_COLOR_LUT: out->u.lut.amount = lnv_uifx_mix_(a->u.lut.amount, b->u.lut.amount, t); break;
+    case LNV_FILTER_OUTLINE:
+        out->u.outline.outer = lnv_uifx_mix_size_(a->u.outline.outer, b->u.outline.outer, t);
+        out->u.outline.inner = lnv_uifx_mix_size_(a->u.outline.inner, b->u.outline.inner, t);
+        out->u.outline.color = lnv_uifx_mix_color_(a->u.outline.color, b->u.outline.color, t);
+        break;
+    case LNV_FILTER_FADE:
+        out->u.fade.from.x = lnv_uifx_mix_(a->u.fade.from.x, b->u.fade.from.x, t);
+        out->u.fade.from.y = lnv_uifx_mix_(a->u.fade.from.y, b->u.fade.from.y, t);
+        out->u.fade.to.x = lnv_uifx_mix_(a->u.fade.to.x, b->u.fade.to.x, t);
+        out->u.fade.to.y = lnv_uifx_mix_(a->u.fade.to.y, b->u.fade.to.y, t);
+        out->u.fade.from_opacity = lnv_uifx_mix_(a->u.fade.from_opacity, b->u.fade.from_opacity, t);
+        out->u.fade.to_opacity = lnv_uifx_mix_(a->u.fade.to_opacity, b->u.fade.to_opacity, t);
+        break;
+    case LNV_FILTER_NOISE:
+        out->u.noise.amount = lnv_uifx_mix_(a->u.noise.amount, b->u.noise.amount, t);
+        out->u.noise.size = lnv_uifx_mix_size_(a->u.noise.size, b->u.noise.size, t);
+        break;
+    default:
+        break;
+    }
+}
+
+void lnv_uifx_anim_step_(const LnvUiFxAnim_ *fx, float t, LnvUiStoredVal_ *val)
+{
+    uint32_t i;
+    if (fx->to.type == LNV_VALUE_SHADOWS) {
+        for (i = 0u; i < fx->to.u.shadows.count; ++i) {
+            const LnvUiShadow *a = &fx->from.u.shadows.items[i], *b = &fx->to.u.shadows.items[i];
+            LnvUiShadow *s = &val->u.shadows.items[i];
+            *s = *b;
+            s->offset.x = lnv_uifx_mix_(a->offset.x, b->offset.x, t);
+            s->offset.y = lnv_uifx_mix_(a->offset.y, b->offset.y, t);
+            s->blur = lnv_uifx_mix_size_(a->blur, b->blur, t);
+            s->spread = lnv_uifx_mix_(a->spread, b->spread, t);
+            s->color = lnv_uifx_mix_color_(a->color, b->color, t);
+        }
+    } else {
+        for (i = 0u; i < fx->to.u.filters.count; ++i) {
+            val->u.filters.items[i] = fx->to.u.filters.items[i];
+            lnv_uifx_mix_filter_(&fx->from.u.filters.items[i], &fx->to.u.filters.items[i], t, &val->u.filters.items[i]);
+        }
+    }
 }
 
 /* ==== Drawing ================================================================================= */

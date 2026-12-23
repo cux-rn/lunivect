@@ -1522,6 +1522,8 @@ LNV_API LnvResult lnv_node_animate(LnvUi *ui, LnvNode node, LnvPropId prop, cons
 /**
  * Shorthand to animate `prop` on `node` from its current effective value to `*to` over `duration_ns` (RFC-0011 §4.4).
  * Uses LNV_ANIM_FILL_NONE so the animation layer clears on completion unless `desc` overrides via lnv_node_animate.
+ * Shadows and Filters work here but not in lnv_node_animate: they go from one list to the other as RFC-0029 §6.4.5
+ * says, the value of the animation itself is how far they are, 0 to 1.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Animation is owned by the UI's driver and cancelled when `node` is destroyed.
  * @thread owner-thread
