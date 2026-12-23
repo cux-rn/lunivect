@@ -248,6 +248,7 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
     }
 
     if (hooks != NULL && hooks->post_draw != NULL) hooks->post_draw(ui, n, canvas, local_r);
+    if (hooks != NULL && hooks->scroll_bars != NULL) lnv_uisb_draw_(ui, n, canvas);
 
     while (pushes > 0u) {
         lnv_canvas_pop(canvas);

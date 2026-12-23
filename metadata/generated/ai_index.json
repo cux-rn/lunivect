@@ -176,6 +176,17 @@
       ]
     },
     {
+      "name": "CommandPalette",
+      "id": 44,
+      "base": "Control",
+      "abstract": false,
+      "category": "advanced",
+      "content": "multiple",
+      "summary": "Command palette overlay with multi-field fuzzy matching and async query cancellation.",
+      "properties": [],
+      "events": []
+    },
+    {
       "name": "Dialog",
       "id": 27,
       "base": "Control",
@@ -293,6 +304,7 @@
         "selectionMode",
         "scrollOffset",
         "scrollBarVisibility",
+        "scrollBarStyle",
         "smoothScroll"
       ],
       "events": [
@@ -376,6 +388,8 @@
         "nameColumnRatio",
         "rowHeight",
         "scrollOffset",
+        "scrollBarVisibility",
+        "scrollBarStyle",
         "smoothScroll"
       ],
       "events": [
@@ -453,6 +467,7 @@
         "scrollX",
         "scrollY",
         "scrollOffset",
+        "scrollBarStyle",
         "smoothScroll"
       ],
       "events": [
@@ -598,6 +613,7 @@
         "selectionMode",
         "scrollOffset",
         "scrollBarVisibility",
+        "scrollBarStyle",
         "smoothScroll"
       ],
       "events": [
@@ -646,6 +662,8 @@
         "acceptTab",
         "minLines",
         "maxVisibleLines",
+        "scrollBarVisibility",
+        "scrollBarStyle",
         "smoothScroll"
       ],
       "events": [
@@ -735,6 +753,7 @@
         "selectionMode",
         "scrollOffset",
         "scrollBarVisibility",
+        "scrollBarStyle",
         "smoothScroll"
       ],
       "events": [

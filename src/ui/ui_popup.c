@@ -191,7 +191,12 @@ void lnv_uipop_layout_all_(LnvUi *ui)
             break;
         case LNV_POPUP_CENTER:
             x = anchor_r.x + (anchor_r.w - pw) * 0.5f + pe->offset.x;
-            y = anchor_r.y + (anchor_r.h - ph) * 0.5f + pe->offset.y;
+            if (cn->widget_id == LNV_WIDGET_COMMAND_PALETTE) {
+                /* rv430 B4 (RFC-0028 §5.2): fixed top edge at max(24 DIP, 12% of viewport height). */
+                y = anchor_r.y + fmaxf(24.0f, floorf(anchor_r.h * 0.12f)) + pe->offset.y;
+            } else {
+                y = anchor_r.y + (anchor_r.h - ph) * 0.5f + pe->offset.y;
+            }
             break;
         case LNV_POPUP_POINTER:
         default:

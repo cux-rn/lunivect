@@ -1,10 +1,12 @@
 /*
- * Lunivect UI tests: how content moves when the wheel or an animated scroll function sends it (RFC-0037 §3).
+ * Lunivect UI tests: how content moves when the wheel or an animated scroll function sends it, and scrollbars
+ * (RFC-0037 §3 and §4).
  * SPDX-License-Identifier: MIT
  */
 #include "lnv_test.h"
 #include "lunivect/ui.h"
 #include "lunivect/ui_widgets.h"
+#include "ui_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -111,6 +113,8 @@ static bool sc_open_(ScRig_ *g, float content_h)
     LNV_CHECK_OK(lnv_node_set_enum(g->ui, g->view, LNV_PROP_H_ALIGN, 1u));
     LNV_CHECK_OK(lnv_node_set_enum(g->ui, g->view, LNV_PROP_V_ALIGN, 1u));
     LNV_CHECK_OK(lnv_node_set_bool(g->ui, g->view, LNV_PROP_SMOOTH_SCROLL, true));
+    /* Overlay bars ask for frames of their own while they fade. */
+    LNV_CHECK_OK(lnv_node_set_enum(g->ui, g->view, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
     LNV_CHECK_OK(lnv_node_create(g->ui, LNV_WIDGET_COLUMN, &g->content));
     LNV_CHECK_OK(lnv_node_set_length(g->ui, g->content, LNV_PROP_HEIGHT, lnv_length_dp(content_h)));
     LNV_CHECK_OK(lnv_node_append(g->ui, g->view, g->content));
@@ -789,8 +793,38 @@ static void test_list_has_no_gap(void)
         LNV_CHECK(sc_settle_(&l.g, SC_FRAME_60) < 20);
         for (row = 0u; row < 1000u; ++row) end = fmaxf(end, sc_row_top_(&l.g, l.list, row) + k[c].h);
         LNV_CHECK(end >= 300.0f && end < 5000.0f);
+
+        /* As far as it goes: the last row is at the bottom, inside the border. */
+        LNV_CHECK_OK(sc_offset_(&l.g, l.list, 0.0f, 1e6f));
+        LNV_CHECK(sc_settle_(&l.g, SC_FRAME_60) < 20);
+        LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 999u) + k[c].h, 299.0f, 1.1f);
+
+        /* Back by leaps, over rows that have not been measured; the view is full at its start, too. */
+        for (row = 0u; row < 12u; ++row) {
+            uint32_t i;
+            float top = 1e9f;
+            LNV_CHECK_OK(sc_offset_(&l.g, l.list, 0.0f, sc_at_(&l.g, l.list) - 777.0f));
+            LNV_CHECK(sc_settle_(&l.g, SC_FRAME_60) < 20);
+            for (i = 0u; i < 1000u; ++i) {
+                float t = sc_row_top_(&l.g, l.list, i);
+                if (t + k[c].h > 1.5f && t < top) top = t;
+            }
+            LNV_CHECK(top <= 1.5f);
+        }
         sc_list_close_(&l);
     }
+}
+
+/* More rows fit than are laid out at a time. The rest stays empty, but the window comes to rest. */
+static void test_list_of_tiny_rows_rests(void)
+{
+    ScListRig_ l;
+    LNV_REQUIRE(sc_list_open_(&l, 9000u, 32.0f, 1.0f));
+    LNV_CHECK_OK(lnv_node_set_length(l.g.ui, l.list, LNV_PROP_HEIGHT, lnv_length_dp(3000.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(l.g.ui, l.list, LNV_PROP_MIN_HEIGHT, lnv_length_dp(3000.0f)));
+    LNV_CHECK(sc_settle_(&l.g, SC_FRAME_60) < 200);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(l.g.ui, l.list).h, 3000.0f, 0.0f);
+    sc_list_close_(&l);
 }
 
 /* Other data, and the wheel has not come to rest: the new rows are shown from where the list is told to be. */
@@ -1060,6 +1094,706 @@ static void test_list_finds_a_row_of_unknown_height(void)
     sc_close_(&g);
 }
 
+/* ==== Scrollbars ============================================================================= */
+
+static uint32_t sb_button_ = LNV_BUTTON_LEFT;
+static LnvPointerType sb_type_ = LNV_POINTER_MOUSE;
+static uint64_t sb_id_ = 1u;
+static void sb_pointer_(ScRig_ *g, LnvEventType type, float x, float y, LnvKeyMods mods)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.timestamp_ns = g->t;
+    ev.u.pointer.pointer_id = sb_id_;
+    ev.u.pointer.pointer_type = sb_type_;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    ev.u.pointer.mods = mods;
+    ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? LNV_BUTTON_NONE : sb_button_;
+    ev.u.pointer.clicks = 1u;
+    LNV_CHECK_OK(lnv_ui_push_event(g->ui, &ev));
+}
+
+static bool sb_over_view_(const ScRig_ *g, float x, float y)
+{
+    return lnv_node_eq(lnv_ui_hit_test(g->ui, lnv_vec2(x, y)), g->view);
+}
+
+/* How long nothing has to be drawn from now on; -1: a frame is needed at once. */
+static int64_t sb_idle_for_(const ScRig_ *g)
+{
+    int64_t deadline = 0;
+    if (lnv_ui_needs_frame(g->ui, &deadline)) return -1;
+    return deadline == INT64_MAX ? INT64_MAX : deadline - g->t;
+}
+
+/* An overlay bar is not there until it is used, stays for 0.7 s, and leaves nothing behind. */
+static void test_ui_scroll_bar_comes_and_goes(void)
+{
+    ScRig_ g;
+    int n;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(g.ui, g.content).w, SC_VIEW_W, 0.0f);
+    LNV_CHECK(!sb_over_view_(&g, 195.0f, 20.0f)); /* the content is hit */
+    LNV_CHECK(sb_idle_for_(&g) == INT64_MAX);
+
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 50.0f, 50.0f, 0u);
+    for (n = 0; n < 20 && (sc_frame_(&g, SC_FRAME_60), sb_idle_for_(&g) < 0); n++) continue;
+    LNV_CHECK(n >= 4 && n <= 8); /* 0.1 s */
+    LNV_CHECK(sb_over_view_(&g, 195.0f, 20.0f));
+    LNV_CHECK(sb_over_view_(&g, 189.0f, 190.0f));
+    LNV_CHECK(!sb_over_view_(&g, 187.0f, 20.0f));
+    LNV_CHECK(sb_idle_for_(&g) > 500000000LL && sb_idle_for_(&g) <= 700000000LL);
+
+    /* Moving on: it stays, and a pointer that only moves costs no frames. */
+    sc_frame_(&g, 500000000LL);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 60.0f, 50.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sb_idle_for_(&g) > 690000000LL && sb_idle_for_(&g) <= 700000000LL);
+
+    /* At the bar it does not go away. */
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 195.0f, 50.0f, 0u);
+    for (n = 0; n < 20 && (sc_frame_(&g, SC_FRAME_60), sb_idle_for_(&g) < 0); n++) continue;
+    LNV_CHECK(n < 20);
+    LNV_CHECK(sb_idle_for_(&g) == INT64_MAX);
+    sc_frame_(&g, 5000000000LL);
+    LNV_CHECK(sb_over_view_(&g, 195.0f, 20.0f));
+
+    /* Out of the view: 0.7 s, then a quarter of a second to fade. */
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 300.0f, 50.0f, 0u);
+    for (n = 0; n < 20 && (sc_frame_(&g, SC_FRAME_60), sb_idle_for_(&g) < 0); n++) continue;
+    LNV_CHECK(n < 20);
+    LNV_CHECK(sb_idle_for_(&g) > 0 && sb_idle_for_(&g) <= 700000000LL);
+    sc_frame_(&g, sb_idle_for_(&g));
+    for (n = 0; n < 40 && (sc_frame_(&g, SC_FRAME_60), sb_idle_for_(&g) < 0); n++) continue;
+    LNV_CHECK(n >= 10 && n <= 18);
+    LNV_CHECK(!sb_over_view_(&g, 195.0f, 20.0f));
+    LNV_CHECK(sb_idle_for_(&g) == INT64_MAX);
+
+    /* Scrolling shows it as well; so does an app that sets the offset. */
+    sc_wheel_(&g, -1.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sb_over_view_(&g, 195.0f, 20.0f));
+    (void)sc_settle_(&g, SC_FRAME_60);
+    sc_frame_(&g, 2000000000LL);
+    sc_frame_(&g, 2000000000LL);
+    LNV_CHECK(!sb_over_view_(&g, 195.0f, 20.0f));
+    {
+        LnvValue v;
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_POINT;
+        v.u.vec2 = lnv_vec2(0.0f, 300.0f);
+        LNV_CHECK_OK(lnv_node_set(g.ui, g.view, LNV_PROP_SCROLL_OFFSET, &v));
+    }
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sb_over_view_(&g, 195.0f, 20.0f));
+    lnv_node_destroy(g.ui, g.view);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sb_idle_for_(&g) == INT64_MAX); /* no frames for a bar that is gone */
+    sc_close_(&g);
+}
+
+/* The thumb follows the pointer; the track pages towards it, and stops there. */
+static void test_ui_scroll_bar_drag_and_page(void)
+{
+    ScRig_ g;
+    float at, was;
+    int i;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f)); /* 800 to go; a thumb of 40 on a track of 200 */
+    LNV_CHECK_NEAR(lnv_node_window_bounds(g.ui, g.content).w, SC_VIEW_W - 8.0f, 0.0f); /* the bar has its own room */
+    LNV_CHECK(sb_over_view_(&g, 196.0f, 100.0f));
+
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 10.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 50.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 200.0f, 0.5f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 350.0f, 280.0f, 0u); /* beyond the end, and outside */
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 800.0f, 0.0f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 30.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 30.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 150.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 100.0f, 0.5f);
+
+    /* A short click: one page, which is a little less than what is visible, and it glides. */
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 150.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 150.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    at = sc_at_(&g, g.view);
+    LNV_CHECK(at > 100.0f && at < 200.0f);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 280.0f, 0.5f);
+
+    /* Held: nothing more for 0.4 s, then on until the thumb (at 640: 160 to 200) is below the pointer. */
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 165.0f, 0u);
+    for (i = 0; i < 20; i++) sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 460.0f, 1.0f);
+    for (i = 0; i < 60; i++) sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 640.0f, 0.5f);
+    was = sc_at_(&g, g.view);
+    for (i = 0; i < 60; i++) sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), was, 0.0f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 199.0f, 0u); /* on, as the button is still down */
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), was, 0.0f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 199.0f, 0u);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK(sb_idle_for_(&g) == INT64_MAX);
+
+    /* Back, and with Shift straight to the pointer, where the thumb is then held. */
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 100.0f, LNV_MOD_SHIFT);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 400.0f, 0.5f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 80.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 300.0f, 0.5f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 80.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 2.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 2.0f, 0u);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 120.0f, 0.5f);
+
+    /* A handler destroys the view while its thumb is dragged; so does something else. */
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 40.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    g.act = 2;
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 90.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(!lnv_node_is_valid(g.ui, g.view));
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 90.0f, 0u);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK(sb_idle_for_(&g) == INT64_MAX);
+    sc_close_(&g);
+
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 150.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    lnv_node_destroy(g.ui, g.view);
+    for (i = 0; i < 60; i++) sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sb_idle_for_(&g) == INT64_MAX);
+    sc_close_(&g);
+
+    LNV_REQUIRE(sc_open_(&g, 100000.0f));
+    /* The thumb is never smaller than 24, or nobody could take it: half of the 176 that are left is half of the way. */
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 20.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 108.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 49900.0f, 1.0f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 20.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 20.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 0.0f, 0.0f);
+
+    /* Only the left button. */
+    sb_button_ = LNV_BUTTON_RIGHT;
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 150.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 150.0f, 0u);
+    sb_button_ = LNV_BUTTON_LEFT;
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 0.0f, 0.0f);
+
+    /* Held for 1.3 s: a page at once, and after 0.4 s one every 0.08 s. */
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 150.0f, 0u);
+    for (i = 0; i < 80; i++) sc_frame_(&g, SC_FRAME_60);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 150.0f, 0u);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK(sc_at_(&g, g.view) >= 9.0f * 180.0f && sc_at_(&g, g.view) <= 13.0f * 180.0f);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 0.0f), false));
+    sc_frame_(&g, SC_FRAME_60);
+
+    /* The thumb is taken while the wheel still moves the content: it is held where it is. */
+    sc_wheel_(&g, -9.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    sc_frame_(&g, SC_FRAME_60);
+    at = sc_at_(&g, g.view);
+    LNV_CHECK(at > 0.0f && at < 150.0f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 10.0f, 0u);
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), at, 0.0f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 10.0f, 0u);
+
+    /* Taken out of the tree with the button down: it does not page on by itself. */
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 150.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_OK(lnv_node_detach(g.ui, g.view));
+    LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), g.view));
+    (void)sc_settle_(&g, SC_FRAME_60);
+    at = sc_at_(&g, g.view);
+    for (i = 0; i < 60; i++) sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), at, 0.0f);
+    sc_close_(&g);
+}
+
+/* Both bars, each with room of its own: the one for x is needed only because of the one for y. */
+static void test_ui_scroll_bar_both_axes(void)
+{
+    ScRig_ g;
+    LnvRect b;
+    LNV_REQUIRE(sc_open_(&g, 400.0f));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_X, LNV_PROP_SCROLL_X_AUTO));
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_WIDTH, lnv_length_dp(196.0f)));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sb_over_view_(&g, 196.0f, 100.0f));
+    LNV_CHECK(sb_over_view_(&g, 100.0f, 196.0f));
+    b = lnv_node_window_bounds(g.ui, g.content);
+    LNV_CHECK_NEAR(b.w, 196.0f, 0.0f);
+    /* To the ends: the last row and column are beside the bars, not under them. */
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 10.0f, 196.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 199.0f, 196.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 199.0f, 196.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 10.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 199.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 199.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    b = lnv_node_window_bounds(g.ui, g.content);
+    LNV_CHECK_NEAR(b.x + b.w, 192.0f, 0.01f);
+    LNV_CHECK_NEAR(b.y + b.h, 192.0f, 0.01f);
+
+    /* No bars when everything fits; `always` keeps the one it is set for. */
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(!sb_over_view_(&g, 196.0f, 100.0f));
+    LNV_CHECK(!sb_over_view_(&g, 100.0f, 196.0f));
+    LNV_CHECK_OK(lnv_node_clear(g.ui, g.content, LNV_PROP_WIDTH));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_X, LNV_PROP_SCROLL_X_NONE));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_Y, LNV_PROP_SCROLL_Y_ALWAYS));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sb_over_view_(&g, 196.0f, 100.0f));
+    LNV_CHECK(!sb_over_view_(&g, 100.0f, 196.0f));
+    LNV_CHECK_NEAR(lnv_node_window_bounds(g.ui, g.content).w, 192.0f, 0.0f);
+    sc_close_(&g);
+}
+
+/* The view is under the pointer in its padding as well, so ask for the bar itself. */
+static bool sb_on_bar_(const ScRig_ *g, float x, float y)
+{
+    return lnv_uisb_hit_(g->ui, lnv_ui_get_node_(g->ui, g->view), lnv_vec2(x, y));
+}
+
+/* With padding, bars above the content are at the border, not at the edge of the content. */
+static void test_ui_scroll_bar_in_the_padding(void)
+{
+    ScRig_ g;
+    LnvValue v;
+    int i;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_THICKNESS;
+    v.u.thickness = lnv_thickness(20.0f, 20.0f, 20.0f, 20.0f);
+    LNV_CHECK_OK(lnv_node_set(g.ui, g.view, LNV_PROP_PADDING, &v));
+    v.u.thickness = lnv_thickness(2.0f, 2.0f, 2.0f, 2.0f);
+    LNV_CHECK_OK(lnv_node_set(g.ui, g.view, LNV_PROP_BORDER_THICKNESS, &v));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+    sc_frame_(&g, SC_FRAME_60);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 100.0f, 100.0f, 0u); /* the bar appears */
+    for (i = 0; i < 20; i++) sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sb_on_bar_(&g, 196.0f, 100.0f));
+    LNV_CHECK(!sb_on_bar_(&g, 172.0f, 100.0f));
+    LNV_CHECK_NEAR(lnv_node_window_bounds(g.ui, g.content).w, 156.0f, 0.0f);
+    v.u.thickness = lnv_thickness_all(10.0f); /* and not on the border */
+    LNV_CHECK_OK(lnv_node_set(g.ui, g.view, LNV_PROP_BORDER_THICKNESS, &v));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(!sb_on_bar_(&g, 196.0f, 100.0f));
+    LNV_CHECK(sb_on_bar_(&g, 186.0f, 100.0f));
+    v.u.thickness = lnv_thickness_all(2.0f);
+    LNV_CHECK_OK(lnv_node_set(g.ui, g.view, LNV_PROP_BORDER_THICKNESS, &v));
+    /* A bar with room of its own is beside the content. */
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sb_on_bar_(&g, 174.0f, 100.0f));
+    LNV_CHECK_NEAR(lnv_node_window_bounds(g.ui, g.content).w, 148.0f, 0.0f);
+    sc_close_(&g);
+}
+
+static void sb_count_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    ++*(uint32_t *)user;
+}
+
+/* What else may happen while a thumb is dragged. */
+static void test_ui_scroll_bar_drag_goes_on(void)
+{
+    ScRig_ g;
+    uint32_t clicks = 0u;
+    int i;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_CHECK_OK(lnv_node_on(g.ui, lnv_ui_root(g.ui), LNV_UI_EVENT_CLICK, 0u, sb_count_, &clicks, NULL));
+    LNV_CHECK_OK(lnv_node_on(g.ui, lnv_ui_root(g.ui), LNV_UI_EVENT_DRAG_START, 0u, sb_count_, &clicks, NULL));
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 10.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 100.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 90.0f / 160.0f * 800.0f, 0.5f);
+    LNV_CHECK((lnv_node_states(g.ui, g.view) & LNV_STATE_PRESSED) == 0u);
+
+    /* Another button. */
+    sb_button_ = LNV_BUTTON_RIGHT;
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 100.0f, 100.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 100.0f, 100.0f, 0u);
+    sb_button_ = LNV_BUTTON_LEFT;
+    sc_frame_(&g, SC_FRAME_60);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 50.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 200.0f, 0.5f);
+
+    /* More content: the thumb is smaller, and still under the pointer; the end is where the track ends. */
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_HEIGHT, lnv_length_dp(2000.0f)));
+    sc_frame_(&g, SC_FRAME_60);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 98.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 900.0f, 0.5f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 190.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 1800.0f, 0.0f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 190.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_EQ_U64(clicks, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 100.0f, 100.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 100.0f, 100.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_EQ_U64(clicks, 1u);
+
+    /* Let go beside the bar: it does not wait for the pointer to move before it fades. */
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 100.0f, 100.0f, 0u);
+    for (i = 0; i < 20; i++) sc_frame_(&g, SC_FRAME_60);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 190.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 190.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 100.0f, 150.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sc_at_(&g, g.view) < 1500.0f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 100.0f, 150.0f, 0u);
+    for (i = 0; i < 120; i++) sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sb_idle_for_(&g) == INT64_MAX);
+    LNV_CHECK(!sb_over_view_(&g, 196.0f, 190.0f));
+    sc_close_(&g);
+}
+
+/* The thumb is taken near its end, and then becomes shorter than what was above the pointer. */
+static void test_ui_scroll_bar_thumb_gets_short(void)
+{
+    static const float heights[3] = {400.0f, 3000.0f, 30000.0f};
+    int i;
+    for (i = 0; i < 3; i++) {
+        ScRig_ g;
+        LNV_REQUIRE(sc_open_(&g, 300.0f));
+        sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 128.0f, 0u);
+        sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 129.0f, 0u);
+        sc_frame_(&g, SC_FRAME_60);
+        LNV_CHECK(sc_at_(&g, g.view) < 5.0f);
+        LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_HEIGHT, lnv_length_dp(heights[i])));
+        sc_frame_(&g, SC_FRAME_60);
+        sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 200.0f, 0u);
+        sc_frame_(&g, SC_FRAME_60);
+        LNV_CHECK_NEAR(sc_at_(&g, g.view), heights[i] - 200.0f, 0.0f);
+        sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 200.0f, 0u);
+        sc_close_(&g);
+    }
+}
+
+/* Whatever presses on a bar, and also where two of them meet: no click, no long press, nothing that looks pressed. */
+static void test_ui_scroll_bar_takes_every_press(void)
+{
+    static const uint32_t buttons[3] = {LNV_BUTTON_LEFT, LNV_BUTTON_RIGHT, LNV_BUTTON_MIDDLE};
+    ScRig_ g;
+    uint32_t clicks = 0u;
+    int i;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_X, LNV_PROP_SCROLL_X_AUTO));
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_WIDTH, lnv_length_dp(900.0f)));
+    LNV_CHECK_OK(lnv_node_on(g.ui, lnv_ui_root(g.ui), LNV_UI_EVENT_CLICK, 0u, sb_count_, &clicks, NULL));
+    LNV_CHECK_OK(lnv_node_on(g.ui, lnv_ui_root(g.ui), LNV_UI_EVENT_LONG_PRESS, 0u, sb_count_, &clicks, NULL));
+    sc_frame_(&g, SC_FRAME_60);
+    for (i = 0; i < 6; i++) {
+        float y = i < 3 ? 150.0f : 196.0f; /* the bar at the right, the corner */
+        sb_button_ = buttons[i % 3];
+        sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, y, 0u);
+        LNV_CHECK_OK(lnv_ui_update(g.ui));
+        LNV_CHECK((lnv_node_states(g.ui, g.view) & LNV_STATE_PRESSED) == 0u);
+        LNV_CHECK((lnv_node_states(g.ui, lnv_ui_root(g.ui)) & LNV_STATE_PRESSED) == 0u);
+        sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, y, 0u);
+        (void)sc_settle_(&g, SC_FRAME_60);
+    }
+    sb_button_ = LNV_BUTTON_LEFT;
+
+    /* A finger on the bar that the mouse drags. */
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 30.0f, 0u);
+    sb_type_ = LNV_POINTER_TOUCH;
+    sb_id_ = 7u;
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 150.0f, 0u);
+    for (i = 0; i < 90; i++) sc_frame_(&g, SC_FRAME_60);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 150.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 150.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 150.0f, 0u);
+    sb_type_ = LNV_POINTER_MOUSE;
+    sb_id_ = 1u;
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 30.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_EQ_U64(clicks, 0u);
+    sc_close_(&g);
+}
+
+/* The button was let go where nobody told us: the next press is one like any other. */
+static void test_ui_scroll_bar_missed_release(void)
+{
+    ScRig_ g;
+    uint32_t clicks = 0u;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_CHECK_OK(lnv_node_on(g.ui, g.content, LNV_UI_EVENT_CLICK, 0u, sb_count_, &clicks, NULL));
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 10.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 50.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 200.0f, 0.5f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 100.0f, 100.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 100.0f, 100.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_EQ_U64(clicks, 1u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 150.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 200.0f, 0.5f);
+
+    /* Also when it is on the bar again: the thumb is held where it is taken now. */
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 50.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 70.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 110.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 400.0f, 0.5f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 110.0f, 0u);
+    sc_close_(&g);
+}
+
+/* A pen hovers as a mouse does. A finger does not, and leaves nothing behind. */
+static void test_ui_scroll_bar_pen_and_finger(void)
+{
+    ScRig_ g;
+    int i;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+    sc_frame_(&g, SC_FRAME_60);
+    sb_type_ = LNV_POINTER_PEN;
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 100.0f, 100.0f, 0u);
+    for (i = 0; i < 20; i++) sc_frame_(&g, SC_FRAME_60);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 100.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_EQ_U64(g.ui->bar_hover.id, g.view.id);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 100.0f, 100.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_EQ_U64(g.ui->bar_hover.id, 0u);
+
+    sb_type_ = LNV_POINTER_TOUCH;
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 10.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 60.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sc_at_(&g, g.view) > 100.0f);
+    LNV_CHECK_EQ_U64(g.ui->bar_hover.id, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 60.0f, 0u);
+    sb_type_ = LNV_POINTER_MOUSE;
+    for (i = 0; i < 120; i++) sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_EQ_U64(g.ui->bar_hover.id, 0u);
+    LNV_CHECK(sb_idle_for_(&g) == INT64_MAX);
+    LNV_CHECK(!sb_over_view_(&g, 196.0f, 60.0f));
+    sc_close_(&g);
+}
+
+/* A view as wide as the page, whose bar is where the bar of the page is. */
+static void test_ui_scroll_bar_inside_a_page(void)
+{
+    uint32_t turn;
+    for (turn = 0u; turn < 4u; ++turn) {
+        uint32_t style = (turn & 1u) != 0u ? LNV_PROP_SCROLL_BAR_STYLE_OVERLAY : LNV_PROP_SCROLL_BAR_STYLE_CLASSIC;
+        ScRig_ g;
+        LnvNode inner = {0u}, rows = {0u};
+        int i;
+        LNV_REQUIRE(sc_open_(&g, 1000.0f));
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+        LNV_REQUIRE(lnv_node_create(g.ui, LNV_WIDGET_SCROLL_VIEW, &inner) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(g.ui, LNV_WIDGET_COLUMN, &rows) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(g.ui, inner, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, inner, LNV_PROP_SCROLL_BAR_STYLE, style));
+        if (turn >= 2u) { /* children with a zIndex are asked in another way */
+            LNV_CHECK_OK(lnv_node_set_int(g.ui, inner, LNV_PROP_Z_INDEX, 1));
+            LNV_CHECK_OK(lnv_node_set_int(g.ui, g.content, LNV_PROP_Z_INDEX, 1));
+        }
+        LNV_CHECK_OK(lnv_node_set_length(g.ui, rows, LNV_PROP_HEIGHT, lnv_length_dp(400.0f)));
+        LNV_CHECK_OK(lnv_node_append(g.ui, inner, rows));
+        LNV_CHECK_OK(lnv_node_append(g.ui, g.content, inner));
+        sc_frame_(&g, SC_FRAME_60);
+        sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 100.0f, 50.0f, 0u);
+        for (i = 0; i < 20; i++) sc_frame_(&g, SC_FRAME_60);
+        LNV_CHECK(lnv_node_eq(lnv_ui_hit_test(g.ui, lnv_vec2(196.0f, 50.0f)), inner));
+        LNV_CHECK(!sb_over_view_(&g, 196.0f, 150.0f)); /* the bar of the page would cover that of the view */
+
+        /* It can be dragged, and only it is wide then. */
+        sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 10.0f, 0u);
+        sc_frame_(&g, SC_FRAME_60);
+        LNV_CHECK_EQ_U64(g.ui->bar_hover.id, inner.id);
+        sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 10.0f, 0u);
+        sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 40.0f, 0u);
+        sc_frame_(&g, SC_FRAME_60);
+        LNV_CHECK(sc_at_(&g, inner) > 100.0f);
+        LNV_CHECK_NEAR(sc_at_(&g, g.view), 0.0f, 0.0f);
+        sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 40.0f, 0u);
+
+        sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 190.0f, 150.0f, 0u);
+        for (i = 0; i < 20; i++) sc_frame_(&g, SC_FRAME_60);
+        sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 150.0f, 0u);
+        sc_frame_(&g, SC_FRAME_60);
+        LNV_CHECK_EQ_U64(g.ui->bar_hover.id, g.view.id);
+        sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 150.0f, 0u);
+        sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 150.0f, 0u);
+        (void)sc_settle_(&g, SC_FRAME_60);
+        LNV_CHECK_NEAR(sc_at_(&g, g.view), 180.0f, 0.5f);
+
+        /* The page has just been scrolled, so that both bars are there: that of the view is the one that is hit. */
+        LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 0.0f), false));
+        sc_frame_(&g, SC_FRAME_60);
+        sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 100.0f, 50.0f, 0u);
+        for (i = 0; i < 10; i++) sc_frame_(&g, SC_FRAME_60);
+        LNV_CHECK(sb_over_view_(&g, 196.0f, 150.0f));
+        LNV_CHECK(lnv_node_eq(lnv_ui_hit_test(g.ui, lnv_vec2(196.0f, 50.0f)), inner));
+        sc_close_(&g);
+    }
+}
+
+/* What is brought into view is beside the bars, not under them. A second finger does not take a bar that is dragged. */
+static void test_ui_scroll_bar_into_view(void)
+{
+    ScRig_ g;
+    LnvNode spot = {0u};
+    LnvValue v;
+    LnvRect b;
+    LnvEvent ev;
+    float at;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_X, LNV_PROP_SCROLL_X_AUTO));
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_WIDTH, lnv_length_dp(900.0f)));
+    LNV_REQUIRE(lnv_node_create(g.ui, LNV_WIDGET_COLUMN, &spot) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, spot, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, spot, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_THICKNESS;
+    v.u.thickness = lnv_thickness(500.0f, 600.0f, 0.0f, 0.0f);
+    LNV_CHECK_OK(lnv_node_set(g.ui, spot, LNV_PROP_MARGIN, &v));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, spot, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_append(g.ui, g.content, spot));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_OK(lnv_node_scroll_into_view(g.ui, spot, false));
+    (void)sc_settle_(&g, SC_FRAME_60);
+    b = lnv_node_window_bounds(g.ui, spot);
+    LNV_CHECK(b.x >= -0.5f && b.x + b.w <= 192.5f && b.y >= -0.5f && b.y + b.h <= 192.5f);
+
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 0.0f), false));
+    sc_frame_(&g, SC_FRAME_60);
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 10.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 50.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    at = sc_at_(&g, g.view);
+    LNV_CHECK(at > 50.0f);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = g.t;
+    ev.u.pointer.pointer_id = 7u;
+    ev.u.pointer.pointer_type = LNV_POINTER_TOUCH;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.x = 196.0f;
+    ev.u.pointer.y = 150.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+    sc_frame_(&g, SC_FRAME_60);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 30.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), at * 0.5f, 1.0f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 30.0f, 0u);
+    sc_close_(&g);
+}
+
+/* `always` for one axis is not `always` for the other; a view that is disabled lets its bar go. */
+static void test_ui_scroll_bar_always_and_disabled(void)
+{
+    ScRig_ g;
+    float at;
+    int i;
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_X, LNV_PROP_SCROLL_X_AUTO));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_Y, LNV_PROP_SCROLL_Y_ALWAYS));
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_WIDTH, lnv_length_dp(600.0f)));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sb_over_view_(&g, 196.0f, 100.0f));
+    LNV_CHECK(!sb_over_view_(&g, 100.0f, 196.0f));
+
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 10.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 10.0f, 0u);
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 60.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    at = sc_at_(&g, g.view);
+    LNV_CHECK(at > 100.0f);
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, lnv_ui_root(g.ui), LNV_PROP_ENABLED, false));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_EQ_U64(g.ui->bar_drag.node.id, 0u);
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, lnv_ui_root(g.ui), LNV_PROP_ENABLED, true));
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 120.0f, 0u);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), at, 0.0f);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 100.0f, 120.0f, 0u);
+    for (i = 0; i < 120; i++) sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(sb_idle_for_(&g) == INT64_MAX);
+    sc_close_(&g);
+}
+
+/* A class derived from ScrollView keeps its own state, and its content is laid out. */
+static void test_ui_scroll_derived_class(void)
+{
+    ScRig_ g;
+    LnvWidgetClassDesc d;
+    LnvWidgetClassId id = 0u;
+    LnvNode view = {0u}, child = {0u};
+    LnvSemanticInfo si;
+    LnvValue v;
+    void *state = NULL;
+    static const unsigned char want[4] = {0xA5u, 0xA5u, 0xA5u, 0xA5u};
+    LNV_REQUIRE(sc_open_(&g, 100.0f));
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.name = "TestPanel";
+    d.base = "ScrollView";
+    d.content = LNV_CONTENT_SINGLE;
+    d.state_size = 4u;
+    d.state_align = 4u;
+    LNV_REQUIRE(lnv_ui_register_widget(g.ui, &d, &id) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(g.ui, id, &view) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(g.ui, LNV_WIDGET_COLUMN, &child) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, child, LNV_PROP_HEIGHT, lnv_length_dp(500.0f)));
+    LNV_CHECK_OK(lnv_node_append(g.ui, view, child));
+    LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), view));
+    LNV_CHECK_OK(lnv_node_widget_state(g.ui, view, id, &state));
+    LNV_REQUIRE(state != NULL);
+    memcpy(state, want, sizeof(want));
+    sc_frame_(&g, SC_FRAME_60);
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK(memcmp(state, want, sizeof(want)) == 0);
+    si = lnv_semantic_info_init(); /* reads what is in the state of a ScrollView */
+    LNV_CHECK_OK(lnv_ui_semantic_info(g.ui, lnv_semantic_id_node(view), &si));
+    LNV_CHECK((si.base.actions & LNV_SEM_ACTION_SCROLL) == 0u);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_POINT;
+    v.u.vec2 = lnv_vec2(-1.0f, 50.0f);
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(g.ui, lnv_semantic_id_node(view), LNV_SEM_ACTION_SCROLL, &v), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(g.ui, child).h, 500.0f, 0.0f);
+    LNV_CHECK(lnv_node_window_bounds(g.ui, child).w > 0.0f);
+    sc_close_(&g);
+}
+
 LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.wheel_glides", test_wheel_glides},
     {"ui.scroll.same_path_at_60_and_144_hz", test_same_path_at_60_and_144_hz},
@@ -1076,6 +1810,7 @@ LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.list_arrives_at_smaller_rows", test_list_arrives_at_smaller_rows},
     {"ui.scroll.list_handler_at_the_end", test_list_handler_at_the_end},
     {"ui.scroll.list_has_no_gap", test_list_has_no_gap},
+    {"ui.scroll.list_of_tiny_rows_rests", test_list_of_tiny_rows_rests},
     {"ui.scroll.new_model_stops_the_motion", test_new_model_stops_the_motion},
     {"ui.scroll.diagonal_wheel", test_diagonal_wheel},
     {"ui.scroll.horizontal_list_page", test_horizontal_list_page},
@@ -1083,5 +1818,18 @@ LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.list_offset_after_a_key", test_list_offset_after_a_key},
     {"ui.scroll.before_the_first_layout", test_scroll_before_the_first_layout},
     {"ui.scroll.into_view_ends_the_glide", test_into_view_ends_the_glide},
+    {"ui.scroll.bar_comes_and_goes", test_ui_scroll_bar_comes_and_goes},
+    {"ui.scroll.bar_drag_and_page", test_ui_scroll_bar_drag_and_page},
+    {"ui.scroll.bar_both_axes", test_ui_scroll_bar_both_axes},
+    {"ui.scroll.bar_in_the_padding", test_ui_scroll_bar_in_the_padding},
+    {"ui.scroll.bar_drag_goes_on", test_ui_scroll_bar_drag_goes_on},
+    {"ui.scroll.bar_thumb_gets_short", test_ui_scroll_bar_thumb_gets_short},
+    {"ui.scroll.bar_takes_every_press", test_ui_scroll_bar_takes_every_press},
+    {"ui.scroll.bar_missed_release", test_ui_scroll_bar_missed_release},
+    {"ui.scroll.bar_pen_and_finger", test_ui_scroll_bar_pen_and_finger},
+    {"ui.scroll.bar_inside_a_page", test_ui_scroll_bar_inside_a_page},
+    {"ui.scroll.bar_into_view", test_ui_scroll_bar_into_view},
+    {"ui.scroll.bar_always_and_disabled", test_ui_scroll_bar_always_and_disabled},
+    {"ui.scroll.derived_class", test_ui_scroll_derived_class},
 };
 LNV_TEST_SUITE_COUNT(ui_scroll);
