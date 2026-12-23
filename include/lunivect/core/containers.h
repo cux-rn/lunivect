@@ -116,7 +116,14 @@ LNV_INLINE void *lnv_vec_at(const LnvVec *v, size_t index)
     LNV_ASSERT(index < v->count);
     return (unsigned char *)v->data + index * v->elem_size;
 }
-#define LNV_VEC_AT(vec, T, index) ((T *)lnv_vec_at((vec), (index)))
+/* For LNV_VEC_AT: debug builds check that the element type is as large as the one the array was made for. */
+LNV_INLINE void *lnv_vec_at_sized_(const LnvVec *v, size_t index, size_t elem_size)
+{
+    LNV_ASSERT(elem_size == v->elem_size);
+    LNV_UNUSED(elem_size);
+    return lnv_vec_at(v, index);
+}
+#define LNV_VEC_AT(vec, T, index) ((T *)lnv_vec_at_sized_((vec), (index), sizeof(T)))
 
 /* ---- Hash map: uint64 -> uint64 (Robin Hood, backward-shift deletion) ----------- */
 typedef struct LnvHashMapU64 {

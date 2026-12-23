@@ -1286,9 +1286,14 @@ typedef struct LnvLayoutPrepProp_ {
     bool                is_binding;
     bool                is_onetime;
     bool                unchanged;
-    bool                needs_reconv;
     bool                clear_prop;
     LnvValue            val;
+    char               *tr_owned;
+    size_t              tr_owned_cap;
+    LnvGradientStop    *stops_owned;
+    uint32_t            stops_owned_count;
+    LnvGridTrack       *tracks_owned;
+    uint32_t            tracks_owned_count;
     LnvLayoutBindSlot_ *slot;
 } LnvLayoutPrepProp_;
 
@@ -1625,9 +1630,39 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                     }
                     if (val.type == LNV_VALUE_NONE) {
                         prep[i].clear_prop = true;
-                    } else if (sv->kind == LNVL_VALP_BRUSH || sv->kind == LNVL_VALP_TRACKS ||
-                               sv->kind == LNVL_VALP_TR) {
-                        prep[i].needs_reconv = true;
+                    } else if (sv->kind == LNVL_VALP_TR && val.type == LNV_VALUE_STRING) {
+                        size_t tlen = val.u.str.len;
+                        char *copy = (char *)lnv_alloc(inst->alloc, tlen + 1u, 1u);
+                        if (copy == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto prep_fail; }
+                        if (tlen > 0u && val.u.str.ptr != NULL) memcpy(copy, val.u.str.ptr, tlen);
+                        copy[tlen] = '\0';
+                        prep[i].tr_owned = copy;
+                        prep[i].tr_owned_cap = tlen + 1u;
+                        val.u.str.ptr = copy;
+                        prep[i].val = val;
+                    } else if (sv->kind == LNVL_VALP_BRUSH && val.type == LNV_VALUE_BRUSH &&
+                               val.u.brush.kind != LNV_PAINT_SOLID && val.u.brush.stop_count > 0u &&
+                               val.u.brush.stops != NULL) {
+                        uint32_t sc = val.u.brush.stop_count;
+                        LnvGradientStop *copy = (LnvGradientStop *)lnv_alloc_array(
+                            inst->alloc, sc, sizeof(LnvGradientStop), LNV_ALIGNOF(LnvGradientStop));
+                        if (copy == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto prep_fail; }
+                        memcpy(copy, val.u.brush.stops, (size_t)sc * sizeof(LnvGradientStop));
+                        prep[i].stops_owned = copy;
+                        prep[i].stops_owned_count = sc;
+                        val.u.brush.stops = copy;
+                        prep[i].val = val;
+                    } else if (sv->kind == LNVL_VALP_TRACKS && val.type == LNV_VALUE_TRACKS &&
+                               val.u.tracks.count > 0u && val.u.tracks.items != NULL) {
+                        uint32_t tc = val.u.tracks.count;
+                        LnvGridTrack *copy = (LnvGridTrack *)lnv_alloc_array(
+                            inst->alloc, tc, sizeof(LnvGridTrack), LNV_ALIGNOF(LnvGridTrack));
+                        if (copy == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto prep_fail; }
+                        memcpy(copy, val.u.tracks.items, (size_t)tc * sizeof(LnvGridTrack));
+                        prep[i].tracks_owned = copy;
+                        prep[i].tracks_owned_count = tc;
+                        val.u.tracks.items = copy;
+                        prep[i].val = val;
                     } else {
                         prep[i].val = val;
                     }
@@ -1900,23 +1935,8 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                 new_props[np_idx].is_binding = false;
                 np_idx++;
             } else {
-                LnvValue val;
                 if (prep[i].clear_prop) {
                     r = lnv_node_clear(inst->ui, in->ui_node, pid);
-                } else if (prep[i].needs_reconv) {
-                    const LnvlSemaVal *sv = &doc->sema->vals[prep[i].val_or_bcod];
-                    r = lnv_layout_sema_val_to_ui_ex_(doc->sema, sv, prep[i].pinfo.type, &prep[i].pinfo,
-                                                      inst->ui, in->ui_node,
-                                                      new_th != NULL ? new_th : lnv_ui_effective_theme_(inst->ui, in->ui_node),
-                                                      &inst->hooks, scope->param_vals, scope->param_raw_doc,
-                                                      scope->param_raw_val_idxs, scope->param_count,
-                                                      inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
-                                                      inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
-                                                      &inst->tr_scratch, &val);
-                    if (r == LNV_OK) {
-                        if (val.type == LNV_VALUE_NONE) r = lnv_node_clear(inst->ui, in->ui_node, pid);
-                        else r = lnv_node_set(inst->ui, in->ui_node, pid, &val);
-                    }
                 } else {
                     r = lnv_node_set(inst->ui, in->ui_node, pid, &prep[i].val);
                 }
@@ -2001,6 +2021,19 @@ cleanup:
     if (prep != NULL) {
         for (i = 0u; i < sn->prop_count; ++i) {
             if (prep[i].slot != NULL) bind_slot_destroy_(inst, prep[i].slot);
+            if (prep[i].tr_owned != NULL) {
+                lnv_free(inst->alloc, prep[i].tr_owned, prep[i].tr_owned_cap, 1u);
+            }
+            if (prep[i].stops_owned != NULL) {
+                lnv_free(inst->alloc, prep[i].stops_owned,
+                         (size_t)prep[i].stops_owned_count * sizeof(LnvGradientStop),
+                         LNV_ALIGNOF(LnvGradientStop));
+            }
+            if (prep[i].tracks_owned != NULL) {
+                lnv_free(inst->alloc, prep[i].tracks_owned,
+                         (size_t)prep[i].tracks_owned_count * sizeof(LnvGridTrack),
+                         LNV_ALIGNOF(LnvGridTrack));
+            }
         }
         if (prep != prep_stack) {
             lnv_free(inst->alloc, prep, (size_t)sn->prop_count * sizeof(*prep),

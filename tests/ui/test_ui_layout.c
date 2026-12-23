@@ -1202,6 +1202,80 @@ static void test_attached_props_reparent(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct ScrollKillModel_ {
+    LnvModel base;
+    LnvUi *ui;
+    LnvNode victim;
+    bool armed;
+    uint32_t sets;
+} ScrollKillModel_;
+
+static LnvResult skm_get_(LnvModel *m, const char *path, LnvValue *out)
+{
+    LNV_UNUSED(m); LNV_UNUSED(path); LNV_UNUSED(out);
+    return LNV_ERR_NOT_FOUND;
+}
+static LnvResult skm_set_(LnvModel *m, const char *path, const LnvValue *v)
+{
+    ScrollKillModel_ *k = (ScrollKillModel_ *)m;
+    LNV_UNUSED(path); LNV_UNUSED(v);
+    k->sets++;
+    if (k->armed) {
+        k->armed = false;
+        lnv_node_destroy(k->ui, k->victim);
+    }
+    return LNV_OK;
+}
+static LnvResult skm_sub_(LnvModel *m, const char *path, LnvModelChangedFn fn, void *user, uint64_t *tok)
+{
+    LNV_UNUSED(m); LNV_UNUSED(path); LNV_UNUSED(fn); LNV_UNUSED(user);
+    *tok = 1u;
+    return LNV_OK;
+}
+static const LnvModelVtbl g_skm_vtbl_ = {(uint32_t)sizeof(LnvModelVtbl), skm_get_, skm_set_, skm_sub_, NULL};
+
+static void test_scroll_into_view_model_destroys_view(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode sv = {0u}, col = {0u}, item = {0u};
+    ScrollKillModel_ m;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    uint32_t i;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    memset(&m, 0, sizeof(m));
+    m.base.vtbl = &g_skm_vtbl_;
+    m.ui = ui;
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &sv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, sv, col));
+    for (i = 0u; i < 20u; ++i) {
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &item) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(ui, item, LNV_PROP_HEIGHT, lnv_length_dp(50.0f)));
+        LNV_CHECK_OK(lnv_node_append(ui, col, item));
+    }
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), sv));
+    bd.path = "y";
+    bd.model = &m.base;
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_OK(lnv_node_bind(ui, sv, LNV_PROP_SCROLL_OFFSET, &bd, NULL));
+    step_frame(ui, 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+
+    m.victim = sv;
+    m.armed = true;
+    LNV_CHECK_OK(lnv_node_scroll_into_view(ui, item, false));
+    LNV_CHECK_EQ_U64(m.sets, 1u);
+    LNV_CHECK(!lnv_node_is_valid(ui, sv));
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.units_box_visibility_snap", test_units_box_visibility_snap},
     {"ui.layout.row_and_column", test_row_and_column},
@@ -1211,5 +1285,6 @@ LNV_TEST_SUITE(ui_layout) = {
      test_custom_widget_cache_immutability_and_zero_alloc},
     {"ui.layout.scroll_1000_zero_alloc_deep_256_and_oom", test_scroll_1000_zero_alloc_deep_256_and_oom},
     {"ui.layout.attached_props_reparent", test_attached_props_reparent},
+    {"ui.layout.scroll_into_view_model_destroys_view", test_scroll_into_view_model_destroys_view},
 };
 LNV_TEST_SUITE_COUNT(ui_layout);

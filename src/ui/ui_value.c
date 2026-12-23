@@ -333,6 +333,7 @@ LnvResult lnv_uival_validate_(const LnvUiPropEntry_ *prop, const LnvValue *val)
     case LNV_VALUE_EASING:
         return lnv_ease_validate(&val->u.easing);
     case LNV_VALUE_TRACKS:
+        if (val->u.tracks.count > 262144u) return LNV_ERR_LIMIT_EXCEEDED;
         if (val->u.tracks.count > 0u && val->u.tracks.items == NULL) return LNV_ERR_INVALID_ARGUMENT;
         for (i = 0u; i < val->u.tracks.count; ++i) {
             const LnvGridTrack *t = &val->u.tracks.items[i];
@@ -683,6 +684,7 @@ LnvResult lnv_uival_validate_raw_(const LnvValue *val)
     case LNV_VALUE_EASING:
         return lnv_ease_validate(&val->u.easing);
     case LNV_VALUE_TRACKS:
+        if (val->u.tracks.count > 262144u) return LNV_ERR_LIMIT_EXCEEDED;
         if (val->u.tracks.count > 0u && val->u.tracks.items == NULL) return LNV_ERR_INVALID_ARGUMENT;
         for (i = 0u; i < val->u.tracks.count; ++i) {
             const LnvGridTrack *t = &val->u.tracks.items[i];
