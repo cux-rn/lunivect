@@ -864,7 +864,7 @@ static LnvMeasureResult lnv_wpg_measure_(const LnvWidgetSelf *self, LnvConstrain
     ins = lnv_uiscroll_insets_(self->ui, n);
     nat_h = (float)(st != NULL ? st->row_count : 0u) * row_h + desc_h + ins.top + ins.bottom;
     if (!isfinite(nat_h) || nat_h > 480.0f) nat_h = 480.0f;
-    m.size.x = isfinite(c.max_width) ? c.max_width : 360.0f;
+    m.size.x = isfinite(c.max_width) ? c.max_width : 360.0f + ins.left + ins.right;
     m.size.y = isfinite(c.max_height) ? c.max_height : nat_h;
     m.size.x = fmaxf(c.min_width, fminf(m.size.x, c.max_width));
     m.size.y = fmaxf(c.min_height, fminf(m.size.y, c.max_height));

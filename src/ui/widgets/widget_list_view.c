@@ -1684,6 +1684,7 @@ static LnvMeasureResult lnv_wlv_measure_(const LnvWidgetSelf *self, LnvConstrain
     bool horiz;
     double total;
     LnvUiListRoom_ room;
+    LnvThickness ins;
 
     res.size = lnv_vec2(0.0f, 0.0f);
     res.baseline = NAN;
@@ -1692,14 +1693,15 @@ static LnvMeasureResult lnv_wlv_measure_(const LnvWidgetSelf *self, LnvConstrain
     horiz = lnv_wlv_is_horizontal_(ui, n);
     total = lnv_wlv_total_extent_(st, st->cached_count, lnv_wlv_item_extent_(ui, n), lnv_wlv_est_extent_(ui, n),
                                   lnv_wlv_gap_(ui, n));
+    ins = lnv_uiscroll_insets_(ui, n);
     room = lnv_wlv_room_(ui, n, st);
     total += room.lead + room.trail;
     if (horiz) {
         float w = isfinite(c.max_width) ? c.max_width : (float)fmin(total, 640.0);
-        float h = isfinite(c.max_height) ? c.max_height : 200.0f;
+        float h = isfinite(c.max_height) ? c.max_height : 200.0f + ins.top + ins.bottom;
         res.size = lnv_vec2(fmaxf(c.min_width, w), fmaxf(c.min_height, h));
     } else {
-        float w = isfinite(c.max_width) ? c.max_width : 240.0f;
+        float w = isfinite(c.max_width) ? c.max_width : 240.0f + ins.left + ins.right;
         float h = isfinite(c.max_height) ? c.max_height : (float)fmin(total, 480.0);
         res.size = lnv_vec2(fmaxf(c.min_width, w), fmaxf(c.min_height, h));
     }

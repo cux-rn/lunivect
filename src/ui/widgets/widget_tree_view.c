@@ -588,7 +588,7 @@ static LnvMeasureResult lnv_wtv_measure_(const LnvWidgetSelf *self, LnvConstrain
     if (st != NULL && st->tree_dirty) {
         (void)lnv_wtv_rebuild_all_(self->ui, st);
     }
-    m.size.x = isfinite(c.max_width) ? c.max_width : 320.0f;
+    m.size.x = isfinite(c.max_width) ? c.max_width : 320.0f + ins.left + ins.right;
     m.size.y = isfinite(c.max_height) ? c.max_height : fminf(400.0f, (float)(st ? st->row_count : 0u) * item_ext +
                                                                      ins.top + ins.bottom);
     m.size.x = fmaxf(c.min_width, fminf(m.size.x, c.max_width));
