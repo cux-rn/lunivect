@@ -4716,7 +4716,7 @@ static void test_media_unseekable_mp3(void)
     for (n = 0u; n < 4u; n++) {
         uint32_t tag = tag_sizes[n];
         uint8_t *file = (uint8_t *)calloc(1u, tag + audio);
-        OaShortReader_ sr;
+        OaShortReader_ sr = {0};
         OaDecoded_ all, d;
         LNV_REQUIRE(file != NULL);
         if (tag > 0u) {
