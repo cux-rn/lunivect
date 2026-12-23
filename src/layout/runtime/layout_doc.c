@@ -133,10 +133,82 @@ static LnvResult fs_res_read_all_(void *user, const char *rel_path, const LnvAll
 
 /* ==== Document Refcounting & Loading (RFC-0015 §6.2) ========================================= */
 
+/* `ui_effects` holds effect_count filters and behind them as many shadows; of each pair one is in use, the one that
+ * effects[i] is. */
+static LnvFilterOp *ui_filters_(const LnvlSemaDoc *doc)
+{
+    return (LnvFilterOp *)doc->ui_effects;
+}
+
+static LnvUiShadow *ui_shadows_(const LnvlSemaDoc *doc)
+{
+    return (LnvUiShadow *)(void *)(ui_filters_(doc) + doc->effect_count);
+}
+
+static LnvFilterOp ui_filter_of_(const LnvlSemaEffect *e)
+{
+    const LnvVec2 offset = lnv_vec2(e->num[0], e->num[1]);
+    const LnvColor8 color = lnv_color8(e->rgba[0], e->rgba[1], e->rgba[2], e->rgba[3]);
+    const float amount = e->num[0];
+    LnvFilterOp op;
+    switch (e->type) {
+    case LNVL_EFFECT_SATURATE: return lnv_filter_saturate(amount);
+    case LNVL_EFFECT_BRIGHTNESS: return lnv_filter_gain_offset(amount, 0.0f);
+    case LNVL_EFFECT_CONTRAST: return lnv_filter_gain_offset(amount, 0.5f - 0.5f * amount);
+    case LNVL_EFFECT_MATRIX: return lnv_filter_color_matrix(e->num);
+    case LNVL_EFFECT_DROP_SHADOW:
+    case LNVL_EFFECT_INNER_SHADOW:
+        op = e->type == LNVL_EFFECT_DROP_SHADOW ? lnv_filter_drop_shadow(offset, e->num[2], color)
+                                                : lnv_filter_inner_shadow(offset, e->num[2], color);
+        op.u.shadow.spread = e->num[3];
+        op.u.shadow.intensity = e->num[4];
+        return op;
+    case LNVL_EFFECT_OUTLINE:
+        op = lnv_filter_outline(e->num[0], color);
+        op.u.outline.inner = e->num[1];
+        return op;
+    case LNVL_EFFECT_NOISE:
+        op = lnv_filter_noise(amount);
+        op.u.noise.size = e->num[1];
+        op.u.noise.seed = e->seed;
+        op.u.noise.flags = e->on != 0u ? LNV_FILTER_NOISE_COLOR : 0u;
+        return op;
+    default: return lnv_filter_blur(e->num[0]);
+    }
+}
+
+/* Once per document, so that setting a property or making a theme copies from there and needs no buffer. */
+static bool make_ui_effects_(LnvlSemaDoc *doc)
+{
+    const uint32_t n = doc->effect_count;   /* at most LNVL_SEMA_MAX_EFFECTS */
+    uint32_t i;
+    if (n == 0u) return true;
+    doc->ui_effects_bytes = (size_t)n * (sizeof(LnvFilterOp) + sizeof(LnvUiShadow));
+    doc->ui_effects = lnv_alloc(doc->alloc, doc->ui_effects_bytes, 16u);
+    if (doc->ui_effects == NULL) return false;
+    memset(doc->ui_effects, 0, doc->ui_effects_bytes);
+    for (i = 0u; i < n; ++i) {
+        const LnvlSemaEffect *e = &doc->effects[i];
+        if (e->type != LNVL_EFFECT_SHADOW) {
+            ui_filters_(doc)[i] = ui_filter_of_(e);
+        } else {
+            LnvUiShadow *s = &ui_shadows_(doc)[i];
+            s->offset = lnv_vec2(e->num[0], e->num[1]);
+            s->blur = e->num[2];
+            s->spread = e->num[3];
+            s->color = lnv_color8(e->rgba[0], e->rgba[1], e->rgba[2], e->rgba[3]);
+            s->flags = e->on != 0u ? LNV_UI_SHADOW_INSET : 0u;
+        }
+    }
+    return true;
+}
+
 static LnvLayoutDoc *doc_wrap_(LnvContext *ctx, LnvlSemaDoc *sema, LnvlCst *kept_cst, const char *src_name)
 {
     const LnvAllocator *alloc = lnv_context_allocator(ctx);
-    LnvLayoutDoc *doc = (LnvLayoutDoc *)lnv_alloc(alloc, sizeof(*doc), LNV_ALIGNOF(LnvLayoutDoc));
+    LnvLayoutDoc *doc;
+    if (!make_ui_effects_(sema)) return NULL;
+    doc = (LnvLayoutDoc *)lnv_alloc(alloc, sizeof(*doc), LNV_ALIGNOF(LnvLayoutDoc));
     if (doc == NULL) return NULL;
     memset(doc, 0, sizeof(*doc));
     doc->ctx = ctx;
@@ -651,6 +723,15 @@ LnvResult lnv_layout_sema_val_to_ui_ex_(const LnvlSemaDoc *doc,
         v.u.tracks.count = tc;
         break;
     }
+    case LNVL_VALP_SHADOWS:
+    case LNVL_VALP_FILTERS: {
+        const uint32_t start = sv->u.list.start, count = sv->u.list.count;
+        if (count > 0u && (doc->ui_effects == NULL || start + count > doc->effect_count)) return LNV_ERR_INVALID_DATA;
+        /* Borrowed from the document, which outlives every use of its values. */
+        if (sv->kind == LNVL_VALP_SHADOWS) v = lnv_value_shadows(count > 0u ? ui_shadows_(doc) + start : NULL, count);
+        else v = lnv_value_filters(count > 0u ? ui_filters_(doc) + start : NULL, count);
+        break;
+    }
     case LNVL_VALP_THEME_TOKEN: {
         const char *tname = doc_str_(doc, sv->u.str_idx, NULL);
         LnvValue tv;
@@ -809,6 +890,7 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
     uint32_t total_setters = 0u;
     uint32_t total_stops = 0u;
     uint32_t total_tracks = 0u;
+    uint32_t total_effects = 0u;   /* the theme copies them: many setters may name one long list */
     uint32_t stop_cursor = 0u;
     uint32_t track_cursor = 0u;
     uint32_t setter_cursor = 0u;
@@ -857,6 +939,10 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                 if (sv->u.list.count > LNVL_THEME_MAX_TRACKS_ - total_tracks) { r = LNV_ERR_LIMIT_EXCEEDED; goto cleanup; }
                 total_tracks += sv->u.list.count;
             }
+            if (sv->kind == LNVL_VALP_SHADOWS || sv->kind == LNVL_VALP_FILTERS) {
+                if (sv->u.list.count > LNVL_SEMA_MAX_EFFECTS - total_effects) { r = LNV_ERR_LIMIT_EXCEEDED; goto cleanup; }
+                total_effects += sv->u.list.count;
+            }
         }
     }
     for (i = 0u; i < blk->rule_count; ++i) {
@@ -874,6 +960,10 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                 if (sv->kind == LNVL_VALP_TRACKS) {
                     if (sv->u.list.count > LNVL_THEME_MAX_TRACKS_ - total_tracks) { r = LNV_ERR_LIMIT_EXCEEDED; goto cleanup; }
                     total_tracks += sv->u.list.count;
+                }
+                if (sv->kind == LNVL_VALP_SHADOWS || sv->kind == LNVL_VALP_FILTERS) {
+                    if (sv->u.list.count > LNVL_SEMA_MAX_EFFECTS - total_effects) { r = LNV_ERR_LIMIT_EXCEEDED; goto cleanup; }
+                    total_effects += sv->u.list.count;
                 }
             }
         }

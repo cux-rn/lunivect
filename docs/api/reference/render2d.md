@@ -1099,6 +1099,20 @@ Draw an outer CSS-style box shadow around `rect` (with `radii`); not drawn insid
 @thread owner thread
 @stability stable
 
+#### `lnv_canvas_draw_inset_shadow`
+
+```c
+LNV_API void lnv_canvas_draw_inset_shadow(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii,
+                                          const LnvBoxShadow *shadow);
+```
+
+Draw a shadow that falls inside `rect` (with `radii`) from its edge, as CSS `box-shadow: inset` does; nothing is
+drawn outside. `spread` narrows the opening, a negative one widens it.
+@return void (errors recorded on canvas).
+@ownership Borrows `shadow` for the call.
+@thread owner thread
+@stability experimental
+
 #### `lnv_canvas_fill_path`
 
 ```c

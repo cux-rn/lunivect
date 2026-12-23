@@ -60,7 +60,7 @@ Required sections by `doc_kind`:
 
 ### 3.3 `VALP` — Constant & Intrinsic Value Pool (Required)
 - `u32 count`.
-- Followed by `count` variable-length records: `u8 kind` (`0..23`) + typed payload:
+- Followed by `count` variable-length records: `u8 kind` (`0..25`) + typed payload:
   - `0 (NONE/nil)`: 0 bytes.
   - `1 (BOOL)`: `u8 b` (`0` or `1`).
   - `2 (INT32)`: `i32 v`.
@@ -83,6 +83,15 @@ Required sections by `doc_kind`:
   - `21 (THEME_TOKEN)`: `u32 token_name_str_idx`.
   - `22 (TR)`: `u32 key_str_idx`, `u32 arg_count` (`<= 16`) + `arg_count * (u8 is_bind, u32 val_or_bcod_idx)` (validated after `BCOD` loads).
   - `23 (PARAM)`: `u16 param_slot`.
+  - `24 (SHADOWS)`: `u32 count` (`<= 8`) + `count * (f32 x, f32 y, f32 blur, f32 spread, u8 rgba[4], u8 inset)`; `blur >= 0`, `inset` is `0` or `1`. Added with RFC-0029 §6.4.
+  - `25 (FILTERS)`: `u32 count` (`<= 16`) + `count * (u8 type, payload)`. Added with RFC-0029 §6.4. Payload by type:
+    - `1 (blur)`: `f32 sigma`; `2 (saturate)`, `3 (brightness)`, `4 (contrast)`: `f32 amount`; all `>= 0`.
+    - `5 (matrix)`: `f32 m[20]`.
+    - `6 (dropShadow)`, `7 (innerShadow)`: `f32 x`, `f32 y`, `f32 sigma`, `f32 spread`, `f32 intensity`, `u8 rgba[4]`; `sigma` and `intensity` `>= 0`.
+    - `8 (outline)`: `f32 outer`, `f32 inner` (both `>= 0`), `u8 rgba[4]`.
+    - `9 (noise)`: `f32 amount` (`0..1`), `f32 size` (`>= 0`), `u32 seed`, `u8 color` (`0` or `1`).
+- Every number must be finite. A document holds at most 65536 shadows and filters.
+- Kinds `24` and `25` and the value types `21` and `22` that go with them are new in format version 1. A reader from before RFC-0029 §6.4 rejects a file with one of them as invalid data (unknown kind). Nothing that a file could contain before has changed.
 
 ### 3.4 `BCOD` — Binding Bytecode Programs (Optional)
 - `u32 count`.

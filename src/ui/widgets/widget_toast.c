@@ -567,6 +567,10 @@ static void lnv_wto_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     placement = lnv_wto_placement_(self->ui, n);
     is_rtl = (n->layout_cache.direction == 2u);
 
+    for (i = 0u; i < st->count; ++i) {      /* before all cards: none falls on the card above */
+        lnv_uifx_draw_card_ground_(self->ui, canvas, n, "shadow.4", NULL, lnv_wto_card_rect_(st, bounds, i, placement, is_rtl),
+                                   lnv_w_theme_radii_(self->ui, n, "radius.md", 8.0f));
+    }
     for (i = 0u; i < st->count; ++i) {
         LnvWtoItem_ *it = &st->items[i];
         LnvRect cr;
@@ -587,7 +591,7 @@ static void lnv_wto_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         LnvColor8 muted = lnv_w_theme_color_(self->ui, n, "color.textMuted", lnv_w_color_with_alpha_(fg, 0.72f));
         LnvCornerRadii rad = lnv_w_theme_radii_(self->ui, n, "radius.md", 8.0f);
         const char *sev_icon = "info";
-        LnvPaint sh_p, bp, ap, border_p;
+        LnvPaint bp, ap, border_p;
         LnvStroke bs;
         float left_pad, right_pad, text_w, text_y, avail_h;
 
@@ -602,12 +606,10 @@ static void lnv_wto_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             sev_icon = "error";
         }
 
-        sh_p = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 32u));
         bp = lnv_paint_solid(bg);
         ap = lnv_paint_solid(accent);
         border_p = lnv_paint_solid(border_c);
 
-        lnv_canvas_fill_rounded_rect(canvas, lnv_rect(cr.x, cr.y + 2.0f, cr.w, cr.h), rad, &sh_p);
         lnv_canvas_fill_rounded_rect(canvas, cr, rad, &bp);
         memset(&bs, 0, sizeof(bs));
         bs.width = 1.0f;

@@ -83,6 +83,7 @@ typedef uint32_t LnvSystemPrefsFlags;
 #define LNV_SYS_PREF_HIGH_CONTRAST_KNOWN  0x1u
 #define LNV_SYS_PREF_REDUCED_MOTION_KNOWN 0x2u
 #define LNV_SYS_PREF_ACCENT_COLOR_KNOWN   0x4u
+#define LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN 0x8u
 
 /**
  * System accessibility & appearance preferences snapshot (RFC-0026 §6.1).
@@ -95,6 +96,7 @@ typedef struct LnvSystemPrefs {
     bool high_contrast;               /* default false */
     bool reduced_motion;              /* default false */
     LnvColor8 accent_color;           /* default {0,0,0,0}; sRGB straight-alpha (a=255) when KNOWN */
+    bool reduced_transparency;        /* default false; no such setting on Android and Linux: never KNOWN there */
 } LnvSystemPrefs;
 
 LNV_INLINE LnvSystemPrefs lnv_system_prefs_default(void)
@@ -106,6 +108,7 @@ LNV_INLINE LnvSystemPrefs lnv_system_prefs_default(void)
     s.high_contrast = false;
     s.reduced_motion = false;
     s.accent_color = lnv_color8(0u, 0u, 0u, 0u);
+    s.reduced_transparency = false;
     return s;
 }
 

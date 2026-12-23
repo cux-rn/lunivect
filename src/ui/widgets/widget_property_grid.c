@@ -1322,6 +1322,8 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         ty = hover_tip_y + row_h + 2.0f;
         if (ty + th > in.y + in.h - 2.0f) ty = hover_tip_y - th - 2.0f;
         if (ty < in.y + 2.0f) ty = in.y + 2.0f;
+        lnv_uifx_draw_card_ground_(self->ui, canvas, n, "shadow.3", "material.popup", lnv_rect(tx, ty, tw, th),
+                                   lnv_corner_radii(4.0f));
         lnv_canvas_fill_rounded_rect(canvas, lnv_rect(tx, ty, tw, th), lnv_corner_radii(4.0f), &p_tip);
         memset(&tip_s, 0, sizeof(tip_s));
         tip_s.width = 1.0f;

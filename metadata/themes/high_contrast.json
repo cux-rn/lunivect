@@ -39,7 +39,15 @@
     { "name": "radius.md", "type": "CornerRadii", "value": 2 },
     { "name": "border.thin", "type": "Thickness", "value": 2 },
     { "name": "control.height", "type": "Length", "value": "28dp" },
-    { "name": "control.padding", "type": "Thickness", "value": [10, 4, 10, 4] }
+    { "name": "control.padding", "type": "Thickness", "value": [10, 4, 10, 4] },
+    { "name": "shadow.1", "type": "Shadows", "value": [] },
+    { "name": "shadow.2", "type": "Shadows", "value": [] },
+    { "name": "shadow.3", "type": "Shadows", "value": [] },
+    { "name": "shadow.4", "type": "Shadows", "value": [] },
+    { "name": "shadow.5", "type": "Shadows", "value": [] },
+    { "name": "material.popup", "type": "Filters", "value": [] },
+    { "name": "material.dialog", "type": "Filters", "value": [] },
+    { "name": "material.acrylic", "type": "Filters", "value": [] }
   ],
   "densities": {
     "compact": [
@@ -302,11 +310,13 @@
     {
       "widget": "Tooltip",
       "setters": [
-        { "property": "background", "token": "color.surface" },
+        { "property": "background", "token": "color.surface.menu" },
         { "property": "borderBrush", "token": "color.borderStrong" },
         { "property": "borderThickness", "token": "border.thin" },
         { "property": "cornerRadius", "token": "radius.sm" },
-        { "property": "padding", "value": [8, 4, 8, 4] }
+        { "property": "padding", "value": [8, 4, 8, 4] },
+        { "property": "boxShadow", "token": "shadow.3" },
+        { "property": "backdropFilter", "token": "material.popup" }
       ]
     },
     {
@@ -367,7 +377,9 @@
         { "property": "cornerRadius", "token": "radius.md" },
         { "property": "padding", "value": [4, 4, 4, 4] },
         { "property": "focusScope", "value": true },
-        { "property": "smoothScroll", "value": true }
+        { "property": "smoothScroll", "value": true },
+        { "property": "boxShadow", "token": "shadow.3" },
+        { "property": "backdropFilter", "token": "material.popup" }
       ]
     },
     {
@@ -409,6 +421,14 @@
       ]
     },
     {
+      "widget": "CommandPalette",
+      "setters": [
+        { "property": "cornerRadius", "token": "radius.md" },
+        { "property": "boxShadow", "token": "shadow.4" },
+        { "property": "backdropFilter", "token": "material.popup" }
+      ]
+    },
+    {
       "widget": "Dialog",
       "setters": [
         { "property": "background", "token": "color.surface.dialog" },
@@ -416,7 +436,9 @@
         { "property": "borderThickness", "token": "border.thin" },
         { "property": "cornerRadius", "token": "radius.md" },
         { "property": "padding", "value": [16, 12, 16, 16] },
-        { "property": "focusScope", "value": true }
+        { "property": "focusScope", "value": true },
+        { "property": "boxShadow", "token": "shadow.5" },
+        { "property": "backdropFilter", "token": "material.dialog" }
       ]
     },
     {

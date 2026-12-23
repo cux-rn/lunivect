@@ -24,6 +24,7 @@ typedef struct TestAllocCtx_ {
     uint64_t            free_calls;
     int64_t             fail_after; /* < 0 = disabled; 0 = fail immediately */
     bool                failed_once;
+    bool                only_once;  /* what comes after the one that failed works again */
 } TestAllocCtx_;
 
 static void *ta_alloc_(void *user, size_t size, size_t align)
@@ -32,6 +33,7 @@ static void *ta_alloc_(void *user, size_t size, size_t align)
     if (c->fail_after >= 0) {
         if (c->fail_after == 0) {
             c->failed_once = true;
+            if (c->only_once) c->fail_after = -1;
             return NULL;
         }
         c->fail_after--;
@@ -46,6 +48,7 @@ static void *ta_realloc_(void *user, void *ptr, size_t old_size, size_t new_size
     if (c->fail_after >= 0) {
         if (c->fail_after == 0) {
             c->failed_once = true;
+            if (c->only_once) c->fail_after = -1;
             return NULL;
         }
         c->fail_after--;
@@ -5247,6 +5250,393 @@ static void test_ki1104_concat_scratch_and_single_tr_call(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== Shadows & Filters (T6-FX-10a, RFC-0029 §6.4.6) ========================================= */
+
+/* What `uses = { "res://fx.lnvl" }` finds. */
+static const char k_fx_lib_[] =
+    "--! lnvl 1\n"
+    "{ Library;\n"
+    "  { Theme; name = \"U\"; tokens = { [\"my.shadow\"] = { { y = 1, color = \"#000\" } } }; };\n"
+    "  { Component; name = \"Card\"; params = { look = { type = \"Shadows\", default = { { y = 3, color = \"#000\" } } },\n"
+    "                                         glass = \"Filters\" };\n"
+    "    { Panel; id = \"body\"; boxShadow = param \"look\"; backdropFilter = param \"glass\"; };\n"
+    "  };\n"
+    "  { Component; name = \"Inner\"; params = { look = \"Shadows\" }; { Panel; id = \"in\"; boxShadow = param \"look\"; }; };\n"
+    "  { Component; name = \"Outer\"; params = { look = \"Shadows\", align = \"Enum\" }; { Column; { Inner; look = param \"look\"; };\n"
+    "    { Panel; id = \"late\"; when = bind \"on\"; boxShadow = param \"look\"; };\n"
+    "    { Text; id = \"lateText\"; when = bind \"on\"; textAlign = param \"align\"; }; }; };\n"
+    "}\n";
+
+static bool fx_exists_(void *user, const char *path)
+{
+    LNV_UNUSED(user);
+    return strcmp(path, "fx.lnvl") == 0;
+}
+
+static LnvResult fx_read_(void *user, const char *path, const LnvAllocator *alloc, char **out, size_t *out_len)
+{
+    if (!fx_exists_(user, path)) return LNV_ERR_NOT_FOUND;
+    *out_len = strlen(k_fx_lib_);
+    *out = (char *)lnv_alloc(alloc, *out_len + 1u, 1u);
+    if (*out == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memcpy(*out, k_fx_lib_, *out_len + 1u);
+    return LNV_OK;
+}
+
+static LnvResult fx_load_text_(LnvContext *ctx, const char *src, LnvLayoutDoc **doc, LnvLayoutDiagList **diags)
+{
+    static MemFsFile_ file;
+    static MemFsCtx_ mctx;
+    LnvFileSystem mfs = lnv_file_system_init();
+    LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+    file.path = "fx.lnvl";
+    file.data = k_fx_lib_;
+    file.len = strlen(k_fx_lib_);
+    mctx.files = &file;
+    mctx.count = 1u;
+    mfs.open_read = memfs_open_;
+    mfs.read = memfs_read_;
+    mfs.file_size = memfs_size_;
+    mfs.close = memfs_close_;
+    mfs.user = &mctx;
+    ld.fs = &mfs;
+    return lnv_layout_load_text(ctx, src, strlen(src), &ld, doc, diags);
+}
+
+static void fx_compile_(const char *src, uint8_t **out_bytes, size_t *out_len)
+{
+    const LnvAllocator *al = lnv_default_allocator();
+    LnvlSemaResResolver rr;
+    LnvlSemaOptions opts;
+    LnvlCst *cst = NULL;
+    LnvlSemaDoc *sdoc = NULL;
+    memset(&rr, 0, sizeof(rr));
+    memset(&opts, 0, sizeof(opts));
+    rr.exists = fx_exists_;
+    rr.read_all = fx_read_;
+    opts.res_resolver = &rr;
+    LNV_REQUIRE(lnvl_parse(al, src, strlen(src), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+    LNV_REQUIRE(lnvl_sema_analyze(al, cst, &opts, &sdoc, NULL) == LNV_OK);
+    lnvl_cst_destroy(cst);
+    LNV_REQUIRE(lnvl_binary_encode(sdoc, false, al, out_bytes, out_len) == LNV_OK);
+    lnvl_sema_doc_destroy(sdoc);
+}
+
+static LnvLayoutDoc *fx_load_(LnvContext *ctx, const char *src, bool binary)
+{
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    if (binary) {
+        uint8_t *bytes = NULL;
+        size_t len = 0u;
+        fx_compile_(src, &bytes, &len);
+        LNV_CHECK_OK(lnv_layout_load_binary(ctx, bytes, len, NULL, &doc, &diags));
+        lnv_free(lnv_default_allocator(), bytes, len, 1u);
+    } else {
+        LNV_CHECK_OK(fx_load_text_(ctx, src, &doc, &diags));
+        if (diags != NULL && lnv_layout_diag_count(diags) > 0u) {
+            LnvLayoutDiag d;
+            (void)lnv_layout_diag_get(diags, 0u, &d);
+            lnv_test_failf(__FILE__, __LINE__, "%s: %s", d.code, d.message);
+        }
+    }
+    lnv_layout_diag_list_destroy(diags);
+    return doc;
+}
+
+static LnvValue fx_get_(LnvUi *ui, const char *path, LnvPropId prop)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    LNV_CHECK_OK(lnv_node_get(ui, lnv_ui_find(ui, lnv_ui_root(ui), path), prop, &v));
+    return v;
+}
+
+static float fx_y_(LnvUi *ui, const char *path)
+{
+    LnvValue v = fx_get_(ui, path, LNV_PROP_BOX_SHADOW);
+    return v.type == LNV_VALUE_SHADOWS && v.u.shadows.count > 0u ? v.u.shadows.items[0].offset.y : -1.0f;
+}
+
+static void test_effects(void)
+{
+    static const char k_theme[] =
+        "--! lnvl 1\n"
+        "{ Theme; name = \"Fx\";\n"
+        "  tokens = { [\"my.shadow\"] = { { y = 7, blur = 9, color = \"#00000080\" }, { y = 1, color = \"#FFFFFF\", inset = true } },\n"
+        "             [\"my.glass\"] = { { type = \"blur\", sigma = 20 } } };\n"
+        "  rules = { [\"Panel.card\"] = { boxShadow = theme \"my.shadow\", backdropFilter = theme \"my.glass\" },\n"
+        "            [\"Panel.card:selected\"] = { boxShadow = { { y = 17, blur = 9, color = \"#00000080\" } },\n"
+        "                                         transition = { duration = 100, easing = \"linear\" } } };\n"
+        "}\n";
+    static const char k_ui[] =
+        "--! lnvl 1\n"
+        "{ Column; uses = { \"res://fx.lnvl\" };\n"
+        "    { Panel; id = \"a\"; boxShadow = { { x = 1, y = 2, blur = 3, spread = 4, color = \"#05060708\" }, { color = \"#000\", inset = true } };\n"
+        "      filter = { { type = \"saturate\", amount = 0 }, { type = \"brightness\", amount = 0.5 }, { type = \"contrast\", amount = 2 },\n"
+        "        { type = \"dropShadow\", x = 1, y = 2, sigma = 3, spread = 4, color = \"#010203\", intensity = 5 },\n"
+        "        { type = \"innerShadow\", sigma = 6, color = \"#010203\" }, { type = \"outline\", outer = 1, inner = 2, color = \"#010203\" },\n"
+        "        { type = \"noise\", amount = 0.5, size = 3, seed = 7, color = true }, { type = \"blur\", sigma = 8 } }; };\n"
+        "    { Panel; id = \"b\"; class = \"card\"; };\n"
+        "    { Panel; id = \"c\"; class = \"card\"; boxShadow = {}; };\n"
+        "    { Card; id = \"d\"; };\n"
+        "    { Card; id = \"e\"; look = { { y = 5, color = \"#000\" } }; glass = { { type = \"blur\", sigma = 4 } }; };\n"
+        "}\n";
+    static const char k_new[] =
+        "--! lnvl 1\n{ Column; { Panel; id = \"a\"; boxShadow = { { y = %d, color = \"#000\" } };\n"
+        "  filter = { { type = \"blur\", sigma = 2 } }; }; { Panel; id = \"b\"; class = \"card\"; }; }\n";
+    int binary;
+    for (binary = 0; binary < 2; ++binary) {
+        TestAllocCtx_ tac;
+        LnvAllocator tal;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvLayoutDoc *theme_doc, *doc, *next;
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutPatchStats stats;
+        LnvTheme *th = NULL;
+        LnvValue v;
+        const LnvFilterOp *o;
+        LnvFilterOp want[3];
+        char src[512];
+        ta_init_(&tac, &tal);
+        cd.allocator = &tal;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+        theme_doc = fx_load_(ctx, k_theme, binary != 0);
+        LNV_CHECK_OK(lnv_layout_doc_create_theme(theme_doc, NULL, &th));
+        lnv_layout_doc_release(theme_doc);              /* the theme has its own copy */
+        LNV_CHECK_OK(lnv_ui_set_theme(ui, th));
+        lnv_theme_release(th);
+        doc = fx_load_(ctx, k_ui, binary != 0);
+        LNV_REQUIRE(doc != NULL);
+        LNV_CHECK_OK(lnv_layout_instantiate(ui, doc, NULL, &inst));
+        lnv_layout_doc_release(doc);
+        step_ui_(ui, 400.0f, 300.0f, 16000000LL);
+
+        v = fx_get_(ui, "a", LNV_PROP_BOX_SHADOW);
+        LNV_REQUIRE(v.type == LNV_VALUE_SHADOWS && v.u.shadows.count == 2u);
+        LNV_CHECK(v.u.shadows.items[0].offset.x == 1.0f && v.u.shadows.items[0].offset.y == 2.0f &&
+                  v.u.shadows.items[0].blur == 3.0f && v.u.shadows.items[0].spread == 4.0f &&
+                  v.u.shadows.items[0].color.r == 5u && v.u.shadows.items[0].color.a == 8u && v.u.shadows.items[0].flags == 0u);
+        LNV_CHECK_EQ_INT(v.u.shadows.items[1].flags, LNV_UI_SHADOW_INSET);
+        v = fx_get_(ui, "a", LNV_PROP_FILTER);
+        LNV_REQUIRE(v.type == LNV_VALUE_FILTERS && v.u.filters.count == 8u);
+        o = v.u.filters.items;
+        want[0] = lnv_filter_saturate(0.0f);
+        want[1] = lnv_filter_gain_offset(0.5f, 0.0f);
+        want[2] = lnv_filter_gain_offset(2.0f, -0.5f);
+        LNV_CHECK(memcmp(&o[0].u.matrix, &want[0].u.matrix, sizeof(want[0].u.matrix)) == 0);
+        LNV_CHECK(memcmp(&o[1].u.matrix, &want[1].u.matrix, sizeof(want[1].u.matrix)) == 0);
+        LNV_CHECK(memcmp(&o[2].u.matrix, &want[2].u.matrix, sizeof(want[2].u.matrix)) == 0);
+        LNV_CHECK(o[3].kind == LNV_FILTER_DROP_SHADOW && o[3].u.shadow.offset.x == 1.0f && o[3].u.shadow.offset.y == 2.0f &&
+                  o[3].u.shadow.sigma == 3.0f && o[3].u.shadow.spread == 4.0f && o[3].u.shadow.intensity == 5.0f &&
+                  o[3].u.shadow.color.b == 3u);
+        LNV_CHECK(o[4].kind == LNV_FILTER_INNER_SHADOW && o[4].u.shadow.sigma == 6.0f && o[4].u.shadow.intensity == 1.0f);
+        LNV_CHECK(o[5].kind == LNV_FILTER_OUTLINE && o[5].u.outline.outer == 1.0f && o[5].u.outline.inner == 2.0f);
+        LNV_CHECK(o[6].kind == LNV_FILTER_NOISE && o[6].u.noise.amount == 0.5f && o[6].u.noise.size == 3.0f &&
+                  o[6].u.noise.seed == 7u && o[6].u.noise.flags == LNV_FILTER_NOISE_COLOR);
+        LNV_CHECK(o[7].kind == LNV_FILTER_GAUSSIAN_BLUR && o[7].u.blur.sigma_x == 8.0f && o[7].u.blur.sigma_y == 8.0f);
+
+        /* Theme, empty on purpose, parameters. */
+        LNV_CHECK_NEAR(fx_y_(ui, "b"), 7.0f, 0.0f);
+        LNV_CHECK_EQ_INT(fx_get_(ui, "b", LNV_PROP_BACKDROP_FILTER).u.filters.count, 1u);
+        LNV_CHECK_EQ_INT(fx_get_(ui, "c", LNV_PROP_BOX_SHADOW).u.shadows.count, 0u);
+        LNV_CHECK_NEAR(fx_y_(ui, "d"), 3.0f, 0.0f);
+        LNV_CHECK_NEAR(fx_y_(ui, "e"), 5.0f, 0.0f);
+        LNV_CHECK_EQ_INT(fx_get_(ui, "d", LNV_PROP_BACKDROP_FILTER).u.filters.count, 0u);
+        LNV_CHECK_EQ_INT(fx_get_(ui, "e", LNV_PROP_BACKDROP_FILTER).u.filters.count, 1u);
+        LNV_CHECK_OK(lnv_node_set_state(ui, lnv_ui_find(ui, lnv_ui_root(ui), "b"), LNV_STATE_SELECTED, true));
+        step_ui_(ui, 400.0f, 300.0f, 32000000LL);
+        step_ui_(ui, 400.0f, 300.0f, 82000000LL);
+        LNV_CHECK_NEAR(fx_y_(ui, "b"), 12.0f, 0.01f);
+
+        /* Hot reload: what has not changed is left alone. */
+        (void)snprintf(src, sizeof(src), k_new, 21);
+        next = fx_load_(ctx, src, binary != 0);
+        memset(&stats, 0, sizeof(stats));
+        LNV_CHECK_OK(lnv_layout_apply_patch(inst, next, &stats));
+        lnv_layout_doc_release(next);
+        LNV_CHECK_NEAR(fx_y_(ui, "a"), 21.0f, 0.0f);
+        (void)snprintf(src, sizeof(src), k_new, 22);
+        next = fx_load_(ctx, src, binary != 0);
+        memset(&stats, 0, sizeof(stats));
+        LNV_CHECK_OK(lnv_layout_apply_patch(inst, next, &stats));
+        lnv_layout_doc_release(next);
+        LNV_CHECK_NEAR(fx_y_(ui, "a"), 22.0f, 0.0f);
+        LNV_CHECK_EQ_INT(stats.properties_updated, 1u);
+        LNV_CHECK_EQ_INT(fx_get_(ui, "a", LNV_PROP_FILTER).u.filters.count, 1u);
+
+        lnv_layout_instance_destroy(inst);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+        LNV_CHECK_EQ_U64(tac.alloc_calls, tac.free_calls);
+    }
+}
+
+/* A token of the theme as the argument of a component: the theme may go before the component does. */
+static void test_effects_param_token(void)
+{
+    static const char k_theme[] = "--! lnvl 1\n{ Theme; name = \"T\"; tokens = { [\"my.shadow\"] = { { y = %d, color = \"#000\" } } }; }\n";
+    static const char k_ui[] =
+        "--! lnvl 1\n{ Column; uses = { \"res://fx.lnvl\" };\n"
+        "  { Outer; look = theme \"my.shadow\"; align = \"center\"; }; { Panel; id = \"p\"; boxShadow = theme \"my.shadow\"; }; }\n";
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvLayoutDoc *doc;
+    LnvStore *store = NULL;
+    LnvValue v;
+    int i;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+    doc = fx_load_(ctx, k_ui, false);
+    LNV_REQUIRE(doc != NULL);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+    v = mk_bool_(false);
+    LNV_CHECK_OK(lnv_store_set(store, "on", &v));
+    idesc.model = lnv_store_model(store);
+    for (i = 0; i < 2; ++i) {
+        char src[256];
+        LnvLayoutDoc *td;
+        LnvTheme *th = NULL;
+        (void)snprintf(src, sizeof(src), k_theme, 7 + i);
+        td = fx_load_(ctx, src, false);
+        LNV_CHECK_OK(lnv_layout_doc_create_theme(td, NULL, &th));
+        lnv_layout_doc_release(td);
+        LNV_CHECK_OK(lnv_ui_set_theme(ui, th));
+        lnv_theme_release(th);
+        if (i == 0) {
+            LNV_CHECK_OK(lnv_layout_instantiate(ui, doc, &idesc, &inst));
+        } else {
+            v = mk_bool_(true);
+            LNV_CHECK_OK(lnv_store_set(store, "on", &v));
+        }
+        step_ui_(ui, 400.0f, 300.0f, 16000000LL * (i + 1));
+        v = fx_get_(ui, "in", LNV_PROP_BOX_SHADOW);
+        LNV_CHECK_EQ_INT(v.u.shadows.count, 1u);
+        v = fx_get_(ui, "p", LNV_PROP_BOX_SHADOW);
+        LNV_CHECK_EQ_INT(v.u.shadows.count, 1u);
+        if (i == 0) {
+            LNV_CHECK_NEAR(fx_y_(ui, "in"), 7.0f, 0.0f);
+            LNV_CHECK_NEAR(fx_y_(ui, "p"), 7.0f, 0.0f);
+        } else {
+            LNV_CHECK_NEAR(fx_y_(ui, "late"), 8.0f, 0.0f);
+            LNV_CHECK_EQ_INT(fx_get_(ui, "lateText", LNV_PROP_TEXT_ALIGN).u.bits, LNV_TEXT_ALIGN_CENTER);
+        }
+    }
+    LNV_CHECK_OK(lnv_layout_apply_patch(inst, doc, NULL));
+    LNV_CHECK_NEAR(fx_y_(ui, "in"), 8.0f, 0.0f);
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(store);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* Many setters may name one list, and the theme copies it for each. */
+static void test_effects_amplification(void)
+{
+    static const char k_theme[] = "--! lnvl 1\n{ Theme; name = \"A\"; rules = { [\"Panel\"] = { filter = { { type = \"blur\", sigma = 1 } } } }; }\n";
+    const LnvAllocator *al = lnv_default_allocator();
+    LnvlCst *cst = NULL;
+    LnvlSemaDoc *sdoc = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    LnvlSemaStyleSetter *ns;
+    LnvContext *ctx = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvTheme *th = NULL;
+    uint8_t *bin = NULL;
+    size_t len = 0u;
+    uint32_t i;
+    const uint32_t setters = 5000u;
+    LNV_REQUIRE(lnvl_parse(al, k_theme, strlen(k_theme), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+    LNV_REQUIRE(lnvl_sema_analyze(al, cst, NULL, &sdoc, &diags) == LNV_OK);
+    lnvl_sema_diag_list_destroy(diags);
+    lnvl_cst_destroy(cst);
+    LNV_REQUIRE(sdoc->effect_count == 1u && sdoc->effect_cap >= 1u && sdoc->style_setter_count == 1u);
+    {
+        LnvlSemaEffect *ne = (LnvlSemaEffect *)lnv_alloc(al, 16u * sizeof(*ne), LNV_ALIGNOF(LnvlSemaEffect));
+        LNV_REQUIRE(ne != NULL);
+        for (i = 0u; i < 16u; ++i) ne[i] = sdoc->effects[0];
+        lnv_free(al, sdoc->effects, (size_t)sdoc->effect_cap * sizeof(*ne), LNV_ALIGNOF(LnvlSemaEffect));
+        sdoc->effects = ne;
+        sdoc->effect_count = sdoc->effect_cap = 16u;
+        for (i = 0u; i < sdoc->val_count; ++i) {
+            if (sdoc->vals[i].kind == LNVL_VALP_FILTERS) sdoc->vals[i].u.list.count = 16u;
+        }
+    }
+    ns = (LnvlSemaStyleSetter *)lnv_alloc(al, (size_t)setters * sizeof(*ns), LNV_ALIGNOF(LnvlSemaStyleSetter));
+    LNV_REQUIRE(ns != NULL);
+    for (i = 0u; i < setters; ++i) ns[i] = sdoc->style_setters[0];
+    lnv_free(al, sdoc->style_setters, (size_t)sdoc->style_setter_cap * sizeof(*ns), LNV_ALIGNOF(LnvlSemaStyleSetter));
+    sdoc->style_setters = ns;
+    sdoc->style_setter_count = sdoc->style_setter_cap = setters;
+    sdoc->style_rules[0].setter_count = setters;
+    LNV_REQUIRE(lnvl_binary_encode(sdoc, true, al, &bin, &len) == LNV_OK);
+    lnvl_sema_doc_destroy(sdoc);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_load_binary(ctx, bin, len, NULL, &doc, NULL) == LNV_OK);
+    lnv_free(al, bin, len, 1u);
+    LNV_CHECK_EQ_INT(lnv_layout_doc_create_theme(doc, NULL, &th), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(th == NULL);
+    lnv_layout_doc_release(doc);
+    lnv_context_destroy(ctx);
+}
+
+static void test_effects_oom(void)
+{
+    static const char k_ui[] =
+        "--! lnvl 1\n{ Column; uses = { \"res://fx.lnvl\" }; { Card; id = \"d\"; look = { { y = 5, color = \"#000\" } }; };\n"
+        "    { Panel; id = \"a\"; filter = { { type = \"blur\", sigma = 1 }, { type = \"noise\", amount = 1 } }; }; }\n";
+    bool done = false;
+    uint8_t *bytes = NULL;
+    size_t len = 0u;
+    int64_t k;
+    fx_compile_(k_ui, &bytes, &len);
+    for (k = 0; k < 2000 && !done; ++k) {
+        TestAllocCtx_ tac;
+        LnvAllocator tal;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvLayoutDoc *doc = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvResult r;
+        ta_init_(&tac, &tal);
+        cd.allocator = &tal;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+        tac.fail_after = k / 2;
+        tac.only_once = (k & 1) != 0;
+        r = lnv_layout_load_binary(ctx, bytes, len, NULL, &doc, NULL);
+        if (r == LNV_OK) r = lnv_layout_instantiate(ui, doc, NULL, &inst);
+        tac.fail_after = -1;
+        if (r == LNV_OK) {
+            LNV_CHECK_NEAR(fx_y_(ui, "d"), 5.0f, 0.0f);
+            LNV_CHECK_EQ_INT(fx_get_(ui, "a", LNV_PROP_FILTER).u.filters.count, 2u);
+            lnv_layout_instance_destroy(inst);
+            done = !tac.failed_once;
+        } else {
+            LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+        }
+        lnv_layout_doc_release(doc);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+        LNV_CHECK_EQ_U64(tac.alloc_calls, tac.free_calls);
+    }
+    LNV_CHECK(done);
+    lnv_free(lnv_default_allocator(), bytes, len, 1u);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -5295,6 +5685,10 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.b4_v_theme_unknown_enum_fails", test_b4_v_theme_unknown_enum_fails },
     { "layout.runtime.b4_w_bytes_huge_and_enc_limit", test_b4_w_bytes_huge_and_enc_limit },
     { "layout.runtime.pr388_review_fixes", test_pr388_review_fixes },
+    { "layout.runtime.effects", test_effects },
+    { "layout.runtime.effects_param_token", test_effects_param_token },
+    { "layout.runtime.effects_amplification", test_effects_amplification },
+    { "layout.runtime.effects_oom", test_effects_oom },
     { "layout.runtime.ki1104_concat_scratch_and_single_tr_call", test_ki1104_concat_scratch_and_single_tr_call },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

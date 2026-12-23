@@ -388,6 +388,12 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         if (sv != NULL && sv->type == LNV_VALUE_BOOL && !sv->u.b) flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_HIT_TEST);
         sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_MIRROR, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_BOOL && !sv->u.b) flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_MIRROR);
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_FILTER, has_any_override, has_cls_def);
+        if (sv != NULL && sv->type == LNV_VALUE_FILTERS && sv->u.filters.count > 0u) flags |= LNV_UI_HOT_FLAG_FILTER;
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_BOX_SHADOW, has_any_override, has_cls_def);
+        if (sv != NULL && sv->type == LNV_VALUE_SHADOWS && sv->u.shadows.count > 0u) flags |= LNV_UI_HOT_FLAG_SHADOW;
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_BACKDROP_FILTER, has_any_override, has_cls_def);
+        if (sv != NULL && sv->type == LNV_VALUE_FILTERS && sv->u.filters.count > 0u) flags |= LNV_UI_HOT_FLAG_BACKDROP;
         n->layout_cache.flags = flags;
 
         sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_Z_INDEX, has_any_override, has_cls_def);
@@ -555,6 +561,19 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
         if (v.u.b) n->layout_cache.flags |= LNV_UI_HOT_FLAG_MIRROR;
         else n->layout_cache.flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_MIRROR);
         break;
+    case LNV_PROP_FILTER:
+    case LNV_PROP_BACKDROP_FILTER: {
+        uint8_t bit = prop->id == LNV_PROP_FILTER ? LNV_UI_HOT_FLAG_FILTER : LNV_UI_HOT_FLAG_BACKDROP;
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        if (v.u.filters.count > 0u) n->layout_cache.flags |= bit;
+        else n->layout_cache.flags &= (uint8_t)(0xFFu ^ bit);
+        break;
+    }
+    case LNV_PROP_BOX_SHADOW:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        if (v.u.shadows.count > 0u) n->layout_cache.flags |= LNV_UI_HOT_FLAG_SHADOW;
+        else n->layout_cache.flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_SHADOW);
+        break;
     case LNV_PROP_Z_INDEX:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
         n->layout_cache.z_index = (v.type == LNV_VALUE_INT32) ? v.u.i : 0;
@@ -718,7 +737,7 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     memset(&replaced, 0, sizeof(replaced));
 
     if (layer != LNV_SOURCE_LOCAL && layer != LNV_SOURCE_BINDING) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_uival_validate_(prop, val);
+    r = lnv_uival_validate_(ui, prop, val);
     if (r != LNV_OK) return r;
 
     /* Fast-path equality check BEFORE deep copy (avoids temporary stop/track allocs on equal writes).

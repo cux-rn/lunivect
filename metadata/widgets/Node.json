@@ -27,6 +27,7 @@
     { "name": "opacity", "type": "Float", "default": 1.0, "min": 0.0, "max": 1.0, "affects": ["render"], "bindable": true, "animatable": true, "doc": "Group opacity in [0, 1]." },
     { "name": "transform", "type": "Transform2D", "default": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "affects": ["render"], "bindable": true, "animatable": true, "doc": "Render and hit-test transform (does not affect layout)." },
     { "name": "transformOrigin", "type": "Point", "default": [0.5, 0.5], "affects": ["render"], "bindable": true, "animatable": true, "doc": "Normalized origin (0..1) of the render transform." },
+    { "name": "filter", "type": "Filters", "default": [], "affects": ["render"], "animatable": true, "doc": "Filters applied to this node and its children as one picture. Drawing further than 16 DIP outside of the visible border boxes is cut off. At most 6 of them take effect inside of each other; layers that the application has opened and round clips inside of each other count as well. Experimental." },
     { "name": "enabled", "type": "Bool", "default": true, "affects": ["render", "semantics"], "bindable": true, "doc": "When false, disables this subtree and sets LNV_STATE_DISABLED." },
     { "name": "hitTestVisible", "type": "Bool", "default": true, "affects": ["render"], "bindable": true, "doc": "Whether pointer hit testing considers this node." },
     { "name": "focusable", "type": "Bool", "default": false, "affects": ["semantics"], "bindable": true, "doc": "Whether this node can receive keyboard focus." },
