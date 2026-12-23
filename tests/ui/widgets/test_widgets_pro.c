@@ -14712,13 +14712,14 @@ static void sb_send_(SbAll_ *g, LnvEventType type, float x, float y)
 }
 
 static bool g_sb_gpu_; /* the next ones can be drawn */
+static const LnvUiHostServices *g_sb_host_;
 
 static void sb_open_(SbAll_ *g, LnvWidgetClassId widget, uint32_t style, bool rtl)
 {
     LnvUi *ui;
     LnvNode n = {0};
     memset(g, 0, sizeof(*g));
-    LNV_REQUIRE(pro_fx_init_all_(&g->f, NULL, widget == LNV_WIDGET_TEXT_AREA || g_sb_gpu_, g_sb_gpu_));
+    LNV_REQUIRE(pro_fx_init_all_(&g->f, g_sb_host_, widget == LNV_WIDGET_TEXT_AREA || g_sb_gpu_, g_sb_gpu_));
     ui = g->f.ui;
     g->t = 1000000000LL;
     if (rtl) LNV_CHECK_OK(lnv_node_set_enum(ui, g->f.root, LNV_PROP_DIRECTION, 2u));
@@ -15653,7 +15654,7 @@ static void test_insets_scroll_into_view(void)
     for (style = 1u; style <= 2u; ++style) {
         SbAll_ g;
         LnvUi *ui;
-        LnvNode wide = {0}, in = {0}, box[2] = {{0}, {0}};
+        LnvNode wide = {0}, in = {0}, box[3] = {{0}, {0}, {0}};
         LnvRect b, r;
         float bar = style == 1u ? 8.0f : 0.0f;
         int k;
@@ -15665,21 +15666,22 @@ static void test_insets_scroll_into_view(void)
         LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &in));
         LNV_CHECK_OK(lnv_node_set_length(ui, in, LNV_PROP_HEIGHT, lnv_length_dp(900.0f)));
         LNV_CHECK_OK(lnv_node_append(ui, wide, in));
-        for (k = 0; k < 2; ++k) {
+        for (k = 0; k < 3; ++k) { /* at the start, at the end, and between them */
             LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COLUMN, &box[k]));
             LNV_CHECK_OK(lnv_node_set_length(ui, box[k], LNV_PROP_WIDTH, lnv_length_dp(30.0f)));
             LNV_CHECK_OK(lnv_node_set_length(ui, box[k], LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
-            LNV_CHECK_OK(lnv_node_set_length(ui, box[k], LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(k == 0 ? 0.0f : 770.0f)));
-            LNV_CHECK_OK(lnv_node_set_length(ui, box[k], LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(k == 0 ? 0.0f : 880.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, box[k], LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(k == 0 ? 0.0f : (k == 1 ? 770.0f : 400.0f))));
+            LNV_CHECK_OK(lnv_node_set_length(ui, box[k], LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(k == 0 ? 0.0f : (k == 1 ? 880.0f : 450.0f))));
             LNV_CHECK_OK(lnv_node_append(ui, in, box[k]));
         }
         ci_insets_(&g, CI_L_, CI_T_, CI_R_, CI_B_);
         b = lnv_node_window_bounds(ui, g.node);
-        for (pass = 0u; pass < 4u; ++pass) {
-            LNV_CHECK_OK(lnv_node_scroll_into_view(ui, box[pass < 2u], false));
+        for (pass = 0u; pass < 8u; ++pass) {
+            static const uint32_t order[8] = {2u, 2u, 1u, 1u, 2u, 2u, 0u, 0u};
+            LNV_CHECK_OK(lnv_node_scroll_into_view(ui, box[order[pass]], false));
             sb_frame_(&g, 16000000LL);
-            r = lnv_node_window_bounds(ui, box[pass < 2u]);
-            if (pass < 2u) {
+            r = lnv_node_window_bounds(ui, box[order[pass]]);
+            if (pass < 4u) {
                 LNV_CHECK_NEAR(r.x + r.w, b.x + b.w - CI_R_ - bar, 0.01f);
                 LNV_CHECK_NEAR(r.y + r.h, b.y + b.h - CI_B_ - bar, 0.01f);
             } else {
@@ -15848,6 +15850,334 @@ static void test_insets_drawn(void)
     for (k = 0u; k < 3u; ++k) free(px[k]);
 }
 
+static LnvRect g_ci_caret_;
+
+static LnvResult ci_ime_(void *user, LnvViewportId viewport, bool enabled, LnvRect caret)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(viewport);
+    if (enabled) g_ci_caret_ = caret;
+    return LNV_OK;
+}
+
+/* `a` against what is `dx` and `dy` further on in `b`. The frame of the smaller one, which is not there in the other, is
+ * left out. */
+static bool ci_same_(const unsigned char *a, const unsigned char *b, uint32_t pitch, uint32_t dx, uint32_t dy, uint32_t top,
+                     uint32_t *out_marks)
+{
+    uint32_t x, y, wrong = 0u, right = dx != 0u ? 276u : 264u;
+    for (y = top; y < 126u; ++y) {
+        for (x = 8u; x < right; ++x) {
+            const unsigned char *p = a + (size_t)y * pitch + (size_t)x * 4u;
+            if (memcmp(p, b + (size_t)(y + dy) * pitch + (size_t)(x + dx) * 4u, 4u) != 0) wrong++;
+            if (memcmp(p, a + (size_t)y * pitch + (size_t)270u * 4u, 4u) != 0) (*out_marks)++;
+        }
+    }
+    if (wrong != 0u) (void)printf("  %u pixels differ\n", wrong);
+    return wrong == 0u;
+}
+
+/* With insets at the top and at one side, a widget works and looks like one that is smaller by them and has none: what is
+ * hovered, selected, focused, dragged and edited, and how far a notch of the wheel and a page go. */
+static void test_insets_like_a_smaller_one(void)
+{
+    const uint32_t w = 320u, h = 160u, pitch = ((320u * 4u) + 255u) & ~255u;
+    LnvUiHostServices host;
+    unsigned char *px[2];
+    uint32_t i, rtl, k;
+    memset(&host, 0, sizeof(host));
+    host.size = (uint32_t)sizeof(host);
+    host.set_text_input_viewport = ci_ime_;
+    for (k = 0u; k < 2u; ++k) {
+        px[k] = (unsigned char *)calloc((size_t)pitch, (size_t)h);
+        LNV_REQUIRE(px[k] != NULL);
+    }
+    for (i = 1u; i < CI_COUNT_; ++i) {
+        for (rtl = 0u; rtl < 2u; ++rtl) {
+            LnvWidgetClassId id = g_ci_all_[i].id;
+            uint32_t step, dx = rtl != 0u ? 0u : 24u, top = id == LNV_WIDGET_TABLE_VIEW ? 40u : 8u;
+            SbAll_ g[2];
+            LnvRect caret[2] = {{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
+            bool drawn = true;
+            int failed = lnv_test_current_failed();
+            g_sb_host_ = &host;
+            g_sb_gpu_ = true;
+            for (k = 0u; k < 2u; ++k) {
+                ci_open_(&g[k], id, 1u, rtl != 0u);
+                LNV_CHECK_OK(lnv_node_set_length(g[k].f.ui, g[k].node, LNV_PROP_WIDTH, lnv_length_dp(k == 0u ? 276.0f : 300.0f)));
+                LNV_CHECK_OK(lnv_node_set_length(g[k].f.ui, g[k].node, LNV_PROP_HEIGHT, lnv_length_dp(k == 0u ? 126.0f : 150.0f)));
+                if (id == LNV_WIDGET_PROPERTY_GRID) LNV_CHECK_OK(lnv_node_set_float(g[k].f.ui, g[k].node, LNV_PROP_NAME_COLUMN_RATIO, 0.5f));
+            }
+            g_sb_host_ = NULL;
+            g_sb_gpu_ = false;
+            ci_insets_(&g[1], rtl != 0u ? 0.0f : 24.0f, 24.0f, rtl != 0u ? 24.0f : 0.0f, 0.0f);
+            for (step = 0u; step < 9u && drawn; ++step) {
+                uint32_t marks = 0u;
+                for (k = 0u; k < 2u; ++k) {
+                    LnvUi *ui = g[k].f.ui;
+                    LnvRect b = lnv_node_window_bounds(ui, g[k].node);
+                    /* From where the content begins. */
+                    float x = b.x + (k == 0u ? 0.0f : (float)dx), y = b.y + (k == 0u ? 0.0f : 24.0f);
+                    float to_x = id == LNV_WIDGET_PROPERTY_GRID ? x + 94.0f : x + 60.0f;
+                    float to_y = id == LNV_WIDGET_TEXT_AREA ? y - 10.0f : y + 85.0f;
+                    LnvEvent ev;
+                    int f;
+                    g_ci_caret_.h = 0.0f;
+                    if (step == 8u) ci_wheel_(&g[k], 0.0f, -5000.0f);
+                    switch (step) {
+                    case 0u: /* as it is */ break;
+                    case 1u: sb_send_(&g[k], LNV_EVENT_POINTER_MOVE, x + 60.0f, y + 85.0f); break;
+                    case 2u:
+                        sb_send_(&g[k], LNV_EVENT_POINTER_DOWN, x + 60.0f, y + 85.0f);
+                        sb_send_(&g[k], LNV_EVENT_POINTER_UP, x + 60.0f, y + 85.0f);
+                        break;
+                    case 3u: ci_key_(&g[k], LNV_KEY_DOWN, 0u); break; /* the focus shows */
+                    case 4u: ci_key_(&g[k], LNV_KEY_PAGEDOWN, 0u); break;
+                    case 5u: /* a notch that wants to go far further than a page, back and on */
+                    case 6u:
+                        memset(&ev, 0, sizeof(ev));
+                        ev.type = LNV_EVENT_POINTER_WHEEL;
+                        ev.timestamp_ns = g[k].t;
+                        ev.u.pointer.pointer_id = 1u;
+                        ev.u.pointer.x = x + 60.0f;
+                        ev.u.pointer.y = y + 60.0f;
+                        ev.u.pointer.wheel_y = step == 5u ? 1.0f : -1.0f;
+                        ev.u.pointer.wheel_unit_dip = 10000.0f;
+                        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+                        break;
+                    case 7u: /* the split of the grid; out of the text at its top, where the inset is */
+                        sb_send_(&g[k], LNV_EVENT_POINTER_MOVE, x + 134.0f, y + 85.0f);
+                        sb_send_(&g[k], LNV_EVENT_POINTER_DOWN, x + 134.0f, y + 85.0f);
+                        sb_send_(&g[k], LNV_EVENT_POINTER_MOVE, to_x, to_y);
+                        for (f = 0; f < 3; ++f) sb_frame_(&g[k], 16000000LL);
+                        sb_send_(&g[k], LNV_EVENT_POINTER_UP, to_x, to_y);
+                        break;
+                    default: /* the value of a property: its editor opens */
+                        if (id == LNV_WIDGET_PROPERTY_GRID) { /* so that the second one is in view, a number */
+                            scan_set_scroll_(ui, g[k].node, 0.0f, 70.0f);
+                            sb_frame_(&g[k], 16000000LL);
+                        }
+                        sb_send_(&g[k], LNV_EVENT_POINTER_DOWN, x + (rtl != 0u ? 40.0f : 220.0f), y + 85.0f);
+                        sb_send_(&g[k], LNV_EVENT_POINTER_UP, x + (rtl != 0u ? 40.0f : 220.0f), y + 85.0f);
+                        break;
+                    }
+                    for (f = 0; f < 3; ++f) sb_frame_(&g[k], 16000000LL);
+                    if (g_ci_caret_.h > 0.0f) { /* the input method has been told where the caret is */
+                        caret[k] = lnv_rect(g_ci_caret_.x - x, g_ci_caret_.y - y, g_ci_caret_.w, g_ci_caret_.h);
+                    }
+                    if (step == 8u && id == LNV_WIDGET_PROPERTY_GRID) {
+                        LNV_CHECK(lnv_wpg_active_editor_for_test_(ui, g[k].node, NULL, NULL));
+                    }
+                    drawn = ci_render_(&g[k], px[k], w, h, pitch) && drawn;
+                }
+                if (id == LNV_WIDGET_TEXT_AREA && step >= 2u) {
+                    LNV_CHECK(caret[0].h > 0.0f);
+                    LNV_CHECK_NEAR(caret[0].x, caret[1].x, 0.01f);
+                    LNV_CHECK_NEAR(caret[0].y, caret[1].y, 0.01f);
+                }
+                if (drawn) {
+                    bool same = ci_same_(px[0], px[1], pitch, dx, 24u, top, &marks);
+                    LNV_CHECK(same && marks > 0u);
+                    if (!same || marks == 0u) (void)printf("  after step %u\n", step);
+                }
+            }
+            if (!drawn) (void)printf("  SKIP: no GPU device on this machine\n");
+            for (k = 0u; k < 2u; ++k) sb_close_(&g[k], id);
+            if (lnv_test_current_failed() != failed) (void)printf("  in %s, %s\n", g_ci_all_[i].name, rtl != 0u ? "right to left" : "left to right");
+        }
+    }
+    for (k = 0u; k < 2u; ++k) free(px[k]);
+}
+
+/* What does not need more than one frame: the hint of an empty text, natural sizes, what a screen reader is told is in view,
+ * and the wheel where nothing is left between the insets. */
+static void test_insets_details(void)
+{
+    uint32_t i, k;
+    for (i = 0u; i < CI_COUNT_; ++i) {
+        LnvWidgetClassId id = g_ci_all_[i].id;
+        LnvVec2 size[2];
+        SbAll_ g;
+        int failed = lnv_test_current_failed();
+        for (k = 0u; k < 2u; ++k) { /* as high and as wide as it wants to be */
+            LnvNode outer = {0};
+            LnvUi *ui;
+            LnvRect b;
+            ci_open_(&g, id, 1u, false);
+            ui = g.f.ui;
+            LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &outer));
+            LNV_CHECK_OK(lnv_node_set_length(ui, outer, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, outer, LNV_PROP_HEIGHT, lnv_length_dp(50.0f)));
+            LNV_CHECK_OK(lnv_node_set_enum(ui, outer, LNV_PROP_SCROLL_X, 1u));
+            LNV_CHECK_OK(lnv_node_detach(ui, g.node));
+            LNV_CHECK_OK(lnv_node_append(ui, outer, g.node));
+            LNV_CHECK_OK(lnv_node_append(ui, g.f.root, outer));
+            LNV_CHECK_OK(lnv_node_set_length(ui, g.node, LNV_PROP_WIDTH, lnv_length(0.0f, LNV_UNIT_AUTO)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, g.node, LNV_PROP_HEIGHT, lnv_length(0.0f, LNV_UNIT_AUTO)));
+            if (id == LNV_WIDGET_LIST_VIEW) LNV_CHECK_OK(lnv_node_set_float(ui, g.node, LNV_PROP_ITEM_EXTENT, 4.0f));
+            if (id == LNV_WIDGET_TREE_VIEW || id == LNV_WIDGET_TABLE_VIEW) { /* none of them is higher than it likes to be */
+                LNV_CHECK_OK(lnv_node_set_float(ui, g.node, id == LNV_WIDGET_TABLE_VIEW ? LNV_PROP_ROW_HEIGHT : LNV_PROP_ITEM_EXTENT, 8.0f));
+            }
+            if (id == LNV_WIDGET_PROPERTY_GRID) LNV_CHECK_OK(lnv_node_set_float(ui, g.node, LNV_PROP_ROW_HEIGHT, 16.0f));
+            if (id == LNV_WIDGET_SCROLL_VIEW) {
+                LNV_CHECK_OK(lnv_node_set_length(ui, lnv_node_first_child(ui, g.node), LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+            }
+            ci_insets_(&g, k == 0u ? 0.0f : CI_L_, k == 0u ? 0.0f : CI_T_, k == 0u ? 0.0f : CI_R_, k == 0u ? 0.0f : CI_B_);
+            b = lnv_node_window_bounds(ui, g.node);
+            size[k] = lnv_vec2(b.w, b.h);
+            sb_close_(&g, id);
+        }
+        LNV_CHECK_NEAR(size[1].x - size[0].x, CI_L_ + CI_R_, 0.01f);
+        LNV_CHECK_NEAR(size[1].y - size[0].y, CI_T_ + CI_B_, 0.01f);
+
+        /* Nothing is left between the insets: a notch still goes no further than a page of what there is. */
+        ci_open_(&g, id, 2u, false);
+        ci_insets_(&g, 0.0f, 100.0f, 0.0f, 100.0f);
+        {
+            LnvEvent ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_POINTER_WHEEL;
+            ev.timestamp_ns = g.t;
+            ev.u.pointer.x = 50.0f;
+            ev.u.pointer.y = 60.0f;
+            ev.u.pointer.wheel_y = -1.0f;
+            ev.u.pointer.wheel_unit_dip = 10000.0f;
+            LNV_CHECK_OK(lnv_ui_push_event(g.f.ui, &ev));
+            sb_frame_(&g, 16000000LL);
+            sb_frame_(&g, 16000000LL);
+            LNV_CHECK(ci_at_(&g, id) > 50.0f && ci_at_(&g, id) <= 0.9f * 150.0f + 0.01f);
+        }
+        if (id == LNV_WIDGET_SCROLL_VIEW || id == LNV_WIDGET_LIST_VIEW) { /* there is nothing to bring out from behind them */
+            LnvSemanticInfo info = lnv_semantic_info_init();
+            if (id == LNV_WIDGET_LIST_VIEW) LNV_CHECK_OK(lnv_list_view_set_model(g.f.ui, g.node, NULL));
+            else LNV_CHECK_OK(lnv_node_detach(g.f.ui, lnv_node_first_child(g.f.ui, g.node)));
+            sb_frame_(&g, 16000000LL);
+            LNV_CHECK_OK(lnv_ui_semantic_info(g.f.ui, lnv_semantic_id_node(g.node), &info));
+            LNV_CHECK_NEAR(info.scroll_v_percent, -1.0f, 0.0f);
+        }
+        sb_close_(&g, id);
+
+        /* The rows behind both insets are among those in view. */
+        if (id == LNV_WIDGET_TREE_VIEW || id == LNV_WIDGET_TABLE_VIEW || id == LNV_WIDGET_PROPERTY_GRID) {
+            LnvSemanticId kids[64];
+            uint32_t n, seen = 0u;
+            LnvRect b, first;
+            ci_open_(&g, id, 2u, false);
+            first = ci_row_(&g, id, 0u, NULL);
+            ci_insets_(&g, CI_L_, CI_T_, CI_R_, CI_B_);
+            ci_wheel_(&g, 0.0f, 60.0f);
+            b = lnv_node_window_bounds(g.f.ui, g.node);
+            n = lnv_ui_semantic_children_ex(g.f.ui, lnv_semantic_id_node(g.node), kids, 64u);
+            for (k = 0u; k < n && k < 64u; ++k) {
+                LnvSemanticInfo info = lnv_semantic_info_init();
+                if (kids[k].sub_id == 0u) continue;
+                LNV_CHECK_OK(lnv_ui_semantic_info(g.f.ui, kids[k], &info));
+                if (info.bounds_dip.h < first.h - 1.0f) continue;
+                if (info.bounds_dip.y <= first.y + 1.0f && info.bounds_dip.y + info.bounds_dip.h > first.y + 1.0f) seen |= 1u;
+                if (info.bounds_dip.y < b.y + b.h - 3.0f && info.bounds_dip.y + info.bounds_dip.h >= b.y + b.h - 3.0f) seen |= 2u;
+            }
+            LNV_CHECK_EQ_U64(seen, 3u);
+            sb_close_(&g, id);
+        }
+        if (lnv_test_current_failed() != failed) (void)printf("  in %s\n", g_ci_all_[i].name);
+    }
+}
+
+
+static void ci_reveal_(SbAll_ *g, LnvWidgetClassId widget, uint32_t row, LnvNode box)
+{
+    LnvUi *ui = g->f.ui;
+    if (widget == LNV_WIDGET_SCROLL_VIEW) {
+        LNV_CHECK_OK(lnv_node_scroll_into_view(ui, box, false));
+    } else if (widget == LNV_WIDGET_LIST_VIEW) {
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, g->node, row, LNV_LIST_SCROLL_NEAREST, false));
+    } else if (widget == LNV_WIDGET_TABLE_VIEW) {
+        LNV_CHECK_OK(lnv_node_focus(ui, g->node, LNV_FOCUS_TAB)); /* only the keyboard asks for a row */
+        LNV_CHECK_OK(lnv_table_view_set_selected_row(ui, g->node, row - 1u, true));
+        ci_key_(g, LNV_KEY_DOWN, 0u);
+    } else {
+        LNV_CHECK_OK(lnv_ui_semantic_action_ex(ui, lnv_semantic_id_virtual(g->node, row + 1u), LNV_SEM_ACTION_SCROLL_INTO_VIEW,
+                                               NULL));
+    }
+    sb_frame_(g, 16000000LL);
+}
+
+/* A row that is higher than the view cannot be in view as a whole. Asked for it, the view goes to the nearer end of it, and
+ * stays there when it is asked again; if there is nothing but this row in view already, it does not move at all. That does
+ * not depend on insets. */
+static void test_insets_row_higher_than_the_view(void)
+{
+    uint32_t i, with;
+    for (i = 0u; i < CI_COUNT_; ++i) {
+        for (with = 0u; with < 2u; ++with) {
+            LnvWidgetClassId id = g_ci_all_[i].id;
+            float top = with != 0u ? CI_T_ : 0.0f, bottom = with != 0u ? CI_B_ : 0.0f, start, at, h;
+            SbAll_ g;
+            LnvUi *ui;
+            LnvNode box = {0};
+            LnvRect b, r;
+            LnvPropId prop = id == LNV_WIDGET_LIST_VIEW || id == LNV_WIDGET_TREE_VIEW ? LNV_PROP_ITEM_EXTENT : LNV_PROP_ROW_HEIGHT;
+            int failed = lnv_test_current_failed(), k;
+            ci_open_(&g, id, 2u, false);
+            ui = g.f.ui;
+            if (id == LNV_WIDGET_TEXT_AREA) { /* its rows are lines, and what is asked for is the caret */
+                if (with != 0u) ci_insets_(&g, 0.0f, 100.0f, 0.0f, 100.0f);
+                else LNV_CHECK_OK(lnv_node_set_length(ui, g.node, LNV_PROP_HEIGHT, lnv_length_dp(24.0f)));
+                LNV_CHECK_OK(lnv_node_focus(ui, g.node, LNV_FOCUS_TAB));
+                for (k = 0; k < 6; ++k) ci_key_(&g, LNV_KEY_DOWN, 0u);
+                ci_key_(&g, LNV_KEY_RIGHT, 0u);
+                at = ci_at_(&g, id);
+                LNV_CHECK(at > 0.0f);
+                for (k = 0; k < 4; ++k) {
+                    ci_key_(&g, k % 2 == 0 ? LNV_KEY_RIGHT : LNV_KEY_LEFT, 0u);
+                    LNV_CHECK_NEAR(ci_at_(&g, id), at, 0.0f);
+                }
+                sb_close_(&g, id);
+                if (lnv_test_current_failed() != failed) (void)printf("  in %s, %s insets\n", g_ci_all_[i].name, with != 0u ? "with" : "without");
+                continue;
+            }
+            if (id == LNV_WIDGET_SCROLL_VIEW) {
+                LnvNode column = lnv_node_first_child(ui, g.node);
+                LNV_CHECK_OK(lnv_node_set_length(ui, column, LNV_PROP_HEIGHT, lnv_length_dp(2000.0f)));
+                for (k = 0; k < 5; ++k) {
+                    LnvNode c = {0};
+                    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COLUMN, &c));
+                    LNV_CHECK_OK(lnv_node_set_length(ui, c, LNV_PROP_HEIGHT, lnv_length_dp(400.0f)));
+                    LNV_CHECK_OK(lnv_node_append(ui, column, c));
+                    if (k == 3) box = c;
+                }
+            } else {
+                LNV_CHECK_OK(lnv_node_set_float(ui, g.node, prop, 400.0f));
+            }
+            ci_insets_(&g, 0.0f, top, 0.0f, bottom);
+            b = lnv_node_window_bounds(ui, g.node);
+            r = id == LNV_WIDGET_SCROLL_VIEW ? lnv_node_window_bounds(ui, box) : ci_row_(&g, id, 0u, NULL);
+            h = r.h;
+            LNV_CHECK(h > 150.0f);
+            start = 3.0f * h;
+
+            for (k = 0; k < 3; ++k) { /* from before it: its start */
+                ci_reveal_(&g, id, 3u, box);
+                LNV_CHECK_NEAR(scan_get_scroll_(ui, g.node).y, start, 0.05f);
+            }
+            scan_set_scroll_(ui, g.node, 0.0f, start + 50.0f);
+            sb_frame_(&g, 16000000LL);
+            for (k = 0; k < 2; ++k) { /* there is nothing else in view */
+                ci_reveal_(&g, id, 3u, box);
+                LNV_CHECK_NEAR(scan_get_scroll_(ui, g.node).y, start + 50.0f, 0.05f);
+            }
+            ci_wheel_(&g, 0.0f, 5000.0f);
+            for (k = 0; k < 3; ++k) { /* from behind it: its end */
+                ci_reveal_(&g, id, 3u, box);
+                r = id == LNV_WIDGET_SCROLL_VIEW ? lnv_node_window_bounds(ui, box) : ci_row_(&g, id, 3u, NULL);
+                LNV_CHECK_NEAR(r.y + r.h, b.y + b.h - bottom, 1.05f); /* there may be a border */
+            }
+            sb_close_(&g, id);
+            if (lnv_test_current_failed() != failed) (void)printf("  in %s, %s insets\n", g_ci_all_[i].name, with != 0u ? "with" : "without");
+        }
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -15972,5 +16302,8 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.insets_scroll_into_view", test_insets_scroll_into_view},
     {"ui.pro.insets_sideways", test_insets_sideways},
     {"ui.pro.insets_drawn", test_insets_drawn},
+    {"ui.pro.insets_like_a_smaller_one", test_insets_like_a_smaller_one},
+    {"ui.pro.insets_details", test_insets_details},
+    {"ui.pro.insets_row_higher_than_the_view", test_insets_row_higher_than_the_view},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
