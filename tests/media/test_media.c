@@ -3670,15 +3670,16 @@ static void test_media_m4a_seek_is_exact(void)
    behind the end of the track is damaged: the song plays as if there were none. */
 static void test_media_m4a_edit_list_range(void)
 {
-    /* `ticks`: units of the media time per frame. */
-    static const struct { uint8_t version; uint32_t ticks; uint64_t media_time; uint64_t frames; } k[10] = {
-        { 0u, 1u, 0u, 44100u }, { 0u, 1u, 22050u, 22050u }, { 1u, 1u, 22050u, 22050u },
-        { 0u, 1u, 44099u, 1u }, { 1u, 1u, 44099u, 1u }, { 0u, 4u, 88200u, 22050u }, { 1u, 4u, 88200u, 22050u },
-        { 0u, 1u, 44100u, 44100u }, { 0u, 1u, 0x7FFFFFFFu, 44100u }, { 1u, 1u, 0x7FFFFFFFFFFFFFFFull, 44100u }
+    /* `ticks`: units of the media time per frame. `length` 0: as many as `frames`. */
+    static const struct { uint8_t version; uint32_t ticks; uint64_t media_time; uint64_t frames; uint64_t length; } k[] = {
+        { 0u, 1u, 0u, 44100u, 0u }, { 0u, 1u, 22050u, 22050u, 0u }, { 1u, 1u, 22050u, 22050u, 0u },
+        { 0u, 1u, 44099u, 1u, 0u }, { 1u, 1u, 44099u, 1u, 0u }, { 0u, 4u, 88200u, 22050u, 0u }, { 1u, 4u, 88200u, 22050u, 0u },
+        { 0u, 1u, 44100u, 44100u, 0u }, { 0u, 1u, 0x7FFFFFFFu, 44100u, 0u }, { 1u, 1u, 0x7FFFFFFFFFFFFFFFull, 44100u, 0u },
+        { 1u, 1u, 0u, 44100u, UINT64_MAX } /* more than can be counted in frames: damaged as well */
     };
     LnvContext *ctx = tmed_ctx_create_();
     uint32_t i;
-    for (i = 0u; i < 10u; i++) {
+    for (i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
         size_t sz = 0u;
         uint8_t *file = oa_load_fixture_("chirp_alac_44100.m4a", &sz);
         size_t mdhd = oa_mp4_boxes_(file, sz).mdhd;
@@ -3686,7 +3687,7 @@ static void test_media_m4a_edit_list_range(void)
         LnvMediaAudioTrackInfo ti;
         qa_wr_be32_(file + mdhd + 20u, 44100u * k[i].ticks); /* time scale */
         qa_wr_be32_(file + mdhd + 24u, 44100u * k[i].ticks); /* duration */
-        sz = oa_mp4_set_edit_(file, sz, k[i].version, k[i].frames, k[i].media_time);
+        sz = oa_mp4_set_edit_(file, sz, k[i].version, k[i].length > 0u ? k[i].length : k[i].frames, k[i].media_time);
         if (oa_open_m4a_(ctx, file, sz, &src)) {
             LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
             LNV_CHECK_EQ_U64(ti.total_frames, k[i].frames);
@@ -3862,6 +3863,43 @@ static void test_media_m4a_blank_at_the_start(void)
             lnv_media_source_destroy(src);
         }
         if (lnv_test_current_failed() != failed) printf("  in case %u\n", (unsigned)n);
+        free(file);
+    }
+    lnv_context_destroy(ctx);
+}
+
+/* A blank so long that it cannot be counted: the sound plays as if there were no edit list. */
+static void test_media_m4a_blank_without_end(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t i;
+    for (i = 0u; i < 2u; i++) {
+        size_t sz = 0u, n;
+        uint8_t *file = oa_load_fixture_("chirp_alac_44100.m4a", &sz);
+        LnvMediaSource *src = NULL;
+        LnvMediaAudioTrackInfo ti;
+        OaMp4Boxes_ b;
+        sz = oa_mp4_set_blank_(file, sz, 1000u, UINT32_MAX, 0u, 0u);
+        /* The same in the version of the box with 64 bits, where the blank is that long. */
+        b = oa_mp4_boxes_(file, sz);
+        memmove(file + b.elst + 56u, file + b.elst + 40u, sz - b.elst - 40u);
+        for (n = 0u; n < 3u; n++) {
+            const size_t at = n == 0u ? b.moov : (n == 1u ? b.trak : b.edts);
+            qa_wr_be32_(file + at, (uint32_t)oa_box_size_(file, at) + 16u);
+        }
+        qa_wr_be32_(file + b.elst, 56u);
+        file[b.elst + 8u] = 1u;
+        qa_wr_be64_(file + b.elst + 16u, i == 0u ? UINT64_MAX : UINT64_MAX / 45u); /* the second one is a number of frames */
+        qa_wr_be64_(file + b.elst + 24u, UINT64_MAX);
+        qa_wr_be32_(file + b.elst + 32u, 0x00010000u);
+        qa_wr_be64_(file + b.elst + 36u, 0u);
+        qa_wr_be64_(file + b.elst + 44u, 0u);
+        qa_wr_be32_(file + b.elst + 52u, 0x00010000u);
+        if (oa_open_m4a_(ctx, file, sz + 16u, &src)) {
+            LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+            LNV_CHECK_EQ_U64(ti.total_frames, 44100u);
+            lnv_media_source_destroy(src);
+        }
         free(file);
     }
     lnv_context_destroy(ctx);
@@ -4322,6 +4360,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.m4a_seek_past_end", test_media_m4a_seek_past_end },
     { "media.decode.m4a_edit_list_range", test_media_m4a_edit_list_range },
     { "media.decode.m4a_blank_at_the_start", test_media_m4a_blank_at_the_start },
+    { "media.decode.m4a_blank_without_end", test_media_m4a_blank_without_end },
     { "media.decode.m4a_long_blank", test_media_m4a_long_blank },
     { "media.decode.m4a_high_sample_rate", test_media_m4a_high_sample_rate },
     { "media.decode.mp3_seek_reads_little", test_media_mp3_seek_reads_little },

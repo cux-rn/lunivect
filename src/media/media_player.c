@@ -1348,6 +1348,9 @@ static void mp_worker_stop_and_join_(LnvMediaPlayer *p, bool closing)
     lnv_thread_join(p->worker);
     p->worker = NULL;
     p->worker_running = false;
+    lnv_mutex_lock(&p->mtx);
+    p->worker_stop = false; /* the owner may decode now, on its own thread */
+    lnv_mutex_unlock(&p->mtx);
 }
 
 /* ---- Video Decoder Open Helper -------------------------------------------------------------- */
@@ -2157,7 +2160,11 @@ LnvResult lnv_media_player_on_device_restored(LnvMediaPlayer *player)
     r = mp_open_video_decoder_owner_(player);
     if (r != LNV_OK) return r;
 
-    /* Seek exact to resume_pts_ns and restore playback state (RFC-0019 §5.3.3). */
+    /* Seek exact to resume_pts_ns and restore playback state (RFC-0019 §5.3.3). A change of the track or the rate in the
+     * meantime has asked for a jump to the same place. */
+    lnv_mutex_lock(&player->mtx);
+    player->seek_pending = false;
+    lnv_mutex_unlock(&player->mtx);
     r = mp_worker_exec_seek_(player, player->resume_pts_ns, LNV_MEDIA_SEEK_EXACT, player->seek_announce,
                              player->seek_seq);
     if (r != LNV_OK) return r;

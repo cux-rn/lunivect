@@ -666,20 +666,31 @@ int64_t lnv_media_video_first_ns_(const LnvMediaVideoDecoder *decoder)
 int64_t lnv_media_video_key_frame_before_(const LnvMediaVideoDecoder *decoder, int64_t at_ns, int64_t *out_next_ns)
 {
     const LnvMediaVideoSampleTable_ *tbl = &decoder->source->video_tables[decoder->track_index];
-    int64_t found = -1;
-    uint32_t i;
-    *out_next_ns = INT64_MAX;
-    for (i = 0u; i < tbl->count; ++i) {
-        int64_t t = tbl->samples[i].pts_ns;
-        if (!tbl->samples[i].is_keyframe || lnv_vid_behind_end_(t, tbl->end_ns)) continue;
-        if (t < tbl->start_ns) t = tbl->start_ns; /* what is shown first after a jump there */
-        if (t > at_ns) {
-            if (t < *out_next_ns) *out_next_ns = t;
-        } else if (t > found) {
-            found = t;
-        }
+    const int64_t from_ns = at_ns > tbl->start_ns ? at_ns : tbl->start_ns;
+    uint32_t lo = 0u, hi = tbl->count, i;
+    while (lo < hi) { /* the first picture that begins later */
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        if (tbl->samples[tbl->by_time[mid]].pts_ns <= from_ns) lo = mid + 1u;
+        else hi = mid;
     }
-    return found;
+    *out_next_ns = INT64_MAX;
+    for (i = lo; i < tbl->count; ++i) {
+        const LnvMediaVideoSample_ *s = &tbl->samples[tbl->by_time[i]];
+        if (lnv_vid_behind_end_(s->pts_ns, tbl->end_ns)) break;
+        if (!s->is_keyframe) continue;
+        *out_next_ns = s->pts_ns;
+        break;
+    }
+    for (i = lo; i-- > 0u;) {
+        const LnvMediaVideoSample_ *s = &tbl->samples[tbl->by_time[i]];
+        int64_t t = s->pts_ns;
+        if (!s->is_keyframe || lnv_vid_behind_end_(t, tbl->end_ns)) continue;
+        if (t < tbl->start_ns) t = tbl->start_ns; /* what is shown first after a jump there */
+        if (t <= at_ns) return t;
+        *out_next_ns = t; /* the start is still to come */
+        break;
+    }
+    return -1;
 }
 
 LnvResult lnv_media_video_decoder_seek_worker_(LnvMediaVideoDecoder *decoder, int64_t target_ns,

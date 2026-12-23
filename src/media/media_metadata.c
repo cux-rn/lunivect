@@ -1537,21 +1537,26 @@ static void mp4_walk_boxes_(Mp4Ctx_ *mc, int64_t start, int64_t end, uint32_t de
     }
 }
 
+#define MP4_MAX_LEAD (1ULL << 48) /* frames: years at any rate */
+
 /* What is played, from what the boxes say. They come in any order, so this is done when all of them have been read.
- * False: a number does not fit. */
+ * False: a number of the track does not fit. */
 static bool mp4_finish_info_(LnvMediaMp4Info_ *info, uint32_t movie_timescale)
 {
     const LnvMediaMp4Edit_ *e = &info->edit;
     const uint64_t sr = info->sample_rate;
     uint64_t track = 0u, start = 0u, length = 0u;
     const bool track_fits = info->timescale == 0u || lnv_media_mul_div_u64_(info->duration_ticks, sr, info->timescale, &track);
-    /* An edit that starts behind the end of the track is damaged: play the whole track. */
-    const bool edited = e->valid && (info->duration_ticks == 0u || (uint64_t)e->start < info->duration_ticks) &&
+    /* An edit that starts behind the end of the track is damaged, and one with times that are out of all proportion: play
+     * the whole track. */
+    bool edited = e->valid && (info->duration_ticks == 0u || (uint64_t)e->start < info->duration_ticks) &&
                         lnv_media_mul_div_u64_((uint64_t)e->start, sr, info->timescale, &start) && start <= UINT32_MAX;
     if (edited && movie_timescale > 0u) {
-        if (!lnv_media_mul_div_u64_(e->empty, sr, movie_timescale, &info->lead_frames) ||
+        if (!lnv_media_mul_div_u64_(e->empty, sr, movie_timescale, &info->lead_frames) || info->lead_frames > MP4_MAX_LEAD ||
             !lnv_media_mul_div_u64_(e->length, sr, movie_timescale, &length)) {
-            return false;
+            edited = false;
+            info->lead_frames = 0u;
+            length = 0u;
         }
     }
     /* iTunSMPB is as exact about what the encoder has added, or more: the edit counts only where it shows less. */

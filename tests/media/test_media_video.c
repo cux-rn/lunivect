@@ -1356,6 +1356,56 @@ static void test_media_video_time_of_the_first_picture(void)
     }
 }
 
+/* The key frames around a time, against looking at all of them. */
+static void test_media_video_key_frames_around(void)
+{
+    LnvMediaVideoSample_ samples[60];
+    uint32_t by_time[60], i, round;
+    LnvMediaVideoSampleTable_ t;
+    LnvMediaSource src;
+    LnvMediaVideoDecoder dec;
+    memset(&src, 0, sizeof(src));
+    memset(&dec, 0, sizeof(dec));
+    src.video_tables = &t;
+    src.video_track_count = 1u;
+    dec.source = &src;
+    for (round = 0u; round < 48u; ++round) {
+        const uint32_t count = round % 4u == 0u ? 1u + round / 4u : 60u, every = round % 3u == 0u ? 1u : (round % 3u == 1u ? 7u : 100u);
+        const uint32_t first = round % 5u; /* the number of the first key frame */
+        int64_t at;
+        memset(samples, 0, sizeof(samples));
+        memset(&t, 0, sizeof(t));
+        t.samples = samples;
+        t.by_time = by_time;
+        t.count = count;
+        t.start_ns = round % 2u == 0u ? 0 : 95000000LL;
+        t.end_ns = round % 7u < 3u ? 0 : 400000000LL;
+        for (i = 0u; i < count; ++i) { /* pictures are 10 ms long; pairs of them are decoded the other way round */
+            const uint32_t shown = (i ^ 1u) < count ? i ^ 1u : i;
+            samples[i].pts_ns = (int64_t)shown * 10000000LL - 20000000LL;
+            samples[i].is_keyframe = i % every == first % every;
+            by_time[shown] = i;
+        }
+        for (at = -30000000LL; at < 650000000LL; at += 3000000LL) {
+            int64_t want = -1, want_next = INT64_MAX, next = 0, got;
+            for (i = 0u; i < count; ++i) {
+                int64_t pts = samples[i].pts_ns;
+                if (!samples[i].is_keyframe || (t.end_ns > 0 && pts >= t.end_ns)) continue;
+                if (pts < t.start_ns) pts = t.start_ns;
+                if (pts > at && pts < want_next) want_next = pts;
+                if (pts <= at && pts > want) want = pts;
+            }
+            got = lnv_media_video_key_frame_before_(&dec, at, &next);
+            if (got != want || next != want_next) {
+                lnv_test_failf(__FILE__, __LINE__, "round %u, at %d ms: %d and %d, not %d and %d ms", (unsigned)round,
+                               (int)(at / 1000000), (int)(got / 1000000), (int)(next / 1000000), (int)(want / 1000000),
+                               (int)(want_next / 1000000));
+                break;
+            }
+        }
+    }
+}
+
 /* ---- 3b. MP4 sample-table mid-read failure + strict tracking allocator regression ----------- */
 
 typedef struct ShortReadFile_ {
@@ -3255,6 +3305,7 @@ LNV_TEST_SUITE(media_video) = {
     {"media.video.edit_tables", test_media_video_edit_tables},
     {"media.video.find_by_time", test_media_video_find_by_time},
     {"media.video.time_of_the_first_picture", test_media_video_time_of_the_first_picture},
+    {"media.video.key_frames_around", test_media_video_key_frames_around},
     {"media.video.mp4_short_read_alloc_size", test_media_video_mp4_short_read_alloc_size},
     {"media.video.mp4_declared_count_not_preallocated", test_media_video_mp4_declared_count_not_preallocated},
     {"media.video.mp4_zero_size_sample", test_media_video_mp4_zero_size_sample},
