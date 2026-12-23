@@ -292,19 +292,6 @@ static LnvResult lnv_wlv_fenwick_ensure_(LnvUi *ui, LnvUiListViewState_ *st, uin
     return LNV_OK;
 }
 
-/* The rows [from, to) out of `rows` consist of other items than before. */
-static void lnv_wlv_fenwick_forget_(LnvUi *ui, LnvUiListViewState_ *st, uint32_t from, uint32_t to, uint32_t rows)
-{
-    if (st->fenwick_delta == NULL) return;
-    if (lnv_wlv_fenwick_ensure_(ui, st, rows) != LNV_OK) {
-        lnv_wlv_fenwick_free_(ui, st);
-        return;
-    }
-    if (to > st->fenwick_len) to = st->fenwick_len;
-    if (from < to) memset(st->fenwick_delta + from, 0, (size_t)(to - from) * sizeof(float));
-    lnv_wlv_fenwick_rebuild_(st);
-}
-
 static void lnv_wlv_fenwick_set_delta_(LnvUi *ui, LnvUiListViewState_ *st, uint32_t idx, float new_delta,
                                        uint32_t total_count)
 {
@@ -983,7 +970,9 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         new_count = old_count + cnt;
         anchor_was = st->has_anchor ? lnv_wlv_offset_of_(st, &g, st->anchor_index / g.cols) : 0.0;
         if (g.cols > 1u) {
-            lnv_wlv_fenwick_forget_(ui, st, idx / g.cols, UINT32_MAX, lnv_wlv_rows_(&g, new_count));
+            /* The rows consist of other items now. Those in view are measured again, and for the others the heights that
+               were there are a better guess than none: with that the thumb would jump each time an item is added. */
+            if (st->fenwick_delta != NULL) (void)lnv_wlv_fenwick_ensure_(ui, st, lnv_wlv_rows_(&g, new_count));
         } else if (st->fenwick_delta != NULL) {
             if (lnv_wlv_fenwick_ensure_(ui, st, new_count) == LNV_OK && idx < old_count) {
                 uint32_t move_n = old_count - idx;
@@ -1044,7 +1033,7 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         end_excl = idx + cnt;
         anchor_was = st->has_anchor ? lnv_wlv_offset_of_(st, &g, st->anchor_index / g.cols) : 0.0;
         if (g.cols > 1u) {
-            lnv_wlv_fenwick_forget_(ui, st, idx / g.cols, UINT32_MAX, lnv_wlv_rows_(&g, old_count - cnt));
+            if (st->fenwick_delta != NULL) (void)lnv_wlv_fenwick_ensure_(ui, st, lnv_wlv_rows_(&g, old_count - cnt));
         } else if (st->fenwick_delta != NULL && old_count > 0u) {
             if (end_excl < st->fenwick_len) {
                 memmove(st->fenwick_delta + idx, st->fenwick_delta + end_excl,
@@ -1195,10 +1184,7 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
             }
         }
         /* Rotate Fenwick deltas in-place via 3-reversal block rotate (zero heap allocs). */
-        if (g.cols > 1u) {
-            lnv_wlv_fenwick_forget_(ui, st, (to < from ? to : from) / g.cols, ((to > from ? to : from) + cnt - 1u) / g.cols + 1u,
-                                    lnv_wlv_rows_(&g, old_count));
-        } else if (st->fenwick_delta != NULL && st->fenwick_len > 0u) {
+        if (g.cols == 1u && st->fenwick_delta != NULL && st->fenwick_len > 0u) {
             uint32_t flen = st->fenwick_len;
             if (to > from && to + cnt <= flen) {
                 lnv_wlv_reverse_floats_(st->fenwick_delta, from, from + cnt);

@@ -379,7 +379,7 @@ static void test_tiles_columns(void)
     static const struct { float w, min, gap; uint32_t cols; } k[] = {
         {290.0f, 90.0f, 10.0f, 3u},  {289.0f, 90.0f, 10.0f, 2u},  {300.0f, 100.0f, 0.0f, 3u},   {299.0f, 100.0f, 0.0f, 2u},
         {100.0f, 100.0f, 50.0f, 1u}, {99.0f, 100.0f, 50.0f, 1u},  {250.0f, 100.0f, 50.0f, 2u},  {249.0f, 100.0f, 50.0f, 1u},
-        {1000.0f, 160.0f, 16.0f, 5u}, {333.0f, 33.3f, 0.0f, 10u}, {400.0f, 5000.0f, 8.0f, 1u}, {400.0f, 90.0f, 5000.0f, 1u},
+        {1000.0f, 160.0f, 16.0f, 5u}, {334.0f, 33.4f, 0.0f, 10u}, {400.0f, 5000.0f, 8.0f, 1u}, {400.0f, 90.0f, 5000.0f, 1u},
     };
     uint32_t c, rtl;
     for (c = 0u; c < sizeof(k) / sizeof(k[0]); ++c) {
@@ -417,6 +417,11 @@ static void test_tiles_row_height(void)
         tl_check_tiles_(&g, 400.0, 4u, (double)(20.0f / 3.0f), 8.0, (double)k[c].h, false);
         tl_close_(&g);
     }
+    tl_open_(&g, 4000u, 400.0f, 300.0f, false); /* a tenth of a DIP is not a height: 1 is the least one */
+    tl_tiles_(&g, 90.0f, 0.0f, 0.0f, 0.001f, 0.0f);
+    (void)tl_settle_(&g);
+    tl_check_tiles_(&g, 400.0, 4u, 0.0, 0.0, 1.0, false);
+    tl_close_(&g);
 
     tl_open_(&g, 200u, 400.0f, 300.0f, false);
     g.measured = true;
@@ -508,6 +513,32 @@ static void tl_check_in_view_(const TlRig_ *g, uint32_t index, float top, float 
     if (it != NULL) LNV_CHECK(it->r.y >= top - 0.51f && it->r.y + it->r.h <= g->h - bottom + 0.51f);
 }
 
+/* How high row `row` of four is if its items are measured. */
+static float tl_row_of_four_(uint32_t row, uint32_t count)
+{
+    float h = 0.0f;
+    uint32_t i;
+    for (i = 4u * row; i < 4u * row + 4u && i < count; ++i) h = fmaxf(h, tl_height_(i));
+    return h;
+}
+
+/* Where a page of 250 leads to from item `at` of 42: to the first row that is not in view as a whole if the row of `at` is
+ * at the other end of the view. Gaps of 10. */
+static uint32_t tl_page_from_(uint32_t at, bool forward)
+{
+    int row = (int)(at / 4u), other = row;
+    float sum = tl_row_of_four_((uint32_t)row, 42u);
+    for (;;) {
+        other += forward ? 1 : -1;
+        if (other < 0 || other > 10) break;
+        sum += 10.0f + tl_row_of_four_((uint32_t)other, 42u);
+        if (sum > 250.0f) break;
+    }
+    if (other < 0) other = 0;
+    if (other > 10) other = 10;
+    return (uint32_t)other * 4u + at % 4u < 42u ? (uint32_t)other * 4u + at % 4u : 41u;
+}
+
 /* Left and right go to the next item, up and down to another row, pages are whole rows; the last row is not full. */
 static void test_tiles_keyboard(void)
 {
@@ -559,6 +590,21 @@ static void test_tiles_keyboard(void)
             else LNV_CHECK(at >= 10u && at <= 18u);
             tl_check_in_view_(&g, at, 0.0f, 0.0f);
             LNV_CHECK_EQ_U64(tl_key_down_(&g, LNV_KEY_PAGEUP, 0u) % 4u, 2u);
+            if (measured != 0u) {
+                LNV_CHECK_EQ_U64(tl_key_down_(&g, LNV_KEY_HOME, 0u), 0u);
+                for (at = 0u; at < 41u;) {
+                    uint32_t to = tl_page_from_(at, true);
+                    LNV_CHECK_EQ_U64(tl_key_down_(&g, LNV_KEY_PAGEDOWN, 0u), to);
+                    if (to <= at) break;
+                    at = to == 40u ? tl_key_down_(&g, on, 0u) : to;
+                }
+                for (at = 41u; at > 3u;) {
+                    uint32_t to = tl_page_from_(at, false);
+                    LNV_CHECK_EQ_U64(tl_key_down_(&g, LNV_KEY_PAGEUP, 0u), to);
+                    if (to >= at) break;
+                    at = to;
+                }
+            }
             if (measured == 0u) LNV_CHECK_EQ_U64(lnv_list_view_focused_index(g.ui, g.list), 2u);
             for (i = 0u; i < 8u; ++i) at = tl_key_down_(&g, LNV_KEY_PAGEDOWN, 0u);
             LNV_CHECK_EQ_U64(at, 41u);
@@ -755,6 +801,13 @@ static void test_tiles_on_and_off(void)
     LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, LNV_PROP_MIN_TILE_EXTENT, 0.0f));
     (void)tl_settle_(&g);
     LNV_CHECK_NEAR(tl_item_(&g, 1000u)->r.y, 0.0f, 0.51f);
+
+    /* Left and right are for others in a plain list. */
+    LNV_CHECK_OK(lnv_node_focus(g.ui, g.list, LNV_FOCUS_PROGRAM));
+    tl_click_(&g, 1002u, 0u);
+    LNV_CHECK_EQ_U64(tl_key_down_(&g, LNV_KEY_RIGHT, 0u), 1002u);
+    LNV_CHECK_EQ_U64(tl_key_down_(&g, LNV_KEY_LEFT, 0u), 1002u);
+    LNV_CHECK_EQ_U64(tl_key_down_(&g, LNV_KEY_DOWN, 0u), 1003u);
 
     /* The grid is set up and told where to go in one step, before and after the first layout. */
     LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, LNV_PROP_MIN_TILE_EXTENT, 90.0f));
@@ -1058,6 +1111,96 @@ static void test_tiles_anchor(void)
         tl_size_(&g, 400.0f, 500.0f);
         (void)tl_settle_(&g);
         LNV_CHECK_NEAR(tl_at_(&g), 100.0f * 50.0f - 500.0f, 0.0f);
+        tl_size_(&g, 100.0f, 500.0f); /* and it is the item that is first in view now that keeps its place */
+        (void)tl_settle_(&g);
+        LNV_CHECK_NEAR(tl_at_(&g), 360.0f * 50.0f, 0.0f);
+        tl_close_(&g);
+    }
+}
+
+/* The tiles change, and before the list is laid out again it is scrolled, or the model changes. Near the end, where the new
+ * layout is much shorter: the position still counts in the old one, and the item that it leads to is the one in view. */
+static void test_tiles_change_and_scroll(void)
+{
+    uint32_t from_list, insert;
+    for (from_list = 0u; from_list < 2u; ++from_list) {
+        for (insert = 0u; insert < 2u; ++insert) {
+            uint32_t cols = from_list != 0u ? 1u : 2u, first = 3800u, i;
+            const TlItem_ *it;
+            TlRig_ g;
+            tl_open_(&g, 0u, 400.0f, 300.0f, false);
+            g.m.listed = true;
+            for (i = 0u; i < 4000u; ++i) g.m.ids[i] = i;
+            g.m.next_id = 4000u;
+            g.m.count = 4000u;
+            tl_measured_(&g, false); /* set the model again: it has items now */
+            tl_tiles_(&g, from_list != 0u ? 0.0f : 190.0f, 10.0f, 0.0f, 0.0f, 50.0f);
+            (void)tl_settle_(&g);
+            tl_scroll_(&g, (float)(first / cols) * 50.0f);
+            (void)tl_settle_(&g);
+            LNV_CHECK_NEAR(tl_item_(&g, first)->r.y, 0.0f, 0.0f);
+
+            LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, LNV_PROP_MIN_TILE_EXTENT, 90.0f)); /* four in a row */
+            if (insert != 0u) {
+                tl_change_(&g, LNV_LIST_CHANGE_INSERT, 10u, 8u, 0u);
+                first += 8u;
+            } else {
+                tl_wheel_(&g, 100.0f);
+                first += 2u * cols;
+            }
+            tl_frame_(&g);
+            it = tl_item_(&g, first);
+            LNV_CHECK(it != NULL);
+            if (it != NULL) LNV_CHECK_NEAR(it->r.y, 0.0f, 0.51f);
+            (void)tl_settle_(&g);
+            it = tl_item_(&g, first);
+            LNV_CHECK(it != NULL && fabsf(it->r.y) <= 0.51f);
+            tl_close_(&g);
+        }
+    }
+}
+
+/* What is known about the rows that are not in view: it stays as a guess when items come, go and move, as the thumb would
+ * jump otherwise; it goes with the columns that it was for, and its memory with the need for it. */
+static void test_tiles_known_heights(void)
+{
+    uint32_t kind, i, n;
+    for (kind = 0u; kind < 4u; ++kind) {
+        float was, at;
+        TlRig_ g;
+        tl_open_(&g, 0u, 400.0f, 300.0f, false);
+        g.m.listed = true;
+        for (i = 0u; i < 800u; ++i) g.m.ids[i] = i;
+        g.m.next_id = 800u;
+        g.m.count = 800u;
+        tl_measured_(&g, true);
+        tl_tiles_(&g, 90.0f, 10.0f, 10.0f, 0.0f, 0.0f);
+        (void)tl_settle_(&g);
+        for (i = 0u; i < 200u; i += 3u) { /* see all of them */
+            LNV_CHECK_OK(lnv_list_view_scroll_to_index(g.ui, g.list, 4u * i, LNV_LIST_SCROLL_START, false));
+            (void)tl_settle_(&g);
+        }
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(g.ui, g.list, 400u, LNV_LIST_SCROLL_START, false));
+        (void)tl_settle_(&g);
+        was = tl_at_(&g);
+        LNV_CHECK(was > 100.0f * 70.0f); /* 100 rows, 65 to 80 high for the most part, and not 32 */
+        if (kind < 3u) {
+            tl_change_(&g, kind == 0u ? LNV_LIST_CHANGE_INSERT : (kind == 1u ? LNV_LIST_CHANGE_REMOVE : LNV_LIST_CHANGE_MOVE), 1u, 1u, 700u);
+            (void)tl_settle_(&g);
+            LNV_CHECK_NEAR(tl_at_(&g), was, 200.0f);
+        } else {
+            int64_t live;
+            double known = 0.0;
+            tl_size_(&g, 800.0f, 300.0f); /* eight in a row */
+            (void)tl_settle_(&g);
+            at = tl_at_(&g);
+            n = tl_items_(&g);
+            for (i = 0u; i < n && g_tl_items_[i].index < 400u; i += 8u) known += (double)g_tl_items_[i].r.h - 32.0;
+            LNV_CHECK_NEAR(at, 50.0 * 42.0 + known, 150.0);
+            live = g.mem.live;
+            LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, LNV_PROP_TILE_ASPECT, 1.0f));
+            LNV_CHECK(g.mem.live <= live - 100 * (int64_t)sizeof(float));
+        }
         tl_close_(&g);
     }
 }
@@ -1157,6 +1300,16 @@ static void test_tiles_and_the_bar(void)
         tl_check_tiles_(&g, 392.0, 4u, 0.0, 10.0, 98.0, false);
     }
 
+    /* Once there is room for all of them it goes, although what was measured had the bar beside it. */
+    tl_measured_(&g, true);
+    tl_tiles_(&g, 100.0f, 0.0f, 10.0f, 0.0f, 0.0f);
+    tl_size_(&g, 400.0f, 100.0f);
+    (void)tl_settle_(&g);
+    LNV_CHECK_NEAR(tl_item_(&g, 3u)->r.x, 0.0f, 0.51f); /* three in a row */
+    tl_size_(&g, 400.0f, 600.0f);
+    LNV_CHECK(tl_settle_(&g) < 6);
+    LNV_CHECK_NEAR(tl_item_(&g, 3u)->r.x, 300.0f, 0.51f);
+
     /* Rows that turn out to be higher than expected need the bar with the first frame that knows. */
     tl_measured_(&g, true);
     tl_tiles_(&g, 90.0f, 0.0f, 10.0f, 0.0f, 0.0f);
@@ -1231,6 +1384,8 @@ LNV_TEST_SUITE(ui_widgets_tiles) = {
     {"ui.widgets.tiles.insets", test_tiles_insets},
     {"ui.widgets.tiles.drag_bar", test_tiles_drag_bar},
     {"ui.widgets.tiles.anchor", test_tiles_anchor},
+    {"ui.widgets.tiles.change_and_scroll", test_tiles_change_and_scroll},
+    {"ui.widgets.tiles.known_heights", test_tiles_known_heights},
     {"ui.widgets.tiles.a_million", test_tiles_a_million},
     {"ui.widgets.tiles.steady_scroll", test_tiles_steady_scroll},
     {"ui.widgets.tiles.and_the_bar", test_tiles_and_the_bar},
