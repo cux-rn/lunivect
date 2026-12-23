@@ -141,33 +141,38 @@ float local_px_width(float2 g, float2 Jx, float2 Jy)
     return max(sqrt(dx * dx + dy * dy), 1e-6);
 }
 
-float sd_rrect_with_grad(float2 p, float2 hs, float4 radii, out float2 g)
+float sd_box_with_grad(float2 p, float2 hs, out float2 g)
 {
-    // radii = (top_left, top_right, bottom_right, bottom_left), y-down.
-    // Adjacent radii sum <= edge length (r2d_clamp_radii), so the four corner boxes do not overlap.
-    // Test each corner box against its own radius rather than quadrant sign (KI-307) so a corner
-    // radius larger than half the shorter side stays continuous across the centre line.
-    // Select the active corner first so length() is evaluated only once.
-    float r = 0.0;
+    float2 q = abs(p) - hs;
     float2 sp = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
-    if      (-p.x > hs.x - radii.x && -p.y > hs.y - radii.x) { r = radii.x; sp = float2(-1.0, -1.0); }
-    else if ( p.x > hs.x - radii.y && -p.y > hs.y - radii.y) { r = radii.y; sp = float2( 1.0, -1.0); }
-    else if ( p.x > hs.x - radii.z &&  p.y > hs.y - radii.z) { r = radii.z; sp = float2( 1.0,  1.0); }
-    else if (-p.x > hs.x - radii.w &&  p.y > hs.y - radii.w) { r = radii.w; sp = float2(-1.0,  1.0); }
-    float2 q = p * sp - hs + float2(r, r);
     if (q.x > 0.0 && q.y > 0.0)
     {
         float len = length(q);
-        g = (len > 1e-6) ? (q * sp / len) : (sp * 0.70710678);
-        return len - r;
+        g = (len > 1e-6) ? (q / len) * sp : sp * 0.70710678;
+        return len;
     }
-    if (q.x > q.y)
-    {
-        g = float2(sp.x, 0.0);
-        return q.x - r;
-    }
-    g = float2(0.0, sp.y);
-    return q.y - r;
+    g = (q.x > q.y) ? float2(sp.x, 0.0) : float2(0.0, sp.y);
+    return max(q.x, q.y);
+}
+
+float sd_rrect_with_grad(float2 p, float2 hs, float4 radii, out float2 g)
+{
+    // radii = (top_left, top_right, bottom_right, bottom_left), y-down. The shape is what all four corners leave, not
+    // that of the quadrant or of the first box that `p` is in: a corner may reach across the centre lines, and over the
+    // one opposite (KI-307).
+    float4 qx = float4(-p.x, p.x, p.x, -p.x) - hs.x + radii;
+    float4 qy = float4(-p.y, -p.y, p.y, p.y) - hs.y + radii;
+    float4 ox = max(qx, 0.0);
+    float4 oy = max(qy, 0.0);
+    float4 d = sqrt(ox * ox + oy * oy) + min(max(qx, qy), 0.0) - radii;
+    float4 a = (d.x >= d.y) ? float4(qx.x, qy.x, -1.0, -1.0) : float4(qx.y, qy.y, 1.0, -1.0);
+    float4 b = (d.z >= d.w) ? float4(qx.z, qy.z, 1.0, 1.0) : float4(qx.w, qy.w, -1.0, 1.0);
+    float2 m = max(d.xz, d.yw);
+    a = (m.x >= m.y) ? a : b;
+    float2 o = max(a.xy, 0.0);
+    float len = length(o);
+    g = (len > 1e-6) ? (o * a.zw / len) : ((a.x > a.y) ? float2(a.z, 0.0) : float2(0.0, a.w));
+    return max(m.x, m.y);
 }
 
 float box_aa_cov(float2 p, float2 hs, float2 scale_xy)
@@ -175,6 +180,14 @@ float box_aa_cov(float2 p, float2 hs, float2 scale_xy)
     float dx = (abs(p.x) - hs.x) * scale_xy.x;
     float dy = (abs(p.y) - hs.y) * scale_xy.y;
     return saturate(0.5 - dx) * saturate(0.5 - dy);
+}
+
+float box_fill_cov(float2 p, float2 hs, float axis_aligned, float2 scale_xy, float2 Jx, float2 Jy)
+{
+    if (axis_aligned > 0.5) return box_aa_cov(p, hs, scale_xy);
+    float2 g;
+    float d = sd_box_with_grad(p, hs, g);
+    return saturate(0.5 - d / local_px_width(g, Jx, Jy));
 }
 
 float rrect_fill_cov(float2 p, float2 hs, float4 radii, float axis_aligned, float2 scale_xy, float2 Jx, float2 Jy)
@@ -466,7 +479,7 @@ float4 ps_main(VSOut i) : SV_Target
             else
             {
                 float2 g;
-                float d = sd_rrect_with_grad(p, box_hs, float4(0.0, 0.0, 0.0, 0.0), g);
+                float d = sd_box_with_grad(p, box_hs, g);
                 float fw = local_px_width(g, Jx, Jy);
                 cov = saturate(0.5 - d / fw);
             }
@@ -594,7 +607,7 @@ float4 ps_main(VSOut i) : SV_Target
     }
     else if (kind == KIND_IMAGE_RGBA)
     {
-        cov = rrect_fill_cov(p, hs, float4(0.0, 0.0, 0.0, 0.0), axis_aligned, scale_xy, Jx, Jy);
+        cov = box_fill_cov(p, hs, axis_aligned, scale_xy, Jx, Jy);
         float2 uv_lo = min(i.params.xy, i.params.zw);
         float2 uv_hi = max(i.params.xy, i.params.zw);
         float4 texel = sample_image_tex(tex_src, clamp(i.uv, uv_lo, uv_hi), i.meta_tex.w);
@@ -602,7 +615,7 @@ float4 ps_main(VSOut i) : SV_Target
     }
     else // KIND_IMAGE_A8
     {
-        cov = rrect_fill_cov(p, hs, float4(0.0, 0.0, 0.0, 0.0), axis_aligned, scale_xy, Jx, Jy);
+        cov = box_fill_cov(p, hs, axis_aligned, scale_xy, Jx, Jy);
         float2 uv_lo = min(i.params.xy, i.params.zw);
         float2 uv_hi = max(i.params.xy, i.params.zw);
         float alpha = sample_image_tex(tex_src, clamp(i.uv, uv_lo, uv_hi), i.meta_tex.w).r;

@@ -27,9 +27,10 @@ cbuffer LnvCustomUniforms : register(b1)
 float glass_distance(float2 p, out float2 g, out float rim)
 {
     int count = (int)(g_cast.w + 0.5);
-    float d = lnv_custom_sd_rrect_(p - g_shape[0].xy, g_shape[0].zw, g_shape[1], g);
-    rim = min(g_optic.x, min(g_shape[0].z, g_shape[0].w));
-    [loop] for (int i = 1; i < count; ++i)
+    float d = 0.0;
+    g = float2(0.0, 0.0);
+    rim = 0.0;
+    [loop] for (int i = 0; i < count; ++i)
     {
         float4 box = g_shape[i * 2];
         float2 gi;
@@ -38,6 +39,7 @@ float glass_distance(float2 p, out float2 g, out float rim)
         float k = max(g_optic.w * saturate(0.5 - 0.5 * dot(g, gi)), 1e-6);
         float h = saturate(1.0 - abs(d - di) / k);
         float w = di < d ? 1.0 - 0.5 * h * h : 0.5 * h * h;
+        if (i == 0) { d = di; h = 0.0; w = 1.0; }
         d = min(d, di) - h * h * h * k / 6.0;
         g = lerp(g, gi, w);
         rim = lerp(rim, min(g_optic.x, min(box.z, box.w)), w);
