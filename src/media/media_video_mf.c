@@ -733,8 +733,7 @@ typedef struct WinMfVidImpl_ {
  * the byte stream hides the edit list, and what is left is the same for all pictures. */
 static int64_t win_mf_picture_time_(WinMfVidImpl_ *im, LONGLONG time_100ns)
 {
-    const LONGLONG limit = INT64_MAX / 400; /* as in the table */
-    const int64_t raw_ns = time_100ns > 0 ? (int64_t)(time_100ns < limit ? time_100ns : limit) * 100LL : 0;
+    const int64_t raw_ns = lnv_media_time_ns_(time_100ns, 100);
     if (!im->shift_known) {
         im->time_shift = -lnv_media_video_shift_from_(im->table, raw_ns);
         im->shift_known = true;
@@ -924,7 +923,7 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
                     lnv_atomic_store_u32(&f->refcount, 1u, LNV_ORDER_RELAXED);
                     f->alloc = dec->alloc;
                     f->info.pts_ns = pts_ns;
-                    f->info.duration_ns = dur_100ns > 0 ? (int64_t)dur_100ns * 100LL : 0;
+                    f->info.duration_ns = lnv_media_time_ns_(dur_100ns, 100);
                     f->info.width = gw;
                     f->info.height = gh;
                     f->info.display_width = (dec->track.display_width == dec->track.width) ? gw : dec->track.display_width;
@@ -984,7 +983,7 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
 
             memset(&fi, 0, sizeof(fi));
             fi.pts_ns = pts_ns;
-            fi.duration_ns = dur_100ns > 0 ? (int64_t)dur_100ns * 100LL : 0;
+            fi.duration_ns = lnv_media_time_ns_(dur_100ns, 100);
             fi.width = w;
             fi.height = h;
             fi.display_width = (dec->track.display_width == dec->track.width) ? w : dec->track.display_width;

@@ -1349,10 +1349,11 @@ static void mp4_parse_ilst_item_(Mp4Ctx_ *mc, const uint8_t item_type[4], int64_
         if (memcmp(item_type, "----", 4) == 0 && memcmp(bt, "name", 4) == 0 && bend - poff > 4) {
             size_t nlen = (size_t)(bend - poff - 4);
             if (nlen >= sizeof(freeform_name)) nlen = sizeof(freeform_name) - 1u;
-            if (lnv_mr_seek_(mc->r, poff + 4, LNV_MEDIA_SEEK_SET) >= 0) {
-                (void)lnv_mr_read_exact_(mc->r, freeform_name, nlen);
-                freeform_name[nlen] = '\0';
+            /* Without all of it there is no name: what follows it in memory was never set. */
+            if (lnv_mr_seek_(mc->r, poff + 4, LNV_MEDIA_SEEK_SET) < 0 || !lnv_mr_read_exact_(mc->r, freeform_name, nlen)) {
+                nlen = 0u;
             }
+            freeform_name[nlen] = '\0';
         } else if (memcmp(bt, "data", 4) == 0 && bend - poff >= 8) {
             uint8_t dh[8];
             uint32_t dtype;

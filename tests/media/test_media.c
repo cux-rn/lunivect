@@ -4263,6 +4263,82 @@ static OaDecoded_ oa_decode_reader_(LnvContext *ctx, OaShortReader_ *sr, bool se
     return d;
 }
 
+typedef struct OaFailOnce_ {
+    OaShortReader_ sr;
+    size_t         at; /* the read that wants the byte here fails, once */
+    bool           failed;
+} OaFailOnce_;
+
+static int64_t oa_fail_once_read_(void *user, void *out_buf, size_t bytes)
+{
+    OaFailOnce_ *r = (OaFailOnce_ *)user;
+    if (!r->failed && r->sr.pos <= r->at && bytes > r->at - r->sr.pos) {
+        if (r->sr.pos == r->at) {
+            r->failed = true;
+            return -1;
+        }
+        bytes = r->at - r->sr.pos;
+    }
+    return oa_short_read_(&r->sr, out_buf, bytes);
+}
+
+/* KI-386. Only a part of the name of a tag could be read, and what follows is there again: no tag, and nothing of the
+ * memory where the name should have been. */
+static void test_media_metadata_name_that_breaks_off(void)
+{
+    QaTrackCtx_ t;
+    size_t size = 0u;
+    uint8_t *file = oa_load_fixture_("chirp_alac_44100.m4a", &size);
+    int k;
+    size = oa_mp4_add_itunsmpb_(file, size, 1u, 2u, 3u); /* the fixture's memory has room for it */
+    qa_track_ctx_init_(&t);
+    for (k = 0; k < 2; k++) {
+        OaFailOnce_ r;
+        LnvMediaReader mr;
+        LnvMediaSource *src = NULL;
+        LnvMediaMetadata *meta = NULL;
+        LnvMediaMetadataView mv;
+        LnvResult res;
+        size_t i, name = 0u;
+        for (i = 0u; i + 8u <= size && name == 0u; i++) {
+            if (memcmp(file + i, k == 0 ? "iTunSMPB" : "MOODTEXT", 8u) == 0) name = i;
+        }
+        if (k == 0) memcpy(file + name, "MOODTEXT", 8u); /* first the whole tag */
+        LNV_REQUIRE(name != 0u);
+        memset(&r, 0, sizeof(r));
+        r.sr.data = file;
+        r.sr.size = size;
+        r.sr.most = SIZE_MAX;
+        r.at = name + 4u;
+        r.failed = k == 0;
+        memset(&mr, 0, sizeof(mr));
+        mr.size = (uint32_t)sizeof(mr);
+        mr.read = oa_fail_once_read_;
+        mr.seek = oa_short_seek_;
+        mr.total_size = oa_short_size_;
+        mr.user = &r;
+        res = lnv_media_source_open_reader(t.ctx, &mr, NULL, &src);
+        if (res == LNV_ERR_UNSUPPORTED) {
+            printf("  SKIP: no ALAC decoder on this system\n");
+            break;
+        }
+        LNV_CHECK_EQ_INT(res, LNV_OK);
+        r.failed = k == 0;
+        LNV_CHECK_EQ_INT(lnv_media_source_read_metadata(src, NULL, &meta), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_metadata_view(meta, &mv), LNV_OK);
+        LNV_CHECK(r.failed);
+        LNV_CHECK_EQ_U64(mv.extra_tag_count, k == 0 ? 1u : 0u);
+        if (mv.extra_tag_count > 0u) {
+            printf("  key of %u bytes\n", (unsigned)mv.extra_tags[0].key.utf8_size);
+            LNV_CHECK(strcmp(mv.extra_tags[0].key.utf8, "MOODTEXT") == 0);
+        }
+        lnv_media_metadata_destroy(meta);
+        lnv_media_source_destroy(src);
+    }
+    qa_track_ctx_destroy_(&t);
+    free(file);
+}
+
 /* A reader for a network stream returns what has arrived, however little and wherever it was cut. */
 static void test_media_reader_that_returns_little(void)
 {
@@ -4753,6 +4829,7 @@ LNV_TEST_SUITE(media) = {
 #endif
     { "media.metadata.all_formats_and_limits", test_media_metadata_all },
     { "media.metadata.numbers_out_of_range", test_media_metadata_numbers_out_of_range },
+    { "media.metadata.name_that_breaks_off", test_media_metadata_name_that_breaks_off },
     { "media.metadata.locale_numeric_replaygain", test_media_locale_numeric_replaygain },
     { "media.metadata.qa_short_desc_no_oob_read", test_media_qa_short_desc_no_oob_read },
     { "media.metadata.qa_text_budget_and_nonseek_flac_skip", test_media_qa_text_budget_and_nonseek_flac_skip },

@@ -324,7 +324,7 @@ static LnvResult and_vid_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFra
                         memset(f, 0, sizeof(*f));
                         lnv_atomic_store_u32(&f->refcount, 1u, LNV_ORDER_RELAXED);
                         f->alloc = dec->alloc;
-                        f->info.pts_ns = (int64_t)bi.presentationTimeUs * 1000LL;
+                        f->info.pts_ns = lnv_media_time_ns_(bi.presentationTimeUs, 1000);
                         f->info.width = im->width;
                         f->info.height = im->height;
                         f->info.layout = LNV_YUV_LAYOUT_NV12;
@@ -358,7 +358,7 @@ static LnvResult and_vid_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFra
                 LnvResult cpu_err = LNV_ERR_INVALID_DATA;
 
                 memset(&fi, 0, sizeof(fi));
-                fi.pts_ns = (int64_t)bi.presentationTimeUs * 1000LL;
+                fi.pts_ns = lnv_media_time_ns_(bi.presentationTimeUs, 1000);
                 fi.width = w;
                 fi.height = h;
                 fi.layout = is_planar ? LNV_YUV_LAYOUT_I420 : LNV_YUV_LAYOUT_NV12;
@@ -446,7 +446,10 @@ static LnvResult and_vid_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, Lnv
     im->output_eos = false;
 
     if (mode == LNV_MEDIA_SEEK_FAST) {
-        if (out_actual_ns != NULL) *out_actual_ns = AMediaExtractor_getSampleTime(im->extractor) * 1000LL;
+        if (out_actual_ns != NULL) {
+            const int64_t at_us = AMediaExtractor_getSampleTime(im->extractor); /* -1: there is no picture */
+            *out_actual_ns = at_us >= 0 ? lnv_media_time_ns_(at_us, 1000) : target_ns;
+        }
         return LNV_OK;
     }
 

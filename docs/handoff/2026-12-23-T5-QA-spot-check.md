@@ -28,6 +28,19 @@
 
 Gemini 建议的“忽略返回值就报警告”还没做，要先看有多少调用处，单独评估。
 
+## 第二次抽查，4 条
+
+它读的是本机主目录里的旧提交 `a0fef7f4f`，比 main 少 380 个提交。对照现在的 main：
+
+| 条目 | 结论 | 处理 |
+|---|---|---|
+| 1 MP4 标签名读到一半 | 属实，已重现 | `KI-386`，已修 |
+| 2 Android 的时间换算 | 乘法溢出和 -1 属实；负数传到播放器在 main 上已经被挡住 | `KI-386`，已修，播放器加兜底 |
+| 3 Windows 的时间换算 | 画面时间在 main 上已有上限；画面时长没有，属实 | `KI-386`，已修 |
+| 4 系统媒体控制的位置 | 旧提交上属实，main 上已经修好 | 无 |
+
+## 其他
+
 另外修了一个会偶发失败的测试：`image_provider.reg_oom_no_lost_terminal_results` 每张图只等 50 ms，在忙的 macOS 虚拟机上把晚到的结果算成丢失（运行 51270603569，Debug）。改成等 5 秒。反复把进程暂停 100 ms 来模拟：旧版 6 次全部失败，新版 6 次全部通过，没有丢结果。
 
-**跑过的测试**：Linux（clang，ASan+UBSan）和 Windows（MSVC Debug）上，`containers.`、`memory.`、`fs.`、`alloc.`、`media.metadata.`、`platform.host.`、模型导入全部通过；音频在 Linux 上跑了全部，在 Windows 上只跑了 `audio.core.`。macOS 没有跑。
+**跑过的测试**：Linux（clang，ASan+UBSan）和 Windows（MSVC Debug）上，`containers.`、`memory.`、`fs.`、`alloc.`、`media.metadata.`、`platform.host.`、模型导入全部通过；音频在 Linux 上跑了全部，在 Windows 上只跑了 `audio.core.`。第二次的修复另外跑了 `media.video.`、`media.player.`、`media.decode.`、`media.feeder.`（Windows）和前三组（Linux，ASan+UBSan），全部通过。Android 只编译过。macOS 没有跑。

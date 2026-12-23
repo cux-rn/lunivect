@@ -3293,7 +3293,25 @@ static void test_media_video_qa_nv12_bounds_and_copy(void)
     }
 }
 
+/* KI-386. The times of the system, in ns: none are below 0, and none so large that sums overflow. */
+static void test_times_of_the_system(void)
+{
+    static const struct { int64_t t, unit, ns; } k[] = {
+        { 0, 100, 0 }, { 1, 100, 100 }, { 123456789, 1000, 123456789000LL },
+        { -1, 1000, 0 }, { INT64_MIN, 100, 0 },
+        { INT64_MAX / 1000 + 1, 1000, INT64_MAX / 4 }, { INT64_MAX, 100, INT64_MAX / 4 }, { INT64_MAX, 1, INT64_MAX / 4 }
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(k); ++i) LNV_CHECK_EQ_INT(lnv_media_time_ns_(k[i].t, k[i].unit), k[i].ns);
+    for (i = 1u; i <= 3u; ++i) { /* around the limit it only grows */
+        const int64_t t = INT64_MAX / 4 / 100 - 2 + (int64_t)i;
+        LNV_CHECK(lnv_media_time_ns_(t, 100) >= lnv_media_time_ns_(t - 1, 100));
+        LNV_CHECK(lnv_media_time_ns_(t, 100) <= INT64_MAX / 4);
+    }
+}
+
 LNV_TEST_SUITE(media_video) = {
+    {"media.video.times_of_the_system", test_times_of_the_system},
     {"media.video.caps", test_media_video_caps},
     {"media.video.qa_nv12_bounds_and_copy", test_media_video_qa_nv12_bounds_and_copy},
     {"media.video.dav1d_and_render", test_media_video_dav1d_and_render},
