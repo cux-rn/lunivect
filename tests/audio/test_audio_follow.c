@@ -1180,6 +1180,76 @@ static void test_follow_stretch(void)
         fw_close_(&w);
     }
 }
+/* Three in a row with an overlap, and nothing is heard of the one in the middle: it is empty, or the third one begins
+ * at its first frame. It has been fed ahead through Stretch, whose input is a broken number of frames in every block
+ * unless the tempo is 1. In half of the cases the first one runs out of data for a while when the one in the middle is
+ * being fed already, which is then further than it should be. The third one begins to the frame all the same. */
+static void test_follow_stretch_without_content(void)
+{
+    static const float tempos[6] = { 0.5f, 0.55f, 0.8f, 1.0f, 1.25f, 1.7f };
+    static const uint32_t blocks[4] = { 64u, 97u, 441u, 1024u };
+    uint32_t t, b, kind, dry;
+    for (t = 0u; t < 6u; t++) for (b = 0u; b < 4u; b++) for (kind = 0u; kind < 3u; kind++) for (dry = 0u; dry < 2u; dry++) {
+        LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
+        LnvAudioStretchParams sp;
+        LnvAudioDsp dsp = { 0u };
+        LnvAudioStream s[3];
+        const uint32_t seam = 20000u + t * 101u + kind * 7u, over = 24000u, first = seam - 2000u;
+        const uint32_t third = kind == 2u ? 48u : 0u; /* its own overlap with the one in the middle */
+        float *pcm = (float *)calloc(60000u * 2u, sizeof(float));
+        uint32_t i, written = 0u, bad = UINT32_MAX, gap = 0u;
+        Fw_ w;
+        LNV_REQUIRE(pcm != NULL && fw_open_(&w, 48000u, LNV_AUDIO_MODE_STANDARD));
+        s[0] = fw_stream_(&w, 48000u, 2u);
+        s[1] = fw_stream_(&w, (t & 1u) != 0u ? 44100u : 48000u, 2u);
+        s[2] = fw_stream_(&w, 48000u, 2u);
+        dd.kind = LNV_AUDIO_DSP_STRETCH;
+        dd.stream = s[1];
+        sp.tempo = tempos[t];
+        sp.pitch_semitones = 0.0f;
+        sp.cheaper_mode = false;
+        LNV_CHECK_EQ_INT(lnv_audio_dsp_create(w.out, &dd, &dsp), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_dsp_set_stretch(w.out, dsp, &sp), LNV_OK);
+        /* the first on the left, the third on the right */
+        for (i = 0u; i < 60000u; i++) pcm[i * 2u] = fw_code_(1u, i, 0u);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(w.out, s[0], pcm, dry == 0u ? 60000u : first, &written), LNV_OK);
+        if (kind != 1u) LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(w.out, s[1], pcm, 60000u, &written), LNV_OK);
+        else LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(w.out, s[1]), LNV_OK);
+        for (i = 0u; i < 60000u; i++) { pcm[i * 2u] = 0.0f; pcm[i * 2u + 1u] = fw_code_(2u, i, 1u); }
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(w.out, s[2], pcm, 60000u, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(fw_follow_(&w, s[1], s[0], seam, (int64_t)over * 1000000 / 48, LNV_AUDIO_FADE_LINEAR), LNV_OK);
+        LNV_CHECK_EQ_INT(fw_follow_(&w, s[2], s[1], kind == 1u ? UINT64_MAX : 0u, (int64_t)third * 1000000 / 48,
+                                    LNV_AUDIO_FADE_LINEAR), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(w.out, s[0]), LNV_OK);
+        if (dry != 0u) {
+            fw_render_(&w, blocks[b], first / blocks[b] + 3u);
+            gap = w.n - first;
+            for (i = first; i < 60000u; i++) { pcm[i * 2u] = fw_code_(1u, i, 0u); pcm[i * 2u + 1u] = 0.0f; }
+            LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(w.out, s[0], pcm + first * 2u, 60000u - first, &written), LNV_OK);
+        }
+        fw_render_(&w, blocks[b], (seam + gap + 3000u - w.n) / blocks[b]);
+        for (i = 0u; i < w.n && bad == UINT32_MAX; i++) {
+            uint32_t at = i < first ? i : i - gap; /* what the first one is at */
+            double left = i >= first && i < first + gap ? 0.0 : (double)fw_code_(1u, at, 0u), right = 0.0;
+            if (i >= seam + gap) {
+                left *= 1.0 - ((double)(at - seam) + 0.5) / (double)over;
+                right = (double)fw_code_(2u, at - seam, 1u);
+                if (at < seam + third) continue;
+            }
+            if (fabs((double)w.heard[i * 2u] - left) > 1e-6 || fabs((double)w.heard[i * 2u + 1u] - right) > 1e-6) bad = i;
+        }
+        if (bad != UINT32_MAX) {
+            printf("  tempo %.2f, block %u, kind %u, dry %u: seam at %u, differs at %u\n", (double)tempos[t], blocks[b], kind,
+                   gap, seam + gap, bad);
+            lnv_test_fail(__FILE__, __LINE__, "seam");
+        }
+        LNV_CHECK_EQ_INT(fw_state_(&w, s[1]), LNV_AUDIO_STREAM_ENDED);
+        LNV_CHECK_EQ_INT(fw_state_(&w, s[2]), LNV_AUDIO_STREAM_PLAYING);
+        LNV_CHECK_EQ_INT(w.ended_n, 1u);
+        free(pcm);
+        fw_close_(&w);
+    }
+}
 #endif
 
 /* The device changes its rate: while `next` waits, and in the middle of the overlap, which keeps its length in time. */
@@ -1320,6 +1390,7 @@ typedef struct Fm_ {
     Fw_       w;
     FmStream_ m[FM_N];
     uint32_t  rng;
+    uint32_t  at_zero, after_empty; /* how often a stream was put at frame 0 of another, or behind an empty one */
 } Fm_;
 
 static uint32_t fm_rnd_(Fm_ *t, uint32_t n)
@@ -1506,7 +1577,8 @@ static const char *fm_step_(Fm_ *t, char *what, size_t cap)
         uint64_t frame = UINT64_MAX, count = p->rp - p->base + fm_rnd_(t, 3000u);
         int up;
         uint32_t j;
-        if (fm_rnd_(t, 3u) != 0u) frame = count > 200u ? count - 200u : count;
+        if (fm_rnd_(t, 6u) == 0u) frame = p->rp - p->base; /* the very next one; 0 when it has not begun */
+        else if (fm_rnd_(t, 3u) != 0u) frame = count > 200u ? count - 200u : count;
         else len = 0u;
         snprintf(what, cap, "%u after %u at %d, %u frames, curve %u", i, k, frame == UINT64_MAX ? -1 : (int)frame, len, curve);
         r = fw_follow_(&t->w, m->s, p->s, frame, (int64_t)len * 1000000 / 48, curve);
@@ -1518,6 +1590,8 @@ static const char *fm_step_(Fm_ *t, char *what, size_t cap)
         if (want == LNV_OK) {
             if (m->state == (int)LNV_AUDIO_STREAM_PLAYING) fm_cut_(m, true);
             m->state = (int)LNV_AUDIO_STREAM_PAUSED;
+            if (frame == 0u) t->at_zero++;
+            if (p->eos == p->base) t->after_empty++;
             m->in_len = m->out_len = 0u;
             m->over = m->hold = false;
             m->prev = (int)k;
@@ -1532,7 +1606,7 @@ static const char *fm_step_(Fm_ *t, char *what, size_t cap)
 
 static void test_follow_random(void)
 {
-    uint32_t seed, begun = 0u;
+    uint32_t seed, begun = 0u, at_zero = 0u, after_empty = 0u;
     for (seed = 1u; seed <= 60u; seed++) {
         Fm_ t;
         uint32_t i, step, done = 0u;
@@ -1541,6 +1615,7 @@ static void test_follow_random(void)
         uint32_t logged = 0u;
         LNV_REQUIRE(fw_open_(&t.w, 48000u, LNV_AUDIO_MODE_STANDARD));
         t.rng = seed * 2654435761u;
+        t.at_zero = t.after_empty = 0u;
         for (i = 0u; i < FM_N; i++) fm_create_(&t, i);
         for (step = 0u; step < 700u && !bad; step++) {
             uint32_t ops = fm_rnd_(&t, 6u), block = 1u + fm_rnd_(&t, fm_rnd_(&t, 8u) == 0u ? 5000u : 700u), waits = 0u;
@@ -1585,9 +1660,134 @@ static void test_follow_random(void)
         }
         for (i = 0u; i < FM_N; i++) lnv_audio_stream_destroy(t.w.out, t.m[i].s);
         fw_close_(&t.w);
+        at_zero += t.at_zero;
+        after_empty += t.after_empty;
         if (bad) break;
     }
     LNV_CHECK(begun > 1000u);
+    LNV_CHECK(at_zero > 200u && after_empty > 200u);
+}
+
+/* The same with a limiter, Stretch or both on some streams, tempo and bypass changing while they wait, and other
+ * rates. No model here: nothing may be written outside the buffers (AddressSanitizer), no assertion fails, what comes
+ * out stays as loud as five quiet streams can be, and in the end five in a row still play one after the other. */
+static void test_follow_random_dsps(void)
+{
+    static const uint32_t rates[4] = { 48000u, 48000u, 44100u, 96000u };
+    float *pcm = (float *)malloc(8192u * 2u * sizeof(float));
+    uint32_t seed, i, k;
+    LNV_REQUIRE(pcm != NULL);
+    for (i = 0u; i < 8192u * 2u; i++) pcm[i] = (float)(0.1 * sin((double)(i / 2u) * 0.05));
+    for (seed = 1u; seed <= 12u && !lnv_test_current_failed(); seed++) {
+        LnvAudioStream s[FM_N];
+        LnvAudioDsp lim[FM_N], str[FM_N];
+        bool make = true;
+        uint32_t step, written, n;
+        float peak = 0.0f;
+        int64_t left;
+        Fm_ t; /* for its numbers */
+        LNV_REQUIRE(fw_open_(&t.w, 48000u, LNV_AUDIO_MODE_STANDARD));
+        t.rng = seed * 2654435761u;
+        memset(lim, 0, sizeof(lim));
+        memset(str, 0, sizeof(str));
+        memset(s, 0, sizeof(s));
+        for (step = 0u; step < 500u; step++) {
+            uint32_t ops;
+            for (ops = make ? 1u : fm_rnd_(&t, 7u); ops > 0u; ops--) {
+                uint32_t a = fm_rnd_(&t, FM_N), b = (a + 1u + fm_rnd_(&t, FM_N - 1u)) % FM_N, op = fm_rnd_(&t, 20u);
+                LnvResult r = LNV_OK;
+                if (make || (op == 0u && fm_rnd_(&t, 4u) == 0u)) {
+                    for (i = make ? 0u : a; i < (make ? FM_N : a + 1u); i++) {
+                        if (lim[i].id != 0u) lnv_audio_dsp_destroy(t.w.out, lim[i]);
+                        if (str[i].id != 0u) lnv_audio_dsp_destroy(t.w.out, str[i]);
+                        if (s[i].id != 0u) lnv_audio_stream_destroy(t.w.out, s[i]);
+                        lim[i].id = str[i].id = 0u;
+                        s[i] = fw_stream_(&t.w, rates[fm_rnd_(&t, 4u)], 1u + fm_rnd_(&t, 2u));
+                        if (fm_rnd_(&t, 3u) == 0u) lim[i] = fw_limiter_(&t.w, s[i], (float)(1u + fm_rnd_(&t, 10u)));
+#if defined(LNV_AUDIO_HAS_STRETCH)
+                        if (fm_rnd_(&t, 2u) == 0u) {
+                            LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
+                            dd.kind = LNV_AUDIO_DSP_STRETCH;
+                            dd.stream = s[i];
+                            LNV_CHECK_EQ_INT(lnv_audio_dsp_create(t.w.out, &dd, &str[i]), LNV_OK);
+                        }
+#endif
+                    }
+                    make = false;
+                    continue;
+                }
+                switch (op) {
+                case 1u: case 2u: case 3u: r = lnv_audio_stream_play(t.w.out, s[a]); break;
+                case 4u: r = lnv_audio_stream_pause(t.w.out, s[a]); break;
+                case 5u: if (fm_rnd_(&t, 2u) == 0u) r = lnv_audio_stream_stop(t.w.out, s[a]); break;
+                case 6u: if (fm_rnd_(&t, 2u) == 0u) r = lnv_audio_stream_seek_reset(t.w.out, s[a], 0); break;
+                case 7u: case 8u: case 9u:
+                    r = lnv_audio_stream_write_pcm(t.w.out, s[a], pcm, 1u + fm_rnd_(&t, fm_rnd_(&t, 3u) == 0u ? 8000u : 900u),
+                                                   &written);
+                    if (r == LNV_ERR_PRECONDITION) r = LNV_OK; /* after its end */
+                    break;
+                case 10u: r = lnv_audio_stream_mark_eos(t.w.out, s[a]); break;
+                case 11u:
+                    if (lim[a].id != 0u) r = lnv_audio_dsp_set_bypass(t.w.out, lim[a], fm_rnd_(&t, 2u) == 0u);
+                    break;
+#if defined(LNV_AUDIO_HAS_STRETCH)
+                case 12u: if (str[a].id != 0u) r = lnv_audio_dsp_set_bypass(t.w.out, str[a], fm_rnd_(&t, 3u) == 0u); break;
+                case 13u: case 14u:
+                    if (str[a].id != 0u) {
+                        LnvAudioStretchParams sp;
+                        sp.tempo = 0.5f + 0.05f * (float)fm_rnd_(&t, 31u);
+                        sp.pitch_semitones = (float)fm_rnd_(&t, 5u) - 2.0f;
+                        sp.cheaper_mode = false;
+                        r = lnv_audio_dsp_set_stretch(t.w.out, str[a], &sp);
+                    }
+                    break;
+#endif
+                default: {
+                    static const int64_t overs[5] = { 0, 0, 1000000, 30000000, 1000000000 };
+                    uint64_t frame = fm_rnd_(&t, 3u) == 0u ? 0u : fm_rnd_(&t, 3000u);
+                    int64_t over = overs[fm_rnd_(&t, 5u)];
+                    if (fm_rnd_(&t, 3u) == 0u) { frame = UINT64_MAX; over = 0; }
+                    r = fw_follow_(&t.w, s[a], s[b], frame, over, fm_rnd_(&t, 2u));
+                    if (r == LNV_ERR_PRECONDITION || r == LNV_ERR_BUSY) r = LNV_OK;
+                    break;
+                }
+                }
+                LNV_CHECK_EQ_INT(r, LNV_OK);
+            }
+            t.w.n = 0u;
+            n = 1u + fm_rnd_(&t, fm_rnd_(&t, 8u) == 0u ? 5000u : 700u);
+            fw_render_(&t.w, n, 1u);
+            for (i = 0u; i < n * 2u; i++) {
+                float v = fabsf(t.w.heard[i]);
+                if (!(v <= peak)) peak = v; /* also when it is not a number */
+            }
+        }
+        if (!(peak < 1.5f)) printf("  seed %u: a peak of %f\n", seed, (double)peak);
+        LNV_CHECK(peak < 1.5f);
+        for (i = 0u; i < FM_N; i++) {
+            LNV_CHECK_EQ_INT(lnv_audio_stream_stop(t.w.out, s[i]), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(t.w.out, s[i], pcm, 700u, &written), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(t.w.out, s[i]), LNV_OK);
+            if (i > 0u) LNV_CHECK_EQ_INT(lnv_audio_stream_follow(t.w.out, s[i], s[i - 1u], NULL), LNV_OK);
+        }
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(t.w.out, s[0]), LNV_OK);
+        fw_render_(&t.w, 480u, 1u);
+        t.w.ended_n = 0u;
+        for (left = 400; left > 0 && fw_state_(&t.w, s[FM_N - 1u]) != LNV_AUDIO_STREAM_ENDED; left--) {
+            t.w.n = 0u;
+            fw_render_(&t.w, 480u, 1u);
+        }
+        LNV_CHECK(left > 0);
+        for (k = 0u; k < t.w.ended_n && k < 16u; k++) LNV_CHECK_EQ_U64(t.w.ended_id[k], s[k + FM_N - t.w.ended_n].id);
+        for (i = 0u; i < FM_N; i++) {
+            if (lim[i].id != 0u) lnv_audio_dsp_destroy(t.w.out, lim[i]);
+            if (str[i].id != 0u) lnv_audio_dsp_destroy(t.w.out, str[i]);
+            lnv_audio_stream_destroy(t.w.out, s[i]);
+        }
+        if (lnv_test_current_failed()) printf("  seed %u\n", seed);
+        fw_close_(&t.w);
+    }
+    free(pcm);
 }
 
 /* ==== The audio thread at work ================================================================ */
@@ -1693,14 +1893,16 @@ LNV_TEST_SUITE(audio_follow) = {
     { "audio.follow.too_late", test_follow_too_late },
     { "audio.follow.errors", test_follow_errors },
     { "audio.follow.limiter", test_follow_limiter },
-#if defined(LNV_AUDIO_HAS_STRETCH)
     { "audio.follow.dry_before_the_frame", test_follow_dry_before_the_frame },
+#if defined(LNV_AUDIO_HAS_STRETCH)
     { "audio.follow.stretch", test_follow_stretch },
+    { "audio.follow.stretch_without_content", test_follow_stretch_without_content },
 #endif
     { "audio.follow.device_change", test_follow_and_device_change },
     { "audio.follow.lost_device", test_follow_and_lost_device },
     { "audio.follow.passed_on_the_way", test_follow_passed_on_the_way },
     { "audio.follow.random", test_follow_random },
+    { "audio.follow.random_dsps", test_follow_random_dsps },
     { "audio.follow.while_rendering", test_follow_while_rendering },
 };
 LNV_TEST_SUITE_COUNT(audio_follow);

@@ -860,13 +860,21 @@ static void lnv_rt_follow_fade_(LnvAudioFollowFade_ *fade, bool out, float *pcm,
     if (n == left) fade->len_ns = 0.0;
 }
 
+/* In how many frames `need` device frames of content have come out of the DSPs, which hold `held` back. */
+static uint32_t lnv_rt_frames_until_(const LnvAudioStreamRt_ *s, uint64_t need, double held, float tempo)
+{
+    double at = ((double)(int64_t)(need - s->rt_dev_frames) - s->stretch_in_accum) / (double)tempo + held
+              - s->rt_tail_frames;
+    at = ceil(at - 1e-6);
+    return at <= 0.0 ? 0u : at < 4e9 ? (uint32_t)at : UINT32_MAX;
+}
+
 /* The frame, from here on, at which the stream that waits for `s` begins, UINT32_MAX = unknown or far away.
  * `*out_need` device frames must have come out of the ring and the resampler of `s` for that to be true. */
 static uint32_t lnv_rt_follow_at_(const LnvAudioStreamRt_ *s, uint64_t frame, uint32_t device_rate, double held,
                                   float tempo, uint64_t *out_need)
 {
     uint64_t eos = lnv_atomic_load_u64(&s->eos_write_pos, LNV_ORDER_ACQUIRE);
-    double at;
     if (eos < frame) frame = eos;
     *out_need = UINT64_MAX;
     if (frame == UINT64_MAX) return UINT32_MAX;
@@ -874,9 +882,7 @@ static uint32_t lnv_rt_follow_at_(const LnvAudioStreamRt_ *s, uint64_t frame, ui
     if (frame > ((uint64_t)1u << 40)) return UINT32_MAX;
     /* The first device frame that is not before it. */
     *out_need = (frame * device_rate + s->source_spec.sample_rate - 1u) / s->source_spec.sample_rate;
-    at = ((double)(int64_t)(*out_need - s->rt_dev_frames) - s->stretch_in_accum) / (double)tempo + held - s->rt_tail_frames;
-    at = ceil(at - 1e-6);
-    return at <= 0.0 ? 0u : at < 4e9 ? (uint32_t)at : UINT32_MAX;
+    return lnv_rt_frames_until_(s, *out_need, held, tempo);
 }
 
 /* ==== One Block of One Stream ================================================================ */
@@ -934,9 +940,9 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
         if (lnv_rt_find_stream_(snap, s->rt_follow_prev) == NULL) {
             lnv_rt_unfollow_(s);
         } else if (at != UINT32_MAX) {
-            /* What its DSPs hold back goes in before, and they give out silence for as long. */
-            double ahead = held_frames - (double)(int64_t)s->rt_dev_frames / (double)tempo;
-            uint32_t lead = ahead > 0.0 ? (uint32_t)ceil(ahead - 1e-6) : 0u;
+            /* What its DSPs hold back goes in before, and they give out silence for as long. It can be ahead of that: the
+             * stream before ran dry, or the tempo changed. */
+            uint32_t lead = lnv_rt_frames_until_(s, 0u, held_frames, tempo);
             begin = at > lead ? at - lead : 0u;
             /* A seam between two blocks belongs to the first: once the stream before has ended, this one has begun. */
             if (at <= chunk_frames) {
@@ -1120,6 +1126,8 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
         }
     }
     ended = fade_end <= full;
+    /* No frame comes out before the first one: `mute` <= `lead` <= `next_at`. */
+    LNV_ASSERT(mute <= frames && fade_from <= frames && begin + frames <= chunk_frames);
 
     if (mute > 0u) memset(src_f32, 0, (size_t)mute * (size_t)src_ch * sizeof(float));
     if (s->rt_follow_in.len_ns > 0.0) {
