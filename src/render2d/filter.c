@@ -373,27 +373,24 @@ static LnvR2dBox_ r2d_flt_shadow_input(const LnvR2dFilterStep_ *s, LnvR2dBox_ ou
     return r2d_flt_box_shift(shadow, -s->offset_x, -s->offset_y);
 }
 
-/* Return true when uniting `out` with its shifted shadow source would blow up layer memory
- * (KI-308: huge offsets such as 17000-40000 DIP on a small canvas). Normal offsets — including
- * off-canvas casters on small canvases — stay within 4x max(out_extent, 512) per axis and
- * 16x max(out_area, 512*512) in area. */
-static bool r2d_flt_shadow_too_far(LnvR2dBox_ out, LnvR2dBox_ shadow)
+static int64_t r2d_flt_box_area(LnvR2dBox_ b)
 {
-    LnvR2dBox_ u = r2d_flt_box_union(out, shadow);
-    int64_t ow = (int64_t)out.x1 - (int64_t)out.x0;
-    int64_t oh = (int64_t)out.y1 - (int64_t)out.y0;
-    int64_t uw = (int64_t)u.x1 - (int64_t)u.x0;
-    int64_t uh = (int64_t)u.y1 - (int64_t)u.y0;
-    int64_t bw, bh, base, limit;
-    if (ow <= 0 || oh <= 0 || uw <= 0 || uh <= 0) return false;
-    bw = ow > 512 ? ow : 512;
-    bh = oh > 512 ? oh : 512;
-    if (uw > bw * 4 || uh > bh * 4) return true;
-    base = ow * oh;
-    if (base < 512LL * 512LL) base = 512LL * 512LL;
-    limit = base * 16LL;
-    if (uw > limit / uh) return true;
-    return uw * uh > limit;
+    return r2d_flt_box_empty(b) ? 0 : ((int64_t)b.x1 - (int64_t)b.x0) * ((int64_t)b.y1 - (int64_t)b.y0);
+}
+
+/* What a shadow drawn below its caster needs for `out`: the caster in `out` and the part of it that casts the shadow
+ * there, in one box. With an offset of many canvas sizes nearly all of the box would be the gap between the two, and
+ * could take gigabytes (KI-308): then the shadow is left out. */
+static LnvR2dBox_ r2d_flt_shadow_need(LnvR2dBox_ out, LnvR2dBox_ shadow, LnvR2dBox_ extent)
+{
+    LnvR2dBox_ both;
+    int64_t used;
+    out = r2d_flt_box_intersect(out, extent);
+    shadow = r2d_flt_box_intersect(shadow, extent);
+    both = r2d_flt_box_union(out, shadow);
+    used = r2d_flt_box_area(out) + r2d_flt_box_area(shadow);
+    if (used < 512LL * 512LL) used = 512LL * 512LL;
+    return r2d_flt_box_area(both) > 4 * used ? out : both;
 }
 
 /* The area of a step's input that contributes to `out` of its result; `extent` is all of the input. */
@@ -410,8 +407,7 @@ static LnvR2dBox_ r2d_flt_step_need(const LnvR2dFilterStep_ *s, LnvR2dBox_ out, 
     case LNV_FILTER_INNER_SHADOW:
         shadow = r2d_flt_shadow_input(s, out);
         if (s->mode != 0u) return shadow;
-        if (r2d_flt_shadow_too_far(out, shadow)) return out;
-        return r2d_flt_box_union(out, shadow);
+        return r2d_flt_shadow_need(out, shadow, extent);
     case LNV_FILTER_MORPHOLOGY:
         return r2d_flt_box_grow(out, mx, my);
     case LNV_FILTER_OUTLINE:

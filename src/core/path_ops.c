@@ -3304,17 +3304,48 @@ fail:
 
 /* ==== Ramer-Douglas-Peucker simplification ===================================================== */
 
-static bool po_is_collinear_on_seg_(PoD2_ a, PoD2_ b, PoD2_ c)
+/* Clears `keep` for the points of a polyline that lie on the line between their kept neighbours, up to the rounding of
+ * float coordinates: every dropped point is that close to the segment that replaces it, however many are dropped in a
+ * row. Spikes and reversals stay. Of an open polyline both ends stay. O(n). */
+static void po_mark_collinear_(const PoD2_ *pts, uint32_t n, bool closed, uint8_t *keep)
 {
-    double ux = b.x - a.x, uy = b.y - a.y;
-    double vx = c.x - b.x, vy = c.y - b.y;
-    double cr = ux * vy - uy * vx;
-    double dt = ux * vx + uy * vy;
-    /* Float coordinates carry an error of up to half an ulp (2^-24 of the largest coordinate) each. */
-    double m = fmax(fmax(fmax(fabs(a.x), fabs(a.y)), fmax(fabs(b.x), fabs(b.y))),
-                    fmax(fabs(c.x), fabs(c.y)));
-    double err = 4.0 * m * 5.9604644775390625e-08;
-    return fabs(cr) <= err * (hypot(ux, uy) + hypot(vx, vy)) && dt >= 0.0;
+    uint32_t start = 0u, steps = closed ? n : n - 1u, k;
+    PoD2_ a, b, lo, hi;      /* `lo` and `hi`: directions from `a` between which a chord passes all dropped points */
+    bool bounded = false;
+    if (closed) {
+        double far_d = -1.0;
+        for (k = 1u; k < n; ++k) {   /* a point farthest from another one is a corner */
+            double d = hypot(pts[k].x - pts[0].x, pts[k].y - pts[0].y);
+            if (d > far_d) { far_d = d; start = k; }
+        }
+    }
+    memset(keep, 1, (size_t)n);
+    a = pts[start];
+    b = pts[(start + 1u) % n];
+    lo = hi = po_d2_(0.0, 0.0);
+    for (k = 1u; k < steps; ++k) {
+        PoD2_ c = pts[(start + k + 1u) % n];
+        double ux = b.x - a.x, uy = b.y - a.y, vx = c.x - a.x, vy = c.y - a.y;
+        /* Each coordinate is off by up to half an ulp, 2^-24 of its size. */
+        double err = 4.0 * fmax(fmax(fabs(a.x), fabs(a.y)), fmax(fabs(b.x), fabs(b.y))) * 5.9604644775390625e-08;
+        double len2 = ux * ux + uy * uy;
+        if (len2 > err * err) {
+            double t = sqrt(len2 - err * err);
+            PoD2_ l = po_d2_(ux * t + uy * err, uy * t - ux * err);   /* turned by asin(err / len) either way */
+            PoD2_ h = po_d2_(ux * t - uy * err, uy * t + ux * err);
+            if (!bounded || lo.x * l.y - lo.y * l.x > 0.0) lo = l;
+            if (!bounded || hi.x * h.y - hi.y * h.x < 0.0) hi = h;
+            bounded = true;
+        }
+        if (ux * (c.x - b.x) + uy * (c.y - b.y) >= 0.0 &&
+            (!bounded || (lo.x * vy - lo.y * vx >= 0.0 && hi.x * vy - hi.y * vx <= 0.0))) {
+            keep[(start + k) % n] = 0u;
+        } else {
+            a = b;
+            bounded = false;
+        }
+        b = c;
+    }
 }
 
 static LnvResult po_rdp_mark_(const LnvAllocator *alloc,
@@ -3432,42 +3463,14 @@ LnvResult lnv_path_simplify(const LnvAllocator *alloc,
                     r = po_d2vec_push_(&simp, dedup.data[i], LNV_PATH_OPS_MAX_OUTPUT_POINTS);
                     if (r != LNV_OK) { po_d2vec_free_(&dedup); po_d2vec_free_(&simp); goto fail; }
                 }
-            } else if (cs->closed) {
-                for (i = 0u; i < n; ++i) {
-                    PoD2_ p = dedup.data[(i + n - 1u) % n];
-                    PoD2_ c = dedup.data[i];
-                    PoD2_ nxt = dedup.data[(i + 1u) % n];
-                    if (!po_is_collinear_on_seg_(p, c, nxt)) {
-                        r = po_d2vec_push_(&simp, c, LNV_PATH_OPS_MAX_OUTPUT_POINTS);
-                        if (r != LNV_OK) { po_d2vec_free_(&dedup); po_d2vec_free_(&simp); goto fail; }
-                    }
-                }
-                /* Also drop collinear vertices created after removing neighbors. */
-                {
-                    bool changed = true;
-                    while (changed && simp.count >= 3u) {
-                        uint32_t w = 0u;
-                        changed = false;
-                        for (i = 0u; i < simp.count; ++i) {
-                            PoD2_ p = simp.data[(i + simp.count - 1u) % simp.count];
-                            PoD2_ c = simp.data[i];
-                            PoD2_ nxt = simp.data[(i + 1u) % simp.count];
-                            if (po_is_collinear_on_seg_(p, c, nxt)) changed = true;
-                            else simp.data[w++] = c;
-                        }
-                        simp.count = w;
-                    }
-                }
             } else {
-                r = po_d2vec_push_(&simp, dedup.data[0], LNV_PATH_OPS_MAX_OUTPUT_POINTS);
-                if (r != LNV_OK) { po_d2vec_free_(&dedup); po_d2vec_free_(&simp); goto fail; }
-                for (i = 1u; i + 1u < n; ++i) {
-                    if (!po_is_collinear_on_seg_(simp.data[simp.count - 1u], dedup.data[i], dedup.data[i + 1u])) {
-                        r = po_d2vec_push_(&simp, dedup.data[i], LNV_PATH_OPS_MAX_OUTPUT_POINTS);
-                        if (r != LNV_OK) { po_d2vec_free_(&dedup); po_d2vec_free_(&simp); goto fail; }
-                    }
+                keep = (uint8_t *)lnv_alloc(alloc, (size_t)n, 1u);
+                if (keep == NULL) { po_d2vec_free_(&dedup); r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+                po_mark_collinear_(dedup.data, n, cs->closed, keep);
+                for (i = 0u; i < n && r == LNV_OK; ++i) {
+                    if (keep[i]) r = po_d2vec_push_(&simp, dedup.data[i], LNV_PATH_OPS_MAX_OUTPUT_POINTS);
                 }
-                r = po_d2vec_push_(&simp, dedup.data[n - 1u], LNV_PATH_OPS_MAX_OUTPUT_POINTS);
+                lnv_free(alloc, keep, (size_t)n, 1u);
                 if (r != LNV_OK) { po_d2vec_free_(&dedup); po_d2vec_free_(&simp); goto fail; }
             }
         } else if (n <= 2u) {

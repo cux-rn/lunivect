@@ -1034,6 +1034,44 @@ static void test_path_ops_simplify(void)
         LNV_CHECK_EQ_U64((uint64_t)out.point_count, 4u);
     }
 
+    /* Gently curved outlines of many short lines: each point is within the rounding of its neighbours' line, but not all
+     * of them together may go. What is dropped stays on the outline. */
+    {
+        static const struct {
+            double cx, cy, radius;
+            uint32_t count;
+        } arcs[4] = {{5000.0, 5000.0, 200.0, 2500u}, {0.0, 0.0, 1000.0, 3900u}, {10000.0, 10000.0, 1.0, 90u},
+                     {0.0, 40000.0, 9000.0, 3900u}};
+        static LnvPathVerb av[4002];
+        static LnvVec2 ap[4001];
+        static PoSeg_ as[4001];
+        uint32_t c, i, closed;
+        for (c = 0u; c < 4u; ++c) {
+            for (closed = 0u; closed < 2u; ++closed) {
+                uint32_t n = arcs[c].count, no;
+                double span = closed != 0u ? 6.283185307179586 : 3.0, worst = 0.0, size = 0.0;
+                LnvPathData ad;
+                for (i = 0u; i < n; ++i) {
+                    double t = span * (double)i / (double)n;
+                    av[i] = (LnvPathVerb)(i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
+                    ap[i] = lnv_vec2((float)(arcs[c].cx + arcs[c].radius * cos(t)),
+                                     (float)(arcs[c].cy + arcs[c].radius * sin(t)));
+                    size = fmax(size, fmax(fabs((double)ap[i].x), fabs((double)ap[i].y)));
+                }
+                av[n] = LNV_PATH_CLOSE;
+                ad.verbs = av; ad.verb_count = n + closed; ad.points = ap; ad.point_count = n;
+                LNV_CHECK_OK(lnv_path_simplify(&ca.iface, &ad, 0.0f, &out));
+                LNV_CHECK(out.point_count >= 16u && out.point_count <= n);
+                od = lnv_path_owned_data(&out);
+                no = po_ref_flatten_segs_(&od, as, 4001u);
+                for (i = 0u; i < n; ++i) {
+                    worst = fmax(worst, po_ref_min_dist_(as, no, (double)ap[i].x, (double)ap[i].y));
+                }
+                LNV_CHECK(worst <= size * 2.5e-7);   /* four times half an ulp */
+            }
+        }
+    }
+
     LNV_CHECK_EQ_INT(lnv_path_simplify(&ca.iface, &dc, -1.0f, &out), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_path_simplify(&ca.iface, &dc, nan_v, &out), LNV_ERR_INVALID_ARGUMENT);
 

@@ -266,7 +266,8 @@ LNV_API LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc,
  * Simplify per contour via Ramer-Douglas-Peucker (`epsilon >= 0`, finite).
  * Input curves are flattened at tolerance `epsilon / 4` (or `0.25f` when `epsilon == 0`); output
  * is a polyline (MOVE/LINE/CLOSE) keeping closed contours closed. `epsilon == 0` removes only
- * duplicate and collinear vertices.
+ * duplicate and collinear vertices, up to the rounding of float coordinates: no point of the
+ * outline moves by more than about two units in the last place of its coordinates.
  * @thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental

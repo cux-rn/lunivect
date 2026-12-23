@@ -160,19 +160,36 @@ float sd_rrect_with_grad(float2 p, float2 hs, float4 radii, out float2 g)
     // radii = (top_left, top_right, bottom_right, bottom_left), y-down. The shape is what all four corners leave, not
     // that of the quadrant or of the first box that `p` is in: a corner may reach across the centre lines, and over the
     // one opposite (KI-307).
-    float4 qx = float4(-p.x, p.x, p.x, -p.x) - hs.x + radii;
-    float4 qy = float4(-p.y, -p.y, p.y, p.y) - hs.y + radii;
-    float4 ox = max(qx, 0.0);
-    float4 oy = max(qy, 0.0);
-    float4 d = sqrt(ox * ox + oy * oy) + min(max(qx, qy), 0.0) - radii;
-    float4 a = (d.x >= d.y) ? float4(qx.x, qy.x, -1.0, -1.0) : float4(qx.y, qy.y, 1.0, -1.0);
-    float4 b = (d.z >= d.w) ? float4(qx.z, qy.z, 1.0, 1.0) : float4(qx.w, qy.w, -1.0, 1.0);
-    float2 m = max(d.xz, d.yw);
-    a = (m.x >= m.y) ? a : b;
-    float2 o = max(a.xy, 0.0);
-    float len = length(o);
-    g = (len > 1e-6) ? (o * a.zw / len) : ((a.x > a.y) ? float2(a.z, 0.0) : float2(0.0, a.w));
-    return max(m.x, m.y);
+    float r = max(max(radii.x, radii.y), max(radii.z, radii.w));
+    float dist;
+    [branch] if (r <= min(hs.x, hs.y) * 1.0001)   // also the ends of a pill, which rounding can leave above
+    {
+        // No corner does: the one of the quadrant decides, at about half the cost.
+        float2 sp = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+        r = (p.y < 0.0) ? ((p.x < 0.0) ? radii.x : radii.y) : ((p.x < 0.0) ? radii.w : radii.z);
+        float2 q = abs(p) - hs + r;
+        float2 c = max(q, 0.0);
+        float n = length(c);
+        g = (n > 1e-6) ? (c * sp / n) : ((q.x > q.y) ? float2(sp.x, 0.0) : float2(0.0, sp.y));
+        dist = n + min(max(q.x, q.y), 0.0) - r;
+    }
+    else
+    {
+        float4 qx = float4(-p.x, p.x, p.x, -p.x) - hs.x + radii;
+        float4 qy = float4(-p.y, -p.y, p.y, p.y) - hs.y + radii;
+        float4 ox = max(qx, 0.0);
+        float4 oy = max(qy, 0.0);
+        float4 d = sqrt(ox * ox + oy * oy) + min(max(qx, qy), 0.0) - radii;
+        float4 a = (d.x >= d.y) ? float4(qx.x, qy.x, -1.0, -1.0) : float4(qx.y, qy.y, 1.0, -1.0);
+        float4 b = (d.z >= d.w) ? float4(qx.z, qy.z, 1.0, 1.0) : float4(qx.w, qy.w, -1.0, 1.0);
+        float2 m = max(d.xz, d.yw);
+        a = (m.x >= m.y) ? a : b;
+        float2 o = max(a.xy, 0.0);
+        float len = length(o);
+        g = (len > 1e-6) ? (o * a.zw / len) : ((a.x > a.y) ? float2(a.z, 0.0) : float2(0.0, a.w));
+        dist = max(m.x, m.y);
+    }
+    return dist;
 }
 
 float box_aa_cov(float2 p, float2 hs, float2 scale_xy)
@@ -219,18 +236,21 @@ float gaussian_interval_1d(float x, float x_lo, float x_hi, float inv_sqrt2_sigm
     return 0.5 * (erf_approx((x - x_lo) * inv_sqrt2_sigma) - erf_approx((x - x_hi) * inv_sqrt2_sigma));
 }
 
-// Half-width of a rounded rectangle horizontal slice at vertical offset y (in [-hy, hy]).
-void rrect_slice_x(float y, float2 hs, float4 radii, out float x_lo, out float x_hi)
+// Ends of the horizontal slice of a rounded rectangle at `y` (in [-hs.y, hs.y]). `tall`: a radius is over hs.y, so
+// that corners of the other half can reach over the centre line (KI-366).
+void rrect_slice_x(float y, float2 hs, float4 radii, bool tall, out float x_lo, out float x_hi)
 {
-    float r_left = (y < 0.0) ? radii.x : radii.w;
-    float r_right = (y < 0.0) ? radii.y : radii.z;
-    float ay = abs(y);
-    float dy_l = max(ay - (hs.y - r_left), 0.0);
-    float dy_r = max(ay - (hs.y - r_right), 0.0);
-    float dx_l = (r_left > 1e-5) ? (r_left - sqrt(max(r_left * r_left - dy_l * dy_l, 0.0))) : 0.0;
-    float dx_r = (r_right > 1e-5) ? (r_right - sqrt(max(r_right * r_right - dy_r * dy_r, 0.0))) : 0.0;
-    x_lo = -hs.x + dx_l;
-    x_hi =  hs.x - dx_r;
+    float2 r = (y < 0.0) ? radii.xy : radii.wz;
+    float2 dy = max(abs(y) - hs.y + r, 0.0);
+    float2 dx = r - sqrt(max(r * r - dy * dy, 0.0));
+    [branch] if (tall)
+    {
+        r = (y < 0.0) ? radii.wz : radii.xy;
+        dy = max(r - hs.y - abs(y), 0.0);
+        dx = max(dx, r - sqrt(max(r * r - dy * dy, 0.0)));
+    }
+    x_lo = dx.x - hs.x;
+    x_hi = hs.x - dx.y;
 }
 
 float rrect_shadow_blur(float2 p, float2 hs, float4 radii, float sigma)
@@ -261,7 +281,7 @@ float rrect_shadow_blur(float2 p, float2 hs, float4 radii, float sigma)
     {
         float yi = y_lo + ((float)k + 0.5) * step;
         float x_lo, x_hi;
-        rrect_slice_x(yi, hs, radii, x_lo, x_hi);
+        rrect_slice_x(yi, hs, radii, max_r > hs.y, x_lo, x_hi);
         if (x_hi > x_lo)
         {
             float dy = (p.y - yi) * inv_sigma;
@@ -584,9 +604,7 @@ float4 ps_main(VSOut i) : SV_Target
             radii_orig.z > 1e-5 ? max(radii_orig.z + spread, 0.0) : max(spread, 0.0),
             radii_orig.w > 1e-5 ? max(radii_orig.w + spread, 0.0) : max(spread, 0.0)
         );
-        // Clamp spread radii to shadow box half-size.
-        float min_hs_sh = max(min(hs_sh.x, hs_sh.y), 0.0);
-        radii_sh = min(radii_sh, float4(min_hs_sh, min_hs_sh, min_hs_sh, min_hs_sh));
+        radii_sh = min(radii_sh, 2.0 * max(min(hs_sh.x, hs_sh.y), 0.0));   // a negative spread can leave more
 
         float sh_cov = 0.0;
         if (hs_sh.x > 0.0 && hs_sh.y > 0.0)
@@ -611,6 +629,9 @@ float4 ps_main(VSOut i) : SV_Target
         float2 uv_lo = min(i.params.xy, i.params.zw);
         float2 uv_hi = max(i.params.xy, i.params.zw);
         float4 texel = sample_image_tex(tex_src, clamp(i.uv, uv_lo, uv_hi), i.meta_tex.w);
+        // Colours added up in a layer of a float canvas can leave alpha over 1. It counts as 1, before the opacity:
+        // the canvas below would show through late in a fade, or be subtracted (KI-309).
+        if (mode_spread == 1) texel.a = min(texel.a, 1.0);
         color = texel * i.paint0;
     }
     else // KIND_IMAGE_A8
@@ -658,9 +679,7 @@ float4 ps_main(VSOut i) : SV_Target
     if (kind == KIND_IMAGE_RGBA && mode_spread == 1)
     {
         // draw_texture whose source is already in linear target space: skip sRGB->linear decode.
-        // Clamp alpha to 1 so ADD-blended float layers (KI-309) cannot make (1 - src.a) negative
-        // or leave alpha > 1 in the target. RGB is kept unclamped.
-        return float4(out_premul.rgb, min(out_premul.a, 1.0));
+        return out_premul;
     }
     return encode_target_color(out_premul);
 }

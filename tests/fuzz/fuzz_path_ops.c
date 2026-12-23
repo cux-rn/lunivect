@@ -463,6 +463,17 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
 
     if (lnv_path_simplify(&fa.iface, &da, (float)(data[6] % 8u), &out) != LNV_OK) abort();
+    if (!has_curves_a) {
+        LnvPathData od;
+        uint32_t si;
+        if (lnv_path_simplify(&fa.iface, &da, 0.0f, &out) != LNV_OK) abort();
+        od = lnv_path_owned_data(&out);
+        no = fz_collect_segs_(&od, so, 512u, true);
+        for (si = 0u; si < na; ++si) {   /* only points on the outline may go */
+            if (hypot(sa[si].x1 - sa[si].x0, sa[si].y1 - sa[si].y0) <= 1e-3) continue;
+            if (fz_min_dist_(so, no, sa[si].x0, sa[si].y0) > 1e-2) abort();
+        }
+    }
     if (lnv_path_measure_create(&fa.iface, &da, 0.25f, &m) != LNV_OK || m == NULL) abort();
     {
         LnvPathSample samp;

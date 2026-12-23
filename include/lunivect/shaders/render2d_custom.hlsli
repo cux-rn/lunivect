@@ -120,19 +120,36 @@ float lnv_custom_sd_rrect_(float2 p, float2 hs, float4 radii, out float2 g)
     // radii = (top_left, top_right, bottom_right, bottom_left), y-down. The shape is what all four corners leave, not
     // that of the quadrant or of the first box that `p` is in: a corner may reach across the centre lines, and over the
     // one opposite (KI-307).
-    float4 qx = float4(-p.x, p.x, p.x, -p.x) - hs.x + radii;
-    float4 qy = float4(-p.y, -p.y, p.y, p.y) - hs.y + radii;
-    float4 ox = max(qx, 0.0);
-    float4 oy = max(qy, 0.0);
-    float4 d = sqrt(ox * ox + oy * oy) + min(max(qx, qy), 0.0) - radii;
-    float4 a = (d.x >= d.y) ? float4(qx.x, qy.x, -1.0, -1.0) : float4(qx.y, qy.y, 1.0, -1.0);
-    float4 b = (d.z >= d.w) ? float4(qx.z, qy.z, 1.0, 1.0) : float4(qx.w, qy.w, -1.0, 1.0);
-    float2 m = max(d.xz, d.yw);
-    a = (m.x >= m.y) ? a : b;
-    float2 o = max(a.xy, 0.0);
-    float len = length(o);
-    g = (len > 1e-6) ? (o * a.zw / len) : ((a.x > a.y) ? float2(a.z, 0.0) : float2(0.0, a.w));
-    return max(m.x, m.y);
+    float r = max(max(radii.x, radii.y), max(radii.z, radii.w));
+    float dist;
+    [branch] if (r <= min(hs.x, hs.y) * 1.0001)   // also the ends of a pill, which rounding can leave above
+    {
+        // No corner does: the one of the quadrant decides, at about half the cost.
+        float2 sp = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+        r = (p.y < 0.0) ? ((p.x < 0.0) ? radii.x : radii.y) : ((p.x < 0.0) ? radii.w : radii.z);
+        float2 q = abs(p) - hs + r;
+        float2 c = max(q, 0.0);
+        float n = length(c);
+        g = (n > 1e-6) ? (c * sp / n) : ((q.x > q.y) ? float2(sp.x, 0.0) : float2(0.0, sp.y));
+        dist = n + min(max(q.x, q.y), 0.0) - r;
+    }
+    else
+    {
+        float4 qx = float4(-p.x, p.x, p.x, -p.x) - hs.x + radii;
+        float4 qy = float4(-p.y, -p.y, p.y, p.y) - hs.y + radii;
+        float4 ox = max(qx, 0.0);
+        float4 oy = max(qy, 0.0);
+        float4 d = sqrt(ox * ox + oy * oy) + min(max(qx, qy), 0.0) - radii;
+        float4 a = (d.x >= d.y) ? float4(qx.x, qy.x, -1.0, -1.0) : float4(qx.y, qy.y, 1.0, -1.0);
+        float4 b = (d.z >= d.w) ? float4(qx.z, qy.z, 1.0, 1.0) : float4(qx.w, qy.w, -1.0, 1.0);
+        float2 m = max(d.xz, d.yw);
+        a = (m.x >= m.y) ? a : b;
+        float2 o = max(a.xy, 0.0);
+        float len = length(o);
+        g = (len > 1e-6) ? (o * a.zw / len) : ((a.x > a.y) ? float2(a.z, 0.0) : float2(0.0, a.w));
+        dist = max(m.x, m.y);
+    }
+    return dist;
 }
 
 float lnv_custom_eval_clip_(float2 phys_pos, int clip_index)
