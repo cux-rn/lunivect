@@ -1,6 +1,6 @@
 # 2026-12-23 · T5-OPUS-P：播放队列第 1 步——直通输出出声、播放中换输出（Claude）
 
-- **分支**：`claude/T5-OPUS-P-queue1`，基于 main `b7cdb4318`，还没有 PR
+- **分支**：`claude/T5-OPUS-P-queue1`，基于 main `37de8f228`，已合入 #447、#448、#449 的分支
 - **状态**：`in progress`（等待审查和 CI）
 - **范围**：`RFC-0036` §9 第 1 步。改了 `src/media/media_player.c`、`include/lunivect/media.h`、`tests/media/test_media_player_transport.c`、`RFC-0019` §5.3。混音器（`src/audio/`）和解码器没有动。
 
@@ -23,7 +23,7 @@
 ## 规格没写或与现实不符的地方
 
 1. **音量不是 1 时换到 `BITPERFECT`**：返回 `LNV_ERR_PRECONDITION`，不改音量。直接收下会让十分之一的音量突然变成满音量。
-2. **`RFC-0036` §3.7 与 §3.6 冲突**：§3.7 说应用在 `ENDED` 之后按新格式重开输出，再用 `set_audio_output` 换上。这时旧文件还开着，新输出不接受它的格式，按 §3.6 要返回错误。现在的做法是应用先 `lnv_media_player_close`，没有打开文件时什么输出都收；已写进头文件注释。第 2 步实现 `queue_next` 时要改 RFC 的这一句。
+2. **`RFC-0036` §3.7 与 §3.6 冲突**：§3.7 说应用在 `ENDED` 之后按新格式重开输出，再用 `set_audio_output` 换上。这时旧文件还开着，新输出不接受它的格式，按 §3.6 要返回错误。应用要先 `lnv_media_player_close`，没有打开文件时什么输出都收；已写进头文件注释，RFC 的这一句已修订。
 3. **不能定位的源**：解码器回不到听到的位置，换输出会丢掉缓冲里的声音（最多约 0.34 秒）。需要重开解码器的两种情况返回 `LNV_ERR_UNSUPPORTED`。
 4. **内存不足，工作线程没能重新启动**：播放器进入 `ERROR`，要关掉再打开。换音轨时也是这样。
 
@@ -49,6 +49,16 @@
 - `lnv_all_cpp_unity`、`lnv_amal_full`、关掉音频的 Linux 构建都通过；`check_repo.py`、`check_abi.py --check`、`known_issues.py check` 通过。
 
 逐条故意改坏 37 处。第一轮有 7 处没有被发现：4 处是测试漏了，已补，再改坏都能发现；2 处是代码多余，已去掉；剩下 1 处没有测试能发现：换输出之前解出的那一块如果照样写进新流，接着的 `seek_reset` 也会丢掉它，听不出区别。
+
+## 通读之后又改的三处
+
+和 `#447`（HE-AAC）合到一起时发现，都先写了会失败的测试：
+
+1. **解码器给出的声道比文件头多时写越界**。单声道 HE-AAC 在 Windows 上输出两个声道，缓冲区按文件头的声道数分配。现在按解码器的格式分配。测试 `media.player.format_of_the_decoder`，改之前崩溃。
+2. **打开时没有输出、后来才给**：新流用的是按文件头推算的格式。文件头写一半采样率的 HE-AAC 会放错速度。现在打开解码器后格式不同就重建流。同一个测试。
+3. **换到 `BITPERFECT` 时第二个解码器没有打开成功**：它读文件头时挪动了共用的读取位置，旧的解码器接着从错误的地方读。现在失败后把读取位置放回去。测试 `media.player.output_change_with_a_read_error`，改之前会跳回开头附近重放。
+
+合并后的结果：Windows 上 `media.player.` 97、`media.decode.` 30、`media.feeder.` 15、`media.video.` 24、`media.meta` 7，全部通过。上面的表是合并之前的。
 
 ## 没有测的
 

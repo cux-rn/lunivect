@@ -756,23 +756,51 @@ static LnvMediaAudioDecoderDesc mp_audio_decoder_desc_(const LnvMediaPlayer *p, 
     return ad;
 }
 
-/* A decoder at the start of the track. The one in use, if any, stays as it is; only one of them may read at a time. */
+/* A decoder at the start of the track. Only one of them may read at a time, because they share the position in the file:
+ * the one in use goes on only after mp_audio_drop_decoder_. The worker must not run. */
 static LnvResult mp_audio_open_decoder_(LnvMediaPlayer *p, bool bitperfect, LnvMediaAudioDecoder **out_dec)
 {
     LnvMediaAudioDecoderDesc ad = mp_audio_decoder_desc_(p, bitperfect);
     LnvMediaAudioDecoder *in_use = p->source->active_decoder;
+    size_t bytes;
     LnvResult r;
 
-    if (p->audio_pcm_buf == NULL) {
-        p->audio_pcm_buf_bytes = (size_t)LNV_MP_AUDIO_CHUNK_FRAMES * p->source->track.native_spec.channels *
-                                 4u; /* no sample is larger */
-        p->audio_pcm_buf = (uint8_t *)lnv_alloc(p->alloc, p->audio_pcm_buf_bytes, 16u);
-        if (p->audio_pcm_buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    }
+    *out_dec = NULL;
     p->source->active_decoder = NULL;
     r = lnv_media_audio_decoder_create_for_player_(p->source, &ad, out_dec);
+    if (r == LNV_OK) {
+        /* Its format, not that of the file: HE-AAC with one channel can come out as two. No sample is larger than 4 bytes. */
+        bytes = (size_t)LNV_MP_AUDIO_CHUNK_FRAMES * (*out_dec)->output_spec.channels * 4u;
+        if (bytes > p->audio_pcm_buf_bytes) {
+            uint8_t *buf = (uint8_t *)lnv_alloc(p->alloc, bytes, 16u);
+            if (buf != NULL) {
+                if (p->audio_pcm_buf != NULL) lnv_free(p->alloc, p->audio_pcm_buf, p->audio_pcm_buf_bytes, 16u);
+                p->audio_pcm_buf = buf;
+                p->audio_pcm_buf_bytes = bytes;
+            } else {
+                lnv_media_audio_decoder_destroy(*out_dec);
+                *out_dec = NULL;
+                r = LNV_ERR_OUT_OF_MEMORY;
+            }
+        }
+    }
     if (r != LNV_OK) p->source->active_decoder = in_use;
     return r;
+}
+
+/* Undo mp_audio_open_decoder_, also if it failed: `in_use` goes on reading at `reader_at`. */
+static void mp_audio_drop_decoder_(LnvMediaPlayer *p, LnvMediaAudioDecoder *dec, LnvMediaAudioDecoder *in_use,
+                                   int64_t reader_at)
+{
+    if (dec != NULL) lnv_media_audio_decoder_destroy(dec);
+    p->source->active_decoder = in_use;
+    if (in_use != NULL && reader_at >= 0) (void)lnv_mr_seek_(&p->source->reader, reader_at, LNV_MEDIA_SEEK_SET);
+}
+
+static bool mp_same_format_(const LnvAudioSpec *a, const LnvAudioSpec *b)
+{
+    return a->format == b->format && a->channels == b->channels && a->sample_rate == b->sample_rate &&
+           a->valid_bits == b->valid_bits;
 }
 
 static LnvResult mp_audio_make_stream_(const LnvMediaPlayer *p, LnvAudioOutput *output, LnvAudioBus bus,
@@ -1744,9 +1772,21 @@ LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutp
             r = mp_audio_make_stream_(p, output, bus, bitperfect, &spec, &stream);
             if (r != LNV_OK) return r;
             if (reopen) {
+                int64_t reader_at;
                 was_running = p->worker_running;
                 mp_worker_stop_and_join_(p, false);
+                reader_at = lnv_mr_seek_(&p->source->reader, 0, LNV_MEDIA_SEEK_CUR);
                 r = mp_audio_open_decoder_(p, bitperfect, &dec);
+                if (r == LNV_OK && !mp_same_format_(&dec->output_spec, &spec)) {
+                    /* The header of the file was not right (HE-AAC). */
+                    lnv_audio_stream_destroy(output, stream);
+                    stream.id = 0u;
+                    r = mp_audio_make_stream_(p, output, bus, bitperfect, &dec->output_spec, &stream);
+                }
+                if (r != LNV_OK) {
+                    mp_audio_drop_decoder_(p, dec, old_dec, reader_at);
+                    dec = NULL;
+                }
             }
         }
 
@@ -1780,10 +1820,7 @@ LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutp
         lnv_mutex_unlock(&p->mtx);
 
         if (r != LNV_OK) {
-            if (dec != NULL) {
-                lnv_media_audio_decoder_destroy(dec);
-                p->source->active_decoder = old_dec;
-            }
+            if (dec != NULL) mp_audio_drop_decoder_(p, dec, old_dec, -1); /* no worker: nothing reads any more */
             lnv_audio_stream_destroy(output, stream);
             return r;
         }

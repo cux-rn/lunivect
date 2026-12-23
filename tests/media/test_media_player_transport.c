@@ -58,6 +58,7 @@ typedef struct TpMem_ {
     uint32_t       cancels;
     LnvAtomicU32   hold_at;   /* if not 0: reads from this position on wait until it is 0 again */
     LnvAtomicU32   held;
+    uint32_t       fail_in;   /* if not 0: so many reads from now one fails */
 } TpMem_;
 
 typedef struct TpRig_ {
@@ -114,6 +115,7 @@ static int64_t tp_mem_read_(void *user, void *buf, size_t bytes)
     now_ns = lnv_time_now_ns();
     if (m->last_read_ns != 0 && now_ns - m->last_read_ns >= TP_MS(8)) m->slow_gaps++;
     m->last_read_ns = now_ns;
+    if (m->fail_in != 0u && --m->fail_in == 0u) return -1;
     if (bytes > left) bytes = left;
     memcpy(buf, m->data + m->pos, bytes);
     m->pos += bytes;
@@ -1233,36 +1235,49 @@ static void test_sound_after_a_seek_has_no_gap(void)
     tp_close_(&g);
 }
 
+/* A file of the fixtures for TpDesc_, or false if this system cannot play it. `he_aac_unsaid`: the header does not say that
+ * there is SBR; the decoder finds out. */
+static bool tp_use_fixture_(TpDesc_ *d, const char *name, bool he_aac_unsaid)
+{
+    static const uint8_t k_config[5] = { 0x13u, 0x88u, 0x56u, 0xE5u, 0xA0u };
+    char path[512];
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvResult r = LNV_ERR_IO;
+    size_t i;
+    FILE *f;
+    (void)snprintf(path, sizeof(path), "%s/%s", LNV_MEDIA_FIXTURES_DIR, name);
+    f = fopen(path, "rb");
+    d->rate = 44100u;
+    d->file = (uint8_t *)malloc(262144u);
+    d->file_size = 0u;
+    if (f != NULL && d->file != NULL) d->file_size = fread(d->file, 1u, 262144u, f);
+    if (f != NULL) fclose(f);
+    LNV_CHECK(d->file_size > 0u && d->file_size < 262144u);
+    for (i = 0u; he_aac_unsaid && i + 5u <= d->file_size; ++i) {
+        if (memcmp(d->file + i, k_config, 5u) == 0) memset(d->file + i + 2u, 0, 3u);
+    }
+    if (d->file_size > 0u && lnv_context_create(NULL, &ctx) == LNV_OK) {
+        r = lnv_media_source_open_memory(ctx, d->file, d->file_size, NULL, &src);
+        if (src != NULL) lnv_media_source_destroy(src);
+        lnv_context_destroy(ctx);
+    }
+    if (r == LNV_OK) return true;
+    LNV_CHECK_EQ_INT(r, LNV_ERR_UNSUPPORTED);
+    printf("  SKIP: no decoder for %s on this system\n", name);
+    free(d->file);
+    d->file = NULL;
+    return false;
+}
+
 /* KI-365. HE-AAC whose header does not say so has half as many frames there as the decoder gives. A position in the second
  * half is not behind the end. */
 static void test_seek_in_a_track_with_half_the_rate(void)
 {
     static TpRig_ g;
-    static const uint8_t k_config[5] = { 0x13u, 0x88u, 0x56u, 0xE5u, 0xA0u };
     TpDesc_ d = {0};
-    LnvContext *ctx = NULL;
-    LnvMediaSource *src = NULL;
-    LnvResult r;
     size_t i;
-    FILE *f = fopen(LNV_MEDIA_FIXTURES_DIR "/chirp_heaac_44100.m4a", "rb");
-    d.file = (uint8_t *)malloc(65536u);
-    LNV_REQUIRE(f != NULL && d.file != NULL);
-    d.file_size = fread(d.file, 1u, 65536u, f);
-    fclose(f);
-    for (i = 0u; i + 5u <= d.file_size && memcmp(d.file + i, k_config, 5u) != 0; ++i) {}
-    LNV_REQUIRE(i + 5u <= d.file_size);
-    memset(d.file + i + 2u, 0, 3u); /* what says that there is SBR */
-    d.rate = 44100u;
-
-    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
-    r = lnv_media_source_open_memory(ctx, d.file, d.file_size, NULL, &src);
-    if (src != NULL) lnv_media_source_destroy(src);
-    lnv_context_destroy(ctx);
-    if (r == LNV_ERR_UNSUPPORTED) {
-        printf("  SKIP: no AAC decoder on this system\n");
-        free(d.file);
-        return;
-    }
+    if (!tp_use_fixture_(&d, "chirp_heaac_44100.m4a", true)) return;
     LNV_REQUIRE(tp_open_(&g, &d));
     LNV_CHECK_OK(lnv_media_player_play(g.player));
     for (i = 0u; i < 500u && g.peak < 0.1f; ++i) {
@@ -2526,6 +2541,70 @@ static void test_output_change_out_of_memory_with_the_worker(void)
     lnv_tracking_allocator_destroy(&tracker);
 }
 
+/* What the header of HE-AAC says about rate and channels need not be what the decoder gives. The stream has to have the
+ * format of the decoder, and there has to be room for its samples: the track takes a second, and has sound. */
+static void test_format_of_the_decoder(void)
+{
+    static TpRig_ g;
+    int k;
+    for (k = 0; k < 4; ++k) {
+        const int failed = lnv_test_current_failed();
+        TpDesc_ d = {0};
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        d.no_output = k >= 2;
+        if (!tp_use_fixture_(&d, "chirp_heaac_44100.m4a", k % 2 != 0)) return;
+        LNV_REQUIRE(tp_open_(&g, &d));
+        if (d.no_output) tp_change_output_(&g, tp_standard_(&g, 0));
+        LNV_CHECK_OK(lnv_media_player_play(g.player));
+        tp_run_(&g, 900);
+        LNV_CHECK(g.peak > 0.1f);
+        LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ENDED], 0);
+        tp_run_(&g, 300);
+        LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+        LNV_CHECK_NEAR((double)g.sound_end_ns, 1.0e9, 3.0e7);
+        LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+        tp_close_(&g);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
+/* A second decoder that could not be opened has read in the file. The first one must go on where it was. */
+static void test_output_change_with_a_read_error(void)
+{
+    static TpRig_ g;
+    TpDesc_ d = {0};
+    LnvAudioOutput *next;
+    LnvResult r = LNV_ERR_IO;
+    int n;
+    d.frames = 48000u * 10u;
+    d.div = 16u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(tp_open_(&g, &d));
+    LNV_CHECK_OK(lnv_media_player_play(g.player));
+    tp_check_goes_on_(&g, 0, 300);
+    next = tp_new_output_(&g, LNV_AUDIO_MODE_BITPERFECT, LNV_AUDIO_FMT_S16, 48000u, 0);
+    for (n = 0; n < 50 && r != LNV_OK; ++n) {
+        g.mem.fail_in = (uint32_t)n + 1u;
+        r = lnv_media_player_set_audio_output(g.player, next, K_TP_MASTER_);
+        g.mem.fail_in = 0u;
+        if (r == LNV_OK) {
+            lnv_audio_output_close(g.out);
+            tp_listen_(&g, next);
+        }
+        /* Longer than what the stream had already. */
+        tp_check_goes_on_(&g, TP_MS(300 + 300 * n), 300);
+        if (lnv_test_current_failed() > 0) {
+            printf("  after an error in read %d\n", n + 1);
+            break;
+        }
+    }
+    LNV_CHECK_OK(r);
+    LNV_CHECK(n >= 2);
+    LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+    if (r != LNV_OK) lnv_audio_output_close(next);
+    tp_close_(&g);
+}
+
 static void tp_on_gone_(LnvAudioOutput *output, const LnvAudioEvent *event, void *user)
 {
     TpRig_ *g = (TpRig_ *)user;
@@ -2839,6 +2918,7 @@ static void test_output_change_to_bitperfect_with_alac(void)
 #endif
 }
 
+#if defined(LNV_TEST_MEDIA_PLATFORM)
 static const LnvMediaVideoDecoderVtbl_ *g_tp_video_real_;
 static uint32_t g_tp_video_seeks_;
 
@@ -2860,6 +2940,7 @@ static void tp_count_destroy_(LnvMediaVideoDecoder *dec)
 }
 
 static const LnvMediaVideoDecoderVtbl_ K_TP_COUNT_VTBL_ = { tp_count_read_, tp_count_seek_, tp_count_destroy_ };
+#endif
 
 /* Other headphones for a film: the pictures go on, every one of them, and sound and time stay together. */
 static void test_output_change_of_a_film(void)
@@ -3490,6 +3571,8 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.output_that_is_refused", test_output_that_is_refused},
     {"media.player.output_change_to_bitperfect_and_back", test_output_change_to_bitperfect_and_back},
     {"media.player.output_change_out_of_memory", test_output_change_out_of_memory},
+    {"media.player.output_change_with_a_read_error", test_output_change_with_a_read_error},
+    {"media.player.format_of_the_decoder", test_format_of_the_decoder},
     {"media.player.output_change_out_of_memory_with_the_worker", test_output_change_out_of_memory_with_the_worker},
     {"media.player.output_change_after_the_device_went_away", test_output_change_after_the_device_went_away},
     {"media.player.output_change_of_an_unseekable_stream", test_output_change_of_an_unseekable_stream},
