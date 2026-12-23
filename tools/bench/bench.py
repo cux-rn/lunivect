@@ -1144,7 +1144,7 @@ def suite_list1m(prog, raw_dir, quick, rows=1000000):
     out_csv = raw_dir / "bench-list-1m.csv"
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     args = prog.args("--rows", str(rows), "--frames", str(frames), "--warmup", str(warmup),
-                     "--mode", "both", "--csv", str(out_csv))
+                     "--mode", "all", "--csv", str(out_csv))
     res = subprocess.run(args, capture_output=True, text=True, timeout=180)
     if res.returncode != 0 or not out_csv.exists():
         raise BenchError(f"bench-list-1m failed (exit {res.returncode}): {res.stdout[-300:]} {res.stderr[-300:]}")
@@ -1154,7 +1154,8 @@ def suite_list1m(prog, raw_dir, quick, rows=1000000):
         raise BenchError("bench-list-1m wrote no samples")
     raw_rel = f"{raw_dir.name}/bench-list-1m.csv"
     suites = []
-    for mode, label in (("fixed", "fixed-extent 28 dp"), ("variable", "variable-extent Fenwick 24..64 dp")):
+    for mode, label in (("fixed", "fixed-extent 28 dp"), ("variable", "variable-extent Fenwick 24..64 dp"),
+                        ("tiles", "grid of tiles of at least 160 dp")):
         mrows = [r for r in all_rows if r.get("mode") == mode]
         if not mrows:
             continue

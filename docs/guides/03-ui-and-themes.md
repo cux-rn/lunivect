@@ -46,6 +46,8 @@ if (lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, &opts, &theme) == LNV_
 
 对于成千上万行的数据（例如曲库或日志），通过 `LnvListModel` 回调向 `ListView` 提供行数、键、测量与绑定逻辑：
 - 只实例化当前视口及缓冲区内的可见行并循环复用，支持百万行等高/变高滚动，稳态零节点泄漏；
+- 封面墙、缩略图这类网格也用 `ListView`，委托和模型不变，加几个属性即可：`minTileExtent: 160` 让每行放下尽可能多的、不窄于 160 的格子，剩余宽度平分；`crossGap` 是列间距，`gap` 是行间距；`tileAspect: 1` 加 `itemExtent: 40` 表示正方形封面下面再留 40 给两行文字。`tileAspect` 和 `itemExtent` 至少给一个，位置就能直接算出来，一百万项和一千项一样快；都不给时，行高取该行最高的一项。`minTileExtent` 为 0 时是普通列表，`crossGap` 和 `tileAspect` 不起作用。左右键移动一项，上下键移动一行；改变窗口宽度时，视口开头的那一项留在原处；
+- 列表上面浮着半透明的工具栏或播放栏时，用 `contentInsets` 留出它们的高度：内容仍从它们后面滚过，滚到两端时第一行和最后一行不被挡住，键盘和滚动条也避开它们。`ScrollView`、`TreeView`、`TableView`、`PropertyGrid`、`TextArea` 同样有这个属性；
 - 详见 [`docs/api/widgets/ListView.md`](../api/widgets/ListView.md)。
 
 ## 3.5 注册自定义控件与 Canvas 回调
