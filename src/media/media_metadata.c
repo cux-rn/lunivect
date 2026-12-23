@@ -1686,9 +1686,12 @@ static bool mp4_finish_info_(LnvMediaMp4Info_ *info, uint32_t movie_timescale)
     if (info->has_gapless && info->sbr_core_rate != 0u && info->sbr_core_rate == info->sample_rate / 2u &&
         info->original_samples < UINT64_MAX / 4u) {
         /* iTunSMPB of HE-AAC may count the frames without SBR, which are half as many. Its three numbers make up the whole
-         * track, and that tells. */
+         * track, and that tells. If they do not fit at all, because one of the lengths is not known, it is taken to count
+         * in the unit of the track. */
         const uint64_t all = info->original_samples + info->encoder_delay + info->encoder_padding;
-        if (track == 0u ? info->timescale == info->sbr_core_rate : all < track && track - all > all / 2u) {
+        bool half = info->timescale == info->sbr_core_rate;
+        if (info->original_samples > 0u && track >= all / 2u && track <= 2u * all + all / 2u) half = track > all + all / 2u;
+        if (half) {
             info->encoder_delay *= 2u;
             info->encoder_padding *= 2u;
             info->original_samples *= 2u;

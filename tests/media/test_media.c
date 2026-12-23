@@ -3890,18 +3890,21 @@ static void test_media_m4a_half_rate_header(void)
         const uint8_t *config;
         const char    *smpb;       /* NULL: an edit list instead */
         bool           full_scale; /* the times of the track count the frames with SBR */
+        bool           unknown;    /* the track does not say how long it is */
         uint32_t       frames;     /* at 44100 Hz */
     } k[] = {
-        { "as it is", k_config, k_half, false, 44100u },
-        { "an edit list", k_config, NULL, false, 44100u },
-        { "the rate is not in the header at all", k_no_sbr, k_half, false, 44100u },
-        { "that and an edit list", k_no_sbr, NULL, false, 44100u },
-        { "SBR comes first", k_first, k_half, false, 44100u },
-        { "SBR and PS come first", k_first_ps, k_half, false, 44100u },
-        { "nothing to leave out at the end", k_config, "00000840 00000000 0000000000005BC0", false, 46976u },
-        { "units of the full rate", k_config, k_half, true, 44100u },
-        { "iTunSMPB in them, too", k_config, "00001080 00000B3C 000000000000AC44", true, 44100u },
-        { "iTunSMPB alone in them", k_config, "00001080 00000B3C 000000000000AC44", false, 44100u }
+        { "as it is", k_config, k_half, false, false, 44100u },
+        { "an edit list", k_config, NULL, false, false, 44100u },
+        { "the rate is not in the header at all", k_no_sbr, k_half, false, false, 44100u },
+        { "that and an edit list", k_no_sbr, NULL, false, false, 44100u },
+        { "SBR comes first", k_first, k_half, false, false, 44100u },
+        { "SBR and PS come first", k_first_ps, k_half, false, false, 44100u },
+        { "nothing to leave out at the end", k_config, "00000840 00000000 0000000000005BC0", false, false, 46976u },
+        { "units of the full rate", k_config, k_half, true, false, 44100u },
+        { "iTunSMPB in them, too", k_config, "00001080 00000B3C 000000000000AC44", true, false, 44100u },
+        { "iTunSMPB alone in them", k_config, "00001080 00000B3C 000000000000AC44", false, false, 44100u },
+        { "all in them, but the length is not known", k_config, "00001080 00000B3C 000000000000AC44", true, true, 44100u },
+        { "all in them, iTunSMPB without a length: to the end", k_config, "00001080 00000B3C 0000000000000000", true, false, 46976u }
     };
     LnvContext *ctx = tmed_ctx_create_();
     uint32_t n, i, m;
@@ -3915,7 +3918,7 @@ static void test_media_m4a_half_rate_header(void)
         if (k[n].full_scale) {
             const size_t mdhd = oa_find_bytes_(file, sz, "mdhd", 4u), stts = oa_find_bytes_(file, sz, "stts", 4u);
             qa_wr_be32_(file + mdhd + 16u, 44100u);
-            qa_wr_be32_(file + mdhd + 20u, 2u * 25600u);
+            qa_wr_be32_(file + mdhd + 20u, k[n].unknown ? 0xFFFFFFFFu : 2u * 25600u);
             qa_wr_be32_(file + stts + 16u, 2048u);
         }
         if (k[n].smpb == NULL) {
