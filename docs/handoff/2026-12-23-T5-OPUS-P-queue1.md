@@ -79,7 +79,19 @@
 
 故意改坏这次改的 12 处，9 处有测试发现。没发现的 3 处：重新放置声音之前多查一次有没有定位在等（去掉只会多做一次定位）；打开第二个解码器后核对采样率、声道（现在流本来就按解码器的格式建，这两项是保险，没有办法让它们不同）。
 
-@LINUX@
+结果（合并了 main `199d69dfa` 之后）：
+
+| | Windows（MSVC Debug） | Linux ASan+UBSan | Linux TSan |
+|---|---|---|---|
+| `media.player.` | 103 | 103 | 103 |
+| `media.decode.` | 31 | 31 | 31 |
+| `media.feeder.` | 15 | 15 | 15 |
+| `media.video.` | 24 | 没有跑 | 没有跑 |
+| `media.meta` | 7 | 7 | 7 |
+
+全部通过。Linux 上跳过的除上面两个以外，还有 `output_change_with_a_wrong_header`、`format_of_the_decoder`（没有 AAC、ALAC 解码器）。
+
+顺带修了 `#449` 的一个错：`media.decode.unseekable_mp3` 里的读取器没有清零，新加的字段是随机值，测试时好时坏。
 
 ## 没有测的
 
