@@ -2187,8 +2187,86 @@ static void test_resampler_passband_and_stopband(void)
     LNV_CHECK_EQ_INT(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* KI-2016: after a reset a resampler gives what a new one gives, on every channel and to the last bit. */
+static void test_resampler_reset_is_like_new(void)
+{
+    static const uint32_t rates[6][2] = { { 44100u, 48000u }, { 48000u, 44100u }, { 96000u, 48000u }, { 192000u, 48000u },
+                                          { 22050u, 96000u }, { 8000u, 48000u } };
+    static float in[2000u * LNV_AUDIO_MAX_CHANNELS], used[3000u * LNV_AUDIO_MAX_CHANNELS], fresh[3000u * LNV_AUDIO_MAX_CHANNELS];
+    uint32_t r, ch, i, x = 1u;
+    for (r = 0u; r < 6u; r++) for (ch = 1u; ch <= LNV_AUDIO_MAX_CHANNELS; ch++) {
+        LnvAudioResampler_ *a = NULL, *b = NULL;
+        uint32_t in_a = 2000u, in_b = 500u, out_a = 3000u, out_b = 3000u;
+        LNV_REQUIRE(lnv_audio_resampler_create_(NULL, ch, rates[r][0], rates[r][1], LNV_AUDIO_RESAMPLER_QUALITY, &a) == LNV_OK);
+        LNV_REQUIRE(lnv_audio_resampler_create_(NULL, ch, rates[r][0], rates[r][1], LNV_AUDIO_RESAMPLER_QUALITY, &b) == LNV_OK);
+        for (i = 0u; i < 2000u * ch; i++) {
+            x = x * 1664525u + 1013904223u;
+            in[i] = (float)(x >> 8) * (1.0f / 16777216.0f) - 0.5f;
+        }
+        lnv_audio_resampler_process_(a, in, &in_a, used, &out_a);
+        lnv_audio_resampler_reset_(a);
+        in_a = 500u;
+        out_a = 3000u;
+        lnv_audio_resampler_process_(a, in + 100u * ch, &in_a, used, &out_a);
+        lnv_audio_resampler_process_(b, in + 100u * ch, &in_b, fresh, &out_b);
+        LNV_CHECK_EQ_INT(in_a, in_b);
+        LNV_CHECK_EQ_INT(out_a, out_b);
+        LNV_CHECK(out_a > 0u);
+        for (i = 0u; i < out_a * ch && used[i] == fresh[i]; i++) {}
+        if (i < out_a * ch) {
+            printf("  %u -> %u, %u channels: frame %u of channel %u differs\n", rates[r][0], rates[r][1], ch, i / ch, i % ch);
+            lnv_test_fail(__FILE__, __LINE__, "reset");
+        }
+        lnv_audio_resampler_destroy_(a);
+        lnv_audio_resampler_destroy_(b);
+    }
+}
+
+/* The same through a stream: stopped or sought in the middle of a sound, it plays silence as silence. */
+static void test_resampler_nothing_left_after_stop_and_seek(void)
+{
+    static const uint32_t rates[4] = { 22050u, 44100u, 96000u, 192000u };
+    static float pcm[9600u * 2u], heard[2400u * 2u];
+    uint32_t k, how, i, w;
+    for (k = 0u; k < 4u; k++) for (how = 0u; how < 3u; how++) {
+        LnvContext *ctx = NULL;
+        LnvAudioEngine *eng = NULL;
+        LnvAudioOutput *out = NULL;
+        LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+        LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+        LnvAudioStream s = { 0u };
+        ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK && lnv_audio_engine_create(ctx, &ed, &eng) == LNV_OK);
+        LNV_REQUIRE(lnv_audio_output_open(eng, NULL, &out) == LNV_OK);
+        sd.source_spec.sample_rate = rates[k];
+        sd.ring_capacity_frames = 1u << 15;
+        LNV_CHECK_EQ_INT(lnv_audio_stream_create(out, &sd, &s), LNV_OK);
+        for (i = 0u; i < 9600u * 2u; i++) pcm[i] = 0.5f;
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(out, s, pcm, 9600u, &w), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(out, s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, heard, 480u), LNV_OK);
+        if (how == 0u) LNV_CHECK_EQ_INT(lnv_audio_stream_stop(out, s), LNV_OK);
+        else LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(out, s, how == 1u ? 0 : 1000000000), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, heard, 2400u), LNV_OK); /* the sound before has faded out */
+        memset(pcm, 0, sizeof(pcm));
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(out, s, pcm, 9600u, &w), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(out, s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, heard, 2400u), LNV_OK);
+        for (i = 0u; i < 2400u * 2u && heard[i] == 0.0f; i++) {}
+        if (i < 2400u * 2u) {
+            printf("  %u Hz, %s: %f in frame %u of channel %u\n", rates[k], how == 0u ? "stop" : "seek", (double)heard[i], i / 2u, i % 2u);
+            lnv_test_fail(__FILE__, __LINE__, "silence");
+        }
+        lnv_audio_output_close(out);
+        lnv_audio_engine_destroy(eng);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(audio_resampler) = {
     { "audio.resampler.passband_and_stopband", test_resampler_passband_and_stopband },
+    { "audio.resampler.reset_is_like_new", test_resampler_reset_is_like_new },
+    { "audio.resampler.nothing_left_after_stop_and_seek", test_resampler_nothing_left_after_stop_and_seek },
 };
 LNV_TEST_SUITE_COUNT(audio_resampler);
 

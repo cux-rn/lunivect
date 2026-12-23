@@ -313,6 +313,9 @@ void lnv_audio_resampler_reset_(LnvAudioResampler_ *r)
 {
     if (r == NULL || r->state == NULL) return;
     (void)speex_resampler_reset_mem(r->state);
+    /* KI-2016: that clears the start of `mem` as if the channels lay side by side, but the history of channel c is at
+     * c * mem_alloc_size, so all but the first keep some of the old sound. */
+    memset(r->state->mem, 0, (size_t)r->state->nb_channels * (size_t)r->state->mem_alloc_size * sizeof(r->state->mem[0]));
     (void)speex_resampler_skip_zeros(r->state);
 }
 
