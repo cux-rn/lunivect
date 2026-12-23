@@ -11,14 +11,18 @@ Virtualized scrollable list supporting fixed and variable item extents, view-typ
 | Name | Macro | Type | Default | Flags | Description |
 |---|---|---|---|---|---|
 | `orientation` | `LNV_PROP_ORIENTATION` | `Enum` | `"vertical"` | bindable | Primary scroll and item layout axis. |
-| `itemExtent` | `LNV_PROP_ITEM_EXTENT` | `Float` | `0.0` | bindable | Fixed item extent in DIP (> 0 enables O(1) path; 0 uses variable-extent Fenwick tree). |
+| `itemExtent` | `LNV_PROP_ITEM_EXTENT` | `Float` | `0.0` | bindable | Fixed item extent in DIP (> 0 enables O(1) path; 0 uses variable-extent Fenwick tree). With minTileExtent, what a tile has in addition to its width times tileAspect, such as room for two lines of text. |
 | `estimatedItemExtent` | `LNV_PROP_ESTIMATED_ITEM_EXTENT` | `Float` | `32.0` | bindable | Estimated item extent in DIP for unmeasured rows in variable-extent mode. |
 | `overscan` | `LNV_PROP_OVERSCAN` | `Float` | `0.0` | bindable | Extra offscreen buffer in DIP on each side (0 = auto 1x viewport extent). |
-| `gap` | `LNV_PROP_GAP` | `Float` | `0.0` | bindable | Spacing between consecutive items in DIP. |
+| `gap` | `LNV_PROP_GAP` | `Float` | `0.0` | bindable | Spacing between consecutive items in DIP; with minTileExtent, between consecutive rows. |
+| `minTileExtent` | `LNV_PROP_MIN_TILE_EXTENT` | `Float` | `0.0` | bindable | Above 0, the list is a grid: as many tiles in each row as fit if none is narrower than this (in DIP), and at least one. They share the width equally, so they are up to almost twice as wide. Left and right move by one item, up and down by one row; everything else is as in a list, and the delegate and the model need not know. In a horizontal list the rows are columns, and this is the least height of a tile. At 0, crossGap and tileAspect have no effect. |
+| `crossGap` | `LNV_PROP_CROSS_GAP` | `Float` | `0.0` | bindable | Spacing between the tiles of a row in DIP. Only with minTileExtent. |
+| `tileAspect` | `LNV_PROP_TILE_ASPECT` | `Float` | `0.0` | bindable | Height of a tile as a multiple of its width, 1 for a square cover; itemExtent is added to it. If both are 0, the tiles are measured, and those of a row become as high as the highest of them, which costs memory for each row. Only with minTileExtent. |
 | `selectionMode` | `LNV_PROP_SELECTION_MODE` | `Enum` | `"single"` | bindable | Item selection policy. On RESET with index_of_key, key-remapping preserves up to 4096 selected rows; larger selections degrade to preserving only the primary row (KI-049). |
 | `scrollOffset` | `LNV_PROP_SCROLL_OFFSET` | `Point` | `[0.0, 0.0]` | bindable, animatable | Current scroll offset in DIP (active axis is y for vertical, x for horizontal). |
 | `scrollBarVisibility` | `LNV_PROP_SCROLL_BAR_VISIBILITY` | `Enum` | `"auto"` | bindable | Whether there is a scrollbar. auto: while there is something to scroll. |
 | `scrollBarStyle` | `LNV_PROP_SCROLL_BAR_STYLE` | `Enum` | `"auto"` | bindable | classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others. |
+| `contentInsets` | `LNV_PROP_CONTENT_INSETS` | `Thickness` | `0` | bindable, animatable | Room around the content in DIP, for something that floats over the widget, such as a translucent toolbar. The content is drawn there as well, and can be scrolled out of it to both ends; moving with the keyboard and scrolling to an item keep out of it, and the scrollbars end where it begins. In TableView the top one is below the header, in PropertyGrid the bottom one is above the descriptions. Left and right are not swapped from right to left, as with padding. |
 | `smoothScroll` | `LNV_PROP_SMOOTH_SCROLL` | `Bool` | `false` | bindable | Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion. |
 
 ## Events

@@ -428,7 +428,7 @@ static LnvCornerRadii lnv_wta_radii_(const LnvUi *ui, const LnvUiNode_ *n)
     return r;
 }
 
-static LnvRect lnv_wta_inner_rect_(const LnvUiNode_ *n, LnvRect bounds)
+static LnvRect lnv_wta_padded_rect_(const LnvUiNode_ *n, LnvRect bounds)
 {
     LnvRect cr = lnv_w_content_rect_(n, bounds);
     if (n->layout_cache.inset.left == 0.0f && n->layout_cache.inset.right == 0.0f && cr.w > 16.0f) {
@@ -439,11 +439,28 @@ static LnvRect lnv_wta_inner_rect_(const LnvUiNode_ *n, LnvRect bounds)
         cr.y += 6.0f;
         cr.h -= 12.0f;
     }
-    if (n->widget_state != NULL) {
-        const LnvUiTextAreaState_ *st = (const LnvUiTextAreaState_ *)n->widget_state;
-        cr.h = fmaxf(0.0f, cr.h - st->bar_space[0]);
-        cr.w = fmaxf(0.0f, cr.w - st->bar_space[1]);
-    }
+    return cr;
+}
+
+/* Where text can be seen: without the bars that have room of their own at the edge. One that contentInsets push further in
+ * has text on both of its sides. */
+static LnvRect lnv_wta_view_rect_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect bounds)
+{
+    const LnvUiTextAreaState_ *st = (const LnvUiTextAreaState_ *)n->widget_state;
+    LnvThickness ins = lnv_uiscroll_insets_(ui, n);
+    LnvRect cr = lnv_wta_padded_rect_(n, bounds);
+    if (ins.bottom <= 0.0f) cr.h = fmaxf(0.0f, cr.h - st->bar_space[0]);
+    if (ins.right <= 0.0f) cr.w = fmaxf(0.0f, cr.w - st->bar_space[1]);
+    return cr;
+}
+
+/* Where the text begins while nothing is scrolled, and what it is as wide as: beside the insets and the bars. */
+static LnvRect lnv_wta_text_rect_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect bounds)
+{
+    const LnvUiTextAreaState_ *st = (const LnvUiTextAreaState_ *)n->widget_state;
+    LnvRect cr = lnv_uiscroll_inside_(lnv_wta_padded_rect_(n, bounds), lnv_uiscroll_insets_(ui, n));
+    cr.h = fmaxf(0.0f, cr.h - st->bar_space[0]);
+    cr.w = fmaxf(0.0f, cr.w - st->bar_space[1]);
     return cr;
 }
 
@@ -698,8 +715,10 @@ static void lnv_wta_height_record_(const LnvAllocator *alloc, LnvUiTextAreaState
 static double lnv_wta_max_scroll_y_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiTextAreaState_ *st)
 {
     float est_lh = lnv_wta_line_height_px_(ui, n);
-    float view_h = lnv_wta_inner_rect_(n, n->layout.bounds).h;
-    return fmax(0.0, lnv_wta_total_height_(st, est_lh) - (double)fmaxf(view_h, est_lh));
+    LnvThickness ins = lnv_uiscroll_insets_(ui, n);
+    float view_h = lnv_wta_padded_rect_(n, n->layout.bounds).h - st->bar_space[0];
+    return lnv_uiscroll_max_(lnv_wta_total_height_(st, est_lh), (double)ins.top + (double)ins.bottom,
+                             (double)fmaxf(view_h, est_lh));
 }
 
 static void lnv_wta_clamp_scroll_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st)
@@ -739,9 +758,11 @@ static void lnv_wta_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScr
     double max_y = lnv_wta_max_scroll_y_(ui, n, st);
     double cur_y = fmin(fmax(0.0, st->scroll_y), max_y);
     /* As far as the caret at the end of the longest line would scroll it. Wrapped lines all fit. */
+    LnvThickness ins = lnv_uiscroll_insets_(ui, n);
+    float view_w = lnv_wta_padded_rect_(n, n->layout.bounds).w - st->bar_space[1] - 4.0f;
     float max_x = lnv_te_prop_bool_(ui, n, LNV_PROP_WORD_WRAP)
                       ? 0.0f
-                      : st->widest - (lnv_wta_inner_rect_(n, n->layout.bounds).w - 4.0f);
+                      : (float)lnv_uiscroll_max_((double)st->widest, (double)ins.left + (double)ins.right, (double)view_w);
     io_range->back[1] = cur_y;
     io_range->forward[1] = max_y - cur_y;
     io_range->back[0] = (double)st->scroll_x;
@@ -1071,6 +1092,7 @@ static uint32_t lnv_wta_hit_test_local_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTex
 {
     float est_lh = lnv_wta_line_height_px_(ui, n);
     double doc_y = (double)(local_pt.y - cr.y) + st->scroll_y;
+    double view_top = st->scroll_y - (double)lnv_uiscroll_insets_(ui, n).top; /* there is text above of the scroll position */
     double line_top = 0.0;
     uint32_t li = 0u;
     uint32_t ls = 0u, le = 0u, line_len;
@@ -1086,8 +1108,8 @@ static uint32_t lnv_wta_hit_test_local_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTex
      * point are measured consistently across draw, pointer hit-testing, and semantic hit_test. */
     {
         double walk_top = 0.0;
-        uint32_t walk_li = lnv_wta_line_at_y_(st, est_lh, st->scroll_y, &walk_top);
-        double max_walk_y = (st->scroll_y + (double)cr.h) + (double)est_lh;
+        uint32_t walk_li = lnv_wta_line_at_y_(st, est_lh, view_top, &walk_top);
+        double max_walk_y = view_top + (double)lnv_wta_view_rect_(ui, n, n->layout.bounds).h + (double)est_lh;
         uint32_t steps = 0u;
         bool found = false;
         while (walk_li < st->line_count && walk_top <= max_walk_y && steps < 256u) {
@@ -1148,24 +1170,20 @@ static uint32_t lnv_wta_hit_test_local_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTex
 
 static void lnv_wta_ensure_caret_visible_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st)
 {
-    LnvRect cr = lnv_wta_inner_rect_(n, n->layout.bounds);
+    LnvRect cr = lnv_wta_text_rect_(ui, n, n->layout.bounds);
     uint32_t cli = lnv_wta_line_for_offset_(st, st->caret);
     LnvRect caret_doc;
     uint32_t vrow = 0u, vrows = 1u;
     float lh_actual = 0.0f;
     bool wrap = lnv_te_prop_bool_(ui, n, LNV_PROP_WORD_WRAP);
 
-    if (cr.w <= 1.0f || cr.h <= 1.0f) return;
+    if (cr.w <= 1.0f || lnv_wta_view_rect_(ui, n, n->layout.bounds).h <= 1.0f) return;
     (void)lnv_wta_caret_geom_in_line_(ui, n, st, cli, cr, &caret_doc, &vrow, &vrows, &lh_actual);
 
     {
         float next_x = st->scroll_x;
-        double next_y = st->scroll_y;
-        if ((double)caret_doc.y < next_y) {
-            next_y = (double)caret_doc.y;
-        } else if ((double)(caret_doc.y + caret_doc.h) > next_y + (double)cr.h) {
-            next_y = (double)(caret_doc.y + caret_doc.h) - (double)cr.h;
-        }
+        double next_y = lnv_uiscroll_nearest_(st->scroll_y, (double)caret_doc.y, (double)(caret_doc.y + caret_doc.h),
+                                              (double)cr.h);
         if (!wrap) {
             if (caret_doc.x - next_x < 0.0f) {
                 next_x = caret_doc.x;
@@ -1182,7 +1200,7 @@ static void lnv_wta_ensure_caret_visible_(LnvUi *ui, const LnvUiNode_ *n, LnvUiT
 static LnvRect lnv_wta_compute_caret_rect_(const LnvWidgetSelf *self, const LnvUiNode_ *n,
                                            LnvUiTextAreaState_ *st)
 {
-    LnvRect cr = lnv_wta_inner_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    LnvRect cr = lnv_wta_text_rect_(self->ui, n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
     uint32_t cli = lnv_wta_line_for_offset_(st, st->caret);
     LnvRect caret_doc;
     (void)lnv_wta_caret_geom_in_line_(self->ui, n, st, cli, cr, &caret_doc, NULL, NULL, NULL);
@@ -1283,7 +1301,7 @@ static void lnv_wta_update_ime_rect_(const LnvWidgetSelf *self)
 static void lnv_wta_move_vertical_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st,
                                    int32_t delta_rows, bool extend_sel)
 {
-    LnvRect cr = lnv_wta_inner_rect_(n, n->layout.bounds);
+    LnvRect cr = lnv_wta_text_rect_(ui, n, n->layout.bounds);
     uint32_t cli = lnv_wta_line_for_offset_(st, st->caret);
     LnvRect cur_r;
     uint32_t vrow = 0u, vrows = 1u;
@@ -2038,16 +2056,17 @@ static LnvMeasureResult lnv_wta_measure_(const LnvWidgetSelf *self, LnvConstrain
         bool bar = !lnv_uisb_overlay_(self->ui, n, true) && lnv_uisb_wanted_(self->ui, n, true);
         float pad_x = n->layout_cache.inset.left + n->layout_cache.inset.right;
         float pad_y = n->layout_cache.inset.top + n->layout_cache.inset.bottom;
-        float w = isfinite(constraints.max_width) ? fminf(240.0f, constraints.max_width) : 240.0f;
+        LnvThickness ins = lnv_uiscroll_insets_(self->ui, n);
+        float w = fminf(240.0f + ins.left + ins.right, isfinite(constraints.max_width) ? constraints.max_width : INFINITY);
         float h;
         if (max_l > 0 && lines > max_l) lines = max_l;
         st->bar_space[0] = bar && !lnv_te_prop_bool_(self->ui, n, LNV_PROP_WORD_WRAP) ? LNV_W_SCROLLBAR_THICKNESS : 0.0f;
         st->bar_space[1] = bar ? LNV_W_SCROLLBAR_THICKNESS : 0.0f;
-        h = (float)lines * lh + pad_y + 12.0f + st->bar_space[0];
+        h = (float)lines * lh + pad_y + 12.0f + st->bar_space[0] + ins.top + ins.bottom;
         if (w < 120.0f + pad_x && !isfinite(constraints.min_width)) w = 120.0f + pad_x;
         res.size.x = fmaxf(constraints.min_width, fminf(constraints.max_width, w));
         res.size.y = fmaxf(constraints.min_height, fminf(constraints.max_height, h));
-        res.baseline = n->layout_cache.inset.top + 6.0f + lh * 0.8f;
+        res.baseline = n->layout_cache.inset.top + 6.0f + ins.top + lh * 0.8f;
     }
     return res;
 }
@@ -2056,11 +2075,11 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)self->state;
-    LnvRect cr;
+    LnvRect cr, view;
     LnvColor8 bg, border, fg, accent_c, sel_c, muted_c;
     LnvCornerRadii rad;
     float est_lh;
-    double line_top = 0.0, y;
+    double line_top = 0.0;
     uint32_t li = 0u;
     bool focused, disabled;
 
@@ -2089,12 +2108,13 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     }
     lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, rad);
 
-    cr = lnv_wta_inner_rect_(n, bounds);
-    if (cr.w <= 0.0f || cr.h <= 0.0f) return;
+    view = lnv_wta_view_rect_(self->ui, n, bounds);
+    cr = lnv_wta_text_rect_(self->ui, n, bounds);
+    if (cr.w <= 0.0f || view.h <= 0.0f) return;
 
     lnv_wta_clamp_scroll_(self->ui, n, st);
     est_lh = lnv_wta_line_height_px_(self->ui, n);
-    lnv_canvas_push_clip_rect(canvas, cr);
+    lnv_canvas_push_clip_rect(canvas, view);
 
     if (st->len == 0u && st->preedit.len == 0u) {
         size_t ph_len = 0u;
@@ -2122,17 +2142,30 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         size_t sel_s, sel_e;
         LnvPaint sel_p = lnv_paint_solid(sel_c);
         LnvPaint caret_p = lnv_paint_solid(accent_c);
+        uint32_t pass;
         lnv_te_selection_bounds_(st->caret, st->anchor, &sel_s, &sel_e);
-        li = lnv_wta_line_at_y_(st, est_lh, st->scroll_y, &line_top);
-        y = (double)cr.y + (line_top - st->scroll_y);
+        /* First measure the lines above the position, which are drawn where the inset is: one that turns out to be higher or
+         * lower than expected moves the position, and with it the lines before it, and another line may be the first. */
+        for (pass = 0u; pass < 4u; ++pass) {
+            double before = st->scroll_y;
+            li = lnv_wta_line_at_y_(st, est_lh, st->scroll_y - (double)(cr.y - view.y), &line_top);
+            while (li < st->line_count && line_top < st->scroll_y) {
+                float lh = est_lh;
+                (void)lnv_wta_acquire_layout_(self->ui, n, st, li, cr.w, true, &lh);
+                line_top += (double)lh;
+                li++;
+            }
+            if (st->scroll_y == before) break;
+        }
+        li = lnv_wta_line_at_y_(st, est_lh, st->scroll_y - (double)(cr.y - view.y), &line_top);
 
-        while (li < st->line_count && y < (double)(cr.y + cr.h) + 0.5) {
+        while (li < st->line_count && (double)cr.y + (line_top - st->scroll_y) < (double)(view.y + view.h) + 0.5) {
             uint32_t ls = 0u, le = 0u, line_len;
             bool has_pre = false;
             uint32_t pre_off = 0u, sel_hi = 0u, pre_len = 0u;
             float lh_actual = est_lh;
             const LnvWtaVisLine_ *vl = lnv_wta_acquire_layout_(self->ui, n, st, li, cr.w, true, &lh_actual);
-            LnvVec2 origin = lnv_vec2(cr.x - st->scroll_x, (float)y);
+            LnvVec2 origin = lnv_vec2(cr.x - st->scroll_x, (float)((double)cr.y + (line_top - st->scroll_y)));
             lnv_wta_line_bounds_(st, li, &ls, &le);
             line_len = le - ls;
             (void)lnv_wta_preedit_range_on_line_(st, ls, le, &has_pre, &pre_off, &sel_hi);
@@ -2214,7 +2247,7 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 lnv_canvas_fill_rect(canvas, lnv_rect(origin.x, origin.y + 1.0f, 1.5f, est_lh * 0.85f), &caret_p);
             }
 
-            y += (double)lh_actual;
+            line_top += (double)lh_actual;
             li++;
         }
     }
@@ -2227,7 +2260,7 @@ static void lnv_wta_move_visual_line_edge_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
 {
     uint32_t cli = lnv_wta_line_for_offset_(st, st->caret);
     uint32_t ls = 0u, le = 0u;
-    LnvRect cr = lnv_wta_inner_rect_(n, n->layout.bounds);
+    LnvRect cr = lnv_wta_text_rect_(ui, n, n->layout.bounds);
     const LnvWtaVisLine_ *vl = lnv_wta_acquire_layout_(ui, n, st, cli, cr.w, false, NULL);
     bool handled = false;
     lnv_wta_line_bounds_(st, cli, &ls, &le);
@@ -2322,7 +2355,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (event->type == LNV_UI_EVENT_TIMER) {
         ro = lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY);
         if (st->dragging && st->drag_scroll_armed && !lnv_te_is_disabled_(n)) {
-            LnvRect cr = lnv_wta_inner_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+            LnvRect cr = lnv_wta_text_rect_(self->ui, n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
             bool wrap = lnv_te_prop_bool_(self->ui, n, LNV_PROP_WORD_WRAP);
             bool out_y = st->drag_last_pt.y < cr.y || st->drag_last_pt.y > cr.y + cr.h;
             bool out_x = !wrap && (st->drag_last_pt.x < cr.x || st->drag_last_pt.x > cr.x + cr.w);
@@ -2401,7 +2434,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
         event->input->u.pointer.button == LNV_BUTTON_LEFT) {
-        LnvRect cr = lnv_wta_inner_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+        LnvRect cr = lnv_wta_text_rect_(self->ui, n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
         uint32_t clicks = event->input->u.pointer.clicks;
         LnvKeyMods pmods = event->input->u.pointer.mods;
         uint64_t pid = event->input->u.pointer.pointer_id;
@@ -2455,7 +2488,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_POINTER_MOVE && st->dragging) {
         if (event->input == NULL || event->input->u.pointer.pointer_id == st->drag_pointer_id) {
-            LnvRect cr = lnv_wta_inner_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+            LnvRect cr = lnv_wta_text_rect_(self->ui, n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
             bool wrap = lnv_te_prop_bool_(self->ui, n, LNV_PROP_WORD_WRAP);
             bool out_y = event->position.y < cr.y || event->position.y > cr.y + cr.h;
             bool out_x = !wrap && (event->position.x < cr.x || event->position.x > cr.x + cr.w);
@@ -2554,7 +2587,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         lnv_te_selection_bounds_(st->caret, st->anchor, &s, &e);
 
         if (lnv_te_is_context_menu_key_(k, mods)) {
-            LnvRect cr = lnv_wta_inner_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+            LnvRect cr = lnv_wta_text_rect_(self->ui, n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
             LnvRect caret_doc = lnv_rect(0.0f, 0.0f, 1.5f, lnv_wta_line_height_px_(self->ui, n));
             uint32_t cli = lnv_wta_line_for_offset_(st, st->caret);
             float cx, cy;
@@ -2724,7 +2757,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 if (!shift) st->anchor = st->caret;
                 st->has_preferred_x = false;
             } else {
-                LnvRect cr = lnv_wta_inner_rect_(n, n->layout.bounds);
+                LnvRect cr = lnv_wta_text_rect_(self->ui, n, n->layout.bounds);
                 float est_lh = lnv_wta_line_height_px_(self->ui, n);
                 int32_t step = 1;
                 if (k == LNV_KEY_PAGEUP || k == LNV_KEY_PAGEDOWN) {
@@ -2764,7 +2797,8 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         /* Lines mean lines here, whatever their height. */
         float line = (event->input->u.pointer.wheel_flags & LNV_WHEEL_PRECISE) != 0u ? 1.0f :
                      lnv_wta_line_height_px_(self->ui, n) / 16.0f;
-        LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input, lnv_vec2(n->layout.bounds.w, n->layout.bounds.h / line));
+        LnvVec2 view = lnv_uiscroll_wheel_view_(self->ui, n);
+        LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input, lnv_vec2(view.x, view.y / line));
         return lnv_uiscroll_add_(self->ui, self->node, lnv_vec2(wheel.x, wheel.y * line), event->input);
     }
 
@@ -2820,6 +2854,8 @@ static void lnv_wta_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         lnv_wta_heights_clear_(st);
         lnv_wta_invalidate_vis_cache_(st);
         lnv_wta_clamp_scroll_(self->ui, n, st);
+    } else if (prop == LNV_PROP_CONTENT_INSETS) {
+        lnv_wta_clamp_scroll_(self->ui, n, st);
     }
 }
 
@@ -2845,7 +2881,7 @@ static LnvResult lnv_wta_sem_unit_range_(const LnvWidgetSelf *self, uint32_t sub
         ls = lnv_wta_line_start_at_(st, li);
         le = lnv_wta_line_end_incl_nl_(st, li);
         if (unit == 0u) {
-            LnvRect cr = lnv_wta_inner_rect_(n, n->layout.bounds);
+            LnvRect cr = lnv_wta_text_rect_(self->ui, n, n->layout.bounds);
             const LnvWtaVisLine_ *vl = lnv_wta_acquire_layout_(self->ui, n, st, li, cr.w, false, NULL);
             if (vl != NULL && vl->layout != NULL) {
                 LnvTextMetrics tm;
@@ -2885,7 +2921,7 @@ static LnvResult lnv_wta_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)self->state;
-    LnvRect cr;
+    LnvRect cr, view;
     float est_lh;
     uint32_t l0, l1, li, total = 0u;
     (void)sub_id;
@@ -2894,8 +2930,9 @@ static LnvResult lnv_wta_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
         !lnv_wta_is_cp_boundary_(st, end_byte)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    cr = lnv_wta_inner_rect_(n, lnv_node_window_bounds(self->ui, self->node));
-    if (start_byte == end_byte || cr.w <= 0.0f || cr.h <= 0.0f) {
+    cr = lnv_wta_text_rect_(self->ui, n, lnv_node_window_bounds(self->ui, self->node));
+    view = lnv_wta_view_rect_(self->ui, n, lnv_node_window_bounds(self->ui, self->node));
+    if (start_byte == end_byte || cr.w <= 0.0f || view.h <= 0.0f) {
         *out_total = 0u;
         return LNV_OK;
     }
@@ -2904,7 +2941,7 @@ static LnvResult lnv_wta_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
     l1 = lnv_wta_line_for_offset_(st, end_byte > 0u ? end_byte - 1u : 0u);
     {
         double doc_y = 0.0;
-        uint32_t vis_li = lnv_wta_line_at_y_(st, est_lh, st->scroll_y, &doc_y);
+        uint32_t vis_li = lnv_wta_line_at_y_(st, est_lh, st->scroll_y - (double)(cr.y - view.y), &doc_y);
         if (vis_li > l0) {
             l0 = vis_li;
         } else {
@@ -2921,14 +2958,14 @@ static LnvResult lnv_wta_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
             uint32_t pre_off = 0u, sel_hi = 0u, pre_len = 0u;
             st->sem_rect_iters_for_test++;
             /* Skip offscreen lines BEFORE shaping/acquiring layout (43#9). */
-            if (est_next_y <= (double)cr.y) {
+            if (est_next_y <= (double)view.y) {
                 doc_y += (double)lh_est;
                 continue;
             }
-            if (top_y >= (double)(cr.y + cr.h)) break;
+            if (top_y >= (double)(view.y + view.h)) break;
             vl = lnv_wta_acquire_layout_(self->ui, n, st, li, cr.w, false, &lh_actual);
             lnv_wta_line_bounds_(st, li, &ls, &le);
-            if (top_y + (double)lh_actual <= (double)cr.y || top_y >= (double)(cr.y + cr.h)) {
+            if (top_y + (double)lh_actual <= (double)view.y || top_y >= (double)(view.y + view.h)) {
                 doc_y += (double)lh_actual;
                 continue;
             }
@@ -2964,9 +3001,9 @@ static LnvResult lnv_wta_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
                 LnvRect rr = rptr[ri];
                 float y0 = (float)top_y + rr.y;
                 float y1 = y0 + rr.h;
-                if (y1 <= cr.y || y0 >= cr.y + cr.h) continue;
-                if (y0 < cr.y) y0 = cr.y;
-                if (y1 > cr.y + cr.h) y1 = cr.y + cr.h;
+                if (y1 <= view.y || y0 >= view.y + view.h) continue;
+                if (y0 < view.y) y0 = view.y;
+                if (y1 > view.y + view.h) y1 = view.y + view.h;
                 if (total < max_rects && out_rects != NULL) {
                     out_rects[total] = lnv_rect(cr.x - st->scroll_x + rr.x, y0, fmaxf(1.0f, rr.w), y1 - y0);
                 }
@@ -2978,8 +3015,8 @@ static LnvResult lnv_wta_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
         } else {
             float y0 = (float)top_y;
             float y1 = y0 + lh_actual;
-            if (y0 < cr.y) y0 = cr.y;
-            if (y1 > cr.y + cr.h) y1 = cr.y + cr.h;
+            if (y0 < view.y) y0 = view.y;
+            if (y1 > view.y + view.h) y1 = view.y + view.h;
             if (total < max_rects && out_rects != NULL) {
                 out_rects[total] = lnv_rect(cr.x, y0, cr.w, y1 - y0);
             }
@@ -2999,8 +3036,8 @@ static LnvResult lnv_wta_sem_hit_test_(const LnvWidgetSelf *self, uint32_t sub_i
     LnvRect cr;
     (void)sub_id;
     if (n == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
-    cr = lnv_wta_inner_rect_(n, lnv_node_window_bounds(self->ui, self->node));
-    if (st->len == 0u || cr.w <= 0.0f || cr.h <= 0.0f) {
+    cr = lnv_wta_text_rect_(self->ui, n, lnv_node_window_bounds(self->ui, self->node));
+    if (st->len == 0u || cr.w <= 0.0f || n->layout.bounds.h <= 0.0f) {
         *out_byte_offset = 0u;
         return LNV_OK;
     }
@@ -3317,7 +3354,7 @@ static LnvResult lnv_wta_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
         float est_lh = lnv_wta_line_height_px_(self->ui, n);
         double total_h = lnv_wta_total_height_(st, est_lh);
         double max_sy = lnv_wta_max_scroll_y_(self->ui, n, st);
-        double vp_h = (double)lnv_wta_inner_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h)).h;
+        double vp_h = (double)lnv_wta_text_rect_(self->ui, n, n->layout.bounds).h;
         if (max_sy > 0.0) {
             double pct = (st->scroll_y / max_sy) * 100.0;
             double vp_p = (vp_h > 0.0 && total_h > 0.0) ? ((vp_h / total_h) * 100.0) : 100.0;
@@ -3372,8 +3409,10 @@ static const LnvWidgetCallbacks lnv_cb_text_area_ = {
 static void lnv_wta_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollBars_ *out)
 {
     const LnvUiTextAreaState_ *st = (const LnvUiTextAreaState_ *)n->widget_state;
-    LnvRect inner = lnv_wta_inner_rect_(n, n->layout.bounds);
-    LnvRect box = lnv_rect(1.0f, 1.0f, fmaxf(0.0f, n->layout.bounds.w - 2.0f), fmaxf(0.0f, n->layout.bounds.h - 2.0f));
+    LnvRect text = lnv_wta_text_rect_(ui, n, n->layout.bounds);
+    LnvRect box = lnv_uiscroll_inside_(lnv_rect(1.0f, 1.0f, fmaxf(0.0f, n->layout.bounds.w - 2.0f),
+                                                fmaxf(0.0f, n->layout.bounds.h - 2.0f)),
+                                       lnv_uiscroll_insets_(ui, n));
     LnvUiScrollRange_ range;
     memset(&range, 0, sizeof(range));
     lnv_wta_scroll_range_(ui, n, &range);
@@ -3383,8 +3422,8 @@ static void lnv_wta_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
     out->area[1] = box;
     out->area[0].w -= st->bar_space[1];
     out->area[1].h -= st->bar_space[0];
-    out->view[0] = (double)fmaxf(0.0f, inner.w - 4.0f);
-    out->view[1] = (double)inner.h;
+    out->view[0] = (double)fmaxf(0.0f, text.w - 4.0f);
+    out->view[1] = (double)text.h;
     /* A bar with room of its own stays, or the text would be laid out again each time it comes and goes. */
     out->shown[0] = out->overlay ? !lnv_te_prop_bool_(ui, n, LNV_PROP_WORD_WRAP) &&
                                        lnv_uisb_wanted_(ui, n, range.back[0] + range.forward[0] > 0.5)

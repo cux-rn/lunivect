@@ -10,6 +10,9 @@
 
 #define LNV_WLV_PENDING_CAP 256u
 #define LNV_WLV_KEY_CACHE_CAP 4096u
+#define LNV_WLV_ITEMS_AHEAD 2048u   /* no items for the overscan beyond this many */
+#define LNV_WLV_ITEMS_MAX 8192u     /* nor for what is in view beyond this many, however small they are */
+#define LNV_WLV_MAX_COLS 1024u
 
 typedef struct LnvUiListRange_ {
     uint32_t start; /* inclusive */
@@ -32,6 +35,17 @@ typedef struct LnvUiListPoolBucket_ {
     LnvVec nodes; /* LnvNode (detached) */
 } LnvUiListPoolBucket_;
 
+/* How the items are laid out: `cols` of them in a row, which for a plain list is one. */
+typedef struct LnvUiListGeo_ {
+    bool grid;        /* minTileExtent is set */
+    uint32_t cols;    /* 0: not laid out yet */
+    double fixed;     /* extent of a row; 0: as high as the highest of its items turns out to be */
+    double est;       /* extent of a row that has not been measured */
+    double gap;       /* between rows */
+    double tile;      /* extent of an item across the list */
+    double cross_gap; /* between the items of a row */
+} LnvUiListGeo_;
+
 typedef struct LnvUiListViewState_ {
     LnvUi *ui;
     LnvNode self_node;
@@ -50,7 +64,11 @@ typedef struct LnvUiListViewState_ {
     LnvVec active_tmp; /* LnvUiListActive_ (reused scratch, 0 steady-state allocs) */
     LnvVec pools;      /* LnvUiListPoolBucket_ */
 
-    /* Variable-extent Fenwick tree (lazy allocated only when itemExtent == 0 and measured != est). */
+    LnvUiListGeo_ laid; /* as of the last layout */
+
+    /* Variable-extent Fenwick tree of the rows (lazy allocated only when they are measured and measured != est). */
+    uint32_t fenwick_cols; /* so many items were in each row; with another number, nothing is known about the rows */
+    bool fenwick_old;      /* the heights are those of the grid as it is laid out, but not of the next layout */
     uint32_t fenwick_len;
     uint32_t fenwick_cap;
     float *fenwick_delta; /* measured[i] - est */
@@ -67,6 +85,8 @@ typedef struct LnvUiListViewState_ {
 
     /* Scroll state (double-precision main-axis offset for exact 1M-row positioning). */
     double scroll_pos_d;
+    bool scroll_placed;             /* set by the app since the last layout: counts in the new one */
+    bool anchor_stale;              /* scrolled by someone since the last layout: see lnv_wlv_capture_anchor_ */
     bool syncing_scroll_prop;
     uint32_t goal_index;            /* the row that the list was last asked to show */
     LnvListScrollAlign goal_align;
@@ -81,7 +101,8 @@ typedef struct LnvUiListViewState_ {
     bool has_anchor;
     uint32_t anchor_index;
     uint64_t anchor_key;
-    double anchor_offset;
+    double anchor_offset; /* from the start of its row to the scroll position */
+    double anchor_pos;    /* the scroll position when the anchor was chosen */
 
     /* Range-compressed selection + cached keys for RESET remapping. */
     LnvVec sel_ranges;     /* LnvUiListRange_ */
@@ -105,9 +126,10 @@ static bool lnv_wlv_is_horizontal_(const LnvUi *ui, const LnvUiNode_ *n)
     return (v.type == LNV_VALUE_ENUM && v.u.bits == 0u);
 }
 
-static double lnv_wlv_item_extent_(const LnvUi *ui, const LnvUiNode_ *n)
+/* A length that is 0 unless it makes sense. */
+static double lnv_wlv_length_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop)
 {
-    const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_ITEM_EXTENT);
+    const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, prop);
     LnvValue v;
     if (p != NULL) {
         (void)lnv_uiprop_eval_(ui, n, p, &v);
@@ -127,15 +149,31 @@ static double lnv_wlv_est_extent_(const LnvUi *ui, const LnvUiNode_ *n)
     return 32.0;
 }
 
-static double lnv_wlv_gap_(const LnvUi *ui, const LnvUiNode_ *n)
+/* The layout in a list that has `cross` DIP across for its items. */
+static LnvUiListGeo_ lnv_wlv_geo_for_(const LnvUi *ui, const LnvUiNode_ *n, double cross)
 {
-    const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_GAP);
-    LnvValue v;
-    if (p != NULL) {
-        (void)lnv_uiprop_eval_(ui, n, p, &v);
-        if (v.type == LNV_VALUE_FLOAT && isfinite(v.u.f) && v.u.f > 0.0f) return (double)v.u.f;
+    double min_tile = lnv_wlv_length_(ui, n, LNV_PROP_MIN_TILE_EXTENT);
+    LnvUiListGeo_ g;
+    memset(&g, 0, sizeof(g));
+    g.cols = 1u;
+    g.fixed = lnv_wlv_length_(ui, n, LNV_PROP_ITEM_EXTENT);
+    g.est = lnv_wlv_est_extent_(ui, n);
+    g.gap = lnv_wlv_length_(ui, n, LNV_PROP_GAP);
+    g.tile = cross;
+    if (min_tile > 0.0) {
+        double fit;
+        g.grid = true;
+        g.cross_gap = lnv_wlv_length_(ui, n, LNV_PROP_CROSS_GAP);
+        /* A width that is meant to fit exactly may be rounded down a little. */
+        fit = floor((cross + g.cross_gap) / (min_tile + g.cross_gap) + 1e-5);
+        if (fit >= 2.0) {
+            g.cols = fit < (double)LNV_WLV_MAX_COLS ? (uint32_t)fit : LNV_WLV_MAX_COLS;
+            g.tile = fmax(1.0, (cross - (double)(g.cols - 1u) * g.cross_gap) / (double)g.cols);
+        }
+        g.fixed += g.tile * lnv_wlv_length_(ui, n, LNV_PROP_TILE_ASPECT);
+        if (g.fixed > 0.0) g.fixed = fmin(fmax(g.fixed, 1.0), 1e7);
     }
-    return 0.0;
+    return g;
 }
 
 static double lnv_wlv_overscan_(const LnvUi *ui, const LnvUiNode_ *n, double vp_main)
@@ -290,51 +328,53 @@ static double lnv_wlv_bit_prefix_(const LnvUiListViewState_ *st, uint32_t count)
 
 /* ==== Geometry Math (O(1) Fixed / O(log N) Variable) ========================================= */
 
-static double lnv_wlv_row_extent_(const LnvUiListViewState_ *st, double fixed_ext, double est, uint32_t idx)
+static uint32_t lnv_wlv_rows_(const LnvUiListGeo_ *g, uint32_t count)
 {
-    if (fixed_ext > 0.0) return fixed_ext;
-    if (st->fenwick_delta != NULL && idx < st->fenwick_len) {
-        double v = est + (double)st->fenwick_delta[idx];
+    return count / g->cols + (count % g->cols != 0u ? 1u : 0u);
+}
+
+static bool lnv_wlv_knows_rows_(const LnvUiListViewState_ *st, const LnvUiListGeo_ *g)
+{
+    return st->fenwick_delta != NULL && st->fenwick_cols == g->cols;
+}
+
+static double lnv_wlv_row_extent_(const LnvUiListViewState_ *st, const LnvUiListGeo_ *g, uint32_t row)
+{
+    if (g->fixed > 0.0) return g->fixed;
+    if (lnv_wlv_knows_rows_(st, g) && row < st->fenwick_len) {
+        double v = g->est + (double)st->fenwick_delta[row];
         return v >= 1.0 ? v : 1.0;
     }
-    return est;
+    return g->est;
 }
 
-static double lnv_wlv_offset_of_(const LnvUiListViewState_ *st, double fixed_ext, double est, double gap, uint32_t idx)
+static double lnv_wlv_offset_of_(const LnvUiListViewState_ *st, const LnvUiListGeo_ *g, uint32_t row)
 {
-    if (idx == 0u) return 0.0;
-    if (fixed_ext > 0.0) return (double)idx * (fixed_ext + gap);
-    return (double)idx * (est + gap) + lnv_wlv_bit_prefix_(st, idx);
+    if (row == 0u) return 0.0;
+    if (g->fixed > 0.0) return (double)row * (g->fixed + g->gap);
+    return (double)row * (g->est + g->gap) + (lnv_wlv_knows_rows_(st, g) ? lnv_wlv_bit_prefix_(st, row) : 0.0);
 }
 
-static double lnv_wlv_total_extent_(const LnvUiListViewState_ *st, uint32_t count, double fixed_ext, double est,
-                                    double gap)
+/* Of `count` items. */
+static double lnv_wlv_total_extent_(const LnvUiListViewState_ *st, const LnvUiListGeo_ *g, uint32_t count)
 {
-    if (count == 0u) return 0.0;
-    if (fixed_ext > 0.0) return (double)count * fixed_ext + (double)(count - 1u) * gap;
-    return (double)count * est + (double)(count - 1u) * gap + lnv_wlv_bit_prefix_(st, count);
+    uint32_t rows = lnv_wlv_rows_(g, count);
+    return rows == 0u ? 0.0 : lnv_wlv_offset_of_(st, g, rows) - g->gap;
 }
 
-static uint32_t lnv_wlv_index_at_offset_(const LnvUiListViewState_ *st, uint32_t count, double fixed_ext, double est,
-                                         double gap, double off)
+static uint32_t lnv_wlv_row_at_(const LnvUiListViewState_ *st, const LnvUiListGeo_ *g, uint32_t count, double off)
 {
-    uint32_t lo, hi;
-    if (count == 0u || off <= 0.0) return 0u;
-    if (fixed_ext > 0.0) {
-        double stride = fixed_ext + gap;
-        uint64_t idx = stride > 0.0 ? (uint64_t)(off / stride) : 0u;
-        return idx >= (uint64_t)count ? (count - 1u) : (uint32_t)idx;
-    }
-    if (st->fenwick_bit == NULL) {
-        double stride = est + gap;
-        uint64_t idx = stride > 0.0 ? (uint64_t)(off / stride) : 0u;
-        return idx >= (uint64_t)count ? (count - 1u) : (uint32_t)idx;
+    uint32_t rows = lnv_wlv_rows_(g, count), lo, hi;
+    if (rows == 0u || !(off > 0.0)) return 0u;
+    if (g->fixed > 0.0 || !lnv_wlv_knows_rows_(st, g)) {
+        double row = off / ((g->fixed > 0.0 ? g->fixed : g->est) + g->gap);
+        return row >= (double)rows ? rows - 1u : (uint32_t)row;
     }
     lo = 0u;
-    hi = count - 1u;
+    hi = rows - 1u;
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo + 1u) / 2u;
-        if (lnv_wlv_offset_of_(st, 0.0, est, gap, mid) <= off) {
+        if (lnv_wlv_offset_of_(st, g, mid) <= off) {
             lo = mid;
         } else {
             hi = mid - 1u;
@@ -584,20 +624,66 @@ static void lnv_wlv_destroy_all_pools_(LnvUi *ui, LnvUiListViewState_ *st)
 
 /* ==== Scroll Sync & Anchoring ================================================================ */
 
+/* contentInsets along the list, and how much of the view they leave. */
+typedef struct LnvUiListRoom_ {
+    double lead, trail, avail;
+} LnvUiListRoom_;
+
+static LnvUiListRoom_ lnv_wlv_room_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiListViewState_ *st)
+{
+    LnvThickness ins = lnv_uiscroll_insets_(ui, n);
+    bool horiz = lnv_wlv_is_horizontal_(ui, n);
+    LnvUiListRoom_ out;
+    out.lead = (double)(horiz ? ins.left : ins.top);
+    out.trail = (double)(horiz ? ins.right : ins.bottom);
+    out.avail = fmax(0.0, (double)st->last_viewport_main - out.lead - out.trail);
+    return out;
+}
+
+/* What is left across the list for its items. */
+static double lnv_wlv_cross_(const LnvUi *ui, const LnvUiNode_ *n, float cross, bool with_bar)
+{
+    LnvThickness ins = lnv_uiscroll_insets_(ui, n);
+    float room = fmaxf(0.0f, cross - (lnv_wlv_is_horizontal_(ui, n) ? ins.top + ins.bottom : ins.left + ins.right));
+    float items = room - (with_bar ? LNV_W_SCROLLBAR_THICKNESS : 0.0f);
+    return (double)(items >= 1.0f ? items : (room > 0.0f ? room : 1.0f));
+}
+
+/* The layout that the scroll position counts in. After a change of the tiles that is the old one until the list is laid
+ * out again, and finds its place in the new one. */
+static LnvUiListGeo_ lnv_wlv_geo_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiListViewState_ *st)
+{
+    LnvUiListGeo_ g;
+    if (st->laid.grid) return st->laid;
+    g = lnv_wlv_geo_for_(ui, n, lnv_wlv_cross_(ui, n, st->last_viewport_cross, st->sb_visible && !st->sb_overlay));
+    return g.grid && st->laid.cols != 0u ? st->laid : g;
+}
+
+static double lnv_wlv_max_scroll_in_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiListViewState_ *st,
+                                     const LnvUiListGeo_ *g)
+{
+    LnvUiListRoom_ room = lnv_wlv_room_(ui, n, st);
+    return lnv_uiscroll_max_(lnv_wlv_total_extent_(st, g, st->cached_count), room.lead + room.trail,
+                             (double)st->last_viewport_main);
+}
+
+static double lnv_wlv_max_scroll_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiListViewState_ *st)
+{
+    LnvUiListGeo_ g = lnv_wlv_geo_(ui, n, st);
+    return lnv_wlv_max_scroll_in_(ui, n, st, &g);
+}
+
 static void lnv_wlv_set_scroll_d_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ *st, double pos, bool emit_event)
 {
     bool horiz = lnv_wlv_is_horizontal_(ui, n);
-    double fixed_ext = lnv_wlv_item_extent_(ui, n);
-    double est = lnv_wlv_est_extent_(ui, n);
-    double gap = lnv_wlv_gap_(ui, n);
-    double total = lnv_wlv_total_extent_(st, st->cached_count, fixed_ext, est, gap);
-    double max_s = total > (double)st->last_viewport_main ? (total - (double)st->last_viewport_main) : 0.0;
+    double max_s = lnv_wlv_max_scroll_(ui, n, st);
     double prev = st->scroll_pos_d;
     LnvVec2 offset;
 
     if (emit_event) {
         lnv_uiscroll_moved_(ui, st->self_node);
         st->goal_tries = 0u;
+        st->anchor_stale = true;
     }
     if (!isfinite(pos) || pos < 0.0) pos = 0.0;
     if (pos > max_s) pos = max_s;
@@ -621,35 +707,24 @@ static void lnv_wlv_set_scroll_d_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ 
     }
 }
 
-static double lnv_wlv_max_scroll_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiListViewState_ *st)
+/* Where the list has to be for item `idx` to be shown at `align`. */
+static double lnv_wlv_pos_for_item_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiListViewState_ *st, uint32_t idx,
+                                    LnvListScrollAlign align)
 {
-    double total = lnv_wlv_total_extent_(st, st->cached_count, lnv_wlv_item_extent_(ui, n), lnv_wlv_est_extent_(ui, n),
-                                         lnv_wlv_gap_(ui, n));
-    double vp = (double)st->last_viewport_main;
-    return total > vp ? (total - vp) : 0.0;
-}
-
-/* Where the list has to be for row `idx` to be shown at `align`. */
-static double lnv_wlv_pos_for_row_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiListViewState_ *st, uint32_t idx,
-                                   LnvListScrollAlign align)
-{
-    double fixed_ext = lnv_wlv_item_extent_(ui, n);
-    double est = lnv_wlv_est_extent_(ui, n);
-    double row_top = lnv_wlv_offset_of_(st, fixed_ext, est, lnv_wlv_gap_(ui, n), idx);
-    double row_ext = lnv_wlv_row_extent_(st, fixed_ext, est, idx);
-    double vp = (double)st->last_viewport_main;
-    double target = st->scroll_pos_d;
+    LnvUiListGeo_ g = lnv_wlv_geo_(ui, n, st);
+    double row_top = lnv_wlv_offset_of_(st, &g, idx / g.cols);
+    double row_ext = lnv_wlv_row_extent_(st, &g, idx / g.cols);
+    double avail = lnv_wlv_room_(ui, n, st).avail;
+    double target;
 
     if (align == LNV_LIST_SCROLL_START) {
         target = row_top;
     } else if (align == LNV_LIST_SCROLL_CENTER) {
-        target = row_top - 0.5 * (vp - row_ext);
+        target = row_top - 0.5 * (avail - row_ext);
     } else if (align == LNV_LIST_SCROLL_END) {
-        target = row_top + row_ext - vp;
-    } else if (row_top < st->scroll_pos_d) {
-        target = row_top;
-    } else if (row_top + row_ext > st->scroll_pos_d + vp) {
-        target = row_top + row_ext - vp;
+        target = row_top + row_ext - avail;
+    } else {
+        target = lnv_uiscroll_nearest_(st->scroll_pos_d, row_top, row_top + row_ext, avail);
     }
     return fmin(fmax(0.0, target), lnv_wlv_max_scroll_(ui, n, st));
 }
@@ -665,7 +740,7 @@ static void lnv_wlv_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScr
     if (io_range->wants_goal && st->goal_index < st->cached_count) {
         /* The rows on the way there are measured only now, so the row is not where it was thought to be. */
         io_range->has_goal = true;
-        io_range->goal[axis] = lnv_wlv_pos_for_row_(ui, n, st, st->goal_index, st->goal_align) - pos;
+        io_range->goal[axis] = lnv_wlv_pos_for_item_(ui, n, st, st->goal_index, st->goal_align) - pos;
     }
 }
 
@@ -678,21 +753,47 @@ static void lnv_wlv_scroll_by_(LnvUi *ui, LnvNode list_view, LnvVec2 delta)
                           (double)(lnv_wlv_is_horizontal_(ui, n) ? delta.x : delta.y), true);
 }
 
-static void lnv_wlv_capture_anchor_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiListViewState_ *st)
+static void lnv_wlv_capture_anchor_(LnvUiListViewState_ *st, const LnvUiListGeo_ *g)
 {
-    double fixed_ext = lnv_wlv_item_extent_(ui, n);
-    double est = lnv_wlv_est_extent_(ui, n);
-    double gap = lnv_wlv_gap_(ui, n);
-    uint32_t idx;
+    uint32_t row;
     if (st->cached_count == 0u || st->model == NULL) {
         st->has_anchor = false;
         return;
     }
-    idx = lnv_wlv_index_at_offset_(st, st->cached_count, fixed_ext, est, gap, st->scroll_pos_d);
+    /* A position at the start of a row may come out a little before it: rows are multiplied and divided, and scrollOffset
+       is a float. What is left of the row before cannot be seen, and going by it would lose a row with each resize. */
+    row = lnv_wlv_row_at_(st, g, st->cached_count, st->scroll_pos_d + 0.01 + st->scroll_pos_d * 1e-7);
+    /* Unless someone has scrolled, another item of this row that is the anchor stays that, or each change of the number
+       of columns would go back to the start of a row, and resizing a window back and forth would scroll up. */
+    if (st->anchor_stale || !st->has_anchor || st->anchor_index >= st->cached_count || st->anchor_index / g->cols != row) {
+        st->anchor_index = row * g->cols;
+    }
+    st->anchor_stale = false;
     st->has_anchor = true;
-    st->anchor_index = idx;
-    st->anchor_key = lnv_wlv_model_key_(st, idx);
-    st->anchor_offset = st->scroll_pos_d - lnv_wlv_offset_of_(st, fixed_ext, est, gap, idx);
+    st->anchor_key = lnv_wlv_model_key_(st, st->anchor_index);
+    st->anchor_offset = st->scroll_pos_d - lnv_wlv_offset_of_(st, g, row);
+    st->anchor_pos = st->scroll_pos_d;
+}
+
+/* Whether the item at the start of the view has to be found again, as the layout `g` puts it somewhere else.
+ * *out_share: how much of its row was out of view. */
+static bool lnv_wlv_loses_place_(LnvUiListViewState_ *st, const LnvUiListGeo_ *g, double *out_share)
+{
+    LnvUiListGeo_ was = st->laid;
+    if (st->scroll_placed || !st->has_anchor || was.cols == 0u || (!was.grid && !g->grid) ||
+        (was.cols == g->cols && was.fixed == g->fixed && was.est == g->est && was.gap == g->gap)) {
+        return false;
+    }
+    if (st->scroll_pos_d != st->anchor_pos || st->anchor_index >= st->cached_count) lnv_wlv_capture_anchor_(st, &was);
+    if (!st->has_anchor) return false;
+    *out_share = fmax(0.0, st->anchor_offset) / (lnv_wlv_row_extent_(st, &was, st->anchor_index / was.cols) + was.gap);
+    return true;
+}
+
+static double lnv_wlv_anchor_pos_(const LnvUiListViewState_ *st, const LnvUiListGeo_ *g, double share)
+{
+    uint32_t row = st->anchor_index / g->cols;
+    return lnv_wlv_offset_of_(st, g, row) + share * (lnv_wlv_row_extent_(st, g, row) + g->gap);
 }
 
 /* ==== Model Change Notification & Batch Flush (RFC-0014 §2) ================================== */
@@ -752,9 +853,7 @@ static void lnv_wlv_apply_reset_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSt
     uint32_t new_count = lnv_wlv_model_count_(st);
     uint32_t old_sel_count = lnv_wlv_sel_count_(st);
     bool has_lookup = (st->model != NULL && st->model->vtbl != NULL && st->model->vtbl->index_of_key != NULL);
-    double fixed_ext = lnv_wlv_item_extent_(ui, n);
-    double est = lnv_wlv_est_extent_(ui, n);
-    double gap = lnv_wlv_gap_(ui, n);
+    LnvUiListGeo_ g = lnv_wlv_geo_(ui, n, st);
     size_t i;
     st->goal_index = LNV_LIST_NO_INDEX;
 
@@ -777,7 +876,7 @@ static void lnv_wlv_apply_reset_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSt
         if (st->has_anchor && st->anchor_key != 0u) {
             uint32_t ni = st->model->vtbl->index_of_key(st->model, st->anchor_key);
             if (ni < new_count) {
-                double new_pos = lnv_wlv_offset_of_(st, fixed_ext, est, gap, ni) + st->anchor_offset;
+                double new_pos = lnv_wlv_offset_of_(st, &g, ni / g.cols) + st->anchor_offset;
                 st->anchor_index = ni;
                 lnv_wlv_set_scroll_d_(ui, n, st, new_pos, false);
             } else {
@@ -842,9 +941,7 @@ static void lnv_wlv_apply_reset_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSt
 
 static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ *st, const LnvListChange *c)
 {
-    double fixed_ext = lnv_wlv_item_extent_(ui, n);
-    double est = lnv_wlv_est_extent_(ui, n);
-    double gap = lnv_wlv_gap_(ui, n);
+    LnvUiListGeo_ g = lnv_wlv_geo_(ui, n, st);
     uint32_t old_count = st->cached_count;
     size_t i;
 
@@ -865,6 +962,7 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         uint32_t idx = c->index;
         uint32_t cnt = c->count;
         uint32_t new_count;
+        double anchor_was;
         /* A change that does not fit the rows we know, or that would pass LNV_LIST_MAX_ITEMS, is resynchronised
            from model->count() like a RESET: clamping it would break new_count == old_count + cnt, which the
            row shifts below rely on. old_count <= LNV_LIST_MAX_ITEMS, so the subtraction cannot wrap. */
@@ -873,7 +971,12 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
             return;
         }
         new_count = old_count + cnt;
-        if (st->fenwick_delta != NULL) {
+        anchor_was = st->has_anchor ? lnv_wlv_offset_of_(st, &g, st->anchor_index / g.cols) : 0.0;
+        if (g.cols > 1u) {
+            /* The rows consist of other items now. Those in view are measured again, and for the others the heights that
+               were there are a better guess than none: with that the thumb would jump each time an item is added. */
+            if (st->fenwick_delta != NULL) (void)lnv_wlv_fenwick_ensure_(ui, st, lnv_wlv_rows_(&g, new_count));
+        } else if (st->fenwick_delta != NULL) {
             if (lnv_wlv_fenwick_ensure_(ui, st, new_count) == LNV_OK && idx < old_count) {
                 uint32_t move_n = old_count - idx;
                 if (move_n > 0u) {
@@ -913,9 +1016,9 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         if (st->primary_index != LNV_LIST_NO_INDEX && st->primary_index >= idx) st->primary_index += cnt;
         if (st->focused_index != LNV_LIST_NO_INDEX && st->focused_index >= idx) st->focused_index += cnt;
         if (st->has_anchor && idx <= st->anchor_index) {
-            double shift = (double)cnt * ((fixed_ext > 0.0 ? fixed_ext : est) + gap);
             st->anchor_index += cnt;
-            lnv_wlv_set_scroll_d_(ui, n, st, st->scroll_pos_d + shift, false);
+            lnv_wlv_set_scroll_d_(ui, n, st, st->scroll_pos_d - anchor_was +
+                                  lnv_wlv_offset_of_(st, &g, st->anchor_index / g.cols), false);
         }
         return;
     }
@@ -924,19 +1027,17 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         uint32_t idx = c->index;
         uint32_t cnt = c->count;
         uint32_t end_excl;
-        double removed_extent = 0.0;
+        double anchor_was;
         bool sel_changed = false;
         if (cnt == 0u || idx >= old_count || cnt > old_count - idx) {
             lnv_wlv_apply_reset_state_(ui, n, st);
             return;
         }
         end_excl = idx + cnt;
-        if (st->has_anchor && idx < st->anchor_index) {
-            uint32_t clamped_end = end_excl < st->anchor_index ? end_excl : st->anchor_index;
-            removed_extent = lnv_wlv_offset_of_(st, fixed_ext, est, gap, clamped_end) -
-                             lnv_wlv_offset_of_(st, fixed_ext, est, gap, idx);
-        }
-        if (st->fenwick_delta != NULL && old_count > 0u) {
+        anchor_was = st->has_anchor ? lnv_wlv_offset_of_(st, &g, st->anchor_index / g.cols) : 0.0;
+        if (g.cols > 1u) {
+            if (st->fenwick_delta != NULL) (void)lnv_wlv_fenwick_ensure_(ui, st, lnv_wlv_rows_(&g, old_count - cnt));
+        } else if (st->fenwick_delta != NULL && old_count > 0u) {
             if (end_excl < st->fenwick_len) {
                 memmove(st->fenwick_delta + idx, st->fenwick_delta + end_excl,
                         (size_t)(st->fenwick_len - end_excl) * sizeof(float));
@@ -1014,14 +1115,16 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         }
         if (st->has_anchor) {
             if (idx < st->anchor_index) {
+                double anchor_is;
                 st->anchor_index = (end_excl <= st->anchor_index) ? (st->anchor_index - cnt) : idx;
+                anchor_is = lnv_wlv_offset_of_(st, &g, st->anchor_index / g.cols);
                 if (st->cached_count == 0u) {
                     st->has_anchor = false;
                 } else {
                     if (st->anchor_index >= st->cached_count) st->anchor_index = st->cached_count - 1u;
                     st->anchor_key = lnv_wlv_model_key_(st, st->anchor_index);
                 }
-                lnv_wlv_set_scroll_d_(ui, n, st, st->scroll_pos_d - removed_extent, false);
+                lnv_wlv_set_scroll_d_(ui, n, st, st->scroll_pos_d - anchor_was + anchor_is, false);
             } else {
                 if (st->anchor_index >= idx && st->anchor_index < end_excl) {
                     if (st->cached_count == 0u) {
@@ -1061,10 +1164,9 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
                 uint32_t vis_end = old_count;
                 uint32_t k;
                 if (st->last_viewport_main > 0.0f) {
-                    vis_start = lnv_wlv_index_at_offset_(st, old_count, fixed_ext, est, gap, st->scroll_pos_d);
-                    vis_end = lnv_wlv_index_at_offset_(st, old_count, fixed_ext, est, gap,
-                                                       st->scroll_pos_d + (double)st->last_viewport_main) +
-                              1u;
+                    vis_start = g.cols * lnv_wlv_row_at_(st, &g, old_count, st->scroll_pos_d);
+                    vis_end = g.cols * (lnv_wlv_row_at_(st, &g, old_count,
+                                                        st->scroll_pos_d + lnv_wlv_room_(ui, n, st).avail) + 1u);
                     if (vis_end > old_count) vis_end = old_count;
                 }
                 for (k = vis_start; k < vis_end; ++k) {
@@ -1076,16 +1178,16 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
                 if (alt != LNV_LIST_NO_INDEX) {
                     st->anchor_index = alt;
                     st->anchor_key = lnv_wlv_model_key_(st, alt);
-                    anchor_off_before = lnv_wlv_offset_of_(st, fixed_ext, est, gap, alt);
+                    anchor_off_before = lnv_wlv_offset_of_(st, &g, alt / g.cols);
                     use_anchor_for_move = true;
                 }
             } else {
-                anchor_off_before = lnv_wlv_offset_of_(st, fixed_ext, est, gap, st->anchor_index);
+                anchor_off_before = lnv_wlv_offset_of_(st, &g, st->anchor_index / g.cols);
                 use_anchor_for_move = true;
             }
         }
         /* Rotate Fenwick deltas in-place via 3-reversal block rotate (zero heap allocs). */
-        if (st->fenwick_delta != NULL && st->fenwick_len > 0u) {
+        if (g.cols == 1u && st->fenwick_delta != NULL && st->fenwick_len > 0u) {
             uint32_t flen = st->fenwick_len;
             if (to > from && to + cnt <= flen) {
                 lnv_wlv_reverse_floats_(st->fenwick_delta, from, from + cnt);
@@ -1178,7 +1280,7 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         if (use_anchor_for_move && st->has_anchor && st->anchor_index < old_count) {
             double anchor_off_after;
             st->anchor_index = lnv_wlv_map_move_index_(st->anchor_index, from, cnt, to);
-            anchor_off_after = lnv_wlv_offset_of_(st, fixed_ext, est, gap, st->anchor_index);
+            anchor_off_after = lnv_wlv_offset_of_(st, &g, st->anchor_index / g.cols);
             lnv_wlv_set_scroll_d_(ui, n, st, st->scroll_pos_d + (anchor_off_after - anchor_off_before), false);
         }
         lnv_wlv_sel_snapshot_keys_(st);
@@ -1335,15 +1437,17 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
 {
     LnvUi *ui = self->ui;
     bool horiz = lnv_wlv_is_horizontal_(ui, n);
-    double fixed_ext = lnv_wlv_item_extent_(ui, n);
-    double est = lnv_wlv_est_extent_(ui, n);
-    double gap = lnv_wlv_gap_(ui, n);
+    bool rtl = !horiz && n->layout_cache.direction == 2u;
+    LnvUiListGeo_ g;
     double vp_main = (double)(horiz ? content_rect.w : content_rect.h);
     double vp_cross = (double)(horiz ? content_rect.h : content_rect.w);
     uint32_t count = st->cached_count;
-    double total, max_s, overscan, keep_lo, keep_hi;
-    uint32_t first_idx, last_idx, vis_est, pool_cap, idx;
-    float item_cross;
+    LnvThickness ins = lnv_uiscroll_insets_(ui, n);
+    float cross_at = horiz ? content_rect.y + ins.top : content_rect.x + ins.left;
+    double main_at = (double)(horiz ? content_rect.x + ins.left : content_rect.y + ins.top);
+    double max_s, pos, share = 0.0, overscan, keep_lo, keep_hi, view_lo;
+    uint32_t first_row, last_row, first_idx, last_idx, vis_est, pool_cap, idx;
+    bool cut = false, moved;
     size_t i;
 
     st->last_content = content_rect;
@@ -1358,29 +1462,55 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         return;
     }
 
-    total = lnv_wlv_total_extent_(st, count, fixed_ext, est, gap);
-    max_s = total > vp_main ? (total - vp_main) : 0.0;
-    if (st->scroll_pos_d > max_s) {
-        lnv_wlv_set_scroll_d_(ui, n, st, max_s, false);
+    /* Whether a grid needs a scrollbar depends on how many columns there are, and that on the scrollbar. If the size of
+       the rows is known, there is one if the items do not fit without it. If not, what was measured last decides. */
+    g = lnv_wlv_geo_for_(ui, n, lnv_wlv_cross_(ui, n, (float)vp_cross, false));
+    if (!(g.fixed > 0.0) && st->sb_visible && !st->sb_overlay) {
+        g = lnv_wlv_geo_for_(ui, n, lnv_wlv_cross_(ui, n, (float)vp_cross, true));
     }
+    if (g.fixed > 0.0 || st->laid.cols == 0u || st->laid.cols == g.cols) {
+        st->sb_visible = lnv_uisb_wanted_(ui, n, lnv_wlv_max_scroll_in_(ui, n, st, &g) > 0.5);
+    } else {
+        st->sb_visible = lnv_uisb_wanted_(ui, n, st->sb_visible);
+    }
+    g = lnv_wlv_geo_for_(ui, n, lnv_wlv_cross_(ui, n, (float)vp_cross, st->sb_visible && !st->sb_overlay));
 
-    st->sb_visible = lnv_uisb_wanted_(ui, n, total > vp_main + 0.5);
-    item_cross = (float)vp_cross - (st->sb_visible && !st->sb_overlay ? LNV_W_SCROLLBAR_THICKNESS : 0.0f);
-    if (item_cross < 1.0f) item_cross = (float)vp_cross;
+    moved = lnv_wlv_loses_place_(st, &g, &share);
+    if (st->fenwick_delta != NULL && (st->fenwick_old || st->fenwick_cols != g.cols)) lnv_wlv_fenwick_free_(ui, st);
+    st->fenwick_cols = g.cols;
+    st->fenwick_old = false;
+    st->laid = g;
+    st->scroll_placed = false;
+    pos = moved ? lnv_wlv_anchor_pos_(st, &g, share) : st->scroll_pos_d;
+    max_s = lnv_wlv_max_scroll_in_(ui, n, st, &g);
+    if (pos > max_s) pos = max_s;
+    if (pos != st->scroll_pos_d) lnv_wlv_set_scroll_d_(ui, n, st, pos, false);
 
+    /* Rows can be seen where the insets are as well. */
+    view_lo = main_at - (double)(horiz ? content_rect.x : content_rect.y);
     overscan = lnv_wlv_overscan_(ui, n, vp_main);
-    keep_lo = st->scroll_pos_d - overscan;
+    keep_lo = st->scroll_pos_d - view_lo - overscan;
     if (keep_lo < 0.0) keep_lo = 0.0;
-    keep_hi = st->scroll_pos_d + vp_main + overscan;
+    keep_hi = st->scroll_pos_d - view_lo + vp_main + overscan;
 
-    first_idx = lnv_wlv_index_at_offset_(st, count, fixed_ext, est, gap, keep_lo);
-    last_idx = lnv_wlv_index_at_offset_(st, count, fixed_ext, est, gap, keep_hi);
+    first_row = lnv_wlv_row_at_(st, &g, count, keep_lo);
+    last_row = lnv_wlv_row_at_(st, &g, count, keep_hi);
     /* Include one extra row at trailing edge if partially visible. */
-    if (last_idx + 1u < count && lnv_wlv_offset_of_(st, fixed_ext, est, gap, last_idx + 1u) < keep_hi) {
-        last_idx++;
+    if (last_row + 1u < lnv_wlv_rows_(&g, count) && lnv_wlv_offset_of_(st, &g, last_row + 1u) < keep_hi) last_row++;
+    /* Many small items: first those in view, then as many around them as may be. */
+    if (((uint64_t)(last_row - first_row) + 1u) * g.cols > LNV_WLV_ITEMS_AHEAD) {
+        uint32_t view_first = lnv_wlv_row_at_(st, &g, count, st->scroll_pos_d - view_lo);
+        uint32_t view_last = lnv_wlv_row_at_(st, &g, count, st->scroll_pos_d - view_lo + vp_main);
+        uint32_t most = LNV_WLV_ITEMS_MAX / g.cols, ahead = LNV_WLV_ITEMS_AHEAD / g.cols, in_view;
+        if (view_last - view_first >= most) view_last = view_first + most - 1u;
+        in_view = view_last - view_first + 1u;
+        ahead = ahead > in_view ? (ahead - in_view) / 2u : 0u;
+        if (view_first - first_row > ahead) first_row = view_first - ahead;
+        if (last_row - view_last > ahead) last_row = view_last + ahead;
+        cut = true;
     }
-    /* Hard safety cap on realized rows per frame (prevent accidental degenerate 0-extent explosion). */
-    if (last_idx - first_idx > 2048u) last_idx = first_idx + 2048u;
+    first_idx = first_row * g.cols;
+    last_idx = count - first_idx > (last_row - first_row + 1u) * g.cols ? (last_row + 1u) * g.cols - 1u : count - 1u;
 
     vis_est = (last_idx >= first_idx) ? (last_idx - first_idx + 1u) : 1u;
     pool_cap = vis_est * 2u;
@@ -1464,7 +1594,7 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
             entry.key = lnv_wlv_model_key_(st, idx);
             entry.view_type = vt;
             entry.node = node;
-            entry.extent = (float)lnv_wlv_row_extent_(st, fixed_ext, est, idx);
+            entry.extent = (float)lnv_wlv_row_extent_(st, &g, idx / g.cols);
             entry.keep = false;
             entry.pending_recycle = false;
             entry.pending_rebind = false;
@@ -1526,26 +1656,31 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     }
 
     /* Pass 3: measure each active item & update Fenwick delta in variable-extent mode, compensating
-     * scroll_pos_d when newly measured rows above the anchor change its cumulative offset (no viewport jump!). */
+     * scroll_pos_d when newly measured rows above the anchor change its cumulative offset (no viewport jump!). After a
+     * jump to other rows there is nothing to keep in place, and the position is the one that was asked for. */
     {
-        bool track_var_anchor = (fixed_ext == 0.0 && st->has_anchor && st->anchor_index < count);
-        double var_anchor_before = track_var_anchor ? lnv_wlv_offset_of_(st, fixed_ext, est, gap, st->anchor_index) : 0.0;
+        bool measures = !(g.fixed > 0.0);
+        bool track_var_anchor = (measures && st->has_anchor &&
+                                 (moved || (st->anchor_index >= first_idx && st->anchor_index <= last_idx)));
+        double var_anchor_before = track_var_anchor ? lnv_wlv_offset_of_(st, &g, st->anchor_index / g.cols) : 0.0;
+        float across = (float)g.tile, along = (float)g.fixed, highest = 0.0f;
+        size_t row_start = 0u;
 
         for (i = 0u; i < st->active.count; ++i) {
             LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
             LnvConstraints ic;
             LnvMeasureResult mr;
-            float measured_main;
+            size_t k;
             if (horiz) {
-                ic.min_width = fixed_ext > 0.0 ? (float)fixed_ext : 0.0f;
-                ic.max_width = fixed_ext > 0.0 ? (float)fixed_ext : INFINITY;
-                ic.min_height = item_cross;
-                ic.max_height = item_cross;
+                ic.min_width = along;
+                ic.max_width = measures ? INFINITY : along;
+                ic.min_height = across;
+                ic.max_height = across;
             } else {
-                ic.min_width = item_cross;
-                ic.max_width = item_cross;
-                ic.min_height = fixed_ext > 0.0 ? (float)fixed_ext : 0.0f;
-                ic.max_height = fixed_ext > 0.0 ? (float)fixed_ext : INFINITY;
+                ic.min_width = across;
+                ic.max_width = across;
+                ic.min_height = along;
+                ic.max_height = measures ? INFINITY : along;
             }
             {
                 LnvUiNode_ *an = lnv_ui_get_node_(ui, a->node);
@@ -1555,23 +1690,30 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
                     memset(&mr, 0, sizeof(mr));
                 }
             }
-            measured_main = fixed_ext > 0.0 ? (float)fixed_ext : (horiz ? mr.size.x : mr.size.y);
-            if (measured_main < 1.0f) measured_main = (float)(fixed_ext > 0.0 ? fixed_ext : est);
-            a->extent = measured_main;
-            if (fixed_ext == 0.0) {
-                lnv_wlv_fenwick_set_delta_(ui, st, a->index, (float)((double)measured_main - est), count);
+            a->extent = along;
+            if (!measures) continue;
+            highest = fmaxf(highest, horiz ? mr.size.x : mr.size.y);
+            if (i + 1u < st->active.count &&
+                LNV_VEC_AT(&st->active, LnvUiListActive_, i + 1u)->index / g.cols == a->index / g.cols) {
+                continue;
             }
+            /* That was the last item of its row: all of them become as high as the highest. */
+            if (highest < 1.0f) highest = (float)g.est;
+            for (k = row_start; k <= i; ++k) LNV_VEC_AT(&st->active, LnvUiListActive_, k)->extent = highest;
+            lnv_wlv_fenwick_set_delta_(ui, st, a->index / g.cols, (float)((double)highest - g.est), lnv_wlv_rows_(&g, count));
+            row_start = i + 1u;
+            highest = 0.0f;
         }
 
         if (track_var_anchor) {
-            double var_anchor_after = lnv_wlv_offset_of_(st, fixed_ext, est, gap, st->anchor_index);
-            double delta = var_anchor_after - var_anchor_before;
+            double var_anchor_after = lnv_wlv_offset_of_(st, &g, st->anchor_index / g.cols);
+            double delta = moved ? lnv_wlv_anchor_pos_(st, &g, share) - st->scroll_pos_d : var_anchor_after - var_anchor_before;
             if (fabs(delta) > 1e-4) {
                 lnv_wlv_set_scroll_d_(ui, n, st, st->scroll_pos_d + delta, false);
             }
         }
         if (st->goal_tries > 0u && st->goal_index < count) {
-            double pos = lnv_wlv_pos_for_row_(ui, n, st, st->goal_index, st->goal_align);
+            pos = lnv_wlv_pos_for_item_(ui, n, st, st->goal_index, st->goal_align);
             st->goal_tries--;
             if (fabs(pos - st->scroll_pos_d) > 0.5) {
                 lnv_wlv_set_scroll_d_(ui, n, st, pos, false);
@@ -1582,28 +1724,30 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         }
         /* Rows that are smaller than expected leave a gap: at the end of the view, at its start, or because the whole
          * list has become shorter. The next frame lays out more of them, or scrolls back. */
-        if (fixed_ext == 0.0 && last_idx - first_idx < 2048u &&
-            ((last_idx + 1u < count &&
-              lnv_wlv_offset_of_(st, fixed_ext, est, gap, last_idx + 1u) < st->scroll_pos_d + vp_main) ||
-             (first_idx > 0u && lnv_wlv_offset_of_(st, fixed_ext, est, gap, first_idx) > st->scroll_pos_d) ||
-             st->scroll_pos_d > 0.5 + fmax(0.0, lnv_wlv_total_extent_(st, count, fixed_ext, est, gap) - vp_main))) {
+        max_s = lnv_wlv_max_scroll_in_(ui, n, st, &g);
+        if (measures && !cut &&
+            ((last_idx + 1u < count && lnv_wlv_offset_of_(st, &g, last_row + 1u) < st->scroll_pos_d - view_lo + vp_main) ||
+             (first_row > 0u && lnv_wlv_offset_of_(st, &g, first_row) > st->scroll_pos_d - view_lo) ||
+             (!st->sb_visible && lnv_uisb_wanted_(ui, n, max_s > 0.5)) || st->scroll_pos_d > 0.5 + max_s)) {
             st->pending_work = true;
         }
     }
 
     for (i = 0u; i < st->active.count; ++i) {
         const LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
-        double off = lnv_wlv_offset_of_(st, fixed_ext, est, gap, a->index) - st->scroll_pos_d;
+        double off = lnv_wlv_offset_of_(st, &g, a->index / g.cols) - st->scroll_pos_d;
+        uint32_t col = rtl ? g.cols - 1u - a->index % g.cols : a->index % g.cols;
+        float across_at = (float)((double)cross_at + (double)col * (g.tile + g.cross_gap));
         LnvRect ir;
         if (horiz) {
-            ir = lnv_rect(content_rect.x + (float)off, content_rect.y, a->extent, item_cross);
+            ir = lnv_rect((float)(main_at + off), across_at, a->extent, (float)g.tile);
         } else {
-            ir = lnv_rect(content_rect.x, content_rect.y + (float)off, item_cross, a->extent);
+            ir = lnv_rect(across_at, (float)(main_at + off), (float)g.tile, a->extent);
         }
         lnv_widget_arrange_child(self, a->node, ir);
     }
 
-    lnv_wlv_capture_anchor_(ui, n, st);
+    lnv_wlv_capture_anchor_(st, &g);
     st->in_sync_or_flush = false;
 }
 
@@ -1668,22 +1812,26 @@ static LnvMeasureResult lnv_wlv_measure_(const LnvWidgetSelf *self, LnvConstrain
     LnvMeasureResult res;
     bool horiz;
     double total;
+    LnvUiListRoom_ room;
+    LnvUiListGeo_ g;
+    LnvThickness ins;
+    float cross;
 
     res.size = lnv_vec2(0.0f, 0.0f);
     res.baseline = NAN;
     if (n == NULL) return res;
 
     horiz = lnv_wlv_is_horizontal_(ui, n);
-    total = lnv_wlv_total_extent_(st, st->cached_count, lnv_wlv_item_extent_(ui, n), lnv_wlv_est_extent_(ui, n),
-                                  lnv_wlv_gap_(ui, n));
+    ins = lnv_uiscroll_insets_(ui, n);
+    cross = horiz ? fmaxf(c.min_height, isfinite(c.max_height) ? c.max_height : 200.0f + ins.top + ins.bottom)
+                  : fmaxf(c.min_width, isfinite(c.max_width) ? c.max_width : 240.0f + ins.left + ins.right);
+    g = lnv_wlv_geo_for_(ui, n, lnv_wlv_cross_(ui, n, cross, false));
+    room = lnv_wlv_room_(ui, n, st);
+    total = lnv_wlv_total_extent_(st, &g, st->cached_count) + room.lead + room.trail;
     if (horiz) {
-        float w = isfinite(c.max_width) ? c.max_width : (float)fmin(total, 640.0);
-        float h = isfinite(c.max_height) ? c.max_height : 200.0f;
-        res.size = lnv_vec2(fmaxf(c.min_width, w), fmaxf(c.min_height, h));
+        res.size = lnv_vec2(fmaxf(c.min_width, isfinite(c.max_width) ? c.max_width : (float)fmin(total, 640.0)), cross);
     } else {
-        float w = isfinite(c.max_width) ? c.max_width : 240.0f;
-        float h = isfinite(c.max_height) ? c.max_height : (float)fmin(total, 480.0);
-        res.size = lnv_vec2(fmaxf(c.min_width, w), fmaxf(c.min_height, h));
+        res.size = lnv_vec2(cross, fmaxf(c.min_height, isfinite(c.max_height) ? c.max_height : (float)fmin(total, 480.0)));
     }
     return res;
 }
@@ -1700,7 +1848,9 @@ static void lnv_wlv_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
 {
     const LnvUiListViewState_ *st = (const LnvUiListViewState_ *)n->widget_state;
     int a = lnv_wlv_is_horizontal_(ui, n) ? 0 : 1;
-    out->area[a] = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    out->area[a] = lnv_uiscroll_inside_(lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w,
+                                                                        n->layout.bounds.h)),
+                                        lnv_uiscroll_insets_(ui, n));
     out->view[a] = a == 0 ? (double)out->area[a].w : (double)out->area[a].h;
     out->shown[a] = st->sb_visible;
     out->overlay = st->sb_overlay;
@@ -1769,14 +1919,18 @@ static void lnv_wlv_ensure_visible_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState
                                     LnvListScrollAlign align)
 {
     LnvNode list_view = n->self_handle;
-    double pos = lnv_wlv_pos_for_row_(ui, n, st, idx, align);
+    double pos = lnv_wlv_pos_for_item_(ui, n, st, idx, align);
     lnv_wlv_set_scroll_d_(ui, n, st, pos, true);
     n = lnv_ui_get_node_(ui, list_view); /* onScroll handlers have run */
     if (n == NULL || n->widget_state == NULL || st->scroll_pos_d != pos) return;
     st->goal_index = idx;
     st->goal_align = align;
-    /* Rows of one size are where they should be, unless the list does not know its own size yet. */
-    st->goal_tries = lnv_wlv_item_extent_(ui, n) > 0.0 && st->last_viewport_main > 0.0f ? 0u : 4u;
+    /* Rows of one size are where they should be, unless the list does not know its own size yet. The rows of a grid may
+       still get another size with the next layout. */
+    st->goal_tries = lnv_wlv_length_(ui, n, LNV_PROP_ITEM_EXTENT) > 0.0 && st->last_viewport_main > 0.0f &&
+                     !st->laid.grid && !(lnv_wlv_length_(ui, n, LNV_PROP_MIN_TILE_EXTENT) > 0.0) ? 0u : 4u;
+    /* Now, not with a layout that comes much later for another reason, after a resize perhaps. */
+    if (st->goal_tries > 0u) lnv_ui_mark_node_dirty_handle_(ui, list_view, LNV_UI_DIRTY_ARRANGE);
 }
 
 /* Rows around the goal are measured only now that they can be seen, and that may move it: look again as after a jump. */
@@ -1784,9 +1938,33 @@ static void lnv_wlv_scroll_arrived_(LnvUi *ui, LnvNode list_view)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, list_view);
     LnvUiListViewState_ *st = n != NULL ? (LnvUiListViewState_ *)n->widget_state : NULL;
-    if (st == NULL || st->goal_index >= st->cached_count || lnv_wlv_item_extent_(ui, n) > 0.0) return;
+    if (st == NULL || st->goal_index >= st->cached_count || lnv_wlv_geo_(ui, n, st).fixed > 0.0) return;
     st->goal_tries = 4u;
     lnv_ui_mark_node_dirty_handle_(ui, list_view, LNV_UI_DIRTY_ARRANGE);
+}
+
+/* `by` rows further on, in the same column; if the last row ends before it, the last item. */
+static uint32_t lnv_wlv_other_row_(uint32_t idx, int64_t by, uint32_t cols, uint32_t count)
+{
+    int64_t last = (int64_t)((count - 1u) / cols);
+    int64_t row = (int64_t)(idx / cols) + by;
+    uint64_t to = (uint64_t)(row < 0 ? 0 : (row > last ? last : row)) * cols + idx % cols;
+    return to < (uint64_t)count ? (uint32_t)to : count - 1u;
+}
+
+/* How many whole rows are in view if `row` is the first of them, or the last one while going back. */
+static int64_t lnv_wlv_page_rows_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiListViewState_ *st,
+                                  const LnvUiListGeo_ *g, uint32_t row, bool forward)
+{
+    double avail = lnv_wlv_room_(ui, n, st).avail, top, to;
+    uint32_t other;
+    if (g->fixed > 0.0) return (int64_t)fmax(1.0, floor((avail + g->gap) / (g->fixed + g->gap)));
+    top = lnv_wlv_offset_of_(st, g, row);
+    to = forward ? top + avail + g->gap : top + lnv_wlv_row_extent_(st, g, row) - avail;
+    other = lnv_wlv_row_at_(st, g, st->cached_count, to);
+    if (forward) return other > row ? (int64_t)(other - row) : 1;
+    if (lnv_wlv_offset_of_(st, g, other) < to) other++;
+    return other < row ? (int64_t)(row - other) + 1 : 1;
 }
 
 static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
@@ -1800,8 +1978,9 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL) {
         /* Either wheel moves a horizontal list, by a part of its width. */
-        LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input,
-                                              lnv_vec2(n->layout.bounds.w, horiz ? n->layout.bounds.w : n->layout.bounds.h));
+        LnvVec2 view = lnv_uiscroll_wheel_view_(ui, n), wheel;
+        if (horiz) view.y = view.x;
+        wheel = lnv_uiev_wheel_delta_(event->input, view);
         if (horiz) wheel = lnv_vec2(wheel.x != 0.0f ? wheel.x : wheel.y, 0.0f);
         else wheel.x = 0.0f;
         if (!lnv_uiscroll_add_(ui, self->node, wheel, event->input)) return false;
@@ -1878,12 +2057,18 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         uint32_t next = cur;
         bool moved = false;
 
-        if ((!horiz && key == LNV_KEY_DOWN) || (horiz && key == LNV_KEY_RIGHT)) {
-            next = (st->focused_index == LNV_LIST_NO_INDEX) ? 0u : (cur + 1u < st->cached_count ? cur + 1u : cur);
-            moved = true;
-        } else if ((!horiz && key == LNV_KEY_UP) || (horiz && key == LNV_KEY_LEFT)) {
-            next = (st->focused_index == LNV_LIST_NO_INDEX) ? 0u : (cur > 0u ? cur - 1u : 0u);
-            moved = true;
+        if (key == LNV_KEY_DOWN || key == LNV_KEY_UP || key == LNV_KEY_LEFT || key == LNV_KEY_RIGHT) {
+            LnvUiListGeo_ g = lnv_wlv_geo_(ui, n, st);
+            bool forward = key == LNV_KEY_DOWN || key == LNV_KEY_RIGHT;
+            if ((key == LNV_KEY_DOWN || key == LNV_KEY_UP) != horiz) { /* along the list: to another row */
+                next = lnv_wlv_other_row_(cur, forward ? 1 : -1, g.cols, st->cached_count);
+                moved = true;
+            } else if (g.grid) {
+                if (!horiz && n->layout_cache.direction == 2u) forward = !forward;
+                next = forward ? (cur + 1u < st->cached_count ? cur + 1u : cur) : (cur > 0u ? cur - 1u : 0u);
+                moved = true;
+            }
+            if (st->focused_index == LNV_LIST_NO_INDEX) next = 0u;
         } else if (key == LNV_KEY_HOME) {
             next = 0u;
             moved = true;
@@ -1891,15 +2076,9 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             next = st->cached_count - 1u;
             moved = true;
         } else if (key == LNV_KEY_PAGEDOWN || key == LNV_KEY_PAGEUP) {
-            double est = lnv_wlv_item_extent_(ui, n);
-            uint32_t page_rows;
-            if (est <= 0.0) est = lnv_wlv_est_extent_(ui, n);
-            page_rows = (uint32_t)fmax(1.0, (double)st->last_viewport_main / fmax(1.0, est));
-            if (key == LNV_KEY_PAGEDOWN) {
-                next = (cur + page_rows < st->cached_count) ? (cur + page_rows) : (st->cached_count - 1u);
-            } else {
-                next = (cur > page_rows) ? (cur - page_rows) : 0u;
-            }
+            LnvUiListGeo_ g = lnv_wlv_geo_(ui, n, st);
+            int64_t by = lnv_wlv_page_rows_(ui, n, st, &g, cur / g.cols, key == LNV_KEY_PAGEDOWN);
+            next = lnv_wlv_other_row_(cur, key == LNV_KEY_PAGEDOWN ? by : -by, g.cols, st->cached_count);
             moved = true;
         } else if (key == LNV_KEY_RETURN) {
             if (st->focused_index < st->cached_count) {
@@ -1991,12 +2170,17 @@ static void lnv_wlv_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
                     /* The app wants to be here now, not at the row it asked for before. */
                     st->goal_index = LNV_LIST_NO_INDEX;
                     st->goal_tries = 0u;
+                    st->scroll_placed = true;
+                    st->anchor_stale = true;
                 }
                 st->scroll_pos_d = pos;
             }
         }
-    } else if (prop == LNV_PROP_ITEM_EXTENT || prop == LNV_PROP_ESTIMATED_ITEM_EXTENT || prop == LNV_PROP_ORIENTATION) {
-        if (st->fenwick_delta != NULL) lnv_wlv_fenwick_free_(ui, st);
+    } else if (prop == LNV_PROP_ITEM_EXTENT || prop == LNV_PROP_ESTIMATED_ITEM_EXTENT || prop == LNV_PROP_ORIENTATION ||
+               prop == LNV_PROP_TILE_ASPECT) {
+        /* Until a grid is laid out again its position counts in the old rows, and these tell what is in view. */
+        if (st->laid.grid) st->fenwick_old = true;
+        else if (st->fenwick_delta != NULL) lnv_wlv_fenwick_free_(ui, st);
     } else if (prop == LNV_PROP_SELECTION_MODE) {
         uint32_t mode = lnv_wlv_sel_mode_(ui, n);
         if (mode == 0u && st->sel_ranges.count > 0u) {
@@ -2025,7 +2209,8 @@ static LnvResult lnv_wlv_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     const LnvUiListViewState_ *st = (const LnvUiListViewState_ *)self->state;
     bool horiz;
     uint32_t sel_mode;
-    double total_ext, vp, max_scroll;
+    LnvUiListGeo_ g;
+    double total_ext, max_scroll;
     float pct = -1.0f, view_pct = 100.0f;
 
     if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
@@ -2036,13 +2221,12 @@ static LnvResult lnv_wlv_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     io_info->flags |= horiz ? LNV_SEM_FLAG_HORIZONTAL : LNV_SEM_FLAG_VERTICAL;
     if (sel_mode == 2u) io_info->flags |= LNV_SEM_FLAG_MULTISELECT;
 
-    total_ext = lnv_wlv_total_extent_(st, st->cached_count, lnv_wlv_item_extent_(ui, n),
-                                      lnv_wlv_est_extent_(ui, n), lnv_wlv_gap_(ui, n));
-    vp = (double)st->last_viewport_main;
-    max_scroll = total_ext - vp;
-    if (max_scroll > 0.0 && vp > 0.0) {
+    g = lnv_wlv_geo_(ui, n, st);
+    total_ext = lnv_wlv_total_extent_(st, &g, st->cached_count);
+    max_scroll = lnv_wlv_max_scroll_(ui, n, st);
+    if (max_scroll > 0.0 && st->last_viewport_main > 0.0f) {
         double p = (st->scroll_pos_d / max_scroll) * 100.0;
-        double vp_p = (vp / total_ext) * 100.0;
+        double vp_p = (lnv_wlv_room_(ui, n, st).avail / total_ext) * 100.0;
         if (p < 0.0) p = 0.0;
         if (p > 100.0) p = 100.0;
         if (vp_p < 0.0) vp_p = 0.0;
@@ -2368,7 +2552,7 @@ LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, uint32_t i
     }
 
     if (animate) {
-        float d = (float)(lnv_wlv_pos_for_row_(ui, n, st, index, align) - st->scroll_pos_d);
+        float d = (float)(lnv_wlv_pos_for_item_(ui, n, st, index, align) - st->scroll_pos_d);
         st->goal_index = index;
         st->goal_align = align;
         if (lnv_uiscroll_to_(ui, list_view, lnv_wlv_is_horizontal_(ui, n) ? lnv_vec2(d, 0.0f) : lnv_vec2(0.0f, d), true)) {

@@ -35,6 +35,50 @@ static const LnvUiClassHooks_ *lnv_uiscroll_hooks_(const LnvUi *ui, const LnvUiN
     return hooks != NULL && hooks->scroll_range != NULL && hooks->scroll_by != NULL ? hooks : NULL;
 }
 
+static float lnv_uiscroll_side_(float v)
+{
+    return isfinite(v) && v > 0.0f ? v : 0.0f;
+}
+
+LnvThickness lnv_uiscroll_insets_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_CONTENT_INSETS);
+    LnvThickness out = lnv_thickness(0.0f, 0.0f, 0.0f, 0.0f);
+    LnvValue v;
+    if (pe == NULL) return out;
+    (void)lnv_uiprop_eval_(ui, n, pe, &v);
+    if (v.type != LNV_VALUE_THICKNESS) return out;
+    out.left = lnv_uiscroll_side_(v.u.thickness.left);
+    out.top = lnv_uiscroll_side_(v.u.thickness.top);
+    out.right = lnv_uiscroll_side_(v.u.thickness.right);
+    out.bottom = lnv_uiscroll_side_(v.u.thickness.bottom);
+    return out;
+}
+
+LnvRect lnv_uiscroll_inside_(LnvRect area, LnvThickness insets)
+{
+    return lnv_rect(area.x + insets.left, area.y + insets.top, fmaxf(0.0f, area.w - insets.left - insets.right),
+                    fmaxf(0.0f, area.h - insets.top - insets.bottom));
+}
+
+double lnv_uiscroll_max_(double content, double insets, double view)
+{
+    return content > 0.0 ? fmax(0.0, content + insets - view) : 0.0;
+}
+
+double lnv_uiscroll_nearest_(double pos, double top, double bottom, double avail)
+{
+    double lo = fmin(top, bottom - avail), hi = fmax(top, bottom - avail);
+    return pos < lo ? lo : (pos > hi ? hi : pos);
+}
+
+LnvVec2 lnv_uiscroll_wheel_view_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    LnvRect box = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
+    LnvRect in = lnv_uiscroll_inside_(box, lnv_uiscroll_insets_(ui, n));
+    return lnv_vec2(in.w > 0.0f ? in.w : box.w, in.h > 0.0f ? in.h : box.h);
+}
+
 static LnvUiScrollMotion_ *lnv_uiscroll_find_(LnvUi *ui, LnvNode node)
 {
     size_t i;
