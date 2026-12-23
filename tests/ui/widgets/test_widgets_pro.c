@@ -15164,6 +15164,7 @@ static void test_table_scrollbar_at_the_bottom(void)
         LNV_CHECK_EQ_U64(g.selected.count, 1u);
         sb_close_(&g, LNV_WIDGET_TABLE_VIEW);
     }
+}
 
 /* ---- KI-319: TreeView & TableView bind only on enter, identity/data/state/column/expand changes ---- */
 
@@ -15173,12 +15174,14 @@ typedef struct Ki319TreeModel_ {
     uint32_t ver[64];
     LnvTreeModelChangedFn cb;
     void *cb_user;
+    uint64_t leaf_id; /* this one has lost its children; 0 = none */
 } Ki319TreeModel_;
 
 static uint32_t ki319_tm_child_count_(const LnvTreeModel *m, uint64_t parent_id)
 {
     const Ki319TreeModel_ *tm = (const Ki319TreeModel_ *)m;
     if (parent_id == LNV_TREE_ROOT_ID) return tm->root_count;
+    if (parent_id == tm->leaf_id) return 0u;
     if (parent_id >= 1ull && parent_id <= (uint64_t)tm->root_count) return 2u;
     return 0u;
 }
@@ -15194,7 +15197,7 @@ static uint64_t ki319_tm_child_id_(const LnvTreeModel *m, uint64_t parent_id, ui
 static bool ki319_tm_has_children_(const LnvTreeModel *m, uint64_t node_id)
 {
     const Ki319TreeModel_ *tm = (const Ki319TreeModel_ *)m;
-    return node_id >= 1ull && node_id <= (uint64_t)tm->root_count;
+    return node_id >= 1ull && node_id <= (uint64_t)tm->root_count && node_id != tm->leaf_id;
 }
 static uint32_t ki319_tm_view_type_(const LnvTreeModel *m, uint64_t node_id)
 {
@@ -15229,6 +15232,7 @@ typedef struct Ki319TreeDel_ {
     uint32_t last_id_count;
     bool last_sel_seen;
     bool last_exp_seen;
+    bool last_kids_seen;
     uint32_t last_depth_seen;
 } Ki319TreeDel_;
 
@@ -15247,7 +15251,7 @@ static void ki319_td_bind_(LnvUi *ui, LnvNode item, const LnvTreeModel *model, u
     uint32_t sel_tot = 0u, k, ver = (nid < 64ull) ? tm->ver[nid] : 0u;
     bool is_sel = false;
     char buf[96];
-    LNV_UNUSED(has_children);
+    d->last_kids_seen = has_children;
     d->bind_calls++;
     if (d->last_id_count < 256u) d->last_ids[d->last_id_count++] = nid;
     if (lnv_tree_view_get_selected(ui, d->tree, sel_ids, 8u, &sel_tot) == LNV_OK) {
@@ -15376,6 +15380,26 @@ static void test_pro_ki319_tree_bind_cache(void)
     pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
     LNV_CHECK(ki319_tree_has_text_(f.ui, tv, "n5:v42:d0:e0:s0"));
     LNV_CHECK(!ki319_tree_has_text_(f.ui, tv, "n1050:"));
+
+    /* A folder turns out to be empty, and has something in it later on: an update of that node alone says so. */
+    {
+        int k;
+        for (k = 0; k < 2; ++k) {
+            LnvTreeChange ch;
+            memset(&ch, 0, sizeof(ch));
+            tm.leaf_id = k == 0 ? 5ull : 0ull;
+            td.bind_calls = 0u;
+            td.last_id_count = 0u;
+            ch.kind = LNV_TREE_CHANGE_NODE_UPDATE;
+            ch.parent_id = 5ull;
+            LNV_REQUIRE(tm.cb != NULL);
+            tm.cb(tm.cb_user, &ch);
+            pro_step_frame_(f.ui, 400.0f, 300.0f, tns += 16000000LL);
+            LNV_CHECK_EQ_U64(td.bind_calls, 1u);
+            LNV_CHECK_EQ_U64(td.last_ids[0], 5ull);
+            LNV_CHECK(td.last_kids_seen == (k == 1));
+        }
+    }
 
     pro_fx_destroy_(&f);
     LNV_CHECK(f.stats.live_allocs == 0);

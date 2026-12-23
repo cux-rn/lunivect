@@ -7,6 +7,10 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(_MSC_VER)
+#  include <crtdbg.h>
+#  include <stdlib.h>
+#endif
 
 static int g_current_failed;
 static const char *g_current_name;
@@ -48,10 +52,26 @@ static int matches(const char *name, int argc, char **argv)
     return !any;
 }
 
+/* A panic or a failed assertion ends the program with a message. By default the debug runtime of Windows opens a dialog
+ * and waits, which stops an unattended run and gets in the way of whoever sits at the machine. */
+static void no_dialogs(void)
+{
+#if defined(_MSC_VER)
+    _set_abort_behavior(0u, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    (void)_CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+    (void)_CrtSetReportFile(_CRT_WARN, _CRTDBG_FILE_STDERR);
+    (void)_CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+    (void)_CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+    (void)_CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+    (void)_CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+#endif
+}
+
 int lnv_test_run(const LnvTestSuiteRef *suites, size_t suite_count, int argc, char **argv)
 {
     size_t s, i;
     int list = 0, run = 0, failed = 0;
+    no_dialogs();
     for (i = 1; i < (size_t)argc; ++i) {
         if (strcmp(argv[i], "--list") == 0) list = 1;
     }

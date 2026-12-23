@@ -2000,6 +2000,7 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
     size_t i;
     uint32_t vi;
     if (root == NULL) return LNV_OK;
+    memset(&vp, 0, sizeof(vp));
 
     /* Reset monotonic scratch stacks without freeing capacity; only re-measure shared_group Grids
        when a shared-group Grid was dirtied (PR #85 review #7). */

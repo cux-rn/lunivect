@@ -556,14 +556,12 @@ static void lnv_wtv_on_model_changed_(void *user, const LnvTreeChange *change)
                 }
             }
         }
-        /* Keep st->tree_dirty false on pure node update so unchanged rows stay cached;
-         * if has_children/view_type changed, callers emit insert/remove/reset. */
-    } else {
-        st->tree_dirty = true;
-        if (change == NULL || change->kind == LNV_TREE_CHANGE_RESET) {
-            st->needs_rebind_all = true;
-        }
+    } else if (change == NULL || change->kind == LNV_TREE_CHANGE_RESET) {
+        st->needs_rebind_all = true;
     }
+    /* A node may have become one with children, or stopped being one. The rows are compared one by one afterwards, so
+     * that reading them again binds nothing that has stayed the same. */
+    st->tree_dirty = true;
     n = lnv_ui_get_node_(st->self_ui, st->self_node);
     if (n != NULL) {
         lnv_ui_mark_node_dirty_(st->self_ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
