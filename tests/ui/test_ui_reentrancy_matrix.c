@@ -446,7 +446,7 @@ static void test_ui_reentrancy_matrix_all_builtin_widgets(void)
     class_count = ui->classes.count;
     LNV_CHECK(class_count > 30u);
     for (ci = 0u; ci < class_count; ++ci) {
-        const LnvUiClassEntry_ *cls = (const LnvUiClassEntry_ *)ui->classes.data + ci;
+        const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, (uint32_t)ci);
         if (cls->abstract_class) continue;
         concrete_tested++;
         matrix_exercise_widget_mutators_(ui, root, cls->id,

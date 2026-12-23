@@ -443,6 +443,9 @@ struct LnvSingleInstance {
     const LnvAllocator *allocator;
     LnvMutex mu;
     bool has_mu;
+    LnvCondVar wake_cv;
+    bool has_wake_cv;
+    uint32_t wake_inflight;
     LnvPlatform *attached_platform;
     LnvSiMsg_ pending[LNV_SINGLE_INSTANCE_MAX_PENDING];
     uint32_t pending_count;
@@ -491,6 +494,13 @@ bool lnv_si_get_endpoint_for_test_(const LnvSingleInstance *inst, char *out_buf,
 }
 
 #if !LNV_SI_ALWAYS_PRIMARY_
+static void lnv_si_wait_wake_idle_locked_(LnvSingleInstance *inst)
+{
+    while (inst->wake_inflight > 0u && inst->has_wake_cv) {
+        lnv_cond_wait(&inst->wake_cv, &inst->mu);
+    }
+}
+
 static void lnv_si_enqueue_msg_(LnvSingleInstance *inst, LnvSiMsg_ *msg)
 {
     LnvPlatform *wake_target = NULL;
@@ -502,11 +512,22 @@ static void lnv_si_enqueue_msg_(LnvSingleInstance *inst, LnvSiMsg_ *msg)
         inst->pending[inst->pending_count++] = *msg;
         memset(msg, 0, sizeof(*msg));
         wake_target = inst->attached_platform;
-    }
-    if (wake_target != NULL) {
-        lnv_platform_wake(wake_target);
+        if (wake_target != NULL) {
+            inst->wake_inflight++;
+        }
     }
     lnv_mutex_unlock(&inst->mu);
+    /* KI-1111: never call lnv_platform_wake (which acquires SDL's event-watch lock) while
+     * holding inst->mu, avoiding AB-BA deadlock with EventWatch -> drain_to_platform_. */
+    if (wake_target != NULL) {
+        lnv_platform_wake(wake_target);
+        lnv_mutex_lock(&inst->mu);
+        if (inst->wake_inflight > 0u) inst->wake_inflight--;
+        if (inst->wake_inflight == 0u && inst->has_wake_cv) {
+            lnv_cond_broadcast(&inst->wake_cv);
+        }
+        lnv_mutex_unlock(&inst->mu);
+    }
     if (dropped) {
         lnv_si_msg_free_(inst->allocator, msg);
         lnv_context_log(inst->ctx, LNV_LOG_WARN, "platform", __FILE__, __LINE__,
@@ -554,7 +575,11 @@ void lnv_si_clear_attached_platform_(LnvSingleInstance *inst, LnvPlatform *p)
     lnv_mutex_lock(&inst->mu);
     if (inst->attached_platform == p) {
         inst->attached_platform = NULL;
+        if (p != NULL && p->attached_si == inst) p->attached_si = NULL;
     }
+#if !LNV_SI_ALWAYS_PRIMARY_
+    lnv_si_wait_wake_idle_locked_(inst);
+#endif
     lnv_mutex_unlock(&inst->mu);
 }
 
@@ -1463,7 +1488,19 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
             return lnv_context_fail(ctx, LNV_ERR_IO, "%s: failed to create single-instance pipe", fn);
         }
         inst->has_mu = true;
+        if (lnv_cond_init(&inst->wake_cv) != LNV_OK) {
+            lnv_mutex_destroy(&inst->mu);
+            CloseHandle(inst->pipe_h);
+            CloseHandle(inst->stop_ev);
+            LocalFree(inst->user_sd);
+            ReleaseMutex(inst->mutex_h);
+            CloseHandle(inst->mutex_h);
+            lnv_free(a, inst, sizeof(*inst), LNV_ALIGNOF(LnvSingleInstance));
+            return lnv_context_fail(ctx, LNV_ERR_IO, "%s: failed to create wake condition variable", fn);
+        }
+        inst->has_wake_cv = true;
         if (lnv_thread_create(a, lnv_si_win32_thread_, inst, "lnv-si", &inst->listener) != LNV_OK) {
+            lnv_cond_destroy(&inst->wake_cv);
             lnv_mutex_destroy(&inst->mu);
             CloseHandle(inst->pipe_h);
             CloseHandle(inst->stop_ev);
@@ -1610,7 +1647,17 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
             return lnv_context_fail(ctx, LNV_ERR_IO, "%s: bind/listen failed", fn);
         }
         inst->has_mu = true;
+        if (lnv_cond_init(&inst->wake_cv) != LNV_OK) {
+            lnv_mutex_destroy(&inst->mu);
+            close(inst->listen_fd);
+            (void)unlink(inst->sock_path);
+            close(inst->stop_pipe[0]); close(inst->stop_pipe[1]); close(lock_fd);
+            lnv_free(a, inst, sizeof(*inst), LNV_ALIGNOF(LnvSingleInstance));
+            return lnv_context_fail(ctx, LNV_ERR_IO, "%s: failed to create wake condition variable", fn);
+        }
+        inst->has_wake_cv = true;
         if (lnv_thread_create(a, lnv_si_posix_thread_, inst, "lnv-si", &inst->listener) != LNV_OK) {
+            lnv_cond_destroy(&inst->wake_cv);
             lnv_mutex_destroy(&inst->mu);
             close(inst->listen_fd);
             (void)unlink(inst->sock_path);
@@ -1642,6 +1689,10 @@ LnvResult lnv_single_instance_attach_platform(LnvSingleInstance *inst, LnvPlatfo
     lnv_mutex_lock(&inst->mu);
     if (inst->attached_platform != NULL && inst->attached_platform != platform) {
         inst->attached_platform->attached_si = NULL;
+        inst->attached_platform = NULL;
+#if !LNV_SI_ALWAYS_PRIMARY_
+        lnv_si_wait_wake_idle_locked_(inst);
+#endif
     }
     inst->attached_platform = platform;
     if (platform != NULL) {
@@ -1666,6 +1717,9 @@ void lnv_single_instance_destroy(LnvSingleInstance *inst)
         inst->attached_platform->attached_si = NULL;
         inst->attached_platform = NULL;
     }
+#if !LNV_SI_ALWAYS_PRIMARY_
+    lnv_si_wait_wake_idle_locked_(inst);
+#endif
     lnv_mutex_unlock(&inst->mu);
 
     lnv_atomic_store_u32(&inst->stop, 1u, LNV_ORDER_RELEASE);
@@ -1701,6 +1755,7 @@ void lnv_single_instance_destroy(LnvSingleInstance *inst)
         lnv_si_msg_free_(a, &inst->pending[i]);
     }
     inst->pending_count = 0u;
+    if (inst->has_wake_cv) lnv_cond_destroy(&inst->wake_cv);
     if (inst->has_mu) lnv_mutex_destroy(&inst->mu);
     lnv_free(a, inst, sizeof(*inst), LNV_ALIGNOF(LnvSingleInstance));
 }

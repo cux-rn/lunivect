@@ -1723,6 +1723,7 @@ LNV_API LnvResult lnv_ui_register_widget(LnvUi *ui, const LnvWidgetClassDesc *de
 
 Register a custom (or built-in) widget class on `ui` (RFC-0011 §6).
 Base class must already be registered; same-name properties must have matching types.
+Allowed inside layout (`measure`/`arrange`) and `draw` callbacks (entry pointers stay stable across growth).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
 @ownership Copies metadata; borrows `desc->callbacks` which must outlive `ui`.
 @thread owner-thread
@@ -1759,6 +1760,7 @@ LNV_API LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t ro
 ```
 
 Register a custom UI event type on `ui` (RFC-0011 §7.1).
+Allowed inside layout (`measure`/`arrange`) and `draw` callbacks.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Copies `name`.
 @thread owner-thread
@@ -1930,7 +1932,7 @@ LNV_API LnvResult lnv_node_set(LnvUi *ui, LnvNode node, LnvPropId prop, const Ln
 
 Set a local property value on `node` (deep-copied; validates type, min/max, enum, UTF-8, non-NaN; RFC-0011 §4.3).
 Returns `LNV_ERR_INVALID_ARGUMENT` if `prop` is not defined on `node`'s widget class (or its bases).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (including inapplicable property), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (including inapplicable property), LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Deep-copies `value`.
 @thread owner-thread
 @stability stable
@@ -2083,7 +2085,7 @@ LNV_API LnvResult lnv_node_animate(LnvUi *ui, LnvNode node, LnvPropId prop, cons
 
 Start a property animation on `node`'s animation layer using the UI's LnvAnimDriver (RFC-0011 §4.4).
 Only properties marked LNV_PROP_ANIMATABLE with supported types are accepted.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Animation is owned by the UI's driver and automatically cancelled when `node` is destroyed.
 @thread owner-thread
 @stability stable
@@ -2097,7 +2099,7 @@ LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, c
 
 Shorthand to animate `prop` on `node` from its current effective value to `*to` over `duration_ns` (RFC-0011 §4.4).
 Uses LNV_ANIM_FILL_NONE so the animation layer clears on completion unless `desc` overrides via lnv_node_animate.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Animation is owned by the UI's driver and cancelled when `node` is destroyed.
 @thread owner-thread
 @stability stable
@@ -5048,7 +5050,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ITEM_EXTENT 93u /* Float · ListView, TreeView */
 #define LNV_PROP_LIVE_RESIZE 94u /* Bool · SplitView */
 #define LNV_PROP_OVERSCAN 95u /* Float · ListView */
-#define LNV_PROP_SCROLL_BAR_VISIBILITY 96u /* Enum · ListView, TableView, TreeView */
+#define LNV_PROP_SCROLL_BAR_VISIBILITY 96u /* Enum · ListView, PropertyGrid, TableView, TextArea, TreeView */
 #define LNV_PROP_SELECTION_MODE 97u /* Enum · ListView, TableView, TreeView */
 #define LNV_PROP_SPLITTER_HIT_THICKNESS 98u /* Float · SplitView */
 #define LNV_PROP_SPLITTER_THICKNESS 99u /* Float · DockSpace, SplitView */
@@ -5100,6 +5102,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_DISPLAY_MODE 145u /* Enum · ToolBar */
 #define LNV_PROP_OVERFLOW_ENABLED 146u /* Bool · ToolBar */
 #define LNV_PROP_SMOOTH_SCROLL 149u /* Bool · ListView, Menu, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
+#define LNV_PROP_SCROLL_BAR_STYLE 150u /* Enum · ListView, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
 ```
 
 ### Built-in enum property values
@@ -5140,6 +5143,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_PLACEMENT_TOP_CENTER 1u
 #define LNV_PROP_PLACEMENT_BOTTOM_RIGHT 2u
 #define LNV_PROP_PLACEMENT_BOTTOM_CENTER 3u
+#define LNV_PROP_SCROLL_BAR_STYLE_AUTO 0u
+#define LNV_PROP_SCROLL_BAR_STYLE_CLASSIC 1u
+#define LNV_PROP_SCROLL_BAR_STYLE_OVERLAY 2u
 #define LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO 0u
 #define LNV_PROP_SCROLL_BAR_VISIBILITY_ALWAYS 1u
 #define LNV_PROP_SCROLL_BAR_VISIBILITY_NEVER 2u

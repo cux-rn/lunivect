@@ -1812,6 +1812,139 @@ static void test_qa_draw_conic_gradient_angle(void)
     lnv_context_destroy(ctx);
 }
 
+static bool g_draw_z_oom_ = false;
+static void *dz_oom_alloc_(void *user, size_t size, size_t align)
+{
+    const LnvAllocator *d = (const LnvAllocator *)user;
+    return (g_draw_z_oom_ && size >= 1024u) ? NULL : d->alloc(d->user, size, align);
+}
+static void *dz_oom_realloc_(void *user, void *p, size_t o, size_t n, size_t align)
+{
+    const LnvAllocator *d = (const LnvAllocator *)user;
+    return (g_draw_z_oom_ && n > o && n >= 1024u) ? NULL : d->realloc(d->user, p, o, n, align);
+}
+static void dz_oom_free_(void *user, void *p, size_t size, size_t align)
+{
+    const LnvAllocator *d = (const LnvAllocator *)user;
+    d->free(d->user, p, size, align);
+}
+
+static void test_draw_zorder_oom_fallback(void)
+{
+    LnvAllocator a;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvGpuTextureDesc td;
+    LnvGpuTexture tex = {0u};
+    LnvUiDesc ud;
+    LnvUi *ui = NULL;
+    LnvNode ab = {0u}, child0 = {0u}, child = {0u};
+    LnvValue bg;
+    unsigned char px[64u * 64u * 4u];
+    uint32_t i;
+
+    memset(&a, 0, sizeof(a));
+    a.size = (uint32_t)sizeof(a);
+    a.alloc = dz_oom_alloc_;
+    a.realloc = dz_oom_realloc_;
+    a.free = dz_oom_free_;
+    a.user = (void *)(uintptr_t)lnv_default_allocator();
+    cd.allocator = &a;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    gd.backend = LNV_GPU_BACKEND_AUTO;
+    if (lnv_gpu_device_create(ctx, &gd, &dev) != LNV_OK || lnv_render2d_create(dev, NULL, &r2d) != LNV_OK) {
+        if (r2d != NULL) lnv_render2d_destroy(r2d);
+        if (dev != NULL) lnv_gpu_device_destroy(dev);
+        lnv_context_destroy(ctx);
+        return;
+    }
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = 64u;
+    td.height = 64u;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+
+    ud = lnv_ui_desc_default();
+    ud.render2d = r2d;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &ab) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), ab));
+
+    memset(&bg, 0, sizeof(bg));
+    bg.type = LNV_VALUE_BRUSH;
+    bg.u.brush.kind = LNV_PAINT_SOLID;
+    bg.u.brush.color = lnv_color8(255u, 255u, 255u, 255u);
+    for (i = 0u; i < 200u; ++i) {
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &child) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(ui, child, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, child, LNV_PROP_HEIGHT, lnv_length_dp(50.0f)));
+        if (i == 0u) {
+            child0 = child;
+            bg.u.brush.color = lnv_color8(220u, 20u, 20u, 255u);
+            LNV_CHECK_OK(lnv_node_set(ui, child, LNV_PROP_BACKGROUND, &bg));
+            bg.u.brush.color = lnv_color8(255u, 255u, 255u, 255u);
+        } else {
+            LNV_CHECK_OK(lnv_node_set(ui, child, LNV_PROP_BACKGROUND, &bg));
+        }
+        LNV_CHECK_OK(lnv_node_append(ui, ab, child));
+    }
+    /* Warm up Render2D display list capacity with zIndex=0 so the only >=1024B alloc next frame is z-order scratch. */
+    p5_step(ui, 64.0f, 64.0f, 10 * LNV_NS_PER_MS);
+    {
+        LnvRender2DTarget rt;
+        LnvCanvas *canvas = NULL;
+        memset(&rt, 0, sizeof(rt));
+        rt.size = (uint32_t)sizeof(rt);
+        rt.texture = tex;
+        rt.content_scale = 1.0f;
+        rt.load = LNV_GPU_LOAD_CLEAR;
+        rt.clear_color = lnv_color8(0u, 0u, 0u, 255u);
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+        LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+    }
+    LNV_CHECK_OK(lnv_node_set_int(ui, child0, LNV_PROP_Z_INDEX, 1));
+    p5_step(ui, 64.0f, 64.0f, 20 * LNV_NS_PER_MS);
+    {
+        LnvRender2DTarget rt;
+        LnvCanvas *canvas = NULL;
+        memset(&rt, 0, sizeof(rt));
+        rt.size = (uint32_t)sizeof(rt);
+        rt.texture = tex;
+        rt.content_scale = 1.0f;
+        rt.load = LNV_GPU_LOAD_CLEAR;
+        rt.clear_color = lnv_color8(0u, 0u, 0u, 255u);
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
+        g_draw_z_oom_ = true;
+        LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+        g_draw_z_oom_ = false;
+        LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+    }
+    LNV_REQUIRE(qa_readback_rgba_(dev, tex, 64u, 64u, 256u, px));
+    {
+        const unsigned char *c = &px[10u * 256u + 10u * 4u];
+        LNV_CHECK(c[0] > 180u && c[1] < 80u && c[2] < 80u);
+    }
+
+    lnv_ui_destroy(ui);
+    lnv_gpu_texture_destroy(dev, tex);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
@@ -1838,5 +1971,6 @@ LNV_TEST_SUITE_COUNT(ui_semantics);
 LNV_TEST_SUITE(ui_draw) = {
     {"ui.draw.window_chrome_inherited_prop_and_draw", test_window_chrome_inherited_prop_and_draw},
     {"ui.draw.qa_conic_gradient_angle", test_qa_draw_conic_gradient_angle},
+    {"ui.draw.zorder_oom_fallback", test_draw_zorder_oom_fallback},
 };
 LNV_TEST_SUITE_COUNT(ui_draw);

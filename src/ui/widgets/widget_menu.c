@@ -1227,7 +1227,7 @@ static const LnvWidgetCallbacks lnv_cb_menu_separator_ = {
 };
 
 static const LnvUiClassHooks_ lnv_hooks_menu_ = {true, lnv_wmenu_child_area_, lnv_wmenu_post_draw_, NULL,
-                                                  lnv_wmenu_scroll_range_, lnv_wmenu_scroll_by_, NULL};
+                                                  lnv_wmenu_scroll_range_, lnv_wmenu_scroll_by_, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_menu(LnvUi *ui)
 {

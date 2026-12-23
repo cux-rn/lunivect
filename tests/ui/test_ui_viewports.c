@@ -2350,6 +2350,330 @@ static void test_ki1116_viewport_dirty_cleared_after_update(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== Popup layout order, scale re-measure, viewport root rejection & anchor destroy ======= */
+
+static uint32_t g_vp_pop_measures_ = 0u;
+
+static LnvMeasureResult vp_pop_count_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult m;
+    LNV_UNUSED(self);
+    LNV_UNUSED(c);
+    g_vp_pop_measures_++;
+    m.size = lnv_vec2(33.3f, 21.7f);
+    m.baseline = NAN;
+    return m;
+}
+
+static LnvWidgetClassId vp_pop_register_counter_(LnvUi *ui)
+{
+    static LnvWidgetCallbacks cb;
+    LnvWidgetClassDesc d;
+    LnvWidgetClassId id = 0u;
+    cb = lnv_widget_callbacks_init();
+    cb.measure = vp_pop_count_measure_;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.name = "VpPopupCountMeasure";
+    d.callbacks = &cb;
+    LNV_CHECK_OK(lnv_ui_register_widget(ui, &d, &id));
+    return id;
+}
+
+static void test_popup_in_viewport_tracks_anchor(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode ab = {0u}, an = {0u}, pop = {0u};
+    LnvValue mv;
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp = LNV_VIEWPORT_MAIN;
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvWidgetClassId cls;
+    LnvRect a, b, a2, b2;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    cls = vp_pop_register_counter_(ui);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &ab) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), ab));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &an) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, an, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, an, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+    memset(&mv, 0, sizeof(mv));
+    mv.type = LNV_VALUE_THICKNESS;
+    mv.u.thickness.left = 200.0f;
+    mv.u.thickness.top = 100.0f;
+    LNV_CHECK_OK(lnv_node_set(ui, an, LNV_PROP_MARGIN, &mv));
+    LNV_CHECK_OK(lnv_node_append(ui, ab, an));
+
+    m.width = 400.0f;
+    m.height = 300.0f;
+    m.content_scale = 1.0f;
+    LNV_CHECK_OK(lnv_ui_viewport_create_(ui, ab, "VP", lnv_rect(0, 0, 400, 300), &m, &vp));
+
+    LNV_REQUIRE(lnv_node_create(ui, cls, &pop) == LNV_OK);
+    pd.content = pop;
+    pd.anchor = an;
+    pd.placement = LNV_POPUP_BELOW;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 16 * LNV_NS_PER_MS);
+    a = lnv_node_window_bounds(ui, an);
+    b = lnv_node_window_bounds(ui, pop);
+    LNV_CHECK_NEAR(b.x, a.x, 1.0f);
+    LNV_CHECK_NEAR(b.y, a.y + a.h, 1.0f);
+
+    LNV_CHECK_OK(lnv_node_set_length(ui, an, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 32 * LNV_NS_PER_MS);
+    a2 = lnv_node_window_bounds(ui, an);
+    b2 = lnv_node_window_bounds(ui, pop);
+    LNV_CHECK_NEAR(b2.y, a2.y + a2.h, 1.0f);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_popup_remeasures_on_scale_change(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode col = {0u}, in_tree = {0u}, pop = {0u};
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvWidgetClassId cls;
+    uint32_t before;
+    LnvRect r2;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    cls = vp_pop_register_counter_(ui);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), col));
+    LNV_REQUIRE(lnv_node_create(ui, cls, &in_tree) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, col, in_tree));
+
+    LNV_REQUIRE(lnv_node_create(ui, cls, &pop) == LNV_OK);
+    pd.content = pop;
+    pd.placement = LNV_POPUP_CENTER;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+
+    g_vp_pop_measures_ = 0u;
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 16 * LNV_NS_PER_MS);
+    before = g_vp_pop_measures_;
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.5f, 32 * LNV_NS_PER_MS);
+    r2 = lnv_node_window_bounds(ui, pop);
+    LNV_CHECK_EQ_U64(g_vp_pop_measures_ - before, 2u);
+    LNV_CHECK_NEAR(r2.w * 1.5f, roundf(r2.w * 1.5f), 0.01f);
+    LNV_CHECK_NEAR(r2.x * 1.5f, roundf(r2.x * 1.5f), 0.01f);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_popup_rejects_viewport_root(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode vr1 = {0u}, vr2 = {0u};
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp1 = LNV_VIEWPORT_MAIN, vp2 = LNV_VIEWPORT_MAIN;
+    LnvPopupDesc pd = lnv_popup_desc_default();
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &vr1) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), vr1));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &vr2) == LNV_OK);
+
+    m.width = 200.0f;
+    m.height = 160.0f;
+    m.content_scale = 1.0f;
+    LNV_CHECK_OK(lnv_ui_viewport_create_(ui, vr1, "VP1", lnv_rect(0, 0, 200, 160), &m, &vp1));
+    LNV_CHECK_OK(lnv_ui_viewport_create_(ui, vr2, "VP2", lnv_rect(0, 0, 200, 160), &m, &vp2));
+
+    pd.content = vr1;
+    LNV_CHECK_EQ_INT(lnv_ui_open_popup(ui, &pd), LNV_ERR_PRECONDITION);
+    pd.content = vr2;
+    LNV_CHECK_EQ_INT(lnv_ui_open_popup(ui, &pd), LNV_ERR_PRECONDITION);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_popup_anchor_destroyed_keeps_viewport_dir(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode vr = {0u}, an = {0u}, pop = {0u};
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp = LNV_VIEWPORT_MAIN;
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvValue v;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &vr) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), vr));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &an) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, vr, an));
+    m.width = 400.0f;
+    m.height = 300.0f;
+    m.content_scale = 1.0f;
+    LNV_CHECK_OK(lnv_ui_viewport_create_(ui, vr, "VP", lnv_rect(0, 0, 400, 300), &m, &vp));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, vr, LNV_PROP_DIRECTION, 2u));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &pop) == LNV_OK);
+    pd.content = pop;
+    pd.anchor = an;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 16 * LNV_NS_PER_MS);
+
+    LNV_CHECK_OK(lnv_node_get(ui, pop, LNV_PROP_DIRECTION, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, 2u);
+    lnv_node_destroy(ui, an);
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 32 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_get(ui, pop, LNV_PROP_DIRECTION, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, 2u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+typedef struct PopBlurDestroyCtx_ {
+    LnvNode victim;
+    uint32_t calls;
+    uint32_t depth_seen;
+} PopBlurDestroyCtx_;
+
+static void pop_blur_destroy_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    PopBlurDestroyCtx_ *b = (PopBlurDestroyCtx_ *)user;
+    LNV_UNUSED(ev);
+    b->calls++;
+    b->depth_seen = ui->callback_depth;
+    lnv_node_destroy(ui, b->victim);
+}
+
+static void test_popup_close_focus_lost_destroys_content(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode panel = {0u}, tf = {0u};
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    PopBlurDestroyCtx_ b;
+
+    memset(&b, 0, sizeof(b));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &panel) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, panel, tf));
+    pd.content = panel;
+    pd.flags = LNV_POPUP_LIGHT_DISMISS;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM));
+    b.victim = panel;
+    LNV_CHECK_OK(lnv_node_on(ui, tf, LNV_UI_EVENT_FOCUS_LOST, 0u, pop_blur_destroy_cb_, &b, NULL));
+    lnv_ui_close_popup(ui, panel);
+    LNV_CHECK_EQ_U64(b.calls, 1u);
+    LNV_CHECK(b.depth_seen > 0u);
+    LNV_CHECK(!lnv_node_is_valid(ui, panel));
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 32 * LNV_NS_PER_MS);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_shared_grid_converges_in_popup_and_viewport(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode g_main = {0u}, c_main = {0u}, c_main2 = {0u}, g_pop = {0u}, c_pop = {0u};
+    LnvGridTrack cols[2];
+    LnvValue tv;
+    LnvPopupDesc pd = lnv_popup_desc_default();
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    memset(cols, 0, sizeof(cols));
+    cols[0].size = lnv_length_auto();
+    cols[0].min_size = 0.0f;
+    cols[0].max_size = INFINITY;
+    cols[0].shared_group = "shared_col_vp";
+    cols[1].size = lnv_length_auto();
+    cols[1].min_size = 0.0f;
+    cols[1].max_size = INFINITY;
+    memset(&tv, 0, sizeof(tv));
+    tv.type = LNV_VALUE_TRACKS;
+    tv.u.tracks.items = cols;
+    tv.u.tracks.count = 2u;
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_GRID, &g_main) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set(ui, g_main, LNV_PROP_COLUMNS, &tv));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &c_main) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, c_main, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, c_main, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, g_main, c_main));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &c_main2) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_int(ui, c_main2, LNV_PROP_GRID_COLUMN, 1));
+    LNV_CHECK_OK(lnv_node_set_length(ui, c_main2, LNV_PROP_WIDTH, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, c_main2, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, g_main, c_main2));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), g_main));
+
+    tv.u.tracks.count = 1u;
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_GRID, &g_pop) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set(ui, g_pop, LNV_PROP_COLUMNS, &tv));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &c_pop) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, c_pop, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, c_pop, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, g_pop, c_pop));
+    pd.content = g_pop;
+    pd.placement = LNV_POPUP_CENTER;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, c_main2).x, 120.0f, 1.0f);
+    /* Widening the popup grid child must re-invalidate the main-tree grid sharing the group. */
+    LNV_CHECK_OK(lnv_node_set_length(ui, c_pop, LNV_PROP_WIDTH, lnv_length_dp(160.0f)));
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 32 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, c_main2).x, 160.0f, 1.0f);
+    /* Dirtying ONLY the main grid must still keep the popup grid's 160dp width after reset. */
+    LNV_CHECK_OK(lnv_node_set_length(ui, c_main, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 48 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, c_main2).x, 160.0f, 1.0f);
+    /* Without the popup the column is as wide as the main grid needs, whether the popup is closed or destroyed. */
+    lnv_ui_close_popup(ui, g_pop);
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 64 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, c_main2).x, 50.0f, 1.0f);
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 80 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, c_main2).x, 160.0f, 1.0f);
+    lnv_node_destroy(ui, g_pop);
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 96 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, c_main2).x, 50.0f, 1.0f);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_viewports) = {
     {"ui.viewports.lifecycle_cap_and_node_destroy", test_vp_lifecycle_cap_and_node_destroy},
     {"ui.viewports.mixed_dpi_layout_and_exclusion", test_vp_mixed_dpi_layout_and_exclusion},
@@ -2371,5 +2695,11 @@ LNV_TEST_SUITE(ui_viewports) = {
     {"ui.viewports.prC_pointer_up_reentrancy", test_vp_prC_pointer_up_reentrancy},
     {"ui.viewports.prC_node_destroy_wide_fanout_teardown", test_vp_prC_node_destroy_wide_fanout_teardown},
     {"ui.viewports.ki1116_viewport_dirty_cleared_after_update", test_ki1116_viewport_dirty_cleared_after_update},
+    {"ui.viewports.popup_in_viewport_tracks_anchor", test_popup_in_viewport_tracks_anchor},
+    {"ui.viewports.popup_remeasures_on_scale_change", test_popup_remeasures_on_scale_change},
+    {"ui.viewports.popup_rejects_viewport_root", test_popup_rejects_viewport_root},
+    {"ui.viewports.popup_anchor_destroyed_keeps_viewport_dir", test_popup_anchor_destroyed_keeps_viewport_dir},
+    {"ui.viewports.popup_close_focus_lost_destroys_content", test_popup_close_focus_lost_destroys_content},
+    {"ui.viewports.shared_grid_converges_in_popup_and_viewport", test_shared_grid_converges_in_popup_and_viewport},
 };
 LNV_TEST_SUITE_COUNT(ui_viewports);

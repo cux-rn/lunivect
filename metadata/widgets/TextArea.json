@@ -19,6 +19,8 @@
     { "name": "acceptTab", "type": "Bool", "default": false, "affects": ["semantics"], "bindable": true, "doc": "When true, Tab inserts a tab character instead of moving focus." },
     { "name": "minLines", "type": "Int32", "default": 3, "min": 1, "affects": ["measure"], "bindable": true, "doc": "Minimum visible lines for intrinsic height measurement." },
     { "name": "maxVisibleLines", "type": "Int32", "default": 0, "min": 0, "affects": ["measure"], "bindable": true, "doc": "Maximum visible lines for intrinsic height measurement (0 = unconstrained)." },
+    { "name": "scrollBarVisibility", "type": "Enum", "default": "auto", "values": ["auto", "always", "never"], "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Whether there is a scrollbar. auto: while there is something to scroll." },
+    { "name": "scrollBarStyle", "type": "Enum", "default": "auto", "values": ["auto", "classic", "overlay"], "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others." },
     { "name": "smoothScroll", "type": "Bool", "default": false, "bindable": true, "doc": "Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion." }
   ],
   "events": [

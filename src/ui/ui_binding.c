@@ -785,6 +785,7 @@ typedef struct LnvUiBindEntry_ {
     bool subscribed;
     bool dirty;
     bool suppress_echo;
+    bool cycle_reported;
 } LnvUiBindEntry_;
 
 static uint64_t lnv_uibind_encode_(const LnvUi *ui, uint64_t raw)
@@ -879,9 +880,15 @@ static LnvResult lnv_uibind_pull_and_apply_(LnvUi *ui, LnvUiBindEntry_ *be, cons
         return LNV_ERR_INVALID_ARGUMENT;
     }
 
-    ui->in_binding_apply = true;
-    r = lnv_uiprop_set_own_(ui, n, pe, LNV_SOURCE_BINDING, apply_val, true);
-    ui->in_binding_apply = false;
+    {
+        LnvNode saved_node = ui->binding_apply_node;
+        LnvPropId saved_prop = ui->binding_apply_prop;
+        ui->binding_apply_node = node;
+        ui->binding_apply_prop = prop_id;
+        r = lnv_uiprop_set_own_(ui, n, pe, LNV_SOURCE_BINDING, apply_val, true);
+        ui->binding_apply_node = saved_node;
+        ui->binding_apply_prop = saved_prop;
+    }
     return r;
 }
 
@@ -983,17 +990,39 @@ void lnv_uibind_flush_(LnvUi *ui)
             }
         }
     }
-    /* Apply all dirty bindings in batch; multiple changes to same path in one frame pull once (RFC-0011 §9). */
-    while (i < ui->dirty_bindings.count) {
-        LnvSubscription sh = *LNV_VEC_AT(&ui->dirty_bindings, LnvSubscription, i);
-        LnvUiBindEntry_ *be = lnv_uibind_get_(ui, sh);
-        i++;
-        if (be != NULL && be->dirty) {
-            be->dirty = false;
-            (void)lnv_uibind_pull_and_apply_(ui, be, NULL, false);
+    /* Apply all dirty bindings in rounds (capped at 8 to prevent non-converging cycles from hanging update). */
+    {
+        uint32_t round;
+        for (round = 0u; round < 8u && i < ui->dirty_bindings.count; ++round) {
+            size_t round_end = ui->dirty_bindings.count;
+            while (i < round_end) {
+                LnvSubscription sh = *LNV_VEC_AT(&ui->dirty_bindings, LnvSubscription, i);
+                LnvUiBindEntry_ *be = lnv_uibind_get_(ui, sh);
+                i++;
+                if (be != NULL && be->dirty) {
+                    be->dirty = false;
+                    (void)lnv_uibind_pull_and_apply_(ui, be, NULL, false);
+                }
+            }
+        }
+        if (i < ui->dirty_bindings.count) {
+            size_t rem = ui->dirty_bindings.count - i;
+            LnvSubscription first_sh = *LNV_VEC_AT(&ui->dirty_bindings, LnvSubscription, i);
+            LnvUiBindEntry_ *first_be = lnv_uibind_get_(ui, first_sh);
+            if (first_be != NULL && !first_be->cycle_reported) {
+                first_be->cycle_reported = true; /* once: a cycle that never settles comes here in every frame */
+                LNV_LOG_WARNF(ui->ctx, "ui",
+                              "binding flush hit 8-round limit (path='%s', %u remaining); deferring to next frame",
+                              first_be->path != NULL ? first_be->path : "?", (unsigned)rem);
+            }
+            memmove(ui->dirty_bindings.data,
+                    LNV_VEC_AT(&ui->dirty_bindings, LnvSubscription, i),
+                    rem * sizeof(LnvSubscription));
+            ui->dirty_bindings.count = rem;
+        } else {
+            ui->dirty_bindings.count = 0u;
         }
     }
-    ui->dirty_bindings.count = 0u;
 }
 
 bool lnv_uibind_needs_frame_(const LnvUi *ui)
@@ -1046,7 +1075,6 @@ void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const L
 {
     LnvUiNode_ *n;
     LnvSubscription cur;
-    if (ui->in_binding_apply) return;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return;
     cur = n->first_bind;
@@ -1133,14 +1161,12 @@ LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvBindin
                             (unsigned)prop);
     }
 
-    /* Replace any existing binding on (node, prop). */
-    if ((n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
-        lnv_uibind_on_prop_cleared_(ui, node, prop);
-    }
-
     /* ONE_TIME pulls once without subscribing. */
     if (desc->mode == LNV_BINDING_ONE_TIME) {
         LnvUiBindEntry_ tmp;
+        if ((n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
+            lnv_uibind_on_prop_cleared_(ui, node, prop);
+        }
         memset(&tmp, 0, sizeof(tmp));
         tmp.ui = ui;
         tmp.node = node;
@@ -1154,6 +1180,7 @@ LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvBindin
         return r;
     }
 
+    /* Validate subscribe and allocate all resources BEFORE tearing down any existing binding (finding 18). */
     if (desc->model->vtbl->subscribe == NULL) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_bind: model->vtbl->subscribe is NULL");
     }
@@ -1193,6 +1220,16 @@ LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvBindin
         return r != LNV_OK ? r : LNV_ERR_STALE_HANDLE;
     }
     be->subscribed = true;
+    /* Replace any existing binding on (node, prop) only after the new subscription succeeded. */
+    if ((n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
+        lnv_uibind_on_prop_cleared_(ui, node, prop);
+        n = lnv_ui_get_node_(ui, node);
+        if (n == NULL) {
+            lnv_uibind_release_raw_(ui, raw);
+            lnv_ui_flush_deferred_destroys_(ui);
+            return LNV_ERR_STALE_HANDLE;
+        }
+    }
     be->next_node_bind = n->first_bind;
     n->first_bind = be->self_handle;
     n->flags |= (uint16_t)LNV_UI_NODE_FLAG_HAS_BINDING;
