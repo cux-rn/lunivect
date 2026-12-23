@@ -15,6 +15,8 @@
     { "name": "borderBrush", "type": "Brush", "default": "#00000000", "affects": ["render"], "bindable": true, "doc": "Border stroke brush." },
     { "name": "borderThickness", "type": "Thickness", "default": 0, "affects": ["measure", "render"], "bindable": true, "animatable": true, "doc": "Border widths (DIP)." },
     { "name": "cornerRadius", "type": "CornerRadii", "default": 0, "affects": ["render"], "bindable": true, "animatable": true, "doc": "Corner radii (DIP)." },
+    { "name": "boxShadow", "type": "Shadows", "default": [], "affects": ["render"], "animatable": true, "doc": "Shadows along the border box and its corner radii, outside or inside; the first one lies on top. Experimental." },
+    { "name": "backdropFilter", "type": "Filters", "default": [], "affects": ["render"], "animatable": true, "doc": "Filters applied to what is already drawn behind the border box (frosted glass); needs a translucent background to show. Experimental." },
     { "name": "foreground", "type": "Color", "default": "#1A1D21FF", "affects": ["render"], "inherits": true, "bindable": true, "animatable": true, "doc": "Inherited foreground text and icon color." },
     { "name": "fontFamily", "type": "String", "default": "", "affects": ["measure", "render"], "inherits": true, "bindable": true, "doc": "Inherited font family list (empty = system UI font)." },
     { "name": "fontSize", "type": "Float", "default": 14.0, "min": 1.0, "max": 512.0, "affects": ["measure", "render"], "inherits": true, "bindable": true, "animatable": true, "doc": "Inherited font size in DIP." },

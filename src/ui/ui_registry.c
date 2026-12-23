@@ -217,6 +217,9 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"overflowEnabled", LNV_PROP_OVERFLOW_ENABLED},
     {"autoHideOnNativeAppMenu", LNV_PROP_AUTO_HIDE_ON_NATIVE_APP_MENU},
     {"showMnemonics", LNV_PROP_SHOW_MNEMONICS},
+    {"filter", LNV_PROP_FILTER},
+    {"boxShadow", LNV_PROP_BOX_SHADOW},
+    {"backdropFilter", LNV_PROP_BACKDROP_FILTER},
 };
 
 typedef struct LnvUiCoreEventSeed_ {
@@ -541,7 +544,7 @@ static LnvResult lnv_uireg_add_class_default_(LnvUi *ui, LnvUiClassEntry_ *c, co
     LnvUiStoredVal_ sv;
     lnv_uival_materialize_(ui, &prev->default_val, &prev_pub);
     if (lnv_uival_pub_equals_(&prev_pub, def_val)) return LNV_OK;
-    r = lnv_uival_validate_(prev, def_val);
+    r = lnv_uival_validate_(ui, prev, def_val);
     if (r != LNV_OK) return r;
     memset(&sv, 0, sizeof(sv));
     r = lnv_uival_copy_in_(ui, def_val, &sv);
@@ -661,7 +664,7 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
         const LnvPropertyDesc *pd = &desc->properties[i];
         const LnvUiPropEntry_ *prev;
         uint32_t j;
-        if (pd->name == NULL || pd->name[0] == '\0' || pd->type == LNV_VALUE_NONE || pd->type > LNV_VALUE_TRACKS) {
+        if (pd->name == NULL || pd->name[0] == '\0' || pd->type == LNV_VALUE_NONE || pd->type > LNV_VALUE_FILTERS) {
             return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_widget: invalid property at index %u", (unsigned)i);
         }
         for (j = 0u; j < i; ++j) {
@@ -816,7 +819,7 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
                     }
                 }
                 if (r == LNV_OK) {
-                    r = lnv_uival_validate_(&pe, &pd->default_value);
+                    r = lnv_uival_validate_(ui, &pe, &pd->default_value);
                 }
                 if (r == LNV_OK) {
                     r = lnv_uival_copy_in_(ui, &pd->default_value, &pe.default_val);

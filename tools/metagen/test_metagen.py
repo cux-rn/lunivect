@@ -271,6 +271,23 @@ def test_negative_rules():
         ("Tracks", ["auto", "badunit"]),
         ("Thickness", [1, 2, 3]),
         ("Transform2D", [1, 0, 0, 1]),
+        ("Shadows", {"y": 4, "color": "#000000FF"}),
+        ("Shadows", [{"y": 4}]),
+        ("Shadows", [{"blur": -1, "color": "#000000FF"}]),
+        ("Shadows", [{"y": True, "color": "#000000FF"}]),
+        ("Shadows", [{"inset": 1, "color": "#000000FF"}]),
+        ("Shadows", [{"type": "blur", "color": "#000000FF"}]),
+        ("Shadows", [{"glow": 1, "color": "#000000FF"}]),
+        ("Shadows", [{"color": "#000000FF"}] * 9),
+        ("Filters", [{"sigma": 4}]),
+        ("Filters", [{"type": "blurr", "sigma": 4}]),
+        ("Filters", [{"type": "blur"}]),
+        ("Filters", [{"type": "blur", "sigma": -1}]),
+        ("Filters", [{"type": "blur", "sigma": 1, "amount": 1}]),
+        ("Filters", [{"type": "noise", "amount": 1.5}]),
+        ("Filters", [{"type": "noise", "amount": 1, "seed": -1}]),
+        ("Filters", [{"type": "matrix", "m": [1, 0, 0]}]),
+        ("Filters", [{"type": "blur", "sigma": 1}] * 17),
     ):
         expect_reject(
             f"invalid {bad_type} literal",
@@ -280,6 +297,12 @@ def test_negative_rules():
             ),
             update_ids=True,
         )
+
+    # 10b. Shadows and filters that are fine: missing keys get their defaults
+    shadow = metagen.parse_shadows([{"y": 4, "color": "#00000066"}, {"color": "#FFFFFFFF", "inset": True}], "test")
+    assert shadow[0]["y"] == 4.0 and shadow[0]["blur"] == 0.0 and shadow[0]["inset"] is False and shadow[1]["inset"] is True
+    assert metagen.parse_shadows([], "test") == [] and metagen.parse_filters([], "test") == []
+    assert len(metagen.parse_filters([{"type": "blur", "sigma": 1}] * 16, "test")) == 16
 
     # 11. animatable on unsupported type
     expect_reject(

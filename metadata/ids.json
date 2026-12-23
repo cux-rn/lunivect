@@ -204,7 +204,10 @@
     "fitMode": 155,
     "fontFeatures": 156,
     "letterSpacing": 157,
-    "minFontSize": 158
+    "minFontSize": 158,
+    "backdropFilter": 159,
+    "boxShadow": 160,
+    "filter": 161
   },
   "events": {
     "onChange": 256,

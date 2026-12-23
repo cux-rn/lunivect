@@ -645,6 +645,11 @@ void lnv_r2d_pass_retain_(LnvRender2D *r, uint32_t pass_idx);
 void lnv_r2d_pass_unretain_(LnvRender2D *r, uint32_t pass_idx);
 
 /* Layer filters (src/render2d/filter.c) */
+/* What the canvas demands of a filter list, without reporting an error; src/ui checks property values with it. `r` may
+ * be NULL: look-up textures then only have to be set. On failure *out_index is the filter, and *out_why says what is
+ * wrong with it, or is NULL if the list itself is bad (too long, or NULL). */
+LnvResult lnv_r2d_filter_check_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t count, uint32_t *out_index,
+                                const char **out_why);
 LnvResult lnv_r2d_filter_validate_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t count, const char *fn);
 #if LNV_RENDER2D_HAS_FILTERS
 /* Resolve a chain for the current transform. `*out_layer` is the area the layer must be recorded over

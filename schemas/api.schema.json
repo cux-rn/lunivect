@@ -13778,6 +13778,12 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN",
+          "header": "lunivect/platform.h",
+          "value": "0x8u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_EVENT_TIME_RECEIVED",
           "header": "lunivect/platform.h",
           "value": "0u",
@@ -14414,6 +14420,12 @@
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_draw_box_shadow(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii, const LnvBoxShadow *shadow);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_canvas_draw_inset_shadow",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_draw_inset_shadow(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii, const LnvBoxShadow *shadow);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_canvas_fill_path",
@@ -17196,6 +17208,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_ui_set_reduced_transparency",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_reduced_transparency(LnvUi *ui, bool reduced);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_reduced_transparency",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API bool lnv_ui_reduced_transparency(const LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_push_event",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event);",
@@ -18579,6 +18603,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvUiShadow",
+          "header": "lunivect/ui.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvValue",
           "header": "lunivect/ui.h",
           "stability": "stable"
@@ -19630,6 +19659,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_VALUE_SHADOWS",
+          "header": "lunivect/ui.h",
+          "value": "21u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_VALUE_FILTERS",
+          "header": "lunivect/ui.h",
+          "value": "22u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UNIT_DP",
           "header": "lunivect/ui.h",
           "value": "0u",
@@ -19663,6 +19704,18 @@
           "name": "LNV_UNIT_AUTO",
           "header": "lunivect/ui.h",
           "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_MAX_SHADOWS",
+          "header": "lunivect/ui.h",
+          "value": "8u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_SHADOW_INSET",
+          "header": "lunivect/ui.h",
+          "value": "0x1u",
           "stability": "stable"
         },
         {
@@ -22249,6 +22302,24 @@
           "name": "LNV_PROP_MIN_FONT_SIZE",
           "header": "lunivect/ui_widgets.h",
           "value": "158u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_BACKDROP_FILTER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "159u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_BOX_SHADOW",
+          "header": "lunivect/ui_widgets.h",
+          "value": "160u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FILTER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "161u",
           "stability": "stable"
         },
         {

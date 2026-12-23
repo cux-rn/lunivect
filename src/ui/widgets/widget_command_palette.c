@@ -1582,8 +1582,9 @@ static void lnv_wcp_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     LnvUiCommandPaletteState_ *st = (LnvUiCommandPaletteState_ *)self->state;
     float scale = lnv_ui_effective_content_scale_(ui, self->node);
     bool is_rtl = (n != NULL && n->layout_cache.direction == 2u);
+    LnvColor8 surface = lnv_w_theme_color_(ui, n, "color.surface", lnv_color8(36u, 38u, 44u, 255u));
     LnvColor8 bg = lnv_w_theme_color_(ui, n, "color.surfaceElevated",
-                                      lnv_w_theme_color_(ui, n, "color.surface", lnv_color8(36u, 38u, 44u, 255u)));
+                                      lnv_w_theme_color_(ui, n, "color.surface.menu", surface));
     LnvColor8 border = lnv_w_theme_color_(ui, n, "color.border", lnv_color8(84u, 88u, 98u, 255u));
     LnvColor8 fg = lnv_w_theme_color_(ui, n, "color.text", lnv_color8(236u, 238u, 242u, 255u));
     LnvColor8 muted = lnv_w_theme_color_(ui, n, "color.textMuted", lnv_color8(152u, 158u, 170u, 255u));
@@ -1596,7 +1597,7 @@ static void lnv_wcp_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     LnvPaint p_hl = lnv_paint_solid(lnv_w_color_with_alpha_(accent, 0.36f));
     LnvPaint p_thumb = lnv_paint_solid(lnv_w_color_with_alpha_(muted, 0.55f));
     LnvStroke bs;
-    LnvCornerRadii radii = lnv_corner_radii(8.0f);
+    LnvCornerRadii radii = n != NULL ? lnv_w_node_radii_(ui, n) : lnv_corner_radii(0.0f);
     LnvRect list_clip;
     uint32_t i;
 

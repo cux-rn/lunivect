@@ -534,6 +534,18 @@ static void inst_free_param_arrays_(const LnvAllocator *alloc, LnvValue *pvals, 
     }
 }
 
+/* The frame that owns `vals`. A value that is looked up late is LNV_VALUE_NONE in there; only the frame says which it is. */
+static const LnvLayoutParamFrame_ *inst_frame_of_(const LnvLayoutInstNode_ *in, const LnvValue *vals)
+{
+    for (; in != NULL; in = in->parent) {
+        const LnvLayoutParamFrame_ *pf;
+        for (pf = in->param_frames; pf != NULL; pf = pf->next) {
+            if (pf->vals == vals) return pf;
+        }
+    }
+    return NULL;
+}
+
 static void inst_find_params_ex_(const LnvLayoutInstNode_ *in, const LnvValue **out_vals,
                                  const LnvlSemaDoc **out_raw_doc, const uint32_t **out_raw_idxs,
                                  uint32_t *out_cnt)
@@ -550,6 +562,11 @@ static void inst_find_params_ex_(const LnvLayoutInstNode_ *in, const LnvValue **
             return;
         }
         if (cur->scope_param_vals != NULL && cur->scope_param_count > 0u) {
+            const LnvLayoutParamFrame_ *pf = out_raw_idxs != NULL ? inst_frame_of_(cur, cur->scope_param_vals) : NULL;
+            if (pf != NULL) {
+                if (out_raw_doc != NULL) *out_raw_doc = pf->raw_doc;
+                *out_raw_idxs = pf->raw_val_idxs;
+            }
             *out_vals = cur->scope_param_vals;
             *out_cnt = cur->scope_param_count;
             return;
@@ -1339,6 +1356,12 @@ static bool sema_val_eq_(const LnvlSemaDoc *da, const LnvlSemaVal *a, const Lnvl
                a->u.easing.step_jump == b->u.easing.step_jump &&
                a->u.easing.step_count == b->u.easing.step_count &&
                memcmp(a->u.easing.bezier, b->u.easing.bezier, sizeof(a->u.easing.bezier)) == 0;
+    case LNVL_VALP_SHADOWS:
+    case LNVL_VALP_FILTERS:
+        return a->u.list.count == b->u.list.count &&
+               (a->u.list.count == 0u ||
+                memcmp(&da->effects[a->u.list.start], &db->effects[b->u.list.start],
+                       (size_t)a->u.list.count * sizeof(LnvlSemaEffect)) == 0);   /* padding is zero */
     default:
         return false; /* BRUSH, TRACKS, TR, PARAM always re-apply cleanly */
     }
@@ -2900,6 +2923,11 @@ static LnvResult comp_eval_params_(LnvLayoutInstance *inst, const LnvLayoutDoc *
             if (sv->kind == LNVL_VALP_ENUM || sv->kind == LNVL_VALP_FLAGS) {
                 /* Defer enum/flag lookup until assigned to a concrete widget property so the
                    target property's metadata is used instead of the component param name (PR #388 #5). */
+                pvals[i].type = LNV_VALUE_NONE;
+                praw_idxs[i] = chosen_val;
+            } else if (sv->kind == LNVL_VALP_THEME_TOKEN &&
+                       (cp->vtype == LNVL_VTYPE_SHADOWS || cp->vtype == LNVL_VTYPE_FILTERS)) {
+                /* The items would belong to the theme, which may go before the component does. */
                 pvals[i].type = LNV_VALUE_NONE;
                 praw_idxs[i] = chosen_val;
             } else if (sv->kind == LNVL_VALP_PARAM && scope->param_raw_val_idxs != NULL &&

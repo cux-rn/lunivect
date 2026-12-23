@@ -153,6 +153,8 @@ sep            = "," | ";" ;
 | `NODE` | 内嵌子节点 `{ Menu; ... }` 或 `nil` | 具名插槽属性（如 `MenuItem.submenu`）；节点由所属实例管理生命周期 |
 | `COMMAND` | `cmd "name"` 或 `nil` | 运行期查找 `LnvCommand` |
 | `TRACKS` | 轨道列表 `{ "200", "1*", "auto", { size = "1*", min = 120, max = 480, group = "colA" } }` | 对齐 `LnvGridTrack`（最多 256 条轨道） |
+| `SHADOWS` | `{ { y = 4, blur = 12, color = "#00000066" }, { ..., inset = true } }`，`{}` = 没有 | 最多 8 层，第一层在最上面；键见 RFC-0029 §6.4.6（2026-12-24 补） |
+| `FILTERS` | `{ { type = "blur", sigma = 20 }, { type = "saturate", amount = 1.3 } }`，`{}` = 没有 | 最多 16 步，按顺序执行；键见 RFC-0029 §6.4.6（2026-12-24 补） |
 | 任意可清除属性 | `nil` | 不设置本地值（热重载时调用 `lnv_node_clear` 恢复下层优先级） |
 
 #### 2.6 通用节点字段、结构节点与事件字段
