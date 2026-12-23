@@ -1348,7 +1348,7 @@ static void test_lt_wrong_text_at_first(void)
         e.lang = "\xFE";
         LNV_CHECK_OK(lnv_layout_instance_retranslate(e.inst));
         LNV_CHECK_EQ_INT(e.err.count, 5);
-        for (i = 0u; i < 5u; ++i) LNV_CHECK(lt_text_is_(&e, paths[i], LNV_PROP_TEXT, i == 1u ? "F" : "good"));
+        for (i = 0u; i < 5u; ++i) LNV_CHECK(lt_text_is_(&e, paths[i], LNV_PROP_TEXT, "good"));
         e.lang = "again";
         LNV_CHECK_OK(lnv_layout_instance_retranslate(e.inst));
         for (i = 0u; i < 5u; ++i) LNV_CHECK(lt_text_is_(&e, paths[i], LNV_PROP_TEXT, "again"));
@@ -1420,6 +1420,50 @@ static void test_lt_component_id_and_condition(void)
             v.u.b = !v.u.b;
             lt_set_(&e, "shown", v);
             lt_pump_(&e);
+        }
+        lt_done_(&e);
+    }
+}
+
+/* The application gives a ComboBox its items after the layout has been made. Until then the item that is to be selected is
+ * not there, and that must not reach the model. */
+static void test_lt_combo_box_before_its_items(void)
+{
+    static const char *const items[] = {"red", "green", "blue"};
+    static const struct { const char *props, *field; int want; } cases[] = {
+        {"selectedIndex = bind { \"i\", mode = \"twoway\" }", NULL, 2},
+        {"selectedIndex = bind { \"i\", mode = \"twoway\" }; text = bind \"s\"", NULL, 2},
+        {"selectedIndex = bind \"i\"", NULL, 2},
+        {"selectedIndex = 2", NULL, 2},
+        {"selectedIndex = 2; text = bind \"s\"", NULL, 2},
+        {"text = bind \"s\"", "typed before", -1}};
+    size_t k;
+    for (k = 0u; k < sizeof(cases) / sizeof(cases[0]); ++k) {
+        LtEnv_ e;
+        LnvNode c;
+        LnvValue v;
+        char src[300];
+        const char *field;
+        int before, after;
+        (void)snprintf(src, sizeof(src), "--! lnvl 1\n{ Column; id = \"c\"; { ComboBox; id = \"b\"; editable = true; %s; }; }\n", cases[k].props);
+        LNV_REQUIRE(lt_init_(&e));
+        lt_set_(&e, "i", lt_int_(2));
+        lt_set_(&e, "s", lt_str_("typed before"));
+        LNV_REQUIRE(lt_load_(&e, src) == LNV_OK);
+        LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+        lt_pump_(&e);
+        c = lt_find_(&e, "c/b");
+        before = (int)lnv_node_get_int(e.ui, c, LNV_PROP_SELECTED_INDEX);
+        LNV_CHECK_OK(lnv_combo_box_set_items(e.ui, c, items, 3u));
+        lt_pump_(&e);
+        after = (int)lnv_node_get_int(e.ui, c, LNV_PROP_SELECTED_INDEX);
+        field = lnv_node_get_string(e.ui, lnv_node_first_child(e.ui, c), LNV_PROP_TEXT, NULL);
+        memset(&v, 0, sizeof(v));
+        LNV_CHECK_OK(lnv_store_get(e.store, "i", &v));
+        if (before != cases[k].want || after != cases[k].want || v.u.i != 2 ||
+            (cases[k].field != NULL && strcmp(field, cases[k].field) != 0)) {
+            lnv_test_failf(__FILE__, __LINE__, "%s: %d, then %d, the model has %d, the field \"%s\"", cases[k].props, before, after,
+                           (int)v.u.i, field);
         }
         lt_done_(&e);
     }
@@ -1777,6 +1821,7 @@ LNV_TEST_SUITE(layout_text) = {
     {"layout.runtime.component_out_of_memory", test_lt_component_out_of_memory},
     {"layout.runtime.component_id_and_condition", test_lt_component_id_and_condition},
     {"layout.runtime.bindings_out_of_memory", test_lt_bindings_out_of_memory},
+    {"layout.runtime.combo_box_before_its_items", test_lt_combo_box_before_its_items},
     {"layout.runtime.retranslate_after_patch", test_lt_retranslate_after_patch},
     {"layout.runtime.retranslate_with_changes_waiting", test_lt_retranslate_with_changes_waiting},
     {"layout.runtime.retranslate_during_layout", test_lt_retranslate_during_layout},

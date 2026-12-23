@@ -1427,6 +1427,7 @@ static LnvResult apply_onetime_binding_(LnvLayoutInstance *inst, LnvLayoutInstNo
                 out_applied->text_hash = hash;
             }
             if (r != LNV_ERR_INVALID_ARGUMENT || val.type != LNV_VALUE_STRING) return r;
+            if (inst->retranslating) return r; /* it keeps its text, as with a one-way binding */
             err_msg = LNV_LAYOUT_NOT_SETTABLE_MSG_;
         }
     }

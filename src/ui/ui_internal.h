@@ -696,7 +696,7 @@ struct LnvUi {
     /* Data bindings (RFC-0011 §9) */
     LnvHandleTable bindings;     /* payload: LnvUiBindEntry_, tag: LNV_HANDLE_TAG_UI_BINDING_ */
     LnvVec dirty_bindings;       /* LnvSubscription */
-    bool bind_overflow;          /* a dirty binding could not be queued or applied (OOM): the next flush pulls all */
+    bool bind_overflow;          /* a dirty binding could not be queued (OOM): the next flush pulls all */
     LnvNode binding_apply_node; /* property a binding is writing right now; only its own echo is not written back */
     LnvPropId binding_apply_prop;
 

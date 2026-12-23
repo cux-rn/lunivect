@@ -989,9 +989,9 @@ static void lnv_wcb_destroy_tf_(LnvUi *ui, LnvNode combo_node, LnvUiComboBoxStat
     st->user_navigated_highlight = false;
 }
 
-/* Takes the text of the property over, and selects the item that has it. The input field is not touched.
- * LNV_ERR_STALE_HANDLE: a handler has destroyed the node. */
-static LnvResult lnv_wcb_take_text_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ **io_st)
+/* Takes the text of the property over, and selects the item that has it. Without such an item nothing is selected any more,
+ * if `deselect`. The input field is not touched. LNV_ERR_STALE_HANDLE: a handler has destroyed the node. */
+static LnvResult lnv_wcb_take_text_(LnvUi *ui, LnvNode node, bool deselect, LnvUiComboBoxState_ **io_st)
 {
     LnvUiComboBoxState_ *st = *io_st;
     size_t len = 0u;
@@ -1000,10 +1000,11 @@ static LnvResult lnv_wcb_take_text_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_
     if (!lnv_wcb_store_buf_(ui->alloc, &st->editable_text, &st->editable_text_len, &st->editable_text_cap, txt, len)) {
         return len > LNV_WCB_MAX_ITEM_BYTES ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
     }
+    st->user_edited_text = false;
     match = lnv_wcb_find_exact_match_(ui, st, txt, len);
+    if (match < 0 && !deselect) return LNV_OK;
     st->selected_index = match;
     st->highlighted_index = match;
-    st->user_edited_text = false;
     st->internal_prop_write = true;
     (void)lnv_node_set_int(ui, node, LNV_PROP_SELECTED_INDEX, match);
     if (lnv_wcb_resolve_(ui, node, io_st, NULL) != LNV_OK) return LNV_ERR_STALE_HANDLE;
@@ -1085,8 +1086,9 @@ static LnvResult lnv_wcb_sync_mode_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_
                                          &st->editable_text_cap, stxt, slen);
                 lnv_strbuf_destroy(&sb);
             } else if (lnv_wcb_is_editable_(ui, cn) && st->editable_text_len == 0u) {
-                /* `text` was set before `editable`; a layout always does so if it is bound. */
-                r = lnv_wcb_take_text_(ui, node, &st);
+                /* `text` was set before `editable`; a layout always does so if it is bound. The items may come later still:
+                 * that none has the text is no reason to forget selectedIndex, which can have a binding to a model. */
+                r = lnv_wcb_take_text_(ui, node, false, &st);
                 if (r == LNV_ERR_STALE_HANDLE) return r;
                 cn = lnv_ui_get_node_(ui, node);
                 if (st->tf_node.id == 0u) return LNV_OK; /* a handler has made it read-only again */
@@ -2243,7 +2245,7 @@ static void lnv_wcb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         lnv_wcb_sync_tf_padding_(self->ui, n, st);
     } else if (prop == LNV_PROP_TEXT) {
         if (lnv_wcb_is_editable_(self->ui, n)) {
-            const LnvResult r = lnv_wcb_take_text_(self->ui, self->node, &st);
+            const LnvResult r = lnv_wcb_take_text_(self->ui, self->node, true, &st);
             if (r == LNV_ERR_STALE_HANDLE) return;
             if (r != LNV_OK) {
                 self->ui->prop_refused = r;
