@@ -935,6 +935,7 @@ static bool mp_video_gives_up_(void *user)
 #if defined(LNV_HAS_AUDIO)
 static uint64_t mp_audio_ns_to_frame_(const LnvMediaPlayer *p, int64_t ns)
 {
+    if (ns <= 0) return 0u; /* a negative number has no value as an unsigned one */
     return (uint64_t)(((double)ns * (double)p->audio_spec.sample_rate) / 1e9 + 0.5);
 }
 

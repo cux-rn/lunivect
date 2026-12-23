@@ -52,6 +52,16 @@ LNV_INLINE LnvMediaLimits lnv_media_resolve_limits_(const LnvMediaLimits *in)
     return out;
 }
 
+/* The times in a damaged file go no further than this (73 years), so that they can be added and subtracted. */
+#define LNV_MEDIA_TIME_LIMIT_NS (INT64_MAX / 4)
+
+/* A time that the system gives in units of `unit` ns. Below 0 there is none (often: not known), which gives 0. */
+LNV_INLINE int64_t lnv_media_time_ns_(int64_t t, int64_t unit)
+{
+    if (t <= 0) return 0;
+    return t < LNV_MEDIA_TIME_LIMIT_NS / unit ? t * unit : LNV_MEDIA_TIME_LIMIT_NS;
+}
+
 /* Exact floor(a * b / d) without 64-bit overflow; returns false if d == 0 or quotient > UINT64_MAX (KI-136). */
 LNV_INLINE bool lnv_media_mul_div_u64_(uint64_t a, uint64_t b, uint64_t d, uint64_t *out)
 {

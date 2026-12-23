@@ -60,6 +60,7 @@ struct LnvLinuxDBus_ {
     /* Worker-only list of non-reply messages received during lnv_linux_dbus_call_. */
     LnvDBusMsgNode_ *pending_head;
     LnvDBusMsgNode_ *pending_tail;
+    uint32_t pending_count;
 };
 
 static bool lnv_dbus_load_sym_(void *lib, const char *name, void *out_fn_ptr)
@@ -121,9 +122,16 @@ static void lnv_dbus_drain_wake_pipe_(LnvLinuxDBus_ *bus)
     }
 }
 
+/* Any program on the bus can send to this one while a call waits for its answer. No client needs so many at once; what comes on top
+ * of them is dropped. */
+#define LNV_DBUS_MAX_PENDING_ 1024u
+
 static void lnv_dbus_push_pending_msg_(LnvLinuxDBus_ *bus, LnvDBusMessage_ *msg)
 {
-    LnvDBusMsgNode_ *n = (LnvDBusMsgNode_ *)malloc(sizeof(*n));
+    LnvDBusMsgNode_ *n = NULL;
+    if (bus->pending_count < LNV_DBUS_MAX_PENDING_) {
+        n = (LnvDBusMsgNode_ *)lnv_alloc(bus->allocator, sizeof(*n), LNV_ALIGNOF(LnvDBusMsgNode_));
+    }
     if (n == NULL) {
         bus->api.msg_unref(msg);
         return;
@@ -133,6 +141,7 @@ static void lnv_dbus_push_pending_msg_(LnvLinuxDBus_ *bus, LnvDBusMessage_ *msg)
     if (bus->pending_tail != NULL) bus->pending_tail->next = n;
     else bus->pending_head = n;
     bus->pending_tail = n;
+    bus->pending_count++;
 }
 
 static LnvDBusMessage_ *lnv_dbus_pop_pending_msg_(LnvLinuxDBus_ *bus)
@@ -142,8 +151,9 @@ static LnvDBusMessage_ *lnv_dbus_pop_pending_msg_(LnvLinuxDBus_ *bus)
     if (n == NULL) return NULL;
     bus->pending_head = n->next;
     if (bus->pending_head == NULL) bus->pending_tail = NULL;
+    bus->pending_count--;
     m = n->msg;
-    free(n);
+    lnv_free(bus->allocator, n, sizeof(*n), LNV_ALIGNOF(LnvDBusMsgNode_));
     return m;
 }
 

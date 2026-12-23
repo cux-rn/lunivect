@@ -47,6 +47,30 @@ static void test_strbuf(void)
     lnv_strbuf_destroy(&b);
 }
 
+/* [KI-381] What is added may be the text itself, also when it has to move for it. */
+static void test_strbuf_adds_its_own_text(void)
+{
+    LnvStrBuf b;
+    int i;
+    lnv_strbuf_init(&b, NULL);
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&b, "abcdefghij"));
+    for (i = 0; i < 6; ++i) LNV_CHECK_OK(lnv_strbuf_append(&b, lnv_strbuf_view(&b)));
+    LNV_CHECK_EQ_U64(b.len, 640);
+    LNV_CHECK_OK(lnv_strbuf_append(&b, lnv_str_slice(lnv_strbuf_view(&b), 635, 640)));
+    LNV_CHECK_OK(lnv_strbuf_append(&b, LNV_STR("01234")));
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&b, lnv_strbuf_cstr(&b)));
+    LNV_REQUIRE(b.len == 1300u && strlen(lnv_strbuf_cstr(&b)) == 1300u);
+    for (i = 0; i < 1300; ++i) {
+        const int k = i % 650;
+        const char want = k < 640 ? (char)('a' + k % 10) : (k < 645 ? (char)('f' + k - 640) : (char)('0' + k - 645));
+        if (b.data[i] != want) {
+            LNV_CHECK_EQ_INT(b.data[i], want);
+            break;
+        }
+    }
+    lnv_strbuf_destroy(&b);
+}
+
 typedef struct DecodeCase {
     const char *bytes;
     size_t len;
@@ -669,6 +693,7 @@ static void test_json_internal(void)
 LNV_TEST_SUITE(text) = {
     {"text.str_views", test_str_views},
     {"text.strbuf", test_strbuf},
+    {"text.strbuf_adds_its_own_text", test_strbuf_adds_its_own_text},
     {"text.utf8_decode_cases", test_utf8_decode_cases},
     {"text.utf8_roundtrip_all_scalars", test_utf8_roundtrip_all_scalars},
     {"text.utf8_sanitize_count", test_utf8_sanitize_count},

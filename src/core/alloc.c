@@ -175,23 +175,27 @@ static void lnv_tracking_free_(void *user, void *ptr, size_t size, size_t align)
     unsigned char *block;
     size_t total, block_align;
 
+    const char *wrong = NULL;
+
     if (ptr == NULL) return;
     h = lnv_tracking_header_(ptr);
-    if (h->magic != LNV_TRACKING_MAGIC) {
-        LNV_PANIC(h->magic == LNV_TRACKING_DEAD ? "tracking allocator: double free"
-                                                : "tracking allocator: pointer not owned by this allocator");
-    }
-    if (h->size != size || h->align != align) {
-        LNV_PANIC("tracking allocator: free size/alignment does not match the allocation");
-    }
+    /* The check and the mark belong together, so that of two threads that free the same block one is told. The message comes after
+     * the lock: a panic handler may ask this allocator for its report. */
     lnv_tracking_lock_(t);
+    if (h->magic == LNV_TRACKING_DEAD) wrong = "tracking allocator: double free";
+    else if (h->magic != LNV_TRACKING_MAGIC) wrong = "tracking allocator: pointer not owned by this allocator";
+    else if (h->size != size || h->align != align) wrong = "tracking allocator: free size/alignment does not match the allocation";
+    if (wrong != NULL) {
+        lnv_tracking_unlock_(t);
+        LNV_PANIC(wrong);
+    }
+    h->magic = LNV_TRACKING_DEAD;
     if (h->prev != NULL) h->prev->next = h->next; else t->head_ = h->next;
     if (h->next != NULL) h->next->prev = h->prev;
     t->stats_.live_bytes -= h->size;
     t->stats_.live_count--;
     lnv_tracking_unlock_(t);
 
-    h->magic = LNV_TRACKING_DEAD;
     block = (unsigned char *)ptr - h->offset;
     total = h->size + h->offset;
     block_align = h->align > LNV_ALIGNOF(LnvTrackingHeader_) ? h->align : LNV_ALIGNOF(LnvTrackingHeader_);

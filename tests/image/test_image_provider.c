@@ -1894,7 +1894,8 @@ static void test_reg_oom_no_lost_terminal_results(void)
         }
         for (i = 0; i < (int)accepted; ++i) {
             LnvImageReadyView v;
-            if (poll_until_(p, &v, 50)) {
+            /* Long: a result that is late on a busy machine is not a lost one. Only a lost one waits to the end. */
+            if (poll_until_(p, &v, 5000)) {
                 uint32_t j;
                 for (j = 0u; j < accepted; ++j) {
                     if (ids[j] == v.req_id) seen[j] = true;

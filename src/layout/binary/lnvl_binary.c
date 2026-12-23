@@ -596,9 +596,10 @@ LnvResult lnvl_binary_encode(const LnvlSemaDoc *doc, bool strip_debug,
         bb_free_(&secs[i].buf);
     }
 
-    if (file.oom) {
+    if (file.oom || file.too_large) {
+        const LnvResult er = file.oom ? LNV_ERR_OUT_OF_MEMORY : LNV_ERR_LIMIT_EXCEEDED;
         bb_free_(&file);
-        return LNV_ERR_OUT_OF_MEMORY;
+        return er;
     }
 
     /* Patch CRC32C over entire file with bytes [24..28) zeroed */

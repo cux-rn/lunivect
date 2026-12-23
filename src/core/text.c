@@ -110,11 +110,14 @@ LnvResult lnv_strbuf_reserve(LnvStrBuf *b, size_t len)
 
 LnvResult lnv_strbuf_append(LnvStrBuf *b, LnvStr s)
 {
+    const uintptr_t first = (uintptr_t)b->data, at = (uintptr_t)s.ptr;
+    const bool own = b->data != NULL && at >= first && at - first < b->len; /* the text moves when it grows */
     size_t new_len;
     LnvResult r;
     if (lnv_add_overflow_size(b->len, s.len, &new_len)) return LNV_ERR_OVERFLOW;
     r = lnv_strbuf_reserve(b, new_len);
     if (r != LNV_OK) return r;
+    if (own) s.ptr = b->data + (at - first);
     if (s.len != 0) memcpy(b->data + b->len, s.ptr, s.len);
     b->len = new_len;
     b->data[b->len] = '\0';
