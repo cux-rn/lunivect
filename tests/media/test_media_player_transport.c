@@ -5896,10 +5896,12 @@ static void test_queue_that_nobody_watches(void)
         d.no_output = k == 0; /* else the rate is too high for sound */
         LNV_REQUIRE(tq_open_(&q, &d));
         tq_add_(&q, 1u, 48000u, 48000u * 20u, false);
+        tq_add_(&q, 2u, 48000u, 4800u, false);
         if (k == 1) LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 3.0f));
         LNV_CHECK_OK(tq_queue_(&q, 1u));
         LNV_CHECK_OK(lnv_media_player_play(q.g.player));
         lnv_sleep_ns(400000000ULL);
+        LNV_CHECK_OK(tq_queue_(&q, 2u)); /* there is room for another one, and only the owner may find that out */
         pos = tp_pos_(&q.g);
         LNV_CHECK_EQ_U64(pos.item_id, 1u);
         LNV_CHECK(pos.content_ns >= (k == 0 ? TP_MS(200) : TP_MS(1000)));
@@ -6146,6 +6148,81 @@ static void test_loop_range_up_to_the_next(void)
         tq_check_handover_(&q);
         tq_close_(&q);
     }
+}
+
+/* The decoder keeps giving the samples of the file when a mixer takes over from a BITPERFECT output. The player makes floats
+ * of them, and loses nothing. */
+static void test_integers_on_a_mixer(void)
+{
+    static const uint32_t k_bits[4] = { 8u, 16u, 24u, 24u };
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 4; ++k) {
+        const LnvAudioFormat fmt = k < 2 ? LNV_AUDIO_FMT_S16 : k == 2 ? LNV_AUDIO_FMT_S24_PACKED : LNV_AUDIO_FMT_S32;
+        const uint32_t samples = 9600u;
+        uint8_t *want = (uint8_t *)malloc((size_t)samples * 4u);
+        uint32_t i, wrong = 0u;
+        TpDesc_ d = {0};
+        d.frames = 24000u;
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        d.bitperfect = true;
+        d.out_format = fmt;
+        d.noise_bits = k_bits[k];
+        LNV_REQUIRE(want != NULL && tq_open_(&q, &d));
+        tp_change_output_(&q.g, tp_standard_(&q.g, 0));
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+        tq_run_(&q, 200);
+        tp_as_integers_(want, q.g.wav + 44u, samples, k_bits[k], LNV_AUDIO_FMT_S32);
+        for (i = 0u; i < samples; ++i) {
+            int32_t v;
+            memcpy(&v, want + (size_t)i * 4u, 4u);
+            if (fabsf(q.heard[i] - (float)v / 2147483648.0f) > 1e-6f) wrong++;
+        }
+        LNV_CHECK_EQ_INT(wrong, 0);
+        free(want);
+        tq_close_(&q);
+    }
+}
+
+/* The rate is too high for sound, the sound has to begin anew, and when the worker gets to that the next item should have
+ * begun. Nobody has looked since. The worker leaves that to the owner, who uses the current item without a lock: only TSan
+ * would see it if it did not. */
+static void test_restart_behind_the_seam(void)
+{
+    static TqRig_ q;
+    const TqPart_ want[1] = { { 1u, -1, 48000 * 4, 0.0f } };
+    TpDesc_ d = {0};
+    LnvMediaPosition pos;
+    int64_t at_ns, first;
+    uint32_t at;
+    int i;
+    d.frames = 48000u;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 48000u, 48000u * 4u, false);
+    lnv_atomic_store_u32(&q.mem[1].hold_at, 44u + 4u * 4096u, LNV_ORDER_RELEASE); /* its beginning is in the stream */
+    LNV_CHECK_OK(tq_queue_(&q, 1u));
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    tq_run_(&q, 800);
+    for (i = 0; i < 3000 && lnv_atomic_load_u32(&q.mem[1].held, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&q.mem[1].held, LNV_ORDER_ACQUIRE), 1);
+    LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 4.0f));
+    tp_change_output_(&q.g, tp_standard_(&q.g, 0));
+    lnv_sleep_ns(150000000ULL); /* 600 ms of the items */
+    lnv_atomic_store_u32(&q.mem[1].hold_at, 0u, LNV_ORDER_RELEASE);
+    lnv_sleep_ns(50000000ULL);
+    LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0)); /* the first call since then; the new stream waited for it */
+    for (i = 0; i < 3000 && tp_pos_(&q.g).item_id == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    pos = tp_pos_(&q.g);
+    LNV_CHECK_EQ_U64(pos.item_id, 1u);
+    LNV_CHECK(pos.content_ns >= TP_MS(599)); /* 800 ms + 4 * 200 ms - 1000 ms */
+    LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.0f));
+    at_ns = tp_pos_(&q.g).content_ns;
+    at = q.count;
+    tq_run_(&q, 4000);
+    first = tq_check_(&q, tq_sync_(&q, at), want, 1u, true);
+    LNV_CHECK(first >= at_ns * 48 / 1000000 - 48 && first <= at_ns * 48 / 1000000 + 960);
+    tq_check_handover_(&q);
+    tq_close_(&q);
 }
 
 /* Real callback threads, the worker, the thread that opens the next item, and an owner who cannot decide. For the
@@ -6709,6 +6786,8 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.queue_and_bitperfect_before_it_is_open", test_queue_and_bitperfect_before_it_is_open},
     {"media.player.queue_while_paused_at_the_end", test_queue_while_paused_at_the_end},
     {"media.player.loop_range_up_to_the_next", test_loop_range_up_to_the_next},
+    {"media.player.integers_on_a_mixer", test_integers_on_a_mixer},
+    {"media.player.restart_behind_the_seam", test_restart_behind_the_seam},
     {"media.player.queue_that_nobody_watches", test_queue_that_nobody_watches},
     {"media.player.loop_range_belongs_to_its_item", test_loop_range_belongs_to_its_item},
     {"media.player.queue_over_and_over", test_queue_over_and_over},
