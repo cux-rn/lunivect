@@ -19,7 +19,10 @@
 #include "lunivect/core/time.h"
 
 #include <CoreFoundation/CoreFoundation.h>
+/* An old header in there declares a global variable `pi`, which local ones of the single-file build would shadow. */
+#define pi lnv_fsw_carbon_pi_
 #include <CoreServices/CoreServices.h>
+#undef pi
 
 #include <errno.h>
 #include <limits.h>
