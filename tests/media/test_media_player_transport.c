@@ -3524,6 +3524,7 @@ typedef struct TqRig_ {
     float          *heard;    /* two samples for each frame */
     uint32_t        count;    /* of the frames */
     bool            hungry;   /* the player cannot fill the stream now */
+    uint64_t        last;     /* if not 0: the stream gets so many frames and no more, but its end is not marked */
 } TqRig_;
 
 typedef struct TqPart_ {
@@ -3629,6 +3630,7 @@ static void tq_settle_(TqRig_ *q)
             if (q->g.out->streams[k].occupied && s != NULL) rt = s;
         }
         if (rt == NULL || lnv_atomic_load_u64(&rt->eos_write_pos, LNV_ORDER_ACQUIRE) != UINT64_MAX) return;
+        if (q->last != 0u && lnv_atomic_load_u64(&rt->write_pos, LNV_ORDER_ACQUIRE) >= q->last) return;
         if (lnv_audio_stream_writable_frames(q->g.out, st) < rt->ring_cap_frames / 2u) return;
         lnv_sleep_ns(500000ULL);
     }
@@ -4950,9 +4952,9 @@ static void test_queue_with_errors(void)
         if (k < 4) {
             tq_run_(&q, 200);
             for (; !q.g.manual && q.count < 24000u && q.g.ev[LNV_MEDIA_EVENT_ITEM_RELEASED] == 0u;) tq_run_(&q, 10);
+            tq_wait_released_(&q, 1u); /* the rendering here can be faster than the thread that reads */
             lost = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_FAILED, 1u);
             LNV_CHECK(lost != NULL && lost->error != LNV_OK);
-            tq_wait_released_(&q, 1u);
             LNV_CHECK(tq_event_(&q, LNV_MEDIA_EVENT_ITEM_RELEASED, 1u) > lost);
             LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_PLAYING);
             LNV_CHECK_OK(tq_queue_(&q, 2u));
@@ -4963,10 +4965,12 @@ static void test_queue_with_errors(void)
         } else {
             LnvMediaPlayerEvent ev;
             uint64_t about = 99u;
+            int i;
             if (q.g.manual) tq_run_(&q, 50);
             else lnv_sleep_ns(50000000ULL);
             (void)tp_pos_(&q.g);
             q.mem[1].fail_in = 2u;
+            q.last = 48000u; /* the next item has begun there, and it is broken */
             while (q.count < 47520u) tq_render_(&q, 480u);
             LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_PLAYING);
             if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
@@ -4974,8 +4978,11 @@ static void test_queue_with_errors(void)
             memcpy(q.heard + (size_t)q.count * 2u, q.g.block, sizeof(float) * 960u);
             q.count += 480u;
             LNV_CHECK_OK(lnv_audio_output_render_offline(q.g.out, q.g.block, 480u));
-            while (lnv_media_player_poll_event(q.g.player, &ev)) {
-                if (ev.type == LNV_MEDIA_EVENT_ERROR) about = ev.item_id;
+            for (i = 0; i < 3000 && about == 99u; ++i) { /* the thread that reads may only find it out now */
+                while (lnv_media_player_poll_event(q.g.player, &ev)) {
+                    if (ev.type == LNV_MEDIA_EVENT_ERROR) about = ev.item_id;
+                }
+                if (about == 99u) lnv_sleep_ns(1000000ULL);
             }
             LNV_CHECK_EQ_U64(about, 1u);
             LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_ERROR);
