@@ -239,8 +239,8 @@ int64_t lnv_mr_read_(LnvMediaReader_ *r, void *out_buf, size_t bytes);
 bool    lnv_mr_read_exact_(LnvMediaReader_ *r, void *out_buf, size_t bytes);
 /* Read from a position, for decoders: any number of threads may do so at a time. The two above share one position and
  * are for one thread, when a source is opened. A stream that cannot seek ignores `offset` and goes on where it is.
- * Less than `bytes` only at the end or before an error, which the next call reports: the decoders of the systems take
- * less for the end of the file. */
+ * Less than `bytes` only at the end, because the decoders of the systems take it for that. An error gives -1, also after
+ * a part of the bytes; only a stream that cannot seek returns that part first. */
 int64_t lnv_mr_read_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes);
 bool    lnv_mr_read_exact_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes);
 #if defined(_WIN32)

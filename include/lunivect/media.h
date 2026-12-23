@@ -228,7 +228,7 @@ typedef struct LnvMediaReaderFd {
  * `read` returns the number of bytes, which may be less than `bytes` anywhere, 0 at the end, or a negative number after
  * an error.
  * `cancel` (optional) must be thread-safe and idempotent; invoked from [owner-thread] during
- * `lnv_media_audio_feeder_destroy` to unblock a slow `read`.
+ * `lnv_media_audio_feeder_destroy` to unblock a slow `read`. From then on `read` must not wait any more.
  */
 typedef struct LnvMediaReader {
     uint32_t size;

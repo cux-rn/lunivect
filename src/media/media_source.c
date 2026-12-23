@@ -194,7 +194,10 @@ int64_t lnv_mr_read_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_
         done += (size_t)n;
     }
     lnv_mutex_unlock(&r->at_mutex);
-    return done > 0u || n >= 0 ? (int64_t)done : -1;
+    /* The next call would be too late for the error: there is none after what looks like the end. A stream that cannot
+     * seek could not give these bytes again. */
+    if (n < 0 && (done == 0u || r->is_seekable)) return -1;
+    return (int64_t)done;
 }
 
 bool lnv_mr_read_exact_at_(LnvMediaReader_ *r, int64_t offset, void *out_buf, size_t bytes)
