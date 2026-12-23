@@ -1,0 +1,23 @@
+/*
+ * Work on the UI that comes while nothing in it may change: lnv_ui_update does it.
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef LUNIVECT_UI_LATE_H
+#define LUNIVECT_UI_LATE_H
+
+#include "lunivect/ui.h"
+
+/* A member of whoever has the work, so there is nothing to allocate. Whoever has it calls lnv_ui_late_forget_ before it goes.
+ * `run` is called once, with callback_depth raised. */
+typedef struct LnvUiLate_ {
+    void (*run)(void *user);
+    void *user;
+    struct LnvUiLate_ *next;
+    bool waits;
+} LnvUiLate_;
+
+/* If the UI may not change now (layout, draw, a function that only reads), `late` waits for the next lnv_ui_update: true. */
+bool lnv_ui_late_if_read_only_(LnvUi *ui, LnvUiLate_ *late);
+void lnv_ui_late_forget_(LnvUi *ui, LnvUiLate_ *late);
+
+#endif /* LUNIVECT_UI_LATE_H */

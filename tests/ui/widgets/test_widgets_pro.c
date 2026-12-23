@@ -1303,7 +1303,8 @@ typedef struct CbMeddler_ {
     int fewer_at;            /* in the so many-th call there are only `fewer` rows left, and the model says so; 0 = never */
     uint32_t fewer;
     int past_end;            /* a text was asked for of a row that is not there */
-    LnvNode popup;           /* another one of the application */
+    bool chatty;             /* the model says in each call that all has changed */
+    LnvNode popup, menu, dialog, spin; /* others of the application */
 } CbMeddler_;
 
 static void cb_meddle_(CbMeddler_ *m)
@@ -1326,6 +1327,9 @@ static void cb_meddle_(CbMeddler_ *m)
     m->allowed += lnv_node_focus(ui, m->b->f.root, LNV_FOCUS_PROGRAM) != LNV_ERR_PRECONDITION;
     m->allowed += lnv_ui_update(ui) != LNV_ERR_PRECONDITION;
     if (m->popup.id != 0u) lnv_ui_close_popup(ui, m->popup);
+    if (m->spin.id != 0u) m->allowed += lnv_spin_box_set_value(ui, m->spin, 3.0) != LNV_ERR_PRECONDITION;
+    if (m->menu.id != 0u) lnv_menu_close(ui, m->menu);
+    if (m->dialog.id != 0u) lnv_dialog_close(ui, m->dialog, 0);
     lnv_node_destroy(ui, cb);
     m->allowed += !lnv_node_is_valid(ui, cb);
     m->busy = false;
@@ -1375,6 +1379,7 @@ static LnvResult cb_meddle_format_(void *user, const LnvListModel *model, uint32
     m->past_end += index >= m->count;
     cb_meddle_(m);
     if (m->fewer_at > 0 && --m->fewer_at == 0) cb_meddle_tell_(m, m->fewer, LNV_LIST_CHANGE_RESET);
+    if (m->chatty) cb_meddle_tell_(m, m->count, LNV_LIST_CHANGE_RESET);
     return lnv_strbuf_appendf(out, "row %u", (unsigned)index);
 }
 
@@ -1416,13 +1421,6 @@ static void cb_end_get_(CbBound_ *b, CbEnd_ *e)
     snprintf(e->shown, sizeof(e->shown), "%s", info.base.value_text != NULL ? info.base.value_text : "");
     e->index = lnv_node_get_int(b->f.ui, b->cb, LNV_PROP_SELECTED_INDEX);
     e->open = lnv_node_get_bool(b->f.ui, b->cb, LNV_PROP_OPEN);
-}
-
-static void cb_popup_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
-{
-    LNV_UNUSED(ui);
-    LNV_UNUSED(ev);
-    ++*(int *)user;
 }
 
 static void cb_do_(CbBound_ *b, CbMeddler_ *m, int what)
@@ -1482,23 +1480,44 @@ static void test_pro_combo_box_formatter_only_reads(void)
             }
         }
     }
-    {
+    for (what = 0; what < 3; ++what) {      /* another popup, a menu, a dialog: none of them is closed */
         CbMeddler_ m;
-        LnvPopupDesc pd = lnv_popup_desc_default();
-        int closed = 0;
+        LnvNode other = {0u};
         LNV_REQUIRE(cb_meddle_open_(&m, &b, 0));
-        LNV_CHECK_OK(lnv_node_create(b.f.ui, LNV_WIDGET_PANEL, &m.popup));
-        LNV_CHECK_OK(lnv_node_on(b.f.ui, m.popup, LNV_UI_EVENT_POPUP_CLOSED, LNV_ROUTING_DIRECT, cb_popup_closed_, &closed, NULL));
-        pd.content = m.popup;
-        pd.anchor = b.cb;
-        LNV_CHECK_OK(lnv_ui_open_popup(b.f.ui, &pd));
+        if (what == 1) {
+            LNV_CHECK_OK(lnv_ui_register_widget_menu(b.f.ui));
+            LNV_CHECK_OK(lnv_ui_register_widget_menu_item(b.f.ui));
+        }
+        if (what == 2) LNV_CHECK_OK(lnv_ui_register_widget_dialog(b.f.ui));
+        LNV_CHECK_OK(lnv_node_create(b.f.ui, what == 0 ? LNV_WIDGET_PANEL : what == 1 ? LNV_WIDGET_MENU : LNV_WIDGET_DIALOG, &other));
+        if (what == 0) {
+            LnvPopupDesc pd = lnv_popup_desc_default();
+            pd.content = other;
+            pd.anchor = b.cb;
+            LNV_CHECK_OK(lnv_ui_open_popup(b.f.ui, &pd));
+            m.popup = other;
+            LNV_CHECK_OK(lnv_node_create(b.f.ui, LNV_WIDGET_SPIN_BOX, &m.spin));
+        } else if (what == 1) {
+            LnvNode item = {0u};
+            LNV_CHECK_OK(lnv_node_create(b.f.ui, LNV_WIDGET_MENU_ITEM, &item));
+            LNV_CHECK_OK(lnv_node_append(b.f.ui, other, item));
+            LNV_CHECK_OK(lnv_menu_open_context(b.f.ui, other, b.cb, lnv_vec2(10.0f, 10.0f)));
+            m.menu = other;
+        } else {
+            LNV_CHECK_OK(lnv_dialog_open(b.f.ui, other, b.cb));
+            m.dialog = other;
+        }
         cb_bound_step_(&b);
+        LNV_CHECK(lnv_uipop_is_open_(b.f.ui, other));
         m.on = true;
         LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 1));
-        LNV_CHECK(m.calls > 0 && m.allowed == 0 && closed == 0);
+        LNV_CHECK(m.calls > 0 && m.allowed == 0);
+        LNV_CHECK(lnv_uipop_is_open_(b.f.ui, other));
         m.on = false;
-        lnv_ui_close_popup(b.f.ui, m.popup);
-        LNV_CHECK_EQ_INT(closed, 1);
+        if (what == 0) lnv_ui_close_popup(b.f.ui, other);
+        else if (what == 1) lnv_menu_close(b.f.ui, other);
+        else lnv_dialog_close(b.f.ui, other, 0);
+        LNV_CHECK(!lnv_uipop_is_open_(b.f.ui, other));
         LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, NULL, NULL, NULL));
         cb_bound_close_(&b);
     }
@@ -1554,6 +1573,33 @@ static void test_pro_combo_box_fewer_rows_in_the_formatter(void)
         }
     }
     LNV_CHECK(late > 20);
+    for (what = 0; what < 4; ++what) {      /* the change waits for a box that has other items, or none, or is gone by then */
+        CbMeddler_ m;
+        LNV_REQUIRE(cb_meddle_open_(&m, &b, 0));
+        m.fewer = 2u;
+        m.fewer_at = 1;
+        LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 3));
+        LNV_CHECK_EQ_INT(m.fewer_at, 0);
+        if (what == 0 || what == 2) LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, NULL, NULL, NULL));
+        if (what == 1) LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, NULL, 0u));
+        if (what >= 2) lnv_node_destroy(b.f.ui, b.cb);
+        cb_bound_step_(&b);
+        LNV_CHECK(m.on_change == NULL);
+        cb_bound_close_(&b);
+    }
+    {                                       /* a model that never stops: the box looks once in each update */
+        CbMeddler_ m;
+        LNV_REQUIRE(cb_meddle_open_(&m, &b, 0));
+        m.chatty = true;
+        LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 3));
+        cb_bound_step_(&b);
+        cb_bound_step_(&b);
+        m.chatty = false;
+        cb_bound_step_(&b);
+        LNV_CHECK_EQ_INT(lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX), 3);
+        LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, NULL, NULL, NULL));
+        cb_bound_close_(&b);
+    }
 }
 
 /* Return without memory: the text that the user has typed is confirmed, or it is still there. It is never lost. */

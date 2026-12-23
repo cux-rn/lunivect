@@ -131,7 +131,7 @@
   LNV_API LnvResult lnv_combo_box_set_open(LnvUi *ui, LnvNode node, bool open);
   ```
   *(注：`set_model` 与 `set_items` 互斥覆盖，调用其一时自动解绑并清理先前数据源。)*
-  *(注，2026-12-24：`format_item` 和模型的 `count` 只读。它们运行期间，凡是会改动界面的函数都返回 `LNV_ERR_PRECONDITION`，与布局、绘制期间相同；模型可以在其中通知行变化，控件在下一次 `lnv_ui_update` 处理。见 `docs/decisions/2026-12-24-formatters-only-read.md`。)*
+  *(注，2026-12-24：`format_item` 和模型的 `count` 只读。它们运行期间不能改动节点和属性（返回 `LNV_ERR_PRECONDITION`），与布局、绘制期间相同；模型可以在其中变化，界面在下一次 `lnv_ui_update` 跟上。见 `docs/decisions/2026-12-24-formatters-only-read.md`。)*
 - **键盘与无障碍**：关闭态 `Space`/`Enter`/`Alt+Down` 展开；展开态上下箭头/Home/End/PageUp/PageDown 导航，`Esc` 关闭并恢复原值；展开时向 `UIA` 上报 `ExpandCollapseState_Expanded` 与活动子项焦点。只读模式下输入字符经 `KEY_DOWN` 跳到第一个前缀匹配项，不请求系统文字输入；`editable`/`filterable` 模式内部挂载 `TextField` 子节点，详见 §11。
 
 ### 2.3 `Toast`（`T5-UI-05`）

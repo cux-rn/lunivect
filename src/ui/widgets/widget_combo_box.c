@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "widget_text_edit_common.h"
+#include "../ui_late.h"
 #include "lunivect/ui_pro.h"
 
 #include <math.h>
@@ -52,8 +53,8 @@ struct LnvUiComboBoxState_ {
     LnvResult (*format_item)(void *user, const LnvListModel *model, uint32_t index, LnvStrBuf *out);
     void *format_user;
     uint64_t model_sub_token;
-    LnvUi *ui;       /* for lnv_wcb_total_count_ and the texts */
-    bool rows_late;  /* the model has changed inside format_item: lnv_w_combo_box_flush_models_ looks at it */
+    LnvUi *ui;            /* for lnv_wcb_total_count_ and the texts */
+    LnvUiLate_ rows_late; /* the model has changed inside format_item, or while the box was drawn */
 
     int32_t selected_index;
     int32_t highlighted_index;
@@ -433,7 +434,6 @@ static void lnv_wcb_clear_model_(LnvUiComboBoxState_ *st)
         st->format_item = NULL;
         st->format_user = NULL;
         st->model_sub_token = 0u;
-        st->rows_late = false;
     }
 }
 
@@ -1969,35 +1969,16 @@ static void lnv_wcb_on_model_changed_(void *user, const LnvListChange *change)
     LnvUi *ui = ctx != NULL ? ctx->ui : NULL;
     LnvUiComboBoxState_ *st = NULL;
     if (ui == NULL || lnv_wcb_resolve_(ui, ctx->combo_node, &st, NULL) != LNV_OK) return;
-    if (lnv_ui_is_read_only_(ui)) {
-        st->rows_late = true;
-        ui->combo_rows_late = true;
-        return;
-    }
+    if (lnv_ui_late_if_read_only_(ui, &st->rows_late)) return;
     ui->callback_depth++; /* a handler can have the box destroyed: its state stays until this is over */
     lnv_wcb_model_changed_(user, change);
     ui->callback_depth--;
     lnv_ui_flush_deferred_destroys_(ui);
 }
 
-/* The changes that came while the boxes could not look at them. */
-void lnv_w_combo_box_flush_models_(LnvUi *ui)
+static void lnv_wcb_rows_late_(void *user)
 {
-    uint32_t cursor = 0u;
-    uint64_t raw = 0u;
-    void *payload = NULL;
-    if (!ui->combo_rows_late) return;
-    ui->combo_rows_late = false;
-    ui->callback_depth++; /* nothing goes from the table in here */
-    while (lnv_handle_table_next(&ui->nodes, &cursor, &raw, &payload)) {
-        const LnvUiNode_ *n = (const LnvUiNode_ *)payload;
-        LnvUiComboBoxState_ *st = (LnvUiComboBoxState_ *)n->widget_state;
-        if (n->widget_id != LNV_WIDGET_COMBO_BOX || st == NULL || !st->rows_late) continue;
-        st->rows_late = false;
-        lnv_wcb_model_changed_(&st->model_ctx, NULL);
-    }
-    ui->callback_depth--;
-    lnv_ui_flush_deferred_destroys_(ui);
+    lnv_wcb_model_changed_(&((LnvUiComboBoxState_ *)user)->model_ctx, NULL);
 }
 
 /* ==== Widget Callbacks ======================================================================= */
@@ -2008,6 +1989,8 @@ static LnvResult lnv_wcb_init_(const LnvWidgetSelf *self)
     if (st == NULL) return LNV_ERR_STALE_HANDLE;
     memset(st, 0, sizeof(*st));
     st->ui = self->ui;
+    st->rows_late.run = lnv_wcb_rows_late_;
+    st->rows_late.user = st;
     st->selected_index = -1;
     st->highlighted_index = -1;
     st->filter_model.base.vtbl = &k_wcb_filter_model_vtbl_;
@@ -2020,6 +2003,7 @@ static void lnv_wcb_fini_(const LnvWidgetSelf *self)
 {
     LnvUiComboBoxState_ *st = (LnvUiComboBoxState_ *)self->state;
     if (st == NULL) return;
+    lnv_ui_late_forget_(self->ui, &st->rows_late);
     lnv_wcb_destroy_popup_nodes_(self->ui, st);
     lnv_wcb_destroy_tf_(self->ui, self->node, st);
     lnv_vec_destroy(&st->row_ctxs);

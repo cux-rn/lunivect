@@ -270,7 +270,9 @@ LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc,
  * UI subtree (NULL is a no-op). Must be called before `lnv_ui_destroy(ui)`.
  * If called re-entrantly from one of `inst`'s own callbacks (e.g. `resolve_tr`, `on_eval_error`,
  * or a `LnvModel` callback) or while a tree mutation on `inst` is in progress, destruction is
- * deferred until the outermost callback/mutation returns; while destruction is pending,
+ * deferred until the outermost callback/mutation returns. During layout and draw, and in a function
+ * that formats an item, it is deferred until the next `lnv_ui_update` (or `lnv_ui_destroy`); the
+ * models have to be there until then. While destruction is pending,
  * `lnv_layout_instance_set_model` and `lnv_layout_apply_patch` return `LNV_ERR_PRECONDITION` and
  * `lnv_layout_instance_root` returns `{0}`.
  * @return None.

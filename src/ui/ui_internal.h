@@ -586,7 +586,8 @@ struct LnvUi {
     bool in_update;
     bool in_draw;
     uint32_t read_only_depth;    /* lnv_ui_begin_read_only_ */
-    bool combo_rows_late;        /* a ComboBox has `rows_late` (widget_combo_box.c) */
+    struct LnvUiLate_ *late;     /* what lnv_ui_update has to do (ui_late.h); the newest is the first */
+    struct LnvUiLate_ *late_now; /* what it is doing, in the order in which it came */
     /* Re-entrancy rules (RFC-0011 §2; T5-QA-01). User and widget code may call back into the UI and destroy
        nodes, cancel bindings, or grow internal arrays. Therefore:
        1. Every call into user or widget code runs with callback_depth raised. While it is > 0, lnv_node_destroy
@@ -1224,7 +1225,6 @@ void lnv_wm_canvas_on_node_destroy_(LnvUi *ui, LnvNode handle);
 
 /* widgets/widget_list_view.c (RFC-0014 §3) */
 void lnv_w_list_view_flush_models_(LnvUi *ui);
-void lnv_w_combo_box_flush_models_(LnvUi *ui);
 void lnv_w_split_view_flush_resize_(LnvUi *ui);
 bool lnv_w_list_view_needs_frame_(const LnvUi *ui);
 bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_node, LnvNode row_node,

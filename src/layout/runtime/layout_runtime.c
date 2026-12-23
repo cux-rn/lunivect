@@ -179,6 +179,7 @@ struct LnvLayoutInstance {
     bool                  destroy_pending;
     bool                  retranslating;    /* inside lnv_layout_instance_retranslate */
     bool                  retranslate_oom;
+    LnvUiLate_            late;             /* a `when`, a Repeat or the end of the instance waits: nothing in the UI may change now */
 };
 
 typedef struct InstScope_ {
@@ -940,6 +941,7 @@ static void sync_queue_drain_(LnvLayoutInstance *inst)
             continue;
         }
         if (inst->sync_head != NULL) {
+            if (lnv_ui_late_if_read_only_(inst->ui, &inst->late)) break; /* the model was changed where the UI only reads */
             if (steps >= LNVL_STRUCT_SYNC_MAX_STEPS) {
                 if (!warned_cap) {
                     const char *doc_name = (inst->doc != NULL && inst->doc->source_name != NULL &&
@@ -973,6 +975,22 @@ static void sync_queue_drain_(LnvLayoutInstance *inst)
                 }
             }
         }
+    }
+}
+
+static void inst_run_late_(void *user)
+{
+    LnvLayoutInstance *inst = (LnvLayoutInstance *)user;
+    if (!inst->destroy_pending) {
+        if (inst->struct_sync_active) return; /* whoever is at it goes on with the queue */
+        inst->struct_sync_active = true;
+        inst->busy_depth++;
+        sync_queue_drain_(inst);
+        inst->struct_sync_active = false;
+        inst_leave_busy_(inst);
+    } else if (inst->busy_depth == 0u) {
+        inst->destroy_pending = false;
+        lnv_layout_instance_destroy(inst);
     }
 }
 
@@ -3804,6 +3822,8 @@ LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc,
         inst->eval_error_user = desc->user;
     }
 
+    inst->late.run = inst_run_late_;
+    inst->late.user = inst;
     lnv_context_object_created(ctx);
 
     r = lnv_layout_vm_init_(&inst->vm, alloc);
@@ -3850,6 +3870,12 @@ void lnv_layout_instance_destroy(LnvLayoutInstance *inst)
         inst->destroy_pending = true;
         return;
     }
+    if (lnv_ui_late_if_read_only_(inst->ui, &inst->late)) { /* its nodes could not be destroyed now */
+        inst->destroying = true;
+        inst->destroy_pending = true;
+        return;
+    }
+    lnv_ui_late_forget_(inst->ui, &inst->late);
     ctx = inst->ctx;
     alloc = inst->alloc;
     inst->destroying = true;
