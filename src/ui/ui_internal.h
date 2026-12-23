@@ -867,6 +867,8 @@ bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
+LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
+bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
 LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
@@ -1044,7 +1046,6 @@ typedef void (*LnvUiInternalCmdListenerFn_)(LnvUi *ui, LnvCommand cmd, uint32_t 
 LnvResult lnv_uiev_add_internal_cmd_listener_(LnvUi *ui, LnvUiInternalCmdListenerFn_ fn, void *user,
                                               uint64_t *out_id);
 void lnv_uiev_remove_internal_cmd_listener_(LnvUi *ui, uint64_t id);
-bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
 
 /* widgets/widget_tool_bar.c & widget_status_bar.c (RFC-0028 §3 internal hooks) */
 bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
