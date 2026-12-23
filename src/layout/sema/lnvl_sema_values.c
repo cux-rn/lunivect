@@ -788,6 +788,332 @@ static bool sema_parse_tracks_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_va
     return true;
 }
 
+/* ==== Shadows & Filters (RFC-0029 §6.4.6) ==================================================== */
+
+static const LnvlEffectKey k_shadow_keys_[] = {
+    {"x", LNVL_EKEY_NUMBER, false, 0.0f},      {"y", LNVL_EKEY_NUMBER, false, 0.0f},
+    {"blur", LNVL_EKEY_POSITIVE, false, 0.0f}, {"spread", LNVL_EKEY_NUMBER, false, 0.0f},
+    {"color", LNVL_EKEY_COLOR, true, 0.0f},    {"inset", LNVL_EKEY_BOOL, false, 0.0f},
+};
+static const LnvlEffectKey k_blur_keys_[] = {{"sigma", LNVL_EKEY_POSITIVE, true, 0.0f}};
+static const LnvlEffectKey k_amount_keys_[] = {{"amount", LNVL_EKEY_POSITIVE, true, 0.0f}};
+static const LnvlEffectKey k_matrix_keys_[] = {{"m", LNVL_EKEY_MATRIX, true, 0.0f}};
+static const LnvlEffectKey k_filter_shadow_keys_[] = {
+    {"x", LNVL_EKEY_NUMBER, false, 0.0f},           {"y", LNVL_EKEY_NUMBER, false, 0.0f},
+    {"sigma", LNVL_EKEY_POSITIVE, false, 0.0f},     {"spread", LNVL_EKEY_NUMBER, false, 0.0f},
+    {"intensity", LNVL_EKEY_POSITIVE, false, 1.0f}, {"color", LNVL_EKEY_COLOR, true, 0.0f},
+};
+static const LnvlEffectKey k_outline_keys_[] = {
+    {"outer", LNVL_EKEY_POSITIVE, false, 0.0f},
+    {"inner", LNVL_EKEY_POSITIVE, false, 0.0f},
+    {"color", LNVL_EKEY_COLOR, true, 0.0f},
+};
+static const LnvlEffectKey k_noise_keys_[] = {
+    {"amount", LNVL_EKEY_UNIT, true, 0.0f},
+    {"size", LNVL_EKEY_POSITIVE, false, 1.0f},
+    {"seed", LNVL_EKEY_SEED, false, 0.0f},
+    {"color", LNVL_EKEY_BOOL, false, 0.0f},
+};
+
+#define LNVL_EFFECT_KEYS_(array_) (array_), (uint32_t)(sizeof(array_) / sizeof((array_)[0]))
+static const struct {
+    const char          *name;
+    const LnvlEffectKey *keys;
+    uint32_t             key_count;
+} k_effect_types_[LNVL_EFFECT_TYPE_COUNT] = {
+    {NULL, LNVL_EFFECT_KEYS_(k_shadow_keys_)},
+    {"blur", LNVL_EFFECT_KEYS_(k_blur_keys_)},
+    {"saturate", LNVL_EFFECT_KEYS_(k_amount_keys_)},
+    {"brightness", LNVL_EFFECT_KEYS_(k_amount_keys_)},
+    {"contrast", LNVL_EFFECT_KEYS_(k_amount_keys_)},
+    {"matrix", LNVL_EFFECT_KEYS_(k_matrix_keys_)},
+    {"dropShadow", LNVL_EFFECT_KEYS_(k_filter_shadow_keys_)},
+    {"innerShadow", LNVL_EFFECT_KEYS_(k_filter_shadow_keys_)},
+    {"outline", LNVL_EFFECT_KEYS_(k_outline_keys_)},
+    {"noise", LNVL_EFFECT_KEYS_(k_noise_keys_)},
+};
+#undef LNVL_EFFECT_KEYS_
+
+const LnvlEffectKey *lnvl_effect_keys(LnvlEffectType type, uint32_t *out_count)
+{
+    if (type >= LNVL_EFFECT_TYPE_COUNT) {
+        *out_count = 0u;
+        return NULL;
+    }
+    *out_count = k_effect_types_[type].key_count;
+    return k_effect_types_[type].keys;
+}
+
+const char *lnvl_effect_type_name(LnvlEffectType type)
+{
+    return type < LNVL_EFFECT_TYPE_COUNT ? k_effect_types_[type].name : NULL;
+}
+
+/* Whether every number may be used; else `*out_key` is the first one that may not. Also for untrusted files. */
+bool sema_effect_in_range_(const LnvlSemaEffect *e, uint32_t *out_key)
+{
+    uint32_t n = 0u, i, k;
+    const LnvlEffectKey *keys = lnvl_effect_keys(e->type, &n);
+    for (i = 0u; i < n; i++) {
+        bool ok = true;
+        *out_key = i;
+        switch (keys[i].kind) {
+        case LNVL_EKEY_NUMBER: ok = isfinite(e->num[i]); break;
+        case LNVL_EKEY_POSITIVE: ok = isfinite(e->num[i]) && e->num[i] >= 0.0f; break;
+        case LNVL_EKEY_UNIT: ok = isfinite(e->num[i]) && e->num[i] >= 0.0f && e->num[i] <= 1.0f; break;
+        case LNVL_EKEY_MATRIX:
+            for (k = 0u; k < 20u; k++) ok = ok && isfinite(e->num[k]);
+            break;
+        default: break;
+        }
+        if (!ok) return false;
+    }
+    return true;
+}
+
+/* Find and check `type`. Reports what is wrong with it. */
+static bool sema_parse_effect_type_(SemaCtx_ *S, LnvlTableView tb, LnvlRange span, LnvlEffectType *out)
+{
+    uint32_t cnt = lnvl_table_item_count(tb), i, best = UINT32_MAX;
+    for (i = 0u; i < cnt; i++) {
+        LnvlFieldView fv;
+        bool brk = false;
+        LnvlStr key;
+        char *s = NULL;
+        size_t len = 0u;
+        const char *near_name = NULL;
+        char msg[224], hint[160];
+        LnvlEffectType t;
+        if (!lnvl_table_item_is_field(tb, i)) continue;
+        fv = lnvl_table_item_as_field(tb, i);
+        key = lnvl_field_key(fv, &brk);
+        if (brk || key.len != 4u || memcmp(key.data, "type", 4) != 0) continue;
+        if (!sema_decode_str_view_(S, lnvl_field_value(fv), &s, &len)) {
+            sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(lnvl_field_value(fv)),
+                       "the type of a filter is a String", NULL);
+            return false;
+        }
+        for (t = 1u; t < LNVL_EFFECT_TYPE_COUNT; t++) {
+            const char *name = k_effect_types_[t].name;
+            uint32_t d;
+            if (strlen(name) == len && memcmp(name, s, len) == 0) {
+                lnv_free(S->alloc, s, len + 1u, 1u);
+                *out = t;
+                return true;
+            }
+            d = sema_edit_distance_(s, len, name, strlen(name));
+            if (d < best) {
+                best = d;
+                near_name = name;
+            }
+        }
+        (void)snprintf(msg, sizeof(msg), "unknown filter type '%.*s'", len > 80u ? 80 : (int)len, s);
+        lnv_free(S->alloc, s, len + 1u, 1u);
+        if (best <= 3u && near_name != NULL) {
+            (void)snprintf(hint, sizeof(hint), "did you mean '%s'?", near_name);
+        } else {
+            (void)snprintf(hint, sizeof(hint), "expected blur, saturate, brightness, contrast, matrix, dropShadow, "
+                           "innerShadow, outline or noise");
+        }
+        sema_diag_(S, "LNVL3005", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(lnvl_field_value(fv)), msg, hint);
+        return false;
+    }
+    sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span, "a filter needs a 'type'",
+               "for example { type = \"blur\", sigma = 8 }");
+    return false;
+}
+
+static bool sema_parse_effect_value_(SemaCtx_ *S, LnvlValueView v, const LnvlEffectKey *key, uint32_t k,
+                                     LnvlSemaEffect *e)
+{
+    double d = 0.0;
+    int64_t n = 0;
+    switch (key->kind) {
+    case LNVL_EKEY_COLOR: return sema_parse_color_val_(S, v, e->rgba);
+    case LNVL_EKEY_BOOL:
+        if (lnvl_value_kind(v) != LNVL_VAL_BOOL) return false;
+        e->on = lnvl_value_bool(v) ? 1u : 0u;
+        return true;
+    case LNVL_EKEY_SEED:
+        if (!sema_read_number_i64_(v, &n) || n < 0 || n > (int64_t)UINT32_MAX) return false;
+        e->seed = (uint32_t)n;
+        return true;
+    case LNVL_EKEY_MATRIX: {
+        LnvlTableView tb;
+        uint32_t i;
+        if (lnvl_value_kind(v) != LNVL_VAL_TABLE) return false;
+        tb = lnvl_value_as_table(v);
+        if (lnvl_table_item_count(tb) != 20u) return false;
+        for (i = 0u; i < 20u; i++) {
+            if (lnvl_table_item_is_field(tb, i) || !sema_read_number_f64_(lnvl_table_item_as_value(tb, i), &d)) return false;
+            e->num[i] = (float)d;
+        }
+        return true;
+    }
+    default:
+        if (!sema_read_number_f64_(v, &d)) return false;
+        e->num[k] = (float)d;
+        return true;
+    }
+}
+
+/* { y = 4, blur = 12, color = "#00000066" } or { type = "blur", sigma = 20 }. Reports the first mistake where it is. */
+static bool sema_parse_effect_(SemaCtx_ *S, LnvlValueView v, bool is_filter, LnvlSemaEffect *e)
+{
+    static const char *const expected[] = {"a finite number", "a number >= 0", "a number from 0 to 1", "a Color",
+                                           "true or false", "a whole number from 0 to 4294967295", "a list of 20 numbers"};
+    const LnvlEffectKey *keys;
+    const char *what;
+    LnvlRange span = lnvl_value_range(v);
+    LnvlTableView tb;
+    uint32_t key_count = 0u, cnt, i, k, seen = 0u;
+    bool seen_type = false;
+    char msg[224];
+
+    memset(e, 0, sizeof(*e));
+    if (lnvl_value_kind(v) != LNVL_VAL_TABLE) {
+        sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span,
+                   is_filter ? "a filter is a table such as { type = \"blur\", sigma = 8 }"
+                             : "a shadow is a table such as { y = 4, blur = 12, color = \"#00000066\" }", NULL);
+        return false;
+    }
+    tb = lnvl_value_as_table(v);
+    cnt = lnvl_table_item_count(tb);
+    if (is_filter && !sema_parse_effect_type_(S, tb, span, &e->type)) return false;
+    keys = lnvl_effect_keys(e->type, &key_count);
+    what = is_filter ? lnvl_effect_type_name(e->type) : "shadow";
+    for (k = 0u; k < key_count; k++) e->num[k] = keys[k].def;
+
+    for (i = 0u; i < cnt; i++) {
+        LnvlFieldView fv;
+        LnvlValueView fval;
+        LnvlStr key;
+        bool brk = false, dup;
+        if (!lnvl_table_item_is_field(tb, i)) {
+            (void)snprintf(msg, sizeof(msg), "'%s' takes key = value, not a value alone", what);
+            sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(lnvl_table_item_as_value(tb, i)), msg, NULL);
+            return false;
+        }
+        fv = lnvl_table_item_as_field(tb, i);
+        fval = lnvl_field_value(fv);
+        key = lnvl_field_key(fv, &brk);
+        for (k = 0u; k < key_count; k++) {
+            if (!brk && strlen(keys[k].name) == key.len && memcmp(keys[k].name, key.data, key.len) == 0) break;
+        }
+        if (is_filter && !brk && key.len == 4u && memcmp(key.data, "type", 4) == 0) {
+            dup = seen_type;
+            seen_type = true;
+        } else if (k == key_count) {
+            char hint[160];
+            size_t at = 0u;
+            for (k = 0u; k < key_count; k++) {
+                int w = snprintf(hint + at, sizeof(hint) - at, "%s%s", k == 0u ? "expected " : ", ", keys[k].name);
+                if (w > 0) at += (size_t)w;
+            }
+            (void)snprintf(msg, sizeof(msg), "unknown key '%.*s' of '%s'", key.len > 80u ? 80 : (int)key.len, key.data, what);
+            sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv), msg, hint);
+            return false;
+        } else {
+            dup = (seen & (1u << k)) != 0u;
+            seen |= 1u << k;
+        }
+        if (dup) {
+            (void)snprintf(msg, sizeof(msg), "duplicate key '%.*s' of '%s'", (int)key.len, key.data, what);
+            sema_diag_(S, "LNVL3006", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv), msg, NULL);
+            return false;
+        }
+        if (k < key_count && !sema_parse_effect_value_(S, fval, &keys[k], k, e)) {
+            double d = 0.0;
+            /* A number, but not one that fits, is out of range; anything else has the wrong type. */
+            bool range = keys[k].kind == LNVL_EKEY_SEED && sema_read_number_f64_(fval, &d) && d == floor(d);
+            (void)snprintf(msg, sizeof(msg), "'%s' of '%s' expects %s", keys[k].name, what, expected[keys[k].kind]);
+            sema_diag_(S, range ? "LNVL3004" : "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval), msg, NULL);
+            return false;
+        }
+    }
+    for (k = 0u; k < key_count; k++) {
+        if (keys[k].required && (seen & (1u << k)) == 0u) {
+            (void)snprintf(msg, sizeof(msg), "'%s' needs '%s'", what, keys[k].name);
+            sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span, msg, NULL);
+            return false;
+        }
+    }
+    if (!sema_effect_in_range_(e, &k)) {
+        (void)snprintf(msg, sizeof(msg), "'%s' of '%s' is out of range, expected %s", keys[k].name, what,
+                       expected[keys[k].kind]);
+        sema_diag_(S, "LNVL3004", LNVL_SEMA_DIAG_ERROR, span, msg, NULL);
+        return false;
+    }
+    return true;
+}
+
+static bool sema_parse_effects_(SemaCtx_ *S, LnvlValueView v, bool is_filter, LnvlSemaVal *out_val)
+{
+    LnvlSemaEffect tmp[LNVL_SEMA_MAX_FILTERS];
+    const uint32_t max = is_filter ? LNVL_SEMA_MAX_FILTERS : LNVL_SEMA_MAX_SHADOWS;
+    LnvlRange span = lnvl_value_range(v);
+    LnvlTableView tb;
+    uint32_t cnt, i;
+    if (lnvl_value_kind(v) != LNVL_VAL_TABLE) {
+        sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span,
+                   is_filter ? "expected a list of filters, { } for none" : "expected a list of shadows, { } for none", NULL);
+        return false;
+    }
+    tb = lnvl_value_as_table(v);
+    cnt = lnvl_table_item_count(tb);
+    for (i = 0u; i < cnt; i++) {
+        if (lnvl_table_item_is_field(tb, i)) {
+            sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(lnvl_table_item_as_field(tb, i)),
+                       is_filter ? "expected a list of filters" : "expected a list of shadows",
+                       is_filter ? "one filter is a list too: { { type = \"blur\", sigma = 8 } }"
+                                 : "one shadow is a list too: { { y = 4, blur = 12, color = \"#00000066\" } }");
+            return false;
+        }
+        if (i == max) {
+            sema_diag_(S, "LNVL3004", LNVL_SEMA_DIAG_ERROR, span,
+                       is_filter ? "more than 16 filters" : "more than 8 shadows", NULL);
+            return false;
+        }
+        if (!sema_parse_effect_(S, lnvl_table_item_as_value(tb, i), is_filter, &tmp[i])) return false;
+    }
+    if (cnt > LNVL_SEMA_MAX_EFFECTS - S->doc->effect_count) {
+        sema_diag_(S, "LNVL3004", LNVL_SEMA_DIAG_ERROR, span, "more than 65536 shadows and filters in a document", NULL);
+        return false;
+    }
+    memset(out_val, 0, sizeof(*out_val));
+    out_val->kind = is_filter ? LNVL_VALP_FILTERS : LNVL_VALP_SHADOWS;
+    out_val->u.list.start = S->doc->effect_count;
+    out_val->u.list.count = cnt;
+    for (i = 0u; i < cnt; i++) {
+        if (!sema_push_effect_(S->doc, &tmp[i])) { S->oom = true; return false; }
+    }
+    return true;
+}
+
+/* The type of a new token from its value: a list of tables, the first with a `type` or with a `color`. */
+static uint8_t sema_guess_effects_(LnvlValueView v)
+{
+    LnvlTableView tb;
+    uint32_t cnt, i;
+    uint8_t guess = LNVL_VTYPE_NONE;
+    if (lnvl_value_kind(v) != LNVL_VAL_TABLE) return LNVL_VTYPE_NONE;
+    tb = lnvl_value_as_table(v);
+    if (lnvl_table_item_count(tb) == 0u || lnvl_table_item_is_field(tb, 0u)) return LNVL_VTYPE_NONE;
+    v = lnvl_table_item_as_value(tb, 0u);
+    if (lnvl_value_kind(v) != LNVL_VAL_TABLE) return LNVL_VTYPE_NONE;
+    tb = lnvl_value_as_table(v);
+    cnt = lnvl_table_item_count(tb);
+    for (i = 0u; i < cnt; i++) {
+        bool brk = false;
+        LnvlStr key;
+        if (!lnvl_table_item_is_field(tb, i)) return LNVL_VTYPE_NONE;
+        key = lnvl_field_key(lnvl_table_item_as_field(tb, i), &brk);
+        if (key.len == 4u && memcmp(key.data, "type", 4) == 0) return LNVL_VTYPE_FILTERS;
+        if (key.len == 5u && memcmp(key.data, "color", 5) == 0) guess = LNVL_VTYPE_SHADOWS;
+    }
+    return guess;
+}
+
 /* ==== Intrinsic Compilation (`bind`, `res`, `theme`, `tr`, `cmd`, `param`) =================== */
 
 /* A fontFeatures literal (RFC-0038 §2.2): up to 16 of "abcd" or "abcd=0..65535", separated by commas, with spaces around
@@ -981,6 +1307,11 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
                 && expected_vtype == LNVL_VTYPE_NODE) {
                 sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span,
                            "NodeRef property cannot use bind", NULL);
+                return false;
+            }
+            if (expected_vtype == LNVL_VTYPE_SHADOWS || expected_vtype == LNVL_VTYPE_FILTERS) {
+                sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span, "Shadows and Filters cannot use bind",
+                           "use a style class or a state of the theme to change them");
                 return false;
             }
             *out_is_bind = true;
@@ -1213,7 +1544,7 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
         return false;
     }
 
-    /* 4. Strictly typed conversion across all 20 LnvValueType kinds (RFC-0015 §2.5) */
+    /* 4. Strictly typed conversion across all LnvValueType kinds (RFC-0015 §2.5) */
     switch (expected_vtype) {
     case LNVL_VTYPE_BOOL:
         if (vk != LNVL_VAL_BOOL) {
@@ -1548,6 +1879,11 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
                        "invalid Tracks literal (expected list of <= 256 lengths or { size=..., min=..., max=..., group=... })", NULL);
             return false;
         }
+        return sema_ctx_push_val_(S, &sv, out_idx);
+
+    case LNVL_VTYPE_SHADOWS:
+    case LNVL_VTYPE_FILTERS:
+        if (!sema_parse_effects_(S, v, expected_vtype == LNVL_VTYPE_FILTERS, &sv)) return false;   /* has said why */
         return sema_ctx_push_val_(S, &sv, out_idx);
 
     default:
@@ -1941,7 +2277,7 @@ bool sema_parse_style_block_(SemaCtx_ *S, LnvlNodeView node, bool is_theme,
                         tlen = rk.len;
                     }
                     if (sema_find_token_(S, tptr, tlen, &tvt) < 0) {
-                        /* New custom token: infer type from literal (Color, Length, Float, String, Bool, Thickness, CornerRadii, Duration). */
+                        /* New custom token: infer type from literal (Color, Length, Float, String, Bool, Shadows, Filters). */
                         LnvlValueView val_v = lnvl_field_value(tfv);
                         uint8_t dummy_rgba[4];
                         float dummy_f = 0.0f; uint8_t dummy_u = 0u;
@@ -1949,7 +2285,7 @@ bool sema_parse_style_block_(SemaCtx_ *S, LnvlNodeView node, bool is_theme,
                         else if (lnvl_value_kind(val_v) == LNVL_VAL_BOOL) tvt = LNVL_VTYPE_BOOL;
                         else if (sema_parse_length_val_(S, val_v, &dummy_f, &dummy_u)) tvt = LNVL_VTYPE_LENGTH;
                         else if (lnvl_value_kind(val_v) == LNVL_VAL_STRING) tvt = LNVL_VTYPE_STRING;
-                        else tvt = LNVL_VTYPE_NONE;
+                        else tvt = sema_guess_effects_(val_v);
                     }
                     if (sema_parse_typed_value_(S, lnvl_field_value(tfv), tvt, NULL, scope, false, &is_bind, &vidx)
                         && sema_intern_(S, tptr, tlen, &nidx)) {

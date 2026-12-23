@@ -20,6 +20,9 @@ LNV_EXTERN_C_BEGIN
 #define LNVL_SEMA_MAX_CLASSES     32u
 #define LNVL_SEMA_MAX_TRACKS      256u
 #define LNVL_SEMA_MAX_GRAD_STOPS  64u
+#define LNVL_SEMA_MAX_SHADOWS     8u      /* in one value, as LNV_UI_MAX_SHADOWS */
+#define LNVL_SEMA_MAX_FILTERS     16u     /* in one value, as LNV_CANVAS_MAX_LAYER_FILTERS */
+#define LNVL_SEMA_MAX_EFFECTS     65536u  /* shadows and filters in one document */
 
 /* Document kind (matches RFC-0015 §6.1 LnvLayoutDocKind 0..4) */
 typedef uint16_t LnvlDocKind;
@@ -107,6 +110,8 @@ typedef uint8_t LnvlValpKind;
 #define LNVL_VALP_THEME_TOKEN  21u /* theme token name string pool index */
 #define LNVL_VALP_TR           22u /* key str_idx + tr_args[start..start+count] */
 #define LNVL_VALP_PARAM        23u /* component param slot index */
+#define LNVL_VALP_SHADOWS      24u /* effects[start..start+count), all LNVL_EFFECT_SHADOW */
+#define LNVL_VALP_FILTERS      25u /* effects[start..start+count), none of them */
 
 typedef struct LnvlSemaGradStop {
     float   offset;
@@ -120,6 +125,50 @@ typedef struct LnvlSemaTrack {
     float    max_size;  /* < 0 or INFINITY = unconstrained */
     uint32_t group_str; /* 0 = none */
 } LnvlSemaTrack;
+
+/* One shadow of a Shadows value or one step of a Filters value, as written (RFC-0029 §6.4.6). The runtime makes the
+ * structures of ui.h and render2d.h of it. */
+typedef uint8_t LnvlEffectType;
+#define LNVL_EFFECT_SHADOW       0u
+#define LNVL_EFFECT_BLUR         1u
+#define LNVL_EFFECT_SATURATE     2u
+#define LNVL_EFFECT_BRIGHTNESS   3u
+#define LNVL_EFFECT_CONTRAST     4u
+#define LNVL_EFFECT_MATRIX       5u
+#define LNVL_EFFECT_DROP_SHADOW  6u
+#define LNVL_EFFECT_INNER_SHADOW 7u
+#define LNVL_EFFECT_OUTLINE      8u
+#define LNVL_EFFECT_NOISE        9u
+#define LNVL_EFFECT_TYPE_COUNT   10u
+
+typedef struct LnvlSemaEffect {
+    LnvlEffectType type;
+    uint8_t  on;                /* the Bool key */
+    uint8_t  rgba[4];           /* the Color key */
+    uint32_t seed;              /* the whole-number key */
+    float    num[20];           /* the other number keys, num[k] for key k; a matrix fills all */
+} LnvlSemaEffect;
+
+typedef uint8_t LnvlEffectKeyKind;
+#define LNVL_EKEY_NUMBER   0u
+#define LNVL_EKEY_POSITIVE 1u   /* >= 0 */
+#define LNVL_EKEY_UNIT     2u   /* 0..1 */
+#define LNVL_EKEY_COLOR    3u
+#define LNVL_EKEY_BOOL     4u
+#define LNVL_EKEY_SEED     5u   /* 0..UINT32_MAX */
+#define LNVL_EKEY_MATRIX   6u   /* 20 numbers */
+
+typedef struct LnvlEffectKey {
+    const char       *name;
+    LnvlEffectKeyKind kind;
+    bool              required;
+    float             def;
+} LnvlEffectKey;
+
+/* The keys of a type, numbers first; also the order in the binary format. The name is what `type` says, NULL for
+ * LNVL_EFFECT_SHADOW. */
+const LnvlEffectKey *lnvl_effect_keys(LnvlEffectType type, uint32_t *out_count);
+const char *lnvl_effect_type_name(LnvlEffectType type);
 
 typedef struct LnvlSemaTrArg {
     uint8_t  is_bind; /* 0 = val_idx, 1 = bcod_idx */
@@ -135,7 +184,7 @@ typedef struct LnvlSemaVal {
         struct { float value; uint8_t unit; } length;
         uint8_t  rgba[4];
         uint32_t str_idx;       /* STRING / ENUM (value name!) / IMAGE (res://) / COMMAND / THEME_TOKEN */
-        struct { uint32_t start; uint32_t count; } list; /* FLAGS (u32_pool str_idx), TRACKS (tracks), TR (tr_args) */
+        struct { uint32_t start; uint32_t count; } list; /* FLAGS (u32_pool str_idx), TRACKS (tracks), SHADOWS and FILTERS (effects) */
         struct { uint32_t key_str; uint32_t arg_start; uint32_t arg_count; } tr;
         float    quad[4];       /* THICKNESS (l,t,r,b) / CORNER_RADII (tl,tr,br,bl) */
         float    vec2[2];       /* SIZE / POINT */
@@ -319,6 +368,12 @@ typedef struct LnvlSemaDoc {
     LnvlSemaTrack        *tracks;
     uint32_t              track_count;
     uint32_t              track_cap;
+
+    LnvlSemaEffect       *effects;
+    uint32_t              effect_count;
+    uint32_t              effect_cap;
+    void                 *ui_effects;     /* the same for the UI (layout_doc.c); freed with the document */
+    size_t                ui_effects_bytes;
 
     LnvlSemaTrArg        *tr_args;
     uint32_t              tr_arg_count;

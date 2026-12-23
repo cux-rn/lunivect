@@ -1,0 +1,19 @@
+--! lnvl 1
+{ Theme;
+    name = "Fx";
+    base = "dark";
+    tokens = {
+        ["my.shadow"] = {
+            { y = 7, blur = 9, color = "#00000080" },
+        },
+        ["material.popup"] = {
+            { type = "blur", sigma = 20 },
+        },
+    };
+    rules = {
+        ["Panel.card"] = {
+            boxShadow = theme "my.shadow",
+            backdropFilter = theme "material.popup",
+        },
+    };
+}

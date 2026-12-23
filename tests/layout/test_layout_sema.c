@@ -1762,6 +1762,328 @@ static void test_font_features_literals(void)
     }
 }
 
+/* ==== Shadows & Filters (T6-FX-10a, RFC-0029 §6.4.6) ========================================= */
+
+static const char k_fx_all_[] =
+    "--! lnvl 1\n"
+    "{ Panel;\n"
+    "  boxShadow = { { y = 4, blur = 12, color = \"#00000066\" },\n"
+    "                { x = -1, y = 1.5, blur = 0, spread = -2, color = { 255, 254, 253, 34 }, inset = true } };\n"
+    "  backdropFilter = { { type = \"blur\", sigma = 20 }, { amount = 1.3, type = \"saturate\" } };\n"
+    "  filter = { { type = \"brightness\", amount = 0.5 }, { type = \"contrast\", amount = 2 },\n"
+    "    { type = \"matrix\", m = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, -20 } },\n"
+    "    { type = \"dropShadow\", x = 1, y = 2, sigma = 3, spread = 4, color = \"#01020304\", intensity = 5 },\n"
+    "    { type = \"innerShadow\", color = \"#FFF\" },\n"
+    "    { type = \"outline\", outer = 1, inner = 2, color = \"#FF0000\" },\n"
+    "    { type = \"noise\", amount = 1, size = 2, seed = 4294967295, color = true }, { type = \"noise\", amount = 0 } };\n"
+    "  { Panel; boxShadow = {}; filter = { }; backdropFilter = nil; };\n"
+    "}\n";
+
+static void check_effects_(const LnvlSemaDoc *doc)
+{
+    const LnvlSemaEffect *e = doc->effects;
+    uint32_t i, shadows = 0u, filters = 0u, empty = 0u;
+    LNV_REQUIRE(doc->effect_count == 12u);
+    for (i = 0u; i < doc->val_count; i++) {
+        const LnvlSemaVal *v = &doc->vals[i];
+        if (v->kind != LNVL_VALP_SHADOWS && v->kind != LNVL_VALP_FILTERS) continue;
+        LNV_CHECK(v->u.list.start + v->u.list.count <= doc->effect_count);
+        if (v->u.list.count == 0u) empty++;
+        else if (v->kind == LNVL_VALP_SHADOWS) shadows += v->u.list.count;
+        else filters += v->u.list.count;
+    }
+    LNV_CHECK_EQ_INT(shadows, 2u);
+    LNV_CHECK_EQ_INT(filters, 10u);
+    LNV_CHECK_EQ_INT(empty, 2u);
+    LNV_CHECK(e[0].type == LNVL_EFFECT_SHADOW && e[0].num[0] == 0.0f && e[0].num[1] == 4.0f && e[0].num[2] == 12.0f &&
+              e[0].num[3] == 0.0f && e[0].rgba[3] == 0x66u && e[0].on == 0u);
+    LNV_CHECK(e[1].num[0] == -1.0f && e[1].num[1] == 1.5f && e[1].num[3] == -2.0f && e[1].on == 1u &&
+              e[1].rgba[0] == 255u && e[1].rgba[1] == 254u && e[1].rgba[2] == 253u && e[1].rgba[3] == 34u);
+    LNV_CHECK(e[2].type == LNVL_EFFECT_BLUR && e[2].num[0] == 20.0f);
+    LNV_CHECK(e[3].type == LNVL_EFFECT_SATURATE && e[3].num[0] == 1.3f);
+    LNV_CHECK(e[4].type == LNVL_EFFECT_BRIGHTNESS && e[4].num[0] == 0.5f);
+    LNV_CHECK(e[5].type == LNVL_EFFECT_CONTRAST && e[5].num[0] == 2.0f);
+    LNV_CHECK(e[6].type == LNVL_EFFECT_MATRIX);
+    for (i = 0u; i < 19u; i++) LNV_CHECK_NEAR(e[6].num[i], (float)i + 1.0f, 0.0f);
+    LNV_CHECK_NEAR(e[6].num[19], -20.0f, 0.0f);
+    LNV_CHECK(e[7].type == LNVL_EFFECT_DROP_SHADOW && e[7].num[0] == 1.0f && e[7].num[1] == 2.0f && e[7].num[2] == 3.0f &&
+              e[7].num[3] == 4.0f && e[7].num[4] == 5.0f && e[7].rgba[0] == 1u && e[7].rgba[3] == 4u);
+    LNV_CHECK(e[8].type == LNVL_EFFECT_INNER_SHADOW && e[8].num[2] == 0.0f && e[8].num[4] == 1.0f && e[8].rgba[3] == 255u);
+    LNV_CHECK(e[9].type == LNVL_EFFECT_OUTLINE && e[9].num[0] == 1.0f && e[9].num[1] == 2.0f && e[9].rgba[0] == 255u);
+    LNV_CHECK(e[10].type == LNVL_EFFECT_NOISE && e[10].num[0] == 1.0f && e[10].num[1] == 2.0f &&
+              e[10].seed == UINT32_MAX && e[10].on == 1u);
+    LNV_CHECK(e[11].num[0] == 0.0f && e[11].num[1] == 1.0f && e[11].seed == 0u && e[11].on == 0u);
+}
+
+/* Give the file a CRC that fits, so that what comes after that check is reached. */
+static void fix_crc_(uint8_t *bin, size_t len)
+{
+    uint32_t crc;
+    memset(bin + 24, 0, 4u);
+    crc = lnvl_crc32c(bin, len);
+    bin[24] = (uint8_t)crc;
+    bin[25] = (uint8_t)(crc >> 8);
+    bin[26] = (uint8_t)(crc >> 16);
+    bin[27] = (uint8_t)(crc >> 24);
+}
+
+static void test_effects_literals(void)
+{
+    static const struct {
+        const char *field;
+        const char *code;
+        const char *text;     /* in the message */
+        const char *where;    /* what the message is about; NULL: do not care */
+    } bad[] = {
+        {"boxShadow = { { y = 4, colour = \"#000\" } }", "LNVL3002", "colour", "colour = \"#000\""},
+        {"boxShadow = { { type = \"blur\", color = \"#000\" } }", "LNVL3002", "type", NULL},
+        {"boxShadow = { { [\"y\"] = 4, color = \"#000\" } }", "LNVL3002", "y", NULL},
+        {"boxShadow = { { y = 4, color = \"#000\", y = 5 } }", "LNVL3006", "duplicate key 'y'", "y = 5"},
+        {"boxShadow = { { y = 4 } }", "LNVL3003", "needs 'color'", "{ y = 4 }"},
+        {"boxShadow = { { y = \"4\", color = \"#000\" } }", "LNVL3003", "'y'", "\"4\""},
+        {"boxShadow = { { blur = -1, color = \"#000\" } }", "LNVL3004", "'blur'", NULL},
+        {"boxShadow = { { x = 1e39, color = \"#000\" } }", "LNVL3004", "'x'", NULL},
+        {"boxShadow = { { color = \"#0000000\" } }", "LNVL3003", "'color'", "\"#0000000\""},
+        {"boxShadow = { { color = \"#000\", inset = 1 } }", "LNVL3003", "'inset'", "1"},
+        {"boxShadow = { { 4, color = \"#000\" } }", "LNVL3003", "key = value", "4"},
+        {"boxShadow = { y = 4, color = \"#000\" }", "LNVL3003", "list of shadows", "y = 4"},
+        {"boxShadow = { \"#000\" }", "LNVL3003", "a shadow is a table", "\"#000\""},
+        {"boxShadow = 4", "LNVL3003", "list of shadows", "4"},
+        {"boxShadow = bind \"x\"", "LNVL3003", "cannot use bind", NULL},
+        {"boxShadow = theme \"color.accent\"", "LNVL3003", "Color", NULL},
+        {"filter = { { sigma = 4 } }", "LNVL3003", "needs a 'type'", "{ sigma = 4 }"},
+        {"filter = { { type = \"blurr\", sigma = 4 } }", "LNVL3005", "blurr", "\"blurr\""},
+        {"filter = { { type = 1, sigma = 4 } }", "LNVL3003", "String", "1"},
+        {"filter = { { type = \"blur\", type = \"blur\", sigma = 4 } }", "LNVL3006", "type", NULL},
+        {"filter = { { type = \"blur\" } }", "LNVL3003", "needs 'sigma'", NULL},
+        {"filter = { { type = \"blur\", sigma = 4, amount = 1 } }", "LNVL3002", "amount", "amount = 1"},
+        {"filter = { { type = \"blur\", sigma = -4 } }", "LNVL3004", "'sigma'", NULL},
+        {"filter = { { type = \"saturate\", amount = -0.1 } }", "LNVL3004", "'amount'", NULL},
+        {"filter = { { type = \"noise\", amount = 1.5 } }", "LNVL3004", "'amount'", NULL},
+        {"filter = { { type = \"noise\", amount = 1, seed = -1 } }", "LNVL3004", "'seed'", "-1"},
+        {"filter = { { type = \"noise\", amount = 1, seed = 4294967296 } }", "LNVL3004", "'seed'", NULL},
+        {"filter = { { type = \"noise\", amount = 1, seed = 1.5 } }", "LNVL3003", "'seed'", "1.5"},
+        {"filter = { { type = \"outline\", outer = -1, color = \"#000\" } }", "LNVL3004", "'outer'", NULL},
+        {"filter = { { type = \"matrix\", m = { 1, 2, 3 } } }", "LNVL3003", "20 numbers", "{ 1, 2, 3 }"},
+        {"filter = { { type = \"matrix\" } }", "LNVL3003", "needs 'm'", NULL},
+        {"filter = { { type = \"dropShadow\", sigma = 1 } }", "LNVL3003", "needs 'color'", NULL},
+        {"backdropFilter = { type = \"blur\", sigma = 4 }", "LNVL3003", "list of filters", NULL},
+        {"backdropFilter = \"blur\"", "LNVL3003", "list of filters", "\"blur\""},
+    };
+    const LnvAllocator *al = lnv_default_allocator();
+    LnvlSemaDoc *doc = NULL, *back = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    uint8_t *bin = NULL, *again = NULL;
+    size_t len = 0u, again_len = 0u, i;
+    char err[128], src[1024];
+
+    LNV_REQUIRE(run_sema_(k_fx_all_, NULL, &doc, &diags) == LNV_OK);
+    LNV_CHECK_EQ_INT(diags->count, 0u);
+    lnvl_sema_diag_list_destroy(diags);
+    check_effects_(doc);
+
+    /* Through the binary format and back; writing it once more gives the same bytes. */
+    LNV_CHECK_OK(lnvl_binary_encode(doc, false, al, &bin, &len));
+    LNV_REQUIRE(lnvl_binary_decode(bin, len, al, &back, err, sizeof(err)) == LNV_OK);
+    check_effects_(back);
+    LNV_CHECK_OK(lnvl_binary_encode(back, false, al, &again, &again_len));
+    LNV_CHECK(again_len == len && memcmp(again, bin, len) == 0);
+    lnvl_sema_doc_destroy(back);
+    lnv_free(al, again, again_len, 1u);
+
+    /* A file with one value changed at a time to what no text can say. */
+    {
+        LnvlSemaEffect keep;
+        uint32_t k, v;
+        const struct { uint32_t effect, num; float value; } nums[] = {
+            {0u, 0u, (float)NAN}, {0u, 2u, -1.0f}, {2u, 0u, (float)INFINITY}, {3u, 0u, -1.0f}, {6u, 19u, (float)NAN},
+            {7u, 2u, -0.5f}, {7u, 4u, -1.0f}, {9u, 1u, -1.0f}, {10u, 0u, 1.5f}, {10u, 1u, -1.0f},
+        };
+        for (k = 0u; k < 13u; k++) {
+            uint8_t *bytes = NULL;
+            size_t n = 0u;
+            uint32_t shadows = UINT32_MAX;
+            for (v = 0u; v < doc->val_count && shadows == UINT32_MAX; v++) {
+                if (doc->vals[v].kind == LNVL_VALP_SHADOWS && doc->vals[v].u.list.count == 2u) shadows = v;
+            }
+            LNV_REQUIRE(shadows != UINT32_MAX);
+            keep = doc->effects[k < 10u ? nums[k].effect : 1u];
+            if (k < 10u) doc->effects[nums[k].effect].num[nums[k].num] = nums[k].value;
+            if (k == 10u) doc->effects[1].on = 2u;
+            if (k == 11u) doc->vals[shadows].kind = LNVL_VALP_FILTERS;      /* shadows where filters should be */
+            if (k == 12u) doc->effects[1].on = 0u;                          /* still fine */
+            LNV_CHECK_OK(lnvl_binary_encode(doc, false, al, &bytes, &n));
+            back = NULL;
+            if (lnvl_binary_decode(bytes, n, al, &back, err, sizeof(err)) != (k == 12u ? LNV_OK : LNV_ERR_INVALID_DATA)) {
+                lnv_test_failf(__FILE__, __LINE__, "case %u", (unsigned)k);
+            }
+            lnvl_sema_doc_destroy(back);
+            lnv_free(al, bytes, n, 1u);
+            doc->effects[k < 10u ? nums[k].effect : 1u] = keep;
+            doc->vals[shadows].kind = LNVL_VALP_SHADOWS;
+            doc->vals[shadows].u.list.count = 2u;
+        }
+    }
+
+    /* Each byte of it wrong once: rejected or read as something else, but never a crash. */
+    for (i = 28u; i < len; i++) {
+        const uint8_t was = bin[i];
+        back = NULL;
+        bin[i] = (uint8_t)(was ^ 0x9Bu);
+        fix_crc_(bin, len);
+        (void)lnvl_binary_decode(bin, len, al, &back, err, sizeof(err));
+        lnvl_sema_doc_destroy(back);
+        bin[i] = was;
+    }
+    lnv_free(al, bin, len, 1u);
+    lnvl_sema_doc_destroy(doc);
+
+    /* What is wrong, and where. */
+    for (i = 0u; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        const LnvlSemaDiag *d;
+        (void)snprintf(src, sizeof(src), "--! lnvl 1\n{ Panel; %s; }\n", bad[i].field);
+        doc = NULL;
+        diags = NULL;
+        LNV_CHECK_EQ_INT(run_sema_(src, NULL, &doc, &diags), LNV_ERR_PARSE);
+        d = find_diag_code_(diags, bad[i].code);
+        if (d == NULL || strstr(d->message, bad[i].text) == NULL || diags->error_count != 1u) {
+            lnv_test_failf(__FILE__, __LINE__, "%s: %s %s", bad[i].field, diags->count > 0u ? diags->items[0].code : "-",
+                           diags->count > 0u ? diags->items[0].message : "no message");
+        } else if (bad[i].where != NULL &&
+                   (d->length != strlen(bad[i].where) || memcmp(src + d->offset, bad[i].where, d->length) != 0)) {
+            lnv_test_failf(__FILE__, __LINE__, "%s: message at '%.*s'", bad[i].field, (int)d->length, src + d->offset);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+
+    /* The most that fits, and one more. */
+    for (i = 0u; i < 4u; i++) {
+        const bool filters = i >= 2u;
+        const uint32_t count = (filters ? 16u : 8u) + (uint32_t)(i & 1u);
+        size_t n = (size_t)snprintf(src, sizeof(src), "--! lnvl 1\n{ Panel; %s = {", filters ? "filter" : "boxShadow");
+        uint32_t k;
+        for (k = 0u; k < count; k++) {
+            n += (size_t)snprintf(src + n, sizeof(src) - n, filters ? " { type = \"blur\", sigma = 1 }," : " { color = \"#000\" },");
+        }
+        (void)snprintf(src + n, sizeof(src) - n, " }; }\n");
+        doc = NULL;
+        diags = NULL;
+        LNV_CHECK_EQ_INT(run_sema_(src, NULL, &doc, &diags), (i & 1u) != 0u ? LNV_ERR_PARSE : LNV_OK);
+        LNV_CHECK_EQ_INT(has_diag_code_(diags, "LNVL3004"), (i & 1u) != 0u);
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+        if ((i & 1u) == 0u) {
+            /* As much in a file; and one more there, borrowed from the next value. */
+            (void)snprintf(src + n, sizeof(src) - n, filters ? " }; { Panel; filter = { { type = \"blur\", sigma = 2 } }; }; }\n"
+                                                             : " }; { Panel; boxShadow = { { color = \"#FFF\" } }; }; }\n");
+            LNV_REQUIRE(run_sema_(src, NULL, &doc, NULL) == LNV_OK);
+            LNV_REQUIRE(doc->effect_count == count + 1u);
+            for (k = 0u; k < 2u; k++) {
+                uint32_t v;
+                for (v = 0u; v < doc->val_count; v++) {
+                    if (doc->vals[v].kind >= LNVL_VALP_SHADOWS && doc->vals[v].u.list.count == count) doc->vals[v].u.list.count += k;
+                }
+                back = NULL;
+                LNV_CHECK_OK(lnvl_binary_encode(doc, false, al, &bin, &len));
+                LNV_CHECK_EQ_INT(lnvl_binary_decode(bin, len, al, &back, err, sizeof(err)), k == 0u ? LNV_OK : LNV_ERR_INVALID_DATA);
+                lnvl_sema_doc_destroy(back);
+                lnv_free(al, bin, len, 1u);
+            }
+            lnvl_sema_doc_destroy(doc);
+        }
+    }
+
+    /* Tokens of a theme that have never been heard of get their type from the value. */
+    LNV_REQUIRE(run_sema_("--! lnvl 1\n{ Theme; name = \"T\"; tokens = {"
+                          " [\"my.shadow\"] = { { y = 1, color = \"#000\" } }, [\"my.glass\"] = { { sigma = 1, type = \"blur\" } },"
+                          " [\"my.color\"] = { 1, 2, 3 } };"
+                          " rules = { [\"Panel\"] = { boxShadow = theme \"my.shadow\", filter = theme \"my.glass\" } }; }\n",
+                          NULL, &doc, &diags) == LNV_OK);
+    LNV_REQUIRE(doc->theme_token_count == 3u);
+    LNV_CHECK_EQ_INT(doc->theme_tokens[0].vtype, LNVL_VTYPE_SHADOWS);
+    LNV_CHECK_EQ_INT(doc->theme_tokens[1].vtype, LNVL_VTYPE_FILTERS);
+    LNV_CHECK_EQ_INT(doc->theme_tokens[2].vtype, LNVL_VTYPE_COLOR);
+    lnvl_sema_diag_list_destroy(diags);
+    lnvl_sema_doc_destroy(doc);
+}
+
+/* Fails one allocation and lets the ones after it through, so that a failure that nobody looked at shows. */
+typedef struct FailOne_ {
+    const LnvAllocator *inner;
+    uint32_t left;
+    bool     hit;
+} FailOne_;
+
+static bool fail_now_(FailOne_ *f)
+{
+    if (f->hit || f->left-- > 0u) return false;
+    f->hit = true;
+    return true;
+}
+
+static void *fail_one_alloc_(void *user, size_t size, size_t align)
+{
+    FailOne_ *f = (FailOne_ *)user;
+    return fail_now_(f) ? NULL : f->inner->alloc(f->inner->user, size, align);
+}
+
+static void *fail_one_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    FailOne_ *f = (FailOne_ *)user;
+    return fail_now_(f) ? NULL : f->inner->realloc(f->inner->user, ptr, old_size, new_size, align);
+}
+
+static void fail_one_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    FailOne_ *f = (FailOne_ *)user;
+    f->inner->free(f->inner->user, ptr, size, align);
+}
+
+static void test_effects_oom(void)
+{
+    LnvTrackingAllocator tr;
+    LnvlCst *cst = NULL;
+    uint32_t k;
+    bool done = false;
+    LNV_REQUIRE(lnvl_parse(lnv_default_allocator(), k_fx_all_, strlen(k_fx_all_), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+    for (k = 0u; k < 400u && !done; k++) {
+        LnvlSemaDoc *doc = NULL, *back = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvAllocStats st;
+        LnvAllocator al = lnv_allocator_init();
+        FailOne_ fail;
+        uint8_t *bin = NULL;
+        size_t len = 0u;
+        char err[128];
+        LnvResult r;
+        lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+        fail.inner = &tr.iface;
+        fail.left = k;
+        fail.hit = false;
+        al.alloc = fail_one_alloc_;
+        al.realloc = fail_one_realloc_;
+        al.free = fail_one_free_;
+        al.user = &fail;
+        r = lnvl_sema_analyze(&al, cst, NULL, &doc, &diags);
+        if (r == LNV_OK) r = lnvl_binary_encode(doc, true, &al, &bin, &len);
+        if (r == LNV_OK) r = lnvl_binary_decode(bin, len, &al, &back, err, sizeof(err));
+        done = !fail.hit;
+        fail.hit = true;
+        if (r == LNV_OK) check_effects_(back);
+        else LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+        lnvl_sema_doc_destroy(back);
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+        if (bin != NULL) lnv_free(&al, bin, len, 1u);
+        lnv_tracking_allocator_stats(&tr, &st);
+        LNV_CHECK_EQ_U64(st.live_count, 0u);
+        lnv_tracking_allocator_destroy(&tr);
+    }
+    LNV_CHECK(done);
+    lnvl_cst_destroy(cst);
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
@@ -1771,6 +2093,8 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.incremental_cache_equivalence", test_incremental_sema_cache_equivalence },
     { "layout.sema.locale_numeric_independence", test_locale_numeric_independence },
     { "layout.sema.font_features_literals", test_font_features_literals },
+    { "layout.sema.effects_literals", test_effects_literals },
+    { "layout.sema.effects_oom", test_effects_oom },
     { "layout.sema.qa_duplicate_brush_stops_no_overflow", test_qa_duplicate_brush_stops_no_overflow },
     { "layout.sema.qa_binary_comp_invalid_template_root", test_qa_binary_comp_invalid_template_root },
     { "layout.sema.qa_component_visiting_oom_sweep", test_qa_component_visiting_oom_sweep },

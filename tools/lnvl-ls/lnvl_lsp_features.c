@@ -1,6 +1,6 @@
 /*
  * lnvl-ls - LSP 3.17 IDE feature handlers (T4-LSP-01 PR 2/2):
- *   - textDocument/completion (widgets, props, attached props, events, enums, theme tokens,
+ *   - textDocument/completion (widgets, props, attached props, events, enums, theme tokens, shadows, filters,
  *     local Component names & params, binding functions)
  *   - textDocument/hover (widget/prop/event/intrinsic/token/binding-fn markdown docs)
  *   - textDocument/definition (Component, uses file URI, Theme token, id)
@@ -773,6 +773,149 @@ static void collect_component_params_(LnvlRedNode node_red, LocalSymList_ *out_p
     }
 }
 
+/* Inside of the list of a Shadows or Filters value? The tokens before the cursor tell, whatever the parser makes of a
+ * line that is not finished: which braces are open, and which key each of them is the value of. */
+typedef struct BraceFrame_ {
+    LnvlStr key;          /* the brace is the value of this key; empty: an item of a list, or a node */
+    LnvlStr last;         /* the key that is being given a value in here, or the last word */
+    LnvlStr type;         /* what `type` has been set to, with its quotes */
+    bool    in_value;     /* after `=` */
+} BraceFrame_;
+
+typedef struct BraceScan_ {
+    uint32_t    end;      /* look at the tokens that start before this */
+    uint32_t    depth;    /* open braces; those beyond the array are only counted */
+    BraceFrame_ frames[LNVL_MAX_NESTING_DEPTH];
+} BraceScan_;
+
+static bool str_is_(LnvlStr s, const char *text)
+{
+    return s.len == strlen(text) && memcmp(s.data, text, s.len) == 0;
+}
+
+/* Returns false once the cursor has been reached. */
+static bool brace_scan_(BraceScan_ *bs, const LnvlGreenNode *g, uint32_t off, uint32_t depth)
+{
+    BraceFrame_ *f;
+    LnvlStr text;
+    uint32_t i;
+    if (g == NULL || off >= bs->end || depth > LNVL_MAX_NESTING_DEPTH + 16u) return false;
+    if (g->kind != LNVL_CST_TOKEN) {
+        for (i = 0u; i < g->child_count; i++) {
+            if (!brace_scan_(bs, g->children[i], off, depth + 1u)) return false;
+            off += g->children[i]->text_len;
+        }
+        return true;
+    }
+    f = bs->depth > 0u && bs->depth <= LNVL_MAX_NESTING_DEPTH ? &bs->frames[bs->depth - 1u] : NULL;
+    text.data = g->token_text;
+    text.len = g->text_len;
+    switch (g->token_kind) {
+    case LNVL_TOK_LBRACE:
+        if (bs->depth < LNVL_MAX_NESTING_DEPTH) {
+            BraceFrame_ *in = &bs->frames[bs->depth];
+            memset(in, 0, sizeof(*in));
+            if (f != NULL && f->in_value) in->key = f->last;
+        }
+        bs->depth++;
+        break;
+    case LNVL_TOK_RBRACE:
+        if (bs->depth > 0u) bs->depth--;
+        break;
+    case LNVL_TOK_EQ:
+        if (f != NULL) f->in_value = true;
+        break;
+    case LNVL_TOK_COMMA:
+    case LNVL_TOK_SEMI:
+        if (f != NULL) {
+            f->in_value = false;
+            f->last.len = 0u;
+        }
+        break;
+    case LNVL_TOK_IDENT:
+    case LNVL_TOK_STRING:   /* a value, or a key in brackets */
+        if (f != NULL && !f->in_value) f->last = text;
+        else if (f != NULL && str_is_(f->last, "type")) f->type = text;
+        break;
+    default:
+        break;
+    }
+    return true;
+}
+
+/* `*out_done`: the cursor is in such a list, and what fits there has been appended, if anything does. */
+static LnvResult complete_effect_(const LnvlSchemaTable *sc, const LnvlLspDoc_ *doc, uint32_t end, const char *pref,
+                                  uint32_t pref_len, LnvStrBuf *b, uint32_t *emitted, bool *out_done)
+{
+    static const char *const kinds[] = {"Float", "Float, >= 0", "Float, 0..1", "Color", "Bool", "Int32, >= 0", "20 numbers"};
+    BraceScan_ bs;
+    const LnvlEffectKey *keys;
+    uint32_t at, i, n = 0u;
+    uint8_t vtype = LNVL_VTYPE_NONE;
+    LnvlEffectType type = LNVL_EFFECT_SHADOW;
+    const BraceFrame_ *item;
+    LnvResult r = LNV_OK;
+
+    *out_done = false;
+    bs.end = end;
+    bs.depth = 0u;
+    (void)brace_scan_(&bs, lnvl_cst_red_root(doc->cst).green, 0u, 0u);
+    if (bs.depth == 0u || bs.depth > LNVL_MAX_NESTING_DEPTH) return LNV_OK;
+    for (at = 0u; at < bs.depth && vtype == LNVL_VTYPE_NONE; at++) {
+        const char *key = bs.frames[at].key.data;
+        uint32_t klen = bs.frames[at].key.len, dummy = 0u;
+        const LnvlSchemaToken *tok;
+        if (klen == 0u) continue;
+        if (strip_simple_quotes_(bs.frames[at].key, 0u, &key, &klen, &dummy)) {
+            tok = find_schema_token_(sc, key, klen);
+            if (tok != NULL) vtype = tok->value_type;
+        } else {
+            const LnvlSchemaProp *p = find_schema_prop_for_widget_(sc, NULL, bs.frames[at].key.data, bs.frames[at].key.len);
+            if (p != NULL) vtype = p->value_type;
+        }
+        if (vtype != LNVL_VTYPE_SHADOWS && vtype != LNVL_VTYPE_FILTERS) vtype = LNVL_VTYPE_NONE;
+    }
+    if (vtype == LNVL_VTYPE_NONE) return LNV_OK;
+    *out_done = true;
+    if (at + 1u != bs.depth) return LNV_OK;       /* between two items, or in the list of a matrix */
+    item = &bs.frames[at];
+    if (vtype == LNVL_VTYPE_FILTERS) {
+        const char *name = NULL;
+        uint32_t len = 0u, dummy = 0u;
+        type = LNVL_EFFECT_TYPE_COUNT;            /* no keys but `type` before there is one */
+        if (item->type.len > 0u && strip_simple_quotes_(item->type, 0u, &name, &len, &dummy)) {
+            for (i = 1u; i < LNVL_EFFECT_TYPE_COUNT; i++) {
+                const char *tn = lnvl_effect_type_name((LnvlEffectType)i);
+                if (strlen(tn) == len && memcmp(tn, name, len) == 0) type = (LnvlEffectType)i;
+            }
+        }
+        if (item->in_value && str_is_(item->last, "type")) {
+            for (i = 1u; i < LNVL_EFFECT_TYPE_COUNT && r == LNV_OK; i++) {
+                const char *tn = lnvl_effect_type_name((LnvlEffectType)i);
+                if (ascii_starts_with_ci_(tn, pref, pref_len)) r = append_comp_item_(b, emitted, tn, 20, "Filter", NULL);
+            }
+            return r;
+        }
+        if (!item->in_value && item->type.len == 0u && ascii_starts_with_ci_("type", pref, pref_len)) {
+            r = append_comp_item_(b, emitted, "type", 10, "Filter", NULL);
+        }
+    }
+    keys = lnvl_effect_keys(type, &n);
+    for (i = 0u; i < n && r == LNV_OK; i++) {
+        if (!item->in_value) {
+            if (ascii_starts_with_ci_(keys[i].name, pref, pref_len)) {
+                r = append_comp_item_(b, emitted, keys[i].name, 10, kinds[keys[i].kind], NULL);
+            }
+        } else if (keys[i].kind == LNVL_EKEY_BOOL && str_is_(item->last, keys[i].name)) {
+            if (ascii_starts_with_ci_("true", pref, pref_len)) r = append_comp_item_(b, emitted, "true", 14, "Bool", NULL);
+            if (r == LNV_OK && ascii_starts_with_ci_("false", pref, pref_len)) {
+                r = append_comp_item_(b, emitted, "false", 14, "Bool", NULL);
+            }
+        }
+    }
+    return r;
+}
+
 LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvlJsonVal *id,
                                       const LnvlJsonVal *params, LnvlRpcWriter *out)
 {
@@ -789,6 +932,7 @@ LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvlJsonVal *id,
     LocalSymList_ local_comps, local_tokens, comp_params;
     LnvStrBuf b;
     uint32_t emitted = 0u;
+    bool in_effect = false;
     LnvResult r = LNV_OK;
 
     if (!lnvl_json_get_str(lnvl_json_obj_get(td, "uri"), &uri, &uri_len) || uri_len == 0u
@@ -841,8 +985,13 @@ LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvlJsonVal *id,
     lnv_strbuf_init(&b, srv->alloc);
     r = lnv_strbuf_append_char(&b, '[');
 
+    /* Before the others: right after a brace they would offer widgets. */
+    if (r == LNV_OK) r = complete_effect_(sc, doc, scan, pref, pref_len, &b, &emitted, &in_effect);
+    if (in_effect) {
+        /* done */
+    }
     /* Context A: inside theme("...") */
-    if (r == LNV_OK && !lnvl_red_is_null(intr_anc) && intr_anc.green != NULL
+    else if (r == LNV_OK && !lnvl_red_is_null(intr_anc) && intr_anc.green != NULL
         && intr_anc.green->intrinsic_kind == LNVL_INTRINSIC_THEME) {
         uint32_t i;
         for (i = 0u; i < sc->token_count && r == LNV_OK; i++) {
