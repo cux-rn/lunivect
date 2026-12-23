@@ -11,7 +11,7 @@
   ```
   - Windows：`THREAD_PRIORITY_ABOVE_NORMAL`（较默认 `+1`）
   - macOS：`QOS_CLASS_USER_INITIATED`
-  - Linux：`nice -4` / Android：`nice -5`（受 `RLIMIT_NICE` 约束时静默回退）
+  - Linux：`nice -5` / Android：`nice -4`（受 `RLIMIT_NICE` 约束时静默回退）
 - 注：喂料线程同时负责解码；提高优先级后极慢的解码器会占用更多 CPU，常见格式解码耗时很短，可接受。
 - `TECH_DEBT.md`：标注 `TD-030` 已有本 PR 修复（待合入后关闭）。
 
