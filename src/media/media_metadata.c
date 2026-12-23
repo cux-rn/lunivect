@@ -1323,6 +1323,130 @@ static bool mp4_read_box_hdr_(LnvMediaReader_ *r, int64_t start, int64_t parent_
     return true;
 }
 
+/* ---- AudioSpecificConfig (ISO/IEC 14496-3, 1.6.2.1) ---- */
+
+typedef struct Mp4Bits_ {
+    const uint8_t *data;
+    uint32_t       size; /* in bits */
+    uint32_t       at;   /* beyond `size`: more has been read than there is, as zeros */
+} Mp4Bits_;
+
+static uint32_t mp4_bits_(Mp4Bits_ *b, uint32_t count)
+{
+    uint32_t v = 0u, i;
+    for (i = 0u; i < count; i++, b->at++) {
+        v <<= 1;
+        if (b->at < b->size) v |= (uint32_t)(b->data[b->at >> 3] >> (7u - (b->at & 7u))) & 1u;
+    }
+    return v;
+}
+
+static uint32_t mp4_asc_object_type_(Mp4Bits_ *b)
+{
+    const uint32_t type = mp4_bits_(b, 5u);
+    return type == 31u ? 32u + mp4_bits_(b, 6u) : type;
+}
+
+static uint32_t mp4_asc_rate_(Mp4Bits_ *b)
+{
+    static const uint32_t k_rates[13] = { 96000u, 88200u, 64000u, 48000u, 44100u, 32000u, 24000u,
+                                          22050u, 16000u, 12000u, 11025u, 8000u, 7350u };
+    const uint32_t i = mp4_bits_(b, 4u);
+    return i == 15u ? mp4_bits_(b, 24u) : i < 13u ? k_rates[i] : 0u;
+}
+
+/* The rate and the channels that a decoder gives; 0: not said. HE-AAC holds half the rate, and what makes up the rest is
+ * described either first or, for the sake of old decoders, last. */
+static void mp4_parse_asc_(const uint8_t *data, uint32_t bytes, uint32_t *out_rate, uint32_t *out_channels, bool *out_sbr)
+{
+    static const uint8_t k_channels[8] = { 0u, 1u, 2u, 3u, 4u, 5u, 6u, 8u };
+    Mp4Bits_ b;
+    uint32_t type, rate, layout;
+    bool sbr = false, ps = false;
+    *out_rate = 0u;
+    *out_channels = 0u;
+    *out_sbr = false;
+    b.data = data;
+    b.size = bytes * 8u;
+    b.at = 0u;
+    type = mp4_asc_object_type_(&b);
+    rate = mp4_asc_rate_(&b);
+    layout = mp4_bits_(&b, 4u);
+    if (type == 5u || type == 29u) {
+        sbr = true;
+        ps = type == 29u;
+        rate = mp4_asc_rate_(&b);
+        type = mp4_asc_object_type_(&b);
+    }
+    if (b.at > b.size || rate == 0u || type == 0u) return;
+    if (!sbr && type == 2u && layout != 0u) { /* AAC-LC; with layout 0 a description of the channels comes first */
+        (void)mp4_bits_(&b, 1u);
+        if (mp4_bits_(&b, 1u) != 0u) (void)mp4_bits_(&b, 14u);
+        (void)mp4_bits_(&b, 1u);
+        if (mp4_bits_(&b, 11u) == 0x2B7u && mp4_asc_object_type_(&b) == 5u && mp4_bits_(&b, 1u) != 0u) {
+            const uint32_t full = mp4_asc_rate_(&b);
+            if (b.at <= b.size && full != 0u) {
+                sbr = true;
+                rate = full;
+                if (mp4_bits_(&b, 11u) == 0x548u) ps = mp4_bits_(&b, 1u) != 0u; /* zeros behind the end */
+            }
+        }
+    }
+    *out_rate = rate;
+    *out_channels = layout < 8u ? k_channels[layout] : 0u;
+    if (ps && *out_channels == 1u) *out_channels = 2u;
+    *out_sbr = sbr;
+}
+
+/* The tag and the length of an MPEG-4 descriptor. */
+static bool mp4_descriptor_(const uint8_t *data, uint32_t size, uint32_t *at, uint8_t tag, uint32_t *out_length)
+{
+    uint32_t n = 0u, i;
+    if (*at >= size || data[*at] != tag) return false;
+    ++*at;
+    for (i = 0u; i < 4u && *at < size; i++) {
+        const uint8_t c = data[(*at)++];
+        n = (n << 7) | (c & 0x7Fu);
+        if ((c & 0x80u) == 0u) {
+            *out_length = n;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* `esds` in the entry of an AAC track says more than the fields of the entry. */
+static void mp4_read_esds_(Mp4Ctx_ *mc, int64_t from, int64_t end)
+{
+    uint8_t type[4], d[128];
+    int64_t payload = 0, next = 0;
+    for (; mp4_read_box_hdr_(mc->r, from, end, type, &payload, &next); from = next) {
+        uint32_t at = 4u, size, length = 0u, rate, channels;
+        uint8_t flags;
+        bool sbr;
+        if (++mc->boxes > LNV_MEDIA_MAX_BOX_SCAN) return;
+        if (memcmp(type, "esds", 4) != 0) continue;
+        size = next - payload < (int64_t)sizeof(d) ? (uint32_t)(next - payload) : (uint32_t)sizeof(d);
+        if (lnv_mr_seek_(mc->r, payload, LNV_MEDIA_SEEK_SET) < 0 || !lnv_mr_read_exact_(mc->r, d, size)) return;
+        if (!mp4_descriptor_(d, size, &at, 0x03u, &length) || at + 3u > size) return;
+        flags = d[at + 2u];
+        at += 3u;
+        if ((flags & 0x80u) != 0u) at += 2u;
+        if ((flags & 0x40u) != 0u) at += at < size ? 1u + d[at] : 1u;
+        if ((flags & 0x20u) != 0u) at += 2u;
+        if (!mp4_descriptor_(d, size, &at, 0x04u, &length)) return;
+        at += 13u;
+        if (!mp4_descriptor_(d, size, &at, 0x05u, &length)) return;
+        if (length > size - at) length = size - at;
+        mp4_parse_asc_(d + at, length, &rate, &channels, &sbr);
+        if (rate == 0u) return;
+        mc->info->sample_rate = rate;
+        if (channels != 0u) mc->info->channels = channels;
+        mc->info->sbr = sbr;
+        return;
+    }
+}
+
 static void mp4_parse_ilst_item_(Mp4Ctx_ *mc, const uint8_t item_type[4], int64_t start, int64_t end)
 {
     int64_t pos = start;
@@ -1530,6 +1654,12 @@ static void mp4_walk_boxes_(Mp4Ctx_ *mc, int64_t start, int64_t end, uint32_t de
                         mc->info->timescale = mc->cur_trak_timescale != 0u ? mc->cur_trak_timescale : sr;
                         mc->info->duration_ticks = mc->cur_trak_duration;
                         mc->in_audio_trak = true;
+                        if (mc->info->audio_codec == LNV_MEDIA_CODEC_AAC) {
+                            const uint32_t version = lnv_media_rd_u16be_(e + 16); /* 1 and 2: QuickTime, with more fields */
+                            const int64_t entry_end = poff + 8 + (int64_t)lnv_media_rd_u32be_(e);
+                            mp4_read_esds_(mc, poff + 8 + (version == 1u ? 52 : version == 2u ? 72 : 36),
+                                           entry_end < bend ? entry_end : bend);
+                        }
                     }
                 }
             }
@@ -1547,6 +1677,12 @@ static bool mp4_finish_info_(LnvMediaMp4Info_ *info, uint32_t movie_timescale)
     const uint64_t sr = info->sample_rate;
     uint64_t track = 0u, start = 0u, length = 0u;
     const bool track_fits = info->timescale == 0u || lnv_media_mul_div_u64_(info->duration_ticks, sr, info->timescale, &track);
+    if (info->has_gapless && info->sbr && info->timescale == info->sample_rate / 2u) {
+        /* iTunSMPB counts in the units of the track. */
+        info->encoder_delay *= 2u;
+        info->encoder_padding *= 2u;
+        info->original_samples = info->original_samples < UINT64_MAX / 2u ? info->original_samples * 2u : 0u;
+    }
     /* An edit that starts behind the end of the track is damaged, and one with times that are out of all proportion: play
      * the whole track. */
     bool edited = e->valid && (info->duration_ticks == 0u || (uint64_t)e->start < info->duration_ticks) &&

@@ -520,12 +520,17 @@ static IMFAttributesVtbl g_mfa_vtbl_ = {
 #define LNV_MF_FROM_START_FRAMES 8192u
 /* If the edit list leaves out more than this at the start, the first read begins with a jump, too. */
 #define LNV_MF_LONG_CUT_FRAMES 262144u
+/* What makes up the upper half of the rate of HE-AAC comes out of the decoder of Windows this much later than the packets
+ * say (481 frames of the lower rate; measured, KI-365). That of macOS takes it into account itself. */
+#define LNV_MF_SBR_LATENCY_FRAMES 962u
 
 typedef struct WinMfDecImpl_ {
     WinMfRuntime_     rt;
     IMFSourceReader  *reader;
     LnvMfByteStream_ *bs;
     uint32_t          bytes_per_frame;
+    uint64_t          latency;           /* frames that the decoder is late by */
+    uint64_t          delay;             /* frames before the first one that is played, as the decoder gives them */
     uint64_t          skip_delay_rem;
     uint64_t          seek_raw_frame;    /* seek target, encoder delay included, until the first sample after it */
     uint64_t          max_output_frames; /* 0 = unlimited */
@@ -630,9 +635,7 @@ static void win_mf_find_shift_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
             break;
         }
         frames += (uint64_t)(len / imp->bytes_per_frame);
-        if (ts == 0 && k > 0u && dec->source->mp4_info.has_gapless) {
-            shift = -(int64_t)dec->source->mp4_info.encoder_delay; /* if all that is read is left out */
-        }
+        if (ts == 0 && k > 0u) shift = -(int64_t)(imp->delay - imp->latency); /* if all that is read is left out */
     }
     imp->time_shift = shift;
     imp->shift_known = true;
@@ -757,17 +760,14 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     LnvResult r;
     PROPVARIANT var;
     uint64_t sr = dec->output_spec.sample_rate > 0u ? (uint64_t)dec->output_spec.sample_rate : 48000u;
-    uint64_t delay = dec->source->mp4_info.has_gapless ? (uint64_t)dec->source->mp4_info.encoder_delay : 0u;
     uint64_t preroll = dec->source->track.codec == LNV_MEDIA_CODEC_AAC ? LNV_MF_AAC_PREROLL_FRAMES : 0u;
-    uint64_t total = lnv_media_sound_frames_(dec->source);
+    uint64_t total = lnv_media_out_frames_(dec, lnv_media_sound_frames_(dec->source));
     uint64_t hns = 0u;
     uint64_t raw_target;
     uint64_t start;
     bool jumps = false;
     (void)mode;
 
-    /* The track counts frames at the rate in the file, which for HE-AAC can be half the output rate. */
-    (void)lnv_media_mul_div_u64_(total, sr, (uint64_t)dec->source->track.native_spec.sample_rate, &total);
     if (total > 0u && target_frame >= total) {
         /* Media Foundation fails for a position at or behind the end. */
         imp->buf_len = 0u;
@@ -776,7 +776,7 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
         if (out_actual != NULL) *out_actual = total;
         return LNV_OK;
     }
-    raw_target = target_frame < (uint64_t)INT64_MAX - delay ? target_frame + delay : (uint64_t)INT64_MAX;
+    raw_target = target_frame < (uint64_t)INT64_MAX - imp->delay ? target_frame + imp->delay : (uint64_t)INT64_MAX;
     start = raw_target > preroll ? raw_target - preroll : 0u;
 
     if (!win_com_enter_(&com)) {
@@ -861,8 +861,7 @@ typedef struct MacAtDecImpl_ {
     AudioFileID    af;
     ExtAudioFileRef ext;
     uint32_t       bytes_per_frame;
-    uint64_t       file_rate;         /* what ExtAudioFileSeek counts in */
-    uint64_t       delay;             /* frames of the track before the first one that is played */
+    uint64_t       delay;             /* frames before the first one that is played */
     uint64_t       max_output_frames; /* 0 = unlimited */
     uint64_t       emitted_frames;
     bool           at_end;            /* nothing more until the next jump */
@@ -916,13 +915,9 @@ static LnvResult mac_at_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
 }
 
 /* Go to a frame of what is played. */
-static LnvResult mac_at_go_(const LnvMediaAudioDecoder *dec, MacAtDecImpl_ *imp, uint64_t frame)
+static LnvResult mac_at_go_(MacAtDecImpl_ *imp, uint64_t frame)
 {
-    uint64_t pos = 0u;
-    OSStatus st;
-    if (!lnv_media_mul_div_u64_(frame + imp->delay, imp->file_rate, dec->native_spec.sample_rate, &pos) ||
-        pos > (uint64_t)INT64_MAX) pos = (uint64_t)INT64_MAX;
-    st = ExtAudioFileSeek(imp->ext, (SInt64)pos);
+    const OSStatus st = ExtAudioFileSeek(imp->ext, (SInt64)(frame + imp->delay));
     /* Behind the end, if the file says that more is to be left out than there is. */
     imp->at_end = st == kExtAudioFileError_InvalidSeek;
     return st == noErr || imp->at_end ? LNV_OK : LNV_ERR_IO;
@@ -932,7 +927,7 @@ static LnvResult mac_at_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
                               LnvMediaSeekMode mode, uint64_t *out_actual)
 {
     MacAtDecImpl_ *imp = (MacAtDecImpl_ *)dec->impl;
-    uint64_t total = lnv_media_sound_frames_(dec->source);
+    uint64_t total = lnv_media_out_frames_(dec, lnv_media_sound_frames_(dec->source));
     (void)mode;
     if (total > 0u && target_frame >= total) {
         /* The last packet can hold more than what the track says. */
@@ -941,7 +936,7 @@ static LnvResult mac_at_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     } else {
         LnvResult r;
         if (target_frame > (uint64_t)INT64_MAX - imp->delay) target_frame = (uint64_t)INT64_MAX - imp->delay;
-        r = mac_at_go_(dec, imp, target_frame);
+        r = mac_at_go_(imp, target_frame);
         if (r != LNV_OK) return r;
     }
     imp->emitted_frames = target_frame;
@@ -1193,10 +1188,16 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
 
     imp->bytes_per_frame = lnv_media_bytes_per_sample_(dec->output_spec.format) * dec->output_spec.channels;
     imp->seek_raw_frame = LNV_MF_NO_SEEK;
-    if (dec->source->mp4_info.has_gapless) {
-        imp->skip_delay_rem = dec->source->mp4_info.encoder_delay;
-        imp->max_output_frames = dec->source->mp4_info.original_samples;
+    if (dec->source->track.codec == LNV_MEDIA_CODEC_AAC &&
+        (dec->source->mp4_info.sbr || dec->output_spec.sample_rate != dec->native_spec.sample_rate)) {
+        imp->latency = LNV_MF_SBR_LATENCY_FRAMES;
     }
+    imp->delay = imp->latency;
+    if (dec->source->mp4_info.has_gapless) {
+        imp->delay += lnv_media_out_frames_(dec, dec->source->mp4_info.encoder_delay);
+        imp->max_output_frames = lnv_media_out_frames_(dec, dec->source->mp4_info.original_samples);
+    }
+    imp->skip_delay_rem = imp->delay;
     dec->vtbl = &g_win_mf_vtbl_;
     dec->impl = imp;
     win_com_leave_(&com);
@@ -1240,11 +1241,14 @@ win_fail:
             return LNV_ERR_UNSUPPORTED;
         }
     }
-    /* For HE-AAC it can be another one than in the header of the track, by a factor of two. */
-    imp->file_rate = dec->native_spec.sample_rate;
+    /* HE-AAC need not say in the header of the track that it has twice that rate. ExtAudioFileSeek counts in frames of
+     * the rate found here, so take it as it is. */
     memset(&asbd, 0, sizeof(asbd));
     st = ExtAudioFileGetProperty(imp->ext, kExtAudioFileProperty_FileDataFormat, &asbd_size, &asbd);
-    if (st == noErr && asbd.mSampleRate >= 1.0 && asbd.mSampleRate <= 1.0e7) imp->file_rate = (uint64_t)asbd.mSampleRate;
+    if (st == noErr && asbd.mSampleRate >= 1.0 && asbd.mSampleRate <= 1.0e6 &&
+        lnv_media_validate_audio_params_(dec->ctx, dec->output_spec.channels, (uint32_t)asbd.mSampleRate, 0u) == LNV_OK) {
+        dec->output_spec.sample_rate = (uint32_t)asbd.mSampleRate;
+    }
     memset(&asbd, 0, sizeof(asbd));
     asbd.mSampleRate = (Float64)dec->output_spec.sample_rate;
     asbd.mFormatID = kAudioFormatLinearPCM;
@@ -1263,10 +1267,10 @@ win_fail:
     }
     imp->bytes_per_frame = asbd.mBytesPerFrame;
     if (dec->source->mp4_info.has_gapless) {
-        imp->delay = dec->source->mp4_info.encoder_delay;
-        imp->max_output_frames = dec->source->mp4_info.original_samples;
+        imp->delay = lnv_media_out_frames_(dec, dec->source->mp4_info.encoder_delay);
+        imp->max_output_frames = lnv_media_out_frames_(dec, dec->source->mp4_info.original_samples);
     }
-    if (imp->delay > 0u && mac_at_go_(dec, imp, 0u) != LNV_OK) {
+    if (imp->delay > 0u && mac_at_go_(imp, 0u) != LNV_OK) {
         mac_at_free_(dec->alloc, imp);
         return LNV_ERR_IO;
     }

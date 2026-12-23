@@ -3843,6 +3843,122 @@ static void test_media_m4a_without_edit_list(void)
     lnv_context_destroy(ctx);
 }
 
+/* An edit list for a file without one: `length` (units of the movie) from `start` on (units of the track). The space
+ * comes from the `free` box behind moov, so that the audio data stays where it is. */
+static void oa_mp4_insert_edit_(uint8_t *f, size_t size, uint32_t length, uint32_t start)
+{
+    const size_t moov = oa_find_box_(f, 0u, size, "moov"), spare = oa_find_box_(f, 0u, size, "free");
+    const size_t trak = oa_find_box_(f, moov + 8u, moov + oa_box_size_(f, moov), "trak");
+    const uint32_t left = (uint32_t)oa_box_size_(f, spare) - 36u;
+    LNV_REQUIRE(spare == moov + oa_box_size_(f, moov) && left >= 8u && left < 65536u);
+    memmove(f + trak + 8u + 36u, f + trak + 8u, spare - trak - 8u);
+    memset(f + trak + 8u, 0, 36u);
+    qa_wr_be32_(f + trak + 8u, 36u); memcpy(f + trak + 12u, "edts", 4u);
+    qa_wr_be32_(f + trak + 16u, 28u); memcpy(f + trak + 20u, "elst", 4u);
+    qa_wr_be32_(f + trak + 28u, 1u);
+    qa_wr_be32_(f + trak + 32u, length);
+    qa_wr_be32_(f + trak + 36u, start);
+    qa_wr_be32_(f + trak + 40u, 0x00010000u);
+    qa_wr_be32_(f + trak, (uint32_t)oa_box_size_(f, trak) + 36u);
+    qa_wr_be32_(f + moov, (uint32_t)oa_box_size_(f, moov) + 36u);
+    qa_wr_be32_(f + spare + 36u, left);
+    memcpy(f + spare + 40u, "free", 4u);
+}
+
+static size_t oa_find_bytes_(const uint8_t *f, size_t size, const void *what, size_t n)
+{
+    size_t i;
+    for (i = 0u; i + n <= size; i++) {
+        if (memcmp(f + i, what, n) == 0) return i;
+    }
+    LNV_CHECK(!"found");
+    return 0u;
+}
+
+/* KI-365. The header of HE-AAC can say half the rate. What it says about the delay and the length is in frames of that
+ * rate, while the decoder gives twice as many. */
+static void test_media_m4a_half_rate_header(void)
+{
+    static const char *const what[] = { "as it is", "an edit list", "the rate is not in the header at all", "that and an edit list",
+                                        "SBR comes first", "SBR and PS come first" };
+    /* AudioSpecificConfig: AAC-LC, 22050 Hz, mono, and then SBR, 44100 Hz. */
+    static const uint8_t k_config[5] = { 0x13u, 0x88u, 0x56u, 0xE5u, 0xA0u };
+    static const uint8_t k_first[5] = { 0x2Bu, 0x8Au, 0x08u, 0x00u, 0x00u };    /* the same the other way round */
+    static const uint8_t k_first_ps[5] = { 0xEBu, 0x8Au, 0x08u, 0x00u, 0x00u }; /* a decoder gives stereo */
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t n, i, m;
+    for (n = 0u; n < 6u; n++) {
+        const int failed = lnv_test_current_failed();
+        size_t sz = 0u;
+        uint8_t *file = oa_load_fixture_("chirp_heaac_44100.m4a", &sz);
+        uint8_t *const config = file + oa_find_bytes_(file, sz, k_config, 5u);
+        LnvMediaSource *src = NULL;
+        if (n == 2u || n == 3u) memset(config + 2u, 0, 3u);
+        if (n == 4u) memcpy(config, k_first, 5u);
+        if (n == 5u) memcpy(config, k_first_ps, 5u);
+        if (n == 1u || n == 3u) {
+            file[oa_find_bytes_(file, sz, "iTunSMPB", 8u)] = 'x';
+            oa_mp4_insert_edit_(file, sz, 22050u, 2112u);
+        }
+        if (oa_open_m4a_(ctx, file, sz, &src)) {
+            LnvMediaAudioTrackInfo ti;
+            LnvAudioSpec spec;
+            LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+            OaDecoded_ all;
+            uint32_t frames, step;
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_spec(dec, &spec), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+            LNV_CHECK_NEAR((double)ti.duration_ns, 1.0e9, 2.0);
+            if (n != 2u && n != 3u) {
+                LNV_CHECK_EQ_U64(ti.native_spec.sample_rate, 44100u);
+                LNV_CHECK_EQ_U64(ti.native_spec.channels, n == 5u ? 2u : 1u);
+                LNV_CHECK_EQ_U64(ti.total_frames, 44100u);
+                LNV_CHECK_EQ_U64(spec.sample_rate, 44100u);
+            }
+            LNV_CHECK(spec.sample_rate == 44100u || spec.sample_rate == 22050u);
+            printf("  %s: %u Hz, %u channels\n", what[n], (unsigned)spec.sample_rate, (unsigned)spec.channels);
+            frames = spec.sample_rate;
+            step = 44100u / frames;
+            all = oa_decode_f32_(dec, spec.channels);
+            LNV_CHECK_EQ_INT(all.end, LNV_OK);
+            LNV_CHECK_EQ_U64(all.frames, frames);
+            for (i = 4096u; i < frames - 4096u && i < all.frames; i++) {
+                const float want = oa_sweep_((uint64_t)i * step);
+                if (fabsf(all.pcm[i * spec.channels] - want) > 0.05f) {
+                    printf("  frame %u\n", (unsigned)i);
+                    LNV_CHECK_NEAR(all.pcm[i * spec.channels], want, 0.05);
+                    break;
+                }
+            }
+            for (i = 0u; i < 5u; i++) {
+                static const uint32_t k_at[5] = { 700u, 300u, 0u, 900u, 1000u }; /* in 1/1000 of the length */
+                const uint64_t to = (uint64_t)frames * k_at[i] / 1000u;
+                float pcm[512 * 2];
+                uint64_t actual = 0u;
+                uint32_t got = 0u;
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, to, LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+                LNV_CHECK_EQ_U64(actual, to);
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 512u, &got), LNV_OK);
+                LNV_CHECK_EQ_INT(got, k_at[i] < 1000u ? 512u : 0u);
+                for (m = 0u; m < got && to + m < all.frames; m++) {
+                    const float want = all.pcm[(to + m) * spec.channels];
+                    if (fabsf(pcm[m * spec.channels] - want) > 0.03f) {
+                        printf("  seek to %u, frame +%u\n", (unsigned)to, (unsigned)m);
+                        LNV_CHECK_NEAR(pcm[m * spec.channels], want, 0.03);
+                        break;
+                    }
+                }
+            }
+            free(all.pcm);
+            lnv_media_audio_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+        }
+        if (lnv_test_current_failed() != failed) printf("  in case %u: %s\n", (unsigned)n, what[n]);
+        free(file);
+    }
+    lnv_context_destroy(ctx);
+}
+
 /* KI-324. The sound of a track begins later than the file: until then there is silence, and positions count it. */
 static void test_media_m4a_blank_at_the_start(void)
 {
@@ -4722,6 +4838,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.m4a_seek_past_end", test_media_m4a_seek_past_end },
     { "media.decode.m4a_edit_list_range", test_media_m4a_edit_list_range },
     { "media.decode.m4a_without_edit_list", test_media_m4a_without_edit_list },
+    { "media.decode.m4a_half_rate_header", test_media_m4a_half_rate_header },
     { "media.decode.m4a_blank_at_the_start", test_media_m4a_blank_at_the_start },
     { "media.decode.m4a_blank_without_end", test_media_m4a_blank_without_end },
     { "media.decode.m4a_long_blank", test_media_m4a_long_blank },
