@@ -1,5 +1,5 @@
 /*
- * Lunivect UI benchmark B-LIST-1M: 1,000,000-row virtualized ListView (fixed & variable extent)
+ * Lunivect UI benchmark B-LIST-1M: 1,000,000-row virtualized ListView (fixed & variable extent, and as a grid of tiles)
  * steady-state scrollbar drag + inertial scroll frame time, heap allocations & live memory delta
  * (T3-UI-03, RFC-0014 §3 / §6, 02-benchmark-spec B-LIST-1M).
  * SPDX-License-Identifier: MIT
@@ -207,7 +207,7 @@ static LnvResult step_frame(LnvUi *ui, int64_t now_ns)
     return lnv_ui_update(ui);
 }
 
-static int run_mode(const char *mode_name, bool variable_heights, uint32_t rows, uint32_t warmup, uint32_t frames,
+static int run_mode(const char *mode_name, bool variable_heights, bool tiles, uint32_t rows, uint32_t warmup, uint32_t frames,
                     FILE *csv_fp)
 {
     ListBenchAllocStats st;
@@ -242,7 +242,13 @@ static int run_mode(const char *mode_name, bool variable_heights, uint32_t rows,
 
     if (lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &lv) != LNV_OK) return 1;
     if (lnv_node_append(ui, lnv_ui_root(ui), lv) != LNV_OK) return 1;
-    if (variable_heights) {
+    if (tiles) { /* covers of at least 160 with two lines of text: 7 in a row */
+        (void)lnv_node_set_float(ui, lv, LNV_PROP_MIN_TILE_EXTENT, 160.0f);
+        (void)lnv_node_set_float(ui, lv, LNV_PROP_CROSS_GAP, 16.0f);
+        (void)lnv_node_set_float(ui, lv, LNV_PROP_GAP, 16.0f);
+        (void)lnv_node_set_float(ui, lv, LNV_PROP_TILE_ASPECT, 1.0f);
+        (void)lnv_node_set_float(ui, lv, LNV_PROP_ITEM_EXTENT, 40.0f);
+    } else if (variable_heights) {
         (void)lnv_node_set_float(ui, lv, LNV_PROP_ITEM_EXTENT, 0.0f);
         (void)lnv_node_set_float(ui, lv, LNV_PROP_ESTIMATED_ITEM_EXTENT, 32.0f);
     } else {
@@ -370,7 +376,7 @@ int main(int argc, char **argv)
     uint32_t warmup = 20u;
     uint32_t frames = 200u;
     const char *csv_path = NULL;
-    const char *mode = "both";
+    const char *mode = "all"; /* fixed, variable, tiles, both (the first two), all */
     FILE *csv_fp = NULL;
     int i, rc = 0;
 
@@ -394,11 +400,14 @@ int main(int argc, char **argv)
         fprintf(csv_fp, "mode,frame,frame_ms,alloc_delta,live_bytes,realized_children\n");
     }
 
-    if (strcmp(mode, "fixed") == 0 || strcmp(mode, "both") == 0) {
-        rc = run_mode("fixed", false, rows, warmup, frames, csv_fp);
+    if (strcmp(mode, "fixed") == 0 || strcmp(mode, "both") == 0 || strcmp(mode, "all") == 0) {
+        rc = run_mode("fixed", false, false, rows, warmup, frames, csv_fp);
     }
-    if (rc == 0 && (strcmp(mode, "variable") == 0 || strcmp(mode, "both") == 0)) {
-        rc = run_mode("variable", true, rows, warmup, frames, csv_fp);
+    if (rc == 0 && (strcmp(mode, "variable") == 0 || strcmp(mode, "both") == 0 || strcmp(mode, "all") == 0)) {
+        rc = run_mode("variable", true, false, rows, warmup, frames, csv_fp);
+    }
+    if (rc == 0 && (strcmp(mode, "tiles") == 0 || strcmp(mode, "all") == 0)) {
+        rc = run_mode("tiles", false, true, rows, warmup, frames, csv_fp);
     }
     if (csv_fp != NULL) fclose(csv_fp);
     return rc;
