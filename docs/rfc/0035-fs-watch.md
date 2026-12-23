@@ -2,7 +2,7 @@
 
 - **状态**：Accepted（2026-12-23，Claude 定案）
 - **任务**：`T5-OPUS-S`（Opus 参考应用工作包 S）
-- **起草**：Neon（2026-12-22）；定案修订：Neon（2026-12-23，按 Claude 12 条审查决定）
+- **起草**：Neon（2026-12-22）；定案修订：Neon（2026-12-23，按 Claude 12 条审查决定）；§3.5、§4、§5、§6 修订：Claude（2026-12-23，PR #440 的独立审查，见 `docs/decisions/2026-12-23-T5-OPUS-S-fs-watch-merging.md`）
 - **关联文档**：`docs/architecture/07-memory-and-lifetime.md`、`08-threading.md`、`docs/api/01-c-api-conventions.md`、`include/lunivect/core/fs.h`、`include/lunivect/core/event.h`、`include/lunivect/platform.h`、`RFC-0021`、`docs/decisions/2026-12-23-T5-OPUS-S-rfc-0035.md`
 
 ---
@@ -21,7 +21,7 @@ IDE、代码编辑器、Binary Viewer、媒体库与热重载工具需要监视�
 
 ## 2. 公共 API（`@stability experimental`）
 
-> 以下声明遵循 `docs/api/01-c-api-conventions.md` 与 `RFC-0021`（尾部可扩展 `size` 字段），仅使用 `include/lunivect/core/base.h` 中已有的 `LnvResult` 错误码，不新增错误码。
+> 以下声明遵循 `docs/api/01-c-api-conventions.md` 与 `RFC-0021`（尾部可扩展 `size` 字段），仅使用 `include/lunivect/core/base.h` 中已有的 `LnvResult` 错误码，不新增错误码。应用怎样按事件更新自己的列表（收到哪种事件做什么、各系统有什么不同），写在头文件开头的说明里，那是约定的正文。
 
 ```c
 #ifndef LUNIVECT_FS_WATCH_H
@@ -37,18 +37,17 @@ typedef struct LnvFsWatch LnvFsWatch;
 typedef uint32_t LnvFsWatchId; /* 0 = invalid */
 
 typedef uint32_t LnvFsWatchKind;
-#define LNV_FS_WATCH_CREATED   (1u << 0)
-#define LNV_FS_WATCH_MODIFIED  (1u << 1)
-#define LNV_FS_WATCH_REMOVED   (1u << 2)
-#define LNV_FS_WATCH_RENAMED   (1u << 3) /* paired old_path -> path when OS supplies cookie */
+#define LNV_FS_WATCH_CREATED   (1u << 0) /* exists now (perhaps not for the first time); read it */
+#define LNV_FS_WATCH_MODIFIED  (1u << 1) /* contents of a file changed; never set for directories */
+#define LNV_FS_WATCH_REMOVED   (1u << 2) /* gone, with everything below; the path can be unknown to the caller */
+#define LNV_FS_WATCH_RENAMED   (1u << 3) /* old_path -> path, with everything below; replaces what was at path */
 #define LNV_FS_WATCH_ATTR      (1u << 4) /* metadata/permission/mtime change */
-#define LNV_FS_WATCH_OVERFLOW  (1u << 5) /* OS queue overflowed or dropped; caller MUST rescan */
+#define LNV_FS_WATCH_OVERFLOW  (1u << 5) /* events were lost or their order is unknown; caller MUST rescan */
 #define LNV_FS_WATCH_ROOT_GONE (1u << 6) /* watched root directory deleted/unmounted/moved */
 
 typedef uint32_t LnvFsWatchFlags;
 #define LNV_FS_WATCH_RECURSIVE     (1u << 0) /* watch subdirectories recursively */
 #define LNV_FS_WATCH_IGNORE_HIDDEN (1u << 1) /* best-effort skip dotfiles/hidden entries */
-/* Symlinks are never followed; unknown flag bits return LNV_ERR_INVALID_ARGUMENT. */
 
 #define LNV_FS_WATCH_MAX_ROOTS           64u
 #define LNV_FS_WATCH_MAX_QUEUE_EVENTS    4096u
@@ -58,7 +57,7 @@ typedef uint32_t LnvFsWatchFlags;
 typedef struct LnvFsWatchEvent {
     LnvFsWatchId watch_id;
     LnvFsWatchKind kind;        /* bitmask of LNV_FS_WATCH_* (merged during debounce) */
-    uint32_t is_dir;            /* 1 if known to be a directory, 0 if file or unknown */
+    uint32_t is_dir;            /* 1 if known to be a directory, 0 if file or unknown (REMOVED, RENAMED) */
     const char *path;           /* UTF-8 path relative to root with '/' separators; NULL for OVERFLOW/ROOT_GONE */
     const char *old_path;       /* non-NULL only for paired LNV_FS_WATCH_RENAMED; borrowed during poll */
     int64_t timestamp_ns;       /* monotonic host timestamp (lnv_time_now_ns) */
@@ -66,7 +65,8 @@ typedef struct LnvFsWatchEvent {
 
 /**
  * Optional wake callback invoked from the watcher worker thread when pending events become
- * available (e.g. call `lnv_platform_wake(platform)`).
+ * available (e.g. call `lnv_platform_wake(platform)`). It is not called again before the application calls
+ * `lnv_fs_watch_poll`; events that poll leaves behind cause one more call when they are due.
  * SECURITY / DEADLOCK RULE: Must NOT lock UI/owner mutexes or call back into `LnvFsWatch`!
  */
 typedef void (*LnvFsWatchWakeFn)(void *user);
@@ -118,6 +118,8 @@ LNV_API void lnv_fs_watch_destroy(LnvFsWatch *watch);
  * Starts watching directory `path_utf8`. Rejects non-directory paths, unknown flag bits,
  * and duplicate active roots. Returns `LNV_ERR_LIMIT_EXCEEDED` when more than
  * `LNV_FS_WATCH_MAX_ROOTS` watches are active or OS watch quota is exhausted.
+ * Read the folder after this call, not before, so that no change is missed. On Linux the call visits every
+ * subdirectory (RECURSIVE), so it takes as long as listing them.
  * @thread owner-thread
  * @ownership Borrows `path_utf8`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED,
@@ -141,7 +143,7 @@ LNV_API void lnv_fs_watch_remove(LnvFsWatch *watch, LnvFsWatchId id);
  * Writes up to `max_events` entries into `out_events`; string pointers remain valid until the
  * next `lnv_fs_watch_poll` or `lnv_fs_watch_destroy` call.
  * If `out_next_deadline_ns` is non-NULL, receives the monotonic deadline for the earliest
- * remaining debounced event (`INT64_MAX` if none).
+ * remaining debounced event (`INT64_MAX` if none; 0 if more events are ready now).
  * @thread owner-thread
  * @ownership Writes into caller-owned `out_events`; borrows string buffers owned by `watch`.
  * @return LNV_OK (even when `*out_count == 0`), LNV_ERR_WRONG_THREAD, or LNV_ERR_INVALID_ARGUMENT.
@@ -163,22 +165,37 @@ LNV_EXTERN_C_END
 2. **每 watcher 单后台线程、空闲零唤醒**：
    - 每个 `LnvFsWatch` 最多启动**一个**后台线程管理全部根监视；首次 `add` 时懒启动。
    - 空闲无待处理事件时，后台线程完全阻塞在 OS 等待原语中（Windows `GetQueuedCompletionStatus(..., INFINITE)`、Linux `poll(..., -1)`、macOS `CFRunLoopRun()`），**不做任何周期性轮询唤醒**。
-   - 去抖到期时刻通过 `lnv_fs_watch_poll` 的 `out_next_deadline_ns` 返回给主循环；若需要唤醒空闲宿主，工作线程仅在有事件就绪（含 `OVERFLOW` / `ROOT_GONE`）或去抖到期时唤醒一次。
+   - 去抖到期时刻通过 `lnv_fs_watch_poll` 的 `out_next_deadline_ns` 返回给主循环；若需要唤醒空闲宿主，工作线程仅在有事件就绪（含 `OVERFLOW` / `ROOT_GONE`）或去抖到期时唤醒一次。**唤醒过一次之后，应用调用 `lnv_fs_watch_poll` 之前不再唤醒**；`poll` 之后还有没取走或没到期的事件，到期时再唤醒一次。
+   - **不持锁做磁盘操作**：列目录、打开目录都在锁外进行，应用的 `poll` 不会等磁盘。
 3. **绝不持锁回调 `wake_fn`**：后台线程先把事件合入有界队列，**释放内部互斥锁后**再调用 `wake_fn(wake_user)`，避免与 `lnv_platform_wake` / SDL 内部锁形成死锁环（汲取 PR `#398` 教训）。
 4. **关闭保证**：`lnv_fs_watch_destroy` 先置停止标志、取消 OS 阻塞等待（Windows `PostQueuedCompletionStatus` + `CancelIoEx` 并等待全部 `OVERLAPPED` 真正完成后释放缓冲/句柄；Linux 写 `eventfd`；macOS `CFRunLoopStop` 后 `FSEventStreamStop`/`Invalidate`/`Release`），**`join` 后台线程后**再释放内存，保证返回后零回调、零悬空指针。
 5. **当前状态语义与去抖合并**：
-   - **事件描述当前状态**：在同一去抖/合并窗口内对同一 `(watch_id, path)`：
-     - `CREATED` 后接 `REMOVED` → 抵消丢弃；
-     - `REMOVED` 后接 `CREATED` → 合并为 `MODIFIED`；
-     - `CREATED` 后接 `MODIFIED` → 保持 `CREATED`；
-     - `MODIFIED` 后接 `REMOVED` → 收敛为 `REMOVED`；
-     - 编辑器安全保存（`CREATED(tmp)` + `RENAMED(tmp -> target)`）→ 丢弃 `tmp`，对 `target` 产出 `MODIFIED`（若 `target` 本身不在窗口中新增/删除）；
-     - 连续 `MODIFIED` 合并为单条 `MODIFIED`。
+
+   队列是一个只在末尾追加的日志，按发生的顺序交给应用。每个路径最多有一条“活的”条目，后来的变化只能并进这一条；其余条目“定死”，内容和位置都不再变。**条目从不前移，改名从不互相合并。** 应用照顺序执行，结果就和磁盘一致。
+
+   | 路径上已有的活条目 | 新来 `CREATED` / `MODIFIED` / `ATTR` | 新来 `REMOVED` | 被改名走（它是 `old_path`） |
+   | :--- | :--- | :--- | :--- |
+   | 没有 | 追加 | 追加 | 追加 `RENAMED` |
+   | `CREATED`（可带 `MODIFIED` / `ATTR`） | 并入（文件带上 `MODIFIED`） | 变成 `REMOVED` | 文件：这条变成 `REMOVED`，对新路径按 `MODIFIED` 处理；目录：定死，追加 `RENAMED` |
+   | `MODIFIED` / `ATTR` | 并入 | 变成 `REMOVED` | 删掉这条，`MODIFIED` / `ATTR` 带到 `RENAMED` 上 |
+   | `REMOVED`（两边都是文件） | 变成 `MODIFIED` | 不变 | 不会发生 |
+   | `REMOVED`（有一边是目录，或类型不明） | 定死，追加新的一条 | 不变 | 不会发生 |
+   | `RENAMED`（它是新路径） | 并入（`RENAMED \| MODIFIED`） | 定死，追加 `REMOVED` | 定死，追加 `RENAMED`，`MODIFIED` 带过去 |
+
+   - **`CREATED` 后接 `REMOVED` 得到一条 `REMOVED`**，不抵消：应用扫描文件夹时可能已经看到过它。应用收到自己不认识的路径的 `REMOVED`，忽略即可；同一路径可能收到两次 `CREATED`，按“现在存在，重新读”处理。
+   - 目录的 `REMOVED` 清掉队列里它下面的条目。目录改名时，它下面还没送出的内容变化移到新路径下面、排到 `RENAMED` 之后。
+   - 改名盖掉的目标：`RENAMED` 本身就表示“原来在 `path` 的东西被换掉了”；目标是待发的“目录 `REMOVED`”时，那条定死，不会丢。
+   - 编辑器安全保存（写 `tmp`，`tmp` 改名成 `target`）→ `target` 得到 `MODIFIED`；可以多出 `REMOVED(tmp)`，不会有 `CREATED(tmp)`。
+   - **刚送出的内容**：应用取走 `CREATED` / `MODIFIED` 之后去读文件，而文件可能已经被改名。在监视器确认系统队列已经读空之前，这样的路径如果改名，`RENAMED` 会带上 `MODIFIED`，应用按新路径再读一次。
+   - **应用重扫期间**：`add` 或 `OVERFLOW` 之后、下一次 `poll` 之前，应用正在自己列文件夹，不知道它看到的是改名前还是改名后；这段时间的改名按 `REMOVED` + `CREATED` / `MODIFIED` 报。
+   - **顺序拿不准时**（改名的两半没有配上、内核丢了事件、同一个目录在两个地方出现）发 `REMOVED` + `CREATED` 或 `OVERFLOW`，不猜。
+   - **去抖**：一条的到期时间是它第一次出现的时间加 `debounce_ms`，不随后来的变化推迟；`poll` 只从最前面取，不会跳过没到期的去取后面的。
+   - **新目录由监视器列出**：三个平台一致，目录新出现或整个移进来时，先加上监视，再把里面的内容逐个报 `CREATED`（先目录，后内容），应用不用自己枚举。受队列上限约束，装不下就发 `OVERFLOW`。
    - **目录不报 `MODIFIED`**：三个平台统一剥离目录条目的 `LNV_FS_WATCH_MODIFIED` 位（剥离后若无其他位则丢弃该事件），并在 Windows 上过滤父目录的 `MODIFIED` 噪声。
-   - **队列溢出与自动合并**：预分配每根 `overflow_pending` 与 `root_gone_pending` 标志位，即使在彻底 OOM（0 字节可分配）或队列满、OS 内核报告溢出时，也能丢弃该 `watch_id` 的普通待消费事件并无分配地投递 `LNV_FS_WATCH_OVERFLOW`（立即绕过去抖）。
+   - **队列溢出与自动合并**：预分配每根 `overflow_pending` 与 `root_gone_pending` 标志位，即使在彻底 OOM（0 字节可分配）或队列满、OS 内核报告溢出时，也能丢弃该 `watch_id` 的普通待消费事件并无分配地投递 `LNV_FS_WATCH_OVERFLOW`（立即绕过去抖）。`poll` 自己不会返回内存不足。溢出之后监视本身完整恢复（Linux 重建监视树，Windows 重新提交读取）。
 6. **根目录失效（`LNV_FS_WATCH_ROOT_GONE`）**：
    - 根目录被删除、卸载、断开连接或监视句柄出现不可恢复错误时，向该 `watch_id` 恰好投递一次 `LNV_FS_WATCH_ROOT_GONE`（绕过去抖）。
-   - 之后该 `watch_id` 视为失效（不再产出新事件），但调用 `lnv_fs_watch_remove(w, id)` 保持安全幂等。
+   - 之后该 `watch_id` 视为失效（不再产出新事件），但在 `remove` 之前仍占一个槽位；调用 `lnv_fs_watch_remove(w, id)` 保持安全幂等。
 7. **与 `LnvApp` 集成**：应用层将 `wake_fn` 指向 `lnv_platform_wake`，在主循环每帧或收到唤醒后调用 `lnv_fs_watch_poll`；若 `*out_next_deadline_ns != INT64_MAX`，将该截止时间纳入帧/事件等待超时以按时冲刷去抖队列。
 
 ---
@@ -187,9 +204,9 @@ LNV_EXTERN_C_END
 
 | 平台 | 实现方案 | 已知限制 / 做不到的地方 |
 | :--- | :--- | :--- |
-| **Windows** | 单 IOCP 管理全部根；`CreateFileW(FILE_FLAG_BACKUP_SEMANTICS \| FILE_FLAG_OVERLAPPED)` + 运行时 `GetProcAddress` 查找 **`ReadDirectoryChangesExW`**（`ReadDirectoryNotifyExtendedInformation` / `FILE_NOTIFY_EXTENDED_INFORMATION` 直接获得 `FileAttributes` 判断 `is_dir`），不可用或文件系统不支持时自动回退 **`ReadDirectoryChangesW`**；`CancelIoEx` 并等待全部在途 `OVERLAPPED` 完成后再释放 | **SMB/网络共享的 `nBufferLength` 硬上限 64 KiB（65,536 B）**：统一按 64 KiB 分配；极端突发写入会报 **`ERROR_NOTIFY_ENUM_DIR`**（转为 `OVERFLOW`）。`FileNameLength` 为字节数且无 `\0` 结尾。长路径遵循 `src/core/fs.c` 的 `\\?\`（UNC 为 `\\?\UNC\`）约定。**非法 UTF-16 文件名（孤立代理项）**：跳过该单条记录并投递 `OVERFLOW`。`RENAMED` 依赖 `OLD_NAME` / `NEW_NAME` 配对，高并发或 SMB 下可能拆散（退化为 `REMOVED` + `CREATED`）。打开的目录句柄可能阻止父目录重命名/删除。 |
-| **macOS** | `FSEvents`（`kFSEventStreamCreateFlagFileEvents \| kFSEventStreamCreateFlagNoDefer`，**`latency = min(debounce_ms, 50) / 1000.0`**，OQ-3 定案 A）+ 专用 `CFRunLoop` 线程 | 当累计标志位同时包含 created 与 removed 等组合时，调用 `lstat` 核实当前存在性以还原当前状态。`kFSEventStreamEventFlagMustScanSubDirs`（及 `UserDropped` / `KernelDropped`）映射为 `LNV_FS_WATCH_OVERFLOW`。`RootChanged` 映射为 `LNV_FS_WATCH_ROOT_GONE`。不跟随符号链接。无内核 rename cookie，未配对时退化为 `REMOVED` / `CREATED`。**注**：当前开发环境无 macOS 真机，运行时待 CI 验证。 |
-| **Linux** | `inotify_init1(IN_NONBLOCK \| IN_CLOEXEC)` + `poll()` + 唤醒 `eventfd` + 单后台线程 | **无原生递归监视**：`LNV_FS_WATCH_RECURSIVE` 由用户态遍历子目录逐个加 watch（永不跟随符号链接），受 `fs.inotify.max_user_watches` 约束（初始 `add` 超限返回 `LNV_ERR_LIMIT_EXCEEDED`；动态新增子目录超限转为 `OVERFLOW`）。**新增子目录补扫**：为新建子目录添加 watch 后补扫其内容并作为 `CREATED` 投递（经去抖合并去重）。**子目录重命名**：同步更新该子目录及其所有后代 watch 的路径表。**`IN_Q_OVERFLOW`（`wd == -1`）** 向全部活跃 `watch_id` 广播 `OVERFLOW`。`IN_IGNORED` / `IN_DELETE_SELF` / `IN_UNMOUNT` 对根目录产生 `ROOT_GONE`。**`IN_MOVED_FROM` / `IN_MOVED_TO`** 通过有界 `cookie` 配对表配对，超时退化为 `REMOVED` / `CREATED`。NFS 等远端文件系统不支持 `inotify`。 |
+| **Windows** | 单 IOCP 管理全部根；`CreateFileW(FILE_FLAG_BACKUP_SEMANTICS \| FILE_FLAG_OVERLAPPED)` + 运行时 `GetProcAddress` 查找 **`ReadDirectoryChangesExW`**（`ReadDirectoryNotifyExtendedInformation` / `FILE_NOTIFY_EXTENDED_INFORMATION` 直接获得 `FileAttributes` 判断 `is_dir`），不可用或文件系统不支持时自动回退 **`ReadDirectoryChangesW`**；`CancelIoEx` 并等待全部在途 `OVERLAPPED` 完成后再释放 | **SMB/网络共享的 `nBufferLength` 硬上限 64 KiB（65,536 B）**：统一按 64 KiB 分配；极端突发写入会报 **`ERROR_NOTIFY_ENUM_DIR`**（转为 `OVERFLOW`）。`FileNameLength` 为字节数且无 `\0` 结尾。长路径遵循 `src/core/fs.c` 的 `\\?\`（UNC 为 `\\?\UNC\`）约定。**非法 UTF-16 文件名（孤立代理项）**：跳过，不发 `OVERFLOW`（见 §5）。**新目录**：记进待列表，系统队列读空、并且 20 ms 没有新事件之后才列（列目录要打开它，别的程序紧接着的改名会失败）；列目录不进入重解析点（符号链接、目录联接）。**根被改名或移走**：系统不通知，每收到一批变化时用 `GetFinalPathNameByHandleW` 核对，变了就发一次 `ROOT_GONE` 并停下；里面没有变化时不会知道。**没有 `ReadDirectoryChangesExW` 时**事件不带类型，类型一律当作未知，赶上之后再查。隐藏属性只看条目自己，不看它的上级（以点开头的名字对下面全部有效）。`RENAMED` 依赖 `OLD_NAME` / `NEW_NAME` 配对，高并发或 SMB 下可能拆散（退化为 `REMOVED` + `CREATED`）。监视期间根的**上级**文件夹不能改名（根自己可以改名、删除）。 |
+| **macOS** | `FSEvents`（`kFSEventStreamCreateFlagFileEvents \| kFSEventStreamCreateFlagWatchRoot \| kFSEventStreamCreateFlagNoDefer`，**`latency = min(debounce_ms, 50) / 1000.0`**，OQ-3 定案 A）+ 专用 `CFRunLoop` 线程 | 事件只有路径和会累积的标志位，没有先后，也没有改名的另一半。所以标志位只说明“去看哪里”，报告的是 `lstat` 现在看到的：不在了报 `REMOVED`；目录可能换过就报 `REMOVED` + `CREATED` 并列出内容；**没有 `RENAMED`**。刚建的文件的“新建”标志会留一会儿，所以改内容时可能同时带 `CREATED`。不区分大小写的卷上用 `getattrlist` 核对实际的拼写。`kFSEventStreamEventFlagMustScanSubDirs`（及 `UserDropped` / `KernelDropped`）映射为 `LNV_FS_WATCH_OVERFLOW`。`RootChanged` / `Unmount` 时比较根的设备号和 inode：不再是原来那个目录就发 `ROOT_GONE`，否则发 `OVERFLOW`。不跟随符号链接。 |
+| **Linux** | **每个根一个** `inotify_init1(IN_NONBLOCK \| IN_CLOEXEC)` + `poll()` + 唤醒 `eventfd` + 单后台线程 | **无原生递归监视**：`LNV_FS_WATCH_RECURSIVE` 由用户态遍历子目录逐个加 watch（永不跟随符号链接），受 `fs.inotify.max_user_watches` 约束（初始 `add` 超限返回 `LNV_ERR_LIMIT_EXCEEDED`；动态新增子目录超限转为 `OVERFLOW`，新目录没有监视，见 KI-368）。每个根一个 inotify 实例，受 `fs.inotify.max_user_instances`（常见默认 128）约束；这样互相嵌套的根互不影响。没有读权限的子目录跳过。监视的目录是一棵树，目录改名只改它在树里的位置，路径现算。**`IN_MOVED_FROM`** 只等紧接着的下一条事件（系统队列空时最多等 50 ms）来配对，配不上就先落成 `REMOVED`，不会排到后来的事件后面。**`IN_Q_OVERFLOW`**（以及内存不足）：发 `OVERFLOW`，撤掉这个根的全部监视重新建立，建完再发一次。`IN_IGNORED` / `IN_DELETE_SELF` / `IN_MOVE_SELF` / `IN_UNMOUNT` 对根目录产生 `ROOT_GONE`。内核把相邻的同名 `IN_MOVED_TO` 合成一条时改名会认错来源（KI-370）。NFS 等远端文件系统不支持 `inotify` |
 | **Android / iOS / Web** | 无通用桌面目录监视（或权限/沙盒受限） | `lnv_fs_watch_create` 明确返回 `LNV_ERR_UNSUPPORTED`（绝不伪成功或静默回退轮询）。 |
 
 ---
@@ -197,28 +214,24 @@ LNV_EXTERN_C_END
 ## 5. 安全边界与不可信输入
 
 - 路径统一为相对根目录的 UTF-8 路径，分隔符统一为 `'/'`；拒绝嵌入 NUL、非法 UTF-8、超长路径（`> 4096B`）。
+- **名字不是合法 UTF-8（Windows：不是合法 UTF-16）的条目跳过，不报告，也不发 `OVERFLOW`**（否则每写一次这种文件就要重扫一次）；每个监视器只记一条警告日志。
 - **永不跟随符号链接**（已删除 `LNV_FS_WATCH_FOLLOW_LINKS`；任何未知标志位均返回 `LNV_ERR_INVALID_ARGUMENT`）。
-- Windows 非法 UTF-16 文件名跳过单条记录并投递 `OVERFLOW`（不崩溃、不产出损坏 UTF-8）。
 - 队列内存严格受 `max_queue_events`（`64..65536`）与字符串池上限（`4 MiB`）限制，超限或 OOM 时折叠为 `LNV_FS_WATCH_OVERFLOW`（预分配标志位，不依赖堆分配）。
 
 ---
 
 ## 6. 测试与验证计划
 
-测试套件 `tests/platform/test_fs_watch.c`（注册为 `platform.fswatch.`）：
-1. **生命周期**：创建后未 `add` 不启线程、重复 `remove`、`ROOT_GONE` 后 `remove` 幂等、带待决事件 `destroy` 零泄漏（`LnvTrackingAllocator`）、非法标志位/非目录/重复根错误码；
-2. **基本事件与当前状态语义**：创建、修改、重命名、删除文件及递归子目录；目录不报 `MODIFIED`；去抖窗口内 `created→deleted` 抵消、`deleted→created` 变 `MODIFIED`；
-3. **去抖合并与截止时间**：10 ms 内连续写入同一文件 20 次合并收敛，`*out_next_deadline_ns` 正确推进；
-4. **编辑器安全保存**：写临时文件后重命名覆盖目标文件，只产出目标文件的变更事件（无临时文件残留事件）；
-5. **海量文件与随机压力**：
-   - 创建 2000 文件、重命名 500、删除 2000，按收到事件维护清单并与真实磁盘核对（`OVERFLOW` 时重扫）；分别在 `debounce_ms = 0 / 50 / 500` 下运行；
-   - 固定种子 30 秒随机操作（创建/修改/删除/重命名/移动子目录），核对清单与磁盘一致；
-6. **空闲零唤醒**：空闲 2 秒，后台线程唤醒计数保持为 `0`；
-7. **并发销毁与唤醒安全**：`destroy` 与高频传入事件并发执行 200 次；`wake_fn` 持锁/唤醒不死锁，`destroy` 返回后不再调用 `wake_fn`；
-8. **OOM 故障注入**：逐个失败分配点，不崩溃、无泄漏，被丢弃事件必须产生 `LNV_FS_WATCH_OVERFLOW`；
-9. **溢出与根目录删除**：缩小 `max_queue_events=64` 突发创建 200 文件立即返回 `OVERFLOW`；删除根目录产出一次 `ROOT_GONE`；
-10. **线程检查与符号链接**：`LNV_CONTEXT_CHECK_THREAD` 下异线程调用全部返回 `LNV_ERR_WRONG_THREAD`；目录内符号链接不被递归遍历。
-11. **多平台验证**：Windows（MSVC/Clang）、Linux（WSL `Lunivect-CI` ASan+UBSan 与 TSan）、macOS（CI 编译与运行；本机未在 macOS 上测试）。
+测试套件 `tests/platform/test_fs_watch.c`（注册为 `platform.fswatch.`）和 `tests/platform/fsw_model.h`。核心是一个**参照应用**（`FswApp_`）：只按头文件说的办法用事件更新自己的列表，再和磁盘（或模型文件系统）比较。
+
+1. **合并逻辑**（直接调内部函数，时间是传进去的，不靠运气）：§3.5 表里的每一格、去抖与截止时间、唤醒次数、`remove` 丢弃、逐个失败的内存分配；
+2. **模型检查** `queue_model` 与 fuzz 目标 `fs_watch_queue`：任意一串文件操作在模型文件系统里执行，事件晚到，应用穿插取事件和读文件，最后两边必须一致；四种变体（去抖、小队列、`IGNORE_HIDDEN`、像 Windows 那样带或不带类型）；
+3. **真实文件夹的脚本用例**：文件、目录、目录内容、`IGNORE_HIDDEN`、非递归、安全保存、嵌套的根、符号链接、根被删除 / 改名；每个脚本在去抖 0 / 20 ms 和“线程被拖住、事件一次到齐”三种情况下各跑一遍；
+4. **随机对照** `random_ops`：真实文件夹，15 种操作，固定种子，去抖 0 / 10 / 50 ms，比较应用与磁盘，并检查每个目录仍然被监视；`OVERFLOW` 的段按重扫后比较；
+5. **海量文件**：2000 个文件新建、改名、删除，去抖 0 / 50 / 500 ms；
+6. **系统这一侧**：内核队列溢出后监视完整恢复、监视数用完、句柄全部归还、没有权限的子目录、很深的目录（Linux）；丢失事件的两种完成方式、投递失败、手工拼的记录、长路径、没有 `ReadDirectoryChangesExW`（Windows）；
+7. **空闲零唤醒**、**唤醒不漏也不重复**、**并发销毁**、**内存不足**（真实文件夹，逐个失败分配点）、**线程检查**；
+8. **多平台验证**：Windows（MSVC）、Linux（WSL `Lunivect-CI`，ASan+UBSan 与 TSan）、macOS（CI 编译与运行）。等待条件满足的用例上限 10 秒，没有靠时间碰运气的断言。
 
 ---
 
@@ -228,3 +241,4 @@ LNV_EXTERN_C_END
 - **OQ-2（单文件监视）**：定案 **A（仅监视目录）**。
 - **OQ-3（macOS `FSEvents` 延迟）**：定案 **A（`latency = min(debounce_ms, 50) / 1000.0`）**。
 - 其余 9 条决定见 [docs/decisions/2026-12-23-T5-OPUS-S-rfc-0035.md](../decisions/2026-12-23-T5-OPUS-S-rfc-0035.md)。
+- 独立审查后的 8 条决定（`CREATED`+`REMOVED` 不抵消、三个平台都由监视器列出新目录、每个根一个 inotify、非法名字跳过等）见 [docs/decisions/2026-12-23-T5-OPUS-S-fs-watch-merging.md](../decisions/2026-12-23-T5-OPUS-S-fs-watch-merging.md)；与上面那份第 7、12 条不一致的地方以这一份为准。
