@@ -61,6 +61,7 @@ typedef struct TpMem_ {
     uint32_t       fail_in;   /* if not 0: so many reads from now one fails */
     bool           breaks;    /* and from then on everything fails */
     bool           gone;
+    LnvAtomicU32   failed;    /* a read has failed, for the other thread */
     LnvAtomicU32   busy;      /* another thread is reading, as far as the player knows */
     uint32_t       disturbed; /* calls while it was */
     LnvAtomicU32   seeks;
@@ -134,6 +135,7 @@ static int64_t tp_mem_read_(void *user, void *buf, size_t bytes)
     if (lnv_atomic_load_u32(&m->busy, LNV_ORDER_ACQUIRE) != 0u) m->disturbed++;
     if (m->fail_in != 0u && --m->fail_in == 0u) {
         m->gone = m->breaks;
+        lnv_atomic_store_u32(&m->failed, 1u, LNV_ORDER_RELEASE);
         return -1;
     }
     if (m->gone) return -1;
@@ -4971,7 +4973,11 @@ static void test_queue_with_errors(void)
             (void)tp_pos_(&q.g);
             q.mem[1].fail_in = 2u;
             q.last = 48000u; /* the next item has begun there, and it is broken */
+            while (q.count < 43200u) tq_render_(&q, 480u);
+            for (i = 0; i < 3000 && lnv_atomic_load_u32(&q.mem[1].failed, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(1000000ULL);
+            LNV_CHECK(lnv_atomic_load_u32(&q.mem[1].failed, LNV_ORDER_ACQUIRE) != 0u); /* it is known 100 ms before it is heard */
             while (q.count < 47520u) tq_render_(&q, 480u);
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
             LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_PLAYING);
             if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
             LNV_CHECK_OK(lnv_audio_output_render_offline(q.g.out, q.g.block, 480u));
