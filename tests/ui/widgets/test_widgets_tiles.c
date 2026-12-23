@@ -828,6 +828,36 @@ static void test_tiles_on_and_off(void)
     tl_close_(&g);
 }
 
+/* Rows of measured heights get another height, or another guess: the item at the start of the view stays there, also if
+ * someone scrolls in the same frame. */
+static void test_tiles_new_heights_keep_place(void)
+{
+    static const LnvPropId props[] = {LNV_PROP_TILE_ASPECT, LNV_PROP_ITEM_EXTENT, LNV_PROP_ESTIMATED_ITEM_EXTENT};
+    static const float values[] = {1.0f, 120.0f, 70.0f};
+    uint32_t i, scrolls;
+    for (i = 0u; i < 3u; ++i) {
+        for (scrolls = 0u; scrolls < 2u; ++scrolls) {
+            TlRig_ g;
+            tl_open_(&g, 4000u, 400.0f, 300.0f, false);
+            g.measured = true;
+            tl_tiles_(&g, 90.0f, 10.0f, 10.0f, 0.0f, 0.0f);
+            (void)tl_settle_(&g);
+            LNV_CHECK_OK(lnv_list_view_scroll_to_index(g.ui, g.list, 2000u, LNV_LIST_SCROLL_START, false));
+            (void)tl_settle_(&g);
+            tl_wheel_(&g, 60.0f); /* of a row of 80, and the next one has 65 */
+            (void)tl_settle_(&g);
+            LNV_CHECK_NEAR(tl_share_(&g, 2000u, 10.0), 60.0 / 90.0, 0.012);
+            LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, props[i], values[i]));
+            if (scrolls != 0u) tl_wheel_(&g, 60.0f);
+            tl_frame_(&g);
+            LNV_CHECK_NEAR(tl_share_(&g, scrolls != 0u ? 2004u : 2000u, 10.0), scrolls != 0u ? 30.0 / 75.0 : 60.0 / 90.0, 0.012);
+            (void)tl_settle_(&g);
+            LNV_CHECK_NEAR(tl_share_(&g, scrolls != 0u ? 2004u : 2000u, 10.0), scrolls != 0u ? 30.0 / 75.0 : 60.0 / 90.0, 0.012);
+            tl_close_(&g);
+        }
+    }
+}
+
 /* scroll_to_index brings the row of the item to where it was asked to be. */
 static void test_tiles_scroll_to(void)
 {
@@ -1231,7 +1261,7 @@ static void test_tiles_known_heights(void)
             (void)tl_settle_(&g);
             LNV_CHECK_NEAR(tl_at_(&g), was, 200.0f);
         } else {
-            int64_t live;
+            int64_t live = 0;
             double known = 0.0;
             tl_size_(&g, 800.0f, 300.0f); /* eight in a row */
             (void)tl_settle_(&g);
@@ -1239,8 +1269,14 @@ static void test_tiles_known_heights(void)
             n = tl_items_(&g);
             for (i = 0u; i < n && g_tl_items_[i].index < 400u; i += 8u) known += (double)g_tl_items_[i].r.h - 32.0;
             LNV_CHECK_NEAR(at, 50.0 * 42.0 + known, 150.0);
-            live = g.mem.live;
-            LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, LNV_PROP_TILE_ASPECT, 1.0f));
+            /* Twice, as the pool for items that are not in view grows the first time. */
+            for (i = 0u; i < 2u; ++i) {
+                LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, LNV_PROP_TILE_ASPECT, 0.0f));
+                (void)tl_settle_(&g);
+                live = g.mem.live;
+                LNV_CHECK_OK(lnv_node_set_float(g.ui, g.list, LNV_PROP_TILE_ASPECT, 1.0f));
+                (void)tl_settle_(&g);
+            }
             LNV_CHECK(g.mem.live <= live - 100 * (int64_t)sizeof(float));
         }
         tl_close_(&g);
@@ -1420,6 +1456,7 @@ LNV_TEST_SUITE(ui_widgets_tiles) = {
     {"ui.widgets.tiles.keyboard", test_tiles_keyboard},
     {"ui.widgets.tiles.horizontal", test_tiles_horizontal},
     {"ui.widgets.tiles.resize_keeps_place", test_tiles_resize_keeps_place},
+    {"ui.widgets.tiles.new_heights_keep_place", test_tiles_new_heights_keep_place},
     {"ui.widgets.tiles.on_and_off", test_tiles_on_and_off},
     {"ui.widgets.tiles.scroll_to", test_tiles_scroll_to},
     {"ui.widgets.tiles.model_changes", test_tiles_model_changes},

@@ -68,6 +68,7 @@ typedef struct LnvUiListViewState_ {
 
     /* Variable-extent Fenwick tree of the rows (lazy allocated only when they are measured and measured != est). */
     uint32_t fenwick_cols; /* so many items were in each row; with another number, nothing is known about the rows */
+    bool fenwick_old;      /* the heights are those of the grid as it is laid out, but not of the next layout */
     uint32_t fenwick_len;
     uint32_t fenwick_cap;
     float *fenwick_delta; /* measured[i] - est */
@@ -1473,8 +1474,9 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     g = lnv_wlv_geo_for_(ui, n, lnv_wlv_cross_(ui, n, (float)vp_cross, st->sb_visible && !st->sb_overlay));
 
     moved = lnv_wlv_loses_place_(st, &g, &share);
-    if (st->fenwick_delta != NULL && st->fenwick_cols != g.cols) lnv_wlv_fenwick_free_(ui, st);
+    if (st->fenwick_delta != NULL && (st->fenwick_old || st->fenwick_cols != g.cols)) lnv_wlv_fenwick_free_(ui, st);
     st->fenwick_cols = g.cols;
+    st->fenwick_old = false;
     st->laid = g;
     st->scroll_placed = false;
     pos = moved ? lnv_wlv_anchor_pos_(st, &g, share) : st->scroll_pos_d;
@@ -2172,7 +2174,9 @@ static void lnv_wlv_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         }
     } else if (prop == LNV_PROP_ITEM_EXTENT || prop == LNV_PROP_ESTIMATED_ITEM_EXTENT || prop == LNV_PROP_ORIENTATION ||
                prop == LNV_PROP_TILE_ASPECT) {
-        if (st->fenwick_delta != NULL) lnv_wlv_fenwick_free_(ui, st);
+        /* Until a grid is laid out again its position counts in the old rows, and these tell what is in view. */
+        if (st->laid.grid) st->fenwick_old = true;
+        else if (st->fenwick_delta != NULL) lnv_wlv_fenwick_free_(ui, st);
     } else if (prop == LNV_PROP_SELECTION_MODE) {
         uint32_t mode = lnv_wlv_sel_mode_(ui, n);
         if (mode == 0u && st->sel_ranges.count > 0u) {
