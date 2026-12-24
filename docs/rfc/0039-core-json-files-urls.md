@@ -791,7 +791,9 @@ if (r == LNV_ERR_ALREADY_EXISTS) ask_whether_to_replace(job);
  * that folder: its permissions are not changed.
  * Deletes as much as it can. What cannot be deleted stays, a folder that cannot be opened with everything in it, and so do the
  * folders above it; then the first error is returned, never LNV_OK. A folder that somebody moves elsewhere while it is being
- * emptied is emptied all the same: to move it out does not save what is in it.
+ * emptied is emptied all the same: to move it out does not save what is in it. Windows: some file systems, and old versions of
+ * the system, can only mark for deletion what a program has open. Then `path` keeps its name until that program closes it, although
+ * this returns LNV_OK; and for what is open in it like that the error is LNV_ERR_ACCESS_DENIED.
  * Folders deeper than LNV_FS_MAX_TREE_DEPTH stay. For those: call this for a folder further down first, then again for `path`. If
  * the path of that one is too long, move it up with lnv_fs_rename() before.
  * @thread any-thread (blocks)
@@ -831,7 +833,8 @@ LNV_API LnvResult lnv_fs_remove_tree(const char *path, LnvFsProgressFn progress,
 | 出过错之后取消 | `CANCELLED` |
 | 别人先把它删掉了 | 打开之后才删的返回 `OK`；之前就删了的是 `NOT_FOUND`。Windows 对已经删掉的句柄报 `ERROR_ACCESS_DENIED`，这时看 `DeletePending` |
 | 正在删的时候，里面的文件夹被移到别处 | 按句柄删，所以里面的东西照样会删掉 |
-| 不认新删除方式的 Windows 或共享上，要删的只读文件在外面还有硬链接 | 先去掉只读才能删，删完把属性放回去，外面那个名字的属性不变 |
+| 不认新删除方式的 Windows 或共享上，要删的只读文件在外面还有硬链接 | 先去掉只读才能删，删完把属性放回去，外面那个名字的属性不变。只读的文件夹也一样：去掉之后才知道它空不空，不空就进去 |
+| 同上，别的程序开着给出的文件夹，但允许删除 | 返回 `OK`，名字要等那边关掉才消失。里面的文件被这样开着时返回 `ACCESS_DENIED`（审查时实测，让新方式“不支持”来模拟） |
 
 超过 128 层的部分留下，其余照删，返回 `LIMIT_EXCEEDED`。应用重复调用就能删干净，两种办法都有用例（`files_tree.deeper`）：
 

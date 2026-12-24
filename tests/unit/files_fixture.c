@@ -178,6 +178,12 @@ bool files_set_read_only(const char *path, bool read_only)
     return SetFileAttributesW(files_wide_(path, 0), read_only ? FILE_ATTRIBUTE_READONLY : FILE_ATTRIBUTE_NORMAL) != FALSE;
 }
 
+bool files_is_read_only(const char *path)
+{
+    const DWORD a = GetFileAttributesW(files_wide_(path, 0));
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY) != 0u;
+}
+
 bool files_set_hidden(const char *path)
 {
     const DWORD a = GetFileAttributesW(files_wide_(path, 0));
@@ -502,6 +508,12 @@ bool files_is_link(const char *path)
 }
 
 bool files_set_read_only(const char *path, bool read_only) { return chmod(path, read_only ? 0444 : 0644) == 0; }
+
+bool files_is_read_only(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 && (st.st_mode & 0222u) == 0u;
+}
 
 bool files_set_hidden(const char *path)
 {

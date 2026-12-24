@@ -127,7 +127,8 @@ static uint32_t files_tree_delete_open_(const FilesTree_ *t, HANDLE h)
         memset(&basic, 0, sizeof(basic));                       /* the times stay */
         basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
         if (SetFileInformationByHandle(again, FileBasicInfo, &basic, (DWORD)sizeof(basic))) {
-            if (SetFileInformationByHandle(h, FileDispositionInfo, &old, (DWORD)sizeof(old))) error = 0u;
+            /* Another reason now, for a folder that it is not empty: the caller goes in then. */
+            error = SetFileInformationByHandle(h, FileDispositionInfo, &old, (DWORD)sizeof(old)) ? 0u : files_tree_why_(h, GetLastError());
             basic.FileAttributes = attributes;                  /* the file can have another name elsewhere, or is still here */
             (void)SetFileInformationByHandle(again, FileBasicInfo, &basic, (DWORD)sizeof(basic));
         }

@@ -250,7 +250,9 @@ LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFi
  * that folder: its permissions are not changed.
  * Deletes as much as it can. What cannot be deleted stays, a folder that cannot be opened with everything in it, and so do the
  * folders above it; then the first error is returned, never LNV_OK. A folder that somebody moves elsewhere while it is being
- * emptied is emptied all the same: to move it out does not save what is in it.
+ * emptied is emptied all the same: to move it out does not save what is in it. Windows: some file systems, and old versions of
+ * the system, can only mark for deletion what a program has open. Then `path` keeps its name until that program closes it, although
+ * this returns LNV_OK; and for what is open in it like that the error is LNV_ERR_ACCESS_DENIED.
  * Folders deeper than LNV_FS_MAX_TREE_DEPTH stay. For those: call this for a folder further down first, then again for `path`. If
  * the path of that one is too long, move it up with lnv_fs_rename() before.
  * @thread any-thread (blocks)

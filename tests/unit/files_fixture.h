@@ -51,6 +51,7 @@ bool files_symlink(const char *target, const char *path, bool folder);
 /* A Windows junction, which needs no right; elsewhere a symbolic link. `target` is absolute. */
 bool files_junction(const char *target, const char *path);
 bool files_set_read_only(const char *path, bool read_only);
+bool files_is_read_only(const char *path);
 /* Windows only; elsewhere hidden files have a name with a dot in front. */
 bool files_set_hidden(const char *path);
 bool files_is_hidden(const char *path);

@@ -837,6 +837,52 @@ static void test_other_names(void)
     ft_leave(&f);
 }
 
+#if defined(_WIN32)
+/* "tree" is a read-only folder, with another one in it, which has a read-only file and such a folder. */
+static bool ft_make_read_only(const FilesFolder *f)
+{
+    static const char *const names[] = {"work/tree", "work/tree/d", "work/tree/d/e", "work/tree/d/e/x", "work/tree/d/x"};
+    size_t i;
+    bool done = true;
+    for (i = 0u; i < LNV_ARRAY_COUNT(names); ++i) done = done && (i < 3u ? files_make_dir(files_in(f, names[i])) : files_put(files_in(f, names[i]), "x"));
+    for (i = 0u; i < LNV_ARRAY_COUNT(names); ++i) done = done && files_set_read_only(files_in(f, names[i]), true) && files_set_hidden(files_in(f, names[i]));
+    return done;
+}
+
+/* Windows: a folder can have the read-only attribute, too; one with a picture of its own has it. That protects nothing in it. */
+static void test_read_only_folders(void)
+{
+    FilesFolder f;
+    int mode;
+    LNV_REQUIRE(ft_enter(&f, "folders"));
+    for (mode = 0; mode < 2; ++mode) {
+        void *held;
+        LNV_REQUIRE(ft_make_read_only(&f));
+        files_faults_reset(0, 0u);
+        files_faults.old_ways = mode == 1;
+        LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+        LNV_CHECK(files_count(files_in(&f, "work")) == 0 && files_faults.open == 0);
+        if (files_exists(files_in(&f, "work/tree"))) LNV_REQUIRE(files_remove(files_in(&f, "work/tree")));
+        /* What has to stay keeps its attributes. */
+        LNV_REQUIRE(ft_make_read_only(&f));
+        held = files_hold(files_in(&f, "work/tree/d/e/x"));
+        LNV_CHECK(held != NULL);
+        LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", NULL, NULL), LNV_ERR_BUSY);
+        files_release(held);
+        LNV_CHECK(files_count(files_in(&f, "work/tree")) == 1 && files_count(files_in(&f, "work/tree/d")) == 1 && files_count(files_in(&f, "work/tree/d/e")) == 1);
+        LNV_CHECK(files_is_read_only(files_in(&f, "work/tree")) && files_is_hidden(files_in(&f, "work/tree")));
+        LNV_CHECK(files_is_read_only(files_in(&f, "work/tree/d")) && files_is_hidden(files_in(&f, "work/tree/d")));
+        LNV_CHECK(files_is_read_only(files_in(&f, "work/tree/d/e")) && files_is_hidden(files_in(&f, "work/tree/d/e")));
+        LNV_CHECK(files_is_read_only(files_in(&f, "work/tree/d/e/x")) && files_is_hidden(files_in(&f, "work/tree/d/e/x")));
+        LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+        LNV_CHECK(files_count(files_in(&f, "work")) == 0 && files_faults.open == 0);
+        if (files_exists(files_in(&f, "work/tree"))) LNV_REQUIRE(files_remove(files_in(&f, "work/tree")));
+    }
+    files_faults_reset(0, 0u);
+    ft_leave(&f);
+}
+#endif
+
 /* Something in there cannot be deleted: everything else is. */
 static void test_in_use(void)
 {
@@ -1361,6 +1407,9 @@ LNV_TEST_SUITE(files_tree) = {
     {"files_tree.cancel_after_error", test_cancel_after_error},
     {"files_tree.others_first", test_others_first},
     {"files_tree.other_names", test_other_names},
+#if defined(_WIN32)
+    {"files_tree.read_only_folders", test_read_only_folders},
+#endif
     {"files_tree.in_use", test_in_use},
     {"files_tree.mounted", test_mounted},
     {"files_tree.mounted_read_only", test_mounted_read_only},
