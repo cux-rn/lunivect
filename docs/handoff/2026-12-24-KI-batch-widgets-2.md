@@ -61,7 +61,12 @@ KI-2048 另外的数据：
 
 KI-2047 会不会让界面一直要更新：在每个不开窗口的界面测试和 `golden.d3d11.ui_` 的每个界面销毁前，用临时代码空跑更新，共 8805 次，最多 6 次更新后停下。
 
-@RUNS@
+合并 `origin/main`（`e4b0ffcdd`）之后跑的：
+
+- Windows（MSVC）：完整构建通过。不开窗口的界面测试 605 个、`lnv_anim_tests` 21 个、`lnv_layout_runtime_tests` 81 个，0 失败。
+- Windows：`golden.d3d11.ui_`、`golden.d3d12.ui_` 各 39 个，`golden.d3d11.r2d` 16 个，`render2d.d3d11`、`render2d.d3d12` 各 76 个，0 失败。
+- Linux（WSL，clang，ASan+UBSan，设置同 CI）：同样的界面、动画、布局测试 0 失败；`render2d.vulkan` 76 个、`golden.vulkan.ui_` 39 个（lavapipe）、`golden.gles3.ui_` 39 个（llvmpipe，没有开泄漏检查）0 失败。
+- gcc `-O2` 对改过的模块和测试没有警告。`check_repo.py`、`known_issues.py check`、ABI 检查通过，生成文件没有变化。
 
 没有测：macOS、Android、iOS；Linux 的 TSan；会开窗口的测试（平台、应用、剪贴板、拖放、托盘、对话框）；Metal。
 
