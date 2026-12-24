@@ -2178,6 +2178,15 @@ static void test_settings_save_while_open(void)
     CloseHandle(h);
     LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
     LNV_CHECK(st_has_(p_a, "\"d\":4"));
+    /* The same if the file is broken and has to get another name first. */
+    st_write_raw_(p_a, "{broken", 7u);
+    h = CreateFileA(p_a, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0u, NULL);
+    LNV_REQUIRE(h != INVALID_HANDLE_VALUE);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "e", 5));
+    LNV_CHECK_OK(lnv_thread_create(NULL, st_release_soon_, h, NULL, &t));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+    lnv_thread_join(t);
+    LNV_CHECK(st_has_(p_a, "\"e\":5"));
 
     lnv_settings_destroy(s);
     lnv_context_destroy(ctx);
@@ -2283,6 +2292,9 @@ static void test_settings_through_links(void)
     for (i = 0u; text[i] != '\0'; ++i) text[i] = text[i] == '/' ? '\\' : text[i];
     LNV_CHECK_OK(lnv_settings_save_file(s, U, text));
     LNV_CHECK(files_exists(files_in(&f, "dir/up")) && files_is_link(files_in(&f, "dir/in/link")) && files_remove(files_in(&f, "dir/up")));
+    /* Windows finds "dot" for "dot." here: that is the link. */
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, files_in(&f, "dot.")));
+    LNV_CHECK(files_is_link(files_in(&f, "dot")) && files_exists(files_in(&f, "x.")) && files_remove(files_in(&f, "x.")));
     /* In a circle, to a name that is none, to a folder: nothing is saved, and nothing is replaced. */
     LNV_CHECK(files_symlink("c2", files_in(&f, "c1"), false) && files_symlink("c1", files_in(&f, "c2"), false));
     LNV_CHECK(files_symlink("in", files_in(&f, "dir/folder"), true) && files_junction(files_in(&f, "dir/in"), files_in(&f, "junction")));
