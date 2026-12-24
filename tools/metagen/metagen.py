@@ -1350,7 +1350,7 @@ def gen_ui_widgets_h(model):
     ]
     for name in sorted(ids["properties"], key=lambda k: ids["properties"][k]):
         p = model["properties"].get(name)
-        comment = ""
+        comment = " /* Unused · no widget has it; the number stays taken */"
         if p is not None:
             owners = ", ".join(sorted(set(p.get("_owners") or [p["_owner"]])))
             reused = ENUM_PROP_REUSED_C_TYPES.get(name)

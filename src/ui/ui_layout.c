@@ -2024,6 +2024,13 @@ void lnv_uilay_root_left_(LnvUi *ui)
     ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
 }
 
+void lnv_uilay_failed_(LnvUi *ui, LnvNode node, LnvResult r)
+{
+    if (r != LNV_ERR_OUT_OF_MEMORY) return;
+    ui->layout_error = r;
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_ARRANGE);
+}
+
 LnvResult lnv_uilay_run_(LnvUi *ui)
 {
     LnvUiNode_ *root = lnv_ui_get_node_(ui, ui->root);

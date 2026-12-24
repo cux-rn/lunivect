@@ -26,6 +26,8 @@ LNV_DECLARE_SUITE(ui_widgets_overlays)
 LNV_DECLARE_SUITE(ui_video_view)
 LNV_DECLARE_SUITE(ui_widgets_pro)
 LNV_DECLARE_SUITE(ui_widgets_tiles)
+LNV_DECLARE_SUITE(ui_widget_reentry)
+LNV_DECLARE_SUITE(ui_widget_rows)
 LNV_DECLARE_SUITE(ui_text_props)
 LNV_DECLARE_SUITE(ui_viewports)
 LNV_DECLARE_SUITE(ui_reentrancy_matrix)
@@ -59,6 +61,8 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_video_view),
     LNV_SUITE_REF(ui_widgets_pro),
     LNV_SUITE_REF(ui_widgets_tiles),
+    LNV_SUITE_REF(ui_widget_reentry),
+    LNV_SUITE_REF(ui_widget_rows),
     LNV_SUITE_REF(ui_text_props),
     LNV_SUITE_REF(ui_viewports),
     LNV_SUITE_REF(ui_reentrancy_matrix),

@@ -196,6 +196,8 @@ static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
         lnv_uitree_reclaim_rec_(ui, child);
         child = next;
     }
+    /* Not marked yet if the whole UI goes: what a model does when it hears of it in fini must not find this node. */
+    n->flags |= (uint16_t)LNV_UI_NODE_FLAG_DESTROYING;
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls != NULL && cls->resolved_cb.fini != NULL && (n->flags & LNV_UI_NODE_FLAG_INIT_FAILED) == 0u) {
         LnvWidgetSelf self;
@@ -228,6 +230,10 @@ void lnv_ui_flush_deferred_destroys_(LnvUi *ui)
             LnvNode h = *LNV_VEC_AT(&ui->deferred_destroys, LnvNode, ui->deferred_destroys.count - 1u);
             ui->deferred_destroys.count--;
             lnv_uitree_reclaim_rec_(ui, h);
+        } else if (ui->old_themes.count > 0u) {
+            LnvTheme *old = *LNV_VEC_AT(&ui->old_themes, LnvTheme *, ui->old_themes.count - 1u);
+            ui->old_themes.count--;
+            lnv_theme_release(old);
         } else if (ui->deferred_overflow) {
             /* A destroyed subtree could not be queued (OOM). Its root is DESTROYING and unlinked (parent 0);
                its descendants keep their parent and are reclaimed with it. */
@@ -245,6 +251,28 @@ void lnv_ui_flush_deferred_destroys_(LnvUi *ui)
             break;
         }
     }
+}
+
+LnvResult lnv_ui_begin_call_(const LnvUi *ui)
+{
+    LnvResult r;
+    if (ui == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_ui_enter_(ui, "a function of a widget");
+    if (r == LNV_OK) ui->self_mut->callback_depth++;
+    return r;
+}
+
+LnvResult lnv_ui_end_call_(const LnvUi *ui, LnvResult r)
+{
+    ui->self_mut->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui->self_mut);
+    return r;
+}
+
+LnvResult lnv_ui_end_widget_call_(const LnvUi *ui, LnvNode widget, LnvResult r)
+{
+    r = lnv_ui_end_call_(ui, r);
+    return r == LNV_OK && lnv_ui_get_node_(ui, widget) == NULL ? LNV_ERR_STALE_HANDLE : r;
 }
 
 static LnvResult lnv_uitree_create_node_(LnvUi *ui, const LnvUiClassEntry_ *cls, bool is_root, LnvNode *out_node)
@@ -515,6 +543,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     lnv_vec_init(&ui->post_queue, alloc, sizeof(LnvUiPostedTask_), LNV_ALIGNOF(LnvUiPostedTask_));
     lnv_vec_init(&ui->post_drain, alloc, sizeof(LnvUiPostedTask_), LNV_ALIGNOF(LnvUiPostedTask_));
     lnv_vec_init(&ui->deferred_destroys, alloc, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
+    lnv_vec_init(&ui->old_themes, alloc, sizeof(LnvTheme *), LNV_ALIGNOF(LnvTheme *));
     lnv_vec_init(&ui->widget_node_scratch, alloc, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
     lnv_vec_init(&ui->canvas_draws, alloc, sizeof(LnvUiCanvasDrawEntry_), LNV_ALIGNOF(LnvUiCanvasDrawEntry_));
     lnv_vec_init(&ui->list_views, alloc, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
@@ -574,6 +603,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         lnv_vec_destroy(&ui->canvas_draws);
         lnv_vec_destroy(&ui->widget_node_scratch);
         lnv_vec_destroy(&ui->deferred_destroys);
+        lnv_vec_destroy(&ui->old_themes);
         lnv_vec_destroy(&ui->post_drain);
         lnv_vec_destroy(&ui->post_queue);
         lnv_mutex_destroy(&ui->post_mutex);
@@ -597,6 +627,7 @@ void lnv_ui_destroy(LnvUi *ui)
     uint32_t cursor = 0u;
     uint64_t raw = 0u;
     void *payload = NULL;
+    size_t i;
     if (ui == NULL) return;
     if (lnv_ui_enter_(ui, "lnv_ui_destroy") != LNV_OK) return;
     if (ui->callback_depth > 0u || ui->in_update || ui->in_draw || ui->in_layout_depth > 0u) {
@@ -663,6 +694,7 @@ void lnv_ui_destroy(LnvUi *ui)
     lnv_uiev_destroy_(ui);
     lnv_uilay_destroy_(ui);
     lnv_uistyle_destroy_(ui);
+    for (i = 0u; i < ui->old_themes.count; ++i) lnv_theme_release(*LNV_VEC_AT(&ui->old_themes, LnvTheme *, i));
     if (ui->theme != NULL) {
         lnv_theme_release(ui->theme);
         ui->theme = NULL;
@@ -687,6 +719,7 @@ void lnv_ui_destroy(LnvUi *ui)
     lnv_vec_destroy(&ui->canvas_draws);
     lnv_vec_destroy(&ui->widget_node_scratch);
     lnv_vec_destroy(&ui->deferred_destroys);
+    lnv_vec_destroy(&ui->old_themes);
     lnv_vec_destroy(&ui->post_drain);
     lnv_vec_destroy(&ui->post_queue);
     lnv_mutex_destroy(&ui->post_mutex);
@@ -829,6 +862,27 @@ static void lnv_ui_run_late_(LnvUi *ui, bool after_bindings)
     lnv_ui_flush_deferred_destroys_(ui);
 }
 
+/* What was changed while the layout ran, by a function that makes rows for example, and had been laid out by then: the marks
+ * reach the root of what it is in after that one has cleared its own (KI-2047). */
+static uint32_t lnv_ui_marks_after_layout_(LnvUi *ui)
+{
+    uint32_t marks = 0u, vi;
+    size_t i;
+    const LnvUiNode_ *n = ui->has_frame ? lnv_ui_get_node_(ui, ui->root) : NULL;
+    if (n != NULL) marks |= n->dirty;
+    for (vi = 0u; ui->viewport_count > 0u && vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
+        n = ui->viewports[vi].active ? lnv_ui_get_node_(ui, ui->viewports[vi].root) : NULL;
+        if (n != NULL) marks |= n->dirty;
+    }
+    for (i = 0u; i < ui->popups.count; ++i) {
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        const bool shown = pe->viewport == LNV_VIEWPORT_MAIN ? ui->has_frame : lnv_ui_viewport_find_(ui, pe->viewport) != NULL;
+        n = shown ? lnv_ui_get_node_(ui, pe->content) : NULL; /* another one is never laid out */
+        if (n != NULL) marks |= n->dirty;
+    }
+    return marks & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE);
+}
+
 LnvResult lnv_ui_update(LnvUi *ui)
 {
     LnvResult r;
@@ -943,6 +997,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
                                     LNV_UI_DIRTY_SEMANTICS;
         uint32_t vi;
         ui->tree_dirty &= ~step5_mask;
+        ui->tree_dirty |= lnv_ui_marks_after_layout_(ui);
         if (ui->viewport_count > 0u) {
             for (vi = 0u; vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
                 if (ui->viewports[vi].active) {

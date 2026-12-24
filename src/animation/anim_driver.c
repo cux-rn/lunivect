@@ -746,6 +746,21 @@ void lnv_anim_driver_on_destroy_(LnvAnimDriver *driver, LnvAnimCallbackFn fn, vo
     driver->on_destroy_user = user;
 }
 
+void lnv_anim_driver_on_play_(LnvAnimDriver *driver, LnvAnimCallbackFn fn)
+{
+    driver->on_play = fn;
+}
+
+static void anim_tell_play(LnvAnimDriver *driver, const AnimRec_ *rec)
+{
+    const LnvAnimCallbackInfo info = anim_info(rec, rec->state);
+    if (driver->on_play == NULL) return;
+    driver->in_step_depth++;
+    driver->on_play(&info, driver->on_destroy_user);
+    driver->in_step_depth--;
+    lnv_anim_driver_flush_pending_(driver);
+}
+
 LnvResult lnv_anim_play(LnvAnimDriver *driver, LnvAnim anim)
 {
     LnvResult err = LNV_OK;
@@ -772,6 +787,7 @@ LnvResult lnv_anim_play(LnvAnimDriver *driver, LnvAnim anim)
     } else {
         rec->anchored = false;
     }
+    anim_tell_play(driver, rec);
     return LNV_OK;
 }
 
@@ -828,8 +844,10 @@ LnvResult lnv_anim_finish(LnvAnimDriver *driver, LnvAnim anim)
 {
     LnvResult err = LNV_OK;
     AnimRec_ *rec = anim_get_checked(driver, anim, &err);
+    const uint64_t outer = driver != NULL ? driver->finishing : 0u; /* a callback can finish another one */
     uint32_t seq;
     if (rec == NULL) return err;
+    driver->finishing = rec->handle_id;
     rec->current_value = anim_final_value(rec);
     rec->progress = 1.0f;
     memset(rec->cur_vel, 0, sizeof(rec->cur_vel));
@@ -845,6 +863,7 @@ LnvResult lnv_anim_finish(LnvAnimDriver *driver, LnvAnim anim)
     if (!rec->destroyed && rec->mutation_seq == seq && (rec->flags & LNV_ANIM_AUTO_DESTROY) != 0u) {
         anim_schedule_destroy(driver, rec);
     }
+    driver->finishing = outer;
     lnv_anim_driver_flush_pending_(driver);
     return LNV_OK;
 }
@@ -902,10 +921,12 @@ LnvResult lnv_anim_retarget(LnvAnimDriver *driver, LnvAnim anim, const LnvAnimVa
 {
     LnvResult err = LNV_OK;
     AnimRec_ *rec = anim_get_checked(driver, anim, &err);
+    bool over;
     if (rec == NULL) return err;
     if (new_to == NULL || !lnv_anim_value_is_valid_(new_to) || new_duration_ns < 0) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
+    over = rec->state == LNV_ANIM_STATE_FINISHED || rec->state == LNV_ANIM_STATE_CANCELLED;
     if (rec->kf_block != NULL) {
         return LNV_ERR_UNSUPPORTED;
     }
@@ -966,6 +987,7 @@ LnvResult lnv_anim_retarget(LnvAnimDriver *driver, LnvAnim anim, const LnvAnimVa
             }
         }
     }
+    if (over) anim_tell_play(driver, rec);
     return LNV_OK;
 }
 
@@ -995,6 +1017,8 @@ LnvResult lnv_anim_get_value(const LnvAnimDriver *driver, LnvAnim anim, LnvAnimV
     *out_value = rec->current_value;
     return LNV_OK;
 }
+
+bool lnv_anim_is_finishing_(const LnvAnimDriver *driver, LnvAnim anim) { return anim.id != 0u && driver->finishing == anim.id; }
 
 bool lnv_anim_peek_(const LnvAnimDriver *driver, LnvAnim anim, LnvAnimValue *out_value)
 {

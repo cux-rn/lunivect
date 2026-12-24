@@ -381,11 +381,13 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
     LnvNode target = { 0u };
     LnvNode cur = { 0u };
 
-    if (!ask && lnv_uidrag_is_gone_(ui, d)) return true;
-    if (!lnv_uidrag_is_here_(ui, d, serial)) return false;
     if (lnv_uidrag_in_viewport_(ui, d->over_viewport, d->pos)) {
         cur = lnv_uiev_hit_test_viewport_(ui, d->over_viewport, d->pos);
     }
+    /* After the hit test: a class of the application can end the drag in it. */
+    if (d->over_serial != serial) return false;
+    if (!ask && lnv_uidrag_is_gone_(ui, d)) return true;
+    if (!lnv_uidrag_is_here_(ui, d, serial)) return false;
     while (cur.id != 0u && len < LNV_UI_MAX_DEPTH + 2u) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
         if (n == NULL) break;
@@ -631,10 +633,11 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
 {
     int64_t now = lnv_uidrag_now_(ui), dt;
     LnvNode cur = { 0u };
-    uint32_t guard = 0u;
+    uint32_t guard = 0u, serial = d->over_serial;
     d->scrolling = false;
     if (lnv_uidrag_in_viewport_(ui, d->over_viewport, d->pos)) {
         cur = lnv_uiev_hit_test_viewport_(ui, d->over_viewport, d->pos);
+        if (d->over_serial != serial) return; /* ended in there */
     }
     while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
