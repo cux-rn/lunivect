@@ -596,20 +596,21 @@ LNV_API LnvResult lnv_fs_remove(const char *path);
 
 - “文件夹从不被盖掉”要自己保证：`rename` 和 `FileRenameInfoEx` 都会用一个文件夹盖掉另一个**空**文件夹（两边都实测）。所以源是文件夹时一律走“不覆盖”的那一行。Windows 上用文件去盖文件夹返回错误 5，换成 `LNV_ERR_ALREADY_EXISTS` 要再看一眼目标的种类，只影响错误码。
 - 覆盖不用 `MoveFileExW`：目标正被别的程序打开时，即使对方允许删除也会失败（实测错误 5），`FileRenameInfoEx` 可以（实测）。设置存储原来靠重试 16 次绕过（`KI-2052`），改用同一个函数后重试只留给真正不让删的情况。
-- 后备的做法也不会盖掉或删掉别人的东西：占住名字用的是 `mkdir` 和 `open(O_EXCL)`，已经有人用了就失败，所以检查和改名之间没有空隙（2026-12-24 实现时改的；原来的设计是先查再改，有空隙）。代价是别人可能有一瞬间看到一个空的文件或文件夹；正好在这时断电，它会留下来，原来的文件还在原处。
+- 后备里占住名字用的是 `mkdir` 和 `open(O_EXCL)`，已经有人用了就失败，不是先查再改（2026-12-24 实现时改的）。占住之后到改名之前仍有一个很小的空隙，见下面的列表。代价是别人可能有一瞬间看到一个空的文件或文件夹；正好在这时断电，它会留下来，原来的文件还在原处。
 - 后备里要删一个名字（建好链接之后的旧名，或者撤销时的新名）时，不直接 `unlink`：看过它是哪个文件之后，别的程序可能刚好把新版本存到这个名字上，删掉的就是它。做法（2026-12-25 改了两次，第一版会丢文件）：
   1. 先用 `open(O_EXCL)` 建一个空文件占住临时名 `<名字>.tmp.<进程号>.<序号>`，已经有了就换下一个序号。不占的话，`rename` 会盖掉崩溃留下的同名文件，也会盖掉另一个容器里正在写的临时文件：容器里的进程号常常都是 1。在 WSL 的 9p 上实测，两个 1 号进程一个保存、一个改名，旧代码 394 次保存丢了 390 次，现在 385 次一次没丢。
   2. 把要删的名字改成这个临时名，再看它是不是原来那个文件。不是就放回去；是，但它没有别的名字了，也放回去。有的文件系统不数链接的个数，所以除了看个数，还看另一个名字是不是同一个文件。
 - 建链接之后认的是 `to` 现在是哪个文件，不是建链接之前看到的 `from`：别人在这之间存了两次 `from` 时，文件系统会把旧的编号给新的文件；而 `to` 还在，它的编号就不会给别人。
 - 剩下的空隙，都只在没有“不覆盖的改名”的文件系统上，也没有办法补上：
-  - 又没有硬链接时（或者路径长到放不下临时名，离上限不到 40 个字节）：占住 `to` 和改名之间，别人存到 `to` 的，或者打开这个空文件往里写的，会被盖掉。
-  - 又没有硬链接时，把别人的文件放回原名也要先占住再改名，这中间别人再存一次，同样会被盖掉。要别人动两次。
+  - 又建不成硬链接时：占住 `to` 和改名之间，别人存到 `to` 的，或者打开这个空文件往里写的，会被盖掉。建不成的原因有：文件系统没有硬链接；系统不许（许多 Linux 发行版默认不让普通用户给别人的、自己不能写的文件[建硬链接](https://man7.org/linux/man-pages/man5/proc_sys_fs.5.html)）；路径长到放不下临时名，离上限不到 40 个字节。
+  - 又建不成硬链接时，把别人的文件放回原名也要先占住再改名，这中间别人再存一次，同样会被盖掉。要别人动两次。
+  - `from` 的路径中间有文件夹链接，删旧名的时候正好被别人改指到别处：返回 `NOT_FOUND`，文件还在原来的文件夹里，但只剩临时名。
   - 进程在中途被结束：别人的内容都还在，但可能只在临时名下，没有人会清理，也没有人会告诉用户。空的占位文件或文件夹也会留下。
   - 不是丢内容，但会看到：放回去之前的一瞬间，那个名字不在；路径太长放不下临时名、改名又失败时，空的占位文件会留下。
 
-  有硬链接时没有找到会丢内容的情况，数不数链接个数都一样：用例 `files_ops.rename_others` 让别人在每一次系统调用之前动一次、再叠加后面某一步失败，`files_ops.rename_others_twice` 让别人在任意两次系统调用之前各动一次（8 种动作两两组合），谁写的内容都必须还在。
+  建得成硬链接时没有找到会丢内容的情况，数不数链接个数、`to` 本来是不是同一个文件的另一个硬链接，都一样：用例 `files_ops.rename_others` 让别人在每一次系统调用之前动一次、再叠加后面某一步失败，`files_ops.rename_others_twice` 让别人在任意两次系统调用之前各动一次（8 种动作两两组合），谁写的内容都必须还在。
 - Android 的 `renameat2` 在 NDK 里要 API 30，所以直接发系统调用。不会被 seccomp 拦下：从 Android 8.0（我们支持的最低版本）起它就在[允许的名单](https://android.googlesource.com/platform/bionic/+/refs/tags/android-8.0.0_r1/libc/SECCOMP_WHITELIST.TXT)里。内核或文件系统不认识时走后备。
-- 只改大小写：Windows 实测可以。别的系统在“不覆盖”报“已存在”时比较两边的文件标识，是同一个文件而且只有一个名字，就改用 `rename`。`rename` 的两个名字都放在 `to` 的那个文件夹里、用同一段路径：`from` 的路径中间如果有链接正好被换掉，也不会从别处拿来一个文件盖上去。macOS 的 `RENAME_EXCL` 在这种情况下是否报“已存在”没有核实，报不报都能处理。
+- 只改大小写：Windows 实测可以。别的系统在“不覆盖”报“已存在”时比较两边的文件标识，是同一个文件而且只有一个名字，就改用 `rename`（在 WSL 的 `/mnt/d` 上实测，那里不分大小写）。有的文件系统不数链接的个数，两个硬链接看起来就像一个名字，这时别人存到 `to` 的会被盖掉；所以还要列一遍文件夹，这个文件在里面有两个名字就返回 `ALREADY_EXISTS`（2026-12-25 审查时发现）。不比较文字：大小写和 Unicode 规范化（APFS）的规则各个文件系统不同。文件夹列不出来，或者这个文件另有硬链接时，只改大小写也返回 `ALREADY_EXISTS`。`rename` 的两个名字都放在 `to` 的那个文件夹里、用同一段路径：`from` 的路径中间如果有链接正好被换掉，也不会从别处拿来一个文件盖上去。macOS 的 `RENAME_EXCL` 在这种情况下是否报“已存在”没有核实，报不报都能处理。
 
 实现时量到的（Windows 11 26300；Linux 6.18），都照文档返回：
 
@@ -633,7 +634,8 @@ LNV_API LnvResult lnv_fs_remove(const char *path);
  * place of `path` in one step: after a crash or a power cut there is either the old file or the new one.
  * The new file keeps the permissions of the one it replaces, on Linux and Android with its POSIX access list (not on macOS),
  * and its owner and group if this user may give files to them. What cannot be kept is left out, so that nobody else may do
- * more than before. On Windows the new file gets the permissions of the folder.
+ * more than before. Two cases where that is not certain: lists of NFSv4, of which only the permissions can be seen here, and
+ * folders of macOS that give each new file a list. On Windows the new file gets the permissions of the folder.
  * @thread any-thread (blocks)
  * @param data  May be NULL if `size` is 0.
  * @param flags LNV_FS_REPLACE: replace an existing file. LNV_FS_FOLLOW_LINKS: if `path` is a link, save to the file it
@@ -711,7 +713,7 @@ Windows 怎么走链接（26300 上实测：让系统自己经过链接新建文
 | 末尾有分隔符（`x\`），那里还没有文件 | 26300 建出 `x`；Windows Server 2025（26100）打不开（CI 上实测） | 到 `x`，两个版本都一样 |
 | `..` 多到越过根；绝对目标没有 `\??\` | 打不开 | `NOT_FOUND` |
 | 绝对目标里有 `..`（只有直接写重解析数据或用 `\\?\` 才造得出） | 前一段是目录符号链接时，从它指向的地方往上一级；否则打不开（错误 123） | 一律 `NOT_FOUND`，什么都不写。以前的设置存储按文字去掉 `..`，会写到另一个文件 |
-| 绝对目标用 `/` 分隔，或者从 `\\.\` 开头 | 打不开 | 按意思走，与以前的设置存储相同 |
+| 绝对目标用 `/` 分隔，或者从 `\\.\` 开头 | 打不开 | 按意思走。`\\.\` 换成 `\\?\`，否则名字末尾的点和空格会丢，写到另一个文件（以前的设置存储是这样） |
 | 走到最后还是一个不能跟随的链接：目录联接，或者别家程序的链接（例如 WSL 造的） | — | `ALREADY_EXISTS`，那个链接不动。目录联接指向的文件夹已经不在时也一样 |
 | 名字不是合法的 Unicode | 照样能建 | `INVALID_ARGUMENT`，没有 UTF-8 可写 |
 
@@ -721,7 +723,8 @@ Windows 怎么走链接（26300 上实测：让系统自己经过链接新建文
 - 有 ACL 时，`st_mode` 里组的那三位不是组的权限，而是 ACL 里各项的上限（[acl(5)](https://man7.org/linux/man-pages/man5/acl.5.html)）。所以 ACL 拷不过去（设不上、组改不过去）时不能照抄：组和其他人都降到各项里最少的那个。ACL 读不出来，或者大到 4 KB 放不下时，只留所有者的权限。
 - 组改不过去、又没有 ACL 时，组和其他人都降到两者共有的权限：原来那个组的成员现在是“其他人”。
 - 文件夹给新文件的 ACL（default ACL）只用在新文件上；替换旧文件时去掉它。
-- macOS 的 ACL 不保留，没有核实文件夹的 ACL 会给新文件加上什么。
+- macOS 的 ACL 不保留。文件夹的 ACL 可以给新文件也加上一份，加上什么没有核实，所以头注释把它列为例外。
+- NFSv4 有自己的 ACL，不认 `system.posix_acl_access`。那里看到的组权限可能仍然是上限而不是组自己的，照抄就会多给。这是推断，没有 NFS 可测，头注释也列为例外。复制文件时一样。
 - Windows 上保留“隐藏”属性，其余属性和权限按所在的文件夹来。
 
 用三个以上的真实用户实测（WSL，root 起进程再换成各个用户打开文件）：用例 `files_ops.write_lists`，10 种权限和 ACL、文件夹有没有 default ACL、由 root 或别的用户保存，再让每一次系统调用失败一遍。

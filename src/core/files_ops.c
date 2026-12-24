@@ -10,6 +10,7 @@
 #include <string.h>
 
 #if !defined(LNV_PLATFORM_WINDOWS)
+#  include <dirent.h>
 #  include <limits.h>
 #  include <stdio.h>
 #  if defined(LNV_PLATFORM_APPLE)
@@ -298,6 +299,24 @@ static int files_rename_by_steps_(const char *from, const char *to)
     return error;
 }
 
+/* Does the folder have more than one name for the file with this number? Not every file system counts them. "a" and "b" count
+ * whatever number it says there. Also true if the folder cannot be read. */
+static bool files_has_more_names_(const char *folder, ino_t file, const char *a, const char *b)
+{
+    DIR *const stream = opendir(folder);
+    const struct dirent *e;
+    int names = 0;
+    if (stream == NULL) return true;
+    errno = 0;
+    while (names < 2 && (e = readdir(stream)) != NULL) {
+        names += e->d_ino == file || strcmp(e->d_name, a) == 0 || strcmp(e->d_name, b) == 0;
+        errno = 0;
+    }
+    if (errno != 0) names = 2;
+    (void)closedir(stream);
+    return names > 1;
+}
+
 /* Are these one name of one file, perhaps in other letters where those do not matter? (Two links to a file are two names.)
  * Then `out` is the name of `from` in the folder of `to`, by the path of `to`. */
 static bool files_is_one_name_(const char *from, const char *to, char *out)
@@ -309,10 +328,13 @@ static bool files_is_one_name_(const char *from, const char *to, char *out)
     name = name != NULL ? name + 1 : from;
     len = strlen(name);
     if (folder + len >= LNV_OS_PATH_CHARS_) return false;
+    if (files_look_(from, &a) != 0 || files_look_(to, &b) != 0 || !files_is_same_(&a, &b)) return false;
     memcpy(out, to, folder);
+    out[folder] = '\0';
+    if (!S_ISDIR(b.st_mode) && (b.st_nlink > 1 || files_has_more_names_(folder != 0u ? out : ".", b.st_ino, name, to + folder))) return false;
     memcpy(out + folder, name, len + 1u);
-    return files_look_(from, &a) == 0 && files_look_(to, &b) == 0 && files_look_(out, &c) == 0 && files_is_same_(&a, &b) && files_is_same_(&b, &c) &&
-           (S_ISDIR(b.st_mode) || b.st_nlink <= 1);
+    /* Looked at once more: a second name that somebody has deleted just before is not in the folder. */
+    return files_look_(to, &b) == 0 && files_look_(out, &c) == 0 && files_is_same_(&a, &b) && files_is_same_(&b, &c);
 }
 
 int lnv_os_rename_new_(const char *from, const char *to)

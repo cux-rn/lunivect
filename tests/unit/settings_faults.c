@@ -33,7 +33,14 @@
 
 #include "../../src/core/os_path.h"
 
+#include <errno.h>
 #include <time.h>
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
 
 SettingsFaults settings_faults;
 
@@ -51,6 +58,24 @@ static LnvResult faulty_last_step_(LnvFileSave_ *save, const LnvOsChar_ *target,
     (void)lnv_file_save_end_(save, NULL, false);
     return LNV_ERR_IO;
 }
+
+#if defined(_WIN32)
+static BOOL faulty_move_(const WCHAR *from, const WCHAR *to, DWORD flags)
+{
+    ++settings_faults.moves;
+    if (!settings_faults.no_moves) return MoveFileExW(from, to, flags);
+    SetLastError(ERROR_WRITE_FAULT);
+    return FALSE;
+}
+#  define MoveFileExW(from, to, flags) faulty_move_(from, to, flags)
+#else
+static int faulty_move_(const char *from, const char *to)
+{
+    ++settings_faults.moves;
+    return settings_faults.no_moves ? EIO : lnv_os_rename_new_(from, to);
+}
+#  define lnv_os_rename_new_ faulty_move_
+#endif
 
 #define time(out) faulty_time_(out)
 #define lnv_file_save_end_ faulty_last_step_

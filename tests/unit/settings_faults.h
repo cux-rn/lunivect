@@ -13,6 +13,8 @@ typedef struct SettingsFaults {
     int64_t now;                        /* what time() says, unless it is 0 */
     void (*before_last_step)(void);     /* optional: when the new file is written, and is about to get its name */
     bool last_step_fails;               /* it does not get it */
+    bool no_moves;                      /* no file gets another name, and not because that is taken */
+    int moves;                          /* how often that was tried */
 } SettingsFaults;
 
 extern SettingsFaults settings_faults;

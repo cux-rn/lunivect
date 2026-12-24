@@ -47,6 +47,7 @@ static LnvResult files_from_system_(const wchar_t *w, size_t n, char *out, size_
     r = lnv_utf16_to_utf8((const uint16_t *)w, n, out, LNV_FS_MAX_PATH_BYTES, out_len);
     if (r != LNV_OK) return r == LNV_ERR_LIMIT_EXCEEDED ? r : LNV_ERR_INVALID_ARGUMENT;
     out[1] = '\\';
+    out[2] = '?';       /* not '.': the system would take "x." for "x" then */
     out[*out_len] = '\0';
     return LNV_OK;
 }

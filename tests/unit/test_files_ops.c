@@ -677,6 +677,22 @@ static void test_rename_old_ways(void)
     LNV_CHECK(files_put(files_in(&f, "a"), "a"));
     LNV_CHECK_OK(faulty_fs_rename(files_in(&f, "a"), files_in(&f, "b"), 0u));
     LNV_CHECK(files_has(files_in(&f, "b"), "a") && files_count(f.path) == 1);
+    /* Two names of one file are two, all the same; one that is reached in two ways is one. */
+    {
+        int old_ways;
+        for (old_ways = 0; old_ways < 2; ++old_ways) {
+            files_faults_reset(0, 0u);
+            files_faults.old_ways = old_ways != 0;
+            files_faults.one_link = true;
+            LNV_CHECK(files_hard_link(files_in(&f, "b"), files_in(&f, "c")) && files_symlink(".", files_in(&f, "here"), true));
+            LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "b"), files_in(&f, "c"), 0u), LNV_ERR_ALREADY_EXISTS);
+            LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "here/b"), files_in(&f, "c"), 0u), LNV_ERR_ALREADY_EXISTS);
+            LNV_CHECK(files_has(files_in(&f, "b"), "a") && files_has(files_in(&f, "c"), "a") && files_count(f.path) == 3);
+            LNV_CHECK(files_remove(files_in(&f, "c")));
+            LNV_CHECK_OK(faulty_fs_rename(files_in(&f, "here/b"), files_in(&f, "b"), 0u));
+            LNV_CHECK(files_has(files_in(&f, "b"), "a") && files_remove(files_in(&f, "here")) && files_count(f.path) == 1 && files_faults.open == 0);
+        }
+    }
     /* A signal is no reason to stop. */
     {
         int with_links, at, creates = 0;
@@ -994,7 +1010,8 @@ static void test_rename_others_twice(void)
 {
     static const FoOther acts[] = {FO_NEWER_FROM, FO_NEWER_TO, FO_WRITES_TO, FO_WRITES_FROM, FO_NO_FROM, FO_NO_TO, FO_BACK, FO_MOVES};
     int mode, i, first, second;
-    for (mode = 0; mode < 3; ++mode) {      /* links; none; links that are not counted */
+    /* Links; none; links that are not counted; the same, and "one/b" is another name of the file already, also on a new system. */
+    for (mode = 0; mode < 5; ++mode) {
         for (i = 0; i < (int)(LNV_ARRAY_COUNT(acts) * LNV_ARRAY_COUNT(acts)); ++i) {
             for (first = 1; first < 40; ++first) {
                 for (second = first;; ++second) {
@@ -1002,10 +1019,11 @@ static void test_rename_others_twice(void)
                     int k;
                     LNV_REQUIRE(files_folder_begin(&fo_folder, "twice"));
                     LNV_CHECK(files_make_dir(files_in(&fo_folder, "one")) && files_put(files_in(&fo_folder, "one/a"), "old"));
+                    LNV_CHECK(mode < 3 || files_hard_link(files_in(&fo_folder, "one/a"), files_in(&fo_folder, "one/b")));
                     files_faults_reset(0, 0u);
-                    files_faults.old_ways = true;
+                    files_faults.old_ways = mode != 4;
                     files_faults.no_links = mode == 1;
-                    files_faults.one_link = mode == 2;
+                    files_faults.one_link = mode >= 2;
                     files_faults.before = fo_do_acts;
                     memset(fo_may_go, 0, sizeof(fo_may_go));
                     fo_may_go[1] = fo_may_go[2] = fo_may_go[3] = true;
@@ -1344,6 +1362,12 @@ static void test_write_temp(void)
         files_faults.other_user = files_faults.no_chown = true;
         LNV_CHECK_OK(faulty_fs_write_all(files_in(&fo_folder, "doc"), "7", 1u, T_REPLACE));
         LNV_CHECK_EQ_U64(files_mode(files_in(&fo_folder, "doc")), 0664u);
+        /* Of the same user, but in another group. */
+        LNV_CHECK(files_set_mode(files_in(&fo_folder, "doc"), 0664u));
+        files_faults_reset(0, 0u);
+        files_faults.other_group = files_faults.no_chown = true;
+        LNV_CHECK_OK(faulty_fs_write_all(files_in(&fo_folder, "doc"), "7", 1u, T_REPLACE));
+        LNV_CHECK_EQ_U64(files_mode(files_in(&fo_folder, "doc")), 0644u);
         /* If nobody knows whose the new file is, it is as if it were in another group. */
         {
             int less = 0;
@@ -1500,7 +1524,7 @@ static void test_write_lists(void)
     static const struct { unsigned mode; FoAce list[7]; } files[] = {
         {0600u, {{1u, 6u, 0u}, {2u, 4u, 2001u}, {4u, 0u, 0u}, {16u, 4u, 0u}, {32u, 0u, 0u}}},                       /* one user more may read it */
         {0600u, {{1u, 6u, 0u}, {2u, 6u, 2001u}, {4u, 0u, 0u}, {16u, 6u, 0u}, {32u, 0u, 0u}}},
-        {0600u, {{1u, 6u, 0u}, {2u, 0u, 2001u}, {4u, 6u, 0u}, {8u, 0u, 4000u}, {16u, 6u, 0u}, {32u, 4u, 0u}}},      /* everybody but these */
+        {0600u, {{1u, 6u, 0u}, {2u, 0u, 2001u}, {4u, 6u, 0u}, {8u, 4u, 4000u}, {16u, 6u, 0u}, {32u, 4u, 0u}}},      /* everybody but this one */
         {0600u, {{1u, 6u, 0u}, {2u, 6u, 2001u}, {4u, 4u, 0u}, {8u, 6u, 4000u}, {16u, 4u, 0u}, {32u, 4u, 0u}}},
         {0600u, {{1u, 4u, 0u}, {4u, 4u, 0u}, {8u, 4u, 4000u}, {16u, 0u, 0u}, {32u, 4u, 0u}}},
         {0600u, {{1u, 4u, 0u}, {2u, 6u, 2001u}, {4u, 6u, 0u}, {16u, 6u, 0u}, {32u, 6u, 0u}}},                       /* the owner less than anybody */
@@ -2001,6 +2025,7 @@ static void test_link_forms(void)
         {"dir", "\\??\\%/dir/x", false, "$\\dir\\x"},
         {"dir", "\\\\?\\$\\x", false, "$\\x"},
         {"dir", "\\\\.\\$\\x", false, "$\\x"},
+        {"dir", "\\\\.\\$\\x.", false, "$\\x."},
         /* And here it is not. */
         {"dir", "\\??\\$\\dir\\..\\x", false, ""},
         {"dir", "\\??\\$\\far\\rel\\..\\x", false, "?"},    /* the system goes up from where "rel" leads; we do not follow that */
@@ -2055,11 +2080,15 @@ static void test_link_forms(void)
         }
         LNV_CHECK((made[0] == '\0') == (forms[i].wanted != NULL));
         if (forms[i].wanted != NULL && forms[i].wanted[0] != '\0') (void)snprintf(made, sizeof(made), "\\\\?\\%s%s", base, forms[i].wanted + 1);
-        if (made[0] == '\0' ? r == LNV_OK : r != LNV_OK || !fo_real_folder(real, sizeof(real)) || strcmp(real, made) != 0) {
+        if (made[0] == '\0' ? r == LNV_OK : r != LNV_OK || strncmp(real, "\\\\?\\", 4u) != 0 || !fo_real_folder(real, sizeof(real)) || strcmp(real, made) != 0) {
             lnv_test_failf(__FILE__, __LINE__, "'%s' in %s: %d, '%s' instead of '%s'", target, forms[i].folder, (int)r, r == LNV_OK ? real : "", made);
         }
     }
     LNV_CHECK_EQ_INT(files_count(f.path), 3);         /* "dir", "far", "try" */
+    (void)snprintf(target, sizeof(target), "\\\\.\\%s\\y", base);
+    LNV_REQUIRE(files_symlink_raw(target, false, files_in(&f, "dotted")));
+    LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "dotted"), "y", 1u, T_REPLACE | T_FOLLOW));
+    LNV_CHECK(files_has(files_in(&f, "y"), "y") && files_is_link(files_in(&f, "dotted")) && files_count(f.path) == 5);
     LNV_REQUIRE(files_symlink_raw("x\2", true, files_in(&f, "odd")));        /* a name that has no UTF-8 */
     LNV_CHECK_EQ_INT(fo_resolve(files_in(&f, "odd"), real), LNV_ERR_INVALID_ARGUMENT);
     LNV_REQUIRE(files_symlink_raw("\\??\\C:\\lnv_none\2", false, files_in(&f, "odd2")));

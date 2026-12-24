@@ -2810,7 +2810,8 @@ Save a whole file. The data goes to a temporary file in the same folder, is flus
 place of `path` in one step: after a crash or a power cut there is either the old file or the new one.
 The new file keeps the permissions of the one it replaces, on Linux and Android with its POSIX access list (not on macOS),
 and its owner and group if this user may give files to them. What cannot be kept is left out, so that nobody else may do
-more than before. On Windows the new file gets the permissions of the folder.
+more than before. Two cases where that is not certain: lists of NFSv4, of which only the permissions can be seen here, and
+folders of macOS that give each new file a list. On Windows the new file gets the permissions of the folder.
 @thread any-thread (blocks)
 @param data  May be NULL if `size` is 0.
 @param flags LNV_FS_REPLACE: replace an existing file. LNV_FS_FOLLOW_LINKS: if `path` is a link, save to the file it

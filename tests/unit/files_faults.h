@@ -71,6 +71,7 @@ typedef struct FilesFaults {
     int range;              /* Linux: copy_file_range 1: does not work here, 2: says that the file ends, 3: does so after one part */
     bool other_owner;       /* POSIX: fstat says that a file belongs to somebody else and to another group */
     bool other_user;        /* fstat() says that the file belongs to somebody else in the same group */
+    bool other_group;       /* fstat() says that the file is in another group */
     bool no_chown;          /* POSIX: no file can be given to anybody */
     long owner, group;      /* POSIX: what fchown was asked for last */
     bool no_writes;         /* writing says that all is well, and writes nothing */

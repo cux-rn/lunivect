@@ -690,6 +690,13 @@ static int faulty_fstatat_(int dir, const char *path, struct stat *st, int flags
     return faulty_fails_("fstatat") ? -1 : fstatat(dir, path, st, flags);
 }
 
+static DIR *faulty_opendir_(const char *path)
+{
+    DIR *const stream = faulty_fails_("opendir") ? NULL : opendir(path);
+    if (stream != NULL) ++files_faults.open;
+    return stream;
+}
+
 static DIR *faulty_fdopendir_(int fd) { return faulty_fails_("fdopendir") ? NULL : fdopendir(fd); }
 
 static struct dirent *faulty_readdir_(DIR *stream)
@@ -715,6 +722,7 @@ static int faulty_fstat_(int fd, struct stat *st)
         ++st->st_gid;
     }
     if (files_faults.other_user) ++st->st_uid;
+    if (files_faults.other_group) ++st->st_gid;
     return 0;
 }
 static int faulty_mkdir_(const char *path, mode_t mode)
@@ -946,6 +954,7 @@ static int faulty_statvfs_(const char *path, struct statvfs *st) { return faulty
 #define lstat(path, st) faulty_lstat_(path, st)
 #define fstatat(dir, path, st, flags) faulty_fstatat_(dir, path, st, flags)
 #define fdopendir(fd) faulty_fdopendir_(fd)
+#define opendir(path) faulty_opendir_(path)
 #define readdir(stream) faulty_readdir_(stream)
 #define closedir(stream) faulty_closedir_(stream)
 
