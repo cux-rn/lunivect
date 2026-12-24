@@ -716,7 +716,6 @@ static void lnv_wlv_recycle_node_(LnvUi *ui, LnvUiListViewState_ *st, uint32_t v
 static void lnv_wlv_recycle_all_active_(LnvUi *ui, LnvUiListViewState_ *st, bool destroy_nodes)
 {
     size_t i;
-    const bool synced = st->in_sync_or_flush;
     st->in_sync_or_flush = true; /* what the model says in here is for later: it would put the rows into another order */
     st->delegate_depth++; /* for the handlers that hear of a row that loses the focus */
     for (i = 0u; i < st->active.count; ++i) {
@@ -737,7 +736,7 @@ static void lnv_wlv_recycle_all_active_(LnvUi *ui, LnvUiListViewState_ *st, bool
     }
     st->active.count = 0u;
     st->delegate_depth--;
-    st->in_sync_or_flush = synced;
+    st->in_sync_or_flush = false; /* nobody comes here from where it is set */
 }
 
 static void lnv_wlv_destroy_all_pools_(LnvUi *ui, LnvUiListViewState_ *st)
