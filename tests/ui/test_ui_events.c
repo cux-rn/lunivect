@@ -2701,6 +2701,36 @@ static void test_property_changed_values_stay(void)
     }
 }
 
+/* The same for one more node after the other: where the changes are kept depends on the handle of the node and on the property, and
+ * with so many of them some share a place. */
+static void evp_join_up_other_nodes_(LnvUi *ui, uint32_t now)
+{
+    uint32_t i, round, p, k;
+    for (i = 0u; i < 96u && !lnv_test_current_failed(); ++i) {
+        LnvNode n = {0u};
+        EvpLog log;
+        memset(&log, 0, sizeof(log));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_BUTTON, &n));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), n));
+        for (p = 0u; p < EVP_COUNT; ++p) evp_set_(ui, n, p, log.last[p] = 1u);
+        step_frame(ui, 400.0f, 300.0f, (int64_t)now++);
+        LNV_CHECK_OK(lnv_node_on(ui, n, LNV_UI_EVENT_PROPERTY_CHANGED, 0u, evp_first_, &log, NULL));
+        LNV_CHECK_OK(lnv_node_on(ui, n, LNV_UI_EVENT_PROPERTY_CHANGED, 0u, evp_second_, &log, NULL));
+        for (round = 0u; round < 4u; ++round) {
+            log.others = 1u + round;
+            for (p = 0u; p < EVP_COUNT; ++p) evp_set_(ui, n, p, 1u + (i + round + 2u * p) % 9u);
+            for (k = 0u; k < 3u; ++k) step_frame(ui, 400.0f, 300.0f, (int64_t)now++);
+            for (p = 0u; p < EVP_COUNT; ++p) {
+                LnvValue v;
+                LNV_CHECK_OK(lnv_node_get(ui, n, evp_prop_(p), &v));
+                LNV_CHECK_EQ_U64(evp_number_(p, &v), log.last[p]);
+            }
+        }
+        if (lnv_test_current_failed()) printf("  node %u\n", (unsigned)i);
+        lnv_node_destroy(ui, n);
+    }
+}
+
 /* Several properties of one node change at once, and again while the events of that are told: for each one the events join up, and
  * the last one tells what is there. */
 static void test_property_changed_joins_up(void)
@@ -2730,6 +2760,7 @@ static void test_property_changed_joins_up(void)
         }
     }
     for (p = 0u; p < EVP_COUNT; ++p) LNV_CHECK(log.count[p] >= 8u);
+    evp_join_up_other_nodes_(ui, now);
     evp_close_(&counts, ctx, ui);
 }
 

@@ -175,6 +175,8 @@ typedef struct ReWorld_ {
     bool circle;        /* the first child of the node 30 is the node 3 again */
     uint32_t primary;   /* what the last SELECTION_CHANGE of a list said */
     uint32_t clears;    /* what happens to the selection when the list asks for the key of the row 2 (re_clear_) */
+    uint32_t finds;     /* the search for a key from now on in which the application sets another model, 0: none */
+    uint32_t found_row; /* and selects this row of it, LNV_LIST_NO_INDEX: none */
     bool strict;        /* nobody may ask the tree model for a node that it has not */
     bool log;
 } ReWorld_;
@@ -294,9 +296,18 @@ static uint32_t re_view_type_(const LnvListModel *m, uint32_t index)
     return index % 3u == 0u ? 1u : 0u;
 }
 
+static LnvResult re_set_model_(uint32_t v, uint32_t m);
+
 static uint32_t re_index_of_key_(const LnvListModel *m, uint64_t key)
 {
     const ReModel_ *w = re_of_list_(m);
+    if (re_.finds != 0u && --re_.finds == 0u) {
+        LNV_CHECK_OK(re_set_model_(re_.target, 1u));
+        if (re_.found_row != LNV_LIST_NO_INDEX) {
+            LNV_CHECK_OK(lnv_table_view_set_selected_row(re_.ui, re_.view[re_.target], re_.found_row, true));
+        }
+        re_free_models_();
+    }
     re_called_();
     return key > w->first_key && key <= (uint64_t)w->first_key + w->count ? (uint32_t)(key - w->first_key - 1u) : LNV_LIST_NO_INDEX;
 }
@@ -2266,6 +2277,46 @@ static void test_table_range(void)
     }
 }
 
+/* A table looks for its selected rows by their keys, and the application sets another model in there, and selects a row of that. */
+static void test_table_looks_for_its_rows(void)
+{
+    uint32_t nth, row;
+    for (nth = 1u; nth < 3u; ++nth) {
+        for (row = 0u; row < 11u; ++row) {
+            const uint32_t want = row < 10u ? row : LNV_LIST_NO_INDEX;
+            uint32_t is[8], got = 0u;
+            LnvNode n;
+            LNV_REQUIRE(re_open_(1u, V_TABLE, V_TABLE + 1u));
+            n = re_.view[V_TABLE];
+            re_.target = V_TABLE;
+            LNV_CHECK_OK(lnv_node_set_bool(re_.ui, n, LNV_PROP_FOCUSABLE, true));
+            LNV_CHECK_OK(lnv_table_view_set_selected_row(re_.ui, n, 3u, true));
+            (void)re_settle_();
+            re_press_(n, LNV_KEY_DOWN, LNV_MOD_SHIFT);
+            LNV_CHECK_OK(lnv_table_view_get_selected_rows(re_.ui, n, is, 8u, &got));
+            LNV_CHECK_EQ_U64(got, 2u);
+            re_.finds = nth;
+            re_.found_row = want;
+            re_tell_(&re_.model[0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+            (void)re_settle_();
+            LNV_CHECK_EQ_U64(re_.finds, 0u);
+            LNV_CHECK(re_.model[0].gone);
+            LNV_CHECK_OK(lnv_table_view_get_selected_rows(re_.ui, n, is, 8u, &got));
+            LNV_CHECK_EQ_U64(got, want != LNV_LIST_NO_INDEX ? 1u : 0u);
+            if (want != LNV_LIST_NO_INDEX) LNV_CHECK_EQ_U64(is[0], want);
+            re_press_(n, LNV_KEY_DOWN, 0u); /* from the row of the new model, else from its first one (KI-2069) */
+            LNV_CHECK_OK(lnv_table_view_get_selected_rows(re_.ui, n, is, 8u, &got));
+            LNV_CHECK_EQ_U64(got, 1u);
+            LNV_CHECK_EQ_U64(is[0], want != LNV_LIST_NO_INDEX ? want + 1u : 1u);
+            re_close_();
+            if (lnv_test_current_failed()) {
+                printf("  search %u row %u\n", (unsigned)nth, (unsigned)row);
+                return;
+            }
+        }
+    }
+}
+
 /* The application selects another row while the view asks for the key of the primary one: the keyboard goes on from the other. */
 static void test_rows_primary_changes(void)
 {
@@ -2898,7 +2949,12 @@ static void re_goodbye_(void)
     const uint32_t some[2] = {1u, 3u};
     const LnvNode view = re_.view[re_.target];
     LnvTheme *th = NULL;
+    uint32_t v;
     re_goodbyes_++;
+    for (v = re_.first_view; v < re_.end_view && v <= V_HEIGHTS; ++v) { /* those that have not gone yet, too, and softly */
+        (void)lnv_list_view_scroll_to_index(re_.ui, re_.view[v], 11u, 0u, true);
+        (void)lnv_list_view_scroll_to_index(re_.ui, re_.view[v], 0u, 0u, true);
+    }
     if (re_.target <= V_HEIGHTS) {
         (void)lnv_list_view_scroll_to_index(re_.ui, view, 11u, 0u, false);
         (void)lnv_list_view_set_selection(re_.ui, view, some, 2u);
@@ -2922,17 +2978,20 @@ static void re_goodbye_(void)
 static void test_reentry_ui_goes(void)
 {
     static uint32_t seen;
-    uint32_t v;
-    for (v = V_LIST; v <= V_TABLE; ++v) {
-        LNV_REQUIRE(re_open_(1u, v, v + 1u));
-        re_.target = v;
-        seen = re_goodbyes_;
-        re_.goodbye = true;
-        re_close_();
-        LNV_CHECK(re_goodbyes_ > seen);
-        if (lnv_test_current_failed()) {
-            printf("  view %u\n", (unsigned)v);
-            return;
+    uint32_t v, all;
+    for (all = 0u; all < 2u; ++all) {
+        for (v = V_LIST; v <= V_TABLE; ++v) {
+            if (all != 0u) LNV_REQUIRE(re_open_(1u, V_LIST, V_TABLE + 1u));
+            else LNV_REQUIRE(re_open_(1u, v, v + 1u));
+            re_.target = v;
+            seen = re_goodbyes_;
+            re_.goodbye = true;
+            re_close_();
+            LNV_CHECK(re_goodbyes_ > seen);
+            if (lnv_test_current_failed()) {
+                printf("  view %u, all %u\n", (unsigned)v, (unsigned)all);
+                return;
+            }
         }
     }
 }
@@ -2999,6 +3058,7 @@ LNV_TEST_SUITE(ui_widget_reentry) = {
     {"ui.pro.rows_actions", test_row_actions},
     {"ui.pro.rows_primary_changes", test_rows_primary_changes},
     {"ui.pro.table_range", test_table_range},
+    {"ui.pro.table_looks_for_its_rows", test_table_looks_for_its_rows},
     {"ui.pro.tree_waits_for_memory", test_tree_waits_for_memory},
     {"ui.pro.tree_key_without_memory", test_tree_key_without_memory},
     {"ui.pro.tree_model_never_rests", test_tree_model_never_rests},
