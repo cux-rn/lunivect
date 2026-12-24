@@ -569,7 +569,7 @@ void lnv_uidrag_unmake_parts_(LnvUi *ui, LnvUiDrag_ *d)
     for (i = 0u; i < parts.count; ++i) {
         const LnvUiRowPart_ *part = LNV_VEC_AT(&parts, LnvUiRowPart_, i);
         if (lnv_ui_get_node_(ui, part->node) == NULL) continue;
-        if (hooks != NULL && lnv_ui_get_node_(ui, list) != NULL) hooks->unmake(ui, list, part);
+        if (hooks != NULL) hooks->unmake(ui, list, part);
         else (void)lnv_node_destroy(ui, part->node);
     }
     ui->callback_depth--;
@@ -579,7 +579,7 @@ void lnv_uidrag_unmake_parts_(LnvUi *ui, LnvUiDrag_ *d)
 void lnv_uidrag_hook_unmake_(LnvUi *ui, LnvNode list)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
-    if (d->own == NULL || !d->own->follows || d->own->items.list.id != list.id) return;
+    if (d->parts_of.id != list.id) return;
     d->parts_made = false;
     lnv_uidrag_unmake_parts_(ui, d);
 }

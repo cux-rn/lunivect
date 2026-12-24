@@ -305,6 +305,7 @@ struct RlUi {
     LnvDragAction answer;            /* 0xFF: does not answer */
     int32_t made;                    /* nodes that the delegate has made and that still are */
     int32_t bound;                   /* calls of bind without unbind */
+    uint32_t binds;                  /* all calls of bind */
     uint32_t prepares, overs, leaves, drops, finishes, selections;
     LnvDropPlace place;              /* of the last onDragOver or onDrop */
     char rows[128];                  /* of the last onDrop: "2-4,6" */
@@ -497,6 +498,7 @@ static void rl_bind_node(RlUi *f, LnvNode node, const LnvListModel *model, uint3
     char text[16];
     (void)snprintf(text, sizeof(text), "%u", row < RL_ROWS ? (unsigned)((const RlModel *)model)->ids[row] : (unsigned)row);
     f->bound++;
+    f->binds++;
     (void)lnv_node_set_string(f->ui, node, LNV_PROP_TEXT, text);
     if (f->uneven) {
         uint32_t high = 1u + ((const RlModel *)model)->ids[row] % 4u;
@@ -2418,8 +2420,9 @@ static void test_picture_follows(void)
     for (kind = 0; kind < 2; ++kind) {
         RlUi f;
         const LnvUiDrag_ *d;
-        LnvNode node;
-        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 7u)) return;
+        LnvNode node, mine;
+        uint32_t binds, i;
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 40u)) return;
         rl_select(&f, 2u, 3u);
         rl_lift(&f, 3u);
         d = lnv_uidrag_get_(f.ui);
@@ -2432,11 +2435,35 @@ static void test_picture_follows(void)
         LNV_REQUIRE(d->parts.count > 0u);
         node = LNV_VEC_AT(&d->parts, LnvUiRowPart_, 0u)->node;
         RL_SAME(lnv_node_get_string(f.ui, node, LNV_PROP_TEXT, NULL), "44");
+        binds = f.binds;
+        rl_change(&f.model, LNV_LIST_CHANGE_UPDATE, 30u, 5u, 0u); /* rows that nobody sees */
+        rl_step(&f, 16);
+        LNV_CHECK_EQ_U64(f.binds, binds);
+        mine = f.list; /* nor when another list gets a delegate */
+        f.list = rl_child(&f, kind == 0 ? LNV_WIDGET_LIST_VIEW : LNV_WIDGET_TABLE_VIEW, lnv_rect(210.0f, 100.0f, 80.0f, 100.0f));
+        rl_set_delegate(&f);
+        f.list = mine;
+        rl_step(&f, 16);
+        LNV_CHECK_EQ_U64(f.binds, binds);
+        for (i = 0u; i < 3u; ++i) { /* it is still that row, wherever it is now: before 2 3, then 1 2 3, then 3 2 */
+            const LnvListRange one = { 3u, 1u };
+            char want[8];
+            if (i < 2u) rl_insert(&f.model, i == 0u ? 0u : 4u, 50u + i);
+            else rl_move_rows(&f.model, &one, 1u, 20u);
+            LNV_REQUIRE(lnv_uidrag_get_(f.ui)->pressed_row == (i == 0u ? 4u : i == 1u ? 5u : 4u));
+            f.model.ids[i == 1u ? 5u : 4u] = 60u + i;
+            rl_change(&f.model, LNV_LIST_CHANGE_UPDATE, i == 1u ? 5u : 4u, 1u, 0u);
+            rl_step(&f, 16);
+            LNV_REQUIRE(d->parts.count > 0u);
+            node = LNV_VEC_AT(&d->parts, LnvUiRowPart_, 0u)->node;
+            (void)snprintf(want, sizeof(want), "%u", 60u + i);
+            RL_SAME(lnv_node_get_string(f.ui, node, LNV_PROP_TEXT, NULL), want);
+        }
         rl_set_delegate(&f); /* there is no picture before the next update, and nothing is left of the last one */
         LNV_CHECK_EQ_INT(lnv_ui_draw_drag_image(f.ui, NULL, NULL, NULL), LNV_ERR_NOT_FOUND);
         rl_step(&f, 16);
         LNV_CHECK_OK(lnv_ui_draw_drag_image(f.ui, NULL, NULL, NULL));
-        rl_remove(&f.model, 3u, 1u); /* the other one is left */
+        rl_remove(&f.model, 4u, 1u); /* the other one is left */
         rl_step(&f, 16);
         LNV_REQUIRE(d->parts.count > 0u);
         node = LNV_VEC_AT(&d->parts, LnvUiRowPart_, 0u)->node;
