@@ -1172,6 +1172,11 @@ static void test_faults(void)
 
 #define TM_NODES 70
 #define TM_PATH 2000
+#if defined(__APPLE__)
+#  define TM_LONGEST 1023u      /* what the system takes; also of a link in the path and what comes behind it together */
+#else
+#  define TM_LONGEST (TM_PATH - 1u)
+#endif
 
 typedef struct TmNode {
     LnvFileType type;           /* 0: free */
@@ -1252,7 +1257,7 @@ static void tm_spell(const FilesFolder *f, int node, char *out)
         }
     }
     if (out[0] == '\0') tm_spell(f, tm_nodes[node].parent, out);
-    if (strlen(out) + 600u > TM_PATH) tm_path(f, tm_nodes[node].parent, out);
+    if (strlen(out) + 600u > TM_LONGEST) tm_path(f, tm_nodes[node].parent, out);
     tm_separator(out);
     for (i = 0; i < TM_NODES; ++i) {
         const int k = (start + i) % TM_NODES;

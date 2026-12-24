@@ -2474,7 +2474,8 @@ For the user's own files, anywhere. For resources of the application use fs.h, w
 Everything here waits for the disk or the network: call it from a worker thread if the user interface must not stop.
 
 Paths are UTF-8, at most LNV_FS_MAX_PATH_BYTES long, absolute or relative to the current folder. '/' at the end does not
-count. On Windows they are taken like this, always:
+count. macOS and iOS take 1023 bytes, and a link in the path counts together with what comes behind it: more than that is
+LNV_ERR_LIMIT_EXCEEDED. On Windows paths are taken like this, always:
   - '/' and '\' both work, "." and ".." are resolved in the text, and long paths work without a manifest.
   - Names are taken as they are. "NUL" and "a." are names of files, which exist if a program such as WSL made them; the
     functions that make something new refuse them, because most other programs cannot use them. Files opened with

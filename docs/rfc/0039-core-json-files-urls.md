@@ -1158,7 +1158,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | JSON 值和键的总数 | 1 048 576 | 67 108 864 | 同上，分配之前 |
 | JSON 数字的长度 | 127 字符 | — | `LIMIT_EXCEEDED`，带位置 |
 | JSON 深度（写） | 64 | — | `LIMIT_EXCEEDED` |
-| 路径 | 4096 字节 | — | `LIMIT_EXCEEDED` |
+| 路径 | 4096 字节；macOS、iOS 的系统只收 1023 | — | `LIMIT_EXCEEDED` |
 | 删除文件夹的深度 | 128 | — | `LIMIT_EXCEEDED`，已经删掉的不恢复 |
 | URL | 1 MiB | — | `LIMIT_EXCEEDED` |
 | 识别类型时看的字节 | 512 | — | 后面的不看 |
