@@ -27,6 +27,7 @@
 #  else
 #    include <sys/statvfs.h>
 #    include <sys/syscall.h>
+#    include <sys/xattr.h>
 #  endif
 #endif
 
@@ -304,6 +305,23 @@ static int faulty_fchown_(int fd, uid_t user, gid_t group)
     files_faults.group = (long)(int)group;
     return faulty_fails_("fchown") ? -1 : fchown(fd, user, group);
 }
+
+#  if defined(__linux__)
+static ssize_t faulty_lgetxattr_(const char *path, const char *name, void *out, size_t cap)
+{
+    return faulty_fails_("lgetxattr") ? -1 : lgetxattr(path, name, out, cap);
+}
+
+static int faulty_fsetxattr_(int fd, const char *name, const void *value, size_t size, int flags)
+{
+    return faulty_fails_("fsetxattr") ? -1 : fsetxattr(fd, name, value, size, flags);
+}
+
+static int faulty_fremovexattr_(int fd, const char *name) { return faulty_fails_("fremovexattr") ? -1 : fremovexattr(fd, name); }
+#    define lgetxattr(path, name, out, cap) faulty_lgetxattr_(path, name, out, cap)
+#    define fsetxattr(fd, name, value, size, flags) faulty_fsetxattr_(fd, name, value, size, flags)
+#    define fremovexattr(fd, name) faulty_fremovexattr_(fd, name)
+#  endif
 
 static ssize_t faulty_readlink_(const char *path, char *out, size_t cap) { return faulty_fails_("readlink") ? -1 : readlink(path, out, cap); }
 

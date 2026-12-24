@@ -78,6 +78,9 @@ LnvResult faulty_fs_remove(const char *path);
 LnvResult faulty_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);
 LnvResult faulty_fs_disk_space(const char *path, uint64_t *out_available, uint64_t *out_total);
 LnvResult faulty_fs_current_dir(LnvStrBuf *out);
+#if !defined(_WIN32)
+void faulty_os_temp_name_(char *out, const char *target);
+#endif
 #if defined(_WIN32)
 LnvResult faulty_os_resolve_(const char *path, LnvResult (*to_os)(const char *path, wchar_t *out), char *out, bool *out_is_link);
 #endif

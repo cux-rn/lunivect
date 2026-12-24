@@ -13,6 +13,9 @@
 #  include <winioctl.h>
 #else
 #  include <stdio.h>
+#  if defined(__linux__)
+#    include <sys/xattr.h>
+#  endif
 #endif
 
 #define FILES_LINKS_MAX_ 32u            /* that lead to each other */
@@ -35,12 +38,12 @@ static bool files_is_sep_(LnvOsChar_ c)
 
 #if defined(LNV_PLATFORM_WINDOWS)
 
-/* UTF-8 of a path from the system, which begins with "\\?\" or, in a link, with "\??\". Always with the first of these, because
+/* UTF-8 of a path from the system, which begins with "\\?\" or, in a link, with "\??\" or "\\.\". Always with the first of these, because
  * all names are literal there: without it the system would take "x." for "x". */
 static LnvResult files_from_system_(const wchar_t *w, size_t n, char *out, size_t *out_len)
 {
     LnvResult r;
-    if (n < 4u || w[0] != L'\\' || w[2] != L'?' || w[3] != L'\\') return LNV_ERR_NOT_FOUND;
+    if (n < 4u || w[0] != L'\\' || (w[2] != L'?' && w[2] != L'.') || w[3] != L'\\') return LNV_ERR_NOT_FOUND;
     r = lnv_utf16_to_utf8((const uint16_t *)w, n, out, LNV_FS_MAX_PATH_BYTES, out_len);
     if (r != LNV_OK) return r == LNV_ERR_LIMIT_EXCEEDED ? r : LNV_ERR_INVALID_ARGUMENT;
     out[1] = '\\';
@@ -53,14 +56,15 @@ static size_t files_root_(const char *path)
 {
     size_t n = 4u, more = strncmp(path + 4, "UNC\\", 4u) == 0 ? 2u : 0u;
     for (; path[n] != '\0'; ++n) {
-        if (path[n] == '\\' && more-- == 0u) break;
+        if (files_is_sep_((LnvOsChar_)(unsigned char)path[n]) && more-- == 0u) break;
     }
     return n;
 }
 
 /* Goes on from the folder path[0..n) along `target`, as the system does in a link: "." and ".." are taken out of the text, every
- * other name is literal. `root`: length of what ".." cannot leave. */
-static LnvResult files_walk_(char *path, size_t root, size_t n, const char *target, size_t len)
+ * other name is literal. `root`: length of what ".." cannot leave. `up`: false for an absolute target. The system does not take
+ * ".." out of that, but goes to the folder above the one that the name in front leads to: too rare to do the same here. */
+static LnvResult files_walk_(char *path, size_t root, size_t n, bool up, const char *target, size_t len)
 {
     size_t i, end;
     for (i = 0u; i < len; i = end + 1u) {
@@ -68,7 +72,7 @@ static LnvResult files_walk_(char *path, size_t root, size_t n, const char *targ
         for (end = i; end < len && !files_is_sep_((LnvOsChar_)(unsigned char)target[end]); ++end) {}
         if (end == i || (end - i == 1u && name[0] == '.')) continue;
         if (end - i == 2u && name[0] == '.' && name[1] == '.') {
-            if (n <= root) return LNV_ERR_NOT_FOUND;
+            if (!up || n <= root) return LNV_ERR_NOT_FOUND;
             while (path[--n] != '\\') {}
             continue;
         }
@@ -156,9 +160,9 @@ static LnvResult files_follow_(char *path, wchar_t *os)
         if (kind == FILES_ABSOLUTE_LINK_) {
             root = files_root_(target);
             memcpy(path, target, root);
-            r = files_walk_(path, root, root, target + root, len - root);
+            r = files_walk_(path, root, root, false, target + root, len - root);
         } else {
-            r = files_walk_(path, root, target[0] == '\\' ? root : n, target, len);      /* from the root of the volume, or from here */
+            r = files_walk_(path, root, target[0] == '\\' ? root : n, true, target, len);      /* from the root of the volume, or from here */
         }
         if (r != LNV_OK) return r;
         n = root;
@@ -348,15 +352,63 @@ LnvResult lnv_file_save_end_(LnvFileSave_ *save, const wchar_t *target, bool rep
 
 #else
 
-/* The new file gets the owner, the group and the permissions of the old one, as far as this user may do that. */
-static void files_keep_mode_(int fd, const struct stat *old)
+/* These permissions, but the group and everybody get only what both have, and `may` allows (the lowest three bits). */
+static mode_t files_least_(mode_t mode, unsigned may)
 {
-    mode_t mode = old->st_mode & 0777;
-    struct stat now;
-    if (fstat(fd, &now) == 0 && (now.st_uid != old->st_uid || now.st_gid != old->st_gid) && fchown(fd, old->st_uid, old->st_gid) != 0 &&
-        now.st_gid != old->st_gid && fchown(fd, (uid_t)-1, old->st_gid) != 0) {
-        mode = (mode_t)((mode & 0707) | ((mode & 07) << 3));       /* another group: it may do what everybody may */
+    const unsigned all = ((unsigned)mode >> 3) & (unsigned)mode & may & 07u;
+    return (mode_t)(((unsigned)mode & 0700u) | (all << 3) | all);
+}
+
+#if defined(__linux__)
+
+#define FILES_LIST_ "system.posix_acl_access"
+#define FILES_LIST_MAX_ 4092u       /* 511 entries; ext4 has room for fewer */
+
+/*
+ * The new file gets the access list of the old one, instead of what the folder gives to new files. false: there is no list, or it
+ * could not be done, and `*mode` has less if necessary, so that nobody may do more than before.
+ * linux/posix_acl_xattr.h: 4 bytes of version, then 2 of kind, 2 of permissions (the first has them), 4 of user or group.
+ */
+static bool files_keep_list_(int fd, const char *path, bool same_group, mode_t *mode)
+{
+    unsigned char list[FILES_LIST_MAX_];
+    const ssize_t n = lgetxattr(path, FILES_LIST_, list, sizeof(list));
+    const int error = n < 0 ? errno : 0;
+    ssize_t i;
+    if (error == ENOTSUP || error == ENOSYS) return false;      /* so the folder has given none either */
+    if (n > 0 && same_group && fsetxattr(fd, FILES_LIST_, list, (size_t)n, 0) == 0) return true;
+    if (n > 0) {
+        /* With a list, the permissions of the group are not what the group may, but the most that anybody in the list may. */
+        for (i = 4; i + 8 <= n; i += 8) {
+            if (list[i] != 1u) *mode = files_least_(*mode, list[i + 2]);        /* 1: the owner */
+        }
+    } else if (error != 0 && error != ENODATA) {
+        *mode &= 0700u;         /* nobody knows what is in it */
     }
+    /* Of a list that stays, the permissions of the group are the most again. */
+    if (fremovexattr(fd, FILES_LIST_) != 0 && errno != ENODATA) *mode &= 0707u;
+    return false;
+}
+
+#endif
+
+/* The new file gets the owner, the group and the permissions of the old one, as far as this user may do that. Nobody but the owner
+ * may do more than before: not even for a moment, there is nothing in the file yet. */
+static void files_keep_mode_(int fd, const char *path, const struct stat *old)
+{
+    mode_t mode = old->st_mode & 0777u;
+    struct stat now;
+    bool same_group = fstat(fd, &now) == 0;
+    if (same_group && (now.st_uid != old->st_uid || now.st_gid != old->st_gid)) {
+        same_group = fchown(fd, old->st_uid, old->st_gid) == 0 || now.st_gid == old->st_gid || fchown(fd, (uid_t)-1, old->st_gid) == 0;
+    }
+    /* In another group, the members of the old one are everybody. */
+    if (!same_group) mode = files_least_(mode, 07u);
+#if defined(__linux__)
+    if (files_keep_list_(fd, path, same_group, &mode)) return;
+#else
+    LNV_UNUSED(path);
+#endif
     (void)fchmod(fd, mode);
 }
 
@@ -396,7 +448,7 @@ LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const char *target, const voi
         if (fd < 0 && errno != EEXIST && errno != EINTR) return lnv_os_result_((uint32_t)errno);
     }
     if (fd < 0) return LNV_ERR_IO;
-    if (old) files_keep_mode_(fd, &st);
+    if (old) files_keep_mode_(fd, target, &st);
     while (error == 0 && size > 0u) {
         const ssize_t done = write(fd, at, size > FILES_CHUNK_ ? FILES_CHUNK_ : size);
         if (done < 0 && errno != EINTR) error = errno;
@@ -448,6 +500,7 @@ LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvF
         if (r == LNV_OK) r = lnv_os_new_path_(real, os);
         if (r != LNV_OK) return r;
         r = lnv_fs_stat(real, 0u, &there);
+        if (r == LNV_OK && there.type == LNV_FILE_TYPE_LINK) return LNV_ERR_ALREADY_EXISTS;        /* a junction, or a link that only another program can follow */
     }
     if (r != LNV_OK && r != LNV_ERR_NOT_FOUND) return r;
     /* To say so before anything is written. If it changes meanwhile, the last step says it. */

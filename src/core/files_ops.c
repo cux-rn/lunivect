@@ -10,6 +10,7 @@
 #include <string.h>
 
 #if !defined(LNV_PLATFORM_WINDOWS)
+#  include <limits.h>
 #  include <stdio.h>
 #  if defined(LNV_PLATFORM_APPLE)
 #    include <sys/mount.h>
@@ -112,6 +113,7 @@ LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags)
 {
     wchar_t a[LNV_OS_PATH_CHARS_], b[LNV_OS_PATH_CHARS_];
     FILE_BASIC_INFO basic;
+    FILE_ATTRIBUTE_TAG_INFO tag;
     DWORD error = 0u, there;
     bool replace;
     LnvResult r;
@@ -125,7 +127,10 @@ LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags)
         if (h == INVALID_HANDLE_VALUE || !GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic))) {
             error = GetLastError();
         } else {
-            replace = (basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u;      /* it would replace a folder that is empty */
+            /* A folder would replace another one that is empty. A link to a folder does not, and it may replace a file. */
+            replace = (basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u ||
+                      ((basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u &&
+                       GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof(tag)) && IsReparseTagNameSurrogate(tag.ReparseTag));
             if (replace) error = lnv_os_rename_open_(h, b, true);
         }
         if (h != INVALID_HANDLE_VALUE) (void)CloseHandle(h);
@@ -204,68 +209,92 @@ LnvResult lnv_fs_disk_space(const char *path, uint64_t *out_available, uint64_t 
 
 /* ==== Renaming and deleting, POSIX =================================================== */
 
+#define FILES_TEMP_TRIES_ 64u
+#define FILES_ROOM_ (PATH_MAX - (LNV_OS_TEMP_CHARS_ - LNV_OS_PATH_CHARS_))      /* a shorter path leaves room for a temporary name */
+
 /* What has this name itself. The answer can be old at once, so nothing that others own may depend on it. errno, or 0. */
 static int files_look_(const char *path, struct stat *out) { return lstat(path, out) == 0 ? 0 : errno; }
 
 static bool files_is_same_(const struct stat *a, const struct stat *b) { return a->st_dev == b->st_dev && a->st_ino == b->st_ino; }
 
+/* Makes an empty file where nothing is. errno, or 0. `out`: which file that is, unless the system does not say. */
+static int files_make_empty_(const char *path, struct stat *out)
+{
+    int fd;
+    do {
+        fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return errno;
+    if (out != NULL) (void)fstat(fd, out);
+    (void)close(fd);
+    return 0;
+}
+
 /*
  * Deletes this name if it still belongs to `file`. Between a look and unlink() another program could save something new there,
  * which would be gone then. So the name is changed first, to one that nobody else uses, and what has that can be looked at in
- * peace. Anything else gets its name back; and so does, unless `last_too`, the last name of a file with something in it.
- * errno, or 0.
+ * peace. Anything else gets its name back; and so does the file (EEXIST) if this is the only name it has: `other` is the second
+ * one, for file systems that do not count them. Without `other` the file must be empty, and has only this one.
+ * errno, or 0; also 0 if something else had the name.
  */
-static int files_unlink_if_(const char *path, const struct stat *file, bool last_too)
+static int files_unlink_if_(const char *path, const struct stat *file, const char *other)
 {
     char temp[LNV_OS_TEMP_CHARS_];
-    struct stat st;
-    int error;
-    lnv_os_temp_name_(temp, path);
-    if (rename(path, temp) != 0) return errno;
-    error = files_look_(temp, &st);
-    if (error == 0 && files_is_same_(&st, file) && (last_too || st.st_nlink > 1 || st.st_size == 0)) {
-        if (unlink(temp) == 0) return 0;
+    struct stat st, second;
+    uint32_t i;
+    int error = EEXIST;
+    /* First an empty file takes that name: rename() would replace what a crash has left there, or what a program with the same
+     * number writes there just now in another container. */
+    for (i = 0u; i < FILES_TEMP_TRIES_ && error == EEXIST; ++i) {
+        lnv_os_temp_name_(temp, path);
+        error = files_make_empty_(temp, NULL);
+    }
+    if (error != 0) return error == EEXIST ? EBUSY : error;
+    if (rename(path, temp) != 0) {
         error = errno;
+        (void)unlink(temp);
+        return error == ENOTDIR && files_look_(path, &st) == 0 && S_ISDIR(st.st_mode) ? 0 : error;      /* a folder has the name now */
+    }
+    error = files_look_(temp, &st);
+    if (error == 0 && files_is_same_(&st, file)) {
+        const bool spare = other == NULL ? st.st_size == 0 : st.st_nlink > 1 || (files_look_(other, &second) == 0 && files_is_same_(&second, file));
+        if (spare && unlink(temp) == 0) return 0;
+        error = spare ? errno : EEXIST;
     }
     /* If something even newer has the name by now, both stay. */
     if (linkat(AT_FDCWD, temp, AT_FDCWD, path, 0) == 0) (void)unlink(temp);
-    else if (errno != EEXIST) (void)rename(temp, path);
+    else if (errno != EEXIST && files_make_empty_(path, NULL) == 0) (void)rename(temp, path);
     return error;
 }
 
 /* For a kernel or a file system without a rename that never replaces. */
 static int files_rename_by_steps_(const char *from, const char *to)
 {
-    struct stat file;
-    bool folder, made;
+    struct stat file, now, st;
+    bool folder;
     int error = files_look_(from, &file);
     if (error != 0) return error;
     folder = S_ISDIR(file.st_mode);
-    if (!folder) {
+    /* With a second name, if there is room for the temporary one that files_unlink_if_ needs. */
+    if (!folder && strlen(from) < FILES_ROOM_ && strlen(to) < FILES_ROOM_) {
         if (linkat(AT_FDCWD, from, AT_FDCWD, to, 0) == 0) {
-            error = files_unlink_if_(from, &file, true);
-            if (error != 0) (void)files_unlink_if_(to, &file, false);
+            /* `from` can have been something newer than `file` by then. As long as `to` has it nothing else gets its number. */
+            error = files_look_(to, &now);
+            if (error == 0 && !files_is_same_(&now, &file) && files_look_(from, &st) == 0 && files_is_same_(&st, &file)) return EEXIST;      /* no, somebody has replaced `to` */
+            if (error == 0) error = files_unlink_if_(from, &now, to);
+            if (error != 0) (void)files_unlink_if_(to, &file, from);
             return error;
         }
-        if (errno == EEXIST) return EEXIST;
+        if (errno == EEXIST || errno == EXDEV) return errno;
     }
     /* A folder, or a file system without links: something empty of the same kind takes the name, and rename() replaces that.
      * It does not replace a folder with something in it, nor one kind with the other. */
-    if (folder) {
-        made = mkdir(to, 0700) == 0;
-    } else {
-        const int fd = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-        made = fd >= 0;
-        if (made) {
-            (void)fstat(fd, &file);
-            (void)close(fd);
-        }
-    }
-    if (!made) return errno;
+    error = !folder ? files_make_empty_(to, &file) : mkdir(to, 0700) == 0 ? 0 : errno;
+    if (error != 0) return error;
     if (rename(from, to) == 0) return 0;
     error = errno;
     if (folder) (void)rmdir(to);
-    else (void)files_unlink_if_(to, &file, false);
+    else (void)files_unlink_if_(to, &file, NULL);
     return error;
 }
 

@@ -322,20 +322,25 @@ void files_release(void *held)
     if (held != NULL) (void)CloseHandle(held);
 }
 
-bool files_mark(const char *path, bool on)
+/* `kind`: the high bits of the tag; 0x20 is a link, 0x10 a folder that need not be empty. */
+static bool files_mark_as_(const char *path, bool on, BYTE kind)
 {
-    /* A tag of nobody and an identifier made up here. Of the high bits only the one for folders that are not empty is set. */
-    static const BYTE raw[8 + 16] = {0x2A, 0, 0, 0x10, 0, 0, 0, 0, 0x4C, 0x4E, 0x56, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+    /* A tag of nobody and an identifier made up here. */
+    static const BYTE raw[8 + 16] = {0x2A, 0, 0, 0, 0, 0, 0, 0, 0x4C, 0x4E, 0x56, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
     BYTE copy[sizeof(raw)];
     DWORD done = 0u;
     BOOL ok;
     HANDLE h = CreateFileW(files_wide_(path, 0), GENERIC_WRITE, 0u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) return false;
     memcpy(copy, raw, sizeof(raw));
+    copy[3] = kind;
     ok = DeviceIoControl(h, on ? FSCTL_SET_REPARSE_POINT : FSCTL_DELETE_REPARSE_POINT, copy, (DWORD)sizeof(copy), NULL, 0u, &done, NULL);
     (void)CloseHandle(h);
     return ok != FALSE;
 }
+
+bool files_mark(const char *path, bool on) { return files_mark_as_(path, on, 0x10u); }
+bool files_mark_link(const char *path, bool on) { return files_mark_as_(path, on, 0x20u); }
 
 /* `at` is the end of the path in `wide`, which has room for one more name. */
 static bool files_remove_wide_(WCHAR *wide, size_t at)
