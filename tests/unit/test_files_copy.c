@@ -23,6 +23,7 @@
 #  define NOMINMAX
 #  include <windows.h>
 #else
+#  include <dirent.h>
 #  include <errno.h>
 #  include <fcntl.h>
 #  include <sys/stat.h>
@@ -203,6 +204,108 @@ static void test_properties(void)
     LNV_CHECK(files_set_read_only(files_in(&f, "r"), false));
     LNV_CHECK(files_folder_leave(&f));
 }
+
+#if !defined(_WIN32)
+/* The copy is in another group than the file, as if this user had it from somebody else. */
+static bool fc_wrong_mode;
+static int fc_seen;
+static const FilesFolder *fc_group_folder;
+static unsigned fc_group_mode;
+
+static void fc_other_group(int call, const char *name)
+{
+    struct dirent *e;
+    DIR *dir;
+    LNV_UNUSED(call);
+    if (strcmp(name, "create") == 0) files_faults.other_group = true;       /* what fstat says from now on, so not about "a" */
+    /* As soon as there is something in the new file nobody else may read that. */
+    dir = opendir(fc_group_folder->path);
+    while (dir != NULL && (e = readdir(dir)) != NULL) {
+        struct stat st;
+        if (strcmp(e->d_name, "a") == 0 || strcmp(e->d_name, "b") == 0 || e->d_name[0] == '.' ||
+            fstatat(dirfd(dir), e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || st.st_size == 0) continue;
+        ++fc_seen;
+        if ((st.st_mode & 0777u) != fc_group_mode) fc_wrong_mode = true;
+    }
+    if (dir != NULL) (void)closedir(dir);
+}
+
+static void test_groups(void)
+{
+    static const struct { unsigned from, to; } modes[] = {{0640u, 0600u}, {0664u, 0644u}, {0604u, 0600u}, {0600u, 0600u}, {0755u, 0755u}, {0777u, 0755u}, {0660u, 0600u}, {0444u, 0444u}, {0474u, 0444u}};
+    const mode_t old = umask(022);
+    FilesFolder f;
+    size_t i;
+    int mode;
+    LNV_REQUIRE(files_folder_enter(&f, "groups"));
+    fc_group_folder = &f;
+    for (i = 0u; i < LNV_ARRAY_COUNT(modes); ++i) {
+        for (mode = 0; mode < 2; ++mode) {
+            LNV_CHECK(files_put(files_in(&f, "a"), "abc") && files_set_mode(files_in(&f, "a"), modes[i].from));
+            files_faults_reset(0, 0u);
+            files_faults.clones = mode == 1;
+            files_faults.before = fc_other_group;
+            fc_group_mode = modes[i].to;
+            LNV_CHECK_OK(fc_copy("a", "b", LNV_FS_REPLACE, NULL));
+            LNV_CHECK(files_has(files_in(&f, "b"), "abc") && files_count(f.path) == 2 && files_faults.open == 0);
+            LNV_CHECK_EQ_U64(files_mode(files_in(&f, "b")), modes[i].to);
+            /* In the same group nothing is taken away but what umask says. */
+            files_faults_reset(0, 0u);
+            files_faults.clones = mode == 1;
+            LNV_CHECK_OK(fc_copy("a", "b", LNV_FS_REPLACE, NULL));
+            LNV_CHECK_EQ_U64(files_mode(files_in(&f, "b")), modes[i].from & ~022u);
+            LNV_CHECK(files_set_mode(files_in(&f, "a"), 0600u));
+        }
+    }
+    /* Nobody can say which group it is: better too little. */
+    LNV_CHECK(files_set_mode(files_in(&f, "a"), 0640u));
+    files_faults_reset(0, 0u);
+    files_faults.fail_name = "fstat";
+    files_faults.fail_nth = 2;
+    files_faults.fail_error = EIO;
+    LNV_CHECK_OK(fc_copy("a", "b", LNV_FS_REPLACE, NULL));
+    LNV_CHECK(files_faults.failed != NULL && files_mode(files_in(&f, "b")) == 0600u);
+    /* And with a real one. */
+    files_faults_reset(0, 0u);
+    if (files_is_root()) {
+        LNV_CHECK(chown(files_in(&f, "a"), (uid_t)-1, 12345) == 0 && files_set_mode(files_in(&f, "a"), 0640u));
+        LNV_CHECK_OK(fc_copy("a", "b", LNV_FS_REPLACE, NULL));
+        LNV_CHECK_EQ_U64(files_mode(files_in(&f, "b")), 0600u);
+    }
+    LNV_CHECK(!fc_wrong_mode && fc_seen >= 2 * (int)LNV_ARRAY_COUNT(modes));
+    (void)umask(old);
+    LNV_CHECK(files_folder_leave(&f));
+}
+#endif
+
+#if defined(__APPLE__)
+/* A file that is locked. The system would give the lock to a clone, and then nobody could rename or delete it. */
+static void test_locked(void)
+{
+    static const unsigned flags[] = {UF_IMMUTABLE, UF_APPEND};
+    FilesFolder f;
+    size_t i;
+    int mode;
+    LNV_REQUIRE(files_folder_enter(&f, "locked"));
+    for (i = 0u; i < 2u * LNV_ARRAY_COUNT(flags); ++i) {
+        for (mode = 0; mode < 2; ++mode) {
+            struct stat st;
+            LNV_CHECK(files_put(files_in(&f, "a"), "abc"));
+            if (mode == 1) LNV_CHECK(files_put(files_in(&f, "b"), "old"));
+            LNV_CHECK(chflags(files_in(&f, "a"), flags[i / 2u]) == 0);
+            files_faults_reset(0, 0u);
+            files_faults.clones = i % 2u != 0u;
+            LNV_CHECK_OK(fc_copy("a", "b", mode == 1 ? LNV_FS_REPLACE : 0u, NULL));
+            LNV_CHECK(stat(files_in(&f, "a"), &st) == 0 && (st.st_flags & flags[i / 2u]) != 0u);
+            LNV_CHECK(stat(files_in(&f, "b"), &st) == 0 && (st.st_flags & (UF_IMMUTABLE | UF_APPEND)) == 0u);
+            LNV_CHECK(files_has(files_in(&f, "b"), "abc") && files_count(f.path) == 2 && files_faults.open == 0);
+            LNV_CHECK(chflags(files_in(&f, "a"), 0u) == 0 && files_remove(files_in(&f, "a")) && files_remove(files_in(&f, "b")));
+        }
+    }
+    files_faults_reset(0, 0u);
+    LNV_CHECK(files_folder_leave(&f));
+}
+#endif
 
 #if defined(__linux__)
 /* A file with an access list: its permissions of the group are the most that anybody in the list may, and not what the group
@@ -1201,6 +1304,12 @@ static void test_no_space(void)
 LNV_TEST_SUITE(files_copy) = {
     {"files_copy.contents", test_contents},
     {"files_copy.properties", test_properties},
+#if !defined(_WIN32)
+    {"files_copy.groups", test_groups},
+#endif
+#if defined(__APPLE__)
+    {"files_copy.locked", test_locked},
+#endif
 #if defined(__linux__)
     {"files_copy.lists", test_lists},
 #endif

@@ -86,6 +86,10 @@ LnvResult lnv_file_save_end_(LnvFileSave_ *save, const LnvOsChar_ *target, bool 
 #if !defined(LNV_PLATFORM_WINDOWS)
 /* A new file with such a name, opened for writing; -1 and errno if there is none. (files_save.c) */
 int lnv_os_temp_open_(char *temp, const char *target, mode_t mode);
+
+/* These permissions, but the group and everybody get only what both have, and `may` allows (the lowest three bits). For a file that
+ * is in another group than before: the members of the old one are everybody now. */
+mode_t lnv_os_least_mode_(mode_t mode, unsigned may);
 /* Puts what was written on the disk. 0, or -1 and errno. (files_save.c) */
 int lnv_os_flush_(int fd);
 

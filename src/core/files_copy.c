@@ -208,6 +208,20 @@ static int files_copy_contents_(FilesCopy_ *c, int to)
     return ftruncate(to, at) == 0 ? 0 : errno;
 }
 
+/* The new file, empty. If it is in another group than the one that is copied, the group and everybody only get what both had there,
+ * from the beginning: who has opened a file can read what is written into it later. `*less`: that is less than `mode`. */
+static int files_copy_make_(FilesCopy_ *c, mode_t mode, bool *less)
+{
+    const mode_t least = lnv_os_least_mode_(mode, 07u);
+    const int fd = lnv_os_temp_open_(c->save.temp, c->to, mode);
+    struct stat st;
+    *less = fd >= 0 && least != mode && (fstat(fd, &st) != 0 || st.st_gid != c->info.st_gid);
+    if (!*less) return fd;
+    (void)close(fd);
+    (void)unlink(c->save.temp);
+    return lnv_os_temp_open_(c->save.temp, c->to, least);
+}
+
 #if defined(LNV_PLATFORM_APPLE)
 /* The system makes the file, with everything that belongs to it, and the clone takes the place of the empty new one, `*to`. Not on
  * every file system, nor from one volume to another. The empty one is needed all the same: a clone has all the permissions of the
@@ -217,7 +231,8 @@ static bool files_copy_clone_(FilesCopy_ *c, int *to)
     char clone[LNV_OS_TEMP_CHARS_];
     struct stat fresh, st;
     int fd;
-    if (fstat(*to, &fresh) != 0) return false;
+    /* A clone of a locked file is locked, too: nobody could rename or delete it. */
+    if ((c->info.st_flags & (UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND)) != 0u || fstat(*to, &fresh) != 0) return false;
     lnv_os_temp_name_(clone, c->to);
     if (fclonefileat(c->source, AT_FDCWD, clone, CLONE_NOOWNERCOPY) != 0) return false;
     fd = open(clone, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -241,10 +256,11 @@ static LnvResult files_copy_data_(FilesCopy_ *c)
     struct timespec times[2];
     int to = -1, error = 0;
     mode_t mode = c->info.st_mode & 0777u;
+    bool less;
 #if defined(LNV_PLATFORM_APPLE)
-    to = lnv_os_temp_open_(c->save.temp, c->to, mode);
+    to = files_copy_make_(c, mode, &less);
     if (to < 0) return lnv_os_result_((uint32_t)errno);
-    if (!files_copy_clone_(c, &to)) {
+    if (less || !files_copy_clone_(c, &to)) {                   /* a clone has all the permissions at first */
         error = files_copy_contents_(c, to);
         if (error == 0) (void)fcopyfile(c->source, to, NULL, COPYFILE_XATTR);
     }
@@ -256,7 +272,7 @@ static LnvResult files_copy_data_(FilesCopy_ *c)
         const ssize_t size = fgetxattr(c->source, LNV_OS_LIST_, list, sizeof(list));
         mode = lnv_os_list_mode_(list, size, size < 0 ? errno : 0, mode);
     }
-    to = lnv_os_temp_open_(c->save.temp, c->to, mode);
+    to = files_copy_make_(c, mode, &less);
     if (to < 0) return lnv_os_result_((uint32_t)errno);
     error = files_copy_contents_(c, to);
     times[1] = c->info.st_mtim;

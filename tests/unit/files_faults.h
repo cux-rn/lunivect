@@ -30,6 +30,7 @@
 #  define lnv_os_temp_open_ faulty_os_temp_open_
 #  define lnv_os_flush_ faulty_os_flush_
 #  define lnv_os_list_mode_ faulty_os_list_mode_
+#  define lnv_os_least_mode_ faulty_os_least_mode_
 #  define lnv_file_save_begin_ faulty_file_save_begin_
 #  define lnv_file_save_open_ faulty_file_save_open_
 #  define lnv_file_save_write_ faulty_file_save_write_

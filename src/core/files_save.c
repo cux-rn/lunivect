@@ -369,8 +369,7 @@ LnvResult lnv_file_save_end_(LnvFileSave_ *save, const wchar_t *target, bool rep
 
 #else
 
-/* These permissions, but the group and everybody get only what both have, and `may` allows (the lowest three bits). */
-static mode_t files_least_(mode_t mode, unsigned may)
+mode_t lnv_os_least_mode_(mode_t mode, unsigned may)
 {
     const unsigned all = ((unsigned)mode >> 3) & (unsigned)mode & may & 07u;
     return (mode_t)(((unsigned)mode & 0700u) | (all << 3) | all);
@@ -384,7 +383,7 @@ mode_t lnv_os_list_mode_(const unsigned char *list, ssize_t size, int error, mod
     if (size < 0) return error == ENODATA || error == ENOTSUP || error == ENOSYS ? mode : mode & 0700u;
     /* linux/posix_acl_xattr.h: 4 bytes of version, then 2 of kind (1: the owner), 2 of permissions (the first has them), 4 of user or group. */
     for (i = 4; i + 8 <= size; i += 8) {
-        if (list[i] != 1u) mode = files_least_(mode, list[i + 2]);
+        if (list[i] != 1u) mode = lnv_os_least_mode_(mode, list[i + 2]);
     }
     return mode;
 }
@@ -420,7 +419,7 @@ static void files_keep_mode_(int fd, const char *path, const struct stat *old)
         same_group = fchown(fd, old->st_uid, old->st_gid) == 0 || now.st_gid == old->st_gid || fchown(fd, (uid_t)-1, old->st_gid) == 0;
     }
     /* In another group, the members of the old one are everybody. */
-    if (!same_group) mode = files_least_(mode, 07u);
+    if (!same_group) mode = lnv_os_least_mode_(mode, 07u);
 #if defined(__linux__)
     if (files_keep_list_(fd, path, same_group, &mode)) return;
 #else
