@@ -2324,6 +2324,7 @@ static LnvResult lnv_wtb_commit_sort_(LnvUi *ui, LnvNode table_view,
 {
     LnvUiTableViewState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
+    const LnvListModel *model;
     LnvResult r;
     if (dir > LNV_SORT_DESC) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_wtb_resolve_mutable_(ui, table_view, "lnv_table_view_commit_sort", &st, &n);
@@ -2341,8 +2342,9 @@ static LnvResult lnv_wtb_commit_sort_(LnvUi *ui, LnvNode table_view,
     st->sort_pending = false;
     st->struct_version++;
     st->needs_rebind_all = true; /* without item_key the keys are row numbers and stay the same */
+    model = st->model;
     if (lnv_wtb_count_rows_(st)) lnv_wtb_remap_selection_on_reset_(st);
-    if (out_committed != NULL) *out_committed = true;
+    if (out_committed != NULL) *out_committed = st->model == model; /* else the rows were not sorted that are there now */
     lnv_ui_mark_node_dirty_handle_(ui, table_view, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     return LNV_OK;
 }

@@ -373,6 +373,11 @@ typedef struct LnvTreeChange {
 
 typedef void (*LnvTreeModelChangedFn)(void *user, const LnvTreeChange *change);
 
+/**
+ * What a tree asks its model, at any time on the thread of the UI, also during the layout. `subscribe`: as in LnvListModelVtbl,
+ * call `fn` only when something has really changed; a tree whose model does so each time it is asked logs a warning once.
+ * @stability experimental
+ */
 typedef struct LnvTreeModelVtbl {
     uint32_t size;
     uint32_t (*child_count)(const LnvTreeModel *model, uint64_t parent_id);
@@ -396,7 +401,8 @@ struct LnvTreeModel {
  * Events: `onSelectionChange` passes `LnvListSelectionEventArgs` (`primary_index` = flattened visible
  * row index or `LNV_LIST_NO_INDEX`); `onItemActivate` (Enter) passes `LnvListItemEventArgs` (`index` =
  * flattened visible row index, `key` = `node_id`).
- * Errors of `create_item` are treated as those of `LnvListViewDelegate`.
+ * Errors of `create_item` are treated as those of `LnvListViewDelegate`. If the memory runs out while the model is read again,
+ * lnv_ui_update returns LNV_ERR_OUT_OF_MEMORY as well, the rows stay as they were, and the next update reads it once more.
  */
 typedef struct LnvTreeViewDelegate {
     uint32_t size;
@@ -475,7 +481,8 @@ LNV_API LnvResult lnv_tree_view_is_expanded(const LnvUi *ui, LnvNode tree_view, 
  * @thread ui-thread
  * @ownership Borrows `ui`; writes `*out_count`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if the application destroyed `tree_view` in
- *         something that this called), or LNV_ERR_WRONG_THREAD.
+ *         something that this called), LNV_ERR_OUT_OF_MEMORY (the model has changed and could not be read), or
+ *         LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_tree_view_visible_count(const LnvUi *ui, LnvNode tree_view, uint32_t *out_count);
@@ -485,7 +492,8 @@ LNV_API LnvResult lnv_tree_view_visible_count(const LnvUi *ui, LnvNode tree_view
  * @thread ui-thread
  * @ownership Borrows `ui`; writes `*out_node_id` and optional `*out_depth`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE (also if the application
- *         destroyed `tree_view` in something that this called), or LNV_ERR_WRONG_THREAD.
+ *         destroyed `tree_view` in something that this called), LNV_ERR_OUT_OF_MEMORY (the model has changed and could not be
+ *         read), or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_tree_view_get_visible_node(const LnvUi *ui, LnvNode tree_view,
@@ -677,7 +685,8 @@ LNV_API LnvResult lnv_table_view_request_sort(LnvUi *ui, LnvNode table_view,
 
 /**
  * Commit a completed background sort result if `sort_epoch` matches the latest requested epoch.
- * Stale epochs are ignored cleanly (`LNV_OK` returned, `*out_committed = false`).
+ * Stale epochs are ignored cleanly (`LNV_OK` returned, `*out_committed = false`); the same if the model has been replaced in
+ * something that this called.
  * @thread ui-thread
  * @ownership Borrows `ui`; writes optional `*out_committed`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE (also if the

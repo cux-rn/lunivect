@@ -70,6 +70,7 @@ typedef struct LnvUiTreeViewState_ {
     bool tree_dirty;
     bool needs_rebind_all;
     bool bound_rtl; /* the direction the rows were bound for */
+    bool never_rests_logged; /* said once per tree (lnv_wtv_rebuild_) */
     bool sb_visible;
     bool sb_overlay;
     uint8_t last_focus_ring_mode; /* 0=none, 1=row, 2=outer (for deterministic focus-ring tests) */
@@ -518,7 +519,7 @@ static LnvResult lnv_wtv_rebuild_(LnvUi *ui, LnvUiTreeViewState_ *st, bool atomi
         st->tree_dirty = false;
         r = lnv_wtv_collect_subtree_(ui->alloc, st, LNV_TREE_ROOT_ID, 0u, NULL, 0u, &next, &next_count, &next_cap);
         if (st->struct_version != ver) st->tree_dirty = true;
-        if (st->model != model || (atomic && r != LNV_OK)) {
+        if (st->model != model || r == LNV_ERR_OUT_OF_MEMORY || (atomic && r != LNV_OK)) {
             lnv_wtv_free_rows_(ui->alloc, next, next_cap);
             st->tree_dirty = true;
             if (st->model == model) return r;
@@ -529,7 +530,12 @@ static LnvResult lnv_wtv_rebuild_(LnvUi *ui, LnvUiTreeViewState_ *st, bool atomi
             st->row_cap = next_cap;
             st->struct_version++;
         }
-        if (!st->tree_dirty) break;
+        if (!st->tree_dirty) return r;
+    }
+    if (!st->never_rests_logged) {
+        st->never_rests_logged = true;
+        LNV_LOG_WARNF(ui->ctx, "ui", "TreeView: the model has said %u times running that it changed while it was read; it may only "
+                      "do so when something has changed, or the UI is drawn all the time", (unsigned)tries);
     }
     return r;
 }
@@ -599,6 +605,23 @@ static void lnv_wtv_on_model_changed_(void *user, const LnvTreeChange *change)
     (void)lnv_ui_end_call_(ui, LNV_OK);
 }
 
+/* Reads the rows if they are not what the model has now. Without memory those that were there stay, but the model may not know
+ * their nodes any more: nobody asks it for them then. */
+static bool lnv_wtv_rows_are_there_(LnvUi *ui, LnvUiTreeViewState_ *st)
+{
+    return !st->tree_dirty || lnv_wtv_rebuild_all_(ui, st) != LNV_ERR_OUT_OF_MEMORY;
+}
+
+/* In the layout: if not, this update says so, and the next one reads them. */
+static bool lnv_wtv_rows_for_layout_(LnvUi *ui, LnvUiTreeViewState_ *st)
+{
+    const LnvNode self = st->self_node;
+    if (lnv_wtv_rows_are_there_(ui, st)) return true;
+    lnv_uilay_failed_(ui, self, LNV_ERR_OUT_OF_MEMORY);
+    lnv_ui_mark_node_dirty_handle_(ui, self, LNV_UI_DIRTY_MEASURE);
+    return false;
+}
+
 /* ==== Widget Callbacks ======================================================================= */
 
 static LnvResult lnv_wtv_init_(const LnvWidgetSelf *self)
@@ -644,9 +667,7 @@ static LnvMeasureResult lnv_wtv_measure_(const LnvWidgetSelf *self, LnvConstrain
     lnv_ui_icon_mark_needed_(self->ui, "chevron-down");
     lnv_ui_icon_mark_needed_(self->ui, "chevron-left");
     lnv_ui_icon_mark_needed_(self->ui, "chevron-right");
-    if (st != NULL && st->tree_dirty) {
-        (void)lnv_wtv_rebuild_all_(self->ui, st);
-    }
+    if (st != NULL) (void)lnv_wtv_rows_for_layout_(self->ui, st);
     m.size.x = isfinite(c.max_width) ? c.max_width : 320.0f + ins.left + ins.right;
     m.size.y = isfinite(c.max_height) ? c.max_height : fminf(400.0f, (float)(st ? st->row_count : 0u) * item_ext +
                                                                      ins.top + ins.bottom);
@@ -759,8 +780,7 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     uint64_t ver0;
     LnvRect rows;
     bool focused;
-    if (st == NULL || n == NULL) return;
-    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
+    if (st == NULL || n == NULL || !lnv_wtv_rows_for_layout_(self->ui, st)) return; /* the cells stay where they are */
 
     if (st->row_count == 0u || st->rows == NULL || !st->has_delegate || st->delegate.create_item == NULL) {
         (void)lnv_wtv_unbind_all_pool_(self->ui, st);
@@ -1059,7 +1079,7 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
-    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
+    if (!lnv_wtv_rows_are_there_(self->ui, st)) return false;
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL && st->row_count > 0u) {
         LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input, lnv_uiscroll_wheel_view_(self->ui, n));
@@ -1323,8 +1343,7 @@ static uint32_t lnv_wtv_sem_virtual_children_(const LnvWidgetSelf *self, uint32_
     float item_ext, scroll_y, vp_h;
     uint32_t first_row = 0u, last_row = 0u, count, i, emit;
     if (st == NULL || n == NULL) return 0u;
-    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
-    if (st->row_count == 0u) return 0u;
+    if (!lnv_wtv_rows_are_there_(self->ui, st) || st->row_count == 0u) return 0u;
     item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
     scroll_y = lnv_wtv_scroll_y_(self->ui, n) - lnv_uiscroll_insets_(self->ui, n).top;
     vp_h = (st->last_viewport_h > 0.0f) ? st->last_viewport_h : n->layout.bounds.h;
@@ -1346,7 +1365,7 @@ static LnvResult lnv_wtv_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     uint32_t sel_mode;
     if (st == NULL || n == NULL || io_info == NULL) return LNV_ERR_STALE_HANDLE;
-    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
+    if (!lnv_wtv_rows_are_there_(self->ui, st) && sub_id != 0u) return LNV_ERR_OUT_OF_MEMORY;
     sel_mode = lnv_wtv_selection_mode_(self->ui, n);
     if (sub_id == 0u) {
         float item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
@@ -1420,7 +1439,7 @@ static LnvResult lnv_wtv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     LNV_UNUSED(arg);
     if (st == NULL || n == NULL) return LNV_ERR_STALE_HANDLE;
     if ((n->states & LNV_STATE_DISABLED) != 0u) return LNV_ERR_PRECONDITION;
-    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
+    if (!lnv_wtv_rows_are_there_(self->ui, st)) return LNV_ERR_OUT_OF_MEMORY;
     if (sub_id == 0u) {
         if (action == LNV_SEM_ACTION_SCROLL) {
             double req_pct;
@@ -1473,7 +1492,7 @@ static uint32_t lnv_wtv_sem_focused_sub_(const LnvWidgetSelf *self)
     if (st == NULL || n == NULL || (n->states & LNV_STATE_FOCUSED) == 0u || st->primary_selected == 0ull) {
         return 0u;
     }
-    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
+    if (!lnv_wtv_rows_are_there_(self->ui, st)) return 0u;
     idx = lnv_wtv_find_visible_(st, st->primary_selected);
     return (idx >= 0) ? ((uint32_t)idx + 1u) : 0u;
 }
@@ -1487,8 +1506,7 @@ static uint32_t lnv_wtv_sem_hit_test_sub_(const LnvWidgetSelf *self, LnvVec2 loc
     double raw;
     if (st == NULL || n == NULL) return 0u;
     if (!isfinite(local_point.x) || !isfinite(local_point.y)) return 0u;
-    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(self->ui, st);
-    if (st->row_count == 0u) return 0u;
+    if (!lnv_wtv_rows_are_there_(self->ui, st) || st->row_count == 0u) return 0u;
     box = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
     cr = lnv_w_content_rect_(n, box);
     rows = lnv_wtv_rows_rect_(self->ui, n, box);
@@ -1534,6 +1552,7 @@ static LnvResult lnv_wtv_set_model_(LnvUi *ui, LnvNode tree_view, LnvTreeModel *
     st->model_token = new_tok;
     st->model_gen++;
     st->struct_version++;
+    st->row_count = 0u; /* those of the old model, which must not stay if there is no memory for the others */
     r = lnv_wtv_rebuild_all_(ui, st);
     lnv_ui_mark_node_dirty_handle_(ui, tree_view,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
@@ -1738,7 +1757,7 @@ static LnvResult lnv_wtv_visible_count_(const LnvUi *ui, LnvNode tree_view, uint
     if (out_count == NULL) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_wtv_resolve_(ui, tree_view, &st, NULL);
     if (r != LNV_OK) return r;
-    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(ui->self_mut, st);
+    if (!lnv_wtv_rows_are_there_(ui->self_mut, st)) return LNV_ERR_OUT_OF_MEMORY;
     *out_count = st->row_count;
     return LNV_OK;
 }
@@ -1758,7 +1777,7 @@ static LnvResult lnv_wtv_get_visible_node_(const LnvUi *ui, LnvNode tree_view,
     if (out_node_id == NULL) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_wtv_resolve_(ui, tree_view, &st, NULL);
     if (r != LNV_OK) return r;
-    if (st->tree_dirty) (void)lnv_wtv_rebuild_all_(ui->self_mut, st);
+    if (!lnv_wtv_rows_are_there_(ui->self_mut, st)) return LNV_ERR_OUT_OF_MEMORY;
     if (visible_index >= st->row_count) return LNV_ERR_NOT_FOUND;
     *out_node_id = st->rows[visible_index].node_id;
     if (out_depth != NULL) *out_depth = st->rows[visible_index].depth;

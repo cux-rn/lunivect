@@ -189,14 +189,14 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MIN_LINES 123u /* Int32 · TextArea */
 #define LNV_PROP_TAB_SIZE 124u /* Int32 · TextArea */
 #define LNV_PROP_WORD_WRAP 125u /* Bool · TextArea */
-#define LNV_PROP_DURATION_MS 126u
+#define LNV_PROP_DURATION_MS 126u /* Unused · no widget has it; the number stays taken */
 #define LNV_PROP_EDITABLE 127u /* Bool · ComboBox */
 #define LNV_PROP_FILTERABLE 128u /* Bool · ComboBox */
 #define LNV_PROP_MAX_DROPDOWN_HEIGHT 129u /* Length · ComboBox */
 #define LNV_PROP_MAX_VISIBLE 130u /* Int32 · Toast */
 #define LNV_PROP_OPEN 131u /* Bool · ComboBox */
 #define LNV_PROP_PLACEMENT 132u /* Enum · Toast */
-#define LNV_PROP_SEVERITY 133u
+#define LNV_PROP_SEVERITY 133u /* Unused · no widget has it; the number stays taken */
 #define LNV_PROP_DECIMALS 134u /* Int32 · SpinBox */
 #define LNV_PROP_HEADER_HEIGHT 135u /* Float · TableView */
 #define LNV_PROP_INDENT 136u /* Float · TreeView */

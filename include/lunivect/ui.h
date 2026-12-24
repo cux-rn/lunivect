@@ -2356,6 +2356,12 @@ typedef struct LnvListChange {
 
 typedef void (*LnvListModelChangedFn)(void *user, const LnvListChange *change);
 
+/**
+ * What a view asks its model, at any time on the thread of the UI, also during the layout.
+ * `subscribe`: call `fn` when something has really changed, once for each change. A model that calls it each time it is asked
+ * makes the view ask again, and the UI is drawn for ever.
+ * @stability stable
+ */
 typedef struct LnvListModelVtbl {
     uint32_t size;
     uint32_t (*count)(const LnvListModel *model);

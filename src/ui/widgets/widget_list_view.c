@@ -109,6 +109,7 @@ typedef struct LnvUiListViewState_ {
     LnvVec sel_ranges_tmp; /* LnvUiListRange_ (reused scratch for MOVE) */
     LnvVec sel_keys;       /* uint64_t (cached when selected_count <= LNV_WLV_KEY_CACHE_CAP) */
     bool sel_keys_complete;
+    uint32_t sel_gen;      /* counts what changes the selected rows or their numbers (lnv_wlv_sel_snapshot_keys_) */
     uint32_t primary_index;
     uint64_t primary_key;
     uint32_t focused_index;
@@ -428,30 +429,37 @@ static void lnv_wlv_ask_primary_key_(LnvUiListViewState_ *st)
     st->primary_key = 0u;
 }
 
+/* Returns false if the model has changed the selection while it was asked. */
+static bool lnv_wlv_sel_read_keys_(LnvUiListViewState_ *st)
+{
+    const uint32_t gen = ++st->sel_gen;
+    const uint32_t total = lnv_wlv_sel_count_(st);
+    size_t i;
+    uint32_t k;
+    st->sel_keys.count = 0u;
+    st->sel_keys_complete = total == 0u;
+    if (total == 0u || st->model == NULL || total > LNV_WLV_KEY_CACHE_CAP) return true;
+    if (lnv_vec_reserve(&st->sel_keys, total) != LNV_OK) return true;
+    for (i = 0u; i < st->sel_ranges.count; ++i) {
+        const LnvUiListRange_ r = *LNV_VEC_AT(&st->sel_ranges, LnvUiListRange_, i);
+        for (k = r.start; k <= r.end; ++k) {
+            const uint64_t key = lnv_wlv_model_key_(st, k);
+            if (st->sel_gen != gen) return false;
+            (void)lnv_vec_push(&st->sel_keys, &key);
+            if (k == r.end) break;
+        }
+    }
+    st->sel_keys_complete = true;
+    return true;
+}
+
 static void lnv_wlv_sel_snapshot_keys_(LnvUiListViewState_ *st)
 {
-    uint32_t total = lnv_wlv_sel_count_(st);
+    uint32_t tries;
+    for (tries = 0u; tries < 4u && !lnv_wlv_sel_read_keys_(st); ++tries) {}
+    if (tries < 4u) return;
     st->sel_keys.count = 0u;
     st->sel_keys_complete = false;
-    if (total == 0u) {
-        st->sel_keys_complete = true;
-        return;
-    }
-    if (st->model == NULL || total > LNV_WLV_KEY_CACHE_CAP) return;
-    if (lnv_vec_reserve(&st->sel_keys, total) != LNV_OK) return;
-    {
-        size_t i;
-        uint32_t k;
-        for (i = 0u; i < st->sel_ranges.count; ++i) {
-            const LnvUiListRange_ r = *LNV_VEC_AT(&st->sel_ranges, LnvUiListRange_, i); /* the model can change them */
-            for (k = r.start; k <= r.end; ++k) {
-                uint64_t key = lnv_wlv_model_key_(st, k);
-                (void)lnv_vec_push(&st->sel_keys, &key);
-                if (k == r.end) break;
-            }
-        }
-        st->sel_keys_complete = true;
-    }
 }
 
 static void lnv_wlv_sel_sync_realized_states_(LnvUi *ui, LnvUiListViewState_ *st)
@@ -946,6 +954,7 @@ static void lnv_wlv_apply_reset_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSt
         st->sel_ranges.count = 0u;
         st->sel_keys.count = 0u;
         st->sel_keys_complete = true;
+        st->sel_gen++;
         st->primary_index = LNV_LIST_NO_INDEX;
         st->primary_key = 0u;
         st->focused_index = LNV_LIST_NO_INDEX;
@@ -981,6 +990,7 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         return;
     }
     st->goal_index = LNV_LIST_NO_INDEX; /* rows have other numbers now; what is left of the way stays right */
+    st->sel_gen++;
 
     if (c->kind == LNV_LIST_CHANGE_INSERT) {
         uint32_t idx = c->index;
@@ -2222,6 +2232,7 @@ static void lnv_wlv_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         if (mode == 0u && st->sel_ranges.count > 0u) {
             st->sel_ranges.count = 0u;
             st->sel_keys.count = 0u;
+            st->sel_gen++;
             st->primary_index = LNV_LIST_NO_INDEX;
             st->primary_key = 0u;
             lnv_wlv_emit_selection_change_(ui, st);
@@ -2510,6 +2521,7 @@ static LnvResult lnv_wlv_set_model_(LnvUi *ui, LnvNode list_view, LnvListModel *
     st->sel_ranges.count = 0u;
     st->sel_keys.count = 0u;
     st->sel_keys_complete = true;
+    st->sel_gen++;
     st->primary_index = LNV_LIST_NO_INDEX;
     st->primary_key = 0u;
     st->focused_index = LNV_LIST_NO_INDEX;
@@ -2697,6 +2709,7 @@ static LnvResult lnv_wlv_clear_selection_(LnvUi *ui, LnvNode list_view)
     st->sel_ranges.count = 0u;
     st->sel_keys.count = 0u;
     st->sel_keys_complete = true;
+    st->sel_gen++;
     st->primary_index = LNV_LIST_NO_INDEX;
     st->primary_key = 0u;
     if (had) {

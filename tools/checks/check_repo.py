@@ -43,7 +43,11 @@ Checks:
      first non-empty line matching `<YYYY-MM-DD> · <who>：<decision>` (or `:` / `·`), and root
      `DECISIONS.md` contains no entries dated 2026-12-23 or later.
  20. C code in src/, examples/ and apps/ gives lnv_node_set and lnv_node_set_<type> a value of the
-     property's type (KI-2044): another one is refused every time, and nobody looks at the result.
+     property's type (KI-2044): another one is refused every time, and nobody looks at the result. The types are those
+     in the comments of ui_widgets.h, and a property without one is an error itself. Left out, because the script does
+     not see the type: a property that is not named in the call, `{.type = ...}`, an element of an array, a compound
+     literal, a macro around the call, and lnv_node_animate_to. A variable counts with what was written to it last
+     before the call in the text of the function, whichever branch that was in.
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -745,6 +749,7 @@ def check_desc_defaults(root, errors):
 # ---- check 20: a property is set with its own type (KI-2044) -----------------------------------
 
 _PROP_TYPE_RE = re.compile(r"#define\s+(LNV_PROP_\w+)\s+\d+u\s*/\*\s*(\w+)\s*·")
+_PROP_DEFINE_RE = re.compile(r"#define\s+(LNV_PROP_\w+)\s+\d+u")
 _NODE_SET_RE = re.compile(r"\blnv_node_set(?:_(bool|int|float|length|color|string|string_n|enum))?\s*\(")
 _VALUE_TYPES = {"BOOL": "Bool", "INT": "Int32", "INT32": "Int32", "FLOAT": "Float", "LENGTH": "Length", "COLOR": "Color",
                 "STRING": "String", "STRING_N": "String", "ENUM": "Enum", "FLAGS": "Flags", "THICKNESS": "Thickness",
@@ -786,7 +791,12 @@ def check_property_types(root, errors):
     header = root / "include" / "lunivect" / "ui_widgets.h"
     if not header.is_file():
         return
-    types = dict(_PROP_TYPE_RE.findall(header.read_text(encoding="utf-8")))
+    text = header.read_text(encoding="utf-8")
+    types = dict(_PROP_TYPE_RE.findall(text))
+    for m in _PROP_DEFINE_RE.finditer(text.split("Built-in enum property values")[0]):
+        if m.group(1) not in types:
+            errors.append(f"include/lunivect/ui_widgets.h:{text.count(chr(10), 0, m.start()) + 1}: {m.group(1)} has no type in a "
+                          "comment behind it (KI-2044; tools/metagen/metagen.py writes them)")
     paths = [p for top in ("src", "examples", "apps") if (root / top).is_dir() for p in sorted((root / top).rglob("*"))]
     for path in paths:
         if path.suffix not in (".c", ".h", ".cpp", ".hpp"):
@@ -797,8 +807,10 @@ def check_property_types(root, errors):
             if len(args) < 4 or args[2] not in types:
                 continue
             given = _VALUE_TYPES[m.group(1).upper()] if m.group(1) else _type_of_value(text, m.start(), args[3])
-            if given is not None and given != types[args[2]]:
-                lineno = text.count("\n", 0, m.start()) + 1
+            lineno = text.count("\n", 0, m.start()) + 1
+            if types[args[2]] == "Unused":
+                errors.append(f"{path.relative_to(root).as_posix()}:{lineno}: no widget has {args[2]} (KI-2044)")
+            elif given is not None and given != types[args[2]]:
                 errors.append(f"{path.relative_to(root).as_posix()}:{lineno}: {args[2]} is a {types[args[2]]}, "
                               f"and is never set to a {given} (KI-2044)")
 

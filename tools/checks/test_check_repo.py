@@ -791,5 +791,19 @@ class CheckRepoTest(unittest.TestCase):
         self.assertFlags("src/ui/bad.c:7: LNV_PROP_FOREGROUND is a Color, and is never set to a Brush")
         self.assertFlags("src/ui/bad.c:9: LNV_PROP_FOREGROUND is a Color, and is never set to a Float")
 
+    def test_property_without_a_type(self):
+        mods = json.loads(json.dumps(MODULES))
+        mods["modules"]["ui"] = {"target": "Lunivect::UI", "deps": ["render2d"]}
+        self.t.write("tools/checks/modules.json", json.dumps(mods))
+        header = "#define LNV_PROP_OPACITY 21u /* Float · Node */\n#define LNV_PROP_SEVERITY 133u /* Unused · no widget has it */\n"
+        values = "/* ==== Built-in enum property values ==== */\n#define LNV_PROP_VARIANT_PRIMARY 0u\n"
+        self.t.write("include/lunivect/ui_widgets.h", SPDX + header + values)
+        self.assertEqual(self.t.errors(), [])
+        self.t.write("include/lunivect/ui_widgets.h", SPDX + header + "#define LNV_PROP_DURATION_MS 126u\n" + values)
+        self.assertFlags("include/lunivect/ui_widgets.h:4: LNV_PROP_DURATION_MS has no type in a comment behind it")
+        self.t.write("include/lunivect/ui_widgets.h", SPDX + header + values)
+        self.t.write("src/ui/bad.c", SPDX + "void f(LnvUi *ui, LnvNode n) {\n    (void)lnv_node_set_enum(ui, n, LNV_PROP_SEVERITY, 1u);\n}\n")
+        self.assertFlags("src/ui/bad.c:3: no widget has LNV_PROP_SEVERITY")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

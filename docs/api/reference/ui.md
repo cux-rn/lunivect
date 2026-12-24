@@ -3242,6 +3242,11 @@ typedef struct LnvListModelVtbl {
 } LnvListModelVtbl;
 ```
 
+What a view asks its model, at any time on the thread of the UI, also during the layout.
+`subscribe`: call `fn` when something has really changed, once for each change. A model that calls it each time it is asked
+makes the view ask again, and the UI is drawn for ever.
+@stability stable
+
 #### `LnvListModel`
 
 ```c
@@ -4200,6 +4205,10 @@ typedef struct LnvTreeModelVtbl {
 } LnvTreeModelVtbl;
 ```
 
+What a tree asks its model, at any time on the thread of the UI, also during the layout. `subscribe`: as in LnvListModelVtbl,
+call `fn` only when something has really changed; a tree whose model does so each time it is asked logs a warning once.
+@stability experimental
+
 #### `LnvTreeModel`
 
 ```c
@@ -4229,7 +4238,8 @@ Item factory and binding delegate for `TreeView` (RFC-0023 §2.4).
 Events: `onSelectionChange` passes `LnvListSelectionEventArgs` (`primary_index` = flattened visible
 row index or `LNV_LIST_NO_INDEX`); `onItemActivate` (Enter) passes `LnvListItemEventArgs` (`index` =
 flattened visible row index, `key` = `node_id`).
-Errors of `create_item` are treated as those of `LnvListViewDelegate`.
+Errors of `create_item` are treated as those of `LnvListViewDelegate`. If the memory runs out while the model is read again,
+lnv_ui_update returns LNV_ERR_OUT_OF_MEMORY as well, the rows stay as they were, and the next update reads it once more.
 
 #### `lnv_tree_view_delegate_default`
 
@@ -4315,7 +4325,8 @@ Query the current flattened visible row count in `tree_view`.
 @thread ui-thread
 @ownership Borrows `ui`; writes `*out_count`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if the application destroyed `tree_view` in
-        something that this called), or LNV_ERR_WRONG_THREAD.
+        something that this called), LNV_ERR_OUT_OF_MEMORY (the model has changed and could not be read), or
+        LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `lnv_tree_view_get_visible_node`
@@ -4330,7 +4341,8 @@ Read visible row `visible_index` node ID and depth.
 @thread ui-thread
 @ownership Borrows `ui`; writes `*out_node_id` and optional `*out_depth`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE (also if the application
-        destroyed `tree_view` in something that this called), or LNV_ERR_WRONG_THREAD.
+        destroyed `tree_view` in something that this called), LNV_ERR_OUT_OF_MEMORY (the model has changed and could not be
+        read), or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `lnv_tree_view_select_node`
@@ -4568,7 +4580,8 @@ LNV_API LnvResult lnv_table_view_commit_sort(LnvUi *ui, LnvNode table_view,
 ```
 
 Commit a completed background sort result if `sort_epoch` matches the latest requested epoch.
-Stale epochs are ignored cleanly (`LNV_OK` returned, `*out_committed = false`).
+Stale epochs are ignored cleanly (`LNV_OK` returned, `*out_committed = false`); the same if the model has been replaced in
+something that this called.
 @thread ui-thread
 @ownership Borrows `ui`; writes optional `*out_committed`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE (also if the
@@ -5253,14 +5266,14 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MIN_LINES 123u /* Int32 · TextArea */
 #define LNV_PROP_TAB_SIZE 124u /* Int32 · TextArea */
 #define LNV_PROP_WORD_WRAP 125u /* Bool · TextArea */
-#define LNV_PROP_DURATION_MS 126u
+#define LNV_PROP_DURATION_MS 126u /* Unused · no widget has it; the number stays taken */
 #define LNV_PROP_EDITABLE 127u /* Bool · ComboBox */
 #define LNV_PROP_FILTERABLE 128u /* Bool · ComboBox */
 #define LNV_PROP_MAX_DROPDOWN_HEIGHT 129u /* Length · ComboBox */
 #define LNV_PROP_MAX_VISIBLE 130u /* Int32 · Toast */
 #define LNV_PROP_OPEN 131u /* Bool · ComboBox */
 #define LNV_PROP_PLACEMENT 132u /* Enum · Toast */
-#define LNV_PROP_SEVERITY 133u
+#define LNV_PROP_SEVERITY 133u /* Unused · no widget has it; the number stays taken */
 #define LNV_PROP_DECIMALS 134u /* Int32 · SpinBox */
 #define LNV_PROP_HEADER_HEIGHT 135u /* Float · TableView */
 #define LNV_PROP_INDENT 136u /* Float · TreeView */
