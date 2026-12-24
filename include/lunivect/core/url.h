@@ -131,16 +131,19 @@ LNV_API LnvResult lnv_url_from_file_path(LnvStr path, LnvStrBuf *out);
 /**
  * The path that a file: address means, normalized: with '/' only, without "." and "..", and without '/' at the end. So there
  * and back again gives what lnv_file_path_normalize makes of a path. The query and the fragment are ignored. The host may be
- * missing, empty or "localhost".
+ * missing, empty or "localhost", in capitals or not.
  * Windows: another host is a network share ("file://server/share/x" and the older "file:////server/share/x" are
- * "//server/share/x"). To open a file there sends the sign-in of the user to that server, so this is refused unless `flags`
- * has LNV_URL_ALLOW_NETWORK; do not set it for addresses that come from a document.
+ * "//server/share/x"). "localhost" is no host in front of a drive ("file://localhost/C:/x" is "C:/x"), and otherwise the
+ * share of this computer that "//localhost/share/x" is. To open a file of a share sends the sign-in of the user to that
+ * server, so all shares are refused unless `flags` has LNV_URL_ALLOW_NETWORK; do not set it for addresses that come from a
+ * document.
  * The result can be any file of this computer: whether the address may be used at all is for the caller to decide.
  * @thread any-thread
  * @param flags 0 or LNV_URL_ALLOW_NETWORK, which changes nothing on other systems than Windows.
  * @return LNV_OK, LNV_ERR_PARSE, LNV_ERR_INVALID_ARGUMENT (not a file: URL, or the path is not absolute or refused by
- *         lnv_file_path_normalize), LNV_ERR_UNSUPPORTED (another host, a port or a user name), LNV_ERR_INVALID_DATA (an encoded
- *         '/', on Windows also '\'; U+0000 or invalid UTF-8 after decoding), LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
+ *         lnv_file_path_normalize), LNV_ERR_UNSUPPORTED (another host, on Windows only without
+ *         LNV_URL_ALLOW_NETWORK; a port or a user name), LNV_ERR_INVALID_DATA (an encoded '/', on Windows also '\'; U+0000
+ *         or invalid UTF-8 after decoding), LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Replaces the content of `out`; on failure it is empty. `url` must not be a part of `out`.
  * @stability experimental
  */

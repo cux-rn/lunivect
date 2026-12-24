@@ -587,7 +587,7 @@ static void test_file(void)
 {
     static const struct { const char *path, *url; } from_windows[] = {
         {"C:/a b.txt", "file:///C:/a%20b.txt"}, {"C:\\a\\b", "file:///C:/a/b"}, {"c:\\", "file:///C:/"}, {"C:/a/", "file:///C:/a/"}, {"C:\\a\\", "file:///C:/a/"}, {"C:/a/../b", "file:///C:/b"},
-        {"//server/share/x", "file://server/share/x"}, {"\\\\server\\share", "file://server/share"}, {"//server/share/", "file://server/share/"}, {"//s/c$/a", "file://s/c%24/a"},
+        {"//server/share/x", "file://server/share/x"}, {"\\\\server\\share", "file://server/share"}, {"//server/share/", "file://server/share/"}, {"//s/c$/a", "file://s/c%24/a"}, {"\\\\localhost\\share\\a", "file://localhost/share/a"},
         {"\\\\?\\C:\\a", "file:///C:/a"}, {"\\\\?\\UNC\\server\\share\\a", "file://server/share/a"}, {"C:/100%.txt", "file:///C:/100%25.txt"}, {"C:/#?&", "file:///C:/%23%3F%26"},
         {"C:/\xE5\x9B\xBE", "file:///C:/%E5%9B%BE"}, {"/a", NULL}, {"a", NULL}, {"", NULL}, {"C:a", NULL}, {"C:", NULL}, {"C:/a:b", NULL}, {"\\\\.\\pipe\\a", NULL}, {"//server", NULL}, {"C:/\xFF", NULL}};
     static const struct { const char *path, *url; } from_posix[] = {
@@ -596,7 +596,7 @@ static void test_file(void)
     /* What is the same everywhere; then Windows without and with LNV_URL_ALLOW_NETWORK, and the others. NULL: refused. */
     static const struct { const char *url; LnvResult error; const char *path; } wrong[] = {
         {"http://h/a", NS, ""}, {"/C:/a", NS, ""}, {"C:/a", NS, ""}, {"file:", NS, ""}, {"file:a", NS, ""}, {"file:C:/a", NS, ""}, {"file:c:/path/to/file", NS, ""}, {"file:?a", NS, ""}, {"file:#a", NS, ""}, {"file://", NS, ""},
-        {"file://localhost", NS, ""}, {"", NS, ""},
+        {"", NS, ""},
         {"file:///C:/%2Fa", LNV_ERR_INVALID_DATA, ""}, {"file:///C:/a%2fb", LNV_ERR_INVALID_DATA, ""}, {"file:///C:/%00", LNV_ERR_INVALID_DATA, ""}, {"file:///C:/%FF", LNV_ERR_INVALID_DATA, ""}, {"file:///C:/%C3", LNV_ERR_INVALID_DATA, ""},
         {"file:///C:/%", LNV_ERR_PARSE, ""}, {"file:///C:/a b", LNV_ERR_PARSE, ""}, {"file:///C:\\a", LNV_ERR_PARSE, ""}, {"file:\\\\server\\share", LNV_ERR_PARSE, ""}, {"file:///C:/\xFF", LNV_ERR_PARSE, ""},
         {"file://[::1]/a", LNV_ERR_UNSUPPORTED, ""}, {"file://user@localhost/C:/a", LNV_ERR_UNSUPPORTED, ""}, {"file://@/C:/a", LNV_ERR_UNSUPPORTED, ""}, {"file://localhost:80/C:/a", LNV_ERR_UNSUPPORTED, ""},
@@ -622,7 +622,20 @@ static void test_file(void)
         {"file:/", NS, "", NS, "", LNV_OK, "/"},
         {"file:///home/a", NS, "", NS, "", LNV_OK, "/home/a"},
         {"file:///%5C%5Cserver/share/a", LNV_ERR_INVALID_DATA, "", LNV_ERR_INVALID_DATA, "", LNV_OK, "/\\\\server/share/a"},
-        {"file://localhost/home/a", NS, "", NS, "", LNV_OK, "/home/a"},
+        {"file://localhost/%43%3a/a", LNV_OK, "C:/a", LNV_OK, "C:/a", LNV_OK, "/C:/a"},
+        {"file://localhost/C:", NS, "", NS, "", LNV_OK, "/C:"},
+        /* A share of this computer is reached like one of another, and has to come back. */
+        {"file://localhost/share/a", LNV_ERR_UNSUPPORTED, "", LNV_OK, "//localhost/share/a", LNV_OK, "/share/a"},
+        {"file://LocalHost/C%24/a", LNV_ERR_UNSUPPORTED, "", LNV_OK, "//LocalHost/C$/a", LNV_OK, "/C$/a"},
+        {"file://LOCALHOST/share/a", LNV_ERR_UNSUPPORTED, "", LNV_OK, "//LOCALHOST/share/a", LNV_OK, "/share/a"},
+        {"file://LOCALHOST/C:/a", LNV_OK, "C:/a", LNV_OK, "C:/a", LNV_OK, "/C:/a"},
+        /* With the '.' of a complete name it is not the word, but a computer like any other. */
+        {"file://localhost./share/a", LNV_ERR_UNSUPPORTED, "", LNV_OK, "//localhost./share/a", LNV_ERR_UNSUPPORTED, ""},
+        {"file://localhost./C:/a", LNV_ERR_UNSUPPORTED, "", NS, "", LNV_ERR_UNSUPPORTED, ""},
+        {"file://localhost/C|/a", LNV_ERR_UNSUPPORTED, "", LNV_OK, "//localhost/C|/a", LNV_OK, "/C|/a"},
+        {"file://localhost/1:/a", LNV_ERR_UNSUPPORTED, "", NS, "", LNV_OK, "/1:/a"},
+        {"file://localhost/", LNV_ERR_UNSUPPORTED, "", NS, "", LNV_OK, "/"},
+        {"file://localhost", LNV_ERR_UNSUPPORTED, "", NS, "", NS, ""},
         /* Other computers. */
         {"file://server/share/a", LNV_ERR_UNSUPPORTED, "", LNV_OK, "//server/share/a", LNV_ERR_UNSUPPORTED, ""},
         {"file://host.example.com/Share/path/to/file.txt", LNV_ERR_UNSUPPORTED, "", LNV_OK, "//host.example.com/Share/path/to/file.txt", LNV_ERR_UNSUPPORTED, ""},
@@ -674,6 +687,25 @@ static void test_file(void)
     }
 }
 
+/* What the fuzzer found: a share of this computer was taken for a path without a drive. */
+static void test_file_own_share(void)
+{
+    static const char *const paths[] = {"//localhost/share/a", "//LocalHost/C$/a b", "\\\\localhost\\share", "//localhost./share/a"};
+    static const char *const same[] = {"//localhost/share/a", "//LocalHost/C$/a b", "//localhost/share", "//localhost./share/a"};
+    LnvStrBuf url, back;
+    size_t i;
+    lnv_strbuf_init(&url, NULL);
+    lnv_strbuf_init(&back, NULL);
+    for (i = 0u; i < LNV_ARRAY_COUNT(paths); ++i) {
+        LNV_CHECK_OK(url_rules_windows.from_file_path(S(paths[i]), &url));
+        LNV_CHECK_OK(url_rules_windows.to_file_path(lnv_strbuf_view(&url), LNV_URL_ALLOW_NETWORK, &back));
+        if (strcmp(back.data, same[i]) != 0) lnv_test_failf(__FILE__, __LINE__, "\"%s\" -> \"%s\" -> \"%s\"", paths[i], url.data, back.data);
+        LNV_CHECK(url_rules_windows.to_file_path(lnv_strbuf_view(&url), 0u, &back) == LNV_ERR_UNSUPPORTED && back.len == 0u);
+    }
+    lnv_strbuf_destroy(&url);
+    lnv_strbuf_destroy(&back);
+}
+
 /* There and back again; and what a list of files for other programs has is the same address. */
 static void test_file_round_trip(void)
 {
@@ -689,8 +721,8 @@ static void test_file_round_trip(void)
     lnv_strbuf_init(&back, NULL);
     FOR_BOTH_RULES(r) {
         for (i = 0u; i < 100000u; ++i) {
-            static const char *const starts[] = {"", "/", "C:/", "//s/t/", "\\\\?\\C:\\"};
-            const char *const start = starts[i % 5u];
+            static const char *const starts[] = {"", "/", "C:/", "//s/t/", "\\\\?\\C:\\", "//LocalHost/"};
+            const char *const start = starts[i % 6u];
             const size_t n = strlen(start);
             bool fine, slash;
             LnvUrl u;
@@ -824,6 +856,7 @@ LNV_TEST_SUITE(url) = {
     {"url.encode", test_encode},
     {"url.params", test_params},
     {"url.file", test_file},
+    {"url.file_own_share", test_file_own_share},
     {"url.file_round_trip", test_file_round_trip},
     {"url.limits", test_limits},
     {"url.oom", test_oom},

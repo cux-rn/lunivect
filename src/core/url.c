@@ -427,6 +427,17 @@ LnvResult lnv_url_from_file_path(LnvStr path, LnvStrBuf *out)
     return LNV_OK;
 }
 
+#if LNV_FILE_PATH_WINDOWS_
+/* "/C:", in whatever way it is written. */
+static bool url_is_drive_(LnvStr path)
+{
+    char start[3];
+    size_t len = 0u;
+    (void)url_decode_(path, 0u, start, sizeof(start), &len);
+    return len == 3u && url_lower_(start[1]) >= 'a' && url_lower_(start[1]) <= 'z' && start[2] == ':';
+}
+#endif
+
 LnvResult lnv_url_to_file_path(LnvStr url, uint32_t flags, LnvStrBuf *out)
 {
     char text[LNV_FILE_PATH_MAX_BYTES + 2u];
@@ -443,6 +454,8 @@ LnvResult lnv_url_to_file_path(LnvStr url, uint32_t flags, LnvStrBuf *out)
     if (authority.len != u.host.len) return LNV_ERR_UNSUPPORTED;        /* a port, a user name, brackets */
     elsewhere = u.host.len > 0u && !url_is_word_(u.host, "localhost");
 #if LNV_FILE_PATH_WINDOWS_
+    /* A share of this computer, which "\\localhost\share" gives: only with a drive "localhost" says nothing. */
+    if (u.host.len > 0u && !url_next_is_(u.path, 1u, '/') && !url_is_drive_(u.path)) elsewhere = true;
     if (elsewhere) {
         text[len++] = '/';
         text[len++] = '/';

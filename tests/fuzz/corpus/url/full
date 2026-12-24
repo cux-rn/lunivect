@@ -1,0 +1,2 @@
+foo://user:pw@example.com:8042/over/there?name=ferret&a=b%20c&&d#nose
+//[::1]:80/x/./y/..
