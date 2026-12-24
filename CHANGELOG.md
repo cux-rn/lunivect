@@ -9,6 +9,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- Settings store on Windows: a path with characters that no name can have (`|`, `?`) gives `LNV_ERR_INVALID_ARGUMENT` now, was `LNV_ERR_IO`; both were documented. Saving works while a backup or sync program has the file open, and through links whose target needs `..`, begins with `\` or ends with a dot (KI-2052). A path of more than 4096 bytes can be read but not saved (`LNV_ERR_IO`).
 - Every control has the properties `dropTypes` and `dropActions` and the events `onDragPrepare`, `onDragOver`, `onDragLeave`, `onDrop` and `onDragFinish` now (RFC-0040). A custom widget class that registers one of these names itself with another type or another routing fails to register: rename it.
 
 ### Phase 4S tail & 1.0 scope change
