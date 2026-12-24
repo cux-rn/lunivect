@@ -11,7 +11,7 @@
 
 - `tests/unit/test_files.c`：macOS 上拼出的路径不超过系统的上限。在 Linux 上重现：同样的随机序列，旧写法拼到 1044 字节，新写法最长 841。
 - `include/lunivect/core/files.h`、RFC-0039 的限制表：写明 macOS、iOS 只收 1023 字节，路径中间的链接和它后面的部分合起来算。
-- `docs/status/feature-matrix.md`：JSON、路径字符串、文件信息、窗口内拖放在 macOS 上测过了。
+- `docs/status/feature-matrix.md`：JSON、路径字符串、窗口内拖放在 macOS 上测过了。文件信息那一行由 #479 一起改，等它合并后再更新。
 
 ## 说明
 
