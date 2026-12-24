@@ -2138,9 +2138,7 @@ static bool mp_feed_error_locked_(LnvMediaPlayer *p, MpLine_ *l, MpItem_ *it, Ln
     const MpPart_ *part = &l->parts[l->part_count > 0u ? l->part_count - 1u : 0u];
     if (it == p->cur) return false;
     if (it != l->feed) return true; /* nobody wants it any more */
-    if (it == p->last) { /* it is on its way out anyhow */
-        it->eof = true;
-    } else if (l == p->line ? part->item && part->at_frame == l->frames : l->frames == 0u) {
+    if (l == p->line ? part->item && part->at_frame == l->frames : l->frames == 0u) {
         /* Nothing of it is in the stream. A loop may be at its start again. */
         mp_line_take_back_locked_(p);
         mp_next_fail_locked_(p, r, "audio decode failed"); /* this also lets the clock go on */
@@ -3228,8 +3226,7 @@ static LnvResult mp_output_change_(LnvMediaPlayer *p, LnvAudioOutput *output, Ln
             mp_next_unfeed_locked_(p);
         }
         if (p->next != NULL && p->next->d.dec != NULL && !p->next->preparing) {
-            if (bitperfect && (p->next->d.dec->output_spec.format != p->next->source->track.native_spec.format ||
-                               !mp_same_format_(&p->next->d.dec->output_spec, &p->line->spec))) {
+            if (bitperfect && p->next->d.dec->output_spec.format != p->next->source->track.native_spec.format) {
                 p->next->ready = false; /* mp_prepare_ opens another decoder */
             } else if (!mp_source_goes_back_(p->next->source)) {
                 p->next->ready = true; /* mp_prepare_ has not got to that yet; the first sound could not be read again */
