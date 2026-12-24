@@ -7,6 +7,7 @@
 #include "lnv_test.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 /* ==== Fixture ================================================================================= */
@@ -829,8 +830,11 @@ static void test_play_again(void)
                 }
                 UAT_BASE(&f, what);
                 /* It is over: there is nothing to end once more. */
-                if (end != UA_HELD_CANCEL) LNV_CHECK_OK(lnv_anim_finish(f.driver, h)); /* that would hold the end again */
+                LNV_CHECK_OK(lnv_anim_finish(f.driver, h));
+                LNV_CHECK_OK(lnv_anim_finish(f.driver, h));
+                UAT_BASE(&f, what);
                 LNV_CHECK_OK(lnv_anim_cancel(f.driver, h));
+                UAT_BASE(&f, what);
                 LNV_CHECK_EQ_INT(f.completed, completed + 1);
                 LNV_CHECK_EQ_INT(f.cancelled, cancelled + (end == UA_HELD_CANCEL ? 1 : 0));
             }
@@ -1305,6 +1309,158 @@ static void test_play_without_motion(void)
     }
 }
 
+/* An animation that is over goes on when it gets another end, and tells when it is there, although that may be the value that
+ * it has had all the time. */
+static void test_retarget_what_is_over(void)
+{
+    int what;
+    for (what = 0; what < 12; ++what) {
+        const bool holds = (what & 1) != 0, cancelled = (what & 2) != 0;
+        const float to = what < 4 ? 0.2f : (what < 8 ? 0.6f : 0.5f);
+        AnimUi f;
+        LnvAnimDesc d;
+        LnvAnim h = {0u};
+        LnvAnimValue v = lnv_anim_value_f32(to);
+        float from = 0.2f;
+        LNV_REQUIRE(uat_open(&f));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+        uat_step(&f, 16);
+        d = uat_desc(&f);
+        if (holds) d.fill_mode = LNV_ANIM_FILL_FORWARDS;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+        uat_step(&f, 0);
+        uat_step(&f, 50);
+        if (cancelled) {
+            LNV_CHECK_OK(lnv_anim_cancel(f.driver, h));
+            from = 0.5f;
+        } else {
+            uat_step(&f, 50);
+        }
+        if (!holds || cancelled) UAT_BASE(&f, what);
+        LNV_CHECK_EQ_INT(f.completed, cancelled ? 0 : 1);
+        LNV_CHECK_OK(lnv_anim_retarget(f.driver, h, &v, 0));
+        UAT_ANIM(&f, from, what); /* from where it was */
+        LNV_CHECK_EQ_U64(f.ui->active_anim_count, 1u);
+        uat_step(&f, 50);
+        UAT_ANIM(&f, 0.5f * (from + to), what);
+        uat_step(&f, 50);
+        LNV_CHECK_EQ_INT(f.completed, cancelled ? 1 : 2);
+        LNV_CHECK_EQ_INT(f.cancelled, cancelled ? 1 : 0);
+        if (holds) UAT_ANIM(&f, to, what);
+        else UAT_BASE(&f, what);
+        uat_close(&f);
+    }
+}
+
+/* Paused, waiting or running it keeps showing what it showed, and nobody is told anything. */
+static void test_retarget_what_runs(void)
+{
+    AnimUi f;
+    LnvAnimDesc d;
+    LnvAnim h = {0u};
+    LnvAnimValue v = lnv_anim_value_f32(0.9f);
+    int told;
+    LNV_REQUIRE(uat_open(&f));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+    uat_step(&f, 16);
+    d = uat_desc(&f);
+    LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+    uat_step(&f, 0);
+    uat_step(&f, 50);
+    told = f.told;
+    LNV_CHECK_OK(lnv_anim_retarget(f.driver, h, &v, 0));
+    UAT_ANIM(&f, 0.5f, 0);
+    LNV_CHECK_OK(lnv_anim_pause(f.driver, h));
+    LNV_CHECK_OK(lnv_anim_retarget(f.driver, h, &v, 0));
+    UAT_ANIM(&f, 0.5f, 1);
+    LNV_CHECK_EQ_INT(f.told, told);
+    uat_close(&f);
+}
+
+typedef struct UatJoin {
+    int count, wrong;
+    LnvPropId prop;
+    float last;
+} UatJoin;
+
+/* Opacity as it is, of shadows the blur of the first one. */
+static float uat_number(const LnvValue *v)
+{
+    if (v->type != LNV_VALUE_SHADOWS) return v->u.f;
+    return v->u.shadows.count > 0u ? v->u.shadows.items[0].blur : 0.0f;
+}
+
+static void uat_on_join(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    UatJoin *j = (UatJoin *)user;
+    const LnvValueChangedEventArgs *a = (const LnvValueChangedEventArgs *)ev->args;
+    LNV_UNUSED(ui);
+    if (a->property != j->prop) return;
+    j->count++;
+    if (fabsf(uat_number(&a->old_value) - j->last) > 1e-4f) j->wrong++;
+    j->last = uat_number(&a->new_value);
+}
+
+static LnvValue uat_value(LnvPropId prop, LnvUiShadow *sh, float number)
+{
+    if (prop == LNV_PROP_OPACITY) return lnv_value_float(number);
+    memset(sh, 0, sizeof(*sh));
+    sh->blur = number;
+    sh->color = lnv_color8(0, 0, 0, 255);
+    return lnv_value_shadows(sh, 1u);
+}
+
+/* An animation without a duration, or without motion, takes the place of one that shows something: the property has its own
+ * value at once, the widget is told once if that is another one, and the events end with it. */
+static void test_animate_to_without_motion(void)
+{
+    static const LnvPropId props[] = {LNV_PROP_OPACITY, LNV_PROP_BOX_SHADOW};
+    int what;
+    for (what = 0; what < 8; ++what) {
+        const LnvPropId prop = props[what & 1];
+        const bool reduced = (what & 2) != 0, same = (what & 4) != 0;
+        const float base = 0.75f, mid = same ? base : 0.5f;
+        AnimUi f;
+        LnvUiShadow sh;
+        LnvValue v;
+        LnvAnim h = {0u};
+        UatJoin join;
+        int *told;
+        int before;
+        LNV_REQUIRE(uat_open(&f));
+        told = prop == LNV_PROP_OPACITY ? &f.told : &f.told_lists;
+        v = uat_value(prop, &sh, base);
+        LNV_CHECK_OK(lnv_node_set(f.ui, f.node, prop, &v));
+        uat_step(&f, 16);
+        memset(&join, 0, sizeof(join));
+        join.prop = prop;
+        join.last = base;
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.node, LNV_UI_EVENT_PROPERTY_CHANGED, 0u, uat_on_join, &join, NULL));
+        v = uat_value(prop, &sh, 2.0f * mid - base);
+        LNV_CHECK_OK(lnv_node_animate_to(f.ui, f.node, prop, &v, 100 * LNV_NS_PER_MS, lnv_easing_preset(LNV_EASE_LINEAR), &h));
+        uat_step(&f, 0);
+        uat_step(&f, 50);
+        LNV_CHECK_OK(lnv_node_get(f.ui, f.node, prop, &v));
+        LNV_CHECK_NEAR(uat_number(&v), mid, 1e-4f);
+        LNV_CHECK_NEAR(join.last, mid, 1e-4f);
+        before = *told;
+        if (reduced) lnv_anim_driver_set_reduced_motion(f.driver, true);
+        v = uat_value(prop, &sh, 0.25f);
+        LNV_CHECK_OK(lnv_node_animate_to(f.ui, f.node, prop, &v, reduced ? 100 * LNV_NS_PER_MS : 0, lnv_easing_preset(LNV_EASE_LINEAR), NULL));
+        LNV_CHECK_EQ_INT(*told, before + (same ? 0 : 1));
+        LNV_CHECK_OK(lnv_node_get(f.ui, f.node, prop, &v));
+        LNV_CHECK_NEAR(uat_number(&v), base, 1e-4f);
+        before = *told;
+        uat_step(&f, 16);
+        uat_step(&f, 16);
+        LNV_CHECK_EQ_INT(*told, before);
+        LNV_CHECK_NEAR(join.last, base, 1e-4f);
+        LNV_CHECK_EQ_INT(join.wrong, 0);
+        if (lnv_test_current_failed()) printf("  case %d\n", what);
+        uat_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_anim) = {
     {"ui.anim.destroy", test_destroy},
     {"ui.anim.destroy_other_values", test_destroy_other_values},
@@ -1324,6 +1480,9 @@ LNV_TEST_SUITE(ui_anim) = {
     {"ui.anim.play_again_waits", test_play_again_waits},
     {"ui.anim.play_while_read_only", test_play_while_read_only},
     {"ui.anim.play_without_motion", test_play_without_motion},
+    {"ui.anim.retarget_what_is_over", test_retarget_what_is_over},
+    {"ui.anim.retarget_what_runs", test_retarget_what_runs},
+    {"ui.anim.animate_to_without_motion", test_animate_to_without_motion},
     {"ui.anim.told_of_the_start", test_told_of_the_start},
     {"ui.anim.told_of_the_start_of_lists", test_told_of_the_start_of_lists},
     {"ui.anim.events_of_values_in_between", test_events_of_values_in_between},

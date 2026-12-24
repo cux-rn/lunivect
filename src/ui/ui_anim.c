@@ -207,6 +207,7 @@ static void lnv_uianim_on_update_(const LnvAnimCallbackInfo *info, void *user)
     if (n == NULL) return;
     pe = lnv_uireg_prop_by_id_(ui, slot->prop_id);
     if (pe == NULL) return;
+    if (slot->over && lnv_anim_is_finishing_(ui->anim_driver, info->anim)) return; /* there is nothing left to end */
     shows = info->state == LNV_ANIM_STATE_RUNNING || lnv_anim_peek_(ui->anim_driver, info->anim, &now);
     if (shows || info->state == LNV_ANIM_STATE_DELAYED) lnv_uianim_set_over_(ui, slot, false);
     if (!shows) { /* lnv_anim_play and lnv_anim_seek go there, too, and the animation can come back: the slot stays */
@@ -578,19 +579,14 @@ static LnvResult lnv_uianim_start_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntr
     return LNV_OK;
 }
 
-/* An animation of Shadows or Filters. LNV_ERR_UNSUPPORTED: there is nothing between the two. `*out_differs`: what it begins
- * with is not the list `from`, but one with as many entries as the other needs. */
+/* An animation of Shadows or Filters. LNV_ERR_UNSUPPORTED: there is nothing between the two. */
 static LnvResult lnv_uianim_start_lists_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *pe, const LnvValue *from,
-                                         const LnvValue *to, LnvAnimDesc *d, bool transition, LnvAnim *out_anim,
-                                         bool *out_differs)
+                                         const LnvValue *to, LnvAnimDesc *d, bool transition, LnvAnim *out_anim)
 {
     LnvUiFxAnim_ *lists;
     LnvUiStoredVal_ val;
-    LnvValue first;
     LnvResult r = lnv_uifx_anim_create_(ui, from, to, &lists, &val);
     if (r != LNV_OK) return r;
-    lnv_uival_materialize_(ui, &val, &first);
-    *out_differs = !lnv_uival_pub_equals_(from, &first);
     d->from = lnv_anim_value_f32(0.0f);
     d->to = lnv_anim_value_f32(1.0f);
     r = lnv_uianim_start_(ui, n, pe, LNV_UNIT_DP, d, transition, lists, &val, out_anim);
@@ -609,7 +605,6 @@ void lnv_uianim_start_transition_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
     LnvLengthUnit u_from = LNV_UNIT_DP, u_to = LNV_UNIT_DP;
     LnvAnimDesc d;
     bool lists = pe->type == LNV_VALUE_SHADOWS || pe->type == LNV_VALUE_FILTERS;
-    bool differs;
 
     if (ui->anim_driver == NULL || duration_ns <= 0) return;
     /* Never clobber an explicit user animation started via lnv_node_animate. */
@@ -638,7 +633,7 @@ void lnv_uianim_start_transition_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
 
     if (!lists) {
         (void)lnv_uianim_start_(ui, n, pe, u_to, &d, true, NULL, NULL, NULL);
-    } else if (lnv_uianim_start_lists_(ui, n, pe, from_val, to_val, &d, true, NULL, &differs) != LNV_OK) {
+    } else if (lnv_uianim_start_lists_(ui, n, pe, from_val, to_val, &d, true, NULL) != LNV_OK) {
         lnv_uianim_cancel_transition_(ui, n->self_handle, pe->id);   /* show the end, not the old way */
     }
 }
@@ -726,14 +721,20 @@ LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, const Lnv
     r = lnv_node_get(ui, node, prop, &cur);
     if (r != LNV_OK) return r;
     if (pe->type == LNV_VALUE_SHADOWS || pe->type == LNV_VALUE_FILTERS) {
-        bool differs = false;
+        LnvUiStoredVal_ was; /* `cur` may be the list of the animation whose place this one takes */
+        bool changed;
+        memset(&was, 0, sizeof(was));
+        r = lnv_uival_copy_in_(ui, &cur, &was);
+        if (r != LNV_OK) return r;
         lnv_uianim_record_(ui, n, pe);
-        r = lnv_uianim_start_lists_(ui, n, pe, &cur, to, &d, false, out_anim, &differs);
+        r = lnv_uianim_start_lists_(ui, n, pe, &cur, to, &d, false, out_anim);
         if (r == LNV_ERR_UNSUPPORTED) { /* nothing in between: the end is there at once, for as long as was asked */
-            r = lnv_uianim_start_lists_(ui, n, pe, to, to, &d, false, out_anim, &differs);
-            differs = true;
+            r = lnv_uianim_start_lists_(ui, n, pe, to, to, &d, false, out_anim);
         }
-        if (r == LNV_OK) lnv_uianim_started_(ui, n, pe, differs);
+        lnv_uival_materialize_(ui, &was, &cur);
+        changed = r == LNV_OK && !lnv_uianim_is_now_(ui, n, pe, &cur);
+        lnv_uival_free_(ui, &was);
+        if (r == LNV_OK) lnv_uianim_started_(ui, n, pe, changed);
         return r;
     }
     if (!lnv_uival_to_anim_(&cur, &from_av, &from_unit) || !lnv_uival_to_anim_(to, &to_av, &to_unit)) {

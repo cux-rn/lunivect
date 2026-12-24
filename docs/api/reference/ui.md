@@ -2151,9 +2151,10 @@ LNV_ANIM_FILL_FORWARDS. If that is another value than before, the widget's prope
 After lnv_anim_destroy the property has its value of the next layer again, whether the animation was running, paused or
 held its end with LNV_ANIM_FILL_FORWARDS; neither `on_complete` nor `on_cancel` is called. After lnv_anim_seek it has
 what the animation shows at that time: sought to its end, it is as if it had run there, except that `on_complete` is not
-called. An animation that has ended or was cancelled moves the property again after lnv_anim_play or lnv_anim_seek, until
-this function has started another one for the same property; its handle stays valid then. What an animation without a
-handle holds (LNV_ANIM_AUTO_DESTROY, or `out_anim` NULL) stays until another one takes its place.
+called. An animation that has ended or was cancelled moves the property again after lnv_anim_play, lnv_anim_seek or
+lnv_anim_retarget, until this function has started another one for the same property; its handle stays valid then.
+lnv_anim_finish and lnv_anim_cancel do nothing to the property once it has its own value again, and call nobody. What an
+animation without a handle holds (LNV_ANIM_AUTO_DESTROY, or `out_anim` NULL) stays until another one takes its place.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Animation is owned by the UI's driver and automatically cancelled when `node` is destroyed.
 @thread owner-thread

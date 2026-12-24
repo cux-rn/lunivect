@@ -273,6 +273,7 @@ struct LnvAnimDriver {
     LnvAnimCallbackFn on_destroy; /* anim_peek.h */
     void *on_destroy_user;
     LnvAnimCallbackFn on_play;
+    uint64_t finishing;          /* the animation whose lnv_anim_finish runs its callbacks, 0: none */
 
     /* Reusable scratch buffers for LnvAnim stepping & deferred destroys. */
     uint64_t *step_handles;
