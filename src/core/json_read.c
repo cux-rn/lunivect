@@ -18,9 +18,16 @@
 #include <string.h>
 
 #define JSON_MAX_NUMBER_BYTES_ 127u   /* what lnv_parse_f64 takes */
-#define JSON_MAX_COMPARED_KEYS_ 32u   /* larger objects use a hash table to find duplicate keys */
+#define JSON_SMALL_OBJECT_ 32u        /* members; finding duplicate keys in a larger object needs memory. A power of two */
 #define JSON_NO_PARENT_ UINT32_MAX
 #define JSON_MAX_EXACT_ 9007199254740992.0   /* 2^53 */
+
+/* Larger functions that are called from several places; copies of them would only make the program larger. */
+#if defined(_MSC_VER) && !defined(__clang__)
+#  define JSON_SHARED_ __declspec(noinline)
+#else
+#  define JSON_SHARED_
+#endif
 
 struct LnvJsonValue {
     uint32_t type;                    /* LnvJsonType; a key of an object that is still open: its place in the text */
@@ -51,6 +58,7 @@ typedef struct JsonReader_ {
     size_t first;                     /* after the byte order mark */
     LnvJsonParseFlags flags;
     uint32_t max_depth, max_values;
+    uint64_t seed;
     const LnvAllocator *allocator;
     LnvJsonValue *values;
     uint32_t used;                    /* end of the open values */
@@ -100,7 +108,7 @@ static size_t json_comment_end_(const JsonReader_ *r, size_t i)
 }
 
 /* Skip white space and, if allowed, comments. A comment without an end stays; the next step fails there. */
-static void json_skip_(JsonReader_ *r)
+static JSON_SHARED_ void json_skip_(JsonReader_ *r)
 {
     for (;;) {
         size_t end;
@@ -215,7 +223,7 @@ static LnvResult json_read_escape_(JsonReader_ *r, char **io_out)
 }
 
 /* The string at `r->pos` (a quote) becomes the next value. */
-static LnvResult json_read_string_(JsonReader_ *r)
+static JSON_SHARED_ LnvResult json_read_string_(JsonReader_ *r)
 {
     const size_t start = r->pos;
     char *const text = r->strings;
@@ -252,53 +260,60 @@ static LnvResult json_read_string_(JsonReader_ *r)
     return LNV_OK;
 }
 
+/* Pass the digits at `r->pos`; there has to be one. */
+static JSON_SHARED_ bool json_pass_digits_(JsonReader_ *r)
+{
+    const size_t start = r->pos;
+    while (json_is_digit_(json_peek_(r))) ++r->pos;
+    return r->pos > start;
+}
+
 static LnvResult json_read_number_(JsonReader_ *r)
 {
     const size_t start = r->pos;
     const bool negative = r->text[start] == '-';
     const uint64_t limit = negative ? (uint64_t)INT64_MAX + 1u : UINT64_MAX;
+    const char *digit;
     uint64_t n = 0;
-    bool integer = true;
-    size_t i = start + (negative ? 1u : 0u), consumed = 0;
+    bool integer = true, ok;
     double d = 0.0;
     LnvJsonValue *v;
-    LnvResult result;
 
-    if (i >= r->len || !json_is_digit_(r->text[i])) return json_fail_(r, LNV_ERR_PARSE, i, "expected a digit");
-    if (r->text[i] == '0' && i + 1u < r->len && json_is_digit_(r->text[i + 1u])) {
-        return json_fail_(r, LNV_ERR_PARSE, i + 1u, "a number must not start with 0");
+    if (negative) ++r->pos;
+    digit = r->text + r->pos;
+    ok = json_pass_digits_(r);
+    if (ok && *digit == '0' && digit + 1 < r->text + r->pos) {
+        return json_fail_(r, LNV_ERR_PARSE, (size_t)(digit - r->text) + 1u, "a number must not start with 0");
     }
-    for (; i < r->len && json_is_digit_(r->text[i]); ++i) {
-        const uint64_t digit = (uint64_t)(r->text[i] - '0');
-        if (n > (limit - digit) / 10u) integer = false;
-        else n = n * 10u + digit;
+    for (; digit < r->text + r->pos && integer; ++digit) {
+        const uint64_t add = (uint64_t)(*digit - '0');
+        integer = n <= (limit - add) / 10u;
+        n = n * 10u + add;
     }
-    if (i < r->len && r->text[i] == '.') {
+    if (ok && json_peek_(r) == '.') {
         integer = false;
-        ++i;
-        if (i >= r->len || !json_is_digit_(r->text[i])) return json_fail_(r, LNV_ERR_PARSE, i, "expected a digit");
-        while (i < r->len && json_is_digit_(r->text[i])) ++i;
+        ++r->pos;
+        ok = json_pass_digits_(r);
     }
-    if (i < r->len && (r->text[i] == 'e' || r->text[i] == 'E')) {
+    if (ok && (json_peek_(r) == 'e' || json_peek_(r) == 'E')) {
         integer = false;
-        ++i;
-        if (i < r->len && (r->text[i] == '+' || r->text[i] == '-')) ++i;
-        if (i >= r->len || !json_is_digit_(r->text[i])) return json_fail_(r, LNV_ERR_PARSE, i, "expected a digit");
-        while (i < r->len && json_is_digit_(r->text[i])) ++i;
+        ++r->pos;
+        if (json_peek_(r) == '+' || json_peek_(r) == '-') ++r->pos;
+        ok = json_pass_digits_(r);
     }
-    if (i - start > JSON_MAX_NUMBER_BYTES_) return json_fail_(r, LNV_ERR_LIMIT_EXCEEDED, start, "number too long");
-    r->pos = i;
-    if (integer && !(negative && n == 0u)) {
-        v = json_push_(r, LNV_JSON_INTEGER);
+    if (!ok) return json_fail_(r, LNV_ERR_PARSE, r->pos, "expected a digit");
+    if (r->pos - start > JSON_MAX_NUMBER_BYTES_) return json_fail_(r, LNV_ERR_LIMIT_EXCEEDED, start, "number too long");
+    integer = integer && !(negative && n == 0u);
+    if (!integer && (lnv_parse_f64(r->text + start, r->pos - start, &d, NULL) != LNV_OK || !isfinite(d))) {
+        return json_fail_(r, LNV_ERR_LIMIT_EXCEEDED, start, "number too large");
+    }
+    v = json_push_(r, integer ? LNV_JSON_INTEGER : LNV_JSON_DOUBLE);
+    if (integer) {
         v->len = !negative && n > (uint64_t)INT64_MAX ? 1u : 0u;
         v->u.u = negative ? 0u - n : n;
-        return LNV_OK;
+    } else {
+        v->u.d = d;
     }
-    result = lnv_parse_f64(r->text + start, i - start, &d, &consumed);
-    if (result != LNV_OK || !isfinite(d)) return json_fail_(r, LNV_ERR_LIMIT_EXCEEDED, start, "number too large");
-    LNV_ASSERT(consumed == i - start);
-    v = json_push_(r, LNV_JSON_DOUBLE);
-    v->u.d = d;
     return LNV_OK;
 }
 
@@ -351,45 +366,33 @@ static LnvResult json_read_key_(JsonReader_ *r)
     return LNV_OK;
 }
 
-static bool json_same_text_(const LnvJsonValue *a, const LnvJsonValue *b)
-{
-    return a->len == b->len && memcmp(a->u.text, b->u.text, a->len) == 0;
-}
-
 /* Fails at the first key that was there before. `members` are keys and values in turn. */
 static LnvResult json_check_keys_(JsonReader_ *r, const LnvJsonValue *members, uint32_t count)
 {
-    uint32_t i, k;
+    uint32_t small[2u * JSON_SMALL_OBJECT_];
+    uint32_t *table = small;   /* at most half full; the number of a member plus one, or 0 */
+    uint32_t size = 2u * JSON_SMALL_OBJECT_, i;
     LnvResult result = LNV_OK;
-    if (count <= JSON_MAX_COMPARED_KEYS_) {
-        for (i = 1; i < count; ++i) {
-            for (k = 0; k < i; ++k) {
-                if (json_same_text_(&members[2u * i], &members[2u * k])) {
-                    return json_fail_(r, LNV_ERR_INVALID_DATA, members[2u * i].type, "duplicate key");
-                }
-            }
-        }
-    } else {
-        /* Nobody who writes the text can know the seed, so nobody can choose keys that all collide. */
-        const uint64_t seed = lnv_hash_u64((uint64_t)lnv_time_now_ns()) ^ lnv_hash_u64((uint64_t)(uintptr_t)members);
-        LnvHashMapU64 map;   /* hash, or the next free number after it -> member */
-        lnv_hashmap_u64_init(&map, r->allocator);
-        result = lnv_hashmap_u64_reserve(&map, count);
-        for (i = 0; i < count && result == LNV_OK; ++i) {
-            const LnvJsonValue *key = &members[2u * i];
-            uint64_t hash = lnv_hash_bytes(key->u.text, key->len, seed), other = 0;
-            while (lnv_hashmap_u64_get(&map, hash, &other)) {
-                if (json_same_text_(key, &members[2u * (uint32_t)other])) {
-                    result = json_fail_(r, LNV_ERR_INVALID_DATA, key->type, "duplicate key");
-                    break;
-                }
-                ++hash;
-            }
-            if (result == LNV_OK) result = lnv_hashmap_u64_set(&map, hash, i);
-        }
-        lnv_hashmap_u64_destroy(&map);
-        if (result != LNV_OK && result != LNV_ERR_INVALID_DATA) result = json_fail_(r, LNV_ERR_OUT_OF_MEMORY, 0u, "out of memory");
+    while (size / 2u < count) size *= 2u;
+    if (count > JSON_SMALL_OBJECT_) {
+        table = (uint32_t *)lnv_alloc(r->allocator, (size_t)size * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        if (table == NULL) return LNV_ERR_OUT_OF_MEMORY;
     }
+    memset(table, 0, (size_t)size * sizeof(uint32_t));
+    for (i = 0; i < count && result == LNV_OK; ++i) {
+        const LnvJsonValue *key = &members[2u * i];
+        /* Nobody who writes the text can know the seed, so nobody can choose keys that all end up in one place. */
+        uint32_t at = (uint32_t)lnv_hash_bytes(key->u.text, key->len, r->seed) & (size - 1u);
+        for (; table[at] != 0u; at = (at + 1u) & (size - 1u)) {
+            const LnvJsonValue *other = &members[2u * (table[at] - 1u)];
+            if (other->len == key->len && memcmp(other->u.text, key->u.text, key->len) == 0) {
+                result = json_fail_(r, LNV_ERR_INVALID_DATA, key->type, "duplicate key");
+                break;
+            }
+        }
+        table[at] = i + 1u;
+    }
+    if (table != small) lnv_free(r->allocator, table, (size_t)size * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
     return result;
 }
 
@@ -460,20 +463,22 @@ static LnvResult json_read_text_(JsonReader_ *r)
     }
 }
 
-/* Line and column are only counted when there is an error. */
+/* Line and column are only counted when there is an error. The text before it is valid UTF-8. */
 static void json_describe_error_(const JsonReader_ *r, LnvJsonError *e)
 {
-    size_t i, line_start = r->first < r->error_offset ? r->first : r->error_offset;
+    size_t i;
     e->line = 1u;
-    for (i = line_start; i < r->error_offset; ++i) {
+    e->column = 1u;
+    e->offset = r->error_offset;
+    for (i = r->first; i < r->error_offset; ++i) {
         const char c = r->text[i];
         if (c == '\n' || (c == '\r' && !(i + 1u < r->len && r->text[i + 1u] == '\n'))) {
             ++e->line;
-            line_start = i + 1u;
+            e->column = 1u;
+        } else if (((unsigned char)c & 0xC0u) != 0x80u) {   /* not the rest of a character */
+            ++e->column;
         }
     }
-    e->column = 1u + (uint32_t)lnv_utf8_count(r->text + line_start, r->error_offset - line_start);
-    e->offset = r->error_offset;
 }
 
 static LnvResult json_parse_(JsonReader_ *r, LnvJsonDoc **out_doc)
@@ -499,6 +504,7 @@ static LnvResult json_parse_(JsonReader_ *r, LnvJsonDoc **out_doc)
     r->pos = r->first;
     r->done = count;
     r->open = JSON_NO_PARENT_;
+    r->seed = (uint64_t)lnv_time_now_ns() ^ (uint64_t)(uintptr_t)doc;
     doc->root = r->values;
     result = json_read_text_(r);
     if (result != LNV_OK) {
@@ -510,11 +516,17 @@ static LnvResult json_parse_(JsonReader_ *r, LnvJsonDoc **out_doc)
     return LNV_OK;
 }
 
+static bool json_desc_ok_(const LnvJsonParseDesc *d)
+{
+    return (d->flags & ~(LNV_JSON_ALLOW_COMMENTS | LNV_JSON_ALLOW_TRAILING_COMMAS | LNV_JSON_REJECT_DUPLICATE_KEYS)) == 0u &&
+           d->max_bytes <= LNV_JSON_LIMIT_BYTES && d->max_depth <= LNV_JSON_LIMIT_DEPTH && d->max_values <= LNV_JSON_LIMIT_VALUES;
+}
+
 LnvResult lnv_json_parse(const LnvAllocator *allocator, const char *text, size_t len,
                          const LnvJsonParseDesc *desc, LnvJsonDoc **out_doc, LnvJsonError *out_error)
 {
     JsonReader_ r;
-    size_t max_bytes = LNV_JSON_DEFAULT_MAX_BYTES;
+    size_t max_bytes = 0;
     LnvResult result;
     memset(&r, 0, sizeof(r));
     r.message = "";
@@ -527,18 +539,16 @@ LnvResult lnv_json_parse(const LnvAllocator *allocator, const char *text, size_t
     r.text = text != NULL ? text : "";
     r.len = len;
     r.allocator = allocator != NULL ? allocator : lnv_default_allocator();
-    r.max_depth = LNV_JSON_DEFAULT_MAX_DEPTH;
-    r.max_values = LNV_JSON_DEFAULT_MAX_VALUES;
     if (desc != NULL) {
-        LNV_VERIFY_ARG(LNV_DESC_HAS(desc, LnvJsonParseDesc, max_values));
-        LNV_VERIFY_ARG((desc->flags & ~(LNV_JSON_ALLOW_COMMENTS | LNV_JSON_ALLOW_TRAILING_COMMAS | LNV_JSON_REJECT_DUPLICATE_KEYS)) == 0u);
-        LNV_VERIFY_ARG(desc->max_bytes <= LNV_JSON_LIMIT_BYTES && desc->max_depth <= LNV_JSON_LIMIT_DEPTH &&
-                       desc->max_values <= LNV_JSON_LIMIT_VALUES);
+        LNV_VERIFY_ARG(LNV_DESC_HAS(desc, LnvJsonParseDesc, max_values) && json_desc_ok_(desc));
         r.flags = desc->flags;
-        if (desc->max_bytes != 0u) max_bytes = desc->max_bytes;
-        if (desc->max_depth != 0u) r.max_depth = desc->max_depth;
-        if (desc->max_values != 0u) r.max_values = desc->max_values;
+        max_bytes = desc->max_bytes;
+        r.max_depth = desc->max_depth;
+        r.max_values = desc->max_values;
     }
+    if (max_bytes == 0u) max_bytes = LNV_JSON_DEFAULT_MAX_BYTES;
+    if (r.max_depth == 0u) r.max_depth = LNV_JSON_DEFAULT_MAX_DEPTH;
+    if (r.max_values == 0u) r.max_values = LNV_JSON_DEFAULT_MAX_VALUES;
     if (len > max_bytes) {
         r.message = "text too long";
         result = LNV_ERR_LIMIT_EXCEEDED;
@@ -615,42 +625,48 @@ LnvResult lnv_json_get_bool(const LnvJsonValue *value, bool *out)
     return r;
 }
 
-/* Of a number written with a fraction or exponent. */
-static LnvResult json_whole_(const LnvJsonValue *value, int64_t *out)
+/* A whole number in two's complement. */
+static JSON_SHARED_ LnvResult json_whole_(const LnvJsonValue *value, uint64_t *out, bool *out_negative)
 {
-    LnvResult r = json_expect_(value, LNV_JSON_DOUBLE);
+    int64_t n;
+    LnvResult r;
+    if (lnv_json_type(value) == LNV_JSON_INTEGER) {
+        *out = value->u.u;
+        *out_negative = value->len == 0u && value->u.i < 0;
+        return LNV_OK;
+    }
+    r = json_expect_(value, LNV_JSON_DOUBLE);
     if (r != LNV_OK) return r;
     if (!(fabs(value->u.d) <= JSON_MAX_EXACT_)) return LNV_ERR_OVERFLOW;   /* all doubles above it are whole */
-    if (value->u.d != floor(value->u.d)) return LNV_ERR_INVALID_DATA;
-    *out = (int64_t)value->u.d;
+    n = (int64_t)value->u.d;
+    if ((double)n != value->u.d) return LNV_ERR_INVALID_DATA;
+    *out = (uint64_t)n;
+    *out_negative = n < 0;
     return LNV_OK;
 }
 
 LnvResult lnv_json_get_i64(const LnvJsonValue *value, int64_t *out)
 {
+    uint64_t v = 0;
+    bool negative = false;
+    LnvResult r;
     LNV_VERIFY_ARG(out != NULL);
-    *out = 0;
-    if (lnv_json_type(value) != LNV_JSON_INTEGER) return json_whole_(value, out);
-    if (value->len != 0u) return LNV_ERR_OVERFLOW;
-    *out = value->u.i;
-    return LNV_OK;
+    r = json_whole_(value, &v, &negative);
+    if (r == LNV_OK && !negative && v > (uint64_t)INT64_MAX) r = LNV_ERR_OVERFLOW;
+    *out = r == LNV_OK ? (int64_t)v : 0;
+    return r;
 }
 
 LnvResult lnv_json_get_u64(const LnvJsonValue *value, uint64_t *out)
 {
+    bool negative = false;
+    LnvResult r;
     LNV_VERIFY_ARG(out != NULL);
     *out = 0;
-    if (lnv_json_type(value) != LNV_JSON_INTEGER) {
-        int64_t whole = 0;
-        LnvResult r = json_whole_(value, &whole);
-        if (r != LNV_OK) return r;
-        if (whole < 0) return LNV_ERR_OVERFLOW;
-        *out = (uint64_t)whole;
-        return LNV_OK;
-    }
-    if (value->len == 0u && value->u.i < 0) return LNV_ERR_OVERFLOW;
-    *out = value->u.u;
-    return LNV_OK;
+    r = json_whole_(value, out, &negative);
+    if (r != LNV_OK || !negative) return r;
+    *out = 0;
+    return LNV_ERR_OVERFLOW;
 }
 
 LnvResult lnv_json_get_f64(const LnvJsonValue *value, double *out)
@@ -678,10 +694,11 @@ LnvResult lnv_json_get_string(const LnvJsonValue *value, LnvStr *out)
 
 LnvResult lnv_json_get_cstr(const LnvJsonValue *value, const char **out)
 {
+    LnvStr s;
     LnvResult r;
     LNV_VERIFY_ARG(out != NULL);
-    r = json_expect_(value, LNV_JSON_STRING);
-    if (r == LNV_OK && strlen(value->u.text) != value->len) r = LNV_ERR_INVALID_DATA;
-    *out = r == LNV_OK ? value->u.text : "";
+    r = lnv_json_get_string(value, &s);
+    if (r == LNV_OK && strlen(s.ptr) != s.len) r = LNV_ERR_INVALID_DATA;
+    *out = r == LNV_OK ? s.ptr : "";
     return r;
 }
