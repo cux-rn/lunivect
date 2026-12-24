@@ -4357,8 +4357,8 @@ typedef struct TqLater_ {
 static void tq_release_later_(void *user)
 {
     TqLater_ *l = (TqLater_ *)user;
-    int i;
-    for (i = 0; i < l->ms && lnv_atomic_load_u32(&l->done, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(1000000ULL);
+    const int64_t end_ns = lnv_time_now_ns() + TP_MS(l->ms); /* sleeping for 1 ms can take 6 ms, as on the macOS machines of the CI */
+    while (lnv_time_now_ns() < end_ns && lnv_atomic_load_u32(&l->done, LNV_ORDER_ACQUIRE) == 0u) lnv_sleep_ns(1000000ULL);
     lnv_atomic_store_u32(&l->mem->hold_at, 0u, LNV_ORDER_RELEASE);
 }
 
@@ -4881,9 +4881,8 @@ static void test_queue_over_a_silent_rate(void)
         const TqPart_ both[2] = { { 0u, -1, 96000, 0.0f }, { 1u, 0, 96000, 0.0f } }, second[1] = { { 1u, -1, 96000, 0.0f } };
         TpDesc_ d = {0};
         LnvMediaPosition pos;
-        int64_t first, at_ns;
+        int64_t first, at_ns, end_ns;
         uint32_t at;
-        int i;
         d.frames = 96000u;
         d.flags = k < 2 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
         LNV_REQUIRE(tq_open_(&q, &d));
@@ -4893,7 +4892,8 @@ static void test_queue_over_a_silent_rate(void)
         tq_run_(&q, 1800);
         LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 0.3f));
         if (k % 2 == 1) LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 4.0f));
-        for (i = 0; i < 120; ++i) { /* 36 ms of the item, or 480 */
+        end_ns = lnv_time_now_ns() + TP_MS(120);
+        while (lnv_time_now_ns() < end_ns) { /* 36 ms of the item, or 480 */
             if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
             lnv_sleep_ns(1000000ULL);
             tp_drain_(&q.g);
@@ -5311,7 +5311,8 @@ static void test_loop_range_and_the_next(void)
     }
 }
 
-/* Without sound, and with pictures, the range is kept as well. */
+/* Without sound, and with pictures, the range is kept as well. The worker goes back when it wakes up, which can take 60 ms
+ * longer than it asked for (the macOS machines of the CI): 240 ms of the item. */
 static void test_loop_range_without_sound(void)
 {
     static TqRig_ q;
@@ -5320,7 +5321,7 @@ static void test_loop_range_without_sound(void)
         const int failed = lnv_test_current_failed();
         TpDesc_ d = {0};
         uint32_t generation;
-        d.frames = 48000u;
+        d.frames = 96000u;
         d.flags = k < 2 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
         d.no_output = k % 2 == 0;
         LNV_REQUIRE(tq_open_(&q, &d));
@@ -5328,12 +5329,13 @@ static void test_loop_range_without_sound(void)
         LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(100), TP_MS(300)));
         LNV_CHECK_OK(lnv_media_player_play(q.g.player));
         generation = tp_pos_(&q.g).generation;
-        for (i = 0; i < 300; ++i) {
+        for (i = 0; i < 300 || (i < 3000 && tp_pos_(&q.g).generation < generation + 3u); ++i) {
             if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
-            LNV_CHECK(tp_pos_(&q.g).content_ns <= TP_MS(500));
+            LNV_CHECK(tp_pos_(&q.g).content_ns <= (q.g.manual ? TP_MS(500) : TP_MS(1500)));
             lnv_sleep_ns(1000000ULL);
         }
-        LNV_CHECK(tp_pos_(&q.g).generation >= generation + 3u); /* 1200 ms or more, 200 each */
+        LNV_CHECK(tp_pos_(&q.g).generation >= generation + 3u);
+        LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 0);
         LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
         for (i = 0; i < 2000 && q.g.ev[LNV_MEDIA_EVENT_ENDED] == 0u; ++i) {
             if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
@@ -5342,7 +5344,7 @@ static void test_loop_range_without_sound(void)
         }
         LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
         LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED], 0);
-        LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, TP_MS(1000));
+        LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, TP_MS(2000));
         tq_close_(&q);
         if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
     }
@@ -5573,7 +5575,8 @@ static void test_queue_over_other_events(void)
 }
 
 /* What the header says is not always what the decoder gives. An item that fits must not be refused for its header, and one
- * that does not is found out when it is opened. */
+ * that does not is found out when it is opened. The decoder of macOS gives as many channels as the header says: there the
+ * last one fits as well. */
 static void test_queue_format_of_the_decoder(void)
 {
     static TqRig_ q;
@@ -5598,7 +5601,7 @@ static void test_queue_format_of_the_decoder(void)
         LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
         LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
         lost = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_FAILED, 1u);
-        if (k < 3 && lost == NULL) { /* two channels, at twice the rate that the header gives; or one */
+        if (lost == NULL && (k < 3 || tp_decoder_channels_(&f) == 2u)) { /* two channels, at twice the rate that the header gives; or one */
             tq_check_handover_(&q);
             LNV_CHECK_NEAR((double)q.g.ended_ns, 2.0e9, 4.0e7);
         } else { /* not on this output, or the platform has no decoder for it */
@@ -6436,12 +6439,12 @@ static void test_restart_behind_the_seam(void)
     tp_change_output_(&q.g, tp_standard_(&q.g, 0));
     lnv_sleep_ns(150000000ULL); /* 600 ms of the items */
     lnv_atomic_store_u32(&q.mem[1].hold_at, 0u, LNV_ORDER_RELEASE);
-    lnv_sleep_ns(50000000ULL);
+    lnv_sleep_ns(400000000ULL); /* the worker gets ready, also one that wakes up late; else the item would begin at its start */
     LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0)); /* the first call since then; the new stream waited for it */
     for (i = 0; i < 3000 && tp_pos_(&q.g).item_id == 0u; ++i) lnv_sleep_ns(1000000ULL);
     pos = tp_pos_(&q.g);
     LNV_CHECK_EQ_U64(pos.item_id, 1u);
-    LNV_CHECK(pos.content_ns >= TP_MS(599)); /* 800 ms + 4 * 200 ms - 1000 ms */
+    LNV_CHECK(pos.content_ns >= TP_MS(1999)); /* 800 ms + 4 * 550 ms - 1000 ms */
     LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.0f));
     at_ns = tp_pos_(&q.g).content_ns;
     at = q.count;

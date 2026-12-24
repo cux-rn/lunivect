@@ -779,6 +779,7 @@ LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
 - **UI 事件类型与参数结构（`include/lunivect/ui.h`，追加于 `LNV_UI_EVENT_POPUP_CLOSED = 24u` 之后）**：
   ```c
   /* include/lunivect/ui.h (core built-in UI events 1..255; @stability experimental) */
+  /* Renumbered by RFC-0040 (2026-12-24): 25 and 26 went to key chords; use 27, 28 and 29. */
   #define LNV_UI_EVENT_PINCH  25u /* tunnel/bubble; args = const LnvPinchEventArgs * */
   #define LNV_UI_EVENT_ROTATE 26u /* tunnel/bubble; args = const LnvRotateEventArgs * */
   #define LNV_UI_EVENT_SWIPE  27u /* tunnel/bubble; args = const LnvSwipeEventArgs * */

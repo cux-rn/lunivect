@@ -691,6 +691,8 @@ if(TARGET Lunivect::Media)
                 "LNV_MEDIA_FIXTURES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/media/fixtures")
         endif()
     endforeach()
+    # Mostly waiting: 1 minute, but over 2 where timers are late (the macOS machines of the CI).
+    set_tests_properties(media.player PROPERTIES TIMEOUT 300)
     if(_lnv_media_has_golden AND TARGET lnv_dav1d)
         foreach(_mbackend d3d11 vulkan metal)
             string(TOUPPER ${_mbackend} _mupper)
