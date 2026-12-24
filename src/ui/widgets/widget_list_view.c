@@ -81,6 +81,7 @@ typedef struct LnvUiListViewState_ {
     bool pending_work;
     bool pending_sel_event;
     bool in_sync_or_flush;
+    bool focus_gone; /* the row of the keyboard was removed, and the next one has taken its place */
     bool needs_rebind_all;
     bool read_anew; /* set when all rows were read from the model: a change it had told of before that is in there already */
 
@@ -454,12 +455,14 @@ static void lnv_wlv_ask_primary_key_(LnvUiListViewState_ *st)
     lnv_wlv_ask_key_(st, &st->primary_index, &st->primary_key, LNV_WLV_KEY_PRIMARY);
 }
 
-/* The keyboard goes to a row. Returns where that is after the model was asked for its key: elsewhere if rows have come or gone. */
+/* The keyboard goes to a row. Returns where that is after the model was asked for its key: elsewhere if rows have come or gone, and
+ * LNV_LIST_NO_INDEX if this one has. */
 static uint32_t lnv_wlv_focus_row_(LnvUiListViewState_ *st, uint32_t row)
 {
     st->focused_index = row;
+    st->focus_gone = false;
     lnv_wlv_ask_key_(st, &st->focused_index, &st->focused_key, LNV_WLV_KEY_FOCUS);
-    return st->focused_index;
+    return st->focus_gone ? LNV_LIST_NO_INDEX : st->focused_index;
 }
 
 /* The row of the keyboard becomes the primary one. */
@@ -551,7 +554,9 @@ static void lnv_wlv_read_late_keys_(LnvUiListViewState_ *st)
     if (st->late_keys == 0u || lnv_wlv_model_is_ahead_(st)) return;
     if ((st->late_keys & LNV_WLV_KEY_SELECTION) != 0u) lnv_wlv_sel_read_again_(st);
     if ((st->late_keys & LNV_WLV_KEY_PRIMARY) != 0u && !lnv_wlv_model_is_ahead_(st)) lnv_wlv_ask_primary_key_(st);
-    if ((st->late_keys & LNV_WLV_KEY_FOCUS) != 0u && !lnv_wlv_model_is_ahead_(st)) (void)lnv_wlv_focus_row_(st, st->focused_index);
+    if ((st->late_keys & LNV_WLV_KEY_FOCUS) != 0u && !lnv_wlv_model_is_ahead_(st)) {
+        lnv_wlv_ask_key_(st, &st->focused_index, &st->focused_key, LNV_WLV_KEY_FOCUS);
+    }
     if ((st->late_keys & LNV_WLV_KEY_ANCHOR) != 0u && !lnv_wlv_model_is_ahead_(st)) {
         lnv_wlv_ask_key_(st, &st->anchor_index, &st->anchor_key, LNV_WLV_KEY_ANCHOR);
     }
@@ -1241,6 +1246,7 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
                 st->focused_index = (st->cached_count > 0u) ? (idx < st->cached_count ? idx : st->cached_count - 1u)
                                                             : LNV_LIST_NO_INDEX;
                 st->focused_key = 0u;
+                st->focus_gone = true;
                 st->late_keys |= LNV_WLV_KEY_FOCUS;
             } else if (st->focused_index >= end_excl) {
                 st->focused_index -= cnt;
@@ -2138,6 +2144,15 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (!lnv_uiscroll_add_(ui, self->node, wheel, event->input)) return false;
         event->handled = true;
         return true;
+    }
+
+    /* The user means the rows in view, which a model that has changed since the list was brought up to date has under other numbers.
+     * That is taken in first; a row that was in view before a RESET is none any more. */
+    if ((event->type == LNV_UI_EVENT_POINTER_DOWN || event->type == LNV_UI_EVENT_KEY_DOWN) && lnv_wlv_model_is_ahead_(st) &&
+        !st->in_sync_or_flush) {
+        lnv_wlv_flush_one_(ui, self->node);
+        n = lnv_ui_get_node_(ui, self->node);
+        if (n == NULL) return false;
     }
 
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
