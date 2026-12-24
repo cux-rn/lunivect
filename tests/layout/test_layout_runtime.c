@@ -5780,6 +5780,15 @@ static void test_drop_without_a_handler(void)
         LNV_CHECK_EQ_U64(r.named, k == NAMED ? 1u : 0u);
         LNV_CHECK_EQ_U64(r.commands, k == COMMAND ? 1u : 0u);
         LNV_CHECK_EQ_U64(r.handled, k == ANOTHER ? 1u : 0u);
+        if (k == NOBODY) { /* the next drop is a new one: somebody is there now */
+            LNV_CHECK_OK(lnv_ui_register_handler(ui, "onBoxDrop", drop_named_, &r));
+            drop_pointer_(ui, LNV_EVENT_POINTER_DOWN, 10.0f, 10.0f, &t);
+            drop_pointer_(ui, LNV_EVENT_POINTER_MOVE, 50.0f, 100.0f, &t);
+            drop_pointer_(ui, LNV_EVENT_POINTER_MOVE, 110.0f, 10.0f, &t);
+            drop_pointer_(ui, LNV_EVENT_POINTER_UP, 110.0f, 10.0f, &t);
+            LNV_CHECK(r.starts == 2u && r.finishes == 2u && r.named == 1u);
+            LNV_CHECK(r.action == LNV_DRAG_ACTION_MOVE && r.remove_source);
+        }
         if (k != INSTANCE_GONE) lnv_layout_instance_destroy(inst);
         lnv_layout_doc_release(doc);
         if (cmd.id != 0u) lnv_ui_command_destroy(ui, cmd);

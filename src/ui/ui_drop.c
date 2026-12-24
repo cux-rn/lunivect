@@ -359,7 +359,7 @@ static uint32_t lnv_uidrag_dragged_part_(const LnvUi *ui, const LnvUiDrag_ *d, c
         LnvDragItems at = lnv_uidrag_find_items_(ui, p->source, d->pos, false);
         return lnv_uidrag_share_rows_(&at, &p->items) ? source : 0u;
     }
-    if (shown) return 0u;
+    if (shown && d->row.id == 0u) return 0u; /* the picture of a row can be a part of it: one cell of a table */
     if (d->row.id == 0u) return source;
     if (chain[source - 1u].id == d->row.id) return source;
     /* The cells of a table are its children, each for itself. */

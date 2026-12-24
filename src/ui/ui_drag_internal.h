@@ -19,7 +19,7 @@ typedef struct LnvUiDragPayload_ {
     size_t bytes;                /* this and the copies behind it */
     uint32_t refs;
     uint64_t thread_id;          /* only UIs of this thread may look at the rest */
-    LnvUi *ui;                   /* NULL: the source has had its onDragFinish, and `local` may be gone */
+    LnvUi *ui;                   /* NULL: the source gets or has had its onDragFinish, and `local` may be gone */
     LnvUi *over;                 /* the UI that it is over, which has a reference as well; NULL: none */
     LnvNode source;
     LnvDataOffer offer;          /* the application's; its `types` are not used */

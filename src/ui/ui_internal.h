@@ -1248,8 +1248,8 @@ void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 v
 void lnv_uiev_clear_pointer_(LnvUi *ui, LnvUiPointerTrack_ *pt);
 void lnv_uiev_set_cursor_(LnvUi *ui, LnvSystemCursor cursor);
 float lnv_uiev_drag_threshold_(const LnvUi *ui, LnvPointerType ptype);
-/* Whether a handler of lnv_node_on waits for `type` at `node`; the callbacks of its class do not count. */
-/* The handlers of `node` that a direct event reaches: those for the way down (LNV_HANDLER_PREVIEW) never run for one. */
+/* The handlers of lnv_node_on that a direct event reaches at `node`: those for the way down (LNV_HANDLER_PREVIEW) never run
+ * for one, and the callbacks of its class do not count. */
 uint32_t lnv_uiev_count_handlers_(const LnvUi *ui, LnvNode node, LnvUiEventType type);
 /* A handler of onDrop that a layout has put there has found nobody to call: it does not count as one that took the drop. */
 void lnv_ui_drop_unheard_(LnvUi *ui);

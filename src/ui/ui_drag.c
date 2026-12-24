@@ -260,14 +260,18 @@ static void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d)
     d->head.has_pointer = false;
     d->serial++;
     d->long_press.id = 0u;
+    p->ui = NULL; /* before the source hears of it: that can free what `local` points to, and then let more input in */
+    p->local = NULL;
     if (n != NULL) {
         lnv_uiev_set_managed_state_(ui, lnv_ui_get_node_(ui, p->source), LNV_STATE_DRAGGED, false);
         (void)lnv_uiev_dispatch_internal_(ui, p->source, LNV_UI_EVENT_DRAG_FINISH, LNV_ROUTING_DIRECT, lnv_uidrag_now_(ui),
                                           known, known ? lnv_uidrag_point_(ui, n, a.position) : a.position, NULL, &a);
     }
-    p->ui = NULL;
-    p->local = NULL;
-    if (p->over != NULL) lnv_uidrag_source_ended_(p->over);
+    if (p->over != NULL) {
+        ui->callback_depth++; /* the handlers of that UI must not destroy this one, which goes on afterwards */
+        lnv_uidrag_source_ended_(p->over);
+        ui->callback_depth--;
+    }
     lnv_uidrag_payload_release_(p);
 }
 
@@ -584,12 +588,14 @@ static bool lnv_uidrag_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns)
 static void lnv_uidrag_node_leaving_(LnvUi *ui, LnvNode node)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
-    if (d->own == NULL || node.id == ui->root.id) return; /* the root cannot be destroyed */
-    if (!lnv_uiev_is_ancestor_ext_(ui, node, d->own->source)) return;
-    if (d->stage >= LNV_UIDRAG_DROPPING_) {
-        lnv_uidrag_tell_source_(ui, d);
-    } else {
-        lnv_uidrag_cancel_(ui, d, true);
+    if (node.id == ui->root.id) return; /* the root cannot be destroyed */
+    /* Its onDragFinish can begin again, with another pointer that is down. */
+    while (d->own != NULL && lnv_uiev_is_ancestor_ext_(ui, node, d->own->source)) {
+        if (d->stage >= LNV_UIDRAG_DROPPING_) {
+            lnv_uidrag_tell_source_(ui, d);
+        } else {
+            lnv_uidrag_cancel_(ui, d, true);
+        }
     }
 }
 
@@ -912,10 +918,6 @@ static LnvResult lnv_uidrag_input_(LnvUi *ui, LnvUiDrag_ *d, LnvUiDragPayload_ *
     bool same = p != NULL || lnv_uidrag_index_types_(d, in, &type_count);
     LnvResult r;
     if (d->over && (d->content != p || d->over_viewport != viewport || !same)) lnv_uidrag_leave_(ui, d);
-    if (p != NULL && p->ui == NULL) { /* the source has been told that it is over, perhaps by one of those handlers */
-        lnv_uidrag_leave_(ui, d);
-        return LNV_OK;
-    }
     if (!d->over) {
         lnv_uidrag_enter_(ui, d, p, viewport, in->allowed);
         d->system = true;

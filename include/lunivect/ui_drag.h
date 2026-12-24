@@ -96,8 +96,9 @@ LNV_INLINE LnvUiDragDesc lnv_ui_drag_desc_default(void)
  * A drag ends when the pointer is released, and is cancelled by Escape, by POINTER_CANCEL, when the window loses the
  * focus, when the source is destroyed, and by lnv_ui_cancel_drag.
  * Nothing is dropped into itself: controls inside of what is dragged are not asked, as if they were not there. What is
- * dragged is `preview` if that is in the tree, inside `source` or around it; else the dragged rows if `source` is a list,
- * a tree or a table; else `source`. `source` itself can still be a target, and then `remove_source` is false.
+ * dragged is `preview` if that is in the tree, inside `source` or around it, and the dragged rows if `source` is a list, a
+ * tree or a table; without either it is all of `source`, so a board that starts the drags of its cards sets `preview` to
+ * the card. `source` itself can still be a target, and then `remove_source` is false.
  * Without text, files and offer the content can still go to other windows of this program, unless
  * LNV_UI_DRAG_STAY_INSIDE is set.
  * @thread owner-thread
@@ -278,6 +279,8 @@ LNV_API LnvResult lnv_ui_enable_drag_drop(LnvUi *ui, const LnvUiDragHost *host);
 /**
  * Give the UI a drag of the system over one of its viewports. `in->position` is relative to the viewport. The answer is
  * in `out` when the function returns. Handlers of the targets run inside the call.
+ * Each UI that a drag has been over has to get LNV_DROP_PHASE_LEAVE or _DROP before the drag goes to another UI. If it
+ * refuses that because it is inside an update or a handler, give it again afterwards.
  * @thread owner-thread (not inside lnv_ui_update, lnv_ui_draw or a handler)
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (viewport), LNV_ERR_LIMIT_EXCEEDED,
  *         LNV_ERR_PRECONDITION (not enabled, or called inside an update), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
