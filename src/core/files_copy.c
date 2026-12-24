@@ -69,18 +69,14 @@ static DWORD CALLBACK files_copy_step_(LARGE_INTEGER total, LARGE_INTEGER done, 
                                        DWORD reason, HANDLE from, HANDLE to, void *user)
 {
     FilesCopy_ *const c = (FilesCopy_ *)user;
-    LNV_UNUSED(stream);
-    LNV_UNUSED(stream_done);
     LNV_UNUSED(number);
     LNV_UNUSED(reason);
     LNV_UNUSED(from);
     c->begun = true;
     c->total = (uint64_t)total.QuadPart;        /* with the other streams of the file */
-    if (done.QuadPart < total.QuadPart) {
-        if ((uint64_t)done.QuadPart > c->told && !files_copy_tell_(c, (uint64_t)done.QuadPart)) c->error = ERROR_REQUEST_ABORTED;
-    } else if (c->save.flush && !FlushFileBuffers(to)) {
-        c->error = GetLastError();
-    }
+    if (done.QuadPart < total.QuadPart && (uint64_t)done.QuadPart > c->told && !files_copy_tell_(c, (uint64_t)done.QuadPart)) c->error = ERROR_REQUEST_ABORTED;
+    /* `to` is the stream that is copied just now, and only that one is flushed: so at the end of each. */
+    if (c->error == 0u && c->save.flush && stream_done.QuadPart == stream.QuadPart && !FlushFileBuffers(to)) c->error = GetLastError();
     return c->error == 0u ? PROGRESS_CONTINUE : PROGRESS_CANCEL;
 }
 

@@ -82,6 +82,7 @@ typedef struct FilesFaults {
     size_t most_written;    /* in one call */
     bool not_through;       /* Windows: a file was opened for writing without FILE_FLAG_WRITE_THROUGH */
     bool unflushed;         /* something was written, and not flushed yet (flushing does nothing here) */
+    uint64_t unflushed_streams[8];  /* Windows: which: a file has several, and flushing a handle is only for the one that is open */
     bool folder_unflushed;  /* POSIX: a file got its name, and the folder was not flushed since */
     bool renamed_unflushed; /* a file got its name before that */
     int slept;              /* Windows: Sleep, which does not wait here */

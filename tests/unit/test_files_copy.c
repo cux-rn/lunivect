@@ -533,27 +533,35 @@ static void test_links(void)
 
 /* ==== What goes wrong ================================================================ */
 
-enum { FC_NEW, FC_OLD, FC_READ_ONLY, FC_CASES };
+/* FC_STREAMS: FC_OLD, and on Windows the file has two more streams, as a file from the internet has one. */
+enum { FC_NEW, FC_OLD, FC_STREAMS, FC_READ_ONLY, FC_CASES };
+#define FC_REPLACES(what) ((what) == FC_OLD || (what) == FC_STREAMS)
 
-/* "a", and for FC_OLD "b", which is to be replaced. */
+/* "a", and "b", if that is to be replaced. */
 static bool fc_begin(FilesFolder *f, int what, size_t size)
 {
     return files_folder_begin(f, "copy") && files_write(files_in(f, "a"), fc_data, size) && (what != FC_READ_ONLY || files_set_read_only(files_in(f, "a"), true)) &&
-           (what != FC_OLD || files_put(files_in(f, "b"), "old"));
+#if defined(_WIN32)
+           (what != FC_STREAMS || (files_put(files_in(f, "a:Zone.Identifier"), "ZoneId=3") && files_put(files_in(f, "a:empty"), ""))) &&
+#endif
+           (!FC_REPLACES(what) || files_put(files_in(f, "b"), "old"));
 }
 
 /* NULL, or what is wrong after a copy from "a" to "b". `left`: 1: a file that could not be deleted may be there; 2: two calls
  * have failed, so what was done to take the name, and could not be undone, may be there as well. */
 static const char *fc_what_is_wrong(const FilesFolder *f, int what, size_t size, LnvResult r, int left)
 {
-    const int names = files_count(f->path), expected = 1 + (r == LNV_OK || what == FC_OLD ? 1 : 0);
+    const int names = files_count(f->path), expected = 1 + (r == LNV_OK || FC_REPLACES(what) ? 1 : 0);
     if (files_faults.open != 0) return "something is still open";
     if (!fc_has(files_in(f, "a"), size)) return "the file itself";
     if (r == LNV_OK && !fc_has(files_in(f, "b"), size)) return "the copy";
-    if (r != LNV_OK && what == FC_OLD && !files_has(files_in(f, "b"), "old")) return "what was there";
-    if (r != LNV_OK && what != FC_OLD && files_exists(files_in(f, "b")) && (left < 2 || !(fc_has(files_in(f, "b"), size) || fc_has(files_in(f, "b"), 0u)))) return "what was not there";
+    if (r != LNV_OK && FC_REPLACES(what) && !files_has(files_in(f, "b"), "old")) return "what was there";
+    if (r != LNV_OK && !FC_REPLACES(what) && files_exists(files_in(f, "b")) && (left < 2 || !(fc_has(files_in(f, "b"), size) || fc_has(files_in(f, "b"), 0u)))) return "what was not there";
     if (names < expected || names > expected + left) return "something is left behind";
-    if (what == FC_OLD && files_faults.renamed_unflushed) return "it was replaced before the new file was on the disk";
+#if defined(_WIN32)
+    if (r == LNV_OK && what == FC_STREAMS && !files_has(files_in(f, "b:Zone.Identifier"), "ZoneId=3")) return "the mark of the internet";
+#endif
+    if (FC_REPLACES(what) && files_faults.renamed_unflushed) return "it was replaced before the new file was on the disk";
     return NULL;
 }
 
@@ -574,7 +582,7 @@ static void test_copy_faults(void)
     int what, mode, failures = 0, successes = 0;
     fc_fill();
     for (what = 0; what < FC_CASES; ++what) {
-        const LnvFsFlags flags = what == FC_OLD ? LNV_FS_REPLACE : 0u;
+        const LnvFsFlags flags = FC_REPLACES(what) ? LNV_FS_REPLACE : 0u;
         for (mode = 0; mode < FC_MODES; ++mode) {
             FilesFolder f;
             FcProgress p;
@@ -588,7 +596,7 @@ static void test_copy_faults(void)
             LNV_CHECK_OK(r = fc_copy(files_in(&f, "a"), files_in(&f, "b"), flags, NULL));
             calls = files_faults.calls;
             LNV_CHECK((wrong = fc_what_is_wrong(&f, what, size, r, 0)) == NULL);
-            LNV_CHECK(!files_faults.folder_unflushed || what != FC_OLD);
+            LNV_CHECK(!files_faults.folder_unflushed || !FC_REPLACES(what));
             files_folder_end(&f);
             for (at = 1; at <= calls; ++at) {
                 for (k = 0u; k < LNV_ARRAY_COUNT(errors); ++k) {
@@ -600,10 +608,10 @@ static void test_copy_faults(void)
                     wrong = fc_what_is_wrong(&f, what, size, r, fc_left());
 #if defined(_WIN32)
                     /* What cannot be opened is looked up in its folder, and "b" is not there. */
-                    if (r == LNV_ERR_ACCESS_DENIED && errors[k] == ERROR_SHARING_VIOLATION && what != FC_OLD) r = LNV_ERR_BUSY;
+                    if (r == LNV_ERR_ACCESS_DENIED && errors[k] == ERROR_SHARING_VIOLATION && !FC_REPLACES(what)) r = LNV_ERR_BUSY;
 #endif
                     if (wrong == NULL && r != LNV_OK && r != lnv_os_result_(errors[k])) wrong = "the reason";
-                    if (wrong == NULL && (p.wrong || p.calls > 1u || (r == LNV_OK && p.calls != 1u))) wrong = "the progress";
+                    if (wrong == NULL && (p.wrong || p.calls > (what == FC_STREAMS ? 3u : 1u) || (r == LNV_OK && p.calls < 1u))) wrong = "the progress";
                     if (wrong != NULL) {
                         lnv_test_failf(__FILE__, __LINE__, "case %d, mode %d: call %d (%s) failed with %u: %s; %s", what, mode, at,
                                        files_faults.failed != NULL ? files_faults.failed : "-", (unsigned)errors[k], lnv_result_name(r), wrong);
@@ -651,11 +659,11 @@ static void test_cancel(void)
                 p.stop_at = stop;
                 files_faults_reset(0, 0u);
                 fc_set(mode);
-                r = fc_copy(files_in(&f, "a"), files_in(&f, "b"), what == FC_OLD ? LNV_FS_REPLACE : 0u, &p);
+                r = fc_copy(files_in(&f, "a"), files_in(&f, "b"), FC_REPLACES(what) ? LNV_FS_REPLACE : 0u, &p);
                 LNV_CHECK_EQ_INT(r, p.calls >= stop ? LNV_ERR_CANCELLED : LNV_OK);
                 LNV_CHECK(fc_what_is_wrong(&f, what, sizeof(fc_data), r, 0) == NULL && !p.wrong);
                 files_folder_end(&f);
-                if (r == LNV_OK) break;
+                if (r != LNV_ERR_CANCELLED) break;
             }
             LNV_CHECK(stop > (mode == 6 ? 1u : 3u));
         }

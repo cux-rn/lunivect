@@ -365,6 +365,30 @@ static const wchar_t *faulty_place_(const wchar_t *path)
     return files_faults.at != NULL && wcscmp(path, files_faults.at) == 0 ? files_faults.really : path;
 }
 
+/* Something was written to the stream of a file that is open, or that one was flushed. NULL: one that nobody has opened yet. */
+static void faulty_written_(HANDLE h, bool written)
+{
+    uint64_t *const streams = files_faults.unflushed_streams;
+    uint64_t which = 1u, empty = 0u;
+    size_t i;
+    if (h != NULL) {
+        FILE_NAME_INFO *const name = (FILE_NAME_INFO *)(void *)guard_room_();        /* "\\folder\\file:stream" */
+        if (!GetFileInformationByHandleEx(h, FileNameInfo, name, (DWORD)(GUARD_CHARS_ * sizeof(wchar_t)))) guard_stop_("FlushFileBuffers", "a file without a name");
+        for (i = 0u, which = 14695981039346656037ull; i < name->FileNameLength / sizeof(wchar_t); ++i) which = (which ^ name->FileName[i]) * 1099511628211ull;
+        free(name);
+    }
+    files_faults.unflushed = false;
+    for (i = 0u; i < LNV_ARRAY_COUNT(files_faults.unflushed_streams); ++i) {
+        if (streams[i] == which) streams[i] = 0u;
+        if (streams[i] == 0u && empty == 0u) empty = i + 1u;
+        if (streams[i] != 0u) files_faults.unflushed = true;
+    }
+    if (!written) return;
+    if (empty == 0u) guard_stop_("WriteFile", "too many files at once");
+    streams[empty - 1u] = which;
+    files_faults.unflushed = true;
+}
+
 static HANDLE faulty_CreateFileW_(const wchar_t *path, DWORD access, DWORD share, SECURITY_ATTRIBUTES *security, DWORD how, DWORD flags, HANDLE like)
 {
     const DWORD reads = GENERIC_READ | FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_READ_EA | READ_CONTROL | SYNCHRONIZE;
@@ -457,11 +481,20 @@ static BOOL faulty_MoveFileExW_(const wchar_t *from, const wchar_t *to, DWORD fl
 
 static LPPROGRESS_ROUTINE faulty_progress_;
 
+/* `to` is the stream that is copied just now. */
+static DWORD CALLBACK faulty_on_the_way_(LARGE_INTEGER total, LARGE_INTEGER done, LARGE_INTEGER stream, LARGE_INTEGER stream_done, DWORD number, DWORD reason,
+                                         HANDLE from, HANDLE to, void *user)
+{
+    faulty_written_(NULL, false);
+    faulty_written_(to, true);
+    return faulty_progress_ != NULL ? faulty_progress_(total, done, stream, stream_done, number, reason, from, to, user) : PROGRESS_CONTINUE;
+}
+
 /* Stops at once, and leaves what is there: the system deletes that only if it can. */
 static DWORD CALLBACK faulty_halfway_(LARGE_INTEGER total, LARGE_INTEGER done, LARGE_INTEGER stream, LARGE_INTEGER stream_done, DWORD number, DWORD reason,
                                       HANDLE from, HANDLE to, void *user)
 {
-    if (faulty_progress_ != NULL) (void)faulty_progress_(total, done, stream, stream_done, number, reason, from, to, user);
+    (void)faulty_progress_(total, done, stream, stream_done, number, reason, from, to, user);
     return PROGRESS_STOP;
 }
 
@@ -469,15 +502,15 @@ static BOOL faulty_CopyFileExW_(const wchar_t *from, const wchar_t *to, LPPROGRE
 {
     guard_path_(to, true, true, false, "CopyFileExW");
     if ((flags & ~(DWORD)COPY_FILE_FAIL_IF_EXISTS) != 0u) guard_stop_("CopyFileExW", "flags that nobody has thought about");
-    files_faults.unflushed = true;
+    faulty_written_(NULL, true);
+    faulty_progress_ = progress;
     if (faulty_fails_("CopyFileExW")) {
         const DWORD error = GetLastError();
-        faulty_progress_ = progress;
         if (files_faults.halfway) (void)CopyFileExW(from, to, faulty_halfway_, user, cancel, flags);
         SetLastError(error);
         return FALSE;
     }
-    return CopyFileExW(from, to, progress, user, cancel, flags);
+    return CopyFileExW(from, to, faulty_on_the_way_, user, cancel, flags);
 }
 
 static BOOL faulty_GetFileSizeEx_(HANDLE h, LARGE_INTEGER *size) { return !faulty_fails_("GetFileSizeEx") && GetFileSizeEx(h, size); }
@@ -566,7 +599,7 @@ static DWORD faulty_GetFileAttributesW_(const wchar_t *path)
 static BOOL faulty_WriteFile_(HANDLE h, const void *data, DWORD size, DWORD *done, OVERLAPPED *later)
 {
     guard_handle_(h, "WriteFile");
-    files_faults.unflushed = true;
+    faulty_written_(h, true);
     if (size > files_faults.most_written) files_faults.most_written = size;
     if (files_faults.no_writes) size = 0u;
     return !faulty_fails_("WriteFile") && WriteFile(h, data, files_faults.short_writes && size > 3u ? 3u : size, done, later);
@@ -574,9 +607,8 @@ static BOOL faulty_WriteFile_(HANDLE h, const void *data, DWORD size, DWORD *don
 
 static BOOL faulty_FlushFileBuffers_(HANDLE h)
 {
-    LNV_UNUSED(h);
     if (faulty_fails_("FlushFileBuffers")) return FALSE;
-    files_faults.unflushed = false;
+    faulty_written_(h, false);
     return TRUE;
 }
 
