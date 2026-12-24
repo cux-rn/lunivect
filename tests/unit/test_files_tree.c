@@ -732,6 +732,38 @@ static void test_others_meanwhile(void)
     ft_leave(&f);
 }
 
+/* The number of the call that deletes the first of the files in "tree/s"; before that: "tree", "s" and "tree", "s" by its name, "s". */
+#if defined(_WIN32)
+#  define FT_FIRST_FILE 2
+#else
+#  define FT_FIRST_FILE 4
+#endif
+
+/* Something could not be deleted, and then the caller stops it: that is what the caller hears. */
+static void test_cancel_after_error(void)
+{
+    FilesFolder f;
+    FtProgress p;
+    LNV_REQUIRE(ft_enter(&f, "stop"));
+    LNV_REQUIRE(ft_make_small(&f, true) && files_put(files_in(&f, "work/tree/s/doc2"), "x"));
+    files_faults_reset(0, 0u);
+#if defined(_WIN32)
+    files_faults.fail_name = "delete";
+    files_faults.fail_error = ERROR_SHARING_VIOLATION;
+#else
+    files_faults.fail_name = "unlinkat";
+    files_faults.fail_error = EBUSY;
+#endif
+    files_faults.fail_nth = FT_FIRST_FILE;
+    memset(&p, 0, sizeof(p));
+    p.stop_at = 1u;
+    LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", ft_progress, &p), LNV_ERR_CANCELLED);
+    LNV_CHECK(files_faults.failed != NULL && p.calls == 1u && files_count(files_in(&f, "work/tree/s")) == 1 && files_faults.open == 0);
+    files_faults_reset(0, 0u);
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    ft_leave(&f);
+}
+
 /* Somebody else deletes all of it, or the folder in it, in front of any one call. */
 static int ft_gone_at;
 static bool ft_gone_whole;
@@ -869,6 +901,14 @@ static void test_in_use(void)
         LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", NULL, NULL), LNV_ERR_ACCESS_DENIED);
         LNV_CHECK(files_count(files_in(&f, "work/tree")) == 2 && files_count(files_in(&f, "work/tree/s")) == 0 && files_faults.calls < 40);
         LNV_CHECK(files_set_mode(files_in(&f, "work/tree"), 0700u));
+#  if defined(__linux__)
+        /* The folder above only lets one in, and does not show what is there. */
+        LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+        LNV_CHECK(ft_make_tree(&f, 1) > 13u && files_set_mode(files_in(&f, "work"), 0300u));
+        files_faults_reset(0, 0u);
+        LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+        LNV_CHECK(files_set_mode(files_in(&f, "work"), 0700u) && files_count(files_in(&f, "work")) == 0 && files_make_dir(files_in(&f, "work/tree")));
+#  endif
     }
     LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
 #endif
@@ -1290,6 +1330,7 @@ LNV_TEST_SUITE(files_tree) = {
     {"files_tree.passes", test_passes},
 #endif
     {"files_tree.others_meanwhile", test_others_meanwhile},
+    {"files_tree.cancel_after_error", test_cancel_after_error},
     {"files_tree.others_first", test_others_first},
     {"files_tree.other_names", test_other_names},
     {"files_tree.in_use", test_in_use},
