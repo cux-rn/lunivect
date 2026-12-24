@@ -5912,6 +5912,138 @@ static void run_filter_bloom_motion(LnvGpuBackend backend)
     free(before);
 }
 
+/* A white block at the left edge of the canvas, in a layer that ends where it does: what is beside it is light alone. */
+typedef struct BlRange {
+    LnvFilterOp ops[2];
+    uint32_t count;
+} BlRange;
+
+static void bl_draw_columns(LnvCanvas *c, void *user)
+{
+    const BlRange *t = (const BlRange *)user;
+    LnvPaint p = lnv_paint_solid(lnv_color8(255u, 255u, 255u, 255u));
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    l.filters = t->ops;
+    l.filter_count = t->count;
+    l.bounds = lnv_rect(0.0f, 0.0f, 16.0f, (float)FT_H);
+    lnv_canvas_push_layer(c, &l);
+    lnv_canvas_fill_rect(c, l.bounds, &p);
+    lnv_canvas_pop(c);
+}
+
+/* However strong the light is, it ends where its widest blur does (6 * (2^levels - 1) pixels, at most 762), it is not
+ * cut off before that, and no texture becomes larger than the device can have. */
+static void run_filter_bloom_range(LnvGpuBackend backend)
+{
+    static const float cases[6][2] = {{5.0f, 20.0f}, {20.0f, 20.0f}, {14.0f, 1000.0f}, {20.0f, 1000.0f}, {30.0f, 60.0f}, {256.0f, 20.0f}};
+    FtFx f;
+    BlRange t;
+    uint32_t i, k;
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    memset(&t, 0, sizeof(t));
+    for (i = 0u; i < 6u; ++i) {
+        Ref want = ref_new();
+        char what[48];
+        int x, last = 0, levels = (int)ceilf(log2f(1.0f + 0.5f * cases[i][0]));
+        int end = 6 * ((1 << (levels < 7 ? levels : 7)) - 1);
+        t.ops[0] = lnv_filter_bloom(cases[i][0], cases[i][1]);
+        t.count = 1u;
+        ref_rect(want, 0, 0, 16, FT_H, lnv_color8(255u, 255u, 255u, 255u));
+        ref_bloom(want, &t.ops[0].u.bloom, 0, 0, false, 1.0f, 0);
+        LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 255u), bl_draw_columns, &t));
+        ft_read(&f);
+        snprintf(what, sizeof(what), "radius %.0f, intensity %.0f", (double)cases[i][0], (double)cases[i][1]);
+        bl_compare(&f, want, lnv_color8(0u, 0u, 0u, 255u), false, 2, what);
+        for (x = 16; x < FT_W; ++x) {
+            if (f.px[60u * FT_PITCH + (size_t)x * 4u] != 0u) last = x - 15;
+        }
+        if (ft_env("LNV_TEST_VERBOSE")) printf("  seen up to %d pixels away, the end is at %d\n", last, end);
+        LNV_CHECK(last <= end);
+        free(want.p);
+    }
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+    /* A second bloom reads up to 762 pixels around the canvas. Textures end at the limit; the light nearby stays. */
+    for (k = 0u; k < 2u; ++k) {
+        const uint32_t limit = k == 0u ? f.r2d->caps.max_texture_2d : 256u;
+        uint32_t most = 0u;
+        lnv_render2d_destroy(f.r2d);
+        LNV_REQUIRE(lnv_render2d_create(f.dev, NULL, &f.r2d) == LNV_OK);
+        f.r2d->caps.max_texture_2d = limit;
+        t.ops[0] = t.ops[1] = lnv_filter_bloom(256.0f, 20.0f);
+        t.count = 2u;
+        LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 255u), bl_draw_columns, &t));
+        ft_read(&f);
+        for (i = 0u; i < f.r2d->layer_pool_count; ++i) {
+            const LnvR2dLayerTex_ *p = &f.r2d->layer_pool[i];
+            if (p->width > most) most = p->width;
+            if (p->height > most) most = p->height;
+        }
+        if (ft_env("LNV_TEST_VERBOSE")) printf("  two of radius 256: the largest texture is %u, the limit %u\n", (unsigned)most, (unsigned)limit);
+        LNV_CHECK(most <= limit && most <= 2048u);   /* FT_W + 2 * 762 = 1684; the pool rounds sizes up */
+        LNV_CHECK_EQ_INT(f.px[60u * FT_PITCH + 40u * 4u], 255);
+    }
+#else
+    (void)k;
+#endif
+    LNV_CHECK_EQ_INT(f.warnings, 0);
+    ft_destroy(&f);
+}
+
+/* The radius grows from 0 to 20 in 160 frames: no step sticks out from the ones beside it. And where one more blur sets
+ * in (at 2, 6, 14, ... pixels), what comes right before it and right after it is the same picture, also with much light. */
+static void run_filter_bloom_radius(LnvGpuBackend backend)
+{
+    enum { STEPS = 160 };
+    unsigned char *before = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
+    int d[STEPS + 1], i, worst = 0, rough = 0, at = 0;
+    BlShapes t;
+    FtFx f;
+    LNV_REQUIRE(before != NULL);
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        free(before);
+        return;
+    }
+    memset(&t, 0, sizeof(t));
+    t.m = lnv_mat3_translate(80.0f, 60.0f);
+    t.bounds = lnv_rect(-28.0f, -16.0f, 54.0f, 30.0f);   /* the light has to leave the layer from the first frame on */
+    for (i = 0; i <= STEPS; ++i) {
+        t.op = lnv_filter_bloom(20.0f * (float)i / (float)STEPS, 1.0f);
+        LNV_CHECK_OK(ft_render(&f, 1.0f, bl_bg, bl_draw_shapes, &t));
+        ft_read(&f);
+        d[i] = i > 0 ? bl_moved(&f, before, 0, 0) : 0;
+        memcpy(before, f.px, (size_t)FT_PITCH * FT_H);
+    }
+    for (i = 2; i < STEPS; ++i) {
+        int beside = d[i - 1] > d[i + 1] ? d[i - 1] : d[i + 1];
+        if (d[i] - beside > rough) {
+            rough = d[i] - beside;
+            at = i;
+        }
+        if (i > 16 && d[i] > worst) worst = d[i];
+    }
+    if (ft_env("LNV_TEST_VERBOSE")) {
+        printf("  per frame up to 2 pixels at most %d, after that %d; the roughest frame sticks out by %d\n", d[1], worst, rough);
+    }
+    if (rough > 1) lnv_test_failf(__FILE__, __LINE__, "at radius %.2f the light jumps by %d", (double)at / 8.0, rough);
+    for (i = 1; i < 7; ++i) {
+        const float edge = (float)((2 << i) - 2);
+        int diff;
+        t.op = lnv_filter_bloom(edge - 0.0001f, 20.0f);
+        LNV_CHECK_OK(ft_render(&f, 1.0f, bl_bg, bl_draw_shapes, &t));
+        ft_read(&f);
+        memcpy(before, f.px, (size_t)FT_PITCH * FT_H);
+        t.op = lnv_filter_bloom(edge + 0.0001f, 20.0f);
+        LNV_CHECK_OK(ft_render(&f, 1.0f, bl_bg, bl_draw_shapes, &t));
+        ft_read(&f);
+        diff = bl_moved(&f, before, 0, 0);
+        if (ft_env("LNV_TEST_VERBOSE")) printf("  level %d sets in at %.0f pixels: %d\n", i + 1, (double)edge, diff);
+        /* WARP filters textures so coarsely that other bounds alone, with the same radius, make a difference of 2. */
+        if (diff > 2) lnv_test_failf(__FILE__, __LINE__, "at radius %.0f, where a level sets in, the light jumps by %d", (double)edge, diff);
+    }
+    ft_destroy(&f);
+    free(before);
+}
+
 /* Swap in a half-float target and a buffer for ft_read16; false: the device cannot draw into one. */
 static bool bl_target16(FtFx *f, LnvGpuTexture *rt8, LnvGpuBuffer *rb)
 {
@@ -5967,7 +6099,10 @@ static LnvGpuTexture bl_hdr_texture(FtFx *f, int bright, uint16_t wild)
         for (x = 0; x < 48; ++x) {
             uint16_t *d = px + (y * 48 + x) * 4;
             static const uint16_t dim[4] = {0x3800u, 0x3400u, 0x2E66u, 0x3C00u}, strip[4] = {0x4400u, 0x4200u, 0x3C00u, 0x3C00u};
-            if (x >= 4 && x < 24 && y >= 5 && y < 25) memcpy(d, dim, 8u);
+            if (x >= 4 && x < 24 && y >= 5 && y < 25) {
+                memcpy(d, dim, 8u);
+                if (bright > 1) d[0] = d[1] = d[2] = 0x5640u;
+            }
             if (bright != 0 && x >= 30 && x < 33 && y >= 3 && y < 30) memcpy(d, strip, 8u);
             if (bright != 0 && x == 41 && y == 17) {
                 for (k = 0; k < 3; ++k) d[k] = 0x5640u;   /* 100 */
@@ -6091,16 +6226,16 @@ static void run_filter_bloom_float(LnvGpuBackend backend)
         lnv_gpu_texture_destroy(f.dev, t.tex);
         free(want.p);
     }
-    for (i = 0; i < 4; ++i) {
+    for (i = 0; i < 5; ++i) {   /* the last one: a large area that is a hundred times as bright as white */
         BlHdr t;
         int bad = 0;
-        t.tex = bl_hdr_texture(&f, 0, wild[i]);
+        t.tex = bl_hdr_texture(&f, i == 4 ? 2 : 0, i == 4 ? (uint16_t)0u : wild[i]);
         t.op = bl_op(20.0f, 1000.0f, 0.2f, 0.5f, white, LNV_FILTER_BLOOM_ONLY);
         LNV_CHECK_OK(ft_render(&f, 1.0f, clear, bl_draw_hdr, &t));
         ft_read16(&f, rb, img);
         for (k = 0; k < FT_W * FT_H * 4; ++k) {
             /* The brightest thing there is 0.5, which gives at most 500; infinity counts as the brightest colour. */
-            if (!(ft_half(img[k]) >= 0.0f) || ft_half(img[k]) > (i == 2 ? 65504.0f : 500.0f)) bad++;
+            if (!(ft_half(img[k]) >= 0.0f) || ft_half(img[k]) > (i == 2 || i == 4 ? 65504.0f : 500.0f)) bad++;
         }
         if (bad != 0) lnv_test_failf(__FILE__, __LINE__, "wild pixel %d: %d components are out of range", i, bad);
         lnv_gpu_texture_destroy(f.dev, t.tex);
@@ -6300,6 +6435,8 @@ static void run_filter_bloom_resources(LnvGpuBackend backend)
     static void ft_##name##_bloom(void) { run_filter_bloom(backend_enum); }                          \
     static void ft_##name##_bl_xform(void) { run_filter_bloom_transform(backend_enum); }             \
     static void ft_##name##_bl_motion(void) { run_filter_bloom_motion(backend_enum); }               \
+    static void ft_##name##_bl_range(void) { run_filter_bloom_range(backend_enum); }                 \
+    static void ft_##name##_bl_radius(void) { run_filter_bloom_radius(backend_enum); }               \
     static void ft_##name##_bl_linear(void) { run_filter_bloom_linear(backend_enum); }               \
     static void ft_##name##_bl_float(void) { run_filter_bloom_float(backend_enum); }                 \
     static void ft_##name##_bl_res(void) { run_filter_bloom_resources(backend_enum); }               \
@@ -6354,6 +6491,8 @@ static void run_filter_bloom_resources(LnvGpuBackend backend)
         {"render2d." #name ".filter_bloom", ft_##name##_bloom},                                      \
         {"render2d." #name ".filter_bloom_transform", ft_##name##_bl_xform},                         \
         {"render2d." #name ".filter_bloom_motion", ft_##name##_bl_motion},                           \
+        {"render2d." #name ".filter_bloom_range", ft_##name##_bl_range},                             \
+        {"render2d." #name ".filter_bloom_radius", ft_##name##_bl_radius},                           \
         {"render2d." #name ".filter_bloom_linear", ft_##name##_bl_linear},                           \
         {"render2d." #name ".filter_bloom_float", ft_##name##_bl_float},                             \
         {"render2d." #name ".filter_bloom_resources", ft_##name##_bl_res},                           \
