@@ -7,6 +7,7 @@
 #define LUNIVECT_SRC_UI_INTERNAL_H
 
 #include "lunivect/ui.h"
+#include "ui_late.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -34,6 +35,7 @@
 #define LNV_UI_NODE_FLAG_INIT_FAILED 0x100u /* widget init failed: reclaim without calling fini */
 #define LNV_UI_NODE_FLAG_VIEWPORT_ROOT 0x200u /* root node of an active secondary viewport (RFC-0023 §2.7.1) */
 #define LNV_UI_NODE_FLAG_TEARDOWN 0x400u      /* node subtree is being torn down by lnv_node_destroy (KI-175) */
+#define LNV_UI_NODE_FLAG_TELL_STYLE 0x800u    /* its widget had no memory for a value of the styles: tell it all of them again */
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
 
@@ -609,6 +611,7 @@ struct LnvUi {
     struct LnvUiLate_ *late_now; /* what it is doing, in the order in which it came */
     bool reduced_transparency;   /* lnv_ui_set_reduced_transparency */
     uint8_t fx_logged;           /* LNV_UIFX_LOGGED_*: said once per UI (ui_effects.c) */
+    bool clip_logged;            /* said once per UI: no layer is left for a clip (lnv_uidraw_push_clip_) */
     bool style_cycle_logged;     /* said once per UI: the styles do not settle (lnv_ui_update_styles_) */
     /* Re-entrancy rules (RFC-0011 §2; T5-QA-01). User and widget code may call back into the UI and destroy
        nodes, cancel bindings, or grow internal arrays. Therefore:
@@ -633,7 +636,9 @@ struct LnvUi {
     LnvVec layout_grid_tracks;   /* monotonic LnvUiGridTrackCalc_ scratch stack (mark/rewind) */
     LnvVec layout_grid_cells;    /* monotonic LnvUiGridCell_ scratch stack (mark/rewind) */
     LnvResult layout_error;      /* sticky error (e.g. OOM) propagated out of lnv_uilay_run_ */
-    LnvResult prop_refused;      /* set by property_changed of a widget that cannot take the value: lnv_node_set undoes it */
+    LnvResult prop_refused;      /* set by property_changed of a widget that cannot take the value: lnv_node_set and
+                                    lnv_node_clear undo it; the styles tell it once more if there was no memory */
+    LnvResult style_refused;     /* LNV_ERR_OUT_OF_MEMORY of such a widget in this round of the styles */
     bool layout_shared_grew;     /* set during pass 1 if any shared track group increased */
     bool layout_shared_dirty;    /* set when a Grid with shared_group tracks was dirtied */
     float layout_last_scale;     /* last content_scale used for main viewport layout measure cache */
@@ -679,6 +684,7 @@ struct LnvUi {
     /* Animation driver & reusable binding slots */
     LnvAnimDriver *anim_driver;
     LnvVec anim_slots;           /* LnvUiAnimSlot_ */
+    LnvUiLate_ anim_late;        /* handles were destroyed where the UI only reads */
     uint32_t active_anim_count;
 
     /* Scrolling on its way (ui_scroll.c) */
@@ -908,6 +914,8 @@ extern const uint32_t lnv_meta_builtin_theme_count_;
 /* Cross-module internal helpers from Lunivect::Render2D (same UI -> Render2D edge). */
 extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
 extern uint32_t lnv_r2d_canvas_layer_depth_(const LnvCanvas *c);   /* of LNV_CANVAS_MAX_LAYER_DEPTH; clips count too */
+/* false: no layer was left, and the clip is the box around it */
+extern bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);
 extern bool lnv_r2d_has_filters_(void);                            /* false: built with LNV_RENDER2D_FILTERS=OFF */
 extern LnvResult lnv_r2d_filter_check_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t count, uint32_t *out_index,
                                        const char **out_why);
@@ -1004,9 +1012,11 @@ void lnv_uifx_draw_backdrop_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, 
 /* ui_draw.c */
 /* From the coordinates of `n` to its parent's; false: only a move by the origin of its bounds. */
 bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf);
-/* Always one clip to pop. The corners stay square if the canvas has no layer left for round ones: widgets clip with
- * this, or a deep tree would lose the whole frame. In a rotated subtree square ones need a layer as well (KI-2012). */
-void lnv_uidraw_push_clip_(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii);
+/* Always one clip to pop. A round clip, or any in a rotated subtree, takes a layer inside of another such clip. If the
+ * canvas has none left, the clip is the upright box around it, which is said once per UI: everything in src/ui clips with
+ * these, or a deep tree would lose the whole frame (KI-2012). */
+void lnv_uidraw_push_clip_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii);
+void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect);
 
 /* ui_registry.c */
 LnvResult lnv_uireg_init_(LnvUi *ui);
@@ -1036,12 +1046,14 @@ LnvValueSource lnv_uiprop_eval_base_(const LnvUi *ui, const LnvUiNode_ *n, const
                                      LnvValue *out_value);
 LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValueSource layer,
                               const LnvValue *val, bool notify_widget);
-void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, bool notify_widget);
+/* Fails only if the widget refuses what applies then: the value stays, as a local one. */
+LnvResult lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, bool notify_widget);
 /* Only what lnv_uiprop_notify_change_ marks for the next frame; the widget is not told. */
 void lnv_uiprop_mark_changed_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 /* Marks `n` dirty and calls property_changed. Returns false if the callback destroyed `n` (stop using it). */
 bool lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
-/* The same for the style pass, which goes on to the children itself: no other round for what they inherit. */
+/* The same for the style pass, which goes on to the children itself: no other round for what they inherit. If the widget
+ * has no memory for the value, another one is needed, and `ui->style_refused` is set. */
 bool lnv_uiprop_notify_styled_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent);
@@ -1067,7 +1079,10 @@ void lnv_uistyle_free_node_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uistyle_mark_subtree_dirty_(LnvUi *ui, LnvNode root);
 void lnv_uistyle_mark_all_dirty_(LnvUi *ui);
 LnvResult lnv_uistyle_reconcile_(LnvUi *ui);
+/* The styles of a row that is made or filled during layout, if they are to be worked out. property_changed may change nodes
+ * in here, as the functions that make the rows may; what it destroys goes later. Without memory `ui->layout_error` is set. */
 LnvResult lnv_uistyle_reconcile_node_ext_(LnvUi *ui, LnvNode node);
+#define LNV_UI_STYLE_ROUNDS_ 8u /* as many as for bindings */
 const LnvTheme *lnv_uistyle_effective_theme_ext_(const LnvUi *ui, const LnvUiNode_ *n);
 LnvTheme *lnv_ui_effective_theme_(const LnvUi *ui, LnvNode node);
 void lnv_uistyle_gc_(LnvUi *ui);

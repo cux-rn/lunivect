@@ -96,7 +96,7 @@ void lnv_w_arrange_single_child_(const LnvWidgetSelf *self, LnvRect content_rect
 void lnv_w_text_cache_fini_(LnvUi *ui, LnvUiTextCache_ *tc);
 LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextCache_ *tc,
                                            const LnvUiTextParams_ *p);
-void lnv_w_text_cache_draw_(const LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
+void lnv_w_text_cache_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
                             LnvRect clip_rect, bool should_clip, LnvColor8 color);
 
 /* Text.fitMode (text_fit.c). A Text without it has none of this. */

@@ -659,7 +659,7 @@ static void lnv_wvv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         inner_r.top_right = fmaxf(0.0f, radii.top_right - ins_tr);
         inner_r.bottom_right = fmaxf(0.0f, radii.bottom_right - ins_br);
         inner_r.bottom_left = fmaxf(0.0f, radii.bottom_left - ins_bl);
-        lnv_uidraw_push_clip_(canvas, cr, inner_r);
+        lnv_uidraw_push_clip_(self->ui, canvas, cr, inner_r);
         pushed_clip = true;
     }
 

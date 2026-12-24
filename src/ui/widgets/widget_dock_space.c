@@ -895,7 +895,7 @@ static void lnv_wds_draw_rec_(const LnvWidgetSelf *self, const LnvUiNode_ *n, Ln
                                                        bar_abs.w, 1.0f,
                                                        lnv_ui_effective_content_scale_(ui, n->self_handle)), &bdr_p);
 
-        lnv_canvas_push_clip_rect(canvas, bar_abs);
+        lnv_uidraw_push_clip_rect_(ui, canvas, bar_abs);
         for (i = 0u; i < tn->panel_count; ++i) {
             uint32_t p_slot = tn->panel_slots[i];
             LnvDockPanel_ *p = &st->panels[p_slot];

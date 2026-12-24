@@ -270,6 +270,8 @@ struct LnvAnimDriver {
     AnimClockState_ clocks[LNV_ANIM_CLOCK_COUNT];
     bool reduced_motion;
     uint32_t in_step_depth;
+    LnvAnimCallbackFn on_destroy; /* anim_peek.h */
+    void *on_destroy_user;
 
     /* Reusable scratch buffers for LnvAnim stepping & deferred destroys. */
     uint64_t *step_handles;
