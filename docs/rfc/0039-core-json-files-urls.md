@@ -573,7 +573,7 @@ LNV_API LnvResult lnv_fs_remove(const char *path);
 - “文件夹从不被盖掉”要自己保证：`rename` 和 `FileRenameInfoEx` 都会用一个文件夹盖掉另一个**空**文件夹（两边都实测）。所以源是文件夹时一律走“不覆盖”的那一行。Windows 上用文件去盖文件夹返回错误 5，换成 `LNV_ERR_ALREADY_EXISTS` 要再看一眼目标的种类，只影响错误码。
 - 覆盖不用 `MoveFileExW`：目标正被别的程序打开时，即使对方允许删除也会失败（实测错误 5），`FileRenameInfoEx` 可以（实测）。设置存储现在靠重试 16 次绕过，改用同一个函数后重试只留给真正不让删的情况。
 - 唯一有空隙的是不支持 `RENAME_NOREPLACE` 的文件系统上给文件夹改名：检查之后刚好有人建了同名的**空**文件夹，它会被盖掉（实测 `rename` 盖空文件夹成功，盖有内容的报 `ENOTEMPTY`）。不会丢内容。
-- Android 的 `renameat2` 要 API 30（NDK 头文件），最低支持 26，所以运行时判断，没有就走上面的后备。
+- Android 的 `renameat2` 要 API 30（NDK 头文件），最低支持 26。按系统的 API 级别决定用不用，不够就走上面的后备；不直接发系统调用去试，因为旧系统的 seccomp 可能会结束进程（没有核实）。
 - 只改大小写：Windows 实测可以。macOS 的 `RENAME_EXCL` 在不分大小写的卷上是否报“已存在”没有核实；若是，先比较文件标识，相同就改用 `rename`。
 
 ### 4.6 保存与复制
@@ -1039,7 +1039,7 @@ lnv_strbuf_destroy(&path);
 - XDG 变量里的相对路径按规范当作没有设置。`user-dirs.dirs` 自己解析：只认 `XDG_…_DIR="$HOME/…"` 和 `="/…"` 两种行，不执行脚本；指向家目录本身表示用户关掉了这一项，返回 `LNV_ERR_NOT_FOUND`。文件的确切写法[项目页面](https://wiki.freedesktop.org/Software/xdg-user-dirs/)没有写全，实现时以 `xdg-user-dirs` 的源码为准。
 - 任务书没有列的 `HOME`、`MUSIC`、`PICTURES`、`VIDEOS`、`PROGRAM`：前四个每个系统只多一行表；`PROGRAM` 是应用找自己资源文件的起点，现在每个应用都要自己写三份。
 - `lnv_platform_android_app_data_dir` 保留，这里调用它。
-- macOS、iOS 的各项都没有核实；iOS 随 `T7-IOS-01` 验证。
+- 表里各项都没有用小程序测过，实现时先写测试；iOS 随 `T7-IOS-01` 验证。
 
 ### 8.2 回收站
 
