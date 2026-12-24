@@ -678,6 +678,7 @@ LnvResult lnv_spin_box_set_value(LnvUi *ui, LnvNode node, double value)
 {
     LnvUiSpinBoxState_ *st = NULL;
     LnvResult r = lnv_wsb_resolve_(ui, node, &st, NULL);
+    if (r == LNV_OK) r = lnv_ui_check_mutable_(ui, "lnv_spin_box_set_value");
     if (r != LNV_OK) return r;
     st->editing = false;
     st->value = lnv_wsb_clamp_(value, st->min_val, st->max_val);

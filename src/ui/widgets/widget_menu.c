@@ -1320,7 +1320,7 @@ void lnv_menu_close(LnvUi *ui, LnvNode menu)
     LnvUiMenuState_ *ms;
     if (ui == NULL || menu.id == 0u) return;
     if (lnv_context_check_thread(ui->ctx) != LNV_OK) return;
-    if (ui->in_layout_depth > 0u || ui->in_draw) return;
+    if (lnv_ui_is_read_only_(ui)) return;
 
     ms = lnv_wmenu_state_(ui, menu);
     if (ms != NULL && ms->open_child_menu.id != 0u) {

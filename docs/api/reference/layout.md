@@ -347,7 +347,9 @@ Destroy an instantiated layout, cancelling all model/UI subscriptions and destro
 UI subtree (NULL is a no-op). Must be called before `lnv_ui_destroy(ui)`.
 If called re-entrantly from one of `inst`'s own callbacks (e.g. `resolve_tr`, `on_eval_error`,
 or a `LnvModel` callback) or while a tree mutation on `inst` is in progress, destruction is
-deferred until the outermost callback/mutation returns; while destruction is pending,
+deferred until the outermost callback/mutation returns. During layout and draw, and in a function
+that formats an item, it is deferred until the next `lnv_ui_update` (or `lnv_ui_destroy`); the
+models have to be there until then. While destruction is pending,
 `lnv_layout_instance_set_model` and `lnv_layout_apply_patch` return `LNV_ERR_PRECONDITION` and
 `lnv_layout_instance_root` returns `{0}`.
 @return None.
@@ -377,7 +379,8 @@ LNV_API LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvMode
 Replace the borrowed `LnvModel` on `inst` (passing NULL detaches model subscriptions so bindings
 keep their fallback/default values) and re-evaluate all bindings, `when`, and `Repeat` blocks.
 Calling re-entrantly from `inst`'s own callbacks, while a tree mutation is active, or while
-deferred destruction is pending fails with `LNV_ERR_PRECONDITION`.
+deferred destruction is pending fails with `LNV_ERR_PRECONDITION`, and so does calling it
+during layout and draw and in a function that formats an item.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_NOT_FOUND,
         LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY,
         LNV_ERR_WRONG_THREAD.
@@ -414,7 +417,8 @@ properties, bindings, and subtrees (RFC-0015 §6.3).
 On partial failure (e.g. OOM), `inst` remains valid, consistent, convergent on retry, and retains
 all still-referenced `LnvLayoutDoc` instances to guarantee zero UAF if caller releases `new_doc`.
 Calling re-entrantly from `inst`'s own callbacks, while a tree mutation is active, or while
-deferred destruction is pending fails with `LNV_ERR_PRECONDITION`.
+deferred destruction is pending fails with `LNV_ERR_PRECONDITION`, and so does calling it
+during layout and draw and in a function that formats an item.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_NOT_FOUND,
         LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY,
         LNV_ERR_WRONG_THREAD.

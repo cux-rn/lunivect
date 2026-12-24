@@ -98,6 +98,9 @@ ALLOWED_INTERNAL_INCLUDES = {
     # with SRWLOCK synchronization and zero Platform <-> GPU dependency edge.
     ("gpu", "src/core/win32_overlay_bridge.h"),
     ("platform", "src/core/win32_overlay_bridge.h"),
+    # Accepted RFC-0023 §2.2 (note of 2026-12-24): the Layout runtime queues structural changes and the end of an
+    # instance while the UI can only be read. Layout depends on UI already; the header has nothing but that queue.
+    ("layout", "src/ui/ui_late.h"),
 }
 
 # RFC-0021 §3.3: frozen 1.0 versioned structs whose `.size`/`->size` must never be compared against sizeof(T).

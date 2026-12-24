@@ -839,6 +839,7 @@ LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
         }
     }
     r = lnv_wto_resolve_(ui, host, &st, &n);
+    if (r == LNV_OK) r = lnv_ui_check_mutable_(ui, "lnv_toast_host_push");
     if (r != LNV_OK) return r;
 
     memset(&item, 0, sizeof(item));

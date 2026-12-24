@@ -570,7 +570,7 @@ void lnv_ui_close_popup(LnvUi *ui, LnvNode content)
     size_t idx;
     if (ui == NULL || content.id == 0u) return;
     if (lnv_context_check_thread(ui->ctx) != LNV_OK) return;
-    if (ui->in_layout_depth > 0u || ui->in_draw) return;
+    if (lnv_ui_is_read_only_(ui)) return;
     idx = lnv_uipop_find_idx_(ui, content);
     if (idx != SIZE_MAX) {
         lnv_uipop_close_idx_(ui, idx, LNV_POPUP_CLOSE_PROGRAM);

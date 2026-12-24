@@ -36,6 +36,7 @@ typedef struct LtEnv_ {
     LnvUi *ui;
     LnvLayoutDoc *doc;
     LnvLayoutInstance *inst;
+    LnvLayoutInstance **goes; /* lt_one_goes_ destroys it */
     LnvLayoutResolveHooks hooks;
     LtErr_ err;
     int64_t t;
@@ -1810,7 +1811,219 @@ static void test_lt_retranslate_reentry(void)
     }
 }
 
+/* ==== The model is changed where the UI only reads (KI-2014) ================================= */
+
+typedef struct LtRows_ {
+    LnvListModel base; /* first */
+    LtEnv_ *e;
+    int what;          /* in the next call: 1, 2 = the store says so; 3 = the instance is destroyed; 4 = another model, a patch */
+    LnvNode toasts;
+    LnvResult toast, model, patch;
+} LtRows_;
+
+static uint32_t lt_rows_count_(const LnvListModel *m)
+{
+    LNV_UNUSED(m);
+    return 3u;
+}
+
+static LnvResult lt_rows_format_(void *user, const LnvListModel *m, uint32_t index, LnvStrBuf *out)
+{
+    LtRows_ *r = (LtRows_ *)user;
+    const int what = r->what;
+    LNV_UNUSED(m);
+    r->what = 0;
+    if (what == 1 || what == 2) {
+        LnvValue v;
+        LnvToastDesc td = lnv_toast_desc_default();
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_BOOL;
+        v.u.b = what == 1;
+        lt_set_(r->e, "loaded", v);
+        v.u.b = what != 1;
+        lt_set_(r->e, "loading", v);
+        lt_set_(r->e, "rows.count", lt_int_(what == 1 ? 3 : 1));
+        td.message_utf8 = "loaded";
+        r->toast = lnv_toast_host_push(r->e->ui, r->toasts, &td, NULL);
+    } else if (what == 3) {
+        lnv_layout_instance_destroy(r->e->inst);
+        r->e->inst = NULL;
+    } else if (what == 4) {
+        r->model = lnv_layout_instance_set_model(r->e->inst, NULL);
+        r->patch = lnv_layout_apply_patch(r->e->inst, r->e->doc, NULL);
+    }
+    return lnv_strbuf_appendf(out, "row %u", (unsigned)index);
+}
+
+/* The texts of what is in the column after the box and the toasts. */
+static void lt_rows_check_(LtEnv_ *e, const char *want)
+{
+    char got[64];
+    size_t at = 0u;
+    LnvNode k = lnv_node_first_child(e->ui, lt_find_(e, "c"));
+    got[0] = '\0';
+    k = lnv_node_next_sibling(e->ui, lnv_node_next_sibling(e->ui, k));
+    for (; k.id != 0u && at + 8u < sizeof(got); k = lnv_node_next_sibling(e->ui, k)) {
+        at += (size_t)snprintf(got + at, sizeof(got) - at, "%.6s ", lnv_node_get_string(e->ui, k, LNV_PROP_TEXT, NULL));
+    }
+    if (strcmp(got, want) != 0) lnv_test_failf(__FILE__, __LINE__, "\"%s\", not \"%s\"", got, want);
+}
+
+static void test_lt_changed_in_a_formatter(void)
+{
+    static const char k_src[] = "--! lnvl 1\n{ Column; id = \"c\"; { ComboBox; id = \"box\"; }; { Toast; id = \"toasts\"; };"
+                                " { Text; text = \"yes\"; when = bind \"loaded\"; }; { Text; text = \"wait\"; when = bind \"loading\"; };"
+                                " { Repeat; items = bind \"rows\"; { Text; text = \"r\"; }; }; }\n";
+    static const LnvListModelVtbl vt = {(uint32_t)sizeof(LnvListModelVtbl), lt_rows_count_, NULL, NULL, NULL, NULL, NULL};
+    LtEnv_ e;
+    LtRows_ r;
+    LnvNode box, column;
+    LnvValue v;
+    int64_t when;
+    int end;
+    LNV_REQUIRE(lt_init_(&e));
+    memset(&r, 0, sizeof(r));
+    r.base.vtbl = &vt;
+    r.e = &e;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_BOOL;
+    lt_set_(&e, "loaded", v);
+    v.u.b = true;
+    lt_set_(&e, "loading", v);
+    lt_set_(&e, "rows.count", lt_int_(1));
+    LNV_REQUIRE(lt_load_(&e, k_src) == LNV_OK);
+    LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+    lt_pump_(&e);
+    column = lt_find_(&e, "c");
+    box = lt_find_(&e, "c/box");
+    r.toasts = lt_find_(&e, "c/toasts");
+    LNV_CHECK_OK(lnv_combo_box_set_model(e.ui, box, &r.base, lt_rows_format_, &r));
+    lt_rows_check_(&e, "wait r ");
+    r.what = 1;
+    LNV_CHECK_OK(lnv_node_set_int(e.ui, box, LNV_PROP_SELECTED_INDEX, 1));
+    LNV_CHECK_EQ_INT(r.what, 0);
+    LNV_CHECK_EQ_INT(r.toast, LNV_ERR_PRECONDITION); /* or it is there */
+    LNV_CHECK(lnv_ui_needs_frame(e.ui, &when));
+    lt_pump_(&e);
+    lt_rows_check_(&e, "yes r r r ");
+    r.what = 2;
+    LNV_CHECK_OK(lnv_node_set_int(e.ui, box, LNV_PROP_SELECTED_INDEX, 2));
+    lt_pump_(&e);
+    lt_rows_check_(&e, "wait r ");
+    r.what = 4;                                      /* refused before anything has changed */
+    LNV_CHECK_OK(lnv_node_set_int(e.ui, box, LNV_PROP_SELECTED_INDEX, 1));
+    LNV_CHECK_EQ_INT(r.model, LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(r.patch, LNV_ERR_PRECONDITION);
+    lt_pump_(&e);
+    lt_rows_check_(&e, "wait r ");
+    lt_set_(&e, "rows.count", lt_int_(2));
+    v.u.b = false;
+    lt_set_(&e, "loading", v);
+    lt_pump_(&e);
+    lt_rows_check_(&e, "r r ");
+    r.what = 3;
+    LNV_CHECK_OK(lnv_node_set_int(e.ui, box, LNV_PROP_SELECTED_INDEX, 0));
+    lt_pump_(&e);
+    LNV_CHECK(!lnv_node_is_valid(e.ui, column));
+    lt_done_(&e);
+    for (end = 0; end < 2; ++end) { /* the instance is gone before the update that would do the rest; there is none any more */
+        LNV_REQUIRE(lt_init_(&e));
+        LNV_REQUIRE(lt_load_(&e, k_src) == LNV_OK);
+        LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+        lt_pump_(&e);
+        column = lt_find_(&e, "c");
+        box = lt_find_(&e, "c/box");
+        r.toasts = lt_find_(&e, "c/toasts");
+        LNV_CHECK_OK(lnv_combo_box_set_model(e.ui, box, &r.base, lt_rows_format_, &r));
+        r.what = end == 0 ? 1 : 3;
+        LNV_CHECK_OK(lnv_node_set_int(e.ui, box, LNV_PROP_SELECTED_INDEX, 1));
+        LNV_CHECK_EQ_INT(r.what, 0);
+        if (end == 0) {
+            lnv_layout_instance_destroy(e.inst);
+            e.inst = NULL;
+            lt_pump_(&e);
+            LNV_CHECK(!lnv_node_is_valid(e.ui, column));
+        }
+        lt_done_(&e);
+    }
+    {                               /* what was refused has not taken a binding away */
+        LNV_REQUIRE(lt_init_(&e));
+        lt_set_(&e, "msg", lt_str_("a"));
+        LNV_REQUIRE(lt_load_(&e, "--! lnvl 1\n{ Column; id = \"c\"; { Text; id = \"m\"; text = bind \"fmt('<{0}>', msg)\"; };"
+                                 " { ComboBox; id = \"box\"; }; }\n") == LNV_OK);
+        LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+        lt_pump_(&e);
+        box = lt_find_(&e, "c/box");
+        LNV_CHECK_OK(lnv_combo_box_set_model(e.ui, box, &r.base, lt_rows_format_, &r));
+        r.what = 4;
+        LNV_CHECK_OK(lnv_node_set_int(e.ui, box, LNV_PROP_SELECTED_INDEX, 1));
+        LNV_CHECK_EQ_INT(r.patch, LNV_ERR_PRECONDITION);
+        lt_set_(&e, "msg", lt_str_("b"));
+        lt_pump_(&e);
+        LNV_CHECK(lt_text_is_(&e, "c/m", LNV_PROP_TEXT, "<b>"));
+        lt_done_(&e);
+    }
+}
+
+static void lt_one_goes_(LtEnv_ *e)
+{
+    if (e->goes == NULL) return;
+    lnv_layout_instance_destroy(*e->goes);
+    *e->goes = NULL;
+    e->goes = NULL;
+}
+
+/* Two instances wait for the next update, and while one of them has its turn, the application destroys the other one, or
+ * the one whose turn it is. */
+static void test_lt_one_of_two_goes(void)
+{
+    static const char k_src[] = "--! lnvl 1\n{ Column; id = \"c\"; { ComboBox; id = \"box\"; }; { Toast; id = \"toasts\"; };"
+                                " { Text; text = tr(\"yes\"); when = bind \"loaded\"; }; }\n";
+    static const LnvListModelVtbl vt = {(uint32_t)sizeof(LnvListModelVtbl), lt_rows_count_, NULL, NULL, NULL, NULL, NULL};
+    int k;
+    for (k = 0; k < 2; ++k) {
+        LtEnv_ e;
+        LtRows_ r;
+        LnvLayoutInstance *two[2];
+        LnvNode root[2], box;
+        memset(&r, 0, sizeof(r));
+        r.base.vtbl = &vt;
+        r.e = &e;
+        LNV_REQUIRE(lt_init_(&e));
+        e.hooks.resolve_tr = lt_resolve_tr_;
+        e.hooks.user = &e;
+        LNV_REQUIRE(lt_load_(&e, k_src) == LNV_OK);
+        LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+        two[0] = e.inst;
+        LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+        two[1] = e.inst;
+        e.inst = NULL;
+        lt_pump_(&e);
+        root[0] = lnv_layout_instance_root(two[0]);
+        root[1] = lnv_layout_instance_root(two[1]);
+        box = lnv_node_first_child(e.ui, root[0]);
+        r.toasts = lnv_node_next_sibling(e.ui, box);
+        LNV_CHECK_OK(lnv_combo_box_set_model(e.ui, box, &r.base, lt_rows_format_, &r));
+        r.what = 1;
+        LNV_CHECK_OK(lnv_node_set_int(e.ui, box, LNV_PROP_SELECTED_INDEX, 1));
+        LNV_CHECK_EQ_INT(r.what, 0);
+        e.goes = &two[k];
+        e.in_callback = lt_one_goes_;
+        lt_pump_(&e);
+        e.in_callback = NULL;
+        LNV_CHECK(e.goes == NULL); /* it was asked for the text */
+        LNV_CHECK(!lnv_node_is_valid(e.ui, root[k]));
+        LNV_CHECK(lnv_node_is_valid(e.ui, root[1 - k]));
+        LNV_CHECK_EQ_U64(lnv_node_child_count(e.ui, root[1 - k]), 3u);
+        lt_pump_(&e);
+        lnv_layout_instance_destroy(two[1 - k]);
+        lt_done_(&e);
+    }
+}
+
 LNV_TEST_SUITE(layout_text) = {
+    {"layout.runtime.changed_in_a_formatter", test_lt_changed_in_a_formatter},
+    {"layout.runtime.one_of_two_goes", test_lt_one_of_two_goes},
     {"layout.runtime.font_features_from_binding", test_lt_font_features_from_binding},
     {"layout.runtime.retranslate", test_lt_retranslate},
     {"layout.runtime.retranslate_components", test_lt_retranslate_components},
