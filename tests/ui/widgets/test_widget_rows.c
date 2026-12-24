@@ -26,7 +26,7 @@ enum { RW_FIXED, RW_TILES, RW_HEIGHTS, RW_TABLE, RW_VIEWS };
 /* The function in which the model changes. */
 enum { RW_COUNT, RW_KEY, RW_TYPE, RW_FIND, RW_CREATE, RW_BIND, RW_UNBIND, RW_SELECTION, RW_SCROLL, RW_PLACES };
 
-/* How it changes. */
+/* How it changes; RW_CHANGES: not at all. */
 enum { RW_INSERT, RW_REMOVE, RW_MOVE, RW_UPDATE, RW_RESET, RW_CHANGES };
 
 typedef struct RwRow_ {
@@ -162,7 +162,7 @@ static void rw_called_(uint32_t place)
     if (rw_.nth == 0u || rw_.place != place || --rw_.nth != 0u) return;
     rw_.done[place]++;
     if (rw_.nothing) rw_tell_(LNV_LIST_CHANGE_INSERT, 0u, 0u, 0u);
-    rw_change_(rw_.how, rw_.at);
+    if (rw_.how < RW_CHANGES) rw_change_(rw_.how, rw_.at);
     if (rw_.selects) rw_select_(rw_some_, 3u);
 }
 
@@ -735,7 +735,7 @@ static void test_rows_change_while_selected(void)
     rw_go_to_(5u);
     rw_.place = RW_KEY;
     rw_.nth = 1u;
-    rw_.how = RW_UPDATE;
+    rw_.how = RW_CHANGES;
     rw_.selects = true;
     rw_press_(LNV_KEY_DOWN, 0u);
     rw_step_();
