@@ -2593,7 +2593,8 @@ typedef struct LnvDir LnvDir;
 typedef struct LnvDirEntry {
     const char *name;      /* without the folder; valid until the next call for this LnvDir; NULL at the end */
     size_t name_len;
-    LnvFileType type;      /* a link is LNV_FILE_TYPE_LINK, whatever it leads to */
+    LnvFileType type;      /* a link is LNV_FILE_TYPE_LINK, whatever it leads to. 0 (rare, never on Windows): the system did not
+                            * say, and may not be asked; lnv_dir_entry_info tells why */
 } LnvDirEntry;
 ```
 
@@ -2667,8 +2668,8 @@ SPDX-License-Identifier: MIT
 
 Paths are UTF-8 with '/' separators. Resource paths (res://) are relative paths that are
 normalized and must never escape their root (docs/security/01-threat-model.md T3, T8).
-Note: LnvFileSystem 1.0 covers read/map/seek only (no directory enumeration or stat);
-use OS directory APIs when enumerating files.
+LnvFileSystem opens files whose names are known: it has no list of what is in a folder, and no times. For files on the
+disk use files.h (lnv_fs_stat, lnv_dir_open).
 @stability stable
 
 ```c
