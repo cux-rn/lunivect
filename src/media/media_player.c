@@ -618,6 +618,7 @@ static int64_t mp_content_at_locked_(const LnvMediaPlayer *p, int64_t line_ns)
     return line_ns - mp_part_lap_(p, &p->line->parts[i], rounds);
 }
 
+#if defined(LNV_HAS_AUDIO)
 /* The line on which the next item begins is not the one of the current item. */
 static bool mp_next_apart_locked_(const LnvMediaPlayer *p)
 {
@@ -626,6 +627,7 @@ static bool mp_next_apart_locked_(const LnvMediaPlayer *p)
     return n->overlap_ns > 0 || n->d.dec->output_spec.sample_rate != p->line->spec.sample_rate ||
            n->d.dec->output_spec.channels != p->line->spec.channels;
 }
+#endif
 
 /* No output, or a rate it cannot play: the decoder follows the monotonic clock, and what it delivers is dropped. */
 static bool mp_audio_is_silent_locked_(const LnvMediaPlayer *p)
@@ -1699,6 +1701,12 @@ static void mp_line_run_owner_(LnvMediaPlayer *p, MpLine_ *l, bool run)
     if (l->stream.id == 0u || want == l->cmd) return;
     r = run ? lnv_audio_stream_play(p->audio_output, l->stream) : lnv_audio_stream_pause(p->audio_output, l->stream);
     if (r == LNV_OK) l->cmd = want;
+}
+#else
+static bool mp_next_is_near_locked_(const LnvMediaPlayer *p)
+{
+    (void)p;
+    return false;
 }
 #endif
 
