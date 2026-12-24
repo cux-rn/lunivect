@@ -3,7 +3,7 @@
 """Every test case of a test program is run by some CTest entry.
 
 CI runs the tests with ctest, and an entry names the cases it runs by their first letters ("lnv_ui_tests ui.drag.").
-A suite that no entry names is compiled, passes when somebody runs it by hand, and is never run by CI: 72 cases were
+A suite that no entry names is compiled, passes when somebody runs it by hand, and is never run by CI: 77 cases were
 found like that on 2026-12-25 (KI-2094). This asks ctest for its commands and every test program for its cases.
 
 Usage: check_registered_tests.py --ctest <ctest> --build-dir <dir> [--config <name>]

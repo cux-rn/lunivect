@@ -432,7 +432,8 @@ function(lnv_add_render2d_tests target name suite labels)
     set(_prefix render2d.${suite})
     set(_entries ${name}_filters.${suite})
     add_test(NAME ${name}_filters.${suite} COMMAND ${target} ${_prefix}.filter)
-    if(NOT suite STREQUAL "gles3")   # layer filters only; the rest of Render2D is covered by golden.gles3
+    # For gles3 there are only cases with layer filters; the rest of Render2D is covered by golden.gles3.
+    if(LNV_RENDER2D_FILTERS OR NOT suite STREQUAL "gles3")
         add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass)
         list(APPEND _entries ${name}.${suite})
     endif()
