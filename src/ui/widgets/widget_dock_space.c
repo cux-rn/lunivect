@@ -8,7 +8,6 @@
  */
 #include "widget_common.h"
 #include "lunivect/ui_pro.h"
-#include "../../core/core_json_internal.h"
 
 #include <math.h>
 #include <string.h>
@@ -22,8 +21,7 @@
 #define LNV_WDS_FLOAT_DEFAULT_H_  240.0f
 #define LNV_WDS_JSON_MIN_RATIO_        0.05
 #define LNV_WDS_JSON_MAX_RATIO_        0.95
-#define LNV_WDS_JSON_MAX_DOM_          16384u
-#define LNV_WDS_JSON_MAX_ARENA_        (2u * 1024u * 1024u)
+#define LNV_WDS_JSON_MAX_VALUES_       16384u   /* the largest layout has fewer than 10000, with the keys */
 #define LNV_WDS_MAX_FLOATING_JSON_     LNV_DOCK_MAX_FLOATING
 /* Fixed JSON wrapper nesting around layout nodes:
  *   main tree:     +2 (outer doc '{' + leaf tabs 'panels' '[')
@@ -2513,61 +2511,63 @@ LnvResult lnv_dock_space_active_panel(const LnvUi *ui, LnvNode dock,
 
 /* ==== Versioned UTF-8 JSON Layout Save / Load (T5-UI-07 Step 2, RFC-0023 §2.7) =============== */
 
+/* A panel id, or null. */
+static void lnv_wds_save_panel_id_(LnvJsonWriter *w, const LnvDockPanel_ *p)
+{
+    if (p != NULL) (void)lnv_json_write_string_n(w, lnv_str_make(p->panel_id, p->panel_id_len));
+    else (void)lnv_json_write_null(w);
+}
+
+/* Whole numbers without ".0", as before. */
+static void lnv_wds_save_coord_(LnvJsonWriter *w, const char *key, float v)
+{
+    (void)lnv_json_write_key(w, key);
+    if (fabsf(v) < 16777216.0f && v == floorf(v)) (void)lnv_json_write_i64(w, (int64_t)v);
+    else (void)lnv_json_write_f64(w, (double)v);
+}
+
 static LnvResult lnv_wds_save_node_rec_(const LnvUiDockSpaceState_ *st, int32_t idx,
-                                        uint32_t depth, LnvStrBuf *sb)
+                                        uint32_t depth, LnvJsonWriter *w)
 {
     const LnvDockTreeNode_ *tn;
     LnvResult r;
+    uint32_t i;
     if (depth > LNV_DOCK_MAX_DEPTH) return LNV_ERR_LIMIT_EXCEEDED;
-    if (sb->len > LNV_DOCK_MAX_JSON_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
     if (idx < 0 || (uint32_t)idx >= st->nodes_cap) return LNV_ERR_INVALID_DATA;
     tn = &st->nodes[idx];
 
     if (tn->kind == LNV_DOCK_NODE_SPLIT_) {
-        r = lnv_strbuf_append_cstr(sb, "{\"type\":\"split\",\"vertical\":");
+        (void)lnv_json_begin_object(w);
+        (void)lnv_json_write_key(w, "type");
+        (void)lnv_json_write_string(w, "split");
+        (void)lnv_json_write_key(w, "vertical");
+        (void)lnv_json_write_bool(w, tn->vertical);
+        (void)lnv_json_write_key(w, "ratio");
+        (void)lnv_json_write_f64(w, (double)tn->split_ratio);
+        (void)lnv_json_write_key(w, "first");
+        r = lnv_wds_save_node_rec_(st, tn->child_a, depth + 1u, w);
         if (r != LNV_OK) return r;
-        r = lnv_strbuf_append_cstr(sb, tn->vertical ? "true" : "false");
+        (void)lnv_json_write_key(w, "second");
+        r = lnv_wds_save_node_rec_(st, tn->child_b, depth + 1u, w);
         if (r != LNV_OK) return r;
-        r = lnv_strbuf_append_cstr(sb, ",\"ratio\":");
-        if (r != LNV_OK) return r;
-        r = lnv_json_write_f64(sb, (double)tn->split_ratio);
-        if (r != LNV_OK) return r;
-        r = lnv_strbuf_append_cstr(sb, ",\"first\":");
-        if (r != LNV_OK) return r;
-        r = lnv_wds_save_node_rec_(st, tn->child_a, depth + 1u, sb);
-        if (r != LNV_OK) return r;
-        r = lnv_strbuf_append_cstr(sb, ",\"second\":");
-        if (r != LNV_OK) return r;
-        r = lnv_wds_save_node_rec_(st, tn->child_b, depth + 1u, sb);
-        if (r != LNV_OK) return r;
-        r = lnv_strbuf_append_char(sb, '}');
-        if (r != LNV_OK) return r;
-        return (sb->len > LNV_DOCK_MAX_JSON_BYTES) ? LNV_ERR_LIMIT_EXCEEDED : LNV_OK;
+        return lnv_json_end_object(w);
     }
 
     if (tn->kind == LNV_DOCK_NODE_TABS_) {
-        uint32_t i;
-        r = lnv_strbuf_append_cstr(sb, "{\"type\":\"tabs\",\"panels\":[");
-        if (r != LNV_OK) return r;
+        (void)lnv_json_begin_object(w);
+        (void)lnv_json_write_key(w, "type");
+        (void)lnv_json_write_string(w, "tabs");
+        (void)lnv_json_write_key(w, "panels");
+        (void)lnv_json_begin_array(w);
         for (i = 0u; i < tn->panel_count; ++i) {
-            uint32_t slot = tn->panel_slots[i];
-            const LnvDockPanel_ *p;
+            const uint32_t slot = tn->panel_slots[i];
             if (slot >= st->panels_cap || !st->panels[slot].occupied) return LNV_ERR_INVALID_DATA;
-            p = &st->panels[slot];
-            if (i > 0u) {
-                r = lnv_strbuf_append_char(sb, ',');
-                if (r != LNV_OK) return r;
-            }
-            r = lnv_json_write_str(sb, p->panel_id, p->panel_id_len);
-            if (r != LNV_OK) return r;
+            lnv_wds_save_panel_id_(w, &st->panels[slot]);
         }
-        r = lnv_strbuf_append_cstr(sb, "],\"active\":");
-        if (r != LNV_OK) return r;
-        r = lnv_json_write_u64(sb, (uint64_t)tn->active_tab);
-        if (r != LNV_OK) return r;
-        r = lnv_strbuf_append_char(sb, '}');
-        if (r != LNV_OK) return r;
-        return (sb->len > LNV_DOCK_MAX_JSON_BYTES) ? LNV_ERR_LIMIT_EXCEEDED : LNV_OK;
+        (void)lnv_json_end_array(w);
+        (void)lnv_json_write_key(w, "active");
+        (void)lnv_json_write_u64(w, tn->active_tab);
+        return lnv_json_end_object(w);
     }
 
     return LNV_ERR_INVALID_DATA;
@@ -2576,78 +2576,71 @@ static LnvResult lnv_wds_save_node_rec_(const LnvUiDockSpaceState_ *st, int32_t 
 LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *out_json)
 {
     LnvUiDockSpaceState_ *st = NULL;
+    const LnvDockPanel_ *active = NULL, *center = NULL;
     LnvStrBuf tmp;
+    LnvJsonWriter w;
+    uint32_t i;
     LnvResult r;
 
     if (out_json == NULL) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_wds_resolve_(ui, dock, &st, NULL);
     if (r != LNV_OK || st == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
 
+    if (st->active_panel_slot >= 0 && (uint32_t)st->active_panel_slot < st->panels_cap &&
+        st->panels[st->active_panel_slot].occupied) {
+        active = &st->panels[st->active_panel_slot];
+    }
+    if (st->default_center_node >= 0 && (uint32_t)st->default_center_node < st->nodes_cap) {
+        const LnvDockTreeNode_ *dc = &st->nodes[st->default_center_node];
+        if (dc->kind == LNV_DOCK_NODE_TABS_ && dc->panel_count > 0u) {
+            const uint32_t slot = dc->panel_slots[(dc->active_tab < dc->panel_count) ? dc->active_tab : 0u];
+            if (slot < st->panels_cap && st->panels[slot].occupied) center = &st->panels[slot];
+        }
+    }
+
     lnv_strbuf_init(&tmp, ui->alloc);
-    r = lnv_strbuf_append_cstr(&tmp, "{\"version\":1,\"active\":");
-    if (r == LNV_OK) {
-        if (st->active_panel_slot >= 0 && (uint32_t)st->active_panel_slot < st->panels_cap &&
-            st->panels[st->active_panel_slot].occupied) {
-            const LnvDockPanel_ *ap = &st->panels[st->active_panel_slot];
-            r = lnv_json_write_str(&tmp, ap->panel_id, ap->panel_id_len);
-        } else {
-            r = lnv_strbuf_append_cstr(&tmp, "null");
-        }
+    (void)lnv_json_writer_init(&w, &tmp, 0u);
+    (void)lnv_json_begin_object(&w);
+    (void)lnv_json_write_key(&w, "version");
+    (void)lnv_json_write_u64(&w, 1u);
+    (void)lnv_json_write_key(&w, "active");
+    lnv_wds_save_panel_id_(&w, active);
+    (void)lnv_json_write_key(&w, "default_center");
+    lnv_wds_save_panel_id_(&w, center);
+    (void)lnv_json_write_key(&w, "root");
+    if (st->root_node >= 0) r = lnv_wds_save_node_rec_(st, st->root_node, 1u, &w);
+    else (void)lnv_json_write_null(&w);
+    (void)lnv_json_write_key(&w, "floating");
+    (void)lnv_json_begin_array(&w);
+    for (i = 0u; st->floating_count > 0u && i < st->panels_cap; ++i) {
+        const LnvDockPanel_ *p = &st->panels[i];
+        LnvRect eff;
+        if (!p->occupied || !p->floating) continue;
+        /* Use current effective viewport position/size (synced from host/OS); while minimized
+         * (0x0 metrics) preserve last known non-zero size/position; on Wayland/Host x/y degrade
+         * gracefully to the last placement hint (RFC-0023 §2.7). */
+        eff = lnv_wds_panel_effective_float_rect_(ui, p);
+        (void)lnv_json_begin_object(&w);
+        lnv_wds_save_coord_(&w, "x", eff.x);
+        lnv_wds_save_coord_(&w, "y", eff.y);
+        lnv_wds_save_coord_(&w, "w", eff.w);
+        lnv_wds_save_coord_(&w, "h", eff.h);
+        (void)lnv_json_write_key(&w, "root");
+        (void)lnv_json_begin_object(&w);
+        (void)lnv_json_write_key(&w, "type");
+        (void)lnv_json_write_string(&w, "tabs");
+        (void)lnv_json_write_key(&w, "panels");
+        (void)lnv_json_begin_array(&w);
+        lnv_wds_save_panel_id_(&w, p);
+        (void)lnv_json_end_array(&w);
+        (void)lnv_json_write_key(&w, "active");
+        (void)lnv_json_write_u64(&w, 0u);
+        (void)lnv_json_end_object(&w);
+        (void)lnv_json_end_object(&w);
     }
-    if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"default_center\":");
-    if (r == LNV_OK) {
-        const LnvDockPanel_ *dcp = NULL;
-        if (st->default_center_node >= 0 && (uint32_t)st->default_center_node < st->nodes_cap) {
-            const LnvDockTreeNode_ *dc = &st->nodes[st->default_center_node];
-            if (dc->kind == LNV_DOCK_NODE_TABS_ && dc->panel_count > 0u) {
-                uint32_t ti = (dc->active_tab < dc->panel_count) ? dc->active_tab : 0u;
-                uint32_t slot = dc->panel_slots[ti];
-                if (slot < st->panels_cap && st->panels[slot].occupied) {
-                    dcp = &st->panels[slot];
-                }
-            }
-        }
-        if (dcp != NULL) {
-            r = lnv_json_write_str(&tmp, dcp->panel_id, dcp->panel_id_len);
-        } else {
-            r = lnv_strbuf_append_cstr(&tmp, "null");
-        }
-    }
-    if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"root\":");
-    if (r == LNV_OK) {
-        if (st->root_node >= 0) {
-            r = lnv_wds_save_node_rec_(st, st->root_node, 1u, &tmp);
-        } else {
-            r = lnv_strbuf_append_cstr(&tmp, "null");
-        }
-    }
-    if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"floating\":[");
-    if (r == LNV_OK && st->floating_count > 0u) {
-        uint32_t i, emitted = 0u;
-        for (i = 0u; i < st->panels_cap && r == LNV_OK; ++i) {
-            const LnvDockPanel_ *p = &st->panels[i];
-            LnvRect eff;
-            if (!p->occupied || !p->floating) continue;
-            /* Use current effective viewport position/size (synced from host/OS); while minimized
-             * (0x0 metrics) preserve last known non-zero size/position; on Wayland/Host x/y degrade
-             * gracefully to the last placement hint (RFC-0023 §2.7). */
-            eff = lnv_wds_panel_effective_float_rect_(ui, p);
-            if (emitted > 0u) r = lnv_strbuf_append_char(&tmp, ',');
-            if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, "{\"x\":");
-            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)eff.x);
-            if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"y\":");
-            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)eff.y);
-            if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"w\":");
-            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)eff.w);
-            if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"h\":");
-            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)eff.h);
-            if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"root\":{\"type\":\"tabs\",\"panels\":[");
-            if (r == LNV_OK) r = lnv_json_write_str(&tmp, p->panel_id, p->panel_id_len);
-            if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, "],\"active\":0}}");
-            emitted++;
-        }
-    }
-    if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, "]}");
+    (void)lnv_json_end_array(&w);
+    (void)lnv_json_end_object(&w);
+    if (r == LNV_OK) r = lnv_json_writer_finish(&w);
     if (r == LNV_OK && tmp.len > LNV_DOCK_MAX_JSON_BYTES) r = LNV_ERR_LIMIT_EXCEEDED;
 
     /* Reserve destination BEFORE clearing so out_json remains untouched on OOM. */
@@ -2660,11 +2653,6 @@ LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *o
     lnv_strbuf_destroy(&tmp);
     return r;
 }
-
-typedef struct LnvDockSeenId_ {
-    const char *data;
-    uint32_t len;
-} LnvDockSeenId_;
 
 typedef struct LnvDockLoadFloatItem_ {
     uint32_t panel_slot;
@@ -2684,7 +2672,7 @@ typedef struct LnvDockLoadBuilder_ {
     int32_t *panel_group;
     bool *panel_placed;
     uint32_t panels_cap;
-    LnvDockSeenId_ seen_ids[LNV_DOCK_MAX_PANELS];
+    LnvStr seen_ids[LNV_DOCK_MAX_PANELS];
     uint32_t seen_count;
     LnvDockLoadFloatItem_ float_items[LNV_DOCK_MAX_FLOATING];
     uint32_t float_item_count;
@@ -2794,91 +2782,82 @@ static int32_t lnv_wds_builder_first_tabs_rec_(const LnvDockLoadBuilder_ *b, int
     return -1;
 }
 
-static bool lnv_wds_json_key_eq_(const LnvJsonMember *m, const char *lit)
+/* An object with these keys and no others; the parser has already refused the same key twice. */
+static LnvResult lnv_wds_json_check_obj_(const LnvJsonValue *obj, const char *const *keys, uint32_t key_count)
 {
-    size_t n = strlen(lit);
-    return (size_t)m->key_len == n && memcmp(m->key, lit, n) == 0;
-}
-
-/* Cap object member count BEFORE running quadratic duplicate-key detection. */
-static LnvResult lnv_wds_json_check_obj_(const LnvJsonVal *obj, uint32_t max_fields)
-{
-    if (obj == NULL || obj->kind != LNV_JSON_OBJECT) return LNV_ERR_INVALID_DATA;
-    if (obj->u.obj.count > max_fields) return LNV_ERR_INVALID_DATA;
-    if (lnv_json_obj_has_duplicate_keys(obj)) return LNV_ERR_INVALID_DATA;
+    uint32_t i, k;
+    if (lnv_json_type(obj) != LNV_JSON_OBJECT || lnv_json_count(obj) > key_count) return LNV_ERR_INVALID_DATA;
+    for (i = 0u; i < lnv_json_count(obj); ++i) {
+        for (k = 0u; k < key_count && !lnv_str_eq(lnv_json_key_at(obj, i), lnv_str_from_cstr(keys[k])); ++k) { }
+        if (k == key_count) return LNV_ERR_INVALID_DATA;
+    }
     return LNV_OK;
 }
 
-static LnvResult lnv_wds_json_check_clean_panel_id_(const LnvJsonVal *v)
+/* 1, but not 1.0: strict, as from the first version of the format on. */
+static LnvResult lnv_wds_json_get_integer_(const LnvJsonValue *v, uint64_t *out)
 {
-    if (v == NULL || v->kind != LNV_JSON_STRING) return LNV_ERR_INVALID_DATA;
-    if ((size_t)v->u.str.len > LNV_DOCK_MAX_PANEL_ID_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
-    if (!lnv_json_str_is_clean_id(v, LNV_DOCK_MAX_PANEL_ID_BYTES)) return LNV_ERR_INVALID_DATA;
-    return LNV_OK;
+    return lnv_json_type(v) == LNV_JSON_INTEGER ? lnv_json_get_u64(v, out) : LNV_ERR_INVALID_DATA;
 }
 
-static LnvResult lnv_wds_builder_record_panel_id_(LnvDockLoadBuilder_ *b, const char *data, uint32_t len)
+static LnvResult lnv_wds_json_get_panel_id_(const LnvJsonValue *v, LnvStr *out_id)
+{
+    size_t i;
+    LnvResult r = lnv_json_get_string(v, out_id);
+    if (r != LNV_OK) return LNV_ERR_INVALID_DATA;
+    if (out_id->len > LNV_DOCK_MAX_PANEL_ID_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
+    for (i = 0u; i < out_id->len; ++i) {
+        const unsigned char c = (unsigned char)out_id->ptr[i];
+        if (c < 0x20u || c == 0x7Fu) return LNV_ERR_INVALID_DATA;
+    }
+    return out_id->len > 0u ? LNV_OK : LNV_ERR_INVALID_DATA;
+}
+
+static LnvResult lnv_wds_builder_record_panel_id_(LnvDockLoadBuilder_ *b, LnvStr id)
 {
     uint32_t i;
     for (i = 0u; i < b->seen_count; ++i) {
-        if (b->seen_ids[i].len == len && memcmp(b->seen_ids[i].data, data, len) == 0) {
-            return LNV_ERR_INVALID_DATA; /* duplicate panel_id across layout document */
-        }
+        if (lnv_str_eq(b->seen_ids[i], id)) return LNV_ERR_INVALID_DATA; /* duplicate panel_id across layout document */
     }
     if (b->seen_count >= LNV_DOCK_MAX_PANELS) return LNV_ERR_LIMIT_EXCEEDED;
-    b->seen_ids[b->seen_count].data = data;
-    b->seen_ids[b->seen_count].len = len;
-    b->seen_count++;
+    b->seen_ids[b->seen_count++] = id;
     return LNV_OK;
 }
 
-static LnvResult lnv_wds_load_node_rec_(LnvDockLoadBuilder_ *b, const LnvJsonVal *val,
+static LnvResult lnv_wds_load_node_rec_(LnvDockLoadBuilder_ *b, const LnvJsonValue *val,
                                         uint32_t tree_depth, bool validate_only, int32_t *out_idx,
                                         int32_t *io_float_slot, uint32_t *io_float_hits)
 {
-    const char *type_s = NULL;
-    uint32_t type_len = 0u;
+    static const char *const split_keys[] = {"type", "vertical", "ratio", "first", "second"};
+    static const char *const tabs_keys[] = {"type", "panels", "active"};
+    LnvStr type;
     LnvResult r;
-    uint32_t k;
 
     *out_idx = -1;
     if (tree_depth > LNV_DOCK_MAX_DEPTH) return LNV_ERR_LIMIT_EXCEEDED;
     if (b->json_node_count >= LNV_DOCK_MAX_NODES) return LNV_ERR_LIMIT_EXCEEDED;
     b->json_node_count++;
 
-    r = lnv_wds_json_check_obj_(val, 5u);
-    if (r != LNV_OK) return r;
-    if (!lnv_json_get_str(lnv_json_obj_get(val, "type"), &type_s, &type_len)) return LNV_ERR_INVALID_DATA;
+    if (lnv_json_get_string(lnv_json_find(val, "type"), &type) != LNV_OK) return LNV_ERR_INVALID_DATA;
 
-    if (type_len == 5u && memcmp(type_s, "split", 5u) == 0) {
+    if (lnv_str_eq(type, LNV_STR("split"))) {
         bool is_vertical = false;
         double ratio_d = 0.0;
-        const LnvJsonVal *v_first = NULL;
-        const LnvJsonVal *v_second = NULL;
         int32_t idx_a = -1, idx_b = -1;
 
-        if (val->u.obj.count != 5u) return LNV_ERR_INVALID_DATA;
-        for (k = 0u; k < val->u.obj.count; ++k) {
-            const LnvJsonMember *m = &val->u.obj.members[k];
-            if (!lnv_wds_json_key_eq_(m, "type") && !lnv_wds_json_key_eq_(m, "vertical") &&
-                !lnv_wds_json_key_eq_(m, "ratio") && !lnv_wds_json_key_eq_(m, "first") &&
-                !lnv_wds_json_key_eq_(m, "second")) {
-                return LNV_ERR_INVALID_DATA;
-            }
-        }
-        if (!lnv_json_get_bool(lnv_json_obj_get(val, "vertical"), &is_vertical)) return LNV_ERR_INVALID_DATA;
-        if (!lnv_json_get_f64(lnv_json_obj_get(val, "ratio"), &ratio_d)) return LNV_ERR_INVALID_DATA;
+        r = lnv_wds_json_check_obj_(val, split_keys, LNV_ARRAY_COUNT(split_keys));
+        if (r != LNV_OK) return r;
+        if (lnv_json_count(val) != LNV_ARRAY_COUNT(split_keys)) return LNV_ERR_INVALID_DATA;
+        if (lnv_json_get_bool(lnv_json_find(val, "vertical"), &is_vertical) != LNV_OK) return LNV_ERR_INVALID_DATA;
+        if (lnv_json_get_f64(lnv_json_find(val, "ratio"), &ratio_d) != LNV_OK) return LNV_ERR_INVALID_DATA;
         if (!isfinite(ratio_d) || ratio_d < LNV_WDS_JSON_MIN_RATIO_ || ratio_d > LNV_WDS_JSON_MAX_RATIO_) {
             return LNV_ERR_INVALID_DATA;
         }
-        v_first = lnv_json_obj_get(val, "first");
-        v_second = lnv_json_obj_get(val, "second");
-        if (v_first == NULL || v_second == NULL) return LNV_ERR_INVALID_DATA;
 
-        r = lnv_wds_load_node_rec_(b, v_first, tree_depth + 1u, validate_only, &idx_a,
+        r = lnv_wds_load_node_rec_(b, lnv_json_find(val, "first"), tree_depth + 1u, validate_only, &idx_a,
                                    io_float_slot, io_float_hits);
         if (r != LNV_OK) return r;
-        r = lnv_wds_load_node_rec_(b, v_second, tree_depth + 1u, validate_only, &idx_b,
+        r = lnv_wds_load_node_rec_(b, lnv_json_find(val, "second"), tree_depth + 1u, validate_only, &idx_b,
                                    io_float_slot, io_float_hits);
         if (r != LNV_OK) return r;
 
@@ -2905,44 +2884,35 @@ static LnvResult lnv_wds_load_node_rec_(LnvDockLoadBuilder_ *b, const LnvJsonVal
         return LNV_OK;
     }
 
-    if (type_len == 4u && memcmp(type_s, "tabs", 4u) == 0) {
-        const LnvJsonVal *v_panels = NULL;
-        const LnvJsonVal *v_active = NULL;
-        uint32_t active_idx = 0u;
+    if (lnv_str_eq(type, LNV_STR("tabs"))) {
+        const LnvJsonValue *v_panels, *v_active;
+        uint64_t active_idx = 0u;
+        uint32_t panel_count;
         uint32_t matched_count = 0u;
         uint32_t i;
 
-        if (val->u.obj.count > 3u) return LNV_ERR_INVALID_DATA;
-        for (k = 0u; k < val->u.obj.count; ++k) {
-            const LnvJsonMember *m = &val->u.obj.members[k];
-            if (!lnv_wds_json_key_eq_(m, "type") && !lnv_wds_json_key_eq_(m, "panels") &&
-                !lnv_wds_json_key_eq_(m, "active")) {
-                return LNV_ERR_INVALID_DATA;
-            }
-        }
-        v_panels = lnv_json_obj_get(val, "panels");
-        if (v_panels == NULL || v_panels->kind != LNV_JSON_ARRAY) return LNV_ERR_INVALID_DATA;
-        if (v_panels->u.arr.count > LNV_DOCK_MAX_PANELS) return LNV_ERR_LIMIT_EXCEEDED;
+        r = lnv_wds_json_check_obj_(val, tabs_keys, LNV_ARRAY_COUNT(tabs_keys));
+        if (r != LNV_OK) return r;
+        v_panels = lnv_json_find(val, "panels");
+        if (lnv_json_type(v_panels) != LNV_JSON_ARRAY) return LNV_ERR_INVALID_DATA;
+        panel_count = lnv_json_count(v_panels);
+        if (panel_count > LNV_DOCK_MAX_PANELS) return LNV_ERR_LIMIT_EXCEEDED;
 
-        v_active = lnv_json_obj_get(val, "active");
+        v_active = lnv_json_find(val, "active");
         if (v_active != NULL) {
-            if (!lnv_json_get_u32(v_active, &active_idx)) return LNV_ERR_INVALID_DATA;
-            if (v_panels->u.arr.count > 0u) {
-                if (active_idx >= v_panels->u.arr.count) return LNV_ERR_INVALID_DATA;
-            } else if (active_idx != 0u) {
-                return LNV_ERR_INVALID_DATA;
-            }
+            if (lnv_wds_json_get_integer_(v_active, &active_idx) != LNV_OK) return LNV_ERR_INVALID_DATA;
+            if (active_idx >= (panel_count > 0u ? panel_count : 1u)) return LNV_ERR_INVALID_DATA;
         }
 
         /* Pass 1: validate every panel_id, enforce global uniqueness, count registered hits. */
-        for (i = 0u; i < v_panels->u.arr.count; ++i) {
-            const LnvJsonVal *item = v_panels->u.arr.items[i];
+        for (i = 0u; i < panel_count; ++i) {
+            LnvStr id;
             int32_t found_slot;
-            r = lnv_wds_json_check_clean_panel_id_(item);
+            r = lnv_wds_json_get_panel_id_(lnv_json_at(v_panels, i), &id);
             if (r != LNV_OK) return r;
-            r = lnv_wds_builder_record_panel_id_(b, item->u.str.data, item->u.str.len);
+            r = lnv_wds_builder_record_panel_id_(b, id);
             if (r != LNV_OK) return r;
-            found_slot = lnv_wds_find_panel_(b->st, item->u.str.data, item->u.str.len);
+            found_slot = lnv_wds_find_panel_(b->st, id.ptr, id.len);
             if (found_slot >= 0) {
                 if (validate_only) {
                     if (io_float_hits != NULL) {
@@ -2966,9 +2936,11 @@ static LnvResult lnv_wds_load_node_rec_(LnvDockLoadBuilder_ *b, const LnvJsonVal
             if (r != LNV_OK) return r;
             r = lnv_wds_builder_tabs_reserve_(b, &b->nodes[tabs_idx], matched_count);
             if (r != LNV_OK) return r;
-            for (i = 0u; i < v_panels->u.arr.count; ++i) {
-                const LnvJsonVal *item = v_panels->u.arr.items[i];
-                int32_t p_slot = lnv_wds_find_panel_(b->st, item->u.str.data, item->u.str.len);
+            for (i = 0u; i < panel_count; ++i) {
+                LnvStr id;
+                int32_t p_slot;
+                (void)lnv_json_get_string(lnv_json_at(v_panels, i), &id);
+                p_slot = lnv_wds_find_panel_(b->st, id.ptr, id.len);
                 if (p_slot < 0) continue;
                 b->nodes[tabs_idx].panel_slots[out_pos] = (uint32_t)p_slot;
                 b->panel_group[p_slot] = tabs_idx;
@@ -2990,16 +2962,18 @@ static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json,
 {
     LnvUiDockSpaceState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
-    LnvJsonLimits lim;
-    LnvJsonDoc doc;
+    static const char *const doc_keys[] = {"version", "active", "default_center", "root", "floating"};
+    static const char *const float_keys[] = {"x", "y", "w", "h", "root"};
+    LnvJsonParseDesc desc;
+    LnvJsonDoc *doc = NULL;
     LnvDockLoadBuilder_ b;
     LnvResult r;
-    const LnvJsonVal *v_ver = NULL;
-    const LnvJsonVal *v_root = NULL;
-    const LnvJsonVal *v_active = NULL;
-    const LnvJsonVal *v_def_center = NULL;
-    const LnvJsonVal *v_floating = NULL;
-    int64_t version = 0;
+    const LnvJsonValue *top = NULL;
+    const LnvJsonValue *v_root = NULL;
+    const LnvJsonValue *v_floating = NULL;
+    const LnvJsonValue *v = NULL;
+    LnvStr active_id = LNV_STR(""), center_id = LNV_STR("");   /* empty: null or missing */
+    uint64_t version = 0u;
     int32_t cand_root = -1;
     int32_t cand_default_center = -1;
     int32_t cand_active_slot = -1;
@@ -3014,66 +2988,54 @@ static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json,
     /* Fixed caller-enforced parser budgets (never read limits from untrusted input).
      * JSON DOM depth accounts for fixed wrapper containers (+2 main, +4 floating) while
      * semantic layout-node recursion remains strictly capped at LNV_DOCK_MAX_DEPTH (32). */
-    lim.max_bytes = LNV_DOCK_MAX_JSON_BYTES;
-    lim.max_depth = LNV_WDS_JSON_MAX_DOM_DEPTH_;
-    lim.max_nodes = LNV_WDS_JSON_MAX_DOM_;
-    lim.max_arena = LNV_WDS_JSON_MAX_ARENA_;
-
-    memset(&doc, 0, sizeof(doc));
-    r = lnv_json_parse_ex(ui->alloc, json, len, &lim, &doc);
+    desc = lnv_json_parse_desc_default();
+    desc.flags = LNV_JSON_REJECT_DUPLICATE_KEYS;
+    desc.max_bytes = LNV_DOCK_MAX_JSON_BYTES;
+    desc.max_depth = LNV_WDS_JSON_MAX_DOM_DEPTH_;
+    desc.max_values = LNV_WDS_JSON_MAX_VALUES_;
+    r = lnv_json_parse(ui->alloc, json, len, &desc, &doc, NULL);
     if (r != LNV_OK) {
         return (r == LNV_ERR_PARSE) ? LNV_ERR_INVALID_DATA : r;
     }
+    top = lnv_json_root(doc);
 
     memset(&b, 0, sizeof(b));
     b.alloc = ui->alloc;
     b.st = st;
     b.panels_cap = st->panels_cap;
 
-    /* Validate top-level object width (<= 5 keys) BEFORE duplicate-key scan. */
-    r = lnv_wds_json_check_obj_(doc.root, 5u);
+    r = lnv_wds_json_check_obj_(top, doc_keys, LNV_ARRAY_COUNT(doc_keys));
     if (r != LNV_OK) goto fail;
-    for (i = 0u; i < doc.root->u.obj.count; ++i) {
-        const LnvJsonMember *m = &doc.root->u.obj.members[i];
-        if (!lnv_wds_json_key_eq_(m, "version") && !lnv_wds_json_key_eq_(m, "active") &&
-            !lnv_wds_json_key_eq_(m, "default_center") && !lnv_wds_json_key_eq_(m, "root") &&
-            !lnv_wds_json_key_eq_(m, "floating")) {
-            r = LNV_ERR_INVALID_DATA;
-            goto fail;
-        }
-    }
-
-    v_ver = lnv_json_obj_get(doc.root, "version");
-    if (!lnv_json_get_i64(v_ver, &version) || version != 1) {
+    if (lnv_wds_json_get_integer_(lnv_json_find(top, "version"), &version) != LNV_OK || version != 1u) {
         r = LNV_ERR_INVALID_DATA;
         goto fail;
     }
 
-    v_root = lnv_json_obj_get(doc.root, "root");
-    if (v_root == NULL || (v_root->kind != LNV_JSON_NULL && v_root->kind != LNV_JSON_OBJECT)) {
+    v_root = lnv_json_find(top, "root");
+    if (lnv_json_type(v_root) != LNV_JSON_NULL && lnv_json_type(v_root) != LNV_JSON_OBJECT) {
         r = LNV_ERR_INVALID_DATA;
         goto fail;
     }
 
-    v_active = lnv_json_obj_get(doc.root, "active");
-    if (v_active != NULL && v_active->kind != LNV_JSON_NULL) {
-        r = lnv_wds_json_check_clean_panel_id_(v_active);
+    v = lnv_json_find(top, "active");
+    if (v != NULL && lnv_json_type(v) != LNV_JSON_NULL) {
+        r = lnv_wds_json_get_panel_id_(v, &active_id);
         if (r != LNV_OK) goto fail;
     }
 
-    v_def_center = lnv_json_obj_get(doc.root, "default_center");
-    if (v_def_center != NULL && v_def_center->kind != LNV_JSON_NULL) {
-        r = lnv_wds_json_check_clean_panel_id_(v_def_center);
+    v = lnv_json_find(top, "default_center");
+    if (v != NULL && lnv_json_type(v) != LNV_JSON_NULL) {
+        r = lnv_wds_json_get_panel_id_(v, &center_id);
         if (r != LNV_OK) goto fail;
     }
 
-    v_floating = lnv_json_obj_get(doc.root, "floating");
+    v_floating = lnv_json_find(top, "floating");
     if (v_floating != NULL) {
-        if (v_floating->kind != LNV_JSON_ARRAY) {
+        if (lnv_json_type(v_floating) != LNV_JSON_ARRAY) {
             r = LNV_ERR_INVALID_DATA;
             goto fail;
         }
-        if (v_floating->u.arr.count > LNV_WDS_MAX_FLOATING_JSON_) {
+        if (lnv_json_count(v_floating) > LNV_WDS_MAX_FLOATING_JSON_) {
             r = LNV_ERR_LIMIT_EXCEEDED;
             goto fail;
         }
@@ -3098,7 +3060,7 @@ static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json,
         }
     }
 
-    if (v_root->kind == LNV_JSON_OBJECT) {
+    if (lnv_json_type(v_root) == LNV_JSON_OBJECT) {
         r = lnv_wds_load_node_rec_(&b, v_root, 1u, false, &cand_root, NULL, NULL);
         if (r != LNV_OK) goto fail;
     }
@@ -3109,34 +3071,20 @@ static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json,
      *   floating secondary viewports; multi-panel nested floating containers return UNSUPPORTED
      *   with full atomic rollback (never silently flattened). */
     if (v_floating != NULL) {
-        for (i = 0u; i < v_floating->u.arr.count; ++i) {
-            const LnvJsonVal *fi = v_floating->u.arr.items[i];
-            const LnvJsonVal *f_root = NULL;
+        for (i = 0u; i < lnv_json_count(v_floating); ++i) {
+            const LnvJsonValue *fi = lnv_json_at(v_floating, i);
+            const LnvJsonValue *f_root = lnv_json_find(fi, "root");
             double fx = 0.0, fy = 0.0, fw = 0.0, fh = 0.0;
             int32_t dummy_idx = -1;
             int32_t float_slot = -1;
             uint32_t float_hits = 0u;
-            uint32_t k;
 
-            r = lnv_wds_json_check_obj_(fi, 5u);
+            r = lnv_wds_json_check_obj_(fi, float_keys, LNV_ARRAY_COUNT(float_keys));
             if (r != LNV_OK) goto fail;
-            if (fi->u.obj.count != 5u) {
-                r = LNV_ERR_INVALID_DATA;
-                goto fail;
-            }
-            for (k = 0u; k < fi->u.obj.count; ++k) {
-                const LnvJsonMember *m = &fi->u.obj.members[k];
-                if (!lnv_wds_json_key_eq_(m, "x") && !lnv_wds_json_key_eq_(m, "y") &&
-                    !lnv_wds_json_key_eq_(m, "w") && !lnv_wds_json_key_eq_(m, "h") &&
-                    !lnv_wds_json_key_eq_(m, "root")) {
-                    r = LNV_ERR_INVALID_DATA;
-                    goto fail;
-                }
-            }
-            if (!lnv_json_get_f64(lnv_json_obj_get(fi, "x"), &fx) ||
-                !lnv_json_get_f64(lnv_json_obj_get(fi, "y"), &fy) ||
-                !lnv_json_get_f64(lnv_json_obj_get(fi, "w"), &fw) ||
-                !lnv_json_get_f64(lnv_json_obj_get(fi, "h"), &fh) ||
+            if (lnv_json_get_f64(lnv_json_find(fi, "x"), &fx) != LNV_OK ||
+                lnv_json_get_f64(lnv_json_find(fi, "y"), &fy) != LNV_OK ||
+                lnv_json_get_f64(lnv_json_find(fi, "w"), &fw) != LNV_OK ||
+                lnv_json_get_f64(lnv_json_find(fi, "h"), &fh) != LNV_OK ||
                 !isfinite(fx) || !isfinite(fy) || !isfinite(fw) || !isfinite(fh) ||
                 fabs(fx) > LNV_WDS_FLOAT_POS_MAX_DIP_ || fabs(fy) > LNV_WDS_FLOAT_POS_MAX_DIP_ ||
                 fw <= 0.0 || fh <= 0.0 ||
@@ -3144,8 +3092,7 @@ static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json,
                 r = LNV_ERR_INVALID_DATA;
                 goto fail;
             }
-            f_root = lnv_json_obj_get(fi, "root");
-            if (f_root == NULL || f_root->kind != LNV_JSON_OBJECT) {
+            if (lnv_json_type(f_root) != LNV_JSON_OBJECT) {
                 r = LNV_ERR_INVALID_DATA;
                 goto fail;
             }
@@ -3174,8 +3121,8 @@ static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json,
     /* Restore preserved default_center group if its panel_id was placed in the main tree;
      * otherwise deterministically fall back to the first TABS leaf. */
     cand_default_center = -1;
-    if (v_def_center != NULL && v_def_center->kind == LNV_JSON_STRING) {
-        int32_t dc_slot = lnv_wds_find_panel_(st, v_def_center->u.str.data, v_def_center->u.str.len);
+    if (center_id.len > 0u) {
+        int32_t dc_slot = lnv_wds_find_panel_(st, center_id.ptr, center_id.len);
         if (dc_slot >= 0 && b.panel_placed != NULL && b.panel_placed[dc_slot] &&
             b.panel_group != NULL && b.panel_group[dc_slot] >= 0) {
             cand_default_center = b.panel_group[dc_slot];
@@ -3205,8 +3152,8 @@ static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json,
     }
 
     /* Resolve active panel slot (docked or floating) & ensure docked active tab is selected. */
-    if (v_active != NULL && v_active->kind == LNV_JSON_STRING) {
-        int32_t a_slot = lnv_wds_find_panel_(st, v_active->u.str.data, v_active->u.str.len);
+    if (active_id.len > 0u) {
+        int32_t a_slot = lnv_wds_find_panel_(st, active_id.ptr, active_id.len);
         if (a_slot >= 0) {
             if (b.panel_group != NULL && b.panel_group[a_slot] >= 0) {
                 LnvDockTreeNode_ *ag = &b.nodes[b.panel_group[a_slot]];
@@ -3574,7 +3521,7 @@ static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json,
             }
 
             lnv_wds_builder_destroy_(&b);
-            lnv_json_doc_destroy(&doc);
+            lnv_json_doc_destroy(doc);
 
             need_refocus = lnv_wds_sync_visibility_(ui, st);
             lnv_ui_mark_node_dirty_handle_(ui, dock,
@@ -3615,7 +3562,7 @@ static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json,
 
 fail:
     lnv_wds_builder_destroy_(&b);
-    lnv_json_doc_destroy(&doc);
+    lnv_json_doc_destroy(doc);
     return r;
 }
 

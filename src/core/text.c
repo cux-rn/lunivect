@@ -330,11 +330,6 @@ static uint64_t lnv_text_load_le64_(const unsigned char *p)
            ((uint64_t)p[4] << 32) | ((uint64_t)p[5] << 40) | ((uint64_t)p[6] << 48) | ((uint64_t)p[7] << 56);
 }
 
-static uint64_t lnv_text_rotl64_(uint64_t x, unsigned r)
-{
-    return (x << r) | (x >> (64u - r));
-}
-
 uint64_t lnv_hash_bytes(const void *data, size_t len, uint64_t seed)
 {
     const unsigned char *p = (const unsigned char *)data;
@@ -342,8 +337,9 @@ uint64_t lnv_hash_bytes(const void *data, size_t len, uint64_t seed)
     uint64_t tail = 0;
     size_t i;
     while (len >= 8u) {
-        h ^= lnv_hash_u64(lnv_text_load_le64_(p));
-        h = lnv_text_rotl64_(h, 27) * 0x9E3779B97F4A7C15ull + 0x632BE59BD9B4E019ull;
+        /* The seed has to go through the mixing together with the block. If the blocks are mixed alone, two of them can be
+         * chosen whose difference the next block takes away, whatever the seed is. */
+        h = lnv_hash_u64(h ^ lnv_text_load_le64_(p));
         p += 8;
         len -= 8u;
     }

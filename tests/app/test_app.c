@@ -167,6 +167,16 @@ static void wd_step_(const char *step_name)
     lnv_mutex_unlock(&g_wd_.mu);
 }
 
+/* For a test of many small steps, which a slow machine needs longer for: the time counts from here again. The limit is
+ * for what hangs. */
+static void wd_progress_(void)
+{
+    if (!g_wd_.initialized) return;
+    lnv_mutex_lock(&g_wd_.mu);
+    g_wd_.deadline_ns = lnv_time_now_ns() + g_wd_.limit_ms * LNV_NS_PER_MS;
+    lnv_mutex_unlock(&g_wd_.mu);
+}
+
 static void wd_set_app_(LnvApp *app)
 {
     if (!g_wd_.initialized) return;
@@ -1581,6 +1591,7 @@ static void create_sweep_step_(WinState *ws, LnvApp *app)
     LnvWindow *w = (LnvWindow *)(uintptr_t)1;
     LnvResult r;
     if (s->next >= s->count) return;
+    wd_progress_(); /* 472 windows in all: 10 s, and on a busy machine of the CI more than 30 s */
     r = create_window_failing_after_(app, s->tr, true, s->fail_after[s->next++], &w);
     if (r == LNV_OK) {
         lnv_window_destroy(w); /* the measured count was off by a few allocations */

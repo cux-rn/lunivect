@@ -8,7 +8,6 @@
 #ifndef LNVL_LS_SERVER_H
 #define LNVL_LS_SERVER_H
 
-#include "lnvl_json.h"
 #include "lnvl_lsp_pos.h"
 #include "lnvl_lsp_rpc.h"
 #include "lnvl_sema.h"

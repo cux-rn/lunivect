@@ -871,6 +871,65 @@ static void test_wb_keymap_json_and_scale(void)
     wb_env_destroy_(&env);
 }
 
+/* What is refused and why; nothing of it may change the bindings (T5-PAR-03). */
+static void test_wb_keymap_json_refused(void)
+{
+    static const struct { const char *json; LnvResult result; } cases[] = {
+        {"{\"version\":1.0,\"bindings\":[]}", LNV_ERR_INVALID_DATA},
+        {"{\"version\":\"1\",\"bindings\":[]}", LNV_ERR_INVALID_DATA},
+        {"{\"version\":1}", LNV_ERR_INVALID_DATA},
+        {"{\"version\":1,\"bindings\":{}}", LNV_ERR_INVALID_DATA},
+        {"{\"version\":1,\"bindings\":[],\"x\":0}", LNV_ERR_INVALID_DATA},
+        {"{\"version\":1,\"bindings\":[1]}", LNV_ERR_INVALID_DATA},
+        {"{\"version\":1,\"bindings\":[{\"command\":\"a\"}]}", LNV_ERR_INVALID_DATA},
+        {"{\"version\":1,\"bindings\":[{\"command\":\"a\",\"keys\":\"Ctrl+A\"}]}", LNV_ERR_INVALID_DATA},
+        {"{\"version\":1,\"bindings\":[{\"command\":1,\"keys\":[]}]}", LNV_ERR_INVALID_DATA},
+        {"{\"version\":1,\"bindings\":[{\"command\":\"a\",\"keys\":[\"\"]}]}", LNV_ERR_INVALID_DATA},
+        {"[]", LNV_ERR_INVALID_DATA},
+        {"{\"version\":1,\"bindings\":[],}", LNV_ERR_PARSE},
+        {"{\"version\":1,\"bindings\":[[[[[[[[]]]]]]]]}", LNV_ERR_LIMIT_EXCEEDED},
+        {"{\"version\":1e999,\"bindings\":[]}", LNV_ERR_LIMIT_EXCEEDED},
+        {"{\n  \"version\": 1,\n  \"bindings\" []\n}", LNV_ERR_PARSE},
+    };
+    static const char with_bom[] = "\xEF\xBB\xBF{\"version\":1,\"bindings\":[{\"command\":\"b\",\"keys\":[\"Ctrl+B\"]}]}";
+    WbTestEnv_ env;
+    LnvStrBuf before, after;
+    LnvKeyChord ch;
+    uint32_t i;
+    LNV_CHECK(wb_env_init_(&env, false));
+    lnv_strbuf_init(&before, lnv_context_allocator(env.ctx));
+    lnv_strbuf_init(&after, lnv_context_allocator(env.ctx));
+    memset(&ch, 0, sizeof(ch));
+    ch.first.key = (LnvKey)'y';
+    ch.first.mods = LNV_MOD_CTRL;
+    LNV_CHECK_OK(lnv_ui_keymap_set_user(env.ui, "edit.redo", &ch, 1u));
+    LNV_CHECK_OK(lnv_ui_keymap_save_json(env.ui, &before));
+    for (i = 0u; i <= LNV_ARRAY_COUNT(cases); ++i) {
+        if (i < LNV_ARRAY_COUNT(cases)) {
+            LNV_CHECK_EQ_INT(lnv_ui_keymap_load_json(env.ui, cases[i].json, strlen(cases[i].json)), cases[i].result);
+        } else {   /* one binding too many */
+            LnvStrBuf many;
+            uint32_t k;
+            lnv_strbuf_init(&many, lnv_context_allocator(env.ctx));
+            (void)lnv_strbuf_append_cstr(&many, "{\"version\":1,\"bindings\":[");
+            for (k = 0u; k <= LNV_KEYMAP_MAX_BINDINGS; ++k) {
+                (void)lnv_strbuf_appendf(&many, "%s{\"command\":\"c%u\",\"keys\":[]}", k == 0u ? "" : ",", (unsigned)k);
+            }
+            LNV_CHECK_OK(lnv_strbuf_append_cstr(&many, "]}"));
+            LNV_CHECK_EQ_INT(lnv_ui_keymap_load_json(env.ui, many.data, many.len), LNV_ERR_LIMIT_EXCEEDED);
+            lnv_strbuf_destroy(&many);
+        }
+        lnv_strbuf_clear(&after);
+        LNV_CHECK_OK(lnv_ui_keymap_save_json(env.ui, &after));
+        LNV_CHECK(strcmp(lnv_strbuf_cstr(&before), lnv_strbuf_cstr(&after)) == 0);
+        if (i + 1u == LNV_ARRAY_COUNT(cases)) LNV_CHECK(strstr(lnv_context_last_error(env.ctx), "line 3, column 14") != NULL);
+    }
+    LNV_CHECK_OK(lnv_ui_keymap_load_json(env.ui, with_bom, sizeof(with_bom) - 1u));
+    lnv_strbuf_destroy(&after);
+    lnv_strbuf_destroy(&before);
+    wb_env_destroy_(&env);
+}
+
 /* ---- Round 073 regressions: Blockers #2-#10, Non-blockers #1-#4 & missed mutations ---------- */
 
 static void wb_push_key_rep_(LnvUi *ui, LnvKey key, LnvKeyMods mods, uint32_t scancode,
@@ -2661,6 +2720,7 @@ LNV_TEST_SUITE(ui_workbench_p1) = {
     {"ui.workbench.keymap_chords_scopes_conflicts", test_wb_keymap_chords_scopes_conflicts},
     {"ui.workbench.keymap_two_chord_altgr_ime", test_wb_keymap_two_chord_altgr_ime},
     {"ui.workbench.keymap_json_and_scale", test_wb_keymap_json_and_scale},
+    {"ui.workbench.keymap_json_refused", test_wb_keymap_json_refused},
     {"ui.workbench.r73_ime_abandon", test_wb_r73_ime_abandon},
     {"ui.workbench.r73_icon_pixels", test_wb_r73_icon_pixels},
     {"ui.workbench.r73_keymap_roundtrip_and_nul", test_wb_r73_keymap_roundtrip_and_nul},
