@@ -138,8 +138,9 @@ static float lnv_lay_taken_(const LnvUi *ui, const LnvUiNode_ *n, bool horiz, fl
     if (!lnv_lay_has_percent_(n, horiz) || !isfinite(limit)) return measured;
     if (!lnv_lay_resolve_len_(horiz ? c->width : c->height, base, font_size, scale, &size)) {
         size = measured - margins;
-        /* It was as small as it may be: then it is now, too. */
-        if (size <= lnv_lay_min_len_(horiz ? c->min_width : c->min_height, fmaxf(0.0f, limit - margins), font_size, scale)) size = 0.0f;
+        /* It was as small as it may be: then it is now, too. But only the edges may have moved: with less room it could be
+         * that its content does not get smaller, and there is still the room that it has been measured with. */
+        if (fabsf(room - limit) * scale < 2.0f && size <= lnv_lay_min_len_(horiz ? c->min_width : c->min_height, fmaxf(0.0f, limit - margins), font_size, scale)) size = 0.0f;
     }
     size = lnv_lay_clamp_(fmaxf(0.0f, size), lnv_lay_min_len_(horiz ? c->min_width : c->min_height, base, font_size, scale),
                           lnv_lay_max_len_(horiz ? c->max_width : c->max_height, base, font_size, scale));
@@ -408,11 +409,11 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
     LnvThickness m = n->layout_cache.margin;
     float avail_x, avail_y, avail_w, avail_h, base_w, base_h;
     float min_w, max_w, min_h, max_h, def_w = 0.0f, def_h = 0.0f;
-    bool has_w, has_h;
+    bool has_w, has_h, clean;
     float desired_bw, desired_bh, bw, bh, lx, ly;
     float wx0, wy0, wx1, wy1, sx0, sy0, sx1, sy1;
     LnvThickness inset;
-    LnvRect content_rect;
+    LnvRect bounds, content_rect;
     LnvVec2 self_win_origin;
     const LnvUiClassEntry_ *cls;
     uint8_t ha = n->layout_cache.h_align;
@@ -436,11 +437,9 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
 
     /* Clean-subtree arrange skip (PR #85 review #5): since parent_win_origin is pixel-snapped and
        window_bounds is summed on query, unchanged local slot_rect keeps exact pixel-snapped bounds!
-       Not with a percentage: what that is of can have changed all the same, because of a sibling (KI-2090). */
-    if (n->layout.has_arranged && (n->dirty & LNV_UI_DIRTY_ARRANGE) == 0u &&
-        lnv_lay_rect_eq_(slot_rect, n->layout.last_slot) && !lnv_lay_has_percent_(n, true) && !lnv_lay_has_percent_(n, false)) {
-        return;
-    }
+       What a percentage is of can have changed all the same, because of a sibling (KI-2090): then look at the result. */
+    clean = n->layout.has_arranged && (n->dirty & LNV_UI_DIRTY_ARRANGE) == 0u && lnv_lay_rect_eq_(slot_rect, n->layout.last_slot);
+    if (clean && !lnv_lay_has_percent_(n, true) && !lnv_lay_has_percent_(n, false)) return;
 
     if (center_w) ha = 2u;
     if (center_h) va = 2u;
@@ -507,7 +506,9 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
     if (sx1 < sx0) sx1 = sx0;
     if (sy1 < sy0) sy1 = sy0;
 
-    n->layout.bounds = lnv_rect(sx0 - parent_win_origin.x, sy0 - parent_win_origin.y, sx1 - sx0, sy1 - sy0);
+    bounds = lnv_rect(sx0 - parent_win_origin.x, sy0 - parent_win_origin.y, sx1 - sx0, sy1 - sy0);
+    if (clean && lnv_lay_rect_eq_(bounds, n->layout.bounds)) return;
+    n->layout.bounds = bounds;
     n->layout.last_slot = slot_rect;
     n->layout.has_arranged = 1u;
     n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_ARRANGE);
@@ -899,6 +900,9 @@ static void lnv_lay_flex_arrange_(const LnvWidgetSelf *self, LnvRect content_rec
         it->m = cn->layout.measured;
         if (it->percent && horiz) it->m.size.x = lnv_lay_taken_(ui, cn, true, avail_main);
         else if (it->percent) it->m.size.y = lnv_lay_taken_(ui, cn, false, avail_main);
+        /* Across, too: aligned by what it takes now (KI-2090). */
+        if (horiz && lnv_lay_has_percent_(cn, false)) it->m.size.y = fminf(lnv_lay_taken_(ui, cn, false, avail_cross), avail_cross);
+        if (!horiz && lnv_lay_has_percent_(cn, true)) it->m.size.x = fminf(lnv_lay_taken_(ui, cn, true, avail_cross), avail_cross);
     }
 
     if (!wrap) {
