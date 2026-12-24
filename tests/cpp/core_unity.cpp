@@ -9,6 +9,8 @@
 #include "../../src/core/memory.c"
 #include "../../src/core/containers.c"
 #include "../../src/core/text.c"
+#include "../../src/core/text_natural.c"
+#include "../../src/core/file_path.c"
 #include "../../src/core/json_read.c"
 #include "../../src/core/json_write.c"
 #include "../../src/core/math.c"

@@ -1,0 +1,3 @@
+\\server\share\a
+//Server/share/b/../..
+//server//share/a

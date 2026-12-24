@@ -7,6 +7,8 @@ set(LNV_CORE_SOURCES
     memory.c
     containers.c
     text.c
+    text_natural.c
+    file_path.c
     math.c
     shape_params.c
     color_ops.c

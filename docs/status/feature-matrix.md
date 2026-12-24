@@ -34,6 +34,7 @@
 | Core | 单调时钟、`LnvClockMap`（稳健拟合、预热、限速修正） | done (CI) | 1 |
 | Core | 路径规范化、原生/目录文件系统、`lnv_fs_read_all` | done (CI) | 1 |
 | Core | JSON（`lunivect/core/json.h`，`T5-PAR-03`，RFC-0039 §3）：读成只读的树（一次分配、每个值 16 字节、不递归、出错给行列）、流式写到缓冲或回调；设置存储、快捷键表、停靠布局、`lnvl-ls` 都用它；`fuzz_json_read`、`fuzz_json_write` | implemented（Windows x64、Linux x64、Android arm64 真机；untested on macOS、iOS；32 位未测） | 5 |
+| Core | 本地路径的字符串计算 `lnv_file_path_*`（`lunivect/core/file_path.h`，`T5-PAR-01`，RFC-0039 §5）：各部分、拼接、化简、相对路径；Windows 的盘符、UNC、`\\?\` 前缀，拒绝设备路径、`C:a` 和名字里的 `:`；自然数字排序 `lnv_str_cmp_natural`；`fuzz_file_path`（两种规则） | implemented（Windows x64、Linux x64、Android arm64 真机；untested on macOS、iOS） | 5 |
 | Core | 文件内存映射与 `LnvFileView` | done (CI) | 1 |
 | Core | `res://` 目录文件系统大小写严格（Windows 最终路径比对、macOS APFS 逐级 `fdopendir`/`readdir` 目录项比对、Linux 原生区分大小写） | done (CI)（Windows NTFS、Linux、macOS APFS `fs.dir_exact_names` 与冷缓存 `hdiutil` 镜像挂载测试 `fs.dir_exact_names_apfs_cold_cache` 均严格拒绝单层及嵌套子目录大小写不匹配） | 1 / 4S |
 | Core | `LnvContext`（注入、线程归属、每线程错误、泄漏报告、描述结构按 `size` 演进、任务执行器、`lnv_context_next_id` 每上下文原子递增编号） | done（PR #1、#2、#67，CI） | 1 / 2 |

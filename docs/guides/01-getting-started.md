@@ -138,4 +138,34 @@ lnv_strbuf_destroy(&text);
 
 要改一个现有的文件：读进来，一边遍历一边写，不变的部分用 `lnv_json_write_value` 整块抄过去。
 
+## 1.7 文件路径与自然排序
+
+`lunivect/core/file_path.h` 取出路径的各部分、拼接、化成统一的写法、求相对路径。它只处理文字，不碰磁盘，规则是当前系统的：Windows 上认 `/`、`\`、盘符和 UNC，别的系统只认 `/`。结果一律用 `/`；显示给用户之前用 `lnv_file_path_to_native`。
+
+播放列表里存相对路径，整个文件夹搬走以后仍然能用：
+
+```c
+const LnvStr list = lnv_str_from_cstr("/music/lists/recent.m3u");
+const LnvStr song = lnv_str_from_cstr("/music/album/track 2.flac");
+const LnvStr folder = lnv_file_path_parent(list);
+LnvStrBuf entry, path;
+lnv_strbuf_init(&entry, NULL);
+lnv_strbuf_init(&path, NULL);
+if (lnv_file_path_relative(folder, song, &entry) == LNV_OK) {   /* LNV_ERR_NOT_FOUND: on another drive, keep the whole path */
+    puts(lnv_strbuf_cstr(&entry));                              /* "../album/track 2.flac" */
+
+    /* and back: the folder of the list, the entry, one spelling */
+    if (lnv_strbuf_append(&path, folder) == LNV_OK && lnv_file_path_append(&path, lnv_strbuf_view(&entry)) == LNV_OK &&
+        lnv_file_path_normalize(lnv_strbuf_view(&path), &entry) == LNV_OK) {
+        puts(lnv_strbuf_cstr(&entry));                          /* "/music/album/track 2.flac" */
+    }
+}
+lnv_strbuf_destroy(&path);
+lnv_strbuf_destroy(&entry);
+```
+
+`lnv_file_path_append` 不接受绝对路径，在 Windows 上也不接受带 `:` 的名字（`C:x`、`a.txt:流`），所以拼接不会悄悄指到别处。它允许 `..`，所以来自文件或网络的名字要先检查：不该有 `..` 的用 `lnv_path_normalize`（它拒绝越界的路径）；像上面的播放列表这样本来就可以有 `..` 的，拼接、化简之后看结果是否还在允许的文件夹里（比较时文件夹后面要有 `/`，`/music2` 不在 `/music` 里），并且只打开化简出来的路径。
+
+给人看的名字用 `lnv_str_cmp_natural` 排序，数字按大小比，`track 2` 在 `track 10` 前面。其余按码位，中文不是按拼音。
+
 下一步：[2. Render2D 与 Text 绘制](02-render2d-and-text.md)。

@@ -14,6 +14,7 @@
 #include "lunivect/core/containers.h"
 #include "lunivect/core/text.h"
 #include "lunivect/core/json.h"
+#include "lunivect/core/file_path.h"
 #include "lunivect/core/math.h"
 #include "lunivect/core/shape_params.h"
 #include "lunivect/core/color_ops.h"

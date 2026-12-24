@@ -24,6 +24,7 @@ LNV_DECLARE_SUITE(settings)
 LNV_DECLARE_SUITE(fx01)
 LNV_DECLARE_SUITE(path_ops)
 LNV_DECLARE_SUITE(json)
+LNV_DECLARE_SUITE(file_path)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(base),    LNV_SUITE_REF(alloc), LNV_SUITE_REF(memory), LNV_SUITE_REF(containers),
@@ -31,6 +32,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(fs),      LNV_SUITE_REF(pak),   LNV_SUITE_REF(context), LNV_SUITE_REF(job),
     LNV_SUITE_REF(logring), LNV_SUITE_REF(diag), LNV_SUITE_REF(undo), LNV_SUITE_REF(settings), LNV_SUITE_REF(fx01), LNV_SUITE_REF(path_ops),
     LNV_SUITE_REF(json),
+    LNV_SUITE_REF(file_path),
 };
 
 int main(int argc, char **argv)
