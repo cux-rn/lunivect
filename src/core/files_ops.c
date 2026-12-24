@@ -204,41 +204,91 @@ LnvResult lnv_fs_disk_space(const char *path, uint64_t *out_available, uint64_t 
 
 /* ==== Renaming and deleting, POSIX =================================================== */
 
+/* What has this name itself. The answer can be old at once, so nothing that others own may depend on it. errno, or 0. */
+static int files_look_(const char *path, struct stat *out) { return lstat(path, out) == 0 ? 0 : errno; }
+
+static bool files_is_same_(const struct stat *a, const struct stat *b) { return a->st_dev == b->st_dev && a->st_ino == b->st_ino; }
+
+/*
+ * Deletes this name if it still belongs to `file`. Between a look and unlink() another program could save something new there,
+ * which would be gone then. So the name is changed first, to one that nobody else uses, and what has that can be looked at in
+ * peace. Anything else gets its name back; and so does, unless `last_too`, the last name of a file with something in it.
+ * errno, or 0.
+ */
+static int files_unlink_if_(const char *path, const struct stat *file, bool last_too)
+{
+    char temp[LNV_OS_TEMP_CHARS_];
+    struct stat st;
+    int error;
+    lnv_os_temp_name_(temp, path);
+    if (rename(path, temp) != 0) return errno;
+    error = files_look_(temp, &st);
+    if (error == 0 && files_is_same_(&st, file) && (last_too || st.st_nlink > 1 || st.st_size == 0)) {
+        if (unlink(temp) == 0) return 0;
+        error = errno;
+    }
+    /* If something even newer has the name by now, both stay. */
+    if (linkat(AT_FDCWD, temp, AT_FDCWD, path, 0) == 0) (void)unlink(temp);
+    else if (errno != EEXIST) (void)rename(temp, path);
+    return error;
+}
+
 /* For a kernel or a file system without a rename that never replaces. */
 static int files_rename_by_steps_(const char *from, const char *to)
 {
-    struct stat a;
-    int error;
-    bool made;
-    if (lstat(from, &a) != 0) return errno;
-    if (!S_ISDIR(a.st_mode)) {
+    struct stat file;
+    bool folder, made;
+    int error = files_look_(from, &file);
+    if (error != 0) return error;
+    folder = S_ISDIR(file.st_mode);
+    if (!folder) {
         if (linkat(AT_FDCWD, from, AT_FDCWD, to, 0) == 0) {
-            if (unlink(from) == 0) return 0;
-            error = errno;
-            (void)unlink(to);
+            error = files_unlink_if_(from, &file, true);
+            if (error != 0) (void)files_unlink_if_(to, &file, false);
             return error;
         }
         if (errno == EEXIST) return EEXIST;
     }
-    /* A folder, or a file system without links: something empty of the same kind takes the name, and rename() replaces that. */
-    if (S_ISDIR(a.st_mode)) {
+    /* A folder, or a file system without links: something empty of the same kind takes the name, and rename() replaces that.
+     * It does not replace a folder with something in it, nor one kind with the other. */
+    if (folder) {
         made = mkdir(to, 0700) == 0;
     } else {
         const int fd = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         made = fd >= 0;
-        if (made) (void)close(fd);
+        if (made) {
+            (void)fstat(fd, &file);
+            (void)close(fd);
+        }
     }
     if (!made) return errno;
     if (rename(from, to) == 0) return 0;
     error = errno;
-    if (S_ISDIR(a.st_mode)) (void)rmdir(to);
-    else (void)unlink(to);
+    if (folder) (void)rmdir(to);
+    else (void)files_unlink_if_(to, &file, false);
     return error;
+}
+
+/* Are these one name of one file, perhaps in other letters where those do not matter? (Two links to a file are two names.)
+ * Then `out` is the name of `from` in the folder of `to`, by the path of `to`. */
+static bool files_is_one_name_(const char *from, const char *to, char *out)
+{
+    const char *name = strrchr(from, '/'), *last = strrchr(to, '/');
+    const size_t folder = last != NULL ? (size_t)(last + 1 - to) : 0u;
+    struct stat a, b, c;
+    size_t len;
+    name = name != NULL ? name + 1 : from;
+    len = strlen(name);
+    if (folder + len >= LNV_OS_PATH_CHARS_) return false;
+    memcpy(out, to, folder);
+    memcpy(out + folder, name, len + 1u);
+    return files_look_(from, &a) == 0 && files_look_(to, &b) == 0 && files_look_(out, &c) == 0 && files_is_same_(&a, &b) && files_is_same_(&b, &c) &&
+           (S_ISDIR(b.st_mode) || b.st_nlink <= 1);
 }
 
 int lnv_os_rename_new_(const char *from, const char *to)
 {
-    struct stat a, b;
+    char old[LNV_OS_PATH_CHARS_];
     int error = ENOSYS;
 #if defined(LNV_PLATFORM_APPLE)
     if (renamex_np(from, to, RENAME_EXCL) == 0) return 0;
@@ -249,10 +299,10 @@ int lnv_os_rename_new_(const char *from, const char *to)
 #endif
     /* EINVAL also means a folder that would go into itself. Then rename() says so again. */
     if (error == ENOSYS || error == EINVAL || error == ENOTSUP) error = files_rename_by_steps_(from, to);
-    if (error != EEXIST || lstat(from, &a) != 0 || lstat(to, &b) != 0 || a.st_dev != b.st_dev || a.st_ino != b.st_ino ||
-        (!S_ISDIR(a.st_mode) && a.st_nlink > 1)) return error;
-    /* The same name, perhaps in other letters where those do not matter. (Two links to one file are two names.) */
-    return rename(from, to) == 0 ? 0 : errno;
+    if (error != EEXIST || !files_is_one_name_(from, to, old)) return error;
+    /* Both are names in one folder where they mean the same. So whatever others put there meanwhile, and wherever a link in
+     * `from` leads by now: nothing is replaced. */
+    return rename(old, to) == 0 ? 0 : errno;
 }
 
 LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags)
@@ -265,10 +315,10 @@ LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags)
     r = lnv_os_path_(from, a);
     if (r == LNV_OK) r = lnv_os_new_path_(to, b);
     if (r != LNV_OK) return r;
-    if (flags == 0u) error = lnv_os_rename_new_(a, b);
-    else if (lstat(a, &st) != 0) error = errno;
-    else if (S_ISDIR(st.st_mode)) error = lnv_os_rename_new_(a, b);     /* rename() would replace a folder that is empty */
-    else error = rename(a, b) == 0 ? 0 : errno;
+    /* rename() would replace a folder that is empty with another one. That is all that can happen if a folder takes the place of
+     * the file after this: neither replaces the other, and no folder replaces one with something in it. */
+    error = flags != 0u ? files_look_(a, &st) : 0;
+    if (error == 0) error = flags == 0u || S_ISDIR(st.st_mode) ? lnv_os_rename_new_(a, b) : rename(a, b) == 0 ? 0 : errno;
     if (error == 0) return LNV_OK;
     /* The second is for the folder that the file is in. */
     return error == EISDIR || error == ENOTEMPTY ? LNV_ERR_ALREADY_EXISTS : lnv_os_result_((uint32_t)error);

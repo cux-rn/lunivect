@@ -25,6 +25,7 @@
 #  define lnv_os_rename_open_ faulty_os_rename_open_
 #  define lnv_os_rename_new_ faulty_os_rename_new_
 #  define lnv_os_resolve_ faulty_os_resolve_
+#  define lnv_os_temp_name_ faulty_os_temp_name_
 #  define lnv_file_save_begin_ faulty_file_save_begin_
 #  define lnv_file_save_end_ faulty_file_save_end_
 #endif
@@ -51,6 +52,7 @@ typedef struct FilesFaults {
     bool no_types;          /* POSIX: readdir does not know the types */
     bool old_ways;          /* Windows: no FileRenameInfoEx, no FileDispositionInfoEx; Linux: no renameat2 */
     bool no_links;          /* POSIX: the file system has no hard links */
+    bool one_link;          /* POSIX: lstat says that every file has one name */
     bool short_writes;      /* at most three bytes at once */
     bool other_owner;       /* POSIX: fstat says that a file belongs to somebody else and to another group */
     long owner, group;      /* POSIX: what fchown was asked for last */

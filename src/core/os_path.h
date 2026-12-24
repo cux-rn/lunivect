@@ -53,13 +53,18 @@ uint32_t lnv_os_rename_open_(void *file, const wchar_t *to, bool replace);
 int lnv_os_rename_new_(const char *from, const char *to);
 #endif
 
+/* A name next to `target` that nobody else uses, in `out` (LNV_OS_TEMP_CHARS_ units): "<target>.tmp.<process>.<number>". The
+ * name in front is shortened if that would be too long for a name. (files_save.c) */
+#define LNV_OS_TEMP_CHARS_ (LNV_OS_PATH_CHARS_ + 40u)
+void lnv_os_temp_name_(LnvOsChar_ *out, const LnvOsChar_ *target);
+
 /*
  * Saving in two steps (files_save.c). The first writes a new file next to `target` and flushes it; `mode` are its
  * permissions if it does not replace a file (not used on Windows). Nothing is left after a failure, and then the second step
  * is not needed. The second gives the file its name, or deletes it if that fails or if `target` is NULL.
  */
 typedef struct LnvFileSave_ {
-    LnvOsChar_ temp[LNV_OS_PATH_CHARS_ + 40u];
+    LnvOsChar_ temp[LNV_OS_TEMP_CHARS_];
 #if defined(LNV_PLATFORM_WINDOWS)
     void *file;
 #endif
