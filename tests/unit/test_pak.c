@@ -3,12 +3,25 @@
  * and builder unit tests (RFC-0020 §7, specs/lnvpak-format.md).
  * SPDX-License-Identifier: MIT
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
 #include "lnv_test.h"
 #include "lunivect/core.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#else
+#  include <signal.h>
+#  include <sys/resource.h>
+#endif
 
 /* ==== Helpers ============================================================================ */
 
@@ -751,7 +764,89 @@ static void test_pak_open_desc_forward_size(void)
     destroy_tracked_ctx_(ctx, &tr);
 }
 
+/* ==== Writing fails in the middle ======================================================== */
+
+#define PK_LARGE_ 262144u
+
+#if defined(_WIN32)
+/* The large block gets pages of its own, which can be taken away: then the system cannot write what is in it. In debug builds
+ * the context puts a few bytes of its own in front. */
+static void *pk_alloc_(void *user, size_t size, size_t align)
+{
+    void **large = (void **)user;
+    if (size < PK_LARGE_ || *large != NULL) return lnv_alloc(lnv_default_allocator(), size, align);
+    *large = VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    return *large;
+}
+
+static void *pk_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    LNV_UNUSED(user);
+    return lnv_realloc(lnv_default_allocator(), ptr, old_size, new_size, align);       /* never of the large one */
+}
+
+static void pk_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    void **large = (void **)user;
+    if (ptr == NULL || ptr != *large) {
+        lnv_free(lnv_default_allocator(), ptr, size, align);
+        return;
+    }
+    (void)VirtualFree(ptr, 0u, MEM_RELEASE);
+    *large = NULL;
+}
+#endif
+
+/* Nothing is left of an archive that could not be written completely. And "" is no path. */
+static void test_pak_write_file_fails(void)
+{
+    static const char path[] = "lnv_test_fails.lnvpak";
+    static uint8_t data[PK_LARGE_];
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPakBuilder *b = NULL;
+    FILE *fp;
+#if defined(_WIN32)
+    LnvAllocator alloc = lnv_allocator_init();
+    void *large = NULL;
+    DWORD before = 0u;
+    alloc.alloc = pk_alloc_;
+    alloc.realloc = pk_realloc_;
+    alloc.free = pk_free_;
+    alloc.user = &large;
+    cd.allocator = &alloc;
+#else
+    struct rlimit old, small;
+    void (*prev)(int);
+#endif
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_CHECK_OK(lnv_pak_builder_create(ctx, &b));
+    LNV_CHECK_OK(lnv_pak_builder_add_bytes(b, "large", 0u, data, sizeof(data)));
+    LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, ""), LNV_ERR_INVALID_ARGUMENT);
+#if defined(_WIN32)
+    LNV_REQUIRE(large != NULL && VirtualProtect((char *)large + PK_LARGE_ / 2u, PK_LARGE_ / 2u, PAGE_NOACCESS, &before));
+    LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, path), LNV_ERR_IO);
+    LNV_CHECK(VirtualProtect((char *)large + PK_LARGE_ / 2u, PK_LARGE_ / 2u, before, &before));
+#else
+    prev = signal(SIGXFSZ, SIG_IGN);
+    LNV_REQUIRE(getrlimit(RLIMIT_FSIZE, &old) == 0);
+    small = old;
+    small.rlim_cur = 1000u;
+    LNV_CHECK(setrlimit(RLIMIT_FSIZE, &small) == 0);
+    LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, path), LNV_ERR_IO);
+    LNV_CHECK(setrlimit(RLIMIT_FSIZE, &old) == 0);
+    (void)signal(SIGXFSZ, prev);
+#endif
+    fp = fopen(path, "rb");
+    LNV_CHECK(fp == NULL);
+    if (fp != NULL) (void)fclose(fp);
+    (void)remove(path);
+    lnv_pak_builder_destroy(b);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(pak) = {
+    {"pak.write_file_fails", test_pak_write_file_fails},
     {"pak.empty_archive", test_pak_empty_archive},
     {"pak.builder_and_roundtrip", test_pak_builder_and_roundtrip},
     {"pak.builder_rejects_bad_paths_and_case_collision", test_pak_builder_rejects_bad_paths_and_case_collision},

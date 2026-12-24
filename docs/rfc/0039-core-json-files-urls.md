@@ -541,7 +541,8 @@ static LnvResult scan(LnvStrBuf *path, LnvFsFlags flags, uint32_t depth)
 
 ```c
 /**
- * Create a folder.
+ * Create a folder. LNV_FS_PARENTS also makes those above that are missing; they stay if a later one cannot be made.
+ * "a/b/../c" then makes "a/b" too, except on Windows, where "b/.." is taken out of the text first.
  * @thread any-thread (blocks)
  * @param flags LNV_FS_PARENTS, LNV_FS_PRIVATE.
  * @return LNV_OK, LNV_ERR_ALREADY_EXISTS (without LNV_FS_PARENTS; with it, if something that is not a folder is in the
@@ -556,12 +557,14 @@ LNV_API LnvResult lnv_fs_make_dir(const char *path, LnvFsFlags flags);
  * Rename or move a file, a folder with everything in it, or a link (not what it leads to). One step: nobody sees half of it.
  * Works within one volume. Between volumes it returns LNV_ERR_UNSUPPORTED and does nothing: copy, then delete.
  * Changing only upper and lower case works. Windows: a folder cannot be renamed while a file in it is open
- * (LNV_ERR_ACCESS_DENIED).
+ * (LNV_ERR_ACCESS_DENIED). If `from` and `to` are two names of one file (hard links), it can return LNV_OK and leave both.
  * @thread any-thread (blocks)
- * @param flags LNV_FS_REPLACE: replace an existing file. A folder is never replaced.
- * @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_ALREADY_EXISTS, LNV_ERR_UNSUPPORTED, LNV_ERR_BUSY (in use by another
- *         program; Windows), LNV_ERR_ACCESS_DENIED, LNV_ERR_NO_SPACE, LNV_ERR_INVALID_ARGUMENT (also: a folder into
- *         itself), LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
+ * @param flags LNV_FS_REPLACE: replace an existing file or link (the link itself, not what it leads to). A folder is never
+ *              replaced, and never replaces anything; a link to a folder is a link.
+ * @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_ALREADY_EXISTS, LNV_ERR_UNSUPPORTED, LNV_ERR_BUSY (Windows: in use by
+ *         another program; elsewhere: a volume is mounted there, or the path ends with "." or ".."), LNV_ERR_ACCESS_DENIED,
+ *         LNV_ERR_NO_SPACE, LNV_ERR_INVALID_ARGUMENT (also: a folder into itself; Windows says LNV_ERR_ACCESS_DENIED if that
+ *         is further down than directly in it), LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
  * @ownership Borrows both paths.
  * @stability experimental
  */
@@ -571,9 +574,9 @@ LNV_API LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags fla
  * Delete a file, a link (not what it leads to) or an empty folder. It does not go to the trash: for something the user
  * deletes, use lnv_move_to_trash.
  * @thread any-thread (blocks)
- * @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION (the folder is not empty), LNV_ERR_BUSY (Windows),
- *         LNV_ERR_ACCESS_DENIED (Windows: also a read-only file), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED,
- *         LNV_ERR_IO.
+ * @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION (the folder is not empty), LNV_ERR_BUSY (Windows: in use by
+ *         another program; elsewhere: a volume is mounted there), LNV_ERR_ACCESS_DENIED (Windows: also a read-only file),
+ *         LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
  * @ownership Borrows `path`.
  * @stability experimental
  */
@@ -587,15 +590,38 @@ LNV_API LnvResult lnv_fs_remove(const char *path);
 | 文件信息 | `CreateFileW`（只要属性权限，不进入重解析点）+ `GetFileInformationByHandleEx` | `lstat`、`stat` | 同左，加 `st_flags` 的隐藏位 |
 | 列目录 | `GetFileInformationByHandleEx`（`FileIdExtdDirectoryInfo`） | `open(O_DIRECTORY)`、`fdopendir`、`readdir`、`fstatat` | 同左 |
 | 新建文件夹 | `CreateDirectoryW` | `mkdir` | `mkdir` |
-| 改名，不覆盖 | `MoveFileExW`，标志 0（实测：已存在时错误 183，跨卷错误 17） | `renameat2(RENAME_NOREPLACE)`；文件系统不支持（[`EINVAL`](https://man7.org/linux/man-pages/man2/rename.2.html)）时，文件用 `link` + `unlink`，文件夹先查再 `rename` | [`renamex_np(RENAME_EXCL)`](https://keith.github.io/xcode-man-pages/rename.2.html)；`ENOTSUP` 时同 Linux |
-| 改名，覆盖 | `FileRenameInfoEx`，POSIX 语义；不支持时 `MoveFileExW` | `rename` | `rename` |
+| 改名，不覆盖 | `MoveFileExW`，标志 0（实测：已存在时错误 183，跨卷错误 17） | `renameat2(RENAME_NOREPLACE)`；文件系统不支持（[`EINVAL`](https://man7.org/linux/man-pages/man2/rename.2.html)）时，文件用 `link` 再删旧名；文件夹，或者没有硬链接的文件系统，先用一个空的占住名字，再 `rename` 盖掉它 | [`renamex_np(RENAME_EXCL)`](https://keith.github.io/xcode-man-pages/rename.2.html)；`ENOTSUP` 时同 Linux |
+| 改名，覆盖 | `FileRenameInfoEx`，POSIX 语义；不支持时 `FileRenameInfo` | `rename` | `rename` |
 | 删除 | `FileDispositionInfoEx`，POSIX 语义；不支持时 `FileDispositionInfo` | `unlink`、`rmdir` | 同左 |
 
 - “文件夹从不被盖掉”要自己保证：`rename` 和 `FileRenameInfoEx` 都会用一个文件夹盖掉另一个**空**文件夹（两边都实测）。所以源是文件夹时一律走“不覆盖”的那一行。Windows 上用文件去盖文件夹返回错误 5，换成 `LNV_ERR_ALREADY_EXISTS` 要再看一眼目标的种类，只影响错误码。
-- 覆盖不用 `MoveFileExW`：目标正被别的程序打开时，即使对方允许删除也会失败（实测错误 5），`FileRenameInfoEx` 可以（实测）。设置存储现在靠重试 16 次绕过，改用同一个函数后重试只留给真正不让删的情况。
-- 唯一有空隙的是不支持 `RENAME_NOREPLACE` 的文件系统上给文件夹改名：检查之后刚好有人建了同名的**空**文件夹，它会被盖掉（实测 `rename` 盖空文件夹成功，盖有内容的报 `ENOTEMPTY`）。不会丢内容。
-- Android 的 `renameat2` 要 API 30（NDK 头文件），最低支持 26。按系统的 API 级别决定用不用，不够就走上面的后备；不直接发系统调用去试，因为旧系统的 seccomp 可能会结束进程（没有核实）。
-- 只改大小写：Windows 实测可以。macOS 的 `RENAME_EXCL` 在不分大小写的卷上是否报“已存在”没有核实；若是，先比较文件标识，相同就改用 `rename`。
+- 覆盖不用 `MoveFileExW`：目标正被别的程序打开时，即使对方允许删除也会失败（实测错误 5），`FileRenameInfoEx` 可以（实测）。设置存储原来靠重试 16 次绕过（`KI-2052`），改用同一个函数后重试只留给真正不让删的情况。
+- 后备的做法也不会盖掉或删掉别人的东西：占住名字用的是 `mkdir` 和 `open(O_EXCL)`，已经有人用了就失败，所以检查和改名之间没有空隙（2026-12-24 实现时改的；原来的设计是先查再改，有空隙）。代价是别人可能有一瞬间看到一个空的文件或文件夹；正好在这时断电，它会留下来，原来的文件还在原处。
+- 后备里要删一个名字（建好链接之后的旧名，或者撤销时的新名）时，不直接 `unlink`：看过它是哪个文件之后，别的程序可能刚好把新版本存到这个名字上，删掉的就是它。做法（2026-12-25 改了两次，第一版会丢文件）：
+  1. 先用 `open(O_EXCL)` 建一个空文件占住临时名 `<名字>.tmp.<进程号>.<序号>`，已经有了就换下一个序号。不占的话，`rename` 会盖掉崩溃留下的同名文件，也会盖掉另一个容器里正在写的临时文件：容器里的进程号常常都是 1。在 WSL 的 9p 上实测，两个 1 号进程一个保存、一个改名，旧代码 394 次保存丢了 390 次，现在 385 次一次没丢。
+  2. 把要删的名字改成这个临时名，再看它是不是原来那个文件。不是就放回去；是，但它没有别的名字了，也放回去。有的文件系统不数链接的个数，所以除了看个数，还看另一个名字是不是同一个文件。
+- 建链接之后认的是 `to` 现在是哪个文件，不是建链接之前看到的 `from`：别人在这之间存了两次 `from` 时，文件系统会把旧的编号给新的文件；而 `to` 还在，它的编号就不会给别人。
+- 剩下的空隙，都只在没有“不覆盖的改名”的文件系统上，也没有办法补上：
+  - 又没有硬链接时（或者路径长到放不下临时名，离上限不到 40 个字节）：占住 `to` 和改名之间，别人存到 `to` 的，或者打开这个空文件往里写的，会被盖掉。
+  - 又没有硬链接时，把别人的文件放回原名也要先占住再改名，这中间别人再存一次，同样会被盖掉。要别人动两次。
+  - 进程在中途被结束：别人的内容都还在，但可能只在临时名下，没有人会清理，也没有人会告诉用户。空的占位文件或文件夹也会留下。
+  - 不是丢内容，但会看到：放回去之前的一瞬间，那个名字不在；路径太长放不下临时名、改名又失败时，空的占位文件会留下。
+
+  有硬链接时没有找到会丢内容的情况，数不数链接个数都一样：用例 `files_ops.rename_others` 让别人在每一次系统调用之前动一次、再叠加后面某一步失败，`files_ops.rename_others_twice` 让别人在任意两次系统调用之前各动一次（8 种动作两两组合），谁写的内容都必须还在。
+- Android 的 `renameat2` 在 NDK 里要 API 30，所以直接发系统调用。不会被 seccomp 拦下：从 Android 8.0（我们支持的最低版本）起它就在[允许的名单](https://android.googlesource.com/platform/bionic/+/refs/tags/android-8.0.0_r1/libc/SECCOMP_WHITELIST.TXT)里。内核或文件系统不认识时走后备。
+- 只改大小写：Windows 实测可以。别的系统在“不覆盖”报“已存在”时比较两边的文件标识，是同一个文件而且只有一个名字，就改用 `rename`。`rename` 的两个名字都放在 `to` 的那个文件夹里、用同一段路径：`from` 的路径中间如果有链接正好被换掉，也不会从别处拿来一个文件盖上去。macOS 的 `RENAME_EXCL` 在这种情况下是否报“已存在”没有核实，报不报都能处理。
+
+实现时量到的（Windows 11 26300；Linux 6.18），都照文档返回：
+
+| 情况 | Windows | Linux |
+|---|---|---|
+| 文件夹移进它自己 | 87。`to` 的上一级是个文件时也是 87，所以再看一眼上一级，是文件就换成 `NOT_FOUND`。移进更深的地方（`a` → `a/y/z`）是 5 | 都是 `EINVAL`。文件系统不支持不覆盖的改名也报它，所以后备再试一次 |
+| 把文件移到它所在的文件夹上（`d/a` → `d`） | 5，换成 `ALREADY_EXISTS` | `ENOTEMPTY`，换成 `ALREADY_EXISTS` |
+| 两个名字是同一个文件（硬链接） | 成功，两个名字都还在 | 不覆盖时 `EEXIST`；覆盖时成功，两个名字都还在 |
+| 把指向文件夹的链接或联接改名到已有的文件、链接上，允许覆盖 | 系统把它当文件夹，所以要看它的重解析标签是不是名字代理。新的方式都能换掉，它指向的东西不动；旧的方式换得掉文件，换不掉另一个指向文件夹的链接，这时两边都不变 | 链接都能换掉 |
+| 用文件覆盖目录联接 | 新的方式换掉联接本身；旧的方式报 5，得到 `ALREADY_EXISTS` | 链接都能换掉 |
+| 在根目录、已有的只读位置新建文件夹 | 报 5 而不是 183。路径已经存在就换成 `ALREADY_EXISTS` | `EEXIST` 优先 |
+| 删除文件夹 | — | `unlink` 报 `EISDIR`（Linux）或 `EPERM`（POSIX），再用 `rmdir` |
 
 ### 4.6 保存与复制
 
@@ -605,13 +631,19 @@ LNV_API LnvResult lnv_fs_remove(const char *path);
 /**
  * Save a whole file. The data goes to a temporary file in the same folder, is flushed to the disk, and then takes the
  * place of `path` in one step: after a crash or a power cut there is either the old file or the new one.
- * Keeps the permissions of the replaced file on POSIX. On Windows the new file gets the permissions of the folder.
+ * The new file keeps the permissions of the one it replaces, on Linux and Android with its POSIX access list (not on macOS),
+ * and its owner and group if this user may give files to them. What cannot be kept is left out, so that nobody else may do
+ * more than before. On Windows the new file gets the permissions of the folder.
  * @thread any-thread (blocks)
+ * @param data  May be NULL if `size` is 0.
  * @param flags LNV_FS_REPLACE: replace an existing file. LNV_FS_FOLLOW_LINKS: if `path` is a link, save to the file it
  *              leads to and keep the link; without it the link itself is replaced. Pass both for documents of the user.
- *              LNV_FS_PRIVATE: for passwords, tokens and the like; a replaced file keeps its permissions.
- * @return LNV_OK, LNV_ERR_ALREADY_EXISTS, LNV_ERR_NOT_FOUND (the folder is missing), LNV_ERR_NO_SPACE,
- *         LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (Windows), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
+ *              LNV_FS_PRIVATE: for passwords, tokens and the like. Only for a new file, and not on Windows: what
+ *              replaces a file gets permissions as above.
+ * @return LNV_OK, LNV_ERR_ALREADY_EXISTS (also: a folder or a device has this name, or `path` leads to a link that cannot
+ *         be followed), LNV_ERR_NOT_FOUND (the folder is missing), LNV_ERR_NO_SPACE, LNV_ERR_ACCESS_DENIED (Windows: also a
+ *         read-only file), LNV_ERR_BUSY (Windows), LNV_ERR_UNSUPPORTED (Windows: a link on a network folder that does not
+ *         say where links lead, such as a folder of WSL), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
  *         On failure the old file is unchanged and nothing is left behind (after a crash a file <name>.tmp.* can be).
  * @ownership Borrows `path` and `data`.
  * @stability experimental
@@ -648,6 +680,44 @@ LNV_INLINE LnvFileCopyDesc lnv_file_copy_desc_default(void);
  */
 LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFileCopyDesc *desc);
 ```
+
+`lnv_fs_write_all` 的做法（`src/core/files_save.c`，2026-12-24 实现）：
+
+1. 目标是链接而且要跟随，就先找出最后指向哪里。那里没有文件也可以，文件建在那里；链接绕圈返回 `NOT_FOUND`，链接本身不动。怎么走与系统相同，见下表。
+2. 在同一个文件夹里建 `<名字>.tmp.<进程号>.<序号>`。名字太长就截短，不截断一个字。
+3. 写完落盘（macOS 用 `F_FULLFSYNC`，因为那里的 `fsync` 只到磁盘的缓存），再改名。改名之后，POSIX 把文件夹也落盘；Windows 用 `FILE_FLAG_WRITE_THROUGH` 打开临时文件，[改名随之落盘](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew#caching-behavior)，不必为了落盘多占着文件。
+4. Windows 上目标被别的程序打开、又不让删时，每 5 ms 再试一次，共 16 次，之后返回 `BUSY`。只读的目标不等。
+5. 任何一步失败都删掉临时文件，原来的文件不变。
+
+Windows 怎么走链接（26300 上实测：让系统自己经过链接新建文件，看它建在哪里；用例 `files_ops.link_forms` 逐条对照）：
+
+| 目标 | 系统的做法 | 我们 |
+|---|---|---|
+| 里面的名字 | 原样：`x.` 不是 `x`，`NUL` 是文件 | 相同，所以走出来的路径一直带着 `\\?\` |
+| 相对目标里的 `.`、`..`、连续的分隔符 | 从文字里去掉，不看中间是不是链接 | 相同 |
+| 链接所在的文件夹经过**目录联接** | 联接和普通文件夹一样，`..` 回到联接所在的地方 | 相同 |
+| 链接所在的文件夹经过**目录符号链接** | 先换成它指向的文件夹，再算 `..` | 相同 |
+| 从 `\` 开头 | 从这个卷或共享的根算起 | 相同 |
+| 名字后面有 U+0000 | 到那里为止 | 相同 |
+| 末尾有分隔符（`x\`），那里还没有文件 | 26300 建出 `x`；Windows Server 2025（26100）打不开（CI 上实测） | 到 `x`，两个版本都一样 |
+| `..` 多到越过根；绝对目标没有 `\??\` | 打不开 | `NOT_FOUND` |
+| 绝对目标里有 `..`（只有直接写重解析数据或用 `\\?\` 才造得出） | 前一段是目录符号链接时，从它指向的地方往上一级；否则打不开（错误 123） | 一律 `NOT_FOUND`，什么都不写。以前的设置存储按文字去掉 `..`，会写到另一个文件 |
+| 绝对目标用 `/` 分隔，或者从 `\\.\` 开头 | 打不开 | 按意思走，与以前的设置存储相同 |
+| 走到最后还是一个不能跟随的链接：目录联接，或者别家程序的链接（例如 WSL 造的） | — | `ALREADY_EXISTS`，那个链接不动。目录联接指向的文件夹已经不在时也一样 |
+| 名字不是合法的 Unicode | 照样能建 | `INVALID_ARGUMENT`，没有 UTF-8 可写 |
+
+权限：替换时谁也不能比原来多做什么，所有者除外。所有者改不过去时，旧的所有者也除外：那个人本来就能随时自己改权限。
+
+- POSIX 上沿用原来的所有者、组和权限（`setuid` 之类的位去掉），Linux 和 Android 上连同 POSIX ACL（`system.posix_acl_access`）。先改所有者和组，再设 ACL，都在写内容之前；在那之前临时文件只有自己能读。
+- 有 ACL 时，`st_mode` 里组的那三位不是组的权限，而是 ACL 里各项的上限（[acl(5)](https://man7.org/linux/man-pages/man5/acl.5.html)）。所以 ACL 拷不过去（设不上、组改不过去）时不能照抄：组和其他人都降到各项里最少的那个。ACL 读不出来，或者大到 4 KB 放不下时，只留所有者的权限。
+- 组改不过去、又没有 ACL 时，组和其他人都降到两者共有的权限：原来那个组的成员现在是“其他人”。
+- 文件夹给新文件的 ACL（default ACL）只用在新文件上；替换旧文件时去掉它。
+- macOS 的 ACL 不保留，没有核实文件夹的 ACL 会给新文件加上什么。
+- Windows 上保留“隐藏”属性，其余属性和权限按所在的文件夹来。
+
+用三个以上的真实用户实测（WSL，root 起进程再换成各个用户打开文件）：用例 `files_ops.write_lists`，10 种权限和 ACL、文件夹有没有 default ACL、由 root 或别的用户保存，再让每一次系统调用失败一遍。
+
+设置存储用同样的两步：先写好临时文件，再给坏掉的旧文件改名留底，最后换上去。留底和（换不上去时）改回来都不覆盖：同一秒里已经有一份留底，名字后面就加 `.2`、`.3`；别人这时存了好的设置，坏的就不改回来，留在留底的名字下。
 
 ```c
 static bool on_copy(void *user, uint64_t done, uint64_t total)
@@ -703,17 +773,26 @@ LNV_API LnvResult lnv_fs_remove_tree(const char *path, LnvFsProgressFn progress,
 
 ```c
 /**
- * Space on the volume of an existing file or folder.
+ * Space on the volume of an existing file or folder. If the path is a link, on the volume of what it leads to.
  * @thread any-thread (blocks)
  * @param out_available Bytes this user can still write. macOS can free more than this when it is needed.
- * @param out_total     Optional.
+ * @param out_total     Optional. Both are 0 after a failure.
  * @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
  * @ownership Writes caller-owned outputs.
  * @stability experimental
  */
 LNV_API LnvResult lnv_fs_disk_space(const char *path, uint64_t *out_available, uint64_t *out_total);
 
-/** The current folder, absolute, with '/'. To make a path from the command line absolute: this, then lnv_file_path_append, then lnv_file_path_normalize. @thread any-thread @ownership Writes `out`. @return LNV_OK, LNV_ERR_NOT_FOUND (it was deleted), LNV_ERR_INVALID_DATA (its name is not valid Unicode), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO. @stability experimental */
+/**
+ * The current folder, absolute, with '/'. To make a path from the command line absolute: this, then lnv_file_path_append,
+ * then lnv_file_path_normalize.
+ * @thread any-thread
+ * @param out Is replaced; empty after a failure.
+ * @return LNV_OK, LNV_ERR_NOT_FOUND (it was deleted), LNV_ERR_INVALID_DATA (its name is not valid Unicode),
+ *         LNV_ERR_ACCESS_DENIED, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
+ * @ownership Writes `out`.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_fs_current_dir(LnvStrBuf *out);
 ```
 
@@ -1200,6 +1279,8 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | JSON 读 | 6.5 KB | 6.8 KB | 超 0.3 KB：参数检查的文字和出错说明占 0.7 KB |
 | JSON 写 | 3 KB | 3.6 KB | 超 0.6 KB：抄写已有的值 0.6 KB，检查调用顺序 0.6 KB |
 | 用设置存储的程序，净增 | 2.5 KB | 2.1 KB | 含展开表；设置存储自己的代码和只读数据少了 1.3 KB |
+| 新建、改名、删除、空间、当前文件夹 | 3 KB | 3.2 KB | |
+| `lnv_fs_write_all` | 2 KB | 4.0 KB | 超 2 KB：找出链接指向哪里占 2.2 KB，预算漏了这一段。用设置存储的程序净增 1.6 KB，换来链接按系统的规则走（以前会写错文件，见 §4.6 的表） |
 | 路径转换、文件信息、列目录 | 4 KB | 4.5 KB | 超 0.5 KB：参数检查的文字和调用占 0.4 KB。另外用到路径化简 2.1 KB（算在“路径字符串”里）。长路径让只用 `lnv_fs_read_all` 的程序多 0.7 KB；用设置存储的少 0.7 KB |
 
 每个 PR 附 `Perf and size report` 的增量，超出预算要说明原因。第一个 PR 加一项检查：最小程序的链接映射里不能出现这些新函数。
@@ -1224,7 +1305,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 1. **JSON 读**：RFC 8259 每条规则的正例和反例，每个错误核对行列（含 `\r\n`、多字节字符、BOM）；数字的边界（`INT64_MIN`、`UINT64_MAX` 及其 ±1、2^53 ±1、`-0`、`1e400`、127 和 128 个字符）；每个上限的临界值；逐个失败的内存分配；1024 层深；多线程同时读（TSan）。
 2. **JSON 写**：每种不允许的调用顺序；错误之后全部调用无效，缓冲回到原长；随机 `double` 100 万个写出再读回逐位相同；`LC_NUMERIC` 换成逗号小数的地区结果不变。
 3. **迁移**：设置、快捷键、停靠布局现有的测试全部不改就通过；用旧版写出的文件做样本，读入结果相同。
-4. **文件**：参照模型加真实文件夹的随机操作（`RFC-0035` 的办法），固定种子。脚本用例：长路径、保留名、结尾的点和空格、`a:b`、只读、被占用、链接和目录联接、只改大小写、跨卷（Linux 用 `/dev/shm`；Windows 用 WSL 共享，CI 上没有就注明跳过原因）、名字不合法的条目、磁盘满（Linux 用小的 tmpfs）、取消复制后没有残留。每个系统调用的失败注入。
+4. **文件**：参照模型加真实文件夹的随机操作（`RFC-0035` 的办法），固定种子。脚本用例：长路径、保留名、结尾的点和空格、`a:b`、只读、被占用、链接和目录联接、只改大小写、跨卷（Linux 用 `/dev/shm`；Windows 用 WSL 共享，设了 `LNV_TEST_WSL` 才跑，CI 上没有就注明跳过原因）、名字不合法的条目、磁盘满（Linux 用小的 tmpfs，挂在 `/tmp/lnv_small_volume` 才跑）、取消复制后没有残留。每个系统调用的失败注入。测试不从环境变量或命令行取路径。
 5. **中途换掉**：一个线程不停地把子文件夹和链接对调，另一个线程反复 `lnv_fs_remove_tree`、`lnv_fs_copy_file`；外面的哨兵文件必须一个不少。
 6. **断电**：`lnv_fs_write_all` 在每一步之后强行结束进程，文件要么是旧的要么是新的，临时文件不影响下次保存。
 7. **路径**：两种规则在每个系统上都跑，结果与另写的一份简单实现相同（15 种片段的全部 4 段组合，加 20 万个随机路径）。Windows 上普通的绝对路径与 `GetFullPathNameW` 的结果相同。`normalize` 做两次与一次相同；`relative` 的结果接回去等于原路径；自然排序的反对称和传递性用随机三元组检查。

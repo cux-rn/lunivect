@@ -267,8 +267,8 @@ LNV_API LnvResult lnv_settings_save_json(const LnvSettings *s, LnvSettingsLayer 
  * - Missing file: LNV_OK, `file_missing = true`, the layer is empty.
  * - Format version > 1: LNV_ERR_UNSUPPORTED, the layer is empty and read-only, the file is not touched.
  * - Corrupt file: LNV_ERR_INVALID_DATA, the layer is empty. The file is renamed to
- *   `<real_path>.corrupt.<epoch_sec>` if possible; behind a symbolic link it is not touched and the
- *   layer is read-only.
+ *   `<real_path>.corrupt.<epoch_sec>` if possible, with `.2`, `.3`... behind that if the name is
+ *   taken; behind a symbolic link it is not touched and the layer is read-only.
  * - File not read (I/O error or out of memory): the layer stays as it was if it is already bound to
  *   the same path (a failed reload), otherwise it is emptied and bound to the new path, so one
  *   project's settings never reach another project's file.
@@ -291,8 +291,8 @@ LNV_API LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer,
  * The bound path is the string last passed to `lnv_settings_load_file`, or to the first successful
  * save if nothing was loaded; paths are compared as strings. An application that moves its settings
  * to a new file calls `lnv_settings_load_file` once for the new path after saving there.
- * A corrupt file is renamed to `<real_path>.corrupt.<epoch_sec>` once the new content is written and
- * flushed. A failed save changes nothing in the layer.
+ * A corrupt file is renamed to `<real_path>.corrupt.<epoch_sec>`, or with `.2`, `.3`... behind that,
+ * once the new content is written and flushed. A failed save changes nothing in the layer.
  * @thread owner-thread
  * @ownership Borrows `path_utf8`.
  * @return LNV_OK, LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
