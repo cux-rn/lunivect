@@ -28,6 +28,7 @@
 #include "lunivect/core/memory.h"
 #include "lunivect/core/text.h"
 #include "lunivect/core/time.h"
+#include "../core/os_path.h"
 
 #include <string.h>
 
@@ -102,8 +103,7 @@ typedef struct LnvFswWinRoot_ {
     HANDLE dir;
     OVERLAPPED ov;
     uint8_t *buf;
-    WCHAR *wide_path;           /* "\\?\" form */
-    size_t wide_chars, wide_alloc;
+    LnvOsPath_ path;            /* with "\\?\" */
     WCHAR *place;               /* where the open directory was at add(), and room to ask again */
     DWORD place_chars;
     size_t place_alloc;
@@ -140,130 +140,6 @@ typedef struct LnvFswWinState_ {
     LnvFswWinRoot_ *roots;
     uint8_t *names;             /* worker only */
 } LnvFswWinState_;
-
-/* ==== Path conversion helpers =============================================================== */
-
-static bool lnv_fsw_win_is_extended_prefix_(const WCHAR *p, size_t len)
-{
-    return len >= 4u && p[0] == L'\\' && p[1] == L'\\' && p[2] == L'?' && p[3] == L'\\';
-}
-
-/* Converts UTF-8 input to a NUL-terminated full absolute UTF-16 path with \\?\ prefix
- * (mirroring src/core/fs.c conventions for long paths). */
-static LnvResult lnv_fsw_win_make_wide_long_path_(const LnvAllocator *a, const char *path_utf8,
-                                                  WCHAR **out_wide, size_t *out_alloc,
-                                                  size_t *out_chars)
-{
-    size_t u8_len = strlen(path_utf8);
-    size_t wlen = 0u, full_cap, full_len, need_chars, alloc_bytes;
-    WCHAR *raw = NULL, *full = NULL, *ext = NULL;
-    LnvResult res;
-
-    *out_wide = NULL;
-    *out_alloc = 0u;
-    *out_chars = 0u;
-
-    res = lnv_utf8_to_utf16(path_utf8, u8_len, NULL, 0u, &wlen);
-    if (res != LNV_OK) return LNV_ERR_INVALID_ARGUMENT;
-    if (wlen == 0u || wlen >= 32760u) return LNV_ERR_LIMIT_EXCEEDED;
-
-    {
-        size_t raw_chars = wlen + 1u;
-        size_t i;
-        raw = (WCHAR *)lnv_alloc_array(a, raw_chars, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-        if (raw == NULL) return LNV_ERR_OUT_OF_MEMORY;
-        res = lnv_utf8_to_utf16(path_utf8, u8_len, (uint16_t *)raw, wlen, &wlen);
-        if (res != LNV_OK) {
-            lnv_free(a, raw, raw_chars * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-            return LNV_ERR_INVALID_ARGUMENT;
-        }
-        raw[wlen] = L'\0';
-        for (i = 0; i < wlen; ++i) {
-            if (raw[i] == L'/') raw[i] = L'\\';
-        }
-        if (lnv_fsw_win_is_extended_prefix_(raw, wlen)) {
-            *out_wide = raw;
-            *out_alloc = raw_chars * sizeof(WCHAR);
-            *out_chars = wlen;
-            return LNV_OK;
-        }
-
-        full_cap = (size_t)GetFullPathNameW(raw, 0u, NULL, NULL);
-        if (full_cap == 0u || full_cap >= 32760u) {
-            lnv_free(a, raw, raw_chars * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-            return LNV_ERR_INVALID_ARGUMENT;
-        }
-        full = (WCHAR *)lnv_alloc_array(a, full_cap + 1u, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-        if (full == NULL) {
-            lnv_free(a, raw, raw_chars * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-            return LNV_ERR_OUT_OF_MEMORY;
-        }
-        full_len = (size_t)GetFullPathNameW(raw, (DWORD)(full_cap + 1u), full, NULL);
-        lnv_free(a, raw, raw_chars * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-    }
-    if (full_len == 0u || full_len > full_cap) {
-        lnv_free(a, full, (full_cap + 1u) * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-        return LNV_ERR_INVALID_ARGUMENT;
-    }
-
-    /* Strip trailing backslashes except for drive root (C:\) or extended drive root (\\?\C:\). */
-    while (full_len > 3u && (full[full_len - 1u] == L'\\' || full[full_len - 1u] == L'/')) {
-        if (lnv_fsw_win_is_extended_prefix_(full, full_len) && full_len <= 7u) break;
-        full[--full_len] = L'\0';
-    }
-
-    if (lnv_fsw_win_is_extended_prefix_(full, full_len)) {
-        *out_wide = full;
-        *out_alloc = (full_cap + 1u) * sizeof(WCHAR);
-        *out_chars = full_len;
-        return LNV_OK;
-    }
-
-    if (full_len >= 2u && full[0] == L'\\' && full[1] == L'\\') {
-        /* UNC path: \\server\share\... -> \\?\UNC\server\share\... */
-        need_chars = 8u + (full_len - 2u);
-        if (need_chars >= 32767u) {
-            lnv_free(a, full, (full_cap + 1u) * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-            return LNV_ERR_LIMIT_EXCEEDED;
-        }
-        if (lnv_mul_overflow_size(need_chars + 1u, sizeof(WCHAR), &alloc_bytes)) {
-            lnv_free(a, full, (full_cap + 1u) * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-            return LNV_ERR_OVERFLOW;
-        }
-        ext = (WCHAR *)lnv_alloc(a, alloc_bytes, LNV_ALIGNOF(WCHAR));
-        if (ext == NULL) {
-            lnv_free(a, full, (full_cap + 1u) * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-            return LNV_ERR_OUT_OF_MEMORY;
-        }
-        memcpy(ext, L"\\\\?\\UNC\\", 8u * sizeof(WCHAR));
-        memcpy(ext + 8u, full + 2u, (full_len - 2u) * sizeof(WCHAR));
-        ext[need_chars] = L'\0';
-    } else {
-        need_chars = 4u + full_len;
-        if (need_chars >= 32767u) {
-            lnv_free(a, full, (full_cap + 1u) * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-            return LNV_ERR_LIMIT_EXCEEDED;
-        }
-        if (lnv_mul_overflow_size(need_chars + 1u, sizeof(WCHAR), &alloc_bytes)) {
-            lnv_free(a, full, (full_cap + 1u) * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-            return LNV_ERR_OVERFLOW;
-        }
-        ext = (WCHAR *)lnv_alloc(a, alloc_bytes, LNV_ALIGNOF(WCHAR));
-        if (ext == NULL) {
-            lnv_free(a, full, (full_cap + 1u) * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-            return LNV_ERR_OUT_OF_MEMORY;
-        }
-        memcpy(ext, L"\\\\?\\", 4u * sizeof(WCHAR));
-        memcpy(ext + 4u, full, full_len * sizeof(WCHAR));
-        ext[need_chars] = L'\0';
-    }
-
-    lnv_free(a, full, (full_cap + 1u) * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-    *out_wide = ext;
-    *out_alloc = alloc_bytes;
-    *out_chars = need_chars;
-    return LNV_OK;
-}
 
 static LnvResult lnv_fsw_win_map_err_(DWORD e)
 {
@@ -356,12 +232,12 @@ static void lnv_fsw_win_normalize_slashes_(char *p, size_t len)
 static WCHAR *lnv_fsw_win_full_path_(const LnvFswWinRoot_ *r, const char *rel, size_t rel_len, bool pattern,
                                      size_t *out_alloc)
 {
-    size_t at = r->wide_chars, n = 0u, i;
+    size_t at = r->path.len, n = 0u, i;
     size_t chars = at + 1u + rel_len + 2u + 1u; /* UTF-16 is never longer than UTF-8 */
     WCHAR *full = (WCHAR *)lnv_alloc_array(r->w->alloc, chars, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
     if (full == NULL) return NULL;
     *out_alloc = chars * sizeof(WCHAR);
-    memcpy(full, r->wide_path, at * sizeof(WCHAR));
+    memcpy(full, r->path.text, at * sizeof(WCHAR));
     if (at > 0u && full[at - 1u] != L'\\') full[at++] = L'\\';
     if (lnv_utf8_to_utf16(rel, rel_len, (uint16_t *)full + at, rel_len, &n) != LNV_OK || at + n + 3u > 32767u) {
         lnv_free(r->w->alloc, full, *out_alloc, LNV_ALIGNOF(WCHAR));
@@ -1076,7 +952,7 @@ static void lnv_fsw_win_free_root_(LnvFsWatch *w, LnvFswWinRoot_ *r)
     if (r->todo != NULL) lnv_free(a, r->todo, (size_t)r->todo_cap * sizeof(r->todo[0]), LNV_ALIGNOF(LnvFswWinTodo_));
     if (r->buf != NULL) lnv_free(a, r->buf, LNV_FSW_WIN_BUF_BYTES_, 8u);
     if (r->place != NULL) lnv_free(a, r->place, r->place_alloc, LNV_ALIGNOF(WCHAR));
-    if (r->wide_path != NULL) lnv_free(a, r->wide_path, r->wide_alloc, LNV_ALIGNOF(WCHAR));
+    lnv_os_path_free_(&r->path);
     lnv_free(a, r, sizeof(LnvFswWinRoot_), LNV_ALIGNOF(LnvFswWinRoot_));
 }
 
@@ -1153,8 +1029,7 @@ void lnv_fsw_be_destroy_(LnvFsWatch *w)
 LnvResult lnv_fsw_be_canonicalize_dir_(LnvFsWatch *w, const char *path_utf8,
                                        char **out_canon, size_t *out_canon_alloc)
 {
-    WCHAR *wide = NULL;
-    size_t wide_alloc = 0u, wide_chars = 0u;
+    LnvOsPath_ os;
     DWORD attrs;
     size_t u8_len = 0u, alloc_bytes, i;
     char *canon = NULL;
@@ -1163,34 +1038,25 @@ LnvResult lnv_fsw_be_canonicalize_dir_(LnvFsWatch *w, const char *path_utf8,
     *out_canon = NULL;
     *out_canon_alloc = 0u;
 
-    res = lnv_fsw_win_make_wide_long_path_(w->alloc, path_utf8, &wide, &wide_alloc, &wide_chars);
-    if (res != LNV_OK) return res;
-
-    attrs = GetFileAttributesW(wide);
-    if (attrs == INVALID_FILE_ATTRIBUTES) {
-        res = lnv_fsw_win_map_err_(GetLastError());
-        lnv_free(w->alloc, wide, wide_alloc, LNV_ALIGNOF(WCHAR));
-        return res;
+    res = lnv_os_path_system_(w->alloc, path_utf8, true, &os);
+    if (res == LNV_OK) {
+        attrs = GetFileAttributesW(os.text);
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            res = lnv_fsw_win_map_err_(GetLastError());
+        } else if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0u) {
+            res = LNV_ERR_INVALID_ARGUMENT;
+        }
     }
-    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0u) {
-        lnv_free(w->alloc, wide, wide_alloc, LNV_ALIGNOF(WCHAR));
-        return LNV_ERR_INVALID_ARGUMENT;
+    if (res == LNV_OK) res = lnv_utf16_to_utf8((const uint16_t *)os.text, os.len, NULL, 0u, &u8_len);
+    alloc_bytes = u8_len + 1u;
+    if (res == LNV_OK) {
+        canon = (char *)lnv_alloc(w->alloc, alloc_bytes, 1u);
+        res = canon == NULL ? LNV_ERR_OUT_OF_MEMORY :
+              lnv_utf16_to_utf8((const uint16_t *)os.text, os.len, canon, u8_len, &u8_len);
     }
-
-    res = lnv_utf16_to_utf8((const uint16_t *)wide, wide_chars, NULL, 0u, &u8_len);
-    if (res != LNV_OK || lnv_add_overflow_size(u8_len, 1u, &alloc_bytes)) {
-        lnv_free(w->alloc, wide, wide_alloc, LNV_ALIGNOF(WCHAR));
-        return res != LNV_OK ? res : LNV_ERR_OVERFLOW;
-    }
-    canon = (char *)lnv_alloc(w->alloc, alloc_bytes, 1u);
-    if (canon == NULL) {
-        lnv_free(w->alloc, wide, wide_alloc, LNV_ALIGNOF(WCHAR));
-        return LNV_ERR_OUT_OF_MEMORY;
-    }
-    res = lnv_utf16_to_utf8((const uint16_t *)wide, wide_chars, canon, u8_len, &u8_len);
-    lnv_free(w->alloc, wide, wide_alloc, LNV_ALIGNOF(WCHAR));
+    lnv_os_path_free_(&os);
     if (res != LNV_OK) {
-        lnv_free(w->alloc, canon, alloc_bytes, 1u);
+        if (canon != NULL) lnv_free(w->alloc, canon, alloc_bytes, 1u);
         return res;
     }
     canon[u8_len] = '\0';
@@ -1230,11 +1096,10 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
     res = r->buf != NULL ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;
     /* The path as it was given: a folder may distinguish upper and lower case. */
     if (res == LNV_OK) {
-        res = lnv_fsw_win_make_wide_long_path_(w->alloc, root->open_path, &r->wide_path, &r->wide_alloc,
-                                               &r->wide_chars);
+        res = lnv_os_path_system_(w->alloc, root->open_path, true, &r->path);
     }
     if (res == LNV_OK) {
-        r->dir = CreateFileW(r->wide_path, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        r->dir = CreateFileW(r->path.text, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL);
         if (r->dir == INVALID_HANDLE_VALUE) res = lnv_fsw_win_map_err_(GetLastError());
     }

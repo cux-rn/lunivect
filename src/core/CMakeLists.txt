@@ -9,6 +9,8 @@ set(LNV_CORE_SOURCES
     text.c
     text_natural.c
     file_path.c
+    os_path.c
+    files.c
     math.c
     shape_params.c
     color_ops.c

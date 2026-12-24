@@ -8,6 +8,7 @@
 #include "lunivect/core/text.h"
 #include "lunivect/core/thread.h"
 #include "os.h"
+#include "os_path.h"
 
 #include <string.h>
 
@@ -1450,9 +1451,7 @@ static LnvResult pak_os_write_all_(HANDLE h, const void *src, size_t len)
 
 LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_path)
 {
-    WCHAR wide_stack[512];
-    WCHAR *wide = wide_stack;
-    size_t path_len, wlen = 0u;
+    LnvOsPath_ os;
     HANDLE h = INVALID_HANDLE_VALUE;
     PakBuildLayout_ L;
     uint8_t hdr[PAK_HEADER_SIZE_];
@@ -1461,27 +1460,14 @@ LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_
     LARGE_INTEGER zero_pos;
     LnvResult r;
 
-    if (builder == NULL || native_path == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    path_len = strlen(native_path);
-    if (path_len == 0u) return LNV_ERR_INVALID_ARGUMENT;
-
-    r = lnv_utf8_to_utf16(native_path, path_len, NULL, 0u, &wlen);
-    if (r != LNV_OK) return LNV_ERR_INVALID_ARGUMENT;
-    if (wlen >= 32767u) return LNV_ERR_LIMIT_EXCEEDED;
-    if (wlen + 1u > LNV_ARRAY_COUNT(wide_stack)) {
-        wide = (WCHAR *)lnv_alloc_array(builder->alloc, wlen + 1u, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-        if (wide == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    }
-    (void)lnv_utf8_to_utf16(native_path, path_len, (uint16_t *)wide, wlen, &wlen);
-    wide[wlen] = 0;
+    if (builder == NULL || native_path == NULL || native_path[0] == '\0') return LNV_ERR_INVALID_ARGUMENT;
 
     r = pak_compute_layout_(builder, LNV_PAK_MAX_FILE_BYTES, &L);
-    if (r != LNV_OK) {
-        if (wide != wide_stack) lnv_free(builder->alloc, wide, (wlen + 1u) * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-        return r;
-    }
+    if (r != LNV_OK) return r;
+    r = lnv_os_path_system_(builder->alloc, native_path, false, &os);
+    if (r != LNV_OK) goto cleanup;
 
-    h = CreateFileW(wide, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    h = CreateFileW(os.text, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
         r = pak_os_win_err_(GetLastError());
         goto cleanup;
@@ -1537,11 +1523,9 @@ LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_
 cleanup:
     if (h != INVALID_HANDLE_VALUE) {
         (void)CloseHandle(h);
-        if (r != LNV_OK) (void)DeleteFileW(wide);
+        if (r != LNV_OK) (void)DeleteFileW(os.text);
     }
-    if (wide != wide_stack) {
-        lnv_free(builder->alloc, wide, (wlen + 1u) * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-    }
+    lnv_os_path_free_(&os);
     pak_layout_free_(builder->alloc, builder->count, &L);
     return r;
 }

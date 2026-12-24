@@ -24,6 +24,7 @@
 #include "lunivect/core/thread.h"
 #include "lunivect/core/time.h"
 #include "lunivect/core/fs.h"
+#include "lunivect/core/files.h"
 #include "lunivect/core/native.h"
 #include "lunivect/core/event.h"
 #include "lunivect/core/job.h"
