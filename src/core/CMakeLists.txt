@@ -7,6 +7,8 @@ set(LNV_CORE_SOURCES
     memory.c
     containers.c
     text.c
+    text_natural.c
+    file_path.c
     math.c
     shape_params.c
     color_ops.c
@@ -18,7 +20,8 @@ set(LNV_CORE_SOURCES
     time.c
     fs.c
     pak.c
-    core_json_internal.c
+    json_read.c
+    json_write.c
     native.c
     event.c
     context.c

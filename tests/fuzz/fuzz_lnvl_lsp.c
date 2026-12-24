@@ -23,6 +23,15 @@ static bool discard_write_(void *user, const char *src, size_t len)
     return true;
 }
 
+static LnvResult append_json_string_(LnvStrBuf *b, const char *s, size_t len)
+{
+    LnvJsonWriter w;
+    LnvResult r = lnv_json_writer_init(&w, b, 0u);
+    if (r != LNV_OK) return r;
+    (void)lnv_json_write_string_n(&w, lnv_str_make(s, len));
+    return lnv_json_writer_finish(&w);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     LnvTrackingAllocator tr;
@@ -81,7 +90,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                     &msg,
                     "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{"
                     "\"textDocument\":{\"uri\":\"file:///f.lnvl\",\"languageId\":\"lnvl\",\"version\":1,\"text\":");
-                (void)lnvl_json_write_str(&msg, lnv_strbuf_cstr(&text_utf8), text_utf8.len);
+                (void)append_json_string_(&msg, lnv_strbuf_cstr(&text_utf8), text_utf8.len);
                 (void)lnv_strbuf_append_cstr(&msg, "}}}");
                 (void)lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &sink);
             }
@@ -96,7 +105,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                     "\"contentChanges\":[{\"range\":{\"start\":{\"line\":%u,\"character\":%u},"
                     "\"end\":{\"line\":%u,\"character\":%u}},\"text\":",
                     (unsigned)line, (unsigned)ch0, (unsigned)line, (unsigned)ch1);
-                (void)lnvl_json_write_str(&msg, lnv_strbuf_cstr(&text_utf8), text_utf8.len);
+                (void)append_json_string_(&msg, lnv_strbuf_cstr(&text_utf8), text_utf8.len);
                 (void)lnv_strbuf_append_cstr(&msg, "}]}}");
                 (void)lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &sink);
             }

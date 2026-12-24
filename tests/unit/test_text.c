@@ -4,7 +4,6 @@
  */
 #include "lnv_test.h"
 #include "lunivect/core.h"
-#include "../../src/core/core_json_internal.h"
 
 #include <locale.h>
 #include <math.h>
@@ -168,6 +167,14 @@ static void test_hash(void)
     LNV_CHECK(lnv_hash_bytes("abc", 3, 1) != h1);
     LNV_CHECK(lnv_hash_bytes("", 0, 0) != lnv_hash_bytes("\0", 1, 0));
     LNV_CHECK(lnv_hash_bytes("12345678abc", 11, 0) == lnv_hash_bytes("12345678abc", 11, 0));
+    /* These two had the same hash with every seed: the seed was not mixed together with the blocks. Whoever writes a text
+     * could so choose any number of keys that all end up in one place of a table. */
+    {
+        uint64_t seed;
+        for (seed = 0; seed < 1000u; ++seed) {
+            LNV_CHECK(lnv_hash_bytes(".?B@N?G.SQ?%M5&;", 16, seed) != lnv_hash_bytes("A)0tYyW4GCuE1&_[", 16, seed));
+        }
+    }
 }
 
 static void test_crc32c(void)
@@ -550,146 +557,6 @@ static void test_parse_f64_fast_path_bit_exact(void)
     LNV_CHECK_EQ_U64(mismatches, 0u);
 }
 
-static void test_json_internal(void)
-{
-    const LnvAllocator *alloc = lnv_default_allocator();
-    LnvJsonDoc doc;
-
-    /* Normal parse + f64 extraction */
-    {
-        const char *js = "{\"id\":\"panel_1\",\"i\":42,\"f\":0.25}";
-        LnvJsonLimits lim = lnv_json_limits_default();
-        double v = 0.0;
-        LNV_CHECK_OK(lnv_json_parse_ex(alloc, js, strlen(js), &lim, &doc));
-        LNV_CHECK(!lnv_json_obj_has_duplicate_keys(doc.root));
-        LNV_CHECK(lnv_json_str_is_clean_id(lnv_json_obj_get(doc.root, "id"), 64u));
-        LNV_CHECK(!lnv_json_str_is_clean_id(lnv_json_obj_get(doc.root, "id"), 4u));
-        LNV_CHECK(lnv_json_get_f64(lnv_json_obj_get(doc.root, "i"), &v));
-        LNV_CHECK(v == 42.0);
-        LNV_CHECK(lnv_json_get_f64(lnv_json_obj_get(doc.root, "f"), &v));
-        LNV_CHECK(fabs(v - 0.25) < 1e-12);
-        LNV_CHECK(!lnv_json_get_f64(lnv_json_obj_get(doc.root, "id"), &v));
-        lnv_json_doc_destroy(&doc);
-    }
-
-    /* Limit checks: max_bytes, max_depth, max_nodes, max_arena */
-    {
-        const char *js = "{\"a\":[1,2,3]}";
-        LnvJsonLimits lim = lnv_json_limits_default();
-        lim.max_bytes = 5u;
-        LNV_CHECK_EQ_INT(lnv_json_parse_ex(alloc, js, strlen(js), &lim, &doc), LNV_ERR_LIMIT_EXCEEDED);
-
-        lim = lnv_json_limits_default();
-        lim.max_depth = 1u;
-        LNV_CHECK_EQ_INT(lnv_json_parse_ex(alloc, js, strlen(js), &lim, &doc), LNV_ERR_LIMIT_EXCEEDED);
-
-        lim = lnv_json_limits_default();
-        lim.max_nodes = 2u;
-        LNV_CHECK_EQ_INT(lnv_json_parse_ex(alloc, js, strlen(js), &lim, &doc), LNV_ERR_LIMIT_EXCEEDED);
-
-        /* Arena cap (small budget returns OUT_OF_MEMORY with zero leaks). */
-        {
-            LnvTrackingAllocator t;
-            const char *big = "{\"a\":\"0123456789abcdef0123456789abcdef\",\"b\":[1,2,3,4,5,6,7,8]}";
-            LNV_CHECK_OK(lnv_tracking_allocator_init(&t, NULL));
-            lim = lnv_json_limits_default();
-            lim.max_arena = 32u;
-            LNV_CHECK_EQ_INT(lnv_json_parse_ex(&t.iface, big, strlen(big), &lim, &doc), LNV_ERR_OUT_OF_MEMORY);
-            LNV_CHECK(doc.root == NULL);
-            LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&t, NULL, NULL), 0u);
-            lnv_tracking_allocator_destroy(&t);
-        }
-
-        /* Failing-allocator OOM sweep across parse allocations: zero leaks on every failure. */
-        {
-            const char *sample = "{\"version\":1,\"root\":{\"type\":\"tabs\",\"panels\":[\"alpha\",\"beta\"],\"active\":0},\"floating\":[]}";
-            int k;
-            for (k = 0; k < 16; ++k) {
-                LnvTrackingAllocator t;
-                LnvResult pr;
-                LNV_CHECK_OK(lnv_tracking_allocator_init(&t, NULL));
-                lnv_tracking_allocator_fail_after(&t, k);
-                pr = lnv_json_parse_ex(&t.iface, sample, strlen(sample), NULL, &doc);
-                if (pr == LNV_OK) {
-                    lnv_json_doc_destroy(&doc);
-                } else {
-                    LNV_CHECK_EQ_INT(pr, LNV_ERR_OUT_OF_MEMORY);
-                    LNV_CHECK(doc.root == NULL);
-                }
-                lnv_tracking_allocator_fail_after(&t, -1);
-                LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&t, NULL, NULL), 0u);
-                lnv_tracking_allocator_destroy(&t);
-                if (pr == LNV_OK) break;
-            }
-        }
-    }
-
-    /* Duplicate keys (raw and escaped) & clean ID checks (embedded NUL, control chars, DEL, empty) */
-    {
-        const char *dup_js = "{\"a\":1,\"a\":2}";
-        const char *esc_dup_js = "{\"version\":1,\"ver\\u0073ion\":2}";
-        const char *bad_id_js = "{\"nul\":\"a\\u0000b\",\"ctrl\":\"a\\u0007b\",\"del\":\"a\\u007fb\",\"empty\":\"\"}";
-        LNV_CHECK_OK(lnv_json_parse(alloc, dup_js, strlen(dup_js), &doc));
-        LNV_CHECK(lnv_json_obj_has_duplicate_keys(doc.root));
-        lnv_json_doc_destroy(&doc);
-
-        LNV_CHECK_OK(lnv_json_parse(alloc, esc_dup_js, strlen(esc_dup_js), &doc));
-        LNV_CHECK(lnv_json_obj_has_duplicate_keys(doc.root));
-        lnv_json_doc_destroy(&doc);
-
-        LNV_CHECK_OK(lnv_json_parse(alloc, bad_id_js, strlen(bad_id_js), &doc));
-        LNV_CHECK(!lnv_json_str_is_clean_id(lnv_json_obj_get(doc.root, "nul"), 64u));
-        LNV_CHECK(!lnv_json_str_is_clean_id(lnv_json_obj_get(doc.root, "ctrl"), 64u));
-        LNV_CHECK(!lnv_json_str_is_clean_id(lnv_json_obj_get(doc.root, "del"), 64u));
-        LNV_CHECK(!lnv_json_str_is_clean_id(lnv_json_obj_get(doc.root, "empty"), 64u));
-        lnv_json_doc_destroy(&doc);
-    }
-
-    /* lnv_json_write_f64: KI-401 17-digit double round-trip (non-integers & boundaries),
-     * NaN/Inf rejected, and exact i64 path preserved for LSP integer IDs. */
-    {
-        static const double cases[] = {
-            0.0,
-            0.5,
-            1.0000000001,
-            -3.141592653589793,
-            0.1234567890123456,
-            1e-300,
-            1e300,
-            2.2250738585072014e-308,
-            1.7976931348623157e+308
-        };
-        size_t i;
-        LnvStrBuf sb;
-        lnv_strbuf_init(&sb, alloc);
-        for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-            double out_v = 0.0;
-            lnv_strbuf_clear(&sb);
-            LNV_CHECK_OK(lnv_json_write_f64(&sb, cases[i]));
-            LNV_CHECK_OK(lnv_json_parse(alloc, lnv_strbuf_cstr(&sb), sb.len, &doc));
-            LNV_CHECK(lnv_json_get_f64(doc.root, &out_v));
-            LNV_CHECK(out_v == cases[i]);
-            lnv_json_doc_destroy(&doc);
-        }
-        LNV_CHECK_EQ_INT(lnv_json_write_f64(&sb, (double)NAN), LNV_ERR_INVALID_ARGUMENT);
-        LNV_CHECK_EQ_INT(lnv_json_write_f64(&sb, (double)INFINITY), LNV_ERR_INVALID_ARGUMENT);
-        LNV_CHECK_EQ_INT(lnv_json_write_f64(&sb, -(double)INFINITY), LNV_ERR_INVALID_ARGUMENT);
-
-        /* Exact int64 round-trip remains on the integer path. */
-        {
-            int64_t out_i = 0;
-            lnv_strbuf_clear(&sb);
-            LNV_CHECK_OK(lnv_json_write_i64(&sb, INT64_MAX));
-            LNV_CHECK_OK(lnv_json_parse(alloc, lnv_strbuf_cstr(&sb), sb.len, &doc));
-            LNV_CHECK(doc.root->kind == LNV_JSON_INT64);
-            LNV_CHECK(lnv_json_get_i64(doc.root, &out_i));
-            LNV_CHECK(out_i == INT64_MAX);
-            lnv_json_doc_destroy(&doc);
-        }
-        lnv_strbuf_destroy(&sb);
-    }
-}
-
 LNV_TEST_SUITE(text) = {
     {"text.str_views", test_str_views},
     {"text.strbuf", test_strbuf},
@@ -703,6 +570,5 @@ LNV_TEST_SUITE(text) = {
     {"text.intern", test_intern},
     {"text.numfmt_c_locale", test_numfmt_c_locale},
     {"text.parse_f64_fast_path_bit_exact", test_parse_f64_fast_path_bit_exact},
-    {"text.json_internal", test_json_internal},
 };
 LNV_TEST_SUITE_COUNT(text);

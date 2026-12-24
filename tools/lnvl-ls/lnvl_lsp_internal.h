@@ -47,31 +47,35 @@ struct LnvlLspServer {
 /* Shared helpers implemented in lnvl_lsp_server.c */
 LnvlLspDoc_ *lnvl_lsp_find_doc_(LnvlLspServer *srv, const char *uri, size_t uri_len, uint32_t *out_idx);
 LnvResult    lnvl_lsp_send_error_(const LnvlLspServer *srv, LnvlRpcWriter *out,
-                                  const LnvlJsonVal *id, int code, const char *msg);
+                                  const LnvJsonValue *id, int code, const char *msg);
 LnvResult    lnvl_lsp_send_result_raw_(const LnvlLspServer *srv, LnvlRpcWriter *out,
-                                       const LnvlJsonVal *id, const char *result_json, size_t result_len);
+                                       const LnvJsonValue *id, const char *result_json, size_t result_len);
+LnvResult    lnvl_lsp_append_text_json_(LnvStrBuf *b, const char *s, size_t len);   /* in quotes */
+LnvResult    lnvl_lsp_append_cstr_json_(LnvStrBuf *b, const char *s);
+bool         lnvl_lsp_get_text_(const LnvJsonValue *value, const char **out_s, uint32_t *out_len);
+bool         lnvl_lsp_get_u32_(const LnvJsonValue *value, uint32_t *out);
 LnvResult    lnvl_lsp_append_pos_json_(LnvStrBuf *b, LnvlLspPos pos);
 LnvResult    lnvl_lsp_append_range_json_(LnvStrBuf *b, LnvlLspPos start, LnvlLspPos end);
-bool         lnvl_lsp_parse_pos_(const LnvlJsonVal *obj, LnvlLspPos *out_pos);
-bool         lnvl_lsp_parse_range_(const LnvlJsonVal *obj, LnvlLspRange *out_range);
+bool         lnvl_lsp_parse_pos_(const LnvJsonValue *obj, LnvlLspPos *out_pos);
+bool         lnvl_lsp_parse_range_(const LnvJsonValue *obj, LnvlLspRange *out_range);
 
 /* IDE feature handlers implemented in lnvl_lsp_features.c */
-LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                      const LnvlJsonVal *params, LnvlRpcWriter *out);
-LnvResult lnvl_lsp_handle_hover_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                 const LnvlJsonVal *params, LnvlRpcWriter *out);
-LnvResult lnvl_lsp_handle_definition_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                      const LnvlJsonVal *params, LnvlRpcWriter *out);
-LnvResult lnvl_lsp_handle_prepare_rename_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                          const LnvlJsonVal *params, LnvlRpcWriter *out);
-LnvResult lnvl_lsp_handle_rename_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                  const LnvlJsonVal *params, LnvlRpcWriter *out);
-LnvResult lnvl_lsp_handle_semantic_tokens_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                           const LnvlJsonVal *params, LnvlRpcWriter *out);
-LnvResult lnvl_lsp_handle_document_color_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                          const LnvlJsonVal *params, LnvlRpcWriter *out);
-LnvResult lnvl_lsp_handle_color_presentation_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                              const LnvlJsonVal *params, LnvlRpcWriter *out);
+LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                      const LnvJsonValue *params, LnvlRpcWriter *out);
+LnvResult lnvl_lsp_handle_hover_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                 const LnvJsonValue *params, LnvlRpcWriter *out);
+LnvResult lnvl_lsp_handle_definition_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                      const LnvJsonValue *params, LnvlRpcWriter *out);
+LnvResult lnvl_lsp_handle_prepare_rename_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                          const LnvJsonValue *params, LnvlRpcWriter *out);
+LnvResult lnvl_lsp_handle_rename_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                  const LnvJsonValue *params, LnvlRpcWriter *out);
+LnvResult lnvl_lsp_handle_semantic_tokens_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                           const LnvJsonValue *params, LnvlRpcWriter *out);
+LnvResult lnvl_lsp_handle_document_color_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                          const LnvJsonValue *params, LnvlRpcWriter *out);
+LnvResult lnvl_lsp_handle_color_presentation_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                              const LnvJsonValue *params, LnvlRpcWriter *out);
 
 LNV_EXTERN_C_END
 

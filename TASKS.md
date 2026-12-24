@@ -264,12 +264,12 @@
 | T5-OPUS-B | 全平台系统媒体控制：Win SMTC、macOS/iOS Now Playing + 远程命令、Linux 异步 MPRIS（`dlopen` D-Bus）、Android `MediaSession` + 前台服务 + iOS 后台音频（`RFC-0031` Accepted） | RFC-0031 | in progress（Part 1 Windows SMTC 与 Linux MPRIS2 PR #398、#416 已合入；macOS、iOS、Android not started） |
 | T5-OPUS-C | 单实例检测、内部本地 IPC 参数转发、前台激活与入站打开文件事件（含 macOS `openFile`、文件关联启动与 Android Intent）（`RFC-0032` Accepted） | RFC-0032 | in progress（Windows、Linux、macOS 单实例与打开文件事件 PR #383、#432 已合入；macOS 去重见 `KI-1097`，Android 见 `KI-1098`） |
 | T5-OPUS-E | UI 子树离屏纹理源（像素尺寸、mipmap + 三线性采样器、live/manual 刷新、`hide_source`、借用纹理句柄；已并入 `RFC-0029` §3.7） | RFC-0029 | not started（随 `T6-FX-04` 推进） |
-| T5-OPUS-G | 滚动与封面网格（`RFC-0037`）：①滚轮单位与触控板标志 ②弹簧平滑滚动、`ScrollView` 滚动条、细滚动条样式、`contentInsets` ③`ListView` 网格 | T5-UI-06 | in progress（Claude；①滚轮单位与②平滑滚动 PR #437、共用滚动条 PR #438 已合入；`contentInsets` PR #443 与③网格 PR #444 已合入；未在 macOS、Wayland 和触屏上测试） |
+| T5-OPUS-G | 滚动与封面网格（`RFC-0037`）：①滚轮单位与触控板标志 ②弹簧平滑滚动、`ScrollView` 滚动条、细滚动条样式、`contentInsets` ③`ListView` 网格 | T5-UI-06 | in progress（Claude；①滚轮单位与②平滑滚动 PR #437、共用滚动条 PR #438 已合入；`contentInsets` PR #443 与③网格 PR #444 已合入；macOS CI 通过；未在 Wayland 和触屏上测试） |
 | T5-OPUS-I | 异步图片提供器（自定义 URL scheme、私有惰性线程池、面积平均缩放、内存 LRU、失败缓存与失效，RFC-0034；WebP 另需 ADR） | RFC-0034（PR #407） | done (CI)（Neon，PR #407、#410，2026-12-22）；WebP 需要 ADR，not started |
 | T5-OPUS-M | 帧率上限（每窗口 120/60/30/跟随屏幕）与呈现回调（`RFC-0033` Accepted；管线缓存持久化已拆出，见 §6） | T5-PERF-07 | done (CI)（Neon，PR #405、#413、#415，2026-12-23；Vulkan、GLES3 的呈现反馈返回 `LNV_ERR_UNSUPPORTED`） |
 | T5-OPUS-N | 文本属性补齐（`letterSpacing`/`fontFeatures`/缩字号适配）与运行时语言切换批量重算全部 `tr()` 绑定 | T5-UI-05 | in progress (Claude) |
 | T5-OPUS-Q | 运行时改键 `LnvKeymap`（复用已 Accepted 的 `RFC-0028` §4，直接跟踪 `T5-WB-01`） | T5-WB-01 | done (CI)（随 `T5-WB-01`，PR #421） |
-| T5-OPUS-P | 播放器：播完、循环、高解析与接歌修正；`RFC-0036` 播放队列（无缝接歌、交叉淡化、CUE 分轨、独占输出、播放中换设备） | T3-MED-01 | in progress（Claude；修正 PR #436、剪辑过的 MP4 画面时间 PR #439 已合入；`RFC-0036` 播放队列第 1 步 PR #450 已合入，未在 macOS 和真实声卡上测试；第 2 步（同一条流上的下一首、片段、逐曲增益、A–B 循环）PR #455、第 3 步的引擎部分 PR #460 已合入；第 3 步的播放器部分（不同格式的无缝、交叉淡化）在分支 `claude/T5-OPUS-P-mix`，等审查） |
+| T5-OPUS-P | 播放器：播完、循环、高解析与接歌修正；`RFC-0036` 播放队列（无缝接歌、交叉淡化、CUE 分轨、独占输出、播放中换设备） | T3-MED-01 | in progress（Claude；修正 PR #436、剪辑过的 MP4 画面时间 PR #439 已合入；`RFC-0036` 播放队列第 1 步 PR #450、第 2 步（同一条流上的下一首、片段、逐曲增益、A–B 循环）PR #455、第 3 步（不同格式的无缝、交叉淡化）PR #460 与 #465 已合入；macOS CI 通过；没有在真实声卡上测试） |
 | T5-OPUS-S | 跨平台文件系统监视（Win `ReadDirectoryChangesW` / macOS FSEvents / Linux inotify，结果回投主线程；`RFC-0035` Accepted） | — | done (CI)（PR #440，Windows、Linux；macOS 的 CI 只在合入前的一个提交上跑过 Release，Debug 没有跑；已知限制 `KI-371`、`KI-388`、`KI-390`、`KI-391`） |
 | T5-OPUS-T | 屏保默认行为修复（`KI-1095`）与按需防休眠 / 挂起唤醒 API（`RFC-0032` §2.3） | — | in progress（Windows、macOS、Linux 已合入，PR #381、#383；Linux/iOS 的 `SYSTEM` 返回 `UNSUPPORTED`，Android `NOT_IMPLEMENTED` 见 `KI-1098`） |
 | T5-OPUS-U | 外部音频引擎托管验证（F64→S32 `BITPERFECT` 位精确与 DoP、双输出并发运行、可配置增益斜坡） | — | not started |
@@ -342,9 +342,9 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T5-PAR-01 | Core 目录与文件信息、文件操作、路径与自然排序，Platform 常用文件夹与回收站（`RFC-0039` §4、§5、§8）；文件监听已由 `T5-OPUS-S` 完成 | — | in progress (Claude)（1.0 · 核心 `Core`/`Platform` · 2026-12-24 起；RFC 的 7 个 PR 里归这一项的：2 路径与自然排序；3 文件信息、列目录、新建、改名、删除、保存，长路径；4 复制、删除整个文件夹；6 常用文件夹；7 回收站。依次依赖，都未开始） |
+| T5-PAR-01 | Core 目录与文件信息、文件操作、路径与自然排序，Platform 常用文件夹与回收站（`RFC-0039` §4、§5、§8）；文件监听已由 `T5-OPUS-S` 完成 | — | in progress (Claude)（1.0 · 核心 `Core`/`Platform` · 2026-12-24 起；RFC 的 7 个 PR 里归这一项的：2 路径与自然排序；3 文件信息、列目录、新建、改名、删除、保存，长路径；4 复制、删除整个文件夹；6 常用文件夹；7 回收站。依次依赖；PR 2 写完，待审查（`docs/handoff/2026-12-24-T5-PAR-01-file-paths.md`），其余未开始） |
 | T5-PAR-02 | `Ext::Regex` 线性时间正则引擎（防灾难性回溯；`CodeEditor` 正则查找仍 1.x） | — | not started（1.0 · 可选 `Ext::Regex` 默认关 · 需要 ADR） |
-| T5-PAR-03 | 公开 JSON 解析/序列化公共 API（整理 `core_json_internal`，沿用上限与 fuzz；`RFC-0039` §3） | — | in progress (Claude)（1.0 · 核心 `Core` · 2026-12-24 起；RFC 的 PR 1，不依赖其他几个） |
+| T5-PAR-03 | 公开 JSON 解析/序列化公共 API（整理 `core_json_internal`，沿用上限与 fuzz；`RFC-0039` §3） | — | in progress (Claude)（1.0 · 核心 `Core` · 2026-12-24 起；RFC 的 PR 1，不依赖其他几个；代码、测试与文档写完，待审查；`docs/handoff/2026-12-24-T5-PAR-03.md`） |
 | T5-PAR-04 | 通用 URL 解析（RFC 3986）与 MIME 识别（扩展名 + 文件头嗅探；`RFC-0039` §6、§7） | — | in progress (Claude)（1.0 · 核心 `Core` · 2026-12-24 起；RFC 的 PR 5，依赖 PR 2，未开始） |
 | T5-PAR-05 | `Ext::Document` 可编辑富文本段落/格式文档模型（与 `T5-REF-10` 分页合并设计） | T5-UI-05 | not started（1.0 · 可选 `Ext::Document` 默认关 · 需要 RFC） |
 | T5-PAR-06 | 系统打印对话框/分页（`Platform`）与 `Ext::Pdf` 矢量 PDF 写出（Tagged PDF/PDF/UA、`hb-subset`；SVG 导出 1.x） | — | not started（1.0 · 核心 `Platform` + 可选 `Ext::Pdf` 默认关 · 需要 RFC/ADR，候选 `libHaru`） |

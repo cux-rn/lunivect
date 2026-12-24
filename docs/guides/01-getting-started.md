@@ -86,4 +86,86 @@ python tools/amalgamate/amalgamate.py --profile ui --out out/
 2. **用 `*_desc_default()` / `*_init()` 初始化描述符与宿主接口表**：1.0 的全部描述符与宿主接口表均以 `uint32_t size` 开头，严禁把未设 `.size` 的零初始化结构体传给库函数（详见 [0.x 到 1.0 迁移指南](../migration/0.x-to-1.0.md)）。
 3. **显式上下文与零隐式全局状态**：所有对象归属于 `LnvContext`，销毁前 `lnv_context_live_objects(ctx)` 应归零（详见 [Core API 参考](../api/reference/core.md)）。
 
+## 1.6 读写 JSON
+
+`lunivect/core.h` 里有 JSON 的读写，配置、歌单、网络接口的数据都用它，不需要别的库（[RFC-0039](../rfc/0039-core-json-files-urls.md) §3，`@stability experimental`）。
+
+读一次得到一棵只读的树，内存一次分配完。取值的函数接受 `NULL`，所以可以连着写；没有的键返回 `LNV_ERR_NOT_FOUND`，类型不对返回 `LNV_ERR_INVALID_DATA`：
+
+```c
+const char *text = "{ \"width\": 1280, /* by hand */ \"tracks\": [ { \"title\": \"A\" }, ] }";
+LnvJsonParseDesc d = lnv_json_parse_desc_default();
+LnvJsonDoc *doc = NULL;
+LnvJsonError err;
+d.flags = LNV_JSON_ALLOW_COMMENTS | LNV_JSON_ALLOW_TRAILING_COMMAS;   /* a file that people edit by hand */
+if (lnv_json_parse(NULL, text, strlen(text), &d, &doc, &err) != LNV_OK) {
+    fprintf(stderr, "settings.json:%u:%u: %s\n", err.line, err.column, err.message);
+    return;
+}
+
+int64_t width = 0;
+if (lnv_json_get_i64(lnv_json_find(lnv_json_root(doc), "width"), &width) != LNV_OK) width = 1024;
+
+const LnvJsonValue *tracks = lnv_json_find(lnv_json_root(doc), "tracks");
+for (uint32_t i = 0; i < lnv_json_count(tracks); ++i) {
+    const char *title = NULL;
+    if (lnv_json_get_cstr(lnv_json_find(lnv_json_at(tracks, i), "title"), &title) == LNV_OK) puts(title);
+}
+printf("%lld\n", (long long)width);
+lnv_json_doc_destroy(doc);   /* also ends the life of `title` */
+```
+
+写不需要先建树。写入器记住第一个错误，之后的调用什么也不做，所以只检查最后一个结果；出错时缓冲回到开始时的长度：
+
+```c
+LnvStrBuf text;
+LnvJsonWriter w;
+lnv_strbuf_init(&text, NULL);
+lnv_json_writer_init(&w, &text, 2);   /* two spaces per level; 0 = one line */
+lnv_json_begin_object(&w);
+lnv_json_write_key(&w, "title");
+lnv_json_write_string(&w, "A");
+lnv_json_write_key(&w, "seconds");
+lnv_json_write_f64(&w, 215.5);
+lnv_json_write_key(&w, "tags");
+lnv_json_begin_array(&w);
+lnv_json_write_string(&w, "live");
+lnv_json_end_array(&w);
+lnv_json_end_object(&w);
+if (lnv_json_writer_finish(&w) == LNV_OK) puts(lnv_strbuf_cstr(&text));
+lnv_strbuf_destroy(&text);
+```
+
+要改一个现有的文件：读进来，一边遍历一边写，不变的部分用 `lnv_json_write_value` 整块抄过去。
+
+## 1.7 文件路径与自然排序
+
+`lunivect/core/file_path.h` 取出路径的各部分、拼接、化成统一的写法、求相对路径。它只处理文字，不碰磁盘，规则是当前系统的：Windows 上认 `/`、`\`、盘符和 UNC，别的系统只认 `/`。结果一律用 `/`；显示给用户之前用 `lnv_file_path_to_native`。
+
+播放列表里存相对路径，整个文件夹搬走以后仍然能用：
+
+```c
+const LnvStr list = lnv_str_from_cstr("/music/lists/recent.m3u");
+const LnvStr song = lnv_str_from_cstr("/music/album/track 2.flac");
+const LnvStr folder = lnv_file_path_parent(list);
+LnvStrBuf entry, path;
+lnv_strbuf_init(&entry, NULL);
+lnv_strbuf_init(&path, NULL);
+if (lnv_file_path_relative(folder, song, &entry) == LNV_OK) {   /* LNV_ERR_NOT_FOUND: on another drive, keep the whole path */
+    puts(lnv_strbuf_cstr(&entry));                              /* "../album/track 2.flac" */
+
+    /* and back: the folder of the list, the entry, one spelling */
+    if (lnv_strbuf_append(&path, folder) == LNV_OK && lnv_file_path_append(&path, lnv_strbuf_view(&entry)) == LNV_OK &&
+        lnv_file_path_normalize(lnv_strbuf_view(&path), &entry) == LNV_OK) {
+        puts(lnv_strbuf_cstr(&entry));                          /* "/music/album/track 2.flac" */
+    }
+}
+lnv_strbuf_destroy(&path);
+lnv_strbuf_destroy(&entry);
+```
+
+`lnv_file_path_append` 不接受绝对路径，在 Windows 上也不接受带 `:` 的名字（`C:x`、`a.txt:流`），所以拼接不会悄悄指到别处。它允许 `..`，所以来自文件或网络的名字要先检查：不该有 `..` 的用 `lnv_path_normalize`（它拒绝越界的路径）；像上面的播放列表这样本来就可以有 `..` 的，拼接、化简之后看结果是否还在允许的文件夹里（比较时文件夹后面要有 `/`，`/music2` 不在 `/music` 里），并且只打开化简出来的路径。
+
+给人看的名字用 `lnv_str_cmp_natural` 排序，数字按大小比，`track 2` 在 `track 10` 前面。其余按码位，中文不是按拼音。
+
 下一步：[2. Render2D 与 Text 绘制](02-render2d-and-text.md)。
