@@ -86,4 +86,34 @@ python tools/amalgamate/amalgamate.py --profile ui --out out/
 2. **用 `*_desc_default()` / `*_init()` 初始化描述符与宿主接口表**：1.0 的全部描述符与宿主接口表均以 `uint32_t size` 开头，严禁把未设 `.size` 的零初始化结构体传给库函数（详见 [0.x 到 1.0 迁移指南](../migration/0.x-to-1.0.md)）。
 3. **显式上下文与零隐式全局状态**：所有对象归属于 `LnvContext`，销毁前 `lnv_context_live_objects(ctx)` 应归零（详见 [Core API 参考](../api/reference/core.md)）。
 
+## 1.7 文件路径与自然排序
+
+`lunivect/core/file_path.h` 取出路径的各部分、拼接、化成统一的写法、求相对路径。它只处理文字，不碰磁盘，规则是当前系统的：Windows 上认 `/`、`\`、盘符和 UNC，别的系统只认 `/`。结果一律用 `/`；显示给用户之前用 `lnv_file_path_to_native`。
+
+播放列表里存相对路径，整个文件夹搬走以后仍然能用：
+
+```c
+const LnvStr list = lnv_str_from_cstr("/music/lists/recent.m3u");
+const LnvStr song = lnv_str_from_cstr("/music/album/track 2.flac");
+const LnvStr folder = lnv_file_path_parent(list);
+LnvStrBuf entry, path;
+lnv_strbuf_init(&entry, NULL);
+lnv_strbuf_init(&path, NULL);
+if (lnv_file_path_relative(folder, song, &entry) == LNV_OK) {   /* LNV_ERR_NOT_FOUND: on another drive, keep the whole path */
+    puts(lnv_strbuf_cstr(&entry));                              /* "../album/track 2.flac" */
+
+    /* and back: the folder of the list, the entry, one spelling */
+    if (lnv_strbuf_append(&path, folder) == LNV_OK && lnv_file_path_append(&path, lnv_strbuf_view(&entry)) == LNV_OK &&
+        lnv_file_path_normalize(lnv_strbuf_view(&path), &entry) == LNV_OK) {
+        puts(lnv_strbuf_cstr(&entry));                          /* "/music/album/track 2.flac" */
+    }
+}
+lnv_strbuf_destroy(&path);
+lnv_strbuf_destroy(&entry);
+```
+
+`lnv_file_path_append` 不接受绝对路径，在 Windows 上也不接受带 `:` 的名字（`C:x`、`a.txt:流`），所以拼接不会悄悄指到别处。它允许 `..`：来自文件或网络的名字先用 `lnv_path_normalize` 检查。
+
+给人看的名字用 `lnv_str_cmp_natural` 排序，数字按大小比，`track 2` 在 `track 10` 前面。其余按码位，中文不是按拼音。
+
 下一步：[2. Render2D 与 Text 绘制](02-render2d-and-text.md)。

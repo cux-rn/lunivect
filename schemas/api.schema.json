@@ -2152,6 +2152,7 @@
         "lunivect/core/context.h",
         "lunivect/core/diag.h",
         "lunivect/core/event.h",
+        "lunivect/core/file_path.h",
         "lunivect/core/fs.h",
         "lunivect/core/job.h",
         "lunivect/core/log.h",
@@ -2649,6 +2650,60 @@
           "header": "lunivect/core/event.h",
           "signature": "LNV_API const char *lnv_event_type_name(LnvEventType type);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_file_path_name",
+          "header": "lunivect/core/file_path.h",
+          "signature": "LNV_API LnvStr lnv_file_path_name(LnvStr path);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_file_path_extension",
+          "header": "lunivect/core/file_path.h",
+          "signature": "LNV_API LnvStr lnv_file_path_extension(LnvStr path);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_file_path_stem",
+          "header": "lunivect/core/file_path.h",
+          "signature": "LNV_API LnvStr lnv_file_path_stem(LnvStr path);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_file_path_parent",
+          "header": "lunivect/core/file_path.h",
+          "signature": "LNV_API LnvStr lnv_file_path_parent(LnvStr path);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_file_path_is_absolute",
+          "header": "lunivect/core/file_path.h",
+          "signature": "LNV_API bool lnv_file_path_is_absolute(LnvStr path);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_file_path_append",
+          "header": "lunivect/core/file_path.h",
+          "signature": "LNV_API LnvResult lnv_file_path_append(LnvStrBuf *path, LnvStr name);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_file_path_normalize",
+          "header": "lunivect/core/file_path.h",
+          "signature": "LNV_API LnvResult lnv_file_path_normalize(LnvStr path, LnvStrBuf *out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_file_path_relative",
+          "header": "lunivect/core/file_path.h",
+          "signature": "LNV_API LnvResult lnv_file_path_relative(LnvStr from, LnvStr path, LnvStrBuf *out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_file_path_to_native",
+          "header": "lunivect/core/file_path.h",
+          "signature": "LNV_API void lnv_file_path_to_native(LnvStrBuf *path);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_path_normalize",
@@ -3483,6 +3538,12 @@
           "header": "lunivect/core/text.h",
           "signature": "LNV_API int lnv_str_cmp(LnvStr a, LnvStr b);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_str_cmp_natural",
+          "header": "lunivect/core/text.h",
+          "signature": "LNV_API int lnv_str_cmp_natural(LnvStr a, LnvStr b);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_str_starts_with",
@@ -6164,6 +6225,12 @@
           "header": "lunivect/core/event.h",
           "value": "4u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_FILE_PATH_MAX_BYTES",
+          "header": "lunivect/core/file_path.h",
+          "value": "4096u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_PATH_MAX_BYTES",

@@ -42,12 +42,13 @@ static bool fpt_same(LnvStr a, const char *b)
 
 typedef struct RefPath {
     char kind;              /* 'r' relative, '/' starts with a separator, 'd' drive, 's' share, 'c' like "C:a", 'x' no file */
-    char root[2 * REF_BYTES];   /* as normalized */
+    char root[2 * REF_BYTES + 4];   /* as normalized */
     int count;
     char names[REF_NAMES][REF_BYTES];
     bool colon;             /* where Windows does not allow it */
 } RefPath;
 
+static void ref_add(char *text, const char *more) { memcpy(text + strlen(text), more, strlen(more) + 1u); }
 static bool ref_letter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 static char ref_upper(char c) { return c >= 'a' && c <= 'z' ? (char)(c - 32) : c; }
 
@@ -65,8 +66,8 @@ static void ref_share(RefPath *p, const char **rest)
 {
     char server[REF_BYTES], share[REF_BYTES];
     p->kind = 'x';
-    if (**rest == '/' || !ref_take(rest, server) || !ref_take(rest, share)) return;
-    if (strcmp(server, ".") == 0 || strcmp(server, "..") == 0 || strcmp(server, "?") == 0) return;
+    if (**rest == '/' || !ref_take(rest, server) || strncmp(*rest, "//", 2) == 0 || !ref_take(rest, share)) return;
+    if (server[0] == '.' || server[0] == '?') return;
     if (strcmp(share, ".") == 0 || strcmp(share, "..") == 0) return;
     p->kind = 's';
     p->colon = strchr(server, ':') != NULL || strchr(share, ':') != NULL;
@@ -142,13 +143,14 @@ static bool ref_valid(const RefPath *p)
 static void ref_join(char *out, const char *root, int up, char (*names)[REF_BYTES], int count)
 {
     int i;
-    strcpy(out, root);
+    out[0] = '\0';
+    ref_add(out, root);
     for (i = 0; i < up + count; ++i) {
         const size_t len = strlen(out);
-        if (len > 0u && out[len - 1u] != '/') strcat(out, "/");
-        strcat(out, i < up ? ".." : names[i - up]);
+        if (len > 0u && out[len - 1u] != '/') ref_add(out, "/");
+        ref_add(out, i < up ? ".." : names[i - up]);
     }
-    if (out[0] == '\0') strcpy(out, ".");
+    if (out[0] == '\0') ref_add(out, ".");
 }
 
 static LnvResult ref_normalize(bool windows, const char *text, char *out)
@@ -261,7 +263,7 @@ static void test_file_path_parts(void)
         {"C:/a/b.c", true, "C:/a", "b.c", "b", "c"},
         {"//server/share", true, "", "", "", ""},
         {"\\\\server\\share\\", true, "", "", "", ""},
-        {"//server//share//a", true, "//server//share", "a", "a", ""},
+        {"//server/share//a", true, "//server/share", "a", "a", ""},
         {"//server/share/a.b/c", true, "//server/share/a.b", "c", "c", ""},
         {"//wsl$/Ubuntu/home", true, "//wsl$/Ubuntu", "home", "home", ""},
         {"\\\\?\\C:\\", true, "", "", "", ""},
@@ -283,6 +285,9 @@ static void test_file_path_parts(void)
         {"//server", false, "", "", "", ""},
         {"//server/", false, "", "", "", ""},
         {"///server/share/a", false, "", "", "", ""},
+        {"//server//share/a", false, "", "", "", ""},
+        {"//server//", false, "", "", "", ""},
+        {"\\\\?\\UNC\\server\\\\share\\a", false, "", "", "", ""},
         {"//server/../a/b", false, "", "", "", ""},
         {"//../share/a", false, "", "", "", ""},
         {"//server/./a", false, "", "", "", ""},
@@ -295,14 +300,20 @@ static void test_file_path_parts(void)
         {"\\\\?\\a\\b", false, "", "", "", ""},
         {"\\\\?\\Volume{0}\\a", false, "", "", "", ""},
         {"\\\\?\\UNC", false, "", "", "", ""},
+        {"\\\\?\\XNC\\server\\share\\a", false, "", "", "", ""},
+        {"\\\\?\\UXC\\server\\share\\a", false, "", "", "", ""},
+        {"\\\\?\\UNX\\server\\share\\a", false, "", "", "", ""},
+        {"\\\\?\\UNCserver\\share\\a", false, "", "", "", ""},
         {"\\\\?\\UNC\\server", false, "", "", "", ""},
         {"\\\\?\\UNC\\?\\C:\\a", false, "", "", "", ""},
+        {"//?a/share/b", false, "", "", "", ""},
+        {"//.a/share/b", false, "", "", "", ""},
+        {"\\\\?\\\\UNC\\server\\share\\a", false, "", "", "", ""},
         {"\\\\?\\UNC\\.\\pipe\\a", false, "", "", "", ""},
         {"\\?" "?\\C:\\a", false, "", "", "", ""},
         {"/?" "?/C:/a", false, "", "", "", ""},
         {"\\?" "?", false, "", "", "", ""},
         /* but these are */
-        {"//.a/share/b", true, "//.a/share", "b", "b", ""},
         {"/?" "?a/b", false, "/?" "?a", "b", "b", ""},
         {"/?/a", false, "/?", "a", "a", ""},
     };
@@ -440,7 +451,7 @@ static void test_file_path_normalize(void)
     };
     static const NormCase windows[] = {
         {"a\\b/c\\", "a/b/c"}, {"\\a\\..\\b", "/b"}, {"c:\\", "C:/"}, {"c:\\a", "C:/a"}, {"C:/a/../..", "C:/"}, {"C://a", "C:/a"},
-        {"\\\\server\\share", "//server/share"}, {"//server/share/", "//server/share"}, {"//server//share//a/..", "//server/share"},
+        {"\\\\server\\share", "//server/share"}, {"//server/share/", "//server/share"}, {"//server/share//a/..", "//server/share"},
         {"//server/share/../../a", "//server/share/a"}, {"//Server/Share/a", "//Server/Share/a"},
         {"\\\\?\\c:\\a\\", "C:/a"}, {"\\\\?\\C:\\", "C:/"}, {"\\\\?\\C:\\a\\..\\..\\b", "C:/b"}, {"//?/C:/a", "C:/a"},
         {"\\\\?\\UNC\\server\\share\\a", "//server/share/a"}, {"\\\\?\\Unc\\server\\share\\..", "//server/share"},
@@ -451,7 +462,7 @@ static void test_file_path_normalize(void)
         {"a:b", NULL}, {"C:/a:b/c", NULL}, {"a.txt::$DATA", NULL}, {"//server:80/share/a", NULL}, {"//server/C:/a", NULL}, {"a:b/..", NULL},
         /* devices and what is not complete */
         {"\\\\.\\pipe\\a", NULL}, {"\\\\?\\C:", NULL}, {"\\\\?\\C:a", NULL}, {"\\\\?\\Volume{0}\\a", NULL}, {"\\\\?\\UNC\\server", NULL},
-        {"\\\\?\\UNC\\?\\C:\\a", NULL}, {"\\\\?\\UNC\\.\\pipe\\a", NULL}, {"//server", NULL}, {"//", NULL}, {"///a/b", NULL}, {"//server/../a", NULL},
+        {"\\\\?\\UNC\\?\\C:\\a", NULL}, {"\\\\?\\UNC\\.\\pipe\\a", NULL}, {"//server", NULL}, {"//", NULL}, {"///a/b", NULL}, {"//server//share/a", NULL}, {"//server/../a", NULL},
         {"\\?" "?\\C:\\a", NULL}, {"\\?" "?\\pipe\\a", NULL}, {"/a/../?" "?/pipe/a", NULL}, {"/./?" "?", NULL},
     };
     const FilePathRules *r;
@@ -524,7 +535,7 @@ static void test_file_path_relative(void)
         {"C:/a", "D:/a", LNV_ERR_NOT_FOUND, ""}, {"C:/a", "//server/share/a", LNV_ERR_NOT_FOUND, ""}, {"//server/share", "C:/", LNV_ERR_NOT_FOUND, ""},
         {"//server/share/a", "\\\\SERVER\\Share\\b", LNV_OK, "../b"}, {"//server/share", "//server/share/a", LNV_OK, "a"},
         {"//server/share/a", "//server/share", LNV_OK, ".."}, {"//server/share", "//server/share2/a", LNV_ERR_NOT_FOUND, ""},
-        {"//server/a/b", "//server/c/b", LNV_ERR_NOT_FOUND, ""}, {"//s/\xC3\xA4", "//s/\xC3\x84", LNV_ERR_NOT_FOUND, ""},
+        {"//server/a/b", "//server/c/b", LNV_ERR_NOT_FOUND, ""}, {"//s/\xC3\xA4", "//s/\xC3\x84", LNV_ERR_NOT_FOUND, ""}, {"//s/@", "//s/`", LNV_ERR_NOT_FOUND, ""}, {"//s/{", "//s/[", LNV_ERR_NOT_FOUND, ""},
         {"\\\\?\\C:\\a", "C:/a/b", LNV_OK, "b"}, {"C:/A", "C:/a", LNV_OK, "../a"},
         {"/a", "C:/a", NS, ""}, {"C:/a", "/a", NS, ""}, {"a", "C:/a", NS, ""}, {"C:/a", "a", NS, ""},
         {"C:", "C:/a", NS, ""}, {"C:/a", "C:b", NS, ""}, {"C:/a", "C:/a/D:/b", NS, ""}, {"//server", "//server/share", NS, ""}, {"C:/a", "\\\\.\\pipe\\a", NS, ""},
@@ -563,10 +574,10 @@ static void test_file_path_relative(void)
 /* ==== Many paths, compared with the reference ====================================== */
 
 /* How the parts have to lie in the path; there is only one way to get this right. */
-static bool fpt_parts_ok(const FilePathRules *r, const char *text)
+static bool fpt_parts_ok(const FilePathRules *r, const char *text, LnvStr path)
 {
     static RefPath ref;
-    const LnvStr path = S(text), parent = r->parent(path), name = r->name(path), stem = r->stem(path), ext = r->extension(path);
+    const LnvStr parent = r->parent(path), name = r->name(path), stem = r->stem(path), ext = r->extension(path);
     size_t i, root;
     ref_split(r->windows, text, &ref);
     if (r->is_absolute(path) != (r->windows ? ref.kind == 'd' || ref.kind == 's' : ref.kind == '/')) return false;
@@ -590,14 +601,22 @@ static void fpt_one(const FilePathRules *r, const char *text, LnvStrBuf *a, LnvS
 {
     char want[8 * REF_BYTES];
     const LnvResult expected = ref_normalize(r->windows, text, want);
-    const LnvResult result = r->normalize(S(text), a);
-    bool ok = result == expected && strcmp(lnv_strbuf_cstr(a), want) == 0 && fpt_parts_ok(r, text);
+    const size_t len = strlen(text);
+    char *exact = (char *)malloc(len > 0u ? len : 1u);      /* so that reading behind the end does not go unnoticed */
+    LnvStr path;
+    LnvResult result;
+    bool ok;
+    LNV_REQUIRE(exact != NULL);
+    memcpy(exact, text, len);
+    path = lnv_str_make(exact, len);
+    result = r->normalize(path, a);
+    ok = result == expected && strcmp(lnv_strbuf_cstr(a), want) == 0 && fpt_parts_ok(r, text, path);
     if (ok && result == LNV_OK) {
         ok = r->normalize(lnv_strbuf_view(a), b) == LNV_OK && strcmp(lnv_strbuf_cstr(b), want) == 0;   /* twice is the same */
-        ok = ok && r->is_absolute(S(text)) == r->is_absolute(lnv_strbuf_view(a));
+        ok = ok && r->is_absolute(path) == r->is_absolute(lnv_strbuf_view(a));
     }
-    if (ok && r->name(S(text)).len > 0u) {   /* parent and name give the path again */
-        const LnvStr parent = r->parent(S(text)), name = r->name(S(text));
+    if (ok && r->name(path).len > 0u) {   /* parent and name give the path again */
+        const LnvStr parent = r->parent(path), name = r->name(path);
         const bool drive_only = parent.len == 2u && ref_letter(parent.ptr[0]) && parent.ptr[1] == ':';
         const LnvResult want_result = r->windows && (memchr(name.ptr, ':', name.len) != NULL || drive_only) ? NS : LNV_OK;
         lnv_strbuf_clear(b);
@@ -610,6 +629,7 @@ static void fpt_one(const FilePathRules *r, const char *text, LnvStrBuf *a, LnvS
     if (!ok && ++*failed <= 10u) {
         lnv_test_failf(__FILE__, __LINE__, "%s '%s': %d '%s', expected %d '%s'", r->windows ? "windows" : "posix", text, (int)result, lnv_strbuf_cstr(a), (int)expected, want);
     }
+    free(exact);
 }
 
 static const char *const g_tokens[] = {"/", "\\", "a", "b.c", ".", "..", "C:", "c:", ":", "?", "\\\\?\\", "UNC", "//s/t", " ", "\xC3\xA9"};
@@ -628,7 +648,7 @@ static void test_file_path_every_short_path(void)
             char text[64] = "";
             uint32_t k = i, d;
             for (d = 0; d < 4u; ++d, k /= n + 1u) {
-                if (k % (n + 1u) != 0u) strcat(text, g_tokens[k % (n + 1u) - 1u]);
+                if (k % (n + 1u) != 0u) ref_add(text, g_tokens[k % (n + 1u) - 1u]);
             }
             fpt_one(r, text, &a, &b, &failed);
         }
@@ -640,14 +660,15 @@ static void test_file_path_every_short_path(void)
 
 static void fpt_random_path(uint64_t *seed, char *text)
 {
-    static const char *const starts[] = {"", "", "/", "C:/", "c:\\", "D:/", "//s/t/", "//S/t", "\\\\?\\C:\\", "\\\\?\\UNC\\s\\T\\", "../", "../../"};
+    static const char *const starts[] = {"", "", "/", "C:/", "c:\\", "D:/", "//s/t/", "//S/t", "//s//t/", "\\\\?\\C:\\", "\\\\?\\UNC\\s\\T\\", "../", "../../"};
     static const char *const names[] = {"a", "b", "a.b", "..", "..", ".", "A", "ab", "", "\xC3\xA9"};
     uint32_t count = fpt_random(seed, 7u);
-    strcpy(text, starts[fpt_random(seed, (uint32_t)LNV_ARRAY_COUNT(starts))]);
-    if (fpt_random(seed, 20u) == 0u) strcat(text, g_tokens[fpt_random(seed, (uint32_t)LNV_ARRAY_COUNT(g_tokens))]);
+    text[0] = '\0';
+    ref_add(text, starts[fpt_random(seed, (uint32_t)LNV_ARRAY_COUNT(starts))]);
+    if (fpt_random(seed, 20u) == 0u) ref_add(text, g_tokens[fpt_random(seed, (uint32_t)LNV_ARRAY_COUNT(g_tokens))]);
     while (count-- > 0u) {
-        strcat(text, names[fpt_random(seed, (uint32_t)LNV_ARRAY_COUNT(names))]);
-        if (count > 0u || fpt_random(seed, 4u) == 0u) strcat(text, fpt_random(seed, 4u) == 0u ? "\\" : "/");
+        ref_add(text, names[fpt_random(seed, (uint32_t)LNV_ARRAY_COUNT(names))]);
+        if (count > 0u || fpt_random(seed, 4u) == 0u) ref_add(text, fpt_random(seed, 4u) == 0u ? "\\" : "/");
     }
 }
 
@@ -807,7 +828,7 @@ static void test_file_path_memory(void)
 /* For ordinary absolute paths Windows itself says what they mean. */
 static void test_file_path_as_windows_says(void)
 {
-    static const char *const starts[] = {"C:/", "d:\\", "//server/share/", "\\\\server\\\\share", "\\\\?\\C:\\", "\\\\?\\UNC\\server\\share\\"};
+    static const char *const starts[] = {"C:/", "d:\\", "//server/share/", "\\\\server\\share", "\\\\?\\C:\\", "\\\\?\\UNC\\server\\share\\"};
     static const char *const names[] = {"a", "b.c", ".d", "..", ".", "x y", "...e", "A"};
     uint64_t seed = 99u;
     LnvStrBuf ours;
@@ -820,13 +841,14 @@ static void test_file_path_as_windows_says(void)
         uint32_t count = 1u + fpt_random(&seed, 7u), k, up = 0;
         size_t n = 0;
         char *t = theirs;
-        strcpy(text, start);
+        text[0] = '\0';
+        ref_add(text, start);
         while (count-- > 0u) {
             const uint32_t pick = fpt_random(&seed, (uint32_t)LNV_ARRAY_COUNT(names));
             /* Windows takes server and share away with ".." behind the prefix; we do not. */
             if (pick == 3u) { if (up == 0u && start[2] == '?') continue; if (up > 0u) --up; } else if (pick != 4u) ++up;
-            strcat(text, fpt_random(&seed, 3u) == 0u ? "\\" : "/");
-            strcat(text, names[pick]);
+            ref_add(text, fpt_random(&seed, 3u) == 0u ? "\\" : "/");
+            ref_add(text, names[pick]);
         }
         for (k = 0; k <= strlen(text); ++k) wide[k] = (WCHAR)(unsigned char)text[k];
         LNV_REQUIRE(GetFullPathNameW(wide, 1024u, full, NULL) > 0u);
@@ -835,6 +857,7 @@ static void test_file_path_as_windows_says(void)
         n = k;
         if (strncmp(t, "//?/UNC/", 8u) == 0) { t += 6; t[0] = '/'; n -= 6u; } else if (strncmp(t, "//?/", 4u) == 0) { t += 4; n -= 4u; }
         while (n > 3u && t[n - 1u] == '/') t[--n] = '\0';
+        if (n == 2u && t[1] == ':') ref_add(t, "/");   /* behind the prefix ".." takes the separator of the drive too */
         if (t[1] == ':') t[0] = ref_upper(t[0]);
         if (lnv_file_path_normalize(S(text), &ours) != LNV_OK || strcmp(lnv_strbuf_cstr(&ours), t) != 0) {
             lnv_test_failf(__FILE__, __LINE__, "'%s': '%s', Windows says '%s'", text, lnv_strbuf_cstr(&ours), t);
@@ -881,7 +904,7 @@ static void test_file_path_natural_order(void)
         "", " ", "-1", "0", "00", "000", "0a", "01", "1", "1.9", "1.10", "2", "10", "18446744073709551616", "18446744073709551617", "184467440737095516160",
         "[", "_", "a", "A 1", "Track 1", "track 1", "track 02", "track 2", "track 002b", "track 2b", "Track 10", "track 10.flac", "track 10a", "trackx",
         "x1y2", "x1y10", "x01z", "z", "\xC3\xA4", "\xE5\xBC\xA0", "\xE6\x9D\x8E", "\xF0\x9F\x98\x80"};
-    static const char alphabet[] = "0019aAb_ /:";
+    static const char alphabet[] = "0019aAzZ@[_ /:";
     uint64_t seed = 5u;
     uint32_t i, k;
     LnvStr big_a, big_b;
@@ -924,6 +947,7 @@ static void test_file_path_natural_order(void)
     text[1000000] = 'a';
     big_a = lnv_str_make(text, 1000000u);
     big_b = lnv_str_make(text + 1000001u, 1000000u);
+    LNV_CHECK_EQ_INT(lnv_str_cmp_natural(big_b, big_b), 0);   /* zeros up to the end of the memory */
     text[2000000] = '1';
     LNV_CHECK(lnv_str_cmp_natural(big_a, big_b) < 0);
     LNV_CHECK_EQ_INT(lnv_str_cmp_natural(big_a, big_a), 0);
